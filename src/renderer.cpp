@@ -211,6 +211,12 @@ bool imgCornerHovered() {
            v.lastMouseY >= g.zoneY1 && v.lastMouseY <= g.zoneY2;
 }
 
+// (#2678) 右上角按钮悬浮淡入/淡出是否进行中 — 主循环静态场景签名门查询
+// (动画未完成期间须连续渲染帧推进s_imgCornerAlpha, 不得静态休眠)。
+bool imgCornerFadeAnimating() {
+    return s_imgCornerAlpha != (imgCornerHovered() ? 1.0f : 0.0f);
+}
+
 // ============================================================================
 // UI 主题 — 根据用户配置的背景色和文字色，设置 ImGui 全局颜色样式
 // 在 ImGui::NewFrame() 后、所有窗口渲染前调用
@@ -727,6 +733,9 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
 void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     auto& v = g_viewer;
     if (!render::g_backend || g_mesh == render::INVALID_MESH) return;
+    // (#2678) 异步操作推进(备份回读/PNG收尾/笔画回读) — 每渲染帧必经,
+    // 编辑器关闭后在飞回读也能收尾(内部全静态状态, 非编辑器模式无操作)
+    editor::editorPollAsyncOps();
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
     // 图片隐藏模式 — 跳过图片/阴影/编辑器图层绘制（覆盖 DX11 与 GL 路径）。
@@ -744,7 +753,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // mask erase只影响中间纹理(图层像素), 不影响棋盘格底色
     bool editorGPUDrawn = false;
     if (editor::isEditorActive()) {
-        // 确保编辑器专用网格已初始化 (4顶点quad, 替代512²变形网格)
+        // 确保编辑器专用网格已初始化 (4顶点quad, 替代512²物理变形网格)
         editor::initEditorMesh();
         // 编辑器模式下使用简单四边形网格(4顶点), 避免512x512物理变形网格开销
         render::MeshHandle editorMesh = editor::g_editorMesh;
@@ -753,45 +762,11 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         // GPU调光调色: 在GPU渲染之前应用, 确保效果立即显示
         editor::editorPreRenderAdjust();
 
-        // GPU逐图层渲染到中间合成纹理 (透明起始, mask erase不影响棋盘格)
+        // (#2678保留模式) GPU图层渲染进持久场景纹理(棋盘+阴影+图层全合成,
+        // 脏矩形scissor重画; 静止期零重画) — 旧版每帧全屏多pass重绘
         editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
         if (editorGPUDrawn) {
             auto& ectx = editor::editorCtx();
-
-            // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
-            // 编辑模式也显示阴影边框 (自适应降级时同步关闭)
-            // imageShadowEnabled()=本图"设置"覆盖优先的全局阴影开关
-            float shadowPx = (imageShadowEnabled() && !aq::shadowOff())
-                                 ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-            // 编辑器有效缩放: 使显示尺寸 = baseW * scale (与面板定位一致)
-            float edScale = v.scale * v.baseW / (float)ectx.canvasW;
-            if (ectx.showCheckerBg) {
-                int cw = ectx.canvasW, ch = ectx.canvasH;
-                if (cw > 0 && ch > 0) {
-                    render::Mat4 checkerMvp;
-                    buildImageMVP_FBO(checkerMvp, (float)cw, (float)ch, edScale, (float)v.rotation,
-                                      v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
-                    float checkerScaleX = (float)cw / 8.0f;
-                    float checkerScaleY = (float)ch / 8.0f;
-                    float dispW2 = cw * edScale;
-                    float dispH2 = ch * edScale;
-                    float shadowPadX = shadowPx / std::max(dispW2 + shadowPx * 2.0f, 1.0f);
-                    float shadowPadY = shadowPx / std::max(dispH2 + shadowPx * 2.0f, 1.0f);
-                    render::g_backend->setForceOpaque(true);
-                    render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
-                    // 棋盘格不需要真实纹理采样, 用任意有效纹理
-                    render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f,
-                                                  shadowPadX, shadowPadY,
-                                                  (imageShadowEnabled() && !aq::shadowOff())
-                                                      ? g_config.shadowOpacity : 0.0f);
-                    render::g_backend->setCheckerMode(false);
-                    render::g_backend->setForceOpaque(false);
-                }
-            }
-
-            // 将中间合成纹理alpha合成到backbuffer (在棋盘格之上)
-            // 合成纹理已是全屏(fboW×fboH), 内部图层已按viewer变换正确定位
-            // 只需1:1 blit到backbuffer, 不能再套viewer变换(否则双重变换)
             if (ectx.compositeTexHandle) {
                 render::Mat4 compositeMvp;
                 buildImageMVP_FBO(compositeMvp, (float)fboW, (float)fboH, 1.0f, 0.0f,
@@ -1475,6 +1450,17 @@ void exifRequestBackground(const fs::path::string_type& nativePath) {
 
 bool shouldRebuildImGui(double now, double minIntervalSec) {
     static double s_lastBuild = -1e9;
+    // (#2665风主令) 手势期(拖动/缩放/旋转/平移/曲线拖点)每圈建帧:
+    // g_viewer.fps是滑动均值, 静止期主循环节拍250ms→fps≈4Hz, 拖动开始后
+    // 均值恢复需数百ms, 期间ImGui建帧被钳4Hz=面板拖影/巨大延迟实锤
+    // (视频渲染不依赖建帧=流畅, 面板4Hz=狗屎对比)。手势期主循环已由
+    // vsync/内容帧节律限频(main_dx11 9107), 建帧不超频, 恒建=零延迟跟随。
+    if (g_viewer.isDragging || g_viewer.zoomAnimating || g_viewer.rotAnimating ||
+        g_viewer.offsetAnimating || g_overlay.isDraggingPoint ||
+        g_overlay.isDraggingCurve || g_overlay.skyLineDragging) {
+        s_lastBuild = now;
+        return true;
+    }
     // 图片/Present 可不限帧；ImGui 建帧单独限速：
     //   - 上限 120fps（minIntervalSec 默认 1/120）
     //   - 且不超过当前主循环 FPS（g_viewer.fps）
@@ -1783,18 +1769,40 @@ void renderFrame() {
         // 对用户无意义。
         // #9656: 后缀最差帧已删 (风主令) — 帧率本身必须真实: 单一数字即为诚实读数
         {
-            float shownFps;
-            if ((v.isVideo || v.isAnimatedGif) && media::available()) {
-                shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
-            } else {
-                // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
-                // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
-                // 而回退显示 loop=174 = 撒谎。pf≤0.5 显示 0(静止画面上屏率
-                // 本来就是 0, 诚实); UPLW 路径此值=UPLW 真实执行率, 同义。
-                extern double dx11GetPresentedFps();
-                shownFps = (float)dx11GetPresentedFps();
+            // (#2678) fps 显示文本节流≤2Hz: 数字逐帧抖动会让 dx11ScreenStatic()
+            // 的 memcmp 恒判"屏幕变化"→UPLW 静态场景门永不闭合(低配机每帧白耗
+            // 渲染+回读)。仅节流显示缓存; 测量口径(dx11GetPresentedFps/
+            // videoShownFps)不受影响。0.5s 刷新率对帧率读数足够。
+            static char s_fpsText[32] = "";
+            static double s_fpsTextAt = -1e9;
+            double nowT = ImGui::GetTime();
+            if (nowT - s_fpsTextAt >= 0.5) {
+                s_fpsTextAt = nowT;
+                float shownFps;
+                if ((v.isVideo || v.isAnimatedGif) && media::available()) {
+                    if (v.isVideo && media::widEmbed()) {
+                        // (#2665) wid直通: mpv自呈现, 宿主收不到新帧消费
+                        // 事件, videoShownFps 恒0 — 改用 mpv 侧输出帧率:
+                        // estimated-vf-fps(mpv呈现管线实测节奏, 含掉帧)
+                        // 优先, 0(尚无估计)回落 contentFps(容器标称帧率)。
+                        // 暂停显示0保持诚实。
+                        double vf = media::estimatedFps();
+                        shownFps = media::isPaused() ? 0.0f
+                            : (float)(vf > 0.5 ? vf : media::contentFps());
+                    } else {
+                        shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
+                    }
+                } else {
+                    // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
+                    // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
+                    // 而回退显示 loop=174 = 撒谎。pf≤0.5 显示 0(静止画面上屏率
+                    // 本来就是 0, 诚实); UPLW 路径此值=UPLW 真实执行率, 同义。
+                    extern double dx11GetPresentedFps();
+                    shownFps = (float)dx11GetPresentedFps();
+                }
+                snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
             }
-            snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", shownFps);
+            snprintf(fpsStr, sizeof(fpsStr), "%s", s_fpsText);
         }
         // 编辑器模式: 追加编辑器状态到信息栏
         if (editor::isEditorActive()) {
@@ -2927,13 +2935,16 @@ void renderFrame() {
 // 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
 static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     if (texW <= 0 || texH <= 0) return;
-    // 宽度按当前封面类型从配置读取（fcc.jpg→embeddedDisplayWidth，其余→musicCoverWidth），
-    // 全屏时使用屏幕宽度上限。每次与当前baseW比对，偏差超阈值则纠正（自愈）：
-    // a) 首次启动设置；b) 启动竞态——占位路径在插件封面列表就绪前label尚为空，误用musicCoverWidth，
-    //    真实封面到达后此处自动纠正为embeddedDisplayWidth；c) 运行中切换封面导致宽度源变化。
-    // zoom只改scale不改baseW，故该自愈不会干扰用户缩放；设置滑条会同步更新config+baseW，期望值一致不冲突。
-    float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
-    float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
+    // 宽度目标 displayMode 感知（0=配置宽 1=全屏等比适配 2=原始像素1:1，
+    // musicCoverTargetWidth 统一实现）。每次与当前baseW比对，偏差超阈值则纠正
+    // （自愈）：a) 首次启动设置；b) 启动竞态——占位路径在插件封面列表就绪前label
+    // 尚为空，误用musicCoverWidth，真实封面到达后此处自动纠正；
+    // c) 运行中切换封面导致宽度源变化。
+    // 三态切换(cycleDisplayMode)已按本目标落位 → 零偏差无操作，不再打架。
+    // zoom只改scale不改baseW，故该自愈不会干扰用户缩放；设置滑条会同步更新
+    // config+baseW，期望值一致不冲突。
+    float wantW = musicCoverTargetWidth(texW, texH);
+    if (wantW <= 0) return;
     if (!v.dimsLoaded || v.baseW < 1.0f || std::abs(v.baseW - wantW) > 0.5f) {
         v.baseW = wantW;
     }
@@ -3006,6 +3017,10 @@ void invalidateMusicCoverTexture() {
 void renderVideoFrame() {
     auto& v = g_viewer;
     if (!media::available() || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
+    // 音乐画面唯一来源是插件 display override（MusicCover 封面列表 → 主体判定
+    // 静态/动画形式）。mpv 把音频内嵌封面解码成一条单帧 albumart 视频轨，消费它
+    // 会在 override 到位前把文件内嵌封面抢先上屏（先显示错误画面再切换）→ 不消费。
+    if (v.isMusic) return;
 
     int vw = media::frameW();
     int vh = media::frameH();
@@ -3384,6 +3399,10 @@ void invalidateMusicCoverTexture() {
 void renderVideoFrame() {
     auto& v = g_viewer;
     if (!media::available() || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
+    // 音乐画面唯一来源是插件 display override（MusicCover 封面列表 → 主体判定
+    // 静态/动画形式）。mpv 把音频内嵌封面解码成一条单帧 albumart 视频轨，消费它
+    // 会在 override 到位前把文件内嵌封面抢先上屏（先显示错误画面再切换）→ 不消费。
+    if (v.isMusic) return;
 
     int vw = media::frameW();
     int vh = media::frameH();

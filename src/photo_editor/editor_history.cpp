@@ -332,12 +332,25 @@ const CurveSnap* HistoryManager::currentCurveSnap() const {
     return m_snapshots[m_currentIdx].hasOverlayCurves?&m_snapshots[m_currentIdx].overlayCurves:nullptr;
 }
 
-void pushHistorySnapshot() {
+// (#2678) 无冲刷版核心: 异步回读完成路径调用(flush内部再调flush会无限递归)
+void pushHistorySnapshotCore() {
     if (!g_history) g_history = std::make_unique<HistoryManager>();
     g_history->pushSnapshot(editorCtx());
 }
-bool undoHistory() { return g_history && g_history->undo(editorCtx()); }
-bool redoHistory() { return g_history && g_history->redo(editorCtx()); }
+void pushHistorySnapshot() {
+    // (#2678) undo快照拷贝layer->pixels — 在飞笔画异步回读必须先落地
+    // (modal语义: 快照时序正确性优先, 阻塞≤1次GPU拷贝时长; 队列FIFO顺序保持)
+    editorFlushPendingStrokeReadbacks();
+    pushHistorySnapshotCore();
+}
+bool undoHistory() {
+    editorFlushPendingStrokeReadbacks();   // 恢复前像素/顺序必须就绪
+    return g_history && g_history->undo(editorCtx());
+}
+bool redoHistory() {
+    editorFlushPendingStrokeReadbacks();
+    return g_history && g_history->redo(editorCtx());
+}
 bool canUndo() { return g_history && g_history->canUndo(); }
 bool canRedo() { return g_history && g_history->canRedo(); }
 void clearHistory() { if(g_history) g_history->clear(); }

@@ -20,6 +20,7 @@
 #include "settings_ui.h"
 #include "tooltip_gate.h"  // #2621: hover tooltip 超时自动隐藏
 #include "i18n.h"
+#include "ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "zoom_step.h"     // 滚轮缩放像素步进(Shift=1屏幕像素)
 
 #include <windows.h>
@@ -1627,25 +1628,15 @@ static void renderScreenshotUI(double dt) {
         ImGui::SameLine();
         ImGui::TextUnformatted(_("大小"));
         ImGui::SameLine();
-        // 带左右微调按钮 (参考图片编辑器面板布局, 长按按KeyRepeatRate重复)
-        float fsBtnW = ImGui::GetFrameHeight() * 0.7f;
+        // 带左右微调按钮 (统一实现 uisl, 长按按KeyRepeatRate重复; 步进1=10^0)
         // (#2581) 超大字体自适应：按钮变大时保底滑条可交互宽度
+        float fsBtnW = ImGui::GetFrameHeight() * 0.7f;
         float fsSliderW = (std::max)(80.0f * g_ctx.dpiScale, fsBtnW * 2.0f + 46.0f)
                           - 2 * fsBtnW - 4;
-        ImGui::PushID("##fontsize");
-        ImGui::PushButtonRepeat(true);
-        if (ImGui::Button("<", {fsBtnW, 0}))
-            g_ctx.textFontSize = std::clamp(g_ctx.textFontSize - 1, 8, 96);
-        ImGui::PopButtonRepeat();
-        ImGui::SameLine(0, 2);
-        ImGui::SetNextItemWidth(fsSliderW);
-        ImGui::SliderInt("##fs", &g_ctx.textFontSize, 8, 96);
-        ImGui::SameLine(0, 2);
-        ImGui::PushButtonRepeat(true);
-        if (ImGui::Button(">", {fsBtnW, 0}))
-            g_ctx.textFontSize = std::clamp(g_ctx.textFontSize + 1, 8, 96);
-        ImGui::PopButtonRepeat();
-        ImGui::PopID();
+        uisl::Opts fo;
+        fo.width = fsSliderW;
+        fo.labelRight = false;   // 可见"大小"标签已由上方绘制
+        uisl::sliderInt("##fontsize", &g_ctx.textFontSize, 8, 96, fo);
         ImGui::Separator();
         // Only set focus on first frame so Combo/DragInt can receive clicks
         if (ImGui::IsWindowAppearing())

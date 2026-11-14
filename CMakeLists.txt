@@ -222,12 +222,15 @@ set(AVIF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 #   第三方库零重编。
 #
 # 机制:
-#   - build.bat 负责一次性 bootstrap（可见输出、流式日志）:
-#       缺 build.libavif/aom.lib 时在 build.libavif/build 子树里 configure+build
-#   - 本文件创建 ExternalProject_Add(libaom_prebuilt) 管理该子树:
-#       构建时 cmake --build --config $<CONFIG> --target aom 增量补建当前配置
-#       （配置切换只编译缺失配置的 obj，其余配置 obj 原样保留），
-#       deploy 步骤 copy_if_different 同步 aom.lib（内容不变不触碰 mtime）。
+#   - scripts/prebuild_aom.bat <config>（build.bat 调用）拥有子树的 configure+build：
+#       按当前配置增量补建（子树保留各配置 obj 目录，切换配置只编缺失的那份），
+#       产物 copy_if_different 部署为 build.libavif/aom.lib；缓存新鲜度由
+#       build.libavif/prebuild.marker 记录（<config>;<args>;<aom rev>），不符才重建。
+#   - 本文件不再创建 ExternalProject（#2686）：EP 步骤的 CustomBuild 以
+#       custominfo/cfgcmd/cache-<cfg>.cmake 为输入，每次主 configure 都重写这些文件
+#       （mtime 刷新）→ download/update/patch/configure stamp 级联失效 → 内层 aom
+#       MSBuild 重跑，输出几十行重复的 "Building Custom Rule .../ext/aom/CMakeLists.txt"
+#       （VS 生成器把这条规则挂到 aom 的每个目标项目）并重生成 rtcd、重链 aom.lib。
 #   - aom.lib 缺失（用户绕过 build.bat 直接 cmake）: 打印 WARNING 回退
 #     LocalAom.cmake 的 FetchContent 内嵌构建（慢但正确，下次 build.bat 自愈）。
 #
@@ -239,34 +242,15 @@ option(FCC_AOM_PREBUILT "Prebuild libaom once into ext/aom/build.libavif and con
 if(FCC_AOM_PREBUILT)
     set(AOM_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/libavif/ext/aom")
     set(AOM_PREBUILT_DIR "${AOM_SRC_DIR}/build.libavif")   # LocalAom.cmake 检测 aom.lib 的固定路径
-    set(AOM_SUBBUILD_DIR "${AOM_PREBUILT_DIR}/build")      # aom 独立构建树（缓存隔离）
     set(AOM_LIB "${AOM_PREBUILT_DIR}/aom.lib")
 
     if(NOT EXISTS "${AOM_SRC_DIR}/CMakeLists.txt")
         message(FATAL_ERROR "libaom source not found at ${AOM_SRC_DIR} (build.bat clones it automatically)")
     endif()
 
-    # libaom 预构建选项（与原 FetchContent 内嵌路径一致；值不得含分号）。
-    # build.bat 的 bootstrap 块维护同一份参数；不一致时 ExternalProject 的
-    # configure 会以此处为准 FORCE 覆盖子树缓存并触发一次 aom 全量重编后自愈。
-    # #1656: /utf-8 让 cl 按 UTF-8 读 aom 源码（部分源文件含非 ASCII 字符，
-    # 在 GBK(936) 代码页下触发 C4819 中文警告 → chcp 65001 控制台/日志乱码）。
-    set(FCC_AOM_CACHE_ARGS
-        -DCMAKE_C_FLAGS:STRING=/utf-8
-        -DCONFIG_AV1_DECODER:BOOL=1
-        -DCONFIG_AV1_ENCODER:BOOL=1
-        -DCONFIG_PIC:BOOL=1
-        -DCONFIG_WEBM_IO:BOOL=0
-        -DCONFIG_LIBYUV:BOOL=1
-        -DENABLE_DOCS:BOOL=0
-        -DENABLE_EXAMPLES:BOOL=0
-        -DENABLE_TESTS:BOOL=0
-        -DENABLE_TESTDATA:BOOL=0
-        -DENABLE_TOOLS:BOOL=0
-    )
-    if(MSVC)
-        list(APPEND FCC_AOM_CACHE_ARGS -DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded)
-    endif()
+    # 预构建参数唯一来源是 scripts/prebuild_aom.bat（marker 记录其指纹，不符才重建）。
+    # /utf-8 (#1656): cl 按 UTF-8 读 aom 源码（部分源文件含非 ASCII，GBK(936) 代码页下
+    # 触发 C4819 中文警告 → 日志乱码）；运行时统一 MultiThreaded(/MT)。
 
     if(EXISTS "${AOM_LIB}")
         # aom.pc（LocalAom.cmake IMPORTED 分支用 pkg_check_modules 读取；剔除 aom
@@ -285,60 +269,23 @@ Libs: -L\${libdir} -laom
 Libs.private:
 Cflags: -I\${includedir}
 ")
-        # #2495: 失效汇编器自愈——aom 子构建缓存里 CMAKE_ASM_NASM_COMPILER 指向的
-        # 工具已被用户删除时（如卸载的 Strawberry yasm），find_program 直接返回缓存
-        # 值不做存在性检查 → enable_language(ASM_NASM) FATAL。剔除该缓存变量，下次
-        # 子树 configure 自动重新探测（build.bat 已通过 winget 保证 PATH 上有汇编器）。
-        if(EXISTS "${AOM_SUBBUILD_DIR}/CMakeCache.txt")
-            file(STRINGS "${AOM_SUBBUILD_DIR}/CMakeCache.txt" _aom_asm_line
-                 REGEX "^CMAKE_ASM_NASM_COMPILER:[A-Za-z_]+=.+")
-            foreach(_l IN LISTS _aom_asm_line)
-                string(REGEX REPLACE "^CMAKE_ASM_NASM_COMPILER:[A-Za-z_]+=" "" _t "${_l}")
-                if(NOT EXISTS "${_t}")
-                    message(STATUS "libaom: stale assembler '${_t}' purged from subbuild cache")
-                    file(READ "${AOM_SUBBUILD_DIR}/CMakeCache.txt" _aom_c)
-                    string(REGEX REPLACE "\nCMAKE_ASM_NASM_COMPILER[^=\n]*=[^\n]*" "\n" _aom_c "${_aom_c}")
-                    file(WRITE "${AOM_SUBBUILD_DIR}/CMakeCache.txt" "${_aom_c}")
-                    unset(_aom_c)
-                endif()
-            endforeach()
-            unset(_aom_asm_line)
-            unset(_l)
-            unset(_t)
+        # 失效汇编器自愈归 scripts/prebuild_aom.bat（子树只由它 configure）：
+        # 在此就地剔除 cache 条目会留下悬空注释行 → CMake cache 解析错误（#2686）。
+        # 缓存一致性提示：marker 首段是 prebuild_aom.bat 记录的预构建配置。不符时
+        # （绕过 build.bat 直接 cmake 换配置）库仍可链接（各配置都是 /MT），仅提示重建。
+        if(EXISTS "${AOM_PREBUILT_DIR}/prebuild.marker")
+            file(READ "${AOM_PREBUILT_DIR}/prebuild.marker" _aom_mark)
+            string(STRIP "${_aom_mark}" _aom_mark)
+            string(REGEX REPLACE "^([^;]*);.*" "\\1" _aom_mark_cfg "${_aom_mark}")
+            string(TOUPPER "${_aom_mark_cfg}" _aom_mark_cfg)
+            string(TOUPPER "${CMAKE_BUILD_TYPE}" _fcc_cfg)
+            if(NOT "${_fcc_cfg}" STREQUAL "" AND NOT "${_aom_mark_cfg}" STREQUAL "${_fcc_cfg}")
+                message(WARNING "libaom prebuilt lib is for ${_aom_mark_cfg}, current config is ${CMAKE_BUILD_TYPE} - run build.bat ${CMAKE_BUILD_TYPE} to rebuild it")
+            endif()
+            unset(_aom_mark)
+            unset(_aom_mark_cfg)
+            unset(_fcc_cfg)
         endif()
-        include(ExternalProject)
-        # #1591: BUILD_ALWAYS FALSE — aom.lib 部署后内层 MSBuild 不再每次启动
-        #   （此前每次构建都嵌套跑一次 aom MSBuild：中文横幅/MSB8028 经多层管道
-        #   转码必乱码，且拖慢日常构建）。
-        # #1656: VS2026 MSBuild 无视 VSLANG=1033 仍输出中文（UTF-8 消息在
-        #   chcp 65001 的 build.bat 管道/日志里被按 GBK 读 → 大量乱码）。治本：
-        #   /nologo 去中文横幅 + /p:IgnoreWarnIntDirSharingDetected=true 官方
-        #   开关抑制 MSB8028（aom 每目标独立 IntDir 下 *.tlog/lastbuildstate
-        #   误报，实测无害）+ 子树 CFLAGS=/utf-8 根除 cl C4819 中文警告。
-        #   配置切换时 deploy 步骤的 copy_if_different 会更新 aom.lib → stamp 失效
-        #   → 内层自动增量补建缺失配置，行为保持自愈。
-        ExternalProject_Add(libaom_prebuilt
-            SOURCE_DIR "${AOM_SRC_DIR}"
-            BINARY_DIR "${AOM_SUBBUILD_DIR}"
-            STAMP_DIR   "${AOM_PREBUILT_DIR}/stamp"
-            EXCLUDE_FROM_ALL
-            DOWNLOAD_COMMAND ""
-            UPDATE_COMMAND ""
-            INSTALL_COMMAND ""
-            CMAKE_CACHE_ARGS ${FCC_AOM_CACHE_ARGS}
-            BUILD_COMMAND "${CMAKE_COMMAND}" --build . --config $<CONFIG> --target aom -- /nologo /m /nr:false /p:TrackFileAccess=false /p:IgnoreWarnIntDirSharingDetected=true
-            BUILD_ALWAYS FALSE
-        )
-        # deploy: 把当前配置的 aom.lib 同步到 build.libavif/aom.lib。
-        # copy_if_different 内容不变时不触碰 mtime → 主构建树零重编；
-        # ALWAYS=TRUE + BUILD_ALWAYS 使配置切换时新配置的库被同步过来。
-        ExternalProject_Add_Step(libaom_prebuilt deploy
-            BYPRODUCTS "${AOM_LIB}"
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "<BINARY_DIR>/$<CONFIG>/aom.lib" "${AOM_LIB}"
-            DEPENDEES build
-            ALWAYS TRUE
-        )
         message(STATUS "libaom: prebuilt lib (${AOM_LIB})")
     else()
         message(WARNING
@@ -351,10 +298,6 @@ endif()
 # CMake 4.x: aom 等旧版 cmake_minimum_required(<3.10) 兼容下限
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 add_subdirectory(3rd/libavif)
-if(FCC_AOM_PREBUILT AND TARGET avif_static AND TARGET libaom_prebuilt)
-    # aom 库由 avif_static(lib.exe 合并) 消费；deploy 必须先于合并
-    add_dependencies(avif_static libaom_prebuilt)
-endif()
 # aom 的 add_compiler_flag_if_supported 以 CACHE FORCE 向全局
 # CMAKE_C/CXX_FLAGS_<CONFIG> 追加 -D_WIN32_WINNT=0x0601 等 token
 # （LocalAom.cmake 只恢复 CMAKE_C_FLAGS/CMAKE_CXX_FLAGS 基础变量，
@@ -954,6 +897,8 @@ add_executable(fcc WIN32
     src/system_audio_capture.cpp
      src/i18n.cpp
      src/settings_ui.cpp
+      # #2679: 统一滑动条控件(布局/步进/归整一份实现, 各面板转发)
+      src/ui_slider.cpp
      # #2304: 截屏录屏 — 硬件编码插件懒加载门面(录屏状态机/截图)
      src/capture_recorder.cpp
      src/capture_panel.cpp
@@ -1557,4 +1502,18 @@ endif()
 
     message(STATUS "Installer target: cmake --build . --target installer -> ${INSTALLER_FILE_NAME}")
 
-# 2281-P2 version bump reconfigure trigger 
+# 2281-P2 / #2677 version bump reconfigure trigger
+# The version auto-increment at the top of this file runs at CONFIGURE time.
+# Incremental builds skip configure (build.bat) and VS ZERO_CHECK only
+# re-runs cmake when CMakeLists.txt itself changed - daily commits do not
+# always touch it, so installer packing could reuse a stale version forever.
+# Fix: build.bat (installer route) touches this trigger file BEFORE its
+# configure step; ZERO_CHECK tracks it via CMAKE_CONFIGURE_DEPENDS, re-runs
+# cmake and bumps the version before the installer target builds. The touch
+# precedes configure in build.bat so a forced full configure does not bump
+# twice. Plain non-installer builds never touch it (no pointless bumps).
+set(FCC_VERSION_BUMP_TRIGGER "${CMAKE_CURRENT_BINARY_DIR}/version_bump_trigger")
+if(NOT EXISTS "${FCC_VERSION_BUMP_TRIGGER}")
+    file(TOUCH "${FCC_VERSION_BUMP_TRIGGER}")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCC_VERSION_BUMP_TRIGGER}")

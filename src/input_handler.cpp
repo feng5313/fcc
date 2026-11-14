@@ -1163,71 +1163,6 @@ static void processRawInputImpl() {
   }
 }
 
-// 全屏显示模式切换：三态循环 当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
-static void toggleFullscreen(ViewerState &v) {
-  if (v.displayMode == 0) {
-    // 当前尺寸 → 全屏：保存状态
-    v.savedScale = v.scale;
-    v.savedOffsetX = v.offsetX;
-    v.savedOffsetY = v.offsetY;
-    v.scale = 1.0f;
-    v.offsetY = 0;
-    float fbw, fbh;
-    v.computeFullscreenSize(fbw, fbh);
-    if (fbw > 0) {
-      v.baseW = fbw; v.baseH = fbh;
-      // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
-      float dispW = v.isRotated90() ? fbh : fbw;
-      if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
-    }
-    v.displayMode = 1;
-    v.videoFullscreen = true;
-  } else if (v.displayMode == 1) {
-    // 全屏 → 原始尺寸(100%)：若当前已接近 100% 则直接回到当前尺寸
-    float natW, natH;
-    v.computeOriginalSize(natW, natH);
-    if (natW > 0) {
-      // 显示尺寸 = base * scale；与真实原始尺寸差 <5% 则跳过
-      float curDispW = (v.isRotated90() ? v.baseH : v.baseW) * v.scale;
-      float curDispH = (v.isRotated90() ? v.baseW : v.baseH) * v.scale;
-      float natDispW = v.isRotated90() ? natH : natW;
-      float natDispH = v.isRotated90() ? natW : natH;
-      if (natDispW > 0 && natDispH > 0
-          && std::abs(curDispW - natDispW) / natDispW < 0.05f
-          && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
-        v.scale = v.savedScale;
-        v.offsetX = v.savedOffsetX;
-        v.offsetY = v.savedOffsetY;
-        v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-        v.displayMode = 0;
-        v.videoFullscreen = false;
-      } else {
-        v.baseW = natW; v.baseH = natH;
-        v.scale = 1.0f;
-        v.offsetX = v.savedOffsetX;
-        v.displayMode = 2;
-        v.videoFullscreen = false;
-      }
-    } else {
-      v.scale = 1.0f;
-      v.displayMode = 2;
-      v.videoFullscreen = false;
-    }
-  } else {
-    // 原始尺寸 → 当前尺寸：恢复保存的状态
-    v.scale = v.savedScale;
-    v.offsetX = v.savedOffsetX;
-    v.offsetY = v.savedOffsetY;
-    v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
-    v.displayMode = 0;
-    v.videoFullscreen = false;
-  }
-  v.targetScale = v.scale;
-  // 同步音乐全屏状态（面板自动隐藏等功能依赖此标志）
-  v.musicFullscreen = (v.displayMode == 1);
-  v.needsUpdate = true;
-}
-
 
 // ============================================================================
 // 编程式UI动作通道 — 所有模式所有UI功能的远程调用入口
@@ -1436,6 +1371,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         v.imageRotations[normSrc] = rotVal;
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
+      } else if (action == "toggle_hw_direct") {
+        // (#2665风主令) 硬件直通开/关 — 与右键菜单「视频控制」最后一项共用内核
+        toggleHardwareDirect();
       } else if (action == "toggle_overlay") {
         toggleOverlayWithResident();
       } else if (action == "toggle_flip_h") {
@@ -1495,7 +1433,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
                                           : _("全图布料: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_fullscreen") {
-        toggleFullscreen(v);
+        cycleDisplayMode();   // (#2690) 三态循环公共实现(image_ops.cpp)，含音乐模式落位
       } else if (action == "delete_curve") {
         // Shift+D: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
         if (g_overlay.hoverCurveIdx >= 0) {
@@ -3452,6 +3390,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.offsetY = v.dragOffY + (float)dy;
       v.targetOffsetX = v.offsetX;
       v.targetOffsetY = v.offsetY;
+      // (#2665诊断) 拖动输入消费节奏: 每32次打一次(与渲染侧[#2665d]对照)
+      {
+          static uint32_t s_dragInputN = 0;
+          if ((s_dragInputN++ & 31) == 0)
+              dbgPrint("[#2665i] t=%u dragInput off=(%.0f,%.0f) n=%u\n",
+                       GetTickCount(), v.offsetX, v.offsetY, s_dragInputN);
+      }
       // (#2354) 拖动延迟测量链①鼠标move: 鼠标位置→图片offset更新瞬间
       extern double g_dragMouseT;
       g_dragMouseT = platformGetTime();
@@ -4289,6 +4234,20 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
     if (!startedAnchorDrag && !startedSkyLineDrag && !editor::isEditorActive() &&
         !onInfoBarStrip) {
+      // (#2678B/#12736) 按下=缩放意图终结: 动画未到位时一步收敛到终态
+      // (scale 与锚点偏移同帧落定, 与逐帧插值的闭式终点一致)。旧版中间态
+      // scale 被冻结帧沿用 → 平移源内容/几何与当前 scale 不符 = 大小衔接
+      // 错误+图片平移拷贝残缺(风主#12722实锤)。
+      if (v.zoomAnimating) {
+        float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
+        float mx = (float)v.zoomAnimMouseX, my = (float)v.zoomAnimMouseY;
+        float ratio = v.scale > 0.0f ? v.targetScale / v.scale : 1.0f;
+        v.offsetX = mx - cx - (mx - cx - v.offsetX) * ratio;
+        v.offsetY = my - cy - (my - cy - v.offsetY) * ratio;
+        v.scale = v.targetScale;
+        v.zoomAnimating = false;
+        v.needsUpdate = true;
+      }
       v.isDragging = true;
       v.hasDragged = false;
       v.mouseDownTime = curTime;
@@ -4493,7 +4452,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
               !onInfoBarStrip &&
               !plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
                                               (int)cursorPos.y)) {
-            toggleFullscreen(v);
+            cycleDisplayMode();   // (#2690) 双击三态循环公共实现(image_ops.cpp)
           }
         }
         v.lastClickTime = curTime;

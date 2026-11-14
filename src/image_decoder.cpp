@@ -687,14 +687,20 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
         return result;
     }
 
-    // 让解码器告诉我们最接近 maxDim 的可缩放尺寸 (1/2/1/4/1/8 倍)。
-    // 请求偏置 1.25x: GetClosestSize 取"最近"档 — 无偏置时 4096 请求在
-    // 5606/2803 间会选 2803( previews 偏软), 偏置后选 5606 再 box 收回 4096,
-    // 预览清晰度=最终清晰度(DCT 1/2 解码只比 1/4 多 ~30ms)
-    double scale = std::min((double)maxDim * 1.25 / origW,
-                            (double)maxDim * 1.25 / origH);
-    UINT targetW = (UINT)(origW * scale);
-    UINT targetH = (UINT)(origH * scale);
+    // (#2351/#2567→#2678重做) DCT 档精确选择: JPEG DCT 仅支持 1/1,1/2,1/4,1/8。
+    // 旧版偏置请求 maxDim*1.25 经 GetClosestSize"≥请求升档"语义会撞回 1/1 全量
+    // (xin实锤: 7008x4672 req4096→请求宽5120>1/2档3504→返回全量, 解码1.66s)。
+    // 新算法直接取"长边不小于maxDim的最大缩放档": d从8逐级试降, 首个满足者;
+    // 都不满足→d=1全量(codec档=精确整除, GetClosestSize吸附无升档)。
+    UINT dctDiv = 1;
+    for (UINT d = 8; d >= 2; d >>= 1) {
+        if (origW / d >= (UINT)maxDim || origH / d >= (UINT)maxDim) {
+            dctDiv = d;
+            break;
+        }
+    }
+    UINT targetW = (UINT)(origW / dctDiv);
+    UINT targetH = (UINT)(origH / dctDiv);
     if (targetW < 1) targetW = 1;
     if (targetH < 1) targetH = 1;
     if (targetW > origW) targetW = origW;

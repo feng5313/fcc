@@ -6,6 +6,7 @@
 #include "color_popup.h"   // ColorPopupButton4
 #include "config.h"        // g_config
 #include "ui_theme.h"      // getAccentColor
+#include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "curve.h"         // OverlayState / imageParticles
 #include "image_list.h"    // ImageList::isFbxFile (#2559 模型查看器粒子配置抑制)
 #include "fx_curve_mask.h" // fxcurvemask::active (水波mask在场判定, rippleFrameTick)
@@ -210,85 +211,37 @@ static void pLabelRight(const char *label) {
     ImGui::TextUnformatted(label);
 }
 
-// 带微调按钮的浮点滑条 (粒子面板统一使用; 标签格式fmt默认"%.3f")
+// 带微调按钮的浮点滑条 (统一实现 uisl; 粒子面板统一使用; 标签格式fmt默认"%.3f")
 static bool pSliderFloat(const char *label, float *v, float mn, float mx,
                          const char *fmt = nullptr) {
-  bool changed = false;
-  float step = (mx - mn) * 0.001f;
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  // 面板使用PushItemWidth: 滑条宽度=ItemWidth扣除两侧按钮
-  float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f,
-                             40.0f);
-  ImGui::PushID(label);
-  if (pRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - step, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderFloat("##s", v, mn, mx, fmt ? fmt : "%.3f") || changed;
-  s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  ImGui::SameLine(0, 2);
-  if (pRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + step, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  pLabelRight(label);
+  uisl::Opts o;
+  o.fmt = fmt;
+  uisl::Result r;
+  bool changed = uisl::sliderFloat(label, v, mn, mx, o, &r);
+  s_pSliderHovered = r.hovered;
   return changed;
 }
 
-// 带微调按钮的浮点滑条 (自定义显示文本, 如风向点钟/模型分类名)
+// 带微调按钮的浮点滑条 (自定义显示文本, 如风向点钟/模型分类名; 步进下限0.1)
 static bool pSliderFloatText(const char *label, float *v, float mn, float mx,
                              const char *display) {
-  bool changed = false;
-  float step = (std::max)((mx - mn) * 0.001f, 0.1f);
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f,
-                             40.0f);
-  ImGui::PushID(label);
-  if (pRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - step, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderFloat("##s", v, mn, mx, display) || changed;
-  s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  ImGui::SameLine(0, 2);
-  if (pRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + step, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  pLabelRight(label);
+  uisl::Opts o;
+  o.fmt = display;
+  o.stepFloor = 0.1f;
+  uisl::Result r;
+  bool changed = uisl::sliderFloat(label, v, mn, mx, o, &r);
+  s_pSliderHovered = r.hovered;
   return changed;
 }
 
-// 带微调按钮的整型滑条
+// 带微调按钮的整型滑条 (统一实现 uisl)
 static bool pSliderInt(const char *label, int *v, int mn, int mx,
                        const char *fmt = nullptr) {
-  bool changed = false;
-  int step = (std::max)(1, (int)((mx - mn) * 0.001f + 0.5f));
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f,
-                             40.0f);
-  ImGui::PushID(label);
-  if (pRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - step, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderInt("##s", v, mn, mx, fmt ? fmt : "%d") || changed;
-  s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  ImGui::SameLine(0, 2);
-  if (pRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + step, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  pLabelRight(label);
+  uisl::Opts o;
+  o.fmt = fmt;
+  uisl::Result r;
+  bool changed = uisl::sliderInt(label, v, mn, mx, o, &r);
+  s_pSliderHovered = r.hovered;
   return changed;
 }
 
@@ -1025,6 +978,13 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   vfxD = 0.8f;                         // 遗留槽(szHi重映射已废, 无消费)
 }
 
+// 轻飘物家族变体级大小默认 — v9肥皂泡(#2439并入家族) 3.0 (#2674风主令),
+// 其余变体返回-1走类型默认sizeBase(10); setPanelVariant/switchVariant/
+// restoreDefaults三路径共用
+static float dandelionVariantSizeDefault(int variantIdx) {
+  return variantIdx == 9 ? 3.0f : -1.0f;
+}
+
 void ParticleUI::setPanelVariant(int texIdx) {
   if (texIdx < 0) texIdx = 0;
   if (texIdx > kMaxVariantsPerType) texIdx = kMaxVariantsPerType;  // 上限kMaxVariantsPerType(256)
@@ -1068,6 +1028,13 @@ void ParticleUI::setPanelVariant(int texIdx) {
     // #12791 全10变体支持自定义色: 取色器初值=变体经典色(关闭时GPU走
     // per-variant固有色, 勾选后HSL初值即变体语义色, 无stale残留)
     getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
+  }
+  // (#2674)轻飘物·肥皂泡(v9)变体级大小默认3.0 (与面板switchVariant/
+  // restoreDefaults三路径同步; RPC setPanelVariant)
+  if (selectedType_ == (int)ParticleType::Dandelion && texIdx > 0) {
+    float bsz = dandelionVariantSizeDefault(texIdx - 1);
+    if (bsz >= 0.0f)
+      paramSize_ = bsz;
   }
   // 流光: 内置变体级默认 — 闪烁频率 + 亮度(光影0.5/其余0.9) + 光影(sv0)/流星(sv8)专属默认参数
   // (与面板switchVariant/restoreDefaults路径一致; RPC select_variant补齐)
@@ -1605,9 +1572,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     paramHue_ = -1.0f;  // 随机模型用贴图色
     break;
   case ParticleType::Firework:
-    // 配额=并发烟花壳数; 默认全图升空
-    particleCount_ = 5;
-    paramEmitRate_ = 3.0f;
+    // 配额=并发烟花壳数; 默认全图升空 (#2674风主令: 所有变体统一默认)
+    particleCount_ = 3;
+    paramEmitRate_ = 1.5f;
     emitPositionMode_ = 0; // 全图
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
@@ -2140,6 +2107,16 @@ bool ParticleUI::isEmitIconVisible() const {
   return showUI_ && g_viewer.dimsLoaded;
 }
 
+// 图标遍历的slot总数 — 持久化列表为准。删除最后一个slot后列表空,
+// currentSlot_被钳制回0(越界), 若按 max(slotCount, currentSlot_+1) 遍历会
+// 用面板残留值画出无粒子对应的幽灵十字光标(#2672)。
+int ParticleUI::emitIconSlotCount() const {
+  std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
+  const auto &vec = g_overlay.imageParticles;
+  auto it = vec.find(g_overlay.currentImage);
+  return (it == vec.end()) ? 0 : (int)it->second.size();
+}
+
 // slotSettingsOrPanel: slot索引有效时读imageParticles持久化值;
 // slot==-1(当前编辑slot)读面板实时成员 (可能尚未写回)
 // g_overlay 已由 curve.h 全局声明 (extern), 此处直接使用
@@ -2159,24 +2136,24 @@ static bool slotEmitPos(int slot, const ParticleSettings *&out) {
 float ParticleUI::maxFixedEmitRadiusPx() const {
   float base = (std::max)((float)screenW_, (float)screenH_);
   float best = 0.0f;
-  // 当前编辑slot的面板实时值
-  if (emitPositionMode_ == 4)
-    best = std::clamp(emitRadius_, 0.0f, 1.0f) * base;
   // 其他slot的持久化值 (可从粒子GL线程调用 → 互斥)
   std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
   const auto &vec = g_overlay.imageParticles;
   auto it = vec.find(g_overlay.currentImage);
-  if (it != vec.end()) {
-    int n = (int)it->second.size();
-    if (currentSlot_ >= 0 && currentSlot_ < n)
-      n = currentSlot_; // currentSlot已用面板值, 跳过持久化副本
-    for (int i = 0; i < n; i++) {
-      const ParticleSettings &s = it->second[i];
-      if (s.emitPositionMode == 4) {
-        float r = std::clamp(s.emitRadius, 0.0f, 1.0f) * base;
-        if (r > best)
-          best = r;
-      }
+  int n = (it != vec.end()) ? (int)it->second.size() : 0;
+  // 当前编辑slot的面板实时值(可能尚未写回) — 仅当该slot真实存在才计入,
+  // 空列表时面板成员是删除后的残留值(#2672), 虚扩margin会让无粒子边界外扩
+  if (currentSlot_ >= 0 && currentSlot_ < n) {
+    if (emitPositionMode_ == 4)
+      best = std::clamp(emitRadius_, 0.0f, 1.0f) * base;
+    n = currentSlot_; // currentSlot已用面板值, 跳过持久化副本
+  }
+  for (int i = 0; i < n; i++) {
+    const ParticleSettings &s = it->second[i];
+    if (s.emitPositionMode == 4) {
+      float r = std::clamp(s.emitRadius, 0.0f, 1.0f) * base;
+      if (r > best)
+        best = r;
     }
   }
   return best;
@@ -2227,11 +2204,9 @@ int ParticleUI::emitIconHitAll(float mx, float my) const {
   // 的光标X, 与视觉图标位置对齐
   if (mouseFlipActive())
     mx = 2.0f * mouseFlipAxisX() - mx;
-  const auto &vec = g_overlay.imageParticles;
-  auto it = vec.find(g_overlay.currentImage);
-  int slotCount = (it == vec.end()) ? 0 : (int)it->second.size();
-  // 含currentSlot_ (可能尚未写回vec)
-  int count = (std::max)(slotCount, currentSlot_ + 1);
+  // 遍历真实slot(持久化列表) — currentSlot_越界(列表空)不再有幽灵图标可命中,
+  // 否则无粒子时该位置左键被拖拽吃掉(#2672)
+  int count = emitIconSlotCount();
   const float kHitR = 16.0f;
   float bestD2 = kHitR * kHitR;
   int best = -1;
@@ -3144,6 +3119,8 @@ void ParticleUI::renderUI() {
           emitterIds_.clear();
           currentPreset_ = -1;
           pendingKillAll_ = pendingKillAllFs_ = true; // 双系统一起清场
+          emitIconEndDrag();   // 十字星交互态复位(无slot可拖/转/滚轮)
+          emitIconRotateEnd(); // #12295 摆放旋转拖拽复位
         } else {
           if (currentSlot_ >= (int)vec.size())
             currentSlot_ = (int)vec.size() - 1;
@@ -3320,6 +3297,12 @@ void ParticleUI::renderUI() {
       emitPosX_ = 0.5f;
       // #12791 全10变体支持自定义色(同setPanelVariant)
       getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
+    }
+    // (#2674)轻飘物·肥皂泡(v9)恢复大小默认3.0 (与switchVariant/setPanelVariant三路径同步)
+    if ((ParticleType)selectedType_ == ParticleType::Dandelion && paramTexIdx_ > 0) {
+      float bsz = dandelionVariantSizeDefault(paramTexIdx_ - 1);
+      if (bsz >= 0.0f)
+        paramSize_ = bsz;
     }
     // 流光: 变体级闪烁频率默认 + 亮度(光影0.5/其余0.9) + 光影(sv0)点光默认 + 真实流星(sv8)恢复默认
     // 同样回到真实流星参数 (与变体切换路径一致)
@@ -3649,6 +3632,13 @@ void ParticleUI::renderUI() {
               selectedType_, paramTexIdx_ - 1);
           if (szDef >= 0.0f)
             paramSize_ = szDef;
+        }
+        // (#2674)轻飘物·肥皂泡(v9)变体切换大小默认3.0 (三路径同步)
+        if ((ParticleType)selectedType_ == ParticleType::Dandelion &&
+            paramTexIdx_ > 0) {
+          float bsz = dandelionVariantSizeDefault(paramTexIdx_ - 1);
+          if (bsz >= 0.0f)
+            paramSize_ = bsz;
         }
         // 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
         if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
@@ -5053,9 +5043,7 @@ void ParticleUI::renderUI() {
   // (面板关闭时renderUI早退, 不走这里)
   if (isEmitIconVisible()) {
     const auto &vecMap = g_overlay.imageParticles;
-    auto it = vecMap.find(g_overlay.currentImage);
-    int slotCount = (it == vecMap.end()) ? 0 : (int)it->second.size();
-    int count = (std::max)(slotCount, currentSlot_ + 1);
+    int count = emitIconSlotCount(); // 真实slot列表(空=无光标, #2672)
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     float hovX = 0, hovY = 0;
     bool hasHover = false;

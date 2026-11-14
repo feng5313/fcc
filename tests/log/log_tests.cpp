@@ -49,6 +49,7 @@ void setLogLimitsForTest(long long maxLogBytes, long long checkIntervalBytes,
 void setLogTempDirForTest(const char* utf8Dir);
 void resetLogHousekeepingForTest();
 void resetLogStateForTest();
+void logDrainForTest();   // (#2678) 异步写模型: 直读文件前排干待写队列
 
 // ── 基础设施 ────────────────────────────────────────────────────────────────
 static std::wstring g_sandboxW;    // 沙箱 %TEMP%（带尾反斜杠）
@@ -84,6 +85,7 @@ static void initSandbox() {
 }
 
 static long long fileSizeW(const std::wstring& p) {
+    logDrainForTest();   // (#2678) 异步写: 文件状态检查前先落盘
     WIN32_FILE_ATTRIBUTE_DATA fad;
     if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fad)) return -1;
     if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return -1;
@@ -91,6 +93,7 @@ static long long fileSizeW(const std::wstring& p) {
 }
 
 static std::string readAllW(const std::wstring& p) {
+    logDrainForTest();   // (#2678) 异步写: 直读文件前先落盘
     FILE* f = _wfopen(p.c_str(), L"rb");
     if (!f) return {};
     std::string out;

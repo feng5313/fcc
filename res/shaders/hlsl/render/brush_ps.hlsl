@@ -1,9 +1,12 @@
 
     cbuffer BrushCB : register(b0) {
-        float4 brushParams;   // radius, hardness, opacity, blendMode
-        float4 brushColor;    // r, g, b, unused
+        float4 brushParams;   // radius, hardness, opacity, blendMode(2=渐变填充)
+        float4 brushColor;    // r, g, b, a(渐变c1的alpha)
         float4 brushDim;      // texW, texH, invTexW, invTexH
         float4 brushPad;      // hasSelection, shape, frameSeed, aMode(0正常 1仅勾A亮度转A 2强制不透明)
+        float4 brushGrad;     // (#2678渐变) x0, y0, x1, y1 (图层像素坐标)
+        float4 brushGrad2;    // (#2678渐变) c2.r, c2.g, c2.b, c2.a
+        float4 brushGrad3;    // (#2678渐变) type(0线性1径向2角度), pad, pad, pad
     };
     Texture2D selTex : register(t0);
     SamplerState selSamp : register(s0);
@@ -18,6 +21,43 @@
     }
 
     float4 main(PS_IN i) : SV_Target {
+        // (#2678) 渐变填充模式(blendMode==2): 单quad覆盖全图层, per-pixel按
+        // 位置计算t, 颜色=c1/c2线性插值(含alpha), 输出预乘形式配合
+        // ONE/INV_SRC_ALPHA混合(直alpha图层的src-over), 选区强度乘alpha。
+        if ((int)brushParams.w == 2) {
+            float2 p = i.pos.xy;                    // 图层像素坐标
+            float2 g0 = brushGrad.xy, g1 = brushGrad.zw;
+            float dx = g1.x - g0.x, dy = g1.y - g0.y;
+            float len = sqrt(dx*dx + dy*dy);
+            if (len < 0.001) discard;
+            float invLen = 1.0 / len;
+            float t;
+            int type = (int)brushGrad3.x;
+            if (type == 0) {        // 线性
+                t = ((p.x - g0.x) * dx + (p.y - g0.y) * dy) * invLen * invLen;
+            } else if (type == 1) { // 径向
+                float ddx = p.x - g0.x, ddy = p.y - g0.y;
+                t = sqrt(ddx*ddx + ddy*ddy) * invLen;
+            } else {                // 角度
+                float ang = atan2(p.y - g0.y, p.x - g0.x);
+                float ba = atan2(dy, dx);
+                t = fmod((ang - ba) / 6.28318530718 + 1.0, 1.0);
+            }
+            t = saturate(t);
+            float3 rgb = lerp(brushColor.rgb, brushGrad2.rgb, t);
+            float a = lerp(brushColor.w, brushGrad2.w, t);   // c1.a→c2.a插值
+            // 通道模式 aMode(与dab一致): 2=A不勾强制不透明 1=仅勾A亮度转A
+            if (brushPad.w > 1.5) a = 1.0;
+            else if (brushPad.w > 0.5) a *= dot(rgb, float3(0.299, 0.587, 0.114));
+            // 选区强度
+            if (brushPad.x > 0.5) {
+                float2 uv = p * float2(brushDim.z, brushDim.w);
+                a *= selTex.Sample(selSamp, uv).a;
+            }
+            if (a < 0.003) discard;
+            return float4(rgb * a, a);   // 预乘输出(src-over混合: ONE/INV_SRC_ALPHA)
+        }
+
         // corner是[-1,1]归一化quad坐标, quad物理尺寸 = 2*(r+1)像素
         // 像素偏移(与CPU paintDot的dx,dy完全一致):
         float r = brushParams.x;          // brush radius in pixels

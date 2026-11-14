@@ -83,10 +83,32 @@ void yawElevToDir(float yawDeg, float elevDeg, float out[3]) {
     out[2] = cosf(yaw) * cosf(elev);
 }
 
+// Kasten-Young 气团 — 与 sky_common.hlsl skAirMass 严格同式 (#2675)
+float airMassKY(float cosZenith) {
+    float zDeg = acosf(clampf(cosZenith, -1.0f, 1.0f)) * 57.29578f;
+    float denom = cosZenith + 0.50572f * powf(fmaxf(96.07995f - zDeg, 1.5f), -1.6364f);
+    return 1.0f / fmaxf(denom, 0.02f);
+}
+
 } // namespace
 
 Params& params() { return g_params; }
 const State& state() { return g_state; }
+
+// ---- 大气同源标定 (常数与 sky_common.hlsl skTauAerosol/skPathCap 一致) ----
+float tauAerosol(float turbidity) {
+    return 0.030f * powf(fmaxf(turbidity, 0.0f), 1.3f);
+}
+// 地外天体能见度: 点源对比消光 τM×8 ×气团(封顶6.5) — 低仰角先熄, 浊度
+// 拉满(τM0.6)时 e^{-8·0.6·am}→全灭 (#12675 风主令)
+float astroVisibility(float turbidity, float dirY) {
+    float am = fminf(airMassKY(fmaxf(dirY, 0.02f)), 6.5f);
+    return expf(-tauAerosol(turbidity) * 8.0f * am);
+}
+// 浑浊对整体天空光照的衰减: 雾霾吸光压暗环境光 (turb2≈0.90 / 6≈0.48 / 10≈0.41)
+float hazeAmbientMul(float turbidity) {
+    return expf(-tauAerosol(turbidity) * 1.5f);
+}
 
 // 用户手设时刻唯一写入口: 持久化基线 + 运行钟同步 (autoCycle 立即从新时刻继续)
 void setTimeOfDay(float t) {
@@ -586,6 +608,9 @@ void frameUpdate(float dt) {
     float illum = sinf(3.14159265f * ph);
     illum *= illum;
     g_state.moonI = illum * smoothstepf(-0.08f, 0.06f, g_state.moonDir[1]);
+    // #12675 风主令: 月光受气溶胶消光 — 浊度拉满=浓雾月轮/月光全灭
+    // (云层月光照明/海洋月耀斑/天空月色抬升同源消费 g_state.moonI 自动熄灭)
+    g_state.moonI *= astroVisibility(p.turbidity, g_state.moonDir[1]);
     g_state.moonColor[0] = 0.62f * 0.25f;
     g_state.moonColor[1] = 0.72f * 0.25f;
     g_state.moonColor[2] = 1.00f * 0.25f;
@@ -657,6 +682,8 @@ void frameUpdate(float dt) {
         inten += g_state.flashScene * (2.6f + 1.6f * nightF);
         // 风暴压暗 (与天空同族, 略浅保持画面可读)
         float storm = 1.0f - stormF * 0.48f;
+        // #12675 风主令: 浑浊整体降低天空光照 (雾霾吸光压暗环境光)
+        float haze = hazeAmbientMul(p.turbidity);
         // 色相: 晨昏暖橙 × 夜间月光蓝, 闪光冷白 (两层lerp相乘再向闪白lerp,
         // 与 sceneLight 的 warmTint*nightTint→flash lerp 严格同式)
         float flashTint = g_state.flashScene * 0.35f;
@@ -668,7 +695,7 @@ void frameUpdate(float dt) {
             float night = 1.0f + (kNight[c] - 1.0f) * nightF * 0.85f;
             float tint = warm * night;
             tint += (kFlash[c] - tint) * flashTint;
-            float w = inten * storm * tint;
+            float w = inten * storm * haze * tint;
             g_state.partLight[c] = clampf(1.0f + (w - 1.0f) * p.lightInfluence, 0.0f, 4.0f);
         }
     }

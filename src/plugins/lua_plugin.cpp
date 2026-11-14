@@ -527,12 +527,48 @@ struct HttpJob {
     uint64_t id = 0;
     std::string method, url, postData;
     std::vector<std::pair<std::string, std::string>> headers;
+    bool isDir = false;     // v31: async directory listing job (explorer editor baseline)
+    std::string dir;
 };
 struct HttpJobResult {
     uint64_t id = 0;
     bool ok = false;
     std::string body, err;
 };
+
+// v31: async directory listing core — runs on the HTTP worker thread so a
+// slow dir scan (network/HDD, thousands of entries) never stalls the render
+// thread. g_host->list_files is thread-safe (cb_list_files → vfsListDir uses
+// local state + pack-internal mutex). Buffer protocol: stack 8K fast path →
+// single 2MB heap (sync binding l_list_files stays 64K..1M for parity).
+static bool listDirPerform(const std::string& dir, std::string& body, std::string& err) {
+    if (!g_host || !g_host->list_files) { err = "list_files not available"; return false; }
+    // 每次宿主回调都会全量重扫目录(vfsListDir 无缓存), 步数越少越好:
+    // stack 8K 快路径(小目录) → 一次 2MB 堆(百万条级以内), 共最多 2 次扫描。
+    auto t0 = std::chrono::steady_clock::now();
+    char stackBuf[8192];
+    int n = g_host->list_files(dir.c_str(), "*", stackBuf, sizeof(stackBuf));
+    if (n < 0) {
+        std::vector<char> heap(2 * 1024 * 1024);
+        n = g_host->list_files(dir.c_str(), "*", heap.data(), (int)heap.size());
+        if (n >= 0) body.assign(heap.data());
+    } else {
+        body.assign(stackBuf);
+    }
+    double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+    if (n >= 0) {
+        if (g_host && g_host->log)
+            g_host->log("[Lua] list_dir_async: %d entries, %.1f ms (%s)",
+                        n, ms, dir.c_str());
+        return true;
+    }
+    err = "directory listing failed or JSON > 2MB";
+    if (g_host && g_host->log)
+        g_host->log("[Lua] list_dir_async FAILED after %.1f ms: %s", ms, dir.c_str());
+    return false;
+}
+
 static std::deque<HttpJob> g_httpJobs;
 static std::mutex g_httpJobsMutex;
 static std::condition_variable g_httpJobsCV;
@@ -556,8 +592,11 @@ static void httpThreadFunc() {
         }
         HttpJobResult r;
         r.id = job.id;
-        r.ok = wininetPerform(job.method, job.url, job.postData, job.headers,
-                              10000, 20000, r.body, r.err);
+        if (job.isDir)
+            r.ok = listDirPerform(job.dir, r.body, r.err);
+        else
+            r.ok = wininetPerform(job.method, job.url, job.postData, job.headers,
+                                  10000, 20000, r.body, r.err);
         {std::lock_guard<std::mutex> lk(g_httpResultsMutex);
          g_httpResults.push_back(std::move(r));}
     }
@@ -574,6 +613,21 @@ static int l_http_async_start(lua_State* L) {
     const char* postData = luaL_optlstring(L, 3, "", &dataLen);
     job.postData.assign(postData ? postData : "", dataLen);
     job.headers = luaHeadersToVec(L, 4);
+    {std::lock_guard<std::mutex> lk(g_httpJobsMutex);
+     g_httpJobs.push_back(std::move(job));}
+    g_httpJobsCV.notify_one();
+    lua_pushinteger(L, (lua_Integer)job.id);
+    return 1;
+}
+
+// list_dir_async_start(dir) → job_id (v31: async directory listing)
+// Enqueued on the HTTP worker thread; result delivered to the waiting
+// coroutine through the same pump/dispatch path as async HTTP. Never blocks.
+static int l_list_dir_async_start(lua_State* L) {
+    HttpJob job;
+    job.id = g_httpNextJobId.fetch_add(1);
+    job.isDir = true;
+    job.dir = luaL_checkstring(L, 1);
     {std::lock_guard<std::mutex> lk(g_httpJobsMutex);
      g_httpJobs.push_back(std::move(job));}
     g_httpJobsCV.notify_one();
@@ -668,6 +722,14 @@ static const char* LUA_ASYNC_BOOTSTRAP =
 "  end\n"
 "  local job = fcc.http_async_start('POST', url, data, headers)\n"
 "  return fcc.__http_wait(job)\n"
+"end\n"
+"function fcc.list_files_async(dir)\n"
+"  if coroutine.running() == nil then\n"
+"    return nil, 'list_files_async must run inside fcc.async coroutine'\n"
+"  end\n"
+"  local job = fcc.list_dir_async_start(dir)\n"
+"  if not job then return nil, 'list_dir_async_start unavailable' end\n"
+"  return fcc.__http_wait(job)\n"
 "end\n";
 
 static void installAsyncBootstrap(lua_State* L) {
@@ -710,6 +772,7 @@ static int l_http_post(lua_State* L) {
 static int l_http_get(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
 static int l_http_post(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
 static int l_http_async_start(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
+static int l_list_dir_async_start(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "directory listing not supported on this platform"); return 2; }
 static void httpThreadFunc() {}
 static void pumpHttpResultsLocked(lua_State*) {}
 static void installHttpDispatcherFromGlobal(lua_State*) {}
@@ -745,6 +808,12 @@ static void installAsyncBootstrap(lua_State* L) {
     "  if coroutine.running() == nil then return nil, 'http_post_async must run inside fcc.async coroutine' end\n"
     "  local job = fcc.http_async_start('POST', url, data, headers)\n"
     "  if not job then return nil, 'HTTP not supported on this platform' end\n"
+    "  return fcc.__http_wait(job)\n"
+    "end\n"
+    "function fcc.list_files_async(dir)\n"
+    "  if coroutine.running() == nil then return nil, 'list_files_async must run inside fcc.async coroutine' end\n"
+    "  local job = fcc.list_dir_async_start(dir)\n"
+    "  if not job then return nil, 'list_dir_async_start unavailable' end\n"
     "  return fcc.__http_wait(job)\n"
     "end\n";
     int r = luaL_dostring(L, LUA_ASYNC_BOOTSTRAP);
@@ -4002,6 +4071,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"http_get",l_http_get},{"http_post",l_http_post},
     // v30: async HTTP (pure-Lua coroutines + dedicated HTTP thread)
     {"http_async_start",l_http_async_start},
+    {"list_dir_async_start",l_list_dir_async_start},
     {"read_file",l_read_file},{"write_file",l_write_file},{"file_exists",l_file_exists},
     {"file_stat",l_file_stat},
     {"read_music_tags",l_read_music_tags},

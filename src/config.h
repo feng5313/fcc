@@ -175,6 +175,11 @@ struct FccConfig {
     // 视频面板自动隐藏（false=默认始终显示，true=鼠标悬停时才显示）
     bool videoPanelAutoHide = false;
 
+    // (#2665风主令) 硬件直通 — mpv在插件vid窗内GPU直呈(硬解零拷贝), 宿主只挖洞;
+    // 右键菜单"视频控制"最后一项开关, 低性能硬件(集显级/无卡)默认开。
+    // 直通期仅支持90°整数倍旋转, 不支持任意角旋转与左右翻转。
+    bool hwDirect = false;
+
     // 音乐控制面板自动隐藏（false=默认不隐藏）
     bool musicPanelAutoHide = false;
     bool musicInfoBar = true;          // 音乐模式显示信息栏（默认显示）

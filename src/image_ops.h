@@ -68,8 +68,26 @@ void getZoomAnchor(double& outX, double& outY);
 /// 右键菜单"图片显示"子菜单与 original_size 快捷键(默认Y)共用入口
 void showOriginalSize();
 
+/// 全屏显示模式三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
+/// F键(toggle_fullscreen)与右键菜单"切换全屏"、双击(非音乐)共用入口。
+/// 音乐模式：baseW/baseH 直接落位到每帧宽度自愈的目标(musicCoverTargetWidth)，
+/// 全屏/原始尺寸居中(offset归零)，恢复模式回到保存的缩放与位置。
+void cycleDisplayMode();
+
+/// 音乐模式封面目标显示宽度（displayMode 感知，各封面尺寸自愈点共用：
+/// main_dx11.cpp syncDisplayOverrideToViewer/covAnimAdoptFrame、
+/// renderer.cpp applyMusicCoverSize）：
+/// displayMode==2 原始尺寸: 1:1 像素（texW，可超屏）
+/// displayMode==1 全屏: 等比适配屏幕（contain，旋转由渲染MVP处理）
+/// displayMode==0: 配置宽度 musicCoverDisplayWidth()（受屏宽上限约束）
+float musicCoverTargetWidth(int texW, int texH);
+
 /// 切换滚轮模式（缩放↔切图）
 void toggleWheelMode();
+
+/// (#2665风主令) 硬件直通开/关 — 右键菜单「视频控制」最后一项与键位action
+/// toggle_hw_direct 共用内核: config下发插件(initBegin裁定wid嵌入)+保位置重载
+void toggleHardwareDirect();
 
 /// 退出全屏/原始尺寸模式，切换到"当前尺寸"模式（displayMode→0）
 /// 保存当前位置和缩放作为恢复点。在拖拽/缩放交互时调用。

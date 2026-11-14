@@ -69,7 +69,10 @@ inline Vec3 lerp3(Vec3 a, Vec3 b, float t) {
     return {lerp1(a.x, b.x, t), lerp1(a.y, b.y, t), lerp1(a.z, b.z, t)};
 }
 
-// ---- sky_common.hlsl L136-140 skAirMass 同源 (Kasten-Young) ----
+inline Vec3 mulv(Vec3 a, Vec3 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
+inline Vec3 expv(Vec3 a) { return {expf(a.x), expf(a.y), expf(a.z)}; }
+
+// ---- sky_common.hlsl skAirMass 同源 (Kasten-Young) ----
 float skyAirMass(float cosZenith) {
     float zDeg = acosf(clamp11(cosZenith)) * kDegPerRad;
     float denom = cosZenith + 0.50572f * powf(fmaxf(96.07995f - zDeg, 1.5f),
@@ -77,22 +80,42 @@ float skyAirMass(float cosZenith) {
     return 1.0f / fmaxf(denom, 0.02f);
 }
 
-// ---- sky_common.hlsl L150-160 skSunTransmit 同源 ----
-Vec3 skySunTransmit(float sunDirY, float turbidity) {
-    float am = skyAirMass(sunDirY) / skyAirMass(1.0f);
-    float k = am * (0.35f + 0.22f * (turbidity - 1.0f));
-    Vec3 extinct = {expf(-0.085f * k * 1.4f), expf(-0.15f * k * 1.4f),
-                    expf(-0.28f * k * 1.4f)};
-    float duskAmt = 1.0f - sstep(0.06f, 0.50f, sunDirY);
-    float lum = dot3(extinct, v3(0.299f, 0.587f, 0.114f));
-    extinct.x = fmaxf(lum + (extinct.x - lum) * (1.0f + 0.7f * duskAmt), 0.0f);
-    extinct.y = fmaxf(lum + (extinct.y - lum) * (1.0f + 0.7f * duskAmt), 0.0f);
-    extinct.z = fmaxf(lum + (extinct.z - lum) * (1.0f + 0.7f * duskAmt), 0.0f);
-    float sunFall = sstep(-0.12f, 0.02f, sunDirY);
-    return mul(extinct, sunFall);
+// ---- sky_common.hlsl 大气常量 同源 (#2675/#12657 能量守恒单散射) ----
+constexpr Vec3 kTauRayleigh = {0.034f, 0.104f, 0.222f};   // 瑞利光学厚度/气团 λ⁻⁴
+constexpr float kTauAerosolK = 0.030f;                    // 浑浊度→气溶胶OD 幂律系数
+constexpr float kTauAerosolPow = 1.3f;                    // 2≈洁净0.07/6≈霾0.49/10≈浓浊1.2
+constexpr float kOmegaMin = 0.45f;                        // 单次散射反照率下限 (脏霾吸光压暗)
+constexpr float kOmegaMax = 0.75f;                        // 上限 (浊雾端略升=灰白雾幕感)
+constexpr Vec3 kRayleighTint = {0.041f, 0.163f, 1.0f};    // 分子散射天光色度
+constexpr Vec3 kAerosolTint = {1.0f, 0.98f, 0.94f};       // 气溶胶雾霭色度
+constexpr float kRayleighGain = 0.877f;
+constexpr float kAerosolGain = 0.30f;
+constexpr float kAerosolMulti = 2.5f;                     // 多散射填充上限 (有界)
+constexpr float kPathCap = 6.5f;
+constexpr float kSkyGain = 0.60f;
+
+inline float tauAerosol(float turbidity) {
+    return kTauAerosolK * powf(fmaxf(turbidity, 0.0f), kTauAerosolPow);
+}
+inline Vec3 tauVec(float tm, float dist) {
+    return v3(-(kTauRayleigh.x + tm) * dist, -(kTauRayleigh.y + tm) * dist,
+              -(kTauRayleigh.z + tm) * dist);
 }
 
-// ---- sky_common.hlsl L164-219 skSkyRadiance 同源 ----
+// ---- sky_common.hlsl skSunTransmit 同源 ----
+Vec3 skySunTransmit(float sunDirY, float turbidity) {
+    float tm = tauAerosol(turbidity);
+    Vec3 trans = expv(tauVec(tm, skyAirMass(sunDirY)));
+    float duskAmt = 1.0f - sstep(0.06f, 0.50f, sunDirY);
+    float lum = dot3(trans, v3(0.299f, 0.587f, 0.114f));
+    float boost = 1.0f + 0.7f * duskAmt;
+    trans.x = fmaxf(lum + (trans.x - lum) * boost, 0.0f);
+    trans.y = fmaxf(lum + (trans.y - lum) * boost, 0.0f);
+    trans.z = fmaxf(lum + (trans.z - lum) * boost, 0.0f);
+    return mul(trans, sstep(-0.12f, 0.02f, sunDirY));   // 太阳落下→归零
+}
+
+// ---- sky_common.hlsl skSkyRadiance 同源 ----
 Vec3 skyRadiance(Vec3 rd, Vec3 sunDir, float turbidity, float moonI,
                  Vec3 moonCol) {
     float up = rd.y;
@@ -100,50 +123,68 @@ Vec3 skyRadiance(Vec3 rd, Vec3 sunDir, float turbidity, float moonI,
     float dayF = sstep(-0.10f, 0.14f, sunElev);
     float duskF = expf(-fabsf(sunElev) * 5.5f);
     float twiF = sstep(-0.28f, -0.02f, sunElev) * (1.0f - dayF);
+    float cosSun = dot3(rd, sunDir);
+    float tm = tauAerosol(turbidity);
+    float beta = (kTauRayleigh.x + kTauRayleigh.y + kTauRayleigh.z) / 3.0f + tm;
+    float omega = lerp1(kOmegaMin, kOmegaMax, clamp01(turbidity / 10.0f));
 
-    Vec3 zenDay = v3(0.036f, 0.105f, 0.42f);
-    Vec3 horDay = v3(0.36f, 0.52f, 0.88f);
+    // 白天单散射场 (#12657 能量守恒): 总消光入射 + 饱和列深积分 + 同约定米氏相位
+    float mv = fminf(skyAirMass(up), kPathCap);
+    float amS = skyAirMass(fmaxf(sunElev, 0.02f));
+    Vec3 inc = expv(tauVec(tm, amS));                       // 直射光束 (总消光)
+    Vec3 midR = expv(tauVec(tm, (amS + mv) * 0.5f));        // 散射点→眼 (总消光)
+    float colM = (1.0f - expf(-beta * mv)) / fmaxf(beta, 1e-4f);  // 列深积分(饱和)
+    float phaseR = 0.75f * (1.0f + cosSun * cosSun);
+    float gM = 0.76f;
+    float phaseM = (1.0f - gM * gM)
+                 / (4.0f * powf(fmaxf(1.0f + gM * gM - 2.0f * gM * cosSun,
+                                      1e-3f), 1.5f));
+    float fill = 1.0f + kAerosolMulti * (1.0f - expf(-beta * mv));
+    float sigM = omega * tm;                                // 散射系数 (吸收1-ω)
+    // #12672 多散射各向同性化: τM>0.12 雾幕完全各向同性 (不绑定太阳方位)
+    float isoT = clamp01(tm / 0.12f);
+    float phaseV = lerp1(phaseM, 1.0f, isoT);
+    Vec3 field = add(mul(mulv(mulv(kRayleighTint, inc), midR),
+                         kRayleighGain * mv * phaseR),
+                     mul(mulv(kAerosolTint, inc),
+                         kAerosolGain * sigM * colM * phaseV * fill));
+
     Vec3 zenNight = v3(0.0022f, 0.0045f, 0.011f);
     Vec3 horNight = v3(0.010f, 0.017f, 0.036f);
-    Vec3 horDusk = v3(1.00f, 0.32f, 0.07f);
     Vec3 zenDusk = v3(0.10f, 0.10f, 0.26f);
+    Vec3 horDusk = v3(1.00f, 0.32f, 0.07f);
+    float gd = expf(-fmaxf(up, 0.0f) * 4.5f);
+    Vec3 col = lerp3(lerp3(horNight, zenNight, clamp01(up * 3.0f)), field, dayF);
+    col = lerp3(col, lerp3(zenDusk, horDusk, gd), duskF * 0.85f);
+    col = lerp3(col, add(mul(col, 0.55f), v3(0.10f, 0.07f, 0.12f)), twiF * 0.5f);
 
-    Vec3 zen = lerp3(zenNight, zenDay, dayF);
-    Vec3 hor = lerp3(horNight, horDay, dayF);
-    zen = lerp3(zen, zenDusk, duskF * 0.75f);
-    hor = lerp3(hor, horDusk, duskF * 0.9f);
-    hor = lerp3(hor, add(mul(hor, 0.55f), v3(0.10f, 0.07f, 0.12f)), twiF * 0.6f);
-
-    float hz = clamp01((turbidity - 0.8f) / 9.2f);
-    hor = lerp3(hor, mul(v3(0.72f, 0.74f, 0.75f),
-                         lerp1(1.0f, 0.45f, dayF * 0.0f + 1.0f) *
-                             (0.25f + 0.75f * dayF)),
-                hz * 0.55f);
-    zen = lerp3(zen, add(mul(zen, 0.6f), mul(v3(0.10f, 0.11f, 0.13f), dayF)),
-                hz * 0.45f);
-
-    float kGrad = lerp1(5.0f, 2.6f, hz) * lerp1(1.0f, 0.55f, duskF);
-    float g = expf(-fmaxf(up, 0.0f) * kGrad);
-    Vec3 col = lerp3(zen, hor, g);
-
-    float cosSun = dot3(rd, sunDir);
-    float mieAmt = lerp1(0.25f, 1.0f, duskF) * lerp1(1.0f, 2.2f, hz);
-    Vec3 sunTint = skySunTransmit(sunElev, turbidity);
     float ang = acosf(clamp11(cosSun));
+    float mieAmt = lerp1(0.25f, 1.0f, duskF) *
+                   lerp1(1.0f, 1.25f, clamp01(turbidity / 10.0f));
+    Vec3 sunTint = skySunTransmit(sunElev, turbidity);
     float sunDisk = powf(clamp01(cosSun), 5120.0f) * 1.6f;
     float glow = expf(-ang * 60.0f) * 0.10f +
                  1.0f / (0.02f + ang * 55.0f) * 0.0006f;
-    Vec3 mie = mul(sunTint, (sunDisk + glow) * mieAmt * dayF * (0.35f + 0.65f * g));
-    col = add(col, mie);
+    col = add(col, mul(sunTint, (sunDisk + glow) * mieAmt * dayF *
+                                (0.35f + 0.65f * gd)));
 
-    Vec3 moon = mul(moonCol,
-                    moonI * powf(clamp01(cosSun * 0.5f + 0.5f), 5.0f) * 0.06f *
-                        (1.0f - dayF));
-    col = add(col, moon);
+    col = add(col, mul(moonCol, moonI * powf(clamp01(cosSun * 0.5f + 0.5f),
+                                             5.0f) * 0.06f * (1.0f - dayF)));
 
     float below = sstep(0.0f, -0.18f, up);
-    col = lerp3(col, mul(hor, lerp1(0.65f, 0.30f, hz)), below * 0.85f);
-    return col;
+    if (below > 0.0f) {
+        float mvH = fminf(skyAirMass(0.02f), kPathCap);
+        Vec3 hR = expv(tauVec(tm, (amS + mvH) * 0.5f));
+        float colH = (1.0f - expf(-beta * mvH)) / fmaxf(beta, 1e-4f);
+        float fillH = 1.0f + kAerosolMulti * (1.0f - expf(-beta * mvH));
+        Vec3 horF = add(mul(mulv(mulv(kRayleighTint, inc), hR),
+                            kRayleighGain * mvH * phaseR),
+                        mul(mulv(kAerosolTint, inc),
+                            kAerosolGain * sigM * colH * phaseV * fillH));
+        col = lerp3(col, mul(horF, lerp1(0.65f, 0.30f, clamp01(tm / 0.5f))),
+                    below * 0.85f);
+    }
+    return mul(col, kSkyGain);
 }
 
 // D3D cubemap面基向量 (与GPU版 kBasis 同表)

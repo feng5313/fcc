@@ -23,6 +23,9 @@
 #include "main_dispatch.h"         // mainThreadPost(UI状态写路由主线程)
 #include "adaptive_quality.h"      // aq::mode/effectsDisabled (#2180 特效级别env)
 #include "media_api.h"             // #2654 media::estimatedFps()/contentFps() env键
+#include "photo_editor/editor.h"   // #2678 editor::g_cursorState/isEditorActive(光标跟随env诊断)
+#include "platform_time.h"         // #2678 platformGetTime(光标滞后ms)
+#include "imgui.h"                 // #2678 ImGui::GetIO().MousePos(光标坐标源对照)
 #include <cstdio>   // (#2354) snprintf (gpuMs键名)
 #include <set>
 #include <vector>
@@ -374,6 +377,50 @@ void Env::initBuiltins() {
     registerBool("viewer.imageHidden", [] { return g_viewer.imageHidden; },
                  [](bool v) { fcc::mainThreadPost([v] { setImageHidden(v); }); },
                  "图片隐藏(true=图片与阴影不绘制, 仅剩信息栏作恢复入口)");
+    // ---- 鼠标/画笔光标跟随诊断 (#2678风主令: 光标是否实时跟随真实鼠标) ----
+    // 权威三方对照: 真实鼠标(消息泵) / ImGui已消费坐标(编辑器光标坐标源) /
+    // 光标最后一次实际绘制时刻 → cursorStaleMs=画面滞后, cursorX/Y vs ioMouse=位置偏差
+    registerBool("editor.active", [] { return editor::isEditorActive(); }, nullptr,
+                 "图片编辑器是否激活");
+    registerBool("editor.cursorActive", [] { return editor::g_cursorState.active; },
+                 nullptr, "画笔/橡皮反色光标是否显示");
+    registerFloat("editor.cursorX", [] { return (double)editor::g_cursorState.sx; },
+                  nullptr, "光标绘制屏幕坐标X");
+    registerFloat("editor.cursorY", [] { return (double)editor::g_cursorState.sy; },
+                  nullptr, "光标绘制屏幕坐标Y");
+    registerFloat("editor.cursorRadius", [] { return (double)editor::g_cursorState.radius; },
+                  nullptr, "光标半径(屏幕像素)");
+    registerFloat("editor.cursorDrawT", [] { return editor::g_cursorState.drawT; },
+                  nullptr, "光标最后一次实际绘制时刻(s, platformGetTime)");
+    registerFloat("editor.cursorStaleMs", [] {
+        double t = editor::g_cursorState.drawT;
+        return t <= 0.0 ? -1.0 : (platformGetTime() - t) * 1000.0;
+    }, nullptr, "光标画面滞后毫秒(now−最后绘制时刻)");
+    registerFloat("editor.cursorMoveT", [] { return editor::g_cursorState.moveT; },
+                  nullptr, "光标坐标最后一次被鼠标消息更新的时刻(s)");
+    registerFloat("editor.followLagMs", [] {
+        // 跟手滞后: 绘制时刻 − 坐标更新时刻 (≈0 表示逐鼠标消息即画)
+        double d = editor::g_cursorState.drawT, m = editor::g_cursorState.moveT;
+        return (d <= 0.0 || m <= 0.0) ? -1.0 : (d - m) * 1000.0;
+    }, nullptr, "光标绘制相对鼠标消息的滞后毫秒");
+    registerFloat("editor.cursorDrawCount", [] {
+        return (double)editor::g_cursorState.drawCount;
+    }, nullptr, "光标累计绘制帧数(除以时间得上屏率)");
+    registerBool("editor.baseFullPending", [] {
+        return editor::editorCtx().baseFullPending;
+    }, nullptr, "底图全量像素是否仍在后台补齐");
+    registerFloat("viewer.lastMouseX", [] { return g_viewer.lastMouseX; }, nullptr,
+                  "消息泵采到的真实鼠标屏幕坐标X");
+    registerFloat("viewer.lastMouseY", [] { return g_viewer.lastMouseY; }, nullptr,
+                  "消息泵采到的真实鼠标屏幕坐标Y");
+    registerFloat("app.ioMouseX", [] {
+        if (!ImGui::GetCurrentContext()) return -1.0;
+        return (double)ImGui::GetIO().MousePos.x;
+    }, nullptr, "ImGui已消费的鼠标坐标X(编辑器光标坐标源, -1=无上下文)");
+    registerFloat("app.ioMouseY", [] {
+        if (!ImGui::GetCurrentContext()) return -1.0;
+        return (double)ImGui::GetIO().MousePos.y;
+    }, nullptr, "ImGui已消费的鼠标坐标Y(编辑器光标坐标源, -1=无上下文)");
     // 图片显示区域(屏幕像素, 左上原点) — 供 /screenshot 默认截取
     // 与 platform_win32.cpp 命中区域同源公式(旋转包围盒, 无阴影), clamp 屏内
     registerField("viewer.imgRect", "json", true, [](JsonRef& out) {

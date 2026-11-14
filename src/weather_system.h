@@ -52,7 +52,7 @@ struct Params {
     float snowAmount = 1.0f;       // (保留) 降雪密度倍率
 
     // ── 大气 ──
-    float turbidity = 2.0f;        // 浑浊度 0~10 (0纯瑞利湛蓝 #9677; 2 晴空 6 霾 10 浓雾)
+    float turbidity = 0.0f;        // 浑浊度 0~10 (默认0=纯瑞利湛蓝; 6 霾 10 浓雾)
     float fogDensity = 0.15f;      // 地平线雾 0~1
 
     // ── 体积云 ──
@@ -172,6 +172,15 @@ Params& params();
 void clampWaveCoupling();
 // 每帧派生状态
 const State& state();
+
+// ---- 大气同源标定 (与 sky_common.hlsl skTauAerosol/skAirMass 常数一致) ----
+// 气溶胶光学厚度 τM = 0.030·turbidity^1.3 (turb0=0 纯瑞利湛蓝)
+float tauAerosol(float turbidity);
+// 地外天体(星/月/流星)能见度: exp(-8·τM·气团(dirY)) — 浊度拉满=浓雾全灭
+// (#12675 风主令: 微星/星座/银河/行星/月亮/流星在浓雾中不可见)
+float astroVisibility(float turbidity, float dirY);
+// 浑浊对整体天空光照的衰减 (粒子/图片光照共用): exp(-1.5·τM)
+float hazeAmbientMul(float turbidity);
 
 // 用户手设时刻唯一写入口: 写 params().timeOfDay(持久化基线) + 同步运行钟
 // (autoCycle 开启时天空立即跳到新时刻继续循环; 面板滑条/env/lua 均走此口)

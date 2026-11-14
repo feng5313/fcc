@@ -120,6 +120,9 @@ private:
 };
 
 void pushHistorySnapshot();
+// (#2678) 无冲刷核心版: 异步笔画回读完成路径专用(公共版=先flush再core;
+// flush内部再调公共版会无限递归)
+void pushHistorySnapshotCore();
 bool undoHistory();
 bool redoHistory();
 bool canUndo();

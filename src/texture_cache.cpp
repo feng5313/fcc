@@ -14,6 +14,8 @@
 
 #include <atomic>   // getMemoryBudget 节流缓存
 #include <chrono>
+#include <map>      // (#2678) g_quickInFlight 时间戳
+#include "platform_time.h"  // (#2678) platformGetTime 超龄判定
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"   // (#2345) dx11AdapterDedicatedVram 轻量VRAM预算取数
@@ -97,6 +99,11 @@ bool s_uploadWorkerStarted = false;
 // poll；poll 被恢复调用的第一时间开门唤醒 worker。交互期间 Intel 驱动队列
 // 归渲染独占，大纹理 DMA 排到松手后进行（需求原文优先级）。
 std::atomic<bool> s_uploadGate{false};
+// (#2678) worker 挂死毒化：state3 job 运行超时 = worker 卡死在驱动调用内
+// (UpdateSubresource/Flush 无超时保护, 10s EVENT 超时在其后永不触发;
+// xin UHD620 铁证: 微基准 probe 通过但真实连切 burst 下永久挂死)。
+// 毒化后新 job 一律走主线程有界分块(state6), worker 线程弃置。
+std::atomic<bool> s_workerPoisoned{false};
 
 void uploadWorkerLoop() {
     for (;;) {
@@ -476,6 +483,22 @@ int uploadCapDim() {
     return cap;
 }
 
+// (#2678) 出图/预载快速档 = 屏幕短边×0.8 — DCT精确档位选择下落进"长边≥该值"
+// 的最大缩放档(7008x4672→1/4档≈350ms, 旧uploadCapDim 4096口径撞1/1全量1.66s)。
+// 先行图与预加载共用本口径; 最终清晰度由 hi-res 升级(缓存<uploadCapDim触发)补。
+int displayQuickDim() {
+    int screenMin = (int)std::min(g_viewer.screenW, g_viewer.screenH);
+    if (screenMin <= 0) screenMin = 1080;
+    int dim = screenMin * 8 / 10;
+    if (dim < 512) dim = 512;
+    return dim;
+}
+
+// (#2678) 预加载暂停门控 — 主循环每帧写pending在飞状态; worker挂起消费。
+static std::atomic<bool> s_preloadPaused{false};
+void setPreloadPaused(bool paused) { s_preloadPaused.store(paused); }
+bool preloadPaused() { return s_preloadPaused.load(); }
+
 // ===== 大纹理延后上传（#2351 弱 GPU 主线程防卡顿）=====
 // Intel 核显驱动对带初始数据的 CreateTexture2D / DEFAULT 纹理
 // UpdateSubresource 做同步 staging 拷贝，40MB 纹理实测阻塞主线程
@@ -505,6 +528,8 @@ GLTexture startChunkedUpload(const std::string& path, const PixelData& pd,
 #ifdef FCC_USE_DX11
     mainChunk = !render::g_backend->uploadSupportsWorkerThread();
 #endif
+    // (#2678) worker毒化(驱动层挂死实证)后新job一律主线程分块
+    if (!mainChunk && s_workerPoisoned.load()) mainChunk = true;
     if (!mainChunk && !render::g_backend->uploadSupportsWorkerThread()) return {};
     if (!mainChunk) ensureUploadWorker();
     auto j = std::make_shared<ChunkedTexJob>();
@@ -549,10 +574,28 @@ void pollChunkedTextureUploads() {
         std::lock_guard<std::mutex> lk(s_chunkMu);
         if (s_chunkJobs.empty()) return;
         for (auto& j : s_chunkJobs) {
+            // (#2678) worker挂死看门狗: state3运行>3s=驱动内挂死, 毒化worker
+            // 并放弃本job(worker线程可能永不归; 若归来改写state=1, 条目已出表
+            // 无消费方, 幂等安全)。挂死后该pending的2s同步兜底闸同步放行。
+            if (j->state == 3 &&
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - j->tStart).count() > 3000.0) {
+                if (!s_workerPoisoned.exchange(true))
+                    dbgPrint("[纹理上传] worker在驱动层挂死(job %s 运行>3s无应答) "
+                             "→ 毒化, 后续job转主线程有界分块\n",
+                             j->path.c_str());
+                j->state = 2;
+            }
             if (j->state == 0 &&
                 j->path != g_viewer.currentSource &&
                 j->path != g_viewer.pendingImagePath) {
                 j->state = 2;   // 取消未认领的半成品
+            }
+            // (#2678) 毒化后积压的state0 job → 主线程分块接力
+            if (s_workerPoisoned.load() && j->state == 0) {
+                j->state = 6;
+                j->handle = 0;
+                j->nextRow = 0;
             }
             if (j->state == 4) {
                 // (#2354) worker失败 — 落地112行注释宣称的"主线程poll回退
@@ -614,8 +657,9 @@ void pollChunkedTextureUploads() {
     // 全图=Intel驱动同步staging拷贝数百ms尖峰。
     // (#2606) 单块与帧预算改自适应: 旧固定2MB/帧需23+帧传4096x2730(44.7MB),
     // 最好380ms、忙帧实测1713ms(xin UHD620铁证)=切图等全量上传才显示的主因。
-    // 现单块4MB、每帧所有job累计驱动耗时≤kMainChunkMsBudget即停(首块必传
-    // 保证进展): 快驱动1-3帧传完(~50-150ms出图), 慢驱动退化为旧行为, 尖峰有界。
+    // (#2678风主令·交互优先) 预算按"是否用户最新指向的图"分档：pending 目标
+    // 每帧尽力推完(≤32ms, 单帧硬上限40ms) = 指向即出图；已显示图的后台高清
+    // 升级仅 4ms/帧让路。首块必传保证进展，快驱动1-2帧出图、慢驱动尖峰有界。
     // 仅主线程 touch 本分支字段(worker线程不认领state6, 无锁竞争)。
     {
         std::vector<std::shared_ptr<ChunkedTexJob>> mine;
@@ -624,9 +668,11 @@ void pollChunkedTextureUploads() {
             for (auto& j : s_chunkJobs)
                 if (j->state == 6) mine.push_back(j);
         }
-        const double kMainChunkMsBudget = 6.0;             // 每帧驱动耗时上限(所有job共享)
+        const double kBgChunkMsBudget = 4.0;          // 后台高清升级：每帧让路预算
+        const double kTargetChunkMsBudget = 32.0;     // 最新指向图：本帧尽力推完
+        const double kFrameChunkHardCap = 40.0;       // 单帧驱动上传总耗时硬上限
         const size_t kMainChunkBytes = 4u * 1024 * 1024;   // 单块上限4MB
-        double spentMs = 0.0;
+        double frameSpent = 0.0;
         for (auto& j : mine) {
             // 观众已切走 → 取消(纹理经retire隔帧释放, 安全)
             if (j->path != g_viewer.currentSource &&
@@ -639,9 +685,12 @@ void pollChunkedTextureUploads() {
                 j->handle = render::g_backend->createEmptyTexture(j->w, j->h);
                 if (j->handle == render::INVALID_TEX) continue;   // 下帧重试
             }
+            const bool isTarget = (j->path == g_viewer.pendingImagePath);
+            const double jobBudget = isTarget ? kTargetChunkMsBudget : kBgChunkMsBudget;
             const size_t rowBytes = (size_t)j->w * 4;
             const uint8_t* srcBase = j->pixels->data();
-            while (j->nextRow < j->h && spentMs < kMainChunkMsBudget) {
+            double jobSpent = 0.0;
+            while (j->nextRow < j->h && jobSpent < jobBudget && frameSpent < kFrameChunkHardCap) {
                 int rows = (int)(kMainChunkBytes / rowBytes);
                 if (rows > j->h - j->nextRow) rows = j->h - j->nextRow;
                 if (rows < 1) rows = 1;
@@ -649,8 +698,10 @@ void pollChunkedTextureUploads() {
                 render::g_backend->updateTextureSubData(
                     j->handle, srcBase + (size_t)j->nextRow * rowBytes,
                     0, j->nextRow, j->w, rows);
-                spentMs += std::chrono::duration<double, std::milli>(
-                               std::chrono::steady_clock::now() - tC0).count();
+                double ms = std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - tC0).count();
+                jobSpent += ms;
+                frameSpent += ms;
                 j->nextRow += rows;
             }
             if (j->nextRow >= j->h) {   // 完成: 登记缓存(与收养路径一致)
@@ -671,8 +722,10 @@ void pollChunkedTextureUploads() {
                 double ms = std::chrono::duration<double, std::milli>(
                                 std::chrono::steady_clock::now() - j->tStart)
                                 .count();
-                dbgPrint("[纹理上传/主线程分块] 完成: %s %dx%d 全程%.0fms (自适应分块: 单块≤4MB, 帧预算%.0fms)\n",
-                         j->path.c_str(), t.w, t.h, ms, kMainChunkMsBudget);
+                dbgPrint("[纹理上传/主线程分块] 完成: %s %dx%d 全程%.0fms (单块≤4MB, "
+                         "目标帧预算%.0fms/后台%.0fms)\n",
+                         j->path.c_str(), t.w, t.h, ms,
+                         kTargetChunkMsBudget, kBgChunkMsBudget);
                 std::lock_guard<std::mutex> lk(s_chunkMu);
                 s_chunkPaths.erase(j->path);
                 j->state = 5;   // 终结 → 下方清理回收(handle 已转入缓存池)
@@ -688,6 +741,11 @@ void pollChunkedTextureUploads() {
                 // cancelled 但 worker 已产出 → 后端释放共享条目
                 if (st == 2 && s_chunkJobs[i]->doneTex && render::g_backend)
                     render::g_backend->releaseWorkerHandle(s_chunkJobs[i]->doneTex);
+                // (#2678) 终结必须同步摘路径: 旧实现仅完成路径(628/695)摘,
+                // 被573取消的条目出表后 s_chunkPaths 残留 →
+                // chunkedUploadInFlight 永true → 回切该图时挂pending无job
+                // + 2s兜底被闸死 → 画面永久冻结(隐性冻结路径)。
+                s_chunkPaths.erase(s_chunkJobs[i]->path);
                 s_chunkJobs.erase(s_chunkJobs.begin() + (long)i);
             } else {
                 ++i;
@@ -698,6 +756,19 @@ void pollChunkedTextureUploads() {
 
 bool chunkedUploadInFlight(const std::string& path) {
     return s_chunkPaths.count(path) > 0;
+}
+
+// (#2678) 上传job停滞判定 — pending 2s同步兜底的放行条件:
+// job存在且处于无进展态(state0积压/state3驱动内挂死)超过staleSec。
+// state6主线程分块每帧有界推进(42MB≈180ms), 不算停滞。
+bool uploadJobStalled(const std::string& path, double staleSec) {
+    std::lock_guard<std::mutex> lk(s_chunkMu);
+    for (auto& j : s_chunkJobs)
+        if (j->path == path && (j->state == 0 || j->state == 3))
+            return std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - j->tStart).count()
+                   > staleSec * 1000.0;
+    return false;
 }
 
 static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
@@ -936,15 +1007,17 @@ static std::mutex g_hiResInFlightMutex;
 // 工作线程: decodeFileQuick 解码屏幕尺寸缩略图 → 写入 g_pixelCache
 // 主线程: pending handler 调用 loadTexture(pendingImagePath) 触发 GL 上传 + 切图
 // (loadTexture 内部 uploadPixelData 是 GL 调用, 必须在主线程)
-static std::set<std::string> g_quickInFlight;  // 防止重复入队
+static std::map<std::string, double> g_quickInFlight;  // path→入队时刻(#2678超时判定)
 static std::mutex g_quickInFlightMutex;
+static std::atomic<int> g_quickThreadsLive{0}; // (#2678) quick线程并发上限
+static constexpr int kQuickMaxThreads = 4;     // 弱核显机器防解码风暴(CPU饱和饿死主线程)
 
 // 记录 quick 出图（屏幕尺寸缩略图）的全局时间戳，
 // 用于 pollHiResUpgrade 判断 hi-res 升级是否紧随 quick（决定是否抑制 rebuild）
 static double g_lastQuickShowTime = 0.0;
 void markQuickShowTime(double t) { g_lastQuickShowTime = t; }
 
-void enqueueQuickDecode(const std::string& path, int maxDim) {
+void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
     if (path.empty()) return;
     if (maxDim <= 0) return;
     if (path.substr(0, 10) == "embedded:/") return;
@@ -962,10 +1035,33 @@ void enqueueQuickDecode(const std::string& path, int maxDim) {
     {
         std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
         if (g_quickInFlight.count(path)) return;  // 已在解码
-        g_quickInFlight.insert(path);
+        // (#2678) 并发上限: 快速连切(3868张目录)会为每个跳过的中间图开线程,
+        // 全核解码风暴让主线程消息泵饿死=交互卡死。超限时仅"当前查看图"
+        // 强制入队(顶掉计数为它腾位由上限检查放行), 其余丢弃 — 预加载器
+        // /hi-res 会在用户停留时补齐。
+        if (g_quickThreadsLive.load(std::memory_order_relaxed) >= kQuickMaxThreads &&
+            path != g_viewer.pendingImagePath)
+            return;
+        g_quickInFlight[path] = platformGetTime();  // (#2678) 记入队时刻: 超时判定用
     }
 
-    std::thread([path, maxDim]() {
+    ++g_quickThreadsLive;
+    std::thread([path, maxDim, interactive]() {
+        struct QuickLiveDec { ~QuickLiveDec() { --g_quickThreadsLive; } } _liveDec;
+#ifdef _WIN32
+        // (#2678风主令·交互优先) 用户指向的图按常规优先级解码(与主线程同级,
+        // 第一时间吃CPU)；后台邻居预读/被跳过的目标 BELOW_NORMAL 让路。
+        SetThreadPriority(GetCurrentThread(),
+                          interactive ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+        // (#2678) 连切抢占: 非交互目标若已被更新的指向取代 → 放弃解码，
+        // 陈旧工作不占 CPU/驱动队列（最新内容才是唯一优先级）。
+        if (!interactive && g_viewer.pendingImagePath != path &&
+            g_viewer.currentSource != path) {
+            std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+            g_quickInFlight.erase(path);
+            return;
+        }
         double tStart = 0;
 #ifdef _WIN32
         LARGE_INTEGER f, c1, c2;
@@ -1038,6 +1134,46 @@ bool quickDecodeInFlight(const std::string& path) {
     return g_decoding.count(path) > 0;
 }
 
+// (#2678) quick解码超龄 — pending 2s兜底被 inFlight 无限压制会让"永不
+// 显示"固化(quick线程卡在慢盘IO/极端竞争时)。入队超过 maxAgeSec 视同
+// 卡死, 调用方(主循环兜底)不再等待, 直接同步兜底解码。
+bool quickDecodeStale(const std::string& path, double maxAgeSec) {
+    std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+    auto it = g_quickInFlight.find(path);
+    if (it == g_quickInFlight.end()) return false;
+    return platformGetTime() - it->second > maxAgeSec;
+}
+
+// (#2678风主令·交互优先) 切图作废陈旧在飞工作 — 驱动队列与CPU只服务用户最新
+// 指向的图：其余路径的分块上传 job 就地取消(state6 已建纹理销毁)，后台高清
+// 升级请求丢弃。quick 解码线程自行按 pending/current 判定放弃(见 enqueue)。
+void abortStaleInteractiveLoads(const std::string& targetPath) {
+    {
+        std::lock_guard<std::mutex> lk(s_chunkMu);
+        for (auto& j : s_chunkJobs) {
+            if (j->path == targetPath) continue;
+            if (j->state == 0 || j->state == 3) {
+                j->state = 2;   // worker 完成后自行释放产物
+            } else if (j->state == 6) {
+                if (j->handle && render::g_backend) {
+                    render::g_backend->destroyTexture(j->handle);
+                    j->handle = 0;
+                }
+                j->state = 5;   // poll 清理段回收 + 摘 s_chunkPaths
+            } else if (j->state == 1) {
+                if (j->doneTex && render::g_backend)
+                    render::g_backend->releaseWorkerHandle(j->doneTex);
+                j->state = 5;
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
+    for (auto it = g_pendingHiResUpgrade.begin(); it != g_pendingHiResUpgrade.end();) {
+        if (*it == targetPath) ++it;
+        else it = g_pendingHiResUpgrade.erase(it);
+    }
+}
+
 void enqueueHiResUpgrade(const std::string& path) {
     if (path.empty()) return;
     // 内嵌图片不需要升级
@@ -1071,6 +1207,17 @@ void enqueueHiResUpgrade(const std::string& path) {
     }
 
     std::thread([path, cap]() {
+#ifdef _WIN32
+        // (#2678风主令) 后台全量升级解码 = 最低优先级：交互出图(quick/主线程
+        // 上传/消息泵)永远先吃CPU；xin实锤解码风暴饿死主线程(pres 200-460ms丢消息)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#endif
+        // (#2678) 用户已切走 → 本次升级纯属陈旧劳动，放弃
+        if (g_viewer.currentSource != path && g_viewer.pendingImagePath != path) {
+            std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+            g_hiResInFlight.erase(path);
+            return;
+        }
         // 与 quick/preloader 交叉去重(g_decoding): 在飞则本次升级放弃
         {
             std::lock_guard<std::mutex> lk(g_decodingMutex);

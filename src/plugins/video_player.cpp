@@ -120,6 +120,7 @@ static bool vpIsIntelGpu() {
     return s_intel;
 }
 
+
 // (#2608) GL跨卡判定跨进程持久化 — 跨卡机(GL默认卡≠宿主D3D卡)上 lite-GL
 // 创建+探测实测 ~0.5s 且结论恒定(interop恒不可用), 每进程每次都付纯浪费。
 // 键=系统适配器集(LUID/VID/DID 按LUID排序), 换卡/增删显卡自动失效重探,
@@ -309,9 +310,62 @@ static size_t processWorkingSetBytes() { return 0; }
 }
 #endif
 
+// (#2665风主令) 硬件直通开关 — 宿主config(右键菜单·视频控制最后一项, 低性能硬件
+// 默认开)经 vp_set_direct_default 下发进程级默认: 1=开 0=关 -1=未下发(回落集显
+// 启发式); env(FCC_WID_EMBED/FCC_NO_WID)仅作诊断逃生门, config优先。
+static std::atomic<int> s_directDefault{-1};
+
+void VideoPlayer::setDirectDefault(bool on) {
+    s_directDefault.store(on ? 1 : 0, std::memory_order_release);
+#ifdef _WIN32
+    videoGpuLog("[视频] #2665 硬件直通透电: %d (进程级默认)\n", on ? 1 : 0);
+#endif
+}
+
+// (#2665根修) 直通切换=重建播放器走首航路径(异步) — 运行时libmpv↔gpu切换已被
+// 帧序列证实输出链中毒(只出首帧后永久冻结, 0.36.8对照实验铁证), 故开关直通一律
+// shutdown+init(首航原生wid)+保位置重载。**异步两阶段**: 同步版阻塞主线程25-35s
+// =风主实测"点击无效+黑屏冻结"的真凶 — 本函数只做快段(shutdown~1s+initBegin
+// 毫秒级, mpv_initialize走后台线程), 慢段(initFinish)由宿主主循环
+// tryCompletePendingVideo状态机轮询完成, 完成钩子(initFinish尾部)保位置重载。
+void VideoPlayer::rebuildPlayerForDirect(bool on) {
+    const std::string path = m_currentPath;
+    if (path.empty()) return;
+    setDirectDefault(on);       // initBegin vpDirectWanted 即时生效
+    m_rebuildPath = path;
+    m_rebuildPos = m_position;
+    m_rebuildPaused = m_paused;
+    m_rebuildPending = true;    // initFinish 尾部消费(loadFile保位置)
+    retireForRebuild();         // (#2665无缝) 退役不销毁: wid画面持续/GL旧帧保留
+    initBegin(true, false);     // 快段: mpv_create+options(wid首航); 核心后台
+    videoGpuLog("[视频] #2665 直通重建(%d): 异步启动(快段完成, initFinish由主循环"
+                "状态机续), 保位置pos=%.2f\n", on ? 1 : 0, m_rebuildPos);
+}
+
+
+#ifdef _WIN32
+// initBegin裁定源: config已下发则以其为准, 否则env逃生门+集显启发式
+static bool vpDirectWanted() {
+    const int d = s_directDefault.load(std::memory_order_acquire);
+    if (d >= 0) return d == 1;
+    if (getenv("FCC_WID_EMBED")) return true;
+    if (getenv("FCC_NO_WID")) return false;
+    return vpIsIntelGpu();
+}
+#endif
+
+
 #include "mpv/client.h"
 #include "mpv/render.h"
 #include "mpv/render_gl.h"
+
+// (#2665无缝切换) 退役mpv实例槽 — retireForRebuild移交(定义见下方shutdown区),
+// 新实例画面就绪后由渲染线程循环头部移交独立线程销毁(detach: terminate阻塞
+// ~0.5-1s不得卡渲染线程)。s_retiredWid=退役者是wid实例(vid窗有呈现,
+// widSyncWindow退役期继续跟随; GL退役无呈现纹理保留)
+static mpv_handle* s_retiredMpv = nullptr;
+static bool s_retiredWid = false;
+static unsigned long s_retiredT0 = 0;
 
 // (#2512) vpApplyHwdec 定义 — mpv API 头已就绪(前向声明在文件头部匿名
 // namespace, 此处同一 unnamed namespace 的延续块 = 同一实体)。
@@ -469,6 +523,7 @@ void VideoPlayer::s_updateCallback(void* ctx) {
 // mpv_render_context_render() is synchronous and CPU-heavy (YUV→RGBA),
 // so offloading it eliminates the main-thread stall that caused stutter.
 static HWND vpWidVideoHwnd();   // (#2665) wid视频窗单例(定义于initBegin区)
+static HWND vpEnsureWidWindow();  // (#2665) 窗创建/重建helper(即时开启直通用)
 void VideoPlayer::startRenderThread() {
     // 防御：running=false 但仍 joinable 时先回收，避免 operator= 触发 std::terminate
     if (m_renderThreadRunning.load(std::memory_order_relaxed)) return;
@@ -498,11 +553,13 @@ void VideoPlayer::pauseRenderThread() {
     std::lock_guard<std::mutex> gate(m_mpvGate);
     if (m_renderThreadRunning.load(std::memory_order_relaxed))
         stopRenderThread();
-    // (#2665) wid窗随线程停靠隐藏(无事件泵维持; promote回来时widSyncWindow
-    // 重新显示) — loadFile路径不停靠, 免重载闪烁
+    // (#2665) wid窗随线程停靠挪屏外 — loadFile路径不停靠, 免重载闪烁。
+    // 绝不可ShowWindow(HIDE): vid是主窗owner, owner隐藏会连带隐藏主窗(假死)
     if (m_widEmbed) {
         HWND wh = vpWidVideoHwnd();
-        if (wh && IsWindow(wh) && IsWindowVisible(wh)) ShowWindow(wh, SW_HIDE);
+        if (wh && IsWindow(wh) && IsWindowVisible(wh))
+            SetWindowPos(wh, nullptr, -32767, -32767, 1, 1,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
     }
     invalidatePublishedSW();
 }
@@ -1060,6 +1117,19 @@ void VideoPlayer::renderThreadFunc() {
 #endif
     while (m_renderThreadRunning.load(std::memory_order_relaxed)) {
         fccWatchdogBeat(wdSlot);  // #9707 心跳(relaxed原子, 零成本; -1安全)
+        // (#2665无缝切换) 退役mpv销毁 — 新实例画面就绪(wid真出帧/GL首帧)或
+        // 5s兜底后移交独立线程销毁(terminate阻塞~0.5-1s, detach防本线程
+        // 停摆=新实例帧发布冻结)
+        if (s_retiredMpv &&
+            (widReady() ||
+             (m_firstFrameReady && GetTickCount() - m_firstReadyMs > 200) ||
+             GetTickCount() - s_retiredT0 > 5000)) {
+            mpv_handle* p = s_retiredMpv;
+            s_retiredMpv = nullptr;
+            s_retiredWid = false;
+            videoGpuLog("[视频] #2665 退役销毁移交独立线程(画面已交接)\n");
+            std::thread([p]{ mpv_terminate_destroy(p); }).detach();
+        }
         // GL 队列楔死已触发 → 停靠等待主线程 recoverFromGpuWedge()。
         // 拆 interop/重建 SW ctx 必须在主线程做：m_gpu 指针被 acquireGpuFrame/
         // gpuPathActive 等主线程路径裸读（现有时序保证=渲染线程先停），且
@@ -1069,6 +1139,7 @@ void VideoPlayer::renderThreadFunc() {
             Sleep(50);
             continue;
         }
+
         // makeCurrent 失败后重试（WGL 上下文可能被 upgradeNv/downgrade
         // 短暂占用后被释放；绑定成功才允许 GL 分支真正工作）
         // #9640: lazy-rc待建期间跳过(首绑归rc段锁内); 重试同样入锁, 锁忙
@@ -1091,14 +1162,42 @@ void VideoPlayer::renderThreadFunc() {
             // 时长/pending控制(与正常路径同一线程模型: 全部mpv调用集中本线程)。
             // mpv自己以vo=gpu(d3d11)+wid呈现到独立窗口, 硬解d3d11va零拷贝。
             if (m_widEmbed && m_mpv) {
+                // (#2665根修) vid窗跟随移出泵线程 — 泵线程SetWindowPos(vid=主窗
+                // owner)会把WM_WINDOWPOSCHANGED同步SendMessage给正卡在Present的
+                // 主线程, 两线程互相序列化 → 拖动迭代掉3Hz。现由主线程每帧
+                // Present后调 widSyncWindow()(见 main_dx11.cpp 呈现段)。
                 widApplyPending();
-                if (!m_widEmbed) { Sleep(1); continue; }  // wid下发失败回退原管线
+                if (!m_widEmbed) { Sleep(1); continue; }  // wid下发失败已回退GL管线(rc重建走下方rc段)
+                // (#2665) 装载看门狗: loadfile后10s无FILE_LOADED=vo初始化死锁
+                // (Intel进程内wid d3d11实测60s零装载), 回退GL管线免永久黑屏
+                if (m_fileLoaded) {
+                    if (!m_widLoadDoneMs) m_widLoadDoneMs = GetTickCount();   // (#2665无缝) FILE_LOADED沿: widReady 2s兜底计时
+                    if (m_widLoadT0) {
+                        // (#2665风主实测) 装载完成沿踢DWM重合成vid层 — 新SHOW窗
+                        // 无后续dirty时DWM惰性("默认不显示, 点击无效, 拖动=窗移动
+                        // 才显示", 风主实锤0.36.14的InvalidateRect/WM_PAINT对
+                        // swapchain窗无效); SWP_FRAMECHANGED=窗口重评估(拖动的
+                        // 最小版, DWM必重合成该层) + 失效矩形缓存(下拍就位再动一次)
+                        HWND vh = vpWidVideoHwnd();
+                        if (vh && IsWindow(vh)) {
+                            SetWindowPos(vh, nullptr, 0, 0, 0, 0,
+                                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                                             SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                            m_widRectLast[0] = -32767;
+                            videoGpuLog("[视频] #2665 wid装载完成: 踢DWM重合成"
+                                        "(SWP_FRAMECHANGED+rect失效)\n");
+                        }
+                    }
+                    m_widLoadT0 = 0;
+                } else if (m_widLoadT0 && GetTickCount() - m_widLoadT0 > 10000) {
+                    widFallbackToGl("装载看门狗10s");
+                    continue;
+                }
                 processMpvEvents(this, m_mpv, m_fileLoaded, m_videoReconfigured,
                     m_firstFrameReady, m_pendingPause, m_pendingSeek, m_duration,
                     m_position, m_speed, m_frameW, m_frameH, m_hasVideo, m_hasAudio,
                     m_paused, m_eofReached, m_loop);
                 widDiagTick();
-                widSyncWindow();   // 窗口跟随主窗视频区域(节流50ms+矩形去抖)
                 Sleep(1);
                 continue;
             }
@@ -1139,6 +1238,18 @@ void VideoPlayer::renderThreadFunc() {
             fccWatchdogSetTimeout(wdSlot, 500);
             Sleep(1);
             continue;
+        }
+
+        // (#2665) 关直通延迟隐藏vid窗 — 宿主首帧已出且场景上屏(200ms裕量,
+        // 或3s兜底)才退场: 立即隐藏/首帧ready沿即动=主窗场景未重绘拍透黑闪一帧
+        if (m_widHidePending &&
+            ((m_firstFrameReady && GetTickCount() - m_firstReadyMs > 200) ||
+             GetTickCount() - m_widHideT0 > 3000)) {
+            HWND vh = vpWidVideoHwnd();
+            if (vh && IsWindow(vh)) ShowWindow(vh, SW_HIDE);
+            m_widHidePending = false;
+            videoGpuLog("[视频] #2665 关直通: vid窗退场(首帧ready=%d)\n",
+                        (int)m_firstFrameReady);
         }
 
         // ── GPU interop 升/降级请求 — 在本线程执行 ──
@@ -1837,6 +1948,7 @@ void VideoPlayer::renderThreadFunc() {
         m_latestReady.store(writeIdx, std::memory_order_release);
         m_frameVersion.fetch_add(1, std::memory_order_release);
         m_firstFrameReady = true;
+        if (!m_firstReadyMs) m_firstReadyMs = GetTickCount();   // (#2665无缝) 首帧时刻(退役销毁/退场上屏裕量基准)
         m_fileChanged = false;
         // 通用发布计数（GPU/SW/lite 同点）— 秒切看门狗与
         // SW 自恢复看门狗都以"发布计数前进"为解除依据。
@@ -2703,7 +2815,10 @@ void VideoPlayer::applyRotateForPlayback() {
 #ifdef _WIN32
     // DX11 后端: 仅 GPU 互操作（GL 渲染）安全；否则为 SW 渲染。
     // OpenGL 后端: mpv render context 本身是 GL，旋转渲染安全。
-    bool gl = m_useDx11 ? (m_gpuInterop && m_gpu && m_gpu->ready()) : true;
+    // (#2665风主实测修复) wid直通=vo=gpu(d3d11)在mpv着色器内旋转渲染输出,
+    // 无SW崩溃路径 → 恒安全; 旧判定m_gpuInterop=false误归SW→rotate=no
+    // (忽略元数据+覆盖用户角)=任意角旋转不生效只多黑边
+    bool gl = m_widEmbed ? true : (m_useDx11 ? (m_gpuInterop && m_gpu && m_gpu->ready()) : true);
 #else
     bool gl = true;
 #endif
@@ -2786,6 +2901,10 @@ void VideoPlayer::enableWidEmbed(void* hwnd) {
         m_widEmbed = true;
         m_warmupHwdecPending.store(false, std::memory_order_release);
         m_hwdecWarmupSoft.store(false, std::memory_order_release);
+        // (#2665) 失效矩形去抖缓存: vid窗可能处于SW_HIDE(上次关闭直通遗留)或
+        // 1x1初建态, 早退条件"rect不变+below"若命中→永不SWP_SHOWWINDOW→画面消失
+        m_widRectLast[0] = -32767;
+        m_widHidePending = false;   // 再开直通: 取消未完成的延迟隐藏
         videoGpuLog("[视频] #2665 wid嵌入模式已请求: hwnd=%p "
                     "(属性由渲染线程下发)\n", hwnd);
     }
@@ -2809,29 +2928,91 @@ static struct WidVideoWin {
 
 static HWND vpWidVideoHwnd() { return s_widWin.hwnd; }
 
-// (#2665) wid视频窗位置同步 — 渲染线程事件泵节流调用(~50ms)。
-// 宿主视频显示矩形(主窗客户区坐标)→屏幕坐标→视频窗SetWindowPos,
-// z序锚定主窗正上方(hWndInsertAfter=main, 每次锚定防他窗插入)。
-// P1a: 视频窗盖视频矩形, 矩形外UI可见; P1b将改主窗alpha透出+输入转发。
+// (#2665风主令) vid窗确保存在(独立消息泵线程宿主) — initBegin与"即时开启直通"共用。
+// 旧线程可能已退出(窗被销毁): join后再起新线程(对joinable线程赋值否则std::terminate)。
+static HWND vpEnsureWidWindow() {
+#ifdef _WIN32
+    if (s_widWin.hwnd && IsWindow(s_widWin.hwnd)) return s_widWin.hwnd;
+    if (s_widWin.th.joinable()) {
+        if (s_widWin.hwnd && IsWindow(s_widWin.hwnd))
+            PostMessageW(s_widWin.hwnd, WM_CLOSE, 0, 0);
+        s_widWin.th.join();
+        s_widWin.hwnd = nullptr;
+    }
+    if (!s_widWin.ready)
+        s_widWin.ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ResetEvent(s_widWin.ready);
+    s_widWin.th = std::thread([](HANDLE ready) {
+        WNDCLASSW wc = {};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.lpszClassName = L"fcc_wid_video";
+        RegisterClassW(&wc);
+        // 初始1x1左上隐藏窗 — 首次同步前不挡主窗UI/透出(大黑窗裸奔旧弊)
+        HWND hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW, L"fcc_wid_video", L"fcc_wid_video",
+            WS_POPUP, 0, 0, 1, 1,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        videoGpuLog("[视频] #2665 wid视频窗创建(独立线程): %p (待同步)\n", (void*)hwnd);
+        s_widWin.hwnd = hwnd;
+        SetEvent(ready);
+        MSG msg;
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (msg.message == WM_CLOSE || msg.message == WM_QUIT) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        videoGpuLog("[视频] #2665 wid视频窗线程退出\n");
+    }, s_widWin.ready);
+    WaitForSingleObject(s_widWin.ready, 5000);
+    return s_widWin.hwnd;
+#else
+    return nullptr;
+#endif
+}
+
+
+// (#2665) wid视频窗位置同步 — 主线程每帧Present后调用一次(矩形去抖=静止期零调用)。
+// ⚠废弃owner关系(旧vid=main.owner): 移动owner会连带挪owned主窗(整对挪位=视觉
+// 上面板不跟手), 且WM_WINDOWPOSCHANGED同步SendMessage给正卡在Present的主线程
+// (跨线程序列化) → xin拖动实测迭代掉3Hz。现vid=主窗同级下层窗:
+// insertAfter=主窗(继承其topmost band)+从主窗GW_HWNDNEXT向下遍历校验顺序(系统窗
+// 可插在两者之间, 精确匹配会抖动 — 同 platform_win32.cpp fsOverlay 已验证范式)。
 void VideoPlayer::widSyncWindow() {
 #ifdef _WIN32
-    if (!m_widEmbed) return;
-    const uint32_t now = GetTickCount();
-    if (m_widSyncLastMs && now - m_widSyncLastMs < 50) return;
-    m_widSyncLastMs = now;
+    // (#2665无缝) wid激活期或退役wid期(画面持续呈现)都同步跟随; 纯GL期
+    // (无wid无退役)不动窗
+    if (!m_widEmbed && !s_retiredWid) return;
+    // (#2665无缝切换) 装载期即SHOW就位 — vid窗在主窗下层, 装载期黑swapchain
+    // 被主窗GL旧帧盖住不可见, DWM重定向提前建立(交接帧透出零黑帧; 旧门
+    // "装载完成才SHOW"=SHOW沿DWM建立间隙1-2帧黑屏, f06铁证)
     HWND hwnd = vpWidVideoHwnd();
     HWND main = (HWND)fccPluginGetMainHwnd();
     if (!hwnd || !IsWindow(hwnd) || !main) return;
-    // 主窗最小化/隐藏 — wid窗同步隐藏(否则黑窗悬浮)
-    if (IsIconic(main) || !IsWindowVisible(main)) {
-        if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
-        return;
+    // owner链解除(幂等): 主窗不再随vid窗挪位; owned主窗默认不入任务栏 → 保条目
+    if (GetWindowLongPtrW(main, GWLP_HWNDPARENT) != 0) {
+        SetWindowLongPtrW(main, GWLP_HWNDPARENT, (LONG_PTR)0);
+        LONG_PTR mex = GetWindowLongPtrW(main, GWL_EXSTYLE);
+        if (!(mex & WS_EX_APPWINDOW))
+            SetWindowLongPtrW(main, GWL_EXSTYLE, mex | WS_EX_APPWINDOW);
+        m_widRectLast[0] = -32767;   // 强制重新就位
+        videoGpuLog("[视频] #2665 owner链解除: vid窗改为主窗同级下层窗\n");
+    }
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!(ex & WS_EX_TRANSPARENT)) {
+        // 命中穿透: 鼠标全归主窗(缩放/拖动/右键/滚轮即时), vid仅视觉层
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     float rx = 0, ry = 0, rw = 0, rh = 0;
     fccPluginGetVideoRect(&rx, &ry, &rw, &rh);
-    if (rw < 2 || rh < 2) {
-        // 无有效显示矩形(音频/未装载) — 同步隐藏
-        if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
+    // 主窗最小化/隐藏/无有效矩形(音频): vid挪屏外(同级窗无owner连带, 主窗不受影响)
+    if (IsIconic(main) || !IsWindowVisible(main) || rw < 2 || rh < 2) {
+        if (m_widRectLast[0] != -32767) {
+            SetWindowPos(hwnd, nullptr, -32767, -32767, 1, 1,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            m_widRectLast[0] = -32767;
+        }
         return;
     }
     // 逻辑坐标→客户像素(宿主wdAvoidImageRect同款公式): image_get_rect返回
@@ -2844,48 +3025,132 @@ void VideoPlayer::widSyncWindow() {
     POINT pt = { (LONG)(rx * sc), (LONG)(ry * sc) };
     ClientToScreen(main, &pt);
     const LONG sx = pt.x, sy = pt.y, sw2 = (LONG)(rw * sc), sh2 = (LONG)(rh * sc);
+    // 层序校验: vid必须紧邻主窗正下方 — 旧宽松遍历(允许隔64窗)在主窗激活
+    // 提顶后失效: 中间隔的是盖视频的普通窗(vid窗被继续盖=点击视频不置顶,
+    // 拖动才触发重插, 风主实测#3); 改紧邻判定, 不满足即重插(每帧零成本)
+    const bool below = (GetWindow(main, GW_HWNDNEXT) == hwnd);
     if (sx == m_widRectLast[0] && sy == m_widRectLast[1] &&
-        sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3]) {
-        // 未变 — 低频重锚z序(每~500ms): 他窗可能插入主窗与wid窗之间
-        static uint32_t s_reanchorMs = 0;
-        if (now - s_reanchorMs >= 500) {
-            s_reanchorMs = now;
-            SetWindowPos(hwnd, main, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
-                         SWP_SHOWWINDOW);   // 兼恢复显示(主窗从最小化还原)
-        }
-        return;   // 矩形未变, 免移动
-    }
+        sw2 == m_widRectLast[2] && sh2 == m_widRectLast[3] && below)
+        return;   // 矩形+层序均就位: 静止期零SetWindowPos
+    // (#2665无缝切换) 首次SHOW判定(复位哨兵-32767): DWM对新SHOW窗惰性合成
+    // ("拖动才显示"同根) — SHOW帧带SWP_FRAMECHANGED强制DWM立即重合成
+    const bool firstShow = (m_widRectLast[0] == -32767);
     m_widRectLast[0] = sx; m_widRectLast[1] = sy;
     m_widRectLast[2] = sw2; m_widRectLast[3] = sh2;
+    // (#2665一步到位) 旋转在途: 冻结矩形等mpv应用变换(VIDEO_RECONFIG放行,
+    // 300ms兜底防事件丢失死锁) — 同拍换窗+内容后转=错配帧(横画装竖窗=压扁
+    // 变形, 风主怒斥"非90度角画面")。RECONFIG清除点见processMpvEvents。
+    if (m_widTransPending) {
+        if (GetTickCount() - m_widTransT0 < 300) return;
+        m_widTransPending = false;
+    }
+    const DWORD swpT0 = GetTickCount();
     SetWindowPos(hwnd, main, sx, sy, sw2, sh2,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    videoGpuLog("[视频] #2665 wid窗同步: screen=(%d,%d %dx%d) z=main\n",
-                sx, sy, sw2, sh2);
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW |
+                 (firstShow ? SWP_FRAMECHANGED : 0));
+    const DWORD swpMs = GetTickCount() - swpT0;
+    // 诊断日志节流: 拖动期每次都打=洪水拖慢循环; 每64次采样1条+慢调用(>3ms)必打
+    static uint32_t s_swpLogN = 0;
+    if (swpMs > 3 || (s_swpLogN++ & 63) == 0)
+        videoGpuLog("[视频] #2665 wid窗同步(主线程): t=%u swp=%lums screen=(%d,%d %dx%d) below=%d\n",
+                    swpT0, swpMs, sx, sy, sw2, sh2, (int)below);
 #endif
+}
+
+// (#2665 P1b) wid旋转/翻转直通 — mpv gpu vo在D3D11着色器里旋转/镜像,
+// 零帧率代价(实测满帧保持); video-rotate叠加在元数据旋转之上(绝对角
+// 语义与GL路径一致), video-flip-horizontal=宿主flipH左右镜像语义。
+// (#2665风主令 0.35.58) 90°/270°不再下发aspect-override: 旧"互换aspect"
+// 是拉伸填满语义 — mpv把内容非均匀拉伸到互换比例再旋转 = 画面压扁
+// (xin实测铁证: 4K屏4k.mp4 rot90画面充满1728x3072窗口但内容变形)。
+// 正确语义=epyc纹理路径: 内容keepaspect均匀缩放, 宿主vid窗矩形=
+// swap(baseW,baseH)*scale严格维持原大小(y=-456超屏实测, 溢出由OS裁剪),
+// 窗口比例==旋转后内容比例 → mpv自然精确填满零变形。恒override=no。
+void VideoPlayer::applyWidTransform(double deg, bool flipH) {
+    if (!m_widEmbed || !m_mpv) return;
+    m_widRotDeg = std::fmod(std::fmod(deg, 360.0) + 360.0, 360.0);
+    m_widFlipH = flipH;
+    m_widTransPending = true;   // (#2665) 旋转在途: vid窗矩形冻结, 等mpv应用变换(VIDEO_RECONFIG)放行=一步到位
+    m_widTransT0 = GetTickCount();
+    videoGpuLog("[#2665x] t=%u applyWidTransform rot=%.2f flip=%d (set_property前)\n",
+                GetTickCount(), m_widRotDeg, (int)flipH);
+    // (#2665风主实测定案) 本libmpv着色器rotate只对90°整数倍生效(db285铁证:
+    // str(90)真转, str(1..4)不转只AABB黑边; DOUBLE=-11/浮点串Invalid/command=-4
+    // 均失败) → 直通内仅下发正交角; 任意角由宿主GL路径GPU MVP旋转处理
+    // (image_ops非正交沿自动退出直通, 真GPU旋转非CPU滤镜, 保持直通语义纯净)
+    bool ortho = std::abs(std::fmod(m_widRotDeg, 90.0)) < 0.5 ||
+                 std::abs(std::fmod(m_widRotDeg, 90.0) - 90.0) < 0.5;
+    if (ortho) {
+        char rotStr[16];
+        snprintf(rotStr, sizeof(rotStr), "%d", (int)std::lround(m_widRotDeg));
+        mpv_set_property_string(m_mpv, "video-rotate", rotStr);
+    } else {
+        // (#2665) 非正交角兜底: 宿主开直通沿(image_ops)已吸附90°, 但插件可能
+        // 残留任意角(FILE_LOADED沿~4458重发经此) → 吸附最近90°整数倍下发,
+        // 内容与宿主vid窗矩形(正交swap口径)同拍同步=无黑边错配
+        double snapped = std::round(m_widRotDeg / 90.0) * 90.0;
+        m_widRotDeg = std::fmod(std::fmod(snapped, 360.0) + 360.0, 360.0);
+        char rotStr[16];
+        snprintf(rotStr, sizeof(rotStr), "%d", (int)std::lround(m_widRotDeg));
+        mpv_set_property_string(m_mpv, "video-rotate", rotStr);
+    }
+    mpv_set_property_string(m_mpv, "video-flip-horizontal", flipH ? "yes" : "no");
+    mpv_set_property_string(m_mpv, "video-aspect-override", "no");
+    videoGpuLog("[视频] #2665 wid变换直通: rotate=%.2f flipH=%d (keepaspect, 宿主矩形按任意角AABB联动)\n",
+                m_widRotDeg, (int)flipH);
 }
 
 // (#2665) wid属性一次性下发 — 渲染线程wid事件泵消费m_widHwndReq。
 // wid/vo/gpu-api均带UPDATE_VO语义, mpv换vo重建; hwdec=d3d11va与vo的D3D11
 // 设备同源零拷贝。失败不重试(诊断日志留痕, 保持libmpv模式沿用SW管线)。
+// (#2665) wid失败回退GL管线 — rc已被即时切换路径拆毁(或首航从未建), 只置
+// m_widEmbed=false撒手不管 → 无rc无vo输出=黑屏死路。恢复与关闭直通路径同款:
+// vo=libmpv+rc重建+保位置补发(hotReload), 渲染线程调用loadFile安全(原子标志+
+// 挂起补发机制)。供widApplyPending下发失败与泵装载看门狗共用。
+void VideoPlayer::widFallbackToGl(const char* why) {
+    if (!m_mpv) return;
+    mpv_set_property_string(m_mpv, "vo", "libmpv");   // vo未切或切换失败: 幂等复位
+    m_widEmbed = false;
+    m_widRectLast[0] = -32767;                        // 再开启直通时必重新就位+SHOW
+    m_widLoadT0 = 0;
+    m_widHidePending = true;                          // vid窗若曾SHOW, 等首帧后延迟退场
+    m_widHideT0 = GetTickCount();
+    m_rcModeReq.store(1, std::memory_order_release);          // DX11槽: rc段按探测定GL/SW
+    m_rcCreateInRenderThread.store(true, std::memory_order_release);
+    const std::string path = m_currentPath;
+    if (!path.empty()) loadFile(path, m_position, m_paused, /*hotReload=*/true);
+    videoGpuLog("[视频] #2665 wid回退GL管线(%s): vo=libmpv+rc重建+保位置补发 pos=%.2f\n",
+                why, m_position);
+}
+
 void VideoPlayer::widApplyPending() {
     void* hwnd = m_widHwndReq.exchange(nullptr, std::memory_order_acq_rel);
     if (!hwnd || !m_mpv) return;
     int64_t wid = (int64_t)(intptr_t)hwnd;
     if (mpv_set_property(m_mpv, "wid", MPV_FORMAT_INT64, &wid) < 0) {
-        videoGpuLog("[视频] #2665 wid嵌入: set wid(%lld)失败, 保持原管线\n",
-                    (long long)wid);
-        m_widEmbed = false;
+        widFallbackToGl("set wid被拒");
         return;
     }
-    mpv_set_property_string(m_mpv, "vo", "gpu");            // 独立呈现(vo=libmpv→gpu)
+    if (mpv_set_property_string(m_mpv, "vo", "gpu") < 0) {   // 运行时vo切换被拒=mpv无输出
+        widFallbackToGl("vo=gpu被拒");
+        return;
+    }
     mpv_set_property_string(m_mpv, "gpu-api", "d3d11");     // mpv自建D3D11设备+flip呈现
     mpv_set_property_string(m_mpv, "hwdec", "d3d11va");     // 同设备零拷贝硬解
     mpv_set_property_string(m_mpv, "keepaspect", "yes");
     // wid模式无rc概念 — 作废一切lazy-rc请求(残留会挂起后续loadFile补发)
     m_rcCreateInRenderThread.store(false, std::memory_order_release);
-    videoGpuLog("[视频] #2665 wid嵌入生效: vo=gpu/d3d11 hwdec=d3d11va wid=%lld\n",
-                (long long)wid);
+    // (#2665根修) 强制vo呈现链重建: 运行时libmpv→gpu切换对"持续播放中"的
+    // 文件不触发VIDEO_RECONFIG(0.36.5铁证: tp每秒前进但画面冻死; 经历过
+    // loadfile replace后再切换则RECONFIG即刻到来)。loadfile replace保位置
+    // 重载, mpv立即重建渲染链, vid窗冻旧帧~340ms后无缝续播(远好于冻死)。
+    const std::string path = m_currentPath;
+    if (!path.empty()) {
+        m_hasPendingLoad = false;   // 丢弃关闭期遗留挂起补发(其rc依赖刚被作废)
+        loadFile(path, m_position, m_paused, /*hotReload=*/true);
+    }
+    videoGpuLog("[视频] #2665 wid嵌入生效: vo=gpu/d3d11 hwdec=d3d11va wid=%lld%s\n",
+                (long long)wid, path.empty() ? "" : " +保位置重载");
 }
 
 // (#2665) wid模式每秒诊断 — 视频由mpv独立呈现, 宿主侧无帧事件可统计,
@@ -2937,9 +3202,12 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     // interop(Intel WGL_NV_dx_interop驱动级楔死)与SW渲染(CPU 4K瓶颈)双
     // 管线。选项在mpv_initialize前下发 = 无vo=libmpv期, 全程无rc概念,
     // 渲染线程直接走wid事件泵。P0: 视频窗为独立顶层窗(性能验证用)。
-    if (useDx11 && !standby &&
-        (getenv("FCC_WID_EMBED") ||
-         (vpIsIntelGpu() && !getenv("FCC_NO_WID")))) {
+    // (#2665风主令) 硬件直通 = 右键菜单·视频控制最后一项(config.hwDirect, 低性能
+    // 硬件默认开)经 vp_set_direct_default 下发; env仅诊断逃生门。开启时mpv以
+    // vo=gpu(d3d11)+wid独立呈现到视频窗, 硬解d3d11va零拷贝, 绕开GL interop
+    // (Intel WGL_NV_dx_interop驱动级楔死)与SW渲染(CPU 4K瓶颈)双管线。选项在
+    // mpv_initialize前下发 = 无vo=libmpv期, 全程无rc概念, 渲染线程走wid事件泵。
+    if (useDx11 && !standby && vpDirectWanted()) {
         // (#2665) wid嵌入 — FCC_WID_EMBED=1强制 / Intel核显默认启用(FCC_NO_WID
         // 逃生门): mpv以vo=gpu(d3d11)+wid独立呈现到顶层视频窗, 硬解d3d11va
         // 零拷贝, 绕开GL interop(Intel WGL_NV_dx_interop驱动级楔死)与SW渲染
@@ -2948,67 +3216,48 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         // Intel默认启用的依据: xin实测UPLW呈现150-230ms/帧+SW渲染叠加=2fps,
         // wid嵌入实测4K HEVC 46Mbps满帧30fps零拷贝直渲(wid_test7)。
         // 窗口线程宿主与消息泵要求见上方 WidVideoWin 注释(s_widWin)。
-        if (!s_widWin.hwnd || !IsWindow(s_widWin.hwnd)) {
-            // 旧线程可能已退出(窗口被销毁) — join后再起新线程,
-            // 否则对joinable线程赋值触发std::terminate
-            if (s_widWin.th.joinable()) {
-                if (s_widWin.hwnd && IsWindow(s_widWin.hwnd))
-                    PostMessageW(s_widWin.hwnd, WM_CLOSE, 0, 0);
-                s_widWin.th.join();
-                s_widWin.hwnd = nullptr;
-            }
-            if (!s_widWin.ready)
-                s_widWin.ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            ResetEvent(s_widWin.ready);
-            s_widWin.th = std::thread([](HANDLE ready) {
-                WNDCLASSW wc = {};
-                wc.lpfnWndProc = DefWindowProcW;
-                wc.lpszClassName = L"fcc_wid_video";
-                RegisterClassW(&wc);
-                const int sw = GetSystemMetrics(SM_CXSCREEN);
-                const int sh = GetSystemMetrics(SM_CYSCREEN);
-                int w = 3072, h = 1728;
-                if (w > sw || h > sh) { w = sw * 4 / 5; h = w * 9 / 16; }
-                HWND hwnd = CreateWindowExW(
-                    WS_EX_TOOLWINDOW, L"fcc_wid_video", L"fcc_wid_video",
-                    WS_POPUP, (sw - w) / 2, (sh - h) / 2, w, h,
-                    nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-                // 初始隐藏: 首次widSyncWindow对齐视频矩形时SWP_SHOWWINDOW显示,
-                // 免装载期黑窗裸奔(纯音频模式则恒不显示)
-                videoGpuLog("[视频] #2665 wid视频窗创建(独立线程): %p %dx%d\n",
-                            (void*)hwnd, w, h);
-                // 存到全局供主线程读(s_ready事件保证发布先行)
-                s_widWin.hwnd = hwnd;
-                SetEvent(ready);
-                MSG msg;
-                while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-                    if (msg.message == WM_CLOSE || msg.message == WM_QUIT) break;
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                videoGpuLog("[视频] #2665 wid视频窗线程退出\n");
-            }, s_widWin.ready);
-            WaitForSingleObject(s_widWin.ready, 5000);
-        }
-        if (s_widWin.hwnd) {
-            int64_t widOpt = (int64_t)(intptr_t)s_widWin.hwnd;
-            mpv_set_option(m_mpv, "wid", MPV_FORMAT_INT64, &widOpt);
-            mpv_set_option_string(m_mpv, "vo", "gpu");
+        HWND vh = vpEnsureWidWindow();   // (#2665) 窗创建/重建共用helper(即时开启直通亦走它)
+        // (#2665) set_option失败必须跳过wid分支: 强行m_widEmbed=true会让mpv停在
+        // vo=libmpv(上方默认值)且宿主不建rc → 无输出黑屏死路(首航"视频不显示"候选)
+        int64_t widOpt = vh ? (int64_t)(intptr_t)vh : 0;
+        const int widRet = widOpt ? mpv_set_option(m_mpv, "wid", MPV_FORMAT_INT64, &widOpt) : -1;
+        const int voRet = widRet >= 0 ? mpv_set_option_string(m_mpv, "vo", "gpu") : -1;
+        if (widRet >= 0 && voRet >= 0) {
             // (#2665) d3d11后端疑似Intel进程内wid死锁(60s零装载) — FCC_WID_GL=1
             // 切mpv内部GL呈现(win/WGL context)对照实验定位
             const bool glApi = getenv("FCC_WID_GL") != nullptr;
+            // (#2665根修) 进程内第二次wid起恒用d3d11_copy呈现(blt模型): 风主实测
+            // "第一次切换成功,第二次直通画面不再显示" + V3/V4帧序列冻结 = DWM对同
+            // 进程第二个flip swapchain(新vid窗)不合成(会话级flip通道污染, 窗口层
+            // 无解); d3d11_copy走GDI兼容blt, 不依赖flip通道, 硬解仍d3d11va零拷贝,
+            // present多一次GPU→GDI面拷贝(4K约2-4ms, mpv线程内, 不占主循环)
+            static bool s_widFlipTainted = false;
+            const bool useCopyCtx = !glApi && s_widFlipTainted;
             mpv_set_option_string(m_mpv, "gpu-api", glApi ? "opengl" : "d3d11");
+            if (useCopyCtx) {
+                int gcRet = mpv_set_option_string(m_mpv, "gpu-context", "d3d11_copy");
+                videoGpuLog("[视频] #2665 wid二次进入: gpu-context=d3d11_copy(blt, "
+                            "绕开flip通道污染) ret=%d\n", gcRet);
+            }
+            s_widFlipTainted = true;   // 本wid退役后, 后续wid进入恒copy
             mpv_set_option_string(m_mpv, "hwdec", glApi ? "d3d11va-copy" : "d3d11va");
             mpv_set_option_string(m_mpv, "keepaspect", "yes");
             // (#2665) wid诊断: 订阅verbose级mpv日志(事件桥processMpvEvents消费,
             // 定位vo init死锁卡点; FCC_MPV_MSG同步开终端)
             mpv_request_log_messages(m_mpv, "v");
             m_widEmbed = true;
+            // (#2665根修) 失效矩形去抖缓存: 重建路径复用本对象, m_widRectLast残留
+            // 旧矩形+below=true命中早退 → 新vid窗永不SWP_SHOWWINDOW=vis=0画面
+            // 冻结(V3铁证); 首航新对象{0,0,0,0}必首拍SHOW=首航流畅的原因
+            m_widRectLast[0] = -32767;
             m_warmupHwdecPending.store(false, std::memory_order_release);
             m_hwdecWarmupSoft.store(false, std::memory_order_release);
             videoGpuLog("[视频] #2665 wid嵌入(init): vo=gpu/%s hwdec=%s wid=%lld\n",
                         glApi ? "opengl" : "d3d11",
                         glApi ? "d3d11va-copy" : "d3d11va", (long long)widOpt);
+        } else {
+            videoGpuLog("[视频] #2665 wid嵌入(init)失败: set wid ret=%d vo ret=%d "
+                        "→ 走GL管线\n", widRet, voRet);
         }
     }
     if (getenv("FCC_FORCE_SWRENDER"))
@@ -3224,6 +3473,7 @@ bool VideoPlayer::initFinish() {
                  useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0),
                  tRt);
         m_finishCalled = true;
+        finishRebuildReload();   // (#2665) wid模式走此早退: 不经尾部=钩子曾漏(0.36.16实测tp=-1.00)
         return true;
     }
 #endif
@@ -3360,6 +3610,7 @@ bool VideoPlayer::initFinish() {
              useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0),
              tRc0, tRc - tRc0, tRt - tRc, tImm - tRt);
     m_finishCalled = true;
+    finishRebuildReload();   // (#2665) GL/fallback路径同款统一出口
     return true;
 }
 
@@ -3430,6 +3681,95 @@ void VideoPlayer::refreshMemoryEstimateFromMpv() {
                                  std::memory_order_relaxed);
 }
 
+// (#2665无缝切换) 退役=shutdown减销毁 — make-before-break: wid实例退役后
+// vo=gpu自渲染线程继续呈现vid窗(画面持续播放), GL实例退役后宿主纹理保留
+// (旧帧冻结显示); 新实例画面就绪(widReady/firstFrameReady)后销毁退役者。
+// vid窗不隐藏(常驻: 退役wid呈现中; 装载期黑swapchain被主窗旧帧盖住不可见)
+void VideoPlayer::retireForRebuild() {
+    if (m_coreThread.joinable()) {
+        if (m_coreState.load(std::memory_order_acquire) == 1)
+            dbgPrint("[视频] retire: 等待后台mpv_initialize收尾...\n");
+        m_coreThread.join();
+    }
+    stopAudioDeviceWatch();
+    {
+        std::lock_guard<std::mutex> gate(m_mpvGate);
+        stopRenderThread();
+#ifdef _WIN32
+        if (m_gpu && m_gpuInterop)
+            m_gpu->makeCurrent();
+#endif
+        if (m_mpvGl) {
+            mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+            mpv_render_context_free(m_mpvGl);
+            m_mpvGl = nullptr;
+        }
+#ifdef _WIN32
+        if (m_gpu) {
+            m_gpu->destroy();
+            m_gpu.reset();
+            m_gpuInterop = false;
+        }
+#endif
+        if (m_mpv) {
+            // 快速连续toggle兜底: 前退役者立即移交独立线程销毁(防泄漏)
+            if (s_retiredMpv) {
+                mpv_handle* prev = s_retiredMpv;
+                s_retiredMpv = nullptr;
+                std::thread([prev]{ mpv_terminate_destroy(prev); }).detach();
+            }
+            s_retiredMpv = m_mpv;
+            s_retiredWid = m_widEmbed;
+            s_retiredT0 = GetTickCount();
+            m_mpv = nullptr;
+            videoGpuLog("[视频] #2665 退役(wid=%d): mpv保留(画面持续), 新就绪后销毁\n",
+                        (int)s_retiredWid);
+        }
+    }
+    // 状态复位(同shutdown, vid窗不隐藏: 退役wid继续呈现, 装载期黑窗被主窗
+    // 旧帧盖; m_widEmbed复位防GL新实例被当wid, 退役跟随由s_retiredWid承担)
+    m_widEmbed = false;
+    m_widTransPending = false;
+    m_currentPath.clear();
+    m_loadedPath.clear();
+    m_baseOverheadBytes = 0;
+    m_fileLoaded = false;
+    m_firstFrameReady = false;
+    m_videoReconfigured = false;
+    m_widLoadDoneMs = 0;
+    m_loadReqPending.store(false, std::memory_order_release);
+    m_currentAo.clear();
+    m_aoReloadPending = false;
+    m_aoReloadAllowHealthy = false;
+    m_aoNeedsRecovery = false;
+    m_aoReloadDueMs = 0;
+    m_lastAoRecoveryAttemptMs = 0;
+    m_audioDeviceDirty.store(false, std::memory_order_release);
+    m_frames[0].pixels.clear(); m_frames[1].pixels.clear(); m_frames[2].pixels.clear();
+}
+
+// (#2665) 直通重建慢段统一出口 — initFinish有两条成功return路径(DX11早退/
+// GL尾部), 钩子单点化: 任一路径遗漏消费=m_rebuildPending悬空, wid切换后新
+// 实例永不装载(tp=-1.00黑屏, 0.36.16实测DX11早退路径漏)。
+void VideoPlayer::finishRebuildReload() {
+    if (!m_rebuildPending) return;
+    m_rebuildPending = false;
+    if (!m_rebuildPath.empty()) {
+        loadFile(m_rebuildPath, m_rebuildPos, m_rebuildPaused);
+        videoGpuLog("[视频] #2665 直通重建慢段完成: 保位置重载 pos=%.2f\n",
+                    m_rebuildPos);
+    }
+    m_rebuildPath.clear();
+}
+
+// (#2665无缝切换) wid呈现接管 = 嵌入且画面真上屏(实现见.h注释)
+bool VideoPlayer::widReady() const {
+    if (!m_widEmbed || !m_fileLoaded) return false;
+    if (m_paused) return true;
+    if (m_estVfFps.load(std::memory_order_relaxed) > 0.5) return true;
+    return m_widLoadDoneMs != 0 &&
+           GetTickCount() - m_widLoadDoneMs > 2000;
+}
 void VideoPlayer::shutdown() {
     // #9640: 后台 mpv_initialize 线程先收尾 — 与下方 m_mpvGate 内
     // mpv_terminate_destroy 竞态防护(等当前initialize返回, 极端GPU高负载
@@ -3489,7 +3829,21 @@ void VideoPlayer::shutdown() {
     m_aoNeedsRecovery = false;
     m_aoReloadDueMs = 0;
     m_lastAoRecoveryAttemptMs = 0;
-    m_audioDeviceDirty.store(false);
+    m_audioDeviceDirty.store(false, std::memory_order_release);
+#ifdef _WIN32
+    // (#2665风主令) 直通状态随实例销毁复位 — 残留m_widEmbed=true会让宿主停在wid
+    // 合成路径(不画视频纹理+vid窗留冻结残影), 关直通切换后画面不刷新(实测两帧
+    // 截图哈希相同/videoShownFps=0而mpv位置前进); vid窗=同级窗, 隐藏无owner连带
+    if (m_widEmbed) {
+        // (#2665无缝切换) 不立即SW_HIDE — vid窗保留显示冻结wid画面, 由新渲染
+        // 线程泵的延迟隐藏段等GL首帧(m_firstFrameReady, 3s兜底)才退场; 立即
+        // 隐藏=关直通半秒黑窗(重建+装载期视频区裸黑, 风主实测)
+        m_widHidePending = true;
+        m_widHideT0 = GetTickCount();
+        m_widEmbed = false;
+        m_widTransPending = false;
+    }
+#endif
 }
 
 void VideoPlayer::notifyAudioDeviceChanged() {
@@ -3948,6 +4302,8 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     }
 
     m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
+    m_widLoadDoneMs = 0;   // (#2665无缝) 新装载重置widReady兜底计时
+    m_firstReadyMs = 0;    // (#2665无缝) 重置首帧时刻(上屏裕量基准)
     m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
     invalidatePublishedSW();
     // 渲染线程已停: 新文件从满分辨率重新评估 SW 发布率
@@ -4002,6 +4358,10 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         // 失败也保持线程停着（与 stop 一致）；有画面需求时由下次成功 load 拉起
         return false;
     }
+#ifdef _WIN32
+    // (#2665) wid装载看门狗起点 — FILE_LOADED由泵清零; 10s不到=vo死锁回退GL
+    if (m_widEmbed) m_widLoadT0 = GetTickCount();
+#endif
 
     // 注意：这里不再排空 loadfile 之后的事件队列（旧实现曾加 post-drain）。
     // loadfile 是异步命令，新文件的 FILE_LOADED / VIDEO_RECONFIG / width-height
@@ -4012,7 +4372,10 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     // m_currentPath 校验 + pathEpoch（invalidatePublishedSW）」三道屏障保证，
     // post-drain 既冗余又有害，故删除。
 
-    // loadfile 会重置 file-local 的 vid/audio-display；封面 override 关闭视频轨时须重施加
+    // loadfile 会重置 file-local 的 vid/audio-display → 按片源类型重新裁定视频轨：
+    // 纯音频的内嵌封面是 mpv 单帧 albumart 视频轨，音乐画面由主体 display override
+    // （插件封面列表）提供，装载即关视频轨，免封面轨解码、免它抢先上屏。
+    m_videoEnabled = !isAudioOnlyPath(path);
     // 尺寸期望无条件清零 — 槽复用（demote→prefetch 新文件）时旧文件的
     // m_asyncRenderW/H 残留会让新文件首帧按旧尺寸渲染（宽高比不符→mpv 内部
     // letterbox 黑边）；GPU/SW 消费方（acquireGpuFrame/acquireNewSWFrame/
@@ -4107,6 +4470,9 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // 任何迟到的上一文件 FILE_LOADED 即便把 fileLoaded 置位，render 线程
             // 的 m_loadedPath==m_currentPath 校验也会拒绝把它 publish 到当前路径下。
             fileLoaded = true;
+            // (#2665 P1b) mpv装载新文件重置file-local options — wid旋转/翻转重发
+            if (self && self->m_widEmbed)
+                self->applyWidTransform(self->m_widRotDeg, self->m_widFlipH);
             // (#2608) 逐帧追踪窗口重开: FILE_LOADED 起前60个发布帧逐帧记录
             if (self) {
                 self->m_tlTraceN.store(0, std::memory_order_relaxed);
@@ -4193,6 +4559,8 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             }
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
+            videoGpuLog("[#2665x] t=%u VIDEO_RECONFIG事件\n", GetTickCount());
+            if (self) self->m_widTransPending = false;  // (#2665) mpv已应用变换 → 放行vid窗移动
             // 新文件的 VIDEO_RECONFIG：loadFile 已先 stopRenderThread+pre-drain，
             // 旧文件的 keep-open teardown reconfig 不会进入新渲染线程。此处置位
             // m_sawFirstReconfigAfterLoad 作为 publish 块的硬门：mpv 的渲染上下文
@@ -4217,6 +4585,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 // 永真→缩略图并发让路死锁)。
                 if (self->m_widEmbed) {
                     self->m_firstFrameReady = true;
+                    if (!self->m_firstReadyMs) self->m_firstReadyMs = GetTickCount();   // (#2665无缝) 时刻记录
                     self->m_fileChanged = false;
                     self->m_loadReqPending.store(false, std::memory_order_release);
                     self->signalFramePublished();
@@ -4229,6 +4598,11 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 int rot = 0;
                 if (r) { rot = atoi(r) % 360; if (rot < 0) rot += 360; mpv_free(r); }
                 self->m_displayRotate.store(rot, std::memory_order_relaxed);
+                // (#2665) mpv的rotate含用户video-rotate(总角) — wid期宿主几何需
+                // 源朝向尺寸(用户旋转归宿主矩形swap+mpv keepaspect均匀适配负责),
+                // 元数据旋转=总角-用户角; 否则frameW/H互换触发宿主重fit=画面缩小
+                int meta = (int)std::lround(rot - self->m_widRotDeg) % 360;
+                self->m_metaRotate.store((meta + 360) % 360, std::memory_order_relaxed);
             }
         }
         else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
@@ -4270,12 +4644,22 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             else if (strcmp(prop->name, "width") == 0 && prop->format == MPV_FORMAT_INT64) {
                 // 无条件接受 width：迟到的旧文件尺寸即便满足 publish 前置条件，
                 // 也会被 m_loadedPath==m_currentPath 校验 + pathEpoch 拦下。
-                frameW = (int)*(int64_t*)prop->data; hasVideo = true;
-                dbgPrint("[视频] width属性事件: %d\n", frameW);  // (#2573)诊断
+                // (#2665) wid旋转态(90/270)下 mpv的width/height=旋转后互换的
+                // 显示参数, 不是源尺寸 — 宿主据此重fit会逐次缩小画面(实锤: 旋转
+                // 300ms后461x768塌成614x346=×0.75) → 旋转态不采纳本事件,
+                // 源尺寸由video-params/w|h维护。
+                if (!(self && self->m_widEmbed &&
+                      std::abs(std::fmod(self->m_widRotDeg, 180.0) - 90.0) < 0.01)) {
+                    frameW = (int)*(int64_t*)prop->data; hasVideo = true;
+                    dbgPrint("[视频] width属性事件: %d\n", frameW);  // (#2573)诊断
+                }
             }
             else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64) {
-                frameH = (int)*(int64_t*)prop->data;
-                dbgPrint("[视频] height属性事件: %d\n", frameH);  // (#2573)诊断
+                if (!(self && self->m_widEmbed &&
+                      std::abs(std::fmod(self->m_widRotDeg, 180.0) - 90.0) < 0.01)) {
+                    frameH = (int)*(int64_t*)prop->data;
+                    dbgPrint("[视频] height属性事件: %d\n", frameH);  // (#2573)诊断
+                }
             }
             else if (strcmp(prop->name, "video-params/w") == 0 && prop->format == MPV_FORMAT_INT64) {
                 int nw = (int)*(int64_t*)prop->data;
@@ -4362,6 +4746,7 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
         };
         mpv_render_context_render(m_mpvGl, renderParams);
         rendered = true; m_firstFrameReady = true;
+        if (!m_firstReadyMs) m_firstReadyMs = GetTickCount();   // (#2665无缝) 首帧时刻记录
         m_fileChanged = false;
     } else {
         // 诊断: 渲染条件不满足 — 定期输出卡点状态
@@ -4478,7 +4863,11 @@ int VideoPlayer::frameW() const {
     case 2: case 4: case 6: h = (m_frameH + 1) / 2; break;   // TB
     default: break;
     }
-    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90) ? h : w;
+    // (#2665) wid期互换只认元数据旋转(m_metaRotate): 用户旋转由宿主矩形swap+
+    // mpv aspect负责 — 若按总角互换, 宿主wid块会把互换尺寸当源尺寸重fit=缩小
+    int swapRot = m_widEmbed ? m_metaRotate.load(std::memory_order_relaxed)
+                             : m_displayRotate.load(std::memory_order_relaxed);
+    return (swapRot % 180 == 90) ? h : w;
 }
 
 int VideoPlayer::frameH() const {
@@ -4488,7 +4877,9 @@ int VideoPlayer::frameH() const {
     case 2: case 4: case 6: h = (m_frameH + 1) / 2; break;
     default: break;
     }
-    return (m_displayRotate.load(std::memory_order_relaxed) % 180 == 90) ? w : h;
+    int swapRot = m_widEmbed ? m_metaRotate.load(std::memory_order_relaxed)
+                             : m_displayRotate.load(std::memory_order_relaxed);
+    return (swapRot % 180 == 90) ? w : h;
 }
 
 bool VideoPlayer::gpuInteropActive() const {
@@ -5116,10 +5507,13 @@ void VideoPlayer::stop() {
     stopAudioDeviceWatch();
     std::lock_guard<std::mutex> gate(m_mpvGate);
     stopRenderThread();
-    // (#2665) wid窗随停止隐藏(切图片/清列表等; 不隐藏则黑窗残留)
+    // (#2665) wid窗随停止挪屏外(切图片/清列表等; 不处理则黑窗残留)。绝不可hide:
+    // vid是主窗owner, owner隐藏会连带隐藏主窗(风主"切换卡死"实锤)
     if (m_widEmbed) {
         HWND wh = vpWidVideoHwnd();
-        if (wh && IsWindow(wh) && IsWindowVisible(wh)) ShowWindow(wh, SW_HIDE);
+        if (wh && IsWindow(wh) && IsWindowVisible(wh))
+            SetWindowPos(wh, nullptr, -32767, -32767, 1, 1,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
     }
 #ifdef _WIN32
     // 冻结防护: 同 loadFile —— 线程已停不得残留完整 interop（NV 设备

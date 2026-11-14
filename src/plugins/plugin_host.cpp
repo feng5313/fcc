@@ -8,6 +8,7 @@
 #include "../config.h"
 #include "../viewer.h"
 #include "../ui_theme.h"   // uiPx 面板自适应字号缩放
+#include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "../gl_helpers.h"
 #include "../texture_cache.h"
 #include "../softbody.h"
@@ -806,76 +807,19 @@ static void cb_ui_separator() { ImGui::Separator(); }
 static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
 static bool cb_ui_checkbox(const char* label, bool* v) { return ImGui::Checkbox(_(label), v); }
 
-// 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
-// (同图片编辑器 editor_ui.cpp repeatButton / 粒子面板 pRepeatButton)
-static bool cb_ui_repeat_button(const char* label, const ImVec2& size) {
-    ImGui::PushButtonRepeat(true);
-    bool clicked = ImGui::Button(label, size);
-    ImGui::PopButtonRepeat();
-    return clicked;
-}
-
-// 带左右微调按钮的浮点滑条 (参考图片编辑器工具面板 editor_ui.cpp 布局):
-//   < 按钮 + 滑条 + > 按钮 + 右侧标签(label中##前部分); 步进=(max-min)/1000, 长按重复
-// 滑条宽=CalcItemWidth()扣除两侧按钮 (尊重插件通过cb_ui_set_next_item_width设置的宽度)
-// API签名不变, 插件无需重新编译
+// 带左右微调按钮的滑条 (统一实现 uisl; CalcItemWidth()宽度域, 尊重插件经
+// cb_ui_set_next_item_width 设置的宽度; label经_()翻译后显示, ##后缀截断)。
+// API签名不变, 插件无需重新编译; 步进对齐10幂, 调节值归整为步进倍数
 static bool cb_ui_slider_float(const char* label, float* v, float min, float max) {
-    bool changed = false;
-    float step = (max - min) * 0.001f;
-    float btnW = ImGui::GetFrameHeight() * 0.7f;
-    float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
-    ImGui::PushID(label);
-    if (cb_ui_repeat_button("<", {btnW, 0})) {
-        *v = std::clamp(*v - step, min, max);
-        changed = true;
-    }
-    ImGui::SameLine(0, 2);
-    ImGui::SetNextItemWidth(sliderW);
-    changed = ImGui::SliderFloat("##s", v, min, max) || changed;
-    ImGui::SameLine(0, 2);
-    if (cb_ui_repeat_button(">", {btnW, 0})) {
-        *v = std::clamp(*v + step, min, max);
-        changed = true;
-    }
-    ImGui::PopID();
-    // 标签右置: 显示##之前部分 (与编辑器面板sliderRow布局一致)
-    const char* shown = _(label);
-    const char* hash = strstr(shown, "##");
-    ImGui::SameLine();
-    if (hash)
-        ImGui::TextUnformatted(shown, hash);
-    else
-        ImGui::TextUnformatted(shown);
-    return changed;
+    uisl::Opts o;
+    o.shown = _(label);
+    return uisl::sliderFloat(label, v, min, max, o);
 }
 
 static bool cb_ui_slider_int(const char* label, int* v, int min, int max) {
-    bool changed = false;
-    int step = std::max(1, (int)(((float)(max - min) * 0.001f) + 0.5f));
-    float btnW = ImGui::GetFrameHeight() * 0.7f;
-    float sliderW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
-    ImGui::PushID(label);
-    if (cb_ui_repeat_button("<", {btnW, 0})) {
-        *v = std::clamp(*v - step, min, max);
-        changed = true;
-    }
-    ImGui::SameLine(0, 2);
-    ImGui::SetNextItemWidth(sliderW);
-    changed = ImGui::SliderInt("##s", v, min, max) || changed;
-    ImGui::SameLine(0, 2);
-    if (cb_ui_repeat_button(">", {btnW, 0})) {
-        *v = std::clamp(*v + step, min, max);
-        changed = true;
-    }
-    ImGui::PopID();
-    const char* shown = _(label);
-    const char* hash = strstr(shown, "##");
-    ImGui::SameLine();
-    if (hash)
-        ImGui::TextUnformatted(shown, hash);
-    else
-        ImGui::TextUnformatted(shown);
-    return changed;
+    uisl::Opts o;
+    o.shown = _(label);
+    return uisl::sliderInt(label, v, min, max, o);
 }
 static void cb_ui_plot_lines(const char* label, const float* values, int values_count,
                              float scale_min, float scale_max,
@@ -2424,16 +2368,15 @@ static void cb_video_panel_get_rect(float* x, float* y, float* w, float* h) {
     if (x) *x = rx; if (y) *y = ry; if (w) *w = rw; if (h) *h = rh;
 }
 static void cb_image_get_rect(float* x, float* y, float* w, float* h) {
-    // 返回图片实际显示区域（屏幕坐标，含scale/offset）
-    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-    float dispW = g_viewer.baseW * g_viewer.scale;
-    float dispH = g_viewer.baseH * g_viewer.scale;
-    if (g_viewer.isRotated90()) std::swap(dispW, dispH);
-    if (x) *x = cx - dispW * 0.5f;
-    if (y) *y = cy - dispH * 0.5f;
-    if (w) *w = dispW;
-    if (h) *h = dispH;
+    // (#2665风主令修正) 任意角AABB口径(displayQuadAABB): 90°整数倍时=swap矩形
+    // (与旧值一致), 任意角时=旋转后内容包围盒 — wid直通任意角旋转的vid窗矩形
+    // 联动基础(旧isRotated90仅90°倍数, 任意角返回未旋转矩形=裁切狗屎已废弃)
+    float ax = 0, ay = 0, aw = 0, ah = 0;
+    g_viewer.displayQuadAABB(ax, ay, aw, ah);
+    if (x) *x = ax;
+    if (y) *y = ay;
+    if (w) *w = aw;
+    if (h) *h = ah;
 }
 static void cb_video_set_speed(double speed) {
     media::setSpeed(speed);
@@ -3752,6 +3695,17 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.estimated_vf_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.estimated_vf_fps), "vp_estimated_vf_fps");
         m_mpvFuncs.content_fps = RESOLVE_FN(dll, decltype(m_mpvFuncs.content_fps), "vp_content_fps");
         m_mpvFuncs.wid_embed = RESOLVE_FN(dll, decltype(m_mpvFuncs.wid_embed), "vp_wid_embed");
+        // (#2665无缝切换) wid呈现接管(嵌入且装载完成) — 呈现链交接门控
+        m_mpvFuncs.wid_ready = RESOLVE_FN(dll, decltype(m_mpvFuncs.wid_ready), "vp_wid_ready");
+        m_mpvFuncs.set_transform = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_transform), "vp_set_transform");
+        // (#2665根修) vid窗跟随改主线程调用(可选导出, 老DLL=nullptr则不移动)
+        m_mpvFuncs.wid_sync = RESOLVE_FN(dll, decltype(m_mpvFuncs.wid_sync), "vp_wid_sync");
+        // (#2665风主令) 硬件直通开关下发(可选导出, 老DLL=nullptr则按集显启发式)
+        m_mpvFuncs.set_direct_default =
+            RESOLVE_FN(dll, decltype(m_mpvFuncs.set_direct_default), "vp_set_direct_default");
+        // (#2665根修) 直通切换=重建播放器走首航路径(运行时vo切换已废弃)
+        m_mpvFuncs.rebuild_player =
+            RESOLVE_FN(dll, decltype(m_mpvFuncs.rebuild_player), "vp_rebuild_player");
         BRIDGE_FN(set_volume);
         BRIDGE_FN(volume);
         BRIDGE_FN(seek);

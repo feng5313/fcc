@@ -120,6 +120,12 @@ bool dx11AdapterIsUMA();
 /// 窗口创建前可用; 仿 dx11HasNvidiaAdapter 模式, 含混合GPU场景)。
 bool dx11HasIntelAdapter();
 
+/// (#2678风主令) 低性能硬件判定 — 无显卡(全软件适配器)或集显级GPU(Intel UHD
+/// 及相近/更低核显: dedicated≤512MB且无NVIDIA独显)。true=特效级别应默认"无"
+/// (老iGPU跑特效=交互卡死丢消息, xin UHD620实锤)。DXGI全枚举, 窗口创建前
+/// 可用, 结果进程内缓存。安装器落盘与运行期自动档起步均消费。
+bool dx11LowEndGpu();
+
 /// (#2354风主20:40令插线; #2428/#11424风主令定案默认化) UPLW立即呈现路径判定 —
 /// WARP恒走(readback+UPLW, 1.33.32流畅基准); Intel真GPU默认启用(无NVIDIA时):
 /// iGPU共享内存readback近零成本 + UPLW无swapchain/DWM帧队列=拖动跟手
@@ -128,7 +134,26 @@ bool dx11HasIntelAdapter();
 /// 诊断逃生门回退DComp。Intel UPLW下特效保留(fastRenderMode不触发, 与WARP
 /// 特效禁不同); FS全屏粒子DComp层此模式不可用(安全降级)。窗口创建前可用
 /// (env+枚举判定, NVIDIA机直通零变化)。结果进程内缓存。
+/// (#2678) 例外: dx11LowEndGpu() 低性能集显不走UPLW — 该级硬件回读上屏实测
+/// pres=199~526ms/帧(fps 4~5)=交互卡死, DComp直呈 pres=0.26~0.66ms(fps 92~150)。
 bool dx11UplwActive();
+
+/// (#12736风主令) 缩放平滑动画许可 — 低性能硬件(dx11LowEndGpu)或实测帧率过低
+/// (<30fps)时 false: 平滑靠逐帧 lerp 推进, 低帧率下收敛需 ~10 帧=数秒"到位"
+/// 延迟, 必须一步到位(目标值直接落 scale/offset)。帧率读数用主循环呈现统计。
+bool dx11ZoomSmoothAllowed();
+
+/// (#2665) wid直通视频合成呈现路径 — mpv wid嵌入(视频由插件独立窗GPU呈现,
+/// 不经宿主)时主窗停用UPLW(逐像素CPU回读上屏), 改走合成交换链+DirectComposition:
+/// 场景在视频矩形处不画(alpha=0)→下层vid窗透出满帧视频, UI(面板/菜单/信息栏)
+/// 由DWM直接合成其上; 主窗 SLWA(255)使整窗鼠标命中主窗→交互即时零消息丢失。
+/// dx11Present 按 wid 状态翻转自动 enter/exit; 失败回退UPLW。
+bool dx11WidCompositionActive();
+
+/// (#2665) UPLW 呈现路径是否实际生效 — dx11UplwActive() 且未被 wid 合成路径
+/// 接管。凡"像素走CPU回读"语义的消费点(composite/cursor/直渲判定/冻结/截图)
+/// 必须用此判定, 裸 dx11UplwActive() 在 wid 合成期会误判为CPU像素流。
+bool dx11UplwPresentActive();
 
 /// (#2560) UPLW 冻结源有效 — s_uplwBuf 已含真实渲染含图帧(textureId!=0
 /// 时回读成功)。先行图期间开始拖动(主链首帧回读前 isDragging 已置位)时
@@ -137,11 +162,35 @@ bool dx11UplwActive();
 /// 门控联动: 源无效时拖动中不跳渲染, 保证首帧含图渲染+回读后再冻结。
 bool dx11UplwFreezeSourceValid();
 
+/// (#2642) UPLW 缩放冻结帧逐帧eval — 主循环渲染段之前调用, 一次性决定
+/// 本帧是否走缩放冻结合成(dx11Present 消费同一结果 dx11UplwZoomFreezeFrame,
+/// 渲染门与呈现两侧独立判定会错位=闪烁)。手势窗口 = zoomAnimating 期间 +
+/// 结束后短窗(连续滚轮间隙不落回渲染帧=无交替沸腾); 期间信息栏一律关闭
+/// (已显示的立即关, 再点亮由 dx11UplwBarChoked 呛断) — 冻结快照/合成帧
+/// 因此无信息栏像素, 停顿/松手后恢复正常显示逻辑。
+void dx11UplwZoomFreezeEval();
+bool dx11UplwZoomFreezeFrame();
+
+/// (#2642) 信息栏呛断 — viewer.showInfoBar 调用点: 低性能硬件(UPLW)缩放
+/// 手势窗口或拖动期间一律不点亮信息栏。
+bool dx11UplwBarChoked();
+
+/// (#2642) UPLW 拖动冻结源就绪 — 屏幕当前内容==s_uplwBuf 且无信息栏像素
+/// (干净帧)。未就绪时主循环不跳渲染、dx11Present 走回读路径, 一帧当前
+/// 状态无栏渲染上屏后自动就绪(根除陈旧源冻结=拖动变小/擦带残缺)。
+bool dx11UplwDragFreezeReady();
+
 /// (#2560) UPLW 已真实上屏过含图帧(正常回读 doUplw 或冻结平移帧)。
 /// warpboot 拆卸安全网: UPLW 机"视觉出图"打点必须等含图帧物理上屏
 /// (先行图被真实覆盖), 而非仅 present 被调用 — 否则先行图资源被拆而
 /// DX 帧从未上屏 = 图片消失。DComp 路径 present 即真实呈现, 不受此约束。
 bool dx11UplwContentShown();
+
+/// (#2678) UPLW 屏幕静态确认 — 连续≥3帧回读内容==已上屏内容(memcmp零漏检)
+/// 且无欠屏、已上屏过含图帧。主循环静态场景签名门用它作二次确认: 签名未变
+/// + 本判定为真 → 屏幕必然与最新渲染一致, 跳过渲染与全帧回读(Intel UPLW
+/// 路径Map 4K实测~300ms/帧, 静止画面逐帧重跑=交互卡死丢消息真凶)。
+bool dx11ScreenStatic();
 
 /// (#2560) 本帧渲染内容有效性 — main_dx11 display-gate 渲染段每帧写入:
 /// true=本帧含有效画面(图片渲染/hold铺底/隐藏模式透明清屏), false=未就绪

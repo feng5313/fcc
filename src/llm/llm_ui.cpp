@@ -33,6 +33,7 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #include "../i18n.h"
 #include "../log.h"
 #include "../viewer.h"
+#include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "../panel_snap.h"  // psnap 统一面板吸附管理器 (#2603)
 #include "llm_agent.h"
 
@@ -547,38 +548,18 @@ void renderChatWindow() {
         cfgCheckbox(_("文件"), &g_cfgToolFile);
         cfgCheckbox(_("网页"), &g_cfgToolWeb);
         cfgCheckbox(_("命令"), &g_cfgToolCmd);
-        // Token滑条: < 按钮+滑条+> 按钮+右侧标签(同设置/编辑器面板滑条布局);
-        // 步进1000, 长按重复; 滑条释放(拖动结束)才落盘, 按钮点击即落盘
+        // Token滑条 (统一实现 uisl): < 按钮+滑条+> 按钮+右侧标签;
+        // 步进1000(10^3), 落值归整为1000倍数; 长按重复;
+        // 滑条释放(拖动结束)才落盘, 按钮点击即落盘
         {
             const int TOK_MN = 8000, TOK_MX = 60000, TOK_STEP = 1000;
-            float btnW = ImGui::GetFrameHeight() * 0.7f;
-            float lblW = ImGui::CalcTextSize(_("最大输出")).x +
-                         ImGui::GetStyle().ItemSpacing.x;
-            ImGui::PushID("tokmax");
-            ImGui::PushButtonRepeat(true);
-            if (ImGui::Button("<", {btnW, 0})) {
-                g_cfgMaxTokens -= TOK_STEP;
-                if (g_cfgMaxTokens < TOK_MN) g_cfgMaxTokens = TOK_MN;
-                cfgDirty = true;
-            }
-            ImGui::PopButtonRepeat();
-            ImGui::SameLine(0, 2);
-            ImGui::SetNextItemWidth(std::max(
-                ImGui::GetContentRegionAvail().x - btnW - lblW - 6.0f, 40.0f));
-            ImGui::SliderInt("##s", &g_cfgMaxTokens, TOK_MN, TOK_MX);
-            bool sliderDone = ImGui::IsItemDeactivatedAfterEdit();
-            ImGui::SameLine(0, 2);
-            ImGui::PushButtonRepeat(true);
-            if (ImGui::Button(">", {btnW, 0})) {
-                g_cfgMaxTokens += TOK_STEP;
-                if (g_cfgMaxTokens > TOK_MX) g_cfgMaxTokens = TOK_MX;
-                cfgDirty = true;
-            }
-            ImGui::PopButtonRepeat();
-            ImGui::PopID();
-            ImGui::SameLine();
-            ImGui::TextUnformatted(_("最大输出"));
-            if (sliderDone) cfgDirty = true;
+            uisl::Opts o;
+            o.step = (float)TOK_STEP;
+            o.shown = _("最大输出");
+            o.useItemWidth = false;
+            uisl::Result r;
+            uisl::sliderInt("tokmax", &g_cfgMaxTokens, TOK_MN, TOK_MX, o, &r);
+            if (r.stepped || r.dragDone) cfgDirty = true;
         }
         // 任一配置项变更 → 立即应用+落盘(g_config+settingsSave持久化)
         // (勾选"思考"等重启回退bug: cfgDirty只置位无消费)

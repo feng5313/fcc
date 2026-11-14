@@ -97,7 +97,8 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
             const gpuscene::OrbitCamera& cam, bool camAuto,
             const gpuscene::PbrParams& pbr, uint32_t clearColorArgb, int outW,
             int outH, uint32_t* outPixels, gpuscene::OrbitCamera* camOut,
-            bool useMainDev = false);
+            bool useMainDev = false,
+            gpuscene::SceneGpu** persist = nullptr);   // (#2665) persist复用
 }
 
 struct FbxPlayer::Impl {
@@ -138,6 +139,17 @@ struct FbxPlayer::Impl {
   fbxr::Camera warpSigCam;
   double warpSigTime = -1.0;
   int warpSigClip = -2;
+  // (#2665) WARP动画渲染节流+失败退避 — 每帧渲染走 fbxwarp::render 全周期
+  // (make_unique SceneGpu+build顶点/StructuredBuffer churn+drawFrame WARP CPU
+  // 软光栅+destroy), 动画播放时30ms/帧无限循环(xin实测birds.glb 14s资源耗尽
+  // 进程死亡)。限20fps(动画时钟仍真实推进, 帧率低时间正确); 渲染失败(shader
+  // 编译期ok=0)指数退避250ms→500ms, 防编译窗口期重试风暴。
+  ULONGLONG warpLastSubmitT = 0;
+  int warpFailStreak = 0;
+  // (#2665) persist复用实例 — render首次build后移交持有, 逐帧drawFrame复用;
+  // scene换代(unload/load新模型)时释放重建。消除每帧build+destroy的D3D churn。
+  gpuscene::SceneGpu* warpGpu = nullptr;
+  std::shared_ptr<fbx::FbxSceneData> warpGpuScene;
 
   // ---- 播放状态 ----
   double time = 0;
@@ -252,6 +264,12 @@ struct FbxPlayer::Impl {
 #ifdef FCC_USE_DX11
     if (!warpScene || !scene || !warp) return;
     if (warpW < 8 || warpH < 8) return;
+    // (#2665) 节流+失败退避(见字段注释) — force(手动操作/参数变更)不受限
+    const ULONGLONG nowT = GetTickCount64();
+    const int fs = std::min(warpFailStreak, 4);   // 封顶防溢出
+    const ULONGLONG minGap = fs > 0 ? (ULONGLONG)(250 * fs) : 50;
+    if (!force && nowT - warpLastSubmitT < minGap) return;
+    warpLastSubmitT = nowT;
     const int clip = (curAnim >= 0 && curAnim < (int)scene->animations.size())
                          ? curAnim
                          : -1;
@@ -295,10 +313,21 @@ struct FbxPlayer::Impl {
     std::vector<uint32_t> px((size_t)oW * oH);
     gpuscene::OrbitCamera camOut;
     const ULONGLONG t0 = GetTickCount64();
+    // (#2665) persist实例换代: scene换代(新load/unload)时销毁重建
+    if (warpGpu && warpGpuScene != scene) {
+      delete warpGpu;
+      warpGpu = nullptr;
+      warpGpuScene.reset();
+    }
     const bool ok = fbxwarp::render(*scene, -1, clip, t, oc, !fitValid, cp, clear,
                                     oW, oH, px.data(), &camOut,
-                                    /*useMainDev=*/true);
+                                    /*useMainDev=*/true, &warpGpu);
+    if (warpGpu && !warpGpuScene) warpGpuScene = scene;   // 首次build后记scene
     const double ms = (double)(GetTickCount64() - t0);
+    if (!ok)
+      ++warpFailStreak;   // (#2665) 失败连击→下次提交退避250ms起
+    else
+      warpFailStreak = 0;
     {
       std::lock_guard<std::mutex> lk(st->m);
       st->busy = false;
@@ -942,6 +971,10 @@ void FbxPlayer::unload() {
   }
   I.warp.reset();
   I.warpTexW = I.warpTexH = 0;
+  // (#2665) persist复用实例随场景一并释放(下一load换代重建)
+  delete I.warpGpu;
+  I.warpGpu = nullptr;
+  I.warpGpuScene.reset();
 #endif
   // 杀查看器粒子（类型/槽段保留复用 — registerType同名容量自适应）
   I.killViewerParticles();
@@ -1656,7 +1689,7 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
             const gpuscene::OrbitCamera& camIn, bool camAuto,
             const gpuscene::PbrParams& pbr, uint32_t clearColorArgb, int outW,
             int outH, uint32_t* outPixels, gpuscene::OrbitCamera* camOut,
-            bool useMainDev) {
+            bool useMainDev, gpuscene::SceneGpu** persist) {
   if (!outPixels) return false;
   if (outW < 8 || outH < 8 || outW > 4096 || outH > 4096) return false;
   if (s.meshes.empty() || s.totalTriangles == 0) return false;
@@ -1733,8 +1766,6 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
     }
   }
 
-  GpuSceneData data;
-  buildGpuDesc(s, data, meshIdx);
 #ifdef FCC_USE_DX11
   // (#2517) 主设备模式: 渲染前保存/渲染后恢复主渲染状态(共用立即context,
   // 与主循环imgui/overlay管线互不破坏)
@@ -1794,17 +1825,31 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
 #else
   struct MainCtxSave { void save(void*) {} void restore() {} } saved;
 #endif
-  auto gpu = std::make_unique<gpuscene::SceneGpu>();
-  if (useMainDev) gpu->useMainDevice(true);
-  if (!gpu->build(data.desc)) {
-    gpu->destroy();
-    saved.restore();
-    return false;
+  // (#2665) persist复用: WARP动画查看器逐帧渲染复用调用方持有的已build实例,
+  // 跳过make_unique+build+destroy全周期(D3D对象churn, xin实测14s资源耗尽)。
+  // persist=nullptr=旧行为(一次性离屏: RPC/缩略图); *persist为空时build并
+  // release移交调用方, 非空时直接drawFrame。调用方负责换代时delete。
+  gpuscene::SceneGpu* gpuP = nullptr;
+  std::unique_ptr<gpuscene::SceneGpu> owned;
+  if (persist && *persist) {
+    gpuP = *persist;
+  } else {
+    GpuSceneData data;
+    buildGpuDesc(s, data, meshIdx);
+    owned = std::make_unique<gpuscene::SceneGpu>();
+    if (useMainDev) owned->useMainDevice(true);
+    if (!owned->build(data.desc)) {
+      if (persist) *persist = nullptr;
+      saved.restore();
+      return false;
+    }
+    gpuP = owned.get();
+    if (persist) *persist = owned.release();   // 移交所有权给调用方
   }
   gpuscene::RenderStats st;
-  const bool ok = gpu->drawFrame(table.data(), mc, cam, pbr, clearColorArgb,
-                                 outW, outH, outPixels, 0, &st);
-  gpu->destroy();
+  const bool ok = gpuP->drawFrame(table.data(), mc, cam, pbr, clearColorArgb,
+                                  outW, outH, outPixels, 0, &st);
+  if (owned) owned->destroy();   // 仅一次性路径销毁; persist路径调用方管理
   saved.restore();
   if (ok && camOut) *camOut = cam;
   return ok;

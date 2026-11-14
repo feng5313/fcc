@@ -15,6 +15,7 @@
 
 #include "log.h"
 #include "config.h"      // shadowBlur/shadowSpread — WARP期间窗口Rgn边距
+#include "viewer.h"      // (#2678B) g_viewer.firstFit — 换图口径与主链calcBaseSize同源
 #include "input_events.h"   // inputVkToGlfw — WARP期键盘VK→glfw键码(查键位表)
 #include "input_handler.h"  // inputEnsureVkMap — VK映射表注册(查表前必须调)
 #include "keybind_system.h" // keybinds().findActions — 用户键位表(与主路径同一张)
@@ -32,6 +33,10 @@ extern bool dx11UplwActive();
 // platform_win32.cpp 提供(全局命名空间符号, #2560): UPLW上屏**唯一实现** —
 // 主链 presentFastUplw 与先行期共用同一 DIB/DC 缓存与同一条 ULW 调用。
 extern void platformUplwPresent(HWND hwnd, uint8_t* bgra, int w, int h);
+
+// dx11_context 提供(#2678): 主链UPLW已真实上屏过含图帧 — 先行图直贴守卫
+// (主链接管后不再回贴先行图=不覆盖真实内容)。
+extern bool dx11UplwContentShown();
 
 namespace warpboot {
 
@@ -68,7 +73,12 @@ struct State {
     std::atomic<bool> started{false};   // prepareAsyncKick 已发起
     std::atomic<bool> ready{false};     // 阶段1完成(合成就绪)
     std::atomic<bool> dead{false};      // 阶段1失败(不再尝试)
-    int imgW = 0, imgH = 0;             // 阶段1缓存: 首图原始尺寸(Rgn计算)
+    int imgW = 0, imgH = 0;             // 阶段1缓存: 解码像素尺寸(Rgn计算)
+    // (#2678B) 原图尺寸 — 先行图显示几何与正式图calcBaseSize(tex.origW/origH)
+    // 同源: quick档(≤屏)按自身算firstFit"不放大"(1728居中) vs 正式按原图(7008>屏)
+    // 缩小适配(3236x2160) → 切换大小跳变(风主#12722)。几何用orig, 像素双线性
+    // 拉伸到该几何 = 仅清晰度渐进、大小/位置零跳变。
+    int imgOrigW = 0, imgOrigH = 0;
     int fitW = 0, fitH = 0;             // 呈现目标尺寸(fbW/fbH)
     bool presented = false;
     bool handedOff = false;
@@ -83,6 +93,10 @@ struct State {
     bool ulwMode = false;               // 本进程走UPLW先行路径(presentWithHwnd置位)
     std::vector<uint8_t> ulwlPixels;    // fitW*fitH*4 预乘BGRA+alpha(紧凑行)
     bool ulwlValid = false;
+    // (#2678) presentWithHwnd并发护栏 — 阶段1线程直贴与主线程泵补屏可能同帧
+    // 竞争(awaitPresent清位窗口), 双贴同像素无视觉问题但platformUplwPresent
+    // 的共享DIB/DC缓存非线程安全 → 先占者贴, 后来者直接放弃(presented已true)。
+    std::atomic<bool> presentBusy{false};
     // ---- WARP先行期轻量交互(pumpMessage/pumpFrame维护, 主线程=泵线程) ----
     // (#2567) 像素统一来自 decodeFileQuick 的 PixelData(shared_ptr 持有),
     // imgPixelsWic 为唯一所有者(imgPixels 指向其内部)。
@@ -147,6 +161,18 @@ static void firstFitDisplaySize(int natW, int natH, int screenW, int screenH,
     float ratio = (float)screenW / natW;
     float r2    = (float)screenH / natH;
     if (r2 < ratio) ratio = r2;
+    *outW = (float)natW * ratio;
+    *outH = (float)natH * ratio;
+}
+
+// (#2678B) 导航换图口径几何 — 主链 ViewerState::calcBaseSize 非firstFit分支
+// 同源(viewer.h L292-298): fitMargin带边距适配 + ratio≤1.0(不放大)。启动首图
+// 已消费firstFit后WARP期导航用此口径, 与主链正式帧零跳变。
+static void navFitDisplaySize(int natW, int natH, int screenW, int screenH,
+                              float* outW, float* outH) {
+    float maxW = (float)screenW * (1.0f - g_config.fitMargin * 2);
+    float maxH = (float)screenH * (1.0f - g_config.fitMargin * 2);
+    float ratio = std::min(std::min(maxW / (float)natW, maxH / (float)natH), 1.0f);
     *outW = (float)natW * ratio;
     *outH = (float)natH * ratio;
 }
@@ -334,6 +360,62 @@ static void compositeRotatedAt(const uint8_t* src, int iw, int ih,
     }
 }
 
+// (#2678) UPLW先行缓冲CPU合成(条带并行) — 清底(alpha=0)+目标矩形合成, 直接写
+// s.ulwlPixels(fitW×fitH×4 紧凑行)并置 ulwlValid。UPLW机先行全程CPU化: 免WARP
+// 设备/staging纹理(创建+Map回读共~40ms), ULW贴屏与D3D设备无关; 阶段1首帧
+// (firstFit居中)与pumpFrame交互重合成共用。调用方持pxMutex。
+// rect模式(x0,y0,dispW,dispH,rot≈0)=轴对齐矩形; 旋转模式(cx,cy,rotRad)绕
+// 屏幕中心(与staging路径pumpFrame几何一致)。
+static void compositeUlwlLocked(int x0, int y0, float dispW, float dispH,
+                                float cx, float cy, float rotRad) {
+    if (s.fitW <= 0 || s.fitH <= 0 || !s.imgPixels) return;
+    s.ulwlPixels.resize((size_t)s.fitW * s.fitH * 4);
+    s.ulwlValid = true;
+    uint8_t* base = s.ulwlPixels.data();
+    const size_t stride = (size_t)s.fitW * 4;
+    const int fbW = s.fitW, fbH = s.fitH;
+    const uint8_t* px = s.imgPixels;
+    const int iw = s.imgW, ih = s.imgH;
+    const int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
+    const int kThreads = 8;
+    int rows = (fbH + kThreads - 1) / kThreads;
+    auto tComp0 = std::chrono::steady_clock::now();
+    std::vector<std::thread> pool;
+    pool.reserve(kThreads);
+    for (int t = 0; t < kThreads; t++) {
+        int yb = t * rows, ye = yb + rows;
+        if (yb >= fbH) break;
+        if (ye > fbH) ye = fbH;
+        pool.emplace_back([=]() {
+            memset(base + (size_t)yb * stride, 0, stride * (size_t)(ye - yb));
+            if (fabsf(rotRad) < 0.01f) {
+                // 条带行与绘制矩形(裁剪后)求交 → compositeAt相对行号
+                const int X0 = x0 < 0 ? 0 : x0, Y0 = y0 < 0 ? 0 : y0;
+                const int X1 = (x0 + dw > fbW) ? fbW : x0 + dw;
+                const int Y1 = (y0 + dh > fbH) ? fbH : y0 + dh;
+                if (X1 > X0 && Y1 > Y0) {
+                    int rb = yb > Y0 ? yb - Y0 : 0;
+                    int re = ye < Y1 ? ye - Y0 : Y1 - Y0;
+                    compositeAt(px, iw, ih, base, stride, fbW, fbH,
+                                x0, y0, dw, dh, rb, re);
+                }
+            } else {
+                compositeRotatedAt(px, iw, ih, base, stride, fbW, fbH,
+                                   cx, cy, dispW, dispH, rotRad, yb, ye);
+            }
+        });
+    }
+    for (auto& th : pool) th.join();
+    static int s_ulwCompLogN = 0;   // #2678耗时验证(前5次)
+    if (s_ulwCompLogN < 5) {
+        s_ulwCompLogN++;
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - tComp0).count();
+        dbgPrint("[warpboot] UPLW CPU并行合成%d线程 %.1fms (%dx%d)\n",
+                 (int)pool.size(), ms, fbW, fbH);
+    }
+}
+
 // 释放当前像素(#2567: 统一 shared_ptr 持有, 引用清零即释放)。
 // 调用方持有pxMutex(teardown/换图交换)。
 static void freeImgPixelsLocked() {
@@ -354,20 +436,8 @@ static bool ulwPresentLocked(HWND hwnd) {
     platformUplwPresent(hwnd, s.ulwlPixels.data(), s.fitW, s.fitH);
     return true;
 }
-// (#2560) UPLW分支: composed staging 即系统内存(USAGE_STAGING) — Map(READ)
-// 零拷贝回读到 ulwlPixels(紧凑行), 供ulwPresent直贴。持有pxMutex调用。
-static void ulwRefreshPixelsLocked() {
-    if (!s.composed || !s.warpCtx || s.fitW <= 0 || s.fitH <= 0) return;
-    D3D11_MAPPED_SUBRESOURCE rr = {};
-    if (FAILED(s.warpCtx->Map(s.composed, 0, D3D11_MAP_READ, 0, &rr))) return;
-    s.ulwlPixels.resize((size_t)s.fitW * s.fitH * 4);
-    const size_t rowB = (size_t)s.fitW * 4;
-    for (int y = 0; y < s.fitH; y++)
-        memcpy(s.ulwlPixels.data() + (size_t)y * rowB,
-               (const uint8_t*)rr.pData + (size_t)y * rr.RowPitch, rowB);
-    s.ulwlValid = true;
-    s.warpCtx->Unmap(s.composed, 0);
-}
+// (#2678) UPLW分支已全程CPU直写 ulwlPixels(compositeUlwlLocked), 原"staging
+// Map(READ)回读到紧凑行"的中转不再需要 — 已删除(免一次8MB逐行拷贝)。
 
 void releaseAll() {
     if (s.visual)  { s.visual->Release();  s.visual = nullptr; }
@@ -411,17 +481,24 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         s.screenW = screenW; s.screenH = screenH;   // switchImage重算基准用
         s.embedded = embedded;   // (#2560) 内嵌显示标志(主链calcBaseSize同款分支)
 
-        // ---- 1. WARP 设备(创建~10-20ms, 无驱动初始化成本) ----
-        // (#2567) 顺序重排: WARP设备/交换链先行创建 → 立即 kick NV 主设备
-        // → 之后才解码。解码是纯CPU(fcc合成可达秒级), 若放在 NV kick 之前,
-        // 慢格式会把主链设备创建(及全部DX初始化)推迟同样的时长。
-        // D3D串行约束只需"WARP设备先建": kick后并发的是WARP设备"使用"
-        // (Map/合成/呈现)与纯CPU解码, 非创建 — 运行时安全。
+        // ---- 1. 设备侧(#2678: UPLW机全程CPU化, 免WARP设备/staging纹理) ----
+        // UPLW(Intel集显默认): 先行图=纯CPU合成+UpdateLayeredWindow直贴, 与
+        // D3D设备无关 — 不建第二设备(免设备创建~15ms+staging Map回读~25ms,
+        // 也免#2345"双WARP设备串行创建"时序), NV kick直接发(无并发D3D创建)。
+        // DComp机(NV)维持原序(#2567顺序重排): WARP设备/交换链先建 → 立即kick
+        // NV → 之后才解码(解码纯CPU, 慢格式不得推迟主链设备创建; D3D串行
+        // 约束只需"WARP设备先建", kick后并发的是设备"使用"与纯CPU解码)。
+        const bool uplw = dx11UplwActive();
         int iw = 0, ih = 0;
+        int origW = 0, origH = 0;   // (#2678B) 原图尺寸(pd块外捕获, 先行几何用)
         std::shared_ptr<std::vector<uint8_t>> wicHold;
         auto freePx = [&]() {
             wicHold.reset();
         };
+        if (uplw) {
+            warpbootKickMainDevice();
+            kickGuard.kicked = true;
+        } else {
         HMODULE d3d11 = GetModuleHandleW(L"d3d11.dll");
         if (!d3d11) d3d11 = LoadLibraryW(L"d3d11.dll");
         if (!d3d11) { freePx(); s.dead = true; return; }
@@ -487,17 +564,20 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
         kickGuard.kicked = true;
 
         if (!s.warpSc) { s.dead = true; return; }
+        }
 
         // ---- 4. 解码首图(#2567 统一解码器) ----
         // decodeFileQuick 与主链同口径: jpg 走 WIC DCT 缩放(80MP ~100ms),
         // webp(libwebp)/avif(libavif)/fcc(首帧合成)/tiff/gif 全覆盖 — 旧版
         // stbi 解不了 webp 且 WIC 无 WebP 编解码器, .webp 先行图恒失败。
-        // 尺寸 = uploadCapDim 同式(min(max(fb)*2,4096)), 与预加载器/quick
-        // 完全一致 → 经像素缓存共享全管线只解一次(80MP fcc 7s三连解→一次)。
+        // (#2678) 先行图口径 = 屏幕短边×0.8: DCT精确档位选择下落进"长边≥该值"
+        // 的最大缩放档(7008x4672→1/4档~350ms, 旧4096口径撞1/1全量实测1.66s =
+        // xin"4秒才出图"主凶)。糊一瞬由主链切图接管后hi-res升级补锐(缓存<cap
+        // 自动触发enqueueHiResUpgrade)。先行期交互重合成吃本像素, 过渡画质
+        // 可接受; 与预加载器同口径(preloader.cpp screenDisplayDim)。
         {
-            int cap = std::max(fbW, fbH) * 2;
-            if (cap > 4096) cap = 4096;
-            if (cap < 1024) cap = 1024;
+            int cap = std::min(fbW, fbH) * 8 / 10;
+            if (cap < 512) cap = 512;
             PixelData pd;
             if (!pixelCacheGet(path, pd)) {
                 bool dup = false;
@@ -525,6 +605,8 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             if (pd.pixels && pd.w > 0 && pd.h > 0) {
                 wicHold = pd.pixels;
                 iw = pd.w; ih = pd.h;
+                origW = pd.origW > 0 ? pd.origW : iw;   // (#2678B) 原图捕获(回退像素)
+                origH = pd.origH > 0 ? pd.origH : ih;
             }
         }
         if (iw <= 0 || ih <= 0) {
@@ -534,21 +616,64 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             return;
         }
 
-        // ---- 5. CPU合成首图到staging(firstFit几何+预乘BGRA) ----
+        // ---- 5. 合成首图(firstFit几何+预乘BGRA; #2557 sidecar旋转一致) ----
+        if (uplw) {
+            // (#2678) UPLW: CPU直合成进 ulwlPixels(条带并行), 无staging/无Map
+            // (#2678B) 几何输入=原图尺寸(与主链calcBaseSize同源, 消除切换跳变)
+            float dispW = 0, dispH = 0;
+            firstFitDisplaySize(origW, origH, screenW, screenH, &dispW, &dispH);
+            if (dispW > (float)fbW) dispW = (float)fbW;
+            if (dispH > (float)fbH) dispH = (float)fbH;
+            int rotDeg = readSidecarRotation(path);
+            {
+                std::lock_guard<std::mutex> lk(s.pxMutex);
+                s.imgPixels = wicHold->data();
+                s.imgPixelsWic = wicHold;
+                s.imgW = iw; s.imgH = ih;
+                s.imgOrigW = origW; s.imgOrigH = origH;   // (#2678B) 原图口径缓存
+                s.fitW = fbW; s.fitH = fbH;
+                s.baseDispW = dispW; s.baseDispH = dispH;
+                s.baseRotDeg = rotDeg;
+                int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
+                int x0 = (fbW - dw) / 2, y0 = (fbH - dh) / 2;   // 与MVP居中一致
+                compositeUlwlLocked(x0, y0, dispW, dispH,
+                                    fbW * 0.5f, fbH * 0.5f,
+                                    rotDeg * 3.14159265f / 180.0f);
+            }
+            wicHold.reset();   // 所有权移交State
+            s.ready = true;
+            dbgPrint("[warpboot] 阶段1就绪(UPLW CPU直合成): %dx%d → %.0fx%.0f居中"
+                     ", fb=%dx%d%s\n", iw, ih, dispW, dispH, fbW, fbH,
+                     rotDeg ? " (sidecar旋转)" : "");
+            // (#2678) 挂起中(解码晚于窗口创建+首次present) → 本线程直接ULW贴屏,
+            // 不等NV设备创建(#2233设备已提前到main首行, 但窗口晚于解码完成时仍需
+            // 直贴)。UpdateLayeredWindow与线程无关; !dx11UplwContentShown守卫:
+            // 主链已上屏真实含图帧后不再回贴(防覆盖)。泵侧pumpDelayedPresent同帧
+            // 竞态幂等(两贴同像素, presented单写置位, awaitPending据此早退)。
+            if (s.awaitPresent && s.awaitHwnd && !dx11UplwContentShown()) {
+                HWND ah = s.awaitHwnd;
+                s.awaitPresent = false;
+                if (presentWithHwnd(ah))
+                    dbgPrint("[warpboot] 阶段1线程ULW直贴先行图(不等NV设备)\n");
+            }
+            freePx();
+            return;
+        }
         {
             float dispW = 0, dispH = 0;
-            firstFitDisplaySize(iw, ih, screenW, screenH, &dispW, &dispH);
+            // (#2678B) 几何输入=原图尺寸(与主链calcBaseSize同源, 消除切换跳变)
+            firstFitDisplaySize(origW, origH, screenW, screenH, &dispW, &dispH);
             if (dispW > (float)fbW) dispW = (float)fbW;   // 兜底钳制
             if (dispH > (float)fbH) dispH = (float)fbH;
 
+            HRESULT hr = E_FAIL;
             D3D11_TEXTURE2D_DESC td = {};
             td.Width = fbW; td.Height = fbH;
             td.MipLevels = 1; td.ArraySize = 1;
             td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
             td.SampleDesc.Count = 1;
             td.Usage = D3D11_USAGE_STAGING;
-            // (#2560) READ|WRITE: 合成写入外, UPLW分支需Map(READ)回读(仅WRITE时READ必败)
-            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             hr = s.warpDev->CreateTexture2D(&td, nullptr, &s.composed);
             D3D11_MAPPED_SUBRESOURCE mp = {};
             if (SUCCEEDED(hr) && s.composed &&
@@ -565,12 +690,11 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
                     std::lock_guard<std::mutex> lk(s.pxMutex);
                     s.imgPixels = wicHold->data();  // 保留供交互重合成
                     s.imgPixelsWic = wicHold;       // 像素持有(shared_ptr)
-                    s.imgW = iw; s.imgH = ih;      // Rgn计算缓存
+                    s.imgW = iw; s.imgH = ih;      // 像素尺寸缓存(Rgn回退基准)
+                    s.imgOrigW = origW; s.imgOrigH = origH;   // (#2678B) Rgn原图口径
                     s.fitW = fbW; s.fitH = fbH;
                     s.baseDispW = dispW; s.baseDispH = dispH;
                     s.baseRotDeg = rotDeg;
-                    // (#2560) UPLW先行缓冲 — staging回读零拷贝(系统内存)
-                    if (dx11UplwActive()) ulwRefreshPixelsLocked();
                 }
                 wicHold.reset();   // 所有权移交State(下方不再释放)
                 s.ready = true;
@@ -605,6 +729,14 @@ bool presentWithHwnd(HWND hwnd) {
         return false;
     }
     s.hwnd = hwnd;   // (#2345交互) WARP期Rgn放开/交互用
+    // (#2678) 并发护栏: 见State::presentBusy注释(占不到=他线程正在贴, 本帧放弃)
+    {
+        bool busy = false;
+        if (!s.presentBusy.compare_exchange_strong(busy, true)) return false;
+    }
+    struct PresentBusyGuard {
+        ~PresentBusyGuard() { s.presentBusy.store(false); }
+    } presentBusyGuard;
 
     // (#2560任务2) UPLW(Intel真GPU默认)先行上屏分支 — DComp呈现队列被
     // UPLW禁用(dx11Init走hwndSwapChain, DComp handoff段不执行), 先行图
@@ -755,11 +887,13 @@ void teardown() {
              "引用NV帧)\n");
 }
 
-/// 阶段1缓存的首图原始尺寸(presentWithHwnd的Rgn计算用); 未就绪返回0
+/// 阶段1缓存的首图原图尺寸(presentWithHwnd的Rgn计算用, #2678B与显示几何同源);
+/// 未就绪返回0; orig缺失回退像素尺寸。
 int warpbootLastImageSize(int* w, int* h) {
-    if (w) *w = s.imgW;
-    if (h) *h = s.imgH;
-    return (s.imgW > 0 && s.imgH > 0) ? 1 : 0;
+    if (s.imgW <= 0 || s.imgH <= 0) return 0;
+    if (w) *w = s.imgOrigW > 0 ? s.imgOrigW : s.imgW;
+    if (h) *h = s.imgOrigH > 0 ? s.imgOrigH : s.imgH;
+    return 1;
 }
 
 bool everPresented() { return s.presented; }
@@ -976,13 +1110,24 @@ void pumpFrame() {
     std::lock_guard<std::mutex> lk(s.pxMutex);
     if (!s.geomDirty) return;
     s.geomDirty = false;
-    if (!s.imgPixels || !s.composed || !s.warpSc || !s.warpCtx ||
-        s.baseDispW <= 0 || s.baseDispH <= 0) return;
+    if (!s.imgPixels || s.baseDispW <= 0 || s.baseDispH <= 0) return;
     // 目标矩形 = viewer渲染同款几何: 中心(屏中+用户偏移), 尺寸(基准×用户缩放)
     float dispW = s.baseDispW * s.userScale;
     float dispH = s.baseDispH * s.userScale;
     float cx = s.fitW * 0.5f + s.userOffX;
     float cy = s.fitH * 0.5f + s.userOffY;
+    // (#2557) 总角度=sidecar基础旋转+用户交互累计
+    float rotRad = (s.baseRotDeg + s.userRot) * 3.14159265f / 180.0f;
+    if (s.ulwMode) {
+        // (#2678) UPLW: CPU直写 ulwlPixels(条带并行)→ULW直贴, 无staging/Map
+        // (旧实现内部曾再锁同一把非递归锁=永久阻塞, 风主"交互完全无效"根因
+        // 之一, 现合成+贴屏一体持锁零重入)
+        int ix0 = (int)(cx - dispW * 0.5f), iy0 = (int)(cy - dispH * 0.5f);
+        compositeUlwlLocked(ix0, iy0, dispW, dispH, cx, cy, rotRad);
+        ulwPresentLocked(s.hwnd);
+        return;
+    }
+    if (!s.composed || !s.warpSc || !s.warpCtx) return;
     D3D11_MAPPED_SUBRESOURCE mr = {};
     if (FAILED(s.warpCtx->Map(s.composed, 0, D3D11_MAP_WRITE, 0, &mr)))
         return;
@@ -994,8 +1139,6 @@ void pumpFrame() {
         int rows = (s.fitH + kThreads - 1) / kThreads;
         int dw = (int)(dispW + 0.5f), dh = (int)(dispH + 0.5f);
         int ix0 = (int)(cx - dispW * 0.5f), iy0 = (int)(cy - dispH * 0.5f);
-        // (#2557) 总角度=sidecar基础旋转+用户交互累计
-        float rotRad = (s.baseRotDeg + s.userRot) * 3.14159265f / 180.0f;
         uint8_t* px = s.imgPixels;
         int iw = s.imgW, ih = s.imgH, fbW = s.fitW, fbH = s.fitH;
         size_t stride = mr.RowPitch;
@@ -1032,14 +1175,6 @@ void pumpFrame() {
         }
     }
     s.warpCtx->Unmap(s.composed, 0);
-    if (s.ulwMode) {
-        // (#2560) UPLW: 无DComp队列 — staging(系统内存)零拷贝回读→ULW直贴
-        // (pumpFrame持pxMutex全程, 故走Locked版; 旧实现内部再锁同一把非递归锁
-        // =首次拖动/缩放进来即永久阻塞=风主"交互完全无效"根因之一)
-        ulwRefreshPixelsLocked();
-        ulwPresentLocked(s.hwnd);
-        return;
-    }
     ID3D11Texture2D* bb = nullptr;
     if (SUCCEEDED(s.warpSc->GetBuffer(0, __uuidof(ID3D11Texture2D),
                                       (void**)&bb)) && bb) {
@@ -1112,11 +1247,13 @@ void switchImage(const char* pathUtf8) {
     std::thread([path, mySeq]() {
         // ---- 解码(#2567 统一解码器, 阶段1同款: decodeFileQuick + 像素缓存共享) ----
         int iw = 0, ih = 0;
+        int origW = 0, origH = 0;   // (#2678B) 原图尺寸(pd块外捕获)
         std::shared_ptr<std::vector<uint8_t>> wicHold;
         {
-            int cap = std::max(s.screenW, s.screenH) * 2;
-            if (cap > 4096) cap = 4096;
-            if (cap < 1024) cap = 1024;
+            // (#2678) 与阶段1同款快速档(屏幕短边×0.8 → DCT最大缩放档),
+            // 先行期连按next/prev逐张秒换; hi-res补锐由主链接管路径负责
+            int cap = std::min(s.screenW, s.screenH) * 8 / 10;
+            if (cap < 512) cap = 512;
             PixelData pd;
             if (!pixelCacheGet(path, pd)) {
                 bool dup = false;
@@ -1142,6 +1279,8 @@ void switchImage(const char* pathUtf8) {
             if (pd.pixels && pd.w > 0 && pd.h > 0) {
                 wicHold = pd.pixels;
                 iw = pd.w; ih = pd.h;
+                origW = pd.origW > 0 ? pd.origW : iw;   // (#2678B) 原图捕获(回退像素)
+                origH = pd.origH > 0 ? pd.origH : ih;
             }
         }
         auto freePx = [&]() { wicHold.reset(); };
@@ -1159,7 +1298,13 @@ void switchImage(const char* pathUtf8) {
             return;
         }
         float dispW = 0, dispH = 0;
-        firstFitDisplaySize(iw, ih, s.screenW, s.screenH, &dispW, &dispH);
+        // (#2678B) 口径与主链calcBaseSize严格同源: firstFit未消费(启动极早期
+        // 导航)=全屏适应无margin; 已消费(启动首图加载时置false)=WARP期常规导航
+        // 走fitMargin口径 — 旧版恒firstFit口径致接管后跳变(残留根治)。
+        if (g_viewer.firstFit)
+            firstFitDisplaySize(origW, origH, s.screenW, s.screenH, &dispW, &dispH);
+        else
+            navFitDisplaySize(origW, origH, s.screenW, s.screenH, &dispW, &dispH);
         if (dispW > (float)s.fitW) dispW = (float)s.fitW;   // 兜底钳制
         if (dispH > (float)s.fitH) dispH = (float)s.fitH;
         {
@@ -1172,6 +1317,7 @@ void switchImage(const char* pathUtf8) {
             s.imgPixels = wicHold->data();
             s.imgPixelsWic = wicHold;
             s.imgW = iw; s.imgH = ih;
+            s.imgOrigW = origW; s.imgOrigH = origH;   // (#2678B) 原图口径(Rgn同源)
             s.baseDispW = dispW; s.baseDispH = dispH;   // 新基准
             s.baseRotDeg = readSidecarRotation(path);   // (#2557) 新图sidecar旋转
             s.userOffX = 0; s.userOffY = 0;             // 换图几何清零

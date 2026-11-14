@@ -346,7 +346,9 @@ struct ViewerState {
 
     // 检查点是否在（缩放后的）图像区域内
     bool isPointOnImage(float px, float py) const {
-        if (!textureId) return false;  // 尚未显示内容
+        // (#2665) 就绪判定与display-gate mediaReady对齐: wid直通视频宿主无纹理
+        // (textureId恒0), 用dimsLoaded(插件上报尺寸=就绪); 图片路径两者均成立
+        if (!dimsLoaded && !textureId) return false;
         float cx, cy;
         imageCenter(cx, cy);
         float halfW = baseW * scale * 0.5f;
@@ -420,6 +422,12 @@ struct ViewerState {
     void showInfoBar() {
         // 音乐模式可通过配置关闭信息栏
         if (isMusic && !g_config.musicInfoBar) return;
+        // (#2642) 低性能硬件(UPLW)缩放手势/拖动期间信息栏一律不显示
+        // (冻结帧语义, 同拖动松手恢复): eval已关闭的在栏此处拦截一切再
+        // 点亮(贴顶触发/缩放动画期强制显示/滚轮路径等全部入口), 停顿/
+        // 松手后本函数恢复效力=信息栏按正常逻辑回归。
+        extern bool dx11UplwBarChoked();
+        if (dx11UplwBarChoked()) return;
         // 内嵌图片(embedded://fcc.jpg)虽然无EXIF，但信息栏应正常显示（图片模式）
         infoBarVisible = true;
         infoBarHideTime = currentTime + g_config.infoBarDurationMs / 1000.0;

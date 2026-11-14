@@ -1244,6 +1244,7 @@ void showImage(int idx) {
             v.currentSource = newSource;
             v.videoFullscreen = false;
             v.displayMode = 0;
+            v.musicFullscreen = false;   // (#2690) displayMode 重置须同步音乐全屏标志，防残留
             v.needsUpdate = true;
             // 延迟初始化期间也给出占位尺寸，避免歌词短暂出现在正中
             if (isMusic && v.baseH < 1.0f) {
@@ -1322,6 +1323,7 @@ void showImage(int idx) {
         v.isMusic = isMusic;
         v.videoFullscreen = false;
         v.displayMode = 0;
+        v.musicFullscreen = false;   // (#2690) displayMode 重置须同步音乐全屏标志，防残留
         v.needsUpdate = true;
         if (isMusic && media::musicCoverAvailable()) {
             // 封面提取是纯文件I/O，不依赖MPV播放器加载状态。
@@ -1367,11 +1369,15 @@ void showImage(int idx) {
         // 渐进式加载 - 严格异步, 主线程绝不阻塞:
         // 1. 先尝试缓存命中(loadTexture 只查 GL/像素缓存, 无 IO/解码)
         // 2. cache miss 则入队异步 quick 解码, 期间继续显示旧图让物理正常运行
-        // quickDim 与上传口径(uploadCapDim)统一: 一次解码即最终尺寸,
-        // 不再触发 hi-res 重复解码(缓存≥cap自动跳过), 重型格式(fcc/avif/raw)
-        // 只解一次而非 quick+hi-res 两遍全量
-        int quickDim = uploadCapDim();
+        // (#2678风主令·交互优先) 先行图口径 = displayQuickDim(屏幕短边×0.8),
+        // 不再是 uploadCapDim(屏幕长边×2, xin 4K=4096≈44.7MB): 用户指向的最新
+        // 内容必须即时出图, 全高清档交给后台 hi-res 升级补(降采样图自动触发)。
+        int quickDim = displayQuickDim();
         if (quickDim < 256) quickDim = 256;
+
+        // (#2678风主令·交互优先) 作废陈旧在飞工作 — 驱动队列/CPU 只服务用户最新
+        // 指向的图：连切时上一张的后台分块上传/高清升级立即取消，不再排队。
+        abortStaleInteractiveLoads(newSource);
 
         // 先查缓存（命中 = 零 IO/解码, 即时切图）
         // 缓存查询+同步解码耗时观测
@@ -1488,7 +1494,7 @@ void showImage(int idx) {
             // texCache 命中切图即可，禁止 quick 重复解码（会以低清覆盖
             // pixelCache 里的高清像素 → 触发又一轮 hi-res 升级浪费）。
             if (!chunkedUploadInFlight(newSource))
-                enqueueQuickDecode(newSource, quickDim);
+                enqueueQuickDecode(newSource, quickDim, true);
             else
                 dbgPrint("[显示图片] 分块上传在飞, 挂pending等完成: %s\n",
                          newSource.c_str());
@@ -1731,6 +1737,15 @@ void smoothZoomTo(float newTarget) {
     newTarget = std::max(newTarget, minPanelScale(g_viewer));
 
     auto& v = g_viewer;
+    // (#12736风主令) 低性能硬件/低帧率: 一步到位(本函数名虽"smooth", 该场景禁平滑)
+    if (!dx11ZoomSmoothAllowed()) {
+        v.scale = newTarget;
+        v.targetScale = newTarget;
+        v.zoomAnimStartScale = newTarget;
+        v.zoomAnimating = false;
+        v.needsUpdate = true;
+        return;
+    }
     v.zoomAnimating = true; v.zoomAnimStartScale = v.scale; v.targetScale = newTarget;
     v.zoomAnimStartTime = getTimeNow();
     v.needsUpdate = true;
@@ -1759,11 +1774,41 @@ void applyZoomFactor(float factor) {
     }
     target = std::max(target, minPanelScale(v));
 
+    // (#12736风主令) 低性能硬件/低帧率: 一步到位(锚=图片中心, offset 不动)
+    if (!dx11ZoomSmoothAllowed()) {
+        v.scale = target;
+        v.targetScale = target;
+        v.zoomAnimStartScale = target;
+        v.zoomAnimating = false;
+        v.needsUpdate = true;
+        return;
+    }
     v.zoomAnimStartScale = v.scale;
     v.targetScale = target;
     v.zoomAnimating = true;
     v.zoomAnimStartTime = getTimeNow();
     v.needsUpdate = true;
+}
+
+// 音乐模式封面目标显示宽度（displayMode 感知）— 各封面尺寸自愈点共用：
+// main_dx11.cpp syncDisplayOverrideToViewer(静态/动画接管)、covAnimAdoptFrame、
+// renderer.cpp applyMusicCoverSize。
+// displayMode==2 原始尺寸: 1:1 像素（texW，可超屏，超屏部分拖拽查看）
+// displayMode==1 全屏: 等比适配屏幕（contain）
+// displayMode==0: 配置宽度（musicCoverDisplayWidth，受屏宽上限约束）
+float musicCoverTargetWidth(int texW, int texH) {
+    auto& v = g_viewer;
+    if (texW <= 0 || texH <= 0) return 0.0f;
+    if (v.displayMode == 2)
+        return (float)texW;   // 原始尺寸 1:1
+    if (v.displayMode == 1) {
+        // 全屏等比适配（contain）；旋转由渲染 MVP 处理，此处按纹理原生宽高比
+        float ratio = std::min((float)v.screenW / (float)texW,
+                               (float)v.screenH / (float)texH);
+        return (float)texW * ratio;
+    }
+    float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
+    return std::min((float)media::musicCoverDisplayWidth(), maxW);
 }
 
 // 原始尺寸显示(100%缩放) — 右键菜单"图片显示"子菜单与
@@ -1784,6 +1829,119 @@ void showOriginalSize() {
     float ow, oh;
     v.computeOriginalSize(ow, oh);
     if (ow > 0) { v.baseW = ow; v.baseH = oh; }
+    if (v.isMusic) {
+        // 音乐模式：当前尺寸模式下封面底部锚定面板（offsetY≠0），沿用到
+        // 原始尺寸会导致画面出屏 — 归零居中，与每帧自愈目标(musicCoverTargetWidth)一致
+        v.offsetX = 0;
+        v.offsetY = 0;
+        v.targetOffsetX = 0;
+        v.targetOffsetY = 0;
+        v.offsetAnimating = false;
+    }
+    v.needsUpdate = true;
+}
+
+// 全屏显示模式三态循环：当前尺寸(0) → 全屏(1) → 原始尺寸(2) → 当前尺寸(0)
+// — F键(toggle_fullscreen)、右键菜单"切换全屏"、双击(非音乐)共用入口
+void cycleDisplayMode() {
+    auto& v = g_viewer;
+    // ── 音乐模式：封面 baseW 受每帧宽度自愈管理（musicCoverTargetWidth），
+    //    三态切换直接落位到自愈目标，自愈零偏差不触发二次纠偏/offsetY补偿跳变
+    if (v.isMusic) {
+        if (v.displayMode == 0) {
+            v.savedScale = v.scale;
+            v.savedOffsetX = v.offsetX;
+            v.savedOffsetY = v.offsetY;
+        }
+        v.displayMode = (v.displayMode + 1) % 3;
+        v.videoFullscreen = (v.displayMode == 1);
+        // 面板自动隐藏(music_control_panel)等依赖此标志
+        v.musicFullscreen = (v.displayMode == 1);
+        if (v.displayMode == 0) {
+            // 恢复用户缩放与位置（saved* 布局下 baseW 即自愈目标宽，自洽）
+            v.scale = v.savedScale;
+            v.offsetX = v.savedOffsetX;
+            v.offsetY = v.savedOffsetY;
+        } else {
+            // 全屏/原始尺寸：居中显示（封面底部锚定语义不适用）
+            v.scale = 1.0f;
+            v.offsetX = 0;
+            v.offsetY = 0;
+        }
+        float wantW = musicCoverTargetWidth(v.currentTexW, v.currentTexH);
+        if (wantW > 0) {
+            v.baseW = wantW;
+            v.baseH = wantW * (float)v.currentTexH / (float)v.currentTexW;
+        }
+        v.targetScale = v.scale;
+        v.targetOffsetX = v.offsetX;
+        v.targetOffsetY = v.offsetY;
+        v.offsetAnimating = false;
+        v.zoomAnimating = false;
+        v.needsUpdate = true;
+        return;
+    }
+    // ── 图片/视频
+    if (v.displayMode == 0) {
+        // 当前尺寸 → 全屏：保存状态
+        v.savedScale = v.scale;
+        v.savedOffsetX = v.offsetX;
+        v.savedOffsetY = v.offsetY;
+        v.scale = 1.0f;
+        v.offsetY = 0;
+        float fbw, fbh;
+        v.computeFullscreenSize(fbw, fbh);
+        if (fbw > 0) {
+            v.baseW = fbw; v.baseH = fbh;
+            // 全屏旋转后宽度接近屏幕宽度（≤20%差距）时居中
+            float dispW = v.isRotated90() ? fbh : fbw;
+            if (dispW >= v.screenW * 0.8f) v.offsetX = 0;
+        }
+        v.displayMode = 1;
+        v.videoFullscreen = true;
+    } else if (v.displayMode == 1) {
+        // 全屏 → 原始尺寸(100%)：若当前已接近 100% 则直接回到当前尺寸
+        float natW, natH;
+        v.computeOriginalSize(natW, natH);
+        if (natW > 0) {
+            // 显示尺寸 = base * scale；与真实原始尺寸差 <5% 则跳过
+            float curDispW = (v.isRotated90() ? v.baseH : v.baseW) * v.scale;
+            float curDispH = (v.isRotated90() ? v.baseW : v.baseH) * v.scale;
+            float natDispW = v.isRotated90() ? natH : natW;
+            float natDispH = v.isRotated90() ? natW : natH;
+            if (natDispW > 0 && natDispH > 0
+                && std::abs(curDispW - natDispW) / natDispW < 0.05f
+                && std::abs(curDispH - natDispH) / natDispH < 0.05f) {
+                v.scale = v.savedScale;
+                v.offsetX = v.savedOffsetX;
+                v.offsetY = v.savedOffsetY;
+                v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+                v.displayMode = 0;
+                v.videoFullscreen = false;
+            } else {
+                v.baseW = natW; v.baseH = natH;
+                v.scale = 1.0f;
+                v.offsetX = v.savedOffsetX;
+                v.displayMode = 2;
+                v.videoFullscreen = false;
+            }
+        } else {
+            v.scale = 1.0f;
+            v.displayMode = 2;
+            v.videoFullscreen = false;
+        }
+    } else {
+        // 原始尺寸 → 当前尺寸：恢复保存的状态
+        v.scale = v.savedScale;
+        v.offsetX = v.savedOffsetX;
+        v.offsetY = v.savedOffsetY;
+        v.calcBaseSize(v.currentNaturalW, v.currentNaturalH);
+        v.displayMode = 0;
+        v.videoFullscreen = false;
+    }
+    v.targetScale = v.scale;
+    // 同步音乐全屏状态（面板自动隐藏等功能依赖此标志）
+    v.musicFullscreen = (v.displayMode == 1);
     v.needsUpdate = true;
 }
 
@@ -1812,6 +1970,23 @@ void zoomAtMouse(float factor, double mouseX, double mouseY) {
     float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
     float targetOffsetX = (float)mouseX - cx - ((float)mouseX - cx - v.offsetX) * (targetScale / v.scale);
     float targetOffsetY = (float)mouseY - cy - ((float)mouseY - cy - v.offsetY) * (targetScale / v.scale);
+    // (#12736风主令) 低性能硬件/低帧率: 一步到位 — scale 与锚点偏移同帧落定,
+    // 插值动画在这种帧率下收敛需数秒(=缩放延迟真凶)。
+    if (!dx11ZoomSmoothAllowed()) {
+        v.scale = targetScale;
+        v.targetScale = targetScale;
+        v.zoomAnimStartScale = targetScale;
+        v.zoomAnimating = false;
+        v.offsetX = targetOffsetX;
+        v.offsetY = targetOffsetY;
+        v.targetOffsetX = targetOffsetX;
+        v.targetOffsetY = targetOffsetY;
+        v.zoomAnimMouseX = mouseX;
+        v.zoomAnimMouseY = mouseY;
+        v.needsUpdate = true;
+        v.showInfoBar();
+        return;
+    }
     v.targetScale = targetScale;
     v.zoomAnimating = true;
     v.needsUpdate = true;
@@ -1840,6 +2015,19 @@ void smoothRotateTo(float newRot) {
     auto& v = g_viewer;
     newRot = std::fmod(newRot, 360.0f);
     if (newRot < 0) newRot += 360;
+    // (#2665风主令定案) 本libmpv硬解nv12不支持任意角旋转(autorotate报错铁证) →
+    // 直通期间任意角旋转**禁用**: 非90°整数倍请求直接忽略(菜单置灰+热键no-op);
+    // 正交沿: 直通内mpv着色器直跳终态零代价(实测真转)
+    if (v.isVideo && media::widEmbed()) {
+        float m90 = std::fmod(newRot, 90.0f);
+        if (m90 >= 0.5f && m90 <= 89.5f) return;   // 直通期任意角=禁用
+        v.rotation = newRot;
+        v.rotAnimTarget = newRot;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+        media::setVideoTransform(newRot, v.flipH);
+        return;
+    }
     float diff = newRot - fmodf(v.rotation, 360.0f);
     if (diff > 180) diff -= 360;
     else if (diff <= -180) diff += 360;
@@ -1852,6 +2040,30 @@ void smoothRotateTo(float newRot) {
 
 void rotateBy90(float delta) {
     auto& v = g_viewer;
+    // #2665 P1b: 视频wid模式旋转直通mpv(GPU着色器零帧率代价, 宿主无纹理
+    // 可MVP旋转); file-local option重置点(FILE_LOADED)插件自动重发
+    if (v.isVideo && media::widEmbed()) {
+        v.rotation += delta;   // 状态同步(hit测试/矩形swap用)
+        v.rotAnimTarget = v.rotation;
+        v.rotAnimating = false;   // 一步到位: 不做插值动画中间帧
+        v.needsUpdate = true;
+        dbgPrint("[#2665x] t=%u rotateBy90 %+g -> %g (wid直通, 命令时刻)\n",
+                 GetTickCount(), delta, v.rotation);
+        double r = std::fmod(std::fmod(v.rotation, 360.0) + 360.0, 360.0);
+        media::setVideoTransform(r, v.flipH);
+        return;
+    }
+    // (#2665风主令) 低性能集显: 旋转一步到位直跳终态, 不做动画插值
+    // (插值在低帧率机上龟速爬=风主"做个屁的平滑动画")
+    if (dx11LowEndGpu()) {
+        float snapped = std::round(v.rotation / 90.0f) * 90.0f;
+        int r = (int)std::lround(snapped + delta);   // 整数取模(float 取模非法: C2296)
+        v.rotation = ((r % 360) + 360) % 360;
+        v.rotAnimTarget = v.rotation;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+        return;
+    }
     // 长按repeat(2次/秒)连发时：先把未完成的动画快进到目标再snap
     // （rotateBy90 的目标恒为90°整数倍，快进后snap基准不变）
     if (v.rotAnimating) v.rotation = v.rotAnimTarget;
@@ -1865,6 +2077,17 @@ void rotateBy90(float delta) {
 
 void rotateBy(float delta) {
     auto& v = g_viewer;
+    // (#2665风主令修正) wid直通任意角支持(同smoothRotateTo): 直跳终态下发mpv
+    if (v.isVideo && media::widEmbed()) {
+        if (v.rotAnimating) v.rotation = v.rotAnimTarget;
+        v.rotation += delta;
+        v.rotAnimTarget = v.rotation;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+        double r = std::fmod(std::fmod(v.rotation, 360.0) + 360.0, 360.0);
+        media::setVideoTransform(r, v.flipH);
+        return;
+    }
     // 快速连发（长按repeat 30次/秒）时：先快进到上一动画目标再叠加，
     // 否则动画反复从当前角度重启，慢速段永远走不完 → 视觉上不转
     if (v.rotAnimating) v.rotation = v.rotAnimTarget;
@@ -1879,6 +2102,12 @@ void rotateBy(float delta) {
 void toggleFlipH() {
     auto& v = g_viewer;
     if (editor::isEditorActive()) return;  // 编辑模式暂停翻转(同旋转)
+    // (#2665风主令) wid直通期翻转禁用(mpv video-flip-horizontal在wid窗呈现不生效) —
+    // flipH状态保持不变, 菜单置灰+热键/滑块忽略
+    if (v.isVideo && media::widEmbed()) {
+        v.showToast(_("直通模式已禁用左右翻转"));
+        return;
+    }
     v.flipH = !v.flipH;
     // 音乐模式下翻转存储在 overlay key(含封面标签)，普通模式存储在图片路径(同rotation)
     std::string flipKey = v.isMusic
@@ -1969,6 +2198,42 @@ void toggleWheelMode() {
     settingsSave();
 }
 
+// (#2665风主令) 硬件直通开/关 — 开=mpv在插件vid窗内GPU直呈(硬解d3d11va零拷贝,
+// 宿主只在视频矩形挖洞, UI由DWM合成其上); 关=宿主纹理上传路径。低性能硬件默认开
+// (settings加载按dx11LowEndGpu定)。直通期只支持90°整数倍旋转、不支持任意角旋转与
+// 左右翻转(菜单置灰见settings_ui)。切换需重建vo/hwdec链 → 保播放位置重载。
+// (#2665) 直通重建异步慢段pending — toggle快段置位, tryCompletePendingVideo续接
+static bool s_directRebuildPend = false;
+
+void toggleHardwareDirect() {
+    auto& v = g_viewer;
+    // 非视频(图片/音乐/webm/fbx)无mpv直通链可切 → 静默no-op: 菜单项本身只在
+    // isVideo时出现, action也不该弹废话提示
+    if (!v.isVideo || !media::available()) return;
+    g_config.hwDirect = !g_config.hwDirect;
+    settingsSave();
+    // (#2665风主令定案) 开直通沿: 任意角旋转状态自动吸附最近标准角度(90°整数倍)
+    // — 本libmpv硬解不支持任意角; 宿主rotation正交化使vid窗AABB矩形与插件侧
+    // (applyWidTransform吸附)同步=切换后画面/矩形一致无黑边
+    if (g_config.hwDirect && v.isVideo) {
+        float snapped = std::round(v.rotation / 90.0f) * 90.0f;
+        int r = ((int)std::lround(snapped) % 360 + 360) % 360;
+        v.rotation = (float)r;
+        v.rotAnimTarget = v.rotation;
+        v.rotAnimating = false;
+        v.needsUpdate = true;
+    }
+    media::setDirectDefault(g_config.hwDirect);
+    // (#2665无缝切换) 不提前清视频纹理 — 旧GL末帧保留冻结显示(UPLW照常),
+    // wid装载完成帧由dx11Present的widReady门控原子交接(DComp+挖洞+vid窗
+    // SHOW同帧)=零空窗; 旧"立即清纹理"=重建~1s黑屏空窗真凶
+    v.needsUpdate = true;
+    media::rebuildPlayer(g_config.hwDirect);
+    s_directRebuildPend = true;   // tryCompletePendingVideo 续接慢段
+    v.needsUpdate = true;
+    v.showToast(g_config.hwDirect ? _("硬件直通: 开") : _("硬件直通: 关"));
+}
+
 // ============================================================================
 // 延迟视频初始化 — MPV插件异步加载完成后在主循环中调用
 // ============================================================================
@@ -2055,6 +2320,18 @@ void bootMediaWarmup(const std::string& path, double startTime) {
 
 void tryCompletePendingVideo() {
     auto& v = g_viewer;
+    // (#2665) 直通重建异步慢段续接 — 快段(toggle: shutdown+initBegin)已秒回,
+    // 此处每帧轮询后台mpv_initialize完成→initFinish(插件尾部钩子保位置重载)
+    if (s_directRebuildPend) {
+        if (media::initCoreFailed()) {
+            s_directRebuildPend = false;
+            dbgPrint("[视频] #2665 直通重建: mpv_initialize失败\n");
+        } else if (media::initCoreDone()) {
+            s_directRebuildPend = false;
+            media::initFinishTwoPhase();   // 插件initFinish尾部: loadFile保位置
+        }
+        return;   // 重建期间不进常规装载状态机(防误触发冷加载)
+    }
     // #9640: rc完成后的挂起加载补发 — 必须在 pendingVideoInit 早退守卫之前:
     // 冷加载路径 loadFile 受理挂起(rc进行中)即返回 true, 主线程随即清
     // pendingVideoInit(视为加载完成), 之后本函数每帧早退 — 轮询若在守卫后,
@@ -2267,6 +2544,7 @@ void tryCompletePendingVideo() {
                 v.isAnimatedGif = v.pendingVideoIsGif;
                 v.videoFullscreen = false;
                 v.displayMode = 0;
+                v.musicFullscreen = false;   // (#2690) displayMode 重置须同步音乐全屏标志
                 v.needsUpdate = true;
                 v.pendingVideoInit = false;
                 v.pendingVideoPath.clear();
@@ -2299,6 +2577,7 @@ void tryCompletePendingVideo() {
     v.isAnimatedGif = v.pendingVideoIsGif;
     v.videoFullscreen = false;
     v.displayMode = 0;
+    v.musicFullscreen = false;   // (#2690) displayMode 重置须同步音乐全屏标志
     v.needsUpdate = true;
     v.pendingVideoInit = false;
     v.pendingVideoPath.clear();

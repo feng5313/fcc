@@ -240,10 +240,45 @@ public:
                          TexHandle selTex = INVALID_TEX,
                          int shape = 0,
                          int channelMask = 0xF) = 0;
+  // (#2678) 渐变填充: 单quad覆盖整个paint target, per-pixel按位置计算t
+  // (0=线性 1=径向 2=角度), 颜色=c1→c2插值(含alpha), 预乘src-over混合。
+  // 坐标=图层像素坐标; 着色器未就绪返回false(调用方回退CPU路径)。
+  virtual bool paintGradient(float x0, float y0, float x1, float y1,
+                             float c1r, float c1g, float c1b, float c1a,
+                             float c2r, float c2g, float c2b, float c2a,
+                             int type, int texW, int texH,
+                             TexHandle selTex = INVALID_TEX,
+                             int channelMask = 0xF) {
+    (void)x0; (void)y0; (void)x1; (void)y1; (void)c1r; (void)c1g; (void)c1b; (void)c1a;
+    (void)c2r; (void)c2g; (void)c2b; (void)c2a; (void)type; (void)texW; (void)texH;
+    (void)selTex; (void)channelMask;
+    return false;
+  }
   // 从GPU纹理回读到CPU缓冲
   virtual void readbackTexture(TexHandle tex, uint8_t *out,
                                int offsetX, int offsetY,
                                int subW, int subH) = 0;
+
+  // (#2678) ---- 异步GPU→CPU回读: 主线程零阻塞 ----
+  // 大纹理(4K画布131MB)同步Map在Intel UM驱动上阻塞1s+ → 主线程冻结。
+  // 协议: 主线程beginAsyncReadback发起(仅记录GPU命令,立即返回) →
+  // 每帧pollAsyncReadback非阻塞轮询(GPU拷贝完成时Map并返回像素指针,
+  // 映射保持) → 消费者(可为后台线程)读完后主线程endAsyncReadback释放。
+  // 句柄opaque虚基类; 同一时间可多个在飞。
+  struct AsyncReadback { virtual ~AsyncReadback() = default; };
+  virtual AsyncReadback *beginAsyncReadback(TexHandle tex,
+                                            int x, int y, int w, int h) = 0;
+  // true=完成且已Map: outPtr/outRowPitch有效(行距可能>width*4,逐行取);
+  // false=仍在飞, 下帧再问。失败(设备丢失等)也返回true且outPtr=nullptr。
+  virtual bool pollAsyncReadback(AsyncReadback *rb,
+                                 const uint8_t *&outPtr, int &outRowPitch) = 0;
+  // Unmap+释放句柄。调用后outPtr失效(消费者必须已读完)。
+  virtual void endAsyncReadback(AsyncReadback *rb) = 0;
+
+  // (#2678) ---- 光栅化scissor: 限制renderMesh像素写入区域 ----
+  // 保留模式脏矩形渲染核心: scissor外的片元被GPU硬件丢弃,
+  // 画笔只重画改动区域而非全屏。坐标=当前RT左上原点像素; w<=0||h<=0=关闭。
+  virtual void setScissorRect(int x, int y, int w, int h) = 0;
 
   // ---- GPU调光调色/滤镜 (全屏quad render-to-texture) ----
   // GPU调整参数: 所有调光调色和滤镜参数打包为256字节constant buffer

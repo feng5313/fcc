@@ -1,0 +1,72 @@
+#pragma once
+// ============================================================================
+// 统一滑动条控件（带左右微调按钮）— 全项目滑条逻辑唯一实现处 (#2679)
+//   < 按钮 + 滑条 + > 按钮 + [右侧标签]；微调步进恒为10的整数次方，
+//   调节结果归整为步进的整数倍（滑条落值/按钮步进都对齐）。
+// 各面板差异（宽度域、标签列宽、长按重复、disabled、副作用）由 Opts 表达。
+// ============================================================================
+#include <imgui.h>
+#include <cmath>
+#include <algorithm>
+#include <cstring>
+
+namespace uisl {
+
+// 步进推导（也供调试/RPC查询）：期望步进 raw (=explicit>0 ? explicit : (mx-mn)/1000)
+// → 最近的10的整数次方，且不低于 floor（默认由 fmt 小数位推导；整型→1）。
+// floor 保证每次微调在显示精度上可见变化（如 0-360 显示 %.0f → 步进至少1）。
+inline int fmtDecimals(const char *fmt) {
+  if (!fmt) return -1;
+  const char *dot = strchr(fmt, '.');
+  if (!dot) return -1;  // "%d"/纯文本格式 → 无小数位信息
+  int val = 0;
+  for (int i = 1; dot[i] >= '0' && dot[i] <= '9'; i++)
+    val = val * 10 + (dot[i] - '0');
+  return val;
+}
+
+inline float alignedStep(float mn, float mx, const char *fmt, float explicitStep,
+                         float stepFloor, bool isInt) {
+  float raw = explicitStep > 0.0f ? explicitStep : (mx - mn) * 0.001f;
+  int dec = fmtDecimals(fmt);
+  // 显示精度决定步进下限：fmt含'.'→10^-dec（"%.0f"→1，整数显示必须整格变化）；
+  // 无小数信息（"%d"/纯文本前缀）→整型滑条取1，浮点滑条不设下限
+  float floorStep = stepFloor >= 0.0f
+                        ? stepFloor
+                        : (dec >= 0 ? (float)std::pow(10.0, -dec) : (isInt ? 1.0f : 0.0f));
+  float s = raw > 0.0f ? (float)std::pow(10.0, std::floor(std::log10(raw) + 0.5)) : floorStep;
+  if (s < floorStep) s = floorStep;  // floorStep 本身为10幂(或1) → 结果仍为10幂
+  return s;
+}
+
+struct Opts {
+  const char *fmt = nullptr;   // 显示格式；nullptr→默认("%.3f"/"%d")
+  float step = 0.0f;           // >0: 显式期望步进(仍对齐到10幂)；0: 按(mx-mn)/1000推
+  float stepFloor = -1.0f;     // >=0: 步进下限覆盖；-1: 由fmt精度推(整型→1)
+  const char *shown = nullptr; // 显示标签；nullptr→label（label恒作 PushID 键）
+  bool labelRight = true;      // false: 不输出右侧标签（调用方自备左右文字）
+  float labelW = -1.0f;        // >=0: 固定标签列宽（列对齐）；-1: 按 shown 实测宽
+  float labelPad = 0.0f;       // 右标签额外预留宽度（编辑器面板惯例 8）
+  bool alignLabel = false;     // AlignTextToFramePadding（捕获面板惯例）
+  bool useItemWidth = true;    // true: CalcItemWidth()扣两侧按钮；false: ContentRegionAvail 扣按钮+标签
+  float width = -1.0f;         // >=0: 显式滑条宽（优先于两种推导，弹窗精确布局用）
+  float widthRatioCap = 0.0f;  // >0: 滑条宽 ≤ avail*ratioCap-2*btnW-4（天气面板 62%）
+  bool repeat = true;          // 长按连续步进；false=单次点击（均衡器防爆音）
+  bool disabled = false;       // BeginDisabled 包裹整行
+};
+
+struct Result {
+  bool changed = false;   // 值真实变化（含拖动中；非每帧误报）
+  bool stepped = false;   // 微调按钮点击（本次归整后的值已为步进整数倍）
+  bool dragDone = false;  // 拖动结束(IsItemDeactivatedAfterEdit) — 落盘时机用
+  bool hovered = false;   // 滑条本体 hover（组合控件后 IsItemHovered 指向末按钮）
+};
+
+bool sliderFloat(const char *label, float *v, float mn, float mx,
+                 const Opts &o = {}, Result *res = nullptr);
+bool sliderInt(const char *label, int *v, int mn, int mx, const Opts &o = {},
+               Result *res = nullptr);
+bool sliderDouble(const char *label, double *v, double mn, double mx,
+                  const Opts &o = {}, Result *res = nullptr);
+
+}  // namespace uisl

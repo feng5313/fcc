@@ -604,11 +604,10 @@ static void covAnimAdoptFrame(const uint8_t* rgba, int w, int h) {
     g_viewer.textureId = (ImTextureID)(intptr_t)s_covAnimTex;
     // 与 applyMusicCoverSize / syncDisplayOverrideToViewer 相同的尺寸语义
     if (g_viewer.isMusic) {
-        // 宽度自愈（fcc.jpg封面用embeddedDisplayWidth）
-        float maxW =
-            g_viewer.musicFullscreen ? (float)g_viewer.screenW : (float)g_viewer.screenW * 0.95f;
-        float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
-        if (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f)
+        // 宽度自愈（displayMode 感知: 0=配置宽 1=全屏 2=原始像素; fcc.jpg封面用
+        // embeddedDisplayWidth），musicCoverTargetWidth 统一实现
+        float wantW = musicCoverTargetWidth(w, h);
+        if (wantW > 0 && (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f))
             g_viewer.baseW = wantW;
         float newBaseH = g_viewer.baseW * (float)h / (float)w;
         if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
@@ -810,11 +809,12 @@ static void syncDisplayOverrideToViewer() {
                 g_viewer.textureId = (ImTextureID)(intptr_t)s_covAnimTex;
                 g_viewer.imageDownsampled = false;
                 if (g_viewer.isMusic) {
-                    // 宽度自愈（同sync静态分支）：fcc.jpg封面用embeddedDisplayWidth
-                    float maxW = g_viewer.musicFullscreen ? (float)g_viewer.screenW
-                                                          : (float)g_viewer.screenW * 0.95f;
-                    float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
-                    if (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f)
+                    // 宽度自愈（displayMode 感知: 0=配置宽 1=全屏 2=原始像素），
+                    // musicCoverTargetWidth 统一实现；三态切换(cycleDisplayMode)已按
+                    // 目标落位 → 零偏差无操作（修复全屏/原始尺寸被拉回配置宽的错乱）
+                    float wantW = musicCoverTargetWidth(s_covAnimW, s_covAnimH);
+                    if (wantW > 0 && (g_viewer.baseW < 1.0f ||
+                                      std::abs(g_viewer.baseW - wantW) > 0.5f))
                         g_viewer.baseW = wantW;
                     float newBaseH = g_viewer.baseW * (float)s_covAnimH / (float)s_covAnimW;
                     if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
@@ -835,13 +835,13 @@ static void syncDisplayOverrideToViewer() {
                 g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
                 g_viewer.imageDownsampled = false;
                 if (g_viewer.isMusic) {
-                    // 宽度按当前封面类型配置源（fcc.jpg→embeddedDisplayWidth），
-                    // 与当前baseW偏差超阈值则纠正（自愈启动竞态：占位路径在封面列表就绪前
-                    // label为空误用musicCoverWidth；以及运行中切换封面宽度源变化）
-                    float maxW = g_viewer.musicFullscreen ? (float)g_viewer.screenW
-                                                          : (float)g_viewer.screenW * 0.95f;
-                    float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
-                    if (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f)
+                    // 宽度 displayMode 感知（0=配置宽, fcc.jpg→embeddedDisplayWidth；
+                    // 1=全屏适配 2=原始像素），与当前baseW偏差超阈值则纠正（自愈启动
+                    // 竞态：占位路径在封面列表就绪前label为空误用musicCoverWidth；
+                    // 以及运行中切换封面宽度源变化）；三态切换已按目标落位零偏差
+                    float wantW = musicCoverTargetWidth(s_ovrTexW, s_ovrTexH);
+                    if (wantW > 0 && (g_viewer.baseW < 1.0f ||
+                                      std::abs(g_viewer.baseW - wantW) > 0.5f))
                         g_viewer.baseW = wantW;
                     float newBaseH = g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
                     if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
@@ -883,10 +883,33 @@ extern "C" void editorOnTouchInput(const TOUCHINPUT* inputs, UINT count, HWND hw
 bool g_pendingEnterEditor = false;
 std::string g_pendingEditorPath;
 
+// (#2665) ImGui输入事件即时消费门 — WndProc把点击/按键/滚轮/字符入ImGui
+// 事件队列(backend仅在NewFrame消费), 静止休眠期主循环节拍250ms + ImGui建帧
+// 限速(shouldRebuildImGui上限取自静态期g_viewer.fps≈4Hz)两段叠加 = 点击延迟
+// 可达0.5s(风主实锤"点击后半秒才有反应")。输入消息置位本标志: ①唤醒主循环
+// (needsUpdate), ②renderFrame绕过建帧限速立即NewFrame消费 → 事件→画面=一圈。
+static bool s_imguiInputPending = false;
+static bool fccIsImGuiInputMsg(UINT m) {
+    return m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL ||
+           m == WM_CHAR || m == WM_SYSCHAR || m == WM_IME_CHAR ||
+           m == WM_KEYDOWN || m == WM_KEYUP ||
+           m == WM_SYSKEYDOWN || m == WM_SYSKEYUP ||
+           (m >= WM_XBUTTONDOWN && m <= WM_XBUTTONUP);
+}
+
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
     // consumes the message.
     switch (msg) {
+    case WM_SETCURSOR:
+        // (#2678风主令·终版) 画笔光标统一GPU反色环(硬件光标机制已删除);
+        // 环绘制期(editorGpuCursorHidesArrow)隐藏系统箭头防双光标,
+        // 环结束后editorUpdateBrushCursorFrame恢复箭头。
+        if (LOWORD(lParam) == HTCLIENT && editor::editorGpuCursorHidesArrow()) {
+            SetCursor(nullptr);
+            return TRUE;
+        }
+        break;
     case WM_CLOSE:
         // #10645: 市场下载任务进行中 → 弹退出确认框(下一帧渲染), 本次不退出;
         // 其余路径保持原语义: 最先处理, 不让 ImGui/DestroyWindow/当前帧拖住退出
@@ -915,11 +938,15 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // 走焦点不受影响)。SetCapture 标准语义: 捕获期间全部鼠标消息直达
         // 本窗口, 释放消息必然到达。
         SetCapture(hWnd);
+        s_imguiInputPending = true;   // (#2665) 即时NewFrame消费(修点击半秒延迟)
+        g_viewer.needsUpdate = true;
         break;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
     case WM_MBUTTONUP:
         ReleaseCapture();
+        s_imguiInputPending = true;   // (#2665) 释放沿同须即时消费(点击=按下+释放)
+        g_viewer.needsUpdate = true;
         break;
     case WM_SETFOCUS:
         g_fccKeyboardFocusLost = false;
@@ -931,6 +958,13 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         break;
     default:
         break;
+    }
+
+    // (#2665) 滚轮/按键/字符等其余输入消息 — 入ImGui队列前同样置即时消费
+    // 标志(面板滚动/菜单键盘导航/文本输入的响应不依赖250ms节拍)
+    if (fccIsImGuiInputMsg(msg)) {
+        s_imguiInputPending = true;
+        g_viewer.needsUpdate = true;
     }
 
     // 图片隐藏模式恢复 — 任务栏 fcc 图标点击(激活/SC_MINIMIZE)
@@ -4225,9 +4259,14 @@ static int mainImpl(int argc, char** argv) {
     // 图与接管帧同图零跳变; 移除 !dx11UplwActive() 排除: UPLW(Intel)由
     // warp_boot 内部走 UpdateLayeredWindow 同构上屏(DComp对UPLW无效)。
 #ifdef FCC_USE_DX11
+    // (#2678) UPLW机(Intel集显)先行上屏不受设备创建状态门限 — #2233已把
+    // 设备创建提前到 main 第一行同步完成(弱机实测59ms), 旧门 !dx11DeviceCreated()
+    // 恒false=本块整跳→presentWithHwnd从未调用→先行图永不上屏(xin实测视觉出图
+    // 6.9s)。ULW贴屏(win32k)与DX11设备无关, 主链UPLW首帧物理覆盖=无缝接管。
+    // DComp机(NV)保留原门: handoff语义要求 dx11Init 尚未创建自己的DComp target。
     if (!deferShow && !firstIsVideo && !firstIsMusic && !firstImageSource.empty() &&
-        !desktopWallpaperIsActive() && !dx11DeviceCreated() &&
-        !dx11IsBasicRenderDriver()) {
+        !desktopWallpaperIsActive() && !dx11IsBasicRenderDriver() &&
+        (dx11UplwActive() || !dx11DeviceCreated())) {
         // (#2345) WARP期键盘动作回调(键位查表在warp_boot泵内, 沿用用户
         // keybinds设定): exit=主路径exit同款(requestAppExitConfirm→shouldExit,
         // 主循环起来后正常退出链); 换图=主路径showImageSkipSmall同款环形邻居
@@ -5304,19 +5343,23 @@ static int mainImpl(int argc, char** argv) {
                 // (跳过后续预读)并清pending, 不再永久占住切图管线
                 // (#2351) 分块上传在飞=正常等待(不触发同步兜底, 防止误判失败)
                 if (curTime - g_viewer.pendingImageStartTime > 2.0 &&
-                    !quickDecodeInFlight(g_viewer.pendingImagePath) &&
-                    !chunkedUploadInFlight(g_viewer.pendingImagePath)) {
+                    (!quickDecodeInFlight(g_viewer.pendingImagePath) ||
+                     quickDecodeStale(g_viewer.pendingImagePath, 8.0)) &&
+                    (!chunkedUploadInFlight(g_viewer.pendingImagePath) ||
+                     uploadJobStalled(g_viewer.pendingImagePath, 3.0))) {
                     dbgPrint("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
                              g_viewer.pendingImagePath.c_str());
-                    // #2567: 兜底解码与上传路径同口径(uploadCapDim=4096) —
-                    // 全尺寸口径(g_maxTextureSize)会让像素缓存存全尺寸(80MP=323MB)
-                    // 且上传时主线程box-filter降采样卡数百ms。
+                    // #2567: 兜底解码与上传路径同口径 — (#2678实测xin再收紧)
+                    // uploadCapDim(4096)口径7008x4672 WIC解码实测1.66s主线程
+                    // 巨慢帧(编辑器退出重载ui=1660ms铁证) → 兜底改用
+                    // displayQuickDim()(屏幕短边×0.8≈1728, DCT 1/4档~300ms)
+                    // 先行出图, 清晰度由缓存命中/hi-res升级补齐。
                     // embedded:/decodeFileQuick不支持, 保持全尺寸口径
                     bool _embFallback = g_viewer.pendingImagePath.rfind(
                                             "embedded:/", 0) == 0;
                     GLTexture tex2 = loadTextureSync(
                         g_viewer.pendingImagePath,
-                        _embFallback ? 0 : uploadCapDim());
+                        _embFallback ? 0 : displayQuickDim());
                     if (tex2.id ||
                         chunkedUploadInFlight(g_viewer.pendingImagePath)) {
                         // 兜底成功: 像素已入缓存; 大图(>4MB)分块上传在飞时
@@ -5537,8 +5580,8 @@ static int mainImpl(int argc, char** argv) {
                     // 标记为普通图片，走静态路径
                     g_viewer.pendingImagePath = savedSrc;
                     g_viewer.pendingImageStartTime = g_viewer.currentTime;
-                    extern void enqueueQuickDecode(const std::string& path, int maxDim);
-                    enqueueQuickDecode(savedSrc, 2048);
+                    // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
+                    enqueueQuickDecode(savedSrc, 2048, true);
                     dbgPrint("[显示图片] WebP 非动画回退: 走静态路径 %s\n", savedSrc.c_str());
                 }
             }
@@ -5768,8 +5811,8 @@ static int mainImpl(int argc, char** argv) {
                     g_viewer.pendingFcpPath.clear();
                     g_viewer.pendingImagePath = savedSrc;
                     g_viewer.pendingImageStartTime = g_viewer.currentTime;
-                    extern void enqueueQuickDecode(const std::string& path, int maxDim);
-                    enqueueQuickDecode(savedSrc, 2048);
+                    // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
+                    enqueueQuickDecode(savedSrc, 2048, true);
                 }
             }
 
@@ -5999,12 +6042,20 @@ static int mainImpl(int argc, char** argv) {
             // 脏标志优化
             bool frameContentChanged = false;  // (#2351) 主内容/交互变化帧→门控强制放行
             bool dirtyWasSet = false;          // (#2351) 本帧脏快照(门控跳过时归还,防吞脏)
+            bool sceneSigStatic = false;       // (#2665) 提到作用域外: wid合成期doRender门引用
+            static double s_widCompNextDueT = 0;  // (#2665) 合成期面板进度周期刷新下次渲染时刻
             {
                 bool animating =
                     g_viewer.zoomAnimating || g_viewer.rotAnimating || g_viewer.isDragging;
-                // (#2354/#11089) 拖动/缩放/旋转期呈现队列收缩(latency=1+首帧
-                // RESTART清积压) — 显示端立即吃当前帧, 图片贴合光标无追赶
-                dx11SetInteractiveDrag(animating);
+                // (#2678) 编辑器画布交互/反色光标移动同属交互手势期: 拖动/缩放
+                // 用外, 画笔/橡皮hover光标跟随鼠标也必须收缩呈现队列(latency=1+
+                // 首帧RESTART清积压)。呈现管线恒2帧+DWM合成 = 屏幕显示的光标
+                // 滞后硬件鼠标指针2-3帧(60Hz屏≈50ms) = "画笔光标不实时跟随鼠标"
+                // 的根因; 收缩后显示端立即吃当前帧, 光标逐鼠标消息跟手。
+                bool editorGesture =
+                    editor::isEditorActive() &&
+                    (editor::editorCanvasInteracting() || editor::editorCursorFollowing());
+                dx11SetInteractiveDrag(animating || editorGesture);
                 bool overlayActive = g_overlay.isDrawing || g_overlay.isDraggingPoint ||
                                      g_overlay.isDraggingCurve || g_overlay.hoverCurveIdx >= 0;
                 bool hasVisibleCurves = hasSoftbodyCurves(g_overlay.currentCurves());
@@ -6012,11 +6063,17 @@ static int mainImpl(int argc, char** argv) {
                 // 树林/草地摆动持续动画 (微风/声浪驱动) — 不可休眠
                 // 挂饰摆动同理 — 不可休眠
                 bool swayAnimating = hasWindSwayCurves() || dx11orn::shouldRun();
-                if (animating) g_viewer.showInfoBar();
+                // (#2665) 合成期动画不逐帧点亮信息栏: showInfoBar逐帧置needsUpdate=dirty恒真
+                // (xin左键按住态实锤loopFps 10.7/逐帧渲染); vid窗跟窗独立于宿主渲染,
+                // 松手后正常路径(贴顶/hover)补一次点亮。同#2642低性能硬件冻结语义。
+                if (animating && !dx11WidCompositionActive()) g_viewer.showInfoBar();
                 bool needsRefresh =
                     g_viewer.infoBarVisible ||
                     (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime);
                 bool pendingLoad = !g_viewer.pendingImagePath.empty();
+                // (#2678) 预加载暂停门控: 首图/切图在飞期让出CPU给主链出图
+                // (弱机解码风暴饿死主线程实锤); 落定后worker自动恢复预载。
+                setPreloadPaused(pendingLoad);
                 bool videoPlaying = g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
                 bool fbxPlaying = g_viewer.fbxPlayer.isLoaded() &&
                                   g_viewer.fbxPlayer.isAnimated() && !g_viewer.fbxPlayer.isPaused();
@@ -6036,9 +6093,84 @@ static int mainImpl(int argc, char** argv) {
                                 // = NewFrame 停 = 事件停滞: 菜单点击无反应/迟一拍
                                 // 执行/卡死感(键盘走 keybind 不受影响)。
                                 anyPanelOrPopupOpen();
+                // (#2678) 静态场景签名门 — UPLW(Intel集显)路径每帧 GPU 渲染+全帧
+                // 回读(Map 4K 实测~300ms)+ULW, 信息栏常驻(cursorHideDelay=10=不
+                // 隐藏)时 needsRefresh 恒true → 静止画面也逐帧重渲染 = fps 2.6 +
+                // 消息泵积压丢鼠标消息(风主"卡死30秒/交互迟钝"真凶)。签名 = 可能
+                // 改变下一帧输出的全部 CPU 侧状态(鼠标位置/按键/几何/纹理/信息栏
+                // 与 toast 状态及到期/图片隐藏/UI 活动/角钮淡入淡出): 签名未变 +
+                // 特效全禁(无连续动画源) + dx11ScreenStatic()(memcmp连续≥3帧零
+                // 变化, 零漏检权威) → 屏幕必然与已呈现帧一致, 按休眠路径跳过渲染
+                // 与回读; 任一真实变化签名翻转自动唤醒(hover/tooltip由鼠标位置
+                // 驱动, 信息栏/toast到期由到期布尔驱动, 缩放/拖动/粒子/水波/摆动
+                // 等连续动画由上方 animating/overlay/curves/sway/video 独立放行)。
+                // (#2665) 合成期同样走签名门: vid窗自播满帧, 宿主UI按需渲染, 静态期零GPU
+                if (dx11UplwActive() || dx11WidCompositionActive()) {
+                    static uint64_t s_prevSig = 0;
+                    static bool s_prevSigValid = false;
+                    // (#2665风主实测) wid合成进入后2s内禁静态门: 装载(340ms)+vid窗SHOW
+                    // +DWM首合成链完整建立前, 静态休眠会停主窗帧提交 → DWM不重合成
+                    // vid层 = "直通默认无画面需点击"(点击→签名变→新帧→DWM醒)。
+                    static double s_widCompEnterT = -1e9;
+                    if (dx11WidCompositionActive() && !s_prevSigValid)
+                        s_widCompEnterT = curTime;   // 合成期首个签名拍=进入时刻
+                    const bool widCompGrace =
+                        dx11WidCompositionActive() && curTime - s_widCompEnterT < 2.0;
+                    uint64_t sig = 1469598103934665603ull;   // FNV-1a 基数
+                    auto mix = [&sig](uint64_t v) {
+                        sig ^= v;
+                        sig *= 1099511628211ull;
+                    };
+                    // 鼠标位置用 viewer 侧采样(trackCursor每帧更新, 休眠路径
+                    // 照常新鲜); ImGui io.MousePos 仅 NewFrame 才消费事件队列,
+                    // 静态跳帧期间停更=不能作唤醒信号。按键/滚轮/点击由各自
+                    // handler 置 needsUpdate/isDragging 独立唤醒, 不进签名。
+                    mix((uint64_t)(int64_t)g_viewer.lastMouseX);
+                    mix((uint64_t)(int64_t)g_viewer.lastMouseY);
+                    const float geomF[4] = {g_viewer.offsetX, g_viewer.offsetY,
+                                            g_viewer.scale,
+                                            (float)g_viewer.rotation};
+                    for (float f : geomF) {
+                        uint32_t bits;
+                        memcpy(&bits, &f, 4);
+                        mix(bits);
+                    }
+                    mix((uint64_t)(intptr_t)g_viewer.textureId);
+                    mix(std::hash<std::string>{}(g_viewer.currentSource));
+                    mix(g_viewer.infoBarVisible ? 1ull : 0ull);
+                    mix(g_viewer.currentTime > g_viewer.infoBarHideTime ? 1ull : 0ull);
+                    mix((!g_viewer.toastText.empty() &&
+                         g_viewer.currentTime < g_viewer.toastHideTime) ? 1ull : 0ull);
+                    mix(g_viewer.toastText.size());
+                    mix(g_viewer.imageHidden ? 1ull : 0ull);
+                    mix(aq::effectsDisabled() ? 1ull : 0ull);
+                    mix(uiActive ? 1ull : 0ull);
+                    mix(imgCornerFadeAnimating() ? 1ull : 0ull);
+                    if (dx11WidCompositionActive()) {
+                        // 合成期无UPLW回读镜像(dx11ScreenStatic恒false): 签名未变+特效全禁
+                        // = 屏幕与已呈现帧一致(vid窗自播, UI静止) — 周期进度刷新由
+                        // s_widCompNextDueT 驱动(休眠门与doRender两处), 不依赖回读memcmp
+                        sceneSigStatic = !widCompGrace && s_prevSigValid && sig == s_prevSig &&
+                                         aq::effectsDisabled();
+                    } else {
+                        sceneSigStatic = s_prevSigValid && sig == s_prevSig &&
+                                         aq::effectsDisabled() && dx11ScreenStatic();
+                    }
+                    s_prevSig = sig;
+                    s_prevSigValid = true;
+                }
+                // 签名静态时 needsRefresh(信息栏常驻)不再强制渲染 — 屏幕已正确
+                const bool refreshGate = needsRefresh && !sceneSigStatic;
+                // (#2678) 待进入编辑器必须唤醒: 静态场景休眠期pending无人消费=Ctrl+E无响应
                 if (!g_viewer.needsUpdate && !animating && !overlayActive && !hasVisibleCurves &&
-                    !needsRefresh && !pendingLoad && !swayAnimating && !softBodyActive &&
-                    !videoPlaying && !fbxPlaying && !uiActive &&
+                    !refreshGate && !pendingLoad && !g_pendingEnterEditor &&
+                    !swayAnimating && !softBodyActive &&
+                    !(videoPlaying && !dx11WidCompositionActive()) && !fbxPlaying && !uiActive &&
+                    (!dx11WidCompositionActive() ||
+                     (sceneSigStatic && curTime < s_widCompNextDueT)) &&
+                    // (#2665) wid合成期仅"签名静态且未到期"才允许休眠: 鼠标移动/悬停面板
+                    // 签名翻转即时醒(逐圈doRender→hover/点击UI即时重绘, 风主实锤旧门
+                    // 静态休眠期UI要等250ms到期才重绘=面板操作延迟巨大); 到期醒一帧刷进度。
                     !g_viewer.slideshowActive &&  // 幻灯片模式定时切图不可休眠
                     !dx11FastPresentOwed() &&  // (#2220) 欠屏禁止休眠: 有已变化内容被限频跳过未上屏
                     g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
@@ -6049,9 +6181,13 @@ static int mainImpl(int argc, char** argv) {
                     continue;
                 }
                 dirtyWasSet = g_viewer.needsUpdate;
+                // (#2678) 编辑器光标移动=内容变化: 必须逐帧重绘+上屏, 否则反色光标
+                // 停在旧位置(vsync静态门控跳帧 = 风主"画笔光标不实时跟随鼠标")
                 frameContentChanged = dirtyWasSet || animating || overlayActive ||
                                       hasVisibleCurves || softBodyActive || videoPlaying ||
-                                      fbxPlaying || pendingLoad;
+                                      fbxPlaying || pendingLoad ||
+                                      (editor::isEditorActive() &&
+                                       editor::editorCursorFollowing());
                 g_viewer.needsUpdate = false;
             }
 
@@ -6137,10 +6273,14 @@ static int mainImpl(int argc, char** argv) {
             // 分段诊断标记
             g_curStageStr = "plugin.render";
             // 编辑器激活时：仍然走正常renderFrame()（编辑器面板在renderFrame内渲染）
-            if (editor::isEditorActive() || !s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
+            if (editor::isEditorActive() || g_pendingEnterEditor || !s_imguiEverBuilt ||
+                s_imguiInputPending ||          // (#2665) 输入事件待消费: 绕过建帧
+                                                // 限速立即NewFrame(修点击半秒延迟)
+                shouldRebuildImGui(curTime)) {
                 g_uiStage = "u.renderFrame";
                 double _tRFS = platformGetTime();
                 renderFrame();
+                s_imguiInputPending = false;    // 事件已被本次NewFrame消费
                 double _rfMs = (platformGetTime() - _tRFS) * 1000.0;
                 if (_rfMs > 30.0) dbgPrint("[ui探针] renderFrame %.1fms\n", _rfMs);
                 s_imguiEverBuilt = true;
@@ -6257,8 +6397,9 @@ static int mainImpl(int argc, char** argv) {
             // (#2354) 拖动延迟测量链②本帧渲染开始
             if (g_viewer.isDragging) g_dragRenderT = platformGetTime();
 
-            // 媒体（视频/GIF/音乐）：先更新到纹理, 再判定是否可上屏
-            bool skipVideoRender = displayOverridden;
+            // 媒体（视频/GIF）：先更新到纹理, 再判定是否可上屏。音乐画面由
+            // display override（封面）提供，不消费 mpv 帧 → 直接跳过视频渲染
+            bool skipVideoRender = displayOverridden || g_viewer.isMusic;
             if (!skipVideoRender && g_viewer.mediaInitialized &&
                 (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
                 double _tVideoStart = platformGetTime();
@@ -6269,8 +6410,15 @@ static int mainImpl(int argc, char** argv) {
 
             const bool mediaNeedsFrame =
                 g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
+            // (#2665 P1b) wid嵌入模式: 视频由插件窗自呈现(mpv wid), 宿主无
+            // 纹理 textureId恒0 — 不得判未就绪(否则display-gate透明底=无效帧
+            // →UPLW永不上屏新内容, 面板/菜单/信息栏不出现+交互卡死);
+            // dimsLoaded(插件上报视频尺寸, renderVideoFrame wid分支置位)=就绪
             const bool mediaReady =
-                !mediaNeedsFrame || (g_viewer.dimsLoaded && g_viewer.textureId != 0);
+                !mediaNeedsFrame ||
+                (g_viewer.dimsLoaded &&
+                 (g_viewer.textureId != 0 ||
+                  (g_viewer.isVideo && media::widEmbed())));
             // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
             const bool contentReady =
                 mediaReady && (editor::isEditorActive() || isFullClothDisplayReady());
@@ -6279,11 +6427,25 @@ static int mainImpl(int argc, char** argv) {
             // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
             // #2334 桌面壁纸全被应用窗口覆盖 → 跳过渲染(无可见输出, 省算力)
 #ifdef _WIN32
-            const bool doRender =
-                dx11RenderDue(frameContentChanged) && !desktopWallpaperFullyCovered();
+            // (#2665) wid合成期按需渲染: 签名变化(鼠标/UI/几何/信息栏)→逐帧全速(交互即时),
+            // 静态期仅到期(250ms)醒一帧刷面板进度 — vid窗自播满帧, 宿主静态期零GPU。
+            const bool doRender = dx11WidCompositionActive()
+                                      ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
+                                      : (dx11RenderDue(frameContentChanged) && !desktopWallpaperFullyCovered());
 #else
-            const bool doRender = dx11RenderDue(frameContentChanged);
+            const bool doRender = dx11WidCompositionActive()
+                                      ? (!sceneSigStatic || dirtyWasSet || curTime >= s_widCompNextDueT)
+                                      : dx11RenderDue(frameContentChanged);
 #endif
+            if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.001;   // (#2665风主令) 250ms狗屎长休眠删除: 静态到期1ms=面板/UI跟随无感延迟; 1ms与250ms省电无差
+            // (#2665诊断) 拖动期渲染节奏: 每32渲染帧打一次(时刻/位移/doRender/签名)
+            if (g_viewer.isDragging && doRender) {
+                static uint32_t s_dragDiagN = 0;
+                if ((s_dragDiagN++ & 31) == 0)
+                    dbgPrint("[#2665d] t=%u drag off=(%.0f,%.0f) doRender=%d sigStatic=%d n=%u\n",
+                             GetTickCount(), g_viewer.offsetX, g_viewer.offsetY,
+                             (int)doRender, (int)sceneSigStatic, s_dragDiagN);
+            }
             // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
             // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
             // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏
@@ -6301,11 +6463,25 @@ static int mainImpl(int argc, char** argv) {
             // 跳变消失), 动画结束下帧恢复渲染, 首帧即最终缩放状态。缩放
             // 不限WARP(回读墙上屏必冻结; 区别于拖动: Intel拖动上屏平移帧
             // 渲染照跑)。天气钟 wDt=0=时基冻结, 结束后零跳变(同拖动松手)。
+            // (#2642) 缩放冻结帧同源判定 — dx11UplwZoomFreezeEval 每帧先算,
+            // 渲染门与 dx11Present 消费同一结果(两侧独立判定会错位: 门跳渲染
+            // 而 present 走回读=读未渲染旧 sceneTex=图片跳回旧缩放位=闪烁)。
+            // 手势窗=zoomAnimating+结束后短窗: 连续滚轮期间 GPU 整段跳过且
+            // 不与渲染帧交替(交替=特效静止↔活动+两种采样器=闪烁沸腾), 停顿
+            // 后 eval 置 needsUpdate 补一帧锐化渲染。eval 同时负责手势/拖动
+            // 期信息栏关闭(冻结快照无栏像素)。
+            dx11UplwZoomFreezeEval();
+            const bool zoomFreeze = dx11UplwZoomFreezeFrame();
+            // (#2642) 拖动冻结源就绪门 — 屏幕==s_uplwBuf 且无栏才跳渲染; 未
+            // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
+            // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
+            const bool dragFreeze =
+                g_viewer.isDragging && dx11IsWarpSoftwareAdapter() &&
+                dx11UplwDragFreezeReady();
+            // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
+            // 真实UPLW回读路径(dx11UplwPresentActive)。
             const bool uplwDragFreeze =
-                dx11UplwActive() &&
-                (g_viewer.zoomAnimating ||
-                 (g_viewer.isDragging && dx11IsWarpSoftwareAdapter())) &&
-                dx11UplwFreezeSourceValid();
+                dx11UplwPresentActive() && (zoomFreeze || dragFreeze);
             // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
             if (dirtyWasSet && !doRender) g_viewer.needsUpdate = true;
             if (doRender) gpuprof::frameBegin(g_dx11.context);
@@ -6313,19 +6489,34 @@ static int mainImpl(int argc, char** argv) {
             // 块被任一条件跳过时诊断哑(盲区): yun fx=0直启glb六条件静态推理
             // 全true但块实测不执行(Pass0b/gateDiag双零), 需无条件观测点定位
             // 真实断链条件。空指针三目保护, 每360帧一次, 零成本。
+            // (#2678) isDragging 物理键看门狗: WM_LBUTTONUP 丢失(消息泵过载/
+            // 丢弃, xin 实锤)时 isDragging 卡 true → UPLW 每帧走 pan 平移分支
+            // 全量 memset+memcpy+UPLW(~40ms/帧白耗)且绕过脏检测 → 静态场景门
+            // 永不闭合 = 静止期持续高负载+交互迟钝。GetAsyncKeyState=物理权威
+            // 源: 按住期恒 0x8000 不误伤; 仅物理已松且按下超 0.5s(点按竞态
+            // 豁免)才复位 — UP 正常到达时本行先执行也无害(消息路径 no-op)。
+            if (g_viewer.isDragging &&
+                (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0 &&
+                platformGetTime() - g_viewer.mouseDownTime > 0.5) {
+                dbgPrint("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
+                g_viewer.isDragging = false;
+            }
             {
                 static int s_gateDiag2 = 0;
                 if (++s_gateDiag2 >= 360) {
                     s_gateDiag2 = 0;
                     dbgPrint(
                         "[gateDiag2] mNF=%d mReady=%d cloth=%d editor=%d "
-                        "content=%d fxDis=%d fbxLoad=%d fbxPend=%d doR=%d "
+                        "content=%d fxDis=%d drag=%d sigStatic=%d scrSt=%d "
+                        "fbxLoad=%d fbxPend=%d doR=%d "
                         "uplwFreeze=%d hidden=%d init=%d stage=%d ui=%d "
                         "mainEm=%d fsEm=%d actEm=%d emitN=%d active=%d\n",
                         (int)mediaNeedsFrame, (int)mediaReady,
                         (int)isFullClothDisplayReady(),
                         (int)editor::isEditorActive(), (int)contentReady,
                         (int)aq::effectsDisabled(),
+                        (int)g_viewer.isDragging, (int)sceneSigStatic,
+                        (int)dx11ScreenStatic(),
                         (int)g_viewer.fbxPlayer.isLoaded(),
                         (int)g_viewer.pendingFbxLoad, (int)doRender,
                         (int)uplwDragFreeze, (int)g_viewer.imageHidden,
@@ -6356,7 +6547,8 @@ static int mainImpl(int argc, char** argv) {
             // uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
             // 不写 → 保持上帧值。
             static bool s_gateContentValid = false;
-            if (doRender && contentReady && !g_viewer.imageHidden && !uplwDragFreeze) {
+            if (doRender && contentReady && !g_viewer.imageHidden &&
+                !uplwDragFreeze) {
 #ifdef _WIN32
                 if (desktopWallpaperIsActive())
                     dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
@@ -6566,7 +6758,7 @@ static int mainImpl(int argc, char** argv) {
                 // (#2354风主令) UPLW拖动冻结期(WARP跳过全部特效渲染pass): 天气钟
                 // 同步冻结 — 渲染停+时钟走 = 松手相位突进跳变(风主实测"拖到新位置
                 // 特效跳变"根因; 天空/海洋时基 st.timeSec 全由此钟驱动)。冻结后
-                // 松手从拖动前相位无缝继续 = 零跳变。Intel路径不受影响(渲染照跑)。
+                // 松手后特效从拖动前相位无缝继续 = 零跳变。
                 if (uplwDragFreeze) wDt = 0.0f;
                 weather::frameUpdate(wDt);
                 weather::syncWeatherParticles(wDt);  // 天气→雨/雪/冰雹/闪电发射器 (#9632)
@@ -6584,7 +6776,8 @@ static int mainImpl(int argc, char** argv) {
             // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
             // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
             if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
-                !(dbgSkip & 1) && !uplwDragFreeze && dx11sky::shouldRun()) {
+                !(dbgSkip & 1) && !uplwDragFreeze &&
+                dx11sky::shouldRun()) {
                 g_curStageStr = "sky";
 
                 dx11sky::frame();
@@ -6611,7 +6804,7 @@ static int mainImpl(int argc, char** argv) {
                 doRender && contentReady && particlesReadyOrDisabled && !rippleEditorActive &&
                 !(dbgSkip & 2) &&         // (#2354) FCC_DBG_SKIP bit1: 跳ripples
                 !g_viewer.imageHidden &&  // 隐藏图片时水波后处理不绘制(暂停)
-                !uplwDragFreeze &&        // (#2354风主00:28令) 仅UPLW拖动冻结; DComp拖动特效照常
+                !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
                 dx11ripples::shouldRun();
             // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
             // 防airwave仍分析(音乐模式/柔体在场)时 PluginHost 队列无限累积
@@ -7453,7 +7646,7 @@ static int mainImpl(int argc, char** argv) {
                 partOH = g_dx11.height;
             }
             if (contentReady && s_particleTex && !g_viewer.imageHidden &&
-                !uplwDragFreeze &&   // (#2354) UPLW拖动: 粒子不上sceneTex(冻结保护)
+                !uplwDragFreeze &&          // (#2354) 手势冻结: 粒子不上sceneTex
                 !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
                 // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
                 // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
@@ -7498,7 +7691,7 @@ static int mainImpl(int argc, char** argv) {
             // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
             if (doRender && contentReady && !rippleEditorActive && !g_viewer.imageHidden &&
                 !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
-                !uplwDragFreeze &&  // (#2354) 仅UPLW拖动冻结
+                !uplwDragFreeze &&  // (#2354) 手势冻结: 特效整段跳过
                 dx11ocean::shouldRun()) {
                 g_curStageStr = "ocean";
                 dx11ocean::frame();
@@ -7547,7 +7740,7 @@ static int mainImpl(int argc, char** argv) {
             if (doRender && contentReady && !editor::isEditorActive() &&
                 !g_viewer.imageHidden &&  // 隐藏图片时摆动后处理不绘制(暂停)
                 !(dbgSkip & 4) &&         // (#2354) FCC_DBG_SKIP bit2: 跳sway
-                !uplwDragFreeze &&        // (#2354风主00:28令) 仅UPLW拖动冻结, DComp照常
+                !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
                 dx11sway::shouldRun()) {
                 g_curStageStr = "sway";  // 临时异常定位标记
                 dx11sway::Params sp;
@@ -8339,7 +8532,7 @@ static int mainImpl(int argc, char** argv) {
                         }
                         particles::g_particleUI->setSceneSnap(snap);
                     }
-                    if (doRender) {
+                    if (doRender) {  // 粒子帧核心(跳帧迭代不跑帧核心)
                         static bool s_z6FirstPost = false;
                         if (!s_z6FirstPost) {
                             s_z6FirstPost = true;
@@ -8529,8 +8722,19 @@ static int mainImpl(int argc, char** argv) {
             static double s_mediaFrameRenderT = 0.0;
             const bool newMediaFrame = consumeVideoFrameFlag();
             if (newMediaFrame) s_mediaFrameRenderT = platformGetTime();
-            const bool presSkip = videoPacingGateActive() && !newMediaFrame;
+            // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
+            // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
+            const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
             if (doRender && !presSkip) dx11Present(syncInterval);
+            // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
+            // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
+            // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位
+            // → xin拖动迭代掉3Hz、面板不跟手。Present后移动=宿主洞矩形与vid窗
+            // 矩形同帧就位, 每帧最多一次窗口重定位。
+            // (#2665无缝切换) 视频期恒调(插件内部自门控: wid激活期/退役wid期
+            // 才动窗) — 装载期也同步=vid窗提前SHOW就位(DWM重定向早建立,
+            // 交接帧透出零黑帧); 旧门"合成激活才调"漏装载期=首次SHOW闪黑帧
+            if (g_viewer.isVideo) media::widSyncWindow();
             // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
             // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
             // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
@@ -8546,7 +8750,7 @@ static int mainImpl(int argc, char** argv) {
             static bool s_firstContentMarked = false;
             if (doRender && !s_firstContentMarked && g_viewer.textureId &&
                 s_gateContentValid &&
-                (!dx11UplwActive() || dx11UplwContentShown())) {
+                (!dx11UplwPresentActive() || dx11UplwContentShown())) {
                 s_firstContentMarked = true;
                 bootMark("首帧呈现含图片(视觉出图)");
             }
@@ -8877,6 +9081,35 @@ static int mainImpl(int argc, char** argv) {
                     } else if (mediaMode && vsyncFrameTime > 0.0 &&
                                (targetFrameTime <= 0.0 || vsyncFrameTime * 0.98 > targetFrameTime))
                         targetFrameTime = vsyncFrameTime * 0.98;  // 兜底(内容fps未知)
+                    // (#2678E风主令) 交互手势期解除帧率上限(预睡): 拖动/缩放/旋转/
+                    // 线框拖动期间消息泵必须达鼠标硬件更新频率上限(≥125Hz), 旧版被
+                    // vsync/自定义上限钳制到 60~120Hz → 鼠标消息积压+图片追赶延迟
+                    // (xin实锤"鼠标帧率极低/大量丢失")。媒体模式保留内容帧节律门控。
+                    // (#2678风主令·实时显示) ①编辑器画布按住(画笔/橡皮/渐变/选区)
+                    // 同属手势期 → 解除上限，光标与描边逐鼠标消息跟手；
+                    // ②切图 pending 在飞期不被自定义上限钳制(至多 vsync 周期)，
+                    // 像素一到位即时上屏 = 用户指向的最新内容即时可见。
+                    const bool gesturePacingFree =
+                        g_viewer.isDragging || g_viewer.zoomAnimating ||
+                        g_viewer.rotAnimating || g_overlay.isDraggingPoint ||
+                        g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
+                        (editor::isEditorActive() &&
+                         (editor::editorCanvasInteracting() ||
+                          editor::editorCursorFollowing()));
+                    if (gesturePacingFree && !mediaMode) targetFrameTime = 0.0;
+                    else if (gesturePacingFree && mediaMode && vsyncFrameTime > 0.0) {
+                        // (#2665) 媒体模式手势期同需跟手: 拖动/缩放/旋转中 UI 跟随
+                        // 被内容fps节律(如29.97→33ms)钳到~30Hz, 面板/画面跟随迟滞
+                        // 巨大(风主"拖动视频面板不实时跟随"实锤)。放宽到 vsync 节律:
+                        // wid 模式 vid 窗自播与宿主节律无关; SW 纹理路径有新帧
+                        // hpWaitUntil 即时醒零漏帧, 无新帧按 vsync 重绘 = 60Hz 跟手。
+                        // 保持 vsync 上限不归零: 媒体模式全速空转烧 CPU + Present
+                        // GPU 饱和(见 8935 注释), vsync 足够且省电。
+                        targetFrameTime = vsyncFrameTime * 0.98;
+                    }
+                    if (!mediaMode && !g_viewer.pendingImagePath.empty() &&
+                        vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
+                        targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
                     // #9656 pmode2: 主循环节流 900fps (跳帧空转迭代 13000fps 烧一核,
                     // 900fps=风主要求目标, 消息泵+输入延迟<1.1ms 无感)
                     if (!doRender && targetFrameTime < 1.0 / 900.0) targetFrameTime = 1.0 / 900.0;

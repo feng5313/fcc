@@ -20,6 +20,7 @@
 #include <set>
 #include "../render_backend.h"
 #include "../fcp_format.h"   // FcpMetadataItem 元数据条目类型(轻量header)
+#include "../image_decoder.h" // (#2678F) PixelData: loadFromPixelData接管解码缓冲
 
 // 日志输出(log.h同款声明, header内轻量引用)
 void dbgPrint(const char* fmt, ...);
@@ -308,6 +309,14 @@ struct EditorContext {
     int canvasW = 0, canvasH = 0;
     std::vector<std::unique_ptr<Layer>> layers;
     int activeLayerIdx = 0;
+    // (#2678风主令·进入即时) 底图待补齐全量分辨率: 进入编辑器把已解码的显示档纹理
+    // GPU拉伸进画布尺寸的**自有 RT+SRV 纹理**(即时可看、可画)，全量档后台解码 +
+    // 有界分块上传补齐进同一纹理；"编辑保存不允许改变分辨率"由保存路径等待补齐保证。
+    bool baseFullPending = false;
+    // 底图仅有GPU纹理、无CPU像素(补齐在飞期)：CPU工具/回读须先等补齐
+    bool basePixelsMissing() const {
+        return !layers.empty() && layers[0] && layers[0]->pixels.empty();
+    }
     // 图层多选 (参考Windows文件浏览器: Ctrl=切换, Shift=范围)
     std::set<int> multiSelectIndices;
     // 获取所有选中图层索引 (多选时返回multiSelectIndices, 单选时返回{activeLayerIdx})
@@ -385,6 +394,36 @@ struct EditorContext {
     uint32_t compositeTexHandle = 0; // render::TexHandle, 0=未创建
     int compositeTexW = 0, compositeTexH = 0;
 
+    // (#2678) ---- 保留模式场景纹理(脏矩形渲染) ----
+    // compositeTexHandle升级为持久场景: 棋盘+阴影+图层全合成驻留GPU;
+    // 视图/结构变化全量重画, 画笔dab等局部变化仅scissor重画脏矩形,
+    // 静止期零重画, 每帧只单次blit上屏 — UHD620上画笔光标跟手的关键。
+    // layersRT=图层透明合成暂存(mask擦除语义要求图层先在透明buffer合成,
+    // 再叠到棋盘上; 直接画棋盘上会被erase写出半透明底)。
+    uint32_t layersRTHandle = 0;      // render::TexHandle, 0=未创建
+    int layersRTW = 0, layersRTH = 0;
+    bool sceneValid = false;          // 场景纹理内容有效(尺寸匹配且已画过)
+    bool sceneDirtyValid = false;     // 有待重画的脏矩形
+    int sceneDirtyX0 = 0, sceneDirtyY0 = 0, sceneDirtyX1 = 0, sceneDirtyY1 = 0; // 屏幕坐标(含)
+    // 场景键: 任一变化→全量重画
+    float sceneKeyScale = -1.f, sceneKeyOffX = 0.f, sceneKeyOffY = 0.f, sceneKeyRot = 0.f;
+    int sceneKeyCanvasW = 0, sceneKeyCanvasH = 0;
+    int sceneKeyFboW = 0, sceneKeyFboH = 0;
+    bool sceneKeyChecker = true;
+    float sceneKeyShadow = -1.f;
+    uint64_t sceneKeyLayers = 0;      // 图层结构/属性签名
+
+    // (#2678) GPU画布合成纹理(画布尺寸, 自动备份用: GPU直接合成全画布+异步回读)
+    uint32_t gpuCompositeTex = 0;     // render::TexHandle, 0=未创建
+    int gpuCompositeW = 0, gpuCompositeH = 0;
+
+    // (#2678) 标记画布区域脏(画布像素坐标, 含边界) — 画笔dab/局部编辑用;
+    // 视图/结构变化走markSceneDirtyFull
+    void markSceneDirtyCanvasRect(int cx0, int cy0, int cx1, int cy1);
+    void markSceneDirtyFull() { sceneDirtyValid = true;
+                                sceneDirtyX0 = sceneDirtyY0 = -0x40000000;
+                                sceneDirtyX1 = sceneDirtyY1 = 0x40000000; }
+
     // ---- 方法 ----
     Layer* activeLayer();
     Layer* addLayer(const std::string& name, int w=0, int h=0);
@@ -404,6 +443,9 @@ struct EditorContext {
 #define markDirty() markDirtyFrom(__FILE__ ":" __FUNCTION__)
     void initCanvas(int w, int h);
     void loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path);
+    // (#2678F) 解码缓冲所有权接管版: pd.pixels 唯一引用时 move 进图层(零拷贝),
+    // 否则退化为 memcpy — 大图(xin 7008x4672=131MB)免二次拷贝卡顿
+    void loadFromPixelData(PixelData& pd, const std::string& path);
 
     // 坐标变换
     void screenToCanvas(float sx, float sy, float& cx, float& cy) const;
@@ -421,6 +463,17 @@ uint32_t allocLayerHistId();
 // ============================================================================
 bool enterEditor(const std::string& sourcePath);
 bool ensureEditorInitialized();
+/// (#2678风主令) 编辑器视口几何同步到 viewer 口径（viewScale=view显示尺寸/画布尺寸，
+/// 偏移/旋转同 viewer）；面板定位、命中映射与 GPU 绘制共用同一几何。
+void syncEditorViewFromViewer();
+
+/// (#2678风主令·进入即时) 每帧调用：推进底图全量分辨率补齐（后台解码完成→
+/// 画布尺寸纹理有界分块上传→底图接管CPU像素与自有纹理）。无补齐在飞时空转。
+void pollEditorFullUpgrade();
+/// 底图是否已是全量分辨率（保存/合成需要）
+bool editorBaseFullyReady();
+/// 保存前等待补齐完成（有界阻塞：解码+分块上传推进；用户显式保存可接受）
+void waitForEditorFullBase();
 void exitEditor();
 bool isEditorActive();
 bool editorConsumesInput();
@@ -557,6 +610,12 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH);
 
 // GPU调光调色: 在renderEditorLayers之前调用, 确保bg层GPU纹理已应用调色
+void editorAutoBackup();
+// (#2678) 每帧推进异步操作(备份回读/PNG收尾/笔画回读) — 主循环调用
+void editorPollAsyncOps();
+void editorPollPendingStrokes();
+// (#2678) 阻塞冲刷在飞笔画回读(undo/保存/退出编辑器前调用; ≤1次GPU拷贝时长)
+void editorFlushPendingStrokeReadbacks();
 // 参数变化时持久化到fcc.json
 void editorPreRenderAdjust();
 
@@ -595,10 +654,21 @@ void editorExitCurveMode();
 struct EditorCursorState {
     bool active = false;       // 是否显示光标
     float sx = 0, sy = 0;      // 屏幕坐标
-    float radius = 0;          // 屏幕像素半径
+    float radius = 0;          // 屏幕像素半径(最小1px)
     int shape = 0;             // 0=圆形 1=斜条 2=喷枪 3=粉笔
+    double drawT = 0;          // 最后一次实际绘制时刻(platformGetTime), env诊断跟随滞后用
+    double moveT = 0;          // 最后一次光标坐标被更新时刻(鼠标消息驱动)
+    unsigned long long drawCount = 0;  // 累计绘制帧数(env算光标上屏率)
 };
 extern EditorCursorState g_cursorState;
 void drawEditorCursorGPU();
+// (#2678风主令·终版) GPU统一光标: 硬件光标机制已删除(驱动乱码/换代方块/尺寸
+// 上限三重不可靠); WM_SETCURSOR按editorGpuCursorHidesArrow隐藏箭头防双光标
+bool editorGpuCursorHidesArrow();    // GPU环绘制期应隐藏系统箭头
+void editorUpdateBrushCursorFrame(); // GPU统一光标帧钩子(箭头恢复转换)
+/// 画布按住操作中(画笔涂描/橡皮/渐变拖动/选区框选) — 主循环解除帧率上限，光标跟手
+bool editorCanvasInteracting();
+/// 光标显示且近期(250ms内)有鼠标移动 — 主循环据此解除帧率上限，反色光标逐鼠标消息跟手
+bool editorCursorFollowing();
 
 } // namespace editor

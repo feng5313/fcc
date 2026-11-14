@@ -2770,6 +2770,12 @@ void ParticleSystem::uploadEmitterData() {
         if (doBurst && !dead && !maskWaitBirth && !fullscreenWater && !isFirework &&
             !isPrecip)
             emitThisFrame = std::max(emitThisFrame, effMaxP);
+        // #12675 风主令: 浊度拉满=浓雾 → 流星(地外天象)停发 ( Beer-Lambert
+        // 能见度 exp(-8·τM·am45°), 与 ps_sky 星空消光/CPU moonI 同源;
+        // 萤火虫/光影等其余流光变体不受影响 — 只有 texIdx50 真实流星)
+        if (em.type == (int)ParticleType::Spark && em.textureIndex == 50)
+            emitThisFrame = (int)((float)emitThisFrame *
+                weather::astroVisibility(weather::params().turbidity, 0.7f));
         g.emitParams[0] = (float)emitThisFrame;
         // (#2540诊断) 发射参数链每2s一采样(原180帧阈值在低帧率机上=分钟级, 失去诊断价值)
         {

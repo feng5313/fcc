@@ -20,8 +20,10 @@
 #include <ctime>
 #include <cwchar>
 #include <deque>
+#include <io.h>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -95,6 +97,23 @@ bool g_ringDroppedOverflow = false;
 std::deque<std::pair<long long, std::string>> g_ring;
 size_t g_ringBytes = 0;
 
+// ── (#2678) 异步文件写 — 关键路径零磁盘IO ─────────────────────────────────
+// 旧模型: 日志锁内 fwrite+逐行fflush(同步磁盘IO) — 磁盘IO饱和时所有打日志的
+// 线程排队/冻结(watchdog/debug-server/主循环全部依赖日志=全进程连锁死锁,
+// xin实锤: 主线程卡stderr管道write, watchdog等日志锁, 40线程全冻结)。
+// 新模型: 锁内只做 ring 更新+入队(内存操作); 后台线程批量 fwrite+单次
+// fflush。锁序恒定 g_logMtx → g_fileMtx(单向, 无死锁)。
+std::mutex g_fileMtx;                     // g_logFile 的所有IO操作
+std::deque<std::string> g_logQueue;       // 待写盘行(含换行; 锁g_logMtx)
+size_t g_logQueueBytes = 0;
+constexpr size_t kQueueMaxBytes = 8 * 1024 * 1024;   // 待写盘上限(超限丢最旧)
+uint64_t g_logQueueDropped = 0;           // 队列溢出丢弃行数(诊断)
+std::condition_variable g_logCV;
+std::thread g_logWriter;
+std::atomic<bool> g_logWriterRunning{false};
+std::atomic<uint64_t> g_logClearGen{0};     // 外部清空代数(externalClearLocked递增)
+std::atomic<bool> g_writerBusy{false};     // 写线程持批在飞(flush未完成)
+
 double nowSec() {
     static LARGE_INTEGER freq = {};
     static LARGE_INTEGER start = {};
@@ -161,8 +180,26 @@ long long countFileLines(const std::wstring& wpath) {
     return lines;
 }
 
-void closeLogFileLocked() {
+// drain=false(清空路径): 仅关文件不动队列 — 队列内容归属由调用方决定
+// (内部清空:队列是触发行之后的行,须存活写新文件; 外部清空:先清队列再调)。
+void closeLogFileLocked(bool drain = true) {
+    // (#2678) 关闭前把待写队列落盘(锁序 log→file 恒定)
+    if (drain && !g_logQueue.empty() && g_logFile) {
+        std::deque<std::string> batch;
+        batch.swap(g_logQueue);
+        g_logQueueBytes = 0;
+        std::lock_guard<std::mutex> flk(g_fileMtx);
+        if (g_logFile) {   // 二次确认(持file锁后)
+            for (auto& l : batch) {
+                fwrite(l.data(), 1, l.size(), g_logFile);
+                g_fileLines++;
+                g_bytesSinceCheck += (long long)l.size();
+            }
+            fflush(g_logFile);
+        }
+    }
     if (g_logFile) {
+        std::lock_guard<std::mutex> flk(g_fileMtx);
         fflush(g_logFile);
         fclose(g_logFile);
         g_logFile = nullptr;
@@ -181,13 +218,15 @@ bool truncateToBomW(const std::wstring& path) {
 
 // 清空主日志(禁止压缩 — 风主令#12459, 超限处理即整体清空重建):
 // 重写为 BOM 空文件, 会话计数/行号基准/环形缓冲复位, 常开句柄自动重开。
-// 调用方持有 g_logMtx。logClearAll 与超限路径共用。
+// 调用方持有 g_logMtx。内部清空(写线程maybeCompact)与外部清空共用;
+// 不动待写队列 — 归属由调用方决定(内部清空=存活行, 外部清空先清)。
 bool clearLogFileLocked() {
     if (g_logPathW.empty()) return false;
     bool reopen = (g_logFile != nullptr) || g_debugEnabled.load();
-    closeLogFileLocked();
+    closeLogFileLocked(false);   // 仅关文件; 队列由调用方处置
     if (!truncateToBomW(g_logPathW)) {
         if (reopen) {
+            std::lock_guard<std::mutex> flk(g_fileMtx);
             g_logFile = _wfopen(g_logPathW.c_str(), L"ab");
             if (g_logFile) g_logReady = true;
         }
@@ -200,40 +239,72 @@ bool clearLogFileLocked() {
     g_sessionLines = 0;
     g_bytesSinceCheck = 0;
     if (reopen) {
+        std::lock_guard<std::mutex> flk(g_fileMtx);
         g_logFile = _wfopen(g_logPathW.c_str(), L"ab");
         if (g_logFile) g_logReady = true;
     }
     return true;
 }
 
+// (#2678) 外部清空(logClearAll/housekeeping): 清空时点之前的一切待落盘
+// 内容(写线程在飞批+待写队列)一并作废。gen++先于close(锁序log→file恒定),
+// 写线程在file锁内复查gen — 旧批行要么随旧文件被truncate消亡, 要么被
+// 拦截, 绝不污染清空后的新文件。清空后新入队行正常写新文件。
+bool externalClearLocked() {
+    g_logClearGen.fetch_add(1);
+    g_logQueue.clear();
+    g_logQueueBytes = 0;
+    return clearLogFileLocked();
+}
+
 // 定期/定量触发的大小检查(调用方持有 g_logMtx): 超配额 → 清空重建
-void maybeCompactLocked() {
-    if (!g_logFile) return;
+// 返回true=本次触发了内部清空(调用方flushBatchToDisk据此重建ring)
+bool maybeCompactLocked() {
+    if (!g_logFile) return false;
     double now = nowSec();
     if (g_lastCheckTime == 0) g_lastCheckTime = now;
     if (g_bytesSinceCheck < g_logLim.checkIntervalBytes &&
         now - g_lastCheckTime < g_logLim.checkIntervalSec)
-        return;
+        return false;
     g_lastCheckTime = now;
     g_bytesSinceCheck = 0;
-    _fseeki64(g_logFile, 0, SEEK_END);
-    long long size = _ftelli64(g_logFile);
-    if (size > g_logLim.maxLogBytes) clearLogFileLocked();
+    long long size = 0;
+    {
+        std::lock_guard<std::mutex> flk(g_fileMtx);   // (#2678) 文件IO串行
+        if (!g_logFile) return false;
+        _fseeki64(g_logFile, 0, SEEK_END);
+        size = _ftelli64(g_logFile);
+    }   // 先释放file锁再clear(clear内部自取, 防同线程重锁死锁)
+    if (size > g_logLim.maxLogBytes) return clearLogFileLocked();
+    return false;
 }
 
 } // namespace
+
+// (#2678) 后台写线程(定义在下方"核心写入"区, setDebugEnabled启动需要前向声明)
+static void logWriterThread();
 
 void setDebugEnabled(bool enabled, const std::string& logDir) {
     bool wasEnabled = g_debugEnabled.exchange(enabled);
     (void)wasEnabled;
 #ifdef _WIN32
-    std::lock_guard<std::mutex> lk(g_logMtx);
     if (!enabled) {
+        // (#2678) 先停写线程(其退出前排空待写队列), 锁外join防锁交叉;
+        // 再关文件(残留队列由close内drain兜底)
+        g_logWriterRunning.store(false);
+        g_logCV.notify_all();
+        if (g_logWriter.joinable()) g_logWriter.join();
+        std::lock_guard<std::mutex> lk(g_logMtx);
         closeLogFileLocked();
         return;  // 关闭: 保留文件内容(跨会话日志)
     }
-    if (g_logReady) return;  // 已开启(幂等)
-
+    bool alreadyReady = false;
+    {
+        std::lock_guard<std::mutex> lk(g_logMtx);
+        alreadyReady = g_logReady;
+        if (alreadyReady) {
+            // 已开启(幂等)
+        } else {
     // 统一: 恒定 %TEMP%\fcc_log.txt, 忽略 logDir 参数(历史签名兼容)。
     // 宽字符取路径再转 UTF-8 — GetTempPathA+CP_UTF8 误把 ACP 字节当 UTF-8,
     // 中文用户名 %TEMP% 下 _wfopen 解码失败导致日志文件根本建不出来。
@@ -268,19 +339,23 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
     if (!g_logFile) return;
     bool emptyFile = (existBytes == 0);
     // 全新 0 字节文件补 BOM; 清空重建的文件已含 BOM 不重复写
-    if (emptyFile && !truncated) fwrite("\xEF\xBB\xBF", 1, 3, g_logFile);
+    // (#2678) 初始写入走file锁(与后台写线程串行)
+    {
+        std::lock_guard<std::mutex> flk(g_fileMtx);
+        if (emptyFile && !truncated) fwrite("\xEF\xBB\xBF", 1, 3, g_logFile);
 
-    // 会话分隔线
-    time_t now = time(nullptr);
-    struct tm lt;
-    localtime_s(&lt, &now);
-    char header[192];
-    int hn = snprintf(header, sizeof(header),
-        "\n======== fcc session %04d-%02d-%02d %02d:%02d:%02d pid=%lu ========\n",
-        lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min,
-        lt.tm_sec, GetCurrentProcessId());
-    if (hn > 0) fwrite(header, 1, (size_t)hn, g_logFile);
-    fflush(g_logFile);
+        // 会话分隔线
+        time_t now = time(nullptr);
+        struct tm lt;
+        localtime_s(&lt, &now);
+        char header[192];
+        int hn = snprintf(header, sizeof(header),
+            "\n======== fcc session %04d-%02d-%02d %02d:%02d:%02d pid=%lu ========\n",
+            lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min,
+            lt.tm_sec, GetCurrentProcessId());
+        if (hn > 0) fwrite(header, 1, (size_t)hn, g_logFile);
+        fflush(g_logFile);
+    }
 
     // 会话行号基准: 会话内容首行 = existLines+3 (BOM后空行+分隔行占2行)
     // seq 1基(环形缓冲), file_line(seq) = sessionFirstFileLine + seq - 1
@@ -293,6 +368,13 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
     g_bytesSinceCheck = 0;
     g_lastCheckTime = nowSec();
     g_logReady = true;
+        }  // else(!alreadyReady) — 初始化完成
+    }  // g_logMtx 作用域
+    // (#2678) 启动后台写线程(锁外); 幂等
+    if (!g_logWriterRunning.exchange(true)) {
+        g_logWriter = std::thread(logWriterThread);
+    }
+    g_logCV.notify_all();   // 唤醒消化队列(含刚入队的session分隔行)
 #endif
 }
 
@@ -306,6 +388,108 @@ std::string logFilePath() {
 }
 
 // ── 核心写入 ───────────────────────────────────────────────────────────────
+// (#2678) ring追加(seq=++g_sessionLines, 超限裁旧) — 入队与内部清空重建共用。
+// line=含时间戳前缀的完整行(带\n); 调用方持有 g_logMtx。
+static void ringAppendLocked(const std::string& line) {
+    g_sessionLines++;
+    std::string rt = line.substr(0, line.size() - 1);   // 去换行
+    g_ringBytes += rt.size() + sizeof(std::string) + 16;
+    g_ring.emplace_back(g_sessionLines, std::move(rt));
+    while (g_ring.size() > kRingMaxLines || g_ringBytes > kRingMaxBytes) {
+        if (g_ring.empty()) break;
+        g_ringBytes -= (g_ring.front().second.size() + sizeof(std::string) + 16);
+        g_ring.pop_front();
+        g_ringDroppedOverflow = true;
+    }
+}
+
+// (#2678) 批量落盘(锁外调用)。逐条 fwrite+逐条量检查 — 与旧同步模型的
+// 清空触发时点严格一致(超限条本身被清, 其后条目保留写入新文件)。
+// 外部清空(externalClearLocked)gen++先于其close(锁序log→file): 写线程在
+// file锁内复查gen — 旧批行要么先持锁写入随后被truncate的旧文件(=丢弃),
+// 要么被此检查拦截, 绝不污染清空后的新文件。
+// 内部清空(本函数maybeCompact触发): 批次剩余+待写队列全部是触发行之后
+// 的行 — 剩余继续写新文件, ring重建=剩余+队列重编号1..N(与同步模型
+// 逐行写语义一致; ring在入队时登记, 不重建会丢失这批行)。
+static void flushBatchToDisk(std::deque<std::string>& batch) {
+    uint64_t gen0 = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_logMtx);
+        gen0 = g_logClearGen.load();
+    }
+    for (size_t i = 0; i < batch.size(); i++) {
+        {
+            std::lock_guard<std::mutex> flk(g_fileMtx);
+            if (!g_logFile || g_logClearGen.load() != gen0) return;
+            fwrite(batch[i].data(), 1, batch[i].size(), g_logFile);
+            fflush(g_logFile);
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_logMtx);
+            if (g_logClearGen.load() != gen0) return;  // 外部清空: 计数跳过(行已随旧文件消亡)
+            g_fileLines++;
+            g_bytesSinceCheck += (long long)batch[i].size();
+            if (maybeCompactLocked()) {
+                // 内部清空: ring已复位, 重建=批次剩余+待写队列(seq 1..N)
+                for (size_t k = i + 1; k < batch.size(); k++)
+                    ringAppendLocked(batch[k]);
+                for (auto& q : g_logQueue) ringAppendLocked(q);
+            }
+        }
+    }
+}
+
+// (#2678) 后台写线程: 批量落盘 + 低频大小检查。BELOW_NORMAL 不抢主线程CPU。
+static void logWriterThread() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+    while (true) {
+        std::deque<std::string> batch;
+        {
+            std::unique_lock<std::mutex> lk(g_logMtx);
+            g_logCV.wait(lk, [] {
+                return !g_logQueue.empty() || !g_logWriterRunning.load();
+            });
+            if (g_logQueue.empty()) return;   // stop且队列已清空
+            batch.swap(g_logQueue);
+            g_logQueueBytes = 0;
+            g_writerBusy.store(true, std::memory_order_release);
+        }
+        flushBatchToDisk(batch);   // 逐条落盘+量检查(内部含maybeCompact)
+        g_writerBusy.store(false, std::memory_order_release);
+    }
+}
+
+// (#2678) 同步排干等待(查询/诊断路径用, 低频): 等写线程消化完队列+在飞
+// 批次 — "队列空"不等于"已落盘"(写线程可能持批未完成, 计数未更新)。
+// 只等不代写: 双flush并发会在file锁上逐行交错打乱文件行序(违反FIFO,
+// 行号映射错乱); 超时(磁盘IO饱和等极端态)带积压返回 — 查询数据可能
+// 滞后但恒一致(ring是tail权威), 查询线程绝不因此挂死。
+static void drainLogQueue() {
+    for (int i = 0; i < 2000; i++) {   // 最多~2s(写批毫秒级, 兜底防挂)
+        bool idle;
+        {
+            std::lock_guard<std::mutex> lk(g_logMtx);
+            idle = g_logQueue.empty() && !g_writerBusy.load(std::memory_order_acquire);
+        }
+        if (idle) return;
+        Sleep(1);
+    }
+}
+
+// 进程退出兜底: 停写线程(其退出前排空队列) — main后静态析构, 幂等
+struct LogShutdownGuard {
+    ~LogShutdownGuard() {
+        g_logWriterRunning.store(false);
+        g_logCV.notify_all();
+        if (g_logWriter.joinable()) g_logWriter.join();
+        std::lock_guard<std::mutex> flk(g_fileMtx);
+        if (g_logFile) fflush(g_logFile);
+    }
+};
+static LogShutdownGuard g_logShutdownGuard;
+
 static void logWriteLineLocked(int level, const char* text, size_t len) {
     // 时间戳前缀
     SYSTEMTIME st;
@@ -320,26 +504,17 @@ static void logWriteLineLocked(int level, const char* text, size_t len) {
     line.append(text, len);
     if (line.empty() || line.back() != '\n') line.push_back('\n');
 
-    // 写文件(常开句柄, 逐行flush保崩溃可诊断)
-    if (g_logFile) {
-        fwrite(line.data(), 1, line.size(), g_logFile);
-        fflush(g_logFile);
-        g_bytesSinceCheck += (long long)line.size();
-        g_fileLines++;
+    // ring登记(不含换行) — 先于队列入队(line随后被move)
+    ringAppendLocked(line);
+    // (#2678) 入待写队列, 后台线程批量落盘 — 关键路径零磁盘IO
+    g_logQueueBytes += line.size();
+    g_logQueue.emplace_back(std::move(line));
+    while (g_logQueueBytes > kQueueMaxBytes) {
+        g_logQueueBytes -= g_logQueue.front().size();
+        g_logQueue.pop_front();
+        g_logQueueDropped++;
     }
-    // 环形缓冲(不含换行)
-    g_sessionLines++;
-    std::string ringText = line.substr(0, line.size() - 1);
-    g_ringBytes += ringText.size() + sizeof(std::string) + 16;
-    g_ring.emplace_back(g_sessionLines, std::move(ringText));
-    while (g_ring.size() > kRingMaxLines || g_ringBytes > kRingMaxBytes) {
-        if (g_ring.empty()) break;
-        g_ringBytes -= (g_ring.front().second.size() + sizeof(std::string) + 16);
-        g_ring.pop_front();
-        g_ringDroppedOverflow = true;
-    }
-    // 定期大小检查
-    if (g_logFile) maybeCompactLocked();
+    if (g_logQueue.size() == 1) g_logCV.notify_one();
 }
 
 // va_list 核心(供 dbgPrint/dbgPrintLevel 转发)
@@ -356,8 +531,20 @@ static void dbgPrintLevelV(int level, const char* fmt, va_list args) {
 #ifdef _WIN32
     // 非debug写盘模式(理论上不会到这—调用方已查开关)只输出调试器
     OutputDebugStringA(buf);
-    fwrite(buf, 1, (size_t)n, stderr);
-    fflush(stderr);
+    // (#2678) stderr同步写在管道满时永久阻塞(实测: start /b继承无读者
+    // 管道→主线程卡write, watchdog/debug-server等日志锁→40线程全冻结)。
+    // 仅交互控制台(FILE_TYPE_CHAR)输出; 管道/重定向/无效句柄跳过。
+    static thread_local int t_stderrKind = -1;   // -1未查 0跳过 1输出
+    if (t_stderrKind < 0) {
+        HANDLE h = (HANDLE)_get_osfhandle(_fileno(stderr));
+        t_stderrKind = (h != INVALID_HANDLE_VALUE &&
+                        h != (HANDLE)-2 &&
+                        GetFileType(h) == FILE_TYPE_CHAR) ? 1 : 0;
+    }
+    if (t_stderrKind == 1) {
+        fwrite(buf, 1, (size_t)n, stderr);
+        fflush(stderr);
+    }
 #else
     fwrite(buf, 1, (size_t)n, stderr);
 #endif
@@ -384,16 +571,20 @@ void dbgPrintLevel(int level, const char* fmt, ...) {
 LogInfo logQueryInfo() {
     LogInfo info;
     info.enabled = g_debugEnabled.load();
+    drainLogQueue();   // (#2678) 排干待写队列, 保证文件统计最新
     std::lock_guard<std::mutex> lk(g_logMtx);
     info.path = g_logPath;
     info.fileLines = g_fileLines;
     info.sessionFirstFileLine = g_sessionFirstFileLine;
     info.sessionLines = g_sessionLines;
     info.ringDropped = g_ringDroppedOverflow;
-    if (g_logFile) {
-        fflush(g_logFile);
-        _fseeki64(g_logFile, 0, SEEK_END);
-        info.fileBytes = _ftelli64(g_logFile);
+    {
+        std::lock_guard<std::mutex> flk(g_fileMtx);
+        if (g_logFile) {
+            fflush(g_logFile);
+            _fseeki64(g_logFile, 0, SEEK_END);
+            info.fileBytes = _ftelli64(g_logFile);
+        }
     }
     return info;
 }
@@ -402,7 +593,6 @@ std::vector<std::pair<long long, std::string>> logTailLines(int n) {
     std::vector<std::pair<long long, std::string>> out;
     if (n <= 0) return out;
     std::lock_guard<std::mutex> lk(g_logMtx);
-    if (g_logFile) fflush(g_logFile);
     int count = 0;
     for (auto it = g_ring.rbegin(); it != g_ring.rend() && count < n; ++it, ++count)
         out.push_back(*it);
@@ -413,9 +603,13 @@ std::vector<std::pair<long long, std::string>> logTailLines(int n) {
 std::vector<std::pair<long long, std::string>> logReadLines(long long fromLine, int n) {
     std::vector<std::pair<long long, std::string>> out;
     if (fromLine < 1 || n <= 0) return out;
+    drainLogQueue();   // (#2678) 待写行落盘后再读文件
     std::lock_guard<std::mutex> lk(g_logMtx);
     if (!g_logFile || g_logPathW.empty()) return out;
-    fflush(g_logFile);
+    {
+        std::lock_guard<std::mutex> flk(g_fileMtx);
+        if (g_logFile) fflush(g_logFile);
+    }
     FILE* f = _wfopen(g_logPathW.c_str(), L"rb");
     if (!f) return out;
     // 跳过BOM
@@ -477,9 +671,13 @@ std::vector<std::pair<long long, std::string>> logSearchLines(const std::string&
                                                               int limit, bool fromEnd) {
     std::vector<std::pair<long long, std::string>> out;
     if (limit <= 0) limit = 100;
+    drainLogQueue();   // (#2678) 待写行落盘后再搜文件
     std::lock_guard<std::mutex> lk(g_logMtx);
     if (!g_logFile || g_logPathW.empty()) return out;
-    fflush(g_logFile);
+    {
+        std::lock_guard<std::mutex> flk(g_fileMtx);
+        if (g_logFile) fflush(g_logFile);
+    }
     FILE* f = _wfopen(g_logPathW.c_str(), L"rb");
     if (!f) return out;
     char bom[3];
@@ -521,7 +719,7 @@ std::vector<std::pair<long long, std::string>> logSearchLines(const std::string&
 
 bool logClearAll() {
     std::lock_guard<std::mutex> lk(g_logMtx);
-    return clearLogFileLocked();
+    return externalClearLocked();   // (#2678) 外部清空: gen++作废在飞批+清队列
 }
 
 // ── 定期日志维护(风主令#11045/#12459) ─────────────────────────────────────
@@ -598,7 +796,7 @@ void logHousekeepingTick() {
         {
             std::lock_guard<std::mutex> lk(g_logMtx);
             if (g_logReady) {
-                clearLogFileLocked();
+                externalClearLocked();   // (#2678) 外部清空: 作废在飞批+清队列
             } else {
                 truncateToBomW(e.path);
             }
@@ -657,6 +855,9 @@ void setLogTempDirForTest(const char* utf8Dir) {
 }
 
 void resetLogHousekeepingForTest() { g_housekeepLastTick = -1e9; }
+
+// (#2678) 异步写模型下单测直读文件前排干队列(与交付路径一致的同步点)
+void logDrainForTest() { drainLogQueue(); }
 
 void resetLogStateForTest() {
     std::lock_guard<std::mutex> lk(g_logMtx);

@@ -632,6 +632,12 @@ int MusicCover::build(const std::string& musicPath) {
         }
     }
 
+    // 默认选中项若是内嵌字节（fcc.jpg 走进程级缓存）则立即解码：插件首帧即可
+    // 推送正确封面，不再有"等后台预热"的空窗（空窗里主体会显示别的画面）
+    if (m_idx >= 0 && m_idx < (int)m_items.size() &&
+        m_items[m_idx].source == Source::EMBEDDED)
+        ensureDecoded(m_items[m_idx]);
+
     updateFingerprint();
     return (int)m_items.size();
 }
@@ -781,11 +787,26 @@ bool MusicCover::ensureDecoded(Item& item) {
         }
         item.decoded = true;
     } else if (item.source == Source::EMBEDDED) {
+        // 程序内嵌 fcc.jpg 字节恒定 → 解码结果全进程共用一份，避免每次切歌重解
+        static std::vector<uint8_t> s_fccRGBA;
+        static int s_fccW = 0, s_fccH = 0;
+        if (item.itemLabel == "fcc.jpg" && s_fccW > 0) {
+            item.decodedRGBA = s_fccRGBA;
+            item.decW = s_fccW;
+            item.decH = s_fccH;
+            item.decoded = true;
+            return true;
+        }
         if (!decodeImageData(item.rawData.data(), item.rawData.size(), kCoverMaxDim,
                              item.decodedRGBA, item.decW, item.decH)) {
             pluginLog("[MusicCover] decode FAILED(host): %s (%zu bytes)\n",
                       item.itemLabel.c_str(), item.rawData.size());
             return false;
+        }
+        if (item.itemLabel == "fcc.jpg") {
+            s_fccRGBA = item.decodedRGBA;
+            s_fccW = item.decW;
+            s_fccH = item.decH;
         }
         item.decoded = true;
     }

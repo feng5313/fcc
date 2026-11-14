@@ -22,6 +22,7 @@
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"     // g_fastRenderMode
 #include "ui_theme.h"         // uiPx (#2581 超大字体面板自适应)
+#include "ui_slider.h"        // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "adaptive_quality.h"  // (#2361) fastRenderBypass: 用户授权档天气面板解锁
 #endif
 
@@ -48,71 +49,17 @@ void weatherTogglePanel() {
 namespace weather {
 namespace ui {
 
-// ── 带左右微调按钮的滑条 (布局同特效/编辑器面板 pSliderFloat/sliderRow) ──
+// ── 带左右微调按钮的滑条 (控件本体在 ui_slider.cpp 统一实现, #2679) ──
 // [<按钮][滑条][>按钮][右侧标签]; 长按按 io.KeyRepeatRate 重复
-static bool wRepeatButton(const char* label, const ImVec2& size) {
-    ImGui::PushButtonRepeat(true);
-    bool clicked = ImGui::Button(label, size);
-    ImGui::PopButtonRepeat();
-    return clicked;
-}
-
-// 滑条右侧的可见标签: label中"##"之前的部分
-static void wLabelRight(const char* label) {
-    const char* hash = strstr(label, "##");
-    ImGui::SameLine();
-    if (hash)
-        ImGui::TextUnformatted(label, hash);
-    else
-        ImGui::TextUnformatted(label);
-}
-
-// fmt 小数位数 ("%d"→0, "%.0f"→0, "%.2f"→2): 取'.'后精度数值而非字符数
-static int fmtDecimals(const char* fmt) {
-    const char* dot = strchr(fmt, '.');
-    if (!dot) return 0;
-    int val = 0;
-    for (int i = 1; dot[i] >= '0' && dot[i] <= '9'; i++)
-        val = val * 10 + (dot[i] - '0');
-    return val;
-}
-
-// 带左右微调按钮的浮点滑条 (滑条+按钮占可用宽度62%, 标签随其后)
-// 步进=max(域宽/1000, fmt末位精度): 本面板域宽与显示精度不配套
-// (如方位0-360显示%.0f, 域宽/1000=0.36点击后显示不变), 对齐末位保证每次点击可见变化
+// 本面板差异: 滑条+按钮占可用宽度62%上限, 尾部标签按实测宽预留(#2581超大字体不裁切);
+// 步进下限由显示精度决定(整数显示→步进≥1), 保证每次微调可见变化
 static bool sliderF(const char* label, float* v, float lo, float hi,
                     const char* fmt = "%.2f") {
-    bool changed = false;
-    float range = hi - lo;
-    int dec = fmtDecimals(fmt);
-    float step = dec > 0
-        ? (std::max)(range * 0.001f, powf(10.0f, -(float)dec))
-        : (float)(std::max)(1, (int)(range * 0.001f + 0.5f));
-    float btnW = ImGui::GetFrameHeight() * 0.7f;
-    // (#2581) 超大字体自适应：尾部标签按实测宽度预留(不再被窗口右缘裁切)，
-    // 滑条占剩余空间并保持62%视觉比例上限。间距 = 两个2px + 右标签SameLine默认8px。
-    float lblW = ImGui::CalcTextSize(label, strstr(label, "##")).x;
-    float avail = ImGui::GetContentRegionAvail().x;
-    float gaps = 2.0f * 2.0f + ImGui::GetStyle().ItemSpacing.x;
-    float sliderW = (std::min)(avail - lblW - gaps - 2.0f * btnW,
-                               avail * 0.62f - 2.0f * btnW - 4.0f);
-    sliderW = (std::max)(sliderW, 40.0f);
-    ImGui::PushID(label);
-    if (wRepeatButton("<", {btnW, 0})) {
-        *v = std::clamp(*v - step, lo, hi);
-        changed = true;
-    }
-    ImGui::SameLine(0, 2);
-    ImGui::SetNextItemWidth(sliderW);
-    changed = ImGui::SliderFloat("##s", v, lo, hi, fmt) || changed;
-    ImGui::SameLine(0, 2);
-    if (wRepeatButton(">", {btnW, 0})) {
-        *v = std::clamp(*v + step, lo, hi);
-        changed = true;
-    }
-    ImGui::PopID();
-    wLabelRight(label);
-    return changed;
+    uisl::Opts o;
+    o.fmt = fmt;
+    o.useItemWidth = false;
+    o.widthRatioCap = 0.62f;
+    return uisl::sliderFloat(label, v, lo, hi, o);
 }
 
 static void sectionTitle(const char* title) {
