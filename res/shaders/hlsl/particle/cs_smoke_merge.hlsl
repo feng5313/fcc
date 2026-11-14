@@ -117,8 +117,16 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
         float4 fc = float4(c.x, c.y, c.z, c.w), fd = float4(d.x, d.y, d.z, d.w);
         float4 fe = float4(e.x, e.y, e.z, e.w), fg = float4(g2.x, g2.y, g2.z, g2.w);
         float4 fh = float4(h.x, h.y, h.z, h.w), fi = float4(i2.x, i2.y, i2.z, i2.w);
-        inc += lerp(lerp(lerp(fa, fb, f.x), lerp(fc, fd, f.x), f.y),
-                    lerp(lerp(fe, fg, f.x), lerp(fh, fi, f.x), f.y), f.z)
+        // (#12902十④)轴错位根修(#2697竖条纹): 十期首版把f.x配到z轴角对
+        // (fa↔fb差z)、f.z配到x轴平面(x0↔x1) — f.x↔f.z互换, march沿z步进
+        // 采样时x向插值权重错乱=x方向周期伪影(竖条纹, 生长薄场最显眼,
+        // 十期/十③"毫无改善"根因)。正确: x对=a↔e/c↔h/b↔g2/d↔i2配f.x,
+        // y对配f.y, z对(z0↔z1平面)配f.z
+        float4 l0 = lerp(fa, fe, f.x);   // z0,y0行
+        float4 l1 = lerp(fc, fh, f.x);   // z0,y1行
+        float4 l2 = lerp(fb, fg, f.x);   // z1,y0行
+        float4 l3 = lerp(fd, fi, f.x);   // z1,y1行
+        inc += lerp(lerp(l0, l1, f.y), lerp(l2, l3, f.y), f.z)
              * (1.0 / 65535.0);
     }
     // 注入增益分档(#12791透明通道线性响应; #12902八⑥τ 1.8→6.0s稳态∝τ
