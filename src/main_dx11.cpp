@@ -6295,21 +6295,6 @@ static int mainImpl(int argc, char** argv) {
                 updateWindowHitRegion();
                 double _hrMs = (platformGetTime() - _tHRS) * 1000.0;
                 if (_hrMs > 30.0) dbgPrint("[ui探针] hitRegion %.1fms\n", _hrMs);
-                // (#2703) hitRegion 1s均值统计(与rfPerf同一诊断体系)
-                {
-                    static double s_hrAcc = 0.0, s_hrWinT = 0.0;
-                    static int s_hrN = 0;
-                    s_hrAcc += _hrMs; s_hrN++;
-                    const double nowHR = platformGetTime();
-                    if (s_hrWinT > 0.0 && nowHR - s_hrWinT >= 1.0) {
-                        dbgPrint("[rfPerf] hitRegion=%.2f n=%d\n",
-                                 s_hrAcc / (double)s_hrN, s_hrN);
-                        s_hrAcc = 0.0; s_hrN = 0;
-                        s_hrWinT = nowHR;   // (#2703修) 仅打印时重置窗口
-                    } else if (s_hrWinT <= 0.0) {
-                        s_hrWinT = nowHR;   // 首次初始化
-                    }
-                }
             } else {
                 g_uiStage = "u.frameLogic";
                 updateViewerFrameLogic();
@@ -6456,14 +6441,6 @@ static int mainImpl(int argc, char** argv) {
                                       : dx11RenderDue(frameContentChanged);
 #endif
             if (dx11WidCompositionActive() && doRender) s_widCompNextDueT = curTime + 0.001;   // (#2665风主令) 250ms狗屎长休眠删除: 静态到期1ms=面板/UI跟随无感延迟; 1ms与250ms省电无差
-            // (#2665诊断) 拖动期渲染节奏: 每32渲染帧打一次(时刻/位移/doRender/签名)
-            if (g_viewer.isDragging && doRender) {
-                static uint32_t s_dragDiagN = 0;
-                if ((s_dragDiagN++ & 31) == 0)
-                    dbgPrint("[#2665d] t=%u drag off=(%.0f,%.0f) doRender=%d sigStatic=%d n=%u\n",
-                             GetTickCount(), g_viewer.offsetX, g_viewer.offsetY,
-                             (int)doRender, (int)sceneSigStatic, s_dragDiagN);
-            }
             // (#2354风主01:41令) 拖动冻结帧 — 上屏=CPU平移冻结帧(dx11Present UPLW
             // 分支), 但 GPU 渲染(图片/特效/UI)按平台分叉:
             // ①WARP: 软光栅4K海天≈900ms/帧, 拖动中必须整段跳过(否则平移帧节奏
