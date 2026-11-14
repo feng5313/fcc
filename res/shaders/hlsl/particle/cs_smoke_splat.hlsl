@@ -21,7 +21,8 @@ struct EmitterGpuSplat {
 StructuredBuffer<EmitterGpuSplat> emitters : register(t3);  // stride224
 StructuredBuffer<uint> typeIdx : register(t6);              // smoke域3(哨兵0xffffffff)
 
-RWStructuredBuffer<uint4> smokeAcc : register(u0);   // 本帧增量(定点; CPU帧首清零)
+RWStructuredBuffer<uint4> smokeAcc : register(u0);    // 本帧增量L0全分辨率(定点; CPU帧首清零)
+RWStructuredBuffer<uint4> smokeAccLo : register(u1);  // 十期L1半分辨率增量(大核splat; 同帧清零)
 
 cbuffer SmokeCloudCB : register(b1) {
     float4 uGrid;    // xyz=体素数(nx,ny,nz), w=unused
@@ -156,55 +157,74 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     float3 halfDom = uDomain.xyz;
     float3 gridN = uGrid.xyz;
     float3 vox = (halfDom * 2.0) / gridN;          // 体素尺寸px
-    // (#12902九③)核最小轴≥1.1体素: 细线变体最小轴(燃香size90→14px/炊烟
-    // 11px)<体素~20px→椭球错过体素中心=欠采样稀释殆尽(燃香不显示根因);
-    // 等比放大守恒形态比(细线轮廓由march端侵蚀雕刻), 浓度kDensMul不变
+    // (#12902十②)核最小轴≥1.65体素(防御性加固, 九期③1.1的数学失效):
+    // radV=1.1时高斯核邻体素d=0.91→g=exp(-2.89)×0.17=0.0094<0.02早退被
+    // 丢弃→核只写中心单体素→粒子位置量化到体素网格=规则点阵(小粒子
+    // 棋盘元)。1.65: 邻体素g=0.175/面角g=0.020+阈值降至0.008→19体素
+    // 写入→merge三线性=软斑。细线变体(燃香炊烟蒸气)等比放大守恒形态比,
+    // 轮廓由march端侵蚀雕刻
     float minAx = min(rad.x, min(rad.y, rad.z));
-    if (minAx < vox.x * 1.1) rad *= (vox.x * 1.1) / max(minAx, 1e-3);
+    if (minAx < vox.x * 1.65) rad *= (vox.x * 1.65) / max(minAx, 1e-3);
     float3 g0 = (pos + halfDom) / (halfDom * 2.0); // 归一[0,1]
     float3 radV = rad / vox;                        // 半径体素数
-    int3 lo = max(int3(floor(g0 * gridN - radV)), int3(0, 0, 0));
-    int3 hi = min(int3(ceil(g0 * gridN + radV)), int3(gridN) - 1);
     // 高斯核遍历累加(定点×65535; k>0.02才原子加省带宽)
     // 椭球归一坐标 q=(voxPos-g0*gridN)/radV, 核=exp(-3.5|q|²)(1-|q|²)宽缓坡;
     // 纯平滑coverage场 — 花椰菜形态学职责在march端smokeShape(PW细胞链),
     // 低分辨率场内噪声侵蚀=形态缺失根因(已移除)
-    // (#12902九①)stride仅超大核启用: 八期ceil(radV/3)对常用核(radV5-7)也
-    // 跳采→采样间隔2-3体素+×stride³能量集中=棋盘点云稀疏回归。九期改
-    // ceil((radV-4)/4)帽3: radV≤8逐体素保核形, 仅超大核跳采且间隔≤3体素
-    // (merge扩散+线性采样补平滑); 体素上限(2radV/3)³, radV16+→17³≈5千×90
-    // ≈44万原子加/帧仍5×低于全采270万=性能与size解耦保持
-    int stride = clamp((int)ceil((max(radV.x, max(radV.y, radV.z)) - 4.0) / 4.0), 1, 3);
-    float gainV = (float)(stride * stride * stride);
-    float3 gc = g0 * gridN;
-    [loop] for (int z = lo.z; z <= hi.z; z += stride) {
-        [loop] for (int y = lo.y; y <= hi.y; y += stride) {
-            [loop] for (int x = lo.x; x <= hi.x; x += stride) {
-                float3 q = (float3(x, y, z) + 0.5 - gc) / max(radV, 1e-3);
-                float d2 = dot(q, q);
-                if (d2 >= 1.0) continue;
-                float g;
-                if (sv == 3) {
-                    // sv3雾气平台核(#2663云交互同构): 0.72r内恒幅0.85+外缘
-                    // 渐隐+浅穹顶 — 高斯核盘间谷深→gate全灭=离散纱垫根因;
-                    // 平台并集恒连续=纱幕
-                    g = (d2 < 0.5184)
-                      ? 0.85 * (1.0 - d2 * 0.15)
-                      : lerp(0.79, 0.0, saturate((d2 - 0.5184) / 0.4816));
-                } else {
-                    g = exp(-d2 * 3.5) * (1.0 - d2);
-                }
-                if (g < 0.02) continue;
-                float k = min(contrib * g * gainV, 8.0f);  // 帽防定点溢出
-                uint idx = (uint(z) * uint(gridN.y) + uint(y)) * uint(gridN.x) + uint(x);
-                // 定点累加(uint4构造须4参: 标量可广播, 向量不可单参传入)
-                float3 colF = saturate(col) * k * 65535.0 + 0.5;
-                uint4 addv = uint4(uint3(colF), uint(k * 65535.0 + 0.5));
-                InterlockedAdd(smokeAcc[idx].x, addv.x);
-                InterlockedAdd(smokeAcc[idx].y, addv.y);
-                InterlockedAdd(smokeAcc[idx].z, addv.z);
-                InterlockedAdd(smokeAcc[idx].w, uint(k * 65535.0 + 0.5));
-            }
-        }
+    // (#12902十①)多分辨率splat根修(棋盘纹样彻底根治): 八期⑤stride跳采+
+    // ×stride³体积补偿(000e4bc0)与九期①改阈值(50fc5aa8)都是数学死路 —
+    // 单分辨率网格上跳过的体素无值=稀疏点阵, 能量守恒但空间δ化, merge
+    // 扩散(0.10档)平滑不了stride×vox间距 → march三线性渲染出规则圆点阵
+    // =棋盘狗屎纹样。风主场景实测(t_11-23-30.png): 域外扩后vox.x=10px,
+    // 白云低空核radV.x≈18.6/雾气600px radV.x≈20.5→九期stride=clamp(
+    // ceil((radV-4)/4),1,3)=3跳采→3×10px=30px点距=实测29px周期完美吻合;
+    // 云海薄核radV.y≈2被y向跳采=层间空洞。
+    // 正解=大核写L1半分辨率增量网格: 核=纯平滑高斯无任何细节, 半分辨率
+    // 采样零损失; 低网格内**逐体素**写入(无跳采)+merge端三线性上
+    // 采样=平滑场。成本÷8且低体素半径cap12等比=每粒子上限~7200低体素
+    // ×90≈65万原子加/帧封顶=性能与size解耦保持(风主令恒定预算)。
+    // 分级: 胖核(rMax>6且rMin>1.8)→L1; 细核/薄核(燃香炊烟蒸气柱/云海薄
+    // 饼)全采本就便宜(体积∝rMax²·rMin)且保真→L0。sv3平台核在两分支同式
+    // (0.72r恒幅平台+外缘渐隐, 盘间谷深gate全灭根因#2663同构)
+#define SPLAT_BOX(acc, GN, RV) {                                          \
+    float3 gc = g0 * (GN);                                                \
+    int3 lo = max(int3(floor(g0 * (GN) - (RV))), int3(0, 0, 0));          \
+    int3 hi = min(int3(ceil(g0 * (GN) + (RV))), int3(GN) - 1);            \
+    [loop] for (int z = lo.z; z <= hi.z; z++) {                           \
+        [loop] for (int y = lo.y; y <= hi.y; y++) {                       \
+            [loop] for (int x = lo.x; x <= hi.x; x++) {                   \
+                float3 q = (float3(x, y, z) + 0.5 - gc) / max(RV, 1e-3);  \
+                float d2 = dot(q, q);                                     \
+                if (d2 >= 1.0) continue;                                  \
+                float g = (sv == 3)                                       \
+                    ? ((d2 < 0.5184) ? 0.85 * (1.0 - d2 * 0.15)           \
+                     : lerp(0.79, 0.0, saturate((d2 - 0.5184) / 0.4816))) \
+                    : exp(-d2 * 3.5) * (1.0 - d2);                        \
+                if (g < 0.008) continue;  /* 十②: 0.02→0.008 小核壳层写入(1.65体素核面角g=0.020) */ \
+                float k = contrib * g;   /* 无gainV补偿=无点阵(上采样即恢复全场覆盖) */ \
+                uint idx = (uint(z) * uint((GN).y) + uint(y)) * uint((GN).x) + uint(x); \
+                /* 定点累加(uint4构造须4参: 标量可广播, 向量不可单参传入) */ \
+                float3 colF = saturate(col) * k * 65535.0 + 0.5;          \
+                uint4 addv = uint4(uint3(colF), uint(k * 65535.0 + 0.5)); \
+                InterlockedAdd(acc[idx].x, addv.x);                       \
+                InterlockedAdd(acc[idx].y, addv.y);                       \
+                InterlockedAdd(acc[idx].z, addv.z);                       \
+                InterlockedAdd(acc[idx].w, addv.w);                       \
+            }                                                             \
+        }                                                                 \
+    }                                                                     \
+}
+    float rMaxV = max(radV.x, max(radV.y, radV.z));
+    float rMinV = min(radV.x, min(radV.y, radV.z));
+    if (rMaxV > 6.0 && rMinV > 1.8) {
+        // L1半分辨率: gridLo=ceil(gridN/2)(cpp同式建buffer); 低体素半径cap12
+        // 等比缩放守恒形态比(极端巨核size2500防预算爆炸, 并集云形态不受损)
+        float3 gridLo = ceil(uGrid.xyz * 0.5);
+        float3 radVLo = radV * 0.5;
+        float rm = max(radVLo.x, max(radVLo.y, radVLo.z));
+        if (rm > 12.0) radVLo *= 12.0 / rm;
+        SPLAT_BOX(smokeAccLo, gridLo, radVLo)
+    } else {
+        SPLAT_BOX(smokeAcc, gridN, radV)
     }
 }

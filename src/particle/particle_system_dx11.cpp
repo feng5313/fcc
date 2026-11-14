@@ -873,6 +873,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(vsSmokeTri); SAFE_RELEASE(psSmokeMarch); SAFE_RELEASE(psSmokeUp);
     SAFE_RELEASE(cbSmokeCloud);
     SAFE_RELEASE(smokeAccUav); SAFE_RELEASE(smokeAccSrv); SAFE_RELEASE(smokeAccBuf);
+    SAFE_RELEASE(smokeAccLoUav); SAFE_RELEASE(smokeAccLoBuf);   // 十期L1半分辨率增量
     for (int i = 0; i < 2; i++) {
         SAFE_RELEASE(smokeFieldUav[i]);
         SAFE_RELEASE(smokeFieldSrv[i]);

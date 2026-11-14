@@ -1654,9 +1654,11 @@ private:
         ID3D11PixelShader* psSmokeMarch = nullptr;     // S3: 全屏3D体积march
         ID3D11PixelShader* psSmokeUp = nullptr;        // S3b: 上采样over(acc直接)
         ID3D11Buffer* cbSmokeCloud = nullptr;          // SmokeCloudCB 144B(b1共用)
-        ID3D11Buffer* smokeAccBuf = nullptr;           // S1增量 StructuredBuffer<uint4>
+        ID3D11Buffer* smokeAccBuf = nullptr;           // S1增量L0全分辨率 StructuredBuffer<uint4>
         ID3D11UnorderedAccessView* smokeAccUav = nullptr;
         ID3D11ShaderResourceView* smokeAccSrv = nullptr;  // S2读(增量)
+        ID3D11Buffer* smokeAccLoBuf = nullptr;         // 十期S1增量L1半分辨率(大核splat; 棋盘纹样根修)
+        ID3D11UnorderedAccessView* smokeAccLoUav = nullptr;
         // 3D密度场 ping-pong (RGBA16F; S2写UAV读SRV, S3读SRV)
         ID3D11Texture3D* smokeFieldTex[2] = {nullptr, nullptr};
         ID3D11UnorderedAccessView* smokeFieldUav[2] = {nullptr, nullptr};

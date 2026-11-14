@@ -11,7 +11,8 @@
 // 同context顺序dispatch的UAV读写全局内存一致(标准compute管线模式,
 // 无需屏障); SRV采样改手动三线性(UAV无采样器)。
 // ============================================================================
-RWStructuredBuffer<uint4> smokeAcc : register(u0);   // S1增量(定点)
+RWStructuredBuffer<uint4> smokeAcc : register(u0);   // S1增量L0全分辨率(定点)
+RWStructuredBuffer<uint4> smokeAccLo : register(u3); // 十期L1半分辨率增量(大核splat; UAV读)
 RWTexture3D<float4> srcT : register(u2);             // 旧场(当前ping; UAV读)
 SamplerState sampF : register(s0);                 // linear+clamp(3D; 未用保留)
 
@@ -94,6 +95,32 @@ void CSMain(uint3 DTid : SV_DispatchThreadID) {
     uint idx = (DTid.z * uint(gridN.y) + DTid.y) * uint(gridN.x) + DTid.x;
     uint4 accU = smokeAcc[idx];
     float4 inc = float4(accU.x, accU.y, accU.z, accU.w) * (1.0 / 65535.0);
+    // (#12902十①)L1半分辨率增量三线性上采样合并: 大核splat在低网格逐
+    // 体素写入(无跳采=无点阵, 棋盘纹样根治), 低体素值=核值(非×8补偿),
+    // 上采样插值直接恢复全场覆盖 — 与sampleSrc同式手动8角(UAV无采样器)
+    {
+        float3 NLf = ceil(gridN * 0.5);
+        float3 p = (float3(DTid) + 0.5) * (NLf / gridN) - 0.5;
+        int3 NL = int3(NLf);
+        int3 i0 = clamp(int3(floor(p)), int3(0, 0, 0), NL - 1);
+        int3 i1 = min(i0 + 1, NL - 1);
+        float3 f = saturate(p - float3(i0));
+        uint4 a = smokeAccLo[(uint(i0.z) * uint(NL.y) + uint(i0.y)) * uint(NL.x) + uint(i0.x)];
+        uint4 b = smokeAccLo[(uint(i1.z) * uint(NL.y) + uint(i0.y)) * uint(NL.x) + uint(i0.x)];
+        uint4 c = smokeAccLo[(uint(i0.z) * uint(NL.y) + uint(i1.y)) * uint(NL.x) + uint(i0.x)];
+        uint4 d = smokeAccLo[(uint(i1.z) * uint(NL.y) + uint(i1.y)) * uint(NL.x) + uint(i0.x)];
+        uint4 e = smokeAccLo[(uint(i0.z) * uint(NL.y) + uint(i0.y)) * uint(NL.x) + uint(i1.x)];
+        uint4 g2 = smokeAccLo[(uint(i1.z) * uint(NL.y) + uint(i0.y)) * uint(NL.x) + uint(i1.x)];
+        uint4 h = smokeAccLo[(uint(i0.z) * uint(NL.y) + uint(i1.y)) * uint(NL.x) + uint(i1.x)];
+        uint4 i2 = smokeAccLo[(uint(i1.z) * uint(NL.y) + uint(i1.y)) * uint(NL.x) + uint(i1.x)];
+        float4 fa = float4(a.x, a.y, a.z, a.w), fb = float4(b.x, b.y, b.z, b.w);
+        float4 fc = float4(c.x, c.y, c.z, c.w), fd = float4(d.x, d.y, d.z, d.w);
+        float4 fe = float4(e.x, e.y, e.z, e.w), fg = float4(g2.x, g2.y, g2.z, g2.w);
+        float4 fh = float4(h.x, h.y, h.z, h.w), fi = float4(i2.x, i2.y, i2.z, i2.w);
+        inc += lerp(lerp(lerp(fa, fb, f.x), lerp(fc, fd, f.x), f.y),
+                    lerp(lerp(fe, fg, f.x), lerp(fh, fi, f.x), f.y), f.z)
+             * (1.0 / 65535.0);
+    }
     // 注入增益分档(#12791透明通道线性响应; #12902八⑥τ 1.8→6.0s稳态∝τ
     // 膨胀×3.33 → 全档÷3守恒观感): 静态云组sv0/sv1=0.8/sv3雾0.3/
     // sv4毒气+sv6酸雾0.5/sv5热汽1.2/sv7-9动态柱2.6
