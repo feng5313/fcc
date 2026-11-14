@@ -2004,10 +2004,15 @@ static void processKeyboard(double curTime) {
   bool f10Now = inputKeyDown(VK_F10);
   bool qNow = inputKeyDown(0x51);
 
-  // 设置窗口/物理参数窗口/粒子面板打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
+  // 设置窗口/模态窗打开时：处理Esc关闭，其他键盘事件不透传到图片/视频
   // 必须放在所有其他检查之前！
-  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
-      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen()) {
+  // 图片参数窗/线框设置窗=键盘透传(#风主令 面板开启时快捷键大部分失效)：
+  // 走下方主keybind分发(同粒子面板原则——面板不阻止键盘操作)，快捷键全可用；
+  // Esc关闭链由escCloseImGuiUI②owner面板分支承担(线框→图片参数→设置优先序)、
+  // T再按关闭/开关语义在dispatchUIAction open_image_physics分支同源；
+  // 面板输入框(BGM路径)打字防误触由主分发WantTextInput/WantCaptureKeyboard守卫承担。
+  if (isSettingsOpen() || isAssocPromptOpen() ||
+      crashrep::isCrashReportWindowOpen()) {
     // 如果按键绑定系统正在捕获：所有按键（含Esc）都被捕获为绑定
     if (keybinds().isCapturing()) {
       g_f1WasDownGlobal = f1Now;
@@ -2854,11 +2859,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     v.mouseWasOnImage = false;
   s_anyPanelWasOpen = anyPanelOpen;
 
-  // 设置窗口/物理参数窗口/右键菜单打开时：鼠标事件不透传到图片区域
-  if (isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
-      isAssocPromptOpen() || crashrep::isCrashReportWindowOpen()) {
+  // 设置窗口/右键菜单类模态打开时：鼠标事件不透传到图片区域（全量抑制）。
+  // 图片参数窗/线框设置窗=矩形级抑制(#风主令 图片参数面板开启时拖图)：
+  // 仅鼠标在窗口矩形内才交ImGui并抑制图片交互；矩形外图片正常拖拽/单击，
+  // 与热重载报错窗口同原则(参照下方hotreload块)。按住扫入窗口=冻结现有
+  // 拖拽(不更新offset)，出矩形恢复；按下点在窗口内不启动拖拽。
+  // 设置窗保持全量抑制：点击外部在renderSettingsWindow自动关闭(渲染阶段有准确rect)。
+  if (isSettingsOpen() || isAssocPromptOpen() ||
+      crashrep::isCrashReportWindowOpen()) {
     v.isDragging = false;
-    // 线框设置窗开启时仍更新控制点悬停，以便手柄显示放大版本
+    // 线框设置窗同时开启时仍更新控制点悬停，以便手柄显示放大版本
     if (isCurvePhysicsOpen() && g_overlay.visible && v.dimsLoaded &&
         v.baseW > 0) {
       float mx = (float)cursorPos.x;
@@ -2901,6 +2911,42 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     static bool s_settingsRmbWasDown = false;
     s_settingsRmbWasDown = rmbDownNow;
     return;
+  }
+  // 图片参数窗/线框设置窗：鼠标在窗口矩形内→交ImGui，抑制图片交互；矩形外→透传
+  if (isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
+    float px = (float)cursorPos.x;
+    float py = (float)cursorPos.y;
+    bool overPanel = isPointInPhysicsParamsWindow(px, py) ||
+                     isPointInCurvePhysicsWindow(px, py);
+    if (overPanel) {
+      v.isDragging = false; // 按住扫入窗口：终止冻结(出矩形重新按下不启动)
+      v.lmbWasDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      v.mouseOnImage = false;
+      return;
+    }
+    // 线框设置窗开启且鼠标在窗口外：更新控制点悬停，以便手柄显示放大版本
+    if (isCurvePhysicsOpen() && g_overlay.visible && v.dimsLoaded &&
+        v.baseW > 0) {
+      int prevCi = g_overlay.hoverCurveIdx;
+      int prevAi = g_overlay.hoverAnchorIdx;
+      float dispW = v.baseW * v.scale;
+      float dispH = v.baseH * v.scale;
+      float cx = v.screenW * 0.5f + v.offsetX;
+      float cy = v.screenH * 0.5f + v.offsetY;
+      int ci = -1, ai = -1;
+      if (findNearestAnchor(px, py, cx, cy, dispW, dispH, (float)v.rotation,
+                            g_config.bezierHandleRadius, ci, ai,
+                            v.flipHRendered() && !editor::isEditorActive())) {
+        g_overlay.hoverCurveIdx = ci;
+        g_overlay.hoverAnchorIdx = ai;
+      } else {
+        g_overlay.hoverCurveIdx = -1;
+        g_overlay.hoverAnchorIdx = -1;
+      }
+      if (g_overlay.hoverCurveIdx != prevCi ||
+          g_overlay.hoverAnchorIdx != prevAi)
+        v.needsUpdate = true;
+    }
   }
 
   // ImGui弹出菜单/弹出框/下拉框区域内的鼠标事件，不透传给图片
