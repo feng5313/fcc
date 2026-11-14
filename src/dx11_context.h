@@ -180,22 +180,6 @@ bool dx11UplwBarChoked();
 /// 状态无栏渲染上屏后自动就绪(根除陈旧源冻结=拖动变小/擦带残缺)。
 bool dx11UplwDragFreezeReady();
 
-/// (#2678风主令#12689) DComp/直渲路径手势冻结帧 — xin低性能集显(#2678改
-/// DComp直呈后)无特效缩放/拖动每步全量重渲染24MP=0.9s/步卡顿根修。
-/// 手势期间跳过图片重渲染, 用最近干净帧快照(CopyResource)按当前手势
-/// 仿射变换GPU跟手重绘(每帧<2ms), 松手/停顿后补一帧锐化渲染。
-/// 逐帧eval(主循环渲染门前调用) — 渲染门与composite消费同一结果。
-/// 返回本帧是否走冻结blit。
-bool dx11DCompFreezeEval();
-/// 冻结帧是否激活(主循环渲染门/hold/gate消费同一判定)
-bool dx11DCompFreezeActive();
-/// 快照维护 — 每个有效全量渲染帧 present 前调用(无栏干净帧才收录);
-/// 手势开始时快照=最近干净帧, 首滚即冻结零等待。
-void dx11DCompFreezeSnapshotTry();
-/// 冻结blit — composite位置调用(直渲模式): 清透明+快照按当前手势仿射
-/// 绘制(顶点uv重映射, 零新shader)。非冻结帧调用为空操作。
-void dx11DCompFreezeBlit();
-
 /// (#2560) UPLW 已真实上屏过含图帧(正常回读 doUplw 或冻结平移帧)。
 /// warpboot 拆卸安全网: UPLW 机"视觉出图"打点必须等含图帧物理上屏
 /// (先行图被真实覆盖), 而非仅 present 被调用 — 否则先行图资源被拆而

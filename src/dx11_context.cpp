@@ -14,10 +14,7 @@
 #include "gpu_profiler.h"    // GPU timestamp query pass级剖析
 #include "scene_snapshot.h"  // (#2563) 共享场景快照 — 帧边界失效标记
 #include "warp_boot.h"       // (#2345) WARP首图先行呈现接管/拆卸
-#include "render_backend.h"  // (#2678) 冻结blit: renderMesh/quad mesh
-#include "renderer.h"        // (#2678) buildImageMVP_FBO 冻结变换同源公式
-#include "photo_editor/editor.h" // (#2678) 编辑器模式不走看图冻结
-#include "softbody_render.h" // (#2678) 布料激活图排除冻结(deformSRV扭曲防护)
+#include "photo_editor/editor.h" // (#2678) 编辑器模式判定(flipH渲染豁免)
 #include <cstdio>
 #include <process.h>   // (#2595) _beginthreadex — 8MB编译线程(cs_phys_fish深递归栈溢出根修)
 #include <cmath>     // llround (#2354 拖动冻结平移位移换算)
@@ -3000,15 +2997,6 @@ void dx11CompositeScene() {
     // (#2316) 直渲快速路径: 本帧内容已在后备缓冲(UI随后直绘),
     // 跳过 sceneTex→backbuffer 全屏拷贝, 仅确保后备缓冲 RTV 绑定
     if (s_directBB) {
-        // (#2678) 直渲手势冻结帧: 图片pass被跳过(backbuffer无图片内容),
-        // 此处清透明+快照按当前手势仿射blit(替代), ImGui UI随后照常直绘
-        if (dx11DCompFreezeActive()) {
-            ID3D11RenderTargetView* cur = dx11FrameRTV();
-            if (cur)
-                g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
-            dx11DCompFreezeBlit();
-            return;
-        }
         ID3D11RenderTargetView* cur = dx11FrameRTV();
         if (cur)
             g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
@@ -3019,15 +3007,6 @@ void dx11CompositeScene() {
         if (g_dx11.rtv)
             g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         return;
-    }
-
-    // (#2692) sceneTex合成路径(特效开启)手势冻结帧: 图片/特效渲染已被主循环
-    // 跳过(sceneTex停留手势前旧帧) — 此处绑sceneTex→清透明+快照按当前手势
-    // 仿射blit(跟手内容), 随后照常出口blit到后备缓冲, ImGui随后直绘BB。
-    // 与直渲分支(上方s_directBB块)同款语义。
-    if (dx11DCompFreezeActive() && g_dx11.rtv) {
-        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
-        dx11DCompFreezeBlit();   // 内部: 清透明 + 快照仿射blit到当前RT
     }
 
     // 解绑RT (sceneTex 不能同时作为 RTV 绑定)
@@ -3557,12 +3536,10 @@ void dx11UplwZoomFreezeEval() {
 
 bool dx11UplwZoomFreezeFrame() { return s_zoomFreezeFrame; }
 
-// (#2642) 信息栏呛断 — viewer.showInfoBar 每次调用查询: 低性能硬件缩放手势
-// 窗口或拖动期间一律不点亮(#2678扩展: DComp/直渲手势冻结同款呛断, 快照与
-// 冻结帧恒无栏像素)。
-static bool dcFreezePathUsable();
+// (#2642) 信息栏呛断 — viewer.showInfoBar 每次调用查询: 低性能硬件(UPLW)缩放
+// 手势窗口或拖动期间一律不点亮(冻结快照/合成帧恒无栏像素)。
 bool dx11UplwBarChoked() {
-    return (dx11UplwPresentActive() || dcFreezePathUsable()) &&
+    return dx11UplwPresentActive() &&
            (uplwZoomGestureActive() || g_viewer.isDragging);
 }
 
@@ -3572,196 +3549,6 @@ bool dx11UplwBarChoked() {
 // 真凶)与"冻结源擦信息栏带"(吃图片顶部像素=残缺真凶), 两处擦除全部根除。
 bool dx11UplwDragFreezeReady() {
     return s_uplwHasFrame && s_uplwBufOnScreen && !s_uplwScreenHasBar;
-}
-
-// ============================================================================
-// (#2678风主令#12689) DComp/直渲路径手势冻结帧 — GPU侧跟手合成
-// xin低性能集显(#2678令走DComp直呈)+无特效=直渲backbuffer(#2316): 缩放/
-// 拖动手势每步全量重渲染24MP(rescale+合成链)实测~0.9s/步=交互卡顿根因
-// (UPLW有#2642冻结, 直渲路径此前无保护)。
-//   快照: 每个无栏干净渲染帧 present 前 CopyResource 收录 — 手势开始时
-//         快照=最近干净帧, 首滚即冻结零等待;
-//   冻结帧: 跳过图片/特效重渲染, composite位置清透明+快照按当前手势
-//         仿射变换绘制(顶点uv重映射到快照坐标, 复用通用renderMesh零新
-//         shader), ImGui照常直绘, present→DComp合成=GPU跟手(每帧<2ms);
-//   收尾: 手势窗结束(同UPLW: zoomAnimating+0.3s settle窗/松手)补一帧
-//         锐化渲染。
-// 仅看图模式(编辑器画布有独立管线), 仅直渲路径(UPLW/WARP/HDR各有方案)。
-// ============================================================================
-static ID3D11Texture2D* s_dcFreezeTex = nullptr;   // CopyResource目标(裸指针, 所有权归句柄)
-static uint32_t s_dcFreezeHandle = 0;              // render句柄(renderMesh采样)
-static ID3D11RenderTargetView* s_dcFreezeRtv = nullptr;  // (#2692) sceneTex(16F)→8bit收录blit目标
-static int s_dcFreezeW = 0, s_dcFreezeH = 0;
-static bool s_dcFreezeValid = false;        // 快照可用(无栏干净帧)
-static bool s_dcFreezeFrameActive = false;  // 本帧冻结blit(eval权威)
-static double s_dcSnapScale = 0;            // 快照时viewer几何(base烘入态)
-static double s_dcSnapOffX = 0, s_dcSnapOffY = 0;
-static int s_dcSnapRot = 0;
-static std::string s_dcSnapSource;          // 换图作废
-static render::MeshHandle s_dcFreezeQuad = render::INVALID_MESH;
-
-extern "C" uint32_t dx11CreateSnapshotTexture(int w, int h, void** outTex2D);
-extern "C" void dx11DestroyTexture(uint32_t h);
-
-static void dcFreezeInvalidate() {
-    if (s_dcFreezeHandle) { dx11DestroyTexture(s_dcFreezeHandle); s_dcFreezeHandle = 0; }
-    s_dcFreezeTex = nullptr;
-    if (s_dcFreezeRtv) { s_dcFreezeRtv->Release(); s_dcFreezeRtv = nullptr; }
-    s_dcFreezeW = s_dcFreezeH = 0;
-    s_dcFreezeValid = false;
-}
-
-// DComp呈现路径手势冻结可用性 — 直渲backbuffer(#2316)与sceneTex合成
-// (#2564, 特效开启)双路径。(#2692) 扩展: 特效开启时直渲路径不存在
-// (dx11UseDirectBackbuf 要求特效全禁)→旧版仅 s_directBB 门控=特效开启
-// 手势无任何冻结保护, 每步全量重渲染24MP≈0.9s/步(xin实测800ms/帧完全不
-// 跟手) — 恢复UPLW#2642同款"冻结特效"语义: 手势期整图+特效整段跳过,
-// 快照仿射blit GPU跟手。UPLW路径排除(自有#2642冻结体系+回读呈现);
-// WARP(fastRenderMode)/HDR/upscaler各自排除。
-// 布料激活图排除: renderMesh通用VS挂deformSRV时quad顶点被布料网格扭曲,
-// 冻结快照blit会花屏 — 布料图手势保持全量渲染原语义(布料=特效链一环)。
-static bool dcFreezePathUsable() {
-    return !g_fastRenderMode && !g_dx11.hdrOut && !s_upscalerFn &&
-           !dx11UplwPresentActive() && g_dx11.swapChain &&
-           (s_directBB || g_dx11.sceneTex) &&
-           !editor::isEditorActive() && !g_viewer.imageHidden &&
-           g_viewer.textureId != 0 && g_viewer.dimsLoaded &&
-           !getSoftBodyDebugState().gpuActive;
-}
-
-bool dx11DCompFreezeEval() {
-    const bool prev = s_dcFreezeFrameActive;
-    s_dcFreezeFrameActive = false;
-    const bool gesture = uplwZoomGestureActive() || g_viewer.isDragging;
-    if (!gesture) {
-        if (prev) g_viewer.needsUpdate = true;   // 手势结束: 补锐化渲染
-        return false;
-    }
-    if (!dcFreezePathUsable()) return false;
-    // 快照态一致性: 换图/旋转/resize → 作旧快照, 本帧全量渲染重建
-    if (s_dcFreezeValid) {
-        if (s_dcSnapSource != g_viewer.currentSource ||
-            s_dcSnapRot != g_viewer.rotation ||
-            s_dcFreezeW != g_dx11.width || s_dcFreezeH != g_dx11.height)
-            dcFreezeInvalidate();
-    }
-    // 栏呛断(同UPLW语义): 已显示立即关 — 快照与冻结帧均无栏像素
-    if (g_viewer.infoBarVisible) {
-        g_viewer.infoBarVisible = false;
-        g_viewer.needsUpdate = true;
-    }
-    if (s_dcFreezeValid) {
-        s_dcFreezeFrameActive = true;
-        if (!prev)
-            dbgPrint("[dcFreeze] 手势冻结帧激活 (drag=%d zoom=%d)\n",
-                     (int)g_viewer.isDragging, (int)uplwZoomGestureActive());
-        return true;
-    }
-    // 无快照: 本帧全量渲染(present前SnapshotTry收录), 下帧起冻结
-    return false;
-}
-
-bool dx11DCompFreezeActive() { return s_dcFreezeFrameActive; }
-
-void dx11DCompFreezeSnapshotTry() {
-    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
-    if (s_dcFreezeFrameActive) return;   // 冻结帧内容=变换快照, 不可作源
-    if (!dcFreezePathUsable() || g_viewer.infoBarVisible) {
-        // 路径不适用/含栏帧: 不收录; 路径永久切换时作废旧快照
-        if (!dcFreezePathUsable() && s_dcFreezeValid) dcFreezeInvalidate();
-        return;
-    }
-    // 建纹理/resize重建
-    if (!s_dcFreezeHandle || s_dcFreezeW != g_dx11.width ||
-        s_dcFreezeH != g_dx11.height) {
-        dcFreezeInvalidate();
-        s_dcFreezeHandle = dx11CreateSnapshotTexture(g_dx11.width, g_dx11.height,
-                                                     (void**)&s_dcFreezeTex);
-        if (!s_dcFreezeHandle || !s_dcFreezeTex) {
-            dcFreezeInvalidate();
-            return;
-        }
-        s_dcFreezeW = g_dx11.width;
-        s_dcFreezeH = g_dx11.height;
-    }
-    // 快照源 = 本帧渲染目标内容 (~0.5ms) — (#2692) 按路径分支:
-    //   直渲: 内容在 backbuffer(8bit) → CopyResource 免转换;
-    //   sceneTex合成(特效开启): 内容在 sceneTex(R16G16B16A16_FLOAT) → 跨格式
-    //   CopyResource 非法(#2564), 走出口blit管线(ensureExitPipeline LDR恒等
-    //   直出)绘制到快照RTV(8bit, 与直渲快照同格式同语义)。此刻(composite前
-    //   UI前)sceneTex=本帧完整内容无UI, 与直渲backbuffer同款干净帧。
-    if (s_directBB) {
-        ID3D11Texture2D* bb = nullptr;
-        if (FAILED(g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_,
-                                               (void**)&bb)) || !bb)
-            return;
-        ID3D11RenderTargetView* nullRtv = nullptr;
-        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
-        g_dx11.context->CopyResource(s_dcFreezeTex, bb);
-        bb->Release();
-    } else {
-        if (!g_dx11.sceneTex || !g_dx11.sceneSrv) return;
-        if (!s_dcFreezeRtv) {
-            if (FAILED(g_dx11.device->CreateRenderTargetView(
-                    s_dcFreezeTex, nullptr, &s_dcFreezeRtv)) || !s_dcFreezeRtv)
-                return;
-        }
-        if (!ensureExitPipeline()) return;   // PS后台编译中: 跳过收录, 下帧再试
-        drawExitBlit(s_dcFreezeRtv);
-    }
-    s_dcSnapScale = g_viewer.scale;
-    s_dcSnapOffX = g_viewer.offsetX;
-    s_dcSnapOffY = g_viewer.offsetY;
-    s_dcSnapRot = g_viewer.rotation;
-    s_dcSnapSource = g_viewer.currentSource;
-    if (!s_dcFreezeValid)
-        dbgPrint("[dcFreeze] 快照收录 %dx%d src=%s\n", g_dx11.width,
-                 g_dx11.height, s_directBB ? "backbuffer" : "sceneTex/exitblit");
-    s_dcFreezeValid = true;
-}
-
-void dx11DCompFreezeBlit() {
-    if (!s_dcFreezeFrameActive || !s_dcFreezeValid || !render::g_backend)
-        return;
-    if (!g_dx11.context || !g_dx11.rtv) return;
-    const float W = (float)g_dx11.width, H = (float)g_dx11.height;
-    // 懒建专用quad(不与renderer共享网格, 顶点由本块独占改写)
-    if (s_dcFreezeQuad == render::INVALID_MESH) {
-        s_dcFreezeQuad = render::g_backend->createQuadMesh();
-        if (s_dcFreezeQuad == render::INVALID_MESH) return;
-    }
-    // 1) 清透明 — 快照blend覆盖后=快照原样(含穿透alpha语义)
-    dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-    // 2) MVP = 当前几何(位置正确); 快照采样经顶点uv重映射(base几何)
-    render::Mat4 mvp;
-    buildImageMVP_FBO(mvp, g_viewer.baseW, g_viewer.baseH, g_viewer.scale,
-                      (float)g_viewer.rotation, g_viewer.offsetX,
-                      g_viewer.offsetY, W, H, 0.0f);
-    // 3) 顶点uv = 各顶点在快照几何(base烘入)下的像素位置/viewport
-    //    base像素位置 = Tb + R(θ)·Sb·local (buildImageMVP_FBO同构, shadow=0)
-    const float dWb = g_viewer.baseW * (float)s_dcSnapScale;
-    const float dHb = g_viewer.baseH * (float)s_dcSnapScale;
-    const float rad = (float)s_dcSnapRot * 3.14159265358979f / 180.0f;
-    const float rc = cosf(rad), rs = sinf(rad);
-    const float cx = W * 0.5f + (float)s_dcSnapOffX;
-    const float cy = H * 0.5f + (float)s_dcSnapOffY;
-    const float loc[4][2] = {{-1.f, -1.f}, {1.f, -1.f}, {1.f, 1.f}, {-1.f, 1.f}};
-    float verts[4][5];
-    for (int i = 0; i < 4; ++i) {
-        const float ex = loc[i][0] * dWb * 0.5f, ey = loc[i][1] * dHb * 0.5f;
-        const float px = cx + ex * rc - ey * rs;
-        const float py = cy + ex * rs + ey * rc;
-        verts[i][0] = loc[i][0];
-        verts[i][1] = loc[i][1];
-        verts[i][2] = 0.f;
-        verts[i][3] = px / W;   // uv重映射=快照采样坐标
-        verts[i][4] = py / H;
-    }
-    render::g_backend->updateMeshVertices(s_dcFreezeQuad, &verts[0][0], 4);
-    render::g_backend->setBlendMode(0);
-    render::g_backend->renderMesh(s_dcFreezeQuad,
-                                  (render::TexHandle)s_dcFreezeHandle,
-                                  mvp, 1.0f, 0.f, 0.f, 0.f);
 }
 
 // (#2642) 图片完整显示几何(物理px, double, 不裁剪) — 拖动/缩放冻结共用
