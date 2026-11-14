@@ -4098,6 +4098,24 @@ void dx11Present(int syncInterval) {
         dbgPrint("[启动] 首次present: %.0fms (自main入口, 含设备创建%.0fms)\n",
                  (platformGetTime() - g_fccBootT0) * 1000.0, g_fccDevCreateMs);
     }
+    // (#2703风主令) 拖动期GPU栅栏 — 等上一帧present之后的全部GPU命令完成
+    // 才进入本帧present: 驱动命令队列深度恒0, 屏幕滞后钳到≈1帧+DWM合成帧。
+    // 旧版presented计数=Present调用成功(进flip队列)≠GPU画完 — CPU侧测量
+    // 链(m2p/r2p)全程健康但屏幕图片滞后巨大(xin 4K实测)=GPU命令积压在
+    // 测量盲区。拖动结束栅栏自动失效(查询循环内检测); GPU hang超时500ms
+    // 放弃防死等。
+    static ID3D11Query* s_dragFence = nullptr;
+    if (g_viewer.isDragging && g_dx11.context && s_dragFence) {
+        BOOL done = FALSE;
+        auto tF0 = platformGetTime();
+        while (g_dx11.context->GetData(s_dragFence, &done, sizeof(done), 0) != S_OK) {
+            if (!g_viewer.isDragging || platformGetTime() - tF0 > 0.5) break;
+            std::this_thread::yield();
+        }
+        s_dragFence->Release();
+        s_dragFence = nullptr;
+    }
+
     dx11PumpDebugLayerLogs();   // (#2354) D3D11 debug层消息泵(0.5s限频空转)
     // (#2354风主令) 呈现分叉只按硬件:
     // ① 纯VM(WARP/软件适配器): 保留 1.33.32 级 sceneTex 回读 → UPLW(无
@@ -4634,6 +4652,15 @@ void dx11Present(int syncInterval) {
         }
     }
     // (#2220) 帧率统计已提取为 dx11CountFrameFps(两条呈现路径共用)
+    // (#2703) 拖动期GPU栅栏事件: present之后全部命令完成信号(下帧present前等)
+    if (g_viewer.isDragging && g_dx11.context && !s_dragFence && g_dx11.device) {
+        D3D11_QUERY_DESC qd = {};
+        qd.Query = D3D11_QUERY_EVENT;
+        if (SUCCEEDED(g_dx11.device->CreateQuery(&qd, &s_dragFence)) && s_dragFence)
+            g_dx11.context->End(s_dragFence);
+        else
+            s_dragFence = nullptr;
+    }
     dx11CountFrameFps(presented);
 }
 
