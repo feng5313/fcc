@@ -4309,8 +4309,9 @@ void dx11Present(int syncInterval) {
             s_fwN = 0;
             s_fwWin = nwF;
         }
-        s_gpuFence->Release();
-        s_gpuFence = nullptr;
+        // (#2727) query 复用: EVENT query 可重复 End, 不每帧 Create/Release
+        // (实测 d3dCreates.query 每会话数万次=驱动对象churn 增加GPU命令流
+        // 噪声); 上帧已 S_OK(等待块保证)后 End 覆盖发出新信号点
         }  // !s_noFence
     }
     // (#2727根修) 栅栏事件: End 移到 present 之前 — 本帧渲染命令在进入
@@ -4321,13 +4322,15 @@ void dx11Present(int syncInterval) {
     // flip在途=MaximumFrameLatency)。注: End 前移后吞吐不变(实测 t.jpg
     // ~615fps = DWM 合成管线 retire 率物理上限, GPU util 仅 8%,
     // FCC_LATENCY=2/移除栅栏均验证), 此改动的价值是语义正确+等待可归因。
-    if (g_dx11.context && !s_gpuFence && g_dx11.device) {
-        D3D11_QUERY_DESC qd = {};
-        qd.Query = D3D11_QUERY_EVENT;
-        if (SUCCEEDED(g_dx11.device->CreateQuery(&qd, &s_gpuFence)) && s_gpuFence)
-            g_dx11.context->End(s_gpuFence);
-        else
-            s_gpuFence = nullptr;
+    if (g_dx11.context && g_dx11.device) {
+        // (#2727) query 持久创建一次复用; 每帧 End 覆盖发出新信号点
+        if (!s_gpuFence) {
+            D3D11_QUERY_DESC qd = {};
+            qd.Query = D3D11_QUERY_EVENT;
+            if (FAILED(g_dx11.device->CreateQuery(&qd, &s_gpuFence)) || !s_gpuFence)
+                s_gpuFence = nullptr;
+        }
+        if (s_gpuFence) g_dx11.context->End(s_gpuFence);
     }
 
     dx11PumpDebugLayerLogs();   // (#2354) D3D11 debug层消息泵(0.5s限频空转)

@@ -160,6 +160,17 @@ void shutdown() {
 
 void frameBegin(ID3D11DeviceContext* ctx) {
     if (!s_dev || !ctx) return;
+    // (#2727帧率) 低频采样: 每帧 14+ 个 timestamp/DISJOINT query 指令在
+    // GPU 命令流引入驱动穿插开销(密集呈现时穿插惩罚放大) — 每 4 帧测
+    // 1 次: mark() 的 f.n<1 早退天然兼容, 3s 窗均值语义不变(样本数÷4,
+    // windowFrames 同步缩水, 消费方均为均值口径)。非测量帧仍收割旧帧
+    // (readbackFrame 零成本查询, 就绪即收防窗口漏采)。
+    static unsigned s_profFrame = 0;
+    if ((s_profFrame++ & 3u) != 0u) {
+        for (int i = 0; i < kRingN; i++) readbackFrame(s_ring[i]);
+        s_ring[s_cur].n = 0;   // 本帧不测量, mark/frameEnd 全早退
+        return;
+    }
     s_ctx = ctx;
     for (int i = 0; i < kRingN; i++)
         readbackFrame(s_ring[i]);  // 就绪帧累计, 在途帧保留
