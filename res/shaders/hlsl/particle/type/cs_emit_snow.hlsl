@@ -11,7 +11,13 @@ if(pt==8u){
     //   cs_physics approach仅回弹风扰(起点=终点, 分级approach=坠感保留)
     float famK = (hv<=3) ? 0.07 : (hv<=5) ? 1.2
                : (hv==6) ? 1.75 : (hv==7) ? 1.30 : (hv==8) ? 0.95 : 2.05;
-    float vFall = sp * famK;
+    // #2720 世界尺度(与b2 fallTargetPx同源): k=图片渲染高/1000(图片高=100m),
+    // uWorldScaleE直传(CPU实时imgRect单源); ≤0回退uEmitImgBounds半高×2/屏幕。
+    // 滑条路径出生坠速×k; 天气绝对通道(emitShift.w)CPU已按图片高换算不缩放
+    float wkE = (uWorldScaleE.x > 0.0) ? uWorldScaleE.x
+              : (uEmitImgBounds.w > 0.5) ? (uEmitImgBounds.w * 2.0 / 1000.0)
+              : (max(uWaterMaskScreen.x, uWaterMaskScreen.y) / 1000.0);
+    float vFall = sp * famK * wkE;
     // #10251: 天气真实坠速(米制换算本屏px/s, emitShift.w绝对通道) —
     // 出生vel=终端坠速(雪花hv0-3/冰雹hv4-5, 与b2 fallTargetPx同源)
     if(hv <= 5 && e.emitShift.w > 0.5) vFall = e.emitShift.w;

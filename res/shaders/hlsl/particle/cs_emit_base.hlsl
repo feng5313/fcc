@@ -85,6 +85,8 @@ cbuffer EmitParams : register(b1)
     // 器物=5: 面板默认10≈50px@1080; 未注册槽=1.0恒等;
     // 与cs_physics b1同源CPU上传)
     float4 uTypeSizeScale4[16]; // r69.. float[64]扁平: uTypeSizeScaleEM(i)
+    float4 uWorldScaleE;        // #2720 世界尺度(cs_emit镜像): x=k(图片渲染高/1000)
+                                // — 雪雹出生坠速×k(与cs_physics b2同源CPU直传)
 }
 float uTypeSizeScaleEM(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 // 等价 C++ struct (particle_dx11_bindings.h 收录):

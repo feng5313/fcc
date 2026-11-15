@@ -8475,6 +8475,23 @@ static int mainImpl(int argc, char** argv) {
                     // (env回退=FS世界盒); 推rect会把FS鸟格/出图销毁钳到图片框=活动范围
                     // 只比图片大一点点的根因(风主钦定: 全屏=满屏)
                 }
+                // #2720 世界尺度: 图片渲染高(实时, 不受RT量化滞回影响)推双系统 —
+                // 重力/坠速按"图片高=100m"缩放(坠速∝渲染高, 下落穿越图片时间与
+                // 缩放/图片大小无关)。主系统世界=屏幕px直传; FS系统世界=窗口px×vsy。
+                if (particles::g_particleSystem || particles::g_particleSystemFS) {
+                    const float vsyW = (float)g_dx11.height /
+                                       (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+                    // 图片AABB高(屏幕px, env.cpp viewer.imgRect同源公式无clamp)
+                    const float rRadW = g_viewer.rotation * 3.14159265f / 180.0f;
+                    const float imgHScr = g_viewer.dimsLoaded
+                        ? g_viewer.scale * (g_viewer.baseW * fabsf(sinf(rRadW)) +
+                                            g_viewer.baseH * fabsf(cosf(rRadW)))
+                        : 0.0f;
+                    if (particles::g_particleSystem)
+                        particles::g_particleSystem->setWorldImgH(imgHScr);
+                    if (particles::g_particleSystemFS)
+                        particles::g_particleSystemFS->setWorldImgH(imgHScr * vsyW);
+                }
 
                 // 60Hz 粒子更新足够; 240Hz 上下文切换会拖垮展示帧率
                 static double s_particleBudget = 0;

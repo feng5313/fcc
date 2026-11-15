@@ -31,7 +31,15 @@
 
     // === 类型物理参数 ===
     float4 tp = uTypePhysics[min(type, 16u)];
-    float gravity = tp.x;       // 980 px/s² (统一常量, CPU端 9.8×100)
+    float gravity = tp.x;       // CPU端已×世界尺度k (#2720: 980×k px/s², 图片渲染高=100m)
+    // #2720 世界尺度: k=图片渲染高/1000(旧980px/s²=图片高1000px标定)。
+    // 重力×k + 二次阻力÷k → 终端坠速∝k(轨迹形状相似) — 下落穿越图片的时间
+    // 与渲染尺寸无关。k经uWorldScale直传(CPU实时imgRect单源, 不受RT量化滞回
+    // 影响; ≤0=未推→uImgContent/屏幕回退)。滑条坠速(fallTargetPx)同×k;
+    // 天气绝对通道(fallAbs, CPU已按图片高换算px/s)不缩放。
+    float worldK = (uWorldScale.x > 0.0) ? uWorldScale.x
+                  : (uImgContent.w > 1.0) ? (uImgContent.w / 1000.0)
+                  : (max(uCollision.w, uCollision2.x) / 1000.0);
     float typeBounce = tp.y;    // 类型反弹系数 (冰雹等); 烟花复用=曳尾密度
     float windFactor = tp.z;
     // 风感度 per-emitter — uTypePhysics.z是per-type表(同type多slot时
@@ -50,7 +58,7 @@
     // 负升/正降); 高风感/湍流随风飘摆。有emitter归属时面板override(上方块)优先
     // (#2503: 精确域texIdx∈[30.5,31.5)=v9 — v10(texIdx32)破裂碎片不走泡泡物理)
     if(type==2u && p.typeColor.y >= 30.5 && p.typeColor.y < 31.5){
-        gravity = 980.0;
+        gravity = 980.0 * worldK;
         int emIdV9 = int(p.extra.y);
         if(emIdV9 < 0 || emIdV9 >= uEmitterWindCount) windFactor = 1.2;
         turbFactor = 2.5;
@@ -97,13 +105,12 @@
     float seedC = frac(sin(seed * 0.0737) * 8192.0 + 0.3);
     float3 noiseOffset = float3(seedA*500.0, seedB*500.0, seedC*500.0);
 
-    // === 统一物理模型: gravity=980常量, mass决定一切 ===
+    // === 统一物理模型: gravity=9.8×100×k(图片渲染高=100m), mass决定一切 ===
     // mass > 0 → 下落 (重物)
     // mass < 0 → 上升浮力 (火焰/蒸汽/烟雾)
     // mass ≈ 0 → 漂浮 (蒲公英/萤火虫)
-    // 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) → 轻=阻力大(慢), 重=阻力小(快)
-    // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / AIR_CONST)
-    // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / 0.06)
+    // 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) / k → 轻=阻力大(慢), 重=阻力小(快)
+    // 终端速度 v_t = k × sqrt(980 × max(|mass|,0.3) / 0.06) ∝ 图片渲染高(#2720)
     uint tIdx = min(type, 16u);
     if(type==17u) tIdx = 17u;   // #2434 泡泡: uTypeMass扁平[20]槽17合法(CPU default mass -0.25可读)
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
@@ -111,7 +118,7 @@
     // CPU uploadEmitterData windEnv.w=massOverride; >0下落 <0上升 0漂浮,
     // 与内置类型质量语义完全一致; 无归属回退默认1.0)
     if(type==18u){
-        gravity = 980.0;
+        gravity = 980.0 * worldK;
         turbFactor = 1.0;
         int emId18 = int(p.extra.y);
         if(emId18 >= 0 && emId18 < uEmitterWindCount)
@@ -192,7 +199,7 @@
     if(type >= 17u && uTypeDensityAt(min(uint(p.typeColor.x), 63u)) > 0.0){
         // #2432风主令: 导入域(18)空中重力按用户质量滑条(域18块已设baseMass,
         // 负质量已在上方反向; 强制980会吃掉"负质量上升") — 仅标准化惯性/湍流
-        if(type != 18u) gravity = 980.0;
+        if(type != 18u) gravity = 980.0 * worldK;
         massInv = 1.0;
         turbFactor = 0.5;
     }
@@ -332,12 +339,12 @@
     if (absMass < 0.01) {
         drag = 0.005;  // 萤火虫/蒲公英: 极低阻力→高速漂移→灵动飞舞
     } else {
-        drag = 0.03 / max(absMass, 0.3);
+        drag = (0.03 / max(absMass, 0.3)) / worldK; // #2720: ÷k → 终端坠速∝k(与重力×k配对)
         // 熔滴(6) — 液滴致密, 略高阻力防秒速坠落
         // 流星(8) — 陨石烧蚀减速极缓 (0.0004: 1200px/s时减速≈576px/s²,
         //        约半个重力加速度 → 全程高速划落, 末期由烧蚀块接管)
-        if(type==4u && svSp4==6u)      drag = 0.015;
-        else if(type==4u && svSp4==8u) drag = 0.0004;
+        if(type==4u && svSp4==6u)      drag = 0.015 / worldK;
+        else if(type==4u && svSp4==8u) drag = 0.0004 / worldK;
     }
     // #12355 静态mesh域(17泡泡/18器物/导入模型/碎片): 刚体弹道坠落 —
     // 质量推导drag(0.03/mass→终端≈180px/s)是叶片观感, 对实体器物=飘落
@@ -382,16 +389,16 @@
                    : (hvPhys<=3u) ? 0.07 : (hvPhys<=5u) ? 1.2
                    : (hvPhys==6u) ? 1.75 : (hvPhys==7u) ? 1.30 : (hvPhys==8u) ? 0.95 : 2.05;
         // 滑条/特写API速度=0 → 悬停(fallTargetPx=0, 下行重力清零配合);
-        // 绝对通道(天气真实坠速px/s)优先, 滑条域clamp(80,3000)不变
+        // 绝对通道(天气真实坠速px/s)优先, 滑条域clamp(80,3000)后×k(#2720世界尺度)
         fallTargetPx = (fallAbs > 0.5) ? fallAbs
                      : (turbFactor > 0.5)
-                     ? clamp(turbFactor, 80.0, 3000.0) * famK : 0.0;
+                     ? clamp(turbFactor, 80.0, 3000.0) * famK * worldK : 0.0;
         // 湍流响应(陨石0.60/冰雹0.45/雨0.06) + flake 1.1轻灵摇摆
         turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : (hvPhys<=3u) ? 1.1 : 0.45) : 0.06;
     }
     // #2491 破裂飞溅豁免: fallTargetPx=0 → b4坠速强对齐/b3坠速漂移/dragK覆写
     // 全部跳过(均门控fallTargetPx>0.5); 水滴(type4)免流光负质量浮力=重力恒+980
-    if(popDropP){ fallTargetPx = 0.0; gravity = 980.0; }
+    if(popDropP){ fallTargetPx = 0.0; gravity = 980.0 * worldK; }
     // glide(纸片滑翔): 重力按滑翔系数衰减 — 信纸大面滑翔缓降,
     // 报纸/纸屑 glide=0 观感不变; drag/massMul独立控制终端速度层次
     if(type==3u && paperFB.y > 0.001)

@@ -275,8 +275,10 @@ struct alignas(16) EnvParams {
     F4 uMouseTrail[8];       // +832 #2483 鼠标轨迹环(泡泡/气球b2b_pop连续轨迹):
                              //      xy=同uMouse域px z=有效(mouseInside) w=age秒;
                              //      主系统每帧从mousesample统一层记点, FS/无鼠标恒零
+    F4 uWorldScale;          // +960 #2720 世界尺度: x=k(图片渲染高px/1000, 图片高=100m)
+                             //      y=图片渲染高px(imgRectFbo_[3]单源); FS/无图=回退屏幕高
 };
-static_assert(sizeof(EnvParams) == 960, "Env=60×float4(+uGlobalWind/uMouseTrail尾部追加)");
+static_assert(sizeof(EnvParams) == 976, "Env=61×float4(+uWorldScale尾部追加#2720)");
 
 // ----------------------------------------------------------------------------
 // b1 — 每 shader 松散 uniform 参数块 (规范§2C; 布局=反射实测)
@@ -413,11 +415,13 @@ struct alignas(16) EmitParams {
      F4 uGlobalWind;                // +1056 全局风(粒子面板风废除): xy=等效向量
                                       //      (微风+声浪换算), z=全局湍流
                                       //      (叶族出生漂移/鱼洄游回退源)
-     float uTypeSizeScale[64];      // +1072 #12296 per-type渲染尺寸缩放(同
-                                      //      PhysicsParams; cs_emit出生psize乘数,
-                                      //      动态mesh域。hlsl float4[16] 扁平)
+      float uTypeSizeScale[64];      // +1072 #12296 per-type渲染尺寸缩放(同
+                                       //      PhysicsParams; cs_emit出生psize乘数,
+                                       //      动态mesh域。hlsl float4[16] 扁平)
+      F4 uWorldScaleE;               // +1328 #2720 世界尺度(cs_emit镜像): x=k(图片
+                                       //      渲染高px/1000) y=渲染高px; 雪雹出生坠速×k
 };
-static_assert(sizeof(EmitParams) == 1328, "EmitParams=83reg(+sizeScale#12296)");
+static_assert(sizeof(EmitParams) == 1344, "EmitParams=84reg(+worldScale#2720)");
 static_assert(offsetof(EmitParams, uFishMaskRect) == 96, "fxc float4行对齐(+88垫片)");
 static_assert(offsetof(EmitParams, uTypeVariantCount) == 160, "变体表@r10");
 static_assert(offsetof(EmitParams, uTexBase) == 416, "texBase@r26");

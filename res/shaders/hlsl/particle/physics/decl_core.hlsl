@@ -78,6 +78,8 @@ cbuffer Env : register(b0) {
     // mousesample(水波同源,不二次平滑)记点 — xy=与uMouse.xy同域世界px,
     // z=有效(mouseInside), w=age秒。整槽0=无轨迹(仅主系统写入; FS/无鼠标端恒零)。
     float4 uMouseTrail[8];
+    float4 uWorldScale;      // +960 #2720 世界尺度: x=k(图片渲染高/1000, 图片高=100m;
+                             //      imgRectFbo_单源CPU直传) y=渲染高px — 重力/坠速按k缩放
 };
 // per-emitter 风 (粒子面板风已废除)
 // windEnv.xy=外部系统注入风(天气云风/RPC; 普通粒子恒0), .z=全局湍流,

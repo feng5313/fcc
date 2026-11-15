@@ -173,7 +173,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_FISH_BASE;
             break;
         case ParticleType::Rain:
-            p.windFactor = 0.25f;
+            p.windFactor = 0.2f;   // #2720 风主令: 天气粒子(雪花/雨/冰雹)风感度默认0.2
             p.sizeBase = 7.0f;
             p.sizeVariance = 1.5f;
             p.lifeBase = 2.0f;
@@ -186,9 +186,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::SnowHail:
-            // 雪雹家族默认风感度0.8 — 雪flake是最轻粒子(mass0.1),
-            // 满档风力应横扫全屏; 滑条可再调
-            p.windFactor = 0.8f;
+            // #2720 风主令: 天气粒子风感度默认 — 雨冰雹0.2/雪花0.5
+            // (原0.8=雪flake最轻粒子满档横扫; 微风/声浪系数同步降500)
+            p.windFactor = 0.5f;
             p.sizeBase = 10.0f;
             p.sizeVariance = 3.0f;
             // 雪花默认寿命10s (cs_emit对hv4-9冰雹/陨石钳2.8s防堆积)

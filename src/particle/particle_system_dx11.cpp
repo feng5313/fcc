@@ -3714,7 +3714,17 @@ void ParticleSystem::update(float dt) {
     }
     envU.uCollision2.w =
         (anyPixelCollision && collisionTexture_) ? 1.0f : 0.0f;
-    // === 每类型物理参数 → 直接填充 (gravity=9.8×100 m/s²→px/s² 统一) ===
+    // === 每类型物理参数 → 直接填充 (重力按世界尺度: 图片渲染高=100m) ===
+    // #2720: 旧固定980px/s² → 图片渲染越小相对坠速越快。
+    // k=图片渲染高/1000(实时, main_dx11每帧推worldImgH_; imgContentRect_受RT量化
+    // 滞回污染不可用): 重力×k + shader端二次阻力÷k → 终端坠速∝k(轨迹形状相似),
+    // 落叶/雪花/花瓣/纸片/轻飘物/器物全类型穿越图片时间与渲染尺寸无关。
+    // 滑条坠速通道(turbFactor槽)在shader侧同×k; 天气绝对坠速(fallAbs)CPU已
+    // 按图片高换算不缩放。无图/未推→回退屏幕高。
+    const float worldH = (worldImgH_ > 1.0f ? worldImgH_
+                        : ((float)(worldH_ > 0 ? worldH_ : screenH_)));
+    const float worldK = worldH / 1000.0f;
+    envU.uWorldScale = {worldK, worldH, 0.0f, 0.0f};
     // 收集emitter的per-type override (windFactor/mass)
     float overrideWind[17] = {};
     bool hasWindOverride[17] = {};
@@ -3737,7 +3747,7 @@ void ParticleSystem::update(float dt) {
             // #2434: uTypePhysics GPU布局仅17槽(+128起), i=17写入会踩uTypeMass[0]
             // (落叶质量被泡泡gravity踩成980) — physics表写入封顶i<17
             if (i < 17) {
-            envU.uTypePhysics[i].x = tp.gravity * 100.0f;   // 9.8 m/s² → 980 px/s²
+            envU.uTypePhysics[i].x = tp.gravity * 100.0f * worldK; // 9.8m/s²×k(图片渲染高/1000→渲染高=100m)
             envU.uTypePhysics[i].y = tp.bounceFactor;       // 地面/碰撞反弹 (冰雹等)
             envU.uTypePhysics[i].z = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
             envU.uTypePhysics[i].w = tp.turbulenceFactor;
@@ -4235,6 +4245,12 @@ void ParticleSystem::update(float dt) {
                                  imgContentRect_[1] + imgContentRect_[3] * 0.5f,
                                  imgContentRect_[2] * 0.5f,
                                  imgContentRect_[3] * 0.5f};
+        }
+        // #2720 世界尺度镜像(cs_emit雪雹出生坠速×k; 与cs_physics envU.uWorldScale同源)
+        {
+            const float whE = (worldImgH_ > 1.0f ? worldImgH_
+                              : (float)(worldH_ > 0 ? worldH_ : screenH_));
+            ep.uWorldScaleE = {whE / 1000.0f, whE, 0.0f, 0.0f};
         }
         {
             int mw = (worldW_ > 0 && worldH_ > 0) ? worldW_ : screenW_;

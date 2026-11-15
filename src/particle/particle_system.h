@@ -344,8 +344,9 @@ inline float getDefaultVfxF(ParticleType t) {
 // ============================================================================
 /// 微风系数默认值 (控制微风触发水波的概率/风力叠加)
 inline float getDefaultBreeze(ParticleType t) {
-    // 雨默认不受微风影响 (全屏程序化雨帘自带风向倾斜, 微风叠加反而破坏雨丝形态)
-    if (t == ParticleType::Rain) return 0.0f;
+    // #2720 风主令: 天气粒子微风系数默认 — 雪(雹家族)1000 / 雨500
+    if (t == ParticleType::SnowHail) return 1000.0f;
+    if (t == ParticleType::Rain) return 500.0f;
     // 鱼群默认不受微风影响 — 水下鱼无风语义
     if (t == ParticleType::Fish) return 0.0f;
     // 烟雾/火焰默认微风系数1000 (风主#10670; 烟雾云组变体在shader层
@@ -361,8 +362,9 @@ inline float getDefaultBreeze(ParticleType t) {
 
 /// 声浪系数默认值 (控制声浪触发水波/风力叠加)
 inline float getDefaultAirwave(ParticleType t) {
-    // 雨默认不受声浪影响
-    if (t == ParticleType::Rain) return 0.0f;
+    // #2720 风主令: 天气粒子声浪系数默认 — 雪(雹家族)1000 / 雨500
+    if (t == ParticleType::SnowHail) return 1000.0f;
+    if (t == ParticleType::Rain) return 500.0f;
     // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
     if (t == ParticleType::Fish) return 0.0f;
     // 烟雾/火焰默认声浪系数1000 (风主#10670; 云组变体shader层豁免)
@@ -401,7 +403,8 @@ inline bool getDefaultPixelCollision(ParticleType t) {
 // ============================================================================
 struct TypeParams {
     float gravity = 9.8f;           // 重力加速度 (m/s², 统一常量, 所有类型相同)
-                                    // GPU端转为980 px/s². 质量>0下落, <0上升(浮力), 0漂浮
+                                    // GPU端×100×k px/s² (k=图片渲染高/1000, #2720 图片高=100m)。
+                                    // 质量>0下落, <0上升(浮力), 0漂浮
     float windFactor = 1.0f;        // 风力影响系数 (0=不受风, 1=完全受风)
     float sizeBase = 10.0f;         // 基础大小 (像素)
     float sizeVariance = 3.0f;      // 大小随机范围
@@ -821,6 +824,9 @@ public:
         imgContentRect_[2] = w;
         imgContentRect_[3] = h;
     }
+    // #2720 世界尺度: 图片渲染高(本系统世界px, g_viewer.imgRect实时值单源;
+    // imgContentRect_=RT分配尺寸受量化滞回污染, 不可用作坠速基准)
+    void setWorldImgH(float h) { worldImgH_ = h; }
     const float* imgContentRect() const { return imgContentRect_; }
     void setWindowBounds(int x, int y, int w, int h) {
         winX_ = x;
@@ -2028,6 +2034,7 @@ private:
     bool hasSceneBg_ = false;                 // 场景图已上传可供暗部采样
     float imgRectFbo_[4] = {0, 0, 1, 1};      // left,bottom,width,height in gl_FragCoord space
     float imgContentRect_[4] = {0, 0, 0, 0};  // 图片内容矩形(居中世界系) — 锚点定位基准
+    float worldImgH_ = 0.0f;  // #2720 图片渲染高(本系统世界px, 实时) — 重力/坠速世界尺度基准
 
     // 地面 mask (雨落地水花/水波落点); DX 像素 ImageMap
     // 纹理必须在粒子 GL 上下文上传 (main 线程设参时可能无上下文)
