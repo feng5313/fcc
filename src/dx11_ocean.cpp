@@ -670,7 +670,13 @@ void updateHistory() {
         s_histW = (int)sd.Width;
         s_histH = (int)sd.Height;
     }
-    g_dx11.context->CopyResource(s_histTex, src);
+    // (#2727帧率) 隔帧复制: 4K全屏CopyResource(21MB带宽)摊薄一半 — SSR
+    // 反射源滞后2帧(反射本身低频模糊, 视觉不可分辨); 220fps时历史帧仍以
+    // 110Hz更新, 远超反射内容变化率
+    static bool s_histTick = false;
+    s_histTick = !s_histTick;
+    if (s_histTick)
+        g_dx11.context->CopyResource(s_histTex, src);
     if (owned) src->Release();   // GetBuffer 增加的引用
 }
 
@@ -698,7 +704,13 @@ void frame() {
     const weather::State& st = weather::state();
 
     // ── #2100 FFT 波场更新 (compute 管线: 谱→调制→IFFT→拆包, 每帧1级联) ──
-    dx11oceanfft::frameUpdate(true);
+    // (#2727帧率) 隔帧推进: 波浪时间轴按真实dt累计(跳帧dt=2帧间隔, 波形
+    // 演化轨迹连续不跳变), 仿真更新率=渲染率一半 — FFT compute(海洋链GPU
+    // 实测最大单项)摊薄50%; 220fps时波场更新110Hz, 波速~1.8m/s×9ms≈1.6cm
+    // 位移/更新 肉眼不可分辨。SRV保留上帧, 海面PS照常全速渲染。
+    static bool s_fftTick = false;
+    s_fftTick = !s_fftTick;
+    dx11oceanfft::frameUpdate(s_fftTick);
     gpuprof::mark("ocfft");   // #2281 细分: FFT级联compute
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
     auto fftNorm = (ID3D11ShaderResourceView*)dx11oceanfft::normalSrv();
