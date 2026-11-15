@@ -218,7 +218,8 @@ void skySection() {
     {
         static const char* pkNames[4] = {"关", "雨", "雪", "冰雹"};
         static const int pkKinds[4] = {0, 1, 3, 4};   // 2暴雨已删 (#9656)
-        float btnW = (ImGui::GetContentRegionAvail().x - 8.0f * 3) / 4.0f;
+        float btnW = (ImGui::GetContentRegionAvail().x -
+                      ImGui::GetStyle().ItemSpacing.x * 3.0f) / 4.0f;
         for (int i = 0; i < 4; i++) {
             if (i > 0) ImGui::SameLine();
             bool sel = (p.precipKind == pkKinds[i]);

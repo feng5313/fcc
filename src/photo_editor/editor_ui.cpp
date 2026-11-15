@@ -2489,7 +2489,7 @@ static void renderInlinePanels(){
             }
         }
         // ── 全图旋转/翻转: 以当前状态为基准(含GPU调色/图层变换)修改所有图层+画布 ──
-        float rfW=(ImGui::GetContentRegionAvail().x-4)*0.5f;
+        float rfW=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*0.5f;
         if(ImGui::Button(_("旋转90度"),ImVec2(rfW,0))){
             editorRotateCanvas90();
             std::swap(sw,sh); // 面板宽高输入框跟画布保持一致
@@ -3530,7 +3530,7 @@ static void renderLeftPanel(){
                     ctx.markDirty();
                 }
                 // 水平/垂直翻转
-                float flipW=(ImGui::GetContentRegionAvail().x-4)*0.5f;
+                float flipW=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*0.5f;
                 if(ImGui::Button(_("水平翻转##EdFlipLayer"),ImVec2(flipW,0))){
                     bool anyCurve=false;
                     for(int idx:selIndices){
