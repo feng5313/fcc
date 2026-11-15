@@ -90,7 +90,11 @@ static bool pmode0GateEnabled() {
 static int latencyCap() {
     static int v = -1;
     if (v < 0) {
-        v = 2;
+        // (#2703风主令) 默认1: flip在途帧最浅 — GPU命令队列积压数百ms
+        // (低特效UHD620+4K实测拖动中600-750ms)的根治之一; 深队列仅提升
+        // 吞吐理论值, 实测presented=GPU消化率恒25fps(深浅同帧率), 浅队列
+        // 纯赚交互延迟。FCC_LATENCY=2/3可回退(诊断)。
+        v = 1;
         if (const char* e = getenv("FCC_LATENCY")) if (*e) v = atoi(e);
         if (v < 1) v = 1; if (v > 3) v = 3;
     }
@@ -4098,22 +4102,23 @@ void dx11Present(int syncInterval) {
         dbgPrint("[启动] 首次present: %.0fms (自main入口, 含设备创建%.0fms)\n",
                  (platformGetTime() - g_fccBootT0) * 1000.0, g_fccDevCreateMs);
     }
-    // (#2703风主令) 拖动期GPU栅栏 — 等上一帧present之后的全部GPU命令完成
-    // 才进入本帧present: 驱动命令队列深度恒0, 屏幕滞后钳到≈1帧+DWM合成帧。
-    // 旧版presented计数=Present调用成功(进flip队列)≠GPU画完 — CPU侧测量
-    // 链(m2p/r2p)全程健康但屏幕图片滞后巨大(xin 4K实测)=GPU命令积压在
-    // 测量盲区。拖动结束栅栏自动失效(查询循环内检测); GPU hang超时500ms
-    // 放弃防死等。
-    static ID3D11Query* s_dragFence = nullptr;
-    if (g_viewer.isDragging && g_dx11.context && s_dragFence) {
+    // (#2703风主令·彻底版) 恒久GPU栅栏 — 每帧present前等上一帧present
+    // 之后的全部GPU命令完成: 驱动命令队列深度恒0, 任意时刻(不止拖动)屏幕
+    // 滞后钳到≈1帧GPU+1帧DWM。旧版仅拖动期激活(临时补丁), 静止期积压
+    // 110-204ms仍在(特效持续提交) — 一切交互(悬停/滚轮/面板)同受其害。
+    // 帧率无损: presented恒=GPU消化率(present阻塞已把节奏串行到GPU),
+    // 等待点从present内挪到帧首, CPU帧间空闲照旧。GPU hang超时500ms
+    // 防死等。
+    static ID3D11Query* s_gpuFence = nullptr;
+    if (g_dx11.context && s_gpuFence) {
         BOOL done = FALSE;
         auto tF0 = platformGetTime();
-        while (g_dx11.context->GetData(s_dragFence, &done, sizeof(done), 0) != S_OK) {
-            if (!g_viewer.isDragging || platformGetTime() - tF0 > 0.5) break;
+        while (g_dx11.context->GetData(s_gpuFence, &done, sizeof(done), 0) != S_OK) {
+            if (platformGetTime() - tF0 > 0.5) break;
             std::this_thread::yield();
         }
-        s_dragFence->Release();
-        s_dragFence = nullptr;
+        s_gpuFence->Release();
+        s_gpuFence = nullptr;
     }
 
     dx11PumpDebugLayerLogs();   // (#2354) D3D11 debug层消息泵(0.5s限频空转)
@@ -4652,14 +4657,15 @@ void dx11Present(int syncInterval) {
         }
     }
     // (#2220) 帧率统计已提取为 dx11CountFrameFps(两条呈现路径共用)
-    // (#2703) 拖动期GPU栅栏事件: present之后全部命令完成信号(下帧present前等)
-    if (g_viewer.isDragging && g_dx11.context && !s_dragFence && g_dx11.device) {
+    // (#2703·彻底版) 恒久GPU栅栏事件: present之后全部命令完成信号
+    // (下帧present前等 — 与帧首等待配对, 队列恒0)
+    if (g_dx11.context && !s_gpuFence && g_dx11.device) {
         D3D11_QUERY_DESC qd = {};
         qd.Query = D3D11_QUERY_EVENT;
-        if (SUCCEEDED(g_dx11.device->CreateQuery(&qd, &s_dragFence)) && s_dragFence)
-            g_dx11.context->End(s_dragFence);
+        if (SUCCEEDED(g_dx11.device->CreateQuery(&qd, &s_gpuFence)) && s_gpuFence)
+            g_dx11.context->End(s_gpuFence);
         else
-            s_dragFence = nullptr;
+            s_gpuFence = nullptr;
     }
     dx11CountFrameFps(presented);
 }
