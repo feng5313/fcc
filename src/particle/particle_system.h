@@ -234,12 +234,12 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
         b = 0.0f;
         c = -0.30f;
         break;  // 扇翅频率(Hz)/发光(保留0)/鼠标吸引 (语义同昆虫; 风主#10596: 默认驱离加强-0.2→-0.3)
-    case ParticleType::CloudMist:  // 已并入烟雾 — 云组变体默认(变体切换时由
-    case ParticleType::Smoke:      // UI按组写入: 云组0.80/0.85/0.40, 烟组如下)
+    case ParticleType::CloudMist:  // 已并入烟雾 — 变体默认由UI按组写入
+    case ParticleType::Smoke:      // (applySmokeVariantDefaults), 此处=随机模式默认
         a = 0.80f;
         b = 0.50f;
-        c = 2.00f;
-        break;                  // 密度/扩散速度/升腾速度(0~10,默认2) 升腾烟系
+        c = 0.50f;               // 变化速度(#2711风主令: 随机模式默认0.5)
+        break;                  // 密度/覆盖率/变化速度(0~1.5, 旧升腾0~10已废)
     case ParticleType::Splash:  // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:
         a = 0.30f;
