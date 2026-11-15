@@ -3556,7 +3556,16 @@ static int l_node_create(lua_State* L) {
     bool first = true;
     auto addStr = [&](const char* key) {
         lua_getfield(L, 1, key);
-        if (lua_isstring(L, -1) && *lua_tostring(L, -1)) {
+        // 数字判断必须前置: lua_isstring 对 number 也返回 true(Lua 语义),
+        // 否则 id 数字被 lua_tostring 强转文本 → "parent":"3" 挂错位置
+        if (lua_type(L, -1) == LUA_TNUMBER) {
+            if (!first) args += ",";
+            args += "\"";
+            args += key;
+            args += "\":";
+            args += std::to_string((long long)lua_tonumber(L, -1));
+            first = false;
+        } else if (lua_isstring(L, -1) && *lua_tostring(L, -1)) {
             if (!first) args += ",";
             args += "\"";
             args += key;
@@ -3564,13 +3573,6 @@ static int l_node_create(lua_State* L) {
             std::string v;
             json_encode_string(lua_tostring(L, -1), strlen(lua_tostring(L, -1)), v);
             args += v;
-            first = false;
-        } else if (lua_type(L, -1) == LUA_TNUMBER) {
-            if (!first) args += ",";
-            args += "\"";
-            args += key;
-            args += "\":";
-            args += std::to_string((long long)lua_tonumber(L, -1));
             first = false;
         }
         lua_pop(L, 1);
@@ -3584,7 +3586,9 @@ static int l_node_create(lua_State* L) {
         if (!first) args += ",";
         args += "\"props\":";
         std::string v;
-        json_encode_value(L, -1, v);
+        // 绝对索引: json_encode_value 内部 lua_pushnil 会使负索引失效
+        // (-1 变 nil → lua_next 对 nil 迭代 = lua panic, #2719 崩溃实测)
+        json_encode_value(L, lua_gettop(L), v);
         args += v;
         first = false;
     }

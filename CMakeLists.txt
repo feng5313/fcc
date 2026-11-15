@@ -1088,6 +1088,7 @@ target_sources(fcc PRIVATE
     src/engine/node.cpp         # 场景树节点(deferred结构变更/寻址/dirty传播)
     src/engine/world_tree.cpp   # 单根场景图 "/world" + stepFrame 分相
     src/engine/engine_rpc.cpp   # JSON RPC 通道 + Env 桥(host ABI v46/lua/debug-server)
+    src/engine/ui_node.cpp      # P1: UiNode + 8类控件(retained树+immediate绘制)
 )
 
 # ---- 粒子系统 + 程序化贴图系统 ----

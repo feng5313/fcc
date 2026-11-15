@@ -39,6 +39,7 @@ public:
 
     const char* className() const override { return "Node"; }
     Node* asNode() override { return this; }
+    virtual class UiNode* asUiNode() { return nullptr; }   // UiNode 重写
 
     // ---- 树结构(children 只读视图; 勿直接改 vector) ----
     Node* parent() const { return parent_; }

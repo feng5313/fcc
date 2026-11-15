@@ -20,10 +20,28 @@
 #include <vector>
 
 #include "engine.h"
+#include "ui_node.h"
 #include "../env.h"
+#include "../i18n.h"
 #include "../main_dispatch.h"
 
 namespace engine {
+
+// UI 子树宿主: "/world/ui"(惰性创建; 主循环渲染段每帧经 uiDrawAll 遍历)
+Node* uiRoot() {
+    Node* root = WorldTree::get().root();
+    if (Node* ui = root->findChild("ui")) return ui;
+    Node* ui = new Node();
+    ui->name = "ui";
+    root->addChild(ui);
+    return ui;
+}
+
+void uiDrawAll(UiContext& ctx) {
+    Node* ui = uiRoot();
+    for (Node* c : ui->children())
+        if (UiNode* u = c->asUiNode()) u->drawTree(ctx);
+}
 
 namespace {
 
@@ -184,17 +202,20 @@ Json dispatchMain(const std::string& op, const std::string& argsStr) {
     }
     if (op == "create") {
         const std::string cls = args.value("class", std::string("Node"));
-        // 解析父节点(缺省 /world)
+        // 解析父节点(缺省 /world): "parentId" 数字 或 "parent" 兼容
+        // string 路径 / 数字 id(两条字段都到时 parentId 优先)
         Node* parent = nullptr;
         if (args.contains("parentId") && args["parentId"].is_number_unsigned())
             parent = wt.nodeById(args["parentId"].get<uint64_t>());
-        else if (args.contains("parent") && args["parent"].is_string()) {
-            const std::string pp = args["parent"].get<std::string>();
-            parent = pp.empty() ? wt.root() : wt.find(pp);
-        } else {
-            parent = wt.root();
+        else if (args.contains("parent")) {
+            if (args["parent"].is_string()) {
+                const std::string pp = args["parent"].get<std::string>();
+                parent = pp.empty() ? wt.root() : wt.find(pp);
+            } else if (args["parent"].is_number_unsigned()) {
+                parent = wt.nodeById(args["parent"].get<uint64_t>());
+            }
         }
-        if (!parent) return Json{{"error", "parent not found"}};
+        if (!parent) parent = wt.root();
         Json report;
         Object* obj = ClassDB::get().create(cls, args.value("props", Json::object()), &report);
         if (!obj) return Json{{"error", ClassDB::get().lastError()}};
@@ -358,6 +379,9 @@ void engineBootstrap() {
     if (s_done) return;
     s_done = true;
     ClassDB::get().registerBuiltins();
+    registerUiBuiltins();                            // P1: UI 控件类
+    uiSetI18n([](const char* key) { return I18n::instance().tr(key); });
+    uiRoot();                                        // "/world/ui" 宿主(bridge 桥接)
     Object::setEmitObserver(&emitObserver);
     bridgeRegisterSubtree(WorldTree::get().root());
 }

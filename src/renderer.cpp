@@ -67,6 +67,7 @@ using namespace fcc;
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "engine/engine_rpc.h"   // P1: uiDrawAll("/world/ui" 声明式面板)
 
 #ifndef FCC_USE_DX11
 #include "imgui_impl_glfw.h"
@@ -2683,6 +2684,12 @@ void renderFrame() {
     drawExitConfirmPopup();
     // #9707 看门狗卡死提示 — 图片左下角歌词式直绘(点击弹报告窗并消除)
     renderWatchdogOverlay();
+    // 引擎 UI 域(refine-plan P1): "/world/ui" 子树声明式面板逐帧绘制
+    // (lua fcc.node:create("UiWindow",...) 即出窗口; 性能: 空子树≈零开销)
+    {
+        engine::UiContext uictx{&ImGui::GetIO(), ImGui::GetIO().DeltaTime};
+        engine::uiDrawAll(uictx);
+    }
     // 右键菜单（桌面壁纸模式不显示；图片隐藏模式一并隐藏弹窗）
     if (!desktopWallpaperIsActive() && !v.imageHidden) {
       extern void settingsTryOpenContextMenu();

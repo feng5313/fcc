@@ -30,12 +30,19 @@
 #include <cstdint>
 #include <string>
 
+#include "ui_context.h"   // UiContext(uiDrawAll 参数; ImGuiIO 前置声明, 轻量)
+
 namespace engine {
 
 // 返回静态 thread_local 缓冲(立即拷贝); 任意线程可调。
 const char* engineRpcDispatch(const char* op, const char* jsonArgs);
 
-// 引擎自举(主程序 main 早期调用一次): ClassDB 内建注册 + Env 桥观察者安装。
+// 引擎自举(主程序 main 早期调用一次): ClassDB 内建注册 + Env 桥观察者安装
+// + UI 内建控件注册 + "/world/ui" 宿主创建。
 void engineBootstrap();
+
+// UI 域渲染入口(P1): 主循环 ImGui 帧内调用, 深度优先绘制 "/world/ui" 子树
+// 的顶层 UiNode。仅主线程(ImGui 帧内)。
+void uiDrawAll(UiContext& ctx);
 
 } // namespace engine
