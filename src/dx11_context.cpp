@@ -4281,8 +4281,16 @@ void dx11Present(int syncInterval) {
                 first ? 0u : (UINT)D3D11_ASYNC_GETDATA_DONOTFLUSH);
             first = false;
             if (fhr == S_OK) break;
-            if (platformGetTime() - tF0 > 0.5) break;
-            std::this_thread::yield();
+            double waited = platformGetTime() - tF0;
+            if (waited > 0.5) break;
+            // (#2727) 短等(<0.3ms)快速自旋(GPU快时零延迟, t.jpg~0.2ms完成);
+            // 长等切Sleep(1)真休眠 — 高特效下GPU帧时数ms, 紧密yield自旋
+            // 每帧烧数ms CPU(实测w3.jpg waitAvg=7-8ms/帧=一核), 与渲染/GPU
+            // 争资源反拖帧率; Sleep(1)唤醒粒度1ms对背压等待无感
+            if (waited < 0.0003)
+                std::this_thread::yield();
+            else
+                Sleep(1);
         }
         // (#2727诊断) 栅栏等待耗时 3s窗
         double tFW = platformGetTime() - tF0;
