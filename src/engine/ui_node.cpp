@@ -143,13 +143,23 @@ void UiButton::onDraw(UiContext&) {
 UiCheckbox::UiCheckbox() {
     defProperty(
         "value", PropMeta{"value", "checked", 0, 0, false, true, false},
-        [this](Json& o) { o = value; return true; },
-        [this](const Json& v) { value = v.get<bool>(); return true; });
+        [this](Json& o) { o = pBool_ ? *pBool_ : value; return true; },
+        [this](const Json& v) {
+            bool nv = v.get<bool>();
+            if (pBool_) *pBool_ = nv;
+            else value = nv;
+            return true;
+        });
 }
 
 void UiCheckbox::onDraw(UiContext&) {
     if (!enabled_) ImGui::BeginDisabled();
-    if (ImGui::Checkbox(uiTr(labelId().c_str()), &value)) markDirty();
+    bool v = pBool_ ? *pBool_ : value;
+    if (ImGui::Checkbox(uiTr(labelId().c_str()), &v)) {
+        if (pBool_) *pBool_ = v;
+        else value = v;
+        markDirty();
+    }
     if (!enabled_) ImGui::EndDisabled();
 }
 
@@ -158,14 +168,20 @@ void UiCheckbox::onDraw(UiContext&) {
 UiSlider::UiSlider() {
     defProperty(
         "value", PropMeta{"value", "slider value", 0, 0, false, true, false},
-        [this](Json& o) { o = value; return true; },
+        [this](Json& o) {
+            if (pInt_) o = *pInt_;
+            else o = pFloat_ ? *pFloat_ : value;
+            return true;
+        },
         [this](const Json& v) {
-            float nv = v.get<float>();
+            double nv = v.get<double>();
             if (minV != 0 || maxV != 0) {
                 if (nv < minV) nv = minV;
                 if (nv > maxV) nv = maxV;
             }
-            value = nv;
+            if (pInt_) *pInt_ = (int)nv;
+            else if (pFloat_) *pFloat_ = (float)nv;
+            else value = (float)nv;
             return true;
         });
     defProperty(
@@ -180,8 +196,21 @@ UiSlider::UiSlider() {
 
 void UiSlider::onDraw(UiContext&) {
     if (!enabled_) ImGui::BeginDisabled();
-    if (ImGui::SliderFloat(uiTr(labelId().c_str()), &value, minV, maxV, format.c_str()))
-        markDirty();
+    if (pInt_) {
+        int v = *pInt_;
+        const char* fmt = step > 0 ? "%d" : format.c_str();
+        if (ImGui::SliderInt(uiTr(labelId().c_str()), &v, (int)minV, (int)maxV, fmt)) {
+            *pInt_ = v;
+            markDirty();
+        }
+    } else {
+        float v = pFloat_ ? *pFloat_ : value;
+        if (ImGui::SliderFloat(uiTr(labelId().c_str()), &v, minV, maxV, format.c_str())) {
+            if (pFloat_) *pFloat_ = v;
+            else value = v;
+            markDirty();
+        }
+    }
     if (!enabled_) ImGui::EndDisabled();
 }
 
@@ -190,23 +219,28 @@ void UiSlider::onDraw(UiContext&) {
 UiCombo::UiCombo() {
     defProperty(
         "index", PropMeta{"index", "selected index", 0, 0, false, true, false},
-        [this](Json& o) { o = index; return true; },
+        [this](Json& o) { o = pInt_ ? *pInt_ : index; return true; },
         [this](const Json& v) {
             int ni = v.get<int>();
-            if (ni >= 0 && (items.empty() || ni < (int)items.size())) index = ni;
+            if (ni >= 0 && (items.empty() || ni < (int)items.size())) {
+                if (pInt_) *pInt_ = ni;
+                else index = ni;
+            }
             return true;
         });
 }
 
 void UiCombo::onDraw(UiContext&) {
     if (!enabled_) ImGui::BeginDisabled();
-    const char* cur = (index >= 0 && index < (int)items.size())
-                          ? uiTr(items[index].c_str()) : "";
-    if (ImGui::BeginCombo(uiTr(labelId().c_str()), cur)) {
+    int cur = pInt_ ? *pInt_ : index;
+    const char* curTxt = (cur >= 0 && cur < (int)items.size())
+                             ? uiTr(items[cur].c_str()) : "";
+    if (ImGui::BeginCombo(uiTr(labelId().c_str()), curTxt)) {
         for (int i = 0; i < (int)items.size(); ++i) {
-            bool sel = (i == index);
+            bool sel = (i == cur);
             if (ImGui::Selectable(uiTr(items[i].c_str()), sel)) {
-                index = i;
+                if (pInt_) *pInt_ = i;
+                else index = i;
                 markDirty();
             }
             if (sel) ImGui::SetItemDefaultFocus();

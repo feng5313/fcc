@@ -101,18 +101,29 @@ public:
     const char* className() const override { return "UiCheckbox"; }
     UiCheckbox();
     void onDraw(UiContext& ctx) override;
+    // 指针绑定: 外部变量直连(零开销, 读写不经拷贝); bind 后 value 属性
+    // 的 get/set 同步转发 — P2 EmitterNode 属性化同机制
+    void bindBool(bool* p) { pBool_ = p; }
     bool value = false;
+private:
+    bool* pBool_ = nullptr;
 };
 
-// ---- UiSlider: float 滑条 ----
+// ---- UiSlider: float/int 滑条 ----
 class UiSlider : public UiNode {
 public:
     const char* className() const override { return "UiSlider"; }
     UiSlider();
     void onDraw(UiContext& ctx) override;
+    void bindFloat(float* p) { pFloat_ = p; }
+    void bindInt(int* p) { pInt_ = p; }       // int 滑条(步进语义由 step 控制)
     float value = 0;
     float minV = 0, maxV = 1;
+    int step = 0;                             // >0 且 bindInt: 整数步进格式
     std::string format = "%.3f";
+private:
+    float* pFloat_ = nullptr;
+    int* pInt_ = nullptr;
 };
 
 // ---- UiCombo: 下拉(items 空白分隔 或 itemsVec; index 属性) ----
@@ -123,6 +134,9 @@ public:
     void onDraw(UiContext& ctx) override;
     std::vector<std::string> items;     // 每项为 i18n key
     int index = 0;
+    void bindInt(int* p) { pInt_ = p; } // 选中索引外部绑定
+private:
+    int* pInt_ = nullptr;
 };
 
 // ---- UiColorEdit: 颜色编辑(RGBA) ----
