@@ -3377,15 +3377,15 @@ bool dx11RenderDue(bool contentChanged) {
     const int pmode = presentModeCached();
     if (!g_config.vsync) {
         if (pmode == 2) {
-            // 无限制档: due 恒下限 0.8ms(#2727根修)。旧版 gapMin=
-            // max(2ms, Present阻塞EMA×1.15+1ms) 把 GPU 帧时学进间隔:
-            // latency=1 下 Present 阻塞时长≈GPU帧时 G, gapMin 被抬到
-            // G×1.15+1ms → 提交率恒压到 GPU 率的 87% 以下且随特效负载
-            // 渐降(#2727 实测 w3.jpg 350→250 持续衰减: EMA 把 GPU 变慢
-            // 转译成主动拉开提交间隔=双重钳制)。GPU 背压职责移交:
-            // present 前栅栏(队列深度钳≈1帧)+latency=1 flip 在途钳制,
-            // 提交率=GPU 消化率自然自平衡; 0.8ms(1250fps) 仅为空转烧核
-            // 上限, 不再人为压渲染率。EMA 保留仅作 P9Diag 诊断。
+            // 无限制档: due 间隔 = max(0.8ms, Present耗时EMA×1.15+1ms),
+            // Present 阻塞耗时学进 EMA → 间隔抬高 → 提交率对齐 GPU 消化率。
+            // (#2727) EMA 是 GPU消化率自适应节流器, 不是可删的冗余: A/B实测
+            // 删除后密集提交(0.8ms门控)致GPU命令队列堆积 → 栅栏等待+Present
+            // 阻塞互相放大(w3.jpg 102fps vs 旧版153fps=-34%回归); 间隔略
+            // 大于消化率让队列每帧排空=最优吞吐。改动仅: 硬下限 2ms→0.8ms
+            // (旧下限把GPU快场景(t.jpg渲染帧0.09ms)钳死~400fps, 0.8ms=
+            // 1250fps防烧核上限; EMA有效时(>3ms)仍接管节流, t.jpg/t+w3
+            // 两场景同时达标)。EMA保留P9Diag诊断。
             double now = platformGetTime();
             if (pkLastTick() > 0.0) {
                 double dt = now - pkLastTick();
@@ -3396,6 +3396,8 @@ bool dx11RenderDue(bool contentChanged) {
             }
             pkLastTick() = now;
             double gapMin = 0.0008;
+            if (pkPresEma() > 0.003)
+                gapMin = std::max(gapMin, std::min(pkPresEma() * 1.15 + 0.001, 0.5));
             bool due = (now - pkLastOk()) >= gapMin && pkBackoff() <= 0.0;
             pkDueFlag() = due;
             pkdiag::tick(due, now - pkLastOk());
