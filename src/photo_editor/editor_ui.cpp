@@ -2138,13 +2138,16 @@ static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
 // onAdjust: 任意参数值变化(滑条/恢复)后回调; headerFlags: CollapsingHeader附加flags
 // showApply: 各分类底部"应用"烘焙按钮(仅编辑器工具面板)
 
-// 共用小组件: 组恢复按钮(分组标题行右侧) + 滑条行(值真实变化时回调)
+// 共用小组件: 组恢复默认按钮(分组标题行右侧) + 滑条行(值真实变化时回调)
+// 按钮位置按文字实测宽度贴右缘(宽度纳入布局计算, 长文字不截断)
 template <typename F>
 static void adjResetBtn(const char* label, const std::function<void()>& onAdjust,
                         F&& resetVals){
-    ImGui::SameLine(ImGui::GetContentRegionAvail().x+ImGui::GetCursorPosX()-40);
+    const char* txt = _("恢复默认");
+    float btnW = ImGui::CalcTextSize(txt).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - btnW);
     ImGui::PushID(label);
-    if(ImGui::SmallButton(_("恢复"))){
+    if(ImGui::SmallButton(txt)){
         resetVals();
         onAdjust();
     }
@@ -2821,7 +2824,8 @@ static void renderLeftPanel(){
                                     /*estW*/ pw, /*estH*/ uiPx(400.0f),
                                     /*name*/ "editor_left"});
     ImGui::SetNextWindowSize(ImVec2(pw,uiPx(400)),ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(pw,g_viewer.screenH));
+    // 宽度下限pw, 上限屏宽: AlwaysAutoResize使按钮/长文字行纳入宽度计算(语言切换不截断)
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(g_viewer.screenW,g_viewer.screenH));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
     char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
     if(!ImGui::Begin(title,nullptr,wf)){finishPanelSnap(s_leftPanel);ImGui::End();return;}
@@ -3854,7 +3858,8 @@ static void renderRightPanel(){
                                      /*estW*/ pw, /*estH*/ uiPx(400.0f),
                                      /*name*/ "editor_right"});
     ImGui::SetNextWindowSize(ImVec2(pw,uiPx(400)),ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(pw,g_viewer.screenH));
+    // 宽度下限pw, 上限屏宽: 按钮行/长文字纳入宽度计算(语言切换不截断)
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(g_viewer.screenW,g_viewer.screenH));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
     if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){finishPanelSnap(s_rightPanel);ImGui::End();return;}
     finishPanelSnap(s_rightPanel);
@@ -6007,9 +6012,13 @@ void renderEditorPanels(){
         std::string exitSavePath = s_saveAsPath.empty() ? ctx.sourceImagePath : s_saveAsPath;
         const std::string& srcPath=exitSavePath;
         // 自适应宽度: 取 提示文本/原图路径/按钮行 中最宽, 限制不超过屏幕
+        // 按钮行按文字实测宽度(语言切换长文字不截断)
         float padX=ImGui::GetStyle().WindowPadding.x*2.f;
+        float fpad=ImGui::GetStyle().FramePadding.x*2.f;
         float textW=ImGui::CalcTextSize(_("是否保存对图片的修改？")).x;
-        float btnRowW=100.f*3+20.f;
+        float btnRowW=ImGui::CalcTextSize(_("保存")).x+fpad
+                     +ImGui::CalcTextSize(_("不保存")).x+fpad
+                     +ImGui::CalcTextSize(_("取消")).x+fpad+20.f;
         float pathW=srcPath.empty()?0.f:ImGui::CalcTextSize(srcPath.c_str()).x;
         float contentW=std::max(std::max(textW,btnRowW),pathW);
         float dlgW=contentW+padX;
@@ -6047,7 +6056,7 @@ void renderEditorPanels(){
                 ImGui::Text("%s (%d%%)",_("正在保存..."),(int)(prog*100.f));
                 ImGui::ProgressBar(prog,ImVec2(-1.f,0));
                 ImGui::Spacing();
-                float bw=100;
+                float bw=ImGui::CalcTextSize(_("取消")).x+fpad; // 实测宽(长文字不截断)
                 ImGui::SetCursorPosX((dlgW-bw)*0.5f);
                 if(ImGui::Button(_("取消"),ImVec2(bw,0))){
                     s_exitSaveState=0;      // 取消退出(保存继续后台进行), 留在编辑模式
@@ -6062,11 +6071,14 @@ void renderEditorPanels(){
                                    _("editor.fcp_newer_readonly"));
                 ImGui::Spacing();
             }
-            // 按钮行 (内容末尾=窗口底部)
-            float bw=100, totalW=bw*3+20;
+            // 按钮行 (内容末尾=窗口底部; 各按钮实测宽, 语言切换不截断)
+            float b1=ImGui::CalcTextSize(_("保存")).x+fpad,
+                  b2=ImGui::CalcTextSize(_("不保存")).x+fpad,
+                  b3=ImGui::CalcTextSize(_("取消")).x+fpad;
+            float totalW=b1+b2+b3+20;
             ImGui::SetCursorPosX((dlgW-totalW)*0.5f);
             if (ctx.fcpReadOnly) ImGui::BeginDisabled();
-            if(ImGui::Button(_("保存"),ImVec2(bw,0))){
+            if(ImGui::Button(_("保存"),ImVec2(b1,0))){
                 // 统一走工具面板"保存"异步流程: 填路径+异步保存(带进度动画)
                 // 保存到工具面板路径(空则原始路径), 与显示的路径一致
                 s_exitSaveState=1; // 进入等待保存完成状态
@@ -6074,12 +6086,12 @@ void renderEditorPanels(){
             }
             if (ctx.fcpReadOnly) ImGui::EndDisabled();
             ImGui::SameLine(0,10);
-            if(ImGui::Button(_("不保存"),ImVec2(bw,0))){
+            if(ImGui::Button(_("不保存"),ImVec2(b2,0))){
                 s_showSaveDialog=false;
                 exitEditor();
             }
             ImGui::SameLine(0,10);
-            if(ImGui::Button(_("取消"),ImVec2(bw,0))){
+            if(ImGui::Button(_("取消"),ImVec2(b3,0))){
                 s_showSaveDialog=false;
             }
             ImGui::Spacing();

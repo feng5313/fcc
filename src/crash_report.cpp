@@ -2106,7 +2106,7 @@ void renderPatInputRow() {
     ImGui::SameLine();
     bool canSave = strlen(s_patInput) >= 20;
     ImGui::BeginDisabled(!canSave);
-    if (ImGui::Button(_("crash.token_save"), ImVec2(dpi(90.0f), 0))) {
+    if (ImGui::Button(_("crash.token_save"), ImVec2(0, 0))) {
         if (saveToken(std::string(s_patInput))) {
             memset(s_patInput, 0, sizeof(s_patInput));
             g_viewer.showToast(_("crash.token_saved"));

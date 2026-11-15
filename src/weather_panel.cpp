@@ -94,7 +94,7 @@ static void customPresetUI(bool sky) {
                 ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::PopItemWidth();
             ImGui::SameLine();
-            if (ImGui::Button(_("确定"), ImVec2(44, 0)) || entered) {
+            if (ImGui::Button(_("确定"), ImVec2(0, 0)) || entered) {
                 s_editIdx[dom] = -1;
                 if (s_editBuf[dom][0]) {   // 空名=放弃修改
                     presets[i].name = s_editBuf[dom];
@@ -102,7 +102,7 @@ static void customPresetUI(bool sky) {
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button(_("取消"), ImVec2(44, 0))) s_editIdx[dom] = -1;
+            if (ImGui::Button(_("取消"), ImVec2(0, 0))) s_editIdx[dom] = -1;
         } else {
             if (ImGui::Button(presets[i].name.c_str(),
                               ImVec2(contentW * 0.5f, 0))) {
@@ -110,14 +110,14 @@ static void customPresetUI(bool sky) {
                 else     applyOceanPreset(i);
             }
             ImGui::SameLine();
-            if (ImGui::Button(_("改名"), ImVec2(44, 0))) {
+            if (ImGui::Button(_("改名"), ImVec2(0, 0))) {
                 s_editIdx[dom] = i;
                 s_editFocus[dom] = true;
                 snprintf(s_editBuf[dom], sizeof(s_editBuf[dom]), "%s",
                          presets[i].name.c_str());
             }
             ImGui::SameLine();
-            if (ImGui::Button(_("删除"), ImVec2(44, 0))) {
+            if (ImGui::Button(_("删除"), ImVec2(0, 0))) {
                 if (sky) deleteSkyPreset(i);
                 else     deleteOceanPreset(i);
                 ImGui::PopID();

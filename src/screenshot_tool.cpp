@@ -1659,7 +1659,7 @@ static void renderScreenshotUI(double dt) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::Spacing();
-        if (ImGui::Button(_("确定"), ImVec2(120 * g_ctx.dpiScale, 0))) {
+        if (ImGui::Button(_("确定"), ImVec2(0, 0))) {
             if (g_ctx.textInput[0]) {
                 Annotation a;
                 a.type = AnnoType::Text;
@@ -1676,7 +1676,7 @@ static void renderScreenshotUI(double dt) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(_("取消"), ImVec2(120 * g_ctx.dpiScale, 0))) {
+        if (ImGui::Button(_("取消"), ImVec2(0, 0))) {
             g_ctx.textInput[0] = 0;
             ImGui::CloseCurrentPopup();
         }

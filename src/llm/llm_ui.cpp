@@ -784,11 +784,11 @@ void renderChatWindow() {
     ImGui::SameLine();
     ImGui::BeginGroup();
     if (running) {
-        if (ImGui::Button(_("停止"), ImVec2(84, 34))) stopChat();
+        if (ImGui::Button(_("停止"), ImVec2(0, 34))) stopChat();
     } else {
-        if (ImGui::Button(_("发送"), ImVec2(84, 34))) send = true;
+        if (ImGui::Button(_("发送"), ImVec2(0, 34))) send = true;
     }
-    if (ImGui::Button(_("新对话"), ImVec2(84, 30))) {
+    if (ImGui::Button(_("新对话"), ImVec2(0, 30))) {
         clearSession();
         resetEventVisuals();
     }

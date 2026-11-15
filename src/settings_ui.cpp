@@ -501,10 +501,10 @@ void renderAutoFitContourWindow() {
             }
         }
     }
-    // #2272 自适应高度: AlwaysAutoResize每帧按内容重算高度, 宽度经约束
-    // 固定420(min.x=max.x); 不再设固定尺寸(旧固定400px高底部大片空白)
+    // #2272 自适应高度: AlwaysAutoResize每帧按内容重算高度; 宽度下限initW、
+    // 上限屏宽——按钮/长文字行纳入auto-fit(语言切换不截断), 不再固定420
     ImGui::SetNextWindowSizeConstraints(ImVec2(initW, 0.0f),
-                                        ImVec2(initW, FLT_MAX));
+                                        ImVec2(FLT_MAX, FLT_MAX));
     // 统一吸附管理器 (#2603): 智能候选位定位(默认无吸附), 可拖拽吸附
     psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
                              /*freeX*/ winPos.x, /*freeY*/ winPos.y,
@@ -694,14 +694,14 @@ void renderAutoFitContourWindow() {
     // 按钮: 取消(恢复匹配前线框并关闭) / 确认(保留当前匹配线框并关闭)
     // 右上角X按钮等同"确认"
     ImGui::Separator();
-    float btnW = contentW * 0.5f - 4.0f;
-    if (ImGui::Button(_("取消"), ImVec2(btnW, 0))) {
+    // 按钮宽度按文字实测自适应(长语言不截断; 窗口宽已纳入auto-fit)
+    if (ImGui::Button(_("取消"), ImVec2(0, 0))) {
         ImGui::End();
         s_ac_cancelAutoFitWindow();
         return;
     }
     ImGui::SameLine();
-    if (ImGui::Button(_("确认"), ImVec2(contentW - btnW - 8.0f, 0))) {
+    if (ImGui::Button(_("确认"), ImVec2(0, 0))) {
         ImGui::End();
         s_ac_confirmAutoFitWindow();
         return;
@@ -2542,7 +2542,10 @@ void drawExitConfirmPopup() {
     ImGui::Dummy(ImVec2(0, dpi(4)));
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, dpi(6)));
-    float bw = dpi(150.0f);
+    // 等宽按钮取两文字实测最大值(长语言不截断; 窗口已AlwaysAutoResize纳入宽)
+    float fpad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    float bw = std::max(ImGui::CalcTextSize(_("继续下载")).x,
+                        ImGui::CalcTextSize(_("仍然退出")).x) + fpad;
     if (ImGui::Button(_("继续下载"), ImVec2(bw, 0))) {
       s_exitConfirmShown = false;   // 不退出, 继续下载
     }
@@ -2767,7 +2770,10 @@ void renderRenameDialog() {  if (!s_renameOpen) return;
     bool okEnabled = s_renameBuf[0] != '\0' && !illegal;
     // Enter确认同受校验门禁(禁用态不拦截bool旁路)
     confirmed = confirmed && okEnabled;
-    float bw = 110.0f;
+    // 等宽按钮取两文字实测值(长语言不截断)
+    float fpad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    float bw = std::max(ImGui::CalcTextSize(_("取消")).x,
+                        ImGui::CalcTextSize(_("确定")).x) + fpad;
     float avail = ImGui::GetContentRegionAvail().x;
     // 按钮组居中显示(风主令): 总宽=两按钮+间距
     float total = bw * 2 + 8.0f;
@@ -6748,17 +6754,21 @@ void renderPhysicsParamsWindow() {
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(360), uiPx(300)),
-                                      ImVec2(v.screenW, v.screenH));
+  // 宽度纳入内容自动计算(语言切换长文字/按钮不截断): AlwaysAutoResize使
+  // 所有行含按钮宽度参与auto-fit; 高度锁定视口(initH) min=max, 超出出滚动条
+  ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(360), initH),
+                                      ImVec2(v.screenW, initH));
   // 统一吸附管理器 (#2603): 默认吸附图片左缘(面板右缘贴图片左缘, 顶对齐),
   // 拖拽可换边/解除; freeX/freeY 仅在无持久化记录且无吸附时兜底
   psnap::frame(s_snapCtx, {/*snapX*/ 2, /*snapY*/ 3,
                            /*freeX*/ imgCX - initW * 0.5f,
                            /*freeY*/ imgCY - initH * 0.5f,
                            /*estW*/ initW, /*estH*/ initH,
-                           /*name*/ "image_params"});
+                            /*name*/ "image_params"});
 
-  ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse; // 滚动条自动显示/隐藏
+  // AlwaysAutoResize: 按钮/长文字行宽度纳入面板宽度计算 (语言切换不截断)
+  ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse |
+                           ImGuiWindowFlags_AlwaysAutoResize; // 滚动条自动显示/隐藏
   std::string title = std::string(_("图片参数")) + "###PhysicsParamsWin";
   bool open = s_physicsParamsOpen;
   ImGui::Begin(title.c_str(), &open, flags);
@@ -6952,6 +6962,25 @@ void renderPhysicsParamsWindow() {
   // ---- 微风 (布料上方/设置下方; 默认折叠) ----
   // 恒定风+间歇风叠加为微风; 除恒定风/风向/湍流外其余参数均只关联间歇风(#2486)
   if (ImGui::CollapsingHeader(_("微风"))) {
+  const PhysicsParams dft; // 出厂默认值 (curve.h PhysicsParams字段初始化)
+  const char* windResetTxt = _("恢复默认");
+  float windResetBtnW = ImGui::CalcTextSize(windResetTxt).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+  // 子类文字标签行 + "恢复默认"按钮贴右缘(同调光调色adjResetBtn样式;
+  // 放header标题行会被折叠条命中区吞掉点击, 故用标签行承载)
+  auto windGroup = [&](const char* name, const auto& reset) {
+    ImGui::Separator();
+    ImGui::Text("%s", name);
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - windResetBtnW);
+    ImGui::PushID(name);
+    if (ImGui::SmallButton(windResetTxt)) { reset(); s_ppDirty = true; }
+    ImGui::PopID();
+  };
+  windGroup(_("风力风向"), [&]() {
+    params.windConstant = dft.windConstant;
+    params.windStrength = dft.windStrength;
+    params.windDirection = dft.windDirection;
+    params.windTurbulence = dft.windTurbulence;
+  });
   if (uiSliderFloat(_("恒定风(米/秒)"), &params.windConstant, 0.0f, 36.0f,
                     "%.1f"))
     s_ppDirty = true;
@@ -6963,6 +6992,15 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   if (uiSliderFloat(_("湍流"), &params.windTurbulence, 0.0f, 2.0f, "%.2f"))
     s_ppDirty = true;
+  windGroup(_("间歇风参数"), [&]() {
+    params.windIntervalMin = dft.windIntervalMin;
+    params.windIntervalMax = dft.windIntervalMax;
+    params.windForceMin = dft.windForceMin;
+    params.windForceMax = dft.windForceMax;
+    params.windDuration = dft.windDuration;
+    params.windWavelength = dft.windWavelength;
+    params.windFrequency = dft.windFrequency;
+  });
   if (uiSliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
                    60.0f, "%.1f"))
     s_ppDirty = true;
@@ -7311,8 +7349,9 @@ void renderCurvePhysicsWindow() {
   float imgCX = v.screenW * 0.5f + v.offsetX;
   float imgCY = v.screenH * 0.5f + v.offsetY;
   ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(320), uiPx(280)),
-                                      ImVec2(v.screenW, v.screenH));
+  // 宽度纳入内容自动计算(语言切换长文字不截断), 高度锁定视口min=max
+  ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(320), initH),
+                                      ImVec2(v.screenW, initH));
   // 统一吸附管理器 (#2603): 每次打开以图片中心定位(默认无吸附), 可拖拽吸附
   psnap::frame(s_snapCtx, {/*snapX*/ 0, /*snapY*/ 0,
                            /*freeX*/ imgCX - initW * 0.5f,
@@ -7320,7 +7359,8 @@ void renderCurvePhysicsWindow() {
                            /*estW*/ initW, /*estH*/ initH,
                            /*name*/ "curve"});
 
-  ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
+  ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse |
+                           ImGuiWindowFlags_AlwaysAutoResize; // 宽度自适应(语言切换不截断)
   char title[128];
   snprintf(title, sizeof(title), "%s #%d###CurvePhysicsWin",
            _("线框设置"), s_curvePhysicsCurveIdx + 1);
@@ -7817,7 +7857,12 @@ void renderAssocPrompt() {
   contentH += dpi(8.0f) + st.ItemSpacing.y;                       // Dummy(0,8)
   contentH += btnH;                                               // 按钮行
   contentH += dpi(12.0f);                                         // 安全余量
-  float winW = wrapW + st.WindowPadding.x * 2.0f;
+  // 按钮行实测宽度纳入窗口宽(语言切换长文字不截断)
+  const char* assocBtns[3] = {_("一键关联"), _("打开设置"), _("下次再说")};
+  float btnRowW = st.ItemSpacing.x * 2.0f;
+  for (const char* bt : assocBtns)
+    btnRowW += ImGui::CalcTextSize(bt).x + st.FramePadding.x * 2.0f;
+  float winW = std::max(wrapW, btnRowW) + st.WindowPadding.x * 2.0f;
   float winH = titleH + st.WindowPadding.y * 2.0f + contentH;
   // 上限夹取屏幕（极端小屏/超大字体）
   if (winW > v.screenW) winW = v.screenW;
@@ -7868,13 +7913,8 @@ void renderAssocPrompt() {
   ImGui::Separator();
   ImGui::Dummy(ImVec2(0, dpi(8.0f)));
 
-  // 按钮（3个按钮等宽排列; btnH 已在尺寸计算块经 dpi 缩放）
-  float contentW = ImGui::GetContentRegionAvail().x;
-  float gap = ImGui::GetStyle().ItemSpacing.x;
-  float btnW = (contentW - gap * 2.0f) / 3.0f;
-
-  // 一键关联
-  if (ImGui::Button(_("一键关联"), ImVec2(btnW, btnH))) {
+  // 按钮宽度按各自文字实测自适应(size.x=0=ImGui自动宽; 行总宽已纳入winW计算)
+  if (ImGui::Button(_("一键关联"), ImVec2(0, btnH))) {
     std::string exePath = getFccExePath();
     if (!exePath.empty()) {
       registerImageFileAssociationsAsync(exePath, true);
@@ -7894,7 +7934,7 @@ void renderAssocPrompt() {
   ImGui::SameLine();
 
   // 打开设置
-  if (ImGui::Button(_("打开设置"), ImVec2(btnW, btnH))) {
+  if (ImGui::Button(_("打开设置"), ImVec2(0, btnH))) {
     s_assocPromptOpen = false;
     openSettings();
   }
@@ -7902,7 +7942,7 @@ void renderAssocPrompt() {
   ImGui::SameLine();
 
   // 下次再说
-  if (ImGui::Button(_("下次再说"), ImVec2(btnW, btnH))) {
+  if (ImGui::Button(_("下次再说"), ImVec2(0, btnH))) {
     // 不设置 assocPromptDismissed，下次启动再提示
     s_assocPromptOpen = false;
   }

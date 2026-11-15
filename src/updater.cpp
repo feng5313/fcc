@@ -1174,7 +1174,7 @@ void renderAboutUpdateSection() {
     bool busy = (s.state == St::Checking || s.state == St::Downloading ||
                  s.state == St::Verifying || s.state == St::Installing);
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button(_("update.check_now"), ImVec2(dpi(120.0f), 0)))
+    if (ImGui::Button(_("update.check_now"), ImVec2(0, 0)))
         checkNow();
     ImGui::EndDisabled();
 
@@ -1206,7 +1206,7 @@ void renderAboutUpdateSection() {
                                                       : "update.ready"),
                            ver);
         ImGui::SameLine();
-        if (ImGui::Button(_("update.get_update"), ImVec2(dpi(100.0f), 0)))
+        if (ImGui::Button(_("update.get_update"), ImVec2(0, 0)))
             ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr,
                           SW_SHOWNORMAL);
         if (ImGui::IsItemHovered())

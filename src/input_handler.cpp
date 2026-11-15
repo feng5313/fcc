@@ -1067,15 +1067,12 @@ static void processRawInputImpl() {
             }
           }
 
-          // 设置窗口/物理参数窗口打开时：滚轮用于keybind捕获或交给ImGui滚动
-          if (isSettingsOpen() || isPhysicsParamsOpen() ||
-              isCurvePhysicsOpen()) {
-            if (keybinds().isCapturing()) {
-              int mods2 = getCurrentMods();
-              int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
-              keybinds().onCaptureInput(BindInputType::Wheel, wheelDir, mods2);
-              settingsSave();
-            }
+          // keybind捕获态: 滚轮交键鼠设置捕获 (独立于窗口开合)
+          if (keybinds().isCapturing()) {
+            int mods2 = getCurrentMods();
+            int wheelDir = (delta > 0) ? FCC_WHEEL_UP : FCC_WHEEL_DOWN;
+            keybinds().onCaptureInput(BindInputType::Wheel, wheelDir, mods2);
+            settingsSave();
             continue;
           }
 
@@ -1128,6 +1125,8 @@ static void processRawInputImpl() {
             ImVec2 mp = ImGui::GetMousePos();
             ImGuiContext &g = *GImGui;
             bool pluginWin = false;
+            // 插件 ImGui 窗口按矩形统一判定（设置/图片参数/线框窗同粒子/天气窗
+            // 一致语义: 鼠标在窗内→交该窗滚动, 窗外→缩放图片透传）
             for (ImGuiWindow *window : g.Windows) {
               if (!window->Active || window->Hidden)
                 continue;
@@ -1136,12 +1135,6 @@ static void processRawInputImpl() {
               if (strcmp(window->Name, "##fcc") == 0)
                 continue;
               if (strstr(window->Name, "Raw GLFW events") != nullptr)
-                continue;
-              if (strstr(window->Name, "###Settings") != nullptr)
-                continue;
-              if (strstr(window->Name, "###PhysicsParamsWin") != nullptr)
-                continue;
-              if (strstr(window->Name, "###CurvePhysics") != nullptr)
                 continue;
               ImVec2 pos = window->Pos;
               ImVec2 size = window->Size;

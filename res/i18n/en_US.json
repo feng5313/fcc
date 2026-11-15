@@ -355,6 +355,8 @@
     "微风开关": "Wind",
     "恒定风(米/秒)": "Constant wind (m/s)",
     "间歇风(米/秒)": "Intermittent wind (m/s)",
+    "风力风向": "Wind & Direction",
+    "间歇风参数": "Gust Parameters",
     "间隔最小(秒)": "Interval min (s)",
     "间隔最大(秒)": "Interval max (s)",
     "力度最小": "Force min",

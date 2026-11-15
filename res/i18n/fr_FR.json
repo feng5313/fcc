@@ -257,6 +257,8 @@
     "微风开关": "Vent",
     "恒定风(米/秒)": "Vent constant (m/s)",
     "间歇风(米/秒)": "Vent intermittent (m/s)",
+    "风力风向": "Vent et direction",
+    "间歇风参数": "Paramètres de vent intermittent",
     "方向": "Direction",
     "波纹波长": "Longueur d'onde d'ondulation",
     "波纹频率": "Fréquence d'ondulation",
