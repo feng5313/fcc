@@ -2835,6 +2835,7 @@ static void renderLeftPanel(){
     {
         const char* labels[]={
             _("大小"),_("硬度"),_("透明度"),_("容差"),_("羽化"),_("缩放步进"),
+            _("缩放图层"),_("旋转图层"),
             _("曝光"),_("高光"),_("阴影"),_("亮度"),_("对比度"),_("色相"),_("饱和度"),
             _("明度"),_("黑场"),_("白场"),_("Gamma"),_("色温"),_("色调"),
             _("半径"),_("锐化量"),_("噪点量"),_("强度"),_("大小"),_("连续")
@@ -3446,6 +3447,7 @@ static void renderLeftPanel(){
                     o.fmt = "%.1f%%";
                     o.shown = _("缩放图层");
                     o.useItemWidth = false;
+                    o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
                     o.labelPad = 8.f;
                     uisl::sliderFloat("##lsscale", &scalePct, 1.f, 200.f, o);
                 }
@@ -3492,6 +3494,7 @@ static void renderLeftPanel(){
                     o.step = 0.1f;
                     o.shown = _("旋转图层");
                     o.useItemWidth = false;
+                    o.labelW = s_sliderLabelW>0?s_sliderLabelW:-1.f; // 统一标签列宽, 滑条与其他行对齐
                     o.labelPad = 8.f;
                     uisl::sliderFloat("##lsrot", &rotDeg, -180.f, 180.f, o);
                 }
