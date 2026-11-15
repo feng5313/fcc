@@ -349,8 +349,22 @@ static void rippleFxSection() {
     ch |= sliderF(_("光照强度"), &rs.lightDirStr, 0.0f, 2.0f);
     ch |= sliderF(_("环境光系数"), &rs.envAmbientCoef, 0.0f, 2.0f);
     // 微风/声浪触发水波的概率系数 (rippleWindScale)
-    ch |= sliderF(_("微风系数"), &rs.breezeScale, 0.0f, 80000.0f, "%.3f");
-    ch |= sliderF(_("声浪系数"), &rs.airwaveScale, 0.0f, 30000.0f, "%.3f");
+    // #2725: 滑条改0~1.0档位域(显示值=内部值/满档, 与特效编辑面板同款换算) —
+    // 内部存储/默认值/实际效果不变; 范围0~1自动推导微调步进=0.001
+    {
+        float b = rs.breezeScale / particles::kBreezeScaleMax;
+        if (sliderF(_("微风系数"), &b, 0.0f, 1.0f, "%.3f")) {
+            rs.breezeScale = b * particles::kBreezeScaleMax;
+            ch = true;
+        }
+    }
+    {
+        float a = rs.airwaveScale / particles::kAirwaveScaleMax;
+        if (sliderF(_("声浪系数"), &a, 0.0f, 1.0f, "%.3f")) {
+            rs.airwaveScale = a * particles::kAirwaveScaleMax;
+            ch = true;
+        }
+    }
     if (ch)
         particles::g_particleUI->applyRippleSlotSettings(rs);
 }

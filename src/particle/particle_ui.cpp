@@ -211,11 +211,13 @@ static void pLabelRight(const char *label) {
     ImGui::TextUnformatted(label);
 }
 
-// 带微调按钮的浮点滑条 (统一实现 uisl; 粒子面板统一使用; 标签格式fmt默认"%.3f")
+// 带微调按钮的浮点滑条 (统一实现 uisl; 粒子面板统一使用; 标签格式fmt默认"%.3f";
+// step>0=显式微调步进(如0.001), 0=按范围/1000自动推导并对齐10幂)
 static bool pSliderFloat(const char *label, float *v, float mn, float mx,
-                         const char *fmt = nullptr) {
+                         const char *fmt = nullptr, float step = 0.0f) {
   uisl::Opts o;
   o.fmt = fmt;
+  o.step = step;
   uisl::Result r;
   bool changed = uisl::sliderFloat(label, v, mn, mx, o, &r);
   s_pSliderHovered = r.hovered;
@@ -3723,7 +3725,7 @@ void ParticleUI::renderUI() {
     const float snapLife = paramLife_, snapSpeed = paramSpeed_;
     const float snapEmit = paramEmitRate_;
     pSliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f,
-                 20.0f, "%.3f");
+                 20.0f, "%.3f", 0.001f);  // #2725: 微调步进0.001(原自动推导0.01)
     {
       // 质量默认=0 (漂浮类): 风感度 0~1; 其余仍 0~15
       // #12363 behavior18静态mesh域(器物/碎片/导入模型)同0~1(风主令:
@@ -3738,8 +3740,9 @@ void ParticleUI::renderUI() {
           (mass0Default || beh18Domain) ? 1.0f : 15.0f;
       if (paramWindFactor_ > windMax)
         paramWindFactor_ = windMax;
+      // #2725: 微调步进0.001 (0~15域原自动推导0.01; 0~1域本就0.001)
       pSliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_,
-                   0.0f, windMax, "%.3f");
+                   0.0f, windMax, "%.3f", 0.001f);
     }
     {
       ParticleType spt = (ParticleType)selectedType_;
@@ -4968,10 +4971,27 @@ void ParticleUI::renderUI() {
   // v52: 外部风力叠加系数并入环境参数类别 (原独立类别去除)
   // per-type 独立参数: 微风/声浪系数由 applyTypeDefaults() 设置默认值
   // 用户可通过滑条调节, 切换类型/恢复默认时重置为该类型的默认值
-  pSliderFloat(TI(u8"微风系数", "##breeze").c_str(), &breezeScale_, 0.0f,
-               80000.0f, "%.3f");
-  pSliderFloat(TI(u8"声浪系数", "##airwave").c_str(), &airwaveScale_,
-               0.0f, 30000.0f, "%.3f");
+  // #2725: 滑条改0~1.0档位域(显示值=内部值/满档, 满档=kBreeze/kAirwaveScaleMax,
+  // 与GPU端归一同语义) — 原始数值过大语义模糊; 内部存储/持久化/默认值/实际
+  // 效果均不变, 类型默认值自动显示为等效档位(如20000→0.25, 15000→0.5)
+  {
+    float breezeUi = breezeScale_ / kBreezeScaleMax;
+    if (pSliderFloat(TI(u8"微风系数", "##breeze").c_str(), &breezeUi, 0.0f,
+                     1.0f, "%.3f", 0.001f))
+      breezeScale_ = breezeUi * kBreezeScaleMax;  // 仅交互变更时回写(防浮点环回误差误判变更)
+    if (pSliderWasHovered())
+      ImGui::SetTooltip("%s",
+          _(u8"粒子受微风影响的响应档位: 0=不受影响, 1=满档"));
+  }
+  {
+    float airwaveUi = airwaveScale_ / kAirwaveScaleMax;
+    if (pSliderFloat(TI(u8"声浪系数", "##airwave").c_str(), &airwaveUi, 0.0f,
+                     1.0f, "%.3f", 0.001f))
+      airwaveScale_ = airwaveUi * kAirwaveScaleMax;
+    if (pSliderWasHovered())
+      ImGui::SetTooltip("%s",
+          _(u8"粒子受声浪影响的响应档位: 0=不受影响, 1=满档"));
+  }
 
   // v52: 像素碰撞并入环境参数类别 (原「碰撞」类别去除)
   ImGui::BeginDisabled(isRipple);

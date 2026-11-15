@@ -60,6 +60,12 @@ bool rpcCallerIsLuaWorker();
 void varRevivePollStep();
 
 
+// 微风/声浪系数内部满档值 — GPU端 /满档 归一为0~1响应档位(b3_forces.hlsl)。
+// UI滑条统一0~1.0显示域 = 内部值/满档 (#2725: 原始数值过大语义模糊;
+// 内部存储/持久化/默认值/实际效果均不变, 特效编辑与天气水波面板同款换算)
+inline constexpr float kBreezeScaleMax = 80000.0f;
+inline constexpr float kAirwaveScaleMax = 30000.0f;
+
 // 可持久化的粒子设置 (绑定到具体媒体文件, 全自动持久化到.fcc.json)
 struct ParticleSettings {
   // active开关已删除(#2196/#10227): 面板slot数据存在即激活, 无数据无粒子
