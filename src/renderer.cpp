@@ -224,7 +224,9 @@ bool imgCornerFadeAnimating() {
 // 在 ImGui::NewFrame() 后、所有窗口渲染前调用
 //
 // 设计原则：
-//   1. 默认主题（黑底白字）== 修改前的 ImGui 默认样式（Dark 主题）。
+//   1. 默认主题（黑底白字）== 修改前的 ImGui 默认样式（Dark 主题），
+//      唯一例外: 面板表面色 alpha 归一为完全不透明（#2722 — 用户透明
+//      通道 255 必须完全不透明, Dark 基准 WindowBg 自带 0.94 alpha）。
 //      恢复默认 = 恢复修改前的界面外观，这是"最好的主题"。
 //   2. 用户自定义 bg/text 时，以 Dark 主题为基准做色调变换：
 //      - 背景类颜色跟随用户背景色偏移
@@ -238,10 +240,23 @@ bool imgCornerFadeAnimating() {
 static ImVec4 s_defaultThemeColors[ImGuiCol_COUNT];
 static bool s_defaultThemeSaved = false;
 
+// (#2722) 面板表面色 alpha 归一为完全不透明。
+// Dark 基准自带半透明: WindowBg/PopupBg=0.94, TitleBgCollapsed=0.51 —
+// 快照原样保存会导致默认主题(=用户配置全默认,A=255)面板仍残留透明,
+// 且比 A=254 的自定义主题(直接映射≈1.0)更透明。归一后默认/自定义路径
+// 在 A=255 时均完全不透明, RGB 层次不受影响。
+static void makeThemeSurfacesOpaque(ImVec4* colors) {
+    for (ImGuiCol col : { ImGuiCol_WindowBg, ImGuiCol_PopupBg, ImGuiCol_TitleBg,
+                          ImGuiCol_TitleBgActive, ImGuiCol_TitleBgCollapsed,
+                          ImGuiCol_MenuBarBg })
+        colors[col].w = 1.0f;
+}
+
 void saveDefaultUITheme() {
     const ImVec4* colors = ImGui::GetStyle().Colors;
     for (int i = 0; i < ImGuiCol_COUNT; i++)
         s_defaultThemeColors[i] = colors[i];
+    makeThemeSurfacesOpaque(s_defaultThemeColors);
     s_defaultThemeSaved = true;
 }
 
@@ -253,6 +268,7 @@ void restoreDefaultUITheme() {
     } else {
         // 未保存过快照（理论上不会发生）：直接用 ImGui 内置 Dark 主题
         ImGui::StyleColorsDark();
+        makeThemeSurfacesOpaque(ImGui::GetStyle().Colors);
     }
 }
 
@@ -318,8 +334,9 @@ static void applyUITheme() {
 
     ImVec4 bg(g_config.themeBgR / 255.0f, g_config.themeBgG / 255.0f, g_config.themeBgB / 255.0f, g_config.themeBgA / 255.0f);
     ImVec4 text(g_config.themeTextR / 255.0f, g_config.themeTextG / 255.0f, g_config.themeTextB / 255.0f, g_config.themeTextA / 255.0f);
-    // 用户自选的 Alpha 透明通道（0-1）。自定义主题下所有派生颜色保留
-    // 原 Dark 主题的 alpha 层次，再乘以用户为该色系选择的透明度。
+    // 用户自选的 Alpha 透明通道（0-1）。面板表面色（窗口/标题栏/弹窗）
+    // 直接采用该透明度（255=完全不透明）；装饰性叠加色保留 Dark 基准
+    // alpha 层次后再乘以用户为该色系选择的透明度。
     const float bgAlpha = g_config.themeBgA / 255.0f;
     const float txAlpha = g_config.themeTextA / 255.0f;
     const float acAlpha = g_config.themeAccentA / 255.0f;
@@ -346,6 +363,12 @@ static void applyUITheme() {
     auto shiftBy = [&](ImGuiCol col, const ImVec4& off, float f = 1.0f, float aMul = 1.0f) {
         const ImVec4& c = s_defaultThemeColors[col];
         return clampV(ImVec4(c.x + off.x * f, c.y + off.y * f, c.z + off.z * f, c.w * aMul));
+    };
+    // 表面色直接采用用户主题透明度 — A=255 必须完全不透明
+    // (Dark 基准 WindowBg/PopupBg 自带 0.94 alpha, 乘法缩放会使 255 仍残留透明)
+    auto shiftA = [&](ImGuiCol col, const ImVec4& off, float f, float alpha) {
+        const ImVec4& c = s_defaultThemeColors[col];
+        return clampV(ImVec4(c.x + off.x * f, c.y + off.y * f, c.z + off.z * f, alpha));
     };
     // 透明度缩放 — 派生色保留自身 alpha 语义，乘用户自选的主题透明度
     auto withA = [](const ImVec4& c, float mul) {
@@ -407,17 +430,18 @@ static void applyUITheme() {
     colors[ImGuiCol_TextSelectedBg] = shiftBy(ImGuiCol_TextSelectedBg, bgOff, 0.5f, bgAlpha);
     colors[ImGuiCol_TreeLines] = shiftBy(ImGuiCol_TreeLines, bgOff, 0.6f, bgAlpha);
 
-    // ---- 背景类：窗口/标题栏/弹窗跟随用户背景色+背景透明度；控件背景用强调色层次 ----
-    colors[ImGuiCol_WindowBg] = shiftBy(ImGuiCol_WindowBg, bgOff, 1.0f, bgAlpha);
+    // ---- 背景类：窗口/标题栏/弹窗表面 alpha 直接采用用户背景透明度(A=255→完全不透明)；
+    // 装饰性叠加色(文字选区/树线)保留 Dark 基准相对层次；控件背景用强调色层次 ----
+    colors[ImGuiCol_WindowBg] = shiftA(ImGuiCol_WindowBg, bgOff, 1.0f, bgAlpha);
     colors[ImGuiCol_ChildBg] = s_defaultThemeColors[ImGuiCol_ChildBg];
-    colors[ImGuiCol_PopupBg] = shiftBy(ImGuiCol_PopupBg, bgOff, 1.0f, bgAlpha);
+    colors[ImGuiCol_PopupBg] = shiftA(ImGuiCol_PopupBg, bgOff, 1.0f, bgAlpha);
     colors[ImGuiCol_FrameBg] = withA(frameBg, acAlpha);    // 输入框/滑块背景（最淡）
     colors[ImGuiCol_FrameBgHovered] = withA(accentSoft, acAlpha);
     colors[ImGuiCol_FrameBgActive] = withA(accentMid, acAlpha);
-    colors[ImGuiCol_TitleBg] = shiftBy(ImGuiCol_TitleBg, bgOff, 1.0f, bgAlpha);
+    colors[ImGuiCol_TitleBg] = shiftA(ImGuiCol_TitleBg, bgOff, 1.0f, bgAlpha);
     colors[ImGuiCol_TitleBgActive] = withA(accentDark, acAlpha); // 激活标题栏（暗）
-    colors[ImGuiCol_TitleBgCollapsed] = shiftBy(ImGuiCol_TitleBgCollapsed, bgOff, 1.0f, bgAlpha);
-    colors[ImGuiCol_MenuBarBg] = shiftBy(ImGuiCol_MenuBarBg, bgOff, 1.0f, bgAlpha);
+    colors[ImGuiCol_TitleBgCollapsed] = shiftA(ImGuiCol_TitleBgCollapsed, bgOff, 1.0f, bgAlpha);
+    colors[ImGuiCol_MenuBarBg] = shiftA(ImGuiCol_MenuBarBg, bgOff, 1.0f, bgAlpha);
     colors[ImGuiCol_ScrollbarBg] = withA(mix(bg, accent, 0.08f), bgAlpha);
     colors[ImGuiCol_TableHeaderBg] = withA(accentSoft, acAlpha);
     colors[ImGuiCol_TableRowBg] = s_defaultThemeColors[ImGuiCol_TableRowBg];
