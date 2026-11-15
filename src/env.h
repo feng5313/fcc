@@ -55,6 +55,10 @@ public:
     bool exists(const std::string& name) const;
     size_t fieldCount() const;
 
+    // 注销字段(engine 桥: Node 销毁时清理 node.* 命名空间)。返回删除数。
+    size_t unregisterField(const std::string& name);
+    size_t unregisterPrefix(const std::string& prefix);
+
     // 元信息列表: [{name,type,readOnly,desc},...]
     JsonRef listJson(const std::string& prefix = "") const;
     // 全量值快照: {name: value,...}
@@ -75,7 +79,7 @@ private:
         std::string desc;
     };
     std::map<std::string, Field> fields_;
-    std::mutex mtx_;              // fields_ 结构与 config 应用互斥
+    mutable std::mutex mtx_;      // fields_ 结构与 config 应用互斥(全读写路径持锁)
     bool inited_ = false;
     int64_t startQpc_ = 0;        // 启动时刻(QPC) — app.uptime
 };

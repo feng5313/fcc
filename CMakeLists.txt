@@ -1081,6 +1081,15 @@ endif()
 # gl_helpers.cpp: DX空壳实现(多文件include, F#2173)
 target_sources(fcc PRIVATE src/main_dx11.cpp src/gen_warmup_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/scene_snapshot.cpp src/warp_boot.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
 
+# ---- 引擎核心 L2/L3 (refine-plan P0: Object/ClassDB/Node/WorldTree/RPC) ----
+target_sources(fcc PRIVATE
+    src/engine/object.cpp       # 对象基类: 属性反射 + Signal(深度限8)
+    src/engine/class_db.cpp     # 类注册表(闭包工厂, fcc.node:create 底层)
+    src/engine/node.cpp         # 场景树节点(deferred结构变更/寻址/dirty传播)
+    src/engine/world_tree.cpp   # 单根场景图 "/world" + stepFrame 分相
+    src/engine/engine_rpc.cpp   # JSON RPC 通道 + Env 桥(host ABI v46/lua/debug-server)
+)
+
 # ---- 粒子系统 + 程序化贴图系统 ----
 target_sources(fcc PRIVATE
     src/cache_paths.cpp

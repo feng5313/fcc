@@ -68,6 +68,8 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "updater.h"        // 自动更新(--update-orchestrate stage 编排 + init)
 #include "crash_report.h"   // 崩溃捕获/报告/issue 提交/加星检测(docs/pay.md §4.6)
 #include "env.h"            // 全局状态统一单例(远程调试)
+#include "engine/engine.h"        // 引擎核心 Object/Node/WorldTree (refine-plan P0)
+#include "engine/engine_rpc.h"    // engineBootstrap/JSON RPC 通道
 #include "fcc_rpc.h"        // 通用RPC分发(app/env/particle/fbx域)
 #include "debug_server.h"   // --debug-server HTTP调试服务 + --host客户端
 #include "llm/llm_agent.h"  // AI助手agent(worker线程; 退出时shutdown join)
@@ -3160,6 +3162,9 @@ static int mainImpl(int argc, char** argv) {
     // ---- --debug-server [port] HTTP 远程调试服务 ----
     // Env 单例在首次访问时注册 config.*(依赖 settingsInit 已加载 fcc.json)。
     fcc::mainThreadInit();  // 标记主线程id(须先于debug-server收rpc请求)
+    // 引擎自举(refine-plan P0): ClassDB内建注册 + emit观察者(env桥/事件队列)
+    // + 世界树root桥注册。在debug-server启动前——/env 即可见 node.* 字段。
+    engine::engineBootstrap();
     if (s_dbgSrvPort > 0) {
         Env::instance().debugServerPort = s_dbgSrvPort;
         int got = debugServerStart(s_dbgSrvPort);
@@ -5078,6 +5083,22 @@ static int mainImpl(int argc, char** argv) {
         // main_dispatch.h)。必须在消息泵/插件/渲染等一切可能阻塞的阶段之前。
         fcc::mainThreadPump();
         g_overlay.pumpSidecarAsync();  // (#2345) 后台解析的sidecar结果在主线程落地
+
+        // 引擎世界树步进(refine-plan P0): deferred应用→tick遍历→deferred应用。
+        // dt 首帧 0; 异常不逃逸主循环(节点脚本回调异常仅记日志)。
+        {
+            static double s_engLastT = frameStart;
+            float engDt = (float)(frameStart - s_engLastT);
+            s_engLastT = frameStart;
+            if (engDt < 0 || engDt > 10.f) engDt = 0.f;   // 时钟回拨/挂起保护
+            try {
+                engine::WorldTree::get().stepFrame(engDt, (int64_t)g_frameNo);
+            } catch (const std::exception& e) {
+                dbgPrint("engine stepFrame exc: %s\n", e.what());
+            } catch (...) {
+                dbgPrint("engine stepFrame unknown exc\n");
+            }
+        }
 
         // (#2354/#2361) gpuDbg 帧界+收割: 关上一帧 DISJOINT 窗, 收割最老
         // 已完成 entry (非阻塞) — 必须在本帧任何 gpuDbgBegin 之前

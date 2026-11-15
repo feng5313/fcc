@@ -2990,6 +2990,14 @@ static void cb_rebuild_lyrics(const char* musicPath) {
 #include "../env.h"
 #include "../fcc_rpc.h"
 #include <nlohmann/json.hpp>
+
+// ---- v46: Node/Entity 引擎通用 JSON RPC (refine-plan P0) ----
+#include "../engine/engine_rpc.h"
+static const char* cb_engine_rpc(const char* op, const char* jsonArgs) {
+    if (!op) return nullptr;
+    return engine::engineRpcDispatch(op, jsonArgs);
+}
+
 static thread_local std::string s_envStrBuf;
 static const char* cb_env_get_json(const char* name) {
     if (!name) return nullptr;
@@ -3437,6 +3445,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_key_shift = cb_ui_key_shift;
     // v45 — 主窗口句柄 (#2665 wid视频窗整合)
     m_hostApi->get_main_hwnd = cb_get_main_hwnd;
+    // v46 — Node/Entity 引擎通用 JSON RPC(refine-plan P0)
+    m_hostApi->engine_rpc = cb_engine_rpc;
 }
 
 // ============================================================================

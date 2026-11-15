@@ -3506,6 +3506,300 @@ static std::string prefixArgJson(lua_State* L) {
     return out;
 }
 
+// ============================================================================
+// v46: Node/Entity 引擎 API — fcc.node.* (refine-plan §3.4 / P0)
+// 宿主通道: g_host->engine_rpc(op, jsonArgs) → JSON(内部主线程路由执行);
+// 节点句柄 = 数字 id(engine Object::id, 会话内稳定, 销毁后失效安全)。
+// ============================================================================
+
+static bool nodeEngineReady() {
+    return g_host && g_host->version >= 46 && g_host->engine_rpc;
+}
+
+// 参数 idx: 数字 id 或字符串 path → JSON 片段 "id":N / "path":".."
+static std::string nodeTargetJson(lua_State* L, int idx) {
+    if (lua_type(L, idx) == LUA_TNUMBER)
+        return "\"id\":" + std::to_string((long long)lua_tonumber(L, idx));
+    const char* s = lua_tostring(L, idx);
+    if (s && *s) {
+        std::string out = "\"path\":";
+        json_encode_string(s, strlen(s), out);
+        return out;
+    }
+    return {};
+}
+
+// 统一调用: engine_rpc(op, args) → 解码 JSON 推栈(失败 nil)
+static int nodeRpcCall(lua_State* L, const char* op, const std::string& argsJson) {
+    if (!nodeEngineReady()) { lua_pushnil(L); return 1; }
+    const char* r = g_host->engine_rpc(op, argsJson.c_str());
+    if (!r) { lua_pushnil(L); return 1; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));
+    return 1;
+}
+
+// registry 表: node 事件 subId → lua 回调(惰性创建)
+static int g_nodeSubsTable = 0;
+static void nodeSubsEnsure(lua_State* L) {
+    if (g_nodeSubsTable) return;
+    lua_newtable(L);
+    g_nodeSubsTable = luaL_ref(L, LUA_REGISTRYINDEX);
+}
+
+// fcc.node.create({class="Node", name=, parent=|parentId=, props={...}})
+//   → {id=,path=,className=}(props 被拒键在 rejected) | nil
+static int l_node_create(lua_State* L) {
+    if (!nodeEngineReady()) { lua_pushnil(L); return 1; }
+    if (!lua_istable(L, 1)) { lua_pushnil(L); return 1; }
+    std::string args = "{";
+    bool first = true;
+    auto addStr = [&](const char* key) {
+        lua_getfield(L, 1, key);
+        if (lua_isstring(L, -1) && *lua_tostring(L, -1)) {
+            if (!first) args += ",";
+            args += "\"";
+            args += key;
+            args += "\":";
+            std::string v;
+            json_encode_string(lua_tostring(L, -1), strlen(lua_tostring(L, -1)), v);
+            args += v;
+            first = false;
+        } else if (lua_type(L, -1) == LUA_TNUMBER) {
+            if (!first) args += ",";
+            args += "\"";
+            args += key;
+            args += "\":";
+            args += std::to_string((long long)lua_tonumber(L, -1));
+            first = false;
+        }
+        lua_pop(L, 1);
+    };
+    addStr("class");
+    addStr("name");
+    addStr("parent");
+    addStr("parentId");
+    lua_getfield(L, 1, "props");
+    if (lua_istable(L, -1)) {
+        if (!first) args += ",";
+        args += "\"props\":";
+        std::string v;
+        json_encode_value(L, -1, v);
+        args += v;
+        first = false;
+    }
+    lua_pop(L, 1);
+    args += "}";
+    return nodeRpcCall(L, "create", args);
+}
+
+// fcc.node.find(path|id) → {id,className,name,path} | nil
+static int l_node_find(lua_State* L) {
+    std::string t = nodeTargetJson(L, 1);
+    if (t.empty()) { lua_pushnil(L); return 1; }
+    return nodeRpcCall(L, "find", "{" + t + "}");
+}
+
+// fcc.node.info(id|path) → 节点详情(含 children) | nil
+static int l_node_info(lua_State* L) {
+    std::string t = nodeTargetJson(L, 1);
+    if (t.empty()) { lua_pushnil(L); return 1; }
+    return nodeRpcCall(L, "info", "{" + t + "}");
+}
+
+// fcc.node.get(id|path, key) → value | nil
+static int l_node_get(lua_State* L) {
+    std::string t = nodeTargetJson(L, 1);
+    const char* key = luaL_checkstring(L, 2);
+    if (t.empty()) { lua_pushnil(L); return 1; }
+    std::string args = "{" + t + ",\"key\":";
+    json_encode_string(key, strlen(key), args);
+    args += "}";
+    return nodeRpcCall(L, "get", args);
+}
+
+// fcc.node.set(id|path, key, value) → true | {error=}|false
+static int l_node_set(lua_State* L) {
+    std::string t = nodeTargetJson(L, 1);
+    const char* key = luaL_checkstring(L, 2);
+    if (t.empty()) { lua_pushboolean(L, 0); return 1; }
+    std::string args = "{" + t + ",\"key\":";
+    json_encode_string(key, strlen(key), args);
+    args += ",\"value\":";
+    std::string v;
+    json_encode_value(L, 3, v);
+    args += v;
+    args += "}";
+    return nodeRpcCall(L, "set", args);
+}
+
+// fcc.node.emit(id|path, sig[, args]) → 结果表
+static int l_node_emit(lua_State* L) {
+    std::string t = nodeTargetJson(L, 1);
+    const char* sig = luaL_checkstring(L, 2);
+    if (t.empty()) { lua_pushnil(L); return 1; }
+    std::string args = "{" + t + ",\"sig\":";
+    json_encode_string(sig, strlen(sig), args);
+    args += ",\"args\":";
+    std::string v;
+    json_encode_value(L, 3, v);
+    args += v;
+    args += "}";
+    return nodeRpcCall(L, "emit", args);
+}
+
+// fcc.node.on(id|path, sig, callback) → subId | nil
+//   回调签名: fn(nodeId, sigName, argsTable); destroy 后自动摘除。
+static int l_node_on(lua_State* L) {
+    if (!nodeEngineReady()) { lua_pushnil(L); return 1; }
+    luaL_checktype(L, 3, LUA_TFUNCTION);
+    std::string t = nodeTargetJson(L, 1);
+    const char* sig = luaL_checkstring(L, 2);
+    if (t.empty()) { lua_pushnil(L); return 1; }
+    std::string args = "{" + t + ",\"sig\":";
+    json_encode_string(sig, strlen(sig), args);
+    args += "}";
+    const char* r = g_host->engine_rpc("on", args.c_str());
+    if (!r) { lua_pushnil(L); return 1; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));       // {subId=N} 或 {error=..}
+    if (!lua_istable(L, -1)) { lua_pop(L, 1); lua_pushnil(L); return 1; }
+    lua_getfield(L, -1, "subId");
+    if (!lua_isnumber(L, -1)) { lua_pop(L, 2); lua_pushnil(L); return 1; }
+    lua_Integer subId = lua_tointeger(L, -1);
+    lua_pop(L, 2);                                   // subId 值 + 结果表
+    nodeSubsEnsure(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_nodeSubsTable);
+    lua_pushvalue(L, 3);
+    lua_rawseti(L, -2, (int)subId);
+    lua_pop(L, 1);
+    lua_pushinteger(L, subId);
+    return 1;
+}
+
+// fcc.node.off(subId) → true | false
+static int l_node_off(lua_State* L) {
+    if (!nodeEngineReady()) { lua_pushboolean(L, 0); return 1; }
+    lua_Integer subId = luaL_checkinteger(L, 1);
+    std::string args = "{\"subId\":" + std::to_string((long long)subId) + "}";
+    const char* r = g_host->engine_rpc("off", args.c_str());
+    bool ok = r && strstr(r, "\"ok\":true") != nullptr;
+    if (g_nodeSubsTable) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, g_nodeSubsTable);
+        if (lua_istable(L, -1)) {
+            lua_pushnil(L);
+            lua_rawseti(L, -2, (int)subId);
+        }
+        lua_pop(L, 1);
+    }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+// fcc.node.destroy(id|path) → 结果表
+static int l_node_destroy(lua_State* L) {
+    std::string t = nodeTargetJson(L, 1);
+    if (t.empty()) { lua_pushnil(L); return 1; }
+    return nodeRpcCall(L, "destroy", "{" + t + "}");
+}
+
+// fcc.node.rename(id|path, newName) → {ok,path} | nil
+static int l_node_rename(lua_State* L) {
+    std::string t = nodeTargetJson(L, 1);
+    const char* nn = luaL_checkstring(L, 2);
+    if (t.empty()) { lua_pushnil(L); return 1; }
+    std::string args = "{" + t + ",\"name\":";
+    json_encode_string(nn, strlen(nn), args);
+    args += "}";
+    return nodeRpcCall(L, "rename", args);
+}
+
+// fcc.node.tree([path[, depth]]) → 子树表
+static int l_node_tree(lua_State* L) {
+    std::string args = "{";
+    if (lua_isstring(L, 1) && *lua_tostring(L, 1)) {
+        args += "\"path\":";
+        std::string v;
+        json_encode_string(lua_tostring(L, 1), strlen(lua_tostring(L, 1)), v);
+        args += v;
+        args += ",";
+    }
+    if (lua_type(L, 2) == LUA_TNUMBER)
+        args += "\"depth\":" + std::to_string((long long)lua_tonumber(L, 2)) + ",";
+    if (args.back() == ',') args.pop_back();
+    args += "}";
+    return nodeRpcCall(L, "tree", args);
+}
+
+// fcc.node.classes() → {"Node",...}
+static int l_node_classes(lua_State* L) {
+    return nodeRpcCall(L, "classes", "{}");
+}
+
+// fcc.node.list_props(id|path) → 属性元信息数组
+static int l_node_list_props(lua_State* L) {
+    std::string t = nodeTargetJson(L, 1);
+    if (t.empty()) { lua_pushnil(L); return 1; }
+    return nodeRpcCall(L, "list_props", "{" + t + "}");
+}
+
+// fcc.node.stats() → {nodes,deferred,subs,events,tick}
+static int l_node_stats(lua_State* L) {
+    return nodeRpcCall(L, "stats", "{}");
+}
+
+// node 引擎事件 drain(worker 线程, 持 Lua state; engine_rpc 内部经
+// mainThreadSync 路由主线程 —— 主循环每帧必达 pump, 无互等闭环)
+static void nodeDrainEvents() {
+    if (!nodeEngineReady() || !g_L) return;
+    const char* r = g_host->engine_rpc("poll_events", "{}");
+    if (!r || !*r) return;
+    std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
+    lua_State* L = g_L;
+    int top = lua_gettop(L);
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));       // {events=[..],dropped=N}
+    if (!lua_istable(L, -1)) { lua_settop(L, top); return; }
+    lua_getfield(L, -1, "events");
+    if (!lua_istable(L, -1)) { lua_settop(L, top); return; }
+    if (!g_nodeSubsTable) { lua_settop(L, top); return; }   // 无订阅早退
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_nodeSubsTable);
+    if (!lua_istable(L, -1)) { lua_settop(L, top); return; }
+    int n = (int)lua_objlen(L, -2);                  // events 数组长度
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, -2, i);                       // event 表
+        if (!lua_istable(L, -1)) { lua_pop(L, 1); continue; }
+        lua_getfield(L, -1, "subId");
+        lua_Integer subId = lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "id");
+        lua_Integer nid = lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "sig");
+        const char* sig = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "args");                 // 留栈作回调参数
+        lua_rawgeti(L, -3, (int)subId);              // 回调 fn
+        if (lua_isfunction(L, -1)) {
+            // 栈: [subs][-3] event[-2]? 事件遍历中精确栈顶: args,fn
+            lua_pushinteger(L, nid);
+            lua_pushstring(L, sig ? sig : "");
+            lua_pushvalue(L, -4);                    // args 复制(fn=-1,nid,sig,args原=-4)
+            if (lua_pcall(L, 3, 0, 0) != LUA_OK) {
+                const char* err = lua_tostring(L, -1);
+                luaLog("[Lua] fcc.node event error(sub %lld): %s",
+                       (long long)subId, err ? err : "(unknown)");
+                lua_pop(L, 1);
+            }
+        } else {
+            lua_pop(L, 1);                           // 非函数(已 off)
+        }
+        lua_pop(L, 2);                               // args + event
+    }
+    lua_settop(L, top);
+}
+
+
 // fcc.env_dump([prefix]) → {name=value,...} (nil=host不支持)
 static int l_env_dump(lua_State* L) {
     if (!hostHasEnvApi() || !g_host->fcc_rpc) { lua_pushnil(L); return 1; }
@@ -4174,6 +4468,27 @@ static int luaopen_fcc(lua_State* L) {
     lua_newtable(L);
     luaL_register(L, NULL, payFuncs);
     lua_setfield(L, -2, "pay");
+    // fcc.node 子模块(引擎 Node/Entity API; refine-plan P0, host v46)
+    static const luaL_Reg nodeFuncs[] = {
+        {"create",     l_node_create},
+        {"find",       l_node_find},
+        {"info",       l_node_info},
+        {"get",        l_node_get},
+        {"set",        l_node_set},
+        {"emit",       l_node_emit},
+        {"on",         l_node_on},
+        {"off",        l_node_off},
+        {"destroy",    l_node_destroy},
+        {"rename",     l_node_rename},
+        {"tree",       l_node_tree},
+        {"classes",    l_node_classes},
+        {"list_props", l_node_list_props},
+        {"stats",      l_node_stats},
+        {NULL, NULL}
+    };
+    lua_newtable(L);
+    luaL_register(L, NULL, nodeFuncs);
+    lua_setfield(L, -2, "node");
     // fcc.events 子模块(事件总线)
     static const luaL_Reg evFuncs[] = {
         {"on", l_events_on},
@@ -4758,6 +5073,8 @@ static void workerThreadFunc() {
 
         // --- Process update callbacks (throttled) ---
         if (g_needUpdateCallback.exchange(false)) {
+            // node 引擎事件 drain(fcc.node.on 订阅回调; refine-plan P0)
+            nodeDrainEvents();
             if (g_L) {
                 std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 std::vector<int> cbs;

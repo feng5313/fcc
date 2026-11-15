@@ -155,10 +155,31 @@ void Env::registerField(const std::string& name, const std::string& type,
 // 读写入口
 // ============================================================================
 bool Env::exists(const std::string& name) const {
+    std::lock_guard<std::mutex> lk(mtx_);
     return fields_.find(name) != fields_.end();
 }
 
-size_t Env::fieldCount() const { return fields_.size(); }
+size_t Env::fieldCount() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return fields_.size();
+}
+
+size_t Env::unregisterField(const std::string& name) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return fields_.erase(name);
+}
+
+size_t Env::unregisterPrefix(const std::string& prefix) {
+    if (prefix.empty()) return 0;                 // 空=全清, 禁止(防误伤)
+    std::lock_guard<std::mutex> lk(mtx_);
+    size_t removed = 0;
+    auto it = fields_.lower_bound(prefix);
+    while (it != fields_.end() && it->first.compare(0, prefix.size(), prefix) == 0) {
+        it = fields_.erase(it);
+        ++removed;
+    }
+    return removed;
+}
 
 bool Env::getJson(const std::string& name, JsonRef& out) {
     Field f;
@@ -184,6 +205,7 @@ bool Env::setJson(const std::string& name, const JsonRef& v) {
 }
 
 Env::JsonRef Env::listJson(const std::string& prefix) const {
+    std::lock_guard<std::mutex> lk(mtx_);
     JsonRef arr = JsonRef::array();
     for (const auto& [name, f] : fields_) {
         if (!prefix.empty() && name.compare(0, prefix.size(), prefix) != 0)
@@ -199,10 +221,18 @@ Env::JsonRef Env::listJson(const std::string& prefix) const {
 }
 
 Env::JsonRef Env::dumpJson(const std::string& prefix) const {
+    // 先拷贝字段快照(锁内), 再锁外调闭包(闭包可能读全局状态/走主线程路由)
+    std::vector<std::pair<std::string, Field>> snap;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        for (const auto& [name, f] : fields_) {
+            if (!prefix.empty() && name.compare(0, prefix.size(), prefix) != 0)
+                continue;
+            snap.emplace_back(name, f);
+        }
+    }
     JsonRef obj = JsonRef::object();
-    for (const auto& [name, f] : fields_) {
-        if (!prefix.empty() && name.compare(0, prefix.size(), prefix) != 0)
-            continue;
+    for (const auto& [name, f] : snap) {
         if (!f.get) continue;
         JsonRef v;
         try {

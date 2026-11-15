@@ -33,6 +33,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "fcc_rpc.h"
 #include "env.h"
+#include "engine/engine_rpc.h"   // node 域(refine-plan P0): engineRpcDispatch
 
 #include <nlohmann/json.hpp>
 #include <cstring>
@@ -2145,6 +2146,14 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "ocean") == 0) handled = rpcOcean(op, args, out);
         else if (strcmp(domain, "ripples") == 0) handled = rpcRipples(op, args, out);
         else if (strcmp(domain, "perf") == 0) handled = rpcPerf(op, args, out);
+        else if (strcmp(domain, "node") == 0) {
+            // 引擎 Node/Entity 域(refine-plan P0): op/args 协议与 host ABI v46
+            // engine_rpc 完全一致(engine/engine_rpc.h); 任意线程→主线程路由内建于通道。
+            const char* r = engine::engineRpcDispatch(op, jsonArgs ? jsonArgs : "{}");
+            out = r ? nlohmann::json::parse(r, nullptr, false) : nlohmann::json();
+            if (out.is_discarded()) out = {{"error", "invalid engine rpc result"}};
+            handled = true;
+        }
         else {
             // v37: 多插件RPC域注册表 — 声明了该域的插件桥优先;
             // v34: 单桥兼容(未升级注册的旧插件); 均未命中回落报错。

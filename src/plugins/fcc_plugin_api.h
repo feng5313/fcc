@@ -133,7 +133,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 45
+#define FCC_PLUGIN_API_VERSION 46
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -959,6 +959,15 @@ typedef struct FccHostApi {
     // 返回 fcc 主窗口 HWND(视频wid窗的位置同步/z-order/输入转发锚点)。
     // 非Windows平台返回 nullptr。
     void* (*get_main_hwnd)();
+
+    // ---- v46: Node/Entity 引擎通道 (refine-plan P0, append-only) ----
+    // 引擎通用 JSON RPC(引擎自举详见 engine/engine_rpc.h op 协议注释):
+    //   op: classes/create/find/info/get/set/list_props/list_signals/emit/
+    //       on/off/poll_events/destroy/rename/tree/stats
+    // 返回静态 thread_local 缓冲 JSON 字符串(立即拷贝); 失败 {"error":..}。
+    // 任意线程可调: 内部经 mainThreadSync 路由主线程执行(Node 树仅主
+    // 线程访问的红线, refine-plan §3.5)。
+    const char* (*engine_rpc)(const char* op, const char* jsonArgs);
 
 } FccHostApi;
 
