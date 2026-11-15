@@ -199,8 +199,10 @@ bool hasGrassSwayCurves();
 struct PhysicsParams {
   bool active = false; // true = 此图有per-image物理参数覆盖
 
-  // 布料(曲线)物理
+  // 布料(曲线)物理 — UI类别「局部物理」
   float sbScale = 0.27f;        // 物理缩放: 1 NDC = 此值米
+  float sbGravity = 9.8f;       // 重力加速度(m/s²): 局部物理(原仅全局config字段)
+  int sbMeshDivisions = 256;    // 布料网格细分数: 局部物理(原仅全局config字段)
   float sbMass = 16.0f;          // 布料总质量(kg)
   float sbDamping = 60.0f;       // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
                                   // 实际zeta = sbDamping * forceFactor(0.001)

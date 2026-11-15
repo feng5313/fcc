@@ -971,12 +971,12 @@ static json configToJson() {
   // 效果开关(sbEnabled/clothEnabled/airwaveEnabled)也是PhysicsParams管理字段
   // (#10838: 本图swActive覆盖会写入g_config运行时值, 持久化必须用gp防污染)
   j["softbody"]["enabled"] = gp.swSb;
-  j["softbody"]["gravity"] = g_config.sbGravity;
+  j["softbody"]["gravity"] = gp.sbGravity;   // PhysicsParams管理字段(gp防per-image污染)
   j["softbody"]["physics_fps"] = g_config.physicsFps;
   j["softbody"]["scale"] = gp.sbScale;
   j["softbody"]["mass"] = gp.sbMass;
   j["softbody"]["min_mass"] = g_config.sbMinMass;
-  j["softbody"]["mesh_divisions"] = g_config.sbMeshDivisions;
+  j["softbody"]["mesh_divisions"] = gp.sbMeshDivisions; // PhysicsParams管理字段(gp防污染)
   j["softbody"]["iterations"] = gp.sbIterations;
   j["softbody"]["damping"] = gp.sbDamping;
   j["softbody"]["stiffness"] = gp.sbStiffness;
@@ -3244,7 +3244,7 @@ void renderContextMenu() {
         std::string sc = keybinds().shortcutForAction("toggle_overlay");
         if (sc.empty())
           sc = "B";
-        if (ImGui::MenuItem(_("退出线框编辑"), sc.c_str())) {
+        if (ImGui::MenuItem(_("退出区域编辑"), sc.c_str())) {
           toggleOverlayWithResident();
           ImGui::CloseCurrentPopup();
         }
@@ -3607,7 +3607,7 @@ void renderContextMenu() {
       if (ImGui::MenuItem(_("局部物理"),
                           g_config.sbEnabled ? _("ON") : nullptr)) {
         setRuntimeSbEnabled(!g_config.sbEnabled); // 含本图覆盖路由(#10838)
-        v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
+        v.showToast(g_config.sbEnabled ? _("局部物理: 开") : _("局部物理: 关"));
         v.needsUpdate = true;
         s_configDirty = true;
         ImGui::CloseCurrentPopup();
@@ -3616,8 +3616,8 @@ void renderContextMenu() {
       if (ImGui::MenuItem(_("全图动感"),
                           g_config.clothEnabled ? _("ON") : nullptr)) {
         setRuntimeClothEnabled(!g_config.clothEnabled); // 含本图覆盖路由(#10838)
-        v.showToast(g_config.clothEnabled ? _("全图布料: 开")
-                                          : _("全图布料: 关"));
+        v.showToast(g_config.clothEnabled ? _("全图动感: 开")
+                                          : _("全图动感: 关"));
         v.needsUpdate = true;
         s_configDirty = true;
         ImGui::CloseCurrentPopup();
@@ -3663,12 +3663,12 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
-    // 线框编辑(切换线框编辑模式)
+    // 区域编辑(切换线框编辑模式)
     {
       std::string sc = keybinds().shortcutForAction("toggle_overlay");
       if (sc.empty())
         sc = "B";
-      if (ImGui::MenuItem(g_overlay.visible ? _("退出线框编辑") : _("线框编辑"),
+      if (ImGui::MenuItem(g_overlay.visible ? _("退出区域编辑") : _("区域编辑"),
                            sc.c_str(), false, !menuLocked)) {
         toggleOverlayWithResident();
         ImGui::CloseCurrentPopup();
@@ -4795,6 +4795,25 @@ void renderSettingsWindow() {
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("主题颜色"));
       {
+        // 预设主题: 黑色(H0S0V0)/白色(H0S0V255), 文字反色, A255
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("黑色主题"))) {
+          g_config.themeBgR = g_config.themeBgG = g_config.themeBgB = 0;
+          g_config.themeBgA = 255;
+          g_config.themeTextR = g_config.themeTextG = g_config.themeTextB = 255;
+          g_config.themeTextA = 255;
+          s_configDirty = true;
+        }
+        ImGui::SameLine(0, 20);
+        if (ImGui::SmallButton(_("白色主题"))) {
+          g_config.themeBgR = g_config.themeBgG = g_config.themeBgB = 255;
+          g_config.themeBgA = 255;
+          g_config.themeTextR = g_config.themeTextG = g_config.themeTextB = 0;
+          g_config.themeTextA = 255;
+          s_configDirty = true;
+        }
+      }
+      {
         // 统一使用 ColorPopupButton4 (与粒子面板完全一致的 HSV色轮+AlphaBar)
         ImGui::Dummy(ImVec2(0, 2));
         float bgCol[4] = {g_config.themeBgR/255.0f, g_config.themeBgG/255.0f, g_config.themeBgB/255.0f, g_config.themeBgA/255.0f};
@@ -5017,7 +5036,7 @@ void renderSettingsWindow() {
       ImGui::EndTabItem();
     }
 
-    // ---- 物理相关 (布料+全图布料+微风) ----
+    // ---- 物理相关 (局部物理+全图动感+微风) ----
     if (ImGui::BeginTabItem(
             _("物理"), nullptr,
             (s_forceTabSwitch && s_currentTab == SettingsTab::Physics)
@@ -5031,19 +5050,20 @@ void renderSettingsWindow() {
       float contentW2 = ImGui::GetWindowContentRegionMax().x -
                         ImGui::GetWindowContentRegionMin().x;
       ImGui::PushItemWidth(contentW2 * 0.5f);
-      ImGui::TextColored(getAccentColor(), _("布料"));
+      ImGui::TextColored(getAccentColor(), _("局部物理"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##cloth"))) {
           FccConfig d{};
-          // physicsFps由常规-FPS模式组的恢复默认##display重置, 布料重置不含
+          // physicsFps由常规-FPS模式组的恢复默认##display重置, 局部物理重置不含
           // PhysicsParams管理的字段恢复到系统参数本体(systemPhysics), 非覆盖字段恢复g_config
           PhysicsParams &gp = systemPhysics();
           // sbEnabled不直接写g_config(#10838): 由下方applySystemPhysicsToRuntime
           // 统一应用(本图swActive覆盖优先, 无覆盖时恢复默认到运行时)
-          g_config.sbGravity = d.sbGravity;
+          gp.sbGravity = d.sbGravity; gp.sbMeshDivisions = d.sbMeshDivisions;
           systemPhysics().swSb = d.sbEnabled; // 开关全局本体
-          g_config.sbMinMass = d.sbMinMass; g_config.sbMeshDivisions = d.sbMeshDivisions;
+          g_config.sbMinMass = d.sbMinMass;
+          gp.sbScale = d.sbScale; gp.sbDomeHeight = d.sbDomeHeight;
           gp.sbMass = d.sbMass; gp.sbIterations = d.sbIterations;
           gp.sbDamping = d.sbDamping; gp.sbStiffness = d.sbStiffness;
           gp.sbSpringK = d.sbSpringK;
@@ -5063,11 +5083,13 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
-      configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f,
-                        "%.1f");
-
+      sysSliderFloat(_("重力加速度"), &systemPhysics().sbGravity, 0.0f, 19.6f,
+                     "%.1f");
       sysSliderFloat(_("布料质量"), &systemPhysics().sbMass, -120.0f, 120.0f, "%.0f");
-      configSliderInt(_("布料网格"), &g_config.sbMeshDivisions, 0, 512);
+      sysSliderInt(_("布料网格"), &systemPhysics().sbMeshDivisions, 0, 512);
+      sysSliderFloat(_("物理缩放"), &systemPhysics().sbScale, 0.01f, 0.53f, "%.3f");
+      sysSliderFloat(_("穹顶高度"), &systemPhysics().sbDomeHeight, 0.0f, 0.086f,
+                     "%.3f");
       sysSliderInt(_("约束迭代"), &systemPhysics().sbIterations, 1, 7);
       sysSliderFloat(_("阻尼比"), &systemPhysics().sbDamping, 0.0f, 2000.0f, "%.0f");
       sysSliderFloat(_("距离刚度"), &systemPhysics().sbStiffness, 0.2f, 1.0f, "%.2f");
@@ -5077,12 +5099,12 @@ void renderSettingsWindow() {
       sysSliderFloat(_("初始冲量"), &systemPhysics().sbInitialImpulse, 0.0f, 0.02f,
                      "%.4f");
       sysSliderFloat(_("嵌套质量倍率"), &systemPhysics().sbNestingMassMult, 1.0f,
-                     10.0f, "%.1f");
+                      10.0f, "%.1f");
       sysSliderFloat(_("最大拉伸"), &systemPhysics().sbMaxStretch, 1.0f, 2.0f,
                      "%.2f");
 
       ImGui::Separator();
-      ImGui::TextColored(getAccentColor(), _("全图布料"));
+      ImGui::TextColored(getAccentColor(), _("全图动感"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##fullcloth"))) {
@@ -6860,22 +6882,9 @@ void renderPhysicsParamsWindow() {
     }
 
     // 效果开关 (阴影/隐藏/顶置下方一行, per-image覆盖全局 #10838):
-    // 全图动感/局部物理/声浪/声场 — 勾选即激活swActive覆盖并立即生效
-    // (写g_config运行时值, 各系统每帧直读), 切图保持本图值
-    if (ImGui::Checkbox(_("全图动感"), &params.swCloth)) {
-      params.swActive = true;
-      g_config.clothEnabled = params.swCloth;
-      g_overlay.save(imgPath);
-      v.needsUpdate = true; // 全图布料启停 → 重建渲染
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox(_("局部物理"), &params.swSb)) {
-      params.swActive = true;
-      g_config.sbEnabled = params.swSb;
-      g_overlay.save(imgPath);
-      v.needsUpdate = true; // 布料物理启停 → 重建渲染
-    }
-    ImGui::SameLine();
+    // 声浪/声场 — 勾选即激活swActive覆盖并立即生效
+    // (写g_config运行时值, 各系统每帧直读), 切图保持本图值;
+    // 全图动感/局部物理开关已移入各自物理类别首行(#13156)
     if (ImGui::Checkbox(_("声浪"), &params.swAirwave)) {
       params.swActive = true;
       g_config.airwaveEnabled = params.swAirwave;
@@ -6959,7 +6968,7 @@ void renderPhysicsParamsWindow() {
     }
   }
 
-  // ---- 微风 (布料上方/设置下方; 默认折叠) ----
+  // ---- 微风 (局部物理上方/设置下方; 默认折叠) ----
   // 恒定风+间歇风叠加为微风; 除恒定风/风向/湍流外其余参数均只关联间歇风(#2486)
   if (ImGui::CollapsingHeader(_("微风"))) {
   const PhysicsParams dft; // 出厂默认值 (curve.h PhysicsParams字段初始化)
@@ -7060,10 +7069,68 @@ void renderPhysicsParamsWindow() {
                                 /*showApply=*/false);
   } // 调光调色/滤镜/美颜
 
-  if (ImGui::CollapsingHeader(_("布料"))) {
-  if (uiSliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
+  // 物理类别首行: 开关勾选框 + 贴右缘「恢复默认」按钮(同微风 windGroup 样式;
+  // 按钮放header标题行会被折叠条命中区吞掉点击) — #13156
+  const PhysicsParams dft; // 出厂默认值 (curve.h PhysicsParams字段初始化)
+  const char *ppResetTxt = _("恢复默认");
+  float ppResetBtnW =
+      ImGui::CalcTextSize(ppResetTxt).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+  auto ppSwitchRow = [&](const char *name, bool *on, const char *resetId,
+                         auto onTick, auto reset) {
+    // 勾选框与类别header标签同名(局部物理/全图动感) → 各自独立ID作用域,
+    // 避免同窗口内 ImGui ID 冲突
+    ImGui::PushID(resetId);
+    if (ImGui::Checkbox(name, on))
+      onTick();
+    ImGui::PopID();
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() -
+                    ppResetBtnW);
+    std::string rstId = std::string(resetId) + "_rst";
+    ImGui::PushID(rstId.c_str());
+    if (ImGui::SmallButton(ppResetTxt)) {
+      reset();
+      s_ppDirty = true;
+    }
+    ImGui::PopID();
+  };
+
+  if (ImGui::CollapsingHeader(_("局部物理"))) {
+  ppSwitchRow(_("局部物理"), &params.swSb, "pp_sb", [&]() {
+    params.swActive = true;
+    g_config.sbEnabled = params.swSb;
+    g_overlay.save(imgPath);
+    v.needsUpdate = true; // 局部物理启停 → 重建渲染
+  }, [&]() {
+    params.swSb = dft.swSb;
+    params.sbGravity = dft.sbGravity;
+    params.sbMeshDivisions = dft.sbMeshDivisions;
+    params.sbScale = dft.sbScale;
+    params.sbDomeHeight = dft.sbDomeHeight;
+    params.sbMass = dft.sbMass;
+    params.sbIterations = dft.sbIterations;
+    params.sbDamping = dft.sbDamping;
+    params.sbStiffness = dft.sbStiffness;
+    params.sbSpringK = dft.sbSpringK;
+    params.sbCollisionIterations = dft.sbCollisionIterations;
+    params.sbInitialImpulse = dft.sbInitialImpulse;
+    params.sbNestingMassMult = dft.sbNestingMassMult;
+    params.sbMaxStretch = dft.sbMaxStretch;
+    if (params.swActive) { // 覆盖已激活 → 开关默认值立即投影运行时
+      g_config.sbEnabled = params.swSb;
+      g_overlay.save(imgPath);
+      v.needsUpdate = true;
+    }
+  });
+  if (uiSliderFloat(_("重力加速度"), &params.sbGravity, 0.0f, 19.6f, "%.1f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("布料质量"), &params.sbMass, -120.0f, 120.0f, "%.0f"))
+    s_ppDirty = true;
+  if (uiSliderInt(_("布料网格"), &params.sbMeshDivisions, 0, 512))
+    s_ppDirty = true;
+  if (uiSliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
+    s_ppDirty = true;
+  if (uiSliderFloat(_("穹顶高度"), &params.sbDomeHeight, 0.0f, 0.086f,
+                    "%.3f"))
     s_ppDirty = true;
   if (uiSliderInt(_("约束迭代"), &params.sbIterations, 1, 7))
     s_ppDirty = true;
@@ -7072,9 +7139,6 @@ void renderPhysicsParamsWindow() {
   if (uiSliderFloat(_("距离刚度"), &params.sbStiffness, 0.2f, 1.0f, "%.2f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("弹簧刚度"), &params.sbSpringK, 0.0f, 36.0f, "%.3f"))
-    s_ppDirty = true;
-  if (uiSliderFloat(_("穹顶高度"), &params.sbDomeHeight, 0.0f, 0.086f,
-                   "%.3f"))
     s_ppDirty = true;
   if (uiSliderInt(_("碰撞迭代"), &params.sbCollisionIterations, 0, 6))
     s_ppDirty = true;
@@ -7086,19 +7150,39 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
   if (uiSliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f, "%.2f"))
     s_ppDirty = true;
-  } // 布料
+  } // 局部物理
 
-  if (ImGui::CollapsingHeader(_("全图布料"))) {
+  if (ImGui::CollapsingHeader(_("全图动感"))) {
+  ppSwitchRow(_("全图动感"), &params.swCloth, "pp_cloth", [&]() {
+    params.swActive = true;
+    g_config.clothEnabled = params.swCloth;
+    g_overlay.save(imgPath);
+    v.needsUpdate = true; // 全图动感启停 → 重建渲染
+  }, [&]() {
+    params.swCloth = dft.swCloth;
+    params.sbClothMeshDivisions = dft.sbClothMeshDivisions;
+    params.sbClothMass = dft.sbClothMass;
+    params.sbClothDamping = dft.sbClothDamping;
+    params.sbClothStiffness = dft.sbClothStiffness;
+    params.sbClothSpringK = dft.sbClothSpringK;
+    params.sbClothInitialImpulse = dft.sbClothInitialImpulse;
+    params.sbClothMaxStretch = dft.sbClothMaxStretch;
+    if (params.swActive) {
+      g_config.clothEnabled = params.swCloth;
+      g_overlay.save(imgPath);
+      v.needsUpdate = true;
+    }
+  });
   if (uiSliderInt(_("全图布料网格"), &params.sbClothMeshDivisions, 8, 120))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 30.0f,
-                   "%.2f"))
+                    "%.2f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料阻尼"), &params.sbClothDamping, 0.0f, 2000.0f,
-                   "%.0f"))
+                    "%.0f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料刚度"), &params.sbClothStiffness, 0.6f,
-                   1.0f, "%.2f"))
+                    1.0f, "%.2f"))
     s_ppDirty = true;
   if (uiSliderFloat(_("全图布料弹簧"), &params.sbClothSpringK, 0.0f, 36.0f,
                     "%.3f"))
@@ -7109,7 +7193,7 @@ void renderPhysicsParamsWindow() {
   if (uiSliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
                     2.0f, "%.2f"))
     s_ppDirty = true;
-  } // 全图布料
+  } // 全图动感
 
   ImGui::PopItemWidth();
 
@@ -7497,11 +7581,11 @@ void renderCurvePhysicsWindow() {
                         "(无水面线框时水波覆盖全图)"));
       break;
     case ObjectKind::Prop:
-      kindNoteSection(_("静物属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n"
+      kindNoteSection(_("静物属性: 区域刚性跟随全图动感(整体位移, 内部不变形)\n"
                         "天气效果(雨/雪/云雾)避开此区域"));
       break;
     case ObjectKind::Face:
-      kindNoteSection(_("人脸属性: 区域刚性跟随全图布料(整体位移, 内部不变形)\n"
+      kindNoteSection(_("人脸属性: 区域刚性跟随全图动感(整体位移, 内部不变形)\n"
                         "天气效果(雨/雪/云雾)避开此区域"));
       break;
     default:  // Cloth — 下方独立物理参数即布料专属设置

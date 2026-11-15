@@ -37,6 +37,10 @@ struct Ctx {
     int settle = 0;         // 打开后前N帧按实际尺寸精修对齐(自适应高度收敛)
     bool movingLast = false;// 上一帧用户正在拖动本面板标题栏
     bool resizingLast = false; // 上一帧用户正在拖拽 resize 本面板 (grip/边缘)
+    // 拖动期间的未吸附基准位置: 逐帧累积鼠标位移, 吸附只作视觉磁吸。
+    // 若每帧从"已吸附位置+delta"重算, 起始即处于吸附阈值的面板会被钉住无法拖离。
+    bool dragActive = false;
+    float dragBaseX = 0, dragBaseY = 0;
     ImVec2 pos{}, size{};   // 上一帧面板最终位置/尺寸
     bool geomValid = false;
     float gapX = 0, gapY = 0;      // 吸附间隙(0=精确贴合; 仅用于"相邻"边缘对1/2)

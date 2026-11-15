@@ -380,6 +380,8 @@ void setRuntimeSoundFieldEnabled(bool v) {
 
 void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   sbScale = cfg.sbScale;
+  sbGravity = cfg.sbGravity;
+  sbMeshDivisions = cfg.sbMeshDivisions;
   sbMass = cfg.sbMass;
   sbDamping = cfg.sbDamping;
   sbStiffness = cfg.sbStiffness;
@@ -435,6 +437,8 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
 
 void PhysicsParams::applyPhysicsToConfig(FccConfig &cfg) const {
   cfg.sbScale = sbScale;
+  cfg.sbGravity = sbGravity;
+  cfg.sbMeshDivisions = sbMeshDivisions;
   cfg.sbMass = sbMass;
   cfg.sbDamping = sbDamping;
   cfg.sbStiffness = sbStiffness;
@@ -545,6 +549,8 @@ std::string PhysicsParams::toJsonString() const {
   json j;
   j["active"] = active;
   j["sbScale"] = round6(sbScale);
+  j["sbGravity"] = round6(sbGravity);
+  j["sbMeshDivisions"] = sbMeshDivisions;
   j["sbMass"] = round6(sbMass);
   j["sbDamping"] = round6(sbDamping);
   j["sbStiffness"] = round6(sbStiffness);
@@ -621,6 +627,8 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
     return j.contains(key) ? j[key].get<int>() : def;
   };
   sbScale = getF("sbScale", sbScale);
+  sbGravity = getF("sbGravity", sbGravity);
+  sbMeshDivisions = getI("sbMeshDivisions", sbMeshDivisions);
   sbMass = getF("sbMass", sbMass);
   sbDamping = getF("sbDamping", sbDamping);
   sbStiffness = getF("sbStiffness", sbStiffness);

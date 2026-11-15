@@ -270,11 +270,18 @@ void frame(Ctx& s, const OpenCfg& cfg) {
     // (ImGui 拖拽=窗口位置跟随鼠标绝对定位, 本帧位置=上帧位置+鼠标增量)
     if (s.movingLast) {
         const ImVec2& md = ImGui::GetIO().MouseDelta;
-        float px = s.pos.x + md.x;
-        float py = s.pos.y + md.y;
+        // 未吸附基准逐帧累积鼠标位移; 吸附仅决定本帧显示位置。
+        // 拖离吸附(位移累积超过阈值)后 snap=0 → 回到自由鼠标跟随位置。
+        if (!s.dragActive) {
+            s.dragActive = true;
+            s.dragBaseX = s.pos.x;
+            s.dragBaseY = s.pos.y;
+        }
+        s.dragBaseX += md.x;
+        s.dragBaseY += md.y;
         int nx, ny;
         float sx, sy;
-        detectSnap(px, py, w, h, imgL, imgT, imgR, imgB,
+        detectSnap(s.dragBaseX, s.dragBaseY, w, h, imgL, imgT, imgR, imgB,
                    s.gapX, s.gapY, nx, ny, sx, sy);
         s.snapX = nx;
         s.snapY = ny;
@@ -299,6 +306,7 @@ void end(Ctx& s) {
     // 用户是否正在拖动本面板 (NewFrame 已定 MovingWindow, 任意时点可查)
     ImGuiWindow* win = ImGui::GetCurrentWindowRead();
     s.movingLast = (win && GImGui->MovingWindow == win);
+    if (!s.movingLast) s.dragActive = false; // 松手: 下帧拖动重新以实际位置为基准
     s.resizingLast = userResizingWindow(win); // 供下帧 frame() 让位原生 resize
 
     ImVec2 pos = ImGui::GetWindowPos();

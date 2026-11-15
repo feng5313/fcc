@@ -207,8 +207,8 @@ void KeyBindSystem::initDefaults() {
       // #12484 图片隐藏开关(右键菜单"图片显示→隐藏"/信息栏开关同源)
       {"toggle_image_hidden", "图片隐藏开关", "显示", false},
       {"toggle_wind", "切换微风效果", "显示", false},
-      {"toggle_softbody", "切换布料物理开关", "显示", false},
-      {"toggle_cloth", "切换全图布料物理开关", "显示", false},
+      {"toggle_softbody", "切换局部物理开关", "显示", false},
+      {"toggle_cloth", "切换全图动感开关", "显示", false},
       {"toggle_fullscreen", "切换全屏（同双击左键，三态循环）", "显示", false},
       {"toggle_particle_panel", "切换粒子效果面板", "显示", false},
       {"toggle_perf_panel", "切换性能面板", "显示", false},
@@ -224,8 +224,8 @@ void KeyBindSystem::initDefaults() {
 
       // Mouse actions
       {"drag_whole_curve", "拖拽整条曲线而非单个控制点", "鼠标", false},
-      {"softbody_impulse", "对布料/全图布料施加深度冲击", "鼠标", false},
-      {"rmb_drag_particle", "拖拽布料/全图布料质点", "鼠标", false},
+      {"softbody_impulse", "对局部物理/全图动感施加深度冲击", "鼠标", false},
+      {"rmb_drag_particle", "拖拽局部物理/全图动感质点", "鼠标", false},
 
       // Media keys (merged into navigation/display actions)
       {"volume_up", "媒体键：音量增大", "媒体", false},

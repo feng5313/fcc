@@ -1393,7 +1393,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // (#11319) 安装/分享程序版: 用户开启布料 → 延迟预热兜底(sidecar
         // 判定无布料时未预热, 幂等无操作)
         if (g_config.sbEnabled) warmupSoftBodyIfDeferred();
-        v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
+        v.showToast(g_config.sbEnabled ? _("局部物理: 开") : _("局部物理: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_particle_panel") {
         // 视频模式禁用粒子面板与快捷键 — 视频播放时粒子GL冻结
@@ -1422,8 +1422,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         setRuntimeClothEnabled(!g_config.clothEnabled); // 含本图覆盖路由(#10838)
         // (#11319) 安装/分享程序版: 用户开启全图布料 → 延迟预热兜底
         if (g_config.clothEnabled) warmupSoftBodyIfDeferred();
-        v.showToast(g_config.clothEnabled ? _("全图布料: 开")
-                                          : _("全图布料: 关"));
+        v.showToast(g_config.clothEnabled ? _("全图动感: 开")
+                                          : _("全图动感: 关"));
         v.needsUpdate = true;
       } else if (action == "toggle_fullscreen") {
         cycleDisplayMode();   // (#2690) 三态循环公共实现(image_ops.cpp)，含音乐模式落位
