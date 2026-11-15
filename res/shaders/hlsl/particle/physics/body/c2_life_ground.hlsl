@@ -710,10 +710,32 @@
                     vel.x *= max(0.0, 1.0 - 4.0 * dt);
                     vel.z *= max(0.0, 1.0 - 4.0 * dt);
                 }
+            } else if(type == 12u){
+                // #2713 风主令: 烟雾接触/低于海洋FFT 3D水面(烟雾空间域下界)
+                // 淡出销毁 — 波面=平面水线(oceanSurfPx)+波面信息图真实波高
+                // (浮叶bob同源链); 纯粒子级, 无像素级深度裁剪
+                float pxPerMW = uCollision2.x
+                              / max(cos(surfPitchC) * surfDM
+                                    * uOceanAlignB.y, 1e-3);
+                float bobW = 0.0;
+                float2 iuvW = posScr * uOceanAlignC.xy + uOceanAlignC.zw;
+                if(iuvW.x > -0.03 && iuvW.x < 1.03
+                   && iuvW.y > -0.03 && iuvW.y < 1.03){
+                    float4 sW = oceanSurfAt(iuvW);
+                    if(sW.w >= 0.0) bobW = sW.r * pxPerMW;  // FFT真实波高px
+                }
+                if(posScr.y < floorYW + bobW){
+                    // 触水/水下: 水中阻尼+租约收紧(S1 lifeFade末段平滑
+                    // 淡出→死回收); 无限寿(≥9e4)先转有限否则lifeFade恒0瞬隐
+                    vel *= max(0.0, 1.0 - 3.0 * dt);
+                    if(initLife > 4.0) initLife = 4.0;
+                    life = min(life, 2.2 + seedB * 1.6);
+                }
             } else {
-                // #2426 (#11422 风主令: 无"鸟/虫顶回水上"设计): 鸟/虫/火/
-                // 云/烟入水穿透水体下沉(水下正常渲染可见), 水中重力/浮力
-                // 由b4质量块驱动, 水下地板=屏底groundY落底停驻+水中阻尼
+                // #2426 (#11422 风主令: 无"鸟/虫顶回水上"设计): 鸟/虫/火/云
+                // 入水穿透水体下沉(水下正常渲染可见; 烟雾#2713已分流=触水
+                // 淡出销毁), 水中重力/浮力由b4质量块驱动, 水下地板=屏底
+                // groundY落底停驻+水中阻尼
                 if(pos.y < groundY){
                     pos.y = groundY;
                     if(vel.y < 0.0) vel.y = 0.0;
