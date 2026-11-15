@@ -679,8 +679,9 @@ struct alignas(16) SmokeCloudCB {
     float uMarch[4];    // +128 x=噪声就绪, y=march步数(分级6/8/10), z=volW, w=volH
     float splats[32][4];   // +144 #2669④轨迹stamp: xyz=球心世界px, w=半径px
     float uStampAmp[8][4]; // +656 32 stamp幅(正生成/负驱散; ∝划过间距)
-    float uStampCol[4];    // +784 rgb=轨迹生成色(变体自定义/经典色)
-    float uWaterRect[2][4];// +800 (#12795)水面mask矩形: {cx,cy,hw,hh}{cos,sin,active,pad}
+    float uStampCol[4];    // +784 rgb=轨迹生成色(变体自定义/经典色), w=RT半高
+    float uWaterRect[2][4];// +800 仅[1].w=RT半宽(fs_smoke_march wxy像素映射);
+                           // 旧#12795水面矩形/#12902七⑩水面2D高度裁烟已删
 };
 static_assert(sizeof(SmokeCloudCB) == 144 + 32 * 16 + 8 * 16 + 16 + 32,
               "SmokeCloud=9reg+32splats+amp+col+water(#2669)");

@@ -31,9 +31,12 @@ cbuffer SmokeCloudCB : register(b1) {
     float4 uMarch;   // x=噪声就绪, y=march步数(分级), z=云组szHi, w=volRT高
     float4 splats[32];    // #2669轨迹stamp: xyz=球心世界px, w=半径px
     float4 uStampAmp[8];  // 32 stamp幅(4/float4; ∝划过间距=速度无关沉积)
-    float4 uStampCol;     // rgb=轨迹生成色(当前变体自定义/经典色), w=未用
-    float4 uWaterRect[2]; // (#12795)水面mask矩形: 0=(cx,cy,halfW,halfH)
-                          // 1=(cosR,sinR,active,未用); 世界px→屏幕frag→旋转
+    float4 uStampCol;     // rgb=轨迹生成色(当前变体自定义/经典色), w=RT半高
+                          // (PSMain wxy像素映射)
+    float4 uWaterRect[2]; // [1].w=RT半宽(PSMain wxy像素映射); 其余槽已废
+                          // (旧#12795水面mask矩形/#12902七⑩水面下2D高度裁烟
+                          //  已删除: 2D平线≠3D FFT波面, 水面顶缘以下全裁=mask
+                          //  图高范围内烟全灭狗屎根因)
 };
 
 struct PS_IN {
@@ -57,15 +60,6 @@ float4 fieldAt(float3 wp) {
     float3 uvw = (wp + uDomain.xyz) / (uDomain.xyz * 2.0);
     if (any(uvw < 0.0) || any(uvw > 1.0)) return 0.0;
     return fieldT.SampleLevel(sampF, uvw, 0);
-}
-
-// (#12902七⑩风主终裁定)3D海洋水面下无烟: 海面=世界y水平面(uWaterRect[0].x
-// =CPU传RT半高×(1-2×水面顶v)), wp.y<海面y=3D水下→密度0(步进skip)。
-// 无海洋/无水面mask(uWaterRect[1].z=0)则无限制。
-// 旧2D屏幕mask矩形裁剪(wp→屏幕frag→mask采样)=屏幕水线以下全裁, 近海面
-// 上方3D空间的烟也被裁=残缺区形状随mask的狗屎根因, 已彻底废除
-bool underOcean(float3 wp) {
-    return uWaterRect[1].z > 0.5 && wp.y < uWaterRect[0].x;
 }
 
 // 烟雾密度链(ps_clouds cloudShape完整移植, px域标定):
@@ -312,8 +306,6 @@ float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
         float hf = saturate((wp.y + uDomain.y) / (uDomain.y * 2.0));
         float d = smokeShape(wp, mip, hf);
         if (d <= 0.005) continue;
-        // (#12902七⑩)3D海洋水面下无烟(海面世界y水平面比较)
-        if (underOcean(wp)) continue;
         // 变体色: splat场rgb/a(splat端per-variant albedo: 乌云暗灰/毒气黄绿/…)
         float4 fCol = fieldAt(wp);
         float3 albedo = fCol.rgb / max(fCol.w, 1e-4);

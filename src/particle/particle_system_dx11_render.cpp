@@ -2691,16 +2691,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             sc.uStampCol[1] = std::max(cg, 0.02f);
             sc.uStampCol[2] = std::max(cb, 0.02f);
         }
-        // (#12902七⑩风主终裁定)3D海洋水面: 海面=世界y水平面 = RT半高×
-        // (1-2×水面顶v)(waterSpanTop_: mask首含水行v, v=0=图顶=世界y+RT半高;
-        // 波浪起伏在烟尺度可忽略) — march端 wp.y<海面y=3D水下无烟。
-        // 旧2D屏幕mask矩形裁剪=屏幕水线以下全裁(近海面上方3D空间的烟也被
-        // 裁)=残缺区形状随mask的狗屎根因, 已彻底废除
-        sc.uWaterRect[0][0] = (float)std::max(screenH_, 2) * 0.5f
-                            * (1.0f - 2.0f * waterSpanTop_);
-        sc.uWaterRect[1][2] = (waterMaskActive_ && waterMaskTex_) ? 1.0f : 0.0f;
         // (#12623⑤)RT半宽(uWaterRect[1].w/uStampCol.w): march像素映射按
         // 图片AABB, 场域已外扩10%
+        // (旧#12902七⑩水面下2D高度裁烟已删: uWaterRect[0].x=RT半高×(1-2×
+        // 水面顶v)的2D平线≠3D FFT波面, mask图高范围内烟全灭根因)
         sc.uWaterRect[1][3] = (float)std::max(screenW_, 2) * 0.5f;
         sc.uStampCol[3] = (float)std::max(screenH_, 2) * 0.5f;
         uploadCb(gpu_->cbSmokeCloud, &sc, sizeof(sc));
