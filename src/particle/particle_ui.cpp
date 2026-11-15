@@ -4726,7 +4726,7 @@ void ParticleUI::renderUI() {
       if (rbLockC)
         ImGui::BeginDisabled();
       bool anisoEnabled = (anisoMode_ >= 1);
-      ImGui::Checkbox(TI(u8"各向异性", "##aniso").c_str(), &anisoEnabled);
+      ImGui::Checkbox(TI(u8"异向偏色", "##aniso").c_str(), &anisoEnabled);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", _(u8"掠射角边缘散射光效. 关闭=无散射"));
       if (anisoEnabled && anisoMode_ == 0) {
@@ -4756,7 +4756,7 @@ void ParticleUI::renderUI() {
     }
     // 法线贴图开关 (各向异性下方)
     {
-      ImGui::Checkbox(TI(u8"法线贴图", "##normalmap").c_str(),
+      ImGui::Checkbox(TI(u8"凹凸贴图", "##normalmap").c_str(),
                       &normalMapEnabled_);
       if (normalMapEnabled_) {
         ImGui::SameLine();
@@ -4770,7 +4770,7 @@ void ParticleUI::renderUI() {
           (normalMapEnabled_ && pSliderWasHovered()))
         ImGui::SetTooltip(
             "%s",
-            _(u8"程序化生成的法线贴图, 影响高光和各向异性的方向性效果"));
+            _(u8"程序化生成的凹凸贴图, 影响高光和异向偏色的方向性效果"));
     }
     if (rbLockC)
       ImGui::EndDisabled(); // 彩虹: 各向异性+法线贴图禁用结束
