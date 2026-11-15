@@ -695,7 +695,9 @@ void frameUpdate(float dt) {
             float night = 1.0f + (kNight[c] - 1.0f) * nightF * 0.85f;
             float tint = warm * night;
             tint += (kFlash[c] - tint) * flashTint;
-            float w = inten * storm * haze * tint;
+            // 曝光跟随: 天空/海洋线性域乘 exposure, 天空投到场景的光强
+            // 同乘 — 粒子/图片光照与天空亮度同步变化
+            float w = inten * storm * haze * tint * p.exposure;
             g_state.partLight[c] = clampf(1.0f + (w - 1.0f) * p.lightInfluence, 0.0f, 4.0f);
         }
     }

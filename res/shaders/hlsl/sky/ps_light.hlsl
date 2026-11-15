@@ -37,6 +37,7 @@ cbuffer CB : register(b0) {
 #define imgMeanLum   r9.x
 #define lightInfl    r9.y
 #define flashI       r9.z
+#define exposure     r2.z
 #define dayF         r7.z
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -98,9 +99,11 @@ float3 sceneLight(float3 disp) {
     float3 tint = warmTint * nightTint;
     tint = lerp(tint, float3(0.85, 0.92, 1.12), flashTint);
 
-    // HDR 曝光 (线性域)
+    // HDR 曝光 (线性域)。光照系数乘 exposure: 天空/海洋线性域同乘
+    // (ps_sky lin*exposure / ocean skTonemap(col,exposure)), 天空投到
+    // 场景的光强与之成正比 — 曝光调节时图片亮度与天空海洋同步变化
     float3 lin = pow(saturate(disp), 2.2);
-    lin *= lerp(1.0, inten * tint * storm, lightInfl);
+    lin *= lerp(1.0, inten * tint * storm * exposure, lightInfl);
     float3 g = pow(saturate(lin), 1.0 / 2.2);
 
     // 调色 (gamma 域, 图片编辑式): 饱和度 + 对比度
