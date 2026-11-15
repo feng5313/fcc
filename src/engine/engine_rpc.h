@@ -33,6 +33,7 @@
 #include "ui_context.h"   // UiContext(uiDrawAll 参数; ImGuiIO 前置声明, 轻量)
 
 namespace engine {
+class Node;               // 前向声明(返回值/参数用)
 
 // 返回静态 thread_local 缓冲(立即拷贝); 任意线程可调。
 const char* engineRpcDispatch(const char* op, const char* jsonArgs);

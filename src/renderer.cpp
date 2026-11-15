@@ -90,7 +90,8 @@ using namespace fcc;
 #include "busy_indicator.h"    // #2103: 后台忙碌提示(图片左下角黑边黄字)
 #include "capture_recorder.h"  // #2304: 截屏录屏面板每帧渲染+录制指示器
 // #9707/#9711: 看门狗卡死提示(左下角, 点击→crashrep崩溃报告窗) — watchdog_ui.cpp
-void renderWatchdogOverlay();
+void settingsInitDefaults();   // settings_ui.cpp
+engine::Node* ensureWatchdogBadgeNode();  // watchdog_ui.cpp (#2719 引擎化)
 
 // GLFW类型(g_window)仅GL构建需要(glfw_impl后端); DX构建无GLFW(F#2173)
 #ifndef FCC_USE_DX11
@@ -2682,8 +2683,9 @@ void renderFrame() {
     // #10645 退出确认弹窗(下载任务进行中拦截用户退出) — 无条件绘制
     // (桌面壁纸/图片隐藏模式也要能交互)
     drawExitConfirmPopup();
-    // #9707 看门狗卡死提示 — 图片左下角歌词式直绘(点击弹报告窗并消除)
-    renderWatchdogOverlay();
+    // #9707 看门狗卡死提示 — #2719 P1 已引擎化为 WatchdogBadgeNode
+    // (UiCustomWidget 挂 /world/ui/watchdog, 下方 engine::uiDrawAll 统一绘制)
+    ensureWatchdogBadgeNode();
     // 引擎 UI 域(refine-plan P1): "/world/ui" 子树声明式面板逐帧绘制
     // (lua fcc.node:create("UiWindow",...) 即出窗口; 性能: 空子树≈零开销)
     {
