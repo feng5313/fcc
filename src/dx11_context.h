@@ -121,10 +121,37 @@ bool dx11AdapterIsUMA();
 bool dx11HasIntelAdapter();
 
 /// (#2678风主令) 低性能硬件判定 — 无显卡(全软件适配器)或集显级GPU(Intel UHD
-/// 及相近/更低核显: dedicated≤512MB且无NVIDIA独显)。true=特效级别应默认"无"
-/// (老iGPU跑特效=交互卡死丢消息, xin UHD620实锤)。DXGI全枚举, 窗口创建前
-/// 可用, 结果进程内缓存。安装器落盘与运行期自动档起步均消费。
+/// 及相近/更低核显: dedicated≤512MB且无NVIDIA独显)。消费点=呈现/性能语义:
+/// UPLW→DComp 直呈切换(#2678 xin UHD620 实测 UPLW回读 pres 199~526ms)、
+/// 缩放平滑禁用(#12736)、信息栏呛断(#2642)、视频硬件直通默认(#2665)。
+/// 特效默认关闭门槛已由 dx11FxLowEndGpu() 承担(#2706=不超过 HD Graphics 520)。
+/// DXGI全枚举, 窗口创建前可用, 结果进程内缓存。
 bool dx11LowEndGpu();
+
+/// (#2706风主令) 特效默认关闭门槛 — 不超过 Intel HD Graphics 520(Skylake GT2)的
+/// 适配器(含无显卡)返回 true: 安装器默认落盘"特效=无"+硬件性能不足锁、自动档
+/// 起步=无、fx 锁不自愈。高于此卡(UHD620+/Iris/Arc/独显/AMD 强 APU)不关特效。
+/// 与 dx11LowEndGpu()(#2678"集显级"呈现性能判据: UPLW/DComp 切换·缩放平滑·
+/// 信息栏呛断·视频硬件直通)语义分离 — 后者继续让 UHD620 级走 DComp(#2703 已
+/// 根治该级呈现卡顿)。分档按 DXGI adapter Description 型号名(纯函数可核对),
+/// 结果进程内缓存; 安装器落盘与运行期自动档起步均消费。
+bool dx11FxLowEndGpu();
+
+/// (#2706) 单适配器特效门槛判定(纯函数, 不枚举) — vendorId/名称/专用显存
+/// → true=不超过 Intel HD Graphics 520(该适配器应默认关特效)。
+bool dx11FxAdapterAtOrBelowHD520(unsigned long vendorId, const wchar_t* name,
+                                 unsigned long long dedicated);
+
+/// (#2706) 硬件适配器清单诊断(RPC app.gpu_tier 分档核对用): 全枚举并跳过微软
+/// 软件适配器, 逐项附 atOrBelowHd520。µs级, 每次现取不缓存。
+struct Dx11AdapterInfo {
+    std::string nameUtf8;
+    unsigned long vendorId = 0;
+    unsigned long deviceId = 0;
+    unsigned long long dedicated = 0;
+    bool atOrBelowHd520 = false;
+};
+void dx11EnumerateHardwareAdapters(std::vector<Dx11AdapterInfo>& out);
 
 /// (#2354风主20:40令插线; #2428/#11424风主令定案默认化) UPLW立即呈现路径判定 —
 /// WARP恒走(readback+UPLW, 1.33.32流畅基准); Intel真GPU默认启用(无NVIDIA时):

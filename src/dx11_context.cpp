@@ -308,8 +308,9 @@ bool dx11HasIntelAdapter() {
 // (#2678风主令) 低性能硬件判定 — 无显卡(全软件适配器)或集显级GPU: Intel UHD
 // Graphics 620及相近/更低核显(共享显存, dedicated≤512MB), 无 NVIDIA 独显在场。
 // NVIDIA 独显恒 false; 有 dedicated>512MB 硬件卡(Arc独显/AMD/Radeon独显等)
-// 恒 false。特效级别自动检测(安装器落盘+运行期起步档)据此定"无特效" —
-// 老 iGPU 跑特效管线=交互卡死丢消息(xin UHD620 实锤)。结果进程内缓存。
+// 恒 false。消费点=呈现/性能语义(UPLW→DComp直呈·缩放平滑·信息栏呛断·视频硬件
+// 直通): 该级硬件 UPLW CPU回读上屏实测卡死(xin UHD620 pres 199~526ms)。
+// 特效默认关闭门槛(#2706=不超过 Intel HD Graphics 520)见 dx11FxLowEndGpu()。
 bool dx11LowEndGpu() {
     static int v = -1;
     if (v >= 0) return v == 1;
@@ -342,6 +343,148 @@ bool dx11LowEndGpu() {
     v = low ? 1 : 0;
     dbgPrint("[DX11] 低性能硬件判定=%d (无卡/集显级→特效默认无)\n", v);
     return v == 1;
+}
+
+// ============================================================================
+// (#2706风主令) 特效默认关闭门槛 — Intel HD Graphics 520(Skylake GT2, 12EU)
+// 及更低性能才关特效。分档按 DXGI 适配器型号名(用户所见即判定依据):
+//   Intel: Iris/Arc 系恒超过; UHD≥620 超过(UHD600/605/610/615=门槛内);
+//          HD Graphics ≥530 超过(HD530/620/630), ≤520 门槛内; 通用无型号
+//          "HD Graphics"名(Bay Trail/Braswell/Apollo 弱档)门槛内; 4位老命名
+//          (Sandy/Ivy/Haswell/Broadwell)仅 4600/5600/6000(GT3级)算超过。
+//   AMD:   Vega≥8 超过; R2/R3/R4/R5/R7/R9 老 APU 门槛内; Radeon Graphics/
+//          6xxM/7xxM/8xxM(RDNA iGPU)超过; 其余未识别门槛内(保守)。
+//   NVIDIA(vendor 0x10DE)或 dedicated>512MB 硬件卡 → 恒超过。
+//   无硬件适配器(全软件)/无法枚举 → 门槛内(=无显卡)。
+// ============================================================================
+static bool wideNameHas(const wchar_t* s, const wchar_t* pat) {
+    if (!s || !pat) return false;
+    const size_t n = wcslen(pat);
+    for (const wchar_t* p = s; *p; ++p)
+        if (_wcsnicmp(p, pat, n) == 0) return true;
+    return false;
+}
+
+// pat 之后的首个数字串(跨过空格/'P'等前缀: "UHD Graphics P630" → 630)。
+static bool wideDigitsAfter(const wchar_t* s, const wchar_t* pat, int& out) {
+    if (!s || !pat) return false;
+    const size_t n = wcslen(pat);
+    const wchar_t* p = nullptr;
+    for (const wchar_t* q = s; *q; ++q) {
+        if (_wcsnicmp(q, pat, n) == 0) { p = q + n; break; }
+    }
+    if (!p) return false;
+    while (*p && (*p < L'0' || *p > L'9')) ++p;
+    if (*p < L'0' || *p > L'9') return false;
+    int val = 0, digits = 0;
+    while (*p >= L'0' && *p <= L'9') { val = val * 10 + (*p - L'0'); ++p; ++digits; }
+    out = val;
+    return digits > 0;
+}
+
+bool dx11FxAdapterAtOrBelowHD520(unsigned long vendorId, const wchar_t* name,
+                                 unsigned long long dedicated) {
+    if (vendorId == 0x10DE) return false;               // NVIDIA 独显恒超过
+    if (dedicated > 512ull * 1024 * 1024) return false; // >512MB 硬件卡恒超过
+    if (vendorId == 0x8086) {
+        if (wideNameHas(name, L"iris") || wideNameHas(name, L"arc")) return false;
+        int m = -1;
+        wideDigitsAfter(name, L"graphics", m);
+        if (wideNameHas(name, L"uhd")) {
+            if (m < 0) return false;  // 无型号数字的通用 UHD 名=10代及以后 → 超过
+            return m < 620;           // UHD 600/605/610/615 = HD520级或更低
+        }
+        if (wideNameHas(name, L"hd graphics")) {
+            if (m < 0) return true;   // 通用 HD Graphics 名 = 弱档 → 门槛内
+            if (m < 1000) return m <= 520;  // HD520及更低=门槛内; 530/620/630=超过
+            return !(m == 4600 || m == 5600 || m == 6000);  // 老命名仅 GT3 级达标
+        }
+        return true;                  // 未识别 Intel 名 → 保守关特效
+    }
+    if (vendorId == 0x1002) {
+        int m = -1;
+        if (wideDigitsAfter(name, L"vega", m)) return m < 8;  // Vega 8+ 超过
+        if (wideNameHas(name, L"r2") || wideNameHas(name, L"r3") ||
+            wideNameHas(name, L"r4") || wideNameHas(name, L"r5") ||
+            wideNameHas(name, L"r7") || wideNameHas(name, L"r9"))
+            return true;              // 老 APU R 系 = 弱档
+        if (wideNameHas(name, L"radeon")) return false;  // RDNA iGPU(Radeon Graphics/6xxM+)
+        return true;                  // 未识别 AMD 名 → 保守关特效
+    }
+    return true;                      // 其他厂商小显存适配器 → 保守关特效
+}
+
+// 特效默认关闭判定 — 全枚举硬件适配器(跳过微软软件适配器), 任一超过 HD520
+// → false(不关特效)。窗口创建前可用, 结果进程内缓存(适配器拓扑不变)。
+bool dx11FxLowEndGpu() {
+    static int v = -1;
+    if (v >= 0) return v == 1;
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) { v = 1; return true; }   // 无法枚举 → 按门槛内保守
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) ||
+        !factory) {
+        v = 1;
+        return true;
+    }
+    bool within = true;
+    for (UINT i = 0; within; i++) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &adapter)) || !adapter) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) &&
+            !isMicrosoftSoftwareAdapter(desc)) {
+            if (!dx11FxAdapterAtOrBelowHD520(desc.VendorId, desc.Description,
+                                             desc.DedicatedVideoMemory))
+                within = false;   // 性能超过 Intel HD Graphics 520 → 不关特效
+        }
+        adapter->Release();
+    }
+    factory->Release();
+    v = within ? 1 : 0;
+    dbgPrint("[DX11] 特效默认关闭门槛=%d (不超过HD Graphics 520/无卡→特效默认无)\n", v);
+    return v == 1;
+}
+
+void dx11EnumerateHardwareAdapters(std::vector<Dx11AdapterInfo>& out) {
+    out.clear();
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (!pCreateFactory) return;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) ||
+        !factory)
+        return;
+    for (UINT i = 0;; i++) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &adapter)) || !adapter) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) &&
+            !isMicrosoftSoftwareAdapter(desc)) {
+            Dx11AdapterInfo info;
+            char u8[256] = {};
+            WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, u8,
+                                (int)sizeof(u8), nullptr, nullptr);
+            info.nameUtf8 = u8;
+            info.vendorId = desc.VendorId;
+            info.deviceId = desc.DeviceId;
+            info.dedicated = desc.DedicatedVideoMemory;
+            info.atOrBelowHd520 = dx11FxAdapterAtOrBelowHD520(
+                desc.VendorId, desc.Description, desc.DedicatedVideoMemory);
+            out.push_back(std::move(info));
+        }
+        adapter->Release();
+    }
+    factory->Release();
 }
 
 

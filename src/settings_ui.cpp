@@ -1695,11 +1695,12 @@ static void jsonToConfig(const json &j) {
     // 切换路径), 新版已移除该一刀切; 存量锁全部为旧误锁: 解锁+无档恢复
     // 低档(2D水波/天空轻特效可跑; FL<11 老卡运行期快速渲染模式仍旁路,
     // 无实质伤害)。不落盘 — 用户下次保存设置时自然持久化, 每次启动幂等。
-    // (#2678风主令) 低性能硬件(无卡/集显级)不自愈 — 新安装器对该类机器
-    // 落盘fx=0+锁是真实硬件判定(非误锁), 自愈会把xin拉回"低"跑特效卡死。
+    // (#2678/#2706风主令) 特效默认关闭门槛内(不超过 Intel HD Graphics 520/无卡)
+    // 不自愈 — 该类机器落盘 fx=0+锁是真实硬件判定(非误锁), 自愈会把它拉回
+    // "低"跑特效卡死。门槛外(UHD620级及更强)存量锁全部为旧误锁 → 解锁。
     if (!selfinst::g_installerMode && g_config.fxHwInsufficient
 #ifdef FCC_USE_DX11
-        && !dx11LowEndGpu()
+        && !dx11FxLowEndGpu()
 #endif
     ) {
         g_config.fxHwInsufficient = false;

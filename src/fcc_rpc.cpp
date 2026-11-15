@@ -302,6 +302,41 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         out["debugServerPort"] = Env::instance().debugServerPort;
         return true;
     }
+    if (!strcmp(op, "gpu_tier")) {
+        // (#2706风主令) 特效默认关闭门槛核对 — 本机适配器分档清单 + 合成用例
+        // (args.cases=[{name,vendor,dedicated},...] 纯型号判定, 无 GPU 机器也可测)
+#ifdef FCC_USE_DX11
+        out["fxLowEndGpu"] = dx11FxLowEndGpu();  // true=不超过HD Graphics 520→特效默认无
+        out["lowEndGpu"] = dx11LowEndGpu();      // #2678 呈现性能判据(语义不同, 保持)
+        std::vector<Dx11AdapterInfo> ads;
+        dx11EnumerateHardwareAdapters(ads);
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& a : ads) {
+            arr.push_back({{"name", a.nameUtf8}, {"vendor", a.vendorId},
+                           {"device", a.deviceId}, {"dedicated", a.dedicated},
+                           {"at_or_below_hd520", a.atOrBelowHd520}});
+        }
+        out["adapters"] = arr;
+        if (args.contains("cases") && args["cases"].is_array()) {
+            nlohmann::json res = nlohmann::json::array();
+            for (const auto& c : args["cases"]) {
+                std::string nm = c.value("name", "");
+                unsigned long ven = (unsigned long)c.value("vendor", 0x8086);
+                unsigned long long ded =
+                    (unsigned long long)c.value("dedicated", 0);
+                std::wstring wname = fcc::utf8ToWide(nm);
+                res.push_back({{"name", nm},
+                               {"at_or_below_hd520",
+                                dx11FxAdapterAtOrBelowHD520(ven, wname.c_str(),
+                                                            ded)}});
+            }
+            out["cases"] = res;
+        }
+#else
+        out["fxLowEndGpu"] = false;  // GL 构建无 DXGI 型号分档
+#endif
+        return true;
+    }
     if (!strcmp(op, "restart")) {
         // debug-server API lua 等价 — 与 GET|POST /restart 同源。
         // args.args 非空 = 新参数串(绝对exe路径+args); 空 = 原命令行重放。

@@ -375,12 +375,12 @@ void adjustAuto(int target, int dir, double fps, double now) {
 
 void init(bool stressTest, bool installerMode) {
     s_stress = stressTest;
-    // (#2678风主令) 低性能硬件(无卡/Intel UHD620级集显及相近更低)自动档起步=
-    // 无特效 — UPLW呈现路径tick决策停用(#2354), 起步档即自动档最终值; 旧版
-    // 普通运行一律高起步 → xin"自动识别为高特效"+特效跑不动卡死。
-    // 真硬件(NVIDIA/独显/大显存)维持原分叉: 安装=低试探, 普通=高起步。
+    // (#2678/#2706风主令) 特效默认关闭门槛(不超过 Intel HD Graphics 520/无卡)
+    // 自动档起步=无特效 — 该级硬件特效跑不动, 起步档即自动档最终值; 旧版普通
+    // 运行一律高起步 → xin"自动识别为高特效"+特效跑不动卡死。门槛外维持原分叉:
+    // 安装=低试探收敛(实测fps定档), 普通=高起步。
 #ifdef FCC_USE_DX11
-    if (dx11LowEndGpu()) {
+    if (dx11FxLowEndGpu()) {
         s_autoBaseline = (int)Mode::None;
     } else {
         s_autoBaseline = installerMode ? (int)Mode::Low : (int)Mode::High;

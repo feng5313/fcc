@@ -1797,7 +1797,9 @@ static bool noGpuNoDx11() { return false; }
 static bool installFxNoneDetected() {
     if (noGpuNoDx11()) return true;   // (#2494) 无GPU/不支持DX11 → 弹框
 #ifdef FCC_USE_DX11
-    if (dx11LowEndGpu()) return true; // (#2678) 集显级低性能硬件 → 弹框(知情取舍)
+    // (#2706风主令) 特效默认关闭门槛=不超过 Intel HD Graphics 520(含无卡)才
+    // 弹框(知情取舍); UHD620 级不再被剥夺特效(#2703 呈现卡顿已根治)
+    if (dx11FxLowEndGpu()) return true;
 #endif
     int m = aq::mode();
     if (m == (int)aq::Mode::None) return true;
@@ -1870,12 +1872,15 @@ static void writeGpuInfoTo(nlohmann::json &j) {
 //              收敛>0会把用户fx=0+锁true改写漂移成fx>0+false,弱机下次
 //              启动静默回落DComp=交互卡顿回潮)。硬件改善后需解锁:用户在
 //              向导显式勾选开启特效(overwrite=true)或运行期手动改档。
-// 硬件性能不足锁 = (最终生效 fx == 0) 且未解锁(#2361): 安装后运行期禁用
-// 信息栏/设置窗口的特效级别切换(提示"特效未安装"); 硬件改善后
-// 重装自动解锁。向导勾选"开启特效"= unlock — 默认档保持无(0), 仅解锁允许
-// 用户运行期自行切换(风主钦定: 不是默认写低档)。
+//   hwLowEnd (#2706风主令): 机器是否处于特效默认关闭门槛内(不超过 Intel HD
+//              Graphics 520/无卡)。门槛外时弱机锁保全不适用(旧门槛把 UHD620
+//              级误判为低性能, 其 fx=0+锁属误锁, 本次安装须解除而非钉死)。
+// 硬件性能不足锁 = 门槛内(hwLowEnd) 且 最终生效 fx == 0 且未解锁(#2361):
+// 安装后运行期禁用信息栏/设置窗口的特效级别切换(提示"特效未安装");
+// 硬件改善后重装自动解锁。向导勾选"开启特效"= unlock — 默认档保持无(0),
+// 仅解锁允许用户运行期自行切换(风主钦定: 不是默认写低档)。
 static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
-                                  bool unlock = false) {
+                                  bool unlock = false, bool hwLowEnd = true) {
     try {
         fs::path p = dir / "fcc.json";
         nlohmann::json j = nlohmann::json::object();
@@ -1897,16 +1902,22 @@ static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
             j["window"] = nlohmann::json::object();
         const bool hadFx = j["window"].contains("fx_quality");
         const bool staleFxNone = hadFx && j["window"].value("fx_quality", fx) == 0;
-        const bool staleHw =
-            j["window"].value("fx_hw_insufficient", false) || staleFxNone;
-        if (!overwrite && staleHw) {
-            // 弱机锁保全: 自动捕获(aq收敛值)不得解锁/改档 — 钉死 fx=0
+        const bool staleLock = j["window"].value("fx_hw_insufficient", false);
+        const bool staleHw = staleLock || staleFxNone;
+        if (!overwrite && hwLowEnd && staleHw) {
+            // 弱机锁保全(仅门槛内成立): 自动捕获(aq收敛值)不得解锁/改档 — 钉死 fx=0
             fx = 0;
+            overwrite = true;
+        } else if (!overwrite && !hwLowEnd && staleLock) {
+            // (#2706) 门槛外: 旧安装器误锁(把 UHD620 级当低性能)以本次实测档改写,
+            // 锁随 hwLowEnd=false 解除; 用户自选的"特效:无"(锁=false)仍被尊重
             overwrite = true;
         }
         if (!hadFx || overwrite) j["window"]["fx_quality"] = fx;
         const int effFx = j["window"].value("fx_quality", fx);
-        j["window"]["fx_hw_insufficient"] = (effFx == 0) && !unlock;
+        // (#2706风主令) 门槛外(性能超过 Intel HD Graphics 520)不写硬件不足锁:
+        // 该级硬件可跑特效, 旧门槛留下的误锁在此解除
+        j["window"]["fx_hw_insufficient"] = (effFx == 0) && !unlock && hwLowEnd;
         writeGpuInfoTo(j);   // (#2354) GPU信息持久化(风主05:02令)
         std::ofstream out(p, std::ios::binary | std::ios::trunc);
         if (out) {
@@ -2586,18 +2597,24 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     {
         int fx = o.fxQuality;
         bool overwrite = (fx >= 0);
-        // (#2678风主令续) 低性能硬件(无显卡/Intel UHD620级集显及相近更低) →
-        // 无特效+硬件性能不足锁, 优先于检测流程值/捕获档/既有值, 无条件覆盖
-        // (旧版判据仅在 fx<0 捕获路径生效, 显式auto(4)绕过=xin实测"安装强制
-        // 开特效"残留真凶; UPLW机恒停高起步=特效跑不动卡顿)。旧#2425兜底并入。
-        if (dx11LowEndGpu()) {
+#ifdef FCC_USE_DX11
+        const bool hwLowEnd = dx11FxLowEndGpu();
+#else
+        const bool hwLowEnd = false;  // GL 构建无 DXGI 分档: 只按安装全程实测档定特效
+#endif
+        // (#2678风主令续/#2706风主令) 特效默认关闭门槛 = 不超过 Intel HD Graphics
+        // 520(含无显卡) → fx=0+硬件性能不足锁, 优先于检测流程值/捕获档/既有值,
+        // 无条件覆盖(旧版判据仅在 fx<0 捕获路径生效, 显式auto(4)绕过=xin实测
+        // "安装强制开特效"残留真凶)。门槛外不关特效: 捕获档取安装全程 aq 收敛值,
+        // 旧 UHD620 级误锁由 writeDefaultFxQuality(hwLowEnd=false) 解除。旧#2425兜底并入。
+        if (hwLowEnd) {
             fx = 0;
             overwrite = true;
         } else if (fx < 0) {
             fx = aq::autoFx();  // 自动模式=收敛档; 固定档=该档
         }
         if (fx < 0 || fx > 4) fx = 4;
-        writeDefaultFxQuality(dir, fx, overwrite, o.fxUnlock);
+        writeDefaultFxQuality(dir, fx, overwrite, o.fxUnlock, hwLowEnd);
     }
 
     // (#11420) 耗时记录将随 TimingFin 落 <dir>\install_timing.bin —
