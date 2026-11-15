@@ -1151,7 +1151,7 @@ void registerEnv() {
     env.registerFloat("weather.cloudDensity",
                       [] { return params().cloudDensity; },
                       [](double v) { params().cloudDensity = (float)v; },
-                      "云密度 0.05~1");
+                       "云密度 0~1");
     env.registerFloat("weather.cloudWind",
                       [] { return params().cloudWind; },
                       [](double v) { params().cloudWind =
