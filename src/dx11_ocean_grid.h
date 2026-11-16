@@ -42,6 +42,8 @@ struct DrawCtx {
                                        // null=布料未激活, shader deformOn=0 不采样)
     ID3D11ShaderResourceView* trailSrv = nullptr;   // #2663 云轨迹交互场 (PS t13;
                                        // null=交互未激活, shader cloudBrushOn=0 不采样)
+    ID3D11ShaderResourceView* shadowSrv = nullptr;  // (#2727帧率) 云影预烘焙 (PS t14;
+                                       // null=未启用, shader shadowTexOn=0 不采样)
     ID3D11SamplerState* sampClamp = nullptr;        // s0/s1 (CLAMP, 同 dx11_ocean)
     ID3D11SamplerState* sampWrap = nullptr;         // PS s2 WRAP+LINEAR (泡沫/fbm场)
     int w = 0, h = 0;
