@@ -181,6 +181,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.isTextMask=layer->isTextMask;
         ls.locked=layer->locked;
         ls.isImported=layer->isImported;
+        ls.adjust=layer->adjust;   // 调色参数随层快照 (需求#2734-6)
         // 动画帧属性+帧级元数据
         ls.isAnimationFrame=layer->isAnimationFrame;
         ls.frameDelay=layer->frameDelay;
@@ -281,6 +282,7 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->isTextMask=ls.isTextMask;
         l->locked=ls.locked;
         l->isImported=ls.isImported;
+        l->adjust=ls.adjust;   // 调色参数恢复 (需求#2734-6)
         // 动画帧属性+帧级元数据
         l->isAnimationFrame=ls.isAnimationFrame;
         l->frameDelay=ls.frameDelay;

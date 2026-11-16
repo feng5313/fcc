@@ -4,6 +4,7 @@
 // ============================================================================
 #include "editor_paint.h"
 #include "editor_history.h"
+#include "editor_ui.h"     // bakeAdjustForEdit (需求#2734-6)
 #include "../i18n.h"
 #include "../curve.h"
 
@@ -863,6 +864,7 @@ bool cutSelection(EditorContext& ctx, ClipboardData& out) {
     auto targets = ctx.collectPaintTargets();   // 未锁定且可见
     if (targets.empty()) return true;           // 复制成功但无可剪切层(全锁定): 只复制
     editorFlushPendingStrokeReadbacks();
+    for (Layer* l : targets) bakeAdjustForEdit(l);   // 调色层先烘焙 (需求#2734-6)
     std::vector<uint8_t> clip;
     buildCanvasClip(ctx, clip);
     for (Layer* l : targets)
@@ -880,6 +882,7 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
     auto targets = ctx.collectPaintTargets();
     if (targets.empty()) return;
     editorFlushPendingStrokeReadbacks();
+    for (Layer* l : targets) bakeAdjustForEdit(l);   // 调色层先烘焙 (需求#2734-6)
     std::vector<uint8_t> cl;
     buildCanvasClip(ctx, cl);
     int cmask = ctx.channelMask();

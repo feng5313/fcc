@@ -80,6 +80,56 @@ struct Selection {
 };
 
 // ============================================================================
+// 调光调色 + 滤镜 参数 (需求#2734-6: 每图层数据, 不再持久化到图片.fcc.json全局节)
+// 编辑模式: 滑块绑定到选中图层的adjust成员, GPU实时渲染;
+// "应用"按钮把参数烘焙为像素直接变化; 随图层元数据持久化
+// ============================================================================
+struct EditorAdjustData {
+    bool hasData = false; // 是否有任何非默认调整
+
+    // HDR
+    float hdr_exposure = 0, hdr_highlight = 0, hdr_shadow = 0;
+    // 亮度/对比度
+    float bc_brightness = 0, bc_contrast = 0;
+    // 色相/饱和度/明度
+    float hsl_hue = 0, hsl_saturation = 0, hsl_lightness = 0;
+    // 色阶
+    float levels_black = 0, levels_white = 255;
+    float levels_gamma = 1.0f;
+    // 色彩平衡
+    float cb_temp = 0, cb_tint = 0;
+    // 滤镜
+    float blur_radius = 0;
+    float sharpen_amount = 0;
+    float noise_amount = 0;
+    float vignette_amount = 0, vignette_size = 1;
+    float film_amount = 0;      // 胶片效果强度 (0=off, 0~1)
+    float vintage_amount = 0;   // 复古效果强度 (0=off, 0~1)
+    float scratch_seed = 0;     // 复古划痕随机种子 (首次应用时生成, 持久化—每图划痕不同且稳定)
+
+    // 美颜
+    float beauty_smooth = 0;     // 磨皮强度 (0=off, 0~1)
+    float beauty_whiten = 0;     // 美白强度 (0=off, 0~1)
+    float beauty_redden = 0;     // 红润强度 (0=off, 0~1)
+    float beauty_sharpen = 0;    // 细节锐化 (0=off, 0~1)
+    float beauty_eye_brighten = 0; // 亮眼 (0=off, 0~1)
+
+    bool isDefault() const {
+        return hdr_exposure==0 && hdr_highlight==0 && hdr_shadow==0 &&
+               bc_brightness==0 && bc_contrast==0 &&
+               hsl_hue==0 && hsl_saturation==0 && hsl_lightness==0 &&
+               levels_black==0 && levels_white==255 && levels_gamma==1.0f &&
+               cb_temp==0 && cb_tint==0 &&
+               blur_radius==0 && sharpen_amount==0 && noise_amount==0 &&
+               vignette_amount==0 &&
+               film_amount==0 && vintage_amount==0 &&
+               beauty_smooth==0 && beauty_whiten==0 && beauty_redden==0 &&
+               beauty_sharpen==0 && beauty_eye_brighten==0;
+    }
+    void reset() { *this = EditorAdjustData{}; }
+};
+
+// ============================================================================
 // 图层: CPU像素缓冲 + GPU纹理句柄
 // ============================================================================
 struct Layer {
@@ -90,6 +140,8 @@ struct Layer {
     uint32_t texHandle = 0;        // render::TexHandle (像素纹理)
     uint32_t maskTexHandle = 0;    // render::TexHandle (eraseMask纹理, GPU擦除用)
     bool texDirty = true;
+    // 每图层调光调色/滤镜/美颜参数 (需求#2734-6, GPU实时+应用烘焙)
+    EditorAdjustData adjust;
     bool maskTexDirty = false;
     // 脏矩形: 标记pixels中已修改的区域, 避免全量纹理上传
     bool dirtyRectValid = false;
@@ -252,55 +304,6 @@ inline void blendOver(uint8_t* dst, const uint8_t* src, float strength, int chan
 }
 
 // ============================================================================
-// 调光调色 + 滤镜 参数 (持久化到 .fcc.json)
-// 看图模式: 从 .fcc.json 加载, 应用到原始图片
-// 编辑模式: 滑块绑定到这些值, 实时应用到0号原图层快照
-// ============================================================================
-struct EditorAdjustData {
-    bool hasData = false; // 是否有任何非默认调整
-    
-    // HDR
-    float hdr_exposure = 0, hdr_highlight = 0, hdr_shadow = 0;
-    // 亮度/对比度
-    float bc_brightness = 0, bc_contrast = 0;
-    // 色相/饱和度/明度
-    float hsl_hue = 0, hsl_saturation = 0, hsl_lightness = 0;
-    // 色阶
-    float levels_black = 0, levels_white = 255;
-    float levels_gamma = 1.0f;
-    // 色彩平衡
-    float cb_temp = 0, cb_tint = 0;
-    // 滤镜
-    float blur_radius = 0;
-    float sharpen_amount = 0;
-    float noise_amount = 0;
-    float vignette_amount = 0, vignette_size = 1;
-    float film_amount = 0;      // 胶片效果强度 (0=off, 0~1)
-    float vintage_amount = 0;   // 复古效果强度 (0=off, 0~1)
-    float scratch_seed = 0;     // 复古划痕随机种子 (首次应用时生成, 持久化—每图划痕不同且稳定)
-
-    // 美颜
-    float beauty_smooth = 0;     // 磨皮强度 (0=off, 0~1)
-    float beauty_whiten = 0;     // 美白强度 (0=off, 0~1)
-    float beauty_redden = 0;     // 红润强度 (0=off, 0~1)
-    float beauty_sharpen = 0;    // 细节锐化 (0=off, 0~1)
-    float beauty_eye_brighten = 0; // 亮眼 (0=off, 0~1)
-
-    bool isDefault() const {
-        return hdr_exposure==0 && hdr_highlight==0 && hdr_shadow==0 &&
-               bc_brightness==0 && bc_contrast==0 &&
-               hsl_hue==0 && hsl_saturation==0 && hsl_lightness==0 &&
-               levels_black==0 && levels_white==255 && levels_gamma==1.0f &&
-               cb_temp==0 && cb_tint==0 &&
-               blur_radius==0 && sharpen_amount==0 && noise_amount==0 &&
-               vignette_amount==0 &&
-               film_amount==0 && vintage_amount==0 &&
-               beauty_smooth==0 && beauty_whiten==0 && beauty_redden==0 &&
-               beauty_sharpen==0 && beauty_eye_brighten==0;
-    }
-    void reset() { *this = EditorAdjustData{}; }
-};
-
 // 画布坐标 → 图层本地坐标 (与compositeLayers/GPU MVP变换数学一致)
 // 变换图层(导入/移动过)直接绘制时必须做此转换; 画布对齐图层(offset=0恒等变换)时=直接平移
 inline void canvasToLayerLocal(const Layer* l, float cx, float cy, float& lx, float& ly) {
@@ -610,11 +613,8 @@ void editorQueueImportPath(const std::string& path);
 // 主线程每帧调用: 最多maxImports个路径出队导入(渐进, 大批量不卡帧)
 void editorDrainImportQueue(int maxImports = 4);
 
-// 调光调色/滤镜 持久化到 .fcc.json
-// 保存当前编辑器的adjustData到图片目录的.fcc.json
-void editorSaveAdjustData();
-// 从.fcc.json加载adjustData(进入编辑器时调用)
-void editorLoadAdjustData();
+// (需求#2734-6) 编辑模式调色参数为图层数据(随图层元数据fcc_adjust持久化),
+// 不再有全局adjustData的.fcc.json读写; 看图模式按路径版本保留
 
 // 预设画笔持久化到.fcc.json (全局, 非按图片隔离)
 struct BrushPreset { float sz,hd,op; int sh; };

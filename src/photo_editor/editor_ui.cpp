@@ -1741,28 +1741,55 @@ static bool iconBtn(EdIcon icon,const char* tip,float size=24.f,bool active=fals
 // 内联面板: 调光调色/滤镜/画布/AI (嵌入工具面板，非独立窗口)
 // ============================================================================
 
-// GPU调光调色 static变量 (文件级, 供cleanupEditorUIResources清理)
-static std::vector<uint8_t> s_adjBaseSnapshot;
-static std::string s_adjBaseSnapshotPath;
-static EditorAdjustData s_adjPrevAdjust;
-static bool s_adjPrevInit = false;
-static render::TexHandle s_adjBaseGpuTex = render::INVALID_TEX;
+// GPU调光调色 每图层状态 (需求#2734-6: 调色参数为图层数据, 多图层各自实时渲染)
+struct AdjLayerState {
+    render::TexHandle baseTex = render::INVALID_TEX; // 基线纹理(调色前原始像素)
+    std::vector<uint8_t> baseSnapshot;               // 原始像素CPU快照
+    int w = 0, h = 0;
+    EditorAdjustData prev;
+    bool prevInit = false;
+    bool gpuDirty = false;   // GPU调色纹理已改, pixels需回读同步
+};
+static std::unordered_map<const Layer*, AdjLayerState> s_adjStates;
+// 共用临时纹理(调色管线中间缓冲, 各层复用, 尺寸不符时重建)
 static render::TexHandle s_adjTempTexA = render::INVALID_TEX;
 static render::TexHandle s_adjTempTexB = render::INVALID_TEX;
-static bool s_adjGpuDirty = false; // GPU纹理已修改, bg->pixels需要回读同步
-static int s_adjBaseW = 0, s_adjBaseH = 0; // 基线快照宽高(w*h等积异形时字节数检查失效)
+static int s_adjTempW = 0, s_adjTempH = 0;
 
-// 调色基线快照失效: 0号层像素被整图修改(旋转/翻转/画布应用)后调用。
-// 清path+销毁基线纹理 → 下帧editorPreRenderAdjust的needRecreateBase成立,
-// 用当前bg->pixels重拍基线 — 否则旧基线经GPU调色管线覆盖bg纹理,
-// compositeLayers内editorSyncGpuPixels回读会把旧内容写回pixels毁掉修改结果。
-static void invalidateAdjustBaseline(){
-    s_adjBaseSnapshotPath.clear();
-    s_adjBaseW = s_adjBaseH = 0;
-    if(render::g_backend && s_adjBaseGpuTex!=render::INVALID_TEX){
-        render::g_backend->destroyTexture(s_adjBaseGpuTex);
-        s_adjBaseGpuTex = render::INVALID_TEX;
+// 调色基线失效: 图层像素被整图修改(旋转/翻转/烘焙/编辑)后调用; nullptr=全部
+// 销毁基线纹理+状态 → 下帧editorPreRenderAdjust按需重建,
+// 否则旧基线经GPU调色管线覆盖纹理, editorSyncGpuPixels回读会把旧内容写回pixels。
+static void invalidateAdjustBaseline(const Layer* only = nullptr){
+    if(only){
+        auto it=s_adjStates.find(only);
+        if(it==s_adjStates.end())return;
+        if(render::g_backend&&it->second.baseTex!=render::INVALID_TEX)
+            render::g_backend->destroyTexture(it->second.baseTex);
+        s_adjStates.erase(it);
+        return;
     }
+    if(render::g_backend)
+        for(auto&kv:s_adjStates)
+            if(kv.second.baseTex!=render::INVALID_TEX)
+                render::g_backend->destroyTexture(kv.second.baseTex);
+    s_adjStates.clear();
+}
+
+// 编辑前烘焙 (需求#2734-6): 图层有实时调色参数时, 把当前GPU调色结果固化到
+// pixels并清除参数 — 编辑(画笔/填充/渐变/文字等)所见即所得, 且笔迹回读不会
+// 把调色像素污染进原始基线。调用方随后的操作负责pushHistorySnapshot。
+void bakeAdjustForEdit(Layer* l){
+    if(!l||l->adjust.isDefault())return;
+    if(render::g_backend){
+        render::TexHandle tex=(render::TexHandle)l->texHandle;
+        if(tex!=render::INVALID_TEX&&!l->texDirty){
+            std::vector<uint8_t> buf((size_t)l->w*l->h*4);
+            render::g_backend->readbackTexture(tex,buf.data(),0,0,l->w,l->h);
+            l->pixels=std::move(buf);
+        }
+    }
+    l->adjust.reset();
+    invalidateAdjustBaseline(l);
 }
 
 // ============================================================================
@@ -1839,7 +1866,6 @@ void editorRotateCanvas90(){
     // 画布尺寸变了: 强制重建GPU调色基线; 且基线快照内容已过时(全图已旋转),
     // 必须清path+销毁基线纹理强制下帧用新pixels重建 — 否则editorPreRenderAdjust
     // 用旧基线覆盖GPU纹理, compositeLayers内editorSyncGpuPixels回读会毁掉旋转结果
-    s_adjPrevInit=false; s_adjGpuDirty=false;
     invalidateAdjustBaseline();
     ctx.markDirty();
     pushHistorySnapshot();
@@ -1896,7 +1922,6 @@ void editorFlipCanvasH(){
     g_viewer.needsUpdate=true;
     // 全图内容已变: 调色基线快照过时, 强制下帧用翻转后pixels重建
     // (同旋转: 否则旧基线经GPU管线覆盖→回读毁掉翻转结果)
-    s_adjPrevInit=false; s_adjGpuDirty=false;
     invalidateAdjustBaseline();
     ctx.markDirty();
     pushHistorySnapshot();
@@ -1904,180 +1929,161 @@ void editorFlipCanvasH(){
     dbgPrint("[editor#2274] 水平翻转: %dx%d layers=%zu\n",cw,ch,ctx.layers.size());
 }
 
-// 滤镜"应用"按钮: 当前滤镜效果经GPU烘焙到0号层像素, 滤镜参数恢复默认并持久化。
-// 调光调色/美颜保持非破坏性(参数不动); 烘焙pass调光调色置零 → 结果=纯滤镜效果,
-// 与预览管线同一shader/顺序, 烘焙后视觉不变(滤镜成为像素一部分)。
+// ── 烘焙辅助 (需求#2734-6: 多图层) ──
+// 确保共用临时纹理尺寸匹配(不符时重建)
+static bool ensureAdjTemps(int w, int h) {
+    if (!render::g_backend) return false;
+    if (s_adjTempTexA != render::INVALID_TEX && s_adjTempTexB != render::INVALID_TEX &&
+        s_adjTempW == w && s_adjTempH == h) return true;
+    if (s_adjTempTexA != render::INVALID_TEX) render::g_backend->destroyTexture(s_adjTempTexA);
+    if (s_adjTempTexB != render::INVALID_TEX) render::g_backend->destroyTexture(s_adjTempTexB);
+    s_adjTempTexA = render::g_backend->createStagingTexture(w, h);
+    s_adjTempTexB = render::g_backend->createStagingTexture(w, h);
+    s_adjTempW = w; s_adjTempH = h;
+    return s_adjTempTexA != render::INVALID_TEX && s_adjTempTexB != render::INVALID_TEX;
+}
+// 烘焙源: 图层基线有效且pixels未被直接修改(texDirty) → 基线纹理;
+// 否则用pixels上传tempA (与预览管线一致, 只烘焙对应组、不重复其他组效果)
+static render::TexHandle bakeSrcTex(Layer* l) {
+    auto it = s_adjStates.find(l);
+    render::TexHandle src = (it != s_adjStates.end()) ? it->second.baseTex : render::INVALID_TEX;
+    if (l->texDirty || src == render::INVALID_TEX) {
+        render::g_backend->updateTextureSubData(s_adjTempTexA, l->pixels.data(), 0, 0, l->w, l->h);
+        return s_adjTempTexA;
+    }
+    return src;
+}
+
+// 滤镜"应用"按钮 (需求#2734-6): 选中未锁定像素图层的滤镜效果经GPU烘焙到各自像素,
+// 滤镜参数恢复默认。调光调色/美颜保持非破坏性(参数不动); 烘焙pass调光调色置零。
 void editorBakeFilters(){
     auto&ctx=editorCtx();
-    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
-    if(!bg||!render::g_backend||bg->w<=0||bg->h<=0) return;
-    auto&a=ctx.adjustData;
-    int w=bg->w,h=bg->h;
-    bool hasBlur=a.blur_radius>0.5f;
-    bool hasFx=hasBlur||a.sharpen_amount>0.001f||a.noise_amount>0.001f||
-        a.vignette_amount>0.001f||a.film_amount>0.001f||a.vintage_amount>0.001f;
-    if(!hasFx) return; // 无滤镜变更: no-op
-
-    if(s_adjTempTexA==render::INVALID_TEX) s_adjTempTexA=render::g_backend->createStagingTexture(w,h);
-    if(s_adjTempTexB==render::INVALID_TEX) s_adjTempTexB=render::g_backend->createStagingTexture(w,h);
-    if(s_adjTempTexA==render::INVALID_TEX||s_adjTempTexB==render::INVALID_TEX) return;
-
-    // 烘焙源: 0号层像素被直接修改过(texDirty, 如填充)时基线过期 → 用pixels上传;
-    // 否则用调色基线纹理(未应用滤镜的原始像素, 保证只烘焙滤镜、不重复调光调色)
-    render::TexHandle src=s_adjBaseGpuTex;
-    if(bg->texDirty||src==render::INVALID_TEX){
-        render::g_backend->updateTextureSubData(s_adjTempTexA,bg->pixels.data(),0,0,w,h);
-        src=s_adjTempTexA;
+    auto targets=ctx.collectPaintTargets();
+    bool any=false;
+    for(Layer*bg:targets){
+        if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
+        auto&a=bg->adjust;
+        int w=bg->w,h=bg->h;
+        bool hasBlur=a.blur_radius>0.5f;
+        bool hasFx=hasBlur||a.sharpen_amount>0.001f||a.noise_amount>0.001f||
+            a.vignette_amount>0.001f||a.film_amount>0.001f||a.vintage_amount>0.001f;
+        if(!hasFx) continue;   // 该层无滤镜变更: 跳过
+        if(!ensureAdjTemps(w,h)) return;
+        render::TexHandle src=bakeSrcTex(bg);
+        if(hasBlur){
+            render::g_backend->applyBlurPass(src,s_adjTempTexB,w,h,a.blur_radius,0);
+            render::g_backend->applyBlurPass(s_adjTempTexB,s_adjTempTexA,w,h,a.blur_radius,1);
+            src=s_adjTempTexA;
+        }
+        render::Backend::AdjustParams ap={};
+        ap.sharpenAmount=a.sharpen_amount;
+        ap.noiseAmount=a.noise_amount;
+        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+        ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
+        ap.scratchSeed=a.scratch_seed;
+        ap.imgW=(float)w; ap.imgH=(float)h;
+        render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
+        render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
+        a.blur_radius=0; a.sharpen_amount=0; a.noise_amount=0;
+        a.vignette_amount=0; a.vignette_size=1;
+        a.film_amount=0; a.vintage_amount=0;
+        a.hasData=!a.isDefault();
+        invalidateAdjustBaseline(bg);
+        bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+        any=true;
     }
-    // GPU烘焙: 可选模糊pass + 滤镜pass(调光调色参数全零), dst=tempTexB
-    if(hasBlur){
-        render::g_backend->applyBlurPass(src,s_adjTempTexB,w,h,a.blur_radius,0);
-        render::g_backend->applyBlurPass(s_adjTempTexB,s_adjTempTexA,w,h,a.blur_radius,1);
-        src=s_adjTempTexA;
-    }
-    render::Backend::AdjustParams ap={};
-    ap.sharpenAmount=a.sharpen_amount;
-    ap.noiseAmount=a.noise_amount;
-    ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
-    ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
-    ap.scratchSeed=a.scratch_seed;
-    ap.imgW=(float)w; ap.imgH=(float)h;
-    render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
-    render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
-
-    // 滤镜恢复默认 + 持久化
-    a.blur_radius=0; a.sharpen_amount=0; a.noise_amount=0;
-    a.vignette_amount=0; a.vignette_size=1;
-    a.film_amount=0; a.vintage_amount=0;
-    a.hasData=!a.isDefault();
-
-    // 像素已烘焙: 基线快照过时, 强制下帧用新pixels重建
-    // (同旋转/翻转: 否则旧基线经GPU管线覆盖bgTex→回读毁掉烘焙结果)
-    s_adjPrevInit=false; s_adjGpuDirty=false;
-    invalidateAdjustBaseline();
-    bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+    if(!any) return;
     ctx.markDirty();
     pushHistorySnapshot();
-    editorSaveAdjustData();
     g_viewer.needsUpdate=true;
     g_viewer.showToast(_("滤镜已应用"));
-    dbgPrint("[editor#2275] 滤镜应用: 烘焙到像素 %dx%d, 滤镜恢复默认\n",w,h);
 }
 
-// 调光调色"应用"按钮 (#2618): 当前调光调色效果经GPU烘焙到0号层像素,
-// 调光调色参数恢复默认并持久化。滤镜/美颜保持非破坏性(参数不动);
-// 烘焙pass滤镜参数全零 → 结果=纯调光调色效果。调光调色位于adjust shader
-// 首段(先于滤镜/美颜) → 无滤镜/美颜时烘焙后视觉不变(效果成为像素一部分)。
+// 调光调色"应用"按钮 (需求#2734-6): 选中未锁定像素图层的调光调色效果烘焙到各自像素。
 void editorBakeTone(){
     auto&ctx=editorCtx();
-    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
-    if(!bg||!render::g_backend||bg->w<=0||bg->h<=0) return;
-    auto&a=ctx.adjustData;
-    int w=bg->w,h=bg->h;
-    bool hasTone=a.hdr_exposure!=0||a.hdr_highlight!=0||a.hdr_shadow!=0||
-        a.bc_brightness!=0||a.bc_contrast!=0||
-        a.hsl_hue!=0||a.hsl_saturation!=0||a.hsl_lightness!=0||
-        a.levels_black!=0||a.levels_white!=255||a.levels_gamma!=1.0f||
-        a.cb_temp!=0||a.cb_tint!=0;
-    if(!hasTone) return; // 无调光调色变更: no-op
-
-    if(s_adjTempTexA==render::INVALID_TEX) s_adjTempTexA=render::g_backend->createStagingTexture(w,h);
-    if(s_adjTempTexB==render::INVALID_TEX) s_adjTempTexB=render::g_backend->createStagingTexture(w,h);
-    if(s_adjTempTexA==render::INVALID_TEX||s_adjTempTexB==render::INVALID_TEX) return;
-
-    // 烘焙源: 同滤镜烘焙(0号层像素被直接修改过时基线过期 → 用pixels上传)
-    render::TexHandle src=s_adjBaseGpuTex;
-    if(bg->texDirty||src==render::INVALID_TEX){
-        render::g_backend->updateTextureSubData(s_adjTempTexA,bg->pixels.data(),0,0,w,h);
-        src=s_adjTempTexA;
+    auto targets=ctx.collectPaintTargets();
+    bool any=false;
+    for(Layer*bg:targets){
+        if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
+        auto&a=bg->adjust;
+        int w=bg->w,h=bg->h;
+        bool hasTone=a.hdr_exposure!=0||a.hdr_highlight!=0||a.hdr_shadow!=0||
+            a.bc_brightness!=0||a.bc_contrast!=0||
+            a.hsl_hue!=0||a.hsl_saturation!=0||a.hsl_lightness!=0||
+            a.levels_black!=0||a.levels_white!=255||a.levels_gamma!=1.0f||
+            a.cb_temp!=0||a.cb_tint!=0;
+        if(!hasTone) continue;
+        if(!ensureAdjTemps(w,h)) return;
+        render::TexHandle src=bakeSrcTex(bg);
+        render::Backend::AdjustParams ap={};
+        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
+        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
+        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
+        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
+        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
+        ap.imgW=(float)w; ap.imgH=(float)h;
+        render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
+        render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
+        a.hdr_exposure=0; a.hdr_highlight=0; a.hdr_shadow=0;
+        a.bc_brightness=0; a.bc_contrast=0;
+        a.hsl_hue=0; a.hsl_saturation=0; a.hsl_lightness=0;
+        a.levels_black=0; a.levels_white=255; a.levels_gamma=1.0f;
+        a.cb_temp=0; a.cb_tint=0;
+        a.hasData=!a.isDefault();
+        invalidateAdjustBaseline(bg);
+        bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+        any=true;
     }
-    // GPU烘焙: 调光调色pass(滤镜参数全零), dst=tempTexB(与src无别名)
-    render::Backend::AdjustParams ap={};
-    ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
-    ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
-    ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
-    ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
-    ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
-    ap.imgW=(float)w; ap.imgH=(float)h;
-    render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
-    render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
-
-    // 调光调色恢复默认 + 持久化
-    a.hdr_exposure=0; a.hdr_highlight=0; a.hdr_shadow=0;
-    a.bc_brightness=0; a.bc_contrast=0;
-    a.hsl_hue=0; a.hsl_saturation=0; a.hsl_lightness=0;
-    a.levels_black=0; a.levels_white=255; a.levels_gamma=1.0f;
-    a.cb_temp=0; a.cb_tint=0;
-    a.hasData=!a.isDefault();
-
-    // 像素已烘焙: 基线快照过时, 强制下帧用新pixels重建(同滤镜烘焙)
-    s_adjPrevInit=false; s_adjGpuDirty=false;
-    invalidateAdjustBaseline();
-    bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+    if(!any) return;
     ctx.markDirty();
     pushHistorySnapshot();
-    editorSaveAdjustData();
     g_viewer.needsUpdate=true;
     g_viewer.showToast(_("调光调色已应用"));
-    dbgPrint("[editor#2618] 调光调色应用: 烘焙到像素 %dx%d, 调光调色恢复默认\n",w,h);
 }
 
-// 美颜"应用"按钮 (#2618): 当前美颜效果经GPU烘焙到0号层像素,
-// 美颜参数恢复默认并持久化。调光调色/滤镜保持非破坏性(参数不动);
-// 烘焙pass仅美颜两段(磨皮bilateral+美颜调色), 与预览管线同一shader/顺序。
+// 美颜"应用"按钮 (需求#2734-6): 选中未锁定像素图层的美颜效果烘焙到各自像素。
 void editorBakeBeauty(){
     auto&ctx=editorCtx();
-    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
-    if(!bg||!render::g_backend||bg->w<=0||bg->h<=0) return;
-    auto&a=ctx.adjustData;
-    int w=bg->w,h=bg->h;
-    bool hasFx=a.beauty_smooth>0.001f||a.beauty_whiten>0.001f||
-        a.beauty_redden>0.001f||a.beauty_sharpen>0.001f||a.beauty_eye_brighten>0.001f;
-    if(!hasFx) return; // 无美颜变更: no-op
-
-    if(s_adjTempTexA==render::INVALID_TEX) s_adjTempTexA=render::g_backend->createStagingTexture(w,h);
-    if(s_adjTempTexB==render::INVALID_TEX) s_adjTempTexB=render::g_backend->createStagingTexture(w,h);
-    if(s_adjTempTexA==render::INVALID_TEX||s_adjTempTexB==render::INVALID_TEX) return;
-
-    // 烘焙源: 同滤镜烘焙(0号层像素被直接修改过时基线过期 → 用pixels上传)
-    render::TexHandle src=s_adjBaseGpuTex;
-    if(bg->texDirty||src==render::INVALID_TEX){
-        render::g_backend->updateTextureSubData(s_adjTempTexA,bg->pixels.data(),0,0,w,h);
-        src=s_adjTempTexA;
+    auto targets=ctx.collectPaintTargets();
+    bool any=false;
+    for(Layer*bg:targets){
+        if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
+        auto&a=bg->adjust;
+        int w=bg->w,h=bg->h;
+        bool hasFx=a.beauty_smooth>0.001f||a.beauty_whiten>0.001f||
+            a.beauty_redden>0.001f||a.beauty_sharpen>0.001f||a.beauty_eye_brighten>0.001f;
+        if(!hasFx) continue;
+        if(!ensureAdjTemps(w,h)) return;
+        render::TexHandle src=bakeSrcTex(bg);
+        if(a.beauty_smooth>0.001f){
+            render::g_backend->applyBeautySmooth(src,s_adjTempTexB,w,h,a.beauty_smooth);
+            src=s_adjTempTexB;
+        }
+        render::Backend::BeautyParams bp={};
+        bp.smooth=a.beauty_smooth;
+        bp.whiten=a.beauty_whiten;
+        bp.redden=a.beauty_redden;
+        bp.sharpen=a.beauty_sharpen;
+        bp.eyeBrighten=a.beauty_eye_brighten;
+        bp.imgW=(float)w; bp.imgH=(float)h;
+        render::TexHandle dst=(src==s_adjTempTexB)?s_adjTempTexA:s_adjTempTexB;
+        render::g_backend->applyBeautyAdjust(src,dst,w,h,bp);
+        render::g_backend->readbackTexture(dst,bg->pixels.data(),0,0,w,h);
+        a.beauty_smooth=0; a.beauty_whiten=0; a.beauty_redden=0;
+        a.beauty_sharpen=0; a.beauty_eye_brighten=0;
+        a.hasData=!a.isDefault();
+        invalidateAdjustBaseline(bg);
+        bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+        any=true;
     }
-    // GPU烘焙: 可选磨皮bilateral(src→tempB) + 美颜调色 → 最终dst
-    // (磨皮后src=tempB → dst用tempA; 否则dst=tempB, 避免与src别名)
-    if(a.beauty_smooth>0.001f){
-        render::g_backend->applyBeautySmooth(src,s_adjTempTexB,w,h,a.beauty_smooth);
-        src=s_adjTempTexB;
-    }
-    render::Backend::BeautyParams bp={};
-    bp.smooth=a.beauty_smooth;
-    bp.whiten=a.beauty_whiten;
-    bp.redden=a.beauty_redden;
-    bp.sharpen=a.beauty_sharpen;
-    bp.eyeBrighten=a.beauty_eye_brighten;
-    bp.imgW=(float)w; bp.imgH=(float)h;
-    render::TexHandle dst=(src==s_adjTempTexB)?s_adjTempTexA:s_adjTempTexB;
-    render::g_backend->applyBeautyAdjust(src,dst,w,h,bp);
-    render::g_backend->readbackTexture(dst,bg->pixels.data(),0,0,w,h);
-
-    // 美颜恢复默认 + 持久化
-    a.beauty_smooth=0; a.beauty_whiten=0; a.beauty_redden=0;
-    a.beauty_sharpen=0; a.beauty_eye_brighten=0;
-    a.hasData=!a.isDefault();
-
-    // 像素已烘焙: 基线快照过时, 强制下帧用新pixels重建(同滤镜烘焙)
-    s_adjPrevInit=false; s_adjGpuDirty=false;
-    invalidateAdjustBaseline();
-    bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
+    if(!any) return;
     ctx.markDirty();
     pushHistorySnapshot();
-    editorSaveAdjustData();
     g_viewer.needsUpdate=true;
     g_viewer.showToast(_("美颜已应用"));
-    dbgPrint("[editor#2618] 美颜应用: 烘焙到像素 %dx%d, 美颜恢复默认\n",w,h);
 }
+
 
 // ============================================================================
 // 元数据条目编辑辅助 (导入/导出/编辑缓冲)
@@ -2521,7 +2527,6 @@ int editorApplyCanvasResize(int nw,int nh,bool scaleOriginal,int anchorCol,int a
     ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);
     g_viewer.needsUpdate=true;
     // 画布像素变了但GPU调色基线还是旧尺寸 — 强制下帧重建基线
-    s_adjPrevInit=false; s_adjGpuDirty=false;
     ctx2.markDirty();
     pushHistorySnapshot();
     g_viewer.showToast(std::string(_("画布已应用: ")) + std::to_string(oldW) + "x" + std::to_string(oldH) + " → " + std::to_string(nw) + "x" + std::to_string(nh));
@@ -2536,10 +2541,35 @@ static void renderInlinePanels(){
     // GPU调光调色 pipeline 已移到 editorPreRenderAdjust() (在GPU渲染前调用)
     // 此处仅负责UI控件渲染
 
-    // 调光调色/滤镜/美颜: 与图片参数面板共用渲染 (变化时强制GPU调色重同步)
-    renderToneSection(ctx.adjustData,[&](){ s_adjPrevInit = false; });
-    renderFilterSection(ctx.adjustData,[&](){ s_adjPrevInit = false; });
-    renderBeautySection(ctx.adjustData,[&](){ s_adjPrevInit = false; });
+    // 调光调色/滤镜/美颜 (需求#2734-6): 参数为图层数据, 绑定到选中的未锁定像素图层
+    // 显示值取首个选中层; 修改写入选中的所有图层; 释放鼠标时一次undo快照
+    static bool s_adjUITouched=false;
+    {
+        auto adjTargets=ctx.collectPaintTargets();
+        if(!adjTargets.empty()){
+            ctx.adjustData=adjTargets[0]->adjust;
+            auto applyAdj=[&](){
+                for(Layer*tl:adjTargets){
+                    tl->adjust=ctx.adjustData;
+                    tl->adjust.hasData=!ctx.adjustData.isDefault();
+                }
+                s_adjUITouched=true;
+            };
+            renderToneSection(ctx.adjustData,applyAdj);
+            renderFilterSection(ctx.adjustData,applyAdj);
+            renderBeautySection(ctx.adjustData,applyAdj);
+        } else {
+            // 无选中像素图层: 控件渲染但修改不落地
+            renderToneSection(ctx.adjustData,[&](){});
+            renderFilterSection(ctx.adjustData,[&](){});
+            renderBeautySection(ctx.adjustData,[&](){});
+        }
+        // 滑块编辑会话结束(释放鼠标)→一次undo快照 (需求#2734-11)
+        if(s_adjUITouched&&ImGui::IsMouseReleased(ImGuiMouseButton_Left)){
+            s_adjUITouched=false;
+            pushHistorySnapshot();
+        }
+    }
     // GPU调光调色已移到 editorPreRenderAdjust() (在GPU渲染前调用)
     // ── 画布设置 ──
     if(ImGui::CollapsingHeader(_("画布设置"))){
@@ -4573,6 +4603,7 @@ void editorDeleteSelection(){
     auto targets=ctx.collectPaintTargets();
     if(targets.empty())return;
     editorFlushPendingStrokeReadbacks();
+    for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
     std::vector<uint8_t> clip;
     buildCanvasClip(ctx,clip);
     for(Layer*l:targets)
@@ -5203,6 +5234,7 @@ static void handleCanvasInteraction(){
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
                 s_paint.gpuLayers=ctx.collectPaintTargets();
+                for(Layer*tl:s_paint.gpuLayers)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
                 std::vector<uint8_t> range;
                 ctx.computeRangeMask(range);
                 s_paint.clipTex=getRangeClipTexture(ctx,range);
@@ -5250,6 +5282,7 @@ static void handleCanvasInteraction(){
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
                 s_paint.gpuLayers=ctx.collectPaintTargets();
+                for(Layer*tl:s_paint.gpuLayers)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
                 std::vector<uint8_t> range;
                 ctx.computeRangeMask(range);
                 s_paint.clipTex=getRangeClipTexture(ctx,range);
@@ -5290,6 +5323,7 @@ static void handleCanvasInteraction(){
         if(lClick&&inCanvas){
             auto targets=ctx.collectPaintTargets();
             if(!targets.empty()){
+                for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
                 std::vector<uint8_t> range;
                 ctx.computeRangeMask(range);
                 Selection clipSel=buildClipSelection(ctx,range);
@@ -5310,6 +5344,7 @@ static void handleCanvasInteraction(){
             // 多图层直接渐变(需求#2734-4): 选中且未锁定的所有像素图层, 范围∩选区限制
             auto targets=ctx.collectPaintTargets();
             if(!targets.empty()){
+                for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
                 std::vector<uint8_t> range;
                 ctx.computeRangeMask(range);
                 uint64_t grp=++s_strokeGroupCtr;   // N层一笔=一次undo
@@ -5468,6 +5503,7 @@ static void handleCanvasInteraction(){
         if(lClick&&inCanvas&&!ctx.textParams.text.empty()){
             auto targets=ctx.collectPaintTargets();
             if(!targets.empty()){
+                for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
                 std::vector<uint8_t> range;
                 ctx.computeRangeMask(range);
                 Selection clipSel=buildClipSelection(ctx,range);
@@ -5830,189 +5866,158 @@ void editorResetInteractionState(){
 
 // GPU调光调色: 在renderEditorLayers之前调用
 // 确保bg层GPU纹理已应用当前调色参数, 参数变化时持久化到fcc.json
+// GPU实时调色 (需求#2734-6): 遍历所有有调色参数的图层, 各自维护基线纹理并渲染
+// 参数来源=图层数据l->adjust(不再用全局ctx.adjustData), 不持久化到fcc.json
 void editorPreRenderAdjust(){
     auto&ctx=editorCtx();
-    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
-    if(!bg||bg->w<=0||bg->h<=0) return;
     if(!render::g_backend) return;
-
-    // (#2678风主令·进入即时) 底图为GPU画布纹理(全量补齐在飞期)、无CPU像素基线：
-    // 跳过调色 pipeline，否则会覆盖已 blit 上屏的画布内容；补齐完成后自动应用
-    if(bg->pixels.empty()) return;
-
-    // (#2678) 默认参数直通: 参数全默认时GPU纹理即正确内容(基线/画布均为原始
-    // 像素), 跳过调色pipeline — 否则每次进入白跑一遍全画布GPU pass并武装
-    // s_adjGpuDirty → 后续备份/合成触发全画布回读, UHD620实测Map阻塞
-    // 1.2~1.5s主线程冻结(auto-backup SLOW ui=1248/1459ms铁证)。
-    if(ctx.adjustData.isDefault()) {
-        if(!s_adjPrevInit) { s_adjPrevAdjust = ctx.adjustData; s_adjPrevInit = true; return; }
-        if(s_adjPrevAdjust.isDefault()) return;   // 稳态默认: 无事可做
-        // 非默认→默认恢复: 继续走管线回写基线
+    // 清理已删除图层的悬挂状态
+    for(auto it=s_adjStates.begin();it!=s_adjStates.end();){
+        bool alive=false;
+        for(auto&l:ctx.layers) if(l.get()==it->first){alive=true;break;}
+        if(!alive){
+            if(it->second.baseTex!=render::INVALID_TEX)
+                render::g_backend->destroyTexture(it->second.baseTex);
+            it=s_adjStates.erase(it);
+        } else ++it;
     }
-
-    int w=bg->w, h=bg->h;
-
-    // 基线GPU纹理: 首次或图片切换时从bg->pixels创建
-    // 画布尺寸变化(画布设置应用/裁剪)也必须重建 — 否则旧尺寸基线纹理
-    // 会以全屏quad拉伸绘制到新尺寸bgTex, 把用户重采样结果覆盖回旧内容(应用无反应)
-    bool needRecreateBase = (s_adjBaseGpuTex==render::INVALID_TEX) ||
-        (s_adjBaseSnapshotPath != ctx.sourceImagePath) ||
-        s_adjBaseW != w || s_adjBaseH != h; // 精确宽高比较: w*h等积异形(如64x48↔48x64旋转)字节数相同
-    if(needRecreateBase) {
-        if(s_adjBaseGpuTex!=render::INVALID_TEX)
-            dbgPrint("[editor#1622] 调色基线重建: 新基线=%dx%d (path=%s)\n",
-                     w,h,ctx.sourceImagePath.c_str());
-        // 保存原始像素快照 (供gpuPaintEnd回读时恢复)
-        s_adjBaseSnapshot = bg->pixels;
-        s_adjBaseSnapshotPath = ctx.sourceImagePath;
-        s_adjBaseW = w; s_adjBaseH = h;
-        // 销毁旧纹理
-        if(s_adjBaseGpuTex != render::INVALID_TEX) {
-            render::g_backend->destroyTexture(s_adjBaseGpuTex);
-            s_adjBaseGpuTex = render::INVALID_TEX;
+    bool anyRendered=false;
+    for(auto&layer:ctx.layers){
+        Layer*bg=layer.get();
+        if(!bg||bg->w<=0||bg->h<=0||bg->isMaskLayer||bg->isCurveLayer) continue;
+        if(bg->pixels.empty()) continue;
+        auto&a=bg->adjust;
+        AdjLayerState&st=s_adjStates[bg];
+        // (#2678) 默认参数直通: 参数全默认时GPU纹理即正确内容, 跳过pipeline
+        if(a.isDefault()) {
+            if(!st.prevInit) { st.prev=a; st.prevInit=true; continue; }
+            if(st.prev.isDefault()) continue;   // 稳态默认: 无事可做
+            // 非默认→默认恢复: 继续走管线回写基线
         }
-        // 创建base GPU纹理 (原始像素)
-        s_adjBaseGpuTex = render::g_backend->createStagingTexture(w, h);
-        if(s_adjBaseGpuTex == render::INVALID_TEX) return;
-        // 上传原始像素
-        render::g_backend->updateTextureSubData(s_adjBaseGpuTex, s_adjBaseSnapshot.data(), 0, 0, w, h);
-        s_adjPrevInit = false;
-    }
-
-    // 检测参数是否变化
-    bool changed = !s_adjPrevInit;
-    if(!changed) {
-        auto& a = ctx.adjustData;
-        auto& p = s_adjPrevAdjust;
-        changed = a.hdr_exposure!=p.hdr_exposure || a.hdr_highlight!=p.hdr_highlight || a.hdr_shadow!=p.hdr_shadow ||
-            a.bc_brightness!=p.bc_brightness || a.bc_contrast!=p.bc_contrast ||
-            a.hsl_hue!=p.hsl_hue || a.hsl_saturation!=p.hsl_saturation || a.hsl_lightness!=p.hsl_lightness ||
-            a.levels_black!=p.levels_black || a.levels_white!=p.levels_white || a.levels_gamma!=p.levels_gamma ||
-            a.cb_temp!=p.cb_temp || a.cb_tint!=p.cb_tint ||
-            a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
-            a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size ||
-            a.film_amount!=p.film_amount || a.vintage_amount!=p.vintage_amount ||
-            a.scratch_seed!=p.scratch_seed ||
-            a.beauty_smooth!=p.beauty_smooth || a.beauty_whiten!=p.beauty_whiten ||
-            a.beauty_redden!=p.beauty_redden || a.beauty_sharpen!=p.beauty_sharpen ||
-            a.beauty_eye_brighten!=p.beauty_eye_brighten;
-    }
-    // 如果bg->texDirty为true (uploadTexture会覆盖GPU纹理), 必须重新调色
-    // 否则renderEditorLayers会用bg->pixels(原始像素)覆盖调色结果
-    if(bg->texDirty) changed = true;
-    if(!changed) return;
-
-    // 创建/重建临时纹理 (与base同尺寸, 支持RT)
-    if(s_adjTempTexA==render::INVALID_TEX) {
-        s_adjTempTexA = render::g_backend->createStagingTexture(w, h);
-    }
-    if(s_adjTempTexB==render::INVALID_TEX) {
-        s_adjTempTexB = render::g_backend->createStagingTexture(w, h);
-    }
-
-    auto& a = ctx.adjustData;
-    // 复古划痕随机种子: 首次应用复古效果时生成并随参数持久化(每图划痕不同, 会话间稳定)
-    if (a.vintage_amount > 0.001f && a.scratch_seed <= 0.0f) {
-        ensureVintageScratchSeed(a);
-        editorSaveAdjustData();
-    }
-    bool hasBlur = a.blur_radius > 0.5f;
-    bool hasBeautySmooth = a.beauty_smooth > 0.001f;
-    bool hasBeautyAdjust = (a.beauty_whiten > 0.001f || a.beauty_redden > 0.001f ||
-                             a.beauty_sharpen > 0.001f || a.beauty_eye_brighten > 0.001f);
-    bool hasBeauty = hasBeautySmooth || hasBeautyAdjust;
-
-    // GPU调色pipeline (含美颜):
-    // 1. [可选]模糊: base → blurH → tempA → blurV → tempB
-    // 2. 调色: src → adjust → (hasBeauty ? tempA : bgTex)
-    // 3. [可选]美颜磨皮: tempA → beautySmooth → tempB
-    // 4. [可选]美颜调色: src → beautyAdjust → bgTex
-
-    render::TexHandle bgTex = (render::TexHandle)bg->texHandle;
-    if(bgTex == render::INVALID_TEX) {
-        bg->uploadTexture();
-        bgTex = (render::TexHandle)bg->texHandle;
-        if(bgTex == render::INVALID_TEX) return;
-    }
-
-    // AdjustParams 公共参数组装
-    auto fillAdjustParams = [&]() {
-        render::Backend::AdjustParams ap = {};
-        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
-        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
-        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
-        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
-        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
-        ap.sharpenAmount=a.sharpen_amount;
-        ap.noiseAmount=a.noise_amount;
-        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
-        ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
-        ap.scratchSeed=a.scratch_seed;
-        ap.imgW=(float)w; ap.imgH=(float)h;
-        return ap;
-    };
-
-    // Step 1: 可选模糊 → src指向模糊结果或base
-    render::TexHandle src = s_adjBaseGpuTex;
-    if(hasBlur) {
-        render::g_backend->applyBlurPass(s_adjBaseGpuTex, s_adjTempTexA, w, h, a.blur_radius, 0);
-        render::g_backend->applyBlurPass(s_adjTempTexA, s_adjTempTexB, w, h, a.blur_radius, 1);
-        src = s_adjTempTexB;
-    }
-
-    // Step 2: 调色 → 如果有美颜, 输出到tempA; 否则直接输出到bgTex
-    render::TexHandle adjustDst = hasBeauty ? s_adjTempTexA : bgTex;
-    render::g_backend->applyAdjustments(src, adjustDst, w, h, fillAdjustParams());
-
-    // Step 3+4: 美颜处理 (如果有)
-    if(hasBeauty) {
-        render::TexHandle beautySrc = s_adjTempTexA;
-        // 美颜磨皮: bilateral filter (tempA → tempB)
-        if(hasBeautySmooth) {
-            render::g_backend->applyBeautySmooth(s_adjTempTexA, s_adjTempTexB, w, h, a.beauty_smooth);
-            beautySrc = s_adjTempTexB;
+        int w=bg->w,h=bg->h;
+        // 基线GPU纹理: 首次或尺寸变化时从pixels重建 (每图层独立基线)
+        bool needRecreateBase=(st.baseTex==render::INVALID_TEX)||st.w!=w||st.h!=h;
+        if(needRecreateBase){
+            st.baseSnapshot=bg->pixels;   // 原始像素快照
+            st.w=w; st.h=h;
+            if(st.baseTex!=render::INVALID_TEX)
+                render::g_backend->destroyTexture(st.baseTex);
+            st.baseTex=render::g_backend->createStagingTexture(w,h);
+            if(st.baseTex==render::INVALID_TEX) continue;
+            render::g_backend->updateTextureSubData(st.baseTex,st.baseSnapshot.data(),0,0,w,h);
+            st.prevInit=false;
         }
-        // 美颜调色: 美白/红润/锐化/亮眼 → bgTex
-        render::Backend::BeautyParams bp = {};
-        bp.smooth = a.beauty_smooth;
-        bp.whiten = a.beauty_whiten;
-        bp.redden = a.beauty_redden;
-        bp.sharpen = a.beauty_sharpen;
-        bp.eyeBrighten = a.beauty_eye_brighten;
-        bp.imgW = (float)w; bp.imgH = (float)h;
-        render::g_backend->applyBeautyAdjust(beautySrc, bgTex, w, h, bp);
+        // 检测参数是否变化
+        bool changed=!st.prevInit;
+        if(!changed){
+            auto& p=st.prev;
+            changed=a.hdr_exposure!=p.hdr_exposure||a.hdr_highlight!=p.hdr_highlight||a.hdr_shadow!=p.hdr_shadow||
+                a.bc_brightness!=p.bc_brightness||a.bc_contrast!=p.bc_contrast||
+                a.hsl_hue!=p.hsl_hue||a.hsl_saturation!=p.hsl_saturation||a.hsl_lightness!=p.hsl_lightness||
+                a.levels_black!=p.levels_black||a.levels_white!=p.levels_white||a.levels_gamma!=p.levels_gamma||
+                a.cb_temp!=p.cb_temp||a.cb_tint!=p.cb_tint||
+                a.blur_radius!=p.blur_radius||a.sharpen_amount!=p.sharpen_amount||
+                a.noise_amount!=p.noise_amount||a.vignette_amount!=p.vignette_amount||a.vignette_size!=p.vignette_size||
+                a.film_amount!=p.film_amount||a.vintage_amount!=p.vintage_amount||
+                a.scratch_seed!=p.scratch_seed||
+                a.beauty_smooth!=p.beauty_smooth||a.beauty_whiten!=p.beauty_whiten||
+                a.beauty_redden!=p.beauty_redden||a.beauty_sharpen!=p.beauty_sharpen||
+                a.beauty_eye_brighten!=p.beauty_eye_brighten;
+        }
+        // texDirty(上传会覆盖GPU纹理)时必须重新调色
+        if(bg->texDirty) changed=true;
+        if(!changed) continue;
+        if(!ensureAdjTemps(w,h)) continue;
+
+        // 复古划痕种子: 首次应用时生成(随图层数据持久化)
+        if(a.vintage_amount>0.001f&&a.scratch_seed<=0.0f)
+            ensureVintageScratchSeed(a);
+        bool hasBlur=a.blur_radius>0.5f;
+        bool hasBeautySmooth=a.beauty_smooth>0.001f;
+        bool hasBeautyAdjust=(a.beauty_whiten>0.001f||a.beauty_redden>0.001f||
+                              a.beauty_sharpen>0.001f||a.beauty_eye_brighten>0.001f);
+        bool hasBeauty=hasBeautySmooth||hasBeautyAdjust;
+
+        render::TexHandle bgTex=(render::TexHandle)bg->texHandle;
+        if(bgTex==render::INVALID_TEX){
+            bg->uploadTexture();
+            bgTex=(render::TexHandle)bg->texHandle;
+            if(bgTex==render::INVALID_TEX) continue;
+        }
+        // 公共参数组装
+        auto fillAdjustParams=[&](){
+            render::Backend::AdjustParams ap={};
+            ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
+            ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
+            ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
+            ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
+            ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
+            ap.sharpenAmount=a.sharpen_amount;
+            ap.noiseAmount=a.noise_amount;
+            ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+            ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
+            ap.scratchSeed=a.scratch_seed;
+            ap.imgW=(float)w; ap.imgH=(float)h;
+            return ap;
+        };
+        // GPU调色pipeline: 1.可选模糊 2.调色 3/4.美颜磨皮+调色 → bgTex
+        render::TexHandle src=st.baseTex;
+        if(hasBlur){
+            render::g_backend->applyBlurPass(st.baseTex,s_adjTempTexA,w,h,a.blur_radius,0);
+            render::g_backend->applyBlurPass(s_adjTempTexA,s_adjTempTexB,w,h,a.blur_radius,1);
+            src=s_adjTempTexB;
+        }
+        render::TexHandle adjustDst=hasBeauty?s_adjTempTexA:bgTex;
+        render::g_backend->applyAdjustments(src,adjustDst,w,h,fillAdjustParams());
+        if(hasBeauty){
+            render::TexHandle beautySrc=s_adjTempTexA;
+            if(hasBeautySmooth){
+                render::g_backend->applyBeautySmooth(s_adjTempTexA,s_adjTempTexB,w,h,a.beauty_smooth);
+                beautySrc=s_adjTempTexB;
+            }
+            render::Backend::BeautyParams bp={};
+            bp.smooth=a.beauty_smooth;
+            bp.whiten=a.beauty_whiten;
+            bp.redden=a.beauty_redden;
+            bp.sharpen=a.beauty_sharpen;
+            bp.eyeBrighten=a.beauty_eye_brighten;
+            bp.imgW=(float)w; bp.imgH=(float)h;
+            render::g_backend->applyBeautyAdjust(beautySrc,bgTex,w,h,bp);
+        }
+        bg->texDirty=false;   // GPU已直接写入纹理, 无需重新上传
+        bg->invalidateDirtyRect();
+        a.hasData=!a.isDefault();
+        st.prev=a;
+        st.prevInit=true;
+        st.gpuDirty=true;     // 标记GPU纹理已修改, 需要时回读
+        anyRendered=true;
     }
-
-    bg->texDirty = false; // GPU已直接写入纹理, 无需重新上传
-    bg->invalidateDirtyRect();
-    ctx.compositeDirty = true;
-    ctx.markSceneDirtyFull();   // (#2678保留模式) bgTex内容已变 → 场景全量重画
-    ctx.adjustData.hasData = !ctx.adjustData.isDefault();
-    s_adjPrevAdjust = ctx.adjustData;
-    s_adjPrevInit = true;
-    s_adjGpuDirty = true; // 标记GPU纹理已修改, 需要时回读
-
-    // 参数变化时立即持久化到fcc.json
-    editorSaveAdjustData();
+    if(anyRendered){
+        ctx.compositeDirty=true;
+        ctx.markSceneDirtyFull();   // (#2678保留模式) 纹理内容已变 → 场景全量重画
+    }
 }
 
+// GPU调色像素回读到pixels (合成/保存前调用): 所有gpuDirty图层
 void editorSyncGpuPixels(){
-    if(!s_adjGpuDirty) return;
-    auto&ctx=editorCtx();
-    if(ctx.layers.empty()) return;
-    Layer*bg=ctx.layers[0].get();
-    if(!bg||bg->w<=0||bg->h<=0) return;
-    // (#2678风主令·进入即时) 底图为显示档纹理后备期须先等全量补齐(回读需CPU像素)
-    waitForEditorFullBase();
-    if(bg->pixels.empty()) return;   // 底图仅有GPU画布纹理(补齐在飞期)：无CPU像素可同步
     if(!render::g_backend) return;
-    render::TexHandle tex=(render::TexHandle)bg->texHandle;
-    if(tex==render::INVALID_TEX) return;
-    // 从GPU回读调整后的像素到bg->pixels (供CPU compositeLayers使用)
-    render::g_backend->readbackTexture(tex, bg->pixels.data(), 0, 0, bg->w, bg->h);
-    bg->markFullChange(); // undo增量: GPU调色全图回读
-    s_adjGpuDirty = false;
+    auto&ctx=editorCtx();
+    if(s_adjStates.empty()) return;
+    waitForEditorFullBase();
+    for(auto&layer:ctx.layers){
+        Layer*bg=layer.get();
+        if(!bg||bg->w<=0||bg->h<=0) continue;
+        auto it=s_adjStates.find(bg);
+        if(it==s_adjStates.end()||!it->second.gpuDirty) continue;
+        if(bg->pixels.empty()) continue;   // 底图GPU画布补齐在飞期: 无CPU像素可同步
+        render::TexHandle tex=(render::TexHandle)bg->texHandle;
+        if(tex==render::INVALID_TEX) continue;
+        render::g_backend->readbackTexture(tex,bg->pixels.data(),0,0,bg->w,bg->h);
+        bg->markFullChange();   // undo增量: GPU调色全图回读
+        it->second.gpuDirty=false;
+    }
 }
+
 
 void cleanupEditorUIResources(){
     lstResetGesture(); // drop stale layer-list gesture/fling state
@@ -6028,11 +6033,8 @@ void cleanupEditorUIResources(){
     s_paint.gpuLayers.clear();
     cleanupBrushPreviewCache();
     cleanupShapeIconCache();
-    // 清理GPU调光调色临时纹理
-    if (s_adjBaseGpuTex != render::INVALID_TEX && render::g_backend) {
-        render::g_backend->destroyTexture(s_adjBaseGpuTex);
-        s_adjBaseGpuTex = render::INVALID_TEX;
-    }
+    // 清理GPU调光调色资源 (每图层基线map + 共用临时纹理)
+    invalidateAdjustBaseline();
     if (s_adjTempTexA != render::INVALID_TEX && render::g_backend) {
         render::g_backend->destroyTexture(s_adjTempTexA);
         s_adjTempTexA = render::INVALID_TEX;
@@ -6041,9 +6043,7 @@ void cleanupEditorUIResources(){
         render::g_backend->destroyTexture(s_adjTempTexB);
         s_adjTempTexB = render::INVALID_TEX;
     }
-    s_adjBaseSnapshot.clear();
-    s_adjBaseSnapshotPath.clear();
-    s_adjPrevInit = false;
+    s_adjTempW = 0; s_adjTempH = 0;
 }
 
 void renderEditorPanels(){
@@ -6287,6 +6287,7 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
     } else {
         targets = ctx.collectPaintTargets();
         if (targets.empty()) return -1;
+        for (Layer* tl : targets) bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
         std::vector<uint8_t> range;
         ctx.computeRangeMask(range);
         selTex = getRangeClipTexture(ctx, range);

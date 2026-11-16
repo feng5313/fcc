@@ -1231,10 +1231,16 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     set = -1;
                 }
                 a.hasData = !a.isDefault();
+                // 需求#2734-6: 参数写入选中的所有未锁定像素图层(不再持久化到fcc.json)
+                auto targets = ctx.collectPaintTargets();
+                for (auto* tl : targets) {
+                    tl->adjust = a;
+                    tl->adjust.hasData = !a.isDefault();
+                }
                 if (set != 0) {
-                    editor::editorSaveAdjustData();
                     ctx.compositeDirty = true;
                     g_viewer.needsUpdate = true;
+                    if (!targets.empty()) editor::pushHistorySnapshot();
                 }
                 return json{{"ok", true}, {"set", set}, {"hasData", a.hasData}};
             },

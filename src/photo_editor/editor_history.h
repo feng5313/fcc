@@ -64,6 +64,7 @@ struct Snapshot {
         bool isTextMask=false;
         bool locked=false; // 锁定状态(原图默认锁定, 解锁后视为普通图层)
         bool isImported=false; // 导入文件图层(自动合并豁免)
+        EditorAdjustData adjust; // 每图层调色参数 (需求#2734-6, undo/redo保留)
         // 动画帧属性+帧级元数据(undo/redo保留)
         bool isAnimationFrame=false;
         float frameDelay=0.f;

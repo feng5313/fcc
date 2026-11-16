@@ -305,6 +305,85 @@ bool EditorContext::computeRangeMask(std::vector<uint8_t>& range) {
     return any;
 }
 
+// ══════ 调色参数随图层元数据持久化 (需求#2734-6: fcc_adjust属性) ══════
+// 紧凑序列化: "k=v,k=v" 只写非默认字段; 空串=默认
+static std::string encodeAdjustAttr(const EditorAdjustData& a) {
+    char buf[64];
+    std::string out;
+    auto add = [&](const char* k, float v) {
+        snprintf(buf, sizeof buf, "%s%s=%.6g", out.empty() ? "" : ",", k, v);
+        out += buf;
+    };
+    if (a.hdr_exposure) add("he", a.hdr_exposure);
+    if (a.hdr_highlight) add("hh", a.hdr_highlight);
+    if (a.hdr_shadow) add("hs", a.hdr_shadow);
+    if (a.bc_brightness) add("bb", a.bc_brightness);
+    if (a.bc_contrast) add("bc", a.bc_contrast);
+    if (a.hsl_hue) add("sh", a.hsl_hue);
+    if (a.hsl_saturation) add("ss", a.hsl_saturation);
+    if (a.hsl_lightness) add("sl", a.hsl_lightness);
+    if (a.levels_black) add("lb", a.levels_black);
+    if (a.levels_white != 255) add("lw", a.levels_white);
+    if (a.levels_gamma != 1.f) add("lg", a.levels_gamma);
+    if (a.cb_temp) add("ct", a.cb_temp);
+    if (a.cb_tint) add("ci", a.cb_tint);
+    if (a.blur_radius) add("br", a.blur_radius);
+    if (a.sharpen_amount) add("sa", a.sharpen_amount);
+    if (a.noise_amount) add("na", a.noise_amount);
+    if (a.vignette_amount) add("va", a.vignette_amount);
+    if (a.vignette_size != 1.f) add("vs", a.vignette_size);
+    if (a.film_amount) add("fa", a.film_amount);
+    if (a.vintage_amount) add("vk", a.vintage_amount);
+    if (a.scratch_seed > 0) add("sd", a.scratch_seed);
+    if (a.beauty_smooth) add("ys", a.beauty_smooth);
+    if (a.beauty_whiten) add("yw", a.beauty_whiten);
+    if (a.beauty_redden) add("yr", a.beauty_redden);
+    if (a.beauty_sharpen) add("yp", a.beauty_sharpen);
+    if (a.beauty_eye_brighten) add("ye", a.beauty_eye_brighten);
+    return out;
+}
+static void decodeAdjustAttr(const std::string& s, EditorAdjustData& a) {
+    if (s.empty()) return;
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t eq = s.find('=', pos);
+        if (eq == std::string::npos) break;
+        std::string k = s.substr(pos, eq - pos);
+        size_t comma = s.find(',', eq);
+        std::string v = s.substr(eq + 1, (comma == std::string::npos ? s.size() : comma) - eq - 1);
+        float f = (float)atof(v.c_str());
+        if      (k == "he") a.hdr_exposure = f;
+        else if (k == "hh") a.hdr_highlight = f;
+        else if (k == "hs") a.hdr_shadow = f;
+        else if (k == "bb") a.bc_brightness = f;
+        else if (k == "bc") a.bc_contrast = f;
+        else if (k == "sh") a.hsl_hue = f;
+        else if (k == "ss") a.hsl_saturation = f;
+        else if (k == "sl") a.hsl_lightness = f;
+        else if (k == "lb") a.levels_black = f;
+        else if (k == "lw") a.levels_white = f;
+        else if (k == "lg") a.levels_gamma = f;
+        else if (k == "ct") a.cb_temp = f;
+        else if (k == "ci") a.cb_tint = f;
+        else if (k == "br") a.blur_radius = f;
+        else if (k == "sa") a.sharpen_amount = f;
+        else if (k == "na") a.noise_amount = f;
+        else if (k == "va") a.vignette_amount = f;
+        else if (k == "vs") a.vignette_size = f;
+        else if (k == "fa") a.film_amount = f;
+        else if (k == "vk") a.vintage_amount = f;
+        else if (k == "sd") a.scratch_seed = f;
+        else if (k == "ys") a.beauty_smooth = f;
+        else if (k == "yw") a.beauty_whiten = f;
+        else if (k == "yr") a.beauty_redden = f;
+        else if (k == "yp") a.beauty_sharpen = f;
+        else if (k == "ye") a.beauty_eye_brighten = f;
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    a.hasData = !a.isDefault();
+}
+
 // ============================================================================
 // 编辑器专用简单四边形网格 (4顶点6索引)
 // 替代512×512物理变形网格: 编辑器渲染平面2D图层不需要26万顶点
@@ -568,6 +647,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->curveAnchors = curveAnchors;
     c->curveIsRect = curveIsRect;
     c->curveInverted = curveInverted;
+    c->adjust = adjust;             // 复制图层携带调色参数 (需求#2734-6)
     c->texDirty = true; c->maskTexDirty = hasEraseMask();
     c->dirtyRectValid = false;
     c->maskDirtyRectValid = false;
@@ -1880,6 +1960,17 @@ bool ensureEditorInitialized() {
                         bool layerLocked = false;
                         bool hasLockAttr = layerTag.find("fcc_locked=") != std::string::npos;
                         if (hasLockAttr && layerTag.find("fcc_locked=\"1\"") != std::string::npos) layerLocked = true;
+                        // 提取fcc_adjust (调色参数, 需求#2734-6: 持久化为图层数据)
+                        std::string layerAdjustStr;
+                        {
+                            auto adjPos = layerTag.find("fcc_adjust=\"");
+                            if (adjPos != std::string::npos) {
+                                auto adjStart = adjPos + 12;
+                                auto adjEnd = layerTag.find('"', adjStart);
+                                if (adjEnd != std::string::npos)
+                                    layerAdjustStr = layerTag.substr(adjStart, adjEnd - adjStart);
+                            }
+                        }
                         // 动画帧图层属性 (fcp动画模式)
                         bool layerIsAnimFrame = layerTag.find("fcc_anim_frame=\"1\"") != std::string::npos;
                         int layerAnimIdx = 0;
@@ -1974,6 +2065,7 @@ bool ensureEditorInitialized() {
                                     l->opacity = opacity;
                                     l->visible = visible;
                                     l->locked = layerLocked;
+                                    decodeAdjustAttr(layerAdjustStr, l->adjust);
                                     l->texDirty = true;
                                     // 记录帧序→图层(帧级元数据分发用)
                                     while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
@@ -2094,6 +2186,7 @@ bool ensureEditorInitialized() {
                                         l->opacity = opacity;
                                         l->visible = visible;
                                         l->locked = layerLocked;
+                                        decodeAdjustAttr(layerAdjustStr, l->adjust);
                                         // 动画帧属性(单独编码回退路径)
                                         if (layerIsAnimFrame) {
                                             l->isAnimationFrame = true;
@@ -2194,7 +2287,6 @@ bool ensureEditorInitialized() {
                         }
                     }
 
-                    editorLoadAdjustData(); // 从.fcc.json加载调光调色/滤镜参数
                     finishInit();           // (#2678F) 初始化完成→清空pending
                     return true;
                 }
@@ -2273,7 +2365,6 @@ bool ensureEditorInitialized() {
                 clearHistory();
                 pushHistorySnapshot();
                 ctx.backupDirty = false;
-                editorLoadAdjustData();
                 finishInit();   // (#2678F) 初始化完成→清空pending
                 return true;
             }
@@ -2332,7 +2423,6 @@ bool ensureEditorInitialized() {
                 clearHistory();
                 pushHistorySnapshot();
                 ctx.backupDirty = false;
-                editorLoadAdjustData();
                 finishInit();   // (#2678F) 初始化完成→清空pending
                 return true;
             }
@@ -2407,7 +2497,6 @@ bool ensureEditorInitialized() {
                     ctx.animGlobalInterp = 0;
                     startEditorFullDecode(path);   // 全量档后台解码（最低优先级让路）
                     clearHistory();                // 补齐前无基线可撤销；补齐完成后建初始快照
-                    editorLoadAdjustData();        // .fcc.json 调光调色/滤镜参数
                     finishInit();
                     dbgPrint("[editor] 即时进入: 画布%dx%d纹理(%.0fms)←显示档%dx%d blit, 全量后台补齐 (%s)\n",
                              cw, ch, msCreate, disp.w, disp.h, path.c_str());
@@ -2457,7 +2546,6 @@ bool ensureEditorInitialized() {
     clearHistory();
     pushHistorySnapshot();
     ctx.backupDirty = false; // 加载完成, 无未保存变更
-    editorLoadAdjustData(); // 从.fcc.json加载调光调色/滤镜参数
     finishInit();           // (#2678F) 初始化完成→清空pending
     return true;
 }
@@ -2599,7 +2687,6 @@ void exitEditor() {
     ctx.previewMode = false; // 退出预览状态
     cleanupPreviewResources(); // 释放预览播放器/纹理
     imageOpsStopFcpAudio(); // 停止fcp音频播放+清理临时文件
-    editorSaveAdjustData(); // 保存调光调色/滤镜参数到.fcc.json
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
     ctx.layers.clear();
@@ -3046,7 +3133,6 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
 static std::string collectFcpMetadata() {
     auto& ctx = g_ctx;
     if (ctx.sourceImagePath.empty()) return "";
-    editorSaveAdjustData(); // 调光调色等最新参数先落sidecar
     return fcp::readSidecarFccJson(ctx.sourceImagePath);
 }
 
@@ -3151,6 +3237,11 @@ static bool editorSaveOpenRaster(const std::string& path) {
         stackXml += " fcc_type=\"" + layerType + "\"";
         if (!l->visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l->locked ? "1" : "0") + "\"";
+        // 调色参数随图层元数据持久化 (需求#2734-6)
+        {
+            std::string adjStr = encodeAdjustAttr(l->adjust);
+            if (!adjStr.empty()) stackXml += " fcc_adjust=\"" + adjStr + "\"";
+        }
         // curve图层的锚点数据
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
             stackXml += " fcc_curves=\"";
@@ -3887,6 +3978,7 @@ void editorSaveToPathAsync(const std::string& path) {
         int offsetX, offsetY;
         int w, h;
         std::string curveData; // 序列化的曲线锚点
+        std::string adjustStr; // 序列化的调色参数 (需求#2734-6)
     };
     std::vector<LayerSnapshot> layerSnapshots;
     for (size_t i = 0; i < ctx.layers.size(); i++) {
@@ -3910,6 +4002,7 @@ void editorSaveToPathAsync(const std::string& path) {
         ls.name = l->name;
         ls.visible = l->visible;
         ls.locked = l->locked;
+        ls.adjustStr = encodeAdjustAttr(l->adjust);   // 调色参数随图层元数据 (需求#2734-6)
         ls.opacity = l->opacity;
         ls.offsetX = (int)l->offsetX; ls.offsetY = (int)l->offsetY;
         ls.w = l->w; ls.h = l->h;
@@ -3968,6 +4061,7 @@ void editorSaveToPathAsync(const std::string& path) {
             stackXml += " fcc_type=\"" + layerType + "\"";
             if (!ls.visible) stackXml += " visibility=\"hidden\"";
             stackXml += std::string(" fcc_locked=\"") + (ls.locked ? "1" : "0") + "\"";
+            if (!ls.adjustStr.empty()) stackXml += " fcc_adjust=\"" + ls.adjustStr + "\"";
             if (!ls.curveData.empty()) stackXml += " fcc_curves=\"" + ls.curveData + "\"";
             char buf[128];
             snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", ls.opacity, ls.offsetX, ls.offsetY);
@@ -4884,12 +4978,6 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
     return true;
 }
 
-void editorSaveAdjustData() {
-    auto& ctx = g_ctx;
-    if (ctx.sourceImagePath.empty()) return;
-    saveAdjustDataForPath(ctx.sourceImagePath, ctx.adjustData);
-}
-
 // ── 看图模式实时滤镜槽 (图片参数面板↔renderer) ──
 // 面板拖动滑条时UI线程写槽, renderer每帧getLiveAdjust取新鲜数据(60fps实时
 // 反馈, 拖动期间零磁盘I/O); 落盘由面板侧防抖, 清槽后renderer回退磁盘缓存。
@@ -4965,18 +5053,6 @@ static json loadImageAdjustJson(const std::string& imagePath) {
     return json::object();
 }
 
-void editorLoadAdjustData() {
-    auto& ctx = g_ctx;
-    if (ctx.sourceImagePath.empty()) return;
-
-    json adjust = loadImageAdjustJson(ctx.sourceImagePath);
-    if (!adjust.empty()) {
-        ctx.adjustData = adjustDataFromJson(adjust);
-        dbgPrint("[editor] loadAdjustData: loaded for %s\n", ctx.sourceImagePath.c_str());
-    }
-}
-
-// 看图模式: 从拆分文件加载指定图片的调色参数 (GPU调色用)
 void editorLoadAdjustDataForPath(const std::string& imagePath, EditorAdjustData& out) {
     out = EditorAdjustData{}; // 默认值
     if (imagePath.empty()) return;
