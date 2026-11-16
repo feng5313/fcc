@@ -178,6 +178,17 @@ ID3D11ShaderResourceView* srv() {
         dbgConsumeCheck();   // (#2569) 消费点: 校验并重置漏标探测
         return s_srv; // 零拷贝复用
     }
+    // (#2727帧率) STALE 全屏重建隔帧: 动态场景每帧帧首一次全屏 CopyResource
+    // (4K≈21MB) — 非重建帧返回既有快照(内容滞后最多2帧)。消费者全是
+    // 低频基底类(sky合成基底/海洋折射/摇曳采样, 输入本就是上一帧画面,
+    // 再滞后1帧的低频内容视觉无感); 区域声明(dirty)在 STALE 下本就是
+    // 无操作(协议兼容), 下个重建帧全屏刷新自然覆盖。
+    static unsigned s_rebuildTick = 0;
+    if (s_tex && s_w == srcW && s_h == srcH &&
+        (s_rebuildTick++ % 2u) != 0u) {
+        if (owned) src->Release();
+        return s_srv;
+    }
     if (!ensure(src, srcW, srcH)) {
         if (owned) src->Release();
         return nullptr;

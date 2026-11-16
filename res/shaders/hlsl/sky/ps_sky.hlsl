@@ -862,6 +862,51 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
 // 合成前对 scene RT 全屏施加光照, 本 shader 的 sceneTex 已含光照。
 // ----------------------------------------------------------------------------
 
+// ----------------------------------------------------------------------------
+// (#2727帧率) 三次B样条 4-tap 双线性实现 — Sigg&Hadwiger (GPU Gems 2 ch20
+// "Fast Third-Order Texture Filtering"): 相邻权重对 (w0,w1)/(w2,w3) 合并成
+// 单次双线性采样 (采样点偏移 w内/权和, 双线性frac精确还原权重和), 16次
+// 采样→4次, 数学上与逐texel加权**完全等价**(同一三次B样条核), 零画质变化。
+// cloud dome 上采样是 ps_sky 主成本(4K×8.3M像素×16采样×双快照=32采样/px)。
+// ----------------------------------------------------------------------------
+float4 skBSpline4(Texture2D tex, SamplerState smp, float2 cduv) {
+    float2 dims;
+    tex.GetDimensions(dims.x, dims.y);
+    float2 uvw = cduv * dims - 0.5;
+    float2 fl = floor(uvw);
+    float2 f = uvw - fl;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+    // 三次B样条基 (与原 4x4 循环同式, 权重和恒=1)
+    float4 cw = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
+                        3.0 * f3.x - 6.0 * f2.x + 4.0,
+                       -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
+                        f3.x) / 6.0;
+    float4 ch = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
+                        3.0 * f3.y - 6.0 * f2.y + 4.0,
+                       -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
+                        f3.y) / 6.0;
+    // x向权重配对: (cw0,cw1)→列采样点 cx0, (cw2,cw3)→cx1
+    // (双线性 B(p) 混合 texel floor(p-0.5)与+1: 配对(fl+0,fl+1)⇒p=fl+0.5+f0,
+    //  配对(fl+2,fl+3)⇒p=fl+2.5+f1, f=对内第二texel权重占比)
+    float g0x = cw.x + cw.y;              // 0除保护: B样条基非负且和>0
+    float g1x = cw.z + cw.w;
+    float2 cx = float2(fl.x + 0.5 + cw.y / max(g0x, 1e-6),
+                       fl.x + 2.5 + cw.w / max(g1x, 1e-6));
+    // y向同理两行配对
+    float g0y = ch.x + ch.y;
+    float g1y = ch.z + ch.w;
+    float2 cy = float2(fl.y + 0.5 + ch.y / max(g0y, 1e-6),
+                       fl.y + 2.5 + ch.w / max(g1y, 1e-6));
+    // 4次双线性 (列×行), 每次结果=该配对texel值的凸组合, shader端乘回权和:
+    // g0y*S(cy0)=ch0*T0+ch1*T1 (行对), g0x*(...)=cw0*列0+cw1*列1 — 总和=Σcwi·chj·Tij=精确B样条
+    float4 s0 = tex.Sample(smp, float2(cx.x, cy.x) / dims);
+    float4 s1 = tex.Sample(smp, float2(cx.x, cy.y) / dims);
+    float4 s2 = tex.Sample(smp, float2(cx.y, cy.x) / dims);
+    float4 s3 = tex.Sample(smp, float2(cx.y, cy.y) / dims);
+    return g0x * (g0y * s0 + g1y * s1) + g1x * (g0y * s2 + g1y * s3);
+}
+
 float4 main(PS_IN i) : SV_Target {
     float4 scene = sceneTex.Sample(samp, i.uv);
     float2 iuv = pixelToImageUV(i.pos.xy);
@@ -918,38 +963,13 @@ float4 main(PS_IN i) : SV_Target {
         // → 漂移逐帧连续, 两快照各自对齐当前时刻 = crossfade 零重影,
         // 快照步进 ("2Hz跳变") 根治
         float domeGate = smoothstep(0.0, 0.02, rd.y);
-        float2 dims;
-        cloudTex.GetDimensions(dims.x, dims.y);
         float3 pBase = rd * (cloudAltM / max(rd.y, 0.02));
         float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
         float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
-        float2 uvw = cduv * dims - 0.5;
-        float2 fl = floor(uvw);
-        float2 f = uvw - fl;
-        // cubic B-spline 基函数 (offsets -1,0,1,2; 参考同式, 权重和恒=1)
-        float2 f2 = f * f;
-        float2 f3 = f2 * f;
-        float4 cw = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
-                            3.0 * f3.x - 6.0 * f2.x + 4.0,
-                           -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
-                            f3.x) / 6.0;
-        float4 ch = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
-                            3.0 * f3.y - 6.0 * f2.y + 4.0,
-                           -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
-                            f3.y) / 6.0;
         float4 cl = 0.0;
-        if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)。
-        // ⚠️ #2281 I5 原条件 aqMode<1.5 写反 — 低档走了 B-spline 16 采样,
-        // Mid/High 反走双线性 = 高档画质意外降级 5 天。修复 + 中低档
-        // (Low 512²/Mid 768² dome)统一双线性: dome 降分后 B-spline 增益
-        // 微弱, 采样 16→1 = 合成端上采样质量与档位联动
-        [unroll] for (int yy = 0; yy < 4; yy++) {
-            float4 row = 0.0;
-            [unroll] for (int xx = 0; xx < 4; xx++)
-                row += cw[xx] * cloudTex.Sample(samp,
-                    (fl + float2(xx, yy) + 0.5) / dims);
-            cl += ch[yy] * row;
-        }
+        if (aqMode >= 2.5) {   // (#2727) 4-tap双线性等价B样条 (原4×4=16采样,
+            // 数学同核零画质变化; 4K合成主成本 ÷4 — 见 skBSpline4 推导)
+            cl = skBSpline4(cloudTex, samp, cduv);
         } else {
             // (#2316令1) 中低档: 双线性单采样 (dome 降分本糊, B-spline
             // 增益微弱; 采样 16→1, mask 内天空像素主成本项)
@@ -958,33 +978,13 @@ float4 main(PS_IN i) : SV_Target {
         // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
         // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
         if (cloudBlend < 0.999) {
-            float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
-                       * dims - 0.5;
+            float2 puvS = skOctEncode(normalize(pBase - windV * agePrev));
             float4 cp = 0.0;
-            if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
-            float2 fl2 = floor(puv);
-            float2 g = puv - fl2;
-            float2 g2 = g * g;
-            float2 g3 = g2 * g;
-            float4 cw2 = float4(-g3.x + 3.0 * g2.x - 3.0 * g.x + 1.0,
-                                 3.0 * g3.x - 6.0 * g2.x + 4.0,
-                                -3.0 * g3.x + 3.0 * g2.x + 3.0 * g.x + 1.0,
-                                 g3.x) / 6.0;
-            float4 ch2 = float4(-g3.y + 3.0 * g2.y - 3.0 * g.y + 1.0,
-                                 3.0 * g3.y - 6.0 * g2.y + 4.0,
-                                -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
-                                 g3.y) / 6.0;
-            [unroll] for (int yy2 = 0; yy2 < 4; yy2++) {
-                float4 row2 = 0.0;
-                [unroll] for (int xx2 = 0; xx2 < 4; xx2++)
-                    row2 += cw2[xx2] * cloudPrevTex.Sample(samp,
-                        (fl2 + float2(xx2, yy2) + 0.5) / dims);
-                cp += ch2[yy2] * row2;
-            }
+            if (aqMode >= 2.5) {   // (#2727) 4-tap等价B样条 (原4×4=16采样)
+                cp = skBSpline4(cloudPrevTex, samp, puvS);
             } else {
                 // (#2316令1) 中低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
-                cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(
-                         pBase - windV * agePrev)));
+                cp = cloudPrevTex.Sample(samp, puvS);
             }
             cl = lerp(cp, cl, cloudBlend);
         }

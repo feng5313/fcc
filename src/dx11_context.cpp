@@ -2635,6 +2635,11 @@ static bool ensureHoldPipeline() {
 
 void dx11HoldFrameCapture() {
     if (!g_dx11.context || !g_dx11.swapChain) return;
+    // (#2727帧率) 降频捕获: hold 仅作切图/rebuild 期间铺底(过渡兜底),
+    // 每帧全屏 CopyResource(4K≈21MB)纯浪费 — 每8帧拷1次(300fps≈27ms旧帧,
+    // 过渡铺底无感); s_holdValid 语义不变(始终持有最近一次成功拷贝)。
+    static unsigned s_holdSkip = 0;
+    if ((s_holdSkip++ & 7u) != 0u) return;
     int w = g_dx11.width, h = g_dx11.height;
     if (!ensureHoldTex(w, h)) return;
 
