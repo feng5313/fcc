@@ -116,13 +116,13 @@ float4 main(PS_IN i) : SV_Target {
         if (s.z <= 0.0) continue;
         float dist = length(xz - s.xy);
         if (dist >= s.z) continue;
-        // #2673 (闪烁根修R3): 旧羽化=0.2r (中细滑条下 20-40m < 1 texel 40m)
-        // 点采样在网格上混叠 — 邻 texel 值随 stamp 亚 texel 相位剧烈变化 =
-        // 场边缘沸腾。羽化下限 2.5 texel (100m) 且钳 ≤r (种子细线域不塌平台)
-        float wF = min(max(0.2 * s.z, 100.0), s.z);
-        float f = 1.0 - smoothstep(s.z - wF, s.z, dist);
-        if (s.w > 0.0) { v.x += f * s.w; age.x = 0.0; }
-        else           { v.y += f * (-s.w); age.y = 0.0; }
+        // #2730: 沉积改 **max 并集** (非累加) — 场值 = 到轨迹中心线的径向剖面
+        //   (中心1/壁0), 一次划过即成形; march 端 rhoH=1-tr.r 是真归一距离,
+        //   不再被累加幅稀释 (旧 += 使核内 R≈0.5 → rhoH=0.5 → 门限抬高 = 不显示)
+        float rr = max(s.z, 100.0);
+        float f = 1.0 - smoothstep(0.0, rr, dist);
+        if (s.w > 0.0) { v.x = max(v.x, f * s.w); age.x = 0.0; }
+        else           { v.y = max(v.y, f * (-s.w)); age.y = 0.0; }
     }
     // ⑥ 幅上限: R≡1.0 (二十一轮: 场幅与|滑条|无关 — |v|只控粗细半径;
     //    旧 min(v,|v|) 使细带初始幅度低, 任何衰减先把它压到 march 可见

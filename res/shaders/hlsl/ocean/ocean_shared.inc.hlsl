@@ -328,9 +328,10 @@ float oceanCloudDensity(float3 p) {
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float4 tr = cloudTrailTex.SampleLevel(samp, tuv, 0) * (ef.x * ef.y);
-        // 阴影管半径与天空同量级: |滑条|·0.2·交点距离 (≈0.125·aspect·fovV) = 屏幕等粗
-        bandMask = min(1.0, tr.r * 2.0)
-                 * skTrailTube(p, cloudBase, cloudThick, 38000.0, cloudBrushK * 0.2);
+        // 阴影管与天空同式: 固定世界直径 |滑条|·3600m + **L2 圆截面** (L∞=方管)
+        float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, 38000.0, cloudBrushK * 3600.0);
+        float rhoH = 1.0 - min(1.0, tr.r);
+        bandMask = min(1.0, tr.r * 2.0) * (1.0 - smoothstep(0.45, 1.0, sqrt(rhoV * rhoV + rhoH * rhoH)));
         bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);   // 空洞只削更旧材质 (#13326)
         trHole = tr.g;
     }
@@ -360,7 +361,8 @@ float oceanCloudDensity(float3 p) {
     float d = skRemap(base * max(hp, bandMask), 1.0 - wc, 1.0, 0.0, 1.0) * wc;
     if (d <= 0.004) return 0.0;
     d = saturate(d);
-    d = pow(d, lerp(1.30, 0.55, hf));
+    // #2730: 笔迹云影用自身剖面高度 (0.5), 不吃天然层 hf → 阴影不随云厚漂移
+    d = pow(d, lerp(1.30, 0.55, bandMask > 0.001 ? 0.5 : hf));
     d = d * d * (3.0 - 2.0 * d);
     return d * cloudDens;
 }

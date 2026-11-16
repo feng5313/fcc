@@ -112,8 +112,10 @@ float2 pixelToImageUV(float2 px) {
 // 链 + 按步距选 mip = 任意步距等效过采样 (88m 小步距的无层纹效果, 但步距
 // /覆盖不变 → 云厚度感不变, 性能零变化); detail 域 (qd=q·1.8, 频率×3.75)
 // 自动 +log2(3.75)=1.907 级。光 od (ls=thick/64≤34m) 基础 mip0。
-float cloudShape(float3 p, float lod, float dy) {
+// band = 笔迹圆剖面的占据度 (0=无笔迹); rhoV/rhoH 归一距离供自身高度因子
+float cloudShape(float3 p, float lod, float dy, out float band) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
+    float rho = 2.0;   // 笔迹圆截面归一距离 (天然像素不用)
 
     // 风偏移: 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)。
     // #2100 风速标度统一: march ×1.0 = 合成端 advection ×1.0 (零跳变)
@@ -165,14 +167,21 @@ float cloudShape(float3 p, float lod, float dy) {
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float4 tr = trailT.SampleLevel(sampTrail, tuv, 0) * (ef.x * ef.y);
-        float rScale = brushK * 0.125 * imageDisp.x * fovV / max(imageDisp.y, 1.0);
-        bandMask = min(1.0, tr.r * 2.0)
-                 * skTrailTube(p, cloudBase, cloudThick, farKm * 950.0, rScale);
+        float rWorld = brushK * 3600.0;   // 固定世界直径 (只随 |滑条|; 屏幕粗细自然透视)
+        float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, farKm * 950.0, rWorld);
+        // 圆截面: 水平归一距离取自场核径向衰减 (核心=0 → 壁=1), 与竖向取 max
+        rho = sqrt(rhoV * rhoV + (1.0 - min(1.0, tr.r)) * (1.0 - min(1.0, tr.r)));
+        bandMask = min(1.0, tr.r * 2.0) * (1.0 - smoothstep(0.45, 1.0, rho));
         // 驱散空洞只削比空洞**更旧**的材质 (场 B/A=生成/驱散年龄):
         // 空洞之后重划的新笔迹不被残留 G 逐帧吃掉 (#13326)
         bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);
         trHole = tr.g;
     }
+    band = bandMask;
+    // #2730 (风主令: 带体不得与云厚强相关): 笔迹像素的高度因子用**自身圆剖面**
+    // (中心 0.5=致密, 壁 1=絮散), 不吃天然层 hf=(p.y-cloudBase)/cloudThick →
+    // 侵蚀强度/密度 pow/受光不再随 cloudThickness 漂移
+    float hfE = bandMask > 0.001 ? clamp(0.5 - 0.35 * rho, 0.0, 1.0) : hf;
     // 早退: 天然云型无占据且此处无笔迹足迹 → 不采基础纹理 (晴空零成本)
     if (g <= 0.0 && bandMask <= 0.0) return 0.0;
 
@@ -207,18 +216,18 @@ float cloudShape(float3 p, float lod, float dy) {
     wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
     // 天然覆盖场 (空洞 G 削减天然云 = 驱散穿透云层语义)
     float wc = saturate(coverage) * wb * (1.0 - trHole);
-    // 笔迹足迹: 管内等效覆盖率抬到满 (门限全开), 占据度剖面 bandMask 替代该处
-    // cloudType 高度梯度 g → 任意云型/晴空下笔迹都按天然链成形, 无独立流程
+    // #2730: 笔迹足迹内等效覆盖率抬到满 (门限全开 → 连续), 幅度仍 min(wc,0.35) 且
+    // 消光 extK∝density → 浓淡跟随云密度滑条 (无材质满幅/无消光增益 = 风主两令)
     wc = max(wc, bandMask);
     float gEff = max(g, bandMask);
     base = skRemap(base * gEff, 1.0 - wc, 1.0, 0.0, 1.0);
     // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 旧 base·wc 使
     // cov→1 局地密度→饱和 (厚重/黑)。密度幅度封顶 0.35, 填充由 remap
     // 门限承担 — cov 高只加填充区域, 不加单点厚度
-    // #2730: 笔迹管体按**满幅材质密度** (航迹云冰晶浓度高于天然云薄层) —
-    // 天然封顶只适用于天然云; 笔迹若也被压到 0.35 则 od≈0.6 = 半透纱 →
-    // 稀疏点状断续 (截图 v2730_a 实证)。疏密形态仍由噪声/侵蚀链决定。
-    base *= max(min(wc, 0.35), bandMask);
+    // #2730 (风主令: 笔迹浓淡必须跟随云密度参数): 材质幅度走天然链 min(wc,0.35),
+    // 不再钉死满幅 — 带体的不透明度由 march 端**笔迹光学增益**给 (∝density),
+    // 所以 density 滑条全程控制浓淡 (旧 max(...,bandMask) = 永远密实根因)
+    base *= min(wc, 0.35);
 
     // ── detail 侵蚀 (#2100 参考small_scale同构) ──
     // #2100 R通道入detail fbm (参考 worlnoise.bmp R=PW花椰菜参与 hfbm=
@@ -232,19 +241,19 @@ float cloudShape(float3 p, float lod, float dy) {
     // 演化变化感, 形态演化由morph域统一承担
     float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, lod + 1.907);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
-    det = lerp(det, 1.0 - det, saturate(hf * 4.0));
+    det = lerp(det, 1.0 - det, saturate(hfE * 4.0));
     // #2100 detFade 0.4地板+40km衰减: 旧 1-len/25000 使可见地平带(10-30km)
     // 细节侵蚀≈0 = 光滑透镜blob; 16F纹理+dome1152²下保留40%细节不闪
     // (步距抗混叠已由 mip 预滤波承担, 此处只保留幅度距离衰减)
     float detFade = max(0.4, saturate(1.0 - length(p) / 40000.0));
     // 侵蚀强度: 参考 hfbm·0.4·hf 满额; detailAmp滑条 0.75~1.75 增益带
     // (风主观值0.09 → ×0.84 ≈ 参考强度; 旧0.6~1.2带在0.09处仅0.65过弱)
-    base = skRemap(base, det * 0.4 * hf
+    base = skRemap(base, det * 0.4 * hfE
                         * lerp(0.75, 1.75, saturate(detailAmp)) * detFade,
                    1.0, 0.0, 1.0);
 
-    // 高度 pow (参考: pow(base, (1-hf)·0.8+0.5) — 底致密顶絮)
-    return pow(saturate(base), (1.0 - hf) * 0.8 + 0.5);
+    // 高度 pow (参考: pow(base, (1-hf)·0.8+0.5) — 底致密顶絮; 笔迹用自身剖面 hfE)
+    return pow(saturate(base), (1.0 - hfE) * 0.8 + 0.5);
 }
 
 // 向光光学深度 (Beer 定律输入)
@@ -268,15 +277,16 @@ float lightOpticalDepth(float3 p, float3 L) {
     float ls = cloudThick / 64.0;
     float cd = 0.0;
     float3 sp = p;
+    float odBand = 0.0;   // cloudShape out (光od不需笔迹占据度)
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
-        cd += cloudShape(sp, 0.0, L.y * ls);     // 光od: ls=thick/64≤34m 基础mip0
+        cd += cloudShape(sp, 0.0, L.y * ls, odBand);     // 光od: ls=thick/64≤34m 基础mip0
     }
     // 远采样 (参考 L195: 18·lss 单点, 密度 pow 高度衰减)
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    cd += pow(cloudShape(dp, 0.0, L.y * ls * 18.0), (1.0 - dhf) * 0.8 + 0.5);
+    cd += pow(cloudShape(dp, 0.0, L.y * ls * 18.0, odBand), (1.0 - dhf) * 0.8 + 0.5);
     // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
@@ -434,6 +444,7 @@ float4 main(PS_IN i) : SV_Target {
     float extK = density * 0.023 * densGain;
     float3 Lacc = 0.0;
     float T = 1.0;
+    float band = 0.0;   // 本采样点笔迹占据度 (圆剖面)
 
     [loop] for (int s = 0; s < 256; s++) {
         if ((float)s >= nSteps || T < 0.02) break;
@@ -443,7 +454,7 @@ float4 main(PS_IN i) : SV_Target {
         // detail 域 cloudShape 内部自动 +1.907。等效于 S4 的 88m 小步距
         // 过采样效果, 但步距/覆盖不变 (云厚度感不变), 性能零变化。
         float mip = max(0.0, log2(dt * 1.4 / 97.66));
-        float d = cloudShape(p, mip, rd.y * dt);   // 二十二轮: dy=步竖向位移
+        float d = cloudShape(p, mip, rd.y * dt, band);   // dy=步竖向位移
         if (d > 0.005) {
             float od = lightOpticalDepth(p, L);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
@@ -453,10 +464,13 @@ float4 main(PS_IN i) : SV_Target {
             // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
+            // #2730: 笔迹像素受光不吃层底地面反弹 (旧下半黑桶根因之一) —
+            // 至少按层中下部照明, 与 cloudThickness 无关 (风主令)
+            if (band > 0.001) hf = max(hf, 0.45);
             float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf));
             // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
-            float dT = exp(-d * extK * dt);
+            float dT = exp(-d * extK * dt);   // 消光与天然云同标度 (∝density) — 无笔迹增益
             Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
             T *= dT;
         }

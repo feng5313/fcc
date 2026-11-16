@@ -1122,9 +1122,10 @@ static constexpr float kTrailSeedR = 20.0f;   // 种子半径下限 (0.5 texel;
 static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
 // #2730: 笔迹交点可视距封顶 (farKm=40 → 0.95=38km, 纹理域±40.96km 内) —
 // 射线与云层相交点超过本距即不可渲染 (与普通云 far 裁剪同语义)。
-static constexpr float kTrailFarEdgeM = 38000.0f;
-// #2663八轮 (风主令#12583): 带半径目标 L = |滑条|×图宽/2 (屏幕语义) — 本帧
-// 指向处按 t3 换算成世界米缓存 (无 stamp 帧沿用上一值); overlay 黄圈同源。
+static constexpr float kTrailFarEdgeM = 38000.0f;   // 与普通云 far 裁剪同语义
+// #2730 (风主令: 粗细只随 |云交互|, 与云厚无关): 带半径 = |滑条| × 本常数 (固定
+// 世界直径, GPU skTrailTube 同式) → 屏幕粗细随距离自然透视, 掠射处不再撑成桶状。
+static constexpr float kTrailTubeM = 3600.0f;
 static float s_trailGrowL = 0.0f;    // 带半径目标 (世界 m)
 static float s_trailGrowPx = 0.0f;   // 同一目标的屏幕 px 半径 (overlay 黄圈)
 static unsigned s_trailUpdId = 0;    // (保留: 诊断/未来用途)
@@ -1362,29 +1363,25 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 float x, z, tt;
                 if (nMouse >= 32 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
                     return;
-                float lM = ampCap * 0.125f * xf.dw * fv * tt / dhPx;
+                // #2730: 带半径 = |滑条| × 固定世界直径 (与 GPU skTrailTube 同式)
+                // — 屏幕粗细随距离自然透视, 不再随交点距离/云厚撑成桶状
+                float lM = ampCap * kTrailTubeM;
                 float r = std::max(lM, kTrailSeedR);   // 细滑条下限=种子细线
                 cbT.splats[nMouse][0] = x;
                 cbT.splats[nMouse][1] = z;
                 cbT.splats[nMouse][2] = r;
-                // 驱散全额强度 (×2 单划核内饱和 = 完全穿透云层, |v|只控半径);
-                // 生成幅=恒1 (二十一轮: 场幅与|滑条|解耦 — 细带同幅同寿命,
-                // |v| 只控粗细; 旧 ∝|v| 使细带低幅先跌破可见阈值=细带快消根因)
+                // 驱散全额 (×2 单划饱和 = 完全穿透云层); 生成幅=恒1 — #2730:
+                // 场用 max 并集沉积, 一次划过即得径向剖面 (中心1/壁0), |v| 只控粗细
                 float amp = (sgn > 0.0f) ? 1.0f : 2.0f;
-                cbT.splats[nMouse][3] = sgn * amp *
-                    std::min(1.0f, spacingM / (2.0f * r));
+                cbT.splats[nMouse][3] = sgn * amp;
+                (void)spacingM;   // 间距只决定稠密化密度 (并集连续), 不再决定幅度
                 nMouse++;
                 if (lM > frameL) frameL = lM;
             };
-            // 带半径目标 (本帧指向处, |滑条|×图宽/2) — 十五轮: stamp 直接按
-            // 此加粗; 稠密化间距 = 半径·0.5 (宽核大间距, 细滑条下限=种子细线)
-            float rNow = ampCap * 0.125f * xf.dw * fv * (t3 > 0.0f ? t3 : 1.0f) / dhPx;
-            // #2663十八轮: 间距=r·0.2 (4×冗余重叠) — 竖直划动时每帧轨迹段
-            // 沿投影弧长的 stamp 并集恒搭接 (旧 0.5r 间距在快速竖直划动/远距
-            // 投影下段间留缝 = 等距横条串珠 w2_23-20-40.png)
-            // #2663二十二轮: 0.2·实际 stamp 半径 (含 seedR 下限) — 旧下限 30m
-            // 在细滑条 (stamp r=20m 下限起效) 时 30m>0.8r=16m 平台宽 = 段缝
-            float spcT = std::max(rNow, kTrailSeedR) * 0.2f;
+            // 带半径目标 (固定世界米) — 稠密化间距 = 半径·0.2 (4× 冗余重叠,
+            // 沿轨迹并集恒连续; 世界半径恒定 → 间距沿程一致 = 带体无串珠)
+            float rNow = std::max(ampCap * kTrailTubeM, kTrailSeedR);
+            float spcT = rNow * 0.2f;
             if (!projOk) {
                 s_mTrailValid = false;   // 离开图片/地平线下: 段断开
             } else if (!s_mTrailValid) {
@@ -1445,7 +1442,10 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     float growL = frameL > 0.0f ? frameL : s_trailGrowL;
     if (frameL > 0.0f) {
         s_trailGrowL = frameL;
-        s_trailGrowPx = ampCap * 0.125f * xf.dw;   // 屏幕语义半径 (鼠标路径)
+        float sx, sy, sr;
+        if (nMouse > 0 && cloudXZToScreen(cbT.splats[0][0], cbT.splats[0][1],
+                                          frameL, p, st, xf, sx, sy, sr))
+            s_trailGrowPx = sr;   // 屏幕 px 半径随距离自然透视 (与云带同式)
     }
 
     // #2663六轮/八轮 轨迹显示捕获: 种子线轨迹 (青) + 带半径目标圆 (黄) —
