@@ -116,10 +116,8 @@ struct CBOcean {
     float horizGain[2], hgPad[2];             // r25 #2218 v5: x=级联0水平位移增益
                                               // (作用于物理场, choppy滑条), y=级联1
                                               // (×0.35 #2215细节比例)
-    float shadowTexOn, lshDir[3];   // r26 (#2727帧率) 云影预烘焙采样开关(1=t14
-                                    // 采样替代逐像素 lightCloudShadow)+烘焙光向
 };
-static_assert(sizeof(CBOcean) == 432, "CBOcean must be 432 bytes (r0~r26)");
+static_assert(sizeof(CBOcean) == 416, "CBOcean must be 416 bytes (r0~r25)");
 
 // #2218 r23.zw 水流平流累计偏移 (CPU 每帧积分; frame() 更新,
 // grid_export 诊断链同源消费 — 匿名 ns 内部链接, 访问器见 ns 外)
@@ -221,15 +219,6 @@ ID3D11Texture2D* s_lowTex = nullptr;
 ID3D11RenderTargetView* s_lowRtv = nullptr;
 ID3D11ShaderResourceView* s_lowSrv = nullptr;
 int s_lowW = 0, s_lowH = 0;
-
-// (#2727帧率) 水面云影预烘焙: XZ域 1024² R16F (±40.96km, 80m/texel),
-// 每帧重算 (cov>0.003 && cloudShadow>0.001 时) — BSDFCore 每水面像素
-// 1 次采样替代 8×fbm 的 lightCloudShadow (cov>0 相位 ocps 瓶颈主体);
-// 云影半影公里级 = 80m/texel 双线性视觉等价
-static ID3D11PixelShader* s_psShadow = nullptr;
-static ID3D11Texture2D* s_shTex = nullptr;
-static ID3D11RenderTargetView* s_shRtv = nullptr;
-static ID3D11ShaderResourceView* s_shSrv = nullptr;
 
 bool ensureLowRT() {
     // #10737 风主令: 中档海洋长宽各半=面积1/4 (4K=1080p)。
@@ -414,7 +403,6 @@ void ShaderBuild::release() {
     if (ps) ps->Release();
     if (psSurface) psSurface->Release();
     if (psUp) psUp->Release();
-    if (psShadow) psShadow->Release();   // (#2727帧率) 云影预烘焙
     *this = ShaderBuild{};
 }
 
@@ -435,19 +423,13 @@ bool compileShadersBg(ShaderBuild& b) {
     if (!hasSurf)
         dbgPrint("[ocean] 波面信息图 PS 源缺失 (浮叶贴波面停用)\n");
     const bool hasUp = shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean_up.hlsl",
-                                                 "ocean", upSrc);
+                                                "ocean", upSrc);
     if (!hasUp)
         dbgPrint("[ocean] 上采样 PS 源缺失 (中档退全分辨率)\n");
-    // (#2727帧率) 云影预烘焙 PS (可选: 失败 BSDFCore 退逐像素 lightCloudShadow)
-    std::string shadowSrc;
-    const bool hasShadow = shaderMgr::getSourceCopy(
-        "hlsl/ocean/ps_ocean_shadow.hlsl", "ocean", shadowSrc);
-    if (!hasShadow)
-        dbgPrint("[ocean] 云影预烘焙 PS 源缺失 (退逐像素云影)\n");
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
     std::vector<const char*> names;
-    tasks.reserve(5); dst.reserve(5); names.reserve(5);
+    tasks.reserve(4); dst.reserve(4); names.reserve(4);
     auto add = [&](const char* src, ID3DBlob** out, const char* name) {
         Dx11ShTask t;
         t.src = src; t.entry = "main";
@@ -459,7 +441,6 @@ bool compileShadersBg(ShaderBuild& b) {
     add(psSrc.c_str(), &b.ps, "ps_ocean");
     if (hasSurf) add(surfSrc.c_str(), &b.psSurface, "ps_ocean_surface");
     if (hasUp) add(upSrc.c_str(), &b.psUp, "ps_ocean_up");
-    if (hasShadow) add(shadowSrc.c_str(), &b.psShadow, "ps_ocean_shadow");
     std::vector<ID3DBlob*> blobs;
     dx11CompileShadersParallel(tasks, blobs);
     if (!blobs[0] || !blobs[1]) {
@@ -526,16 +507,6 @@ void adoptShaders(ShaderBuild& b) {
                 nullptr, &psU)) && psU) {
             SAFE_RELEASE(s_psUp);
             s_psUp = psU;
-        }
-    }
-    // (#2727帧率) 云影预烘焙 PS (可选链: 失败保留旧/无 → 逐像素云影)
-    if (b.psShadow) {
-        ID3D11PixelShader* psSh = nullptr;
-        if (SUCCEEDED(g_dx11.device->CreatePixelShader(
-                b.psShadow->GetBufferPointer(), b.psShadow->GetBufferSize(),
-                nullptr, &psSh)) && psSh) {
-            SAFE_RELEASE(s_psShadow);
-            s_psShadow = psSh;
         }
     }
     s_shaderGen = (int)shaderMgr::version();
