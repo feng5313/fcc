@@ -2009,7 +2009,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
                                          Layer* targetLayer = nullptr) {
     (void)ctx;   // 状态更新延后到主线程drain
 #ifdef _WIN32
-    // COM对话框需STA线程: 与"打开为图层"一致, 用独立线程
+    // COM对话框需STA线程: 用独立线程
     // 无类型参数 — 全部文件可选, 导入后按扩展名自动识别音频
     // 初始目录=当前查看/编辑图片目录(主线程快照)
     std::string initDir = fileDialogInitialDir();
@@ -3894,57 +3894,13 @@ static void renderRightPanel(){
     {
         float bw=uiPx(28);
         ImGui::PushID("topOps");
-        if(iconBtn(EDI_AddLayer,_("打开为图层..."),bw)){
-#ifdef _WIN32
-            std::string initDir = fileDialogInitialDir(); // 当前图片目录(主线程快照)
-            std::thread([initDir]() {
-                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-                // 多选: OFN_ALLOWMULTISELECT, 缓冲区放大
-                wchar_t szFile[32768] = L"";
-                std::wstring initDirW;
-                if (!initDir.empty()) {
-                    int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
-                    if (wl > 1) { initDirW.resize(wl - 1);
-                        MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
-                }
-                OPENFILENAMEW ofn = {};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.hwndOwner = nullptr;
-                ofn.lpstrFile = szFile;
-                ofn.nMaxFile = 32768;
-                ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
-                ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.crw;*.cr2;*.cr3;*.nef;*.nrw;*.arw;*.srf;*.sr2;*.dng;*.raf;*.orf;*.rw2;*.raw;*.pef;*.ptx;*.kdc;*.dcr;*.mrw;*.srw;*.x3f;*.erf;*.3fr;*.fff;*.iiq;*.rwl;*.mos\0所有文件\0*.*\0";
-                ofn.nFilterIndex = 1;
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
-                if (GetOpenFileNameW(&ofn)) {
-                    // 解析多选缓冲: 目录\0文件1\0文件2...\0\0; 单选=完整路径\0
-                    std::vector<std::string> paths;
-                    std::wstring dir = szFile;
-                    const wchar_t* p = szFile + dir.size() + 1;
-                    if (*p == L'\0') {
-                        // 单选: szFile即完整路径
-                        int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
-                        std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
-                        if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
-                        paths.push_back(std::move(utf8Path));
-                    } else {
-                        while (*p) {
-                            std::wstring fn = p;
-                            std::wstring full = dir + L"\\" + fn;
-                            int len = WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                            std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
-                            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, utf8Path.data(), len, nullptr, nullptr);
-                            paths.push_back(std::move(utf8Path));
-                            p += fn.size() + 1;
-                        }
-                    }
-                    // 按选择顺序入队, 主线程每帧限量导入
-                    // (图层vector仅主线程可改, 避免与渲染线程并发访问)
-                    for (auto& up : paths) editorQueueImportPath(up);
-                }
-                CoUninitialize();
-            }).detach();
-#endif
+        // 新建图层: 在第一个(最上层)选中图层上方新建全透明像素图层
+        if(iconBtn(EDI_AddLayer,_("新建图层"),bw)){
+            int anchor = ctx.activeLayerIdx; // 无选中时插到活动层上方
+            for (int i : ctx.getSelectedIndices()) anchor = std::max(anchor, i);
+            if (anchor < 0 || anchor >= (int)ctx.layers.size()) anchor = (int)ctx.layers.size() - 1;
+            ctx.addLayerAt(anchor + 1, _("新建图层"));
+            pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){

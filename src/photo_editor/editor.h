@@ -427,6 +427,7 @@ struct EditorContext {
     // ---- 方法 ----
     Layer* activeLayer();
     Layer* addLayer(const std::string& name, int w=0, int h=0);
+    Layer* addLayerAt(int idx, const std::string& name, int w=0, int h=0);
     void deleteLayer(int idx);
     Layer* duplicateLayer(int idx);
     void mergeVisible();

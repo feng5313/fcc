@@ -735,15 +735,19 @@ Layer* EditorContext::activeLayer() {
 }
 
 Layer* EditorContext::addLayer(const std::string& name, int w, int h) {
+    return addLayerAt(activeLayerIdx + 1, name, w, h);
+}
+
+// 插入到指定位置(idx为插入后新图层的位置), 并设为活动图层
+Layer* EditorContext::addLayerAt(int idx, const std::string& name, int w, int h) {
     if (w <= 0) w = canvasW;
     if (h <= 0) h = canvasH;
     auto newLayer = std::make_unique<Layer>(name, w, h);
     Layer* ptr = newLayer.get();
-    // 插入到当前选中图层上方, 而非追加到顶部
-    int insertIdx = activeLayerIdx + 1;
-    if (insertIdx < 0 || insertIdx > (int)layers.size()) insertIdx = (int)layers.size();
-    layers.insert(layers.begin() + insertIdx, std::move(newLayer));
-    activeLayerIdx = insertIdx;
+    if (idx < 0 || idx > (int)layers.size()) idx = (int)layers.size();
+    layers.insert(layers.begin() + idx, std::move(newLayer));
+    activeLayerIdx = idx;
+    multiSelectIndices.clear();
     markDirty();
     return ptr;
 }
