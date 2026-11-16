@@ -704,12 +704,12 @@ void frame() {
     const weather::State& st = weather::state();
 
     // ── #2100 FFT 波场更新 (compute 管线: 谱→调制→IFFT→拆包, 每帧1级联) ──
-    // (#2727帧率) 1/4帧率推进: 波浪时间轴按真实dt累计(跳帧dt=4帧间隔, 波形
-    // 演化轨迹连续不跳变), FFT compute(海洋链GPU实测最大单项)摊薄3/4;
-    // 350fps时波场更新88Hz, 波速~1.8m/s×11ms≈2.1cm位移/更新 肉眼不可分辨。
+    // (#2727帧率) 1/3帧率推进: 波浪时间轴按真实dt累计(跳帧dt=3帧间隔, 波形
+    // 演化轨迹连续不跳变), FFT compute(海洋链GPU实测最大单项)摊薄2/3;
+    // 330fps时波场更新110Hz, 波速~1.8m/s×9ms≈1.6cm位移/更新 肉眼不可分辨。
     // SRV保留上帧, 海面PS照常全速渲染。
     static unsigned s_fftTick = 0;
-    bool fftAdvance = (++s_fftTick % 4u) == 0u;
+    bool fftAdvance = (++s_fftTick % 3u) == 0u;
     dx11oceanfft::frameUpdate(fftAdvance);
     gpuprof::mark("ocfft");   // #2281 细分: FFT级联compute
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();

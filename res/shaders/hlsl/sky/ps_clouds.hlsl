@@ -291,7 +291,7 @@ float cloudShape(float3 p, float lod, float dy) {
 // 现 ls=层厚·0.09 (6 步=0.54×层厚, 全部在层内) → od 随采样路径在层内的
 // 位置真实变化 (顶部薄/底部厚) = 顶亮底暗的空间梯度; 远采样 8×ls 承担
 // 大尺度云柱自阴影 (低频明暗分异)。采样次数不变 = 性能零变化。
-float lightOpticalDepth(float3 p, float3 L, float yIn, float yOut) {
+float lightOpticalDepth(float3 p, float3 L) {
     static const float3 kRV[6] = {
         float3(0.0, 0.0, 0.0),
         float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
@@ -307,19 +307,12 @@ float lightOpticalDepth(float3 p, float3 L, float yIn, float yOut) {
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
-        // (#2727) 空区跳步: sp.y 出 union slab → cloudShape≡0 (免全链);
-        // kRV 竖向扰动 ≤0.946·i·ls < 5ls 余量 — L.y 单调远离时余步
-        // 不回带内 (≥yOut+0.27ls) → break, 仅扰动越界 → 跳过此步
-        if (sp.y > yOut + 5.0 * ls) { if (L.y >= 0.0) break; continue; }
-        if (sp.y < yIn - 5.0 * ls)  { if (L.y <= 0.0) break; continue; }
         cd += cloudShape(sp, 0.0, L.y * ls);     // 光od: ls=thick/64≤34m 基础mip0
     }
     // 远采样 (参考 L195: 18·lss 单点, 密度 pow 高度衰减)
     float3 dp = p + L * (ls * 18.0);
-    if (dp.y > yIn && dp.y < yOut) {   // 带外 cloudShape=0, pow(0,·)=0 → 等价跳过
-        float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-        cd += pow(cloudShape(dp, 0.0, L.y * ls * 18.0), (1.0 - dhf) * 0.8 + 0.5);
-    }
+    float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
+    cd += pow(cloudShape(dp, 0.0, L.y * ls * 18.0), (1.0 - dhf) * 0.8 + 0.5);
     // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
@@ -467,20 +460,6 @@ float4 main(PS_IN i) : SV_Target {
     float3 Lacc = 0.0;
     float T = 1.0;
 
-    // (#2727) 空区跳步 (数学等价): cloudShape 非零区 = g带 ∪ trail 竖窗
-    // (g 带外 g=0 → remap 链归零 = 0; trail 窗 [y0±vHalfM] 外 vBand=0 —
-    // 窗公式同 cloudShape 注入段; brushOn≤0.5 时仅 g 带)。dome 半球
-    // rd.y≥0 → p.y=rd.y·t 沿 t 单调不减 → slab 外步免全链采样 (旧: 空区
-    // 跑满 96 步全链 = 每块成本随云密度爬升源), 出带即 break。t/dt/s
-    // 计数与步进表完全不变 → 带内采样点分布严格不变 (视觉零变化)
-    float vHalfSlab = max(clamp(cloudThick * 0.04, 250.0, 320.0)
-                          * brushK, 8.0);
-    float yTrailC = cloudBase + 0.62 * cloudThick;
-    float yIn = min(cloudBase, yTrailC - vHalfSlab);
-    float yOut = max(cloudBase + cloudThick, yTrailC + vHalfSlab);
-    // (#2727帧率) 向光 od 距离缓存状态 (每 150m 重算, 见 march 循环)
-    float od = 0.0, odT = -1e30;
-
     [loop] for (int s = 0; s < 96; s++) {
         if ((float)s >= nSteps || T < 0.02) break;
         float3 p = rd * t;
@@ -489,43 +468,23 @@ float4 main(PS_IN i) : SV_Target {
         // detail 域 cloudShape 内部自动 +1.907。等效于 S4 的 88m 小步距
         // 过采样效果, 但步距/覆盖不变 (云厚度感不变), 性能零变化。
         float mip = max(0.0, log2(dt * 1.4 / 97.66));
-        float dyS = rd.y * dt;                     // 步竖向位移 (vBand 积分区间)
-        float yLo = min(p.y, p.y + dyS);
-        float yHi = max(p.y, p.y + dyS);
-        if (yHi > yIn && yLo < yOut) {             // 步区间与 union slab 相交
-            float d = cloudShape(p, mip, dyS);     // 二十二轮: dy=步竖向位移
-            if (d > 0.005) {
-                // (#2727帧率) 向光 od 沿 ray 距离缓存: 相邻视步 (88m) 间
-                // lightOpticalDepth 变化平滑 (光路 6×34m 粗粒度积分), 每
-                // 150m 重算一次 = 向光成本约减半; 云缘 od 空间梯度主频
-                // ~300m, 150m 采样误差低于 88m 视步量化 (视觉不可辨)
-                if (t - odT > 150.0) {
-                    od = lightOpticalDepth(p, L, yIn, yOut);
-                    odT = t;
-                }
-                // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
-                // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
-                // = 锐利明暗对比 (立体感主源) ──
-                float beersT = 2.0 * exp(-od) * (1.0 - exp(-od * 2.0));
-                // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
-                // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
-                float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-                float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf));
-                // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
-                // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
-                float dT = exp(-d * extK * dt);
-                Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
-                T *= dT;
-            }
+        float d = cloudShape(p, mip, rd.y * dt);   // 二十二轮: dy=步竖向位移
+        if (d > 0.005) {
+            float od = lightOpticalDepth(p, L);
+            // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
+            // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
+            // = 锐利明暗对比 (立体感主源) ──
+            float beersT = 2.0 * exp(-od) * (1.0 - exp(-od * 2.0));
+            // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
+            // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
+            float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
+            float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf));
+            // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
+            // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
+            float dT = exp(-d * extK * dt);
+            Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
+            T *= dT;
         }
-        // 单调出带 (rd.y≥0): 此步 yLo=p.y>yOut → 区间恒在 slab 外,
-        // 余步贡献恒 0 → break (步进表此时已无意义, 采样点全在带外)
-        if (p.y > yOut) break;
-        // 进带无望 (rd.y>0): 剩余步 (dt 只增不减, 步距均值≥0.82·dt) 全走
-        // 也爬升不到 yIn → 余步恒空转 → break (0.8 系数低估剩余距离,
-        // 宁可少 break 不误 break = 无视觉风险)
-        if (rd.y > 1e-4 && (yIn - p.y) > rd.y * dt * (96.0 - (float)s) * 0.8)
-            break;
         // #9750 十五轮D二改: 完全确定步进 (t+=dt) 实测产生水平横条纹 —
         // 同一图像行 rd.y 相同 → 步长表相同 → 采样相位沿行相干 = 密度场
         // 条纹被半分辨率 RT 拉直成横带。恢复逐步变步长但用**静态** ign

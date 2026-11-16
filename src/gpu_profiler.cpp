@@ -39,17 +39,9 @@ std::string s_labels[kMaxSlots];   // slot 1.. → label (帧间一致)
 int s_nLabels = 0;                 // 最大占用 label 下标 (从 1 起)
 
 // 回读累计 (3s 窗口)
-// (#2727) 段值口径修正: pass 按帧条件执行(FFT 1/3率推进/粒子路由门控/
-// 特效开关), 旧"累计cumulative差分÷窗口帧数"把不同帧集的slot混算
-// (例: part段在prnd缺失帧横跨两个间隙) → 段求和≠total、部分段虚胖。
-// 改为逐帧读全部slot时间戳, 段i仅在本帧slot i与i-1都在时累计,
-// 每段独立计数 s_segCnt[i]; total 独立累计(帧首→本帧最后一个mark)。
 double s_winT = -1e9;
 int s_winN = 0;
-double s_segSum[kMaxSlots] = {};
-int s_segCnt[kMaxSlots] = {};
-double s_totSum = 0.0;
-int s_totCnt = 0;
+double s_sumMs[kMaxSlots] = {};
 
 // (perf-rpc #2247) 最近完整窗口快照 — 窗口关闭时存储, RPC线程加锁读
 std::mutex s_snapMtx;
@@ -85,45 +77,28 @@ void readbackFrame(FrameQ& f) {
     f.issued = false;
     if (dj.Disjoint || dj.Frequency == 0) return;
 
-    // 逐帧读全部slot时间戳(dis End在全部ts End之后, dis就绪⇒ts均就绪;
-    // ok[]兜底防御个别驱动乱序回读)
-    UINT64 ts[kMaxSlots] = {};
-    bool ok[kMaxSlots] = {};
-    if (!f.ts[0]) return;
-    ok[0] = s_ctx->GetData(f.ts[0], &ts[0], sizeof(UINT64), 0) == S_OK;
-    if (!ok[0]) return;
+    UINT64 t0 = 0;
+    if (!f.ts[0] || s_ctx->GetData(f.ts[0], &t0, sizeof(UINT64), 0) != S_OK)
+        return;
     for (int i = 1; i < f.n; i++) {
-        if (!f.ts[i]) continue;
-        ok[i] = s_ctx->GetData(f.ts[i], &ts[i], sizeof(UINT64), 0) == S_OK;
-    }
-    // (#2316) 有符号差: 乱序mark时uint64相减下溢→巨值, 负值丢弃
-    double freq = (double)dj.Frequency;
-    for (int i = 1; i < f.n; i++) {
-        if (!ok[i] || !ok[i - 1]) continue;
-        double dt = (double)(__int64)(ts[i] - ts[i - 1]);
-        if (dt < 0) continue;
-        s_segSum[i] += dt / freq * 1000.0;
-        s_segCnt[i]++;
-    }
-    // total = 帧首→本帧最后一个成功mark
-    int lastOk = f.n - 1;
-    while (lastOk > 0 && !ok[lastOk]) lastOk--;
-    if (lastOk > 0) {
-        double dt = (double)(__int64)(ts[lastOk] - ts[0]);
-        if (dt >= 0) {
-            s_totSum += dt / freq * 1000.0;
-            s_totCnt++;
-        }
+        UINT64 t = 0;
+        if (!f.ts[i] ||
+            s_ctx->GetData(f.ts[i], &t, sizeof(UINT64), 0) != S_OK)
+            continue;
+        // (#2316) 有符号差: 乱序mark时uint64相减下溢→巨值, 原dt<0防御失效
+        double dt = (double)(__int64)(t - t0);
+        if (dt < 0) dt = 0;
+        s_sumMs[i] += dt / (double)dj.Frequency * 1000.0;
     }
     s_winN++;
 
     double now = wallNow();
     if (s_winT < 0) s_winT = now;
-    if (now - s_winT >= 3.0 && s_totCnt > 0) {
-        double totAvg = s_totSum / s_totCnt;
+    if (now - s_winT >= 3.0 && s_winN > 0) {
         std::string out = "[GPU Prof] gpu=";
         char buf[32];
-        snprintf(buf, sizeof(buf), "%.2f", totAvg);
+        int last = s_nLabels;
+        snprintf(buf, sizeof(buf), "%.2f", s_sumMs[last] / s_winN);
         out += buf;
         out += "ms";
         // (perf-rpc) 窗口滚动即快照分pass均值(锁保护, RPC线程只读)
@@ -131,26 +106,20 @@ void readbackFrame(FrameQ& f) {
             std::lock_guard<std::mutex> lk(s_snapMtx);
             s_snapLabels.clear();
             s_snapAvgMs.clear();
-            for (int i = 1; i <= s_nLabels; i++) {
-                double seg =
-                    s_segCnt[i] > 0 ? s_segSum[i] / s_segCnt[i] : 0.0;
+            for (int i = 1; i <= last; i++) {
+                double seg = (s_sumMs[i] - s_sumMs[i - 1]) / s_winN;
                 s_snapLabels.push_back(s_labels[i]);
-                s_snapAvgMs.push_back(seg);
-                snprintf(buf, sizeof(buf), "%.2f", seg);
+                s_snapAvgMs.push_back(seg < 0 ? 0.0 : seg);
+                snprintf(buf, sizeof(buf), "%.2f", seg < 0 ? 0.0 : seg);
                 out += " " + s_labels[i] + "=" + buf;
             }
-            s_snapTotalMs = totAvg;
-            s_snapWinN = s_totCnt;
+            s_snapTotalMs = s_sumMs[last] / s_winN;
+            s_snapWinN = s_winN;
         }
-        snprintf(buf, sizeof(buf), " (n=%d)", s_totCnt);
+        snprintf(buf, sizeof(buf), " (n=%d)", s_winN);
         out += buf;
         dbgPrint("%s\n", out.c_str());
-        for (int i = 0; i < kMaxSlots; i++) {
-            s_segSum[i] = 0.0;
-            s_segCnt[i] = 0;
-        }
-        s_totSum = 0.0;
-        s_totCnt = 0;
+        for (int i = 0; i < kMaxSlots; i++) s_sumMs[i] = 0.0;
         s_winN = 0;
         s_winT = now;
     }
