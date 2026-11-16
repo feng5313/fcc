@@ -467,7 +467,7 @@ void dx11PumpDebugLayerLogs();
 // 仅主渲染线程调用 Begin/End (与被测段同线程); Poll 仅主循环。
 // env 键 dx11.gpuMs.0~7 (ms, -1=无数据)。
 // ============================================================================
-#define GPU_DBG_SLOTS 8
+#define GPU_DBG_SLOTS 14
 #define GPU_DBG_RING  4
 
 /// 槽表 (固定, env 键描述同源):
@@ -480,6 +480,14 @@ enum GpuDbgSlot {
     kGpuDbgAtmosComp      = 5,  // 海洋帧全段 (sim dispatch + render + 大气透视)
     kGpuDbgRplSim         = 6,  // (#2514) 水波2D模拟段 (drop flush + updateSim 子步循环)
     kGpuDbgRplRend        = 7,  // (#2514) 水波渲染段 (applyRender 扭曲 + captureDisp 缓存)
+    // (#2727 帧率缓降诊断) 子段细分: sky_light/ps_sky 为 skcomp 内拆分,
+    // hold/composite/imgui 为 part 段拆分
+    kGpuDbgSkyLight       = 8,  // ps_light 场景光照 pass (图片bbox)
+    kGpuDbgSkySky         = 9,  // ps_sky 天空合成 pass (含上采样)
+    kGpuDbgHoldCap        = 10, // dx11HoldFrameCapture (hold 帧拷贝)
+    kGpuDbgComposite      = 11, // dx11CompositeScene (sceneTex→后备缓冲)
+    kGpuDbgImgui          = 12, // ImGui RenderDrawData
+    kGpuDbgOcRend         = 13, // 海面渲染 pass (ocps 内拆分预留)
 };
 
 /// 注册槽用途名 (幂等; 首次打印一行日志 = 挂钩点活着自证)

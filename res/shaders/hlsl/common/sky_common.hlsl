@@ -125,13 +125,15 @@ float skRemap(float v, float lo, float hi, float nlo, float nhi) {
 }
 
 // ----------------------------------------------------------------------------
-// #2730 云交互笔迹体积管剖面 (ps_clouds march 与 ocean 云影共用同一几何规则)
-// 轴 = 视线/光路与云层体积 [cloudBase, cloudBase+cloudThick] 相交段的**可见中点**
-//   (超出 farEdge 按 farEdge 截断 → 轴恒在层内, hf>0 受光正常; 连层底都到不了
-//    的方向返回 >1 = 该处无云体积可生成) → 生成范围恒等于天然云可见范围。
+// #2731 云交互笔迹体积管剖面 (ps_clouds march 与 ocean 云影共用同一几何规则)
+// 竖向窗 = 云层体积段 [cloudBase, cloudBase+cloudThick] (轴=段中点，钳到整管
+//   留层内; 首交 t0=cloudBase/dirY 超出 farEdge → >1 = 该方向无云体积可生成)。
+//   穿过笔迹足迹的最小仰角射线恰 = 鼠标射线 (足迹 XZ=首交点水平投影，CPU
+//   imageUVToCloudXZ 同式)，其进入云层点即层底 → 带体/空洞屏幕下缘恒贴住
+//   鼠标指向处 (#13370: 鼠标位置对齐云**底部驱散起始点**)。
 // 返回 **竖向归一距离** rhoV (0=管轴, 1=管壁): 与水平归一距离 rhoH (场核径向
-//   衰减) 取 max → 圆截面 (风主令: 圆线形, 不是方管) ; 半径 = 固定世界直径
-//   rWorld (只由 |云交互| 决定 → 屏幕粗细随距离自然透视, 不随云厚撑成桶状)。
+//   衰减) 合成 L2 圆截面; 半径 = 固定世界直径 rWorld (只由 |云交互| 决定 →
+//   屏幕粗细随距离自然透视, 不随云厚撑成桶状)。
 // ----------------------------------------------------------------------------
 float skTrailTubeRho(float3 p, float cloudBase, float cloudThick, float farEdge,
                      float rWorld) {
@@ -141,9 +143,8 @@ float skTrailTubeRho(float3 p, float cloudBase, float cloudThick, float farEdge,
     if (t0 > farEdge) return 2.0;
     float rW = max(rWorld, 8.0);
     float axis = 0.5 * (t0 + min((cloudBase + cloudThick) / dirY, farEdge)) * dirY;
-    // #2730 (风主令: 带体不得与云厚强相关): 轴钳到「整管留在层内」区间 —
-    // 掠射时相交段中点贴近层底会把管下半裁掉 (屏幕粗细随云厚变化);
-    // 层厚 < 2rW 时退化贴层中面 (生成须在云层范围内 → 压扁是语义必然)
+    // 带体不得与云厚强相关: 轴钳到「整管留在层内」区间 — 掠射时相交段中点
+    // 贴近层底会把管下半裁掉; 层厚 < 2rW 时退化贴层中面 (压扁是语义必然)
     float lo = cloudBase + rW, hi = cloudBase + cloudThick - rW;
     axis = (hi > lo) ? clamp(axis, lo, hi) : (cloudBase + cloudThick * 0.5);
     return abs(p.y - axis) / rW;

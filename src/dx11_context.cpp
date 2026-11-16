@@ -1302,16 +1302,21 @@ GpuDbgEntry s_gpuDbgRing[GPU_DBG_RING];
 int s_gpuDbgWr = 0;                 // 当前写入 entry
 bool s_gpuDbgPool = false;          // query 池已建
 bool s_gpuDbgFailed = false;        // CreateQuery 失败 → 永久 no-op
-double s_gpuDbgMs[GPU_DBG_SLOTS] =
-    { -1, -1, -1, -1, -1, -1, -1, -1 };  // 最近收割值 (-1=无数据)
-unsigned s_gpuDbgDropped = 0;       // ring 满重置丢帧计数
+double s_gpuDbgMs[GPU_DBG_SLOTS];
+unsigned s_gpuDbgDropped = 0;  // ring 满重置丢帧计数
 char s_gpuDbgNames[GPU_DBG_SLOTS][24] = {};
 bool s_gpuDbgNamed[GPU_DBG_SLOTS] = {};
 
 const char* kGpuDbgSlotDesc[GPU_DBG_SLOTS] = {
     "particle_render", "fxaa", "sb_solver", "water_sim",
     "sky_micro", "atmos_comp", "rplSim", "rplRend",
+    "sky_light", "sky_sky", "holdCap", "composite", "imgui", "ocRend",
 };
+
+struct GpuDbgMsInit {
+    GpuDbgMsInit() { for (int i = 0; i < GPU_DBG_SLOTS; i++) s_gpuDbgMs[i] = -1.0; }
+};
+static GpuDbgMsInit s_gpuDbgMsInit;
 
 void gpuDbgReleasePool() {
     for (auto& e : s_gpuDbgRing) {
@@ -1426,6 +1431,59 @@ void gpuDbgPoll() {
                 SUCCEEDED(g_dx11.context->GetData(e.te[s], &t, sizeof t, 0))) {
                 double ms = (double)(t - b) * 1000.0 / (double)dj.Frequency;
                 s_gpuDbgMs[s] = ms;
+                // (#2727诊断) 每槽1s聚合统计: avg/max/n 分布 — 区分"每帧都贵"
+                // vs "少数帧尖峰"; FCC_GPUDBG_STAT=1 时每秒 printf 一行
+                {
+                    static bool s_statInit = false;
+                    static bool s_statOn = false;
+                    if (!s_statInit) {
+                        s_statInit = true;
+                        const char* ev = getenv("FCC_GPUDBG_STAT");
+                        s_statOn = (ev && ev[0] == '1');
+                    }
+                    if (s_statOn) {
+                        static double s_sum[GPU_DBG_SLOTS] = {};
+                        static double s_max[GPU_DBG_SLOTS] = {};
+                        static double s_min[GPU_DBG_SLOTS];
+                        static int s_n[GPU_DBG_SLOTS] = {};
+                        static bool s_minInit[GPU_DBG_SLOTS] = {};
+                        static double s_winT = 0.0;
+                        static bool s_winStarted = false;
+                        static int s_totalFrames = 0;
+                        if (!s_winStarted) {
+                            s_winStarted = true;
+                            s_winT = platformGetTime();
+                            for (int k = 0; k < GPU_DBG_SLOTS; k++) s_min[k] = 1e9;
+                        }
+                        s_sum[s] += ms;
+                        if (ms > s_max[s]) s_max[s] = ms;
+                        if (ms < s_min[s]) s_min[s] = ms;
+                        s_n[s]++;
+                        if (s == 0) s_totalFrames++;
+                        double now = platformGetTime();
+                        if (now - s_winT >= 1.0) {
+                            char buf[512];
+                            int off = snprintf(buf, sizeof buf,
+                                               "[gpuDbgStat] frames=%d", s_totalFrames);
+                            for (int k = 0; k < GPU_DBG_SLOTS; k++) {
+                                if (!s_n[k]) continue;
+                                off += snprintf(buf + off, sizeof buf - off,
+                                                " %s=%.2f/%.2f/%.2f(n=%d)",
+                                                kGpuDbgSlotDesc[k],
+                                                s_sum[k] / s_n[k], s_max[k],
+                                                s_min[k], s_n[k]);
+                            }
+                            printf("%s\n", buf);
+                            fflush(stdout);
+                            memset(s_sum, 0, sizeof s_sum);
+                            memset(s_max, 0, sizeof s_max);
+                            for (int k = 0; k < GPU_DBG_SLOTS; k++) s_min[k] = 1e9;
+                            memset(s_n, 0, sizeof s_n);
+                            s_totalFrames = 0;
+                            s_winT = now;
+                        }
+                    }
+                }
                 // (#2354) Intel 驱动怪癖诊断: 首次收割打印 raw ticks (t-b=0
                 // 或换算异常时定位驱动 timestamp 语义)
                 static bool s_rawDumped = false;
@@ -3435,8 +3493,15 @@ bool dx11RenderDue(bool contentChanged) {
                 }
             }
             pkLastTick() = now;
-            // (#2727) GPU 真实帧跨度(gpuprof 3s窗均值/帧数)作节流权威: 提交率=GPU消化率
-            // → 队列不堆积且不会缓降(GPU算力稳定时间隔稳定); 0.25s读一次避免每帧加锁拷贝
+            // (#2727根修) 撤销"gpuprof GPU跨度作节流权威": tot(timestamp段和)含GPU
+            // 空泡 — DWM抢占/上下文切换/CPU提交间隙都被记进相邻段时长, 以它为
+            // 间隔输入形成正反馈缓降(tot↑→间隔↑→提交变疏→空泡↑→tot↑…), 实测
+            // w3.jpg 455fps缓降至250-275饱和, 且关云/关海洋/关光照/冻结tod均不
+            // 止降(非渲染内容变化)。改回 Present EMA 兜底(#2131 原始设计):
+            // Present(0)排队耗时直接反映GPU积压(队列满才阻塞) — 负反馈稳定;
+            // GPU空闲场景(t.jpg) EMA≈0 → 0.8ms下限(1250fps空转上限, 放行基准
+            // 已改"上次渲染提交时刻", 不再被DWM retire率615fps钳死)。
+            // GPU跨度仍采集进 s_diagGpuSpanMs (诊断展示, 不再参与控制)。
             static double s_gpuReadT = 0.0;
             if (now - s_gpuReadT > 0.25) {
                 s_gpuReadT = now;
@@ -3445,13 +3510,9 @@ bool dx11RenderDue(bool contentChanged) {
                 double tot = -1.0;
                 int n = 0;
                 gpuprof::getLastWindowSnapshot(lb, av, tot, n);
-                // tot=s_snapTotalMs 已是"每帧均值ms"(s_sumMs[last]/s_winN) — 再除n会把它
-                // 压成微秒级(#2727实测风主会话 gpuAvg=0.000ms → 节流退化为0.8ms下限)
                 if (tot > 0.0 && n > 0) pkGpuAvg() = tot * 0.001;
             }
             double gapMin = 0.0008;   // 硬下限=1250fps空转上限(防全速烧核), 不再是400fps钳
-            if (pkGpuAvg() > gapMin)
-                gapMin = std::min(pkGpuAvg() * 1.15 + 0.0002, 0.5);
             // DWM 反压兜底: Present 真的阻塞(队列满)时才抬高间隔 — 不再是常态钳制源
             if (pkPresEma() > 0.003)
                 gapMin = std::max(gapMin, std::min(pkPresEma() * 1.15 + 0.001, 0.5));

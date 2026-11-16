@@ -1242,8 +1242,11 @@ static void destroyTrailRT() {
     s_mTrailValid = false;
 }
 
-// 图片 UV → 云层中面世界 XZ (与闪点 CPU 换算/ps_clouds 采样链同源)。
-// 返回 false = 地平线及以下 (射线到不了云层)。t3Out=交点距离 m。
+// 图片 UV → 笔迹足迹世界 XZ (与闪点 CPU 换算/ps_clouds 采样链同源)。
+// 基准 = 鼠标视线与云层体积 [cb, cb+th] 的**首交点** (层底进入点) — 与 GPU
+// skTrailTubeRho 同式: 该点在鼠标射线上 → 投影回屏幕 = 鼠标像素 → 带体/空洞
+// **底部驱散起始点**贴住鼠标指向处 (#13370)。返回 false = 地平线及以下或
+// 首交超出可视距 (射线到不了可视云层)。t3Out=首交距离 m。
 static bool imageUVToCloudXZ(float iu, float iv, const weather::Params& p,
                              const weather::State& st, const ImageXform& xf,
                              float& ox, float& oz, float& t3Out) {
@@ -1255,17 +1258,12 @@ static bool imageUVToCloudXZ(float iu, float iv, const weather::Params& p,
     if (pitch <= 0.005f) return false;   // 地平线及以下
     float cb = p.cloudAltitude;
     float cy = cosf(yaw), sy = sinf(yaw), cp = cosf(pitch), sp = sinf(pitch);
-    // #2730 与 GPU skTrailTube 同式: 笔迹轴 = 视线与云层体积**可见相交段中点**
-    // (层顶超出可视距则按 farEdge 截断) → 轴恒在层内 (受光正常, 无「下半黑桶」),
-    // 且随仰角连续变化 (无 altMid/层底离散切换) → 生成范围 = 天然云可见范围。
     float t0 = cb / std::max(sp, 1e-4f);
     if (t0 > kTrailFarEdgeM) return false;   // 连层底都到不了: 该方向本无云可画
-    float t1 = (cb + p.cloudThickness) / std::max(sp, 1e-4f);
-    float tMid = 0.5f * (t0 + std::min(t1, kTrailFarEdgeM));
-    ox = sy * cp * tMid;
-    oz = cy * cp * tMid;
+    ox = sy * cp * t0;
+    oz = cy * cp * t0;
     if (fabsf(ox) > 40960.0f || fabsf(oz) > 40960.0f) return false;
-    t3Out = tMid;
+    t3Out = t0;
     return true;
 }
 
@@ -1280,22 +1278,20 @@ static bool screenToImageUVLocal(const ImageXform& m, float px, float py,
     return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
 }
 
-// 云层中面世界 XZ → 屏幕 px (imageUVToCloudXZ 逆变换; #2663六轮轨迹显示)
+// 笔迹足迹世界 XZ → 屏幕 px (imageUVToCloudXZ 逆变换; #2663六轮轨迹显示)
 static bool cloudXZToScreen(float x, float z, float radiusM,
                             const weather::Params& p,
                             const weather::State& st,
                             const ImageXform& xf,
                             float& sx, float& sy, float& srPx) {
-    // #2730 逆映射 = imageUVToCloudXZ (层内可见相交段中点) 的反解:
-    // horiz(θ) = cosθ·0.5·(cb/sinθ + min((cb+th)/sinθ, farEdge)) 在 (0,π/2] 单调
-    // 递减 → 二分求 θ; θ→0 处 horiz→∞ (交点超出可视距) → 该 XZ 无云可画。
+    // #2731 逆映射 = imageUVToCloudXZ (射线与云层首交点) 的反解:
+    // horiz(θ) = cotθ·cb 在 (0,π/2] 单调递减 → 二分求 θ; θ→0 处 horiz→∞
+    // (交点超出可视距) → 该 XZ 无云可画。
     float cb = p.cloudAltitude;
-    float th = p.cloudThickness;
     float horiz = sqrtf(x * x + z * z);
     if (horiz < 1.0f) return false;
     auto horizAt = [&](float a) {
-        float s = (std::max)(sinf(a), 1e-4f);
-        return cosf(a) * 0.5f * (cb / s + (std::min)((cb + th) / s, kTrailFarEdgeM));
+        return cb / tanf(a);
     };
     if (horiz > horizAt(1e-4f)) return false;
     float lo = 1e-4f, hi = 1.5707963f;
@@ -1305,7 +1301,8 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
     }
     float pitch = 0.5f * (lo + hi);
     float sp = (std::max)(sinf(pitch), 1e-4f);
-    float tMid = 0.5f * (cb / sp + (std::min)((cb + th) / sp, kTrailFarEdgeM));
+    float t0 = cb / sp;
+    if (t0 > kTrailFarEdgeM) return false;
     float yaw = atan2f(x, z);
     float fv = p.fovVRad();
     float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
@@ -1323,7 +1320,7 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
     }
     sx = px;
     sy = py;
-    srPx = radiusM * (std::max)(xf.dh, 1.0f) / (fv * tMid);   // 屏幕 px 半径 (tMid=层内可视交点距)
+    srPx = radiusM * (std::max)(xf.dh, 1.0f) / (fv * t0);   // 屏幕 px 半径 (t0=首交距离)
     return true;
 }
 
@@ -2532,6 +2529,8 @@ void frame() {
     {
         const bool wantLight = cb.lightInfluence > 0.001f && s_psLight != nullptr;
         if (wantLight) {
+            gpuDbgRegister(kGpuDbgSkyLight, "sky_light");
+            GPU_DBG_SCOPE(kGpuDbgSkyLight);   // (#2727诊断) ps_light 子段
             ID3D11ShaderResourceView* lsrv[14] = {};
             lsrv[0] = scenesnap::srv();    // t0: 图片渲染原样 (共享快照)
             lsrv[13] = s_meanRGSrv;        // t13: 均值GPU归约 (亮度自适应)
@@ -2618,6 +2617,8 @@ void frame() {
     // (#2316令1方案①) 中低档合成降分辨率: ps_sky→半分RT→blit上采样
     // 回主RT (High 档 s_skyLoRtv=nullptr 走原全分辨率路径, 画质不动)
     ensureSkyLoRT(g_dx11.width, g_dx11.height);
+    gpuDbgRegister(kGpuDbgSkySky, "sky_sky");
+    GPU_DBG_SCOPE(kGpuDbgSkySky);   // (#2727诊断) ps_sky+上采样子段
     const bool skyLo = (s_skyLoRtv && s_psSkyUp);
     const float loK = skyLo ? 0.5f : 1.0f;
     if (skyLo) {
