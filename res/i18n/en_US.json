@@ -1918,6 +1918,7 @@
     "新建图层": "New Layer",
     "上移": "Move Up",
     "下移": "Move Down",
-    "全部合并": "Merge All"
+    "全部合并": "Merge All",
+    "转换为蒙版": "Convert to Mask"
   }
 }

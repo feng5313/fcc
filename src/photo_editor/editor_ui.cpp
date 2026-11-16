@@ -4334,6 +4334,19 @@ static void renderRightPanel(){
                 syncOverlayFromCurveLayers();
                 pushHistorySnapshot();
             }
+            // ── 像素图层专属: 转换为蒙版 (需求#2734-8) ──
+            // 像素alpha → eraseMask遮罩, 不透明部分成为对下方图层的擦除范围
+            if(!ml->isMaskLayer&&!ml->isCurveLayer&&ImGui::MenuItem(_("转换为蒙版"))){
+                ml->isMaskLayer=true;
+                ml->isTextMask=false;
+                ml->initEraseMask();
+                size_t n=(size_t)ml->w*ml->h;
+                for(size_t k=0;k<n;k++) ml->eraseMask[k]=ml->pixels[k*4+3];
+                ml->markMaskDirtyRect(0,0,ml->w-1,ml->h-1);
+                ml->maskTexDirty=true;
+                ctx.markDirty();
+                pushHistorySnapshot();
+            }
         }
         ImGui::EndPopup();
     }

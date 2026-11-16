@@ -1866,6 +1866,7 @@
     "新建图层": "Nouveau calque",
     "上移": "Monter",
     "下移": "Descendre",
-    "全部合并": "Tout fusionner"
+    "全部合并": "Tout fusionner",
+    "转换为蒙版": "Convertir en masque"
   }
 }
