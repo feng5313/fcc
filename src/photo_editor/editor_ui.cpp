@@ -3903,8 +3903,20 @@ static void renderRightPanel(){
             pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
+        // 复制图层: 选中多个图层时逐个复制, 副本位于各原图层上方
         if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){
-            ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();
+            editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
+            std::vector<int> idxs(ctx.getSelectedIndices().begin(), ctx.getSelectedIndices().end());
+            if(idxs.empty() && ctx.activeLayerIdx >= 0) idxs.push_back(ctx.activeLayerIdx);
+            std::sort(idxs.begin(), idxs.end(), std::greater<int>()); // 降序: 插入不偏移待处理索引
+            for (int i : idxs) ctx.duplicateLayer(i);
+            // 选中新副本: 原索引升序ok的副本位于ok+k+1
+            ctx.multiSelectIndices.clear();
+            std::sort(idxs.begin(), idxs.end());
+            for (size_t k = 0; k < idxs.size(); k++)
+                ctx.multiSelectIndices.insert(idxs[k] + (int)k + 1);
+            if (!idxs.empty()) ctx.activeLayerIdx = idxs.back() + (int)idxs.size();
+            pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
         // 自动合并: 点击执行一次全部合并 (原开关改为按钮)
