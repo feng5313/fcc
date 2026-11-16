@@ -1037,6 +1037,9 @@ enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_S
     // 动画模式图标
     EDI_AnimMode,   // 动画模式开关: 播放三角+胶片孔
     EDI_AnimFrame,  // 动画帧标记: 胶片帧
+    // 链接图标 (图层多选)
+    EDI_LinkOn,     // 链接(已选中): 上下双椭圆均闭合
+    EDI_LinkOff,    // 链接(未选中): 上椭圆顶部开口
 };
 static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     float cx=c.x,cy=c.y;
@@ -1485,6 +1488,32 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         // 下箭头
         dl->AddLine({cx,cy+a},{cx-ay,cy+a-ay},col,tk);
         dl->AddLine({cx,cy+a},{cx+ay,cy+a-ay},col,tk);
+        break;}
+    case EDI_LinkOff:{ // 链接(未选中): 上下双椭圆, 上椭圆顶部大开口(开口弦宽=上椭圆宽一半); 宽不变高压扁30%, 重叠减半
+        float tk2=s*0.07f;
+        // 下方椭圆(闭合, 稍宽): 中心cy+0.237s, rx 0.189s, ry 0.266s
+        dl->PathClear();
+        for(int k=0;k<20;k++){float a=k*2.f*3.14159265f/20;
+            dl->PathLineTo({cx+cosf(a)*s*0.189f,cy+s*0.237f+sinf(a)*s*0.266f});}
+        dl->PathStroke(col,ImDrawFlags_Closed,tk2);
+        // 上方椭圆(更高瘦, 顶部开口): 中心cy-0.218s, rx 0.163s, ry 0.284s, 半开口角30°
+        float gap=0.5236f; // 半开口角(rad), 开口弦长=2*rx*sin(30°)=rx → 弦宽=椭圆宽一半
+        dl->PathClear();
+        for(int k=0;k<=18;k++){
+            float a=-1.5707963f+gap+(6.2831853f-2.f*gap)*k/18;
+            dl->PathLineTo({cx+cosf(a)*s*0.163f,cy-s*0.218f+sinf(a)*s*0.284f});}
+        dl->PathStroke(col,0,tk2);
+        break;}
+    case EDI_LinkOn:{ // 链接(已选中): 上下双椭圆均闭合
+        float tk2=s*0.07f;
+        dl->PathClear();
+        for(int k=0;k<20;k++){float a=k*2.f*3.14159265f/20;
+            dl->PathLineTo({cx+cosf(a)*s*0.189f,cy+s*0.237f+sinf(a)*s*0.266f});}
+        dl->PathStroke(col,ImDrawFlags_Closed,tk2);
+        dl->PathClear();
+        for(int k=0;k<20;k++){float a=k*2.f*3.14159265f/20;
+            dl->PathLineTo({cx+cosf(a)*s*0.163f,cy-s*0.218f+sinf(a)*s*0.284f});}
+        dl->PathStroke(col,ImDrawFlags_Closed,tk2);
         break;}
     }
 }
@@ -3743,7 +3772,7 @@ struct LayerListGesture {
     bool    suppressClick=false; // gesture ended → eat this release's click
     // deferred click captured at press (executed on release if not gestured)
     int     clickRow=-1;
-    int     clickKind=0;     // 0=select 1=vis 2=lock 3=animframe
+    int     clickKind=0;     // 0=select 1=vis 2=lock 3=animframe 4=link(多选)
     bool    clickCtrl=false, clickShift=false;
     std::vector<LstSample> hist; // velocity samples
 };
@@ -4036,6 +4065,12 @@ static void renderRightPanel(){
                     ctx.markDirty();
                     pushHistorySnapshot();
                     break;}
+                case 4:{ // 链接图标: 图层多选toggle (同Ctrl点选; 仅未锁定层可触发)
+                    if(ctx.multiSelectIndices.empty())ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+                    if(ctx.multiSelectIndices.count(ci))ctx.multiSelectIndices.erase(ci);
+                    else ctx.multiSelectIndices.insert(ci);
+                    ctx.activeLayerIdx=ci;
+                    break;}
                 default:{ // 选中
                     int i=ci;
                     if(s_lst.clickCtrl){
@@ -4078,6 +4113,7 @@ static void renderRightPanel(){
 
         // 提前计算可见性/锁定按钮区域，用于排除点击选中
         // 动画模式: 锁定右侧再预留一个动画帧开关占位
+        // 链接图标(未锁定层): 行右端多选开关占位
         float visBtnOffset2=(thumbSize-statusBtnSize)*0.5f;
         ImVec2 _visTL={rowStart.x, rowStart.y+visBtnOffset2};
         ImVec2 _visBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset2+statusBtnSize};
@@ -4088,10 +4124,13 @@ static void renderRightPanel(){
             _afTL={_propBR.x+2.f,_visTL.y};
             _afBR={_afTL.x+statusBtnSize,_visBR.y};
         }
+        ImVec2 _lnkTL={rowStart.x+contentW-statusBtnSize, rowStart.y+visBtnOffset2};
+        ImVec2 _lnkBR={rowStart.x+contentW, rowStart.y+visBtnOffset2+statusBtnSize};
         const ImVec2& mp=ImGui::GetIO().MousePos;
         bool _onVisBtn = mp.x>=_visTL.x&&mp.x<=_visBR.x&&mp.y>=_visTL.y&&mp.y<=_visBR.y;
         bool _onPropBtn= mp.x>=_propTL.x&&mp.x<=_propBR.x&&mp.y>=_propTL.y&&mp.y<=_propBR.y;
         bool _onAfBtn  = ctx.animMode&&mp.x>=_afTL.x&&mp.x<=_afBR.x&&mp.y>=_afTL.y&&mp.y<=_afBR.y;
+        bool _onLnkBtn = !layer->locked&&mp.x>=_lnkTL.x&&mp.x<=_lnkBR.x&&mp.y>=_lnkTL.y&&mp.y<=_lnkBR.y;
 
         // ── 触摸手势: 按下即锁存手势状态(拖动=滚动, 长按=可重排序) ──
         if(rowClicked && !s_lst.pressed){
@@ -4111,6 +4150,7 @@ static void renderRightPanel(){
             if(_onVisBtn)       s_lst.clickKind=1;
             else if(_onPropBtn) s_lst.clickKind=2;
             else if(_onAfBtn)   s_lst.clickKind=3;
+            else if(_onLnkBtn)  s_lst.clickKind=4;
             s_lst.clickCtrl=ImGui::GetIO().KeyCtrl;
             s_lst.clickShift=ImGui::GetIO().KeyShift;
         }
@@ -4186,6 +4226,20 @@ static void renderRightPanel(){
                 statusBtnSize*0.72f,propCol);
             if(propHover)ImGui::SetTooltip("%s",isLocked?_("锁定"):_("未锁定"));
             // 锁定点击已由延迟点击机制统一处理 (见 release 分发, kind=2)
+        }
+        // 链接图标 (未锁定图层): 行右端, 点击=图层多选(同Ctrl点选)
+        // 上方椭圆开口(未选中)/闭合(已选中)
+        if(!layer->locked){
+            bool lnkHover=ImGui::IsMouseHoveringRect(_lnkTL,_lnkBR);
+            bool lnkSel=isSel;
+            ImU32 lnkCol=lnkSel?eInfoBlue(255):(lnkHover?eIcHi(255):eIc(255));
+            if(lnkHover)wdl->AddRectFilled(_lnkTL,_lnkBR,eHov(180),3.f);
+            if(lnkSel)wdl->AddRectFilled(_lnkTL,_lnkBR,eSel(180),3.f);
+            drawIcon(wdl,lnkSel?EDI_LinkOn:EDI_LinkOff,
+                {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
+                statusBtnSize*0.504f,lnkCol); // 0.72*0.7 风主令: 图标缩小到70%
+            if(lnkHover)ImGui::SetTooltip("%s",_("点击多选图层 (同Ctrl点选)"));
+            // 链接点击已由延迟点击机制统一处理 (见 release 分发, kind=4)
         }
         // 动画帧开关 (动画模式): 缩略图左侧, 开启=当前图层为动画帧
         // 多选时统一切换所有选中图层
@@ -4263,6 +4317,7 @@ static void renderRightPanel(){
         float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
         ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
         float maxTextW=rowStart.x+contentW-textX;
+        if(!layer->locked)maxTextW-=statusBtnSize+2; // 右端链接图标占位
         if(textSize.x>maxTextW){
             // 截断显示 — 图层名文字主题派生
             wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
@@ -4279,6 +4334,7 @@ static void renderRightPanel(){
                 onPropBtn=ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
             }
             if(ctx.animMode && ImGui::IsMouseHoveringRect(_afTL,_afBR)) onPropBtn=true;
+            if(!layer->locked && ImGui::IsMouseHoveringRect(_lnkTL,_lnkBR)) onPropBtn=true;
             if(!onPropBtn)
                 ImGui::SetTooltip("%s\n%s",nameBuf,
                     s_lstRowArmed?_("松开取消 / 拖动重排序"):_("点击设为编辑图层"));
