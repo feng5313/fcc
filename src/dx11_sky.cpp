@@ -93,6 +93,7 @@ const char* kPSLight() { return shaderMgr::getSource("hlsl/sky/ps_light.hlsl", "
 const char* kPSMeanAvg() { return shaderMgr::getSource("hlsl/sky/ps_mean_avg.hlsl", "sky"); }   // (#2316) 零回读GPU归约
 const char* kCSBake() { return shaderMgr::getSource("hlsl/sky/cs_bake_cloud_noise.hlsl", "sky"); }
 const char* kPSTrail() { return shaderMgr::getSource("hlsl/sky/ps_cloud_trail.hlsl", "sky"); }   // #2663 云轨迹场更新
+const char* kPSTrailRad() { return shaderMgr::getSource("hlsl/sky/ps_cloud_trail_rad.hlsl", "sky"); }   // #2730 笔迹半径记录场更新
 
 // ── cbuffer 布局 (与 HLSL 严格一致) ──
 struct CBClouds {                 // 192B
@@ -1067,10 +1068,13 @@ double s_lastCloudT = -1.0;
 // → 孔洞光照穿透一致; 海洋云影同步 (dx11_ocean t13 + r21.z)。
 // 滑条归零后排空窗 (~3τ) 内继续衰减更新 = 云渐回原状而非跳变。
 static DomeRT s_trail[2] = {{nullptr, nullptr, nullptr}};
+static DomeRT s_trailRad[2] = {{nullptr, nullptr, nullptr}};   // #2730 笔迹半径记录场 (R16G16F)
+static DomeRT s_trailRadSnap = {};                             // #2730 半径快照 (march/云影消费)
 static DomeRT s_trailSnap = {};                   // #2663二轮 周期冻结快照 (march 消费)
 static bool s_trailSnapInit = false;           // 已在激活态完成过一次冻结
 static int s_trailCur = 0;
 static ID3D11PixelShader* s_psTrail = nullptr;   // 热重载链
+static ID3D11PixelShader* s_psTrailRad = nullptr;   // #2730 半径记录场更新PS 热重载链
 static ID3D11Buffer* s_cbTrail = nullptr;
 static double s_trailLastActiveT = -1e9;   // 最近有效滑条时刻 (排空窗基准)
 static double s_trailLastT = -1.0;         // 上次更新 pass 时刻 (decay dt)
@@ -1140,7 +1144,7 @@ struct CBTrailT {                     // 与 ps_cloud_trail.hlsl 严格一致
 };
 
 static bool ensureTrailRT() {
-    if (s_trail[0].tex) return true;
+    if (s_trail[0].tex && s_trailRad[0].tex) return true;
     if (!g_dx11.device || !g_dx11.context) return false;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = kTrailRes; td.Height = kTrailRes;
@@ -1160,6 +1164,20 @@ static bool ensureTrailRT() {
         const float zero[4] = {0, 0, 0, 0};
         g_dx11.context->ClearRenderTargetView(s_trail[i].rtv, zero);
     }
+    // #2730 笔迹半径记录场 (米): 粗细随沉积时 |滑条| 写死进材质, Shift/滑条当前值
+    // 不得改变已生成带体 (风主令) — 独立单目标 pass, 只有生成 stamp 写入
+    D3D11_TEXTURE2D_DESC rd = td;
+    rd.Format = DXGI_FORMAT_R16G16_FLOAT;
+    for (int i = 0; i < 2; i++) {
+        if (FAILED(g_dx11.device->CreateTexture2D(&rd, nullptr, &s_trailRad[i].tex)))
+            return false;
+        g_dx11.device->CreateRenderTargetView(s_trailRad[i].tex, nullptr, &s_trailRad[i].rtv);
+        g_dx11.device->CreateShaderResourceView(s_trailRad[i].tex, nullptr, &s_trailRad[i].srv);
+        if (!s_trailRad[i].rtv || !s_trailRad[i].srv) return false;
+        g_dx11.context->OMSetRenderTargets(1, &s_trailRad[i].rtv, nullptr);
+        const float zero[4] = {0, 0, 0, 0};
+        g_dx11.context->ClearRenderTargetView(s_trailRad[i].rtv, zero);
+    }
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     // #2663二轮 周期冻结快照纹理 (march 消费; 与活场同格式, CopyResource)
@@ -1174,6 +1192,20 @@ static bool ensureTrailRT() {
         g_dx11.context->OMSetRenderTargets(1, &s_trailSnap.rtv, nullptr);
         const float zero[4] = {0, 0, 0, 0};
         g_dx11.context->ClearRenderTargetView(s_trailSnap.rtv, zero);
+        g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    }
+    // #2730 半径快照 (march/云影消费, 与场快照同周期冻结)
+    if (FAILED(g_dx11.device->CreateTexture2D(&rd, nullptr, &s_trailRadSnap.tex)))
+        return false;
+    g_dx11.device->CreateShaderResourceView(s_trailRadSnap.tex, nullptr,
+                                            &s_trailRadSnap.srv);
+    if (!s_trailRadSnap.srv) return false;
+    g_dx11.device->CreateRenderTargetView(s_trailRadSnap.tex, nullptr,
+                                          &s_trailRadSnap.rtv);
+    if (s_trailRadSnap.rtv) {
+        g_dx11.context->OMSetRenderTargets(1, &s_trailRadSnap.rtv, nullptr);
+        const float zero[4] = {0, 0, 0, 0};
+        g_dx11.context->ClearRenderTargetView(s_trailRadSnap.rtv, zero);
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     }
     s_trailSnapInit = false;
@@ -1192,10 +1224,16 @@ static void destroyTrailRT() {
         SAFE_RELEASE(s_trail[i].srv);
         SAFE_RELEASE(s_trail[i].rtv);
         SAFE_RELEASE(s_trail[i].tex);
+        SAFE_RELEASE(s_trailRad[i].srv);
+        SAFE_RELEASE(s_trailRad[i].rtv);
+        SAFE_RELEASE(s_trailRad[i].tex);
     }
     SAFE_RELEASE(s_trailSnap.srv);
     SAFE_RELEASE(s_trailSnap.rtv);
     SAFE_RELEASE(s_trailSnap.tex);
+    SAFE_RELEASE(s_trailRadSnap.srv);
+    SAFE_RELEASE(s_trailRadSnap.rtv);
+    SAFE_RELEASE(s_trailRadSnap.tex);
     s_trailSnapInit = false;
     SAFE_RELEASE(s_cbTrail);
     s_trailCur = 0;
@@ -1312,7 +1350,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     if (want) s_trailLastActiveT = now;
     const bool draining = now - s_trailLastActiveT < kTrailDrainS;
     s_trailOn = want || (draining && s_trail[0].tex != nullptr);
-    if (!s_trailOn || !s_psTrail || !ensureTrailRT()) return;
+    if (!s_trailOn || !s_psTrail || !s_psTrailRad || !ensureTrailRT()) return;
     double dt = (s_trailLastT > 0.0) ? now - s_trailLastT : 0.016;
     if (dt <= 0.0 || dt > 0.25) dt = 0.016;
     s_trailLastT = now;
@@ -1479,8 +1517,14 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     cbT.r2[2] = (float)std::fmod(now, 512.0);
     cbT.r2[3] = (float)dt;
     int src = s_trailCur, dst = 1 - s_trailCur;
-    ID3D11ShaderResourceView* srvs[1] = { s_trail[src].srv };
-    drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvs, 1,
+    // 场 pass (RGBA16F: 生成/驱散幅 + 年龄)
+    ID3D11ShaderResourceView* srvField[1] = { s_trail[src].srv };
+    drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvField, 1,
+             s_cbTrail, &cbT, sizeof(cbT));
+    // #2730 半径记录场 pass (R16G16F: 笔迹半径米) — 同 CB/同风平流，独立单目标
+    // (shader 缓存生成器不支持 MRT，故分两 pass；半径只由生成 stamp max 写入)
+    ID3D11ShaderResourceView* srvRad[1] = { s_trailRad[src].srv };
+    drawQuad(s_trailRad[dst].rtv, kTrailRes, kTrailRes, s_psTrailRad, srvRad, 1,
              s_cbTrail, &cbT, sizeof(cbT));
     s_trailCur = dst;
 }
@@ -1575,6 +1619,7 @@ void ShaderBuild::release() {
     if (psMeanAvg) psMeanAvg->Release();   // (#2316) 均值GPU归约PS
     if (psSkyUp) psSkyUp->Release();       // (#2316令1方案①) skyLo blit
     if (psTrail) psTrail->Release();       // #2663 云轨迹场更新PS
+    if (psTrailRad) psTrailRad->Release();  // #2730 笔迹半径记录场更新PS
     *this = ShaderBuild{};
 }
 
@@ -1588,7 +1633,7 @@ bool compileShadersBg(ShaderBuild& b) {
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
     std::vector<const char*> names;
-    tasks.reserve(7); dst.reserve(7); names.reserve(7);
+    tasks.reserve(8); dst.reserve(8); names.reserve(8);
     auto add = [&](const char* src, const char* target, ID3DBlob** out,
                    const char* name) {
         Dx11ShTask t;
@@ -1623,6 +1668,11 @@ bool compileShadersBg(ShaderBuild& b) {
         if (shaderMgr::getSourceCopy("hlsl/sky/ps_cloud_trail.hlsl", "sky",
                                      psTrailSrc))
             add(psTrailSrc.c_str(), "ps_5_0", &b.psTrail, "ps_cloud_trail");
+        std::string psTrailRadSrc;
+        if (shaderMgr::getSourceCopy("hlsl/sky/ps_cloud_trail_rad.hlsl", "sky",
+                                     psTrailRadSrc))
+            add(psTrailRadSrc.c_str(), "ps_5_0", &b.psTrailRad,
+                "ps_cloud_trail_rad");   // #2730 半径记录场 (粗细随沉积, 不随Shift)
     }
     std::vector<ID3DBlob*> blobs;
     dx11CompileShadersParallel(tasks, blobs);
@@ -1691,6 +1741,7 @@ void adoptShaders(ShaderBuild& b) {
     adoptOpt(b.psMeanAvg, s_psMeanAvg);   // (#2316) 均值GPU归约 PS
     adoptOpt(b.psSkyUp, s_psSkyUp);       // (#2316令1方案①) skyLo blit PS
     adoptOpt(b.psTrail, s_psTrail);       // #2663 云轨迹场更新 PS
+    adoptOpt(b.psTrailRad, s_psTrailRad);  // #2730 笔迹半径记录场更新 PS
     b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
 
@@ -1774,9 +1825,10 @@ int precompileShaders() {
         {"hlsl/sky/ps_light.hlsl", "ps_5_0"},   // (#2341) 全屏场景光照
         {"hlsl/sky/ps_mean_avg.hlsl", "ps_5_0"},   // (#2316) 均值GPU归约 16×16→1×1(零回读)
         {"hlsl/sky/ps_cloud_trail.hlsl", "ps_5_0"},   // #2663 云轨迹场更新
+        {"hlsl/sky/ps_cloud_trail_rad.hlsl", "ps_5_0"},   // #2730 笔迹半径记录场更新
     };
     std::vector<Dx11ShTask> tasks;
-    tasks.reserve(6);
+    tasks.reserve(7);
     for (const auto& it : items) {
         Dx11ShTask t;
         if (!shaderMgr::getSourceCopy(it.rel, "sky", t.src)) continue;
@@ -1868,9 +1920,13 @@ ID3D11ShaderResourceView* cloudTrailSrv() {
 float cloudTrailOn() {
     return (s_trailOn && s_trail[0].tex) ? 1.0f : 0.0f;   // SRV 未就绪=0 (null 安全)
 }
+// #2730 笔迹半径记录场快照 (米) — march/云影读沉积时半径, 与当前滑条/Shift 解耦
+ID3D11ShaderResourceView* cloudTrailRadiusSrv() {
+    return s_trailOn && s_trailRadSnap.srv ? s_trailRadSnap.srv : nullptr;
+}
 // #2730 取证: 场RT/shader 就绪态分离暴露 (定位 trailOn=false 是门控还是RT失败)
 float cloudTrailRtOk() { return s_trail[0].tex ? 1.0f : 0.0f; }
-float cloudTrailPsOk() { return s_psTrail ? 1.0f : 0.0f; }
+float cloudTrailPsOk() { return (s_psTrail && s_psTrailRad) ? 1.0f : 0.0f; }
 float cloudTrailWant() { return s_trailOn ? 1.0f : 0.0f; }
 float cloudTrailBrushK() {
     return s_trailBrushK;   // #2663二十二轮 |滑条| 0-1 (海洋云影 CB r21.w 同步)
@@ -1943,6 +1999,8 @@ void frame() {
     if (s_trailOn && !s_trailSnapInit && s_trail[0].tex &&
         ensureTrailRT() && s_trailSnap.tex) {
         g_dx11.context->CopyResource(s_trailSnap.tex, s_trail[s_trailCur].tex);
+        if (s_trailRadSnap.tex && s_trailRad[s_trailCur].tex)
+            g_dx11.context->CopyResource(s_trailRadSnap.tex, s_trailRad[s_trailCur].tex);
         s_trailSnapInit = true;
     }
 
@@ -2161,6 +2219,9 @@ void frame() {
                     if (s_trailOn && s_trailSnap.tex) {
                         g_dx11.context->CopyResource(
                             s_trailSnap.tex, s_trail[s_trailCur].tex);
+                        if (s_trailRadSnap.tex && s_trailRad[s_trailCur].tex)
+                            g_dx11.context->CopyResource(
+                                s_trailRadSnap.tex, s_trailRad[s_trailCur].tex);
                         s_trailSnapInit = true;
                     }
                 }
@@ -2243,19 +2304,24 @@ void frame() {
                 // (shader 不采样=null 安全)
                 ID3D11ShaderResourceView* trailSrv =
                     (s_trailOn && s_trailSnap.srv) ? s_trailSnap.srv
-                                                   : nullptr;
+                                                    : nullptr;
+                // t9=#2730 笔迹半径记录场快照 (米) — 与场快照同一冻结时刻
+                ID3D11ShaderResourceView* trailRadSrv =
+                    (s_trailOn && s_trailRadSnap.srv) ? s_trailRadSnap.srv
+                                                      : nullptr;
                 cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互 (含排空窗)
-                cb.brushK = s_trailBrushK;  // 二十二轮: 竖窗厚度∝|滑条| (r12.z)
+                cb.brushK = s_trailBrushK;  // 二十二轮: (保留诊断, march 半径已读 t9)
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
-                ID3D11ShaderResourceView* srvs[9] = { nullptr, wsrv, nullptr, nullptr,
-                                                      nullptr, nullptr, nullptr,
-                                                      s_noise3DSrv, trailSrv };   // t7=噪声3D t8=trail (#2100/#2663)
+                ID3D11ShaderResourceView* srvs[10] = { nullptr, wsrv, nullptr, nullptr,
+                                                       nullptr, nullptr, nullptr,
+                                                       s_noise3DSrv, trailSrv,
+                                                       trailRadSrv };   // t7=噪声3D t8=trail t9=半径场
                 if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
                     g_dx11.context->PSSetSamplers(2, 1, &ws);
                 if (s_samp3D)
                     g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
                 drawQuadSub(s_dome[s_domeWrite].rtv, bx, by, kBlk, kBlk, s_psClouds,
-                            srvs, s_noise3DSrv ? 9 : (wsrv ? 2 : 0),
+                            srvs, (s_noise3DSrv || trailSrv) ? 10 : (wsrv ? 2 : 0),
                             s_cbClouds, &cb, sizeof(cb));
             }
         }
@@ -2618,6 +2684,7 @@ void shutdown() {
     SAFE_RELEASE(s_psSkyUp);   // blit PS (热重载链)
     destroyTrailRT();          // #2663 云轨迹交互场
     SAFE_RELEASE(s_psTrail);   // 热重载链 (与 RT 分离: 闭场时 shader 可存活)
+    SAFE_RELEASE(s_psTrailRad);   // #2730 半径记录场 PS 热重载链
     dx11worley::shutdown();   // #9656二轮: worley图集共享方之一 (sky先释放)
     SAFE_RELEASE(s_starBuf);   // #9656二轮 亮星星表
     SAFE_RELEASE(s_starSrv);

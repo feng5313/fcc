@@ -36,6 +36,7 @@ SamplerState sampCN : register(s3);
 // (farKm=40 上限); 场自身随风平流粘滞云介质 (更新pass内位移, 此处绝对
 // 采样) = 喷气航迹语义; τ 衰减+扩散加宽自然消散/愈合。
 Texture2D trailT : register(t8);
+Texture2D trailRadT : register(t9);  // #2730 笔迹半径记录场 (米) — 粗细随沉积时滑条, 不随当前滑条/Shift
 SamplerState sampTrail : register(s0);   // drawQuadSub s0=LINEAR CLAMP
 
 cbuffer CB : register(b0) {
@@ -167,7 +168,9 @@ float cloudShape(float3 p, float lod, float dy, out float band) {
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float4 tr = trailT.SampleLevel(sampTrail, tuv, 0) * (ef.x * ef.y);
-        float rWorld = brushK * 3600.0;   // 固定世界直径 (只随 |滑条|; 屏幕粗细自然透视)
+        // #2730 (风主令: Shift 时已生成带体不得变厚): 半径读**沉积时记录** (米),
+        // 不用当前滑条/Shift 生效值 brushK
+        float rWorld = max(trailRadT.SampleLevel(sampTrail, tuv, 0).r, 8.0);
         float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, farKm * 950.0, rWorld);
         // 圆截面: 水平归一距离取自场核径向衰减 (核心=0 → 壁=1), 与竖向取 max
         rho = sqrt(rhoV * rhoV + (1.0 - min(1.0, tr.r)) * (1.0 - min(1.0, tr.r)));
@@ -224,10 +227,9 @@ float cloudShape(float3 p, float lod, float dy, out float band) {
     // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 旧 base·wc 使
     // cov→1 局地密度→饱和 (厚重/黑)。密度幅度封顶 0.35, 填充由 remap
     // 门限承担 — cov 高只加填充区域, 不加单点厚度
-    // #2730 (风主令: 笔迹浓淡必须跟随云密度参数): 材质幅度走天然链 min(wc,0.35),
-    // 不再钉死满幅 — 带体的不透明度由 march 端**笔迹光学增益**给 (∝density),
-    // 所以 density 滑条全程控制浓淡 (旧 max(...,bandMask) = 永远密实根因)
-    base *= min(wc, 0.35);
+    // #2730 (风主令: 笔迹带体密度 = 普通云密度的 1/3): 幅度仍走天然链 min(wc,0.35),
+    // 笔迹处乘 1/3 → 消光/自阴影同比例减淡, 且整体仍 ∝ density 滑条
+    base *= min(wc, 0.35) * (bandMask > 0.0 ? (1.0 / 3.0) : 1.0);
 
     // ── detail 侵蚀 (#2100 参考small_scale同构) ──
     // #2100 R通道入detail fbm (参考 worlnoise.bmp R=PW花椰菜参与 hfbm=

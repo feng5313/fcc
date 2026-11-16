@@ -349,12 +349,13 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     // 主管线依赖的残留绑定 → 黑屏/驱动异常 (t6 worley + t7/t8 FFT 位移/法线)
     ID3D11ShaderResourceView* sv610[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv610);
-    ID3D11ShaderResourceView* srv[14] = {};   // #2281 I4: t12=低RT上采样源; t13=#2663 云轨迹场
-    for (int i = 0; i < nSrv && i < 14; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 14, srv);
+    ID3D11ShaderResourceView* srv[15] = {};   // #2281 I4: t12=低RT上采样源; t13=#2663 云轨迹场;
+                                              // t14=#2730 笔迹半径记录场
+    for (int i = 0; i < nSrv && i < 15; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 15, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[14] = {};
-    g_dx11.context->PSSetShaderResources(0, 14, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[15] = {};
+    g_dx11.context->PSSetShaderResources(0, 15, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv610);     // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv610[i]) sv610[i]->Release();
 }
@@ -892,7 +893,7 @@ void frame() {
         (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
-    ID3D11ShaderResourceView* srvs[14] = { scenesnap::srv(),
+    ID3D11ShaderResourceView* srvs[15] = { scenesnap::srv(),
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
@@ -910,7 +911,8 @@ void frame() {
                                                    : fxcurvemask::srv(fxcurvemask::Slot::Ripple),   // t10 岸距离场 (#10150; 极端缺失时mask占位=近岸保守降级)
                                           deformSrv,   // t11 布料变形场 (#2191)
                                           nullptr,     // t12 保留 (ps_ocean_up 专用槽)
-                                          dx11sky::cloudTrailSrv() };  // t13 云轨迹交互场 (#2663)
+                                           dx11sky::cloudTrailSrv(),   // t13 云轨迹交互场 (#2663)
+                                           dx11sky::cloudTrailRadiusSrv() };  // t14 笔迹半径记录场 (#2730)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
     cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
     cb.partOrig[1] = (float)s_partOY;
@@ -1074,6 +1076,7 @@ void frame() {
             gc.skyMaskSrv = srvs[9];
             gc.shoreSrv = srvs[10]; gc.deformSrv = srvs[11];
             gc.trailSrv = srvs[13];   // t13 云轨迹场 (#2663)
+            gc.trailRadSrv = srvs[14];   // t14 笔迹半径记录场 (#2730)
             gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
             gc.w = s_lowW; gc.h = s_lowH;   // 低RT (draw用当前绑定=低RTV)
             gc.rtv = s_lowRtv;              // #2406 目标RT=低RT (DSV随gc.w/h匹配)
@@ -1105,6 +1108,7 @@ void frame() {
             gc.shoreSrv = srvs[10];   // t10 岸距离场 (#10150 岸坡物理)
             gc.deformSrv = srvs[11];  // t11 布料变形场 (#2191)
             gc.trailSrv = srvs[13];   // t13 云轨迹场 (#2663)
+            gc.trailRadSrv = srvs[14];   // t14 笔迹半径记录场 (#2730)
             gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
             gc.w = g_dx11.width; gc.h = g_dx11.height;
             gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加

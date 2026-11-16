@@ -20,6 +20,7 @@ namespace dx11sky {
 
 // #2663 轨迹交互场 (海洋云影同步消费; null=未就绪)
 ID3D11ShaderResourceView* cloudTrailSrv();
+ID3D11ShaderResourceView* cloudTrailRadiusSrv();   // #2730 笔迹半径记录场 (米, 沉积时|滑条|)
 // #2663 轨迹交互对云 march 生效标志 (含关闭后排空窗)
 float cloudTrailOn();
 float cloudTrailBrushK();   // #2663二十二轮 |滑条| 0-1 (march 竖窗厚度缩放)
@@ -75,6 +76,8 @@ struct ShaderBuild {
                                    // 全分辨率路径不回归)
     ID3DBlob* psTrail = nullptr;  // #2663 云轨迹场更新PS(文件源,可选:
                                    // 失败保留旧, 交互停用)
+    ID3DBlob* psTrailRad = nullptr;  // #2730 笔迹半径记录场更新PS(文件源,可选:
+                                     // 失败保留旧, 交互停用)
     void release();
 };
 /// 任意线程: 收集全族源码快照后**并行编译**产 blob(#2349; 源码经

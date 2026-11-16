@@ -138,6 +138,7 @@ Texture2D<float> shoreDistTex : register(t10);  // #10150 岸距离场 R32F (米
                                                       // deformOn=0 时保证不访问, null 安全)
     Texture2D cloudTrailTex : register(t13);  // #2663 云层轨迹交互场 (dx11_sky 同一张;
                                               // cloudBrushOn=0 时保证不访问, null 安全)
+    Texture2D cloudTrailRadTex : register(t14);  // #2730 笔迹半径记录场 (米, dx11_sky)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 SamplerState sampW : register(s2);   // WRAP (#9656二轮: worley平铺采样)
@@ -328,8 +329,10 @@ float oceanCloudDensity(float3 p) {
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float4 tr = cloudTrailTex.SampleLevel(samp, tuv, 0) * (ef.x * ef.y);
-        // 阴影管与天空同式: 固定世界直径 |滑条|·3600m + **L2 圆截面** (L∞=方管)
-        float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, 38000.0, cloudBrushK * 3600.0);
+        // #2730: 阴影管半径读沉积时记录 (米) + **L2 圆截面** (L∞=方管) —
+        // Shift/滑条当前值不得改变已生成带体的阴影粗细
+        float rWorld = max(cloudTrailRadTex.SampleLevel(samp, tuv, 0).r, 8.0);
+        float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, 38000.0, rWorld);
         float rhoH = 1.0 - min(1.0, tr.r);
         bandMask = min(1.0, tr.r * 2.0) * (1.0 - smoothstep(0.45, 1.0, sqrt(rhoV * rhoV + rhoH * rhoH)));
         bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);   // 空洞只削更旧材质 (#13326)
@@ -364,7 +367,8 @@ float oceanCloudDensity(float3 p) {
     // #2730: 笔迹云影用自身剖面高度 (0.5), 不吃天然层 hf → 阴影不随云厚漂移
     d = pow(d, lerp(1.30, 0.55, bandMask > 0.001 ? 0.5 : hf));
     d = d * d * (3.0 - 2.0 * d);
-    return d * cloudDens;
+    // #2730 (风主令): 笔迹云影密度同样 = 普通云密度的 1/3
+    return d * cloudDens * (bandMask > 0.0 ? (1.0 / 3.0) : 1.0);
 }
 
 // 云影透过率: 水面物理点沿光路径单采样 Beer; Ly 下限 0.15 封顶斜程。
