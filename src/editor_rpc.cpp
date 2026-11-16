@@ -1027,16 +1027,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (!editor::isEditorActive())
                     return json{{"error", std::string(isCut ? "cut" : "copy") +
                                              ": editor not active"}};
-                if (!editor::editorCtx().selection.hasSelection())
-                    return json{{"error", std::string(isCut ? "cut" : "copy") +
-                                             ": no selection"}};
+                // 多图层语义(需求#2734-9/10): 作用于选中的所有像素图层, 无需选区
                 bool ok = isCut ? editor::editorCutSelection()
                                 : editor::editorCopySelection();
-                if (ok && isCut)
-                    editor::pushHistorySnapshot();
                 if (!ok)
                     return json{{"error", std::string(isCut ? "cut" : "copy") +
-                                             ": selection empty or copy failed"}};
+                                             ": no selected pixel layers or copy failed"}};
                 return json{{"ok", true}, {"has_clip", true}};
             },
             json());
@@ -1046,7 +1042,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
     if (!strcmp(op, "paste")) {
-        // 缺省行为: 有选区→粘贴到选区偏移(pasteSelection), 无选区→新图层
+        // 直接合成到选中的未锁定像素图层(需求#2734-10), 无需选区
         json r = mainThreadSync<json>(
             [] {
                 if (!editor::isEditorActive())
@@ -1054,11 +1050,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 auto& ctx = editor::editorCtx();
                 // editorPasteSelection: 系统剪贴板较新则先导入(跨进程)
                 if (!editor::editorPasteSelection())
-                    return json{{"error", "paste: clipboard empty"}};
-                // pasteSelection经addLayer插入并激活新层 → activeLayer即粘贴层
+                    return json{{"error", "paste: clipboard empty or no unlocked pixel layer"}};
+                // 粘贴作用于选中的未锁定像素图层(可能多层), 报告活动层
                 const auto* l = ctx.activeLayer();
                 if (!l)
-                    return json{{"error", "paste: layer missing"}};
+                    return json{{"ok", true}};
                 return json{{"ok", true},
                             {"layer", l->name},
                             {"w", l->w},

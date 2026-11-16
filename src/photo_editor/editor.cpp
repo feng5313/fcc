@@ -247,6 +247,64 @@ bool EditorContext::anySelectedLocked() const {
     return false;
 }
 
+// 绘制目标集: 选中且未锁定且可见的像素图层(栈序自底向上), 不自动新建图层 (需求#2734-4/5)
+std::vector<Layer*> EditorContext::collectPaintTargets() {
+    std::vector<Layer*> out;
+    auto sel = getSelectedIndices();
+    std::vector<int> idxs(sel.begin(), sel.end());
+    std::sort(idxs.begin(), idxs.end());
+    for (int i : idxs) {
+        if (i < 0 || i >= (int)layers.size()) continue;
+        Layer* l = layers[i].get();
+        if (!l || l->locked || !l->visible || l->isMaskLayer || l->isCurveLayer) continue;
+        out.push_back(l);
+    }
+    return out;
+}
+
+// 只读目标集: 选中的所有像素图层(含锁定/隐藏, 复制不改像素) (需求#2734-9)
+std::vector<Layer*> EditorContext::collectSelectedPixelLayers() {
+    std::vector<Layer*> out;
+    auto sel = getSelectedIndices();
+    std::vector<int> idxs(sel.begin(), sel.end());
+    std::sort(idxs.begin(), idxs.end());
+    for (int i : idxs) {
+        if (i < 0 || i >= (int)layers.size()) continue;
+        Layer* l = layers[i].get();
+        if (!l || l->isMaskLayer || l->isCurveLayer) continue;
+        out.push_back(l);
+    }
+    return out;
+}
+
+// 范围蒙版: 选中图层中线框/蒙版图层(不透明部分)的并集(0-255) (需求#2734-4/5/9/10)
+// mask层=eraseMask; curve层=inverted取反后的eraseMask(与编辑选区重建语义一致)
+bool EditorContext::computeRangeMask(std::vector<uint8_t>& range) {
+    range.clear();
+    int n = canvasW * canvasH;
+    if (n <= 0) return false;
+    bool any = false;
+    for (int i : getSelectedIndices()) {
+        if (i < 0 || i >= (int)layers.size()) continue;
+        Layer* l = layers[i].get();
+        if (!l || !(l->isMaskLayer || l->isCurveLayer) || !l->hasEraseMask()) continue;
+        if (!any) { range.assign((size_t)n, 0); any = true; }
+        int ox = (int)l->offsetX, oy = (int)l->offsetY;
+        for (int y = 0; y < canvasH; y++) {
+            int ly = y - oy; if (ly < 0 || ly >= l->h) continue;
+            const uint8_t* src = &l->eraseMask[(size_t)ly * l->w];
+            uint8_t* dst = &range[(size_t)y * canvasW];
+            for (int x = 0; x < canvasW; x++) {
+                int lx = x - ox; if (lx < 0 || lx >= l->w) continue;
+                uint8_t m = src[lx];
+                if (l->isCurveLayer && l->inverted) m = (uint8_t)(255 - m);
+                if (m > dst[x]) dst[x] = m;   // 并集: 取最大
+            }
+        }
+    }
+    return any;
+}
+
 // ============================================================================
 // 编辑器专用简单四边形网格 (4顶点6索引)
 // 替代512×512物理变形网格: 编辑器渲染平面2D图层不需要26万顶点
@@ -525,10 +583,17 @@ std::unique_ptr<Layer> Layer::clone() const {
 // 仅在导出/备份/多图层显示时调用
 // ============================================================================
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
-                     int canvasW, int canvasH, uint8_t* outRGBA) {
+                     int canvasW, int canvasH, uint8_t* outRGBA,
+                     const std::vector<Layer*>* subset) {
     // GPU调色后bg->pixels可能不同步, 先回读同步
     editorSyncGpuPixels();
     std::memset(outRGBA, 0, (size_t)canvasW * canvasH * 4);
+    // subset模式: 仅合成指定图层(复制合并用, 需求#2734-9), 成员跳过visible检查
+    auto inSubset = [&](const Layer* l) -> bool {
+        if (!subset) return true;
+        for (auto* s : *subset) if (s == l) return true;
+        return false;
+    };
     // 锁定图层保护mask: 记录哪些像素来自锁定的普通图层, 橡皮mask不可穿透
     // 注: 0号原图锁定仅保护位置/合并, 不阻止橡皮擦擦除(擦除原图像素是显式功能)
     std::vector<uint8_t> lockGuard;
@@ -544,7 +609,9 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
     // 从下到上合成: 遇到mask层时, 只擦除当前已合成的内容(即mask下方所有层)
     // mask上方的图层不受mask影响 — 正确的Photoshop clip mask行为
     for (auto& layer : layers) {
-        if (!layer || !layer->visible || layer->opacity <= 0.f) continue;
+        if (!layer) continue;
+        if (!inSubset(layer.get())) continue;   // subset模式: 仅合成指定图层
+        if ((!subset && !layer->visible) || layer->opacity <= 0.f) continue;
         if (layer->w <= 0 || layer->h <= 0) continue;
         // (#2678风主令·进入即时) 纹理后备底图(补齐期无CPU像素)不参与CPU合成;
         // 需要合成结果的保存/预览路径先 waitForEditorFullBase()。

@@ -768,251 +768,148 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
 // 覆盖率×(1-erase) — 图层像素/系统剪贴板PNG都按straight alpha消费,
 // 半透明边缘颜色不发暗; 变换路径用预乘双线性采样(边缘高质量平滑)。
 
-// 图层预乘双线性采样: (lx,ly)=图层像素中心坐标(整数=像素中心)
-// rgb为straight(滤波后反预乘), a=层alpha, erase=eraseMask双线性值
-struct LayerSample { float r=0,g=0,b=0,a=0,erase=0; };
-static LayerSample sampleLayerBilinear(const Layer* l, float lx, float ly) {
-    LayerSample out;
-    if (l->w<=0||l->h<=0) return out;
-    if (lx < -0.5f || ly < -0.5f || lx > l->w - 0.5f || ly > l->h - 0.5f)
-        return out; // 界外: 透明(±半像素边缘延伸带内仍采样)
-    float fx = lx - 0.5f, fy = ly - 0.5f;
-    int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
-    float tx = fx - x0, ty = fy - y0;
-    float pmR=0,pmG=0,pmB=0,accA=0,accE=0;
-    const bool hasMask=l->hasEraseMask()&&l->eraseMask.size()==(size_t)l->w*l->h;
-    for(int j=0;j<2;j++){
-        int sy=std::clamp(y0+j,0,l->h-1);
-        float wy=(j==0?1.f-ty:ty);
-        for(int i=0;i<2;i++){
-            int sx=std::clamp(x0+i,0,l->w-1);
-            float wgt=((i==0?1.f-tx:tx))*wy;
-            const uint8_t* p=l->rowPtr(sy)+(size_t)sx*4;
-            float a=p[3]/255.f;
-            pmR+=p[0]*a*wgt; pmG+=p[1]*a*wgt; pmB+=p[2]*a*wgt; accA+=a*wgt;
-            if(hasMask) accE+=l->eraseMask[(size_t)sy*l->w+sx]/255.f*wgt;
-        }
+// ══════ 剪贴板 (需求#2734-9/10: 作用于选中的所有像素图层) ══════
+
+// 画布空间有效裁剪 = 选区 ∩ 范围蒙版(选中线框/蒙版图层并集); 空=无限制(全画布)
+void buildCanvasClip(EditorContext& ctx, std::vector<uint8_t>& clip) {
+    clip.clear();
+    std::vector<uint8_t> range;
+    bool hasRange = ctx.computeRangeMask(range);
+    bool hasSel = ctx.selection.hasSelection() &&
+                  ctx.selection.w == ctx.canvasW && ctx.selection.h == ctx.canvasH;
+    if (!hasRange && !hasSel) return;
+    int n = ctx.canvasW * ctx.canvasH;
+    clip.assign((size_t)n, 255);
+    for (int i = 0; i < n; i++) {
+        int v = 255;
+        if (hasRange) v = std::min(v, (int)range[i]);
+        if (hasSel) v = std::min(v, (int)ctx.selection.mask[i]);
+        clip[i] = (uint8_t)v;
     }
-    if(accA>1e-4f){ out.r=pmR/accA; out.g=pmG/accA; out.b=pmB/accA; }
-    out.a=accA;
-    out.erase=std::clamp(accE,0.f,1.f);
-    return out;
 }
 
-// 合成内容选区复制: 活动层为线框/mask图层(无像素内容)时的回退路径 —
-// 用户期望"线框内图片内容"=所有可见图层合成结果(截图语义)。
-// 画线框会自动创建curve图层并成为活动层, 其pixels全0透明,
-// 直接复制会得到全透明内容(老应用粘贴显示全黑矩形)。
-static bool copyCompositeSelection(EditorContext& ctx, ClipboardData& out) {
-    if (ctx.canvasW <= 0 || ctx.canvasH <= 0 || ctx.layers.empty()) return false;
+// 清除图层在画布裁剪范围内的像素(straight RGB和A同乘(1-强度), 变换感知)
+// 与eraseMask合成语义一致(erase擦除RGB和A); clip空=清空整层
+void clearLayerPixelsInCanvasClip(Layer* l, const std::vector<uint8_t>& clip,
+                                  int canvasW, int canvasH) {
+    if (!l || l->w <= 0 || l->h <= 0 ||
+        l->pixels.size() != (size_t)l->w * l->h * 4) return;
+    if (clip.empty()) {   // 无限制: 清空整层
+        std::memset(l->pixels.data(), 0, l->pixels.size());
+        l->markFullChange(); l->texDirty = true;
+        return;
+    }
+    for (int y = 0; y < l->h; y++) {
+        for (int x = 0; x < l->w; x++) {
+            float cx, cy;
+            layerLocalToCanvas(l, (float)x, (float)y, cx, cy);
+            if (cx < 0 || cx >= canvasW || cy < 0 || cy >= canvasH) continue;
+            int v = clip[(int)cy * canvasW + (int)cx];
+            if (v <= 0) continue;
+            float f = 1.f - v / 255.f;
+            uint8_t* p = l->rowPtr(y) + x * 4;
+            p[0] = (uint8_t)(p[0] * f); p[1] = (uint8_t)(p[1] * f);
+            p[2] = (uint8_t)(p[2] * f); p[3] = (uint8_t)(p[3] * f);
+        }
+    }
+    l->markFullChange();   // 保守: 变换映射区域复杂, undo走全量
+    l->texDirty = true;
+}
+
+// 复制: 选中的所有像素图层在作用范围内的合并内容 (需求#2734-9)
+// 合并=compositeLayers(含变换/eraseMask烘焙/blendMode/opacity, 截图语义)
+// 作用范围=选区∩范围蒙版; straight alpha输出(含透明通道)
+bool copySelection(EditorContext& ctx, ClipboardData& out) {
+    auto targets = ctx.collectSelectedPixelLayers();
+    if (targets.empty() || ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
     static thread_local std::vector<uint8_t> comp;
     comp.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, comp.data());
-    if (!ctx.selection.hasSelection()) {
-        // 无选区: 整个合成图像
-        out.pixels = std::move(comp);
-        out.w = ctx.canvasW; out.h = ctx.canvasH;
-        out.offsetX = 0; out.offsetY = 0;
-        return true;
-    }
-    // 有选区: bbox提取(合成=画布坐标, 无变换语义), straight alpha输出
-    int minX = ctx.selection.w, minY = ctx.selection.h, maxX = 0, maxY = 0;
-    bool found = false;
-    for (int y = 0; y < ctx.selection.h; y++)
-        for (int x = 0; x < ctx.selection.w; x++)
-            if (ctx.selection.mask[(size_t)y * ctx.selection.w + x] > 0) {
-                minX = std::min(minX, x); minY = std::min(minY, y);
-                maxX = std::max(maxX, x); maxY = std::max(maxY, y);
-                found = true;
-            }
-    if (!found) return false;
+    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, comp.data(), &targets);
+    std::vector<uint8_t> clip;
+    buildCanvasClip(ctx, clip);
+    // 提取clip内非零内容bbox
+    int W = ctx.canvasW, H = ctx.canvasH;
+    int minX = W, minY = H, maxX = -1, maxY = -1;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            size_t i = (size_t)y * W + x;
+            if (comp[i*4+3] == 0) continue;
+            if (!clip.empty() && clip[i] == 0) continue;
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+    if (maxX < minX || maxY < minY) return false;   // 空内容
     int w = maxX - minX + 1, h = maxY - minY + 1;
     out.w = w; out.h = h; out.offsetX = minX; out.offsetY = minY;
     out.pixels.assign((size_t)w * h * 4, 0);
-    for (int y = 0; y < h; y++) {
+    for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
-            float st = ctx.selection.strengthAt(minX + x, minY + y);
+            size_t si = (size_t)(minY + y) * W + (minX + x);
+            float st = clip.empty() ? 1.f : clip[si] / 255.f;
             if (st < 0.01f) continue;
-            int cx = minX + x, cy = minY + y;
-            if (cx < 0 || cx >= ctx.canvasW || cy < 0 || cy >= ctx.canvasH) continue;
-            const uint8_t* src = comp.data() + ((size_t)cy * ctx.canvasW + cx) * 4;
+            const uint8_t* src = comp.data() + si * 4;
             float aOut = (src[3] / 255.f) * st;
             if (aOut <= 0.003f) continue;
             uint8_t* dst = out.pixels.data() + ((size_t)y * w + x) * 4;
             dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
             dst[3] = (uint8_t)std::clamp(aOut * 255.f + 0.5f, 0.f, 255.f);
         }
-    }
     return true;
 }
 
-bool copySelection(EditorContext& ctx, ClipboardData& out) {
-    Layer* l=ctx.activeLayer();
-    // 活动层为线框/mask图层(无像素内容)或像素无效: 回退复制合成内容
-    // (画线框后活动层自动=新建curve图层, 复制它=全透明黑)
-    bool layerUsable = l && !(l->isMaskLayer || l->isCurveLayer) && l->w > 0 &&
-                       l->h > 0 && l->pixels.size() == (size_t)l->w * l->h * 4;
-    if (!layerUsable)
-        return copyCompositeSelection(ctx, out);
-    int ox=(int)l->offsetX, oy=(int)l->offsetY;
-    float rotDeg=l->rotation;
-    float rotRad=rotDeg*3.14159265358979f/180.f;
-    float cosR=std::cos(rotRad), sinR=std::sin(rotRad);
-    bool hasScale=std::abs(l->scaleX-1.f)>0.01f||std::abs(l->scaleY-1.f)>0.01f;
-    bool hasTransform=std::abs(rotDeg)>0.01f||hasScale;
-    // 无选区: 复制变换后的完整图层 (渲染到画布坐标空间)
-    if(!ctx.selection.hasSelection()){
-        if(!hasTransform){
-            // 无变换: 直接复制图层像素; eraseMask烘焙进alpha(复制所见内容)
-            out.pixels=l->pixels; out.w=l->w; out.h=l->h;
-            out.offsetX=ox; out.offsetY=oy;
-            if(l->hasEraseMask()&&l->eraseMask.size()==(size_t)l->w*l->h){
-                for(size_t i=0;i<(size_t)l->w*l->h;i++){
-                    float em=l->eraseMask[i]/255.f;
-                    if(em>0){
-                        uint8_t& a=out.pixels[i*4+3];
-                        a=(uint8_t)std::clamp(a*(1.f-em)+0.5f,0.f,255.f);
-                    }
-                }
-            }
-            return true;
-        }
-        // 有变换: 需要将图层变换渲染到画布坐标空间的临时缓冲
-        float sx_scale=l->scaleX, sy_scale=l->scaleY;
-        float lcx=l->w*0.5f, lcy=l->h*0.5f;
-        float corners[4][2]={{-lcx*sx_scale,-lcy*sy_scale},{lcx*sx_scale,-lcy*sy_scale},
-            {lcx*sx_scale,lcy*sy_scale},{-lcx*sx_scale,lcy*sy_scale}};
-        float minX=1e9f,maxX=-1e9f,minY=1e9f,maxY=-1e9f;
-        for(int ci=0;ci<4;ci++){
-            float rx=corners[ci][0]*cosR-corners[ci][1]*sinR+ox+lcx;
-            float ry=corners[ci][0]*sinR+corners[ci][1]*cosR+oy+lcy;
-            minX=std::min(minX,rx);maxX=std::max(maxX,rx);
-            minY=std::min(minY,ry);maxY=std::max(maxY,ry);
-        }
-        int tw=(int)std::ceil(maxX-minX), th=(int)std::ceil(maxY-minY);
-        if(tw<=0||th<=0) return false;
-        out.w=tw; out.h=th;
-        out.offsetX=(int)minX; out.offsetY=(int)minY;
-        out.pixels.assign((size_t)tw*th*4,0);
-        float invSx=1.f/std::max(std::abs(sx_scale),0.001f);
-        float invSy=1.f/std::max(std::abs(sy_scale),0.001f);
-        for(int y=0;y<th;y++){
-            for(int x=0;x<tw;x++){
-                // 临时缓冲坐标 → 画布坐标 → 图层坐标 (反向变换)
-                float cx2=x+minX, cy2=y+minY;
-                float dx=cx2-ox-lcx, dy=cy2-oy-lcy;
-                float rx2=dx*cosR+dy*sinR;
-                float ry2=-dx*sinR+dy*cosR;
-                float lx2=rx2*invSx+lcx;
-                float ly2=ry2*invSy+lcy;
-                LayerSample sm=sampleLayerBilinear(l,lx2,ly2);
-                if(sm.a<=0.f&&sm.erase>=1.f) continue;
-                float aOut=sm.a*(1.f-sm.erase);
-                if(aOut<=0.f) continue;
-                uint8_t*dst=out.pixels.data()+((size_t)y*tw+x)*4;
-                dst[0]=(uint8_t)std::clamp(sm.r+0.5f,0.f,255.f);
-                dst[1]=(uint8_t)std::clamp(sm.g+0.5f,0.f,255.f);
-                dst[2]=(uint8_t)std::clamp(sm.b+0.5f,0.f,255.f);
-                dst[3]=(uint8_t)std::clamp(aOut*255.f+0.5f,0.f,255.f);
-            }
-        }
-        return true;
-    }
-    // 有选区: 选区坐标是画布坐标, 需要反向变换到图层坐标
-    int minX=ctx.selection.w,minY=ctx.selection.h,maxX=0,maxY=0; bool found=false;
-    for(int y=0;y<ctx.selection.h;y++)for(int x=0;x<ctx.selection.w;x++)if(ctx.selection.mask[(size_t)y*ctx.selection.w+x]>0){minX=std::min(minX,x);minY=std::min(minY,y);maxX=std::max(maxX,x);maxY=std::max(maxY,y);found=true;}
-    if(!found) return false;
-    int w=maxX-minX+1,h=maxY-minY+1; out.w=w;out.h=h;out.offsetX=minX;out.offsetY=minY;
-    out.pixels.assign((size_t)w*h*4,0);
-    if(!hasTransform){
-        // 无变换: 画布坐标到图层坐标只需减去offset
-        const bool hasMask=l->hasEraseMask()&&l->eraseMask.size()==(size_t)l->w*l->h;
-        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
-            float st=ctx.selection.strengthAt(minX+x,minY+y); if(st<0.01f)continue;
-            int lx=(minX+x)-ox, ly=(minY+y)-oy;
-            if(lx<0||lx>=l->w||ly<0||ly>=l->h)continue;
-            const uint8_t*src=l->rowPtr(ly)+lx*4;
-            float aOut=(src[3]/255.f)*st;
-            if(hasMask) aOut*=1.f-l->eraseMask[(size_t)ly*l->w+lx]/255.f;
-            if(aOut<=0.003f) continue;
-            uint8_t*dst=out.pixels.data()+((size_t)y*w+x)*4;
-            dst[0]=src[0]; dst[1]=src[1]; dst[2]=src[2];
-            dst[3]=(uint8_t)std::clamp(aOut*255.f+0.5f,0.f,255.f);
-        }
-    } else {
-        // 有变换: 对每个选区像素, 反向变换到图层坐标采样
-        float sx_scale=l->scaleX, sy_scale=l->scaleY;
-        float lcx=l->w*0.5f, lcy=l->h*0.5f;
-        float invSx=1.f/std::max(std::abs(sx_scale),0.001f);
-        float invSy=1.f/std::max(std::abs(sy_scale),0.001f);
-        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
-            float st=ctx.selection.strengthAt(minX+x,minY+y); if(st<0.01f)continue;
-            // 选区画布坐标 → 图层坐标 (反向变换)
-            float cx2=minX+x, cy2=minY+y;
-            float dx=cx2-ox-lcx, dy=cy2-oy-lcy;
-            float rx2=dx*cosR+dy*sinR;
-            float ry2=-dx*sinR+dy*cosR;
-            float lx2=rx2*invSx+lcx;
-            float ly2=ry2*invSy+lcy;
-            LayerSample sm=sampleLayerBilinear(l,lx2,ly2);
-            float aOut=sm.a*(1.f-sm.erase)*st;
-            if(aOut<=0.003f) continue;
-            uint8_t*dst=out.pixels.data()+((size_t)y*w+x)*4;
-            dst[0]=(uint8_t)std::clamp(sm.r+0.5f,0.f,255.f);
-            dst[1]=(uint8_t)std::clamp(sm.g+0.5f,0.f,255.f);
-            dst[2]=(uint8_t)std::clamp(sm.b+0.5f,0.f,255.f);
-            dst[3]=(uint8_t)std::clamp(aOut*255.f+0.5f,0.f,255.f);
-        }
-    }
-    return true;
-}
-
+// 剪切: 复制合并内容 + 删除选中未锁定像素图层作用范围内像素 (需求#2734-10)
 bool cutSelection(EditorContext& ctx, ClipboardData& out) {
-    if(!copySelection(ctx,out)) return false;
-    // 通过mask图层实现剪切(非破坏性): 创建/更新mask图层的eraseMask
-    Layer* maskL=nullptr;
-    for(auto&lyr:ctx.layers){
-        if(lyr&&lyr->isMaskLayer){maskL=lyr.get();break;}
-    }
-    if(!maskL){
-        maskL=ctx.addLayer(_("剪切mask"));
-        maskL->isMaskLayer=true;
-        maskL->initEraseMask();
-    }
-    if(ctx.selection.hasSelection()){
-        for(int y=0;y<ctx.selection.h;y++){
-            const uint8_t*sr=ctx.selection.mask.data()+(size_t)y*ctx.selection.w;
-            uint8_t*mr=maskL->eraseMask.data()+(size_t)y*maskL->w;
-            for(int x=0;x<ctx.selection.w;x++){
-                float s=sr[x]/255.f;
-                if(s<0.01f)continue;
-                mr[x]=(uint8_t)std::clamp(mr[x]+(int)(s*255),0,255);
-            }
-        }
-        // undo增量: 变化区=选区包围盒(保守)
-        int minX=ctx.selection.w,minY=ctx.selection.h,maxX=0,maxY=0;
-        bool any=false;
-        for(int y=0;y<ctx.selection.h;y++)for(int x=0;x<ctx.selection.w;x++)
-            if(ctx.selection.mask[(size_t)y*ctx.selection.w+x]>0){
-                if(!any){minX=maxX=x;minY=maxY=y;any=true;}
-                else{minX=std::min(minX,x);maxX=std::max(maxX,x);
-                     minY=std::min(minY,y);maxY=std::max(maxY,y);}
-            }
-        if(any) maskL->markChangeRect(minX,minY,maxX,maxY);
-    }
-    maskL->texDirty=true; maskL->maskTexDirty=true; maskL->invalidateMaskDirtyRect(); return true;
+    if (!copySelection(ctx, out)) return false;
+    auto targets = ctx.collectPaintTargets();   // 未锁定且可见
+    if (targets.empty()) return true;           // 复制成功但无可剪切层(全锁定): 只复制
+    editorFlushPendingStrokeReadbacks();
+    std::vector<uint8_t> clip;
+    buildCanvasClip(ctx, clip);
+    for (Layer* l : targets)
+        clearLayerPixelsInCanvasClip(l, clip, ctx.canvasW, ctx.canvasH);
+    ctx.markDirty();
+    pushHistorySnapshot();
+    return true;
 }
 
+// 粘贴: 剪贴板内容直接合成到选中且未锁定的所有像素图层 (需求#2734-10)
+// 位置=剪贴板复制时画布位置(offsetX/Y), 作用范围=选区∩范围蒙版
 void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
-    if(clip.w<=0||clip.h<=0) return;
-    auto* l=ctx.addLayer(_("粘贴"),clip.w,clip.h);
-    std::memcpy(l->pixels.data(),clip.pixels.data(),clip.pixels.size());
-    l->offsetX=clip.offsetX; l->offsetY=clip.offsetY; l->texDirty=true;
-    // 新粘贴层: 全内容(稀疏优化), 勿resetChangeRect
-    // 保留线框(curve)图层, 不清除贝塞尔曲线
-    ctx.selection.clear();
-    ctx.currentTool=Tool::Move; pushHistorySnapshot();
+    if (clip.w <= 0 || clip.h <= 0 ||
+        clip.pixels.size() != (size_t)clip.w * clip.h * 4) return;
+    auto targets = ctx.collectPaintTargets();
+    if (targets.empty()) return;
+    editorFlushPendingStrokeReadbacks();
+    std::vector<uint8_t> cl;
+    buildCanvasClip(ctx, cl);
+    int cmask = ctx.channelMask();
+    for (Layer* l : targets) {
+        if (l->w <= 0 || l->h <= 0) continue;
+        for (int y = 0; y < l->h; y++) {
+            for (int x = 0; x < l->w; x++) {
+                float cx, cy;
+                layerLocalToCanvas(l, (float)x, (float)y, cx, cy);
+                int bx = (int)cx - clip.offsetX, by = (int)cy - clip.offsetY;
+                if (bx < 0 || bx >= clip.w || by < 0 || by >= clip.h) continue;
+                const uint8_t* s = clip.pixels.data() + ((size_t)by * clip.w + bx) * 4;
+                if (!s[3]) continue;
+                uint8_t s2[4] = {s[0], s[1], s[2], s[3]};
+                if (!cl.empty()) {   // 作用范围内强度调制alpha
+                    int v = cl[(int)cy * ctx.canvasW + (int)cx];
+                    if (v <= 0) continue;
+                    s2[3] = (uint8_t)(s2[3] * (v / 255.f));
+                    if (!s2[3]) continue;
+                }
+                blendOver(l->rowPtr(y) + x * 4, s2, 1.f, cmask);
+            }
+        }
+        l->markFullChange();   // 保守: 变换映射区域复杂, undo走全量
+        l->texDirty = true;
+    }
+    ctx.markDirty();
+    pushHistorySnapshot();
 }
+
 
 // ============================================================================
 // 调光调色 & 滤镜

@@ -301,6 +301,45 @@ struct EditorAdjustData {
     void reset() { *this = EditorAdjustData{}; }
 };
 
+// 画布坐标 → 图层本地坐标 (与compositeLayers/GPU MVP变换数学一致)
+// 变换图层(导入/移动过)直接绘制时必须做此转换; 画布对齐图层(offset=0恒等变换)时=直接平移
+inline void canvasToLayerLocal(const Layer* l, float cx, float cy, float& lx, float& ly) {
+    float lcx = l->w * 0.5f, lcy = l->h * 0.5f;
+    float dx = cx - l->offsetX - lcx, dy = cy - l->offsetY - lcy;
+    float sx = l->scaleX, sy = l->scaleY;
+    if (std::abs(sx) < 0.001f) sx = sx < 0.f ? -0.001f : 0.001f;
+    if (std::abs(sy) < 0.001f) sy = sy < 0.f ? -0.001f : 0.001f;
+    if (std::abs(l->rotation) > 0.01f || sx != 1.f || sy != 1.f) {
+        float rotRad = l->rotation * 3.14159265358979f / 180.f;
+        float cosR = std::cos(rotRad), sinR = std::sin(rotRad);
+        float rx2 = dx * cosR + dy * sinR;
+        float ry2 = -dx * sinR + dy * cosR;
+        lx = rx2 / sx + lcx;
+        ly = ry2 / sy + lcy;
+    } else {
+        lx = dx + lcx;
+        ly = dy + lcy;
+    }
+}
+
+// 图层本地坐标 → 画布坐标 (canvasToLayerLocal的逆变换)
+inline void layerLocalToCanvas(const Layer* l, float lx, float ly, float& cx, float& cy) {
+    float lcx = l->w * 0.5f, lcy = l->h * 0.5f;
+    float sx = l->scaleX, sy = l->scaleY;
+    if (std::abs(sx) < 0.001f) sx = sx < 0.f ? -0.001f : 0.001f;
+    if (std::abs(sy) < 0.001f) sy = sy < 0.f ? -0.001f : 0.001f;
+    float ux = (lx - lcx) * sx, uy = (ly - lcy) * sy;
+    if (std::abs(l->rotation) > 0.01f || sx != 1.f || sy != 1.f) {
+        float rotRad = l->rotation * 3.14159265358979f / 180.f;
+        float cosR = std::cos(rotRad), sinR = std::sin(rotRad);
+        cx = ux * cosR - uy * sinR + l->offsetX + lcx;
+        cy = ux * sinR + uy * cosR + l->offsetY + lcy;
+    } else {
+        cx = ux + l->offsetX + lcx;
+        cy = uy + l->offsetY + lcy;
+    }
+}
+
 // ============================================================================
 // 编辑器上下文
 // ============================================================================
@@ -325,6 +364,14 @@ struct EditorContext {
     bool isLayerSelected(int idx) const;
     // 选中图层中是否有锁定的
     bool anySelectedLocked() const;
+
+    // 绘制目标集: 选中且未锁定且可见的像素图层(栈序自底向上), 不自动新建图层 (需求#2734-4/5)
+    std::vector<Layer*> collectPaintTargets();
+    // 只读目标集: 选中的所有像素图层(含锁定/隐藏, 复制不改像素) (需求#2734-9)
+    std::vector<Layer*> collectSelectedPixelLayers();
+    // 范围蒙版: 选中图层中线框/蒙版图层(不透明部分)的并集(0-255) (需求#2734-4/5/9/10)
+    // 返回false=无限制
+    bool computeRangeMask(std::vector<uint8_t>& range);
 
     // 视图变换
     float viewScale = 1.f, viewOffsetX = 0, viewOffsetY = 0, viewRotation = 0;
@@ -603,7 +650,8 @@ bool getLiveAdjust(const std::string& imagePath, EditorAdjustData& out);
 // 图层合成 (editor_gpu.cpp 或 editor_paint.cpp 实现)
 uint32_t getCompositeTexture();
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
-                     int canvasW, int canvasH, uint8_t* outRGBA);
+                     int canvasW, int canvasH, uint8_t* outRGBA,
+                     const std::vector<Layer*>* subset = nullptr);
 
 // GPU逐图层渲染: 编辑器模式下在GPU上按序渲染所有可见图层
 // winX/winY/fboW/fboH = 当前FBO视口
