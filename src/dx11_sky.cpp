@@ -2890,15 +2890,13 @@ void frame() {
     // (#2727) 时间缓存: 全分辨率档每3帧重算1次写缓存RT, 其余帧blit
     // (输入变化慢: dome快照0.45s轮换+crossfade/太阳0.4°/s/静态星表;
     // 117Hz更新远超感知; 闪电/布料/快照轮换/bbox·遮挡位变化强制重算)
-    const bool skyCache =
-        !skyLo && s_psSkyBlend && ensureSkyCacheRT(g_dx11.width, g_dx11.height);
-    // (#2727修正) 交互期旁路缓存: 云带注入/生长中两代缓存内容形状不同,
-    // blit lerp(prev代,cur代) 屏幕空间无风平流对齐 = 重影模糊(云带"异常
-    // 模糊"根因); 直连 ps_sky — dome 内 crossfade 逐快照风平流对齐(#2100)
-    // = 零重影(与#2663/#2730百轮调校基线同路径)。活动窗=最近1.2s真实stamp
-    // (与 trailFast 同源同窗; 悬停静止幅度≈0不算活动); 静止后首帧 force
-    // 重建两代缓存恢复稳态省电。代价: 活动期 ps_sky 全合成直连(本就含
-    // skBSpline4 4×降采样成本, 且 scissor 限云投影 bbox)。
+    // (#13334/#13335风主令) 双代缓存整体废弃: blit对两代(0.45s间隔)完整
+    // 合成画面做屏幕空间lerp无风平流对齐 = 云带重影模糊; 旁路切换(直连↔
+    // 缓存)边沿 = 边缘疯狂闪烁; 两者皆为"画质换帧率"的狗屎权衡 — 画质优先,
+    // 恒直连 ps_sky(dome内#2100 crossfade逐快照平流对齐=零重影基线路径,
+    // skBSpline4 4-tap数学等价=无损4×降采样保留)。GPU队列堆积由栅栏背压
+    // +EMA自适应节流(dx11_context #2727)解决, 与画质无关。
+    const bool skyCache = false;
     const bool trailActive =
         s_trailStampT > -1e8 && (now - s_trailStampT) < 1.2;
     if (skyCache && trailActive)
