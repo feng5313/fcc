@@ -314,7 +314,9 @@ float4 main(PS_IN i) : SV_Target {
     // 屏幕无云, 0.95 的"阴天感"实为风暴压暗因子) 的根因
     float2 duv = i.pos.xy / r11.z;   // xy=dome绝对像素, z=dome尺寸
     float3 rd = skOctDecode(duv);
-    if (rd.y < 0.015) return float4(0, 0, 0, 0);
+    // 仰角门限按几何推 (下方 t0>farM 自裁): 旧固定 rd.y<0.015 使云底贴不到地平线
+    // (风主令: 云底高度=0 时云层底部应连着地平线 → alt=0 时 t0=0, 全仰角皆可穿层)
+    if (rd.y <= 0.0002) return float4(0, 0, 0, 0);
     float2 iuv = duv;   // 闪电闪点用 dome uv (CPU 端已换算)
 
     // 云层平板相交 (相机 y=0)

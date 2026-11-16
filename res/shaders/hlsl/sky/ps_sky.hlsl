@@ -69,6 +69,7 @@ cbuffer CB : register(b0) {
 #define planet3      r16
 #define cloudWind2   r17.xy
 #define cloudAltM    r17.z
+#define cloudGateY   r17.w   // 云合成仰角门限 (CPU=clamp(cloudAltitude/40km,0.0015,0.02); 云底=0 → 贴地平线)
 #define ageShow      r18.x
 #define agePrev      r18.y
 #define deformOn     r19.x
@@ -791,7 +792,7 @@ float3 moonGlow(float3 rd, float3 md) {
 float sunCloudA(float3 rd) {
     // 与主合成完全同参数化 (平板几何 + advection 风偏移) = 遮挡与
     // 可见云逐点对齐; 双线性 (光柱低频, 无需 B-spline)
-    float3 pBase = rd * (cloudAltM / max(rd.y, 0.02));
+    float3 pBase = rd * (cloudAltM / max(rd.y, cloudGateY));
     float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
     float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
     return cloudTex.Sample(samp, uv).a;
@@ -917,10 +918,10 @@ float4 main(PS_IN i) : SV_Target {
         // 视距随仰角真实变化 = 近快远慢正确视差; wind·1.0 与 march 同标度)
         // → 漂移逐帧连续, 两快照各自对齐当前时刻 = crossfade 零重影,
         // 快照步进 ("2Hz跳变") 根治
-        float domeGate = smoothstep(0.0, 0.02, rd.y);
+        float domeGate = smoothstep(0.0, cloudGateY, rd.y);   // 云底低 → 门限放宽至贴地平线
         float2 dims;
         cloudTex.GetDimensions(dims.x, dims.y);
-        float3 pBase = rd * (cloudAltM / max(rd.y, 0.02));
+        float3 pBase = rd * (cloudAltM / max(rd.y, cloudGateY));
         float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
         float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
         float2 uvw = cduv * dims - 0.5;

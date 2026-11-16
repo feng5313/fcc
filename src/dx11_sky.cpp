@@ -134,7 +134,7 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
     float planet1[4];                            // r14
     float planet2[4];                            // r15
     float planet3[4];                            // r16
-    float cloudWind2[2], cloudAltM, pad3;        // r17 (#2100 advection)
+    float cloudWind2[2], cloudAltM, cloudGateY;   // r17 (#2100 advection; w=云合成仰角门限)
     float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
     float deformOn, deformDiv, r19zRes, aqMode;   // r19 (#2191 布料变形场跟随;
                                                   // z=保留(#2335 太阳盘cache撤销);
@@ -2490,6 +2490,9 @@ void frame() {
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
     // 上下半板视差误差对称相消 (旧用板底 → 上板特征角误差~1°=近景回缩)
     cb.cloudAltM = p.cloudAltitude + p.cloudThickness * 0.35f;
+    // 云合成仰角门限: 按云底高度/40km far 推导 — 云底=0 → 放宽到贴地平线
+    // (风主令), 云底高时维持旧 0.02 (march 端 far 自裁, 观感不变)
+    cb.cloudGateY = (std::max)(0.0015f, (std::min)(0.02f, p.cloudAltitude / 40000.0f));
     cb.ageShow = (float)std::max(0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
     cb.agePrev = (float)std::max(0.0, st.timeSec - (s_prevT > 0 ? s_prevT : st.timeSec));
     // #2191 布料变形场: 全图布料激活帧启用天空 UV 校正 (跟随晃动);
