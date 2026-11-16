@@ -159,14 +159,6 @@ static float s_layerScaleSpeed = 10.f; // 滚轮缩放步进像素 (1~100, 默�
 
 // 另存为文件路径 (持久化到内存, 空时需要先浏览)
 static std::string s_saveAsPath;
-// 自动合并开关 (默认开, 图层编辑结束时自动执行mergeAllExceptBase)
-static bool s_autoMergeOn = true;
-// 自动合并脏标志: 仅在图层结构变化时置true, renderRightPanel检测后执行一次合并即清除
-// 避免每帧无条件执行mergeAllExceptBase导致帧率暴降
-static bool s_autoMergeDirty = false;
-
-void requestAutoMerge() { s_autoMergeDirty = true; }
-
 // GPU画笔: Krita-style dab spacing
 // CPU计算dab位置(仅浮点运算), GPU渲染所有dab像素
 // 沿路径以spacing=radius*0.1间距放置dab, 保证笔迹完全连续
@@ -3955,33 +3947,22 @@ static void renderRightPanel(){
 #endif
         }
         ImGui::SameLine(0,2);
-        // 自动合并开启时禁用复制图层 (图标变灰, 不响应点击)
-        ImU32 dupCol = s_autoMergeOn ? eIcDim(150) : 0;
-        if(iconBtn(EDI_Duplicate,_("复制图层"),bw,false,dupCol)){
-            if(!s_autoMergeOn){ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();s_autoMergeDirty=true;}
+        if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){
+            ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
-        // 自动合并开关: 默认开, 蓝色底色=开, 点击切换
-        if(iconBtn(EDI_MergeAll,_("自动合并"),bw,s_autoMergeOn)){
-            s_autoMergeOn=!s_autoMergeOn;
-            if(s_autoMergeOn) s_autoMergeDirty=true; // 刚开启时执行一次
-        }
-        // 开启时仅在脏标志置位时执行一次合并 (而非每帧执行)
-        // (#2678) 笔迹像素在飞(异步回读)或正在画时绝不合并, 保留脏标志延后执行:
-        //  - mergeAllExceptBase用CPU像素合成 → 回读未落地=新笔迹内容丢失
-        //  - 合并销毁源图层 → 笔画目标层(s_paint.gpuLayer)/PendingStroke.layer悬垂
-        // 回读通常1~2帧完成, 延后合并用户不可感知且零阻塞
-        if(s_autoMergeOn&&s_autoMergeDirty){
-            if(s_pendingStrokes.empty()&&!s_paint.painting){
-                ctx.mergeAllExceptBase();
-                syncOverlayFromCurveLayers();
-                s_autoMergeDirty=false;
-            }
+        // 自动合并: 点击执行一次全部合并 (原开关改为按钮)
+        // (#2678) 合成用CPU像素, 在飞笔迹先强制回读落地, 防止新笔迹内容丢失
+        if(iconBtn(EDI_MergeAll,_("自动合并"),bw)){
+            editorFlushPendingStrokeReadbacks();
+            ctx.mergeAllExceptBase();
+            syncOverlayFromCurveLayers();
+            pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){
             editorFlushPendingStrokeReadbacks(); // (#2678) 合成用CPU像素, 在飞笔迹先落地
-            ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();s_autoMergeDirty=true;}
+            ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();}
         ImGui::SameLine(0,2);
         // 动画模式开关: 开启后图层可标记为动画帧(帧时长/插值), 保存时写入fcp动画属性
         if(iconBtn(EDI_AnimMode,_("动画模式"),bw,ctx.animMode)){
@@ -4004,7 +3985,6 @@ static void renderRightPanel(){
             editorFlushPendingStrokeReadbacks(); // (#2678) 待删图层在飞笔迹先落地, undo快照含最后一笔
             ctx.deleteLayer(ctx.activeLayerIdx);
             pushHistorySnapshot();
-            s_autoMergeDirty=true;
         }}
         ImGui::PopID();
     }
@@ -4171,7 +4151,7 @@ static void renderRightPanel(){
         if(ImGui::BeginDragDropTarget()){
             if(const ImGuiPayload*pl=ImGui::AcceptDragDropPayload("LAYER_REORDER")){
                 int fromIdx=*(const int*)pl->Data;
-                if(fromIdx!=i){ctx.moveLayer(fromIdx,i);pushHistorySnapshot();s_autoMergeDirty=true;}
+                if(fromIdx!=i){ctx.moveLayer(fromIdx,i);pushHistorySnapshot();}
             }
             ImGui::EndDragDropTarget();
         }
@@ -4467,7 +4447,6 @@ void editorDeleteSelection(){
     maskL->texDirty=true; maskL->maskTexDirty=true; maskL->invalidateMaskDirtyRect();
     ctx.markDirty();
     pushHistorySnapshot();
-    s_autoMergeDirty=true;
 }
 bool editorHasClipboardData(){
     // 内部剪贴板 或 系统剪贴板图像(跨进程/其他应用复制)
@@ -4920,7 +4899,6 @@ static void handleCanvasInteraction(){
             // 曲线创建后: 自动合并只合并同类curve图层(无CPU像素合成开销)
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
             s_pendingCurveHistory=true;
-            s_autoMergeDirty=true;
             // 更新统计
             curveLayers.clear();
             for(auto&lyr:ctx.layers){
@@ -5127,7 +5105,6 @@ static void handleCanvasInteraction(){
         if(s_pendingCurveHistory&&!g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing){
             s_pendingCurveHistory=false;
             pushHistorySnapshot();
-            s_autoMergeDirty=true;
         }
     }
 
@@ -5230,7 +5207,6 @@ static void handleCanvasInteraction(){
             ctx.markDirty();
             // (#2678) pushHistorySnapshot延迟到异步回读完成帧
             // (editorPollPendingStrokes内) — 释放瞬间零冻结
-            s_autoMergeDirty=true;
         }
         break;}
     case Tool::Eraser:{
@@ -5283,15 +5259,13 @@ static void handleCanvasInteraction(){
             s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             ctx.markDirty();
             // (#2678) pushHistorySnapshot延迟到异步回读完成帧
-            s_autoMergeDirty=true;
         }
         break;}
     case Tool::Fill:
         if(lClick&&inCanvas){
             Layer*el=ensureEditLayer();
             floodFill(el,ix,iy,ctx.brush.color,ctx.fillParams.tolerance,ctx.fillParams.contiguous,sp,ctx.channelMask());
-            el->texDirty=true;ctx.markDirty();pushHistorySnapshot();s_autoMergeDirty=true;
-        }
+            el->texDirty=true;ctx.markDirty();pushHistorySnapshot();        }
         break;
     case Tool::Gradient:
         if(lClick&&inCanvas){s_grad.drag=true;s_grad.sx=cx;s_grad.sy=cy;}
@@ -5302,11 +5276,9 @@ static void handleCanvasInteraction(){
             // 像素/undo走异步回读(完成帧快照), 自动合并由pendingStrokes守卫延后
             if(gpuGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type)){
                 ctx.markDirty();
-                s_autoMergeDirty=true;   // pushHistorySnapshot延迟到回读落地帧
             } else {
                 drawGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,sp,ctx.channelMask());
-                el->texDirty=true;ctx.markDirty();pushHistorySnapshot();s_autoMergeDirty=true;
-            }
+                el->texDirty=true;ctx.markDirty();pushHistorySnapshot();            }
         }
         break;
     case Tool::Eyedropper:{
@@ -5458,13 +5430,12 @@ static void handleCanvasInteraction(){
                     ml->initEraseMask();
                 }
                 renderTextToMask(ml,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.fontFamily);
-                pushHistorySnapshot();s_autoMergeDirty=true;s_curveMaskDirty=true;
+                pushHistorySnapshot();s_curveMaskDirty=true;
             } else {
                 // 普通文字模式: 渲染到编辑图层, 用前景色(brush.color)
                 Layer*el=ensureEditLayer();
                 renderTextToLayer(el,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.fontFamily,ctx.brush.color,sp,ctx.channelMask());
-                pushHistorySnapshot();s_autoMergeDirty=true;
-            }
+                pushHistorySnapshot();            }
         }
         break;
     case Tool::Move:
@@ -5781,7 +5752,6 @@ static void handleKeys(){
                     // 新粘贴层: 全内容(稀疏优化), 勿resetChangeRect
                     ctx2.currentTool=Tool::Move;
                     pushHistorySnapshot();
-                    s_autoMergeDirty=true;
                     g_viewer.showToast(_("已粘贴剪贴板图像"));
                 }
             }

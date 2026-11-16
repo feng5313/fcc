@@ -600,7 +600,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 int target = editor::editorPaintStrokeProg(pts, p, layerIdx, bbox);
                 if (target < 0)
                     return json{{"error", "stroke: failed (bad layer / empty)"}};
-                editor::requestAutoMerge();   // 可能新建层
                 json res;
                 res["ok"] = true;
                 res["points"] = pts.size();
@@ -745,7 +744,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 }
                 if (target < 0)
                     return json{{"error", "draw: failed (bad layer / empty)"}};
-                editor::requestAutoMerge();   // 描边路径可能新建层
                 json res;
                 res["ok"] = true;
                 res["shape"] = shape;
@@ -907,7 +905,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 el->markFullChange();
                 ctx.markDirty();
                 editor::pushHistorySnapshot();
-                editor::requestAutoMerge();   // 新建文字层
                 json res;
                 res["ok"] = true;
                 bboxResponseMT(res, bboxFullMT(ctx), layerIndexOfMT(ctx, el), ctx);
@@ -1107,7 +1104,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     }
                     ctx.markDirty();
                     editor::pushHistorySnapshot();
-                    editor::requestAutoMerge();   // 新建图层
                     return json{{"ok", true},
                                 {"layer", layerIndexOfMT(ctx, el)}};
                 }
@@ -1142,7 +1138,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     }
                     ctx.markDirty();
                     editor::pushHistorySnapshot();
-                    editor::requestAutoMerge();   // 图层结构变化
                     return json{{"ok", true},
                                 {"count", (int)ctx.layers.size()},
                                 {"active", ctx.activeLayerIdx}};
