@@ -58,7 +58,7 @@ struct Params {
     // ── 体积云 ──
     float cloudCoverage = 0.2f;    // 覆盖率 0~1
     float cloudDensity = 0.55f;    // 密度 0.05~1
-    float cloudAltitude = 1600.0f; // 云底高度 300~4000 m
+    float cloudAltitude = 1600.0f; // 云底高度 0~4000 m
     float cloudThickness = 1600.0f;// 云层厚度 100~2500 m
     float cloudWind = 250.0f;      // 云风速 0~1000 m/s
     float cloudWindDir = 250.0f;   // 云风向 0~360

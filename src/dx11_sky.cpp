@@ -1127,9 +1127,9 @@ static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m
 // #2730: 笔迹交点可视距封顶 (farKm=40 → 0.95=38km, 纹理域±40.96km 内) —
 // 射线与云层相交点超过本距即不可渲染 (与普通云 far 裁剪同语义)。
 static constexpr float kTrailFarEdgeM = 38000.0f;   // 与普通云 far 裁剪同语义
-// #2730 (风主令: 粗细只随 |云交互|, 与云厚无关): 带半径 = |滑条| × 本常数 (固定
-// 世界直径, GPU skTrailTube 同式) → 屏幕粗细随距离自然透视, 掠射处不再撑成桶状。
-static constexpr float kTrailTubeM = 3600.0f;
+// #13368 (风主令): 笔迹屏幕直径 = |滑条| × 图片宽度px × 本系数 — 沉积半径随交点
+// 距离等比放大 (与 cloudXZToScreen srPx 互逆) → 全天空等粗, 不随仰角撑成桶状/缩成发丝。
+static constexpr float kTrailDiaFrac = 0.3f;
 static float s_trailGrowL = 0.0f;    // 带半径目标 (世界 m)
 static float s_trailGrowPx = 0.0f;   // 同一目标的屏幕 px 半径 (overlay 黄圈)
 static unsigned s_trailUpdId = 0;    // (保留: 诊断/未来用途)
@@ -1392,59 +1392,53 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             bool projOk = onImg && iv < st.horizonV &&
                           imageUVToCloudXZ(iu, iv, p, st, xf, xz[0], xz[1], t3);
             s_mTrailLastT = now;
-            // #2663十五轮 (风主令#12604): 种子**直接按目标比例加粗** — stamp
-            // 半径 = 该处带半径目标 = |滑条|×图宽/2 px → 世界米 (与
-            // cloudXZToScreen srPx 公式互逆), 无逐帧生长过程;
-            // 沉积按"喷涂 per 距离"语义: 峰值 ∝ stamp间距/2r → 划过的幅度与
-            // 鼠标速度/帧率无关 (快划=一层, 慢划/重复划=累加到上限)
-            auto addStamp = [&](float uu, float vv, float spacingM) {
+            // #13368 (风主令): 屏幕直径 = |滑条| × 图片宽度px × kTrailDiaFrac →
+            // 沉积半径随交点距离等比放大 (全天空等粗); 幅度走"喷涂 per 距离"语义
+            const float rPx = std::max(ampCap * xf.dw * kTrailDiaFrac * 0.5f, 1.0f);
+            const float spcPx = rPx * 0.2f;   // 屏幕间距 (5× 冗余重叠, 与距离无关)
+            auto addStamp = [&](float uu, float vv) {
                 float x, z, tt;
                 if (nMouse >= 32 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
                     return;
-                // #2730: 带半径 = |滑条| × 固定世界直径 (与 GPU skTrailTube 同式)
-                // — 屏幕粗细随距离自然透视, 不再随交点距离/云厚撑成桶状
-                float lM = ampCap * kTrailTubeM;
-                float r = std::max(lM, kTrailSeedR);   // 细滑条下限=种子细线
+                float scale = (tt > 0.0f) ? fv * tt / dhPx : 1.0f;   // 该处 px→世界米
+                float lM = std::max(rPx * scale, kTrailSeedR);       // 细滑条下限=种子线
                 cbT.splats[nMouse][0] = x;
                 cbT.splats[nMouse][1] = z;
-                cbT.splats[nMouse][2] = r;
+                cbT.splats[nMouse][2] = lM;
                 // 驱散全额 (×2 单划饱和 = 完全穿透云层); 生成幅=恒1 — #2730:
                 // 场用 max 并集沉积, 一次划过即得径向剖面 (中心1/壁0), |v| 只控粗细
-                float amp = (sgn > 0.0f) ? 1.0f : 2.0f;
-                cbT.splats[nMouse][3] = sgn * amp;
-                (void)spacingM;   // 间距只决定稠密化密度 (并集连续), 不再决定幅度
+                cbT.splats[nMouse][3] = sgn * (sgn > 0.0f ? 1.0f : 2.0f);
                 nMouse++;
                 if (lM > frameL) frameL = lM;
             };
-            // 带半径目标 (固定世界米) — 稠密化间距 = 半径·0.2 (4× 冗余重叠,
-            // 沿轨迹并集恒连续; 世界半径恒定 → 间距沿程一致 = 带体无串珠)
-            float rNow = std::max(ampCap * kTrailTubeM, kTrailSeedR);
-            float spcT = rNow * 0.2f;
             if (!projOk) {
                 s_mTrailValid = false;   // 离开图片/地平线下: 段断开
             } else if (!s_mTrailValid) {
-                addStamp(iu, iv, spcT);   // 首点起手 (半核量)
+                addStamp(iu, iv);        // 首点起手
+                s_mTrailU = iu; s_mTrailV = iv;
                 s_mTrailValid = true;
             } else {
                 float du = iu - s_mTrailU, dv = iv - s_mTrailV;
                 float segPx = sqrtf((du * xf.dw) * (du * xf.dw) +
                                     (dv * xf.dh) * (dv * xf.dh));
                 if (segPx > 0.45f * xf.dw) {
-                    addStamp(iu, iv, 2.0f * spcT);  // 跨屏瞬移: 单点满量
+                    addStamp(iu, iv);    // 跨屏瞬移: 单点满量
+                    s_mTrailU = iu; s_mTrailV = iv;
                 } else {
-                    // 稠密化: 间距≈spcT → 轨迹连续无缝, 相邻核轻度重叠
-                    float mp = (t3 > 0.0f) ? fv * t3 / dhPx : 1.0f;
-                    float segM = segPx * mp;
-                    int n = (int)(segM / spcT + 0.5f);
-                    if (n < 1) n = 1;
-                    if (n > 32) n = 32;
-                    float spacingM = segM / (float)n;
+                    // 稠密化: 屏幕间距≈spcPx → 并集恒连续无缝 (等粗下密度与距离无关);
+                    // 帧预算(32)不足时本帧只推进 n/want 段, 剩余留到下帧 = 快划不断珠
+                    int want = (int)(segPx / spcPx + 0.5f);
+                    if (want < 1) want = 1;
+                    int n = want > 32 ? 32 : want;
+                    float frac = (float)n / (float)want;
+                    float advU = s_mTrailU + du * frac;
+                    float advV = s_mTrailV + dv * frac;
                     for (int k = 1; k <= n; k++)
-                        addStamp(s_mTrailU + du * (float)k / n,
-                                 s_mTrailV + dv * (float)k / n, spacingM);
+                        addStamp(s_mTrailU + (advU - s_mTrailU) * (float)k / (float)n,
+                                 s_mTrailV + (advV - s_mTrailV) * (float)k / (float)n);
+                    s_mTrailU = advU; s_mTrailV = advV;
                 }
             }
-            if (projOk) { s_mTrailU = iu; s_mTrailV = iv; }
             // #2663九轮: 沉积按划过距离计 (per 距离), 幅度随重复划线渐渐累积
             // 到上限 |v| (场端 ampCap 钳制); 带体宽度仍由膨胀随 τgen 渐渐渐宽
         } else {

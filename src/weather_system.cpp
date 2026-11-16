@@ -1164,7 +1164,7 @@ void registerEnv() {
     env.registerFloat("weather.cloudAltitude",
                       [] { return params().cloudAltitude; },
                       [](double v) { params().cloudAltitude = (float)v; },
-                      "云底高度 m");
+                      "云底高度 0~4000 m");
     env.registerFloat("weather.cloudThickness",
                       [] { return params().cloudThickness; },
                       [](double v) { params().cloudThickness = (float)v; },

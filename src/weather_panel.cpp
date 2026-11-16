@@ -199,11 +199,11 @@ void skySection() {
     sliderF(_("曝光"), &p.exposure, 0.3f, 2.0f);
     ImGui::Separator();
 
-    // ── 体积云 (质量跟随全局特效级别 — aq, 无独立档位) ──
-    sectionTitle(_("体积云"));
-    sliderF(_("云量覆盖率"), &p.cloudCoverage, 0.0f, 1.0f);
+    // ── 云层 (质量跟随全局特效级别 — aq, 无独立档位) ──
+    sectionTitle(_("云层"));
+    sliderF(_("云覆盖率"), &p.cloudCoverage, 0.0f, 1.0f);
     sliderF(_("云密度"), &p.cloudDensity, 0.0f, 1.0f, "%.3f");
-    sliderF(_("云底高度 (米)"), &p.cloudAltitude, 300.0f, 4000.0f, "%.0f");
+    sliderF(_("云底高度 (米)"), &p.cloudAltitude, 0.0f, 4000.0f, "%.0f");
     sliderF(_("云层厚度 (米)"), &p.cloudThickness, 100.0f, 2500.0f, "%.0f");
     sliderF(_("云细节侵蚀"), &p.cloudDetail, 0.0f, 2.0f);
     sliderF(_("云演化"), &p.cloudEvolve, 0.0f, 1.0f, "%.2f");
