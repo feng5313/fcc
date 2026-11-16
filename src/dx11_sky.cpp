@@ -727,9 +727,30 @@ bool ensureShaders() {
 // 吞吐 (64 块/0.45s 恒定) 的实际块数随统计收敛。
 static bool s_blkEmpty[64];            // true=该 dome 块无云 (跳过 march)
 static int s_blkScanGen = -1;          // 上次全块重扫的快照代
-static ID3D11Texture2D* s_blkStage = nullptr;   // mip7 9×9 staging
+static ID3D11Texture2D* s_blkStage = nullptr;   // 9×9 R32F staging
 static int s_blkStageGen = -1;         // staging 内容对应快照代 (有效)
 static int s_blkCopiedGen = -1;        // 已发起拷贝的代 (防重复)
+static int s_blkEmptyCnt[64];          // 滞回: 连续 2 代空才置 empty (防
+                                       // 阈值边缘统计抖动 → 块闪现/缺失)
+static ID3D11Texture2D* s_blkMaxTex = nullptr;  // 9×9 R32F max 归约结果
+static ID3D11RenderTargetView* s_blkMaxRtv = nullptr;
+static ID3D11PixelShader* s_psBlkMax = nullptr;
+
+// (#2727帧率) 块 max 归约 PS: dome mip3 (144², average) → 9×9 R32F,
+// 每输出 texel = 对应块 18×18 texel 的 alpha max — GenerateMips 是
+// average 滤波, 直接取 mip7 会把细云带稀释 128² 倍误判空块 (方块
+// 缺失+闪烁事故), 必须显式 max 归约
+static const char* kPSBlkMax() {
+    return "Texture2D srcT : register(t0); SamplerState samp : register(s0);\n"
+           "struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
+           "float main(PS_IN i) : SV_Target {\n"
+           "    int2 base = int2(i.pos.xy) * 18;\n"
+           "    float m = 0.0;\n"
+           "    [loop] for (int y = 0; y < 18; y++)\n"
+           "        [loop] for (int x = 0; x < 18; x++)\n"
+           "            m = max(m, srcT.Load(int3(base.x + x, base.y + y, 3)).a);\n"
+           "    return m; }";
+}
 
 void destroyCloudRT() {
     for (int i = 0; i < 3; i++) {
@@ -745,19 +766,26 @@ void destroyCloudRT() {
 }
 
 // 非阻塞解析 staging (轮换处发起拷贝, 相隔 0.45s — GPU 必已完成;
-// DO_NOT_WAIT 保险, 未就绪沿用旧统计)。fp16 alpha 阈值 ≈2/255:
-// bits<0x2000 ⇔ |a|<2^-7=0.00781 (与 0.00784 差 0.4%, 足够)
+// DO_NOT_WAIT 保险, 未就绪沿用旧统计)。max alpha 阈值 0.004 (极淡云
+// 也能检出); 滞回: 连续 2 代空才置 empty, 任一代非空立即恢复 (防阈值
+// 边缘统计抖动 → 块闪现/缺失)
 static void blkStatParse() {
     if (!s_blkStage || s_blkStageGen == s_blkCopiedGen) return;
     D3D11_MAPPED_SUBRESOURCE mr = {};
     if (FAILED(g_dx11.context->Map(s_blkStage, 0, D3D11_MAP_READ,
                                    D3D11_MAP_FLAG_DO_NOT_WAIT, &mr)))
         return;
-    const uint16_t* px = (const uint16_t*)mr.pData;   // 9×9 RGBA16F
+    const float* px = (const float*)mr.pData;   // 9×9 R32F (max alpha)
     for (int blk = 0; blk < 64; blk++) {
-        const uint16_t* t =
-            px + (blk / 8) * (mr.RowPitch / 2) + (blk % 8) * 4;
-        s_blkEmpty[blk] = t[3] < 0x2000;   // alpha < ~0.008 = 空块
+        const float* t = (const float*)((const char*)px +
+                          (blk / 8) * mr.RowPitch) + (blk % 8);
+        if (*t < 0.004f) {
+            if (s_blkEmptyCnt[blk] < 2) s_blkEmptyCnt[blk]++;
+            s_blkEmpty[blk] = s_blkEmptyCnt[blk] >= 2;
+        } else {
+            s_blkEmptyCnt[blk] = 0;
+            s_blkEmpty[blk] = false;
+        }
     }
     g_dx11.context->Unmap(s_blkStage, 0);
     s_blkStageGen = s_blkCopiedGen;
@@ -788,9 +816,11 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)s_cloudW;
     td.Height = (UINT)s_cloudH;
-    // (#2727帧率) mip 链: 仅供轮换后 GenerateMips 统计每块 max alpha
-    // (CPU 读 mip7 9×9 → 空块剔除 march); 渲染端 (march RTV=mip0 /
-    // ps_sky 自动 mip 放大下恒 mip0) 行为不变
+    // (#2727帧率) mip 链: 轮换后 GenerateMips 得 average mip3 (144²) 作
+    // max-reduce 统计输入 (GenerateMips=average 滤波 — 直接用 mip7 会把
+    // 细云带稀释 128² 倍误判空块 = 方块缺失+边缘闪烁实测事故, 必须用
+    // max 语义归约); 渲染端 (march RTV=mip0 / ps_sky 自动 mip 放大下恒
+    // mip0) 行为不变
     td.MipLevels = 8;
     td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -1408,13 +1438,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     const bool draining = now - s_trailLastActiveT < kTrailDrainS;
     s_trailOn = want || (draining && s_trail[0].tex != nullptr);
     if (!s_trailOn || !s_psTrail || !ensureTrailRT()) return;
-    // (#2727帧率) t8 场隔帧演化: 风平流 (~0.004 texel/帧) 与湍流消散是
-    // 慢过程, 每 2 帧一步 dt×2 数值等价 (显式欧拉步长翻倍, 精度无忧);
-    // stamps 按划过距离稠密化 (幅度 ∝ spacingM/2r) — 跳帧后下帧轨迹段
-    // 长 ×2 自动补齐沉积量, 58Hz 轨迹采样按距离内插无缝; 3D 注入
-    // pending 队列保留至下帧。2048² 场演化每帧 ~0.15ms → 隔帧省半
-    static unsigned s_trailTickN = 0;
-    if ((++s_trailTickN & 1u) == 0u) return;
+    // (#2727回退) t8 场隔帧演化撤销 — 鼠标 stamps 段稠密化在跳帧时段长
+    // ×2 超出 32 stamp/帧上限 → 快速划动带断裂; 3D 注入 pending 积压语义
+    // 未验证 → 交互云带间歇跳变 (风主实测)。场演化恢复每帧 dt 原步长。
     double dt = (s_trailLastT > 0.0) ? now - s_trailLastT : 0.016;
     if (dt <= 0.0 || dt > 0.25) dt = 0.016;
     s_trailLastT = now;
@@ -1643,6 +1669,7 @@ void ShaderBuild::release() {
     if (psMeanAvg) psMeanAvg->Release();   // (#2316) 均值GPU归约PS
     if (psSkyUp) psSkyUp->Release();       // (#2316令1方案①) skyLo blit
     if (psSkyBlend) psSkyBlend->Release(); // (#2727帧率) 双代缓存 blit
+    if (psBlkMax) psBlkMax->Release();     // (#2727帧率) 块max归约
     if (psTrail) psTrail->Release();       // #2663 云轨迹场更新PS
     *this = ShaderBuild{};
 }
@@ -1687,6 +1714,7 @@ bool compileShadersBg(ShaderBuild& b) {
     add(kPSMean(), "ps_5_0", &b.psMean, "ps_mean(inline)");
     add(kPSSkyUp(), "ps_5_0", &b.psSkyUp, "ps_skyup(inline)");
     add(kPSSkyBlend(), "ps_5_0", &b.psSkyBlend, "ps_skyblend(inline)");
+    add(kPSBlkMax(), "ps_5_0", &b.psBlkMax, "ps_blkmax(inline)");
     // #2663 云轨迹交互族 (文件源, 可选: 失败保留旧=交互停用)
     {
         std::string psTrailSrc;
@@ -1761,6 +1789,7 @@ void adoptShaders(ShaderBuild& b) {
     adoptOpt(b.psMeanAvg, s_psMeanAvg);   // (#2316) 均值GPU归约 PS
     adoptOpt(b.psSkyUp, s_psSkyUp);       // (#2316令1方案①) skyLo blit PS
     adoptOpt(b.psSkyBlend, s_psSkyBlend); // (#2727帧率) 双代缓存 blit PS
+    adoptOpt(b.psBlkMax, s_psBlkMax);     // (#2727帧率) 块max归约 PS
     adoptOpt(b.psTrail, s_psTrail);       // #2663 云轨迹场更新 PS
     b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
@@ -2373,26 +2402,48 @@ void frame() {
                         ID3D11RenderTargetView* nv = nullptr;
                         g_dx11.context->OMSetRenderTargets(1, &nv, nullptr);
                         g_dx11.context->GenerateMips(s_dome[s_domeShow].srv);
-                        if (!s_blkStage && g_dx11.device) {
-                            D3D11_TEXTURE2D_DESC sd = {};
-                            sd.Width = 9; sd.Height = 9;
-                            sd.MipLevels = 1; sd.ArraySize = 1;
-                            sd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                            sd.SampleDesc.Count = 1;
-                            sd.Usage = D3D11_USAGE_STAGING;
-                            sd.BindFlags = 0;
-                            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                            g_dx11.device->CreateTexture2D(&sd, nullptr,
-                                                           &s_blkStage);
-                        }
-                        if (s_blkStage) {
-                            // 拷贝前先尝试解析上一次拷贝 (轮换 0.45s 间隔,
-                            // GPU 必已完成)
-                            blkStatParse();
-                            g_dx11.context->CopySubresourceRegion(
-                                s_blkStage, 0, 0, 0, 0,
-                                s_dome[s_domeShow].tex, 7, nullptr);
-                            s_blkCopiedGen = s_snapIdx;
+                        // max 归约: mip3 (144² average) → 9×9 R32F max
+                        // (mip3 平均稀释 ≤8×, 细云带仍远高于 0.004 阈值;
+                        // 直接用 average mip7 = 128² 稀释误判空块事故)
+                        if (s_psBlkMax && s_dome[s_domeShow].srv) {
+                            if (!s_blkMaxRtv && g_dx11.device) {
+                                D3D11_TEXTURE2D_DESC md = {};
+                                md.Width = 9; md.Height = 9;
+                                md.MipLevels = 1; md.ArraySize = 1;
+                                md.Format = DXGI_FORMAT_R32_FLOAT;
+                                md.SampleDesc.Count = 1;
+                                md.Usage = D3D11_USAGE_DEFAULT;
+                                md.BindFlags = D3D11_BIND_RENDER_TARGET;
+                                if (SUCCEEDED(g_dx11.device->CreateTexture2D(
+                                        &md, nullptr, &s_blkMaxTex)))
+                                    g_dx11.device->CreateRenderTargetView(
+                                        s_blkMaxTex, nullptr, &s_blkMaxRtv);
+                            }
+                            if (!s_blkStage && g_dx11.device) {
+                                D3D11_TEXTURE2D_DESC sd = {};
+                                sd.Width = 9; sd.Height = 9;
+                                sd.MipLevels = 1; sd.ArraySize = 1;
+                                sd.Format = DXGI_FORMAT_R32_FLOAT;
+                                sd.SampleDesc.Count = 1;
+                                sd.Usage = D3D11_USAGE_STAGING;
+                                sd.BindFlags = 0;
+                                sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                                g_dx11.device->CreateTexture2D(&sd, nullptr,
+                                                               &s_blkStage);
+                            }
+                            if (s_blkMaxRtv && s_blkStage) {
+                                ID3D11ShaderResourceView* srcSrv =
+                                    s_dome[s_domeShow].srv;
+                                drawQuad(s_blkMaxRtv, 9, 9, s_psBlkMax,
+                                         &srcSrv, 1, nullptr, nullptr, 0,
+                                         -1, -1, -1, -1);
+                                g_dx11.context->OMSetRenderTargets(1, &nv,
+                                                                   nullptr);
+                                blkStatParse();   // 解析上一次拷贝
+                                g_dx11.context->CopyResource(s_blkStage,
+                                                             s_blkMaxTex);
+                                s_blkCopiedGen = s_snapIdx;
+                            }
                         }
                     }
                     // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)
@@ -2438,13 +2489,11 @@ void frame() {
                 int bx = (blk % 8) * kBlk;
                 int by = (blk / 8) * kBlk;
                 s_domeBlock++;
-                // (#2727帧率) 空块跳过: mip 统计该方向无云 (alpha≈0,
-                // march 输出本就全透明 = 数学等价; mip 渗混=保守不漏);
-                // 统计窗口 4 代内有效 (滞后 ≤1.8s, 超窗全跑=强制重扫);
-                // s_domeBlock 已推进 → 周期时序/时间驱动语义不变
-                if (!fullScan && s_blkScanGen >= 0 &&
-                    s_snapIdx - s_blkScanGen < 4 && s_blkEmpty[blk])
-                    continue;
+                // (#2727回退) 空块剔除撤销 — 统计滞后窗口 (滞回2代+4代
+                // 重扫) 内云带扩散进新块的显示迟到 1.35-1.8s = 间歇跳变
+                // (风主实测); 且自然云 cov>0 相位多数块非空无收益。
+                // 保留 mip 链/max 归约资源与解析 (不生效, 后续若重启需
+                // 边缘块即时检出机制)
                 CBClouds cb = {};
                 // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
                 cb.horizonV = s_snap.horizonV;
@@ -2991,6 +3040,9 @@ void frame() {
 void shutdown() {
     destroyCloudRT();
     SAFE_RELEASE(s_blkStage);  // (#2727帧率) 空块统计 staging
+    SAFE_RELEASE(s_blkMaxRtv); // 块 max 归约 RT
+    SAFE_RELEASE(s_blkMaxTex);
+    SAFE_RELEASE(s_psBlkMax);  // 块 max 归约 PS
     destroyMeanRT();
     destroySkyLoRT();          // (#2316令1方案①) 低分合成 RT
     destroySkyCacheRT();       // (#2727) 天空合成时间缓存 RT

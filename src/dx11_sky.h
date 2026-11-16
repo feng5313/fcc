@@ -64,6 +64,8 @@ struct ShaderBuild {
                                     // 全分辨率路径不回归)
     ID3DBlob* psSkyBlend = nullptr;  // (#2727帧率) 双代缓存 blit PS
                                     // (内联源,可选: 失败全档退逐帧合成)
+    ID3DBlob* psBlkMax = nullptr;   // (#2727帧率) dome块max归约PS(内联,
+                                    // 可选: 失败退无空块剔除全march)
     ID3DBlob* psTrail = nullptr;  // #2663 云轨迹场更新PS(文件源,可选:
                                    // 失败保留旧, 交互停用)
     void release();
