@@ -386,6 +386,10 @@ void dx11Present(int syncInterval = 0);
 /// 防 DWM 信号饿死互锁。
 bool dx11RenderDue(bool contentChanged = false);
 
+// (#2727) 距离下次渲染放行的剩余时间(秒; 0=已可放行) — 主循环非渲染迭代精确预睡依据,
+// 替代旧版固定 1/900=1.1ms 空转睡(它把"渲染帧+空转帧"周期抬到2.7ms砍掉渲染率)
+double dx11RenderDueRemainSec();
+
 /// #2100 呈现暂停 (截图回读协调): paused=true 时呈现线程不再进入 Present —
 /// 保证后备缓冲 Copy 不被 GPU 队列中等待 DWM 取帧的 flip 阻挡。
 void dx11PresentSetPaused(bool paused);

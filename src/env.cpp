@@ -547,6 +547,27 @@ void Env::initBuiltins() {
         registerFloat("dx11.loopFps",
                       [] { return dx11GetLoopFps(); }, nullptr,
                       "主循环渲染率(1s窗) — loop高而presentedFps=0=GPU队列楔死");
+        // (#2727诊断) 无限制档节流决策读数 — 进程级归属(共享日志无法区分被测实例)
+        {
+            extern double dx11DiagGpuSpanMs();
+            extern double dx11DiagGapMinMs();
+            extern double dx11DiagPresEmaMs();
+            extern double dx11DiagFenceWaitAvgMs();
+            extern long long dx11DiagFenceWaitN();
+            extern long long dx11DiagFenceSkipN();
+            registerFloat("dx11.gpuSpanMs", [] { return dx11DiagGpuSpanMs(); }, nullptr,
+                          "GPU真实帧跨度ms(gpuprof timestamp 3s窗/帧)=无限制档节流权威");
+            registerFloat("dx11.gapMinMs", [] { return dx11DiagGapMinMs(); }, nullptr,
+                          "本帧渲染放行最小间隔ms(gpuSpan*1.15+0.2ms, 下限0.8ms)");
+            registerFloat("dx11.presEmaMs", [] { return dx11DiagPresEmaMs(); }, nullptr,
+                          "Present耗时EMA ms(仅真阻塞时兜底抬高间隔)");
+            registerFloat("dx11.fenceWaitAvgMs", [] { return dx11DiagFenceWaitAvgMs(); }, nullptr,
+                          "GPU栅栏等待均值ms(3s窗; 高=GPU消化慢于提交率=背压生效)");
+            registerInt("dx11.fenceWaitN", [] { return dx11DiagFenceWaitN(); }, nullptr,
+                        "栅栏等待帧数(3s窗)");
+            registerInt("dx11.fenceSkipN", [] { return dx11DiagFenceSkipN(); }, nullptr,
+                        "栅栏免等待帧数(3s窗; GPU空闲时省掉GetData flush开销)");
+        }
         registerBool("dx11.fastRenderMode",
                      [] { return g_fastRenderMode; }, nullptr,
                      "快速渲染模式(1=特效全禁+HWND兼容链)");

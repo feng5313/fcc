@@ -3239,6 +3239,46 @@ static bool&   pkDueFlag(){ static bool v = true;   return v; }
 // 阻塞, 主循环在间隔期全速跑输入/逻辑/消息泵 (#9656 900fps 行为恢复);
 // 呈现率不变 (帧仍逐个上屏, #2100 排队语义保留), GPU 快时 EMA→0 恒走 2ms。
 static double& pkPresEma() { static double v = 0.0; return v; }
+// (#2727) 节流权威源换成 GPU 真实帧跨度(gpuprof timestamp 3s窗 per-frame 均值, 秒) —
+// 旧版用 Present 墙钟耗时学 EMA: 该耗时含 DWM retire 节拍(与 GPU 算力无关), EMA 越学越大
+// → 提交间隔膨胀 → 350fps 缓降到 250fps(风主实测症状). GPU跨度无此污染且自平衡不缓降。
+static double& pkGpuAvg() { static double v = 0.0; return v; }
+static double& pkLastDueT() { static double v = -1e9; return v; }
+static double& pkGapCur() { static double v = 0.0; return v; }   // 本轮计算出的放行间隔(秒)
+static double& pkForceGap() { static double v = 0.0; return v; } // 内容变化强制放行间隔(秒)
+static double& pkForceLastT() { static double v = 0.0; return v; }
+
+// (#2727) 距离下次渲染放行的剩余时间(秒) — 主循环非渲染迭代精确预睡用。
+// 旧版非渲染迭代一律睡 1/900=1.1ms: 渲染帧(0.35ms)+空转帧(1.1ms) 周期≈2.7ms,
+// 真实渲染率被砍到 w3=370fps/t.jpg=770fps(GPU明明只花1.05/0.2ms)。
+double dx11RenderDueRemainSec() {
+    double now = platformGetTime();
+    double r = 1e9;
+    if (pkGapCur() > 0.0 && pkLastDueT() > -1e8)
+        r = pkGapCur() - (now - pkLastDueT());
+    if (pkForceGap() > 0.0 && pkForceLastT() > 0.0)
+        r = std::min(r, pkForceGap() - (now - pkForceLastT()));
+    return r > 0.0 ? r : 0.0;
+}
+
+// (#2727诊断) 节流决策实时读数 — 经 env 域读取(本进程归属明确; %TEMP%\fcc_log.txt
+// 被多实例共享写, 日志解析无法区分被测实例)
+namespace {
+    double s_diagGpuSpanMs = 0.0;
+    double s_diagGapMinMs = 0.0;
+    double s_diagPresEmaMs = 0.0;
+    double s_diagFenceSum = 0.0;   // 3s窗累计(窗末发布并清零)
+    double s_diagFenceN = 0.0;
+    double s_diagFenceAvg = 0.0;   // 窗发布值
+    double s_diagWaitWin = 0.0;
+    double s_diagSkipWin = 0.0;
+}
+double dx11DiagGpuSpanMs() { return s_diagGpuSpanMs; }
+double dx11DiagGapMinMs() { return s_diagGapMinMs; }
+double dx11DiagPresEmaMs() { return s_diagPresEmaMs; }
+double dx11DiagFenceWaitAvgMs() { return s_diagFenceAvg; }
+long long dx11DiagFenceWaitN() { return (long long)s_diagWaitWin; }
+long long dx11DiagFenceSkipN() { return (long long)s_diagSkipWin; }
 // 帧延迟可等待对象(句柄归交换链所有, 勿 CloseHandle); 交换链重建后代次失配→置空
 static HANDLE& pkLatencyHandle() { static HANDLE v = nullptr; return v; }
 static IDXGISwapChain*& pkLatencySc() { static IDXGISwapChain* v = nullptr; return v; }
@@ -3353,30 +3393,39 @@ static int presentModeCached() {
 // 静止省电由主循环休眠段负责(静止时本函数不被调用)。
 bool dx11RenderDue(bool contentChanged) {
     if (contentChanged) {
-        static double s_lastForceT = 0.0;
         double nowF = platformGetTime();
         // 内容变化帧强制放行 — 间隔对齐 FPS 模式:
         //   垂直同步档 8ms(防DWM积压) / 自定义FPS上限档 0(节拍唯一权威=
         //   主循环 1/customFpsCap 预睡, 此处再加同周期门控会相位互拍跳帧)
-        //   / 无限制档 2ms(全速迭代需间隔节流)
+        //   / 无限制档 0.8ms(#2727: 旧2ms下限把渲染率钳死在~400fps, 2080ti
+        //   实测渲染帧CPU 0.09ms+GPU 0.19ms 全空闲, 真实渲染率被人为砍半
+        //   以上; 0.8ms=1250fps 空转上限防全速烧核, GPU积压由栅栏背压钳制)
         // DWM 停止取帧时普通门控恒 false=画面定格死锁, 强制提交保活
         double gapMin = 0.008;
         if (!g_config.vsync) {
             if (presentModeCached() == 2)
-                gapMin = 0.002;
+                gapMin = 0.0008;
             else
                 gapMin = 0.0;
         }
-        bool force = (nowF - s_lastForceT) >= gapMin;
-        if (force) s_lastForceT = nowF;
+        pkForceGap() = gapMin;   // (#2727) 记录给主循环精确预睡
+        bool force = pkForceLastT() <= 0.0 || (nowF - pkForceLastT()) >= gapMin;
+        if (force) pkForceLastT() = nowF;
         pkDueFlag() = force;
         return force;
     }
     const int pmode = presentModeCached();
     if (!g_config.vsync) {
         if (pmode == 2) {
-            // 无限制档: due 间隔 = max(2ms, Present耗时EMA×1.15+1ms),
-            // Present 阻塞耗时学进 EMA → 间隔抬高 → 提交率对齐 GPU 能力
+            // 无限制档: due 间隔 = max(0.8ms, Present耗时EMA×1.15+1ms),
+            // Present 阻塞耗时学进 EMA → 间隔抬高 → 提交率对齐 GPU 消化率。
+            // (#2727) EMA 是 GPU消化率自适应节流器, 不是可删的冗余: A/B实测
+            // 删除后密集提交(0.8ms门控)致GPU命令队列堆积 → 栅栏等待+Present
+            // 阻塞互相放大(w3.jpg 102fps vs 旧版153fps=-34%回归); 间隔略
+            // 大于消化率让队列每帧排空=最优吞吐。改动仅: 硬下限 2ms→0.8ms
+            // (旧下限把GPU快场景(t.jpg渲染帧0.09ms)钳死~400fps, 0.8ms=
+            // 1250fps防烧核上限; EMA有效时(>3ms)仍接管节流, t.jpg/t+w3
+            // 两场景同时达标)。EMA保留P9Diag诊断。
             double now = platformGetTime();
             if (pkLastTick() > 0.0) {
                 double dt = now - pkLastTick();
@@ -3386,12 +3435,37 @@ bool dx11RenderDue(bool contentChanged) {
                 }
             }
             pkLastTick() = now;
-            double gapMin = 0.002;
+            // (#2727) GPU 真实帧跨度(gpuprof 3s窗均值/帧数)作节流权威: 提交率=GPU消化率
+            // → 队列不堆积且不会缓降(GPU算力稳定时间隔稳定); 0.25s读一次避免每帧加锁拷贝
+            static double s_gpuReadT = 0.0;
+            if (now - s_gpuReadT > 0.25) {
+                s_gpuReadT = now;
+                std::vector<std::string> lb;
+                std::vector<double> av;
+                double tot = -1.0;
+                int n = 0;
+                gpuprof::getLastWindowSnapshot(lb, av, tot, n);
+                // tot=s_snapTotalMs 已是"每帧均值ms"(s_sumMs[last]/s_winN) — 再除n会把它
+                // 压成微秒级(#2727实测风主会话 gpuAvg=0.000ms → 节流退化为0.8ms下限)
+                if (tot > 0.0 && n > 0) pkGpuAvg() = tot * 0.001;
+            }
+            double gapMin = 0.0008;   // 硬下限=1250fps空转上限(防全速烧核), 不再是400fps钳
+            if (pkGpuAvg() > gapMin)
+                gapMin = std::min(pkGpuAvg() * 1.15 + 0.0002, 0.5);
+            // DWM 反压兜底: Present 真的阻塞(队列满)时才抬高间隔 — 不再是常态钳制源
             if (pkPresEma() > 0.003)
                 gapMin = std::max(gapMin, std::min(pkPresEma() * 1.15 + 0.001, 0.5));
-            bool due = (now - pkLastOk()) >= gapMin && pkBackoff() <= 0.0;
+            s_diagGpuSpanMs = pkGpuAvg() * 1000.0;
+            s_diagGapMinMs = gapMin * 1000.0;
+            s_diagPresEmaMs = pkPresEma() * 1000.0;
+            pkGapCur() = gapMin;   // (#2727) 主循环精确预睡依据
+            // (#2727) 放行门控基准=上次渲染提交时刻(旧版用上次Present成功时刻 →
+            // 渲染率被上屏/DWM节拍钳死, GPU空闲时也只剩~615fps)
+            double gapFromLast = now - pkLastDueT();
+            bool due = gapFromLast >= gapMin && pkBackoff() <= 0.0;
+            if (due) pkLastDueT() = now;
             pkDueFlag() = due;
-            pkdiag::tick(due, now - pkLastOk());
+            pkdiag::tick(due, gapFromLast);
             return due;
         }
         // 自定义FPS上限档: 恒渲染, 节奏由主循环 1/customFpsCap 预睡控制
@@ -4245,23 +4319,109 @@ void dx11Present(int syncInterval) {
         dbgPrint("[启动] 首次present: %.0fms (自main入口, 含设备创建%.0fms)\n",
                  (platformGetTime() - g_fccBootT0) * 1000.0, g_fccDevCreateMs);
     }
-    // (#2703风主令·彻底版) 恒久GPU栅栏 — 每帧present前等上一帧present
-    // 之后的全部GPU命令完成: 驱动命令队列深度恒0, 任意时刻(不止拖动)屏幕
-    // 滞后钳到≈1帧GPU+1帧DWM。旧版仅拖动期激活(临时补丁), 静止期积压
-    // 110-204ms仍在(特效持续提交) — 一切交互(悬停/滚轮/面板)同受其害。
-    // 帧率无损: presented恒=GPU消化率(present阻塞已把节奏串行到GPU),
-    // 等待点从present内挪到帧首, CPU帧间空闲照旧。GPU hang超时500ms
-    // 防死等。
+    // (#2703风主令) GPU栅栏背压 — present前等上一帧present之后的全部GPU命令
+    // 完成: 渲染命令队列深度钳≈1帧, 积压根除/交互延迟≈1帧GPU+1帧DWM
+    // (#2703语义保持)。D3D11 GetData 本就非阻塞(未就绪返回WAS_STILL_DRAWING,
+    // flags仅控制是否flush)。(#2727实测) 等待时长≈DWM retire节拍(合成管线
+    // buffer回收节奏 ~1.6ms): GPU渲染本身仅0.19ms(t.jpg), 但flip模型
+    // backbuffer回收依赖DWM消费 — 栅栏等待呈现的是物理管线节拍, 非栅栏
+    // 引入的串行损失(移除栅栏实测fps不变, 等待转移进Present阻塞)。
+    // GPU hang超时500ms防死等。GPU慢(特效重)时此等待=GPU消化率背压。
     static ID3D11Query* s_gpuFence = nullptr;
+    static int s_fenceWaitN = 0, s_fenceSkipN = 0;   // (#2727) 栅栏决策计数(3s窗诊断)
     if (g_dx11.context && s_gpuFence) {
+        // (#2727诊断) FCC_NO_GPU_FENCE=1: 跳过栅栏等待(定位等待是否串行损失)
+        static const bool s_noFence = [] {
+            const char* e = getenv("FCC_NO_GPU_FENCE");
+            return e && *e && atoi(e) != 0;
+        }();
+        // (#2727) 背压栅栏只在 GPU 消化慢于提交率时等待; GPU快(帧跨度<1.2ms)时等待
+        // 纯属浪费 — GetData flush 自身开销实测1.05ms/帧, 反而把吞吐砍半
+        const bool fenceWaitNeeded = pkGpuAvg() > 0.0012 || pkPresEma() > 0.0012;
+        if (!s_noFence && fenceWaitNeeded) {
+        s_fenceWaitN++;
         BOOL done = FALSE;
         auto tF0 = platformGetTime();
-        while (g_dx11.context->GetData(s_gpuFence, &done, sizeof(done), 0) != S_OK) {
-            if (platformGetTime() - tF0 > 0.5) break;
-            std::this_thread::yield();
+        bool first = true;
+        for (;;) {
+            // 首次探询带flush(把上帧End+present推给GPU触发执行); 未完成时
+            // 后续自旋改DONOTFLUSH纯探询 — flags=0每次GetData都flush驱动
+            // 队列, 紧密yield自旋=flush风暴(#2727实测t.jpg栅栏自旋1.05ms,
+            // GPU帧时才0.185ms, 大头是flush驱动调用开销而非真等待)
+            HRESULT fhr = g_dx11.context->GetData(
+                s_gpuFence, &done, sizeof(done),
+                first ? 0u : (UINT)D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            first = false;
+            if (fhr == S_OK) break;
+            double waited = platformGetTime() - tF0;
+            if (waited > 0.5) break;
+            // (#2727) 短等(<0.3ms)快速自旋(GPU快时零延迟, t.jpg~0.2ms完成);
+            // 长等切Sleep(1)真休眠 — 高特效下GPU帧时数ms, 紧密yield自旋
+            // 每帧烧数ms CPU(实测w3.jpg waitAvg=7-8ms/帧=一核), 与渲染/GPU
+            // 争资源反拖帧率; Sleep(1)唤醒粒度1ms对背压等待无感
+            if (waited < 0.0003)
+                std::this_thread::yield();
+            else
+                Sleep(1);
         }
-        s_gpuFence->Release();
-        s_gpuFence = nullptr;
+        // (#2727诊断) 栅栏等待耗时 3s窗
+        double tFW = platformGetTime() - tF0;
+        static double s_fwSum = 0, s_fwMax = 0, s_fwWin = 0;
+        static int s_fwN = 0;
+        s_fwSum += tFW;
+        s_fwN++;
+        s_diagFenceSum += tFW;   // (#2727) env诊断用(本进程读数)
+        s_diagFenceN++;
+        if (tFW > s_fwMax) s_fwMax = tFW;
+        double nwF = platformGetTime();
+        if (nwF - s_fwWin >= 3.0) {
+            dbgPrint("[FenceDiag] waitAvg=%.3fms waitMax=%.3fms n=%d (3s窗)\n",
+                     s_fwN ? s_fwSum * 1000.0 / s_fwN : 0.0, s_fwMax * 1000.0, s_fwN);
+            s_fwSum = s_fwMax = 0;
+            s_fwN = 0;
+            s_fwWin = nwF;
+        }
+        // (#2727) query 复用: EVENT query 可重复 End, 不每帧 Create/Release
+        // (实测 d3dCreates.query 每会话数万次=驱动对象churn 增加GPU命令流
+        // 噪声); 上帧已 S_OK(等待块保证)后 End 覆盖发出新信号点
+        } else if (!s_noFence) {
+            s_fenceSkipN++;   // GPU空闲: 免等待, 队列深度天然≤1(提交率已被GPU跨度钳)
+        }  // !s_noFence
+    }
+    // (#2727诊断) GPU帧跨度 + 栅栏决策 3s窗(日志行 + env窗发布读数)
+    {
+        static double s_fdWin = 0.0;
+        double nowFd = platformGetTime();
+        if (nowFd - s_fdWin >= 3.0) {
+            s_diagFenceAvg = s_diagFenceN > 0.0 ? s_diagFenceSum * 1000.0 / s_diagFenceN : 0.0;
+            s_diagWaitWin = (double)s_fenceWaitN;
+            s_diagSkipWin = (double)s_fenceSkipN;
+            dbgPrint("[FenceDiag] gpuAvg=%.3fms wait=%d skip=%d waitAvg=%.3fms\n",
+                     pkGpuAvg() * 1000.0, s_fenceWaitN, s_fenceSkipN, s_diagFenceAvg);
+            s_fdWin = nowFd;
+            s_fenceWaitN = 0;
+            s_fenceSkipN = 0;
+            s_diagFenceSum = 0.0;
+            s_diagFenceN = 0.0;
+        }
+    }
+    // (#2727根修) 栅栏事件: End 移到 present 之前 — 本帧渲染命令在进入
+    // dx11Present 前已全部提交(stream顺序), 此处 End 只覆盖"渲染命令完成",
+    // 不含 present 的 flip 交接: 旧版 End 在 present 后, fence 信号语义
+    // 含 flip 交接(DWM retire 节拍), 把 #2703 的"渲染命令队列深度钳制"
+    // 错误扩大到 flip 管线 — 防积压职责本应各管各的(渲染命令队列=栅栏,
+    // flip在途=MaximumFrameLatency)。注: End 前移后吞吐不变(实测 t.jpg
+    // ~615fps = DWM 合成管线 retire 率物理上限, GPU util 仅 8%,
+    // FCC_LATENCY=2/移除栅栏均验证), 此改动的价值是语义正确+等待可归因。
+    if (g_dx11.context && g_dx11.device) {
+        // (#2727) query 持久创建一次复用; 每帧 End 覆盖发出新信号点
+        if (!s_gpuFence) {
+            D3D11_QUERY_DESC qd = {};
+            qd.Query = D3D11_QUERY_EVENT;
+            if (FAILED(g_dx11.device->CreateQuery(&qd, &s_gpuFence)) || !s_gpuFence)
+                s_gpuFence = nullptr;
+        }
+        if (s_gpuFence) g_dx11.context->End(s_gpuFence);
     }
 
     dx11PumpDebugLayerLogs();   // (#2354) D3D11 debug层消息泵(0.5s限频空转)
@@ -4739,7 +4899,11 @@ void dx11Present(int syncInterval) {
                              (int)(pkLatencySc() == g_dx11.swapChain));
                     s_lastSlotPath = slotPath;
                 }
-                UINT pflags = slotPath ? 0u : (UINT)DXGI_PRESENT_DO_NOT_WAIT;
+                // (#2727) 呈现绝不阻塞主循环: 槽位空闲才排队 Present(0,0), 槽位忙时
+                // DO_NOT_WAIT 交回 — 本帧已真实渲染(GPU执行过)只是未上屏(上屏率≤刷新率);
+                // 旧版队列满时 Present 阻塞等 DWM(实测1.6ms级)把渲染率钳死在上屏节拍
+                UINT pflags = (slotPath && pkLatencySlotFree()) ? 0u
+                                                               : (UINT)DXGI_PRESENT_DO_NOT_WAIT;
                 if (s_dragRestart) {   // (#2354) 拖动首帧: 清空积压队列
                     pflags |= DXGI_PRESENT_RESTART;
                     s_dragRestart = false;
@@ -4800,16 +4964,7 @@ void dx11Present(int syncInterval) {
         }
     }
     // (#2220) 帧率统计已提取为 dx11CountFrameFps(两条呈现路径共用)
-    // (#2703·彻底版) 恒久GPU栅栏事件: present之后全部命令完成信号
-    // (下帧present前等 — 与帧首等待配对, 队列恒0)
-    if (g_dx11.context && !s_gpuFence && g_dx11.device) {
-        D3D11_QUERY_DESC qd = {};
-        qd.Query = D3D11_QUERY_EVENT;
-        if (SUCCEEDED(g_dx11.device->CreateQuery(&qd, &s_gpuFence)) && s_gpuFence)
-            g_dx11.context->End(s_gpuFence);
-        else
-            s_gpuFence = nullptr;
-    }
+    // (#2727) 栅栏 End 已前移到 present 前(见函数头部) — 本处不再重复 End
     dx11CountFrameFps(presented);
 }
 

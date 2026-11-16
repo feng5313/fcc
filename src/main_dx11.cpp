@@ -9143,9 +9143,19 @@ static int mainImpl(int argc, char** argv) {
                     if (!mediaMode && !g_viewer.pendingImagePath.empty() &&
                         vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
                         targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
-                    // #9656 pmode2: 主循环节流 900fps (跳帧空转迭代 13000fps 烧一核,
-                    // 900fps=风主要求目标, 消息泵+输入延迟<1.1ms 无感)
-                    if (!doRender && targetFrameTime < 1.0 / 900.0) targetFrameTime = 1.0 / 900.0;
+                    // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
+                    // 旧版恒睡 1/900=1.1ms, 使 渲染帧(0.35ms)+空转帧(1.1ms) 周期被抬到
+                    // 2.7ms → GPU明明只花1.05ms(w3)/0.2ms(t.jpg) 却只有370/770真实渲染fps。
+                    // 门控已放行(remain=0)时仍保留900fps空转上限防全速烧一核。
+                    if (!doRender) {
+                        double dueIn = dx11RenderDueRemainSec();
+                        if (dueIn > 0.0) {
+                            double want = dueIn < 0.05 ? dueIn : 0.05;
+                            if (targetFrameTime < want) targetFrameTime = want;
+                        } else if (targetFrameTime < 1.0 / 900.0) {
+                            targetFrameTime = 1.0 / 900.0;
+                        }
+                    }
                     // (#2654) 节流上限镜像给自适应画质: 内容被节流到30fps时
                     // 1秒平均30fps是节流结果而非过载, 降档阈值须感知上限
                     // (aq内部收紧为 min(kDownFps, cap×0.9))。每帧更新, 无节流
