@@ -282,69 +282,6 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
     l->texDirty=true;
 }
 
-void renderTextToMask(Layer* l, float x, float y, const std::string& text,
-                      float fontSize, const std::string& fontFamily){
-    if(!l||text.empty())return;
-    // 确保layer有eraseMask
-    if(!l->hasEraseMask()) l->initEraseMask();
-#ifdef _WIN32
-    HDC hdc=GetDC(nullptr);
-    HDC memDC=CreateCompatibleDC(hdc);
-    ReleaseDC(nullptr,hdc);
-    if(!memDC) return;
-    std::wstring wfont=fontFamily.empty()?L"Microsoft YaHei UI":fcc::utf8ToWide(fontFamily);
-    HFONT hFont=CreateFontW(-(int)fontSize,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
-        DEFAULT_CHARSET,OUT_OUTLINE_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,VARIABLE_PITCH,wfont.c_str());
-    if(!hFont){DeleteDC(memDC);return;}
-    HGDIOBJ oldFont=SelectObject(memDC,hFont);
-    std::wstring wtext=fcc::utf8ToWide(text);
-    RECT rcm={0,0,0,0};
-    DrawTextW(memDC,wtext.c_str(),-1,&rcm,DT_CALCRECT|DT_NOPREFIX);
-    int tw=rcm.right,th=rcm.bottom;
-    if(tw<=0||th<=0){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
-    BITMAPINFO bmi={}; bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth=tw; bmi.bmiHeader.biHeight=-th;
-    bmi.bmiHeader.biPlanes=1; bmi.bmiHeader.biBitCount=32;
-    bmi.bmiHeader.biCompression=BI_RGB;
-    uint8_t* dib=nullptr;
-    HBITMAP hBmp=CreateDIBSection(memDC,&bmi,DIB_RGB_COLORS,(void**)&dib,nullptr,0);
-    if(!hBmp||!dib){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
-    HGDIOBJ oldBmp=SelectObject(memDC,hBmp);
-    std::memset(dib,0,(size_t)tw*th*4);
-    SetTextColor(memDC,RGB(255,255,255));
-    SetBkMode(memDC,TRANSPARENT);
-    RECT rcd={0,0,tw,th}; DrawTextW(memDC,wtext.c_str(),-1,&rcd,DT_NOPREFIX);
-    int dstX=(int)x,dstY=(int)y;
-    // 将文字像素写入eraseMask (取最大值, 与其他mask内容合并)
-    for(int py=0;py<th;py++){
-        int ly=dstY+py; if(ly<0||ly>=l->h) continue;
-        uint8_t* maskRow=l->eraseMask.data()+(size_t)ly*l->w;
-        for(int px=0;px<tw;px++){
-            int lx=dstX+px; if(lx<0||lx>=l->w) continue;
-            const uint8_t* src=dib+((size_t)py*tw+px)*4;
-            int val=src[2]; // 白色文字强度
-            if(val<2) continue;
-            int idx=lx;
-            maskRow[idx]=(uint8_t)std::max((int)maskRow[idx],val);
-        }
-    }
-    SelectObject(memDC,oldBmp); SelectObject(memDC,oldFont);
-    DeleteObject(hBmp); DeleteObject(hFont); DeleteDC(memDC);
-#else
-    // 非Win32: 简化矩形占位到eraseMask
-    int tw=(int)(text.size()*fontSize*0.6f), th=(int)fontSize;
-    int dstX=(int)x,dstY=(int)y;
-    for(int py=0;py<th;py++)for(int px=0;px<tw;px++){
-        int lx=dstX+px,ly=dstY+py;
-        if(lx<0||lx>=l->w||ly<0||ly>=l->h) continue;
-        size_t idx=(size_t)ly*l->w+lx;
-        l->eraseMask[idx]=255;
-    }
-#endif
-    l->markChangeRect(dstX, dstY, dstX+tw-1, dstY+th-1); // undo增量: 文字局部区域
-    l->maskTexDirty=true;
-    l->invalidateMaskDirtyRect();
-}
 
 // ============================================================================
 // 选区创建 (#2531: 高质量alpha抗锯齿)

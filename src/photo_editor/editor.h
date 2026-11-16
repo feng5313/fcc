@@ -339,7 +339,7 @@ struct EditorContext {
              BrushShape shape=BrushShape::Round; } brush;
     struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; bool eraseOriginal=false; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
-    struct { std::string text; float fontSize=32.f; std::string fontFamily; bool asMask=false; } textParams;
+    struct { std::string text; float fontSize=32.f; std::string fontFamily; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; float precision=2.0f; } magicWand;
     // 线框(Curve)工具参数

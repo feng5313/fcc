@@ -149,10 +149,16 @@ struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;flo
     // GPU画笔: 追踪上次已绘制的GPU坐标
     bool gpuActive=false;        // 正在使用GPU画笔
     float gpuLX=0,gpuLY=0;       // 上次GPU绘制坐标(画布像素坐标)
-    Layer* gpuLayer=nullptr;     // 当前GPU绘制的目标图层
+    // 多图层绘制目标集(需求#2734-4/5): 选中且未锁定的像素图层, 笔迹开始时捕获
+    std::vector<Layer*> gpuLayers;
+    Layer* gpuLayer=nullptr;     // 首目标(旧代码引用兼容/悬垂防护)
     bool gpuErase=false;         // 是否擦除模式
+    uint64_t group=0;            // 本次笔迹组id: N条PendingStroke全部落地后一次undo
+    render::TexHandle clipTex=render::INVALID_TEX; // 范围∩选区裁剪纹理(笔迹开始时捕获)
 };
 static PaintState s_paint;
+// 笔迹组id发生器: 每次笔迹开始+1; 组内多图层共享, 组清空时统一pushHistory
+static uint64_t s_strokeGroupCtr = 0;
 
 // 图层缩放参数: 合并到Move工具的滚轮缩放
 static float s_layerScaleSpeed = 10.f; // 滚轮缩放步进像素 (1~100, 默认10)
@@ -227,22 +233,101 @@ static render::TexHandle getSelectionTexture() {
     return s_selTex;
 }
 
-static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
-                            float radius, float hardness, float opacity,
-                            const uint8_t color[4], bool eraser, float flow,
-                            int shape,
-                            render::TexHandle selTex = render::INVALID_TEX) {
-    if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
-    bool isMask = l->isMaskLayer || l->isCurveLayer;
-    // 确保图层纹理存在(首次绘制时创建)
-    render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
-    if (!tex) {
-        if (isMask) { l->uploadMaskTexture(); }
-        else { l->uploadTexture(); }
-        tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
-        if (!tex) return;
+// ══════ 多图层绘制目标 + 线框/蒙版范围裁剪 (需求#2734-4/5) ══════
+// 绘制目标: 选中且未锁定且可见的像素图层(栈序自底向上), 不再自动新建图层
+static std::vector<Layer*> collectPaintTargets(EditorContext& ctx) {
+    std::vector<Layer*> out;
+    auto sel = ctx.getSelectedIndices();
+    std::vector<int> idxs(sel.begin(), sel.end());
+    std::sort(idxs.begin(), idxs.end());
+    for (int i : idxs) {
+        if (i < 0 || i >= (int)ctx.layers.size()) continue;
+        Layer* l = ctx.layers[i].get();
+        if (!l || l->locked || !l->visible || l->isMaskLayer || l->isCurveLayer) continue;
+        out.push_back(l);
     }
+    return out;
+}
 
+// 范围蒙版: 选中图层中线框/蒙版图层(不透明部分)的并集, 0-255
+// mask层=eraseMask; curve层=inverted取反后的eraseMask(与编辑选区重建语义一致)
+// 返回false=选中的图层中无线框/蒙版图层(不限制范围)
+static bool computeRangeMask(EditorContext& ctx, std::vector<uint8_t>& range) {
+    range.clear();
+    int n = ctx.canvasW * ctx.canvasH;
+    if (n <= 0) return false;
+    bool any = false;
+    for (int i : ctx.getSelectedIndices()) {
+        if (i < 0 || i >= (int)ctx.layers.size()) continue;
+        Layer* l = ctx.layers[i].get();
+        if (!l || !(l->isMaskLayer || l->isCurveLayer) || !l->hasEraseMask()) continue;
+        if (!l->visible || l->locked) continue;   // 隐藏/锁定的线框蒙版不参与限制
+        if (!any) { range.assign((size_t)n, 0); any = true; }
+        int ox = (int)l->offsetX, oy = (int)l->offsetY;
+        for (int y = 0; y < ctx.canvasH; y++) {
+            int ly = y - oy; if (ly < 0 || ly >= l->h) continue;
+            const uint8_t* src = &l->eraseMask[(size_t)ly * l->w];
+            uint8_t* dst = &range[(size_t)y * ctx.canvasW];
+            for (int x = 0; x < ctx.canvasW; x++) {
+                int lx = x - ox; if (lx < 0 || lx >= l->w) continue;
+                uint8_t m = src[lx];
+                if (l->isCurveLayer && l->inverted) m = (uint8_t)(255 - m);
+                if (m > dst[x]) dst[x] = m;   // 并集: 取最大
+            }
+        }
+    }
+    return any;
+}
+
+// CPU路径用: 有效作用Selection = 当前选区 ∩ 范围(无范围时即当前选区)
+static Selection buildClipSelection(EditorContext& ctx, const std::vector<uint8_t>& range) {
+    if (range.empty()) return ctx.selection;
+    Selection out;
+    out.reset(ctx.canvasW, ctx.canvasH);
+    bool hasSel = ctx.selection.hasSelection() &&
+                  (int)ctx.selection.mask.size() == ctx.canvasW * ctx.canvasH;
+    size_t n = (size_t)ctx.canvasW * ctx.canvasH;
+    for (size_t i = 0; i < n; i++) {
+        int v = range[i];
+        if (hasSel) v = std::min(v, (int)ctx.selection.mask[i]);
+        out.mask[i] = (uint8_t)v;
+        if (v > 0) out.isEmpty = false;   // 非空=限制作用范围
+    }
+    return out;
+}
+
+// GPU路径用: 范围∩选区裁剪纹理; 无范围时退化为纯选区纹理(原逻辑)
+// 注意: 有范围时每次调用重建纹理(笔迹开始时调用一次, 笔迹期间复用)
+static render::TexHandle s_rangeClipTex = render::INVALID_TEX;
+static render::TexHandle getRangeClipTexture(EditorContext& ctx,
+                                             const std::vector<uint8_t>& range) {
+    if (range.empty()) return getSelectionTexture();
+    if (!render::g_backend || ctx.canvasW <= 0 || ctx.canvasH <= 0) return render::INVALID_TEX;
+    if (s_rangeClipTex != render::INVALID_TEX) {
+        render::g_backend->destroyTexture(s_rangeClipTex);
+        s_rangeClipTex = render::INVALID_TEX;
+    }
+    // 与getSelectionTexture相同格式: RGBA, A=强度
+    bool hasSel = ctx.selection.hasSelection() &&
+                  (int)ctx.selection.mask.size() == ctx.canvasW * ctx.canvasH;
+    std::vector<uint8_t> rgba((size_t)ctx.canvasW * ctx.canvasH * 4);
+    for (size_t i = 0; i < (size_t)ctx.canvasW * ctx.canvasH; i++) {
+        int v = range[i];
+        if (hasSel) v = std::min(v, (int)ctx.selection.mask[i]);
+        rgba[i*4+0] = 0; rgba[i*4+1] = 0; rgba[i*4+2] = 0;
+        rgba[i*4+3] = (uint8_t)v;
+    }
+    s_rangeClipTex = render::g_backend->createTexture(rgba.data(), ctx.canvasW, ctx.canvasH);
+    return s_rangeClipTex;
+}
+
+// dab位置计算(单次, 需求#2734-4): 推进s_remDist/s_accumDabs全局间距状态
+// 多图层绘制共享同一dab序列, 状态只推进一次保证各层笔迹一致
+static void strokeComputeDabs(float lx, float ly, float cx, float cy,
+                              float radius, int shape, float opacity, float flow,
+                              std::vector<float>& dabX, std::vector<float>& dabY,
+                              float& dabOpacity) {
+    dabX.clear(); dabY.clear();
     // 画笔不受帧率影响: dab仅按距离放置, 不按时间
     // 圆形/斜条/粉笔: MAX alpha blend, 紧密间距, 不累积
     // 喷枪(shape==2): 颗粒喷洒, ADD alpha累积, 静止时也累积
@@ -251,7 +336,6 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
     float spacing;
-    float dabOpacity;
     if (isParticle) {
         // 喷枪: 宽间距让累积与移动速度相关
         spacing = std::max(1.0f, radius * 0.25f);
@@ -263,8 +347,6 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
         dabOpacity = opacity * flow;
     }
 
-    // 计算dab位置
-    std::vector<float> dabX, dabY;
     if (segLen < 0.001f) {
         if (accumOnIdle) {
             // 喷枪: 静止时基于时间累积 (帧率独立)
@@ -308,7 +390,24 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
             s_remDist = 0.f;
         }
     }
+}
 
+// 将dab序列绘制到单图层GPU纹理 (普通层paint/erase, mask层纯A操作)
+static void paintDabsToLayer(Layer* l, const std::vector<float>& dabX,
+                             const std::vector<float>& dabY,
+                             float radius, float hardness, float dabOpacity,
+                             const uint8_t color[4], bool eraser, int shape,
+                             render::TexHandle selTex) {
+    if (!l || !render::g_backend || l->w <= 0 || l->h <= 0 || dabX.empty()) return;
+    bool isMask = l->isMaskLayer || l->isCurveLayer;
+    // 确保图层纹理存在(首次绘制时创建)
+    render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
+    if (!tex) {
+        if (isMask) { l->uploadMaskTexture(); }
+        else { l->uploadTexture(); }
+        tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
+        if (!tex) return;
+    }
     // GPU: 进入RT → 绘制所有dab → 退出RT
     render::g_backend->beginPaintTarget(tex);
     float r = color[0] / 255.f, g = color[1] / 255.f, b = color[2] / 255.f;
@@ -326,6 +425,21 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     render::g_backend->endPaintTarget();
     if (isMask) l->maskTexDirty = false;
     else l->texDirty = false;
+}
+
+// 多图层GPU绘制一段笔迹(需求#2734-4/5): 同一dab序列绘制到所有目标图层
+// dab间距状态(s_remDist/s_accumDabs)只推进一次, 各层笔迹完全一致
+static void gpuPaintSegmentMulti(const std::vector<Layer*>& targets, float lx, float ly,
+                                 float cx, float cy, float radius, float hardness,
+                                 float opacity, const uint8_t color[4], bool eraser,
+                                 float flow, int shape,
+                                 render::TexHandle selTex = render::INVALID_TEX) {
+    if (targets.empty() || !render::g_backend) return;
+    std::vector<float> dabX, dabY;
+    float dabOpacity = 1.f;
+    strokeComputeDabs(lx, ly, cx, cy, radius, shape, opacity, flow, dabX, dabY, dabOpacity);
+    for (Layer* l : targets)
+        paintDabsToLayer(l, dabX, dabY, radius, hardness, dabOpacity, color, eraser, shape, selTex);
     // (#2678保留模式) 本段dab改动的画布区域 → 场景纹理脏矩形(scissor重画)
     // 仅覆盖线段包围盒+半径, 不触发全屏重画 — 画笔光标/笔迹实时跟手的关键
     {
@@ -335,6 +449,17 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
         sctx.markSceneDirtyCanvasRect((int)std::floor(minX), (int)std::floor(minY),
                                       (int)std::ceil(maxX), (int)std::ceil(maxY));
     }
+}
+
+// 单图层GPU绘制(RPC显式layerIdx路径)
+static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
+                            float radius, float hardness, float opacity,
+                            const uint8_t color[4], bool eraser, float flow,
+                            int shape,
+                            render::TexHandle selTex = render::INVALID_TEX) {
+    if (!l) return;
+    gpuPaintSegmentMulti({ l }, lx, ly, cx, cy, radius, hardness, opacity, color,
+                         eraser, flow, shape, selTex);
 }
 
 // GPU画笔: 笔画结束 — 异步回读GPU数据供撤销/保存 (鼠标释放时发起)
@@ -348,10 +473,17 @@ struct PendingStroke {
     Layer* layer = nullptr;        // 主线程唯一访问
     bool isMask = false;
     int x0 = 0, y0 = 0, rw = 0, rh = 0;
+    uint64_t group = 0;            // 笔迹组: 多图层一笔共享, 组清空时统一pushHistory
 };
 static std::vector<PendingStroke> s_pendingStrokes;
 
-static void gpuPaintEnd(Layer* l, bool eraser) {
+// 组完成判定: 该组在队列中已无残留(全部落地/丢弃)时返回true
+static bool strokeGroupDrained(uint64_t group) {
+    for (auto& s : s_pendingStrokes) if (s.group == group) return false;
+    return true;
+}
+
+static void gpuPaintEnd(Layer* l, bool eraser, uint64_t group = 0) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
     bool isMask = l->isMaskLayer || l->isCurveLayer;
     render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
@@ -372,6 +504,7 @@ static void gpuPaintEnd(Layer* l, bool eraser) {
         PendingStroke ps;
         ps.rb = rb; ps.layer = l; ps.isMask = isMask;
         ps.x0 = x0; ps.y0 = y0; ps.rw = rw; ps.rh = rh;
+        ps.group = group;
         s_pendingStrokes.push_back(std::move(ps));
         return;
     }
@@ -436,9 +569,11 @@ static bool strokeLayerAlive(const Layer* l) {
 }
 
 // 每帧推进笔画回读(editorPollAsyncOps调用): FIFO完成→应用像素→延迟push
+// 多图层一笔=N条同组PendingStroke: 组清空后统一push一次(单笔单undo)
 void editorPollPendingStrokes() {
     auto* B = render::g_backend;
     if (!B) return;
+    uint64_t doneGroups[16]; int nDone = 0;
     for (auto it = s_pendingStrokes.begin(); it != s_pendingStrokes.end();) {
         const uint8_t* ptr = nullptr; int pitch = 0;
         if (!B->pollAsyncReadback(it->rb, ptr, pitch)) { ++it; continue; }
@@ -447,13 +582,21 @@ void editorPollPendingStrokes() {
         bool alive = strokeLayerAlive(ps.layer);
         if (ptr && alive) applyPendingStrokePixels(ps, ptr, pitch);
         B->endAsyncReadback(ps.rb);
-        if (alive) pushHistorySnapshotCore();   // undo快照延迟到此(pixels已同步); Core版防递归
+        if (alive) {   // undo快照延迟到此(pixels已同步); Core版防递归
+            bool known = false;
+            for (int k = 0; k < nDone; k++) if (doneGroups[k] == ps.group) { known = true; break; }
+            if (!known && nDone < 16) doneGroups[nDone++] = ps.group;
+        }
     }
+    // 组内全部落地(队列无残留)才push, 保证多图层一笔一次undo
+    for (int k = 0; k < nDone; k++)
+        if (strokeGroupDrained(doneGroups[k])) pushHistorySnapshotCore();
 }
 
 // 阻塞冲刷在飞笔画回读 — undo/redo/保存/退出编辑器前调用(modal前置, ≤1次GPU拷贝时长)
 void editorFlushPendingStrokeReadbacks() {
     auto* B = render::g_backend;
+    uint64_t doneGroups[16]; int nDone = 0;
     while (!s_pendingStrokes.empty() && B) {
         const uint8_t* ptr = nullptr; int pitch = 0;
         if (!B->pollAsyncReadback(s_pendingStrokes[0].rb, ptr, pitch)) {
@@ -465,15 +608,22 @@ void editorFlushPendingStrokeReadbacks() {
         bool alive = strokeLayerAlive(ps.layer);
         if (ptr && alive) applyPendingStrokePixels(ps, ptr, pitch);
         B->endAsyncReadback(ps.rb);
-        if (alive) pushHistorySnapshotCore();   // Core版: 此处已在flush内, 防递归
+        if (alive) {   // Core版: 此处已在flush内, 防递归
+            bool known = false;
+            for (int k = 0; k < nDone; k++) if (doneGroups[k] == ps.group) { known = true; break; }
+            if (!known && nDone < 16) doneGroups[nDone++] = ps.group;
+        }
     }
+    for (int k = 0; k < nDone; k++)
+        if (strokeGroupDrained(doneGroups[k])) pushHistorySnapshotCore();
 }
 // (#2678) GPU渐变: 单quad全图层per-pixel着色(线性/径向/角度), CPU零逐像素
 // 循环(旧版4K全图CPU循环+atan2=超大图秒级延迟)。像素/undo走异步回读落地
 // (与笔画同一PendingStroke机制: 完成帧apply+pushHistorySnapshotCore)。
 // 返回false=GPU路径不可用(着色器未就绪/无后端), 调用方回退CPU drawGradient。
 static bool gpuGradient(Layer* l, float x0, float y0, float x1, float y1,
-                        const uint8_t c1[4], const uint8_t c2[4], int type) {
+                        const uint8_t c1[4], const uint8_t c2[4], int type,
+                        render::TexHandle selTex = render::INVALID_TEX, uint64_t group = 0) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return false;
     if (l->isMaskLayer || l->isCurveLayer) return false;   // mask层语义走CPU
     render::TexHandle tex = (render::TexHandle)l->texHandle;
@@ -487,7 +637,9 @@ static bool gpuGradient(Layer* l, float x0, float y0, float x1, float y1,
         x0, y0, x1, y1,
         c1[0]/255.f, c1[1]/255.f, c1[2]/255.f, c1[3]/255.f,
         c2[0]/255.f, c2[1]/255.f, c2[2]/255.f, c2[3]/255.f,
-        type, l->w, l->h, getSelectionTexture(), editorCtx().channelMask());
+        type, l->w, l->h,
+        selTex != render::INVALID_TEX ? selTex : getSelectionTexture(),
+        editorCtx().channelMask());
     render::g_backend->endPaintTarget();
     if (!ok) return false;
     l->texDirty = false;                    // GPU纹理已是最新
@@ -498,6 +650,7 @@ static bool gpuGradient(Layer* l, float x0, float y0, float x1, float y1,
         PendingStroke ps;
         ps.rb = rb; ps.layer = l; ps.isMask = false;
         ps.x0 = 0; ps.y0 = 0; ps.rw = l->w; ps.rh = l->h;
+        ps.group = group;
         s_pendingStrokes.push_back(std::move(ps));
         return true;
     }
@@ -3388,9 +3541,6 @@ static void renderLeftPanel(){
         break;
     case Tool::Text:
         ImGui::Text("%s",_("文字"));
-        ImGui::SameLine(0,20); // 间隔20像素
-        ImGui::Checkbox(_("作为蒙版"),&ctx.textParams.asMask);
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("放置的文字作为蒙版图层\n功能同线框蒙版, 可反选\n同类蒙版自动合并"));
         ImGui::Separator();
          {char buf[256];strncpy(buf,ctx.textParams.text.c_str(),255);buf[255]=0;
           float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(_("输入文字")).x+ImGui::GetStyle().ItemSpacing.x+8.f);
@@ -4800,8 +4950,6 @@ static void handleCanvasInteraction(){
 
     float cx,cy;screenToCanvas(mx,my,cx,cy);
     bool inCanvas=(cx>=0&&cx<ctx.canvasW&&cy>=0&&cy<ctx.canvasH);
-    bool hasSel=ctx.selection.hasSelection();
-    Selection*sp=hasSel?&ctx.selection:nullptr;
     Layer*l=ctx.activeLayer();
 
     bool lDown,lClick,lRel;
@@ -5183,7 +5331,7 @@ static void handleCanvasInteraction(){
             onBezierAnchor=true;
     }
     if(onBezierAnchor) {
-        if(lRel){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_sel.sel=false;s_grad.drag=false;}
+        if(lRel){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_paint.gpuLayers.clear();s_sel.sel=false;s_grad.drag=false;}
         ctx.currentTool=actualTool;
         return;
     }
@@ -5196,29 +5344,31 @@ static void handleCanvasInteraction(){
         float radius = (eraser ? ctx.eraser.size : ctx.brush.size) * 0.5f;
         float hardness = eraser ? ctx.eraser.hardness : ctx.brush.hardness;
         int brushShape = (int)(eraser ? ctx.eraser.shape : ctx.brush.shape);
-        // Ctrl擦除时也遵循eraseOriginal开关
-        bool useMask = eraser ? ctx.eraser.eraseOriginal : false;
+        // 多图层直接绘制(需求#2734-4): 作用于选中且未锁定的所有像素图层, 不自动新建图层
+        // 选中图层中含线框/蒙版图层时, 笔迹限制在其并集(不透明部分)内
         if(lDown&&inCanvas){
-            render::TexHandle selTex = getSelectionTexture();
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                Layer* el = eraser ? (useMask ? ensureMaskLayer() : ensureDirectEraseLayer()) : ensureEditLayer();
-                s_paint.gpuActive=true; s_paint.gpuLayer=el;
+                s_paint.gpuLayers=collectPaintTargets(ctx);
+                std::vector<uint8_t> range;
+                computeRangeMask(ctx,range);
+                s_paint.clipTex=getRangeClipTexture(ctx,range);
+                s_paint.group=++s_strokeGroupCtr;
+                s_paint.gpuActive=!s_paint.gpuLayers.empty();   // 无目标=空笔画(不做任何事)
+                s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
                 s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
                 s_accumDabs = 0.f;
                 strokeBoundsBegin();
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintSegment(el, cx, cy, cx, cy, radius, hardness, paintOpacity,
-                                eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, selTex);
+                gpuPaintSegmentMulti(s_paint.gpuLayers, cx, cy, cx, cy, radius, hardness, paintOpacity,
+                                     eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, s_paint.clipTex);
                 strokeBoundsAdd(cx, cy, radius);
             } else if(s_paint.gpuActive) {
-                Layer* el = s_paint.gpuLayer;
-                if(!el) el = eraser ? (useMask ? ensureMaskLayer() : ensureDirectEraseLayer()) : ensureEditLayer();
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
-                                hardness, paintOpacity,
-                                eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, selTex);
+                gpuPaintSegmentMulti(s_paint.gpuLayers, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
+                                     hardness, paintOpacity,
+                                     eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, s_paint.clipTex);
                 strokeBoundsAdd(s_paint.gpuLX, s_paint.gpuLY, radius);
                 strokeBoundsAdd(cx, cy, radius);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
@@ -5227,10 +5377,10 @@ static void handleCanvasInteraction(){
         }
         if(lRel&&s_paint.painting){
             s_paint.painting=false;
-            if(s_paint.gpuActive&&s_paint.gpuLayer){
-                gpuPaintEnd(s_paint.gpuLayer, s_paint.gpuErase);
+            if(s_paint.gpuActive){
+                for(Layer* tl : s_paint.gpuLayers) gpuPaintEnd(tl, s_paint.gpuErase, s_paint.group);
             }
-            s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+            s_paint.gpuActive=false; s_paint.gpuLayer=nullptr; s_paint.gpuLayers.clear();
             ctx.markDirty();
             // (#2678) pushHistorySnapshot延迟到异步回读完成帧
             // (editorPollPendingStrokes内) — 释放瞬间零冻结
@@ -5289,23 +5439,48 @@ static void handleCanvasInteraction(){
         }
         break;}
     case Tool::Fill:
+        // 多图层直接填充(需求#2734-4): 选中且未锁定的所有像素图层, 范围∩选区限制
         if(lClick&&inCanvas){
-            Layer*el=ensureEditLayer();
-            floodFill(el,ix,iy,ctx.brush.color,ctx.fillParams.tolerance,ctx.fillParams.contiguous,sp,ctx.channelMask());
-            el->texDirty=true;ctx.markDirty();pushHistorySnapshot();        }
+            auto targets=collectPaintTargets(ctx);
+            if(!targets.empty()){
+                std::vector<uint8_t> range;
+                computeRangeMask(ctx,range);
+                Selection clipSel=buildClipSelection(ctx,range);
+                for(Layer*el:targets){
+                    floodFill(el,ix,iy,ctx.brush.color,ctx.fillParams.tolerance,ctx.fillParams.contiguous,&clipSel,ctx.channelMask());
+                    el->texDirty=true;
+                }
+                ctx.markDirty();pushHistorySnapshot();
+            }
+        }
         break;
     case Tool::Gradient:
         if(lClick&&inCanvas){s_grad.drag=true;s_grad.sx=cx;s_grad.sy=cy;}
         if(lRel&&s_grad.drag){
-            s_grad.drag=false;Layer*el=ensureEditLayer();
-            float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex2,ey2);
-            // (#2678) GPU渐变优先: 单quad per-pixel着色零CPU循环;
-            // 像素/undo走异步回读(完成帧快照), 自动合并由pendingStrokes守卫延后
-            if(gpuGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type)){
+            s_grad.drag=false;
+            // 多图层直接渐变(需求#2734-4): 选中且未锁定的所有像素图层, 范围∩选区限制
+            auto targets=collectPaintTargets(ctx);
+            if(!targets.empty()){
+                std::vector<uint8_t> range;
+                computeRangeMask(ctx,range);
+                uint64_t grp=++s_strokeGroupCtr;   // N层一笔=一次undo
+                render::TexHandle clip=getRangeClipTexture(ctx,range);
+                float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex2,ey2);
+                // (#2678) GPU渐变优先: 单quad per-pixel着色零CPU循环;
+                // 像素/undo走异步回读(完成帧快照)
+                for(Layer*el:targets){
+                    if(!gpuGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,clip,grp)){
+                        Selection clipSel=buildClipSelection(ctx,range);
+                        drawGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,&clipSel,ctx.channelMask());
+                        el->texDirty=true;
+                    }
+                }
                 ctx.markDirty();
-            } else {
-                drawGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,sp,ctx.channelMask());
-                el->texDirty=true;ctx.markDirty();pushHistorySnapshot();            }
+                // CPU回退路径无异步回读, 立即快照; GPU路径延迟到回读完成帧(组清空统一push)
+                bool anyCpu=false;
+                for(Layer*el:targets) if(el->texDirty){anyCpu=true;break;}
+                if(anyCpu) pushHistorySnapshot();
+            }
         }
         break;
     case Tool::Eyedropper:{
@@ -5435,34 +5610,20 @@ static void handleCanvasInteraction(){
         }
         break;
     case Tool::Text:
+        // 多图层直接绘制文字(需求#2734-4): 选中且未锁定的所有像素图层, 范围∩选区限制
+        // ("作为蒙版"模式已删除)
         if(lClick&&inCanvas&&!ctx.textParams.text.empty()){
-            if(ctx.textParams.asMask){
-                // 文字蒙版模式: 创建/复用文字mask图层 (isCurveLayer+isTextMask)
-                // 查找当前是否有空的同类文字mask图层可复用
-                Layer* ml=nullptr;
-                for(auto&lyr:ctx.layers){
-                    if(lyr&&lyr->isCurveLayer&&lyr->isTextMask){
-                        // 检查是否有内容(eraseMask非空)
-                        bool hasContent=false;
-                        for(size_t i=0;i<lyr->eraseMask.size();i++){
-                            if(lyr->eraseMask[i]>0){hasContent=true;break;}
-                        }
-                        if(!hasContent){ml=lyr.get();break;}
-                    }
+            auto targets=collectPaintTargets(ctx);
+            if(!targets.empty()){
+                std::vector<uint8_t> range;
+                computeRangeMask(ctx,range);
+                Selection clipSel=buildClipSelection(ctx,range);
+                for(Layer*el:targets){
+                    renderTextToLayer(el,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.fontFamily,ctx.brush.color,&clipSel,ctx.channelMask());
+                    el->texDirty=true;
                 }
-                if(!ml){
-                    ml=ctx.addLayer(ctx.textParams.text);
-                    ml->isCurveLayer=true;
-                    ml->isTextMask=true;
-                    ml->initEraseMask();
-                }
-                renderTextToMask(ml,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.fontFamily);
-                pushHistorySnapshot();s_curveMaskDirty=true;
-            } else {
-                // 普通文字模式: 渲染到编辑图层, 用前景色(brush.color)
-                Layer*el=ensureEditLayer();
-                renderTextToLayer(el,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.fontFamily,ctx.brush.color,sp,ctx.channelMask());
-                pushHistorySnapshot();            }
+                ctx.markDirty();pushHistorySnapshot();
+            }
         }
         break;
     case Tool::Move:
@@ -5566,7 +5727,7 @@ static void handleCanvasInteraction(){
         s_curveMaskDirty=true; // 拖拽释放时重建curve mask
         pushHistorySnapshot(); // 移动操作记录历史,但不自动合并
     }
-    if(lRel&&s_paint.painting&&s_dragTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;}
+    if(lRel&&s_paint.painting&&s_dragTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_paint.gpuLayers.clear();}
     // Curve工具释放: 由input_handler.cpp的LMB释放逻辑统一处理(复用RMB代码)
     if(lRel&&s_sel.sel&&s_dragTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&s_dragTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
@@ -5805,6 +5966,7 @@ void notifyLayersChanged(){
 // 清除拖拽/绘画/选区等临时状态, 防止上个工具的残留状态干扰新工具
 void editorResetInteractionState(){
     s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+    s_paint.gpuLayers.clear();
     s_sel.sel=false; s_sel.lasso.clear();
     s_grad.drag=false;
     s_text.placing=true; // 文字工具默认放置模式
@@ -6007,6 +6169,11 @@ void cleanupEditorUIResources(){
         s_selTex = render::INVALID_TEX;
     }
     s_selTexW = 0; s_selTexH = 0; s_selTexVersion = 0;
+    if (s_rangeClipTex != render::INVALID_TEX && render::g_backend) {
+        render::g_backend->destroyTexture(s_rangeClipTex);
+        s_rangeClipTex = render::INVALID_TEX;
+    }
+    s_paint.gpuLayers.clear();
     cleanupBrushPreviewCache();
     cleanupShapeIconCache();
     // 清理GPU调光调色临时纹理
@@ -6255,24 +6422,25 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
     if (!isEditorActive() || ctx.canvasW <= 0 || pts.empty()) return -1;
     if (!render::g_backend) return -1;
 
-    // 目标图层: 指定索引(校验)或自动选择(同鼠标绘画ensure*语义)
-    Layer* el = nullptr;
+    // 目标图层: 指定索引(校验,单层)或自动选择(需求#2734-4/5: 选中且未锁定的所有像素图层)
+    std::vector<Layer*> targets;
+    render::TexHandle selTex = render::INVALID_TEX;
+    uint64_t grp = ++s_strokeGroupCtr;
     if (layerIdx >= 0) {
         if (layerIdx >= (int)ctx.layers.size()) return -1;
-        el = ctx.layers[layerIdx].get();
+        Layer* el = ctx.layers[layerIdx].get();
         if (!el || el->isCurveLayer) return -1;
+        targets.push_back(el);
+        selTex = getSelectionTexture();
     } else {
-        el = p.eraser ? (p.eraseOriginal ? ensureMaskLayer()
-                                         : ensureDirectEraseLayer())
-                      : ensureEditLayer();
+        targets = collectPaintTargets(ctx);
+        if (targets.empty()) return -1;
+        std::vector<uint8_t> range;
+        computeRangeMask(ctx, range);
+        selTex = getRangeClipTexture(ctx, range);
     }
-    if (!el) return -1;
-    int targetIdx = 0;
-    for (size_t i = 0; i < ctx.layers.size(); i++)
-        if (ctx.layers[i].get() == el) { targetIdx = (int)i; break; }
 
     float radius = p.size * 0.5f;
-    render::TexHandle selTex = getSelectionTexture();
 
     // 与鼠标绘画完全相同的dab序列: 初始点 + 逐段推进 + 释放回读
     s_remDist = 0.f;
@@ -6280,18 +6448,18 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
     strokeBoundsBegin();
     uint8_t ec[4] = {0, 0, 0, 0};
     const uint8_t* color = p.eraser ? ec : p.color;
-    gpuPaintSegment(el, pts[0].first, pts[0].second, pts[0].first, pts[0].second,
-                    radius, p.hardness, p.opacity, color, p.eraser, 1.f, p.shape,
-                    selTex);
+    gpuPaintSegmentMulti(targets, pts[0].first, pts[0].second, pts[0].first, pts[0].second,
+                         radius, p.hardness, p.opacity, color, p.eraser, 1.f, p.shape,
+                         selTex);
     strokeBoundsAdd(pts[0].first, pts[0].second, radius);
     for (size_t i = 1; i < pts.size(); i++) {
-        gpuPaintSegment(el, pts[i-1].first, pts[i-1].second, pts[i].first,
-                        pts[i].second, radius, p.hardness, p.opacity, color,
-                        p.eraser, 1.f, p.shape, selTex);
+        gpuPaintSegmentMulti(targets, pts[i-1].first, pts[i-1].second, pts[i].first,
+                             pts[i].second, radius, p.hardness, p.opacity, color,
+                             p.eraser, 1.f, p.shape, selTex);
         strokeBoundsAdd(pts[i-1].first, pts[i-1].second, radius);
         strokeBoundsAdd(pts[i].first, pts[i].second, radius);
     }
-    gpuPaintEnd(el, p.eraser);
+    for (Layer* tl : targets) gpuPaintEnd(tl, p.eraser, grp);
     ctx.markDirty();
     pushHistorySnapshot();
 
@@ -6303,7 +6471,10 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
             outBBox[0] = outBBox[1] = outBBox[2] = outBBox[3] = 0;
         }
     }
-    return targetIdx;
+    // 返回首个(最底层)目标图层索引(多层目标时为主目标)
+    for (size_t i = 0; i < ctx.layers.size(); i++)
+        if (ctx.layers[i].get() == targets[0]) return (int)i;
+    return -1;
 }
 
 } // namespace editor

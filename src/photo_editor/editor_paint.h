@@ -36,9 +36,6 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
                        const uint8_t color[4],
                        const Selection* sel = nullptr,
                        int channelMask = 0xF);
-// 文字 — 渲染到mask图层的eraseMask (文字mask图层用)
-void renderTextToMask(Layer* l, float x, float y, const std::string& text,
-                      float fontSize, const std::string& fontFamily);
 
 // 选区
 // 选区创建 (#2531: 全部为高质量alpha抗锯齿 — 精确解析覆盖光栅化/SDF解析AA;
