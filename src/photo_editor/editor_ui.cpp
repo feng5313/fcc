@@ -4237,7 +4237,7 @@ static void renderRightPanel(){
             if(lnkSel)wdl->AddRectFilled(_lnkTL,_lnkBR,eSel(180),3.f);
             drawIcon(wdl,lnkSel?EDI_LinkOn:EDI_LinkOff,
                 {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
-                statusBtnSize*0.504f,lnkCol); // 0.72*0.7 风主令: 图标缩小到70%
+                statusBtnSize*0.6f,lnkCol); 
             if(lnkHover)ImGui::SetTooltip("%s",_("点击多选图层 (同Ctrl点选)"));
             // 链接点击已由延迟点击机制统一处理 (见 release 分发, kind=4)
         }
