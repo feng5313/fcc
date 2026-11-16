@@ -8676,7 +8676,11 @@ static int mainImpl(int argc, char** argv) {
 
             if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
                 !uplwDragFreeze)  // 隐藏帧(全透明)不入hold
+            {
+                gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
+                GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
                 dx11HoldFrameCapture();
+            }
 
             // ImGui 渲染（最上层）
             // #9656三改: 合成(sceneTex→后备缓冲 DLSS/直拷)与UI绘制分离;
@@ -8692,6 +8696,8 @@ static int mainImpl(int argc, char** argv) {
             // 后备缓冲 (UI 文本恒参考白, 不进 ACES 再分级);
             // LDR 模式保持现时序: composite(出口blit) → ImGui 直绘后备缓冲。
             if (doRender && !uplwDragFreeze) {
+                gpuDbgRegister(kGpuDbgComposite, "composite");
+                GPU_DBG_SCOPE(kGpuDbgComposite);   // (#2727诊断) composite子段
                 if (dx11HdrOut()) {
                     dx11UiFrameBegin();
                     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -8701,7 +8707,11 @@ static int mainImpl(int argc, char** argv) {
                     dx11CompositeScene();
                 } else {
                     dx11CompositeScene();
-                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                    {
+                        gpuDbgRegister(kGpuDbgImgui, "imgui");
+                        GPU_DBG_SCOPE(kGpuDbgImgui);   // (#2727诊断) ImGui子段
+                        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                    }
                     // (#2571) LDR: 光标画呈现目标(backbuffer; UPLW/WARP 为
                     // sceneTex, 由 dx11CursorTargetRtv 权威判定)
                     if (editor::isEditorActive()) editor::drawEditorCursorGPU();

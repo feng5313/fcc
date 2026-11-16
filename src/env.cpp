@@ -644,7 +644,7 @@ void Env::initBuiltins() {
         // 固定; -1=无数据/禁用; 逐帧瞬时值, 3s均值结构看 [GPU Prof] 日志/
         // perf rpc — 两系统职责正交: gpuDbg=段对嵌套自由, gpuprof=主链流水线)
         extern double gpuDbgMs(int);
-        const char* kGpuDbgDesc[8] = {
+        const char* kGpuDbgDesc[] = {
             "GPU段ms: particle_render 粒子渲染consume段(render.cpp, 嵌套含fxaa; 纯粒子=减gpuMs.1)",
             "GPU段ms: fxaa FXAA pass(render.cpp applyFxaaPass)",
             "GPU段ms: sb_solver 柔体GPU求解(Verlet+PBD+绑定投影+渲染输出)",
@@ -653,8 +653,15 @@ void Env::initBuiltins() {
             "GPU段ms: atmos_comp 海洋帧全段(捕获+FFT sim+海面PS+大气透视)",
             "GPU段ms: rplSim 2D水波模拟段(dx11_ripples frame内 drop批flush+union+updateSim子步循环)",
             "GPU段ms: rplRend 2D水波渲染段(applyRender扭曲pass+captureDisp缓存抓取; 含风微波烘焙)",
+            "GPU段ms: sky_light ps_light场景光照pass(#2727诊断)",
+            "GPU段ms: sky_sky ps_sky合成+上采样(#2727诊断)",
+            "GPU段ms: holdCap hold抓帧拷贝(#2727诊断)",
+            "GPU段ms: composite dx11CompositeScene出口blit(#2727诊断)",
+            "GPU段ms: imgui ImGui RenderDrawData(#2727诊断)",
+            "GPU段ms: ocRend 海面渲染pass(预留)",
         };
-        for (int i = 0; i < 8; i++) {
+        const int kGpuDbgN = (int)(sizeof(kGpuDbgDesc) / sizeof(kGpuDbgDesc[0]));
+        for (int i = 0; i < kGpuDbgN; i++) {
             char key[32];
             snprintf(key, sizeof key, "dx11.gpuMs.%d", i);
             int idx = i;
