@@ -156,10 +156,10 @@ float cloudShape(float3 p, float lod, float dy, out float band) {
                 + float4(0.01, 0.0625, 0.78, 1.0) * wC;
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
 
-    // ── #2663/#2730 云交互笔迹 = 天然云链的体积足迹 (同一流程, 无带体特殊化) ──
-    // 笔迹只提供**足迹占据度** (管剖面 skTrailTube: 轴=视线与云层可见相交段中点,
-    // 半径∝交点距离 → 屏幕等粗, 只随 |云交互|) 与**等效覆盖率抬升**; 噪声团簇/
-    // detail 侵蚀/hf 受光梯度/银边/雾化全走天然云链 → 生成物=普通云层形态的 3D 粗线。
+    // ── #2663/#2731 云交互笔迹 = 天然云链的体积足迹 (同一流程, 无带体特殊化) ──
+    // 笔迹只提供**足迹占据度** (管剖面 skTrailTube: 管底缘=视线与云层体积首交点
+    // → 屏幕下缘贴住鼠标指向处, 向上穿层顶延伸; 固定世界半径只随 |云交互|) 与
+    // **等效覆盖率抬升**; 噪声团簇/detail 侵蚀/hf 受光梯度/银边/雾化全走天然云链
     float bandMask = 0.0;
     float trHole = 0.0;
     if (brushOn > 0.5) {
