@@ -1763,9 +1763,6 @@ static bool iconBtn(EdIcon icon,const char* tip,float size=24.f,bool active=fals
     return lclk&&!rclk;
 }
 
-// 前向声明
-static std::string getToolLayerName();
-
 // ============================================================================
 // 内联面板: 调光调色/滤镜/画布/AI (嵌入工具面板，非独立窗口)
 // ============================================================================
@@ -3341,13 +3338,8 @@ static void renderLeftPanel(){
         float* pHardness=er?&ctx.eraser.hardness:&ctx.brush.hardness;
         float* pOpacity=er?&ctx.eraser.opacity:&ctx.brush.opacity;
         BrushShape* pShape=er?&ctx.eraser.shape:&ctx.brush.shape;
-        // "橡皮擦"标题 + 右侧"擦除原图像素"开关
+        // "橡皮擦"标题 (擦除直接作用于选中的未锁定像素图层, 需求#2734-5)
         ImGui::Text("%s",er?_("橡皮擦"):_("画笔"));
-        if(er){
-            ImGui::SameLine(0,20);
-            ImGui::Checkbox(_("擦除原图像素"), &ctx.eraser.eraseOriginal);
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图"));
-        }
         ImGui::Separator();
         sliderRow(er?"##es":"##bs",pSize,1,200,_("大小"));
         sliderRow(er?"##eh":"##bh",pHardness,0,1,_("硬度"));
@@ -4637,108 +4629,6 @@ static bool isEditTool(Tool t){
     return t==Tool::Brush||t==Tool::Eraser||t==Tool::Fill||t==Tool::Gradient||t==Tool::Text;
 }
 
-// 辅助: 根据当前工具生成图层名称前缀
-static std::string getToolLayerName(){
-    auto&ctx=editorCtx();
-    const char*prefix=_("图层");
-    switch(ctx.currentTool){
-        case Tool::Brush: prefix=_("画笔"); break;
-        case Tool::Eraser: prefix=_("橡皮"); break;
-        case Tool::Fill: prefix=_("填充"); break;
-        case Tool::Gradient: prefix=_("渐变"); break;
-        case Tool::Text: prefix=_("文字"); break;
-        case Tool::Eyedropper: prefix=_("取色"); break;
-        case Tool::SelectMagic: prefix=_("选区"); break;
-        case Tool::Move: prefix=_("移动"); break;
-        case Tool::Hand: prefix=_("平移"); break;
-        default: break;
-    }
-    return std::string(prefix)+std::to_string(ctx.layers.size());
-}
-
-// 自动创建透明图层: 每次编辑操作开始时创建新空透明图层
-// 确保不在0号原图图层上直接编辑，且每次编辑都产生独立图层
-// 编辑结束后由自动合并(mergeAllExceptBase)合并
-static Layer* ensureEditLayer(){
-    auto&ctx=editorCtx();
-    // 当前选中0号原图图层 → 创建新图层
-    if(ctx.activeLayerIdx==0){
-        return ctx.addLayer(getToolLayerName());
-    }
-    Layer* cur=ctx.activeLayer();
-    // 如果当前层是mask/curve图层 → 创建新编辑层
-    if(cur&&(cur->isMaskLayer||cur->isCurveLayer)){
-        return ctx.addLayer(getToolLayerName());
-    }
-    // 当前编辑层有内容 → 创建新空图层 (每次编辑都新开层)
-    if(cur){
-        bool hasContent=false;
-        for(size_t i=3;i<cur->pixels.size();i+=4){
-            if(cur->pixels[i]>0){hasContent=true;break;}
-        }
-        if(hasContent){
-            return ctx.addLayer(getToolLayerName());
-        }
-    }
-    // 当前编辑层为空 → 复用
-    return ctx.activeLayer();
-}
-
-// 自动创建mask图层: 和画笔图层一样的逻辑
-// 每次橡皮擦操作开始时创建新mask图层(如果当前mask层已有内容)
-// 编辑结束后由自动合并(mergeAllExceptBase)合并非重叠的mask图层
-static Layer* ensureMaskLayer(){
-    auto&ctx=editorCtx();
-    // 查找当前激活的mask图层
-    Layer* cur=nullptr;
-    for(auto&lyr:ctx.layers){
-        if(lyr&&lyr->isMaskLayer){cur=lyr.get();break;}
-    }
-    // 当前mask层有内容 → 创建新空mask图层
-    if(cur){
-        bool hasContent=false;
-        for(size_t i=0;i<cur->eraseMask.size();i++){
-            if(cur->eraseMask[i]>0){hasContent=true;break;}
-        }
-        if(hasContent){
-            auto* el=ctx.addLayer(_("橡皮擦mask"));
-            el->isMaskLayer=true;
-            el->initEraseMask();
-            return el;
-        }
-        return cur; // 当前mask层为空 → 复用
-    }
-    // 没有mask层 → 创建
-    auto* el=ctx.addLayer(_("橡皮擦mask"));
-    el->isMaskLayer=true;
-    el->initEraseMask();
-    return el;
-}
-
-// "擦除原图像素"关闭时: 橡皮擦直接在下方未锁定画笔图层上擦除alpha像素
-// 逻辑: 优先使用当前选中图层(若是画笔层), 否则从顶到底查找最近的未锁定画笔图层
-// 不改变activeLayerIdx → 维持用户当前选中状态
-static Layer* ensureDirectEraseLayer(){
-    auto&ctx=editorCtx();
-    // 优先: 当前选中图层本身就是可擦除画笔层 → 直接复用
-    Layer* cur=ctx.activeLayer();
-    if(cur && cur!=ctx.layers[0].get() && !cur->isMaskLayer && !cur->isCurveLayer && !cur->locked){
-        return cur;
-    }
-    // 从顶到底查找最近的未锁定普通画笔图层
-    for(int i=(int)ctx.layers.size()-1;i>0;i--){
-        Layer* l=ctx.layers[i].get();
-        if(!l||!l->visible)continue;
-        if(l->isMaskLayer||l->isCurveLayer)continue;
-        if(l->locked)continue;
-        // 找到可用画笔图层 → 复用(直接在上面擦除), 不改变选中状态
-        return l;
-    }
-    // 没有可用画笔图层 → 创建新空图层
-    auto* el=ctx.addLayer(getToolLayerName());
-    return el;
-}
-
 // 右键拖动选区状态
 static bool s_rmbDrag=false; static float s_rmbSx=0,s_rmbSy=0;
 static bool s_rmbMoved=false;
@@ -5391,37 +5281,31 @@ static void handleCanvasInteraction(){
         float paintOpacity=ctx.eraser.opacity;
         float hardness=ctx.eraser.hardness;
         int brushShape=(int)ctx.eraser.shape;
-        // eraseOriginal=true → mask图层擦除(影响所有下方图层含原图)
-        // eraseOriginal=false → 直接在画笔图层上擦除alpha(不影响原图)
-        bool useMask = ctx.eraser.eraseOriginal;
+        // 多图层直接擦除(需求#2734-5): 直接作用于选中且未锁定的所有像素图层
+        // 选中图层中含线框/蒙版图层时, 擦除限制在其并集(不透明部分)内
         if(lDown&&inCanvas){
-            render::TexHandle selTex = getSelectionTexture();
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                Layer* el = useMask ? ensureMaskLayer() : ensureDirectEraseLayer();
-                s_paint.gpuActive=true; s_paint.gpuLayer=el;
+                s_paint.gpuLayers=collectPaintTargets(ctx);
+                std::vector<uint8_t> range;
+                computeRangeMask(ctx,range);
+                s_paint.clipTex=getRangeClipTexture(ctx,range);
+                s_paint.group=++s_strokeGroupCtr;
+                s_paint.gpuActive=!s_paint.gpuLayers.empty();
+                s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
                 s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
+                s_accumDabs = 0.f;
                 strokeBoundsBegin();
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintSegment(el, cx, cy, cx, cy, radius, hardness, paintOpacity, ec, true, 1.f, brushShape, selTex);
+                gpuPaintSegmentMulti(s_paint.gpuLayers, cx, cy, cx, cy, radius, hardness,
+                                     paintOpacity, ec, true, 1.f, brushShape, s_paint.clipTex);
                 strokeBoundsAdd(cx, cy, radius);
             } else if(s_paint.gpuActive) {
-                Layer* el=s_paint.gpuLayer;
-                if(useMask){
-                    if(!el||!el->isMaskLayer){
-                        el=ensureMaskLayer();
-                        s_paint.gpuLayer=el;
-                    }
-                } else {
-                    if(!el||el->isMaskLayer||el->isCurveLayer){
-                        el=ensureDirectEraseLayer();
-                        s_paint.gpuLayer=el;
-                    }
-                }
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
-                                hardness, paintOpacity, ec, true, 1.f, brushShape, selTex);
+                gpuPaintSegmentMulti(s_paint.gpuLayers, s_paint.gpuLX, s_paint.gpuLY, cx, cy,
+                                     radius, hardness, paintOpacity, ec, true, 1.f,
+                                     brushShape, s_paint.clipTex);
                 strokeBoundsAdd(s_paint.gpuLX, s_paint.gpuLY, radius);
                 strokeBoundsAdd(cx, cy, radius);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
@@ -5430,10 +5314,10 @@ static void handleCanvasInteraction(){
         }
         if(lRel&&s_paint.painting){
             s_paint.painting=false;
-            if(s_paint.gpuActive&&s_paint.gpuLayer){
-                gpuPaintEnd(s_paint.gpuLayer, true);
+            if(s_paint.gpuActive){
+                for(Layer* tl : s_paint.gpuLayers) gpuPaintEnd(tl, true, s_paint.group);
             }
-            s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+            s_paint.gpuActive=false; s_paint.gpuLayer=nullptr; s_paint.gpuLayers.clear();
             ctx.markDirty();
             // (#2678) pushHistorySnapshot延迟到异步回读完成帧
         }

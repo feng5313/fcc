@@ -512,8 +512,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     if (e.contains("opacity"))
                         ctx.eraser.opacity =
                             std::clamp(e["opacity"].get<float>(), 0.f, 1.f);
-                    if (e.contains("eraseOriginal"))
-                        ctx.eraser.eraseOriginal = e["eraseOriginal"].get<bool>();
                 }
                 char hex[16];
                 snprintf(hex, sizeof(hex), "#%02X%02X%02X%02X", ctx.brush.color[0],
@@ -560,7 +558,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         float pOpacity = args.value("opacity", -1.f);
         int pShape = args.value("shape", -1);
         bool pEraser = args.value("eraser", false);
-        bool pEraseOriginal = args.value("eraseOriginal", false);
         uint8_t pColor[4] = {255, 255, 255, 255};
         bool hasColor = false;
         if (args.contains("color")) {
@@ -591,7 +588,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 p.shape = pShape >= 0 ? std::clamp(pShape, 0, 3)
                                       : (int)ctx.brush.shape;
                 p.eraser = pEraser;
-                p.eraseOriginal = pEraseOriginal;
                 if (hasColor)
                     memcpy(p.color, pColor, 4);
                 else

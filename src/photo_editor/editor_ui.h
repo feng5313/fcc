@@ -106,9 +106,8 @@ struct ProgStrokeParams {
     uint8_t color[4] = {255, 255, 255, 255};
     int shape = 0;                // 0圆 1书法 2喷枪 3扁平
     bool eraser = false;          // 橡皮擦(alpha擦除)
-    bool eraseOriginal = false;   // eraser=true时: mask图层擦除(影响全部下方层)
 };
-// 沿点列画完整笔画; layerIdx<0=自动选择/创建编辑层(ensureEditLayer语义)
+// 沿点列画完整笔画; layerIdx<0=自动作用于选中的未锁定像素图层(需求#2734-4/5)
 // pts=画布像素坐标; outBBox[4]=变化包围盒(minX,minY,maxX,maxY 画布像素)
 // 返回目标图层索引, 失败=-1
 int editorPaintStrokeProg(const std::vector<std::pair<float, float>>& pts,
