@@ -2892,9 +2892,21 @@ void frame() {
     // 117Hz更新远超感知; 闪电/布料/快照轮换/bbox·遮挡位变化强制重算)
     const bool skyCache =
         !skyLo && s_psSkyBlend && ensureSkyCacheRT(g_dx11.width, g_dx11.height);
+    // (#2727修正) 交互期旁路缓存: 云带注入/生长中两代缓存内容形状不同,
+    // blit lerp(prev代,cur代) 屏幕空间无风平流对齐 = 重影模糊(云带"异常
+    // 模糊"根因); 直连 ps_sky — dome 内 crossfade 逐快照风平流对齐(#2100)
+    // = 零重影(与#2663/#2730百轮调校基线同路径)。活动窗=最近1.2s真实stamp
+    // (与 trailFast 同源同窗; 悬停静止幅度≈0不算活动); 静止后首帧 force
+    // 重建两代缓存恢复稳态省电。代价: 活动期 ps_sky 全合成直连(本就含
+    // skBSpline4 4×降采样成本, 且 scissor 限云投影 bbox)。
+    const bool trailActive =
+        s_trailStampT > -1e8 && (now - s_trailStampT) < 1.2;
+    if (skyCache && trailActive)
+        s_skyCacheValid = false;   // 缓存内容滞后 → 静止首帧 force 重建
+    const bool skyCacheUse = skyCache && !trailActive;
     bool skyRecompute = true;         // 本帧跑 ps_sky 写 cur 槽
     bool recomputePrevSlot = false;   // force: prev 槽也重算
-    if (skyCache) {
+    if (skyCacheUse) {
         // (#2727) 双代缓存调度: ps_sky 主合成链对 dome 双快照 lerp 线性
         // (ps_sky.hlsl 989/992) → 缓存"纯 prev 代/纯 show 代"两份整代合成,
         // 每帧 blit lerp(prev, cur, cloudBlend) = 117Hz 全精度 crossfade;
@@ -2962,7 +2974,7 @@ void frame() {
     // 每帧 blit lerp(prev 槽, cur 槽, cloudBlend) → 主 RT (bbox 外不写,
     // 保持图片区)。blit 的 cb=s_cbSky (r9.w=cloudBlend 供 ps_sky_blend)
     ID3D11RenderTargetView* skyTarget = skyLo ? s_skyLoRtv : rtv;
-    if (skyCache) {   // skyCache ⇒ !skyLo (定义处互斥)
+    if (skyCacheUse) {   // skyCacheUse ⇒ !skyLo (定义处互斥); 交互期走下方直连
         const int nSrvs =
             (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8;
         if (skyRecompute) {
