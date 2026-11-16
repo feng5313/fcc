@@ -23,6 +23,9 @@ ID3D11ShaderResourceView* cloudTrailSrv();
 // #2663 轨迹交互对云 march 生效标志 (含关闭后排空窗)
 float cloudTrailOn();
 float cloudTrailBrushK();   // #2663二十二轮 |滑条| 0-1 (march 竖窗厚度缩放)
+// #2730 取证: 场RT/shader就绪态与激活标志分离 (sky RPC cloud_trail_info 消费)
+float cloudTrailRtOk();
+float cloudTrailPsOk();
 // #2663 3D轨迹注入 (任意线程安全): 世界空间轨迹点写入云轨迹场 — 与鼠标
 // 轨迹同一原理, 供 3D 粒子 (如飞行器) 飞过云层生成喷气航迹云带 /
 // 驱散条带空洞 (#12551; #12559: 泛 3D 轨迹支持, 非鸟类专属)。
@@ -33,6 +36,14 @@ float cloudTrailBrushK();   // #2663二十二轮 |滑条| 0-1 (march 竖窗厚�
 //     钳幅 (滑条激活时; 驱散侧全额饱和=完全穿透), 滑条关仅3D注入时上限=1。
 //   每帧调用; 场内经风平流/波前输运/双τ衰减/湍流消散统一演化; ring 16 满丢弃。
 void trailSplatInject(float wx, float wz, float radiusM, float strength);
+
+// ── #2730 E2E 笔迹注入 (debug-server sky RPC; 不动真实键鼠) ──
+// cloudTrailPathPoint: 图片 UV 笔迹点覆盖 frames 帧 (脚本化划动, 同消费链);
+// cloudTrailMouseOverride: DX backbuffer px 覆盖鼠标采样 frames 帧;
+// cloudTrailStampCount: 上一帧实际沉积 stamp 数 (验收取证)。frames<=0 = 取消。
+void cloudTrailPathPoint(float imgU, float imgV, int frames);
+void cloudTrailMouseOverride(float dxPx, float dyPx, int frames);
+int cloudTrailStampCount();
 
 // ── #2669 烟雾3D体积云: 云噪声3D资产共享桥接 ──
 // 128³ Perlin-Worley + mip链(lazy后台烘焙; 未就绪=null → march端均匀降级)

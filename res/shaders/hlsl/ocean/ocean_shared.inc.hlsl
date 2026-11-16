@@ -319,7 +319,22 @@ FftSum fftWavesG(float2 xz, float dist,
 float oceanCloudDensity(float3 p) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
     float hp = smoothstep(0.02, 0.20, hf) * smoothstep(0.62, 0.48, hf);
-    if (hp <= 0.0) return 0.0;
+    // #2730 笔迹体积足迹 (与 ps_clouds 共用 skTrailTube 同一几何规则) —
+    // 天然云型无占据处也能生成 (晴空云影), 故早退门限含 bandMask
+    float bandMask = 0.0;
+    float trHole = 0.0;
+    if (cloudBrushOn > 0.5) {
+        float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
+        float2 ef = smoothstep(0.0, 0.03, tuv)
+                  * (1.0 - smoothstep(0.97, 1.0, tuv));
+        float4 tr = cloudTrailTex.SampleLevel(samp, tuv, 0) * (ef.x * ef.y);
+        // 阴影管半径与天空同量级: |滑条|·0.2·交点距离 (≈0.125·aspect·fovV) = 屏幕等粗
+        bandMask = min(1.0, tr.r * 2.0)
+                 * skTrailTube(p, cloudBase, cloudThick, 38000.0, cloudBrushK * 0.2);
+        bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);   // 空洞只削更旧材质 (#13326)
+        trHole = tr.g;
+    }
+    if (hp <= 0.0 && bandMask <= 0.0) return 0.0;
     float3 q = p - float3(windVX, 0.0, windVZ) * time;
     q *= 1.0 / 12500.0;
     float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
@@ -338,36 +353,11 @@ float oceanCloudDensity(float3 p) {
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
     float wc = saturate(cloudCover) * wb;
-    float bandFloor = 0.0;   // #2663七轮 带体地板 (与 ps_clouds cloudShape 同构)
-    // #2663 云层轨迹交互 (与 ps_clouds cloudShape 同式; 域±40.96km) —
-    // 生成=消散的光滑逆过程; 带密度受云密度参数控制 (×cloudDens);
-    // 竖向 vBand=hp包络∩下层软窗 (厚度拉满根治, 六轮); 外缘 2.5km 淡出
-    // (CLAMP 外推隐患)
-    if (cloudBrushOn > 0.5) {
-        float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
-        float2 ef = smoothstep(0.0, 0.03, tuv)
-                  * (1.0 - smoothstep(0.97, 1.0, tuv));
-        float2 tr = cloudTrailTex.SampleLevel(samp, tuv, 0).rg * (ef.x * ef.y);
-        // #2663七轮: 带体自有竖向剖面 (与 ps_clouds 同式, 云型解耦恒连续)
-        // #2663十四轮: 竖向=固定米数窄窗 (恒线状, 与云厚度无关) + 结构
-        // 不乘 cloudDens (密度滑条只影响渲染浓淡) — 与 ps_clouds 同步
-        // #2663二十二轮: 厚度×|滑条| (0.01→8m 细线) — 与 ps_clouds 同步
-        float vHalf = max(clamp(cloudThick * 0.04, 250.0, 320.0)
-                          * cloudBrushK, 8.0)
-                    / max(cloudThick, 1.0);
-        float vBand = smoothstep(0.62 - vHalf, 0.62 - vHalf * 0.35, hf)
-                    * (1.0 - smoothstep(0.62 + vHalf * 0.35, 0.62 + vHalf, hf));
-        // #2663九轮: 与 ps_clouds 同式 — 带体密度用本地形状噪声 n(=shape) 调制
-        // #2663十五轮: 密度与云密度正相关 (0.3 地板保可见) — 与 ps_clouds 同步
-        float trNet = min(1.0, tr.r * 1.6);
-        float densK = 0.3 + 0.7 * cloudDens;
-        bandFloor = trNet * (0.35 + 0.65 * shape) * 0.32 * densK * (1.0 - tr.g) * vBand;
-        wc = max(wc, trNet * 0.32 * densK * vBand);
-        wc *= 1.0 - tr.g;
-    }
-    float d = skRemap(base * hp, 1.0 - wc, 1.0, 0.0, 1.0) * wc;
-    // #2663七轮 带体密度地板: 云影航迹恒连续 (remap 噪声低谷不再切带)
-    d = max(d, bandFloor);
+    // #2663/#2730 笔迹足迹注入 (与 ps_clouds 同式): 管内等效覆盖率抬到满,
+    // 占据度剖面 bandMask 替代该处云型高度梯度 hp → 天然云影链塑形;
+    // 空洞 trHole 只削天然云, 笔迹已在上方按年龄序自保护。
+    wc = max(wc * (1.0 - trHole), bandMask);
+    float d = skRemap(base * max(hp, bandMask), 1.0 - wc, 1.0, 0.0, 1.0) * wc;
     if (d <= 0.004) return 0.0;
     d = saturate(d);
     d = pow(d, lerp(1.30, 0.55, hf));

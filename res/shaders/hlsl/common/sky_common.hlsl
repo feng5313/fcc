@@ -125,6 +125,27 @@ float skRemap(float v, float lo, float hi, float nlo, float nhi) {
 }
 
 // ----------------------------------------------------------------------------
+// #2730 云交互笔迹体积管剖面 (ps_clouds march 与 ocean 云影共用同一几何规则)
+// 轴 = 视线/光路与云层体积 [cloudBase, cloudBase+cloudThick] 相交段的**可见中点**
+//   (交点超出可视距 farEdge 时按 farEdge 截断 → 轴仍在层内, hf>0 受光正常;
+//    连层底都到不了的方向 return 0 = 该处无云体积可生成) → 生成范围恒等于
+//    天然云可见范围, 无仰角分段/无独立下降几何。
+// 半径 = rScale * tMid ∝ 交点距离 → 屏幕等粗 (px = rScale*图幅), 与云厚无关。
+// ----------------------------------------------------------------------------
+float skTrailTube(float3 p, float cloudBase, float cloudThick, float farEdge,
+                  float rScale) {
+    float dirY = p.y / max(length(p), 1e-3);
+    if (dirY <= 1e-4) return 0.0;
+    float t0 = cloudBase / dirY;
+    if (t0 > farEdge) return 0.0;
+    float tMid = 0.5 * (t0 + min((cloudBase + cloudThick) / dirY, farEdge));
+    float axisY = tMid * dirY;
+    float rW = max(rScale * tMid, 8.0);
+    return 1.0 - smoothstep(0.55, 1.0, abs(p.y - axisY) / rW);
+}
+
+
+// ----------------------------------------------------------------------------
 // 大气 — 解析单散射 (瑞利分子 + 气溶胶米氏), 通道化光学厚度 λ⁻⁴
 // 线性空间; 输入输出均为线性 RGB
 // ----------------------------------------------------------------------------

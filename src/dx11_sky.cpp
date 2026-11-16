@@ -1081,6 +1081,13 @@ static bool s_mTrailValid = false;
 static float s_mTrailU = 0.0f, s_mTrailV = 0.0f;
 static double s_mTrailLastT = -1.0;
 
+// #2730 E2E 笔迹注入 (debug-server sky RPC, 不动真实键鼠): kind=1 直接给图片
+// UV 笔迹点, kind=0 给 DX px 覆盖鼠标采样; frames 帧内走同一 updateCloudTrail 链
+static SRWLOCK s_ovLock = SRWLOCK_INIT;
+struct TrailOv { float x, y, u, v; int frames, kind; };
+static TrailOv s_ov = {};
+static int s_lastStampN = 0;   // 上一帧沉积 stamp 数 (验收取证)
+
 // #2663 3D轨迹注入 ring (任意线程生产 → 主线程 updateCloudTrail 排水):
 // 与鼠标轨迹同一原理; 无消费者时不产生任何开销 (ring 恒空)。
 // 公开实现见下方 namespace dx11sky 直属段 (匿名 namespace 内部链接不可导出)。
@@ -1110,9 +1117,12 @@ static constexpr double kTrailDrainS = 800.0; // 排空窗 ≥ R 包络 750s (�
                                               // 消散×0.2; 场需持续风平流+包络
                                               // 演化, 窗后场冻结=带钉在天空)
 static constexpr float kTrailSeedR = 20.0f;   // 种子半径下限 (0.5 texel;
-                                               // #2663二十二轮 60→20: 细滑条
-                                               // 近场带径 120m→40m=线级)
+                                                // #2663二十二轮 60→20: 细滑条
+                                                // 近场带径 120m→40m=线级)
 static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
+// #2730: 笔迹交点可视距封顶 (farKm=40 → 0.95=38km, 纹理域±40.96km 内) —
+// 射线与云层相交点超过本距即不可渲染 (与普通云 far 裁剪同语义)。
+static constexpr float kTrailFarEdgeM = 38000.0f;
 // #2663八轮 (风主令#12583): 带半径目标 L = |滑条|×图宽/2 (屏幕语义) — 本帧
 // 指向处按 t3 换算成世界米缓存 (无 stamp 帧沿用上一值); overlay 黄圈同源。
 static float s_trailGrowL = 0.0f;    // 带半径目标 (世界 m)
@@ -1204,16 +1214,19 @@ static bool imageUVToCloudXZ(float iu, float iv, const weather::Params& p,
     float yaw = (iu - 0.5f) * fovH;
     float pitch = (st.horizonV - iv) * fv;
     if (pitch <= 0.005f) return false;   // 地平线及以下
+    float cb = p.cloudAltitude;
     float cy = cosf(yaw), sy = sinf(yaw), cp = cosf(pitch), sp = sinf(pitch);
-    // #2663十轮: 种子面=层上部 0.62 (与 shader vBand 中心同步) — 层底注入
-    // amb=地面反弹+向光自遮挡 = 暗灰块根因; 层上部受光=白色航迹
-    float altMid = p.cloudAltitude + p.cloudThickness * 0.62f;
-    float t3 = altMid / sp;
-    if (t3 > 41000.0f) return false;     // 域外 (超远低仰角)
-    ox = sy * cp * t3;
-    oz = cy * cp * t3;
+    // #2730 与 GPU skTrailTube 同式: 笔迹轴 = 视线与云层体积**可见相交段中点**
+    // (层顶超出可视距则按 farEdge 截断) → 轴恒在层内 (受光正常, 无「下半黑桶」),
+    // 且随仰角连续变化 (无 altMid/层底离散切换) → 生成范围 = 天然云可见范围。
+    float t0 = cb / std::max(sp, 1e-4f);
+    if (t0 > kTrailFarEdgeM) return false;   // 连层底都到不了: 该方向本无云可画
+    float t1 = (cb + p.cloudThickness) / std::max(sp, 1e-4f);
+    float tMid = 0.5f * (t0 + std::min(t1, kTrailFarEdgeM));
+    ox = sy * cp * tMid;
+    oz = cy * cp * tMid;
     if (fabsf(ox) > 40960.0f || fabsf(oz) > 40960.0f) return false;
-    t3Out = t3;
+    t3Out = tMid;
     return true;
 }
 
@@ -1234,11 +1247,26 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
                             const weather::State& st,
                             const ImageXform& xf,
                             float& sx, float& sy, float& srPx) {
-    // #2663十轮: 0.62 与 imageUVToCloudXZ/ps_clouds vBand 中心同步
-    float altMid = p.cloudAltitude + p.cloudThickness * 0.62f;
+    // #2730 逆映射 = imageUVToCloudXZ (层内可见相交段中点) 的反解:
+    // horiz(θ) = cosθ·0.5·(cb/sinθ + min((cb+th)/sinθ, farEdge)) 在 (0,π/2] 单调
+    // 递减 → 二分求 θ; θ→0 处 horiz→∞ (交点超出可视距) → 该 XZ 无云可画。
+    float cb = p.cloudAltitude;
+    float th = p.cloudThickness;
     float horiz = sqrtf(x * x + z * z);
     if (horiz < 1.0f) return false;
-    float pitch = atanf(altMid / horiz);
+    auto horizAt = [&](float a) {
+        float s = (std::max)(sinf(a), 1e-4f);
+        return cosf(a) * 0.5f * (cb / s + (std::min)((cb + th) / s, kTrailFarEdgeM));
+    };
+    if (horiz > horizAt(1e-4f)) return false;
+    float lo = 1e-4f, hi = 1.5707963f;
+    for (int k = 0; k < 24; k++) {
+        float mid = 0.5f * (lo + hi);
+        if (horizAt(mid) > horiz) lo = mid; else hi = mid;
+    }
+    float pitch = 0.5f * (lo + hi);
+    float sp = (std::max)(sinf(pitch), 1e-4f);
+    float tMid = 0.5f * (cb / sp + (std::min)((cb + th) / sp, kTrailFarEdgeM));
     float yaw = atan2f(x, z);
     float fv = p.fovVRad();
     float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
@@ -1256,8 +1284,7 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
     }
     sx = px;
     sy = py;
-    float t3 = sqrtf(horiz * horiz + altMid * altMid);
-    srPx = radiusM * (std::max)(xf.dh, 1.0f) / (fv * t3);
+    srPx = radiusM * (std::max)(xf.dh, 1.0f) / (fv * tMid);   // 屏幕 px 半径 (tMid=层内可视交点距)
     return true;
 }
 
@@ -1293,7 +1320,6 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     CBTrailT cbT = {};
     int nMouse = 0;
     float frameL = 0.0f;   // 本帧带半径目标 (世界 m)
-    float mx, my;
     const float fv = p.fovVRad();
     const float dhPx = std::max(xf.dh, 1e-4f);
     // 幅上限 = |滑条| (滑条关而3D注入激活时不钳制); 沉积量 ∝ 上限 →
@@ -1304,9 +1330,24 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // 竖窗突跳; 初始 1.0 = 3D 注入全幅竖窗)
     if (brushWant) s_trailBrushK = std::min(std::fabs(brush), 1.0f);
     if (brushWant) {
-        if (mouseScreenToDxPx(mx, my)) {
+        // #2730: E2E 注入优先 (kind=1 图片 UV 笔迹点 / kind=0 DX px), 否则真实鼠标
+        bool haveMouse = false, ovUv = false;
+        float oiu = 0.0f, oiv = 0.0f;
+        float mx = 0.0f, my = 0.0f;
+        AcquireSRWLockExclusive(&s_ovLock);
+        if (s_ov.frames > 0) {
+            if (s_ov.kind == 1) { oiu = s_ov.u; oiv = s_ov.v; ovUv = true; }
+            else { mx = s_ov.x; my = s_ov.y; }
+            s_ov.frames--;
+            haveMouse = true;
+        }
+        ReleaseSRWLockExclusive(&s_ovLock);
+        if (!haveMouse) haveMouse = mouseScreenToDxPx(mx, my);
+        if (haveMouse) {
             float iu, iv;
-            bool onImg = screenToImageUVLocal(xf, mx, my, iu, iv);
+            bool onImg = ovUv ? (oiu >= 0.0f && oiu <= 1.0f && oiv >= 0.0f && oiv <= 1.0f)
+                              : screenToImageUVLocal(xf, mx, my, iu, iv);
+            if (ovUv) { iu = oiu; iv = oiv; }
             // 地平线以上才作用 (射线须到达云层)
             float xz[2], t3;
             bool projOk = onImg && iv < st.horizonV &&
@@ -1381,16 +1422,24 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // ── 3D轨迹注入排水 (主线程; 鼠标 stamps 之后追加) ──
     // ring 满溢丢弃的已在注入端处理; 活跃性由上方 injPending 探测覆盖。
     AcquireSRWLockExclusive(&s_trailInjLock);
+    float injAltMid = p.cloudAltitude + p.cloudThickness * 0.5f;   // 层内中面 (可视距钳制基准, 与轴同层内语义)
     for (int k = 0; k < s_trailInjN && nMouse < 32; k++) {
-        cbT.splats[nMouse][0] = s_trailInj[k].x;
-        cbT.splats[nMouse][1] = s_trailInj[k].z;
-        cbT.splats[nMouse][2] = s_trailInj[k].r;
+        float ix = s_trailInj[k].x, iz = s_trailInj[k].z, ir = s_trailInj[k].r;
+        float tOrig = sqrtf(ix * ix + iz * iz + injAltMid * injAltMid);
+        if (tOrig > kTrailFarEdgeM) {   // 可视距钳制: 点/半径等比缩到可渲染距离
+            float f = kTrailFarEdgeM / tOrig;
+            ix *= f; iz *= f; ir *= f;
+        }
+        cbT.splats[nMouse][0] = ix;
+        cbT.splats[nMouse][1] = iz;
+        cbT.splats[nMouse][2] = std::max(ir, kTrailSeedR);
         cbT.splats[nMouse][3] = s_trailInj[k].s;
         nMouse++;
-        if (s_trailInj[k].r > frameL) frameL = s_trailInj[k].r;   // 调用方半径=带半径目标
+        if (ir > frameL) frameL = ir;   // 调用方半径=带半径目标
     }
     s_trailInjN = 0;
     ReleaseSRWLockExclusive(&s_trailInjLock);
+    s_lastStampN = nMouse;   // #2730 验收取证: 本帧实际沉积 stamp 数
 
     // 带半径目标缓存: 无 stamp 帧沿用上一值 (排空窗内同宽渐渐消退)
     float growL = frameL > 0.0f ? frameL : s_trailGrowL;
@@ -1446,6 +1495,21 @@ void trailSplatInject(float wx, float wz, float radiusM, float strength) {
     if (s_trailInjN < 16) s_trailInj[s_trailInjN++] = {wx, wz, radiusM, strength};
     ReleaseSRWLockExclusive(&s_trailInjLock);
 }
+
+// #2730 E2E 笔迹注入实现 (sky RPC 调用; 任意线程安全)
+void cloudTrailPathPoint(float imgU, float imgV, int frames) {
+    AcquireSRWLockExclusive(&s_ovLock);
+    s_ov.u = imgU; s_ov.v = imgV; s_ov.kind = 1;
+    s_ov.frames = frames > 0 ? frames : 0;
+    ReleaseSRWLockExclusive(&s_ovLock);
+}
+void cloudTrailMouseOverride(float dxPx, float dyPx, int frames) {
+    AcquireSRWLockExclusive(&s_ovLock);
+    s_ov.x = dxPx; s_ov.y = dyPx; s_ov.kind = 0;
+    s_ov.frames = frames > 0 ? frames : 0;
+    ReleaseSRWLockExclusive(&s_ovLock);
+}
+int cloudTrailStampCount() { return s_lastStampN; }
 
 // ── #2663六轮/八轮 云轨迹显示 (风主令#12567×3): 消费侧种子线轨迹 + 带半径
 // 目标圆, ImGui 前景层 — 与生成的云带同源同屏验证。env:
@@ -1804,6 +1868,10 @@ ID3D11ShaderResourceView* cloudTrailSrv() {
 float cloudTrailOn() {
     return (s_trailOn && s_trail[0].tex) ? 1.0f : 0.0f;   // SRV 未就绪=0 (null 安全)
 }
+// #2730 取证: 场RT/shader 就绪态分离暴露 (定位 trailOn=false 是门控还是RT失败)
+float cloudTrailRtOk() { return s_trail[0].tex ? 1.0f : 0.0f; }
+float cloudTrailPsOk() { return s_psTrail ? 1.0f : 0.0f; }
+float cloudTrailWant() { return s_trailOn ? 1.0f : 0.0f; }
 float cloudTrailBrushK() {
     return s_trailBrushK;   // #2663二十二轮 |滑条| 0-1 (海洋云影 CB r21.w 同步)
 }

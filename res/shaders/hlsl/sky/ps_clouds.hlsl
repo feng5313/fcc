@@ -153,10 +153,28 @@ float cloudShape(float3 p, float lod, float dy) {
                 + float4(0.02, 0.20, 0.48, 0.625) * wSC
                 + float4(0.01, 0.0625, 0.78, 1.0) * wC;
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
-    // #2663七轮: 早退仅限 brush 关 — 带体须在任意云型/晴空渲染 (stratus
-    // 区 g 仅覆 hf 0.02-0.11, 种子高度 hf0.35 处 g=0 → 旧版带体消失);
-    // brush 开时 g=0 区继续走链 (base 恒0, 只为带体地板)
-    if (g <= 0.0 && brushOn <= 0.5) return 0.0;
+
+    // ── #2663/#2730 云交互笔迹 = 天然云链的体积足迹 (同一流程, 无带体特殊化) ──
+    // 笔迹只提供**足迹占据度** (管剖面 skTrailTube: 轴=视线与云层可见相交段中点,
+    // 半径∝交点距离 → 屏幕等粗, 只随 |云交互|) 与**等效覆盖率抬升**; 噪声团簇/
+    // detail 侵蚀/hf 受光梯度/银边/雾化全走天然云链 → 生成物=普通云层形态的 3D 粗线。
+    float bandMask = 0.0;
+    float trHole = 0.0;
+    if (brushOn > 0.5) {
+        float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
+        float2 ef = smoothstep(0.0, 0.03, tuv)
+                  * (1.0 - smoothstep(0.97, 1.0, tuv));
+        float4 tr = trailT.SampleLevel(sampTrail, tuv, 0) * (ef.x * ef.y);
+        float rScale = brushK * 0.125 * imageDisp.x * fovV / max(imageDisp.y, 1.0);
+        bandMask = min(1.0, tr.r * 2.0)
+                 * skTrailTube(p, cloudBase, cloudThick, farKm * 950.0, rScale);
+        // 驱散空洞只削比空洞**更旧**的材质 (场 B/A=生成/驱散年龄):
+        // 空洞之后重划的新笔迹不被残留 G 逐帧吃掉 (#13326)
+        bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);
+        trHole = tr.g;
+    }
+    // 早退: 天然云型无占据且此处无笔迹足迹 → 不采基础纹理 (晴空零成本)
+    if (g <= 0.0 && bandMask <= 0.0) return 0.0;
 
     // 基础形状 + 自侵蚀 (#2100 3D 纹理): R=PW 形状, GBA=worley fbm 侵蚀
     // (参考 L117-122: fbm=g·0.625+b·0.25+a·0.125; base=remap(R, -(1-fbm),1))
@@ -187,69 +205,20 @@ float cloudShape(float3 p, float lod, float dy) {
     // wc=1·0=0 → remap 门限=1 → base=0 = 空洞。cov² 渐进满铺: cov=1 时
     // wb≡1 无洞, cov0.3(默认) 仅 9% 偏移 = 低覆盖观感不变
     wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
-    float wc = saturate(coverage) * wb;
-    float bandFloor = 0.0;   // #2663七轮 带体密度地板 (侵蚀链后合成=恒连续)
-    // ── #2663 云层轨迹交互: 覆盖率 wc 直接调制 ──
-    // 生成: 轨迹处等效覆盖率地板抬升 (云带突破滑条低覆盖生成, 结构仍走
-    // 3D噪声/remap = 自然云带而非实心块); 驱散: 覆盖压制 (累积=1 全穿洞)。
-    // 采样于 march 时刻 (live, 同 morphLive 先例) — dome 分块间差异由合成端
-    // crossfade 平滑; 固定世界绝对 XZ → 鼠标持续指向处持续作用 (画笔语义)。
-    // 视/光 march 同一 cloudShape → 驱散孔洞的光照穿透一致。
-    if (brushOn > 0.5) {
-        float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
-        // 域外缘 2.5km 平滑归零 (CLAMP 会把边缘 texel 无限外推 = 航迹
-        // 被直线条带延长到雾界的隐患)
-        float2 ef = smoothstep(0.0, 0.03, tuv)
-                  * (1.0 - smoothstep(0.97, 1.0, tuv));
-        float2 tr = trailT.SampleLevel(sampTrail, tuv, 0).rg * (ef.x * ef.y);
-        // #2663三轮: 注入 wc 不做噪声调制 (二轮 modn 门限=带体分段根因已撤)
-        // #2663五轮: 带密度受云密度参数控制 (×density)
-        // #2663六轮: 竖向 vBand = g包络 ∩ 层内下层软窗 (hf 0.28-0.52 渐零)
-        //   — 注入云恒不高于自然云厚度且跨云型连续, 拒绝全层高墙
-        // #2663七轮 (放大镜实锤): vBand 与自然云型 g 解耦 — 带体自有竖向
-        // 剖面 (hf 0.16→0.26 渐入 / 0.42→0.55 渐出, 中心≈hf_seed 0.35=
-        // altMid 注入高度): 晴空/stratus/cumulus 任意云型恒连续薄层
-        // (~0.6km 厚, 拒绝全层高墙); 自然云区带体与云共存融合
-        // #2663七轮: vBand 与自然云型 g 解耦; 自然云区带体与云共存融合
-        // #2663十轮: 种子面在层上部 0.62 (amb=天空环境亮色/向光 od 短/
-        // beersT 亮环 = 白色航迹观感; 层底注入=地面反弹暗块根因)
-        // #2663十四轮 (风主令): 竖向剖面=**固定米数窄窗** — 恒"线状"种子,
-        // 与云厚度无关; 水平半径由场输运长到目标 L, 竖向恒细 = 不规则
-        // 棒状云带 (噪声 n 调制=不规则)
-        // #2663十六轮: 下限 250m — 薄带点采样 < march 步距竖向分量 (44~
-        // 264m) = 逐射线量化断裂根因 (w2_22-40-35.png)
-        // #2663二十二轮 (风主令: 滑条0.01应细到几乎不可见): 竖窗厚度与
-        // |滑条|成正比 (1.0→250-320m 与旧版一致, 0.01→下限 8m 细线), 且
-        // 点采样窗改为**步距区间重叠积分** duty=ov/max(|dy|,2·vHalfM):
-        // 步区间 [p.y, p.y+dy] 与竖窗 [y0±vHalfM] 的重叠/分母 = 积分守恒
-        // — 薄带在任意步距下贡献恒连续 (十六轮被迫抬下限 250m 的混叠
-        // 断裂根除, 下限降到 8m), 且大步距(远场)自动变淡 = 远处细带更淡
-        float vHalfM = max(clamp(cloudThick * 0.04, 250.0, 320.0)
-                           * brushK, 8.0);
-        float y0 = cloudBase + 0.62 * cloudThick;
-        float ov = max(0.0, min(max(p.y, p.y + dy), y0 + vHalfM)
-                          - max(min(p.y, p.y + dy), y0 - vHalfM));
-        float vBand = ov / max(abs(dy), 2.0 * vHalfM);
-        // #2663十五轮 (风主令#12604): 带体密度与云密度**正相关**
-        // (0.3 地板 + 0.7·density — 低密度=细纱仍可见, 高密度=浓白;
-        // 旧纯 ×density 在 0.05 时 <0.005 早退阈值 = 带消失根因)
-        // #2673 (Stage1): 羽化加宽后单次划过核内累积均值 0.85→~0.55, 增益
-        // 1.6→2.0 补偿 (重复划线仍饱和 1.0; 细带同幅同寿命语义不变)
-        float trNet = min(1.0, tr.r * 2.0);
-        float densK = 0.3 + 0.7 * density;
-        // #2676: 湍流纹理职责回归场端 ③b (ps_cloud_trail 恢复十六轮随动
-        // 值噪声 320m/110m) — 此处带体恒幅。二十轮误用 3D PW worley n 调制
-        // (0.35+0.65n): 1-3km 细胞印在百米级带 = 洋葱圈纹, 且 n 属云介质
-        // 坐标 = 准静态印花不随带生消漂移, 已撤
-        bandFloor = trNet * 0.32 * densK * (1.0 - tr.g) * vBand;
-        wc = max(wc, trNet * 0.32 * densK * vBand);
-        wc *= 1.0 - tr.g;
-    }
-    base = skRemap(base * g, 1.0 - wc, 1.0, 0.0, 1.0);
+    // 天然覆盖场 (空洞 G 削减天然云 = 驱散穿透云层语义)
+    float wc = saturate(coverage) * wb * (1.0 - trHole);
+    // 笔迹足迹: 管内等效覆盖率抬到满 (门限全开), 占据度剖面 bandMask 替代该处
+    // cloudType 高度梯度 g → 任意云型/晴空下笔迹都按天然链成形, 无独立流程
+    wc = max(wc, bandMask);
+    float gEff = max(g, bandMask);
+    base = skRemap(base * gEff, 1.0 - wc, 1.0, 0.0, 1.0);
     // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 旧 base·wc 使
     // cov→1 局地密度→饱和 (厚重/黑)。密度幅度封顶 0.35, 填充由 remap
     // 门限承担 — cov 高只加填充区域, 不加单点厚度
-    base *= min(wc, 0.35);
+    // #2730: 笔迹管体按**满幅材质密度** (航迹云冰晶浓度高于天然云薄层) —
+    // 天然封顶只适用于天然云; 笔迹若也被压到 0.35 则 od≈0.6 = 半透纱 →
+    // 稀疏点状断续 (截图 v2730_a 实证)。疏密形态仍由噪声/侵蚀链决定。
+    base *= max(min(wc, 0.35), bandMask);
 
     // ── detail 侵蚀 (#2100 参考small_scale同构) ──
     // #2100 R通道入detail fbm (参考 worlnoise.bmp R=PW花椰菜参与 hfbm=
@@ -273,11 +242,6 @@ float cloudShape(float3 p, float lod, float dy) {
     base = skRemap(base, det * 0.4 * hf
                         * lerp(0.75, 1.75, saturate(detailAmp)) * detFade,
                    1.0, 0.0, 1.0);
-
-    // #2663七轮 带体密度地板 (侵蚀链后): trNet·vBand·density — 航迹芯恒
-    // 连续实体 (噪声低谷/det侵蚀不再切成片状); 密度滑条控制浓度; 场的扩散
-    // 梯度=边缘羽化。真实 contrail 本为平滑连续条带, 无蜂窝破碎。
-    base = max(base, bandFloor);
 
     // 高度 pow (参考: pow(base, (1-hf)·0.8+0.5) — 底致密顶絮)
     return pow(saturate(base), (1.0 - hf) * 0.8 + 0.5);
@@ -410,6 +374,17 @@ float4 main(PS_IN i) : SV_Target {
     float nSteps = clamp(steps * 3.0, 36.0, 256.0);
     float dt = max(5.0, cloudThick * 0.02);
     float dtCap = 88.0;
+    // #2730 统一流程根源修 (风主令: 「云厚度大时严格饼状、上下毫无变化」):
+    // 旧循环硬上限 96 步 + dtCap 88 → 最多走 ~7.7km, 厚层在中低仰角的跨层弧长
+    // (cloudBase..+thick)/rd.y 达 10-25km → march 只采到层底一段 = 饼状切片。
+    // 现按实际区间推导步距并给足迭代预算 (上限 256) → 全层被走完;
+    // dt ≤ span/256 ≈ 93m → mip ≤ 0.4, 基础噪声形态不被预滤波抹平 = 上下/沿程
+    // 疏密真实变化; 天然云与笔迹同一条链, 无特殊分支; 不透明处 T<0.02 早退控成本。
+    float spanM = min(t1, farM) - t0;
+    if (spanM > 0.0f) {
+        dt = max(dt, spanM / min(nSteps, 256.0));
+        dtCap = max(dtCap, dt);
+    }
     // #2100 横条纹→颗粒演进: ①白噪 hash 加 rd.y 维 (行去相关) 根治横带,
     // 但逐 texel 白噪 = dome 分辨率积分颗粒; ②现改**平滑值噪声场** (duv·56,
     // 相关长度 ~12 texel, C¹ 双线性) — 相位连续无周期性 = 横带不复发,
@@ -460,7 +435,7 @@ float4 main(PS_IN i) : SV_Target {
     float3 Lacc = 0.0;
     float T = 1.0;
 
-    [loop] for (int s = 0; s < 96; s++) {
+    [loop] for (int s = 0; s < 256; s++) {
         if ((float)s >= nSteps || T < 0.02) break;
         float3 p = rd * t;
         // 步距→mip (层纹根修 #风主 S4 实锤): 基础 texel=12500/128=97.7m,

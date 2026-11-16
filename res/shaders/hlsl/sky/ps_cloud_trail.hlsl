@@ -68,8 +68,10 @@ float4 main(PS_IN i) : SV_Target {
     // #2663二十二轮 (风主令: 轨迹云被驱散后不应恢复): G 高度永久削减 R —
     // 旧版仅 march 端 (1-tr.g) 临时压制, G 愈合 (τdiss+10s 硬零)后 R 仍在
     // = 带复活"快速恢复"; 天气云不受影响 (R≡0 处无生成幅可恢复, G 愈合
-    // = 云洞自然弥合语义保留)
-    v.x *= 1.0 - v.y;
+    // = 云洞自然弥合语义保留)。
+    // #2730 (#13326): 只削减**比空洞更旧**的材质 — 空洞之后沉积的新笔迹
+    // (age.x < age.y) 不被残留 G 逐帧吃掉, 否则驱散通道内短时间内无法再次生成。
+    if (age.x > age.y) v.x *= 1.0 - v.y;
     float envA = smoothstep(30.0, 22.0, age.x);
     float envP = smoothstep(30.0, 22.0, age.x - r2.w);
     v.x *= envA / max(envP, 1e-4);

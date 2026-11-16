@@ -56,6 +56,7 @@
 #include <algorithm>        // std::clamp
 #include "hot_reload_error.h" // ui.reload_error → 报错窗口(reportError)
 #include "photo_editor/editor.h" // editor::isEditorActive (ui域上下文)
+#include "fx_curve_mask.h"       // (#2730) sky域取证: 线框槽激活态 fxcurvemask::active
 #include "shader_manager.h" // shader域 — Lua运行时注入/热更新
 #include "fpk.h"
 #include "plugin_market.h"  // market域(扩展页同源: GitHub搜索/下载安装)
@@ -75,6 +76,7 @@
 #include "dx11_ocean_fft.h" // ocean域 — FFT级联参数/位移法线图回读 (#2218)
 #include "dx11_ocean_grid.h" // ocean域 — 网格结构快照 (#2218)
 #include "dx11_ripples.h"   // ripples域 — 注入链路统计 (#2527)
+#include "dx11_sky.h"       // sky域 — 云轨迹笔迹注入/状态取证 (#2730)
 #include "softbody_render.h" // perf域 — 帧分项/FPS/进程聚合快照 (#2247)
 #include "cursor_cross.h"   // cursor域 — 十字定位光标(#2299)
 #include "gpu_profiler.h"     // perf域 — GPU pass级3s窗口快照 (#2247)
@@ -1599,6 +1601,53 @@ static bool rpcRipples(const char* op, const nlohmann::json& args,
     return true;
 }
 
+// #2730 sky 域: 云轨迹交互 E2E 笔迹注入 (不动真实键鼠) + 状态取证。
+// cloud_trail_path {u,v}=图片UV笔迹点, {frames}=覆盖帧数; cloud_trail_mouse
+// {x,y}=DX px; cloud_trail_info → brush/生效幅/场开关/本帧stamp数 + 决定生成
+// 范围的实测参数 (altMid=cloudAltitude+0.62·thickness, horizonV, fovV)。
+static bool rpcSky(const char* op, const nlohmann::json& args,
+                   nlohmann::json& out) {
+    if (!strcmp(op, "cloud_trail_path")) {
+        float u = args.value("u", 0.5f);
+        float v = args.value("v", 0.5f);
+        int frames = args.value("frames", 2);
+        dx11sky::cloudTrailPathPoint(u, v, frames);
+        out["ok"] = true;
+        out["u"] = u; out["v"] = v; out["frames"] = frames;
+        return true;
+    }
+    if (!strcmp(op, "cloud_trail_mouse")) {
+        float x = args.value("x", 0.0f);
+        float y = args.value("y", 0.0f);
+        int frames = args.value("frames", 1);
+        dx11sky::cloudTrailMouseOverride(x, y, frames);
+        out["ok"] = true; out["frames"] = frames;
+        return true;
+    }
+    if (strcmp(op, "cloud_trail_info")) return false;
+    const weather::Params& p = weather::params();
+    const weather::State& st = weather::state();
+    out["ok"] = true;
+    out["brush"] = p.cloudMouseBrush;
+    out["brushK"] = dx11sky::cloudTrailBrushK();
+    out["trailOn"] = dx11sky::cloudTrailOn() > 0.5f;
+    out["stampN"] = dx11sky::cloudTrailStampCount();
+    out["altMid"] = p.cloudAltitude + p.cloudThickness * 0.62f;   // 生成范围决定量
+    out["cloudAltitude"] = p.cloudAltitude;
+    out["cloudThickness"] = p.cloudThickness;
+    out["horizonV"] = st.horizonV;
+    out["fovV"] = p.fovVRad();
+    out["coverage"] = p.cloudCoverage;
+    out["density"] = p.cloudDensity;
+    // #2730 取证: 云交互门控链 (shouldRun=sky/ocean开关+线框激活; want=|brush|·sky)
+    out["skyEnabled"] = p.skyEnabled;
+    out["maskSky"] = fxcurvemask::active(fxcurvemask::Slot::Sky);
+    out["shouldRun"] = dx11sky::shouldRun();
+    out["rtOk"] = dx11sky::cloudTrailRtOk() > 0.5f;   // 场RT已建 (ensureTrailRT)
+    out["psOk"] = dx11sky::cloudTrailPsOk() > 0.5f;   // ps_cloud_trail 已编译
+    return true;
+}
+
 static bool rpcOcean(const char* op, const nlohmann::json& args,
                      nlohmann::json& out) {
     // ① 切换海洋 grid 线框叠加 ({on?=toggle} — 与海洋面板 mesh线框同字段)
@@ -2145,6 +2194,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
         else if (strcmp(domain, "plugin") == 0) handled = rpcPlugin(op, args, out);
         else if (strcmp(domain, "ocean") == 0) handled = rpcOcean(op, args, out);
         else if (strcmp(domain, "ripples") == 0) handled = rpcRipples(op, args, out);
+        else if (strcmp(domain, "sky") == 0) handled = rpcSky(op, args, out);   // #2730
         else if (strcmp(domain, "perf") == 0) handled = rpcPerf(op, args, out);
         else if (strcmp(domain, "node") == 0) {
             // 引擎 Node/Entity 域(refine-plan P0): op/args 协议与 host ABI v46
