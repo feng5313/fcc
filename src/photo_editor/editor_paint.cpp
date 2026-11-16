@@ -1223,4 +1223,315 @@ size_t fillPolygonProg(Layer* l, const std::vector<std::pair<float,float>>& poly
     return written;
 }
 
+// ============================================================================
+// (#2735 需求4) 线框编辑同步变换像素内容 — MLS相似变形(Schaefer 2006)
+// 锚点对(会话起始→当前)为控制点: 全锚点按同一相似变换移动(线框移动/旋转/
+// 缩放)时精确复原该变换; 个别锚点移动(拖控制点)时钉住其余锚点, 拖点附近
+// 局部缩放。每帧从会话起始像素快照整帧重算(旧区域羽化裁切+新区域羽化贴入),
+// 无逐帧累积重采样误差。锚点数变化=拓扑变化, 由调用方重启会话基线。
+// ============================================================================
+namespace {
+
+// 最小二乘拟合相似变换 S→D: p' = cD + k·R(a)·(p−cS); 返回最大残差(画布px)
+struct WarpSim {
+    float cSx = 0, cSy = 0, cDx = 0, cDy = 0;
+    float k = 1, cosA = 1, sinA = 0;
+    bool valid = false;
+};
+float warpFitSimilarity(const std::vector<ImVec2>& S, const std::vector<ImVec2>& D,
+                        WarpSim& out) {
+    const int n = (int)S.size();
+    ImVec2 cS(0, 0), cD(0, 0);
+    for (int i = 0; i < n; i++) {
+        cS.x += S[i].x; cS.y += S[i].y;
+        cD.x += D[i].x; cD.y += D[i].y;
+    }
+    float invN = 1.f / n;
+    cS.x *= invN; cS.y *= invN; cD.x *= invN; cD.y *= invN;
+    // 复数式Procrustes: z=Σ(S−cS)·conj(D−cD); k=|z|/Σ|S−cS|²; a=arg(z)
+    float zr = 0, zi = 0, ss = 0;
+    for (int i = 0; i < n; i++) {
+        float sx = S[i].x - cS.x, sy = S[i].y - cS.y;
+        float dx = D[i].x - cD.x, dy = D[i].y - cD.y;
+        zr += sx * dx + sy * dy;
+        zi += sy * dx - sx * dy;
+        ss += sx * sx + sy * sy;
+    }
+    if (ss < 1e-6f) return 1e9f;
+    float k = std::sqrt(zr * zr + zi * zi) / ss;
+    // u·conj(v)=k·e^{-ia}·|u|² → arg为−a, 取反得实际旋转角
+    float a = std::atan2(-zi, zr);
+    out.cSx = cS.x; out.cSy = cS.y; out.cDx = cD.x; out.cDy = cD.y;
+    out.k = k;
+    out.cosA = std::cos(a); out.sinA = std::sin(a);
+    out.valid = k > 1e-3f && k < 1e3f;
+    if (!out.valid) return 1e9f;
+    float worst = 0;
+    for (int i = 0; i < n; i++) {
+        float sx = S[i].x - cS.x, sy = S[i].y - cS.y;
+        float px = cD.x + k * (out.cosA * sx - out.sinA * sy);
+        float py = cD.y + k * (out.sinA * sx + out.cosA * sy);
+        worst = std::max(worst, std::max(std::abs(px - D[i].x), std::abs(py - D[i].y)));
+    }
+    return worst;
+}
+
+// MLS相似变形: 控制点映射P→Q, 求q的变形像(权重1/(|q−P_i|²+eps2)); 退化=恒等
+// 逆映射用法: 传(P=new, Q=old)得目标→源近似逆(全局相似情形下精确)
+ImVec2 warpMlsSim(const std::vector<ImVec2>& P, const std::vector<ImVec2>& Q,
+                  const ImVec2& q, float eps2) {
+    const int n = (int)P.size();
+    float W = 0, mux = 0, muy = 0, mqx = 0, mqy = 0;
+    for (int i = 0; i < n; i++) {
+        float dx = q.x - P[i].x, dy = q.y - P[i].y;
+        float w = 1.f / (dx * dx + dy * dy + eps2);
+        W += w;
+        mux += w * P[i].x; muy += w * P[i].y;
+        mqx += w * Q[i].x; mqy += w * Q[i].y;
+    }
+    if (W < 1e-12f) return q;
+    float iW = 1.f / W;
+    mux *= iW; muy *= iW; mqx *= iW; mqy *= iW;
+    // num=Σw·(Q−μ̂)⊗conj(P−μ), den=Σw·|P−μ|²(实); f(q)=μ̂+(num/den)⊗(q−μ)
+    float nr = 0, ni = 0, den = 0;
+    for (int i = 0; i < n; i++) {
+        float dx = q.x - P[i].x, dy = q.y - P[i].y;
+        float w = 1.f / (dx * dx + dy * dy + eps2);
+        float px = P[i].x - mux, py = P[i].y - muy;
+        float qx = Q[i].x - mqx, qy = Q[i].y - mqy;
+        nr += w * (qx * px + qy * py);
+        ni += w * (qy * px - qx * py);
+        den += w * (px * px + py * py);
+    }
+    if (den < 1e-9f) return q;
+    float kr = nr / den, ki = ni / den;
+    float vx = q.x - mux, vy = q.y - muy;
+    return ImVec2(mqx + kr * vx - ki * vy, mqy + ki * vx + kr * vy);
+}
+
+// straight RGBA双线性采样(逐tap预乘), 越界tap计透明; 输出预乘色+alpha
+void warpSampleBilinear(const std::vector<uint8_t>& px, int w, int h,
+                        float x, float y, float& r, float& g, float& b, float& a) {
+    x -= 0.5f; y -= 0.5f; // 像素中心(x+0.5)对齐采样坐标
+    int x0 = (int)std::floor(x), y0 = (int)std::floor(y);
+    float fx = x - x0, fy = y - y0;
+    r = g = b = a = 0.f;
+    for (int ty = 0; ty <= 1; ty++) {
+        int sy = y0 + ty;
+        if (sy < 0 || sy >= h) continue;
+        float wy = ty ? fy : 1.f - fy;
+        for (int tx = 0; tx <= 1; tx++) {
+            int sx = x0 + tx;
+            if (sx < 0 || sx >= w) continue;
+            float wx = (tx ? fx : 1.f - fx) * wy;
+            const uint8_t* p = px.data() + ((size_t)sy * w + sx) * 4;
+            float al = (p[3] / 255.f) * wx;
+            r += p[0] * al; g += p[1] * al; b += p[2] * al; a += al;
+        }
+    }
+}
+
+// 单通道双线性采样(eraseMask 0-255), 越界=0
+float warpSampleMaskBilinear(const std::vector<uint8_t>& m, int w, int h,
+                             float x, float y) {
+    x -= 0.5f; y -= 0.5f;
+    int x0 = (int)std::floor(x), y0 = (int)std::floor(y);
+    float fx = x - x0, fy = y - y0;
+    float v = 0.f;
+    for (int ty = 0; ty <= 1; ty++) {
+        int sy = y0 + ty;
+        if (sy < 0 || sy >= h) continue;
+        float wy = ty ? fy : 1.f - fy;
+        for (int tx = 0; tx <= 1; tx++) {
+            int sx = x0 + tx;
+            if (sx < 0 || sx >= w) continue;
+            v += m[(size_t)sy * w + sx] * (tx ? fx : 1.f - fx) * wy;
+        }
+    }
+    return v;
+}
+
+// 归一化锚点→画布区域蒙版(与curve mask重建同源: sampleClosedCurve+套索+羽化)
+void warpAnchorsToMask(Selection& s, int cw, int ch,
+                       const std::vector<ImVec2>& anchors, bool isRect, float feather) {
+    s.reset(cw, ch);
+    if (anchors.size() < 3) return;
+    std::vector<ImVec2> sampled = sampleClosedCurve(anchors, 8, isRect);
+    if (sampled.size() < 3) return;
+    std::vector<float> flat;
+    flat.reserve(sampled.size() * 2);
+    for (const auto& p : sampled) {
+        flat.push_back(p.x * cw);
+        flat.push_back(p.y * ch);
+    }
+    selectLasso(s, cw, ch, flat, feather);
+}
+
+} // namespace
+
+void warpCurveRegionPixels(EditorContext& ctx,
+                           const std::vector<float>& oldAnchors,
+                           const std::vector<float>& newAnchors, bool isRect,
+                           std::vector<Layer*>& targets,
+                           const std::vector<std::vector<uint8_t>>& snapPixels,
+                           const std::vector<std::vector<uint8_t>>& snapMasks) {
+    const size_t n = newAnchors.size() / 2;
+    if (oldAnchors.size() != newAnchors.size() || n < 3 || targets.empty()) return;
+    if (snapPixels.size() != targets.size() || snapMasks.size() != targets.size())
+        return;
+    const int cw = ctx.canvasW, ch = ctx.canvasH;
+    if (cw <= 0 || ch <= 0) return;
+
+    // 1. 锚点→画布像素坐标 + union bbox
+    static thread_local std::vector<ImVec2> S, D;
+    S.clear(); D.clear();
+    S.reserve(n); D.reserve(n);
+    float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+    for (size_t i = 0; i < n; i++) {
+        ImVec2 s(oldAnchors[i * 2] * cw, oldAnchors[i * 2 + 1] * ch);
+        ImVec2 d(newAnchors[i * 2] * cw, newAnchors[i * 2 + 1] * ch);
+        S.push_back(s); D.push_back(d);
+        minX = std::min({minX, s.x, d.x}); minY = std::min({minY, s.y, d.y});
+        maxX = std::max({maxX, s.x, d.x}); maxY = std::max({maxY, s.y, d.y});
+    }
+    const float margin = 4.f + ctx.selectionFeather;
+    int x0 = std::max(0, (int)std::floor(minX - margin));
+    int y0 = std::max(0, (int)std::floor(minY - margin));
+    int x1 = std::min(cw - 1, (int)std::ceil(maxX + margin));
+    int y1 = std::min(ch - 1, (int)std::ceil(maxY + margin));
+    if (x0 > x1 || y0 > y1) return;
+    const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+
+    // 2. 全锚点一致相似变换(线框移动/旋转/缩放) → 精确逆映射快路径
+    WarpSim sim;
+    const bool useSim = warpFitSimilarity(S, D, sim) < 0.5f;
+
+    // 3. 非相似(拖个别控制点): MLS逆位移场 — 粗网格(边≤128节点)+逐像素插值
+    int gStep = 1, gnw = 1, gnh = 1;
+    static thread_local std::vector<float> dispX, dispY;
+    dispX.clear(); dispY.clear();
+    if (!useSim) {
+        gStep = std::max(1, (std::max(bw, bh) + 127) / 128);
+        gnw = bw / gStep + 1;
+        gnh = bh / gStep + 1;
+        dispX.assign((size_t)gnw * gnh, 0.f);
+        dispY.assign((size_t)gnw * gnh, 0.f);
+        const float eps2 = 0.25f; // 权重正则化: (0.5px)²
+        for (int gy = 0; gy < gnh; gy++) {
+            for (int gx = 0; gx < gnw; gx++) {
+                ImVec2 q((float)(x0 + gx * gStep), (float)(y0 + gy * gStep));
+                ImVec2 p = warpMlsSim(D, S, q, eps2); // 逆: 新→旧
+                dispX[(size_t)gy * gnw + gx] = p.x - q.x;
+                dispY[(size_t)gy * gnw + gx] = p.y - q.y;
+            }
+        }
+    }
+
+    // 4. 新旧区域羽化蒙版(切旧贴新的裁切/贴入强度)
+    static thread_local Selection oldSel, newSel;
+    std::vector<ImVec2> oldA, newA;
+    oldA.reserve(n); newA.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+        oldA.push_back(ImVec2(oldAnchors[i * 2], oldAnchors[i * 2 + 1]));
+        newA.push_back(ImVec2(newAnchors[i * 2], newAnchors[i * 2 + 1]));
+    }
+    warpAnchorsToMask(oldSel, cw, ch, oldA, isRect, ctx.selectionFeather);
+    warpAnchorsToMask(newSel, cw, ch, newA, isRect, ctx.selectionFeather);
+    if (!oldSel.hasSelection() && !newSel.hasSelection()) return;
+
+    // 5. 逐目标图层(变换感知): 图层本地bbox内逐像素 —
+    //    画布坐标→裁切/贴入强度→源点逆变换→快照采样→premult over合成
+    for (size_t t = 0; t < targets.size(); t++) {
+        Layer* L = targets[t];
+        if (!L || L->w <= 0 || L->h <= 0) continue;
+        const std::vector<uint8_t>& snap = snapPixels[t];
+        if (snap.size() != (size_t)L->w * L->h * 4) continue;
+        const std::vector<uint8_t>& snapM = snapMasks[t];
+        const bool hasM = L->hasEraseMask() &&
+                          snapM.size() == (size_t)L->w * L->h;
+
+        // union bbox四角→图层本地处理范围
+        float lx0 = 1e30f, ly0 = 1e30f, lx1 = -1e30f, ly1 = -1e30f;
+        for (int c = 0; c < 4; c++) {
+            float tlx, tly;
+            canvasToLayerLocal(L, (c & 1) ? (float)x1 : (float)x0,
+                               (c & 2) ? (float)y1 : (float)y0, tlx, tly);
+            lx0 = std::min(lx0, tlx); ly0 = std::min(ly0, tly);
+            lx1 = std::max(lx1, tlx); ly1 = std::max(ly1, tly);
+        }
+        int ix0 = std::max(0, (int)std::floor(lx0));
+        int iy0 = std::max(0, (int)std::floor(ly0));
+        int ix1 = std::min(L->w - 1, (int)std::ceil(lx1));
+        int iy1 = std::min(L->h - 1, (int)std::ceil(ly1));
+        if (ix0 > ix1 || iy0 > iy1) continue;
+
+        for (int ly = iy0; ly <= iy1; ly++) {
+            uint8_t* row = L->pixels.data() + (size_t)ly * L->w * 4;
+            uint8_t* mrow = hasM ? L->eraseMask.data() + (size_t)ly * L->w : nullptr;
+            for (int lx = ix0; lx <= ix1; lx++) {
+                float cxp, cyp; // 像素中心→画布
+                layerLocalToCanvas(L, lx + 0.5f, ly + 0.5f, cxp, cyp);
+                float aCut = oldSel.strengthAt((int)cxp, (int)cyp);
+                float aPlace = newSel.strengthAt((int)cxp, (int)cyp);
+                if (aCut <= 0.f && aPlace <= 0.f) continue;
+                // 源画布点(变形逆映射)
+                float sxp, syp;
+                if (useSim) {
+                    float dx = cxp - sim.cDx, dy = cyp - sim.cDy;
+                    float ir = 1.f / sim.k;
+                    sxp = sim.cSx + ir * (sim.cosA * dx + sim.sinA * dy);
+                    syp = sim.cSy + ir * (-sim.sinA * dx + sim.cosA * dy);
+                } else {
+                    float gx = std::clamp((cxp - x0) / (float)gStep, 0.f, (float)(gnw - 1));
+                    float gy = std::clamp((cyp - y0) / (float)gStep, 0.f, (float)(gnh - 1));
+                    int gxi = std::min((int)gx, gnw - 2);
+                    int gyi = std::min((int)gy, gnh - 2);
+                    float gfx = gx - gxi, gfy = gy - gyi;
+                    int b00 = gyi * gnw + gxi;
+                    float w00 = (1.f - gfx) * (1.f - gfy), w10 = gfx * (1.f - gfy);
+                    float w01 = (1.f - gfx) * gfy, w11 = gfx * gfy;
+                    sxp = cxp + dispX[b00] * w00 + dispX[b00 + 1] * w10 +
+                          dispX[b00 + gnw] * w01 + dispX[b00 + gnw + 1] * w11;
+                    syp = cyp + dispY[b00] * w00 + dispY[b00 + 1] * w10 +
+                          dispY[b00 + gnw] * w01 + dispY[b00 + gnw + 1] * w11;
+                }
+                // 源画布点→图层本地(快照采样)
+                float slx, sly;
+                canvasToLayerLocal(L, sxp, syp, slx, sly);
+                float pr, pg, pb, pa;
+                warpSampleBilinear(snap, L->w, L->h, slx, sly, pr, pg, pb, pa);
+                // premult over: 底=当前×(1−aCut), 面=变形内容×aPlace
+                uint8_t* dst = row + (size_t)lx * 4;
+                float topA = pa * aPlace;
+                float baseA = (dst[3] / 255.f) * (1.f - aCut);
+                float outA = topA + baseA * (1.f - topA);
+                if (outA < 1.f / 255.f) {
+                    dst[0] = dst[1] = dst[2] = dst[3] = 0;
+                } else {
+                    float inv = 1.f / outA;
+                    float k = 1.f - topA;
+                    dst[0] = (uint8_t)std::clamp((pr * aPlace + dst[0] * baseA * k) * inv + 0.5f, 0.f, 255.f);
+                    dst[1] = (uint8_t)std::clamp((pg * aPlace + dst[1] * baseA * k) * inv + 0.5f, 0.f, 255.f);
+                    dst[2] = (uint8_t)std::clamp((pb * aPlace + dst[2] * baseA * k) * inv + 0.5f, 0.f, 255.f);
+                    dst[3] = (uint8_t)std::clamp(outA * 255.f + 0.5f, 0.f, 255.f);
+                }
+                if (mrow) {
+                    // mask同步: 贴入变形mask + 裁切后的原mask(强度乘积过渡)
+                    float sm = warpSampleMaskBilinear(snapM, L->w, L->h, slx, sly) / 255.f;
+                    float mPlace = sm * aPlace;
+                    float outM = mPlace + (mrow[lx] / 255.f) * (1.f - aCut) * (1.f - mPlace);
+                    mrow[lx] = (uint8_t)std::clamp(outM * 255.f + 0.5f, 0.f, 255.f);
+                }
+            }
+        }
+        L->markDirtyRect(ix0, iy0, ix1, iy1);
+        L->texDirty = true;
+        L->markChangeRect(ix0, iy0, ix1, iy1); // undo增量: 变形区域
+        if (hasM) {
+            L->markMaskDirtyRect(ix0, iy0, ix1, iy1);
+            L->maskTexDirty = true;
+        }
+    }
+}
+
 } // namespace editor

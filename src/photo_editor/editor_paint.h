@@ -102,4 +102,16 @@ void vignette(Layer* l, float amount, float size, const Selection* sel = nullptr
 void filmEffect(Layer* l, float amount, const Selection* sel = nullptr);    // 胶片效果
 void vintageEffect(Layer* l, float amount, const Selection* sel = nullptr); // 复古效果
 
+// (#2735 需求4) 线框编辑同步变换像素内容: 被编辑曲线锚点(会话起始→当前)
+// 驱动MLS相似变形 — 全锚点一致相似移动(线框移动/旋转/缩放)时精确复原全局
+// 相似变换; 个别锚点拖动(拖控制点)时其余锚点钉住、拖点附近局部缩放。
+// anchors为扁平(x,y,...)归一化坐标对; targets/snapPixels/snapMasks一一对应,
+// 每次从快照整帧重算(旧区域羽化裁切+新区域羽化贴入), 无逐帧累积误差。
+void warpCurveRegionPixels(EditorContext& ctx,
+                           const std::vector<float>& oldAnchors,
+                           const std::vector<float>& newAnchors, bool isRect,
+                           std::vector<Layer*>& targets,
+                           const std::vector<std::vector<uint8_t>>& snapPixels,
+                           const std::vector<std::vector<uint8_t>>& snapMasks);
+
 } // namespace editor

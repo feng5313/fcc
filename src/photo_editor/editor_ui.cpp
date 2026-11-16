@@ -80,6 +80,60 @@ static int s_lastTotalCurves=0;
 // 拖拽进行中不push(条件挡住), 拖拽释放帧/下一帧消费
 static bool s_pendingCurveHistory=false;
 
+// (#2735 需求4) Ctrl+线框编辑 → 同步变换选中非锁定像素图层内容: 变形会话
+// 会话基线=起始锚点+目标图层像素快照; 编辑全程每帧从快照整帧重算(无累积
+// 重采样误差)。松开Ctrl/停止编辑0.9s/undo恢复=结束; 换曲线或锚点数变化=
+// 以当前状态重启基线。曲线历史push由既有pending机制负责(快照含像素)。
+struct CurveWarpSession {
+    bool active = false;
+    Layer* curveLayer = nullptr;
+    int curveIdx = -1;
+    size_t anchorCount = 0;
+    std::vector<float> srcAnchors; // 归一化扁平(x,y,...)
+    std::vector<Layer*> targets;   // 选中非锁定像素图层(会话起始捕获)
+    std::vector<std::vector<uint8_t>> snapPix;  // 像素快照(与targets对应)
+    std::vector<std::vector<uint8_t>> snapMask; // eraseMask快照(空=无)
+    double lastWarpT = 0;
+};
+static CurveWarpSession s_warp;
+
+static void curveWarpSessionEnd() {
+    s_warp.active = false;
+    s_warp.curveLayer = nullptr;
+    s_warp.curveIdx = -1;
+    s_warp.anchorCount = 0;
+    s_warp.srcAnchors.clear();
+    s_warp.targets.clear();
+    s_warp.snapPix.clear();
+    s_warp.snapMask.clear();
+}
+
+// 以当前锚点为基线开启会话: 快照选中非锁定像素图层(先烘焙实时调色参数)
+static void curveWarpSessionBegin(Layer* cl, int ci,
+                                  const std::vector<Layer::CurvePt>& src, double nowT) {
+    auto& ctx = editorCtx();
+    curveWarpSessionEnd();
+    if (src.size() < 3) return;
+    for (int idx : ctx.getSelectedIndices()) {
+        if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
+        Layer* t = ctx.layers[idx].get();
+        if (!t || t->isCurveLayer || t->isMaskLayer || t->locked) continue;
+        bakeAdjustForEdit(t); // 调色层先烘焙(与绘制路径一致), 快照才是真实像素
+        s_warp.targets.push_back(t);
+        s_warp.snapPix.push_back(t->pixels);
+        s_warp.snapMask.push_back(t->hasEraseMask() ? t->eraseMask : std::vector<uint8_t>());
+    }
+    if (s_warp.targets.empty()) return;
+    s_warp.active = true;
+    s_warp.curveLayer = cl;
+    s_warp.curveIdx = ci;
+    s_warp.anchorCount = src.size();
+    s_warp.srcAnchors.clear();
+    s_warp.srcAnchors.reserve(src.size() * 2);
+    for (auto& p : src) { s_warp.srcAnchors.push_back(p.x); s_warp.srcAnchors.push_back(p.y); }
+    s_warp.lastWarpT = nowT;
+}
+
 // 进入/退出编辑器曲线模式 (供editor.cpp调用)
 // 完全隔离编辑器曲线数据与看图模式overlay状态
 static bool s_savedOverlayVisible = false; // 看图模式的overlay.visible备份
@@ -95,6 +149,7 @@ void editorEnterCurveMode() {
     s_curveMaskDirty = true;
     s_lastTotalCurves = 0;
     s_pendingCurveHistory = false;
+    curveWarpSessionEnd(); // (#2735) 像素变形会话复位
     clearHistory(); // 统一历史, 清空
 }
 void editorExitCurveMode() {
@@ -111,6 +166,7 @@ void editorExitCurveMode() {
     s_curveMaskDirty = true;
     s_lastTotalCurves = 0;
     s_pendingCurveHistory = false;
+    curveWarpSessionEnd(); // (#2735) 像素变形会话复位(图层即将销毁, 防悬垂)
 }
 
 
@@ -3634,10 +3690,15 @@ static void renderLeftPanel(){
                                 }
                             }
                         } else {
-                            // 普通图层: 以画布中心为中心缩放
-                            // 1. 缩放offset(相对于画布中心)
-                            sl->offsetX*=factor;
-                            sl->offsetY*=factor;
+                            // 普通图层: 以画布中心为中心缩放 (#2735: 与curve锚点缩放
+                            // 绕(0.5,0.5)同轴, 多图层缩放保持对齐)
+                            // 图层中心(offset+wh/2)绕画布中心缩放, scale=内容绕
+                            // 图层中心缩放, 合成效果=整图层绕画布中心等比缩放
+                            float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
+                            float px=sl->offsetX+sl->w*0.5f-pcx;
+                            float py=sl->offsetY+sl->h*0.5f-pcy;
+                            sl->offsetX=pcx+px*factor-sl->w*0.5f;
+                            sl->offsetY=pcy+py*factor-sl->h*0.5f;
                             // 2. 缩放图层尺寸
                             sl->scaleX*=factor;sl->scaleY*=factor;
                             sl->scaleX=std::max(sl->scaleX,0.01f);
@@ -3687,12 +3748,16 @@ static void renderLeftPanel(){
                                 }
                             }
                         } else {
-                            // 普通图层: 以画布中心为中心旋转
-                            // 1. 旋转offset位置(绕画布中心)
-                            float dx=sl->offsetX, dy=sl->offsetY;
-                            sl->offsetX=dx*cosA - dy*sinA;
-                            sl->offsetY=dx*sinA + dy*cosA;
+                            // 普通图层: 以画布中心为中心旋转 (#2735: 与curve锚点旋转
+                            // 绕(0.5,0.5)同轴, 多图层旋转保持对齐)
+                            // 1. 图层中心(offset+wh/2)绕画布中心旋转后写回offset
+                            float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
+                            float px=sl->offsetX+sl->w*0.5f-pcx;
+                            float py=sl->offsetY+sl->h*0.5f-pcy;
+                            sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f;
+                            sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f;
                             // 2. 累加旋转角度(相对旋转, 不覆盖各图层原有角度)
+                            // rotation=内容绕图层中心自转, 与offset公转合成=绕画布中心
                             sl->rotation += (rotDeg - prevRot);
                         }
                     }
@@ -4922,6 +4987,15 @@ static void handleCanvasInteraction(){
         int curCount=(int)g_overlay.currentCurves().size();
         auto&curves=g_overlay.currentCurves();
         
+        // (#2735 需求4) 像素变形会话终结: Ctrl松开/停止编辑0.9s/undo恢复
+        // (像素已变换到位, 结束仅复位基线; 历史由pending机制push含像素快照)
+        if(s_warp.active){
+            bool curveEditing=g_overlay.isDraggingPoint||g_overlay.isDraggingCurve;
+            if(!ctrl||isHistoryJustRestored()||
+               (!curveEditing&&platformGetTime()-s_warp.lastWarpT>0.9))
+                curveWarpSessionEnd();
+        }
+        
         // undo/redo恢复后: 跳过一帧的curve-layer sync, 仅更新计数, 但标记mask需要重建
         if(isHistoryJustRestored()){
             s_lastTotalCurves=visCurveTotal;
@@ -4931,11 +5005,16 @@ static void handleCanvasInteraction(){
         // 反相: 反相开关开启 或 Shift按下时, 线框带反相属性
         else if(curCount>s_lastTotalCurves&&!g_overlay.isDrawing){
             bool shiftDown=ImGui::GetIO().KeyShift;
+            // (#2735) 新建线框图层=增选: 保留既有选中(索引随插入平移), 追加新图层
+            std::vector<int> prevSel=ctx.getSelectedIndices();
+            int prevActive=ctx.activeLayerIdx;
+            int inserted=0;
             for(int ci=s_lastTotalCurves;ci<curCount;ci++){
                 if(curves[ci].anchors.size()<3)continue;
                 // 优先使用曲线自身的inverted标志(菜单操作设置), 否则用invertMode/shift
                 bool invertThis=curves[ci].inverted||ctx.curve.invertMode||shiftDown;
                 Layer* nL=ctx.addLayer(std::string(_("线框"))+std::to_string(ci+1));
+                inserted++;
                 nL->isCurveLayer=true;
                 nL->initEraseMask();
                 // 保存锚点到图层: 单条曲线
@@ -4952,9 +5031,18 @@ static void handleCanvasInteraction(){
                 // 同步inverted到曲线overlay (用于绘制颜色)
                 curves[ci].inverted=invertThis;
             }
-            // 新建线框图层自动选中最新创建的一个, 清除多选状态
-            ctx.multiSelectIndices.clear();
-            // addLayer已设置activeLayerIdx为最后插入的图层
+            // (#2735) 重建多选 = 原选中(>prevActive的索引平移+inserted) ∪ 新建图层
+            // addLayer内部会清多选并设activeLayerIdx=最后插入的图层(保留)
+            if(inserted>0){
+                ctx.multiSelectIndices.clear();
+                for(int idx:prevSel){
+                    int shifted=idx+(idx>prevActive?inserted:0);
+                    if(shifted>=0&&shifted<(int)ctx.layers.size())
+                        ctx.multiSelectIndices.insert(shifted);
+                }
+                for(int k=1;k<=inserted;k++)
+                    ctx.multiSelectIndices.insert(prevActive+k);
+            }
             // 曲线创建后: 自动合并只合并同类curve图层(无CPU像素合成开销)
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
             s_pendingCurveHistory=true;
@@ -5028,6 +5116,33 @@ static void handleCanvasInteraction(){
                         }
                     }
                     if(changed){
+                        // (#2735 需求4) Ctrl按下: 锚点变形同步变换所有选中非锁定
+                        // 像素图层的线框范围内像素内容(拖控制点=局部缩放,
+                        // 线框移动/旋转/缩放=内容同步刚体变换; MLS相似变形)
+                        if(ctrl){
+                            bool sameBase=s_warp.active&&s_warp.curveLayer==cl&&
+                                s_warp.curveIdx==ci&&
+                                s_warp.anchorCount==overlayCurve.anchors.size();
+                            if(!sameBase){
+                                // 新会话/换曲线/锚点数变化: 基线=变化前的图层锚点
+                                std::vector<Layer::CurvePt> src;
+                                src.reserve(layerCurve.size());
+                                for(const auto&pt:layerCurve)src.push_back({pt.x,pt.y});
+                                curveWarpSessionBegin(cl,ci,src,platformGetTime());
+                            }
+                            if(s_warp.active){
+                                std::vector<float> dst;
+                                dst.reserve(overlayCurve.anchors.size()*2);
+                                for(const auto&a:overlayCurve.anchors){
+                                    dst.push_back(a.x);dst.push_back(a.y);
+                                }
+                                warpCurveRegionPixels(ctx,s_warp.srcAnchors,dst,
+                                    overlayCurve.isRect,s_warp.targets,
+                                    s_warp.snapPix,s_warp.snapMask);
+                                s_warp.lastWarpT=platformGetTime();
+                                ctx.markDirty();
+                            }
+                        }
                         layerCurve.clear();
                         for(const auto&a:overlayCurve.anchors)layerCurve.push_back({a.x,a.y});
                         s_curveMaskDirty=true; // 锚点变化 → mask需要重建

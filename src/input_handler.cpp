@@ -864,6 +864,19 @@ static void wheelZoomDispatch(int delta, int mods) {
       }
       s_wheelScaleLast = nowT;
       scaleCurveAnchorsToFactor(curves[ci], factor);
+      // (#2735) 缩放后鼠标吸附到悬停锚点的新位置: 锚点绕重心缩放后移位,
+      // 原鼠标位置脱离grabRadius会使hover失效, 无法连续滚轮缩放
+      int ai = g_overlay.hoverAnchorIdx;
+      if (ai >= 0 && ai < (int)curves[ci].anchors.size() &&
+          !g_overlay.isDraggingPoint) {
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        ImVec2 np = normalizedToScreen(
+            curves[ci].anchors[ai], cx, cy, v.baseW * v.scale, v.baseH * v.scale,
+            (float)v.rotation,
+            v.flipHRendered() && !editor::isEditorActive());
+        SetCursorPos((int)np.x, (int)np.y);
+      }
       if (!editor::isEditorActive())
         g_overlay.save(g_overlay.currentImage);
     }
