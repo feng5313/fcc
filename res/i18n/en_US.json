@@ -1915,6 +1915,9 @@
     "炊烟": "Chimney Smoke",
     "黑烟": "Black Smoke",
     "燃香": "Incense Smoke",
-    "新建图层": "New Layer"
+    "新建图层": "New Layer",
+    "上移": "Move Up",
+    "下移": "Move Down",
+    "全部合并": "Merge All"
   }
 }

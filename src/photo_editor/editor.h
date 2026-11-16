@@ -437,6 +437,9 @@ struct EditorContext {
     // 合并除原图(0号层)外的所有可见图层为一个新图层
     void mergeAllExceptBase();
 
+    // 合并所有像素图层(非mask/curve)为单一像素图层, 结果在最底像素图层位置
+    void mergeAllPixelLayers();
+
     // backupDirty置真计数(运行时追踪谁在保存后又置脏)
     // markDirty经宏展开→自动携带调用方file:function(实现于editor.cpp)
     unsigned long long dirtyCount = 0;

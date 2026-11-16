@@ -1863,6 +1863,9 @@
     "炊烟": "Fumée de cheminée",
     "黑烟": "Fumée noire",
     "燃香": "Fumée d'encens",
-    "新建图层": "Nouveau calque"
+    "新建图层": "Nouveau calque",
+    "上移": "Monter",
+    "下移": "Descendre",
+    "全部合并": "Tout fusionner"
   }
 }

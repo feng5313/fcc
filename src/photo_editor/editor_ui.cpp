@@ -3871,6 +3871,20 @@ static bool lstRowDndAllowed(bool scrollable){
     return !scrollable || s_lstRowArmed;
 }
 
+// 复制当前选中的所有图层(无选中时复制活动层)
+// 降序逐个复制使插入不偏移待处理索引, 副本位于各原图层上方并选中新副本
+static void duplicateSelectedLayers(EditorContext&ctx){
+    std::vector<int> idxs(ctx.getSelectedIndices().begin(),ctx.getSelectedIndices().end());
+    if(idxs.empty()&&ctx.activeLayerIdx>=0) idxs.push_back(ctx.activeLayerIdx);
+    std::sort(idxs.begin(),idxs.end(),std::greater<int>());
+    for(int i:idxs) ctx.duplicateLayer(i);
+    // 选中新副本: 原索引升序ok的副本位于ok+k+1
+    ctx.multiSelectIndices.clear();
+    std::sort(idxs.begin(),idxs.end());
+    for(size_t k=0;k<idxs.size();k++) ctx.multiSelectIndices.insert(idxs[k]+(int)k+1);
+    if(!idxs.empty()) ctx.activeLayerIdx=idxs.back()+(int)idxs.size();
+}
+
 static void renderRightPanel(){
     auto&ctx=editorCtx();
     float pw=uiPx(200); // 宽度自适应字号: 基准200px × uiPanelScale
@@ -3906,16 +3920,7 @@ static void renderRightPanel(){
         // 复制图层: 选中多个图层时逐个复制, 副本位于各原图层上方
         if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){
             editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
-            std::vector<int> idxs(ctx.getSelectedIndices().begin(), ctx.getSelectedIndices().end());
-            if(idxs.empty() && ctx.activeLayerIdx >= 0) idxs.push_back(ctx.activeLayerIdx);
-            std::sort(idxs.begin(), idxs.end(), std::greater<int>()); // 降序: 插入不偏移待处理索引
-            for (int i : idxs) ctx.duplicateLayer(i);
-            // 选中新副本: 原索引升序ok的副本位于ok+k+1
-            ctx.multiSelectIndices.clear();
-            std::sort(idxs.begin(), idxs.end());
-            for (size_t k = 0; k < idxs.size(); k++)
-                ctx.multiSelectIndices.insert(idxs[k] + (int)k + 1);
-            if (!idxs.empty()) ctx.activeLayerIdx = idxs.back() + (int)idxs.size();
+            duplicateSelectedLayers(ctx);
             pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
@@ -4044,6 +4049,7 @@ static void renderRightPanel(){
         s_lst.suppressClick=false;
     }
     static int s_dragLayerIdx=-1;
+    static int s_ctxMenuLayerIdx=-1; // 右键菜单目标图层
     for(int i=(int)ctx.layers.size()-1;i>=0;i--){
         auto&layer=ctx.layers[i];ImGui::PushID(i);
         bool isSel=ctx.isLayerSelected(i);
@@ -4122,6 +4128,13 @@ static void renderRightPanel(){
                 if(fromIdx!=i){ctx.moveLayer(fromIdx,i);pushHistorySnapshot();}
             }
             ImGui::EndDragDropTarget();
+        }
+        // 右键: 打开图层上下文菜单 (未选中则先选中该图层)
+        if(rowHover && !s_lst.pressed && s_lst.clickRow<0 &&
+           ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(1)){
+            if(!ctx.isLayerSelected(i)){ ctx.activeLayerIdx=i; ctx.multiSelectIndices.clear(); }
+            s_ctxMenuLayerIdx=i;
+            ImGui::OpenPopup("##layerCtxMenu");
         }
 
         ImDrawList*wdl=ImGui::GetWindowDrawList();
@@ -4292,6 +4305,39 @@ static void renderRightPanel(){
         ImGui::Dummy(ImVec2(0,0)); // 已经被InvisibleButton推进了
         ImGui::PopID();
     }
+    // ── 图层右键菜单 (需求#2734-7) ──
+    if(ImGui::BeginPopup("##layerCtxMenu")){
+        int mi=s_ctxMenuLayerIdx;
+        if(mi>=0&&mi<(int)ctx.layers.size()){
+            Layer*ml=ctx.layers[mi].get();
+            bool upOk=mi<(int)ctx.layers.size()-1&&!ml->locked&&!ctx.layers[mi+1]->locked;
+            bool dnOk=mi>0&&!ml->locked&&!ctx.layers[mi-1]->locked;
+            if(ImGui::MenuItem(_("上移"),nullptr,false,upOk)){
+                ctx.moveLayer(mi,mi+1);pushHistorySnapshot();
+            }
+            if(ImGui::MenuItem(_("下移"),nullptr,false,dnOk)){
+                ctx.moveLayer(mi,mi-1);pushHistorySnapshot();
+            }
+            ImGui::Separator();
+            if(ImGui::MenuItem(_("新建图层"))){
+                ctx.addLayerAt(mi+1,_("新建图层"));pushHistorySnapshot();
+            }
+            if(ImGui::MenuItem(_("复制图层"))){
+                editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
+                duplicateSelectedLayers(ctx);
+                pushHistorySnapshot();
+            }
+            ImGui::Separator();
+            if(ImGui::MenuItem(_("全部合并"))){
+                editorFlushPendingStrokeReadbacks(); // 合并用CPU像素合成
+                ctx.mergeAllPixelLayers();
+                syncOverlayFromCurveLayers();
+                pushHistorySnapshot();
+            }
+        }
+        ImGui::EndPopup();
+    }
+
     // ── 棋盘格背景伪图层行 (在最底部, 带可见性按钮) ──
     // 可见性按钮外区域鼠标透穿(用Dummy代替InvisibleButton)
     {

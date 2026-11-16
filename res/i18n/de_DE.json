@@ -1863,6 +1863,9 @@
     "炊烟": "Kaminrauch",
     "黑烟": "Schwarzer Rauch",
     "燃香": "Räucherstäbchen",
-    "新建图层": "Neue Ebene"
+    "新建图层": "Neue Ebene",
+    "上移": "Nach oben",
+    "下移": "Nach unten",
+    "全部合并": "Alle zusammenführen"
   }
 }

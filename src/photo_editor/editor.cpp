@@ -1110,6 +1110,42 @@ void EditorContext::mergeDown(int idx) {
     markDirty();
 }
 
+// 合并所有像素图层(非mask/curve)为单一像素图层
+// 结果放在最底像素图层的位置, 其上方的mask图层继续对合并结果起效
+void EditorContext::mergeAllPixelLayers() {
+    int first = -1, cnt = 0;
+    for (int i = 0; i < (int)layers.size(); i++) {
+        if (layers[i] && !layers[i]->isMaskLayer && !layers[i]->isCurveLayer) {
+            if (first < 0) first = i;
+            cnt++;
+        }
+    }
+    if (first < 0 || cnt <= 1) return;
+    Layer* out = layers[first].get();
+    for (int i = first + 1; i < (int)layers.size(); ) {
+        Layer* l = layers[i].get();
+        if (!l || l->isMaskLayer || l->isCurveLayer) { i++; continue; }
+        int ox = (int)l->offsetX - (int)out->offsetX;
+        int oy = (int)l->offsetY - (int)out->offsetY;
+        int sx = std::max(0, -ox), ex = std::min(l->w, out->w - ox);
+        int sy = std::max(0, -oy), ey = std::min(l->h, out->h - oy);
+        if (sx <= ex - 1 && sy <= ey - 1) {
+            for (int y = sy; y < ey; y++) {
+                uint8_t* dst = out->rowPtr(y + oy);
+                const uint8_t* src = l->rowPtr(y);
+                for (int x = sx; x < ex; x++)
+                    blendOver(dst + (x + ox) * 4, src + x * 4, l->opacity);
+            }
+            out->markChangeRect(sx + ox, sy + oy, ex - 1 + ox, ey - 1 + oy);
+        }
+        layers.erase(layers.begin() + i); // 被合并层删除, i不递增(后续层前移)
+    }
+    out->texDirty = true;
+    activeLayerIdx = first;
+    multiSelectIndices.clear();
+    markDirty();
+}
+
 void EditorContext::moveLayer(int from, int to) {
     if (from<0||from>=(int)layers.size()||to<0||to>=(int)layers.size()||from==to) return;
     // 锁定图层不可移动位置 (原图默认锁定, 解锁后视为普通图层可移动)
