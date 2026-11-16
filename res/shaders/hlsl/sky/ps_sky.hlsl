@@ -71,6 +71,7 @@ cbuffer CB : register(b0) {
 #define cloudAltM    r17.z
 #define ageShow      r18.x
 #define agePrev      r18.y
+#define skyCacheOut  r18.z   // (#2727帧率) 1=双代缓存模式: 输出(skyOut,blend)
 #define deformOn     r19.x
 #define deformDiv    r19.y
 // r19.z: 保留 (#2335 太阳盘cache撤销, CB布局不变)
@@ -1083,5 +1084,11 @@ float4 main(PS_IN i) : SV_Target {
         occl = max(occl, skMaskBlur(waterTex, sampMask, iuv, skBlurR));
     if (occl > 0.001)
         blend *= (1.0 - saturate(occl));
+    // (#2727帧率) 双代缓存模式输出: RGB=纯天空显示域色, A=天空混合权重
+    // — sceneG (场景图: 粒子/水面/3D 航迹逐帧变化) 不烘焙进缓存, 由
+    // blit 每帧实时采样 lerp(scene, 缓存.rgb, 缓存.a) — 场景零延迟
+    // (旧版烘焙 sceneG → 云交互粒子航迹在天区 0.45s 陈旧 = 间歇跳变根因)
+    if (skyCacheOut > 0.5)
+        return float4(skyOut, blend);
     return float4(lerp(sceneG, skyOut, blend), scene.a);
 }

@@ -907,19 +907,21 @@ static const char* kPSSkyUp() {
            "float4 main(PS_IN i) : SV_Target { return tex.Sample(samp, i.uv); }";
 }
 
-// (#2727) 双代缓存 blit: lerp(prev 代合成, cur 代合成, cloudBlend) —
-// ps_sky 主合成链 (dome 上采样+992 线性合成) 对 dome 双快照 lerp 线性
-// → 每帧 lerp 两份整代缓存 = 117Hz 全精度 crossfade, ps_sky 仅在
-// 快照轮换 (2.2Hz) 时以 blend=1 单代重算。blend 取 s_cbSky 的 r9.w。
+// (#2727) 双代缓存 blit: lerp(prev 代, cur 代, cloudBlend) 后与**当帧
+// 场景图**实时混合 — ps_ssky 缓存模式输出 (skyOut, blend) (sceneG 不
+// 烘焙: 云交互粒子航迹逐帧变化的场景部分零延迟; 旧版烘焙 sceneG =
+// 天区 0.45s 陈旧 = 云带/粒子间歇跳变根因)。blend 取 s_cbSky 的 r9.w。
 static const char* kPSSkyBlend() {
     return "Texture2D texA : register(t0); Texture2D texB : register(t1);\n"
-           "SamplerState samp : register(s0);\n"
+           "Texture2D sceneTex : register(t2); SamplerState samp : register(s0);\n"
            "cbuffer cb : register(b0) { float4 r[23]; }\n"
            "struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
            "float4 main(PS_IN i) : SV_Target {\n"
+           "    float4 s = sceneTex.Sample(samp, i.uv);\n"
            "    float4 a = texA.Sample(samp, i.uv);\n"
            "    float4 b = texB.Sample(samp, i.uv);\n"
-           "    return lerp(a, b, r[9].w); }";
+           "    float4 c = lerp(a, b, r[9].w);\n"
+           "    return float4(lerp(s.rgb, c.rgb, c.a), s.a); }";
 }
 
 static void destroySkyLoRT() {
@@ -2966,9 +2968,12 @@ void frame() {
         const int nSrvs =
             (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8;
         if (skyRecompute) {
-            // cur 槽: 纯 show 代 (blend=1 → ps_sky 只采 cloudTex 单快照)
+            // cur 槽: 纯 show 代 (blend=1 → ps_sky 只采 cloudTex 单快照);
+            // skyCacheOut=1 → 输出 (skyOut, blend) — sceneG 不烘焙
             float blendSave = cb.cloudBlend;
+            float pad4Save = cb.pad4;
             cb.cloudBlend = 1.0f;
+            cb.pad4 = 1.0f;
             drawQuad(s_skyCacheRtv[s_skyCacheCur], g_dx11.width,
                      g_dx11.height, s_psSky, srvs, nSrvs, s_cbSky, &cb,
                      sizeof(cb),
@@ -2992,10 +2997,13 @@ void frame() {
                 srvs[1] = srvs[7]; srvs[7] = sv;
             }
             cb.cloudBlend = blendSave;
+            cb.pad4 = pad4Save;
         }
-        ID3D11ShaderResourceView* blendSrvs[2] = {
-            s_skyCacheSrv[1 - s_skyCacheCur], s_skyCacheSrv[s_skyCacheCur] };
-        drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSkyBlend, blendSrvs, 2,
+        // blit: lerp(prev,cur,blend) 后与当帧场景图混合 (场景零延迟)
+        ID3D11ShaderResourceView* blendSrvs[3] = {
+            s_skyCacheSrv[1 - s_skyCacheCur], s_skyCacheSrv[s_skyCacheCur],
+            scenesnap::srv() };
+        drawQuad(rtv, g_dx11.width, g_dx11.height, s_psSkyBlend, blendSrvs, 3,
                  s_cbSky, &cb, sizeof(cb), skyScX, skyScY, skyScW, skyScH);
     } else {
         drawQuad(skyTarget,

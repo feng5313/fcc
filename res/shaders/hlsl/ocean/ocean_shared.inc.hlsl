@@ -44,7 +44,11 @@ cbuffer CB : register(b0) {
     float4 r24;  // #2209: xy=流速向量(m/s 世界xz); zw=#10288 涟漪HF累计平流
                  // 偏移(HF UV — 消费端 -offset 采样/注入端 +offset 回写=零扩散)
     float4 r25;  // #2218 v5: x=级联0水平位移增益, y=级联1 (choppy滑条物理场)
+    float4 r26;  // (#2727帧率) x=云影预烘焙采样开关(1=t14采样替代逐像素
+                 // lightCloudShadow), yzw=烘焙光向 Lsh
 };
+#define shadowTexOn r26.x   // (#2727帧率) 云影预烘焙有效
+#define lshDir      r26.yzw
 #define cloudCover  r13.w
 #define flashI      r14.x
 #define obstOn      r14.y
@@ -137,6 +141,10 @@ Texture2D<float> shoreDistTex : register(t10);  // #10150 岸距离场 R32F (米
     StructuredBuffer<float4> deformBuf : register(t11);  // #2191 布料变形场 (主图 VS 同款;
                                                       // deformOn=0 时保证不访问, null 安全)
     Texture2D cloudTrailTex : register(t13);  // #2663 云层轨迹交互场 (dx11_sky 同一张;
+                                              // 下方注释续)
+Texture2D<float> cloudShadowTex : register(t14);  // (#2727帧率) 云影预烘焙
+                                              // 1024² R16F, XZ域±40.96km (80m/texel);
+                                              // shadowTexOn=0 时不访问 (null 安全)
                                               // cloudBrushOn=0 时保证不访问, null 安全)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
@@ -486,9 +494,19 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     // ── 云影 (#2100) ── (采样域=物理水面点 xzPhys, 由入口传入)
     float cloudOcc = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
     if (cloudShadow > 0.001 && cloudCover > 0.003) {
-        float sunUpSh = smoothstep(-0.14, 0.04, sunDir.y);
-        float3 Lsh = (sunUpSh > 0.5) ? sunDir : moonDir;
-        cloudOcc = lerp(cloudOcc, lightCloudShadow(xzPhys, Lsh), saturate(cloudShadow));
+        // (#2727帧率) 云影预烘焙: 每帧 1024² XZ 域重算 (与逐像素路径同刷新
+        // 率 — 云影随 t8 活场/太阳实时), 水面像素 1 次采样替代 8×fbm;
+        // 云影半影公里级 = 80m/texel 双线性视觉等价
+        if (shadowTexOn > 0.5) {
+            float sh = cloudShadowTex.Sample(
+                samp, (xzPhys + 40960.0) / 81920.0);
+            cloudOcc = lerp(cloudOcc, sh, saturate(cloudShadow));
+        } else {
+            float sunUpSh = smoothstep(-0.14, 0.04, sunDir.y);
+            float3 Lsh = (sunUpSh > 0.5) ? sunDir : moonDir;
+            cloudOcc = lerp(cloudOcc, lightCloudShadow(xzPhys, Lsh),
+                            saturate(cloudShadow));
+        }
     }
 
     float3 V = -rd;
