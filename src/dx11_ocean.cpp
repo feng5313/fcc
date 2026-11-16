@@ -360,9 +360,9 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     // 主管线依赖的残留绑定 → 黑屏/驱动异常 (t6 worley + t7/t8 FFT 位移/法线)
     ID3D11ShaderResourceView* sv610[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv610);
-    ID3D11ShaderResourceView* srv[15] = {};   // #2281 I4: t12=低RT上采样源; t13=#2663 云轨迹场; t14=云影预烘焙(#2727)
-    for (int i = 0; i < nSrv && i < 15; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 15, srv);
+    ID3D11ShaderResourceView* srv[14] = {};   // #2281 I4: t12=低RT上采样源; t13=#2663 云轨迹场
+    for (int i = 0; i < nSrv && i < 14; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 14, srv);
     g_dx11.context->Draw(4, 0);
     ID3D11ShaderResourceView* nullSrv[14] = {};
     g_dx11.context->PSSetShaderResources(0, 14, nullSrv);
@@ -921,7 +921,7 @@ void frame() {
         (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
-    ID3D11ShaderResourceView* srvs[15] = { scenesnap::srv(),
+    ID3D11ShaderResourceView* srvs[14] = { scenesnap::srv(),
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
@@ -939,8 +939,7 @@ void frame() {
                                                    : fxcurvemask::srv(fxcurvemask::Slot::Ripple),   // t10 岸距离场 (#10150; 极端缺失时mask占位=近岸保守降级)
                                           deformSrv,   // t11 布料变形场 (#2191)
                                           nullptr,     // t12 保留 (ps_ocean_up 专用槽)
-                                          dx11sky::cloudTrailSrv(),  // t13 云轨迹交互场 (#2663)
-                                          s_shSrv };   // t14 云影预烘焙 (#2727; null=shadowTexOn=0 不访问)
+                                          dx11sky::cloudTrailSrv() };  // t13 云轨迹交互场 (#2663)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
     cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
     cb.partOrig[1] = (float)s_partOY;
@@ -963,43 +962,6 @@ void frame() {
     cb.windVZ = st.cloudWindZ * 10.0f;
     cb.cloudDens = p.cloudDensity;
     cb.morphPhase = dx11sky::morphPhase();   // #2100 演化相位 CPU 积分同步
-    // (#2727帧率) 云影预烘焙: cov>0 相位 BSDFCore 每水面像素调
-    // lightCloudShadow (oceanCloudDensity 8×fbm + trail 注入链) = ocps
-    // 段 0.1-0.2ms 爬升源 → 1024² XZ 域 (±40.96km, 80m/texel) 每帧烘焙
-    // 一次 (~0.05ms), BSDFCore 1 次采样替代。视觉等价: 云影半影尺度
-    // 公里级 (云底高×太阳角), 80m/texel + 双线性远超感知; 每帧重算 =
-    // 云影随 t8 活场/太阳实时 (与逐像素路径同刷新率)。烘焙/RT 失败
-    // 自动退逐像素路径 (shadowTexOn=0)
-    cb.shadowTexOn = 0.0f;
-    cb.lshDir[0] = cb.lshDir[1] = cb.lshDir[2] = 0.0f;
-    if (s_psShadow && cb.cloudShadow > 0.001f && cb.cloudCover > 0.003f) {
-        if (!s_shRtv && g_dx11.device) {
-            D3D11_TEXTURE2D_DESC sd = {};
-            sd.Width = 1024; sd.Height = 1024;
-            sd.MipLevels = 1; sd.ArraySize = 1;
-            sd.Format = DXGI_FORMAT_R16_FLOAT;
-            sd.SampleDesc.Count = 1;
-            sd.Usage = D3D11_USAGE_DEFAULT;
-            sd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            if (SUCCEEDED(g_dx11.device->CreateTexture2D(&sd, nullptr, &s_shTex))) {
-                g_dx11.device->CreateRenderTargetView(s_shTex, nullptr, &s_shRtv);
-                g_dx11.device->CreateShaderResourceView(s_shTex, nullptr, &s_shSrv);
-                if (!s_shRtv || !s_shSrv) {   // 半建失败自清 (退逐像素)
-                    SAFE_RELEASE(s_shRtv); SAFE_RELEASE(s_shSrv);
-                    SAFE_RELEASE(s_shTex);
-                }
-            }
-        }
-        if (s_shRtv && s_shSrv) {
-            // 烘焙 pass: CB 同一份 (云影参数已就绪), t13=trail 场
-            // (samp=s0 同 oceanCloudDensity); srvs[15] 全量传 (t14 本帧
-            // 烘焙端不采样 — shadowTexOn=0)
-            drawQuad(s_shRtv, 1024, 1024, s_psShadow, srvs, 15,
-                     &cb, sizeof(cb), -1, -1, -1, -1);
-            srvs[14] = s_shSrv;   // 回写 (首建帧 srvs 捕获的是 null)
-            cb.shadowTexOn = 1.0f;   // 本帧海面 PS 走预烘焙采样
-        }
-    }
     // r22 (#2180): 网格几何 pass — 虚拟眼固定 (0,camH,0) → 网格原点=世界(0,0);
     // gridOn=网格实际绘制 (全屏入口据此在内圈早退防双算)
     cb.camGridX = 0.0f; cb.camGridZ = 0.0f;
@@ -1129,7 +1091,7 @@ void frame() {
         cbLow.imageDisp[1] *= lsy;
         cbLow.screenSize[0] = (float)s_lowW;
         cbLow.screenSize[1] = (float)s_lowH;
-        drawQuad(s_lowRtv, s_lowW, s_lowH, s_ps, srvs, 15, &cbLow, sizeof(cbLow),
+        drawQuad(s_lowRtv, s_lowW, s_lowH, s_ps, srvs, 14, &cbLow, sizeof(cbLow),
                  lbW > 0 ? lbX : -1, lbW > 0 ? lbY : -1,
                  lbW > 0 ? lbW : -1, lbH > 0 ? lbH : -1);
         if (gridDraw) {
@@ -1141,7 +1103,6 @@ void frame() {
             gc.skyMaskSrv = srvs[9];
             gc.shoreSrv = srvs[10]; gc.deformSrv = srvs[11];
             gc.trailSrv = srvs[13];   // t13 云轨迹场 (#2663)
-            gc.shadowSrv = s_shSrv;   // t14 云影预烘焙 (#2727)
             gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
             gc.w = s_lowW; gc.h = s_lowH;   // 低RT (draw用当前绑定=低RTV)
             gc.rtv = s_lowRtv;              // #2406 目标RT=低RT (DSV随gc.w/h匹配)
@@ -1157,7 +1118,7 @@ void frame() {
         drawQuad(rtv, g_dx11.width, g_dx11.height, s_psUp, upSrvs, 13,
                  &cb, sizeof(cb), sbX, sbY, sbW, sbH);
     } else {
-        drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 15, &cb, sizeof(cb),
+        drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 14, &cb, sizeof(cb),
                  sbX, sbY, sbW, sbH);
 
         // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
@@ -1173,7 +1134,6 @@ void frame() {
             gc.shoreSrv = srvs[10];   // t10 岸距离场 (#10150 岸坡物理)
             gc.deformSrv = srvs[11];  // t11 布料变形场 (#2191)
             gc.trailSrv = srvs[13];   // t13 云轨迹场 (#2663)
-            gc.shadowSrv = s_shSrv;   // t14 云影预烘焙 (#2727)
             gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
             gc.w = g_dx11.width; gc.h = g_dx11.height;
             gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加
@@ -1185,7 +1145,7 @@ void frame() {
     // 复用本帧 CB/srvs 全链; 512² 开销微小; 失败静默 (消费端见 null 回退)
     gpuprof::mark("ocps");    // #2281 细分: 海面PS+网格+上采样
     if (s_psSurface && s_surfRtv && s_surfSrv)
-        drawQuad(s_surfRtv, kSurfMapRes, kSurfMapRes, s_psSurface, srvs, 15,
+        drawQuad(s_surfRtv, kSurfMapRes, kSurfMapRes, s_psSurface, srvs, 14,
                  &cb, sizeof(cb));
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
