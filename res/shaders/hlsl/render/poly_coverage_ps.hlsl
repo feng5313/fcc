@@ -44,6 +44,8 @@ float4 main(PS_IN i) : SV_Target {
             : (hInt(v1) - hInt(v0)) / dv;
         cov += d * h * avg;
     }
-    // 绕组累积∈[0,1]; 数值噪声防护(与CPU版u8量化+clamp等价)
-    return float4(saturate(cov), 0.0, 0.0, 1.0);
+    // 绕组累积: 内部|winding|=1(任意绕向), 外部=0; abs使逆时针多边形
+    // (用户反向绘制/图层镜像翻转)与顺时针同语义 — saturate(负)=空mask bug。
+    // 数值噪声防护(与CPU版u8量化+clamp等价)
+    return float4(saturate(abs(cov)), 0.0, 0.0, 1.0);
 }

@@ -69,6 +69,26 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip);
 // 不一致属原实现缺陷)。curve层inverted取反。返回INVALID_TEX=无范围;
 // 调用方负责destroyTexture。
 render::TexHandle buildRangeMaskRT(EditorContext& ctx);
+// (#2749) 显式线框/蒙版图层集(可多个)的并集RT: R8画布空间, 255=生效;
+// INVALID_TEX=不限制范围。变换感知(与buildRangeMaskRT同口径)。调用方负责destroyTexture。
+render::TexHandle buildMaskUnionRT(EditorContext& ctx, const std::vector<Layer*>& layers);
+// (#2749) 按调色数据的链接(adjust.maskLinks)解析并集; 无链接=INVALID_TEX(不限范围)
+render::TexHandle buildAdjustMaskRT(EditorContext& ctx, const EditorAdjustData& a);
+// 层像素uv→画布uv 的 clip 采样矩阵(与applyEraseClipPass的mvp同构造; 调色范围合成用)
+void buildLayerCanvasClipMVP(render::Mat4& mvp, const Layer* l, int canvasW, int canvasH);
+// (#2749 看图侧) 数据版: 缓存图层只有 w/h/offX/offY(无 scale/rotation)
+void buildLayerCanvasClipMVPFromRect(render::Mat4& mvp, int w, int h,
+                                     int offX, int offY, int canvasW, int canvasH);
+// (#2749 看图侧) 缓存原始数据版并集: mask=1字节/像素强度(eraseMask), off=画布像素左上角,
+// inverted=反相(curve层); INVALID_TEX=无范围。调用方负责destroyTexture。
+struct MaskRefData {
+    int w = 0, h = 0;
+    int offX = 0, offY = 0;
+    bool inverted = false;
+    const std::vector<uint8_t>* mask = nullptr;
+};
+render::TexHandle buildMaskUnionRTFromData(int canvasW, int canvasH,
+                                           const std::vector<MaskRefData>& refs);
 // 画布空间有效裁剪RT = 选区 ∩ 范围蒙版(GPU三pass交集: min=1-max(1-a,1-b));
 // 单通道R8, 画布空间, 255=生效。INVALID_TEX=无限制; 调用方负责destroyTexture。
 render::TexHandle buildCanvasClipRT(EditorContext& ctx);

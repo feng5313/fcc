@@ -111,6 +111,10 @@ struct FcpLayerInfo {
     std::string fccType;      // normal|mask|curve|curve-text
     std::string curves;       // 序列化锚点（curve图层）
     std::string adjustStr;    // 序列化调色参数（调光调色/滤镜/美颜, 需求#2746: 图层数据持久化）
+    uint32_t layerId = 0;     // (#2749) 图层稳定身份(histId) — 调色范围链接锚点
+    std::string adjustMaskStr;// (#2749) 序列化范围链接 "id,id"（线框/蒙版图层histId）
+    std::vector<uint32_t> maskLinks; // (#2749) 解析后的范围链接（读路径填充）
+    bool inverted = false;    // (#2749) mask/curve层反相(fcc_mask_invert)
     float opacity = 1.f;
     bool visible = true;
     bool locked = false;
@@ -224,6 +228,10 @@ struct FcpLayerRaw {
     bool isAnimationFrame = false;
     std::vector<uint8_t> rgba;  // 原始像素(未应用效果)
     FcpAdjustVals adj;          // 未应用的调色参数数值
+    std::vector<uint32_t> maskLinks;   // (#2749) 调色范围链接(线框/蒙版图层histId)
+    std::vector<uint8_t> eraseMask;    // (#2749) mask/curve层蒙版(1字节/像素), 供范围GPU合成
+    bool inverted = false;             // (#2749) curve层反相(mask取反)
+    uint32_t layerId = 0;              // (#2749) 图层身份(histId), 链接解析用
 };
 
 struct FcpLayerSet {

@@ -238,6 +238,13 @@ void editorExitCurveMode() {
 }
 
 
+// 从curve图层锚点重建eraseMask(正相并集/反相挖孔)与编辑选区。
+// (#2749风主令#13485) 原消费点在handleCanvasInteraction的inBlockedPanel短路之后,
+// 面板操作(图层编辑滑条/翻转按钮)期间鼠标在面板上→短路return→蒙版永不重建,
+// 调色范围停旧位(鼠标移回画布才恢复)。抽出为独立函数, 由syncOverlayFromCurveLayers
+// 末尾即时调用(面板路径同帧生效), 画布锚点拖动路径仍走原s_curveMaskDirty消费点。
+static void rebuildCurveMasksFromAnchors();
+
 // 从curve图层重建overlay曲线(用于合并/undo/redo后同步)
 static void syncOverlayFromCurveLayers(){
     auto&ctx=editorCtx();
@@ -263,6 +270,94 @@ static void syncOverlayFromCurveLayers(){
     s_lastTotalCurves=visCurveTotal;
     s_curveMaskDirty=true;
     g_overlay.resetInteraction();
+    // (#2749) 锚点已变: 即时重建蒙版+选区(不再等画布侧消费, 面板操作同帧生效)
+    s_curveMaskDirty=false;
+    rebuildCurveMasksFromAnchors();
+}
+
+// (#2749) 锚点→eraseMask(正相并集/反相挖孔, 面积大→小嵌套)+编辑选区重建。
+// 跳过文字mask图层(其eraseMask由renderTextToMask直接写入)。
+static void rebuildCurveMasksFromAnchors(){
+    auto&ctx=editorCtx();
+    std::vector<Layer*> curveLayers;
+    for(auto&lyr:ctx.layers){
+        if(lyr&&lyr->isCurveLayer)curveLayers.push_back(lyr.get());
+    }
+    for(auto*cl:curveLayers){
+        if(!cl->visible)continue;
+        if(cl->isTextMask)continue; // 文字mask图层不参与曲线mask重建
+        if(cl->eraseMask.size()!=(size_t)ctx.canvasW*ctx.canvasH){
+            cl->initEraseMask();
+        }
+        std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
+        struct CurveMaskInfo {
+            std::vector<float> flat;
+            bool isRect;
+            bool isInverted;
+            int area;
+        };
+        std::vector<CurveMaskInfo> infos;
+        for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
+            const auto&curvePts=cl->curveAnchors[ci];
+            if(curvePts.size()<3)continue;
+            bool isRect=(ci<cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
+            bool isInverted=(ci<cl->curveInverted.size())?cl->curveInverted[ci]:false;
+            std::vector<ImVec2> anchors;
+            anchors.reserve(curvePts.size());
+            for(const auto&pt:curvePts)anchors.push_back({pt.x,pt.y});
+            std::vector<ImVec2> sampled=sampleClosedCurve(anchors,8,isRect);
+            std::vector<float> flat;
+            flat.reserve(sampled.size()*2);
+            for(const auto&pt:sampled){
+                flat.push_back(pt.x*ctx.canvasW);
+                flat.push_back(pt.y*ctx.canvasH);
+            }
+            float minX=1e9f,minY=1e9f,maxX=-1e9f,maxY=-1e9f;
+            for(const auto&pt:sampled){
+                minX=std::min(minX,pt.x); minY=std::min(minY,pt.y);
+                maxX=std::max(maxX,pt.x); maxY=std::max(maxY,pt.y);
+            }
+            int area=(int)((maxX-minX)*(maxY-minY)*ctx.canvasW*ctx.canvasH);
+            infos.push_back({std::move(flat),isRect,isInverted,area});
+        }
+        std::sort(infos.begin(),infos.end(),
+            [](const CurveMaskInfo&a,const CurveMaskInfo&b){return a.area>b.area;});
+        for(const auto&info:infos){
+            Selection tmp;
+            selectLasso(tmp,ctx.canvasW,ctx.canvasH,info.flat,ctx.selectionFeather);
+            if(tmp.hasSelection()){
+                if(!info.isInverted){
+                    for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
+                        cl->eraseMask[si]=(uint8_t)std::max(cl->eraseMask[si],tmp.mask[si]);
+                    }
+                } else {
+                    for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
+                        int cur=cl->eraseMask[si];
+                        int sub=tmp.mask[si];
+                        cl->eraseMask[si]=(uint8_t)(cur*(255-sub)/255);
+                    }
+                }
+            }
+        }
+        cl->texDirty=true;
+        cl->maskTexDirty=true;  // GPU erase blend需要新mask纹理
+        cl->markFullChange();
+        cl->invalidateMaskDirtyRect();
+    }
+    // 重建编辑选区: 按图层顺序处理(下→上), 上层优先覆盖; 图层级inverted取反
+    ctx.selection.reset(ctx.canvasW,ctx.canvasH);
+    bool anySel=false;
+    for(auto*cl:curveLayers){
+        if(!cl->visible||!cl->hasEraseMask())continue;
+        for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
+            uint8_t m=cl->eraseMask[si];
+            if(cl->inverted) m=255-m;
+            ctx.selection.mask[si]=m;
+            if(m>0)anySel=true;
+        }
+    }
+    ctx.selection.isEmpty=!anySel;
+    ++ctx.selection.version;
 }
 
 static bool s_frameBuilt=false;
@@ -1989,6 +2084,7 @@ struct AdjLayerState {
     int w = 0, h = 0;
     EditorAdjustData prev;
     bool prevInit = false;
+    uint64_t prevRangeSig = 0;  // (#2749) 范围签名(链接层身份+蒙版内容代数)
     bool gpuDirty = false;   // GPU调色纹理已改, pixels需回读同步
 };
 static std::unordered_map<const Layer*, AdjLayerState> s_adjStates;
@@ -2196,16 +2292,23 @@ void editorFlipCanvasH(){
 
 // ── 烘焙辅助 (需求#2734-6: 多图层) ──
 // 确保共用临时纹理尺寸匹配(不符时重建)
+// tempC(#2749): 调色范围合成的目的地(基线⊕管线结果按线框/蒙版并集 lerp),
+// 与 base/filtered 分离避免读写同纹理(DX11 hazard)。
+static render::TexHandle s_adjTempTexC = render::INVALID_TEX;
 static bool ensureAdjTemps(int w, int h) {
     if (!render::g_backend) return false;
     if (s_adjTempTexA != render::INVALID_TEX && s_adjTempTexB != render::INVALID_TEX &&
+        s_adjTempTexC != render::INVALID_TEX &&
         s_adjTempW == w && s_adjTempH == h) return true;
     if (s_adjTempTexA != render::INVALID_TEX) render::g_backend->destroyTexture(s_adjTempTexA);
     if (s_adjTempTexB != render::INVALID_TEX) render::g_backend->destroyTexture(s_adjTempTexB);
+    if (s_adjTempTexC != render::INVALID_TEX) render::g_backend->destroyTexture(s_adjTempTexC);
     s_adjTempTexA = render::g_backend->createStagingTexture(w, h);
     s_adjTempTexB = render::g_backend->createStagingTexture(w, h);
+    s_adjTempTexC = render::g_backend->createStagingTexture(w, h);
     s_adjTempW = w; s_adjTempH = h;
-    return s_adjTempTexA != render::INVALID_TEX && s_adjTempTexB != render::INVALID_TEX;
+    return s_adjTempTexA != render::INVALID_TEX && s_adjTempTexB != render::INVALID_TEX &&
+           s_adjTempTexC != render::INVALID_TEX;
 }
 // 烘焙源: 图层基线有效且pixels未被直接修改(texDirty) → 基线纹理;
 // 否则用pixels上传tempA (与预览管线一致, 只烘焙对应组、不重复其他组效果)
@@ -2219,12 +2322,34 @@ static render::TexHandle bakeSrcTex(Layer* l) {
     return src;
 }
 
+
+// (#2749) 选中含线框/蒙版图层时把它们记为未应用调色参数的范围链接(并集);
+// 无此类选中 → 清空(不限制范围)。实现见 EditorContext::syncAdjustMaskLinks。
+static void syncAdjustLinksFromSelection(EditorContext& ctx, const std::vector<Layer*>& targets){
+    ctx.syncAdjustMaskLinks(targets);
+}
+
+// (#2749) 调色范围合成辅助: adjust.maskLinks 非空时, 管线结果(filtered)只作用于
+// 链接的线框/蒙版图层的并集内(画布空间蒙版), 范围外保持基线(baseTex)。
+// 返回: 0=无范围限制(filtered 即最终结果), 1=已合成到 dst, -1=GPU未就绪(下帧重试)
+static int blendAdjustInRange(EditorContext& ctx, Layer* l, render::TexHandle dst,
+                              render::TexHandle baseTex, render::TexHandle filteredTex) {
+    if (!l->adjust.hasLinks()) return 0;
+    render::TexHandle maskRT = buildAdjustMaskRT(ctx, l->adjust);
+    if (maskRT == render::INVALID_TEX) return 0;   // 链接图层已不存在: 不限范围
+    render::Mat4 mvp;
+    buildLayerCanvasClipMVP(mvp, l, ctx.canvasW, ctx.canvasH);
+    bool ok = render::g_backend->adjustMaskBlendPass(dst, baseTex, filteredTex, maskRT, &mvp);
+    render::g_backend->destroyTexture(maskRT);
+    return ok ? 1 : -1;
+}
 // 滤镜"应用"按钮 (需求#2734-6): 选中未锁定像素图层的滤镜效果经GPU烘焙到各自像素,
 // 滤镜参数恢复默认。调光调色/美颜保持非破坏性(参数不动); 烘焙pass调光调色置零。
 void editorBakeFilters(){
     auto&ctx=editorCtx();
     auto targets=ctx.collectPaintTargets();
     if(targets.empty()){ g_viewer.showToast(_("请先选中像素图层")); return; }
+    syncAdjustLinksFromSelection(ctx,targets);   // (#2749) 选中线框/蒙版=限定烘焙范围
     bool any=false;
     for(Layer*bg:targets){
         if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
@@ -2235,7 +2360,8 @@ void editorBakeFilters(){
             a.vignette_amount>0.001f||a.film_amount>0.001f||a.vintage_amount>0.001f;
         if(!hasFx) continue;   // 该层无滤镜变更: 跳过
         if(!ensureAdjTemps(w,h)){ g_viewer.showToast(_("滤镜应用失败: GPU资源不足")); return; }
-        render::TexHandle src=bakeSrcTex(bg);
+        render::TexHandle baseTex=bakeSrcTex(bg);
+        render::TexHandle src=baseTex;
         if(hasBlur){
             render::g_backend->applyBlurPass(src,s_adjTempTexB,w,h,a.blur_radius,0);
             render::g_backend->applyBlurPass(s_adjTempTexB,s_adjTempTexA,w,h,a.blur_radius,1);
@@ -2249,10 +2375,14 @@ void editorBakeFilters(){
         ap.scratchSeed=a.scratch_seed;
         ap.imgW=(float)w; ap.imgH=(float)h;
         render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
-        render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
+        // (#2749) 有范围链接: 效果只烘进线框/蒙版并集内, 范围外保持原像素
+        int bl=blendAdjustInRange(ctx,bg,s_adjTempTexC,baseTex,s_adjTempTexB);
+        if(bl<0){ g_viewer.showToast(_("滤镜应用失败: 范围合成着色器未就绪，请重试")); return; }
+        render::g_backend->readbackTexture(bl==1?s_adjTempTexC:s_adjTempTexB,bg->pixels.data(),0,0,w,h);
         a.blur_radius=0; a.sharpen_amount=0; a.noise_amount=0;
         a.vignette_amount=0; a.vignette_size=1;
         a.film_amount=0; a.vintage_amount=0;
+        if(a.isDefault())a.maskLinks.clear();   // 参数全烘焙: 范围链接不再需要
         a.hasData=!a.isDefault();
         invalidateAdjustBaseline(bg);
         bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
@@ -2271,6 +2401,7 @@ void editorBakeTone(){
     auto&ctx=editorCtx();
     auto targets=ctx.collectPaintTargets();
     if(targets.empty()){ g_viewer.showToast(_("请先选中像素图层")); return; }
+    syncAdjustLinksFromSelection(ctx,targets);   // (#2749) 选中线框/蒙版=限定烘焙范围
     bool any=false;
     for(Layer*bg:targets){
         if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
@@ -2283,21 +2414,24 @@ void editorBakeTone(){
             a.cb_temp!=0||a.cb_tint!=0;
         if(!hasTone) continue;
         if(!ensureAdjTemps(w,h)){ g_viewer.showToast(_("调光调色应用失败: GPU资源不足")); return; }
-        render::TexHandle src=bakeSrcTex(bg);
+        render::TexHandle baseTex=bakeSrcTex(bg);
         render::Backend::AdjustParams ap={};
         ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
         ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
         ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
         ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
         ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
-        ap.imgW=(float)w; ap.imgH=(float)h;
-        render::g_backend->applyAdjustments(src,s_adjTempTexB,w,h,ap);
-        render::g_backend->readbackTexture(s_adjTempTexB,bg->pixels.data(),0,0,w,h);
+        render::g_backend->applyAdjustments(baseTex,s_adjTempTexB,w,h,ap);
+        // (#2749) 有范围链接: 效果只烘进线框/蒙版并集内, 范围外保持原像素
+        int bl=blendAdjustInRange(ctx,bg,s_adjTempTexC,baseTex,s_adjTempTexB);
+        if(bl<0){ g_viewer.showToast(_("调光调色应用失败: 范围合成着色器未就绪，请重试")); return; }
+        render::g_backend->readbackTexture(bl==1?s_adjTempTexC:s_adjTempTexB,bg->pixels.data(),0,0,w,h);
         a.hdr_exposure=0; a.hdr_highlight=0; a.hdr_shadow=0;
         a.bc_brightness=0; a.bc_contrast=0;
         a.hsl_hue=0; a.hsl_saturation=0; a.hsl_lightness=0;
         a.levels_black=0; a.levels_white=255; a.levels_gamma=1.0f;
         a.cb_temp=0; a.cb_tint=0;
+        if(a.isDefault())a.maskLinks.clear();   // 参数全烘焙: 范围链接不再需要
         a.hasData=!a.isDefault();
         invalidateAdjustBaseline(bg);
         bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
@@ -2316,6 +2450,7 @@ void editorBakeBeauty(){
     auto&ctx=editorCtx();
     auto targets=ctx.collectPaintTargets();
     if(targets.empty()){ g_viewer.showToast(_("请先选中像素图层")); return; }
+    syncAdjustLinksFromSelection(ctx,targets);   // (#2749) 选中线框/蒙版=限定烘焙范围
     bool any=false;
     for(Layer*bg:targets){
         if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
@@ -2325,7 +2460,8 @@ void editorBakeBeauty(){
             a.beauty_redden>0.001f||a.beauty_sharpen>0.001f||a.beauty_eye_brighten>0.001f;
         if(!hasFx) continue;
         if(!ensureAdjTemps(w,h)){ g_viewer.showToast(_("美颜应用失败: GPU资源不足")); return; }
-        render::TexHandle src=bakeSrcTex(bg);
+        render::TexHandle baseTex=bakeSrcTex(bg);
+        render::TexHandle src=baseTex;
         if(a.beauty_smooth>0.001f){
             render::g_backend->applyBeautySmooth(src,s_adjTempTexB,w,h,a.beauty_smooth);
             src=s_adjTempTexB;
@@ -2339,9 +2475,14 @@ void editorBakeBeauty(){
         bp.imgW=(float)w; bp.imgH=(float)h;
         render::TexHandle dst=(src==s_adjTempTexB)?s_adjTempTexA:s_adjTempTexB;
         render::g_backend->applyBeautyAdjust(src,dst,w,h,bp);
-        render::g_backend->readbackTexture(dst,bg->pixels.data(),0,0,w,h);
+
+        // (#2749) 有范围链接: 效果只烘进线框/蒙版并集内, 范围外保持原像素
+        int bl=blendAdjustInRange(ctx,bg,s_adjTempTexC,baseTex,dst);
+        if(bl<0){ g_viewer.showToast(_("美颜应用失败: 范围合成着色器未就绪，请重试")); return; }
+        render::g_backend->readbackTexture(bl==1?s_adjTempTexC:dst,bg->pixels.data(),0,0,w,h);
         a.beauty_smooth=0; a.beauty_whiten=0; a.beauty_redden=0;
         a.beauty_sharpen=0; a.beauty_eye_brighten=0;
+        if(a.isDefault())a.maskLinks.clear();   // 参数全烘焙: 范围链接不再需要
         a.hasData=!a.isDefault();
         invalidateAdjustBaseline(bg);
         bg->texDirty=true; bg->markFullChange(); bg->invalidateDirtyRect();
@@ -2820,6 +2961,20 @@ static void renderInlinePanels(){
         if(!adjTargets.empty()){
             ctx.adjustData=adjTargets[0]->adjust;
             auto applyAdj=[&](){
+                // (#2749) 修改范围来源 = 当前选中的线框/蒙版图层(可多个, 并集);
+                // 无此类选中 → 不限制范围。链接随图层数据落盘(fcc_adjust_mask)
+                if(!ctx.adjustData.isDefault()){
+                    std::vector<uint32_t> links;
+                    for(int i:ctx.getSelectedIndices()){
+                        if(i<0||i>=(int)ctx.layers.size())continue;
+                        Layer*ml=ctx.layers[i].get();
+                        if(ml&&(ml->isMaskLayer||ml->isCurveLayer)&&ml->histId)
+                            links.push_back(ml->histId);
+                    }
+                    ctx.adjustData.maskLinks=links;
+                } else {
+                    ctx.adjustData.maskLinks.clear();   // 参数全默认: 无范围语义
+                }
                 for(Layer*tl:adjTargets){
                     tl->adjust=ctx.adjustData;
                     tl->adjust.hasData=!ctx.adjustData.isDefault();
@@ -4394,19 +4549,27 @@ static void renderRightPanel(){
         ImGui::SameLine(0,2);
         // 删除图层: 锁定图层不可删除; 未锁定视为普通图层可删除(原图不再默认锁定)
         Layer* delL=ctx.activeLayer();
+        // 删除图层: 锁定图层不可删除; 未锁定视为普通图层可删除(原图不再默认锁定)
         if(ctx.layers.size()>1&&delL&&!delL->locked){if(iconBtn(EDI_Delete,_("删除图层"),bw)){
-            // 删除curve图层时同步删除贝塞尔曲线
-            Layer* dl=ctx.activeLayer();
-            if(dl&&dl->isCurveLayer){
-                if(g_overlay.activeCurveOverride){
-                    g_overlay.activeCurveOverride->clear();
-                    g_overlay.resetInteraction();
+            // (#2749) 线框/蒙版图层被未应用调色参数链接 → 拒绝删除并提示(风主令#13470)
+            if(ctx.layerLinkedByAdjust(ctx.activeLayerIdx)){
+                char tmsg[256];
+                snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法删除"),delL->name.c_str());
+                g_viewer.showToast(tmsg);
+                dbgPrint("[editor#2749] 删除被拒: %s 被调色范围链接\n",delL->name.c_str());
+            } else {
+                // curve图层删除: 清除overlay活动曲线引用 + 重建选区(mask来源图层消失)
+                if(delL->isCurveLayer){
+                    g_overlay.activeCurveOverride=nullptr;
+                    ctx.selection.clear();
+                    s_curveMaskDirty=true;
                 }
-                ctx.selection.clear();
+                // (#2678) 笔画回读冲刷: deleteLayer释放层纹理会作废在飞回读buffer
+                editorFlushPendingStrokeReadbacks();
+                ctx.deleteLayer(ctx.activeLayerIdx);
+                pushHistorySnapshot();   // 需求#2734-11: 结构变化入历史
+                dbgPrint("[editor#2278] 删除图层: %s\n",delL->name.c_str());
             }
-            editorFlushPendingStrokeReadbacks(); // (#2678) 待删图层在飞笔迹先落地, undo快照含最后一笔
-            ctx.deleteLayer(ctx.activeLayerIdx);
-            pushHistorySnapshot();
         }}
         ImGui::PopID();
     }
@@ -5330,7 +5493,17 @@ static void handleCanvasInteraction(){
                         bool wasVisible=ctx.layers[ri]->visible;
                         // (#2745) 走统一删除入口: 多选索引fixup+活动层修正+sanitize
                         // (旧实现直接 erase → 多选集合残留旧索引 = "复制之前选过的图层"主因)
-                        ctx.deleteLayer(ri);
+                        // (#2749) 被未应用调色范围链接的线框图层拒绝删除: toast + overlay曲线复原
+                        bool linked=ctx.layerLinkedByAdjust(ri);
+                        if(!ctx.deleteLayer(ri)){
+                            char tmsg[256];
+                            snprintf(tmsg,sizeof tmsg,
+                                linked?_("已关联图层%s，无法删除"):_("该图层已锁定，无法删除"),
+                                ctx.layers[ri]->name.c_str());
+                            g_viewer.showToast(tmsg);
+                            syncOverlayFromCurveLayers();   // 曲线写回overlay, 数量重新一致
+                            break;
+                        }
                         if(wasVisible)toRemove--;
                     } else {
                         ctx.layers[ri]->curveAnchors.pop_back();
@@ -5541,101 +5714,11 @@ static void handleCanvasInteraction(){
             }
         }
         
-        // 只在mask脏时才重新生成 (性能关键: selectLasso是逐像素O(W*H))
+        // 只在mask脏时才重新生成 (锚点→eraseMask+编辑选区, 实现见
+        // rebuildCurveMasksFromAnchors; 画布锚点拖动路径经此消费)
         if(s_curveMaskDirty&&!g_overlay.isDrawing){
             s_curveMaskDirty=false;
-            
-            // 1. 从curve图层锚点重新生成mask
-            // 正相曲线: 并集(OR取最大值); 反相曲线: 差集(从mask中减去)
-            // 跳过文字mask图层(isTextMask): 其eraseMask由renderTextToMask直接写入, 不可覆盖
-            for(auto*cl:curveLayers){
-                if(!cl->visible)continue;
-                if(cl->isTextMask)continue; // 文字mask图层不参与曲线mask重建
-                if(cl->eraseMask.size()!=(size_t)ctx.canvasW*ctx.canvasH){
-                    cl->initEraseMask();
-                }
-                // 先清零mask
-                std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
-                // 嵌套mask生成: 按面积从大到小处理曲线(外→内), 正相并集/反相差集交替
-                // 这样外层曲线先建立基础mask, 内层曲线依次挖孔/补丁
-                struct CurveMaskInfo {
-                    std::vector<float> flat;  // 光栅化用的flat坐标
-                    bool isRect;
-                    bool isInverted;
-                    int area;  // 像素数(面积)
-                };
-                std::vector<CurveMaskInfo> infos;
-                for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
-                    const auto&curvePts=cl->curveAnchors[ci];
-                    if(curvePts.size()<3)continue;
-                    bool isRect=(ci<cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
-                    bool isInverted=(ci<cl->curveInverted.size())?cl->curveInverted[ci]:false;
-                    std::vector<ImVec2> anchors;
-                    anchors.reserve(curvePts.size());
-                    for(const auto&pt:curvePts)anchors.push_back({pt.x,pt.y});
-                    std::vector<ImVec2> sampled=sampleClosedCurve(anchors,8,isRect);
-                    std::vector<float> flat;
-                    flat.reserve(sampled.size()*2);
-                    for(const auto&pt:sampled){
-                        flat.push_back(pt.x*ctx.canvasW);
-                        flat.push_back(pt.y*ctx.canvasH);
-                    }
-                    // 预计算面积: 用bounding box面积近似(避免逐像素count开销)
-                    float minX=1e9f,minY=1e9f,maxX=-1e9f,maxY=-1e9f;
-                    for(const auto&pt:sampled){
-                        minX=std::min(minX,pt.x); minY=std::min(minY,pt.y);
-                        maxX=std::max(maxX,pt.x); maxY=std::max(maxY,pt.y);
-                    }
-                    int area=(int)((maxX-minX)*(maxY-minY)*ctx.canvasW*ctx.canvasH);
-                    infos.push_back({std::move(flat),isRect,isInverted,area});
-                }
-                // 按面积从大到小排序(外层先处理)
-                std::sort(infos.begin(),infos.end(),
-                    [](const CurveMaskInfo&a,const CurveMaskInfo&b){return a.area>b.area;});
-                // 依次应用: 正相并集, 反相差集
-                for(const auto&info:infos){
-                    Selection tmp;
-                    selectLasso(tmp,ctx.canvasW,ctx.canvasH,info.flat,ctx.selectionFeather);
-                    if(tmp.hasSelection()){
-                        if(!info.isInverted){
-                            // 正相: 并集(取最大值) — 添加/补丁
-                            for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
-                                cl->eraseMask[si]=(uint8_t)std::max(cl->eraseMask[si],tmp.mask[si]);
-                            }
-                        } else {
-                            // 反相: 差集 — 挖孔
-                            for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
-                                int cur=cl->eraseMask[si];
-                                int sub=tmp.mask[si];
-                                cl->eraseMask[si]=(uint8_t)(cur*(255-sub)/255);
-                            }
-                        }
-                    }
-                }
-                cl->texDirty=true;
-                cl->maskTexDirty=true;  // GPU erase blend需要新mask纹理
-                cl->markFullChange(); // undo增量: mask全量重建
-                cl->invalidateMaskDirtyRect(); // 全量上传(非局部)
-            }
-
-            // 2. 重建编辑选区: 按图层顺序处理(下→上), 上层优先覆盖
-            // 图层级inverted: mask取反(255-m), 覆盖下方选区
-            // (per-curve的反相已在eraseMask生成时处理, 此处只处理图层级inverted)
-            ctx.selection.reset(ctx.canvasW,ctx.canvasH);
-            bool anySel=false;
-            // 从下到上遍历curve图层: 后处理的(上层)覆盖先处理的(下层)
-            for(auto*cl:curveLayers){
-                if(!cl->visible||!cl->hasEraseMask())continue;
-                for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
-                    uint8_t m=cl->eraseMask[si];
-                    if(cl->inverted) m=255-m; // 图层级反选: mask取反
-                    // 上层优先: 直接覆盖(非取max)
-                    ctx.selection.mask[si]=m;
-                    if(m>0)anySel=true;
-                }
-            }
-            ctx.selection.isEmpty=!anySel;
-            ++ctx.selection.version; // GPU选区纹理需要更新
+            rebuildCurveMasksFromAnchors();
         }
         
         // 曲线全部清空的过渡帧(上帧还有曲线): 清除曲线派生选区一次。
@@ -6387,6 +6470,24 @@ void editorPreRenderAdjust(){
             render::g_backend->updateTextureSubData(st.baseTex,st.baseSnapshot.data(),0,0,w,h);
             st.prevInit=false;
         }
+        // (#2749) 范围签名: 链接层身份×变换×反相×蒙版内容代数 — 关联线框/蒙版
+        // 移动/缩放/旋转/编辑时实时重渲效果范围
+        uint64_t rangeSig = 0;
+        if (a.hasLinks()) {
+            auto hashf = [](uint64_t& s, float f) {
+                uint32_t b; std::memcpy(&b, &f, 4);
+                s = (s ^ b) * 1099511628211ull;
+            };
+            for (Layer* ml : ctx.resolveAdjustMaskLayers(a)) {
+                if (ml->maskTexDirty) ml->uploadMaskTexture();   // 消费最新内容, 代数即时
+                uint64_t s = (uint64_t)ml->histId * 0x9E3779B97F4A7C15ull;
+                hashf(s, ml->offsetX); hashf(s, ml->offsetY);
+                hashf(s, ml->scaleX); hashf(s, ml->scaleY);
+                hashf(s, ml->rotation);
+                if (ml->inverted) s ^= 0x51ED270B;
+                rangeSig = (rangeSig ^ s) * 1099511628211ull + (uint64_t)ml->maskRev + 1;
+            }
+        }
         // 检测参数是否变化
         bool changed=!st.prevInit;
         if(!changed){
@@ -6403,6 +6504,10 @@ void editorPreRenderAdjust(){
                 a.beauty_smooth!=p.beauty_smooth||a.beauty_whiten!=p.beauty_whiten||
                 a.beauty_redden!=p.beauty_redden||a.beauty_sharpen!=p.beauty_sharpen||
                 a.beauty_eye_brighten!=p.beauty_eye_brighten;
+            // (#2749) 范围链接变化(增/删线框蒙版)也必须重渲, 否则GPU纹理残留旧范围结果
+            if(!changed) changed = a.maskLinks != p.maskLinks;
+            // (#2749) 关联蒙版内容变化(移动/编辑线框、涂抹蒙版)实时重渲范围
+            if(!changed) changed = st.prevRangeSig != rangeSig;
         }
         // texDirty(上传会覆盖GPU纹理)时必须重新调色
         if(bg->texDirty) changed=true;
@@ -6441,18 +6546,21 @@ void editorPreRenderAdjust(){
             return ap;
         };
         // GPU调色pipeline: 1.可选模糊 2.调色 3/4.美颜磨皮+调色 → bgTex
+        // (#2749) 有范围链接(线框/蒙版并集)时管线结果先落tempC, 再与基线按并集合成到bgTex
+        bool useMask=a.hasLinks() && !ctx.resolveAdjustMaskLayers(a).empty();
         render::TexHandle src=st.baseTex;
         if(hasBlur){
             render::g_backend->applyBlurPass(st.baseTex,s_adjTempTexA,w,h,a.blur_radius,0);
             render::g_backend->applyBlurPass(s_adjTempTexA,s_adjTempTexB,w,h,a.blur_radius,1);
             src=s_adjTempTexB;
         }
-        render::TexHandle adjustDst=hasBeauty?s_adjTempTexA:bgTex;
+        render::TexHandle adjustDst=hasBeauty?s_adjTempTexA:(useMask?s_adjTempTexC:bgTex);
         render::g_backend->applyAdjustments(src,adjustDst,w,h,fillAdjustParams());
+        render::TexHandle result=adjustDst;
         if(hasBeauty){
-            render::TexHandle beautySrc=s_adjTempTexA;
+            render::TexHandle beautySrc=adjustDst;
             if(hasBeautySmooth){
-                render::g_backend->applyBeautySmooth(s_adjTempTexA,s_adjTempTexB,w,h,a.beauty_smooth);
+                render::g_backend->applyBeautySmooth(adjustDst,s_adjTempTexB,w,h,a.beauty_smooth);
                 beautySrc=s_adjTempTexB;
             }
             render::Backend::BeautyParams bp={};
@@ -6462,13 +6570,22 @@ void editorPreRenderAdjust(){
             bp.sharpen=a.beauty_sharpen;
             bp.eyeBrighten=a.beauty_eye_brighten;
             bp.imgW=(float)w; bp.imgH=(float)h;
-            render::g_backend->applyBeautyAdjust(beautySrc,bgTex,w,h,bp);
+            render::g_backend->applyBeautyAdjust(beautySrc,useMask?s_adjTempTexC:bgTex,w,h,bp);
+            result=useMask?s_adjTempTexC:bgTex;
+        }
+        if(useMask){
+            int bl=blendAdjustInRange(ctx,bg,bgTex,st.baseTex,result);
+            if(bl<0){ bg->texDirty=true; ctx.markSceneDirtyFull(); continue; }  // PS未就绪: 下帧重跑
+            if(bl==0) render::g_backend->copyTexture(bgTex,result);   // 链接层无蒙版=等效不限范围
+        } else if(result!=bgTex){
+            render::g_backend->copyTexture(bgTex,result);
         }
         bg->texDirty=false;   // GPU已直接写入纹理, 无需重新上传
         bg->invalidateDirtyRect();
         a.hasData=!a.isDefault();
         st.prev=a;
         st.prevInit=true;
+        st.prevRangeSig=rangeSig;   // (#2749) 记录范围签名(蒙版代数)
         st.gpuDirty=true;     // 标记GPU纹理已修改, 需要时回读
         anyRendered=true;
     }

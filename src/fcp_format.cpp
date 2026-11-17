@@ -685,6 +685,24 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.fccType = extractAttr(tag, "fcc_type");
         info.curves = extractAttr(tag, "fcc_curves");
         info.adjustStr = extractAttr(tag, "fcc_adjust");
+        // (#2749) 图层身份(histId)/调色范围链接/线框蒙版反相
+        {
+            auto idAttr = extractAttr(tag, "fcc_layer_id");
+            if (!idAttr.empty())
+                info.layerId = (uint32_t)std::strtoul(idAttr.c_str(), nullptr, 10);
+            info.adjustMaskStr = extractAttr(tag, "fcc_adjust_mask");
+            size_t pos = 0;
+            while (pos < info.adjustMaskStr.size()) {
+                size_t comma = info.adjustMaskStr.find(',', pos);
+                std::string v = info.adjustMaskStr.substr(
+                    pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                uint32_t id = (uint32_t)std::strtoul(v.c_str(), nullptr, 10);
+                if (id) info.maskLinks.push_back(id);
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+            info.inverted = extractAttr(tag, "fcc_mask_invert") == "1";
+        }
         {
             auto op = extractAttr(tag, "opacity");
             if (!op.empty()) info.opacity = (float)std::atof(op.c_str());
@@ -1063,10 +1081,25 @@ void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
     size_t bytes = 0;
     for (const auto& r : layers) {
         bytes += r.rgba.size();
+        bytes += r.eraseMask.size();   // (#2749) 线框/蒙版层蒙版数据
         if (r.adj.any()) {
+            uint64_t linkFp = 0;
+            for (uint32_t id : r.maskLinks) {
+                linkFp ^= (uint64_t)id * 7919ull;
+                linkFp *= 1099511628211ull;
+            }
             fp ^= adjFingerprint(r.adj)
                 ^ (uint64_t)(r.offX * 131071 + r.offY * 7919)
-                ^ (uint64_t)(r.opacity * 255.f) * 104729ull;
+                ^ (uint64_t)(r.opacity * 255.f) * 104729ull
+                ^ linkFp;   // (#2749) 范围链接变化须触发GPU重算
+        }
+        // (#2749) 线框/蒙版层几何与反相纳入指纹(链接并集范围随之变化)
+        if (r.fccType == "mask" || r.fccType == "curve" || r.fccType == "curve-text") {
+            fp ^= (uint64_t)r.layerId * 104729ull
+                ^ (uint64_t)(r.offX * 131071 + r.offY * 7919)
+                ^ (uint64_t)r.eraseMask.size() * 65521ull
+                ^ (r.inverted ? 0x9e3779b97f4a7c15ull : 0ull);
+            fp *= 1099511628211ull;
         }
     }
     set->fp = fp;
@@ -1099,6 +1132,12 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
         r.fccType = l.fccType; r.isAnimationFrame = l.isAnimationFrame;
         r.rgba = std::move(l.rgba);   // 原始像素移入缓存(未应用效果)
         r.adj = parseAdjustStr(l.adjustStr);
+        // (#2749) 调色范围链接 + mask/curve层蒙版数据(看图侧GPU范围合成用)
+        r.maskLinks = l.maskLinks;
+        r.layerId = l.layerId;
+        if (l.fccType == "mask" || l.fccType == "curve" || l.fccType == "curve-text")
+            r.eraseMask = std::move(l.eraseMask);
+        r.inverted = l.inverted;
         raws.push_back(std::move(r));
     }
     cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws));
@@ -1320,6 +1359,10 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 tag += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
                 if (!l.curves.empty()) tag += " fcc_curves=\"" + l.curves + "\"";
                 if (!l.adjustStr.empty()) tag += " fcc_adjust=\"" + l.adjustStr + "\"";
+                // (#2749) 图层身份 + 调色范围链接 + 层反相(线框/蒙版)
+                tag += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";
+                if (!l.adjustMaskStr.empty()) tag += " fcc_adjust_mask=\"" + l.adjustMaskStr + "\"";
+                if (l.inverted) tag += " fcc_mask_invert=\"1\"";
                 char tbuf[96];
                 snprintf(tbuf, sizeof(tbuf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n",
                          l.opacity, l.offX, l.offY);
@@ -1374,8 +1417,11 @@ bool buildFcpEntries(int canvasW, int canvasH,
         stackXml += " fcc_type=\"" + fccType + "\"";
         if (!l.visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
+        stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";   // (#2749)
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
         if (!l.adjustStr.empty()) stackXml += " fcc_adjust=\"" + l.adjustStr + "\"";
+        if (!l.adjustMaskStr.empty()) stackXml += " fcc_adjust_mask=\"" + l.adjustMaskStr + "\"";  // (#2749)
+        if (l.inverted) stackXml += " fcc_mask_invert=\"1\"";   // (#2749) 线框/蒙版层反相
         if (l.isAnimationFrame) {
             // 序列打包失败回退单独编码的动画帧: 保留帧属性
             char fbuf[160];

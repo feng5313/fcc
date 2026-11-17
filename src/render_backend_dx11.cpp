@@ -172,6 +172,7 @@ struct EditorPassBlobs {
     ID3DBlob* filterMiscB = nullptr;  // hlsl/render/filter_misc_ps.hlsl (#2741④)
     ID3DBlob* pasteApplyB = nullptr;  // hlsl/render/paste_apply_ps.hlsl (#2743)
     ID3DBlob* maskCheckerB = nullptr; // hlsl/render/mask_checker_ps.hlsl (#2744)
+    ID3DBlob* maskBlendB = nullptr;   // hlsl/render/adjust_mask_blend_ps.hlsl (#2749)
     void release() {
         if (eraseClipB) eraseClipB->Release();
         if (compositeB) compositeB->Release();
@@ -184,6 +185,7 @@ struct EditorPassBlobs {
         if (filterMiscB) filterMiscB->Release();
         if (pasteApplyB) pasteApplyB->Release();
         if (maskCheckerB) maskCheckerB->Release();
+        if (maskBlendB) maskBlendB->Release();
         *this = EditorPassBlobs{};
     }
 };
@@ -301,6 +303,7 @@ public:
         SAFE_RELEASE(m_eraseClipCB); SAFE_RELEASE(m_compositeCB);
         SAFE_RELEASE(m_maskUnionCB);
         SAFE_RELEASE(m_pasteApplyPS); SAFE_RELEASE(m_pasteApplyCB);   // (#2743)
+        SAFE_RELEASE(m_maskBlendPS); SAFE_RELEASE(m_maskBlendCB);     // (#2749)
         for (int i = 0; i < 16; i++) SAFE_RELEASE(m_compositeBlend[i]);
         for (int i = 0; i < 2; i++) SAFE_RELEASE(m_maskUnionBlend[i]);
         // (#2741) Wave3
@@ -2570,6 +2573,38 @@ public:
         endPaintTarget();
     }
 
+    // ⑤ (#2749) 调色范围合成: dst = lerp(base, filtered, mask强度) — 全屏quad三SRV,
+    // Replace直写(无blend)。mask=画布空间蒙版RT(createMaskTexture产物取.r / RGBA取.a),
+    // mvp=dst(层像素)uv→画布uv采样矩阵(null=直通, 画布对齐层)。dst与base/filtered须为
+    // 不同纹理(读写无竞争)。返回false=shader未就绪(已kick后台编译)/资源失败。
+    bool adjustMaskBlendPass(TexHandle dstRT, TexHandle baseTex, TexHandle filteredTex,
+                             TexHandle maskTex, const Mat4* mvp = nullptr) override {
+        if (!m_maskBlendPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto dit = g_dx11Textures.find(dstRT);
+        auto bit = g_dx11Textures.find(baseTex);
+        auto fit = g_dx11Textures.find(filteredTex);
+        auto mit = g_dx11Textures.find(maskTex);
+        if (dit == g_dx11Textures.end() || !dit->second.tex ||
+            bit == g_dx11Textures.end() || !bit->second.srv ||
+            fit == g_dx11Textures.end() || !fit->second.srv ||
+            mit == g_dx11Textures.end() || !mit->second.srv) return false;
+        struct MaskBlendCB { float p0[4]; float m[16]; };
+        MaskBlendCB cb = {};
+        cb.p0[0] = mvp ? 1.f : 0.f;
+        cb.p0[1] = (float)maskChannelOf(maskTex);
+        if (mvp) memcpy(cb.m, mvp, sizeof(cb.m));
+        else { cb.m[0] = cb.m[5] = cb.m[10] = cb.m[15] = 1.f; }
+        if (!writeCB(&m_maskBlendCB, sizeof(cb), &cb)) return false;
+        if (!beginPaintTarget(dstRT)) return false;
+        drawEditorPassQuad3(m_maskBlendPS, m_maskBlendCB, bit->second.srv,
+                            fit->second.srv, mit->second.srv, nullptr);   // Replace直写
+        endPaintTarget();
+        return true;
+    }
+
     // (#2741①) flood中间buffer: vis(w*h) + span队列ping-pong + state(32B)
     // + staging回读; 按尺寸缓存复用(热重载换shader不影响buffer)。
     void ensureFloodBuffers(int w, int h) {
@@ -3252,6 +3287,9 @@ private:
     // (#2744) 蒙版图层画布表示: 棋盘格×蒙版alpha×0.2 (mesh族VS/IL + 本PS)
     ID3D11PixelShader* m_maskCheckerPS = nullptr;
     ID3D11Buffer* m_maskCheckerCB = nullptr;
+    // (#2749) 调色范围合成: dst=lerp(base,filtered,画布空间蒙版) (全屏quad+本PS)
+    ID3D11PixelShader* m_maskBlendPS = nullptr;
+    ID3D11Buffer* m_maskBlendCB = nullptr;
     ID3D11Buffer* m_floodCB = nullptr;      // flood CS/PS共用CB布局(5 float4)
     ID3D11Buffer* m_floodApplyCB = nullptr; // flood apply PS CB
     ID3D11Buffer* m_floodVis = nullptr;     // w*h uint(claim/vis状态)
@@ -3666,6 +3704,7 @@ public:
         adoptOne(s_editorPassBlobs.polyPsB, &m_polyPS, "polyCoverage");
         adoptOne(s_editorPassBlobs.filterMiscB, &m_filterMiscPS, "filterMisc");
         adoptOne(s_editorPassBlobs.maskCheckerB, &m_maskCheckerPS, "maskChecker");   // (#2744)
+        adoptOne(s_editorPassBlobs.maskBlendB, &m_maskBlendPS, "adjustMaskBlend");   // (#2749)
         s_editorPassBlobs.release();
     }
 
@@ -3856,13 +3895,14 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/poly_coverage_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.polyPsB},
         {"hlsl/render/filter_misc_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.filterMiscB},
         {"hlsl/render/mask_checker_ps.hlsl",   "ps_5_0", &s_editorPassBlobs.maskCheckerB},   // (#2744)
+        {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", &s_editorPassBlobs.maskBlendB},  // (#2749)
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
     std::vector<const char*> names;
-    tasks.reserve(2 + 18);
-    dst.reserve(2 + 18);
-    names.reserve(2 + 18);
+    tasks.reserve(2 + 19);
+    dst.reserve(2 + 19);
+    names.reserve(2 + 19);
     std::string vsSrc, psSrc;
     if (!shaderMgr::getSourceCopy("hlsl/render/vs.hlsl", "render", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/render/ps.hlsl", "render", psSrc)) {
@@ -4505,6 +4545,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/poly_coverage_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/filter_misc_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/mask_checker_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", "render"},   // (#2749)
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
         {"hlsl/backend/capture_compose_vs.hlsl", "vs_5_0", "dx11-capture"},

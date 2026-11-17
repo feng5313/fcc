@@ -43,6 +43,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 // 照片编辑器
 #include "photo_editor/editor_ui.h"
 #include "photo_editor/editor.h"
+#include "photo_editor/editor_paint.h"   // (#2749) 调色范围并集蒙版GPU构建(线框/蒙版图层)
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
@@ -766,6 +767,8 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
     static render::TexHandle s_out = render::INVALID_TEX;
     static int s_outW = 0, s_outH = 0;
     static render::TexHandle s_tmpA = render::INVALID_TEX, s_tmpB = render::INVALID_TEX;
+    // (#2749) base=图层原始像素(范围合成基线), blend=范围合成目的地(与A/B/base互不读写同纹理)
+    static render::TexHandle s_tmpBase = render::INVALID_TEX, s_tmpBlend = render::INVALID_TEX;
     static int s_tmpW = 0, s_tmpH = 0;
     if (s_out == render::INVALID_TEX || s_outW != rtW || s_outH != rtH) {
         if (s_out != render::INVALID_TEX) B->destroyTexture(s_out);
@@ -777,13 +780,19 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
     for (const auto& l : ls.layers) { if (l.w > maxW) maxW = l.w; if (l.h > maxH) maxH = l.h; }
     if (maxW <= 0 || maxH <= 0) { outTex = s_out; return true; }
     if (s_tmpA == render::INVALID_TEX || s_tmpB == render::INVALID_TEX ||
+        s_tmpBase == render::INVALID_TEX || s_tmpBlend == render::INVALID_TEX ||
         s_tmpW < maxW || s_tmpH < maxH) {
         if (s_tmpA != render::INVALID_TEX) B->destroyTexture(s_tmpA);
         if (s_tmpB != render::INVALID_TEX) B->destroyTexture(s_tmpB);
+        if (s_tmpBase != render::INVALID_TEX) B->destroyTexture(s_tmpBase);
+        if (s_tmpBlend != render::INVALID_TEX) B->destroyTexture(s_tmpBlend);
         s_tmpA = B->createStagingTexture(maxW, maxH);
         s_tmpB = B->createStagingTexture(maxW, maxH);
+        s_tmpBase = B->createStagingTexture(maxW, maxH);
+        s_tmpBlend = B->createStagingTexture(maxW, maxH);
         s_tmpW = maxW; s_tmpH = maxH;
-        if (s_tmpA == render::INVALID_TEX || s_tmpB == render::INVALID_TEX) return false;
+        if (s_tmpA == render::INVALID_TEX || s_tmpB == render::INVALID_TEX ||
+            s_tmpBase == render::INVALID_TEX || s_tmpBlend == render::INVALID_TEX) return false;
     }
     // 显示纹理可能被降采样(maxDim), 图层按画布→显示比例映射
     const float sx = ls.canvasW > 0 ? (float)rtW / (float)ls.canvasW : 1.f;
@@ -794,6 +803,33 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
     B->setDeformBuffer(nullptr, 0);
     B->setBlendMode(0);   // Normal over(shader输出premul + ONE/INV_SRC_ALPHA)
     B->setNearestFilter(sx == 1.f && sy == 1.f);   // 1:1点对点; 降采样时线性
+    // (#2749) 调色范围并集蒙版(画布空间): 被链接引用的缓存线框/蒙版层 → R8 RT
+    // INVALID=不限制范围。一次构建供所有链接图层共用, 循环结束销毁。
+    render::TexHandle rangeMask = render::INVALID_TEX;
+    {
+        bool anyLinks = false;
+        for (const auto& l : ls.layers)
+            if (l.adj.any() && !l.maskLinks.empty()) { anyLinks = true; break; }
+        if (anyLinks) {
+            std::vector<editor::MaskRefData> refs;
+            for (const auto& ml : ls.layers) {
+                if (ml.fccType != "mask" && ml.fccType != "curve" && ml.fccType != "curve-text") continue;
+                if (ml.eraseMask.empty() || ml.layerId == 0) continue;
+                bool used = false;
+                for (const auto& l : ls.layers) {
+                    if (!l.adj.any() || l.maskLinks.empty()) continue;
+                    if (std::find(l.maskLinks.begin(), l.maskLinks.end(), ml.layerId)
+                        != l.maskLinks.end()) { used = true; break; }
+                }
+                if (!used) continue;
+                editor::MaskRefData r;
+                r.w = ml.w; r.h = ml.h; r.offX = ml.offX; r.offY = ml.offY;
+                r.inverted = ml.inverted; r.mask = &ml.eraseMask;
+                refs.push_back(r);
+            }
+            rangeMask = editor::buildMaskUnionRTFromData(ls.canvasW, ls.canvasH, refs);
+        }
+    }
     bool animSeen = false;
     for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
@@ -801,14 +837,15 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         if (l.isAnimationFrame) { if (animSeen) continue; animSeen = true; }  // 静态显示=首帧
         if (l.rgba.size() < (size_t)l.w * l.h * 4) continue;
         const auto& a = l.adj;
-        B->updateTextureSubData(s_tmpA, l.rgba.data(), 0, 0, l.w, l.h);
-        render::TexHandle src = s_tmpA;
+        B->updateTextureSubData(s_tmpBase, l.rgba.data(), 0, 0, l.w, l.h);
+        render::TexHandle src = s_tmpBase;
+        bool hasMask = !l.maskLinks.empty() && rangeMask != render::INVALID_TEX;
         if (a.any()) {
             // 效果链顺序=编辑器editorPreRenderAdjust: blur → 调色 → 磨皮 → 美颜
             if (a.br > 0.5f) {
-                B->applyBlurPass(src, s_tmpB, l.w, l.h, a.br, 0);
-                B->applyBlurPass(s_tmpB, s_tmpA, l.w, l.h, a.br, 1);
-                src = s_tmpA;
+                B->applyBlurPass(src, s_tmpA, l.w, l.h, a.br, 0);
+                B->applyBlurPass(s_tmpA, s_tmpB, l.w, l.h, a.br, 1);
+                src = s_tmpB;
             }
             bool hasBeauty = a.ys > 0.001f || a.yw > 0.001f ||
                              a.yr > 0.001f || a.ye > 0.001f;
@@ -822,12 +859,15 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
             ap.vignetteAmount = a.va; ap.vignetteSize = a.vs;
             ap.filmAmount = a.fa; ap.vintageAmount = a.vk; ap.scratchSeed = a.sd;
             ap.imgW = (float)l.w; ap.imgH = (float)l.h;
-            B->applyAdjustments(src, s_tmpB, l.w, l.h, ap);
-            src = s_tmpB;
+            // 管线只用 A/B ping-pong; s_tmpBase 保持基线, s_tmpBlend 专供范围合成
+            render::TexHandle adjustDst = (src == s_tmpA) ? s_tmpB : s_tmpA;
+            B->applyAdjustments(src, adjustDst, l.w, l.h, ap);
+            src = adjustDst;
             if (hasBeauty) {
                 if (a.ys > 0.001f) {
-                    B->applyBeautySmooth(s_tmpB, s_tmpA, l.w, l.h, a.ys);
-                    src = s_tmpA;
+                    render::TexHandle sd = (src == s_tmpA) ? s_tmpB : s_tmpA;
+                    B->applyBeautySmooth(src, sd, l.w, l.h, a.ys);
+                    src = sd;
                 }
                 render::Backend::BeautyParams bp = {};
                 bp.smooth = a.ys; bp.whiten = a.yw; bp.redden = a.yr;
@@ -836,6 +876,18 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 render::TexHandle bdst = (src == s_tmpA) ? s_tmpB : s_tmpA;
                 B->applyBeautyAdjust(src, bdst, l.w, l.h, bp);
                 src = bdst;
+            }
+            // (#2749) 范围链接: 调色结果只作用于线框/蒙版并集内, 范围外保持基线像素
+            if (hasMask) {
+                render::Mat4 mvp;
+                editor::buildLayerCanvasClipMVPFromRect(mvp, l.w, l.h, l.offX, l.offY,
+                                                        ls.canvasW, ls.canvasH);
+                if (!B->adjustMaskBlendPass(s_tmpBlend, s_tmpBase, src, rangeMask, &mvp)) {
+                    dbgPrint("[renderer#2749] 调色范围合成PS未就绪: 本帧放弃(下帧重试)\n");
+                    B->endPaintTarget();
+                    return false;
+                }
+                src = s_tmpBlend;
             }
         }
         float lw = (float)l.w * sx, lh = (float)l.h * sy;
@@ -848,6 +900,7 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
     }
     B->setNearestFilter(false);
     B->endPaintTarget();
+    if (rangeMask != render::INVALID_TEX) B->destroyTexture(rangeMask);   // (#2749)
     outTex = s_out;
     return true;
 }

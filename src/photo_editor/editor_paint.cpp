@@ -872,18 +872,16 @@ static void buildMaskSampleMVP(render::Mat4& mvp, const Layer* l,
     mvp[10] = 1.f; mvp[15] = 1.f;
 }
 
-// 范围蒙版并集RT: 选中mask/curve图层eraseMask(蒙版纹理A=强度)逐层
-// maskUnionPass(MAX)累积进R8画布空间RT(255=生效)。curve层inverted取反
-// (与编辑选区重建语义一致)。语义修正: 变换感知完整仿射(见buildMaskSampleMVP)。
-render::TexHandle buildRangeMaskRT(EditorContext& ctx) {
+// (#2749) 显式线框/蒙版图层集的并集RT: 逐层maskUnionPass(MAX)累积进R8画布空间RT。
+// curve层inverted取反; 变换感知完整仿射(见buildMaskSampleMVP)。
+// 空集合/无有效蒙版=INVALID_TEX(不限制范围); 调用方负责destroyTexture。
+render::TexHandle buildMaskUnionRT(EditorContext& ctx, const std::vector<Layer*>& layers) {
     auto* B = render::g_backend;
     if (!B || ctx.canvasW <= 0 || ctx.canvasH <= 0) return render::INVALID_TEX;
     render::TexHandle clipRT = render::INVALID_TEX;
-    for (int i : ctx.getSelectedIndices()) {
-        if (i < 0 || i >= (int)ctx.layers.size()) continue;
-        Layer* l = ctx.layers[i].get();
-        if (!l || !(l->isMaskLayer || l->isCurveLayer) || !l->hasEraseMask()) continue;
-        if (l->w <= 0 || l->h <= 0) continue;
+    for (Layer* l : layers) {
+        if (!l || !(l->isMaskLayer || l->isCurveLayer)) continue;
+        if (!l->hasEraseMask() || l->w <= 0 || l->h <= 0) continue;
         if (!l->maskTexHandle || l->maskTexDirty) l->uploadMaskTexture();
         if (!l->maskTexHandle) continue;
         if (clipRT == render::INVALID_TEX) {
@@ -896,6 +894,19 @@ render::TexHandle buildRangeMaskRT(EditorContext& ctx) {
                          l->isCurveLayer && l->inverted, &mvp);
     }
     return clipRT;
+}
+
+// 范围蒙版并集RT: 选中mask/curve图层eraseMask(蒙版纹理A=强度)逐层
+// maskUnionPass(MAX)累积进R8画布空间RT(255=生效)。curve层inverted取反
+// (与编辑选区重建语义一致)。语义修正: 变换感知完整仿射(见buildMaskSampleMVP)。
+render::TexHandle buildRangeMaskRT(EditorContext& ctx) {
+    std::vector<Layer*> maskLayers;
+    for (int i : ctx.getSelectedIndices()) {
+        if (i < 0 || i >= (int)ctx.layers.size()) continue;
+        Layer* l = ctx.layers[i].get();
+        if (l && (l->isMaskLayer || l->isCurveLayer)) maskLayers.push_back(l);
+    }
+    return buildMaskUnionRT(ctx, maskLayers);
 }
 
 // 画布空间有效裁剪RT = 选区 ∩ 范围蒙版; R8单通道画布空间(255=生效)。
@@ -1002,6 +1013,65 @@ static void buildLocalEraseMVP(render::Mat4& mvp, const Layer* l,
     mvp[13] = (d * lw + e * lh + 2.f * f) / CH - 1.f;
     mvp[10] = 1.f; mvp[15] = 1.f;
 }
+
+// (#2749) 层像素uv→画布uv 的 clip 采样矩阵(与applyEraseClipPass同构造):
+// 调色范围合成pass以此在画布空间蒙版RT上采样。
+void buildLayerCanvasClipMVP(render::Mat4& mvp, const Layer* l,
+                             int canvasW, int canvasH) {
+    buildLocalEraseMVP(mvp, l, canvasW, canvasH);
+}
+
+// (#2749 看图侧) 数据版: Layer替身只带 w/h/offset(缓存图层无缩放/旋转), 走同仿射
+void buildLayerCanvasClipMVPFromRect(render::Mat4& mvp, int w, int h,
+                                     int offX, int offY, int canvasW, int canvasH) {
+    Layer stand;
+    stand.w = w; stand.h = h;
+    stand.offsetX = (float)offX; stand.offsetY = (float)offY;
+    buildLocalEraseMVP(mvp, &stand, canvasW, canvasH);
+}
+
+// (#2749) 调色范围并集: 按 adjust.maskLinks 解析的线框/蒙版图层并集;
+// 无链接=INVALID_TEX(不限制范围)。调用方负责destroyTexture。
+render::TexHandle buildAdjustMaskRT(EditorContext& ctx, const EditorAdjustData& a) {
+    if (!a.hasLinks()) return render::INVALID_TEX;
+    return buildMaskUnionRT(ctx, ctx.resolveAdjustMaskLayers(a));
+}
+
+// (#2749 看图侧) 缓存原始数据版并集: eraseMask(1字节/像素)展开成RGBA(A=强度)
+// 暂存纹理, 逐层 maskUnionPass(MAX) 累积进R8画布空间RT; curve层 inverted取反。
+// 缓存图层只有 offset(无 scale/rotation) — 用轻量 Layer 替身走同一仿射数学。
+render::TexHandle buildMaskUnionRTFromData(int canvasW, int canvasH,
+                                           const std::vector<MaskRefData>& refs) {
+    auto* B = render::g_backend;
+    if (!B || canvasW <= 0 || canvasH <= 0) return render::INVALID_TEX;
+    render::TexHandle out = render::INVALID_TEX;
+    static thread_local std::vector<uint8_t> rgbaBuf;
+    for (const auto& r : refs) {
+        if (!r.mask || r.w <= 0 || r.h <= 0) continue;
+        if ((size_t)r.w * r.h != r.mask->size()) continue;
+        if (out == render::INVALID_TEX) {
+            out = B->createMaskTexture(canvasW, canvasH);
+            if (out == render::INVALID_TEX) return render::INVALID_TEX;
+        }
+        rgbaBuf.resize((size_t)r.w * r.h * 4);
+        for (size_t i = 0; i < (size_t)r.w * r.h; i++) {
+            rgbaBuf[i*4+0] = 0; rgbaBuf[i*4+1] = 0; rgbaBuf[i*4+2] = 0;
+            rgbaBuf[i*4+3] = (*r.mask)[i];
+        }
+        render::TexHandle mt = B->createStagingTexture(r.w, r.h);
+        if (mt == render::INVALID_TEX) continue;
+        B->updateTextureData(mt, rgbaBuf.data(), r.w, r.h);
+        Layer stand;
+        stand.w = r.w; stand.h = r.h;
+        stand.offsetX = (float)r.offX; stand.offsetY = (float)r.offY;
+        render::Mat4 mvp;
+        buildMaskSampleMVP(mvp, &stand, canvasW, canvasH);
+        B->maskUnionPass(out, mt, r.inverted, &mvp);
+        B->destroyTexture(mt);
+    }
+    return out;
+}
+
 
 // canvas空间图层MVP(editor.cpp buildLayerCanvasMVP同数学): copy合成GPU管线用
 static void buildLayerCanvasMvpLocal(render::Mat4& mvp, Layer* l,

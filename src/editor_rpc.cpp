@@ -30,6 +30,9 @@
 //   set_pixels — {x,y,w,h,b64,layer?=active} 像素直写(自动脏区+合成失效)
 //   undo/redo  — 统一历史(图层+曲线)
 //   transform  — {mode:rotate90|flip_h} 全图旋转/翻转(画布设置面板同款)
+//   curve_add  — {rect:[x,y,w,h]|anchors:[...], inverted?} 新建线框
+//   curve_anchors — {curve, anchors:[x0,y0,...]} 设置曲线锚点(画布拖拽同链路)
+//   curve_transform — {flip:h|v, rotate:deg} 线框图层变换(面板按钮同链路)
 //   canvas_resize — {w,h,scale_original?,anchor_col?,anchor_row?} 画布应用
 //                   (GPU Lanczos3高质量缩放, pending=shader编译中需重试)
 //   save       — {path?} 异步保存(进度查info.saving)
@@ -48,6 +51,7 @@
 #include "viewer.h"
 #include "main_dispatch.h"
 #include "log.h"
+#include <cmath>        // cosf/sinf/std::fabs (curve_transform)
 #include "stb_image_write.h"
 
 #include <nlohmann/json.hpp>
@@ -179,6 +183,8 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["isTextMask"] = l.isTextMask;
     j["inverted"] = l.inverted;
     j["locked"] = l.locked;
+    j["histId"] = l.histId;   // (#2749) 图层身份(范围链接锚点)
+    if (!l.adjust.maskLinks.empty()) j["adjustMaskLinks"] = l.adjust.maskLinks;  // (#2749) 范围链接
     // 调色参数=图层数据(需求#2746): 仅非默认时输出, 便于RPC核对持久化/应用结果
     if (!l.adjust.isDefault()) {
         const auto& a = l.adjust;
@@ -568,6 +574,66 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 }
                 g_viewer.needsUpdate = true;
                 return json{{"ok", true}, {"count", (int)(pts.size() / 2)}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- curve_transform: 线框图层几何变换(与面板图层编辑tab完全同链路:
+    // 直接改curveAnchors + notifyLayersChanged即时重建eraseMask/调色范围;
+    // 自动化测试/远程编辑) ----
+    // flip="h"|"v" 水平/垂直翻转; rotate=度(绕画布中心, 宽高比补偿)
+    if (!strcmp(op, "curve_transform")) {
+        bool flipH = false, flipV = false;
+        float rotate = 0.f;
+        if (args.contains("flip")) {
+            if (!args["flip"].is_string()) {
+                out["error"] = "curve_transform: flip must be \"h\"|\"v\"";
+                return true;
+            }
+            std::string f = args["flip"].get<std::string>();
+            if (f == "h") flipH = true;
+            else if (f == "v") flipV = true;
+            else { out["error"] = "curve_transform: flip must be h|v"; return true; }
+        }
+        if (args.contains("rotate")) rotate = args["rotate"].get<float>();
+        if (!flipH && !flipV && std::fabs(rotate) < 1e-4f) {
+            out["error"] = "curve_transform: expected flip=h|v or rotate=deg";
+            return true;
+        }
+        json r = mainThreadSync<json>(
+            [flipH, flipV, rotate] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "curve_transform: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                float aspect = (float)ctx.canvasW / (float)ctx.canvasH;
+                float rad = rotate * 3.14159265358979f / 180.f;
+                float ca = cosf(rad), sa = sinf(rad);
+                int n = 0;
+                for (int idx : ctx.getSelectedIndices()) {
+                    if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
+                    editor::Layer* l = ctx.layers[idx].get();
+                    if (!l->isCurveLayer) continue;
+                    for (auto& curvePts : l->curveAnchors)
+                        for (auto& pt : curvePts) {
+                            if (flipH) pt.x = 1.f - pt.x;
+                            if (flipV) pt.y = 1.f - pt.y;
+                            if (std::fabs(rotate) >= 1e-4f) {
+                                float dx = (pt.x - 0.5f) * aspect;
+                                float dy = pt.y - 0.5f;
+                                pt.x = 0.5f + (dx * ca - dy * sa) / aspect;
+                                pt.y = 0.5f + dx * sa + dy * ca;
+                            }
+                        }
+                    ++n;
+                }
+                if (!n)
+                    return json{{"error", "curve_transform: no curve layer selected"}};
+                editor::notifyLayersChanged();  // =面板按钮: 同帧重建eraseMask+范围
+                ctx.markDirty();
+                return json{{"ok", true}, {"layers", n}};
             },
             json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
@@ -1200,6 +1266,20 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     return json{{"ok", true},
                                 {"layer", layerIndexOfMT(ctx, el)}};
                 }
+                // (#2749) 多选图层: indices=[] 设定多选集(含线框/蒙版层即可限定调色范围)
+                if (lop == "select") {
+                    ctx.multiSelectIndices.clear();
+                    if (args.contains("indices") && args["indices"].is_array()) {
+                        for (auto& v : args["indices"]) {
+                            int i = v.get<int>();
+                            if (i >= 0 && i < (int)ctx.layers.size()) ctx.multiSelectIndices.insert(i);
+                        }
+                    }
+                    ctx.sanitizeSelection();
+                    g_viewer.needsUpdate = true;
+                    return json{{"ok", true}, {"selected", (int)ctx.multiSelectIndices.size()},
+                                {"active", ctx.activeLayerIdx}};
+                }
                 if (lop == "remove" || lop == "duplicate" || lop == "activate" ||
                     lop == "merge_down" || lop == "move") {
                     int idx = args.value("idx", -1);
@@ -1214,7 +1294,17 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                             return json{{"error", "bad from/to"}};
                     }
                     if (lop == "remove") {
-                        ctx.deleteLayer(idx);
+                        // (#2749) 锁定/被调色范围链接的图层拒绝删除: toast + RPC错误
+                        if (!ctx.deleteLayer(idx)) {
+                            bool linked = ctx.layerLinkedByAdjust(idx);
+                            char tmsg[256];
+                            snprintf(tmsg, sizeof tmsg,
+                                linked ? _("已关联图层%s，无法删除") : _("该图层已锁定，无法删除"),
+                                (idx >= 0 && idx < (int)ctx.layers.size() && ctx.layers[idx])
+                                    ? ctx.layers[idx]->name.c_str() : "");
+                            g_viewer.showToast(tmsg);
+                            return json{{"error", linked ? "linked_by_adjust" : "cannot_delete"}};
+                        }
                     } else if (lop == "duplicate") {
                         if (!ctx.duplicateLayer(idx))
                             return json{{"error", "duplicate failed"}};
@@ -1339,6 +1429,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     tl->adjust = a;
                     tl->adjust.hasData = !a.isDefault();
                 }
+                ctx.syncAdjustMaskLinks(targets);   // (#2749) 选中线框/蒙版=限定修改范围(与面板同语义)
                 ctx.adjustData = a;   // UI镜像同步(避免bake后陈旧)
                 if (set != 0) {
                     ctx.compositeDirty = true;

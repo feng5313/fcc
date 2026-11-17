@@ -447,6 +447,29 @@ static void decodeAdjustAttr(const std::string& s, EditorAdjustData& a) {
     a.hasData = !a.isDefault();
 }
 
+// (#2749) 范围链接序列化 (stack.xml属性 fcc_adjust_mask="id,id,..."; histId)
+static std::string encodeMaskLinksAttr(const EditorAdjustData& a) {
+    std::string out;
+    for (uint32_t id : a.maskLinks) {
+        if (!id) continue;
+        if (!out.empty()) out += ",";
+        out += std::to_string(id);
+    }
+    return out;
+}
+static void decodeMaskLinksAttr(const std::string& s, EditorAdjustData& a) {
+    a.maskLinks.clear();
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t comma = s.find(',', pos);
+        std::string v = s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        uint32_t id = (uint32_t)strtoul(v.c_str(), nullptr, 10);
+        if (id) a.maskLinks.push_back(id);
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+}
+
 // ============================================================================
 // 编辑器专用简单四边形网格 (4顶点6索引)
 // 替代512×512物理变形网格: 编辑器渲染平面2D图层不需要26万顶点
@@ -473,6 +496,11 @@ void releaseEditorMesh() {
 // 全局唯一histId分配器: 0保留为无效值
 static uint32_t s_nextHistId = 1;
 uint32_t allocLayerHistId() { return s_nextHistId++; }
+
+// (#2749) 加载恢复持久化histId后抬高基线, 避免后续新层与恢复id冲突
+void bumpLayerHistIdBase(uint32_t id) {
+    if (id && id >= s_nextHistId) s_nextHistId = id + 1;
+}
 
 Layer::Layer(const std::string& n, int width, int height)
     : name(n), w(width), h(height) {
@@ -532,6 +560,7 @@ void Layer::uploadTexture() {
 
 void Layer::uploadMaskTexture() {
     if (!render::g_backend || !hasEraseMask()) return;
+    if (maskTexDirty) ++maskRev;   // (#2749) 蒙版内容代数: 消费方(调色范围)实时重渲信号
     // mask纹理: 将eraseMask转换为RGBA (R=0,G=0,B=0, A=eraseMask值)
     // 用途: ①编辑范围限制(蒙版不透明部分=画笔/擦除/粘贴生效范围, maskUnionPass)
     //       ②画布上蒙版图层的0.2透明度棋盘格显示(maskCheckerPass)
@@ -792,15 +821,63 @@ Layer* EditorContext::addLayerAt(int idx, const std::string& name, int w, int h)
     return ptr;
 }
 
-void EditorContext::deleteLayer(int idx) {
-    if (idx < 0 || idx >= (int)layers.size() || layers.size() <= 1) return;
+bool EditorContext::deleteLayer(int idx) {
+    if (idx < 0 || idx >= (int)layers.size() || layers.size() <= 1) return false;
     // 锁定图层不可删除 (未锁定视为普通图层可删除; 原图不再默认锁定)
-    if (layers[idx] && layers[idx]->locked) return;
+    if (layers[idx] && layers[idx]->locked) return false;
+    // (#2749) 被未应用调色范围链接的线框/蒙版图层不可删除 (调用方弹toast)
+    if (layerLinkedByAdjust(idx)) return false;
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= (int)layers.size()) activeLayerIdx = (int)layers.size() - 1;
     fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
     sanitizeSelection();
     markDirty();
+    return true;
+}
+
+bool EditorContext::layerLinkedByAdjust(int idx) const {
+    if (idx < 0 || idx >= (int)layers.size() || !layers[idx]) return false;
+    uint32_t id = layers[idx]->histId;
+    if (!id) return false;
+    for (auto& l : layers) {
+        if (!l || l->adjust.isDefault()) continue;   // 无未应用参数 → 无范围语义
+        for (uint32_t lid : l->adjust.maskLinks)
+            if (lid == id) return true;
+    }
+    return false;
+}
+
+void EditorContext::syncAdjustMaskLinks(const std::vector<Layer*>& targets) {
+    std::vector<uint32_t> links;
+    for (int i : getSelectedIndices()) {
+        if (i < 0 || i >= (int)layers.size()) continue;
+        Layer* ml = layers[i].get();
+        if (ml && (ml->isMaskLayer || ml->isCurveLayer) && ml->histId) links.push_back(ml->histId);
+    }
+    for (Layer* tl : targets) {
+        if (!tl) continue;
+        if (tl->adjust.isDefault()) tl->adjust.maskLinks.clear();
+        else tl->adjust.maskLinks = links;
+    }
+}
+
+std::vector<Layer*> EditorContext::resolveAdjustMaskLayers(const EditorAdjustData& a) const {
+    std::vector<Layer*> out;
+    for (uint32_t lid : a.maskLinks) {
+        for (auto& l : layers) {
+            if (l && l->histId == lid && (l->isMaskLayer || l->isCurveLayer)) {
+                out.push_back(l.get());
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+Layer* EditorContext::findLayerByHistId(uint32_t histId) {
+    if (!histId) return nullptr;
+    for (auto& l : layers) if (l && l->histId == histId) return l.get();
+    return nullptr;
 }
 
 Layer* EditorContext::duplicateLayer(int idx) {
@@ -1968,6 +2045,7 @@ bool ensureEditorInitialized() {
                     std::vector<Layer*> animIdxLayer;
                     // 按XML中的layer顺序加载各层
                     size_t searchPos = 0;
+                    std::set<uint32_t> restoredIds;   // (#2749) 持久化histId去重(冲突则重新分配)
                     while (true) {
                         auto layerPos = stackXml.find("<layer", searchPos);
                         if (layerPos == std::string::npos) break;
@@ -2026,6 +2104,23 @@ bool ensureEditorInitialized() {
                                 if (adjEnd != std::string::npos)
                                     layerAdjustStr = layerTag.substr(adjStart, adjEnd - adjStart);
                             }
+                        }
+                        // (#2749) 提取图层身份与调色范围链接: fcc_layer_id / fcc_adjust_mask / fcc_mask_invert
+                        uint32_t layerId = 0;
+                        std::string layerMaskStr;
+                        bool layerMaskInvert = false;
+                        {
+                            auto idPos = layerTag.find("fcc_layer_id=\"");
+                            if (idPos != std::string::npos)
+                                layerId = (uint32_t)strtoul(layerTag.c_str() + idPos + 14, nullptr, 10);
+                            auto mPos = layerTag.find("fcc_adjust_mask=\"");
+                            if (mPos != std::string::npos) {
+                                auto mStart = mPos + 17;
+                                auto mEnd = layerTag.find('"', mStart);
+                                if (mEnd != std::string::npos)
+                                    layerMaskStr = layerTag.substr(mStart, mEnd - mStart);
+                            }
+                            layerMaskInvert = layerTag.find("fcc_mask_invert=\"1\"") != std::string::npos;
                         }
                         // 动画帧图层属性 (fcp动画模式)
                         bool layerIsAnimFrame = layerTag.find("fcc_anim_frame=\"1\"") != std::string::npos;
@@ -2122,7 +2217,12 @@ bool ensureEditorInitialized() {
                                     l->visible = visible;
                                     l->locked = layerLocked;
                                     decodeAdjustAttr(layerAdjustStr, l->adjust);
-                                    l->texDirty = true;
+                                    decodeMaskLinksAttr(layerMaskStr, l->adjust);   // (#2749) 范围链接还原
+                                    if (layerId && !restoredIds.count(layerId)) {
+                                        l->histId = layerId;   // (#2749) 恢复持久化身份(链接锚点)
+                                        restoredIds.insert(layerId);
+                                        bumpLayerHistIdBase(layerId);
+                                    } else restoredIds.insert(l->histId);                                    l->texDirty = true;
                                     // 记录帧序→图层(帧级元数据分发用)
                                     while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
                                     animIdxLayer[layerAnimIdx] = l.get();
@@ -2242,6 +2342,13 @@ bool ensureEditorInitialized() {
                                         l->visible = visible;
                                         l->locked = layerLocked;
                                         decodeAdjustAttr(layerAdjustStr, l->adjust);   // 调色参数还原 (需求#2746)
+                                        decodeMaskLinksAttr(layerMaskStr, l->adjust);  // (#2749) 范围链接还原
+                                        if (layerMaskInvert) l->inverted = true;       // (#2749) 线框/蒙版反相还原
+                                        if (layerId && !restoredIds.count(layerId)) {
+                                            l->histId = layerId;   // (#2749) 恢复持久化身份(链接锚点)
+                                            restoredIds.insert(layerId);
+                                            bumpLayerHistIdBase(layerId);
+                                        } else restoredIds.insert(l->histId);
                                         // 动画帧属性(单独编码回退路径)
                                         if (layerIsAnimFrame) {
                                             l->isAnimationFrame = true;
@@ -2303,6 +2410,16 @@ bool ensureEditorInitialized() {
                     ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
                     ctx.compositeDirty = true;
                     dbgPrint("[editor] loaded ora: %s %dx%d %zu layers (krita=%d)\n", path.c_str(), canvasW, canvasH, ctx.layers.size(), isKritaFormat ? 1 : 0);
+                    // (#2749) 剔除悬空范围链接(指向已不存在的线框/蒙版图层)
+                    for (auto& ly : ctx.layers) {
+                        if (ly->adjust.maskLinks.empty()) continue;
+                        std::vector<uint32_t> keep;
+                        for (uint32_t id : ly->adjust.maskLinks) {
+                            Layer* ml = ctx.findLayerByHistId(id);
+                            if (ml && (ml->isMaskLayer || ml->isCurveLayer)) keep.push_back(id);
+                        }
+                        ly->adjust.maskLinks = std::move(keep);
+                    }
                     notifyLayersChanged(); // 重建overlay曲线
                     ctx.previewMode = false; // 新图重置预览模式
                     // 注: animMode/animFps/animGlobalInterp 已在分支开头按
@@ -2847,6 +2964,7 @@ bool editorImportLayers(const std::string& path) {
             if (insertBase > (int)ctx.layers.size()) insertBase = (int)ctx.layers.size();
             bool anyAnim = false;
             int inserted = 0;
+            std::set<uint32_t> restoredIds;   // (#2749) 导入图层histId去重
             for (auto& fl : doc.layers) {
                 bool hasPix = (fl.w > 0 && fl.h > 0 &&
                                fl.rgba.size() >= (size_t)fl.w * fl.h * 4);
@@ -2888,6 +3006,17 @@ bool editorImportLayers(const std::string& path) {
                 l->visible = fl.visible;
                 l->locked = fl.locked;
                 l->isImported = true; // 导入层豁免自动合并
+                // (#2749/#2746) 调色参数/范围链接/反相/图层身份随导入还原
+                decodeAdjustAttr(fl.adjustStr, l->adjust);
+                l->adjust.maskLinks = fl.maskLinks;
+                if (isMaskOrCurve) l->inverted = fl.inverted;
+                if (fl.layerId && !restoredIds.count(fl.layerId)) {
+                    l->histId = fl.layerId;
+                    restoredIds.insert(fl.layerId);
+                    bumpLayerHistIdBase(fl.layerId);
+                } else {
+                    restoredIds.insert(l->histId);
+                }
                 if (fl.isAnimationFrame) {
                     l->isAnimationFrame = true;
                     l->frameDelay = (float)(fl.frameDurationSec > 0 ? fl.frameDurationSec : 0.1);
@@ -3169,6 +3298,10 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     // 调色参数随图层数据持久化(需求#2746): 未应用的参数写入fcc_adjust,
     // 加载/渲染识别并起效; "应用"按钮才把参数转化为像素直接变化
     out.adjustStr = encodeAdjustAttr(l->adjust);
+    // (#2749) 图层身份 + 调色范围链接 + 线框/蒙版反相随图层数据持久化
+    out.layerId = l->histId;
+    out.adjustMaskStr = encodeMaskLinksAttr(l->adjust);
+    out.inverted = l->inverted;
     // 曲线锚点序列化 (与ORA相同格式)
     if (l->isCurveLayer && !l->curveAnchors.empty()) {
         std::string cd;
@@ -3204,6 +3337,12 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
         r.fccType = info.fccType; r.isAnimationFrame = info.isAnimationFrame;
         if (info.rgba.size() >= (size_t)info.w * info.h * 4) r.rgba = info.rgba;
         r.adj = fcp::parseAdjustStr(info.adjustStr);
+        // (#2749) 身份/范围链接/蒙版数据登记(看图侧范围合成一致起效)
+        r.layerId = info.layerId;
+        r.maskLinks = info.maskLinks;
+        if (info.fccType == "mask" || info.fccType == "curve" || info.fccType == "curve-text")
+            r.eraseMask = info.eraseMask;
+        r.inverted = info.inverted;
         raws.push_back(std::move(r));
     }
     fcp::cacheFcpLayersRaw(path, canvasW, canvasH, std::move(raws));
@@ -3322,10 +3461,15 @@ static bool editorSaveOpenRaster(const std::string& path) {
         stackXml += " fcc_type=\"" + layerType + "\"";
         if (!l->visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l->locked ? "1" : "0") + "\"";
-        // 调色参数随图层元数据持久化 (需求#2746)
+        // (#2749) 图层稳定身份(histId): 调色范围链接的锚点
+        stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l->histId) + "\"";
+        if (l->inverted) stackXml += " fcc_mask_invert=\"1\"";   // (#2749) 线框/蒙版层反相
+        // 调色参数随图层元数据持久化 (需求#2746) + 范围链接 (#2749)
         {
             std::string adjStr = encodeAdjustAttr(l->adjust);
             if (!adjStr.empty()) stackXml += " fcc_adjust=\"" + adjStr + "\"";
+            std::string maskStr = encodeMaskLinksAttr(l->adjust);
+            if (!maskStr.empty()) stackXml += " fcc_adjust_mask=\"" + maskStr + "\"";
         }
         // curve图层的锚点数据
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
@@ -4067,6 +4211,9 @@ void editorSaveToPathAsync(const std::string& path) {
         int w, h;
         std::string curveData; // 序列化的曲线锚点
         std::string adjustStr; // 序列化的调色参数 (需求#2746: 图层数据持久化)
+        uint32_t layerId = 0;  // (#2749) 图层稳定身份(histId) — 范围链接锚点
+        std::string adjustMaskStr; // (#2749) 调色范围链接(线框/蒙版图层histId列表)
+        bool inverted = false; // (#2749) mask/curve层反相(fcc_mask_invert)
     };
     std::vector<LayerSnapshot> layerSnapshots;
     for (size_t i = 0; i < ctx.layers.size(); i++) {
@@ -4091,6 +4238,9 @@ void editorSaveToPathAsync(const std::string& path) {
         ls.visible = l->visible;
         ls.locked = l->locked;
         ls.adjustStr = encodeAdjustAttr(l->adjust);   // 调色参数随图层元数据 (需求#2746)
+        ls.layerId = l->histId;                       // (#2749) 图层身份
+        ls.adjustMaskStr = encodeMaskLinksAttr(l->adjust);   // (#2749) 范围链接
+        ls.inverted = l->inverted;                    // (#2749) 线框/蒙版反相
         ls.opacity = l->opacity;
         ls.offsetX = (int)l->offsetX; ls.offsetY = (int)l->offsetY;
         ls.w = l->w; ls.h = l->h;
@@ -4149,7 +4299,10 @@ void editorSaveToPathAsync(const std::string& path) {
             stackXml += " fcc_type=\"" + layerType + "\"";
             if (!ls.visible) stackXml += " visibility=\"hidden\"";
             stackXml += std::string(" fcc_locked=\"") + (ls.locked ? "1" : "0") + "\"";
+            stackXml += std::string(" fcc_layer_id=\"") + std::to_string(ls.layerId) + "\"";  // (#2749)
             if (!ls.adjustStr.empty()) stackXml += " fcc_adjust=\"" + ls.adjustStr + "\"";
+            if (!ls.adjustMaskStr.empty()) stackXml += " fcc_adjust_mask=\"" + ls.adjustMaskStr + "\"";  // (#2749)
+            if (ls.inverted) stackXml += " fcc_mask_invert=\"1\"";   // (#2749) 线框/蒙版反相
             if (!ls.curveData.empty()) stackXml += " fcc_curves=\"" + ls.curveData + "\"";
             char buf[128];
             snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", ls.opacity, ls.offsetX, ls.offsetY);

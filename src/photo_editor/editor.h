@@ -108,6 +108,11 @@ struct EditorAdjustData {
     float vintage_amount = 0;   // 复古效果强度 (0=off, 0~1)
     float scratch_seed = 0;     // 复古划痕随机种子 (首次应用时生成, 持久化—每图划痕不同且稳定)
 
+    // 修改范围链接(#2749): 效果只作用于这些线框/蒙版图层(mask/curve)的并集内;
+    // 空=不限制范围。存 histId(图层稳定身份), 随图层数据持久化(fcc_adjust_mask)
+    std::vector<uint32_t> maskLinks;
+    bool hasLinks() const { return !maskLinks.empty(); }
+
     // 美颜
     float beauty_smooth = 0;     // 磨皮强度 (0=off, 0~1)
     float beauty_whiten = 0;     // 美白强度 (0=off, 0~1)
@@ -141,6 +146,9 @@ struct Layer {
     uint32_t texHandle = 0;        // render::TexHandle (像素纹理)
     uint32_t maskTexHandle = 0;    // render::TexHandle (eraseMask纹理, GPU擦除用)
     bool texDirty = true;
+    // (#2749) 蒙版内容代数: uploadMaskTexture 发现 maskTexDirty 时递增 —
+    // 关联此层的调色范围(线框/蒙版并集)随之变化, editorPreRenderAdjust 据此实时重渲
+    uint32_t maskRev = 0;
     // 每图层调光调色/滤镜/美颜参数 (需求#2734-6, GPU实时+应用烘焙)
     EditorAdjustData adjust;
     bool maskTexDirty = false;
@@ -499,7 +507,16 @@ struct EditorContext {
     Layer* activeLayer();
     Layer* addLayer(const std::string& name, int w=0, int h=0);
     Layer* addLayerAt(int idx, const std::string& name, int w=0, int h=0);
-    void deleteLayer(int idx);
+    // 删除图层; false=拒绝(锁定 或 被某层调色范围链接 — 调用方应弹toast提示)
+    bool deleteLayer(int idx);
+    // 该图层是否被某图层的未应用调色参数(adjust.maskLinks)链接为修改范围
+    bool layerLinkedByAdjust(int idx) const;
+    // (#2749) 把当前选中的线框/蒙版图层histId写入 targets 的调色范围链接;
+    // 无此类选中 → 清空(不限制范围)。参数全默认的层一律清空。UI与RPC共用。
+    void syncAdjustMaskLinks(const std::vector<Layer*>& targets);
+    // 解析调色范围链接 → 现存线框/蒙版图层(悬空链接剔除; 空=不限制范围)
+    std::vector<Layer*> resolveAdjustMaskLayers(const EditorAdjustData& a) const;
+    Layer* findLayerByHistId(uint32_t histId);
     Layer* duplicateLayer(int idx);
     void mergeVisible();
     void mergeDown(int idx);
@@ -532,6 +549,8 @@ EditorContext& editorCtx();
 
 // 分配全局唯一图层histId (editor.cpp实现)
 uint32_t allocLayerHistId();
+// (#2749) 加载恢复持久化histId后抬高分配基线: 后续新层id不与已恢复id冲突
+void bumpLayerHistIdBase(uint32_t id);
 
 // ============================================================================
 // 生命周期

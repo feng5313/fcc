@@ -455,6 +455,18 @@ public:
     (void)srcTex; (void)dstRT;
   }
 
+  // ⑤ (#2749) 调色范围合成pass: dst = lerp(base, filtered, mask强度)。
+  // base=调色前基线(层空间), filtered=调光调色/滤镜/美颜管线结果(层空间),
+  // mask=画布空间单通道蒙版RT(线框/蒙版图层并集; createMaskTexture产物或RGBA-A)。
+  // mvp=dst(层像素)uv→画布uv采样矩阵(null=按dst uv直通采样, 画布对齐层时)。
+  // dst必须与base/filtered为不同纹理(读写无竞争)。返回false=GPU不可用(已kick后台编译)。
+  virtual bool adjustMaskBlendPass(TexHandle dstRT, TexHandle baseTex,
+                                   TexHandle filteredTex, TexHandle maskTex,
+                                   const Mat4* mvp = nullptr) {
+    (void)dstRT; (void)baseTex; (void)filteredTex; (void)maskTex; (void)mvp;
+    return false;
+  }
+
   // ---- (#2741①) 洪水填充GPU pass (纯GPU化Wave3) ----
   // compute shader scanline span队列传播(容差匹配, CPU零逐像素)。
   // layerTex=层纹理(apply写入目标RT); 匹配采样/旧值读经内部srcCopy副本。
