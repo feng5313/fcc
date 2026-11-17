@@ -65,9 +65,12 @@ struct Selection {
     std::vector<uint8_t> mask;
     bool isEmpty = true;
     uint32_t version = 0; // 变更计数器, 用于GPU纹理缓存失效检测
+    // (#2756) 选区来源标记: true=由选中线框图层(curve mask)派生;
+    // 取消选中全部线框时只清这类选区, 像素工具(魔术棒/矩形/套索)选区保持
+    bool fromCurves = false;
 
     void reset(int cw, int ch) { w=cw; h=ch; mask.assign((size_t)cw*ch, 0); isEmpty=true; ++version; }
-    void clear() { std::fill(mask.begin(), mask.end(), 0); isEmpty = true; ++version; }
+    void clear() { std::fill(mask.begin(), mask.end(), 0); isEmpty = true; fromCurves=false; ++version; }
     void selectAll(int cw, int ch) {
         if ((int)mask.size() != (size_t)cw*ch || w!=cw || h!=ch) reset(cw, ch);
         std::fill(mask.begin(), mask.end(), 255); isEmpty = false; ++version;
@@ -180,13 +183,13 @@ struct Layer {
     bool isCurveLayer = false;     // 贝塞尔曲线图层(线框): eraseMask=覆盖强度, 可见时作为有效mask
     bool isTextMask = false;       // 文字mask图层(也是curve图层): isCurveLayer+isTextMask 标记来源为文字
     bool inverted = false;         // 反选(仅curve/文字mask图层): mask取反(255-mask)
-    bool locked = false;           // 锁定(仅普通/mask图层): 不可合并/删除/橡皮穿透
+    bool locked = false;           // 锁定(仅普通/mask图层): 不可移动/删除/"合并图层"/橡皮穿透
     float frameDelay = 0.0f;       // 动画帧延迟(秒), >0表示此图层来自动画帧
-    bool isAnimationFrame = false; // 动画帧图层: 标记来自动画文件, 禁止自动合并
+    bool isAnimationFrame = false; // 动画帧图层: 标记来自动画文件, "合并图层"保持每帧独立
     int frameInterp = 0;           // 帧插值(动画模式): 0=none 1=linear 2=fade (与下一帧)
     // 导入图层标记 — "打开为图层..."导入的文件图层(图片/fcc/动画帧),
-    // 自动合并(mergeAllExceptBase)豁免: 用户导入的图层结构必须原样保留,
-    // 不参与普通层连续合并/curve跨层合并。手动"向下合并"不受影响。
+    // "合并图层"(mergeSelectedLayers)豁免: 用户导入的图层结构必须原样保留,
+    // 即使被选中也不参与同类合并。手动"向下合并"(RPC路径)不受影响。
     bool isImported = false;
     // 动画帧图层独立元数据条目(文本/二进制/音频)
     // 播放到该帧时: audio条目播放、text条目显示为歌词(直到下一帧文本代替)
@@ -401,9 +404,10 @@ struct EditorContext {
     // 选中图层中是否有锁定的
     bool anySelectedLocked() const;
 
-    // 绘制目标集: 选中且未锁定且可见的像素图层(栈序自底向上), 不自动新建图层 (需求#2734-4/5)
+    // 绘制目标集: 选中且未锁定的像素图层(栈序自底向上), 不自动新建图层 (需求#2734-4/5)
+    // (#2756) visible 只是叠加显示语义, 不再是可编辑性门槛(隐藏层一样可编辑)
     std::vector<Layer*> collectPaintTargets();
-    // 画笔/橡皮目标集 (#2750-4): 无选中未锁定像素图层时回退到蒙版图层
+    // 画笔/橡皮目标集 (#2750/#2756): 无选中未锁定像素图层时回退到蒙版图层(含隐藏)
     // (蒙版层内容=完整RGBA像素, 像编辑像素层一样直接涂改); 调色/滤镜/美颜UI不走此路径
     std::vector<Layer*> collectBrushTargets();
     // 只读目标集: 选中的所有像素图层(含锁定/隐藏, 复制不改像素) (需求#2734-9)
@@ -513,6 +517,9 @@ struct EditorContext {
     Layer* activeLayer();
     Layer* addLayer(const std::string& name, int w=0, int h=0);
     Layer* addLayerAt(int idx, const std::string& name, int w=0, int h=0);
+    // (#2755/#13499) 图层命名: prefix+编号唯一名(新建/转换用), 重名去重 — 文档内禁止同名图层
+    std::string uniqueLayerName(const std::string& prefix) const;
+    std::string ensureUniqueName(const std::string& name, int selfIdx) const;
     // 删除图层; false=拒绝(锁定 或 被某层调色范围链接 — 调用方应弹toast提示)
     bool deleteLayer(int idx);
     // 该图层是否被某图层的未应用调色参数(adjust.maskLinks)链接为修改范围
@@ -528,11 +535,10 @@ struct EditorContext {
     void mergeDown(int idx);
     void moveLayer(int from, int to);
 
-    // 合并除原图(0号层)外的所有可见图层为一个新图层
-    void mergeAllExceptBase();
-
-    // 合并所有像素图层(非mask/curve)为单一像素图层, 结果在最底像素图层位置
-    void mergeAllPixelLayers();
+    // (#2755/#13496) 合并选中的图层: 按类型(像素/蒙版/线框正选/线框反选)同类各合成一层,
+    // 结果位于组内最底部位置; 未选中与豁免层(隐藏/锁定/导入/动画帧)独立保留.
+    // false=选中不足2层或无同类可合成(结构不变)
+    bool mergeSelectedLayers();
 
     // backupDirty置真计数(运行时追踪谁在保存后又置脏)
     // markDirty经宏展开→自动携带调用方file:function(实现于editor.cpp)

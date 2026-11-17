@@ -1281,14 +1281,14 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                 {"active", ctx.activeLayerIdx}};
                 }
                 if (lop == "remove" || lop == "duplicate" || lop == "activate" ||
-                    lop == "merge_down" || lop == "move") {
+                    lop == "merge_down" || lop == "move" || lop == "merge_selected") {
                     int idx = args.value("idx", -1);
                     int from = args.value("from", -1), to = args.value("to", -1);
                     if (lop == "remove" || lop == "duplicate" ||
                         lop == "activate" || lop == "merge_down") {
                         if (idx < 0 || idx >= (int)ctx.layers.size())
                             return json{{"error", "bad idx"}};
-                    } else {
+                    } else if (lop == "move") {
                         if (from < 0 || from >= (int)ctx.layers.size() || to < 0 ||
                             to >= (int)ctx.layers.size())
                             return json{{"error", "bad from/to"}};
@@ -1316,6 +1316,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         if (idx <= 0)
                             return json{{"error", "merge_down: idx>0"}};
                         ctx.mergeDown(idx);
+                    } else if (lop == "merge_selected") {
+                        // (#2755/#13496) 「合并图层」: 同类合并选中的图层(UI与RPC同一语义)
+                        if (!ctx.mergeSelectedLayers())
+                            return json{{"error", "nothing to merge"}};
                     } else {
                         ctx.moveLayer(from, to);
                     }
@@ -1340,7 +1344,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         l->blendMode = std::clamp(args["blendMode"].get<int>(), 0,
                                                   (int)editor::BlendCount - 1);
                     if (args.contains("name"))
-                        l->name = args["name"].get<std::string>();
+                        // (#2755/#13499) 改名去重: 文档内禁止同名图层
+                        l->name = ctx.ensureUniqueName(args["name"].get<std::string>(), idx);
                     if (args.contains("offsetX"))
                         l->offsetX = args["offsetX"].get<float>();
                     if (args.contains("offsetY"))

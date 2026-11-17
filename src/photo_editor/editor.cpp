@@ -334,7 +334,8 @@ bool EditorContext::anySelectedLocked() const {
     return false;
 }
 
-// 绘制目标集: 选中且未锁定且可见的像素图层(栈序自底向上), 不自动新建图层 (需求#2734-4/5)
+// 绘制目标集: 选中且未锁定的像素图层(栈序自底向上), 不自动新建图层 (需求#2734-4/5)
+// (#2756风主令#13500) visible=叠加显示语义, 不再作为可编辑性门槛: 隐藏像素图层一样可编辑
 std::vector<Layer*> EditorContext::collectPaintTargets() {
     std::vector<Layer*> out;
     auto sel = getSelectedIndices();
@@ -343,7 +344,7 @@ std::vector<Layer*> EditorContext::collectPaintTargets() {
     for (int i : idxs) {
         if (i < 0 || i >= (int)layers.size()) continue;
         Layer* l = layers[i].get();
-        if (!l || l->locked || !l->visible || l->isMaskLayer || l->isCurveLayer) continue;
+        if (!l || l->locked || l->isMaskLayer || l->isCurveLayer) continue;
         out.push_back(l);
     }
     return out;
@@ -365,8 +366,9 @@ std::vector<Layer*> EditorContext::collectSelectedPixelLayers() {
 }
 
 // 画笔/橡皮目标集 (#2750-4): 有选中未锁定像素图层时同collectPaintTargets;
-// 否则回退到选中且未锁定且可见的蒙版图层(内容=完整RGBA像素, 直接涂改;
-// 多选则同时修改)。线框图层不作为目标(其以范围方式参与)。
+// 否则回退到选中且未锁定的蒙版图层(内容=完整RGBA像素, 直接涂改; 多选则同时修改)。
+// (#2756风主令#13500) 可见性不影响可编辑性: 隐藏蒙版图层一样可涂改。
+// 线框图层不作为目标(其以范围方式参与)。
 std::vector<Layer*> EditorContext::collectBrushTargets() {
     std::vector<Layer*> out = collectPaintTargets();
     if (!out.empty()) return out;
@@ -376,7 +378,7 @@ std::vector<Layer*> EditorContext::collectBrushTargets() {
     for (int i : idxs) {
         if (i < 0 || i >= (int)layers.size()) continue;
         Layer* l = layers[i].get();
-        if (!l || l->locked || !l->visible || !l->isMaskLayer || l->isCurveLayer) continue;
+        if (!l || l->locked || !l->isMaskLayer || l->isCurveLayer) continue;
         out.push_back(l);
     }
     return out;
@@ -830,15 +832,49 @@ Layer* EditorContext::activeLayer() {
     return layers[activeLayerIdx].get();
 }
 
+// (#2755/#13499) 唯一图层名: prefix+编号(现有同前缀最大编号+1) — 文档内禁止同名图层
+std::string EditorContext::uniqueLayerName(const std::string& prefix) const {
+    std::set<std::string> used;
+    for (auto& l : layers) if (l) used.insert(l->name);
+    const size_t plen = prefix.size();
+    long maxId = 0;
+    for (const auto& n : used) {
+        if (n.size() <= plen || n.compare(0, plen, prefix) != 0) continue;
+        bool digits = true;
+        for (size_t k = plen; k < n.size(); k++)
+            if (n[k] < '0' || n[k] > '9') { digits = false; break; }
+        if (digits) maxId = std::max<long>(maxId, std::atol(n.c_str() + plen));
+    }
+    for (long id = maxId + 1; ; id++) {
+        std::string n = prefix + std::to_string(id);
+        if (used.find(n) == used.end()) return n;
+    }
+    return prefix + std::to_string(maxId + 1);
+}
+
+// (#2755/#13499) 重名去重: name与既有图层(selfIdx自身除外)冲突时追加编号直到唯一
+std::string EditorContext::ensureUniqueName(const std::string& name, int selfIdx) const {
+    std::set<std::string> used;
+    for (int i = 0; i < (int)layers.size(); i++)
+        if (layers[i] && i != selfIdx) used.insert(layers[i]->name);
+    if (used.find(name) == used.end()) return name;
+    for (int k = 2; ; k++) {
+        std::string n = name + std::to_string(k);
+        if (used.find(n) == used.end()) return n;
+    }
+    return name;
+}
+
 Layer* EditorContext::addLayer(const std::string& name, int w, int h) {
     return addLayerAt(activeLayerIdx + 1, name, w, h);
 }
 
 // 插入到指定位置(idx为插入后新图层的位置), 并设为活动图层
+// (#2755/#13499) 名称自动去重: 文档内禁止同名图层(导入/粘贴/文字等路径同样受保护)
 Layer* EditorContext::addLayerAt(int idx, const std::string& name, int w, int h) {
     if (w <= 0) w = canvasW;
     if (h <= 0) h = canvasH;
-    auto newLayer = std::make_unique<Layer>(name, w, h);
+    auto newLayer = std::make_unique<Layer>(ensureUniqueName(name, -1), w, h);
     Layer* ptr = newLayer.get();
     if (idx < 0 || idx > (int)layers.size()) idx = (int)layers.size();
     layers.insert(layers.begin() + idx, std::move(newLayer));
@@ -911,7 +947,12 @@ Layer* EditorContext::findLayerByHistId(uint32_t histId) {
 Layer* EditorContext::duplicateLayer(int idx) {
     if (idx < 0 || idx >= (int)layers.size()) return nullptr;
     auto c = layers[idx]->clone();
-    c->name = layers[idx]->name + " copy";
+    // (#2755/#13499) 复制命名沿用编号规则(剥掉尾部数字取前缀→"prefix<id>"), 禁止同名
+    const std::string& src = layers[idx]->name;
+    size_t t = src.size();
+    while (t > 0 && src[t-1] >= '0' && src[t-1] <= '9') t--;
+    std::string prefix = t > 0 ? src.substr(0, t) : src;
+    c->name = uniqueLayerName(prefix);
     Layer* p = c.get();
     layers.insert(layers.begin() + idx + 1, std::move(c));
     fixupSelectionAfterInsert(idx + 1, 1);   // 多选索引随插入上移(#2745)
@@ -980,255 +1021,149 @@ static void mergeCurveLayers(Layer* dst, const Layer* src){
     for(bool i:src->curveInverted)dst->curveInverted.push_back(i);
 }
 
-void EditorContext::mergeAllExceptBase() {
-    if (layers.size() <= 2) return;
-    editorSyncGpuPixels();   // (#2739) 被删/被并层pixels同步(undo快照基线正确性)
-    // 记录合并前选中图层的指针, 合并后追踪其归属的结果图层
+// (#2755/#13496) 合并选中的图层(右键菜单「合并图层」): 选中层按类型同类各合成一个图层
+//   组0=普通像素 / 组1=蒙版 / 组2=线框正选 / 组3=线框反选; 每组>=2成员才合成,
+//   结果落在组内最底部(最小原始索引)位置, 其余层的相对上下顺序不变。
+//   独立保留原样: 未选中层 + 选中但豁免(隐藏/锁定/导入文件层/动画帧层)。
+//   GPU合成失败 → 本组逐层原样保留(#2739红线: 无CPU逐像素回退)。
+//   返回false=选中<2或无同类可合成(结构不变, 调用方toast不入历史)
+bool EditorContext::mergeSelectedLayers() {
+    sanitizeSelection();
+    std::vector<int> sel = getSelectedIndices();      // 升序(多选为空时=活动层)
+    if (sel.size() < 2) return false;
+    editorSyncGpuPixels();   // (#2739) 被并层pixels同步(undo快照基线正确性)
     Layer* activePtr = (activeLayerIdx >= 0 && activeLayerIdx < (int)layers.size())
                        ? layers[activeLayerIdx].get() : nullptr;
-    // 0号原图: 锁定则不可合并/独立保留; 未锁定视为普通图层参与合并(原图不再默认锁定)
-    bool baseLocked = layers[0] ? layers[0]->locked : true;
-    // 合并规则:
-    // 1. 普通层/mask层: 同类型连续合并(相邻), 被curve层/锁定层打断
-    // 2. curve层: 所有可见curve图层跨图层合并为一个(不管中间隔着什么)
-    // 3. 锁定层(非curve): 不参与合并, 独立保留
-    // 4. curve层不阻挡其他类型图层合并
-    // 5. 合并结果保持原始上下顺序 (用order排序键还原位置)
 
-    // 结果槽: order=原始位置(排序键), containsActive=是否包含合并前选中图层
+    // 结果槽: order=原始位置(排序键), containsActive=含合并前活动层, fromSelection=来自选中集
     struct MSlot {
         int order = 0;
         bool containsActive = false;
+        bool fromSelection = false;
         std::unique_ptr<Layer> layer;
     };
     std::vector<MSlot> slots;
 
-    // 0号原图: 锁定则独立保留在第一位, 解锁则从索引0开始参与合并
-    size_t startIdx = 1;
-    if (baseLocked) {
-        bool wasActive = (layers[0].get()==activePtr);
-        slots.push_back({0, wasActive, std::move(layers[0])});
-    } else {
-        startIdx = 0;
-    }
-
-    // 分类标签: 0=普通, 1=mask, 2=curve
-    auto layerType=[](const Layer*l)->int{
-        if(!l)return -1;
-        if(l->isCurveLayer)return 2;
-        if(l->isMaskLayer)return 1;
-        return 0;
+    // 分类: 0=普通像素, 1=蒙版, 2=线框正选, 3=线框反选
+    auto groupOf = [](const Layer* l) -> int {
+        if (!l) return -1;
+        if (l->isCurveLayer) return l->inverted ? 3 : 2;
+        return l->isMaskLayer ? 1 : 0;
     };
 
-    std::vector<std::unique_ptr<Layer>> pendingMerge;
-    int pendingType=-1; // 当前待合并组的类型 (仅0=普通 或 1=mask)
-    int pendingStartIdx=0; // 当前组第一个图层的原始索引(排序键)
-
-    // 收集所有curve图层(带原始索引)用于跨图层合并
-    // 导入的curve图层同样豁免 — 保持导入时的独立结构
-    std::vector<std::pair<int,Layer*>> allCurves;
-    for(size_t i=startIdx;i<layers.size();i++){
-        if(layers[i]&&layers[i]->isCurveLayer&&layers[i]->visible&&!layers[i]->locked
-           &&!layers[i]->isImported) allCurves.emplace_back((int)i,layers[i].get());
-    }
-
-    auto flushMerge=[&](){
-        if(pendingMerge.empty())return;
-        // 检查当前批次是否包含合并前的选中图层
-        bool containsActive=false;
-        for(auto&ml:pendingMerge){if(ml.get()==activePtr){containsActive=true;break;}}
-        if(pendingMerge.size()==1){
-            slots.push_back({pendingStartIdx, containsActive, std::move(pendingMerge[0])});
-        } else {
-            std::unique_ptr<Layer> l;
-            if(pendingType==0){
-                // 普通图层: (#2739)GPU像素合成 — 组内全部成员(跳过visible检查,
-                // 组内均可见已由收集阶段保证)→画布RT→单次回读写结果层
-                std::vector<uint8_t> buf((size_t)canvasW*canvasH*4,0);
-                if(!editorGpuCompositeCore(pendingMerge,nullptr,render::INVALID_TEX,
-                                           canvasW,canvasH,0.f,0.f,buf.data())){
-                    // GPU失败: 本组不合并, 原样逐层保留(顺序/containsActive保持,
-                    // order递增=原始顺序; 无CPU逐像素回退 #2739红线)
-                    dbgPrint("[editor] mergeAllExceptBase: 组GPU合成失败, 本组保持独立\n");
-                    int oi=pendingStartIdx;
-                    for(auto&ml:pendingMerge){
-                        bool ca=(ml.get()==activePtr);
-                        slots.push_back({oi++,ca,std::move(ml)});
-                    }
-                    pendingMerge.clear(); pendingType=-1;
-                    return;
-                }
-                l=std::make_unique<Layer>(_("合并"),canvasW,canvasH);
-                std::memcpy(l->pixels.data(),buf.data(),buf.size());
-                l->texDirty=true;
-                // undo增量: 继承首个源层身份+变化区=参与合并层的并集
-                // (合成结果覆盖全画布, 但语义上"该逻辑层的变化"=新增内容的并集)
-                l->histId = pendingMerge[0]->histId;
-                bool any=false; int x0=INT_MAX,y0=INT_MAX,x1=INT_MIN,y1=INT_MIN;
-                for(auto&ml:pendingMerge){
-                    if(ml->changeRectValid){
-                        any=true;
-                        x0=std::min(x0,ml->changeMinX); y0=std::min(y0,ml->changeMinY);
-                        x1=std::max(x1,ml->changeMaxX); y1=std::max(y1,ml->changeMaxY);
-                    } else {
-                        any=true; x0=y0=0; x1=canvasW-1; y1=canvasH-1; break; // 有层未跟踪→保守全图
-                    }
-                }
-                if(any) l->markChangeRect(x0,y0,x1,y1);
-            } else if(pendingType==1){
-                // mask图层: (#2750)蒙版层=完整RGBA像素 → GPU像素合成
-                // (alpha-over合成=透明并集, 与旧eraseMask并集公式一致)
-                std::vector<uint8_t> buf((size_t)canvasW*canvasH*4,0);
-                if(!editorGpuCompositeCore(pendingMerge,nullptr,render::INVALID_TEX,
-                                           canvasW,canvasH,0.f,0.f,buf.data(),true)){
-                    dbgPrint("[editor] mergeAllExceptBase: 蒙版组GPU合成失败, 本组保持独立\n");
-                    int oi=pendingStartIdx;
-                    for(auto&ml:pendingMerge){
-                        bool ca=(ml.get()==activePtr);
-                        slots.push_back({oi++,ca,std::move(ml)});
-                    }
-                    pendingMerge.clear(); pendingType=-1;
-                    return;
-                }
-                l=std::make_unique<Layer>(_("蒙版合并"),canvasW,canvasH);
-                std::memcpy(l->pixels.data(),buf.data(),buf.size());
-                l->isMaskLayer=true;
-                l->texDirty=true;
-                // undo增量: 继承首个源层身份+变化区=参与合并层的并集(同type0口径)
-                l->histId = pendingMerge[0]->histId;
-                bool any=false; int x0=INT_MAX,y0=INT_MAX,x1=INT_MIN,y1=INT_MIN;
-                for(auto&ml:pendingMerge){
-                    if(ml->changeRectValid){
-                        any=true;
-                        x0=std::min(x0,ml->changeMinX); y0=std::min(y0,ml->changeMinY);
-                        x1=std::max(x1,ml->changeMaxX); y1=std::max(y1,ml->changeMaxY);
-                    } else {
-                        any=true; x0=y0=0; x1=canvasW-1; y1=canvasH-1; break; // 有层未跟踪→保守全图
-                    }
-                }
-                if(any) l->markChangeRect(x0,y0,x1,y1);
-            }
-            slots.push_back({pendingStartIdx, containsActive, std::move(l)});
-        }
-        pendingMerge.clear();
-        pendingType=-1;
-    };
-
-    for(size_t i=startIdx;i<layers.size();i++){
-        if(!layers[i])continue;
-        // 隐藏图层: 不参与合并, 独立保留
-        if(!layers[i]->visible){
-            flushMerge();
-            bool wasActive=(layers[i].get()==activePtr);
-            slots.push_back({(int)i, wasActive, std::move(layers[i])});
+    std::vector<std::pair<int, Layer*>> groups[4]; // sel升序收集 → 组内首个=最底部原始位置
+    for (int i : sel) {
+        Layer* l = layers[i].get();
+        if (!l) continue;
+        // 豁免层: 结构必须原样保留(不参与同类合并)
+        if (!l->visible || l->locked || l->isImported || l->isAnimationFrame) {
+            slots.push_back({i, l == activePtr, true, std::move(layers[i])});
             continue;
         }
-        int t=layerType(layers[i].get());
-        if(layers[i]->locked){
-            // 锁定图层(含curve): 不参与合并, 独立保留
-            flushMerge();
-            bool wasActive=(layers[i].get()==activePtr);
-            slots.push_back({(int)i, wasActive, std::move(layers[i])});
-        } else if(layers[i]->isImported){
-            // 导入的文件图层(图片/fcc/动画): 不参与自动合并, 独立保留
-            // (用户导入的图层结构必须原样保留; 手动"向下合并"不受影响)
-            flushMerge();
-            bool wasActive=(layers[i].get()==activePtr);
-            slots.push_back({(int)i, wasActive, std::move(layers[i])});
-        } else if(t==2){
-            // curve图层: 跳过(后面统一合并), 不打断pending合并
-            // (导入curve层已被上方isImported分支拦截+allCurves排除)
-        } else if(layers[i]->isAnimationFrame){
-            // 动画帧图层: 不参与合并, 独立保留(保持每帧独立)
-            flushMerge();
-            bool wasActive=(layers[i].get()==activePtr);
-            slots.push_back({(int)i, wasActive, std::move(layers[i])});
-        } else {
-            // 普通层/mask层: 同类型连续合并(curve层不阻断)
-            if(t!=pendingType){
-                flushMerge();
-                pendingType=t;
-                pendingStartIdx=(int)i;
-            }
-            pendingMerge.push_back(std::move(layers[i]));
-        }
+        int g = groupOf(l);
+        if (g >= 0) groups[g].emplace_back(i, l);
     }
-    flushMerge();
 
-    // 跨图层合并所有curve图层: 正选和反选分别合并, 位置取组内最底部(最小原始索引)
-    int normalMinIdx=(int)layers.size(), invertedMinIdx=(int)layers.size();
-    std::vector<Layer*> normalCurves, invertedCurves;
-    for(auto&ci:allCurves){
-        Layer* cl=ci.second;
-        if(cl->inverted){ invertedCurves.push_back(cl); invertedMinIdx=std::min(invertedMinIdx,ci.first); }
-        else { normalCurves.push_back(cl); normalMinIdx=std::min(normalMinIdx,ci.first); }
-    }
-    bool activeInNormalCurves=false, activeInInvertedCurves=false;
-    for(auto*cl:normalCurves){if(cl==activePtr){activeInNormalCurves=true;break;}}
-    for(auto*cl:invertedCurves){if(cl==activePtr){activeInInvertedCurves=true;break;}}
-    if(normalCurves.size()>=2){
-        // 检查是否全部都是文字mask
-        bool allText=true;
-        for(auto*cl:normalCurves) if(!cl->isTextMask){allText=false;break;}
-        auto mc=std::make_unique<Layer>(allText?_("文字蒙版合并"):_("线框合并"),canvasW,canvasH);
-        mc->isCurveLayer=true;
-        mc->isTextMask=allText;
-        mc->inverted=false;
-        mc->initEraseMask();
-        for(auto*cl:normalCurves) mergeCurveLayers(mc.get(),cl);
-        mc->texDirty=true; mc->maskTexDirty=true; mc->invalidateMaskDirtyRect();
-        mc->histId = normalCurves[0]->histId; // 继承首个curve层身份
-        slots.push_back({normalMinIdx, activeInNormalCurves, std::move(mc)});
-    } else if(normalCurves.size()==1){
-        for(auto&l:layers){
-            // isImported过滤必须一致 — 导入curve层已在主循环独立保留(move后为空)
-            if(l&&l->isCurveLayer&&l->visible&&!l->locked&&!l->inverted&&!l->isImported){
-                bool wasActive=(l.get()==activePtr);
-                slots.push_back({normalMinIdx, wasActive, std::move(l)});
-                break;
+    bool merged = false;
+    // 像素/蒙版组: GPU alpha-over合成(蒙版组includeMasks=true, #2750蒙版=完整RGBA口径)
+    auto compositeGroup = [&](int type, std::vector<std::pair<int, Layer*>>& g) {
+        if (g.empty()) return;
+        bool ca = false;
+        for (auto& m : g) if (m.second == activePtr) { ca = true; break; }
+        const int order = g[0].first;
+        if (g.size() == 1) { // 该类型只有一个成员: 无需合成, 原样保留
+            slots.push_back({order, ca, true, std::move(layers[g[0].first])});
+            return;
+        }
+        std::vector<std::unique_ptr<Layer>> pend;
+        pend.reserve(g.size());
+        for (auto& m : g) pend.push_back(std::move(layers[m.first]));
+        const bool asMask = (type == 1);
+        std::vector<uint8_t> buf((size_t)canvasW * canvasH * 4, 0);
+        if (!editorGpuCompositeCore(pend, nullptr, render::INVALID_TEX,
+                                    canvasW, canvasH, 0.f, 0.f, buf.data(), asMask)) {
+            dbgPrint("[editor#2755] 合并图层: %s组GPU合成失败, 本组保持独立\n",
+                     asMask ? "蒙版" : "像素");
+            int oi = order;
+            for (auto& ml : pend) slots.push_back({oi++, ml.get() == activePtr, true, std::move(ml)});
+            return;
+        }
+        auto l = std::make_unique<Layer>(asMask ? _("蒙版合并") : _("合并"), canvasW, canvasH);
+        std::memcpy(l->pixels.data(), buf.data(), buf.size());
+        if (asMask) l->isMaskLayer = true;   // (#2750) 蒙版层=完整RGBA像素+标记
+        l->texDirty = true;
+        // undo增量: 继承首个源层身份 + 变化区=参与合并层的并集
+        l->histId = pend[0]->histId;
+        bool any = false; int x0 = INT_MAX, y0 = INT_MAX, x1 = INT_MIN, y1 = INT_MIN;
+        for (auto& ml : pend) {
+            if (ml->changeRectValid) {
+                any = true;
+                x0 = std::min(x0, ml->changeMinX); y0 = std::min(y0, ml->changeMinY);
+                x1 = std::max(x1, ml->changeMaxX); y1 = std::max(y1, ml->changeMaxY);
+            } else {
+                any = true; x0 = y0 = 0; x1 = canvasW - 1; y1 = canvasH - 1; break; // 有层未跟踪→保守全图
             }
         }
-    }
-    if(invertedCurves.size()>=2){
-        bool allText=true;
-        for(auto*cl:invertedCurves) if(!cl->isTextMask){allText=false;break;}
-        auto mc=std::make_unique<Layer>(allText?_("文字蒙版合并(反选)"):_("线框合并(反选)"),canvasW,canvasH);
-        mc->isCurveLayer=true;
-        mc->isTextMask=allText;
-        mc->inverted=true;
+        if (any) l->markChangeRect(x0, y0, x1, y1);
+        slots.push_back({order, ca, true, std::move(l)});
+        merged = true;
+    };
+    compositeGroup(0, groups[0]);
+    compositeGroup(1, groups[1]);
+
+    // 线框组: eraseMask取最大+锚点合并(无CPU/GPU像素合成开销); 正选/反选各成一个层
+    auto curveGroup = [&](int type, std::vector<std::pair<int, Layer*>>& g) {
+        if (g.empty()) return;
+        bool ca = false;
+        for (auto& m : g) if (m.second == activePtr) { ca = true; break; }
+        const int order = g[0].first;
+        if (g.size() == 1) { slots.push_back({order, ca, true, std::move(layers[g[0].first])}); return; }
+        bool allText = true;
+        for (auto& m : g) if (!m.second->isTextMask) { allText = false; break; }
+        const bool inv = (type == 3);
+        auto mc = std::make_unique<Layer>(
+            allText ? (inv ? _("文字蒙版合并(反选)") : _("文字蒙版合并"))
+                    : (inv ? _("线框合并(反选)") : _("线框合并")), canvasW, canvasH);
+        mc->isCurveLayer = true;
+        mc->isTextMask = allText;
+        mc->inverted = inv;
         mc->initEraseMask();
-        for(auto*cl:invertedCurves) mergeCurveLayers(mc.get(),cl);
-        mc->texDirty=true; mc->maskTexDirty=true; mc->invalidateMaskDirtyRect();
-        mc->histId = invertedCurves[0]->histId; // 继承首个curve层身份
-        slots.push_back({invertedMinIdx, activeInInvertedCurves, std::move(mc)});
-    } else if(invertedCurves.size()==1){
-        for(auto&l:layers){
-            // isImported过滤必须一致 — 导入curve层已在主循环独立保留(move后为空)
-            if(l&&l->isCurveLayer&&l->visible&&!l->locked&&l->inverted&&!l->isImported){
-                bool wasActive=(l.get()==activePtr);
-                slots.push_back({invertedMinIdx, wasActive, std::move(l)});
-                break;
-            }
-        }
+        for (auto& m : g) mergeCurveLayers(mc.get(), m.second); // 源层不入slots→随旧layers析构释放
+        mc->texDirty = true; mc->maskTexDirty = true; mc->invalidateMaskDirtyRect();
+        mc->histId = g[0].second->histId; // 继承首个源层身份
+        slots.push_back({order, ca, true, std::move(mc)});
+        merged = true;
+    };
+    curveGroup(2, groups[2]);
+    curveGroup(3, groups[3]);
+
+    // 未选中层: 原样保留(位置不变); 已移走/被并的源层槽为空则跳过
+    for (size_t i = 0; i < layers.size(); i++) {
+        if (!layers[i]) continue;
+        slots.push_back({(int)i, layers[i].get() == activePtr, false, std::move(layers[i])});
     }
 
     // 按原始顺序稳定排序还原图层位置
     std::stable_sort(slots.begin(), slots.end(),
-        [](const MSlot&a,const MSlot&b){return a.order<b.order;});
+        [](const MSlot& a, const MSlot& b) { return a.order < b.order; });
 
     std::vector<std::unique_ptr<Layer>> result;
-    int newActiveIdx = (int)layers.size()>1 ? 1 : 0;
-    for(auto&s:slots){
-        if(s.containsActive) newActiveIdx=(int)result.size();
+    int newActiveIdx = -1;
+    std::set<int> newSel;
+    for (auto& s : slots) {
+        int idx = (int)result.size();
+        if (s.fromSelection) newSel.insert(idx);   // 选中集映射到合并后的结果层(仍可继续操作)
+        if (s.containsActive && newActiveIdx < 0) newActiveIdx = idx;
         result.push_back(std::move(s.layer));
     }
-
-    layers=std::move(result);
-    activeLayerIdx = newActiveIdx < (int)layers.size() ? newActiveIdx : ((int)layers.size()>1?1:0);
-    multiSelectIndices.clear();   // 结构重排: 多选索引全部失效
-    sanitizeSelection();
-    g_viewer.needsUpdate = true;  // (#2739) GPU合成后显示实时刷新
+    layers = std::move(result);
+    multiSelectIndices = std::move(newSel);
+    if (newActiveIdx >= 0) activeLayerIdx = newActiveIdx;
+    sanitizeSelection();   // (#2745) 结构重排后选中/活动层一致性自愈
+    if (!merged) return false;   // 无同类产物=结构未变: 调用方不入历史
+    g_viewer.needsUpdate = true; // (#2739) GPU合成后显示实时刷新
     markDirty();
+    return true;
 }
 
 void EditorContext::mergeDown(int idx) {
@@ -1326,63 +1261,6 @@ void EditorContext::mergeDown(int idx) {
     fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
     sanitizeSelection();
     g_viewer.needsUpdate = true;       // (#2739) GPU合成后显示实时刷新
-    markDirty();
-}
-
-// 合并所有像素图层(非mask/curve)为单一像素图层
-// 结果放在最底像素图层的位置, 其上方的mask图层继续对合并结果起效
-void EditorContext::mergeAllPixelLayers() {
-    int first = -1, cnt = 0;
-    for (int i = 0; i < (int)layers.size(); i++) {
-        if (layers[i] && !layers[i]->isMaskLayer && !layers[i]->isCurveLayer) {
-            if (first < 0) first = i;
-            cnt++;
-        }
-    }
-    if (first < 0 || cnt <= 1) return;
-    Layer* out = layers[first].get();
-    // (#2739) GPU合成: RT=out层空间, out纹理铺底+其余像素层逐层MVP(含变换,
-    // 相对偏移=显示口径)over, 单次回读unpremul写out->pixels;
-    // 各源层覆盖区=精确undo增量+上传区域(同旧CPU口径)
-    editorSyncGpuPixels();   // 被删层pixels同步(undo快照基线)
-    if (out->texDirty) { out->uploadTexture(); markSceneDirtyFull(); }
-    if (out->pixels.size() < (size_t)out->w * out->h * 4)
-        out->pixels.assign((size_t)out->w * out->h * 4, 0);   // GPU后备底图: 落点分配
-    std::vector<Layer*> tops;
-    for (auto& ul : layers) {
-        Layer* p = ul.get();
-        if (!p || p->isMaskLayer || p->isCurveLayer || p == out) continue;
-        if (p->texDirty) { p->uploadTexture(); markSceneDirtyFull(); }
-        if (!p->texHandle) continue;   // 无GPU内容层跳过(合并无贡献, 仍会被删除)
-        tops.push_back(p);
-    }
-    if (!tops.empty() && out->texHandle) {
-        if (!editorGpuCompositeCore(layers, &tops, (render::TexHandle)out->texHandle,
-                                    out->w, out->h, out->offsetX, out->offsetY,
-                                    out->pixels.data())) {
-            dbgPrint("[editor] mergeAllPixelLayers: GPU合成失败, 中止合并(无CPU逐像素回退 #2739红线)\n");
-            return;   // 破坏性操作: 失败宁可不做, 不删层
-        }
-        for (Layer* p : tops) {
-            int bx0, by0, bx1, by1;
-            layerCoverBBox(p, p->offsetX - out->offsetX, p->offsetY - out->offsetY,
-                           out->w, out->h, bx0, by0, bx1, by1);
-            if (bx0 <= bx1 && by0 <= by1) {
-                out->markChangeRect(bx0, by0, bx1, by1);
-                out->markDirtyRect(bx0, by0, bx1, by1);  // 上传区域同步(防局部上传残留)
-            }
-        }
-    }
-    // 删除被合并的像素层(从后往前避免索引偏移; first位置不变)
-    for (int i = (int)layers.size() - 1; i > first; i--) {
-        Layer* p = layers[i].get();
-        if (p && !p->isMaskLayer && !p->isCurveLayer) layers.erase(layers.begin() + i);
-    }
-    out->texDirty = true;
-    activeLayerIdx = first;
-    multiSelectIndices.clear();
-    sanitizeSelection();
-    g_viewer.needsUpdate = true;   // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
 
@@ -3089,7 +2967,7 @@ bool editorImportLayers(const std::string& path) {
                 l->opacity = fl.opacity;
                 l->visible = fl.visible;
                 l->locked = fl.locked;
-                l->isImported = true; // 导入层豁免自动合并
+                l->isImported = true; // 导入层独立保留("合并图层"豁免)
                 // (#2749/#2746) 调色参数/范围链接/反相/图层身份随导入还原
                 decodeAdjustAttr(fl.adjustStr, l->adjust);
                 l->adjust.maskLinks = fl.maskLinks;
@@ -3162,7 +3040,7 @@ bool editorImportLayers(const std::string& path) {
                 l->frameDelay = (float)af.delay;
                 l->isAnimationFrame = true;
                 l->texDirty = true;
-                l->isImported = true; // 导入层豁免自动合并
+                l->isImported = true; // 导入层独立保留("合并图层"豁免)
                 // 多帧动画导入: 首帧可见, 其余隐藏(编辑器叠加显示语义; 播放时全部参与)
                 if (i > 0) l->visible = false;
                 ctx.layers.insert(ctx.layers.begin() + insertBase + (int)i, std::move(l));
@@ -3202,7 +3080,7 @@ bool editorImportLayers(const std::string& path) {
     auto l = std::make_unique<Layer>(layerName, pd.w, pd.h);
     memcpy(l->pixels.data(), pd.pixels->data(), expectedSize);
     l->texDirty = true;
-    l->isImported = true; // 导入层豁免自动合并
+    l->isImported = true; // 导入层独立保留("合并图层"豁免)
     int insertIdx = ctx.activeLayerIdx + 1;
     if (insertIdx > (int)ctx.layers.size()) insertIdx = (int)ctx.layers.size();
     ctx.layers.insert(ctx.layers.begin() + insertIdx, std::move(l));

@@ -245,13 +245,22 @@ void editorExitCurveMode() {
 // 末尾即时调用(面板路径同帧生效), 画布锚点拖动路径仍走原s_curveMaskDirty消费点。
 static void rebuildCurveMasksFromAnchors();
 
+// (#2756风主令#13500) 线框图层参与 overlay 的谓词: visible=叠加显示(画线框),
+// selected=可编辑+影响编辑范围; 两者任一成立即参与(隐藏但选中仍可见其锚点可拖拽)。
+// overlay 曲线顺序 = 图层索引升序, 所有索引映射点共用此谓词。
+static bool curveLayerActive(const EditorContext&ctx,int i){
+    const Layer* l=ctx.layers[i].get();
+    return l&&l->isCurveLayer&&(l->visible||ctx.isLayerSelected(i));
+}
+
 // 从curve图层重建overlay曲线(用于合并/undo/redo后同步)
 static void syncOverlayFromCurveLayers(){
     auto&ctx=editorCtx();
     auto&curves=g_overlay.currentCurves();
     curves.clear();
-    for(auto&lyr:ctx.layers){
-        if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        if(!curveLayerActive(ctx,li))continue;
+        Layer* lyr=ctx.layers[li].get();
         for(size_t ci=0;ci<lyr->curveAnchors.size();ci++){
             const auto&curvePts=lyr->curveAnchors[ci];
             if(curvePts.size()<3)continue;
@@ -264,9 +273,8 @@ static void syncOverlayFromCurveLayers(){
         }
     }
     int visCurveTotal=0;
-    for(auto&lyr:ctx.layers){
-        if(lyr&&lyr->isCurveLayer&&lyr->visible)visCurveTotal+=(int)lyr->curveAnchors.size();
-    }
+    for(int li=0;li<(int)ctx.layers.size();li++)
+        if(curveLayerActive(ctx,li))visCurveTotal+=(int)ctx.layers[li]->curveAnchors.size();
     s_lastTotalCurves=visCurveTotal;
     s_curveMaskDirty=true;
     g_overlay.resetInteraction();
@@ -277,14 +285,19 @@ static void syncOverlayFromCurveLayers(){
 
 // (#2749) 锚点→eraseMask(正相并集/反相挖孔, 面积大→小嵌套)+编辑选区重建。
 // 跳过文字mask图层(其eraseMask由renderTextToMask直接写入)。
+// (#2756风主令#13500) 语义: 蒙版内容(eraseMask)对所有参与层(visible||选中)保持与锚点一致;
+// 编辑选区(范围)只由**选中**的线框图层派生 — 未选中的线框不再影响编辑范围,
+// visible 不再是范围门槛(隐藏的选中线框一样有效)。
 static void rebuildCurveMasksFromAnchors(){
     auto&ctx=editorCtx();
-    std::vector<Layer*> curveLayers;
-    for(auto&lyr:ctx.layers){
-        if(lyr&&lyr->isCurveLayer)curveLayers.push_back(lyr.get());
+    std::vector<Layer*> maskLayers;   // 参与内容重建的线框层(显示或选中)
+    std::vector<Layer*> selLayers;    // 派生编辑选区的线框层(仅选中)
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        if(!curveLayerActive(ctx,li))continue;
+        maskLayers.push_back(ctx.layers[li].get());
+        if(ctx.isLayerSelected(li))selLayers.push_back(ctx.layers[li].get());
     }
-    for(auto*cl:curveLayers){
-        if(!cl->visible)continue;
+    for(auto*cl:maskLayers){
         if(cl->isTextMask)continue; // 文字mask图层不参与曲线mask重建
         if(cl->eraseMask.size()!=(size_t)ctx.canvasW*ctx.canvasH){
             cl->initEraseMask();
@@ -345,10 +358,16 @@ static void rebuildCurveMasksFromAnchors(){
         cl->invalidateMaskDirtyRect();
     }
     // 重建编辑选区: 按图层顺序处理(下→上), 上层优先覆盖; 图层级inverted取反
+    // (#2756风主令#13500) 选区只由**选中**线框层派生(隐藏与否无关); 未选中线框不构成范围。
+    // 无选中线框时: 曲线派生的选区清除(范围随之失效), 像素工具选区(魔术棒/矩形/套索)保持不变。
+    if(selLayers.empty()){
+        if(ctx.selection.fromCurves) ctx.selection.clear();
+        return;
+    }
     ctx.selection.reset(ctx.canvasW,ctx.canvasH);
     bool anySel=false;
-    for(auto*cl:curveLayers){
-        if(!cl->visible||!cl->hasEraseMask())continue;
+    for(auto*cl:selLayers){
+        if(!cl->hasEraseMask())continue;
         for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
             uint8_t m=cl->eraseMask[si];
             if(cl->inverted) m=255-m;
@@ -357,6 +376,7 @@ static void rebuildCurveMasksFromAnchors(){
         }
     }
     ctx.selection.isEmpty=!anySel;
+    ctx.selection.fromCurves=true;
     ++ctx.selection.version;
 }
 
@@ -1485,7 +1505,7 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
 }
 enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_SelRect,EDI_SelLasso,EDI_SelMagic,EDI_SelEllipse,EDI_Move,EDI_Hand,EDI_Zoom,
     // 图层操作图标
-    EDI_LayerUp,EDI_LayerDown,EDI_MergeDown,EDI_Delete,EDI_AddLayer,EDI_Duplicate,EDI_MergeAll,
+    EDI_LayerUp,EDI_LayerDown,EDI_MergeLayers,EDI_Delete,EDI_AddLayer,EDI_Duplicate,
     EDI_Visible,EDI_Hidden,EDI_Edit,EDI_FgColor,EDI_BgColor,
     // 面板功能图标
     EDI_Adjust,EDI_Filter,EDI_Canvas,EDI_AI,EDI_Undo,EDI_Redo,EDI_PlaceText,
@@ -1656,30 +1676,46 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         break;}
     case EDI_Zoom:{float lr=s*0.35f;ImVec2 lc={cx-s*0.12f,cy-s*0.12f};dl->AddCircle(lc,lr,col,16,s*0.1f);dl->AddLine({lc.x+lr*0.7f,lc.y+lr*0.7f},{cx+s*0.35f,cy+s*0.35f},col,s*0.13f);float ph=s*0.13f;dl->AddLine({lc.x-ph,lc.y},{lc.x+ph,lc.y},col,s*0.08f);dl->AddLine({lc.x,lc.y-ph},{lc.x,lc.y+ph},col,s*0.08f);break;}
     // 图层操作图标
-    case EDI_LayerUp:{float a=s*0.45f;dl->AddLine({cx,cy-a},{cx,cy+a},col,s*0.12f);dl->AddLine({cx,cy-a},{cx-a*0.6f,cy+a*0.2f},col,s*0.12f);dl->AddLine({cx,cy-a},{cx+a*0.6f,cy+a*0.2f},col,s*0.12f);break;}
-    case EDI_LayerDown:{float a=s*0.45f;dl->AddLine({cx,cy+a},{cx,cy-a},col,s*0.12f);dl->AddLine({cx,cy+a},{cx-a*0.6f,cy-a*0.2f},col,s*0.12f);dl->AddLine({cx,cy+a},{cx+a*0.6f,cy-a*0.2f},col,s*0.12f);break;}
-    case EDI_MergeDown:{ // 向下合并: 上暗横线 + 中间下箭头 + 下白横线
+    case EDI_LayerUp:{ // 上移: 空心向上箭头(轮廓描边, 不填充) — #13498
+        float a=s*0.425f; // 图标整体缩小15%(风主令#13500)
+        float y0=cy-a*0.86f, y1=cy+a*0.86f;
+        float w=a*0.74f, h=a*0.42f, sw=a*0.24f;
+        dl->PathClear();
+        dl->PathLineTo({cx,y0});
+        dl->PathLineTo({cx+w,y0+h});
+        dl->PathLineTo({cx+sw,y0+h});
+        dl->PathLineTo({cx+sw,y1});
+        dl->PathLineTo({cx-sw,y1});
+        dl->PathLineTo({cx-sw,y0+h});
+        dl->PathLineTo({cx-w,y0+h});
+        dl->PathStroke(col,ImDrawFlags_Closed,s*0.085f); // 闭合轮廓描边=空心箭头(本imgui无PathLoop), 粗细随图标缩小15%
+        break;}
+    case EDI_LayerDown:{ // 下移: 空心向下箭头(轮廓描边, 不填充) — #13498
+        float a=s*0.425f; // 图标整体缩小15%(风主令#13500)
+        float y0=cy-a*0.86f, y1=cy+a*0.86f;
+        float w=a*0.74f, h=a*0.42f, sw=a*0.24f;
+        dl->PathClear();
+        dl->PathLineTo({cx,y1});
+        dl->PathLineTo({cx+w,y1-h});
+        dl->PathLineTo({cx+sw,y1-h});
+        dl->PathLineTo({cx+sw,y0});
+        dl->PathLineTo({cx-sw,y0});
+        dl->PathLineTo({cx-sw,y1-h});
+        dl->PathLineTo({cx-w,y1-h});
+        dl->PathStroke(col,ImDrawFlags_Closed,s*0.085f); // 闭合轮廓描边=空心箭头(本imgui无PathLoop), 粗细随图标缩小15%
+        break;}
+    case EDI_MergeLayers:{ // 合并图层: 上方3条暗横线(多图层)汇聚 → 下方1条粗横线(合一)
         float a=s*0.5f;
         ImU32 grayCol=mpIconAuxDim(255); // 暗辅助线 — 主题派生
-        ImU32 whiteCol=col; // 白色(使用传入色)
-        float lineLen=a*0.7f;
         float lineT=s*0.08f;
-        // 上方: 灰色横线
-        float topY=cy-a*0.55f;
-        dl->AddLine({cx-lineLen,topY},{cx+lineLen,topY},grayCol,lineT);
-        // 中间: 向下箭头
-        float arrowTop=cy-a*0.25f;
-        float arrowBot=cy+a*0.25f;
-        float arrowHalfW=a*0.4f;
-        float stemHalfW=arrowHalfW*0.25f;
-        dl->AddRectFilled({cx-stemHalfW,arrowTop},{cx+stemHalfW,arrowBot-a*0.15f},whiteCol);
-        dl->AddTriangleFilled(
-            {cx-arrowHalfW,arrowBot-a*0.2f},
-            {cx+arrowHalfW,arrowBot-a*0.2f},
-            {cx,arrowBot},whiteCol);
-        // 下方: 白色横线
-        float botY=cy+a*0.55f;
-        dl->AddLine({cx-lineLen,botY},{cx+lineLen,botY},whiteCol,lineT);
+        float lens[3]={a*0.5f,a*0.7f,a*0.85f};
+        for(int i=0;i<3;i++){
+            float y=cy-a*0.62f+i*a*0.26f;
+            dl->AddLine({cx-lens[i],y},{cx+lens[i],y},grayCol,lineT);
+        }
+        // 下方: 合并结果(1条粗横线, 主色)
+        float botY=cy+a*0.62f;
+        dl->AddLine({cx-a*0.85f,botY},{cx+a*0.85f,botY},col,s*0.14f);
         break;}
     case EDI_Delete:{ // 去除圆圈，大叉改小20%
         float a=s*0.44f; // 原来0.55*0.8=0.44
@@ -1721,32 +1757,6 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
     case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},mpTextDim2(200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;} // 虚影 主题派生
-    case EDI_MergeAll:{ // 自动合并: 上半3条横线(辅助色)代表图层 + 下半大写字母A(All/合并)
-        float a=s*0.5f;
-        ImU32 grayCol=mpIconAux(255); // 辅助线 — 主题派生
-        // 上半: 3条横线 (66%灰色)
-        float lineLen=a*0.7f;
-        float gap=a*0.28f;
-        float lineT=s*0.10f;
-        for(int i=0;i<3;i++){
-            float y=cy-a*0.6f+i*gap;
-            dl->AddLine({cx-lineLen,y},{cx+lineLen,y},grayCol,lineT);
-        }
-        // 下半: 大写字母A (代表 All/自动合并)
-        float downShift=s*0.083f;
-        float aTop=cy+a*0.1f+downShift;
-        float aBot=cy+a*0.85f+downShift;
-        float aHalfW=a*0.5f*0.85f; // 宽度减小15%
-        float aThick=1.0f; // 笔画粗细固定1像素
-        // 左斜边
-        dl->AddLine({cx-aHalfW,aBot},{cx,aTop},col,aThick);
-        // 右斜边
-        dl->AddLine({cx+aHalfW,aBot},{cx,aTop},col,aThick);
-        // 中间横杠 (下移1像素)
-        float aBarY=cy+a*0.45f+downShift+1.f;
-        float aBarHalfW=aHalfW*0.58f;
-        dl->AddLine({cx-aBarHalfW,aBarY},{cx+aBarHalfW,aBarY},col,aThick);
-        break;}
     case EDI_Visible:{ // 眼睛: 上下弧线+瞳孔
         float ew=s*0.55f,eh=s*0.35f;
         // 上弧线 (从左到右弧形)
@@ -1989,16 +1999,15 @@ bool editorRightClickIsEditTool(){
 }
 
 // 检查overlay曲线索引是否属于当前选中的curve图层
-// overlay曲线按可见curve图层顺序展开, 每个图层可含多条曲线
+// overlay曲线按参与(visible||选中)的curve图层顺序展开, 每个图层可含多条曲线 (#2756)
 bool editorCurveBelongsToActiveLayer(int overlayCurveIdx){
     auto&ctx=editorCtx();
     int idx=0;
     for(int li=0;li<(int)ctx.layers.size();li++){
-        auto&lyr=ctx.layers[li];
-        if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
-        int nCurves=(int)lyr->curveAnchors.size();
+        if(!curveLayerActive(ctx,li))continue;
+        int nCurves=(int)ctx.layers[li]->curveAnchors.size();
         if(overlayCurveIdx>=idx&&overlayCurveIdx<idx+nCurves){
-            return li==ctx.activeLayerIdx;
+            return ctx.isLayerSelected(li);
         }
         idx+=nCurves;
     }
@@ -4495,6 +4504,32 @@ static bool duplicateSelectedLayers(EditorContext&ctx){
     return true;
 }
 
+// (#2755/#13496,#13497) 「合并图层」统一入口(顶部图标按钮 + 图层右键菜单共用):
+// 同类(像素/蒙版/线框正选/线框反选)各合成一层, 选中集映射到结果层.
+// 无同类可合并 → toast提示不入历史(#2745原则: 不"静默无反应")
+static void mergeSelectedLayersUI(EditorContext&ctx){
+    editorFlushPendingStrokeReadbacks(); // 合成取像素, 在飞笔迹先落地
+    if(ctx.mergeSelectedLayers()){
+        syncOverlayFromCurveLayers();    // 线框层重排后overlay曲线与图层一致重建
+        pushHistorySnapshot();
+    } else {
+        g_viewer.showToast(_("选中的图层不足或无同类可合并"));
+    }
+}
+
+// (#2755/#13498) 图层移动可行性(与右键菜单上移/下移同一判定): 两端都不是锁定层才可移动
+static bool layerMoveOK(EditorContext&ctx,int idx,int to){
+    if(idx<0||idx>=(int)ctx.layers.size()||to<0||to>=(int)ctx.layers.size()||idx==to)return false;
+    Layer*l=ctx.layers[idx].get(),*t=ctx.layers[to].get();
+    return l&&t&&!l->locked&&!t->locked;
+}
+
+// (#2755/#13498) 上移/下移顶部按钮入口: 不可移动则toast提示(不静默无反应)
+static void moveLayerUI(EditorContext&ctx,int idx,int to){
+    if(layerMoveOK(ctx,idx,to)){ ctx.moveLayer(idx,to); pushHistorySnapshot(); }
+    else g_viewer.showToast(_("该图层无法移动位置"));
+}
+
 static void renderRightPanel(){
     auto&ctx=editorCtx();
     // (#2745) 图层面板每帧渲染前自愈选中状态: 剔除越界索引/以集合为准校准activeLayerIdx
@@ -4502,6 +4537,13 @@ static void renderRightPanel(){
     // 任何未同步的结构变更路径(自动建层/删层/重排/导入)都在此被兜住。
     ctx.sanitizeSelection();
     float pw=uiPx(200); // 宽度自适应字号: 基准200px × uiPanelScale
+    // (#2755/#13501,#13502) 顶部按钮行所需宽度纳入面板宽度下限: iconBtn是手动ItemSize
+    //   (无FramePadding), 行宽=n*bw+(n-1)*gap; AlwaysAutoResize对可滚动列表的宽度反馈
+    //   不可靠(按钮增多/长语言名时被裁掉) → 显式下限+安全余量保证按钮行完整显示。
+    //   余量必须>0: 恰好等于内容宽时最后一个按钮(ItemAdd边界)会被裁掉(#13502实测删除按钮消失)。
+    const float bw=uiPx(28);
+    const int kTopBtns=7; // 新建/复制/合并图层/上移/下移/动画模式/删除
+    pw=std::max(pw, kTopBtns*bw+(kTopBtns-1)*2.f+ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
 
     // 图层面板: 固定宽度(自适应字号), 高度自适应内容, 有标题栏可拖动
     // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603); 默认吸附侧由isLeftSide记忆
@@ -4520,14 +4562,13 @@ static void renderRightPanel(){
 
     // 顶部: 添加/复制/合并/删除按钮行 + 棋盘格背景开关
     {
-        float bw=uiPx(28);
-        ImGui::PushID("topOps");
-        // 新建图层: 在第一个(最上层)选中图层上方新建全透明像素图层
+        ImGui::PushID("topOps"); // bw(按钮尺寸)与面板宽度下限统一由上方计算决定(#13501)
+        // 新建图层(#2755/#13499): 在第一个(最上层)选中图层上方新建全透明像素图层, 自动命名"图层<id>"禁止同名
         if(iconBtn(EDI_AddLayer,_("新建图层"),bw)){
             int anchor = ctx.activeLayerIdx; // 无选中时插到活动层上方
             for (int i : ctx.getSelectedIndices()) anchor = std::max(anchor, i);
             if (anchor < 0 || anchor >= (int)ctx.layers.size()) anchor = (int)ctx.layers.size() - 1;
-            ctx.addLayerAt(anchor + 1, _("新建图层"));
+            ctx.addLayerAt(anchor + 1, ctx.uniqueLayerName(_("图层")));
             pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
@@ -4537,18 +4578,13 @@ static void renderRightPanel(){
             if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
-        // 自动合并: 点击执行一次全部合并 (原开关改为按钮)
-        // (#2678) 合成用CPU像素, 在飞笔迹先强制回读落地, 防止新笔迹内容丢失
-        if(iconBtn(EDI_MergeAll,_("自动合并"),bw)){
-            editorFlushPendingStrokeReadbacks();
-            ctx.mergeAllExceptBase();
-            syncOverlayFromCurveLayers();
-            pushHistorySnapshot();
-        }
+        // 合并图层(#13497): 同类合并所有选中图层, 与右键菜单「合并图层」同功能
+        if(iconBtn(EDI_MergeLayers,_("合并图层"),bw)) mergeSelectedLayersUI(ctx);
         ImGui::SameLine(0,2);
-        if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){
-            editorFlushPendingStrokeReadbacks(); // (#2678) 合成用CPU像素, 在飞笔迹先落地
-            ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();}
+        // 上移/下移(#13498): 活动层位置上移/下移, 与右键菜单同语义(锁定层不可移动)
+        if(iconBtn(EDI_LayerUp,_("上移"),bw)) moveLayerUI(ctx,ctx.activeLayerIdx,ctx.activeLayerIdx+1);
+        ImGui::SameLine(0,2);
+        if(iconBtn(EDI_LayerDown,_("下移"),bw)) moveLayerUI(ctx,ctx.activeLayerIdx,ctx.activeLayerIdx-1);
         ImGui::SameLine(0,2);
         // 动画模式开关: 开启后图层可标记为动画帧(帧时长/插值), 保存时写入fcp动画属性
         if(iconBtn(EDI_AnimMode,_("动画模式"),bw,ctx.animMode)){
@@ -4556,12 +4592,18 @@ static void renderRightPanel(){
             if(!ctx.animMode) ctx.markDirty();
         }
         ImGui::SameLine(0,2);
-        // 删除图层: 锁定图层不可删除; 未锁定视为普通图层可删除(原图不再默认锁定)
+        // 删除图层(#2755/#13502): 按钮恒显示(不再因层数/锁定条件消失导致行宽抖动),
+        //   不可删除时toast说明原因(#2745原则: 不"静默无反应")
         Layer* delL=ctx.activeLayer();
-        // 删除图层: 锁定图层不可删除; 未锁定视为普通图层可删除(原图不再默认锁定)
-        if(ctx.layers.size()>1&&delL&&!delL->locked){if(iconBtn(EDI_Delete,_("删除图层"),bw)){
-            // (#2749) 线框/蒙版图层被未应用调色参数链接 → 拒绝删除并提示(风主令#13470)
-            if(ctx.layerLinkedByAdjust(ctx.activeLayerIdx)){
+        if(iconBtn(EDI_Delete,_("删除图层"),bw)){
+            if(!delL){
+                g_viewer.showToast(_("未选中图层, 无法删除"));
+            } else if(ctx.layers.size()<=1){
+                g_viewer.showToast(_("只有一个图层, 无法删除"));
+            } else if(delL->locked){
+                g_viewer.showToast(_("该图层已锁定，无法删除"));
+            } else if(ctx.layerLinkedByAdjust(ctx.activeLayerIdx)){
+                // (#2749) 线框/蒙版图层被未应用调色参数链接 → 拒绝删除并提示(风主令#13470)
                 char tmsg[256];
                 snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法删除"),delL->name.c_str());
                 g_viewer.showToast(tmsg);
@@ -4579,7 +4621,10 @@ static void renderRightPanel(){
                 pushHistorySnapshot();   // 需求#2734-11: 结构变化入历史
                 dbgPrint("[editor#2278] 删除图层: %s\n",delL->name.c_str());
             }
-        }}
+        }
+        // (#2755/#13502) 显式撑宽内容: Dummy占满按钮行总宽, AlwaysAutoResize必然纳入
+        //   → 最后一个按钮(删除图层)不再因宽度反馈缺失被ItemAdd裁掉
+        ImGui::Dummy(ImVec2(kTopBtns*bw+(kTopBtns-1)*2.f,0));
         ImGui::PopID();
     }
     ImGui::Separator();
@@ -4599,30 +4644,11 @@ static void renderRightPanel(){
             if(ci>=0&&ci<(int)ctx.layers.size()){
                 Layer*cl=ctx.layers[ci].get();
                 switch(s_lst.clickKind){
-                case 1:{ // 可见性
-                    auto sel=ctx.getSelectedIndices();
-                    bool newVis=!cl->visible;
-                    if(sel.size()>1){for(int si:sel)if(si>=0&&si<(int)ctx.layers.size())ctx.layers[si]->visible=newVis;}
-                    else cl->visible=newVis;
+                case 1:{ // 可见性: (#2756风主令#13500) 只切换被点击的图层, 不再连带所有选中层
+                    cl->visible=!cl->visible;
                     ctx.markDirty();
-                    // curve图层可见性切换: 重建overlay曲线列表 + 标记mask需要重建
-                    {
-                        auto&editorCurves=g_overlay.currentCurves();
-                        editorCurves.clear();
-                        for(auto&lyr:ctx.layers){
-                            if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
-                            for(size_t cIdx=0;cIdx<lyr->curveAnchors.size();cIdx++){
-                                const auto&curvePts=lyr->curveAnchors[cIdx];
-                                if(curvePts.size()<3)continue;
-                                BezierCurve bc;
-                                for(const auto&pt:curvePts)bc.anchors.push_back({pt.x,pt.y});
-                                bc.inverted=(cIdx<lyr->curveInverted.size())?lyr->curveInverted[cIdx]:false;
-                                editorCurves.push_back(std::move(bc));
-                            }
-                        }
-                        g_overlay.resetInteraction();
-                        s_curveMaskDirty=true;
-                    }
+                    // 参与集合(visible||选中)变化 → overlay曲线列表与派生蒙版/选区重建
+                    syncOverlayFromCurveLayers();
                     break;}
                 case 2:{ // 锁定
                     bool newLocked=!cl->locked;
@@ -4937,8 +4963,8 @@ static void renderRightPanel(){
         int mi=s_ctxMenuLayerIdx;
         if(mi>=0&&mi<(int)ctx.layers.size()){
             Layer*ml=ctx.layers[mi].get();
-            bool upOk=mi<(int)ctx.layers.size()-1&&!ml->locked&&!ctx.layers[mi+1]->locked;
-            bool dnOk=mi>0&&!ml->locked&&!ctx.layers[mi-1]->locked;
+            bool upOk=layerMoveOK(ctx,mi,mi+1);   // (#2755/#13498) 与顶部上移/下移按钮同一判定
+            bool dnOk=layerMoveOK(ctx,mi,mi-1);
             if(ImGui::MenuItem(_("上移"),nullptr,false,upOk)){
                 ctx.moveLayer(mi,mi+1);pushHistorySnapshot();
             }
@@ -4947,19 +4973,16 @@ static void renderRightPanel(){
             }
             ImGui::Separator();
             if(ImGui::MenuItem(_("新建图层"))){
-                ctx.addLayerAt(mi+1,_("新建图层"));pushHistorySnapshot();
+                // (#2755/#13499) 自动命名"图层<id>", 禁止同名
+                ctx.addLayerAt(mi+1,ctx.uniqueLayerName(_("图层")));pushHistorySnapshot();
             }
             if(ImGui::MenuItem(_("复制图层"))){
                 editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
                 if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
             }
             ImGui::Separator();
-            if(ImGui::MenuItem(_("全部合并"))){
-                editorFlushPendingStrokeReadbacks(); // 合并用CPU像素合成
-                ctx.mergeAllPixelLayers();
-                syncOverlayFromCurveLayers();
-                pushHistorySnapshot();
-            }
+            // (#2755/#13496) 合并图层: 同类合并所有选中的图层(与顶部按钮同一入口)
+            if(ImGui::MenuItem(_("合并图层"))){ mergeSelectedLayersUI(ctx); }
             // ── 像素图层专属: 转换为蒙版 (需求#2734-8) ──
             // (#2750-1) 纯标记化: 蒙版层=完整RGBA像素图层+isMaskLayer标记,
             // 像素原样保留(强度=alpha), 双向转换无损; 不再提取eraseMask
@@ -4968,6 +4991,7 @@ static void renderRightPanel(){
                 ml->isTextMask=false;
                 ml->maskTexDirty=false;             // 蒙版层不使用eraseMask纹理
                 ml->markDirtyRect(0,0,ml->w-1,ml->h-1);   // texDirty→pixels上传texHandle
+                ml->name=ctx.uniqueLayerName(_("蒙版"));   // (#2755/#13499) 改名"蒙版<id>"禁止同名
                 ctx.markDirty();
                 pushHistorySnapshot();
             }
@@ -4990,6 +5014,7 @@ static void renderRightPanel(){
                 }else{
                     ml->isMaskLayer=false;
                     ml->markDirtyRect(0,0,ml->w-1,ml->h-1);
+                    ml->name=ctx.uniqueLayerName(_("图层"));  // (#2755/#13499) 改名"图层<id>"禁止同名
                     ctx.markDirty();
                     pushHistorySnapshot();
                 }
@@ -5402,30 +5427,40 @@ static void handleCanvasInteraction(){
     int ix=(int)cx,iy=(int)cy;
 
     // 编辑器曲线关联: overlay曲线 ↔ curve图层
-    // 一个curve图层可包含多条曲线(union), overlay曲线按所有可见curve图层的顺序展开
+    // 一个curve图层可包含多条曲线(union), overlay曲线按参与层(visible||选中)的顺序展开(#2756)
     // curve图层拥有自己的锚点数据(curveAnchors: vector<vector<CurvePt>>), 从锚点生成mask(并集)
     // 性能优化: mask只在锚点变化时重新生成, 选区只在mask变化时重建
     {
         // s_lastTotalCurves 和 s_curveMaskDirty 已在文件作用域声明
-        
-        // 统计当前curve图层
-        std::vector<Layer*> curveLayers;
-        for(auto&lyr:ctx.layers){
-            if(lyr&&lyr->isCurveLayer)curveLayers.push_back(lyr.get());
-        }
-        
-        // overlay显示 = 有任何可见curve图层 (或无curve图层时允许新建)
+
+        // 统计当前curve图层(持索引: 参与谓词需图层索引判定选中)
+        std::vector<int> curveLayers;
+        for(int li=0;li<(int)ctx.layers.size();li++)
+            if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
+
+        // overlay显示 = 有任何参与(visible||选中)curve图层 (或无curve图层时允许新建) (#2756)
         bool anyVis=false;
-        for(auto*cl:curveLayers) if(cl->visible){anyVis=true;break;}
+        for(int li:curveLayers) if(curveLayerActive(ctx,li)){anyVis=true;break;}
         // 无curve图层时保持overlay可见, 允许右键绘制新曲线
         g_overlay.visible=anyVis||curveLayers.empty();
-        
-        // 计算所有可见curve图层中的总曲线数
+
+        // 计算所有参与curve图层中的总曲线数
         int visCurveTotal=0;
-        for(auto*cl:curveLayers){
-            if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
+        for(int li:curveLayers){
+            if(curveLayerActive(ctx,li))visCurveTotal+=(int)ctx.layers[li]->curveAnchors.size();
         }
-        
+
+        // (#2756风主令#13500) 选中的线框层集合变化即重建蒙版/选区: 新选中的线框/蒙版层(含隐藏)
+        // 立刻构成编辑范围, 取消选中的线框层不再构成范围; 纯像素图层选中变化不触发(像素选区保持)
+        static uint64_t s_lastSelSig=0;
+        uint64_t selSig=0;
+        for(int li:curveLayers)
+            if(ctx.isLayerSelected(li)) selSig=selSig*1000003ull+(uint64_t)(li+1);
+        if(selSig!=s_lastSelSig){
+            s_lastSelSig=selSig;
+            s_curveMaskDirty=true;
+        }
+
         int curCount=(int)g_overlay.currentCurves().size();
         auto&curves=g_overlay.currentCurves();
         
@@ -5485,30 +5520,29 @@ static void handleCanvasInteraction(){
                 ctx.activeLayerIdx=prevActive+inserted; // 活动层=最后新建的线框层(必在集合内)
                 ctx.sanitizeSelection();                // (#2745) 插入后自愈(索引平移后的一致性)
             }
-            // 曲线创建后: 自动合并只合并同类curve图层(无CPU像素合成开销)
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
             s_pendingCurveHistory=true;
-            // 更新统计
+            // 更新统计(参与层=visible||选中, 与overlay顺序同谓词)
             curveLayers.clear();
-            for(auto&lyr:ctx.layers){
-                if(lyr&&lyr->isCurveLayer)curveLayers.push_back(lyr.get());
-            }
+            for(int li=0;li<(int)ctx.layers.size();li++)
+                if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
             visCurveTotal=0;
-            for(auto*cl:curveLayers){
-                if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
+            for(int li:curveLayers){
+                if(curveLayerActive(ctx,li))visCurveTotal+=(int)ctx.layers[li]->curveAnchors.size();
             }
             s_curveMaskDirty=true; // 新曲线 → mask需要重建
         }
         
         // 曲线数量减少(overlay删除了曲线): 删除对应数量的curve图层
         // 策略: 从最顶部的curve图层开始删除, 直到总数匹配
+        // (#2756) 计数口径=参与层(visible||选中), 与overlay展开顺序同谓词
         if(curCount<s_lastTotalCurves&&!isHistoryJustRestored()){
             int toRemove=s_lastTotalCurves-curCount;
             for(int ri=(int)ctx.layers.size()-1;ri>=1&&toRemove>0;ri--){
                 if(ctx.layers[ri]&&ctx.layers[ri]->isCurveLayer){
                     // 删除此层的曲线: 如果只有一条曲线, 删图层; 否则删最后一条曲线
                     if(ctx.layers[ri]->curveAnchors.size()<=1){
-                        bool wasVisible=ctx.layers[ri]->visible;
+                        bool wasActive=curveLayerActive(ctx,ri);
                         // (#2745) 走统一删除入口: 多选索引fixup+活动层修正+sanitize
                         // (旧实现直接 erase → 多选集合残留旧索引 = "复制之前选过的图层"主因)
                         // (#2749) 被未应用调色范围链接的线框图层拒绝删除: toast + overlay曲线复原
@@ -5522,26 +5556,25 @@ static void handleCanvasInteraction(){
                             syncOverlayFromCurveLayers();   // 曲线写回overlay, 数量重新一致
                             break;
                         }
-                        if(wasVisible)toRemove--;
+                        if(wasActive)toRemove--;
                     } else {
                         ctx.layers[ri]->curveAnchors.pop_back();
                         if(!ctx.layers[ri]->curveIsRect.empty())
                             ctx.layers[ri]->curveIsRect.pop_back();
                         if(!ctx.layers[ri]->curveInverted.empty())
                             ctx.layers[ri]->curveInverted.pop_back();
-                        if(ctx.layers[ri]->visible)toRemove--;
+                        if(curveLayerActive(ctx,ri))toRemove--;
                     }
                 }
             }
             ctx.markDirty();
-            // 更新统计
+            // 更新统计(参与层口径同上)
             curveLayers.clear();
-            for(auto&lyr:ctx.layers){
-                if(lyr&&lyr->isCurveLayer)curveLayers.push_back(lyr.get());
-            }
+            for(int li=0;li<(int)ctx.layers.size();li++)
+                if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
             visCurveTotal=0;
-            for(auto*cl:curveLayers){
-                if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
+            for(int li:curveLayers){
+                if(curveLayerActive(ctx,li))visCurveTotal+=(int)ctx.layers[li]->curveAnchors.size();
             }
             s_curveMaskDirty=true; // 曲线删除 → mask需要重建
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照一致
@@ -5549,11 +5582,12 @@ static void handleCanvasInteraction(){
         }
 
         // 每帧: 同步overlay曲线→curve图层锚点(检测用户拖拽编辑)
-        // overlay曲线与图层曲线的映射: 按可见图层顺序展开
+        // overlay曲线与图层曲线的映射: 按参与层(visible||选中)顺序展开 (#2756)
         if(!g_overlay.isDrawing){
             int overlayIdx=0;
-            for(auto*cl:curveLayers){
-                if(!cl->visible)continue;
+            for(int li:curveLayers){
+                if(!curveLayerActive(ctx,li))continue;
+                Layer* cl=ctx.layers[li].get();
                 for(int ci=0;ci<(int)cl->curveAnchors.size()&&overlayIdx<curCount;ci++,overlayIdx++){
                     const auto&overlayCurve=curves[overlayIdx];
                     auto&layerCurve=cl->curveAnchors[ci];
@@ -6121,11 +6155,12 @@ static void handleCanvasInteraction(){
                 if(anyCurve){
                     // 拖拽时直接更新overlay锚点, 不重建mask(性能: mask重建是O(W*H))
                     // 释放鼠标时由s_curveMaskDirty的per-frame逻辑重建
+                    // (#2756) overlay映射按参与层(visible||选中)顺序, 与sync谓词一致
                     auto&curves=g_overlay.currentCurves();
                     int ci=0;
-                    for(auto&lyr:ctx.layers){
-                        if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
-                        for(auto&layerCurve:lyr->curveAnchors){
+                    for(int li=0;li<(int)ctx.layers.size();li++){
+                        if(!curveLayerActive(ctx,li))continue;
+                        for(auto&layerCurve:ctx.layers[li]->curveAnchors){
                             if(ci<(int)curves.size()&&layerCurve.size()==curves[ci].anchors.size()){
                                 for(size_t ai=0;ai<layerCurve.size();ai++){
                                     curves[ci].anchors[ai].x=layerCurve[ai].x;
@@ -6183,7 +6218,6 @@ static void handleCanvasInteraction(){
     // 鼠标释放处理 (面板外/图片区域内的正常释放)
     // 面板内释放已在函数开头处理(直接清除状态, 不提交快照)
     // 注意: Brush/Eraser的lRel已在switch内部处理(gpuPaintFinish+pushHistory)
-    // 自动合并已移除: mergeAllExceptBase会触发CPU全像素合成导致卡死
     // 注意: 使用s_dragTool而非ctx.currentTool判断, 因为ctx.currentTool已被恢复为
     // 实际工具(actualTool), 而右键拖动时s_dragTool记录的是右键功能对应的工具
     if(lRel&&s_paint.gpuActive){
@@ -6192,7 +6226,7 @@ static void handleCanvasInteraction(){
     if(lRel&&s_paint.painting&&(s_dragTool==Tool::Move||s_dragTool==Tool::None)){
         s_paint.painting=false;
         s_curveMaskDirty=true; // 拖拽释放时重建curve mask
-        pushHistorySnapshot(); // 移动操作记录历史,但不自动合并
+        pushHistorySnapshot(); // 移动操作入历史
     }
     if(lRel&&s_paint.painting&&s_dragTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_paint.gpuLayers.clear();}
     // Curve工具释放: 由input_handler.cpp的LMB释放逻辑统一处理(复用RMB代码)
