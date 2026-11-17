@@ -1050,8 +1050,12 @@ void buildLayerCanvasClipMVPFromRect(render::Mat4& mvp, int w, int h,
 
 // (#2749) 调色范围并集: 按 adjust.maskLinks 解析的线框/蒙版图层并集;
 // 无链接=INVALID_TEX(不限制范围)。调用方负责destroyTexture。
+// (#2759/#13506风主裁决) 可见性唯一作用=图层内容是否显示, 不影响功能:
+// 隐藏的链接层照常参与并集
 render::TexHandle buildAdjustMaskRT(EditorContext& ctx, const EditorAdjustData& a) {
     if (!a.hasLinks()) return render::INVALID_TEX;
+    // (#2759/#13506风主裁决) 可见性唯一作用=图层内容是否显示, 不影响功能:
+    // 隐藏的链接线框/蒙版层照常参与调色范围并集
     return buildMaskUnionRT(ctx, ctx.resolveAdjustMaskLayers(a));
 }
 

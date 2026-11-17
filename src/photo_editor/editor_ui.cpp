@@ -75,6 +75,9 @@ static std::vector<BezierCurve> s_editorCurves;
 static bool s_curveMaskDirty=true;
 // 曲线计数(跨帧状态): 文件作用域, 供enter/exit reset
 static int s_lastTotalCurves=0;
+// (#2759) 参与层结构对账基线(上帧签名/总数): 文件作用域, 供enter/exit reset
+static uint64_t s_prevPartSig=0;
+static int s_prevPartTotal=0;
 // 待push曲线历史: overlay曲线被修改(控制点增删/移动/菜单操作)后置true,
 // 由per-frame curve-layer sync回写图层锚点+mask重建完成后统一push统一历史
 // (push时机必须在sync之后: 保证快照中overlayCurves与curveAnchors一致)
@@ -216,6 +219,8 @@ void editorEnterCurveMode() {
     g_overlay.resetInteraction();
     s_curveMaskDirty = true;
     s_lastTotalCurves = 0;
+    s_prevPartSig = 0;        // (#2759) 参与集结构基线重置
+    s_prevPartTotal = 0;
     s_pendingCurveHistory = false;
     curveWarpSessionEnd(false); // (#2735) 像素变形会话复位(不合并)
     clearHistory(); // 统一历史, 清空
@@ -233,6 +238,8 @@ void editorExitCurveMode() {
     // 重置编辑器曲线同步的static状态
     s_curveMaskDirty = true;
     s_lastTotalCurves = 0;
+    s_prevPartSig = 0;        // (#2759) 参与集结构基线重置
+    s_prevPartTotal = 0;
     s_pendingCurveHistory = false;
     curveWarpSessionEnd(false); // (#2735) 像素变形会话复位(图层即将销毁, 不合并)
 }
@@ -245,12 +252,39 @@ void editorExitCurveMode() {
 // 末尾即时调用(面板路径同帧生效), 画布锚点拖动路径仍走原s_curveMaskDirty消费点。
 static void rebuildCurveMasksFromAnchors();
 
-// (#2756风主令#13500) 线框图层参与 overlay 的谓词: visible=叠加显示(画线框),
-// selected=可编辑+影响编辑范围; 两者任一成立即参与(隐藏但选中仍可见其锚点可拖拽)。
+// (#2759/#13506风主裁决) 线框图层参与 overlay 的谓词: **仅 visible**
+// (可见性唯一作用=图层内容是否显示; 选中不再使隐藏线框继续显示锚点/轮廓 —
+// 旧实现 visible||选中 导致"选中的线框层隐藏后线框还显示着")。
+// 编辑范围等功能语义不变: 选区/画笔范围仍由选中线框派生(含隐藏,
+// rebuildCurveMasksFromAnchors的selLayers; buildRangeMaskRT按选中集)。
 // overlay 曲线顺序 = 图层索引升序, 所有索引映射点共用此谓词。
 static bool curveLayerActive(const EditorContext&ctx,int i){
     const Layer* l=ctx.layers[i].get();
-    return l&&l->isCurveLayer&&(l->visible||ctx.isLayerSelected(i));
+    return l&&l->isCurveLayer&&l->visible;
+}
+
+// (#2759/#13506) 参与层结构信息: 与syncOverlayFromCurveLayers的overlay展开同口径
+// (参与=visible||选中; 只计锚点数>=3的曲线 — <3锚点的曲线不进overlay也不计数,
+//  杜绝"计数含<3而overlay排除"的结构错位)。sig检测参与集被外部改变(面板选中/眼睛/
+//  图层增删重排/复制/导入): 变化即强制重建overlay对齐(层=权威数据源)。
+struct CurvePartInfo {
+    uint64_t sig=0;        // (histId,曲线数)序列哈希
+    int totalCurves=0;     // 参与层有效曲线总数
+};
+static CurvePartInfo curveParticipationInfo(const EditorContext&ctx){
+    CurvePartInfo info;
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        const Layer*l=ctx.layers[li].get();
+        if(!l||!l->isCurveLayer||!curveLayerActive(ctx,li))continue;
+        int n=0;
+        for(const auto&c:l->curveAnchors)if((int)c.size()>=3)n++;
+        if(n<=0)continue;   // 无有效曲线的层不入签名
+        info.totalCurves+=n;
+        uint64_t id=l->histId?l->histId:(uint32_t)(li+1);
+        info.sig=(info.sig*1315423911ull+id)*1000003ull+(uint64_t)n;
+        info.sig^=info.sig>>29;
+    }
+    return info;
 }
 
 // 从curve图层重建overlay曲线(用于合并/undo/redo后同步)
@@ -273,29 +307,41 @@ static void syncOverlayFromCurveLayers(){
         }
     }
     int visCurveTotal=0;
-    for(int li=0;li<(int)ctx.layers.size();li++)
-        if(curveLayerActive(ctx,li))visCurveTotal+=(int)ctx.layers[li]->curveAnchors.size();
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        if(!curveLayerActive(ctx,li))continue;
+        for(const auto&c:ctx.layers[li]->curveAnchors)
+            if((int)c.size()>=3)visCurveTotal++;   // (#2759) 口径与overlay展开一致(排除<3)
+    }
     s_lastTotalCurves=visCurveTotal;
+    {   // (#2759) 结构基线同步: 重建后overlay与层结构一致
+        CurvePartInfo part=curveParticipationInfo(ctx);
+        s_prevPartSig=part.sig;
+        s_prevPartTotal=part.totalCurves;
+    }
     s_curveMaskDirty=true;
     g_overlay.resetInteraction();
     // (#2749) 锚点已变: 即时重建蒙版+选区(不再等画布侧消费, 面板操作同帧生效)
     s_curveMaskDirty=false;
     rebuildCurveMasksFromAnchors();
+    // (#2759/#13506) overlay内容已变: 强制下一帧重绘(可见性/选中切换即时反映)
+    g_viewer.needsUpdate=true;
 }
 
 // (#2749) 锚点→eraseMask(正相并集/反相挖孔, 面积大→小嵌套)+编辑选区重建。
 // 跳过文字mask图层(其eraseMask由renderTextToMask直接写入)。
-// (#2756风主令#13500) 语义: 蒙版内容(eraseMask)对所有参与层(visible||选中)保持与锚点一致;
-// 编辑选区(范围)只由**选中**的线框图层派生 — 未选中的线框不再影响编辑范围,
-// visible 不再是范围门槛(隐藏的选中线框一样有效)。
+// (#2759/#13506风主裁决) 可见性唯一作用=内容显示, 不影响功能:
+// 蒙版内容(eraseMask)对**所有**线框层(含隐藏)保持与锚点一致 — 隐藏层的
+// 锚点经多选移动等变化时其mask照样重建(范围限制等功能持续有效);
+// 编辑选区(范围)只由**选中**的线框图层派生(含隐藏, #2756语义)。
 static void rebuildCurveMasksFromAnchors(){
     auto&ctx=editorCtx();
-    std::vector<Layer*> maskLayers;   // 参与内容重建的线框层(显示或选中)
-    std::vector<Layer*> selLayers;    // 派生编辑选区的线框层(仅选中)
+    std::vector<Layer*> maskLayers;   // 参与内容重建的线框层(全部, 含隐藏)
+    std::vector<Layer*> selLayers;    // 派生编辑选区的线框层(仅选中, 含隐藏)
     for(int li=0;li<(int)ctx.layers.size();li++){
-        if(!curveLayerActive(ctx,li))continue;
-        maskLayers.push_back(ctx.layers[li].get());
-        if(ctx.isLayerSelected(li))selLayers.push_back(ctx.layers[li].get());
+        Layer*cl=ctx.layers[li].get();
+        if(!cl||!cl->isCurveLayer)continue;
+        maskLayers.push_back(cl);
+        if(ctx.isLayerSelected(li))selLayers.push_back(cl);
     }
     for(auto*cl:maskLayers){
         if(cl->isTextMask)continue; // 文字mask图层不参与曲线mask重建
@@ -1998,20 +2044,25 @@ bool editorRightClickIsEditTool(){
     return s_rightClickTool != Tool::Curve;
 }
 
-// 检查overlay曲线索引是否属于当前选中的curve图层
-// overlay曲线按参与(visible||选中)的curve图层顺序展开, 每个图层可含多条曲线 (#2756)
-bool editorCurveBelongsToActiveLayer(int overlayCurveIdx){
+// (#2759/#13506) 原 editorCurveBelongsToActiveLayer 已删除:
+// 未选中的线框图层控制点同样可直接拖拽编辑(见input_handler锚点拖拽),
+// 不再需要"属于选中层"判定。
+
+// (#2759/#13520) 选中集同时含线框图层与可变形像素图层
+// (非蒙版/非锁定 — 与Ctrl像素变形warp的目标判定同口径):
+// 控制点hover提示尾部显示"Ctrl像素联动"操作指引
+bool editorCurvePixelLinkSelected(){
+    if(!isEditorActive())return false;
     auto&ctx=editorCtx();
-    int idx=0;
-    for(int li=0;li<(int)ctx.layers.size();li++){
-        if(!curveLayerActive(ctx,li))continue;
-        int nCurves=(int)ctx.layers[li]->curveAnchors.size();
-        if(overlayCurveIdx>=idx&&overlayCurveIdx<idx+nCurves){
-            return ctx.isLayerSelected(li);
-        }
-        idx+=nCurves;
+    bool hasCurve=false,hasPixel=false;
+    for(int i:ctx.getSelectedIndices()){
+        if(i<0||i>=(int)ctx.layers.size())continue;
+        Layer*l=ctx.layers[i].get();
+        if(!l)continue;
+        if(l->isCurveLayer)hasCurve=true;
+        else if(!l->isMaskLayer&&!l->locked)hasPixel=true;
     }
-    return false;
+    return hasCurve&&hasPixel;
 }
 static const char* getToolName(Tool t){
     switch(t){
@@ -4568,7 +4619,7 @@ bool editorHideOtherLayers(){
         Layer*l=ctx.layers[i].get();
         if(l&&l->visible){ l->visible=false; changed=true; }
     }
-    if(changed){ ctx.markDirty(); syncOverlayFromCurveLayers(); }
+    if(changed){ ctx.markDirty(); syncOverlayFromCurveLayers(); g_viewer.needsUpdate=true; }
     return changed;
 }
 bool editorShowAllLayers(){
@@ -4577,7 +4628,7 @@ bool editorShowAllLayers(){
     for(auto&l:ctx.layers){
         if(l&&!l->visible){ l->visible=true; changed=true; }
     }
-    if(changed){ ctx.markDirty(); syncOverlayFromCurveLayers(); }
+    if(changed){ ctx.markDirty(); syncOverlayFromCurveLayers(); g_viewer.needsUpdate=true; }
     return changed;
 }
 
@@ -4727,6 +4778,8 @@ static void renderRightPanel(){
                     ctx.markDirty();
                     // 参与集合(visible||选中)变化 → overlay曲线列表与派生蒙版/选区重建
                     syncOverlayFromCurveLayers();
+                    // (#2759/#13506) 点击帧ImGui已按旧状态建帧, 强制下帧重绘=线框即时显隐
+                    g_viewer.needsUpdate=true;
                     break;}
                 case 2:{ // 锁定
                     bool newLocked=!cl->locked;
@@ -4748,6 +4801,8 @@ static void renderRightPanel(){
                     if(ctx.multiSelectIndices.count(ci))ctx.multiSelectIndices.erase(ci);
                     else ctx.multiSelectIndices.insert(ci);
                     ctx.activeLayerIdx=ci;
+                    // (#2759) 选中变化影响隐藏线框层参与集与编辑范围 → 强制下帧刷新
+                    g_viewer.needsUpdate=true;
                     break;}
                 default:{ // 选中
                     int i=ci;
@@ -4764,6 +4819,9 @@ static void renderRightPanel(){
                         ctx.multiSelectIndices.clear();
                         ctx.activeLayerIdx=i;
                     }
+                    // (#2759) 选中变化影响隐藏线框层参与集与编辑范围(蒙版/选区/
+                    // 线框显隐) → 强制下帧刷新
+                    g_viewer.needsUpdate=true;
                     break;}
                 }
             }
@@ -5524,11 +5582,8 @@ static void handleCanvasInteraction(){
         // 无curve图层时保持overlay可见, 允许右键绘制新曲线
         g_overlay.visible=anyVis||curveLayers.empty();
 
-        // 计算所有参与curve图层中的总曲线数
-        int visCurveTotal=0;
-        for(int li:curveLayers){
-            if(curveLayerActive(ctx,li))visCurveTotal+=(int)ctx.layers[li]->curveAnchors.size();
-        }
+        // (#2759) 参与层结构(口径=curveParticipationInfo: visible||选中, 锚点>=3)
+        CurvePartInfo part=curveParticipationInfo(ctx);
 
         // (#2756风主令#13500) 选中的线框层集合变化即重建蒙版/选区: 新选中的线框/蒙版层(含隐藏)
         // 立刻构成编辑范围, 取消选中的线框层不再构成范围; 纯像素图层选中变化不触发(像素选区保持)
@@ -5543,28 +5598,56 @@ static void handleCanvasInteraction(){
 
         int curCount=(int)g_overlay.currentCurves().size();
         auto&curves=g_overlay.currentCurves();
-        
+
+        // (#2759) undo/redo恢复标志一次性读取(原实现warp与对账两处各自调用
+        // isHistoryJustRestored(), 标志读后即清 — 按住Ctrl时第一处消费掉,
+        // 第二处误判为非恢复帧 → 恢复态误入增删分支=错乱根源之一)
+        bool justRestored=isHistoryJustRestored();
+
         // (#2735 需求4) 像素变形会话终结: 松开Ctrl即结束(风主令: 无0.9s等待,
         // 松开=编辑结束立即合并+回读+历史) / undo恢复=丢弃不合并
         if(s_warp.active){
-            if(!ctrl||isHistoryJustRestored())
-                curveWarpSessionEnd(!isHistoryJustRestored());
+            if(!ctrl||justRestored)
+                curveWarpSessionEnd(!justRestored);
         }
-        
-        // undo/redo恢复后: 跳过一帧的curve-layer sync, 仅更新计数, 但标记mask需要重建
-        if(isHistoryJustRestored()){
-            s_lastTotalCurves=visCurveTotal;
+
+        // ── (#2759/#13506) overlay曲线 ↔ curve图层 结构对账 ──
+        // 层=权威数据源, overlay=交互缓冲。合法变更: overlay尾部追加新曲线(绘制/
+        // 粘贴/魔术棒/Ctrl+A)→逐条建层; overlay删除曲线(删曲线/剪切/Ctrl+D清除)
+        // →按锚点内容精确匹配移除对应层内曲线。参与集被外部改变(面板选中/眼睛/
+        // 图层增删重排/复制/导入)→强制重建overlay对齐。旧实现仅按总数比较: 面板
+        // 改选中/可见性后overlay未重建, 总数与逐层映射双错位 → 错位回写锚点(莫名
+        // 复制别的线框)+误建新层+误删顶部线框层。
+        bool dragging=g_overlay.isDraggingPoint||g_overlay.isDraggingCurve;
+        bool mapTrusted=true;   // overlay↔层映射可信(锚点回写安全)
+        if(justRestored){
+            // undo/redo已按同一快照恢复层+overlay(结构一致), 仅更新基线
+            s_prevPartSig=part.sig;
+            s_prevPartTotal=curCount;
+            s_lastTotalCurves=curCount;
             s_curveMaskDirty=true;
-        }
-        // 曲线增加: overlay中新增了曲线 → 创建新curve图层(每条overlay曲线→一个新图层)
-        // 反相: 反相开关开启 或 Shift按下时, 线框带反相属性
-        else if(curCount>s_lastTotalCurves&&!g_overlay.isDrawing){
+        } else if(!g_overlay.isDrawing&&!dragging){
+            if(part.sig!=s_prevPartSig){
+                // 参与集外部变化且overlay未随之重建 → 层=权威, 强制重建对齐
+                syncOverlayFromCurveLayers();
+                part=curveParticipationInfo(ctx);
+                curCount=(int)curves.size();
+                s_prevPartSig=part.sig;
+                s_prevPartTotal=part.totalCurves;
+                s_lastTotalCurves=part.totalCurves;
+            } else if(curCount>part.totalCurves){
             bool shiftDown=ImGui::GetIO().KeyShift;
+            // (#2759) 尾部无效曲线(<3锚点无法构成mask): 直接从overlay移除,
+            // 否则计数永差 → 每帧重复进入本分支(历史快照刷屏)
+            for(int ci=(int)curves.size()-1;ci>=part.totalCurves;ci--){
+                if(curves[ci].anchors.size()<3)curves.erase(curves.begin()+ci);
+            }
+            curCount=(int)curves.size();
             // (#2735) 新建线框图层=增选: 保留既有选中(索引随插入平移), 追加新图层
             std::vector<int> prevSel=ctx.getSelectedIndices();
             int prevActive=ctx.activeLayerIdx;
             int inserted=0;
-            for(int ci=s_lastTotalCurves;ci<curCount;ci++){
+            for(int ci=part.totalCurves;ci<curCount;ci++){
                 if(curves[ci].anchors.size()<3)continue;
                 // 优先使用曲线自身的inverted标志(菜单操作设置), 否则用invertMode/shift
                 bool invertThis=curves[ci].inverted||ctx.curve.invertMode||shiftDown;
@@ -5602,76 +5685,119 @@ static void handleCanvasInteraction(){
             }
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
             s_pendingCurveHistory=true;
-            // 更新统计(参与层=visible||选中, 与overlay顺序同谓词)
-            curveLayers.clear();
-            for(int li=0;li<(int)ctx.layers.size();li++)
-                if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
-            visCurveTotal=0;
-            for(int li:curveLayers){
-                if(curveLayerActive(ctx,li))visCurveTotal+=(int)ctx.layers[li]->curveAnchors.size();
-            }
+            // (#2759) 建层后结构基线更新
+            part=curveParticipationInfo(ctx);
+            s_prevPartSig=part.sig;
+            s_prevPartTotal=part.totalCurves;
+            s_lastTotalCurves=part.totalCurves;
+            curCount=part.totalCurves;
             s_curveMaskDirty=true; // 新曲线 → mask需要重建
-        }
-        
-        // 曲线数量减少(overlay删除了曲线): 删除对应数量的curve图层
-        // 策略: 从最顶部的curve图层开始删除, 直到总数匹配
-        // (#2756) 计数口径=参与层(visible||选中), 与overlay展开顺序同谓词
-        if(curCount<s_lastTotalCurves&&!isHistoryJustRestored()){
-            int toRemove=s_lastTotalCurves-curCount;
-            for(int ri=(int)ctx.layers.size()-1;ri>=1&&toRemove>0;ri--){
-                if(ctx.layers[ri]&&ctx.layers[ri]->isCurveLayer){
-                    // 删除此层的曲线: 如果只有一条曲线, 删图层; 否则删最后一条曲线
-                    if(ctx.layers[ri]->curveAnchors.size()<=1){
-                        bool wasActive=curveLayerActive(ctx,ri);
+            } else if(curCount<part.totalCurves){
+            // (#2759/#13506) 曲线减少(overlay删除了曲线): 按"锚点内容精确匹配"
+            // 定位被删曲线并移除。编辑器内删除路径(删曲线/剪切/Ctrl+D清除选区)不改动
+            // 其余曲线位置 → 匹配失败(锚点对不上=结构异常)时回退重建, 拒绝盲删。
+            // (旧实现从顶部盲删 — 删除中间曲线时错删其他层)
+            int oi=0;
+            std::vector<std::pair<int,int>> removed;   // (层索引, 曲线索引)待移除
+            bool cleanMatch=true;
+            for(int li=0;li<(int)ctx.layers.size()&&cleanMatch;li++){
+                const Layer*cl=ctx.layers[li].get();
+                if(!cl||!cl->isCurveLayer||!curveLayerActive(ctx,li))continue;
+                for(int ci=0;ci<(int)cl->curveAnchors.size();ci++){
+                    const auto&lc=cl->curveAnchors[ci];
+                    if((int)lc.size()<3){removed.push_back({li,ci});continue;} // 无效曲线一并清理
+                    if(oi>=curCount){removed.push_back({li,ci});continue;}     // 层多出的=被删
+                    const auto&oc=curves[oi];
+                    bool match=(int)oc.anchors.size()==(int)lc.size();
+                    if(match){
+                        for(int ai=0;ai<(int)lc.size();ai++){
+                            if(std::abs(lc[ai].x-oc.anchors[ai].x)>0.001f||
+                               std::abs(lc[ai].y-oc.anchors[ai].y)>0.001f){match=false;break;}
+                        }
+                    }
+                    if(match)oi++;
+                    else removed.push_back({li,ci});
+                }
+            }
+            if(oi!=curCount)cleanMatch=false;   // overlay有无法配对的曲线=结构异常
+            if(!cleanMatch){
+                // 层=权威, 重建overlay(拒绝盲删)
+                syncOverlayFromCurveLayers();
+            } else {
+                bool aborted=false;
+                // 逆序移除(索引不位移): 单有效曲线层删层(统一入口+删除保护),
+                // 多曲线层删对应曲线; removed按(层,曲线)升序构建, 逆序安全
+                for(int k=(int)removed.size()-1;k>=0;k--){
+                    int rli=removed[k].first,rci=removed[k].second;
+                    Layer*cl=ctx.layers[rli].get();
+                    if(!cl){aborted=true;break;}
+                    int validCurves=0;
+                    for(const auto&c:cl->curveAnchors)if((int)c.size()>=3)validCurves++;
+                    if(validCurves<=1){
                         // (#2745) 走统一删除入口: 多选索引fixup+活动层修正+sanitize
-                        // (旧实现直接 erase → 多选集合残留旧索引 = "复制之前选过的图层"主因)
                         // (#2749) 被未应用调色范围链接的线框图层拒绝删除: toast + overlay曲线复原
-                        bool linked=ctx.layerLinkedByAdjust(ri);
-                        if(!ctx.deleteLayer(ri)){
+                        bool linked=ctx.layerLinkedByAdjust(rli);
+                        if(!ctx.deleteLayer(rli)){
                             char tmsg[256];
                             snprintf(tmsg,sizeof tmsg,
                                 linked?_("已关联图层%s，无法删除"):_("该图层已锁定，无法删除"),
-                                ctx.layers[ri]->name.c_str());
+                                cl->name.c_str());
                             g_viewer.showToast(tmsg);
-                            syncOverlayFromCurveLayers();   // 曲线写回overlay, 数量重新一致
-                            break;
+                            aborted=true;break;
                         }
-                        if(wasActive)toRemove--;
                     } else {
-                        ctx.layers[ri]->curveAnchors.pop_back();
-                        if(!ctx.layers[ri]->curveIsRect.empty())
-                            ctx.layers[ri]->curveIsRect.pop_back();
-                        if(!ctx.layers[ri]->curveInverted.empty())
-                            ctx.layers[ri]->curveInverted.pop_back();
-                        if(curveLayerActive(ctx,ri))toRemove--;
+                        cl->curveAnchors.erase(cl->curveAnchors.begin()+rci);
+                        if(rci<(int)cl->curveIsRect.size())cl->curveIsRect.erase(cl->curveIsRect.begin()+rci);
+                        if(rci<(int)cl->curveInverted.size())cl->curveInverted.erase(cl->curveInverted.begin()+rci);
                     }
                 }
+                if(aborted){
+                    syncOverlayFromCurveLayers();   // 删除被拒: 曲线写回overlay, 数量重新一致
+                } else {
+                    ctx.markDirty();
+                    s_curveMaskDirty=true; // 曲线删除 → mask需要重建
+                    // push延迟到本函数末尾mask重建后(pending机制), 保证快照一致
+                    s_pendingCurveHistory=true;
+                }
             }
-            ctx.markDirty();
-            // 更新统计(参与层口径同上)
-            curveLayers.clear();
-            for(int li=0;li<(int)ctx.layers.size();li++)
-                if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
-            visCurveTotal=0;
-            for(int li:curveLayers){
-                if(curveLayerActive(ctx,li))visCurveTotal+=(int)ctx.layers[li]->curveAnchors.size();
+            // (#2759) 删除/回退后结构基线更新
+            part=curveParticipationInfo(ctx);
+            s_prevPartSig=part.sig;
+            s_prevPartTotal=part.totalCurves;
+            s_lastTotalCurves=part.totalCurves;
+            curCount=(int)curves.size();
+            } else {
+                // 数量一致: 基线刷新
+                s_prevPartSig=part.sig;
+                s_prevPartTotal=part.totalCurves;
+                s_lastTotalCurves=part.totalCurves;
             }
-            s_curveMaskDirty=true; // 曲线删除 → mask需要重建
-            // push延迟到本函数末尾mask重建后(pending机制), 保证快照一致
-            s_pendingCurveHistory=true;
+        } else if(dragging&&part.sig!=s_prevPartSig){
+            // 拖拽中参与集被外部改变(罕见): 映射不可信, 本帧跳过锚点回写,
+            // 拖拽结束后下一帧由上方结构对账强制重建
+            mapTrusted=false;
         }
+
+        // (#2759) 对账可能增删/重建/恢复了图层 → 刷新curve层索引表
+        // (锚点回写与曲线清空检测使用; 旧索引在删层后会越界)
+        curveLayers.clear();
+        for(int li=0;li<(int)ctx.layers.size();li++)
+            if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveLayers.push_back(li);
 
         // 每帧: 同步overlay曲线→curve图层锚点(检测用户拖拽编辑)
         // overlay曲线与图层曲线的映射: 按参与层(visible||选中)顺序展开 (#2756)
-        if(!g_overlay.isDrawing){
+        // (#2759) mapTrusted=结构对账确认映射可信(参与集外部变化未重建时跳过回写)
+        if(!g_overlay.isDrawing&&mapTrusted){
             int overlayIdx=0;
             for(int li:curveLayers){
                 if(!curveLayerActive(ctx,li))continue;
                 Layer* cl=ctx.layers[li].get();
-                for(int ci=0;ci<(int)cl->curveAnchors.size()&&overlayIdx<curCount;ci++,overlayIdx++){
+                for(int ci=0;ci<(int)cl->curveAnchors.size()&&overlayIdx<curCount;ci++){
+                    // (#2759) <3锚点的层曲线不占overlay位(与展开口径一致, 防映射错位)
+                    if(cl->curveAnchors[ci].size()<3)continue;
                     const auto&overlayCurve=curves[overlayIdx];
                     auto&layerCurve=cl->curveAnchors[ci];
-                    if(overlayCurve.anchors.size()<3)continue;
+                    overlayIdx++;
                     // 检测锚点变化
                     bool changed=(int)layerCurve.size()!=(int)overlayCurve.anchors.size();
                     if(!changed){
@@ -5860,7 +5986,9 @@ static void handleCanvasInteraction(){
         if(curCount==0&&curveLayers.empty()&&s_lastTotalCurves>0){
             if(ctx.selection.hasSelection())ctx.selection.clear();
         }
-        s_lastTotalCurves=visCurveTotal;
+        // (#2759) 仅刷新计数; s_prevPartSig基线不动(拖拽中延迟的参与集变化
+        // 需保留到拖拽结束后由结构对账强制重建, 此处不可覆盖吞掉)
+        s_lastTotalCurves=part.totalCurves;
 
         // ── 待push曲线历史消费 ──
         // 控制点拖拽释放/菜单增删控制点/曲线增删/菜单曲线操作后:

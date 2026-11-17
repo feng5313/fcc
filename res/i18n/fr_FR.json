@@ -1674,6 +1674,7 @@
     "清理显卡着色器缓存": "Vider le cache des shaders GPU",
     "鼠标左键移动，滚轮缩放，右键旋转": "Clic gauche : déplacer  |  Molette : échelle  |  Clic droit : pivoter",
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框": "Clic gauche : déplacer le point de contrôle  |  Molette : échelle  |  Clic droit : pivoter  |  %s : déplacer le wireframe",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动": "Clic gauche : déplacer le point de contrôle  |  Molette : échelle  |  Clic droit : pivoter  |  %s : déplacer le wireframe  |  Ctrl : liaison pixels",
     "Alt+左键+滚轮 缩放线框": "Alt+clic gauche+molette : redimensionner le wireframe",
     "  编码完成: %s (%lld bytes, %d帧FCP动画)\n": "  Encodage terminé : %s (%lld octets, animation FCP de %d images)\n",
     "(图片目录)": "(Dossier d'images)",

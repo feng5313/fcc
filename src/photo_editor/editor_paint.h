@@ -71,6 +71,8 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip);
 render::TexHandle buildRangeMaskRT(EditorContext& ctx, bool curveOnly = false);
 // (#2749) 显式线框/蒙版图层集(可多个)的并集RT: R8画布空间, 255=生效;
 // INVALID_TEX=不限制范围。变换感知(与buildRangeMaskRT同口径)。调用方负责destroyTexture。
+// (#2759/#13506风主裁决) 可见性唯一作用=内容显示, 不影响功能:
+// 隐藏的线框/蒙版层照常贡献并集。
 render::TexHandle buildMaskUnionRT(EditorContext& ctx, const std::vector<Layer*>& layers);
 // (#2749) 按调色数据的链接(adjust.maskLinks)解析并集; 无链接=INVALID_TEX(不限范围)
 render::TexHandle buildAdjustMaskRT(EditorContext& ctx, const EditorAdjustData& a);

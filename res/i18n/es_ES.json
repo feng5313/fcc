@@ -1674,6 +1674,7 @@
     "清理显卡着色器缓存": "Limpiar la caché de shaders de GPU",
     "鼠标左键移动，滚轮缩放，右键旋转": "Clic izquierdo: mover  |  Rueda: escalar  |  Clic derecho: rotar",
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框": "Clic izquierdo: mover punto de control  |  Rueda: escalar  |  Clic derecho: rotar  |  %s: mover wireframe",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动": "Clic izquierdo: mover punto de control  |  Rueda: escalar  |  Clic derecho: rotar  |  %s: mover wireframe  |  Ctrl: enlace de píxeles",
     "Alt+左键+滚轮 缩放线框": "Alt+clic izq.+rueda: escalar wireframe",
     "  编码完成: %s (%lld bytes, %d帧FCP动画)\n": "  Codificación terminada: %s (%lld bytes, animación FCP de %d fotogramas)\n",
     "(图片目录)": "(Carpeta de imágenes)",

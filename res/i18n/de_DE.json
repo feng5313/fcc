@@ -1673,6 +1673,7 @@
     "清理显卡着色器缓存": "GPU-Shader-Cache leeren",
     "鼠标左键移动，滚轮缩放，右键旋转": "Linksklick: bewegen  |  Mausrad: skalieren  |  Rechtsklick: drehen",
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框": "Linksklick: Kontrollpunkt bewegen  |  Mausrad: skalieren  |  Rechtsklick: drehen  |  %s: Wireframe bewegen",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动": "Linksklick: Kontrollpunkt bewegen  |  Mausrad: skalieren  |  Rechtsklick: drehen  |  %s: Wireframe bewegen  |  Ctrl: Pixel-Kopplung",
     "Alt+左键+滚轮 缩放线框": "Alt+Linksklick+Mausrad: Wireframe skalieren",
     "  编码完成: %s (%lld bytes, %d帧FCP动画)\n": "  Kodierung abgeschlossen: %s (%lld Bytes, FCP-Animation mit %d Frames)\n",
     "(图片目录)": "(Bildordner)",

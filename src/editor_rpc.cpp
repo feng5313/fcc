@@ -1349,8 +1349,14 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         return json{{"error", "bad idx"}};
                     editor::Layer* l = ctx.layers[idx].get();
                     if (!l) return json{{"error", "bad idx"}};
-                    if (args.contains("visible"))
-                        l->visible = args["visible"].get<bool>();
+                    // (#2759/#13506) 可见性变化须重建overlay(隐藏线框的曲线立即消失),
+                    // 与面板眼睛点击同语义(见editor_ui.cpp syncOverlayFromCurveLayers)
+                    bool visToggled = false;
+                    if (args.contains("visible")) {
+                        bool nv = args["visible"].get<bool>();
+                        visToggled = (nv != l->visible);
+                        l->visible = nv;
+                    }
                     if (args.contains("opacity"))
                         l->opacity =
                             std::clamp(args["opacity"].get<float>(), 0.f, 1.f);
@@ -1376,6 +1382,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         l->inverted = args["inverted"].get<bool>();
                     l->texDirty = true;
                     ctx.markDirty();
+                    if (visToggled && l->isCurveLayer)
+                        editor::notifyLayersChanged(); // (#2759) 线框层visible变化→overlay/蒙版/选区重建
                     return json{{"ok", true},
                                 {"layer", layerToJson(idx, *l)}};
                 }

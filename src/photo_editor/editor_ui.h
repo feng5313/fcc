@@ -74,9 +74,11 @@ void editorBeginExitWaitSave();
 // 返回true=右键在图片上执行编辑功能(不弹菜单), false=右键绘制曲线(可弹菜单)
 bool editorRightClickIsEditTool();
 
-// 检查overlay曲线索引是否属于当前选中的图层
-// 用于编辑器模式下控制点拖拽权限: 选中图层的曲线可直接拖拽, 未选中需Ctrl
-bool editorCurveBelongsToActiveLayer(int overlayCurveIdx);
+// (#2759/#13506) 原 editorCurveBelongsToActiveLayer 已删除:
+// 未选中的线框图层控制点同样可直接拖拽编辑, 不再有"属于选中层"拖拽权限判定。
+// (#2759/#13520) 选中集同时含线框图层与可变形像素图层(Ctrl像素联动可用):
+// 控制点hover提示尾部追加"Ctrl像素联动"指引
+bool editorCurvePixelLinkSelected();
 
 // 选区像素操作 (供右键菜单调用, 内部使用s_clip)
 bool editorCopySelection();   // 复制选区像素到剪贴板
