@@ -4154,7 +4154,7 @@ static void renderRightPanel(){
             if(!ctx.animMode) ctx.markDirty();
         }
         ImGui::SameLine(0,2);
-        // 删除图层: 锁定图层不可删除(原图默认锁定); 解锁后视为普通图层可删除
+        // 删除图层: 锁定图层不可删除; 未锁定视为普通图层可删除(原图不再默认锁定)
         Layer* delL=ctx.activeLayer();
         if(ctx.layers.size()>1&&delL&&!delL->locked){if(iconBtn(EDI_Delete,_("删除图层"),bw)){
             // 删除curve图层时同步删除贝塞尔曲线
@@ -4261,6 +4261,7 @@ static void renderRightPanel(){
     }
     static int s_dragLayerIdx=-1;
     static int s_ctxMenuLayerIdx=-1; // 右键菜单目标图层
+    bool openLayerCtxMenu=false;     // 本帧右键请求(循环后窗口级OpenPopup)
     for(int i=(int)ctx.layers.size()-1;i>=0;i--){
         auto&layer=ctx.layers[i];ImGui::PushID(i);
         bool isSel=ctx.isLayerSelected(i);
@@ -4341,11 +4342,14 @@ static void renderRightPanel(){
             ImGui::EndDragDropTarget();
         }
         // 右键: 打开图层上下文菜单 (未选中则先选中该图层)
+        // 注意: 循环内处于PushID(i)作用域, OpenPopup的ID会混入行ID导致
+        // 与循环外窗口级BeginPopup("##layerCtxMenu")不匹配 → 只置标志,
+        // 循环结束后在窗口级统一OpenPopup
         if(rowHover && !s_lst.pressed && s_lst.clickRow<0 &&
            ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(1)){
             if(!ctx.isLayerSelected(i)){ ctx.activeLayerIdx=i; ctx.multiSelectIndices.clear(); }
             s_ctxMenuLayerIdx=i;
-            ImGui::OpenPopup("##layerCtxMenu");
+            openLayerCtxMenu=true;
         }
 
         ImDrawList*wdl=ImGui::GetWindowDrawList();
@@ -4381,7 +4385,7 @@ static void renderRightPanel(){
 
         // 属性按钮: 可见性右侧第二个按钮
         // 所有图层 → 锁定(lock)
-        // 原图层(0号)也显示锁定图标(默认锁定, 解锁后视为普通图层)
+        // 原图层(0号)也显示锁定图标(默认不锁定, 可手动锁定保护)
         {
             float propBtnGap=2.f;
             ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
@@ -4517,6 +4521,8 @@ static void renderRightPanel(){
         ImGui::PopID();
     }
     // ── 图层右键菜单 (需求#2734-7) ──
+    // 窗口级OpenPopup(与BeginPopup同ID作用域), 在循环外执行
+    if(openLayerCtxMenu) ImGui::OpenPopup("##layerCtxMenu");
     if(ImGui::BeginPopup("##layerCtxMenu")){
         int mi=s_ctxMenuLayerIdx;
         if(mi>=0&&mi<(int)ctx.layers.size()){
