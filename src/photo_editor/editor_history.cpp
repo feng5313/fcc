@@ -90,6 +90,10 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     snap.canvasW=ctx.canvasW; snap.canvasH=ctx.canvasH;
     snap.activeLayerIdx=ctx.activeLayerIdx;
     size_t nLayers = ctx.layers.size();
+    // 多选状态按图层身份快照(restoreLayers按histId重映射恢复)
+    for (int i : ctx.getSelectedIndices())
+        if (i >= 0 && i < (int)nLayers && ctx.layers[i]->histId)
+            snap.selectedHistIds.push_back(ctx.layers[i]->histId);
     for (size_t i = 0; i < nLayers; i++) {
         const Layer* layer = ctx.layers[i].get();
         Snapshot::LayerSnap ls;
@@ -300,6 +304,17 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->texDirty=true;
         if(l->hasEraseMask()) l->maskTexDirty=true;
         ctx.layers.push_back(std::move(l));
+    }
+    // 多选状态按histId重映射恢复(结构变化后索引不可信, 身份对齐)
+    ctx.multiSelectIndices.clear();
+    for (uint32_t hid : snap.selectedHistIds) {
+        if (!hid) continue;
+        for (size_t i = 0; i < ctx.layers.size(); i++) {
+            if (ctx.layers[i]->histId == hid) {
+                ctx.multiSelectIndices.insert((int)i);
+                break;
+            }
+        }
     }
     if (snap.hasSelection) {
         ctx.selection.w=snap.selW; ctx.selection.h=snap.selH;

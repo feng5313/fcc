@@ -260,7 +260,15 @@ struct Layer {
             changeMaxY = std::max(changeMaxY, y1);
         }
     }
-    void markFullChange() { if (w>0&&h>0) markChangeRect(0, 0, w-1, h-1); }
+    // 全层内容变化: 历史矩形取全图 + 强制下次纹理全量上传
+    // (上传脏矩形若残留旧区域会跳过全量上传 → CPU编辑结果不上屏)
+    void markFullChange() {
+        if (w>0&&h>0) {
+            markChangeRect(0, 0, w-1, h-1);
+            invalidateDirtyRect();
+            invalidateMaskDirtyRect();
+        }
+    }
     void resetChangeRect() { changeRectValid = false; }
 
     void uploadTexture();
@@ -363,6 +371,8 @@ struct EditorContext {
     std::set<int> multiSelectIndices;
     // 获取所有选中图层索引 (多选时返回multiSelectIndices, 单选时返回{activeLayerIdx})
     std::vector<int> getSelectedIndices() const;
+    // 结构变更辅助: layers移除removedIdx层后修正多选索引(移除该索引, 上方下移)
+    void fixupSelectionAfterRemoval(int removedIdx);
     // 检查图层是否选中
     bool isLayerSelected(int idx) const;
     // 选中图层中是否有锁定的

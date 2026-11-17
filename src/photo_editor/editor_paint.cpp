@@ -5,6 +5,7 @@
 #include "editor_paint.h"
 #include "editor_history.h"
 #include "editor_ui.h"     // bakeAdjustForEdit (需求#2734-6)
+#include "../viewer.h"     // g_viewer.needsUpdate (需求#2734: cut/paste/delete viewer缓存刷新)
 #include "../i18n.h"
 #include "../curve.h"
 
@@ -798,6 +799,7 @@ void clearLayerPixelsInCanvasClip(Layer* l, const std::vector<uint8_t>& clip,
     if (clip.empty()) {   // 无限制: 清空整层
         std::memset(l->pixels.data(), 0, l->pixels.size());
         l->markFullChange(); l->texDirty = true;
+        g_viewer.needsUpdate = true;   // #2734: delete路径viewer缓存刷新信号
         return;
     }
     for (int y = 0; y < l->h; y++) {
@@ -815,6 +817,7 @@ void clearLayerPixelsInCanvasClip(Layer* l, const std::vector<uint8_t>& clip,
     }
     l->markFullChange();   // 保守: 变换映射区域复杂, undo走全量
     l->texDirty = true;
+    g_viewer.needsUpdate = true;   // #2734: cut/delete路径viewer缓存刷新信号
 }
 
 // 复制: 选中的所有像素图层在作用范围内的合并内容 (需求#2734-9)
@@ -910,6 +913,7 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
         l->texDirty = true;
     }
     ctx.markDirty();
+    g_viewer.needsUpdate = true;   // #2734: paste路径viewer缓存刷新信号
     pushHistorySnapshot();
 }
 

@@ -79,6 +79,8 @@ struct Snapshot {
     };
     std::vector<LayerSnap> layers;
     int activeLayerIdx=0, canvasW=0, canvasH=0;
+    // 选中图层身份(undo/redo后按histId重映射恢复多选, 防索引错位残留)
+    std::vector<uint32_t> selectedHistIds;
     bool hasSelection=false;
     std::vector<uint8_t> selectionMask; int selW=0, selH=0;
     // 曲线快照 (overlay曲线, 非curve图层)

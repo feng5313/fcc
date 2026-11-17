@@ -230,7 +230,21 @@ std::vector<int> EditorContext::getSelectedIndices() const {
             return {activeLayerIdx};
         return {};
     }
-    return std::vector<int>(multiSelectIndices.begin(), multiSelectIndices.end());
+    // 防御: 过滤失效索引(undo/结构变更残留), 保证返回索引全部有效
+    std::vector<int> out;
+    for (int i : multiSelectIndices)
+        if (i >= 0 && i < (int)layers.size()) out.push_back(i);
+    return out;
+}
+
+// layers移除removedIdx层后修正多选索引: 移除该索引, 其上方索引下移
+void EditorContext::fixupSelectionAfterRemoval(int removedIdx) {
+    std::set<int> fixed;
+    for (int i : multiSelectIndices) {
+        if (i == removedIdx) continue;
+        fixed.insert(i > removedIdx ? i - 1 : i);
+    }
+    multiSelectIndices = std::move(fixed);
 }
 
 bool EditorContext::isLayerSelected(int idx) const {
@@ -905,6 +919,7 @@ void EditorContext::deleteLayer(int idx) {
     if (layers[idx] && layers[idx]->locked) return;
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= (int)layers.size()) activeLayerIdx = (int)layers.size() - 1;
+    fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
     markDirty();
 }
 
@@ -927,6 +942,7 @@ void EditorContext::mergeVisible() {
     std::memcpy(l->pixels.data(), buf.data(), buf.size());
     layers.push_back(std::move(l));
     activeLayerIdx = 0;
+    multiSelectIndices.clear();   // 图层重建: 多选全部失效
     markDirty();
 }
 
@@ -1177,6 +1193,7 @@ void EditorContext::mergeAllExceptBase() {
 
     layers=std::move(result);
     activeLayerIdx = newActiveIdx < (int)layers.size() ? newActiveIdx : ((int)layers.size()>1?1:0);
+    multiSelectIndices.clear();   // 结构重排: 多选索引全部失效
     markDirty();
 }
 
@@ -1200,6 +1217,7 @@ void EditorContext::mergeDown(int idx) {
                 // 维持选中状态: 被合并的层→指向合并目标bot2, 上方的层→下移
                 if(activeLayerIdx==idx) activeLayerIdx=bot2;
                 else if(activeLayerIdx>idx) activeLayerIdx--;
+                fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
                 markDirty();
                 return;
             }
@@ -1245,8 +1263,10 @@ void EditorContext::mergeDown(int idx) {
             for (int x = sx; x < ex; x++)
                 blendOver(dst + (x+ox)*4, src + x*4, top->opacity);
         }
-        if (sx<=ex-1 && sy<=ey-1)
+        if (sx<=ex-1 && sy<=ey-1) {
             bot->markChangeRect(sx+ox, sy+oy, ex-1+ox, ey-1+oy);
+            bot->markDirtyRect(sx+ox, sy+oy, ex-1+ox, ey-1+oy);  // 上传区域同步(防局部上传残留)
+        }
     }
     bot->texDirty = true;
     if (bot->isMaskLayer || bot->isCurveLayer) { bot->maskTexDirty = true; bot->invalidateMaskDirtyRect(); }
@@ -1254,6 +1274,7 @@ void EditorContext::mergeDown(int idx) {
     // 维持选中状态: 被合并的层→指向合并目标idx-1, 上方的层→下移
     if(activeLayerIdx==idx) activeLayerIdx=idx-1;
     else if(activeLayerIdx>idx) activeLayerIdx--;
+    fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
     markDirty();
 }
 
@@ -1284,6 +1305,7 @@ void EditorContext::mergeAllPixelLayers() {
                     blendOver(dst + (x + ox) * 4, src + x * 4, l->opacity);
             }
             out->markChangeRect(sx + ox, sy + oy, ex - 1 + ox, ey - 1 + oy);
+            out->markDirtyRect(sx + ox, sy + oy, ex - 1 + ox, ey - 1 + oy);  // 上传区域同步(防局部上传残留)
         }
         layers.erase(layers.begin() + i); // 被合并层删除, i不递增(后续层前移)
     }
