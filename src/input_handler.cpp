@@ -1059,8 +1059,8 @@ static void processRawInputImpl() {
               continue;
             }
           }
-          // #12295 摆放模式: 十字标记悬浮(非拖拽)滚轮=缩放粒子大小
-          // (冻结静物sizeOverride实时→pin块GPU当帧同步; shift=单像素步进)
+          // #12295/#2764 固定位置(mode4): 十字标记悬浮(非拖拽)滚轮=缩放,
+          // 全类型统一(彩虹=圆半径, 其余=粒子大小, 分流在emitIconHoverWheel)
           if (particles::g_particleUI && delta != 0 &&
               !particles::g_particleUI->isEmitIconDragging() &&
               particles::g_particleUI->isPanelOpen()) {
@@ -3749,7 +3749,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
-  // #12295 摆放模式: 十字标记右键拖拽=旋转粒子(非移动) — 仿FBX orbit模式
+  // #12295/#2764 固定位置(mode4): 十字标记右键拖拽=旋转 — 全类型统一
+  // (仿FBX orbit模式; 彩虹=弧方位/摆放冻结=姿态/其余暂存, 分流在RotateBy)
   // 接管主链; 命中判定含面板矩形遮挡守卫(标记被面板遮住时交回ImGui)。
   static bool s_rmbPlaceRot = false;
   static bool s_rmbPlaceRotMoved = false;

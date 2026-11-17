@@ -2341,13 +2341,6 @@ static bool isPlacementDomainType(int type) {
   return bev <= (int)ParticleType::Paper || bev >= (int)ParticleType::Count;
 }
 
-// #12295 摆放冻结生效判定: 摆放域 + 固定位置(mode4) + 半径0(点发射).
-// 与uploadEmitterData的emitShift.z冻结标志同口径(Box0点发射=placeFrozen).
-static bool isPlacementFrozenNow(int type, int emitMode, float emitRadius) {
-  return isPlacementDomainType(type) && emitMode == 4 &&
-         std::clamp(emitRadius, 0.0f, 1.0f) <= 0.0f;
-}
-
 // #12295 摆放模式默认值重断言: 面板已处于「固定位置」(mode4)时, 类型切换
 // (applyTypeDefaults)/变体切换会写回新类型默认粒数/寿命/位置半径(如器物
 // 12/叶50) — 摆放语义默认必须事后重断言(计数1/寿命30顶格/居中/半径0),
@@ -2363,20 +2356,26 @@ void ParticleUI::reassertPlacementDefaults() {
   }
 }
 
-// #12295 摆放模式: 十字标记悬浮(非拖拽)滚轮=缩放粒子大小.
-// 冻结静物由物理pin块每帧同步posSize.w=lifeParams.z×sizeScale → sizeOverride
-// 实时生效(GPU当帧); shift=单像素步进(1单位), 普通≈6%(下限2). 返回true=消费.
-// #12378 彩虹(sv10)+mode4: 滚轮=缩放彩虹圆半径(发射半径0~1, ±0.03/格
-// 与拖拽滚轮同款; shift=1像素步进=1/max(scope)归一), emitter DiskXY原地
-// 更新(彩虹弧当帧跟随).
+// #12295/#2764 固定位置(mode4)十字标记悬浮(非拖拽)滚轮=缩放, 全类型统一:
+// 彩虹(sv10)=缩放彩虹圆半径(发射半径0~1, ±0.03/格与拖拽滚轮同款;
+// shift=1像素步进=1/max(scope)归一), emitter DiskXY原地更新(彩虹弧当帧
+// 跟随); 其余类型=缩放粒子大小paramSize_ — 冻结静物由物理pin块每帧
+// 同步posSize.w=lifeParams.z×sizeScale → sizeOverride实时生效(GPU当帧),
+// shift=单像素步进(1单位), 普通≈6%(下限2). 返回true=消费.
+// 命中非当前slot时先走BeginDrag切换链(与左键/右键一致, 作用于所见slot).
 bool ParticleUI::emitIconHoverWheel(int dir, bool shift, float mx, float my) {
   if (dir == 0)
     return false;
+  int hit = emitIconHitAll(mx, my);
+  if (hit < 0)
+    return false;
+  if (hit != currentSlot_) { // 悬停其他slot图标: 滚轮作用于该slot
+    emitIconBeginDrag(hit);
+    emitIconDragging_ = false;
+  }
   bool rbIcon = selectedType_ == (int)ParticleType::Spark &&
                 paramTexIdx_ == 10 && emitPositionMode_ == 4;
   if (rbIcon) {
-    if (emitIconHitAll(mx, my) < 0)
-      return false;
     float stepRb = shift ? 1.0f / (std::max)(scopeW_, scopeH_) : 0.03f;
     emitRadius_ = std::clamp(emitRadius_ + (dir > 0 ? stepRb : -stepRb),
                              0.0f, 1.0f);
@@ -2394,26 +2393,19 @@ bool ParticleUI::emitIconHoverWheel(int dir, bool shift, float mx, float my) {
     }
     return true;
   }
-  if (!isPlacementFrozenNow(selectedType_, emitPositionMode_, emitRadius_))
-    return false;
-  if (emitIconHitAll(mx, my) < 0)
-    return false;
   float step = shift ? 1.0f : (std::max)(2.0f, paramSize_ * 0.06f);
   paramSize_ = std::clamp(paramSize_ + (dir > 0 ? step : -step), 0.1f, 1000.0f);
   applyCustomParamsToEmitters(emitterIds_); // sizeOverride实时 → pin块同步
   return true;
 }
 
-// #12295 摆放模式: 十字标记右键按下=开始旋转拖拽(非当前slot自动切换).
-// 复用emitIconBeginDrag的slot切换链后立即复位LMB拖拽标志(只借切换语义).
-// #12378 彩虹(sv10)+mode4同享右键旋转(弧中心方位语义, RotateBy分流).
+// #12295/#2764 固定位置(mode4)十字标记右键按下=开始旋转拖拽, 全类型统一
+// (非当前slot自动切换; 图标仅mode4绘制, 命中slot必为固定位置). 复用
+// emitIconBeginDrag的slot切换链后立即复位LMB拖拽标志(只借切换语义).
+// 语义分流在emitIconRotateBy: 彩虹(sv10)=弧中心方位; 摆放域冻结=
+// placeYaw/Pitch实时姿态; 其余类型placeYaw/Pitch暂存(视觉待冻结生效).
 bool ParticleUI::emitIconRotateStart(int slot) {
   if (slot < 0)
-    return false;
-  bool rbIcon = selectedType_ == (int)ParticleType::Spark &&
-                paramTexIdx_ == 10 && emitPositionMode_ == 4;
-  if (!rbIcon &&
-      !isPlacementFrozenNow(selectedType_, emitPositionMode_, emitRadius_))
     return false;
   emitIconBeginDrag(slot); // slot切换 + emitIconDragging_=true
   emitIconDragging_ = false; // 右键旋转不走位置拖拽
@@ -5064,7 +5056,6 @@ void ParticleUI::renderUI() {
   // ── 固定发射位置十字星图标 — 全部固定位置slot同时显示 ──
   // (面板关闭时renderUI早退, 不走这里)
   if (isEmitIconVisible()) {
-    const auto &vecMap = g_overlay.imageParticles;
     int count = emitIconSlotCount(); // 真实slot列表(空=无光标, #2672)
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     float hovX = 0, hovY = 0;
@@ -5115,30 +5106,14 @@ void ParticleUI::renderUI() {
         hasHover = true;
         hovX = ix;
         hovY = iy;
-        // #12378风主令: 悬浮提示编辑操作 — 摆放域(落叶/花瓣/轻飘物/
-        // 纸片/器物等动态mesh)与彩虹(sv10)的固定位置十字光标共享
-        // 左键移动/滚轮缩放/右键旋转交互; 其余类型交互子集不同不提示;
+        // #12378/#2764 悬浮提示编辑操作 — 固定位置(mode4)十字光标三手势
+        // 「左键移动/滚轮缩放/右键旋转」全类型统一;
         // 连续悬浮3秒后自动消失(计时器在循环外, 离开十字标记复位)
         if (si == hoverSlot) {
           if (s_emitTipT0 < 0.0f)
             s_emitTipT0 = (float)nowT;
-          if (nowT - s_emitTipT0 < 3.0) {
-            int tHov = -1, texHov = 0;
-            {
-              extern std::recursive_mutex g_imgPartMtx;
-              std::lock_guard<std::recursive_mutex> lk(g_imgPartMtx);
-              auto itH = vecMap.find(g_overlay.currentImage);
-              if (itH != vecMap.end() && si < (int)itH->second.size()) {
-                tHov = itH->second[si].selectedType;
-                texHov = itH->second[si].paramTexIdx;
-              }
-            }
-            if (tHov >= 0 &&
-                (isPlacementDomainType(tHov) ||
-                 (tHov == (int)ParticleType::Spark && texHov == 10)))
-              ImGui::SetTooltip(
-                  "%s", _(u8"鼠标左键移动，滚轮缩放，右键旋转"));
-          }
+          if (nowT - s_emitTipT0 < 3.0)
+            ImGui::SetTooltip("%s", _(u8"鼠标左键移动，滚轮缩放，右键旋转"));
         }
       }
     }
