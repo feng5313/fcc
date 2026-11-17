@@ -72,14 +72,28 @@ bool copySelection(EditorContext& ctx, ClipboardData& out);
 bool cutSelection(EditorContext& ctx, ClipboardData& out);
 void pasteSelection(EditorContext& ctx, const ClipboardData& clip);
 
-// 画布空间有效裁剪 = 选区 ∩ 范围蒙版(选中线框/蒙版图层并集) (需求#2734-9/10)
-// 空=无限制(全画布)
-void buildCanvasClip(EditorContext& ctx, std::vector<uint8_t>& clip);
+// (#2740) 范围蒙版GPU管线(Wave3): 线框/蒙版图层并集+选区交集全GPU化,
+// 禁止CPU逐像素union/min。
+// 范围蒙版并集RT: 选中mask/curve图层的eraseMask(RGBA蒙版纹理A=强度)
+// 经maskUnionPass(MAX)累积进单通道R8画布空间RT(255=生效)。变换感知完整
+// 仿射(c2l, 与显示路径buildLayerCanvasMVP同口径 — 语义修正: 变换后图层的
+// 作用范围=可见范围; 旧CPU版仅offset平铺, 图层带scale/rotation时与显示
+// 不一致属原实现缺陷)。curve层inverted取反。返回INVALID_TEX=无范围;
+// 调用方负责destroyTexture。
+render::TexHandle buildRangeMaskRT(EditorContext& ctx);
+// 画布空间有效裁剪RT = 选区 ∩ 范围蒙版(GPU三pass交集: min=1-max(1-a,1-b));
+// 单通道R8, 画布空间, 255=生效。INVALID_TEX=无限制; 调用方负责destroyTexture。
+render::TexHandle buildCanvasClipRT(EditorContext& ctx);
+// 单通道蒙版RT非零包围盒(R8回读+扫描, undo增量/回读区域用; 全零时maxX<minX)
+void computeMaskBBox(render::TexHandle maskRT, int w, int h, int bbox[4]);
 // 清除图层在画布裁剪范围内的像素(straight-alpha: A乘(1-强度), RGB不动,
-// 变换感知); clip空=清空整层。(#2738) 纯GPU: applyEraseClipPass
+// 变换感知); clipRT=INVALID_TEX清空整层。(#2738)纯GPU: applyEraseClipPass;
+// (#2740) clipRT=R8单通道(buildCanvasClipRT产物)。
+// cbbox=clip非零包围盒(computeMaskBBox产物, 可null=保守全量undo标记)。
 // 调用方负责 markDirty/pushHistorySnapshot
-void clearLayerPixelsInCanvasClip(Layer* l, const std::vector<uint8_t>& clip,
-                                  int canvasW, int canvasH);
+void clearLayerPixelsInCanvasClip(Layer* l, render::TexHandle clipRT,
+                                  int canvasW, int canvasH,
+                                  const int cbbox[4] = nullptr);
 
 // 调光调色
 void adjustBrightnessContrast(Layer* l, float b, float c, const Selection* sel = nullptr);
