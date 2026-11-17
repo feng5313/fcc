@@ -331,9 +331,15 @@ struct ImportRecord {
     // 运行时字段(不持久化): 启动重放单次启动/预设按钮已建
     bool started = false;
     bool presetAdded = false;
+    bool wizard = false;      // 本次会话经向导导入(成功/失败toast由tick发)
 };
 std::vector<ImportRecord> s_imports;
 std::mutex s_importsMtx;                     // JSON读写+向导线程
+// #2766: 注册全链(register_type+variants+model_to_particle)成功的ident集合 —
+// 预设按钮仅对成功者派生: 半链失败(类型已建但mesh/贴图未传)的按钮点击=
+// 空mesh粒子不可见。importRetryLoop(后台)写, tickImports(UI线程)读。
+std::set<std::string> s_regOk;
+std::map<std::string, std::string> s_regFail;   // ident → 终态错误(toast一次)
 
 // ── #2480 安装版导入资产落位: <exe>/res/import/<ident>/ 自包含副本 ──
 // 安装版(已安装布局)导入的模型+外部依赖复制到该子目录, 重新打包安装/
@@ -658,10 +664,14 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
         if (err.empty()) err = def;
         return false;
     };
+    // #2766: 变体注册数必须与register_type声明的variants一致 — merge下
+    // register_type只建1变体, 逐items注册第2个即"变体域满"硬失败 →
+    // m2p永不执行 → 预设按钮(类型已建)空mesh不可见(粒子不显示根因)。
+    const int nVar = rec.merge ? 1 : (int)rec.items.size();
     nlohmann::json rt = {
         {"name", rec.ident},
         {"behavior", 18},   // 18=静态mesh域(通用3D模型渲染)
-        {"variants", (int)(rec.merge ? 1 : rec.items.size())},
+        {"variants", nVar},
         {"density", rec.density},
         {"size", kDefSize},
         {"hidden", true},   // 预设列表入口; 不进类型按钮区
@@ -676,11 +686,13 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
     fccrpc::rpcParticle("register_type", rt, out);
     if (out.contains("error")) return fail("register_type failed");
     int ty = out.value("type", -1);
-    for (size_t i = 0; i < rec.items.size(); ++i) {
+    for (int i = 0; i < nVar; ++i) {
+        // merge=单变体(预设名); 非merge=逐模型变体
+        const std::string &vn = rec.merge ? rec.presetName : rec.items[i].second;
         nlohmann::json rv = {{"type", ty},
                              {"id", rec.ident + "_" + std::to_string(i + 1)},
-                             {"cn", rec.items[i].second},
-                             {"en", rec.items[i].second}};
+                             {"cn", vn},
+                             {"en", vn}};
         out = nlohmann::json::object();
         fccrpc::rpcParticle("register_variant", rv, out);
         if (out.contains("error")) return fail("register_variant failed");
@@ -694,11 +706,11 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
         {"tex_dirs", nlohmann::json::array({dir})},
         {"items", nlohmann::json::array()}};
     if (rec.merge) {
+        // merge消费items[0](全模型清单, variant 0=唯一变体); 各项variant
+        // 一律0 — 写序号会超出variants=1容量(语义对齐防回归)
         mtp["merge"] = true;
-        mtp["items"].push_back({{"model", rec.items[0].first}, {"variant", 0}});
-        for (size_t i = 1; i < rec.items.size(); ++i)
-            mtp["items"].push_back({{"model", rec.items[i].first},
-                                    {"variant", (int)i}});
+        for (const auto &itm : rec.items)
+            mtp["items"].push_back({{"model", itm.first}, {"variant", 0}});
     } else {
         for (size_t i = 0; i < rec.items.size(); ++i)
             mtp["items"].push_back({{"model", rec.items[i].first},
@@ -721,16 +733,29 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
 // 幂等重试环(粒子/owner未就绪=按旧lua语义0.5s重试, 上限60s)
 static void importRetryLoop(ImportRecord rec) {
     std::string err;
+    bool ok = false;
     for (int i = 0; i < 120; ++i) {
-        if (runImportRegistration(rec, err)) return;   // 成功
+        if (runImportRegistration(rec, err)) { ok = true; break; }
         bool retryable = err.find("not ready") != std::string::npos ||
                          err.find("retry") != std::string::npos ||
                          err.find("relayout") != std::string::npos;
         if (!retryable) break;
         Sleep(500);
     }
-    dbgPrint("[particle_import] 直调注册失败 %s: %s\n",
-             rec.ident.c_str(), err.c_str());
+    // #2766: 终态落账 — 成功集驱动tickImports派生预设按钮; 失败集供
+    // UI线程toast一次(showToast非线程安全, 后台线程禁直调)
+    {
+        std::lock_guard<std::mutex> lk(s_importsMtx);
+        if (ok) {
+            s_regOk.insert(rec.ident);
+            s_regFail.erase(rec.ident);
+        } else {
+            s_regFail[rec.ident] = err;
+        }
+    }
+    if (!ok)
+        dbgPrint("[particle_import] 直调注册失败 %s: %s\n",
+                 rec.ident.c_str(), err.c_str());
 }
 
 // 启动重放+预设按钮派生(向导渲染每帧驱动; 面板关闭也要跑)
@@ -751,9 +776,20 @@ static void tickImports() {
                 std::thread(importRetryLoop, copy).detach();
                 continue;
             }
+            // #2766: 向导导入的终态错误toast一次(重放静默走日志) —
+            // showToast仅UI线程安全, 由本tick代发
+            if (r.wizard && s_regFail.count(r.ident)) {
+                r.wizard = false;
+                g_viewer.showToast(std::string(TR("导入失败")) + ": " +
+                                       s_regFail[r.ident],
+                                   5.0, kToastColReloadFail);
+            }
             if (r.presetAdded) continue;
+            // #2766: 注册全链成功才派生预设 — 半链失败(类型在而mesh/贴图
+            // 未传)的按钮点击=空mesh粒子不可见
+            if (!s_regOk.count(r.ident)) continue;
             int ty = ParticleRegistry::instance().typeByName(r.ident);
-            if (ty < 0) continue;             // 后台重试窗口内
+            if (ty < 0) continue;
             r.presetAdded = true;
             if (!g_particleUI) continue;
             ParticleSettings s{};             // 与旧lua流程同构(面板可调, 预设携带)
@@ -762,8 +798,16 @@ static void tickImports() {
             s.paramSize = kDefSize;
             s.paramLife = kDefLife;
             s.vfxA = r.density;
-            if (g_particleUI->addImportedPreset(r.presetName.c_str(), s) >= 0)
+            if (g_particleUI->addImportedPreset(r.presetName.c_str(), s) >= 0) {
                 dirty = true;
+                if (r.wizard) {   // 风主令15:27语义: 预设真正就绪时提示
+                    r.wizard = false;
+                    g_viewer.showToast(
+                        std::string(TR("导入完成 — 预设按钮已加入列表")) +
+                            ": " + r.presetName,
+                        3.5, kToastColReloadOk);
+                }
+            }
         }
     }
     if (dirty) settingsSave();
@@ -911,6 +955,8 @@ void importRemoveRecord(const std::string &ident) {
                 fs::remove(p, ec);
         }
         s_imports.erase(it);
+        s_regOk.erase(ident);      // #2766: 终态账随记录清理
+        s_regFail.erase(ident);
         saveImportsJson();
         dbgPrint("[particle_import] 删除导入记录 %s\n", ident.c_str());
         return;
@@ -952,11 +998,13 @@ void drawImportWizard() {
         ImGui::TextDisabled("%s", s_wiz.pathUtf8.c_str());
         ImGui::Separator();
 
-        // 全选/反选 (风主令 15:24)
-        if (ImGui::Button(TR("全选###impall")))
+        // 全选/反选 (风主令 15:24)。⚠###ID后缀必须拼在TR()外 — i18n译
+        // 文不含后缀, TR("全选###id")译文丢后缀=模型/动画两组按钮同label
+        // → ImGui ID冲突报错(#2766)
+        if (ImGui::Button((std::string(TR("全选")) + "###impall").c_str()))
             for (auto &m : s_wiz.models) m.sel = true;
         ImGui::SameLine();
-        if (ImGui::Button(TR("反选###impinv")))
+        if (ImGui::Button((std::string(TR("反选")) + "###impinv").c_str()))
             for (auto &m : s_wiz.models) m.sel = !m.sel;
         ImGui::SameLine();
         // #2432风主令16:04: 合并勾选 — 所选模型合并为一个mesh导入(图集+UV
@@ -964,7 +1012,8 @@ void drawImportWizard() {
         int selNow = 0;
         for (auto &m : s_wiz.models) if (m.sel) selNow++;
         ImGui::BeginDisabled(selNow < 2);
-        ImGui::Checkbox(TR("合并###impmerge"), &s_wiz.mergeMesh);
+        ImGui::Checkbox((std::string(TR("合并")) + "###impmerge").c_str(),
+                        &s_wiz.mergeMesh);
         ImGui::EndDisabled();
         if (s_wiz.mergeMesh && ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", TR("合并=所选模型拼为一个mesh导入(跨材质自动图集)\n骨骼动画合并后不可用, 将以静态导入"));
@@ -1005,11 +1054,14 @@ void drawImportWizard() {
             const uint64_t allMask = (nClip >= 64) ? ~0ull : ((1ull << nClip) - 1);
             ImGui::TextUnformatted(TR("骨骼动画 (可多选)"));
             ImGui::SameLine();
-            if (ImGui::Button(TR("全选###imanall"))) s_wiz.animSelMask = allMask;
+            if (ImGui::Button((std::string(TR("全选")) + "###imanall").c_str()))
+                s_wiz.animSelMask = allMask;
             ImGui::SameLine();
-            if (ImGui::Button(TR("反选###imaninv"))) s_wiz.animSelMask ^= allMask;
+            if (ImGui::Button((std::string(TR("反选")) + "###imaninv").c_str()))
+                s_wiz.animSelMask ^= allMask;
             ImGui::SameLine();
-            if (ImGui::Button(TR("无动画###imannone"))) s_wiz.animSelMask = 0;
+            if (ImGui::Button((std::string(TR("无动画")) + "###imannone").c_str()))
+                s_wiz.animSelMask = 0;
             ImGui::PushID("imanlist");
             int rows = (int)std::min<size_t>(nClip, 6);
             if (ImGui::BeginListBox("##lb", ImVec2(0, rows * ImGui::GetTextLineHeightWithSpacing() + 8))) {
@@ -1049,6 +1101,7 @@ void drawImportWizard() {
             for (auto &m : s_wiz.models)
                 if (m.sel) rec.items.push_back({m.idx, m.name});
             rec.animMask = rec.merge ? 0 : s_wiz.animSelMask;  // 合并=静态
+            rec.wizard = true;   // 本次会话向导导入(tick终态toast)
             // #2480: 安装版模型资产复制到 res/import/<ident>/(失败报错
             // 中止导入, 不静默回退原路径 — 副本自包含是重打包/分享前提)
             std::string copyErr;
@@ -1064,17 +1117,17 @@ void drawImportWizard() {
                     for (auto &r : s_imports)
                         if (r.ident == rec.ident) { r.items = rec.items;
                             r.path = rec.path; r.presetName = rec.presetName;
-                            r.merge = rec.merge; r.animMask = rec.animMask;
+                            r.merge = rec.merge; r.animMask = r.animMask;
+                            r.wizard = true; r.presetAdded = false;
                             rep = true; break; }
                     if (!rep) s_imports.push_back(rec);
+                    s_regOk.erase(rec.ident);    // 重导入: 终态账重置
+                    s_regFail.erase(rec.ident);
                     saveImportsJson();
                 }
                 std::thread(importRetryLoop, rec).detach();
-                // 风主令15:27: 导入完成直接关向导+toast提示(不留提示窗)
-                g_viewer.showToast(
-                    std::string(TR("导入完成 — 预设按钮已加入列表")) +
-                        ": " + rec.presetName,
-                    3.5, kToastColReloadOk);
+                // 风主令15:27: 导入完成直接关向导; 成功/失败toast改由
+                // tickImports在注册终态落定后弹出(#2766: 预设就绪才报完成)
                 s_wiz.open = false;
                 s_wiz.phase = 0;
                 ImGui::CloseCurrentPopup();
@@ -1082,7 +1135,7 @@ void drawImportWizard() {
         }
         if (!canImport) ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(TR("取消###impcancel"))) {
+        if (ImGui::Button((std::string(TR("取消")) + "###impcancel").c_str())) {
             s_wiz.open = false;
             s_wiz.phase = 0;
             ImGui::CloseCurrentPopup();

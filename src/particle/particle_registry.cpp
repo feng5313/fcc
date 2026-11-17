@@ -2518,7 +2518,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "model_to_particle: no items";
             return true;
         }
-        if ((int)items.size() > reg.variantCapacityOf(type)) {
+        // #2766: merge=true时items=多模型清单(聚合为单变体单mesh), 容量
+        // 守卫按变体数(=1)而非items数 — 按items数判会拒绝一切多模型合并
+        // 导入(此前register_variant链先失败, 此守卫从未被触发=潜伏缺陷)。
+        // skeletal=true(merge被禁用)时下方逐served变体域守卫仍兜底。
+        const bool wantMerge = args.value("merge", false);
+        if (!wantMerge &&
+            (int)items.size() > reg.variantCapacityOf(type)) {
             out["error"] = "model_to_particle: too many items (capacity " +
                            std::to_string(reg.variantCapacityOf(type)) + ")";
             return true;
