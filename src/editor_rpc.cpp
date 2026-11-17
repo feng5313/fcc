@@ -24,6 +24,7 @@
 //   copy/cut   — 选区像素→剪贴板(内部+系统, PNG透明无损+画布偏移, 跨fcc进程)
 //   paste      — 剪贴板→粘贴(选区位置/新图层; 系统剪贴板更新则先导入)
 //   layer.list/add/remove/set/activate/duplicate/merge_down/merge_visible/move
+//   layer.select/hide_others/show_all — 多选集设定; 隐藏未选中(#2757)/全部可见(#13505)
 //   adjust     — {字段:值} 调光调色(GPU实时+持久化.fcc.json)
 //   filter     — {name,layer?...,参数} CPU滤镜(尊重选区)
 //   get_pixels — {x,y,w,h,layer?=-1} 像素直读→b64 RGBA8(合成或指定图层)
@@ -1279,6 +1280,19 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     g_viewer.needsUpdate = true;
                     return json{{"ok", true}, {"selected", (int)ctx.multiSelectIndices.size()},
                                 {"active", ctx.activeLayerIdx}};
+                }
+                // (#2757/#13502,#13505) 批量可见性(与图层面板右键菜单同一入口):
+                // hide_others=隐藏未选中图层(已选中层可见性不动), show_all=全部设为可见
+                if (lop == "hide_others" || lop == "show_all") {
+                    bool changed = (lop == "hide_others")
+                        ? editor::editorHideOtherLayers() : editor::editorShowAllLayers();
+                    json vis = json::array();
+                    for (auto& l : ctx.layers) vis.push_back(l && l->visible);
+                    g_viewer.needsUpdate = true;
+                    return json{{"ok", true}, {"changed", changed},
+                                {"visible", std::move(vis)},
+                                {"selected", (int)ctx.getSelectedIndices().size()},
+                                {"count", (int)ctx.layers.size()}};
                 }
                 if (lop == "remove" || lop == "duplicate" || lop == "activate" ||
                     lop == "merge_down" || lop == "move" || lop == "merge_selected") {

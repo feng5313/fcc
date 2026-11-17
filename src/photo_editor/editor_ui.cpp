@@ -4530,12 +4530,74 @@ static void moveLayerUI(EditorContext&ctx,int idx,int to){
     else g_viewer.showToast(_("该图层无法移动位置"));
 }
 
+// (#2757/#13502,#13505) 图层可见性批量操作(右键菜单 + RPC editor.layer.hide_others/show_all 共用):
+// editorHideOtherLayers=隐藏未选中图层(已选中层的可见性不动); editorShowAllLayers=全部设为可见。
+// 与行眼睛按钮同语义: 只markDirty不入历史(可见性是叠加显示属性, undo经既有快照恢复);
+// visible变化影响线框层参与集 → syncOverlayFromCurveLayers重建蒙版/选区。
+// 返回true=有图层状态改变; 菜单以同判据置灰, 不静默无反应。
+static std::set<int> ctxSelectedSet(const EditorContext&ctx){
+    std::set<int> s;
+    for(int i:ctx.getSelectedIndices())s.insert(i);
+    return s;
+}
+static bool hideOthersAvailable(const EditorContext&ctx){
+    auto sel=ctxSelectedSet(ctx);
+    for(int i=0;i<(int)ctx.layers.size();i++){
+        const Layer*l=ctx.layers[i].get();
+        if(l&&l->visible&&!sel.count(i))return true;
+    }
+    return false;
+}
+static bool showAllAvailable(const EditorContext&ctx){
+    for(auto&l:ctx.layers) if(l&&!l->visible) return true;
+    return false;
+}
+bool editorHideOtherLayers(){
+    auto&ctx=editorCtx();
+    auto sel=ctxSelectedSet(ctx);
+    bool changed=false;
+    for(int i=0;i<(int)ctx.layers.size();i++){
+        if(sel.count(i))continue; // 选中层可见性保持不变(#13505风主令)
+        Layer*l=ctx.layers[i].get();
+        if(l&&l->visible){ l->visible=false; changed=true; }
+    }
+    if(changed){ ctx.markDirty(); syncOverlayFromCurveLayers(); }
+    return changed;
+}
+bool editorShowAllLayers(){
+    auto&ctx=editorCtx();
+    bool changed=false;
+    for(auto&l:ctx.layers){
+        if(l&&!l->visible){ l->visible=true; changed=true; }
+    }
+    if(changed){ ctx.markDirty(); syncOverlayFromCurveLayers(); }
+    return changed;
+}
+
+// (#2757/#13503) 图层名显示串: 最多 kLayerNameMaxChars 个 UTF-8 码点, 超长截断补省略号…
+// 完整名仍保留(行tooltip/持久化); 面板宽度按此截断串的实际文字宽计算。
+static const size_t kLayerNameMaxChars=12;
+static std::string layerNameDisplay(const std::string& name){
+    size_t chars=0,i=0;
+    while(i<name.size()){
+        if(chars>=kLayerNameMaxChars)break;
+        uint8_t b=(uint8_t)name[i];
+        size_t step=(b<0x80)?1:(b>=0xF0)?4:(b>=0xE0)?3:(b>=0xC0)?2:1;
+        i+=step; ++chars;
+    }
+    if(i>=name.size())return name;
+    return name.substr(0,i)+"\xE2\x80\xA6"; // "…"
+}
+
 static void renderRightPanel(){
     auto&ctx=editorCtx();
     // (#2745) 图层面板每帧渲染前自愈选中状态: 剔除越界索引/以集合为准校准activeLayerIdx
     // → 保证面板高亮(isLayerSelected)==实际选中集(getSelectedIndices),
     // 任何未同步的结构变更路径(自动建层/删层/重排/导入)都在此被兜住。
     ctx.sanitizeSelection();
+    // 行尺寸(自适应字号): 提前定出, 供面板宽度计算与行渲染共用同一口径(#13503)
+    float thumbSize=uiPx(36);      // 图层缩略图
+    float statusBtnSize=uiPx(24);  // 行内状态按钮(可见性/锁定/动画帧/链接)统一尺寸
     float pw=uiPx(200); // 宽度自适应字号: 基准200px × uiPanelScale
     // (#2755/#13501,#13502) 顶部按钮行所需宽度纳入面板宽度下限: iconBtn是手动ItemSize
     //   (无FramePadding), 行宽=n*bw+(n-1)*gap; AlwaysAutoResize对可滚动列表的宽度反馈
@@ -4544,6 +4606,17 @@ static void renderRightPanel(){
     const float bw=uiPx(28);
     const int kTopBtns=7; // 新建/复制/合并图层/上移/下移/动画模式/删除
     pw=std::max(pw, kTopBtns*bw+(kTopBtns-1)*2.f+ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
+    // (#2757/#13503) 图层名称长度纳入宽度下限: 行宽=状态按钮(×2, 动画模式再+1)+缩略图
+    //   +最长显示名文字(截断后实宽)+右端链接图标位; 同样留安全余量。
+    float nameW=0.f;
+    for(auto&l:ctx.layers){
+        if(!l)continue;
+        nameW=std::max(nameW,ImGui::CalcTextSize(layerNameDisplay(l->name).c_str()).x);
+    }
+    float rowCells=statusBtnSize+2+statusBtnSize+2+(ctx.animMode?statusBtnSize+2.f:0.f)
+                  +thumbSize+4;
+    pw=std::max(pw, rowCells+nameW+statusBtnSize+2.f
+                  +ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
 
     // 图层面板: 固定宽度(自适应字号), 高度自适应内容, 有标题栏可拖动
     // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603); 默认吸附侧由isLeftSide记忆
@@ -4629,9 +4702,7 @@ static void renderRightPanel(){
     }
     ImGui::Separator();
 
-    float thumbSize=uiPx(36);
-    float statusBtnSize=uiPx(24); // 所有按钮统一尺寸(自适应字号)
-    ImGuiWindow*lw=ImGui::GetCurrentWindow();
+    ImGuiWindow*lw=ImGui::GetCurrentWindow(); // thumbSize/statusBtnSize 已在面板宽度处定出
     // ── 触摸式滚动手势泵: 拖动跟手+惯性; 长按armed才可拖拽重排序 ──
     lstGesturePump(lw,ImGui::GetTime());
     const bool lstScrollable=lw->ScrollMax.y>0.5f;
@@ -4923,19 +4994,12 @@ static void renderRightPanel(){
             wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(180,130,220,60));
         }
 
-        // 图层名称
+        // 图层名称: (#2757/#13503) 最多显示12个字符(超长截断补省略号), 完整名见行tooltip
         float textX=thumbBR.x+4;
-        const char* nameBuf=layer->name.c_str();
+        std::string dispName=layerNameDisplay(layer->name);
+        const char* nameBuf=dispName.c_str();
         float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
-        ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
-        float maxTextW=rowStart.x+contentW-textX;
-        if(!layer->locked)maxTextW-=statusBtnSize+2; // 右端链接图标占位
-        if(textSize.x>maxTextW){
-            // 截断显示 — 图层名文字主题派生
-            wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
-        } else {
-            wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
-        }
+        wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
         if(rowHover&&!visHover&&!(s_lst.pressed&&s_lst.active)){
             // 检查是否在属性按钮上(反选/锁定/动画帧), 是则不显示行级tooltip
             bool onPropBtn=false;
@@ -4948,7 +5012,7 @@ static void renderRightPanel(){
             if(ctx.animMode && ImGui::IsMouseHoveringRect(_afTL,_afBR)) onPropBtn=true;
             if(!layer->locked && ImGui::IsMouseHoveringRect(_lnkTL,_lnkBR)) onPropBtn=true;
             if(!onPropBtn)
-                ImGui::SetTooltip("%s\n%s",nameBuf,
+                ImGui::SetTooltip("%s\n%s",layer->name.c_str(), // 完整名(行内已截断)
                     s_lstRowArmed?_("松开取消 / 拖动重排序"):_("点击设为编辑图层"));
         }
 
@@ -4983,6 +5047,15 @@ static void renderRightPanel(){
             ImGui::Separator();
             // (#2755/#13496) 合并图层: 同类合并所有选中的图层(与顶部按钮同一入口)
             if(ImGui::MenuItem(_("合并图层"))){ mergeSelectedLayersUI(ctx); }
+            ImGui::Separator();
+            // (#2757/#13502,#13505) 隐藏其他: 未选中图层全部隐藏(选中层可见性保持不变)
+            // (#13505) 全部可见: 所有图层设为可见; 两者状态已一致时置灰, 不静默无反应
+            if(ImGui::MenuItem(_("隐藏其他"),nullptr,false,hideOthersAvailable(ctx))){
+                editorHideOtherLayers();
+            }
+            if(ImGui::MenuItem(_("全部可见"),nullptr,false,showAllAvailable(ctx))){
+                editorShowAllLayers();
+            }
             // ── 像素图层专属: 转换为蒙版 (需求#2734-8) ──
             // (#2750-1) 纯标记化: 蒙版层=完整RGBA像素图层+isMaskLayer标记,
             // 像素原样保留(强度=alpha), 双向转换无损; 不再提取eraseMask

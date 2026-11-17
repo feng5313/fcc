@@ -1925,6 +1925,8 @@
     "合并图层": "Merge Layers",
     "选中的图层不足或无同类可合并": "Select more layers of the same kind to merge",
     "该图层无法移动位置": "This layer cannot be moved",
+    "隐藏其他": "Hide Others",
+    "全部可见": "Show All Layers",
     "转换为蒙版": "Convert to Mask",
     "转换为图片": "Convert to Image",
     "已关联图层%s，无法转换": "Linked to layer %s, cannot convert",

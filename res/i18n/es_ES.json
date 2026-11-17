@@ -1873,6 +1873,8 @@
     "合并图层": "Combinar capas",
     "选中的图层不足或无同类可合并": "Selecciona más capas del mismo tipo para combinar",
     "该图层无法移动位置": "Esta capa no se puede mover",
+    "隐藏其他": "Ocultar las demás capas",
+    "全部可见": "Mostrar todas las capas",
     "转换为蒙版": "Convertir en máscara",
     "转换为图片": "Convertir en imagen",
     "已关联图层%s，无法转换": "Vinculada a la capa %s, no se puede convertir",

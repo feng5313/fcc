@@ -1873,6 +1873,8 @@
     "合并图层": "Ebenen zusammenführen",
     "选中的图层不足或无同类可合并": "Zum Zusammenführen mehr gleichartige Ebenen auswählen",
     "该图层无法移动位置": "Diese Ebene kann nicht verschoben werden",
+    "隐藏其他": "Andere Ebenen ausblenden",
+    "全部可见": "Alle Ebenen einblenden",
     "转换为蒙版": "In Maske umwandeln",
     "转换为图片": "In Bild umwandeln",
     "已关联图层%s，无法转换": "Mit Ebene %s verknüpft, Umwandlung nicht möglich",

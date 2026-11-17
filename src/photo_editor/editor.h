@@ -564,6 +564,13 @@ uint32_t allocLayerHistId();
 // (#2749) 加载恢复持久化histId后抬高分配基线: 后续新层id不与已恢复id冲突
 void bumpLayerHistIdBase(uint32_t id);
 
+// (#2757/#13502,#13505) 图层可见性批量操作 (editor_ui.cpp 实现, 右键菜单与
+// RPC editor.layer.hide_others/show_all 共用): editorHideOtherLayers=隐藏未选中
+// 图层(已选中层可见性不动), editorShowAllLayers=所有图层设为可见;
+// true=有图层状态改变(已 markDirty + overlay曲线/蒙版/选区重建)
+bool editorHideOtherLayers();
+bool editorShowAllLayers();
+
 // ============================================================================
 // 生命周期
 // ============================================================================
