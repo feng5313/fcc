@@ -169,6 +169,7 @@ struct EditorPassBlobs {
     ID3DBlob* floodPsB = nullptr;     // hlsl/render/flood_fill_ps.hlsl (#2741①)
     ID3DBlob* textPsB = nullptr;      // hlsl/render/text_glyph_ps.hlsl  (#2741②)
     ID3DBlob* polyPsB = nullptr;      // hlsl/render/poly_coverage_ps.hlsl (#2741④)
+    ID3DBlob* filterMiscB = nullptr;  // hlsl/render/filter_misc_ps.hlsl (#2741④)
     ID3DBlob* pasteApplyB = nullptr;  // hlsl/render/paste_apply_ps.hlsl (#2743)
     void release() {
         if (eraseClipB) eraseClipB->Release();
@@ -179,6 +180,7 @@ struct EditorPassBlobs {
         if (floodPsB) floodPsB->Release();
         if (textPsB) textPsB->Release();
         if (polyPsB) polyPsB->Release();
+        if (filterMiscB) filterMiscB->Release();
         if (pasteApplyB) pasteApplyB->Release();
         *this = EditorPassBlobs{};
     }
@@ -302,6 +304,7 @@ public:
         // (#2741) Wave3
         SAFE_RELEASE(m_floodCS); SAFE_RELEASE(m_floodApplyPS);
         SAFE_RELEASE(m_textPS); SAFE_RELEASE(m_polyPS);
+        SAFE_RELEASE(m_filterMiscPS); SAFE_RELEASE(m_filterMiscCB);
         SAFE_RELEASE(m_floodCB); SAFE_RELEASE(m_floodApplyCB);
         SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
         SAFE_RELEASE(m_polyCB);
@@ -2961,6 +2964,38 @@ public:
         return true;
     }
 
+    // (#2741④) 通用滤镜pass: src(层旧值副本)→filtered→选区mix直写dstRT。
+    void filterMiscPass(TexHandle dstRT, TexHandle srcTex, TexHandle clipTex,
+                        int w, int h, int mode, float p0, float p1) override {
+        if (w <= 0 || h <= 0 || mode < 0 || mode > 5) return;
+        if (!m_filterMiscPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        auto dit = g_dx11Textures.find(dstRT);
+        if (dit == g_dx11Textures.end() || !dit->second.tex) return;
+        ID3D11ShaderResourceView* clipSrv = nullptr;
+        if (clipTex != INVALID_TEX) {
+            auto cit = g_dx11Textures.find(clipTex);
+            if (cit != g_dx11Textures.end() && cit->second.srv) clipSrv = cit->second.srv;
+        }
+        struct FilterCBData {
+            float mode, w, h, pad0;
+            float p0, p1, hasClip, pad1;
+        };
+        FilterCBData cb = {};
+        cb.mode = (float)mode; cb.w = (float)w; cb.h = (float)h;
+        cb.p0 = p0; cb.p1 = p1;
+        cb.hasClip = clipSrv ? 1.f : 0.f;
+        if (!writeCB(&m_filterMiscCB, sizeof(cb), &cb)) return;
+        if (!beginPaintTarget(dstRT)) return;
+        drawEditorPassQuad(m_filterMiscPS, m_filterMiscCB, sit->second.srv,
+                           clipSrv, m_adjustBlend);
+        endPaintTarget();
+    }
+
     void drawInvertCursor(float sx, float sy, float radius, int shape) override {
         if (radius < 1.0f) return;
         if (!g_dx11.context) return;
@@ -3157,6 +3192,8 @@ private:
     ID3D11PixelShader* m_floodApplyPS = nullptr;
     ID3D11PixelShader* m_textPS = nullptr;
     ID3D11PixelShader* m_polyPS = nullptr;
+    ID3D11PixelShader* m_filterMiscPS = nullptr;   // (#2741④) 通用滤镜PS
+    ID3D11Buffer* m_filterMiscCB = nullptr;
     ID3D11Buffer* m_floodCB = nullptr;      // flood CS/PS共用CB布局(5 float4)
     ID3D11Buffer* m_floodApplyCB = nullptr; // flood apply PS CB
     ID3D11Buffer* m_floodVis = nullptr;     // w*h uint(claim/vis状态)
@@ -3569,6 +3606,7 @@ public:
         adoptOne(s_editorPassBlobs.floodPsB, &m_floodApplyPS, "floodApply");
         adoptOne(s_editorPassBlobs.textPsB, &m_textPS, "textGlyph");
         adoptOne(s_editorPassBlobs.polyPsB, &m_polyPS, "polyCoverage");
+        adoptOne(s_editorPassBlobs.filterMiscB, &m_filterMiscPS, "filterMisc");
         s_editorPassBlobs.release();
     }
 
@@ -3757,6 +3795,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/flood_fill_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.floodPsB},
         {"hlsl/render/text_glyph_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.textPsB},
         {"hlsl/render/poly_coverage_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.polyPsB},
+        {"hlsl/render/filter_misc_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.filterMiscB},
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
@@ -4404,6 +4443,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/flood_fill_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/text_glyph_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/poly_coverage_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/filter_misc_ps.hlsl", "ps_5_0", "render"},
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
         {"hlsl/backend/capture_compose_vs.hlsl", "vs_5_0", "dx11-capture"},

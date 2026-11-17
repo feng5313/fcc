@@ -19,7 +19,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <random>
 #include <queue>
 #include <unordered_map>
 
@@ -33,116 +32,6 @@ namespace editor {
 // 纯GPU化函数(editor_paint前部)使用点在定义之前
 static render::TexHandle gpuLayerTex(Layer* l);
 static void gpuSyncPixelsFromTex(Layer* l, int x0, int y0, int w, int h);
-
-// ============================================================================
-// 辅助
-// ============================================================================
-void getPixel(const Layer* l, int x, int y, uint8_t out[4]) {
-    if (x<0||x>=l->w||y<0||y>=l->h) { out[0]=out[1]=out[2]=out[3]=0; return; }
-    const uint8_t* p = l->rowPtr(y)+x*4;
-    out[0]=p[0]; out[1]=p[1]; out[2]=p[2]; out[3]=p[3];
-}
-
-void setPixel(Layer* l, int x, int y, const uint8_t c[4]) {
-    if (x<0||x>=l->w||y<0||y>=l->h) return;
-    uint8_t* p=l->rowPtr(y)+x*4; p[0]=c[0];p[1]=c[1];p[2]=c[2];p[3]=c[3];
-}
-
-void applyToSelection(Layer* l, const Selection* sel,
-                      std::function<void(int,int,uint8_t*)> fn) {
-    int w=l->w, h=l->h;
-    if (!sel||!sel->hasSelection()) {
-        for (int y=0;y<h;y++){uint8_t*row=l->rowPtr(y);for(int x=0;x<w;x++)fn(x,y,row+x*4);}
-        l->texDirty=true;
-        l->markFullChange(); // undo增量: 全图滤镜
-        return;
-    }
-    int sw=std::min(sel->w,w), sh=std::min(sel->h,h);
-    for (int y=0;y<sh;y++){
-        const uint8_t* sr=sel->mask.data()+(size_t)y*sel->w;
-        for (int x=0;x<sw;x++){
-            float st=sr[x]/255.f; if (st<0.01f) continue;
-            uint8_t* p=l->rowPtr(y)+x*4;
-            uint8_t orig[4]={p[0],p[1],p[2],p[3]}; fn(x,y,p);
-            for(int c=0;c<4;c++) p[c]=(uint8_t)std::clamp(orig[c]*(1-st)+p[c]*st,0.f,255.f);
-        }
-    }
-    l->texDirty=true;
-    l->markFullChange(); // undo增量: 保守全图(选区可能任意形状)
-}
-
-static void rgbToHSL(int r,int g,int b,float&h,float&s,float&l){
-    float rf=r/255.f,gf=g/255.f,bf=b/255.f,mx=std::max({rf,gf,bf}),mn=std::min({rf,gf,bf});
-    l=(mx+mn)*0.5f;
-    if(mx==mn){h=s=0;return;}
-    float d=mx-mn; s=l>0.5f?d/(2-mx-mn):d/(mx+mn);
-    if(mx==rf)h=(gf-bf)/d+(gf<bf?6.f:0.f);
-    else if(mx==gf)h=(bf-rf)/d+2.f;
-    else h=(rf-gf)/d+4.f;
-    h/=6.f;
-}
-static void hslToRGB(float h,float s,float l,int&r,int&g,int&b){
-    if(s==0){r=g=b=(int)(l*255);return;}
-    auto h2r=[](float p,float q,float t){if(t<0)t+=1;if(t>1)t-=1;if(t<1.f/6)return p+(q-p)*6*t;if(t<.5f)return q;if(t<2.f/3)return p+(q-p)*(2.f/3-t)*6;return p;};
-    float q=l<.5f?l*(1+s):l+s-l*s, p=2*l-q;
-    r=(int)std::clamp(h2r(p,q,h+1.f/3)*255,0.f,255.f);
-    g=(int)std::clamp(h2r(p,q,h)*255,0.f,255.f);
-    b=(int)std::clamp(h2r(p,q,h-1.f/3)*255,0.f,255.f);
-}
-
-// ============================================================================
-// 画笔形状强度: 精确匹配GPU shader (render_backend_dx11.cpp kBrushPSSrc)
-// dx,dy = 像素偏移, dist = sqrt(dx²+dy²), r = radius, innerR = r*hardness
-// shape 0=Round, 1=Calligraphy, 2=Airbrush, 3=Flat
-// ============================================================================
-float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float innerR, float invSoft, int shape){
-    auto fade=[&](float m)->float{
-        if(m<=innerR)return 1.f;
-        if(m>=r)return 0.f;
-        float t=(m-innerR)*invSoft;
-        return std::max(0.f,1.f-(t*t*(3.f-2.f*t)));
-    };
-    switch(shape){
-        case 1: { // 斜条: 45度旋转矩形, 长轴=r, 短轴=r*0.35
-            float c45=0.7071f,s45=0.7071f;
-            float lx=-dx*c45+dy*s45, ly=dx*s45+dy*c45;
-            // 归一化到r: 长轴方向除r, 短轴方向除(r*0.35)
-            float nx=std::abs(lx)/r, ny=std::abs(ly)/(r*0.35f);
-            return fade(std::max(nx,ny)*r);
-        }
-        case 2: { // 喷枪: 高斯density + 随机颗粒, 低alpha累积
-            // 边界平滑过渡: r以内正常density, r到2r之间平滑降到0, >2r返回0
-            if (dist > r * 2.f) return 0.f;
-            extern uint32_t g_airbrushSeed; // 声明在editor_ui.cpp
-            float hardness = (r > 0.001f) ? (innerR / r) : 0.5f;
-            float sigma = r * 0.4f;
-            float nd = dist / sigma;
-            float gauss = std::exp(-0.5f * nd * nd);
-            float density = gauss * (0.15f + 0.55f * hardness);
-            float edgeFade = std::clamp(1.f - (dist - r) / r, 0.f, 1.f);
-            density *= edgeFade;
-            uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
-            h = (h ^ (h >> 16)) * 0x85ebca6b;
-            float rnd = (h & 0xFFFF) / 65535.f;
-            if (rnd > density) return 0.f;
-            return 0.12f;
-        }
-        case 3: { // 粉笔: 均匀颗粒喷洒, 硬度x0.3使效果更柔和
-            extern uint32_t g_airbrushSeed;
-            if (dist > r) return 0.f;
-            float hardness = (r > 0.001f) ? (innerR / r) : 0.5f;
-            hardness *= 0.3f; // 粉笔有效硬度
-            float density = 0.26f + 0.74f * hardness;
-            uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
-            h = (h ^ (h >> 16)) * 0x85ebca6b;
-            float rnd = (h & 0xFFFF) / 65535.f;
-            if (rnd > density) return 0.f;
-            return 0.12f; // 固定alpha, 重叠累积
-        }
-        default: return fade(dist); // 圆形
-    }
-}
-
 
 // ============================================================================
 // 填充 — (#2741①) 纯GPU: compute shader scanline span队列传播(容差匹配+
@@ -476,73 +365,65 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
 // ============================================================================
 // 选区创建 (#2531: 高质量alpha抗锯齿)
 // ============================================================================
-// 精确解析覆盖多边形光栅化 — 梯形面积闭式积分 + 绕组累积:
-// 像素(k,y)的覆盖率 = Σ_edge d·∫clamp(x(τ)-k,0,1)dτ (边段按行裁剪, τ为行内位置)
-// clamp线性函数的积分有闭式原像 H(v)=∫_{-∞}^v clamp(z,0,1)dz:
-//   v<=0→0, 0<v<1→v²/2, v>=1→v-1/2;  avg=(H(v1)-H(v0))/(v1-v0)∈[0,1]
-// 完全位于边左侧的列(前缀区间)经差分carry累加, 越界边自动钳制。
-// 数学精确(无采样), 覆盖率误差仅来自最终uint8量化。
+// (#2741④) 精确解析覆盖多边形光栅化 — 梯形面积闭式积分+绕组累积(纯GPU):
+// shader poly_coverage_ps.hlsl 每像素对全边做同数学闭式积分(clamp(z,0,1)
+// 原函数 H(v): v<=0→0, 0<v<1→v²/2, v>=1→v-1/2; avg=(H(v1)-H(v0))/dv),
+// 数学上恒等于旧CPU差分前缀+穿越列积分和, 无采样误差仅u8量化。
+// GPU直写coverage RT后单次回读落地Selection.mask(选区状态=持久层数据,
+// 回读合规)。边数据(px,py,qx,qy)为几何准备(非像素计算); 边数上限1023
+// (超限报错拒绝 — 套索拖拽采样/线框锚点≤256远低于上限)。
 static void rasterizePolygonCoverage(Selection& s, int cw, int ch,
                                      const std::vector<float>& pts) {
     if (s.w != cw || s.h != ch) s.reset(cw, ch);
     else s.clear();
     int n = (int)pts.size() / 2;
     if (n >= 3) {
-        static thread_local std::vector<float> deltaBuf, partialBuf;
-        deltaBuf.assign(cw + 1, 0.f);
-        partialBuf.assign(cw + 1, 0.f);
-        // clamp(z,0,1)的原函数
-        auto hInt = [](float v) -> float {
-            if (v <= 0.f) return 0.f;
-            if (v >= 1.f) return v - 0.5f;
-            return 0.5f * v * v;
-        };
-        for (int y = 0; y < ch; y++) {
-            bool any = false;
-            std::fill(deltaBuf.begin(), deltaBuf.end(), 0.f);
-            std::fill(partialBuf.begin(), partialBuf.end(), 0.f);
-            const float rowTop = (float)y, rowBot = (float)y + 1.f;
+        auto* B = render::g_backend;
+        if (!B) { fprintf(stderr, "[editor] selectLasso: no GPU backend\n"); }
+        else if (n > 1023) {
+            fprintf(stderr, "[editor] selectLasso: too many edges (%d>1023)\n", n);
+        } else {
+            // 边数据+包围盒(几何准备)
+            static thread_local std::vector<float> edges;
+            edges.resize((size_t)n * 4);
+            float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
             for (int i = 0; i < n; i++) {
-                const int j = (i + 1) % n;
-                const float py = pts[i * 2 + 1], qy = pts[j * 2 + 1];
-                if (py == qy) continue;
-                const float d = (qy > py) ? 1.f : -1.f;
-                // 边段与该行的交(裁剪), 方向无关地取[segTop,segBot]
-                const float segTop = std::max(std::min(py, qy), rowTop);
-                const float segBot = std::min(std::max(py, qy), rowBot);
-                if (segBot <= segTop) continue;
-                const float px = pts[i * 2], qx = pts[j * 2];
-                const float invDy = 1.f / (qy - py);
-                const float x0 = px + (qx - px) * (segTop - py) * invDy;
-                const float x1 = px + (qx - px) * (segBot - py) * invDy;
-                const float h = segBot - segTop;
-                const float m = std::min(x0, x1), M = std::max(x0, x1);
-                const int km = (int)std::floor(m), kM = (int)std::floor(M);
-                // 完全在边左侧的列 = [0, km-1] (k+1<=m ⟺ k<=km-1): 差分区间加
-                const int dk = std::min(km, cw);
-                if (dk >= 1) {
-                    deltaBuf[0] += d * h;
-                    deltaBuf[dk] -= d * h;
-                }
-                // 穿越列(含两端分数部分): 精确梯形面积贡献
-                const int kLo = std::max(km, 0), kHi = std::min(kM, cw - 1);
-                for (int k = kLo; k <= kHi; k++) {
-                    const float v0 = x0 - (float)k, v1 = x1 - (float)k;
-                    const float dv = v1 - v0;
-                    const float avg = (std::abs(dv) < 1e-6f)
-                        ? std::clamp((v0 + v1) * 0.5f, 0.f, 1.f)
-                        : (hInt(v1) - hInt(v0)) / dv;
-                    partialBuf[k] += d * h * avg;
-                }
-                any = true;
+                int j = (i + 1) % n;
+                float px = pts[i * 2], py = pts[i * 2 + 1];
+                float qx = pts[j * 2], qy = pts[j * 2 + 1];
+                edges[i * 4] = px;     edges[i * 4 + 1] = py;
+                edges[i * 4 + 2] = qx; edges[i * 4 + 3] = qy;
+                minX = std::min(minX, std::min(px, qx));
+                maxX = std::max(maxX, std::max(px, qx));
+                minY = std::min(minY, std::min(py, qy));
+                maxY = std::max(maxY, std::max(py, qy));
             }
-            if (!any) continue;
-            uint8_t* row = s.mask.data() + (size_t)y * cw;
-            float carry = 0.f;
-            for (int k = 0; k < cw; k++) {
-                carry += deltaBuf[k];
-                const float cov = carry + partialBuf[k];
-                row[k] = (uint8_t)std::clamp(cov * 255.f + 0.5f, 0.f, 255.f);
+            int bbox[4] = {
+                std::max(0, (int)std::floor(minX)),
+                std::max(0, (int)std::floor(minY)),
+                std::min(cw - 1, (int)std::ceil(maxX)),
+                std::min(ch - 1, (int)std::ceil(maxY)),
+            };
+            if (bbox[2] >= bbox[0] && bbox[3] >= bbox[1]) {
+                render::TexHandle rt = B->createStagingTexture(cw, ch);
+                if (!rt) {
+                    fprintf(stderr, "[editor] selectLasso: RT create failed\n");
+                } else {
+                    B->beginPaintTarget(rt);
+                    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+                    B->endPaintTarget();
+                    if (!B->polygonCoveragePass(rt, cw, ch, edges.data(), n, bbox)) {
+                        fprintf(stderr, "[editor] selectLasso: GPU pass unavailable (shader pending)\n");
+                    } else {
+                        // 回读coverage(RGBA8 R通道)→mask(持久层数据整理)
+                        static thread_local std::vector<uint8_t> rgba;
+                        rgba.resize((size_t)cw * ch * 4);
+                        B->readbackTexture(rt, rgba.data(), 0, 0, cw, ch);
+                        for (size_t i = 0; i < (size_t)cw * ch; i++)
+                            s.mask[i] = rgba[i * 4];
+                    }
+                    B->destroyTexture(rt);
+                }
             }
         }
     }
@@ -1426,237 +1307,165 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
     pushHistorySnapshot();
 }
 
+// ============================================================================
+// 调光调色 & 滤镜 — (#2741④) 纯GPU: applyAdjustments/applyBlurPass/
+// filterMiscPass; CPU逐像素实现已删除。editor_rpc filter端点/看图模式
+// 兼容路径的调用者(活符号)保留→GPU化; 主路径adjust面板=实时GPU未受影响。
+// ============================================================================
 
-// ============================================================================
-// 调光调色 & 滤镜
-// ============================================================================
+// 通用单pass调色: 层快照→AdjustParams→applyAdjustments→回读落地(undo持久层)
+template <typename F>
+static void gpuAdjustLayer(Layer* l, F&& fillParams) {
+    if (!l || l->w <= 0 || l->h <= 0) return;
+    auto* B = render::g_backend;
+    if (!B) { fprintf(stderr, "[editor] adjust: no GPU backend\n"); return; }
+    render::TexHandle tex = gpuLayerTex(l);
+    if (!tex) { fprintf(stderr, "[editor] adjust: layer texture unavailable\n"); return; }
+    render::TexHandle snap = B->createStagingTexture(l->w, l->h);
+    if (!snap) { fprintf(stderr, "[editor] adjust: snapshot failed\n"); return; }
+    B->copyTexture(snap, tex);
+    render::Backend::AdjustParams p = {};
+    p.levelsWhite = 255.f; p.levelsGamma = 1.f; p.vignetteSize = 1.f;   // 中性默认
+    p.imgW = (float)l->w; p.imgH = (float)l->h;
+    fillParams(p);
+    B->applyAdjustments(snap, tex, l->w, l->h, p);
+    B->destroyTexture(snap);
+    l->texDirty = false;   // GPU纹理=权威(调用方置texDirty=true时pixels已同步, 幂等)
+    l->markFullChange();   // 保守全图undo增量
+    gpuSyncPixelsFromTex(l, 0, 0, l->w, l->h);
+    editorCtx().markSceneDirtyFull();
+    g_viewer.needsUpdate = true;
+}
+
+// 通用滤镜单pass: 层快照→filterMiscPass(6模式, 选区A纹理)→回读落地
+static void gpuFilterLayer(Layer* l, int mode, float p0, float p1,
+                           const Selection* sel) {
+    if (!l || l->w <= 0 || l->h <= 0) return;
+    auto* B = render::g_backend;
+    if (!B) { fprintf(stderr, "[editor] filter: no GPU backend\n"); return; }
+    render::TexHandle tex = gpuLayerTex(l);
+    if (!tex) { fprintf(stderr, "[editor] filter: layer texture unavailable\n"); return; }
+    render::TexHandle snap = B->createStagingTexture(l->w, l->h);
+    if (!snap) { fprintf(stderr, "[editor] filter: snapshot failed\n"); return; }
+    B->copyTexture(snap, tex);
+    render::TexHandle clipTex = render::INVALID_TEX;
+    bool hasSel = sel && sel->hasSelection() && sel->w > 0 &&
+                  (int)sel->mask.size() == (size_t)sel->w * sel->h;
+    if (hasSel) {
+        static thread_local std::vector<uint8_t> rgba;
+        rgba.assign((size_t)sel->w * sel->h * 4, 0);
+        for (size_t i = 0; i < (size_t)sel->w * sel->h; i++)
+            rgba[i * 4 + 3] = sel->mask[i];
+        clipTex = B->createTexture(rgba.data(), sel->w, sel->h);
+    }
+    B->filterMiscPass(tex, snap, clipTex, l->w, l->h, mode, p0, p1);
+    B->destroyTexture(snap);
+    if (clipTex) B->destroyTexture(clipTex);
+    l->texDirty = false;
+    l->markFullChange();
+    gpuSyncPixelsFromTex(l, 0, 0, l->w, l->h);
+    editorCtx().markSceneDirtyFull();
+    g_viewer.needsUpdate = true;
+}
+
 void adjustBrightnessContrast(Layer* l, float b, float c, const Selection* sel) {
-    float bv=b*2.55f, cf=(c+100)/100.f;
-    applyToSelection(l,sel,[&](int,int,uint8_t*p){for(int i=0;i<3;i++){float v=(p[i]-128)*cf+128+bv;p[i]=(uint8_t)std::clamp(v,0.f,255.f);}});
+    (void)sel;   // GPU调色pass为全图语义(旧sel混合路径随CPU实现删除; 调用方传null)
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) { p.bcBrightness = b; p.bcContrast = c; });
 }
 void adjustHSL(Layer* l, float h, float s, float li, const Selection* sel) {
-    float ha=h/360.f,sa=s/100.f,la=li/100.f;
-    applyToSelection(l,sel,[&](int,int,uint8_t*p){float hh,ss,ll;rgbToHSL(p[0],p[1],p[2],hh,ss,ll);hh=std::fmod(hh+ha+1.f,1.f);ss=std::clamp(ss+sa,0.f,1.f);ll=std::clamp(ll+la,0.f,1.f);int r,g,b;hslToRGB(hh,ss,ll,r,g,b);p[0]=r;p[1]=g;p[2]=b;});
+    (void)sel;
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) { p.hslHue = h; p.hslSaturation = s; p.hslLightness = li; });
 }
 void adjustLevels(Layer* l, int bp, int wp, float gamma, const Selection* sel) {
-    float range=wp-bp; if(range<1.f)range=1.f; float ig=1.f/std::max(gamma,0.01f);
-    applyToSelection(l,sel,[&](int,int,uint8_t*p){for(int i=0;i<3;i++){float v=(p[i]-bp)/range;v=std::clamp(v,0.f,1.f);v=std::pow(v,ig);p[i]=(uint8_t)std::clamp(v*255.f,0.f,255.f);}});
+    (void)sel;
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) {
+        p.levelsBlack = (float)bp; p.levelsWhite = (float)wp; p.levelsGamma = gamma;
+    });
+}
+void adjustColorBalance(Layer* l, float temp, float tint, const Selection* sel) {
+    (void)sel;
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) { p.cbTemp = temp; p.cbTint = tint; });
+}
+void adjustHDR(Layer* l, float exposure, float highlight, float shadow, const Selection* sel) {
+    (void)sel;
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) {
+        p.hdrExposure = exposure; p.hdrHighlight = highlight; p.hdrShadow = shadow;
+    });
 }
 void gaussianBlur(Layer* l, float radius, const Selection* sel) {
-    if(radius<0.5f||!l) return;
-    int r=(int)std::ceil(radius),w=l->w,h=l->h;
-    float sigma=radius/2.f; if(sigma<0.5f)sigma=0.5f;
-    float t2s2=2.f*sigma*sigma;
-    std::vector<float> k(r*2+1); float sum=0;
-    for(int i=-r;i<=r;i++){k[i+r]=std::exp(-(float)(i*i)/t2s2);sum+=k[i+r];}
-    float inv=1.f/sum; for(auto&v:k)v*=inv;
-    std::vector<float> tmp((size_t)w*h*4);
-    for(int y=0;y<h;y++){const uint8_t* sr=l->pixels.data()+(size_t)y*w*4;float*dr=tmp.data()+(size_t)y*w*4;
-        for(int x=0;x<w;x++){float a[4]={};for(int kk=-r;kk<=r;kk++){int nx=std::clamp(x+kk,0,w-1);float wt=k[kk+r];const uint8_t*p=sr+nx*4;for(int c=0;c<4;c++)a[c]+=p[c]*wt;}float*o=dr+x*4;for(int c=0;c<4;c++)o[c]=a[c];}}
-    bool hasSel=sel&&sel->hasSelection();
-    for(int y=0;y<h;y++){uint8_t*dr=l->pixels.data()+(size_t)y*w*4;const uint8_t*selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
-        for(int x=0;x<w;x++){float a[4]={};for(int kk=-r;kk<=r;kk++){int ny=std::clamp(y+kk,0,h-1);float wt=k[kk+r];const float*p=tmp.data()+((size_t)ny*w+x)*4;for(int c=0;c<4;c++)a[c]+=p[c]*wt;}
-            float st=1.f; if(hasSel&&selRow)st=selRow[x]/255.f; uint8_t*o=dr+x*4;
-            for(int c=0;c<4;c++)o[c]=(uint8_t)std::clamp(a[c]*st+o[c]*(1-st),0.f,255.f);}}
-    l->texDirty=true;
-    l->markFullChange(); // undo增量: 全图模糊
+    if (radius < 0.5f || !l || l->w <= 0 || l->h <= 0) return;
+    (void)sel;
+    auto* B = render::g_backend;
+    if (!B) { fprintf(stderr, "[editor] gaussianBlur: no GPU backend\n"); return; }
+    render::TexHandle tex = gpuLayerTex(l);
+    if (!tex) { fprintf(stderr, "[editor] gaussianBlur: layer texture unavailable\n"); return; }
+    render::TexHandle snap = B->createStagingTexture(l->w, l->h);
+    render::TexHandle tmp = B->createStagingTexture(l->w, l->h);
+    if (!snap || !tmp) {
+        if (snap) B->destroyTexture(snap);
+        if (tmp) B->destroyTexture(tmp);
+        fprintf(stderr, "[editor] gaussianBlur: temp textures failed\n");
+        return;
+    }
+    B->copyTexture(snap, tex);
+    B->applyBlurPass(snap, tmp, l->w, l->h, radius, 0);   // 水平
+    B->applyBlurPass(tmp, tex, l->w, l->h, radius, 1);    // 垂直
+    B->destroyTexture(snap);
+    B->destroyTexture(tmp);
+    l->texDirty = false;
+    l->markFullChange();
+    gpuSyncPixelsFromTex(l, 0, 0, l->w, l->h);
+    editorCtx().markSceneDirtyFull();
+    g_viewer.needsUpdate = true;
 }
 void motionBlur(Layer* l, float radius, float angle, const Selection* sel) {
-    if(radius<0.5f||!l) return;
-    float rad=angle*3.14159265f/180.f,dx=std::cos(rad),dy=std::sin(rad);
-    int r=(int)std::ceil(radius),w=l->w,h=l->h;
-    std::vector<uint8_t> src=l->pixels; bool hasSel=sel&&sel->hasSelection();
-    for(int y=0;y<h;y++){const uint8_t*selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
-        for(int x=0;x<w;x++){float a[4]={};int cnt=0;for(int t=-r;t<=r;t++){int nx=(int)(x+dx*t),ny=(int)(y+dy*t);if(nx<0||nx>=w||ny<0||ny>=h)continue;const uint8_t*p=src.data()+((size_t)ny*w+nx)*4;for(int c=0;c<4;c++)a[c]+=p[c];cnt++;}
-            float st=1.f;if(hasSel&&selRow)st=selRow[x]/255.f;uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
-            for(int c=0;c<4;c++){float v=a[c]/std::max(cnt,1);o[c]=(uint8_t)std::clamp(v*st+o[c]*(1-st),0.f,255.f);}}}
-    l->texDirty=true;
-    l->markFullChange(); // undo增量: 全图模糊
+    if (radius < 0.5f) return;
+    gpuFilterLayer(l, 5, radius, angle, sel);   // mode5: 方向采样平均
 }
-static void convolve3x3(Layer* l, const float kern[9], const Selection* sel, bool bias128=false) {
-    if (!l) return; int w=l->w,h=l->h; std::vector<uint8_t> src=l->pixels; bool hasSel=sel&&sel->hasSelection();
-    for(int y=1;y<h-1;y++){const uint8_t*selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
-        for(int x=1;x<w-1;x++){float a[4]={};const float*kp=kern;
-            for(int ky=-1;ky<=1;ky++)for(int kx=-1;kx<=1;kx++){const uint8_t*p=src.data()+((size_t)(y+ky)*w+(x+kx))*4;float wt=*kp++;for(int c=0;c<4;c++)a[c]+=p[c]*wt;}
-            float st=1.f;if(hasSel&&selRow)st=selRow[x]/255.f;uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
-            for(int c=0;c<3;c++){float v=bias128?a[c]+128:a[c];o[c]=(uint8_t)std::clamp(v*st+o[c]*(1-st),0.f,255.f);}}}
-    l->texDirty=true;
-    l->markFullChange(); // undo增量: 全图卷积
+void sharpen(Layer* l, float amt, const Selection* sel) {
+    if (amt <= 0.f) return;
+    (void)sel;
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) { p.sharpenAmount = amt; });
 }
-void sharpen(Layer* l, float amt, const Selection* sel) { if(!l||amt<=0)return; float k[9]={0,-amt,0,-amt,1+4*amt,-amt,0,-amt,0}; convolve3x3(l,k,sel); }
-void emboss(Layer* l, const Selection* sel) { float k[9]={-2,-1,0,-1,1,1,0,1,2}; convolve3x3(l,k,sel,true); }
+void emboss(Layer* l, const Selection* sel) {
+    gpuFilterLayer(l, 3, 0.f, 0.f, sel);   // mode3: 3x3 emboss核+bias128
+}
 void edgeDetect(Layer* l, const Selection* sel) {
-    if(!l) return; int w=l->w,h=l->h; std::vector<uint8_t> src=l->pixels; bool hasSel=sel&&sel->hasSelection();
-    for(int y=1;y<h-1;y++){const uint8_t*selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
-        for(int x=1;x<w-1;x++){float gx=0,gy=0;for(int c=0;c<3;c++){int sx=0,sy=0;
-            sx+=-src[((size_t)(y-1)*w+(x-1))*4+c]+src[((size_t)(y-1)*w+(x+1))*4+c];
-            sx+=-2*src[((size_t)y*w+(x-1))*4+c]+2*src[((size_t)y*w+(x+1))*4+c];
-            sx+=-src[((size_t)(y+1)*w+(x-1))*4+c]+src[((size_t)(y+1)*w+(x+1))*4+c];
-            sy+=-src[((size_t)(y-1)*w+(x-1))*4+c]-2*src[((size_t)(y-1)*w+x)*4+c]-src[((size_t)(y-1)*w+(x+1))*4+c];
-            sy+=src[((size_t)(y+1)*w+(x-1))*4+c]+2*src[((size_t)(y+1)*w+x)*4+c]+src[((size_t)(y+1)*w+(x+1))*4+c];
-            gx+=std::abs(sx);gy+=std::abs(sy);}
-            float mag=std::sqrt(gx*gx+gy*gy)/3.f; float st=1.f;if(hasSel&&selRow)st=selRow[x]/255.f;
-            uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
-            for(int c=0;c<3;c++)o[c]=(uint8_t)std::clamp(mag*st+o[c]*(1-st),0.f,255.f);}}
-    l->texDirty=true;
-    l->markFullChange(); // undo增量: 全图边缘检测
+    gpuFilterLayer(l, 4, 0.f, 0.f, sel);   // mode4: Sobel
 }
-void invertColors(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){p[0]=255-p[0];p[1]=255-p[1];p[2]=255-p[2];}); }
-void toGrayscale(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){uint8_t g=(uint8_t)(0.299f*p[0]+0.587f*p[1]+0.114f*p[2]);p[0]=p[1]=p[2]=g;}); }
-void sepia(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){float r=p[0],g=p[1],b=p[2];p[0]=(uint8_t)std::clamp(0.393f*r+0.769f*g+0.189f*b,0.f,255.f);p[1]=(uint8_t)std::clamp(0.349f*r+0.686f*g+0.168f*b,0.f,255.f);p[2]=(uint8_t)std::clamp(0.272f*r+0.534f*g+0.131f*b,0.f,255.f);}); }
-// 胶片噪点: 基于亮度增强暗部噪点, 高斯分布近似, RGB独立通道
+void invertColors(Layer* l, const Selection* sel) {
+    gpuFilterLayer(l, 0, 0.f, 0.f, sel);
+}
+void toGrayscale(Layer* l, const Selection* sel) {
+    gpuFilterLayer(l, 1, 0.f, 0.f, sel);
+}
+void sepia(Layer* l, const Selection* sel) {
+    gpuFilterLayer(l, 2, 0.f, 0.f, sel);
+}
 void addNoise(Layer* l, float amt, const Selection* sel) {
-    thread_local std::mt19937 rng(42);
-    std::normal_distribution<float> dist(0.f, 1.f);
-    applyToSelection(l,sel,[&](int,int,uint8_t*p){
-        float lum=(0.299f*p[0]+0.587f*p[1]+0.114f*p[2])/255.f;
-        float darkBoost=1.f+(1.f-lum)*0.8f;
-        float strength=amt*darkBoost*0.15f*255.f;
-        for(int c=0;c<3;c++) p[c]=(uint8_t)std::clamp((int)p[c]+(int)(dist(rng)*strength),0,255);
-    });
-}
-void adjustColorBalance(Layer* l, float temp, float tint, const Selection* sel) { applyToSelection(l,sel,[temp,tint](int,int,uint8_t*p){p[0]=(uint8_t)std::clamp(p[0]+temp,0.f,255.f);p[2]=(uint8_t)std::clamp(p[2]-temp,0.f,255.f);p[1]=(uint8_t)std::clamp(p[1]+tint,0.f,255.f);}); }
-// HDR调节: 曝光(exposure, -2~+2档), 高光恢复(highlight, 0~100), 阴影恢复(shadow, 0~100)
-// 线性曝光: pixel *= 2^exposure
-// 高光恢复: 对高亮度区域降低亮度 (保护高光不溢出)
-// 阴影恢复: 对低亮度区域提升亮度 (提亮暗部细节)
-void adjustHDR(Layer* l, float exposure, float highlight, float shadow, const Selection* sel) {
-    float expMul = std::pow(2.f, exposure);
-    float hlAmt = highlight / 100.f;
-    float shAmt = shadow / 100.f;
-    applyToSelection(l, sel, [=](int, int, uint8_t* p) {
-        for (int c = 0; c < 3; c++) {
-            // 线性空间近似: 曝光
-            float v = p[c] * expMul;
-            // 高光恢复: 亮度>128时逐渐压缩
-            if (hlAmt > 0.f) {
-                float lum = v / 255.f;
-                if (lum > 0.5f) {
-                    float hlFactor = 1.f - hlAmt * (lum - 0.5f) * 1.5f;
-                    v *= std::clamp(hlFactor, 0.3f, 1.f);
-                }
-            }
-            // 阴影恢复: 亮度<128时逐渐提亮
-            if (shAmt > 0.f) {
-                float lum = v / 255.f;
-                if (lum < 0.5f) {
-                    float shFactor = 1.f + shAmt * (0.5f - lum) * 1.5f;
-                    v *= std::clamp(shFactor, 1.f, 3.f);
-                }
-            }
-            p[c] = (uint8_t)std::clamp(v, 0.f, 255.f);
-        }
-    });
+    (void)sel;
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) { p.noiseAmount = amt; });
 }
 void vignette(Layer* l, float amt, float sz, const Selection* sel) {
-    if(!l)return;int w=l->w,h=l->h;float cx=w*0.5f,cy=h*0.5f,md=std::sqrt(cx*cx+cy*cy);
-    // sz=0时无暗角, sz越大暗角越深/范围越大 (与GPU shader一致)
-    float edge0=std::max(0.001f,1.f-sz);
-    auto smoothstep=[](float e0,float e1,float x){float t=std::clamp((x-e0)/(e1-e0),0.f,1.f);return t*t*(3.f-2.f*t);};
-    applyToSelection(l,sel,[&](int x,int y,uint8_t*p){float dx=x-cx,dy=y-cy,d=std::sqrt(dx*dx+dy*dy)/md;float v=1.f-smoothstep(edge0,1.f,d)*amt;for(int c=0;c<3;c++)p[c]=(uint8_t)(p[c]*v);});
+    (void)sel;
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) {
+        p.vignetteAmount = amt; p.vignetteSize = sz;
+    });
+}
+void filmEffect(Layer* l, float amt, const Selection* sel) {
+    if (amt <= 0.f) return;
+    (void)sel;
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) { p.filmAmount = amt; });
+}
+void vintageEffect(Layer* l, float amt, const Selection* sel) {
+    if (amt <= 0.f) return;
+    (void)sel;
+    float seed = (float)(rand() % 100000 + 1);   // 划痕种子(与GPU vintage一致)
+    gpuAdjustLayer(l, [&](render::Backend::AdjustParams& p) {
+        p.vintageAmount = amt; p.scratchSeed = seed;
+    });
 }
 
-// ── 风格化滤镜: 胶片/复古 (公式与GPU adjust_ps.hlsl一致) ──────────────
-// 胶片效果 (彩色负片Portra风格): 通道串扰矩阵(乳剂渗透签名)+特征密度曲线
-// (趾部上浮/肩部滚降/S对比)+分离色调(青蓝阴影/琥珀高光)+卤化晕光
-// (不加噪点/不降饱和度/不带暗角 — 由对应滑杆实现)
-void filmEffect(Layer* l, float amt, const Selection* sel) {
-    if(!l||amt<=0)return;
-    int w=l->w,h=l->h;
-    // Halation源: 亮部提取(阈值0.60, 与GPU同) — 13点黄金角螺旋晕光累积
-    std::vector<float> bright((size_t)w*h*3), halo((size_t)w*h*3,0.f);
-    const uint8_t* px=l->pixels.data();
-    for(size_t i=0;i<(size_t)w*h;i++){
-        float r=px[i*4]/255.f,g=px[i*4+1]/255.f,b=px[i*4+2]/255.f;
-        float lum=0.299f*r+0.587f*g+0.114f*b;
-        float bp=std::clamp((lum-0.60f)/0.40f,0.f,1.f); bp*=bp;
-        bright[i*3]=r*bp; bright[i*3+1]=g*bp; bright[i*3+2]=b*bp;
-    }
-    const float GA=2.39996323f;
-    int Rpx=std::max(4,(int)(std::min(w,h)*0.03f));
-    for(int i=0;i<13;i++){
-        float fi=(float)i;
-        float rn=std::sqrt((fi+0.5f)/13.f);
-        int rr=std::max(1,(int)(rn*Rpx));
-        float ang=GA*fi;
-        int ox=(int)(std::cos(ang)*rr), oy=(int)(std::sin(ang)*rr);
-        float wgt=1.0f-0.6f*rn;
-        for(int y=0;y<h;y++){
-            int sy=std::clamp(y+oy,0,h-1);
-            const float* sr=&bright[(size_t)sy*w*3];
-            float* dr=&halo[(size_t)y*w*3];
-            for(int x=0;x<w;x++){
-                int sx=std::clamp(x+ox,0,w-1);
-                dr[x*3]+=sr[sx*3]*wgt; dr[x*3+1]+=sr[sx*3+1]*wgt; dr[x*3+2]+=sr[sx*3+2]*wgt;
-            }
-        }
-    }
-    const float hn=4.0f/13.f;
-    auto sstep=[](float v){v=std::clamp(v,0.f,1.f);return v*v*(3.f-2.f*v);};
-    applyToSelection(l,sel,[&](int x,int y,uint8_t*p){
-        float r=p[0]/255.f,g=p[1]/255.f,b=p[2]/255.f;
-        // 1. 通道串扰矩阵: 乳剂层对R/G/B相互渗透(行和=1白平衡中性) — 胶片色彩签名
-        float xr= 0.96f*r+0.10f*g-0.06f*b;
-        float xg= 0.02f*r+0.95f*g+0.03f*b;
-        float xb= 0.02f*r+0.09f*g+0.89f*b;
-        r+= (std::clamp(xr,0.f,1.f)-r)*amt;
-        g+= (std::clamp(xg,0.f,1.f)-g)*amt;
-        b+= (std::clamp(xb,0.f,1.f)-b)*amt;
-        // 2. 特征密度曲线: 中间调S对比+趾部上浮(褪色负片底)+肩部软滚降(高光不过曝)
-        auto curve=[&](float v){
-            float s=v*v*(3.f-2.f*v);
-            v+= (s-v)*(0.5f*amt);
-            float toe=sstep((v-0.30f)/-0.30f);
-            v+= ((0.05f+0.95f*v)-v)*(toe*0.85f*amt);
-            float sh=sstep((v-0.62f)/0.38f);
-            v+= ((0.42f+0.54f*v)-v)*(sh*0.8f*amt);
-            return v;};
-        r=curve(r); g=curve(g); b=curve(b);
-        // 3. 分离色调: 阴影偏青蓝/高光偏琥珀
-        float lum=0.299f*r+0.587f*g+0.114f*b;
-        float shW=sstep((lum-0.55f)/-0.55f), hlW=sstep((lum-0.45f)/0.55f);
-        r+=0.10f*hlW*amt; g+=(0.03f*shW+0.045f*hlW)*amt; b+=(0.07f*shW-0.02f*hlW)*amt;
-        // 4. Halation卤化晕光: 亮部红橙渗光 (胶片最显著光学签名)
-        const float* hp=&halo[((size_t)y*w+x)*3];
-        r+=hp[0]*hn*amt*0.55f; g+=hp[1]*hn*amt*0.55f*0.42f; b+=hp[2]*hn*amt*0.55f*0.22f;
-        p[0]=(uint8_t)std::clamp(r*255.f,0.f,255.f);
-        p[1]=(uint8_t)std::clamp(g*255.f,0.f,255.f);
-        p[2]=(uint8_t)std::clamp(b*255.f,0.f,255.f);
-    });
-}
-// 复古效果 (老照片/交叉冲洗): 交叉冲洗曲线(蓝压碎/红绿中间调提升)+暗部黄变
-// (相纸老化)+sepia泛黄加强+褪色 (不加噪点/降饱和/暗角/暖调 — 由对应滑杆实现)
-void vintageEffect(Layer* l, float amt, const Selection* sel) {
-    if(!l||amt<=0)return;
-    applyToSelection(l,sel,[amt](int,int,uint8_t*p){
-        float r=p[0]/255.f,g=p[1]/255.f,b=p[2]/255.f;
-        // 1. 交叉冲洗(per-channel特征曲线): 红绿中间调提升, 蓝通道压碎带黄偏
-        float mr=r*(1.f-r)*4.f, mg=g*(1.f-g)*4.f, mb=b*(1.f-b)*4.f;
-        r+=(0.06f+0.05f*mr)*amt;
-        g+=(0.03f+0.04f*mg)*amt;
-        b+=(-0.10f*mb-0.06f*(1.f-mb)*b)*amt;
-        r=std::clamp(r,0.f,2.f); g=std::clamp(g,0.f,2.f); b=std::clamp(b,0.f,2.f);
-        // 2. 暗部黄变: 老相纸乳剂老化发黄 (越黑越黄)
-        float rr=std::clamp(r,0.f,1.f),gg=std::clamp(g,0.f,1.f),bb=std::clamp(b,0.f,1.f);
-        float lum=0.299f*rr+0.587f*gg+0.114f*bb;
-        float blackW=1.f-lum;
-        r+=0.09f*blackW*blackW*amt; g+=0.07f*blackW*blackW*amt; b+=0.03f*blackW*blackW*amt;
-        // 3. sepia矩阵泛黄加强
-        float sr=0.393f*r+0.769f*g+0.189f*b;
-        float sg=0.349f*r+0.686f*g+0.168f*b;
-        float sb=0.272f*r+0.534f*g+0.131f*b;
-        float k=0.65f*amt;
-        r+= (std::clamp(sr,0.f,1.f)-r)*k;
-        g+= (std::clamp(sg,0.f,1.f)-g)*k;
-        b+= (std::clamp(sb,0.f,1.f)-b)*k;
-        // 4. 褪色: 黑位大幅上浮+白场下压 (老照片签名特征)
-        float comp=1.f-0.28f*amt, lift=0.10f*amt;
-        r=r*comp+lift; g=g*comp+lift; b=b*comp+lift;
-        p[0]=(uint8_t)std::clamp(r*255.f,0.f,255.f);
-        p[1]=(uint8_t)std::clamp(g*255.f,0.f,255.f);
-        p[2]=(uint8_t)std::clamp(b*255.f,0.f,255.f);
-    });
-}
 
 // ── 多边形填充(CPU光栅化) — RPC编程绘画 ────────────────────────────────
 // even-odd扫描线: 每行y取多边形边与扫描线的交点, 排序后成对填充。

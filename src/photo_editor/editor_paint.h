@@ -7,18 +7,6 @@
 
 namespace editor {
 
-// 辅助
-void getPixel(const Layer* l, int x, int y, uint8_t out[4]);
-void setPixel(Layer* l, int x, int y, const uint8_t c[4]);
-void applyToSelection(Layer* l, const Selection* sel,
-                      std::function<void(int,int,uint8_t*)> fn);
-void rgbToHSL(int r, int g, int b, float& h, float& s, float& l);
-void hslToRGB(float h, float s, float l, int& r, int& g, int& b);
-
-// 画笔形状强度 (CPU预览/光标用, 实际绘画走GPU paintDabs)
-// shape: 0=Round,1=Calligraphy,2=Airbrush,3=Flat
-float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float innerR, float invSoft, int shape);
-
 // 填充 (channelMask: 通道过滤位掩码, 见EditorContext::channelMask)
 void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
                float tol, bool contig, const Selection* sel = nullptr,
@@ -95,14 +83,17 @@ void clearLayerPixelsInCanvasClip(Layer* l, render::TexHandle clipRT,
                                   int canvasW, int canvasH,
                                   const int cbbox[4] = nullptr);
 
-// 调光调色
+// 调光调色 — (#2741④) 纯GPU: applyAdjustments单pass(层快照→调整→回读落地);
+// CPU逐像素实现已删除。editor_rpc filter端点/看图模式兼容路径的活符号保留。
+// 注: GPU调色pass为全图语义(旧sel混合路径随CPU实现删除; 主路径adjust面板
+// 用tl->adjust实时GPU渲染, 不经过这些函数)。
 void adjustBrightnessContrast(Layer* l, float b, float c, const Selection* sel = nullptr);
 void adjustHSL(Layer* l, float h, float s, float li, const Selection* sel = nullptr);
 void adjustLevels(Layer* l, int bp, int wp, float gamma, const Selection* sel = nullptr);
 void adjustColorBalance(Layer* l, float temp, float tint, const Selection* sel = nullptr);
 void adjustHDR(Layer* l, float exposure, float highlight, float shadow, const Selection* sel = nullptr);
 
-// 滤镜
+// 滤镜 — (#2741④) 纯GPU: applyBlurPass/applyAdjustments/filterMiscPass
 void gaussianBlur(Layer* l, float radius, const Selection* sel = nullptr);
 void motionBlur(Layer* l, float radius, float angle, const Selection* sel = nullptr);
 void sharpen(Layer* l, float amount, const Selection* sel = nullptr);
@@ -113,7 +104,7 @@ void toGrayscale(Layer* l, const Selection* sel = nullptr);
 void sepia(Layer* l, const Selection* sel = nullptr);
 void addNoise(Layer* l, float amount, const Selection* sel = nullptr);
 void vignette(Layer* l, float amount, float size, const Selection* sel = nullptr);
-// 风格化滤镜 (与GPU adjust_ps.hlsl公式一致, amt: 0~1)
+// 风格化滤镜 (GPU adjust_ps.hlsl film/vintage分支, amt: 0~1)
 void filmEffect(Layer* l, float amount, const Selection* sel = nullptr);    // 胶片效果
 void vintageEffect(Layer* l, float amount, const Selection* sel = nullptr); // 复古效果
 

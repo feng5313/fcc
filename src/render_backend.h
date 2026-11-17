@@ -502,6 +502,19 @@ public:
     return false;
   }
 
+  // ---- (#2741④) 通用滤镜pass (纯GPU化Wave3) ----
+  // 替代已删的CPU逐像素滤镜(editor_rpc filter端点/看图模式兼容路径):
+  // mode 0=invert 1=grayscale 2=sepia 3=emboss 4=edgeDetect 5=motionBlur
+  // (p0=radius, p1=angleDeg 仅mode5用)。srcTex=层旧值副本(straight),
+  // clipTex=选区可空(A=强度, 层uv采样)。输出=filtered×sel+dst×(1-sel)
+  // 直写dstRT(四通道mix, 与旧CPU applyToSelection/convolve语义一致)。
+  virtual void filterMiscPass(TexHandle dstRT, TexHandle srcTex,
+                              TexHandle clipTex, int w, int h, int mode,
+                              float p0, float p1) {
+    (void)dstRT; (void)srcTex; (void)clipTex; (void)w; (void)h;
+    (void)mode; (void)p0; (void)p1;
+  }
+
   // ---- GPU 美颜 (多pass: bilateral smooth + color adjust) ----
   // 美颜bilateral磨皮pass: 边缘保持平滑
   virtual void applyBeautySmooth(TexHandle srcTex, TexHandle dstTex,
