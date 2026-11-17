@@ -4897,6 +4897,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
         if (!l || !l->isMaskLayer || !l->visible || l->opacity <= 0.f) continue;
+        // (#2763) 调光调色/滤镜参数调节期间: 临时隐藏选中的蒙版层叠加显示
+        if (ctx.adjustUIHideMask && ctx.isLayerSelected((int)i)) continue;
         if (l->pixels.empty()) continue;
         if (!l->texHandle || l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
         if (!l->texHandle) continue;

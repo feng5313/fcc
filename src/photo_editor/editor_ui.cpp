@@ -3002,8 +3002,14 @@ static void renderInlinePanels(){
                 ctx.markDirty();
                 s_adjUITouched=true;
             };
-            renderToneSection(ctx.adjustData,applyAdj);
-            renderFilterSection(ctx.adjustData,applyAdj);
+            // (#2763) 调节调光调色/滤镜(含复古效果)参数期间: 画布临时隐藏选中的蒙版层,
+            // 释放鼠标即恢复; 美颜参数不在需求范围内, 不隐藏
+            auto applyAdjHideMask=[&](){
+                ctx.adjustUIHideMask=true;
+                applyAdj();
+            };
+            renderToneSection(ctx.adjustData,applyAdjHideMask);
+            renderFilterSection(ctx.adjustData,applyAdjHideMask);
             renderBeautySection(ctx.adjustData,applyAdj);
         } else {
             // 无选中像素图层: 控件渲染但修改不落地
@@ -3014,6 +3020,7 @@ static void renderInlinePanels(){
         // 滑块编辑会话结束(释放鼠标)→一次undo快照 (需求#2734-11)
         if(s_adjUITouched&&ImGui::IsMouseReleased(ImGuiMouseButton_Left)){
             s_adjUITouched=false;
+            ctx.adjustUIHideMask=false;   // (#2763) 恢复选中蒙版层的画布叠加显示
             pushHistorySnapshot();
         }
     }

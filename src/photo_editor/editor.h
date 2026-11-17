@@ -478,6 +478,10 @@ struct EditorContext {
     // 棋盘格背景底色 (非图层, 画布最底层)
     bool showCheckerBg = true;
 
+    // (#2763) 调光调色/滤镜(含复古效果)参数调节会话期间为true:
+    // 画布临时隐藏"选中的蒙版层"叠加显示(非破坏性, 不改layer.visible)
+    bool adjustUIHideMask = false;
+
     // GPU中间合成纹理: 所有编辑器图层渲染到此纹理(透明起始),
     // 再以棋盘格为底alpha合成到backbuffer, 使mask erase只影响图层不影响棋盘格
     uint32_t compositeTexHandle = 0; // render::TexHandle, 0=未创建
