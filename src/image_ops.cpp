@@ -474,6 +474,8 @@ void processPendingDelete() {
         v.showToast(_("删除失败"), 3.0);
         return;
     }
+    // (#2746) 文件已删除 → 其图层起效缓存(原始像素+参数数值)失效(回收站还原后按新解码重登记)
+    fcp::invalidateFcpLayerCache(path);
 
     std::string filename;
     {

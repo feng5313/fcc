@@ -927,26 +927,32 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         int curIdx = v.images.currentIndex();
         // adjust磁盘代数变化(面板"清除本图参数"等落盘) → 强制重载磁盘缓存
         uint64_t adjDiskGen = editor::adjustDiskGeneration();
+        // 当前真实路径: 删除文件后 removeAt 返回的下标可能与原下标相同,
+        // 只按index判断会停留在已删除图的陈旧路径(#2746: 残留该图调色效果)
+        std::string realPath;
+        if (curIdx >= 0 && curIdx < (int)v.images.size()) {
+            const auto& entry = v.images.entry(curIdx);
+#ifdef _WIN32
+            std::wstring ws = entry.path.wstring();
+            int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                realPath.resize(len - 1);
+                WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, realPath.data(), len, nullptr, nullptr);
+            }
+#else
+            realPath = entry.path.string();
+#endif
+        }
         // 实时滤镜槽(图片参数面板拖动中): 命中当前图则优先于磁盘缓存
         editor::EditorAdjustData liveAdj;
-        bool liveHit = editor::getLiveAdjust(s_adjCachedPath, liveAdj);
+        bool liveHit = editor::getLiveAdjust(realPath, liveAdj);
         // 槽刚被清空(面板关闭, 槽内数据已由面板落盘) → 强制重载磁盘
         bool liveCleared = s_adjLiveHitPrev && !liveHit;
-        if (s_adjCachedIndex != curIdx || editorJustClosed || liveCleared ||
+        if (realPath != s_adjCachedPath || editorJustClosed || liveCleared ||
             adjDiskGen != s_adjCachedGen) {
             s_adjCachedIndex = curIdx;
             s_adjCachedGen = adjDiskGen;
-            // 构造路径 + 读取JSON
-            const auto& entry = v.images.entry(curIdx);
-#ifdef _WIN32
-            {
-                std::wstring ws = entry.path.wstring();
-                int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                if (len > 0) { s_adjCachedPath.resize(len - 1); WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s_adjCachedPath.data(), len, nullptr, nullptr); }
-            }
-#else
-            s_adjCachedPath = entry.path.string();
-#endif
+            s_adjCachedPath = realPath;
             editor::editorLoadAdjustDataForPath(s_adjCachedPath, s_adjCachedData);
             liveHit = editor::getLiveAdjust(s_adjCachedPath, liveAdj);
         }
@@ -957,32 +963,28 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
         // (#2746) .fcc图层调色参数起效: 图层里的未应用参数数值走GPU shader逐层合成
         // (与编辑模式同一管线, 纯GPU无CPU像素计算) — 按path+参数指纹缓存, 变化才重算
-        {
-            std::shared_ptr<const fcp::FcpLayerSet> fls;
-            if (fcp::getCachedFcpLayers(imgPath, fls)) {
-                static render::TexHandle s_fcpCompTex = render::INVALID_TEX;
-                static int s_fcpCompW = 0, s_fcpCompH = 0;
-                static std::string s_fcpCompPath;
-                static uint64_t s_fcpCompFp = 0;
-                if (fls->fp != 0 && texW > 0 && texH > 0) {
-                    if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
-                        s_fcpCompH != texH || s_fcpCompPath != imgPath || s_fcpCompFp != fls->fp) {
-                        if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
-                            s_fcpCompW = texW; s_fcpCompH = texH;
-                            s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp;
-                            dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu\n",
-                                     texW, texH, fls->layers.size(), (unsigned long long)fls->fp);
-                        }
-                    }
-                    if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
-                        s_fcpCompFp == fls->fp) renderTex = s_fcpCompTex;
-                } else if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath) {
-                    // 参数已应用清零(像素已烘焙) → 不再叠加效果, 直接用原纹理
-                    render::g_backend->destroyTexture(s_fcpCompTex);
-                    s_fcpCompTex = render::INVALID_TEX;
-                    s_fcpCompFp = 0; s_fcpCompPath.clear();
+        static render::TexHandle s_fcpCompTex = render::INVALID_TEX;
+        static int s_fcpCompW = 0, s_fcpCompH = 0;
+        static std::string s_fcpCompPath;
+        static uint64_t s_fcpCompFp = 0;
+        std::shared_ptr<const fcp::FcpLayerSet> fls;
+        if (fcp::getCachedFcpLayers(imgPath, fls) && fls->fp != 0 && texW > 0 && texH > 0) {
+            if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
+                s_fcpCompH != texH || s_fcpCompPath != imgPath || s_fcpCompFp != fls->fp) {
+                if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
+                    s_fcpCompW = texW; s_fcpCompH = texH;
+                    s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp;
+                    dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu\n",
+                             texW, texH, fls->layers.size(), (unsigned long long)fls->fp);
                 }
             }
+            if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
+                s_fcpCompFp == fls->fp) renderTex = s_fcpCompTex;
+        } else if (s_fcpCompTex != render::INVALID_TEX) {
+            // 非.fcc/无未应用参数/切换或删除图片 → 残留合成纹理必须清除(否则效果串到下一图)
+            render::g_backend->destroyTexture(s_fcpCompTex);
+            s_fcpCompTex = render::INVALID_TEX;
+            s_fcpCompW = 0; s_fcpCompH = 0; s_fcpCompFp = 0; s_fcpCompPath.clear();
         }
 
         // 槽命中时用槽内新鲜数据(拖动中60fps实时), 否则用磁盘缓存
