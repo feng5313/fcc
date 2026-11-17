@@ -363,6 +363,45 @@ public:
     return false;
   }
 
+  // ---- (#2737) 编辑器GPU pass基础 (纯GPU化Wave1) ----
+  // 单通道蒙版RT纹理: R8_UNORM(SRV+RTV, 初始内容全0)。格式选型: 源alpha/选区
+  // 均为8bit精度, alpha提取与MAX并集在R8上零损失; R16_FLOAT仅羽化/浮点累积
+  // 超出8bit精度才有意义且带宽翻倍 — 蒙版管线当前全为8bit源头, R8最优。
+  virtual TexHandle createMaskTexture(int w, int h) {
+    (void)w; (void)h; return INVALID_TEX;
+  }
+  // ① 擦除裁剪pass: dst.rgb *= (1-clip) 且 dst.a *= (1-clip)。
+  // clip=强度纹理(单通道createMaskTexture产物, 画布空间, 1=完全擦除; 采样
+  // 单通道取R, RGBA取A自动判定)。mvp空=clip按dst的uv直接采样(画布空间一致);
+  // mvp非空=dst像素NDC(y向上)经矩阵映射clip采样uv(已变换图层对齐画布蒙版,
+  // 列主序同renderMesh: p=mul(mvp,ndc), uv=p.xy/w*0.5+0.5)。
+  virtual void applyEraseClipPass(TexHandle dst, TexHandle clipTex,
+                                  const Mat4 *mvp = nullptr) {
+    (void)dst; (void)clipTex; (void)mvp;
+  }
+  // ② 纹理合成pass: src(straight-alpha)以over合成绘制到dstRT的(ox,oy)像素
+  // 偏移处(1:1纹素对齐, 越界discard)。clipTex可空, 非空时clip调制src的alpha
+  // (按dstRT的uv采样, 通道判定同①)。channelMask=通道写入位掩码(bit0=R bit1=G
+  // bit2=B bit3=A, 同paintDabs: 0x7=rgb 0x8=a 0xF=rgba)。
+  virtual void compositeTexPass(TexHandle dstRT, TexHandle srcTex,
+                                TexHandle clipTex, int ox, int oy,
+                                int channelMask = 0xF) {
+    (void)dstRT; (void)srcTex; (void)clipTex; (void)ox; (void)oy;
+    (void)channelMask;
+  }
+  // ③ 蒙版并集pass: dst = max(dst, invert ? 1-src : src) — D3D11_BLEND_OP_MAX
+  // 硬件混合实现, 幂等可重复调用累积并集(多选区合并, 无读写竞争)。
+  // dst=单通道蒙版RT(或RGBA时仅写A通道, 选区.a约定); srcMask采样同①自动判定。
+  virtual void maskUnionPass(TexHandle dstRT, TexHandle srcMaskTex,
+                             bool invert = false) {
+    (void)dstRT; (void)srcMaskTex; (void)invert;
+  }
+  // ④ alpha提取pass: 提取src的alpha写入单通道dstRT(像素图层→蒙版转换)。
+  // src(RGBA)与dst(createMaskTexture产物)尺寸须一致。
+  virtual void alphaToMaskPass(TexHandle srcTex, TexHandle dstRT) {
+    (void)srcTex; (void)dstRT;
+  }
+
   // ---- GPU 美颜 (多pass: bilateral smooth + color adjust) ----
   // 美颜bilateral磨皮pass: 边缘保持平滑
   virtual void applyBeautySmooth(TexHandle srcTex, TexHandle dstTex,

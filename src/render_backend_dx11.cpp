@@ -156,6 +156,25 @@ static const char* kCursorVSSrc() { return shaderMgr::getSource("hlsl/render/cur
 // shader 外部化 — 源码见 res/shaders/hlsl/render/cursor_ps.hlsl (shaderMgr 加载+热重载)
 static const char* kCursorPSSrc() { return shaderMgr::getSource("hlsl/render/cursor_ps.hlsl", "render"); }
 
+// (#2737) 编辑器pass族 blob — Dx11RenderShaderBuild(dx11_context.h)为公共结构
+// 不便扩字段, 文件内静态持有; 复用render组同一原子闸(s_renderBgInflight)
+// 保证同时至多一批编译在飞: bg编译线程写入 → 主线程adopt消费(经
+// mainThreadPost/dispatchFxGroup建立happens-before)。
+struct EditorPassBlobs {
+    ID3DBlob* eraseClipB = nullptr;   // hlsl/render/erase_clip_ps.hlsl
+    ID3DBlob* compositeB = nullptr;   // hlsl/render/composite_tex_ps.hlsl
+    ID3DBlob* maskUnionB = nullptr;   // hlsl/render/mask_union_ps.hlsl
+    ID3DBlob* alphaMaskB = nullptr;   // hlsl/render/alpha_to_mask_ps.hlsl
+    void release() {
+        if (eraseClipB) eraseClipB->Release();
+        if (compositeB) compositeB->Release();
+        if (maskUnionB) maskUnionB->Release();
+        if (alphaMaskB) alphaMaskB->Release();
+        *this = EditorPassBlobs{};
+    }
+};
+static EditorPassBlobs s_editorPassBlobs;
+
 // 全屏 alpha-blend 叠加渲染 shader 对象 (声明提前, 热重载释放用;
 // 实际创建/绘制在文件后部 dx11DrawTexturedRectMasked)
 static ID3D11VertexShader* s_overlayVS = nullptr;
@@ -254,6 +273,13 @@ public:
         // GPU美颜资源
         SAFE_RELEASE(m_beautySmoothPS); SAFE_RELEASE(m_beautyAdjustPS);
         SAFE_RELEASE(m_beautySmoothCB); SAFE_RELEASE(m_beautyAdjustCB);
+        // (#2737) 编辑器pass族
+        SAFE_RELEASE(m_eraseClipPS); SAFE_RELEASE(m_compositePS);
+        SAFE_RELEASE(m_maskUnionPS); SAFE_RELEASE(m_alphaMaskPS);
+        SAFE_RELEASE(m_eraseClipCB); SAFE_RELEASE(m_compositeCB);
+        SAFE_RELEASE(m_maskUnionCB);
+        for (int i = 0; i < 16; i++) SAFE_RELEASE(m_compositeBlend[i]);
+        for (int i = 0; i < 2; i++) SAFE_RELEASE(m_maskUnionBlend[i]);
     }
     void resize(int w, int h) override { dx11Resize(w, h); }
     void beginFrame() override { dx11BeginFrame(); }
@@ -359,6 +385,34 @@ public:
         if (bytes <= (8u << 20)) {
             zeros.assign(bytes, 0);
             srd.pSysMem = zeros.data(); srd.SysMemPitch = w * 4;
+            psrd = &srd;
+        }
+        DX11Tex e;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, psrd, &e.tex))) return INVALID_TEX;
+        D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+        svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
+        e.w = w; e.h = h; e.dynamic = false;
+        uint32_t id = g_nextTexId++;
+        g_dx11Textures[id] = e;
+        return (TexHandle)id;
+    }
+    // (#2737) 单通道蒙版RT纹理: R8_UNORM(SRV+RTV)。选型理由见render_backend.h
+    // 声明处 — 8bit源零精度损失、MAX并集幂等、带宽减半。同staging规则:
+    // ≤8MB预置全0保持确定初始值, 大纹理不预置(调用方clear/RT填充)。
+    TexHandle createMaskTexture(int w, int h) override {
+        if (w <= 0 || h <= 0) return INVALID_TEX;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        const size_t bytes = (size_t)w * h;
+        std::vector<uint8_t> zeros;
+        D3D11_SUBRESOURCE_DATA srd = {};
+        D3D11_SUBRESOURCE_DATA* psrd = nullptr;
+        if (bytes <= (8u << 20)) {
+            zeros.assign(bytes, 0);
+            srd.pSysMem = zeros.data(); srd.SysMemPitch = w;
             psrd = &srd;
         }
         DX11Tex e;
@@ -1457,11 +1511,20 @@ public:
     // (m_brushRS=ScissorEnable)。着色器未就绪kick后台编译返回false(无CPU回退)。
     bool paintWarp(TexHandle dstTex, TexHandle snapTex, TexHandle curTex,
                    const WarpParams &p) override {
-        if (p.texW <= 0 || p.texH <= 0) return false;
-        if (p.anchorCount < 3 || p.anchorCount > 64 || p.polyCount < 3 ||
-            p.polyCount > 64)
+        if (p.texW <= 0 || p.texH <= 0) {
+            dbgPrint("[warpDiag] pw fail: dims %dx%d\n", p.texW, p.texH);
             return false;
+        }
+        if (p.anchorCount < 3 || p.anchorCount > 64 || p.polyCount < 3 ||
+            p.polyCount > 64) {
+            dbgPrint("[warpDiag] pw fail: counts ac=%d pc=%d\n",
+                     p.anchorCount, p.polyCount);
+            return false;
+        }
         if (!m_brushVS || !m_brushIL || !m_warpPS) {
+            dbgPrint("[warpDiag] pw fail: shader vs=%d il=%d ps=%d (kick bg)\n",
+                     (int)(m_brushVS != nullptr), (int)(m_brushIL != nullptr),
+                     (int)(m_warpPS != nullptr));
             dx11KickRenderShadersBg();
             return false;
         }
@@ -1470,9 +1533,17 @@ public:
         auto itC = g_dx11Textures.find(curTex);
         if (itD == g_dx11Textures.end() || !itD->second.tex ||
             itS == g_dx11Textures.end() || !itS->second.srv ||
-            itC == g_dx11Textures.end() || !itC->second.srv)
+            itC == g_dx11Textures.end() || !itC->second.srv) {
+            dbgPrint("[warpDiag] pw fail: tex dst=%d snap=%d cur=%d\n",
+                     (int)(itD != g_dx11Textures.end() && itD->second.tex),
+                     (int)(itS != g_dx11Textures.end() && itS->second.srv),
+                     (int)(itC != g_dx11Textures.end() && itC->second.srv));
             return false;
-        if (!beginPaintTarget(dstTex)) return false;
+        }
+        if (!beginPaintTarget(dstTex)) {
+            dbgPrint("[warpDiag] pw fail: beginPaintTarget\n");
+            return false;
+        }
         auto *ctx = g_dx11.context;
 
         // cb布局: 前7个float4与BrushCB对齐(brush_vs只读wpDim.zw), 后为warp数据
@@ -2041,6 +2112,168 @@ public:
         ctx->RSSetViewports(1, &prevVP);
     }
 
+    // ==================== (#2737) 编辑器GPU pass基础 ====================
+    // DYNAMIC CB幂等建+WRITE_DISCARD写入
+    bool writeCB(ID3D11Buffer** slot, UINT bytes, const void* data) {
+        if (!*slot) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = (bytes + 15) & ~15;   // 16字节对齐
+            if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, slot)) || !*slot)
+                return false;
+        }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(g_dx11.context->Map(*slot, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, data, bytes);
+            g_dx11.context->Unmap(*slot, 0);
+        }
+        return true;
+    }
+    // 蒙版纹理通道判定: 单通道(R8/R16F)→0=取.r; RGBA→1=取.a(选区约定)
+    int maskChannelOf(TexHandle tex) {
+        auto it = g_dx11Textures.find(tex);
+        if (it == g_dx11Textures.end() || !it->second.tex) return 0;
+        D3D11_TEXTURE2D_DESC d = {};
+        it->second.tex->GetDesc(&d);
+        return (d.Format == DXGI_FORMAT_R8_UNORM || d.Format == DXGI_FORMAT_R16_FLOAT) ? 0 : 1;
+    }
+
+    // ① 擦除裁剪: dst.rgb/a *= (1-clip) — PS只输出alpha=clip强度,
+    // 复用橡皮擦blend(Src=ZERO/Dest=INV_SRC_ALPHA, rgb+alpha同因子)
+    void applyEraseClipPass(TexHandle dst, TexHandle clipTex,
+                            const Mat4* mvp = nullptr) override {
+        // 主线程零编译: 缺对象→kick后台+跳过(调用方下帧重试)
+        if (!m_eraseClipPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
+        auto cit = g_dx11Textures.find(clipTex);
+        if (cit == g_dx11Textures.end() || !cit->second.srv) return;
+
+        // CB: {hasMvp, clipChannel} + mvp(列主序; 空时单位阵)
+        struct EraseClipCB { float p0[4]; float m[16]; };
+        EraseClipCB cb = {};
+        cb.p0[0] = mvp ? 1.f : 0.f;
+        cb.p0[1] = (float)maskChannelOf(clipTex);
+        if (mvp) memcpy(cb.m, mvp, sizeof(cb.m));
+        else { cb.m[0] = cb.m[5] = cb.m[10] = cb.m[15] = 1.f; }
+        if (!writeCB(&m_eraseClipCB, sizeof(cb), &cb)) return;
+
+        if (!beginPaintTarget(dst)) return;
+        drawEditorPassQuad(m_eraseClipPS, m_eraseClipCB, cit->second.srv,
+                           nullptr, m_eraseBlendState);
+        endPaintTarget();
+    }
+
+    // ② 纹理合成: src(straight-alpha) over到dstRT(ox,oy)偏移, clip调制alpha
+    void compositeTexPass(TexHandle dstRT, TexHandle srcTex, TexHandle clipTex,
+                          int ox, int oy, int channelMask = 0xF) override {
+        if ((channelMask & 0xF) == 0) return;   // 无可写通道, 跳过
+        if (!m_compositePS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        auto dit = g_dx11Textures.find(dstRT);
+        if (dit == g_dx11Textures.end() || !dit->second.tex) return;
+        ID3D11ShaderResourceView* clipSrv = nullptr;
+        if (clipTex != INVALID_TEX) {
+            auto cit = g_dx11Textures.find(clipTex);
+            if (cit != g_dx11Textures.end() && cit->second.srv) clipSrv = cit->second.srv;
+        }
+
+        struct CompositeCB { float p0[4], p1[4], p2[4]; };
+        CompositeCB cb = {};
+        cb.p0[0] = (float)sit->second.w; cb.p0[1] = (float)sit->second.h;
+        cb.p0[2] = 1.f / sit->second.w;  cb.p0[3] = 1.f / sit->second.h;
+        cb.p1[0] = (float)dit->second.w; cb.p1[1] = (float)dit->second.h;
+        cb.p1[2] = (float)ox;            cb.p1[3] = (float)oy;
+        cb.p2[0] = clipSrv ? 1.f : 0.f;
+        cb.p2[1] = (float)maskChannelOf(clipTex);
+        if (!writeCB(&m_compositeCB, sizeof(cb), &cb)) return;
+
+        // straight-alpha over + 通道写掩码(同paintDabs的[channelMask]缓存模式)
+        int mi = channelMask & 0xF;
+        UINT wm = 0;
+        if (mi & 1) wm |= D3D11_COLOR_WRITE_ENABLE_RED;
+        if (mi & 2) wm |= D3D11_COLOR_WRITE_ENABLE_GREEN;
+        if (mi & 4) wm |= D3D11_COLOR_WRITE_ENABLE_BLUE;
+        if (mi & 8) wm |= D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        if (!m_compositeBlend[mi]) {
+            D3D11_BLEND_DESC bd = {};
+            bd.RenderTarget[0].BlendEnable = TRUE;
+            bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;       // rgb = src.rgb*srcA
+            bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;  //      + dst.rgb*(1-srcA)
+            bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+            bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;        // a = srcA + dstA*(1-srcA)
+            bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+            bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+            bd.RenderTarget[0].RenderTargetWriteMask = wm;
+            g_dx11.device->CreateBlendState(&bd, &m_compositeBlend[mi]);
+        }
+
+        if (!beginPaintTarget(dstRT)) return;
+        drawEditorPassQuad(m_compositePS, m_compositeCB, sit->second.srv,
+                           clipSrv, m_compositeBlend[mi]);
+        endPaintTarget();
+    }
+
+    // ③ 蒙版并集: dst = max(dst, invert?1-src:src) — BLEND_OP_MAX硬件混合,
+    // 幂等可重复调用累积并集
+    void maskUnionPass(TexHandle dstRT, TexHandle srcMaskTex,
+                       bool invert = false) override {
+        if (!m_maskUnionPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
+        auto sit = g_dx11Textures.find(srcMaskTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+
+        struct MaskUnionCB { float p0[4]; };
+        MaskUnionCB cb = {};
+        cb.p0[0] = invert ? 1.f : 0.f;
+        cb.p0[1] = (float)maskChannelOf(srcMaskTex);
+        if (!writeCB(&m_maskUnionCB, sizeof(cb), &cb)) return;
+
+        // dst写掩码: 单通道RT全通道(实际只R存在); RGBA仅A(选区.a约定)
+        int bi = maskChannelOf(dstRT);
+        if (!m_maskUnionBlend[bi]) {
+            D3D11_BLEND_DESC bd = {};
+            bd.RenderTarget[0].BlendEnable = TRUE;
+            bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;         // dst = max(src, dst)
+            bd.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+            bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_MAX;
+            bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+            bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+            bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX;
+            bd.RenderTarget[0].RenderTargetWriteMask = (bi == 0)
+                ? D3D11_COLOR_WRITE_ENABLE_ALL : D3D11_COLOR_WRITE_ENABLE_ALPHA;
+            g_dx11.device->CreateBlendState(&bd, &m_maskUnionBlend[bi]);
+        }
+
+        if (!beginPaintTarget(dstRT)) return;
+        drawEditorPassQuad(m_maskUnionPS, m_maskUnionCB, sit->second.srv,
+                           nullptr, m_maskUnionBlend[bi]);
+        endPaintTarget();
+    }
+
+    // ④ alpha提取: src.a → 单通道dstRT(无blend直写)
+    void alphaToMaskPass(TexHandle srcTex, TexHandle dstRT) override {
+        if (!m_alphaMaskPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        if (!beginPaintTarget(dstRT)) return;
+        drawEditorPassQuad(m_alphaMaskPS, nullptr, sit->second.srv,
+                           nullptr, m_adjustBlend);
+        endPaintTarget();
+    }
+
     void drawInvertCursor(float sx, float sy, float radius, int shape) override {
         if (radius < 1.0f) return;
         if (!g_dx11.context) return;
@@ -2215,10 +2448,26 @@ private:
     ID3D11Buffer* m_beautySmoothCB = nullptr;
     ID3D11Buffer* m_beautyAdjustCB = nullptr;
 
+    // (#2737) 编辑器pass族: 4个PS(复用adjust族VS/IL/VB)
+    ID3D11PixelShader* m_eraseClipPS = nullptr;
+    ID3D11PixelShader* m_compositePS = nullptr;
+    ID3D11PixelShader* m_maskUnionPS = nullptr;
+    ID3D11PixelShader* m_alphaMaskPS = nullptr;
+    ID3D11Buffer* m_eraseClipCB = nullptr;
+    ID3D11Buffer* m_compositeCB = nullptr;
+    ID3D11Buffer* m_maskUnionCB = nullptr;
+    ID3D11BlendState* m_compositeBlend[16] = {};  // [channelMask] straight-over+写掩码
+    ID3D11BlendState* m_maskUnionBlend[2] = {};   // [0]=单通道RT全掩码 [1]=RGBA仅A
+
     void drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* ps,
                             ID3D11InputLayout* il, ID3D11Buffer* vb,
                             ID3D11Buffer* cb, int cbSize,
                             ID3D11ShaderResourceView* srv);
+    // (#2737) 编辑器pass quad绘制: 复用adjust族VS/IL/fullscreenVB, 双SRV+自定义blend
+    void drawEditorPassQuad(ID3D11PixelShader* ps, ID3D11Buffer* cb,
+                            ID3D11ShaderResourceView* srv0,
+                            ID3D11ShaderResourceView* srv1,
+                            ID3D11BlendState* blend);
 
 public:
     // 热重载重建入口 (dx11ReloadRenderShaders 调用)
@@ -2259,6 +2508,7 @@ public:
         Dx11RenderShaderBuild b;
         if (!dx11CompileRenderShadersBg(b)) return;
         adoptRenderShaderBuild(b);
+        adoptEditorPassBlobs();   // (#2737) 编辑器pass族同批换装
     }
 
     // 主线程换装 — blob→设备对象+逐族原子换装 (#2228: 全族后台重建,
@@ -2540,6 +2790,28 @@ public:
         dbgPrint("[DX11] 热重载: render shader 重建成功(全族)\n");
     }
 
+    // (#2737) 编辑器pass族换装 — 主线程: 文件内s_editorPassBlobs→PS对象
+    // 逐个独立换装(缺blob=编译失败族保留旧; 创建失败保留旧)。
+    void adoptEditorPassBlobs() {
+        if (!g_dx11.device) { s_editorPassBlobs.release(); return; }
+        auto adoptOne = [&](ID3DBlob* blob, ID3D11PixelShader** slot, const char* name) {
+            if (!blob) return;
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &ps)) && ps) {
+                SAFE_RELEASE(*slot);
+                *slot = ps;
+            } else {
+                dbgPrint("[DX11] 热重载: %s PS创建失败, 保留旧\n", name);
+            }
+        };
+        adoptOne(s_editorPassBlobs.eraseClipB, &m_eraseClipPS, "eraseClip");
+        adoptOne(s_editorPassBlobs.compositeB, &m_compositePS, "composite");
+        adoptOne(s_editorPassBlobs.maskUnionB, &m_maskUnionPS, "maskUnion");
+        adoptOne(s_editorPassBlobs.alphaMaskB, &m_alphaMaskPS, "alphaToMask");
+        s_editorPassBlobs.release();
+    }
+
 private:
 
     MeshHandle buildMesh(int div) {
@@ -2601,6 +2873,34 @@ void DX11Backend::drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* 
     ctx->PSSetShaderResources(0, 1, nullSRV);
 }
 
+// (#2737) 编辑器pass quad绘制: 复用adjust族VS/IL/fullscreenVB(全屏quad,
+// uv按RT尺寸内插), 双SRV槽+自定义blend(编辑器pass无公共blend可复用)。
+void DX11Backend::drawEditorPassQuad(ID3D11PixelShader* ps, ID3D11Buffer* cb,
+                                     ID3D11ShaderResourceView* srv0,
+                                     ID3D11ShaderResourceView* srv1,
+                                     ID3D11BlendState* blend) {
+    auto* ctx = g_dx11.context;
+    // 解绑PS SRV避免resource hazard (slot0/1)
+    ID3D11ShaderResourceView* nullSRV[2] = { nullptr, nullptr };
+    ctx->PSSetShaderResources(0, 2, nullSRV);
+    ctx->VSSetShader(m_adjustVS, nullptr, 0);
+    ctx->PSSetShader(ps, nullptr, 0);
+    ctx->VSSetConstantBuffers(0, 1, &cb);   // cb可空=解绑(shader不读)
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+    UINT stride = 4 * sizeof(float);
+    UINT off = 0;
+    ctx->IASetInputLayout(m_adjustIL);
+    ctx->IASetVertexBuffers(0, 1, &m_fullscreenVB, &stride, &off);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    ID3D11ShaderResourceView* srvs[2] = { srv0, srv1 };
+    ctx->PSSetShaderResources(0, 2, srvs);
+    ctx->PSSetSamplers(0, 1, &m_samplerState);
+    if (m_rasterizerState) applyRasterState(ctx);
+    ctx->OMSetBlendState(blend, nullptr, 0xFFFFFFFF);
+    ctx->Draw(4, 0);
+    ctx->PSSetShaderResources(0, 2, nullSRV);
+}
+
 Backend* createBackend() { return new DX11Backend(); }
 void destroyBackend(Backend* b) { delete b; }
 
@@ -2639,6 +2939,7 @@ void Dx11RenderShaderBuild::release() {
 // (#2349) 全族14条并行编译(原逐条串行=热重载耗时主体之一)。
 bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
     if (!g_dx11.device) return false;
+    s_editorPassBlobs.release();   // (#2737) 上一批残留清理(闸内单飞安全)
     // 阶段1: 串行收集源码快照 + 目标槽位/名映射(源缺失族不入表=保留旧)
     struct Fam { const char* rel; const char* target; ID3DBlob** out; };
     const Fam fams[] = {
@@ -2656,13 +2957,18 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/beauty_smooth_ps.hlsl",  "ps_5_0", &b.beSmoothB},
         {"hlsl/render/beauty_adjust_ps.hlsl",  "ps_5_0", &b.beAdjustB},
         {"hlsl/render/warp_ps.hlsl",           "ps_5_0", &b.warpPsB},
+        // (#2737) 编辑器pass族(blob在文件内s_editorPassBlobs, 同闸单飞)
+        {"hlsl/render/erase_clip_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.eraseClipB},
+        {"hlsl/render/composite_tex_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.compositeB},
+        {"hlsl/render/mask_union_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.maskUnionB},
+        {"hlsl/render/alpha_to_mask_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.alphaMaskB},
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
     std::vector<const char*> names;
-    tasks.reserve(2 + 12);
-    dst.reserve(2 + 12);
-    names.reserve(2 + 12);
+    tasks.reserve(2 + 18);
+    dst.reserve(2 + 18);
+    names.reserve(2 + 18);
     std::string vsSrc, psSrc;
     if (!shaderMgr::getSourceCopy("hlsl/render/vs.hlsl", "render", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/render/ps.hlsl", "render", psSrc)) {
@@ -2711,10 +3017,13 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
 // 旧对象未动=保留旧shader)。
 void dx11AdoptRenderShaders(Dx11RenderShaderBuild& b) {
     DX11Backend* be = dynamic_cast<DX11Backend*>(g_backend);
-    if (be)
+    if (be) {
         be->adoptRenderShaderBuild(b);
-    else
+        be->adoptEditorPassBlobs();   // (#2737) 编辑器pass族同批换装
+    } else {
         b.release();
+        s_editorPassBlobs.release();
+    }
 }
 
 // #2228 组级原子闸(防 watcher 连续派发重叠编译) + 首编/缺失后台派发
@@ -3287,6 +3596,12 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/beauty_smooth_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/beauty_adjust_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/warp_ps.hlsl", "ps_5_0", "render"},
+        // (#2737) 编辑器GPU pass族 — 与 dx11CompileRenderShadersBg 后台
+        // 编译链同源同entry, FNV键一致命中(安装期预编, 首用零现场编译)
+        {"hlsl/render/erase_clip_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/composite_tex_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/mask_union_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/alpha_to_mask_ps.hlsl", "ps_5_0", "render"},
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
         {"hlsl/backend/capture_compose_vs.hlsl", "vs_5_0", "dx11-capture"},
