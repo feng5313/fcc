@@ -171,7 +171,6 @@ struct EditorPassBlobs {
     ID3DBlob* polyPsB = nullptr;      // hlsl/render/poly_coverage_ps.hlsl (#2741④)
     ID3DBlob* filterMiscB = nullptr;  // hlsl/render/filter_misc_ps.hlsl (#2741④)
     ID3DBlob* pasteApplyB = nullptr;  // hlsl/render/paste_apply_ps.hlsl (#2743)
-    ID3DBlob* maskCheckerB = nullptr; // hlsl/render/mask_checker_ps.hlsl (#2744)
     ID3DBlob* maskBlendB = nullptr;   // hlsl/render/adjust_mask_blend_ps.hlsl (#2749)
     void release() {
         if (eraseClipB) eraseClipB->Release();
@@ -184,8 +183,8 @@ struct EditorPassBlobs {
         if (polyPsB) polyPsB->Release();
         if (filterMiscB) filterMiscB->Release();
         if (pasteApplyB) pasteApplyB->Release();
-        if (maskCheckerB) maskCheckerB->Release();
         if (maskBlendB) maskBlendB->Release();
+
         *this = EditorPassBlobs{};
     }
 };
@@ -313,7 +312,6 @@ public:
         SAFE_RELEASE(m_floodCB); SAFE_RELEASE(m_floodApplyCB);
         SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
         SAFE_RELEASE(m_polyCB);
-        SAFE_RELEASE(m_maskCheckerPS); SAFE_RELEASE(m_maskCheckerCB);   // (#2744)
         releaseFloodBuffers();
     }
     void resize(int w, int h) override { dx11Resize(w, h); }
@@ -3019,73 +3017,6 @@ public:
         endPaintTarget();
     }
 
-    // (#2744) 蒙版图层画布表示: 棋盘格×蒙版覆盖强度×不透明度, 单pass纯GPU。
-    // 复用image族VS/IL/VB(quad: NDC pos+uv)与图层合成premul-over blend;
-    // PS=mask_checker_ps.hlsl(画布空间推棋盘格, 与画布透明区背景棋盘同格
-    // 同相位; ×蒙版alpha × opacity → 预乘输出)。
-    bool maskCheckerPass(MeshHandle mesh, TexHandle maskTex, const Mat4& mvp,
-                         const float canvasAff[6], float checkerScaleX,
-                         float checkerScaleY, float opacity) override {
-        // 主线程零编译: 缺对象→kick后台+本帧跳过(返回false, 调用方保持场景脏下帧重试)
-        if (!m_maskCheckerPS || !m_vs || !m_inputLayout || !m_cbufVS) {
-            dx11KickRenderShadersBg();
-            return false;
-        }
-        auto mit = m_meshes.find(mesh);
-        if (mit == m_meshes.end()) return false;
-        auto tit = g_dx11Textures.find(maskTex);
-        if (tit == g_dx11Textures.end() || !tit->second.srv) return false;
-        struct MaskCheckerCBData { float aff0[4], aff1[4], par[4], par2[4]; };
-        MaskCheckerCBData cb = {};
-        cb.aff0[0] = canvasAff[0]; cb.aff0[1] = canvasAff[1]; cb.aff0[2] = canvasAff[2];
-        cb.aff1[0] = canvasAff[3]; cb.aff1[1] = canvasAff[4]; cb.aff1[2] = canvasAff[5];
-        cb.par[0] = checkerScaleX; cb.par[1] = checkerScaleY;
-        cb.par[2] = opacity;
-        cb.par[3] = dx11HdrOut() ? 1.f : 0.f;   // 同ps.hlsl: HDR输出域棋盘同样解码
-        cb.par2[0] = (float)maskChannelOf(maskTex);
-        if (!writeCB(&m_maskCheckerCB, sizeof(cb), &cb)) return false;
-        auto& m = mit->second;
-        auto* ctx = g_dx11.context;
-        // VS常量: 与renderMesh同布局(mvp 64B, 槽0)
-        struct { float mvp[16]; } vsData; memcpy(vsData.mvp, mvp, 64);
-        D3D11_MAPPED_SUBRESOURCE mp = {};
-        if (SUCCEEDED(ctx->Map(m_cbufVS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-            memcpy(mp.pData, &vsData, sizeof(vsData)); ctx->Unmap(m_cbufVS, 0);
-        }
-        // 关GPU变形(槽1 enabled=0): 防上一draw残留的enabled=1在SRV已解绑时
-        // 读到0位移把quad塌成一点
-        if (m_deformCBReady && m_deformCB) {
-            struct DeformCBData { uint32_t enabled; uint32_t count; float pad[2]; } dcb;
-            dcb.enabled = 0; dcb.count = 0; dcb.pad[0] = dcb.pad[1] = 0.f;
-            if (SUCCEEDED(ctx->Map(m_deformCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-                memcpy(mp.pData, &dcb, sizeof(dcb)); ctx->Unmap(m_deformCB, 0);
-            }
-            ctx->VSSetConstantBuffers(1, 1, &m_deformCB);
-        }
-        ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
-        ID3D11ShaderResourceView* nullVSSRV[1] = { nullptr };
-        ctx->PSSetShaderResources(0, 1, nullSRV);     // 先解绑避免读写同资源
-        ctx->VSSetShaderResources(0, 1, nullVSSRV);
-        ctx->VSSetShader(m_vs, nullptr, 0);
-        ctx->PSSetShader(m_maskCheckerPS, nullptr, 0);
-        ctx->IASetInputLayout(m.isDynamic ? m_inputLayoutDyn : m_inputLayout);
-        UINT stride = m.stride, off = 0;
-        ctx->IASetVertexBuffers(0, 1, &m.vb, &stride, &off);
-        ctx->IASetIndexBuffer(m.ib, DXGI_FORMAT_R32_UINT, 0);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetConstantBuffers(0, 1, &m_cbufVS);
-        ctx->PSSetConstantBuffers(0, 1, &m_maskCheckerCB);
-        ctx->PSSetShaderResources(0, 1, &tit->second.srv);
-        ID3D11SamplerState* samp = m_nearestFilter ? m_samplerPoint : m_samplerState;
-        if (!samp) samp = m_samplerState;
-        ctx->PSSetSamplers(0, 1, &samp);
-        ctx->OMSetBlendState(m_blendState, nullptr, 0xFFFFFFFF);   // 图层合成premul-over
-        applyRasterState(ctx);
-        ctx->DrawIndexed(m.indexCount, 0, 0);
-        ctx->PSSetShaderResources(0, 1, nullSRV);
-        return true;
-    }
-
     void drawInvertCursor(float sx, float sy, float radius, int shape) override {
         if (radius < 1.0f) return;
         if (!g_dx11.context) return;
@@ -3284,9 +3215,6 @@ private:
     ID3D11PixelShader* m_polyPS = nullptr;
     ID3D11PixelShader* m_filterMiscPS = nullptr;   // (#2741④) 通用滤镜PS
     ID3D11Buffer* m_filterMiscCB = nullptr;
-    // (#2744) 蒙版图层画布表示: 棋盘格×蒙版alpha×0.2 (mesh族VS/IL + 本PS)
-    ID3D11PixelShader* m_maskCheckerPS = nullptr;
-    ID3D11Buffer* m_maskCheckerCB = nullptr;
     // (#2749) 调色范围合成: dst=lerp(base,filtered,画布空间蒙版) (全屏quad+本PS)
     ID3D11PixelShader* m_maskBlendPS = nullptr;
     ID3D11Buffer* m_maskBlendCB = nullptr;
@@ -3703,7 +3631,6 @@ public:
         adoptOne(s_editorPassBlobs.textPsB, &m_textPS, "textGlyph");
         adoptOne(s_editorPassBlobs.polyPsB, &m_polyPS, "polyCoverage");
         adoptOne(s_editorPassBlobs.filterMiscB, &m_filterMiscPS, "filterMisc");
-        adoptOne(s_editorPassBlobs.maskCheckerB, &m_maskCheckerPS, "maskChecker");   // (#2744)
         adoptOne(s_editorPassBlobs.maskBlendB, &m_maskBlendPS, "adjustMaskBlend");   // (#2749)
         s_editorPassBlobs.release();
     }
@@ -3894,7 +3821,6 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/text_glyph_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.textPsB},
         {"hlsl/render/poly_coverage_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.polyPsB},
         {"hlsl/render/filter_misc_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.filterMiscB},
-        {"hlsl/render/mask_checker_ps.hlsl",   "ps_5_0", &s_editorPassBlobs.maskCheckerB},   // (#2744)
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", &s_editorPassBlobs.maskBlendB},  // (#2749)
     };
     std::vector<Dx11ShTask> tasks;
@@ -4544,7 +4470,6 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/text_glyph_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/poly_coverage_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/filter_misc_ps.hlsl", "ps_5_0", "render"},
-        {"hlsl/render/mask_checker_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", "render"},   // (#2749)
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。

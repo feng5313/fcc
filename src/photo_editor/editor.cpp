@@ -364,6 +364,24 @@ std::vector<Layer*> EditorContext::collectSelectedPixelLayers() {
     return out;
 }
 
+// 画笔/橡皮目标集 (#2750-4): 有选中未锁定像素图层时同collectPaintTargets;
+// 否则回退到选中且未锁定且可见的蒙版图层(内容=完整RGBA像素, 直接涂改;
+// 多选则同时修改)。线框图层不作为目标(其以范围方式参与)。
+std::vector<Layer*> EditorContext::collectBrushTargets() {
+    std::vector<Layer*> out = collectPaintTargets();
+    if (!out.empty()) return out;
+    auto sel = getSelectedIndices();
+    std::vector<int> idxs(sel.begin(), sel.end());
+    std::sort(idxs.begin(), idxs.end());
+    for (int i : idxs) {
+        if (i < 0 || i >= (int)layers.size()) continue;
+        Layer* l = layers[i].get();
+        if (!l || l->locked || !l->visible || !l->isMaskLayer || l->isCurveLayer) continue;
+        out.push_back(l);
+    }
+    return out;
+}
+
 // 范围蒙版(#2740 GPU化): 选中线框/蒙版图层并集改由editor_paint.cpp的
 // buildRangeMaskRT生成(maskUnionPass MAX累积进R8画布空间RT, 变换感知
 // 完整仿射), CPU全画布union/min循环已删除。
@@ -520,15 +538,16 @@ void Layer::uploadTexture() {
     // (#2678风主令·进入即时) 底图补齐在飞期只有GPU画布纹理、无CPU像素：
     // 不上传（全量上传会覆掉已拉伸显示的/已GPU描边的内容）
     if (pixels.empty()) { texDirty = false; return; }
-    // mask/curve图层: 不上传像素纹理到GPU, 它们没有可合成像素
-    // (mask图层的pixels是全0, 只有eraseMask有意义)
-    // eraseMask(=蒙版覆盖强度)用于: 编辑范围限制(maskUnionPass)、画布棋盘格显示
-    if (isMaskLayer || isCurveLayer) {
+    // 线框图层: 不上传像素纹理到GPU, 只有eraseMask有意义
+    // eraseMask(=蒙版覆盖强度)用于: 编辑范围限制(maskUnionPass)、线框显示
+    // (#2750) 蒙版图层=完整RGBA像素层, 走下方常规像素上传路径
+    if (isCurveLayer) {
         if (maskTexDirty) uploadMaskTexture();
         texDirty = false;
         return;
     }
-    // 普通图层: 优先使用脏矩形局部上传, 无脏矩形则全量上传
+    // 普通图层/蒙版图层: 优先使用脏矩形局部上传, 无脏矩形则全量上传
+    bool didUpload = false;
     if (texHandle) {
         if (dirtyRectValid) {
             // 局部更新: 只上传脏矩形区域
@@ -543,28 +562,35 @@ void Layer::uploadTexture() {
                 }
                 render::g_backend->updateTextureSubData(texHandle, subBuf.data(),
                     dirtyMinX, dirtyMinY, subW, subH);
+                didUpload = true;
             }
             dirtyRectValid = false;
         } else if (texDirty) {
             // 无脏矩形但标记为dirty (颜色调整/滤镜等全量修改): 全量上传
             render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
+            didUpload = true;
         }
     } else {
         texHandle = render::g_backend->createStagingTexture(w, h);
-        if (texHandle)
+        if (texHandle) {
             render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
+            didUpload = true;
+        }
         dirtyRectValid = false;
     }
+    // (#2750) 蒙版层像素内容代数: 消费方(调色范围/显示)实时重渲信号
+    if (isMaskLayer && didUpload) ++maskRev;
     texDirty = false;
 }
 
 void Layer::uploadMaskTexture() {
     if (!render::g_backend || !hasEraseMask()) return;
+    // (#2750) 蒙版图层内容=完整RGBA像素(texHandle), eraseMask纹理仅线框图层使用
+    if (isMaskLayer) { maskTexDirty = false; return; }
     if (maskTexDirty) ++maskRev;   // (#2749) 蒙版内容代数: 消费方(调色范围)实时重渲信号
     // mask纹理: 将eraseMask转换为RGBA (R=0,G=0,B=0, A=eraseMask值)
     // 用途: ①编辑范围限制(蒙版不透明部分=画笔/擦除/粘贴生效范围, maskUnionPass)
-    //       ②画布上蒙版图层的0.2透明度棋盘格显示(maskCheckerPass)
-    // 蒙版层不参与像素合成, 不擦除下方图层(#2734风主14:53语义纠正)
+    //       ②线框图层范围显示
     if (!maskTexHandle) {
         maskTexHandle = render::g_backend->createStagingTexture(w, h);
         // 新建纹理内容未定(大尺寸不预置全0)：首上传必须全量，不能只传脏矩形
@@ -762,10 +788,12 @@ static void layerCoverBBox(const Layer* l, float dx, float dy,
 // MVP)合成到rtW×rtH临时RT → 单次readback+unpremul写出straight RGBA到outRGBA。
 // subset非空时仅合成成员(跳过visible检查); orgX/orgY=RT原点的画布坐标(层偏移相对基准)。
 // baseTex有效时作为RT铺底(merge系结果层纹理); 无效时clear全透明(画布合成)。
+// includeMasks: 蒙版图层参与合成(蒙版合并用, #2750); 默认false=蒙版层不参与输出像素。
 static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& layers,
                                    const std::vector<Layer*>* subset,
                                    render::TexHandle baseTex, int rtW, int rtH,
-                                   float orgX, float orgY, uint8_t* outRGBA);
+                                   float orgX, float orgY, uint8_t* outRGBA,
+                                   bool includeMasks = false);
 
 // ============================================================================
 // (#2739) GPU图层合成 — editorGpuCompositeCore单次调用(导出/备份/截图/魔术棒路径)。
@@ -1048,16 +1076,37 @@ void EditorContext::mergeAllExceptBase() {
                 }
                 if(any) l->markChangeRect(x0,y0,x1,y1);
             } else if(pendingType==1){
-                // mask图层: eraseMask并集合并
-                l=std::make_unique<Layer>(_("橡皮擦合并"),canvasW,canvasH);
-                l->isMaskLayer=true;
-                l->initEraseMask();
-                for(auto&ml:pendingMerge){
-                    mergeMaskLayers(l.get(),ml.get());
+                // mask图层: (#2750)蒙版层=完整RGBA像素 → GPU像素合成
+                // (alpha-over合成=透明并集, 与旧eraseMask并集公式一致)
+                std::vector<uint8_t> buf((size_t)canvasW*canvasH*4,0);
+                if(!editorGpuCompositeCore(pendingMerge,nullptr,render::INVALID_TEX,
+                                           canvasW,canvasH,0.f,0.f,buf.data(),true)){
+                    dbgPrint("[editor] mergeAllExceptBase: 蒙版组GPU合成失败, 本组保持独立\n");
+                    int oi=pendingStartIdx;
+                    for(auto&ml:pendingMerge){
+                        bool ca=(ml.get()==activePtr);
+                        slots.push_back({oi++,ca,std::move(ml)});
+                    }
+                    pendingMerge.clear(); pendingType=-1;
+                    return;
                 }
+                l=std::make_unique<Layer>(_("蒙版合并"),canvasW,canvasH);
+                std::memcpy(l->pixels.data(),buf.data(),buf.size());
+                l->isMaskLayer=true;
                 l->texDirty=true;
-                // undo增量: 继承首个源层身份+mergeMaskLayers已精确mark
+                // undo增量: 继承首个源层身份+变化区=参与合并层的并集(同type0口径)
                 l->histId = pendingMerge[0]->histId;
+                bool any=false; int x0=INT_MAX,y0=INT_MAX,x1=INT_MIN,y1=INT_MIN;
+                for(auto&ml:pendingMerge){
+                    if(ml->changeRectValid){
+                        any=true;
+                        x0=std::min(x0,ml->changeMinX); y0=std::min(y0,ml->changeMinY);
+                        x1=std::max(x1,ml->changeMaxX); y1=std::max(y1,ml->changeMaxY);
+                    } else {
+                        any=true; x0=y0=0; x1=canvasW-1; y1=canvasH-1; break; // 有层未跟踪→保守全图
+                    }
+                }
+                if(any) l->markChangeRect(x0,y0,x1,y1);
             }
             slots.push_back({pendingStartIdx, containsActive, std::move(l)});
         }
@@ -1220,8 +1269,8 @@ void EditorContext::mergeDown(int idx) {
     int ox = (int)top->offsetX, oy = (int)top->offsetY;
     int sx = std::max(0,-ox), ex = std::min(top->w, bot->w-ox);
     int sy = std::max(0,-oy), ey = std::min(top->h, bot->h-oy);
-    if ((top->isMaskLayer && bot->isMaskLayer) || (top->isCurveLayer && bot->isCurveLayer)) {
-        // mask/curve图层合并: 半透明橡皮擦叠加 (combined = 1-(1-a)*(1-b))
+    if (top->isCurveLayer && bot->isCurveLayer) {
+        // curve图层合并: 半透明橡皮擦叠加 (combined = 1-(1-a)*(1-b))
         if (!bot->hasEraseMask()) bot->initEraseMask();
         for (int y = sy; y < ey; y++) {
             for (int x = sx; x < ex; x++) {
@@ -1233,17 +1282,16 @@ void EditorContext::mergeDown(int idx) {
             }
         }
         // curve图层: 合并所有曲线锚点
-        if(top->isCurveLayer){
-            for(const auto&curve:top->curveAnchors)bot->curveAnchors.push_back(curve);
-            for(bool r:top->curveIsRect)bot->curveIsRect.push_back(r);
-            for(bool i:top->curveInverted)bot->curveInverted.push_back(i);
-        }
+        for(const auto&curve:top->curveAnchors)bot->curveAnchors.push_back(curve);
+        for(bool r:top->curveIsRect)bot->curveIsRect.push_back(r);
+        for(bool i:top->curveInverted)bot->curveInverted.push_back(i);
         // undo增量: 变化区域=top层内容在bot坐标中的覆盖范围(精确)
         if (sx<=ex-1 && sy<=ey-1)
             bot->markChangeRect(sx+ox, sy+oy, ex-1+ox, ey-1+oy);
     } else {
-        // 普通图层合并: (#2739)GPU合成 — RT=bot层空间, bot纹理铺底+top带MVP
-        // (含rotation/scale, 相对偏移=显示口径)Normal over, 单次回读unpremul写bot->pixels
+        // 普通图层/蒙版图层合并(#2750: 蒙版层=完整RGBA像素): (#2739)GPU合成 —
+        // RT=bot层空间, bot纹理铺底+top带MVP(含rotation/scale, 相对偏移=显示
+        // 口径)Normal over, 单次回读unpremul写bot->pixels
         editorSyncGpuPixels();   // top层pixels同步(被删层的undo快照基线)
         if (bot->texDirty) { bot->uploadTexture(); markSceneDirtyFull(); }
         if (top->texDirty) { top->uploadTexture(); markSceneDirtyFull(); }
@@ -1256,7 +1304,7 @@ void EditorContext::mergeDown(int idx) {
         std::vector<Layer*> tops{top};
         if (!editorGpuCompositeCore(layers, &tops, (render::TexHandle)bot->texHandle,
                                     bot->w, bot->h, bot->offsetX, bot->offsetY,
-                                    bot->pixels.data())) {
+                                    bot->pixels.data(), bot->isMaskLayer)) {
             dbgPrint("[editor] mergeDown: GPU合成失败, 中止合并(无CPU逐像素回退 #2739红线)\n");
             return;   // 破坏性操作: 失败宁可不做, 不删层
         }
@@ -1270,7 +1318,7 @@ void EditorContext::mergeDown(int idx) {
         }
     }
     bot->texDirty = true;
-    if (bot->isMaskLayer || bot->isCurveLayer) { bot->maskTexDirty = true; bot->invalidateMaskDirtyRect(); }
+    if (bot->isCurveLayer) { bot->maskTexDirty = true; bot->invalidateMaskDirtyRect(); }
     layers.erase(layers.begin() + idx);
     // 维持选中状态: 被合并的层→指向合并目标idx-1, 上方的层→下移
     if(activeLayerIdx==idx) activeLayerIdx=idx-1;
@@ -1461,7 +1509,8 @@ static void layerCoverBBox(const Layer* l, float dx, float dy,
 static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& layers,
                                    const std::vector<Layer*>* subset,
                                    render::TexHandle baseTex, int rtW, int rtH,
-                                   float orgX, float orgY, uint8_t* outRGBA) {
+                                   float orgX, float orgY, uint8_t* outRGBA,
+                                   bool includeMasks) {
     auto* B = render::g_backend;
     render::MeshHandle mesh = g_editorMesh;
     if (!B || mesh == render::INVALID_MESH || rtW <= 0 || rtH <= 0 || !outRGBA) return false;
@@ -1499,10 +1548,11 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
         if (!subset && !layer->visible) continue;   // subset模式跳过visible检查(同旧CPU语义)
         if (layer->opacity <= 0.f || layer->w <= 0 || layer->h <= 0) continue;
         if (layer->isCurveLayer) continue;          // curve层不参与合成
+        // (#2750) 蒙版层不参与像素合成(只限编辑范围); 蒙版合并时includeMasks=true
+        if (layer->isMaskLayer && !includeMasks) continue;
         render::Mat4 mvp;
         buildLayerRelMVP(mvp, layer.get(), layer->offsetX - orgX, layer->offsetY - orgY,
                          rtW, rtH);
-        if (layer->isMaskLayer) continue;   // 蒙版层只限编辑范围, 不参与像素合成
         // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏
         if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
         if (!layer->texHandle) continue;
@@ -2248,12 +2298,11 @@ bool ensureEditorInitialized() {
                                         // 灰度源(旧版ORA mask灰度PNG)检测: 原始通道数≤2
                                         bool isGrayPNG = (srcComp > 0 && srcComp <= 2);
                                         auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
-                                        if (isMaskLayer || isCurveLayer) {
-                                            // mask/curve图层: eraseMask从PNG提取
+                                        if (isCurveLayer) {
+                                            // curve图层: eraseMask从PNG提取
                                             // RGBA PNG: alpha通道=eraseMask值
                                             // 灰度PNG(旧版兼容): 灰度值(R通道)=eraseMask值
-                                            l->isMaskLayer = isMaskLayer;
-                                            l->isCurveLayer = isCurveLayer;
+                                            l->isCurveLayer = true;
                                             l->isTextMask = isTextMask;
                                             l->initEraseMask();
                                             for (int y = 0; y < std::min(lh, canvasH); y++) {
@@ -2267,8 +2316,23 @@ bool ensureEditorInitialized() {
                                             l->maskTexDirty = true;
                                             l->invalidateMaskDirtyRect();
                                         } else {
-                                            // 普通图层: RGBA像素
-                                            if (lw == canvasW && lh == canvasH) {
+                                            // 普通图层/蒙版图层(#2750: 蒙版层=完整RGBA像素): RGBA像素铺放
+                                            l->isMaskLayer = isMaskLayer;
+                                            if (isMaskLayer && isGrayPNG) {
+                                                // 旧版灰度蒙版PNG(灰度值=强度):
+                                                // 展开为RGB=0, A=强度
+                                                for (int y = 0; y < std::min(lh, canvasH); y++) {
+                                                    for (int x = 0; x < std::min(lw, canvasW); x++) {
+                                                        int srcIdx = y * lw + x;
+                                                        int dstIdx = (y + offY) * canvasW + (x + offX);
+                                                        if (dstIdx >= 0 && dstIdx < canvasW * canvasH) {
+                                                            uint8_t* d = &l->pixels[(size_t)dstIdx * 4];
+                                                            d[0]=0; d[1]=0; d[2]=0;
+                                                            d[3]=rgba[srcIdx * 4];
+                                                        }
+                                                    }
+                                                }
+                                            } else if (lw == canvasW && lh == canvasH) {
                                                 std::memcpy(l->pixels.data(), rgba, (size_t)lw*lh*4);
                                             } else {
                                                 // 图层尺寸≠画布尺寸(Krita等第三方工具):
@@ -2979,10 +3043,30 @@ bool editorImportLayers(const std::string& path) {
                 int dX0 = std::max(0, fl.offX), dY0 = std::max(0, fl.offY);
                 int dX1 = std::min(ctx.canvasW, fl.offX + fl.w);
                 int dY1 = std::min(ctx.canvasH, fl.offY + fl.h);
-                if (isMaskOrCurve && hasMask) {
-                    l->isMaskLayer = (fl.fccType == "mask");
-                    l->isCurveLayer = (fl.fccType == "curve" ||
-                                       fl.fccType == "curve-text");
+                if (fl.fccType == "mask") {
+                    // (#2750) 蒙版层=完整RGBA像素: 新版直接铺像素;
+                    // 旧版文件只有eraseMask → 展开为RGB=0,A=强度
+                    l->isMaskLayer = true;
+                    if (hasPix) {
+                        for (int y = dY0; y < dY1; y++) {
+                            memcpy(l->pixels.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4,
+                                   fl.rgba.data() + ((size_t)(y - fl.offY) * fl.w + (size_t)dX0) * 4,
+                                   (size_t)(dX1 - dX0) * 4);
+                        }
+                        l->texDirty = true;
+                    } else if (hasMask) {
+                        for (int y = dY0; y < dY1; y++)
+                            for (int x = dX0; x < dX1; x++) {
+                                int sIdx = (y - fl.offY) * fl.w + (x - fl.offX);
+                                int dIdx = y * ctx.canvasW + x;
+                                uint8_t m = fl.eraseMask[sIdx];
+                                uint8_t* d = &l->pixels[(size_t)dIdx * 4];
+                                d[0]=0; d[1]=0; d[2]=0; d[3]=m;
+                            }
+                        l->texDirty = true;
+                    }
+                } else if ((fl.fccType == "curve" || fl.fccType == "curve-text") && hasMask) {
+                    l->isCurveLayer = true;
                     l->isTextMask = (fl.fccType == "curve-text");
                     l->initEraseMask();
                     for (int y = dY0; y < dY1; y++)
@@ -3288,8 +3372,9 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     else if (l->isCurveLayer) out.fccType = "curve";
     else out.fccType = "normal";
 
-    bool isMaskOrCurve = (l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask();
-    if (isMaskOrCurve) {
+    // (#2750) 蒙版图层=完整RGBA像素(强度=alpha); eraseMask仅线框图层持久化
+    bool isCurveMask = l->isCurveLayer && l->hasEraseMask();
+    if (isCurveMask) {
         out.eraseMask = l->eraseMask;
     } else {
         if (l->pixels.size() >= (size_t)l->w * l->h * 4)
@@ -3432,9 +3517,10 @@ static bool editorSaveOpenRaster(const std::string& path) {
         if (!l) continue;
         int outLen = 0;
         unsigned char* pngData = nullptr;
-        // mask/curve图层: 将eraseMask转为RGBA (R=0,G=0,B=0,A=eraseMask值)
+        // 线框图层: 将eraseMask转为RGBA (R=0,G=0,B=0,A=eraseMask值)
         // 用RGBA而非灰度: 解码时stbi_load(4通道)直接得到正确的alpha=擦除强度
-        if ((l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask()) {
+        // (#2750) 蒙版图层=完整RGBA像素, 直接写pixels PNG
+        if (l->isCurveLayer && l->hasEraseMask()) {
             static thread_local std::vector<uint8_t> maskRGBA;
             maskRGBA.resize((size_t)l->w * l->h * 4);
             for (size_t mi = 0; mi < (size_t)l->w * l->h; mi++) {
@@ -4220,12 +4306,13 @@ void editorSaveToPathAsync(const std::string& path) {
         Layer* l = ctx.layers[i].get();
         if (!l) continue;
         LayerSnapshot ls;
-        ls.isMaskOrCurve = (l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask();
+        // (#2750) 蒙版层=完整RGBA像素直接快照; eraseMask快照仅线框图层
+        ls.isMaskOrCurve = l->isCurveLayer && l->hasEraseMask();
         ls.isMaskLayer = l->isMaskLayer;
         ls.isCurveLayer = l->isCurveLayer;
         ls.isTextMask = l->isTextMask;
         if (ls.isMaskOrCurve) {
-            // mask/curve层: 快照eraseMask
+            // curve层: 快照eraseMask
             ls.pixels.resize((size_t)l->w * l->h * 4);
             for (size_t mi = 0; mi < (size_t)l->w * l->h; mi++) {
                 ls.pixels[mi*4+0]=0; ls.pixels[mi*4+1]=0;
@@ -4719,28 +4806,6 @@ static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
     render::mat4Mul(mvp, ortho, tmp4);
 }
 
-// (#2744) 图层uv → 画布uv 仿射(蒙版棋盘pass用): 与 buildEditorLayerShowMVP 同
-// 变换口径(图层旋转/缩放/偏移, 画布像素=E坐标), 供shader在画布空间推棋盘格。
-// 画布像素: (u,v)→ (u-0.5,v-0.5)*[w*scaleX, h*scaleY] → R(rotation) → + 层中心。
-// aff = {a,b,c,d,e,f}: canvasU = a*u+b*v+c, canvasV = d*u+e*v+f
-static void buildLayerCanvasUvAffine(float aff[6], const Layer* l,
-                                     int canvasW, int canvasH) {
-    float lrad = l->rotation * 3.14159265358979f / 180.0f;
-    float lrc = cosf(lrad), lrs = sinf(lrad);
-    float ex = l->scaleX * (float)l->w;   // uv满跨度的画布像素宽
-    float ey = l->scaleY * (float)l->h;
-    float cx = l->offsetX + l->w * 0.5f;  // 层中心(画布像素)
-    float cy = l->offsetY + l->h * 0.5f;
-    float invW = (canvasW > 0) ? 1.f / (float)canvasW : 0.f;
-    float invH = (canvasH > 0) ? 1.f / (float)canvasH : 0.f;
-    aff[0] = lrc * ex * invW;                    // du→canvasU
-    aff[1] = -lrs * ey * invW;                   // dv→canvasU
-    aff[2] = (cx - 0.5f * lrc * ex + 0.5f * lrs * ey) * invW;   // 常数项
-    aff[3] = lrs * ex * invH;                    // du→canvasV
-    aff[4] = lrc * ey * invH;                    // dv→canvasV
-    aff[5] = (cy - 0.5f * lrs * ex - 0.5f * lrc * ey) * invH;
-}
-
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;
     if (!render::g_backend) return false;
@@ -4796,8 +4861,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     for (auto& l : ctx.layers) {
         if (!l || !l->visible) continue;
         if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
-        // mask图层也需要确保mask纹理上传
-        if (l->isMaskLayer && l->maskTexDirty && l->hasEraseMask()) {
+        // 线框图层确保mask纹理上传(#2750: 蒙版层内容=pixels纹理, 走texDirty)
+        if (l->isCurveLayer && l->maskTexDirty && l->hasEraseMask()) {
             l->uploadMaskTexture();
             ctx.markSceneDirtyFull();
         }
@@ -4947,32 +5012,22 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
                                            mvp, l->opacity, 0, 0, 0);
     }
 
-    // (#2744) 蒙版图层画布表示: 0.2不透明度棋盘格 × 蒙版不透明区
-    // 蒙版层自身无像素内容(仅限制编辑范围) → 纯GPU棋盘pass画出其覆盖范围,
-    // 让用户直观看到蒙版形状。绘制在全部图层合成之后: 范围指示若被上层图层
-    // 遮挡即失去意义(蒙版层不再有合成语义, 层序对显示无其他影响)。
-    bool checkerPending = false;   // PS未就绪(后台编译中): 保持场景脏, 就绪帧补画
+    // (#2750-3) 蒙版图层画布表示: 直接显示蒙版层完整RGBA像素, 仅透明通道×0.3
+    // (蒙版层=完整像素图层+标记, mesh PS=直通alpha×uAlpha预乘输出)
+    // 绘制在全部图层合成之后: 范围指示若被上层图层遮挡即失去意义
+    // (蒙版层不参与像素合成, 层序对显示无其他影响)
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
         if (!l || !l->isMaskLayer || !l->visible || l->opacity <= 0.f) continue;
-        if (!l->hasEraseMask()) continue;
-        if (!l->maskTexHandle || l->maskTexDirty) l->uploadMaskTexture();
-        if (!l->maskTexHandle) continue;
+        if (l->pixels.empty()) continue;
+        if (!l->texHandle || l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
+        if (!l->texHandle) continue;
         render::Mat4 maskMvp;
         buildEditorLayerShowMVP(maskMvp, l.get(), ctx.canvasW, ctx.canvasH, fboW, fboH,
                                edScale, v.rotation, v.offsetX, v.offsetY);
-        // 棋盘格由shader在画布空间推算(图层uv→画布uv仿射), 密度=画布宽/8与
-        // 画布高/8 — 与②画布透明区背景棋盘同格尺寸同相位(跨层边界也对齐)
-        float canvasUvAff[6];
-        buildLayerCanvasUvAffine(canvasUvAff, l.get(), ctx.canvasW, ctx.canvasH);
-        if (!render::g_backend->maskCheckerPass(mesh, (render::TexHandle)l->maskTexHandle,
-                                               maskMvp, canvasUvAff,
-                                               (float)ctx.canvasW / 8.0f,
-                                               (float)ctx.canvasH / 8.0f,
-                                               0.2f * l->opacity))
-            checkerPending = true;
+        render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
+                                      maskMvp, 0.3f * l->opacity, 0, 0, 0);
     }
-    if (checkerPending) ctx.markSceneDirtyFull();   // 下帧重试(编译完成即上屏)
 
     // 恢复渲染目标到backbuffer (pass A结束)
     if (!fullRedraw) render::g_backend->setScissorRect(0, 0, 0, 0);

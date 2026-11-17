@@ -823,10 +823,21 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.w = lw; info.h = lh;
         info.isGraySource = (srcCh > 0 && srcCh <= 2);
 
-        bool isMaskOrCurve = (info.fccType == "mask" || info.fccType == "curve" ||
-                              info.fccType == "curve-text");
-        if (isMaskOrCurve) {
-            // eraseMask: RGBA→alpha(灰度mask文件取R通道)
+        bool isMaskL = (info.fccType == "mask");
+        bool isCurveL = (info.fccType == "curve" || info.fccType == "curve-text");
+        if (isMaskL) {
+            // (#2750) 蒙版层=完整RGBA像素: rgba原样保留(直通alpha=强度);
+            // 旧版灰度mask文件: 灰度值=强度 → 展开RGB=0/A=R
+            if (info.isGraySource) {
+                for (size_t i = 0; i < (size_t)lw * lh; i++) {
+                    uint8_t g = rgba[i * 4];
+                    rgba[i * 4 + 0] = 0; rgba[i * 4 + 1] = 0;
+                    rgba[i * 4 + 2] = 0; rgba[i * 4 + 3] = g;
+                }
+            }
+            info.rgba = std::move(rgba);
+        } else if (isCurveL) {
+            // 线框层: eraseMask = RGBA→alpha(灰度mask文件取R通道)
             info.eraseMask.assign((size_t)lw * lh, 0);
             int chan = info.isGraySource ? 0 : 3;
             for (size_t i = 0; i < (size_t)lw * lh; i++)
@@ -841,7 +852,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         // top-down顺序而错误反转图层顺序 (bottom-up规范)
         if ((lw != outDoc.canvasW || lh != outDoc.canvasH)) {
             int cw = outDoc.canvasW, ch = outDoc.canvasH;
-            if (isMaskOrCurve) {
+            if (isCurveL) {
                 std::vector<uint8_t> full((size_t)cw * ch, 0);
                 int dX0 = std::max(0, info.offX), dY0 = std::max(0, info.offY);
                 int dX1 = std::min(cw, info.offX + lw), dY1 = std::min(ch, info.offY + lh);
@@ -1094,10 +1105,12 @@ void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
                 ^ linkFp;   // (#2749) 范围链接变化须触发GPU重算
         }
         // (#2749) 线框/蒙版层几何与反相纳入指纹(链接并集范围随之变化)
+        // (#2750) 蒙版层内容=rgba(直通alpha=强度); 线框层内容=eraseMask
         if (r.fccType == "mask" || r.fccType == "curve" || r.fccType == "curve-text") {
+            size_t contentSz = (r.fccType == "mask") ? r.rgba.size() : r.eraseMask.size();
             fp ^= (uint64_t)r.layerId * 104729ull
                 ^ (uint64_t)(r.offX * 131071 + r.offY * 7919)
-                ^ (uint64_t)r.eraseMask.size() * 65521ull
+                ^ (uint64_t)contentSz * 65521ull
                 ^ (r.inverted ? 0x9e3779b97f4a7c15ull : 0ull);
             fp *= 1099511628211ull;
         }
@@ -1376,11 +1389,12 @@ bool buildFcpEntries(int canvasW, int canvasH,
             // 不在序列中(尺寸不一致): 落到下方单独编码路径
         }
 
-        // mask/curve 层数据 = RGBA(0,0,0,eraseMask)
+        // 线框层(curve/curve-text)数据 = RGBA(0,0,0,eraseMask);
+        // (#2750) 蒙版层(mask)=完整RGBA像素(直通alpha=强度), 直接编码l.rgba
         std::vector<uint8_t> pixBuf;
         const uint8_t* pix = nullptr;
-        bool isMaskOrCurve = (l.fccType == "mask" || l.fccType == "curve" || l.fccType == "curve-text");
-        if (isMaskOrCurve) {
+        bool isCurveData = (l.fccType == "curve" || l.fccType == "curve-text");
+        if (isCurveData) {
             pixBuf.resize((size_t)l.w * l.h * 4);
             for (size_t mi = 0; mi < (size_t)l.w * l.h; mi++) {
                 pixBuf[mi * 4 + 0] = 0;

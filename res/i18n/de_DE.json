@@ -1081,7 +1081,6 @@
     "橡皮": "Radiergummi",
     "橡皮擦": "Radiergummi",
     "橡皮擦mask": "Radiermaske",
-    "橡皮擦合并": "Radier zusammenführen",
     "水平翻转": "Horizontal spiegeln",
     "水平翻转##EdFlipCanvas": "Horizontal spiegeln##EdFlipCanvas",
     "水平翻转##EdFlipLayer": "Horizontal spiegeln##EdFlipLayer",
@@ -1872,6 +1871,9 @@
     "上移": "Nach oben",
     "下移": "Nach unten",
     "全部合并": "Alle zusammenführen",
-    "转换为蒙版": "In Maske umwandeln"
+    "转换为蒙版": "In Maske umwandeln",
+    "转换为图片": "In Bild umwandeln",
+    "已关联图层%s，无法转换": "Mit Ebene %s verknüpft, Umwandlung nicht möglich",
+    "蒙版合并": "Maskenzusammenführung"
   }
 }

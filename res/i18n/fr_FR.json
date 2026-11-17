@@ -1083,7 +1083,6 @@
     "橡皮": "Gomme",
     "橡皮擦": "Gomme",
     "橡皮擦mask": "Masque gomme",
-    "橡皮擦合并": "Fusion gomme",
     "水平翻转": "Miroir horizontal",
     "水平翻转##EdFlipCanvas": "Miroir horizontal##EdFlipCanvas",
     "水平翻转##EdFlipLayer": "Miroir horizontal##EdFlipLayer",
@@ -1872,6 +1871,9 @@
     "上移": "Monter",
     "下移": "Descendre",
     "全部合并": "Tout fusionner",
-    "转换为蒙版": "Convertir en masque"
+    "转换为蒙版": "Convertir en masque",
+    "转换为图片": "Convertir en image",
+    "已关联图层%s，无法转换": "Liée à la couche %s, conversion impossible",
+    "蒙版合并": "Fusion de masques"
   }
 }

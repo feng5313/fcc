@@ -874,6 +874,8 @@ static void buildMaskSampleMVP(render::Mat4& mvp, const Layer* l,
 
 // (#2749) 显式线框/蒙版图层集的并集RT: 逐层maskUnionPass(MAX)累积进R8画布空间RT。
 // curve层inverted取反; 变换感知完整仿射(见buildMaskSampleMVP)。
+// (#2750) 蒙版层内容=完整RGBA像素(texHandle): maskUnionPass采样RGBA自动取A=强度;
+// 线框层内容=eraseMask纹理(A=强度)。
 // 空集合/无有效蒙版=INVALID_TEX(不限制范围); 调用方负责destroyTexture。
 render::TexHandle buildMaskUnionRT(EditorContext& ctx, const std::vector<Layer*>& layers) {
     auto* B = render::g_backend;
@@ -881,30 +883,46 @@ render::TexHandle buildMaskUnionRT(EditorContext& ctx, const std::vector<Layer*>
     render::TexHandle clipRT = render::INVALID_TEX;
     for (Layer* l : layers) {
         if (!l || !(l->isMaskLayer || l->isCurveLayer)) continue;
-        if (!l->hasEraseMask() || l->w <= 0 || l->h <= 0) continue;
-        if (!l->maskTexHandle || l->maskTexDirty) l->uploadMaskTexture();
-        if (!l->maskTexHandle) continue;
+        render::TexHandle srcTex = render::INVALID_TEX;
+        bool invert = false;
+        if (l->isMaskLayer) {
+            if (l->pixels.empty() || l->w <= 0 || l->h <= 0) continue;
+            if (!l->texHandle || l->texDirty) l->uploadTexture();
+            srcTex = (render::TexHandle)l->texHandle;   // RGBA采样取A=强度
+        } else {
+            if (!l->hasEraseMask() || l->w <= 0 || l->h <= 0) continue;
+            if (!l->maskTexHandle || l->maskTexDirty) l->uploadMaskTexture();
+            srcTex = (render::TexHandle)l->maskTexHandle;
+            invert = l->inverted;
+        }
+        if (!srcTex) continue;
         if (clipRT == render::INVALID_TEX) {
             clipRT = B->createMaskTexture(ctx.canvasW, ctx.canvasH);
             if (clipRT == render::INVALID_TEX) return render::INVALID_TEX;
         }
         render::Mat4 mvp;
         buildMaskSampleMVP(mvp, l, ctx.canvasW, ctx.canvasH);
-        B->maskUnionPass(clipRT, (render::TexHandle)l->maskTexHandle,
-                         l->isCurveLayer && l->inverted, &mvp);
+        B->maskUnionPass(clipRT, srcTex, invert, &mvp);
     }
     return clipRT;
 }
 
-// 范围蒙版并集RT: 选中mask/curve图层eraseMask(蒙版纹理A=强度)逐层
-// maskUnionPass(MAX)累积进R8画布空间RT(255=生效)。curve层inverted取反
+// 范围蒙版并集RT: 选中mask/curve图层(蒙版=像素alpha/线框=eraseMask, A=强度)
+// 逐层maskUnionPass(MAX)累积进R8画布空间RT(255=生效)。curve层inverted取反
 // (与编辑选区重建语义一致)。语义修正: 变换感知完整仿射(见buildMaskSampleMVP)。
-render::TexHandle buildRangeMaskRT(EditorContext& ctx) {
+// curveOnly(#2750-4): 蒙版层作为画笔编辑目标时, 范围限制仅来自选中的线框图层。
+render::TexHandle buildRangeMaskRT(EditorContext& ctx, bool curveOnly) {
     std::vector<Layer*> maskLayers;
     for (int i : ctx.getSelectedIndices()) {
         if (i < 0 || i >= (int)ctx.layers.size()) continue;
         Layer* l = ctx.layers[i].get();
-        if (l && (l->isMaskLayer || l->isCurveLayer)) maskLayers.push_back(l);
+        if (!l) continue;
+        if (curveOnly) {
+            if (!l->isCurveLayer) continue;   // 蒙版绘制模式: 仅线框限制范围
+        } else if (!(l->isMaskLayer || l->isCurveLayer)) {
+            continue;
+        }
+        maskLayers.push_back(l);
     }
     return buildMaskUnionRT(ctx, maskLayers);
 }
@@ -912,10 +930,10 @@ render::TexHandle buildRangeMaskRT(EditorContext& ctx) {
 // 画布空间有效裁剪RT = 选区 ∩ 范围蒙版; R8单通道画布空间(255=生效)。
 // 交集 = 1 - max(1-range, 1-sel) 三pass(MAX+取反组合, CPU零逐像素)。
 // INVALID_TEX=无限制(全画布); 调用方负责destroyTexture。
-render::TexHandle buildCanvasClipRT(EditorContext& ctx) {
+render::TexHandle buildCanvasClipRT(EditorContext& ctx, bool curveOnly) {
     auto* B = render::g_backend;
     if (!B) return render::INVALID_TEX;
-    render::TexHandle rangeRT = buildRangeMaskRT(ctx);
+    render::TexHandle rangeRT = buildRangeMaskRT(ctx, curveOnly);
     bool hasSel = ctx.selection.hasSelection() &&
                   (int)ctx.selection.mask.size() == ctx.canvasW * ctx.canvasH;
     if (rangeRT == render::INVALID_TEX && !hasSel) return render::INVALID_TEX;
@@ -1039,6 +1057,7 @@ render::TexHandle buildAdjustMaskRT(EditorContext& ctx, const EditorAdjustData& 
 
 // (#2749 看图侧) 缓存原始数据版并集: eraseMask(1字节/像素)展开成RGBA(A=强度)
 // 暂存纹理, 逐层 maskUnionPass(MAX) 累积进R8画布空间RT; curve层 inverted取反。
+// (#2750) rgba=蒙版层完整RGBA像素(直通alpha=强度): 暂存纹理直传(采样自动取A)。
 // 缓存图层只有 offset(无 scale/rotation) — 用轻量 Layer 替身走同一仿射数学。
 render::TexHandle buildMaskUnionRTFromData(int canvasW, int canvasH,
                                            const std::vector<MaskRefData>& refs) {
@@ -1047,20 +1066,29 @@ render::TexHandle buildMaskUnionRTFromData(int canvasW, int canvasH,
     render::TexHandle out = render::INVALID_TEX;
     static thread_local std::vector<uint8_t> rgbaBuf;
     for (const auto& r : refs) {
-        if (!r.mask || r.w <= 0 || r.h <= 0) continue;
-        if ((size_t)r.w * r.h != r.mask->size()) continue;
+        const bool useRgba = r.rgba && (size_t)r.w * r.h * 4 == r.rgba->size();
+        if (!useRgba && (!r.mask || r.w <= 0 || r.h <= 0)) continue;
+        if (!useRgba && (size_t)r.w * r.h != r.mask->size()) continue;
         if (out == render::INVALID_TEX) {
             out = B->createMaskTexture(canvasW, canvasH);
             if (out == render::INVALID_TEX) return render::INVALID_TEX;
         }
-        rgbaBuf.resize((size_t)r.w * r.h * 4);
-        for (size_t i = 0; i < (size_t)r.w * r.h; i++) {
-            rgbaBuf[i*4+0] = 0; rgbaBuf[i*4+1] = 0; rgbaBuf[i*4+2] = 0;
-            rgbaBuf[i*4+3] = (*r.mask)[i];
+        render::TexHandle mt = render::INVALID_TEX;
+        if (useRgba) {
+            mt = B->createStagingTexture(r.w, r.h);
+            if (mt != render::INVALID_TEX)
+                B->updateTextureData(mt, r.rgba->data(), r.w, r.h);
+        } else {
+            rgbaBuf.resize((size_t)r.w * r.h * 4);
+            for (size_t i = 0; i < (size_t)r.w * r.h; i++) {
+                rgbaBuf[i*4+0] = 0; rgbaBuf[i*4+1] = 0; rgbaBuf[i*4+2] = 0;
+                rgbaBuf[i*4+3] = (*r.mask)[i];
+            }
+            mt = B->createStagingTexture(r.w, r.h);
+            if (mt != render::INVALID_TEX)
+                B->updateTextureData(mt, rgbaBuf.data(), r.w, r.h);
         }
-        render::TexHandle mt = B->createStagingTexture(r.w, r.h);
         if (mt == render::INVALID_TEX) continue;
-        B->updateTextureData(mt, rgbaBuf.data(), r.w, r.h);
         Layer stand;
         stand.w = r.w; stand.h = r.h;
         stand.offsetX = (float)r.offX; stand.offsetY = (float)r.offY;

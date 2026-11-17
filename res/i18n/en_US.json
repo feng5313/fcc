@@ -1089,7 +1089,6 @@
     "橡皮": "Eraser",
     "橡皮擦": "Eraser",
     "橡皮擦mask": "Eraser Mask",
-    "橡皮擦合并": "Eraser Merge",
     "水平翻转": "Flip Horizontal",
     "水平翻转##EdFlipCanvas": "Flip Horizontal##EdFlipCanvas",
     "水平翻转##EdFlipLayer": "Flip Horizontal##EdFlipLayer",
@@ -1924,6 +1923,9 @@
     "上移": "Move Up",
     "下移": "Move Down",
     "全部合并": "Merge All",
-    "转换为蒙版": "Convert to Mask"
+    "转换为蒙版": "Convert to Mask",
+    "转换为图片": "Convert to Image",
+    "已关联图层%s，无法转换": "Linked to layer %s, cannot convert",
+    "蒙版合并": "Mask Merge"
   }
 }

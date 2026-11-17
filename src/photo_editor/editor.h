@@ -141,13 +141,14 @@ struct EditorAdjustData {
 struct Layer {
     std::string name;
     int w = 0, h = 0;
-    std::vector<uint8_t> pixels;   // RGBA8
-    std::vector<uint8_t> eraseMask; // 擦除mask (255=已擦除, 0=未擦除)
+    std::vector<uint8_t> pixels;   // RGBA8 (蒙版图层: 完整像素, alpha=蒙版强度#2750)
+    std::vector<uint8_t> eraseMask; // 擦除mask (255=已擦除, 0=未擦除; 线框图层=覆盖强度)
     uint32_t texHandle = 0;        // render::TexHandle (像素纹理)
-    uint32_t maskTexHandle = 0;    // render::TexHandle (eraseMask纹理, GPU擦除用)
+    uint32_t maskTexHandle = 0;    // render::TexHandle (eraseMask纹理, 仅线框图层使用)
     bool texDirty = true;
-    // (#2749) 蒙版内容代数: uploadMaskTexture 发现 maskTexDirty 时递增 —
-    // 关联此层的调色范围(线框/蒙版并集)随之变化, editorPreRenderAdjust 据此实时重渲
+    // (#2749/#2750) 蒙版内容代数: 线框层=uploadMaskTexture递增; 蒙版层=像素纹理
+    // 上传/直接涂改时递增 — 关联此层的调色范围(线框/蒙版并集)随之变化,
+    // editorPreRenderAdjust 据此实时重渲
     uint32_t maskRev = 0;
     // 每图层调光调色/滤镜/美颜参数 (需求#2734-6, GPU实时+应用烘焙)
     EditorAdjustData adjust;
@@ -173,8 +174,10 @@ struct Layer {
     float offsetX = 0, offsetY = 0;
     float rotation = 0;  // 旋转角度(度), 顺时针
     float scaleX = 1.0f, scaleY = 1.0f;  // 图层缩放
-    bool isMaskLayer = false;      // mask图层: 对所有下方图层起效(包含原图)
-    bool isCurveLayer = false;     // 贝塞尔曲线图层: 可见时作为有效mask
+    bool isMaskLayer = false;      // (#2750) 蒙版图层: 完整RGBA像素图层+本标记,
+                                   // 强度=alpha; 可双向转换("转换为蒙版/图片")、
+                                   // 画笔/橡皮直接涂改; 仅限制编辑范围, 不参与像素合成
+    bool isCurveLayer = false;     // 贝塞尔曲线图层(线框): eraseMask=覆盖强度, 可见时作为有效mask
     bool isTextMask = false;       // 文字mask图层(也是curve图层): isCurveLayer+isTextMask 标记来源为文字
     bool inverted = false;         // 反选(仅curve/文字mask图层): mask取反(255-mask)
     bool locked = false;           // 锁定(仅普通/mask图层): 不可合并/删除/橡皮穿透
@@ -400,6 +403,9 @@ struct EditorContext {
 
     // 绘制目标集: 选中且未锁定且可见的像素图层(栈序自底向上), 不自动新建图层 (需求#2734-4/5)
     std::vector<Layer*> collectPaintTargets();
+    // 画笔/橡皮目标集 (#2750-4): 无选中未锁定像素图层时回退到蒙版图层
+    // (蒙版层内容=完整RGBA像素, 像编辑像素层一样直接涂改); 调色/滤镜/美颜UI不走此路径
+    std::vector<Layer*> collectBrushTargets();
     // 只读目标集: 选中的所有像素图层(含锁定/隐藏, 复制不改像素) (需求#2734-9)
     std::vector<Layer*> collectSelectedPixelLayers();
     // 范围蒙版(#2740 GPU化): 并集RT由editor_paint.cpp buildRangeMaskRT生成

@@ -456,8 +456,9 @@ render::TexHandle getSelectionTexture() {
 // CPU路径用: 有效作用Selection = 当前选区 ∩ 范围(无范围时即当前选区)
 // (#2740) 纯GPU: buildCanvasClipRT(R8交集RT)→单次回读→memcpy落地(持久层
 // 数据整理); CPU零逐像素min。无范围=直接返回当前选区(原逻辑)。
-static Selection buildClipSelection(EditorContext& ctx) {
-    render::TexHandle clipRT = buildCanvasClipRT(ctx);
+// curveOnly(#2750-4): 范围仅来自选中线框图层(蒙版层为编辑目标时)。
+static Selection buildClipSelection(EditorContext& ctx, bool curveOnly = false) {
+    render::TexHandle clipRT = buildCanvasClipRT(ctx, curveOnly);
     if (clipRT == render::INVALID_TEX) return ctx.selection;
     auto* B = render::g_backend;
     Selection out;
@@ -478,14 +479,15 @@ static Selection buildClipSelection(EditorContext& ctx) {
 // dst=RGBA仅写A) — paintDabs/paintGradient的selTex采样约定RGBA取.a
 // (brush_ps.hlsl), R8直喂.a恒=1会失效; CPU零逐像素交集。
 static render::TexHandle s_rangeClipTex = render::INVALID_TEX;
-static render::TexHandle getRangeClipTexture(EditorContext& ctx) {
+// curveOnly(#2750-4): 蒙版层为画笔编辑目标时范围限制仅来自选中线框图层
+static render::TexHandle getRangeClipTexture(EditorContext& ctx, bool curveOnly = false) {
     if (!render::g_backend || ctx.canvasW <= 0 || ctx.canvasH <= 0)
         return render::INVALID_TEX;
     if (s_rangeClipTex != render::INVALID_TEX) {
         render::g_backend->destroyTexture(s_rangeClipTex);
         s_rangeClipTex = render::INVALID_TEX;
     }
-    render::TexHandle clipRT = buildCanvasClipRT(ctx);
+    render::TexHandle clipRT = buildCanvasClipRT(ctx, curveOnly);
     if (clipRT == render::INVALID_TEX) return getSelectionTexture();   // 无范围=纯选区
     // R8→RGBA(A=强度): 全0底+maskUnionPass写A(自动取.r)
     render::TexHandle rgba = render::g_backend->createStagingTexture(ctx.canvasW, ctx.canvasH);
@@ -579,7 +581,9 @@ static void paintDabsToLayer(Layer* l, const std::vector<float>& dabX,
                              const uint8_t color[4], bool eraser, int shape,
                              render::TexHandle selTex) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0 || dabX.empty()) return;
-    bool isMask = l->isMaskLayer || l->isCurveLayer;
+    // (#2750-4) 蒙版图层=完整RGBA像素: 画笔/橡皮与普通图层完全同路径
+    // (画笔写RGB+A, 橡皮减A=减强度); 仅线框图层走eraseMask蒙版纹理路径
+    bool isMask = l->isCurveLayer;
     // 确保图层纹理存在(首次绘制时创建)
     render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
     if (!tex) {
@@ -599,11 +603,11 @@ static void paintDabsToLayer(Layer* l, const std::vector<float>& dabX,
     // GPU: 进入RT → 绘制所有dab → 退出RT
     render::g_backend->beginPaintTarget(tex);
     float r = color[0] / 255.f, g = color[1] / 255.f, b = color[2] / 255.f;
-    // 对mask图层: 用paint模式(0)在mask上画擦除强度
-    // 对普通图层: 画笔用paint(0), Ctrl擦除用erase(1)
+    // 对线框图层: 用paint模式(0)在mask上画擦除强度
+    // 对普通/蒙版图层: 画笔用paint(0), 橡皮用erase(1)
     int blendMode = isMask ? 0 : (eraser ? 1 : 0);
     // 颜色通道过滤: 只写勾选通道(RenderTargetWriteMask)
-    // mask图层是纯A操作(擦除强度): 只响应A通道勾选, 不做亮度转换(RGB勾选对mask无意义)
+    // 线框图层是纯A操作(擦除强度): 只响应A通道勾选, 不做亮度转换(RGB勾选对mask无意义)
     int cmask = editorCtx().channelMask();
     if (isMask) cmask = (cmask & 8) ? 0xF : 0;
     render::g_backend->paintDabs(lx.data(), ly.data(), (int)lx.size(),
@@ -612,7 +616,11 @@ static void paintDabsToLayer(Layer* l, const std::vector<float>& dabX,
                                  cmask);
     render::g_backend->endPaintTarget();
     if (isMask) l->maskTexDirty = false;
-    else l->texDirty = false;
+    else {
+        l->texDirty = false;
+        // (#2750-5) 蒙版层内容(GPU纹理)变化 → 调色范围消费方实时重渲信号
+        if (l->isMaskLayer) ++l->maskRev;
+    }
 }
 
 // 多图层GPU绘制一段笔迹(需求#2734-4/5): 同一dab序列绘制到所有目标图层
@@ -784,7 +792,8 @@ static bool strokeGroupDrained(uint64_t group) {
 
 static void gpuPaintEnd(Layer* l, bool eraser, uint64_t group = 0) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
-    bool isMask = l->isMaskLayer || l->isCurveLayer;
+    // (#2750-4) 蒙版层与普通层同路径回读pixels; 仅线框层走eraseMask
+    bool isMask = l->isCurveLayer;
     render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
     if (!tex) return;
     // 回读区域 = 本笔画dab包围盒(画布空间→图层本地空间, clamp到层边界); 无效则全量回退
@@ -935,7 +944,7 @@ static bool gpuGradient(Layer* l, float x0, float y0, float x1, float y1,
                         const uint8_t c1[4], const uint8_t c2[4], int type,
                         render::TexHandle selTex = render::INVALID_TEX, uint64_t group = 0) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return false;
-    if (l->isMaskLayer || l->isCurveLayer) return false;   // mask层语义走CPU
+    if (l->isCurveLayer) return false;   // 线框层语义走CPU (#2750: 蒙版层=像素同GPU路径)
     render::TexHandle tex = (render::TexHandle)l->texHandle;
     if (!tex) {
         l->uploadTexture();
@@ -4834,9 +4843,9 @@ static void renderRightPanel(){
             // 动画帧点击已由延迟点击机制统一处理 (见 release 分发, kind=3)
         }
         if(layer->texDirty)layer->uploadTexture();
-        // mask/curve图层用mask纹理显示缩略图
+        // (#2750) 蒙版层缩略图=完整RGBA像素纹理; 仅线框图层用mask纹理
         uint32_t thumbTex = layer->texHandle;
-        if(!thumbTex && (layer->isMaskLayer || layer->isCurveLayer))
+        if(!thumbTex && layer->isCurveLayer)
             thumbTex = layer->maskTexHandle;
         ImTextureID tid=toImTex(thumbTex);
         bool isDark=false;
@@ -4952,28 +4961,37 @@ static void renderRightPanel(){
                 pushHistorySnapshot();
             }
             // ── 像素图层专属: 转换为蒙版 (需求#2734-8) ──
-            // 像素alpha → eraseMask遮罩, 不透明部分成为对下方图层的擦除范围
-            // (#2740) 纯GPU: alphaToMaskPass提取层纹理alpha进R8蒙版RT →
-            // readbackTexture(R8)单次回读落地eraseMask(undo/保存持久层),
-            // CPU零逐像素alpha搬运
+            // (#2750-1) 纯标记化: 蒙版层=完整RGBA像素图层+isMaskLayer标记,
+            // 像素原样保留(强度=alpha), 双向转换无损; 不再提取eraseMask
             if(!ml->isMaskLayer&&!ml->isCurveLayer&&ImGui::MenuItem(_("转换为蒙版"))){
-                auto* B=render::g_backend;
-                if(B&&ml->w>0&&ml->h>0){
-                    if(!ml->texHandle||ml->texDirty) ml->uploadTexture();
-                    render::TexHandle src=(render::TexHandle)ml->texHandle;
-                    render::TexHandle maskRT=B->createMaskTexture(ml->w,ml->h);
-                    if(src&&maskRT){
-                        B->alphaToMaskPass(src,maskRT);
-                        ml->initEraseMask();
-                        B->readbackTexture(maskRT,ml->eraseMask.data(),0,0,ml->w,ml->h);
-                        ml->isMaskLayer=true;
-                        ml->isTextMask=false;
-                        ml->markMaskDirtyRect(0,0,ml->w-1,ml->h-1);
-                        ml->maskTexDirty=true;   // 下次uploadMaskTexture从eraseMask上传
-                        ctx.markDirty();
-                        pushHistorySnapshot();
+                ml->isMaskLayer=true;
+                ml->isTextMask=false;
+                ml->maskTexDirty=false;             // 蒙版层不使用eraseMask纹理
+                ml->markDirtyRect(0,0,ml->w-1,ml->h-1);   // texDirty→pixels上传texHandle
+                ctx.markDirty();
+                pushHistorySnapshot();
+            }
+            // ── 蒙版图层专属: 转换为图片 (需求#2750-2) ──
+            // 去除蒙版标记变回像素图层; 被调色(maskLinks)关联时拒绝转换
+            if(ml->isMaskLayer&&!ml->isCurveLayer&&ImGui::MenuItem(_("转换为图片"))){
+                const Layer* linker=nullptr;
+                for(auto&l2:ctx.layers){
+                    if(!l2||l2.get()==ml||l2->adjust.isDefault()||!l2->adjust.hasLinks())continue;
+                    for(uint32_t hid:l2->adjust.maskLinks){
+                        if(hid==ml->histId){linker=l2.get();break;}
                     }
-                    if(maskRT)B->destroyTexture(maskRT);
+                    if(linker)break;
+                }
+                if(linker){
+                    char tmsg[256];
+                    snprintf(tmsg,sizeof(tmsg),_("已关联图层%s，无法转换"),
+                             linker->name.c_str());
+                    g_viewer.showToast(tmsg);
+                }else{
+                    ml->isMaskLayer=false;
+                    ml->markDirtyRect(0,0,ml->w-1,ml->h-1);
+                    ctx.markDirty();
+                    pushHistorySnapshot();
                 }
             }
         }
@@ -5805,13 +5823,17 @@ static void handleCanvasInteraction(){
         float hardness = eraser ? ctx.eraser.hardness : ctx.brush.hardness;
         int brushShape = (int)(eraser ? ctx.eraser.shape : ctx.brush.shape);
         // 多图层直接绘制(需求#2734-4): 作用于选中且未锁定的所有像素图层, 不自动新建图层
-        // 选中图层中含线框/蒙版图层时, 笔迹限制在其并集(不透明部分)内
+        // (#2750-4) 无选中未锁定像素图层时回退到蒙版图层(直接涂改其RGBA像素);
+        // 蒙版为编辑目标时范围限制仅来自选中线框图层, 选中蒙版/线框图层并集
+        // 限制像素图层的笔迹范围(不透明部分内)
         if(lDown&&inCanvas){
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                s_paint.gpuLayers=ctx.collectPaintTargets();
+                s_paint.gpuLayers=ctx.collectBrushTargets();
                 for(Layer*tl:s_paint.gpuLayers)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                s_paint.clipTex=getRangeClipTexture(ctx);   // (#2740) GPU范围蒙版
+                // 蒙版层编辑模式: 范围限制仅线框图层(目标蒙版自身不参与限制)
+                bool maskMode=!s_paint.gpuLayers.empty()&&s_paint.gpuLayers[0]->isMaskLayer;
+                s_paint.clipTex=getRangeClipTexture(ctx, maskMode);   // (#2740) GPU范围蒙版
                 s_paint.group=++s_strokeGroupCtr;
                 s_paint.gpuActive=!s_paint.gpuLayers.empty();   // 无目标=空笔画(不做任何事)
                 s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
@@ -5851,13 +5873,15 @@ static void handleCanvasInteraction(){
         float hardness=ctx.eraser.hardness;
         int brushShape=(int)ctx.eraser.shape;
         // 多图层直接擦除(需求#2734-5): 直接作用于选中且未锁定的所有像素图层
-        // 选中图层中含线框/蒙版图层时, 擦除限制在其并集(不透明部分)内
+        // (#2750-4) 无选中未锁定像素图层时回退到蒙版图层(橡皮减其alpha=减强度);
+        // 蒙版为编辑目标时范围限制仅来自选中线框图层
         if(lDown&&inCanvas){
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                s_paint.gpuLayers=ctx.collectPaintTargets();
+                s_paint.gpuLayers=ctx.collectBrushTargets();
                 for(Layer*tl:s_paint.gpuLayers)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                s_paint.clipTex=getRangeClipTexture(ctx);   // (#2740) GPU范围蒙版
+                bool maskMode=!s_paint.gpuLayers.empty()&&s_paint.gpuLayers[0]->isMaskLayer;
+                s_paint.clipTex=getRangeClipTexture(ctx, maskMode);   // (#2740) GPU范围蒙版
                 s_paint.group=++s_strokeGroupCtr;
                 s_paint.gpuActive=!s_paint.gpuLayers.empty();
                 s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
@@ -6479,7 +6503,10 @@ void editorPreRenderAdjust(){
                 s = (s ^ b) * 1099511628211ull;
             };
             for (Layer* ml : ctx.resolveAdjustMaskLayers(a)) {
-                if (ml->maskTexDirty) ml->uploadMaskTexture();   // 消费最新内容, 代数即时
+                // 消费最新内容, 代数即时 (#2750: 蒙版层内容=RGBA像素纹理;
+                // 线框层内容=eraseMask蒙版纹理)
+                if (ml->isMaskLayer) { if (ml->texDirty) ml->uploadTexture(); }
+                else if (ml->maskTexDirty) ml->uploadMaskTexture();
                 uint64_t s = (uint64_t)ml->histId * 0x9E3779B97F4A7C15ull;
                 hashf(s, ml->offsetX); hashf(s, ml->offsetY);
                 hashf(s, ml->scaleX); hashf(s, ml->scaleY);
@@ -6885,10 +6912,12 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
         targets.push_back(el);
         selTex = getSelectionTexture();
     } else {
-        targets = ctx.collectPaintTargets();
+        // (#2750-4) 自动目标同鼠标绘画: 像素图层优先, 无则蒙版图层(直接涂改像素)
+        targets = ctx.collectBrushTargets();
         if (targets.empty()) return -1;
         for (Layer* tl : targets) bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-        selTex = getRangeClipTexture(ctx);   // (#2740) GPU范围蒙版
+        bool maskMode = targets[0]->isMaskLayer;
+        selTex = getRangeClipTexture(ctx, maskMode);   // (#2740) GPU范围蒙版(蒙版模式仅线框限制)
     }
 
     float radius = p.size * 0.5f;

@@ -1082,7 +1082,6 @@
     "橡皮": "Borrador",
     "橡皮擦": "Borrador",
     "橡皮擦mask": "Máscara borrador",
-    "橡皮擦合并": "Borrador combinar",
     "水平翻转": "Voltear horizontal",
     "水平翻转##EdFlipCanvas": "Voltear horizontal##EdFlipCanvas",
     "水平翻转##EdFlipLayer": "Voltear horizontal##EdFlipLayer",
@@ -1872,6 +1871,9 @@
     "上移": "Subir",
     "下移": "Bajar",
     "全部合并": "Combinar todo",
-    "转换为蒙版": "Convertir en máscara"
+    "转换为蒙版": "Convertir en máscara",
+    "转换为图片": "Convertir en imagen",
+    "已关联图层%s，无法转换": "Vinculada a la capa %s, no se puede convertir",
+    "蒙版合并": "Fusión de máscaras"
   }
 }

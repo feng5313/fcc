@@ -68,7 +68,7 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip);
 // 作用范围=可见范围; 旧CPU版仅offset平铺, 图层带scale/rotation时与显示
 // 不一致属原实现缺陷)。curve层inverted取反。返回INVALID_TEX=无范围;
 // 调用方负责destroyTexture。
-render::TexHandle buildRangeMaskRT(EditorContext& ctx);
+render::TexHandle buildRangeMaskRT(EditorContext& ctx, bool curveOnly = false);
 // (#2749) 显式线框/蒙版图层集(可多个)的并集RT: R8画布空间, 255=生效;
 // INVALID_TEX=不限制范围。变换感知(与buildRangeMaskRT同口径)。调用方负责destroyTexture。
 render::TexHandle buildMaskUnionRT(EditorContext& ctx, const std::vector<Layer*>& layers);
@@ -81,17 +81,21 @@ void buildLayerCanvasClipMVPFromRect(render::Mat4& mvp, int w, int h,
                                      int offX, int offY, int canvasW, int canvasH);
 // (#2749 看图侧) 缓存原始数据版并集: mask=1字节/像素强度(eraseMask), off=画布像素左上角,
 // inverted=反相(curve层); INVALID_TEX=无范围。调用方负责destroyTexture。
+// (#2750) rgba=4字节/像素直通RGBA(蒙版层完整像素, maskUnionPass采样取A=强度);
+// rgba优先于mask。
 struct MaskRefData {
     int w = 0, h = 0;
     int offX = 0, offY = 0;
     bool inverted = false;
     const std::vector<uint8_t>* mask = nullptr;
+    const std::vector<uint8_t>* rgba = nullptr;
 };
 render::TexHandle buildMaskUnionRTFromData(int canvasW, int canvasH,
                                            const std::vector<MaskRefData>& refs);
 // 画布空间有效裁剪RT = 选区 ∩ 范围蒙版(GPU三pass交集: min=1-max(1-a,1-b));
 // 单通道R8, 画布空间, 255=生效。INVALID_TEX=无限制; 调用方负责destroyTexture。
-render::TexHandle buildCanvasClipRT(EditorContext& ctx);
+// curveOnly(#2750-4): 范围仅来自选中线框图层(蒙版层为画笔编辑目标时)。
+render::TexHandle buildCanvasClipRT(EditorContext& ctx, bool curveOnly = false);
 // 单通道蒙版RT非零包围盒(R8回读+扫描, undo增量/回读区域用; 全零时maxX<minX)
 void computeMaskBBox(render::TexHandle maskRT, int w, int h, int bbox[4]);
 // 清除图层在画布裁剪范围内的像素(straight-alpha: A乘(1-强度), RGB不动,

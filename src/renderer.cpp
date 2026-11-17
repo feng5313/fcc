@@ -814,7 +814,11 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
             std::vector<editor::MaskRefData> refs;
             for (const auto& ml : ls.layers) {
                 if (ml.fccType != "mask" && ml.fccType != "curve" && ml.fccType != "curve-text") continue;
-                if (ml.eraseMask.empty() || ml.layerId == 0) continue;
+                // (#2750) 蒙版层=完整RGBA像素(直通alpha=强度); 线框层=eraseMask(1字节强度)
+                const bool isMaskL = (ml.fccType == "mask");
+                if (isMaskL ? (ml.rgba.empty() || (size_t)ml.w * ml.h * 4 != ml.rgba.size())
+                            : ml.eraseMask.empty()) continue;
+                if (ml.layerId == 0) continue;
                 bool used = false;
                 for (const auto& l : ls.layers) {
                     if (!l.adj.any() || l.maskLinks.empty()) continue;
@@ -824,7 +828,10 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 if (!used) continue;
                 editor::MaskRefData r;
                 r.w = ml.w; r.h = ml.h; r.offX = ml.offX; r.offY = ml.offY;
-                r.inverted = ml.inverted; r.mask = &ml.eraseMask;
+                // 蒙版层不使用反相(与编辑器buildMaskUnionRT同口径)
+                r.inverted = !isMaskL && ml.inverted;
+                r.rgba = isMaskL ? &ml.rgba : nullptr;
+                r.mask = isMaskL ? nullptr : &ml.eraseMask;
                 refs.push_back(r);
             }
             rangeMask = editor::buildMaskUnionRTFromData(ls.canvasW, ls.canvasH, refs);
@@ -1818,6 +1825,15 @@ void renderFrame() {
     }
 #endif
     uia::pumpEvents();   // 通用UI自动化: 到期注入事件发射(官方io事件队列)
+    {   // [DIAG#2748NF] NewFrame线程/帧号(定位双ImGui节拍来源, 限流2s)
+        static double s_nfLast = 0;
+        double nT = platformGetTime();
+        if (nT - s_nfLast >= 2.0) {
+            s_nfLast = nT;
+            dbgPrint("[2748NF] th=%lu frame=%d wins=%d\n", GetCurrentThreadId(),
+                     ImGui::GetFrameCount(), (int)ImGui::GetCurrentContext()->Windows.Size);
+        }
+    }
     ImGui::NewFrame();
     g_rfStage = "rf.theme";
 
@@ -3156,6 +3172,27 @@ void renderFrame() {
     uia::snapshotWindows();   // 通用UI自动化: 窗口树快照(ui.query数据源)
     g_rfStage = "rf.igrender";
     ImGui::Render();
+    {   // (#2748) lua跳帧整帧重放: skip帧把DrawData的CmdLists指向正常帧缓存的
+        // 完整副本(下游RenderDrawData画上帧画面, 条不再整帧消失); 正常帧刷新缓存。
+        extern std::atomic<int> g_luaReplayInjectFrames;   // plugin_host.cpp
+        extern void fccLuaReplayApplyToDrawData(bool skipFrame);
+        bool replayFrame = g_luaReplayInjectFrames.exchange(0) > 0;
+        fccLuaReplayApplyToDrawData(replayFrame);
+        {   // [DIAG#2748RD2] 正常帧vs注入帧DrawData对照(限流)
+            static double s_lastRD = -1.0;
+            double nowT = platformGetTime();
+            if (nowT - s_lastRD >= 0.25) {
+                s_lastRD = nowT;
+                ImDrawData* dd = ImGui::GetDrawData();
+                int totV = 0;
+                for (int i = 0; i < dd->CmdLists.Size; i++)
+                    totV += dd->CmdLists[i]->VtxBuffer.Size;
+                dbgPrint("[2748RD2] th=%lu replay=%d frame=%d lists=%d vtx=%d wins=%d\n",
+                         GetCurrentThreadId(), replayFrame ? 1 : 0, ImGui::GetFrameCount(),
+                         dd->CmdLists.Size, totV, (int)ImGui::GetCurrentContext()->Windows.Size);
+            }
+        }
+    }
     g_rfStage = "";
 }
 

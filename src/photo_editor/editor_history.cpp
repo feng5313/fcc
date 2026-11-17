@@ -118,7 +118,8 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         if (patchOk) {
             // ── 补丁路径: prevIdx=-1(空基准=新层) 或 m_currentIdx(同层基准) ──
             int rw = x1-x0+1, rh = y1-y0+1;
-            bool isMaskType = layer->isMaskLayer || layer->isCurveLayer;
+            // (#2750) 蒙版层=完整RGBA像素: 像素补丁同普通层; 仅线框层跳过pixels
+            bool isMaskType = layer->isCurveLayer;
             // 像素补丁: mask/curve层pixels恒为零, 跳过(物化时为全零)
             if (!isMaskType && layer->pixels.size()==(size_t)layer->w*layer->h*4) {
                 std::vector<uint8_t> patch((size_t)rw*rh*4);
@@ -156,8 +157,8 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         } else {
             // ── 全量锚: 首次快照/结构变化/链深超限/有变化但基准尺寸不符 ──
             // 稀疏优化: 全零数据用null表示(restore/物化时以0填充)
-            // mask/curve型层的pixels恒为全零 → null
-            bool isMaskType = layer->isMaskLayer || layer->isCurveLayer;
+            // (#2750) 蒙版层pixels有意义; 仅线框层pixels恒为全零 → null
+            bool isMaskType = layer->isCurveLayer;
             if (!isMaskType) {
                 bool any=false;
                 for(size_t k=3;k<layer->pixels.size();k+=4){
@@ -302,7 +303,8 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->curveIsRect = ls.curveIsRect;
         l->curveInverted = ls.curveInverted;
         l->texDirty=true;
-        if(l->hasEraseMask()) l->maskTexDirty=true;
+        // (#2750) 蒙版层pixels恢复走texDirty; eraseMask纹理仅线框层使用
+        if(l->isCurveLayer && l->hasEraseMask()) l->maskTexDirty=true;
         ctx.layers.push_back(std::move(l));
     }
     // 多选状态按histId重映射恢复(结构变化后索引不可信, 身份对齐)
