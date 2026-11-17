@@ -1980,6 +1980,9 @@
     "天鹅座": "Cygnus",
     "狮子座": "Leo",
     "小熊座": "Ursa Minor",
-    "大熊座": "Ursa Major"
+    "大熊座": "Ursa Major",
+    "星空方位": "Starfield Azimuth",
+    "星空俯仰": "Starfield Pitch",
+    "云交互": "Cloud Brush"
   }
 }

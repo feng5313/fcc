@@ -197,8 +197,8 @@ void skySection() {
     sliderF(_("地平线雾"), &p.fogDensity, 0.0f, 1.0f);
     sliderF(_("星空强度"), &p.starIntensity, 0.0f, 2.0f);
     // #2762 星空整体转动 (夜晚右键拖动写入; 滑条便于精确调/复位)
-    sliderF(_("星空方位偏转 (度)"), &p.starYaw, -180.0f, 180.0f, "%.0f");
-    sliderF(_("星空俯仰偏转 (度)"), &p.starPitch, -85.0f, 85.0f, "%.0f");
+    sliderF(_("星空方位"), &p.starYaw, -180.0f, 180.0f, "%.0f");
+    sliderF(_("星空俯仰"), &p.starPitch, -85.0f, 85.0f, "%.0f");
     sliderF(_("曝光"), &p.exposure, 0.3f, 2.0f);
     ImGui::Separator();
 

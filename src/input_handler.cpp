@@ -3866,9 +3866,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
   // #2762 (风主令) 鼠标悬停行星/星座星 1 秒 → toast 显示星名+星座名
   // (i18n 标准接口查询, 未支持语言回退英文; 命名亮星表见 dx11_sky.cpp)。
-  // 条件同天空拖动; 鼠标静止 (距计时起点 <3px) 且持续命中同一星 1s 触发
-  // 一次; 换星/移动过大/离开 → 重新计时。
-  if (!rmbOnEditorPanel && !editor::isEditorActive() && !g_overlay.visible &&
+  // 纯提示无操作冲突 — 线框可见时同样生效 (不排除 g_overlay.visible);
+  // 鼠标静止 (距计时起点 <3px) 且持续命中同一星 1s 触发一次; 换星/
+  // 移动过大/离开 → 重新计时。showToast 后置 needsUpdate 确保静止期
+  // (主循环 250ms 节拍+建帧限速) toast 立即渲染。
+  if (!rmbOnEditorPanel && !editor::isEditorActive() &&
       v.dimsLoaded && weather::params().skyEnabled && dx11sky::shouldRun()) {
     static double s_astroHoverT0 = 0;
     static float s_astroHoverX = -1e9f, s_astroHoverY = -1e9f;
@@ -3891,6 +3893,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       } else if (!s_astroToastShown && curTime - s_astroHoverT0 >= 1.0) {
         s_astroToastShown = true;
         v.showToast(astroName, 2.5f);
+        v.needsUpdate = true;
       }
     } else {
       s_astroHoverT0 = curTime;
