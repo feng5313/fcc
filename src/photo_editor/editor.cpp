@@ -672,6 +672,10 @@ std::unique_ptr<Layer> Layer::clone() const {
     return c;
 }
 
+// (#2739) 层变换后RT空间覆盖包围盒 — 定义于本文件后部(undo增量保守上界)
+static void layerCoverBBox(const Layer* l, float dx, float dy,
+                           int rtW, int rtH, int& x0, int& y0, int& x1, int& y1);
+
 // (#2739) 纯GPU合成核心 — 定义于本文件后部(buildLayerRelMVP旁)。
 // layers从下到上renderMesh(Normal premul-over / mask层Erase, 含offset/rotation/scale
 // MVP)合成到rtW×rtH临时RT → 单次readback+unpremul写出straight RGBA到outRGBA。
@@ -757,14 +761,23 @@ Layer* EditorContext::duplicateLayer(int idx) {
 }
 
 void EditorContext::mergeVisible() {
+    // (#2739) GPU合成: 可见层(含mask擦除)→画布RT→单次回读unpremul写结果层pixels
+    editorSyncGpuPixels();   // 源层pixels同步(被删层的undo快照基线)
     std::vector<uint8_t> buf((size_t)canvasW * canvasH * 4, 0);
-    compositeLayers(layers, canvasW, canvasH, buf.data());
+    if (!editorGpuCompositeCore(layers, nullptr, render::INVALID_TEX,
+                                canvasW, canvasH, 0.f, 0.f, buf.data())) {
+        dbgPrint("[editor] mergeVisible: GPU合成失败, 中止合并(无CPU逐像素回退 #2739红线)\n");
+        return;   // 破坏性操作: 失败宁可不做, 不清层
+    }
     layers.clear();
     auto l = std::make_unique<Layer>(_("合并"), canvasW, canvasH);
     std::memcpy(l->pixels.data(), buf.data(), buf.size());
+    l->markFullChange();          // undo增量: 全图合成结果(联动全量上传)
+    l->texDirty = true;
     layers.push_back(std::move(l));
     activeLayerIdx = 0;
     multiSelectIndices.clear();   // 图层重建: 多选全部失效
+    g_viewer.needsUpdate = true;  // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
 
@@ -807,6 +820,7 @@ static void mergeCurveLayers(Layer* dst, const Layer* src){
 
 void EditorContext::mergeAllExceptBase() {
     if (layers.size() <= 2) return;
+    editorSyncGpuPixels();   // (#2739) 被删/被并层pixels同步(undo快照基线正确性)
     // 记录合并前选中图层的指针, 合并后追踪其归属的结果图层
     Layer* activePtr = (activeLayerIdx >= 0 && activeLayerIdx < (int)layers.size())
                        ? layers[activeLayerIdx].get() : nullptr;
@@ -866,9 +880,22 @@ void EditorContext::mergeAllExceptBase() {
         } else {
             std::unique_ptr<Layer> l;
             if(pendingType==0){
-                // 普通图层: 像素合成
+                // 普通图层: (#2739)GPU像素合成 — 组内全部成员(跳过visible检查,
+                // 组内均可见已由收集阶段保证)→画布RT→单次回读写结果层
                 std::vector<uint8_t> buf((size_t)canvasW*canvasH*4,0);
-                compositeLayers(pendingMerge,canvasW,canvasH,buf.data());
+                if(!editorGpuCompositeCore(pendingMerge,nullptr,render::INVALID_TEX,
+                                           canvasW,canvasH,0.f,0.f,buf.data())){
+                    // GPU失败: 本组不合并, 原样逐层保留(顺序/containsActive保持,
+                    // order递增=原始顺序; 无CPU逐像素回退 #2739红线)
+                    dbgPrint("[editor] mergeAllExceptBase: 组GPU合成失败, 本组保持独立\n");
+                    int oi=pendingStartIdx;
+                    for(auto&ml:pendingMerge){
+                        bool ca=(ml.get()==activePtr);
+                        slots.push_back({oi++,ca,std::move(ml)});
+                    }
+                    pendingMerge.clear(); pendingType=-1;
+                    return;
+                }
                 l=std::make_unique<Layer>(_("合并"),canvasW,canvasH);
                 std::memcpy(l->pixels.data(),buf.data(),buf.size());
                 l->texDirty=true;
@@ -1016,6 +1043,7 @@ void EditorContext::mergeAllExceptBase() {
     layers=std::move(result);
     activeLayerIdx = newActiveIdx < (int)layers.size() ? newActiveIdx : ((int)layers.size()>1?1:0);
     multiSelectIndices.clear();   // 结构重排: 多选索引全部失效
+    g_viewer.needsUpdate = true;  // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
 
@@ -1078,16 +1106,31 @@ void EditorContext::mergeDown(int idx) {
         if (sx<=ex-1 && sy<=ey-1)
             bot->markChangeRect(sx+ox, sy+oy, ex-1+ox, ey-1+oy);
     } else {
-        // 普通图层合并: 像素blend
-        for (int y = sy; y < ey; y++) {
-            uint8_t* dst = bot->rowPtr(y+oy);
-            const uint8_t* src = top->rowPtr(y);
-            for (int x = sx; x < ex; x++)
-                blendOver(dst + (x+ox)*4, src + x*4, top->opacity);
+        // 普通图层合并: (#2739)GPU合成 — RT=bot层空间, bot纹理铺底+top带MVP
+        // (含rotation/scale, 相对偏移=显示口径)Normal over, 单次回读unpremul写bot->pixels
+        editorSyncGpuPixels();   // top层pixels同步(被删层的undo快照基线)
+        if (bot->texDirty) { bot->uploadTexture(); markSceneDirtyFull(); }
+        if (top->texDirty) { top->uploadTexture(); markSceneDirtyFull(); }
+        if (bot->pixels.size() < (size_t)bot->w * bot->h * 4)
+            bot->pixels.assign((size_t)bot->w * bot->h * 4, 0);   // GPU后备底图无CPU像素: 落点分配
+        if (!bot->texHandle || !top->texHandle) {
+            dbgPrint("[editor] mergeDown: 层纹理无效, 中止合并\n");
+            return;
         }
-        if (sx<=ex-1 && sy<=ey-1) {
-            bot->markChangeRect(sx+ox, sy+oy, ex-1+ox, ey-1+oy);
-            bot->markDirtyRect(sx+ox, sy+oy, ex-1+ox, ey-1+oy);  // 上传区域同步(防局部上传残留)
+        std::vector<Layer*> tops{top};
+        if (!editorGpuCompositeCore(layers, &tops, (render::TexHandle)bot->texHandle,
+                                    bot->w, bot->h, bot->offsetX, bot->offsetY,
+                                    bot->pixels.data())) {
+            dbgPrint("[editor] mergeDown: GPU合成失败, 中止合并(无CPU逐像素回退 #2739红线)\n");
+            return;   // 破坏性操作: 失败宁可不做, 不删层
+        }
+        // undo增量+上传区域: 无变换=平移矩形(同旧CPU精确口径); 变换层=保守bbox
+        int bx0, by0, bx1, by1;
+        layerCoverBBox(top, top->offsetX - bot->offsetX, top->offsetY - bot->offsetY,
+                       bot->w, bot->h, bx0, by0, bx1, by1);
+        if (bx0 <= bx1 && by0 <= by1) {
+            bot->markChangeRect(bx0, by0, bx1, by1);
+            bot->markDirtyRect(bx0, by0, bx1, by1);  // 上传区域同步(防局部上传残留)
         }
     }
     bot->texDirty = true;
@@ -1097,6 +1140,7 @@ void EditorContext::mergeDown(int idx) {
     if(activeLayerIdx==idx) activeLayerIdx=idx-1;
     else if(activeLayerIdx>idx) activeLayerIdx--;
     fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
+    g_viewer.needsUpdate = true;       // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
 
@@ -1112,28 +1156,47 @@ void EditorContext::mergeAllPixelLayers() {
     }
     if (first < 0 || cnt <= 1) return;
     Layer* out = layers[first].get();
-    for (int i = first + 1; i < (int)layers.size(); ) {
-        Layer* l = layers[i].get();
-        if (!l || l->isMaskLayer || l->isCurveLayer) { i++; continue; }
-        int ox = (int)l->offsetX - (int)out->offsetX;
-        int oy = (int)l->offsetY - (int)out->offsetY;
-        int sx = std::max(0, -ox), ex = std::min(l->w, out->w - ox);
-        int sy = std::max(0, -oy), ey = std::min(l->h, out->h - oy);
-        if (sx <= ex - 1 && sy <= ey - 1) {
-            for (int y = sy; y < ey; y++) {
-                uint8_t* dst = out->rowPtr(y + oy);
-                const uint8_t* src = l->rowPtr(y);
-                for (int x = sx; x < ex; x++)
-                    blendOver(dst + (x + ox) * 4, src + x * 4, l->opacity);
-            }
-            out->markChangeRect(sx + ox, sy + oy, ex - 1 + ox, ey - 1 + oy);
-            out->markDirtyRect(sx + ox, sy + oy, ex - 1 + ox, ey - 1 + oy);  // 上传区域同步(防局部上传残留)
+    // (#2739) GPU合成: RT=out层空间, out纹理铺底+其余像素层逐层MVP(含变换,
+    // 相对偏移=显示口径)over, 单次回读unpremul写out->pixels;
+    // 各源层覆盖区=精确undo增量+上传区域(同旧CPU口径)
+    editorSyncGpuPixels();   // 被删层pixels同步(undo快照基线)
+    if (out->texDirty) { out->uploadTexture(); markSceneDirtyFull(); }
+    if (out->pixels.size() < (size_t)out->w * out->h * 4)
+        out->pixels.assign((size_t)out->w * out->h * 4, 0);   // GPU后备底图: 落点分配
+    std::vector<Layer*> tops;
+    for (auto& ul : layers) {
+        Layer* p = ul.get();
+        if (!p || p->isMaskLayer || p->isCurveLayer || p == out) continue;
+        if (p->texDirty) { p->uploadTexture(); markSceneDirtyFull(); }
+        if (!p->texHandle) continue;   // 无GPU内容层跳过(合并无贡献, 仍会被删除)
+        tops.push_back(p);
+    }
+    if (!tops.empty() && out->texHandle) {
+        if (!editorGpuCompositeCore(layers, &tops, (render::TexHandle)out->texHandle,
+                                    out->w, out->h, out->offsetX, out->offsetY,
+                                    out->pixels.data())) {
+            dbgPrint("[editor] mergeAllPixelLayers: GPU合成失败, 中止合并(无CPU逐像素回退 #2739红线)\n");
+            return;   // 破坏性操作: 失败宁可不做, 不删层
         }
-        layers.erase(layers.begin() + i); // 被合并层删除, i不递增(后续层前移)
+        for (Layer* p : tops) {
+            int bx0, by0, bx1, by1;
+            layerCoverBBox(p, p->offsetX - out->offsetX, p->offsetY - out->offsetY,
+                           out->w, out->h, bx0, by0, bx1, by1);
+            if (bx0 <= bx1 && by0 <= by1) {
+                out->markChangeRect(bx0, by0, bx1, by1);
+                out->markDirtyRect(bx0, by0, bx1, by1);  // 上传区域同步(防局部上传残留)
+            }
+        }
+    }
+    // 删除被合并的像素层(从后往前避免索引偏移; first位置不变)
+    for (int i = (int)layers.size() - 1; i > first; i--) {
+        Layer* p = layers[i].get();
+        if (p && !p->isMaskLayer && !p->isCurveLayer) layers.erase(layers.begin() + i);
     }
     out->texDirty = true;
     activeLayerIdx = first;
     multiSelectIndices.clear();
+    g_viewer.needsUpdate = true;   // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
 
