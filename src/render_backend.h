@@ -338,8 +338,8 @@ public:
   virtual void copyTexture(TexHandle dstTex, TexHandle srcTex) = 0;
 
   // ---- (#2735任务4) GPU线框像素变形: MLS相似逆映射重采样单pass ----
-  // dstTex=目标图层纹理(RT), snapTex=会话起始快照, curTex=本帧前内容拷贝
-  // (D3D11禁RT同时采样, curTex由调用方copyTexture准备)。
+  // dstTex=目标图层纹理(RT), snapTex=会话起始快照(已premulTexture预乘化;
+  // 底/面均采样自快照, 每帧整帧重算零累积)。
   // 蒙版/逆映射全在shader内(CPU零逐像素零上传); scissor由调用方控制。
   // 返回false=shader未就绪(已kick后台编译, 调用方稍后重试), 无CPU回退。
   struct WarpParams {
@@ -357,9 +357,9 @@ public:
     int texW, texH;          // 图层纹理尺寸
     int sx, sy, sw, sh;      // scissor(图层本地像素, ≤0=全纹理)
   };
-  virtual bool paintWarp(TexHandle dstTex, TexHandle snapTex, TexHandle curTex,
+  virtual bool paintWarp(TexHandle dstTex, TexHandle snapTex,
                          const WarpParams &p) {
-    (void)dstTex; (void)snapTex; (void)curTex; (void)p;
+    (void)dstTex; (void)snapTex; (void)p;
     return false;
   }
   // (#2735任务4) 快照预乘化: dstTex := srcTex的预乘alpha版本(w/h=纹理尺寸,

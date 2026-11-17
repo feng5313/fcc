@@ -475,6 +475,50 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
 
+    // ---- curve_add: 新建线框(与画布绘制同链路: overlay追加曲线→下帧sync
+    // 自动创建线框图层并增选)。rect=[x,y,w,h]归一化 或 anchors=[x0,y0,...];
+    // inverted=true反相线框。自动化测试/远程编辑 ----
+    if (!strcmp(op, "curve_add")) {
+        std::vector<ImVec2> pts;
+        bool isRect = false;
+        if (args.contains("rect") && args["rect"].is_array() &&
+            args["rect"].size() >= 4) {
+            float x = args["rect"][0].get<float>();
+            float y = args["rect"][1].get<float>();
+            float w = args["rect"][2].get<float>();
+            float h = args["rect"][3].get<float>();
+            pts = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
+            isRect = true;
+        } else if (args.contains("anchors") && args["anchors"].is_array() &&
+                   args["anchors"].size() >= 6 &&
+                   args["anchors"].size() % 2 == 0) {
+            for (size_t i = 0; i + 1 < args["anchors"].size(); i += 2)
+                pts.push_back({args["anchors"][i].get<float>(),
+                               args["anchors"][i + 1].get<float>()});
+        } else {
+            out["error"] = "curve_add: expected rect [x,y,w,h] or anchors "
+                           "[x0,y0,...] (normalized)";
+            return true;
+        }
+        bool inverted = args.value("inverted", false);
+        json r = mainThreadSync<json>(
+            [pts, isRect, inverted] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "curve_add: editor not active"}};
+                BezierCurve c =
+                    isRect ? makeRectCurve(pts) : makeBezierCurve(pts);
+                c.inverted = inverted;
+                auto& curves = g_overlay.currentCurves();
+                curves.push_back(std::move(c));   // 下帧sync自动建线框图层
+                g_viewer.needsUpdate = true;
+                return json{{"ok", true}, {"index", (int)curves.size() - 1}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
     // ---- curve_anchors: 直接设置overlay曲线锚点(与画布拖拽完全同链路:
     // per-frame sync检测changed→Ctrl按住时GPU像素变形; 自动化测试/远程编辑) ----
     // anchors=[x0,y0,...]归一化[0,1], 数量须与现有曲线一致(数量变化走画布交互)

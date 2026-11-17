@@ -1,6 +1,8 @@
 // (#2735任务4) 线框编辑纯GPU像素变形: MLS相似逆映射重采样 + 多边形SDF羽化蒙版
 // 单quad覆盖全图层RT, ps内: 图层本地→画布→蒙版裁贴强度→逆映射→采样快照→premult
-// over合成。RT=图层纹理, t0=会话起始GPU快照, t1=本帧前内容(copyTexture保持)。
+// over合成。RT=图层纹理, t0=会话起始GPU快照(已premulTexture预乘化: 预乘域
+// bilinear颜色纯净, 半透明边缘AA只衰减alpha不混入透明邻域颜色)。
+// 底(基线@p)与面(变形源@s)均采样自同一快照 → 每帧整帧重算零累积。
 // cbuffer前7个float4与BrushCB布局对齐(复用brush_vs.hlsl做NDC变换, VS只读wpDim.zw)。
 cbuffer WarpCB : register(b0) {
     float4 wpMeta;     // anchorCount, useSim, feather, polyCount
@@ -22,7 +24,6 @@ cbuffer WarpCB : register(b0) {
     float4 wpAS[64];   // 旧锚点(画布像素) — MLS的Q
 };
 Texture2D warpTex : register(t0);
-Texture2D curTex : register(t1);
 SamplerState warpSamp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
 
@@ -96,16 +97,22 @@ float4 main(PS_IN i) : SV_Target {
     float aCut = polyStrength(wpPolyOld, pCanvas, pc, feather);
     float aPlace = polyStrength(wpPolyNew, pCanvas, pc, feather);
     if (aCut <= 0.001 && aPlace <= 0.001) discard;
+    // 基线采样: 目标p与源s均取自会话起始快照 — 每帧从快照整帧重算,
+    // 拖动路径上不残留任何前帧结果(累积=漩涡残留的根因)
     float2 sCanvas = warpInv(pCanvas);
-    float2 sLocal = float2(dot(wpC2La.xy, sCanvas) + wpC2La.z,
-                           dot(wpC2Lb.xy, sCanvas) + wpC2Lb.z);
-    float4 snap = warpTex.SampleLevel(warpSamp, sLocal * invT, 0);
-    float4 cur = curTex.SampleLevel(warpSamp, pLocal * invT, 0);
-    // premult over(与CPU版一致): 底=cur*(1-aCut), 面=snap预乘*aPlace
-    float topA = snap.a * aPlace;
-    float baseA = cur.a * (1.0 - aCut);
-    float outA = topA + baseA * (1.0 - topA);
+    float2 sL = float2(dot(wpC2La.xy, sCanvas) + wpC2La.z,
+                       dot(wpC2Lb.xy, sCanvas) + wpC2Lb.z);
+    float4 snapP = warpTex.SampleLevel(warpSamp, pLocal * invT, 0);   // 基线@p
+    float4 srcP  = warpTex.SampleLevel(warpSamp, sL * invT, 0);       // 变形源@s
+    // 源采样出界=全透明(CLAMP会复制边缘像素成拖尾)
+    if (sL.x < 0 || sL.y < 0 || sL.x > wpDim.x || sL.y > wpDim.y)
+        srcP = float4(0, 0, 0, 0);
+    // premul over(全预乘域): 底=快照@p被aCut裁(空洞全透明), 面=快照@s经
+    // 逆映射重采样后aPlace放置; AA/羽化只衰减alpha, 颜色纯净
+    float4 top = srcP * aPlace;
+    float4 base = snapP * (1.0 - aCut);
+    float outA = top.a + base.a * (1.0 - top.a);
     if (outA < 0.004) return float4(0, 0, 0, 0);
-    float3 outP = snap.rgb * snap.a * aPlace + cur.rgb * baseA * (1.0 - topA);
-    return float4(outP / outA, outA);
+    float3 outP = top.rgb + base.rgb * (1.0 - top.a);
+    return float4(outP / outA, outA);   // 图层纹理约定: 直乘存储
 }

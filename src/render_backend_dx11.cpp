@@ -1519,7 +1519,7 @@ public:
     // (#2735任务4) 线框像素变形: 单quad全图层, PS内MLS相似逆映射+多边形SDF蒙版
     // 采样快照重采样+premult over合成直写RT(无blend)。scissor由调用方设置
     // (m_brushRS=ScissorEnable)。着色器未就绪kick后台编译返回false(无CPU回退)。
-    bool paintWarp(TexHandle dstTex, TexHandle snapTex, TexHandle curTex,
+    bool paintWarp(TexHandle dstTex, TexHandle snapTex,
                    const WarpParams &p) override {
         if (p.texW <= 0 || p.texH <= 0) {
             dbgPrint("[warpDiag] pw fail: dims %dx%d\n", p.texW, p.texH);
@@ -1566,14 +1566,11 @@ public:
         }
         auto itD = g_dx11Textures.find(dstTex);
         auto itS = g_dx11Textures.find(snapTex);
-        auto itC = g_dx11Textures.find(curTex);
         if (itD == g_dx11Textures.end() || !itD->second.tex ||
-            itS == g_dx11Textures.end() || !itS->second.srv ||
-            itC == g_dx11Textures.end() || !itC->second.srv) {
-            dbgPrint("[warpDiag] pw fail: tex dst=%d snap=%d cur=%d\n",
+            itS == g_dx11Textures.end() || !itS->second.srv) {
+            dbgPrint("[warpDiag] pw fail: tex dst=%d snap=%d\n",
                      (int)(itD != g_dx11Textures.end() && itD->second.tex),
-                     (int)(itS != g_dx11Textures.end() && itS->second.srv),
-                     (int)(itC != g_dx11Textures.end() && itC->second.srv));
+                     (int)(itS != g_dx11Textures.end() && itS->second.srv));
             return false;
         }
         if (!beginPaintTarget(dstTex)) {
@@ -1663,10 +1660,10 @@ public:
             return false;
         }
 
-        ID3D11ShaderResourceView *srvs[2] = { itS->second.srv, itC->second.srv };
+        ID3D11ShaderResourceView *srvs[1] = { itS->second.srv };
         ctx->PSSetShader(m_warpPS, nullptr, 0);
         ctx->PSSetConstantBuffers(0, 1, &m_warpCB);
-        ctx->PSSetShaderResources(0, 2, srvs);
+        ctx->PSSetShaderResources(0, 1, srvs);
         ctx->PSSetSamplers(0, 1, &m_samplerState);
         ctx->VSSetShader(m_brushVS, nullptr, 0);
         ctx->VSSetConstantBuffers(0, 1, &m_warpCB);
@@ -1684,8 +1681,8 @@ public:
         ctx->Draw(4, 0);
         setScissorRect(0, 0, 0, 0); // 关闭, 防残留吞后续draw
 
-        ID3D11ShaderResourceView *nullSRV[2] = { nullptr, nullptr };
-        ctx->PSSetShaderResources(0, 2, nullSRV);
+        ID3D11ShaderResourceView *nullSRV[1] = { nullptr };
+        ctx->PSSetShaderResources(0, 1, nullSRV);
         endPaintTarget();
         return true;
     }

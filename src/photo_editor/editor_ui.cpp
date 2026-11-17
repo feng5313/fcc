@@ -95,8 +95,7 @@ struct CurveWarpSession {
     std::vector<float> srcAnchors;  // 旧锚点(画布像素坐标, MLS的Q)
     std::vector<float> polyOld;     // 旧线框多边形采样点(画布像素, 闭合)
     std::vector<Layer*> targets;    // 选中非锁定像素图层(会话起始捕获)
-    std::vector<uint32_t> snapTex;  // 起始GPU快照(render::TexHandle)
-    std::vector<uint32_t> curTex;   // 本帧前内容拷贝(禁RT同时采样的中转)
+    std::vector<uint32_t> snapTex;  // 起始GPU快照(render::TexHandle, 预乘化)
     std::vector<std::array<float,6>> l2c, c2l; // 图层本地↔画布仿射(会话冻结)
     int bx0=0, by0=0, bx1=-1, by1=-1; // 会话union bbox(画布像素, 回读/局部脏用)
     double lastWarpT = 0;
@@ -135,14 +134,15 @@ static void curveWarpSessionBegin(Layer* cl, int ci,
             if (t->texHandle == 0) continue;
         }
         bakeAdjustForEditGPU(t);
+        // 快照预乘化: 预乘域bilinear重采样颜色纯净(半透明边缘AA只衰减
+        // alpha, 不混入透明邻域(0,0,0)颜色成杂边); 失败回退直乘拷贝
+        // (warp按预乘采样直乘数据, 不透明内容零差异, 退化可用)
         render::TexHandle snap = B->createStagingTexture(t->w, t->h);
         if (snap == render::INVALID_TEX) continue;
-        render::TexHandle cur = B->createStagingTexture(t->w, t->h);
-        if (cur == render::INVALID_TEX) { B->destroyTexture(snap); continue; }
-        B->copyTexture(snap, (render::TexHandle)t->texHandle);
+        if (!B->premulTexture(snap, (render::TexHandle)t->texHandle, t->w, t->h))
+            B->copyTexture(snap, (render::TexHandle)t->texHandle);
         s_warp.targets.push_back(t);
         s_warp.snapTex.push_back(snap);
-        s_warp.curTex.push_back(cur);
         float a[6], b[6];
         layerWarpAffine(t, a, b);
         s_warp.l2c.emplace_back(); memcpy(s_warp.l2c.back().data(), a, sizeof(a));
@@ -578,8 +578,6 @@ static void curveWarpSessionEnd() {
             if (B) {
                 if (s_warp.snapTex[t] != render::INVALID_TEX)
                     B->destroyTexture(s_warp.snapTex[t]);
-                if (s_warp.curTex[t] != render::INVALID_TEX)
-                    B->destroyTexture(s_warp.curTex[t]);
             }
         }
     }
@@ -591,7 +589,6 @@ static void curveWarpSessionEnd() {
     s_warp.polyOld.clear();
     s_warp.targets.clear();
     s_warp.snapTex.clear();
-    s_warp.curTex.clear();
     s_warp.l2c.clear();
     s_warp.c2l.clear();
     s_warp.bx0 = 0; s_warp.by0 = 0; s_warp.bx1 = -1; s_warp.by1 = -1;
@@ -5269,12 +5266,8 @@ static void handleCanvasInteraction(){
                                 static thread_local std::vector<float> dstA,polyNew;
                                 dstA.clear();polyNew.clear();
                                 dstA.reserve(n*2);polyNew.reserve(n*16);
-                                float minX=1e30f,minY=1e30f,maxX=-1e30f,maxY=-1e30f;
                                 for(const auto&a:overlayCurve.anchors){
-                                    float px=a.x*cw,py=a.y*ch;
-                                    dstA.push_back(px);dstA.push_back(py);
-                                    minX=std::min(minX,px);minY=std::min(minY,py);
-                                    maxX=std::max(maxX,px);maxY=std::max(maxY,py);
+                                    dstA.push_back(a.x*cw);dstA.push_back(a.y*ch);
                                 }
                                 // 复数式Procrustes相似拟合(与shader warpInv语义一致):
                                 // 全锚点一致刚体(移动/旋转/缩放)=精确快路径, 否则MLS
@@ -5313,6 +5306,18 @@ static void handleCanvasInteraction(){
                                 for(const auto&a:overlayCurve.anchors)newA.push_back({a.x,a.y});
                                 std::vector<ImVec2> sampled=sampleClosedCurve(newA,8,overlayCurve.isRect);
                                 for(auto&q:sampled){polyNew.push_back(q.x*cw);polyNew.push_back(q.y*ch);}
+                                // scissor/脏区bbox=新旧多边形采样点并集: 空洞(旧∖新)
+                                // 必须进scissor被aCut清成全透明, 否则层纹理残留原图
+                                // 像素=内容被"复制", 且屏幕/回读都不覆盖该区域
+                                float minX=1e30f,minY=1e30f,maxX=-1e30f,maxY=-1e30f;
+                                for(size_t i=0;i+1<polyNew.size();i+=2){
+                                    minX=std::min(minX,polyNew[i]);maxX=std::max(maxX,polyNew[i]);
+                                    minY=std::min(minY,polyNew[i+1]);maxY=std::max(maxY,polyNew[i+1]);
+                                }
+                                for(size_t i=0;i+1<s_warp.polyOld.size();i+=2){
+                                    minX=std::min(minX,s_warp.polyOld[i]);maxX=std::max(maxX,s_warp.polyOld[i]);
+                                    minY=std::min(minY,s_warp.polyOld[i+1]);maxY=std::max(maxY,s_warp.polyOld[i+1]);
+                                }
                                 float margin=4.f+ctx.selectionFeather;
                                 int bx0=std::max(0,(int)std::floor(minX-margin));
                                 int by0=std::max(0,(int)std::floor(minY-margin));
@@ -5334,8 +5339,6 @@ static void handleCanvasInteraction(){
                                     Layer* L=s_warp.targets[t];
                                     if(!L||L->texHandle==0)continue;
                                     render::TexHandle lt=(render::TexHandle)L->texHandle;
-                                    // 本帧前内容拷贝(D3D11禁RT同时采样)→变形直写层纹理
-                                    render::g_backend->copyTexture(s_warp.curTex[t],lt);
                                     memcpy(wp.l2c,s_warp.l2c[t].data(),sizeof(wp.l2c));
                                     memcpy(wp.c2l,s_warp.c2l[t].data(),sizeof(wp.c2l));
                                     wp.texW=L->w;wp.texH=L->h;
@@ -5347,7 +5350,7 @@ static void handleCanvasInteraction(){
                                     wp.sy=(int)std::floor(std::min(fy0,fy1))-1;
                                     wp.sw=(int)std::ceil(std::max(fx0,fx1))-wp.sx+2;
                                     wp.sh=(int)std::ceil(std::max(fy0,fy1))-wp.sy+2;
-                                    if(render::g_backend->paintWarp(lt,s_warp.snapTex[t],s_warp.curTex[t],wp)){
+                                    if(render::g_backend->paintWarp(lt,s_warp.snapTex[t],wp)){
                                         L->texDirty=false; // GPU纹理=权威内容
                                         any=true;
                                         dbgPrint("[warpDiag] paintWarp OK t=%zu\n", t);
