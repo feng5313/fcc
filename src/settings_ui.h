@@ -157,8 +157,11 @@ void renderCurvePhysicsWindow();
 // ---- 自动匹配轮廓参数调节窗口 ----
 // 打开时快照曲线+像素, 滑块实时重新拟合预览, 确认/取消
 // openAutoFitContourWindow: 打开指定曲线的调节窗口(返回1=成功, 0=像素不可用/
-// 索引无效) — 供右键菜单与 Shift+A 快捷键共用
+// 索引无效) — 仅右键菜单入口使用(唯一弹面板的路径)
 int openAutoFitContourWindow(int curveIdx);
+// autoFitContourDirect: 热键(Shift+A)直接匹配 — 默认参数一次性拟合落盘,
+// 不弹调节面板(返回1=会话已发起, 0=像素不可用/索引无效, 2=已有会话在途被忽略)
+int autoFitContourDirect(int curveIdx);
 void renderAutoFitContourWindow();
 bool isAutoFitContourWindowOpen();
 

@@ -723,7 +723,7 @@ fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
 // 语义参照图片编辑模式"魔术棒": 线框N点并发容差生长 → 匹配环边界
 struct ContourFitParams {
   float tolerance = 32.0f;  // 容差 0~255 (与种子颜色的YCbCr通道差平方和阈值)
-  float feather = 0.0f;     // 羽化半径px 0~50 (mask边缘高斯软化, 越大轮廓越平滑)
+  float feather = 30.0f;    // 羽化半径px 0~50 (mask边缘高斯软化, 越大轮廓越平滑)
   float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节;
                             //       亦决定魔术棒种子数 N=clamp(64/粒度, 8, 128))
   int mode = 1;             // 边界模式: 1=外扩(N点匹配环的外侧边界, 线框画在

@@ -127,7 +127,8 @@ static bool s_menuOnCtrlPt = false;  // 触发时右键是否在控制点上(精
 //   确认按钮/右上角X → 保留当前匹配线框(未触摸时补记undo+落盘); 失败则恢复原状
 //   取消按钮 → 恢复匹配前线框(弹回本窗口undo, 覆盖中间态落盘)
 //   仅打开未触摸参数且无结果 → 纯预览, 恢复原状(无undo/无落盘)
-static bool s_afWinOpen = false;
+static bool s_afWinOpen = false;   // 参数调节面板绘制中
+static bool s_afSilent = false;    // 无面板会话(热键直接匹配): 完成即落盘/回滚结束
 static bool s_afWinValid = false;
 static int s_afCurveIdx = -1;
 static bool s_afIsEditorMode = false;       // 打开时的模式快照
@@ -164,8 +165,8 @@ static float s_afAsyncRatio = 0;                   // 后台结果: 吸附比例
 static BezierCurve s_afAsyncResult;                // 后台结果: 曲线
 static ContourFitParams s_afAsyncParams;           // 发起请求时的参数快照
 
-// 打开调节窗口: 快照曲线+像素
-static int s_ac_openAutoFitWindow(int curveIdx) {
+// 打开会话: 快照曲线+像素; withWindow=false → 静默会话(不弹面板, 拟合完成即收尾)
+static int s_ac_openAutoFitWindow(int curveIdx, bool withWindow = true) {
     auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
     if (curveIdx < 0 || curveIdx >= (int)curves.size()) return 0;
@@ -230,13 +231,25 @@ static int s_ac_openAutoFitWindow(int curveIdx) {
     // 异步状态复位: 代数++作废旧会话在途结果(在途线程自然跑完, 结果被丢弃)
     s_afGen.fetch_add(1, std::memory_order_release);
     s_afResultReady.store(false, std::memory_order_release);
-    s_afWinOpen = true;
+    s_afWinOpen = withWindow;
+    s_afSilent = !withWindow;
     return 1;
 }
 
-// 供右键菜单与 Shift+A 快捷键共用(input_handler 无法触达static)
+// 供右键菜单共用(input_handler 无法触达static): 打开参数调节面板
 int openAutoFitContourWindow(int curveIdx) {
-    return s_ac_openAutoFitWindow(curveIdx);
+    return s_ac_openAutoFitWindow(curveIdx, true);
+}
+
+// 热键(Shift+A)直接匹配: 默认参数(含羽化默认值)一次性拟合, 成功写回+undo+落盘,
+// 失败走既有自动补跑额度, 耗尽后回滚原线框 — 会话推进复用面板的每帧tick
+int autoFitContourDirect(int curveIdx) {
+    if (s_afWinOpen || s_afSilent)
+        return 2; // 已有会话在途(面板开着/上次拟合未完) → 忽略重复触发
+    if (s_ac_openAutoFitWindow(curveIdx, false) != 1)
+        return 0;
+    g_viewer.showToast(_("匹配中..."));
+    return 1;
 }
 
 // 落盘dirty(滑块停止拖动时/窗口关闭时flush)
@@ -250,11 +263,29 @@ static void s_af_flushPersist() {
     }
 }
 
-// 确认关闭: 保留当前匹配的线框并关闭 (确认按钮/右上角X按钮共用)
+// 会话收尾(面板确认/取消、静默会话结束共用): 标志复位 + 在途结果作废 + 释放像素快照
+static void s_ac_endSession() {
+    s_afWinOpen = false;
+    s_afSilent = false;
+    s_afWinValid = false;
+    s_afCurveIdx = -1;
+    s_afRetryLeft = 0;
+    s_afRetryDue = 0;
+    s_afParamDirty = false;
+    s_afParamChanged = false;
+    // 作废在途拟合结果(迟到的后台结果不得污染下一会话)
+    s_afGen.fetch_add(1, std::memory_order_release);
+    s_afResultReady.store(false, std::memory_order_release);
+    // 释放像素快照内存
+    s_afPixels.clear();
+    s_afPixels.shrink_to_fit();
+}
+
+// 确认关闭: 保留当前匹配的线框并关闭 (确认按钮/右上角X按钮/静默会话成功收尾共用)
 //   - 拟合结果有效 → 保留(未触摸过时补记undo, 保证Ctrl+Z可回退) + flush落盘
 //   - 无结果(失败状态) → 恢复匹配前线框(必要时弹回本窗口undo+落盘覆盖中间态)
 static void s_ac_confirmAutoFitWindow() {
-    if (!s_afWinOpen) return;
+    if (!s_afWinOpen && !s_afSilent) return;
     auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
     bool idxValid = s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size();
@@ -280,20 +311,12 @@ static void s_ac_confirmAutoFitWindow() {
                 g_overlay.save(g_overlay.currentImage); // 覆盖可能的中间态落盘
         }
     }
-    s_afWinOpen = false;
-    s_afWinValid = false;
-    s_afCurveIdx = -1;
-    // 作废在途拟合结果(迟到的后台结果不得污染下一会话)
-    s_afGen.fetch_add(1, std::memory_order_release);
-    s_afResultReady.store(false, std::memory_order_release);
-    // 释放像素快照内存
-    s_afPixels.clear();
-    s_afPixels.shrink_to_fit();
+    s_ac_endSession();
 }
 
-// 取消关闭: 恢复匹配前线框并关闭 (取消按钮)
+// 取消关闭: 恢复匹配前线框并关闭 (取消按钮/静默会话失败收尾共用)
 static void s_ac_cancelAutoFitWindow() {
-    if (!s_afWinOpen) return;
+    if (!s_afWinOpen && !s_afSilent) return;
     auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
     if (s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size()) {
@@ -307,15 +330,7 @@ static void s_ac_cancelAutoFitWindow() {
         else
             g_overlay.save(g_overlay.currentImage); // 覆盖可能的中间态落盘
     }
-    s_afWinOpen = false;
-    s_afWinValid = false;
-    s_afCurveIdx = -1;
-    // 作废在途拟合结果
-    s_afGen.fetch_add(1, std::memory_order_release);
-    s_afResultReady.store(false, std::memory_order_release);
-    // 释放像素快照内存
-    s_afPixels.clear();
-    s_afPixels.shrink_to_fit();
+    s_ac_endSession();
 }
 
 // 带左右微调按钮的浮点滑条 (统一实现 uisl; ContentRegionAvail 宽度域):
@@ -344,60 +359,57 @@ static bool s_afSliderInt(const char* label, int* v, int mn, int mx,
     return r.hovered;
 }
 
-void renderAutoFitContourWindow() {
-    static psnap::Ctx s_snapCtx;   // 统一吸附管理器 (#2603)
-    if (!s_afWinOpen) { psnap::close(s_snapCtx); return; }
-    auto& v = g_viewer;
-
-    // 曲线索引失效(外部删除/切图) → 确认关闭(保留状态/恢复+落盘)
-    {
-        auto& curves = g_overlay.currentCurves();
-        if (s_afCurveIdx < 0 || s_afCurveIdx >= (int)curves.size()) {
-            psnap::close(s_snapCtx);
-            s_ac_confirmAutoFitWindow();
-            return;
-        }
+// 后台重拟合: curveAutoFitContour 单次250-400ms+ → 分离线程执行, UI线程每帧收取
+// (userTouch=true: 首次触摸记undo快照, 发起此刻曲线=改动前状态; 编辑器模式内部跳过)
+static void s_af_requestRefit(bool userTouch) {
+    if (userTouch && !s_afTouched) {
+        s_afTouched = true;
+        g_overlay.pushUndo();
     }
+    if (s_afBusy.load(std::memory_order_acquire))
+        return; // 在途: 完成后一致性检查再触发
+    s_afAsyncParams = s_afParams;
+    s_afAsyncGen = s_afGen.load(std::memory_order_relaxed);
+    std::vector<uint8_t> pix; // 值拷贝快照(线程安全, UI侧后续修改无碍)
+    pix.assign(s_afPixels.begin(), s_afPixels.end());
+    int pw = s_afPixW, ph = s_afPixH;
+    BezierCurve orig = s_afOrigCurve;
+    ContourFitParams prm = s_afAsyncParams;
+    s_afBusy.store(true, std::memory_order_release);
+    std::thread([pix = std::move(pix), pw, ph, orig, prm]() {
+        float ratio = 0;
+        BezierCurve fitted;
+        bool ok = curveAutoFitContour(orig, fitted, pix.data(), pw, ph,
+                                      prm, &ratio);
+        s_afAsyncOk = ok;
+        s_afAsyncRatio = ratio;
+        if (ok)
+            s_afAsyncResult = std::move(fitted);
+        s_afResultReady.store(true, std::memory_order_release);
+        s_afBusy.store(false, std::memory_order_release);
+    }).detach();
+}
 
-    // 参数变化 → 请求后台重拟合(实时生效, 无需应用按钮) → 收取后置dirty待落盘
-    // (拟合在后台线程执行, UI线程每帧仅收取; busy时跳过 — 参数一致性
-    //  检查会在收取完成后自动再次触发, 等效排队)
-    auto requestRefit = [&](bool userTouch) {
-        // 首次触摸: 记undo快照(发起时记, 此刻曲线=改动前状态; 编辑器模式pushUndo内部跳过)
-        if (userTouch && !s_afTouched) {
-            s_afTouched = true;
-            g_overlay.pushUndo();
-        }
-        if (s_afBusy.load(std::memory_order_acquire))
-            return; // 在途: 完成后一致性检查再触发
-        s_afAsyncParams = s_afParams;
-        s_afAsyncGen = s_afGen.load(std::memory_order_relaxed);
-        std::vector<uint8_t> pix; // 值拷贝快照(线程安全, UI侧后续修改无碍)
-        pix.assign(s_afPixels.begin(), s_afPixels.end());
-        int pw = s_afPixW, ph = s_afPixH;
-        BezierCurve orig = s_afOrigCurve;
-        ContourFitParams prm = s_afAsyncParams;
-        s_afBusy.store(true, std::memory_order_release);
-        std::thread([pix = std::move(pix), pw, ph, orig, prm]() {
-            float ratio = 0;
-            BezierCurve fitted;
-            bool ok = curveAutoFitContour(orig, fitted, pix.data(), pw, ph,
-                                          prm, &ratio);
-            s_afAsyncOk = ok;
-            s_afAsyncRatio = ratio;
-            if (ok)
-                s_afAsyncResult = std::move(fitted);
-            s_afResultReady.store(true, std::memory_order_release);
-            s_afBusy.store(false, std::memory_order_release);
-        }).detach();
-    };
+// 会话推进(每帧执行, 面板绘制与否均适用): 索引失效→收尾; 收取后台结果→写回曲线;
+// 首帧哨兵拟合; 参数变化防抖重拟合; 失败自动补跑; 静默会话(热键直接匹配)
+// 完成即落盘/回滚并结束
+static void s_af_tickSession() {
+    auto& v = g_viewer;
+    auto& curves = g_overlay.currentCurves();
+    // 曲线索引失效(外部删除/切图) → 面板按确认语义收尾, 静默会话直接结束(不改曲线)
+    if (s_afCurveIdx < 0 || s_afCurveIdx >= (int)curves.size()) {
+        if (s_afWinOpen)
+            s_ac_confirmAutoFitWindow();
+        else
+            s_ac_endSession();
+        return;
+    }
 
     // 收取后台拟合结果(每帧至多一次; 代数不符=过期会话 → 丢弃)
     if (s_afResultReady.load(std::memory_order_acquire) &&
         !s_afBusy.load(std::memory_order_acquire)) {
         s_afResultReady.store(false, std::memory_order_relaxed);
         if (s_afAsyncGen == s_afGen.load(std::memory_order_acquire)) {
-            auto& curves = g_overlay.currentCurves();
             s_afLastFitOk = s_afAsyncOk;
             s_afSnapRatio = s_afAsyncRatio;
             if (s_afAsyncOk)
@@ -405,7 +417,7 @@ void renderAutoFitContourWindow() {
             // 实时写回(失败回退原状)
             curves[s_afCurveIdx] = s_afAsyncOk ? s_afAsyncResult : s_afOrigCurve;
             // 用发起时参数快照写回(拖动中滑块已变的场景防参数-结果错位)
-        s_afLastFitParams = s_afAsyncParams;
+            s_afLastFitParams = s_afAsyncParams;
             s_afDirty = s_afTouched; // 预览(未触摸)不落盘
             // #2272 会话期fit预算: NVIDIA驱动多次fit后VA累积→随机崩溃
             // (nvwgf2umx c0000005实测); 每8次fit重建contour专用设备
@@ -421,7 +433,73 @@ void renderAutoFitContourWindow() {
                 s_afRetryDue = ImGui::GetTime() + 0.4; // 失败: 0.4s后补跑
             }
             v.needsUpdate = true;
+            if (s_afSilent) {
+                // 热键直接匹配无面板: 成功=确认落盘, 失败(额度耗尽/已曾成功)=回滚原线框
+                g_overlay.resetInteraction(); // 锚点数已变, 悬浮索引作废
+                if (s_afAsyncOk) {
+                    s_ac_confirmAutoFitWindow();
+                    v.showToast(_("已匹配轮廓"));
+                } else if (s_afEverFitOk || s_afRetryLeft <= 0) {
+                    s_ac_cancelAutoFitWindow();
+                    v.showToast(_("匹配失败 — 调整容差或切换外扩/收缩"));
+                } else {
+                    return; // 补跑额度未尽: 等下一帧自动重试
+                }
+                return;
+            }
         }
+    }
+
+    // 首帧哨兵(tolerance<0)强制首次拟合 — 面板首次拟合是默认参数预览(不记undo);
+    // 静默会话首次拟合直接生效, 记undo使Ctrl+Z可回退原线框
+    if (s_afLastFitParams.tolerance < 0) {
+        s_af_requestRefit(s_afSilent);
+    } else if (!(s_afParams == s_afLastFitParams)) {
+        // #2272 参数变化→防抖0.15s后发起(拖动滑动条每帧都触发参数变化,
+        // 无间隔连发fit=每次fit全量GPU资源重建, 密集fit在NVIDIA驱动层
+        // 累积VA致随机c0000005崩溃实测 — 拖动停顿后才真正发起)
+        // ⚠修复: due只在参数真正变化的那帧设置一次 — 旧实现每帧刷新due,
+        // "now >= due"永远差0.15s不成立, refit永不发起(滑条完全无效根因)
+        if (s_afParamChanged) {
+            s_afParamChanged = false;
+            s_afParamDirty = true;
+            s_afParamDue = ImGui::GetTime() + 0.15;
+        }
+    } else if (!s_afLastFitOk && !s_afBusy.load(std::memory_order_acquire) &&
+               s_afRetryLeft > 0 && !s_afEverFitOk &&
+               ImGui::GetTime() >= s_afRetryDue) {
+        // #2272 自动补跑: 仅限"进程内从未成功过"的GPU后台懒初始化就绪竞态
+        // (首次使用/驱动重置), 以0.4s间隔重试直至首成功。成功后的真失败
+        // 不自动重试 — 防失败风暴(每轮3次窗口资源重建)在虚拟内存极限下
+        // 触发NVIDIA驱动崩溃(实测crash c0000005 nvwgf2umx, VA 99.99%满)
+        s_afRetryLeft--;
+        s_afRetryDue = ImGui::GetTime() + 0.4;
+        s_af_requestRefit(false);
+    }
+
+    // #2272 防抖到期且空闲 → 发起参数驱动的重拟合
+    if (s_afParamDirty && ImGui::GetTime() >= s_afParamDue &&
+        !s_afBusy.load(std::memory_order_acquire)) {
+        s_afParamDirty = false;
+        s_afRetryLeft = 20; // 参数驱动的新拟合: 重置自动重试额度
+        s_af_requestRefit(true);
+    }
+}
+
+void renderAutoFitContourWindow() {
+    static psnap::Ctx s_snapCtx;   // 统一吸附管理器 (#2603)
+    if (!s_afWinOpen) {
+        if (s_afSilent) s_af_tickSession(); // 热键直接匹配: 无面板也要推进会话
+        psnap::close(s_snapCtx);
+        return;
+    }
+    auto& v = g_viewer;
+
+    // 参数变化→后台重拟合调度 + 后台结果收取(会话失效时内部已收尾)
+    s_af_tickSession();
+    if (!s_afWinOpen) {
+        psnap::close(s_snapCtx);
+        return;
     }
 
     // (#2581) 超大字体自适应：宽度/估算高度随UI字号等比放大，防止大字号文字溢出
@@ -635,41 +713,8 @@ void renderAutoFitContourWindow() {
     // (HSV 三个权重参数滑块不在UI中)
     // 底层HSV多维判据(hue/sat/valWeight)保留, 默认权重0 = 纯YCbCr判据行为不变
 
-    // 状态行: 吸附比例/结果
+    // 状态行: 吸附比例/结果 (重拟合调度/后台结果收取见 s_af_tickSession)
     ImGui::Separator();
-    // 参数与上次拟合不一致 → 请求重拟合(滑块即时生效, 后台线程收取后写回)
-    // 注: 窗口刚打开的首次拟合是默认参数预览(未触摸), 不记undo不置touched
-    if (s_afLastFitParams.tolerance < 0) {
-        requestRefit(false); // 首帧哨兵(-1)
-    } else if (!(s_afParams == s_afLastFitParams)) {
-        // #2272 参数变化→防抖0.15s后发起(拖动滑动条每帧都触发参数变化,
-        // 无间隔连发fit=每次fit全量GPU资源重建, 密集fit在NVIDIA驱动层
-        // 累积VA致随机c0000005崩溃实测 — 拖动停顿后才真正发起)
-        // ⚠修复: due只在参数真正变化的那帧设置一次 — 旧实现每帧刷新due,
-        // "now >= due"永远差0.15s不成立, refit永不发起(滑条完全无效根因)
-        if (s_afParamChanged) {
-            s_afParamChanged = false;
-            s_afParamDirty = true;
-            s_afParamDue = ImGui::GetTime() + 0.15;
-        }
-    } else if (!s_afLastFitOk && !s_afBusy.load(std::memory_order_acquire) &&
-               s_afRetryLeft > 0 && !s_afEverFitOk &&
-               ImGui::GetTime() >= s_afRetryDue) {
-        // #2272 自动补跑: 仅限"进程内从未成功过"的GPU后台懒初始化就绪竞态
-        // (首次使用/驱动重置), 以0.4s间隔重试直至首成功。成功后的真失败
-        // 不自动重试 — 防失败风暴(每轮3次窗口资源重建)在虚拟内存极限下
-        // 触发NVIDIA驱动崩溃(实测crash c0000005 nvwgf2umx, VA 99.99%满)
-        s_afRetryLeft--;
-        s_afRetryDue = ImGui::GetTime() + 0.4;
-        requestRefit(false);
-    }
-    // #2272 防抖到期且空闲 → 发起参数驱动的重拟合
-    if (s_afParamDirty && ImGui::GetTime() >= s_afParamDue &&
-        !s_afBusy.load(std::memory_order_acquire)) {
-        s_afParamDirty = false;
-        s_afRetryLeft = 20; // 参数驱动的新拟合: 重置自动重试额度
-        requestRefit(true);
-    }
     if (s_afLastFitOk) {
         ImGui::TextColored(getAccentColor(), "%s", _("已匹配轮廓"));
         ImGui::SameLine();
@@ -2881,7 +2926,8 @@ void renderContextMenu() {
         std::string scCut = keybinds().shortcutForAction("cut_curve");
         std::string scPaste = keybinds().shortcutForAction("paste_curve");
         std::string scDelCurve = keybinds().shortcutForAction("delete_curve");
-        // 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
+        // 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方;
+        // 热键Shift+A为直接匹配不弹面板)
         std::string afLabel = std::string(_("自动匹配轮廓")) + "...";
         std::string afSc = keybinds().shortcutForAction("auto_fit_contour");
         if (ImGui::MenuItem(afLabel.c_str(), afSc.empty() ? nullptr : afSc.c_str(), false, onCurve)) {
@@ -3066,7 +3112,8 @@ void renderContextMenu() {
         }
       }
       ImGui::Separator();
-      // 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
+      // 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方;
+      // 热键Shift+A为直接匹配不弹面板)
       std::string afLabel2 = std::string(_("自动匹配轮廓")) + "...";
       {
         std::string scAf = keybinds().shortcutForAction("auto_fit_contour");

@@ -1508,11 +1508,11 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           }
         }
       } else if (action == "auto_fit_contour") {
-        // 自动匹配轮廓(悬浮控制点打开参数调节窗口), 默认Shift+A(可自定义)
-        // 仅悬浮在控制点上时有效
+        // 自动匹配轮廓, 默认Shift+A(可自定义): 热键按默认参数直接匹配,
+        // 不弹参数面板(面板仅右键菜单"自动匹配轮廓..."打开)
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
-          if (openAutoFitContourWindow(g_overlay.hoverCurveIdx) != 1)
+          if (autoFitContourDirect(g_overlay.hoverCurveIdx) == 0)
             v.showToast(_("图像像素不可用"));
         }
       } else if (action == "merge_overlapping_curves") {
@@ -4236,23 +4236,18 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                             dispW, dispH, (float)v.rotation,
                             g_config.bezierHandleRadius, ci, ai,
                             v.flipHRendered() && !editor::isEditorActive())) {
-        // 编辑器模式: 仅选中图层的曲线可直接拖拽, 未选中需Ctrl
-        bool canDrag = true;
-        if (editor::isEditorActive()) {
-          bool belongsToActive = editor::editorCurveBelongsToActiveLayer(ci);
-          bool ctrlHeld = (getCurrentMods() & BIND_MOD_CTRL) != 0;
-          canDrag = belongsToActive || ctrlHeld;
-        }
-        if (canDrag) {
+        // (#2759风主令#13506) 取消"仅选中图层的曲线可直接拖拽"门控:
+        // 只要鼠标命中控制点即可直接拖拽编辑对应线框图层(未选中的线框层
+        // 同样可编辑); 编辑器模式Ctrl+拖拽=线框范围内像素变形(#2735)。
         // #2632: 开始拖拽控制点/移动线框即隐藏控制点悬浮提示
         g_viewer.hideToast();
         if (!editor::isEditorActive())
           g_overlay.pushUndo(); // 拖拽前保存快照(编辑器模式由统一历史管理)
         // 通过keybind查找Alt+左键 → drag_whole_curve（检查所有匹配action）
-        // 编辑器模式下Ctrl用于解锁未选中图层的拖拽权限, 查找drag_whole_curve时忽略Ctrl
+        // 编辑器模式下Ctrl=像素变形修饰键(#2735), 查找drag_whole_curve时忽略Ctrl
         int lmbMods = getCurrentMods();
         if (editor::isEditorActive())
-          lmbMods &= ~BIND_MOD_CTRL; // 编辑器模式: Ctrl仅用于解锁权限, 不参与keybind匹配
+          lmbMods &= ~BIND_MOD_CTRL; // 编辑器模式: Ctrl不参与keybind匹配
         auto lmbActions =
             keybinds().findActions(BindInputType::Mouse, 0, lmbMods);
         s_dragWholeCurve = (std::find(lmbActions.begin(), lmbActions.end(),
@@ -4273,7 +4268,6 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                                v.flipHRendered() && !editor::isEditorActive());
         v.needsUpdate = true;
         startedAnchorDrag = true;
-        } // end if(canDrag)
       }
     }
     // 次优先：天际线拖拽 (#2131) — 控制点未命中且非编辑器模式;
