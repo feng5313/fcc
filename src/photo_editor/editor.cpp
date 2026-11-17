@@ -419,8 +419,9 @@ void Layer::uploadTexture() {
     // (#2678风主令·进入即时) 底图补齐在飞期只有GPU画布纹理、无CPU像素：
     // 不上传（全量上传会覆掉已拉伸显示的/已GPU描边的内容）
     if (pixels.empty()) { texDirty = false; return; }
-    // mask/curve图层: 不上传像素纹理到GPU, 它们在GPU渲染时用mask纹理+erase blend
+    // mask/curve图层: 不上传像素纹理到GPU, 它们没有可合成像素
     // (mask图层的pixels是全0, 只有eraseMask有意义)
+    // eraseMask(=蒙版覆盖强度)用于: 编辑范围限制(maskUnionPass)、画布棋盘格显示
     if (isMaskLayer || isCurveLayer) {
         if (maskTexDirty) uploadMaskTexture();
         texDirty = false;
@@ -459,7 +460,9 @@ void Layer::uploadTexture() {
 void Layer::uploadMaskTexture() {
     if (!render::g_backend || !hasEraseMask()) return;
     // mask纹理: 将eraseMask转换为RGBA (R=0,G=0,B=0, A=eraseMask值)
-    // GPU渲染时用erase blend: dst *= (1 - srcAlpha) = dst *= (1 - eraseMask/255)
+    // 用途: ①编辑范围限制(蒙版不透明部分=画笔/擦除/粘贴生效范围, maskUnionPass)
+    //       ②画布上蒙版图层的0.2透明度棋盘格显示(maskCheckerPass)
+    // 蒙版层不参与像素合成, 不擦除下方图层(#2734风主14:53语义纠正)
     if (!maskTexHandle) {
         maskTexHandle = render::g_backend->createStagingTexture(w, h);
         // 新建纹理内容未定(大尺寸不预置全0)：首上传必须全量，不能只传脏矩形
@@ -665,8 +668,8 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
 // ============================================================================
 // (#2739) GPU图层合成 — editorGpuCompositeCore单次调用(导出/备份/截图/魔术棒路径)。
 // 语义与renderEditorLayers显示路径同数学(所见即所得): 混合模式层按Normal合成、
-// mask层擦除其下方全部内容、普通层eraseMask不参与、pixels为空的GPU后备底图
-// 直接用其GPU纹理参与合成。旧CPU逐像素blend路径已删除(#2739红线)。
+// 蒙版层不参与输出像素(#2734语义纠正: 蒙版只限编辑范围)、普通层eraseMask不参与、
+// pixels为空的GPU后备底图直接用其GPU纹理参与合成。旧CPU逐像素blend路径已删除(#2739红线)。
 // ============================================================================
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA,
@@ -1190,7 +1193,6 @@ void EditorContext::moveLayer(int from, int to) {
 
 // 自动备份
 #include "stb_image_write.h"
-bool editorCanGPURender();   // 定义于本文件后部(备份GPU合成判定)
 // (#2678) 异步备份全链状态 — editorPollAsyncOps每帧推进
 static render::Backend::AsyncReadback* s_backupRB = nullptr;      // 回读在飞
 static render::Backend::AsyncReadback* s_backupMapped = nullptr;  // 已Map等PNG完成
@@ -1338,21 +1340,12 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
         render::Mat4 mvp;
         buildLayerRelMVP(mvp, layer.get(), layer->offsetX - orgX, layer->offsetY - orgY,
                          rtW, rtH);
-        if (layer->isMaskLayer) {
-            if (!layer->hasEraseMask()) continue;
-            if (layer->maskTexDirty) { layer->uploadMaskTexture(); g_ctx.markSceneDirtyFull(); }
-            if (!layer->maskTexHandle) continue;
-            B->setBlendMode(1);   // erase: dst_pre *= (1-maskA*opacity)
-            B->renderMesh(mesh, (render::TexHandle)layer->maskTexHandle,
-                          mvp, layer->opacity, 0, 0, 0);
-            B->setBlendMode(0);
-        } else {
-            // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏
-            if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
-            if (!layer->texHandle) continue;
-            B->renderMesh(mesh, (render::TexHandle)layer->texHandle,
-                          mvp, layer->opacity, 0, 0, 0);
-        }
+        if (layer->isMaskLayer) continue;   // 蒙版层只限编辑范围, 不参与像素合成
+        // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏
+        if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
+        if (!layer->texHandle) continue;
+        B->renderMesh(mesh, (render::TexHandle)layer->texHandle,
+                      mvp, layer->opacity, 0, 0, 0);
     }
     B->setNearestFilter(false);
     B->endPaintTarget();
@@ -1414,22 +1407,7 @@ void editorAutoBackup() {
     // 新路径: ①GPU画布合成(图层renderMesh→canvasRT, 纯GPU ~ms) ②异步staging
     // 回读(主线程只发Copy命令, query轮询) ③Map后后台线程直接从mapped指针PNG
     // 编码(stride=RowPitch, 主线程零memcpy) ④完成后Unmap。
-    if (!editorCanGPURender()) {
-        // 罕见(锁定普通层+mask层lockGuard): CPU合成语义无法GPU化 — 保持旧
-        // 同步合成+后台PNG(用户显式配置出此结构, 一次性代价可接受)
-        std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-        compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
-        s_backupBusy.store(true);
-        const int bw = ctx.canvasW, bh = ctx.canvasH;
-        std::thread([buf = std::move(buf), bw, bh, backupPath]() {
-#ifdef _WIN32
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
-            editorBackupWritePng((const char*)buf.data(), bw * 4, bw, bh, backupPath);
-        }).detach();
-        dbgPrint("[editor] auto-backup dispatched(cpu): %s\n", backupPath.c_str());
-        return;
-    }
+    if (!render::g_backend || g_editorMesh == render::INVALID_MESH) return;
     // ① GPU画布合成纹理(画布尺寸, 持久复用)
     if (ctx.gpuCompositeTex == 0 || ctx.gpuCompositeW != ctx.canvasW ||
         ctx.gpuCompositeH != ctx.canvasH) {
@@ -1447,26 +1425,16 @@ void editorAutoBackup() {
     render::g_backend->setNearestFilter(true);
     for (auto& l : ctx.layers) {
         if (!l || !l->visible || l->opacity <= 0.f) continue;
-        if (l->isCurveLayer) continue;
+        if (l->isCurveLayer || l->isMaskLayer) continue;   // curve/mask层不参与输出像素
         render::Mat4 mvp;
         buildLayerCanvasMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH);
-        if (l->isMaskLayer) {
-            if (!l->hasEraseMask()) continue;
-            if (l->maskTexDirty) { l->uploadMaskTexture(); ctx.markSceneDirtyFull(); }
-            if (!l->maskTexHandle) continue;
-            render::g_backend->setBlendMode(1);
-            render::g_backend->renderMesh(mesh, (render::TexHandle)l->maskTexHandle,
-                                          mvp, l->opacity, 0, 0, 0);
-            render::g_backend->setBlendMode(0);
-        } else {
-            // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏, 否则
-            // renderEditorLayers的texDirty路径被抢先消费→场景永不重建→
-            // 该层新内容(渐变等)不上屏
-            if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
-            if (!l->texHandle) continue;
-            render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
-                                          mvp, l->opacity, 0, 0, 0);
-        }
+        // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏, 否则
+        // renderEditorLayers的texDirty路径被抢先消费→场景永不重建→
+        // 该层新内容(渐变等)不上屏
+        if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
+        if (!l->texHandle) continue;
+        render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
+                                      mvp, l->opacity, 0, 0, 0);
     }
     render::g_backend->setNearestFilter(false);
     render::g_backend->endPaintTarget();
@@ -4115,24 +4083,6 @@ void editorSaveToPathAsync(const std::string& path) {
 // 每个图层独立GPU纹理, 依次renderMesh, 利用GPU alpha blending合成
 // ============================================================================
 
-bool editorCanGPURender() {
-    // GPU逐图层渲染现在支持offset/rotation/scale变换
-    // 每个图层构建独立的MVP矩阵, 无需回退CPU合成
-    // 例外: 存在锁定普通图层 + mask图层时, GPU无法实现橡皮不穿透锁定层
-    // → 回退CPU合成(compositeLayers支持lockGuard)
-    auto& ctx = g_ctx;
-    bool hasLockedNormal = false;
-    bool hasMaskLayer = false;
-    for (auto& l : ctx.layers) {
-        if (!l || !l->visible) continue;
-        // 0号原图锁定仅保护位置/合并, 不阻止橡皮擦擦除 → 不触发CPU回退
-        if (l->locked && !l->isMaskLayer && !l->isCurveLayer && l.get() != ctx.layers[0].get()) hasLockedNormal = true;
-        if (l->isMaskLayer && l->hasEraseMask()) hasMaskLayer = true;
-    }
-    if (hasLockedNormal && hasMaskLayer) return false;
-    return true;
-}
-
 // ============================================================================
 // 预览模式: 保留编辑状态/编辑面板, 用看图模式语义渲染fcp图片/动画
 // (动画帧不叠加; 动画从选中的动画帧起播, 多选只播选中帧; v键/点击图片退出)
@@ -4418,6 +4368,101 @@ static void editorScissorClear(render::MeshHandle mesh, int fboW, int fboH) {
     render::g_backend->setBlendMode(0);
 }
 
+// 显示用图层quad的屏幕MVP: viewer缩放/旋转/平移 + 图层自身offset/rotation/scale
+// (渲染几何=画布左上锚定; 图层循环与(#2744)蒙版棋盘层绘制共用同一份数学)
+static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
+                                    int canvasW, int canvasH, int fboW, int fboH,
+                                    float edScale, float viewRot,
+                                    float viewOffX, float viewOffY) {
+    float canvasAnchorX = (l->offsetX + l->w * 0.5f - canvasW * 0.5f) * edScale;
+    float canvasAnchorY = (l->offsetY + l->h * 0.5f - canvasH * 0.5f) * edScale;
+    float screenOffX = viewOffX + canvasAnchorX;
+    float screenOffY = viewOffY + canvasAnchorY;
+    bool hasLayerRot = std::abs(l->rotation) > 0.01f;
+    bool hasLayerScale = std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f;
+    if (!hasLayerRot && !hasLayerScale) {
+        buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, edScale, viewRot,
+                          screenOffX, screenOffY, (float)fboW, (float)fboH, 0.0f);
+        return;
+    }
+    // 正交投影
+    render::Mat4 ortho;
+    for (int j = 0; j < 16; ++j) ortho[j] = 0.0f;
+    ortho[0] = 2.0f / fboW;
+    ortho[5] = -2.0f / fboH;
+    ortho[10] = 1.0f;
+    ortho[12] = -1.0f;
+    ortho[13] = 1.0f;
+    ortho[15] = 1.0f;
+    // viewer平移 (屏幕中心 + viewer偏移 + 图层偏移)
+    float dispW = (float)l->w * edScale;
+    float dispH = (float)l->h * edScale;
+    render::Mat4 Tview;
+    render::mat4Identity(Tview);
+    Tview[12] = fboW * 0.5f + screenOffX;
+    Tview[13] = fboH * 0.5f + screenOffY;
+    // viewer旋转
+    float vrad = viewRot * 3.14159265358979f / 180.0f;
+    float vrc = cosf(vrad), vrs = sinf(vrad);
+    render::Mat4 Rview;
+    for (int j = 0; j < 16; ++j) Rview[j] = 0.0f;
+    Rview[0] = vrc;  Rview[1] = vrs;
+    Rview[4] = -vrs; Rview[5] = vrc;
+    Rview[10] = 1.0f; Rview[15] = 1.0f;
+    // viewer缩放 (半尺寸)
+    render::Mat4 Sview;
+    for (int j = 0; j < 16; ++j) Sview[j] = 0.0f;
+    Sview[0] = dispW * 0.5f;
+    Sview[5] = dispH * 0.5f;
+    Sview[10] = 1.0f; Sview[15] = 1.0f;
+    // 图层缩放 (相对于画布中心)
+    render::Mat4 Slayer;
+    for (int j = 0; j < 16; ++j) Slayer[j] = 0.0f;
+    Slayer[0] = std::max(l->scaleX, 0.001f);
+    Slayer[5] = std::max(l->scaleY, 0.001f);
+    Slayer[10] = 1.0f; Slayer[15] = 1.0f;
+    // 图层旋转
+    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrc = cosf(lrad), lrs = sinf(lrad);
+    render::Mat4 Rlayer;
+    for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
+    Rlayer[0] = lrc;  Rlayer[1] = lrs;
+    Rlayer[4] = -lrs; Rlayer[5] = lrc;
+    Rlayer[10] = 1.0f; Rlayer[15] = 1.0f;
+    // MVP = ortho * Tview * Rview * Rlayer * Sview * Slayer
+    // 变换顺序(应用于顶点): Slayer → Sview → Rlayer → Rview → Tview → ortho
+    // 先Sview(图层宽高比)再Rlayer(旋转): 避免非均匀缩放拉伸旋转后的图像
+    render::Mat4 tmp1, tmp2, tmp3;
+    render::mat4Mul(tmp1, Sview, Slayer);
+    render::mat4Mul(tmp2, Rlayer, tmp1);
+    render::mat4Mul(tmp3, Rview, tmp2);
+    render::Mat4 tmp4;
+    render::mat4Mul(tmp4, Tview, tmp3);
+    render::mat4Mul(mvp, ortho, tmp4);
+}
+
+// (#2744) 图层uv → 画布uv 仿射(蒙版棋盘pass用): 与 buildEditorLayerShowMVP 同
+// 变换口径(图层旋转/缩放/偏移, 画布像素=E坐标), 供shader在画布空间推棋盘格。
+// 画布像素: (u,v)→ (u-0.5,v-0.5)*[w*scaleX, h*scaleY] → R(rotation) → + 层中心。
+// aff = {a,b,c,d,e,f}: canvasU = a*u+b*v+c, canvasV = d*u+e*v+f
+static void buildLayerCanvasUvAffine(float aff[6], const Layer* l,
+                                     int canvasW, int canvasH) {
+    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrc = cosf(lrad), lrs = sinf(lrad);
+    float ex = l->scaleX * (float)l->w;   // uv满跨度的画布像素宽
+    float ey = l->scaleY * (float)l->h;
+    float cx = l->offsetX + l->w * 0.5f;  // 层中心(画布像素)
+    float cy = l->offsetY + l->h * 0.5f;
+    float invW = (canvasW > 0) ? 1.f / (float)canvasW : 0.f;
+    float invH = (canvasH > 0) ? 1.f / (float)canvasH : 0.f;
+    aff[0] = lrc * ex * invW;                    // du→canvasU
+    aff[1] = -lrs * ey * invW;                   // dv→canvasU
+    aff[2] = (cx - 0.5f * lrc * ex + 0.5f * lrs * ey) * invW;   // 常数项
+    aff[3] = lrs * ex * invH;                    // du→canvasV
+    aff[4] = lrc * ey * invH;                    // dv→canvasV
+    aff[5] = (cy - 0.5f * lrs * ex - 0.5f * lrc * ey) * invH;
+}
+
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;
     if (!render::g_backend) return false;
@@ -4605,107 +4650,51 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 语义一致) — buildImageMVP_FBO把quad中心放屏幕中心+off, 需补
         // (图层左上角 - 画布左上角)的画布锚定修正, 否则offset=0的小图层
         // 显示在画布中央而预览/保存按左上角放置 → 位置不一致
-        float canvasAnchorX = (l->offsetX + l->w * 0.5f - ctx.canvasW * 0.5f) * edScale;
-        float canvasAnchorY = (l->offsetY + l->h * 0.5f - ctx.canvasH * 0.5f) * edScale;
-        float screenOffX = v.offsetX + canvasAnchorX;
-        float screenOffY = v.offsetY + canvasAnchorY;
-
-        // 图层有旋转/缩放时: 需要组合变换
-        bool hasLayerRot = std::abs(l->rotation) > 0.01f;
-        bool hasLayerScale = std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f;
-
         render::Mat4 mvp;
-        if (!hasLayerRot && !hasLayerScale) {
-            // 无旋缩: 用图层实际尺寸构建MVP
-            buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, edScale, (float)v.rotation,
-                              screenOffX, screenOffY, (float)fboW, (float)fboH, 0.0f);
-        } else {
-            // 有旋缩: 构建基础MVP(无layer offset), 然后手动叠加layer变换
-            // 方案: buildImageMVP_FBO生成基础变换 → 在正交投影和模型变换之间插入layer T*R*S
-            // 更简单: 直接构建完整MVP
-            // 正交投影
-            render::Mat4 ortho;
-            for (int j = 0; j < 16; ++j) ortho[j] = 0.0f;
-            ortho[0] = 2.0f / fboW;
-            ortho[5] = -2.0f / fboH;
-            ortho[10] = 1.0f;
-            ortho[12] = -1.0f;
-            ortho[13] = 1.0f;
-            ortho[15] = 1.0f;
+        buildEditorLayerShowMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH, fboW, fboH,
+                                edScale, v.rotation, v.offsetX, v.offsetY);
 
-            // viewer平移 (屏幕中心 + viewer偏移 + 图层偏移)
-            float dispW = (float)l->w * edScale;
-            float dispH = (float)l->h * edScale;
-            render::Mat4 Tview;
-            render::mat4Identity(Tview);
-            Tview[12] = fboW * 0.5f + screenOffX;
-            Tview[13] = fboH * 0.5f + screenOffY;
-
-            // viewer旋转
-            float vrad = (float)v.rotation * 3.14159265358979f / 180.0f;
-            float vrc = cosf(vrad), vrs = sinf(vrad);
-            render::Mat4 Rview;
-            for (int j = 0; j < 16; ++j) Rview[j] = 0.0f;
-            Rview[0] = vrc;  Rview[1] = vrs;
-            Rview[4] = -vrs; Rview[5] = vrc;
-            Rview[10] = 1.0f; Rview[15] = 1.0f;
-
-            // viewer缩放 (半尺寸)
-            render::Mat4 Sview;
-            for (int j = 0; j < 16; ++j) Sview[j] = 0.0f;
-            Sview[0] = dispW * 0.5f;
-            Sview[5] = dispH * 0.5f;
-            Sview[10] = 1.0f; Sview[15] = 1.0f;
-
-            // 图层变换: 在viewer缩放之后、viewer旋转之前应用
-            // 图层缩放 (相对于画布中心)
-            render::Mat4 Slayer;
-            for (int j = 0; j < 16; ++j) Slayer[j] = 0.0f;
-            Slayer[0] = std::max(l->scaleX, 0.001f);
-            Slayer[5] = std::max(l->scaleY, 0.001f);
-            Slayer[10] = 1.0f; Slayer[15] = 1.0f;
-
-            // 图层旋转
-            float lrad = l->rotation * 3.14159265358979f / 180.0f;
-            float lrc = cosf(lrad), lrs = sinf(lrad);
-            render::Mat4 Rlayer;
-            for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
-            Rlayer[0] = lrc;  Rlayer[1] = lrs;
-            Rlayer[4] = -lrs; Rlayer[5] = lrc;
-            Rlayer[10] = 1.0f; Rlayer[15] = 1.0f;
-
-            // MVP = ortho * Tview * Rview * Rlayer * Sview * Slayer
-            // 变换顺序(应用于顶点): Slayer → Sview → Rlayer → Rview → Tview → ortho
-            // 先Sview(图层宽高比)再Rlayer(旋转): 避免非均匀缩放拉伸旋转后的图像
-            render::Mat4 tmp1, tmp2, tmp3;
-            render::mat4Mul(tmp1, Sview, Slayer);
-            render::mat4Mul(tmp2, Rlayer, tmp1);
-            render::mat4Mul(tmp3, Rview, tmp2);
-            render::Mat4 tmp4;
-            render::mat4Mul(tmp4, Tview, tmp3);
-            render::mat4Mul(mvp, ortho, tmp4);
-        }
-
-        // mask图层: 用erase blend遮蔽下方所有图层
-        // GPU操作: dst *= (1 - srcAlpha), 零开销
-        if (l->isMaskLayer) {
-            if (!l->maskTexHandle) continue;
-            render::g_backend->setBlendMode(1);
-            render::g_backend->renderMesh(mesh, (render::TexHandle)l->maskTexHandle,
+        // 蒙版图层: 不参与像素合成(#2734风主14:53语义纠正): 蒙版层只是编辑
+        // 范围限制器, 绝不擦除/影响下方图层 → 自身可见表示由下方"蒙版棋盘格"
+        // 循环统一绘制
+        if (l->isMaskLayer) continue;
+        if (!l->texHandle) continue;
+        render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
+                                       mvp, l->opacity, 0, 0, 0);
+        // (#2735任务4) Ctrl+线框变形浮动副本: 紧随目标图层上方实时显示
+        // (编辑期间原图层纹理零写入, 松开Ctrl才单次合并落位)
+        render::TexHandle warpFloat = editorWarpFloatTex(l.get());
+        if (warpFloat != render::INVALID_TEX)
+            render::g_backend->renderMesh(mesh, warpFloat,
                                            mvp, l->opacity, 0, 0, 0);
-            render::g_backend->setBlendMode(0);
-        } else {
-            if (!l->texHandle) continue;
-            render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
-                                           mvp, l->opacity, 0, 0, 0);
-            // (#2735任务4) Ctrl+线框变形浮动副本: 紧随目标图层上方实时显示
-            // (编辑期间原图层纹理零写入, 松开Ctrl才单次合并落位)
-            render::TexHandle warpFloat = editorWarpFloatTex(l.get());
-            if (warpFloat != render::INVALID_TEX)
-                render::g_backend->renderMesh(mesh, warpFloat,
-                                               mvp, l->opacity, 0, 0, 0);
-        }
     }
+
+    // (#2744) 蒙版图层画布表示: 0.2不透明度棋盘格 × 蒙版不透明区
+    // 蒙版层自身无像素内容(仅限制编辑范围) → 纯GPU棋盘pass画出其覆盖范围,
+    // 让用户直观看到蒙版形状。绘制在全部图层合成之后: 范围指示若被上层图层
+    // 遮挡即失去意义(蒙版层不再有合成语义, 层序对显示无其他影响)。
+    bool checkerPending = false;   // PS未就绪(后台编译中): 保持场景脏, 就绪帧补画
+    for (size_t i = 0; i < ctx.layers.size(); i++) {
+        auto& l = ctx.layers[i];
+        if (!l || !l->isMaskLayer || !l->visible || l->opacity <= 0.f) continue;
+        if (!l->hasEraseMask()) continue;
+        if (!l->maskTexHandle || l->maskTexDirty) l->uploadMaskTexture();
+        if (!l->maskTexHandle) continue;
+        render::Mat4 maskMvp;
+        buildEditorLayerShowMVP(maskMvp, l.get(), ctx.canvasW, ctx.canvasH, fboW, fboH,
+                               edScale, v.rotation, v.offsetX, v.offsetY);
+        // 棋盘格由shader在画布空间推算(图层uv→画布uv仿射), 密度=画布宽/8与
+        // 画布高/8 — 与②画布透明区背景棋盘同格尺寸同相位(跨层边界也对齐)
+        float canvasUvAff[6];
+        buildLayerCanvasUvAffine(canvasUvAff, l.get(), ctx.canvasW, ctx.canvasH);
+        if (!render::g_backend->maskCheckerPass(mesh, (render::TexHandle)l->maskTexHandle,
+                                               maskMvp, canvasUvAff,
+                                               (float)ctx.canvasW / 8.0f,
+                                               (float)ctx.canvasH / 8.0f,
+                                               0.2f * l->opacity))
+            checkerPending = true;
+    }
+    if (checkerPending) ctx.markSceneDirtyFull();   // 下帧重试(编译完成即上屏)
 
     // 恢复渲染目标到backbuffer (pass A结束)
     if (!fullRedraw) render::g_backend->setScissorRect(0, 0, 0, 0);

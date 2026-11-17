@@ -980,7 +980,7 @@ bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc) {
 }
 
 // ============================================================================
-// FCP 合成（normal层 alpha over + mask层擦除；curve层跳过）
+// FCP 合成（normal层 alpha over; mask/curve层不参与输出像素）
 // 与 image_decoder.cpp ora 合成语义一致
 // ============================================================================
 bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA) {
@@ -1004,27 +1004,7 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA) {
         }
 
         if (layer.fccType == "mask") {
-            // 擦除已合成内容 (cx=x+ox 已由 sx/ex 裁剪保证在画布内)
-            const uint8_t* mask = layer.eraseMask.data();
-            int ox = layer.offX, oy = layer.offY;
-            int sx = std::max(0, -ox), ex = std::min(layer.w, cw - ox);
-            int sy = std::max(0, -oy), ey = std::min(layer.h, chh - oy);
-            for (int y = sy; y < ey; y++) {
-                int cy = y + oy;
-                const uint8_t* mrow = mask + (size_t)y * layer.w;
-                uint8_t* drow = dst + (size_t)cy * cw * 4;
-                for (int x = sx; x < ex; x++) {
-                    float erase = (mrow[x] / 255.f) * layer.opacity;
-                    if (erase > 0.001f) {
-                        float factor = 1.f - erase;
-                        uint8_t* d = drow + (size_t)(x + ox) * 4;
-                        d[0] = (uint8_t)std::clamp(d[0] * factor, 0.f, 255.f);
-                        d[1] = (uint8_t)std::clamp(d[1] * factor, 0.f, 255.f);
-                        d[2] = (uint8_t)std::clamp(d[2] * factor, 0.f, 255.f);
-                        d[3] = (uint8_t)std::clamp(d[3] * factor, 0.f, 255.f);
-                    }
-                }
-            }
+            // 蒙版层只限编辑范围, 不参与输出像素(#2734语义纠正)
             continue;
         }
 

@@ -2988,18 +2988,18 @@ public:
     // 复用image族VS/IL/VB(quad: NDC pos+uv)与图层合成premul-over blend;
     // PS=mask_checker_ps.hlsl(画布空间推棋盘格, 与画布透明区背景棋盘同格
     // 同相位; ×蒙版alpha × opacity → 预乘输出)。
-    void maskCheckerPass(MeshHandle mesh, TexHandle maskTex, const Mat4& mvp,
+    bool maskCheckerPass(MeshHandle mesh, TexHandle maskTex, const Mat4& mvp,
                          const float canvasAff[6], float checkerScaleX,
                          float checkerScaleY, float opacity) override {
-        // 主线程零编译: 缺对象→kick后台+本帧跳过(调用方下帧自然重试)
+        // 主线程零编译: 缺对象→kick后台+本帧跳过(返回false, 调用方保持场景脏下帧重试)
         if (!m_maskCheckerPS || !m_vs || !m_inputLayout || !m_cbufVS) {
             dx11KickRenderShadersBg();
-            return;
+            return false;
         }
         auto mit = m_meshes.find(mesh);
-        if (mit == m_meshes.end()) return;
+        if (mit == m_meshes.end()) return false;
         auto tit = g_dx11Textures.find(maskTex);
-        if (tit == g_dx11Textures.end() || !tit->second.srv) return;
+        if (tit == g_dx11Textures.end() || !tit->second.srv) return false;
         struct MaskCheckerCBData { float aff0[4], aff1[4], par[4], par2[4]; };
         MaskCheckerCBData cb = {};
         cb.aff0[0] = canvasAff[0]; cb.aff0[1] = canvasAff[1]; cb.aff0[2] = canvasAff[2];
@@ -3008,7 +3008,7 @@ public:
         cb.par[2] = opacity;
         cb.par[3] = dx11HdrOut() ? 1.f : 0.f;   // 同ps.hlsl: HDR输出域棋盘同样解码
         cb.par2[0] = (float)maskChannelOf(maskTex);
-        if (!writeCB(&m_maskCheckerCB, sizeof(cb), &cb)) return;
+        if (!writeCB(&m_maskCheckerCB, sizeof(cb), &cb)) return false;
         auto& m = mit->second;
         auto* ctx = g_dx11.context;
         // VS常量: 与renderMesh同布局(mvp 64B, 槽0)
@@ -3048,6 +3048,7 @@ public:
         applyRasterState(ctx);
         ctx->DrawIndexed(m.indexCount, 0, 0);
         ctx->PSSetShaderResources(0, 1, nullSRV);
+        return true;
     }
 
     void drawInvertCursor(float sx, float sy, float radius, int shape) override {

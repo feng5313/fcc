@@ -1481,10 +1481,12 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     std::reverse(oraLayers.begin(), oraLayers.end());
 
                 // 单遍合成: 按图层顺序从下到上, 与editor.cpp compositeLayers语义一致
-                // normal图层alpha合成; mask图层擦除当前已合成内容(仅影响下方图层); curve图层跳过
+                // normal图层alpha合成; 蒙版层只限编辑范围不产生像素输出(跳过),
+                // curve图层跳过
                 std::vector<uint8_t> composited((size_t)canvasW * canvasH * 4, 0);
                 for (auto& info : oraLayers) {
                     if (!info.visible || info.src.empty() || info.isCurve) continue;
+                    if (info.isMask) continue;   // (#2734语义纠正) 蒙版层不参与输出像素
                     int fi = zipFindFile(entries, info.src);
                     if (fi < 0) continue;
                     auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[fi]);
@@ -1498,52 +1500,28 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                         rgba = rgbaVec.data();
                     }
                     if (!rgba || lw <= 0 || lh <= 0) continue;
-                    // 灰度源(旧版ORA mask)检测: srcComp<=2 由 decodeLayerRGBA 探测
-                    bool isGrayPNG = (srcComp > 0 && srcComp <= 2);
-                    if (info.isMask) {
-                        // mask图层: 擦除当前已合成内容(仅影响下方图层)
-                        // RGBA PNG: alpha通道=擦除强度
-                        // 灰度PNG(旧版兼容): 灰度值(R通道)=擦除强度
-                        int maskChan = isGrayPNG ? 0 : 3;
-                        for (int y = 0; y < lh && y + info.offY < canvasH; y++) {
-                            if (y + info.offY < 0) continue;
-                            for (int x = 0; x < lw && x + info.offX < canvasW; x++) {
-                                if (x + info.offX < 0) continue;
-                                int si = (y * lw + x) * 4;
-                                int di = ((y + info.offY) * canvasW + (x + info.offX)) * 4;
-                                float eraseStrength = (rgba[si+maskChan] / 255.f) * info.opacity;
-                                if (eraseStrength > 0.001f) {
-                                    float factor = 1.f - eraseStrength;
-                                    composited[di+0] = (uint8_t)std::clamp(composited[di+0]*factor, 0.f, 255.f);
-                                    composited[di+1] = (uint8_t)std::clamp(composited[di+1]*factor, 0.f, 255.f);
-                                    composited[di+2] = (uint8_t)std::clamp(composited[di+2]*factor, 0.f, 255.f);
-                                    composited[di+3] = (uint8_t)std::clamp(composited[di+3]*factor, 0.f, 255.f);
-                                }
+                    // normal图层: 非预乘Alpha合成 (与editor.cpp compositeLayers一致)
+                    for (int y = 0; y < lh && y + info.offY < canvasH; y++) {
+                        if (y + info.offY < 0) continue;
+                        for (int x = 0; x < lw && x + info.offX < canvasW; x++) {
+                            if (x + info.offX < 0) continue;
+                            int si = (y * lw + x) * 4;
+                            int di = ((y + info.offY) * canvasW + (x + info.offX)) * 4;
+                            float sa = (rgba[si+3] / 255.f) * info.opacity;
+                            if (sa <= 0.f) continue;
+                            float da = composited[di+3] / 255.f;
+                            float outA = sa + da * (1.f - sa);
+                            if (outA < 1e-6f) continue;
+                            float invOutA = 1.f / outA;
+                            for (int c = 0; c < 3; c++) {
+                                float s = rgba[si+c] / 255.f;
+                                float d = composited[di+c] / 255.f;
+                                composited[di+c] = (uint8_t)std::clamp((s*sa + d*da*(1.f-sa)) * invOutA * 255.f, 0.f, 255.f);
                             }
-                        }
-                    } else {
-                        // normal图层: 非预乘Alpha合成 (与editor.cpp compositeLayers一致)
-                        for (int y = 0; y < lh && y + info.offY < canvasH; y++) {
-                            if (y + info.offY < 0) continue;
-                            for (int x = 0; x < lw && x + info.offX < canvasW; x++) {
-                                if (x + info.offX < 0) continue;
-                                int si = (y * lw + x) * 4;
-                                int di = ((y + info.offY) * canvasW + (x + info.offX)) * 4;
-                                float sa = (rgba[si+3] / 255.f) * info.opacity;
-                                if (sa <= 0.f) continue;
-                                float da = composited[di+3] / 255.f;
-                                float outA = sa + da * (1.f - sa);
-                                if (outA < 1e-6f) continue;
-                                float invOutA = 1.f / outA;
-                                for (int c = 0; c < 3; c++) {
-                                    float s = rgba[si+c] / 255.f;
-                                    float d = composited[di+c] / 255.f;
-                                    composited[di+c] = (uint8_t)std::clamp((s*sa + d*da*(1.f-sa)) * invOutA * 255.f, 0.f, 255.f);
-                                }
-                                composited[di+3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
-                            }
+                            composited[di+3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
                         }
                     }
+
                 }
                 result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
                 result.w = canvasW; result.h = canvasH;

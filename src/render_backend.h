@@ -515,6 +515,28 @@ public:
     (void)mode; (void)p0; (void)p1;
   }
 
+  // ---- (#2744) 蒙版图层画布表示: 棋盘格 × 蒙版alpha × 整体不透明度 ----
+  // 蒙版图层=编辑范围限制器(不参与像素合成), 自身无可见像素 → 以高透明度
+  // 棋盘格显示其覆盖范围。单pass纯GPU: PS = mask_checker_ps.hlsl。
+  // mesh/mvp = 该图层quad与其屏幕MVP(同普通图层, 几何严格对齐);
+  // maskTex = 图层蒙版纹理(覆盖强度; RGBA取A, 单通道取R);
+  // canvasAff[6] = 图层uv→画布uv仿射 {a,b,c,d,e,f}:
+  //   canvasU = a*uv.x+b*uv.y+c, canvasV = d*uv.x+e*uv.y+f
+  //   (棋盘格按画布空间推算 → 与画布透明区背景棋盘同格同相位);
+  // checkerScaleX/Y = 画布uv的棋盘密度(=画布宽/8 与 画布高/8);
+  // opacity = 整体不透明度(调用方传 0.2*图层opacity)。
+  // 输出预乘alpha(配合编辑器图层合成RT的 Normal premul-over blend)。
+  // 返回false=PS未就绪(已kick后台编译, 调用方保持场景脏下帧重试) — 显示pass
+  // 缺失不可静默丢失: 首次使用/热重载后必须补画。
+  virtual bool maskCheckerPass(MeshHandle mesh, TexHandle maskTex, const Mat4 &mvp,
+                               const float canvasAff[6],
+                               float checkerScaleX, float checkerScaleY,
+                               float opacity) {
+    (void)mesh; (void)maskTex; (void)mvp; (void)canvasAff;
+    (void)checkerScaleX; (void)checkerScaleY; (void)opacity;
+    return false;
+  }
+
   // ---- GPU 美颜 (多pass: bilateral smooth + color adjust) ----
   // 美颜bilateral磨皮pass: 边缘保持平滑
   virtual void applyBeautySmooth(TexHandle srcTex, TexHandle dstTex,

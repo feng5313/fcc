@@ -665,9 +665,7 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
 // GPU逐图层渲染: 编辑器模式下在GPU上按序渲染所有可见图层
 // winX/winY/fboW/fboH = 当前FBO视口
 // 由renderer.cpp调用, 替代CPU合成+单次renderMesh
-// 返回true=已渲染(不需要再调用getCompositeTexture渲染)
-// 返回false=有变换(offset/rotation/scale)图层需CPU合成, 调用方应使用getCompositeTexture
-// mask图层和curve图层都用GPU erase blend, 无需CPU合成
+// 返回true=已渲染; 蒙版/线框图层不参与像素合成(只限编辑范围), 全程GPU
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH);
 
 // GPU调光调色: 在renderEditorLayers之前调用, 确保bg层GPU纹理已应用调色
@@ -694,10 +692,6 @@ int editorGpuResizeRGBA(const uint8_t* src, int sw, int sh,
 // 单通道mask版: 值经R通道重采样(r=g=b=v,a=255, 无预乘), 输出1字节/像素
 int editorGpuResizeMask(const uint8_t* src, int sw, int sh,
                         int dw, int dh, std::vector<uint8_t>& out);
-
-// 检查是否所有图层都无变换(offset/rotation/scale), 可安全使用GPU逐层渲染
-// mask图层和curve图层已支持GPU erase blend, 不再阻塞GPU渲染
-bool editorCanGPURender();
 
 // 编辑器专用简单四边形网格 (4顶点6索引, 替代512×512物理变形网格)
 // 编辑器渲染的是平面2D图层, 不需要物理变形网格的26万顶点开销
