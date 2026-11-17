@@ -169,6 +169,7 @@ struct EditorPassBlobs {
     ID3DBlob* floodPsB = nullptr;     // hlsl/render/flood_fill_ps.hlsl (#2741①)
     ID3DBlob* textPsB = nullptr;      // hlsl/render/text_glyph_ps.hlsl  (#2741②)
     ID3DBlob* polyPsB = nullptr;      // hlsl/render/poly_coverage_ps.hlsl (#2741④)
+    ID3DBlob* pasteApplyB = nullptr;  // hlsl/render/paste_apply_ps.hlsl (#2743)
     void release() {
         if (eraseClipB) eraseClipB->Release();
         if (compositeB) compositeB->Release();
@@ -178,6 +179,7 @@ struct EditorPassBlobs {
         if (floodPsB) floodPsB->Release();
         if (textPsB) textPsB->Release();
         if (polyPsB) polyPsB->Release();
+        if (pasteApplyB) pasteApplyB->Release();
         *this = EditorPassBlobs{};
     }
 };
@@ -294,6 +296,7 @@ public:
         SAFE_RELEASE(m_maskUnionPS); SAFE_RELEASE(m_alphaMaskPS);
         SAFE_RELEASE(m_eraseClipCB); SAFE_RELEASE(m_compositeCB);
         SAFE_RELEASE(m_maskUnionCB);
+        SAFE_RELEASE(m_pasteApplyPS); SAFE_RELEASE(m_pasteApplyCB);   // (#2743)
         for (int i = 0; i < 16; i++) SAFE_RELEASE(m_compositeBlend[i]);
         for (int i = 0; i < 2; i++) SAFE_RELEASE(m_maskUnionBlend[i]);
         // (#2741) Wave3
@@ -301,6 +304,7 @@ public:
         SAFE_RELEASE(m_textPS); SAFE_RELEASE(m_polyPS);
         SAFE_RELEASE(m_floodCB); SAFE_RELEASE(m_floodApplyCB);
         SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
+        SAFE_RELEASE(m_polyCB);
         releaseFloodBuffers();
     }
     void resize(int w, int h) override { dx11Resize(w, h); }
@@ -2484,6 +2488,37 @@ public:
         endPaintTarget();
     }
 
+    // ②b (#2743) 粘贴apply: 画布空间premul srcRT(F16)按mvp重采样(premul域
+    // bilinear无黑边)→float域精确unpremul→blendOver公式(straight over含除法,
+    // 与老CPU粘贴editor.h blendOver(strength=1)同语义)→Replace直写层RT
+    // (straight约定)。dst层RT快照snapTex由调用方copyTexture提供(读写同
+    // 纹理禁止)。mvp=层像素uv→画布uv(同applyEraseClipPass的buildLocalEraseMVP)。
+    bool pasteApplyPass(TexHandle dstRT, TexHandle snapTex,
+                        TexHandle srcRT, const Mat4& mvp,
+                        int channelMask = 0xF) override {
+        if ((channelMask & 0xF) == 0) return false;
+        if (!m_pasteApplyPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto dit = g_dx11Textures.find(dstRT);
+        auto qit = g_dx11Textures.find(snapTex);
+        auto sit = g_dx11Textures.find(srcRT);
+        if (dit == g_dx11Textures.end() || !dit->second.tex ||
+            qit == g_dx11Textures.end() || !qit->second.srv ||
+            sit == g_dx11Textures.end() || !sit->second.srv) return false;
+        struct PasteApplyCB { float ctrl[4]; float mvp[16]; };
+        PasteApplyCB cb = {};
+        cb.ctrl[0] = (float)(channelMask & 0xF);
+        memcpy(cb.mvp, mvp, 64);
+        if (!writeCB(&m_pasteApplyCB, sizeof(cb), &cb)) return false;
+        if (!beginPaintTarget(dstRT)) return false;
+        drawEditorPassQuad(m_pasteApplyPS, m_pasteApplyCB, sit->second.srv,
+                           qit->second.srv, nullptr);   // 无blend=Replace直写
+        endPaintTarget();
+        return true;
+    }
+
     // ③ 蒙版并集: dst = max(dst, invert?1-src:src) — BLEND_OP_MAX硬件混合,
     // 幂等可重复调用累积并集
     // (#2740) mvp非空: dst像素NDC经矩阵映射src采样uv(变换感知, shader出界返回0)
@@ -2794,6 +2829,138 @@ public:
         return true;
     }
 
+    // (#2741②) 文字字形GPU pass: brush族VS(pos=层像素坐标)+动态VB每字形
+    // 4顶点strip逐个Draw(paintDabs模式), PS直写blendOver完整公式
+    // (dst取自srcTex采样, channelMask特殊语义; 无硬件blend)。
+    void textGlyphPass(TexHandle dstRT, TexHandle srcTex, TexHandle atlasTex,
+                       TexHandle clipTex, const float* verts, int quadCount,
+                       int layerW, int layerH,
+                       float cr, float cg, float cb, float ca,
+                       int channelMask) override {
+        if (quadCount <= 0 || layerW <= 0 || layerH <= 0) return;
+        if ((channelMask & 0xF) == 0) return;
+        if (!m_textPS || !m_brushVS || !m_brushIL) {
+            dx11KickRenderShadersBg();
+            return;
+        }
+        auto ait = g_dx11Textures.find(atlasTex);
+        if (ait == g_dx11Textures.end() || !ait->second.srv) return;
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        auto* ctx = g_dx11.context;
+
+        // VS CB: brush族布局(VS只读brushDim.zw=invW/H, 其余域无效)
+        struct BrushCB {
+            float radius, hardness, opacity, blendMode;
+            float colorR, colorG, colorB, colorA;
+            float texW, texH, invTexW, invTexH;
+            float hasSelection, shape, frameSeed, pad3;
+            float gradX0, gradY0, gradX1, gradY1;
+            float gradC2R, gradC2G, gradC2B, gradC2A;
+            float gradType, gradPad0, gradPad1, gradPad2;
+        };
+        BrushCB vcb = {};
+        vcb.texW = (float)layerW; vcb.texH = (float)layerH;
+        vcb.invTexW = 1.f / layerW; vcb.invTexH = 1.f / layerH;
+        if (!writeCB(&m_brushCB, sizeof(vcb), &vcb)) return;
+
+        // PS CB: 颜色+tint控制(aMode同paintDabs: 0=正常 1=仅A亮度 2=forceOpaque)
+        float aMode = 0.f;
+        if (channelMask == 0x8) aMode = 1.f;
+        else if ((channelMask & 0x8) == 0) aMode = 2.f;
+        ID3D11ShaderResourceView* clipSrv = nullptr;
+        if (clipTex != INVALID_TEX) {
+            auto cit = g_dx11Textures.find(clipTex);
+            if (cit != g_dx11Textures.end() && cit->second.srv) clipSrv = cit->second.srv;
+        }
+        struct TextCBData {
+            float color[4];
+            float aMode, hasClip, clipChannel, pad0;
+            float w, h, channelMask, pad1;
+        };
+        TextCBData pcb = {};
+        pcb.color[0] = cr; pcb.color[1] = cg; pcb.color[2] = cb; pcb.color[3] = ca;
+        pcb.aMode = aMode;
+        pcb.hasClip = clipSrv ? 1.f : 0.f;
+        pcb.clipChannel = (float)maskChannelOf(clipTex);
+        pcb.w = (float)layerW; pcb.h = (float)layerH;
+        pcb.channelMask = (float)(channelMask & 0xF);
+        if (!writeCB(&m_textCB, sizeof(pcb), &pcb)) return;
+
+        // 动态VB(brush IL布局: stride 5 float)
+        size_t bytes = (size_t)quadCount * 4 * 5 * sizeof(float);
+        if (!m_textVB || m_textVBCap < bytes) {
+            SAFE_RELEASE(m_textVB);
+            D3D11_BUFFER_DESC vbd = {};
+            vbd.Usage = D3D11_USAGE_DYNAMIC;
+            vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+            vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            vbd.ByteWidth = (UINT)bytes;
+            if (FAILED(g_dx11.device->CreateBuffer(&vbd, nullptr, &m_textVB))) {
+                m_textVB = nullptr; m_textVBCap = 0;
+                return;
+            }
+            m_textVBCap = bytes;
+        }
+        D3D11_MAPPED_SUBRESOURCE vmp = {};
+        if (FAILED(ctx->Map(m_textVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &vmp))) return;
+        memcpy(vmp.pData, verts, bytes);
+        ctx->Unmap(m_textVB, 0);
+
+        if (!beginPaintTarget(dstRT)) return;
+        auto* ctx2 = g_dx11.context;
+        // 解绑SRV再绑(atlas/clip/src三槽)
+        ID3D11ShaderResourceView* nullSRV[3] = { nullptr, nullptr, nullptr };
+        ctx2->PSSetShaderResources(0, 3, nullSRV);
+        ctx2->VSSetShader(m_brushVS, nullptr, 0);
+        ctx2->VSSetConstantBuffers(0, 1, &m_brushCB);
+        ctx2->PSSetShader(m_textPS, nullptr, 0);
+        ctx2->PSSetConstantBuffers(0, 1, &m_textCB);
+        UINT stride = 5 * sizeof(float);
+        UINT off = 0;
+        ctx2->IASetInputLayout(m_brushIL);
+        ctx2->IASetVertexBuffers(0, 1, &m_textVB, &stride, &off);
+        ctx2->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ID3D11ShaderResourceView* srvs[3] = { ait->second.srv, clipSrv, sit->second.srv };
+        ctx2->PSSetShaderResources(0, 3, srvs);
+        ID3D11SamplerState* samps[2] = { m_samplerPoint, m_samplerState };
+        ctx2->PSSetSamplers(0, 2, samps);
+        if (m_brushRSNoScissor) ctx2->RSSetState(m_brushRSNoScissor);
+        ctx2->OMSetBlendState(m_adjustBlend, nullptr, 0xFFFFFFFF);   // 直写
+        for (int q = 0; q < quadCount; q++)
+            ctx2->Draw(4, q * 4);
+        ctx2->PSSetShaderResources(0, 3, nullSRV);
+        endPaintTarget();
+    }
+
+    // (#2741④) 多边形解析覆盖光栅化: 每像素全边闭式积分(数学上恒等于CPU
+    // 差分前缀+穿越列积分), CB携带边数据(≤1023), scissor=bbox限制光栅。
+    bool polygonCoveragePass(TexHandle dstRT, int w, int h,
+                             const float* edges, int edgeCount,
+                             const int bbox[4]) override {
+        if (edgeCount <= 0 || edgeCount > 1023 || w <= 0 || h <= 0) return false;
+        if (!m_polyPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto dit = g_dx11Textures.find(dstRT);
+        if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
+        // CB: control(4B×4) + 边数组(16B×n)
+        std::vector<uint8_t> cbBuf(16 + (size_t)edgeCount * 16, 0);
+        float* ctrl = (float*)cbBuf.data();
+        ctrl[0] = (float)w; ctrl[1] = (float)h;
+        ctrl[2] = (float)edgeCount; ctrl[3] = 0.f;
+        memcpy(cbBuf.data() + 16, edges, (size_t)edgeCount * 16);
+        if (!writeCB(&m_polyCB, (UINT)cbBuf.size(), cbBuf.data())) return false;
+        if (!beginPaintTarget(dstRT)) return false;
+        setScissorRect(bbox[0], bbox[1], bbox[2] - bbox[0] + 1,
+                       bbox[3] - bbox[1] + 1);
+        drawEditorPassQuad(m_polyPS, m_polyCB, nullptr, nullptr, m_adjustBlend);
+        setScissorRect(0, 0, 0, 0);   // 关闭scissor
+        endPaintTarget();
+        return true;
+    }
+
     void drawInvertCursor(float sx, float sy, float radius, int shape) override {
         if (radius < 1.0f) return;
         if (!g_dx11.context) return;
@@ -2979,6 +3146,8 @@ private:
     ID3D11Buffer* m_eraseClipCB = nullptr;
     ID3D11Buffer* m_compositeCB = nullptr;
     ID3D11Buffer* m_maskUnionCB = nullptr;
+    ID3D11PixelShader* m_pasteApplyPS = nullptr;   // (#2743) 粘贴apply(premul重采样+blendOver直写)
+    ID3D11Buffer* m_pasteApplyCB = nullptr;
     ID3D11BlendState* m_compositeBlend[16] = {};  // [channelMask] straight-over+写掩码
     ID3D11BlendState* m_maskUnionBlend[2] = {};   // [0]=单通道RT全掩码 [1]=RGBA仅A
 
@@ -3003,6 +3172,7 @@ private:
     ID3D11Buffer* m_textCB = nullptr;       // (#2741②) 文字glyph PS CB
     ID3D11Buffer* m_textVB = nullptr;       // 动态VB(brush IL布局, glyph quads)
     size_t m_textVBCap = 0;                 // 字节容量
+    ID3D11Buffer* m_polyCB = nullptr;       // (#2741④) 多边形覆盖 PS CB(ctrl+边数组)
 
     // flood中间buffer清理(尺寸重建/热重载/shutdown共用)
     void releaseFloodBuffers() {
@@ -3382,6 +3552,7 @@ public:
         adoptOne(s_editorPassBlobs.compositeB, &m_compositePS, "composite");
         adoptOne(s_editorPassBlobs.maskUnionB, &m_maskUnionPS, "maskUnion");
         adoptOne(s_editorPassBlobs.alphaMaskB, &m_alphaMaskPS, "alphaToMask");
+        adoptOne(s_editorPassBlobs.pasteApplyB, &m_pasteApplyPS, "pasteApply");   // (#2743)
         // (#2741) Wave3: CS用CreateComputeShader, PS同adoptOne
         if (s_editorPassBlobs.floodCsB) {
             ID3D11ComputeShader* cs = nullptr;
@@ -3580,6 +3751,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/composite_tex_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.compositeB},
         {"hlsl/render/mask_union_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.maskUnionB},
         {"hlsl/render/alpha_to_mask_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.alphaMaskB},
+        {"hlsl/render/paste_apply_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.pasteApplyB},   // (#2743)
         // (#2741) Wave3: 洪水填充(CS传播+PS应用)/文字字形/多边形覆盖光栅化
         {"hlsl/render/flood_fill_cs.hlsl",     "cs_5_0", &s_editorPassBlobs.floodCsB},
         {"hlsl/render/flood_fill_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.floodPsB},
@@ -4226,6 +4398,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/composite_tex_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/mask_union_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/alpha_to_mask_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/paste_apply_ps.hlsl",   "ps_5_0", "render"},
         // (#2741) Wave3编辑器pass — 同上: 安装期预编, 首用零现场编译
         {"hlsl/render/flood_fill_cs.hlsl", "cs_5_0", "render"},
         {"hlsl/render/flood_fill_ps.hlsl", "ps_5_0", "render"},

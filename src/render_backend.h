@@ -281,6 +281,20 @@ public:
     (void)tex; (void)out; (void)offsetX; (void)offsetY; (void)subW; (void)subH;
   }
 
+  // (#2743) 粘贴apply: 画布空间premul srcRT(F16)按mvp重采样(premul域
+  // bilinear无黑边)→float域精确unpremul→blendOver公式(straight over含
+  // 除法, 与老CPU粘贴editor.h blendOver(strength=1)同语义, 含channelMask
+  // 通道掩码/仅A亮度调制/A不勾强制不透明)→Replace直写层RT(straight约定)。
+  // dst层RT快照snapTex由调用方copyTexture提供(读写同纹理禁止)。
+  // mvp=层像素uv→画布uv(与applyEraseClipPass的mvp同构造, 见
+  // editor_paint.cpp buildLocalEraseMVP)。返回false=shader未就绪(调用方重试)。
+  virtual bool pasteApplyPass(TexHandle dstRT, TexHandle snapTex,
+                              TexHandle srcRT, const Mat4 &mvp,
+                              int channelMask = 0xF) {
+    (void)dstRT; (void)snapTex; (void)srcRT; (void)mvp; (void)channelMask;
+    return false;
+  }
+
   // (#2678) ---- 异步GPU→CPU回读: 主线程零阻塞 ----
   // 大纹理(4K画布131MB)同步Map在Intel UM驱动上阻塞1s+ → 主线程冻结。
   // 协议: 主线程beginAsyncReadback发起(仅记录GPU命令,立即返回) →
@@ -455,6 +469,36 @@ public:
                              TexHandle clipTex, int outBBox[4]) {
     (void)layerTex; (void)w; (void)h; (void)sx; (void)sy; (void)tol;
     (void)contig; (void)fill; (void)channelMask; (void)clipTex; (void)outBBox;
+    return false;
+  }
+
+  // ---- (#2741②) 文字字形GPU pass (纯GPU化Wave3) ----
+  // 字形图集quads合成直写dstRT(blendOver公式, dst旧值取自srcTex采样,
+  // channelMask特殊语义同paintDabs)。verts=每字形4顶点×5float
+  // (px,py,图集uvx,uvy,0), triangle strip, brush族VS/IL复用(pos=层像素
+  // 坐标, 1:1纹素对齐point采样)。atlasTex=字形alpha图集(A通道);
+  // srcTex=层旧值副本(copyTexture); clipTex可空(层uv采样, A=强度)。
+  virtual void textGlyphPass(TexHandle dstRT, TexHandle srcTex,
+                             TexHandle atlasTex, TexHandle clipTex,
+                             const float* verts, int quadCount,
+                             int layerW, int layerH,
+                             float cr, float cg, float cb, float ca,
+                             int channelMask) {
+    (void)dstRT; (void)srcTex; (void)atlasTex; (void)clipTex; (void)verts;
+    (void)quadCount; (void)layerW; (void)layerH;
+    (void)cr; (void)cg; (void)cb; (void)ca; (void)channelMask;
+  }
+
+  // ---- (#2741④) 多边形解析覆盖光栅化pass (纯GPU化Wave3) ----
+  // 精确梯形面积闭式积分+绕组累积(与CPU版rasterizePolygonCoverage同数学,
+  // #2531高质量alpha抗锯齿), 直写dstRT(RGBA8, R通道=coverage 0~1)。
+  // edges=(px,py,qx,qy)×edgeCount(≤1023, 超限调用方报错拒绝);
+  // bbox=多边形包围盒(RT像素坐标, scissor限制光栅区域)。
+  // 返回false=shader未就绪(已kick后台); dstRT内容未定义需调用方清零。
+  virtual bool polygonCoveragePass(TexHandle dstRT, int w, int h,
+                                   const float* edges, int edgeCount,
+                                   const int bbox[4]) {
+    (void)dstRT; (void)w; (void)h; (void)edges; (void)edgeCount; (void)bbox;
     return false;
   }
 
