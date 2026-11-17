@@ -118,6 +118,63 @@ void setTimeOfDay(float t) {
     g_cycleT = t;   // autoCycle 关闭时帧循环会复位本钟, 无副作用
 }
 
+// #2762 白天右键拖动太阳 (input_handler 调用)。灵敏度基准 (风主令):
+// **水平拖动一图宽 (dispW) = 太阳方位转整轮 360°**; 垂直同比率 (px→度
+// 通用 360/dispW)。水平 dx=方位角 (sunAzimuth); 垂直 dy=高度角 — 高度由
+// 时刻派生 (elev=elevNorm(t)·amp), 沿当前升/降弧段反解 timeOfDay, 并
+// 同步补偿 sunAzimuth 冻结方位 (sunYaw=(t-12)/12·180+az-180 随 t 漂移 →
+// az 反向抵消 = 纯高度变化); 时刻连动 → 天空颜色/光照自然过渡 (拖低=黄昏红)。
+void dragSun(float dxPx, float dyPx, float dispW) {
+    Params& p = g_params;
+    if (dispW < 1.0f) return;
+    const float t = g_state.timeOfDay;   // 生效时刻 (autoCycle=运行钟)
+    const float degPerPx = 360.0f / dispW;   // 一图宽=整轮 (风主令)
+    // 垂直: 当前高度 (与 frameUpdate 派生同式; 白天 elevNorm>0 幅值=sunMaxElev)
+    const float amp = (std::max)(p.sunMaxElev, 1.0f);
+    const float elevNorm = sinf(2.0f * 3.14159265f * (t - 6.0f) / 24.0f);
+    const float elev = elevNorm > 0.0f ? elevNorm * amp : 0.0f;
+    // 拖上 (dy<0) 高度增; 域 [0, amp] — 拖到底=日出/日落线上
+    float elevNew = (std::min)((std::max)(elev - dyPx * degPerPx, 0.0f), amp * 0.999f);
+    float a = asinf(elevNew / amp) * 24.0f / (2.0f * 3.14159265f);   // 0~6h (自日出偏移)
+    // 弧段: 下午 (12-18) 沿降弧回解, 其余 (上午/夜) 沿升弧; 夜间拖高=走向日出
+    float tNew = (t >= 12.0f && t < 18.0f) ? (18.0f - a) : (6.0f + a);
+    // 冻结当前太阳方位: az 补偿 t 变化引起的 yaw 漂移
+    const float yawOld = (t - 12.0f) / 12.0f * 180.0f + (p.sunAzimuth - 180.0f);
+    float az = yawOld - (tNew - 12.0f) / 12.0f * 180.0f + 180.0f;
+    az += dxPx * degPerPx;   // 水平: 拖右=太阳右移 (yaw+)
+    az -= 360.0f * floorf(az / 360.0f);   // wrap [0,360)
+    setTimeOfDay(tNew);
+    p.sunAzimuth = az;
+}
+
+// #2762 夜晚右键拖动星空: starYaw/starPitch 增量 — dx11_sky 天球旋转矩阵
+// 左乘 Ru=RotX(pitch)·RotY(yaw), 星空/银河整体随指针转动。灵敏度同太阳:
+// 水平拖一图宽 = 星空转整轮 360°。
+void dragStars(float dxPx, float dyPx, float dispW) {
+    if (dispW < 1.0f) return;
+    Params& p = g_params;
+    const float degPerPx = 360.0f / dispW;   // 一图宽=整轮 (与太阳同基准)
+    p.starYaw += dxPx * degPerPx;            // +=图案右移
+    p.starPitch += dyPx * degPerPx;          // +=图案下移
+    if (p.starYaw > 180.0f) p.starYaw -= 360.0f;
+    if (p.starYaw < -180.0f) p.starYaw += 360.0f;
+    p.starPitch = (std::min)((std::max)(p.starPitch, -85.0f), 85.0f);
+}
+
+// #2762 滚轮缩放天体盘 (input_handler 悬停调用): body 1=太阳/2=月亮;
+// 步进=像素 (Shift=1px), px→度 基准=图片显示高对应 fovV (与天体屏幕渲染
+// 尺寸同源 → 滚一格盘直径恰增减该像素数); 域 0.2~30 度。
+void zoomSkyBody(int body, int dir, float stepPx, float dispH) {
+    if (dir == 0 || dispH < 1.0f) return;
+    Params& p = g_params;
+    const float fovDeg = p.fovVRad() * 57.2957795f;
+    float dDeg = dir * (std::max)(stepPx, 0.1f) * fovDeg / dispH;
+    float* dst = (body == 1) ? &p.sunDiskSize
+              : (body == 2) ? &p.moonDiskSize : nullptr;
+    if (!dst) return;
+    *dst = (std::min)((std::max)(*dst + dDeg, 0.2f), 30.0f);
+}
+
 // 降水类型 → 云层合意下限 (#2525 风主令): 降水必出自厚实云层 —
 // 雨=雨层云(阴, 偶有云隙) / 雪=蔽光层云(均匀亮灰, 光学较薄) /
 // 冰雹=积雨云强对流(最厚最暗); 低于下限的"晴空降雨"视觉割裂。
@@ -153,6 +210,8 @@ bool Params::operator==(const Params& o) const {
            cycleSpeed == o.cycleSpeed && sunAzimuth == o.sunAzimuth &&
            sunMaxElev == o.sunMaxElev && moonPhase == o.moonPhase &&
             starIntensity == o.starIntensity && exposure == o.exposure &&
+           starYaw == o.starYaw && starPitch == o.starPitch &&
+           sunDiskSize == o.sunDiskSize && moonDiskSize == o.moonDiskSize &&
            turbidity == o.turbidity && fogDensity == o.fogDensity &&
            cloudCoverage == o.cloudCoverage && cloudDensity == o.cloudDensity &&
            cloudAltitude == o.cloudAltitude && cloudThickness == o.cloudThickness &&
@@ -198,6 +257,10 @@ std::string paramsToJsonString(const Params& p) {
     j["sunMaxElev"] = p.sunMaxElev;
     j["moonPhase"] = p.moonPhase;
     j["starIntensity"] = p.starIntensity;
+    j["starYaw"] = p.starYaw;        // #2762 星空整体转动 (右键拖动)
+    j["starPitch"] = p.starPitch;
+    j["sunDiskSize"] = p.sunDiskSize;    // #2762 滚轮缩放天体盘
+    j["moonDiskSize"] = p.moonDiskSize;
     j["exposure"] = p.exposure;
     j["lightInfluence"] = p.lightInfluence;
     j["precipKind"] = p.precipKind;
@@ -269,6 +332,10 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.sunMaxElev = getF("sunMaxElev", out.sunMaxElev);
         out.moonPhase = getF("moonPhase", out.moonPhase);
         out.starIntensity = getF("starIntensity", out.starIntensity);
+        out.starYaw = getF("starYaw", out.starYaw);          // #2762 星空整体转动
+        out.starPitch = getF("starPitch", out.starPitch);
+        out.sunDiskSize = getF("sunDiskSize", out.sunDiskSize);      // #2762 天体盘
+        out.moonDiskSize = getF("moonDiskSize", out.moonDiskSize);
         out.exposure = getF("exposure", out.exposure);
         out.lightInfluence = getF("lightInfluence", out.lightInfluence);
         out.turbidity = getF("turbidity", out.turbidity);
@@ -361,6 +428,10 @@ void copySkyFields(Params& dst, const Params& src) {
     dst.sunMaxElev = src.sunMaxElev;
     dst.moonPhase = src.moonPhase;
     dst.starIntensity = src.starIntensity;
+    dst.starYaw = src.starYaw;      // #2762 星空整体转动 (右键拖动)
+    dst.starPitch = src.starPitch;
+    dst.sunDiskSize = src.sunDiskSize;      // #2762 滚轮缩放天体盘
+    dst.moonDiskSize = src.moonDiskSize;
     dst.exposure = src.exposure;
     dst.lightInfluence = src.lightInfluence;
     dst.precipKind = src.precipKind;
@@ -592,6 +663,23 @@ void frameUpdate(float dt) {
                  * smoothstepf(0.0f, -0.25f, elevNormM);
     float moonElev = elevNormM * ampM;
     yawElevToDir(moonYaw, moonElev, g_state.moonDir);
+    // #2762 (风主令: 右键转天球月亮行星没有转): 月亮方向叠加天球用户偏转
+    // Ru=RotX(starPitch)·RotY(starYaw) (与 dx11_sky 星空/行星同式) — 拖动
+    // 天球时恒星/银河/行星/月亮整体同转; 派生源统一改 → 月盘/月光/月耀斑
+    // 全消费链一致。
+    if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
+        const float cy = cosf(p.starYaw * 3.14159265f / 180.0f);
+        const float sy = sinf(p.starYaw * 3.14159265f / 180.0f);
+        const float cp = cosf(p.starPitch * 3.14159265f / 180.0f);
+        const float sp = sinf(p.starPitch * 3.14159265f / 180.0f);
+        float mx = g_state.moonDir[0], my = g_state.moonDir[1],
+              mz = g_state.moonDir[2];
+        float x1 = cy * mx + sy * mz;          // RotY(yaw)
+        float z1 = -sy * mx + cy * mz;
+        g_state.moonDir[0] = x1;
+        g_state.moonDir[1] = cp * my - sp * z1;   // RotX(pitch)
+        g_state.moonDir[2] = sp * my + cp * z1;
+    }
 
     // 昼夜因子 (与 shader skSkyRadiance 同曲线)
     g_state.dayF = smoothstepf(-0.10f, 0.14f, g_state.sunDir[1]);
@@ -1135,6 +1223,22 @@ void registerEnv() {
                       [] { return params().moonPhase; },
                       [](double v) { params().moonPhase = (float)v; },
                       "月相 0新月~0.5满月~1");
+    env.registerFloat("weather.starYaw",
+                      [] { return params().starYaw; },
+                      [](double v) { params().starYaw = (float)v; },
+                      "#2762 星空方位偏转(度, 夜晚右键拖动写入; 天球矩阵叠加)");
+    env.registerFloat("weather.starPitch",
+                      [] { return params().starPitch; },
+                      [](double v) { params().starPitch = (float)v; },
+                      "#2762 星空俯仰偏转(度, 夜晚右键拖动写入)");
+    env.registerFloat("weather.sunDiskSize",
+                      [] { return params().sunDiskSize; },
+                      [](double v) { params().sunDiskSize = (float)v; },
+                      "#2762 太阳盘直径(度, 滚轮悬停缩放)");
+    env.registerFloat("weather.moonDiskSize",
+                      [] { return params().moonDiskSize; },
+                      [](double v) { params().moonDiskSize = (float)v; },
+                      "#2762 月亮盘直径(度, 滚轮悬停缩放)");
     env.registerFloat("weather.turbidity",
                       [] { return params().turbidity; },
                       [](double v) { params().turbidity =

@@ -331,11 +331,14 @@ float oceanCloudDensity(float3 p) {
         float4 tr = cloudTrailTex.SampleLevel(samp, tuv, 0) * (ef.x * ef.y);
         // #2730: 阴影管半径读沉积时记录 (米) + **L2 圆截面** (L∞=方管) —
         // Shift/滑条当前值不得改变已生成带体的阴影粗细
-        float rWorld = max(cloudTrailRadTex.SampleLevel(samp, tuv, 0).r, 8.0);
+        // #2762 rad.g/b = 带体空洞幅/年龄 (层中同心驱散盘, 与 ps_clouds 同式);
+        // 主场 tr.g (层底) 只削天然云影 (#13370 下缘贴鼠标)
+        float4 trR = cloudTrailRadTex.SampleLevel(samp, tuv, 0);
+        float rWorld = max(trR.r, 8.0);
         float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, 38000.0, rWorld);
         float rhoH = 1.0 - min(1.0, tr.r);
         bandMask = min(1.0, tr.r * 2.0) * (1.0 - smoothstep(0.45, 1.0, sqrt(rhoV * rhoV + rhoH * rhoH)));
-        bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);   // 空洞只削更旧材质 (#13326)
+        bandMask *= 1.0 - trR.g * saturate(tr.b - trR.b);   // 空洞只削更旧带体 (#13326)
         trHole = tr.g;
     }
     if (hp <= 0.0 && bandMask <= 0.0) return 0.0;

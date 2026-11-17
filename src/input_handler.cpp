@@ -29,6 +29,7 @@
 #include "pay/pay_stub.h"     // 付费对话框动作 open_pay_dialog/pay_*（密文侧分发）
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode
+#include "dx11_sky.h"     // #2762 天空右键拖动 shouldRun 判定
 #endif
 #include "media_api.h"
 #include "music_control_panel.h"
@@ -898,6 +899,27 @@ static void wheelZoomDispatch(int delta, int mods) {
     v.needsUpdate = true;
     return;
   }
+
+#ifdef FCC_USE_DX11
+  // #2762 (风主令) 悬停太阳/月亮盘: 滚轮缩放天体盘直径 (Shift=1px 精确
+  // 步进, 普通步进 4px; px→度 基准=图片显示高对应 fovV = 与屏幕渲染尺寸
+  // 同源)。线框隐藏时优先 (天空特效典型态; 线框可见时控制点缩放优先)。
+  if (!g_overlay.visible && !editor::isEditorActive() &&
+      weather::params().skyEnabled && dx11sky::shouldRun()) {
+    float mxB = 0, myB = 0;
+    if (mouseScreenToDxPx(mxB, myB)) {
+      float diskPx = 0;
+      int body = dx11sky::skyBodyHitTest(mxB, myB, &diskPx);
+      if (body) {
+        float stepPx = shiftFine ? 1.0f : 4.0f;
+        weather::zoomSkyBody(body, delta > 0 ? 1 : -1, stepPx,
+                             (float)(v.baseH * v.scale));
+        v.needsUpdate = true;
+        return;   // 消费: 不缩放图片/切图
+      }
+    }
+  }
+#endif
 
   // 滚轮模式切换：无修饰键时，Switch模式下滚轮切图而非缩放
   if (v.wheelMode == WheelMode::Switch && mods == BIND_MOD_NONE) {
@@ -3790,6 +3812,93 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                               v.flipHRendered() && !editor::isEditorActive());
   };
 
+  // #2762 天空右键拖动进行中 (DX11 分支维护; 供下方长按判定排除)
+  static bool s_rmbSkyDrag = false;
+
+#ifdef FCC_USE_DX11
+  // ── #2762 天空右键拖动: 白天=转太阳(水平方位/垂直高度), 夜晚=整体转星空 ──
+  // 仿 #2620 三态模式: 线框隐藏 (天空特效典型态; 线框可见时右键=绘制曲线
+  // 优先不接管) + 天空在渲 + 按下在图片内地平线以上 → 拖动接管; 拖动过
+  // 松开不弹菜单, 纯单击保留主链右键菜单。拖动模式按下时按太阳高度锁定
+  // (白天太阳/夜晚星空, 防拖动中太阳被拖到地平线瞬间切换)。
+  static bool s_rmbSkyMoved = false;      // 已发生拖动位移
+  static bool s_rmbSkyModeStars = false;  // 按下时锁定: 夜晚星空模式
+  static float s_rmbSkyLastX = 0, s_rmbSkyLastY = 0;
+  if (!rmbOnEditorPanel && !editor::isEditorActive() && !g_overlay.visible &&
+      v.dimsLoaded && weather::params().skyEnabled && dx11sky::shouldRun()) {
+    if (rmbDown && !s_rmbWasDown) {
+      s_rmbSkyDrag = false;
+      s_rmbSkyMoved = false;
+      if (v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+        ImVec2 n0 = screenToNorm(cursorPos);
+        if (n0.y < weather::state().horizonV) {   // 地平线以上=天空区
+          s_rmbSkyDrag = true;
+          s_rmbSkyModeStars = weather::state().sunDir[1] <= 0.02f;
+          s_rmbSkyLastX = (float)cursorPos.x;
+          s_rmbSkyLastY = (float)cursorPos.y;
+          // 消费按下沿: 主链不走控制点/柔体拖拽/曲线绘制启动分支
+          s_rmbWasDown = true;
+        }
+      }
+    } else if (rmbDown && s_rmbWasDown && s_rmbSkyDrag) {
+      float dxS = (float)cursorPos.x - s_rmbSkyLastX;
+      float dyS = (float)cursorPos.y - s_rmbSkyLastY;
+      if (s_rmbSkyMoved || std::abs(dxS) + std::abs(dyS) > g_config.dragThreshold) {
+        s_rmbSkyMoved = true;
+        float dispW = (float)(v.baseW * v.scale);   // 灵敏度基准=图片显示宽
+        if (s_rmbSkyModeStars)
+          weather::dragStars(dxS, dyS, dispW);
+        else
+          weather::dragSun(dxS, dyS, dispW);
+        v.needsUpdate = true;
+        s_rmbSkyLastX = (float)cursorPos.x;
+        s_rmbSkyLastY = (float)cursorPos.y;
+      }
+    } else if (!rmbDown && s_rmbWasDown && s_rmbSkyDrag) {
+      s_rmbSkyDrag = false;
+      // 拖动过 → 主链释放沿跳过(不弹菜单); 纯单击 → 主链正常弹菜单
+      if (s_rmbSkyMoved) s_rmbWasDown = false;
+    }
+  } else {
+    s_rmbSkyDrag = false;
+  }
+
+  // #2762 (风主令) 鼠标悬停行星/星座星 1 秒 → toast 显示星名+星座名
+  // (i18n 标准接口查询, 未支持语言回退英文; 命名亮星表见 dx11_sky.cpp)。
+  // 条件同天空拖动; 鼠标静止 (距计时起点 <3px) 且持续命中同一星 1s 触发
+  // 一次; 换星/移动过大/离开 → 重新计时。
+  if (!rmbOnEditorPanel && !editor::isEditorActive() && !g_overlay.visible &&
+      v.dimsLoaded && weather::params().skyEnabled && dx11sky::shouldRun()) {
+    static double s_astroHoverT0 = 0;
+    static float s_astroHoverX = -1e9f, s_astroHoverY = -1e9f;
+    static std::string s_astroHoverName;
+    static bool s_astroToastShown = false;
+    float mxA = 0, myA = 0;
+    std::string astroName;
+    bool astroHit = mouseScreenToDxPx(mxA, myA) &&
+                    dx11sky::skyAstroHitTest(mxA, myA, astroName);
+    if (astroHit) {
+      float dxM = (float)cursorPos.x - s_astroHoverX;
+      float dyM = (float)cursorPos.y - s_astroHoverY;
+      if (s_astroHoverName != astroName || dxM * dxM + dyM * dyM > 9.0f) {
+        // 换星或明显移动: 重新计时
+        s_astroHoverT0 = curTime;
+        s_astroHoverX = (float)cursorPos.x;
+        s_astroHoverY = (float)cursorPos.y;
+        s_astroHoverName = astroName;
+        s_astroToastShown = false;
+      } else if (!s_astroToastShown && curTime - s_astroHoverT0 >= 1.0) {
+        s_astroToastShown = true;
+        v.showToast(astroName, 2.5f);
+      }
+    } else {
+      s_astroHoverT0 = curTime;
+      s_astroHoverName.clear();
+      s_astroToastShown = false;
+    }
+  }
+#endif
+
   if (rmbDown && !s_rmbWasDown) {
     s_rmbDownTime = curTime;
     s_rmbDownX = (float)cursorPos.x;
@@ -3865,7 +3974,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     if (moveDist > g_config.dragThreshold) {
       // 已开始拖动, 取消长按判定
       s_rmbLongPressed = false;
-    } else if (!s_rmbOrbitFbx && !s_rmbPlaceRot) {
+    } else if (!s_rmbOrbitFbx && !s_rmbPlaceRot && !s_rmbSkyDrag) {
       // 未移动, 到时间标记长按
       double holdDur = curTime - s_rmbDownTime;
       if (holdDur >= g_config.rmbHoldDuration &&
@@ -4236,7 +4345,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                             dispW, dispH, (float)v.rotation,
                             g_config.bezierHandleRadius, ci, ai,
                             v.flipHRendered() && !editor::isEditorActive())) {
-        // (#2759风主令#13506) 取消"仅选中图层的曲线可直接拖拽"门控:
+        // (#2759/#13506) 取消"仅选中图层的曲线可直接拖拽"门控:
         // 只要鼠标命中控制点即可直接拖拽编辑对应线框图层(未选中的线框层
         // 同样可编辑); 编辑器模式Ctrl+拖拽=线框范围内像素变形(#2735)。
         // #2632: 开始拖拽控制点/移动线框即隐藏控制点悬浮提示
@@ -4429,9 +4538,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         std::string dcSc = keybinds().shortcutForAction("drag_whole_curve");
         if (dcSc.empty()) dcSc = std::string("Alt+") + _("左键");
         char hint[256];
-        snprintf(hint, sizeof(hint),
-                 _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框"),
-                 dcSc.c_str());
+        // (#2759/#13520) 编辑器模式下选中集同时含线框与像素图层:
+        // Ctrl拖控制点=像素联动变形, 提示尾部追加指引
+        if (editor::isEditorActive() && editor::editorCurvePixelLinkSelected())
+          snprintf(hint, sizeof(hint),
+                   _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动"),
+                   dcSc.c_str());
+        else
+          snprintf(hint, sizeof(hint),
+                   _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框"),
+                   dcSc.c_str());
         g_viewer.showToast(_(hint));
       }
 

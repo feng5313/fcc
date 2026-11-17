@@ -10,6 +10,7 @@
 #ifdef FCC_USE_DX11
 
 #include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
+#include <string>       // #2762 skyAstroHitTest
 
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
@@ -46,10 +47,18 @@ void cloudTrailPathPoint(float imgU, float imgV, int frames);
 void cloudTrailMouseOverride(float dxPx, float dyPx, int frames);
 int cloudTrailStampCount();
 
-// ── #2669 烟雾3D体积云: 云噪声3D资产共享桥接 ──
+// #2669 烟雾3D体积云: 云噪声3D资产共享桥接 ──
 // 128³ Perlin-Worley + mip链(lazy后台烘焙; 未就绪=null → march端均匀降级)
 ID3D11ShaderResourceView* noise3DSrvLazy();
 ID3D11SamplerState* noise3DSampler();   // linear+wrap 3D采样器(烘焙就绪恒有)
+
+// ── #2762 天体交互 (帧快照命中测试; 鼠标=DX backbuffer px) ──
+// 悬停太阳/月亮盘命中 (滚轮缩放盘径消费): 0=无 1=太阳 2=月亮;
+// diskPxOut=命中天体当前盘半径屏幕 px
+int skyBodyHitTest(float mx, float my, float* diskPxOut);
+// 悬停命名亮星/行星命中 (星名 toast 消费): true + textOut=本地化
+// "星名 · 星座" (i18n 标准接口, 未支持语言回退英文)
+bool skyAstroHitTest(float mx, float my, std::string& textOut);
 
 // #2663六轮 云轨迹交互显示 (#12567×3): ImGui 前景层画消费侧种子线轨迹
 // (青线2s渐隐+白点) 与最新stamp半径 (黄圈, 云带应从黄圈处平滑渐宽),

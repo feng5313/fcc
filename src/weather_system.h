@@ -41,6 +41,14 @@ struct Params {
     float sunMaxElev = 36.0f;      // 正午太阳高度角 (度)
     float moonPhase = 0.23f;       // 月相 0 新月 ~ 0.5 满月 ~ 1 (默认0.23盈凸牙月)
     float starIntensity = 1.8f;    // 星空强度 0~2
+    // #2762 星空整体转动 (右键拖动写入): 天球矩阵左乘 Ru=RotX(pitch)·RotY(yaw)
+    // (世界系, 星空图案跟手); yaw wrap ±180 / pitch clamp ±85 防天轴翻转混乱
+    float starYaw = 0.0f;          // 星空方位偏转 (度, + = 图案右移)
+    float starPitch = 0.0f;        // 星空俯仰偏转 (度, + = 图案下移)
+    // #2762 天体盘视觉直径 (度): 滚轮悬停缩放写入 (Shift=1px 步进);
+    // 1.35/1.24 = 历史默认 (#8 月亮与太阳盘平衡)
+    float sunDiskSize = 1.35f;     // 太阳盘直径 (度, 域 0.2~30)
+    float moonDiskSize = 1.24f;    // 月亮盘直径 (度, 域 0.2~30)
     float exposure = 1.0f;         // 天空/海洋曝光 0.3~2
     float lightInfluence = 1.0f;   // 场景光照影响强度 0~2 (#9631, 昼=恒等)
 
@@ -185,6 +193,17 @@ float hazeAmbientMul(float turbidity);
 // 用户手设时刻唯一写入口: 写 params().timeOfDay(持久化基线) + 同步运行钟
 // (autoCycle 开启时天空立即跳到新时刻继续循环; 面板滑条/env/lua 均走此口)
 void setTimeOfDay(float t);
+
+// ── #2762 右键拖动交互 (input_handler 调用; 灵敏度基准=图片显示宽度:
+// 水平拖动一图宽 dispW = 转整轮 360°, 风主令) ──
+// 白天拖太阳: 水平 dx=方位角 (sunAzimuth), 垂直 dy=高度 (反解 timeOfDay 同步
+// 补偿 sunAzimuth 冻结方位 → 纯高度变化; 天空颜色/光照随时刻自然联动)
+void dragSun(float dxPx, float dyPx, float dispW);
+// 夜晚拖星空: starYaw/starPitch 增量 (天球矩阵叠加用户偏转, 星空整体跟手)
+void dragStars(float dxPx, float dyPx, float dispW);
+// 滚轮缩放天体盘 (input_handler 悬停太阳/月亮时调用): dir +1放大/-1缩小;
+// stepPx=步进像素 (Shift=1); dispH=图片显示高 (px→度换算基准)
+void zoomSkyBody(int body, int dir, float stepPx, float dispH);
 
 // 降水类型唯一写入口 (#2525 风主令): 开启 雨/雪/冰雹 时自动抬升云层
 // 覆盖率/密度到该类型合意下限 (只抬不压, 用户更厚的云配置保留);

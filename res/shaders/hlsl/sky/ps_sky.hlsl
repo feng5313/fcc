@@ -30,7 +30,7 @@ cbuffer CB : register(b0) {
     float4 r16;  // 行星3
     float4 r17;  // xy=云风向(XZ m/s), z=云海拔m, w=保留 (#2100 advection)
     float4 r18;  // x=当前快照年龄s, y=前快照年龄s, zw=保留 (#2100)
-    float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191), z=保留 (#2335 撤销cache), w=aq档位
+    float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191), z=moonDiskSz月亮盘直径(#2762 滚轮缩放), w=aq档位
     float4 r20;  // x=live闪核振幅, yz=闪点图片UV, w=保留 (#10323 闪电同步)
 };
 #define imageCenter  r0.xy
@@ -74,7 +74,8 @@ cbuffer CB : register(b0) {
 #define agePrev      r18.y
 #define deformOn     r19.x
 #define deformDiv    r19.y
-// r19.z: 保留 (#2335 太阳盘cache撤销, CB布局不变)
+// r19.z (#2762): moonDiskSz 月亮盘直径(度, 滚轮悬停缩放; 旧#2335保留位启用)
+#define moonDiskSz   r19.z
 #define aqMode       r19.w   // #2281 I5 aq档位 (1=低: 云采样双线性降级)
 #define flashCore    r20.x
 #define flashPos     r20.yz
@@ -731,7 +732,8 @@ float moonAlbedo(float2 p) {
 float4 moonDisk(float3 rd, float3 md) {
     float cosA = dot(rd, md);
     float angDeg = degrees(acos(clamp(cosA, -1.0, 1.0)));
-    float radius = 1.24;   // 视觉尺度加倍 (#8): 与太阳盘(1.35)平衡
+    float radius = max(moonDiskSz, 0.2);   // #2762 CB 传入 (滚轮缩放, 默认
+                                            // 1.24 = 与太阳盘 1.35 平衡 #8)
     if (angDeg > radius * 2.6) return 0.0;
     // 磁盘局部坐标 (bx,by ⊥ md)
     float3 up = abs(md.y) < 0.98 ? float3(0, 1, 0) : float3(0, 0, 1);

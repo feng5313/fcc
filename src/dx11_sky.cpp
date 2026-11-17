@@ -26,6 +26,7 @@
 #include "mouse_sampler.h"   // #2663 mousesample (轨迹显示/诊断)
 #include "platform_win32.h"  // #2663 g_hwnd (轨迹显示: 客户区→屏幕px)
 #include "env.h"             // #2663 weather.cloudTrailDebug 注册
+#include "i18n.h"            // #2762 天体名 toast (i18n 标准接口)
 #include <d3dcompiler.h>     // #2663九轮 场回读诊断 PS (调试RPC一次性编译)
 // (#2663) 鼠标换算走共享 mouseScreenToDxPx (dx11_context.h, 风主令#12566)
 
@@ -136,9 +137,9 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
     float planet3[4];                            // r16
     float cloudWind2[2], cloudAltM, cloudGateY;   // r17 (#2100 advection; w=云合成仰角门限)
     float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
-    float deformOn, deformDiv, r19zRes, aqMode;   // r19 (#2191 布料变形场跟随;
-                                                  // z=保留(#2335 太阳盘cache撤销);
-                                                  // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
+    float deformOn, deformDiv, moonDiskSz, aqMode;  // r19 (#2191 布料变形场跟随;
+                                                   // z=#2762 月亮盘直径(度, 滚轮缩放);
+                                                   // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
     float flashCore, flashImgX, flashImgY, hdrOut; // r20 (#10323 live闪核/闪点图片UV;
                                                   // w=#2564 HDR: 1=主RT线性光, ps_sky
                                                   // 跳过tonemap写线性·exposure)
@@ -644,6 +645,77 @@ static const float kStarAlign[3][3] = {
     { -0.099668f, -0.662341f, 0.742544f },
 };
 
+// ── #2762 命名亮星表 (悬停 toast): 21 颗一等星 + 北极星 + 北斗指极星,
+// J2000 赤道系 (与 kStars 同源 Yale BSC); 星名/星座名 = i18n 词条 key
+// (中文), 英文回退内置 — 语言包扩展加词条即生效 ──
+struct NamedStar { float raH, dec, mag; const char* zh, *en, *cZh, *cEn; };
+static const NamedStar kNamedStars[] = {
+    { 6.7525f, -16.7161f, -1.46f, "天狼星",   "Sirius",         "大犬座",   "Canis Major" },
+    { 6.3992f, -52.6957f, -0.74f, "老人星",   "Canopus",        "船底座",   "Carina" },
+    {14.2611f,  19.1825f, -0.05f, "大角星",   "Arcturus",       "牧夫座",   "Bootes" },
+    {14.6602f, -60.8339f, -0.01f, "南门二",   "Rigil Kentaurus","半人马座", "Centaurus" },
+    {18.6156f,  38.7837f,  0.03f, "织女星",   "Vega",           "天琴座",   "Lyra" },
+    { 5.2781f,  45.9980f,  0.08f, "五车二",   "Capella",        "御夫座",   "Auriga" },
+    { 5.2422f,  -8.2016f,  0.13f, "参宿七",   "Rigel",          "猎户座",   "Orion" },
+    { 7.6550f,   5.2250f,  0.34f, "南河三",   "Procyon",        "小犬座",   "Canis Minor" },
+    { 1.6286f, -57.2367f,  0.46f, "水委一",   "Achernar",       "波江座",   "Eridanus" },
+    { 5.9195f,   7.4070f,  0.50f, "参宿四",   "Betelgeuse",     "猎户座",   "Orion" },
+    {14.0636f, -60.3730f,  0.61f, "马腹一",   "Hadar",          "半人马座", "Centaurus" },
+    {19.8464f,   8.8683f,  0.76f, "牛郎星",   "Altair",         "天鹰座",   "Aquila" },
+    {12.4433f, -63.0992f,  0.76f, "十字架二", "Acrux",          "南十字座", "Crux" },
+    { 4.5986f,  16.5093f,  0.85f, "毕宿五",   "Aldebaran",      "金牛座",   "Taurus" },
+    {16.4901f, -26.4319f,  0.96f, "心宿二",   "Antares",        "天蝎座",   "Scorpius" },
+    {13.4200f, -11.1613f,  0.97f, "角宿一",   "Spica",          "室女座",   "Virgo" },
+    { 7.7553f,  28.0262f,  1.14f, "北河三",   "Pollux",         "双子座",   "Gemini" },
+    {22.9608f, -29.6222f,  1.16f, "北落师门", "Fomalhaut",      "南鱼座",   "Piscis Austrinus" },
+    {20.6906f,  45.2803f,  1.25f, "天津四",   "Deneb",          "天鹅座",   "Cygnus" },
+    {12.7953f, -59.6886f,  1.25f, "十字架三", "Mimosa",         "南十字座", "Crux" },
+    {10.1394f,  11.9672f,  1.35f, "轩辕十四", "Regulus",        "狮子座",   "Leo" },
+    { 2.5303f,  89.2641f,  1.97f, "北极星",   "Polaris",        "小熊座",   "Ursa Minor" },
+    {11.0622f,  61.7508f,  1.79f, "天枢",     "Dubhe",          "大熊座",   "Ursa Major" },
+    {12.9006f,  55.9598f,  1.77f, "玉衡",     "Alioth",         "大熊座",   "Ursa Major" },
+};
+// 行星名 (kPlanets 顺序: 金/火/木/土)
+static const char* kPlanetNamesZh[4] = { "金星", "火星", "木星", "土星" };
+static const char* kPlanetNamesEn[4] = { "Venus", "Mars", "Jupiter", "Saturn" };
+
+// ── #2762 天体交互帧快照 (frame() 每帧填充; 命中测试消费) ──
+struct SkyHitSnap {
+    bool valid = false;
+    ImageXform xf;
+    float horizonV = 0.5f, fovV = 1.0f;
+    float rot[3][3] = {};                 // 天球旋转矩阵 (Ru·A·M0)
+    float sunDir[3] = {}, moonDir[3] = {};
+    float planetDir[4][3] = {};
+    float dayF = 1.0f, starInt = 1.0f;
+};
+static SkyHitSnap s_hit;
+
+// i18n 标准接口查询: 当前语言有词条→译文; 缺失→非中文语言回退英文
+// (风主令: 天体名只支持中英, 不支持的语言显示英文; 语言包扩展加词条即生效)
+static std::string astroNameText(const char* zhKey, const char* enFallback) {
+    I18n& i18n = I18n::instance();
+    if (i18n.hasTranslation(zhKey)) return i18n.trs(zhKey);
+    if (i18n.currentLanguageCode() == "zh_CN") return zhKey;   // 中文=key 本身
+    return enFallback;
+}
+
+// 方向 → 图片 UV → 屏幕 DX px (与 cloudXZToScreen 尾段同式)
+static bool skyDirToScreen(const float d[3], const SkyHitSnap& s,
+                           float& px, float& py) {
+    float asp = s.xf.dw / (std::max)(s.xf.dh, 1e-4f);
+    float fovH = 2.0f * atanf(tanf(s.fovV * 0.5f) * (std::max)(asp, 1e-4f));
+    float yaw = atan2f(d[0], d[2]);
+    float pitch = asinf((std::max)(-1.0f, (std::min)(1.0f, d[1])));
+    float u = 0.5f + yaw / fovH;
+    float v = s.horizonV - pitch / s.fovV;
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return false;
+    float lx = (u - 0.5f) * s.xf.dw, ly = (v - 0.5f) * s.xf.dh;
+    px = s.xf.cx + s.xf.cosR * lx - s.xf.sinR * ly;
+    py = s.xf.cy + s.xf.sinR * lx + s.xf.cosR * ly;
+    return true;
+}
+
 static void ensureStarBuf() {
     if (s_starSrv || !g_dx11.device) return;
     const int n = sizeof(kStars) / sizeof(kStars[0]);
@@ -1134,13 +1206,16 @@ static float s_trailGrowL = 0.0f;    // 带半径目标 (世界 m)
 static float s_trailGrowPx = 0.0f;   // 同一目标的屏幕 px 半径 (overlay 黄圈)
 static unsigned s_trailUpdId = 0;    // (保留: 诊断/未来用途)
 
-struct CBTrailT {                     // 与 ps_cloud_trail.hlsl 严格一致
+struct CBTrailT {                     // 与 ps_cloud_trail.hlsl / ps_cloud_trail_rad.hlsl 严格一致
     float r0[4];                      // x=decayR(生成τ), y=decayG(驱散τ),
-                                      // z=spread(本帧膨胀 texel), w=ampCap(幅上限)
+                                       // z=spread(本帧膨胀 texel), w=ampCap(幅上限)
     float r1[4];                      // x=stamp数, y=R消散速度(十三轮0.33), zw=pad
     float r2[4];                      // xy=风平流uv偏移(本帧), z=湍流时间(s,wrap512),
-                                      // w=帧dt (十一轮消散湍流)
-    float splats[32][4];              // 种子线: xy=worldXZ, z=radius_m, w=strength带符号
+                                       // w=帧dt (十一轮消散湍流)
+    float splats[32][4];              // 主场种子线: xy=worldXZ, z=radius_m, w=strength带符号
+                                       // (#2762 生成=层中交点/驱散=层底交点)
+    float splatsRad[32][4];           // #2762 半径记录场种子线 (R=生成半径层中 /
+                                       // G=带体驱散幅层中, w=+1生成/-1驱散)
 };
 
 static bool ensureTrailRT() {
@@ -1164,10 +1239,12 @@ static bool ensureTrailRT() {
         const float zero[4] = {0, 0, 0, 0};
         g_dx11.context->ClearRenderTargetView(s_trail[i].rtv, zero);
     }
-    // #2730 笔迹半径记录场 (米): 粗细随沉积时 |滑条| 写死进材质, Shift/滑条当前值
-    // 不得改变已生成带体 (风主令) — 独立单目标 pass, 只有生成 stamp 写入
+    // #2730 笔迹半径记录场: R=半径(米), 粗细随沉积时 |滑条| 写死进材质,
+    // Shift/滑条当前值不得改变已生成带体 (风主令) — 独立单目标 pass;
+    // #2762 G=带体空洞幅 / B=带体空洞年龄 (层中驱散盘, 与生成带体同心,
+    // ps_clouds 带体削减消费) → 格式同主场 RGBA16F
     D3D11_TEXTURE2D_DESC rd = td;
-    rd.Format = DXGI_FORMAT_R16G16_FLOAT;
+    rd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     for (int i = 0; i < 2; i++) {
         if (FAILED(g_dx11.device->CreateTexture2D(&rd, nullptr, &s_trailRad[i].tex)))
             return false;
@@ -1243,13 +1320,21 @@ static void destroyTrailRT() {
 }
 
 // 图片 UV → 笔迹足迹世界 XZ (与闪点 CPU 换算/ps_clouds 采样链同源)。
-// 基准 = 鼠标视线与云层体积 [cb, cb+th] 的**首交点** (层底进入点) — 与 GPU
-// skTrailTubeRho 同式: 该点在鼠标射线上 → 投影回屏幕 = 鼠标像素 → 带体/空洞
-// **底部驱散起始点**贴住鼠标指向处 (#13370)。返回 false = 地平线及以下或
-// 首交超出可视距 (射线到不了可视云层)。t3Out=首交距离 m。
+// 返回 false = 地平线及以下或首交超出可视距 (射线到不了可视云层)。
+// #2762 双基准输出 (云交互对齐根修 — 拆分 #2730/#2731 语义):
+//   层底交点 (xb,zb,tb): 射线与云层体积 [cb, cb+th] 的首交点 — 驱散**普通
+//     云层**的主场 stamp 用 (#13370: 空洞下缘贴住鼠标指向处 = 底部驱散
+//     起始点对齐, 全高柱空洞屏幕下缘=鼠标);
+//   层中交点 (xm,zm,tm): 可见相交段中点 (t1 钳 farEdge, 与 GPU
+//     skTrailTubeRho 管轴同式) — **生成** stamp 与**驱散带体** stamp 用:
+//     管轴在层中 → 足迹盘心投影=鼠标像素 → 带体中心/带体擦除精确对齐鼠标
+//     (旧 #2731 全部 stamp 挪到层底后管轴仍在层中 = 带体系统性偏上,
+//     云厚越大偏得越多 — 本轮根修)。
 static bool imageUVToCloudXZ(float iu, float iv, const weather::Params& p,
                              const weather::State& st, const ImageXform& xf,
-                             float& ox, float& oz, float& t3Out) {
+                             float& ox, float& oz, float& t3Out,
+                             float* mxOut = nullptr, float* mzOut = nullptr,
+                             float* mtOut = nullptr) {
     float fv = p.fovVRad();
     float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
     float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
@@ -1262,8 +1347,16 @@ static bool imageUVToCloudXZ(float iu, float iv, const weather::Params& p,
     if (t0 > kTrailFarEdgeM) return false;   // 连层底都到不了: 该方向本无云可画
     ox = sy * cp * t0;
     oz = cy * cp * t0;
-    if (fabsf(ox) > 40960.0f || fabsf(oz) > 40960.0f) return false;
     t3Out = t0;
+    if (mxOut || mzOut || mtOut) {
+        // 层中交点 (GPU skTrailTubeRho 轴同式: 0.5·(t0+min(t1,far)))
+        float t1 = (cb + p.cloudThickness) / std::max(sp, 1e-4f);
+        float tMid = 0.5f * (t0 + (std::min)(t1, kTrailFarEdgeM));
+        if (mxOut) *mxOut = sy * cp * tMid;
+        if (mzOut) *mzOut = cy * cp * tMid;
+        if (mtOut) *mtOut = tMid;
+    }
+    if (fabsf(ox) > 40960.0f || fabsf(oz) > 40960.0f) return false;
     return true;
 }
 
@@ -1284,14 +1377,18 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
                             const weather::State& st,
                             const ImageXform& xf,
                             float& sx, float& sy, float& srPx) {
-    // #2731 逆映射 = imageUVToCloudXZ (射线与云层首交点) 的反解:
-    // horiz(θ) = cotθ·cb 在 (0,π/2] 单调递减 → 二分求 θ; θ→0 处 horiz→∞
-    // (交点超出可视距) → 该 XZ 无云可画。
+    // 逆映射 = imageUVToCloudXZ **层中交点** (生成 stamp 基准) 的反解:
+    // horiz(θ)=cosθ·0.5·(cb/sp+min((cb+th)/sp,far)) 单调 → 二分求 θ; θ→0 处
+    // horiz→∞ (交点超出可视距) → 该 XZ 无云可画。(#2762: debug overlay 圆/
+    // 线显示带体中心=鼠标位置, 与生成 stamp 同基准; 旧层底基准显示偏上)
     float cb = p.cloudAltitude;
     float horiz = sqrtf(x * x + z * z);
     if (horiz < 1.0f) return false;
     auto horizAt = [&](float a) {
-        return cb / tanf(a);
+        float sp = (std::max)(sinf(a), 1e-4f);
+        float t0 = cb / sp;
+        float t1 = (cb + p.cloudThickness) / sp;
+        return cosf(a) * 0.5f * (t0 + (std::min)(t1, kTrailFarEdgeM));
     };
     if (horiz > horizAt(1e-4f)) return false;
     float lo = 1e-4f, hi = 1.5707963f;
@@ -1301,8 +1398,8 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
     }
     float pitch = 0.5f * (lo + hi);
     float sp = (std::max)(sinf(pitch), 1e-4f);
-    float t0 = cb / sp;
-    if (t0 > kTrailFarEdgeM) return false;
+    float tMid = 0.5f * (cb / sp + (std::min)((cb + p.cloudThickness) / sp,
+                                              kTrailFarEdgeM));   // 层中交点距离
     float yaw = atan2f(x, z);
     float fv = p.fovVRad();
     float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
@@ -1320,7 +1417,7 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
     }
     sx = px;
     sy = py;
-    srPx = radiusM * (std::max)(xf.dh, 1.0f) / (fv * t0);   // 屏幕 px 半径 (t0=首交距离)
+    srPx = radiusM * (std::max)(xf.dh, 1.0f) / (fv * tMid);  // 屏幕 px 半径 (层中距)
     return true;
 }
 
@@ -1354,7 +1451,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
 
     // ── 种子线 stamps (鼠标轨迹段稠密化; 沉积按划过距离计 → 速度/帧率无关) ──
     CBTrailT cbT = {};
-    int nMouse = 0;
+    int nMouse = 0;        // 主场 stamp 数 (ps_cloud_trail.hlsl r1.x)
+    int nRad = 0;          // #2762 半径场 stamp 数 (ps_cloud_trail_rad.hlsl r1.y)
     float frameL = 0.0f;   // 本帧带半径目标 (世界 m)
     const float fv = p.fovVRad();
     const float dhPx = std::max(xf.dh, 1e-4f);
@@ -1393,19 +1491,29 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             // 沉积半径随交点距离等比放大 (全天空等粗); 幅度走"喷涂 per 距离"语义
             const float rPx = std::max(ampCap * xf.dw * kTrailDiaFrac * 0.5f, 1.0f);
             const float spcPx = rPx * 0.2f;   // 屏幕间距 (5× 冗余重叠, 与距离无关)
+            // #2762 双基准 stamp (对齐根修): 生成 → 主场+半径场都用**层中交点**
+            // (与 GPU skTrailTubeRho 管轴同基准 → 带体中心=鼠标); 驱散 → 主场
+            // **层底交点** (#13370 普通云空洞下缘贴鼠标) + 半径场 G **层中交点**
+            // (与生成带体同心 → 驱散带体精确对齐鼠标)。
             auto addStamp = [&](float uu, float vv) {
-                float x, z, tt;
-                if (nMouse >= 32 || !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt))
+                float x, z, tt, midX, midZ, midT;
+                if (nMouse >= 32 || nRad >= 32 ||
+                    !imageUVToCloudXZ(uu, vv, p, st, xf, x, z, tt, &midX, &midZ, &midT))
                     return;
                 float scale = (tt > 0.0f) ? fv * tt / dhPx : 1.0f;   // 该处 px→世界米
                 float lM = std::max(rPx * scale, kTrailSeedR);       // 细滑条下限=种子线
-                cbT.splats[nMouse][0] = x;
-                cbT.splats[nMouse][1] = z;
+                // 主场: 生成=层中(+1) / 驱散=层底(×2 单划饱和=完全穿透云层)
+                cbT.splats[nMouse][0] = sgn > 0.0f ? midX : x;
+                cbT.splats[nMouse][1] = sgn > 0.0f ? midZ : z;
                 cbT.splats[nMouse][2] = lM;
-                // 驱散全额 (×2 单划饱和 = 完全穿透云层); 生成幅=恒1 — #2730:
-                // 场用 max 并集沉积, 一次划过即得径向剖面 (中心1/壁0), |v| 只控粗细
                 cbT.splats[nMouse][3] = sgn * (sgn > 0.0f ? 1.0f : 2.0f);
                 nMouse++;
+                // 半径场: 生成 R=max(半径, 层中) / 驱散 G=带体空洞幅(层中, 与带体同心)
+                cbT.splatsRad[nRad][0] = midX;
+                cbT.splatsRad[nRad][1] = midZ;
+                cbT.splatsRad[nRad][2] = lM;
+                cbT.splatsRad[nRad][3] = sgn;   // ±1 (R=半径记录 / G=空洞幅)
+                nRad++;
                 if (lM > frameL) frameL = lM;
             };
             if (!projOk) {
@@ -1447,20 +1555,28 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
 
     // ── 3D轨迹注入排水 (主线程; 鼠标 stamps 之后追加) ──
     // ring 满溢丢弃的已在注入端处理; 活跃性由上方 injPending 探测覆盖。
+    // #2762: 3D注入世界 XZ=物体真实位置 (层内飞行) → 主场/半径场同位置双写
+    // (生成 R=半径 / 驱散 G=带体空洞, 与鼠标路径同消费链)。
     AcquireSRWLockExclusive(&s_trailInjLock);
     float injAltMid = p.cloudAltitude + p.cloudThickness * 0.5f;   // 层内中面 (可视距钳制基准, 与轴同层内语义)
-    for (int k = 0; k < s_trailInjN && nMouse < 32; k++) {
+    for (int k = 0; k < s_trailInjN && nMouse < 32 && nRad < 32; k++) {
         float ix = s_trailInj[k].x, iz = s_trailInj[k].z, ir = s_trailInj[k].r;
         float tOrig = sqrtf(ix * ix + iz * iz + injAltMid * injAltMid);
         if (tOrig > kTrailFarEdgeM) {   // 可视距钳制: 点/半径等比缩到可渲染距离
             float f = kTrailFarEdgeM / tOrig;
             ix *= f; iz *= f; ir *= f;
         }
+        float rC = std::max(ir, kTrailSeedR);
         cbT.splats[nMouse][0] = ix;
         cbT.splats[nMouse][1] = iz;
-        cbT.splats[nMouse][2] = std::max(ir, kTrailSeedR);
+        cbT.splats[nMouse][2] = rC;
         cbT.splats[nMouse][3] = s_trailInj[k].s;
         nMouse++;
+        cbT.splatsRad[nRad][0] = ix;
+        cbT.splatsRad[nRad][1] = iz;
+        cbT.splatsRad[nRad][2] = rC;
+        cbT.splatsRad[nRad][3] = s_trailInj[k].s > 0.0f ? 1.0f : -1.0f;
+        nRad++;
         if (ir > frameL) frameL = ir;   // 调用方半径=带半径目标
     }
     s_trailInjN = 0;
@@ -1498,7 +1614,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     cbT.r0[2] = 0.0f;   // 十五轮: 波前输运已删 (stamp 直接加粗到目标半径)
     cbT.r0[3] = ampCap;                   // R 幅上限 = |滑条| (G 上限=1 在 shader)
     cbT.r1[0] = (float)nMouse;
-    cbT.r1[1] = 0.0f;   // 十六轮弃用 (旧 R 消散速度)
+    cbT.r1[1] = (float)nRad;   // #2762 半径场 stamp 数 (旧 R 消散速度十六轮已弃用)
     // 风平流 uv 偏移: 与 ps_clouds 噪声域同值 (windVec = cloudWind×0.6,
     // 见下方 cb.windX) → 航迹与云层同速漂移 (十七轮实录: trail 风平流本
     // = 云 march 同值 ×0.6; #2676 曾误改 1.0× = 带漂移快于云介质 67%)
@@ -1512,8 +1628,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     ID3D11ShaderResourceView* srvField[1] = { s_trail[src].srv };
     drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvField, 1,
              s_cbTrail, &cbT, sizeof(cbT));
-    // #2730 半径记录场 pass (R16G16F: 笔迹半径米) — 同 CB/同风平流，独立单目标
-    // (shader 缓存生成器不支持 MRT，故分两 pass；半径只由生成 stamp max 写入)
+    // #2730 半径记录场 pass (RGBA16F: R=生成半径米 / #2762 G=带体空洞幅,
+    // B=带体空洞年龄) — 同 CB/同风平流，独立单目标 (shader 缓存生成器不
+    // 支持 MRT，故分两 pass；R 由生成 stamp max 写入, G 由驱散 stamp 写入)
     ID3D11ShaderResourceView* srvRad[1] = { s_trailRad[src].srv };
     drawQuad(s_trailRad[dst].rtv, kTrailRes, kTrailRes, s_psTrailRad, srvRad, 1,
              s_cbTrail, &cbT, sizeof(cbT));
@@ -1521,6 +1638,81 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
 }
 
 } // namespace
+
+// #2762 天体交互公开实现 (帧快照/星表在上方匿名段内, 同 TU 可见) —
+// 匿名 namespace 内部链接不可导出, 公开 API 须在 dx11sky 直属段。
+// 天体盘命中 (滚轮缩放消费): 鼠标 DX px → 0=无 1=太阳 2=月亮;
+// diskPxOut=命中天体当前盘半径屏幕 px (px→度换算参考)
+int skyBodyHitTest(float mx, float my, float* diskPxOut) {
+    if (!s_hit.valid) return 0;
+    const weather::Params& p = weather::params();
+    auto hitDisk = [&](const float dir[3], float diskDeg) -> bool {
+        float px, py;
+        if (!skyDirToScreen(dir, s_hit, px, py)) return false;
+        float rPx = diskDeg * (std::max)(s_hit.xf.dh, 1.0f) /
+                    (s_hit.fovV * 57.2957795f) * 0.5f;   // 盘半径 px (直径度→px)
+        float dist = sqrtf((mx - px) * (mx - px) + (my - py) * (my - py));
+        if (diskPxOut) *diskPxOut = rPx;
+        return dist < (std::max)(rPx * 1.1f, 12.0f) + 6.0f;   // 放宽点击域
+    };
+    if (hitDisk(s_hit.sunDir, p.sunDiskSize)) return 1;
+    if (s_hit.moonDir[1] > -0.05f && hitDisk(s_hit.moonDir, p.moonDiskSize))
+        return 2;
+    return 0;
+}
+
+// #2762 星/行星命中 (悬停 toast 消费): 鼠标 DX px → true + textOut=
+// 本地化 "星名 · 星座" (行星无星座); 命中半径按星等放大 (亮星易点)
+bool skyAstroHitTest(float mx, float my, std::string& textOut) {
+    if (!s_hit.valid || s_hit.starInt <= 0.05f) return false;
+    bool night = s_hit.dayF < 0.5f;
+    float bestD2 = 1e18f;
+    const NamedStar* best = nullptr;
+    if (night) {   // 恒星仅夜晚可辨 (白天被天光淹没)
+        for (const NamedStar& ns : kNamedStars) {
+            float ra = ns.raH * 3.14159265f / 12.0f;
+            float dec = ns.dec * 3.14159265f / 180.0f;
+            float cd = cosf(dec);
+            float eq[3] = { cd * cosf(ra), cd * sinf(ra), sinf(dec) };
+            // 锚定 (kStarAlign·e) → 世界 (R·) — 与 GPU starBuf 查找同链
+            float ax[3], wd[3];
+            for (int i = 0; i < 3; i++)
+                ax[i] = kStarAlign[i][0] * eq[0] + kStarAlign[i][1] * eq[1] +
+                        kStarAlign[i][2] * eq[2];
+            for (int i = 0; i < 3; i++)
+                wd[i] = s_hit.rot[i][0] * ax[0] + s_hit.rot[i][1] * ax[1] +
+                        s_hit.rot[i][2] * ax[2];
+            float px, py;
+            if (!skyDirToScreen(wd, s_hit, px, py)) continue;
+            float hitR = ns.mag < 0.0f ? 20.0f : (ns.mag < 1.0f ? 16.0f : 12.0f);
+            float dx = mx - px, dy = my - py;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < hitR * hitR && d2 < bestD2) { bestD2 = d2; best = &ns; }
+        }
+    }
+    int bestPlanet = -1;
+    for (int i = 0; i < 4; i++) {   // 行星 (夜间)
+        if (!night) break;
+        float px, py;
+        if (!skyDirToScreen(s_hit.planetDir[i], s_hit, px, py)) continue;
+        float dx = mx - px, dy = my - py;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < 18.0f * 18.0f && d2 < bestD2) {
+            bestD2 = d2; bestPlanet = i; best = nullptr;
+        }
+    }
+    if (bestPlanet >= 0) {
+        textOut = astroNameText(kPlanetNamesZh[bestPlanet],
+                                kPlanetNamesEn[bestPlanet]);
+        return true;
+    }
+    if (best) {
+        textOut = astroNameText(best->zh, best->en) + " · " +
+                  astroNameText(best->cZh, best->cEn);
+        return true;
+    }
+    return false;
+}
 
 // #2663 3D轨迹注入公开实现 (dx11sky 直属; ring 静态量在上方匿名段内,
 // 同 TU 可见)。任意线程安全; ring(16) 满丢弃。
@@ -2335,7 +2527,8 @@ void frame() {
     cb.exposure = p.exposure;
     cb.edgeFade = p.edgeFadeSky;          // 天空线框自己的边缘融合
     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
-    cb.sunDiskSize = 1.35f;   // (#2335) 烘焙联动已撤销 — shader逐像素解析, 天然支持变尺寸
+    cb.sunDiskSize = p.sunDiskSize;   // #2762 滚轮悬停缩放 (默认1.35; shader
+                                      // 逐像素解析天然支持变尺寸, #2335)
     memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
     cb.moonI = st.moonI;
     memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
@@ -2411,6 +2604,25 @@ void frame() {
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
                 R[i][j] = A[i][0] * M0[0][j] + A[i][1] * M0[1][j] + A[i][2] * M0[2][j];
+        // #2762 星空整体转动 (夜晚右键拖动, params starYaw/starPitch): 世界系
+        // 左乘 Ru=RotX(pitch)·RotY(yaw) — 恒星/星座/银河采样域整体偏转
+        // (行星/月亮=独立运动体系不随转, 同 #9656七轮语义)。
+        if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
+            const float cy = cosf(p.starYaw * 3.14159265f / 180.0f);
+            const float sy = sinf(p.starYaw * 3.14159265f / 180.0f);
+            const float cp = cosf(p.starPitch * 3.14159265f / 180.0f);
+            const float sp = sinf(p.starPitch * 3.14159265f / 180.0f);
+            const float Ru[3][3] = {   // RotX(p)·RotY(y): 先绕Y(方位)再绕X(俯仰)
+                { cy, 0.0f, sy },
+                { sp * sy, cp, -sp * cy },
+                { -cp * sy, sp, cp * cy },
+            };
+            float RuR[3][3];
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    RuR[i][j] = Ru[i][0] * R[0][j] + Ru[i][1] * R[1][j] + Ru[i][2] * R[2][j];
+            memcpy(R, RuR, sizeof(R));
+        }
         memcpy(cb.rotR0, R[0], sizeof(float) * 3);
         memcpy(cb.rotR1, R[1], sizeof(float) * 3);
         memcpy(cb.rotR2, R[2], sizeof(float) * 3);
@@ -2445,17 +2657,28 @@ void frame() {
             float ex = kPlanetAlign[0][0] * tx + kPlanetAlign[0][1] * ty + kPlanetAlign[0][2] * tz;
             float ey = kPlanetAlign[1][0] * tx + kPlanetAlign[1][1] * ty + kPlanetAlign[1][2] * tz;
             float ez = kPlanetAlign[2][0] * tx + kPlanetAlign[2][1] * ty + kPlanetAlign[2][2] * tz;
-            // #9656七轮 (#风主: 只报行星方向反, 天球方向是对的): 行星脱离
-            // 天球旋转 (不乘 A) — 旧行星随天球向左 -38px/h 而太阳/月亮
-            // (独立公式) 向右 +178px/h = 同屏反向 "倒行"; 现行星=独立运动
-            // 体系 (同日月), 沿黄道弧纯公转向右 (λ 递减), 与日月流向一致。
-            // ⚠️ 必须保留 M0 基变换 (旧链 R=A·M0, tod=23.5 时 A=I 但 M0≠I;
-            // 初版漏 M0 → 行星方向错出画外 = "行星完全不显示" 根因)
-            dst[i][0] = M0[0][0] * ex + M0[0][1] * ey + M0[0][2] * ez;
-            dst[i][1] = M0[1][0] * ex + M0[1][1] * ey + M0[1][2] * ez;
-            dst[i][2] = M0[2][0] * ex + M0[2][1] * ey + M0[2][2] * ez;
+            // #9656七轮: 行星原"脱离天球旋转(不乘 A)" = 独立公转体系;
+            // #2762 (风主令: 右键转天球月亮行星没有转): 行星改为**挂在天球
+            // 上随转** — 乘完整 R(=Ru·A·M0, 含用户 starYaw/starPitch 偏转):
+            // 拖动天球时恒星/银河/行星同转 (公转相位 gDays 独立保留,
+            // M0 基变换语义不变 — R 已含 M0)
+            dst[i][0] = R[0][0] * ex + R[0][1] * ey + R[0][2] * ez;
+            dst[i][1] = R[1][0] * ex + R[1][1] * ey + R[1][2] * ez;
+            dst[i][2] = R[2][0] * ex + R[2][1] * ey + R[2][2] * ez;
             dst[i][3] = kPlanets[i].amp;
         }
+        // #2762 天体交互帧快照 (命中测试: 滚轮缩放盘径/悬停星名 toast)
+        s_hit.valid = true;
+        s_hit.xf = xf;
+        s_hit.horizonV = st.horizonV;
+        s_hit.fovV = p.fovVRad();
+        memcpy(s_hit.rot, R, sizeof(R));
+        memcpy(s_hit.sunDir, st.sunDir, sizeof(s_hit.sunDir));
+        memcpy(s_hit.moonDir, st.moonDir, sizeof(s_hit.moonDir));
+        for (int i = 0; i < 4; i++)
+            memcpy(s_hit.planetDir[i], cb.planet0 + i * 4, sizeof(float) * 3);
+        s_hit.dayF = st.dayF;
+        s_hit.starInt = p.starIntensity;
     }
     // #9634/#9641 前景遮挡位掩码: bit0障碍|bit1树林|bit2草地|bit3水面
     // (#10112: 天空mask优先级最低 — 水面线框遮蔽天空, 按需采样,
@@ -2499,8 +2722,8 @@ void frame() {
         (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
+    cb.moonDiskSz = p.moonDiskSize;   // #2762 滚轮悬停缩放 (默认1.24)
     cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
-    cb.r19zRes = 0.0f;   // (#2335) 保留位 — 太阳盘cache撤销, shader逐像素解析评估
     ID3D11ShaderResourceView* srvs[14] = { scenesnap::srv(), cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,

@@ -170,14 +170,18 @@ float cloudShape(float3 p, float lod, float dy, out float band) {
         float4 tr = trailT.SampleLevel(sampTrail, tuv, 0) * (ef.x * ef.y);
         // #2730 (风主令: Shift 时已生成带体不得变厚): 半径读**沉积时记录** (米),
         // 不用当前滑条/Shift 生效值 brushK
-        float rWorld = max(trailRadT.SampleLevel(sampTrail, tuv, 0).r, 8.0);
+        // #2762 rad.g/b = 带体空洞幅/年龄 (层中驱散盘, 与带体同心 — 带体
+        // 擦除精确对齐鼠标; 主场 tr.g 在层底只削普通云 #13370)
+        float4 trR = trailRadT.SampleLevel(sampTrail, tuv, 0);
+        float rWorld = max(trR.r, 8.0);
         float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, farKm * 950.0, rWorld);
         // 圆截面: 水平归一距离取自场核径向衰减 (核心=0 → 壁=1), 与竖向取 max
         rho = sqrt(rhoV * rhoV + (1.0 - min(1.0, tr.r)) * (1.0 - min(1.0, tr.r)));
         bandMask = min(1.0, tr.r * 2.0) * (1.0 - smoothstep(0.45, 1.0, rho));
-        // 驱散空洞只削比空洞**更旧**的材质 (场 B/A=生成/驱散年龄):
-        // 空洞之后重划的新笔迹不被残留 G 逐帧吃掉 (#13326)
-        bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);
+        // 带体空洞只削比空洞**更旧**的带体材质 (rad.b=空洞年龄 / tr.b=生成年龄,
+        // 同一年龄序语义 #13326; 空洞之后重划的新笔迹不被残留 G 逐帧吃掉)
+        bandMask *= 1.0 - trR.g * saturate(tr.b - trR.b);
+        // 普通云空洞 (层底盘): 全高柱削天然云 — 屏幕下缘贴住鼠标 (#13370)
         trHole = tr.g;
     }
     band = bandMask;
