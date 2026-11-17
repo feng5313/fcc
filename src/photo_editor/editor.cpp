@@ -672,209 +672,31 @@ std::unique_ptr<Layer> Layer::clone() const {
     return c;
 }
 
+// (#2739) 纯GPU合成核心 — 定义于本文件后部(buildLayerRelMVP旁)。
+// layers从下到上renderMesh(Normal premul-over / mask层Erase, 含offset/rotation/scale
+// MVP)合成到rtW×rtH临时RT → 单次readback+unpremul写出straight RGBA到outRGBA。
+// subset非空时仅合成成员(跳过visible检查); orgX/orgY=RT原点的画布坐标(层偏移相对基准)。
+// baseTex有效时作为RT铺底(merge系结果层纹理); 无效时clear全透明(画布合成)。
+static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& layers,
+                                   const std::vector<Layer*>* subset,
+                                   render::TexHandle baseTex, int rtW, int rtH,
+                                   float orgX, float orgY, uint8_t* outRGBA);
+
 // ============================================================================
-// CPU图层合成 — 完整16种混合模式, 重叠区域优化
-// 仅在导出/备份/多图层显示时调用
+// (#2739) GPU图层合成 — editorGpuCompositeCore单次调用(导出/备份/截图/魔术棒路径)。
+// 语义与renderEditorLayers显示路径同数学(所见即所得): 混合模式层按Normal合成、
+// mask层擦除其下方全部内容、普通层eraseMask不参与、pixels为空的GPU后备底图
+// 直接用其GPU纹理参与合成。旧CPU逐像素blend路径已删除(#2739红线)。
 // ============================================================================
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA,
                      const std::vector<Layer*>* subset) {
-    // GPU调色后bg->pixels可能不同步, 先回读同步
+    // GPU调色后bg->pixels可能不同步, 先回读同步(undo快照/结果层pixels基线正确性)
     editorSyncGpuPixels();
     std::memset(outRGBA, 0, (size_t)canvasW * canvasH * 4);
-    // subset模式: 仅合成指定图层(复制合并用, 需求#2734-9), 成员跳过visible检查
-    auto inSubset = [&](const Layer* l) -> bool {
-        if (!subset) return true;
-        for (auto* s : *subset) if (s == l) return true;
-        return false;
-    };
-    // 锁定图层保护mask: 记录哪些像素来自锁定的普通图层, 橡皮mask不可穿透
-    // 注: 0号原图锁定仅保护位置/合并, 不阻止橡皮擦擦除(擦除原图像素是显式功能)
-    std::vector<uint8_t> lockGuard;
-    bool hasLockedLayer = false;
-    for (auto& layer : layers) {
-        if (layer && layer->visible && layer->locked && !layer->isMaskLayer && !layer->isCurveLayer
-            && layer.get() != layers[0].get()) {
-            hasLockedLayer = true; break;
-        }
-    }
-    if (hasLockedLayer)
-        lockGuard.assign((size_t)canvasW * canvasH, 0);
-    // 从下到上合成: 遇到mask层时, 只擦除当前已合成的内容(即mask下方所有层)
-    // mask上方的图层不受mask影响 — 正确的Photoshop clip mask行为
-    for (auto& layer : layers) {
-        if (!layer) continue;
-        if (!inSubset(layer.get())) continue;   // subset模式: 仅合成指定图层
-        if ((!subset && !layer->visible) || layer->opacity <= 0.f) continue;
-        if (layer->w <= 0 || layer->h <= 0) continue;
-        // (#2678风主令·进入即时) 纹理后备底图(补齐期无CPU像素)不参与CPU合成;
-        // 需要合成结果的保存/预览路径先 waitForEditorFullBase()。
-        if (layer->pixels.empty()) continue;
-        
-        // mask图层: 擦除已合成内容(当前outRGBA中的所有像素 = mask下方所有图层)
-        if (layer->isMaskLayer) {
-            if (!layer->hasEraseMask()) continue;
-            int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
-            int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
-            int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
-            float op = layer->opacity;
-            for (int y = sy; y < ey; y++) {
-                int cy = y + oy;
-                const uint8_t* maskRow = layer->eraseMask.data() + (size_t)y * layer->w;
-                uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
-                const uint8_t* guardRow = hasLockedLayer ? lockGuard.data() + (size_t)cy * canvasW : nullptr;
-                for (int x = sx; x < ex; x++) {
-                    int cx = x + ox;
-                    // 锁定图层的像素不被橡皮穿透
-                    if (guardRow && guardRow[cx] > 0) continue;
-                    uint8_t* dst = dstRow + cx * 4;
-                    float eraseStrength = (maskRow[x] / 255.f) * op;
-                    if (eraseStrength > 0.001f) {
-                        float factor = 1.f - eraseStrength;
-                        dst[0]=(uint8_t)std::clamp(dst[0]*factor,0.f,255.f);
-                        dst[1]=(uint8_t)std::clamp(dst[1]*factor,0.f,255.f);
-                        dst[2]=(uint8_t)std::clamp(dst[2]*factor,0.f,255.f);
-                        dst[3]=(uint8_t)std::clamp(dst[3]*factor,0.f,255.f);
-                    }
-                }
-            }
-            continue;
-        }
-
-        // curve图层不参与显示合成
-        if (layer->isCurveLayer) continue;
-
-        int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
-        float op = layer->opacity;
-        int bm = layer->blendMode;
-        float rotDeg = layer->rotation;
-        float rotRad = rotDeg * 3.14159265358979f / 180.f;
-        float cosR = std::cos(rotRad), sinR = std::sin(rotRad);
-        bool hasRotation = std::abs(rotDeg) > 0.01f;
-        bool hasScale = std::abs(layer->scaleX - 1.f) > 0.01f || std::abs(layer->scaleY - 1.f) > 0.01f;
-        bool hasTransform = hasRotation || hasScale;
-        float sx_scale = layer->scaleX, sy_scale = layer->scaleY;
-
-        if (hasTransform) {
-            // 变换图层(旋转+缩放): 对画布每个像素, 反向变换到图层坐标
-            float lcx = layer->w * 0.5f, lcy = layer->h * 0.5f;
-            // 计算变换后图层的包围盒(画布坐标)
-            float corners[4][2] = {
-                {-lcx*sx_scale,-lcy*sy_scale},{lcx*sx_scale,-lcy*sy_scale},
-                {lcx*sx_scale,lcy*sy_scale},{-lcx*sx_scale,lcy*sy_scale}
-            };
-            float minX=1e9f,maxX=-1e9f,minY=1e9f,maxY=-1e9f;
-            for(int ci=0;ci<4;ci++){
-                float rx=corners[ci][0]*cosR-corners[ci][1]*sinR+ox+lcx;
-                float ry=corners[ci][0]*sinR+corners[ci][1]*cosR+oy+lcy;
-                minX=std::min(minX,rx);maxX=std::max(maxX,rx);
-                minY=std::min(minY,ry);maxY=std::max(maxY,ry);
-            }
-            int bbx=std::max(0,(int)minX),bbex=std::min(canvasW-1,(int)maxX);
-            int bby=std::max(0,(int)minY),bbey=std::min(canvasH-1,(int)maxY);
-            float invSx = 1.f/std::max(std::abs(sx_scale),0.001f);
-            float invSy = 1.f/std::max(std::abs(sy_scale),0.001f);
-            for(int y=bby;y<=bbey;y++){
-                uint8_t*dstRow=outRGBA+(size_t)y*canvasW*4;
-                for(int x=bbx;x<=bbex;x++){
-                    // 画布坐标 → 图层坐标 (反向缩放 + 反向旋转)
-                    float dx=x-ox-lcx,dy=y-oy-lcy;
-                    float rx2=dx*cosR+dy*sinR;  // 反向旋转
-                    float ry2=-dx*sinR+dy*cosR;
-                    float lx2=rx2*invSx+lcx;    // 反向缩放
-                    float ly2=ry2*invSy+lcy;
-                    int ilx=(int)(lx2+0.5f),ily=(int)(ly2+0.5f);
-                    if(ilx<0||ilx>=layer->w||ily<0||ily>=layer->h)continue;
-                    const uint8_t*src=layer->rowPtr(ily)+ilx*4;
-                    uint8_t*dst=dstRow+x*4;
-                    float sa=(src[3]/255.f)*op;
-                    // 应用eraseMask
-                    if(layer->hasEraseMask()){
-                        uint8_t em=layer->eraseMask[(size_t)ily*layer->w+ilx];
-                        if(em>0) sa*=(1.f-em/255.f);
-                    }
-                    if(sa<=0.f)continue;
-                    // 锁定图层: 标记该像素受保护(后续mask层不可擦除); 0号原图除外(擦除原图像素功能)
-                    if (hasLockedLayer && layer->locked && layer.get() != layers[0].get()) lockGuard[(size_t)y*canvasW+x]=1;
-                    float da=dst[3]/255.f;
-                    float outA=sa+da*(1.f-sa);
-                    if(outA<1e-6f){dst[0]=dst[1]=dst[2]=dst[3]=0;continue;}
-                    float invOutA=1.f/outA;
-                    for(int c=0;c<3;c++){
-                        float s=src[c]/255.f,d=dst[c]/255.f,bl;
-                        switch(bm){
-                            case BlendMultiply:bl=s*d;break;
-                            case BlendScreen:bl=s+d-s*d;break;
-                            case BlendOverlay:bl=d<.5f?2*s*d:1-2*(1-s)*(1-d);break;
-                            case BlendDarken:bl=std::min(s,d);break;
-                            case BlendLighten:bl=std::max(s,d);break;
-                            case BlendColorDodge:bl=d<=0?0:(s>=1?1:std::min(1.f,d/(1-s)));break;
-                            case BlendColorBurn:bl=s>=1?1:(d<=0?0:std::max(0.f,1-(1-d)/s));break;
-                            case BlendSoftLight:bl=s<.5f?2*s*d+d*(1-2*s)*d:2*d*(1-s)+d*(2*s-1)*(1-d);break;
-                            case BlendHardLight:bl=s<.5f?2*s*d:1-2*(1-s)*(1-d);break;
-                            case BlendDifference:bl=std::abs(s-d);break;
-                            case BlendExclusion:bl=s+d-2*s*d;break;
-                            default:bl=s;
-                        }
-                        dst[c]=(uint8_t)std::clamp((bl*sa+d*da*(1-sa))*invOutA*255.f,0.f,255.f);
-                    }
-                    dst[3]=(uint8_t)std::clamp(outA*255.f,0.f,255.f);
-                }
-            }
-            continue;
-        }
-
-        // 无旋转: 快速路径
-        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
-        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
-
-        for (int y = sy; y < ey; y++) {
-            int cy = y + oy;
-            const uint8_t* srcRow = layer->rowPtr(y);
-            const uint8_t* maskRow = layer->hasEraseMask() ? layer->eraseMask.data()+(size_t)y*layer->w : nullptr;
-            uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
-            for (int x = sx; x < ex; x++) {
-                int cx = x + ox;
-                uint8_t* dst = dstRow + cx * 4;
-                const uint8_t* src = srcRow + x * 4;
-                float sa = (src[3]/255.f) * op;
-                // 应用eraseMask
-                if(maskRow && maskRow[x]>0) sa *= (1.f - maskRow[x]/255.f);
-                if (sa <= 0.f) continue;
-                // 锁定图层: 标记该像素受保护(后续mask层不可擦除); 0号原图除外(擦除原图像素功能)
-                if (hasLockedLayer && layer->locked && layer.get() != layers[0].get()) lockGuard[(size_t)cy*canvasW+cx]=1;
-                float da = dst[3]/255.f;
-                float outA = sa + da * (1.f-sa);
-                if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; continue; }
-                float invOutA = 1.f / outA;
-                for (int c = 0; c < 3; c++) {
-                    float s = src[c]/255.f, d = dst[c]/255.f;
-                    float bl;
-                    switch (bm) {
-                        case BlendMultiply:   bl = s*d; break;
-                        case BlendScreen:     bl = s+d-s*d; break;
-                        case BlendOverlay:    bl = d<.5f?2*s*d:1-2*(1-s)*(1-d); break;
-                        case BlendDarken:     bl = std::min(s,d); break;
-                        case BlendLighten:    bl = std::max(s,d); break;
-                        case BlendColorDodge: bl = d<=0?0:(s>=1?1:std::min(1.f,d/(1-s))); break;
-                        case BlendColorBurn:  bl = s>=1?1:(d<=0?0:std::max(0.f,1-(1-d)/s)); break;
-                        case BlendSoftLight:  bl = s<.5f?2*s*d+d*(1-2*s)*d:2*d*(1-s)+d*(2*s-1)*(1-d); break;
-                        case BlendHardLight:  bl = s<.5f?2*s*d:1-2*(1-s)*(1-d); break;
-                        case BlendDifference: bl = std::abs(s-d); break;
-                        case BlendExclusion:  bl = s+d-2*s*d; break;
-                        default:              bl = s;
-                    }
-                    dst[c] = (uint8_t)std::clamp((bl*sa + d*da*(1-sa)) * invOutA * 255.f, 0.f, 255.f);
-                }
-                dst[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
-            }
-        }
-    }
-
-    // mask图层已在主循环中按位置顺序处理: 只擦除其下方的已合成内容
-    // curve图层不参与compositeLayers的显示合成
-    // 贝塞尔曲线框仅作为选区限制编辑工具操作范围, 不隐藏曲线外的图片内容
-    // 曲线在画面上通过overlay系统显示(marching ants), 不通过图层合成
+    if (!editorGpuCompositeCore(layers, subset, render::INVALID_TEX,
+                                canvasW, canvasH, 0.f, 0.f, outRGBA))
+        dbgPrint("[editor] compositeLayers: GPU合成不可用(后端/RT), 输出保持透明\n");
 }
 
 // ============================================================================
@@ -1337,29 +1159,59 @@ static std::string s_backupPath;
 static int s_backupW = 0, s_backupH = 0;
 static std::atomic<bool> s_backupPngDone{false};
 static std::atomic<bool> s_backupBusy{false};   // 全链(合成→回读→PNG)占用
-// canvas空间图层MVP(无viewer变换, edScale=1): 备份GPU合成用
-static void buildLayerCanvasMVP(render::Mat4& mvp, Layer* l, int canvasW, int canvasH) {
-    float canvasAnchorX = (l->offsetX + l->w * 0.5f - canvasW * 0.5f);
-    float canvasAnchorY = (l->offsetY + l->h * 0.5f - canvasH * 0.5f);
+// ============================================================================
+// (#2739) 纯GPU化Wave2 — 合成GPU pass基础设施
+// renderMesh像素着色器输出premul(rgb*a, a)且blendState=ONE/INV_SRC_ALPHA,
+// RT内容=预乘RGBA → readbackTexture后必须unpremul才能写入Layer::pixels(straight)。
+// 数学等价性: premul over(dst=src+dst*(1-a)) + unpremul(rgb/a) ≡ CPU straight合成
+// (8bit量化差≤1LSB, 与备份GPU链同水平)。
+// 擦除语义(#2734修正): erase blend对premul的rgb&a同乘(1-e) ≡ straight空间
+// alpha-only调制(rgb_straight不变) — premul管线天然无擦除边缘黑边,
+// 与#2742 GPU blend状态侧语义会师。
+// ============================================================================
+
+// 合成RT缓存: merge/composite共用, 尺寸变化时重建
+// (主线程调用; 进程级资源同s_edShadowClearTex先例)
+static render::TexHandle s_mergeRT = render::INVALID_TEX;
+static int s_mergeRTW = 0, s_mergeRTH = 0;
+
+// premul RGBA回读数据 → straight(unpremul): rgb = rgb*255/a
+static void editorUnpremulRGBA(uint8_t* px, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        uint8_t* p = px + i * 4;
+        unsigned a = p[3];
+        if (a > 0 && a < 255) {
+            p[0] = (uint8_t)((p[0] * 255u + a / 2) / a);
+            p[1] = (uint8_t)((p[1] * 255u + a / 2) / a);
+            p[2] = (uint8_t)((p[2] * 255u + a / 2) / a);
+        }
+    }
+}
+
+// 层相对MVP: 层在RT空间的变换(dx,dy=层offset相对RT原点基准orgX/orgY的偏移,
+// 含rotation/scale; 与renderEditorLayers显示路径同数学, edScale=1/viewRot=0)
+static void buildLayerRelMVP(render::Mat4& mvp, const Layer* l,
+                             float dx, float dy, int rtW, int rtH) {
+    float anchorX = (dx + l->w * 0.5f - rtW * 0.5f);
+    float anchorY = (dy + l->h * 0.5f - rtH * 0.5f);
     bool hasRot = std::abs(l->rotation) > 0.01f;
     bool hasScale = std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f;
     if (!hasRot && !hasScale) {
         buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, 1.0f, 0.0f,
-                          canvasAnchorX, canvasAnchorY,
-                          (float)canvasW, (float)canvasH, 0.0f);
+                          anchorX, anchorY, (float)rtW, (float)rtH, 0.0f);
         return;
     }
     // 组合变换(与renderEditorLayers显示路径同数学, viewRot=0/edScale=1)
     render::Mat4 ortho;
     for (int j = 0; j < 16; ++j) ortho[j] = 0.0f;
-    ortho[0] = 2.0f / canvasW;
-    ortho[5] = -2.0f / canvasH;
+    ortho[0] = 2.0f / rtW;
+    ortho[5] = -2.0f / rtH;
     ortho[10] = 1.0f;
     ortho[12] = -1.0f; ortho[13] = 1.0f; ortho[15] = 1.0f;
     render::Mat4 Tview;
     render::mat4Identity(Tview);
-    Tview[12] = canvasW * 0.5f + canvasAnchorX;
-    Tview[13] = canvasH * 0.5f + canvasAnchorY;
+    Tview[12] = rtW * 0.5f + anchorX;
+    Tview[13] = rtH * 0.5f + anchorY;
     render::Mat4 Slayer;
     for (int j = 0; j < 16; ++j) Slayer[j] = 0.0f;
     Slayer[0] = std::max(l->scaleX, 0.001f);
@@ -1382,6 +1234,107 @@ static void buildLayerCanvasMVP(render::Mat4& mvp, Layer* l, int canvasW, int ca
     render::mat4Mul(tmp2, Rlayer, tmp1);
     render::mat4Mul(tmp3, Tview, tmp2);
     render::mat4Mul(mvp, ortho, tmp3);
+}
+
+// 层变换后在RT空间的覆盖包围盒(与buildLayerRelMVP同数学, undo增量的保守上界):
+// 无变换=平移矩形(与旧CPU版精确一致); 有变换=四角变换bbox
+static void layerCoverBBox(const Layer* l, float dx, float dy,
+                           int rtW, int rtH, int& x0, int& y0, int& x1, int& y1) {
+    bool hasRot = std::abs(l->rotation) > 0.01f;
+    bool hasScale = std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f;
+    if (!hasRot && !hasScale) {
+        int ox = (int)dx, oy = (int)dy;
+        int sx = std::max(0, -ox), ex = std::min(l->w, rtW - ox);
+        int sy = std::max(0, -oy), ey = std::min(l->h, rtH - oy);
+        x0 = sx + ox; y0 = sy + oy; x1 = ex - 1 + ox; y1 = ey - 1 + oy;
+        return;
+    }
+    float lcx = l->w * 0.5f, lcy = l->h * 0.5f;
+    float rad = l->rotation * 3.14159265358979f / 180.f;
+    float c = std::cos(rad), s = std::sin(rad);
+    float corners[4][2] = {
+        {-lcx * l->scaleX, -lcy * l->scaleY}, {lcx * l->scaleX, -lcy * l->scaleY},
+        {lcx * l->scaleX, lcy * l->scaleY}, {-lcx * l->scaleX, lcy * l->scaleY}
+    };
+    float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+    for (int ci = 0; ci < 4; ci++) {
+        float rx = corners[ci][0] * c - corners[ci][1] * s + dx + lcx;
+        float ry = corners[ci][0] * s + corners[ci][1] * c + dy + lcy;
+        minX = std::min(minX, rx); maxX = std::max(maxX, rx);
+        minY = std::min(minY, ry); maxY = std::max(maxY, ry);
+    }
+    x0 = (int)std::floor(minX); y0 = (int)std::floor(minY);
+    x1 = (int)std::ceil(maxX);  y1 = (int)std::ceil(maxY);
+}
+
+// (#2739) GPU合成核心 — 前向声明见compositeLayers处
+static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& layers,
+                                   const std::vector<Layer*>* subset,
+                                   render::TexHandle baseTex, int rtW, int rtH,
+                                   float orgX, float orgY, uint8_t* outRGBA) {
+    auto* B = render::g_backend;
+    render::MeshHandle mesh = g_editorMesh;
+    if (!B || mesh == render::INVALID_MESH || rtW <= 0 || rtH <= 0 || !outRGBA) return false;
+    // RT获取/重建(尺寸变化时)
+    if (s_mergeRT == render::INVALID_TEX || s_mergeRTW != rtW || s_mergeRTH != rtH) {
+        if (s_mergeRT != render::INVALID_TEX) B->destroyTexture(s_mergeRT);
+        s_mergeRT = B->createStagingTexture(rtW, rtH);
+        s_mergeRTW = rtW; s_mergeRTH = rtH;
+    }
+    if (s_mergeRT == render::INVALID_TEX) return false;
+    // 铺底: baseTex有效=copyTexture(结果层纹理为底, merge系用); 无效=clear全透明
+    if (baseTex != render::INVALID_TEX)
+        B->copyTexture(s_mergeRT, baseTex);
+    // 逐层renderMesh(与renderEditorLayers显示路径同数学):
+    // 普通层Normal(premul over×opacity), mask层Erase(≡straight alpha-only, 无黑边);
+    // MVP含offset/rotation/scale; 混合模式层按Normal(显示路径同口径, 所见即所得)
+    if (!B->beginPaintTarget(s_mergeRT)) return false;
+    if (baseTex == render::INVALID_TEX) B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    B->setScissorRect(0, 0, 0, 0);   // 防外部scissor残留限制写入区域
+    B->setDeformBuffer(nullptr, 0);
+    B->setBlendMode(0);
+    B->setNearestFilter(true);       // 与旧CPU版最近邻取样一致
+    auto inSubset = [&](const Layer* l) -> bool {
+        if (!subset) return true;
+        for (auto* s : *subset) if (s == l) return true;
+        return false;
+    };
+    for (auto& layer : layers) {
+        if (!layer) continue;
+        if (!inSubset(layer.get())) continue;
+        if (!subset && !layer->visible) continue;   // subset模式跳过visible检查(同旧CPU语义)
+        if (layer->opacity <= 0.f || layer->w <= 0 || layer->h <= 0) continue;
+        if (layer->isCurveLayer) continue;          // curve层不参与合成
+        render::Mat4 mvp;
+        buildLayerRelMVP(mvp, layer.get(), layer->offsetX - orgX, layer->offsetY - orgY,
+                         rtW, rtH);
+        if (layer->isMaskLayer) {
+            if (!layer->hasEraseMask()) continue;
+            if (layer->maskTexDirty) { layer->uploadMaskTexture(); g_ctx.markSceneDirtyFull(); }
+            if (!layer->maskTexHandle) continue;
+            B->setBlendMode(1);   // erase: dst_pre *= (1-maskA*opacity)
+            B->renderMesh(mesh, (render::TexHandle)layer->maskTexHandle,
+                          mvp, layer->opacity, 0, 0, 0);
+            B->setBlendMode(0);
+        } else {
+            // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏
+            if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
+            if (!layer->texHandle) continue;
+            B->renderMesh(mesh, (render::TexHandle)layer->texHandle,
+                          mvp, layer->opacity, 0, 0, 0);
+        }
+    }
+    B->setNearestFilter(false);
+    B->endPaintTarget();
+    // 单次回读+unpremul(premul RT → straight pixels)
+    B->readbackTexture(s_mergeRT, outRGBA, 0, 0, rtW, rtH);
+    editorUnpremulRGBA(outRGBA, (size_t)rtW * rtH);
+    return true;
+}
+
+// canvas空间图层MVP(无viewer变换, edScale=1): 备份GPU合成用 — buildLayerRelMVP的画布空间包装
+static void buildLayerCanvasMVP(render::Mat4& mvp, Layer* l, int canvasW, int canvasH) {
+    buildLayerRelMVP(mvp, l, l->offsetX, l->offsetY, canvasW, canvasH);
 }
 static void editorBackupWritePng(const char* ptr, int pitch, int w, int h,
                                  const std::string& pathUtf8);
