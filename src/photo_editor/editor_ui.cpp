@@ -6129,11 +6129,62 @@ static void handleKeys(){
         // Del键删除选区像素现由keybind系统统一处理(editor_delete_sel)
         // Ctrl+D清除选区也由keybind系统统一分发(editor_deselect →
         // editorClearSelection), 支持键鼠设置UI自定义
-        // Ctrl+C/X/V: 有选区时操作选区, 无选区时操作曲线
-        // 选区路径走editorCopy/Cut/PasteSelection wrapper(统一写/导系统剪贴板)
+        // (#2734热键语义修复) Ctrl+C/X/V: 恒定操作选中像素图层(需求
+        // #2734-9/10, 经editorCopy/Cut/PasteSelection wrapper) — 无像素
+        // 内容时toast提示, 绝不回退操作曲线(旧"失败回退曲线"=误触发回退bug);
+        // 仅当鼠标悬停在线框控制点上(hover锚点=明确的线框编辑意图)时
+        // C/X/V才操作曲线。Del保持恒定删像素(hover删点=D键
+        // delete_ctrl_point, hover删曲线=Shift+D delete_curve, 均不变)。
+        bool hoverAnchor=g_overlay.visible&&g_overlay.hoverCurveIdx>=0&&
+                         g_overlay.hoverAnchorIdx>=0;
         if(ImGui::IsKeyPressed(ImGuiKey_C)){
-            // 复制: 作用于选中的所有像素图层(需求#2734-9), 无选中像素层时回退曲线
-            if(!editorCopySelection()&&g_overlay.visible){g_overlay.copyCurves();g_viewer.showToast(_("已复制曲线"));}
+            if(hoverAnchor){g_overlay.copyCurves();g_viewer.showToast(_("已复制曲线"));}
+            else if(!editorCopySelection())g_viewer.showToast(_("无可复制的像素内容"));
+        }
+        if(ImGui::IsKeyPressed(ImGuiKey_X)){
+            if(hoverAnchor){g_overlay.cutCurves();g_viewer.showToast(_("已剪切曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}
+            else if(!editorCutSelection())g_viewer.showToast(_("无可剪切的像素内容"));
+        }
+        if(ImGui::IsKeyPressed(ImGuiKey_V)){
+            if(hoverAnchor){
+                // 悬停控制点: 粘贴曲线到鼠标位置(跨进程线框导入在pasteCurves内)
+                if(g_overlay.clipboard.empty()&&!curvesInSystemClipboard()){
+                    g_viewer.showToast(_("无线框可粘贴"));
+                }else{
+                    auto&v=g_viewer;
+                    float dispW=v.baseW*v.scale,dispH=v.baseH*v.scale;
+                    float cx2=v.screenW*0.5f+v.offsetX,cy2=v.screenH*0.5f+v.offsetY;
+                    ImVec2 mouseNorm=ImVec2((io.MousePos.x-cx2)/(dispW*0.5f),(io.MousePos.y-cy2)/(dispH*0.5f));
+                    // 考虑旋转
+                    float rotRad=(float)v.rotation*3.14159265358979f/180.f;
+                    float rx=mouseNorm.x*cosf(rotRad)+mouseNorm.y*sinf(rotRad);
+                    float ry=-mouseNorm.x*sinf(rotRad)+mouseNorm.y*cosf(rotRad);
+                    if(g_overlay.pasteCurves(ImVec2(rx,ry))){g_viewer.showToast(_("已粘贴曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}
+                }
+            }else{
+                // 像素粘贴: 内部剪贴板(跨进程导入)→选中像素图层;
+                // 均空时系统剪贴板图像粘贴为新图层(透明无损+画布偏移meta)
+                bool pastedInternal=false;
+                // 跨进程: 系统剪贴板图像较本进程上次写入新 → 先导入s_clip
+                importSystemImageIntoClip();
+                if(s_clip.w>0){pasteSelection(ctx,s_clip);pastedInternal=true;}
+                if(!pastedInternal){
+                    // 无像素剪贴板: 系统剪贴板图像粘贴为新图层
+                    std::vector<uint8_t> clipRgba;
+                    int clipW=0,clipH=0,ox=0,oy=0;
+                    if(cliputil::readImage(clipRgba,clipW,clipH,&ox,&oy)&&clipW>0&&clipH>0){
+                        auto&ctx2=editorCtx();
+                        auto* l=ctx2.addLayer(_("粘贴(剪贴板)"),clipW,clipH);
+                        std::memcpy(l->pixels.data(),clipRgba.data(),clipRgba.size());
+                        l->offsetX=ox;l->offsetY=oy;
+                        l->texDirty=true;
+                        // 新粘贴层: 全内容(稀疏优化), 勿resetChangeRect
+                        ctx2.currentTool=Tool::Move;
+                        pushHistorySnapshot();
+                        g_viewer.showToast(_("已粘贴剪贴板图像"));
+                    }
+                }
+            }
         }
         if(ImGui::IsKeyPressed(ImGuiKey_X)){
             // 剪切: 直接作用于选中的未锁定像素图层(需求#2734-10, 内部已pushHistory)
