@@ -291,33 +291,9 @@ std::vector<Layer*> EditorContext::collectSelectedPixelLayers() {
     return out;
 }
 
-// 范围蒙版: 选中图层中线框/蒙版图层(不透明部分)的并集(0-255) (需求#2734-4/5/9/10)
-// mask层=eraseMask; curve层=inverted取反后的eraseMask(与编辑选区重建语义一致)
-bool EditorContext::computeRangeMask(std::vector<uint8_t>& range) {
-    range.clear();
-    int n = canvasW * canvasH;
-    if (n <= 0) return false;
-    bool any = false;
-    for (int i : getSelectedIndices()) {
-        if (i < 0 || i >= (int)layers.size()) continue;
-        Layer* l = layers[i].get();
-        if (!l || !(l->isMaskLayer || l->isCurveLayer) || !l->hasEraseMask()) continue;
-        if (!any) { range.assign((size_t)n, 0); any = true; }
-        int ox = (int)l->offsetX, oy = (int)l->offsetY;
-        for (int y = 0; y < canvasH; y++) {
-            int ly = y - oy; if (ly < 0 || ly >= l->h) continue;
-            const uint8_t* src = &l->eraseMask[(size_t)ly * l->w];
-            uint8_t* dst = &range[(size_t)y * canvasW];
-            for (int x = 0; x < canvasW; x++) {
-                int lx = x - ox; if (lx < 0 || lx >= l->w) continue;
-                uint8_t m = src[lx];
-                if (l->isCurveLayer && l->inverted) m = (uint8_t)(255 - m);
-                if (m > dst[x]) dst[x] = m;   // 并集: 取最大
-            }
-        }
-    }
-    return any;
-}
+// 范围蒙版(#2740 GPU化): 选中线框/蒙版图层并集改由editor_paint.cpp的
+// buildRangeMaskRT生成(maskUnionPass MAX累积进R8画布空间RT, 变换感知
+// 完整仿射), CPU全画布union/min循环已删除。
 
 // ══════ 调色参数随图层元数据持久化 (需求#2734-6: fcc_adjust属性) ══════
 // 紧凑序列化: "k=v,k=v" 只写非默认字段; 空串=默认
@@ -4722,6 +4698,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             if (!l->texHandle) continue;
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
                                            mvp, l->opacity, 0, 0, 0);
+            // (#2735任务4) Ctrl+线框变形浮动副本: 紧随目标图层上方实时显示
+            // (编辑期间原图层纹理零写入, 松开Ctrl才单次合并落位)
+            render::TexHandle warpFloat = editorWarpFloatTex(l.get());
+            if (warpFloat != render::INVALID_TEX)
+                render::g_backend->renderMesh(mesh, warpFloat,
+                                               mvp, l->opacity, 0, 0, 0);
         }
     }
 

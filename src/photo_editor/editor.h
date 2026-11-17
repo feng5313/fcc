@@ -382,9 +382,8 @@ struct EditorContext {
     std::vector<Layer*> collectPaintTargets();
     // 只读目标集: 选中的所有像素图层(含锁定/隐藏, 复制不改像素) (需求#2734-9)
     std::vector<Layer*> collectSelectedPixelLayers();
-    // 范围蒙版: 选中图层中线框/蒙版图层(不透明部分)的并集(0-255) (需求#2734-4/5/9/10)
-    // 返回false=无限制
-    bool computeRangeMask(std::vector<uint8_t>& range);
+    // 范围蒙版(#2740 GPU化): 并集RT由editor_paint.cpp buildRangeMaskRT生成
+    // (maskUnionPass MAX累积, 变换感知), CPU逐像素union版已删除
 
     // 视图变换
     float viewScale = 1.f, viewOffsetX = 0, viewOffsetY = 0, viewRotation = 0;

@@ -293,7 +293,8 @@ static int s_selTexW = 0, s_selTexH = 0;
 static uint32_t s_selTexVersion = 0;
 
 // 获取或更新选区GPU纹理, 无选区时返回INVALID_TEX
-static render::TexHandle getSelectionTexture() {
+// (#2740) 导出(去static): 范围蒙版GPU管线(editor_paint buildCanvasClipRT)共用
+render::TexHandle getSelectionTexture() {
     auto& ctx = editorCtx();
     if (!ctx.selection.hasSelection() || ctx.canvasW <= 0 || ctx.canvasH <= 0) {
         return render::INVALID_TEX;
@@ -325,44 +326,49 @@ static render::TexHandle getSelectionTexture() {
 }
 
 // CPU路径用: 有效作用Selection = 当前选区 ∩ 范围(无范围时即当前选区)
-static Selection buildClipSelection(EditorContext& ctx, const std::vector<uint8_t>& range) {
-    if (range.empty()) return ctx.selection;
+// (#2740) 纯GPU: buildCanvasClipRT(R8交集RT)→单次回读→memcpy落地(持久层
+// 数据整理); CPU零逐像素min。无范围=直接返回当前选区(原逻辑)。
+static Selection buildClipSelection(EditorContext& ctx) {
+    render::TexHandle clipRT = buildCanvasClipRT(ctx);
+    if (clipRT == render::INVALID_TEX) return ctx.selection;
+    auto* B = render::g_backend;
     Selection out;
     out.reset(ctx.canvasW, ctx.canvasH);
-    bool hasSel = ctx.selection.hasSelection() &&
-                  (int)ctx.selection.mask.size() == ctx.canvasW * ctx.canvasH;
-    size_t n = (size_t)ctx.canvasW * ctx.canvasH;
-    for (size_t i = 0; i < n; i++) {
-        int v = range[i];
-        if (hasSel) v = std::min(v, (int)ctx.selection.mask[i]);
-        out.mask[i] = (uint8_t)v;
-        if (v > 0) out.isEmpty = false;   // 非空=限制作用范围
-    }
+    static thread_local std::vector<uint8_t> tmp;
+    tmp.resize((size_t)ctx.canvasW * ctx.canvasH);
+    B->readbackTexture(clipRT, tmp.data(), 0, 0, ctx.canvasW, ctx.canvasH);
+    B->destroyTexture(clipRT);
+    memcpy(out.mask.data(), tmp.data(), tmp.size());
+    for (uint8_t v : out.mask)
+        if (v) { out.isEmpty = false; break; }   // 非空=限制作用范围
     return out;
 }
 
 // GPU路径用: 范围∩选区裁剪纹理; 无范围时退化为纯选区纹理(原逻辑)
 // 注意: 有范围时每次调用重建纹理(笔迹开始时调用一次, 笔迹期间复用)
+// (#2740) 纯GPU: buildCanvasClipRT(R8)→RGBA(A=强度)中转(maskUnionPass
+// dst=RGBA仅写A) — paintDabs/paintGradient的selTex采样约定RGBA取.a
+// (brush_ps.hlsl), R8直喂.a恒=1会失效; CPU零逐像素交集。
 static render::TexHandle s_rangeClipTex = render::INVALID_TEX;
-static render::TexHandle getRangeClipTexture(EditorContext& ctx,
-                                             const std::vector<uint8_t>& range) {
-    if (range.empty()) return getSelectionTexture();
-    if (!render::g_backend || ctx.canvasW <= 0 || ctx.canvasH <= 0) return render::INVALID_TEX;
+static render::TexHandle getRangeClipTexture(EditorContext& ctx) {
+    if (!render::g_backend || ctx.canvasW <= 0 || ctx.canvasH <= 0)
+        return render::INVALID_TEX;
     if (s_rangeClipTex != render::INVALID_TEX) {
         render::g_backend->destroyTexture(s_rangeClipTex);
         s_rangeClipTex = render::INVALID_TEX;
     }
-    // 与getSelectionTexture相同格式: RGBA, A=强度
-    bool hasSel = ctx.selection.hasSelection() &&
-                  (int)ctx.selection.mask.size() == ctx.canvasW * ctx.canvasH;
-    std::vector<uint8_t> rgba((size_t)ctx.canvasW * ctx.canvasH * 4);
-    for (size_t i = 0; i < (size_t)ctx.canvasW * ctx.canvasH; i++) {
-        int v = range[i];
-        if (hasSel) v = std::min(v, (int)ctx.selection.mask[i]);
-        rgba[i*4+0] = 0; rgba[i*4+1] = 0; rgba[i*4+2] = 0;
-        rgba[i*4+3] = (uint8_t)v;
+    render::TexHandle clipRT = buildCanvasClipRT(ctx);
+    if (clipRT == render::INVALID_TEX) return getSelectionTexture();   // 无范围=纯选区
+    // R8→RGBA(A=强度): 全0底+maskUnionPass写A(自动取.r)
+    render::TexHandle rgba = render::g_backend->createStagingTexture(ctx.canvasW, ctx.canvasH);
+    if (rgba) {
+        render::g_backend->beginPaintTarget(rgba);
+        render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        render::g_backend->endPaintTarget();
+        render::g_backend->maskUnionPass(rgba, clipRT);
     }
-    s_rangeClipTex = render::g_backend->createTexture(rgba.data(), ctx.canvasW, ctx.canvasH);
+    render::g_backend->destroyTexture(clipRT);
+    s_rangeClipTex = rgba;
     return s_rangeClipTex;
 }
 
@@ -4791,16 +4797,22 @@ bool editorPasteSelection(){
 }
 // 删除: 直接清除选中且未锁定像素图层在作用范围内的像素 (需求#2734-10)
 // 不再创建"删除mask"图层; 作用范围=选区∩范围蒙版, 无选区且无范围时清空整层
+// (#2740) GPU clipRT(R8, 选区∩范围蒙版并集GPU化)+computeMaskBBox回读undo增量
 void editorDeleteSelection(){
     auto&ctx=editorCtx();
     auto targets=ctx.collectPaintTargets();
     if(targets.empty())return;
     editorFlushPendingStrokeReadbacks();
     for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-    std::vector<uint8_t> clip;
-    buildCanvasClip(ctx,clip);
+    render::TexHandle clipRT=buildCanvasClipRT(ctx);
+    int cbbox[4];
+    if(clipRT!=render::INVALID_TEX)
+        computeMaskBBox(clipRT,ctx.canvasW,ctx.canvasH,cbbox);
+    const int* clipBB=(clipRT!=render::INVALID_TEX)?cbbox:nullptr;
     for(Layer*l:targets)
-        clearLayerPixelsInCanvasClip(l,clip,ctx.canvasW,ctx.canvasH);
+        clearLayerPixelsInCanvasClip(l,clipRT,ctx.canvasW,ctx.canvasH,clipBB);
+    if(clipRT!=render::INVALID_TEX&&render::g_backend)
+        render::g_backend->destroyTexture(clipRT);
     ctx.markDirty();
     pushHistorySnapshot();
 }
@@ -5578,9 +5590,7 @@ static void handleCanvasInteraction(){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
                 s_paint.gpuLayers=ctx.collectPaintTargets();
                 for(Layer*tl:s_paint.gpuLayers)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                std::vector<uint8_t> range;
-                ctx.computeRangeMask(range);
-                s_paint.clipTex=getRangeClipTexture(ctx,range);
+                s_paint.clipTex=getRangeClipTexture(ctx);   // (#2740) GPU范围蒙版
                 s_paint.group=++s_strokeGroupCtr;
                 s_paint.gpuActive=!s_paint.gpuLayers.empty();   // 无目标=空笔画(不做任何事)
                 s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
@@ -5626,9 +5636,7 @@ static void handleCanvasInteraction(){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
                 s_paint.gpuLayers=ctx.collectPaintTargets();
                 for(Layer*tl:s_paint.gpuLayers)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                std::vector<uint8_t> range;
-                ctx.computeRangeMask(range);
-                s_paint.clipTex=getRangeClipTexture(ctx,range);
+                s_paint.clipTex=getRangeClipTexture(ctx);   // (#2740) GPU范围蒙版
                 s_paint.group=++s_strokeGroupCtr;
                 s_paint.gpuActive=!s_paint.gpuLayers.empty();
                 s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
@@ -5667,9 +5675,7 @@ static void handleCanvasInteraction(){
             auto targets=ctx.collectPaintTargets();
             if(!targets.empty()){
                 for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                std::vector<uint8_t> range;
-                ctx.computeRangeMask(range);
-                Selection clipSel=buildClipSelection(ctx,range);
+                Selection clipSel=buildClipSelection(ctx);   // (#2740) GPU范围蒙版
                 for(Layer*el:targets){
                     // 种子点: 画布→图层本地空间(变换图层正确)
                     float fx,fy;canvasToLayerLocal(el,(float)ix,(float)iy,fx,fy);
@@ -5688,10 +5694,8 @@ static void handleCanvasInteraction(){
             auto targets=ctx.collectPaintTargets();
             if(!targets.empty()){
                 for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                std::vector<uint8_t> range;
-                ctx.computeRangeMask(range);
                 uint64_t grp=++s_strokeGroupCtr;   // N层一笔=一次undo
-                render::TexHandle clip=getRangeClipTexture(ctx,range);
+                render::TexHandle clip=getRangeClipTexture(ctx);   // (#2740) GPU范围蒙版
                 float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex2,ey2);
                 // (#2678) GPU渐变优先: 单quad per-pixel着色零CPU循环;
                 // 像素/undo走异步回读(完成帧快照)
@@ -5701,7 +5705,7 @@ static void handleCanvasInteraction(){
                     canvasToLayerLocal(el,s_grad.sx,s_grad.sy,gsx,gsy);
                     canvasToLayerLocal(el,ex2,ey2,gex,gey);
                     if(!gpuGradient(el,gsx,gsy,gex,gey,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,clip,grp)){
-                        Selection clipSel=buildClipSelection(ctx,range);
+                        Selection clipSel=buildClipSelection(ctx);
                         drawGradient(el,gsx,gsy,gex,gey,ctx.brush.color,ctx.gradient.c2,ctx.gradient.type,&clipSel,ctx.channelMask());
                         el->texDirty=true;
                     }
@@ -5847,9 +5851,7 @@ static void handleCanvasInteraction(){
             auto targets=ctx.collectPaintTargets();
             if(!targets.empty()){
                 for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                std::vector<uint8_t> range;
-                ctx.computeRangeMask(range);
-                Selection clipSel=buildClipSelection(ctx,range);
+                Selection clipSel=buildClipSelection(ctx);   // (#2740) GPU范围蒙版
                 for(Layer*el:targets){
                     // 文字位置: 画布→图层本地空间(变换图层正确)
                     float tx,ty;canvasToLayerLocal(el,cx,cy,tx,ty);
@@ -6682,9 +6684,7 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
         targets = ctx.collectPaintTargets();
         if (targets.empty()) return -1;
         for (Layer* tl : targets) bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-        std::vector<uint8_t> range;
-        ctx.computeRangeMask(range);
-        selTex = getRangeClipTexture(ctx, range);
+        selTex = getRangeClipTexture(ctx);   // (#2740) GPU范围蒙版
     }
 
     float radius = p.size * 0.5f;

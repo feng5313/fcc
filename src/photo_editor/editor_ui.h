@@ -98,6 +98,10 @@ void editorClearSelection();         // 清除选区(Ctrl+D, 可自定义)
 // 由per-frame curve-layer sync回写图层锚点后push统一历史(undo/redo生效)
 void editorNotifyCurveModifiedForHistory();
 
+// 当前选区GPU纹理(RGBA, A=强度0-255; 缓存, selection.version失效重建;
+// 无选区=INVALID_TEX)。(#2740) 范围蒙版GPU管线共用(editor_paint剪贴板路径)
+render::TexHandle getSelectionTexture();
+
 // ============================================================================
 // 编程绘画接口 (RPC/大模型远程绘画) — 与鼠标绘画同一GPU paintDabs路径
 // 仅主线程调用(editor_rpc经mainThreadSync路由)
