@@ -358,6 +358,9 @@ void pushHistorySnapshot() {
     // (#2678) undo快照拷贝layer->pixels — 在飞笔画异步回读必须先落地
     // (modal语义: 快照时序正确性优先, 阻塞≤1次GPU拷贝时长; 队列FIFO顺序保持)
     editorFlushPendingStrokeReadbacks();
+    // (#2745) 快照前自愈选中态: 陈旧多选索引会把**错误图层**的histId写进快照,
+    // undo/redo按histId恢复后即为"残留选中"(前轮复现根因之一)
+    editorCtx().sanitizeSelection();
     pushHistorySnapshotCore();
 }
 bool undoHistory() {

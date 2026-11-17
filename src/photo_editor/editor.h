@@ -373,6 +373,17 @@ struct EditorContext {
     std::vector<int> getSelectedIndices() const;
     // 结构变更辅助: layers移除removedIdx层后修正多选索引(移除该索引, 上方下移)
     void fixupSelectionAfterRemoval(int removedIdx);
+    // (#2745) 结构变更辅助: 在insertIdx处插入count层后, 该索引及其上方的多选索引整体上移count
+    void fixupSelectionAfterInsert(int insertIdx, int count);
+    // (#2745) 结构变更辅助: 图层重排(from→to)后按旧→新映射重映射多选索引与activeLayerIdx
+    void fixupSelectionAfterMove(int from, int to);
+    // (#2745) 选中状态自愈: 剔除越界索引; 集合非空且activeLayerIdx不在集合内→以集合为准;
+    // 集合为空且activeLayerIdx越界→clamp到合法范围。返回true=发生过修正。
+    // 图层面板每帧渲染前/历史快照前/每次结构变更后调用, 保证"UI所见==实际选中"。
+    bool sanitizeSelection();
+    // (#2745) 文档级图层重建(打开图片/新工程/退出编辑): 图层容器与选中状态一起重置,
+    // 杜绝上一文档的多选索引在新文档中命中同号图层("复制之前选过的图层")
+    void clearLayersForDocument();
     // 检查图层是否选中
     bool isLayerSelected(int idx) const;
     // 选中图层中是否有锁定的

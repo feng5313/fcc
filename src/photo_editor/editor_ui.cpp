@@ -4293,9 +4293,24 @@ static bool lstRowDndAllowed(bool scrollable){
 
 // 复制当前选中的所有图层(无选中时复制活动层)
 // 降序逐个复制使插入不偏移待处理索引, 副本位于各原图层上方并选中新副本
-static void duplicateSelectedLayers(EditorContext&ctx){
-    std::vector<int> idxs(ctx.getSelectedIndices().begin(),ctx.getSelectedIndices().end());
-    if(idxs.empty()&&ctx.activeLayerIdx>=0) idxs.push_back(ctx.activeLayerIdx);
+// (#2745) 返回false=无任何有效目标(调用方弹toast, 不再"静默无反应")
+static bool duplicateSelectedLayers(EditorContext&ctx){
+    // 自愈: 剔除陈旧/越界多选索引, 并让activeLayerIdx与集合一致(UI所见==实际选中)
+    ctx.sanitizeSelection();
+    if(ctx.layers.empty())return false;
+    std::vector<int> idxs=ctx.getSelectedIndices();
+    if(idxs.empty()){
+        // ④点击无反应兜底: 选中集空且activeLayerIdx无效 → 兜底选中最底层(0号)并提示
+        if(ctx.activeLayerIdx>=0&&ctx.activeLayerIdx<(int)ctx.layers.size())
+            idxs.push_back(ctx.activeLayerIdx);
+        else{
+            ctx.multiSelectIndices.clear();
+            ctx.activeLayerIdx=0;
+            idxs.push_back(0);
+            g_viewer.showToast(_("未选中图层, 已选中0号图层并复制"));
+        }
+    }
+    if(idxs.empty())return false;
     std::sort(idxs.begin(),idxs.end(),std::greater<int>());
     for(int i:idxs) ctx.duplicateLayer(i);
     // 选中新副本: 原索引升序ok的副本位于ok+k+1
@@ -4303,10 +4318,16 @@ static void duplicateSelectedLayers(EditorContext&ctx){
     std::sort(idxs.begin(),idxs.end());
     for(size_t k=0;k<idxs.size();k++) ctx.multiSelectIndices.insert(idxs[k]+(int)k+1);
     if(!idxs.empty()) ctx.activeLayerIdx=idxs.back()+(int)idxs.size();
+    ctx.sanitizeSelection();
+    return true;
 }
 
 static void renderRightPanel(){
     auto&ctx=editorCtx();
+    // (#2745) 图层面板每帧渲染前自愈选中状态: 剔除越界索引/以集合为准校准activeLayerIdx
+    // → 保证面板高亮(isLayerSelected)==实际选中集(getSelectedIndices),
+    // 任何未同步的结构变更路径(自动建层/删层/重排/导入)都在此被兜住。
+    ctx.sanitizeSelection();
     float pw=uiPx(200); // 宽度自适应字号: 基准200px × uiPanelScale
 
     // 图层面板: 固定宽度(自适应字号), 高度自适应内容, 有标题栏可拖动
@@ -4340,8 +4361,7 @@ static void renderRightPanel(){
         // 复制图层: 选中多个图层时逐个复制, 副本位于各原图层上方
         if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){
             editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
-            duplicateSelectedLayers(ctx);
-            pushHistorySnapshot();
+            if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
         // 自动合并: 点击执行一次全部合并 (原开关改为按钮)
@@ -4750,8 +4770,7 @@ static void renderRightPanel(){
             }
             if(ImGui::MenuItem(_("复制图层"))){
                 editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
-                duplicateSelectedLayers(ctx);
-                pushHistorySnapshot();
+                if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
             }
             ImGui::Separator();
             if(ImGui::MenuItem(_("全部合并"))){
@@ -5273,6 +5292,8 @@ static void handleCanvasInteraction(){
                 }
                 for(int k=1;k<=inserted;k++)
                     ctx.multiSelectIndices.insert(prevActive+k);
+                ctx.activeLayerIdx=prevActive+inserted; // 活动层=最后新建的线框层(必在集合内)
+                ctx.sanitizeSelection();                // (#2745) 插入后自愈(索引平移后的一致性)
             }
             // 曲线创建后: 自动合并只合并同类curve图层(无CPU像素合成开销)
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
@@ -5298,8 +5319,9 @@ static void handleCanvasInteraction(){
                     // 删除此层的曲线: 如果只有一条曲线, 删图层; 否则删最后一条曲线
                     if(ctx.layers[ri]->curveAnchors.size()<=1){
                         bool wasVisible=ctx.layers[ri]->visible;
-                        ctx.layers.erase(ctx.layers.begin()+ri);
-                        if(ctx.activeLayerIdx>=ri)ctx.activeLayerIdx--;
+                        // (#2745) 走统一删除入口: 多选索引fixup+活动层修正+sanitize
+                        // (旧实现直接 erase → 多选集合残留旧索引 = "复制之前选过的图层"主因)
+                        ctx.deleteLayer(ri);
                         if(wasVisible)toRemove--;
                     } else {
                         ctx.layers[ri]->curveAnchors.pop_back();
@@ -6278,46 +6300,6 @@ static void handleKeys(){
                         pushHistorySnapshot();
                         g_viewer.showToast(_("已粘贴剪贴板图像"));
                     }
-                }
-            }
-        }
-        if(ImGui::IsKeyPressed(ImGuiKey_X)){
-            // 剪切: 直接作用于选中的未锁定像素图层(需求#2734-10, 内部已pushHistory)
-            if(!editorCutSelection()&&g_overlay.visible){g_overlay.cutCurves();g_viewer.showToast(_("已剪切曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}
-        }
-        if(ImGui::IsKeyPressed(ImGuiKey_V)){
-            bool pastedInternal=false;
-            // 跨进程: 系统剪贴板图像较本进程上次写入新 → 先导入s_clip
-            importSystemImageIntoClip();
-            // 粘贴: 直接合成到选中的未锁定像素图层(需求#2734-10)
-            if(s_clip.w>0) {pasteSelection(ctx,s_clip);pastedInternal=true;}
-            else if(g_overlay.visible&&(!g_overlay.clipboard.empty()||curvesInSystemClipboard())){
-                // 粘贴曲线到鼠标位置(pasteCurves内部完成跨进程线框导入)
-                auto&v=g_viewer;
-                float dispW=v.baseW*v.scale,dispH=v.baseH*v.scale;
-                float cx2=v.screenW*0.5f+v.offsetX,cy2=v.screenH*0.5f+v.offsetY;
-                ImVec2 mouseNorm=ImVec2((io.MousePos.x-cx2)/(dispW*0.5f),(io.MousePos.y-cy2)/(dispH*0.5f));
-                // 考虑旋转
-                float rotRad=(float)v.rotation*3.14159265f/180.f;
-                float rx=mouseNorm.x*cosf(rotRad)+mouseNorm.y*sinf(rotRad);
-                float ry=-mouseNorm.x*sinf(rotRad)+mouseNorm.y*cosf(rotRad);
-                if(g_overlay.pasteCurves(ImVec2(rx,ry))){g_viewer.showToast(_("已粘贴曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}
-                pastedInternal=true;
-            }
-            if(!pastedInternal){
-                // 无选区/无线框: 系统剪贴板图像粘贴为新图层(透明无损+画布偏移meta)
-                std::vector<uint8_t> clipRgba;
-                int clipW=0,clipH=0,ox=0,oy=0;
-                if(cliputil::readImage(clipRgba,clipW,clipH,&ox,&oy)&&clipW>0&&clipH>0){
-                    auto&ctx2=editorCtx();
-                    auto* l=ctx2.addLayer(_("粘贴(剪贴板)"),clipW,clipH);
-                    std::memcpy(l->pixels.data(),clipRgba.data(),clipRgba.size());
-                    l->offsetX=ox;l->offsetY=oy;
-                    l->texDirty=true;
-                    // 新粘贴层: 全内容(稀疏优化), 勿resetChangeRect
-                    ctx2.currentTool=Tool::Move;
-                    pushHistorySnapshot();
-                    g_viewer.showToast(_("已粘贴剪贴板图像"));
                 }
             }
         }

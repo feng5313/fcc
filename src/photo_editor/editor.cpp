@@ -247,6 +247,79 @@ void EditorContext::fixupSelectionAfterRemoval(int removedIdx) {
     multiSelectIndices = std::move(fixed);
 }
 
+// (#2745) 在insertIdx处插入count层后: 该索引及其上方的多选索引整体上移count
+// (addLayerAt这类"清空重选"路径不需要; 导入/插入不改变既有选中的路径必须调用)
+void EditorContext::fixupSelectionAfterInsert(int insertIdx, int count) {
+    if (count <= 0 || multiSelectIndices.empty()) return;
+    std::set<int> fixed;
+    for (int i : multiSelectIndices)
+        fixed.insert(i >= insertIdx ? i + count : i);
+    multiSelectIndices = std::move(fixed);
+}
+
+// (#2745) 图层重排(from→to)后重映射: erase(from)+insert(to)对索引的位移等于以下映射
+void EditorContext::fixupSelectionAfterMove(int from, int to) {
+    if (from == to) return;
+    auto mapIdx = [from, to](int i) -> int {
+        if (i == from) return to;
+        if (from < to) return (i > from && i <= to) ? i - 1 : i;   // 下移: 区间内整体上移
+        return (i >= to && i < from) ? i + 1 : i;                  // 上移: 区间内整体下移
+    };
+    if (!multiSelectIndices.empty()) {
+        std::set<int> fixed;
+        for (int i : multiSelectIndices) fixed.insert(mapIdx(i));
+        multiSelectIndices = std::move(fixed);
+    }
+    activeLayerIdx = mapIdx(activeLayerIdx);
+}
+
+// (#2745) 选中状态自愈: UI显示与"实际选中集"必须始终一致
+bool EditorContext::sanitizeSelection() {
+    bool changed = false;
+    const int n = (int)layers.size();
+    // ① 剔除越界索引(结构变更/文档切换残留)
+    if (!multiSelectIndices.empty()) {
+        std::set<int> fixed;
+        for (int i : multiSelectIndices) {
+            if (i >= 0 && i < n) fixed.insert(i);
+            else changed = true;
+        }
+        if (fixed.size() != multiSelectIndices.size()) {
+            multiSelectIndices = std::move(fixed);
+            changed = true;
+        }
+    }
+    if (n <= 0) {   // 无图层: 索引归零(空集合语义)
+        if (activeLayerIdx != 0) { activeLayerIdx = 0; changed = true; }
+        return changed;
+    }
+    if (multiSelectIndices.empty()) {
+        // ② 单选语义: activeLayerIdx必须有效
+        if (activeLayerIdx < 0) { activeLayerIdx = 0; changed = true; }
+        else if (activeLayerIdx >= n) { activeLayerIdx = n - 1; changed = true; }
+        return changed;
+    }
+    // ③ 多选语义: 集合为准, activeLayerIdx必须落在集合内
+    if (!multiSelectIndices.count(activeLayerIdx)) {
+        int pick = *multiSelectIndices.begin();   // 取最接近旧active的集合成员
+        int bestDist = -1;
+        for (int i : multiSelectIndices) {
+            int d = i > activeLayerIdx ? i - activeLayerIdx : activeLayerIdx - i;
+            if (bestDist < 0 || d < bestDist) { bestDist = d; pick = i; }
+        }
+        activeLayerIdx = pick;
+        changed = true;
+    }
+    return changed;
+}
+
+// (#2745) 文档级图层重建: 图层容器+选中状态一起重置
+void EditorContext::clearLayersForDocument() {
+    layers.clear();
+    multiSelectIndices.clear();
+    activeLayerIdx = 0;
+}
+
 bool EditorContext::isLayerSelected(int idx) const {
     if (multiSelectIndices.count(idx)) return true;
     return multiSelectIndices.empty() && idx == activeLayerIdx;
@@ -713,7 +786,8 @@ Layer* EditorContext::addLayerAt(int idx, const std::string& name, int w, int h)
     if (idx < 0 || idx > (int)layers.size()) idx = (int)layers.size();
     layers.insert(layers.begin() + idx, std::move(newLayer));
     activeLayerIdx = idx;
-    multiSelectIndices.clear();
+    multiSelectIndices.clear();   // 新建即单选新层
+    sanitizeSelection();
     markDirty();
     return ptr;
 }
@@ -725,6 +799,7 @@ void EditorContext::deleteLayer(int idx) {
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= (int)layers.size()) activeLayerIdx = (int)layers.size() - 1;
     fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
+    sanitizeSelection();
     markDirty();
 }
 
@@ -734,7 +809,9 @@ Layer* EditorContext::duplicateLayer(int idx) {
     c->name = layers[idx]->name + " copy";
     Layer* p = c.get();
     layers.insert(layers.begin() + idx + 1, std::move(c));
+    fixupSelectionAfterInsert(idx + 1, 1);   // 多选索引随插入上移(#2745)
     activeLayerIdx = idx + 1;
+    sanitizeSelection();
     markDirty();
     return p;
 }
@@ -756,6 +833,7 @@ void EditorContext::mergeVisible() {
     layers.push_back(std::move(l));
     activeLayerIdx = 0;
     multiSelectIndices.clear();   // 图层重建: 多选全部失效
+    sanitizeSelection();
     g_viewer.needsUpdate = true;  // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
@@ -1022,6 +1100,7 @@ void EditorContext::mergeAllExceptBase() {
     layers=std::move(result);
     activeLayerIdx = newActiveIdx < (int)layers.size() ? newActiveIdx : ((int)layers.size()>1?1:0);
     multiSelectIndices.clear();   // 结构重排: 多选索引全部失效
+    sanitizeSelection();
     g_viewer.needsUpdate = true;  // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
@@ -1047,6 +1126,7 @@ void EditorContext::mergeDown(int idx) {
                 if(activeLayerIdx==idx) activeLayerIdx=bot2;
                 else if(activeLayerIdx>idx) activeLayerIdx--;
                 fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
+                sanitizeSelection();
                 markDirty();
                 return;
             }
@@ -1119,6 +1199,7 @@ void EditorContext::mergeDown(int idx) {
     if(activeLayerIdx==idx) activeLayerIdx=idx-1;
     else if(activeLayerIdx>idx) activeLayerIdx--;
     fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
+    sanitizeSelection();
     g_viewer.needsUpdate = true;       // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
@@ -1175,6 +1256,7 @@ void EditorContext::mergeAllPixelLayers() {
     out->texDirty = true;
     activeLayerIdx = first;
     multiSelectIndices.clear();
+    sanitizeSelection();
     g_viewer.needsUpdate = true;   // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
@@ -1187,7 +1269,9 @@ void EditorContext::moveLayer(int from, int to) {
     auto l = std::move(layers[from]);
     layers.erase(layers.begin()+from);
     layers.insert(layers.begin()+to, std::move(l));
-    activeLayerIdx = to;
+    fixupSelectionAfterMove(from, to);   // (#2745) 重排后多选索引/活动层重映射
+    activeLayerIdx = to;                 // 拖拽/上移下移: 活动层=被移动层
+    sanitizeSelection();
     markDirty();
 }
 
@@ -1562,7 +1646,7 @@ void EditorContext::initCanvas(int w, int h) {
 }
 
 void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path) {
-    layers.clear();
+    clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
     sourceImagePath = path;
     initCanvas(w, h);
     // 图层名=文件名(无扩展名)
@@ -1584,7 +1668,7 @@ void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::s
 // (#2678F) 解码缓冲所有权接管: pd.pixels 唯一引用时 move 进图层像素(零拷贝),
 // 大图(7008x4672=131MB)在弱机上 memcpy 也是秒级卡顿源
 void EditorContext::loadFromPixelData(PixelData& pd, const std::string& path) {
-    layers.clear();
+    clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
     sourceImagePath = path;
     initCanvas(pd.w, pd.h);
     std::string layerName = _("背景");
@@ -1733,7 +1817,7 @@ bool enterEditor(const std::string& sourcePath) {
     // 如果编辑器已激活(上次崩溃/异常退出), 先清理
     if (ctx.active) {
         for (auto& l : ctx.layers) l->releaseTexture();
-        ctx.layers.clear();
+        ctx.clearLayersForDocument();   // (#2745) 残留会话清理: 选中状态一并复位
         if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
         s_compositeTex = 0;
     }
@@ -1841,7 +1925,7 @@ bool ensureEditorInitialized() {
                     if (pos != std::string::npos) canvasH = std::atoi(stackXml.c_str() + pos + 3);
                 }
                 if (canvasW > 0 && canvasH > 0) {
-                    ctx.layers.clear();
+                    ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
                     ctx.sourceImagePath = path;
                     ctx.initCanvas(canvasW, canvasH);
                     // fcp动画模式全局属性 (<image fcc_anim/fcc_fps/fcc_interp>)
@@ -2279,7 +2363,7 @@ bool ensureEditorInitialized() {
                     if (af.w > maxW) maxW = af.w;
                     if (af.h > maxH) maxH = af.h;
                 }
-                ctx.layers.clear();
+                ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
                 ctx.sourceImagePath = path;
                 ctx.initCanvas(maxW, maxH);
                 // 图层名=文件名(无扩展名)
@@ -2351,7 +2435,7 @@ bool ensureEditorInitialized() {
             if (psdc::loadPsdLayers(fdata_psd.data(), fdata_psd.size(), pdoc, nullptr) &&
                 !pdoc.layers.empty()) {
                 const int canvasW = pdoc.canvasW, canvasH = pdoc.canvasH;
-                ctx.layers.clear();
+                ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
                 ctx.sourceImagePath = path;
                 ctx.initCanvas(canvasW, canvasH);
                 for (const psdc::PsdLayerData& pl : pdoc.layers) {
@@ -2437,7 +2521,7 @@ bool ensureEditorInitialized() {
                 if (!blitted) {
                     dbgPrint("[editor] 即时进入失败(画布纹理%.0fms/blit) → 全量解码路径\n", msCreate);
                 } else {
-                    ctx.layers.clear();
+                    ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
                     ctx.sourceImagePath = path;
                     ctx.initCanvas(cw, ch);
                     std::string layerName = _("背景");
@@ -2652,7 +2736,7 @@ void exitEditor() {
     imageOpsStopFcpAudio(); // 停止fcp音频播放+清理临时文件
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
-    ctx.layers.clear();
+    ctx.clearLayersForDocument();   // (#2745) 退出编辑: 多选状态随图层一起复位
     if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
     s_compositeTex = 0;
     if (ctx.compositeTexHandle && render::g_backend) render::g_backend->destroyTexture(ctx.compositeTexHandle);
@@ -2815,7 +2899,11 @@ bool editorImportLayers(const std::string& path) {
                 inserted++;
             }
             if (inserted > 0) {
+                // (#2745) 插入后选中态复位为"单选首个导入层": 旧多选索引已因插入平移失效,
+                // 保留会在导入后指向错误图层(复制/删除误命中旧选择)
+                ctx.multiSelectIndices.clear();
                 ctx.activeLayerIdx = insertBase; // 选中首个导入图层
+                ctx.sanitizeSelection();
                 if (anyAnim && !ctx.animMode) {
                     ctx.animMode = true; // 含动画帧层 → 开启动画模式
                     if (doc.anim.fps > 0) ctx.animFps = doc.anim.fps;
@@ -2864,7 +2952,10 @@ bool editorImportLayers(const std::string& path) {
                 if (i > 0) l->visible = false;
                 ctx.layers.insert(ctx.layers.begin() + insertBase + (int)i, std::move(l));
             }
+            // (#2745) 插入后选中态复位为"单选首个导入层"(同fcp导入), 防旧多选索引错位
+            ctx.multiSelectIndices.clear();
             ctx.activeLayerIdx = insertBase; // 选中第一个新插入的图层
+            ctx.sanitizeSelection();
             // 多帧动画导入 → 自动开启动画模式(帧已标记isAnimationFrame)
             if (animFrames.size() > 1) {
                 ctx.animMode = true;
@@ -2900,7 +2991,10 @@ bool editorImportLayers(const std::string& path) {
     int insertIdx = ctx.activeLayerIdx + 1;
     if (insertIdx > (int)ctx.layers.size()) insertIdx = (int)ctx.layers.size();
     ctx.layers.insert(ctx.layers.begin() + insertIdx, std::move(l));
+    // (#2745) 插入后选中态复位为"单选新导入层"(旧多选索引已因插入平移失效)
+    ctx.multiSelectIndices.clear();
     ctx.activeLayerIdx = insertIdx;
+    ctx.sanitizeSelection();
     ctx.markDirty();
     notifyLayersChanged();
     pushHistorySnapshot();
