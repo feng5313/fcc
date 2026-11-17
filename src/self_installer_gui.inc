@@ -332,7 +332,22 @@ struct InstTiming {
         fs::path lp = fcc::utf8ToPath(root + "/install_timing.log");
         fs::create_directories(lp.parent_path(), ec);
         FILE* f = nullptr;
-        if (_wfopen_s(&f, lp.c_str(), L"a") == 0 && f) txt = f;
+        if (_wfopen_s(&f, lp.c_str(), L"a") != 0 || !f) {
+            // 他人以“只读共享”持有该文件时 CRT 追加打开会 EACCES(errno=13) —
+            // 退到 Win32 打开(显式 READ|WRITE|DELETE 共享)再包成 FILE*
+            f = nullptr;
+            HANDLE hLog = CreateFileW(lp.c_str(), FILE_APPEND_DATA,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hLog != INVALID_HANDLE_VALUE) {
+                int fd = _open_osfhandle(reinterpret_cast<intptr_t>(hLog), _O_APPEND | _O_TEXT);
+                if (fd >= 0) f = _fdopen(fd, "a");
+                else CloseHandle(hLog);
+            }
+            if (!f)
+                dbgPrint("[selfinst] install_timing.log 打开失败(errno=%d)，本次仅落 bin\n", errno);
+        }
+        txt = f;
         char ts[32] = {};
         time_t now = time(nullptr);
         struct tm lt {};
@@ -360,8 +375,10 @@ struct InstTiming {
             static const char* const kKindTag[] = {"phase", "file", "stage",
                                                    "shader"};
             const char* hitTag = (kind == 3 && aux) ? " HIT" : "";
-            fprintf(txt, "%s %s %u.%u ms%s\n", kKindTag[kind & 3],
-                    name.c_str(), e.ms / 1000u, (e.ms % 1000u) / 100u, hitTag);
+            // 单位=毫秒(ms 整数); 旧版误把 秒.十分秒 标成 "ms"(诊断误导:
+            // 'phase assoc 0.5 ms' 实为 0.5 秒)
+            fprintf(txt, "%s %s %u ms%s\n", kKindTag[kind & 3],
+                    name.c_str(), e.ms, hitTag);
             fflush(txt);
         }
     }
@@ -2499,14 +2516,37 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     {
         double tAssoc0 = nowSec();
         setProg(st, plan.b[PH_ASSOC], kStepAssoc, -1, _("正在注册文件关联..."));
-        runFccExe(dirW,
-                  std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"));
+        // (#2747) 缩略图 UAC 提升副本(内调 regsvr32 + SHChangeNotify(ASSOCCHANGED))
+        // 与本批关联写入并发时，Explorer 关联监视器会把正在写的项自愈回系统默认
+        // → 闭环残余假阳性 → 弹「设置→默认应用」。批量写入前等有界时间让该广播
+        // 落地；UAC 迟迟不应答也照常继续（闭环逐轮递增沉降 + 二次复查兜住瞬态）。
+        if (shellExtRun) {
+            for (int i = 0; i < 40; i++) {   // 最多等 ~2s
+                bool busy;
+                {
+                    std::lock_guard<std::mutex> lk(st.mtx);
+                    busy = !st.bgUac.empty();
+                }
+                if (!busy)
+                    break;
+                Sleep(50);
+            }
+        }
+        // 子进程 stdout/stderr 落盘：安装期关联是否真执行、残余几项、是否弹设置页可查
+        std::wstring assocLog = fcc::utf8ToWide(installerTempRoot() + "/assoc.log");
+        int rcAuto = runFccExeLogged(dirW,
+                                     std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"),
+                                     assocLog.c_str());
+        dbgPrint("[selfinst] --set-auto-associate rc=%d (%.0fms)\n", rcAuto,
+                 (nowSec() - tAssoc0) * 1000.0);
         if (o.assoc) {
             // 提取已完成: 包内含 libmpv-2.dll → plugins/ 下必然在位
             const bool vmOn = mpvfetch::dllPresentIn(
                 fcc::pathToUtf8(dir / "plugins"));
+            double t1 = nowSec();
+            int rcAssoc = -1;
             if (vmOn) {
-                runFccExe(dirW, L"--associate_file_types");
+                rcAssoc = runFccExeLogged(dirW, L"--associate_file_types", assocLog.c_str());
             } else {
                 std::wstring arg = L"--associate_file_types=";
                 bool first = true;
@@ -2516,10 +2556,15 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
                     std::string s = (!e.empty() && e[0] == '.') ? e.substr(1) : e;
                     arg += fcc::utf8ToWide(s);
                 }
-                runFccExe(dirW, arg);
+                rcAssoc = runFccExeLogged(dirW, arg, assocLog.c_str());
             }
+            dbgPrint("[selfinst] --associate_file_types rc=%d (%.0fms)\n", rcAssoc,
+                     (nowSec() - t1) * 1000.0);
         } else {
-            runFccExe(dirW, L"--unassociate_file_types");
+            double t1 = nowSec();
+            int rcUn = runFccExeLogged(dirW, L"--unassociate_file_types", assocLog.c_str());
+            dbgPrint("[selfinst] --unassociate_file_types rc=%d (%.0fms)\n", rcUn,
+                     (nowSec() - t1) * 1000.0);
         }
         timing.phase(PH_ASSOC, (nowSec() - tAssoc0) * 1000.0);
         setProg(st, plan.e[PH_ASSOC], nullptr, -1, nullptr, nullptr);

@@ -17,6 +17,9 @@
 #include <cstdio>
 #include <ctime>
 #include <cstring>
+#include <fcntl.h>   // _O_APPEND/_O_TEXT (install_timing.log 共享打开兜底)
+#include <io.h>      // _open_osfhandle/_fdopen (MSVC 声明在 io.h)
+#include <errno.h>   // errno (打开失败诊断)
 #include <filesystem>
 #include <fstream>
 #include <functional>

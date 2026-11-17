@@ -47,6 +47,57 @@ static int verifyRepairAssocBatch(const std::string& exePath,
                                   const std::vector<std::string>& exts, int passes);
 
 // ============================================================================
+// 关联写入机器级串行化 — 固定名互斥对象（与 exe 目录无关，跨进程 + 同进程线程）
+//
+// 安装期写关联的各方：setup 后台线程(视频/音乐组默认勾选)、CLI 子进程
+// (--associate_file_types / --set-auto-associate)、缩略图 UAC 提升副本
+// (regsvr32 + SHChangeNotify)、首启自动补全。并发批量写 FileExts 时 Explorer
+// 关联监视器会把「正在写」的项自愈回系统 AppX → 闭环读到瞬态残余 → 弹
+// 「设置→默认应用」。写入方在此互斥上串行，广播撞车窗口随之消失。
+// 有界等待 + 泵消息（GUI 线程不失响应）；超时降级无锁直跑（宁可短暂并发不卡死）。
+// ============================================================================
+static void* assocLockAcquire(DWORD timeoutMs, DWORD* waitedMs) {
+    HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\FccAssocSerialize");
+    if (!h) return nullptr;  // 创建失败：无锁直跑
+    DWORD start = GetTickCount();
+    for (;;) {
+        MSG probe;
+        if (!PeekMessageW(&probe, nullptr, WM_QUIT, WM_QUIT, PM_NOREMOVE)) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        DWORD waited = GetTickCount() - start;
+        DWORD remain = (waited >= timeoutMs) ? 0 : (timeoutMs - waited);
+        DWORD r = MsgWaitForMultipleObjects(1, &h, FALSE, remain, QS_ALLINPUT);
+        if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) {
+            if (waitedMs) *waitedMs = waited;
+            return h;  // 持锁(弃锁=前持有者已退出)
+        }
+        if (r == WAIT_TIMEOUT) { CloseHandle(h); return nullptr; }
+    }
+}
+
+static void assocLockRelease(void* p) {
+    if (!p) return;
+    ReleaseMutex((HANDLE)p);  // 仅持锁线程调用(成对)
+    CloseHandle((HANDLE)p);
+}
+
+struct AssocBatchLock {
+    void* h = nullptr;
+    DWORD waitedMs = 0;   // 等锁耗时(诊断串行化是否生效)
+    explicit AssocBatchLock(DWORD timeoutMs = 8000)
+        : h(assocLockAcquire(timeoutMs, &waitedMs)) {}
+    ~AssocBatchLock() { assocLockRelease(h); }
+    AssocBatchLock(const AssocBatchLock&) = delete;
+    AssocBatchLock& operator=(const AssocBatchLock&) = delete;
+    bool held() const { return h != nullptr; }
+};
+
+// ============================================================================
 // 扩展名定义（无前导点，与7-Zip一致）
 // ============================================================================
 static const char* kImageExts[] = {
@@ -1032,6 +1083,24 @@ static LONG writeProgIdTree(HKEY root, const std::wstring& progIdName,
     return ERROR_SUCCESS;
 }
 
+// ProgID shell\open\command 是否已指向目标 exe（升级安装/换目录后旧路径必须重写，
+// 「已生效即跳过」不得因此漏掉路径修正）
+static bool progIdCommandCurrent(const std::wstring& ext, const std::wstring& desiredCmd) {
+    std::wstring path = L"Software\\Classes\\" + getProgIdForExt(ext) + L"\\shell\\open\\command";
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return false;
+    wchar_t cur[1024] = {};
+    DWORD len = sizeof(cur), type = 0;
+    bool ok = false;
+    if (RegQueryValueExW(hKey, nullptr, nullptr, &type,
+                         reinterpret_cast<BYTE*>(cur), &len) == ERROR_SUCCESS &&
+        type == REG_SZ)
+        ok = (_wcsicmp(cur, desiredCmd.c_str()) == 0);
+    RegCloseKey(hKey);
+    return ok;
+}
+
 // ============================================================================
 // AddShellExtensionInfo — 对应 7-Zip 同名函数
 // HKCU 写入（HKLM 需管理员权限才能删除 → 不写，与 7-Zip/用户可控原则一致）
@@ -1177,11 +1246,28 @@ static void openSettingsDefaultApps(const std::wstring& ext) {
     dbgPrint("[关联] 打开系统设置默认应用页: %S (hr=%lld)\n", uri.c_str(), (long long)(intptr_t)r);
 }
 
+// 闭环沉降时长（供 verifyRepairAssocBatch 与 guideDefaultAppsForPending 共用）：
+// Explorer 关联监视器的自愈写入可能晚于我们的权威读取，短窗口读到中间态会把
+// 瞬态残余误判成「需用户确认」→ 安装期弹「设置→默认应用」（假阳性根因）。
+static constexpr DWORD kAssocSettleBaseMs = 150;   // 第1轮沉降
+static constexpr DWORD kAssocSettleStepMs = 250;   // 每轮追加
+static constexpr DWORD kAssocSettleFinalMs = 700;  // 判定前的二次沉降
+
 // 兜底引导：权威复查(强制跳过缓存)统计生效默认≠fcc.* 的项，有则打开「设置→默认应用」
 // 总页一次引导用户点选(逐项弹会刷屏)。返回需确认项数。调用方应先走闭环重写重试
 // (registerExtensionsForInstall/verifyRepairAssocBatch)，只剩真残余时才调本函数。
 int guideDefaultAppsForPending(const std::vector<std::string>& exts) {
     std::vector<std::string> pending = collectPendingExtDots(exts);
+    if (!pending.empty()) {
+        // 二次沉降复查：与闭环末轮同源，稳定后仍残余才真的弹引导
+        Sleep(kAssocSettleFinalMs);
+        pending = collectPendingExtDots(exts);
+        if (pending.empty()) {
+            dbgPrint("[关联] %d 项瞬态残余沉降后已生效，不弹设置页\n",
+                     (int)exts.size());
+            return 0;
+        }
+    }
     if (!pending.empty()) {
         dbgPrint("[关联] %d/%d 项需用户在系统设置中确认(打开默认应用页)\n",
                  (int)pending.size(), (int)exts.size());
@@ -1231,7 +1317,7 @@ static std::vector<std::string> collectPendingExtDots(const std::vector<std::str
 }
 
 // 闭环复查 + 重写重试：passes=1 → 只复查；passes>=2 → 逐轮重写残余项并广播，
-// 末轮返回仍残余的项数（0 = 全部生效）。COM 不可用同样返回 0(无从判定/引导)。
+// 末轮二次沉降后仍残余才返回项数（0 = 全部生效）。COM 不可用同样返回 0。
 static int verifyRepairAssocBatch(const std::string& exePath,
                                   const std::vector<std::string>& exts, int passes) {
     if (exePath.empty() || passes <= 0) return 0;
@@ -1239,7 +1325,18 @@ static int verifyRepairAssocBatch(const std::string& exePath,
     for (int p = 0; p < passes; p++) {
         std::vector<std::string> pending = collectPendingExtDots(cur);
         if (pending.empty()) return 0;
-        if (p + 1 >= passes) return (int)pending.size();  // 末轮：残余交调用方引导
+        if (p + 1 >= passes) {
+            // 末轮：再沉降一次并二次权威复查，稳定后仍残余才算真残余
+            Sleep(kAssocSettleFinalMs);
+            std::vector<std::string> again = collectPendingExtDots(cur);
+            if (again.empty()) {
+                dbgPrint("[关联] 末轮瞬态残余 %d 项沉降后已自愈生效，无需引导\n",
+                         (int)pending.size());
+                return 0;
+            }
+            dbgPrint("[关联] 沉降后仍残余 %d 项(需用户点选确认)\n", (int)again.size());
+            return (int)again.size();
+        }
         std::wstring wExe = toWStr(exePath);
         std::wstring command = L"\"" + wExe + L"\" \"%1\"";
         for (const auto& e : pending) {
@@ -1249,7 +1346,8 @@ static int verifyRepairAssocBatch(const std::string& exePath,
         dbgPrint("[关联] 闭环第%d轮重写 %d 项(被系统自愈回系统默认)\n",
                  p + 1, (int)pending.size());
         notifyShell();
-        Sleep(150);  // 沉降：等 Explorer 自愈写完后复查，避免读到中间态
+        // 沉降：等 Explorer 自愈写完后复查，避免读到中间态
+        Sleep(kAssocSettleBaseMs + (DWORD)p * kAssocSettleStepMs);
         cur = pending;
     }
     return 0;
@@ -1257,23 +1355,41 @@ static int verifyRepairAssocBatch(const std::string& exePath,
 
 // 安装程序/CLI 用：整批一次性写入 + 整批一次壳广播 + 闭环自动修复。
 // 返回闭环后仍未生效的项数（本函数不弹设置页 — 引导与否由调用方决定）。
+// 跨进程串行化(AssocBatchLock)：安装期写关联的有 setup 后台线程、
+// CLI 子进程(--set-auto-associate/--associate_file_types)、缩略图 UAC 提升副本，
+// 并发批量写 FileExts 会让 Explorer 关联监视器把后续写入项自愈回系统默认。
+// 已生效项只刷新显示名（不重写 UserChoice/UCL）→ 写入窗口最小化。
 int registerExtensionsForInstall(const std::string& exePath,
                                  const std::vector<std::string>& exts) {
     if (exePath.empty() || exts.empty()) return 0;
+    AssocBatchLock assocLock;
+    if (!assocLock.held())
+        dbgPrint("[关联] 批量注册未取得跨进程锁(超时/另一写入方长期占用)，无锁直跑\n");
+    else if (assocLock.waitedMs > 0)
+        dbgPrint("[关联] 等待关联锁 %u ms（与并发写入方串行）\n", assocLock.waitedMs);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
     registerFccFriendlyAppName(wExe);
+    int written = 0;
     for (const auto& e : exts) {
         std::string el = (e.size() > 0 && e[0] == '.') ? e.substr(1) : e;
         for (char& c : el) c = (char)tolower((unsigned char)c);
         std::wstring wExt = toWStr(el);
-        addShellExtensionInfo(wExt, getProgIdTypeName(wExt), command, wExe, 0);
+        std::wstring title = getProgIdTypeName(wExt);
+        // 已生效且命令指向当前 exe：只刷新类型显示名，避免重写 UserChoice/UCL（缩小竞态窗口）
+        if (isExtAssociatedWithFcc("." + el) && progIdCommandCurrent(wExt, command)) {
+            updateProgIdDisplayName(wExt, title);
+            continue;
+        }
+        addShellExtensionInfo(wExt, title, command, wExe, 0);
+        written++;
     }
     // 整批一次广播：逐项广播会反复唤醒 Explorer 关联监视器，撞上后续写入窗口放大竞态
-    notifyShell();
+    if (written)
+        notifyShell();
     int pending = verifyRepairAssocBatch(exePath, exts, 3);
-    dbgPrint("[关联] 批量注册 %d 项完成，闭环后残余未生效 %d 项\n",
-             (int)exts.size(), pending);
+    dbgPrint("[关联] 批量注册 %d 项完成(新写 %d)，闭环后残余未生效 %d 项\n",
+             (int)exts.size(), written, pending);
     return pending;
 }
 
@@ -1450,6 +1566,7 @@ void cleanupLegacyAssociations() {
     if (isLegacyAssocCleanupDone())
         return;
 
+    AssocBatchLock assocLock;  // 首启迁移与安装期批量写入互斥
     bool dirty = false;
     dirty |= cleanupLegacyIccProgIds();
     dirty |= cleanupLegacyFriendlyAppNameMuiCache();
@@ -1464,6 +1581,7 @@ void cleanupLegacyAssociations() {
 }
 
 void registerOneExtension(const std::string& exePath, const std::string& ext, bool interactive) {
+    AssocBatchLock assocLock;  // 与批量路同源串行化
     std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
     std::string extLower = extNoDot;
     for (char& c : extLower) c = (char)tolower((unsigned char)c);
@@ -1485,6 +1603,7 @@ void registerOneExtension(const std::string& exePath, const std::string& ext, bo
 }
 
 void unregisterOneExtension(const std::string& ext) {
+    AssocBatchLock assocLock;  // 解除同样串行化(与注册方互斥)
     std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
     deleteShellExtensionInfo(toWStr(extNoDot));
     notifyShell();
@@ -1556,6 +1675,12 @@ std::string getExtProgId(const std::string& ext) {
 // 才打开「设置→默认应用」总页一次引导用户点选（兜底）。
 static void doRegisterBatch(const std::string& exePath, const char* const* exts, int count,
                             bool interactive = false) {
+    // 与其他关联写入方（安装 CLI 子进程 / 另一组的后台线程）串行化
+    AssocBatchLock assocLock;
+    if (!assocLock.held())
+        dbgPrint("[关联] 批量注册未取得跨进程锁(超时)，无锁直跑\n");
+    else if (assocLock.waitedMs > 0)
+        dbgPrint("[关联] 等待关联锁 %u ms（与并发写入方串行）\n", assocLock.waitedMs);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
     registerFccFriendlyAppName(wExe);
@@ -1568,8 +1693,8 @@ static void doRegisterBatch(const std::string& exePath, const char* const* exts,
         dots.push_back(dotExt);
         std::wstring wExt = toWStr(exts[i]);
         std::wstring title = getProgIdTypeName(wExt);
-        // 已关联：只刷新类型显示名，避免重写 UserChoice
-        if (isExtAssociatedWithFcc(dotExt)) {
+        // 已关联且命令指向当前 exe：只刷新类型显示名，避免重写 UserChoice
+        if (isExtAssociatedWithFcc(dotExt) && progIdCommandCurrent(wExt, command)) {
             dirty |= updateProgIdDisplayName(wExt, title);
             continue;
         }
@@ -1601,6 +1726,7 @@ void ensureFileAssociations(const std::string& exePath, bool includeVideoMusic) 
 }
 
 static void doUnregisterBatch(const char* const* exts, int count) {
+    AssocBatchLock assocLock;  // 整组解除与注册方互斥
     for (int i = 0; i < count; i++)
         deleteShellExtensionInfo(toWStr(exts[i]));
     notifyShell();
