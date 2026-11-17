@@ -4681,16 +4681,28 @@ static void renderRightPanel(){
             }
             // ── 像素图层专属: 转换为蒙版 (需求#2734-8) ──
             // 像素alpha → eraseMask遮罩, 不透明部分成为对下方图层的擦除范围
+            // (#2740) 纯GPU: alphaToMaskPass提取层纹理alpha进R8蒙版RT →
+            // readbackTexture(R8)单次回读落地eraseMask(undo/保存持久层),
+            // CPU零逐像素alpha搬运
             if(!ml->isMaskLayer&&!ml->isCurveLayer&&ImGui::MenuItem(_("转换为蒙版"))){
-                ml->isMaskLayer=true;
-                ml->isTextMask=false;
-                ml->initEraseMask();
-                size_t n=(size_t)ml->w*ml->h;
-                for(size_t k=0;k<n;k++) ml->eraseMask[k]=ml->pixels[k*4+3];
-                ml->markMaskDirtyRect(0,0,ml->w-1,ml->h-1);
-                ml->maskTexDirty=true;
-                ctx.markDirty();
-                pushHistorySnapshot();
+                auto* B=render::g_backend;
+                if(B&&ml->w>0&&ml->h>0){
+                    if(!ml->texHandle||ml->texDirty) ml->uploadTexture();
+                    render::TexHandle src=(render::TexHandle)ml->texHandle;
+                    render::TexHandle maskRT=B->createMaskTexture(ml->w,ml->h);
+                    if(src&&maskRT){
+                        B->alphaToMaskPass(src,maskRT);
+                        ml->initEraseMask();
+                        B->readbackTexture(maskRT,ml->eraseMask.data(),0,0,ml->w,ml->h);
+                        ml->isMaskLayer=true;
+                        ml->isTextMask=false;
+                        ml->markMaskDirtyRect(0,0,ml->w-1,ml->h-1);
+                        ml->maskTexDirty=true;   // 下次uploadMaskTexture从eraseMask上传
+                        ctx.markDirty();
+                        pushHistorySnapshot();
+                    }
+                    if(maskRT)B->destroyTexture(maskRT);
+                }
             }
         }
         ImGui::EndPopup();
