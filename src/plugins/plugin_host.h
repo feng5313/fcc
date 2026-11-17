@@ -276,6 +276,10 @@ public:
     void registerUIDraw(void(*callback)(void*), void* userdata);
     void setDrawActive(bool active);   // v33: 回调内报告本帧绘制活跃度
     void notifyUIDrawActivity() { m_drawActivityCount++; }  // v33: 绘制类宿主API计数
+
+    // (#2748) 上一帧有插件绘制、本帧无 = lua on_render 因锁竞争被跳帧（并非用户
+    // 关闭面板）。该帧不应提交画面，否则插件UI(预览条)与完整帧交替上屏=忽隐忽现闪烁
+    bool uiFrameSkipped() const { return m_prevFrameHadUIDraw && !m_frameHadUIDraw; }
     void registerInput(bool(*callback)(int,int,int,int,int,void*), void* userdata);
 
     // ---- v4: Display override support ----
@@ -508,6 +512,9 @@ private:
     // v33: 本广播回调内的绘制活动计数(ui_begin/屏幕绘制调用次数)与显式声明
     int m_drawActivityCount = 0;
     int m_drawActiveExplicit = -1;   // -1=未显式声明, 0/1=ui_draw_set_active值
+    // (#2748) 帧级插件UI绘制记录（broadcastUIDraw 内更新）：有→无 判定跳帧
+    bool m_frameHadUIDraw = false;
+    bool m_prevFrameHadUIDraw = false;
 
     // Menu items from plugins
     std::vector<MenuItem> m_menuItems;

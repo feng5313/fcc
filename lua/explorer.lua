@@ -824,7 +824,7 @@ local function renderFilmstrip()
     -- requestThumbsCenterFirst 会产生 ~100 次 mutex+notify_all/帧，
     -- 严重拖慢视频播放）。统一在布局构建后精确请求一次。
     local layoutX, layoutW, totalW, layoutFp = buildLayout(fileCount, thumbSz)
-    contentW = winW - 2 * BAR_PAD
+    local contentW = winW - 2 * BAR_PAD   -- 原为意外全局赋值(与 centerOn 的 local 同名)，局部化
     local minOff, maxOff = scrollRange(fileCount, layoutX, layoutW, contentW)
 
     -- 跟焦：当前项变化，或跟焦中布局宽高比变了（缩略图陆续到位）都要重新居中并立刻对齐。

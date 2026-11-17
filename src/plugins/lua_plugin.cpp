@@ -120,6 +120,14 @@ static std::vector<std::string> g_cbRenderUISrcs;  // 注册者脚本路径(#205
 // 上下文(任务循环已持锁)内fcc.callbacks_drop可重入再取, 其renderUI段
 // unref得以真正执行(旧timed_mutex同线程try_lock恒失败→泄漏, #2059加固)。
 static std::recursive_timed_mutex g_luaRenderMutex;
+// (#2748) 渲染线程等 lua 锁受阻标记：worker 各持锁段之前让位，使插件 on_render
+// 能在段间隙拿到锁 — 根治"跳帧→插件 ImGui UI(预览条)整帧消失"的忽隐忽现闪烁。
+static std::atomic<bool> g_renderWaitingForLua{false};
+
+static void yieldForRenderThread() {
+    if (g_renderWaitingForLua.load(std::memory_order_relaxed))
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+}
 
 static std::thread g_workThread;
 static std::atomic<bool> g_workThreadRunning{false};
@@ -2741,6 +2749,7 @@ static void renderDrawCallback(void* /*userdata*/) {
         // 预算16.6ms内(等待+2ms绘制), 覆盖常规RPC负载后ImGui面板保持连续。
         std::unique_lock<std::recursive_timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
         if (lk.try_lock_for(std::chrono::milliseconds(12))) {
+            g_renderWaitingForLua.store(false, std::memory_order_relaxed);
             luaRan = true;
             for (int ref : cbs) {
                 // 防stale-call: 拷贝到调用之间callbacks_drop可能已摘除该ref
@@ -2762,6 +2771,7 @@ static void renderDrawCallback(void* /*userdata*/) {
                 lua_settop(g_L, top);
             }
         } else if (!cbs.empty()) {
+            g_renderWaitingForLua.store(true, std::memory_order_relaxed);
             // 限流: 每秒最多1条(长任务期间每帧都跳, 不刷日志)
             static std::chrono::steady_clock::time_point s_lastSkipLog{};
             auto now = std::chrono::steady_clock::now();
@@ -5023,6 +5033,7 @@ static void workerThreadFunc() {
                 }
             }
             for (auto& j : extJobs) {
+                yieldForRenderThread();   // (#2748) 扩展RPC执行前让位
                 if (!g_L) { j.result->set_value(""); continue; }
                 std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
                 j.result->set_value(runExtRpcOnLuaLocked(
@@ -5031,6 +5042,7 @@ static void workerThreadFunc() {
         }
 
         for (auto& task : tasks) {
+            yieldForRenderThread();   // (#2748) Lua 任务执行前让位（RPC sync 风暴期渲染线程优先）
             if (!g_L) break;
             g_luaExecuting.store(true);   // #2103: 进入任务执行(忙碌计入)
             std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
@@ -5077,6 +5089,7 @@ static void workerThreadFunc() {
 
         // --- Process update callbacks (throttled) ---
         if (g_needUpdateCallback.exchange(false)) {
+            yieldForRenderThread();   // (#2748) on_update 段前让位
             // node 引擎事件 drain(fcc.node.on 订阅回调; refine-plan P0)
             nodeDrainEvents();
             if (g_L) {
@@ -5111,6 +5124,7 @@ static void workerThreadFunc() {
                 }
             }
             if (hasEvt && g_L) {
+                yieldForRenderThread();   // (#2748) 图片载入事件前让位（刚开图时最易持锁超12ms）
                 std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex); // Protect Lua state from render thread
                 auto& [source, w, h] = evt;
                 std::vector<int> cbs;
@@ -5140,6 +5154,7 @@ static void workerThreadFunc() {
                  g_keybindEvents.pop_front();
              }}
             for (auto& actionId : events) {
+                yieldForRenderThread();   // (#2748) 逐事件让位，防键鼠事件风暴挤掉渲染线程UI帧
                 if (!g_L) break;
                 int handlerRef = -1;
                 {std::lock_guard<std::mutex> lk(g_keybindHandlerMutex);
@@ -5163,6 +5178,7 @@ static void workerThreadFunc() {
         // while coroutines yield, so the render thread is never stalled by
         // long downloads).
         if (g_L) {
+            yieldForRenderThread();   // (#2748) 段间让位：先让渲染线程拿到 lua 锁画 UI
             std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
             int top = lua_gettop(g_L);
             pumpHttpResultsLocked(g_L);
@@ -5171,6 +5187,7 @@ static void workerThreadFunc() {
 
         // --- 事件总线泵: 输入队列+tick+timers ---
         if (g_L) {
+            yieldForRenderThread();   // (#2748) 渲染线程等锁受阻→段间让位，防插件UI整帧消失
             std::lock_guard<std::recursive_timed_mutex> rlk(g_luaRenderMutex);
             pumpEventBus(g_L);
         }
