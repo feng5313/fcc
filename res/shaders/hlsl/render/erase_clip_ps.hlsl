@@ -1,5 +1,9 @@
-// (#2737) 擦除裁剪pass: dst.rgb *= (1-clip) 且 dst.a *= (1-clip)。
-// PS只输出clip强度到alpha, blend由C++设置(Src=ZERO/Dest=INV_SRC_ALPHA, rgb+alpha同)。
+// (#2737) 擦除裁剪pass: PS只输出clip强度到alpha, blend由C++按dst格式设置:
+//   straightAlpha=true(默认, straight层纹理): dst.a *= (1-clip), RGB保持
+//     (Src/Dest=ZERO/ONE, A=ZERO/INV_SRC_ALPHA; #2734黑边修复: straight存储
+//      RGB同乘(1-clip)=预乘思维, 合成时擦除边缘变黑)
+//   straightAlpha=false(预乘合成RT): dst.rgb/a同乘(1-clip)
+//     (ZERO/INV_SRC_ALPHA全通道; 预乘下同乘=straight rgb语义不变)
 // mvp非空: dst像素NDC(y向上)经矩阵映射clip采样uv(已变换图层对齐画布蒙版);
 // mvp空: clip直接按dst的uv采样(画布空间一致)。
 cbuffer EraseClipCB : register(b0) {
