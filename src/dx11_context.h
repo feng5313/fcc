@@ -773,6 +773,8 @@ struct Dx11RenderShaderBuild {
     // beauty: 美颜
     ID3DBlob* beSmoothB = nullptr;
     ID3DBlob* beAdjustB = nullptr;
+    // warp: (#2735任务4) 线框像素变形(复用brush VS/IL)
+    ID3DBlob* warpPsB = nullptr;
     void release();                      // 释放全部 blob 并归零(失败/放弃路径)
 };
 /// 任意线程: 纯 D3DCompile 产全族 blob (源码经 getSourceCopy 锁内拷贝);

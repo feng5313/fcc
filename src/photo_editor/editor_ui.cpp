@@ -10,6 +10,7 @@
 // - 无独立ImGui帧管理，由renderFrame()统一管理
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include <array>
 #include "editor_ui.h"
 #include "editor.h"
 #include "editor_paint.h"
@@ -80,57 +81,85 @@ static int s_lastTotalCurves=0;
 // 拖拽进行中不push(条件挡住), 拖拽释放帧/下一帧消费
 static bool s_pendingCurveHistory=false;
 
-// (#2735 需求4) Ctrl+线框编辑 → 同步变换选中非锁定像素图层内容: 变形会话
-// 会话基线=起始锚点+目标图层像素快照; 编辑全程每帧从快照整帧重算(无累积
-// 重采样误差)。松开Ctrl/停止编辑0.9s/undo恢复=结束; 换曲线或锚点数变化=
-// 以当前状态重启基线。曲线历史push由既有pending机制负责(快照含像素)。
+// (#2735任务4) Ctrl+线框编辑 → 纯GPU同步变换选中非锁定像素图层内容:
+// 会话基线=起始锚点+图层纹理GPU快照(copyTexture); 拖拽全程每帧单pass
+// paintWarp(MLS相似逆映射+多边形SDF蒙版, shader内)从快照整帧重算(无累积
+// 误差), 零CPU逐像素零纹理上传。松开Ctrl/停止编辑0.9s/undo恢复=结束
+// (异步回读GPU结果落地pixels供undo/保存); 换曲线或锚点数变化=重启基线。
+// 曲线历史push由既有pending机制负责(等待在飞回读落地后push)。
 struct CurveWarpSession {
     bool active = false;
     Layer* curveLayer = nullptr;
     int curveIdx = -1;
     size_t anchorCount = 0;
-    std::vector<float> srcAnchors; // 归一化扁平(x,y,...)
-    std::vector<Layer*> targets;   // 选中非锁定像素图层(会话起始捕获)
-    std::vector<std::vector<uint8_t>> snapPix;  // 像素快照(与targets对应)
-    std::vector<std::vector<uint8_t>> snapMask; // eraseMask快照(空=无)
+    std::vector<float> srcAnchors;  // 旧锚点(画布像素坐标, MLS的Q)
+    std::vector<float> polyOld;     // 旧线框多边形采样点(画布像素, 闭合)
+    std::vector<Layer*> targets;    // 选中非锁定像素图层(会话起始捕获)
+    std::vector<uint32_t> snapTex;  // 起始GPU快照(render::TexHandle)
+    std::vector<uint32_t> curTex;   // 本帧前内容拷贝(禁RT同时采样的中转)
+    std::vector<std::array<float,6>> l2c, c2l; // 图层本地↔画布仿射(会话冻结)
+    int bx0=0, by0=0, bx1=-1, by1=-1; // 会话union bbox(画布像素, 回读/局部脏用)
     double lastWarpT = 0;
 };
 static CurveWarpSession s_warp;
 
-static void curveWarpSessionEnd() {
-    s_warp.active = false;
-    s_warp.curveLayer = nullptr;
-    s_warp.curveIdx = -1;
-    s_warp.anchorCount = 0;
-    s_warp.srcAnchors.clear();
-    s_warp.targets.clear();
-    s_warp.snapPix.clear();
-    s_warp.snapMask.clear();
-}
+static void curveWarpSessionEnd(); // 实现在PendingStroke定义后(结束需入队异步回读)
 
-// 以当前锚点为基线开启会话: 快照选中非锁定像素图层(先烘焙实时调色参数)
+static void bakeAdjustForEditGPU(Layer* l); // 定义在invalidateAdjustBaseline后
+static void layerWarpAffine(const Layer* l, float outL2C[6], float outC2L[6]);
+
+// 以当前锚点为基线开启会话: 图层纹理GPU快照(copyTexture)+调色GPU烘焙
+// (清参数+失效基线, 纹理即真实内容; pixels延迟到会话结束异步回读同步)
 static void curveWarpSessionBegin(Layer* cl, int ci,
-                                  const std::vector<Layer::CurvePt>& src, double nowT) {
+                                  const std::vector<Layer::CurvePt>& src,
+                                  bool isRect, double nowT) {
     auto& ctx = editorCtx();
     curveWarpSessionEnd();
     if (src.size() < 3) return;
+    auto* B = render::g_backend;
+    if (!B) return;
     for (int idx : ctx.getSelectedIndices()) {
         if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
         Layer* t = ctx.layers[idx].get();
         if (!t || t->isCurveLayer || t->isMaskLayer || t->locked) continue;
-        bakeAdjustForEdit(t); // 调色层先烘焙(与绘制路径一致), 快照才是真实像素
+        if (t->w <= 0 || t->h <= 0) continue;
+        // GPU画布补齐期底图纹理即内容(texHandle自有), 不要求CPU pixels就绪
+        if (t->texHandle == 0) {
+            if (t->pixels.empty()) continue;   // 纹理与像素都无: 跳过
+            t->uploadTexture();                // 常规图层首帧上传
+            if (t->texHandle == 0) continue;
+        }
+        bakeAdjustForEditGPU(t);
+        render::TexHandle snap = B->createStagingTexture(t->w, t->h);
+        if (snap == render::INVALID_TEX) continue;
+        render::TexHandle cur = B->createStagingTexture(t->w, t->h);
+        if (cur == render::INVALID_TEX) { B->destroyTexture(snap); continue; }
+        B->copyTexture(snap, (render::TexHandle)t->texHandle);
         s_warp.targets.push_back(t);
-        s_warp.snapPix.push_back(t->pixels);
-        s_warp.snapMask.push_back(t->hasEraseMask() ? t->eraseMask : std::vector<uint8_t>());
+        s_warp.snapTex.push_back(snap);
+        s_warp.curTex.push_back(cur);
+        float a[6], b[6];
+        layerWarpAffine(t, a, b);
+        s_warp.l2c.emplace_back(); memcpy(s_warp.l2c.back().data(), a, sizeof(a));
+        s_warp.c2l.emplace_back(); memcpy(s_warp.c2l.back().data(), b, sizeof(b));
     }
     if (s_warp.targets.empty()) return;
     s_warp.active = true;
     s_warp.curveLayer = cl;
     s_warp.curveIdx = ci;
     s_warp.anchorCount = src.size();
+    int cw = ctx.canvasW, ch = ctx.canvasH;
     s_warp.srcAnchors.clear();
     s_warp.srcAnchors.reserve(src.size() * 2);
-    for (auto& p : src) { s_warp.srcAnchors.push_back(p.x); s_warp.srcAnchors.push_back(p.y); }
+    for (auto& p : src) { s_warp.srcAnchors.push_back(p.x * cw); s_warp.srcAnchors.push_back(p.y * ch); }
+    std::vector<ImVec2> oldA;
+    oldA.reserve(src.size());
+    for (auto& p : src) oldA.push_back({p.x, p.y});
+    std::vector<ImVec2> sampled = sampleClosedCurve(oldA, 8, isRect);
+    s_warp.polyOld.clear();
+    s_warp.polyOld.reserve(sampled.size() * 2);
+    for (auto& q : sampled) { s_warp.polyOld.push_back(q.x * cw); s_warp.polyOld.push_back(q.y * ch); }
+    s_warp.bx0 = 0; s_warp.by0 = 0; s_warp.bx1 = -1; s_warp.by1 = -1;
     s_warp.lastWarpT = nowT;
 }
 
@@ -495,6 +524,72 @@ struct PendingStroke {
     uint64_t group = 0;            // 笔迹组: 多图层一笔共享, 组清空时统一pushHistory
 };
 static std::vector<PendingStroke> s_pendingStrokes;
+
+// (#2735任务4) 像素变形会话结束: GPU结果异步回读落地pixels(undo/保存),
+// union bbox参照笔画机制; 快照/中转纹理销毁。
+static void curveWarpSessionEnd() {
+    if (s_warp.active) {
+        auto* B = render::g_backend;
+        for (size_t t = 0; t < s_warp.targets.size(); t++) {
+            Layer* l = s_warp.targets[t];
+            if (B && l && l->texHandle != 0) {
+                int x0=s_warp.bx0, y0=s_warp.by0, x1=s_warp.bx1, y1=s_warp.by1;
+                if (x1 < x0 || y1 < y0) { x0=0; y0=0; x1=l->w-1; y1=l->h-1; }
+                float lx0,ly0,lx1,ly1;
+                canvasToLayerLocal(l,(float)x0,(float)y0,lx0,ly0);
+                canvasToLayerLocal(l,(float)x1,(float)y1,lx1,ly1);
+                int rx0=std::max(0,(int)std::floor(std::min(lx0,lx1)));
+                int ry0=std::max(0,(int)std::floor(std::min(ly0,ly1)));
+                int rx1=std::min(l->w-1,(int)std::ceil(std::max(lx0,lx1)));
+                int ry1=std::min(l->h-1,(int)std::ceil(std::max(ly0,ly1)));
+                if (rx0<=rx1 && ry0<=ry1) {
+                    int rw=rx1-rx0+1, rh=ry1-ry0+1;
+                    auto* rb = B->beginAsyncReadback(
+                        (render::TexHandle)l->texHandle, rx0, ry0, rw, rh);
+                    if (rb) {
+                        PendingStroke ps;
+                        ps.rb = rb; ps.layer = l; ps.isMask = false;
+                        ps.x0 = rx0; ps.y0 = ry0; ps.rw = rw; ps.rh = rh;
+                        ps.group = 0;
+                        s_pendingStrokes.push_back(std::move(ps));
+                    } else {
+                        // 异步API不可用: 同步回读兜底(正确性保底, 低频单次)
+                        static thread_local std::vector<uint8_t> tmp;
+                        tmp.resize((size_t)rw*rh*4);
+                        B->readbackTexture((render::TexHandle)l->texHandle,
+                                           tmp.data(), rx0, ry0, rw, rh);
+                        if (l->pixels.size() >= (size_t)l->w*l->h*4) {
+                            for (int y = 0; y < rh; y++)
+                                memcpy(l->pixels.data()+((size_t)(ry0+y)*l->w+rx0)*4,
+                                       tmp.data()+(size_t)y*rw*4, (size_t)rw*4);
+                            l->texDirty = false;
+                            l->markChangeRect(rx0, ry0, rx1, ry1);
+                            l->invalidateDirtyRect();
+                        }
+                    }
+                }
+            }
+            if (B) {
+                if (s_warp.snapTex[t] != render::INVALID_TEX)
+                    B->destroyTexture(s_warp.snapTex[t]);
+                if (s_warp.curTex[t] != render::INVALID_TEX)
+                    B->destroyTexture(s_warp.curTex[t]);
+            }
+        }
+    }
+    s_warp.active = false;
+    s_warp.curveLayer = nullptr;
+    s_warp.curveIdx = -1;
+    s_warp.anchorCount = 0;
+    s_warp.srcAnchors.clear();
+    s_warp.polyOld.clear();
+    s_warp.targets.clear();
+    s_warp.snapTex.clear();
+    s_warp.curTex.clear();
+    s_warp.l2c.clear();
+    s_warp.c2l.clear();
+    s_warp.bx0 = 0; s_warp.by0 = 0; s_warp.bx1 = -1; s_warp.by1 = -1;
+}
 
 // 组完成判定: 该组在队列中已无残留(全部落地/丢弃)时返回true
 static bool strokeGroupDrained(uint64_t group) {
@@ -1846,6 +1941,30 @@ void bakeAdjustForEdit(Layer* l){
     }
     l->adjust.reset();
     invalidateAdjustBaseline(l);
+}
+
+// (#2735任务4) GPU路径烘焙: 清调色参数+失效基线, GPU纹理内容即烘焙结果,
+// pixels延迟到变形会话结束异步回读时同步 — 纯GPU零回读。
+static void bakeAdjustForEditGPU(Layer* l){
+    if(!l||l->adjust.isDefault())return;
+    l->adjust.reset();
+    invalidateAdjustBaseline(l);
+    l->texDirty = false; // GPU纹理=权威内容(会话已copyTexture快照)
+}
+
+// (#2735任务4) 图层本地↔画布仿射展开(canvasToLayerLocal/layerLocalToCanvas
+// 同源数学, 2x3行主序), GPU warp shader内做坐标变换。
+static void layerWarpAffine(const Layer* l, float outL2C[6], float outC2L[6]){
+    float lcx=l->w*0.5f, lcy=l->h*0.5f;
+    float sx=l->scaleX, sy=l->scaleY;
+    if(std::abs(sx)<0.001f) sx=sx<0.f?-0.001f:0.001f;
+    if(std::abs(sy)<0.001f) sy=sy<0.f?-0.001f:0.001f;
+    float rot=l->rotation*3.14159265358979f/180.f;
+    float c=std::cos(rot), s=std::sin(rot);
+    outL2C[0]=sx*c;      outL2C[1]=-sy*s; outL2C[2]=l->offsetX+lcx-lcx*outL2C[0]-lcy*outL2C[1];
+    outL2C[3]=sx*s;      outL2C[4]=sy*c;  outL2C[5]=l->offsetY+lcy-lcx*outL2C[3]-lcy*outL2C[4];
+    outC2L[0]=c/sx;      outC2L[1]=s/sx;  outC2L[2]=lcx-(l->offsetX+lcx)*outC2L[0]-(l->offsetY+lcy)*outC2L[1];
+    outC2L[3]=-s/sy;     outC2L[4]=c/sy;  outC2L[5]=lcy-(l->offsetX+lcx)*outC2L[3]-(l->offsetY+lcy)*outC2L[4];
 }
 
 // ============================================================================
@@ -5122,9 +5241,9 @@ static void handleCanvasInteraction(){
                         }
                     }
                     if(changed){
-                        // (#2735 需求4) Ctrl按下: 锚点变形同步变换所有选中非锁定
-                        // 像素图层的线框范围内像素内容(拖控制点=局部缩放,
-                        // 线框移动/旋转/缩放=内容同步刚体变换; MLS相似变形)
+                        // (#2735任务4) Ctrl按下: 锚点变形纯GPU同步变换所有选中
+                        // 非锁定像素图层的线框范围内像素内容(拖控制点=逐像素MLS,
+                        // 线框移动/旋转/缩放=全锚点相似快路径; 单pass shader)
                         if(ctrl){
                             bool sameBase=s_warp.active&&s_warp.curveLayer==cl&&
                                 s_warp.curveIdx==ci&&
@@ -5134,19 +5253,106 @@ static void handleCanvasInteraction(){
                                 std::vector<Layer::CurvePt> src;
                                 src.reserve(layerCurve.size());
                                 for(const auto&pt:layerCurve)src.push_back({pt.x,pt.y});
-                                curveWarpSessionBegin(cl,ci,src,platformGetTime());
+                                curveWarpSessionBegin(cl,ci,src,overlayCurve.isRect,platformGetTime());
                             }
-                            if(s_warp.active){
-                                std::vector<float> dst;
-                                dst.reserve(overlayCurve.anchors.size()*2);
+                            if(s_warp.active&&s_warp.anchorCount==overlayCurve.anchors.size()){
+                                int cw=ctx.canvasW,ch=ctx.canvasH;
+                                size_t n=s_warp.anchorCount;
+                                static thread_local std::vector<float> dstA,polyNew;
+                                dstA.clear();polyNew.clear();
+                                dstA.reserve(n*2);polyNew.reserve(n*16);
+                                float minX=1e30f,minY=1e30f,maxX=-1e30f,maxY=-1e30f;
                                 for(const auto&a:overlayCurve.anchors){
-                                    dst.push_back(a.x);dst.push_back(a.y);
+                                    float px=a.x*cw,py=a.y*ch;
+                                    dstA.push_back(px);dstA.push_back(py);
+                                    minX=std::min(minX,px);minY=std::min(minY,py);
+                                    maxX=std::max(maxX,px);maxY=std::max(maxY,py);
                                 }
-                                warpCurveRegionPixels(ctx,s_warp.srcAnchors,dst,
-                                    overlayCurve.isRect,s_warp.targets,
-                                    s_warp.snapPix,s_warp.snapMask);
+                                // 复数式Procrustes相似拟合(与shader warpInv语义一致):
+                                // 全锚点一致刚体(移动/旋转/缩放)=精确快路径, 否则MLS
+                                float cSx=0,cSy=0,cDx=0,cDy=0;
+                                for(size_t i=0;i<n;i++){
+                                    cSx+=s_warp.srcAnchors[i*2];cSy+=s_warp.srcAnchors[i*2+1];
+                                    cDx+=dstA[i*2];cDy+=dstA[i*2+1];
+                                }
+                                float invN=1.f/(float)n;
+                                cSx*=invN;cSy*=invN;cDx*=invN;cDy*=invN;
+                                float zr=0,zi=0,ss=0;
+                                for(size_t i=0;i<n;i++){
+                                    float sxp=s_warp.srcAnchors[i*2]-cSx,syp=s_warp.srcAnchors[i*2+1]-cSy;
+                                    float dxp=dstA[i*2]-cDx,dyp=dstA[i*2+1]-cDy;
+                                    zr+=sxp*dxp+syp*dyp; zi+=syp*dxp-sxp*dyp; ss+=sxp*sxp+syp*syp;
+                                }
+                                float simK=0,simC=1,simS=0;bool useSim=false;
+                                if(ss>1e-6f){
+                                    simK=std::sqrt(zr*zr+zi*zi)/ss;
+                                    if(simK>1e-3f&&simK<1e3f){
+                                        float ang=std::atan2(-zi,zr);
+                                        simC=std::cos(ang);simS=std::sin(ang);
+                                        useSim=true;
+                                        float worst=0;
+                                        for(size_t i=0;i<n;i++){
+                                            float sxp=s_warp.srcAnchors[i*2]-cSx,syp=s_warp.srcAnchors[i*2+1]-cSy;
+                                            float px=cDx+simK*(simC*sxp-simS*syp);
+                                            float py=cDy+simK*(simS*sxp+simC*syp);
+                                            worst=std::max(worst,std::max(std::abs(px-dstA[i*2]),std::abs(py-dstA[i*2+1])));
+                                        }
+                                        if(worst>=0.5f)useSim=false;
+                                    }
+                                }
+                                std::vector<ImVec2> newA;
+                                newA.reserve(n);
+                                for(const auto&a:overlayCurve.anchors)newA.push_back({a.x,a.y});
+                                std::vector<ImVec2> sampled=sampleClosedCurve(newA,8,overlayCurve.isRect);
+                                for(auto&q:sampled){polyNew.push_back(q.x*cw);polyNew.push_back(q.y*ch);}
+                                float margin=4.f+ctx.selectionFeather;
+                                int bx0=std::max(0,(int)std::floor(minX-margin));
+                                int by0=std::max(0,(int)std::floor(minY-margin));
+                                int bx1=std::min(cw-1,(int)std::ceil(maxX+margin));
+                                int by1=std::min(ch-1,(int)std::ceil(maxY+margin));
+                                render::Backend::WarpParams wp;
+                                wp.srcAnchors=s_warp.srcAnchors.data();
+                                wp.dstAnchors=dstA.data();
+                                wp.polyOld=s_warp.polyOld.data();
+                                wp.polyNew=polyNew.data();
+                                wp.anchorCount=(int)n;
+                                wp.polyCount=(int)sampled.size();
+                                wp.feather=ctx.selectionFeather;
+                                wp.useSim=useSim?1:0;
+                                wp.simCSx=cSx;wp.simCSy=cSy;wp.simCDx=cDx;wp.simCDy=cDy;
+                                wp.simK=simK;wp.simCosA=simC;wp.simSinA=simS;
+                                bool any=false;
+                                for(size_t t=0;t<s_warp.targets.size()&&t<s_warp.snapTex.size();t++){
+                                    Layer* L=s_warp.targets[t];
+                                    if(!L||L->texHandle==0)continue;
+                                    render::TexHandle lt=(render::TexHandle)L->texHandle;
+                                    // 本帧前内容拷贝(D3D11禁RT同时采样)→变形直写层纹理
+                                    render::g_backend->copyTexture(s_warp.curTex[t],lt);
+                                    memcpy(wp.l2c,s_warp.l2c[t].data(),sizeof(wp.l2c));
+                                    memcpy(wp.c2l,s_warp.c2l[t].data(),sizeof(wp.c2l));
+                                    wp.texW=L->w;wp.texH=L->h;
+                                    // scissor=画布bbox→图层本地包络
+                                    float fx0,fy0,fx1,fy1;
+                                    canvasToLayerLocal(L,(float)bx0,(float)by0,fx0,fy0);
+                                    canvasToLayerLocal(L,(float)bx1,(float)by1,fx1,fy1);
+                                    wp.sx=(int)std::floor(std::min(fx0,fx1))-1;
+                                    wp.sy=(int)std::floor(std::min(fy0,fy1))-1;
+                                    wp.sw=(int)std::ceil(std::max(fx0,fx1))-wp.sx+2;
+                                    wp.sh=(int)std::ceil(std::max(fy0,fy1))-wp.sy+2;
+                                    if(render::g_backend->paintWarp(lt,s_warp.snapTex[t],s_warp.curTex[t],wp)){
+                                        L->texDirty=false; // GPU纹理=权威内容
+                                        any=true;
+                                    }
+                                }
+                                if(any){
+                                    if(s_warp.bx1<s_warp.bx0){s_warp.bx0=bx0;s_warp.by0=by0;s_warp.bx1=bx1;s_warp.by1=by1;}
+                                    else{
+                                        s_warp.bx0=std::min(s_warp.bx0,bx0);s_warp.by0=std::min(s_warp.by0,by0);
+                                        s_warp.bx1=std::max(s_warp.bx1,bx1);s_warp.by1=std::max(s_warp.by1,by1);
+                                    }
+                                    ctx.markSceneDirtyCanvasRect(bx0,by0,bx1,by1); // 局部实时上屏
+                                }
                                 s_warp.lastWarpT=platformGetTime();
-                                ctx.markDirty();
                             }
                         }
                         layerCurve.clear();
@@ -5282,7 +5488,9 @@ static void handleCanvasInteraction(){
         // 此处锚点已回写图层、mask已重建, 数据完全一致 → push到统一历史
         // (undo/redo同时恢复图层+overlay曲线)
         // 拖拽进行中(还没释放)不push; 正在绘制新曲线不push(等finalize)
-        if(s_pendingCurveHistory&&!g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing){
+        // (#2735任务4) Ctrl变形的GPU结果回读未落地前不push(快照须含变形像素),
+        // s_pendingStrokes在飞期间保持pending, 落地帧(editorPollPendingStrokes)后放行
+        if(s_pendingCurveHistory&&!g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing&&s_pendingStrokes.empty()){
             s_pendingCurveHistory=false;
             pushHistorySnapshot();
         }

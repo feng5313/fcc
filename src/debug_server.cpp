@@ -685,26 +685,30 @@ void handleClientImpl(SOCKET client) {
     // POST /input body={"type":"mouse_move","x":2377,"y":1356}
     //              {"type":"mouse_down"|"mouse_up","button":0}
     //              {"type":"mouse_wheel","wx":0,"wy":0}
+    //              {"type":"key_down"|"key_up","key":"ctrl|shift|alt|space|a-z"}
     // 直接投递 ImGui io 事件(主线程执行, 事件下一帧 NewFrame 生效):
     // 绕过 Win32 消息链 — 伪造 WM_MOUSEMOVE 会被 TrackMouseEvent 的
     // WM_MOUSELEAVE(真实光标不在窗口)立即清除, 消息注入不可用。
-    // 不动真实鼠标/键盘(不打扰机主)。
+    // 不动真实鼠标/键盘(不打扰机主)。key事件注入修饰键供自动化测试
+    // (如编辑器Ctrl+线框编辑的像素变形路径)。
     if (isPost && path == "/input") {
         nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
         if (j.is_discarded() || !j.contains("type") ||
             !j["type"].is_string()) {
             sendJson(client, 400, {{"error", "expected {type:mouse_move|"
                                               "mouse_down|mouse_up|"
-                                              "mouse_wheel, x,y|button|wx,wy}"}});
+                                              "mouse_wheel|key_down|key_up, "
+                                              "x,y|button|wx,wy|key}"}});
             return;
         }
         std::string type = j["type"].get<std::string>();
         float x = j.value("x", 0.0f), y = j.value("y", 0.0f);
         int button = j.value("button", 0);
         float wx = j.value("wx", 0.0f), wy = j.value("wy", 0.0f);
+        std::string key = j.value("key", "");
         struct InR { bool ok; std::string err; };
         auto r = fcc::mainThreadSync<InR>(
-            [type, x, y, button, wx, wy]() {
+            [type, x, y, button, wx, wy, key]() {
                 ImGuiIO& io = ImGui::GetIO();
                 if (type == "mouse_move") {
                     io.AddMousePosEvent(x, y);
@@ -714,6 +718,17 @@ void handleClientImpl(SOCKET client) {
                     io.AddMouseButtonEvent(button, false);
                 } else if (type == "mouse_wheel") {
                     io.AddMouseWheelEvent(wx, wy);
+                } else if (type == "key_down" || type == "key_up") {
+                    ImGuiKey ik = ImGuiKey_None;
+                    if (key == "ctrl" || key == "control") ik = ImGuiMod_Ctrl;
+                    else if (key == "shift") ik = ImGuiMod_Shift;
+                    else if (key == "alt") ik = ImGuiMod_Alt;
+                    else if (key == "space") ik = ImGuiKey_Space;
+                    else if (key.size() == 1 && key[0] >= 'a' && key[0] <= 'z')
+                        ik = (ImGuiKey)(ImGuiKey_A + (key[0] - 'a'));
+                    if (ik == ImGuiKey_None)
+                        return InR{false, "unknown key: " + key};
+                    io.AddKeyEvent(ik, type == "key_down");
                 } else {
                     return InR{false, "unknown type: " + type};
                 }

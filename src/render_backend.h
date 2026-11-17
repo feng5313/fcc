@@ -337,6 +337,32 @@ public:
   // 从srcTex拷贝到dstTex (尺寸必须相同)
   virtual void copyTexture(TexHandle dstTex, TexHandle srcTex) = 0;
 
+  // ---- (#2735任务4) GPU线框像素变形: MLS相似逆映射重采样单pass ----
+  // dstTex=目标图层纹理(RT), snapTex=会话起始快照, curTex=本帧前内容拷贝
+  // (D3D11禁RT同时采样, curTex由调用方copyTexture准备)。
+  // 蒙版/逆映射全在shader内(CPU零逐像素零上传); scissor由调用方控制。
+  // 返回false=shader未就绪(已kick后台编译, 调用方稍后重试), 无CPU回退。
+  struct WarpParams {
+    const float *srcAnchors; // 旧锚点画布像素 [x0,y0,...] (MLS的Q)
+    const float *dstAnchors; // 新锚点画布像素 (MLS的P)
+    const float *polyOld;    // 旧线框多边形采样点(画布像素, 闭合)
+    const float *polyNew;    // 新线框多边形采样点
+    int anchorCount;         // ≤64
+    int polyCount;           // ≤64
+    float feather;           // 蒙版羽化(像素)
+    int useSim;              // 1=全锚点一致相似快路径(sim*有效)
+    float simCSx, simCSy, simCDx, simCDy;
+    float simK, simCosA, simSinA;
+    float l2c[6], c2l[6];    // 图层本地↔画布仿射(行主序2x3)
+    int texW, texH;          // 图层纹理尺寸
+    int sx, sy, sw, sh;      // scissor(图层本地像素, ≤0=全纹理)
+  };
+  virtual bool paintWarp(TexHandle dstTex, TexHandle snapTex, TexHandle curTex,
+                         const WarpParams &p) {
+    (void)dstTex; (void)snapTex; (void)curTex; (void)p;
+    return false;
+  }
+
   // ---- GPU 美颜 (多pass: bilateral smooth + color adjust) ----
   // 美颜bilateral磨皮pass: 边缘保持平滑
   virtual void applyBeautySmooth(TexHandle srcTex, TexHandle dstTex,

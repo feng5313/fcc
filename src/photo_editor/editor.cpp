@@ -901,7 +901,7 @@ Layer* EditorContext::addLayerAt(int idx, const std::string& name, int w, int h)
 
 void EditorContext::deleteLayer(int idx) {
     if (idx < 0 || idx >= (int)layers.size() || layers.size() <= 1) return;
-    // 锁定图层不可删除 (原图默认锁定; 解锁后视为普通图层可删除)
+    // 锁定图层不可删除 (未锁定视为普通图层可删除; 原图不再默认锁定)
     if (layers[idx] && layers[idx]->locked) return;
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= (int)layers.size()) activeLayerIdx = (int)layers.size() - 1;
@@ -972,7 +972,7 @@ void EditorContext::mergeAllExceptBase() {
     // 记录合并前选中图层的指针, 合并后追踪其归属的结果图层
     Layer* activePtr = (activeLayerIdx >= 0 && activeLayerIdx < (int)layers.size())
                        ? layers[activeLayerIdx].get() : nullptr;
-    // 0号原图: 默认锁定(不可合并/移动); 手动解锁后视为普通图层参与合并
+    // 0号原图: 锁定则不可合并/独立保留; 未锁定视为普通图层参与合并(原图不再默认锁定)
     bool baseLocked = layers[0] ? layers[0]->locked : true;
     // 合并规则:
     // 1. 普通层/mask层: 同类型连续合并(相邻), 被curve层/锁定层打断
@@ -1295,7 +1295,7 @@ void EditorContext::mergeAllPixelLayers() {
 
 void EditorContext::moveLayer(int from, int to) {
     if (from<0||from>=(int)layers.size()||to<0||to>=(int)layers.size()||from==to) return;
-    // 锁定图层不可移动位置 (原图默认锁定, 解锁后视为普通图层可移动)
+    // 锁定图层不可移动位置 (未锁定视为普通图层可移动; 原图不再默认锁定)
     if (layers[from] && layers[from]->locked) return;
     if (layers[to] && layers[to]->locked) return;
     auto l = std::move(layers[from]);
@@ -1603,7 +1603,6 @@ void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::s
     }
     auto bg = std::make_unique<Layer>(layerName, w, h);
     std::memcpy(bg->pixels.data(), rgba, (size_t)w*h*4);
-    bg->locked = true; // 原图默认锁定
     layers.push_back(std::move(bg));
     activeLayerIdx = 0;
     markDirty();
@@ -1629,7 +1628,6 @@ void EditorContext::loadFromPixelData(PixelData& pd, const std::string& path) {
     } else {
         std::memcpy(bg->pixels.data(), pd.pixels->data(), (size_t)pd.w * pd.h * 4);
     }
-    bg->locked = true;   // 原图默认锁定
     layers.push_back(std::move(bg));
     activeLayerIdx = 0;
     markDirty();
@@ -1851,7 +1849,6 @@ bool ensureEditorInitialized() {
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         }
         if (ext == ".ora" || ext == ".fcc") {
-            bool firstLockAttrMissing = false; // 旧版ORA缺省锁定属性时0号默认锁定
             auto fdata = readFileBytes(path);
             if (!fdata.empty()) {
                 auto entries = zipReadEntries(fdata.data(), fdata.size());
@@ -2070,7 +2067,6 @@ bool ensureEditorInitialized() {
                                     // 记录帧序→图层(帧级元数据分发用)
                                     while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
                                     animIdxLayer[layerAnimIdx] = l.get();
-                                    if (ctx.layers.empty() && !hasLockAttr) firstLockAttrMissing = true;
                                     ctx.layers.push_back(std::move(l));
                                     searchPos = layerEnd + 2;
                                     continue;
@@ -2207,8 +2203,6 @@ bool ensureEditorInitialized() {
                                             l->offsetY = 0;
                                         }
                                         l->texDirty = true;
-                                        // 记录0号图层(第一个)是否有fcc_locked属性: 旧版ORA缺省时0号默认锁定
-                                        if (ctx.layers.empty() && !hasLockAttr) firstLockAttrMissing = true;
                                         ctx.layers.push_back(std::move(l));
                                     }
                                 }
@@ -2246,8 +2240,6 @@ bool ensureEditorInitialized() {
                             if (dot != std::string::npos) fn = fn.substr(0, dot);
                             if (!fn.empty()) ctx.layers[0]->name = fn;
                         }
-                        // fcc格式: 0号原图默认锁定
-                        if (!ctx.layers.empty() && firstLockAttrMissing) ctx.layers[0]->locked = true;
                     }
                     ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
                     ctx.compositeDirty = true;
@@ -2351,7 +2343,6 @@ bool ensureEditorInitialized() {
                     if (i > 0) l->visible = false;
                     ctx.layers.push_back(std::move(l));
                 }
-                ctx.layers[0]->locked = true; // 首帧(原图)默认锁定
                 ctx.activeLayerIdx = 0;
                 ctx.compositeDirty = true;
                 dbgPrint("[editor] loaded animation: %s %dx%d %zu frames → layers\n",
@@ -2487,7 +2478,6 @@ bool ensureEditorInitialized() {
                     bg->pixels.clear();      // 补齐期无CPU像素（内容在GPU画布纹理，可看可画）
                     bg->texHandle = (uint32_t)canvas;   // 自有 SRV|RT 纹理（画笔可描边）
                     bg->texDirty = false;
-                    bg->locked = true;       // 原图默认锁定
                     ctx.layers.push_back(std::move(bg));
                     ctx.activeLayerIdx = 0;
                     ctx.baseFullPending = true;
@@ -3971,7 +3961,7 @@ void editorSaveToPathAsync(const std::string& path) {
         bool isMaskLayer=false;
         bool isCurveLayer=false;
         bool isTextMask=false;
-        bool locked=false; // 锁定状态(原图默认锁定)
+        bool locked=false; // 锁定状态(随图层持久化, 原图不再默认锁定)
         std::string name;
         bool visible;
         float opacity;

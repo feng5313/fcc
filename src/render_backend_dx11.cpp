@@ -242,6 +242,7 @@ public:
             SAFE_RELEASE(m_gradBlend[i]);
         }
         SAFE_RELEASE(m_brushRS); SAFE_RELEASE(m_brushRSNoScissor);
+        SAFE_RELEASE(m_warpPS); SAFE_RELEASE(m_warpCB);
         for (auto& [id, rtv] : g_brushRTVs) { SAFE_RELEASE(rtv); }
         g_brushRTVs.clear();
         // GPU调光调色资源
@@ -1451,6 +1452,125 @@ public:
         return true;
     }
 
+    // (#2735任务4) 线框像素变形: 单quad全图层, PS内MLS相似逆映射+多边形SDF蒙版
+    // 采样快照重采样+premult over合成直写RT(无blend)。scissor由调用方设置
+    // (m_brushRS=ScissorEnable)。着色器未就绪kick后台编译返回false(无CPU回退)。
+    bool paintWarp(TexHandle dstTex, TexHandle snapTex, TexHandle curTex,
+                   const WarpParams &p) override {
+        if (p.texW <= 0 || p.texH <= 0) return false;
+        if (p.anchorCount < 3 || p.anchorCount > 64 || p.polyCount < 3 ||
+            p.polyCount > 64)
+            return false;
+        if (!m_brushVS || !m_brushIL || !m_warpPS) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto itD = g_dx11Textures.find(dstTex);
+        auto itS = g_dx11Textures.find(snapTex);
+        auto itC = g_dx11Textures.find(curTex);
+        if (itD == g_dx11Textures.end() || !itD->second.tex ||
+            itS == g_dx11Textures.end() || !itS->second.srv ||
+            itC == g_dx11Textures.end() || !itC->second.srv)
+            return false;
+        if (!beginPaintTarget(dstTex)) return false;
+        auto *ctx = g_dx11.context;
+
+        // cb布局: 前7个float4与BrushCB对齐(brush_vs只读wpDim.zw), 后为warp数据
+        static constexpr int kWPoly = 64;     // 多边形/锚点数组容量
+        struct F4 { float x, y, z, w; };
+        struct WarpCBData {
+            F4 meta; F4 pad0, dim, pad1, pad2, pad3, pad4;
+            F4 sim, sim2, l2ca, l2cb, c2la, c2lb;
+            F4 polyOld[kWPoly], polyNew[kWPoly], ad[kWPoly], as[kWPoly];
+        };
+        static_assert(sizeof(WarpCBData) == (13 + 4 * kWPoly) * 16, "cb layout");
+        WarpCBData cb = {};
+        cb.meta = { (float)p.anchorCount, (float)p.useSim, p.feather, (float)p.polyCount };
+        cb.dim  = { (float)p.texW, (float)p.texH, 1.f / p.texW, 1.f / p.texH };
+        cb.sim  = { p.simCSx, p.simCSy, p.simCDx, p.simCDy };
+        cb.sim2 = { p.simK, p.simCosA, p.simSinA, 0.f };
+        cb.l2ca = { p.l2c[0], p.l2c[1], p.l2c[2], 0.f };
+        cb.l2cb = { p.l2c[3], p.l2c[4], p.l2c[5], 0.f };
+        cb.c2la = { p.c2l[0], p.c2l[1], p.c2l[2], 0.f };
+        cb.c2lb = { p.c2l[3], p.c2l[4], p.c2l[5], 0.f };
+        for (int i = 0; i < p.polyCount; i++) {
+            cb.polyOld[i] = { p.polyOld[i * 2], p.polyOld[i * 2 + 1], 0.f, 0.f };
+            cb.polyNew[i] = { p.polyNew[i * 2], p.polyNew[i * 2 + 1], 0.f, 0.f };
+        }
+        for (int i = 0; i < p.anchorCount; i++) {
+            cb.ad[i] = { p.dstAnchors[i * 2], p.dstAnchors[i * 2 + 1], 0.f, 0.f };
+            cb.as[i] = { p.srcAnchors[i * 2], p.srcAnchors[i * 2 + 1], 0.f, 0.f };
+        }
+        if (!m_warpCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = sizeof(WarpCBData);
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_warpCB);
+        }
+        if (!m_warpCB) { endPaintTarget(); return false; }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_warpCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &cb, sizeof(cb));
+            ctx->Unmap(m_warpCB, 0);
+        }
+
+        float verts[] = {
+            0.f,        0.f,        -1.f, -1.f, 0.f,
+            (float)p.texW, 0.f,       1.f, -1.f, 0.f,
+            0.f,        (float)p.texH, -1.f,  1.f, 0.f,
+            (float)p.texW, (float)p.texH, 1.f, 1.f, 0.f,
+        };
+        UINT stride = 5 * sizeof(float);
+        if (!m_brushVB || m_brushVBCap < sizeof(verts)) {
+            SAFE_RELEASE(m_brushVB);
+            D3D11_BUFFER_DESC vbd = {};
+            vbd.Usage = D3D11_USAGE_DYNAMIC;
+            vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+            vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            vbd.ByteWidth = sizeof(verts);
+            g_dx11.device->CreateBuffer(&vbd, nullptr, &m_brushVB);
+            m_brushVBCap = sizeof(verts);
+        }
+        D3D11_MAPPED_SUBRESOURCE vmp = {};
+        if (SUCCEEDED(ctx->Map(m_brushVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &vmp)))
+            memcpy(vmp.pData, verts, sizeof(verts));
+        ctx->Unmap(m_brushVB, 0);
+
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)p.texW; vp.Height = (float)p.texH;
+        vp.MaxDepth = 1.0f;
+        ctx->RSSetViewports(1, &vp);
+        if (!m_brushRS) { endPaintTarget(); return false; } // scissor-enabled RS
+
+        ID3D11ShaderResourceView *srvs[2] = { itS->second.srv, itC->second.srv };
+        ctx->PSSetShader(m_warpPS, nullptr, 0);
+        ctx->PSSetConstantBuffers(0, 1, &m_warpCB);
+        ctx->PSSetShaderResources(0, 2, srvs);
+        ctx->PSSetSamplers(0, 1, &m_samplerState);
+        ctx->VSSetShader(m_brushVS, nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, &m_warpCB);
+        ctx->IASetInputLayout(m_brushIL);
+        UINT off = 0;
+        ctx->IASetVertexBuffers(0, 1, &m_brushVB, &stride, &off);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF); // 覆盖写, 无blend
+        ctx->RSSetState(m_brushRS);
+        // 变形区域scissor(图层本地): 排除残留scissor状态影响, 只跑bbox
+        if (p.sw > 0 && p.sh > 0)
+            setScissorRect(std::max(0, p.sx), std::max(0, p.sy),
+                           std::min(p.sw, p.texW - std::max(0, p.sx)),
+                           std::min(p.sh, p.texH - std::max(0, p.sy)));
+        ctx->Draw(4, 0);
+        setScissorRect(0, 0, 0, 0); // 关闭, 防残留吞后续draw
+
+        ID3D11ShaderResourceView *nullSRV[2] = { nullptr, nullptr };
+        ctx->PSSetShaderResources(0, 2, nullSRV);
+        endPaintTarget();
+        return true;
+    }
+
     void readbackTexture(TexHandle tex, uint8_t* out, int offsetX, int offsetY, int subW, int subH) override {
         auto it = g_dx11Textures.find(tex);
         if (it == g_dx11Textures.end() || !it->second.tex) return;
@@ -2059,6 +2179,9 @@ private:
     ID3D11BlendState* m_gradBlend[16] = {};          // (#2678渐变) 预乘src-over
     ID3D11RasterizerState* m_brushRS = nullptr;
     ID3D11RasterizerState* m_brushRSNoScissor = nullptr;
+    // (#2735任务4) 线框像素变形: 独立PS+大CB(锚点/多边形数组), VS/IL复用brush族
+    ID3D11PixelShader* m_warpPS = nullptr;
+    ID3D11Buffer* m_warpCB = nullptr;
     ID3D11RenderTargetView* m_savedRTV = nullptr;
     ID3D11DepthStencilView* m_savedDSV = nullptr;
     D3D11_VIEWPORT m_savedViewport = {};
@@ -2305,6 +2428,19 @@ public:
             }
         }
 
+        // ---- 4.5 warp 族 (#2735任务4: 线框像素变形PS; VS/IL复用brush族blob) ----
+        if (b.brVsB && b.warpPsB) {
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                    b.warpPsB->GetBufferPointer(), b.warpPsB->GetBufferSize(), nullptr, &ps)) && ps) {
+                SAFE_RELEASE(m_warpPS);
+                m_warpPS = ps;
+            } else {
+                if (ps) ps->Release();
+                dbgPrint("[DX11] 热重载: warp 族对象创建失败, 保留旧族\n");
+            }
+        }
+
         // ---- 5. adjust 族 (调光调色; VS/PS/IL) + blur PS 独立换装 ----
         if (b.adjVsB && b.adjPsB) {
             ID3D11VertexShader* vs = nullptr;
@@ -2492,6 +2628,7 @@ void Dx11RenderShaderBuild::release() {
     if (resizeB) resizeB->Release();
     if (beSmoothB) beSmoothB->Release();
     if (beAdjustB) beAdjustB->Release();
+    if (warpPsB) warpPsB->Release();
     *this = Dx11RenderShaderBuild{};
 }
 
@@ -2518,6 +2655,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/resize_ps.hlsl",         "ps_5_0", &b.resizeB},
         {"hlsl/render/beauty_smooth_ps.hlsl",  "ps_5_0", &b.beSmoothB},
         {"hlsl/render/beauty_adjust_ps.hlsl",  "ps_5_0", &b.beAdjustB},
+        {"hlsl/render/warp_ps.hlsl",           "ps_5_0", &b.warpPsB},
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
@@ -3148,6 +3286,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/resize_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/beauty_smooth_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/beauty_adjust_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/warp_ps.hlsl", "ps_5_0", "render"},
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
         {"hlsl/backend/capture_compose_vs.hlsl", "vs_5_0", "dx11-capture"},
