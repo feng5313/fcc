@@ -29,6 +29,7 @@
 // 只读打开（写功能禁用，docs/pay.md §4.7）。
 // ============================================================================
 #include <cstdint>
+#include <memory>   // shared_ptr: 图层缓存句柄(#2746, 渲染侧零拷贝读取)
 #include <string>
 #include <vector>
 
@@ -109,6 +110,7 @@ struct FcpLayerInfo {
     std::string name;
     std::string fccType;      // normal|mask|curve|curve-text
     std::string curves;       // 序列化锚点（curve图层）
+    std::string adjustStr;    // 序列化调色参数（调光调色/滤镜/美颜, 需求#2746: 图层数据持久化）
     float opacity = 1.f;
     bool visible = true;
     bool locked = false;
@@ -185,8 +187,60 @@ bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc);
 // ============================================================================
 // FCP 合成（看图/缩略图/封面用）：所有可见图层 alpha 合成到画布
 // 输出 canvasW*canvasH*4 RGBA（透明初始化）
+// 不做调色效果计算：fcc_adjust只是参数数值，起效由GPU渲染侧完成(#2746)
 // ============================================================================
 bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA);
+
+// ============================================================================
+// 图层调色参数数值 (调光调色/滤镜/美颜; fcc_adjust "k=v,k=v" 解析结果)
+// 纯数据载体 — 效果一律由GPU shader实现，本模块不做像素计算
+// ============================================================================
+struct FcpAdjustVals {
+    // 调光调色
+    float he=0,hh=0,hs=0,bb=0,bc=0,sh=0,ss=0,sl=0,lb=0,lw=255,lg=1,ct=0,ci=0;
+    // 滤镜
+    float br=0,sa=0,na=0,va=0,vs=1,fa=0,vk=0,sd=0;
+    // 美颜
+    float ys=0,yw=0,yr=0,yp=0,ye=0;
+    bool any() const {
+        return he||hh||hs||bb||bc||sh||ss||sl||lb||lw!=255||lg!=1||ct||ci||
+               br||sa||na||va||vs!=1||fa||vk||ys||yw||yr||yp||ye;
+    }
+};
+
+// fcc_adjust字符串 → 参数数值 (键表与editor::encodeAdjustAttr一致)
+FcpAdjustVals parseAdjustStr(const std::string& s);
+
+// ============================================================================
+// 解码侧图层缓存 (#2746): 解码线程(无GPU)解析FCP时登记各层原始像素+参数数值,
+// 供主线程渲染逐层GPU起效。按路径LRU(限总字节), 无参数时fp=0(调用方直通原纹理)
+// ============================================================================
+struct FcpLayerRaw {
+    int w = 0, h = 0;
+    int offX = 0, offY = 0;
+    float opacity = 1.f;
+    bool visible = true;
+    std::string fccType;        // normal|mask|curve|curve-text
+    bool isAnimationFrame = false;
+    std::vector<uint8_t> rgba;  // 原始像素(未应用效果)
+    FcpAdjustVals adj;          // 未应用的调色参数数值
+};
+
+struct FcpLayerSet {
+    int canvasW = 0, canvasH = 0;
+    uint64_t fp = 0;                        // 参数指纹(0=全默认, 无需GPU起效)
+    std::vector<FcpLayerRaw> layers;        // bottom-up 序(同FcpDocument)
+};
+
+// 登记解码结果 (解码线程调用; 图层像素移入缓存, doc此后像素字段不再可用)
+void cacheFcpLayers(const std::string& path, FcpDocument& doc);
+// 直接登记图层状态 (#2746: "应用"/保存后同步, 使看图起效与当前数据一致不重复叠加)
+void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
+                       std::vector<FcpLayerRaw> layers);
+// 丢弃缓存条目 (文件被外部改写等: 下次解码重新登记)
+void invalidateFcpLayerCache(const std::string& path);
+// 读取缓存 (渲染主线程调用; shared_ptr零拷贝)
+bool getCachedFcpLayers(const std::string& path, std::shared_ptr<const FcpLayerSet>& out);
 
 // ============================================================================
 // FCP 保存

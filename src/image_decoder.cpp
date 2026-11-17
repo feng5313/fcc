@@ -1358,6 +1358,9 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
             if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true)) {
                 std::vector<uint8_t> composited;
                 if (fcp::compositeFcp(doc, composited)) {
+                    // 图层原始像素+未应用调色参数数值登记(#2746):
+                    // 看图侧渲染主线程用它们走GPU shader逐层起效(合成不做效果计算)
+                    fcp::cacheFcpLayers(path, doc);
                     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
                     result.w = doc.canvasW; result.h = doc.canvasH;
                     result.origW = doc.canvasW; result.origH = doc.canvasH;

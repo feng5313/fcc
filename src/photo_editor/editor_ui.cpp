@@ -2224,6 +2224,7 @@ static render::TexHandle bakeSrcTex(Layer* l) {
 void editorBakeFilters(){
     auto&ctx=editorCtx();
     auto targets=ctx.collectPaintTargets();
+    if(targets.empty()){ g_viewer.showToast(_("请先选中像素图层")); return; }
     bool any=false;
     for(Layer*bg:targets){
         if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
@@ -2233,7 +2234,7 @@ void editorBakeFilters(){
         bool hasFx=hasBlur||a.sharpen_amount>0.001f||a.noise_amount>0.001f||
             a.vignette_amount>0.001f||a.film_amount>0.001f||a.vintage_amount>0.001f;
         if(!hasFx) continue;   // 该层无滤镜变更: 跳过
-        if(!ensureAdjTemps(w,h)) return;
+        if(!ensureAdjTemps(w,h)){ g_viewer.showToast(_("滤镜应用失败: GPU资源不足")); return; }
         render::TexHandle src=bakeSrcTex(bg);
         if(hasBlur){
             render::g_backend->applyBlurPass(src,s_adjTempTexB,w,h,a.blur_radius,0);
@@ -2258,6 +2259,7 @@ void editorBakeFilters(){
         any=true;
     }
     if(!any) return;
+    ctx.adjustData=targets[0]->adjust;   // UI镜像刷新(该类参数已清, 另两类保留)
     ctx.markDirty();
     pushHistorySnapshot();
     g_viewer.needsUpdate=true;
@@ -2268,6 +2270,7 @@ void editorBakeFilters(){
 void editorBakeTone(){
     auto&ctx=editorCtx();
     auto targets=ctx.collectPaintTargets();
+    if(targets.empty()){ g_viewer.showToast(_("请先选中像素图层")); return; }
     bool any=false;
     for(Layer*bg:targets){
         if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
@@ -2279,7 +2282,7 @@ void editorBakeTone(){
             a.levels_black!=0||a.levels_white!=255||a.levels_gamma!=1.0f||
             a.cb_temp!=0||a.cb_tint!=0;
         if(!hasTone) continue;
-        if(!ensureAdjTemps(w,h)) return;
+        if(!ensureAdjTemps(w,h)){ g_viewer.showToast(_("调光调色应用失败: GPU资源不足")); return; }
         render::TexHandle src=bakeSrcTex(bg);
         render::Backend::AdjustParams ap={};
         ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
@@ -2301,6 +2304,7 @@ void editorBakeTone(){
         any=true;
     }
     if(!any) return;
+    ctx.adjustData=targets[0]->adjust;   // UI镜像刷新(该类参数已清, 另两类保留)
     ctx.markDirty();
     pushHistorySnapshot();
     g_viewer.needsUpdate=true;
@@ -2311,6 +2315,7 @@ void editorBakeTone(){
 void editorBakeBeauty(){
     auto&ctx=editorCtx();
     auto targets=ctx.collectPaintTargets();
+    if(targets.empty()){ g_viewer.showToast(_("请先选中像素图层")); return; }
     bool any=false;
     for(Layer*bg:targets){
         if(!render::g_backend||bg->w<=0||bg->h<=0) continue;
@@ -2319,7 +2324,7 @@ void editorBakeBeauty(){
         bool hasFx=a.beauty_smooth>0.001f||a.beauty_whiten>0.001f||
             a.beauty_redden>0.001f||a.beauty_sharpen>0.001f||a.beauty_eye_brighten>0.001f;
         if(!hasFx) continue;
-        if(!ensureAdjTemps(w,h)) return;
+        if(!ensureAdjTemps(w,h)){ g_viewer.showToast(_("美颜应用失败: GPU资源不足")); return; }
         render::TexHandle src=bakeSrcTex(bg);
         if(a.beauty_smooth>0.001f){
             render::g_backend->applyBeautySmooth(src,s_adjTempTexB,w,h,a.beauty_smooth);
@@ -2343,6 +2348,7 @@ void editorBakeBeauty(){
         any=true;
     }
     if(!any) return;
+    ctx.adjustData=targets[0]->adjust;   // UI镜像刷新(该类参数已清, 另两类保留)
     ctx.markDirty();
     pushHistorySnapshot();
     g_viewer.needsUpdate=true;
@@ -2818,6 +2824,9 @@ static void renderInlinePanels(){
                     tl->adjust=ctx.adjustData;
                     tl->adjust.hasData=!ctx.adjustData.isDefault();
                 }
+                // 参数变更(未烘焙到像素)也是未保存修改: 持久化在图层数据,
+                // 置dirty→退出提示保存, 随图层元数据(fcc_adjust)落盘
+                ctx.markDirty();
                 s_adjUITouched=true;
             };
             renderToneSection(ctx.adjustData,applyAdj);
@@ -6478,6 +6487,9 @@ void editorSyncGpuPixels(){
     for(auto&layer:ctx.layers){
         Layer*bg=layer.get();
         if(!bg||bg->w<=0||bg->h<=0) continue;
+        // 参数未应用(#2746语义): pixels保持原始像素, 调色效果只存在于GPU预览纹理与
+        // 图层数据fcc_adjust — 回读会把效果烘进pixels, 保存后与参数重复起效
+        if(!bg->adjust.isDefault()) continue;
         auto it=s_adjStates.find(bg);
         if(it==s_adjStates.end()||!it->second.gpuDirty) continue;
         if(bg->pixels.empty()) continue;   // 底图GPU画布补齐在飞期: 无CPU像素可同步

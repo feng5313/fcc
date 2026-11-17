@@ -368,7 +368,7 @@ std::vector<Layer*> EditorContext::collectSelectedPixelLayers() {
 // buildRangeMaskRT生成(maskUnionPass MAX累积进R8画布空间RT, 变换感知
 // 完整仿射), CPU全画布union/min循环已删除。
 
-// ══════ 调色参数随图层元数据持久化 (需求#2734-6: fcc_adjust属性) ══════
+// ══════ 调色参数序列化 (需求#2746: 图层数据fcc_adjust属性) ══════
 // 紧凑序列化: "k=v,k=v" 只写非默认字段; 空串=默认
 static std::string encodeAdjustAttr(const EditorAdjustData& a) {
     char buf[64];
@@ -1483,7 +1483,8 @@ void editorAutoBackup() {
         backupDir = d;
     }
     std::string backupPath = backupDir + "/" + baseName + ".backup.png";
-    ctx.backupDirty = false;
+    // 备份≠保存到目标文件: backupDirty(未保存修改标志)保持不动,
+    // 仅记录时间/进度(需求#2746: 参数修改放置>30s后退出也必须提示保存)
     ctx.lastBackupTime = now;
 
     // (#2678) 备份全链异步化 — 旧路径主线程compositeLayers(compositeLayers内
@@ -2015,7 +2016,7 @@ bool ensureEditorInitialized() {
                         bool layerLocked = false;
                         bool hasLockAttr = layerTag.find("fcc_locked=") != std::string::npos;
                         if (hasLockAttr && layerTag.find("fcc_locked=\"1\"") != std::string::npos) layerLocked = true;
-                        // 提取fcc_adjust (调色参数, 需求#2734-6: 持久化为图层数据)
+                        // 提取fcc_adjust (调色参数, 需求#2746: 图层数据持久化)
                         std::string layerAdjustStr;
                         {
                             auto adjPos = layerTag.find("fcc_adjust=\"");
@@ -2240,7 +2241,7 @@ bool ensureEditorInitialized() {
                                         l->opacity = opacity;
                                         l->visible = visible;
                                         l->locked = layerLocked;
-                                        decodeAdjustAttr(layerAdjustStr, l->adjust);
+                                        decodeAdjustAttr(layerAdjustStr, l->adjust);   // 调色参数还原 (需求#2746)
                                         // 动画帧属性(单独编码回退路径)
                                         if (layerIsAnimFrame) {
                                             l->isAnimationFrame = true;
@@ -3165,6 +3166,9 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
         if (l->pixels.size() >= (size_t)l->w * l->h * 4)
             out.rgba = l->pixels;
     }
+    // 调色参数随图层数据持久化(需求#2746): 未应用的参数写入fcc_adjust,
+    // 加载/渲染识别并起效; "应用"按钮才把参数转化为像素直接变化
+    out.adjustStr = encodeAdjustAttr(l->adjust);
     // 曲线锚点序列化 (与ORA相同格式)
     if (l->isCurveLayer && !l->curveAnchors.empty()) {
         std::string cd;
@@ -3183,6 +3187,26 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
         }
         out.curves = cd;
     }
+}
+
+
+// (#2746) .fcc图层缓存同步: 按写入文件的图层状态(像素 + fcc_adjust参数数值)登记缓存。
+// 看图侧GPU起效以此重算 — "应用"后像素已含效果且参数已清, 不再按旧参数重复叠加一次
+static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvasW, int canvasH,
+                                             const std::vector<fcp::FcpLayerInfo>& infos) {
+    std::vector<fcp::FcpLayerRaw> raws;
+    raws.reserve(infos.size());
+    for (const auto& info : infos) {
+        fcp::FcpLayerRaw r;
+        r.w = info.w; r.h = info.h;
+        r.offX = info.offX; r.offY = info.offY;
+        r.opacity = info.opacity; r.visible = info.visible;
+        r.fccType = info.fccType; r.isAnimationFrame = info.isAnimationFrame;
+        if (info.rgba.size() >= (size_t)info.w * info.h * 4) r.rgba = info.rgba;
+        r.adj = fcp::parseAdjustStr(info.adjustStr);
+        raws.push_back(std::move(r));
+    }
+    fcp::cacheFcpLayersRaw(path, canvasW, canvasH, std::move(raws));
 }
 
 // 收集FCC元数据: .fcc.json sidecar 内容（若存在）
@@ -3246,7 +3270,10 @@ static bool editorSaveFcp(const std::string& path) {
                               ctx.metadataItems,   // 用户元数据条目(文本/二进制/音频)
                               ctx.frameQuality))   // 动画帧序列质量
         return false;
-    return writeZipFile(path, entries);
+    bool ok = writeZipFile(path, entries);
+    // (#2746) 写入成功即同步看图侧图层起效数据(像素+参数数值), 防旧参数重复叠加
+    if (ok) editorSyncFcpLayerCacheFromInfos(path, ctx.canvasW, ctx.canvasH, fl);
+    return ok;
 }
 
 // 保存为OpenRaster(.ora)多层格式
@@ -3295,7 +3322,7 @@ static bool editorSaveOpenRaster(const std::string& path) {
         stackXml += " fcc_type=\"" + layerType + "\"";
         if (!l->visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l->locked ? "1" : "0") + "\"";
-        // 调色参数随图层元数据持久化 (需求#2734-6)
+        // 调色参数随图层元数据持久化 (需求#2746)
         {
             std::string adjStr = encodeAdjustAttr(l->adjust);
             if (!adjStr.empty()) stackXml += " fcc_adjust=\"" + adjStr + "\"";
@@ -4007,6 +4034,9 @@ void editorSaveToPathAsync(const std::string& path) {
                                               }, &c, &snapAnim, snapMetaItems, snapFrameQ);
             bool ok = built && writeZipFile(threadPath, entries);
             if (ok) {
+                // (#2746) 同步看图侧图层起效数据(像素+参数数值) — 应用后像素已含效果、
+                // 参数已清, 看图不再按旧参数重复叠加一次效果
+                editorSyncFcpLayerCacheFromInfos(threadPath, snapW, snapH, fl);
                 // 先清脏标志(在done置位前, 主线程见done=true时状态已一致)
                 g_ctx.backupDirty = false;
                 g_ctx.compositeDirty = true;
@@ -4036,7 +4066,7 @@ void editorSaveToPathAsync(const std::string& path) {
         int offsetX, offsetY;
         int w, h;
         std::string curveData; // 序列化的曲线锚点
-        std::string adjustStr; // 序列化的调色参数 (需求#2734-6)
+        std::string adjustStr; // 序列化的调色参数 (需求#2746: 图层数据持久化)
     };
     std::vector<LayerSnapshot> layerSnapshots;
     for (size_t i = 0; i < ctx.layers.size(); i++) {
@@ -4060,7 +4090,7 @@ void editorSaveToPathAsync(const std::string& path) {
         ls.name = l->name;
         ls.visible = l->visible;
         ls.locked = l->locked;
-        ls.adjustStr = encodeAdjustAttr(l->adjust);   // 调色参数随图层元数据 (需求#2734-6)
+        ls.adjustStr = encodeAdjustAttr(l->adjust);   // 调色参数随图层元数据 (需求#2746)
         ls.opacity = l->opacity;
         ls.offsetX = (int)l->offsetX; ls.offsetY = (int)l->offsetY;
         ls.w = l->w; ls.h = l->h;

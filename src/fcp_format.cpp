@@ -26,6 +26,8 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <unordered_map>    // 图层缓存(#2746): path → 原始像素+参数数值
+#include <memory>           // shared_ptr缓存句柄(渲染侧零拷贝读取)
 #include <filesystem>
 
 #ifdef _WIN32
@@ -682,6 +684,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.name = extractAttr(tag, "name");
         info.fccType = extractAttr(tag, "fcc_type");
         info.curves = extractAttr(tag, "fcc_curves");
+        info.adjustStr = extractAttr(tag, "fcc_adjust");
         {
             auto op = extractAttr(tag, "opacity");
             if (!op.empty()) info.opacity = (float)std::atof(op.c_str());
@@ -979,6 +982,145 @@ bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc) {
     return parseOraOrFcp(bytes.data(), bytes.size(), outDoc);
 }
 
+// fcc_adjust "k=v,k=v" → 参数数值 (键表与editor::encodeAdjustAttr一致)
+FcpAdjustVals parseAdjustStr(const std::string& s) {
+    FcpAdjustVals v;
+    size_t pos = 0;
+    while (pos < s.size()) {
+        size_t eq = s.find('=', pos);
+        if (eq == std::string::npos) break;
+        std::string k = s.substr(pos, eq - pos);
+        size_t comma = s.find(',', eq);
+        float f = (float)std::atof(s.substr(eq + 1,
+            (comma == std::string::npos ? s.size() : comma) - eq - 1).c_str());
+        if      (k == "he") v.he = f;
+        else if (k == "hh") v.hh = f;
+        else if (k == "hs") v.hs = f;
+        else if (k == "bb") v.bb = f;
+        else if (k == "bc") v.bc = f;
+        else if (k == "sh") v.sh = f;
+        else if (k == "ss") v.ss = f;
+        else if (k == "sl") v.sl = f;
+        else if (k == "lb") v.lb = f;
+        else if (k == "lw") v.lw = f;
+        else if (k == "lg") v.lg = f;
+        else if (k == "ct") v.ct = f;
+        else if (k == "ci") v.ci = f;
+        else if (k == "br") v.br = f;
+        else if (k == "sa") v.sa = f;
+        else if (k == "na") v.na = f;
+        else if (k == "va") v.va = f;
+        else if (k == "vs") v.vs = f;
+        else if (k == "fa") v.fa = f;
+        else if (k == "vk") v.vk = f;
+        else if (k == "sd") v.sd = f;
+        else if (k == "ys") v.ys = f;
+        else if (k == "yw") v.yw = f;
+        else if (k == "yr") v.yr = f;
+        else if (k == "yp") v.yp = f;
+        else if (k == "ye") v.ye = f;
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return v;
+}
+// ============================================================================
+// 解码侧图层缓存 (#2746): 原始像素 + 未应用调色参数数值 → 主线程GPU逐层起效
+// 解码线程写(无GL), 渲染线程读(shared_ptr零拷贝); LRU按总字节上限淘汰
+// ============================================================================
+namespace {
+struct FcpCacheEntry {
+    std::shared_ptr<FcpLayerSet> set;
+    size_t bytes = 0;
+    uint64_t seq = 0;
+};
+std::mutex s_fcpCacheMu;
+std::unordered_map<std::string, FcpCacheEntry> s_fcpCache;
+uint64_t s_fcpCacheSeq = 0;
+size_t s_fcpCacheBytes = 0;
+constexpr size_t kFcpCacheCapBytes = 96ull * 1024 * 1024;
+
+// 参数数值签名(FcpAdjustVals仅float字段) — 变化即重算GPU合成
+static uint64_t adjFingerprint(const FcpAdjustVals& a) {
+    uint64_t h = 1469598205ull;
+    const float* p = reinterpret_cast<const float*>(&a);
+    for (size_t i = 0; i < sizeof(FcpAdjustVals) / sizeof(float); i++) {
+        uint32_t bits;
+        std::memcpy(&bits, &p[i], 4);
+        h ^= bits;
+        h *= 109951162777ull;
+    }
+    return h;
+}
+}
+
+void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
+                       std::vector<FcpLayerRaw> layers) {
+    auto set = std::make_shared<FcpLayerSet>();
+    set->canvasW = canvasW;
+    set->canvasH = canvasH;
+    uint64_t fp = 0;
+    size_t bytes = 0;
+    for (const auto& r : layers) {
+        bytes += r.rgba.size();
+        if (r.adj.any()) {
+            fp ^= adjFingerprint(r.adj)
+                ^ (uint64_t)(r.offX * 131071 + r.offY * 7919)
+                ^ (uint64_t)(r.opacity * 255.f) * 104729ull;
+        }
+    }
+    set->fp = fp;
+    set->layers = std::move(layers);
+    std::lock_guard<std::mutex> lk(s_fcpCacheMu);
+    auto it = s_fcpCache.find(path);
+    if (it != s_fcpCache.end()) s_fcpCacheBytes -= it->second.bytes;
+    FcpCacheEntry e;
+    e.set = std::move(set);
+    e.bytes = bytes;
+    e.seq = ++s_fcpCacheSeq;
+    s_fcpCacheBytes += bytes;
+    s_fcpCache[path] = std::move(e);
+    while (s_fcpCacheBytes > kFcpCacheCapBytes && s_fcpCache.size() > 1) {
+        auto oldest = s_fcpCache.begin();
+        for (auto kv = s_fcpCache.begin(); kv != s_fcpCache.end(); ++kv)
+            if (kv->second.seq < oldest->second.seq) oldest = kv;
+        s_fcpCacheBytes -= oldest->second.bytes;
+        s_fcpCache.erase(oldest);
+    }
+}
+
+void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
+    std::vector<FcpLayerRaw> raws;
+    raws.reserve(doc.layers.size());
+    for (auto& l : doc.layers) {
+        FcpLayerRaw r;
+        r.w = l.w; r.h = l.h; r.offX = l.offX; r.offY = l.offY;
+        r.opacity = l.opacity; r.visible = l.visible;
+        r.fccType = l.fccType; r.isAnimationFrame = l.isAnimationFrame;
+        r.rgba = std::move(l.rgba);   // 原始像素移入缓存(未应用效果)
+        r.adj = parseAdjustStr(l.adjustStr);
+        raws.push_back(std::move(r));
+    }
+    cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws));
+}
+
+void invalidateFcpLayerCache(const std::string& path) {
+    std::lock_guard<std::mutex> lk(s_fcpCacheMu);
+    auto it = s_fcpCache.find(path);
+    if (it == s_fcpCache.end()) return;
+    s_fcpCacheBytes -= it->second.bytes;
+    s_fcpCache.erase(it);
+}
+
+bool getCachedFcpLayers(const std::string& path, std::shared_ptr<const FcpLayerSet>& out) {
+    std::lock_guard<std::mutex> lk(s_fcpCacheMu);
+    auto it = s_fcpCache.find(path);
+    if (it == s_fcpCache.end()) return false;
+    it->second.seq = ++s_fcpCacheSeq;   // 命中刷新LRU序
+    out = it->second.set;
+    return true;
+}
+
 // ============================================================================
 // FCP 合成（normal层 alpha over; mask/curve层不参与输出像素）
 // 与 image_decoder.cpp ora 合成语义一致
@@ -1009,6 +1151,8 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA) {
         }
 
         // normal: alpha over (非预乘, 与 image_decoder.cpp ora 合成一致)
+        // 合成不做调色效果计算(需求#2746): fcc_adjust只是图层参数数据,
+        // 起效由GPU渲染侧完成; 像素变化只在点击"应用"时发生
         const uint8_t* src = layer.rgba.data();
         int ox = layer.offX, oy = layer.offY;
         int sx = std::max(0, -ox), ex = std::min(layer.w, cw - ox);
@@ -1175,6 +1319,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (!l.visible) tag += " visibility=\"hidden\"";
                 tag += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
                 if (!l.curves.empty()) tag += " fcc_curves=\"" + l.curves + "\"";
+                if (!l.adjustStr.empty()) tag += " fcc_adjust=\"" + l.adjustStr + "\"";
                 char tbuf[96];
                 snprintf(tbuf, sizeof(tbuf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n",
                          l.opacity, l.offX, l.offY);
@@ -1230,6 +1375,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (!l.visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
+        if (!l.adjustStr.empty()) stackXml += " fcc_adjust=\"" + l.adjustStr + "\"";
         if (l.isAnimationFrame) {
             // 序列打包失败回退单独编码的动画帧: 保留帧属性
             char fbuf[160];

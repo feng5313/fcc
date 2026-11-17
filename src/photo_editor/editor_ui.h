@@ -26,15 +26,11 @@ void editorFlipCanvasH();     // 水平翻转(左右镜像)
 //       -1=硬失败(GPU资源/纹理尺寸超限)
 int editorApplyCanvasResize(int nw, int nh, bool scaleOriginal,
                             int anchorCol, int anchorRow);
-// 滤镜"应用"按钮同款功能: 当前滤镜效果GPU烘焙到0号层像素, 滤镜恢复默认并持久化
-// (调光调色/美颜参数不动; 无滤镜变更时no-op)
-void editorBakeFilters();
-// 调光调色"应用"按钮: 当前调光调色效果GPU烘焙到0号层像素, 调光调色恢复默认并持久化
-// (滤镜/美颜参数不动; 无调光调色变更时no-op)
-void editorBakeTone();
-// 美颜"应用"按钮: 当前美颜效果GPU烘焙到0号层像素, 美颜恢复默认并持久化
-// (调光调色/滤镜参数不动; 无美颜变更时no-op)
-void editorBakeBeauty();
+// 三类效果的"应用"按钮各自独立 (#2746): 选中未锁定像素图层的对应效果GPU烘焙到
+// 该图层自身像素+相应参数恢复默认+置dirty; 另两类参数保持不动, 无该类变更时no-op
+void editorBakeFilters();   // 滤镜应用
+void editorBakeTone();      // 调光调色应用
+void editorBakeBeauty();    // 美颜应用
 // 滤镜分类渲染 (编辑器工具面板与图片参数面板共用, 复用同一份控件代码):
 // adj=目标数据(直接修改); onAdjust=任意滤镜值变化回调(编辑器:重置GPU调色比对
 // 缓存; 图片参数面板:写实时槽+防抖落盘); showApply=显示底部"应用"烘焙按钮

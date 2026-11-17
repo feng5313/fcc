@@ -179,6 +179,24 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["isTextMask"] = l.isTextMask;
     j["inverted"] = l.inverted;
     j["locked"] = l.locked;
+    // 调色参数=图层数据(需求#2746): 仅非默认时输出, 便于RPC核对持久化/应用结果
+    if (!l.adjust.isDefault()) {
+        const auto& a = l.adjust;
+        j["adjust"] = json{{"exposure", a.hdr_exposure}, {"highlight", a.hdr_highlight},
+                           {"shadow", a.hdr_shadow}, {"brightness", a.bc_brightness},
+                           {"contrast", a.bc_contrast}, {"hue", a.hsl_hue},
+                           {"saturation", a.hsl_saturation}, {"lightness", a.hsl_lightness},
+                           {"levels_black", a.levels_black}, {"levels_white", a.levels_white},
+                           {"levels_gamma", a.levels_gamma}, {"temperature", a.cb_temp},
+                           {"tint", a.cb_tint}, {"blur", a.blur_radius},
+                           {"sharpen", a.sharpen_amount}, {"noise", a.noise_amount},
+                           {"vignette", a.vignette_amount}, {"vignette_size", a.vignette_size},
+                           {"film", a.film_amount}, {"vintage", a.vintage_amount},
+                           {"scratch_seed", a.scratch_seed}, {"beauty_smooth", a.beauty_smooth},
+                           {"beauty_whiten", a.beauty_whiten}, {"beauty_redden", a.beauty_redden},
+                           {"beauty_sharpen", a.beauty_sharpen},
+                           {"beauty_eye_brighten", a.beauty_eye_brighten}};
+    }
     return j;
 }
 
@@ -1275,7 +1293,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (!editor::isEditorActive())
                     return json{{"error", "adjust: editor not active"}};
                 auto& ctx = editor::editorCtx();
-                auto& a = ctx.adjustData;
+                // 参数真源=图层数据(需求#2746): 以首个选中未锁定像素层的adjust为基准
+                auto targets = ctx.collectPaintTargets();
+                editor::EditorAdjustData a = (!targets.empty()) ? targets[0]->adjust : ctx.adjustData;
                 int set = 0;
                 auto f = [&](const char* key, float& dst) {
                     if (args.contains(key) && args[key].is_number()) {
@@ -1314,14 +1334,15 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     set = -1;
                 }
                 a.hasData = !a.isDefault();
-                // 需求#2734-6: 参数写入选中的所有未锁定像素图层(不再持久化到fcc.json)
-                auto targets = ctx.collectPaintTargets();
+                // 需求#2734-6/#2746: 参数写入选中的所有未锁定像素图层(图层数据=真源)
                 for (auto* tl : targets) {
                     tl->adjust = a;
                     tl->adjust.hasData = !a.isDefault();
                 }
+                ctx.adjustData = a;   // UI镜像同步(避免bake后陈旧)
                 if (set != 0) {
                     ctx.compositeDirty = true;
+                    ctx.markDirty();   // 参数变更(未烘焙)=未保存修改(需求#2746)
                     g_viewer.needsUpdate = true;
                     if (!targets.empty()) editor::pushHistorySnapshot();
                 }
@@ -1531,7 +1552,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
 
-    // ---- bake_filters: 滤镜效果烘焙到0号层像素+滤镜恢复默认 (滤镜面板"应用"按钮同款) ----
+    // ---- bake_filters: 滤镜效果烘焙到选中未锁定像素图层各自像素+滤镜恢复默认 (滤镜面板"应用"按钮同款) ----
     if (!strcmp(op, "bake_filters")) {
         json r = mainThreadSync<json>(
             [] {
@@ -1554,7 +1575,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
 
-    // ---- bake_tone: 调光调色效果烘焙到0号层像素+调光调色恢复默认
+    // ---- bake_tone: 调光调色效果烘焙到选中未锁定像素图层各自像素+调光调色恢复默认
     //      (调光调色面板"应用"按钮同款, 滤镜/美颜参数不动) ----
     if (!strcmp(op, "bake_tone")) {
         json r = mainThreadSync<json>(
@@ -1581,7 +1602,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
 
-    // ---- bake_beauty: 美颜效果烘焙到0号层像素+美颜恢复默认
+    // ---- bake_beauty: 美颜效果烘焙到选中未锁定像素图层各自像素+美颜恢复默认
     //      (美颜面板"应用"按钮同款, 调光调色/滤镜参数不动) ----
     if (!strcmp(op, "bake_beauty")) {
         json r = mainThreadSync<json>(

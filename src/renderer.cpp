@@ -29,6 +29,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "ui_automation.h"  // 通用UI自动化: io事件注入pump+窗口快照(#2432)
 #include "fcc_version.h"
 #include "image_decoder.h"
+#include "fcp_format.h"   // (#2746) .fcc图层参数数值+解码侧图层缓存(看图侧GPU逐层起效)
 #include "image_ops.h"    // imageOpsStopFcpAudio (进编辑模式停止fcp音频)
 #include "keybind_system.h" // shortcutForAction(#12484 信息栏隐藏开关tooltip键位)
 
@@ -754,6 +755,104 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
 }
 
 // ============================================================================
+// (#2746) .fcc图层调色参数看图侧GPU合成: 逐层原始像素 → GPU blur/调色/美颜 pass
+// → alpha-over合成到outTex。与编辑模式同一shader链(纯GPU, 无CPU像素计算)
+// outTex进程级复用(尺寸变化重建); 调用方按path+参数指纹缓存重算时机
+// ============================================================================
+static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
+                                  render::TexHandle& outTex) {
+    auto* B = render::g_backend;
+    if (!B || rtW <= 0 || rtH <= 0 || g_mesh == render::INVALID_MESH) return false;
+    static render::TexHandle s_out = render::INVALID_TEX;
+    static int s_outW = 0, s_outH = 0;
+    static render::TexHandle s_tmpA = render::INVALID_TEX, s_tmpB = render::INVALID_TEX;
+    static int s_tmpW = 0, s_tmpH = 0;
+    if (s_out == render::INVALID_TEX || s_outW != rtW || s_outH != rtH) {
+        if (s_out != render::INVALID_TEX) B->destroyTexture(s_out);
+        s_out = B->createStagingTexture(rtW, rtH);
+        s_outW = rtW; s_outH = rtH;
+    }
+    if (s_out == render::INVALID_TEX) return false;
+    int maxW = 0, maxH = 0;
+    for (const auto& l : ls.layers) { if (l.w > maxW) maxW = l.w; if (l.h > maxH) maxH = l.h; }
+    if (maxW <= 0 || maxH <= 0) { outTex = s_out; return true; }
+    if (s_tmpA == render::INVALID_TEX || s_tmpB == render::INVALID_TEX ||
+        s_tmpW < maxW || s_tmpH < maxH) {
+        if (s_tmpA != render::INVALID_TEX) B->destroyTexture(s_tmpA);
+        if (s_tmpB != render::INVALID_TEX) B->destroyTexture(s_tmpB);
+        s_tmpA = B->createStagingTexture(maxW, maxH);
+        s_tmpB = B->createStagingTexture(maxW, maxH);
+        s_tmpW = maxW; s_tmpH = maxH;
+        if (s_tmpA == render::INVALID_TEX || s_tmpB == render::INVALID_TEX) return false;
+    }
+    // 显示纹理可能被降采样(maxDim), 图层按画布→显示比例映射
+    const float sx = ls.canvasW > 0 ? (float)rtW / (float)ls.canvasW : 1.f;
+    const float sy = ls.canvasH > 0 ? (float)rtH / (float)ls.canvasH : sx;
+    if (!B->beginPaintTarget(s_out)) return false;
+    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    B->setScissorRect(0, 0, 0, 0);
+    B->setDeformBuffer(nullptr, 0);
+    B->setBlendMode(0);   // Normal over(shader输出premul + ONE/INV_SRC_ALPHA)
+    B->setNearestFilter(sx == 1.f && sy == 1.f);   // 1:1点对点; 降采样时线性
+    bool animSeen = false;
+    for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
+        if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
+        if (l.fccType == "mask" || l.fccType == "curve" || l.fccType == "curve-text") continue;
+        if (l.isAnimationFrame) { if (animSeen) continue; animSeen = true; }  // 静态显示=首帧
+        if (l.rgba.size() < (size_t)l.w * l.h * 4) continue;
+        const auto& a = l.adj;
+        B->updateTextureSubData(s_tmpA, l.rgba.data(), 0, 0, l.w, l.h);
+        render::TexHandle src = s_tmpA;
+        if (a.any()) {
+            // 效果链顺序=编辑器editorPreRenderAdjust: blur → 调色 → 磨皮 → 美颜
+            if (a.br > 0.5f) {
+                B->applyBlurPass(src, s_tmpB, l.w, l.h, a.br, 0);
+                B->applyBlurPass(s_tmpB, s_tmpA, l.w, l.h, a.br, 1);
+                src = s_tmpA;
+            }
+            bool hasBeauty = a.ys > 0.001f || a.yw > 0.001f ||
+                             a.yr > 0.001f || a.ye > 0.001f;
+            render::Backend::AdjustParams ap = {};
+            ap.hdrExposure = a.he; ap.hdrHighlight = a.hh; ap.hdrShadow = a.hs;
+            ap.bcBrightness = a.bb; ap.bcContrast = a.bc;
+            ap.hslHue = a.sh; ap.hslSaturation = a.ss; ap.hslLightness = a.sl;
+            ap.levelsBlack = a.lb; ap.levelsWhite = a.lw; ap.levelsGamma = a.lg;
+            ap.cbTemp = a.ct; ap.cbTint = a.ci;
+            ap.sharpenAmount = a.sa; ap.noiseAmount = a.na;
+            ap.vignetteAmount = a.va; ap.vignetteSize = a.vs;
+            ap.filmAmount = a.fa; ap.vintageAmount = a.vk; ap.scratchSeed = a.sd;
+            ap.imgW = (float)l.w; ap.imgH = (float)l.h;
+            B->applyAdjustments(src, s_tmpB, l.w, l.h, ap);
+            src = s_tmpB;
+            if (hasBeauty) {
+                if (a.ys > 0.001f) {
+                    B->applyBeautySmooth(s_tmpB, s_tmpA, l.w, l.h, a.ys);
+                    src = s_tmpA;
+                }
+                render::Backend::BeautyParams bp = {};
+                bp.smooth = a.ys; bp.whiten = a.yw; bp.redden = a.yr;
+                bp.sharpen = a.yp; bp.eyeBrighten = a.ye;
+                bp.imgW = (float)l.w; bp.imgH = (float)l.h;
+                render::TexHandle bdst = (src == s_tmpA) ? s_tmpB : s_tmpA;
+                B->applyBeautyAdjust(src, bdst, l.w, l.h, bp);
+                src = bdst;
+            }
+        }
+        float lw = (float)l.w * sx, lh = (float)l.h * sy;
+        render::Mat4 mvp;
+        buildImageMVP_FBO(mvp, lw, lh, 1.0f, 0.0f,
+                          (float)l.offX * sx + lw * 0.5f - rtW * 0.5f,
+                          (float)l.offY * sy + lh * 0.5f - rtH * 0.5f,
+                          (float)rtW, (float)rtH, 0.0f);
+        B->renderMesh(g_mesh, src, mvp, l.opacity, 0, 0, 0);
+    }
+    B->setNearestFilter(false);
+    B->endPaintTarget();
+    outTex = s_out;
+    return true;
+}
+
+// ============================================================================
 // 3D 图像渲染
 // ============================================================================
 void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
@@ -853,17 +952,47 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         }
         s_adjLiveHitPrev = liveHit;
         const auto& imgPath = s_adjCachedPath;
+        int texW = 0, texH = 0;
+        render::g_backend->getTextureSize(tex, texW, texH);
+
+        // (#2746) .fcc图层调色参数起效: 图层里的未应用参数数值走GPU shader逐层合成
+        // (与编辑模式同一管线, 纯GPU无CPU像素计算) — 按path+参数指纹缓存, 变化才重算
+        {
+            std::shared_ptr<const fcp::FcpLayerSet> fls;
+            if (fcp::getCachedFcpLayers(imgPath, fls)) {
+                static render::TexHandle s_fcpCompTex = render::INVALID_TEX;
+                static int s_fcpCompW = 0, s_fcpCompH = 0;
+                static std::string s_fcpCompPath;
+                static uint64_t s_fcpCompFp = 0;
+                if (fls->fp != 0 && texW > 0 && texH > 0) {
+                    if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
+                        s_fcpCompH != texH || s_fcpCompPath != imgPath || s_fcpCompFp != fls->fp) {
+                        if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
+                            s_fcpCompW = texW; s_fcpCompH = texH;
+                            s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp;
+                            dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu\n",
+                                     texW, texH, fls->layers.size(), (unsigned long long)fls->fp);
+                        }
+                    }
+                    if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
+                        s_fcpCompFp == fls->fp) renderTex = s_fcpCompTex;
+                } else if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath) {
+                    // 参数已应用清零(像素已烘焙) → 不再叠加效果, 直接用原纹理
+                    render::g_backend->destroyTexture(s_fcpCompTex);
+                    s_fcpCompTex = render::INVALID_TEX;
+                    s_fcpCompFp = 0; s_fcpCompPath.clear();
+                }
+            }
+        }
+
         // 槽命中时用槽内新鲜数据(拖动中60fps实时), 否则用磁盘缓存
         const editor::EditorAdjustData& adjData = liveHit ? liveAdj : s_adjCachedData;
         if (!adjData.isDefault()) {
-            // 需要调色: 创建临时纹理, GPU调色
+            // 需要调色: 创建临时纹理, GPU调色 (源=上面的图层合成纹理renderTex)
             static render::TexHandle s_viewerAdjTex = render::INVALID_TEX;
             static int s_viewerAdjW = 0, s_viewerAdjH = 0;
             static std::string s_viewerAdjPath;
             static editor::EditorAdjustData s_viewerAdjPrev;
-            // 获取原始纹理尺寸
-            int texW = 0, texH = 0;
-            render::g_backend->getTextureSize(tex, texW, texH);
             if (texW > 0 && texH > 0) {
                 bool needRecreate = (s_viewerAdjTex == render::INVALID_TEX) ||
                     s_viewerAdjW != texW || s_viewerAdjH != texH ||
@@ -922,10 +1051,10 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                         return ap;
                     };
 
-                    // Step 1: 可选模糊
-                    render::TexHandle src = tex;
+                    // Step 1: 可选模糊 (源=renderTex, .fcc时已含图层效果)
+                    render::TexHandle src = renderTex;
                     if (hasBlur) {
-                        render::g_backend->applyBlurPass(tex, s_vBlurA, texW, texH, a.blur_radius, 0);
+                        render::g_backend->applyBlurPass(renderTex, s_vBlurA, texW, texH, a.blur_radius, 0);
                         render::g_backend->applyBlurPass(s_vBlurA, s_vBlurB, texW, texH, a.blur_radius, 1);
                         src = s_vBlurB;
                     }
