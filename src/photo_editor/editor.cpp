@@ -1402,8 +1402,9 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
     if (baseTex != render::INVALID_TEX)
         B->premulTexture(s_mergeRT, baseTex, rtW, rtH);
     // 逐层renderMesh(与renderEditorLayers显示路径同数学):
-    // 普通层Normal(premul over×opacity), mask层Erase(≡straight alpha-only, 无黑边);
-    // MVP含offset/rotation/scale; 混合模式层按Normal(显示路径同口径, 所见即所得)
+    // 普通层Normal(premul over×opacity), 蒙版层跳过(只限编辑范围, 不参与
+    // 像素合成 — 见#2734风主14:53语义纠正); 混合模式层按Normal;
+    // MVP含offset/rotation/scale(显示路径同口径, 所见即所得)
     if (!B->beginPaintTarget(s_mergeRT)) return false;
     if (baseTex == render::INVALID_TEX) B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
     B->setScissorRect(0, 0, 0, 0);   // 防外部scissor残留限制写入区域
