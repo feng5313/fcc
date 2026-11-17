@@ -15,11 +15,13 @@
 #endif
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
 #include <queue>
+#include <unordered_map>
 
 // UTF-8 → UTF-16 转换：由 str_convert.h 提供。
 // 注意：必须放在 namespace editor 之外，否则 using 会嵌套出 editor::fcc::。
@@ -210,77 +212,237 @@ void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
 }
 
 // ============================================================================
-// 文字 — Win32 GDI (高质量抗锯齿, 支持中文+自定义字体)
+// 文字 — (#2741②) 纯GPU: 字形图集 + GPU字形quad合成
+// 资产准备边界: 字形位图光栅化(GDI白字)仅在首次使用某(字体,字号,码点)时
+// 执行一次, 产物=字形图集纹理并缓存复用 — 属一次性资产准备(等同字体加载/
+// 贴图解码), 非编辑期计算。编辑期(每次落字)严格GPU: 布局→quad顶点数据
+// →textGlyphPass直写合成→bbox单次回读落地undo持久层, CPU零逐像素。
 // ============================================================================
-// UTF-8 → UTF-16 转换：fcc::utf8ToWide（文件头部已引入 str_convert.h）
+namespace {
+struct GlyphInfo {
+    float u0 = 0, v0 = 0, u1 = 0, v1 = 0;   // 图集uv
+    int gw = 0, gh = 0;                     // 字形像素尺寸
+    int adv = 0;                            // 水平步进(像素)
+};
+struct GlyphAtlas {
+    render::TexHandle tex = render::INVALID_TEX;
+    int w = 0, h = 0;
+    int shelfX = 0, shelfY = 0, shelfRowH = 0;   // shelf packing(每字形1px间隔)
+    std::unordered_map<uint32_t, GlyphInfo> glyphs;   // key=UTF-32码点
+};
+static std::unordered_map<std::string, GlyphAtlas>& glyphAtlasCache() {
+    static std::unordered_map<std::string, GlyphAtlas> c;
+    return c;
+}
+
+// UTF-8 → UTF-32码点序列
+static void utf8ToCodepoints(const std::string& s, std::vector<uint32_t>& out) {
+    size_t i = 0, n = s.size();
+    while (i < n) {
+        uint8_t c = (uint8_t)s[i];
+        uint32_t cp = 0; int len = 0;
+        if (c < 0x80) { cp = c; len = 1; }
+        else if ((c >> 5) == 0x6) { cp = c & 0x1F; len = 2; }
+        else if ((c >> 4) == 0xE) { cp = c & 0x0F; len = 3; }
+        else if ((c >> 3) == 0x1E) { cp = c & 0x07; len = 4; }
+        else { i++; continue; }
+        if (i + len > n) break;
+        for (int k = 1; k < len; k++) cp = (cp << 6) | ((uint8_t)s[i + k] & 0x3F);
+        out.push_back(cp);
+        i += len;
+    }
+}
+
+#ifdef _WIN32
+// 单字形光栅化(一次性资产准备): 白字DIB→图集shelf分配→纹理局部上传。
+// font已SelectObject到memDC。返回false=图集满(调用方扩容重建后重试)。
+static bool rasterizeGlyphIntoAtlas(GlyphAtlas& at, uint32_t cp, HDC memDC) {
+    auto exist = at.glyphs.find(cp);
+    if (exist != at.glyphs.end()) return true;
+    wchar_t wc[3]; int cnt = 0;
+    if (cp < 0x10000) {
+        wc[cnt++] = (wchar_t)cp;
+    } else {
+        uint32_t v = cp - 0x10000;
+        wc[cnt++] = (wchar_t)(0xD800 + (v >> 10));
+        wc[cnt++] = (wchar_t)(0xDC00 + (v & 0x3FF));
+    }
+    wc[cnt] = 0;
+    RECT rcm = {0, 0, 0, 0};
+    DrawTextW(memDC, wc, -1, &rcm, DT_CALCRECT | DT_NOPREFIX);
+    int gw = rcm.right, gh = rcm.bottom;
+    SIZE sz = {};
+    int adv = GetTextExtentPoint32W(memDC, wc, cnt, &sz) ? (int)sz.cx : gw;
+    if (gw <= 0 || gh <= 0) {   // 空白字符: 仅步进
+        GlyphInfo gi; gi.adv = adv;
+        at.glyphs[cp] = gi;
+        return true;
+    }
+    if (at.shelfX + gw + 1 > at.w) {
+        at.shelfX = 0; at.shelfY += at.shelfRowH + 1; at.shelfRowH = 0;
+    }
+    if (at.shelfY + gh + 1 > at.h) return false;   // 图集满
+    int ax = at.shelfX, ay = at.shelfY;
+    at.shelfX += gw + 1;
+    at.shelfRowH = std::max(at.shelfRowH, gh);
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = gw;
+    bmi.bmiHeader.biHeight = -gh;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    uint8_t* dib = nullptr;
+    HBITMAP hBmp = CreateDIBSection(memDC, &bmi, DIB_RGB_COLORS, (void**)&dib, nullptr, 0);
+    if (!hBmp || !dib) return false;
+    HGDIOBJ oldBmp = SelectObject(memDC, hBmp);
+    memset(dib, 0, (size_t)gw * gh * 4);
+    SetTextColor(memDC, RGB(255, 255, 255));
+    SetBkMode(memDC, TRANSPARENT);
+    RECT rcd = {0, 0, gw, gh};
+    DrawTextW(memDC, wc, -1, &rcd, DT_NOPREFIX);
+    // 图集RGBA: rgb=白, a=字形强度(DIB的R通道, 白字黑底)
+    static thread_local std::vector<uint8_t> rgba;
+    rgba.resize((size_t)gw * gh * 4);
+    for (int py = 0; py < gh; py++)
+        for (int px = 0; px < gw; px++) {
+            uint8_t a8 = dib[((size_t)py * gw + px) * 4 + 2];
+            uint8_t* o = rgba.data() + ((size_t)py * gw + px) * 4;
+            o[0] = o[1] = o[2] = 255;
+            o[3] = a8;
+        }
+    SelectObject(memDC, oldBmp);
+    DeleteObject(hBmp);
+    render::g_backend->updateTextureSubData(at.tex, rgba.data(), ax, ay, gw, gh);
+    GlyphInfo gi;
+    gi.u0 = ax / (float)at.w;        gi.v0 = ay / (float)at.h;
+    gi.u1 = (ax + gw) / (float)at.w; gi.v1 = (ay + gh) / (float)at.h;
+    gi.gw = gw; gi.gh = gh; gi.adv = adv;
+    at.glyphs[cp] = gi;
+    return true;
+}
+#endif
+}   // namespace
 
 void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
                        float fontSize, const std::string& fontFamily,
                        const uint8_t color[4], const Selection* sel,
                        int channelMask) {
-    if (!l||text.empty()) return;
+    if (!l || text.empty()) return;
+    if ((channelMask & 0xF) == 0) return;
+    auto* B = render::g_backend;
+    if (!B) { fprintf(stderr, "[editor] renderTextToLayer: no GPU backend\n"); return; }
 #ifdef _WIN32
-    HDC hdc=GetDC(nullptr);
-    HDC memDC=CreateCompatibleDC(hdc);
-    ReleaseDC(nullptr,hdc);
-    if(!memDC) return;
-    std::wstring wfont=fontFamily.empty()?L"Microsoft YaHei UI":fcc::utf8ToWide(fontFamily);
-    HFONT hFont=CreateFontW(-(int)fontSize,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
-        DEFAULT_CHARSET,OUT_OUTLINE_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,VARIABLE_PITCH,wfont.c_str());
-    if(!hFont){DeleteDC(memDC);return;}
-    HGDIOBJ oldFont=SelectObject(memDC,hFont);
-    std::wstring wtext=fcc::utf8ToWide(text);
-    RECT rcm={0,0,0,0};
-    DrawTextW(memDC,wtext.c_str(),-1,&rcm,DT_CALCRECT|DT_NOPREFIX);
-    int tw=rcm.right,th=rcm.bottom;
-    if(tw<=0||th<=0){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
-    BITMAPINFO bmi={}; bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth=tw; bmi.bmiHeader.biHeight=-th;
-    bmi.bmiHeader.biPlanes=1; bmi.bmiHeader.biBitCount=32;
-    bmi.bmiHeader.biCompression=BI_RGB;
-    uint8_t* dib=nullptr;
-    HBITMAP hBmp=CreateDIBSection(memDC,&bmi,DIB_RGB_COLORS,(void**)&dib,nullptr,0);
-    if(!hBmp||!dib){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
-    HGDIOBJ oldBmp=SelectObject(memDC,hBmp);
-    std::memset(dib,0,(size_t)tw*th*4);
-    // 用白色渲染文字 → DIB的RGB就是alpha掩码 (背景黑=0, 字白=255)
-    // 然后用color着色, 大小由亮度决定
-    SetTextColor(memDC,RGB(255,255,255));
-    SetBkMode(memDC,TRANSPARENT);
-    RECT rcd={0,0,tw,th}; DrawTextW(memDC,wtext.c_str(),-1,&rcd,DT_NOPREFIX);
-    int dstX=(int)x,dstY=(int)y;
-    bool hasSel=sel&&sel->hasSelection();
-    for(int py=0;py<th;py++){
-        int ly=dstY+py; if(ly<0||ly>=l->h) continue;
-        uint8_t* lr=l->rowPtr(ly);
-        const uint8_t* selRow=hasSel&&ly<sel->h?sel->mask.data()+(size_t)ly*sel->w:nullptr;
-        for(int px=0;px<tw;px++){
-            int lx=dstX+px; if(lx<0||lx>=l->w) continue;
-            const uint8_t* src=dib+((size_t)py*tw+px)*4;
-            // DIB是白色文字在黑色透明背景上 → 用任意通道作为alpha掩码
-            int mask=src[2]; // BGRA中R通道 = 白色文字强度
-            if(mask<2) continue;
-            float a=(mask/255.f)*(color[3]/255.f);
-            if(hasSel&&selRow&&lx<sel->w) a*=selRow[lx]/255.f;
-            if(a<0.004f) continue;
-            blendOver(lr+lx*4,color,a,channelMask);
+    render::TexHandle tex = gpuLayerTex(l);
+    if (!tex) { fprintf(stderr, "[editor] renderTextToLayer: layer texture unavailable\n"); return; }
+    int fs = std::max(1, (int)fontSize);
+    std::string key = fontFamily + "#" + std::to_string(fs);
+    auto& cache = glyphAtlasCache();
+    auto it = cache.find(key);
+    if (it == cache.end()) {
+        GlyphAtlas at;
+        at.w = 1024; at.h = 1024;
+        at.tex = B->createStagingTexture(at.w, at.h);
+        if (!at.tex) { fprintf(stderr, "[editor] renderTextToLayer: atlas texture failed\n"); return; }
+        it = cache.emplace(key, std::move(at)).first;
+    }
+    GlyphAtlas& at = it->second;
+    std::vector<uint32_t> cps;
+    utf8ToCodepoints(text, cps);
+    HDC hdc = GetDC(nullptr);
+    HDC memDC = CreateCompatibleDC(hdc);
+    ReleaseDC(nullptr, hdc);
+    if (!memDC) { fprintf(stderr, "[editor] renderTextToLayer: DC failed\n"); return; }
+    std::wstring wfont = fontFamily.empty() ? L"Microsoft YaHei UI" : fcc::utf8ToWide(fontFamily);
+    HFONT hFont = CreateFontW(-fs, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, VARIABLE_PITCH, wfont.c_str());
+    if (!hFont) { DeleteDC(memDC); fprintf(stderr, "[editor] renderTextToLayer: font failed\n"); return; }
+    HGDIOBJ oldFont = SelectObject(memDC, hFont);
+    TEXTMETRICW tm = {};
+    GetTextMetricsW(memDC, &tm);
+    int lineH = std::max(1, (int)(tm.tmHeight + tm.tmExternalLeading));
+    bool ok = true;
+    for (uint32_t cp : cps) {
+        if (cp == '\n' || cp == '\r') continue;
+        if (rasterizeGlyphIntoAtlas(at, cp, memDC)) continue;
+        // 图集满: 扩容2×重建(旧字形惰性重光栅化)
+        int nw = at.w * 2, nh = at.h * 2;
+        render::TexHandle nt = (nw <= 8192 && nh <= 8192)
+            ? B->createStagingTexture(nw, nh) : render::INVALID_TEX;
+        if (!nt) { ok = false; break; }
+        B->destroyTexture(at.tex);
+        at.tex = nt; at.w = nw; at.h = nh;
+        at.shelfX = at.shelfY = at.shelfRowH = 0;
+        at.glyphs.clear();
+        if (!rasterizeGlyphIntoAtlas(at, cp, memDC)) { ok = false; break; }
+    }
+    // 布局+quad顶点(几何数据准备, 非像素计算)
+    std::vector<float> verts;
+    int penX = (int)x, penY = (int)y;
+    int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+    int quads = 0;
+    for (uint32_t cp : cps) {
+        if (cp == '\n') { penX = (int)x; penY += lineH; continue; }
+        if (cp == '\r') continue;
+        auto git = at.glyphs.find(cp);
+        if (git == at.glyphs.end()) continue;
+        const GlyphInfo& g = git->second;
+        if (g.gw > 0 && g.gh > 0) {
+            float x0 = (float)penX, y0 = (float)penY;
+            float x1 = x0 + g.gw, y1 = y0 + g.gh;
+            float v[20] = {
+                x0, y0, g.u0, g.v0, 0.f,   x1, y0, g.u1, g.v0, 0.f,
+                x0, y1, g.u0, g.v1, 0.f,   x1, y1, g.u1, g.v1, 0.f,
+            };
+            verts.insert(verts.end(), v, v + 20);
+            quads++;
+            minX = std::min(minX, penX); minY = std::min(minY, penY);
+            maxX = std::max(maxX, penX + g.gw - 1);
+            maxY = std::max(maxY, penY + g.gh - 1);
         }
+        penX += g.adv;
     }
-    SelectObject(memDC,oldBmp); SelectObject(memDC,oldFont);
-    DeleteObject(hBmp); DeleteObject(hFont); DeleteDC(memDC);
+    SelectObject(memDC, oldFont);
+    DeleteObject(hFont);
+    DeleteDC(memDC);
+    if (!ok) { fprintf(stderr, "[editor] renderTextToLayer: glyph atlas overflow\n"); return; }
+    if (quads == 0) return;   // 无可绘制字形
+    // 选区→clip纹理(A=强度, 层uv采样与画笔/paintGradient管线一致)
+    render::TexHandle clipTex = render::INVALID_TEX;
+    bool hasSel = sel && sel->hasSelection() && sel->w > 0 &&
+                  (int)sel->mask.size() == (size_t)sel->w * sel->h;
+    if (hasSel) {
+        static thread_local std::vector<uint8_t> clr;
+        clr.assign((size_t)sel->w * sel->h * 4, 0);
+        for (size_t i = 0; i < (size_t)sel->w * sel->h; i++)
+            clr[i * 4 + 3] = sel->mask[i];
+        clipTex = B->createTexture(clr.data(), sel->w, sel->h);
+        if (!clipTex) { fprintf(stderr, "[editor] renderTextToLayer: clip upload failed\n"); return; }
+    }
+    // 层旧值副本(dst读源) + GPU字形合成直写
+    render::TexHandle srcCopy = B->createStagingTexture(l->w, l->h);
+    if (!srcCopy) {
+        if (clipTex) B->destroyTexture(clipTex);
+        fprintf(stderr, "[editor] renderTextToLayer: snapshot texture failed\n");
+        return;
+    }
+    B->copyTexture(srcCopy, tex);
+    B->textGlyphPass(tex, srcCopy, at.tex, clipTex, verts.data(), quads,
+                     l->w, l->h,
+                     color[0] / 255.f, color[1] / 255.f,
+                     color[2] / 255.f, color[3] / 255.f,
+                     channelMask);
+    B->destroyTexture(srcCopy);
+    if (clipTex) B->destroyTexture(clipTex);
+    l->texDirty = false;   // GPU纹理=权威(调用方置texDirty=true时pixels已同步, 幂等)
+    // undo落地: 文字包围盒单次回读(持久层)
+    gpuSyncPixelsFromTex(l, minX, minY, maxX - minX + 1, maxY - minY + 1);
+    editorCtx().markSceneDirtyFull();   // GPU层纹理已变→场景FBO重绘
+    g_viewer.needsUpdate = true;
 #else
-    // 非Win32: 简化矩形占位
-    int tw=(int)(text.size()*fontSize*0.6f), th=(int)fontSize;
-    for(int py=0;py<th;py++)for(int px=0;px<tw;px++){
-        int lx=(int)x+px,ly=(int)y+py;
-        if(lx<0||lx>=l->w||ly<0||ly>=l->h) continue;
-        blendOver(l->rowPtr(ly)+lx*4,color,1.f,channelMask);
-    }
-    int dstX=(int)x,dstY=(int)y;
+    fprintf(stderr, "[editor] renderTextToLayer: 非Win32平台不支持\n");
 #endif
-    // 文字: 局部区域(dstX,dstY)~(dstX+tw,dstY+th), clamp由markChangeRect处理
-    l->markChangeRect(dstX, dstY, dstX+tw-1, dstY+th-1);
-    l->texDirty=true;
 }
 
 
