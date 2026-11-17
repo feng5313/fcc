@@ -75,7 +75,8 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip);
 // 画布空间有效裁剪 = 选区 ∩ 范围蒙版(选中线框/蒙版图层并集) (需求#2734-9/10)
 // 空=无限制(全画布)
 void buildCanvasClip(EditorContext& ctx, std::vector<uint8_t>& clip);
-// 清除图层在画布裁剪范围内的像素(premult乘(1-强度), 变换感知); clip空=清空整层
+// 清除图层在画布裁剪范围内的像素(straight-alpha: A乘(1-强度), RGB不动,
+// 变换感知); clip空=清空整层。(#2738) 纯GPU: applyEraseClipPass
 // 调用方负责 markDirty/pushHistorySnapshot
 void clearLayerPixelsInCanvasClip(Layer* l, const std::vector<uint8_t>& clip,
                                   int canvasW, int canvasH);

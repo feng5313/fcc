@@ -6,6 +6,7 @@
 #include "editor_history.h"
 #include "editor_ui.h"     // bakeAdjustForEdit (需求#2734-6)
 #include "../viewer.h"     // g_viewer.needsUpdate (需求#2734: cut/paste/delete viewer缓存刷新)
+#include "../renderer.h"   // buildImageMVP_FBO (#2738 copy合成GPU管线)
 #include "../i18n.h"
 #include "../curve.h"
 
@@ -790,55 +791,288 @@ void buildCanvasClip(EditorContext& ctx, std::vector<uint8_t>& clip) {
     }
 }
 
+// ══════ (#2738) 剪贴板GPU化辅助 ══════
+// 图像编辑计算全GPU(pass/renderMesh); CPU仅剩红线允许的数据持久层:
+// clip蒙版构建展开上传(输入准备)/回读后undo快照副本/剪贴板DIB整理。
+
+// 图层GPU纹理就绪: 不存在或pixels权威(texDirty)时上传
+static render::TexHandle gpuLayerTex(Layer* l) {
+    if (!render::g_backend || !l) return render::INVALID_TEX;
+    if (!l->texHandle || l->texDirty) l->uploadTexture();
+    return (render::TexHandle)l->texHandle;
+}
+
+// 图层本地↔画布仿射(2x3行主序): 与canvasToLayerLocal/layerLocalToCanvas同源数学
+static void layerCanvasAffine(const Layer* l, float l2c[6], float c2l[6]) {
+    float lcx = l->w * 0.5f, lcy = l->h * 0.5f;
+    float sx = l->scaleX, sy = l->scaleY;
+    if (std::abs(sx) < 0.001f) sx = sx < 0.f ? -0.001f : 0.001f;
+    if (std::abs(sy) < 0.001f) sy = sy < 0.f ? -0.001f : 0.001f;
+    float rot = l->rotation * 3.14159265358979f / 180.f;
+    float c = std::cos(rot), s = std::sin(rot);
+    l2c[0] = sx * c;  l2c[1] = -sy * s;
+    l2c[2] = l->offsetX + lcx - lcx * l2c[0] - lcy * l2c[1];
+    l2c[3] = sx * s;  l2c[4] = sy * c;
+    l2c[5] = l->offsetY + lcy - lcx * l2c[3] - lcy * l2c[4];
+    c2l[0] = c / sx;  c2l[1] = s / sx;
+    c2l[2] = lcx - (l->offsetX + lcx) * c2l[0] - (l->offsetY + lcy) * c2l[1];
+    c2l[3] = -s / sy; c2l[4] = c / sy;
+    c2l[5] = lcy - (l->offsetX + lcx) * c2l[3] - (l->offsetY + lcy) * c2l[4];
+}
+
+// (#2737①)applyEraseClipPass的mvp: 层像素uv(行0=ly0)→l2c→画布→clip采样uv。
+// 列主序同renderMesh; shader侧 cuv=(mul(mvp,ndc).xy/w)*0.5+0.5,
+// ndc=(uv.x*2-1, 1-uv.y*2) — 已变换图层对齐画布空间蒙版。
+static void buildLocalEraseMVP(render::Mat4& mvp, const Layer* l,
+                               int canvasW, int canvasH) {
+    float l2c[6], c2l[6];
+    layerCanvasAffine(l, l2c, c2l);
+    float a = l2c[0], b = l2c[1], c0 = l2c[2];
+    float d = l2c[3], e = l2c[4], f = l2c[5];
+    float lw = (float)l->w, lh = (float)l->h;
+    float CW = (float)canvasW, CH = (float)canvasH;
+    for (int i = 0; i < 16; i++) mvp[i] = 0.f;
+    mvp[0] = a * lw / CW;   mvp[4] = -b * lh / CW;
+    mvp[12] = (a * lw + b * lh + 2.f * c0) / CW - 1.f;
+    mvp[1] = d * lw / CH;   mvp[5] = -e * lh / CH;
+    mvp[13] = (d * lw + e * lh + 2.f * f) / CH - 1.f;
+    mvp[10] = 1.f; mvp[15] = 1.f;
+}
+
+// renderMesh(quad)用mvp: 画布空间纹理重采样进层RT(变换感知)。
+// quad(qx,qy)uv=((qx+1)/2,(qy+1)/2) ↔ 画布像素((qx+1)CW/2,(qy+1)CH/2)
+// → c2l → 层像素 → 层RT NDC(行0=ly0↔ndcY=+1)。粘贴/clip进层都用此映射。
+static void buildCanvasToLayerMVP(render::Mat4& mvp, const Layer* l,
+                                  int canvasW, int canvasH) {
+    float l2c[6], c2l[6];
+    layerCanvasAffine(l, l2c, c2l);
+    float A = c2l[0], B = c2l[1], C = c2l[2];
+    float D = c2l[3], E = c2l[4], F = c2l[5];
+    float lw = (float)l->w, lh = (float)l->h;
+    float CW = (float)canvasW, CH = (float)canvasH;
+    for (int i = 0; i < 16; i++) mvp[i] = 0.f;
+    mvp[0] = A * CW / lw;   mvp[4] = B * CH / lw;
+    mvp[12] = (A * CW + B * CH + 2.f * C) / lw - 1.f;
+    mvp[1] = -D * CW / lh;  mvp[5] = -E * CH / lh;
+    mvp[13] = 1.f - (D * CW + E * CH + 2.f * F) / lh;
+    mvp[10] = 1.f; mvp[15] = 1.f;
+}
+
+// canvas空间图层MVP(editor.cpp buildLayerCanvasMVP同数学): copy合成GPU管线用
+static void buildLayerCanvasMvpLocal(render::Mat4& mvp, Layer* l,
+                                     int canvasW, int canvasH) {
+    float canvasAnchorX = (l->offsetX + l->w * 0.5f - canvasW * 0.5f);
+    float canvasAnchorY = (l->offsetY + l->h * 0.5f - canvasH * 0.5f);
+    bool hasRot = std::abs(l->rotation) > 0.01f;
+    bool hasScale = std::abs(l->scaleX - 1.f) > 0.01f ||
+                    std::abs(l->scaleY - 1.f) > 0.01f;
+    if (!hasRot && !hasScale) {
+        buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, 1.0f, 0.0f,
+                          canvasAnchorX, canvasAnchorY,
+                          (float)canvasW, (float)canvasH, 0.0f);
+        return;
+    }
+    render::Mat4 ortho;
+    for (int j = 0; j < 16; ++j) ortho[j] = 0.0f;
+    ortho[0] = 2.0f / canvasW;
+    ortho[5] = -2.0f / canvasH;
+    ortho[10] = 1.0f;
+    ortho[12] = -1.0f; ortho[13] = 1.0f; ortho[15] = 1.0f;
+    render::Mat4 Tview;
+    render::mat4Identity(Tview);
+    Tview[12] = canvasW * 0.5f + canvasAnchorX;
+    Tview[13] = canvasH * 0.5f + canvasAnchorY;
+    render::Mat4 Slayer;
+    for (int j = 0; j < 16; ++j) Slayer[j] = 0.0f;
+    Slayer[0] = std::max(l->scaleX, 0.001f);
+    Slayer[5] = std::max(l->scaleY, 0.001f);
+    Slayer[10] = 1.0f; Slayer[15] = 1.0f;
+    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrc = cosf(lrad), lrs = sinf(lrad);
+    render::Mat4 Rlayer;
+    for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
+    Rlayer[0] = lrc; Rlayer[1] = lrs;
+    Rlayer[4] = -lrs; Rlayer[5] = lrc;
+    Rlayer[10] = 1.0f; Rlayer[15] = 1.0f;
+    render::Mat4 Sview;
+    for (int j = 0; j < 16; ++j) Sview[j] = 0.0f;
+    Sview[0] = (float)l->w * 0.5f;
+    Sview[5] = (float)l->h * 0.5f;
+    Sview[10] = 1.0f; Sview[15] = 1.0f;
+    render::Mat4 tmp1, tmp2, tmp3;
+    render::mat4Mul(tmp1, Sview, Slayer);
+    render::mat4Mul(tmp2, Rlayer, tmp1);
+    render::mat4Mul(tmp3, Tview, tmp2);
+    render::mat4Mul(mvp, ortho, tmp3);
+}
+
+// 画布clip蒙版(CPU vector)→GPU RGBA纹理(A=强度; pass采样RGBA自动取.a)。
+// bbox=clip非零包围盒(全零时maxX<minX); 返回INVALID_TEX=上传失败。
+static render::TexHandle uploadCanvasClipTex(const std::vector<uint8_t>& clip,
+                                             int canvasW, int canvasH,
+                                             int bbox[4]) {
+    bbox[0] = canvasW; bbox[1] = canvasH; bbox[2] = -1; bbox[3] = -1;
+    if (!render::g_backend || (int)clip.size() != canvasW * canvasH)
+        return render::INVALID_TEX;
+    static thread_local std::vector<uint8_t> rgba;
+    rgba.assign((size_t)canvasW * canvasH * 4, 0);
+    for (int y = 0; y < canvasH; y++)
+        for (int x = 0; x < canvasW; x++) {
+            uint8_t v = clip[(size_t)y * canvasW + x];
+            if (!v) continue;
+            rgba[((size_t)y * canvasW + x) * 4 + 3] = v;
+            if (x < bbox[0]) bbox[0] = x;
+            if (x > bbox[2]) bbox[2] = x;
+            if (y < bbox[1]) bbox[1] = y;
+            if (y > bbox[3]) bbox[3] = y;
+        }
+    return render::g_backend->createTexture(rgba.data(), canvasW, canvasH);
+}
+
+// 画布矩形(4角c2l变换)→图层本地保守包围盒∩层(含端点)
+static void canvasRectToLayerBBox(const Layer* l, float cx0, float cy0,
+                                  float cx1, float cy1, int out[4]) {
+    float corners[4][2] = {{cx0, cy0}, {cx1, cy0}, {cx1, cy1}, {cx0, cy1}};
+    float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+    for (auto& c : corners) {
+        float lx, ly;
+        canvasToLayerLocal(l, c[0], c[1], lx, ly);
+        minX = std::min(minX, lx); maxX = std::max(maxX, lx);
+        minY = std::min(minY, ly); maxY = std::max(maxY, ly);
+    }
+    out[0] = std::max(0, (int)std::floor(minX));
+    out[1] = std::max(0, (int)std::floor(minY));
+    out[2] = std::min(l->w - 1, (int)std::ceil(maxX));
+    out[3] = std::min(l->h - 1, (int)std::ceil(maxY));
+}
+
+// GPU层纹理区域→CPU pixels单次同步回读落地(undo/保存持久层副本)
+// + texDirty=false(GPU权威) + markChangeRect + invalidateDirtyRect(#2742联动)
+static void gpuSyncPixelsFromTex(Layer* l, int x0, int y0, int w, int h) {
+    auto* B = render::g_backend;
+    if (!B || !l || !l->texHandle) return;
+    x0 = std::max(0, x0); y0 = std::max(0, y0);
+    w = std::min(w, l->w - x0); h = std::min(h, l->h - y0);
+    if (w <= 0 || h <= 0) return;
+    static thread_local std::vector<uint8_t> tmp;
+    tmp.resize((size_t)w * h * 4);
+    B->readbackTexture((render::TexHandle)l->texHandle, tmp.data(), x0, y0, w, h);
+    if (l->pixels.size() != (size_t)l->w * l->h * 4)
+        l->pixels.assign((size_t)l->w * l->h * 4, 0);   // 补齐期底图: 持久层副本补零
+    for (int y = 0; y < h; y++)
+        memcpy(l->pixels.data() + ((size_t)(y0 + y) * l->w + x0) * 4,
+               tmp.data() + (size_t)y * w * 4, (size_t)w * 4);
+    l->texDirty = false;
+    l->markChangeRect(x0, y0, x0 + w - 1, y0 + h - 1);
+    l->invalidateDirtyRect();
+}
+
 // 清除图层在画布裁剪范围内的像素(straight RGB和A同乘(1-强度), 变换感知)
 // 与eraseMask合成语义一致(erase擦除RGB和A); clip空=清空整层
+// (#2738) 纯GPU: applyEraseClipPass(层RT, clip蒙版纹理, mvp) — 已变换图层经
+// mvp采样画布空间clip; 完成后单次回读bbox落地pixels(undo持久层副本)。
 void clearLayerPixelsInCanvasClip(Layer* l, const std::vector<uint8_t>& clip,
                                   int canvasW, int canvasH) {
-    if (!l || l->w <= 0 || l->h <= 0 ||
-        l->pixels.size() != (size_t)l->w * l->h * 4) return;
-    if (clip.empty()) {   // 无限制: 清空整层
-        std::memset(l->pixels.data(), 0, l->pixels.size());
-        l->markFullChange(); l->texDirty = true;
+    auto* B = render::g_backend;
+    if (!l || l->w <= 0 || l->h <= 0 || !B) return;
+    render::TexHandle tex = gpuLayerTex(l);
+    if (!tex) return;
+    if (clip.empty()) {   // 无限制: GPU清空整层RT
+        B->beginPaintTarget(tex);
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+        if (l->pixels.size() == (size_t)l->w * l->h * 4)
+            std::memset(l->pixels.data(), 0, l->pixels.size());
+        l->texDirty = false;   // GPU纹理=权威(全0)
+        l->markFullChange();   // undo全量 + 强制全量上传联动(#2742)
+        editorCtx().markSceneDirtyFull();   // (#2742) GPU纹理已变→场景FBO重绘
         g_viewer.needsUpdate = true;   // #2734: delete路径viewer缓存刷新信号
         return;
     }
-    for (int y = 0; y < l->h; y++) {
-        for (int x = 0; x < l->w; x++) {
-            float cx, cy;
-            layerLocalToCanvas(l, (float)x, (float)y, cx, cy);
-            if (cx < 0 || cx >= canvasW || cy < 0 || cy >= canvasH) continue;
-            int v = clip[(int)cy * canvasW + (int)cx];
-            if (v <= 0) continue;
-            float f = 1.f - v / 255.f;
-            uint8_t* p = l->rowPtr(y) + x * 4;
-            p[0] = (uint8_t)(p[0] * f); p[1] = (uint8_t)(p[1] * f);
-            p[2] = (uint8_t)(p[2] * f); p[3] = (uint8_t)(p[3] * f);
-        }
-    }
-    l->markFullChange();   // 保守: 变换映射区域复杂, undo走全量
-    l->texDirty = true;
+    int cbbox[4];
+    render::TexHandle clipTex = uploadCanvasClipTex(clip, canvasW, canvasH, cbbox);
+    if (!clipTex) return;   // 上传失败(极罕见): 无操作, 防数据损坏
+    render::Mat4 mvp;
+    buildLocalEraseMVP(mvp, l, canvasW, canvasH);
+    B->applyEraseClipPass(tex, clipTex, &mvp);
+    B->destroyTexture(clipTex);
+    l->texDirty = false;   // GPU纹理=权威
+    // undo落地: clip非零bbox(l2c四角包围盒∩层)单次回读; 变换映射区域复杂时
+    // 回退全量标记(与旧CPU版markFullChange保守语义一致)
+    int bb[4];
+    if (cbbox[2] >= cbbox[0])
+        canvasRectToLayerBBox(l, (float)cbbox[0], (float)cbbox[1],
+                              (float)(cbbox[2] + 1), (float)(cbbox[3] + 1), bb);
+    if (cbbox[2] >= cbbox[0] && bb[2] >= bb[0] && bb[3] >= bb[1])
+        gpuSyncPixelsFromTex(l, bb[0], bb[1], bb[2] - bb[0] + 1, bb[3] - bb[1] + 1);
+    else
+        l->markFullChange();   // clip全零/映射出界: 保守全量undo
+    editorCtx().markSceneDirtyFull();   // (#2742) GPU纹理已变→场景FBO重绘
     g_viewer.needsUpdate = true;   // #2734: cut/delete路径viewer缓存刷新信号
 }
 
 // 复制: 选中的所有像素图层在作用范围内的合并内容 (需求#2734-9)
-// 合并=compositeLayers(含变换/eraseMask烘焙/blendMode/opacity, 截图语义)
-// 作用范围=选区∩范围蒙版; straight alpha输出(含透明通道)
+// (#2738) 纯GPU: 逐层renderMesh(变换/eraseMask烘焙/opacity)合成到临时画布RT
+// → clip调制(maskUnionPass取反+applyEraseClipPass, GPU交并) → readbackTexture
+// 单次回读 → CPU仅做剪贴板数据整理(bbox提取/预乘→straight, 持久层)。
+// 预乘说明: renderMesh管线输出预乘rgb, 回读后 rgb=rgbP/a 还原straight
+// (8bit预乘量化误差≤±0.5/a, 低alpha边缘不可闻)。
 bool copySelection(EditorContext& ctx, ClipboardData& out) {
     auto targets = ctx.collectSelectedPixelLayers();
     if (targets.empty() || ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
-    static thread_local std::vector<uint8_t> comp;
-    comp.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, comp.data(), &targets);
+    auto* B = render::g_backend;
+    if (!B) return false;
+    int W = ctx.canvasW, H = ctx.canvasH;
+    render::TexHandle compRT = B->createStagingTexture(W, H);
+    render::MeshHandle quad = B->createQuadMesh();
+    bool ok = compRT && quad;
+    if (ok) {
+        B->beginPaintTarget(compRT);
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->setDeformBuffer(nullptr, 0);
+        B->setBlendMode(0);
+        B->setNearestFilter(true);
+        for (Layer* l : targets) {
+            if (!l || l->w <= 0 || l->h <= 0 || l->opacity <= 0.f) continue;
+            render::TexHandle tex = gpuLayerTex(l);
+            if (!tex) continue;
+            render::Mat4 mvp;
+            buildLayerCanvasMvpLocal(mvp, l, W, H);
+            B->renderMesh(quad, tex, mvp, l->opacity, 0, 0, 0);
+        }
+        B->setNearestFilter(false);
+        B->endPaintTarget();
+    }
+    // clip调制(GPU): inv=1-clip(max并集取反) → comp *= 1-inv = comp *= clip
     std::vector<uint8_t> clip;
     buildCanvasClip(ctx, clip);
-    // 提取clip内非零内容bbox
-    int W = ctx.canvasW, H = ctx.canvasH;
+    if (ok && !clip.empty()) {
+        int cb[4];
+        render::TexHandle clipTex = uploadCanvasClipTex(clip, W, H, cb);
+        if (clipTex) {
+            render::TexHandle invRT = B->createMaskTexture(W, H);
+            if (invRT) {
+                B->maskUnionPass(invRT, clipTex, true);
+                // compRT为renderMesh预乘产物: rgb同乘变体(预乘空间擦除一致性)
+                B->applyEraseClipPass(compRT, invRT, nullptr, /*straightAlpha=*/false);
+                B->destroyTexture(invRT);
+            }
+            B->destroyTexture(clipTex);
+        }
+    }
+    // 单次回读(供系统剪贴板, 持久层)
+    static thread_local std::vector<uint8_t> comp;
+    comp.assign((size_t)W * H * 4, 0);
+    if (ok)
+        B->readbackTexture(compRT, comp.data(), 0, 0, W, H);
+    if (compRT) B->destroyTexture(compRT);
+    if (quad) B->destroyMesh(quad);
+    if (!ok) return false;
+    // bbox提取(回读数据=剪贴板持久层数据整理, CPU允许)
     int minX = W, minY = H, maxX = -1, maxY = -1;
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
-            size_t i = (size_t)y * W + x;
-            if (comp[i*4+3] == 0) continue;
-            if (!clip.empty() && clip[i] == 0) continue;
+            if (comp[((size_t)y * W + x) * 4 + 3] == 0) continue;
             if (x < minX) minX = x; if (x > maxX) maxX = x;
             if (y < minY) minY = y; if (y > maxY) maxY = y;
         }
@@ -848,15 +1082,15 @@ bool copySelection(EditorContext& ctx, ClipboardData& out) {
     out.pixels.assign((size_t)w * h * 4, 0);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
-            size_t si = (size_t)(minY + y) * W + (minX + x);
-            float st = clip.empty() ? 1.f : clip[si] / 255.f;
-            if (st < 0.01f) continue;
-            const uint8_t* src = comp.data() + si * 4;
-            float aOut = (src[3] / 255.f) * st;
-            if (aOut <= 0.003f) continue;
+            const uint8_t* src = comp.data() + ((size_t)(minY + y) * W + minX + x) * 4;
+            uint8_t a = src[3];
+            if (a == 0) continue;   // clip==0处已被GPU调制为a=0
+            float af = a / 255.f;
             uint8_t* dst = out.pixels.data() + ((size_t)y * w + x) * 4;
-            dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
-            dst[3] = (uint8_t)std::clamp(aOut * 255.f + 0.5f, 0.f, 255.f);
+            dst[0] = (uint8_t)std::clamp(src[0] / af + 0.5f, 0.f, 255.f);
+            dst[1] = (uint8_t)std::clamp(src[1] / af + 0.5f, 0.f, 255.f);
+            dst[2] = (uint8_t)std::clamp(src[2] / af + 0.5f, 0.f, 255.f);
+            dst[3] = a;
         }
     return true;
 }
@@ -879,39 +1113,66 @@ bool cutSelection(EditorContext& ctx, ClipboardData& out) {
 
 // 粘贴: 剪贴板内容直接合成到选中且未锁定的所有像素图层 (需求#2734-10)
 // 位置=剪贴板复制时画布位置(offsetX/Y), 作用范围=选区∩范围蒙版
+// (#2738) 纯GPU两步: ①剪贴板纹理经compositeTexPass在画布空间RT就位
+// (offset+clip调制+channelMask全画布语义) ②renderMesh按c2l变换把画布空间
+// 内容重采样进各层RT(预乘over, 变换感知); 完了bbox单次回读落地undo副本。
 void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
     if (clip.w <= 0 || clip.h <= 0 ||
         clip.pixels.size() != (size_t)clip.w * clip.h * 4) return;
     auto targets = ctx.collectPaintTargets();
     if (targets.empty()) return;
     editorFlushPendingStrokeReadbacks();
+    auto* B = render::g_backend;
+    if (!B) return;
     for (Layer* l : targets) bakeAdjustForEdit(l);   // 调色层先烘焙 (需求#2734-6)
     std::vector<uint8_t> cl;
     buildCanvasClip(ctx, cl);
     int cmask = ctx.channelMask();
-    for (Layer* l : targets) {
-        if (l->w <= 0 || l->h <= 0) continue;
-        for (int y = 0; y < l->h; y++) {
-            for (int x = 0; x < l->w; x++) {
-                float cx, cy;
-                layerLocalToCanvas(l, (float)x, (float)y, cx, cy);
-                int bx = (int)cx - clip.offsetX, by = (int)cy - clip.offsetY;
-                if (bx < 0 || bx >= clip.w || by < 0 || by >= clip.h) continue;
-                const uint8_t* s = clip.pixels.data() + ((size_t)by * clip.w + bx) * 4;
-                if (!s[3]) continue;
-                uint8_t s2[4] = {s[0], s[1], s[2], s[3]};
-                if (!cl.empty()) {   // 作用范围内强度调制alpha
-                    int v = cl[(int)cy * ctx.canvasW + (int)cx];
-                    if (v <= 0) continue;
-                    s2[3] = (uint8_t)(s2[3] * (v / 255.f));
-                    if (!s2[3]) continue;
-                }
-                blendOver(l->rowPtr(y) + x * 4, s2, 1.f, cmask);
-            }
+    // ① 画布空间src RT: 位置+clip调制+通道掩码(全0 RT上over=straight直写)
+    render::MeshHandle quad = B->createQuadMesh();
+    render::TexHandle srcTex = B->createTexture(clip.pixels.data(), clip.w, clip.h);
+    render::TexHandle srcRT = render::INVALID_TEX;
+    render::TexHandle clipTex = render::INVALID_TEX;
+    if (quad && srcTex && (srcRT = B->createStagingTexture(ctx.canvasW, ctx.canvasH))) {
+        if (!cl.empty()) {
+            int cb[4];
+            clipTex = uploadCanvasClipTex(cl, ctx.canvasW, ctx.canvasH, cb);
         }
-        l->markFullChange();   // 保守: 变换映射区域复杂, undo走全量
-        l->texDirty = true;
+        B->compositeTexPass(srcRT, srcTex, clipTex, clip.offsetX, clip.offsetY, cmask);
     }
+    // ② 逐层: 画布空间src重采样进层RT(变换感知预乘over) + undo回读落地
+    bool any = false;
+    if (srcRT != render::INVALID_TEX && quad) {
+        for (Layer* l : targets) {
+            if (!l || l->w <= 0 || l->h <= 0) continue;
+            render::TexHandle tex = gpuLayerTex(l);
+            if (!tex) continue;
+            render::Mat4 mvp;
+            buildCanvasToLayerMVP(mvp, l, ctx.canvasW, ctx.canvasH);
+            B->beginPaintTarget(tex);
+            B->setDeformBuffer(nullptr, 0);
+            B->setBlendMode(0);
+            B->renderMesh(quad, srcRT, mvp, 1.0f, 0, 0, 0);
+            B->endPaintTarget();
+            l->texDirty = false;   // GPU纹理=权威
+            // undo落地: src画布矩形(c2l四角包围盒∩层)单次回读
+            int bb[4];
+            canvasRectToLayerBBox(l, (float)clip.offsetX, (float)clip.offsetY,
+                                  (float)(clip.offsetX + clip.w),
+                                  (float)(clip.offsetY + clip.h), bb);
+            if (bb[2] >= bb[0] && bb[3] >= bb[1])
+                gpuSyncPixelsFromTex(l, bb[0], bb[1], bb[2] - bb[0] + 1, bb[3] - bb[1] + 1);
+            else
+                l->markFullChange();
+            any = true;
+        }
+    }
+    if (srcRT != render::INVALID_TEX) B->destroyTexture(srcRT);
+    if (srcTex) B->destroyTexture(srcTex);
+    if (clipTex) B->destroyTexture(clipTex);
+    if (quad) B->destroyMesh(quad);
+    if (!any) return;
+    editorCtx().markSceneDirtyFull();   // (#2742) GPU层纹理已变→场景FBO重绘
     ctx.markDirty();
     g_viewer.needsUpdate = true;   // #2734: paste路径viewer缓存刷新信号
     pushHistorySnapshot();

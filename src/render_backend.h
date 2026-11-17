@@ -362,6 +362,13 @@ public:
     (void)dstTex; (void)snapTex; (void)curTex; (void)p;
     return false;
   }
+  // (#2735任务4) 快照预乘化: dstTex := srcTex的预乘alpha版本(w/h=纹理尺寸,
+  // 两纹理同尺寸)。warp重采样在预乘域做bilinear, 半透明边缘颜色纯净
+  // (AA只衰减alpha)。返回false=shader未就绪(调用方回退直乘快照)。
+  virtual bool premulTexture(TexHandle dstTex, TexHandle srcTex, int w, int h) {
+    (void)dstTex; (void)srcTex; (void)w; (void)h;
+    return false;
+  }
 
   // ---- (#2737) 编辑器GPU pass基础 (纯GPU化Wave1) ----
   // 单通道蒙版RT纹理: R8_UNORM(SRV+RTV, 初始内容全0)。格式选型: 源alpha/选区
@@ -370,14 +377,19 @@ public:
   virtual TexHandle createMaskTexture(int w, int h) {
     (void)w; (void)h; return INVALID_TEX;
   }
-  // ① 擦除裁剪pass: dst.rgb *= (1-clip) 且 dst.a *= (1-clip)。
-  // clip=强度纹理(单通道createMaskTexture产物, 画布空间, 1=完全擦除; 采样
-  // 单通道取R, RGBA取A自动判定)。mvp空=clip按dst的uv直接采样(画布空间一致);
+  // ① 擦除裁剪pass: 调制dst的alpha (straight-alpha管线, RGB保持原值不
+  // 变——乘RGB会产生预乘语义的边缘黑边)。clip=强度纹理(单通道
+  // createMaskTexture产物, 画布空间, 1=完全擦除; 采样单通道取R, RGBA取A
+  // 自动判定)。mvp空=clip按dst的uv直接采样(画布空间一致);
   // mvp非空=dst像素NDC(y向上)经矩阵映射clip采样uv(已变换图层对齐画布蒙版,
   // 列主序同renderMesh: p=mul(mvp,ndc), uv=p.xy/w*0.5+0.5)。
+  // straightAlpha=true(默认): dst.a*=(1-clip), RGB不动 — straight存储的
+  // 图层纹理。false: dst.rgb和a同乘(1-clip) — 预乘存储的RT(renderMesh
+  // 管线产物, 预乘空间擦除需rgb同步缩放保持预乘一致性)。
   virtual void applyEraseClipPass(TexHandle dst, TexHandle clipTex,
-                                  const Mat4 *mvp = nullptr) {
-    (void)dst; (void)clipTex; (void)mvp;
+                                  const Mat4 *mvp = nullptr,
+                                  bool straightAlpha = true) {
+    (void)dst; (void)clipTex; (void)mvp; (void)straightAlpha;
   }
   // ② 纹理合成pass: src(straight-alpha)以over合成绘制到dstRT的(ox,oy)像素
   // 偏移处(1:1纹素对齐, 越界discard)。clipTex可空, 非空时clip调制src的alpha
