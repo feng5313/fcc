@@ -150,11 +150,18 @@ struct PbrCoreCtx {
 float3 pbrShadeCore(float3 baseColor, float3 NspecOverride, PbrCoreCtx C,
                     SamplerState smp){
     // 环境光: 强度由lStr推导 + 黑图兜底0.30 + ambCoef乘法总开关
-    float ambientStrength = lerp(0.08, 0.30, clamp(C.lStr, 0.0, 1.0));
+    // #2736风主令: lStr>1增强段超线性 — 满档(2.0)全模型亮到发白;
+    // lStr≤1段逐位不变(零回归)
+    float e = max(C.lStr - 1.0, 0.0);            // >1增强量 0..1
+    float ambientStrength = lerp(0.08, 0.30, clamp(C.lStr, 0.0, 1.0))
+                          + e * (0.30 + 1.60 * e);   // 1→0.30, 1.5→0.70, 2→1.90
     float ambCoef = max(C.ambCoef, 0.0);
     float3 envA = max(C.envAmbient, float3(0.30, 0.31, 0.33));
     float3 ambientColor = envA * (ambientStrength + min(ambCoef, 1.0)) * clamp(ambCoef, 0.0, 1.0)
                         + float3(max(ambCoef - 1.0, 0.0), max(ambCoef - 1.0, 0.0), max(ambCoef - 1.0, 0.0)); // GL: vec3(scalar) splat → float3(x,x,x)
+    // #2736: >1段环照白光补偿 — envA乘子对侧/背光面封顶过低, 补无方向白光
+    // 使满档时全部表面过曝(1.5→+0.63, 2.0→+2.10)
+    ambientColor += float3(0.85, 0.87, 0.90) * (0.50 * e + 1.50 * e * e);
     // #2566 IBL协调: 环境让位预算+天空供给回退 (防双重计入且亮度守恒):
     // budget=22.5%环境光亮度; 供给=天空辐照度漫反射亮度; fb=sat(supply/budget)。
     // 天空亮→全额让位(预算由天空接管); 天空暗/IBL弱→按比例少让位(假环境保底,
@@ -218,8 +225,11 @@ float3 pbrShadeCore(float3 baseColor, float3 NspecOverride, PbrCoreCtx C,
     specular += D_wide * Vis_wide * F * specNdotL * C.specScale * 1.0 * lGate;
 
     // 漫反射 (能量守恒 kd; 环境光不吃kd/facingMul)
+    // #2736风主令: 方向项增益 lStr≤1恒0.70(逐位零回归); >1超线性
+    // (1.5→×2.08, 2.0→×4.60) — 满档全模型漫反射过曝发白
     float3 kd = (1.0 - F) * (1.0 - metallic);
-    float3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * dirStr * 0.70);
+    float dirBoost = 1.0 + 0.70 * e + 2.90 * e * e;
+    float3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * dirStr * 0.70 * dirBoost);
 
     // 各向异性结构色: 特定角度(掠射带)下向设定颜色偏色 — 亮度保持式偏色:
     // aniso色按当前diffuse亮度缩放后lerp, 只偏色相/饱和度, 明度结构不变

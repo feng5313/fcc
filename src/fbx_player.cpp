@@ -1314,8 +1314,13 @@ const fbxr::RenderPbrParams& FbxPlayer::pbrParams() const {
 
 void FbxPlayer::setClearColor(uint32_t argb) {
   Impl& I = *m_impl;
+  // #2736: 滑杆按%.2f取整, 读回的却是1/255量化值, 两值永不相等 → 按住
+  // 滑块不动也每帧重设; 同值早退杀每帧rebuild/重渲振荡
+  if (I.clearColor == argb) return;
   I.clearColor = argb;
-  if (I.bgTex) I.rebuildBgTex();
+  // WARP模式bgTex=离屏模型画面(w×h非1x1) — 1x1更新触发尺寸重建=全屏
+  // 灰闪; clearColor由warp渲染器直接消费, 只需force重渲
+  if (!I.warpScene && I.bgTex) I.rebuildBgTex();
   // 直渲管线签名门控不含clear → force重渲即时生效
   if (I.warpScene && I.scene) I.warpSubmit(true);
 }
@@ -1325,8 +1330,10 @@ void FbxPlayer::setBgBrightness(float b) {
   Impl& I = *m_impl;
   b = fbxm::clampf(b, 0.0f, 1.0f);
   uint32_t g = (uint32_t)(b * 255.0f + 0.5f);
-  I.clearColor = 0xFF000000u | (g << 16) | (g << 8) | g;
-  if (I.bgTex) I.rebuildBgTex();
+  const uint32_t nc = 0xFF000000u | (g << 16) | (g << 8) | g;
+  if (I.clearColor == nc) return;   // #2736: 同值早退(见setClearColor注)
+  I.clearColor = nc;
+  if (!I.warpScene && I.bgTex) I.rebuildBgTex();   // WARP: 见setClearColor注
   if (I.warpScene && I.scene) I.warpSubmit(true);   // 直渲: force重渲生效
 }
 float FbxPlayer::getBgBrightness() const {
