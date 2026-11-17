@@ -1624,6 +1624,15 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
         out["ok"] = true; out["frames"] = frames;
         return true;
     }
+    // #2765 诊断: 场回读统计 (带面积/R幅/生成年龄 + CPU侧消散系数k) —
+    // 判定 cloudEvolve=0 时场是否仍在衰减 (主线程: GPU staging 回读)
+    if (!strcmp(op, "cloud_trail_stats")) {
+        auto j = fcc::mainThreadSync<std::string>(
+            [] { return dx11sky::cloudTrailFieldStats(); }, std::string());
+        out["stats"] = nlohmann::json::parse(j, nullptr, false);
+        out["ok"] = true;
+        return true;
+    }
     if (strcmp(op, "cloud_trail_info")) return false;
     const weather::Params& p = weather::params();
     const weather::State& st = weather::state();

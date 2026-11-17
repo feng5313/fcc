@@ -46,6 +46,8 @@ void trailSplatInject(float wx, float wz, float radiusM, float strength);
 void cloudTrailPathPoint(float imgU, float imgV, int frames);
 void cloudTrailMouseOverride(float dxPx, float dyPx, int frames);
 int cloudTrailStampCount();
+// #2765 场回读统计 json (诊断; 主线程): k/带面积/R幅/生成年龄 — 消散行为取证
+std::string cloudTrailFieldStats();
 
 // #2669 烟雾3D体积云: 云噪声3D资产共享桥接 ──
 // 128³ Perlin-Worley + mip链(lazy后台烘焙; 未就绪=null → march端均匀降级)

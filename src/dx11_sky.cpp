@@ -1163,6 +1163,7 @@ static SRWLOCK s_ovLock = SRWLOCK_INIT;
 struct TrailOv { float x, y, u, v; int frames, kind; };
 static TrailOv s_ov = {};
 static int s_lastStampN = 0;   // 上一帧沉积 stamp 数 (验收取证)
+static float s_lastDissK = -1.0f;   // #2765 最近上传 CB 的消散系数 k (取证)
 
 // #2663 3D轨迹注入 ring (任意线程生产 → 主线程 updateCloudTrail 排水):
 // 与鼠标轨迹同一原理; 无消费者时不产生任何开销 (ring 恒空)。
@@ -1428,10 +1429,11 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
 static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                              const weather::State& st, double now) {
     float brush = p.cloudMouseBrush;
-    // #2663二十三轮 (风主令): Shift 按下 = 云交互值 ×(-2.0) (默认 0.1 →
-    // -0.2 临时切换驱散并加倍), 松开恢复 — 只改生效值, 滑条/UI 显示不动;
-    // brush=0 时 Shift 仍为 0 (关闭语义不被修饰键翻转)
-    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) brush *= -2.0f;
+    // #2663二十三轮 (风主令) → #2765 (风主令#13532): Shift 按下 = 云交互值
+    // ×(-1.0) 仅反相 (生成↔驱散), 半径/幅度维持滑条原值 (旧 ×-2 的加倍撤销);
+    // 松开恢复 — 只改生效值, 滑条/UI 显示不动; brush=0 时 Shift 仍为 0
+    // (关闭语义不被修饰键翻转)
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) brush *= -1.0f;
     // #2663七轮 (风主令: coverage=0 也要能测/生效): 晴空 contrail 语义 —
     // 覆盖率门控撤除, 滑条|v|>0 且天空开即激活 (带体地板注入不依赖自然云)
     const bool brushWant = std::fabs(brush) > 0.001f && p.skyEnabled;
@@ -1613,7 +1615,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // #2765 (风主令#13529): 生成云带消散速度与云演化线性相关 — r0[0] 复用为
     // 系数 k=cloudEvolve/0.1 (0=永不消散 / 0.1=当前速度 / 1=10×速), shader 端
     // 以 k 缩放包络年龄轴 → 消散窗 22-30s/k
-    cbT.r0[0] = std::max(p.cloudEvolve, 0.0f) / 0.1f;
+    float dissK = std::max(p.cloudEvolve, 0.0f) / 0.1f;
+    cbT.r0[0] = dissK;
+    s_lastDissK = dissK;   // #2765 取证: cloud_trail_stats 回读诊断消费
     cbT.r0[1] = expf(-(float)dt / (float)kTrailTauDiss);   // G: 条带空洞愈合 τ
     cbT.r0[2] = 0.0f;   // 十五轮: 波前输运已删 (stamp 直接加粗到目标半径)
     cbT.r0[3] = ampCap;                   // R 幅上限 = |滑条| (G 上限=1 在 shader)
@@ -1639,6 +1643,74 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     drawQuad(s_trailRad[dst].rtv, kTrailRes, kTrailRes, s_psTrailRad, srvRad, 1,
              s_cbTrail, &cbT, sizeof(cbT));
     s_trailCur = dst;
+}
+
+// ── #2765 场回读统计 (诊断, sky RPC cloud_trail_stats): staging 拷贝活场 →
+// CPU 遍历 R 通道 (带幅) / B 通道 (生成年龄) — 判定 k=0 时场是否仍在衰减。
+// 2048²×RGBA16F=16MB 一次性回读 ~5ms + 遍历 ~30ms, 仅 RPC 调用时发生。
+static float trailH2F(unsigned short h) {
+    unsigned s = (unsigned)(h >> 15) << 31;
+    unsigned e = (h >> 10) & 0x1F;
+    unsigned m = h & 0x3FF;
+    unsigned f;
+    if (e == 0) f = m << 13;                    // 次正规/0
+    else if (e == 31) f = 0x7F800000 | (m << 13);   // inf/nan
+    else f = ((e + 112) << 23) | (m << 13);     // 规格数
+    *(unsigned*)&f |= s;
+    float out;
+    memcpy(&out, &f, 4);
+    return out;
+}
+static std::string trailFieldStatsJson() {
+    char buf[512];
+    if (!g_dx11.device || !g_dx11.context || !s_trail[0].tex)
+        return "{\"ok\":false,\"err\":\"no-device-or-rt\"}";
+    D3D11_TEXTURE2D_DESC td = {};
+    s_trail[s_trailCur].tex->GetDesc(&td);
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    ID3D11Texture2D* stg = nullptr;
+    if (FAILED(g_dx11.device->CreateTexture2D(&sd, nullptr, &stg)) || !stg)
+        return "{\"ok\":false,\"err\":\"staging-create\"}";
+    g_dx11.context->CopyResource(stg, s_trail[s_trailCur].tex);
+    D3D11_MAPPED_SUBRESOURCE mp = {};
+    long long area = 0, areaG = 0;
+    float maxR = 0.0f, sumR = 0.0f, sumAge = 0.0f, maxAge = 0.0f;
+    float maxG = 0.0f, sumG = 0.0f, maxAgeY = 0.0f;
+    if (SUCCEEDED(g_dx11.context->Map(stg, 0, D3D11_MAP_READ, 0, &mp))) {
+        const unsigned short* px = (const unsigned short*)mp.pData;
+        long long n = (long long)td.Width * td.Height;
+        for (long long i = 0; i < n; i++) {
+            float r = trailH2F(px[i * 4 + 0]);
+            float g = trailH2F(px[i * 4 + 1]);
+            if (g > 0.05f) { areaG++; if (g > maxG) maxG = g; sumG += g; }
+            float ay = trailH2F(px[i * 4 + 3]);
+            if (ay > maxAgeY) maxAgeY = ay;
+            if (r <= 0.1f) continue;
+            area++;
+            if (r > maxR) maxR = r;
+            float a = trailH2F(px[i * 4 + 2]);
+            sumR += r;
+            sumAge += a;
+            if (a > maxAge) maxAge = a;
+        }
+        g_dx11.context->Unmap(stg, 0);
+    }
+    stg->Release();
+    double areaPct = 100.0 * (double)area / (4194304.0);
+    snprintf(buf, sizeof(buf),
+             "{\"ok\":true,\"k\":%.4f,\"trailOn\":%s,\"area\":%lld,"
+             "\"areaPct\":%.4f,\"maxR\":%.3f,\"meanR\":%.3f,"
+             "\"meanAge\":%.1f,\"maxAge\":%.1f,"
+             "\"areaG\":%lld,\"maxG\":%.3f,\"meanG\":%.4f,\"maxAgeY\":%.1f}",
+             s_lastDissK, s_trailOn ? "true" : "false", area, areaPct, maxR,
+             area ? sumR / (float)area : 0.0f,
+             area ? sumAge / (float)area : 0.0f, maxAge,
+             areaG, maxG, areaG ? sumG / (float)areaG : 0.0f, maxAgeY);
+    return buf;
 }
 
 } // namespace
@@ -1741,6 +1813,9 @@ void cloudTrailMouseOverride(float dxPx, float dyPx, int frames) {
     ReleaseSRWLockExclusive(&s_ovLock);
 }
 int cloudTrailStampCount() { return s_lastStampN; }
+
+// #2765 场回读统计 (诊断, sky RPC cloud_trail_stats; 主线程调用)
+std::string cloudTrailFieldStats() { return trailFieldStatsJson(); }
 
 // ── #2663六轮/八轮 云轨迹显示 (风主令#12567×3): 消费侧种子线轨迹 + 带半径
 // 目标圆, ImGui 前景层 — 与生成的云带同源同屏验证。env:
