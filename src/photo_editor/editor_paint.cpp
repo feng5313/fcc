@@ -185,30 +185,57 @@ void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
 // ============================================================================
 // 渐变
 // ============================================================================
+// ============================================================================
+// 渐变 — (#2741③) 纯GPU: paintGradient单pass(per-pixel线性/径向/角度插值);
+// CPU逐像素实现已删除 — GPU不可用(shader未就绪/无后端)直接报错返回,
+// 禁止静默回退CPU(红线: 图像编辑计算禁止CPU逐像素)。
+// ============================================================================
 void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
                   const uint8_t c1[4],const uint8_t c2[4],int type,const Selection* sel,
                   int channelMask) {
     if (!l) return;
     float dx=x1-x0,dy=y1-y0,len=std::sqrt(dx*dx+dy*dy);
     if (len<0.001f) return;
-    float nx=dx/len,ny=dy/len,inv=1.f/len,twoPi=6.28318530718f;
-    bool hasSel=sel&&sel->hasSelection();
-    for(int y=0;y<l->h;y++){
-        uint8_t* row=l->rowPtr(y);
-        const uint8_t* selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
-        for(int x=0;x<l->w;x++){
-            float t;
-            if(type==0)t=((x-x0)*nx+(y-y0)*ny)*inv;
-            else if(type==1){float ddx=x-x0,ddy=y-y0;t=std::sqrt(ddx*ddx+ddy*ddy)*inv;}
-            else{float a=std::atan2((float)(y-y0),(float)(x-x0)),ba=std::atan2(dy,dx);t=std::fmod((a-ba)/twoPi+1.f,1.f);}
-            t=std::clamp(t,0.f,1.f);
-            uint8_t col[4]; for(int c=0;c<4;c++)col[c]=(uint8_t)(c1[c]*(1-t)+c2[c]*t);
-            float st=1.f; if(hasSel&&selRow){st=selRow[x]/255.f;if(st<0.01f)continue;}
-            blendOver(row+x*4,col,st,channelMask);
-        }
+    if ((channelMask & 0xF) == 0) return;
+    auto* B = render::g_backend;
+    if (!B) { fprintf(stderr, "[editor] drawGradient: no GPU backend\n"); return; }
+    render::TexHandle tex = gpuLayerTex(l);
+    if (!tex) { fprintf(stderr, "[editor] drawGradient: layer texture unavailable\n"); return; }
+    // 选区→clip纹理(A=强度; 层uv采样与paintGradient的selTex约定一致)
+    render::TexHandle selTex = render::INVALID_TEX;
+    bool hasSel = sel && sel->hasSelection() && sel->w > 0 &&
+                  (int)sel->mask.size() == (size_t)sel->w * sel->h;
+    if (hasSel) {
+        static thread_local std::vector<uint8_t> rgba;
+        rgba.assign((size_t)sel->w * sel->h * 4, 0);
+        for (size_t i = 0; i < (size_t)sel->w * sel->h; i++)
+            rgba[i * 4 + 3] = sel->mask[i];
+        selTex = B->createTexture(rgba.data(), sel->w, sel->h);
+        if (!selTex) { fprintf(stderr, "[editor] drawGradient: clip upload failed\n"); return; }
     }
-    l->markFullChange(); // 渐变: 保守全图
-    l->texDirty=true;
+    if (!B->beginPaintTarget(tex)) {
+        if (selTex) B->destroyTexture(selTex);
+        fprintf(stderr, "[editor] drawGradient: beginPaintTarget failed\n");
+        return;
+    }
+    bool ok = B->paintGradient(
+        x0, y0, x1, y1,
+        c1[0]/255.f, c1[1]/255.f, c1[2]/255.f, c1[3]/255.f,
+        c2[0]/255.f, c2[1]/255.f, c2[2]/255.f, c2[3]/255.f,
+        type, l->w, l->h, selTex, channelMask);
+    B->endPaintTarget();
+    if (selTex) B->destroyTexture(selTex);
+    if (!ok) {
+        // shader未就绪已kick后台编译: 明确报错, 不静默回退CPU
+        fprintf(stderr, "[editor] drawGradient: GPU pass unavailable (shader pending)\n");
+        return;
+    }
+    l->texDirty = false;   // GPU纹理=权威(调用方置texDirty=true时pixels已同步, 幂等)
+    l->markFullChange();   // 渐变: 保守全图undo增量
+    // undo落地: 全层单次回读(持久层)
+    gpuSyncPixelsFromTex(l, 0, 0, l->w, l->h);
+    editorCtx().markSceneDirtyFull();   // GPU层纹理已变→场景FBO重绘
+    g_viewer.needsUpdate = true;
 }
 
 // ============================================================================
