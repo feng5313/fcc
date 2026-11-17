@@ -8772,10 +8772,8 @@ static int mainImpl(int argc, char** argv) {
             if (newMediaFrame) s_mediaFrameRenderT = platformGetTime();
             // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
             // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
-            // (#2748) 插件UI跳帧(lua on_render 等不到 lua 锁)同样跳过提交：本帧缺插件层，
-            // 提交则预览条与完整帧交替上屏=忽隐忽现；不提交=屏幕保持上次画面(#2361 同语义)
             const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
-            if (doRender && !presSkip && !plugins().uiFrameSkipped()) dx11Present(syncInterval);
+            if (doRender && !presSkip) dx11Present(syncInterval);
             // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
             // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
             // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位

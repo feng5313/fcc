@@ -959,9 +959,7 @@ void updateWindowHitRegion() {
     {
         ImGuiContext& g = *GImGui;
         for (ImGuiWindow* window : g.Windows) {
-            // (#2748) 跳帧帧插件窗口未 Begin→Active=false；保留上一帧活动窗口(WasActive)
-            // 矩形，避免窗口裁剪把插件UI区域裁掉造成忽隐忽现（预览条闪烁另一半根因）
-            if ((!window->Active && !window->WasActive) || window->Hidden) continue;
+            if (!window->Active || window->Hidden) continue;
             if (window->Flags & ImGuiWindowFlags_ChildWindow) continue;
             const char* name = window->Name;
             if (!name) continue;
@@ -982,7 +980,7 @@ void updateWindowHitRegion() {
         // 确保其矩形始终在命中区域内，鼠标事件不会透穿到图片或桌面
         for (int pi = 0; pi < g.OpenPopupStack.Size; pi++) {
             ImGuiWindow* pw = g.OpenPopupStack[pi].Window;
-            if (!pw || (!pw->Active && !pw->WasActive) || pw->Hidden) continue;
+            if (!pw || !pw->Active || pw->Hidden) continue;
             ImVec2 pos = pw->Pos;
             ImVec2 size = pw->Size;
             if (size.x <= 0.0f || size.y <= 0.0f) continue;
