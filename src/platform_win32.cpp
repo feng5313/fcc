@@ -1080,8 +1080,13 @@ void updateWindowHitRegion() {
     // (s_interactiveRgn)独立判定, btnHeld冻结沿用); 松手后作废缓存, 下帧
     // EqualRgn失配自动恢复精确区域。
     static bool s_gestureRgnFull = false;
+    // (#2748) pluginFullscreenUI(预览条等插件全屏UI)并入全屏化: lua on_render
+    // 跳帧帧条窗口不 Begin→Active=false→收集漏矩形→SetWindowRgn 交替裁掉
+    // 条区域 = 实测 4~5Hz 整条忽隐忽现; 开条期间区域恒=全屏(一次提交零交替),
+    // 彻底免疫跳帧漏收集; 穿透语义不变(由 s_interactiveRgn+WS_EX_TRANSPARENT 独立判定)
     const bool gesture = (g_viewer.isDragging || g_viewer.zoomAnimating ||
-                          g_viewer.rotAnimating || g_viewer.offsetAnimating) &&
+                          g_viewer.rotAnimating || g_viewer.offsetAnimating ||
+                          g_viewer.pluginFullscreenUI) &&
                          !forceFullScreen;
     if (s_gestureRgnFull && !gesture) {
         // 手势结束: 作废缓存, 强制下一帧恢复精确区域提交
