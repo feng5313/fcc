@@ -1225,9 +1225,10 @@ static std::atomic<bool> s_backupBusy{false};   // 全链(合成→回读→PNG)
 // ============================================================================
 // (#2739) 纯GPU化Wave2 — 合成GPU pass基础设施
 // renderMesh像素着色器输出premul(rgb*a, a)且blendState=ONE/INV_SRC_ALPHA,
-// RT内容=预乘RGBA → readbackTexture后必须unpremul才能写入Layer::pixels(straight)。
-// 数学等价性: premul over(dst=src+dst*(1-a)) + unpremul(rgb/a) ≡ CPU straight合成
-// (8bit量化差≤1LSB, 与备份GPU链同水平)。
+// RT内容=预乘RGBA。
+// (#2743) 合成RT改R16G16B16A16_FLOAT并回读float域精确unpremul:
+// 旧8bit RT存premul→CPU除法还原straight在低alpha边缘放大量化误差
+// (±0.5/a → 淡黑边); F16(10bit尾数)使unpremul后误差≤1LSB, 消灭有损转换。
 // 擦除语义(#2734修正): erase blend对premul的rgb&a同乘(1-e) ≡ straight空间
 // alpha-only调制(rgb_straight不变) — premul管线天然无擦除边缘黑边,
 // 与#2742 GPU blend状态侧语义会师。
@@ -1237,19 +1238,6 @@ static std::atomic<bool> s_backupBusy{false};   // 全链(合成→回读→PNG)
 // (主线程调用; 进程级资源同s_edShadowClearTex先例)
 static render::TexHandle s_mergeRT = render::INVALID_TEX;
 static int s_mergeRTW = 0, s_mergeRTH = 0;
-
-// premul RGBA回读数据 → straight(unpremul): rgb = rgb*255/a
-static void editorUnpremulRGBA(uint8_t* px, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        uint8_t* p = px + i * 4;
-        unsigned a = p[3];
-        if (a > 0 && a < 255) {
-            p[0] = (uint8_t)((p[0] * 255u + a / 2) / a);
-            p[1] = (uint8_t)((p[1] * 255u + a / 2) / a);
-            p[2] = (uint8_t)((p[2] * 255u + a / 2) / a);
-        }
-    }
-}
 
 // 层相对MVP: 层在RT空间的变换(dx,dy=层offset相对RT原点基准orgX/orgY的偏移,
 // 含rotation/scale; 与renderEditorLayers显示路径同数学, edScale=1/viewRot=0)
@@ -1338,16 +1326,19 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
     auto* B = render::g_backend;
     render::MeshHandle mesh = g_editorMesh;
     if (!B || mesh == render::INVALID_MESH || rtW <= 0 || rtH <= 0 || !outRGBA) return false;
-    // RT获取/重建(尺寸变化时)
+    // RT获取/重建(尺寸变化时)。(#2743) F16合成RT: premul链保持精度,
+    // 回读float域精确unpremul(消灭8bit+除法的低alpha边缘量化黑边)
     if (s_mergeRT == render::INVALID_TEX || s_mergeRTW != rtW || s_mergeRTH != rtH) {
         if (s_mergeRT != render::INVALID_TEX) B->destroyTexture(s_mergeRT);
-        s_mergeRT = B->createStagingTexture(rtW, rtH);
+        s_mergeRT = B->createStagingTextureF16(rtW, rtH);
         s_mergeRTW = rtW; s_mergeRTH = rtH;
     }
     if (s_mergeRT == render::INVALID_TEX) return false;
-    // 铺底: baseTex有效=copyTexture(结果层纹理为底, merge系用); 无效=clear全透明
+    // 铺底: (#2743) baseTex有效=premulTexture预乘直写(层纹理为straight,
+    // 合成RT为premul — 旧copyTexture直拷把straight rgb当premul用,
+    // mergeDown半透明底回读unpremul时RGB被错误除以a而变暗); 无效=clear全透明
     if (baseTex != render::INVALID_TEX)
-        B->copyTexture(s_mergeRT, baseTex);
+        B->premulTexture(s_mergeRT, baseTex, rtW, rtH);
     // 逐层renderMesh(与renderEditorLayers显示路径同数学):
     // 普通层Normal(premul over×opacity), mask层Erase(≡straight alpha-only, 无黑边);
     // MVP含offset/rotation/scale; 混合模式层按Normal(显示路径同口径, 所见即所得)
@@ -1389,9 +1380,9 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
     }
     B->setNearestFilter(false);
     B->endPaintTarget();
-    // 单次回读+unpremul(premul RT → straight pixels)
-    B->readbackTexture(s_mergeRT, outRGBA, 0, 0, rtW, rtH);
-    editorUnpremulRGBA(outRGBA, (size_t)rtW * rtH);
+    // 单次回读: F16 premul RT → float域精确unpremul → straight RGBA8 pixels
+    // (#2743: 旧8bit回读+editorUnpremulRGBA整数除法在低alpha边缘放大量化误差)
+    B->readbackTextureF16Unpremul(s_mergeRT, outRGBA, 0, 0, rtW, rtH);
     return true;
 }
 

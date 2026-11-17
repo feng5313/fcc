@@ -165,11 +165,19 @@ struct EditorPassBlobs {
     ID3DBlob* compositeB = nullptr;   // hlsl/render/composite_tex_ps.hlsl
     ID3DBlob* maskUnionB = nullptr;   // hlsl/render/mask_union_ps.hlsl
     ID3DBlob* alphaMaskB = nullptr;   // hlsl/render/alpha_to_mask_ps.hlsl
+    ID3DBlob* floodCsB = nullptr;     // hlsl/render/flood_fill_cs.hlsl (#2741①)
+    ID3DBlob* floodPsB = nullptr;     // hlsl/render/flood_fill_ps.hlsl (#2741①)
+    ID3DBlob* textPsB = nullptr;      // hlsl/render/text_glyph_ps.hlsl  (#2741②)
+    ID3DBlob* polyPsB = nullptr;      // hlsl/render/poly_coverage_ps.hlsl (#2741④)
     void release() {
         if (eraseClipB) eraseClipB->Release();
         if (compositeB) compositeB->Release();
         if (maskUnionB) maskUnionB->Release();
         if (alphaMaskB) alphaMaskB->Release();
+        if (floodCsB) floodCsB->Release();
+        if (floodPsB) floodPsB->Release();
+        if (textPsB) textPsB->Release();
+        if (polyPsB) polyPsB->Release();
         *this = EditorPassBlobs{};
     }
 };
@@ -288,6 +296,12 @@ public:
         SAFE_RELEASE(m_maskUnionCB);
         for (int i = 0; i < 16; i++) SAFE_RELEASE(m_compositeBlend[i]);
         for (int i = 0; i < 2; i++) SAFE_RELEASE(m_maskUnionBlend[i]);
+        // (#2741) Wave3
+        SAFE_RELEASE(m_floodCS); SAFE_RELEASE(m_floodApplyPS);
+        SAFE_RELEASE(m_textPS); SAFE_RELEASE(m_polyPS);
+        SAFE_RELEASE(m_floodCB); SAFE_RELEASE(m_floodApplyCB);
+        SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
+        releaseFloodBuffers();
     }
     void resize(int w, int h) override { dx11Resize(w, h); }
     void beginFrame() override { dx11BeginFrame(); }
@@ -397,6 +411,24 @@ public:
         }
         DX11Tex e;
         if (FAILED(g_dx11.device->CreateTexture2D(&td, psrd, &e.tex))) return INVALID_TEX;
+        D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+        svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
+        e.w = w; e.h = h; e.dynamic = false;
+        uint32_t id = g_nextTexId++;
+        g_dx11Textures[id] = e;
+        return (TexHandle)id;
+    }
+    // (#2743) F16半精度合成RT: premul合成链专用(接口说明见render_backend.h)。
+    // 同Intel冻结规避规则: 不预置初始数据, 调用方clear/绘制填充。
+    TexHandle createStagingTextureF16(int w, int h) override {
+        if (w <= 0 || h <= 0) return INVALID_TEX;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        DX11Tex e;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &e.tex))) return INVALID_TEX;
         D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
         svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
         if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
@@ -1590,6 +1622,7 @@ public:
         static_assert(sizeof(WarpCBData) == (13 + 4 * kWPoly) * 16, "cb layout");
         WarpCBData cb = {};
         cb.meta = { (float)p.anchorCount, (float)p.useSim, p.feather, (float)p.polyCount };
+        cb.pad0 = { (float)p.mode, 0.f, 0.f, 0.f };
         cb.dim  = { (float)p.texW, (float)p.texH, 1.f / p.texW, 1.f / p.texH };
         cb.sim  = { p.simCSx, p.simCSy, p.simCDx, p.simCDy };
         cb.sim2 = { p.simK, p.simCosA, p.simSinA, 0.f };
@@ -1817,12 +1850,91 @@ public:
         D3D11_MAPPED_SUBRESOURCE mp = {};
         if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mp))) {
             int srcPitch = (int)mp.RowPitch;
-            int dstPitch = readW * 4;
+            // (#2740) 按源格式决定像素宽度: R8_UNORM=1字节(单通道蒙版),
+            // 其余(RGBA8)=4字节。staging与源同格式(CopySubresourceRegion)。
+            int bpp = (desc.Format == DXGI_FORMAT_R8_UNORM) ? 1 : 4;
+            int dstPitch = readW * bpp;
             if (srcPitch == dstPitch) {
-                memcpy(out, mp.pData, (size_t)readW * readH * 4);
+                memcpy(out, mp.pData, (size_t)readW * readH * bpp);
             } else {
                 for (int row = 0; row < readH; row++)
                     memcpy(out + (size_t)row * dstPitch, (uint8_t*)mp.pData + (size_t)row * srcPitch, dstPitch);
+            }
+            g_dx11.context->Unmap(staging, 0);
+        }
+        staging->Release();
+    }
+
+    // (#2743) IEEE754 binary16 → binary32。合成RT的premul值域[0,1]内
+    // normal精度足够; subnormal(a≈0, byte回读后=0)用精确常数2^-24保正确。
+    static float f16ToFloat(uint16_t h) {
+        uint32_t sign = (uint32_t)(h >> 15) & 1u;
+        uint32_t exp = (uint32_t)(h >> 10) & 0x1Fu;
+        uint32_t man = h & 0x3FFu;
+        uint32_t bits;
+        if (exp == 0) {
+            float v = (float)man * 5.9604644775390625e-08f;   // man * 2^-24
+            memcpy(&bits, &v, 4);
+            bits |= sign << 31;
+        } else if (exp == 0x1Fu) {
+            bits = (sign << 31) | 0x7F800000u | (man << 13);  // ±inf/nan
+        } else {
+            bits = (sign << 31) | ((exp - 15u + 127u) << 23) | (man << 13);
+        }
+        float v; memcpy(&v, &bits, 4);
+        return v;
+    }
+
+    // (#2743) F16 premul合成RT回读+float域精确unpremul→straight RGBA8
+    // (接口说明见render_backend.h; 数学: rgb_out=round8(rgb_premul/a*255))
+    void readbackTextureF16Unpremul(TexHandle tex, uint8_t* out,
+                                    int offsetX, int offsetY,
+                                    int subW, int subH) override {
+        auto it = g_dx11Textures.find(tex);
+        if (it == g_dx11Textures.end() || !it->second.tex) return;
+        auto& entry = it->second;
+        D3D11_TEXTURE2D_DESC desc;
+        entry.tex->GetDesc(&desc);
+        if (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) return;
+        int readW = subW > 0 ? subW : (int)desc.Width;
+        int readH = subH > 0 ? subH : (int)desc.Height;
+        int ox = std::max(0, offsetX);
+        int oy = std::max(0, offsetY);
+        D3D11_TEXTURE2D_DESC sd = desc;
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.BindFlags = 0;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        sd.MiscFlags = 0;
+        sd.Width = readW; sd.Height = readH;
+        ID3D11Texture2D* staging = nullptr;
+        if (FAILED(g_dx11.device->CreateTexture2D(&sd, nullptr, &staging))) return;
+        D3D11_BOX box;
+        box.left = ox; box.top = oy; box.front = 0;
+        box.right = ox + readW; box.bottom = oy + readH; box.back = 1;
+        g_dx11.context->CopySubresourceRegion(staging, 0, 0, 0, 0, entry.tex, 0, &box);
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mp))) {
+            const uint16_t* src = (const uint16_t*)mp.pData;
+            int srcPitchElems = (int)mp.RowPitch / 2;   // 每行half元素数
+            for (int row = 0; row < readH; row++) {
+                const uint16_t* s = src + (size_t)row * srcPitchElems;
+                uint8_t* d = out + (size_t)row * readW * 4;
+                for (int x = 0; x < readW; x++, s += 4, d += 4) {
+                    float a = f16ToFloat(s[3]);
+                    if (a <= 0.f) {   // 全透明: rgb无意义, 输出0
+                        d[0] = d[1] = d[2] = d[3] = 0;
+                        continue;
+                    }
+                    float inv = a >= 1.f ? 1.f : 1.f / a;   // a=1直通免除法误差
+                    float r = f16ToFloat(s[0]) * inv * 255.f + 0.5f;
+                    float g = f16ToFloat(s[1]) * inv * 255.f + 0.5f;
+                    float b = f16ToFloat(s[2]) * inv * 255.f + 0.5f;
+                    float ao = a * 255.f + 0.5f;
+                    d[0] = (uint8_t)(r < 0.f ? 0.f : r > 255.f ? 255.f : r);
+                    d[1] = (uint8_t)(g < 0.f ? 0.f : g > 255.f ? 255.f : g);
+                    d[2] = (uint8_t)(b < 0.f ? 0.f : b > 255.f ? 255.f : b);
+                    d[3] = (uint8_t)(ao > 255.f ? 255.f : ao);
+                }
             }
             g_dx11.context->Unmap(staging, 0);
         }
@@ -2374,8 +2486,10 @@ public:
 
     // ③ 蒙版并集: dst = max(dst, invert?1-src:src) — BLEND_OP_MAX硬件混合,
     // 幂等可重复调用累积并集
+    // (#2740) mvp非空: dst像素NDC经矩阵映射src采样uv(变换感知, shader出界返回0)
     void maskUnionPass(TexHandle dstRT, TexHandle srcMaskTex,
-                       bool invert = false) override {
+                       bool invert = false,
+                       const Mat4* mvp = nullptr) override {
         if (!m_maskUnionPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
             return;
@@ -2383,10 +2497,15 @@ public:
         auto sit = g_dx11Textures.find(srcMaskTex);
         if (sit == g_dx11Textures.end() || !sit->second.srv) return;
 
-        struct MaskUnionCB { float p0[4]; };
+        // CB: {hasMvp, invert, srcChannel} + mvp(列主序; 空时单位阵, shader按
+        // hasMvp=0直通采样)
+        struct MaskUnionCB { float p0[4]; float m[16]; };
         MaskUnionCB cb = {};
-        cb.p0[0] = invert ? 1.f : 0.f;
-        cb.p0[1] = (float)maskChannelOf(srcMaskTex);
+        cb.p0[0] = mvp ? 1.f : 0.f;
+        cb.p0[1] = invert ? 1.f : 0.f;
+        cb.p0[2] = (float)maskChannelOf(srcMaskTex);
+        if (mvp) memcpy(cb.m, mvp, sizeof(cb.m));
+        else { cb.m[0] = cb.m[5] = cb.m[10] = cb.m[15] = 1.f; }
         if (!writeCB(&m_maskUnionCB, sizeof(cb), &cb)) return;
 
         // dst写掩码: 单通道RT全通道(实际只R存在); RGBA仅A(选区.a约定)
@@ -2423,6 +2542,256 @@ public:
         drawEditorPassQuad(m_alphaMaskPS, nullptr, sit->second.srv,
                            nullptr, m_adjustBlend);
         endPaintTarget();
+    }
+
+    // (#2741①) flood中间buffer: vis(w*h) + span队列ping-pong + state(32B)
+    // + staging回读; 按尺寸缓存复用(热重载换shader不影响buffer)。
+    void ensureFloodBuffers(int w, int h) {
+        if (m_floodBufW == w && m_floodBufH == h && m_floodVis &&
+            m_floodQ[0] && m_floodQ[1] && m_floodState && m_floodStaging)
+            return;
+        releaseFloodBuffers();
+        if (!g_dx11.device) return;
+        m_floodQCap = std::min<size_t>((size_t)w * h / 2 + 16, (size_t)4 << 20);
+        auto mkStructured = [&](UINT byteWidth, UINT stride,
+                                ID3D11Buffer** buf,
+                                ID3D11UnorderedAccessView** uav,
+                                ID3D11ShaderResourceView** srv,
+                                UINT elems) -> bool {
+            D3D11_BUFFER_DESC bd = {};
+            bd.Usage = D3D11_USAGE_DEFAULT;
+            bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            bd.StructureByteStride = stride;
+            bd.ByteWidth = byteWidth;
+            if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, buf)) || !*buf)
+                return false;
+            if (uav) {
+                D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+                ud.Format = DXGI_FORMAT_UNKNOWN;   // structured: 元素类型由shader声明
+                ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+                ud.Buffer.FirstElement = 0;
+                ud.Buffer.NumElements = elems;
+                ud.Buffer.Flags = 0;
+                if (FAILED(g_dx11.device->CreateUnorderedAccessView(*buf, &ud, uav)))
+                    return false;
+            }
+            if (srv) {
+                D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+                sd.Format = DXGI_FORMAT_UNKNOWN;   // structured: 同上
+                sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+                sd.Buffer.FirstElement = 0;
+                sd.Buffer.NumElements = elems;
+                if (FAILED(g_dx11.device->CreateShaderResourceView(*buf, &sd, srv)))
+                    return false;
+            }
+            return true;
+        };
+        bool ok = mkStructured((UINT)((size_t)w * h * 4), 4, &m_floodVis,
+                               &m_floodVisUAV, &m_floodVisSRV, (UINT)((size_t)w * h));
+        for (int i = 0; i < 2 && ok; i++)
+            ok = mkStructured((UINT)(m_floodQCap * 12), 12, &m_floodQ[i],
+                              &m_floodQUAV[i], nullptr, (UINT)m_floodQCap);
+        if (ok) ok = mkStructured(32, 16, &m_floodState, &m_floodStateUAV,
+                                  nullptr, 2);
+        if (ok) {
+            D3D11_BUFFER_DESC sd = {};
+            sd.Usage = D3D11_USAGE_STAGING;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            sd.ByteWidth = 32;
+            ok = SUCCEEDED(g_dx11.device->CreateBuffer(&sd, nullptr, &m_floodStaging));
+        }
+        if (!ok) { releaseFloodBuffers(); return; }
+        m_floodBufW = w; m_floodBufH = h;
+    }
+
+    // (#2741①) 洪水填充GPU pass: CS span队列传播(容差匹配+claim原子) +
+    // bbox原子归约 + PS apply直写(blendOver公式, dst取自srcCopy)。
+    // 循环驱动=每轮32B state同步回读(典型<30轮); 溢出/超限=报错false(层未动)。
+    bool floodFillPass(TexHandle layerTex, int w, int h,
+                       int sx, int sy, float tol, bool contig,
+                       const uint8_t fill[4], int channelMask,
+                       TexHandle clipTex, int outBBox[4]) override {
+        outBBox[0] = outBBox[1] = 0;
+        outBBox[2] = outBBox[3] = -1;
+        if (w <= 0 || h <= 0 || (channelMask & 0xF) == 0) return false;
+        if (!m_floodCS || !m_floodApplyPS || !m_adjustVS || !m_adjustIL ||
+            !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto lit = g_dx11Textures.find(layerTex);
+        if (lit == g_dx11Textures.end() || !lit->second.tex) return false;
+        if (sx < 0 || sx >= w || sy < 0 || sy >= h) return false;
+        auto* ctx = g_dx11.context;
+
+        // 种子色: GPU纹理权威, 单像素同步回读
+        uint8_t seed[4] = {0, 0, 0, 0};
+        readbackTexture(layerTex, seed, sx, sy, 1, 1);
+
+        // srcCopy=层旧值副本(apply的dst读+非contig匹配源; RT/SRV同纹理禁令分离)
+        TexHandle srcCopy = createStagingTexture(w, h);
+        if (!srcCopy) return false;
+        copyTexture(srcCopy, layerTex);
+        auto sit = g_dx11Textures.find(srcCopy);
+        ensureFloodBuffers(w, h);
+        if (!sit->second.srv || !m_floodVis || !m_floodQ[0] || !m_floodQ[1] ||
+            !m_floodState || !m_floodStaging) {
+            destroyTexture(srcCopy);
+            return false;
+        }
+        ID3D11ShaderResourceView* clipSrv = nullptr;
+        if (clipTex != INVALID_TEX) {
+            auto cit = g_dx11Textures.find(clipTex);
+            if (cit != g_dx11Textures.end() && cit->second.srv) clipSrv = cit->second.srv;
+        }
+
+        struct FloodCBData {
+            float mode, w, h, tol2;
+            float seedX, seedY, qcap, bboxMode;
+            float seedR, seedG, seedB, seedA;
+            float hasClip, pad1, pad2, pad3;
+        };
+        FloodCBData cb = {};
+        cb.w = (float)w; cb.h = (float)h;
+        cb.tol2 = (float)(int)(tol * tol * 4);
+        cb.seedX = (float)sx; cb.seedY = (float)sy;
+        cb.qcap = (float)m_floodQCap;
+        cb.seedR = seed[0]; cb.seedG = seed[1];
+        cb.seedB = seed[2]; cb.seedA = seed[3];
+        cb.hasClip = clipSrv ? 1.f : 0.f;
+
+        uint32_t st[8] = {};
+        auto readState = [&]() -> bool {
+            ctx->CopyResource(m_floodStaging, m_floodState);
+            D3D11_MAPPED_SUBRESOURCE mp = {};
+            if (FAILED(ctx->Map(m_floodStaging, 0, D3D11_MAP_READ, 0, &mp)))
+                return false;
+            memcpy(st, mp.pData, 32);
+            ctx->Unmap(m_floodStaging, 0);
+            return true;
+        };
+        auto clearUAVs = [&]() {
+            ID3D11UnorderedAccessView* nulls[4] = {};
+            ctx->CSSetUnorderedAccessViews(0, 4, nulls, nullptr);
+        };
+        // 邻接模式: init(种子行扩展入队) → span ping-pong循环至队列空
+        if (contig) {
+            uint32_t zeros[4] = {0, 0, 0, 0};
+            ctx->ClearUnorderedAccessViewUint(m_floodVisUAV, zeros);
+            cb.mode = 0.f; cb.bboxMode = 0.f;
+            if (!writeCB(&m_floodCB, sizeof(cb), &cb)) {
+                destroyTexture(srcCopy);
+                return false;
+            }
+            ID3D11UnorderedAccessView* uavs[4] =
+                {m_floodStateUAV, m_floodVisUAV, nullptr, m_floodQUAV[0]};
+            ctx->CSSetShader(m_floodCS, nullptr, 0);
+            ctx->CSSetConstantBuffers(0, 1, &m_floodCB);
+            ID3D11ShaderResourceView* csSrvs[2] = {sit->second.srv, clipSrv};
+            ctx->CSSetShaderResources(0, 2, csSrvs);
+            ctx->CSSetSamplers(0, 1, &m_samplerState);
+            ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+            ctx->Dispatch(1, 1, 1);
+            clearUAVs();
+            if (!readState()) { destroyTexture(srcCopy); return false; }
+            uint32_t cnt = st[1];           // nextCount=init入队数
+            uint32_t bboxInit[4] = {st[4], st[5], st[6], st[7]};
+            int readSlot = 0;
+            const int kMaxIters = std::min(w * h, 1 << 20) + 64;
+            bool ovf = (st[2] != 0);
+            for (int it = 0; it < kMaxIters && cnt != 0 && !ovf; it++) {
+                // state={cur=cnt, next=0, ovf=0, 0} + bbox初值(保留)
+                uint32_t stw[8] = {cnt, 0, 0, 0,
+                                   bboxInit[0], bboxInit[1], bboxInit[2], bboxInit[3]};
+                ctx->UpdateSubresource(m_floodState, 0, nullptr, stw, 0, 0);
+                cb.mode = 1.f;
+                if (!writeCB(&m_floodCB, sizeof(cb), &cb)) break;
+                int writeSlot = 1 - readSlot;
+                ID3D11UnorderedAccessView* u2[4] =
+                    {m_floodStateUAV, m_floodVisUAV,
+                     m_floodQUAV[readSlot], m_floodQUAV[writeSlot]};
+                ctx->CSSetShader(m_floodCS, nullptr, 0);
+                ctx->CSSetConstantBuffers(0, 1, &m_floodCB);
+                ctx->CSSetShaderResources(0, 2, csSrvs);
+                ctx->CSSetSamplers(0, 1, &m_samplerState);
+                ctx->CSSetUnorderedAccessViews(0, 4, u2, nullptr);
+                ctx->Dispatch((cnt + 63) / 64, 1, 1);
+                clearUAVs();
+                if (!readState()) break;
+                cnt = st[1];
+                ovf = (st[2] != 0);
+                readSlot = writeSlot;
+            }
+            if (ovf || cnt != 0) {
+                dbgPrint("[floodFill] GPU传播%s(w=%d h=%d), 放弃本次填充\n",
+                         ovf ? "队列溢出" : "迭代超限", w, h);
+                destroyTexture(srcCopy);
+                return false;
+            }
+        }
+        // bbox: 原子min/max归约(vis或match模式, clip>0门控)
+        {
+            uint32_t init2[8] = {0, 0, 0, 0, 0x7fffffffu, 0x7fffffffu, 0u, 0u};
+            ctx->UpdateSubresource(m_floodState, 0, nullptr, init2, 0, 0);
+            cb.mode = 2.f;
+            cb.bboxMode = contig ? 0.f : 1.f;
+            if (!writeCB(&m_floodCB, sizeof(cb), &cb)) {
+                destroyTexture(srcCopy);
+                return false;
+            }
+            ID3D11UnorderedAccessView* u3[4] =
+                {m_floodStateUAV, m_floodVisUAV, nullptr, nullptr};
+            ctx->CSSetShader(m_floodCS, nullptr, 0);
+            ctx->CSSetConstantBuffers(0, 1, &m_floodCB);
+            ID3D11ShaderResourceView* csSrvs[2] = {sit->second.srv, clipSrv};
+            ctx->CSSetShaderResources(0, 2, csSrvs);
+            ctx->CSSetSamplers(0, 1, &m_samplerState);
+            ctx->CSSetUnorderedAccessViews(0, 4, u3, nullptr);
+            ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+            clearUAVs();
+            if (!readState()) { destroyTexture(srcCopy); return false; }
+            outBBox[0] = (int)st[4]; outBBox[1] = (int)st[5];
+            outBBox[2] = (int)st[6]; outBBox[3] = (int)st[7];
+            if (outBBox[0] == 0x7fffffff)   // 空(seed失配/无匹配)
+                outBBox[2] = -1;
+        }
+        if (outBBox[2] >= outBBox[0]) {
+            struct FloodApplyCBData {
+                float fill[4];
+                float contig, hasClip, channelMask, clipChannel;
+                float w, h, tol2, pad;
+                float seed[4];
+            };
+            FloodApplyCBData acb = {};
+            acb.fill[0] = fill[0] / 255.f; acb.fill[1] = fill[1] / 255.f;
+            acb.fill[2] = fill[2] / 255.f; acb.fill[3] = fill[3] / 255.f;
+            acb.contig = contig ? 1.f : 0.f;
+            acb.hasClip = clipSrv ? 1.f : 0.f;
+            acb.channelMask = (float)(channelMask & 0xF);
+            acb.clipChannel = (float)maskChannelOf(clipTex);
+            acb.w = (float)w; acb.h = (float)h; acb.tol2 = cb.tol2;
+            acb.seed[0] = seed[0]; acb.seed[1] = seed[1];
+            acb.seed[2] = seed[2]; acb.seed[3] = seed[3];
+            if (!writeCB(&m_floodApplyCB, sizeof(acb), &acb)) {
+                destroyTexture(srcCopy);
+                return false;
+            }
+            if (beginPaintTarget(layerTex)) {
+                setScissorRect(outBBox[0], outBBox[1],
+                               outBBox[2] - outBBox[0] + 1,
+                               outBBox[3] - outBBox[1] + 1);
+                drawEditorPassQuad3(m_floodApplyPS, m_floodApplyCB,
+                                    sit->second.srv, m_floodVisSRV, clipSrv,
+                                    m_adjustBlend);
+                setScissorRect(0, 0, 0, 0);   // 关闭scissor
+                endPaintTarget();
+            } else {
+                destroyTexture(srcCopy);
+                return false;
+            }
+        }
+        destroyTexture(srcCopy);
+        return true;
     }
 
     void drawInvertCursor(float sx, float sy, float radius, int shape) override {
@@ -2613,6 +2982,38 @@ private:
     ID3D11BlendState* m_compositeBlend[16] = {};  // [channelMask] straight-over+写掩码
     ID3D11BlendState* m_maskUnionBlend[2] = {};   // [0]=单通道RT全掩码 [1]=RGBA仅A
 
+    // (#2741) Wave3: 洪水填充(CS+PS)/文字字形/多边形覆盖 PS族(复用brush VS/IL
+    // 与adjust族VS/IL/VB), flood中间buffer按尺寸缓存复用(与shader换装解耦)
+    ID3D11ComputeShader* m_floodCS = nullptr;
+    ID3D11PixelShader* m_floodApplyPS = nullptr;
+    ID3D11PixelShader* m_textPS = nullptr;
+    ID3D11PixelShader* m_polyPS = nullptr;
+    ID3D11Buffer* m_floodCB = nullptr;      // flood CS/PS共用CB布局(5 float4)
+    ID3D11Buffer* m_floodApplyCB = nullptr; // flood apply PS CB
+    ID3D11Buffer* m_floodVis = nullptr;     // w*h uint(claim/vis状态)
+    ID3D11UnorderedAccessView* m_floodVisUAV = nullptr;
+    ID3D11ShaderResourceView* m_floodVisSRV = nullptr;
+    ID3D11Buffer* m_floodQ[2] = {nullptr, nullptr};   // span队列ping-pong
+    ID3D11UnorderedAccessView* m_floodQUAV[2] = {nullptr, nullptr};
+    ID3D11Buffer* m_floodState = nullptr;   // uint4[2]: 计数/溢出 + bbox
+    ID3D11UnorderedAccessView* m_floodStateUAV = nullptr;
+    ID3D11Buffer* m_floodStaging = nullptr; // state回读staging(32B)
+    int m_floodBufW = 0, m_floodBufH = 0;   // 缓存键(尺寸变→重建)
+    size_t m_floodQCap = 0;
+    ID3D11Buffer* m_textCB = nullptr;       // (#2741②) 文字glyph PS CB
+    ID3D11Buffer* m_textVB = nullptr;       // 动态VB(brush IL布局, glyph quads)
+    size_t m_textVBCap = 0;                 // 字节容量
+
+    // flood中间buffer清理(尺寸重建/热重载/shutdown共用)
+    void releaseFloodBuffers() {
+        SAFE_RELEASE(m_floodVisUAV); SAFE_RELEASE(m_floodVisSRV);
+        SAFE_RELEASE(m_floodVis);
+        for (int i = 0; i < 2; i++) { SAFE_RELEASE(m_floodQUAV[i]); SAFE_RELEASE(m_floodQ[i]); }
+        SAFE_RELEASE(m_floodStateUAV); SAFE_RELEASE(m_floodState);
+        SAFE_RELEASE(m_floodStaging);
+        m_floodBufW = m_floodBufH = 0; m_floodQCap = 0;
+    }
+
     void drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* ps,
                             ID3D11InputLayout* il, ID3D11Buffer* vb,
                             ID3D11Buffer* cb, int cbSize,
@@ -2622,6 +3023,12 @@ private:
                             ID3D11ShaderResourceView* srv0,
                             ID3D11ShaderResourceView* srv1,
                             ID3D11BlendState* blend);
+    // (#2741①) 三SRV变体: flood apply(src旧值+visBuf+clip)
+    void drawEditorPassQuad3(ID3D11PixelShader* ps, ID3D11Buffer* cb,
+                             ID3D11ShaderResourceView* srv0,
+                             ID3D11ShaderResourceView* srv1,
+                             ID3D11ShaderResourceView* srv2,
+                             ID3D11BlendState* blend);
 
 public:
     // 热重载重建入口 (dx11ReloadRenderShaders 调用)
@@ -2975,6 +3382,22 @@ public:
         adoptOne(s_editorPassBlobs.compositeB, &m_compositePS, "composite");
         adoptOne(s_editorPassBlobs.maskUnionB, &m_maskUnionPS, "maskUnion");
         adoptOne(s_editorPassBlobs.alphaMaskB, &m_alphaMaskPS, "alphaToMask");
+        // (#2741) Wave3: CS用CreateComputeShader, PS同adoptOne
+        if (s_editorPassBlobs.floodCsB) {
+            ID3D11ComputeShader* cs = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateComputeShader(
+                    s_editorPassBlobs.floodCsB->GetBufferPointer(),
+                    s_editorPassBlobs.floodCsB->GetBufferSize(), nullptr, &cs)) && cs) {
+                SAFE_RELEASE(m_floodCS);
+                m_floodCS = cs;
+            } else {
+                if (cs) cs->Release();
+                dbgPrint("[DX11] 热重载: flood CS创建失败, 保留旧\n");
+            }
+        }
+        adoptOne(s_editorPassBlobs.floodPsB, &m_floodApplyPS, "floodApply");
+        adoptOne(s_editorPassBlobs.textPsB, &m_textPS, "textGlyph");
+        adoptOne(s_editorPassBlobs.polyPsB, &m_polyPS, "polyCoverage");
         s_editorPassBlobs.release();
     }
 
@@ -3067,6 +3490,33 @@ void DX11Backend::drawEditorPassQuad(ID3D11PixelShader* ps, ID3D11Buffer* cb,
     ctx->PSSetShaderResources(0, 2, nullSRV);
 }
 
+// (#2741①) 三SRV槽变体: flood apply(src旧值+visBuf+clip)
+void DX11Backend::drawEditorPassQuad3(ID3D11PixelShader* ps, ID3D11Buffer* cb,
+                                      ID3D11ShaderResourceView* srv0,
+                                      ID3D11ShaderResourceView* srv1,
+                                      ID3D11ShaderResourceView* srv2,
+                                      ID3D11BlendState* blend) {
+    auto* ctx = g_dx11.context;
+    ID3D11ShaderResourceView* nullSRV[3] = { nullptr, nullptr, nullptr };
+    ctx->PSSetShaderResources(0, 3, nullSRV);
+    ctx->VSSetShader(m_adjustVS, nullptr, 0);
+    ctx->PSSetShader(ps, nullptr, 0);
+    ctx->VSSetConstantBuffers(0, 1, &cb);
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+    UINT stride = 4 * sizeof(float);
+    UINT off = 0;
+    ctx->IASetInputLayout(m_adjustIL);
+    ctx->IASetVertexBuffers(0, 1, &m_fullscreenVB, &stride, &off);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    ID3D11ShaderResourceView* srvs[3] = { srv0, srv1, srv2 };
+    ctx->PSSetShaderResources(0, 3, srvs);
+    ctx->PSSetSamplers(0, 1, &m_samplerState);
+    if (m_rasterizerState) applyRasterState(ctx);
+    ctx->OMSetBlendState(blend, nullptr, 0xFFFFFFFF);
+    ctx->Draw(4, 0);
+    ctx->PSSetShaderResources(0, 3, nullSRV);
+}
+
 Backend* createBackend() { return new DX11Backend(); }
 void destroyBackend(Backend* b) { delete b; }
 
@@ -3130,6 +3580,11 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/composite_tex_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.compositeB},
         {"hlsl/render/mask_union_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.maskUnionB},
         {"hlsl/render/alpha_to_mask_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.alphaMaskB},
+        // (#2741) Wave3: 洪水填充(CS传播+PS应用)/文字字形/多边形覆盖光栅化
+        {"hlsl/render/flood_fill_cs.hlsl",     "cs_5_0", &s_editorPassBlobs.floodCsB},
+        {"hlsl/render/flood_fill_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.floodPsB},
+        {"hlsl/render/text_glyph_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.textPsB},
+        {"hlsl/render/poly_coverage_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.polyPsB},
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
@@ -3771,6 +4226,11 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/composite_tex_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/mask_union_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/alpha_to_mask_ps.hlsl", "ps_5_0", "render"},
+        // (#2741) Wave3编辑器pass — 同上: 安装期预编, 首用零现场编译
+        {"hlsl/render/flood_fill_cs.hlsl", "cs_5_0", "render"},
+        {"hlsl/render/flood_fill_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/text_glyph_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/poly_coverage_ps.hlsl", "ps_5_0", "render"},
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
         {"hlsl/backend/capture_compose_vs.hlsl", "vs_5_0", "dx11-capture"},

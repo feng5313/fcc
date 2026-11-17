@@ -99,6 +99,14 @@ public:
   // 创建可局部更新的纹理（DEFAULT usage, 支持updateTextureSubData的box更新）
   // 用于编辑器图层: 初始内容为全0
   virtual TexHandle createStagingTexture(int w, int h) = 0;
+
+  // (#2743) F16半精度合成RT(R16G16B16A16_FLOAT, SRV+RT):
+  // premul合成链(copySelection/merge合成核心)专用。8bit RT存premul
+  // 回读除法unpremul在低alpha边缘放大量化误差→淡黑边; F16保持精度。
+  // 初始内容未定义(调用方必须clear后再绘制)。不可用时返回INVALID_TEX。
+  virtual TexHandle createStagingTextureF16(int w, int h) {
+    (void)w; (void)h; return INVALID_TEX;
+  }
   // 创建无初始数据的空纹理（内容未定义，仅作分块上传目标，
   // 上传完成前不得采样上屏）。不可用时返回 INVALID_TEX（调用方回退同步上传）。
   virtual TexHandle createEmptyTexture(int w, int h) { (void)w; (void)h; return INVALID_TEX; }
@@ -255,9 +263,23 @@ public:
     return false;
   }
   // 从GPU纹理回读到CPU缓冲
+  // (#2740) 按纹理格式决定像素字节宽: RGBA=4字节(RGBA8), R8_UNORM=1字节
+  // (单通道蒙版回读, out缓冲须按1字节/像素预留)
   virtual void readbackTexture(TexHandle tex, uint8_t *out,
                                int offsetX, int offsetY,
                                int subW, int subH) = 0;
+
+  // (#2743) 从F16合成RT回读并float域精确unpremul成straight RGBA8:
+  // 消灭"8bit premul RT→CPU除法还原straight"的有损转换——8bit预乘值
+  // 量化误差±0.5经除以a后放大为±0.5/a(低alpha边缘=淡黑边); F16(10bit
+  // 尾数)在float域除法后误差<1/8LSB, byte round后≤1LSB。
+  // tex必须为R16G16B16A16_FLOAT且内容为premul(rgb*=a)。
+  // a=0像素输出rgb=0; a=255(1.0)精确直通。
+  virtual void readbackTextureF16Unpremul(TexHandle tex, uint8_t *out,
+                                          int offsetX, int offsetY,
+                                          int subW, int subH) {
+    (void)tex; (void)out; (void)offsetX; (void)offsetY; (void)subW; (void)subH;
+  }
 
   // (#2678) ---- 异步GPU→CPU回读: 主线程零阻塞 ----
   // 大纹理(4K画布131MB)同步Map在Intel UM驱动上阻塞1s+ → 主线程冻结。
@@ -356,6 +378,7 @@ public:
     float l2c[6], c2l[6];    // 图层本地↔画布仿射(行主序2x3)
     int texW, texH;          // 图层纹理尺寸
     int sx, sy, sw, sh;      // scissor(图层本地像素, ≤0=全纹理)
+    int mode;                // 0=浮动副本(只放变形内容) 1=结束合并(底+面落位)
   };
   virtual bool paintWarp(TexHandle dstTex, TexHandle snapTex,
                          const WarpParams &p) {
@@ -404,14 +427,35 @@ public:
   // ③ 蒙版并集pass: dst = max(dst, invert ? 1-src : src) — D3D11_BLEND_OP_MAX
   // 硬件混合实现, 幂等可重复调用累积并集(多选区合并, 无读写竞争)。
   // dst=单通道蒙版RT(或RGBA时仅写A通道, 选区.a约定); srcMask采样同①自动判定。
+  // (#2740) mvp非空: dst像素NDC(y向上)经矩阵映射src采样uv(变换感知图层蒙版
+  // 对齐画布空间, 语义同applyEraseClipPass的mvp); 映射出src范围[0,1]的像素
+  // 不贡献并集(层外=0)。mvp空=按dst的uv直接采样(尺寸对齐1:1)。
   virtual void maskUnionPass(TexHandle dstRT, TexHandle srcMaskTex,
-                             bool invert = false) {
-    (void)dstRT; (void)srcMaskTex; (void)invert;
+                             bool invert = false,
+                             const Mat4 *mvp = nullptr) {
+    (void)dstRT; (void)srcMaskTex; (void)invert; (void)mvp;
   }
   // ④ alpha提取pass: 提取src的alpha写入单通道dstRT(像素图层→蒙版转换)。
   // src(RGBA)与dst(createMaskTexture产物)尺寸须一致。
   virtual void alphaToMaskPass(TexHandle srcTex, TexHandle dstRT) {
     (void)srcTex; (void)dstRT;
+  }
+
+  // ---- (#2741①) 洪水填充GPU pass (纯GPU化Wave3) ----
+  // compute shader scanline span队列传播(容差匹配, CPU零逐像素)。
+  // layerTex=层纹理(apply写入目标RT); 匹配采样/旧值读经内部srcCopy副本。
+  // fill=填充色(0-255), channelMask同paintDabs; clipTex可空(A通道强度,
+  // 与选区纹理同格式)。contig=false=全图匹配模式(无传播)。
+  // outBBox[4]=实际填充包围盒(minX,minY,maxX,maxY, 像素; maxX<minX=空)。
+  // 返回false=GPU不可用(shader未就绪已kick后台/资源失败/传播溢出上限) —
+  // 调用方报错返回, 禁止CPU逐像素回退(红线)。
+  virtual bool floodFillPass(TexHandle layerTex, int w, int h,
+                             int sx, int sy, float tol, bool contig,
+                             const uint8_t fill[4], int channelMask,
+                             TexHandle clipTex, int outBBox[4]) {
+    (void)layerTex; (void)w; (void)h; (void)sx; (void)sy; (void)tol;
+    (void)contig; (void)fill; (void)channelMask; (void)clipTex; (void)outBBox;
+    return false;
   }
 
   // ---- GPU 美颜 (多pass: bilateral smooth + color adjust) ----
