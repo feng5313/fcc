@@ -3913,6 +3913,7 @@ bool PluginHost::queryMouseCapturedAt(int button, int x, int y) {
 }
 
 void PluginHost::broadcastUIDraw() {
+    m_frameHadUIDraw = false;
     for (auto& cb : m_uiDrawCallbacks) {
         m_drawActivityCount = 0;
         m_drawActiveExplicit = -1;
@@ -3921,7 +3922,9 @@ void PluginHost::broadcastUIDraw() {
         // 无绘制内容 → active=false → 主循环空闲休眠优化不再被恒真阻断
         cb.active = (m_drawActiveExplicit >= 0) ? (m_drawActiveExplicit != 0)
                                                 : (m_drawActivityCount > 0);
+        if (cb.active) m_frameHadUIDraw = true;   // (#2748) 本帧确有插件UI
     }
+    m_prevFrameHadUIDraw = m_frameHadUIDraw;      // (#2748) 下一帧据此判定"有→无"跳帧
 }
 
 void PluginHost::setDrawActive(bool active) {
