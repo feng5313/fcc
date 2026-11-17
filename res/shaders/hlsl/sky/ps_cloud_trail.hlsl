@@ -10,9 +10,11 @@
 // 目标比例加粗 (CPU 端 splats.z = 带半径目标 = |滑条|×图宽/4 该处世界米);
 // 场演化只剩:
 //   ① 风平流: 采样域随云风偏移 (×0.6 与云 march 同值) → 航迹与云层同速漂移
-//   ② R 年龄包络 (二十轮根修 差分比形式): 0-550s 平台 → 550-750s 渐落 0
+//   ② R 年龄包络 (二十轮根修 差分比形式): 0-22s 平台 → 22-30s 渐落 0
 //      (750s 完全消散, 与粗细/帧率无关; 二十轮同时误删③b场端湍流并移交
 //      march 端云噪声 n — #2676 已恢复场端原设计, 见③b); G=τdiss 愈合+10s
+//      #2765 (风主令#13529): 消散速度与云演化(r0.x=k=evolve/0.1)线性相关 —
+//      年龄轴×k → 消散窗 22-30s/k: k=0 恒平台永不消散 / k=1 当前速度
 //   ③ 消散湍流扰动: 噪声纹理调制 (0.55 地板不蚀幅), 坐标取风平流**随动
 //      系** (图案贴随云带同漂 = 充分体现风速风向且无带缘抖动)
 //   ④ stamps: 平台核 (0.5r 内恒幅并集连续无串珠) 沉积 per 距离;
@@ -22,7 +24,8 @@ Texture2D srcT : register(t0);
 SamplerState sampTrail : register(s0);   // drawQuadSub s0=LINEAR CLAMP
 
 cbuffer CB : register(b0) {
-    float4 r0;           // x=decayR(生成带τband·disQ) y=decayG(空洞愈合τdiss)
+    float4 r0;           // x=dissK(生成带消散速度系数=云演化/0.1, #2765: 0=永不
+                         //    消散/1=当前速度) y=decayG(空洞愈合τdiss)
                          // z=pad(十五轮起未用) w=ampCap(R 幅上限)
     float4 r1;           // x=stamp数, y=R消散速度(十三轮 0.33), zw=pad
     float4 r2;           // xy=风平流uv偏移(本帧), z=湍流时间(s,wrap512), w=帧dt
@@ -72,8 +75,11 @@ float4 main(PS_IN i) : SV_Target {
     // #2730 (#13326): 只削减**比空洞更旧**的材质 — 空洞之后沉积的新笔迹
     // (age.x < age.y) 不被残留 G 逐帧吃掉, 否则驱散通道内短时间内无法再次生成。
     if (age.x > age.y) v.x *= 1.0 - v.y;
-    float envA = smoothstep(30.0, 22.0, age.x);
-    float envP = smoothstep(30.0, 22.0, age.x - r2.w);
+    // #2765 (风主令#13529): 生成带消散速度 = r0.x (k=云演化/0.1, CPU 填) 线性
+    // 缩放包络年龄轴 → 消散窗 22-30s/k; k=0 恒处平台 (env≡1) = 永不消散;
+    // k=1 (云演化默认 0.1) 与旧版完全一致; 差分比 prev 项同步 ×k 保持帧率无关
+    float envA = smoothstep(30.0, 22.0, age.x * r0.x);
+    float envP = smoothstep(30.0, 22.0, (age.x - r2.w) * r0.x);
     v.x *= envA / max(envP, 1e-4);
     float gzA = 1.0 - smoothstep(kLifeS * 0.92, kLifeS, age.y);
     float gzP = 1.0 - smoothstep(kLifeS * 0.92, kLifeS, age.y - r2.w);

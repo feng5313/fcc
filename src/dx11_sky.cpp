@@ -1207,7 +1207,8 @@ static float s_trailGrowPx = 0.0f;   // 同一目标的屏幕 px 半径 (overlay
 static unsigned s_trailUpdId = 0;    // (保留: 诊断/未来用途)
 
 struct CBTrailT {                     // 与 ps_cloud_trail.hlsl / ps_cloud_trail_rad.hlsl 严格一致
-    float r0[4];                      // x=decayR(生成τ), y=decayG(驱散τ),
+    float r0[4];                      // x=dissK(生成带消散速度系数=cloudEvolve/0.1, #2765:
+                                       // 0=永不消散/1=当前速度), y=decayG(驱散τ),
                                        // z=spread(本帧膨胀 texel), w=ampCap(幅上限)
     float r1[4];                      // x=stamp数, y=R消散速度(十三轮0.33), zw=pad
     float r2[4];                      // xy=风平流uv偏移(本帧), z=湍流时间(s,wrap512),
@@ -1609,7 +1610,10 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
 
     // ── 更新 pass: src ping → dst pong (风平流+包络/愈合+湍流纹理+stamps) ──
     // 十六轮: R 无 exp 衰减 (shader 年龄包络 0-22s 平台→30s 归零), r0[0] 弃用
-    cbT.r0[0] = 0.0f;
+    // #2765 (风主令#13529): 生成云带消散速度与云演化线性相关 — r0[0] 复用为
+    // 系数 k=cloudEvolve/0.1 (0=永不消散 / 0.1=当前速度 / 1=10×速), shader 端
+    // 以 k 缩放包络年龄轴 → 消散窗 22-30s/k
+    cbT.r0[0] = std::max(p.cloudEvolve, 0.0f) / 0.1f;
     cbT.r0[1] = expf(-(float)dt / (float)kTrailTauDiss);   // G: 条带空洞愈合 τ
     cbT.r0[2] = 0.0f;   // 十五轮: 波前输运已删 (stamp 直接加粗到目标半径)
     cbT.r0[3] = ampCap;                   // R 幅上限 = |滑条| (G 上限=1 在 shader)
