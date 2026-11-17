@@ -102,6 +102,11 @@ void editorNotifyCurveModifiedForHistory();
 // 无选区=INVALID_TEX)。(#2740) 范围蒙版GPU管线共用(editor_paint剪贴板路径)
 render::TexHandle getSelectionTexture();
 
+// (#2735任务4) 线框变形浮动副本查询(renderEditorLayers图层循环调用):
+// Ctrl+线框编辑会话激活且l为目标图层时返回浮动副本纹理(直乘格式,
+// 紧随目标层上方实时渲染), 无会话/非目标=INVALID_TEX
+render::TexHandle editorWarpFloatTex(const Layer* l);
+
 // ============================================================================
 // 编程绘画接口 (RPC/大模型远程绘画) — 与鼠标绘画同一GPU paintDabs路径
 // 仅主线程调用(editor_rpc经mainThreadSync路由)

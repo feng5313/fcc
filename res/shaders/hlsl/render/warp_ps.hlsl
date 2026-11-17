@@ -1,12 +1,17 @@
 // (#2735任务4) 线框编辑纯GPU像素变形: MLS相似逆映射重采样 + 多边形SDF羽化蒙版
-// 单quad覆盖全图层RT, ps内: 图层本地→画布→蒙版裁贴强度→逆映射→采样快照→premult
-// over合成。RT=图层纹理, t0=会话起始GPU快照(已premulTexture预乘化: 预乘域
-// bilinear颜色纯净, 半透明边缘AA只衰减alpha不混入透明邻域颜色)。
-// 底(基线@p)与面(变形源@s)均采样自同一快照 → 每帧整帧重算零累积。
+// 单quad覆盖RT, ps内: 图层本地→画布→蒙版强度→逆映射→采样快照。
+// t0=会话起始GPU快照(已premulTexture预乘化: 预乘域bilinear颜色纯净,
+// 半透明边缘AA只衰减alpha不混入透明邻域颜色)。
+// 两种模式(wpPad0.x=mode, 风主钦定浮动副本架构):
+//   mode=0 浮动副本: RT=独立float纹理, 只输出 warpInv采样内容×aPlace
+//           (编辑期间原图层纹理零写入=线框外像素绝不改变; 每帧从快照
+//           整帧重算, 覆盖写自带清零=零累积)
+//   mode=1 结束合并: RT=原图层纹理, 底=快照@p被aCut裁(旧区清成全透明
+//           空洞), 面=快照@s逆映射重采样aPlace放置, premul over一次落位
 // cbuffer前7个float4与BrushCB布局对齐(复用brush_vs.hlsl做NDC变换, VS只读wpDim.zw)。
 cbuffer WarpCB : register(b0) {
     float4 wpMeta;     // anchorCount, useSim, feather, polyCount
-    float4 wpPad0;
+    float4 wpPad0;     // x=mode(0=浮动副本 1=结束合并), yzw=pad
     float4 wpDim;      // texW, texH, invTexW, invTexH
     float4 wpPad1;
     float4 wpPad2;
@@ -96,20 +101,27 @@ float4 main(PS_IN i) : SV_Target {
     float feather = wpMeta.z;
     float aCut = polyStrength(wpPolyOld, pCanvas, pc, feather);
     float aPlace = polyStrength(wpPolyNew, pCanvas, pc, feather);
-    if (aCut <= 0.001 && aPlace <= 0.001) discard;
-    // 基线采样: 目标p与源s均取自会话起始快照 — 每帧从快照整帧重算,
-    // 拖动路径上不残留任何前帧结果(累积=漩涡残留的根因)
+    if (aPlace <= 0.001) {
+        // 浮动副本: 多边形外覆盖写全透明(清掉上一帧副本残留, 不可discard
+        // 否则旧位置像素留在RT里=编辑期间显示残留)
+        if (wpPad0.x < 0.5) return float4(0, 0, 0, 0);
+        if (aCut <= 0.001) discard;
+    }
+    // 逆映射源采样(快照=预乘域): 编辑期间与合并落位共用同一映射
     float2 sCanvas = warpInv(pCanvas);
     float2 sL = float2(dot(wpC2La.xy, sCanvas) + wpC2La.z,
                        dot(wpC2Lb.xy, sCanvas) + wpC2Lb.z);
-    float4 snapP = warpTex.SampleLevel(warpSamp, pLocal * invT, 0);   // 基线@p
-    float4 srcP  = warpTex.SampleLevel(warpSamp, sL * invT, 0);       // 变形源@s
+    float4 srcP = warpTex.SampleLevel(warpSamp, sL * invT, 0);
     // 源采样出界=全透明(CLAMP会复制边缘像素成拖尾)
     if (sL.x < 0 || sL.y < 0 || sL.x > wpDim.x || sL.y > wpDim.y)
         srcP = float4(0, 0, 0, 0);
-    // premul over(全预乘域): 底=快照@p被aCut裁(空洞全透明), 面=快照@s经
-    // 逆映射重采样后aPlace放置; AA/羽化只衰减alpha, 颜色纯净
-    float4 top = srcP * aPlace;
+    float4 top = srcP * aPlace;   // 面内容: AA/羽化只衰减alpha
+    if (wpPad0.x < 0.5) {         // mode=0 浮动副本: 只输出面内容
+        if (top.a < 0.004) return float4(0, 0, 0, 0);
+        return float4(top.rgb / top.a, top.a);   // 直乘存储(renderMesh同约定)
+    }
+    // mode=1 结束合并: premul over, 底=快照@p被aCut裁(旧区全透明空洞)
+    float4 snapP = warpTex.SampleLevel(warpSamp, pLocal * invT, 0);
     float4 base = snapP * (1.0 - aCut);
     float outA = top.a + base.a * (1.0 - top.a);
     if (outA < 0.004) return float4(0, 0, 0, 0);
