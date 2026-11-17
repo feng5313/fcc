@@ -1311,7 +1311,11 @@ static std::vector<std::string> collectPendingExtDots(const std::vector<std::str
         for (char& c : el) c = (char)tolower((unsigned char)c);
         std::string eff;
         if (!queryEffectiveProgId(toWStr(el), eff, true)) return {};  // COM 不可用
-        if (eff.rfind("fcc.", 0) != 0) pending.push_back("." + el);
+        if (eff.rfind("fcc.", 0) != 0) {
+            pending.push_back("." + el);
+            // 诊断(#13455): 真残余必须可定位 — 打印该项与 Windows 给出的生效 ProgId
+            dbgPrint("[关联] 残余项 .%s → 生效默认=\"%s\"\n", el.c_str(), eff.c_str());
+        }
     }
     return pending;
 }

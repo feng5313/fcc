@@ -2483,15 +2483,15 @@ static int mainImpl(int argc, char** argv) {
         // 整批一次性写入 + 整批一次壳广播 + 闭环重写重试(修掉被系统自愈回系统默认
         // 的项)。旧逐项写入/逐项广播让 Explorer 关联监视器的自愈撞上我们的写入窗口，
         // 每次安装都有若干项被判为未生效 → 弹「系统设置→默认应用」页(根因)。
-        // 闭环后仍有残余才拉起设置页兜底引导(无UI进程: 仅拉起设置页, 无toast)。
+        // (#13455 复发根修) CLI 子进程是无人值守场景: 即使闭环后仍有真残余
+        // (并发安装/多 fcc 实例活动时的竞态残余, 21:37 实测 pending=1)也
+        // **绝不拉起系统设置页** — 无用户交互的进程不应弹系统窗口。残余交由
+        // ①首启 ensureFileAssociations(非交互闭环)自动补全 ②设置面板关联区块
+        // 显示状态并由用户主动引导(registerOneExtension interactive 路保留)。
         int pending = registerExtensionsForInstall(exePath, regd);
-        int guided = 0;
-        if (pending > 0)
-            guided = guideDefaultAppsForPending(regd);
-        // ASCII 观测行(安装器把本子进程 stdout 重定向到 assoc.log，供事后诊断：
-        // 是否真执行、残余几项、是否弹了系统设置页)
-        cliPrint("assoc: total=%u pending=%u guided=%d\n",
-                 (unsigned)regd.size(), (unsigned)pending, guided > 0 ? 1 : 0);
+        // ASCII 观测行(安装器把本子进程 stdout 重定向到 assoc.log，供事后诊断)
+        cliPrint("assoc: total=%u pending=%u guided=0\n",
+                 (unsigned)regd.size(), (unsigned)pending);
         cliPrint(_("文件类型关联完成\n"));
         fccForceExitNow(0);
     }
