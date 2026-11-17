@@ -2741,6 +2741,10 @@ static void renderDrawCallback(void* /*userdata*/) {
         // 预算16.6ms内(等待+2ms绘制), 覆盖常规RPC负载后ImGui面板保持连续。
         std::unique_lock<std::recursive_timed_mutex> lk(g_luaRenderMutex, std::defer_lock);
         if (lk.try_lock_for(std::chrono::milliseconds(12))) {
+            // (#2748) 显式活跃声明: 屏层drawQueue重放的draw_*桥也计数activity,
+            // 无法据此区分lua层是否真跑了; luaRan是权威信号 → 宿主据此走
+            // "重建缓存/重放缓存"分支(预览条跳帧重放, 根治忽隐忽现)。
+            if (g_host->ui_draw_set_active) g_host->ui_draw_set_active(true);
             luaRan = true;
             for (int ref : cbs) {
                 // 防stale-call: 拷贝到调用之间callbacks_drop可能已摘除该ref
@@ -2762,6 +2766,9 @@ static void renderDrawCallback(void* /*userdata*/) {
                 lua_settop(g_L, top);
             }
         } else if (!cbs.empty()) {
+            // (#2748) skip帧显式声明非活跃: 宿主broadcastUIDraw据此重放上帧
+            // lua窗口画面(预览条不再整帧消失=忽隐忽现根治)。
+            if (g_host->ui_draw_set_active) g_host->ui_draw_set_active(false);
             // 限流: 每秒最多1条(长任务期间每帧都跳, 不刷日志)
             static std::chrono::steady_clock::time_point s_lastSkipLog{};
             auto now = std::chrono::steady_clock::now();

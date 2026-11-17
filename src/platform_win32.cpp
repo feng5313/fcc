@@ -990,6 +990,23 @@ void updateWindowHitRegion() {
             CombineRgn(hitRgn, hitRgn, popupRgn, RGN_OR);
             DeleteObject(popupRgn);
         }
+        // (#2748) lua跳帧帧: lua worker持锁busy>12ms → 本帧lua窗口未Begin
+        // (Active=false) → 上面的收集漏掉条等lua窗口 → targetRgn缩小 →
+        // SetWindowRgn裁掉条区域(=可见性) → DWM层整条忽隐忽现闪烁。
+        // 沿用上帧lua窗口矩形, 与整帧DrawData重放(画面冻结)同源同语义:
+        // 画面与命中一起冻结一帧, 视觉连续。正常帧矩形重复并入RGN_OR幂等无害。
+        {
+            extern int fccLuaReplayGetLuaWinRects(const float** outRects);   // plugin_host.cpp
+            const float* lr = nullptr;
+            const int lrn = fccLuaReplayGetLuaWinRects(&lr);
+            for (int i = 0; i < lrn; i++) {
+                const float* r = lr + i * 4;
+                HRGN lrg = CreateRectRgn((int)r[0], (int)r[1],
+                                         (int)(r[0] + r[2]), (int)(r[1] + r[3]));
+                CombineRgn(hitRgn, hitRgn, lrg, RGN_OR);
+                DeleteObject(lrg);
+            }
+        }
     }
 
     // 安装程序版 — "安装"文字/向导覆盖层区域并入命中区域。

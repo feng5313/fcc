@@ -1825,15 +1825,6 @@ void renderFrame() {
     }
 #endif
     uia::pumpEvents();   // 通用UI自动化: 到期注入事件发射(官方io事件队列)
-    {   // [DIAG#2748NF] NewFrame线程/帧号(定位双ImGui节拍来源, 限流2s)
-        static double s_nfLast = 0;
-        double nT = platformGetTime();
-        if (nT - s_nfLast >= 2.0) {
-            s_nfLast = nT;
-            dbgPrint("[2748NF] th=%lu frame=%d wins=%d\n", GetCurrentThreadId(),
-                     ImGui::GetFrameCount(), (int)ImGui::GetCurrentContext()->Windows.Size);
-        }
-    }
     ImGui::NewFrame();
     g_rfStage = "rf.theme";
 
@@ -3178,20 +3169,6 @@ void renderFrame() {
         extern void fccLuaReplayApplyToDrawData(bool skipFrame);
         bool replayFrame = g_luaReplayInjectFrames.exchange(0) > 0;
         fccLuaReplayApplyToDrawData(replayFrame);
-        {   // [DIAG#2748RD2] 正常帧vs注入帧DrawData对照(限流)
-            static double s_lastRD = -1.0;
-            double nowT = platformGetTime();
-            if (nowT - s_lastRD >= 0.25) {
-                s_lastRD = nowT;
-                ImDrawData* dd = ImGui::GetDrawData();
-                int totV = 0;
-                for (int i = 0; i < dd->CmdLists.Size; i++)
-                    totV += dd->CmdLists[i]->VtxBuffer.Size;
-                dbgPrint("[2748RD2] th=%lu replay=%d frame=%d lists=%d vtx=%d wins=%d\n",
-                         GetCurrentThreadId(), replayFrame ? 1 : 0, ImGui::GetFrameCount(),
-                         dd->CmdLists.Size, totV, (int)ImGui::GetCurrentContext()->Windows.Size);
-            }
-        }
     }
     g_rfStage = "";
 }

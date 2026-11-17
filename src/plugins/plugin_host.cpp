@@ -40,6 +40,8 @@
 #include "../platform_win32.h"  // v36: gpuInitLockAcquire/Release 锁桥
 #include "../watchdog.h"       // v38: 看门狗心跳桥(cb_watchdog_register/beat)
 #endif
+#include "imgui.h"             // (#2748) lua窗口跳帧重放: DrawList缓存/前景层注入
+#include "imgui_internal.h"    // (#2748) ImGuiContext.Windows/FindWindowByID/Active
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -3912,7 +3914,102 @@ bool PluginHost::queryMouseCapturedAt(int button, int x, int y) {
     return false;
 }
 
+// ============================================================================
+// (#2748) lua窗口跳帧重放 — 根治预览条等ImGui立即模式UI忽隐忽现闪烁。
+// 因果: lua worker持锁busy>12ms → renderDrawCallback try_lock失败跳帧 →
+// 本帧lua窗口不Begin(Active=false) → ImGui DrawData无条 → 上屏条消失一帧;
+// 解码风暴期逐张解码逐帧触发 → 条以解码节拍4-6Hz忽隐忽现。
+// 修复对称屏层drawQueue的s_lastDrawCmds重放: 正常帧缓存lua Begin窗口的
+// DrawList(CloneOutput, 顶点为绝对屏幕坐标/纹理引用持久); skip帧(本帧lua
+// 回调全部报告无绘制)把缓存注入前景层重放画面=视觉连续。渲染线程专用。
+// ============================================================================
+static std::unordered_map<ImGuiID, ImDrawList*> s_luaWinDrawCache;   // 上帧lua窗口绘制数据
+static std::vector<ImGuiID>       s_luaWinIds;                       // 上帧lua窗口ID集合
+std::atomic<int> g_luaReplayInjectFrames{0};   // [DIAG#2748RD] 本帧注入过的标志(Render侧验证用)
+static std::vector<float> s_luaWinRects;   // [2748] 上帧lua窗口矩形(扁平x,y,w,h×N) — 命中区跳帧沿用
+
+// platform_win32 命中区收集用: 跳帧帧lua窗口未Begin(Active=false)会被漏收集,
+// targetRgn缩小 → SetWindowRgn裁掉条区域 = DWM层整条忽隐忽现(与DrawData重放
+// 同源同语义: 画面与命中一起冻结)。返回扁平数组, N=x,y,w,h组数。
+int fccLuaReplayGetLuaWinRects(const float** out) {
+    if (s_luaWinRects.empty()) { *out = nullptr; return 0; }
+    *out = s_luaWinRects.data();
+    return (int)(s_luaWinRects.size() / 4);
+}
+
+// ── (#2748) 整帧DrawData缓存 — skip帧直接渲染上帧完整UI数据 ──────────────
+// 前景层注入在fcc的复杂帧结构(轻量帧/门控)下不可靠, 改为渲染入口处整体
+// 替换数据源: 正常帧Render后克隆完整DrawData(所有窗口列表深拷贝), skip帧
+// RenderDrawData用缓存副本 → 屏幕完全保持上帧画面(条/面板/宿主UI全冻结)。
+static ImDrawData        s_replayDD;           // 缓存副本(CmdLists指向下方克隆列表)
+static ImVector<ImDrawList*> s_replayLists;    // 深拷贝列表(所有权)
+
+void fccLuaReplayCacheDrawData() {
+    ImDrawData* src = ImGui::GetDrawData();
+    if (!src || !src->Valid || src->CmdLists.Size <= 0) return;
+    for (ImDrawList* l : s_replayLists) IM_DELETE(l);
+    s_replayLists.clear();
+    s_replayDD = *src;                       // 标量字段(DisplaySize/Pos/Textures等)
+    for (int i = 0; i < src->CmdLists.Size; i++) {
+        ImDrawList* cl = src->CmdLists[i]->CloneOutput();
+        s_replayLists.push_back(cl);
+        s_replayDD.CmdLists.push_back(cl);
+    }
+    s_replayDD.CmdListsCount = s_replayDD.CmdLists.Size;
+}
+
+ImDrawData* fccLuaReplayTakeDrawData() {
+    if (s_replayLists.Size <= 0) return nullptr;
+    return &s_replayDD;
+}
+
+// (#2748) Render后调用: 正常帧刷新缓存; skip帧把当前DrawData的CmdLists整体
+// 指向缓存副本 → 下游RenderDrawData(GetDrawData())画的就是上帧完整UI画面
+// (条/面板/宿主UI全冻结一帧, 视觉连续, 根治lua跳帧的忽隐忽现闪烁)。
+void fccLuaReplayApplyToDrawData(bool skipFrame) {
+    if (!skipFrame) { fccLuaReplayCacheDrawData(); return; }
+    if (s_replayLists.Size <= 0) return;             // 无缓存(条开前), 无从重放
+    ImDrawData* dd = ImGui::GetDrawData();
+    if (!dd || !dd->Valid) return;
+    dd->CmdLists.clear();
+    for (ImDrawList* l : s_replayLists) dd->CmdLists.push_back(l);
+    dd->CmdListsCount = dd->CmdLists.Size;
+    dd->TotalVtxCount = 0;
+    dd->TotalIdxCount = 0;
+    for (int i = 0; i < dd->CmdLists.Size; i++) {
+        dd->TotalVtxCount += dd->CmdLists[i]->VtxBuffer.Size;
+        dd->TotalIdxCount += dd->CmdLists[i]->IdxBuffer.Size;
+    }
+    dd->Valid = true;
+}
+
+static void luaReplayInject(const ImDrawList* src) {
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    const unsigned vbBase = (unsigned)fg->VtxBuffer.Size;
+    const unsigned ibBase = (unsigned)fg->IdxBuffer.Size;
+    const int vbN = src->VtxBuffer.Size, ibN = src->IdxBuffer.Size;
+    fg->VtxBuffer.resize(vbBase + vbN);
+    memcpy(fg->VtxBuffer.Data + vbBase, src->VtxBuffer.Data, (size_t)vbN * sizeof(ImDrawVert));
+    fg->IdxBuffer.resize(ibBase + ibN);
+    memcpy(fg->IdxBuffer.Data + ibBase, src->IdxBuffer.Data, (size_t)ibN * sizeof(ImDrawIdx));
+    const int cmdN = src->CmdBuffer.Size;
+    for (int i = 0; i < cmdN; i++) {
+        ImDrawCmd c = src->CmdBuffer[i];
+        if (c.UserCallback) continue;   // lua不产生自定义回调; 跨帧指针不可重放
+        c.VtxOffset += vbBase;
+        c.IdxOffset += ibBase;
+        fg->CmdBuffer.push_back(c);
+    }
+}
+
 void PluginHost::broadcastUIDraw() {
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    std::vector<ImGuiID> preActive;
+    if (g) {
+        preActive.reserve(64);
+        for (ImGuiWindow* w : g->Windows)
+            if (w->Active) preActive.push_back(w->ID);   // 广播前Active=宿主自绘UI
+    }
     for (auto& cb : m_uiDrawCallbacks) {
         m_drawActivityCount = 0;
         m_drawActiveExplicit = -1;
@@ -3921,6 +4018,46 @@ void PluginHost::broadcastUIDraw() {
         // 无绘制内容 → active=false → 主循环空闲休眠优化不再被恒真阻断
         cb.active = (m_drawActiveExplicit >= 0) ? (m_drawActiveExplicit != 0)
                                                 : (m_drawActivityCount > 0);
+    }
+    if (!g) return;
+    // 广播后diff: 新增Active窗口 = 本帧lua Begin的窗口
+    std::vector<ImGuiID> luaNow;
+    for (ImGuiWindow* w : g->Windows) {
+        if (!w->Active) continue;
+        if (std::find(preActive.begin(), preActive.end(), w->ID) != preActive.end())
+            continue;
+        luaNow.push_back(w->ID);
+    }
+    // skip判定: 本帧所有lua绘制回调报告无绘制(单lua插件=on_render被跳帧)
+    bool luaSkipped = !m_uiDrawCallbacks.empty();
+    for (auto& cb : m_uiDrawCallbacks)
+        if (cb.active) { luaSkipped = false; break; }
+    if (luaSkipped) {
+        // 重放上帧lua窗口画面(条等UI保持可见, 不闪)
+        for (ImGuiID id : s_luaWinIds) {
+            auto it = s_luaWinDrawCache.find(id);
+            if (it == s_luaWinDrawCache.end()) continue;
+            ImGuiWindow* w = ImGui::FindWindowByID(id);
+            if (w && w->Active) continue;   // 本帧实际有绘制(异常态), 不重放
+            luaReplayInject(it->second);
+            g_luaReplayInjectFrames.store(1);
+        }
+    } else {
+    // 正常帧: 全清重建缓存(条关闭等场景自然失效, 无需TTL)
+    for (auto& kv : s_luaWinDrawCache) IM_DELETE(kv.second);
+    s_luaWinDrawCache.clear();
+    s_luaWinRects.clear();
+    s_luaWinIds = std::move(luaNow);
+    for (ImGuiID id : s_luaWinIds) {
+        ImGuiWindow* w = ImGui::FindWindowByID(id);
+        if (w && !w->DrawList->VtxBuffer.empty()) {
+            s_luaWinDrawCache.emplace(id, w->DrawList->CloneOutput());
+            s_luaWinRects.push_back(w->Pos.x);
+            s_luaWinRects.push_back(w->Pos.y);
+            s_luaWinRects.push_back(w->Size.x);
+            s_luaWinRects.push_back(w->Size.y);
+        }
+    }
     }
 }
 

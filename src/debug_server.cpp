@@ -63,8 +63,6 @@ bool modelEncodePng(const uint8_t* rgbaPremul, int w, int h, bool withAlpha,
 extern HWND g_hwnd;                              // platform_win32.cpp
 extern "C" bool fccIsPointInteractive(int screenX, int screenY);  // main_dx11.cpp
 
-// [DIAG#2748S] 屏幕级闪烁检测(定义在文件后部, 独立D3D设备Duplication) — /flickmon
-static nlohmann::json flickMonCapture(double sec, int rx, int ry, int rw, int rh, int snap = 0);
 
 namespace {
 
@@ -287,9 +285,6 @@ nlohmann::json buildHelpJson() {
        "PNG直出");
      ep("GET", "/fs_screenshot?x=&y=&w=&h=[&fmt=bmp|png]",
         "全屏粒子(FS)层区域抓取(独立RT+DComp合成层, /screenshot 抓不到)");
-     ep("GET", "/flickmon?sec=&x=&y=&w=&h=",
-        "[DIAG#2748S临时] 屏幕级闪烁检测: DXGI Duplication 逐帧抓真实屏幕"
-        "合成输出(含DComp层), 裁剪区域帧哈希/亮度序列+变化率Hz");
     ep("GET|POST", "/ui_windows",
        "#2219: 列举全部 ImGui 窗口 → {windows:[{name,full_name,pos,size,"
        "visible,collapsed},...]} (渲染线程下一帧快照)");
@@ -981,19 +976,6 @@ void handleClientImpl(SOCKET client) {
         }
         return;
     }
-    // ── [DIAG#2748S] 屏幕级闪烁检测（临时诊断, 定案后移除）──
-    // 逐帧抓真实屏幕合成输出(含DComp层)的变化序列 → 闪烁可测量化。
-    if (isGet && path == "/flickmon") {
-        double sec = atof(queryParam("sec").c_str());
-        int fx = atoi(queryParam("x").c_str());
-        int fy = atoi(queryParam("y").c_str());
-        int fw2 = atoi(queryParam("w").c_str());
-        int fh2 = atoi(queryParam("h").c_str());
-        int snap = atoi(queryParam("snap").c_str());
-        if (sec <= 0 || sec > 30) sec = 10;
-        sendJson(client, 200, flickMonCapture(sec, fx, fy, fw2, fh2, snap));
-        return;
-    }
     // ── (#2219 风主令) ImGui 窗口列举 ────────────────────────────────────
     // GET/POST /ui_windows → JSON {windows:[{name,full_name,pos,size,
     // visible,collapsed},...]} — 渲染线程下一帧快照(≤1帧延迟)。
@@ -1358,197 +1340,6 @@ void acceptLoop(int port) {
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
 #include <d3d11.h>
-#include <dxgi1_2.h>   // [DIAG#2748S] Desktop Duplication
-
-// ── [DIAG#2748S] 屏幕级闪烁检测（临时诊断，定案后移除）─────────────────
-// DXGI Desktop Duplication 逐帧抓屏幕真实合成输出(含DComp层窗口=实际渲染
-// 到屏幕的画面), 裁剪区域算帧哈希/亮度 → 与日志时间轴对齐, 定位预览条
-// 整条忽隐忽现的真实时刻与频率。独立D3D设备, 不碰渲染线程。
-static nlohmann::json flickMonCapture(double sec, int rx, int ry, int rw, int rh, int snap) {
-    using json = nlohmann::json;
-    ID3D11Device* dev = nullptr;
-    ID3D11DeviceContext* ctx = nullptr;
-    D3D_FEATURE_LEVEL fl{};
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                   0, nullptr, 0, D3D11_SDK_VERSION,
-                                   &dev, &fl, &ctx);
-    if (FAILED(hr))
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
-                               nullptr, 0, D3D11_SDK_VERSION, &dev, &fl, &ctx);
-    if (FAILED(hr) || !dev || !ctx)
-        return json{{"error", "D3D11CreateDevice failed"}};
-    IDXGIFactory1* fac = nullptr;
-    CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&fac);
-    IDXGIAdapter1* ad = nullptr;
-    IDXGIOutput* out = nullptr;
-    IDXGIOutput1* out1 = nullptr;
-    IDXGIOutputDuplication* dup = nullptr;
-    ID3D11Texture2D* stag = nullptr;
-    json err = json::object();
-    auto bail = [&](const char* m, long code) {
-        err = json{{"error", m}, {"hresult", code}};
-    };
-    do {
-        if (!fac || FAILED(fac->EnumAdapters1(0, &ad)) || !ad ||
-            FAILED(ad->EnumOutputs(0, &out)) || !out) {
-            bail("enum output failed", 0); break;
-        }
-        if (FAILED(out->QueryInterface(__uuidof(IDXGIOutput1), (void**)&out1)) || !out1) {
-            bail("QI IDXGIOutput1 failed", 0); break;
-        }
-        hr = out1->DuplicateOutput(dev, &dup);
-        if (FAILED(hr) || !dup) { bail("DuplicateOutput failed", (long)hr); break; }
-        DXGI_OUTDUPL_DESC dd{};
-        dup->GetDesc(&dd);
-        const int FW = (int)dd.ModeDesc.Width, FH = (int)dd.ModeDesc.Height;
-        D3D11_TEXTURE2D_DESC sd{};
-        sd.Width = FW; sd.Height = FH; sd.MipLevels = 1; sd.ArraySize = 1;
-        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM; sd.SampleDesc.Count = 1;
-        sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(dev->CreateTexture2D(&sd, nullptr, &stag)) || !stag) {
-            bail("staging texture create failed", 0); break;
-        }
-        int cx = rx < 0 ? 0 : (rx > FW ? FW : rx);
-        int cy = ry < 0 ? 0 : (ry > FH ? FH : ry);
-        int cw = (rw <= 0 || cx + rw > FW) ? FW - cx : rw;
-        int ch = (rh <= 0 || cy + rh > FH) ? FH - cy : rh;
-        json frames = json::array();
-        unsigned long long prevH = 0;
-        int changes = 0; double firstC = -1, lastC = -1;
-        std::vector<BYTE> prevPix;   // [DIAG#2748S] 前帧紧凑像素(行差异分布用)
-        bool havePrev = false;
-        int snapSaved = 0;           // [DIAG#2748S] 已存BMP快照数
-        LARGE_INTEGER f, t0, t1;
-        QueryPerformanceFrequency(&f);
-        QueryPerformanceCounter(&t0);
-        for (;;) {
-            QueryPerformanceCounter(&t1);
-            double t = (double)(t1.QuadPart - t0.QuadPart) / (double)f.QuadPart;
-            if (t >= sec) break;
-            DXGI_OUTDUPL_FRAME_INFO fi{};
-            IDXGIResource* res = nullptr;
-            HRESULT ah = dup->AcquireNextFrame(80, &fi, &res);
-            if (ah == DXGI_ERROR_WAIT_TIMEOUT) continue;
-            if (FAILED(ah)) { bail("AcquireNextFrame failed", (long)ah); break; }
-            ID3D11Texture2D* ftex = nullptr;
-            if (res) res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&ftex);
-            if (ftex) {
-                ctx->CopyResource(stag, ftex);
-                D3D11_MAPPED_SUBRESOURCE mp{};
-                if (SUCCEEDED(ctx->Map(stag, 0, D3D11_MAP_READ, 0, &mp))) {
-                    unsigned long long h = 1469598103934665603ULL;
-                    double lum = 0; int n = 0;
-                    const BYTE* row = (const BYTE*)mp.pData +
-                                      (size_t)cy * mp.RowPitch + (size_t)cx * 4;
-                    for (int y = 0; y < ch; y++) {
-                        const BYTE* p = row + (size_t)y * mp.RowPitch;
-                        for (int x = 0; x < cw * 4; x += 16) {
-                            h ^= p[x]; h *= 1099511628211ULL;
-                            lum += p[x] + p[x + 1] + p[x + 2]; n += 3;
-                        }
-                    }
-                    ctx->Unmap(stag, 0);
-                    double L = n ? lum / n : 0.0;
-                    bool changed = prevH != 0 && h != prevH;
-                    // [DIAG#2748S] 行级差异分布: 整条变化 vs 局部变化的直接证据
-                    json rd = json::array();
-                    long long totDiff = 0;
-                    if (havePrev && changed) {
-                        for (int y = 0; y < ch; y++) {
-                            int dc = 0;
-                            const BYTE* pr = prevPix.data() + (size_t)y * cw * 4;
-                            const BYTE* cr = row + (size_t)y * mp.RowPitch;
-                            for (int x = 0; x < cw; x++) {
-                                int d = (int)cr[x*4] - (int)pr[x*4];
-                                int d1 = (int)cr[x*4+1] - (int)pr[x*4+1];
-                                int d2 = (int)cr[x*4+2] - (int)pr[x*4+2];
-                                if (d < 0) d = -d;
-                                if (d1 < 0) d1 = -d1;
-                                if (d2 < 0) d2 = -d2;
-                                if (d + d1 + d2 > 24) dc++;
-                            }
-                            rd.push_back(dc); totDiff += dc;
-                        }
-                    }
-                    if (changed) {
-                        changes++;
-                        if (firstC < 0) firstC = t;
-                        lastC = t;
-                    }
-                    json fr{{"t", (double)(int)(t * 1000) / 1000.0},
-                            {"h", h}, {"lum", (double)(int)(L * 10) / 10.0},
-                            {"c", changed ? 1 : 0}};
-                    if (changed) { fr["rd"] = std::move(rd); fr["px"] = totDiff; }
-                    frames.push_back(std::move(fr));
-                    dbgPrint("[DIAG2748S] t=%.3f h=%016llx lum=%.1f chg=%d px=%lld\n",
-                             t, h, L, changed ? 1 : 0, totDiff);
-                    // [DIAG#2748S] snap=1: 大变化帧存BMP快照(temp\osc2748\), 最多30张
-                    if (snap && changed && totDiff > 100000 && snapSaved < 30) {
-                        static bool dirMade = false;
-                        if (!dirMade) { CreateDirectoryA("temp\\osc2748", nullptr); dirMade = true; }
-                        char pth[64];
-                        snprintf(pth, sizeof(pth), "temp\\osc2748\\f%06.3f_l%.0f.bmp", t, L);
-                        FILE* bf = fopen(pth, "wb");
-                        if (bf) {
-                            int rowBytes = cw * 3, pad = (4 - (rowBytes & 3)) & 3;
-                            int imgSz = (rowBytes + pad) * ch;
-                            BYTE ih54[54] = {'B','M'};
-                            unsigned fsz = 54 + imgSz;
-                            memcpy(ih54 + 2, &fsz, 4); unsigned off = 54; memcpy(ih54 + 10, &off, 4);
-                            int h54 = 40; memcpy(ih54 + 14, &h54, 4);
-                            memcpy(ih54 + 18, &cw, 4); memcpy(ih54 + 22, &ch, 4);
-                            WORD pl = 1, bpp = 24; memcpy(ih54 + 26, &pl, 2); memcpy(ih54 + 28, &bpp, 2);
-                            memcpy(ih54 + 34, &imgSz, 4);
-                            fwrite(ih54, 1, 54, bf);
-                            std::vector<BYTE> rowb(rowBytes + pad, 0);
-                            for (int y = ch - 1; y >= 0; y--) {
-                                const BYTE* src = row + (size_t)y * mp.RowPitch;
-                                for (int x = 0; x < cw; x++) {
-                                    rowb[x*3] = src[x*4]; rowb[x*3+1] = src[x*4+1]; rowb[x*3+2] = src[x*4+2];
-                                }
-                                fwrite(rowb.data(), 1, rowBytes + pad, bf);
-                            }
-                            fclose(bf);
-                            snapSaved++;
-                        }
-                    }
-                    prevH = h;
-                    // 紧凑保存当前帧像素(下一帧差异比较用)
-                    prevPix.resize((size_t)cw * ch * 4);
-                    for (int y = 0; y < ch; y++)
-                        memcpy(prevPix.data() + (size_t)y * cw * 4,
-                               row + (size_t)y * mp.RowPitch, (size_t)cw * 4);
-                    havePrev = true;
-                }
-                ftex->Release();
-            }
-            if (res) res->Release();
-            dup->ReleaseFrame();
-        }
-        json o = json{{"w", cw}, {"h", ch}, {"dur", sec},
-                      {"frames", std::move(frames)}, {"changes", changes}};
-        if (changes >= 2 && lastC > firstC)
-            o["change_rate_hz"] = (double)changes / (lastC - firstC);
-        if (stag) stag->Release();
-        if (dup) dup->Release();
-        if (out1) out1->Release();
-        if (out) out->Release();
-        if (ad) ad->Release();
-        if (fac) fac->Release();
-        ctx->Release();
-        dev->Release();
-        return o;
-    } while (false);
-    if (stag) stag->Release();
-    if (dup) dup->Release();
-    if (out1) out1->Release();
-    if (out) out->Release();
-    if (ad) ad->Release();
-    if (fac) fac->Release();
-    if (ctx) ctx->Release();
-    if (dev) dev->Release();
-    return err;
-}
 #include "adaptive_quality.h"  // (#2329) effectsDisabled: 直渲快速路径判定(screenshot数据源)
 // 项目不链 uuid.lib — 本地 GUID(同 dx11_context.cpp)
 static const IID IID_ID3D11Texture2D_ = {
