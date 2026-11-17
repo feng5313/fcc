@@ -140,12 +140,7 @@ static void curveWarpSessionBegin(Layer* cl, int ci,
     for (int idx : ctx.getSelectedIndices()) {
         if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
         Layer* t = ctx.layers[idx].get();
-        if (!t || t->isCurveLayer || t->isMaskLayer || t->locked) {
-            dbgPrint("[warpDiag] begin skip idx=%d name=%s c=%d m=%d lk=%d\n",
-                     idx, t?t->name.c_str():"null", t?(int)t->isCurveLayer:-1,
-                     t?(int)t->isMaskLayer:-1, t?(int)t->locked:-1);
-            continue;
-        }
+        if (!t || t->isCurveLayer || t->isMaskLayer || t->locked) continue;
         if (t->w <= 0 || t->h <= 0) continue;
         // GPU画布补齐期底图纹理即内容(texHandle自有), 不要求CPU pixels就绪
         if (t->texHandle == 0) {
@@ -172,8 +167,7 @@ static void curveWarpSessionBegin(Layer* cl, int ci,
         s_warp.l2c.emplace_back(); memcpy(s_warp.l2c.back().data(), a, sizeof(a));
         s_warp.c2l.emplace_back(); memcpy(s_warp.c2l.back().data(), b, sizeof(b));
     }
-    if (s_warp.targets.empty()) { dbgPrint("[warpDiag] begin EMPTY targets\n"); return; }
-    dbgPrint("[warpDiag] begin OK targets=%d snap=%zu\n", (int)s_warp.targets.size(), s_warp.snapTex.size());
+    if (s_warp.targets.empty()) return;
     s_warp.active = true;
     s_warp.curveLayer = cl;
     s_warp.curveIdx = ci;
@@ -621,9 +615,6 @@ static void curveWarpSessionEnd(bool merge) {
                                  s_warp.snapTex[t], wp)) {
                     l->texDirty = false;   // GPU纹理=权威内容
                     ctx.markSceneDirtyCanvasRect(x0, y0, x1, y1);
-                    dbgPrint("[warpDiag] merge OK t=%zu\n", t);
-                } else {
-                    dbgPrint("[warpDiag] merge FAIL t=%zu\n", t);
                 }
             }
             if (B && l && l->texHandle != 0) {
@@ -5360,8 +5351,6 @@ static void handleCanvasInteraction(){
                         // 非锁定像素图层的线框范围内像素内容(拖控制点=逐像素MLS,
                         // 线框移动/旋转/缩放=全锚点相似快路径; 单pass shader)
                         if(ctrl){
-                            dbgPrint("[warpDiag] syncHit changed=1 ctrl=1 curve_active=%d anchors=%d\n",
-                                     (int)s_warp.active, (int)overlayCurve.anchors.size());
                             bool sameBase=s_warp.active&&s_warp.curveLayer==cl&&
                                 s_warp.curveIdx==ci&&
                                 s_warp.anchorCount==overlayCurve.anchors.size();
@@ -5475,9 +5464,6 @@ static void handleCanvasInteraction(){
                                     wp.sh=(int)std::ceil(std::max(ly0,ly1))-wp.sy+2;
                                     if(render::g_backend->paintWarp(s_warp.floatTex[t],s_warp.snapTex[t],wp)){
                                         any=true;
-                                        dbgPrint("[warpDiag] float OK t=%zu\n", t);
-                                    } else {
-                                        dbgPrint("[warpDiag] float FAIL t=%zu\n", t);
                                     }
                                 }
                                 if(any){
@@ -5849,22 +5835,8 @@ static void handleCanvasInteraction(){
             for(auto&lyr:ctx.layers){
                 if(!lyr||!lyr->visible||lyr->opacity<=0.f)continue;
                 if(lyr->isCurveLayer)continue; // curve图层不参与显示合成
-                // mask图层: 擦除已合成内容
-                if(lyr->isMaskLayer){
-                    if(!lyr->hasEraseMask())continue;
-                    int ox=(int)lyr->offsetX,oy=(int)lyr->offsetY;
-                    int lx=px-ox,ly=py-oy;
-                    if(lx<0||lx>=lyr->w||ly<0||ly>=lyr->h)continue;
-                    float eraseStrength=(lyr->eraseMask[(size_t)ly*lyr->w+lx]/255.f)*lyr->opacity;
-                    if(eraseStrength>0.001f){
-                        float f=1.f-eraseStrength;
-                        out[0]=(uint8_t)std::clamp(out[0]*f,0.f,255.f);
-                        out[1]=(uint8_t)std::clamp(out[1]*f,0.f,255.f);
-                        out[2]=(uint8_t)std::clamp(out[2]*f,0.f,255.f);
-                        out[3]=(uint8_t)std::clamp(out[3]*f,0.f,255.f);
-                    }
-                    continue;
-                }
+                // 蒙版图层: 只限编辑范围, 不参与合成(#2734语义纠正: 不擦除下方)
+                if(lyr->isMaskLayer)continue;
                 // 普通图层: alpha混合
                 int ox=(int)lyr->offsetX,oy=(int)lyr->offsetY;
                 int lx=px-ox,ly=py-oy;
