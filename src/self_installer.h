@@ -225,4 +225,13 @@ bool hasCliLikeArgs(int argc, char** argv);
 // force=true 忽略清单判据(运行期 miss 风暴兜底)。非 Windows/CLI 场景 no-op。
 void startupShaderWarm(bool force = false);
 
+// (#2758) 扩展资源后台预生成 — 扩展安装(market 下载)/本地添加/启停切换/atlas
+// cache 失效自愈时调用: 后台派生本 exe --gen-shader-cache 子进程, 一次性生成
+// 全部纹理 atlas cache(含扩展动态槽/法线槽)+mesh cache+预编译全部 shader(含扩
+// 展注入版)。此后每次运行 atlas cache 直接命中 → 鱼类扩展等贴图零解码、注入
+// shader 零现场编译。与 startupShaderWarm 的差异: 无 aq 特效抑制门(用户可能正
+// 在观看刚装好的扩展效果), 经 ShInstall 目录锁与安装期/启动期预热互斥串行。
+// reason 仅用于诊断日志。gen/CLI 子进程自身调用为 no-op(防递归派生)。
+void extWarmSchedule(const char* reason = nullptr);
+
 }  // namespace selfinst

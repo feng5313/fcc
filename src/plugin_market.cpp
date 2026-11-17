@@ -35,6 +35,7 @@
 #include "crash_report.h"  // ghAuthToken(GitHub PAT, 已配置时提升匿名限流)
 #include "hot_reload.h"    // unloadExtensionPackage(删除后运行期清场; #2059)
 #include "ext_pay.h"       // 付费声明解析/登记(仓库根 fcc_market.json)
+#include "self_installer.h"  // extWarmSchedule(安装完成后台预生成 atlas/shader cache; #2758)
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -988,6 +989,11 @@ void downloadWorker(std::string repoRef, std::string branchHint) {
             break;
         }
         setDl(DlSt::Done, DlPhase::Installing, msg, pending);
+        // (#2758) 安装完成 → 后台派生 gen 子进程一次性预生成全部纹理 atlas
+        // cache(含本包动态槽/法线槽)+预编译全部 shader(含扩展注入版): 此后
+        // 每次运行贴图零解码(鱼类扩展 36×decode+Sobel 免除)、注入 shader 零
+        // 现场编译。插件包同样触发(内容寻址增量, 无 GPU 资源的包近乎零成本)。
+        selfinst::extWarmSchedule("market-install");
         }  // try
         catch (const std::exception& e) {
             setDl(DlSt::Failed, DlPhase::Downloading,

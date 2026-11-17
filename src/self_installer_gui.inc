@@ -1526,6 +1526,93 @@ void startupShaderWarm(bool force) {
     }).detach();
 }
 
+// ============================================================================
+// (#2758) 扩展资源后台预生成 — 扩展安装/添加/启停/atlas cache 失效触发
+// ----------------------------------------------------------------------------
+// 与 startupShaderWarm 共用 gen 子进程链(runFccExeLogged+genLogReachedDone)与
+// ShInstall 目录锁; 差异:
+//   * 触发语义: 扩展集内容变化(下载安装/本地添加/开关切换)或自愈(atlas cache
+//     加载失败=布局不符/缺失) — 全量链内容寻址增量(已编条目秒级 HIT), 新增的
+//     只有本次扩展的数据: 扩展 lua 在子进程内重跑(m2p 贴图 .tex 落盘+法线槽
+//     泵 bake+注入版编译) → atlas/mesh/shader cache 全部落盘 → 下一跑零解码。
+//   * 无 aq::warmPending 特效抑制门: 触发时用户正在使用应用(如刚装好鱼扩展
+//     观看效果), 不应禁特效; 子进程独立设备/进程, 不阻塞宿主 Present。
+//   * 排队合并: 触发风暴(连续装多包/切多开关)合并为末态一轮(重复触发只置
+//     queued 标志); 与 startupShaderWarm 的并发由 ShInstall 锁串行(等待 900s
+//     = 首轮全量冷编预算, 等不到=放弃本轮, 留给下次触发/自愈)。
+//   * 守卫: gen/CLI 类子进程自身调用 no-op(防递归派生); 安装器模式(--installer
+//     //S)由安装流程自身的 gen 步骤覆盖, 不重复。
+// ============================================================================
+static std::atomic<bool> s_extWarmRunning{false};
+static std::atomic<bool> s_extWarmQueued{false};
+
+static bool selfIsGenLikeProcess() {
+    std::wstring cl = GetCommandLineW();
+    auto has = [&cl](const wchar_t* a) {
+        return cl.find(a) != std::wstring::npos;
+    };
+    return has(L"--gen-shader-cache") || has(L"--shader_cache") ||
+           has(L"--gen-gl-shader-cache") || has(L"--gen-thumb") ||
+           has(L"--installer") || has(L"/S") ||
+           has(L"--screenshot") || has(L"--i18n-dump");
+    // ("-S"/"/S" 安装器进程由下方 g_installerMode 守卫兜底; 不子串匹配"-S"
+    //  — 图片路径(如 "...-S..." 文件名)误命中会让整个特性静默失效一整个会话)
+}
+
+void extWarmSchedule(const char* reason) {
+    if (selfIsGenLikeProcess()) return;   // gen/安装器/CLI 子进程: no-op
+    if (g_installerMode) return;          // 安装向导进程: 安装流程自带 gen 步骤
+    s_extWarmQueued.store(true, std::memory_order_release);
+    bool idle = false;
+    if (!s_extWarmRunning.compare_exchange_strong(idle, true)) return;
+    std::thread([rsn = std::string(reason ? reason : "")] {
+        do {
+            s_extWarmQueued.store(false, std::memory_order_release);
+            std::string cacheRoot = fccCacheDir();
+            std::string exeDir = fccExeDir();
+            if (cacheRoot.empty() || exeDir.empty()) break;
+            // 先让宿主主循环 settingsTick 把本次变更(localDirs 注册/扩展开关)
+            // 落盘 fcc.json(500ms 节流合并) — 子进程从磁盘读配置装载扩展集;
+            // 同时给宿主内热装载的扩展一个先跑窗口, 错峰双份 CPU 尖峰
+            Sleep(3000);
+            std::error_code ec;
+            fs::path scDir = fcc::utf8ToPath(cacheRoot) / L"shader_cache";
+            fs::create_directories(scDir, ec);
+            std::wstring scDirW = fcc::utf8ToWide(fcc::pathToUtf8(scDir));
+            std::wstring genLog = scDirW + L"\\gen_ext.txt";
+            std::wstring exeDirW = fcc::utf8ToWide(exeDir);
+            // 与安装期 PH_CACHE/启动期 warm 互斥(900s=首轮冷编预算, 分支内
+            // 注释见 startupShaderWarm); 等锁失败=另一实例在预热, 放弃本轮
+            FccDirMutexGuard warmLock("ShInstall", 900000);
+            if (!warmLock.h) {
+                dbgPrint("[selfinst] ext warm(%s): ShInstall 锁忙, 跳过本轮"
+                         "(下次触发/自愈兜底)\n",
+                         rsn.c_str());
+                break;
+            }
+            dbgPrint("[selfinst] ext warm(%s): gen 子进程后台预生成开始\n",
+                     rsn.c_str());
+            // 预算与安装期同款(#2532/#2235): 首轮 15min / 重试 5min×2(增量);
+            // rc=3(HLSL 语法错误)重试无意义 → 降级运行期按需编译(#1708语义)
+            for (int attempt = 1; attempt <= 3; ++attempt) {
+                int rc = runFccExeLogged(exeDirW,
+                                         L"--gen-shader-cache \"" + scDirW +
+                                             L"\"",
+                                         genLog.c_str(), nullptr, 0.f, 1.f,
+                                         attempt == 1 ? 900000 : 300000,
+                                         nullptr, nullptr);
+                bool done = genLogReachedDone(genLog);
+                dbgPrint("[selfinst] ext warm attempt %d rc=%d done=%d\n",
+                         attempt, rc, (int)done);
+                if (rc == 3) break;
+                if (done) break;
+            }
+        } while (s_extWarmQueued.load(std::memory_order_acquire));
+        s_extWarmRunning.store(false, std::memory_order_release);
+        // (acquire↔store 窗口内的新触发由下次触发/启动自愈兜底, 不丢数据)
+    }).detach();
+}
+
 // 快捷方式
 static bool mkLnk(const std::wstring& tgt, const std::wstring& lnk,
                   const std::wstring& ico) {

@@ -18,6 +18,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "../self_installer.h"  // extWarmSchedule(atlas cache失效自愈预生成; #2758)
 #endif
 
 #include "../bg_priority.h"  // #2654 后台worker降优先级
@@ -639,6 +640,13 @@ bool ParticleTextureManager::init() {
                 dbgPrint("[ptex] Atlas cache加载成功, 跳过运行时纹理生成\n");
             } else {
                 dbgPrint("[ptex] 无Atlas cache (%s), 将按需生成\n", cachePath.c_str());
+#ifdef _WIN32
+                // (#2758) cache 缺失/布局不符(新装扩展声明了新动态槽段/版本
+                // 升级清档) → 后台派生 gen 子进程重生成 atlas cache + 预编译
+                // 全部 shader, 下一跑起扩展贴图零解码 — 覆盖无显式触发点的
+                // 路径(手工拷入 extensions/ 等); 本跑仍按需生成不受影响
+                selfinst::extWarmSchedule("atlas-cache-stale");
+#endif
             }
         }
     }

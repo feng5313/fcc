@@ -5,6 +5,9 @@
 #include "env.h"       // envbridge(ConfigToJsonSnapshot/ApplyConfigJson)
 #include "fpk.h"       // setExtraPackDirs/scan(本地扩展目录res.fpk挂载; #9320)
 #include "hot_reload.h"  // requestForceScan/loadExtensionPackage/unloadExtensionPackage(本地扩展; #9320)
+#ifdef _WIN32
+#include "self_installer.h"  // extWarmSchedule(扩展添加/启停后台预生成 atlas+shader cache; #2758)
+#endif
 #include "color_popup.h"  // ColorPopupButton4
 #include "ui_slider.h"    // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 
@@ -4317,6 +4320,11 @@ LocalPkgResult addLocalPkgDir(const std::string& dirU8) {
     g_config.localPluginDirs.push_back(r.dir);
     settingsSave();
   }
+#ifdef _WIN32
+  // (#2758) 本地扩展添加 → 后台 gen 子进程预生成 atlas cache+预编译 shader
+  // (扩展贴图/注入从此零逐跑解码编译); 插件同样触发(内容寻址增量近零成本)
+  selfinst::extWarmSchedule("local-add");
+#endif
   r.ok = true;
   return r;
 }
@@ -5932,6 +5940,12 @@ void renderSettingsWindow() {
           if (ImGui::Checkbox(cbLabel.c_str(), &newEnabled)) {
             g_config.extensionSwitches[pkg] = newEnabled;
             settingsSave();
+#ifdef _WIN32
+            // (#2758) 扩展开关切换 → 后台 gen 子进程按新装载集重生成 atlas
+            // cache+预编译 shader(开启此前未 bake 的扩展后, 其贴图/注入从下
+            // 一跑起零解码零现场编译; 关闭触发的重跑内容寻址近零成本)
+            selfinst::extWarmSchedule("ext-switch");
+#endif
             if (row.isBuiltinLua) {
               // 立即生效(#9336): off=回调+粒子类型+lua.extensions清场,
               // on=装载; 路径取装载时发布的映射(dev树/安装版真实路径)
