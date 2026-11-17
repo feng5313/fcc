@@ -1522,11 +1522,37 @@ public:
             return false;
         }
         if (!m_brushVS || !m_brushIL || !m_warpPS) {
-            dbgPrint("[warpDiag] pw fail: shader vs=%d il=%d ps=%d (kick bg)\n",
-                     (int)(m_brushVS != nullptr), (int)(m_brushIL != nullptr),
-                     (int)(m_warpPS != nullptr));
-            dx11KickRenderShadersBg();
-            return false;
+            // 主线程同步加载warp PS: 磁盘cache安装期已预热(cache-hit路径
+            // 主线程合法µs级); 异步kick链(编译→mainThreadPost→adopt)实测
+            // 未生效, 同步兜底消除对异步链的依赖
+            if (!m_warpPS && g_dx11.device) {
+                const char* wsrc = shaderMgr::getSource(
+                    "hlsl/render/warp_ps.hlsl", "render");
+                if (wsrc) {
+                    ID3DBlob* wblob = nullptr;
+                    if (dx11CompileShaderEx(wsrc, "main", "ps_5_0", 0, &wblob) &&
+                        wblob) {
+                        ID3D11PixelShader* wps = nullptr;
+                        if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                                wblob->GetBufferPointer(),
+                                wblob->GetBufferSize(), nullptr, &wps)) && wps) {
+                            m_warpPS = wps;
+                            dbgPrint("[warpDiag] warp PS sync-loaded\n");
+                        }
+                        wblob->Release();
+                    } else {
+                        dbgPrint("[warpDiag] warp PS sync load failed: %s\n",
+                                 dx11LastShaderError());
+                    }
+                }
+            }
+            if (!m_brushVS || !m_brushIL || !m_warpPS) {
+                dbgPrint("[warpDiag] pw fail: shader vs=%d il=%d ps=%d (kick bg)\n",
+                         (int)(m_brushVS != nullptr), (int)(m_brushIL != nullptr),
+                         (int)(m_warpPS != nullptr));
+                dx11KickRenderShadersBg();
+                return false;
+            }
         }
         auto itD = g_dx11Textures.find(dstTex);
         auto itS = g_dx11Textures.find(snapTex);

@@ -2074,6 +2074,8 @@ static int mainImpl(int argc, char** argv) {
         g_config.debug = cliLog;
         setDebugEnabled(cliLog, "");
         dbgPrint("[fcc] main 入口, argc=%d\n", argc);
+        dbgPrint("[fcc] version=%s build=%s %s\n", FCC_VERSION_STR,
+                 FCC_BUILD_DATE, FCC_BUILD_TIME);
         for (int i = 0; i < argc; i++)
             dbgPrint("[fcc] argv[%d]=%s\n", i, argv[i]);
     }

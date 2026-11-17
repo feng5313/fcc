@@ -121,7 +121,12 @@ static void curveWarpSessionBegin(Layer* cl, int ci,
     for (int idx : ctx.getSelectedIndices()) {
         if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
         Layer* t = ctx.layers[idx].get();
-        if (!t || t->isCurveLayer || t->isMaskLayer || t->locked) continue;
+        if (!t || t->isCurveLayer || t->isMaskLayer || t->locked) {
+            dbgPrint("[warpDiag] begin skip idx=%d name=%s c=%d m=%d lk=%d\n",
+                     idx, t?t->name.c_str():"null", t?(int)t->isCurveLayer:-1,
+                     t?(int)t->isMaskLayer:-1, t?(int)t->locked:-1);
+            continue;
+        }
         if (t->w <= 0 || t->h <= 0) continue;
         // GPU画布补齐期底图纹理即内容(texHandle自有), 不要求CPU pixels就绪
         if (t->texHandle == 0) {
@@ -143,7 +148,8 @@ static void curveWarpSessionBegin(Layer* cl, int ci,
         s_warp.l2c.emplace_back(); memcpy(s_warp.l2c.back().data(), a, sizeof(a));
         s_warp.c2l.emplace_back(); memcpy(s_warp.c2l.back().data(), b, sizeof(b));
     }
-    if (s_warp.targets.empty()) return;
+    if (s_warp.targets.empty()) { dbgPrint("[warpDiag] begin EMPTY targets\n"); return; }
+    dbgPrint("[warpDiag] begin OK targets=%d snap=%zu\n", (int)s_warp.targets.size(), s_warp.snapTex.size());
     s_warp.active = true;
     s_warp.curveLayer = cl;
     s_warp.curveIdx = ci;
@@ -5245,6 +5251,8 @@ static void handleCanvasInteraction(){
                         // 非锁定像素图层的线框范围内像素内容(拖控制点=逐像素MLS,
                         // 线框移动/旋转/缩放=全锚点相似快路径; 单pass shader)
                         if(ctrl){
+                            dbgPrint("[warpDiag] syncHit changed=1 ctrl=1 curve_active=%d anchors=%d\n",
+                                     (int)s_warp.active, (int)overlayCurve.anchors.size());
                             bool sameBase=s_warp.active&&s_warp.curveLayer==cl&&
                                 s_warp.curveIdx==ci&&
                                 s_warp.anchorCount==overlayCurve.anchors.size();
@@ -5342,6 +5350,9 @@ static void handleCanvasInteraction(){
                                     if(render::g_backend->paintWarp(lt,s_warp.snapTex[t],s_warp.curTex[t],wp)){
                                         L->texDirty=false; // GPU纹理=权威内容
                                         any=true;
+                                        dbgPrint("[warpDiag] paintWarp OK t=%zu\n", t);
+                                    } else {
+                                        dbgPrint("[warpDiag] paintWarp FAIL t=%zu\n", t);
                                     }
                                 }
                                 if(any){

@@ -43,6 +43,7 @@
 #include "photo_editor/editor_paint.h"
 #include "photo_editor/editor_history.h"
 #include "photo_editor/editor_ui.h"
+#include "curve.h"       // g_overlay (curve_anchors直接驱动线框编辑链路)
 #include "i18n.h"
 #include "viewer.h"
 #include "main_dispatch.h"
@@ -467,6 +468,44 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     return json{{"error", "tool: editor not active"}};
                 editor::editorCtx().currentTool = t;
                 return json{{"ok", true}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- curve_anchors: 直接设置overlay曲线锚点(与画布拖拽完全同链路:
+    // per-frame sync检测changed→Ctrl按住时GPU像素变形; 自动化测试/远程编辑) ----
+    // anchors=[x0,y0,...]归一化[0,1], 数量须与现有曲线一致(数量变化走画布交互)
+    if (!strcmp(op, "curve_anchors")) {
+        int curveIdx = args.value("curve", 0);
+        if (!args.contains("anchors") || !args["anchors"].is_array() ||
+            args["anchors"].size() < 6 || args["anchors"].size() % 2 != 0) {
+            out["error"] = "curve_anchors: expected anchors array [x0,y0,...] "
+                           "(normalized, >=3 pairs, count must match)";
+            return true;
+        }
+        std::vector<float> pts;
+        pts.reserve(args["anchors"].size());
+        for (auto& v : args["anchors"]) pts.push_back(v.get<float>());
+        json r = mainThreadSync<json>(
+            [curveIdx, pts] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "curve_anchors: editor not active"}};
+                auto& curves = g_overlay.currentCurves();
+                if (curveIdx < 0 || curveIdx >= (int)curves.size())
+                    return json{{"error", "curve_anchors: bad curve idx"}};
+                auto& c = curves[curveIdx];
+                if (c.anchors.size() != pts.size() / 2)
+                    return json{{"error", "curve_anchors: anchor count mismatch (" +
+                                   std::to_string(c.anchors.size()) + " expected)"}};
+                for (size_t i = 0; i < pts.size() / 2; i++) {
+                    c.anchors[i].x = pts[i * 2];
+                    c.anchors[i].y = pts[i * 2 + 1];
+                }
+                g_viewer.needsUpdate = true;
+                return json{{"ok", true}, {"count", (int)(pts.size() / 2)}};
             },
             json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
