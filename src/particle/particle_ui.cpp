@@ -1819,8 +1819,73 @@ void ParticleUI::deletePreset(int presetId) {
             (int)PresetEffect::CustomPresetBase + i;
       extern void settingsSave();
       settingsSave();
-      if (!importIdent.empty()) particles::importRemoveRecord(importIdent);
+      if (!importIdent.empty()) {
+        particles::importRemoveRecord(importIdent);
+        // #2766(风主#13536): 相关粒子立刻清除 — 只删记录/预设时存量粒子
+        // 与发射器照常存活继续显示
+        purgeImportedTypeLive(importIdent);
+      }
     }
+  }
+}
+
+// 导入类型清场: 杀该类型全部在飞粒子(killType按emitter.type逐id排队,
+// 类型注销残留场景同覆盖)+移除双系统该类型发射器。owner线程GL域。
+void ParticleUI::purgeImportedTypeLive(const std::string &ident) {
+  // GL/emitter结构变更归owner线程(粒子GL专用线程)
+  if (!onParticleOwnerThread() && particleRouteActive())
+    return particleRunOnOwner([this, ident] { purgeImportedTypeLive(ident); });
+  if (ident.empty()) return;
+  auto &reg = ParticleRegistry::instance();
+  const int ty = reg.typeByName(ident);   // -1=类型已注销(残留发射器场景)
+  // 匹配: 注册在册比对id; 已注销按registry类型名(残留emitter.type指向
+  // 死id, typeName(emType)对无效类型返回空串不命中其他ident)
+  auto matchType = [&](int emType) {
+    if (emType < 0) return false;
+    if (ty >= 0) return emType == ty;
+    return reg.typeName(emType) == ident;
+  };
+  // 收集命中发射器(偏移id域, ParticleUI视角; 双系统分派)
+  std::vector<int> killRaw[2];   // [0]=主系统原始id, [1]=FS系统原始id
+  std::vector<int> hitIds;       // 偏移id(面板跟踪擦除用)
+  auto collect = [&](int id) {
+    ParticleSystem *sys = sysForId(id);
+    if (!sys) return;
+    int raw = fsIsFsId(id) ? fsRawId(id) : id;
+    if (raw < 0 || raw >= sys->getEmitterCount()) return;
+    if (matchType(sys->getEmitter(raw).type)) {
+      killRaw[fsIsFsId(id) ? 1 : 0].push_back(raw);
+      hitIds.push_back(id);
+    }
+  };
+  for (int id : emitterIds_) collect(id);
+  for (const auto &g : slotEmitterGroups_)
+    for (int id : g) collect(id);
+  // 1) 立即杀在飞粒子 — 按类型排队杀(覆盖无发射器存量; 每个命中
+  //    emitter.type逐id入队, 注销残留的类型id同样有效)
+  if (g_particleSystem)
+    for (int raw : killRaw[0])
+      g_particleSystem->killTypeParticles(raw);
+  if (g_particleSystemFS)
+    for (int raw : killRaw[1])
+      g_particleSystemFS->killTypeParticles(raw);
+  if (ty >= 0) {   // 注册在册: 兜底杀该类型一切存量(含无发射器手动出生)
+    if (g_particleSystem) g_particleSystem->killTypeParticles(ty);
+    if (g_particleSystemFS) g_particleSystemFS->killTypeParticles(ty);
+  }
+  // 2) 移除发射器(双系统) + 面板跟踪列表同步擦除
+  for (int id : hitIds) {
+    ParticleSystem *sys = sysForId(id);
+    if (sys) sys->removeEmitter(fsIsFsId(id) ? fsRawId(id) : id);
+  }
+  if (!hitIds.empty()) {
+    for (int id : hitIds)
+      emitterIds_.erase(std::remove(emitterIds_.begin(), emitterIds_.end(), id),
+                        emitterIds_.end());
+    for (auto &g : slotEmitterGroups_)
+      for (int id : hitIds)
+        g.erase(std::remove(g.begin(), g.end(), id), g.end());
+    syncCurrentSlotEmitters();
   }
 }
 
@@ -3034,10 +3099,6 @@ void ParticleUI::renderUI() {
         rebuildCurrentSlotEmitter(); // 有数据即激活 (#10227)
         g_overlay.save(g_overlay.currentImage);
       }
-      ImGui::SameLine();
-      // #2432需求2: 导入外部fbx/glb模型为新粒子类型(向导→动态注册)
-      if (ImGui::Button(TI(u8"导入", "##importfirst").c_str()))
-        particles::openImportFileDialog();
     } else {
       // 下拉选择框 — 只显示粒子名, 去掉"配置 n: "前缀
       char slotLabel[256];
@@ -3136,10 +3197,6 @@ void ParticleUI::renderUI() {
         }
         g_overlay.save(g_overlay.currentImage);
       }
-      ImGui::SameLine();
-      // #2432需求2: 导入外部fbx/glb模型为新粒子类型(向导→动态注册)
-      if (ImGui::Button(TI(u8"导入", "##importslot").c_str()))
-        particles::openImportFileDialog();
     }
   }
 
@@ -3202,7 +3259,7 @@ void ParticleUI::renderUI() {
   }
 
   ImGui::Separator();
-  // "自定义" + "保存为预设" + "恢复默认" 按钮在同一行，与"自定义"间隔20px
+  // "自定义" + "保存为预设" + "导入" 按钮在同一行，与"自定义"间隔20px
   ImGui::TextColored(getAccentColor(), _(u8"自定义"));
   ImGui::SameLine();
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20.0f);
@@ -3235,6 +3292,118 @@ void ParticleUI::renderUI() {
     extern void settingsSave();
     settingsSave();
   }
+  ImGui::SameLine();
+  ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20.0f);
+  // #2432需求2: 导入外部fbx/glb模型为新粒子类型(向导→动态注册)
+  // (#13542)自slot选择区移此 — 位于"保存为预设"按钮右侧
+  if (ImGui::Button(TI(u8"导入", "##importslot").c_str()))
+    particles::openImportFileDialog();
+  const char *typeNames[] = {
+      _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
+      _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
+      _(u8"火焰"),   _(u8"烟雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
+      _(u8"水波"), // 14 不显示; 15=全图水波; 11=旧云雾不显示(#2641已并入烟雾)
+      _(u8"昆虫"),  // 16
+      _(u8"泡泡")   // 17 泡泡 (#2432 独立PS)
+  };
+  // 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改
+  // (#10231 风主令: "雨""雪雹""水波"按钮删除 — 雨/雪/冰雹走天气面板
+  // 「天空」属性的天气粒子; 水波走「线框属性=水面」的水波(涟漪特效)参数区)
+  // (#2641)云雾按钮删除 — 已并入烟雾(变体白云/乌云/蒸气/雾气/毒气)
+  static const int kTypeBtnOrder[] = {
+      (int)ParticleType::Leaf,  (int)ParticleType::Petal,
+      (int)ParticleType::Dandelion, (int)ParticleType::Paper,
+      (int)ParticleType::Insect, (int)ParticleType::Bird,
+      (int)ParticleType::Fish,   (int)ParticleType::Lightning,
+      (int)ParticleType::Fire,   (int)ParticleType::Smoke,
+      (int)ParticleType::Firework,
+      (int)ParticleType::Spark   // 泡泡类别已删除(#2439并入轻飘物家族v9)
+  };
+  int typeBtnCol = 0;
+  auto drawTypeBtn = [&](int tid, const char* tname) {
+    if (typeBtnCol > 0 && typeBtnCol % 4 != 0)
+      ImGui::SameLine();
+    typeBtnCol++;
+    // 旧槽合并高亮: 水花(14)→水波(15); 云雾(11)→烟雾(12, #2641已并入)
+    bool sel =
+        (selectedType_ == tid ||
+         (selectedType_ == (int)ParticleType::Splash &&
+          tid == (int)ParticleType::Ripple) ||
+         (selectedType_ == (int)ParticleType::CloudMist &&
+          tid == (int)ParticleType::Smoke));
+    if (sel)
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f, 0.6f, 1.0f, 1.0f));
+    char btnId[160];
+    snprintf(btnId, sizeof(btnId), "%s###type%d", tname, tid);
+    if (ImGui::Button(btnId, ImVec2(contentW * 0.22f, 0))) {
+      applyTypeDefaults(tid);
+    }
+    if (sel)
+      ImGui::PopStyleColor();
+  };
+  // 动态类型按钮绘制(未就绪禁用+提示, #2059扩展加载窗口期)
+  auto drawDynTypeBtn = [&](int tid, const char* tname) {
+    // 资源未就绪(register_variant 尚未登记=变体域0: 贴图/mesh/注入/
+    // shader 链未走完) — 禁用点击, hover 提示
+    bool loading =
+        ParticleRegistry::instance().variantDomainCount(tid) == 0;
+    if (loading) ImGui::BeginDisabled(true);
+    drawTypeBtn(tid, tname);
+    if (loading) {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            ImGui::SetTooltip("%s", _(u8"安装中..."));
+        ImGui::EndDisabled();
+    }
+  };
+  // 动态注册类型按钮收集(registry数据驱动 — 零硬编码)
+  // i18n: 按钮名走I18n翻译(register_type已注册zh_CN/en_US表,
+  // 未注册语言回退key原文) — 与内置类型按钮 _(u8"落叶") 同语义
+  // #2605: 声明ui_after锚的类型插到该内置按钮之后(如"器物"在纸片后),
+  // 未声明/锚不在按钮区=末尾追加(原行为)
+  static std::vector<std::pair<int, std::string>> s_dynTypeBtns;
+  static std::map<int, std::vector<std::pair<int, std::string>>> s_dynAnchor;
+  s_dynTypeBtns.clear();
+  s_dynAnchor.clear();
+  for (int tid : ParticleRegistry::instance().dynamicTypes()) {
+      const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
+      // #2108: hidden类型(扩展内部使用, register_type {hidden=true})
+      // 不显示面板按钮 — 已配置发射器照常工作(仅UI过滤)
+      if (tm && tm->hidden) continue;
+      if (!tm) continue;
+      int anchId = tm->uiAfter;
+      if (anchId >= 0) {
+          bool anchShown = false;
+          for (int bi : kTypeBtnOrder)
+              if (bi == anchId) { anchShown = true; break; }
+          if (anchShown) {
+              s_dynAnchor[anchId].push_back({tid, _(tm->name.c_str())});
+              continue;
+          }
+      }
+      s_dynTypeBtns.push_back({tid, _(tm->name.c_str())});
+  }
+  for (int i : kTypeBtnOrder) {
+    bool sel =
+        (selectedType_ == i || (selectedType_ == (int)ParticleType::Splash &&
+                                i == (int)ParticleType::Ripple));
+    drawTypeBtn(i, typeNames[i]);
+    (void)sel;
+    // 锚定本内置按钮的动态按钮紧随其后
+    auto anch = s_dynAnchor.find(i);
+    if (anch != s_dynAnchor.end())
+      for (auto& db : anch->second)
+        drawDynTypeBtn(db.first, db.second.c_str());
+  }
+  for (auto& [tid, tname] : s_dynTypeBtns) {
+      drawDynTypeBtn(tid, tname.c_str());
+  }
+
+  const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
+  // v52: 环境参数折叠类别整体移至面板底部 (见下方「碰撞」原位置)
+
+  ImGui::Separator();
+  ImGui::TextColored(getAccentColor(), _(u8"粒子参数"));
+  // "恢复默认"按钮(#13542): 位于"粒子参数"标题文字右侧
   ImGui::SameLine();
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20.0f);
   if (ImGui::Button(TI(u8"恢复默认", "##clear").c_str())) {
@@ -3363,111 +3532,6 @@ void ParticleUI::renderUI() {
     else
       restoreDefaults();
   }
-  const char *typeNames[] = {
-      _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
-      _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
-      _(u8"火焰"),   _(u8"烟雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
-      _(u8"水波"), // 14 不显示; 15=全图水波; 11=旧云雾不显示(#2641已并入烟雾)
-      _(u8"昆虫"),  // 16
-      _(u8"泡泡")   // 17 泡泡 (#2432 独立PS)
-  };
-  // 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改
-  // (#10231 风主令: "雨""雪雹""水波"按钮删除 — 雨/雪/冰雹走天气面板
-  // 「天空」属性的天气粒子; 水波走「线框属性=水面」的水波(涟漪特效)参数区)
-  // (#2641)云雾按钮删除 — 已并入烟雾(变体白云/乌云/蒸气/雾气/毒气)
-  static const int kTypeBtnOrder[] = {
-      (int)ParticleType::Leaf,  (int)ParticleType::Petal,
-      (int)ParticleType::Dandelion, (int)ParticleType::Paper,
-      (int)ParticleType::Insect, (int)ParticleType::Bird,
-      (int)ParticleType::Fish,   (int)ParticleType::Lightning,
-      (int)ParticleType::Fire,   (int)ParticleType::Smoke,
-      (int)ParticleType::Firework,
-      (int)ParticleType::Spark   // 泡泡类别已删除(#2439并入轻飘物家族v9)
-  };
-  int typeBtnCol = 0;
-  auto drawTypeBtn = [&](int tid, const char* tname) {
-    if (typeBtnCol > 0 && typeBtnCol % 4 != 0)
-      ImGui::SameLine();
-    typeBtnCol++;
-    // 旧槽合并高亮: 水花(14)→水波(15); 云雾(11)→烟雾(12, #2641已并入)
-    bool sel =
-        (selectedType_ == tid ||
-         (selectedType_ == (int)ParticleType::Splash &&
-          tid == (int)ParticleType::Ripple) ||
-         (selectedType_ == (int)ParticleType::CloudMist &&
-          tid == (int)ParticleType::Smoke));
-    if (sel)
-      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f, 0.6f, 1.0f, 1.0f));
-    char btnId[160];
-    snprintf(btnId, sizeof(btnId), "%s###type%d", tname, tid);
-    if (ImGui::Button(btnId, ImVec2(contentW * 0.22f, 0))) {
-      applyTypeDefaults(tid);
-    }
-    if (sel)
-      ImGui::PopStyleColor();
-  };
-  // 动态类型按钮绘制(未就绪禁用+提示, #2059扩展加载窗口期)
-  auto drawDynTypeBtn = [&](int tid, const char* tname) {
-    // 资源未就绪(register_variant 尚未登记=变体域0: 贴图/mesh/注入/
-    // shader 链未走完) — 禁用点击, hover 提示
-    bool loading =
-        ParticleRegistry::instance().variantDomainCount(tid) == 0;
-    if (loading) ImGui::BeginDisabled(true);
-    drawTypeBtn(tid, tname);
-    if (loading) {
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            ImGui::SetTooltip("%s", _(u8"安装中..."));
-        ImGui::EndDisabled();
-    }
-  };
-  // 动态注册类型按钮收集(registry数据驱动 — 零硬编码)
-  // i18n: 按钮名走I18n翻译(register_type已注册zh_CN/en_US表,
-  // 未注册语言回退key原文) — 与内置类型按钮 _(u8"落叶") 同语义
-  // #2605: 声明ui_after锚的类型插到该内置按钮之后(如"器物"在纸片后),
-  // 未声明/锚不在按钮区=末尾追加(原行为)
-  static std::vector<std::pair<int, std::string>> s_dynTypeBtns;
-  static std::map<int, std::vector<std::pair<int, std::string>>> s_dynAnchor;
-  s_dynTypeBtns.clear();
-  s_dynAnchor.clear();
-  for (int tid : ParticleRegistry::instance().dynamicTypes()) {
-      const auto* tm = ParticleRegistry::instance().getTypeMeta(tid);
-      // #2108: hidden类型(扩展内部使用, register_type {hidden=true})
-      // 不显示面板按钮 — 已配置发射器照常工作(仅UI过滤)
-      if (tm && tm->hidden) continue;
-      if (!tm) continue;
-      int anchId = tm->uiAfter;
-      if (anchId >= 0) {
-          bool anchShown = false;
-          for (int bi : kTypeBtnOrder)
-              if (bi == anchId) { anchShown = true; break; }
-          if (anchShown) {
-              s_dynAnchor[anchId].push_back({tid, _(tm->name.c_str())});
-              continue;
-          }
-      }
-      s_dynTypeBtns.push_back({tid, _(tm->name.c_str())});
-  }
-  for (int i : kTypeBtnOrder) {
-    bool sel =
-        (selectedType_ == i || (selectedType_ == (int)ParticleType::Splash &&
-                                i == (int)ParticleType::Ripple));
-    drawTypeBtn(i, typeNames[i]);
-    (void)sel;
-    // 锚定本内置按钮的动态按钮紧随其后
-    auto anch = s_dynAnchor.find(i);
-    if (anch != s_dynAnchor.end())
-      for (auto& db : anch->second)
-        drawDynTypeBtn(db.first, db.second.c_str());
-  }
-  for (auto& [tid, tname] : s_dynTypeBtns) {
-      drawDynTypeBtn(tid, tname.c_str());
-  }
-
-  const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
-  // v52: 环境参数折叠类别整体移至面板底部 (见下方「碰撞」原位置)
-
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _(u8"粒子参数"));
   // (自定义参数永久开启, 不再有开关)
   bool anyVfxChanged = false;
   {
