@@ -29,6 +29,7 @@
 
 #include "particle_textures.h"   // TEX_DYN_BASE(动态域槽位起点)
 #include "particle_registry.h"   // behaviorOf/meshDepthModeOf/variantDomainCount/version
+#include "particle_scene_models.h"  // #2772: sceneModelOf(统一管线资产)
 #include "shader_manager.h"      // shaderMgr::getSourceCopy(rel,"particles",out)
 #include "log.h"
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShaderEx / dx11LastShaderError
@@ -1921,19 +1922,31 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // ===== #2566 模型IBL环境bake + 方向光阴影caster pass =====
         // 门控: 静态mesh域(beh17/18)模型在场才激活; 关闭时全跳过
         // (mf/mp零初始化字段=0 → shader侧早退, 逐像素零回归)。
+        // #2772: sceneModel类型(统一管线资产)同样参与门控与光照代表;
+        // caster绘制分流 — 旧mesh域走meshVS, sceneModel走drawInstances。
         // 注: modelibl::maybeBake内部改OM/RS/viewport/topology — 本块尾统一
         // 重建主链路状态(vSsN及后续pass依赖)。
+        bool smIblActive = false;      // #2772 (提升作用域: 场景实例pass消费)
+        bool smShadowActive = false;
+        float smLvp[16] = {};          // 光空间VP行主序
+        ID3D11ShaderResourceView* smEnvSrv = nullptr;   // IBL天空SRV
+        ID3D11ShaderResourceView* smShadowSrv = nullptr;// 阴影深度SRV
         {
             int modelType = -1;         // 首个在场的模型类型(光照/阴影代表)
-            int modelMaxVerts = 0;      // caster pass顶点数上限
+            int modelMaxVerts = 0;      // caster pass顶点数上限(旧mesh域)
+            bool anySceneModel = false; // #2772 sceneModel在场
             {
                 auto& regMI = ParticleRegistry::instance();
                 for (int t = 0; t < kMaxParticleTypes; ++t) {
-                    if (meshCounts_[t] <= 0 || (mask & (1ull << t)) == 0)
-                        continue;
+                    if ((mask & (1ull << t)) == 0) continue;
+                    // #2772: 统一管线类型(meshCounts_=0)也参与检测
+                    const bool sm = regMI.sceneModelOf(t) &&
+                                    !!particles::sceneModelOf(t);
+                    if (meshCounts_[t] <= 0 && !sm) continue;
                     const uint32_t beh = regMI.behaviorOf(t);
                     if (beh != 17u && beh != 18u) continue;
                     if (modelType < 0) modelType = t;
+                    if (sm) { anySceneModel = true; continue; }
                     int dc = (meshVarMaxVerts_[t] > 0) ? meshVarMaxVerts_[t]
                                                        : meshCounts_[t];
                     if (dc > modelMaxVerts) modelMaxVerts = dc;
@@ -1944,7 +1957,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             float lvp[16] = {};         // 光空间VP行主序
             float sunView[3] = {0, 0, 0};
             bool sunOverride = false;
-            if (modelType >= 0 && modelMaxVerts > 0) {
+            if (modelType >= 0 && (modelMaxVerts > 0 || anySceneModel)) {
                 const modelibl::Settings& mset = modelibl::settings();
                 // ---- IBL: 全局开 → bake环境cubemap (天空环境光随天气模型,
                 //      不依赖云彩线框#9750; 关闭/失败→纯色ambient回退) ----
@@ -2033,10 +2046,57 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                     ctx->OMSetBlendState(gpu_->bsNone, nullptr, 0xFFFFFFFF);
                     ctx->RSSetState(gpu_->rsShadowCull);
                     ctx->PSSetShader(nullptr, nullptr, 0);   // depth-only无FS
-                    memcpy(mp.uShadowVP, lvp, sizeof(lvp));
-                    mp.uCurrentType = -4;                    // caster模式(VS过滤beh17/18)
-                    uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-                    ctx->DrawInstanced(modelMaxVerts, drawMeshPad_, 0, 0);
+                    if (modelMaxVerts > 0) {     // 旧mesh域模型(meshVS caster)
+                        memcpy(mp.uShadowVP, lvp, sizeof(lvp));
+                        mp.uCurrentType = -4;                // caster模式(VS过滤beh17/18)
+                        uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
+                        ctx->DrawInstanced(modelMaxVerts, drawMeshPad_, 0, 0);
+                    }
+                    // #2772: sceneModel类型 caster — drawInstances(uPass=3,
+                    // 光空间VP=帧常量b0, 每实例=活粒子, VS过滤类型/变体)
+                    if (anySceneModel && drawMeshPad_ > 0 &&
+                        gpu_->particleSrvFloat && gpu_->emitters.srv &&
+                        gpu_->meshIdx.srv && gpu_->cbSkinVS) {
+                        gpuscene::SceneGpu::FrameData b0c = {};
+                        b0c.camDir[2] = 1.0f;
+                        memcpy(b0c.lightVP, lvp, sizeof(lvp));
+                        gpuscene::SceneGpu::InstanceExternal extc = {};
+                        extc.instIdxSrv = gpu_->meshIdx.srv;
+                        extc.instPoolSrv = gpu_->particleSrvFloat;
+                        extc.emittersSrv = gpu_->emitters.srv;
+                        extc.boneSrv = gpu_->boneSrv;
+                        extc.cbSkin = gpu_->cbSkinVS;
+                        TypeTablesE ttC;
+                        fillTypeTablesE(ttC);
+                        const float camDistC = camH * 2.0f;
+                        for (int t = 0; t < kMaxParticleTypes; ++t) {
+                            if ((mask & (1ull << t)) == 0) continue;
+                            auto* asset = particles::sceneModelOf(t);
+                            if (!asset || !asset->gpu) continue;
+                            for (size_t vi = 0; vi < asset->variants.size();
+                                 ++vi) {
+                                if (asset->variants[vi].subs.empty()) continue;
+                                gpuscene::SceneGpu::InstCB b2c = {};
+                                b2c.type = t;
+                                b2c.variant = (int)vi;
+                                b2c.texBase = ttC.texBase[t];
+                                b2c.emCount = emitterWindCount_;
+                                b2c.screenW = (float)screenW_;
+                                b2c.screenH = (float)screenH_;
+                                b2c.camDist = camDistC;
+                                b2c.scale = asset->variants[vi].scale;
+                                b2c.center[0] = asset->variants[vi].center[0];
+                                b2c.center[1] = asset->variants[vi].center[1];
+                                b2c.center[2] = asset->variants[vi].center[2];
+                                b2c.skeletal = asset->skeletal ? 1 : 0;
+                                asset->gpu->drawInstances(
+                                    ctx, b0c, b2c, extc,
+                                    asset->variants[vi].subs.data(),
+                                    (int)asset->variants[vi].subs.size(),
+                                    drawMeshPad_, gpu_->modelShadowDsv);
+                            }
+                        }
+                    }
                     shadowActive = true;
                 }
                 // ---- 恢复主链路状态(bake/caster改过VS/PS/OM/RS/viewport/拓扑) ----
@@ -2066,6 +2126,120 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ID3D11ShaderResourceView* shSrv =
                     shadowActive ? gpu_->modelShadowSrv : nullptr;
                 ctx->PSSetShaderResources(dxb::kTModelShadow, 1, &shSrv);
+                // #2772: 暴露给场景实例pass(作用域提升)
+                smIblActive = iblActive;
+                smShadowActive = shadowActive;
+                memcpy(smLvp, lvp, sizeof(smLvp));
+                smEnvSrv = envSrv;   // 主链路t45同绑(场景pass ext传引用)
+                smShadowSrv = shSrv;
+            }
+        }
+
+        // ===== #2772 Pass 1aSM: 场景实例pass — 统一管线模型彩色绘制 =====
+        // sceneModel类型(vs/fs_scene_mesh粒子实例模式, gpu_scene查看器管线):
+        // 每类型每变体一次drawInstances(实例=meshIdx紧凑表中的活粒子,
+        // VS按类型/变体过滤; pass0不透明写深→pass1透明硬texel写深→
+        // pass2软alpha只测)。深度域=粒子RT标准zNdc(zn=0.08·D/zf=2·D,
+        // 与鱼/雹真深度pass同域)。清深度: 模型自遮挡像素级正确(与鱼pass
+        // 同语义), 此前pass颜色已入色缓冲不受影响, 后续透明pass不测深度。
+        {
+            bool anySM = false;
+            auto& regSM = ParticleRegistry::instance();
+            for (int t = 0; t < kMaxParticleTypes; ++t) {
+                if ((mask & (1ull << t)) == 0) continue;
+                if (regSM.sceneModelOf(t) && particles::sceneModelOf(t)) {
+                    anySM = true;
+                    break;
+                }
+            }
+            if (anySM && drawMeshPad_ > 0 && gpu_->particleSrvFloat &&
+                gpu_->emitters.srv && gpu_->meshIdx.srv && gpu_->cbSkinVS &&
+                gpu_->rtDsv) {
+                // 帧常量b0(实例模式): uVP不消费; camDir=(0,0,1)(视空间);
+                // 光参数per-instance覆盖(帧级默认=首类型typeLight出厂值)
+                int smType0 = -1;
+                for (int t = 0; t < kMaxParticleTypes; ++t) {
+                    if ((mask & (1ull << t)) == 0) continue;
+                    if (regSM.sceneModelOf(t) && particles::sceneModelOf(t)) {
+                        smType0 = t;
+                        break;
+                    }
+                }
+                gpuscene::SceneGpu::FrameData b0 = {};
+                b0.camDir[0] = 0.0f; b0.camDir[1] = 0.0f; b0.camDir[2] = 1.0f;
+                b0.light[0] = typeLight_[smType0][0];
+                b0.light[1] = typeLight_[smType0][1];
+                b0.light[2] = typeLight_[smType0][2];
+                b0.light[3] = envAmbientCoef_;
+                b0.env[0] = envAmbientR_;
+                b0.env[1] = envAmbientG_;
+                b0.env[2] = envAmbientB_;
+                b0.norm[2] = 40.0f;    // normalFreq出厂(fs法线扰动频率)
+                b0.norm[3] = 0.06f;    // specScale出厂(pbr_core高光)
+                b0.pbr2[0] = 0.0f;     // metallic=0(材质表原生roughness)
+                b0.pbr2[1] = 0.5f;     // alphaCutoff
+                b0.pbr3[3] = 1.0f;     // instanceMode=1(实例分支开关)
+                memcpy(b0.lightVP, smLvp, sizeof(smLvp));
+                const modelibl::Settings& msetSM = modelibl::settings();
+                b0.ibl[0] = smIblActive ? 1.0f : 0.0f;
+                b0.ibl[1] = smIblActive ? msetSM.iblStrength.load() : 0.0f;
+                b0.ibl[2] = smShadowActive ? 1.0f : 0.0f;
+                b0.ibl[3] = msetSM.shadowStrength.load();
+                gpuscene::SceneGpu::InstanceExternal ext = {};
+                ext.instIdxSrv = gpu_->meshIdx.srv;
+                ext.instPoolSrv = gpu_->particleSrvFloat;
+                ext.emittersSrv = gpu_->emitters.srv;
+                ext.boneSrv = gpu_->boneSrv;
+                ext.cbSkin = gpu_->cbSkinVS;
+                ext.envRadSrv = smEnvSrv;
+                ext.shadowSrv = smShadowSrv;
+                TypeTablesE ttSM;
+                fillTypeTablesE(ttSM);
+                const float worldHsm =
+                    (worldH_ > 0) ? (float)worldH_ : (float)screenH_;
+                const float camHsm =
+                    std::max(worldHsm, (float)screenH_);
+                const float camDistSM = camHsm * 2.0f;
+                // 深度: 清stale跨帧深度(模型自遮挡LEQUAL语义, 鱼pass同源)
+                ctx->ClearDepthStencilView(gpu_->rtDsv,
+                                           D3D11_CLEAR_DEPTH |
+                                               D3D11_CLEAR_STENCIL,
+                                           1.0f, 0);
+                // OM/viewport保持主链路(rtvs+rtDsv+vp, bsOverPremult);
+                // 深度状态由drawInstances内部按pass切换(写深LEQUAL/只测)
+                ctx->OMSetDepthStencilState(gpu_->dsTestLequalNoWrite, 0);
+                for (int t = 0; t < kMaxParticleTypes; ++t) {
+                    if ((mask & (1ull << t)) == 0) continue;
+                    auto* asset = particles::sceneModelOf(t);
+                    if (!asset || !asset->gpu) continue;
+                    for (size_t vi = 0; vi < asset->variants.size(); ++vi) {
+                        if (asset->variants[vi].subs.empty()) continue;
+                        gpuscene::SceneGpu::InstCB b2 = {};
+                        b2.type = t;
+                        b2.variant = (int)vi;
+                        b2.texBase = ttSM.texBase[t];
+                        b2.emCount = emitterWindCount_;
+                        b2.screenW = (float)screenW_;
+                        b2.screenH = (float)screenH_;
+                        b2.camDist = camDistSM;
+                        b2.scale = asset->variants[vi].scale;
+                        b2.center[0] = asset->variants[vi].center[0];
+                        b2.center[1] = asset->variants[vi].center[1];
+                        b2.center[2] = asset->variants[vi].center[2];
+                        b2.skeletal = asset->skeletal ? 1 : 0;
+                        asset->gpu->drawInstances(
+                            ctx, b0, b2, ext,
+                            asset->variants[vi].subs.data(),
+                            (int)asset->variants[vi].subs.size(),
+                            drawMeshPad_, nullptr);
+                    }
+                }
+                // 归位主链路深度状态(后续pass期望不测不写)
+                ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+                ctx->VSSetShader(gpu_->meshVS, nullptr, 0);
+                ctx->PSSetShader(gpu_->meshPS, nullptr, 0);
+                ctx->IASetPrimitiveTopology(
+                    D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             }
         }
 

@@ -995,11 +995,9 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     float3x3 mx=float3x3(1,0,0, 0,cp,-sp, 0,sp,cp);  // Rx(pitch) ≡GLSL
     float3x3 mz=float3x3(cr,-sr,0, sr,cr,0, 0,0,1);  // Rz(roll) ≡GLSL
     float3 rp; float3 rn; float3 rtan; float3 rbit; float3 rnr;
-    // 静态mesh域(behavior=17泡泡/18自注册模型): 轨道相机姿态 — fx通道
-    // (extra2.xy)=(yaw,pitch), 3D模型查看器注入; view=Ry(yaw)·Rx(pitch)
-    // 双自由度(通用Rz·Rx链绕Z自旋无法表示水平环绕, 见vs_bird_b heading块
-    // 同构推导)。粒子roll/pitch槽出生恒0且钉住无物理更新 — 姿态唯一事实源=fx。
-    // (18=kBehaviorStaticMesh=ParticleType::Count, Bubble加入后自17漂移 ⚠耦合)
+    // (#2772) 静态mesh域(beh17/18)非sceneModel类型(器物家族#2605等程序化
+    // mesh)继续本管线 — 导入3D模型(m2p/查看器注入, TypeMeta.sceneModel)
+    // 已分流gpu_scene统一管线渲染, mesh库空(nv=0)早期离屏剔除不达此处。
     uint bDomMP = uBehaviorAlias(min((uint)ti, 63u));
     bool meshDom17 = (bDomMP == 17u || bDomMP == 18u);
     if(flakeBB){
@@ -1025,8 +1023,8 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         rbit = mul(mul(lBit,mx17),my17);
     } else {
         rp=mul(mul(mpos,mx),mz); rn=mul(mul(mnor,mx),mz); rnr=mul(mul(mnorTrue,mx),mz);  // GL: M*v (column-major)
-        rtan = mul(mul(float3(1,0,0),mx),mz);  // GL: M*v (column-major)
-        rbit = mul(mul(float3(0,1,0),mx),mz);  // GL: M*v (column-major)
+        rtan=mul(mul(float3(1,0,0),mx),mz);  // GL: M*v (column-major)
+        rbit=mul(mul(float3(0,1,0),mx),mz);  // GL: M*v (column-major)
     }
     // === 昆虫heading: 从速度方向计算身体朝向 ===
     // 蝶/蜂/甲虫身体朝向飞行方向+头部45°朝上; 蜻蜓/豆娘身体与xz平面平行

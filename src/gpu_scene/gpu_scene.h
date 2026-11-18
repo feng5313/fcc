@@ -16,6 +16,12 @@
 #include <functional>
 #include <vector>
 
+// #2772: 实例绘制API的DX11前置声明(接口=struct, 仅指针使用)
+struct ID3D11DeviceContext;
+struct ID3D11ShaderResourceView;
+struct ID3D11Buffer;
+struct ID3D11DepthStencilView;
+
 namespace gpuscene {
 
 // ============================================================================
@@ -141,6 +147,62 @@ public:
   // 不返回、主线程present被拖死17s+), 故WARP查看器改为"主设备+主线程同步
   // 渲染"(单线程顺序执行, 零竞争)。调用方必须与主循环同线程。
   void useMainDevice(bool on = true);
+
+  // ---- #2772: 粒子系统导入3D模型统一管线 — 粒子实例模式绘制 ----
+  // vs/fs_scene_mesh.hlsl 粒子实例分支(uPbr3.w=1): 每实例=一个活粒子,
+  // 顶点/材质/贴图与查看器路径共用; 绘入调用方当前绑定的RT(彩色模式)或
+  // 调用方提供的阴影DSV(caster模式)。必须在主线程+主设备(useMainDevice)
+  // 上下文调用(粒子渲染pass内)。
+  // 帧常量b0镜像(与SceneFrameCB逐字段一致; 实例模式: camDir=(0,0,1),
+  // pbr3.w=1, uVP不消费)
+  struct FrameData {
+    float vp[16];
+    float camDir[3];
+    float pad0;
+    float light[4];
+    float env[3];
+    float pad1;
+    float aniso[4];
+    float norm[4];
+    float pbr2[4];
+    float pbr3[4];
+    float lightVP[16];
+    float ibl[4];
+  };
+  // 实例绘制常量b2镜像(与vs_scene_mesh.hlsl SceneInstanceCB逐字段一致)
+  struct InstCB {
+    int type;            // 场景模型粒子类型id
+    int variant;         // 本draw变体号(VS按texIdx-base过滤实例)
+    int texBase;         // 类型贴图槽基址(-1=无域)
+    int emCount;         // 发射器表条目数
+    float screenW;       // 逻辑屏幕宽(数据域px)
+    float screenH;       // 逻辑屏幕高(screenScale=H/1080基准)
+    float camDist;       // cameraDist=max(worldH,screenH)*2(vs_particle_mesh同式)
+    float scale;         // 静态: fitLength/世界X跨度; 蒙皮: 1(根已含归一化)
+    float center[3];     // 静态: 世界AABB中心; 蒙皮: 0
+    int skeletal;        // 1=蒙皮类型(骨调色板路径)
+  };
+  // 粒子系统侧外部资源(渲染pass的gpu_对象; SRV可为null=不绑定)
+  struct InstanceExternal {
+    ID3D11ShaderResourceView* instIdxSrv = nullptr;   // t5 meshIdx紧凑表
+    ID3D11ShaderResourceView* instPoolSrv = nullptr;  // t6 粒子池float视图
+    ID3D11ShaderResourceView* emittersSrv = nullptr;  // t7 发射器表
+    ID3D11ShaderResourceView* boneSrv = nullptr;      // t38 骨骼调色板
+    ID3D11Buffer* cbSkin = nullptr;                   // b3 uSkinInfo
+    ID3D11ShaderResourceView* envRadSrv = nullptr;    // t45 IBL天空(可null)
+    ID3D11ShaderResourceView* shadowSrv = nullptr;    // t46 阴影深度(可null)
+  };
+  // 绘制: subs=本变体的子网格索引表(drawOrder序; 透明子网格自动pass1/2,
+  // 不透明pass0写深); instanceCount=实例数(含哨兵pad); casterDsv非null=
+  // 阴影深度pass(uPass=3, 1024²视口, 无PS, 输入shadowSrv无关)。返回false=
+  // 程序/状态不可用。彩色模式不改OM绑定与viewport(调用方预先设好RT+深度)。
+  bool drawInstances(ID3D11DeviceContext* ctx, const FrameData& b0,
+                     const InstCB& b2, const InstanceExternal& ext,
+                     const int* subs, int nSub, int instanceCount,
+                     ID3D11DepthStencilView* casterDsv);
+
+  // build后子网格总数(变体→索引表由构建侧记录; drawOrder在build内不再变动)
+  int submeshCount() const;
 
 private:
   struct Impl;

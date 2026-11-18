@@ -391,6 +391,7 @@ struct SceneGpu::Impl {
   // ---- 常量缓冲 ----
   ID3D11Buffer* cbFrame = nullptr;  // b0 (DYNAMIC)
   ID3D11Buffer* cbDraw = nullptr;   // b1 (DYNAMIC)
+  ID3D11Buffer* cbInst = nullptr;   // b2 (#2772 粒子实例模式SceneInstanceCB)
   // ---- 管线状态对象 (懒建一次) ----
   ID3D11RasterizerState* rsCull = nullptr;   // 剔背面(GL CCW≡DX默认CW=front)
   ID3D11RasterizerState* rsNone = nullptr;   // 双面材质
@@ -549,6 +550,7 @@ struct SceneGpu::Impl {
     progGen = 0;
     SAFE_RELEASE(cbFrame);
     SAFE_RELEASE(cbDraw);
+    SAFE_RELEASE(cbInst);
     SAFE_RELEASE(rsCull); SAFE_RELEASE(rsNone);
     SAFE_RELEASE(dsWrite); SAFE_RELEASE(dsTest);
     SAFE_RELEASE(bsOff); SAFE_RELEASE(bsOver);
@@ -1368,6 +1370,148 @@ struct SceneGpu::Impl {
     return true;
   }
 
+  // --------------------------------------------- 粒子实例模式绘制 (#2772)
+  // vs/fs_scene_mesh.hlsl实例分支: 每实例=一个活粒子(meshIdx紧凑表→粒子池
+  // →发射器参数)。彩色模式绘入调用方当前RT(不碰OM绑定/viewport, 深度状态
+  // 本方法内切换: pass0/1写深LEQUAL、pass2只测); caster模式输出到casterDsv
+  // (1024²视口自设, 无PS)。subs按drawOrder索引; 透明子网格自动pass1+2。
+  bool drawInstancesCore(ID3D11DeviceContext* ctx, const SceneGpu::FrameData& b0,
+                         const SceneGpu::InstCB& b2,
+                         const SceneGpu::InstanceExternal& ext,
+                         const int* subs, int nSub, int instanceCount,
+                         ID3D11DepthStencilView* casterDsv) {
+    if (!ctx || instanceCount <= 0 || !subs || nSub <= 0) return false;
+    if (!buildProgram() || !ensureStates()) return false;
+    if (!cbInst) {
+      D3D11_BUFFER_DESC cd{};
+      cd.Usage = D3D11_USAGE_DYNAMIC;
+      cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+      cd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      cd.ByteWidth = sizeof(b2);
+      dev()->CreateBuffer(&cd, nullptr, &cbInst);
+      if (!cbInst) return false;
+    }
+    static_assert(sizeof(SceneGpu::FrameData) == sizeof(SceneFrameCB),
+                  "FrameData与SceneFrameCB布局须一致");
+    if (!writeCb(cbFrame, &b0, sizeof(b0))) return false;
+    if (!writeCb(cbInst, &b2, sizeof(b2))) return false;
+
+    const bool caster = casterDsv != nullptr;
+    // ---- 管线状态 ----
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(vs, nullptr, 0);
+    ctx->PSSetShader(caster ? nullptr : ps, nullptr, 0);
+    ID3D11Buffer* cbs[4] = {cbFrame, cbDraw, cbInst, ext.cbSkin};
+    ctx->VSSetConstantBuffers(0, 4, cbs);
+    ctx->PSSetConstantBuffers(0, 4, cbs);   // FS只读b0/b1(b2/b3无害)
+    // SRV: t0..t4=场景资源; t5/t6/t7=粒子表; t38=骨调色板
+    ID3D11ShaderResourceView* srvs[5] = {vertSrv, skinSrv, matSrv, subSrv,
+                                         matParamSrv};
+    ctx->VSSetShaderResources(0, 5, srvs);
+    ID3D11ShaderResourceView* ext3[3] = {ext.instIdxSrv, ext.instPoolSrv,
+                                         ext.emittersSrv};
+    ctx->VSSetShaderResources(5, 3, ext3);
+    ctx->VSSetShaderResources(38, 1, &ext.boneSrv);
+    if (!caster) {
+      ctx->PSSetShaderResources(0, 5, srvs);
+      // t45 IBL天空 / t46 阴影深度 / s1 点采样(与renderCore同槽)
+      ctx->PSSetShaderResources(45, 1, &ext.envRadSrv);
+      ctx->PSSetShaderResources(46, 1, &ext.shadowSrv);
+      ctx->PSSetSamplers(1, 1, &smpPoint);
+      ctx->OMSetBlendState(bsOver, nullptr, 0xFFFFFFFF);
+      ctx->RSSetState(rsCull);
+    } else {
+      // caster: 1024²视口+写深+无混合(调用方已清深度图)
+      D3D11_VIEWPORT svp{0, 0, 1024.0f, 1024.0f, 0.0f, 1.0f};
+      ctx->RSSetViewports(1, &svp);
+      ctx->OMSetRenderTargets(0, nullptr, casterDsv);
+      ctx->OMSetDepthStencilState(dsWrite, 0);
+      ctx->OMSetBlendState(bsOff, nullptr, 0xFFFFFFFF);
+      ctx->RSSetState(rsShadowCull);
+    }
+
+    // ---- 逐子网格绘制 ----
+    int drawn = 0;
+    auto drawSubI = [&](const SubmeshDraw& s, int pass) {
+      float baseColor[4] = {0.8f, 0.8f, 0.8f, 1.0f};
+      float roughness = 0.75f;
+      int texIdx = -1;
+      bool doubleSided = false;
+      int alphaMode = 0;
+      float alphaMaskCutoff = 0.5f;
+      if (s.matIdx >= 0 && s.matIdx < (int)cpuMaterials.size()) {
+        const CpuMaterial& m = cpuMaterials[s.matIdx];
+        memcpy(baseColor, m.baseColor, sizeof(baseColor));
+        roughness = m.roughness;
+        texIdx = m.texture;
+        doubleSided = m.doubleSided;
+        alphaMode = m.alphaMode;
+        alphaMaskCutoff = m.alphaMaskCutoff;
+      }
+      ID3D11ShaderResourceView* texSrv = whiteSrv;
+      bool hasTex = false;
+      if (texIdx >= 0 && texIdx < (int)texSrvs.size() && texSrvs[texIdx]) {
+        texSrv = texSrvs[texIdx];
+        hasTex = true;
+      }
+      SceneDrawCB cb1{};
+      cb1.subVertOff = s.vertOffset;
+      cb1.subMatIdx = s.matIdx;
+      cb1.pass = pass;
+      cb1.matrixCount = 0;               // 实例模式VS不读(蒙皮走b3骨调色板)
+      memcpy(cb1.matBase, baseColor, sizeof(cb1.matBase));
+      cb1.matRp[0] = roughness;
+      cb1.matRp[1] = hasTex ? 1.0f : 0.0f;
+      cb1.matRp[2] = (float)alphaMode;
+      cb1.matRp[3] = (alphaMode == 1 && hasTex && texIdx < (int)texMinLods.size())
+                         ? texMinLods[texIdx]
+                         : alphaMaskCutoff;
+      writeCb(cbDraw, &cb1, sizeof(cb1));
+      ctx->RSSetState(caster
+                          ? (doubleSided ? rsNone : rsShadowCull)
+                          : (doubleSided ? rsNone : rsCull));
+      ctx->PSSetShaderResources(32, 1, &texSrv);   // t32
+      ctx->PSSetSamplers(0, 1, &smpWW);            // wrap采样(uvWrap由CPU端统一)
+      // 每实例=一个活粒子(SV_InstanceID→meshIdx→粒子池; VS过滤哨兵/类型/变体)
+      ctx->DrawInstanced((UINT)s.vertCount, (UINT)instanceCount, 0, 0);
+      ++drawn;
+    };
+    if (caster) {
+      for (int k = 0; k < nSub; ++k) {
+        int si = subs[k];
+        if (si < 0 || si >= (int)drawOrder.size()) continue;
+        drawSubI(drawOrder[si], 3);
+      }
+    } else {
+      // pass0不透明(写深); pass1透明硬texel(写深); pass2软alpha(只测)
+      ctx->OMSetDepthStencilState(dsWrite, 0);
+      for (int k = 0; k < nSub; ++k) {
+        int si = subs[k];
+        if (si < 0 || si >= (int)drawOrder.size()) continue;
+        if (drawOrder[si].transparent) continue;
+        drawSubI(drawOrder[si], 0);
+      }
+      for (int k = 0; k < nSub; ++k) {
+        int si = subs[k];
+        if (si < 0 || si >= (int)drawOrder.size()) continue;
+        if (!drawOrder[si].transparent) continue;
+        drawSubI(drawOrder[si], 1);
+      }
+      ctx->OMSetDepthStencilState(dsTest, 0);
+      for (int k = 0; k < nSub; ++k) {
+        int si = subs[k];
+        if (si < 0 || si >= (int)drawOrder.size()) continue;
+        if (!drawOrder[si].transparent) continue;
+        drawSubI(drawOrder[si], 2);
+      }
+    }
+    // 归位(调用方后续pass各自重设; 视口交还调用方语义=自恢复)
+    if (caster) {
+      ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    }
+    return drawn > 0;
+  }
+
   // ---------------------------------------------------------------- 绘制
   // mode: 0=同步渲染+阻塞回读 1=异步渲染(先收集上一帧) 2=仅收集上一帧
   // (#2319: staging回读路径 — 缩略图/离屏渲染(RPC)专用; FBX查看器显示路径
@@ -1479,6 +1623,20 @@ bool SceneGpu::drawFrame(const float* skinTable, int matrixCount,
   if (!impl_) return false;
   return impl_->drawFrame(skinTable, matrixCount, cam, pbr, clearColorArgb,
                           outW, outH, outPixels, mode, stats);
+}
+
+// ---- #2772 粒子实例模式公共入口(主线程+主设备; 见gpu_scene.h注释) ----
+bool SceneGpu::drawInstances(ID3D11DeviceContext* ctx, const FrameData& b0,
+                             const InstCB& b2, const InstanceExternal& ext,
+                             const int* subs, int nSub, int instanceCount,
+                             ID3D11DepthStencilView* casterDsv) {
+  if (!impl_ || !ctx) return false;
+  return impl_->drawInstancesCore(ctx, b0, b2, ext, subs, nSub, instanceCount,
+                                  casterDsv);
+}
+
+int SceneGpu::submeshCount() const {
+  return impl_ ? (int)impl_->drawOrder.size() : 0;
 }
 
 void SceneGpu::useMainDevice(bool on) {

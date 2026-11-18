@@ -41,7 +41,7 @@ cbuffer SceneFrameCB : register(b0) {
     float4   uAniso;       // [anisoR, anisoG, anisoB, anisoStrength]
     float4   uNorm;        // [useNormalMap, normalStrength, normalFreq, specScale]
     float4   uPbr2;        // [metallic, alphaCutoff, rippleOn, rippleAmp]
-    float4   uPbr3;        // [rippleScale, uvWrapU, uvWrapV, -]
+    float4   uPbr3;        // [rippleScale, uvWrapU, uvWrapV, instanceMode(1=粒子实例)]
     // ---- #2566 IBL+阴影 (SceneFrameCB 176→256B; gpu_scene_dx11.cpp镜像) ----
     float4   uLightVP0;    // 光空间VP矩阵行0 (行主序; uPass=3深度pass/FS投影共用)
     float4   uLightVP1;    // 行1
@@ -63,6 +63,13 @@ struct PsIn {
     float3 vWorld : TEXCOORD0;
     float3 vNrm   : TEXCOORD1;
     float2 vUV    : TEXCOORD2;
+    // ---- 粒子实例模式per-instance参数 (查看器路径VS不写, FS不读) ----
+    nointerpolation float4 iLight : TEXCOORD3;   // [roll°,pitch°,str,ambCoef]
+    nointerpolation float4 iAniso : TEXCOORD4;   // [R,G,B,strength]
+    nointerpolation float4 iNormP : TEXCOORD5;   // [nmOn, nmStrength, -, -]
+    nointerpolation float4 iColor : TEXCOORD6;   // rgb=自定义色 w=1启用(0=本色)
+    nointerpolation float3 iLdir  : TEXCOORD7;   // 视空间光源方向(单位)
+    nointerpolation float  iAlpha : TEXCOORD8;   // 实例alpha(含出生/消亡淡出)
     float4 pos    : SV_POSITION;
 };
 
@@ -99,6 +106,9 @@ float3 sceneLightDir(){
 }
 
 void PSMain(PsIn i, out float4 oCol : SV_Target0){
+    // ---- 粒子实例模式 (#2772): per-instance参数覆盖帧常量 ----
+    const bool inst = (uPbr3.w > 0.5);
+
     // ---- 材质参数 (StructuredBuffer直取; 索引越界兜底draw端常量) ----
     // 布局: matParams[mi*2+0]=baseColor, matParams[mi*2+1]=[roughness,texIdx,-,-]
     int mi = uSubMatIdx;
@@ -144,6 +154,13 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
     float3 baseColor = lerp(mBase.rgb, texel.rgb, texFlag);
     float alpha = mBase.a;
     if (texFlag > 0.5) alpha *= texel.a;
+    // 实例模式自定义色染色(fs_particle_mesh同公式: 保持贴图明暗结构)
+    if (inst && i.iColor.w > 0.5) {
+        float texLum = dot(texel.rgb, float3(0.299, 0.587, 0.114));
+        float3 tinted = i.iColor.rgb * (0.25 + texLum * 0.75);
+        baseColor = lerp(tinted, texel.rgb * i.iColor.rgb * 1.8, 0.25);
+    }
+    if (inst) alpha *= i.iAlpha;
 
     // ---- alpha档: 零discard纯alpha-blend(风主令) ----
     if (uPass == 1 && alpha < 0.996) {
@@ -152,7 +169,7 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
     // (pass2 任意软texel到此真alpha预乘混合; a>=0.996已在pass1画过 —
     //  pass2再画一遍over(a≈1)结果等价不透明, 无害)
 
-    // ---- 法线/切线基 (世界空间; 双面翻转) ----
+    // ---- 法线/切线基 (世界空间; 双面翻转; 实例模式uCamDir=(0,0,1)同构) ----
     float3 N = normalize(i.vNrm);
     if (dot(N, uCamDir) < 0.0) N = -N;
     float3 T;
@@ -161,8 +178,11 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
     float3 B = cross(N, T);
 
     // ---- 法线贴图扰动 (解析值噪声梯度 — 仅高光; 与CPU同构) ----
+    // 实例模式强度/开关来自per-instance发射器(粒子UI法线贴图参数对齐)
     float3 Nspec = float3(-100.0, -100.0, -100.0);
-    float nStr = (uNorm.x > 0.5) ? uNorm.y : 0.0;
+    float nmOn = inst ? i.iNormP.x : uNorm.x;
+    float nStr = inst ? i.iNormP.y : uNorm.y;
+    nStr = (nmOn > 0.5) ? nStr : 0.0;
     if (nStr > 0.001) {
         float fs = uNorm.z * 0.125;
         float2 nUv = uv * fs;
@@ -173,20 +193,24 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
         Nspec = N + (T * dhdx + B * dhdy) * (nStr * 0.8);
     }
 
-    // ---- 光源方向重建 (#8865 同构公式见 sceneLightDir) ----
-    float3 L = sceneLightDir();
+    // ---- 光源方向: 实例模式=VS重建的视空间方向(per-instance);
+    //      查看器=世界空间roll/pitch球坐标 ----
+    float3 L = inst ? i.iLdir : sceneLightDir();
+    float lStr = inst ? i.iLight.z : uLight.z;
+    float ambCoef = inst ? i.iLight.w : uLight.w;
+    float4 aniso = inst ? i.iAniso : uAniso;
 
     // ---- 共享PBR核心 (与粒子系统单一事实源) ----
     PbrCoreCtx C;
     C.N = N;
     C.V = uCamDir;
     C.L = L;
-    C.lStr = uLight.z;
+    C.lStr = lStr;
     C.envAmbient = uEnv;
-    C.ambCoef = uLight.w;
-    C.aniso = uAniso;
-    C.useNormalMap = uNorm.x;
-    C.normalStrength = uNorm.y;
+    C.ambCoef = ambCoef;
+    C.aniso = aniso;
+    C.useNormalMap = nmOn;
+    C.normalStrength = nStr;
     C.roughness = roughness;
     C.metallic = uPbr2.x;
     C.specScale = uNorm.w;
@@ -200,8 +224,9 @@ void PSMain(PsIn i, out float4 oCol : SV_Target0){
                                     uSmpPoint);
     }
     C.shadowMul = shadowMul;
-    // #2566 IBL: 天空cubemap环境镜面+辐照度 (世界空间直采, 无视空间翻转)
-    C.iblCtl = float4(uIbl.x > 0.5 ? 1.0 : 0.0, uIbl.y, 0.0, 0.0);
+    // #2566 IBL: 天空cubemap环境镜面+辐照度 (世界空间直采, 无视空间翻转);
+    // 实例模式=粒子视空间(+Z朝相机)→天空世界系翻Z(pbrShadeMesh同构)
+    C.iblCtl = float4(uIbl.x > 0.5 ? 1.0 : 0.0, uIbl.y, inst ? 1.0 : 0.0, 0.0);
     float3 rgb = pbrShadeCore(baseColor, Nspec, C, uSmp);
 
     // ---- 预乘输出 (风主令#12536: 全pass真alpha-blend — pass0/1写深混合,

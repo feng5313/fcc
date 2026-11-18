@@ -151,6 +151,10 @@ struct TypeMeta {
     // 不再恒追加在末尾, 而是插在该内置类型按钮之后(分类分组观感);
     // -1=未声明(追加在末尾, 原行为)。register_type {ui_after=3} 提交。
     int uiAfter = -1;
+    // #2772 场景模型类型标记(model_to_particle设置): 该类型的3D模型渲染
+    // 完全脱离mesh变体/图集粒子管线 — 资产在particle_scene_models
+    // (gpu_scene查看器管线), 渲染走场景实例pass(vs/fs_scene_mesh)。
+    bool sceneModel = false;
 };
 
 class ParticleRegistry {
@@ -287,6 +291,10 @@ public:
     // 仅动态类型有效; 查询内置/未注册=-1
     bool setUIAfter(int type, int afterTypeId);
     int uiAfterOf(int type) const;
+    // #2772 场景模型类型标记(model_to_particle设置/查询): 渲染pass按此
+    // 分流到gpu_scene统一管线(详见TypeMeta::sceneModel)
+    bool setSceneModel(int type, bool on);
+    bool sceneModelOf(int type) const;
 
 
     // 参数存取

@@ -30,6 +30,7 @@
 
 #include "particle/particle_mesh.h"       // buildFbxVariants域/commitFbxVariants
 #include "particle/particle_registry.h"   // registerType/setMeshDepthMode
+#include "particle/particle_scene_models.h"  // #2772: 统一管线资产(gpu_scene)
 #include "particle/particle_system.h"     // g_particleSystem
 #include "particle/particle_textures.h"   // g_particleTextures/setSlotFromRGBA
 #include "particle/particle_ui.h"         // particleRouteActive
@@ -515,39 +516,12 @@ struct FbxPlayer::Impl {
     particles::publishGpuSkin(ptype, nullptr, nullptr, false);
     gpuSkin = false;
 
-    // 1.8) 贴图槽尺寸批量预声明+同帧relayout — 全组declare完(排队幂等
-    //      去重: relayoutPending_为bool)后立即同步落定布局, mesh构建/上传
-    //      同帧一次完成。旧逻辑逐组declare+遇pending即return → N组=N帧全
-    //      图集relayout串行(glb 10材质组实测1.7s), 且每帧重试全量重建顶点流。
-    {
-      auto* ptexPre = particles::g_particleTextures;
-      for (size_t gi = 0; gi < groups.size(); ++gi) {
-        const MatGroup& grp = groups[gi];
-        const fbx::FbxTexture* tex =
-            grp.tex >= 0 && grp.tex < (int)scene->textures.size()
-                ? &scene->textures[grp.tex] : nullptr;
-        int w = 1, h = 1;   // 纯色材质=1x1槽, 与下方上传循环同源
-        if (tex && tex->w > 0 && tex->h > 0 && !tex->rgba.empty()) {
-          w = tex->w; h = tex->h;
-        }
-        int slot = particles::variantAtlasSlot(texBase, (int)gi);
-        int sw = 0, sh = 0;
-        ptexPre->getSlotDim(slot, sw, sh);
-        if (sw > 0 && sh > 0 && (w != sw || h != sh)) {
-          // #2572R2: name键声明(查看器动态类型) — segOffset=段内组号gi
-          ptexPre->declareDynSlotDims(reg.typeName(ptype), (int)gi, 1, w, h);
-        }
-      }
-      // 声明已全部落盘 — 同帧同步执行relayout(owner主线程合法, 幂等),
-      // 布局立即就位, 下方mesh构建/上传同帧完成; 不跨帧等flush(启动收尾
-      // stage泵的帧不走flushPendingUploads, 跨帧实测拖~300ms)。
-      ptexPre->flushRelayoutNow();
-    }
+    // 1.8) #2772 统一管线: 贴图不再进atlas槽(原生贴图mip链入SceneGpu)
+    //      — 槽尺寸预声明/relayout/atlas UV推送整段退役。
 
     particles::GpuSkinAsset skinAsset;
     float skinRoot[16];
     bool useSkin = false;
-    const int skinNodes = (int)scene->nodes.size();
     if (!scene->animations.empty() &&
         particles::buildGpuSkinAsset(*scene, skinAsset)) {
       particles::skinRootFromBounds(normCenter.x, normCenter.y, normCenter.z,
@@ -555,146 +529,34 @@ struct FbxPlayer::Impl {
       useSkin = true;
     }
 
-    // 2) mesh构建: 材质组 → 全局归一化多变体顶点流(uvRaw — 原生UV透传)
-    std::vector<particles::FbxMeshVarResult> builds;
-    if (!groups.empty()) {
-      builds.reserve(groups.size());
-      const fbx::FbxSceneData& s = *scene;
-      for (size_t gi = 0; gi < groups.size(); ++gi) {
-        builds.push_back({});
-        particles::FbxMeshVarResult& vo = builds.back();
-        vo.variant = (int)gi;
-        vo.uvRaw = true;
-        const MatGroup& grp = groups[gi];
-        for (size_t mi = 0; mi < s.meshes.size(); ++mi) {
-          const auto& m = s.meshes[mi];
-          if (mi >= meshToGroup.size() || meshToGroup[mi] != (int)gi ||
-              m.px.empty())
-            continue;
-          const size_t nTris = m.vertexCount / 3;
-          for (size_t t = 0; t < nTris; ++t) {
-            for (int k = 0; k < 3; ++k) {
-              size_t i = t * 3 + k;
-              float px, py, pz, nx, ny, nz;
-              uint16_t bi[4] = {};
-              float bw[4] = {};
-              if (useSkin) {
-                px = m.px[i]; py = m.py[i]; pz = m.pz[i];
-                nx = m.nx.empty() ? 0.f : m.nx[i];
-                ny = m.ny.empty() ? 0.f : m.ny[i];
-                nz = m.nz.empty() ? 1.f : m.nz[i];
-                bool weighted = m.skinned && !m.boneIdx.empty() &&
-                                m.boneIdx.size() >= (i + 1) * 4 &&
-                                m.boneW.size() >= (i + 1) * 4;
-                float wsum = 0;
-                if (weighted) {
-                  for (int b = 0; b < 4; ++b) {
-                    bi[b] = m.boneIdx[i * 4 + b];
-                    bw[b] = m.boneW[i * 4 + b];
-                    wsum += bw[b];
-                  }
-                }
-                if (!weighted || wsum < 1e-6f) {
-                  bi[0] = (uint16_t)(skinNodes + (int)mi);
-                  bi[1] = bi[2] = bi[3] = 0;
-                  bw[0] = 1.f; bw[1] = bw[2] = bw[3] = 0.f;
-                }
-              } else {
-                fbxm::Vec3 p = fbxm::mat4TransformPoint(
-                    m.geometryToWorld, {m.px[i], m.py[i], m.pz[i]});
-                fbxm::Vec3 nn = fbxm::mat4TransformDir(
-                    m.geometryToWorld,
-                    {m.nx.empty() ? 0.f : m.nx[i],
-                     m.ny.empty() ? 0.f : m.ny[i],
-                     m.nz.empty() ? 1.f : m.nz[i]});
-                px = (p.x - normCenter.x) * normScale;
-                py = (p.y - normCenter.y) * normScale;
-                pz = (p.z - normCenter.z) * normScale;
-                nx = nn.x; ny = nn.y; nz = nn.z;
-              }
-              float nl = std::sqrt(nx * nx + ny * ny + nz * nz);
-              if (nl > 1e-9f) { nx /= nl; ny /= nl; nz /= nl; }
-              // KHR_texture_transform: 采样前UV仿射(材质uvXf, 组内一致)
-              float uu = m.u.empty() ? 0.f : m.u[i];
-              float vv = m.v.empty() ? 0.f : m.v[i];
-              if (grp.tex < 0) {
-                // 纯色 1x1 槽。模型 UV 常为常量 (0,1)，落在纹素边界=采到槽外黑边。
-                uu = 0.5f;
-                vv = 0.5f;
-              } else if (grp.hasUvXf) {
-                float nu = grp.uvXf[0] * uu + grp.uvXf[1] * vv + grp.uvXf[2];
-                vv = grp.uvXf[3] * uu + grp.uvXf[4] * vv + grp.uvXf[5];
-                uu = nu;
-              }
-              particles::MeshVertex mv;
-              mv.x = px; mv.y = py; mv.z = pz;
-              mv.u = uu; mv.v = vv;
-              mv.nx = nx; mv.ny = ny; mv.nz = nz;
-              vo.verts.push_back(mv);
-              if (useSkin) {
-                for (int b = 0; b < 4; ++b) {
-                  vo.skinIdx.push_back(bi[b]);
-                  vo.skinW.push_back(bw[b]);
-                }
-              }
-            }
-          }
-        }
-        if (vo.verts.empty()) return false;   // 空组防御
-        if (vo.verts.size() >= (1u << 20)) return false;
-
+    // 2) #2772 统一管线资产: meshToGroup反查变体mesh清单 → 全局各向同性
+    //    归一化域(fitLength=1 → [-0.5,0.5], 与normCenter/normScale同构;
+    //    蒙皮=bind pose, 归一化由skinRoot承担) → SceneGpu::build+登记
+    //    (材质表/原生贴图mip链直通=查看器渲染数据同源)
+    {
+      std::vector<std::vector<int>> variantMeshes(groups.size());
+      for (size_t mi = 0; mi < scene->meshes.size(); ++mi) {
+        if (mi >= meshToGroup.size()) break;
+        int gi = meshToGroup[mi];
+        if (gi >= 0 && gi < (int)variantMeshes.size())
+          variantMeshes[(size_t)gi].push_back((int)mi);
       }
-    }
-    if (!particles::commitFbxVariants(ptype, builds)) return false;
-
-    // 3) 深度模式: 不透明真深度通道(材质组间像素级正确遮挡)
-    reg.setMeshDepthMode(ptype, 1);
-
-    // 4) 贴图: 有贴图→mip0直传; 纯色材质→1x1 baseColor; relayout挂起重试
-    auto* ptex = particles::g_particleTextures;
-    for (size_t gi = 0; gi < groups.size(); ++gi) {
-      const MatGroup& grp = groups[gi];
-      const fbx::FbxTexture* tex =
-          grp.tex >= 0 && grp.tex < (int)scene->textures.size()
-              ? &scene->textures[grp.tex] : nullptr;
-      int slot = particles::variantAtlasSlot(texBase, (int)gi);
-      int w = 1, h = 1;
-      std::vector<uint32_t> px;
-      if (tex && tex->w > 0 && tex->h > 0 && !tex->rgba.empty()) {
-        w = tex->w; h = tex->h;
-        px.assign(tex->rgba.begin(),
-                  tex->rgba.begin() + (size_t)w * (size_t)h);
-      } else {
-        // 纯色材质 → 1x1 baseColor（材质因子语义）
-        float bc[4] = {0.8f, 0.8f, 0.8f, 1.0f};
-        memcpy(bc, grp.baseColor, sizeof(bc));
-        uint32_t r8 = (uint32_t)fbxm::clampf(bc[0], 0.f, 1.f) * 255 + 0.5f;
-        uint32_t g8 = (uint32_t)fbxm::clampf(bc[1], 0.f, 1.f) * 255 + 0.5f;
-        uint32_t b8 = (uint32_t)fbxm::clampf(bc[2], 0.f, 1.f) * 255 + 0.5f;
-        px.push_back(r8 | (g8 << 8) | (b8 << 16) | 0xFF000000u);
-      }
-      // 槽尺寸已在1.8)批量预声明就位(同帧或relayout完成后的重试帧);
-      // 个别declare未生效的边界(如槽未注册)由setSlotFromRGBA内部
-      // box-filter适配当前槽尺寸兜底, 不会失败。
-      if (!ptex->setSlotFromRGBA(slot, (const uint8_t*)px.data(), w, h)) {
-        dbgPrint("[fbx] 查看器贴图上传失败: 组%zu %dx%d\n", gi, w, h);
+      auto data = particles::sceneModelBuildData(
+          *scene, variantMeshes, 1.0f, useSkin, 0, true);
+      if (!data) {
+        dbgPrint("[fbx] 查看器统一管线资产构建失败(无有效几何)\n");
         return false;
       }
-      groups[gi].texIdx = slot;
-    }
-    // atlas槽UV+页号推送(与set_texture_fbx同源 — 槽rect对渲染可见)
-    {
-      auto* pt = particles::g_particleTextures;
-      int cnt = pt->getAtlasCount();
-      if (particles::g_particleSystem) {
-        particles::g_particleSystem->setAtlasUVs(pt->getAtlasUVs(), cnt);
-        particles::g_particleSystem->setAtlasPages(pt->getAtlasPages(), cnt);
+      if (!particles::sceneModelCommit(ptype, data)) {
+        dbgPrint("[fbx] 查看器SceneGpu build失败\n");
+        return false;
       }
-      if (particles::g_particleSystemFS) {
-        particles::g_particleSystemFS->setAtlasUVs(pt->getAtlasUVs(), cnt);
-        particles::g_particleSystemFS->setAtlasPages(pt->getAtlasPages(), cnt);
-      }
+      reg.setSceneModel(ptype, true);
     }
+
+    // 3) 深度语义由统一管线pass0/1/2自带(不透明写深+软alpha只测)
+
+    // 4) 贴图: 原生贴图mip链已随SceneGpu::build上传(atlas槽链退役)
 
     // 5) 隐形emitter(emitRate=0 — 光照/PBR参数载体; 粒子归属读取vEmLight)
     if (emitId < 0 ||
@@ -978,6 +840,8 @@ void FbxPlayer::unload() {
 #endif
   // 杀查看器粒子（类型/槽段保留复用 — registerType同名容量自适应）
   I.killViewerParticles();
+  // #2772: 统一管线GPU资产释放(类型保留复用; 下次注入重建)
+  particles::sceneModelClear(I.ptype);
   if (I.ptype >= 0)
     particles::publishGpuSkin(I.ptype, nullptr, nullptr, false);
   I.gpuSkin = false;
