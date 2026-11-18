@@ -1891,24 +1891,17 @@ static bool noGpuNoDx11() {
 static bool noGpuNoDx11() { return false; }
 #endif  // FCC_USE_DX11
 
-// (#2344) 安装程序"自动检测结果为无特效"判定:
-//  自动调节已降至无档(1秒平均帧率<36, 连"低"档都撑不住)
-//  → 点击安装时先弹"硬件性能不足"确认框(开启特效勾选, 默认不勾)。
-// (#2494风主令) 恢复无GPU触发(#2425曾移除): 无显卡/不支持DX11 的机器
-//  必须弹"硬件性能不足,建议关闭特效"确认框 — 用户对特效取舍有知情
-//  选择权, 静默默认轻特效装上=剥夺选择(Win10 VM 实测投诉)。
-// 保留#2425另一半: aq 实测降档也触发(轻特效都跑不动)。
+// (#2344/#2494/#2706/#13622风主令) 安装程序"硬件性能不足"弹框判定:
+// 只有硬件本身处于特效默认关闭门槛内(不超过 Intel HD Graphics 520)或无显卡/
+// 不支持 DX11 才弹"硬件性能不足,建议关闭特效"确认框(开启特效勾选, 默认不勾)。
+// aq 实测降档(#2425 保留的一半)不再触发弹框 — 门槛外(UHD630级及更强)的实测帧率
+// 不足是运行期自动调节的职责, 不该在安装期剥夺特效(xin UHD630 实测投诉"还是会
+// 弹出提示"); 门槛内机器上面已返回 true, 该路径对其等价保留。
 static bool installFxNoneDetected() {
     if (noGpuNoDx11()) return true;   // (#2494) 无GPU/不支持DX11 → 弹框
 #ifdef FCC_USE_DX11
-    // (#2706风主令) 特效默认关闭门槛=不超过 Intel HD Graphics 520(含无卡)才
-    // 弹框(知情取舍); UHD620 级不再被剥夺特效(#2703 呈现卡顿已根治)
-    if (dx11FxLowEndGpu()) return true;
+    if (dx11FxLowEndGpu()) return true;  // (#2706) 不超过 HD Graphics 520 → 弹框
 #endif
-    int m = aq::mode();
-    if (m == (int)aq::Mode::None) return true;
-    if (m == (int)aq::Mode::Auto && aq::autoFx() == (int)aq::Mode::None)
-        return true;
     return false;
 }
 
@@ -2744,6 +2737,9 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
             overwrite = true;
         } else if (fx < 0) {
             fx = aq::autoFx();  // 自动模式=收敛档; 固定档=该档
+            // (#13622风主令) 门槛外(UHD630级及更强)默认不落"无": 安装期实测降到
+            // 无档也保底低档 — 帧率不足由运行期 aq 自动调节负责, 安装器不据此关特效
+            if (fx < 1) fx = 1;
         }
         if (fx < 0 || fx > 4) fx = 4;
         writeDefaultFxQuality(dir, fx, overwrite, o.fxUnlock, hwLowEnd);
