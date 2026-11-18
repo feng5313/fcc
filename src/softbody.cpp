@@ -600,15 +600,26 @@ void SoftBodyDeformer::computeRenderVertices() {
 
     // ====================================================================
     // 全图布料/混合模式: 物理网格 → 渲染网格 双线性插值
+    // #2773: physDiv > meshDiv (低特效档 meshDiv 被自适应画质降到 32,
+    // 而 sbClothMeshDivisions=64) 时原先落入曲线模式, vb[idx*5] 按物理
+    // 粒子索引写入 vertexBuffer (容量 meshDiv²*5) → 越界写 ~61KB → 堆破坏
+    // 随机崩溃。双线性插值代码 (scaleF/pix 钳制) 对任意比例通用,
+    // 改为 physDiv != meshDiv 全走双线性; 1:1 时仍走下方直写路径。
     // ====================================================================
-    if ((fullMeshMode || hybridMode) && physDiv > 0 && physDiv < meshDiv) {
+    if ((fullMeshMode || hybridMode) && physDiv > 0 && physDiv != meshDiv) {
         int pdiv = physDiv;
         int rdiv = meshDiv;
 
         // 1. 计算每个物理质点的渲染NDC坐标
         // 必须是本调用栈上的共享缓冲 (parallelFor 工人通过闭包读写同一份)
         // 禁止 thread_local: 工人 TLS 各自一份且可能未 resize → 越界崩溃
+        // 非 active 质点默认填静止位置 ndc (混合模式下插值采样到未激活
+        // 区不产生 (0,0) 塌陷; 全图模式全部 active, 此循环随即被覆盖)
         std::vector<float> pnx((size_t)particleCount), pny((size_t)particleCount);
+        for (size_t i = 0; i < pnx.size(); i++) {
+            pnx[i] = particles[i].ndcX;
+            pny[i] = particles[i].ndcY;
+        }
 
         const int nAct = (int)activeIndices.size();
         parallelFor(nAct, [&](int b, int e) {
