@@ -70,11 +70,13 @@ namespace fs = std::filesystem;
 namespace particles {
 namespace {
 
-// 模型缩放基准 (#13536风主令: 默认尺寸=器物/木箱): 器物域mesh=真实米域
-// ×size×sizeScale(5), 木箱(高0.5m)默认size10 → 0.5×10×5=25px@1080。
-// 导入模型同语义对齐: fitLength=0.5(全长归一=木箱真实高)+sizeScale=5
-// +默认size=10 → 默认显示与木箱逐位一致(25px@1080)。
-constexpr float kFishBaselineFitLength = 0.5f;
+// 模型缩放基准 (#13536/#13546风主令: 默认渲染大小=木箱)。器物域实际链:
+// 渲染px = mesh顶点域 × size × sizeScale(5); 器物mesh=基准域(锚=啤酒瓶
+// 1.0)×kRealScale烘焙(#12366: 发射链不再乘算user.w), 木箱kRealScale=
+// 0.50/0.24=2.0833 → 木箱默认(size10)渲染≈2.0833×10×5=104px@1080。
+// 导入模型同语义对齐: fitLength=木箱等效mesh域(全长归一2.0833)。
+// 旧值0.5按"木箱真实米域"误算(器物mesh非米域), 实测偏小4.17倍(#13546)。
+constexpr float kFishBaselineFitLength = 2.0833f;
 constexpr float kImportSizeScale = 5.0f;
 
 // 面板密度滑条i18n标签约定 (particle_ui regPanel循环按此label匹配活接)
