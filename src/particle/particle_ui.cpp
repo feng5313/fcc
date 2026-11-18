@@ -1765,6 +1765,20 @@ void ParticleUI::setPreset(int presetId) {
 int ParticleUI::saveCustomPreset(const char *name) {
   CustomPreset cp;
   cp.name = name ? name : _(u8"未命名");
+  // (#2780)重名消重兜底: 与存量预设同名时追加序号直到唯一 —
+  // 严格防止预设列表/派生粒子列表名字重复(覆盖所有调用路径)
+  if (!customPresets_.empty()) {
+    const std::string base = cp.name;
+    for (int n = 2;; n++) {
+      bool dup = false;
+      for (auto &e : customPresets_)
+        if (e.name == cp.name) { dup = true; break; }
+      if (!dup) break;
+      char buf[144]; // 128(自动命名上限)+序号+余量
+      snprintf(buf, sizeof(buf), "%s%d", base.c_str(), n);
+      cp.name = buf;
+    }
+  }
   cp.settings = getSettings();
   cp.settings.preset =
       (int)PresetEffect::CustomPresetBase + (int)customPresets_.size();
@@ -3031,7 +3045,7 @@ void ParticleUI::renderUI() {
         return nullptr;
       return _(tbl[vi].cn);
     };
-    // slot 基础名 — 自定义预设用预设名(用户命名, 不加后缀);
+    // slot 基础名 — 自定义预设用预设名(序号后缀由getSlotName统一追加);
     // 单粒子类型优先用模型分类名(如有), 否则用类型名
     auto getSlotBaseName = [&](int idx) -> std::string {
       if (idx < 0 || idx >= slotCount)
@@ -3069,19 +3083,18 @@ void ParticleUI::renderUI() {
       return std::string(_(u8"自定义"));
     };
     // 生成slot名称: 基础名 + 数字0x序号后缀 (同名基础名按出现顺序 01, 02, ...)
-    // 自定义预设名是用户命名, 保持原样不加后缀
+    // (#2780风主令)自定义预设同样加序号 — 严格防止粒子列表名字重复
+    // (同一预设添加多个slot/预设与其他slot基础名相同均由序号区分)
     auto getSlotName = [&](int idx) -> std::string {
       std::string base = getSlotBaseName(idx);
       if (idx < 0 || idx >= slotCount)
         return base;
-      if (vec[idx].preset >= 100)
-        return base; // 用户命名的预设: 原样返回
       // 统计同名基础名中本slot的出现序号 (1-based)
       int seq = 1;
       for (int i = 0; i < idx; i++)
         if (getSlotBaseName(i) == base)
           seq++;
-      char out[320];
+      char out[384];
       snprintf(out, sizeof(out), "%s%02d", base.c_str(), seq);
       return std::string(out);
     };
@@ -3101,10 +3114,11 @@ void ParticleUI::renderUI() {
       }
     } else {
       // 下拉选择框 — 只显示粒子名, 去掉"配置 n: "前缀
-      char slotLabel[256];
+      // (#2780)缓冲384: 预设名最长255字节+序号后缀, 256会截断致显示重名
+      char slotLabel[384];
       // 翻译的标签 + ImGui稳定ID
       {
-        char slotText[256];
+        char slotText[384];
         snprintf(slotText, sizeof(slotText), "%s",
                  getSlotName(currentSlot_).c_str());
         snprintf(slotLabel, sizeof(slotLabel), "%s###slotcombo", slotText);
@@ -3113,7 +3127,7 @@ void ParticleUI::renderUI() {
       ImGui::PushItemWidth(contentW * 0.5f);
       if (ImGui::BeginCombo(u8"##slotcombo", slotLabel)) {
         for (int i = 0; i < slotCount; i++) {
-          char label[256];
+          char label[384];
           snprintf(label, sizeof(label), "%s", getSlotName(i).c_str());
           bool selected = (currentSlot_ == i);
           if (ImGui::Selectable(label, selected)) {
@@ -3221,7 +3235,23 @@ void ParticleUI::renderUI() {
       ImGui::PopItemWidth();
       ImGui::SameLine();
       if (ImGui::Button(TI(u8"确定", "##okrencp").c_str()) || entered) {
-        customPresets_[ci].name = std::string(editNameBuf_);
+        // (#2780)重名消重: 改成其他预设的名时追加序号直到唯一 —
+        // 严格防止预设列表/派生粒子列表名字重复
+        std::string newName = editNameBuf_;
+        const std::string base = newName;
+        for (int n = 2;; n++) {
+          bool dup = false;
+          for (size_t j = 0; j < customPresets_.size(); j++)
+            if (j != (size_t)ci && customPresets_[j].name == newName) {
+              dup = true;
+              break;
+            }
+          if (!dup) break;
+          char buf[280]; // editNameBuf_(255字节)上限+序号+余量
+          snprintf(buf, sizeof(buf), "%s%d", base.c_str(), n);
+          newName = buf;
+        }
+        customPresets_[ci].name = newName;
         editingPresetId_ = -1;
         extern void settingsSave();
         settingsSave();
@@ -3286,8 +3316,15 @@ void ParticleUI::renderUI() {
       if (cp.settings.selectedType == selectedType_)
         sameTypeCount++;
     }
+    // (#2780)自动命名查重: 删除过预设后N回卷会与存量预设重名, 递增到唯一
     char presetName[128];
-    snprintf(presetName, sizeof(presetName), "%s%d", tName, sameTypeCount + 1);
+    for (int n = sameTypeCount + 1;; n++) {
+      snprintf(presetName, sizeof(presetName), "%s%d", tName, n);
+      bool dup = false;
+      for (auto &cp : customPresets_)
+        if (cp.name == presetName) { dup = true; break; }
+      if (!dup) break;
+    }
     saveCustomPreset(presetName);
     extern void settingsSave();
     settingsSave();
