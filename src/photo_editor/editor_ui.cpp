@@ -3010,6 +3010,17 @@ int editorApplyCanvasResize(int nw,int nh,bool scaleOriginal,int anchorCol,int a
         l->assignNewHistId();
     }
     ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);
+    // (#2778) 显示区跟随: 编辑器画布显示尺寸=g_viewer.baseW/baseH*scale(与canvasW无关,
+    // 见syncEditorViewFromViewer), resize后若不同步, 显示矩形仍是旧画布的适配尺寸,
+    // 实际显示大小与画布大小不匹配(宽高比不同时还会非均匀拉伸)。
+    // 按新画布重新fit(calcBaseSize重算基准)并复位缩放/平移居中;
+    // 退出编辑器时exitEditor→showImage会按文件重新适配, 此处改动无泄漏
+    g_viewer.calcBaseSize(nw, nh);
+    g_viewer.scale = g_viewer.targetScale = 1.0f;
+    g_viewer.offsetX = g_viewer.offsetY = 0;
+    g_viewer.targetOffsetX = g_viewer.targetOffsetY = 0;
+    g_viewer.zoomAnimating = false;
+    g_viewer.offsetAnimating = false;
     g_viewer.needsUpdate=true;
     // 画布像素变了但GPU调色基线还是旧尺寸 — 强制下帧重建基线
     ctx2.markDirty();
@@ -5105,6 +5116,16 @@ static void renderRightPanel(){
                 ctx.moveLayer(mi,mi-1);pushHistorySnapshot();
             }
             ImGui::Separator();
+            // 新建蒙版(#2777): 在右键图层上方新建全透明蒙版图层, 命名"蒙版<id>"禁止同名
+            if(ImGui::MenuItem(_("新建蒙版"))){
+                Layer* nl=ctx.addLayerAt(mi+1,ctx.uniqueLayerName(_("蒙版")));
+                if(nl){
+                    nl->isMaskLayer=true;   // (#2750-1) 纯标记化蒙版层
+                    nl->isTextMask=false;
+                    nl->maskTexDirty=false; // 蒙版层不使用eraseMask纹理
+                }
+                pushHistorySnapshot();
+            }
             if(ImGui::MenuItem(_("新建图层"))){
                 // (#2755/#13499) 自动命名"图层<id>", 禁止同名
                 ctx.addLayerAt(mi+1,ctx.uniqueLayerName(_("图层")));pushHistorySnapshot();
