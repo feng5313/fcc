@@ -642,7 +642,10 @@ float4 sunDiskSoft(float3 rd, float3 sd, float radius) {
     float soft = t * t * (3.0 - 2.0 * t);
     float d = lin * soft;
     if (d <= 0.0) return 0.0;
-    float3 trans = skSunTransmit(sd.y, turbidity);
+    // #风主令(晨昏黑日): 盘色用浊度0基线透射 — 晨昏 am 大+高浊 τM 使 trans 跌破
+    // 背景亮度 → 盘比天空暗=黑日; 浊度遮蔽改走合成端可见度 alpha (雾隐非变暗),
+    // 本函数只保留太阳高度效应 (晨昏暖红/落山 smoothstep 渐隐)
+    float3 trans = skSunTransmit(sd.y, 0.0);
     // #2524 rgb 不乘 d: 盘形衰减只进 alpha (调用处遮天替换 lerp) — 旧
     // rgb×d + alpha=d 双重衰减 → 盘缘 d² 暗环 = 风主 "太阳有黑边"
     return float4(duskSunDisc(trans, sd.y), d);   // 强度链=原路径 trans·disk·60, 档位切换无观感跳变
@@ -661,7 +664,7 @@ float4 sunDisk(float3 rd, float3 sd) {
     float cosR = cos(radians(radius));
     float disk = max(dot(rd, sd) - cosR, 0.0) / max(1.0 - cosR, 1e-5);
     if (disk <= 0.0) return 0.0;
-    float3 trans = skSunTransmit(sd.y, turbidity);
+    float3 trans = skSunTransmit(sd.y, 0.0);   // 浊度0基线 (同 sunDiskSoft 晨昏黑日根修)
     return float4(duskSunDisc(trans, sd.y), disk);   // rgb 不乘盘形 (同 sunDiskSoft 黑边根修)
 }
 
@@ -1013,7 +1016,11 @@ float4 main(PS_IN i) : SV_Target {
     float extAir = min(skAirMass(max(rd.y, 0.02)), skPathCap);
     float astroExt = exp(-skTauAerosol(turbidity) * 8.0 * extAir);
     lin += starsC * astroExt * occ;
-    lin = lerp(lin, sunD4.rgb, sunD4.a * occ);
+    // #风主令(晨昏黑日): 浊度>5 太阳降可见度而非降亮度 — 盘色已用浊0基线
+    // (恒亮, 晨昏红/落山渐隐保留), 雾遮改乘 alpha: turb≤5 完整可见,
+    // 5→9 朦胧淡出 (雾中亮斑, 背景透出), ≥9 浓雾全隐
+    float sunVis = 1.0 - smoothstep(5.0, 9.0, turbidity);
+    lin = lerp(lin, sunD4.rgb, sunD4.a * occ * sunVis);
     // 太阳圣光 (#风主: 光晕圣光): 松occ (1.2次幂) — 大气散射在云前仍
     // 可见=薄云透晕 (sun2 云间光晕), 厚云 cloudA→1 归零
     float occGlow = pow(saturate(1.0 - cloudA * 1.2), 1.2);
