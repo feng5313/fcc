@@ -806,18 +806,23 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     if (elevK < 0.001 || mu < -0.06) return 0.0;  // 夜侧/深背向 (域内平滑归零)
     // 角距近似 cosθ≈1-θ²/2 → θ≈sqrt(2(1-μ)) (省 acos, 小角误差<2%)
     float ang = sqrt(max(2.0 * (1.0 - mu), 0.0));
-    if (ang > 1.0) return 0.0;                      // 窗外零贡献区
+    // #2762 光晕角尺度随盘径缩放 (滚轮缩放太阳盘同步): 归一化角 a 以默认
+    // 盘径 1.35° 为基准 — halo/inner/rays 的衰减系数与窗全基于 a, 盘缩放
+    // 时光晕整体×dsScale; 默认盘 dsScale=1 与旧版逐位一致
+    float dsScale = max(sunDiskSize, 0.05) / 1.35;
+    float a = ang / dsScale;
+    if (a > 1.0) return 0.0;                      // 窗外零贡献区 (随盘缩放)
     float hz = saturate((turbidity - 0.8) / 9.2);
     // 宽halo: Mie前向散射 (#风主 04:33 规格: 范围减半+浊度联动, 浊度0时
     // 光晕全直径=3×太阳直径(2.7°→8.1°, 半径4.05°=0.0707rad处融入背景)):
     // 主项 lerp(65,26,hz) — hz=0 时 4.05° 处 exp(-4.6)≈1% 融入 (半衰0.6°
     // 紧凑), hz=1 半衰1.6° 大弥散; 雾霭 lerp(25,4.5,hz)·0.16·(0.3+0.7hz)
     // — 低浊快速归零(4.05°处~2.4%), 高浊半衰5°=30°拖尾融入天空
-    float halo = exp(-ang * lerp(65.0, 26.0, hz)) * (0.9 + 0.7 * hz)
-               + exp(-ang * lerp(25.0, 4.5, hz)) * 0.16 * (0.3 + 0.7 * hz);
+    float halo = exp(-a * lerp(65.0, 26.0, hz)) * (0.9 + 0.7 * hz)
+               + exp(-a * lerp(25.0, 4.5, hz)) * 0.16 * (0.3 + 0.7 * hz);
     // 内晕: 盘→halo 过渡 (无环带) — 峰值0.35 (#风主04:37: 太阳盘永远
     // 可见: 旧1.4使晕心达12HDR→ACES≈盘=融合看不出圆盘)
-    float inner = exp(-ang * 110.0) * 0.35;
+    float inner = exp(-a * 110.0) * 0.35;
     // ── 动态云隙光: 沿太阳→像素角路径积分云透明度 ──
     // T 高=该方向云缝畅通=光柱亮; 途中云挡=T 低=光柱灭; 云动→T 动
     // LOD/早退 (#性能): 内圈(ang<0.45) 4步=光柱核心, 外圈 2步=低频尾;
@@ -829,7 +834,7 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     // 视觉影响, 盘缘处 (halo+inner+rays)·2.6≈5·trans 与盘内 ACES 同段
     // 平滑衔接
     float rays = 0.0;
-    if (ang < 0.92) {
+    if (a < 0.92) {
         const int n = 4;   // 固定4步 (#风主硬边界: 旧ang<0.45切2步=采样数跳变→T跳变→26°同心圆)
         float Tsum = 0.0;
         [loop] for (int k = 0; k < 4; k++) {
@@ -841,12 +846,12 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
         // 径向衰减 (#风主 04:33 规格同halo: 低浊紧凑高浊星芒): lerp(65,9,hz)
         // — hz=0 时 4.05° 处≈4%融入(半径规格), hz=1 半衰4.4°=20°+星芒
         // (参考 sun1/sun2 高浊场景); 峰值 1.3+2.2hz
-        rays = T * exp(-ang * lerp(65.0, 9.0, hz)) * (1.3 + 2.2 * hz);
+        rays = T * exp(-a * lerp(65.0, 9.0, hz)) * (1.3 + 2.2 * hz);
     }
     // #风主 硬边界根修: rays 域截断 (旧 ang<0.9 跳 0) = 52° 半径圆上亮度
     // 跳变 (高浊度 exp(-0.9·2.6)·3.5·3·trans ≈1.0 HDR 直接跳 0 = 明显
     // 硬圆边); 0.70→0.92 平滑窗淡出。背向 (mu) 与远场 (ang) 域界同理平滑。
-    rays *= smoothstep(0.92, 0.70, ang);
+    rays *= smoothstep(0.92, 0.70, a);
     float edge = smoothstep(-0.06, 0.05, mu) * smoothstep(1.70, 1.52, ang);
     // #风主04:37 太阳盘永远可见: 晕心总HDR≤2.2 (ACES≈0.73 vs 盘60→1.0
     // = 27%对比清晰可辨; 旧总强3.0时晕心~12HDR→ACES 0.99与盘融合)。
