@@ -296,6 +296,9 @@ public:
   void renamePreset(int presetId, const std::string &newName);
   // 删除预设 (presetId: 内置0-8重置为默认名, 自定义100+index从列表移除)
   void deletePreset(int presetId);
+  // 导入类型预设删除联动清场(#2766/风主#13536): 立即杀该类型在飞粒子+
+  // 移除其全部发射器(双系统) — 类型已注销的残留发射器按类型名匹配同清
+  void purgeImportedTypeLive(const std::string &ident);
   // 获取预设显示名 (含自定义名)
   std::string getPresetDisplayName(int presetId) const;
   // 自定义预设列表

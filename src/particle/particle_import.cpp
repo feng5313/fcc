@@ -70,18 +70,19 @@ namespace fs = std::filesystem;
 namespace particles {
 namespace {
 
-// 鱼群内嵌统一模型缩放基准 (#11494-5): m2p钦定鱼群基础mesh全长=0.432;
-// 导入模型以此自动归一(向导无手填滑条)。
-// #2432风主令(14:45): 默认大小40→8(扩大面板可调范围)且渲染大小不变 —
-// size÷5与fitLength×5互补: 0.432*40/8 = 2.16。
-constexpr float kFishBaselineFitLength = 0.432f * 40.0f / 8.0f;
+// 模型缩放基准 (#13536风主令: 默认尺寸=器物/木箱): 器物域mesh=真实米域
+// ×size×sizeScale(5), 木箱(高0.5m)默认size10 → 0.5×10×5=25px@1080。
+// 导入模型同语义对齐: fitLength=0.5(全长归一=木箱真实高)+sizeScale=5
+// +默认size=10 → 默认显示与木箱逐位一致(25px@1080)。
+constexpr float kFishBaselineFitLength = 0.5f;
+constexpr float kImportSizeScale = 5.0f;
 
 // 面板密度滑条i18n标签约定 (particle_ui regPanel循环按此label匹配活接)
 constexpr const char *kDensityLabel = "密度(g/cm³)";
 
 // 导入类型默认参数 (特效编辑面板可调 — 预设携带; 向导无滑条)
 constexpr float kDefDensity = 1.0f;   // 水中密度g/cm³(<1上浮 =1悬浮 >1下沉)
-constexpr float kDefSize = 8.0f;      // 默认粒子大小(渲染大小与旧40基准不变)
+constexpr float kDefSize = 10.0f;     // 默认大小(与器物默认滑条10一致)
 constexpr float kDefLife = 30.0f;     // 寿命秒(30顶格=无限常驻)
 
 struct ImportModel {
@@ -674,6 +675,8 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
         {"variants", nVar},
         {"density", rec.density},
         {"size", kDefSize},
+        {"sizeScale", kImportSizeScale},   // #13536: 器物同款(面板10≈
+                                          // 木箱默认25px@1080)
         {"hidden", true},   // 预设列表入口; 不进类型按钮区
         {"panel", nlohmann::json::array({nlohmann::json{
             {"param", "vfxA"}, {"label", kDensityLabel},

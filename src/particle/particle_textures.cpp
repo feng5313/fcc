@@ -1166,14 +1166,21 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots, size_t maxBytes) 
                 } else {
                     // 预算内拾取 + #2654按需门: 本帧没用到的槽(!slotNeeded)留在
                     // 队列, 用到时才拷CPU+传GPU。倒序erase保索引有效。
+                    // #2766大槽死锁修复: 旧逻辑"超预算即break"对**单张超预算**
+                    // 的needed槽(2048x2048=16MB>8MB)是死锁 — 首张就break, 贴图
+                    // 永远进不了CPU页, 上传段行带流式永远轮不到(m2p大贴图=
+                    // 粒子空贴图不显示根因)。推进保证: 本帧尚未拾取任何槽时
+                    // 首张超预算槽强制拾取(交行带流式分帧推进), 已拾取过则停。
                     std::vector<size_t> take;
                     size_t bytes = 0;
                     for (size_t i = 0; i < completedTextures_.size(); i++) {
                         if (!slotNeeded(completedTextures_[i].first)) continue;
                         const size_t b = completedTextures_[i].second.data.size();
-                        if (bytes + b > maxBytes) break;   // 预算用尽=本帧停(下帧续)
+                        if (bytes + b > maxBytes && !take.empty())
+                            break;   // 预算用尽=本帧停(下帧续)
                         bytes += b;
                         take.push_back(i);
+                        if (bytes >= maxBytes) break;
                     }
                     completed.reserve(take.size());
                     for (size_t i : take) completed.push_back(std::move(completedTextures_[i]));
@@ -1325,7 +1332,15 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots, size_t maxBytes) 
     }
 }
 
-bool ParticleTextureManager::hasPendingAtlasUploads() const {
+bool ParticleTextureManager::hasPendingAtlasUploads() {
+    // #2766: completedTextures_队列里slotRequested槽(外部set_pixels/m2p提交
+    // 未拾取的, 含超预算大槽)也算待上传 — 旧版只看pendingUpload区间, 队列
+    // 积压被无视→启动收尾stage35提前"全量上传完成", 大贴图拾取被无限推迟。
+    {
+        std::lock_guard<std::mutex> lk(asyncMutex_);
+        for (const auto& p : completedTextures_)
+            if (slotRequested_[p.first]) return true;
+    }
     if (pendingUploadStart_ >= pendingUploadEnd_) return false;
     // #2654按需门: 未用到的槽不算"待上传"(否则收尾stage35永远等不到排空)
     for (int slot = pendingUploadStart_; slot < pendingUploadEnd_; slot++)

@@ -185,7 +185,8 @@ public:
     // (setSlotNeedMask + 外部set_pixels显式请求), 未用到的槽留在pending不传;
     // maxSlots=-1(legacy全量, 安装warmup用)不受需求门限制。
     void flushPendingUploads(int maxSlots = -1, size_t maxBytes = 0);
-    bool hasPendingAtlasUploads() const;  // #2269 分帧上传是否仍有剩余
+    bool hasPendingAtlasUploads();       // #2269 分帧上传是否仍有剩余
+                                         // (#2766 非const: 内锁asyncMutex_查队列)
 
     // 按需上传门 — 每帧由活跃发射器槽集重建(主线程, 廉价位图)
     void setSlotNeedMask(const std::vector<int>& slots);
