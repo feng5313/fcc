@@ -4396,9 +4396,15 @@ void dx11Present(int syncInterval) {
             const char* e = getenv("FCC_NO_GPU_FENCE");
             return e && *e && atoi(e) != 0;
         }();
-        // (#2727) 背压栅栏只在 GPU 消化慢于提交率时等待; GPU快(帧跨度<1.2ms)时等待
-        // 纯属浪费 — GetData flush 自身开销实测1.05ms/帧, 反而把吞吐砍半
-        const bool fenceWaitNeeded = pkGpuAvg() > 0.0012 || pkPresEma() > 0.0012;
+        // (#2703复现根修) 背压栅栏跳过条件收紧: 旧版 pkGpuAvg>1.2ms||presEma>1.2ms
+        // 才等待 — gpuprof无数据(UHD620+低特效实测 pkGpuAvg恒0)且 pmode0 的
+        // Present(0)非阻塞(presEma≈0) → 条件恒false → 栅栏恒跳过 → GPU命令
+        // 队列积压750-840ms回归(xin 0.40.45实测static=750/drag=800ms, 风主
+        // "延迟又巨大")。"无数据"≠"GPU快": 仅在**有数据且确证GPU快**(gpuAvg
+        // ∈(0,1.2ms])时才允许跳过省flush; 无数据(保守等待)或慢(等待)。
+        const bool gpuKnownFast =
+            pkGpuAvg() > 0.0 && pkGpuAvg() <= 0.0012;
+        const bool fenceWaitNeeded = !gpuKnownFast;
         if (!s_noFence && fenceWaitNeeded) {
         s_fenceWaitN++;
         BOOL done = FALSE;
