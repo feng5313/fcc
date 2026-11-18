@@ -1451,6 +1451,25 @@ int reloadCount() { return g_reloadCount; }
 // ---------------------------------------------------------------- 注入 API
 // owner参数 — 同一hook多脚本并存(各属主独立槽位按id序拼接;
 // 各注入体自身按type守卫作用域)。缺省""=legacy单槽。
+
+// #9628: owner 任一已注册 hook 的标记行是否落在已加载 entry(有消费者)。
+// 单提交(setLuaInject)与批量收口(endInjectBatch)共用。无消费者的 owner
+// 不得置"待编译"pending: 无 injectDirty = 无派发, 对账清除
+// (clearInjectDirtyIfUnchanged)永不发生, 设置页扩展行会永久停在
+// "正在编译着色器..."。须持有 g_mutex。
+static bool ownerHasLoadedConsumerLocked(const std::string& own) {
+    for (auto& kv : g_injects) {
+        if (kv.second.find(own) == kv.second.end()) continue;
+        std::string tag = std::string(kInjectTag) + kv.first;
+        for (auto& kv2 : g_entries) {
+            if (!kv2.second.loaded) continue;
+            if (kv2.second.content.find(tag) != std::string::npos)
+                return true;
+        }
+    }
+    return false;
+}
+
 unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     if (!hook || !*hook) return g_injectGen;
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -1515,20 +1534,7 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
     // 文件未加载/激活集未含, 如启动无图时lua boot提交)时注入将在下次
     // 源码装配时自然拼入, 无管线工作 → 不置"编译中"(否则设置页扩展行
     // 永久停在"正在编译着色器...": 无派发=对账清除永不发生)。
-    if (marked <= 0) {
-        for (auto& kv : g_injects) {
-            if (kv.second.find(own) == kv.second.end()) continue;
-            std::string t2 = std::string(kInjectTag) + kv.first;
-            for (auto& kv2 : g_entries) {
-                if (!kv2.second.loaded) continue;
-                if (kv2.second.content.find(t2) != std::string::npos) {
-                    marked = 1;   // 其它hook有已加载消费者: 仍有管线工作
-                    break;
-                }
-            }
-            if (marked > 0) break;
-        }
-    }
+    if (marked <= 0 && ownerHasLoadedConsumerLocked(own)) marked = 1;
     if (marked > 0)
         g_ownerPendingGen[own] = g_injectGen;
     else
@@ -1603,8 +1609,16 @@ void endInjectBatch() {
             n++;
         }
     }
-    for (auto& o : g_injectBatchOwners)
-        g_ownerPendingGen[o] = g_injectGen;
+    for (auto& o : g_injectBatchOwners) {
+        // #9628 同款消费者检查(修复: 收口曾无条件置 pending — 无消费者
+        // 的 owner(如刚添加的鱼类粒子扩展, 宿主按需加载未 loaded)无
+        // injectDirty=无派发, g_inflightInjectGen 恒 0, 对账清除条件
+        // gen==inflight 永不成立 → 扩展行永久停在"正在编译着色器...")。
+        if (ownerHasLoadedConsumerLocked(o))
+            g_ownerPendingGen[o] = g_injectGen;
+        else
+            g_ownerPendingGen.erase(o);   // 无消费者: 不排管线, 旧pending自愈
+    }
     g_injectBatchOwners.clear();
     dbgPrint("[shaderMgr] inject batch end: %d entries injectDirty (gen=%u→%u)\n",
              n, prevGen, g_injectGen);
