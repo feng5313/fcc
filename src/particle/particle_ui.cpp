@@ -908,6 +908,13 @@ static float sparkBlinkDefault(int sv) {
   return 0.0f;     // 其余+流星: 恒亮
 }
 
+// 流光·彩虹(sv9)亮度默认 — 单一来源(setPanelVariant/switchVariant/
+// restoreDefaults 三路径 + 旧档vfxD=0迁移共用); 语义=彩虹弧透明度
+// (0=无弧, 1=最亮), render侧弧alpha直读 clamp(vfxD,0,1)
+static float sparkRainbowBrightnessDefault() {
+  return 0.33f;
+}
+
 // 流光·光影(sv0)点光光照半径派生 — 单一来源公式:
 // 发射半径(归一0~1)×scope长宽较大者=er px, paramSize_/em.sizeOverride存
 // 半径半值(4~4096), VS端光照半径px=2×值=er(vs_particle实时读emitter表)。
@@ -1084,7 +1091,7 @@ void ParticleUI::setPanelVariant(int texIdx) {
       viewAngle_ = 0.4f;     // 视角=弧中心方位(0.5=正顶)
       paramAlpha_ = 0.0f;    // 不透明度=彩虹清晰度(0=最清晰; 1=弧不可见,
                              // 语义同雨彩虹; EmitterConfig默认1须显式归零)
-      vfxD_ = 1.0f;          // 亮度重语义=彩虹透明度(0=无弧1=最亮, render直读);
+      vfxD_ = sparkRainbowBrightnessDefault();  // 亮度重语义=彩虹透明度(0=无弧1=最亮, render直读);
                              // 点光/resolve照亮链已豁免sv9(dx11.cpp聚合)
     }
   }
@@ -3343,7 +3350,7 @@ void ParticleUI::renderUI() {
         paramSize_ = 30.0f;
         viewAngle_ = 0.4f;
         paramAlpha_ = 0.0f;
-        vfxD_ = 1.0f;   // 亮度=彩虹透明度(0无1最亮; 点光链豁免)
+        vfxD_ = sparkRainbowBrightnessDefault();   // 亮度=彩虹透明度(0无1最亮; 点光链豁免)
       }
     }
     // 全量同步面板参数到 emitter
@@ -3695,7 +3702,7 @@ void ParticleUI::renderUI() {
             paramSize_ = 30.0f;
             viewAngle_ = 0.4f;
             paramAlpha_ = 0.0f;
-            vfxD_ = 1.0f;   // 亮度=彩虹透明度(0无1最亮; 点光链豁免)
+            vfxD_ = sparkRainbowBrightnessDefault();   // 亮度=彩虹透明度(0无1最亮; 点光链豁免)
           }
         }
         // #12295: mode4下变体切换(UI下拉/面板滑条)重断言摆放默认
@@ -5370,8 +5377,14 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
     vfxF_ = getDefaultVfxF(ParticleType::Spark);
   // 流光亮度迁移: 旧档vfxD=0.0(旧UI无此滑条恒存0; 0=发光变体全灭
   // 不可见, 几乎不可能是用户意图) — 归一到变体级默认亮度
-  if (selectedType_ == (int)ParticleType::Spark && vfxD_ == 0.0f)
-    vfxD_ = (paramTexIdx_ == 1) ? 0.5f : getDefaultVfxD(ParticleType::Spark);
+  if (selectedType_ == (int)ParticleType::Spark && vfxD_ == 0.0f) {
+    if (paramTexIdx_ == 10)   // 彩虹(sv9): 重语义=弧透明度, 走变体默认
+      vfxD_ = sparkRainbowBrightnessDefault();
+    else if (paramTexIdx_ == 1)   // 光影(sv0): 点光亮度默认0.5
+      vfxD_ = 0.5f;
+    else
+      vfxD_ = getDefaultVfxD(ParticleType::Spark);
+  }
   // 光影(sv0)发光强度vfxA迁移: 旧语义为亮片发光默认0.7,
   // 新语义为屏幕光照核半径系数默认0 — 恰为旧默认值时归0
   if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1 &&
