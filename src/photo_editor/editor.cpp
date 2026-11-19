@@ -42,6 +42,7 @@
 #include "../thumb_gen_cli.h"      // (#13677) 保存后强制重建磁盘缩略图缓存
 #include "../plugins/plugin_host.h" // (#13677) 应用内预览条缩略图缓存失效+重排
 #include "../image_list.h"          // (#13677) 视频/音乐判定(其缩略图交预览线程异步重建)
+#include "../capture_recorder.h"    // (#13677) 特效持久化后按 GPU 合成帧采集缩略图
 #include "../keybind_system.h"
 #include "../particle/particle_ui.h"
 #include <deque>
@@ -223,8 +224,7 @@ static void editorRefreshThumbnail(const std::string& pathUtf8) {
     // 视频/音乐抽帧需 mpv（插件线程亲和，同步等待会拖长保存）→ 删旧缓存后交给
     // 应用内预览线程异步重建（资源管理器缓存 miss 时自行派生 --gen-thumb）
     if (ImageList::isVideoFile(p) || ImageList::isMusicFile(p)) {
-        thumbgen::invalidateThumbFile(pathUtf8);
-        pluginsDropThumbnailCache(pathUtf8);
+        editorInvalidateThumbnailCache(pathUtf8);
         return;
     }
     thumbgen::regenThumbFile(pathUtf8, 256, 30000);
@@ -5220,8 +5220,8 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
         overlayInvalidateSidecarCache(cachePath);   // (#2345) curve侧解析缓存失效
         dbgPrint("[editor] saveAdjustData: removed empty %s\n", cachePath.c_str());
         s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
-        // (#13677) 特效参数清零(还原)也是画面变化 → 缩略图按当前像素重建
-        editorInvalidateThumbnailCache(imagePath);
+        // (#13677) 特效参数清零(还原)也是画面变化 → 缩略图按当前画面更新(GPU 合成帧)
+        capture::requestThumbnailUpdate(imagePath);
         return true;
     }
 
@@ -5237,9 +5237,9 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
     overlayInvalidateSidecarCache(cachePath);   // (#2345) curve侧解析缓存失效
     dbgPrint("[editor] saveAdjustData: %s\n", cachePath.c_str());
     s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
-    // (#13677) 调光调色/滤镜/美颜参数持久化（源文件未改写，mtime 不变）→ 删除旧
-    // 缩略图缓存并让预览线程按新参数重建；Explorer 依缓存 mtime(内容代际)失效旧位图
-    editorInvalidateThumbnailCache(imagePath);
+    // (#13677) 调光调色/滤镜/美颜参数持久化（源文件未改写，mtime 不变）→ 按当前渲染帧
+    // 采集缩略图（GPU 里还有粒子/线框等特效）；不在看图侧时回退删缓存+预览线程重建
+    capture::requestThumbnailUpdate(imagePath);
     return true;
 }
 

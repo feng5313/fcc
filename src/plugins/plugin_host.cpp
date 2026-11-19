@@ -1358,6 +1358,23 @@ static std::string thumbCacheFind(const std::string& cacheDir, const std::string
     return "";
 }
 
+// (#13683) 缓存新鲜度: mtime(cache) >= max(mtime(源), mtime(sidecar .fcc.json))。
+// sidecar(调光调色/滤镜/粒子/物理/天气等)落盘不改源文件 mtime，但它决定画面 →
+// 旧缓存必须判为失效并重新生成（与 Shell 扩展 cacheFresh 同语义）。
+static bool thumbCacheFresh(const std::filesystem::path& cacheP,
+                            const std::filesystem::path& srcP) {
+    namespace fsf = std::filesystem;
+    std::error_code ec;
+    auto st = fsf::last_write_time(srcP, ec);
+    if (ec) return false;
+    auto ct = fsf::last_write_time(cacheP, ec);
+    if (ec) return false;
+    fsf::path sideP = srcP.parent_path() / ".fcc_cache" / (srcP.filename().wstring() + L".fcc.json");
+    auto stSide = fsf::last_write_time(sideP, ec);
+    if (!ec && stSide > st) st = stSide;
+    return ct >= st;
+}
+
 struct ThumbEntry {
     std::vector<uint8_t> pixels;
     int w = 0, h = 0;
@@ -1671,9 +1688,7 @@ static void thumbWorker() {
                 auto mCacheFsPath = utf8ToPath(found);
                 std::error_code ec;
                 if (!found.empty() && fsf::exists(mCacheFsPath, ec) && fsf::exists(musicFsPath, ec)) {
-                    auto musicTime = fsf::last_write_time(musicFsPath, ec);
-                    auto cacheTime = fsf::last_write_time(mCacheFsPath, ec);
-                    if (!ec && cacheTime >= musicTime) {
+                    if (thumbCacheFresh(mCacheFsPath, musicFsPath)) {
                         PixelData cpd = decodeFileDownsampled(found, item.maxDim);
                         if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
                             size_t csz = (size_t)cpd.w * cpd.h * 4;
@@ -1739,9 +1754,7 @@ static void thumbWorker() {
                 auto cacheFsPath = utf8ToPath(found);
                 std::error_code ec;
                 if (!found.empty() && fsf::exists(cacheFsPath, ec) && fsf::exists(videoPath, ec)) {
-                    auto videoTime = fsf::last_write_time(videoPath, ec);
-                    auto cacheTime = fsf::last_write_time(cacheFsPath, ec);
-                    if (!ec && cacheTime >= videoTime) {
+                    if (thumbCacheFresh(cacheFsPath, videoPath)) {
                         // Load cached thumbnail
                         PixelData cpd = decodeFileDownsampled(found, item.maxDim);
                         if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
@@ -1835,9 +1848,7 @@ static void thumbWorker() {
                 auto cacheFsPath = utf8ToPath(found);
                 std::error_code ec;
                 if (!found.empty() && fsf::exists(cacheFsPath, ec) && fsf::exists(fbxPath, ec)) {
-                    auto fbxTime = fsf::last_write_time(fbxPath, ec);
-                    auto cacheTime = fsf::last_write_time(cacheFsPath, ec);
-                    if (!ec && cacheTime >= fbxTime) {
+                    if (thumbCacheFresh(cacheFsPath, fbxPath)) {
                         PixelData cpd = decodeFileDownsampled(found, item.maxDim);
                         if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
                             size_t sz = (size_t)cpd.w * cpd.h * 4;

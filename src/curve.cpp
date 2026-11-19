@@ -19,6 +19,7 @@
 #include "self_installer.h"  // selfinst::isInstallerMode: 安装/分享程序数据源判定
 #endif
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
+#include "capture_recorder.h" // (#13677) 特效持久化后按当前渲染帧更新缩略图(粒子/滤镜在GPU合成里)
 #include "str_convert.h" // (#2635) fcc::utf8ToPath: UTF-8↔fs::path 必须经其转换
 #include "busy_indicator.h" // (#2552) WARP无GPU机特效图"软件渲染转换"提示布防
 #include <algorithm>
@@ -2208,6 +2209,10 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   setFileHidden(cachePath);
   sidecarPut(cachePath, imgObj);   // (#2345) 落盘后同步解析缓存(免下次读盘解析)
   dbgPrint("[Overlay] saveToJson: wrote %s\n", cachePath.c_str());
+
+  // (#13677) 粒子/天气/水波/物理/设置等特效持久化 = 画面变化 → 缩略图必须更新：
+  // 这些只在 GPU 合成帧里(CPU 解码看不到)，按当前渲染帧采集写 .fcc_cache jpg
+  capture::requestThumbnailUpdate(imagePath);
 
   // (#2558) undo/redo 独立持久化: 仅栈变化时写 history 文件 —
   // 滑条等高频 save 场景不再重复 dump 大体积历史

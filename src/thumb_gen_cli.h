@@ -39,4 +39,9 @@ bool regenThumbFile(const std::string& pathUtf8, int maxDim = 256, int timeoutMs
 /// 缓存，下次读取（应用内预览线程 / 资源管理器派生 --gen-thumb）按当前数据重建。
 void invalidateThumbFile(const std::string& pathUtf8);
 
+/// (#13677) 用现成像素(RGBA, w*h*4)写磁盘缩略图缓存(.fcc_cache/<完整文件名>.jpg)。
+/// 供应用内 GPU 合成帧采集（滤镜/调色/粒子/线框在 GPU 里，CPU 解码管线看不到）。
+/// 源目录不可写时回退 %TEMP%\.fcc_cache；同时记录路径索引。返回 true=已写出。
+bool writeThumbCache(const std::string& pathUtf8, const uint8_t* rgba, int w, int h);
+
 }  // namespace thumbgen

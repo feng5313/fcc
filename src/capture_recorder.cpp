@@ -11,10 +11,14 @@
 #include "log.h"
 #include "platform_time.h"
 #include "plugins/fcc_videoenc_api.h"
+#include "plugins/plugin_host.h"  // (#13677) pluginsDropThumbnailCache 预览条失效重排
 #include "self_installer.h"  // 安装程序版插件目录钩子
 #include "stb_image_write.h"
 #include "str_convert.h"  // fcc::utf8ToWide / wideToUtf8
+#include "thumb_gen_cli.h"  // (#13677) writeThumbCache/invalidateThumbFile 磁盘缓存规则
 #include "viewer.h"
+
+namespace editor { bool isEditorActive(); }  // 编辑器模式判定(photo_editor/editor.cpp)
 
 #include <algorithm>
 #include <atomic>
@@ -301,6 +305,122 @@ void screenshotFB() {  // 请求入口(动作/按钮/rpc; 主线程)
 
 bool isScreenshotPending() { return s_pendingShot.load(); }
 
+// ── 缩略图 GPU 采集(#13677) ──
+// 特效(调色/滤镜/美颜 sidecar、粒子、线框 overlay)只在 GPU 合成帧里，CPU 解码管线
+// 看不到 → 持久化后按当前帧采集写磁盘缓存。请求可来自工作线程(编辑器保存钩子)，
+// 路径由互斥保护；消费在主循环 tickRecording(Present 前完整帧时点)。
+static std::atomic<bool> s_pendingThumb{false};
+static std::atomic<double> s_thumbReqAt{0.0};   // 请求时刻(0.25s 防抖, 滑条连改合并)
+static std::mutex s_thumbMtx;
+static std::string s_thumbPath;                 // 目标图片(UTF-8)
+std::vector<uint8_t> s_thumbBuf;                // 缩放后 RGBA 输出缓冲
+
+void requestThumbnailUpdate(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(s_thumbMtx);
+        s_thumbPath = pathUtf8;
+    }
+    s_thumbReqAt.store(platformGetTime());
+    s_pendingThumb.store(true);
+    g_viewer.needsUpdate = true;   // 渲染节流休眠时唤醒下一帧消费
+}
+
+bool isThumbnailCapturePending() { return s_pendingThumb.load(); }
+
+// 特效参数持久化但当前没在看这张图(或视频/编辑器模式)：删旧磁盘缓存并让预览线程
+// 异步重建；资源管理器按 sidecar/缓存 mtime(内容代际)失效旧位图后自行派生生成
+void thumbFallback(const std::string& pathUtf8) {
+    thumbgen::invalidateThumbFile(pathUtf8);
+    pluginsDropThumbnailCache(pathUtf8);
+}
+
+// BGRA(top-left 序) → RGBA 等比缩放(双线性, 中心采样)
+void scaleBgraToRgba(const uint8_t* src, int sw, int sh, int dw, int dh,
+                     std::vector<uint8_t>& dst) {
+    dst.resize((size_t)dw * dh * 4);
+    for (int y = 0; y < dh; y++) {
+        float fy = (float)(y + 0.5f) * (float)sh / (float)dh;
+        int y0 = (int)fy;
+        if (y0 >= sh) y0 = sh - 1;
+        int y1 = std::min(y0 + 1, sh - 1);
+        float ty = fy - (float)y0;
+        for (int x = 0; x < dw; x++) {
+            float fx = (float)(x + 0.5f) * (float)sw / (float)dw;
+            int x0 = (int)fx;
+            if (x0 >= sw) x0 = sw - 1;
+            int x1 = std::min(x0 + 1, sw - 1);
+            float tx = fx - (float)x0;
+            const uint8_t* p00 = src + ((size_t)y0 * sw + x0) * 4;
+            const uint8_t* p10 = src + ((size_t)y0 * sw + x1) * 4;
+            const uint8_t* p01 = src + ((size_t)y1 * sw + x0) * 4;
+            const uint8_t* p11 = src + ((size_t)y1 * sw + x1) * 4;
+            uint8_t* o = dst.data() + (size_t)y * dw * 4 + (size_t)x * 4;
+            for (int c = 0; c < 3; c++) {
+                int sc = (c == 0) ? 2 : (c == 2) ? 0 : 1;   // 输出R←源B, G←G, B←R
+                float top = p00[sc] * (1.f - tx) + p10[sc] * tx;
+                float bot = p01[sc] * (1.f - tx) + p11[sc] * tx;
+                o[c] = (uint8_t)(top * (1.f - ty) + bot * ty + 0.5f);
+            }
+            o[3] = 255;   // 缩略图统一不透明(JPEG)
+        }
+    }
+}
+
+static void doThumbnailCapture() {  // 主线程, Present 前完整帧时点
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lk(s_thumbMtx);
+        path = s_thumbPath;
+        s_thumbPath.clear();
+    }
+    if (path.empty()) return;
+
+    auto& v = g_viewer;
+    std::string cur = v.currentSource, want = path;
+    for (char& c : cur) if (c == '\\') c = '/';
+    for (char& c : want) if (c == '\\') c = '/';
+    const bool viewingThis =
+        !v.isVideo && v.dimsLoaded && cur == want && !editor::isEditorActive();
+    if (!viewingThis) {
+        thumbFallback(path);
+        return;
+    }
+
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w <= 0 || h <= 0) {
+        thumbFallback(path);
+        return;
+    }
+    s_buf.resize((size_t)w * h * 4);
+    if (!dx11ReadbackFresh(s_buf.data(), w, h)) {   // 不含 UI 的渲染帧(粒子/滤镜已合成)
+        dbgPrint("[capture] 缩略图采集: FB 回读失败 %dx%d\n", w, h);
+        thumbFallback(path);
+        return;
+    }
+    const uint8_t* px = s_buf.data();
+    int cw = w, ch = h;
+    int ax, ay, aw, ah;
+    if (imageArea(ax, ay, aw, ah)) {   // 只取图片显示区域(与截图同源公式)
+        cropBGRA(s_buf.data(), w, ax, ay, aw, ah, s_crop);
+        px = s_crop.data();
+        cw = aw;
+        ch = ah;
+    }
+    const int MAXDIM = 256;
+    int dw = cw, dh = ch;
+    if (cw > MAXDIM || ch > MAXDIM) {
+        double k = (double)MAXDIM / (double)std::max(cw, ch);
+        dw = std::max(1, (int)((double)cw * k + 0.5));
+        dh = std::max(1, (int)((double)ch * k + 0.5));
+    }
+    scaleBgraToRgba(px, cw, ch, dw, dh, s_thumbBuf);
+    if (thumbgen::writeThumbCache(path, s_thumbBuf.data(), dw, dh))
+        pluginsDropThumbnailCache(path);   // 预览条立即按新缓存重取
+    else
+        thumbFallback(path);
+}
+
 // FS全屏粒子层 alpha 合成(#10886): dst(BGRA内存序, 非预乘) ← fs(RGBA内存序,
 // 预乘)。通道序: fs[R,G,B,A] vs dst[B,G,R,A], R/B交换。
 // 半透明粒子按本色(un-premultiply, RGB/a)显示, 黑边区与图片内容区统一 —
@@ -481,6 +601,11 @@ void startRecording() {
 void tickRecording() {
     // 待截图请求消费(与录屏帧采集同一 Present 前完整帧时点, #10881)
     if (s_pendingShot.exchange(false)) doScreenshot();
+    // (#13677) 缩略图采集: 0.25s 防抖(滑条连续改动合并成一次), 同完整帧时点回读
+    if (s_pendingThumb.load() && platformGetTime() - s_thumbReqAt.load() >= 0.25) {
+        s_pendingThumb.store(false);
+        doThumbnailCapture();
+    }
     // #10886: 全屏录屏期间每帧驱动 FS 层回读(下一帧 FS pass 产出, 稳态新鲜)
     if (s_recording && g_config.captureFullscreen) captureRequestFsFrame();
     if (!s_recording || !s_session || !s_api) return;

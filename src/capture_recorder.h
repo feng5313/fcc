@@ -36,6 +36,14 @@ std::string hwEncoderName(int codec);   // 无硬件编码器返回空串
 void screenshotFB();
 bool isScreenshotPending();
 
+// ── 缩略图 GPU 采集(#13677) ──
+// 调光调色/滤镜/美颜(sidecar)、粒子、线框 overlay 只存在于 GPU 合成帧，CPU 解码
+// 缩略图看不到。特效持久化(面板 saveToJson / saveAdjustDataForPath)后调用本请求，
+// 在 Present 前完整帧时点按当前画面回读→裁剪图片区→缩到 ≤256 → 写 .fcc_cache jpg。
+// "正在看这张图"之外(编辑器模式/其他图/视频)回退：删缓存 + 交预览线程异步重建。
+void requestThumbnailUpdate(const std::string& pathUtf8);
+bool isThumbnailCapturePending();
+
 // ── 录屏状态机(菜单/F8/dispatchUIAction/远程 action 统一入口) ──
 bool isRecording();
 bool isStopping();  // 后台收尾中(面板据此锁定配置)

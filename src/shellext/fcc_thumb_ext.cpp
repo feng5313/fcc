@@ -131,17 +131,7 @@ static void cachePathsFor(const std::wstring& filePath, std::wstring& jpgPath,
     avifPath = dir + L"\\.fcc_cache\\" + stem + L".avif";
 }
 
-// mtime(cache) >= mtime(源) 才有效（与 fcc 内部缓存校验一致）
-static bool cacheValid(const std::wstring& cachePath, const std::wstring& srcPath) {
-    WIN32_FILE_ATTRIBUTE_DATA fc = {}, fs_ = {};
-    if (!GetFileAttributesExW(cachePath.c_str(), GetFileExInfoStandard, &fc)) return false;
-    if (!GetFileAttributesExW(srcPath.c_str(), GetFileExInfoStandard, &fs_)) return false;
-    ULONGLONG ct = (((ULONGLONG)fc.ftLastWriteTime.dwHighDateTime) << 32) | fc.ftLastWriteTime.dwLowDateTime;
-    ULONGLONG st = (((ULONGLONG)fs_.ftLastWriteTime.dwHighDateTime) << 32) | fs_.ftLastWriteTime.dwLowDateTime;
-    return ct >= st;
-}
-
-// 文件 mtime（100ns  ticks），不可读返回 false
+// 文件 mtime（100ns ticks），不可读返回 false
 static bool fileMtimeW(const std::wstring& path, ULONGLONG& out) {
     WIN32_FILE_ATTRIBUTE_DATA fa = {};
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return false;
@@ -149,10 +139,32 @@ static bool fileMtimeW(const std::wstring& path, ULONGLONG& out) {
     return true;
 }
 
-// 缩略图缓存路径集合（源目录 .fcc_cache + %TEMP% 回退）→ GetDateStamp 取最大 mtime
+// 特效参数 sidecar 路径: {dir}\.fcc_cache\{文件名}.fcc.json（editor::saveAdjustDataForPath
+// / OverlayState::saveToJson 同规则 — 含 adjust/particles/physics/weather/settings）
+static std::wstring sidecarPathFor(const std::wstring& srcPath) {
+    size_t slash = srcPath.find_last_of(L"/\\");
+    std::wstring dir = (slash != std::wstring::npos) ? srcPath.substr(0, slash) : L".";
+    std::wstring fn = (slash != std::wstring::npos) ? srcPath.substr(slash + 1) : srcPath;
+    return dir + L"\\.fcc_cache\\" + fn + L".fcc.json";
+}
+
+// 缓存新鲜度: mtime(cache) >= max(mtime(源), mtime(sidecar))。
+// (#13683) sidecar(粒子/滤镜/调色等)落盘不改源文件，但决定画面 → 必须一并判定，
+// 否则旧缩略图会被当成有效而不再重新生成。
+static bool cacheFresh(const std::wstring& cachePath, const std::wstring& srcPath) {
+    ULONGLONG ct = 0, st = 0, stSide = 0;
+    if (!fileMtimeW(cachePath, ct)) return false;
+    if (!fileMtimeW(srcPath, st)) return false;
+    if (fileMtimeW(sidecarPathFor(srcPath), stSide) && stSide > st) st = stSide;
+    return ct >= st;
+}
+
+// 缩略图缓存路径集合（源目录 .fcc_cache + %TEMP% 回退 + sidecar）→ GetDateStamp 取最大 mtime
 static void cacheCandidates(const std::wstring& srcPath, std::wstring& jpgPath,
-                            std::wstring& avifPath, std::wstring& tmpJpg) {
+                            std::wstring& avifPath, std::wstring& tmpJpg,
+                            std::wstring& sidecar) {
     cachePathsFor(srcPath, jpgPath, avifPath);
+    sidecar = sidecarPathFor(srcPath);
     tmpJpg.clear();
     wchar_t td[MAX_PATH] = {};
     if (GetTempPathW(MAX_PATH, td)) {
@@ -179,10 +191,7 @@ static bool isNativeBitmapExt(const std::wstring& path) {
 // 只在参数非默认时写该键）。分块读（≤256KB）+ 8字节重叠，避免大 curves 段把
 // adjust 挤出首块导致漏判。
 static bool srcHasPendingAdjust(const std::wstring& srcPath) {
-    size_t slash = srcPath.find_last_of(L"/\\");
-    std::wstring dir = (slash != std::wstring::npos) ? srcPath.substr(0, slash) : L".";
-    std::wstring fn = (slash != std::wstring::npos) ? srcPath.substr(slash + 1) : srcPath;
-    std::wstring sidecar = dir + L"\\.fcc_cache\\" + fn + L".fcc.json";
+    std::wstring sidecar = sidecarPathFor(srcPath);
     HANDLE h = CreateFileW(sidecar.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -911,12 +920,15 @@ public:
         if (!pDateStamp) return E_POINTER;
         ULONGLONG best = 0;
         if (!m_path.empty() && fileMtimeW(m_path, best)) {
-            std::wstring jpgPath, avifPath, tmpJpg;
-            cacheCandidates(m_path, jpgPath, avifPath, tmpJpg);
+            std::wstring jpgPath, avifPath, tmpJpg, sidecar;
+            cacheCandidates(m_path, jpgPath, avifPath, tmpJpg, sidecar);
             ULONGLONG t = 0;
             if (fileMtimeW(jpgPath, t) && t > best) best = t;
             if (fileMtimeW(tmpJpg, t) && t > best) best = t;
             if (fileMtimeW(avifPath, t) && t > best) best = t;
+            // (#13683) sidecar(粒子/滤镜/调色/物理/天气)落盘不改源文件 mtime，但它
+            // 决定画面 → 计入代际，Explorer 才会失效旧位图并重新取缩略图
+            if (fileMtimeW(sidecar, t) && t > best) best = t;
             pDateStamp->dwHighDateTime = (DWORD)(best >> 32);
             pDateStamp->dwLowDateTime = (DWORD)(best & 0xFFFFFFFFull);
             return S_OK;
@@ -980,18 +992,18 @@ public:
         }
         if (m_path.empty()) return nullptr;
 
-        std::wstring jpgPath, avifPath, tmpJpg;
-        cacheCandidates(m_path, jpgPath, avifPath, tmpJpg);
+        std::wstring jpgPath, avifPath, tmpJpg, sidecar;
+        cacheCandidates(m_path, jpgPath, avifPath, tmpJpg, sidecar);
         // 无写权限源目录的 %TEMP% 回退缓存（gen 侧写, 见 thumb_gen_cli）
 
         HBITMAP hb = nullptr;
-        if (cacheValid(jpgPath, m_path)) {
+        if (cacheFresh(jpgPath, m_path)) {
             thumbDbgLog("get %ux%u: jpg cache HIT", cx, cx);
             hb = decodeToHBITMAP(jpgPath, cx);
         }
-        if (!hb && !tmpJpg.empty() && cacheValid(tmpJpg, m_path))
+        if (!hb && !tmpJpg.empty() && cacheFresh(tmpJpg, m_path))
             hb = decodeToHBITMAP(tmpJpg, cx);
-        if (!hb && cacheValid(avifPath, m_path))
+        if (!hb && cacheFresh(avifPath, m_path))
             hb = decodeToHBITMAP(avifPath, cx);
         if (hb) return hb;
 
@@ -1011,11 +1023,11 @@ public:
         // 缓存 miss/过期/解码失败 → 生成后重读
         thumbDbgLog("get %ux%u: cache miss -> gen: %ls", cx, cx, m_path.c_str());
         spawnGenThumb(m_path);
-        if (cacheValid(jpgPath, m_path))
+        if (cacheFresh(jpgPath, m_path))
             hb = decodeToHBITMAP(jpgPath, cx);
-        if (!hb && !tmpJpg.empty() && cacheValid(tmpJpg, m_path))
+        if (!hb && !tmpJpg.empty() && cacheFresh(tmpJpg, m_path))
             hb = decodeToHBITMAP(tmpJpg, cx);
-        if (!hb && cacheValid(avifPath, m_path))
+        if (!hb && cacheFresh(avifPath, m_path))
             hb = decodeToHBITMAP(avifPath, cx);
         if (hb) return hb;
         thumbDbgLog("get: FAIL after gen");

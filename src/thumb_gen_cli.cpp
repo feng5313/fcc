@@ -72,7 +72,9 @@ static void cachePathsFor(const std::string& pathUtf8, std::string& cacheDir,
     jpgPath = cacheDir + "\\" + sanitizeStem(fn) + ".jpg";
 }
 
-// mtime(cache) >= mtime(源) 才视为有效 (同 thumbWorker 缓存校验)
+// mtime(cache) >= max(mtime(源), mtime(sidecar)) 才视为有效。
+// (#13683) sidecar(.fcc_cache/{文件名}.fcc.json: adjust/particles/physics/weather…)
+// 落盘不改源文件 mtime，但它决定画面 → 必须一并判定，否则旧缩略图被当成有效。
 static bool cacheFileValid(const std::string& cachePathUtf8,
                            const std::string& srcPathUtf8) {
     std::error_code ec;
@@ -81,6 +83,12 @@ static bool cacheFileValid(const std::string& cachePathUtf8,
     if (!fs::exists(cacheP, ec) || !fs::exists(srcP, ec)) return false;
     auto srcTime = fs::last_write_time(srcP, ec);
     if (ec) return false;
+    size_t slash = srcPathUtf8.find_last_of("/\\");
+    std::string dir = (slash != std::string::npos) ? srcPathUtf8.substr(0, slash) : ".";
+    std::string fn = (slash != std::string::npos) ? srcPathUtf8.substr(slash + 1) : srcPathUtf8;
+    fs::path sideP = fcc::utf8ToPath(dir + "\\.fcc_cache\\" + fn + ".fcc.json");
+    auto sideTime = fs::last_write_time(sideP, ec);
+    if (!ec && sideTime > srcTime) srcTime = sideTime;
     auto cacheTime = fs::last_write_time(cacheP, ec);
     if (ec) return false;
     return cacheTime >= srcTime;
@@ -395,6 +403,34 @@ void invalidateThumbFile(const std::string& pathUtf8) {
         fs::remove(tmpDir / fcc::utf8ToPath(jpgPath).filename(), ec);
         fs::remove(tmpDir / fcc::utf8ToPath(avifPath).filename(), ec);
     }
+}
+
+// (#13677) 现成 RGBA 像素直写缩略图缓存（应用内 GPU 合成帧采集：滤镜/调色/粒子/线框）
+bool writeThumbCache(const std::string& pathUtf8, const uint8_t* rgba, int w, int h) {
+    if (pathUtf8.empty() || !rgba || w <= 0 || h <= 0) return false;
+    std::string cacheDir, jpgPath;
+    cachePathsFor(pathUtf8, cacheDir, jpgPath);
+    recordPathIndexUtf8(pathUtf8);
+
+    fccEnsureHiddenDir(fcc::utf8ToPath(cacheDir));
+    if (writeJpgCache(jpgPath, rgba, w, h)) {
+        dbgPrint("[gen-thumb] GPU 缩略图写入 %s (%dx%d)\n", jpgPath.c_str(), w, h);
+        return true;
+    }
+    wchar_t td[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, td)) {
+        fs::path fbDir = fs::path(td) / L".fcc_cache";
+        fccEnsureHiddenDir(fbDir);
+        std::string fbPath = fcc::pathToUtf8(fbDir) + "\\" +
+                             fcc::pathToUtf8(fcc::utf8ToPath(jpgPath).filename());
+        if (writeJpgCache(fbPath, rgba, w, h)) {
+            dbgPrint("[gen-thumb] GPU 缩略图 src dir unwritable → %s (%dx%d)\n",
+                     fbPath.c_str(), w, h);
+            return true;
+        }
+    }
+    dbgPrint("[gen-thumb] GPU 缩略图写入失败: %s\n", jpgPath.c_str());
+    return false;
 }
 
 }  // namespace thumbgen
