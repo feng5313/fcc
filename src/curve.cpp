@@ -1982,6 +1982,8 @@ static json historyToJsonObj(const std::vector<OverlayState::OverlaySnapshot> &h
 // 返回?json 包含 ts/rotation/curves/physics/airwave/music_cover_label/particles
 // (#2558) undo/redo 不再写入本文件 — 单独持久化到 .fcc.history.json
 // (saveHistoryJson), 防止大体积历史拖慢出图期的 .fcc.json 解析
+static json loadImageJsonObj(const std::string &imagePath);  // 定义在下方(解析缓存)
+
 static json buildImageJsonObj(const OverlayState *overlay,
                               const std::string &imagePath, int64_t ts) {
   const auto &imageCurves = overlay->imageCurves;
@@ -1991,23 +1993,35 @@ static json buildImageJsonObj(const OverlayState *overlay,
   const auto &imageRipple = overlay->imageRipple;
   const auto *rotations = overlay->rotations;
 
-  json imgObj = json::object();
+  // (#13683) 以磁盘现有 sidecar 为底，只覆盖/删除本模块拥有的节 — overlay 不管理的
+  // 字段(如 editor::saveAdjustDataForPath 写的 "adjust"=调光调色/滤镜/美颜)必须保住,
+  // 否则粒子/物理/天气持久化会把调色参数抹掉(缩略图与画面双双丢特效)。
+  json imgObj = loadImageJsonObj(imagePath);
+  if (!imgObj.is_object()) imgObj = json::object();
 
   imgObj["ts"] = ts;
   // meta_version 恒写当前版本（.fcc.json sidecar / 内嵌元数据同构；
   // 读取端 loadImageJsonObj/loadFromJson 经 compat::migrateImageMeta 升级）
   imgObj["meta_version"] = compat::kImageMetaVersion;
 
-  // rotation
-  if (rotations) {
-    auto rit = rotations->find(imagePath);
-    if (rit != rotations->end())
-      imgObj["rotation"] = rit->second;
+  // rotation（本模块拥有：内存无记录则删除磁盘残留）
+  {
+    bool hasRot = false;
+    if (rotations) {
+      auto rit = rotations->find(imagePath);
+      if (rit != rotations->end()) {
+        imgObj["rotation"] = rit->second;
+        hasRot = true;
+      }
+    }
+    if (!hasRot) imgObj.erase("rotation");
   }
 
   // 左右翻转 (仅true时写, 保持JSON干净; 路径规范化同vr_stereo_mode)
   if (overlay->flipHFor(imagePath))
     imgObj["flipH"] = true;
+  else
+    imgObj.erase("flipH");
 
   // VR立体模式 (仅非0时写, 保持JSON干净)。
   // 规范化路径后查询 — imageVrModes 的 key 恒为正斜杠(统一在 setVrStereoModeFor
@@ -2020,15 +2034,21 @@ static json buildImageJsonObj(const OverlayState *overlay,
     auto vit = overlay->imageVrModes.find(vrKey);
     if (vit != overlay->imageVrModes.end() && vit->second != 0)
       imgObj["vr_stereo_mode"] = vit->second;
+    else
+      imgObj.erase("vr_stereo_mode");
   }
 
-  // curves
+  // curves（本模块拥有：无曲线则删除残留）
   auto cit = imageCurves.find(imagePath);
   if (cit != imageCurves.end() && !cit->second.empty())
     imgObj["curves"] = curvesToJsonObj(cit->second);
+  else
+    imgObj.erase("curves");
 
   // (#2558) undo/redo 已拆分至 .fcc.history.json (saveHistoryJson),
   // 不再随 .fcc.json 持久化/解析 — 大体积历史拖慢出图
+  imgObj.erase("undo");
+  imgObj.erase("redo");
 
   // physics (本图片物理参数)
   auto pit = imagePhysics.find(imagePath);
@@ -2080,6 +2100,8 @@ static json buildImageJsonObj(const OverlayState *overlay,
     p["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
     p["airwaveSoundField"] = ph.airwaveSoundField;
     imgObj["physics"] = p;
+  } else {
+    imgObj.erase("physics");   // 本模块拥有：物理已关闭 → 删除残留节
   }
 
   // 声浪参数 (独立于physics, 即使physics.active=false也可有声浪设置)
@@ -2097,6 +2119,8 @@ static json buildImageJsonObj(const OverlayState *overlay,
     aw["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
     aw["airwaveSoundField"] = ph.airwaveSoundField;
     imgObj["airwave"] = aw;
+  } else {
+    imgObj.erase("airwave");   // 本模块拥有：声浪未启用 → 删除残留节
   }
 
   // 设置 (阴影/背景音乐, 独立于physics, 即使physics.active=false也可有)
@@ -2117,17 +2141,23 @@ static json buildImageJsonObj(const OverlayState *overlay,
     st["swAirwave"] = ph.swAirwave;
     st["swSoundField"] = ph.swSoundField;
     imgObj["settings"] = st;
+  } else {
+    imgObj.erase("settings");   // 本模块拥有：阴影/背景乐/特效开关无记录 → 删除残留节
   }
 
   // music cover label
   auto mit = musicCoverLabels.find(imagePath);
   if (mit != musicCoverLabels.end() && !mit->second.empty())
     imgObj["music_cover_label"] = mit->second;
+  else
+    imgObj.erase("music_cover_label");   // 本模块拥有：封面标签已清除 → 删除残留节
 
   // particle settings 列表 (复用particlesListToJson, 与撤销快照同源)
   auto pit2 = imageParticles.find(imagePath);
   if (pit2 != imageParticles.end() && !pit2->second.empty())
     imgObj["particles"] = particlesListToJson(pit2->second);
+  else
+    imgObj.erase("particles");   // 本模块拥有：粒子已清空 → 删除残留节
 
   // 天气系统参数 (动态天空/体积云/海洋; JSON串存储 → 原样对象写出)
   {
@@ -2143,6 +2173,8 @@ static json buildImageJsonObj(const OverlayState *overlay,
         imgObj["weather"] = json::parse(wit->second);
       } catch (...) {
       }
+    } else {
+      imgObj.erase("weather");   // 本模块拥有：天气参数未配置 → 删除残留节
     }
   }
 
@@ -2153,6 +2185,8 @@ static json buildImageJsonObj(const OverlayState *overlay,
     auto rit = imageRipple.find(imagePath);
     if (rit != imageRipple.end())
       imgObj["ripple"] = particleSettingsToJson(rit->second);
+    else
+      imgObj.erase("ripple");   // 本模块拥有：水波已清除 → 删除残留节
   }
 
   return imgObj;
