@@ -3219,45 +3219,60 @@ void ParticleUI::renderUI() {
 
   ImGui::Separator();
   // 自定义预设按钮 (带改名和删除按钮)
+  // 改名会话目标越界(预设列表已变)防御复位, 防会话悬挂
+  if (editingPresetId_ >= 0) {
+    int ei = editingPresetId_ - (int)PresetEffect::CustomPresetBase;
+    if (ei < 0 || ei >= (int)customPresets_.size()) editingPresetId_ = -1;
+  }
   for (int ci = 0; ci < (int)customPresets_.size(); ci++) {
     ImGui::PushID(1000 + ci);
     int presetId = (int)PresetEffect::CustomPresetBase + ci;
     std::string dispName = customPresets_[ci].name;
     if (editingPresetId_ == presetId) {
+      // (#2792/#13686) 行内改名(同图层 c64fd006): 名称按钮位置直接变输入框,
+      // Enter/失焦=确定, Esc=取消
       if (editNeedsFocus_) {
-        ImGui::SetKeyboardFocusHere();
+        ImGui::SetKeyboardFocusHere(0);
         editNeedsFocus_ = false;
       }
-      ImGui::PushItemWidth(contentW * 0.4f);
+      ImGui::PushItemWidth(contentW * 0.5f);
       bool entered =
           ImGui::InputText("##renamecp", editNameBuf_, sizeof(editNameBuf_),
-                           ImGuiInputTextFlags_EnterReturnsTrue);
+                           ImGuiInputTextFlags_EnterReturnsTrue |
+                               ImGuiInputTextFlags_AutoSelectAll);
       ImGui::PopItemWidth();
-      ImGui::SameLine();
-      if (ImGui::Button(TI(u8"确定", "##okrencp").c_str()) || entered) {
-        // (#2780)重名消重: 改成其他预设的名时追加序号直到唯一 —
-        // 严格防止预设列表/派生粒子列表名字重复
-        std::string newName = editNameBuf_;
-        const std::string base = newName;
-        for (int n = 2;; n++) {
-          bool dup = false;
-          for (size_t j = 0; j < customPresets_.size(); j++)
-            if (j != (size_t)ci && customPresets_[j].name == newName) {
-              dup = true;
-              break;
+      bool esc = ImGui::IsItemFocused() &&
+                 ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+      if (entered || esc || ImGui::IsItemDeactivated()) {
+        // Enter/失焦=确定; Esc=取消
+        if (!esc) {
+          std::string newName = editNameBuf_;
+          // trim首尾空白; 空名=放弃修改
+          size_t b = 0, e = newName.size();
+          while (b < e && isspace((unsigned char)newName[b])) b++;
+          while (e > b && isspace((unsigned char)newName[e - 1])) e--;
+          newName = newName.substr(b, e - b);
+          if (!newName.empty()) {
+            // (#2780)重名消重: 改成其他预设的名时追加序号直到唯一 —
+            // 严格防止预设列表/派生粒子列表名字重复
+            const std::string base = newName;
+            for (int n = 2;; n++) {
+              bool dup = false;
+              for (size_t j = 0; j < customPresets_.size(); j++)
+                if (j != (size_t)ci && customPresets_[j].name == newName) {
+                  dup = true;
+                  break;
+                }
+              if (!dup) break;
+              char buf[280]; // editNameBuf_(255字节)上限+序号+余量
+              snprintf(buf, sizeof(buf), "%s%d", base.c_str(), n);
+              newName = buf;
             }
-          if (!dup) break;
-          char buf[280]; // editNameBuf_(255字节)上限+序号+余量
-          snprintf(buf, sizeof(buf), "%s%d", base.c_str(), n);
-          newName = buf;
+            customPresets_[ci].name = newName;
+            extern void settingsSave();
+            settingsSave();
+          }
         }
-        customPresets_[ci].name = newName;
-        editingPresetId_ = -1;
-        extern void settingsSave();
-        settingsSave();
-      }
-      ImGui::SameLine();
-      if (ImGui::Button(TI(u8"取消", "##cncrencp").c_str())) {
         editingPresetId_ = -1;
       }
     } else {
