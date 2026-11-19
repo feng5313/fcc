@@ -243,9 +243,10 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                     float sigPx = (mag < 2.5)
                         ? lerp(1.30, 0.95, saturate((mag + 1.5) / 4.0))
                         : lerp(0.95, 0.55, saturate((mag - 2.5) / 3.5));
-                    // #13708-3 (风主令: 缩小图片星大小不变=越缩越密不合理):
-                    // σ ∝ 图片显示高 (refH=512 校准=默认观感基线; 下限0.4)
-                    sigPx *= max(0.4, imageDisp.y / 512.0);
+                    // #13708-3 (风主令#13725): σ 以缩放100% (显示高 512px
+                    // 基准) 为最大基准 — 缩小同步缩小, 放大封顶不再变大
+                    // (旧 max(0.4,·) 放大时随分辨率增大 = 大图星点过大)
+                    sigPx *= min(1.0, imageDisp.y / 512.0);
                     // #13708-1 (风主令): 星空强度→大小 线性 (2.0=基准,
                     // 0=25%): scale=0.25+0.375·starInt
                     sigPx *= 0.25 + 0.375 * starInt;
@@ -375,9 +376,10 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float sxPp = (iuv.x - uvP.x) * imageDisp.x;
             float syPp = (iuv.y - uvP.y) * imageDisp.y;
             float d2p = sxPp * sxPp + syPp * syPp;
-            // #13708-3 行星σ随显示尺寸同缩 (与星点段同式, 小图防过密);
-            // #13708-1 星空强度→大小线性同星点 (2.0=基准, 0=25%)
-            float sigP = 1.4 * max(0.4, imageDisp.y / 512.0)
+            // #13708-3 行星σ随显示尺寸同缩 (与星点段同式);
+            // #13708-1 星空强度→大小线性同星点 (2.0=基准, 0=25%);
+            // #13725: min 封顶 — 缩小跟随, 放大不超 100% 基准
+            float sigP = 1.4 * min(1.0, imageDisp.y / 512.0)
                        * (0.25 + 0.375 * starInt);
             float g = d2p / (2.0 * sigP * sigP);
             float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)

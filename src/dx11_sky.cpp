@@ -1988,10 +1988,10 @@ int skyBodyHitTest(float mx, float my, float* diskPxOut) {
 //   时 hover 自然失活 (云遮蔽 occ 属逐像素局部量, CPU 不复刻)
 bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     if (!s_hit.valid || s_hit.starInt <= 0.05f) return false;
-    // 点尺寸σpx (ps_sky.hlsl 行222-224 同式); #13708-3 随显示尺寸同缩
-    // (shader ×max(0.4, dh/512), 小图点径缩小; hitR 3px 下限保底不变);
+    // 点尺寸σpx (ps_sky.hlsl 行222-224 同式); #13725: min 封顶 —
+    // 缩放100% (dh=512) 为最大基准, 缩小同步缩小, 放大不变大;
     // #13708-1 星空强度→大小线性 (2.0=基准, 0=25%, 与shader同式)
-    const float sigScale = (std::max)(0.4f, s_hit.xf.dh / 512.0f)
+    const float sigScale = (std::min)(1.0f, s_hit.xf.dh / 512.0f)
                          * (0.25f + 0.375f * s_hit.starInt);
     auto sigPxOf = [sigScale](float mag) -> float {
         float s = (mag < 2.5f)
