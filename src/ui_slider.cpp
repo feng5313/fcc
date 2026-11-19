@@ -29,11 +29,16 @@ static T snapVal(T v, float step) {
 
 // 滑条宽度：显式 width 优先；useItemWidth→CalcItemWidth 域扣两侧按钮；
 // 否则用 ContentRegionAvail 扣按钮+右标签预留（可选 ratioCap 上限）
-static float sliderWidth(const Opts &o, float btnW, float labelReserve) {
+// itemWidth: 调用方(rowImpl)在首个控件提交前捕获的 CalcItemWidth() —
+// NextItemData(SetNextItemWidth) 会被本组合首个 ItemAdd(微调按钮)消费
+// (imgui.cpp ItemAdd: "Lightweight clear of SetNextItemXXX data")，此处
+// 再调 CalcItemWidth() 已回退 DC.ItemWidth，调用方设置的宽度将失效 (#2786)。
+static float sliderWidth(const Opts &o, float btnW, float labelReserve,
+                         float itemWidth) {
   if (o.width >= 0.0f) return (std::max)(40.0f, o.width);
   float w;
   if (o.useItemWidth) {
-    w = ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f;
+    w = itemWidth - 2.0f * btnW - 4.0f;
   } else {
     float avail = ImGui::GetContentRegionAvail().x;
     float gaps = 2.0f * 2.0f + (o.labelRight ? ImGui::GetStyle().ItemSpacing.x : 0.0f);
@@ -73,13 +78,16 @@ static bool rowImpl(const char *label, T *v, T mn, T mx, const Opts &o,
 
   if (o.disabled) ImGui::BeginDisabled();
   ImGui::PushID(label);
+  // 宽度域在首个控件提交前捕获（见 sliderWidth 注释）：
+  // 必须先于 stepBtn("<") 的 ItemAdd，否则 NextItemWidth 被消费
+  const float itemWidth = ImGui::CalcItemWidth();
   if (stepBtn("<", {btnW, 0}, o.repeat)) {
     T nv = snapVal(std::clamp(*v - (T)step, mn, mx), step);
     *v = std::clamp(nv, mn, mx);
     stepped = true;
   }
   ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(sliderWidth(o, btnW, labelReserve));
+  ImGui::SetNextItemWidth(sliderWidth(o, btnW, labelReserve, itemWidth));
   if constexpr (std::is_same_v<T, int>)
     edit = ImGui::SliderInt("##s", v, mn, mx, fmt);
   else
