@@ -485,9 +485,9 @@ static std::atomic<bool> g_nvDxPoisoned{false};
 static constexpr int kWedgeTripStreak = 20;
 
 VideoPlayer::VideoPlayer() {
-    // MIDI 播放线程在工作线程中运行，不阻塞主线程
-    m_midiThreadRun = true;
-    m_midiThread = std::thread(&VideoPlayer::midiThreadFunc, this);
+    // #13632: MIDI 工作线程懒启动 — 构造不再无条件起线程（未开 MIDI 的实例
+    // 也起线程，媒体重开风暴期百余实例刷启动日志）；首次播放时在
+    // midiPlayEventsFrom() 中创建
 }
 VideoPlayer::~VideoPlayer() { shutdown(); }
 
@@ -6429,6 +6429,13 @@ void VideoPlayer::midiPlayEventsFrom(double startTime) {
     if (!m_midiOutHandle) {
         pluginLog("[MIDI] playFrom 失败: handle为空!\n");
         return;
+    }
+    // #13632: 首次播放懒启动工作线程（锁内创建防并发重复启动；
+    // shutdown 置 m_midiThreadRun=false 后不再启动）
+    {
+        std::lock_guard<std::mutex> lk(m_midiMutex);
+        if (!m_midiThread.joinable() && m_midiThreadRun)
+            m_midiThread = std::thread(&VideoPlayer::midiThreadFunc, this);
     }
     // startTime < 0 (默认-1) 表示从头播放，归零
     if (startTime < 0) startTime = 0;
