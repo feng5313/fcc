@@ -6,6 +6,7 @@
 // 用途: Windows 资源管理器 Shell 扩展 (FccThumb.dll) 的缓存 miss 后端。
 // 语法:
 //   fcc.exe --gen-thumb <path> [--thumb-size N] [--thumb-timeout-ms N]
+//   fcc.exe --invalidate-thumb <path>   // (#13677) 只删除磁盘缩略图缓存(jpg/avif)
 // 行为:
 //   1. <path> 所在目录 .fcc_cache/<完整文件名含扩展名>.jpg 已存在且 mtime>=源文件 → 直接退出 0
 //   2. 否则走应用内标准缩略图管线 (PluginHost::getThumbnailRaw):
@@ -26,5 +27,16 @@ bool tryGenThumbCli(int argc, char** argv, int* rc);
 /// 路径索引记录(线程安全, 内部去重): 预览条等应用侧处理文件时调用,
 /// 使 ShellExt 能由裸文件名(+尺寸+mtime 校验)还原完整路径。
 void recordPathIndexUtf8(const std::string& pathUtf8);
+
+/// (#13677) 强制重建磁盘缩略图缓存 (.fcc_cache/<完整文件名>.jpg)，忽略"缓存已
+/// 有效"快路径。图片保存/持久化后调用，使资源管理器与应用内预览条立即反映
+/// 最新画面（含 fcc 未烘焙特效：图层调色/滤镜/美颜、sidecar 整图调色）。
+/// 返回 true=缓存已写出。同步执行，建议在保存线程内调用。
+bool regenThumbFile(const std::string& pathUtf8, int maxDim = 256, int timeoutMs = 30000);
+
+/// (#13677) 失效磁盘缩略图缓存：删除源目录 .fcc_cache 与 %TEMP% 回退处的
+/// <完整文件名>.jpg/.avif。特效参数只写 sidecar（源文件 mtime 不变）时必须删除旧
+/// 缓存，下次读取（应用内预览线程 / 资源管理器派生 --gen-thumb）按当前数据重建。
+void invalidateThumbFile(const std::string& pathUtf8);
 
 }  // namespace thumbgen

@@ -51,4 +51,8 @@ bool curveAnchorsCoverage(const std::vector<std::vector<std::pair<float, float>>
 bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canvasH,
                     std::vector<uint8_t>& out);
 
+// (#13677) 单文件待起效调色参数: 读 {dir}/.fcc_cache/{文件名}.fcc.json 的 "adjust"
+// (键表同 editor::adjustDataToJson) → FcpAdjustVals。返回 false=无参数/文件不存在
+bool adjustFromSidecar(const std::string& imagePath, fcp::FcpAdjustVals& out);
+
 }  // namespace fxcpu

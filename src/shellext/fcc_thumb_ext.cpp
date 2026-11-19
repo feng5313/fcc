@@ -77,6 +77,10 @@ static const wchar_t* kThumbExts[] = {
     // 图像格式: Windows 无内建解码缩略图
     L".tga", L".pcx", L".ora", L".svg", L".cur", L".ani", L".xcur",
     L".avif", L".webp", L".fcc",
+    // (#13677) 系统原生支持缩略图的位图格式也接管: fcc 有未烘焙特效(调光调色/
+    // 滤镜/美颜等 sidecar 参数)时由 fcc 生成带特效缩略图; 无特效则 DLL 直接
+    // WIC 解码源文件出图（与系统原生一致，不派生进程）
+    L".jpg", L".jpeg", L".png", L".bmp", L".tif", L".tiff",
     // Photoshop 图层文档（Windows 无内建缩略图; psd_sdk 解码）
     L".psd", L".psb",
     // RAW 数码底片（LibRaw; 与 image_list.cpp imageExtensions 同步）
@@ -135,6 +139,74 @@ static bool cacheValid(const std::wstring& cachePath, const std::wstring& srcPat
     ULONGLONG ct = (((ULONGLONG)fc.ftLastWriteTime.dwHighDateTime) << 32) | fc.ftLastWriteTime.dwLowDateTime;
     ULONGLONG st = (((ULONGLONG)fs_.ftLastWriteTime.dwHighDateTime) << 32) | fs_.ftLastWriteTime.dwLowDateTime;
     return ct >= st;
+}
+
+// 文件 mtime（100ns  ticks），不可读返回 false
+static bool fileMtimeW(const std::wstring& path, ULONGLONG& out) {
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return false;
+    out = (((ULONGLONG)fa.ftLastWriteTime.dwHighDateTime) << 32) | fa.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+
+// 缩略图缓存路径集合（源目录 .fcc_cache + %TEMP% 回退）→ GetDateStamp 取最大 mtime
+static void cacheCandidates(const std::wstring& srcPath, std::wstring& jpgPath,
+                            std::wstring& avifPath, std::wstring& tmpJpg) {
+    cachePathsFor(srcPath, jpgPath, avifPath);
+    tmpJpg.clear();
+    wchar_t td[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, td)) {
+        std::wstring fn = jpgPath;
+        size_t slash = fn.find_last_of(L"/\\");
+        if (slash != std::wstring::npos) fn = fn.substr(slash + 1);
+        tmpJpg = std::wstring(td) + L".fcc_cache\\" + fn;
+    }
+}
+
+// (#13677) 系统原生可解码的位图扩展名（jpg/png/bmp/tiff）— 无 fcc 特效时直解出图
+static bool isNativeBitmapExt(const std::wstring& path) {
+    size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    std::wstring e = path.substr(dot);
+    for (auto& c : e)
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    return e == L".jpg" || e == L".jpeg" || e == L".png" || e == L".bmp" ||
+           e == L".tif" || e == L".tiff";
+}
+
+// (#13677) 源文件是否带待起效的 fcc 调色参数: sidecar
+// {dir}\.fcc_cache\{文件名}.fcc.json 含 "adjust" 键（editor::saveAdjustDataForPath
+// 只在参数非默认时写该键）。分块读（≤256KB）+ 8字节重叠，避免大 curves 段把
+// adjust 挤出首块导致漏判。
+static bool srcHasPendingAdjust(const std::wstring& srcPath) {
+    size_t slash = srcPath.find_last_of(L"/\\");
+    std::wstring dir = (slash != std::wstring::npos) ? srcPath.substr(0, slash) : L".";
+    std::wstring fn = (slash != std::wstring::npos) ? srcPath.substr(slash + 1) : srcPath;
+    std::wstring sidecar = dir + L"\\.fcc_cache\\" + fn + L".fcc.json";
+    HANDLE h = CreateFileW(sidecar.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BYTE buf[4096];
+    BYTE carry[8] = {};
+    DWORD carryLen = 0;
+    for (int iter = 0; iter < 64; iter++) {   // 上限 256KB
+        DWORD got = 0;
+        if (!ReadFile(h, buf, sizeof(buf), &got, nullptr) || got == 0) break;
+        // 重叠窗口: carry + buf
+        for (DWORD i = 0; i < carryLen + got; i++) {
+            const char* p = (i < carryLen) ? (const char*)carry : (const char*)buf + (i - carryLen);
+            // 逐字节找 "adjust"（键名带引号: "adjust"）
+            if (i + 8 <= carryLen + got) {
+                const char* q = p;
+                if (memcmp(q, "\"adjust\"", 8) == 0) { CloseHandle(h); return true; }
+            }
+        }
+        carryLen = got < 8 ? got : 8;
+        memcpy(carry, buf + (got - carryLen), carryLen);
+        if (got < sizeof(buf)) break;   // EOF
+    }
+    CloseHandle(h);
+    return false;
 }
 
 // ============================================================================
@@ -832,12 +904,26 @@ public:
         return S_OK;
     }
     STDMETHODIMP GetDateStamp(FILETIME* pDateStamp) override {
-        // 源文件 mtime → OS thumbcache 失效判定依据
+        // 内容代际 → OS thumbcache 失效判定依据：取 max(源 mtime, 缩略图缓存 mtime)。
+        // (#13677) 调色/滤镜/美颜参数只落 sidecar（源文件 mtime 不变）时，应用侧
+        // 保存钩子重建的 .fcc_cache jpg 会抬高此值 → Explorer 失效旧位图并重取，
+        // 缩略图立即反映最新特效，无需触碰源文件。
         if (!pDateStamp) return E_POINTER;
-        WIN32_FILE_ATTRIBUTE_DATA fa = {};
-        if (!m_path.empty() &&
-            GetFileAttributesExW(m_path.c_str(), GetFileExInfoStandard, &fa)) {
-            *pDateStamp = fa.ftLastWriteTime;
+        ULONGLONG best = 0;
+        if (!m_path.empty() && fileMtimeW(m_path, best)) {
+            std::wstring jpgPath, avifPath, tmpJpg;
+            cacheCandidates(m_path, jpgPath, avifPath, tmpJpg);
+            ULONGLONG t = 0;
+            if (fileMtimeW(jpgPath, t) && t > best) best = t;
+            if (fileMtimeW(tmpJpg, t) && t > best) best = t;
+            if (fileMtimeW(avifPath, t) && t > best) best = t;
+            pDateStamp->dwHighDateTime = (DWORD)(best >> 32);
+            pDateStamp->dwLowDateTime = (DWORD)(best & 0xFFFFFFFFull);
+            return S_OK;
+        }
+        if (!m_directCache.empty() && fileMtimeW(m_directCache, best)) {
+            pDateStamp->dwHighDateTime = (DWORD)(best >> 32);
+            pDateStamp->dwLowDateTime = (DWORD)(best & 0xFFFFFFFFull);
             return S_OK;
         }
         return E_FAIL;
@@ -894,19 +980,9 @@ public:
         }
         if (m_path.empty()) return nullptr;
 
-        std::wstring jpgPath, avifPath;
-        cachePathsFor(m_path, jpgPath, avifPath);
+        std::wstring jpgPath, avifPath, tmpJpg;
+        cacheCandidates(m_path, jpgPath, avifPath, tmpJpg);
         // 无写权限源目录的 %TEMP% 回退缓存（gen 侧写, 见 thumb_gen_cli）
-        std::wstring tmpJpg;
-        {
-            wchar_t td[MAX_PATH] = {};
-            if (GetTempPathW(MAX_PATH, td)) {
-                std::wstring dir = td, fn = jpgPath;
-                size_t slash = fn.find_last_of(L"/\\");
-                if (slash != std::wstring::npos) fn = fn.substr(slash + 1);
-                tmpJpg = dir + L".fcc_cache\\" + fn;
-            }
-        }
 
         HBITMAP hb = nullptr;
         if (cacheValid(jpgPath, m_path)) {
@@ -918,6 +994,19 @@ public:
         if (!hb && cacheValid(avifPath, m_path))
             hb = decodeToHBITMAP(avifPath, cx);
         if (hb) return hb;
+
+        // (#13677) 系统原生位图(jpg/png/bmp/tiff)且无待起效的 fcc 调色参数 →
+        // DLL 内 WIC 直解源文件出图（与系统原生缩略图一致，不派生 fcc.exe，
+        // 避免大文件夹逐文件派生导致性能塌方）。有 sidecar adjust 时才派生，
+        // 由 --gen-thumb 跑 CPU 效果链产出带特效缩略图。
+        if (isNativeBitmapExt(m_path) && !srcHasPendingAdjust(m_path)) {
+            hb = decodeToHBITMAP(m_path, cx);
+            if (hb) {
+                thumbDbgLog("get %ux%u: native bitmap direct decode", cx, cx);
+                return hb;
+            }
+            thumbDbgLog("get: native decode FAIL -> gen fallback");
+        }
 
         // 缓存 miss/过期/解码失败 → 生成后重读
         thumbDbgLog("get %ux%u: cache miss -> gen: %ls", cx, cx, m_path.c_str());

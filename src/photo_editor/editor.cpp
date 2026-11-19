@@ -39,6 +39,9 @@
 #include "../curve.h"
 #include "../adaptive_quality.h"   // (#2678) aq::shadowOff: 场景纹理阴影环
 #include "../cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
+#include "../thumb_gen_cli.h"      // (#13677) 保存后强制重建磁盘缩略图缓存
+#include "../plugins/plugin_host.h" // (#13677) 应用内预览条缩略图缓存失效+重排
+#include "../image_list.h"          // (#13677) 视频/音乐判定(其缩略图交预览线程异步重建)
 #include "../keybind_system.h"
 #include "../particle/particle_ui.h"
 #include <deque>
@@ -73,6 +76,10 @@
 
 // stbi_write_png_to_mem 声明 (stb_image_write.h中可能没有暴露)
 extern "C" unsigned char* stbi_write_png_to_mem(const unsigned char* pixels, int stride_bytes, int x, int y, int n, int* out_len);
+
+// (#13677) 保存/持久化后的缩略图刷新（定义在下方 fs 别名之后，ZIP/字节写入器先调用）
+static void editorRefreshThumbnail(const std::string& pathUtf8);
+static void editorInvalidateThumbnailCache(const std::string& pathUtf8);
 
 // ============================================================================
 // 最小化ZIP写入器 (STORED模式, 无压缩)
@@ -196,12 +203,42 @@ static bool writeZipFile(const std::string& path, const std::vector<ZipEntry>& e
     writeU16(eocd, 0);              // comment len
     fwrite(eocd.data(), 1, eocd.size(), f);
     fclose(f);
+    // (#13677) .fcc/.ora 落盘后强制重建缩略图（含图层特效），Explorer/预览条即时反映
+    editorRefreshThumbnail(path);
     return true;
 }
 
 #include <unordered_map>
-
 namespace fs = std::filesystem;
+
+// ============================================================================
+// (#13677) 缩略图刷新 — 保存/持久化后资源管理器与应用内预览条反映最新画面
+// 磁盘缓存 .fcc_cache/<完整文件名>.jpg 重建（含未烘焙特效：.fcc/.ora 图层调色
+// + sidecar 整图调色），缓存 mtime > 源 mtime → Shell 扩展读取侧命中（不派生进程）；
+// 预览条缓存失效并以高优先级重排，立即重取新图。
+// ============================================================================
+static void editorRefreshThumbnail(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return;
+    fs::path p = utf8ToPath(pathUtf8);
+    // 视频/音乐抽帧需 mpv（插件线程亲和，同步等待会拖长保存）→ 删旧缓存后交给
+    // 应用内预览线程异步重建（资源管理器缓存 miss 时自行派生 --gen-thumb）
+    if (ImageList::isVideoFile(p) || ImageList::isMusicFile(p)) {
+        thumbgen::invalidateThumbFile(pathUtf8);
+        pluginsDropThumbnailCache(pathUtf8);
+        return;
+    }
+    thumbgen::regenThumbFile(pathUtf8, 256, 30000);
+    pluginsDropThumbnailCache(pathUtf8);
+}
+
+// 特效参数只写 sidecar（源文件 mtime 不变）时旧缩略图不会自动失效 → 删除磁盘
+// 缓存并让预览线程按当前数据（含特效）重建
+static void editorInvalidateThumbnailCache(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return;
+    thumbgen::invalidateThumbFile(pathUtf8);
+    pluginsDropThumbnailCache(pathUtf8);
+}
+
 namespace editor {
 
 static EditorContext g_ctx;
@@ -833,7 +870,8 @@ Layer* EditorContext::activeLayer() {
     return layers[activeLayerIdx].get();
 }
 
-// (#2755/#13499) 唯一图层名: prefix+编号(现有同前缀最大编号+1) — 文档内禁止同名图层
+// (#2755/#13499) 唯一图层名: prefix+2位编号(现有同前缀最大编号+1, ≥10自然扩位)
+// — 编号解析兼容旧1位名("线框1"); #13680 禁操作用语, 统一"线框02"式后缀
 std::string EditorContext::uniqueLayerName(const std::string& prefix) const {
     std::set<std::string> used;
     for (auto& l : layers) if (l) used.insert(l->name);
@@ -847,20 +885,24 @@ std::string EditorContext::uniqueLayerName(const std::string& prefix) const {
         if (digits) maxId = std::max<long>(maxId, std::atol(n.c_str() + plen));
     }
     for (long id = maxId + 1; ; id++) {
-        std::string n = prefix + std::to_string(id);
+        char tail[16];
+        snprintf(tail, sizeof(tail), "%02ld", id);
+        std::string n = prefix + tail;
         if (used.find(n) == used.end()) return n;
     }
     return prefix + std::to_string(maxId + 1);
 }
 
-// (#2755/#13499) 重名去重: name与既有图层(selfIdx自身除外)冲突时追加编号直到唯一
+// (#2755/#13499) 重名去重: name与既有图层(selfIdx自身除外)冲突时追加2位编号直到唯一
 std::string EditorContext::ensureUniqueName(const std::string& name, int selfIdx) const {
     std::set<std::string> used;
     for (int i = 0; i < (int)layers.size(); i++)
         if (layers[i] && i != selfIdx) used.insert(layers[i]->name);
     if (used.find(name) == used.end()) return name;
     for (int k = 2; ; k++) {
-        std::string n = name + std::to_string(k);
+        char tail[16];
+        snprintf(tail, sizeof(tail), "%02d", k);
+        std::string n = name + tail;
         if (used.find(n) == used.end()) return n;
     }
     return name;
@@ -973,7 +1015,7 @@ void EditorContext::mergeVisible() {
         return;   // 破坏性操作: 失败宁可不做, 不清层
     }
     layers.clear();
-    auto l = std::make_unique<Layer>(_("合并"), canvasW, canvasH);
+    auto l = std::make_unique<Layer>(uniqueLayerName(_("图层")), canvasW, canvasH);
     std::memcpy(l->pixels.data(), buf.data(), buf.size());
     l->markFullChange();          // undo增量: 全图合成结果(联动全量上传)
     l->texDirty = true;
@@ -1089,7 +1131,8 @@ bool EditorContext::mergeSelectedLayers() {
             for (auto& ml : pend) slots.push_back({oi++, ml.get() == activePtr, true, std::move(ml)});
             return;
         }
-        auto l = std::make_unique<Layer>(asMask ? _("蒙版合并") : _("合并"), canvasW, canvasH);
+        auto l = std::make_unique<Layer>(
+            uniqueLayerName(asMask ? _("蒙版") : _("图层")), canvasW, canvasH);
         std::memcpy(l->pixels.data(), buf.data(), buf.size());
         if (asMask) l->isMaskLayer = true;   // (#2750) 蒙版层=完整RGBA像素+标记
         l->texDirty = true;
@@ -1122,9 +1165,11 @@ bool EditorContext::mergeSelectedLayers() {
         bool allText = true;
         for (auto& m : g) if (!m.second->isTextMask) { allText = false; break; }
         const bool inv = (type == 3);
+        // #13680 层名禁操作用语: "线框合并"→"线框NN"; 反选=基础名+序号+"(反选)"状态描述
         auto mc = std::make_unique<Layer>(
-            allText ? (inv ? _("文字蒙版合并(反选)") : _("文字蒙版合并"))
-                    : (inv ? _("线框合并(反选)") : _("线框合并")), canvasW, canvasH);
+            uniqueLayerName(allText ? _("文字蒙版") : _("线框")) +
+                (inv ? (std::string("(") + _("反选") + ")") : std::string()),
+            canvasW, canvasH);
         mc->isCurveLayer = true;
         mc->isTextMask = allText;
         mc->inverted = inv;
@@ -2144,7 +2189,7 @@ bool ensureEditorInitialized() {
                                     layerAnimIdx >= 0 &&
                                     layerAnimIdx < (int)tl_editorAnimFrames.size()) {
                                     auto& af = tl_editorAnimFrames[layerAnimIdx];
-                                    auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
+                                    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
                                     // 帧像素铺到画布(左上角对齐, 与动画展开加载一致)
                                     int cw = canvasW, ch = canvasH;
                                     int copyW = std::min(af.w, cw), copyH = std::min(af.h, ch);
@@ -2190,7 +2235,7 @@ bool ensureEditorInitialized() {
                                         if (lw != canvasW || lh != canvasH) hasCroppedLayer = true;
                                         // 灰度源(旧版ORA mask灰度PNG)检测: 原始通道数≤2
                                         bool isGrayPNG = (srcComp > 0 && srcComp <= 2);
-                                        auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
+                                        auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
                                         if (isCurveLayer) {
                                             // curve图层: eraseMask从PNG提取
                                             // RGBA PNG: alpha通道=eraseMask值
@@ -2336,7 +2381,7 @@ bool ensureEditorInitialized() {
                             if (slash != std::string::npos) fn = fn.substr(slash+1);
                             auto dot = fn.find_last_of('.');
                             if (dot != std::string::npos) fn = fn.substr(0, dot);
-                            if (!fn.empty()) ctx.layers[0]->name = fn;
+                            if (!fn.empty()) ctx.layers[0]->name = ctx.ensureUniqueName(fn, 0);
                         }
                     }
                     ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
@@ -2434,10 +2479,10 @@ bool ensureEditorInitialized() {
                         name = layerName;
                     } else {
                         char nm[64];
-                        snprintf(nm, sizeof(nm), "%s %zu", _("帧"), i + 1);
+                        snprintf(nm, sizeof(nm), "%s %02zu", _("帧"), i + 1);
                         name = nm;
                     }
-                    auto l = std::make_unique<Layer>(name, af.w, af.h);
+                    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(name, -1), af.w, af.h);
                     // 将帧像素复制到图层(帧尺寸可能小于画布, 放在左上角)
                     for (int y = 0; y < af.h; y++) {
                         const uint8_t* src = af.rgba.data() + (size_t)y * af.w * 4;
@@ -2491,7 +2536,8 @@ bool ensureEditorInitialized() {
                 ctx.initCanvas(canvasW, canvasH);
                 for (const psdc::PsdLayerData& pl : pdoc.layers) {
                     auto l = std::make_unique<Layer>(
-                        pl.name.empty() ? "图层" : pl.name, canvasW, canvasH);
+                        ctx.ensureUniqueName(pl.name.empty() ? "图层" : pl.name, -1),
+                        canvasW, canvasH);
                     // 图层像素放置到画布缓冲(offX,offY); 负偏移/越界裁剪
                     const int dstX0 = pl.offX > 0 ? pl.offX : 0;
                     const int dstY0 = pl.offY > 0 ? pl.offY : 0;
@@ -2906,7 +2952,8 @@ bool editorImportLayers(const std::string& path) {
                                 fl.eraseMask.size() >= (size_t)fl.w * fl.h);
                 if (!hasPix && !hasMask) continue;
                 auto l = std::make_unique<Layer>(
-                    fl.name.empty() ? layerName : fl.name, ctx.canvasW, ctx.canvasH);
+                    ctx.ensureUniqueName(fl.name.empty() ? layerName : fl.name, -1),
+                    ctx.canvasW, ctx.canvasH);
                 bool isMaskOrCurve = (fl.fccType == "mask" || fl.fccType == "curve" ||
                                       fl.fccType == "curve-text");
                 // 图层像素铺到当前画布坐标(offX,offY), 出界裁剪(画布化语义)
@@ -3020,10 +3067,10 @@ bool editorImportLayers(const std::string& path) {
                     name = layerName;
                 } else {
                     char nm[64];
-                    snprintf(nm, sizeof(nm), "%s %s %zu", layerName.c_str(), _("帧"), i + 1);
+                    snprintf(nm, sizeof(nm), "%s %s %02zu", layerName.c_str(), _("帧"), i + 1);
                     name = nm;
                 }
-                auto l = std::make_unique<Layer>(name, af.w, af.h);
+                auto l = std::make_unique<Layer>(ctx.ensureUniqueName(name, -1), af.w, af.h);
                 for (int y = 0; y < af.h; y++) {
                     const uint8_t* src = af.rgba.data() + (size_t)y * af.w * 4;
                     uint8_t* dst = l->pixels.data() + (size_t)y * af.w * 4;
@@ -3069,7 +3116,7 @@ bool editorImportLayers(const std::string& path) {
         dbgPrint("[editor] import buffer mismatch: %s\n", path.c_str());
         return false;
     }
-    auto l = std::make_unique<Layer>(layerName, pd.w, pd.h);
+    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(layerName, -1), pd.w, pd.h);
     memcpy(l->pixels.data(), pd.pixels->data(), expectedSize);
     l->texDirty = true;
     l->isImported = true; // 导入层独立保留("合并图层"豁免)
@@ -3517,6 +3564,8 @@ static bool editorWriteBytes(const std::string& path, const void* data, size_t s
     if (!f) return false;
     bool ok = fwrite(data, 1, size, f) == size;
     fclose(f);
+    // (#13677) avif/webp/webm/ani/ico 落盘后强制刷新缩略图缓存
+    if (ok) editorRefreshThumbnail(path);
     return ok;
 }
 
@@ -3862,6 +3911,9 @@ static bool editorSaveExecPlan(EditorSavePlan plan,
                     dbgPrint("[editor#2778] 文件元数据写回失败: %s\n", path.c_str());
             }
         }
+        // (#13677) 元数据写回会改动源文件 mtime → 缩略图重建放在其后，保证缓存
+        // mtime ≥ 源 mtime（Shell 扩展读取侧命中，不再派生 --gen-thumb）
+        if (rc != 0) editorRefreshThumbnail(path);
         return rc != 0;
     }
     }
@@ -5168,6 +5220,8 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
         overlayInvalidateSidecarCache(cachePath);   // (#2345) curve侧解析缓存失效
         dbgPrint("[editor] saveAdjustData: removed empty %s\n", cachePath.c_str());
         s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
+        // (#13677) 特效参数清零(还原)也是画面变化 → 缩略图按当前像素重建
+        editorInvalidateThumbnailCache(imagePath);
         return true;
     }
 
@@ -5183,6 +5237,9 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
     overlayInvalidateSidecarCache(cachePath);   // (#2345) curve侧解析缓存失效
     dbgPrint("[editor] saveAdjustData: %s\n", cachePath.c_str());
     s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
+    // (#13677) 调光调色/滤镜/美颜参数持久化（源文件未改写，mtime 不变）→ 删除旧
+    // 缩略图缓存并让预览线程按新参数重建；Explorer 依缓存 mtime(内容代际)失效旧位图
+    editorInvalidateThumbnailCache(imagePath);
     return true;
 }
 

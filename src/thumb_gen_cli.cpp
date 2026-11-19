@@ -36,6 +36,7 @@
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "config.h"
 #include "fbx_player.h"  // renderFbxThumbnail
+#include "fx_cpu.h"      // (#13677) sidecar 未烘焙调色参数的 CPU 效果链
 #include "image_decoder.h"
 #include "image_list.h"
 #include "image_save.h"  // cliPrint
@@ -168,11 +169,15 @@ static bool writeJpgCache(const std::string& jpgPath, const uint8_t* rgba,
     return writeFileBytesW(fcc::utf8ToPath(jpgPath), jpg.data(), jpg.size());
 }
 
+static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
+                         bool force, bool cliMode, int argc, char** argv, int* rc);
+
 bool tryGenThumbCli(int argc, char** argv, int* rc) {
     // ---- 解析 --gen-thumb <path> [--thumb-size N] [--thumb-timeout-ms N] ----
     // 宽字符命令行解析: 路径可含非 ASCII（ANSI argv 是本机码页, 直当 UTF-8
     // 用会乱码; CommandLineToArgvW + utf8 转换保真）
     std::string pathUtf8;
+    std::string invalidatePath;   // --invalidate-thumb <path>: 只失效缓存，不生成
     int maxDim = 256;
     int timeoutMs = 30000;
     {
@@ -191,6 +196,9 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
                     pathUtf8 = fcc::pathToUtf8(fs::path(argvW[++i]));
             } else if (a.rfind(L"--gen-thumb=", 0) == 0 && a.size() > 12) {
                 pathUtf8 = fcc::pathToUtf8(fs::path(a.substr(12)));
+            } else if (a == L"--invalidate-thumb") {
+                if (i + 1 < nW && argvW[i + 1][0])
+                    invalidatePath = fcc::pathToUtf8(fs::path(argvW[++i]));
             } else if (a == L"--thumb-size" && i + 1 < nW) {
                 maxDim = _wtoi(argvW[++i]);
             } else if (a.rfind(L"--thumb-size=", 0) == 0) {
@@ -205,13 +213,28 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     }
     (void)argc;
     (void)argv;
+    if (!invalidatePath.empty()) {
+        // (#13677) 特效参数持久化后失效磁盘缩略图缓存（源文件 mtime 不变时唯一手段）
+        invalidateThumbFile(invalidatePath);
+        dbgPrint("[gen-thumb] cache invalidated: %s\n", invalidatePath.c_str());
+        if (rc) *rc = 0;
+        return true;
+    }
     if (pathUtf8.empty()) return false;  // 非 --gen-thumb 调用
 
     if (rc) *rc = 1;
     if (maxDim < 32) maxDim = 32;
     if (maxDim > 512) maxDim = 512;
     if (timeoutMs < 2000) timeoutMs = 2000;
+    return genThumbImpl(pathUtf8, maxDim, timeoutMs, false, true, argc, argv, rc);
+}
 
+// 生成实现(CLI --gen-thumb 与保存后主动重建 regenThumbFile 共用)
+// force=true: 忽略"缓存已有效"快路径, 重算并写缓存(#13677 保存后强制更新缩略图)
+// cliMode=true: 独立进程，需自行 settingsInit + 插件装载；false=应用内调用(已装载)
+// argc/argv: 插件 DLL has_arg 查询(--log/--debug #2438)，应用内传 0/nullptr
+static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
+                         bool force, bool cliMode, int argc, char** argv, int* rc) {
     {
         std::error_code ec;
         if (!fs::exists(fcc::utf8ToPath(pathUtf8), ec)) {
@@ -224,7 +247,7 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     cachePathsFor(pathUtf8, cacheDir, jpgPath);
 
     // ---- 快路径: .jpg 缓存已有效 → 退出 0 (资源管理器直接读) ----
-    if (cacheFileValid(jpgPath, pathUtf8)) {
+    if (!force && cacheFileValid(jpgPath, pathUtf8)) {
         fccEnsureHiddenDir(fcc::utf8ToPath(cacheDir));  // 老目录幂等补隐藏
         dbgPrint("[gen-thumb] cache hit (jpg): %s\n", jpgPath.c_str());
         if (rc) *rc = 0;
@@ -232,7 +255,9 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     }
 
     // ---- 配置加载 (mpv 开关/封面模式等; 失败容忍用默认值) ----
-    {
+    // 应用内(保存后重建)已在主程序装载配置，重复 settingsInit 会用磁盘 fcc.json
+    // 覆盖内存中未保存的设置 → 跳过
+    if (cliMode) {
         wchar_t exePathBufW[1024];
         if (GetModuleFileNameW(nullptr, exePathBufW, 1024) > 0) {
             fs::path exeDir = fs::path(exePathBufW).parent_path();
@@ -244,6 +269,7 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     recordPathIndex(srcPathFs);  // 真实路径入库 → ShellExt 裸名还原
     std::vector<uint8_t> rgba;
     int w = 0, h = 0;
+    int origW = 0, origH = 0;   // 原始尺寸(折算 sidecar blur 半径用)
 
     if (ImageList::isFbxFile(srcPathFs)) {
         // ---- 3D 模型: 主程序内 gpuscene GPU 渲染 (无需插件宿主) ----
@@ -256,10 +282,16 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
         // ---- 视频/音乐: 需 mpv 插件 → 完整缩略图管线(含磁盘缓存) ----
         // 存命令行供插件 DLL has_arg 查询(--log/--debug 日志开关; CLI 自行
         // 解析未走主路径 setCommandLine, 否则插件日志永远静默 #2438)
-        plugins().setCommandLine(argc, argv);
-        plugins().load(true);
-        if (!plugins().waitForMPV(8000))
-            dbgPrint("[gen-thumb] mpv not ready, media thumb may fail\n");
+        if (cliMode) {
+            plugins().setCommandLine(argc, argv);
+            plugins().load(true);
+            if (!plugins().waitForMPV(8000))
+                dbgPrint("[gen-thumb] mpv not ready, media thumb may fail\n");
+        } else {
+            // 应用内重建: 插件宿主已由主程序装载，只等 mpv 门面指针就绪
+            if (!plugins().waitForMPV(3000))
+                dbgPrint("[gen-thumb] mpv not ready (app), media thumb may fail\n");
+        }
         bool ok = plugins().getThumbnailRaw(pathUtf8.c_str(), maxDim, rgba, w, h,
                                             timeoutMs);
         dbgPrint("[gen-thumb] media pipeline %s: %s (%dx%d)\n",
@@ -276,10 +308,28 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
         }
         w = pd.w;
         h = pd.h;
+        origW = pd.origW > 0 ? pd.origW : pd.w;
+        origH = pd.origH > 0 ? pd.origH : pd.h;
         rgba.assign(pd.pixels->data(), pd.pixels->data() + (size_t)w * h * 4);
     }
 
     if (w <= 0 || h <= 0 || rgba.size() != (size_t)w * h * 4) return true;
+
+    // (#13677) 单文件未起效调色参数(sidecar .fcc_cache/{名}.fcc.json "adjust"
+    // 或 .fcc 内嵌 metadata)必须在缩略图里起效 — 与看图侧 renderer 整图 GPU
+    // 调色 pass 同语义(全图作用域, 无范围链接; 范围链接属 fcc 图层数据已在上处理)
+    {
+        fcp::FcpAdjustVals adj;
+        if (fxcpu::adjustFromSidecar(pathUtf8, adj)) {
+            float s = (origW > 0 && w < origW) ? (float)w / (float)origW : 1.f;
+            if (s > 0.f && s < 1.f) adj.br *= s;   // 模糊半径按缩略比例折算(视觉等价)
+            std::vector<uint8_t> eff((size_t)w * h * 4);
+            fxcpu::applyEffectChain(rgba.data(), eff.data(), w, h, adj);
+            rgba = std::move(eff);
+            dbgPrint("[gen-thumb] sidecar 调色起效: %s (%dx%d, blurScale=%.2f)\n",
+                     pathUtf8.c_str(), w, h, s);
+        }
+    }
 
     // ---- 写缓存: 统一 JPEG (.jpg WIC/Shell 扩展/应用内均可直读) ----
     // 源目录 .fcc_cache 优先; 无写权限(网络共享/只读卷) → 回退 %TEMP%\.fcc_cache
@@ -310,6 +360,41 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     dbgPrint("[gen-thumb] wrote %s (%dx%d)\n", jpgPath.c_str(), w, h);
     if (rc) *rc = 0;
     return true;
+}
+
+// (#13677) 保存/持久化后强制重建磁盘缩略图缓存(force=忽略旧缓存命中)
+// 调用方: 编辑器保存成功路径等; 同步执行(在保存线程内, 不阻塞 UI)
+bool regenThumbFile(const std::string& pathUtf8, int maxDim, int timeoutMs) {
+    if (pathUtf8.empty()) return false;
+    if (maxDim < 32) maxDim = 32;
+    if (maxDim > 512) maxDim = 512;
+    if (timeoutMs < 2000) timeoutMs = 2000;
+    int rc = 1;
+    genThumbImpl(pathUtf8, maxDim, timeoutMs, true, false, 0, nullptr, &rc);
+    return rc == 0;
+}
+
+// (#13677) 失效磁盘缩略图缓存：源目录 .fcc_cache 与 %TEMP% 回退处的 jpg/avif 全删
+void invalidateThumbFile(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return;
+    std::string cacheDir, jpgPath;
+    cachePathsFor(pathUtf8, cacheDir, jpgPath);
+
+    std::string avifPath = jpgPath;
+    size_t dot = avifPath.find_last_of('.');
+    if (dot != std::string::npos) avifPath = avifPath.substr(0, dot) + ".avif";
+
+    std::error_code ec;
+    fs::remove(fcc::utf8ToPath(jpgPath), ec);
+    fs::remove(fcc::utf8ToPath(avifPath), ec);
+
+    // 无写权限源目录时 gen 侧写在 %TEMP%\.fcc_cache（同名的 jpg/avif）
+    wchar_t td[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, td)) {
+        fs::path tmpDir = fs::path(td) / L".fcc_cache";
+        fs::remove(tmpDir / fcc::utf8ToPath(jpgPath).filename(), ec);
+        fs::remove(tmpDir / fcc::utf8ToPath(avifPath).filename(), ec);
+    }
 }
 
 }  // namespace thumbgen

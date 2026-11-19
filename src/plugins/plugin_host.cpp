@@ -31,6 +31,7 @@
 #include "../self_installer.h"  // 安装程序版插件目录钩子
 #include "../str_convert.h"
 #include "../thumb_gen_cli.h"  // recordPathIndexUtf8 路径索引
+#include "../fx_cpu.h"         // (#13677) sidecar 未烘焙调色参数的 CPU 效果链
 #include "../cache_paths.h"    // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../fpk.h"
 #include "../input_events.h"   // cb_input_inject_key: glfw→vk反查+事件注入
@@ -1903,6 +1904,18 @@ static void thumbWorker() {
         }
         size_t sz = (size_t)pd.w * pd.h * 4;
         std::vector<uint8_t> buf(pd.pixels->data(), pd.pixels->data() + sz);
+        // (#13677) sidecar(.fcc_cache/{文件名}.fcc.json "adjust")里未烘焙的整图调色
+        // 参数必须在预览条缩略图起效 — 与 --gen-thumb/看图侧 renderer 同语义
+        // (全图作用域，模糊半径按缩略比例折算)
+        fcp::FcpAdjustVals adj;
+        if (fxcpu::adjustFromSidecar(item.path, adj)) {
+            int origW = pd.origW > 0 ? pd.origW : pd.w;
+            float sc = (origW > 0 && pd.w < origW) ? (float)pd.w / (float)origW : 1.f;
+            if (sc > 0.f && sc < 1.f) adj.br *= sc;
+            std::vector<uint8_t> eff(sz);
+            fxcpu::applyEffectChain(buf.data(), eff.data(), pd.w, pd.h, adj);
+            buf = std::move(eff);
+        }
         publishThumbReady(item.path, std::move(buf), pd.w, pd.h, pd.origW, pd.origH, -1.0);
     }
 }
@@ -1958,6 +1971,13 @@ static void cb_drop_thumbnail(const char* path) {
             else ++it;
         }
     }
+}
+
+// (#13677) 保存后强制更新应用内缩略图: 清缓存条目 + 重新入队解码生成
+void pluginsDropThumbnailCache(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return;
+    cb_drop_thumbnail(pathUtf8.c_str());
+    cb_request_thumbnail_pri(pathUtf8.c_str(), 256, 1);
 }
 
 // Grab current video frame using the same proven pipeline as saveVideoFrame():

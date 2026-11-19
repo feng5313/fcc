@@ -546,3 +546,7 @@ private:
 
 // Global accessor
 inline PluginHost& plugins() { return PluginHost::instance(); }
+
+// (#13677) 丢弃应用内缩略图缓存条目并重新入队请求：图片保存/持久化后调用，
+// 使预览条(filmstrip)立即反映最新画面（含未烘焙特效）。UTF-8 路径与 Lua 侧一致。
+void pluginsDropThumbnailCache(const std::string& pathUtf8);

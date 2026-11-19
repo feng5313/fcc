@@ -6,7 +6,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 
+#include <nlohmann/json.hpp>  // sidecar "adjust" 解析(#13677)
+
+#include "str_convert.h"      // fcc::utf8ToPath(Unicode 安全路径)
 #include "curve.h"  // sampleClosedCurve (CR采样/isRect直角化, 与编辑/看图同口径)
 
 namespace fxcpu {
@@ -574,8 +578,7 @@ bool curveAnchorsCoverage(const std::vector<std::vector<std::pair<float, float>>
 }
 
 bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canvasH,
-                    std::vector<uint8_t>& out) {
-    if (canvasW <= 0 || canvasH <= 0) return false;
+                    std::vector<uint8_t>& out) {    if (canvasW <= 0 || canvasH <= 0) return false;
     out.assign((size_t)canvasW * canvasH, 0);
     bool any = false;
     for (const auto& r : refs) {
@@ -620,6 +623,82 @@ bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canva
             if (content[i]) { out[i] = (uint8_t)std::max(out[i], content[i]); any = true; }
     }
     return any;
+}
+
+// (#13677) 单文件待起效调色参数: {dir}/.fcc_cache/{文件名}.fcc.json 的 "adjust"
+// (键表同 editor::adjustDataToJson); .fcc 无 sidecar 时回退内嵌 metadata.json
+bool adjustFromSidecar(const std::string& imagePath, fcp::FcpAdjustVals& out) {
+    out = fcp::FcpAdjustVals{};
+    if (imagePath.empty()) return false;
+
+    nlohmann::json adj;
+    size_t slash = imagePath.find_last_of("/\\");
+    std::string dir = (slash != std::string::npos) ? imagePath.substr(0, slash) : "";
+    std::string fn = (slash != std::string::npos) ? imagePath.substr(slash + 1) : imagePath;
+    std::string cachePath = (dir.empty() ? ".fcc_cache" : dir + "/.fcc_cache") + "/" + fn + ".fcc.json";
+    {
+        std::ifstream jf(fcc::utf8ToPath(cachePath));
+        if (jf) {
+            try {
+                nlohmann::json j;
+                jf >> j;
+                if (j.is_object() && j.contains("adjust") && j["adjust"].is_object())
+                    adj = j["adjust"];
+            } catch (...) {}
+        }
+    }
+    if (adj.empty()) {
+        size_t dotPos = fn.find_last_of('.');
+        std::string ext = (dotPos != std::string::npos) ? fn.substr(dotPos + 1) : "";
+        for (auto& c : ext) c = (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        if (ext == "fcc") {
+            std::string meta = fcp::loadFcpMetadata(imagePath);
+            if (!meta.empty()) {
+                try {
+                    nlohmann::json j = nlohmann::json::parse(meta);
+                    if (j.is_object() && j.contains("adjust") && j["adjust"].is_object())
+                        adj = j["adjust"];
+                } catch (...) {}
+            }
+        }
+    }
+    if (!adj.is_object() || adj.empty()) return false;
+
+    auto getF = [&](const char* k, float def) -> float {
+        if (!adj.contains(k) || !adj[k].is_number()) return def;
+        return adj[k].get<float>();
+    };
+    auto getI = [&](const char* k, int def) -> int {
+        if (!adj.contains(k) || !adj[k].is_number()) return def;
+        return (int)adj[k].get<double>();
+    };
+    out.he = getF("hdr_exposure", 0);
+    out.hh = getF("hdr_highlight", 0);
+    out.hs = getF("hdr_shadow", 0);
+    out.bb = getF("bc_brightness", 0);
+    out.bc = getF("bc_contrast", 0);
+    out.sh = getF("hsl_hue", 0);
+    out.ss = getF("hsl_saturation", 0);
+    out.sl = getF("hsl_lightness", 0);
+    out.lb = (float)getI("levels_black", 0);
+    out.lw = (float)getI("levels_white", 255);
+    out.lg = getF("levels_gamma", 1.0f);
+    out.ct = getF("cb_temp", 0);
+    out.ci = getF("cb_tint", 0);
+    out.br = getF("blur_radius", 0);
+    out.sa = getF("sharpen_amount", 0);
+    out.na = getF("noise_amount", 0);
+    out.va = getF("vignette_amount", 0);
+    out.vs = getF("vignette_size", 1);
+    out.fa = getF("film_amount", 0);
+    out.vk = getF("vintage_amount", 0);
+    out.sd = getF("scratch_seed", 0);
+    out.ys = getF("beauty_smooth", 0);
+    out.yw = getF("beauty_whiten", 0);
+    out.yr = getF("beauty_redden", 0);
+    out.yp = getF("beauty_sharpen", 0);
+    out.ye = getF("beauty_eye_brighten", 0);
+    return out.any();
 }
 
 }  // namespace fxcpu
