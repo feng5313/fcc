@@ -23,6 +23,7 @@ namespace editor { bool isEditorActive(); }  // 编辑器模式判定(photo_edit
 #include <algorithm>
 #include <atomic>
 #include <cmath>  // imageArea: cosf/sinf/fabsf(旋转包围盒)
+#include <condition_variable>  // #13708-2 缩略图异步 worker
 #include <cstdio>
 #include <cstdlib>  // getenv(探针/调试环境变量)
 #include <cstring>
@@ -313,7 +314,6 @@ static std::atomic<bool> s_pendingThumb{false};
 static std::atomic<double> s_thumbReqAt{0.0};   // 请求时刻(0.25s 防抖, 滑条连改合并)
 static std::mutex s_thumbMtx;
 static std::string s_thumbPath;                 // 目标图片(UTF-8)
-std::vector<uint8_t> s_thumbBuf;                // 缩放后 RGBA 输出缓冲
 
 void requestThumbnailUpdate(const std::string& pathUtf8) {
     if (pathUtf8.empty()) return;
@@ -367,7 +367,128 @@ void scaleBgraToRgba(const uint8_t* src, int sw, int sh, int dw, int dh,
     }
 }
 
-static void doThumbnailCapture() {  // 主线程, Present 前完整帧时点
+// ── #13708-2 缩略图完全异步 (风主令: 更新缩略图应该完全异步执行):
+//    主线程: 签发(CopyResource µs级) + 逐帧非阻塞轮询 Map(DO_NOT_WAIT,
+//    GPU 深队列等待摊到帧间, 永不阻塞); Map 完成后像素移交 worker 线程
+//    做裁剪/缩放/编码/落盘/Shell失效 — 旧同步回读 Map 阻塞等待
+//    = 拖动结束卡死十几秒的根源 ──
+struct ThumbRead {                    // 主线程未完成回读 (单飞)
+    ID3D11Texture2D* stg = nullptr;
+    int w = 0, h = 0;
+    int cx = 0, cy = 0, cw = 0, ch = 0;
+    bool full = true;
+    std::string path;
+    double t0 = 0.0;
+};
+static ThumbRead s_thumbRead;
+static std::vector<uint8_t> s_thumbFb;   // 主线程 Map 输出 (移交 worker)
+struct ThumbWork {                    // worker CPU 重活作业
+    std::vector<uint8_t> px;          // BGRA 全帧
+    int w = 0, h = 0;
+    int cx = 0, cy = 0, cw = 0, ch = 0;
+    bool full = true;
+    std::string path;
+};
+static std::mutex s_thumbJobMtx;
+static std::condition_variable s_thumbJobCv;
+static ThumbWork s_thumbJob;          // 待处理 (单飞)
+static std::atomic<bool> s_thumbJobBusy{false};
+static std::string s_thumbRetry;      // 忙期间的新请求 (worker空闲后重发)
+
+static void thumbWorkerLoop() {
+    for (;;) {
+        ThumbWork job;
+        {
+            std::unique_lock<std::mutex> lk(s_thumbJobMtx);
+            s_thumbJobCv.wait(lk, [] { return !s_thumbJob.px.empty(); });
+            job = std::move(s_thumbJob);
+            s_thumbJob = ThumbWork{};
+        }
+        const uint8_t* px = job.px.data();
+        int cw = job.w, ch = job.h;
+        std::vector<uint8_t> crop;
+        if (!job.full && job.cw > 0 && job.ch > 0) {   // 图片区裁剪
+            cropBGRA(job.px.data(), job.w, job.cx, job.cy, job.cw, job.ch, crop);
+            px = crop.data();
+            cw = job.cw; ch = job.ch;
+        }
+        const int MAXDIM = 256;
+        int dw = cw, dh = ch;
+        if (cw > MAXDIM || ch > MAXDIM) {
+            double k = (double)MAXDIM / (double)std::max(cw, ch);
+            dw = std::max(1, (int)((double)cw * k + 0.5));
+            dh = std::max(1, (int)((double)ch * k + 0.5));
+        }
+        std::vector<uint8_t> out;
+        scaleBgraToRgba(px, cw, ch, dw, dh, out);
+        if (thumbgen::writeThumbCache(job.path, out.data(), dw, dh))
+            pluginsDropThumbnailCache(job.path);   // 线程安全队列 (预览条重取)
+        else
+            thumbFallback(job.path);
+        s_thumbJobBusy.store(false);
+        if (!s_thumbRetry.empty()) {   // 忙期间的新请求: 重新排队走主线程签发链
+            std::string retry;
+            retry.swap(s_thumbRetry);
+            {
+                std::lock_guard<std::mutex> lk(s_thumbMtx);
+                s_thumbPath = retry;
+            }
+            s_thumbReqAt.store(platformGetTime());
+            s_pendingThumb.store(true);   // main_dx11 醒着条件 → 下一帧消费
+        }
+    }
+}
+
+// 主线程逐帧轮询 (tickRecording): GPU 拷贝完成则移交 worker
+static void pollThumbReadback() {
+    if (!s_thumbRead.stg) return;
+    s_thumbFb.resize((size_t)s_thumbRead.w * s_thumbRead.h * 4);
+    bool done = dx11TryFinishReadbackAsync(s_thumbRead.stg, s_thumbFb.data(),
+                                           s_thumbRead.w, s_thumbRead.h);
+    s_thumbRead.stg = nullptr;   // TryFinish 成败均 Release
+    if (!done) {
+        if (platformGetTime() - s_thumbRead.t0 < 3.0) {
+            // 未完成: 重挂 staging? — TryFinish 失败已 Release, 无法重试同
+            // staging → 重新签发一次 (拷贝仍在旧 staging 已释放 — 直接
+            // 重新 Begin 新拷贝, 路径保留)
+            int sw = g_dx11.width, sh = g_dx11.height;
+            ID3D11Texture2D* stg2 = dx11BeginReadbackAsync(&sw, &sh);
+            if (stg2) {
+                s_thumbRead.stg = stg2;
+                s_thumbRead.w = sw; s_thumbRead.h = sh;
+                return;   // 下帧再试
+            }
+        }
+        thumbFallback(s_thumbRead.path);
+        s_thumbRead = ThumbRead{};
+        return;
+    }
+    // 完成: 像素移交 worker (忙则丢本帧缩略图 — 下次参数变更会再触发)
+    if (s_thumbJobBusy.load()) {
+        s_thumbRead = ThumbRead{};
+        return;
+    }
+    ThumbWork jb;
+    jb.px = std::move(s_thumbFb);
+    jb.w = s_thumbRead.w; jb.h = s_thumbRead.h;
+    jb.cx = s_thumbRead.cx; jb.cy = s_thumbRead.cy;
+    jb.cw = s_thumbRead.cw; jb.ch = s_thumbRead.ch;
+    jb.full = s_thumbRead.full;
+    jb.path = s_thumbRead.path;
+    s_thumbRead = ThumbRead{};
+    s_thumbJobBusy.store(true);
+    static std::once_flag s_once;      // worker 一次启动 (detach — 罕见尾部
+    std::call_once(s_once, [] {        // 作业为纯CPU数据, 无设备依赖)
+        std::thread(thumbWorkerLoop).detach();
+    });
+    {
+        std::lock_guard<std::mutex> lk(s_thumbJobMtx);
+        s_thumbJob = std::move(jb);
+    }
+    s_thumbJobCv.notify_one();
+}
+
+static void issueThumbnailCapture() {  // 主线程, Present 前完整帧时点
     std::string path;
     {
         std::lock_guard<std::mutex> lk(s_thumbMtx);
@@ -386,39 +507,31 @@ static void doThumbnailCapture() {  // 主线程, Present 前完整帧时点
         thumbFallback(path);
         return;
     }
-
     int w = g_dx11.width, h = g_dx11.height;
     if (w <= 0 || h <= 0) {
         thumbFallback(path);
         return;
     }
-    s_buf.resize((size_t)w * h * 4);
-    if (!dx11ReadbackFresh(s_buf.data(), w, h)) {   // 不含 UI 的渲染帧(粒子/滤镜已合成)
-        dbgPrint("[capture] 缩略图采集: FB 回读失败 %dx%d\n", w, h);
+    if (s_thumbJobBusy.load() || s_thumbRead.stg) {  // 单飞: 忙 → 记录重发
+        s_thumbRetry = path;
+        return;
+    }
+    int ax = 0, ay = 0, aw = 0, ah = 0;
+    const bool full = !imageArea(ax, ay, aw, ah);
+    int sw = w, sh = h;
+    ID3D11Texture2D* stg = dx11BeginReadbackAsync(&sw, &sh);
+    if (!stg) {
         thumbFallback(path);
         return;
     }
-    const uint8_t* px = s_buf.data();
-    int cw = w, ch = h;
-    int ax, ay, aw, ah;
-    if (imageArea(ax, ay, aw, ah)) {   // 只取图片显示区域(与截图同源公式)
-        cropBGRA(s_buf.data(), w, ax, ay, aw, ah, s_crop);
-        px = s_crop.data();
-        cw = aw;
-        ch = ah;
-    }
-    const int MAXDIM = 256;
-    int dw = cw, dh = ch;
-    if (cw > MAXDIM || ch > MAXDIM) {
-        double k = (double)MAXDIM / (double)std::max(cw, ch);
-        dw = std::max(1, (int)((double)cw * k + 0.5));
-        dh = std::max(1, (int)((double)ch * k + 0.5));
-    }
-    scaleBgraToRgba(px, cw, ch, dw, dh, s_thumbBuf);
-    if (thumbgen::writeThumbCache(path, s_thumbBuf.data(), dw, dh))
-        pluginsDropThumbnailCache(path);   // 预览条立即按新缓存重取
-    else
-        thumbFallback(path);
+    s_thumbRead.stg = stg;
+    s_thumbRead.w = sw; s_thumbRead.h = sh;
+    s_thumbRead.cx = ax; s_thumbRead.cy = ay;
+    s_thumbRead.cw = full ? 0 : aw; s_thumbRead.ch = full ? 0 : ah;
+    s_thumbRead.full = full;
+    s_thumbRead.path = path;
+    s_thumbRead.t0 = platformGetTime();
+    // 数据就绪在下帧 pollThumbReadback 非阻塞轮询取走 (GPU 等待摊到帧间)
 }
 
 // FS全屏粒子层 alpha 合成(#10886): dst(BGRA内存序, 非预乘) ← fs(RGBA内存序,
@@ -601,11 +714,16 @@ void startRecording() {
 void tickRecording() {
     // 待截图请求消费(与录屏帧采集同一 Present 前完整帧时点, #10881)
     if (s_pendingShot.exchange(false)) doScreenshot();
-    // (#13677) 缩略图采集: 0.25s 防抖(滑条连续改动合并成一次), 同完整帧时点回读
-    if (s_pendingThumb.load() && platformGetTime() - s_thumbReqAt.load() >= 0.25) {
+    // (#13677) 缩略图采集 (与录屏帧采集同一 Present 前完整帧时点, #10881)
+    if (s_pendingThumb.load() && platformGetTime() - s_thumbReqAt.load() >= 3.0) {
+        // #13708-4 尾沿防抖 0.8→3.0s (风主令: 所有更新缩略图路径统一,
+        // 3 秒内最多一次更新): 连续参数变更(拖动天球/滑条连调)期间请求
+        // 每 0.5s 重排 — 尾沿语义: 最后一次请求后 3s 静默才执行一次,
+        // 两次实际采集间隔恒 ≥3s (requestThumbnailUpdate 单入口全路径)
         s_pendingThumb.store(false);
-        doThumbnailCapture();
+        issueThumbnailCapture();   // #13708-2 完全异步 (主线程仅 CopyResource)
     }
+    pollThumbReadback();   // #13708-2 未完成回读逐帧非阻塞轮询 (零等待)
     // #10886: 全屏录屏期间每帧驱动 FS 层回读(下一帧 FS pass 产出, 稳态新鲜)
     if (s_recording && g_config.captureFullscreen) captureRequestFsFrame();
     if (!s_recording || !s_session || !s_api) return;

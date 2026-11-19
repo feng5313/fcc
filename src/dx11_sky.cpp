@@ -45,6 +45,10 @@
 #include <thread>
 #include <atomic>
 #include <algorithm>
+
+// #13708-1 后台防误画云: 键盘焦点丢失标记 (input_handler WM_KILLFOCUS 追踪,
+// 全局作用域外部链接 — 匿名 ns 内 extern 会解析为内部链接 C7631)
+extern bool g_fccKeyboardFocusLost;
 #include <random>
 #include <d3dcompiler.h>
 
@@ -136,7 +140,10 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
     float planet2[4];                            // r15
     float planet3[4];                            // r16
     float cloudWind2[2], cloudAltM, cloudGateY;   // r17 (#2100 advection; w=云合成仰角门限)
-    float ageShow, agePrev, pad4, pad5;          // r18 (#2100 快照年龄)
+    float ageShow, agePrev, hoverCon, lineCon;  // r18 (#2100 快照年龄;
+                                               // z=#2793 hover星座idx+1 星点加亮门控;
+                                               // w=#13708 连线绘制域: 0=无/1..88单星座/999全显
+                                               // — 全显时hover不清连线, 与z独立)
     float deformOn, deformDiv, moonDiskSz, aqMode;  // r19 (#2191 布料变形场跟随;
                                                    // z=#2762 月亮盘直径(度, 滚轮缩放);
                                                    // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
@@ -509,6 +516,20 @@ static ID3D11Buffer* s_starBuf = nullptr;
 static ID3D11ShaderResourceView* s_starSrv = nullptr;
 static ID3D11Buffer* s_starCellBuf = nullptr;
 static ID3D11ShaderResourceView* s_starCellSrv = nullptr;
+// #2793 星座连线 GPU 数据 (风主令#13708: 纯GPU渲染 + 500fps 性能令):
+//   CPU 每帧投影一次 (Rᵀ·sd→uv, skyDirToScreen 同式) → 段表 + tile 二级
+//   CSR 索引; 像素着色器只查本瓦片线段 (零全表扫描/零超越函数, 非连线
+//   像素仅 1 次 CSR load)。t14/t15/t16:
+//   conSeg[i*2]  = float4(uvA.xy, 0, 0)  conSeg[i*2+1] = float4(uvB.xy, fade, 0)
+//   conTile[0]   = (gx, gy);  conTile[1+t] = tile t 的 (start, count)
+//   conRef[j]    = 段索引
+static ID3D11Buffer* s_conSegBuf = nullptr;
+static ID3D11ShaderResourceView* s_conSegSrv = nullptr;
+static ID3D11Buffer* s_conTileBuf = nullptr;
+static ID3D11ShaderResourceView* s_conTileSrv = nullptr;
+static ID3D11Buffer* s_conRefBuf = nullptr;
+static ID3D11ShaderResourceView* s_conRefSrv = nullptr;
+static const int kConRefMax = 24576;   // 引用表容量 (超出的段丢弃, 渐退化)
 // #2100 桶加密 256x128→512x256 (均0.07星/桶): 每像素 3x3 邻桶候选
 // 2.5→0.62 星 (-75% 循环+SB加载; 与微星桶加密 24dc2991 同法)。
 // 安全余量: 桶 0.703°(equirect az/el), 星晕 rMax=2.1σ≤1.64px, 窗高
@@ -645,35 +666,30 @@ static const float kStarAlign[3][3] = {
     { -0.099668f, -0.662341f, 0.742544f },
 };
 
-// ── #2762 命名亮星表 (悬停 toast): 21 颗一等星 + 北极星 + 北斗指极星,
-// J2000 赤道系 (与 kStars 同源 Yale BSC); 星名/星座名 = i18n 词条 key
-// (中文), 英文回退内置 — 语言包扩展加词条即生效 ──
-struct NamedStar { float raH, dec, mag; const char* zh, *en, *cZh, *cEn; };
+// ── #2793 88星座数据 (IAU 1928 体系, 面积序; 中英名+归属+连线;
+// 生成: temp/gen_star_hyg.py ← hygdata_v41.csv + 八十八星座.html。
+// 星表本体 kStars (Yale BSC 9069) 保持不动 — 仅补充元数据 ──
+struct ConDef { const char* zh, *en, *abbr; };
+static const ConDef kCons[] = {
+#include "sky_con_names.inc"
+};
+// 原星表逐星星座 idx (88星座序=上表; 255=无归属) — starBuf 伴生数据
+static const unsigned char kStarCon[] = {
+#include "sky_con_idx.inc"
+};
+// 命名亮星 (原表内星, mag<3.0; hover 即时信息; zh=i18n key, en=回退)
+struct NamedStar { float raH, dec, mag; const char* zh, *en; unsigned char con; };
 static const NamedStar kNamedStars[] = {
-    { 6.7525f, -16.7161f, -1.46f, "天狼星",   "Sirius",         "大犬座",   "Canis Major" },
-    { 6.3992f, -52.6957f, -0.74f, "老人星",   "Canopus",        "船底座",   "Carina" },
-    {14.2611f,  19.1825f, -0.05f, "大角星",   "Arcturus",       "牧夫座",   "Bootes" },
-    {14.6602f, -60.8339f, -0.01f, "南门二",   "Rigil Kentaurus","半人马座", "Centaurus" },
-    {18.6156f,  38.7837f,  0.03f, "织女星",   "Vega",           "天琴座",   "Lyra" },
-    { 5.2781f,  45.9980f,  0.08f, "五车二",   "Capella",        "御夫座",   "Auriga" },
-    { 5.2422f,  -8.2016f,  0.13f, "参宿七",   "Rigel",          "猎户座",   "Orion" },
-    { 7.6550f,   5.2250f,  0.34f, "南河三",   "Procyon",        "小犬座",   "Canis Minor" },
-    { 1.6286f, -57.2367f,  0.46f, "水委一",   "Achernar",       "波江座",   "Eridanus" },
-    { 5.9195f,   7.4070f,  0.50f, "参宿四",   "Betelgeuse",     "猎户座",   "Orion" },
-    {14.0636f, -60.3730f,  0.61f, "马腹一",   "Hadar",          "半人马座", "Centaurus" },
-    {19.8464f,   8.8683f,  0.76f, "牛郎星",   "Altair",         "天鹰座",   "Aquila" },
-    {12.4433f, -63.0992f,  0.76f, "十字架二", "Acrux",          "南十字座", "Crux" },
-    { 4.5986f,  16.5093f,  0.85f, "毕宿五",   "Aldebaran",      "金牛座",   "Taurus" },
-    {16.4901f, -26.4319f,  0.96f, "心宿二",   "Antares",        "天蝎座",   "Scorpius" },
-    {13.4200f, -11.1613f,  0.97f, "角宿一",   "Spica",          "室女座",   "Virgo" },
-    { 7.7553f,  28.0262f,  1.14f, "北河三",   "Pollux",         "双子座",   "Gemini" },
-    {22.9608f, -29.6222f,  1.16f, "北落师门", "Fomalhaut",      "南鱼座",   "Piscis Austrinus" },
-    {20.6906f,  45.2803f,  1.25f, "天津四",   "Deneb",          "天鹅座",   "Cygnus" },
-    {12.7953f, -59.6886f,  1.25f, "十字架三", "Mimosa",         "南十字座", "Crux" },
-    {10.1394f,  11.9672f,  1.35f, "轩辕十四", "Regulus",        "狮子座",   "Leo" },
-    { 2.5303f,  89.2641f,  1.97f, "北极星",   "Polaris",        "小熊座",   "Ursa Minor" },
-    {11.0622f,  61.7508f,  1.79f, "天枢",     "Dubhe",          "大熊座",   "Ursa Major" },
-    {12.9006f,  55.9598f,  1.77f, "玉衡",     "Alioth",         "大熊座",   "Ursa Major" },
+#include "sky_named_stars.inc"
+};
+// kStars idx → kNamedStars idx (0xFFFF=无) — hover 文本/无星座星英文名
+static const unsigned short kStarNamed[] = {
+#include "sky_named_map.inc"
+};
+// 星座连线 (骨架星 MST ≤12节点/星座, 边≤30°; 端点=kStars 索引)
+struct ConLine { unsigned char con; unsigned short a, b; };
+static const ConLine kConLines[] = {
+#include "sky_con_lines.inc"
 };
 // 行星名 (kPlanets 顺序: 金/火/木/土)
 static const char* kPlanetNamesZh[4] = { "金星", "火星", "木星", "土星" };
@@ -691,9 +707,43 @@ struct SkyHitSnap {
 };
 static SkyHitSnap s_hit;
 
+// #2793 悬停状态 (input_handler setAstroHover 每帧写入; frame CB / overlay 消费)
+static int s_astroHoverCon = 0;                 // 0=无, 1..88=星座idx+1 (行星=0)
+static bool s_astroHoverOn = false;
+static float s_astroHoverX = -1e9f, s_astroHoverY = -1e9f;   // 鼠标屏幕px
+static char s_astroHoverText[192] = {};         // 本地化名称文本
+// #2793 全星座显示模式 (Alt+C; env weather.constellationShowAll 可RPC控)
+static std::atomic<bool> s_showAllCons{false};
+
+// #2793 世界方向 → 星点显示亮度增量 (0..1; 与 ps_sky.hlsl 全链同式):
+// L=星点线性峰值; bg≈天空背景 (dayF 参数化拟合); 增量=tonemap(bg+L)-
+// tonemap(bg) = 星点实际可见贡献 (hover 门控/全显标签门控共用)
+static float astroRenderDisp(float amp, const float wd[3]) {
+    const weather::Params& p = weather::params();
+    float brightK = (std::min)(s_hit.starInt, 1.0f);
+    float night = 1.0f - s_hit.dayF;
+    float hExt = 0.22f + 0.78f * (std::max)(0.0f,
+                   1.0f - expf(-(std::max)(wd[1], 0.0f) * 3.2f));
+    float aExt = weather::astroVisibility(p.turbidity, wd[1]);
+    float L = 1.15f * amp * brightK * night * night * hExt * aExt;
+    float bg = 0.01f + 1.2f * powf(s_hit.dayF, 2.2f);
+    auto tone = [](float v) -> float {
+        float a = v * (2.51f * v + 0.03f) / (v * (2.43f * v + 0.59f) + 0.14f);
+        return powf((std::max)(a, 0.0f), 1.0f / 2.2f);
+    };
+    return tone(bg + L * p.exposure) - tone(bg);
+}
+// #2793 星等→HDR强度 amp (ps_sky.hlsl 同式; hitTest/overlay 共用)
+static float astroAmpOf(float mag) {
+    return (mag < 2.5f)
+        ? 18.0f * exp2f(-mag * 0.475f)
+        : 18.0f * exp2f(-2.5f * 0.475f) * exp2f(-(mag - 2.5f) * 1.176f);
+}
+
 // i18n 标准接口查询: 当前语言有词条→译文; 缺失→非中文语言回退英文
 // (风主令: 天体名只支持中英, 不支持的语言显示英文; 语言包扩展加词条即生效)
 static std::string astroNameText(const char* zhKey, const char* enFallback) {
+    if (!zhKey || !zhKey[0]) return enFallback;   // 无中文名(bayer星) → 英文
     I18n& i18n = I18n::instance();
     if (i18n.hasTranslation(zhKey)) return i18n.trs(zhKey);
     if (i18n.currentLanguageCode() == "zh_CN") return zhKey;   // 中文=key 本身
@@ -716,13 +766,27 @@ static bool skyDirToScreen(const float d[3], const SkyHitSnap& s,
     return true;
 }
 
+static void ensureStarBuf();
+
+// #2793 GPU starBuf 同源锚定方向快照 (kStars 索引序; ensureStarBuf 填充)
+static std::vector<float> s_starDirSnap;
+
 static void ensureStarBuf() {
     if (s_starSrv || !g_dx11.device) return;
     const int n = sizeof(kStars) / sizeof(kStars[0]);
-    struct SS { float d[3]; float mag, r, g, b; int cell; };
+    // #2793 星座标注表与星表本体严格等长 (生成器保证)
+    static_assert(sizeof(kStarCon) == sizeof(kStars) / sizeof(kStars[0]),
+                  "kStarCon must match kStars row count");
+    struct SS { float d[3]; float mag, r, g, b; int cell; unsigned char con; };
     std::vector<SS> stars(n);
+    // #2793 (风主令: 连线用"获取"星位置, 不重算): kStars 索引序锚定方向
+    // 快照 — GPU starBuf 同一份数据源; projStar/hitTest 直接消费, 与
+    // GPU 渲染位置分毫不差 (消除任何重算链分裂可能)
+    s_starDirSnap.clear();
+    s_starDirSnap.reserve((size_t)n * 3);
     for (int i = 0; i < n; i++) {
         const StarDef& s = kStars[i];
+        stars[i].con = kStarCon[i];
         float ra = s.raH * 3.14159265f / 12.0f;
         float dec = s.dec * 3.14159265f / 180.0f;
         float cd = cosf(dec);
@@ -732,6 +796,9 @@ static void ensureStarBuf() {
         stars[i].d[0] = kStarAlign[0][0] * ex + kStarAlign[0][1] * ey + kStarAlign[0][2] * ez;
         stars[i].d[1] = kStarAlign[1][0] * ex + kStarAlign[1][1] * ey + kStarAlign[1][2] * ez;
         stars[i].d[2] = kStarAlign[2][0] * ex + kStarAlign[2][1] * ey + kStarAlign[2][2] * ez;
+        s_starDirSnap.push_back(stars[i].d[0]);
+        s_starDirSnap.push_back(stars[i].d[1]);
+        s_starDirSnap.push_back(stars[i].d[2]);
         stars[i].mag = s.mag;
         stars[i].r = s.r; stars[i].g = s.g; stars[i].b = s.b;
         float az = atan2f(stars[i].d[0], stars[i].d[2]);
@@ -750,7 +817,8 @@ static void ensureStarBuf() {
         data.push_back(s.d[0]); data.push_back(s.d[1]);
         data.push_back(s.d[2]); data.push_back(s.mag);
         data.push_back(s.r);    data.push_back(s.g);
-        data.push_back(s.b);    data.push_back(0.0f);
+        data.push_back(s.b);    // #2793 w=星座idx+1 (0=无归属, 1..88)
+        data.push_back(s.con < 88 ? (float)(s.con + 1) : 0.0f);
         cellData[s.cell + 1]++;
     }
     for (int i = 0; i < kStarGX * kStarGY; i++)
@@ -780,6 +848,167 @@ static void ensureStarBuf() {
     sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     sv.Buffer.NumElements = (UINT)(data.size() / 4);
     g_dx11.device->CreateShaderResourceView(s_starBuf, &sv, &s_starSrv);
+    // #2793 星座连线 GPU 数据 (t14/t15/t16 动态缓冲) 见 fillConLineGPU —
+    // 每帧 CPU 投影填充 (风主令#13708: 500fps — 零逐像素全表扫描)
+}
+
+// #2793 (风主令: 获取星位置, 不重算): kStars 索引 → GPU starBuf 同源锚定方向
+// (ensureStarBuf 快照 s_starDirSnap; 未初始化返回 false)
+static bool starAnchoredDir(int idx, const float** d3) {
+    if (s_starDirSnap.empty() || idx < 0 ||
+        (size_t)idx * 3 + 2 >= s_starDirSnap.size())
+        return false;
+    *d3 = s_starDirSnap.data() + (size_t)idx * 3;
+    return true;
+}
+
+// ── #2793 星座连线 GPU 数据每帧填充 (#13708 性能令: 500fps —
+//    CPU 每帧投影一次 Rᵀ·sd→uv (与星点渲染/连线像素同式), 段表 + tile
+//    CSR 上传; 像素着色器只遍历本瓦片线段。lineCon: 0=关, 1..88=hover
+//    单星座, 999=全显 — 全显时 hover 不清连线 (#13708-5) ──
+static void fillConLineGPU(float lineCon, const float R[3][3],
+                           float dispW, float dispH) {
+    if (lineCon < 0.5f || !g_dx11.device || !g_dx11.context ||
+        s_starDirSnap.empty())
+        return;
+    const int nL = (int)(sizeof(kConLines) / sizeof(kConLines[0]));
+    const int nStar = (int)(sizeof(kStars) / sizeof(kStars[0]));
+    // 动态缓冲一次创建 (容量=全量上界)
+    if (!s_conSegSrv) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+        sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        auto mk = [&](ID3D11Buffer** buf, ID3D11ShaderResourceView** srv,
+                      UINT bytes, DXGI_FORMAT fmt) {
+            bd.ByteWidth = bytes;
+            if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, buf))) return;
+            sv.Format = fmt;
+            sv.Buffer.NumElements = bytes / (fmt == DXGI_FORMAT_R32_UINT ? 4u
+                                   : fmt == DXGI_FORMAT_R32G32_UINT ? 8u : 16u);
+            g_dx11.device->CreateShaderResourceView(*buf, &sv, srv);
+        };
+        mk(&s_conSegBuf, &s_conSegSrv,
+           (UINT)(nL * 2 * 16), DXGI_FORMAT_R32G32B32A32_FLOAT);
+        mk(&s_conTileBuf, &s_conTileSrv,
+           (UINT)((1 + 96 * 96) * 8), DXGI_FORMAT_R32G32_UINT);
+        mk(&s_conRefBuf, &s_conRefSrv,
+           (UINT)(kConRefMax * 4), DXGI_FORMAT_R32_UINT);
+        if (!s_conSegSrv || !s_conTileSrv || !s_conRefSrv) return;
+    }
+    // 端点投影 (wd=Rᵀ·sd → uv; fade=星等可见度×夜视, 同 shader 语义)
+    const float night2 = (1.0f - s_hit.dayF) * (1.0f - s_hit.dayF);
+    const float asp = dispW / (std::max)(dispH, 1e-4f);
+    const float fovH = 2.0f * atanf(tanf(s_hit.fovV * 0.5f) * (std::max)(asp, 1e-4f));
+    struct Seg { float ua, va, ub, vb, fade; };
+    static std::vector<Seg> segs;
+    segs.clear();
+    auto proj = [&](int si, float& u, float& v, float& fade) -> bool {
+        if (si < 0 || si >= nStar) return false;
+        const float* sd = nullptr;
+        if (!starAnchoredDir(si, &sd)) return false;
+        float wd[3];
+        for (int i = 0; i < 3; i++)
+            wd[i] = R[0][i] * sd[0] + R[1][i] * sd[1] + R[2][i] * sd[2];
+        u = 0.5f + atan2f(wd[0], wd[2]) / fovH;
+        v = s_hit.horizonV -
+            asinf((std::max)(-1.0f, (std::min)(1.0f, wd[1]))) / s_hit.fovV;
+        float hE = 0.22f + 0.78f * (std::max)(0.0f,
+                       1.0f - expf(-(std::max)(wd[1], 0.0f) * 3.2f));
+        fade = (std::max)(0.0f, (std::min)(1.0f,
+                   astroAmpOf(kStars[si].mag) * hE * night2 / 3.0f));
+        return true;
+    };
+    const int onlyCon = (lineCon > 88.5f) ? -1 : (int)(lineCon - 0.5f);
+    for (int i = 0; i < nL; i++) {
+        const ConLine& L = kConLines[i];
+        if (onlyCon >= 0 && (int)L.con != onlyCon) continue;
+        float ua, va, fa, ub, vb, fb;
+        if (!proj(L.a, ua, va, fa) || !proj(L.b, ub, vb, fb)) continue;
+        // 两端点都屏内才画 (#13708-4 横线根修: 两端在图外的段其[0,1]区间
+        // 横穿全图 = 贯穿横线; 旧 CPU 版同语义 — 风主认可观感基线)
+        if (ua < 0.0f || ua > 1.0f || va < 0.0f || va > 1.0f ||
+            ub < 0.0f || ub > 1.0f || vb < 0.0f || vb > 1.0f)
+            continue;
+        float fade = fa * fb;
+        // 0.05: 暗星(≈mag>4.5)连接段不画 — 星点本就不可见, 连线到"空白"
+        // 是观感噪声 (同时降段密度, 32px 细tile每tile均段更少)
+        if (fade < 0.05f) continue;
+        segs.push_back({ ua, va, ub, vb, fade });
+    }
+    // tile 网格: 32px 细格 (#13708-2 性能实测: 128px 粗格下密集星座tile
+    // 平均~37段/像素遍历 = 连线+2.2ms; 32px → 段散开~2段/tile ≈ +0.2ms)
+    const int gx = (std::max)(1, (std::min)(96, (int)(dispW / 32.0f)));
+    const int gy = (std::max)(1, (std::min)(96, (int)(dispH / 32.0f)));
+    const float padU = 3.0f / (std::max)(dispW, 1.0f);
+    const float padV = 3.0f / (std::max)(dispH, 1.0f);
+    static std::vector<uint32_t> cnt, start, refs;
+    cnt.assign((size_t)gx * gy, 0);
+    start.assign((size_t)gx * gy + 1, 0);
+    refs.clear();
+    struct Bin { int x0, x1, y0, y1; };
+    static std::vector<Bin> bins;
+    bins.clear();
+    int totalRefs = 0;
+    for (const Seg& s : segs) {
+        float mnx = (std::max)(0.0f, (std::min)(s.ua, s.ub) - padU);
+        float mxx = (std::min)(1.0f, (std::max)(s.ua, s.ub) + padU);
+        float mny = (std::max)(0.0f, (std::min)(s.va, s.vb) - padV);
+        float mxy = (std::min)(1.0f, (std::max)(s.va, s.vb) + padV);
+        if (mxx < mnx || mxy < mny) continue;
+        Bin b{ (int)floorf(mnx * gx), (int)floorf(mxx * gx),
+               (int)floorf(mny * gy), (int)floorf(mxy * gy) };
+        b.x0 = (std::max)(0, b.x0); b.x1 = (std::min)(gx - 1, b.x1);
+        b.y0 = (std::max)(0, b.y0); b.y1 = (std::min)(gy - 1, b.y1);
+        int nT = (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1);
+        if (totalRefs + nT > kConRefMax) continue;   // 容量保护: 超量段丢弃
+        totalRefs += nT;
+        bins.push_back(b);
+        for (int y = b.y0; y <= b.y1; y++)
+            for (int x = b.x0; x <= b.x1; x++) cnt[(size_t)y * gx + x]++;
+    }
+    for (int i = 0; i < gx * gy; i++)
+        start[(size_t)i + 1] = start[(size_t)i] + cnt[i];
+    static std::vector<uint32_t> cur;
+    cur.assign(start.begin(), start.end() - 1);
+    refs.resize((size_t)totalRefs);
+    for (size_t si = 0; si < segs.size(); si++) {
+        const Bin& b = bins[si];
+        for (int y = b.y0; y <= b.y1; y++)
+            for (int x = b.x0; x <= b.x1; x++)
+                refs[cur[(size_t)y * gx + x]++] = (uint32_t)si;
+    }
+    // 上传 (DISCARD; 未用尾部=陈旧数据, shader 只读 CSR 覆盖范围)
+    D3D11_MAPPED_SUBRESOURCE mr = {};
+    if (SUCCEEDED(g_dx11.context->Map(s_conSegBuf, 0, D3D11_MAP_WRITE_DISCARD,
+                                      0, &mr))) {
+        float* dst = (float*)mr.pData;
+        for (size_t i = 0; i < segs.size(); i++) {
+            float* d = dst + i * 8;
+            d[0] = segs[i].ua; d[1] = segs[i].va; d[2] = 0.0f; d[3] = 0.0f;
+            d[4] = segs[i].ub; d[5] = segs[i].vb; d[6] = segs[i].fade;
+            d[7] = 0.0f;
+        }
+        g_dx11.context->Unmap(s_conSegBuf, 0);
+    }
+    if (SUCCEEDED(g_dx11.context->Map(s_conTileBuf, 0, D3D11_MAP_WRITE_DISCARD,
+                                      0, &mr))) {
+        uint32_t* dst = (uint32_t*)mr.pData;
+        dst[0] = (uint32_t)gx; dst[1] = (uint32_t)gy;
+        for (int i = 0; i < gx * gy; i++) {
+            dst[2 + i * 2] = start[(size_t)i];
+            dst[3 + i * 2] = cnt[(size_t)i];
+        }
+        g_dx11.context->Unmap(s_conTileBuf, 0);
+    }
+    if (SUCCEEDED(g_dx11.context->Map(s_conRefBuf, 0, D3D11_MAP_WRITE_DISCARD,
+                                      0, &mr))) {
+        if (!refs.empty())
+            memcpy(mr.pData, refs.data(), refs.size() * sizeof(uint32_t));
+        g_dx11.context->Unmap(s_conRefBuf, 0);
+    }
 }
 
 bool ensureShaders() {
@@ -928,6 +1157,8 @@ static bool skyLoEnabled() {
 }
 
 // 主线程 (frame 内懒建/档切换重建): 中低档建半分 RT, High 销毁
+// (#13708-1 回滚风主令: 半分=星空严重模糊不可接受 — High+ 恒全分辨率;
+// 500fps 改走 ps_sky 成本定向优化路径)
 static void ensureSkyLoRT(int w, int h) {
     const int m = (int)aq::effectiveMode();
     const bool wantLo = (m == (int)aq::Mode::Low || m == (int)aq::Mode::Mid)
@@ -1081,12 +1312,13 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
     // t10=starCell 桶索引 (#风主十一轮)
     ID3D11ShaderResourceView* sv6_10[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv6_10);
-    ID3D11ShaderResourceView* srv[15] = {};   // (#2316) t13=均值归约直通, t14=太阳盘cache(令2)
-    for (int i = 0; i < nSrv && i < 15; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 15, srv);
+    // #2793: 15→17 槽 (t14/15/16=星座连线动态段表/tile CSR/引用表)
+    ID3D11ShaderResourceView* srv[17] = {};
+    for (int i = 0; i < nSrv && i < 17; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 17, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[15] = {};
-    g_dx11.context->PSSetShaderResources(0, 15, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[17] = {};
+    g_dx11.context->PSSetShaderResources(0, 17, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv6_10);   // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv6_10[i]) sv6_10[i]->Release();
 }
@@ -1151,6 +1383,9 @@ static ID3D11Buffer* s_cbTrail = nullptr;
 static double s_trailLastActiveT = -1e9;   // 最近有效滑条时刻 (排空窗基准)
 static double s_trailLastT = -1.0;         // 上次更新 pass 时刻 (decay dt)
 static bool s_trailOn = false;             // march 端生效标志 (含排空窗)
+// #13708-1 无云空闲判据用: 场内容能量镜像 (stamp 注入 + τ 衰减, CPU 计数
+// 免 GPU 回读) — 能量>ε = 场有可见内容; τ=8s 场衰减同源, 3τ 后残值≈5%
+static float s_trailEnergy = 0.0f;
 static float s_trailBrushK = 1.0f;         // #2663二十二轮 |滑条| 0-1 (march 竖窗缩放)
 // 鼠标轨迹段状态 (图片 UV 域; 段稠密化沿轨迹插值 stamp)
 static bool s_mTrailValid = false;
@@ -1447,10 +1682,12 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     if (want) s_trailLastActiveT = now;
     const bool draining = now - s_trailLastActiveT < kTrailDrainS;
     s_trailOn = want || (draining && s_trail[0].tex != nullptr);
+    if (!s_trailOn) s_trailEnergy = 0.0f;   // 排空窗结束=场已归零 (防冻结)
     if (!s_trailOn || !s_psTrail || !s_psTrailRad || !ensureTrailRT()) return;
     double dt = (s_trailLastT > 0.0) ? now - s_trailLastT : 0.016;
     if (dt <= 0.0 || dt > 0.25) dt = 0.016;
     s_trailLastT = now;
+    s_trailEnergy *= expf(-(float)dt / 8.0f);   // #13708-1 τ=8s 场衰减同源
 
     // ── 种子线 stamps (鼠标轨迹段稠密化; 沉积按划过距离计 → 速度/帧率无关) ──
     CBTrailT cbT = {};
@@ -1479,7 +1716,11 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             haveMouse = true;
         }
         ReleaseSRWLockExclusive(&s_ovLock);
-        if (!haveMouse) haveMouse = mouseScreenToDxPx(mx, my);
+        // #13708-1 后台窗口不画云: 真实鼠标是全局坐标, 路过后台实例图片区
+        // = 误 stamp (场能量持续注入 → dome march 永不停 = 500fps 杀手);
+        // 诊断 overlay 注入不受影响 (haveMouse 已 true)
+        if (!haveMouse && !g_fccKeyboardFocusLost)
+            haveMouse = mouseScreenToDxPx(mx, my);
         if (haveMouse) {
             float iu, iv;
             bool onImg = ovUv ? (oiu >= 0.0f && oiu <= 1.0f && oiv >= 0.0f && oiv <= 1.0f)
@@ -1585,6 +1826,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     s_trailInjN = 0;
     ReleaseSRWLockExclusive(&s_trailInjLock);
     s_lastStampN = nMouse;   // #2730 验收取证: 本帧实际沉积 stamp 数
+    s_trailEnergy += (float)nMouse;   // #13708-1 场能量注入 (每 stamp 等权)
 
     // 带半径目标缓存: 无 stamp 帧沿用上一值 (排空窗内同宽渐渐消退)
     float growL = frameL > 0.0f ? frameL : s_trailGrowL;
@@ -1737,58 +1979,125 @@ int skyBodyHitTest(float mx, float my, float* diskPxOut) {
     return 0;
 }
 
-// #2762 星/行星命中 (悬停 toast 消费): 鼠标 DX px → true + textOut=
-// 本地化 "星名 · 星座" (行星无星座); 命中半径按星等放大 (亮星易点)
-bool skyAstroHitTest(float mx, float my, std::string& textOut) {
+// #2793 星/行星命中 (即时 hover 信息消费): 鼠标 DX px → true + textOut=
+// 本地化 "星名 · 星座" (行星无星座), conOut=星座idx+1 (行星=0);
+// 激活半径 = max(3px, 2.1·σpx+1) (渲染光晕边界外扩, 下限 3px — 风主令);
+// 仅实际渲染亮度 >20% 时命中 (与 ps_sky.hlsl 全链同式复刻):
+//   L = 1.15(core峰)·amp(mag)·min(starInt,1)·(1-dayF)²·horizExt·astroExt
+//   disp = pow(ACES(L·exposure), 1/2.2) > 0.2 — 白天/暮光/浊雾中星不可见
+//   时 hover 自然失活 (云遮蔽 occ 属逐像素局部量, CPU 不复刻)
+bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     if (!s_hit.valid || s_hit.starInt <= 0.05f) return false;
-    bool night = s_hit.dayF < 0.5f;
+    // 点尺寸σpx (ps_sky.hlsl 行222-224 同式); #13708-3 随显示尺寸同缩
+    // (shader ×max(0.4, dh/512), 小图点径缩小; hitR 3px 下限保底不变);
+    // #13708-1 星空强度→大小线性 (2.0=基准, 0=25%, 与shader同式)
+    const float sigScale = (std::max)(0.4f, s_hit.xf.dh / 512.0f)
+                         * (0.25f + 0.375f * s_hit.starInt);
+    auto sigPxOf = [sigScale](float mag) -> float {
+        float s = (mag < 2.5f)
+            ? 1.30f + (0.95f - 1.30f) * (std::max)(0.0f, (std::min)(1.0f, (mag + 1.5f) / 4.0f))
+            : 0.95f + (0.55f - 0.95f) * (std::max)(0.0f, (std::min)(1.0f, (mag - 2.5f) / 3.5f));
+        return s * sigScale;
+    };
     float bestD2 = 1e18f;
-    const NamedStar* best = nullptr;
-    if (night) {   // 恒星仅夜晚可辨 (白天被天光淹没)
-        for (const NamedStar& ns : kNamedStars) {
-            float ra = ns.raH * 3.14159265f / 12.0f;
-            float dec = ns.dec * 3.14159265f / 180.0f;
-            float cd = cosf(dec);
-            float eq[3] = { cd * cosf(ra), cd * sinf(ra), sinf(dec) };
-            // 锚定 (kStarAlign·e) → 世界 (R·) — 与 GPU starBuf 查找同链
-            float ax[3], wd[3];
-            for (int i = 0; i < 3; i++)
-                ax[i] = kStarAlign[i][0] * eq[0] + kStarAlign[i][1] * eq[1] +
-                        kStarAlign[i][2] * eq[2];
-            for (int i = 0; i < 3; i++)
-                wd[i] = s_hit.rot[i][0] * ax[0] + s_hit.rot[i][1] * ax[1] +
-                        s_hit.rot[i][2] * ax[2];
-            float px, py;
-            if (!skyDirToScreen(wd, s_hit, px, py)) continue;
-            float hitR = ns.mag < 0.0f ? 20.0f : (ns.mag < 1.0f ? 16.0f : 12.0f);
-            float dx = mx - px, dy = my - py;
-            float d2 = dx * dx + dy * dy;
-            if (d2 < hitR * hitR && d2 < bestD2) { bestD2 = d2; best = &ns; }
-        }
+    int bestStar = -1;             // kStars 索引 (命中星)
+    // #2793 (风主令) hover 覆盖全部星表恒星 (非仅 140 颗命名星 — 暗星
+    // 触发率过低); 无星座(con=255)且无英文名的星不响应; 命名星显示
+    // "星名·星座", 暗星显示"星座名", 无星座命名星显示英文名。
+    // 9069×(锚定+旋转+投影)≈0.1ms 可忽略
+    const int kStarN = (int)(sizeof(kStars) / sizeof(kStars[0]));
+    static_assert(sizeof(kStarNamed) / sizeof(kStarNamed[0]) ==
+                      sizeof(kStars) / sizeof(kStars[0]),
+                  "kStarNamed must match kStars");
+    for (int i = 0; i < kStarN; i++) {
+        const unsigned char con = kStarCon[i];
+        const unsigned short nm = kStarNamed[i];
+        if (con >= 88 && nm == 0xFFFF) continue;   // 无星座无名 → 不响应
+        const StarDef& ns = kStars[i];
+        // #2793 (风主令): 获取 GPU 同源锚定方向 — 不重算
+        const float* sd = nullptr;
+        if (!starAnchoredDir(i, &sd)) continue;
+        float ax[3] = { sd[0], sd[1], sd[2] };
+        float wd[3];
+        for (int j = 0; j < 3; j++)     // #2793 wd=Rᵀ·sd — 与 GPU 星点渲染
+            wd[j] = s_hit.rot[0][j] * ax[0] + s_hit.rot[1][j] * ax[1] +   // 位置同式 (rq=R·rd=sd
+                    s_hit.rot[2][j] * ax[2];                             // 之逆; 旧 R·sd=分裂根因)
+        if (astroRenderDisp(astroAmpOf(ns.mag), wd) < 0.2f) continue;
+        float px, py;
+        if (!skyDirToScreen(wd, s_hit, px, py)) continue;
+        // 天空 mask 内才可 hover (mask 外星空未渲染; 9069×containsUV
+        // 位图查表 O(1), 开销可忽略)
+        float asp = s_hit.xf.dw / (std::max)(s_hit.xf.dh, 1e-4f);
+        float fovH_ = 2.0f * atanf(tanf(s_hit.fovV * 0.5f) * (std::max)(asp, 1e-4f));
+        float uu = 0.5f + atan2f(wd[0], wd[2]) / fovH_;
+        float vv = s_hit.horizonV -
+                   asinf((std::max)(-1.0f, (std::min)(1.0f, wd[1]))) / s_hit.fovV;
+        if (!fxcurvemask::containsUV(fxcurvemask::Slot::Sky, uu, vv)) continue;
+        float hitR = (std::max)(3.0f, 2.1f * sigPxOf(ns.mag) + 1.0f);
+        float dx = mx - px, dy = my - py;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < hitR * hitR && d2 < bestD2) { bestD2 = d2; bestStar = i; }
     }
     int bestPlanet = -1;
-    for (int i = 0; i < 4; i++) {   // 行星 (夜间)
-        if (!night) break;
+    for (int i = 0; i < 4; i++) {   // 行星: σ=1.05px (ps_sky.hlsl 同步)
+        if (astroRenderDisp(1.75f * kPlanets[i].amp, s_hit.planetDir[i]) < 0.2f)
+            continue;
+        const float* pd = s_hit.planetDir[i];
+        float asp = s_hit.xf.dw / (std::max)(s_hit.xf.dh, 1e-4f);
+        float fovH_ = 2.0f * atanf(tanf(s_hit.fovV * 0.5f) * (std::max)(asp, 1e-4f));
+        float uu = 0.5f + atan2f(pd[0], pd[2]) / fovH_;
+        float vv = s_hit.horizonV -
+                   asinf((std::max)(-1.0f, (std::min)(1.0f, pd[1]))) / s_hit.fovV;
+        if (!fxcurvemask::containsUV(fxcurvemask::Slot::Sky, uu, vv)) continue;
         float px, py;
         if (!skyDirToScreen(s_hit.planetDir[i], s_hit, px, py)) continue;
         float dx = mx - px, dy = my - py;
         float d2 = dx * dx + dy * dy;
-        if (d2 < 18.0f * 18.0f && d2 < bestD2) {
-            bestD2 = d2; bestPlanet = i; best = nullptr;
+        float hitR = (std::max)(3.0f, 2.1f * 1.4f * sigScale + 1.0f);
+        if (d2 < hitR * hitR && d2 < bestD2) {
+            bestD2 = d2; bestPlanet = i; bestStar = -1;
         }
     }
     if (bestPlanet >= 0) {
         textOut = astroNameText(kPlanetNamesZh[bestPlanet],
                                 kPlanetNamesEn[bestPlanet]);
+        if (conOut) *conOut = 0;                 // 行星无星座
         return true;
     }
-    if (best) {
-        textOut = astroNameText(best->zh, best->en) + " · " +
-                  astroNameText(best->cZh, best->cEn);
+    if (bestStar >= 0) {
+        const unsigned char con = kStarCon[bestStar];
+        const unsigned short nm = kStarNamed[bestStar];
+        if (con < 88) {
+            std::string conName = astroNameText(kCons[con].zh, kCons[con].en);
+            // #13708-2 (风主令): 星座名在前, 恒星名在后
+            textOut = (nm != 0xFFFF)
+                ? conName + " · " +
+                  astroNameText(kNamedStars[nm].zh, kNamedStars[nm].en)
+                : conName;
+            if (conOut) *conOut = (int)con + 1;
+        } else {
+            // #2793 (风主令) 无星座命名星: 显示英文名
+            textOut = astroNameText(kNamedStars[nm].zh, kNamedStars[nm].en);
+            if (conOut) *conOut = 0;
+        }
         return true;
     }
     return false;
 }
+
+// #2793 悬停状态注入 (input_handler 每帧; 主线程)
+void setAstroHover(int conIdx1, const char* text, float mx, float my) {
+    s_astroHoverCon = (conIdx1 >= 1 && conIdx1 <= 88) ? conIdx1 : 0;
+    s_astroHoverOn = s_astroHoverCon >= 0 && text != nullptr && text[0] != '\0';
+    s_astroHoverX = mx;
+    s_astroHoverY = my;
+    if (text) {
+        strncpy_s(s_astroHoverText, sizeof(s_astroHoverText) - 1, text, _TRUNCATE);
+    } else {
+        s_astroHoverText[0] = '\0';
+    }
+}
+
 
 // #2663 3D轨迹注入公开实现 (dx11sky 直属; ring 静态量在上方匿名段内,
 // 同 TU 可见)。任意线程安全; ring(16) 满丢弃。
@@ -1860,6 +2169,162 @@ void drawTrailDebugOverlay() {
             dl->AddCircle(ImVec2(q.x, q.y), q.r,
                           IM_COL32(255, 215, 0, 200), 40, 2.0f);
     }
+}
+
+// #2793 全星座显示模式开关 (Alt+C action / env RPC 写; 主线程)
+void setConstellShowAll(bool on) {
+    s_showAllCons.store(on, std::memory_order_relaxed);
+}
+bool getConstellShowAll() {
+    return s_showAllCons.load(std::memory_order_relaxed);
+}
+
+// ── #2793 悬停星座交互显示 (renderer 渲染段每帧调用, ImGui 前景层) ──
+//   #2793 连线纯 GPU (风主令: ps_sky.hlsl conLineBuf t14/t15, 端点=starBuf
+//   同源锚定方向 ×Rᵀ — 与星点渲染同一坐标系分毫不差);
+//   本函数仅文字 UI: 鼠标旁即时名称 (黑底圆角+描边金字, 同 toast 样式);
+//   全显 (Alt+C): 星座名称标签 (锚=连线节点最亮星)+行星名。
+void drawAstroOverlay() {
+    // env 惰性注册 (RPC/lua 可控: weather.constellationShowAll)
+    static bool s_envDone = false;
+    if (!s_envDone) {
+        s_envDone = true;
+        Env::instance().registerBool(
+            "weather.constellationShowAll",
+            [] { return s_showAllCons.load(std::memory_order_relaxed); },
+            [](bool v) { s_showAllCons.store(v, std::memory_order_relaxed); },
+            "#2793 全星座显示 (Alt+C): 所有星座连线+名称+星座星加倍+行星名");
+    }
+    const bool showAll = s_showAllCons.load(std::memory_order_relaxed);
+    if (!s_astroHoverOn && !showAll) return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const int N = (int)(sizeof(kStars) / sizeof(kStars[0]));
+    // kStars 索引 → 屏幕 (锚定→世界→投影; 与 GPU 星点渲染同链)。
+    // #2793 Rᵀ 根修: GPU 星点渲染位置 rq=R·rd=sd → rd=Rᵀ·sd; 旧 R·sd
+    // 落入行星系 = 连线/hover 与星点分裂根源 (风主令#13706)。
+    // outWd=世界方向; gate=true 时要求: ①星点实际渲染亮度>20%
+    // ②图片UV 在天空 mask 内 (fxcurvemask CPU 查询) — mask 外区域
+    // (图片下部非天空区) 星空根本没渲染, 标签不得出现 (风主令:
+    // 全显标签画到建筑区 = 混乱根修)
+    auto projStar = [&](int si, ImVec2& out, float* outWd = nullptr,
+                        bool gate = false) -> bool {
+        if (si < 0 || si >= N) return false;
+        const StarDef& s = kStars[si];
+        // #2793 (风主令): 获取 GPU 同源锚定方向 — 不重算 (kStarAlign·eq)
+        const float* sd = nullptr;
+        if (!starAnchoredDir(si, &sd)) return false;
+        float ax[3] = { sd[0], sd[1], sd[2] }, wd[3];
+        for (int i = 0; i < 3; i++)     // wd = Rᵀ·sd (与星点同式)
+            wd[i] = s_hit.rot[0][i] * ax[0] + s_hit.rot[1][i] * ax[1] +
+                    s_hit.rot[2][i] * ax[2];
+        if (outWd) memcpy(outWd, wd, sizeof(float) * 3);
+        // 图片UV (与 skyDirToScreen 同式; mask CPU 查询)
+        float asp = s_hit.xf.dw / (std::max)(s_hit.xf.dh, 1e-4f);
+        float fovH_ = 2.0f * atanf(tanf(s_hit.fovV * 0.5f) * (std::max)(asp, 1e-4f));
+        float uu = 0.5f + atan2f(wd[0], wd[2]) / fovH_;
+        float vv = s_hit.horizonV - asinf((std::max)(-1.0f, (std::min)(1.0f, wd[1]))) /
+                   s_hit.fovV;
+        if (uu < 0.0f || uu > 1.0f || vv < 0.0f || vv > 1.0f) return false;
+        if (gate && !fxcurvemask::containsUV(fxcurvemask::Slot::Sky, uu, vv))
+            return false;   // 天空 mask 外 → 星空未渲染区
+        if (gate && astroRenderDisp(astroAmpOf(s.mag), wd) < 0.2f)
+            return false;   // 星点不可见 (白天/浊雾)
+        float px, py;
+        if (!skyDirToScreen(wd, s_hit, px, py)) return false;
+        out = ImVec2(px, py);
+        return true;
+    };
+    // 全显模式名称标签 (连线/星点σ×2 均已 GPU: ps_sky.hlsl conLineBuf
+    // + hoverCon; 本函数仅文字 UI — 鼠标旁即时名称/全显星座名+行星名)
+    if (s_hit.valid && showAll) {
+        // 每星座连线节点最亮星 = 名称标签锚 (惰性算一次)
+        static int s_anchor[88] = {};
+        static bool s_anchorDone = false;
+        if (!s_anchorDone) {
+            s_anchorDone = true;
+            float aMag[88];
+            for (int i = 0; i < 88; i++) { s_anchor[i] = -1; aMag[i] = 1e9f; }
+            for (const ConLine& L : kConLines) {
+                if (L.a < N && kStars[L.a].mag < aMag[L.con]) {
+                    aMag[L.con] = kStars[L.a].mag;
+                    s_anchor[L.con] = L.a;
+                }
+                if (L.b < N && kStars[L.b].mag < aMag[L.con]) {
+                    aMag[L.con] = kStars[L.b].mag;
+                    s_anchor[L.con] = L.b;
+                }
+            }
+        }
+        // 全显模式: 星座名称标签 (锚星上方, 0.85× 字号) + 行星名
+        {
+            ImFont* font = ImGui::GetFont();
+            const float fontSize = ImGui::GetFontSize() * 0.85f;   // 1.92 API
+            for (int i = 0; i < 88; i++) {
+                if (s_anchor[i] < 0) continue;
+                ImVec2 p;
+                if (!projStar(s_anchor[i], p, nullptr, true)) continue;
+                std::string txt = astroNameText(kCons[i].zh, kCons[i].en);
+                ImVec2 ts = ImGui::CalcTextSize(txt.c_str());
+                ImVec2 tp(p.x - ts.x * 0.425f, p.y - ts.y * 0.85f - 4.0f);
+                for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = -1; dy <= 1; dy++) {
+                        if (dx == 0 && dy == 0) continue;
+                        dl->AddText(font, fontSize,
+                                    ImVec2(tp.x + (float)dx, tp.y + (float)dy),
+                                    IM_COL32(0, 0, 0, 190), txt.c_str());
+                    }
+                dl->AddText(font, fontSize, tp, IM_COL32(190, 220, 255, 230), txt.c_str());
+            }
+            for (int i = 0; i < 4; i++) {   // 行星名标签 (行星盘上方)
+                if (astroRenderDisp(1.75f * kPlanets[i].amp,
+                                    s_hit.planetDir[i]) < 0.2f)
+                    continue;   // 行星不可见不画
+                const float* pd = s_hit.planetDir[i];
+                float asp = s_hit.xf.dw / (std::max)(s_hit.xf.dh, 1e-4f);
+                float fovH_ = 2.0f * atanf(tanf(s_hit.fovV * 0.5f) *
+                                           (std::max)(asp, 1e-4f));
+                float uu = 0.5f + atan2f(pd[0], pd[2]) / fovH_;
+                float vv = s_hit.horizonV -
+                           asinf((std::max)(-1.0f, (std::min)(1.0f, pd[1]))) /
+                           s_hit.fovV;
+                if (!fxcurvemask::containsUV(fxcurvemask::Slot::Sky, uu, vv))
+                    continue;   // 天空 mask 外
+                float px, py;
+                if (!skyDirToScreen(s_hit.planetDir[i], s_hit, px, py)) continue;
+                std::string txt = astroNameText(kPlanetNamesZh[i],
+                                                kPlanetNamesEn[i]);
+                ImVec2 ts = ImGui::CalcTextSize(txt.c_str());
+                ImVec2 tp(px - ts.x * 0.5f, py - ts.y - 6.0f);
+                for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = -1; dy <= 1; dy++) {
+                        if (dx == 0 && dy == 0) continue;
+                        dl->AddText(ImVec2(tp.x + (float)dx, tp.y + (float)dy),
+                                    IM_COL32(0, 0, 0, 190), txt.c_str());
+                    }
+                dl->AddText(tp, IM_COL32(255, 230, 160, 235), txt.c_str());
+            }
+        }
+    }
+    // hover 名称标签 (鼠标右下偏移; 越界自动翻转到左上)
+    if (!s_astroHoverOn || s_astroHoverText[0] == '\0') return;
+    const ImVec2 tp0 = ImGui::CalcTextSize(s_astroHoverText);
+    ImVec2 disp = ImGui::GetIO().DisplaySize;
+    float pad = 8.0f;
+    ImVec2 tp(s_astroHoverX + 16.0f, s_astroHoverY + 18.0f);
+    if (tp.x + tp0.x + pad * 2 > disp.x) tp.x = s_astroHoverX - 16.0f - tp0.x - pad * 2;
+    if (tp.y + tp0.y + pad * 2 > disp.y) tp.y = s_astroHoverY - 18.0f - tp0.y - pad * 2;
+    dl->AddRectFilled(tp, ImVec2(tp.x + tp0.x + pad * 2, tp.y + tp0.y + pad * 2),
+                      IM_COL32(0, 0, 0, 200), 8.0f);
+    dl->AddRect(tp, ImVec2(tp.x + tp0.x + pad * 2, tp.y + tp0.y + pad * 2),
+                IM_COL32(128, 128, 128, 220), 8.0f, 0, 1.0f);
+    ImVec2 textPos(tp.x + pad, tp.y + pad);
+    for (int dx = -1; dx <= 1; dx++)
+        for (int dy = -1; dy <= 1; dy++) {
+            if (dx == 0 && dy == 0) continue;
+            dl->AddText(ImVec2(textPos.x + (float)dx, textPos.y + (float)dy),
+                        IM_COL32(0, 0, 0, 220), s_astroHoverText);
+        }
+    dl->AddText(textPos, IM_COL32(255, 215, 0, 255), s_astroHoverText);
 }
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
@@ -2299,6 +2764,27 @@ void frame() {
                 s_snap.turbidity = p.turbidity;
                 s_snap.horizonV = st.horizonV;
             }
+            // #13708-1 500fps: 无云空闲锁定 — coverage≈0 且笔迹场未激活时,
+            // 当前快照周期写完一轮全空 dome 后停止 march (worley 采样照走
+            // = 空转 ~2ms/帧, 风主 sky.png 场景实测 = 250fps 主瓶颈)。
+            // 锁定后光照漂移追赶一并屏蔽 (dome 全空, 光照无消费者); 任一
+            // 恢复 (coverage>0/笔迹激活) 解锁, 参数突变检测 (下方, coverage
+            // 在列) 自动全速追赶。锁定时 blocksPerFrame=0 → 零 dispatch。
+            static bool s_cloudIdle = false;        // 无云空闲锁定
+            static bool s_cycleSwapped = false;     // 本帧刚完成快照轮换
+            // trail 场活跃 = 有可见内容 (能量镜像: stamp 注入/τ8s 衰减,
+            // ε=0.01≈单划 1%) — 鼠标划过图片画云后 ~25s 内 march 正当跑
+            // (云带可见衰减中), 残值消失即停 (时间戳猜测的精确化)
+            const bool cloudEmptyNow =
+                p.cloudCoverage <= 0.001f && s_trailEnergy <= 0.01f;
+            if (cloudEmptyNow) {
+                // 完成一轮轮换 = show 纹理已是全空快照 → 锁定
+                if (!s_cloudIdle && s_cycleSwapped && s_domeShow >= 0)
+                    s_cloudIdle = true;
+            } else {
+                s_cloudIdle = false;
+            }
+            s_cycleSwapped = false;   // 逐帧信号 (轮换处置位)
             // #2100 tod 不在参数触发列表: autoCycle 连续推进 tod, 任何阈值都会
             // 周期性触发全刷 → 周期中途重冻结 s_snap (同周期前后块不同太阳 =
             // 块接缝跳变) / 精确比较则永不轮换 (拉丝+不随昼夜)。太阳变化一律
@@ -2387,7 +2873,10 @@ void frame() {
             // 过度更新; 0.4s 周期太阳滞后=cycleSpeed×0.4s (w3 实测 0.6°),
             // crossfade 掩盖无感。突变追赶(8块全速)与低档减半语义保留。
             int blocksPerFrame;
-            if (s_domeFull) {
+            if (s_cloudIdle) {
+                // #13708-1 500fps: 无云空闲 — 零 march 零轮换 (dome 已全空)
+                blocksPerFrame = 0;
+            } else if (s_domeFull) {
                 blocksPerFrame = 8;
                 s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
                 s_cycleStartT = -1.0;   // #2589 稳态周期基准重置(下窗重建)
@@ -2452,6 +2941,7 @@ void frame() {
                     }
                     s_domeReady = true;
                     s_snapIdx++;
+                    s_cycleSwapped = true;   // #13708-1 无云空闲锁定信号
                     // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)
                     s_prevT = s_showT;
                     s_showT = s_snap.t;
@@ -2648,60 +3138,11 @@ void frame() {
     //    现: θ=tod 的连续函数 (autoCycle/手动拨杆均连续, 120s/天=3°/s 平滑
     //    旋转, 无重定位路径 = 跳变不可能)
     {
-        const float lat = 35.0f * 3.14159265f / 180.0f;
-        const float sL = sinf(lat), cL = cosf(lat);
-        const float M0[3][3] = { { 1, 0, 0 },
-                                 { 0, cL, sL },
-                                 { 0, sL, -cL } };
-        const float wx = 0.0f, wy = sL, wz = -cL;      // 世界天轴(北天极)
-        // #9656十四轮b: 天球整体RA相位偏移 — 赤道系银河(随天球转=正确)在
-        // 北向相机(35°N)夜间基本不入画(几何复算: 带只在凌晨3-5.5时边缘擦过
-        // = 风主"银河明暗层次"无从judge的可见性根因)。虚拟天球本为虚构
-        // (纬度35°风格化), 星表+银河+行星整体偏移Δ — 相对关系(星座/银河/
-        // 银心) 不变, 仅初始朝向不同。
-        // 不变, 仅初始朝向不同。Δ=0.5h: 实测标定 (调试相位迭代6.5h+基线18h
-        // ≡0.5h) — tod=24 银河带落在天空 mask 区中左, 银心亮核入画
-        // #2100风主五轮: 天球角速度×0.3 + 每日重置 — θ = tod 的 24h 周期
-        // 连续函数 (wrapDiff = ±12h 最短差): 每天同时刻天球同朝向, 24 点
-        // 银河位置恒定不变 (累积器方案每天偏移 108° 不满足); 夜间随 tod
-        // 慢转 ×0.3, 正午(星空不可见) wrapDiff ±12h 边界跳变 108° = 等效
-        // "白天重置回锚定", 观感零影响。手动拨杆: 连续函数无重定位瞬跳。
-        // (#2367) 取 State::timeOfDay 生效时刻: autoCycle 推进的是运行钟而非
-        // params().timeOfDay(用户手设), 此处须与太阳/月亮派生同源同钟
-        float dtod = st.timeOfDay - 23.5f;
-        if (dtod > 12.0f) dtod -= 24.0f;
-        if (dtod < -12.0f) dtod += 24.0f;
-        const float theta = -2.0f * 3.14159265f
-                          - 0.3f * 2.0f * 3.14159265f / 24.0f * dtod;
-        const float c = cosf(theta), s = sinf(theta), t = 1.0f - c;
-        const float A[3][3] = {
-            { c + wx * wx * t,      wx * wy * t - wz * s, wx * wz * t + wy * s },
-            { wy * wx * t + wz * s, c + wy * wy * t,      wy * wz * t - wx * s },
-            { wz * wx * t - wy * s, wz * wy * t + wx * s, c + wz * wz * t      },
-        };
+        // #2793 R 构造迁 weather::celestialRotMatrix (星场/行星/月亮/星座
+        // 连线共球同源唯一实现 — 双份实现漂移即两坐标系分裂根源, 历史轮次
+        // 推导注释随迁 weather_system.cpp)
         float R[3][3];
-        for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-                R[i][j] = A[i][0] * M0[0][j] + A[i][1] * M0[1][j] + A[i][2] * M0[2][j];
-        // #2762 星空整体转动 (夜晚右键拖动, params starYaw/starPitch): 世界系
-        // 左乘 Ru=RotX(pitch)·RotY(yaw) — 恒星/星座/银河采样域整体偏转
-        // (行星/月亮=独立运动体系不随转, 同 #9656七轮语义)。
-        if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
-            const float cy = cosf(p.starYaw * 3.14159265f / 180.0f);
-            const float sy = sinf(p.starYaw * 3.14159265f / 180.0f);
-            const float cp = cosf(p.starPitch * 3.14159265f / 180.0f);
-            const float sp = sinf(p.starPitch * 3.14159265f / 180.0f);
-            const float Ru[3][3] = {   // RotX(p)·RotY(y): 先绕Y(方位)再绕X(俯仰)
-                { cy, 0.0f, sy },
-                { sp * sy, cp, -sp * cy },
-                { -cp * sy, sp, cp * cy },
-            };
-            float RuR[3][3];
-            for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++)
-                    RuR[i][j] = Ru[i][0] * R[0][j] + Ru[i][1] * R[1][j] + Ru[i][2] * R[2][j];
-            memcpy(R, RuR, sizeof(R));
-        }
+        weather::celestialRotMatrix(st.timeOfDay, R);
         memcpy(cb.rotR0, R[0], sizeof(float) * 3);
         memcpy(cb.rotR1, R[1], sizeof(float) * 3);
         memcpy(cb.rotR2, R[2], sizeof(float) * 3);
@@ -2718,6 +3159,9 @@ void frame() {
             gDays = (float)(st.timeSec / 86400.0);   // 实时: 1天=86400秒
         float* dst[4] = { cb.planet0, cb.planet1, cb.planet2, cb.planet3 };
         for (int i = 0; i < 4; i++) {
+            // #13708-2b: λ 随游戏天**递减** — 恢复 #2100 标定 (风主实测
+            // 0.36.24 递增方向反了; 上轮 Rᵀ 翻转推导有误, 观感基准=与日月
+            // 西移同向, 递减才正确)
             float lam = (kPlanets[i].lon0 - 360.0f * gDays / kPlanets[i].periodDays)
                         * 3.14159265f / 180.0f;
             // #2100六轮 轨道倾角: β=sin(λ-node)·inc → 黄道坐标(λ,β)直角化
@@ -2737,13 +3181,13 @@ void frame() {
             float ey = kPlanetAlign[1][0] * tx + kPlanetAlign[1][1] * ty + kPlanetAlign[1][2] * tz;
             float ez = kPlanetAlign[2][0] * tx + kPlanetAlign[2][1] * ty + kPlanetAlign[2][2] * tz;
             // #9656七轮: 行星原"脱离天球旋转(不乘 A)" = 独立公转体系;
-            // #2762 (风主令: 右键转天球月亮行星没有转): 行星改为**挂在天球
-            // 上随转** — 乘完整 R(=Ru·A·M0, 含用户 starYaw/starPitch 偏转):
-            // 拖动天球时恒星/银河/行星同转 (公转相位 gDays 独立保留,
-            // M0 基变换语义不变 — R 已含 M0)
-            dst[i][0] = R[0][0] * ex + R[0][1] * ey + R[0][2] * ez;
-            dst[i][1] = R[1][0] * ex + R[1][1] * ey + R[1][2] * ez;
-            dst[i][2] = R[2][0] * ex + R[2][1] * ey + R[2][2] * ez;
+            // #2762 (风主令: 右键转天球月亮行星没有转): 行星挂天球随转;
+            // #2793 挂球方向根修 (风主令#13706 两坐标系): 旧 R·p 与星场
+            // (恒星世界方向=Rᵀ·sd, rq=R·rd 之逆) 互逆 → 拖动时行星与星场
+            // 反向旋转。改 Rᵀ·p — 与恒星同球同转 (公转相位 gDays 独立保留)
+            dst[i][0] = R[0][0] * ex + R[1][0] * ey + R[2][0] * ez;
+            dst[i][1] = R[0][1] * ex + R[1][1] * ey + R[2][1] * ez;
+            dst[i][2] = R[0][2] * ex + R[1][2] * ey + R[2][2] * ez;
             dst[i][3] = kPlanets[i].amp;
         }
         // #2762 天体交互帧快照 (命中测试: 滚轮缩放盘径/悬停星名 toast)
@@ -2794,6 +3238,19 @@ void frame() {
     cb.cloudGateY = (std::max)(0.0015f, (std::min)(0.02f, p.cloudAltitude / 40000.0f));
     cb.ageShow = (float)std::max(0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
     cb.agePrev = (float)std::max(0.0, st.timeSec - (s_prevT > 0 ? s_prevT : st.timeSec));
+    // #2793 hover 星座 → GPU 星点加亮门控 (r18.z; 0=无; 星点σ/亮度×1.3
+    // #13708-6 — 全显不再经此字段)
+    cb.hoverCon = (float)(s_astroHoverCon > 0 ? s_astroHoverCon : 0);
+    // #13708-5 连线绘制域独立 (全显时 hover 不清连线):
+    // 全显=999 全部 / 否则=hover 单星座 / 无=0
+    const float lineCon =
+        s_showAllCons.load(std::memory_order_relaxed)
+            ? 999.0f
+            : (float)(s_astroHoverCon > 0 ? s_astroHoverCon : 0);
+    cb.lineCon = lineCon;
+    // #13708-2 连线 GPU 数据每帧填充 (tile CSR — 像素只查本瓦片, 500fps令)
+    // (R 在上方天球块作用域内已快照到 s_hit.rot — 同帧同矩阵)
+    fillConLineGPU(lineCon, s_hit.rot, s_hit.xf.dw, s_hit.xf.dh);
     // #2191 布料变形场: 全图布料激活帧启用天空 UV 校正 (跟随晃动);
     // 未激活帧 deformOn=0 — shader 不访问 t12, null 绑定安全
     int deformDiv = 0;
@@ -2803,7 +3260,7 @@ void frame() {
     cb.deformDiv = (float)deformDiv;
     cb.moonDiskSz = p.moonDiskSize;   // #2762 滚轮悬停缩放 (默认1.24)
     cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
-    ID3D11ShaderResourceView* srvs[14] = { scenesnap::srv(), cloudShow, skySrv,
+    ID3D11ShaderResourceView* srvs[17] = { scenesnap::srv(), cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
@@ -2812,7 +3269,8 @@ void frame() {
                                            waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
                                                        : skySrv,   // t11 水面mask(#10112 天空优先级最低)
                                              deformSrv,
-                                             s_meanRGSrv };   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
+                                             s_meanRGSrv,   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
+                                             s_conSegSrv, s_conTileSrv, s_conRefSrv };   // t14/15/16 #2793 连线 tile 索引
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     // (#2341) 场景光照: sceneLight (#9631) 自 ps_sky 迁出为独立 pass —
     // 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor (95b4ae218) = 光照在
@@ -2943,7 +3401,8 @@ void frame() {
     drawQuad(skyLo ? s_skyLoRtv : rtv,
              (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
              s_psSky, srvs,
-              (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
+             s_conSegSrv ? 17
+               : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
              s_cbSky, &cb,
              sizeof(cb), scX, scY, scW, scH);
     if (skyLo) {
@@ -2990,6 +3449,12 @@ void shutdown() {
     SAFE_RELEASE(s_starSrv);
     SAFE_RELEASE(s_starCellBuf);   // #风主十一轮 桶索引
     SAFE_RELEASE(s_starCellSrv);
+    SAFE_RELEASE(s_conSegBuf);    // #2793 星座连线 GPU 动态数据 (t14/15/16)
+    SAFE_RELEASE(s_conSegSrv);
+    SAFE_RELEASE(s_conTileBuf);
+    SAFE_RELEASE(s_conTileSrv);
+    SAFE_RELEASE(s_conRefBuf);
+    SAFE_RELEASE(s_conRefSrv);
     SAFE_RELEASE(s_microBuf);      // #2100 微星星表
     SAFE_RELEASE(s_microSrv);
     SAFE_RELEASE(s_microCellBuf);

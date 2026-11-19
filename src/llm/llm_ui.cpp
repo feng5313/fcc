@@ -18,6 +18,8 @@
 #include <shlobj.h>   // SHBrowseForFolderW(工作目录浏览)
 
 #include <imgui.h>
+#include "../keybind_system.h"  // consumesKey: BIND_MOD_*修饰键位(input_handler mods格式)
+#include "../fcc_keycodes.h"    // consumesKey: GLFW键码(DX11自建/GL构建glfw3.h)
 #include "stb_image.h"        // 事件缩略图PNG解码
 
 #ifdef FCC_USE_DX11
@@ -443,19 +445,104 @@ void setChatWindowOpen(bool open) {
     g_viewer.needsUpdate = true;
 }
 
-void toggleChatWindow() { setChatWindowOpen(!g_open); }
+void toggleChatWindow() {
+    setChatWindowOpen(!g_open);
+    dbgPrint("[AI助手] 切换: %s\n", g_open ? "打开" : "隐藏");
+}
 bool isChatWindowOpen() { return g_open; }
 
-// AI助手对话输入框是否持有键盘焦点: input_handler据此拦截
-// 全部按键不透传全局keybind(打字场景防误触发删除/复制等)
+// AI助手对话输入框是否持有键盘焦点(含running只读态)
 bool isInputFocused() { return g_open && g_inputFocused; }
 
 // 窗口(含子窗)是否持有键盘焦点(每帧由renderChatWindow刷新; Esc消费判定)
 bool g_winFocused = false;
 
-// input_handler全键拦截判定: AI窗口打开且键盘焦点在本窗口(输入框/任意控件)
-// → 所有按键(含Esc, Esc由本窗口消费=隐藏窗口)不透传全局keybind
-bool wantsKeyCapture() { return g_open && (isInputFocused() || g_winFocused); }
+// input_handler透传判定(#2794): 面板是否消费该按键。
+// 仅面板自身处理的按键返回true; 其余(Ctrl+I切换面板/F5/F11等面板
+// 不处理的热键)返回false → 投射给全局keybind主流程。
+// mods=BIND_MOD位格式(同getCurrentMods: CTRL=1 SHIFT=2 ALT=4)
+bool consumesKey(int glfwKey, int mods) {
+    if (!g_open) return false;
+    // 键盘焦点不在AI窗口(含子窗): 不拦截(含Esc, 归主流程)
+    if (!(g_inputFocused || g_winFocused)) return false;
+    // Esc由窗口消费: 历史列表开→关列表; 否则隐藏窗口(保留会话)
+    if (glfwKey == GLFW_KEY_ESCAPE) return true;
+    // 窗口聚焦但无文本输入控件激活(焦点在按钮/滚动区等): 面板不处理
+    // 其余按键 → 全透传。WantCaptureKeyboard=任意输入控件ActiveId≠0
+    // (覆盖聊天输入框/API密钥框等)
+    if (!(g_inputFocused || ImGui::GetIO().WantCaptureKeyboard)) return false;
+    // ── 文本输入态: 打字/编辑/导航/历史键控归面板 ──
+    // 修饰键位=BIND_MOD格式(input_handler输入层事实标准, 非GLFW位序)
+    bool ctrl  = mods & BIND_MOD_CTRL;
+    bool alt   = mods & BIND_MOD_ALT;
+    if (!ctrl && !alt) {
+        // Shift+键=大写字符/选区扩展, 仍属打字
+        switch (glfwKey) {
+        // 字符键(打字; 数字小键盘经WM_CHAR同样入框)
+        case GLFW_KEY_A: case GLFW_KEY_B: case GLFW_KEY_C:
+        case GLFW_KEY_D: case GLFW_KEY_E: case GLFW_KEY_F:
+        case GLFW_KEY_G: case GLFW_KEY_H: case GLFW_KEY_I:
+        case GLFW_KEY_J: case GLFW_KEY_K: case GLFW_KEY_L:
+        case GLFW_KEY_M: case GLFW_KEY_N: case GLFW_KEY_O:
+        case GLFW_KEY_P: case GLFW_KEY_Q: case GLFW_KEY_R:
+        case GLFW_KEY_S: case GLFW_KEY_T: case GLFW_KEY_U:
+        case GLFW_KEY_V: case GLFW_KEY_W: case GLFW_KEY_X:
+        case GLFW_KEY_Y: case GLFW_KEY_Z:
+        case GLFW_KEY_0: case GLFW_KEY_1: case GLFW_KEY_2:
+        case GLFW_KEY_3: case GLFW_KEY_4: case GLFW_KEY_5:
+        case GLFW_KEY_6: case GLFW_KEY_7: case GLFW_KEY_8:
+        case GLFW_KEY_9: case GLFW_KEY_SPACE:
+        case GLFW_KEY_APOSTROPHE: case GLFW_KEY_COMMA:
+        case GLFW_KEY_MINUS: case GLFW_KEY_PERIOD: case GLFW_KEY_SLASH:
+        case GLFW_KEY_SEMICOLON: case GLFW_KEY_EQUAL:
+        case GLFW_KEY_LEFT_BRACKET: case GLFW_KEY_RIGHT_BRACKET:
+        case GLFW_KEY_BACKSLASH: case GLFW_KEY_GRAVE_ACCENT:
+        case GLFW_KEY_KP_0: case GLFW_KEY_KP_1: case GLFW_KEY_KP_2:
+        case GLFW_KEY_KP_3: case GLFW_KEY_KP_4: case GLFW_KEY_KP_5:
+        case GLFW_KEY_KP_6: case GLFW_KEY_KP_7: case GLFW_KEY_KP_8:
+        case GLFW_KEY_KP_9: case GLFW_KEY_KP_DECIMAL:
+        case GLFW_KEY_KP_DIVIDE: case GLFW_KEY_KP_MULTIPLY:
+        case GLFW_KEY_KP_SUBTRACT: case GLFW_KEY_KP_ADD:
+        case GLFW_KEY_KP_EQUAL:
+        // 编辑/导航(回车发送/上下键历史键控/光标移动/翻页)
+        case GLFW_KEY_ENTER: case GLFW_KEY_KP_ENTER: case GLFW_KEY_TAB:
+        case GLFW_KEY_BACKSPACE: case GLFW_KEY_DELETE:
+        case GLFW_KEY_LEFT: case GLFW_KEY_RIGHT:
+        case GLFW_KEY_UP: case GLFW_KEY_DOWN:
+        case GLFW_KEY_HOME: case GLFW_KEY_END:
+        case GLFW_KEY_PAGE_UP: case GLFW_KEY_PAGE_DOWN:
+        case GLFW_KEY_INSERT:
+            return true;
+        default:
+            return false;   // F1-F12等: 输入框不处理 → 透传主流程
+        }
+    }
+    // Ctrl组合: 仅ImGui输入框标准编辑快捷键归面板,
+    // 其余(Ctrl+I/F5等热键)透传主流程
+    if (ctrl && !alt) {
+        switch (glfwKey) {
+        case GLFW_KEY_A:   // Ctrl+A全选
+        case GLFW_KEY_C:   // Ctrl+C复制
+        case GLFW_KEY_V:   // Ctrl+V粘贴
+        case GLFW_KEY_X:   // Ctrl+X剪切
+        case GLFW_KEY_Z:   // Ctrl+Z撤销
+        case GLFW_KEY_Y:   // Ctrl+Y重做
+        case GLFW_KEY_ENTER:     // Ctrl+Enter发送
+        case GLFW_KEY_KP_ENTER:
+        case GLFW_KEY_BACKSPACE: // Ctrl+Backspace删词
+        case GLFW_KEY_DELETE:    // Ctrl+Delete向后删词
+        case GLFW_KEY_LEFT:      // Ctrl+Left/Right词跳转
+        case GLFW_KEY_RIGHT:
+        case GLFW_KEY_HOME:      // Ctrl+Home/End文首/文末
+        case GLFW_KEY_END:
+        case GLFW_KEY_INSERT:    // Ctrl+Insert复制
+            return true;
+        default:
+            return false;   // Ctrl+I/O/S等: 面板不处理 → 透传
+        }
+    }
+    return false;   // Alt组合: 面板不处理 → 透传
+}
 
 // 会话清空联动: 事件index归零, 缩略图纹理与选择缓冲必须重置(防index错配)
 static void resetEventVisuals() {

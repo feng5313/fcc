@@ -150,6 +150,10 @@ void dragSun(float dxPx, float dyPx, float dispW) {
 // #2762 夜晚右键拖动星空: starYaw/starPitch 增量 — dx11_sky 天球旋转矩阵
 // 左乘 Ru=RotX(pitch)·RotY(yaw), 星空/银河整体随指针转动。灵敏度同太阳:
 // 水平拖一图宽 = 星空转整轮 360°。
+// #13708-3: 拖动期间持续落盘→每次 saveToJson 强制缩略图重生成(4K回读+
+// Explorer系统缩略图重建风暴) = 拖动卡死十几秒根源 — 拖动时刻标记,
+// autoSaveIfChanged 静默期跳过, 静止后统一落盘一次。
+static double g_lastSkyDragT = -1e9;
 void dragStars(float dxPx, float dyPx, float dispW) {
     if (dispW < 1.0f) return;
     Params& p = g_params;
@@ -159,6 +163,56 @@ void dragStars(float dxPx, float dyPx, float dispW) {
     if (p.starYaw > 180.0f) p.starYaw -= 360.0f;
     if (p.starYaw < -180.0f) p.starYaw += 360.0f;
     p.starPitch = (std::min)((std::max)(p.starPitch, -85.0f), 85.0f);
+    g_lastSkyDragT = platformGetTime();
+}
+
+// #2793 天球旋转矩阵唯一实现 (原 dx11_sky.cpp 内联构造迁出; 星场/行星/
+// 月亮/星座连线共球同源消费, 消除双份实现漂移可能):
+//   R = Ru(starYaw/starPitch)·A(theta(tod))·M0(纬35°基变换)
+// 星场采样域 rq = R·rd (ps_sky rotM=本矩阵行), 恒星世界方向 = Rᵀ·sd
+void celestialRotMatrix(float tod, float R[3][3], float R0Out[3][3]) {
+    const float lat = 35.0f * 3.14159265f / 180.0f;
+    const float sL = sinf(lat), cL = cosf(lat);
+    const float M0[3][3] = { { 1, 0, 0 },
+                             { 0, cL, sL },
+                             { 0, sL, -cL } };
+    const float wx = 0.0f, wy = sL, wz = -cL;      // 世界天轴(北天极)
+    // 天球RA相位: θ = tod 连续函数 (24h周期, ×0.3角速度; Δ=0.5h tod24银河入画标定)
+    float dtod = tod - 23.5f;
+    if (dtod > 12.0f) dtod -= 24.0f;
+    if (dtod < -12.0f) dtod += 24.0f;
+    const float theta = -2.0f * 3.14159265f
+                      - 0.3f * 2.0f * 3.14159265f / 24.0f * dtod;
+    const float c = cosf(theta), s = sinf(theta), t = 1.0f - c;
+    const float A[3][3] = {
+        { c + wx * wx * t,      wx * wy * t - wz * s, wx * wz * t + wy * s },
+        { wy * wx * t + wz * s, c + wy * wy * t,      wy * wz * t - wx * s },
+        { wz * wx * t - wy * s, wz * wy * t + wx * s, c + wz * wz * t      },
+    };
+    float R0[3][3];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            R0[i][j] = A[i][0] * M0[0][j] + A[i][1] * M0[1][j] + A[i][2] * M0[2][j];
+    if (R0Out) memcpy(R0Out, R0, sizeof(R0));
+    memcpy(R, R0, sizeof(R0));
+    // 用户拖转 Ru=RotX(pitch)·RotY(yaw) 世界系左乘 (与 dragStars 增量对应)
+    const Params& p = g_params;
+    if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
+        const float cy = cosf(p.starYaw * 3.14159265f / 180.0f);
+        const float sy = sinf(p.starYaw * 3.14159265f / 180.0f);
+        const float cp = cosf(p.starPitch * 3.14159265f / 180.0f);
+        const float sp = sinf(p.starPitch * 3.14159265f / 180.0f);
+        const float Ru[3][3] = {   // RotX(p)·RotY(y): 先绕Y(方位)再绕X(俯仰)
+            { cy, 0.0f, sy },
+            { sp * sy, cp, -sp * cy },
+            { -cp * sy, sp, cp * cy },
+        };
+        float RuR[3][3];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                RuR[i][j] = Ru[i][0] * R0[0][j] + Ru[i][1] * R0[1][j] + Ru[i][2] * R0[2][j];
+        memcpy(R, RuR, sizeof(RuR));
+    }
 }
 
 // #2762 滚轮缩放天体盘 (input_handler 悬停调用): body 1=太阳/2=月亮;
@@ -663,22 +717,23 @@ void frameUpdate(float dt) {
                  * smoothstepf(0.0f, -0.25f, elevNormM);
     float moonElev = elevNormM * ampM;
     yawElevToDir(moonYaw, moonElev, g_state.moonDir);
-    // #2762 (风主令: 右键转天球月亮行星没有转): 月亮方向叠加天球用户偏转
-    // Ru=RotX(starPitch)·RotY(starYaw) (与 dx11_sky 星空/行星同式) — 拖动
-    // 天球时恒星/银河/行星/月亮整体同转; 派生源统一改 → 月盘/月光/月耀斑
-    // 全消费链一致。
+    // #2793 月亮挂球根修 (风主令#13706: 连线/月亮/行星与恒星分属两坐标系):
+    // 旧 Ru·base 与星场 (恒星世界方向=Rᵀ·sd) 互逆 → 拖动时月亮与星场反向
+    // 旋转。新: world = Rᵀ·(R0·base) — Ru=I 时 = base (静止位置不变), 拖动
+    // 时与恒星共轭同转 (R⁻¹·R0 = R0⁻¹·Ru⁻¹·R0, 与星场同一旋转)。
+    // 派生源统一改 → 月盘/月光/月耀斑全消费链一致。
     if (p.starYaw != 0.0f || p.starPitch != 0.0f) {
-        const float cy = cosf(p.starYaw * 3.14159265f / 180.0f);
-        const float sy = sinf(p.starYaw * 3.14159265f / 180.0f);
-        const float cp = cosf(p.starPitch * 3.14159265f / 180.0f);
-        const float sp = sinf(p.starPitch * 3.14159265f / 180.0f);
-        float mx = g_state.moonDir[0], my = g_state.moonDir[1],
-              mz = g_state.moonDir[2];
-        float x1 = cy * mx + sy * mz;          // RotY(yaw)
-        float z1 = -sy * mx + cy * mz;
-        g_state.moonDir[0] = x1;
-        g_state.moonDir[1] = cp * my - sp * z1;   // RotX(pitch)
-        g_state.moonDir[2] = sp * my + cp * z1;
+        float R[3][3], R0[3][3];
+        celestialRotMatrix(t, R, R0);
+        float M[3][3];   // M = Rᵀ·R0 (R 正交)
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                M[i][j] = R[0][i] * R0[0][j] + R[1][i] * R0[1][j] +
+                          R[2][i] * R0[2][j];
+        float b[3] = { g_state.moonDir[0], g_state.moonDir[1],
+                       g_state.moonDir[2] };
+        for (int i = 0; i < 3; i++)
+            g_state.moonDir[i] = M[i][0] * b[0] + M[i][1] * b[1] + M[i][2] * b[2];
     }
 
     // 昼夜因子 (与 shader skSkyRadiance 同曲线)
@@ -1172,6 +1227,10 @@ void autoSaveIfChanged(double now) {
     // (旧排除口径的副作用: 手拨时刻永不落盘, 落盘的都是循环漂移快照)
     std::string curCmp = paramsToJsonString(g_params);
     if (curCmp == g_lastSavedJson) return;
+    // #13708-3 (风主令: 拖动期间不应该更新系统缩略图): 拖动天球期间参数
+    // 持续变化, 若照常落盘 → saveToJson 每次强制缩略图重生成 = 卡死风暴。
+    // 静默期(最后拖动1.5s内)跳过, 静止后下一次节流检查统一落盘一次。
+    if (now - g_lastSkyDragT < 1.5) return;
     g_lastSavedJson = curCmp;
     std::string img = weatherCurrentImage();
     if (!img.empty())

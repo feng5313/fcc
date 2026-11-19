@@ -201,6 +201,10 @@ void setTimeOfDay(float t);
 void dragSun(float dxPx, float dyPx, float dispW);
 // 夜晚拖星空: starYaw/starPitch 增量 (天球矩阵叠加用户偏转, 星空整体跟手)
 void dragStars(float dxPx, float dyPx, float dispW);
+// #2793 天球旋转矩阵唯一实现 (星场/行星/月亮/连线共球同源):
+//   R = Ru(starYaw/starPitch)·A(theta(tod))·M0(纬35°基变换)
+//   R0Out 可空, 非空时返回拖转前基矩阵 R0=A·M0 (月亮共轭挂球用)
+void celestialRotMatrix(float tod, float R[3][3], float R0Out[3][3] = nullptr);
 // 滚轮缩放天体盘 (input_handler 悬停太阳/月亮时调用): dir +1放大/-1缩小;
 // stepPx=步进像素 (Shift=1); dispH=图片显示高 (px→度换算基准)
 void zoomSkyBody(int body, int dir, float stepPx, float dispH);

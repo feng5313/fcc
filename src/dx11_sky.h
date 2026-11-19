@@ -58,9 +58,20 @@ ID3D11SamplerState* noise3DSampler();   // linear+wrap 3D采样器(烘焙就绪�
 // 悬停太阳/月亮盘命中 (滚轮缩放盘径消费): 0=无 1=太阳 2=月亮;
 // diskPxOut=命中天体当前盘半径屏幕 px
 int skyBodyHitTest(float mx, float my, float* diskPxOut);
-// 悬停命名亮星/行星命中 (星名 toast 消费): true + textOut=本地化
-// "星名 · 星座" (i18n 标准接口, 未支持语言回退英文)
-bool skyAstroHitTest(float mx, float my, std::string& textOut);
+// #2793 悬停命名亮星/行星命中 (即时 hover 信息消费): true + textOut=本地化
+// "星名 · 星座" (i18n 标准接口, 未支持语言回退英文);
+// conOut=命中星座 idx+1 (1..88; 行星/无=0) — 星等加倍+连线联动。
+// 激活半径 = max(3px, 渲染光晕半径); 仅实际渲染亮度>20% 时命中。
+bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut = nullptr);
+// #2793 悬停状态注入 (input_handler 每帧; conIdx1=0 无/1..88 星座idx+1;
+// mx,my=鼠标屏幕px — overlay 文本锚点)
+void setAstroHover(int conIdx1, const char* text, float mx, float my);
+// #2793 悬停星座连线+信息标签 (ImGui 前景层; renderer 渲染段每帧调用)
+void drawAstroOverlay();
+// #2793 全星座显示模式 (Alt+C 切换/键鼠可绑; env weather.constellationShowAll):
+// 所有星座连线+名称标签+行星名+星座星σ×2 (GPU hoverCon=999)
+void setConstellShowAll(bool on);
+bool getConstellShowAll();
 
 // #2663六轮 云轨迹交互显示 (#12567×3): ImGui 前景层画消费侧种子线轨迹
 // (青线2s渐隐+白点) 与最新stamp半径 (黄圈, 云带应从黄圈处平滑渐宽),

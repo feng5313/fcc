@@ -15,12 +15,15 @@ bool isChatWindowOpen();
 // renderer.cpp 每帧调用(内部自行判断开关)
 void renderChatWindow();
 
-// AI助手对话输入框是否持有键盘焦点:
-// input_handler据此拦截全部按键不透传全局keybind
+// AI助手对话输入框是否持有键盘焦点(含running只读态):
+// input_handler据此拦截文本编辑类按键不透传全局keybind
 bool isInputFocused();
 
-// AI窗口打开且键盘焦点在窗口内(输入框/任意控件): 所有按键(含Esc,
-// Esc由窗口消费=隐藏)都不透传全局keybind
-bool wantsKeyCapture();
+// 面板是否消费该按键(GLFW键码+BIND_MOD位mods, 同getCurrentMods格式
+// CTRL=1 SHIFT=2 ALT=4): 仅面板自身处理的按键返回true(Esc关窗/打字
+// 字符/编辑导航/历史键控/输入框快捷键); 其余按键(如Ctrl+I切换面板/
+// F5/F11等面板不处理的热键)返回false → input_handler透传给全局
+// keybind主流程处理
+bool consumesKey(int glfwKey, int mods);
 
 } // namespace llm

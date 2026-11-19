@@ -440,6 +440,14 @@ void dx11Readback(uint8_t* buffer, int w, int h);
 /// 置欠屏标志(见 dx11FastPresentOwed)。
 bool dx11ReadbackFresh(uint8_t* buffer, int w, int h);
 
+/// (#13708-2) 异步回读两阶段 (缩略图完全异步): 主线程 Begin=CopyResource
+/// (µs级, 返回staging已AddRef); 主线程 TryFinish=非阻塞 Map(DO_NOT_WAIT):
+/// GPU未完成返回false(下帧再试, 零等待), 完成则拷出+Release+true。
+/// 调用方保证单飞(同一时间仅一个未完成作业)。
+ID3D11Texture2D* dx11BeginReadbackAsync(int* outW, int* outH);
+bool dx11TryFinishReadbackAsync(ID3D11Texture2D* stg, uint8_t* bgraOut,
+                                int w, int h);
+
 /// (#2354) 诊断: 最近一次回读 GetData 错误码(0=从未失败; 1=S_FALSE纯超时;
 /// DX错误码=设备级异常) — env dx11.lastGetDataHr 消费
 long dx11GetLastGetDataHr();

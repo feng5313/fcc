@@ -1123,39 +1123,16 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
     return ok;
 }
 
-// v31: 侧车封面更新后刷新资源管理器缩略图 — thumbcache 按源文件
-// mtime/size 签名缓存(SHCNE_UPDATEITEM 打不穿), 源 mtime 前进 2s 改
-// 签名后封面 mtime 对齐(保持 cache>=src 命中, 防 shell 扩展用默认帧重生成
-// 覆盖新封面), 再通知视图。
+// v31→#13710 (风主令): 系统缩略图更新 = 纯通知 (fire-and-forget)。
+// 旧实现 mtime+2s 击穿 thumbcache 签名 + 封面 mtime 对齐 → Explorer 每次
+// 调 fcc 缩略图 shell 扩展在 dllhost 内全管线重渲染天空 (冷启动/重渲染
+// 10s+, GPU 争抢) = 调参/拖动天球后卡死十几秒的根源。现只发 SHChangeNotify
+// (本身不阻塞), 不改任何文件签名, 不等待系统返回, 不回调。
 static bool cb_shell_refresh_thumbnail(const char* sourcePath, const char* coverPath) {
-    if (!sourcePath || !coverPath) return false;
+    (void)coverPath;
+    if (!sourcePath || !sourcePath[0]) return false;
 #ifdef _WIN32
     std::wstring src = utf8ToPath(std::string(sourcePath)).wstring();
-    std::wstring cov = utf8ToPath(std::string(coverPath)).wstring();
-    HANDLE h = CreateFileW(src.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    FILETIME ft{};
-    bool changed = false;
-    if (GetFileTime(h, nullptr, nullptr, &ft)) {
-        ULARGE_INTEGER u{};
-        u.LowPart = ft.dwLowDateTime;
-        u.HighPart = ft.dwHighDateTime;
-        u.QuadPart += 2ULL * 10000000ULL;  // +2s, 仅前进(未来 mtime 同样有效)
-        ft.dwLowDateTime = u.LowPart;
-        ft.dwHighDateTime = u.HighPart;
-        changed = SetFileTime(h, nullptr, nullptr, &ft) != FALSE;
-    }
-    CloseHandle(h);
-    if (!changed) return false;
-    // 封面 mtime := 源新 mtime(cache>=src 等号可过; 失败容错 — 封面略旧仅
-    // 意味着下一次 explorer 取图时 shell 扩展可能重生成)
-    HANDLE hc = CreateFileW(cov.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                            OPEN_EXISTING, 0, nullptr);
-    if (hc != INVALID_HANDLE_VALUE) {
-        SetFileTime(hc, nullptr, nullptr, &ft);
-        CloseHandle(hc);
-    }
     SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, src.c_str(), nullptr);
     return true;
 #else

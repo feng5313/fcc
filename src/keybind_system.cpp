@@ -223,6 +223,8 @@ void KeyBindSystem::initDefaults() {
       {"stop_recording", "停止录屏", "显示", false},
       {"screenshot_fullscreen", "全屏截屏", "显示", false},
       {"toggle_pause", "视频暂停/播放切换", "显示", false},
+      {"toggle_constellations",
+       "全星座显示（所有星座连线+名称+行星名, 星座星加倍）", "显示", false},
 
       // Mouse actions
       {"drag_whole_curve", "拖拽整条曲线而非单个控制点", "鼠标", false},
@@ -443,6 +445,8 @@ void KeyBindSystem::initDefaults() {
        "F9"},
       {BindInputType::Keyboard, GLFW_KEY_SPACE, BIND_MOD_NONE, "toggle_pause",
        "Space"},
+      {BindInputType::Keyboard, GLFW_KEY_C, BIND_MOD_ALT, "toggle_constellations",
+       "Alt+C"},
 
       // Mouse actions
       {BindInputType::Mouse, 0, BIND_MOD_ALT, "drag_whole_curve", "Alt+左键"},

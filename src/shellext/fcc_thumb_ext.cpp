@@ -35,6 +35,7 @@
 #include <wincodec.h>
 #include <ocidl.h>    // IPersistFile (shell 无流接口时回退调用 Load(完整路径))
 #include <servprov.h> // IServiceProvider
+#include <tlhelp32.h> // #13708-4 fccAppAlive 进程枚举
 
 #include <new>
 #include <cstdarg>
@@ -52,6 +53,27 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "uuid.lib")
+
+// #13708-4 (风主令: 缩略图更新"只是通知"且不得卡主窗口): 任一 fcc.exe
+// 进程存活 = 主程序正在管理缓存 (autoSave→防抖→worker 秒级写回 .fcc_cache;
+// --gen-thumb 派生进程同名, 命中同判定 → provider 等待写回而非自己渲染,
+// 避免 WARP 软件渲染满核 10s+ 与主窗口 CPU/GPU 争抢 = "卡死十几秒"根源)
+static bool fccAppAlive() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    BOOL ok = Process32FirstW(snap, &pe);
+    while (ok) {
+        if (_wcsicmp(pe.szExeFile, L"fcc.exe") == 0) {
+            CloseHandle(snap);
+            return true;
+        }
+        ok = Process32NextW(snap, &pe);
+    }
+    CloseHandle(snap);
+    return false;
+}
 
 // {E357FCCD-A995-4576-B01F-234630154E96} = IThumbnailProvider 关联键
 static const wchar_t* kThumbProviderKey =
@@ -148,14 +170,16 @@ static std::wstring sidecarPathFor(const std::wstring& srcPath) {
     return dir + L"\\.fcc_cache\\" + fn + L".fcc.json";
 }
 
-// 缓存新鲜度: mtime(cache) >= max(mtime(源), mtime(sidecar))。
-// (#13683) sidecar(粒子/滤镜/调色等)落盘不改源文件，但决定画面 → 必须一并判定，
-// 否则旧缩略图会被当成有效而不再重新生成。
+// 缓存新鲜度: mtime(cache) >= mtime(源)。
+// #13708-4 (风主令架构): 主程序每次内容变化(含 sidecar)必异步 FB 截图
+// 写回 .fcc_cache + SHChangeNotify — cache 由主程序维护为最新渲染。
+// sidecar 不再参与判定: sidecar 新于 cache 只是主程序写回的秒级竞态窗
+// (期间用旧 cache, 写回后通知刷新; 旧 #13683 "sidecar 必判"是主程序
+// 无写回闭环时代的语义)。src 新于 cache = 源像素被外部改写 → 需再生成。
 static bool cacheFresh(const std::wstring& cachePath, const std::wstring& srcPath) {
-    ULONGLONG ct = 0, st = 0, stSide = 0;
+    ULONGLONG ct = 0, st = 0;
     if (!fileMtimeW(cachePath, ct)) return false;
     if (!fileMtimeW(srcPath, st)) return false;
-    if (fileMtimeW(sidecarPathFor(srcPath), stSide) && stSide > st) st = stSide;
     return ct >= st;
 }
 
@@ -1054,7 +1078,33 @@ public:
         }
 
         // 缓存 miss/过期/解码失败 → 生成后重读
-        thumbDbgLog("get %ux%u: cache miss -> gen: %ls", cx, cx, m_path.c_str());
+        // #13708-4 (风主令): 主程序活着时 miss = 写回竞态窗/首渲染未落 —
+        // 有界轮询 3s 等主程序写回 cache (绝不在主程序运行时派生渲染,
+        // gen-thumb WARP 满核 10s 与主窗口争抢 = "卡死十几秒"根源);
+        // 主程序不在 (Explorer 冷浏览无 cache 图) → 派生兜底出图
+        if (fccAppAlive()) {
+            for (int w = 0; w < 15; w++) {
+                Sleep(200);
+                if (cacheFresh(jpgPath, m_path))
+                    hb = decodeToHBITMAP(jpgPath, cx);
+                else if (!tmpJpg.empty() && cacheFresh(tmpJpg, m_path))
+                    hb = decodeToHBITMAP(tmpJpg, cx);
+                else if (cacheFresh(avifPath, m_path))
+                    hb = decodeToHBITMAP(avifPath, cx);
+                if (hb) {
+                    thumbDbgLog("get %ux%u: waited fcc app cache %dms", cx, cx,
+                                (w + 1) * 200);
+                    return hb;
+                }
+            }
+            thumbDbgLog("get: fcc app alive but no cache in 3s -> native fallback");
+            // 不派生 (风主令); 直解源像素兜底显示 (无特效版, 主程序写回
+            // cache 后通知刷新出特效版)
+            if (isNativeBitmapExt(m_path))
+                hb = decodeToHBITMAP(m_path, cx);
+            return hb;
+        }
+        thumbDbgLog("get %ux%u: cold miss -> gen: %ls", cx, cx, m_path.c_str());
         spawnGenThumb(m_path);
         if (cacheFresh(jpgPath, m_path))
             hb = decodeToHBITMAP(jpgPath, cx);

@@ -2928,6 +2928,9 @@ void renderFrame() {
     // #2663 云轨迹交互显示(风主令#12567): 种子线轨迹+stamp半径圈, 与
     // 生成的云带同屏验证 (env weather.cloudTrailDebug)
     dx11sky::drawTrailDebugOverlay();
+    // #2793 悬停星座即时信息: 星座连线+鼠标旁名称标签 (input_handler
+    // setAstroHover 状态 → 前景层绘制; 星点σ×2 在 ps_sky GPU 侧)
+    dx11sky::drawAstroOverlay();
     // #10645 退出确认弹窗(下载任务进行中拦截用户退出) — 无条件绘制
     // (桌面壁纸/图片隐藏模式也要能交互)
     drawExitConfirmPopup();

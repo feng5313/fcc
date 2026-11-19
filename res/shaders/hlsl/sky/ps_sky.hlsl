@@ -72,6 +72,12 @@ cbuffer CB : register(b0) {
 #define cloudGateY   r17.w   // 云合成仰角门限 (CPU=clamp(cloudAltitude/40km,0.0015,0.02); 云底=0 → 贴地平线)
 #define ageShow      r18.x
 #define agePrev      r18.y
+// r18.z (#2793): hoverCon 悬停星座 idx+1 (0=无) — 命中星座星点
+// σ/亮度 ×1.3 (#13708-6: 旧×2 过大)
+#define hoverCon     r18.z
+// r18.w (#13708-5): lineCon 连线绘制域 — 0=无 / 1..88=hover 单星座 /
+// 999=全显 (全显时 hover 不清连线, 与 hoverCon 独立)
+#define lineCon      r18.w
 #define deformOn     r19.x
 #define deformDiv    r19.y
 // r19.z (#2762): moonDiskSz 月亮盘直径(度, 滚轮悬停缩放; 旧#2335保留位启用)
@@ -97,6 +103,11 @@ StructuredBuffer<uint2> starCell : register(t10);    // #风主十一轮 星表�
 Texture2D waterTex : register(t11);   // 遮蔽层4: 水面线框 (#10112 天空优先级最低, 水面遮蔽天空)
 StructuredBuffer<float4> deformBuf : register(t12);  // 布料变形场 (#2191 主图 VS 同款)
 // t13: (#2341) 均值归约纹理槽位保留绑定 (消费者已迁 ps_light)
+// #2793 星座连线 GPU 数据 (#13708: CPU 每帧投影段表 + tile CSR —
+// 像素只查本瓦片线段, 零全表扫描/零超越函数):
+StructuredBuffer<float4> conSeg : register(t14);   // [i*2]=uvA.xy [i*2+1]=(uvB.xy, fade)
+StructuredBuffer<uint2> conTile : register(t15);   // [0]=(gx,gy) 头; [1+t]=(start,count)
+StructuredBuffer<uint> conRef : register(t16);     // tile → 段索引引用
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -168,7 +179,7 @@ float starNoise3(float3 p) {
     return saturate(n * 1.2 + 0.5);
 }
 
-float3 starField(float3 rd, float intensity) {
+float3 starField(float3 rd, float intensity, float2 iuv) {
     float night = (1.0 - dayF);
     if (rd.y < 0.01 || night < 0.03 || intensity <= 0.001) return 0.0;
     // 世界 → 赤道系 (R^T·rd): 背景星/银河在赤道系固定 → 随天球旋转
@@ -180,7 +191,13 @@ float3 starField(float3 rd, float intensity) {
     // 旧公式 exp(-el*5) 方向反了(天顶0.2/地平线1.0)且用赤道系el —
     // 高空行星/亮星全被压到20%不可见)
     float horizExt = 0.22 + 0.78 * saturate(1.0 - exp(-max(rd.y, 0.0) * 3.2));
-    float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0); // 屏幕像素/弧度
+    // pxPerRad=显示区域 (图片缩小星随之小); 微星恒定密度域=窗口域
+    // (21:12风主令: 门控角域不随图片缩放 — 小图微星不暴密)
+    // #13708-1: 星点/行星/月亮/太阳已全部改屏幕px域精确圆形判定
+    // (skDirToUV 投影), kAniso 角域近似已废除 (扁图椭圆根因)
+    float pxPerRad = max(imageDisp.y / max(fovV, 1e-3), 40.0);
+    float pxPerRadC = max(screenSize.y / max(fovV, 1e-3), 40.0);
+    float fovHr = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
 
     float3 col = 0.0;
     // ── 真实星表 t6/t10 (#风主十一轮: Yale BSC 全量 9069 颗, 真实
@@ -213,6 +230,10 @@ float3 starField(float3 rd, float intensity) {
                     uint si = (sc.x + k) * 2u;
                     float4 sd = starBuf[si];       // dir_eq.xyz, mag (锚定域)
                     float mag = sd.w;
+                    // #13719 (风主令): 中特效星数减半 (mag≤11.8), 低特效
+                    // 1/4 (mag≤6.3), 高档全量禁妥协
+                    if (aqMode < 1.5) { if (mag > 6.3) continue; }
+                    else if (aqMode < 2.5) { if (mag > 11.8) continue; }
                     // 星等→点尺寸: 亮骨干段光斑放大 (σ→1.3px 级) — 光晕
                     // 尺寸是单像素微星无法模仿的区分器 (#风主: 星座恒星被
                     // 微星海淹没不可辨 = "星座没显示"; 4c0fdbab 微星让位
@@ -222,11 +243,38 @@ float3 starField(float3 rd, float intensity) {
                     float sigPx = (mag < 2.5)
                         ? lerp(1.30, 0.95, saturate((mag + 1.5) / 4.0))
                         : lerp(0.95, 0.55, saturate((mag - 2.5) / 3.5));
-                    // 远星剔除 (光晕边界 ~2σ; 差向量防消差)
-                    float rMax = 2.1 * sigPx / pxPerRad;
+                    // #13708-3 (风主令: 缩小图片星大小不变=越缩越密不合理):
+                    // σ ∝ 图片显示高 (refH=512 校准=默认观感基线; 下限0.4)
+                    sigPx *= max(0.4, imageDisp.y / 512.0);
+                    // #13708-1 (风主令): 星空强度→大小 线性 (2.0=基准,
+                    // 0=25%): scale=0.25+0.375·starInt
+                    sigPx *= 0.25 + 0.375 * starInt;
+                    // #13708-6 hover 星座联动: 尺寸+30% 亮度+30% (旧 σ×2 过大)
+                    float ampK = 1.0;
+                    if (hoverCon > 0.5 && hoverCon < 88.5) {
+                        float4 mtH = starBuf[si + 1u];   // w=星座idx+1 (0=无)
+                        if (abs(mtH.w - hoverCon) < 0.5) { sigPx *= 1.3; ampK = 1.3; }
+                    }
+                    // 远星剔除: 粗筛=角域弦长 (每px角当量取两轴最大=保守上界)
+                    float rMaxPx = 2.1 * sigPx;
                     float3 dvS = rq - sd.xyz;
                     float chord2 = dot(dvS, dvS);
-                    if (chord2 > rMax * rMax) continue;
+                    float radPerPx = max(fovHr / max(imageDisp.x, 1.0),
+                                         fovV / max(imageDisp.y, 1.0));
+                    float cMax = rMaxPx * radPerPx;
+                    if (chord2 > cMax * cMax) continue;
+                    // #13708-1 屏幕px域精确距离: wd=Rᵀ·sd → uv (skImageUVToRay
+                    // 精确逆, 与星点渲染同式) → 显示px — 任意画面比例/仰角恒圆
+                    // (旧 east/north 切向×kAniso 角域近似 = 扁图椭圆根因)
+                    float3 wd = float3(dot(sd.xyz, float3(rotM0.x, rotM1.x, rotM2.x)),
+                                       dot(sd.xyz, float3(rotM0.y, rotM1.y, rotM2.y)),
+                                       dot(sd.xyz, float3(rotM0.z, rotM1.z, rotM2.z)));
+                    float2 uvS = float2(0.5 + atan2(wd.x, wd.z) / fovHr,
+                                        horizonV - asin(clamp(wd.y, -1.0, 1.0)) / fovV);
+                    float sxP = (iuv.x - uvS.x) * imageDisp.x;
+                    float syP = (iuv.y - uvS.y) * imageDisp.y;
+                    float d2px = sxP * sxP + syP * syP;
+                    if (d2px > rMaxPx * rMaxPx) continue;
                     // rgb 色卡 — 弦长剔除后加载 (~99% 候选被剔,
                     // SB 加载是深夜 sky pass 主要成本之一)
                     float4 mt = starBuf[si + 1u];
@@ -242,8 +290,8 @@ float3 starField(float3 rd, float intensity) {
                     float amp = (mag < 2.5)
                         ? 18.0 * exp2(-mag * 0.475)
                         : 18.0 * exp2(-2.5 * 0.475) * exp2(-(mag - 2.5) * 1.176);
-                    float sig = sigPx / pxPerRad;
-                    float g = chord2 / (2.0 * sig * sig);
+                    amp *= ampK;   // #13708-6 hover 星座亮度+30%
+                    float g = d2px / (2.0 * sigPx * sigPx);   // σpx 屏幕域
                     float core = exp(-g) + 0.15 * exp(-g * 1.0);
                     // 亮星闪烁: 低频独立 (亮星视宁静度高, ±20%更慢)
                     float h = frac(mag * 13.73 + 0.31);
@@ -252,16 +300,56 @@ float3 starField(float3 rd, float intensity) {
                                             * sin(time * (0.41 + 0.63 * hTw) + h * 19.7);
                     float tw = lerp(1.0, twA,
                                     0.40 * horizExt * lerp(0.15, 1.0, saturate(cloudCov)));
-                    // 真实光谱色卡: 饱和度 ×1.5 居中增强 (B-V 色温可辨);
-                    // ±6% 逐星抖动 = 同类星自然色散
+                    // 真实光谱色卡: 乘性 γ 增强 (#13708 风主令: 蓝/橙可辨 —
+                    // 旧居中对称 0.5+(rgb-0.5)k 在窄色域(0.55-1)上高通道恒
+                    // 撞饱和上限 = 蓝星被拉平成白); rgb^2.2 白星(≈1)不变,
+                    // 彩色星差分加深: 橙(1,0.83,0.71)→(1,0.66,0.46),
+                    // 蓝白(0.82,0.9,1)→(0.65,0.79,1); ±6% 抖动自然色散
                     float3 jit = 0.94 + 0.06 * float3(skHash12(float2(mag, si) * 71.3),
                                                       skHash12(float2(si, mag) * 47.9),
                                                       skHash12(float2(mag + si, si) * 29.7));
-                    float3 tint = saturate(0.5 + (mt.rgb - 0.5) * 1.5) * jit;
-                    col += tint * core * amp * tw;
+                    float3 tint = pow(saturate(mt.rgb), 2.2) * jit;
+                    // #13708 (风主令: 恒星按数据渲染颜色): 亮部色保软滚降 —
+                    // 星点 HDR 核心 9-18 直接进 ACES = 肩部全饱和洗白
+                    // ("全白"根因); 最大通道软钳 1+(lum-1)·0.05, 色比
+                    // (tint) 完整保留 → 核心微白+晕环全色, 暗星零影响
+                    float3 sc = tint * core * amp * tw;
+                    float scMax = max(sc.r, max(sc.g, sc.b));
+                    if (scMax > 1.0)
+                        sc *= (1.0 + (scMax - 1.0) * 0.05) / scMax;
+                    col += sc;
                 }
             }
         }
+    }
+    // ── #2793 星座连线 (风主令#13708: 纯GPU + 500fps): CPU 每帧投影一次
+    //    (Rᵀ·sd → uv, 与星点渲染/连线端点同式同源) → 段表+tile CSR;
+    //    像素只查本瓦片线段 (1 次 CSR load + 本瓦片数段距离计算),
+    //    夜间/地平线消光/云遮/浊雾与星点同链继承 (本返回值经
+    //    brightK·night²·horizExt + 合成端 astroExt·occ)。
+    //    粗细上限 1.1px (#13708-7: 旧 2.2px 过粗减半) ──
+    if (lineCon > 0.5) {
+        uint2 grid = conTile[0];                     // (gx, gy)
+        uint gx = grid.x, gy = grid.y;
+        uint tx = (uint)(saturate(iuv.x) * (float)gx);
+        uint ty = (uint)(saturate(iuv.y) * (float)gy);
+        if (tx >= gx) tx = gx - 1u;
+        if (ty >= gy) ty = gy - 1u;
+        uint2 tc = conTile[1u + ty * gx + tx];
+        float lineSum = 0.0;
+        [loop] for (uint k = 0; k < tc.y; k++) {
+            uint si = conRef[tc.x + k] * 2u;
+            float4 A = conSeg[si];
+            float4 B = conSeg[si + 1u];
+            // 显示 px 域点到线段距离 (与星点 σpx 同域)
+            float2 abPx = (B.xy - A.xy) * imageDisp;
+            float2 pAPx = (iuv - A.xy) * imageDisp;
+            float h = saturate(dot(pAPx, abPx) / max(dot(abPx, abPx), 1e-6));
+            float dist = length(pAPx - h * abPx);
+            float w = saturate(1.0 - dist / 1.1);
+            lineSum += w * w * B.z;                  // B.z=两端点可见度min
+        }
+        col += float3(0.55, 0.72, 1.0) * (lineSum * 0.55);
     }
     // ── 4行星 (金星/火星/木星/土星): CB 世界方向(含天球旋转), 圆盘+光晕
     //    不闪 (角直径大, 湍流平均) ──
@@ -275,10 +363,23 @@ float3 starField(float3 rd, float intensity) {
         float4 pl[4] = { planet0, planet1, planet2, planet3 };
         [unroll] for (int pi = 0; pi < 4; pi++) {
             float3 dvP = rd - pl[pi].xyz;
-            float chord2 = dot(dvP, dvP);
+            // 粗筛: 角域弦长 (光晕半径 ~8px 等效角, 两轴每px角当量最大)
             // #风主十轮: 行星同恒星 ≤6px — σ=1.4px (边界 3px 半径)
-            float sigP = 1.4 / pxPerRad;
-            float g = chord2 / (2.0 * sigP * sigP);
+            float radPerPxP = max(fovHr / max(imageDisp.x, 1.0),
+                                  fovV / max(imageDisp.y, 1.0));
+            float cMaxP = 8.0 * radPerPxP;
+            if (dot(dvP, dvP) > cMaxP * cMaxP) continue;
+            // #13708-1 屏幕px域精确圆形 (同星点段; 任意画面比例恒圆)
+            float2 uvP = float2(0.5 + atan2(pl[pi].x, pl[pi].z) / fovHr,
+                                horizonV - asin(clamp(pl[pi].y, -1.0, 1.0)) / fovV);
+            float sxPp = (iuv.x - uvP.x) * imageDisp.x;
+            float syPp = (iuv.y - uvP.y) * imageDisp.y;
+            float d2p = sxPp * sxPp + syPp * syPp;
+            // #13708-3 行星σ随显示尺寸同缩 (与星点段同式, 小图防过密);
+            // #13708-1 星空强度→大小线性同星点 (2.0=基准, 0=25%)
+            float sigP = 1.4 * max(0.4, imageDisp.y / 512.0)
+                       * (0.25 + 0.375 * starInt);
+            float g = d2p / (2.0 * sigP * sigP);
             float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)
             float halo = exp(-g * 0.55) * 0.25;
             col += kPCol[pi] * (core + halo) * pl[pi].w;
@@ -500,12 +601,15 @@ float3 starField(float3 rd, float intensity) {
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
                 float rankGate = 1.0 - microK * densG;
+                // #13708 (风主令): 低特效微星密度 1/8, 中特效 1/4 (高档不动)
+                if (aqMode < 1.5) rankGate *= 0.125;
+                else if (aqMode < 2.5) rankGate *= 0.25;
                 float azC = atan2(rq.x, rq.z);
                 float elC = asin(clamp(rq.y, -1.0, 1.0));
                 float gx = (azC / 6.2831853 + 0.5) * 2048.0;
                 float gy = (elC / 3.14159265 + 0.5) * 1024.0;
-                float sgMs = 0.55 / pxPerRad;         // 单像素星 σ
-                float pxCh = 0.5 / pxPerRad;          // 0.5px 弦长门控 (循环不变量外提)
+                float sgMs = 0.55 / pxPerRadC;         // 单像素星 σ (恒定密度域)
+                float pxCh = 0.5 / pxPerRadC;          // 0.5px 弦长门控 (循环不变量外提)
                 // #2100六轮 autoCycle滑动闪烁根修 (#风主: 自动昼夜循环时单像素
                 // 恒星严重闪烁): 旧欧氏 0.5px 门控 = "最近像素"实现, 但星滑向
                 // 像素角落 (对角 0.707px) 时必然 >0.5px 熄灭 → 天球旋转 0.34px/帧
@@ -536,8 +640,8 @@ float3 starField(float3 rd, float intensity) {
                             // 直方图峰/中位 1.63>1.6 阈值)。
                             // #2100六轮: 欧氏0.5px门控→分量式round (见上注释)
                             float3 dvM = rq - sd.xyz;
-                            float dPx = dot(dvM, eE) * pxPerRad;
-                            float dPy = dot(dvM, eN) * pxPerRad;
+                            float dPx = dot(dvM, eE) * pxPerRadC;
+                            float dPy = dot(dvM, eN) * pxPerRadC;
                             if (abs(dPx) >= 0.5 || abs(dPy) >= 0.5) continue;
                             // tint/闪烁相位 — 弦长+rank 剔除后加载
                             // (候选 ~5.6 星/像素, ~99% 在此之前被剔)
@@ -616,6 +720,13 @@ float3 duskSunDisc(float3 trans, float sunY) {
     return lerp(trans * 60.0, duskCol, duskAmt);
 }
 
+// #13708-1 世界方向 → 图片uv (skImageUVToRay 精确逆; 星点/连线/行星同式)
+float2 skDirToUV(float3 wd) {
+    float fovH = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
+    return float2(0.5 + atan2(wd.x, wd.z) / fovH,
+                  horizonV - asin(clamp(wd.y, -1.0, 1.0)) / fovV);
+}
+
 // (#2335根修) 中低档太阳盘 — 撤销cache纹理链路, 改逐像素解析评估: 十字光晕根因
 // = 笛卡尔mip网格采样的几何各向异性 (径向渐变等照度线退化为轴对齐多边形;
 // 量化无关 — 数值仿真对照 R8=23.2, 满精度浮点纹理=24.0, 逐像素解析=0.17/255;
@@ -626,13 +737,14 @@ float3 duskSunDisc(float3 trans, float sunY) {
 // (#2524) 返回类型 float→float4: rgb=盘色, a=盘形遮罩 (供调用处遮天
 // 替换合成); 旧 float 隐式截断取 R 单通道 = 中低档太阳盘灰度化
 // (与高档全彩盘跳变) — 存量缺陷, 落日橙红化后色差不可再容忍
-float4 sunDiskSoft(float3 rd, float3 sd, float radius) {
+float4 sunDiskSoft(float3 rd, float3 sd, float radius, float2 iuv) {
     float sinR = sin(radians(radius));
-    float3 up = abs(sd.y) < 0.98 ? float3(0, 1, 0) : float3(0, 0, 1);
-    float3 bx = normalize(cross(up, sd));
-    float3 by = cross(sd, bx);
-    float2 duv = float2(dot(rd, bx), dot(rd, by)) / sinR;   // r=1↔盘半径(同原烘焙参数化)
-    float r2 = dot(duv, duv);
+    // #13708-1 屏幕px域圆形判定 (扁图恒圆; 旧角域圆=横向拉伸椭圆)
+    float2 uvd = skDirToUV(sd);
+    float sx = (iuv.x - uvd.x) * imageDisp.x;
+    float sy = (iuv.y - uvd.y) * imageDisp.y;
+    float rPx = sinR * imageDisp.y / max(fovV, 1e-3);
+    float r2 = (sx * sx + sy * sy) / max(rPx * rPx, 1e-12);
     if (r2 > 1.0) return 0.0;                        // r>1 → lin=0 (同原烘焙分支语义)
     float pxPerRad = max(screenSize.y / max(fovV, 1e-3), 40.0);
     float footR = 1.0 / max(pxPerRad * sinR, 1e-3);  // 像素足迹(盘半径单位)
@@ -651,18 +763,22 @@ float4 sunDiskSoft(float3 rd, float3 sd, float radius) {
     return float4(duskSunDisc(trans, sd.y), d);   // 强度链=原路径 trans·disk·60, 档位切换无观感跳变
 }
 
-float4 sunDisk(float3 rd, float3 sd) {
+float4 sunDisk(float3 rd, float3 sd, float2 iuv) {
     float radius = max(sunDiskSize, 0.05);
     // 中低档 (#2335): 逐像素解析 sunDiskSoft (十字根修); High 档保留原解析式 (画质不动)。
     // ⚠️ 结构说明: "分支中调用+赋值"而非"分支中 return func()" — 后者
     // 触发 fxc X4000 流分析误报 (函数名当未初始化变量), 前者零警告
     float4 cRes = 0.0;
     if (aqMode < 2.5)
-        cRes = sunDiskSoft(rd, sd, radius);
+        cRes = sunDiskSoft(rd, sd, radius, iuv);
     if (aqMode < 2.5)
         return cRes;
-    float cosR = cos(radians(radius));
-    float disk = max(dot(rd, sd) - cosR, 0.0) / max(1.0 - cosR, 1e-5);
+    // #13708-1 屏幕px域圆形 (扁图恒圆; 线性渐变同旧式 edge0→center1)
+    float2 uvd = skDirToUV(sd);
+    float sx = (iuv.x - uvd.x) * imageDisp.x;
+    float sy = (iuv.y - uvd.y) * imageDisp.y;
+    float rPx = sin(radians(radius)) * imageDisp.y / max(fovV, 1e-3);
+    float disk = saturate(1.0 - sqrt(sx * sx + sy * sy) / max(rPx, 1e-6));
     if (disk <= 0.0) return 0.0;
     float3 trans = skSunTransmit(sd.y, 0.0);   // 浊度0基线 (同 sunDiskSoft 晨昏黑日根修)
     return float4(duskSunDisc(trans, sd.y), disk);   // rgb 不乘盘形 (同 sunDiskSoft 黑边根修)
@@ -732,22 +848,28 @@ float moonAlbedo(float2 p) {
 // 合成, 暗区(lam≈0)加 0 = 星空/天空透出 = 月亮半透明; 盘内改实体替换后
 // 暗区=地照微光深灰实体, 挡住背后星空 ✓
 // ----------------------------------------------------------------------------
-float4 moonDisk(float3 rd, float3 md) {
+float4 moonDisk(float3 rd, float3 md, float2 iuv) {
     float cosA = dot(rd, md);
     float angDeg = degrees(acos(clamp(cosA, -1.0, 1.0)));
     float radius = max(moonDiskSz, 0.2);   // #2762 CB 传入 (滚轮缩放, 默认
                                             // 1.24 = 与太阳盘 1.35 平衡 #8)
     if (angDeg > radius * 2.6) return 0.0;
-    // 磁盘局部坐标 (bx,by ⊥ md)
-    float3 up = abs(md.y) < 0.98 ? float3(0, 1, 0) : float3(0, 0, 1);
-    float3 bx = normalize(cross(up, md));
-    float3 by = cross(md, bx);
-    float2 duv = float2(dot(rd, bx), dot(rd, by)) / sin(radians(radius));
-    float r2 = dot(duv, duv);
+    // #13708-3b 屏幕px域圆形判定 (扁图角域圆投影横向拉伸=扁月根因):
+    // 盘边界/临边AA/纹理/法线全链统一屏幕域归一化盘坐标 pd=(sx,sy)/rPx,
+    // |pd|≤1 完整铺满圆盘 — 旧角域 duv 在扁图上仅覆盖水平±0.57 窄条
+    // = 月海暗区与程序化纹理错位根因 (风主: 暗区没对齐纹理)
+    float2 uvm = skDirToUV(md);
+    float sx = (iuv.x - uvm.x) * imageDisp.x;
+    float sy = (iuv.y - uvm.y) * imageDisp.y;
+    float rPx = sin(radians(radius)) * imageDisp.y / max(fovV, 1e-3);
+    float r2 = (sx * sx + sy * sy) / max(rPx * rPx, 1e-12);
     if (r2 > 1.0) return 0.0;
-    float3 N = float3(duv, sqrt(1.0 - r2));            // 球面法线 (朝向观察者)
+    // #13708-2c: pd.y 取负 — 屏幕 uv y 向下, 天文月面坐标 y 向上 (老版本
+    // 角域 dot(rd,by) 上方为正), 不翻 = 月海/暗区上下镜像 (风主实锤)
+    float2 pd = float2(sx, -sy) / max(rPx, 1e-6);
+    float3 N = float3(pd, sqrt(1.0 - min(r2, 0.9999)));  // 球面法线 (朝向观察者)
     // 月面纹理 (#2528): 真实近月面布局 (moonAlbedo, 参照满月照片)
-    float albedo = moonAlbedo(duv);
+    float albedo = moonAlbedo(pd);
     // 月相: 相位角绕月轴旋转的太阳方向
     float ang = 2.0 * SKY_PI * moonPhase - SKY_PI;
     float3 Lm = normalize(float3(sin(ang), 0.18, cos(ang)));
@@ -774,13 +896,19 @@ float4 moonDisk(float3 rd, float3 md) {
 // #风主七轮: 外圈硬边界根修 — 旧 if(angDeg>radius*2.6)return 0 截止在
 // smoothstep(radius*5, radius*2, angDeg) 值仍 0.8 处 = 硬切; 截止点移到
 // smoothstep 归零点外, exp+smoothstep 双衰减自然趋零
-float3 moonGlow(float3 rd, float3 md) {
+float3 moonGlow(float3 rd, float3 md, float2 iuv) {
     float cosA = dot(rd, md);
     float angDeg = degrees(acos(clamp(cosA, -1.0, 1.0)));
     float radius = 1.24;
     if (angDeg > radius * 5.2) return 0.0;
-    return moonColor * moonI * exp(-angDeg / (radius * 1.6)) * 0.10
-         * smoothstep(radius * 5.0, radius * 2.0, angDeg);
+    // #13708-1 屏幕px域距离 (同 moonDisk 圆形; 扁图恒圆)
+    float2 uvm = skDirToUV(md);
+    float sx = (iuv.x - uvm.x) * imageDisp.x;
+    float sy = (iuv.y - uvm.y) * imageDisp.y;
+    float angScreen = degrees(sqrt(sx * sx + sy * sy) /
+                              max(imageDisp.y / max(fovV, 1e-3), 1e-6));
+    return moonColor * moonI * exp(-angScreen / (radius * 1.6)) * 0.10
+         * smoothstep(radius * 5.0, radius * 2.0, angScreen);
 }
 
 // ----------------------------------------------------------------------------
@@ -907,12 +1035,12 @@ float4 main(PS_IN i) : SV_Target {
     // 旧版天体在云合成前直加 lin, 云合成 lin*(1-cloudA) 线性衰减对 HDR
     // 星值 (tonemap 高段压缩) 不彻底 = 拉满仍有星透出。现云合成后按
     // occ=(1-cloudA·1.2)^2.5 叠加: cloudA→1 时 occ→0 完全遮蔽
-    float3 starsC = starField(rd, starInt);
-    float4 sunD4 = sunDisk(rd, sunDir);              // rgb=盘色, a=盘形 (落日遮天替换)
+    float3 starsC = starField(rd, starInt, iuv);
+    float4 sunD4 = sunDisk(rd, sunDir, iuv);          // rgb=盘色, a=盘形 (落日遮天替换)
     sunD4.a *= smoothstep(-0.06, 0.02, sunDir.y);
     float4 moon4 = 0.0;
-    if (moonI > 0.001) moon4 = moonDisk(rd, moonDir);
-    float3 moonG = (moonI > 0.001) ? moonGlow(rd, moonDir) : 0.0;
+    if (moonI > 0.001) moon4 = moonDisk(rd, moonDir, iuv);
+    float3 moonG = (moonI > 0.001) ? moonGlow(rd, moonDir, iuv) : 0.0;
 
     // ── 体积云合成: C = base*T + L ──
     // #9656三改: 回退358e7132 — ①删除[探针]遗留(图片左上角红色矩形=测试

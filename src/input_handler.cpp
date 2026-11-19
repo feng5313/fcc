@@ -1332,6 +1332,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           saveVideoFrame();
         else
           capture::screenshotFB();  // #2304: 非视频模式截取渲染FB(不含UI)
+      } else if (action == "toggle_constellations") {
+        // #2793 全星座显示 (Alt+C): 连线+名称+行星名+星座星σ×2
+        dx11sky::setConstellShowAll(!dx11sky::getConstellShowAll());
+        v.needsUpdate = true;
       } else if (action == "toggle_capture_panel") {
         capture::togglePanel();  // #2304 截屏录屏设置面板
       } else if (action == "make_share_program") {
@@ -2285,11 +2289,10 @@ static void processKeyboard(double curTime) {
       continue;
     }
 
-    // AI助手窗口持有键盘焦点(输入框/任意控件): 全部按键不透传全局keybind。
-    // Esc由AI窗口自身消费=隐藏窗口(保留会话); 其余键在打字场景防误触发
-    // 删除/复制/切换等。WantTextInput/WantCaptureKeyboard守卫不覆盖ReadOnly
-    // 框且只拦字符类, 不足以防F键/方向键/Delete/热键泄漏。
-    if (llm::wantsKeyCapture())
+    // AI助手窗口持有键盘焦点: 仅面板自身消费的按键(打字/文本编辑/Esc/
+    // 历史键控)不透传全局keybind; 其余按键(如Ctrl+I切换AI面板/F5/F11等
+    // 面板不处理的热键)投射给全局keybind主流程处理(#2794)。
+    if (llm::consumesKey(glfwKey, mods))
       continue;
 
     // 文件重命名对话框打开: 全部按键归对话框(Esc取消/Enter确定)与输入框
@@ -2300,16 +2303,19 @@ static void processKeyboard(double curTime) {
     // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键
     // 避免打字误触发单字母快捷键(如 D=删除控制点, A=添加控制点)
     // 非字符键(F1/Esc/方向键等)不受影响, 保留其原有行为
+    // (#2794) 带Ctrl/Alt的组合键不属于文本输入: 放行到keybind主流程
+    // (AI窗口聚焦时Ctrl+I切换面板曾在本守卫被字符键判定吃掉不生效)
     if (ImGui::GetIO().WantTextInput) {
       bool isCharKey =
-          (glfwKey >= GLFW_KEY_A && glfwKey <= GLFW_KEY_Z) ||
-          (glfwKey >= GLFW_KEY_0 && glfwKey <= GLFW_KEY_9) ||
-          glfwKey == GLFW_KEY_SPACE || glfwKey == GLFW_KEY_APOSTROPHE ||
-          glfwKey == GLFW_KEY_COMMA || glfwKey == GLFW_KEY_MINUS ||
-          glfwKey == GLFW_KEY_PERIOD || glfwKey == GLFW_KEY_SLASH ||
-          glfwKey == GLFW_KEY_SEMICOLON || glfwKey == GLFW_KEY_EQUAL ||
-          glfwKey == GLFW_KEY_LEFT_BRACKET || glfwKey == GLFW_KEY_RIGHT_BRACKET ||
-          glfwKey == GLFW_KEY_BACKSLASH || glfwKey == GLFW_KEY_GRAVE_ACCENT;
+          !ctrl && !alt &&
+          ((glfwKey >= GLFW_KEY_A && glfwKey <= GLFW_KEY_Z) ||
+           (glfwKey >= GLFW_KEY_0 && glfwKey <= GLFW_KEY_9) ||
+           glfwKey == GLFW_KEY_SPACE || glfwKey == GLFW_KEY_APOSTROPHE ||
+           glfwKey == GLFW_KEY_COMMA || glfwKey == GLFW_KEY_MINUS ||
+           glfwKey == GLFW_KEY_PERIOD || glfwKey == GLFW_KEY_SLASH ||
+           glfwKey == GLFW_KEY_SEMICOLON || glfwKey == GLFW_KEY_EQUAL ||
+           glfwKey == GLFW_KEY_LEFT_BRACKET || glfwKey == GLFW_KEY_RIGHT_BRACKET ||
+           glfwKey == GLFW_KEY_BACKSLASH || glfwKey == GLFW_KEY_GRAVE_ACCENT);
       // (#2791/#13681) ESC=离开输入框(改名InputText取消编辑), 不透传keybind
       // (曾致图层改名输入框按Esc误触editor_exit退出编辑器)
       if (glfwKey == GLFW_KEY_ESCAPE)
@@ -2408,10 +2414,14 @@ static void processKeyboard(double curTime) {
         continue;
       }
 
-      // AI助手窗口持有键盘焦点 / 任意ImGui输入控件激活(重命名/搜索框等):
-      // repeatable导航操作(切图/缩放/微调...)不触发 — 方向键归输入框光标移动
-      // (边沿分发循环同款守卫; 缺守卫曾致AI输入框内按住方向键连续切图/缩放)
-      if (down && (llm::wantsKeyCapture() ||
+      // 用专属mods（当前实际按住的修饰键）
+      int repMods = getCurrentMods();
+
+      // AI助手面板消费中的按键(输入框方向键等)/任意ImGui输入控件激活
+      // (重命名/搜索框等): repeatable导航操作(切图/缩放/微调...)不触发 —
+      // 方向键归输入框光标移动(边沿分发循环同款守卫; 缺守卫曾致AI输入框
+      // 内按住方向键连续切图/缩放); 面板不处理的键(热键类)照常透传(#2794)
+      if (down && (llm::consumesKey(glfwKey, repMods) ||
                    ImGui::GetIO().WantCaptureKeyboard)) {
         auto itR = s_repeatStates.find(glfwKey);
         if (itR != s_repeatStates.end())
@@ -2426,8 +2436,6 @@ static void processKeyboard(double curTime) {
         continue;
       }
 
-      // 用专属mods（当前实际按下的修饰键）
-      int repMods = getCurrentMods();
       auto repActions =
           keybinds().findActions(BindInputType::Keyboard, glfwKey, repMods);
       // 过滤出可repeat的action
@@ -3923,42 +3931,30 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     s_rmbSkyDrag = false;
   }
 
-  // #2762 (风主令) 鼠标悬停行星/星座星 1 秒 → toast 显示星名+星座名
-  // (i18n 标准接口查询, 未支持语言回退英文; 命名亮星表见 dx11_sky.cpp)。
-  // 纯提示无操作冲突 — 线框可见时同样生效 (不排除 g_overlay.visible);
-  // 鼠标静止 (距计时起点 <3px) 且持续命中同一星 1s 触发一次; 换星/
-  // 移动过大/离开 → 重新计时。showToast 后置 needsUpdate 确保静止期
-  // (主循环 250ms 节拍+建帧限速) toast 立即渲染。
+  // #2793 (风主令) 鼠标悬停行星/星座星 → 即时 hover 信息 (替代旧 1s 延迟
+  // toast): 命中即显示名称 (overlay 鼠标旁标签, dx11sky::drawAstroOverlay),
+  // 对应星座所有恒星显示大小加倍 (GPU CB hoverCon) + 星座连线 (前景层)。
+  // 激活半径=max(3px, 渲染光晕半径); 仅实际渲染亮度>20% 时命中 (白天/
+  // 暮光/浊雾不可见 → 不激活)。纯提示无操作冲突 — 线框可见时同样生效。
+  // 鼠标移动本身驱动重绘 (主循环静态签名含鼠标位置); 星座切换沿补
+  // needsUpdate 一帧 (GPU σ×2 状态变化)。
   if (!rmbOnEditorPanel && !editor::isEditorActive() &&
       v.dimsLoaded && weather::params().skyEnabled && dx11sky::shouldRun()) {
-    static double s_astroHoverT0 = 0;
-    static float s_astroHoverX = -1e9f, s_astroHoverY = -1e9f;
-    static std::string s_astroHoverName;
-    static bool s_astroToastShown = false;
+    static int s_astroHoverLastCon = -1;
     float mxA = 0, myA = 0;
     std::string astroName;
+    int astroCon = 0;
     bool astroHit = mouseScreenToDxPx(mxA, myA) &&
-                    dx11sky::skyAstroHitTest(mxA, myA, astroName);
+                    dx11sky::skyAstroHitTest(mxA, myA, astroName, &astroCon);
     if (astroHit) {
-      float dxM = (float)cursorPos.x - s_astroHoverX;
-      float dyM = (float)cursorPos.y - s_astroHoverY;
-      if (s_astroHoverName != astroName || dxM * dxM + dyM * dyM > 9.0f) {
-        // 换星或明显移动: 重新计时
-        s_astroHoverT0 = curTime;
-        s_astroHoverX = (float)cursorPos.x;
-        s_astroHoverY = (float)cursorPos.y;
-        s_astroHoverName = astroName;
-        s_astroToastShown = false;
-      } else if (!s_astroToastShown && curTime - s_astroHoverT0 >= 1.0) {
-        s_astroToastShown = true;
-        v.showToast(astroName, 2.5f);
-        v.needsUpdate = true;
-      }
+      dx11sky::setAstroHover(astroCon, astroName.c_str(),
+                             (float)cursorPos.x, (float)cursorPos.y);
     } else {
-      s_astroHoverT0 = curTime;
-      s_astroHoverName.clear();
-      s_astroToastShown = false;
+      dx11sky::setAstroHover(0, nullptr, 0.0f, 0.0f);
+      astroCon = 0;
     }
+    if (astroCon != s_astroHoverLastCon) v.needsUpdate = true;
+    s_astroHoverLastCon = astroCon;
   }
 #endif
 

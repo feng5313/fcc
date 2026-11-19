@@ -5454,6 +5454,79 @@ bool dx11ReadbackFresh(uint8_t* buffer, int w, int h) {
     return fresh;
 }
 
+// ── #13708-2 异步回读两阶段 (风主令: 缩略图更新完全异步):
+//   主线程 Begin = CopyResource(µs级) 返回 staging(已AddRef);
+//   主线程 TryFinish = 非阻塞 Map(DO_NOT_WAIT): GPU 未完成返回 false
+//   (调用方下帧再试, 零等待), 完成则拷出+换算+Release+true。
+//   GPU 深队列等待被摊到逐帧轮询 — 主线程永不阻塞 (#13708-2 卡死根修)。
+//   缩放/编码/落盘/Shell失效等 CPU 重活由调用方转 worker 线程 ──
+ID3D11Texture2D* dx11BeginReadbackAsync(int* outW, int* outH) {
+    if (!g_dx11.context || !outW || !outH) return nullptr;
+    // 源选择同 dx11ReadbackFresh (sceneTex 优先; 直渲帧 backbuffer)
+    ID3D11Texture2D* src = nullptr;
+    ID3D11Texture2D* backBuf = nullptr;
+    if (s_directBB && g_dx11.swapChain) {
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        if (backBuf) src = backBuf;
+    }
+    if (!src) src = g_dx11.sceneTex;
+    if (!src) {
+        if (!g_dx11.swapChain) return nullptr;
+        g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
+        src = backBuf;
+        if (!src) return nullptr;
+    }
+    D3D11_TEXTURE2D_DESC srcDesc = {};
+    src->GetDesc(&srcDesc);
+    static ID3D11Texture2D* s_aStg = nullptr;
+    static int s_aW = 0, s_aH = 0;
+    static DXGI_FORMAT s_aFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+    static ID3D11Device* s_aDev = nullptr;
+    if (s_aStg && s_aDev != g_dx11.device) {
+        SAFE_RELEASE(s_aStg);
+        s_aDev = nullptr;
+    }
+    if (s_aW != (int)srcDesc.Width || s_aH != (int)srcDesc.Height ||
+        s_aFmt != srcDesc.Format) {
+        SAFE_RELEASE(s_aStg);
+        s_aStg = createStaging((int)srcDesc.Width, (int)srcDesc.Height,
+                               srcDesc.Format);
+        s_aW = (int)srcDesc.Width; s_aH = (int)srcDesc.Height;
+        s_aFmt = srcDesc.Format; s_aDev = g_dx11.device;
+    }
+    if (!s_aStg) {
+        if (backBuf) backBuf->Release();
+        return nullptr;
+    }
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    g_dx11.context->CopyResource(s_aStg, src);
+    {
+        ID3D11RenderTargetView* cur = dx11FrameRTV();
+        if (cur)
+            g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
+    }
+    if (backBuf) backBuf->Release();
+    *outW = (int)srcDesc.Width;
+    *outH = (int)srcDesc.Height;
+    s_aStg->AddRef();   // worker 持有 (设备经纹理引用共存亡)
+    return s_aStg;
+}
+
+bool dx11TryFinishReadbackAsync(ID3D11Texture2D* stg, uint8_t* bgraOut,
+                                int w, int h) {
+    if (!stg || !bgraOut) return false;
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    // 非阻塞: GPU 拷贝未完成 → WAS_STILL_DRAWING → false (调用方下帧再试)
+    HRESULT hr = g_dx11.context->Map(stg, 0, D3D11_MAP_READ,
+                                     D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+    if (FAILED(hr)) return false;    // 含 WAS_STILL_DRAWING / 设备异常
+    bool ok = dx11MapStagingToBgra(stg, mapped, bgraOut, w, h);
+    g_dx11.context->Unmap(stg, 0);
+    stg->Release();
+    return ok;
+}
+
 // #2304: 录制"含UI"回读 — 读 UI 实际落在哪个 RT 就读哪个(实 GPU=后备缓冲,
 // WARP=sceneTex), 不假设平台分支。须在 ImGui RenderDrawData 之后、Present
 // 之前调用(主循环完整帧时点); w/h 须等于源纹理尺寸(=当前 FB 尺寸)。
