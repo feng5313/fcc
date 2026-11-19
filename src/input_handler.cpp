@@ -1601,6 +1601,28 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
             v.showToast(_("无重叠线框"));
           }
         }
+      } else if (action == "separate_curve") {
+        // 分离线框为独立线框图层并单独选中, 默认Shift+S(可自定义):
+        // 仅悬浮控制点时生效; 线框归属图层需图片编辑模式
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          if (!editor::isEditorActive()) {
+            v.showToast(_("分离线框仅在图片编辑模式生效"));
+            return;   // 单动作粒度=函数返回
+          }
+          int sep = editor::editorSeparateCurve(g_overlay.hoverCurveIdx);
+          if (sep == 2) {
+            v.showToast(_("线框已分离为独立图层"));
+            editor::editorNotifyCurveModifiedForHistory();
+          } else if (sep == 1) {
+            v.showToast(_("已单独选中该线框图层"));
+          } else if (sep == 0) {
+            v.showToast(_("该线框图层不支持分离"));
+          } else {
+            v.showToast(_("线框未关联线框图层"));
+          }
+          v.needsUpdate = true;
+        }
       } else if (action == "delete_file") {
         // 编辑模式下暂停移入回收站功能
         if (!editor::isEditorActive())
@@ -1778,6 +1800,11 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           if (editor::editorIsPreviewMode()) editor::editorExitPreviewMode();
           else editor::editorEnterPreviewMode();
           g_viewer.needsUpdate = true;
+        }
+      } else if (action == "editor_rename_layer") {
+        // (#2791/#13681) 图层改名: 打开改名弹窗(默认活动层, 重名自动后缀)
+        if (editor::isEditorActive()) {
+          editor::editorOpenRenameLayerPopup();
         }
       } else if (action == "editor_tool_brush" ||
                  action == "editor_tool_eraser" ||

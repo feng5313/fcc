@@ -1129,6 +1129,12 @@
     "线框内滚轮 — 缩放线框": "Marco rueda — Zoom marco",
     "线框合并": "Combinar marco",
     "线框去重": "Recortar solapamientos",
+    "分离线框": "Separar marco",
+    "线框已分离为独立图层": "Marco separado a una capa independiente",
+    "已单独选中该线框图层": "Capa de marco seleccionada individualmente",
+    "该线框图层不支持分离": "Esta capa de marco no se puede separar",
+    "线框未关联线框图层": "Marco no vinculado a una capa de marco",
+    "分离线框仅在图片编辑模式生效": "Separar marcos solo funciona en el modo de edición de imagen",
     "线框已合并": "Marcos combinados",
     "仅对已选中且未锁定的线框图层生效": "Solo afecta a marcos de capas seleccionadas y desbloqueadas",
     "线框已去重": "Solapamientos recortados",
@@ -1816,6 +1822,7 @@
     "线框去重(悬浮控制点)": "Desduplicar malla (puntos de control flotantes)",
     "线框合并(反选)": "Fusionar malla (selección invertida)",
     "线框合并(悬浮控制点)": "Fusionar malla (puntos de control flotantes)",
+    "分离线框为独立图层(悬浮控制点)": "Separar malla a capa propia (puntos de control flotantes)",
     "编辑图片（进入照片编辑器）": "Editar imagen (abrir editor de fotos)",
     "缩小 5°": "Reducir 5°",
     "网页": "Web",
@@ -1881,6 +1888,9 @@
     "转换为图片": "Convertir en imagen",
     "已关联图层%s，无法转换": "Vinculada a la capa %s, no se puede convertir",
     "蒙版": "Máscara",
-    "蒙版合并": "Fusión de máscaras"
+    "蒙版合并": "Fusión de máscaras",
+    "图层改名": "Renombrar capa",
+    "输入新名称": "Introducir nuevo nombre",
+    "确定": "Aceptar"
   }
 }

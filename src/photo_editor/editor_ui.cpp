@@ -4588,6 +4588,82 @@ static void mergeSelectedLayersUI(EditorContext&ctx){
     }
 }
 
+// ── (#2791/#13681) 图层改名弹窗: 右键菜单「图层改名」+ F2热键共用 ──
+// 重名自动追加数字后缀(ensureUniqueName, 严格禁重名); 空名/纯空白拒绝
+static int  s_renameLayerIdx = -1;    // 待改名图层索引(-1=活动层, 请求时解析)
+static bool s_renameOpenReq  = false; // 打开请求(弹窗渲染处消费→OpenPopup)
+static char s_renameBuf[256] = "";
+
+void editorOpenRenameLayerPopup(int layerIdx){
+    s_renameLayerIdx = layerIdx;
+    s_renameOpenReq  = true;
+}
+
+// 改名弹窗渲染(renderEditorPanels每帧调用; 模态期间索引失效自动关闭)
+static void renderLayerRenamePopup(){
+    auto& ctx = editorCtx();
+    if (s_renameOpenReq) {          // 消费打开请求: 校验目标层并预填当前名
+        s_renameOpenReq = false;
+        if (s_renameLayerIdx < 0) s_renameLayerIdx = ctx.activeLayerIdx;
+        if (s_renameLayerIdx >= 0 && s_renameLayerIdx < (int)ctx.layers.size() &&
+            ctx.layers[s_renameLayerIdx]) {
+            strncpy(s_renameBuf, ctx.layers[s_renameLayerIdx]->name.c_str(),
+                    sizeof(s_renameBuf) - 1);
+            s_renameBuf[sizeof(s_renameBuf) - 1] = 0;
+            ImGui::OpenPopup("##layerRenameDlg");
+        } else {
+            s_renameLayerIdx = -1;
+        }
+    }
+    if (!ImGui::IsPopupOpen("##layerRenameDlg")) return;
+    bool open = ImGui::BeginPopupModal(_("图层改名##layerRenameDlg"), nullptr,
+        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+    if (!open) { s_renameLayerIdx = -1; return; }
+    // 弹窗期间图层可能被外部(RPC/异步导入)删除: 索引失效即自动关闭
+    int idx = s_renameLayerIdx;
+    if (idx < 0 || idx >= (int)ctx.layers.size() || !ctx.layers[idx]) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        s_renameLayerIdx = -1;
+        return;
+    }
+    Layer* l = ctx.layers[idx].get();
+    ImGui::SetNextItemWidth(-1.f);
+    bool entered = ImGui::InputTextWithHint(
+        "##renameName", _("输入新名称"), s_renameBuf, sizeof(s_renameBuf),
+        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+    ImGui::Spacing();
+    float fpad = ImGui::GetStyle().FramePadding.x * 2.f;
+    float bwOk = ImGui::CalcTextSize(_("确定")).x + fpad;
+    float bwNo = ImGui::CalcTextSize(_("取消")).x + fpad;
+    ImGui::SetCursorPosX(std::max(0.f, (ImGui::GetWindowWidth() - bwOk - bwNo - 8.f) * 0.5f));
+    bool doRename = false;
+    if (ImGui::Button(_("确定"), ImVec2(bwOk, 0))) doRename = true;
+    ImGui::SameLine();
+    if (ImGui::Button(_("取消"), ImVec2(bwNo, 0))) {
+        ImGui::CloseCurrentPopup();
+    }
+    if (entered) doRename = true;   // 回车=确定
+    if (doRename) {
+        std::string nm = s_renameBuf;   // 首尾空白剔除; 空名=仅关闭不改
+        size_t b = 0, e = nm.size();
+        while (b < e && (nm[b] == ' ' || nm[b] == '\t')) b++;
+        while (e > b && (nm[e-1] == ' ' || nm[e-1] == '\t')) e--;
+        nm = nm.substr(b, e - b);
+        if (!nm.empty()) {
+            std::string fin = ctx.ensureUniqueName(nm, idx); // 重名自动数字后缀
+            if (fin != l->name) {
+                l->name = std::move(fin);
+                ctx.markDirty();
+                pushHistorySnapshot();
+            }
+        }
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 // (#2755/#13498) 图层移动可行性(与右键菜单上移/下移同一判定): 两端都不是锁定层才可移动
 static bool layerMoveOK(EditorContext&ctx,int idx,int to){
     if(idx<0||idx>=(int)ctx.layers.size()||to<0||to>=(int)ctx.layers.size()||idx==to)return false;
@@ -5129,6 +5205,10 @@ static void renderRightPanel(){
             if(ImGui::MenuItem(_("复制图层"))){
                 editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
                 if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
+            }
+            // (#2791/#13681) 图层改名: 重名自动追加数字后缀(严格禁重名)
+            if(ImGui::MenuItem(_("图层改名"))){
+                editorOpenRenameLayerPopup(mi);
             }
             ImGui::Separator();
             // (#2755/#13496) 合并图层: 同类合并所有选中的图层(与顶部按钮同一入口)
@@ -5672,7 +5752,7 @@ static void handleCanvasInteraction(){
                 if(curves[ci].anchors.size()<3)continue;
                 // 优先使用曲线自身的inverted标志(菜单操作设置), 否则用invertMode/shift
                 bool invertThis=curves[ci].inverted||ctx.curve.invertMode||shiftDown;
-                Layer* nL=ctx.addLayer(std::string(_("线框"))+std::to_string(ci+1));
+                Layer* nL=ctx.addLayer(ctx.uniqueLayerName(_("线框")));
                 inserted++;
                 nL->isCurveLayer=true;
                 nL->initEraseMask();
@@ -6738,6 +6818,63 @@ bool editorApplyCurveMergeResult(const std::vector<BezierCurve>& before,
     return true;
 }
 
+// (#2789/#13671) 分离线框: 把overlay线框拆成独立线框图层(插在宿主层正上方)并
+// 单独选中; 线框已独占图层时仅单独选中该图层。映射按syncOverlayFromCurveLayers
+// 同口径(可见线框图层升序×层内curveAnchors序, ≥3锚点才计入overlay)。
+// 新图层继承宿主线框的isRect/inverted与图层级反选语义, 未锁定可编辑。
+// 返回: 2=已分离(新图层=宿主idx+1, 已单独选中) 1=已独立仅单独选中该图层
+//       0=拒绝(宿主锁定/文字蒙版层含多线框) -1=曲线不在可见线框图层内
+int editorSeparateCurve(int curveIdx){
+    auto&ctx=editorCtx();
+    auto&curves=g_overlay.currentCurves();
+    if(curveIdx<0||curveIdx>=(int)curves.size())return -1;
+    int hostLi=-1,hostCi=-1,oi=0;
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        if(!curveLayerActive(ctx,li))continue;
+        Layer* l=ctx.layers[li].get();
+        for(size_t ci=0;ci<l->curveAnchors.size();ci++){
+            if((int)l->curveAnchors[ci].size()<3)continue;
+            if(oi==curveIdx){hostLi=li;hostCi=(int)ci;break;}
+            oi++;
+        }
+        if(hostLi>=0)break;
+    }
+    if(hostLi<0)return -1;
+    Layer*host=ctx.layers[hostLi].get();
+    int validCurves=0;
+    for(const auto&c:host->curveAnchors)if((int)c.size()>=3)validCurves++;
+    // 已独占图层: 只改选中集(选区/蒙版随选中变化重建, 结构不动)
+    if(validCurves<=1){
+        ctx.multiSelectIndices.clear();
+        ctx.activeLayerIdx=hostLi;
+        ctx.sanitizeSelection();
+        syncOverlayFromCurveLayers();
+        return 1;
+    }
+    // 锁定层不可改结构; 文字蒙版层eraseMask由renderTextToMask写入(拆分不反映)
+    if(host->locked||host->isTextMask)return 0;
+    std::vector<Layer::CurvePt> pts=host->curveAnchors[hostCi];
+    bool isRect=(hostCi<(int)host->curveIsRect.size())&&host->curveIsRect[hostCi];
+    bool invert=(hostCi<(int)host->curveInverted.size())&&host->curveInverted[hostCi];
+    Layer*nL=ctx.addLayerAt(hostLi+1,ctx.uniqueLayerName(_("线框")));  // 新建即单选新层
+    nL->isCurveLayer=true;
+    nL->inverted=host->inverted;   // 图层级反选(选区派生口径)与宿主一致
+    nL->initEraseMask();
+    nL->curveAnchors.push_back(std::move(pts));
+    nL->curveIsRect.push_back(isRect);
+    nL->curveInverted.push_back(invert);
+    host->curveAnchors.erase(host->curveAnchors.begin()+hostCi);
+    if(hostCi<(int)host->curveIsRect.size())host->curveIsRect.erase(host->curveIsRect.begin()+hostCi);
+    if(hostCi<(int)host->curveInverted.size())host->curveInverted.erase(host->curveInverted.begin()+hostCi);
+    host->texDirty=true;
+    host->maskTexDirty=true;
+    host->invalidateMaskDirtyRect();
+    host->markFullChange();
+    // 层=权威: 重建overlay曲线+各线框层eraseMask+选中派生选区(基线同步, 对账零操作)
+    syncOverlayFromCurveLayers();
+    return 2;
+}
+
 // 清除选区(editor_deselect行为, 供keybind分发调用)
 void editorClearSelection(){
     auto&ctx=editorCtx();
@@ -6831,7 +6968,7 @@ static void handleKeys(){
                     int clipW=0,clipH=0,ox=0,oy=0;
                     if(cliputil::readImage(clipRgba,clipW,clipH,&ox,&oy)&&clipW>0&&clipH>0){
                         auto&ctx2=editorCtx();
-                        auto* l=ctx2.addLayer(_("粘贴(剪贴板)"),clipW,clipH);
+                        auto* l=ctx2.addLayer(_("图层"),clipW,clipH);
                         std::memcpy(l->pixels.data(),clipRgba.data(),clipRgba.size());
                         l->offsetX=ox;l->offsetY=oy;
                         l->texDirty=true;
@@ -7127,6 +7264,7 @@ void renderEditorPanels(){
     // 左右面板
     renderLeftPanel();
     renderRightPanel();
+    renderLayerRenamePopup();   // (#2791/#13681) 图层改名弹窗(菜单/F2请求消费)
     // 面板交换检测
     checkPanelSwap();
 

@@ -2948,6 +2948,24 @@ void renderContextMenu() {
           g_overlay.resetInteraction();
           ImGui::CloseCurrentPopup();
         }
+        // (#2789/#13671) 分离线框: 当前线框拆为独立线框图层并单独选中
+        // (已独占图层则仅单独选中该图层) — 复制曲线上方; 热键Shift+S(可自定义)
+        std::string scSep = keybinds().shortcutForAction("separate_curve");
+        if (ImGui::MenuItem(_("分离线框"), scSep.empty() ? nullptr : scSep.c_str(), false, onCurve)) {
+          int sep = editor::editorSeparateCurve(s_menuCurveIdx);
+          if (sep == 2) {
+            v.showToast(_("线框已分离为独立图层"));
+            editor::editorNotifyCurveModifiedForHistory();
+          } else if (sep == 1) {
+            v.showToast(_("已单独选中该线框图层"));
+          } else if (sep == 0) {
+            v.showToast(_("该线框图层不支持分离"));
+          } else {
+            v.showToast(_("线框未关联线框图层"));
+          }
+          v.needsUpdate = true;
+          ImGui::CloseCurrentPopup();
+        }
         if (ImGui::MenuItem(_("复制曲线"), scCopy.c_str(), false, onCurve)) {
           g_overlay.copyCurves(); v.showToast(_("已复制曲线")); ImGui::CloseCurrentPopup();
         }

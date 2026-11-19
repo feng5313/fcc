@@ -34,6 +34,7 @@
 //   curve_add  — {rect:[x,y,w,h]|anchors:[...], inverted?} 新建线框
 //   curve_anchors — {curve, anchors:[x0,y0,...]} 设置曲线锚点(画布拖拽同链路)
 //   curve_transform — {flip:h|v, rotate:deg} 线框图层变换(面板按钮同链路)
+//   curve_separate  — {curve} 分离线框为独立线框图层并单独选中(#2789菜单同链路)
 //   canvas_resize — {w,h,scale_original?,anchor_col?,anchor_row?} 画布应用
 //                   (GPU Lanczos3高质量缩放, pending=shader编译中需重试)
 //   save       — {path?} 异步保存(进度查info.saving)
@@ -582,6 +583,31 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             },
             json());
         if (r.contains("error")) { out["error"] = r["error"]; if (r.contains("code")) out["code"]=r["code"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- curve_separate: 分离线框为独立线框图层并单独选中(右键菜单同链路) ----
+    // mode: 2=已分离(新图层=宿主层上方) 1=已独占图层仅单独选中
+    if (!strcmp(op, "curve_separate")) {
+        int curveIdx = args.value("curve", -1);
+        json r = mainThreadSync<json>([curveIdx] {
+            if (!editor::isEditorActive())
+                return json{{"error", "curve_separate: editor not active"}};
+            int res = editor::editorSeparateCurve(curveIdx);
+            if (res < 0)
+                return json{{"error", "curve_separate: curve not in visible wireframe layer"}};
+            if (res == 0)
+                return json{{"error", "curve_separate: layer locked or text-mask"}};
+            if (res == 2) editor::editorNotifyCurveModifiedForHistory();
+            auto& ectx = editor::editorCtx();
+            g_viewer.needsUpdate = true;
+            return json{{"ok", true}, {"mode", res},
+                        {"activeLayer", ectx.activeLayerIdx},
+                        {"selected", ectx.getSelectedIndices()},
+                        {"layers", (int)ectx.layers.size()}};
+        }, json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
     }

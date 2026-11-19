@@ -68,6 +68,12 @@
     "所有曲线已删除": "All curves deleted",
     "线框合并": "Merge Wireframes",
     "线框去重": "Trim Overlaps",
+    "分离线框": "Separate Wireframe",
+    "线框已分离为独立图层": "Wireframe separated into its own layer",
+    "已单独选中该线框图层": "Selected this wireframe layer only",
+    "该线框图层不支持分离": "This wireframe layer cannot be separated",
+    "线框未关联线框图层": "Wireframe not linked to a wireframe layer",
+    "分离线框仅在图片编辑模式生效": "Separating wireframes works only in image edit mode",
     "线框已合并": "Wireframes merged",
     "仅对已选中且未锁定的线框图层生效": "Only affects wireframes in selected & unlocked wireframe layers",
     "线框已去重": "Overlaps trimmed",
@@ -1875,6 +1881,7 @@
     "线框去重(悬浮控制点)": "Dedupe wireframe (floating control points)",
     "线框合并(反选)": "Merge wireframe (invert selection)",
     "线框合并(悬浮控制点)": "Merge wireframe (floating control points)",
+    "分离线框为独立图层(悬浮控制点)": "Separate wireframe into its own layer (floating control points)",
     "编辑图片（进入照片编辑器）": "Edit image (open photo editor)",
     "缩小 5°": "Narrow 5°",
     "翅膀扇动频率(Hz). 锁定模型时用该鸟种默认, 随机时各鸟种用各自频率": "Wing flap frequency (Hz). Locked model uses that species' default; random mode uses each species' own frequency",
@@ -1981,6 +1988,9 @@
     "大熊座": "Ursa Major",
     "星空方位": "Starfield Azimuth",
     "星空俯仰": "Starfield Pitch",
-    "云交互": "Cloud Brush"
+    "云交互": "Cloud Brush",
+    "图层改名": "Rename Layer",
+    "输入新名称": "Enter new name",
+    "确定": "OK"
   }
 }

@@ -116,6 +116,14 @@ bool editorApplyCurveMergeResult(const std::vector<BezierCurve>& before,
                                  const std::vector<BezierCurve>& after,
                                  int hostIdx, int hostLayerIdx);
 
+// (#2789/#13671) 分离线框: overlay线框拆为独立线框图层(宿主层正上方)并单独选中;
+// 该线框已独占图层时仅单独选中该图层。返回: 2=已分离(新图层=宿主层idx+1)
+// 1=已独立仅选中 0=拒绝(图层锁定/文字蒙版层含多线框) -1=曲线不在可见线框图层内
+int editorSeparateCurve(int curveIdx);
+
+// (#2791/#13681) 图层改名弹窗: layerIdx=-1 → 当前活动层; 重名自动追加数字后缀
+void editorOpenRenameLayerPopup(int layerIdx = -1);
+
 // 当前选区GPU纹理(RGBA, A=强度0-255; 缓存, selection.version失效重建;
 // 无选区=INVALID_TEX)。(#2740) 范围蒙版GPU管线共用(editor_paint剪贴板路径)
 render::TexHandle getSelectionTexture();

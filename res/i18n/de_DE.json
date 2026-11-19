@@ -1128,6 +1128,12 @@
     "线框内滚轮 — 缩放线框": "Drahtgitter Rad — Zoomen",
     "线框合并": "Drahtgitter zusammenführen",
     "线框去重": "Überlappungen entfernen",
+    "分离线框": "Drahtgitter trennen",
+    "线框已分离为独立图层": "Drahtgitter als eigene Ebene getrennt",
+    "已单独选中该线框图层": "Drahtgitter-Ebene einzeln ausgewählt",
+    "该线框图层不支持分离": "Diese Drahtgitter-Ebene kann nicht getrennt werden",
+    "线框未关联线框图层": "Drahtgitter keiner Drahtgitter-Ebene zugeordnet",
+    "分离线框仅在图片编辑模式生效": "Drahtgitter trennen nur im Bildbearbeitungsmodus möglich",
     "线框已合并": "Drahtgitter zusammengeführt",
     "仅对已选中且未锁定的线框图层生效": "Wirkt nur auf Drahtgitter in ausgewählten, entsperrten Ebenen",
     "线框已去重": "Überlappungen entfernt",
@@ -1815,6 +1821,7 @@
     "线框去重(悬浮控制点)": "Drahtgitter entdoppeln (schwebende Kontrollpunkte)",
     "线框合并(反选)": "Drahtgitter zusammenführen (umgekehrte Auswahl)",
     "线框合并(悬浮控制点)": "Drahtgitter zusammenführen (schwebende Kontrollpunkte)",
+    "分离线框为独立图层(悬浮控制点)": "Drahtgitter als eigene Ebene trennen (schwebende Kontrollpunkte)",
     "编辑图片（进入照片编辑器）": "Bild bearbeiten (Foto-Editor öffnen)",
     "缩小 5°": "5° verengen",
     "网页": "Web",
@@ -1881,6 +1888,9 @@
     "转换为图片": "In Bild umwandeln",
     "已关联图层%s，无法转换": "Mit Ebene %s verknüpft, Umwandlung nicht möglich",
     "蒙版": "Maske",
-    "蒙版合并": "Maskenzusammenführung"
+    "蒙版合并": "Maskenzusammenführung",
+    "图层改名": "Ebene umbenennen",
+    "输入新名称": "Neuen Namen eingeben",
+    "确定": "OK"
   }
 }

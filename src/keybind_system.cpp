@@ -167,6 +167,7 @@ void KeyBindSystem::initDefaults() {
       {"auto_fit_contour", "自动匹配轮廓(悬浮控制点)", "编辑", false},
       {"merge_overlapping_curves", "线框合并(悬浮控制点)", "编辑", false},
       {"dedup_overlapping_curves", "线框去重(悬浮控制点)", "编辑", false},
+      {"separate_curve", "分离线框为独立图层(悬浮控制点)", "编辑", false},
       {"delete_all_curves", "删除所有曲线(仅右键菜单)", "编辑", true},
       {"desktop_wallpaper_clone", "设为桌面背景-克隆(仅右键菜单)", "显示", true},
       {"desktop_wallpaper_fit", "设为桌面背景-适应(仅右键菜单)", "显示", true},
@@ -189,6 +190,7 @@ void KeyBindSystem::initDefaults() {
       {"editor_tool_move", "图层编辑", "编辑", false},
       {"editor_tool_hand", "平移", "编辑", false},
       {"editor_preview", "预览模式(编辑器)", "编辑", false},
+      {"editor_rename_layer", "图层改名(编辑器)", "编辑", false},
       {"editor_exit", "退出编辑器", "编辑", false},
 
       // 文件操作 (右键菜单"文件操作"二级菜单与快捷键共用)
@@ -364,6 +366,8 @@ void KeyBindSystem::initDefaults() {
        "merge_overlapping_curves", "H"},
       {BindInputType::Keyboard, GLFW_KEY_X, BIND_MOD_NONE,
        "dedup_overlapping_curves", "X"},
+      {BindInputType::Keyboard, GLFW_KEY_S, BIND_MOD_SHIFT,
+       "separate_curve", "Shift+S"},
       {BindInputType::Keyboard, GLFW_KEY_DELETE, BIND_MOD_NONE, "editor_delete_sel",
        "Del"},
       {BindInputType::Keyboard, GLFW_KEY_I, BIND_MOD_CTRL | BIND_MOD_SHIFT, "editor_invert_sel",
@@ -391,6 +395,8 @@ void KeyBindSystem::initDefaults() {
        "H"},
       {BindInputType::Keyboard, GLFW_KEY_V, BIND_MOD_NONE, "editor_preview",
        "V"},
+      {BindInputType::Keyboard, GLFW_KEY_F2, BIND_MOD_NONE, "editor_rename_layer",
+       "F2"},
 
       // 文件操作 (右键菜单"文件操作"二级菜单共用入口)
       {BindInputType::Keyboard, GLFW_KEY_O, BIND_MOD_NONE, "open_file",
