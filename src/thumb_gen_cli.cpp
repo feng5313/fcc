@@ -31,6 +31,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>  // (#13686) SHChangeNotify: 触碰源文件后通知 shell 失效缩略图缓存(同 plugin_host 惯例)
 #endif
 
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
@@ -237,6 +239,43 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
     return genThumbImpl(pathUtf8, maxDim, timeoutMs, false, true, argc, argv, rc);
 }
 
+// (#13686) 把缓存 jpg 的 mtime 抬到 >= max(源, sidecar)：touchSourceFile 重写源文件产生
+// 写事件后，若缓存比源旧，Shell 扩展会判 miss 并派生 CPU --gen-thumb 重建 → 覆盖掉 GPU
+// 合成帧采集的缩略图（粒子/线框等只在渲染帧里，CPU 解码看不到）。抬代际后读取侧命中。
+static void stampCacheNotOlderThan(const std::string& srcPathUtf8,
+                                   const std::string& cachePathUtf8) {
+    fs::path src = fcc::utf8ToPath(srcPathUtf8);
+    fs::path cache = fcc::utf8ToPath(cachePathUtf8);
+    WIN32_FILE_ATTRIBUTE_DATA faSrc = {}, faSide = {}, faCache = {};
+    if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &faSrc)) return;
+    if (!GetFileAttributesExW(cache.c_str(), GetFileExInfoStandard, &faCache)) return;
+    ULONGLONG best = ((ULONGLONG)faSrc.ftLastWriteTime.dwHighDateTime << 32) |
+                     faSrc.ftLastWriteTime.dwLowDateTime;
+    size_t slash = srcPathUtf8.find_last_of("/\\");
+    std::string side = (slash != std::string::npos ? srcPathUtf8.substr(0, slash) : "") +
+                       "\\.fcc_cache\\" +
+                       srcPathUtf8.substr(slash == std::string::npos ? 0 : slash + 1) +
+                       ".fcc.json";
+    if (GetFileAttributesExW(fcc::utf8ToPath(side).c_str(), GetFileExInfoStandard, &faSide)) {
+        ULONGLONG t = ((ULONGLONG)faSide.ftLastWriteTime.dwHighDateTime << 32) |
+                      faSide.ftLastWriteTime.dwLowDateTime;
+        if (t > best) best = t;
+    }
+    ULONGLONG mtCache = ((ULONGLONG)faCache.ftLastWriteTime.dwHighDateTime << 32) |
+                        faCache.ftLastWriteTime.dwLowDateTime;
+    if (mtCache >= best) return;
+    best += 10;   // +1μs: cacheFresh 判定为 >=，严格更新即可命中
+    FILETIME ft = {};
+    ft.dwLowDateTime = (DWORD)(best & 0xFFFFFFFFull);
+    ft.dwHighDateTime = (DWORD)(best >> 32);
+    HANDLE h = CreateFileW(cache.c_str(), GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SetFileTime(h, nullptr, nullptr, &ft);
+    CloseHandle(h);
+}
+
 // 生成实现(CLI --gen-thumb 与保存后主动重建 regenThumbFile 共用)
 // force=true: 忽略"缓存已有效"快路径, 重算并写缓存(#13677 保存后强制更新缩略图)
 // cliMode=true: 独立进程，需自行 settingsInit + 插件装载；false=应用内调用(已装载)
@@ -323,19 +362,25 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
 
     if (w <= 0 || h <= 0 || rgba.size() != (size_t)w * h * 4) return true;
 
-    // (#13677) 单文件未起效调色参数(sidecar .fcc_cache/{名}.fcc.json "adjust"
-    // 或 .fcc 内嵌 metadata)必须在缩略图里起效 — 与看图侧 renderer 整图 GPU
-    // 调色 pass 同语义(全图作用域, 无范围链接; 范围链接属 fcc 图层数据已在上处理)
+    // (#13677/#13686) sidecar(.fcc_cache/{名}.fcc.json)里未起效的显示状态必须在缩略图里
+    // 起效：adjust(调色/滤镜/美颜，与看图侧 renderer 整图 pass 同语义，全图作用域) +
+    // rotation(看图旋转，正值顺时针) + flipH(左右翻转)。范围链接属 fcc 图层数据已在上处理
     {
-        fcp::FcpAdjustVals adj;
-        if (fxcpu::adjustFromSidecar(pathUtf8, adj)) {
+        fxcpu::SidecarVisual vis;
+        if (fxcpu::sidecarVisualState(pathUtf8, vis)) {
             float s = (origW > 0 && w < origW) ? (float)w / (float)origW : 1.f;
-            if (s > 0.f && s < 1.f) adj.br *= s;   // 模糊半径按缩略比例折算(视觉等价)
-            std::vector<uint8_t> eff((size_t)w * h * 4);
-            fxcpu::applyEffectChain(rgba.data(), eff.data(), w, h, adj);
-            rgba = std::move(eff);
-            dbgPrint("[gen-thumb] sidecar 调色起效: %s (%dx%d, blurScale=%.2f)\n",
-                     pathUtf8.c_str(), w, h, s);
+            if (s > 0.f && s < 1.f) vis.adj.br *= s;   // 模糊半径按缩略比例折算(视觉等价)
+            if (vis.adj.any()) {
+                std::vector<uint8_t> eff((size_t)w * h * 4);
+                fxcpu::applyEffectChain(rgba.data(), eff.data(), w, h, vis.adj);
+                rgba = std::move(eff);
+                dbgPrint("[gen-thumb] sidecar 调色起效: %s (%dx%d, blurScale=%.2f)\n",
+                         pathUtf8.c_str(), w, h, s);
+            }
+            if (fxcpu::rotateFlipRGBA(rgba, w, h, vis.rotationDeg, vis.flipH)) {
+                dbgPrint("[gen-thumb] sidecar 旋转/翻转起效: %s rot=%.1f flipH=%d → %dx%d\n",
+                         pathUtf8.c_str(), vis.rotationDeg, vis.flipH ? 1 : 0, w, h);
+            }
         }
     }
 
@@ -358,6 +403,8 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
             if (writeJpgCache(fallback, rgba.data(), w, h)) {
                 dbgPrint("[gen-thumb] src dir unwritable → wrote %s (%dx%d)\n",
                          fallback.c_str(), w, h);
+                touchSourceFile(pathUtf8);   // (#13686) 真实写事件 → 系统缩略图失效重取
+                stampCacheNotOlderThan(pathUtf8, fallback);   // (#13686) 缓存代际 ≥ 源，读取侧命中不被 CPU 派生覆盖
                 if (rc) *rc = 0;
                 return true;
             }
@@ -366,6 +413,8 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
         return true;
     }
     dbgPrint("[gen-thumb] wrote %s (%dx%d)\n", jpgPath.c_str(), w, h);
+    touchSourceFile(pathUtf8);   // (#13686) 真实写事件 → 系统缩略图立即失效重取(无需 F5)
+    stampCacheNotOlderThan(pathUtf8, jpgPath);   // (#13686) 缓存代际 ≥ max(源,sidecar) → 读取侧命中
     if (rc) *rc = 0;
     return true;
 }
@@ -380,6 +429,65 @@ bool regenThumbFile(const std::string& pathUtf8, int maxDim, int timeoutMs) {
     int rc = 1;
     genThumbImpl(pathUtf8, maxDim, timeoutMs, true, false, 0, nullptr, &rc);
     return rc == 0;
+}
+
+// (#13686) 让系统缩略图失效重取：重写源文件末字节（内容/大小不变）产生真实写事件 +
+// SHChangeNotify。特效/旋转只写 sidecar 时源文件无写事件 → Explorer 一直复用旧位图(#13683)。
+void touchSourceFile(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return;
+    fs::path p = fcc::utf8ToPath(pathUtf8);
+    std::error_code ec;
+    if (!fs::exists(p, ec)) return;
+
+    DWORD attrs = GetFileAttributesW(p.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return;
+
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        // 只读/占用 → 退化为仅改 mtime
+        HANDLE ho = CreateFileW(p.c_str(), GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (ho != INVALID_HANDLE_VALUE) {
+            FILETIME ft;
+            GetSystemTimeAsFileTime(&ft);
+            SetFileTime(ho, nullptr, nullptr, &ft);
+            CloseHandle(ho);
+        }
+        SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, p.c_str(), nullptr);
+        return;
+    }
+
+    // ★关键（实测）：Explorer 只对“真实写入事件”失效缩略图条目；SetFileTime 改 mtime
+    //   不产生写事件 → 系统缩略图一直显示旧位图。重写末字节（内容/大小不变）产生
+    //   FILE_NOTIFY_CHANGE_LAST_WRITE，打开中的文件夹会立即重新向 provider 取图。
+    LARGE_INTEGER sz = {};
+    bool wrote = false;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0) {
+        BYTE b = 0;
+        DWORD rd = 0, wr = 0;
+        LARGE_INTEGER off = {};
+        off.QuadPart = sz.QuadPart - 1;
+        if (SetFilePointerEx(h, off, nullptr, FILE_BEGIN) &&
+            ReadFile(h, &b, 1, &rd, nullptr) && rd == 1 &&
+            SetFilePointerEx(h, off, nullptr, FILE_BEGIN) &&
+            WriteFile(h, &b, 1, &wr, nullptr) && wr == 1) {
+            FlushFileBuffers(h);
+            wrote = true;
+        }
+    }
+    if (!wrote) {
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        SetFileTime(h, nullptr, nullptr, &ft);
+    }
+    CloseHandle(h);
+
+    // 属性复原（只读/隐藏等不被写入操作意外改变）
+    SetFileAttributesW(p.c_str(), attrs);
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, p.c_str(), nullptr);
 }
 
 // (#13677) 失效磁盘缩略图缓存：源目录 .fcc_cache 与 %TEMP% 回退处的 jpg/avif 全删
@@ -403,6 +511,8 @@ void invalidateThumbFile(const std::string& pathUtf8) {
         fs::remove(tmpDir / fcc::utf8ToPath(jpgPath).filename(), ec);
         fs::remove(tmpDir / fcc::utf8ToPath(avifPath).filename(), ec);
     }
+    // (#13686) 缓存删除后触碰源文件 → Explorer 失效旧位图并重新向 provider 取图
+    touchSourceFile(pathUtf8);
 }
 
 // (#13677) 现成 RGBA 像素直写缩略图缓存（应用内 GPU 合成帧采集：滤镜/调色/粒子/线框）
@@ -415,6 +525,8 @@ bool writeThumbCache(const std::string& pathUtf8, const uint8_t* rgba, int w, in
     fccEnsureHiddenDir(fcc::utf8ToPath(cacheDir));
     if (writeJpgCache(jpgPath, rgba, w, h)) {
         dbgPrint("[gen-thumb] GPU 缩略图写入 %s (%dx%d)\n", jpgPath.c_str(), w, h);
+        touchSourceFile(pathUtf8);   // (#13686) 特效/旋转持久化后系统缩略图立即失效重取
+        stampCacheNotOlderThan(pathUtf8, jpgPath);   // (#13686) GPU 采集缓存代际 ≥ 源 → 读取侧命中
         return true;
     }
     wchar_t td[MAX_PATH] = {};
@@ -426,6 +538,8 @@ bool writeThumbCache(const std::string& pathUtf8, const uint8_t* rgba, int w, in
         if (writeJpgCache(fbPath, rgba, w, h)) {
             dbgPrint("[gen-thumb] GPU 缩略图 src dir unwritable → %s (%dx%d)\n",
                      fbPath.c_str(), w, h);
+            touchSourceFile(pathUtf8);   // (#13686) 同上：真实写事件令系统缩略图失效
+            stampCacheNotOlderThan(pathUtf8, fbPath);   // (#13686) %TEMP% 回退缓存同样抬代际
             return true;
         }
     }

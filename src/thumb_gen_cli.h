@@ -34,6 +34,11 @@ void recordPathIndexUtf8(const std::string& pathUtf8);
 /// 返回 true=缓存已写出。同步执行，建议在保存线程内调用。
 bool regenThumbFile(const std::string& pathUtf8, int maxDim = 256, int timeoutMs = 30000);
 
+/// (#13686) 令系统缩略图失效重取：重写源文件末字节（内容/大小不变）产生真实 FS 写事件
+/// + SHChangeNotify。特效/旋转只写 sidecar(.fcc.json) 时源文件没有写事件 → Explorer 复用
+/// 旧位图（实测只有写事件会让它重新向 provider 取图）。缩略图写盘/失效后调用。
+void touchSourceFile(const std::string& pathUtf8);
+
 /// (#13677) 失效磁盘缩略图缓存：删除源目录 .fcc_cache 与 %TEMP% 回退处的
 /// <完整文件名>.jpg/.avif。特效参数只写 sidecar（源文件 mtime 不变）时必须删除旧
 /// 缓存，下次读取（应用内预览线程 / 资源管理器派生 --gen-thumb）按当前数据重建。

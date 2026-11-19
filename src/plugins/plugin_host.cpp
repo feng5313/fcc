@@ -1915,17 +1915,24 @@ static void thumbWorker() {
         }
         size_t sz = (size_t)pd.w * pd.h * 4;
         std::vector<uint8_t> buf(pd.pixels->data(), pd.pixels->data() + sz);
-        // (#13677) sidecar(.fcc_cache/{文件名}.fcc.json "adjust")里未烘焙的整图调色
-        // 参数必须在预览条缩略图起效 — 与 --gen-thumb/看图侧 renderer 同语义
-        // (全图作用域，模糊半径按缩略比例折算)
-        fcp::FcpAdjustVals adj;
-        if (fxcpu::adjustFromSidecar(item.path, adj)) {
+        // (#13677/#13686) sidecar(.fcc_cache/{文件名}.fcc.json)里未起效的显示状态必须在
+        // 预览条缩略图起效 — adjust(全图作用域，模糊按缩略比例折算) + rotation(顺时针)
+        // + flipH，与 --gen-thumb/看图侧同语义
+        fxcpu::SidecarVisual vis;
+        if (fxcpu::sidecarVisualState(item.path, vis)) {
             int origW = pd.origW > 0 ? pd.origW : pd.w;
             float sc = (origW > 0 && pd.w < origW) ? (float)pd.w / (float)origW : 1.f;
-            if (sc > 0.f && sc < 1.f) adj.br *= sc;
-            std::vector<uint8_t> eff(sz);
-            fxcpu::applyEffectChain(buf.data(), eff.data(), pd.w, pd.h, adj);
-            buf = std::move(eff);
+            if (sc > 0.f && sc < 1.f) vis.adj.br *= sc;
+            if (vis.adj.any()) {
+                std::vector<uint8_t> eff(sz);
+                fxcpu::applyEffectChain(buf.data(), eff.data(), pd.w, pd.h, vis.adj);
+                buf = std::move(eff);
+            }
+            int rw = pd.w, rh = pd.h;
+            if (fxcpu::rotateFlipRGBA(buf, rw, rh, vis.rotationDeg, vis.flipH)) {
+                pd.w = rw;
+                pd.h = rh;
+            }
         }
         publishThumbReady(item.path, std::move(buf), pd.w, pd.h, pd.origW, pd.origH, -1.0);
     }

@@ -625,13 +625,8 @@ bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canva
     return any;
 }
 
-// (#13677) 单文件待起效调色参数: {dir}/.fcc_cache/{文件名}.fcc.json 的 "adjust"
-// (键表同 editor::adjustDataToJson); .fcc 无 sidecar 时回退内嵌 metadata.json
-bool adjustFromSidecar(const std::string& imagePath, fcp::FcpAdjustVals& out) {
-    out = fcp::FcpAdjustVals{};
-    if (imagePath.empty()) return false;
-
-    nlohmann::json adj;
+// sidecar 根 JSON: {dir}/.fcc_cache/{文件名}.fcc.json；.fcc 无 sidecar → 内嵌 metadata.json
+static nlohmann::json loadSidecarRoot(const std::string& imagePath) {
     size_t slash = imagePath.find_last_of("/\\");
     std::string dir = (slash != std::string::npos) ? imagePath.substr(0, slash) : "";
     std::string fn = (slash != std::string::npos) ? imagePath.substr(slash + 1) : imagePath;
@@ -642,28 +637,27 @@ bool adjustFromSidecar(const std::string& imagePath, fcp::FcpAdjustVals& out) {
             try {
                 nlohmann::json j;
                 jf >> j;
-                if (j.is_object() && j.contains("adjust") && j["adjust"].is_object())
-                    adj = j["adjust"];
+                if (j.is_object()) return j;
             } catch (...) {}
         }
     }
-    if (adj.empty()) {
-        size_t dotPos = fn.find_last_of('.');
-        std::string ext = (dotPos != std::string::npos) ? fn.substr(dotPos + 1) : "";
-        for (auto& c : ext) c = (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-        if (ext == "fcc") {
-            std::string meta = fcp::loadFcpMetadata(imagePath);
-            if (!meta.empty()) {
-                try {
-                    nlohmann::json j = nlohmann::json::parse(meta);
-                    if (j.is_object() && j.contains("adjust") && j["adjust"].is_object())
-                        adj = j["adjust"];
-                } catch (...) {}
-            }
+    size_t dotPos = fn.find_last_of('.');
+    std::string ext = (dotPos != std::string::npos) ? fn.substr(dotPos + 1) : "";
+    for (auto& c : ext) c = (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    if (ext == "fcc") {
+        std::string meta = fcp::loadFcpMetadata(imagePath);
+        if (!meta.empty()) {
+            try {
+                nlohmann::json j = nlohmann::json::parse(meta);
+                if (j.is_object()) return j;
+            } catch (...) {}
         }
     }
-    if (!adj.is_object() || adj.empty()) return false;
+    return nlohmann::json();
+}
 
+// "adjust" 节 → FcpAdjustVals（键表同 editor::adjustDataToJson; 非数值字段取默认）
+static void fillAdjFromJson(const nlohmann::json& adj, fcp::FcpAdjustVals& out) {
     auto getF = [&](const char* k, float def) -> float {
         if (!adj.contains(k) || !adj[k].is_number()) return def;
         return adj[k].get<float>();
@@ -698,7 +692,93 @@ bool adjustFromSidecar(const std::string& imagePath, fcp::FcpAdjustVals& out) {
     out.yr = getF("beauty_redden", 0);
     out.yp = getF("beauty_sharpen", 0);
     out.ye = getF("beauty_eye_brighten", 0);
+}
+
+// (#13677) 单文件待起效调色参数: {dir}/.fcc_cache/{文件名}.fcc.json 的 "adjust"
+// (键表同 editor::adjustDataToJson); .fcc 无 sidecar 时回退内嵌 metadata.json
+bool adjustFromSidecar(const std::string& imagePath, fcp::FcpAdjustVals& out) {
+    out = fcp::FcpAdjustVals{};
+    if (imagePath.empty()) return false;
+    nlohmann::json root = loadSidecarRoot(imagePath);
+    if (!root.is_object() || !root.contains("adjust") || !root["adjust"].is_object())
+        return false;
+    fillAdjFromJson(root["adjust"], out);
     return out.any();
+}
+
+// (#13683/#13686) sidecar 决定画面的显示状态全集(调色 + 看图旋转 + 左右翻转)
+bool sidecarVisualState(const std::string& imagePath, SidecarVisual& out) {
+    out = SidecarVisual{};
+    if (imagePath.empty()) return false;
+    nlohmann::json root = loadSidecarRoot(imagePath);
+    if (!root.is_object()) return false;
+    if (root.contains("adjust") && root["adjust"].is_object()) {
+        fillAdjFromJson(root["adjust"], out.adj);
+        if (out.adj.any()) out.any = true;
+    }
+    if (root.contains("rotation") && root["rotation"].is_number()) {
+        float deg = root["rotation"].get<float>();
+        float norm = std::fmod(deg, 360.f);
+        if (norm < 0.f) norm += 360.f;
+        if (norm > 0.f) {
+            out.rotationDeg = norm;   // 正值=屏幕顺时针(同 rotate_right → rotateBy90(+90))
+            out.any = true;
+        }
+    }
+    if (root.contains("flipH") && root["flipH"].is_boolean() && root["flipH"].get<bool>()) {
+        out.flipH = true;
+        out.any = true;
+    }
+    return out.any;
+}
+
+// (#13686) 烘焙看图旋转+水平翻转(语义同 curve.cpp normalizedToScreen/screenToNormalized:
+// 先绕中心顺时针 rotDeg，再镜像屏幕 x；y 向下)。画外区域填黑(与看图黑底一致)
+bool rotateFlipRGBA(std::vector<uint8_t>& buf, int& w, int& h, float rotDeg, bool flipH) {
+    if (w <= 0 || h <= 0) return false;
+    float norm = std::fmod(rotDeg, 360.f);
+    if (norm < 0.f) norm += 360.f;
+    if (!flipH && norm == 0.f) return false;   // 无显示变换
+
+    float rad = norm * 3.14159265358979f / 180.f;
+    float rc = cosf(rad), rs = sinf(rad);
+    int ow = (int)(std::fabs((float)w * rc) + std::fabs((float)h * rs) + 0.5f);
+    int oh = (int)(std::fabs((float)w * rs) + std::fabs((float)h * rc) + 0.5f);
+    if (ow <= 0) ow = 1;
+    if (oh <= 0) oh = 1;
+
+    std::vector<uint8_t> out((size_t)ow * oh * 4, 0);
+    for (int y = 0; y < oh; y++) {
+        float dy = (float)y + 0.5f - oh * 0.5f;
+        for (int x = 0; x < ow; x++) {
+            float dx = (float)x + 0.5f - ow * 0.5f;
+            if (flipH) dx = -dx;               // 屏幕水平镜像(图像中心轴)
+            float lx = rc * dx + rs * dy;      // 逆旋转 → 源坐标
+            float ly = -rs * dx + rc * dy;
+            float sx = lx + w * 0.5f;
+            float sy = ly + h * 0.5f;
+            if (sx < 0.f || sy < 0.f || sx > (float)w || sy > (float)h) continue;
+            int x0 = (int)sx, y0 = (int)sy;
+            int x1 = std::min(x0 + 1, w - 1);
+            int y1 = std::min(y0 + 1, h - 1);
+            float tx = sx - (float)x0, ty = sy - (float)y0;
+            const uint8_t* p00 = buf.data() + ((size_t)y0 * w + x0) * 4;
+            const uint8_t* p10 = buf.data() + ((size_t)y0 * w + x1) * 4;
+            const uint8_t* p01 = buf.data() + ((size_t)y1 * w + x0) * 4;
+            const uint8_t* p11 = buf.data() + ((size_t)y1 * w + x1) * 4;
+            uint8_t* o = out.data() + ((size_t)y * ow + x) * 4;
+            for (int c = 0; c < 3; c++) {
+                float top = p00[c] * (1.f - tx) + p10[c] * tx;
+                float bot = p01[c] * (1.f - tx) + p11[c] * tx;
+                o[c] = (uint8_t)(top * (1.f - ty) + bot * ty + 0.5f);
+            }
+            o[3] = 255;   // 缩略图不透明(JPEG)，画外黑底由初始化 0 提供
+        }
+    }
+    buf = std::move(out);
+    w = ow;
+    h = oh;
+    return true;
 }
 
 }  // namespace fxcpu

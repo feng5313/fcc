@@ -186,35 +186,68 @@ static bool isNativeBitmapExt(const std::wstring& path) {
            e == L".tif" || e == L".tiff";
 }
 
-// (#13677) 源文件是否带待起效的 fcc 调色参数: sidecar
-// {dir}\.fcc_cache\{文件名}.fcc.json 含 "adjust" 键（editor::saveAdjustDataForPath
-// 只在参数非默认时写该键）。分块读（≤256KB）+ 8字节重叠，避免大 curves 段把
-// adjust 挤出首块导致漏判。
-static bool srcHasPendingAdjust(const std::wstring& srcPath) {
+// (#13677/#13686) sidecar 是否含“决定画面但未烘焙进源像素”的显示状态: adjust(调色/滤镜/
+// 美颜) / rotation(看图旋转, 非0) / flipH(true) / particles / weather / ripple(粒子·天气·
+// 水波只在 GPU 合成帧里)。命中 → 禁止 WIC 直解原始像素, 必须派生 --gen-thumb 走 CPU
+// 效果链 + 旋转。整文件读入(≤2MB)后按键名+值判定，避免分块重叠漏判。
+static bool sidecarHasVisualState(const std::wstring& srcPath) {
     std::wstring sidecar = sidecarPathFor(srcPath);
     HANDLE h = CreateFileW(sidecar.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
+    std::string s;
     BYTE buf[4096];
-    BYTE carry[8] = {};
-    DWORD carryLen = 0;
-    for (int iter = 0; iter < 64; iter++) {   // 上限 256KB
-        DWORD got = 0;
+    DWORD got = 0;
+    for (int iter = 0; iter < 512; iter++) {   // 上限 2MB
         if (!ReadFile(h, buf, sizeof(buf), &got, nullptr) || got == 0) break;
-        // 重叠窗口: carry + buf
-        for (DWORD i = 0; i < carryLen + got; i++) {
-            const char* p = (i < carryLen) ? (const char*)carry : (const char*)buf + (i - carryLen);
-            // 逐字节找 "adjust"（键名带引号: "adjust"）
-            if (i + 8 <= carryLen + got) {
-                const char* q = p;
-                if (memcmp(q, "\"adjust\"", 8) == 0) { CloseHandle(h); return true; }
-            }
-        }
-        carryLen = got < 8 ? got : 8;
-        memcpy(carry, buf + (got - carryLen), carryLen);
+        s.append((const char*)buf, got);
         if (got < sizeof(buf)) break;   // EOF
+        if (s.size() >= 2u * 1024u * 1024u) break;
     }
     CloseHandle(h);
+    if (s.empty()) return false;
+
+    auto skipWs = [&](size_t i) {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++;
+        return i;
+    };
+    auto has = [&](const char* key) { return s.find(key) != std::string::npos; };
+    if (has("\"adjust\"") || has("\"particles\"") || has("\"weather\"") || has("\"ripple\""))
+        return true;
+
+    // "rotation": <度数> — 归一化后非 0 才需旋转（0/360 = 原样）
+    size_t pos = s.find("\"rotation\"");
+    if (pos != std::string::npos) {
+        pos = skipWs(pos + 10);
+        if (pos < s.size() && s[pos] == ':') {
+            pos = skipWs(pos + 1);
+            double v = 0.0, frac = 0.1;
+            bool neg = false;
+            if (pos < s.size() && (s[pos] == '-' || s[pos] == '+')) { neg = (s[pos] == '-'); pos++; }
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+                v = v * 10.0 + (double)(s[pos] - '0'); pos++;
+            }
+            if (pos < s.size() && s[pos] == '.') {
+                pos++;
+                while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+                    v += (double)(s[pos] - '0') * frac; frac *= 0.1; pos++;
+                }
+            }
+            if (neg) v = -v;
+            while (v >= 360.0) v -= 360.0;
+            while (v <= -360.0) v += 360.0;
+            if (v != 0.0) return true;
+        }
+    }
+    // "flipH": true → 需水平镜像（saveToJson 只在 true 时写该键）
+    pos = s.find("\"flipH\"");
+    if (pos != std::string::npos) {
+        pos = skipWs(pos + 7);
+        if (pos < s.size() && s[pos] == ':') {
+            pos = skipWs(pos + 1);
+            if (pos + 4 <= s.size() && s.compare(pos, 4, "true") == 0) return true;
+        }
+    }
     return false;
 }
 
@@ -1007,11 +1040,11 @@ public:
             hb = decodeToHBITMAP(avifPath, cx);
         if (hb) return hb;
 
-        // (#13677) 系统原生位图(jpg/png/bmp/tiff)且无待起效的 fcc 调色参数 →
+        // (#13677/#13686) 系统原生位图(jpg/png/bmp/tiff)且 sidecar 无待起效的显示状态 →
         // DLL 内 WIC 直解源文件出图（与系统原生缩略图一致，不派生 fcc.exe，
-        // 避免大文件夹逐文件派生导致性能塌方）。有 sidecar adjust 时才派生，
-        // 由 --gen-thumb 跑 CPU 效果链产出带特效缩略图。
-        if (isNativeBitmapExt(m_path) && !srcHasPendingAdjust(m_path)) {
+        // 避免大文件夹逐文件派生导致性能塌方）。有调色/旋转/翻转/粒子等视觉状态时
+        // 才派生，由 --gen-thumb 跑 CPU 效果链产出带特效缩略图。
+        if (isNativeBitmapExt(m_path) && !sidecarHasVisualState(m_path)) {
             hb = decodeToHBITMAP(m_path, cx);
             if (hb) {
                 thumbDbgLog("get %ux%u: native bitmap direct decode", cx, cx);
@@ -1158,25 +1191,20 @@ static HRESULT STDAPICALLTYPE DllRegisterServerImpl() {
     regSetStr(root, (clsidKey + L"\\InprocServer32").c_str(),
               L"ThreadingModel", L"Apartment");
 
-    // 扩展名关联: <ext>\shellex\{IExtractImage} + SystemFileAssociations
-    // （注册键决定 shell 契约: IExtractImage=IPersistFile::Load(完整路径)
-    //   +Extract; IThumbnailProvider 键只传裸名流, 弃用）
+    // 扩展名关联: 双契约键都注册（缺任一都会让 shell 走别的出图路径）
+    //   IThumbnailProvider{E357FCCD} — Vista+ 缩略图主路径，存在时 Windows 不再用
+    //     内建 WIC 解码(jpg/png/bmp/tiff 等“系统原生支持缩略图”的格式此前正是被内建
+    //     解码抢走 → fcc 特效/旋转进不了资源管理器缩略图)。本类实现 IInitializeWithItem
+    //     → Explorer 传 IShellItem(SIGDN_FILESYSPATH)=完整路径, 能定位源目录 .fcc_cache。
+    //   IExtractImage{BB2E617C} — 图标/旧契约，IPersistFile::Load(完整路径)+Extract。
     for (const wchar_t* ext : kThumbExts) {
-        std::wstring k1 = std::wstring(classesPrefix) + ext + L"\\shellex\\" +
-                          kExtractImageKey;
-        regSetStr(root, k1.c_str(), nullptr, kClsidStr);
-        std::wstring k2 = std::wstring(classesPrefix) +
-                          L"SystemFileAssociations\\" + ext + L"\\ShellEx\\" +
-                          kExtractImageKey;
-        regSetStr(root, k2.c_str(), nullptr, kClsidStr);
-        // 清掉已存在的 IThumbnailProvider 键(会优先抢走契约)
-        std::wstring ko1 = std::wstring(classesPrefix) + ext + L"\\shellex\\" +
-                           kThumbProviderKey;
-        regDelKeyTree(root, ko1.c_str());
-        std::wstring ko2 = std::wstring(classesPrefix) +
-                           L"SystemFileAssociations\\" + ext + L"\\ShellEx\\" +
-                           kThumbProviderKey;
-        regDelKeyTree(root, ko2.c_str());
+        std::wstring shellex = std::wstring(classesPrefix) + ext + L"\\shellex\\";
+        std::wstring sfa = std::wstring(classesPrefix) +
+                           L"SystemFileAssociations\\" + ext + L"\\ShellEx\\";
+        regSetStr(root, (shellex + kExtractImageKey).c_str(), nullptr, kClsidStr);
+        regSetStr(root, (sfa + kExtractImageKey).c_str(), nullptr, kClsidStr);
+        regSetStr(root, (shellex + kThumbProviderKey).c_str(), nullptr, kClsidStr);
+        regSetStr(root, (sfa + kThumbProviderKey).c_str(), nullptr, kClsidStr);
     }
 
     // Approved 列表（best-effort, 缺失不影响缩略图）

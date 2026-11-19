@@ -6205,6 +6205,7 @@ static int mainImpl(int argc, char** argv) {
                     g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
                     g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0 &&
                     !s_shotReq.load(std::memory_order_acquire) &&  // 截图请求须醒着消费
+                    !capture::isThumbnailCapturePending() &&       // (#13683) 缩略图采集防抖期须醒着: 静态休眠会让 pending 无人消费(=特效落盘后缩略图不刷新)
                     !debugServerCapturePending()) {
                     std::this_thread::sleep_for(std::chrono::microseconds(500));
                     continue;
@@ -6215,6 +6216,7 @@ static int mainImpl(int argc, char** argv) {
                 frameContentChanged = dirtyWasSet || animating || overlayActive ||
                                       hasVisibleCurves || softBodyActive || videoPlaying ||
                                       fbxPlaying || pendingLoad ||
+                                      capture::isThumbnailCapturePending() ||   // (#13683) 采集需渲染帧回读 → 防抖期强制渲染
                                       (editor::isEditorActive() &&
                                        editor::editorCursorFollowing());
                 g_viewer.needsUpdate = false;

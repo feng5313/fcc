@@ -55,4 +55,20 @@ bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canva
 // (键表同 editor::adjustDataToJson) → FcpAdjustVals。返回 false=无参数/文件不存在
 bool adjustFromSidecar(const std::string& imagePath, fcp::FcpAdjustVals& out);
 
+// (#13683/#13686) sidecar 决定画面的显示状态全集: "adjust"(调色/滤镜/美颜) +
+// "rotation"(看图旋转, 度, 正值顺时针同 renderer/image_ops) + "flipH"(左右翻转)。
+// out.any=任一存在 → 缩略图必须按这些状态出图，不能直解原始像素
+struct SidecarVisual {
+    fcp::FcpAdjustVals adj;
+    float rotationDeg = 0.f;
+    bool flipH = false;
+    bool any = false;
+};
+bool sidecarVisualState(const std::string& imagePath, SidecarVisual& out);
+
+// (#13686) 按看图侧语义烘焙旋转+水平翻转进 RGBA 缓冲(同 curve.cpp normalizedToScreen:
+// 先绕中心顺时针 rotDeg，再镜像屏幕 x；y 向下)。输出画布=旋转包围盒，画外填黑。
+// 返回 false=无需变换(rotDeg==0 且 !flipH)，buf 不变
+bool rotateFlipRGBA(std::vector<uint8_t>& buf, int& w, int& h, float rotDeg, bool flipH);
+
 }  // namespace fxcpu
