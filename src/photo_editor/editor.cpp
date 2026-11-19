@@ -1129,9 +1129,13 @@ bool EditorContext::mergeSelectedLayers() {
         mc->isTextMask = allText;
         mc->inverted = inv;
         mc->initEraseMask();
-        for (auto& m : g) mergeCurveLayers(mc.get(), m.second); // 源层不入slots→随旧layers析构释放
+        // 源层move出槽(置空): 尾部"未选中层"循环按非空槽回收, 不置空会原样放回=旧层未删除
+        std::vector<std::unique_ptr<Layer>> pend;
+        pend.reserve(g.size());
+        for (auto& m : g) pend.push_back(std::move(layers[m.first]));
+        for (auto& p : pend) mergeCurveLayers(mc.get(), p.get()); // 源层随pend析构释放
         mc->texDirty = true; mc->maskTexDirty = true; mc->invalidateMaskDirtyRect();
-        mc->histId = g[0].second->histId; // 继承首个源层身份
+        mc->histId = g[0].second->histId; // 继承首个源层身份(move后裸指针仍指向该层, pend存活期内有效)
         slots.push_back({order, ca, true, std::move(mc)});
         merged = true;
     };
