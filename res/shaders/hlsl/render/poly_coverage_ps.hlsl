@@ -4,10 +4,12 @@
 // 列k覆盖 = Σ_edge d·∫clamp(x(τ)-k,0,1)dτ·h, 闭式原像 H(v)=∫clamp(z,0,1)dz。
 // 边完全在列左侧时积分=h(自动含CPU的deltaBuf全左差分区), 数学精确无采样。
 // 输出: dstRT(RGBA8)的R通道=coverage(0~1), 直写无混合; CPU侧回读R→选区mask。
+// 边数据走StructuredBuffer(t0) — 常量缓冲64KB上限仅容4095边, 复杂线框
+// (一笔画字形曲线CR采样后轻易数千边)曾因此被拒=eraseMask全0=绘制无效果。
 cbuffer PolyCB : register(b0) {
     float4 pCtrl;         // x=canvasW, y=canvasH, z=edgeCount, w=pad
-    float4 pEdges[1023];  // 每边: (px, py, qx, qy), 上限1023边(超限调用方报错)
 };
+StructuredBuffer<float4> pEdges : register(t0);  // 每边: (px, py, qx, qy)
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
 // clamp(z,0,1)的原函数: v<=0→0, 0<v<1→v²/2, v>=1→v-1/2

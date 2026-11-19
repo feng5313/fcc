@@ -2,6 +2,8 @@
 // 单quad覆盖RT, ps内: 图层本地→画布→蒙版强度→逆映射→采样快照。
 // t0=会话起始GPU快照(已premulTexture预乘化: 预乘域bilinear颜色纯净,
 // 半透明边缘AA只衰减alpha不混入透明邻域颜色)。
+// t1..t4=旧/新线框多边形采样点+新/旧锚点(StructuredBuffer, 无人为数量上限 —
+// 复杂线框一笔画曲线CR采样后轻易数千点, 常量缓冲静态数组曾限64=超限静默失败)。
 // 两种模式(wpPad0.x=mode, 风主钦定浮动副本架构):
 //   mode=0 浮动副本: RT=独立float纹理, 只输出 warpInv采样内容×aPlace
 //           (编辑期间原图层纹理零写入=线框外像素绝不改变; 每帧从快照
@@ -23,17 +25,17 @@ cbuffer WarpCB : register(b0) {
     float4 wpL2Cb;     // local→canvas 行1: a10, a11, ty, 0
     float4 wpC2La;     // canvas→local 行0: b00, b01, tx, 0
     float4 wpC2Lb;     // canvas→local 行1: b10, b11, ty, 0
-    float4 wpPolyOld[64]; // 旧线框多边形采样点(画布像素, 闭合)
-    float4 wpPolyNew[64]; // 新线框多边形采样点(画布像素, 闭合)
-    float4 wpAD[64];   // 新锚点(画布像素) — MLS的P
-    float4 wpAS[64];   // 旧锚点(画布像素) — MLS的Q
 };
+StructuredBuffer<float4> wpPolyOld : register(t1); // 旧线框多边形采样点(画布像素, 闭合)
+StructuredBuffer<float4> wpPolyNew : register(t2); // 新线框多边形采样点(画布像素, 闭合)
+StructuredBuffer<float4> wpAD      : register(t3); // 新锚点(画布像素) — MLS的P
+StructuredBuffer<float4> wpAS      : register(t4); // 旧锚点(画布像素) — MLS的Q
 Texture2D warpTex : register(t0);
 SamplerState warpSamp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
 
-// 多边形有符号距离(IQ法): p=画布像素, 闭合多边形wpPoly[0..count)
-float polySDF(float4 poly[64], float2 p, int count) {
+// 多边形有符号距离(IQ法): p=画布像素, 闭合多边形poly[0..count)
+float polySDF(StructuredBuffer<float4> poly, float2 p, int count) {
     float d = 1e9;
     bool inside = false;
     int j = count - 1;
@@ -52,7 +54,7 @@ float polySDF(float4 poly[64], float2 p, int count) {
 }
 
 // 蒙版强度: 内1外0, 边界±feather/2带内过渡(对齐CPU featherSelection高斯sigma=f/2)
-float polyStrength(float4 poly[64], float2 p, int count, float feather) {
+float polyStrength(StructuredBuffer<float4> poly, float2 p, int count, float feather) {
     return saturate(0.5 - polySDF(poly, p, count) / max(feather, 0.5));
 }
 

@@ -370,8 +370,8 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
 // 原函数 H(v): v<=0→0, 0<v<1→v²/2, v>=1→v-1/2; avg=(H(v1)-H(v0))/dv),
 // 数学上恒等于旧CPU差分前缀+穿越列积分和, 无采样误差仅u8量化。
 // GPU直写coverage RT后单次回读落地Selection.mask(选区状态=持久层数据,
-// 回读合规)。边数据(px,py,qx,qy)为几何准备(非像素计算); 边数上限1023
-// (超限报错拒绝 — 套索拖拽采样/线框锚点≤256远低于上限)。
+// 回读合规)。边数据(px,py,qx,qy)为几何准备(非像素计算), 经StructuredBuffer
+// 上传GPU, 无边数上限(任意复杂线框/一笔画曲线均可光栅化)。
 static void rasterizePolygonCoverage(Selection& s, int cw, int ch,
                                      const std::vector<float>& pts) {
     if (s.w != cw || s.h != ch) s.reset(cw, ch);
@@ -380,9 +380,7 @@ static void rasterizePolygonCoverage(Selection& s, int cw, int ch,
     if (n >= 3) {
         auto* B = render::g_backend;
         if (!B) { fprintf(stderr, "[editor] selectLasso: no GPU backend\n"); }
-        else if (n > 1023) {
-            fprintf(stderr, "[editor] selectLasso: too many edges (%d>1023)\n", n);
-        } else {
+        else {
             // 边数据+包围盒(几何准备)
             static thread_local std::vector<float> edges;
             edges.resize((size_t)n * 4);

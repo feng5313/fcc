@@ -383,8 +383,8 @@ public:
     const float *dstAnchors; // 新锚点画布像素 (MLS的P)
     const float *polyOld;    // 旧线框多边形采样点(画布像素, 闭合)
     const float *polyNew;    // 新线框多边形采样点
-    int anchorCount;         // ≤64
-    int polyCount;           // ≤64
+    int anchorCount;         // 锚点数(≥3, 无上限 — StructuredBuffer上传)
+    int polyCount;           // 多边形采样点数(≥3, 无上限)
     float feather;           // 蒙版羽化(像素)
     int useSim;              // 1=全锚点一致相似快路径(sim*有效)
     float simCSx, simCSy, simCDx, simCDy;
@@ -504,7 +504,7 @@ public:
   // ---- (#2741④) 多边形解析覆盖光栅化pass (纯GPU化Wave3) ----
   // 精确梯形面积闭式积分+绕组累积(与CPU版rasterizePolygonCoverage同数学,
   // #2531高质量alpha抗锯齿), 直写dstRT(RGBA8, R通道=coverage 0~1)。
-  // edges=(px,py,qx,qy)×edgeCount(≤1023, 超限调用方报错拒绝);
+  // edges=(px,py,qx,qy)×edgeCount, 经StructuredBuffer上传, 无边数上限;
   // bbox=多边形包围盒(RT像素坐标, scissor限制光栅区域)。
   // 返回false=shader未就绪(已kick后台); dstRT内容未定义需调用方清零。
   virtual bool polygonCoveragePass(TexHandle dstRT, int w, int h,

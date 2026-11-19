@@ -312,6 +312,11 @@ public:
         SAFE_RELEASE(m_floodCB); SAFE_RELEASE(m_floodApplyCB);
         SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
         SAFE_RELEASE(m_polyCB);
+        SAFE_RELEASE(m_polyEdgeBuf); SAFE_RELEASE(m_polyEdgeSRV); m_polyEdgeCap = 0;
+        for (int i = 0; i < 4; i++) {
+            SAFE_RELEASE(m_warpArrBuf[i]); SAFE_RELEASE(m_warpArrSRV[i]);
+            m_warpArrCap[i] = 0;
+        }
         releaseFloodBuffers();
     }
     void resize(int w, int h) override { dx11Resize(w, h); }
@@ -1567,8 +1572,7 @@ public:
         if (p.texW <= 0 || p.texH <= 0) {
             return false;
         }
-        if (p.anchorCount < 3 || p.anchorCount > 64 || p.polyCount < 3 ||
-            p.polyCount > 64) {
+        if (p.anchorCount < 3 || p.polyCount < 3) {
             return false;
         }
         if (!m_brushVS || !m_brushIL || !m_warpPS) {
@@ -1608,15 +1612,14 @@ public:
         }
         auto *ctx = g_dx11.context;
 
-        // cb布局: 前7个float4与BrushCB对齐(brush_vs只读wpDim.zw), 后为warp数据
-        static constexpr int kWPoly = 64;     // 多边形/锚点数组容量
+        // cb布局: 前7个float4与BrushCB对齐(brush_vs只读wpDim.zw), 后为warp标量
+        // 变长数组(旧/新多边形+新/旧锚点)走StructuredBuffer(t1..t4), 无数量上限
         struct F4 { float x, y, z, w; };
         struct WarpCBData {
             F4 meta; F4 pad0, dim, pad1, pad2, pad3, pad4;
             F4 sim, sim2, l2ca, l2cb, c2la, c2lb;
-            F4 polyOld[kWPoly], polyNew[kWPoly], ad[kWPoly], as[kWPoly];
         };
-        static_assert(sizeof(WarpCBData) == (13 + 4 * kWPoly) * 16, "cb layout");
+        static_assert(sizeof(WarpCBData) == 13 * 16, "cb layout");
         WarpCBData cb = {};
         cb.meta = { (float)p.anchorCount, (float)p.useSim, p.feather, (float)p.polyCount };
         cb.pad0 = { (float)p.mode, 0.f, 0.f, 0.f };
@@ -1627,13 +1630,26 @@ public:
         cb.l2cb = { p.l2c[3], p.l2c[4], p.l2c[5], 0.f };
         cb.c2la = { p.c2l[0], p.c2l[1], p.c2l[2], 0.f };
         cb.c2lb = { p.c2l[3], p.c2l[4], p.c2l[5], 0.f };
-        for (int i = 0; i < p.polyCount; i++) {
-            cb.polyOld[i] = { p.polyOld[i * 2], p.polyOld[i * 2 + 1], 0.f, 0.f };
-            cb.polyNew[i] = { p.polyNew[i * 2], p.polyNew[i * 2 + 1], 0.f, 0.f };
-        }
-        for (int i = 0; i < p.anchorCount; i++) {
-            cb.ad[i] = { p.dstAnchors[i * 2], p.dstAnchors[i * 2 + 1], 0.f, 0.f };
-            cb.as[i] = { p.srcAnchors[i * 2], p.srcAnchors[i * 2 + 1], 0.f, 0.f };
+        // t1..t4: 旧多边形/新多边形/新锚点(D)/旧锚点(S) — float4流(画布像素xy)
+        static thread_local std::vector<F4> arrTmp;
+        const float* arrSrc[4] = { p.polyOld, p.polyNew, p.dstAnchors,
+                                   p.srcAnchors };
+        int arrCnt[4] = { p.polyCount, p.polyCount, p.anchorCount,
+                          p.anchorCount };
+        for (int a = 0; a < 4; a++) {
+            if (!ensureDynStructBuf(&m_warpArrBuf[a], &m_warpArrSRV[a],
+                                    &m_warpArrCap[a], (UINT)arrCnt[a])) {
+                endPaintTarget();
+                return false;
+            }
+            arrTmp.resize((size_t)arrCnt[a]);
+            for (int i = 0; i < arrCnt[a]; i++)
+                arrTmp[i] = { arrSrc[a][i * 2], arrSrc[a][i * 2 + 1], 0.f, 0.f };
+            if (!writeDynStructBuf(m_warpArrBuf[a], arrTmp.data(),
+                                   arrTmp.size() * 16)) {
+                endPaintTarget();
+                return false;
+            }
         }
         if (!m_warpCB) {
             D3D11_BUFFER_DESC cbd = {};
@@ -1689,10 +1705,12 @@ public:
             return false;
         }
 
-        ID3D11ShaderResourceView *srvs[1] = { itS->second.srv };
+        ID3D11ShaderResourceView *srvs[5] = { itS->second.srv, m_warpArrSRV[0],
+                                              m_warpArrSRV[1], m_warpArrSRV[2],
+                                              m_warpArrSRV[3] };
         ctx->PSSetShader(m_warpPS, nullptr, 0);
         ctx->PSSetConstantBuffers(0, 1, &m_warpCB);
-        ctx->PSSetShaderResources(0, 1, srvs);
+        ctx->PSSetShaderResources(0, 5, srvs);
         ctx->PSSetSamplers(0, 1, &m_samplerState);
         ctx->VSSetShader(m_brushVS, nullptr, 0);
         ctx->VSSetConstantBuffers(0, 1, &m_warpCB);
@@ -1710,8 +1728,8 @@ public:
         ctx->Draw(4, 0);
         setScissorRect(0, 0, 0, 0); // 关闭, 防残留吞后续draw
 
-        ID3D11ShaderResourceView *nullSRV[1] = { nullptr };
-        ctx->PSSetShaderResources(0, 1, nullSRV);
+        ID3D11ShaderResourceView *nullSRV[5] = {};
+        ctx->PSSetShaderResources(0, 5, nullSRV);
         endPaintTarget();
         return true;
     }
@@ -2970,28 +2988,33 @@ public:
     }
 
     // (#2741④) 多边形解析覆盖光栅化: 每像素全边闭式积分(数学上恒等于CPU
-    // 差分前缀+穿越列积分), CB携带边数据(≤1023), scissor=bbox限制光栅。
+    // 差分前缀+穿越列积分), 边数据经StructuredBuffer(t0)上传(无边数上限),
+    // scissor=bbox限制光栅。
     bool polygonCoveragePass(TexHandle dstRT, int w, int h,
                              const float* edges, int edgeCount,
                              const int bbox[4]) override {
-        if (edgeCount <= 0 || edgeCount > 1023 || w <= 0 || h <= 0) return false;
+        if (edgeCount <= 0 || w <= 0 || h <= 0) return false;
         if (!m_polyPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
             return false;
         }
         auto dit = g_dx11Textures.find(dstRT);
         if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
-        // CB: control(4B×4) + 边数组(16B×n)
-        std::vector<uint8_t> cbBuf(16 + (size_t)edgeCount * 16, 0);
-        float* ctrl = (float*)cbBuf.data();
-        ctrl[0] = (float)w; ctrl[1] = (float)h;
-        ctrl[2] = (float)edgeCount; ctrl[3] = 0.f;
-        memcpy(cbBuf.data() + 16, edges, (size_t)edgeCount * 16);
-        if (!writeCB(&m_polyCB, (UINT)cbBuf.size(), cbBuf.data())) return false;
+        // CB: control(4B×4)
+        float ctrl[4] = { (float)w, (float)h, (float)edgeCount, 0.f };
+        if (!writeCB(&m_polyCB, sizeof(ctrl), ctrl)) return false;
+        // 边数组 → DYNAMIC StructuredBuffer(t0), 无边数上限 — 绕组填充须
+        // 单pass全边求和, 旧CB路径容量上限曾静默拒绝数千边复杂线框=eraseMask全0。
+        if (!ensureDynStructBuf(&m_polyEdgeBuf, &m_polyEdgeSRV, &m_polyEdgeCap,
+                                (UINT)edgeCount))
+            return false;
+        if (!writeDynStructBuf(m_polyEdgeBuf, edges, (size_t)edgeCount * 16))
+            return false;
         if (!beginPaintTarget(dstRT)) return false;
         setScissorRect(bbox[0], bbox[1], bbox[2] - bbox[0] + 1,
                        bbox[3] - bbox[1] + 1);
-        drawEditorPassQuad(m_polyPS, m_polyCB, nullptr, nullptr, m_adjustBlend);
+        drawEditorPassQuad(m_polyPS, m_polyCB, m_polyEdgeSRV, nullptr,
+                           m_adjustBlend);
         setScissorRect(0, 0, 0, 0);   // 关闭scissor
         endPaintTarget();
         return true;
@@ -3245,7 +3268,55 @@ private:
     ID3D11Buffer* m_textCB = nullptr;       // (#2741②) 文字glyph PS CB
     ID3D11Buffer* m_textVB = nullptr;       // 动态VB(brush IL布局, glyph quads)
     size_t m_textVBCap = 0;                 // 字节容量
-    ID3D11Buffer* m_polyCB = nullptr;       // (#2741④) 多边形覆盖 PS CB(ctrl+边数组)
+    ID3D11Buffer* m_polyCB = nullptr;       // (#2741④) 多边形覆盖 PS CB(ctrl)
+    ID3D11Buffer* m_polyEdgeBuf = nullptr;  // 边数组StructuredBuffer(t0)
+    ID3D11ShaderResourceView* m_polyEdgeSRV = nullptr;
+    UINT m_polyEdgeCap = 0;                 // 边元素容量(幂等升容)
+    // (#2735任务4) warp变长数组(旧/新多边形+新/旧锚点, t1..t4)
+    ID3D11Buffer* m_warpArrBuf[4] = {};
+    ID3D11ShaderResourceView* m_warpArrSRV[4] = {};
+    UINT m_warpArrCap[4] = {};
+
+    // DYNAMIC StructuredBuffer(float4元素)幂等升容 — 变长GPU数组通用通道
+    // (多边形边/warp锚点等), 容量倍增防频繁重建, 无人为上限。
+    bool ensureDynStructBuf(ID3D11Buffer** buf, ID3D11ShaderResourceView** srv,
+                            UINT* cap, UINT needElems) {
+        if (needElems <= *cap && *srv && *buf) return true;
+        SAFE_RELEASE(*srv);
+        SAFE_RELEASE(*buf);
+        UINT c = *cap ? *cap * 2 : 4096;
+        if (c < needElems) c = needElems;
+        D3D11_BUFFER_DESC bd = {};
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.ByteWidth = c * 16;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, buf)) || !*buf)
+            return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC rv = {};
+        rv.Format = DXGI_FORMAT_UNKNOWN;
+        rv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        rv.Buffer.FirstElement = 0;
+        rv.Buffer.NumElements = c;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(*buf, &rv, srv)) ||
+            !*srv) {
+            SAFE_RELEASE(*buf);
+            return false;
+        }
+        *cap = c;
+        return true;
+    }
+    static bool writeDynStructBuf(ID3D11Buffer* buf, const void* data,
+                                  size_t bytes) {
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (FAILED(g_dx11.context->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp)))
+            return false;
+        memcpy(mp.pData, data, bytes);
+        g_dx11.context->Unmap(buf, 0);
+        return true;
+    }
 
     // flood中间buffer清理(尺寸重建/热重载/shutdown共用)
     void releaseFloodBuffers() {
