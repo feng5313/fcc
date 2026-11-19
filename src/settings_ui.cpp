@@ -108,6 +108,9 @@ float g_contextMenuX = 0, g_contextMenuY = 0;
 int g_contextMenuCtrlPtCurve = -1;
 int g_contextMenuCtrlPtAnchor = -1;
 bool g_contextMenuOnCtrlPt = false; // 右键在控制点上触发 → 精简菜单
+// (#2785) WARP速览期延迟触发的右键菜单 — 弹在记录的点击位置
+// (非当前鼠标位置: 记录到执行间隔~1s鼠标可能已移动), 消费一次即复位。
+bool g_contextMenuAtFixedPos = false;
 
 // 右键菜单触发时的上下文快照（菜单弹出后 hoverCurveIdx 会失效）
 static int s_menuCurveIdx = -1;      // 触发时悬停的曲线索引
@@ -2638,6 +2641,14 @@ void settingsTryOpenContextMenu() {
                              v.flipHRendered() && !editor::isEditorActive());
     }
     ImGui::OpenPopup("##ContextMenu");
+    // (#2785) WARP期延迟菜单 — 固定弹在右键点击位置(ImGui popup默认
+    // 弹在OpenPopup时刻鼠标处, 延迟场景鼠标可能已离开点击点)。
+    // Appearing条件: 仅popup首次出现帧生效, 不干扰正常路径。
+    if (g_contextMenuAtFixedPos) {
+        ImGui::SetNextWindowPos(ImVec2(g_contextMenuX, g_contextMenuY),
+                                ImGuiCond_Appearing);
+        g_contextMenuAtFixedPos = false;
+    }
     g_contextMenuTriggered = false;
   }
 }

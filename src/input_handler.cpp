@@ -30,6 +30,7 @@
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode
 #include "dx11_sky.h"     // #2762 天空右键拖动 shouldRun 判定
+#include "warp_boot.h"    // #2785 WARP先行期右键菜单门卫(holdsPresentation)
 #endif
 #include "media_api.h"
 #include "music_control_panel.h"
@@ -4170,6 +4171,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         // 2. 面板区域: 面板有自己的右键功能
         // 3. 右键功能配置为编辑工具(非Curve): 右键执行编辑操作, 不弹菜单
         // 4. (#12470) 右键已被插件capture矩形认领(见上方rmbCapturedByPlugin)
+        // 5. (#2785) WARP速览图先行期(含主循环已起但NV帧未上前台的窗口段)
+        //    — 右键由warpboot pumpMessage记录延迟操作, DX正式图接管时统一
+        //    弹出; 本检测源为GetAsyncKeyState物理轮询(与消息无关, 消费消息
+        //    挡不住), 必须在此抑制防接管后双弹。
         bool suppressMenu = false;
         if(editor::isEditorActive() && editor::editorCtx().currentTool == editor::Tool::Eyedropper)
           suppressMenu = true;
@@ -4179,6 +4184,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           suppressMenu = true;
         if(rmbCapturedByPlugin)
           suppressMenu = true;
+#ifdef FCC_USE_DX11
+        if (warpboot::interactionActive())
+          suppressMenu = true;
+#endif
         if (!didSoftbodyImpulse && !suppressMenu) {
           g_contextMenuTriggered = true;
           g_contextMenuX = (float)cursorPos.x;

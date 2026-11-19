@@ -16,6 +16,7 @@
 // 全屏适应 缩放居中, 矩形外全透明(alpha=0)。阴影/特效由NV接管帧补齐。
 // ============================================================================
 #include <windows.h>
+#include <string>   // (#2785) PendingOp::action
 
 namespace warpboot {
 
@@ -112,5 +113,25 @@ void setKeyNavCallbacks(void (*onExit)(void*), void (*onNav)(void*, int dir),
 /// (#2345) WARP期内换图 — 后台解码新图→线程安全替换像素→几何重置
 /// (firstFit新基准, 用户偏移/缩放/旋转清零, 对齐主路径换图语义)。
 void switchImage(const char* pathUtf8);
+
+// ============================================================================
+// (#2785) WARP期延迟操作 — 右键菜单/Ctrl+E编辑等本阶段无法支持的功能。
+// pumpMessage 内记录(右键单击/键位表未知动作), DX正式图接管点(main_dx11
+// s_warpSwitchN==0 块, 含图NV帧已稳定前台)由主线程消费执行。
+// 单槽覆盖语义: 期间多个延迟操作只保留最后一个(风主#13664)。
+// ============================================================================
+struct PendingOp {
+    enum Kind { None, ContextMenu, Action } kind = None;
+    float menuX = 0, menuY = 0;   // ContextMenu: 右键释放时客户区坐标(=屏幕坐标)
+    std::string action;           // Action: 键位表action名(主路径同分发链执行)
+};
+
+/// 交出并清空延迟操作(单次; 无pending返回false)。仅主线程(泵/接管点同线程)。
+bool consumePendingOp(PendingOp* out);
+
+/// (#2785) WARP先行交互是否活跃 — presented且NV未接管(root未切/未拆卸)。
+/// pumpMessage直通门与input_handler右键菜单抑制门卫共用: root已切NV后
+/// DX正式图在前台, 一切输入走主路径(不再记录延迟操作)。
+bool interactionActive();
 
 }  // namespace warpboot

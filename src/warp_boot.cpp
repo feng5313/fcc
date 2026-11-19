@@ -132,6 +132,12 @@ struct State {
     // 阶段1线程(写)/switchImage线程(写)/泵线程(读)对像素+基准几何的互斥。
     // 用户几何(userOff/Scale/Rot/geomDirty)仍泵线程独占(回调在泵内执行)。
     std::mutex pxMutex;
+    // ---- (#2785) WARP期延迟操作(右键菜单/键位表不支持动作) ----
+    // 泵线程(=主线程)写, 接管点(主线程渲染流程)读 — 同线程无需锁。
+    // 单槽覆盖: 多个操作只保留最后一个(风主#13664)。
+    PendingOp pending;                 // 当前延迟操作(None=无)
+    ULONGLONG rmbDownT = 0;            // 右键按下时刻(GetTickCount64)
+    float rmbDownX = 0, rmbDownY = 0;  // 右键按下位置(单击拖动距离判定基准)
 };
 static State s;
 
@@ -966,6 +972,9 @@ static void expandRgnFullscreenOnce() {
 
 bool pumpMessage(const MSG* msg) {
     if (!s.presented || s.tornDown || !msg) return false;
+    // (#2785) NV已接管(root已切/已拆卸) — 一切消息直通主路径: 延迟操作
+    // 已消费完毕, 再记录将永无执行点; 且此期间主循环/ImGui已正常工作。
+    if (s.rootSwitched) return false;
     switch (msg->message) {
     case WM_LBUTTONDOWN:
         if (!s.dragging) {
@@ -979,6 +988,36 @@ bool pumpMessage(const MSG* msg) {
     case WM_CAPTURECHANGED:
         s.dragging = false;
         break;
+    case WM_RBUTTONDOWN:
+        // (#2785) WARP期右键 — 记录按下沿(单击/拖动距离判定基准)。
+        // 消费(不dispatch): 主循环起来后ImGui/主路径不得收到右键消息
+        // (input_handler对物理右键轮询另有门卫, 消息侧成对吃掉防残留)。
+        s.rmbDownT = GetTickCount64();
+        s.rmbDownX = (float)(short)LOWORD(msg->lParam);
+        s.rmbDownY = (float)(short)HIWORD(msg->lParam);
+        return true;
+    case WM_RBUTTONUP: {
+        // (#2785) 右键单击 → 记录延迟操作, DX正式图接管后弹主右键菜单
+        // (ImGui渲染, WARP期不可用)。判定口径与主路径input_handler一致:
+        // 快速松开(<0.3s)+无拖动(<dragThreshold); 菜单坐标=释放位置。
+        // 单槽覆盖: 后续延迟操作(含新的右键)覆盖本次。
+        ULONGLONG now = GetTickCount64();
+        ULONGLONG downT = s.rmbDownT;
+        float x = (float)(short)LOWORD(msg->lParam);
+        float y = (float)(short)HIWORD(msg->lParam);
+        float dist = sqrtf((x - s.rmbDownX) * (x - s.rmbDownX) +
+                           (y - s.rmbDownY) * (y - s.rmbDownY));
+        s.rmbDownT = 0;
+        if (downT != 0 && now - downT < 300 && dist < g_config.dragThreshold) {
+            s.pending.kind = PendingOp::ContextMenu;
+            s.pending.menuX = x;
+            s.pending.menuY = y;
+            s.pending.action.clear();
+            dbgPrint("[warpboot] 右键单击(%.0f,%.0f) — 已记录, 接管后弹菜单\n",
+                     x, y);
+        }
+        return true;
+    }
     case WM_MOUSEMOVE:
         if (s.dragging) {
             float x = (float)(short)LOWORD(msg->lParam);
@@ -1039,8 +1078,9 @@ bool pumpMessage(const MSG* msg) {
             if (GetKeyState(VK_CONTROL) & 0x8000) mods |= BIND_MOD_CTRL;
             if (GetKeyState(VK_SHIFT) & 0x8000)   mods |= BIND_MOD_SHIFT;
             if (GetKeyState(VK_MENU) & 0x8000)    mods |= BIND_MOD_ALT;
-            for (const std::string& act :
-                 keybinds().findActions(BindInputType::Keyboard, glfwKey, mods)) {
+            auto acts = keybinds().findActions(
+                BindInputType::Keyboard, glfwKey, mods);
+            for (const std::string& act : acts) {
                 if (act == "exit") {
                     if (s.onExitCb) s.onExitCb(s.keyNavCtx);
                     return true;   // 主路径exit同语义(main_dx11闭包)
@@ -1072,8 +1112,15 @@ bool pumpMessage(const MSG* msg) {
                     expandRgnFullscreenOnce();
                     return true;
                 }
-                // 其余动作(close_popup等UI类)WARP期无意义 — 不消费不执行
+                // (#2785) 其余动作(Ctrl+E编辑图片/开关面板/文件操作等)
+                // WARP期无法支持 — 记录延迟操作(单槽覆盖, 只留最后一个),
+                // DX正式图接管后经主路径同分发链(executeUIActionNow)执行。
+                s.pending.kind = PendingOp::Action;
+                s.pending.action = act;
+                s.pending.menuX = s.pending.menuY = 0;
             }
+            if (!acts.empty())
+                return true;   // 整键消费: 滞留主循环会被键绑定二次处理(重复执行)
         }
         // 旋转硬编码组合键 — 主路径同款 Ctrl+←/→ ±90°(input_handler
         // L512-531, 不在键位表内), 用户改绑rotate_*键位上面查表已覆盖
@@ -1329,6 +1376,24 @@ void switchImage(const char* pathUtf8) {
         dbgPrint("[warpboot] WARP期换图: %dx%d → %.0fx%.0f rot=%d (%s)\n",
                  iw, ih, dispW, dispH, s.baseRotDeg, path.c_str());
     }).detach();
+}
+
+// (#2785) 交出并清空延迟操作 — main_dx11接管点(含图NV帧稳定前台)调用,
+// 右键菜单/键位动作在DX正式图上实际执行。泵与接管点同为主线程, 无需锁。
+bool consumePendingOp(PendingOp* out) {
+    if (out) *out = PendingOp{};      // 默认空
+    if (s.pending.kind == PendingOp::None) return false;
+    if (out) *out = std::move(s.pending);
+    s.pending = PendingOp{};          // 移出后复位槽位
+    return true;
+}
+
+// (#2785) WARP先行交互活跃 = 先行图呈现中且NV未接管。root切换(SetRoot+
+// Commit)后DX正式图已在前台, 残留的holdsPresentation窗口(等DWM稳定引用
+// 的teardown倒数几帧)内一切输入应走主路径 — 延迟操作已消费完毕, 再记录
+// 将永无执行点(丢失)。
+bool interactionActive() {
+    return s.presented && !s.tornDown && !s.rootSwitched;
 }
 
 }  // namespace warpboot

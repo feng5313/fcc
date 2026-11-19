@@ -8829,6 +8829,32 @@ static int mainImpl(int argc, char** argv) {
                         invalidateHitRegionCache();
                         dbgPrint("[warpboot] UPLW含图帧已覆盖先行图, WARP资源拆卸\n");
                     }
+                    // (#2785) WARP期延迟操作(右键菜单/Ctrl+E等键位动作) —
+                    // 此刻DX正式图已接管前台, 实际执行。右键菜单经
+                    // g_contextMenuTriggered 下一渲染帧 OpenPopup 弹出;
+                    // 键位动作走 queueUIAction 主路径同分发链(下一帧
+                    // processKeyboard 顶部 pump 消费)。needsUpdate 唤醒
+                    // 静止期渲染帧(250ms节拍)立即呈现。
+                    warpboot::PendingOp op;
+                    if (warpboot::consumePendingOp(&op)) {
+                        if (op.kind == warpboot::PendingOp::ContextMenu) {
+                            extern bool g_contextMenuTriggered;
+                            extern float g_contextMenuX, g_contextMenuY;
+                            extern bool g_contextMenuAtFixedPos;  // settings_ui.cpp
+                            g_contextMenuTriggered = true;
+                            g_contextMenuX = op.menuX;
+                            g_contextMenuY = op.menuY;
+                            g_contextMenuAtFixedPos = true;   // 菜单弹在右键点击位置
+                            g_viewer.needsUpdate = true;
+                            dbgPrint("[warpboot] 延迟右键菜单执行 @(%.0f,%.0f)\n",
+                                     op.menuX, op.menuY);
+                        } else if (op.kind == warpboot::PendingOp::Action) {
+                            queueUIAction(op.action);
+                            g_viewer.needsUpdate = true;
+                            dbgPrint("[warpboot] 延迟键位动作执行: %s\n",
+                                     op.action.c_str());
+                        }
+                    }
                 }
             }
             // (#2345) WARP资源拆卸 — 必须等root已切换到NV后才开始倒计时:
