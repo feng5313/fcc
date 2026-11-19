@@ -544,6 +544,48 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
 
+    // ---- curve_merge/curve_dedup: 线框合并/去重(H键/X键同语义, 显式曲线索引;
+    // 作用域=已选中且未锁定的线框图层, 落地/关联继承同UI路径) — 自动化测试/远程编辑 ----
+    if (!strcmp(op, "curve_merge") || !strcmp(op, "curve_dedup")) {
+        bool isMerge = (op[6] == 'm');
+        int curveIdx = args.value("curve", -1);
+        std::string opName = op;
+        json r = mainThreadSync<json>(
+            [isMerge, curveIdx, opName] {
+                if (!editor::isEditorActive())
+                    return json{{"error", opName + ": editor not active"}};
+                auto& curves = g_overlay.currentCurves();
+                if (curveIdx < 0 || curveIdx >= (int)curves.size())
+                    return json{{"error", opName + ": bad curve idx"}};
+                std::vector<uint8_t> scopeMask;
+                int hostLayerIdx = -1;
+                if (!editor::editorCurveScopeMask(curveIdx, scopeMask, &hostLayerIdx))
+                    return json{{"error", opName +
+                        ": curve not in selected & unlocked wireframe layer"}};
+                std::vector<BezierCurve> before = curves;
+                int n = isMerge
+                    ? curveMergeOverlapping(curves, curveIdx, &scopeMask)
+                    : curveDedupOverlapping(curves, curveIdx, &scopeMask);
+                if (n < 0) return json{{"error", opName + ": bad state"},
+                                       {"code", n}};
+                if (n == 0) return json{{"ok", true}, {"affected", 0}};
+                if (isMerge) {
+                    bool landed = editor::editorApplyCurveMergeResult(
+                        before, curves, curveIdx, hostLayerIdx);
+                    g_viewer.showToast(_("线框已合并"));
+                    return json{{"ok", true}, {"affected", n},
+                                 {"landed", landed}, {"hostLayer", hostLayerIdx}};
+                }
+                editor::editorNotifyCurveModifiedForHistory();
+                g_viewer.showToast(_("线框已去重"));
+                return json{{"ok", true}, {"affected", n}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; if (r.contains("code")) out["code"]=r["code"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
     // ---- curve_anchors: 直接设置overlay曲线锚点(与画布拖拽完全同链路:
     // per-frame sync检测changed→Ctrl按住时GPU像素变形; 自动化测试/远程编辑) ----
     // anchors=[x0,y0,...]归一化[0,1], 数量须与现有曲线一致(数量变化走画布交互)

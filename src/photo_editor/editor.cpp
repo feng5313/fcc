@@ -21,6 +21,7 @@
 #include "../image_decoder.h"
 #include "../image_ops.h"
 #include "../cursor_format.h"
+#include "../file_meta.h"   // (#2778) jpg/png标准元数据(EXIF/XMP/COM/tEXt)读写
 #include "../watchdog.h"  // selfBudget(同步解码预算窗口)
 #include "stb_image.h"
 #include "stb_image_write.h"
@@ -1896,9 +1897,19 @@ bool ensureEditorInitialized() {
     // (#2678F) pendingImagePath 保持到初始化真正完成(全量解码在飞期逐帧重试),
     // 各成功分支以 finishInit() 清空; 旧版入口即清空=异步化后下帧直接漏加载。
     auto finishInit = [&ctx] { ctx.pendingImagePath.clear(); };
+    // (#2778) 普通图(jpg/png)标准元数据(EXIF/XMP/COM/tEXt)读取 → 工具面板
+    // "元数据"类别; fcp/ora有自己的manifest条目语义, supportsFileMeta排除。
+    // 纯头部段解析(≤64MB文件上限, 主线程一次, 毫秒级)
+    auto loadFileMetaIntoEditor = [&ctx](const std::string& p) {
+        if (!file_meta::supportsFileMeta(p)) return;
+        if (file_meta::readFileMeta(p, ctx.metadataItems, ctx.sourceExif))
+            ctx.fileMetaLoaded = true;
+    };
     // 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
     ctx.metadataItems.clear();
     ctx.metadataDirty = false;
+    ctx.sourceExif.clear();      // (#2778) 标准文件元数据状态一并复位
+    ctx.fileMetaLoaded = false;
     // 重置上一文件的 FCP 只读保护状态（各加载路径按需重新判定）
     ctx.fcpFileVersion = 0;
     ctx.fcpReadOnly = false;
@@ -2233,50 +2244,25 @@ bool ensureEditorInitialized() {
                                                 }
                                             }
                                         }
-                                        // 恢复curve锚点
+                                        // 恢复curve锚点 (#2778 统一解析器,
+                                        // 与看图侧渲染共用同一实现)
                                         if (isCurveLayer) {
                                             auto curvesAttr = layerTag.find("fcc_curves=\"");
                                             if (curvesAttr != std::string::npos) {
                                                 auto curvesEnd = layerTag.find('"', curvesAttr + 13);
                                                 std::string curvesStr = layerTag.substr(curvesAttr + 13, curvesEnd - curvesAttr - 13);
-                                                // 格式: [R:]x1,y1;x2,y2;...|x3,y3;x4,y4;...
-                                                // 前缀 "R:" = 矩形线框
-                                                size_t cpos = 0;
-                                                while (cpos < curvesStr.size()) {
-                                                    auto pipePos = curvesStr.find('|', cpos);
-                                                    std::string oneCurve = (pipePos == std::string::npos) ?
-                                                        curvesStr.substr(cpos) : curvesStr.substr(cpos, pipePos - cpos);
-                                                    // 检测矩形线框前缀 R: 和反相前缀 I: (顺序不限)
-                                                    bool isRectCurve = false;
-                                                    bool isInvertedCurve = false;
-                                                    while (oneCurve.size() >= 2 && oneCurve[1] == ':' &&
-                                                           (oneCurve[0] == 'R' || oneCurve[0] == 'I')) {
-                                                        if (oneCurve[0] == 'R') isRectCurve = true;
-                                                        if (oneCurve[0] == 'I') isInvertedCurve = true;
-                                                        oneCurve = oneCurve.substr(2);
-                                                    }
+                                                std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
+                                                std::vector<char> parsedRect, parsedInv;
+                                                fcp::parseFccCurvesAttr(curvesStr, parsedAnchors,
+                                                                        parsedRect, parsedInv);
+                                                for (size_t pi = 0; pi < parsedAnchors.size(); pi++) {
                                                     std::vector<Layer::CurvePt> pts;
-                                                    size_t ppos = 0;
-                                                    while (ppos < oneCurve.size()) {
-                                                        auto semiPos = oneCurve.find(';', ppos);
-                                                        std::string ptStr = (semiPos == std::string::npos) ?
-                                                            oneCurve.substr(ppos) : oneCurve.substr(ppos, semiPos - ppos);
-                                                        auto commaPos = ptStr.find(',');
-                                                        if (commaPos != std::string::npos) {
-                                                            float px = (float)std::atof(ptStr.c_str());
-                                                            float py = (float)std::atof(ptStr.c_str() + commaPos + 1);
-                                                            pts.push_back({px, py});
-                                                        }
-                                                        if (semiPos == std::string::npos) break;
-                                                        ppos = semiPos + 1;
-                                                    }
-                                                    if (pts.size() >= 3) {
-                                                        l->curveAnchors.push_back(std::move(pts));
-                                                        l->curveIsRect.push_back(isRectCurve);
-                                                        l->curveInverted.push_back(isInvertedCurve);
-                                                    }
-                                                    if (pipePos == std::string::npos) break;
-                                                    cpos = pipePos + 1;
+                                                    pts.reserve(parsedAnchors[pi].size());
+                                                    for (const auto& pp : parsedAnchors[pi])
+                                                        pts.push_back({pp.first, pp.second});
+                                                    l->curveAnchors.push_back(std::move(pts));
+                                                    l->curveIsRect.push_back(parsedRect[pi] != 0);
+                                                    l->curveInverted.push_back(parsedInv[pi] != 0);
                                                 }
                                             }
                                         }
@@ -2603,6 +2589,7 @@ bool ensureEditorInitialized() {
                     ctx.animMode = false;
                     ctx.animFps = 12.0;
                     ctx.animGlobalInterp = 0;
+                    loadFileMetaIntoEditor(path);   // (#2778) 标准元数据读取
                     startEditorFullDecode(path);   // 全量档后台解码（最低优先级让路）
                     clearHistory();                // 补齐前无基线可撤销；补齐完成后建初始快照
                     finishInit();
@@ -2651,6 +2638,7 @@ bool ensureEditorInitialized() {
     ctx.animMode = false;
     ctx.animFps = 12.0;
     ctx.animGlobalInterp = 0;
+    loadFileMetaIntoEditor(path);   // (#2778) 标准元数据读取
     clearHistory();
     pushHistorySnapshot();
     ctx.backupDirty = false; // 加载完成, 无未保存变更
@@ -3306,6 +3294,7 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
         if (info.fccType == "mask" || info.fccType == "curve" || info.fccType == "curve-text")
             r.eraseMask = info.eraseMask;
         r.inverted = info.inverted;
+        r.curves = info.curves;   // (#2778) 锚点串: 看图侧统一锚点实时光栅化
         raws.push_back(std::move(r));
     }
     fcp::cacheFcpLayersRaw(path, canvasW, canvasH, std::move(raws));
@@ -3857,6 +3846,18 @@ static bool editorSaveExecPlan(EditorSavePlan plan,
         else if (plan.ext == "tga") rc = stbi_write_tga(path.c_str(), W, H, 4, plan.composite.data());
         else return false;
         report(0.98f);
+        // (#2778) jpg/png重编码丢失原元数据段 → 保存后写回工具面板
+        // "元数据"类别的标准元数据条目(EXIF/XMP/COM/tEXt);
+        // 未读取过且无前缀条目 → 不动文件(零风险)
+        // (metadataDirty不清: fcc自定义条目仍可能未随jpg保存, 保守保留提醒)
+        if (rc != 0 && (plan.ext == "jpg" || plan.ext == "jpeg" || plan.ext == "png")) {
+            auto& ctxFm = g_ctx;
+            if (ctxFm.fileMetaLoaded || file_meta::itemsHaveFileMeta(path, ctxFm.metadataItems)) {
+                if (!file_meta::writeFileMeta(path, ctxFm.sourceExif,
+                                              ctxFm.metadataItems, ctxFm.fileMetaLoaded))
+                    dbgPrint("[editor#2778] 文件元数据写回失败: %s\n", path.c_str());
+            }
+        }
         return rc != 0;
     }
     }

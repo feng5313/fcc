@@ -520,6 +520,65 @@ void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, fl
     if (!s.isEmpty && feather > 0) featherSelection(s, feather);
 }
 
+// (#2778) 线框锚点集→eraseMask — 编辑模式与看图模式统一的唯一光栅化算法
+// (编辑器rebuildCurveMasksFromAnchors与看图侧fcc渲染共用):
+// 每条曲线CR采样(8段/弧, isRect直角化)→selectLasso解析覆盖光栅化(GPU)→
+// 面积降序组合(正相MAX并集/反相cur*(255-sub)/255挖孔)。
+// outMask=输出w*h单字节(内容覆盖); 锚点全无效或GPU未就绪返回false
+bool rasterizeCurveAnchorsToMask(const std::vector<std::vector<ImVec2>>& anchors,
+                                 const std::vector<char>& isRect,
+                                 const std::vector<char>& isInverted,
+                                 int canvasW, int canvasH, float feather,
+                                 std::vector<uint8_t>& outMask) {
+    if (canvasW <= 0 || canvasH <= 0) return false;
+    struct CurveMaskInfo {
+        std::vector<float> flat;
+        bool isRect;
+        bool isInverted;
+        int area;
+    };
+    std::vector<CurveMaskInfo> infos;
+    for (size_t ci = 0; ci < anchors.size(); ci++) {
+        const auto& curvePts = anchors[ci];
+        if (curvePts.size() < 3) continue;
+        bool r = ci < isRect.size() ? isRect[ci] != 0 : false;
+        bool inv = ci < isInverted.size() ? isInverted[ci] != 0 : false;
+        std::vector<ImVec2> anchorsPx = curvePts;   // 归一化锚点采样(同显示口径)
+        std::vector<ImVec2> sampled = sampleClosedCurve(anchorsPx, 8, r);
+        std::vector<float> flat;
+        flat.reserve(sampled.size() * 2);
+        float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+        for (const auto& pt : sampled) {
+            flat.push_back(pt.x * canvasW);
+            flat.push_back(pt.y * canvasH);
+            minX = std::min(minX, pt.x); minY = std::min(minY, pt.y);
+            maxX = std::max(maxX, pt.x); maxY = std::max(maxY, pt.y);
+        }
+        int area = (int)((maxX - minX) * (maxY - minY) * canvasW * canvasH);
+        infos.push_back({std::move(flat), r, inv, area});
+    }
+    if (infos.empty()) return false;
+    std::sort(infos.begin(), infos.end(),
+              [](const CurveMaskInfo& a, const CurveMaskInfo& b) { return a.area > b.area; });
+    outMask.assign((size_t)canvasW * canvasH, 0);
+    for (const auto& info : infos) {
+        Selection tmp;
+        selectLasso(tmp, canvasW, canvasH, info.flat, feather);
+        if (!tmp.hasSelection() || tmp.mask.size() != (size_t)canvasW * canvasH) continue;
+        if (!info.isInverted) {
+            for (size_t si = 0; si < (size_t)canvasW * canvasH; si++)
+                outMask[si] = (uint8_t)std::max(outMask[si], tmp.mask[si]);
+        } else {
+            for (size_t si = 0; si < (size_t)canvasW * canvasH; si++) {
+                int cur = outMask[si];
+                int sub = tmp.mask[si];
+                outMask[si] = (uint8_t)(cur * (255 - sub) / 255);
+            }
+        }
+    }
+    return true;
+}
+
 // 魔术棒: 在给定RGBA像素缓冲区(合成图像)上执行flood fill选区
 // pixels/w/h = 合成后的像素 (所有可见图层合成结果)
 static void selectMagicWandOnPixels(Selection& s, const uint8_t* pixels, int w, int h,

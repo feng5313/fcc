@@ -5251,22 +5251,28 @@ void collectOutlines(const Clipper2Lib::PolyPath64 &node,
 
 } // namespace
 
-int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
+int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx,
+                          const std::vector<uint8_t> *allowed) {
   if (idx < 0 || idx >= (int)curves.size())
     return -1;
   if (curves[idx].anchors.size() < 3)
     return -1;
-  const BezierCurve base = curves[idx]; // 值拷? 属性基?
+  // (#2778) 作用域掩码: 目标线框自身不在允许集 → 不操作(调用方提示)
+  if (allowed && (idx >= (int)allowed->size() || !(*allowed)[idx]))
+    return -2;
+  const BezierCurve base = curves[idx]; // 值拷贝=属性基准
   const ClipPaths basePaths = curveToClipPaths(base);
   if (basePaths.empty())
     return -1;
 
-  // 1. 同类?objectKind+inverted)候?
+  // 1. 同类型(objectKind+inverted)候选(#2778: 仅掩码允许的曲线参与)
   const int n = (int)curves.size();
   std::vector<int> candIdx;
   std::vector<ClipPaths> candPath;
   for (int j = 0; j < n; j++) {
     if (j == idx)
+      continue;
+    if (allowed && j < (int)allowed->size() && !(*allowed)[j])
       continue;
     const BezierCurve &c = curves[j];
     if (c.anchors.size() < 3)
@@ -5347,11 +5353,15 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
   return (int)doomed.size();
 }
 
-int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
+int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx,
+                          const std::vector<uint8_t> *allowed) {
   if (idx < 0 || idx >= (int)curves.size())
     return -1;
   if (curves[idx].anchors.size() < 3)
     return -1;
+  // (#2778) 作用域掩码: 目标线框自身不在允许集 → 不操作(调用方提示)
+  if (allowed && (idx >= (int)allowed->size() || !(*allowed)[idx]))
+    return -2;
   const BezierCurve base = curves[idx]; // 自身不变
   const ClipPaths basePaths = curveToClipPaths(base);
   if (basePaths.empty())
@@ -5362,6 +5372,8 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
   for (int j = 0; j < (int)curves.size() && !anyOverlap; j++) {
     if (j == idx || curves[j].anchors.size() < 3)
       continue;
+    if (allowed && j < (int)allowed->size() && !(*allowed)[j])
+      continue;   // (#2778) 掩码外曲线不参与
     ClipPaths cp = curveToClipPaths(curves[j]);
     if (!cp.empty() && intersectAreaNorm(basePaths, cp) > kOverlapEpsNorm2)
       anyOverlap = true;
@@ -5379,6 +5391,8 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
     const BezierCurve c = curves[j];
     if (c.anchors.size() < 3)
       continue;
+    if (allowed && j < (int)allowed->size() && !(*allowed)[j])
+      continue;   // (#2778) 掩码外曲线保持原样
     const ClipPaths cpPaths = curveToClipPaths(c);
     if (cpPaths.empty())
       continue;

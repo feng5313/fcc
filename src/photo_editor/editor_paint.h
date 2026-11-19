@@ -4,6 +4,7 @@
 // ============================================================================
 #pragma once
 #include "editor.h"
+#include "../imgui.h"   // (#2778) ImVec2 — 统一锚点光栅化接口参数类型
 
 namespace editor {
 
@@ -32,6 +33,17 @@ void selectRect(Selection& s, int cw, int ch, float x0, float y0, float x1, floa
 void selectEllipse(Selection& s, int cw, int ch, float cx, float cy, float rx, float ry, float feather = 0);
 void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather = 0);
 void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather = 0);
+
+// (#2778) 线框锚点集→eraseMask — 编辑模式与看图模式统一的唯一光栅化算法
+// (编辑器rebuildCurveMasksFromAnchors与看图侧fcc渲染共用):
+// 每条曲线CR采样(8段/弧, isRect直角化)→selectLasso GPU光栅化→面积降序组合
+// (正相MAX并集 / 反相 cur*(255-sub)/255 挖孔)。
+// outMask=输出w*h单字节(内容覆盖); 锚点全无效或GPU未就绪返回false(调用方回退)
+bool rasterizeCurveAnchorsToMask(const std::vector<std::vector<ImVec2>>& anchors,
+                                 const std::vector<char>& isRect,
+                                 const std::vector<char>& isInverted,
+                                 int canvasW, int canvasH, float feather,
+                                 std::vector<uint8_t>& outMask);
 // 魔术棒在所有可见图层的合成像素上操作(推荐用于编辑器)
 void selectMagicWandComposite(Selection& s, const std::vector<std::unique_ptr<Layer>>& layers,
                                int canvasW, int canvasH, int sx, int sy,

@@ -2368,7 +2368,19 @@ public:
 
     // ==================== (#2737) 编辑器GPU pass基础 ====================
     // DYNAMIC CB幂等建+WRITE_DISCARD写入
+    // (#2778) 容量不足时销毁重建: CB按首次调用尺寸创建后曾被永久复用,
+    // 后续更大请求(如polygonCoveragePass边数组: 首个曲线192边3088B→
+    // 合并曲线336边5392B)会memcpy越界且shader只读到旧容量内的前缀边
+    // =残缺多边形光栅化出错误形状蒙版。GetDesc查现有容量, 不足即重建。
     bool writeCB(ID3D11Buffer** slot, UINT bytes, const void* data) {
+        if (*slot) {
+            D3D11_BUFFER_DESC cur = {};
+            (*slot)->GetDesc(&cur);
+            if (cur.ByteWidth < bytes) {   // 旧容量装不下: 重建(所有CB按最大请求幂等升容)
+                (*slot)->Release();
+                *slot = nullptr;
+            }
+        }
         if (!*slot) {
             D3D11_BUFFER_DESC cbd = {};
             cbd.Usage = D3D11_USAGE_DYNAMIC;

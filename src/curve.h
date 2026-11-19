@@ -5,6 +5,7 @@
 #include "particle/particle_ui.h"
 #include <nlohmann/json.hpp>
 #include <cmath>
+#include <cstdint>    // uint8_t (线框合并/去重作用域掩码)
 #include <functional>
 #include <mutex>       // g_imgPartMtx 互斥保护
 #include <string>
@@ -773,14 +774,21 @@ std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
 // 线框合并: 将 curves[idx] 同类型(objectKind与inverted均相同)且重叠的线框
 // 并集(union)为单条曲线, 属性(inverted/physics/objectKind)继承curves[idx];
 // 并集恰为轴对齐矩形时生成isRect矩形线框
+// allowed(#2778,可选): 曲线参与掩码(nullptr=全部参与)。非空时仅掩码非0的
+// 曲线参与合并; 目标idx自身不在掩码内返回-2(调用方提示) — 图片编辑模式
+// 限定"已选中且未锁定的线框图层"作用域
 // 返回被合并吸收的线框数(0=无重叠未变); idx无效或锚点<3返回-1
-int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx);
+int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx,
+                          const std::vector<uint8_t> *allowed = nullptr);
 
 // 线框去重: 从其余每条线框中裁掉与 curves[idx] 重叠的部分(difference),
 // curves[idx]自身不变; 完全被覆盖的线框删除, 差集分裂为多个连通区域时
 // 生成多条线框(继承原属性) — "必要时自动添加控制点"
+// allowed(#2778,可选): 参与掩码语义同curveMergeOverlapping(仅掩码非0的
+// 曲线会被裁剪; 目标idx不在掩码内返回-2)
 // 返回受影响(裁剪/删除)的线框数(0=无重叠未变); idx无效或锚点<3返回-1
-int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx);
+int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx,
+                          const std::vector<uint8_t> *allowed = nullptr);
 
 bool isApproximatelyLinear(const std::vector<ImVec2> &path,
                            float aspectThreshold, ImVec2 &outStart,

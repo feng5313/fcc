@@ -2980,17 +2980,34 @@ void renderContextMenu() {
           }
           // 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
           // (自动删除被吸收线框/重建控制点; 属性继承被点线框)
+          // (#2778) 编辑器模式: 仅已选中且未锁定的线框图层内的线框参与
           {
             std::string scM = keybinds().shortcutForAction("merge_overlapping_curves");
             if (ImGui::MenuItem(_("线框合并"), scM.empty() ? nullptr : scM.c_str(), false, onCtrlPt)) {
-              int merged = curveMergeOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
-              if (merged > 0) {
-                g_overlay.save(g_overlay.currentImage);
-                g_overlay.resetInteraction();
-                editor::editorNotifyCurveModifiedForHistory();
-                v.showToast(_("线框已合并")); v.needsUpdate = true;
-              } else if (merged == 0) {
-                v.showToast(_("无重叠线框"));
+              std::vector<uint8_t> scopeMask;
+              const std::vector<uint8_t>* allowed = nullptr;
+              int hostLayerIdx = -1;
+              bool inScope = true;
+              if (editor::isEditorActive()) {
+                inScope = editor::editorCurveScopeMask(s_menuCtrlPtCurve, scopeMask, &hostLayerIdx);
+                if (inScope) allowed = &scopeMask;
+                else v.showToast(_("仅对已选中且未锁定的线框图层生效"));
+              }
+              if (inScope) {
+                std::vector<BezierCurve> beforeCurves = g_overlay.currentCurves();
+                int merged = curveMergeOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve, allowed);
+                if (merged > 0) {
+                  // (#2778) 合并结果直接落地(宿主层并集+被吸收删除+关联继承)
+                  if (editor::isEditorActive() && hostLayerIdx >= 0)
+                    editor::editorApplyCurveMergeResult(beforeCurves, g_overlay.currentCurves(),
+                                                        s_menuCtrlPtCurve, hostLayerIdx);
+                  g_overlay.save(g_overlay.currentImage);
+                  g_overlay.resetInteraction();
+                  editor::editorNotifyCurveModifiedForHistory();
+                  v.showToast(_("线框已合并")); v.needsUpdate = true;
+                } else if (merged == 0) {
+                  v.showToast(_("无重叠线框"));
+                }
               }
               ImGui::CloseCurrentPopup();
             }
@@ -3000,14 +3017,24 @@ void renderContextMenu() {
           {
             std::string scD = keybinds().shortcutForAction("dedup_overlapping_curves");
             if (ImGui::MenuItem(_("线框去重"), scD.empty() ? nullptr : scD.c_str(), false, onCtrlPt)) {
-              int deduped = curveDedupOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
-              if (deduped > 0) {
-                g_overlay.save(g_overlay.currentImage);
-                g_overlay.resetInteraction();
-                editor::editorNotifyCurveModifiedForHistory();
-                v.showToast(_("线框已去重")); v.needsUpdate = true;
-              } else if (deduped == 0) {
-                v.showToast(_("无重叠线框"));
+              std::vector<uint8_t> scopeMask;
+              const std::vector<uint8_t>* allowed = nullptr;
+              bool inScope = true;
+              if (editor::isEditorActive()) {
+                inScope = editor::editorCurveScopeMask(s_menuCtrlPtCurve, scopeMask);
+                if (inScope) allowed = &scopeMask;
+                else v.showToast(_("仅对已选中且未锁定的线框图层生效"));
+              }
+              if (inScope) {
+                int deduped = curveDedupOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve, allowed);
+                if (deduped > 0) {
+                  g_overlay.save(g_overlay.currentImage);
+                  g_overlay.resetInteraction();
+                  editor::editorNotifyCurveModifiedForHistory();
+                  v.showToast(_("线框已去重")); v.needsUpdate = true;
+                } else if (deduped == 0) {
+                  v.showToast(_("无重叠线框"));
+                }
               }
               ImGui::CloseCurrentPopup();
             }
@@ -3198,19 +3225,36 @@ void renderContextMenu() {
           }
           // 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
           // (自动删除被吸收线框/重建控制点; 属性继承被点线框; 有变化才快照)
+          // (#2778) 编辑器模式: 仅已选中且未锁定的线框图层内的线框参与
           {
             std::string scM = keybinds().shortcutForAction("merge_overlapping_curves");
             if (scM.empty())
               scM = "H";
             if (ImGui::MenuItem(_("线框合并"), scM.c_str(), false, onCtrlPt)) {
-              int merged = curveMergeOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
-              if (merged > 0) {
-                g_overlay.save(g_overlay.currentImage);
-                g_overlay.resetInteraction();
-                v.showToast(_("线框已合并"));
-                v.needsUpdate = true;
-              } else if (merged == 0) {
-                v.showToast(_("无重叠线框"));
+              std::vector<uint8_t> scopeMask;
+              const std::vector<uint8_t>* allowed = nullptr;
+              int hostLayerIdx = -1;
+              bool inScope = true;
+              if (editor::isEditorActive()) {
+                inScope = editor::editorCurveScopeMask(s_menuCtrlPtCurve, scopeMask, &hostLayerIdx);
+                if (inScope) allowed = &scopeMask;
+                else v.showToast(_("仅对已选中且未锁定的线框图层生效"));
+              }
+              if (inScope) {
+                std::vector<BezierCurve> beforeCurves = g_overlay.currentCurves();
+                int merged = curveMergeOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve, allowed);
+                if (merged > 0) {
+                  // (#2778) 合并结果直接落地(宿主层并集+被吸收删除+关联继承)
+                  if (editor::isEditorActive() && hostLayerIdx >= 0)
+                    editor::editorApplyCurveMergeResult(beforeCurves, g_overlay.currentCurves(),
+                                                        s_menuCtrlPtCurve, hostLayerIdx);
+                  g_overlay.save(g_overlay.currentImage);
+                  g_overlay.resetInteraction();
+                  v.showToast(_("线框已合并"));
+                  v.needsUpdate = true;
+                } else if (merged == 0) {
+                  v.showToast(_("无重叠线框"));
+                }
               }
               ImGui::CloseCurrentPopup();
             }
@@ -3222,14 +3266,24 @@ void renderContextMenu() {
             if (scD.empty())
               scD = "X";
             if (ImGui::MenuItem(_("线框去重"), scD.c_str(), false, onCtrlPt)) {
-              int deduped = curveDedupOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
-              if (deduped > 0) {
-                g_overlay.save(g_overlay.currentImage);
-                g_overlay.resetInteraction();
-                v.showToast(_("线框已去重"));
-                v.needsUpdate = true;
-              } else if (deduped == 0) {
-                v.showToast(_("无重叠线框"));
+              std::vector<uint8_t> scopeMask;
+              const std::vector<uint8_t>* allowed = nullptr;
+              bool inScope = true;
+              if (editor::isEditorActive()) {
+                inScope = editor::editorCurveScopeMask(s_menuCtrlPtCurve, scopeMask);
+                if (inScope) allowed = &scopeMask;
+                else v.showToast(_("仅对已选中且未锁定的线框图层生效"));
+              }
+              if (inScope) {
+                int deduped = curveDedupOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve, allowed);
+                if (deduped > 0) {
+                  g_overlay.save(g_overlay.currentImage);
+                  g_overlay.resetInteraction();
+                  v.showToast(_("线框已去重"));
+                  v.needsUpdate = true;
+                } else if (deduped == 0) {
+                  v.showToast(_("无重叠线框"));
+                }
               }
               ImGui::CloseCurrentPopup();
             }
@@ -7695,25 +7749,34 @@ void renderCurvePhysicsWindow() {
 
   ImGui::PopItemWidth();
 
-  // 按钮 (清除=移除独立物理参数, 仅布料属性有意义)
+  // 按钮 (清除=移除独立物理参数, 仅布料属性有意义) — 按钮行整体居中
   ImGui::Separator();
-  if (isClothCurve) {
-    if (ImGui::Button(_("清除"), ImVec2(contentW * 0.45f, 0))) {
-      curvePhys.active = false;
-      s_cpDirty = true;
+  {
+    const float btnW = contentW * 0.45f;
+    const float rowW =
+        btnW * (isClothCurve ? 2 : 1) +
+        ImGui::GetStyle().ItemSpacing.x * (isClothCurve ? 1 : 0);
+    const float off = (contentW - rowW) * 0.5f;
+    if (off > 0.0f)
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + off);
+    if (isClothCurve) {
+      if (ImGui::Button(_("清除"), ImVec2(btnW, 0))) {
+        curvePhys.active = false;
+        s_cpDirty = true;
+      }
+      ImGui::SameLine();
     }
-    ImGui::SameLine();
-  }
-  if (ImGui::Button(_("关闭"), ImVec2(contentW * 0.45f, 0))) {
-    // 先保存再关闭
-    if (s_cpDirty) {
-      s_cpDirty = false;
-      g_overlay.save(g_overlay.currentImage);
-      v.needsUpdate = true;
+    if (ImGui::Button(_("关闭"), ImVec2(btnW, 0))) {
+      // 先保存再关闭
+      if (s_cpDirty) {
+        s_cpDirty = false;
+        g_overlay.save(g_overlay.currentImage);
+        v.needsUpdate = true;
+      }
+      closeCurvePhysicsParams();
+      ImGui::End();
+      return;
     }
-    closeCurvePhysicsParams();
-    ImGui::End();
-    return;
   }
 
   ImGui::End();

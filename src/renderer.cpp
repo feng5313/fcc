@@ -805,19 +805,23 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
     B->setNearestFilter(sx == 1.f && sy == 1.f);   // 1:1点对点; 降采样时线性
     // (#2749) 调色范围并集蒙版(画布空间): 被链接引用的缓存线框/蒙版层 → R8 RT
     // INVALID=不限制范围。一次构建供所有链接图层共用, 循环结束销毁。
+    // (#2778) 统一算法: curve/curve-text层优先用fcc_curves锚点实时光栅化
+    // (editor::rasterizeCurveAnchorsToMask, 与编辑模式rebuildCurveMasks-
+    // FromAnchors同一实现) — 持久化eraseMask位图仅无锚点时回退,
+    // 消除两模式形状差异(锚点=唯一权威)。
     render::TexHandle rangeMask = render::INVALID_TEX;
     {
         bool anyLinks = false;
         for (const auto& l : ls.layers)
             if (l.adj.any() && !l.maskLinks.empty()) { anyLinks = true; break; }
         if (anyLinks) {
+            // (#2778) 锚点→eraseMask光栅化结果缓存(按层指针+锚点串, 本次合成内复用)
             std::vector<editor::MaskRefData> refs;
+            std::vector<std::vector<uint8_t>> rasterizedMasks;   // 光栅化结果保活
             for (const auto& ml : ls.layers) {
                 if (ml.fccType != "mask" && ml.fccType != "curve" && ml.fccType != "curve-text") continue;
-                // (#2750) 蒙版层=完整RGBA像素(直通alpha=强度); 线框层=eraseMask(1字节强度)
+                // (#2750) 蒙版层=完整RGBA像素(直通alpha=强度); 线框层=锚点光栅化/eraseMask
                 const bool isMaskL = (ml.fccType == "mask");
-                if (isMaskL ? (ml.rgba.empty() || (size_t)ml.w * ml.h * 4 != ml.rgba.size())
-                            : ml.eraseMask.empty()) continue;
                 if (ml.layerId == 0) continue;
                 bool used = false;
                 for (const auto& l : ls.layers) {
@@ -832,6 +836,35 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 r.inverted = !isMaskL && ml.inverted;
                 r.rgba = isMaskL ? &ml.rgba : nullptr;
                 r.mask = isMaskL ? nullptr : &ml.eraseMask;
+                // (#2778) 线框层: 锚点实时光栅化(编辑模式同算法)
+                if (!isMaskL && !ml.curves.empty()) {
+                    std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
+                    std::vector<char> parsedRect, parsedInv;
+                    fcp::parseFccCurvesAttr(ml.curves, parsedAnchors, parsedRect, parsedInv);
+                    if (!parsedAnchors.empty()) {
+                        std::vector<std::vector<ImVec2>> anchors;
+                        anchors.reserve(parsedAnchors.size());
+                        for (const auto& pa : parsedAnchors) {
+                            std::vector<ImVec2> a;
+                            a.reserve(pa.size());
+                            for (const auto& pp : pa) a.push_back({pp.first, pp.second});
+                            anchors.push_back(std::move(a));
+                        }
+                        rasterizedMasks.emplace_back();
+                        if (editor::rasterizeCurveAnchorsToMask(
+                                anchors, parsedRect, parsedInv,
+                                ls.canvasW, ls.canvasH, 0.f, rasterizedMasks.back())) {
+                            r.mask = &rasterizedMasks.back();
+                        } else {
+                            rasterizedMasks.pop_back();   // 光栅化失败: 回退持久化位图
+                        }
+                    }
+                }
+                // 数据有效性最终校验(与原口径一致)
+                if (isMaskL ? (r.rgba == nullptr || ml.rgba.empty() ||
+                               (size_t)ml.w * ml.h * 4 != ml.rgba.size())
+                            : (r.mask == nullptr || r.mask->empty()))
+                    continue;
                 refs.push_back(r);
             }
             rangeMask = editor::buildMaskUnionRTFromData(ls.canvasW, ls.canvasH, refs);

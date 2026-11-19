@@ -232,7 +232,18 @@ struct FcpLayerRaw {
     std::vector<uint8_t> eraseMask;    // (#2749) mask/curve层蒙版(1字节/像素), 供范围GPU合成
     bool inverted = false;             // (#2749) curve层反相(mask取反)
     uint32_t layerId = 0;              // (#2749) 图层身份(histId), 链接解析用
+    std::string curves;                // (#2778) fcc_curves锚点串 — 看图侧统一用
+                                       // 锚点实时光栅化生成范围(与编辑模式同算法),
+                                       // eraseMask位图仅作无锚点时的回退
 };
+
+// (#2778) 解析fcc_curves锚点串 → 锚点集(归一化坐标)+isRect/inverted标志
+// 格式: [R:][I:]x1,y1;x2,y2;...|x3,y3;... (R=矩形线框, I=反相)
+// 编辑器加载与看图侧渲染共用(同一解析口径)
+void parseFccCurvesAttr(const std::string& curvesStr,
+                        std::vector<std::vector<std::pair<float,float>>>& outAnchors,
+                        std::vector<char>& outIsRect,
+                        std::vector<char>& outIsInverted);
 
 struct FcpLayerSet {
     int canvasW = 0, canvasH = 0;

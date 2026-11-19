@@ -859,6 +859,7 @@ add_executable(fcc WIN32
     src/softbody.cpp
     src/softbody_render.cpp
     src/image_meta.cpp
+    src/file_meta.cpp   # #2778 jpg/png标准元数据(EXIF/XMP/COM/tEXt)读写
     src/config.cpp
     src/image_list.cpp
     src/video_control_panel.cpp

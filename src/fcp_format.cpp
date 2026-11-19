@@ -1151,9 +1151,56 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
         if (l.fccType == "mask" || l.fccType == "curve" || l.fccType == "curve-text")
             r.eraseMask = std::move(l.eraseMask);
         r.inverted = l.inverted;
+        r.curves = l.curves;   // (#2778) 锚点串: 看图侧统一锚点实时光栅化
         raws.push_back(std::move(r));
     }
     cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws));
+}
+
+// (#2778) 解析fcc_curves锚点串 — 编辑器加载与看图侧渲染共用的统一解析器
+// (原editor.cpp加载路径内联解析提取为公共实现, 保证两模式口径一致)
+void parseFccCurvesAttr(const std::string& curvesStr,
+                        std::vector<std::vector<std::pair<float,float>>>& outAnchors,
+                        std::vector<char>& outIsRect,
+                        std::vector<char>& outIsInverted) {
+    outAnchors.clear(); outIsRect.clear(); outIsInverted.clear();
+    // 格式: [R:]x1,y1;x2,y2;...|x3,y3;x4,y4;... (R=矩形线框, I=反相, 顺序不限)
+    size_t cpos = 0;
+    while (cpos < curvesStr.size()) {
+        auto pipePos = curvesStr.find('|', cpos);
+        std::string oneCurve = (pipePos == std::string::npos) ?
+            curvesStr.substr(cpos) : curvesStr.substr(cpos, pipePos - cpos);
+        bool isRectCurve = false;
+        bool isInvertedCurve = false;
+        while (oneCurve.size() >= 2 && oneCurve[1] == ':' &&
+               (oneCurve[0] == 'R' || oneCurve[0] == 'I')) {
+            if (oneCurve[0] == 'R') isRectCurve = true;
+            if (oneCurve[0] == 'I') isInvertedCurve = true;
+            oneCurve = oneCurve.substr(2);
+        }
+        std::vector<std::pair<float,float>> pts;
+        size_t ppos = 0;
+        while (ppos < oneCurve.size()) {
+            auto semiPos = oneCurve.find(';', ppos);
+            std::string ptStr = (semiPos == std::string::npos) ?
+                oneCurve.substr(ppos) : oneCurve.substr(ppos, semiPos - ppos);
+            auto commaPos = ptStr.find(',');
+            if (commaPos != std::string::npos) {
+                float px = (float)std::atof(ptStr.c_str());
+                float py = (float)std::atof(ptStr.c_str() + commaPos + 1);
+                pts.push_back({px, py});
+            }
+            if (semiPos == std::string::npos) break;
+            ppos = semiPos + 1;
+        }
+        if (pts.size() >= 3) {
+            outAnchors.push_back(std::move(pts));
+            outIsRect.push_back(isRectCurve ? 1 : 0);
+            outIsInverted.push_back(isInvertedCurve ? 1 : 0);
+        }
+        if (pipePos == std::string::npos) break;
+        cpos = pipePos + 1;
+    }
 }
 
 void invalidateFcpLayerCache(const std::string& path) {

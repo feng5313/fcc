@@ -1,5 +1,6 @@
 #pragma once
 #include "editor.h"
+#include "../curve.h"   // (#2778) editorNotifyCurveMerged参数用BezierCurve
 
 namespace editor {
 // 新架构: 在renderFrame()内调用的面板渲染
@@ -95,6 +96,25 @@ void editorClearSelection();         // 清除选区(Ctrl+D, 可自定义)
 // 曲线修改通知(编辑器模式): 外部(右键菜单等)修改overlay曲线后调用,
 // 由per-frame curve-layer sync回写图层锚点后push统一历史(undo/redo生效)
 void editorNotifyCurveModifiedForHistory();
+
+// (#2778) 线框合并/去重作用域掩码: 按syncOverlayFromCurveLayers同口径
+// (visible线框图层×curveAnchors≥3锚点)顺序展开, mask[i]=1 ⇔ 曲线i属于
+// "已选中且未锁定"的线框图层。hoverLayerIdx(可选出参)=悬浮曲线所属图层
+// 索引。返回false=悬浮曲线(hoverCurveIdx)不在作用域内(调用方提示
+// "仅对已选中且未锁定的线框图层生效"并放弃操作)。
+bool editorCurveScopeMask(int hoverCurveIdx, std::vector<uint8_t>& mask,
+                          int* hoverLayerIdx = nullptr);
+
+// (#2778) 合并结果直接落地(事件驱动, 不依赖per-frame对账):
+// before/after=合并前后overlay曲线快照, hostIdx=宿主曲线索引,
+// hostLayerIdx=宿主曲线所在图层索引(editorCurveScopeMask出参)。
+// 宿主层锚点更新为并集; 被吸收曲线所在单曲线层删除(调色关联转移宿主=
+// 继承关联)/多曲线层删对应曲线; 完成后syncOverlayFromCurveLayers以
+// 层=权威重建overlay+蒙版+选区(基线同步, 对账零操作)。
+// 返回false=结构异常(宿主层/曲线定位失败), 调用方回退常规对账。
+bool editorApplyCurveMergeResult(const std::vector<BezierCurve>& before,
+                                 const std::vector<BezierCurve>& after,
+                                 int hostIdx, int hostLayerIdx);
 
 // 当前选区GPU纹理(RGBA, A=强度0-255; 缓存, selection.version失效重建;
 // 无选区=INVALID_TEX)。(#2740) 范围蒙版GPU管线共用(editor_paint剪贴板路径)

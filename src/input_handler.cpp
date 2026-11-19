@@ -1542,9 +1542,26 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 仅悬浮在控制点上时有效
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
+          // (#2778) 编辑器模式: 仅已选中且未锁定的线框图层内的线框参与
+          std::vector<uint8_t> scopeMask;
+          const std::vector<uint8_t>* allowed = nullptr;
+          int hostLayerIdx = -1;
+          if (editor::isEditorActive()) {
+            if (!editor::editorCurveScopeMask(g_overlay.hoverCurveIdx, scopeMask, &hostLayerIdx)) {
+              v.showToast(_("仅对已选中且未锁定的线框图层生效"));
+              return;   // 单动作粒度=函数返回
+            }
+            allowed = &scopeMask;
+          }
+          // (#2778) 合并前快照(结果直接落地: 宿主层锚点更新为并集,
+          // 被吸收层/曲线删除+关联继承, syncOverlayFromCurveLayers收尾)
+          std::vector<BezierCurve> beforeCurves = g_overlay.currentCurves();
           int merged = curveMergeOverlapping(g_overlay.currentCurves(),
-                                             g_overlay.hoverCurveIdx);
+                                             g_overlay.hoverCurveIdx, allowed);
           if (merged > 0) {
+            if (editor::isEditorActive() && hostLayerIdx >= 0)
+              editor::editorApplyCurveMergeResult(beforeCurves, g_overlay.currentCurves(),
+                                                  g_overlay.hoverCurveIdx, hostLayerIdx);
             g_overlay.save(g_overlay.currentImage);
             g_overlay.resetInteraction();
             if (editor::isEditorActive())
@@ -1560,8 +1577,18 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 仅悬浮在控制点上时有效
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
+          // (#2778) 编辑器模式: 仅已选中且未锁定的线框图层内的线框参与
+          std::vector<uint8_t> scopeMask;
+          const std::vector<uint8_t>* allowed = nullptr;
+          if (editor::isEditorActive()) {
+            if (!editor::editorCurveScopeMask(g_overlay.hoverCurveIdx, scopeMask)) {
+              v.showToast(_("仅对已选中且未锁定的线框图层生效"));
+              return;   // 单动作粒度=函数返回
+            }
+            allowed = &scopeMask;
+          }
           int deduped = curveDedupOverlapping(g_overlay.currentCurves(),
-                                              g_overlay.hoverCurveIdx);
+                                              g_overlay.hoverCurveIdx, allowed);
           if (deduped > 0) {
             g_overlay.save(g_overlay.currentImage);
             g_overlay.resetInteraction();

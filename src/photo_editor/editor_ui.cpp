@@ -349,54 +349,23 @@ static void rebuildCurveMasksFromAnchors(){
             cl->initEraseMask();
         }
         std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
-        struct CurveMaskInfo {
-            std::vector<float> flat;
-            bool isRect;
-            bool isInverted;
-            int area;
-        };
-        std::vector<CurveMaskInfo> infos;
-        for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
-            const auto&curvePts=cl->curveAnchors[ci];
-            if(curvePts.size()<3)continue;
-            bool isRect=(ci<cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
-            bool isInverted=(ci<cl->curveInverted.size())?cl->curveInverted[ci]:false;
-            std::vector<ImVec2> anchors;
-            anchors.reserve(curvePts.size());
-            for(const auto&pt:curvePts)anchors.push_back({pt.x,pt.y});
-            std::vector<ImVec2> sampled=sampleClosedCurve(anchors,8,isRect);
-            std::vector<float> flat;
-            flat.reserve(sampled.size()*2);
-            for(const auto&pt:sampled){
-                flat.push_back(pt.x*ctx.canvasW);
-                flat.push_back(pt.y*ctx.canvasH);
+        // (#2778) 锚点→eraseMask统一算法(editor_paint导出, 看图侧fcc渲染共用)
+        {
+            std::vector<std::vector<ImVec2>> anchors;
+            std::vector<char> isRect, isInverted;
+            anchors.reserve(cl->curveAnchors.size());
+            for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
+                const auto&pts=cl->curveAnchors[ci];
+                std::vector<ImVec2> a;
+                a.reserve(pts.size());
+                for(const auto&pt:pts)a.push_back({pt.x,pt.y});
+                anchors.push_back(std::move(a));
+                isRect.push_back((ci<cl->curveIsRect.size())&&cl->curveIsRect[ci]?1:0);
+                isInverted.push_back((ci<cl->curveInverted.size())&&cl->curveInverted[ci]?1:0);
             }
-            float minX=1e9f,minY=1e9f,maxX=-1e9f,maxY=-1e9f;
-            for(const auto&pt:sampled){
-                minX=std::min(minX,pt.x); minY=std::min(minY,pt.y);
-                maxX=std::max(maxX,pt.x); maxY=std::max(maxY,pt.y);
-            }
-            int area=(int)((maxX-minX)*(maxY-minY)*ctx.canvasW*ctx.canvasH);
-            infos.push_back({std::move(flat),isRect,isInverted,area});
-        }
-        std::sort(infos.begin(),infos.end(),
-            [](const CurveMaskInfo&a,const CurveMaskInfo&b){return a.area>b.area;});
-        for(const auto&info:infos){
-            Selection tmp;
-            selectLasso(tmp,ctx.canvasW,ctx.canvasH,info.flat,ctx.selectionFeather);
-            if(tmp.hasSelection()){
-                if(!info.isInverted){
-                    for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
-                        cl->eraseMask[si]=(uint8_t)std::max(cl->eraseMask[si],tmp.mask[si]);
-                    }
-                } else {
-                    for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
-                        int cur=cl->eraseMask[si];
-                        int sub=tmp.mask[si];
-                        cl->eraseMask[si]=(uint8_t)(cur*(255-sub)/255);
-                    }
-                }
-            }
+            rasterizeCurveAnchorsToMask(anchors,isRect,isInverted,
+                                        ctx.canvasW,ctx.canvasH,
+                                        ctx.selectionFeather,cl->eraseMask);
         }
         cl->texDirty=true;
         cl->maskTexDirty=true;  // GPU erase blend需要新mask纹理
@@ -3102,11 +3071,40 @@ static void renderInlinePanels(){
 
         ImGui::Text("%s",_("宽度"));ImGui::SetNextItemWidth(-1);
         if(ImGui::InputInt("##cw",&sw)){
-            if(keepAspect&&ctx2.canvasW>0){sh=(int)std::round((float)sw*ctx2.canvasH/ctx2.canvasW);}
+            if(keepAspect&&ctx2.canvasW>0){sh=std::max(1,(int)std::round((float)sw*ctx2.canvasH/ctx2.canvasW));}
         }
         ImGui::Text("%s",_("高度"));ImGui::SetNextItemWidth(-1);
         if(ImGui::InputInt("##ch",&sh)){
-            if(keepAspect&&ctx2.canvasH>0){sw=(int)std::round((float)sh*ctx2.canvasW/ctx2.canvasH);}
+            if(keepAspect&&ctx2.canvasH>0){sw=std::max(1,(int)std::round((float)sh*ctx2.canvasW/ctx2.canvasH));}
+        }
+        // 缩放比例滑动条(#2778): 宽度/高度两条独立比例, 以当前画布尺寸为基准;
+        // 每帧由sw/sh反算显示 → 宽高输入框修改时滑条跟随(双向联动);
+        // 拖动/微调反向更新输入框; 保持宽高比勾选时两滑条联动(等比跟随,
+        // 与输入框联动同口径)。统一滑条风格(< > 微调+右侧标签), 0.1%步进
+        {
+            float pw=(ctx2.canvasW>0)?(float)sw*100.f/(float)ctx2.canvasW:100.f;
+            float ph=(ctx2.canvasH>0)?(float)sh*100.f/(float)ctx2.canvasH:100.f;
+            pw=std::clamp(pw,1.f,800.f); ph=std::clamp(ph,1.f,800.f);
+            float pwPrev=pw,phPrev=ph;
+            uisl::Opts o;
+            o.fmt="%.1f%%";
+            o.step=0.1f;   // 微调步进0.1%(uisl归整为步进倍数)
+            o.useItemWidth=false;
+            o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;   // 标签列宽与其他滑条对齐
+            o.labelPad=8.f;
+            o.shown=_("宽度比例");
+            uisl::sliderFloat("##cspw",&pw,1.f,800.f,o);
+            o.shown=_("高度比例");
+            uisl::sliderFloat("##csph",&ph,1.f,800.f,o);
+            if(std::abs(pw-pwPrev)>0.001f){
+                sw=std::max(1,(int)std::lround((float)ctx2.canvasW*pw/100.f));
+                if(keepAspect&&ctx2.canvasW>0)
+                    sh=std::max(1,(int)std::lround((float)sw*ctx2.canvasH/ctx2.canvasW));
+            }else if(std::abs(ph-phPrev)>0.001f){
+                sh=std::max(1,(int)std::lround((float)ctx2.canvasH*ph/100.f));
+                if(keepAspect&&ctx2.canvasH>0)
+                    sw=std::max(1,(int)std::lround((float)sh*ctx2.canvasW/ctx2.canvasH));
+            }
         }
         // 左侧文字"扩展方向" + 九宫格 + 右侧保持宽高比/缩放原图
         {
@@ -5761,6 +5759,7 @@ static void handleCanvasInteraction(){
                     if(validCurves<=1){
                         // (#2745) 走统一删除入口: 多选索引fixup+活动层修正+sanitize
                         // (#2749) 被未应用调色范围链接的线框图层拒绝删除: toast + overlay曲线复原
+                        // (合并吸收场景由editorApplyCurveMergeResult直接落地并转移关联)
                         bool linked=ctx.layerLinkedByAdjust(rli);
                         if(!ctx.deleteLayer(rli)){
                             char tmsg[256];
@@ -6579,6 +6578,166 @@ bool editorDuplicateHoverCtrlPoint(){
 // 置pending, 由per-frame curve-layer sync回写图层锚点+mask重建后push统一历史
 void editorNotifyCurveModifiedForHistory(){
     s_pendingCurveHistory=true;
+}
+
+// (#2778) 线框合并/去重作用域掩码 — 展开顺序与syncOverlayFromCurveLayers
+// 一致(visible线框图层升序×层内curveAnchors序, ≥3锚点才进overlay)。
+// 与overlay短暂失同步时未被赋值的mask元素保持0(不参与, 安全侧)。
+bool editorCurveScopeMask(int hoverCurveIdx, std::vector<uint8_t>& mask,
+                          int* hoverLayerIdx){
+    auto&ctx=editorCtx();
+    auto&curves=g_overlay.currentCurves();
+    mask.assign(curves.size(),0);
+    if(hoverLayerIdx)*hoverLayerIdx=-1;
+    if(hoverCurveIdx<0||hoverCurveIdx>=(int)curves.size())return false;
+    int oi=0;
+    bool hoverOk=false;
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        const Layer*l=ctx.layers[li].get();
+        if(!l||!l->isCurveLayer||!l->visible)continue;   // curveLayerActive口径
+        bool inScope=ctx.isLayerSelected(li)&&!l->locked;
+        for(size_t ci=0;ci<l->curveAnchors.size();ci++){
+            if((int)l->curveAnchors[ci].size()<3)continue;
+            if(oi<(int)mask.size()){
+                mask[oi]=inScope?1:0;
+                if(oi==hoverCurveIdx){
+                    if(inScope){hoverOk=true;if(hoverLayerIdx)*hoverLayerIdx=li;}
+                }
+            }
+            oi++;
+        }
+    }
+    return hoverOk;
+}
+
+// (#2778) 合并结果直接落地 — 事件驱动确定性同步(替代对账间接同步):
+// 对账依赖"overlay锚点回写→mask重建"多环节时序, 面板未渲染/时序错位时
+// 宿主层锚点未更新 → eraseMask仍是旧形状 → 调色范围与线框不符。
+// 此处合并当帧直接改层, syncOverlayFromCurveLayers收尾(层=权威)。
+bool editorApplyCurveMergeResult(const std::vector<BezierCurve>& before,
+                                 const std::vector<BezierCurve>& after,
+                                 int hostIdx, int hostLayerIdx){
+    auto&ctx=editorCtx();
+    if(hostLayerIdx<0||hostLayerIdx>=(int)ctx.layers.size())return false;
+    if(hostIdx<0||hostIdx>=(int)before.size())return false;
+    Layer*host=ctx.layers[hostLayerIdx].get();
+    if(!host||!host->isCurveLayer)return false;
+    // 锚点序列等值比较(CurvePt/ImVec2布局兼容, 各取float x/y)
+    auto anchorsEq=[](const auto* a, const auto* b, size_t n)->bool{
+        for(size_t k=0;k<n;k++)
+            if(std::abs(a[k].x-b[k].x)>0.001f||std::abs(a[k].y-b[k].y)>0.001f)
+                return false;
+        return true;
+    };
+    auto matchIn=[&](const std::vector<ImVec2>& c, const std::vector<BezierCurve>& set){
+        for(const auto&a:set)
+            if(a.anchors.size()==c.size()&&anchorsEq(c.data(),a.anchors.data(),c.size()))
+                return true;
+        return false;
+    };
+    // 宿主新曲线(并集) = after中唯一不匹配before任何曲线者(旁观者锚点不变)
+    const BezierCurve* hostNew=nullptr;
+    for(const auto&a:after)
+        if(!matchIn(a.anchors,before)){hostNew=&a;break;}
+    if(!hostNew)return false;
+    // absorbed = before中(宿主除外)不在after者(被吸收曲线)
+    std::vector<std::vector<ImVec2>> absorbed;
+    for(size_t i=0;i<before.size();i++){
+        if((int)i==hostIdx)continue;
+        if(!matchIn(before[i].anchors,after))absorbed.push_back(before[i].anchors);
+    }
+    // 宿主层内定位宿主曲线(与before[hostIdx]锚点精确匹配)
+    int hostCi=-1;
+    for(int ci=0;ci<(int)host->curveAnchors.size();ci++){
+        const auto&lc=host->curveAnchors[ci];
+        if(lc.size()==before[hostIdx].anchors.size()&&
+           anchorsEq(lc.data(),before[hostIdx].anchors.data(),lc.size())){
+            hostCi=ci;break;
+        }
+    }
+    if(hostCi<0)return false;
+    // 1. 宿主层锚点/isRect/inverted更新为并集结果
+    {
+        auto&lc=host->curveAnchors[hostCi];
+        lc.clear();
+        lc.reserve(hostNew->anchors.size());
+        for(const auto&a:hostNew->anchors)lc.push_back({a.x,a.y});
+        if(hostCi<(int)host->curveIsRect.size())host->curveIsRect[hostCi]=hostNew->isRect;
+        if(hostCi<(int)host->curveInverted.size())host->curveInverted[hostCi]=hostNew->inverted;
+    }
+    // 2. absorbed匹配的层/曲线删除(单有效曲线层删层+调色关联转移宿主=继承关联;
+    //    多曲线层删对应曲线)。宿主层曲线不在absorbed(登记排除)不受影响。
+    for(int li=(int)ctx.layers.size()-1;li>=0;li--){
+        Layer*cl=ctx.layers[li].get();
+        if(!cl||!cl->isCurveLayer)continue;
+        std::vector<int> cis;
+        for(int ci=0;ci<(int)cl->curveAnchors.size();ci++){
+            const auto&c2=cl->curveAnchors[ci];
+            for(const auto&ab:absorbed)
+                if(c2.size()==ab.size()&&anchorsEq(c2.data(),ab.data(),c2.size())){
+                    cis.push_back(ci);break;
+                }
+        }
+        if(cis.empty())continue;
+        int validCurves=0;
+        for(const auto&c:cl->curveAnchors)if((int)c.size()>=3)validCurves++;
+        if(validCurves<=1){
+            // 整层删除: 先把像素图层对该层的调色关联转移到宿主(继承关联),
+            // 删除不再被"已关联图层"拒绝
+            if(ctx.layerLinkedByAdjust(li)){
+                uint32_t deadId=cl->histId;
+                for(auto&pl:ctx.layers){
+                    if(!pl||pl->isCurveLayer||pl->isMaskLayer)continue;
+                    auto&links=pl->adjust.maskLinks;
+                    bool changed=false;
+                    for(uint32_t&id:links)
+                        if(id==deadId){id=host->histId;changed=true;}
+                    if(changed){   // 去重(宿主可能已在链接集内)
+                        std::sort(links.begin(),links.end());
+                        links.erase(std::unique(links.begin(),links.end()),links.end());
+                    }
+                }
+            }
+            if(!ctx.deleteLayer(li))continue;   // 删除被拒(锁定等): 留给对账兜底
+        }else{
+            for(int k=(int)cis.size()-1;k>=0;k--){
+                int ci=cis[k];
+                cl->curveAnchors.erase(cl->curveAnchors.begin()+ci);
+                if(ci<(int)cl->curveIsRect.size())cl->curveIsRect.erase(cl->curveIsRect.begin()+ci);
+                if(ci<(int)cl->curveInverted.size())cl->curveInverted.erase(cl->curveInverted.begin()+ci);
+            }
+            cl->texDirty=true;
+            cl->maskTexDirty=true;
+            cl->invalidateMaskDirtyRect();
+            cl->markFullChange();
+        }
+    }
+    host->texDirty=true;
+    host->maskTexDirty=true;   // (#2778) 调色范围蒙版(eraseMask纹理)更新信号
+    host->invalidateMaskDirtyRect();
+    host->markFullChange();
+    ctx.markDirty();
+    // (#2778风主令) 线框变化完全更新关联像素图层的调光调色/滤镜/美颜
+    // CPU/GPU信息: 链接宿主线框(或含悬空链接=被吸收层)的像素层, GPU渲染
+    // 缓存(基线/参数/范围签名)整体失效 → 下帧全管线重渲(新锚点/新范围)
+    for(auto&pl:ctx.layers){
+        if(!pl||pl->isCurveLayer||pl->isMaskLayer||!pl->adjust.hasData)continue;
+        bool related=false;
+        for(uint32_t id:pl->adjust.maskLinks){
+            if(id==host->histId||!ctx.findLayerByHistId(id)){related=true;break;}
+        }
+        if(!related)continue;
+        auto it=s_adjStates.find(pl.get());
+        if(it!=s_adjStates.end()){
+            it->second.prevInit=false;       // 参数/基线缓存失效→全管线重渲
+            it->second.prevRangeSig=~0ull;   // 范围签名强制不匹配
+        }
+        pl->texDirty=true;
+    }
+    // 3. (#2778风主令) 与加载路径完全统一: 同 notifyLayersChanged() 的
+    // 完整 sync+当场rebuild(锚点→overlay→eraseMask→选区), 零特例
+    syncOverlayFromCurveLayers();
+    return true;
 }
 
 // 清除选区(editor_deselect行为, 供keybind分发调用)
