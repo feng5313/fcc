@@ -10,6 +10,7 @@
 #include "zip_reader.h"
 #include "stb_image.h"
 #include "avif_codec.h"
+#include "fx_cpu.h"     // (#2790) 无GPU合成: CPU效果链 + 调色范围并集光栅化
 #include "log.h"
 #include "mmap_file.h"  // MappedFile 20G大文件零拷贝
 #include "compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
@@ -27,6 +28,7 @@
 #include <fstream>
 #include <mutex>
 #include <unordered_map>    // 图层缓存(#2746): path → 原始像素+参数数值
+#include <unordered_set>    // (#2790) 调色范围链接引用层id集合
 #include <memory>           // shared_ptr缓存句柄(渲染侧零拷贝读取)
 #include <filesystem>
 
@@ -1223,19 +1225,56 @@ bool getCachedFcpLayers(const std::string& path, std::shared_ptr<const FcpLayerS
 // ============================================================================
 // FCP 合成（normal层 alpha over; mask/curve层不参与输出像素）
 // 与 image_decoder.cpp ora 合成语义一致
+// applyEffects=false: 原始像素(看图侧 GPU 逐层起效, 不在此计算效果)
+// applyEffects=true: (#2790) 无GPU路径(缩略图/内嵌缩略图/内嵌封面)按图层
+//   fcc_adjust 走 CPU 效果链, fcc_adjust_mask 范围链接按线框/蒙版并集混合
 // ============================================================================
-bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA) {
+bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool applyEffects) {
     if (!doc.loaded || doc.canvasW <= 0 || doc.canvasH <= 0) return false;
     outRGBA.assign((size_t)doc.canvasW * doc.canvasH * 4, 0);
     uint8_t* dst = outRGBA.data();
     int cw = doc.canvasW, chh = doc.canvasH;
+
+    // 无GPU合成: 图层调色参数解析一次复用 + 收集被引用的范围来源层(线框/蒙版)
+    std::vector<fcp::FcpAdjustVals> adjVals;
+    std::vector<uint8_t> rangeMask;   // 画布空间覆盖字节(空=不限制范围)
+    if (applyEffects) {
+        adjVals.reserve(doc.layers.size());
+        std::unordered_set<uint32_t> usedIds;
+        bool needMask = false;
+        for (const auto& l : doc.layers) {
+            fcp::FcpAdjustVals v = fcp::parseAdjustStr(l.adjustStr);
+            adjVals.push_back(v);
+            if (v.any() && !l.maskLinks.empty()) {
+                needMask = true;
+                for (uint32_t id : l.maskLinks) usedIds.insert(id);
+            }
+        }
+        if (needMask) {
+            std::vector<fxcpu::RangeSource> refs;
+            for (const auto& l : doc.layers) {   // (#2759/#13506) 隐藏层照常参与并集
+                if (l.layerId == 0 || usedIds.find(l.layerId) == usedIds.end()) continue;
+                if (l.fccType != "mask" && l.fccType != "curve" && l.fccType != "curve-text") continue;
+                fxcpu::RangeSource rs;
+                rs.fccType = l.fccType;
+                rs.w = l.w; rs.h = l.h; rs.offX = l.offX; rs.offY = l.offY;
+                rs.inverted = (l.fccType != "mask") && l.inverted;  // 蒙版层不反相(同GPU口径)
+                rs.curves = l.curves;
+                rs.eraseMask = &l.eraseMask;
+                rs.rgba = &l.rgba;
+                refs.push_back(std::move(rs));
+            }
+            fxcpu::buildRangeMask(refs, cw, chh, rangeMask);
+        }
+    }
 
     // 静态合成语义(看图/缩略图): 动画帧图层只合成第一个(首帧),
     // 后续帧跳过 — 否则所有帧叠加导致画面过曝/错乱。
     // 动画播放由 FcpAnimPlayer 按"背景+单帧"逐帧合成。
     bool animFrameSeen = false;
 
-    for (const auto& layer : doc.layers) {
+    for (size_t li = 0; li < doc.layers.size(); li++) {
+        const auto& layer = doc.layers[li];
         if (!layer.visible || layer.opacity <= 0.f) continue;
         if (layer.fccType == "curve" || layer.fccType == "curve-text") continue;
         if (layer.w <= 0 || layer.h <= 0) continue;
@@ -1250,9 +1289,37 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA) {
         }
 
         // normal: alpha over (非预乘, 与 image_decoder.cpp ora 合成一致)
-        // 合成不做调色效果计算(需求#2746): fcc_adjust只是图层参数数据,
-        // 起效由GPU渲染侧完成; 像素变化只在点击"应用"时发生
+        // 起效来源: applyEffects时=CPU效果链结果(范围外回退基线像素),
+        // 否则=图层原始像素(效果由GPU渲染侧完成 #2746)
+        const FcpAdjustVals adj = applyEffects ? adjVals[li] : fcp::FcpAdjustVals{};
+        std::vector<uint8_t> eff;
         const uint8_t* src = layer.rgba.data();
+        if (applyEffects && adj.any()) {
+            eff.resize((size_t)layer.w * layer.h * 4);
+            fxcpu::applyEffectChain(layer.rgba.data(), eff.data(), layer.w, layer.h, adj);
+            if (!layer.maskLinks.empty() && !rangeMask.empty()) {
+                // (#2749/#2790) 调色范围: dst = lerp(基线, 效果, 覆盖强度) — adjustMaskBlendPass语义
+                // 范围外必须回退基线像素(旧实现只在m>0时写→范围外残留效果=全图被压暗)
+                int ox = layer.offX, oy = layer.offY;
+                uint8_t* e = eff.data();
+                const uint8_t* b = layer.rgba.data();
+                for (int y = 0; y < layer.h; y++) {
+                    int cy = y + oy;
+                    if (cy < 0 || cy >= chh) continue;
+                    size_t rowOff = (size_t)y * layer.w;
+                    for (int x = 0; x < layer.w; x++) {
+                        int cx = x + ox;
+                        float m = (cx >= 0 && cx < cw) ? rangeMask[(size_t)cy * cw + cx] / 255.f : 0.f;
+                        size_t i = (rowOff + x) * 4;
+                        for (int c = 0; c < 4; c++) {
+                            float bv = b[i + c], ev = e[i + c];
+                            e[i + c] = (uint8_t)(bv + (ev - bv) * m + 0.5f);
+                        }
+                    }
+                }
+            }
+            src = eff.data();
+        }
         int ox = layer.offX, oy = layer.offY;
         int sx = std::max(0, -ox), ex = std::min(layer.w, cw - ox);
         int sy = std::max(0, -oy), ey = std::min(layer.h, chh - oy);
@@ -1560,7 +1627,9 @@ bool buildFcpEntries(int canvasW, int canvasH,
         tmp.canvasH = canvasH;
         tmp.layers = layers;
         std::vector<uint8_t> merged;
-        if (compositeFcp(tmp, merged)) {
+        // (#2790) 内嵌缩略图=最终画面: 图层调色/滤镜/美颜按 CPU 效果链起效,
+        // 与看图侧 GPU 合成一致(旧版只铺原始像素 → 缩略图缺效果)
+        if (compositeFcp(tmp, merged, true)) {
             int tw = canvasW, th = canvasH;
             if (tw > 256 || th > 256) {
                 float s = 256.f / std::max(tw, th);

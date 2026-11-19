@@ -854,6 +854,7 @@ add_executable(fcc WIN32
     src/input_events.cpp
     src/mouse_sampler.cpp
     src/curve.cpp
+    src/fx_cpu.cpp     # (#2790) 调色/滤镜/美颜 + 线框覆盖光栅化 CPU 移植(无GPU合成: 缩略图/内嵌缩略图)
     src/clipboard_util.cpp   # 系统剪贴板统一工具(跨fcc进程线框/图像复制粘贴)
     src/contour_fit_gpu.cpp # 自动匹配轮廓 纯GPU管线(D3D11 Compute; GL后端桩)
     src/softbody.cpp

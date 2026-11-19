@@ -1895,7 +1895,8 @@ static void thumbWorker() {
             continue;
         }
         // Decode thumbnail at small size
-        PixelData pd = decodeFileDownsampled(item.path, item.maxDim);
+        // (#2790) .fcc/.ora 缩略图需 CPU 效果链起效(调光调色/滤镜/美颜+范围链接)
+        PixelData pd = decodeFileDownsampled(item.path, item.maxDim, true);
         if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
             publishThumbFailed(item.path);
             continue;

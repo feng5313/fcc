@@ -267,7 +267,9 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
         if (!ok) return true;
     } else {
         // ---- 普通图像: CPU 解码 (tga/pcx/cur/ani/xcur/avif/webp/svg/ora/fcc...) ----
-        PixelData pd = decodeFileDownsampled(pathUtf8, maxDim);
+        // (#2790) .fcc/.ora 图层调光调色/滤镜/美颜必须在缩略图里起效:
+        // 无 GPU 路径走 CPU 效果链 + 调色范围链接混合(fcpEffects=true)
+        PixelData pd = decodeFileDownsampled(pathUtf8, maxDim, true);
         if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
             dbgPrint("[gen-thumb] image decode fail: %s\n", pathUtf8.c_str());
             return true;

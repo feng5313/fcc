@@ -1,0 +1,54 @@
+#pragma once
+// ============================================================================
+// fx_cpu.h — 调光调色/滤镜/美颜 + 线框覆盖光栅化的 CPU 实现
+//
+// GPU shader(adjust_ps / blur_ps / beauty_smooth_ps / beauty_adjust_ps /
+// poly_coverage_ps)的逐像素等价移植, 供无 GPU 场景(缩略图生成、FCP 内嵌缩略图)
+// 产出与看图/编辑侧一致的最终画面。语义以 shader 为准, 不做近似简化。
+// (哈希类效果噪声值不逐位相同 — 本就随机, 视觉等价)
+// ============================================================================
+#include <cstdint>
+#include <vector>
+#include <utility>
+
+#include "fcp_format.h"  // fcp::FcpAdjustVals
+
+namespace fxcpu {
+
+// 调色范围来源层(线框/蒙版)描述: 画布空间光栅化与 alpha 强度直通共用
+// 数据指针指向调用方持有的图层缓冲(本次调用期内有效)
+struct RangeSource {
+    std::string fccType;                 // normal|mask|curve|curve-text
+    int w = 0, h = 0;                    // 层像素尺寸(蒙版内容)
+    int offX = 0, offY = 0;              // 层在画布上的放置坐标(左上角)
+    bool inverted = false;               // 层级反相(fcc_mask_invert, 仅线框层)
+    std::string curves;                  // fcc_curves锚点串(线框层优先)
+    const std::vector<uint8_t>* eraseMask = nullptr;  // 线框层回退位图(1字节/像素)
+    const std::vector<uint8_t>* rgba = nullptr;       // 蒙版层内容(alpha=强度)
+};
+
+// 效果链(顺序同 renderer.cpp fcpGpuCompositeLayers): blur → adjust → beautySmooth → beautyAdjust
+// src/dst = w*h*4 RGBA, src!=dst; a 全默认时只把 src 原样写入 dst
+void applyEffectChain(const uint8_t* src, uint8_t* dst, int w, int h,
+                      const fcp::FcpAdjustVals& a);
+
+// 多边形解析覆盖光栅化(poly_coverage_ps.hlsl 闭式梯形积分+绕组累积)
+// pts = 扁平像素坐标(x,y)*n; out = cw*ch 覆盖字节(0..255)
+void polygonCoverage(const std::vector<float>& pts, int cw, int ch,
+                     std::vector<uint8_t>& out);
+
+// 线框锚点集 → 画布空间覆盖(语义同 editor::rasterizeCurveAnchorsToMask:
+// CR采样8段/弧 + isRect直角化 + 面积降序组合, I组=挖孔)
+// anchors = 归一化锚点组; out = canvasW*canvasH 覆盖字节; 全无效返回 false
+bool curveAnchorsCoverage(const std::vector<std::vector<std::pair<float, float>>>& anchors,
+                          const std::vector<char>& isRect,
+                          const std::vector<char>& isInverted,
+                          int canvasW, int canvasH, std::vector<uint8_t>& out);
+
+// 调色范围并集蒙版(画布空间, 语义同 buildMaskUnionRTFromData + maskUnionPass MAX):
+// 线框层=锚点实时光栅化(无锚点回退eraseMask) + 层级反相; 蒙版层=RGBA alpha直通;
+// 层放置范围外不贡献(取0)。out = canvasW*canvasH; 无任何有效来源返回 false
+bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canvasH,
+                    std::vector<uint8_t>& out);
+
+}  // namespace fxcpu

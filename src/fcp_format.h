@@ -191,9 +191,14 @@ bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc);
 // ============================================================================
 // FCP 合成（看图/缩略图/封面用）：所有可见图层 alpha 合成到画布
 // 输出 canvasW*canvasH*4 RGBA（透明初始化）
-// 不做调色效果计算：fcc_adjust只是参数数值，起效由GPU渲染侧完成(#2746)
+// applyEffects=false(默认)=像素层只铺原始像素：调光调色/滤镜/美颜(fcc_adjust)
+//   作为参数数据由看图侧 GPU 逐层起效(#2746)，CPU 合成不做效果计算，避免叠加
+// applyEffects=true=无 GPU 场景(缩略图/内嵌缩略图/内嵌封面)产出最终画面：
+//   CPU 效果链(fxcpu::applyEffectChain) + 调色范围链接(fcc_adjust_mask→线框/
+//   蒙版并集, #2749)按范围混合，语义与看图侧 GPU 一致(#2790)
 // ============================================================================
-bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA);
+bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA,
+                  bool applyEffects = false);
 
 // ============================================================================
 // 图层调色参数数值 (调光调色/滤镜/美颜; fcc_adjust "k=v,k=v" 解析结果)

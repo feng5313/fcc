@@ -1145,7 +1145,8 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
         fcp::FcpDocument doc;
         if (fcp::parseFcp(data, size, doc, true)) {
             std::vector<uint8_t> composited;
-            if (fcp::compositeFcp(doc, composited)) {
+            // 内存解码无图层缓存登记(看图侧GPU逐层起效按path命中), 故CPU效果直接起效(#2790)
+            if (fcp::compositeFcp(doc, composited, true)) {
                 result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
                 result.w = doc.canvasW;
                 result.h = doc.canvasH;
@@ -1253,7 +1254,7 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
 // ============================================================================
 // decodeFileDownsampled — 带尺寸上限的解码
 // ============================================================================
-PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
+PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEffects) {
     PixelData result;
 
     // 内嵌图片由 loadTextureSync 直接从内存处理，不走文件解码
@@ -1357,7 +1358,9 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
             fcp::FcpDocument doc;
             if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true)) {
                 std::vector<uint8_t> composited;
-                if (fcp::compositeFcp(doc, composited)) {
+                // fcpEffects: 缩略图/封面等无GPU产出需CPU效果链起效(#2790);
+                // 看图侧=false(原始像素, GPU逐层起效 #2746)
+                if (fcp::compositeFcp(doc, composited, fcpEffects)) {
                     // 图层原始像素+未应用调色参数数值登记(#2746):
                     // 看图侧渲染主线程用它们走GPU shader逐层起效(合成不做效果计算)
                     fcp::cacheFcpLayers(path, doc);
@@ -1397,6 +1400,23 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                 }
             }
         }
+        // (#2790) 无mergedimage.png 且要求效果起效: 走 parseOraOrFcp + compositeFcp(带效果)。
+        // fcc 自身保存的 ora 带 fcc_adjust/fcc_adjust_mask/fcc_curves 属性, 下面的
+        // 手工合成器不读这些属性 → 缩略图缺调光调色/滤镜/美颜(与.fcc同缺陷)
+        if (fcpEffects) {
+            fcp::FcpDocument oraDoc;
+            if (fcp::parseOraOrFcp(fdata_ora.data(), fdata_ora.size(), oraDoc)) {
+                std::vector<uint8_t> oraComp;
+                if (fcp::compositeFcp(oraDoc, oraComp, true)) {
+                    result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(oraComp));
+                    result.w = oraDoc.canvasW; result.h = oraDoc.canvasH;
+                    result.origW = oraDoc.canvasW; result.origH = oraDoc.canvasH;
+                    dbgPrint("[解码] ora(带效果合成): %dx%d (%s)\n", result.w, result.h, path.c_str());
+                    return applyMaxDim(std::move(result), maxDim);
+                }
+            }
+        }
+
         // 没有mergedimage.png, 从stack.xml解析图层并合成
         int sIdx = zipFindFile(entries, "stack.xml");
         if (sIdx >= 0) {
