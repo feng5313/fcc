@@ -4588,80 +4588,40 @@ static void mergeSelectedLayersUI(EditorContext&ctx){
     }
 }
 
-// ── (#2791/#13681) 图层改名弹窗: 右键菜单「图层改名」+ F2热键共用 ──
+// ── (#2791/#13681) 图层行内改名: 右键菜单「图层改名」+ F2热键共用 ──
+// 图层面板目标行的名字文本直接变输入框(Enter/失焦=确定, Esc=取消);
 // 重名自动追加数字后缀(ensureUniqueName, 严格禁重名); 空名/纯空白拒绝
-static int  s_renameLayerIdx = -1;    // 待改名图层索引(-1=活动层, 请求时解析)
-static bool s_renameOpenReq  = false; // 打开请求(弹窗渲染处消费→OpenPopup)
+static int  s_renameLayerIdx = -1;        // 行内编辑中的图层索引(-1=无会话)
+static bool s_renameJustStarted = false;  // 会话首帧(自动聚焦+全选)
 static char s_renameBuf[256] = "";
 
-void editorOpenRenameLayerPopup(int layerIdx){
+// 开始行内改名: layerIdx=-1 → 当前活动层; 目标无效则忽略
+void editorBeginLayerRename(int layerIdx){
+    auto& ctx = editorCtx();
+    if (layerIdx < 0) layerIdx = ctx.activeLayerIdx;
+    if (layerIdx < 0 || layerIdx >= (int)ctx.layers.size() || !ctx.layers[layerIdx])
+        return;
+    strncpy(s_renameBuf, ctx.layers[layerIdx]->name.c_str(), sizeof(s_renameBuf) - 1);
+    s_renameBuf[sizeof(s_renameBuf) - 1] = 0;
     s_renameLayerIdx = layerIdx;
-    s_renameOpenReq  = true;
+    s_renameJustStarted = true;
 }
 
-// 改名弹窗渲染(renderEditorPanels每帧调用; 模态期间索引失效自动关闭)
-static void renderLayerRenamePopup(){
-    auto& ctx = editorCtx();
-    if (s_renameOpenReq) {          // 消费打开请求: 校验目标层并预填当前名
-        s_renameOpenReq = false;
-        if (s_renameLayerIdx < 0) s_renameLayerIdx = ctx.activeLayerIdx;
-        if (s_renameLayerIdx >= 0 && s_renameLayerIdx < (int)ctx.layers.size() &&
-            ctx.layers[s_renameLayerIdx]) {
-            strncpy(s_renameBuf, ctx.layers[s_renameLayerIdx]->name.c_str(),
-                    sizeof(s_renameBuf) - 1);
-            s_renameBuf[sizeof(s_renameBuf) - 1] = 0;
-            ImGui::OpenPopup("##layerRenameDlg");
-        } else {
-            s_renameLayerIdx = -1;
+// 行内改名输入框提交(确定): trim首尾空白, 空名=放弃修改; 重名自动数字后缀
+static void layerRenameCommit(EditorContext& ctx, Layer* l, int idx){
+    std::string nm = s_renameBuf;
+    size_t b = 0, e = nm.size();
+    while (b < e && (nm[b] == ' ' || nm[b] == '\t')) b++;
+    while (e > b && (nm[e-1] == ' ' || nm[e-1] == '\t')) e--;
+    nm = nm.substr(b, e - b);
+    if (!nm.empty()) {
+        std::string fin = ctx.ensureUniqueName(nm, idx);
+        if (fin != l->name) {
+            l->name = std::move(fin);
+            ctx.markDirty();
+            pushHistorySnapshot();
         }
     }
-    if (!ImGui::IsPopupOpen("##layerRenameDlg")) return;
-    bool open = ImGui::BeginPopupModal(_("图层改名##layerRenameDlg"), nullptr,
-        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
-    if (!open) { s_renameLayerIdx = -1; return; }
-    // 弹窗期间图层可能被外部(RPC/异步导入)删除: 索引失效即自动关闭
-    int idx = s_renameLayerIdx;
-    if (idx < 0 || idx >= (int)ctx.layers.size() || !ctx.layers[idx]) {
-        ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-        s_renameLayerIdx = -1;
-        return;
-    }
-    Layer* l = ctx.layers[idx].get();
-    ImGui::SetNextItemWidth(-1.f);
-    bool entered = ImGui::InputTextWithHint(
-        "##renameName", _("输入新名称"), s_renameBuf, sizeof(s_renameBuf),
-        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-    ImGui::Spacing();
-    float fpad = ImGui::GetStyle().FramePadding.x * 2.f;
-    float bwOk = ImGui::CalcTextSize(_("确定")).x + fpad;
-    float bwNo = ImGui::CalcTextSize(_("取消")).x + fpad;
-    ImGui::SetCursorPosX(std::max(0.f, (ImGui::GetWindowWidth() - bwOk - bwNo - 8.f) * 0.5f));
-    bool doRename = false;
-    if (ImGui::Button(_("确定"), ImVec2(bwOk, 0))) doRename = true;
-    ImGui::SameLine();
-    if (ImGui::Button(_("取消"), ImVec2(bwNo, 0))) {
-        ImGui::CloseCurrentPopup();
-    }
-    if (entered) doRename = true;   // 回车=确定
-    if (doRename) {
-        std::string nm = s_renameBuf;   // 首尾空白剔除; 空名=仅关闭不改
-        size_t b = 0, e = nm.size();
-        while (b < e && (nm[b] == ' ' || nm[b] == '\t')) b++;
-        while (e > b && (nm[e-1] == ' ' || nm[e-1] == '\t')) e--;
-        nm = nm.substr(b, e - b);
-        if (!nm.empty()) {
-            std::string fin = ctx.ensureUniqueName(nm, idx); // 重名自动数字后缀
-            if (fin != l->name) {
-                l->name = std::move(fin);
-                ctx.markDirty();
-                pushHistorySnapshot();
-            }
-        }
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::EndPopup();
 }
 
 // (#2755/#13498) 图层移动可行性(与右键菜单上移/下移同一判定): 两端都不是锁定层才可移动
@@ -4777,6 +4737,9 @@ static void renderRightPanel(){
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
     if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){finishPanelSnap(s_rightPanel);ImGui::End();return;}
     finishPanelSnap(s_rightPanel);
+    // (#2791/#13681) 行内改名会话防御: 图层结构变化(删除/导入/undo)后目标索引
+    // 越界则放弃会话(输入框随行消失, 不悬挂)
+    if (s_renameLayerIdx >= (int)ctx.layers.size()) s_renameLayerIdx = -1;
 
     ImGui::Separator();
 
@@ -5147,12 +5110,33 @@ static void renderRightPanel(){
         }
 
         // 图层名称: (#2757/#13503) 最多显示12个字符(超长截断补省略号), 完整名见行tooltip
+        // (#2791/#13681) 行内改名: 编辑中本行的名字文本直接变输入框(菜单/F2触发)
         float textX=thumbBR.x+4;
-        std::string dispName=layerNameDisplay(layer->name);
-        const char* nameBuf=dispName.c_str();
-        float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
-        wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
-        if(rowHover&&!visHover&&!(s_lst.pressed&&s_lst.active)){
+        bool renamingRow = (s_renameLayerIdx==i&&layer);
+        if(renamingRow){
+            ImVec2 cur=ImGui::GetCursorPos();   // 备份行布局光标(InputText手动定位)
+            float ih=ImGui::GetFrameHeight();
+            ImGui::SetCursorScreenPos({textX,rowStart.y+(thumbSize-ih)*0.5f});
+            ImGui::SetNextItemWidth(std::max(60.f,ImGui::GetContentRegionAvail().x-4.f));
+            if(s_renameJustStarted)ImGui::SetKeyboardFocusHere(0); // 首帧自动聚焦
+            bool entered=ImGui::InputText("##layerRenameInline",s_renameBuf,
+                sizeof(s_renameBuf),
+                ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+            bool esc=ImGui::IsItemFocused()&&ImGui::IsKeyPressed(ImGuiKey_Escape,false);
+            // Enter=确定; Esc=取消; 失焦(点击别处)=确定
+            if(entered||esc||ImGui::IsItemDeactivated()){
+                if(!esc)layerRenameCommit(ctx,layer.get(),i);
+                s_renameLayerIdx=-1;
+            }
+            s_renameJustStarted=false;
+            ImGui::SetCursorPos(cur);           // 恢复行布局光标
+        }else{
+            std::string dispName=layerNameDisplay(layer->name);
+            const char* nameBuf=dispName.c_str();
+            float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
+            wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
+        }
+        if(rowHover&&!visHover&&!(s_lst.pressed&&s_lst.active)&&!renamingRow){
             // 检查是否在属性按钮上(反选/锁定/动画帧), 是则不显示行级tooltip
             bool onPropBtn=false;
             {
@@ -5206,9 +5190,9 @@ static void renderRightPanel(){
                 editorFlushPendingStrokeReadbacks(); // 复制用CPU像素, 在飞笔迹先落地
                 if(duplicateSelectedLayers(ctx)) pushHistorySnapshot();
             }
-            // (#2791/#13681) 图层改名: 重名自动追加数字后缀(严格禁重名)
+            // (#2791/#13681) 图层改名: 行内输入框改名, 重名自动追加数字后缀(严格禁重名)
             if(ImGui::MenuItem(_("图层改名"))){
-                editorOpenRenameLayerPopup(mi);
+                editorBeginLayerRename(mi);
             }
             ImGui::Separator();
             // (#2755/#13496) 合并图层: 同类合并所有选中的图层(与顶部按钮同一入口)
@@ -7264,7 +7248,6 @@ void renderEditorPanels(){
     // 左右面板
     renderLeftPanel();
     renderRightPanel();
-    renderLayerRenamePopup();   // (#2791/#13681) 图层改名弹窗(菜单/F2请求消费)
     // 面板交换检测
     checkPanelSwap();
 

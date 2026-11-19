@@ -1802,9 +1802,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           g_viewer.needsUpdate = true;
         }
       } else if (action == "editor_rename_layer") {
-        // (#2791/#13681) 图层改名: 打开改名弹窗(默认活动层, 重名自动后缀)
+        // (#2791/#13681) 图层改名: 行内输入框改名(默认活动层, 重名自动后缀)
         if (editor::isEditorActive()) {
-          editor::editorOpenRenameLayerPopup();
+          editor::editorBeginLayerRename();
         }
       } else if (action == "editor_tool_brush" ||
                  action == "editor_tool_eraser" ||
@@ -2310,6 +2310,10 @@ static void processKeyboard(double curTime) {
           glfwKey == GLFW_KEY_SEMICOLON || glfwKey == GLFW_KEY_EQUAL ||
           glfwKey == GLFW_KEY_LEFT_BRACKET || glfwKey == GLFW_KEY_RIGHT_BRACKET ||
           glfwKey == GLFW_KEY_BACKSLASH || glfwKey == GLFW_KEY_GRAVE_ACCENT;
+      // (#2791/#13681) ESC=离开输入框(改名InputText取消编辑), 不透传keybind
+      // (曾致图层改名输入框按Esc误触editor_exit退出编辑器)
+      if (glfwKey == GLFW_KEY_ESCAPE)
+        isCharKey = true;
       if (isCharKey)
         continue;
     }

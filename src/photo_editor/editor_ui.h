@@ -121,8 +121,9 @@ bool editorApplyCurveMergeResult(const std::vector<BezierCurve>& before,
 // 1=已独立仅选中 0=拒绝(图层锁定/文字蒙版层含多线框) -1=曲线不在可见线框图层内
 int editorSeparateCurve(int curveIdx);
 
-// (#2791/#13681) 图层改名弹窗: layerIdx=-1 → 当前活动层; 重名自动追加数字后缀
-void editorOpenRenameLayerPopup(int layerIdx = -1);
+// (#2791/#13681) 图层行内改名: 图层面板目标行的名字文本变输入框(Enter/失焦=确定,
+// Esc=取消; 重名自动追加数字后缀)。layerIdx=-1 → 当前活动层; 目标无效则忽略
+void editorBeginLayerRename(int layerIdx = -1);
 
 // 当前选区GPU纹理(RGBA, A=强度0-255; 缓存, selection.version失效重建;
 // 无选区=INVALID_TEX)。(#2740) 范围蒙版GPU管线共用(editor_paint剪贴板路径)
