@@ -334,9 +334,9 @@ nlohmann::json buildHelpJson() {
                         {"desc", desc},
                         {"ops", std::move(ops)}});
     };
-    dom("app", "应用信息/重启/截图/原图/安全退出/多语言/空白图片/API自发现",
+    dom("app", "应用信息/重启/截图/原图/安全退出/多语言/空白图片/缩略图刷新/API自发现",
         {"info", "restart", "screenshot", "screenshot_file", "original_image",
-         "exit", "i18n", "open_blank", "set_scale", "help"});
+         "exit", "i18n", "open_blank", "set_scale", "refresh_thumb", "help"});
     dom("env", "Env字段读写(config.* 193字段全热改; viewer.*/app.* 只读)",
         {"get", "set", "list", "dump"});
     dom("ui",

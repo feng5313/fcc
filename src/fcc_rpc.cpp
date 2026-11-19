@@ -2,7 +2,7 @@
 // fcc_rpc.cpp — 通用 RPC 分发器实现
 //
 // 域:
-//   app     — info / exit / screenshot / i18n
+//   app     — info / exit / screenshot / refresh_thumb / i18n
 //   env     — get / set / list / dump  (Env 单例桥)
 //   ui      — actions / trigger / trigger_sync (所有模式所有UI功能)
 //   capture — 截屏录屏(#10880): state/start/stop/toggle/screenshot/panel
@@ -432,6 +432,18 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         } else {
             out["error"] = "screenshot: invalid path";
         }
+        return true;
+    }
+    if (!strcmp(op, "refresh_thumb")) {
+        // (#13683) 缩略图强制刷新: 按当前渲染帧采集写 .fcc_cache jpg(含粒子/滤镜/线框等
+        // GPU 合成特效)。path 缺省=当前图片; 非看图侧/编辑器模式内部回退删缓存+预览线程重建。
+        std::string path = args.value("path", "");
+        if (path.empty()) path = g_viewer.currentSource;
+        if (path.empty()) { out["error"] = "refresh_thumb: no image"; return true; }
+        capture::requestThumbnailUpdate(path);
+        out["ok"] = true;
+        out["path"] = path;
+        out["note"] = "captured at next frame Present (250ms debounce)";
         return true;
     }
     if (!strcmp(op, "i18n")) {
