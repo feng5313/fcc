@@ -325,8 +325,7 @@ void requestThumbnailUpdate(const std::string& pathUtf8) {
     s_pendingThumb.store(true);
     g_viewer.needsUpdate = true;   // 渲染节流休眠时唤醒下一帧消费
 }
-
-bool isThumbnailCapturePending() { return s_pendingThumb.load(); }
+// isThumbnailCapturePending 定义在 s_thumbRead 声明之后(#2797: 语义含回读挂起)
 
 // 特效参数持久化但当前没在看这张图(或视频/编辑器模式)：删旧磁盘缓存并让预览线程
 // 异步重建；资源管理器按 sidecar/缓存 mtime(内容代际)失效旧位图后自行派生生成
@@ -381,6 +380,16 @@ struct ThumbRead {                    // 主线程未完成回读 (单飞)
     double t0 = 0.0;
 };
 static ThumbRead s_thumbRead;
+
+// (#2797) 采集未完成 = 防抖 pending 或回读挂起(stg 已签发未 Map 完成)。
+// 旧语义只看 s_pendingThumb: 3s 门控消费后主循环保活条件(休眠门/
+// frameContentChanged)随即失效 → 静止画面 doRender=false → pollThumbReadback
+// 无人调用 → 回读永不完成 = 特效落盘后系统缩略图完全不更新(87eeca22b
+// 同步回读异步化后的回归)。s_thumbRead 仅主线程读写(签发/轮询/本查询
+// 调用方 main_dx11 主循环均同线程), 无竞态。
+bool isThumbnailCapturePending() {
+    return s_pendingThumb.load() || s_thumbRead.stg != nullptr;
+}
 static std::vector<uint8_t> s_thumbFb;   // 主线程 Map 输出 (移交 worker)
 struct ThumbWork {                    // worker CPU 重活作业
     std::vector<uint8_t> px;          // BGRA 全帧
