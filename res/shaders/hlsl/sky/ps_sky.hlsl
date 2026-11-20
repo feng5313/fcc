@@ -523,7 +523,8 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
         // 层次分离: 薄雾只带低辉光 (蓝灰, 无纹理), 主带带完整明暗结构 —
         // 风主"两侧不规则薄雾状, 中心分形暗区"的读向 = 三层 (雾/带/暗区)
         float mwI = band * rift * neb * coreDark;
-        float mwGate = saturate(intensity - 1.0);
+        // #2798 风主令: 银河从星空强度0.3开始出现 → 2.0线性到峰值,
+        float mwGate = 8.0 * saturate((intensity - 0.3) / 1.7);
         float hazeLayer = haze * (0.55 + 0.45 * neb)
                         * saturate(1.0 - core * 0.9);   // 薄雾不侵入主带
         col += float3(0.46, 0.52, 0.78) * hazeLayer * 0.22 * mwGate;
