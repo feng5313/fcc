@@ -1,11 +1,13 @@
 // =====================================================================================
-// wish_ui.cpp — 关于页「愿望树」区块（#13745）：折叠默认关闭、⭐星数、四件套按钮、
-// 2048 字节文本限制（截断并提示）、显示更多（后继排名 30 分支）。
+// wish_ui.cpp — 关于页「愿望树」区块（#13745）：折叠默认关闭、矢量五角星星数（imgui
+// 字体无 emoji 字形，手绘黄填充+橙边）、四件套按钮、2048 字节文本限制（超出才提示）、
+// 显示更多（后继排名 30 分支）。星数为 0 时所有消耗星动作禁用；发布需 ≥10 字节。
 // 网络与状态全在 pay::site；本文件只呈现。异步动作在 detach 线程执行（渲染线程不阻塞）。
 // =====================================================================================
 #include "wish_ui.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <string>
@@ -31,6 +33,45 @@ struct Composer {
 
 Composer g_comp;
 
+constexpr size_t kMinPublishBytes = 10;  // 发布最短字节数（过短无意义，UI 门控）
+
+// drawStar — imgui 矢量五角星（黄填充+橙边）：外顶点半径 r、内凹点 r*0.382、尖端朝上。
+void drawStar(ImDrawList* dl, ImVec2 c, float r) {
+    constexpr float kPi = 3.14159265358979323846f;  // IM_PI 在 imgui_internal.h，本文件不依赖
+    const ImU32 fill = ImGui::ColorConvertFloat4ToU32(ImVec4(1.00f, 0.80f, 0.25f, 1.0f));
+    const ImU32 edge = ImGui::ColorConvertFloat4ToU32(ImVec4(0.92f, 0.52f, 0.12f, 1.0f));
+    ImVec2 pts[10];
+    const float ri = r * 0.382f;
+    for (int i = 0; i < 10; ++i) {
+        const float a = -kPi / 2.0f + (float)i * (kPi / 5.0f);
+        const float rad = (i & 1) ? ri : r;
+        pts[i] = ImVec2(c.x + rad * std::cos(a), c.y + rad * std::sin(a));
+    }
+    dl->AddConvexPolyFilled(pts, 10, fill);
+    dl->AddPolyline(pts, 10, edge, ImDrawFlags_Closed, dpi(1.2f));
+}
+
+// starCount — 行内矢量星 + 星数（Dummy 右移光标占位，数字续在同一行）。
+void starCount(int n) {
+    const float fs = ImGui::GetFontSize();
+    const float r = fs * 0.46f;
+    const ImVec2 scr = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.3f, fs));
+    drawStar(ImGui::GetWindowDrawList(), ImVec2(scr.x + r, scr.y + fs * 0.5f), r);
+    ImGui::TextDisabled("%d", n);
+}
+
+// wishResizeCb — std::string 编辑缓冲扩容回调（固定 capacity 传 size()+1 时空串容量=1，
+// ImGui 限 text_len ≤ capacity-1 → 任何键入被拒，即"输入框无法输入"根因）。
+int wishResizeCb(ImGuiInputTextCallbackData* data) {   // 本 imgui 版本签名无 ctx 首参（imgui.h:286）
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        auto* s = static_cast<std::string*>(data->UserData);
+        s->resize(data->BufTextLen);
+        data->Buf = s->data();
+    }
+    return 0;
+}
+
 const char* resultMsg(pay::site::WishResult r) {
     switch (r) {
     case pay::site::WishRejected:  return _("wish.rejected");
@@ -53,19 +94,29 @@ void renderAboutWishSection() {
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, 4));
 
-    // 类别文字右侧显示当前拥有的愿望星数量（⭐5）；默认折叠（Once 只设首帧，用户可展开）
-    const std::string head = std::string(_("wish.title")) + " \u2B50" + std::to_string((int)w.stars);
+    // 类别默认折叠（Once 只设首帧，用户可展开）；文字右侧叠加矢量五角星+当前星数（星数 0 也显示）
     ImGui::SetNextItemOpen(false, ImGuiCond_Once);
-    const bool open = ImGui::CollapsingHeader(head.c_str());
+    const bool open = ImGui::CollapsingHeader(_("wish.title"));
+    {
+        const float fs = ImGui::GetFontSize();
+        const float r = fs * 0.46f;
+        const std::string cnt = std::to_string((int)w.stars);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float cntW = fs * 0.55f * (float)cnt.size();
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        const float cy = mn.y + (mx.y - mn.y) * 0.5f;
+        const float nx = mx.x - dpi(10.0f) - cntW;
+        dl->AddText(ImVec2(nx, cy - fs * 0.5f),
+                    ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt.c_str());
+        drawStar(dl, ImVec2(nx - fs * 0.35f - r, cy), r);
+    }
     if (!open) return;
 
     if (pay::wishPauseActive())
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s", _("wish.billing_paused"));
 
-    ImGui::TextDisabled("%s", _("wish.hint"));
-
-    // ---- 根分支「新愿望」按钮（消耗一颗星，新愿望拥有一颗星） ----
-    ImGui::BeginDisabled(w.busy);
+    // ---- 根分支「新愿望」按钮（消耗一颗星，新愿望拥有一颗星；无星禁用） ----
+    ImGui::BeginDisabled(w.busy || w.stars == 0);
     if (ImGui::Button(_("wish.new"))) {
         g_comp.parentId = 0;
         g_comp.buf.clear();
@@ -94,7 +145,7 @@ void renderAboutWishSection() {
     if (roots.empty()) {
         ImGui::TextDisabled("%s", _("wish.empty"));
     } else {
-        // 递归渲染：文本 + 右侧（⭐own、支持、否定、新愿望）
+        // 递归渲染：文本 + 右侧（矢量星+own、支持、反对、新愿望）
         std::function<void(const pay::site::WishNode*, int)> renderNode =
             [&](const pay::site::WishNode* n, int depth) {
                 ImGui::Indent(dpi(12.0f * (depth > 0 ? 1 : 0)));
@@ -102,20 +153,19 @@ void renderAboutWishSection() {
 
                 ImGui::TextWrapped("%s", n->text.c_str());
                 ImGui::SameLine();
-                const std::string stars = std::string("\u2B50") + std::to_string(n->own);
-                ImGui::TextDisabled("%s", stars.c_str());
+                starCount(n->own);   // 矢量星+该愿望拥有星数（emoji 字形缺失故手绘）
 
                 ImGui::SameLine();
-                ImGui::BeginDisabled(w.busy);
+                ImGui::BeginDisabled(w.busy || w.stars == 0);
                 if (ImGui::Button(_("wish.support"))) {
                     pay::site::wishPerformAsync(pay::site::WishSupport, n->id, "");
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_support"));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_cost"));
                 ImGui::SameLine();
                 if (ImGui::Button(_("wish.negate"))) {
                     pay::site::wishPerformAsync(pay::site::WishNegate, n->id, "");
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_negate"));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_cost"));
                 ImGui::SameLine();
                 if (ImGui::Button(_("wish.child_new"))) {
                     g_comp.parentId = n->id;
@@ -139,19 +189,20 @@ void renderAboutWishSection() {
         for (const auto* r : roots) renderNode(r, 0);
     }
 
-    // ---- 文本编辑器（新愿望/子愿望；UI 直接限制 2048 字节，超出截断并提示） ----
+    // ---- 文本编辑器（新愿望/子愿望；缓冲按 capacity 增长，超出 2048 字节才截断并提示） ----
     if (g_comp.parentId >= 0) {
         ImGui::Dummy(ImVec2(0, 4));
-        ImGui::TextDisabled("%s", g_comp.parentId == 0 ? _("wish.compose_root")
-                                                       : _("wish.compose_child"));
-        ImGui::InputTextMultiline("##wishText", g_comp.buf.data(), g_comp.buf.size() + 1,
-                                  ImVec2(-1, dpi(90.0f)));
+        if (g_comp.buf.capacity() < pay::site::kWishTextMaxBytes + 1)
+            g_comp.buf.reserve(pay::site::kWishTextMaxBytes + 1);
+        ImGui::InputTextMultiline("##wishText", g_comp.buf.data(), g_comp.buf.capacity(),
+                                  ImVec2(-1, dpi(90.0f)),
+                                  ImGuiInputTextFlags_CallbackResize, wishResizeCb, &g_comp.buf);
         const size_t removed = pay::site::wishTruncateUtf8(g_comp.buf);
         if (removed) g_comp.truncNotice = true;
         if (g_comp.truncNotice)
             ImGui::TextColored(ImVec4(0.90f, 0.62f, 0.20f, 1.0f), "%s", _("wish.truncated"));
 
-        ImGui::BeginDisabled(w.busy);
+        ImGui::BeginDisabled(w.busy || w.stars == 0 || g_comp.buf.size() < kMinPublishBytes);
         if (ImGui::Button(_("wish.publish"))) {
             pay::site::WishAction a = g_comp.parentId == 0 ? pay::site::WishPublish
                                                            : pay::site::WishSplit;
@@ -160,13 +211,18 @@ void renderAboutWishSection() {
             g_comp.buf.clear();
             g_comp.truncNotice = false;
         }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered()) {
+            if (w.stars == 0) ImGui::SetTooltip("%s", _("wish.no_star"));
+            else if (g_comp.buf.size() < kMinPublishBytes) ImGui::SetTooltip("%s", _("wish.bad_text"));
+            else ImGui::SetTooltip("%s", _("wish.tip_cost"));
+        }
         ImGui::SameLine();
         if (ImGui::Button(_("wish.cancel"))) {
             g_comp.parentId = -1;
             g_comp.buf.clear();
             g_comp.truncNotice = false;
         }
-        ImGui::EndDisabled();
     }
 
     // ---- 动作/同步反馈 ----
@@ -176,21 +232,18 @@ void renderAboutWishSection() {
         ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s", resultMsg(w.lastCode));
     }
 
-    // ---- 未拉取全部愿望：显示更多（后继排名 30 个分支） ----
+    // ---- 底部单一「更多…」按钮：尚有未拉取分支→拉取后继排名 30 个；否则增量刷新 ----
+    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::BeginDisabled(w.busy);
     if (w.more) {
-        ImGui::Dummy(ImVec2(0, 4));
-        ImGui::BeginDisabled(w.busy);
         if (ImGui::Button(_("wish.more")))
             pay::site::wishPullMoreAsync();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_more"));
-        ImGui::EndDisabled();
+    } else {
+        if (ImGui::Button(_("wish.refresh")))
+            pay::site::fetchSummaryAsync();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_more"));
     }
-
-    // ---- 手动刷新（服务器增量同步在更新检查时自动进行） ----
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::BeginDisabled(w.busy);
-    if (ImGui::Button(_("wish.refresh")))
-        pay::site::fetchSummaryAsync();
     ImGui::EndDisabled();
 }
 
