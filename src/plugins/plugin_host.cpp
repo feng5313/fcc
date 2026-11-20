@@ -1779,6 +1779,20 @@ static void thumbWorker() {
             if (ok && px && tw > 0 && th > 0) {
                 std::vector<uint8_t> buf(px, px + (size_t)tw * th * 4);
                 free(px);
+                // (#2797) 视频缩略图应用 sidecar 视觉状态(rotation/flipH) —
+                // 与图片通用分支同语义: 旋转/翻转是显示级持久化状态, 不烘焙
+                // 进源像素; 缩略图(cache+预览条+shell扩展读cache)必须体现。
+                {
+                    fxcpu::SidecarVisual vis;
+                    if (fxcpu::sidecarVisualState(item.path, vis)) {
+                        int rw = tw, rh = th;
+                        if (fxcpu::rotateFlipRGBA(buf, rw, rh, vis.rotationDeg,
+                                                  vis.flipH)) {
+                            tw = rw;
+                            th = rh;
+                        }
+                    }
+                }
                 // Save to disk cache (.fcc_cache/<filename>.avif; AVIF优先, JPEG回退)
                 // Note: mpv renders top-to-bottom RGBA; encoders expect top-to-bottom too.
                 // Do NOT flip — flipping was causing upside-down cached thumbnails.
