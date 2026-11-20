@@ -23,9 +23,25 @@ namespace wish {
 namespace {
 
 constexpr int kMaxDepth = 8;   // UI 递归渲染深度上限（服务端分支层深上限 16）
+constexpr float kIndent = 12.0f;   // 每层缩进（px，按 dpi）
+
+// 行底色按行序轮换：极淡蓝→极淡绿→极淡青（风主指示：区分不同行的愿望）
+const ImVec4 kRowTints[3] = {
+    ImVec4(0.30f, 0.48f, 0.85f, 0.10f),
+    ImVec4(0.32f, 0.70f, 0.42f, 0.10f),
+    ImVec4(0.30f, 0.66f, 0.72f, 0.10f),
+};
+
+// 连线颜色：淡灰蓝（树状结构，画在底色之上、控件之下）
+const ImVec4 kTreeLine = ImVec4(0.55f, 0.62f, 0.78f, 0.45f);
+
+struct TreeCtx {
+    float vlineX = 0.0f;   // 父分支纵向干线 x（子行由此接入）
+    float prevY = 0.0f;    // 干线当前末端 y（父行底或上一兄弟行底）
+};
 
 struct Composer {
-    int64_t parentId = -1;   // -1=未激活；0=根分支；>0=该愿望下的子分支
+    int64_t parentId = -1;   // -1=未激活；0=根分支；>0=该愿望下的分支
     std::string buf;
     bool truncNotice = false;
 };
@@ -156,11 +172,29 @@ void renderAboutWishSection() {
     if (roots.empty()) {
         ImGui::TextDisabled("%s", _("wish.empty"));
     } else {
-        // 递归渲染：文本 + 右侧（矢量星+own、支持、反对、新愿望）
-        std::function<void(const pay::site::WishNode*, int)> renderNode =
-            [&](const pay::site::WishNode* n, int depth) {
-                ImGui::Indent(dpi(12.0f * (depth > 0 ? 1 : 0)));
+        // 递归渲染：极淡行底色按行序轮换（区分相邻愿望）+ 树状连线（父干线接入子行）；
+        // 文本 + 右侧（矢量星+own、支持、反对、分支愿望）
+        int rowIdx = 0;
+        std::function<float(const pay::site::WishNode*, int, const TreeCtx&)> renderNode =
+            [&](const pay::site::WishNode* n, int depth, const TreeCtx& ctx) -> float {
+                ImGui::Indent(depth > 0 ? dpi(kIndent) : 0.0f);
                 ImGui::PushID((long long)n->id);
+
+                const float fs = ImGui::GetFontSize();
+                const ImVec2 org = ImGui::GetCursorScreenPos();
+                const float avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                int lines = (int)std::ceil(ImGui::CalcTextSize(n->text.c_str()).x / avail);
+                if (lines < 1) lines = 1;
+                const float rowH = fs * (float)lines + dpi(4.0f);
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(org, ImVec2(org.x + avail, org.y + rowH),
+                                  ImGui::ColorConvertFloat4ToU32(kRowTints[rowIdx++ % 3]));
+                if (depth > 0 && ctx.prevY > 0.0f) {   // 父纵向干线 → 本行左侧横向接入
+                    const float midY = org.y + fs * 0.5f;
+                    const ImU32 ln = ImGui::ColorConvertFloat4ToU32(kTreeLine);
+                    dl->AddLine(ImVec2(ctx.vlineX, ctx.prevY), ImVec2(ctx.vlineX, midY), ln, dpi(1.2f));
+                    dl->AddLine(ImVec2(ctx.vlineX, midY), ImVec2(org.x - dpi(4.0f), midY), ln, dpi(1.2f));
+                }
 
                 ImGui::TextWrapped("%s", n->text.c_str());
                 ImGui::SameLine();
@@ -186,21 +220,24 @@ void renderAboutWishSection() {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_new_child"));
                 ImGui::EndDisabled();
 
+                TreeCtx child{org.x + fs * 0.35f, org.y + rowH};   // 父文本左侧起纵向干线
                 const auto it = kids.find(n->id);
                 if (it != kids.end()) {
                     if (depth + 1 >= kMaxDepth) {
                         ImGui::TextDisabled("%s", _("wish.deeper"));
                     } else {
-                        for (const auto* c : it->second) renderNode(c, depth + 1);
+                        for (const auto* c : it->second) child.prevY = renderNode(c, depth + 1, child);
                     }
                 }
+                const float bottom = std::max(org.y + rowH, ImGui::GetCursorScreenPos().y);
                 ImGui::PopID();
-                ImGui::Unindent(dpi(12.0f * (depth > 0 ? 1 : 0)));
+                ImGui::Unindent(depth > 0 ? dpi(kIndent) : 0.0f);
+                return bottom;   // 子树底部：兄弟行干线连续延伸
             };
-        for (const auto* r : roots) renderNode(r, 0);
+        for (const auto* r : roots) renderNode(r, 0, TreeCtx{});
     }
 
-    // ---- 文本编辑器（新愿望/子愿望；缓冲按 capacity 增长，超出 2048 字节才截断并提示） ----
+    // ---- 文本编辑器（新愿望/分支愿望；缓冲按 capacity 增长，超出 2048 字节才截断并提示） ----
     if (g_comp.parentId >= 0) {
         ImGui::Dummy(ImVec2(0, 4));
         if (g_comp.buf.capacity() < pay::site::kWishTextMaxBytes + 1)
