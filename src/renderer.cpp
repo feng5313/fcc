@@ -1402,6 +1402,12 @@ void updateViewerFrameLogic() {
             // 归一化到 [0, 360)，避免负旋转角度导致后续取模判断出错
             v.rotation = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
             v.rotAnimating = false;
+            // (#2797 风主令: 旋转完成后缩略图必须为最终角度) 旋转持久化与
+            // 缩略图请求发生在动画启动时(0°附近), 动画期采集只截到中间
+            // 角度; 结束沿触发终态采集(复用单入口, 1s 节流+尾随保证落实;
+            // 视频wid直通无动画, 编辑器有自己的旋转保存链, 均跳过)。
+            if (!v.isVideo && !v.currentSource.empty() && !editor::isEditorActive())
+                capture::requestThumbnailUpdate(v.currentSource);
         }
     }
 
