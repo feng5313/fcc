@@ -139,6 +139,15 @@ static float targetYForSnap(int snap, float h, float gapY,
     }
 }
 
+// 用户是否正在拖动(移动)指定窗口。标题栏按下时 MovingWindow 即本窗口;
+// 空白背景/子区域按下时 ImGui 把被点中的子窗口存入 MovingWindow、由其
+// RootWindow 承担移动, 故须按 RootWindow 归一比较(弹窗 RootWindow=自身,
+// 不会误判)。漏判会让吸附跟随把窗口钉住、无法从背景拖动 (#2803)。
+bool userMovingWindow(ImGuiWindow* win) {
+    ImGuiWindow* mw = GImGui->MovingWindow;
+    return win && mw && (mw == win || mw->RootWindow == win);
+}
+
 // 用户是否正在拖拽 resize 指定窗口 (右下/左下 grip 或四边)。
 // ImGui 原生 resize = 鼠标绝对定位 + 对侧固定; 此时本管理器必须让位, 不得干预位置。
 bool userResizingWindow(ImGuiWindow* win) {
@@ -210,6 +219,16 @@ static void detectSnap(float px, float py, float w, float h,
 void frame(Ctx& s, const OpenCfg& cfg) {
     float imgL, imgT, imgR, imgB;
     imageRect(imgL, imgT, imgR, imgB);
+    // 图片左/上缘本帧位移: 吸附面板自由轴跟随图片用; 首帧无上帧参照视为 0,
+    // 避免从未初始化参照跳变
+    float imgDL = 0, imgDT = 0;
+    if (s.imgRefValid) {
+        imgDL = imgL - s.prevImgL;
+        imgDT = imgT - s.prevImgT;
+    }
+    s.imgRefValid = true;
+    s.prevImgL = imgL;
+    s.prevImgT = imgT;
 
     // ── 打开首帧: 按吸附对(持久化吸附边 > OpenCfg默认)或自由坐标定位 ──
     if (!s.wasOpen) {
@@ -291,11 +310,13 @@ void frame(Ctx& s, const OpenCfg& cfg) {
     }
 
     // ── 已吸附且未被拖动: 同帧实时跟随图片移动/缩放 (零延迟) ──
+    // 吸附轴精确贴边; 自由轴按图片左/上缘本帧位移跟随 — 吸附后与图片
+    // 绑定相对位置, 双轴随图片移动, 不再仅吸附轴单轴跟随 (#2803)
     if (s.snapX || s.snapY) {
         float x = s.snapX ? targetXForSnap(s.snapX, w, s.gapX, imgL, imgR, s.pos.x)
-                          : s.pos.x;
+                          : s.pos.x + imgDL;
         float y = s.snapY ? targetYForSnap(s.snapY, h, s.gapY, imgT, imgB, s.pos.y)
-                          : s.pos.y;
+                          : s.pos.y + imgDT;
         clampToScreen(x, y, w, h); // 不被图片带出屏幕, 保持吸附关系
         ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
     }
@@ -305,7 +326,7 @@ void frame(Ctx& s, const OpenCfg& cfg) {
 void end(Ctx& s) {
     // 用户是否正在拖动本面板 (NewFrame 已定 MovingWindow, 任意时点可查)
     ImGuiWindow* win = ImGui::GetCurrentWindowRead();
-    s.movingLast = (win && GImGui->MovingWindow == win);
+    s.movingLast = userMovingWindow(win);
     if (!s.movingLast) s.dragActive = false; // 松手: 下帧拖动重新以实际位置为基准
     s.resizingLast = userResizingWindow(win); // 供下帧 frame() 让位原生 resize
 

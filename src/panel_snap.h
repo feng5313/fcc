@@ -35,12 +35,15 @@ struct Ctx {
     bool wasOpen = false;   // 上一帧面板处于打开状态
     int snapX = 0, snapY = 0;
     int settle = 0;         // 打开后前N帧按实际尺寸精修对齐(自适应高度收敛)
-    bool movingLast = false;// 上一帧用户正在拖动本面板标题栏
+    bool movingLast = false;// 上一帧用户正在拖动本面板(标题栏或空白背景/子区域)
     bool resizingLast = false; // 上一帧用户正在拖拽 resize 本面板 (grip/边缘)
     // 拖动期间的未吸附基准位置: 逐帧累积鼠标位移, 吸附只作视觉磁吸。
     // 若每帧从"已吸附位置+delta"重算, 起始即处于吸附阈值的面板会被钉住无法拖离。
     bool dragActive = false;
     float dragBaseX = 0, dragBaseY = 0;
+    // 图片左/上缘上一帧参照: 吸附面板自由轴按图片位移跟随(绑定相对位置 #2803)
+    bool imgRefValid = false;
+    float prevImgL = 0, prevImgT = 0;
     ImVec2 pos{}, size{};   // 上一帧面板最终位置/尺寸
     bool geomValid = false;
     float gapX = 0, gapY = 0;      // 吸附间隙(0=精确贴合; 仅用于"相邻"边缘对1/2)
@@ -70,6 +73,10 @@ void clampToScreen(float& x, float& y, float w, float h);
 // 拖拽 resize 期间不得 SetWindowPos/SetWindowSize 覆盖 — ImGui 原生 resize
 // = 鼠标绝对定位+对侧固定, 外部覆盖会与其打架 (对侧漂移/鼠标不跟手 #2651)。
 bool userResizingWindow(ImGuiWindow* win);
+// 用户是否正在拖动(移动)指定窗口 (标题栏或空白背景/子区域按下, 须在 Begin 后调用)。
+// 空白背景按下时 MovingWindow 是被点中的子窗口、由其 RootWindow 承担移动,
+// 须归一比较 RootWindow, 否则吸附跟随会把窗口钉住无法从背景拖动 (#2803)。
+bool userMovingWindow(ImGuiWindow* win);
 
 // 每帧 Begin() 之前调用: 默认弹出/精修对齐/吸附跟随/拖拽磁吸/解除吸附。
 // 全部通过 SetNextWindowPos(Always) 在 Begin 内生效 — 背景/内容同帧无撕裂。

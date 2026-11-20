@@ -846,7 +846,7 @@ static void cb_ui_plot_lines_sized(const char* label, const float* values, int v
 static void cb_ui_set_window_size(float w, float h) {
     // 用户正在拖拽/resize当前窗口时, 不覆盖 — 让ImGui自由管理
     ImGuiWindow* win = ImGui::GetCurrentWindowRead();
-    if (win && (GImGui->MovingWindow == win || psnap::userResizingWindow(win))) return;
+    if (win && (psnap::userMovingWindow(win) || psnap::userResizingWindow(win))) return;
     ImGui::SetWindowSize(ImVec2(w, h));
 }
 static double cb_ui_get_time() {
@@ -870,7 +870,7 @@ static void cb_ui_set_window_pos(float x, float y) {
     // 用户正在拖拽/resize当前窗口时, 不覆盖位置 — 让ImGui自由管理拖拽
     // 这样面板在跟随模式下也能被用户拖走/缩放(SetWindowPos不与ImGui冲突)
     ImGuiWindow* win = ImGui::GetCurrentWindowRead();
-    if (win && (GImGui->MovingWindow == win || psnap::userResizingWindow(win))) return;
+    if (win && (psnap::userMovingWindow(win) || psnap::userResizingWindow(win))) return;
     ImGui::SetWindowPos(ImVec2(x, y));
 }
 static bool cb_ui_is_window_hovered() {
