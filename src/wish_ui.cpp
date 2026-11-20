@@ -240,9 +240,8 @@ void renderAboutWishSection() {
             pay::site::wishPullMoreAsync();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_more"));
     } else {
-        if (ImGui::Button(_("wish.refresh")))
+        if (ImGui::Button(_("wish.refresh")))   // "更多…"无 hover 提示（风主指示）
             pay::site::fetchSummaryAsync();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_more"));
     }
     ImGui::EndDisabled();
 }
