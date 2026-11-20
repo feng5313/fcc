@@ -519,7 +519,10 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             if (!fp.isLoaded()) return 0;
             s.loaded = true;
             fp.getCam(s.cam);
-            fp.getCamTarget(s.tgt);
+            // #2797根修: 取归一化域平移增量原值 — getCamTarget返回的是换算后
+            // 世界坐标(含normCenter), 按下方增量映射会双重偏移(实测pigeon相机
+            // 瞄到x=24 → 封面纯黑); warpSubmit消费的是cam.target归一化增量
+            fp.getCamTargetDelta(s.tgt);
             s.anim = fp.currentAnim();
             s.t = fp.position();
             s.clear = fp.getClearColor();
@@ -561,7 +564,9 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             out["error"] = "render_view: fit pass failed (no GPU / WARP?)";
             return true;
         }
-        // ② fit基座 + 查看器增量(warpSubmit 同款映射)
+        // ② fit基座 + 查看器增量 (映射与 warpSubmit 逐项同构: dist倍率→k=dist×0.5
+        // →归一化增量平移; 角度直取 — #2638起全平台查看器走gpu_scene直渲,
+        // getCam/getCamTargetDelta语义与该管线一致, 1:1复现用户当前视图)
         gpuscene::OrbitCamera cam = fit;
         cam.yaw = s.cam[1];
         cam.pitch = s.cam[2];

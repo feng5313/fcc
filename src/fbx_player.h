@@ -100,6 +100,8 @@ public:
   /// 视点目标绝对定位 (模型归一化域坐标; 解算视角用)
   void setCamTarget(float x, float y, float z);
   void getCamTarget(float out[3]) const;
+  /// 视点平移增量原值 (归一化域, 未换算世界坐标) — warpSubmit同款映射用
+  void getCamTargetDelta(float out[3]) const;
   /// 游戏式按键移动(WASD 参照游戏惯例):
   /// dir 0=前(W,拉近) 1=后(S,拉远) 2=右(D) 3=左(A);
   /// down=true 按下开始持续移动(update 每帧按 dt 推进), false 抬起停止。

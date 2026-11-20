@@ -1117,6 +1117,13 @@ void FbxPlayer::getCamTarget(float out[3]) const {
   out[1] = I.cam.target[1] / I.normScale + I.normCenter.y;
   out[2] = I.cam.target[2] / I.normScale + I.normCenter.z;
 }
+void FbxPlayer::getCamTargetDelta(float out[3]) const {
+  const Impl& I = *m_impl;
+  // 归一化域平移增量原值 — warpSubmit同款映射(oc.target += cam.target*k)消费
+  out[0] = I.cam.target[0];
+  out[1] = I.cam.target[1];
+  out[2] = I.cam.target[2];
+}
 void FbxPlayer::setKeyMove(int dir, bool down) {
   Impl& I = *m_impl;
   if (!I.scene || dir < 0 || dir > 3) return;
