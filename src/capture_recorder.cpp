@@ -311,7 +311,7 @@ bool isScreenshotPending() { return s_pendingShot.load(); }
 // 看不到 → 持久化后按当前帧采集写磁盘缓存。请求可来自工作线程(编辑器保存钩子)，
 // 路径由互斥保护；消费在主循环 tickRecording(Present 前完整帧时点)。
 static std::atomic<bool> s_pendingThumb{false};
-static std::atomic<double> s_thumbReqAt{0.0};   // 请求时刻(0.25s 防抖, 滑条连改合并)
+static std::atomic<double> s_thumbLastUpdate{-1e9};  // 上次实际采集时刻(节流基准, #2797)
 static std::mutex s_thumbMtx;
 static std::string s_thumbPath;                 // 目标图片(UTF-8)
 
@@ -321,7 +321,6 @@ void requestThumbnailUpdate(const std::string& pathUtf8) {
         std::lock_guard<std::mutex> lk(s_thumbMtx);
         s_thumbPath = pathUtf8;
     }
-    s_thumbReqAt.store(platformGetTime());
     s_pendingThumb.store(true);
     g_viewer.needsUpdate = true;   // 渲染节流休眠时唤醒下一帧消费
 }
@@ -442,7 +441,6 @@ static void thumbWorkerLoop() {
                 std::lock_guard<std::mutex> lk(s_thumbMtx);
                 s_thumbPath = retry;
             }
-            s_thumbReqAt.store(platformGetTime());
             s_pendingThumb.store(true);   // main_dx11 醒着条件 → 下一帧消费
         }
     }
@@ -454,24 +452,22 @@ static void pollThumbReadback() {
     s_thumbFb.resize((size_t)s_thumbRead.w * s_thumbRead.h * 4);
     bool done = dx11TryFinishReadbackAsync(s_thumbRead.stg, s_thumbFb.data(),
                                            s_thumbRead.w, s_thumbRead.h);
-    s_thumbRead.stg = nullptr;   // TryFinish 成败均 Release
     if (!done) {
-        if (platformGetTime() - s_thumbRead.t0 < 3.0) {
-            // 未完成: 重挂 staging? — TryFinish 失败已 Release, 无法重试同
-            // staging → 重新签发一次 (拷贝仍在旧 staging 已释放 — 直接
-            // 重新 Begin 新拷贝, 路径保留)
-            int sw = g_dx11.width, sh = g_dx11.height;
-            ID3D11Texture2D* stg2 = dx11BeginReadbackAsync(&sw, &sh);
-            if (stg2) {
-                s_thumbRead.stg = stg2;
-                s_thumbRead.w = sw; s_thumbRead.h = sh;
-                return;   // 下帧再试
-            }
+        // (#2797) Map(DO_NOT_WAIT) 未就绪: 保留同一 staging 下帧再试。
+        // 签发时已 Flush, 该 CopyResource 是引用此 staging 的唯一命令,
+        // GPU 执行完 Map 即成功。旧实现每帧重签发 CopyResource(同一静态
+        // staging) → 新 pending 命令恒引用 staging → Map 永远
+        // WAS_STILL_DRAWING → 3s 超时删缓存不重建(缩略图"不稳定/被删
+        // 没重建"根源)。TryFinish 失败不 Release(引用仍由 s_thumbRead
+        // 持有, 无泄漏)。
+        if (platformGetTime() - s_thumbRead.t0 >= 3.0) {
+            s_thumbRead.stg->Release();   // 超时兜底: 归还 Begin 的引用
+            thumbFallback(s_thumbRead.path);
+            s_thumbRead = ThumbRead{};
         }
-        thumbFallback(s_thumbRead.path);
-        s_thumbRead = ThumbRead{};
-        return;
+        return;   // 未超时: 下帧继续 Map 同一 staging
     }
+    s_thumbRead.stg = nullptr;   // Map 成功: TryFinish 内已 Release
     // 完成: 像素移交 worker (忙则丢本帧缩略图 — 下次参数变更会再触发)
     if (s_thumbJobBusy.load()) {
         s_thumbRead = ThumbRead{};
@@ -724,12 +720,13 @@ void tickRecording() {
     // 待截图请求消费(与录屏帧采集同一 Present 前完整帧时点, #10881)
     if (s_pendingShot.exchange(false)) doScreenshot();
     // (#13677) 缩略图采集 (与录屏帧采集同一 Present 前完整帧时点, #10881)
-    if (s_pendingThumb.load() && platformGetTime() - s_thumbReqAt.load() >= 3.0) {
-        // #13708-4 尾沿防抖 0.8→3.0s (风主令: 所有更新缩略图路径统一,
-        // 3 秒内最多一次更新): 连续参数变更(拖动天球/滑条连调)期间请求
-        // 每 0.5s 重排 — 尾沿语义: 最后一次请求后 3s 静默才执行一次,
-        // 两次实际采集间隔恒 ≥3s (requestThumbnailUpdate 单入口全路径)
+    // (#2797 风主令) 节流非尾沿: 距上次实际采集 ≥1s → 立即执行; <1s 内的
+    // 请求挂起 pending(主循环保活), 到 1s 时刻执行一次 — 首改即时反馈,
+    // 连续调参每 1 秒最多更新一次, 不再每次都延迟。
+    if (s_pendingThumb.load() &&
+        platformGetTime() - s_thumbLastUpdate.load() >= 1.0) {
         s_pendingThumb.store(false);
+        s_thumbLastUpdate.store(platformGetTime());
         issueThumbnailCapture();   // #13708-2 完全异步 (主线程仅 CopyResource)
     }
     pollThumbReadback();   // #13708-2 未完成回读逐帧非阻塞轮询 (零等待)

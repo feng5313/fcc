@@ -5523,6 +5523,10 @@ ID3D11Texture2D* dx11BeginReadbackAsync(int* outW, int* outH) {
         if (cur)
             g_dx11.context->OMSetRenderTargets(1, &cur, nullptr);
     }
+    // (#2797) 立即提交命令到 GPU: Map(DO_NOT_WAIT) 不隐式 flush, Present 也
+    // 不保证; 命令滞留 CPU 队列时 Map 永远 WAS_STILL_DRAWING → 采集超时
+    // 删缓存不重建。Flush µs 级, 一次。
+    g_dx11.context->Flush();
     if (backBuf) backBuf->Release();
     *outW = (int)srcDesc.Width;
     *outH = (int)srcDesc.Height;
