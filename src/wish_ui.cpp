@@ -149,7 +149,6 @@ void renderAboutWishSection() {
         g_comp.buf.clear();
         g_comp.truncNotice = false;
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_new_root"));
     ImGui::EndDisabled();
 
     // ---- 节点组织：窗口内根分支按分支星总数降序；子分支同规则 ----
@@ -205,19 +204,16 @@ void renderAboutWishSection() {
                 if (ImGui::Button(_("wish.support"))) {
                     pay::site::wishPerformAsync(pay::site::WishSupport, n->id, "");
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_cost"));
                 ImGui::SameLine();
                 if (ImGui::Button(_("wish.negate"))) {
                     pay::site::wishPerformAsync(pay::site::WishNegate, n->id, "");
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_cost"));
                 ImGui::SameLine();
                 if (ImGui::Button(_("wish.child_new"))) {
                     g_comp.parentId = n->id;
                     g_comp.buf.clear();
                     g_comp.truncNotice = false;
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_new_child"));
                 ImGui::EndDisabled();
 
                 TreeCtx child{org.x + fs * 0.35f, org.y + rowH};   // 父文本左侧起纵向干线
@@ -263,7 +259,6 @@ void renderAboutWishSection() {
         if (ImGui::IsItemHovered()) {
             if (w.stars == 0) ImGui::SetTooltip("%s", _("wish.no_star"));
             else if (g_comp.buf.size() < kMinPublishBytes) ImGui::SetTooltip("%s", _("wish.bad_text"));
-            else ImGui::SetTooltip("%s", _("wish.tip_cost"));
         }
         ImGui::SameLine();
         if (ImGui::Button(_("wish.cancel"))) {
@@ -280,13 +275,12 @@ void renderAboutWishSection() {
         ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s", resultMsg(w.lastCode));
     }
 
-    // ---- 底部单一按钮：有未拉取分支→"显示更多"可拉取；服务器无更多愿望→"更多…"禁用呈现 ----
+    // ---- 底部单一按钮：有未拉取分支→"显示更多"可拉取（周限 10 次，本地只读门控）；服务器无更多愿望→"更多…"禁用呈现 ----
     ImGui::Dummy(ImVec2(0, 4));
-    ImGui::BeginDisabled(w.busy || !w.more);
+    ImGui::BeginDisabled(w.busy || !w.more || !pay::site::wishMoreAllowed());
     if (w.more) {
         if (ImGui::Button(_("wish.more")))
             pay::site::wishPullMoreAsync();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_more"));
     } else {
         ImGui::Button(_("wish.refresh"));   // "更多…"：无更多愿望时禁用呈现（风主指示），无 hover 提示
     }

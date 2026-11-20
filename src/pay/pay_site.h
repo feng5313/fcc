@@ -87,11 +87,12 @@ struct SiteSummary {
 // ---- 愿望树 + 愿望星（#13745 风主令：用户改进意见系统） ----
 // 星 ID = uid(40) | 用户星序号(16) | 用途(8: 0未使用/1发布/2支持/3否定)
 // 愿望 ID = uid(40) | 用户愿望序号(16) | 0
-// 同步：更新检查合并拉取（fetchSummary）携带增量（按时间差异）+ 排名前 30 分支；
-//       "显示更多"另发 GET /api/v1/wish?rank=<rankEnd> 拉取后继 30 个分支。
+// 同步：更新检查合并拉取（fetchSummary，日配额 w=20）携带增量（按时间差异）+ 排名前 30
+//       分支；"显示更多"另发 GET /api/v1/wish?rank=<rankEnd> 拉取后继 30 个分支（周限
+//       mw=10，超限后服务端屏蔽该 IP 一周）。愿望动作 POST 不限次数（每次仅消耗一颗星）。
 enum WishAction {
     WishPublish = 0,   // 根分支发布全新愿望（消耗 1 星，新愿望拥有 1 星）
-    WishSplit = 1,     // 在某愿望下发布子愿望分支（消耗 1 星，初始 1 星）
+    WishSplit = 1,     // 在某愿望下发布分支愿望（消耗 1 星，初始 1 星）
     WishSupport = 2,   // 支持：该愿望 +1 星（消耗 1 星）
     WishNegate = 3,    // 否定：该愿望 -1 星（消耗 1 星；分支星总数归零自动删除）
 };
@@ -100,7 +101,7 @@ enum WishResult {
     WishBusy = 1,       // 已有愿望请求在途（UI 应等上次完成）
     WishNoStar = 2,     // 没有未消耗的愿望星
     WishNotFound = 3,   // 目标愿望不存在或已被删除
-    WishQuota = 4,      // 今日愿望请求配额耗尽（本地或服务端 429）
+    WishQuota = 4,      // 服务端限流应答（429：日拉取配额、"更多"周限或 IP 封禁）
     WishRejected = 5,   // 大模型审查不适合 → 拒绝发布并返还星
     WishTooDeep = 6,    // 分拆超过分支层深上限
     WishBadText = 7,    // 文本为空/无效
@@ -142,9 +143,12 @@ size_t wishTruncateUtf8(std::string& text);
 WishResult wishPerform(WishAction action, int64_t wishId, const std::string& text);
 void wishPerformAsync(WishAction action, int64_t wishId, std::string text);  // detach（UI 入口）
 
-// 显示更多：拉取后继排名 30 个分支（worker 线程；本地 w 配额与服务端一致）
+// 显示更多：拉取后继排名 30 个分支（本地周限 mw<10 门控；服务端权威周限 10/周）
 bool wishPullMore();
 void wishPullMoreAsync();
+
+// "显示更多"是否可用（本地周计数 <10，只读无副作用；UI 门控用）
+bool wishMoreAllowed();
 
 // 分享者嵌入令牌 = AES-256-GCM(VISIT_KEY) 可逆加密 "<deviceId>|fccweb-share-v1"
 // （base64url，与访问令牌同密钥同风格）。制作分享程序时嵌入尾部 manifest —— 禁

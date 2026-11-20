@@ -2599,7 +2599,18 @@ static void testPayWish() {
     w = pay::site::wishSnapshot();
     CHECK(!w.more && w.rankEnd == 35 && w.nodes.size() == 3);
 
-    // ---- 5. 动作：发布/支持/否定/审查返还/无星/配额/传输失败 ----
+    // ---- 4b. "显示更多"周限（本地 mw<10）：第11次拒绝且零网络 ----
+    pay::site::resetQuotaForTest();
+    g_siteResp = "{\"uid\":7,\"stars\":4,"
+                 "\"wish\":{\"rows\":[],\"more\":false,\"end\":35,\"now\":1795123800,\"dmore\":false}}";
+    for (int i = 0; i < 10; i++) CHECK(pay::site::wishPullMore());
+    CHECK(!pay::site::wishMoreAllowed());
+    int moreBefore = g_siteHttpCalls;
+    CHECK(!pay::site::wishPullMore());
+    CHECK(g_siteHttpCalls == moreBefore);   // 本地周限拒绝：不发请求
+    CHECK(pay::site::fetchSummary());       // 合并拉取走 w 通道，不受周限影响
+
+    // ---- 5. 动作：发布/支持/否定/审查返还/无星/服务端429/传输失败 ----
     pay::site::resetQuotaForTest();
     int callsBefore = g_siteHttpCalls;
     CHECK(pay::site::wishPerform(pay::site::WishPublish, 0, "") == pay::site::WishBadText);
@@ -2625,11 +2636,19 @@ static void testPayWish() {
     CHECK(pay::site::wishPerform(pay::site::WishNegate, 100, "") == pay::site::WishQuota);
     g_siteStatus = 500;
     CHECK(pay::site::wishPerform(pay::site::WishSupport, 100, "") == pay::site::WishTransport);
-    g_siteStatus = 0;                       // 传输失败：本地配额回滚（下次仍可用）
+    g_siteStatus = 0;                       // 传输失败：动作无本地配额，无需回滚
     CHECK(pay::site::wishPerform(pay::site::WishNegate, 100, "") == pay::site::WishTransport);
     g_siteStatus = 200;
     g_siteResp = "{\"stars\":2,\"rejected\":false}";
     CHECK(pay::site::wishPerform(pay::site::WishSupport, 100, "") == pay::site::WishOK);
+
+    // ---- 5b. 动作不受次数限制：连续12次发布均发请求且全部成功 ----
+    pay::site::resetQuotaForTest();
+    g_siteResp = "{\"stars\":0,\"rejected\":false}";
+    int actBefore = g_siteHttpCalls;
+    for (int i = 0; i < 12; i++)
+        CHECK(pay::site::wishPerform(pay::site::WishPublish, 0, "wish text ok") == pay::site::WishOK);
+    CHECK(g_siteHttpCalls == actBefore + 24);   // POST + 成功后增量回拉 GET 各一次
 
     // ---- 6. 文本上限 2048 字节（UTF-8 字符边界安全） ----
     std::string ascii(3000, 'a');
