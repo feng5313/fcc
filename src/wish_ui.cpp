@@ -35,6 +35,20 @@ const ImVec4 kRowTints[3] = {
 // 连线颜色：淡灰蓝（树状结构，画在底色之上、控件之下）
 const ImVec4 kTreeLine = ImVec4(0.55f, 0.62f, 0.78f, 0.45f);
 
+constexpr int kPauseStars = 5;   // 暂停计费所需星数（UI 提示阈值，与 pay_core kWishPauseStars 同值）
+
+// tintFor — 行底色；暗主题下加亮 50%（rgb/alpha ×1.5，截到 1.0，风主指示）
+ImVec4 tintFor(int i, bool dark) {
+    ImVec4 c = kRowTints[i];
+    if (dark) {
+        c.x = std::min(1.0f, c.x * 1.5f);
+        c.y = std::min(1.0f, c.y * 1.5f);
+        c.z = std::min(1.0f, c.z * 1.5f);
+        c.w = std::min(1.0f, c.w * 1.5f);
+    }
+    return c;
+}
+
 struct TreeCtx {
     float vlineX = 0.0f;   // 父分支纵向干线 x（子行由此接入）
     float prevY = 0.0f;    // 干线当前末端 y（父行底或上一兄弟行底）
@@ -110,6 +124,9 @@ const char* resultMsg(pay::site::WishResult r) {
 void renderAboutWishSection() {
     pay::site::WishSnapshot w = pay::site::wishSnapshot();
 
+    const ImVec4 bg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
+    const bool darkBg = (bg.x + bg.y + bg.z) * (1.0f / 3.0f) < 0.5f;   // 暗主题判定（底色均亮度 < 0.5）
+
     // 首次显示且从未同步成功时自动拉取一次：星数同步本随更新检查事件触发，但非安装
     // 布局无更新区块（#10362）→ 无事件通道；查看愿望树即有同步意图（每进程仅一次）。
     static bool s_syncKick = false;
@@ -122,7 +139,7 @@ void renderAboutWishSection() {
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, 4));
 
-    // 类别默认折叠（Once 只设首帧，用户可展开）；文字右侧叠加矢量五角星+当前星数（星数 0 也显示）
+    // 类别默认折叠（Once 只设首帧，用户可展开）；星紧跟标题文字右侧间隔 50px（风主指示：不做右边界对齐）
     ImGui::SetNextItemOpen(false, ImGuiCond_Once);
     const bool open = ImGui::CollapsingHeader(_("wish.title"));
     {
@@ -133,10 +150,17 @@ void renderAboutWishSection() {
         const float cntW = fs * 0.55f * (float)cnt.size();
         const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         const float cy = mn.y + (mx.y - mn.y) * 0.5f;
-        const float nx = mx.x - dpi(10.0f) - cntW;
-        dl->AddText(ImVec2(nx, cy - fs * 0.5f),
+        const float labelX = mn.x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+        const float textEnd = labelX + ImGui::CalcTextSize(_("wish.title")).x;
+        const float sx = textEnd + dpi(50.0f);   // 星左缘（与文字右端间隔 50px）
+        const ImVec2 rectMin(textEnd + dpi(50.0f) - fs * 0.2f, mn.y);
+        const ImVec2 rectMax(sx + r * 2.0f + fs * 0.3f + cntW, mx.y);
+        drawStar(dl, ImVec2(sx + r, cy), r);
+        dl->AddText(ImVec2(sx + r * 2.0f + fs * 0.3f, cy - fs * 0.5f),
                     ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt.c_str());
-        drawStar(dl, ImVec2(nx - fs * 0.35f - r, cy), r);
+        if (w.stars < kPauseStars && ImGui::IsItemHovered() &&
+            ImGui::IsMouseHoveringRect(rectMin, rectMax))
+            ImGui::SetTooltip("%s", _("wish.tip_gain"));   // 不足5颗：提示获取途径（风主指示）
     }
     if (!open) return;
 
@@ -187,7 +211,7 @@ void renderAboutWishSection() {
                 const float rowH = fs * (float)lines + dpi(4.0f);
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 dl->AddRectFilled(org, ImVec2(org.x + avail, org.y + rowH),
-                                  ImGui::ColorConvertFloat4ToU32(kRowTints[rowIdx++ % 3]));
+                                  ImGui::ColorConvertFloat4ToU32(tintFor(rowIdx++ % 3, darkBg)));
                 if (depth > 0 && ctx.prevY > 0.0f) {   // 父纵向干线 → 本行左侧横向接入
                     const float midY = org.y + fs * 0.5f;
                     const ImU32 ln = ImGui::ColorConvertFloat4ToU32(kTreeLine);

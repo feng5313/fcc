@@ -6640,9 +6640,22 @@ void renderSettingsWindow() {
         }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
           // 每日至多2次（与服务器日配额一致, #12412）; 超限 visitUrl() 返回空——不跳转
-          std::wstring url = fcc::utf8ToWide(pay::site::visitUrl());
-          if (!url.empty())
+          // URL 附带语言标记（风主指示）: 服务器按 lang 提供站点语言, 无标记默认英语
+          std::string u = pay::site::visitUrl();
+          if (!u.empty()) {
+            const std::string code = I18n::instance().currentLanguageCode();
+            std::string sub;
+            if (code == "zh_CN") sub = "zh";
+            else if (code == "en_US") sub = "en";
+            else if (code == "de_DE") sub = "de";
+            else if (code == "es_ES") sub = "es";
+            else if (code == "fr_FR") sub = "fr";
+            else if (code == "ja_JP") sub = "ja";
+            if (!sub.empty())
+              u += (u.find('?') != std::string::npos ? "&lang=" : "?lang=") + sub;
+            std::wstring url = fcc::utf8ToWide(u);
             ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+          }
         }
       }
 
