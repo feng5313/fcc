@@ -948,6 +948,8 @@ if(WIN32)
     target_sources(fcc PRIVATE
         src/net/net_http.cpp
         src/updater.cpp
+        # #13745: 愿望树 UI（关于页区块）— 明文白名单，数据/网络在 pay_site
+        src/wish_ui.cpp
         src/crash_report.cpp
         # #9707/#9710: 线程心跳/卡死看门狗 — 零性能损失(relaxed原子心跳)
         src/watchdog.cpp

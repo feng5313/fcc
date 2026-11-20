@@ -2444,7 +2444,7 @@ static void testPayShare() {
     CHECK(pay::site::fetchSummary());
     CHECK(g_siteHttpCalls == 1);
     CHECK(g_siteLastMethod == "GET");
-    CHECK(g_siteLastUrl == "https://site.test/api/v1/summary");   // 无 ?id=
+    CHECK(g_siteLastUrl.rfind("https://site.test/api/v1/summary", 0) == 0);   // 无 ?id=（#13745 起带 ?since= 增量游标）
     CHECK(g_siteLastUrl.find(idInstaller) == std::string::npos);  // 红线: URL 零明文
     CHECK(!g_siteLastToken.empty());
     CHECK(g_siteLastTmo == 3000);
@@ -2477,6 +2477,177 @@ static void testPayShare() {
     pay::site::setRegKeyForTest(nullptr);
     pay::site::setBaseForTest(nullptr);
     pay::setAccountNameForTest("");
+}
+
+// =====================================================================================
+// T25 愿望星暂停计费（#13745）：星数≥5 冻结计费时钟，解冻后账期不补暂停天数；
+//     与捐赠暂停重叠时只入账一次（不重复计入）
+// =====================================================================================
+static void testWishStarPauseBilling() {
+    banner("wish star billing pause (#13745)");
+    setup();
+    pay::init();
+    relaunch(dayFT(400));                    // 满首年 → 已有欠费 3600（暂停不清旧账）
+    CHECK_EQ_U64(pay::oweCents(), 3600);
+    CHECK(pay::billingStatusRank() == 3);
+
+    pay::wishStarsUpdate(5);                 // 达标 → 暂停计费（附加条件：停止累积，不抹欠费）
+    CHECK_EQ_U64(pay::wishStars(), 5);
+    CHECK(pay::wishPauseActive());
+    CHECK_EQ_U64(pay::oweCents(), 3600);
+    CHECK(pay::billingStatusRank() == 1);
+
+    relaunch(dayFT(800));                    // 暂停期内重启：星数持久化，账期冻结在起点
+    CHECK_EQ_U64(pay::wishStars(), 5);
+    CHECK_EQ_U64(pay::oweCents(), 3600);     // 400..800 的 400 天未计费
+
+    pay::wishStarsUpdate(4);                 // 跌破 → 结束冻结（暂停天数不补入账）
+    relaunch(dayFT(1130));                   // 解冻后推进：账期 = 400 + (1130-800) = 730 天
+    CHECK_EQ_U64(pay::oweCents(), 7200);     // 无暂停则此时刻应为 10800（1130 天）→ 证明暂停生效
+    CHECK(!pay::wishPauseActive());
+
+    // 与其他不计费条件共存：永久免费优先（星数不影响 permFree 语义）
+    setup();
+    pay::init();
+    relaunch(dayFT(30));
+    pay::setBonusRandomForTest(10);          // 捐赠倍率 10 → 跨度 >730 天 = 永久停止计费
+    CHECK(pay::applyYearlyPayment());
+    CHECK(pay::permFreeActive());
+    pay::wishStarsUpdate(3);
+    CHECK(pay::permFreeActive());            // 星数变化不破坏永久免费
+    CHECK_EQ_U64(pay::oweCents(), 0);
+
+    // 捐赠暂停与愿望星暂停重叠：入账一次（账期不因重叠被多算）
+    setup();
+    pay::init();
+    relaunch(dayFT(182));
+    CHECK_EQ_U64(pay::oweCents(), 0);        // 首年内无应付
+    pay::setBonusRandomForTest(2);
+    CHECK(pay::applyYearlyPayment());        // 捐赠暂停 [T182, T548)
+    CHECK_EQ_U64(pay::lastPayBonusDays(), 366);
+    pay::wishStarsUpdate(5);                 // 星暂停与捐赠暂停重叠（起点同为 T182）
+    relaunch(dayFT(700));                    // 捐赠到期后星仍≥5 → 继续冻结
+    CHECK_EQ_U64(pay::oweCents(), 0);
+    pay::wishStarsUpdate(3);                 // 解冻：入账只到捐赠终点 T548（重叠不重复计）
+    relaunch(dayFT(701));
+    CHECK_EQ_U64(pay::oweCents(), 0);        // 账期 = 701-548 = 153 天 < 365 → 无应付
+    relaunch(dayFT(920));                    // 解冻后账期正常推进
+    CHECK_EQ_U64(pay::oweCents(), 3600);     // 920-548 = 372 天满一年 → 应付一笔
+}
+
+// =====================================================================================
+// T26 愿望树同步与动作（#13745）：汇总合并拉取增量、墓碑删子树、游标推进/dmore 保留、
+//     动作结果映射、文本 2048 字节截断、注册表持久化
+// =====================================================================================
+static void testPayWish() {
+    banner("pay wish (#13745): summary delta merge / actions / truncate / persist");
+    pay::site::setRegKeyForTest(L"Software\\fcc_pay_tests\\site");
+    pay::site::setBaseForTest("https://site.test");
+    pay::site::setHttpForTest(&fakeSiteHttp);
+    pay::site::resetQuotaForTest();
+    g_siteStatus = 200;
+
+    // ---- 1. 汇总合并拉取：uid/stars + 增量行（窗口根 + 子节点） ----
+    g_siteResp = "{\"orders\":2,\"shares\":1,\"uid\":7,\"stars\":5,"
+                 "\"wish\":{\"rows\":[[100,0,2,3,\"root wish\",1700,false,true],"
+                 "[101,100,1,1,\"child wish\",1701,false,true]],"
+                 "\"more\":true,\"end\":30,\"now\":1795123456,\"dmore\":false}}";
+    CHECK(pay::site::fetchSummary());
+    auto sum = pay::site::lastSummary();
+    CHECK(sum.ok && sum.uid == 7 && sum.stars == 5);
+    auto w = pay::site::wishSnapshot();
+    CHECK(w.ok && w.nodes.size() == 2);
+    CHECK(w.nodes[0].id == 100 && w.nodes[0].inWindow);
+    CHECK(w.nodes[1].id == 101 && w.nodes[1].parent == 100);
+    CHECK(w.more && w.rankEnd == 30 && w.syncAt == 1795123456);
+    CHECK(g_siteLastUrl.find("/api/v1/summary?since=0") != std::string::npos);
+
+    // ---- 2. 增量：墓碑删除整棵子树；窗口外根保留但不渲染 ----
+    pay::site::resetQuotaForTest();
+    g_siteResp = "{\"orders\":2,\"shares\":1,\"uid\":7,\"stars\":4,"
+                 "\"wish\":{\"rows\":[[101,100,0,0,\"child wish\",1702,true,false],"
+                 "[200,0,1,1,\"other root\",1703,false,false]],"
+                 "\"more\":true,\"end\":30,\"now\":1795123500,\"dmore\":false}}";
+    CHECK(pay::site::fetchSummary());
+    w = pay::site::wishSnapshot();
+    CHECK(w.nodes.size() == 2);              // 101 已删（连同其子树），100/200 保留
+    CHECK(w.nodes[0].id == 100 && w.nodes[0].inWindow);
+    CHECK(w.nodes[1].id == 200 && !w.nodes[1].inWindow);
+    CHECK_EQ_U64(w.stars, 4);
+    CHECK_EQ_U64(w.syncAt, 1795123500);
+    CHECK(g_siteLastUrl.find("since=1795123456") != std::string::npos);   // 按时间差异增量
+
+    // ---- 3. dmore=true：增量未传完 → 游标保留（下次续传） ----
+    pay::site::resetQuotaForTest();
+    g_siteResp = "{\"orders\":2,\"shares\":1,\"uid\":7,\"stars\":4,"
+                 "\"wish\":{\"rows\":[],\"more\":true,\"end\":30,\"now\":1795123600,\"dmore\":true}}";
+    CHECK(pay::site::fetchSummary());
+    CHECK_EQ_U64(pay::site::wishSnapshot().syncAt, 1795123500);
+
+    // ---- 4. 显示更多：按已拉取排名 rankEnd 续传 ----
+    pay::site::resetQuotaForTest();
+    g_siteResp = "{\"uid\":7,\"stars\":4,"
+                 "\"wish\":{\"rows\":[[300,0,1,1,\"more root\",1710,false,true]],"
+                 "\"more\":false,\"end\":35,\"now\":1795123700,\"dmore\":false}}";
+    CHECK(pay::site::wishPullMore());
+    CHECK(g_siteLastUrl.find("/api/v1/wish?rank=30") != std::string::npos);
+    w = pay::site::wishSnapshot();
+    CHECK(!w.more && w.rankEnd == 35 && w.nodes.size() == 3);
+
+    // ---- 5. 动作：发布/支持/否定/审查返还/无星/配额/传输失败 ----
+    pay::site::resetQuotaForTest();
+    int callsBefore = g_siteHttpCalls;
+    CHECK(pay::site::wishPerform(pay::site::WishPublish, 0, "") == pay::site::WishBadText);
+    CHECK(g_siteHttpCalls == callsBefore);   // 空文本零网络
+
+    g_siteResp = "{\"stars\":3,\"wish_id\":500,\"rejected\":false}";
+    CHECK(pay::site::wishPerform(pay::site::WishPublish, 0, "new root wish") == pay::site::WishOK);
+    CHECK(g_siteLastMethod == "GET" && g_siteLastUrl.find("/api/v1/wish?rank=0") != std::string::npos);   // 成功后自动增量回拉
+    w = pay::site::wishSnapshot();
+    CHECK_EQ_U64(w.stars, 3);
+    CHECK_EQ_U64(w.lastWishId, 500);
+    CHECK(w.lastCode == pay::site::WishOK);
+
+    g_siteResp = "{\"stars\":4,\"rejected\":true,\"message\":\"review rejected\"}";
+    CHECK(pay::site::wishPerform(pay::site::WishSplit, 100, "unsuitable wish") == pay::site::WishRejected);
+    CHECK(g_siteLastMethod == "POST" && g_siteLastBody.find("\"a\":\"split\"") != std::string::npos);     // 拒绝不回拉，POST 形状可见
+    CHECK_EQ_U64(pay::site::wishSnapshot().stars, 4);   // 审查拒绝 → 星返还（服务端计数回升）
+
+    g_siteStatus = 400;
+    g_siteResp = "{\"error\":\"no_star\",\"message\":\"x\"}";
+    CHECK(pay::site::wishPerform(pay::site::WishSupport, 100, "") == pay::site::WishNoStar);
+    g_siteStatus = 429;
+    CHECK(pay::site::wishPerform(pay::site::WishNegate, 100, "") == pay::site::WishQuota);
+    g_siteStatus = 500;
+    CHECK(pay::site::wishPerform(pay::site::WishSupport, 100, "") == pay::site::WishTransport);
+    g_siteStatus = 0;                       // 传输失败：本地配额回滚（下次仍可用）
+    CHECK(pay::site::wishPerform(pay::site::WishNegate, 100, "") == pay::site::WishTransport);
+    g_siteStatus = 200;
+    g_siteResp = "{\"stars\":2,\"rejected\":false}";
+    CHECK(pay::site::wishPerform(pay::site::WishSupport, 100, "") == pay::site::WishOK);
+
+    // ---- 6. 文本上限 2048 字节（UTF-8 字符边界安全） ----
+    std::string ascii(3000, 'a');
+    CHECK_EQ_U64(pay::site::wishTruncateUtf8(ascii), 952);
+    CHECK_EQ_U64(ascii.size(), 2048);
+    std::string zh;
+    for (int i = 0; i < 700; i++) zh += "\xe6\x84\xbf";   // "愿" 3B ×700 = 2100B
+    CHECK_EQ_U64(pay::site::wishTruncateUtf8(zh), 54);
+    CHECK_EQ_U64(zh.size(), 2046);          // 回退到字符边界（2048 落在多字节中间）
+    CHECK(zh.size() % 3 == 0);
+
+    // ---- 7. 注册表持久化（重启后可恢复快照） ----
+    HKEY k = nullptr;
+    CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\fcc_pay_tests\\site", 0, KEY_READ, &k) == ERROR_SUCCESS);
+    DWORD type = 0, cb = 0;
+    CHECK(RegQueryValueExW(k, L"wish", nullptr, &type, nullptr, &cb) == ERROR_SUCCESS);
+    CHECK(type == REG_BINARY && cb > 20);
+    RegCloseKey(k);
+
+    pay::site::resetQuotaForTest();
+    pay::site::setHttpForTest(nullptr);
+    pay::site::setRegKeyForTest(nullptr);
+    pay::site::setBaseForTest(nullptr);
 }
 
 int main() {
@@ -2520,6 +2691,8 @@ int main() {
     testPaySite();
     testPayTelemetry();
     testPayShare();
+    testWishStarPauseBilling();
+    testPayWish();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

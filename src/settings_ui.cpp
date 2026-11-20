@@ -34,6 +34,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "pay/pay_stub.h"
 #endif
 #include "updater.h"      // 关于页更新区块挂载点（明文通用模块）
+#include "wish_ui.h"      // 关于页愿望树区块（#13745，挂载于更新类别上方）
 #include "crash_report.h"  // 关于页反馈与贡献/加星区块挂载点（明文通用模块）
 #include "compat.h"       // config_version 迁移链（明文纯迁移框架）
 #include "cuda_device.h"  // NVML 枚举 CUDA 设备（CUDA可见设备下拉框）
@@ -6766,6 +6767,10 @@ void renderSettingsWindow() {
       if (!selfinst::g_installerMode)
         pay::renderAboutPaySection();
 #endif
+
+      // 关于页「愿望树」类别（#13745 风主令：用户改进意见系统，挂载于「更新」上方；
+      // 类别文字右侧显示当前未消耗愿望星数 ⭐N，默认折叠）
+      wish::renderAboutWishSection();
 
       // 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
       // 挂载于「付费支持」与「安装目录」之间）

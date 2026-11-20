@@ -74,12 +74,77 @@ void notifySettledAsync();
 
 // ---- 分享程序（#2800 风主令：制作嵌入/安装上报/汇总查询；URL 零 ident 明文） ----
 
-// 站点汇总（更新检查合并拉取：一次请求同时返回已支付订单数+成功分享数）
+// 站点汇总（更新检查合并拉取：一次请求同时返回已支付订单数+成功分享数；
+// #13745 扩展：40 位用户 uid + 未消耗愿望星数 + 愿望树增量同步）
 struct SiteSummary {
     bool ok = false;         // 服务器已应答（快照有效）
     int64_t orders = 0;      // 已支付订单个数
     int64_t shares = 0;      // 成功分享次数（本机作为分享者）
+    int64_t uid = 0;         // 服务器分配的唯一 40 位用户 ID
+    int64_t stars = 0;       // 未消耗愿望星数（≥5 → 暂停计费，附加条件）
 };
+
+// ---- 愿望树 + 愿望星（#13745 风主令：用户改进意见系统） ----
+// 星 ID = uid(40) | 用户星序号(16) | 用途(8: 0未使用/1发布/2支持/3否定)
+// 愿望 ID = uid(40) | 用户愿望序号(16) | 0
+// 同步：更新检查合并拉取（fetchSummary）携带增量（按时间差异）+ 排名前 30 分支；
+//       "显示更多"另发 GET /api/v1/wish?rank=<rankEnd> 拉取后继 30 个分支。
+enum WishAction {
+    WishPublish = 0,   // 根分支发布全新愿望（消耗 1 星，新愿望拥有 1 星）
+    WishSplit = 1,     // 在某愿望下发布子愿望分支（消耗 1 星，初始 1 星）
+    WishSupport = 2,   // 支持：该愿望 +1 星（消耗 1 星）
+    WishNegate = 3,    // 否定：该愿望 -1 星（消耗 1 星；分支星总数归零自动删除）
+};
+enum WishResult {
+    WishOK = 0,
+    WishBusy = 1,       // 已有愿望请求在途（UI 应等上次完成）
+    WishNoStar = 2,     // 没有未消耗的愿望星
+    WishNotFound = 3,   // 目标愿望不存在或已被删除
+    WishQuota = 4,      // 今日愿望请求配额耗尽（本地或服务端 429）
+    WishRejected = 5,   // 大模型审查不适合 → 拒绝发布并返还星
+    WishTooDeep = 6,    // 分拆超过分支层深上限
+    WishBadText = 7,    // 文本为空/无效
+    WishTransport = 8,  // 传输或应答异常（服务端 5xx/解析失败）
+};
+
+struct WishNode {
+    int64_t id = 0;
+    int64_t parent = 0;      // 0 = 根分支
+    int own = 0;             // 该愿望拥有的星数（否定可为负）
+    int branch = 0;          // 分支内愿望星总数（含后代，服务端维护）
+    std::string text;        // UTF-8，≤2048 字节（服务端截断复查）
+    int64_t at = 0;          // 服务器更新时间（unix 秒）
+    bool inWindow = false;   // 属于已拉取的排名窗口（UI 只渲染这些根分支）
+};
+
+struct WishSnapshot {
+    bool ok = false;              // 至少一次同步成功
+    int64_t uid = 0;
+    int stars = 0;                // 未消耗愿望星数
+    std::vector<WishNode> nodes;  // 已知节点（含窗口外的最近变更行；UI 按 inWindow 渲染）
+    bool more = false;            // 服务器仍有未拉取分支（显示更多）
+    int rankEnd = 0;              // 已拉取到的排名位置（显示更多请求起点）
+    int64_t syncAt = 0;           // 增量同步游标（服务器时间；dmore 时保留旧值）
+    bool busy = false;            // 同步/动作在途（UI 禁用按钮）
+    WishResult lastCode = WishOK; // 最近一次动作结果（UI 反馈文案）
+    int64_t lastWishId = 0;       // 最近一次新愿望 ID
+};
+
+inline constexpr size_t kWishTextMaxBytes = 2048;
+
+// 快照（线程安全，无网络；UI 线程可用）
+WishSnapshot wishSnapshot();
+
+// 就地截断 UTF-8 文本到 2048 字节（字符边界安全），返回删去的字节数
+size_t wishTruncateUtf8(std::string& text);
+
+// 愿望动作（worker/后台线程同步阻塞：发布/分拆需等审查，超时 12s）
+WishResult wishPerform(WishAction action, int64_t wishId, const std::string& text);
+void wishPerformAsync(WishAction action, int64_t wishId, std::string text);  // detach（UI 入口）
+
+// 显示更多：拉取后继排名 30 个分支（worker 线程；本地 w 配额与服务端一致）
+bool wishPullMore();
+void wishPullMoreAsync();
 
 // 分享者嵌入令牌 = AES-256-GCM(VISIT_KEY) 可逆加密 "<deviceId>|fccweb-share-v1"
 // （base64url，与访问令牌同密钥同风格）。制作分享程序时嵌入尾部 manifest —— 禁
