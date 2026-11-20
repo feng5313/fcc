@@ -722,6 +722,21 @@ local function requestThumbsCenterFirst(i0, i1, fileCount, layoutX, layoutW, vie
                 -- Integer priority: center ≈ 1e6, edges lower
                 local pri = math.floor(1000000 - dist)
                 items[#items + 1] = { path = path, dist = dist, idx = i, pri = pri }
+            elseif t.state == "ready" and fcc.thumbnail_revision then
+                -- (#2797) host 侧像素换代检测(旋转/特效/封面重建后 publish 新一代,
+                -- poll 是 one-shot, ready 条目必须主动感知): 节流 0.5s/条目;
+                -- seq>0 → 释放旧纹理转 requested, 由 pollThumbs 常规链取新像素
+                -- (取走即删内存条目 → revision 归 0, 无刷新循环)。
+                local nowR = fcc.ui_get_time()
+                if (nowR - (t.revTime or 0)) >= 0.5 then
+                    t.revTime = nowR
+                    if fcc.thumbnail_revision(path) > 0 then
+                        if t.texId > 0 then fcc.free_thumbnail(t.texId) end
+                        M.thumbs[path] = { texId=0, w=0, h=0, origW=0, origH=0,
+                                           duration=-1, fname=t.fname,
+                                           state="requested", reqTime=nowR }
+                    end
+                end
             end
         end
     end

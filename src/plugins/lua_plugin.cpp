@@ -3037,6 +3037,14 @@ static int l_free_thumbnail(lua_State* L) {
     return 0;
 }
 
+// thumbnail_revision(path) → seq(>0 = 有新一代像素待取) or 0 (#2797 预览条刷新)
+static int l_thumbnail_revision(lua_State* L) {
+    if (!g_host || !g_host->thumbnail_revision) { lua_pushinteger(L, 0); return 1; }
+    const char* path = luaL_checkstring(L, 1);
+    lua_pushinteger(L, (lua_Integer)g_host->thumbnail_revision(path));
+    return 1;
+}
+
 // drop_thumbnail(path) — drop host-side cache/queue entry
 static int l_drop_thumbnail(lua_State* L) {
     if (g_host && g_host->drop_thumbnail)
@@ -4394,6 +4402,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"delete_file",l_delete_file},{"create_dir",l_create_dir},
     // v10: async thumbnail pipeline
     {"request_thumbnail",l_request_thumbnail},{"poll_thumbnail",l_poll_thumbnail},
+    {"thumbnail_revision",l_thumbnail_revision},
     {"free_thumbnail",l_free_thumbnail},{"drop_thumbnail",l_drop_thumbnail},
     {"shell_refresh_thumbnail",l_shell_refresh_thumbnail},
     {"grab_video_frame",l_grab_video_frame},

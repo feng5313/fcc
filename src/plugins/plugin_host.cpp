@@ -2086,6 +2086,17 @@ static void cb_free_thumbnail(unsigned int texId) {
 #endif
 }
 
+// (#2797 v47) 缩略图代际查询: poll_thumbnail 是 one-shot(取走即删内存
+// 条目), Lua 侧 ready 条目无法感知像素换代(旋转/特效/封面重建后 publish
+// 新一代)。返回就绪条目 readySeq(>0=有新货), 0=无。内部持锁, 任意线程。
+static uint64_t cb_thumbnail_revision(const char* path) {
+    if (!path || !path[0]) return 0;
+    std::lock_guard<std::mutex> lk(s_thumbMutex);
+    auto it = s_thumbCache.find(std::string(path));
+    if (it == s_thumbCache.end() || !it->second.ready) return 0;
+    return it->second.readySeq;
+}
+
 // ---- v11: ImGui layout API ----
 static bool cb_ui_begin_child(const char* id, float w, float h, int border) {
     return ImGui::BeginChild(id, ImVec2(w, h), border != 0);
@@ -3388,6 +3399,7 @@ void PluginHost::buildHostApi() {
     m_hostApi->free_thumbnail = cb_free_thumbnail;
     m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
     m_hostApi->drop_thumbnail = cb_drop_thumbnail;
+    m_hostApi->thumbnail_revision = cb_thumbnail_revision;  // v47 #2797 预览条代际刷新
     // v20: grab video frame
     m_hostApi->grab_video_frame = cb_grab_video_frame;
     m_hostApi->ui_begin_child = cb_ui_begin_child;

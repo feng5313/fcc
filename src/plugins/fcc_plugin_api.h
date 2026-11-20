@@ -969,6 +969,14 @@ typedef struct FccHostApi {
     // 线程访问的红线, refine-plan §3.5)。
     const char* (*engine_rpc)(const char* op, const char* jsonArgs);
 
+    // ---- v47: 缩略图代际查询 (#2797 预览条实时刷新, append-only) ----
+    // 返回 path 当前内存缓存条目的 readySeq(>0=有新一代像素待取),
+    // 0=无就绪条目(poll_thumbnail 是 one-shot: 取走后内存条目删除,
+    // 重新生成 publish 后条目复活且 seq 前进)。Lua 预览条对已显示
+    // (state=ready)条目低频查询, seq>0 → 释放旧纹理重新 request+poll
+    // = 旋转/特效/封面更新后预览条实时刷新。任意线程可调(内部有锁)。
+    uint64_t (*thumbnail_revision)(const char* path);
+
 } FccHostApi;
 
 // ============================================================================
