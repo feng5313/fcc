@@ -232,16 +232,15 @@ void renderAboutWishSection() {
         ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s", resultMsg(w.lastCode));
     }
 
-    // ---- 底部单一「更多…」按钮：尚有未拉取分支→拉取后继排名 30 个；否则增量刷新 ----
+    // ---- 底部单一按钮：有未拉取分支→"显示更多"可拉取；服务器无更多愿望→"更多…"禁用呈现 ----
     ImGui::Dummy(ImVec2(0, 4));
-    ImGui::BeginDisabled(w.busy);
+    ImGui::BeginDisabled(w.busy || !w.more);
     if (w.more) {
         if (ImGui::Button(_("wish.more")))
             pay::site::wishPullMoreAsync();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("wish.tip_more"));
     } else {
-        if (ImGui::Button(_("wish.refresh")))   // "更多…"无 hover 提示（风主指示）
-            pay::site::fetchSummaryAsync();
+        ImGui::Button(_("wish.refresh"));   // "更多…"：无更多愿望时禁用呈现（风主指示），无 hover 提示
     }
     ImGui::EndDisabled();
 }
