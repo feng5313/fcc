@@ -447,6 +447,17 @@ static void thumbWorkerLoop() {
 }
 
 // 主线程逐帧轮询 (tickRecording): GPU 拷贝完成则移交 worker
+// (#2797 风主令: 最后一次更新落实不被跳过) 未落实路径(丢帧/超时)重排:
+// path 回填单槽(新冲老) + pending=true → 下轮门控(距上次实际采集 ≥1s)再执行
+static void requeueThumbUpdate(const std::string& path) {
+    if (path.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(s_thumbMtx);
+        s_thumbPath = path;
+    }
+    s_pendingThumb.store(true);
+}
+
 static void pollThumbReadback() {
     if (!s_thumbRead.stg) return;
     s_thumbFb.resize((size_t)s_thumbRead.w * s_thumbRead.h * 4);
@@ -461,16 +472,22 @@ static void pollThumbReadback() {
         // 没重建"根源)。TryFinish 失败不 Release(引用仍由 s_thumbRead
         // 持有, 无泄漏)。
         if (platformGetTime() - s_thumbRead.t0 >= 3.0) {
+            static int s_thumbTimeouts = 0;   // 连续超时上限(防设备异常死循环)
             s_thumbRead.stg->Release();   // 超时兜底: 归还 Begin 的引用
+            std::string p = s_thumbRead.path;
             thumbFallback(s_thumbRead.path);
             s_thumbRead = ThumbRead{};
+            if (s_thumbTimeouts++ < 3)
+                requeueThumbUpdate(p);   // 本次未落实 → 重排再试
         }
         return;   // 未超时: 下帧继续 Map 同一 staging
     }
     s_thumbRead.stg = nullptr;   // Map 成功: TryFinish 内已 Release
-    // 完成: 像素移交 worker (忙则丢本帧缩略图 — 下次参数变更会再触发)
+    // 完成: worker 忙则丢本帧 — 但(#2797)重排保证最后一次更新落实
     if (s_thumbJobBusy.load()) {
+        std::string p = s_thumbRead.path;
         s_thumbRead = ThumbRead{};
+        requeueThumbUpdate(p);
         return;
     }
     ThumbWork jb;
@@ -720,9 +737,9 @@ void tickRecording() {
     // 待截图请求消费(与录屏帧采集同一 Present 前完整帧时点, #10881)
     if (s_pendingShot.exchange(false)) doScreenshot();
     // (#13677) 缩略图采集 (与录屏帧采集同一 Present 前完整帧时点, #10881)
-    // (#2797 风主令) 节流非尾沿: 距上次实际采集 ≥1s → 立即执行; <1s 内的
-    // 请求挂起 pending(主循环保活), 到 1s 时刻执行一次 — 首改即时反馈,
-    // 连续调参每 1 秒最多更新一次, 不再每次都延迟。
+    // (#2797 风主令) 节流+尾随: 距上次实际采集 ≥1s → 立即执行; <1s 内的
+    // 请求跳过但记录之(s_thumbPath 单槽, 新冲老), 到期(1s)执行记录的最后
+    // 一次 — 首改即时反馈, 每 1 秒最多一次, 尾随更新必落实不跳过。
     if (s_pendingThumb.load() &&
         platformGetTime() - s_thumbLastUpdate.load() >= 1.0) {
         s_pendingThumb.store(false);
