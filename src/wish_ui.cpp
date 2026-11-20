@@ -90,6 +90,14 @@ const char* resultMsg(pay::site::WishResult r) {
 void renderAboutWishSection() {
     pay::site::WishSnapshot w = pay::site::wishSnapshot();
 
+    // 首次显示且从未同步成功时自动拉取一次：星数同步本随更新检查事件触发，但非安装
+    // 布局无更新区块（#10362）→ 无事件通道；查看愿望树即有同步意图（每进程仅一次）。
+    static bool s_syncKick = false;
+    if (!w.ok && !w.busy && !s_syncKick) {
+        s_syncKick = true;
+        pay::site::fetchSummaryAsync();
+    }
+
     ImGui::Dummy(ImVec2(0, 6));
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, 4));
