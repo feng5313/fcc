@@ -206,7 +206,11 @@ void renderAboutWishSection() {
                 const float fs = ImGui::GetFontSize();
                 const ImVec2 org = ImGui::GetCursorScreenPos();
                 const float avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-                int lines = (int)std::ceil(ImGui::CalcTextSize(n->text.c_str()).x / avail);
+                const long long seq = (long long)((n->id >> 8) & 0xFFFF);   // 行首序号=uid内 wish_seq
+                const float seqW = ImGui::CalcTextSize(std::to_string(seq).c_str()).x +
+                                   ImGui::GetStyle().ItemInnerSpacing.x;
+                int lines = (int)std::ceil(ImGui::CalcTextSize(n->text.c_str()).x /
+                                           std::max(1.0f, avail - seqW));
                 if (lines < 1) lines = 1;
                 const float rowH = fs * (float)lines + dpi(4.0f);
                 ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -219,6 +223,8 @@ void renderAboutWishSection() {
                     dl->AddLine(ImVec2(ctx.vlineX, midY), ImVec2(org.x - dpi(4.0f), midY), ln, dpi(1.2f));
                 }
 
+                ImGui::TextDisabled("%lld", seq);   // 行首愿望序号（风主指示：如"1 希望永久免费"）
+                ImGui::SameLine();
                 ImGui::TextWrapped("%s", n->text.c_str());
                 ImGui::SameLine();
                 starCount(n->own);   // 矢量星+该愿望拥有星数（emoji 字形缺失故手绘）
