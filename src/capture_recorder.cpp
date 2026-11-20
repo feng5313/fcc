@@ -317,6 +317,11 @@ static std::string s_thumbPath;                 // 目标图片(UTF-8)
 
 void requestThumbnailUpdate(const std::string& pathUtf8) {
     if (pathUtf8.empty()) return;
+    // (#2797 风主令) 编辑模式的过程编辑不更新缩略图 — 编辑器激活期间各类
+    // 持久化(粒子/天气/物理/参数面板防抖落盘)一律静默; 保存成功由
+    // editorRefreshThumbnail(.fcc/.ora/写回源/导出路径)独立触发, 未保存
+    // 退出=丢弃不更新。
+    if (editor::isEditorActive()) return;
     {
         std::lock_guard<std::mutex> lk(s_thumbMtx);
         s_thumbPath = pathUtf8;

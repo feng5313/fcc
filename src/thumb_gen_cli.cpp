@@ -242,8 +242,9 @@ bool tryGenThumbCli(int argc, char** argv, int* rc) {
 // (#13686) 把缓存 jpg 的 mtime 抬到 >= max(源, sidecar)：touchSourceFile 重写源文件产生
 // 写事件后，若缓存比源旧，Shell 扩展会判 miss 并派生 CPU --gen-thumb 重建 → 覆盖掉 GPU
 // 合成帧采集的缩略图（粒子/线框等只在渲染帧里，CPU 解码看不到）。抬代际后读取侧命中。
-static void stampCacheNotOlderThan(const std::string& srcPathUtf8,
-                                   const std::string& cachePathUtf8) {
+// (#2797) 导出: "设为封面"链(touch 后 stamp 封面)复用。
+void stampCacheNotOlderThan(const std::string& srcPathUtf8,
+                            const std::string& cachePathUtf8) {
     fs::path src = fcc::utf8ToPath(srcPathUtf8);
     fs::path cache = fcc::utf8ToPath(cachePathUtf8);
     WIN32_FILE_ATTRIBUTE_DATA faSrc = {}, faSide = {}, faCache = {};

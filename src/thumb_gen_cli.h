@@ -39,6 +39,12 @@ bool regenThumbFile(const std::string& pathUtf8, int maxDim = 256, int timeoutMs
 /// 旧位图（实测只有写事件会让它重新向 provider 取图）。缩略图写盘/失效后调用。
 void touchSourceFile(const std::string& pathUtf8);
 
+/// (#2797) 抬升缓存文件 mtime ≥ max(源, sidecar) — touch 源后必须调用，
+/// 否则 shell 扩展/预览线程 cacheFresh(ct≥st) 判 miss 派生重生成覆盖新封面。
+/// cachePathUtf8 须为 .fcc_cache 下与源对应的缓存文件（如"设为封面"写的 jpg）。
+void stampCacheNotOlderThan(const std::string& srcPathUtf8,
+                            const std::string& cachePathUtf8);
+
 /// (#13677) 失效磁盘缩略图缓存：删除源目录 .fcc_cache 与 %TEMP% 回退处的
 /// <完整文件名>.jpg/.avif。特效参数只写 sidecar（源文件 mtime 不变）时必须删除旧
 /// 缓存，下次读取（应用内预览线程 / 资源管理器派生 --gen-thumb）按当前数据重建。

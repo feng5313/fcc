@@ -1123,21 +1123,21 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
     return ok;
 }
 
-// v31→#13710 (风主令): 系统缩略图更新 = 纯通知 (fire-and-forget)。
-// 旧实现 mtime+2s 击穿 thumbcache 签名 + 封面 mtime 对齐 → Explorer 每次
-// 调 fcc 缩略图 shell 扩展在 dllhost 内全管线重渲染天空 (冷启动/重渲染
-// 10s+, GPU 争抢) = 调参/拖动天球后卡死十几秒的根源。现只发 SHChangeNotify
-// (本身不阻塞), 不改任何文件签名, 不等待系统返回, 不回调。
+// v31→#2797 (风主令: 视频/3D"设为封面"后系统缩略图必须更新): 纯
+// SHChangeNotify 打不穿系统 thumbcache 的 (mtime,size) 签名(#13686 实测
+// 铁律, 87eeca22b 误删击穿手段=封面后系统不更新根源) → 恢复真实写事件:
+// touchSourceFile 重写源末字节(签名失效, Explorer 重取) + 封面 mtime 抬升
+// ≥ 源新 mtime(shell 扩展 cacheFresh ct≥st 命中直读封面, 不派生渲染 —
+// #13708 后 shell 扩展无重渲染风暴, touch 安全) + SHChangeNotify。
 static bool cb_shell_refresh_thumbnail(const char* sourcePath, const char* coverPath) {
-    (void)coverPath;
     if (!sourcePath || !sourcePath[0]) return false;
-#ifdef _WIN32
-    std::wstring src = utf8ToPath(std::string(sourcePath)).wstring();
+    std::string srcUtf8(sourcePath);
+    std::wstring src = utf8ToPath(srcUtf8).wstring();
+    thumbgen::touchSourceFile(srcUtf8);   // 真实写事件 → 系统签名失效重取
+    if (coverPath && coverPath[0])
+        thumbgen::stampCacheNotOlderThan(srcUtf8, coverPath);  // 封面代际 ≥ 源
     SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, src.c_str(), nullptr);
     return true;
-#else
-    return false;
-#endif
 }
 
 static int cb_list_files(const char* dir, const char* pattern,
