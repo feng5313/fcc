@@ -676,6 +676,11 @@ public:
     bool hasRenderableParticles() const {
         return stats_.activeParticles > 0 || luaSpawnTypeMask_ != 0;
     }
+    // (#2804) 最近一次render()的RT内容标志(空转帧=false: 雨未画+mesh/bb零
+    // 活+无lua管线 → RT全透明) — overlay合成端(涟漪后blit/海洋后水面重绘)
+    // 空载跳过的门控源; 60Hz节流跳帧时保持上帧值(纹理同样保帧, 语义一致)
+    bool lastRenderHadContent() const { return lastRenderHadContent_; }
+    bool lastRenderHadContent_ = false;
     // 保存/恢复全部发射器 (用于 renderSingleParticleToPixels 内部状态隔离)
     std::vector<EmitterConfig> getEmitters() const { return emitters_; }
     void setEmitters(const std::vector<EmitterConfig>& ems) {

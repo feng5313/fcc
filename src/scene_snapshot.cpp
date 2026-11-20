@@ -141,8 +141,29 @@ void dbgNoteMainRtWrite(const char* tag) {
     s_dbgLastTag = tag ? tag : "?";
 }
 
+// (#2804) 帧内 dirty 声明域累积 — img3d pfx 回放帧按域恢复快照(替代整
+// imgBox 重拷): 快照只在上帧特效写域(海面bbox/天空bbox/sway域...)偏离
+// 底图, 恢复=对这些域重拷主RT; 其余域快照≡主RT(底图)零拷贝。
+constexpr int kRecentDirtyN = 16;
+int s_recentDirty[kRecentDirtyN][4] = {};
+int s_recentDirtyN = 0;
+bool s_recentDirtyAll = false;
+
 void dirty(const int* box) {
     ++s_dbgDeclares;   // (#2569) 声明计数 (STALE 下无拷贝也是有效声明)
+    // (#2804) 污染域累积 (dirtyAll 哨兵优先)
+    if (!box) {
+        s_recentDirtyAll = true;
+    } else if (!s_recentDirtyAll && s_recentDirtyN < kRecentDirtyN) {
+        s_recentDirty[s_recentDirtyN][0] = box[0];
+        s_recentDirty[s_recentDirtyN][1] = box[1];
+        s_recentDirty[s_recentDirtyN][2] = box[2];
+        s_recentDirty[s_recentDirtyN][3] = box[3];
+        ++s_recentDirtyN;
+    } else if (!s_recentDirtyAll) {
+        // 环满: 保守退化全屏哨兵 (8+域并集≈全图的场景下逐域恢复无增益)
+        s_recentDirtyAll = true;
+    }
     if (!box || !s_synced || !s_tex || !g_dx11.context) {
         if (!box) s_synced = false;
         return; // STALE 下区域声明无意义 (srv() 全屏刷新覆盖)
@@ -168,6 +189,10 @@ void dirty(const int* box) {
 }
 
 ID3D11ShaderResourceView* srv() {
+    // (#2804) 消费即清污染累积 — srv()=STALE 全屏重建, 快照≡主RT,
+    // 后续恢复域追踪从零开始
+    s_recentDirtyN = 0;
+    s_recentDirtyAll = false;
     if (!g_dx11.device || !g_dx11.context) return nullptr;
     int srcW = 0, srcH = 0;
     ID3D11Texture2D* src = acquireSrc(&srcW, &srcH);
@@ -217,6 +242,29 @@ void release() {
     s_dbgWrites = 0;
     s_dbgDeclares = 0;
     s_dbgWarned = false;
+    // (#2804) 污染域累积复位
+    s_recentDirtyN = 0;
+    s_recentDirtyAll = false;
+}
+
+int takeRecentDirty(int out[][4], int cap) {
+    if (s_recentDirtyAll) {
+        if (cap < 1) return 0;
+        out[0][0] = 0; out[0][1] = 0;
+        out[0][2] = -1; out[0][3] = -1;   // 全屏哨兵
+        s_recentDirtyN = 0;
+        s_recentDirtyAll = false;
+        return 1;
+    }
+    int n = s_recentDirtyN < cap ? s_recentDirtyN : cap;
+    for (int i = 0; i < n; i++) {
+        out[i][0] = s_recentDirty[i][0];
+        out[i][1] = s_recentDirty[i][1];
+        out[i][2] = s_recentDirty[i][2];
+        out[i][3] = s_recentDirty[i][3];
+    }
+    s_recentDirtyN = 0;
+    return n;
 }
 
 } // namespace scenesnap

@@ -284,9 +284,9 @@ FftSum fftWavesG(float2 xz, float dist,
         float h = 0.0, foam = 0.0, wsum = 0.0;
         float2 grad = 0.0;
         if (c == 0) {
-            float4 d = fftDispTex.SampleLevel(sampW, float3(uv, 0.0), lod);
+            // (#2804) norm.z=波高(unpack装入) — 单tap取h+grad+foam, 省1次disp采样
             float4 n4 = fftNormTex.SampleLevel(sampW, float3(uv, 0.0), lod);
-            s.h += d.y * sc.z * fade;
+            s.h += n4.z * sc.z * fade;
             s.grad += n4.xy * sc.w * fade;
             s.foam += n4.w * fade;
             continue;
@@ -295,9 +295,9 @@ FftSum fftWavesG(float2 xz, float dist,
         // #2795: 水流静止 (blurDir=0) 时 5 邻域全为同一点 — 单 tap 数学等价
         // (加权平均÷wsum=原值), 省每像素 8 次重复采样 (海面主体全覆盖)
         if (dot(dUV, dUV) < 1e-12) {
-            float4 d = fftDispTex.SampleLevel(sampW, float3(uv, 1.0), lod);
+            // (#2804) norm.z=波高 — 单tap取h+grad+foam (同cascade0)
             float4 n4 = fftNormTex.SampleLevel(sampW, float3(uv, 1.0), lod);
-            s.h += d.y * sc.z * fade;
+            s.h += n4.z * sc.z * fade;
             s.grad += n4.xy * sc.w * fade;
             s.foam += n4.w * fade;
             continue;
@@ -305,9 +305,8 @@ FftSum fftWavesG(float2 xz, float dist,
         [unroll] for (int k = -2; k <= 2; ++k) {
             float w = 3.0 - abs((float)k);
             float2 o = dUV * (float)k;
-            float4 d = fftDispTex.SampleLevel(sampW, float3(uv + o, 1.0), lod);
             float4 n4 = fftNormTex.SampleLevel(sampW, float3(uv + o, 1.0), lod);
-            h += d.y * w; grad += n4.xy * w; foam += n4.w * w;
+            h += n4.z * w; grad += n4.xy * w; foam += n4.w * w;
             wsum += w;
         }
         s.h += h / wsum * sc.z * fade;
@@ -641,11 +640,15 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
             }
         }
     }
-    float4 scene = sceneTex.Sample(samp, scrUV);   // 边缘混合底图 (网格入口同)
+    // (#2804) 边缘混合底图 — gridMode 分支返回 (oceanDisp, blend) 不消费
+    // scene/sceneDyn → 跳过 scrUV 采样与 wobC fbm(网格像素省 3 tap)
+    float4 scene = gridMode ? 0.0 : sceneTex.Sample(samp, scrUV);
     float3 bottom = skSceneDecode(sceneTex.Sample(samp, imageUVToScreenUV(refrUV)).rgb);
     float4 pov = 0.0;
     float pa = 0.0;
-    {
+    // (#2804) partSize.x<=0.5=CPU侧无粒子overlay(折射底部鱼层) — 跳过
+    // partTex 采样(空载透明恒等, uniform 分支零发散)
+    if (partSize.x > 0.5) {
         float2 sp = imageUVToScreenUV(refrUV) * screenSize;
         float2 puv = (sp - partOrig) / max(partSize, float2(1.0, 1.0));
         if (partFlip > 0.5) puv.y = 1.0 - puv.y;
@@ -686,8 +689,11 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float rough = lerp(0.15, 0.33, 1.0 - distFade);
     float3 spec = sunColor * ggxSpec(nSpec, V, sunDir, rough) * sunGlitter * 0.3
                 * smoothstep(-0.04, 0.03, sunDir.y) * occl;
-    spec += moonColor * moonI * ggxSpec(nSpec, V, moonDir, rough + 0.05)
-          * sunGlitter * 0.22 * occl;
+    // (#2804) uniform分支: moonI近零(白天)时GGX整链跳过 — 乘积≤0.00066×
+    // moonColor 在8bit输出不可见, 跳过数学等价; CB uniform全warp一致零发散
+    if (moonI > 0.003)
+        spec += moonColor * moonI * ggxSpec(nSpec, V, moonDir, rough + 0.05)
+              * sunGlitter * 0.22 * occl;
     spec = min(spec, float3(5.5, 5.5, 5.5));
 
     // ── 泡沫 (worley Gerstner回退 / FFT Jacobian 场 + fbm边缘破碎) ──
@@ -790,8 +796,14 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         blend *= (1.0 - ob);
     }
     // 混合带动态化 (#风主十五轮): 底图分量 fbm ±18% 流动调制
-    float wobC = skFbm2(xzW * 1.4 + windXZ * time * 1.8, 2, 2.4, 0.55) - 0.5;
-    float3 sceneDyn = scene.rgb * (1.0 + wobC * 0.18 * (0.30 + 0.70 * dayF));
+    // (#2804) gridMode 不消费 sceneDyn → 跳过 wobC fbm(省2 tap/像素)
+    float3 sceneDyn;
+    if (gridMode) {
+        sceneDyn = 0.0;
+    } else {
+        float wobC = skFbm2(xzW * 1.4 + windXZ * time * 1.8, 2, 2.4, 0.55) - 0.5;
+        sceneDyn = scene.rgb * (1.0 + wobC * 0.18 * (0.30 + 0.70 * dayF));
+    }
     // #10150 风主令: 泡沫同样随水深透明过渡 (blend 已含 1−exp(−d/0.45hRef))
     // — 泡沫与水面一起在岸线连续淡出, 无独立硬边界 (泡沫含于 oceanDisp)。
     float3 finalCol = lerp(sceneDyn, oceanDisp, blend);

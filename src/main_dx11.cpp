@@ -6694,9 +6694,30 @@ static int mainImpl(int argc, char** argv) {
                         g_dx11.context->CopySubresourceRegion(
                             g_dx11.sceneTex, 0, imgBox.left, imgBox.top, 0,
                             s_pfxTex, 0, &imgBox);
-                        int rect[4] = {(int)imgBox.left, (int)imgBox.top,
-                                       (int)imgBox.right, (int)imgBox.bottom};
-                        scenesnap::dirty(rect);   // 主 RT 图片域已更新
+                        // (#2804) 快照恢复域=上帧特效写域(pollution tracking)
+                        // — 快照仅在海面bbox/天空bbox/sway域等特效写域偏离
+                        // 底图, 按域重拷恢复; 其余域快照≡主RT(底图)零拷贝
+                        // (原整 imgBox 全量重拷 4K ≈33MB → 域内 ~40%)
+                        int pd[16][4];
+                        int pdN = scenesnap::takeRecentDirty(pd, 16);
+                        if (pdN <= 0) {
+                            // 无污染记录(首帧/无特效): 保守全量(维持旧协议)
+                            int rect[4] = {(int)imgBox.left, (int)imgBox.top,
+                                           (int)imgBox.right, (int)imgBox.bottom};
+                            scenesnap::dirty(rect);
+                        } else {
+                            for (int pi = 0; pi < pdN; pi++) {
+                                if (pd[pi][2] < 0) {   // dirtyAll 哨兵
+                                    int rect[4] = {(int)imgBox.left,
+                                                   (int)imgBox.top,
+                                                   (int)imgBox.right,
+                                                   (int)imgBox.bottom};
+                                    scenesnap::dirty(rect);
+                                    break;
+                                }
+                                scenesnap::dirty(pd[pi]);
+                            }
+                        }
                     }
                     s_gateContentValid = true;
                     s_pfxAge++;
@@ -7859,7 +7880,11 @@ static int mainImpl(int argc, char** argv) {
             }
             if (contentReady && s_particleTex && !g_viewer.imageHidden &&
                 !uplwDragFreeze &&          // (#2354) 手势冻结: 粒子不上sceneTex
-                !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
+                !g_viewer.isVideo && !g_viewer.isAnimatedGif &&
+                // (#2804) 空载帧门控: render()无内容(雨未画+零活粒子+无lua
+                // 管线)=RT全透明, 全屏blit纯浪费; 60Hz节流跳帧保帧语义一致
+                (!particles::g_particleSystem ||
+                 particles::g_particleSystem->lastRenderHadContent())) {
                 // (#2559) 视频/MPV-GIF模式粒子更新已冻结(下方粒子块同款门控),
                 // 冻结的最后帧=上一内容的特效/FBX模型残影, 不得合成到视频画面
                 float map8[8] = {};
@@ -7912,7 +7937,11 @@ static int mainImpl(int argc, char** argv) {
                 // 直绘恢复。直绘内容=水上层 (海洋模式MRT分流, 鱼已进折射层t5,
                 // 不在此直绘=无重影); 非海洋帧不走此路径(单层=全部粒子)。
                 // map8=图片放置 (与makeImageXform同公式)。
-                if (s_particleTex) {
+                // (#2804) 空载帧门控: 同涟漪后blit — RT全透明时跳过水面mask
+                // 内重绘(4K masked blit); 有内容立即恢复(发射帧同帧rtContent)
+                if (s_particleTex &&
+                    (!particles::g_particleSystem ||
+                     particles::g_particleSystem->lastRenderHadContent())) {
                     if (ID3D11ShaderResourceView* wmask =
                             fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
                         float scX2 = (float)g_dx11.width /

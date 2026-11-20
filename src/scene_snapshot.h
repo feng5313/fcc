@@ -48,6 +48,12 @@ void dirtyAll();
 // 由各自紧随的 dirty() 保障, 不需 note。
 void dbgNoteMainRtWrite(const char* tag);
 
+// (#2804) 取自上次调用以来的 dirty 声明域 (帧内特效污染域追踪, 供 img3d
+// pfx 回放帧按域恢复快照 — 替代整 imgBox 重拷)。返回矩形数; 每矩形
+// {x0,y0,x1,y1}; 出现过 dirtyAll 时返回 1 个全屏矩形 {0,0,-1,-1}。
+// 取出后清空 (单消费者: 主循环 img3d 段每帧一次)。
+int takeRecentDirty(int out[][4], int cap);
+
 // 取主 RT 当前内容的共享快照 SRV; STALE 时全屏 CopyResource → SYNCED。
 // 返回 nullptr: device/主 RT 不可用 (极早期), 调用方自行回退。
 // 拷贝 src=主 RT (绑 RTV 状态下 CopyResource 沿各模块既有实践)。

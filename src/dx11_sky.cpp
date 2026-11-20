@@ -3012,8 +3012,13 @@ void frame() {
                 double el = now - s_cycleStartT;
                 if (el < 0.0) el = 0.0;
                 int want = (int)ceil(el / cycTgt * 64.0);
+                // (#2804) 常规钳 8→3: 时间驱动下平均值≈周期速率×帧间隔
+                // (200fps/0.9s≈1.4块/帧), 上限只约束掉队追赶的峰值帧 —
+                // 单块 march ~0.3ms×8 = 2.4ms 峰值帧(卡顿感); 钳 3 时
+                // 64块/周期最少需 22帧×3 ≤ 周期时长(fps≥25 即满足, 快照
+                // 语义不变), 峰值 ≤0.9ms — 帧耗时方差收窄, 均值fps提升
                 blocksPerFrame = std::clamp(want - s_domeBlock, 0,
-                                            (cycTgt < 0.05) ? 64 : 8);
+                                            (cycTgt < 0.05) ? 64 : 3);
             }
             const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
             for (int b = 0; b < blocksPerFrame; b++) {
@@ -3392,6 +3397,45 @@ void frame() {
     // srv() 一次; 光照 pass 写主 RT 后按图片 bbox dirty 增量同步同一快照
     // (替代"主 RT→s_sceneTex 全屏拷"), ps_sky 的 t0 即该快照 (夜间=光照后,
     // 昼间=基底直通, 与旧版语义逐分支等价且昼间免拷贝)。
+    // ── (#2804) 天空 bbox 先算: 光照后 dirty 用「图片bbox − 天空bbox」差集
+    // (≤4矩形) — 天空域紧随 ps_sky 覆盖重同步, 中间那次全屏拷贝的天空部分
+    // 纯浪费 (4K 天空域≈50%屏 ≈ 省 ~0.2ms/帧)。
+    int skyScX = -1, skyScY = -1, skyScW = -1, skyScH = -1;
+    // (#2316风主: 中低特效云层仍贵) 天空合成 bbox scissor — 天空线框
+    // mask 外像素纯直通, ps_sky 在那里不产生差异输出, 跳过执行
+    // (4K 下天空通常占 30-60% 面积 → 合成 pass 成本等比降)。bbox 变换
+    // 与 ocean 同源 (fxcurvemask::getBoundsUV + ImageXform 逆变换),
+    // 外扩 8px 覆盖 edgeFade 渐变带与 mask 线性采样余量。
+    {
+        float uMin, vMin, uMax, vMax;
+        if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Sky, uMin, vMin,
+                                     uMax, vMax)) {
+            auto uvPx = [&](float u, float v, float& ox, float& oy) {
+                float x = (u - 0.5f) * xf.dw, y = (v - 0.5f) * xf.dh;
+                ox = xf.cx + x * xf.cosR - y * xf.sinR;
+                oy = xf.cy + x * xf.sinR + y * xf.cosR;
+            };
+            float px[4], py[4];
+            uvPx(uMin, vMin, px[0], py[0]);
+            uvPx(uMax, vMin, px[1], py[1]);
+            uvPx(uMin, vMax, px[2], py[2]);
+            uvPx(uMax, vMax, px[3], py[3]);
+            float minX = px[0], maxX = px[0], minY = py[0], maxY = py[0];
+            for (int i = 1; i < 4; i++) {
+                minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
+                minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
+            }
+            minX -= 8.0f; minY -= 8.0f; maxX += 8.0f; maxY += 8.0f;
+            int cx0 = (std::max)(0, (int)floorf(minX));
+            int cy0 = (std::max)(0, (int)floorf(minY));
+            int cx1 = (std::min)(g_dx11.width, (int)ceilf(maxX));
+            int cy1 = (std::min)(g_dx11.height, (int)ceilf(maxY));
+            if (cx1 > cx0 && cy1 > cy0) {
+                skyScX = cx0; skyScY = cy0;
+                skyScW = cx1 - cx0; skyScH = cy1 - cy0;
+            }
+        }
+    }
     {
         const bool wantLight = cb.lightInfluence > 0.001f && s_psLight != nullptr;
         if (wantLight) {
@@ -3482,50 +3526,36 @@ void frame() {
             ID3D11RenderTargetView* nullRtv = nullptr;
             g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
             if (lscX >= 0) {
-                const int lbox[4] = { lscX, lscY, lscX + lscW, lscY + lscH };
-                scenesnap::dirty(lbox);
+                // (#2804) 差集 dirty: 图片bbox − 天空bbox (天空域紧随 ps_sky
+                // 覆盖+重同步, 中间拷贝纯浪费); 无天空bbox时退化为原全量
+                if (skyScX < 0) {
+                    const int lbox[4] = { lscX, lscY, lscX + lscW, lscY + lscH };
+                    scenesnap::dirty(lbox);
+                } else {
+                    int hx0 = (std::max)(lscX, skyScX);
+                    int hy0 = (std::max)(lscY, skyScY);
+                    int hx1 = (std::min)(lscX + lscW, skyScX + skyScW);
+                    int hy1 = (std::min)(lscY + lscH, skyScY + skyScH);
+                    int bx0 = lscX, by0 = lscY, bx1 = lscX + lscW, by1 = lscY + lscH;
+                    if (hx1 <= hx0 || hy1 <= hy0) {   // 无相交: 全量
+                        const int lbox[4] = { bx0, by0, bx1, by1 };
+                        scenesnap::dirty(lbox);
+                    } else {                           // 上下左右环 ≤4 矩形
+                        const int ring[4][4] = {
+                            { bx0, by0, bx1, hy0 }, { bx0, hy1, bx1, by1 },
+                            { bx0, hy0, hx0, hy1 }, { hx1, hy0, bx1, hy1 } };
+                        for (int r = 0; r < 4; r++) {
+                            if (ring[r][2] > ring[r][0] && ring[r][3] > ring[r][1])
+                                scenesnap::dirty(ring[r]);
+                        }
+                    }
+                }
             } else {
                 scenesnap::dirtyAll();   // 图片 bbox 失效兜底 → 全屏同步
             }
         }
         // 昼间 (lightInfl≈0 恒等): 快照仍=帧首基底未被写, ps_sky 的 t0
         // 直接复用 (零拷贝, 等价旧版昼间 src 直拷)。
-    }
-    // (#2316 风主: 中低特效云层仍贵) 天空合成 bbox scissor — 天空线框
-    // mask 外像素纯直通, ps_sky 在那里不产生差异输出, 跳过执行
-    // (4K 下天空通常占 30-60% 面积 → 合成 pass 成本等比降)。bbox 变换
-    // 与 ocean 同源 (fxcurvemask::getBoundsUV + ImageXform 逆变换),
-    // 外扩 8px 覆盖 edgeFade 渐变带与 mask 线性采样余量。
-    int skyScX = -1, skyScY = -1, skyScW = -1, skyScH = -1;
-    {
-        float uMin, vMin, uMax, vMax;
-        if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Sky, uMin, vMin,
-                                     uMax, vMax)) {
-            auto uvPx = [&](float u, float v, float& ox, float& oy) {
-                float x = (u - 0.5f) * xf.dw, y = (v - 0.5f) * xf.dh;
-                ox = xf.cx + x * xf.cosR - y * xf.sinR;
-                oy = xf.cy + x * xf.sinR + y * xf.cosR;
-            };
-            float px[4], py[4];
-            uvPx(uMin, vMin, px[0], py[0]);
-            uvPx(uMax, vMin, px[1], py[1]);
-            uvPx(uMin, vMax, px[2], py[2]);
-            uvPx(uMax, vMax, px[3], py[3]);
-            float minX = px[0], maxX = px[0], minY = py[0], maxY = py[0];
-            for (int i = 1; i < 4; i++) {
-                minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
-                minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
-            }
-            minX -= 8.0f; minY -= 8.0f; maxX += 8.0f; maxY += 8.0f;
-            int cx0 = (std::max)(0, (int)floorf(minX));
-            int cy0 = (std::max)(0, (int)floorf(minY));
-            int cx1 = (std::min)(g_dx11.width, (int)ceilf(maxX));
-            int cy1 = (std::min)(g_dx11.height, (int)ceilf(maxY));
-            if (cx1 > cx0 && cy1 > cy0) {
-                skyScX = cx0; skyScY = cy0;
-                skyScW = cx1 - cx0; skyScH = cy1 - cy0;
-            }
-        }
     }
     // (#2316令1方案①) 中低档合成降分辨率: ps_sky→半分RT→blit上采样
     // 回主RT (High 档 s_skyLoRtv=nullptr 走原全分辨率路径, 画质不动)

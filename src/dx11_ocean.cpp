@@ -1098,10 +1098,17 @@ void frame() {
                                             s_cloudShadSrv,   // t16 云影LUT (#2795)
                                             s_radLutSrv };    // t17 天空辐射LUT (#2795)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
-    cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
-    cb.partOrig[1] = (float)s_partOY;
-    cb.partSize[0] = (float)(s_partOW > 0 ? s_partOW : 1);
-    cb.partSize[1] = (float)(s_partOH > 0 ? s_partOH : 1);
+    // (#2804) 无粒子overlay(折射底部鱼层t5)时矩形置(0,0) — shader 端
+    // partSize.x<=0.5 uniform 分支跳过 partTex 采样(空载=透明,数学等价)
+    if (s_partSrv && s_partOW > 0 && s_partOH > 0) {
+        cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
+        cb.partOrig[1] = (float)s_partOY;
+        cb.partSize[0] = (float)s_partOW;
+        cb.partSize[1] = (float)s_partOH;
+    } else {
+        cb.partOrig[0] = cb.partOrig[1] = 0.0f;
+        cb.partSize[0] = cb.partSize[1] = 0.0f;
+    }
     // r16~r18: FFT 级联 (#2100)
     cb.casc0[0] = ci0.uvScaleX; cb.casc0[1] = ci0.uvScaleY;
     cb.casc0[2] = ci0.dispScale; cb.casc0[3] = ci0.normScale;
@@ -1315,8 +1322,82 @@ void frame() {
         drawQuad(rtv, g_dx11.width, g_dx11.height, s_psUp, upSrvs, 13,
                  &cb, sizeof(cb), sbX, sbY, sbW, sbH);
     } else {
-        drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 18, &cb, sizeof(cb),
-                 sbX, sbY, sbW, sbH);
+        // (#2804) 全屏 quad 早退域差集 scissor: 网格在场时, ps_ocean 在内缩
+        // 方形 [-r+60kW, r-60kW]² 内全部早退(输出=原图采样, 主RT已=pfx恢复
+        // 的底图 → 不写=同输出, 数学等价)。该域投影屏幕 AABB 从绘制域差除,
+        // 早退像素的 mask/双采样+ray ALU (~40%屏) 整段跳过。
+        // 物理xz→屏幕px: 虚拟相机(0,camH,0) 正向投影 (skImageUVToRay 逆)
+        // + 图片UV→屏幕 (uvPx 同式)。
+        int psRects[4][4];   // 差集矩形(x,y,w,h)
+        int psRectN = 1;
+        psRects[0][0] = sbX; psRects[0][1] = sbY;
+        psRects[0][2] = sbW; psRects[0][3] = sbH;
+        if (gridDraw && sbW > 0) {
+            const float kW = cb.camHeight / 4.5f;   // 与 shader 同源 (camH已下限钳)
+            const float rIn = cb.gridRadius - 60.0f * kW;
+            if (rIn > 1.0f) {
+                const float fovH = 2.0f * atanf(tanf(cb.fovV * 0.5f) *
+                                                (std::max)(cb.aspect, 1e-4f));
+                // 物理角点 → 图片UV → 屏幕px
+                auto xzPx = [&](float x, float z, float& ox, float& oy) {
+                    float dx = x, dy = -cb.camHeight, dz = z;   // P - C
+                    float L = sqrtf(dx * dx + dy * dy + dz * dz);
+                    dx /= L; dy /= L; dz /= L;
+                    float yaw = atan2f(dx, dz);
+                    float pitch = asinf((std::max)(-1.0f, (std::min)(1.0f, dy)));
+                    float u = 0.5f + yaw / fovH;
+                    float v = cb.horizonV - pitch / cb.fovV;
+                    // 图片UV → 屏幕px (与 ps_ocean pixelToImageUV/bbox uvPx 同式)
+                    float mx = (u - 0.5f) * xf.dw, my = (v - 0.5f) * xf.dh;
+                    ox = xf.cx + mx * xf.cosR - my * xf.sinR;
+                    oy = xf.cy + mx * xf.sinR + my * xf.cosR;
+                };
+                // 内缩方形8采样点(4角+4边中点, 曲线投影凸包保守)求AABB
+                float ax0 = 1e30f, ax1 = -1e30f, ay0 = 1e30f, ay1 = -1e30f;
+                const float kSmp[8][2] = {
+                    { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 },
+                    { 0, -1 }, { 0, 1 }, { -1, 0 }, { 1, 0 } };
+                for (auto& s : kSmp) {
+                    float px2, py2;
+                    xzPx(s[0] * rIn, s[1] * rIn, px2, py2);
+                    ax0 = (std::min)(ax0, px2); ax1 = (std::max)(ax1, px2);
+                    ay0 = (std::min)(ay0, py2); ay1 = (std::max)(ay1, py2);
+                }
+                // 外扩8px余量(投影二次曲线凸包/AABB比真实域大, 只多不少方向安全:
+                // 差除域偏小=多画早退像素无害; 偏大会裁掉外圈过渡带=gFade黑带)
+                // — AABB ⊇ 投影域(凸性), 外扩后仍 ⊇, 裁掉的必是早退像素
+                int gx0 = (std::max)((int)floorf(ax0) - 8, 0);
+                int gy0 = (std::max)((int)floorf(ay0) - 8, 0);
+                int gx1 = (std::min)((int)ceilf(ax1) + 8, (int)g_dx11.width);
+                int gy1 = (std::min)((int)ceilf(ay1) + 8, (int)g_dx11.height);
+                // bbox − gridAABB 差集 (≤4矩形: 上/下/左/右环)
+                int bx0 = sbX, by0 = sbY, bx1 = sbX + sbW, by1 = sbY + sbH;
+                int hx0 = (std::max)(gx0, bx0), hy0 = (std::max)(gy0, by0);
+                int hx1 = (std::min)(gx1, bx1), hy1 = (std::min)(gy1, by1);
+                if (hx1 > hx0 && hy1 > hy0) {
+                    psRectN = 0;
+                    const int ring[4][4] = {
+                        { bx0, by0, bx1, hy0 }, { bx0, hy1, bx1, by1 },
+                        { bx0, hy0, hx0, hy1 }, { hx1, hy0, bx1, hy1 } };
+                    for (auto& r : ring) {
+                        if (r[2] > r[0] && r[3] > r[1]) {
+                            psRects[psRectN][0] = r[0];
+                            psRects[psRectN][1] = r[1];
+                            psRects[psRectN][2] = r[2] - r[0];
+                            psRects[psRectN][3] = r[3] - r[1];
+                            psRectN++;
+                        }
+                    }
+                    if (psRectN == 0) psRectN = 0;   // 差集空=全早退(不画)
+                }
+            }
+        }
+        // 差集矩形逐块绘制 (quad VS 三角便宜; 空差集=整pass跳过)
+        for (int r = 0; r < psRectN; r++) {
+            drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 18, &cb,
+                     sizeof(cb), psRects[r][0], psRects[r][1],
+                     psRects[r][2], psRects[r][3]);
+        }
 
         // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
         // 全屏 pass 先画 (内圈 gridOn 像素早退写底图), 网格后画 alpha blend

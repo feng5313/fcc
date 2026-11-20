@@ -374,7 +374,11 @@ void main(uint3 gid : SV_DispatchThreadID) {
         foam = clamp(foam, 0.0, 1.0);
         foamBuf[fidx] = foam;
         float2 grad = float2(dhydx, dhydz) / (1.0 + abs(float2(dhxdx, dhzdz)));
-        normU[id] = float4(grad, dhxdx, foam);
+        // (#2804) z分量=波高hy: 原dhxdx全链零消费 — PS(fftWavesG/网格/surf)
+        // 只读 xy梯度+w泡沫, 位移高度并装入z后海面PS单次采样即得
+        // h+grad+foam (省每像素1次3D纹理采样×2级联); VS位移仍采dispU
+        float hy = tile4[0][lid.y][lid.x].y * signShift;
+        normU[id] = float4(grad, hy, foam);
     }
 }
 

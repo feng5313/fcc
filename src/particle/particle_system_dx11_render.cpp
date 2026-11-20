@@ -3211,6 +3211,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (fxaaEnabled_.load(std::memory_order_relaxed) &&
         (rtContent || meshDrawn || bbDrawn || !luaPipelines_.empty()))
         applyFxaaPass(gpu_->rtW, gpu_->rtH);
+    // (#2804) 记录RT内容标志 — overlay合成端(涟漪后/海洋后blit)空载帧跳过
+    // 全屏合成(全透明纹理blend=视觉零差异); 跳帧时纹理保帧, 标志同样保帧
+    lastRenderHadContent_ =
+        rtContent || meshDrawn || bbDrawn || !luaPipelines_.empty();
     rMark2(3);
     // 解绑渲染域SRV(防下帧CS UAV同资源hazard — update的CS dispatch绑
     // particles等UAV, 与残留SRV互斥)
