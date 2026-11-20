@@ -15,7 +15,6 @@
 
 #include "imgui.h"
 #include "i18n.h"
-#include "pay/pay_core.h"    // wishPauseActive（星暂停计费提示）
 #include "pay/pay_site.h"
 #include "platform_win32.h"  // dpi()
 #include "ui_theme.h"        // getAccentColor()
@@ -51,14 +50,19 @@ void drawStar(ImDrawList* dl, ImVec2 c, float r) {
     dl->AddPolyline(pts, 10, edge, ImDrawFlags_Closed, dpi(1.2f));
 }
 
-// starCount — 行内矢量星 + 星数（Dummy 右移光标占位，数字续在同一行）。
+// starCount — 行内矢量星 + 星数：单个 Dummy 预留总宽，图标与数字均由 draw list
+// 固定偏移绘制（风主指示：星与数字之间不得换行）。
 void starCount(int n) {
     const float fs = ImGui::GetFontSize();
     const float r = fs * 0.46f;
+    const std::string cnt = std::to_string(n);
+    const float cntW = fs * 0.55f * (float)cnt.size();
     const ImVec2 scr = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.3f, fs));
-    drawStar(ImGui::GetWindowDrawList(), ImVec2(scr.x + r, scr.y + fs * 0.5f), r);
-    ImGui::TextDisabled("%d", n);
+    ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.3f + cntW, fs));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    drawStar(dl, ImVec2(scr.x + r, scr.y + fs * 0.5f), r);
+    dl->AddText(ImVec2(scr.x + r * 2.0f + fs * 0.3f, scr.y),
+                ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt.c_str());
 }
 
 // wishResizeCb — std::string 编辑缓冲扩容回调（固定 capacity 传 size()+1 时空串容量=1，
@@ -120,8 +124,7 @@ void renderAboutWishSection() {
     }
     if (!open) return;
 
-    if (pay::wishPauseActive())
-        ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s", _("wish.billing_paused"));
+    // （星暂停计费横幅已按风主指示移除；暂停机制本身不变，见 pay_core 计费折算）
 
     // ---- 根分支「新愿望」按钮（消耗一颗星，新愿望拥有一颗星；无星禁用） ----
     ImGui::BeginDisabled(w.busy || w.stars == 0);
