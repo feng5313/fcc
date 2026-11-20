@@ -44,6 +44,12 @@ struct DrawCtx {
                                        // null=交互未激活, shader cloudBrushOn=0 不采样)
     ID3D11ShaderResourceView* trailRadSrv = nullptr;   // #2730 笔迹半径记录场 (PS t14;
                                        // null=未激活, 半径采样返回0 → 带体不生成)
+    ID3D11ShaderResourceView* waterLutSrv = nullptr;  // #2795 水线LUT (PS t15;
+                                       // null=回退逐像素8次mask二分)
+    ID3D11ShaderResourceView* cloudShadSrv = nullptr; // #2795 云影LUT (PS t16;
+                                       // null=回退实时oceanCloudDensity)
+    ID3D11ShaderResourceView* radLutSrv = nullptr;    // #2795 天空辐射LUT (PS t17;
+                                       // null=回退skSkyRadiance解析链)
     ID3D11SamplerState* sampClamp = nullptr;        // s0/s1 (CLAMP, 同 dx11_ocean)
     ID3D11SamplerState* sampWrap = nullptr;         // PS s2 WRAP+LINEAR (泡沫/fbm场)
     int w = 0, h = 0;

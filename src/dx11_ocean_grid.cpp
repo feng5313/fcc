@@ -731,15 +731,18 @@ void draw(const DrawCtx& ctx) {
         if (s_noPs) ps = nullptr;   // #2180 二分诊断: 隔离像素侧
         g_dx11.context->PSSetShader(ps, nullptr, 0);
 
-        ID3D11ShaderResourceView* srv[15] = {
+        ID3D11ShaderResourceView* srv[18] = {
             ctx.sceneSrv, ctx.maskSrv, ctx.rippleSrv, ctx.obstSrv, ctx.histSrv,
             ctx.partSrv, ctx.worleySrv, ctx.dispSrv, ctx.normSrv, ctx.skyMaskSrv,
             ctx.shoreSrv,   // t10 岸距离场 (#10150; null=纹理未绑, 深水语义)
             ctx.deformSrv,  // t11 布料变形场 (#2191; null=布料未激活)
             nullptr,        // t12 保留
             ctx.trailSrv,   // t13 云轨迹交互场 (#2663)
-            ctx.trailRadSrv }; // t14 笔迹半径记录场 (#2730)
-        g_dx11.context->PSSetShaderResources(0, 15, srv);
+            ctx.trailRadSrv, // t14 笔迹半径记录场 (#2730)
+            ctx.waterLutSrv, // t15 水线LUT (#2795; null=shader回退二分)
+            ctx.cloudShadSrv, // t16 云影LUT (#2795; null=回退实时)
+            ctx.radLutSrv }; // t17 天空辐射LUT (#2795; null=回退解析链)
+        g_dx11.context->PSSetShaderResources(0, 18, srv);
         ID3D11SamplerState* samps[3] = { ctx.sampClamp, ctx.sampClamp, ctx.sampWrap };
         g_dx11.context->PSSetSamplers(0, 3, samps);
         // VS: t7 位移图 + s1 WRAP LINEAR (FFT 位移采样)

@@ -103,36 +103,18 @@ float2 pixelToImageUV(float2 px) {
 }
 
 // ----------------------------------------------------------------------------
-// 云密度场 — #2100 参考直译 (clayjohn v2 clouds.glsl density() L109-137):
-// 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
-// → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
-// (extK 链, 风主认可光影版语义)
-// lod = 基础域 mip 级 (层纹根修 #风主 S4 实锤步距拍频): march 步距 44~
-// 264m vs 纹理 texel 基础 97.7m/detail 26m 欠采样 → 步进×worley 格线周期
-// (1042m)+detail 高频拍频 = 层纹 (S4: dtCap 固定 88m 有改善)。预滤波 mip
-// 链 + 按步距选 mip = 任意步距等效过采样 (88m 小步距的无层纹效果, 但步距
-// /覆盖不变 → 云厚度感不变, 性能零变化); detail 域 (qd=q·1.8, 频率×3.75)
-// 自动 +log2(3.75)=1.907 级。光 od (ls=thick/64≤34m) 基础 mip0。
-// band = 笔迹圆剖面的占据度 (0=无笔迹); rhoV/rhoH 归一距离供自身高度因子
-float cloudShape(float3 p, float lod, float dy, out float band) {
-    float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
-    float rho = 2.0;   // 笔迹圆截面归一距离 (天然像素不用)
-
-    // 风偏移: 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)。
-    // #2100 风速标度统一: march ×1.0 = 合成端 advection ×1.0 (零跳变)
-    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time;
-    q *= 1.0 / 6000.0;
-    // 3D 纹理域: 128³ = 12.5km (q 单位 6km → ×0.48 = 1 周期/12.5km)
-    float3 nq = q * 0.48;
-
-    // ── 天气图 (参考 weather_noise 16.7km 两场) ──
-    // #2100 风速全速 (风主: 实际漂移≈参数/10 严重不符 — 旧3%慢漂砍的是宏
-    // 覆盖岛=肉眼追踪的运动主体; 云团必须按面板风速过顶)
-    float2 wq = (p.xz - windVec * time) / 6000.0;
+// (#2795) 天气图查询 — 从 cloudShape 抽出的纯 p.xz 缓变场 (5km 特征尺度):
+// 高度剖面四门限 grad + 覆盖场 wb。抽出动机: lightOpticalDepth 每视步调
+// cloudShape 7 次 (6 步+远采样), 每次重算 6×skFbm2 天气链 = march 主成本
+// (216 步 × 8 次 × ~500 ops ≈ 每 px 95 万 ALU)。光程 ≤0.5×层厚 (数百 m)
+// << 5km 特征尺度 → 光采样点共享视点天气 (Δgrad/Δwb <1%, od 内不可辨);
+// 视 march 每步仍精确计算, 天气计算量 8→1/步, 形态逐点公式零改动。
+void weatherAt(float2 xz, out float4 grad, out float wb) {
+    float2 wq = (xz - windVec * time) / 6000.0;
     // 演化 (#9649→#2100→#2589 r2): 变形场双固定场crossfade — 历史: time线性
     // 平移=剪切无界累积拉斜; 闭环圆周平移(cos/sin, r1)=采样域平移, e=1时
     // 平移速度>风速 → 云飘向偏离风向且随相位转动 (风主#12266实测"飘向随
-    // 机变化"), 快照冻结下平移跳变=阶梯感放大时尤甚 (r1被否根因)。r2:
+    // 随机变化"), 快照冻结下平移跳变=阶梯感放大时尤甚 (r1被否根因)。r2:
     // 零平移纯形态演化 — 两组固定fbm场按 morphLive(实时连续相位) 的 cos
     // 包络交叉淡化: 场值插值路径上每点都是合法云分布 = 天气图原地重组
     // (云团生长消亡), 无任何位置分量; cos 在 wrap[0,1) 无缝, e=0 冻结
@@ -152,9 +134,39 @@ float cloudShape(float3 p, float lod, float dy, out float band) {
     float wS = 1.0 - saturate(cloudType * 2.0);
     float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
     float wC = saturate(cloudType - 0.5) * 2.0;
-    float4 grad = float4(0.02, 0.05, 0.09, 0.11) * wS
-                + float4(0.02, 0.20, 0.48, 0.625) * wSC
-                + float4(0.01, 0.0625, 0.78, 1.0) * wC;
+    grad = float4(0.02, 0.05, 0.09, 0.11) * wS
+         + float4(0.02, 0.20, 0.48, 0.625) * wSC
+         + float4(0.01, 0.0625, 0.78, 1.0) * wC;
+    // 覆盖场 (#2100 参考直译 + 覆盖率语义; wb 语义原样, coverage CB 注入)
+    wb = saturate((skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.30) * 4.0);
+    wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
+}
+
+// ----------------------------------------------------------------------------
+// 云密度场 — #2100 参考直译 (clayjohn v2 clouds.glsl density() L109-137):
+// 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
+// → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
+// (extK 链, 风主认可光影版语义)
+// lod = 基础域 mip 级 (层纹根修 #风主 S4 实锤步距拍频): march 步距 44~
+// 264m vs 纹理 texel 基础 97.7m/detail 26m 欠采样 → 步进×worley 格线周期
+// (1042m)+detail 高频拍频 = 层纹 (S4: dtCap 固定 88m 有改善)。预滤波 mip
+// 链 + 按步距选 mip = 任意步距等效过采样 (88m 小步距的无层纹效果, 但步距
+// /覆盖不变 → 云厚度感不变, 性能零变化); detail 域 (qd=q·1.8, 频率×3.75)
+// 自动 +log2(3.75)=1.907 级。光 od (ls=thick/64≤34m) 基础 mip0。
+// band = 笔迹圆剖面的占据度 (0=无笔迹); rhoV/rhoH 归一距离供自身高度因子
+// (#2795) grad/wb = 调用方传入的天气图 (视点查询值, 光 od 共享复用)
+float cloudShape(float3 p, float lod, float dy, out float band,
+                 float4 grad, float wb) {
+    float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
+    float rho = 2.0;   // 笔迹圆截面归一距离 (天然像素不用)
+
+    // 风偏移: 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)。
+    // #2100 风速标度统一: march ×1.0 = 合成端 advection ×1.0 (零跳变)
+    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time;
+    q *= 1.0 / 6000.0;
+    // 3D 纹理域: 128³ = 12.5km (q 单位 6km → ×0.48 = 1 周期/12.5km)
+    float3 nq = q * 0.48;
+
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
 
     // ── #2663/#2731 云交互笔迹 = 天然云链的体积足迹 (同一流程, 无带体特殊化) ──
@@ -206,21 +218,7 @@ float cloudShape(float3 p, float lod, float dy, out float band) {
 
     // ── coverage — #2100 参考直译 (clouds.glsl L123-125) ──
     // weather_coverage = coverage · weather.b; remap(base·g, 1-wc, 1)·wc
-    // 旧 thr=0.80-0.65·wcEff 是按已损坏纹理(平场0.108)标定的错误映射 —
-    // 烘焙修复后 R=PW μ0.63/G μ0.71 (与 Python 模拟一致), 直接用参考式
-    // #2100 [实验] 禁用硬门控: 真纹理的PW细胞自带聚类 (旧"弥散无团"是
-    // 平场纹理无细胞所致), 掠射视线穿门控单元=瓦片伪影 (cloud_v14)
-    // #2100 覆盖场宽幅化 (云团分立/蓝天隙根修): 参考weather.b实测 μ0.577
-    // 全幅 [0.07,1.0] p25-p75 [0.49,0.68] — 空间巨变 = 大团密云区与晴空区
-    // 分立。#2100 锐化低偏 ((v-0.30)×4.0: μ0.36 σ0.34, p25≈0.12 p75≈0.55,
-    // ~14%纯晴区) — 旧 (v-0.19)×2.8 分布过窄 (p25≈0.32), cov0.45 时门限
-    // 0.71 被 80%+ 采样点超过 = 全天灰毯无蓝天 ("和参考没关系"主形态差异;
-    // 参考 cov0.2 门限 0.885 仅峰值区过 = 50% 蓝天); 尺度1.20 = 5km 单元
-    float wb = saturate((skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.30) * 4.0);
-    // #2100 覆盖率语义 (风主: cov拉满有明显空洞): wb 低谷区 (fbm→0) 使
-    // wc=1·0=0 → remap 门限=1 → base=0 = 空洞。cov² 渐进满铺: cov=1 时
-    // wb≡1 无洞, cov0.3(默认) 仅 9% 偏移 = 低覆盖观感不变
-    wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
+    // (wb 覆盖场已由 weatherAt 计算/传入 — #2795 光 od 共享视点天气图)
     // 天然覆盖场 (空洞 G 削减天然云 = 驱散穿透云层语义)
     float wc = saturate(coverage) * wb * (1.0 - trHole);
     // #2730: 笔迹足迹内等效覆盖率抬到满 (门限全开 → 连续), 幅度仍 min(wc,0.35) 且
@@ -270,7 +268,8 @@ float cloudShape(float3 p, float lod, float dy, out float band) {
 // 现 ls=层厚·0.09 (6 步=0.54×层厚, 全部在层内) → od 随采样路径在层内的
 // 位置真实变化 (顶部薄/底部厚) = 顶亮底暗的空间梯度; 远采样 8×ls 承担
 // 大尺度云柱自阴影 (低频明暗分异)。采样次数不变 = 性能零变化。
-float lightOpticalDepth(float3 p, float3 L) {
+// (#2795) grad/wb=视点天气图传入共享 (光程数百 m << 5km 天气特征尺度)
+float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb) {
     static const float3 kRV[6] = {
         float3(0.0, 0.0, 0.0),
         float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
@@ -287,12 +286,13 @@ float lightOpticalDepth(float3 p, float3 L) {
     [loop] for (int i = 0; i < 6; i++) {
         if (i >= (int)lightSteps) break;
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
-        cd += cloudShape(sp, 0.0, L.y * ls, odBand);     // 光od: ls=thick/64≤34m 基础mip0
+        cd += cloudShape(sp, 0.0, L.y * ls, odBand, grad, wb);  // 光od: ls=thick/64≤34m 基础mip0
     }
     // 远采样 (参考 L195: 18·lss 单点, 密度 pow 高度衰减)
     float3 dp = p + L * (ls * 18.0);
     float dhf = saturate((dp.y - cloudBase) / max(cloudThick, 1.0));
-    cd += pow(cloudShape(dp, 0.0, L.y * ls * 18.0, odBand), (1.0 - dhf) * 0.8 + 0.5);
+    cd += pow(cloudShape(dp, 0.0, L.y * ls * 18.0, odBand, grad, wb),
+              (1.0 - dhf) * 0.8 + 0.5);
     // #2100 光od ×3 (0.2→0.6): 掠射相机视路(10-30km)>>光路(~0.5×层厚),
     // 视od饱和而光odS仅~0.8 → 云面明暗无对比=实心胶体主因; ×3 后
     // odS 2~3 (核心暗/薄缘亮) = 表面立体读向 (参考仰视相机无此不对称)
@@ -462,9 +462,13 @@ float4 main(PS_IN i) : SV_Target {
         // detail 域 cloudShape 内部自动 +1.907。等效于 S4 的 88m 小步距
         // 过采样效果, 但步距/覆盖不变 (云厚度感不变), 性能零变化。
         float mip = max(0.0, log2(dt * 1.4 / 97.66));
-        float d = cloudShape(p, mip, rd.y * dt, band);   // dy=步竖向位移
+        // (#2795) 天气图每视步查询一次, 光 od 7 采样共享 (见 weatherAt)
+        float4 wGrad;
+        float wWb;
+        weatherAt(p.xz, wGrad, wWb);
+        float d = cloudShape(p, mip, rd.y * dt, band, wGrad, wWb);   // dy=步竖向位移
         if (d > 0.005) {
-            float od = lightOpticalDepth(p, L);
+            float od = lightOpticalDepth(p, L, wGrad, wWb);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
             // = 锐利明暗对比 (立体感主源) ──

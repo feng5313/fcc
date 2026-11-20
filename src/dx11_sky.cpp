@@ -11,6 +11,7 @@
 
 #include "dx11_sky.h"
 #include "dx11_context.h"
+#include "dx11_ocean.h"     // radLutSrv (#2795 ps_sky 天空辐射LUT查表)
 #include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex 双缓冲
 #include "dx11_worley.h"
 #include "adaptive_quality.h"
@@ -1383,6 +1384,10 @@ static ID3D11Buffer* s_cbTrail = nullptr;
 static double s_trailLastActiveT = -1e9;   // 最近有效滑条时刻 (排空窗基准)
 static double s_trailLastT = -1.0;         // 上次更新 pass 时刻 (decay dt)
 static bool s_trailOn = false;             // march 端生效标志 (含排空窗)
+// #2795 最近一次实际 stamp 沉积时刻 — 快照周期收紧(trailFast)只应覆盖
+// 真正的描绘期; 滑条非零但从未划线时保持常规周期 (0.09s 紧周期+8块/帧
+// 全速 march = 空场场景的帧率杀手)
+static double s_trailLastStampT = -1e9;
 // #13708-1 无云空闲判据用: 场内容能量镜像 (stamp 注入 + τ 衰减, CPU 计数
 // 免 GPU 回读) — 能量>ε = 场有可见内容; τ=8s 场衰减同源, 3τ 后残值≈5%
 static float s_trailEnergy = 0.0f;
@@ -1827,6 +1832,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     ReleaseSRWLockExclusive(&s_trailInjLock);
     s_lastStampN = nMouse;   // #2730 验收取证: 本帧实际沉积 stamp 数
     s_trailEnergy += (float)nMouse;   // #13708-1 场能量注入 (每 stamp 等权)
+    if (nMouse > 0 || nRad > 0)
+        s_trailLastStampT = now;      // #2795 描绘活跃时刻 (周期收紧窗基准)
 
     // 带半径目标缓存: 无 stamp 帧沿用上一值 (排空窗内同宽渐渐消退)
     float growL = frameL > 0.0f ? frameL : s_trailGrowL;
@@ -1851,6 +1858,13 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
             s_trailDispN++;
         }
     }
+
+    // (#2795) 场能量镜像≈0 且本帧无 stamp/3D注入 = 场内容已排空 — 两个
+    // 2048² 更新 pass (场+半径场) 纯空转 (衰减无内容可衰), 跳过。划线瞬间
+    // energy>0 / stamp 计数>0 即恢复。τ=8s 衰减尾程 energy<0.01 = 残值
+    // ≈5% 以下 (与 cloudIdle 同判据), 视觉已不可见。
+    if (s_trailEnergy <= 0.01f && nMouse == 0 && nRad == 0)
+        return;
 
     // ── 更新 pass: src ping → dst pong (风平流+包络/愈合+湍流纹理+stamps) ──
     // 十六轮: R 无 exp 衰减 (shader 年龄包络 0-22s 平台→30s 归零), r0[0] 弃用
@@ -1999,12 +2013,38 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
             : 0.95f + (0.55f - 0.95f) * (std::max)(0.0f, (std::min)(1.0f, (mag - 2.5f) / 3.5f));
         return s * sigScale;
     };
+    // #2795 性能: 鼠标逆投影→天空方向 m; 每星仅 dot(sd, R·m)>cos(angR)
+    // 预筛 (~5 flop), 命中锥内星才走 disp(exp+2pow)+投影(4×三角)完整链。
+    // 等价性: 屏距 ≤hitR(<4px 恒成立)的星与 m 的真实角距
+    // ≤√(Δyaw²+Δpitch²) ≤√2·hitR·max(fovH/dw, fovV/dh), 预筛角取该上界
+    // ×2 保守 — 只可能多放行不可能漏, 放行者仍走原判定, 结果与全量一致。
+    const float asp = s_hit.xf.dw / (std::max)(s_hit.xf.dh, 1e-4f);
+    const float fovH_ =
+        2.0f * atanf(tanf(s_hit.fovV * 0.5f) * (std::max)(asp, 1e-4f));
+    const float mdx = mx - s_hit.xf.cx, mdy = my - s_hit.xf.cy;
+    const float mlx = s_hit.xf.cosR * mdx + s_hit.xf.sinR * mdy;   // skyDirToScreen
+    const float mly = -s_hit.xf.sinR * mdx + s_hit.xf.cosR * mdy;  // 末段旋转之逆
+    const float mu = mlx / (std::max)(s_hit.xf.dw, 1e-4f) + 0.5f;
+    const float mv = mly / (std::max)(s_hit.xf.dh, 1e-4f) + 0.5f;
+    const float mYaw = (mu - 0.5f) * fovH_;
+    const float mPitch = (s_hit.horizonV - mv) * s_hit.fovV;
+    const float m[3] = { sinf(mYaw) * cosf(mPitch), sinf(mPitch),
+                         cosf(mYaw) * cosf(mPitch) };
+    float Rm[3];   // R·m: dot(sd,Rm)==dot(Rᵀ·sd,m)==dot(wd,m)
+    for (int j = 0; j < 3; j++)
+        Rm[j] = s_hit.rot[j][0] * m[0] + s_hit.rot[j][1] * m[1] +
+                s_hit.rot[j][2] * m[2];
+    const float radPerPx = (std::max)(
+        fovH_ / (std::max)(s_hit.xf.dw, 1e-4f),
+        s_hit.fovV / (std::max)(s_hit.xf.dh, 1e-4f));
+    const float cosAngR = cosf(2.0f * 1.4143f * 4.0f * radPerPx);
     float bestD2 = 1e18f;
     int bestStar = -1;             // kStars 索引 (命中星)
     // #2793 (风主令) hover 覆盖全部星表恒星 (非仅 140 颗命名星 — 暗星
     // 触发率过低); 无星座(con=255)且无英文名的星不响应; 命名星显示
     // "星名·星座", 暗星显示"星座名", 无星座命名星显示英文名。
-    // 9069×(锚定+旋转+投影)≈0.1ms 可忽略
+    // 9069 星; #2795: 命中锥预筛后每星 ~15ns (星表索引+锚定指针+dot),
+    // 完整判定链仅锥内存活星 (~0-2 颗) 执行
     const int kStarN = (int)(sizeof(kStars) / sizeof(kStars[0]));
     static_assert(sizeof(kStarNamed) / sizeof(kStarNamed[0]) ==
                       sizeof(kStars) / sizeof(kStars[0]),
@@ -2017,6 +2057,9 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
         // #2793 (风主令): 获取 GPU 同源锚定方向 — 不重算
         const float* sd = nullptr;
         if (!starAnchoredDir(i, &sd)) continue;
+        // #2795 鼠标命中锥外 → 完整判定 (半径/投影/mask) 必败, 跳过
+        if (sd[0] * Rm[0] + sd[1] * Rm[1] + sd[2] * Rm[2] < cosAngR)
+            continue;
         float ax[3] = { sd[0], sd[1], sd[2] };
         float wd[3];
         for (int j = 0; j < 3; j++)     // #2793 wd=Rᵀ·sd — 与 GPU 星点渲染
@@ -2025,10 +2068,8 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
         if (astroRenderDisp(astroAmpOf(ns.mag), wd) < 0.2f) continue;
         float px, py;
         if (!skyDirToScreen(wd, s_hit, px, py)) continue;
-        // 天空 mask 内才可 hover (mask 外星空未渲染; 9069×containsUV
-        // 位图查表 O(1), 开销可忽略)
-        float asp = s_hit.xf.dw / (std::max)(s_hit.xf.dh, 1e-4f);
-        float fovH_ = 2.0f * atanf(tanf(s_hit.fovV * 0.5f) * (std::max)(asp, 1e-4f));
+        // 天空 mask 内才可 hover (mask 外星空未渲染; containsUV 位图查
+        // 表 O(1); #2795 仅命中锥内存活星执行到此处)
         float uu = 0.5f + atan2f(wd[0], wd[2]) / fovH_;
         float vv = s_hit.horizonV -
                    asinf((std::max)(-1.0f, (std::min)(1.0f, wd[1]))) / s_hit.fovV;
@@ -2040,11 +2081,12 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     }
     int bestPlanet = -1;
     for (int i = 0; i < 4; i++) {   // 行星: σ=1.05px (ps_sky.hlsl 同步)
-        if (astroRenderDisp(1.75f * kPlanets[i].amp, s_hit.planetDir[i]) < 0.2f)
-            continue;
         const float* pd = s_hit.planetDir[i];
-        float asp = s_hit.xf.dw / (std::max)(s_hit.xf.dh, 1e-4f);
-        float fovH_ = 2.0f * atanf(tanf(s_hit.fovV * 0.5f) * (std::max)(asp, 1e-4f));
+        // #2795 同星循环的鼠标命中锥预筛 (pd 即 wd 空间方向)
+        if (pd[0] * Rm[0] + pd[1] * Rm[1] + pd[2] * Rm[2] < cosAngR)
+            continue;
+        if (astroRenderDisp(1.75f * kPlanets[i].amp, pd) < 0.2f)
+            continue;
         float uu = 0.5f + atan2f(pd[0], pd[2]) / fovH_;
         float vv = s_hit.horizonV -
                    asinf((std::max)(-1.0f, (std::min)(1.0f, pd[1]))) / s_hit.fovV;
@@ -2645,7 +2687,10 @@ ID3D11ShaderResourceView* cloudTrailSrv() {
     return s_trail[0].tex ? s_trail[s_trailCur].srv : nullptr;
 }
 float cloudTrailOn() {
-    return (s_trailOn && s_trail[0].tex) ? 1.0f : 0.0f;   // SRV 未就绪=0 (null 安全)
+    // #2795: 场能量镜像≈0(从未划线/已排空)时报告0 — 消费端 shader
+    // (海洋云影 cloudBrushOn) 跳过 trail 纹理采样; 滑条非零但场全空时
+    // 2×2048² 采样/点是纯浪费。划线瞬间 energy>0 → 下帧恢复 1。
+    return (s_trailOn && s_trail[0].tex && s_trailEnergy > 0.01f) ? 1.0f : 0.0f;
 }
 // #2730 笔迹半径记录场快照 (米) — march/云影读沉积时半径, 与当前滑条/Shift 解耦
 ID3D11ShaderResourceView* cloudTrailRadiusSrv() {
@@ -2895,12 +2940,61 @@ void frame() {
                 // #2663 云轨迹交互激活时快照周期收紧 (0.15→0.09s): 航迹效果
                 // 传播到 dome 的延迟减半 (march块率≈×1.7, 仅交互激活期间;
                 // 风主令#12560 响应不平滑/太慢对症)
-                const double cycleBase =
-                    (aq::effectiveMode() == (int)aq::Mode::Low)
-                        ? 0.8
-                        : (s_envCycle > 0.0 ? s_envCycle : 0.15);
+                // (#2795) 光源角速度自适应周期: 快照滞后仅由光源(太阳/月亮)
+                // 转动产生 — autoCycle/手动拖 tod 时保持 0.15s 紧周期(滞后≤2°
+                // 语义不变); 光源静止场景(固定 tod)周期延长至 0.45s, march
+                // 块率×0.33 (静止场景无光照滞后可损失, 云形演化由 crossfade
+                // 平滑, morph/风移 0.45s 内相位变化 <1% 不可辨)。
+                double cycleBase;
+                if (aq::effectiveMode() == (int)aq::Mode::Low) {
+                    cycleBase = 0.8;
+                } else if (s_envCycle > 0.0) {
+                    cycleBase = s_envCycle;   // 显式 env 覆盖
+                } else {
+                    // 光源角速度 (EMA 平滑): 太阳/月亮取大者
+                    static float s_prevSun[3] = {0, 0, 0};
+                    static float s_prevMoon[3] = {0, 0, 0};
+                    static double s_dirPrevT = -1.0;
+                    static float s_omegaEMA = -1.0f;
+                    double nowDir = platformGetTime();
+                    float omega = 0.0f;
+                    if (s_dirPrevT > 0.0 && nowDir > s_dirPrevT) {
+                        float ds = st.sunDir[0] * s_prevSun[0] +
+                                   st.sunDir[1] * s_prevSun[1] +
+                                   st.sunDir[2] * s_prevSun[2];
+                        float dm = st.moonDir[0] * s_prevMoon[0] +
+                                   st.moonDir[1] * s_prevMoon[1] +
+                                   st.moonDir[2] * s_prevMoon[2];
+                        float ang = acosf(std::clamp(ds, -1.0f, 1.0f)) +
+                                    acosf(std::clamp(dm, -1.0f, 1.0f));
+                        omega = ang / (float)(nowDir - s_dirPrevT);
+                        s_omegaEMA = (s_omegaEMA < 0.0f)
+                                         ? omega
+                                         : s_omegaEMA * 0.9f + omega * 0.1f;
+                    }
+                    memcpy(s_prevSun, st.sunDir, sizeof(s_prevSun));
+                    memcpy(s_prevMoon, st.moonDir, sizeof(s_prevMoon));
+                    s_dirPrevT = nowDir;
+                    // 滞后角预算 2°(0.035 rad, 同旧 0.15s@cycleSpeed50 的
+                    // 1.875°) / 角速度 → 静止(ω→0)取周期上限; 上限另受
+                    // morph 演化速率约束 (快照跨度≤3%重组相位, e=1 时
+                    // 6.7s/轮 → 0.24s 封顶; e≤0.27 时 0.9s — 风移 225m/0.9s
+                    // 在 10km ≈1.3°, crossfade 平滑不可辨; 滑条调参走
+                    // s_domeFull 追赶不受影响)
+                    const float kSunLagRad = 0.035f;
+                    double cycMax = 0.24 / (std::max)(p.cloudEvolve, 0.05f);
+                    cycMax = (std::min)(cycMax, 0.9);
+                    cycleBase = kSunLagRad /
+                                (std::max)(s_omegaEMA, 1e-4f);
+                    cycleBase = std::clamp(cycleBase, 0.15, cycMax);
+                }
                 const bool trailFast = s_trailOn &&
+                                       (now - s_trailLastStampT) < 0.5 &&
                                        std::fabs(p.cloudMouseBrush) > 0.001f;
+                // (#2795) trailFast 收紧为「最近 0.5s 内有实际 stamp 沉积」—
+                // #2663 的 0.09s 紧周期语义 (航迹传播到 dome 延迟减半) 只在
+                // 描绘期间需要; 滑条非零但未划线/描绘间歇 = 场无新内容,
+                // 常规周期足够 (排空衰减 τ=8s 是慢过程)。
                 const double cycleTarget = trailFast
                     ? (std::min)(cycleBase, 0.09) : cycleBase;
                 const double cycTgt = cycleTarget;
@@ -2968,7 +3062,8 @@ void frame() {
                     // 快照 — 周期内 64 块读同一快照 (旧: 逐帧活场+按序分块刷新
                     // = 相邻块内容漂移 → 块边界直线接缝/带体分段跳变); 周期间
                     // 由既有 crossfade 平滑衔接 (与 s_snap 冻结同哲学)
-                    if (s_trailOn && s_trailSnap.tex) {
+                    // #2795: energy 门控 — 空场跳过 2×2048² 拷贝
+                    if (s_trailOn && s_trailEnergy > 0.01f && s_trailSnap.tex) {
                         g_dx11.context->CopyResource(
                             s_trailSnap.tex, s_trail[s_trailCur].tex);
                         if (s_trailRadSnap.tex && s_trailRad[s_trailCur].tex)
@@ -3054,12 +3149,15 @@ void frame() {
                 // t8=轨迹交互场 (#2663二轮: march 读周期冻结快照 — 周期内
                 // 64 块一致; 活场仅供快照/海洋云影); SRV 未就绪时 brushOn=0
                 // (shader 不采样=null 安全)
+                // #2795: 场能量镜像≈0(从未划线/已排空)时不绑 SRV 且
+                // brushOn=0 — march 每步 cloudShape 的 brush 分支
+                // (trail+trailRad 2×采样+ALU) 整段跳过
+                const bool trailLive = s_trailOn && s_trailEnergy > 0.01f;
                 ID3D11ShaderResourceView* trailSrv =
-                    (s_trailOn && s_trailSnap.srv) ? s_trailSnap.srv
-                                                    : nullptr;
+                    (trailLive && s_trailSnap.srv) ? s_trailSnap.srv : nullptr;
                 // t9=#2730 笔迹半径记录场快照 (米) — 与场快照同一冻结时刻
                 ID3D11ShaderResourceView* trailRadSrv =
-                    (s_trailOn && s_trailRadSnap.srv) ? s_trailRadSnap.srv
+                    (trailLive && s_trailRadSnap.srv) ? s_trailRadSnap.srv
                                                       : nullptr;
                 cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互 (含排空窗)
                 cb.brushK = s_trailBrushK;  // 二十二轮: (保留诊断, march 半径已读 t9)
@@ -3260,7 +3358,7 @@ void frame() {
     cb.deformDiv = (float)deformDiv;
     cb.moonDiskSz = p.moonDiskSize;   // #2762 滚轮悬停缩放 (默认1.24)
     cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
-    ID3D11ShaderResourceView* srvs[17] = { scenesnap::srv(), cloudShow, skySrv,
+    ID3D11ShaderResourceView* srvs[18] = { scenesnap::srv(), cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
@@ -3268,9 +3366,17 @@ void frame() {
                                            s_starCellSrv,
                                            waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
                                                        : skySrv,   // t11 水面mask(#10112 天空优先级最低)
-                                             deformSrv,
-                                             s_meanRGSrv,   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
-                                             s_conSegSrv, s_conTileSrv, s_conRefSrv };   // t14/15/16 #2793 连线 tile 索引
+                                              deformSrv,
+                                              s_meanRGSrv,   // t12布料变形场(#2191) | t13均值GPU归约sum,cnt(#2316)
+                                              s_conSegSrv, s_conTileSrv, s_conRefSrv,   // t14/15/16 #2793 连线 tile 索引
+                                              // #2795二分诊断 FCC_SKYLUT_OFF=1: t17 置 null → ps_sky LUT
+                                              // 查表 A=0 回退解析链 (闪烁/色变根源二分开关)
+                                              (!([] {
+                                                   const char* e = getenv("FCC_SKYLUT_OFF");
+                                                   return e && *e && *e != '0';
+                                               }())
+                                                   ? (ID3D11ShaderResourceView*)dx11ocean::radLutSrv()
+                                                   : nullptr) };
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     // (#2341) 场景光照: sceneLight (#9631) 自 ps_sky 迁出为独立 pass —
     // 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor (95b4ae218) = 光照在
@@ -3322,8 +3428,55 @@ void frame() {
                     lscX = cx0; lscY = cy0; lscW = cx1 - cx0; lscH = cy1 - cy0;
                 }
             }
+            // (#2795) ps_light 白天快路径 gamma 折叠: sat/con 恒等 (shader 端
+            // 0.003 阈值同式判定) + 夜因子≈0 (adapt/nightTint 精确恒等, GPU
+            // meanLum 无需预算) + 无闪电 → gamma 往返 pow×2 折叠为 CPU 预算
+            // 的单乘系数 (pow(pow(x,2.2)*k,1/2.2)=x·pow(k,1/2.2) 精确等价,
+            // 每像素省 ~36 ALU)。其余状态回退 shader 原链 (r17.w=0)。
+            CBSky cbLight = cb;
+            {
+                const float nightF = 1.0f - cb.dayF;
+                const float duskF = expf(-fabsf(cb.sunDir[1]) * 5.5f);
+                const float stormV = cb.cloudCoverage < 0.55f ? 0.0f
+                    : cb.cloudCoverage > 1.0f ? 1.0f
+                    : (cb.cloudCoverage - 0.55f) / 0.45f;
+                const float stormSm = stormV * stormV * (3.0f - 2.0f * stormV);
+                const float sat = (1.0f + (1.18f - 1.0f) * (duskF * 0.65f)) *
+                                  (1.0f + (0.88f - 1.0f) * (stormSm * 0.7f));
+                const float con = 1.0f + (1.06f - 1.0f) * (duskF * 0.4f);
+                const bool fast = nightF <= 0.001f &&
+                                  fabsf(sat - 1.0f) <= 0.003f &&
+                                  fabsf(con - 1.0f) <= 0.003f &&
+                                  cb.flash <= 0.001f &&
+                                  // #2795二分诊断 FCC_LIGHTKG_OFF=1: 回退原链
+                                  !([] {
+                                       const char* e = getenv("FCC_LIGHTKG_OFF");
+                                       return e && *e && *e != '0';
+                                   }());
+                if (fast) {
+                    const float inten =
+                        expf(-0.045f * powf((std::max)(cb.turbidity, 0.0f), 1.3f));
+                    const float storm = 1.0f + (0.52f - 1.0f) * stormSm;
+                    const float wDusk = duskF * 0.9f;
+                    const float tint[3] = {1.0f + (1.14f - 1.0f) * wDusk,
+                                           1.0f + (0.72f - 1.0f) * wDusk,
+                                           1.0f + (0.42f - 1.0f) * wDusk};
+                    const float L = cb.lightInfluence;
+                    float* r17 = &cbLight.cloudWind2[0];   // r17 复用 (ps_light 视角
+                    for (int ci = 0; ci < 3; ci++) {        // = kG.xyz/w, 与 ps_sky
+                        const float k0 = inten * tint[ci] * storm * cb.exposure;  // 云风域各自 Map 写)
+                        const float kEff = 1.0f + (k0 - 1.0f) * L;   // lerp(1,k0,L)
+                        r17[ci] = powf(kEff, 1.0f / 2.2f);
+                    }
+                    r17[3] = 1.0f;   // lightKGOn
+                } else {
+                    float* r17 = &cbLight.cloudWind2[0];
+                    r17[0] = r17[1] = r17[2] = 0.0f;
+                    r17[3] = 0.0f;
+                }
+            }
             drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 14,
-                     s_cbSky, &cb, sizeof(cb), lscX, lscY, lscW, lscH);
+                     s_cbSky, &cbLight, sizeof(cb), lscX, lscY, lscW, lscH);
             // 光照后主 RT → 共享快照: 图片 bbox 增量同步 (bbox 外主 RT 未被
             // 写, 快照仍=主 RT 值, SYNCED 保持); 先解绑 OM 同旧版拷贝路径
             ID3D11RenderTargetView* nullRtv = nullptr;
@@ -3401,7 +3554,7 @@ void frame() {
     drawQuad(skyLo ? s_skyLoRtv : rtv,
              (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
              s_psSky, srvs,
-             s_conSegSrv ? 17
+             (s_conSegSrv || srvs[17]) ? 18
                : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
              s_cbSky, &cb,
              sizeof(cb), scX, scY, scW, scH);

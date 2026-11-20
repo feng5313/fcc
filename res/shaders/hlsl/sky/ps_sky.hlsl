@@ -106,8 +106,9 @@ StructuredBuffer<float4> deformBuf : register(t12);  // 布料变形场 (#2191 �
 // #2793 星座连线 GPU 数据 (#13708: CPU 每帧投影段表 + tile CSR —
 // 像素只查本瓦片线段, 零全表扫描/零超越函数):
 StructuredBuffer<float4> conSeg : register(t14);   // [i*2]=uvA.xy [i*2+1]=(uvB.xy, fade)
-StructuredBuffer<uint2> conTile : register(t15);   // [0]=(gx,gy) 头; [1+t]=(start,count)
-StructuredBuffer<uint> conRef : register(t16);     // tile → 段索引引用
+StructuredBuffer<uint2> conTile : register(t15);    // [0]=(gx,gy) 头; [1+t]=(start,count)
+StructuredBuffer<uint> conRef : register(t16);      // tile → 段索引引用
+Texture2D skyRadLutTex : register(t17);   // #2795 天空辐射LUT (海洋帧每帧重绘; A=0回退解析)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -219,6 +220,9 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
         float elS = asin(clamp(rq.y, -1.0, 1.0));
         float gxS = (azS / 6.2831853 + 0.5) * 512.0;
         float gyS = (elS / 3.14159265 + 0.5) * 256.0;
+        // #2795: 循环不变量外提 (原每候选重算 — 候选循环内 radPerPx 恒定)
+        float radPerPx = max(fovHr / max(imageDisp.x, 1.0),
+                             fovV / max(imageDisp.y, 1.0));
         [unroll] for (int dyS = -1; dyS <= 1; dyS++) {
             [unroll] for (int dxS = -1; dxS <= 1; dxS++) {
                 uint cx = (uint)((int)floor(gxS) + dxS) & 511u;
@@ -260,9 +264,7 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                     float rMaxPx = 2.1 * sigPx;
                     float3 dvS = rq - sd.xyz;
                     float chord2 = dot(dvS, dvS);
-                    float radPerPx = max(fovHr / max(imageDisp.x, 1.0),
-                                         fovV / max(imageDisp.y, 1.0));
-                    float cMax = rMaxPx * radPerPx;
+                    float cMax = rMaxPx * radPerPx;   // #2795 radPerPx 已外提
                     if (chord2 > cMax * cMax) continue;
                     // #13708-1 屏幕px域精确距离: wd=Rᵀ·sd → uv (skImageUVToRay
                     // 精确逆, 与星点渲染同式) → 显示px — 任意画面比例/仰角恒圆
@@ -1041,7 +1043,22 @@ float4 main(PS_IN i) : SV_Target {
     float3 rd = skImageUVToRay(iuv, horizonV, fovV, aspect);
 
     // ── 天空基底 (线性; 标定增益已烘焙于 skSkyRadiance/skSkyGain) ──
-    float3 lin = skSkyRadiance(rd, sunDir, turbidity, moonI, moonColor);
+    // #2795: skSkyRadiance 解析链 (~300 ALU) → 天空辐射 LUT 查表 (257×129
+    // 半球 yaw/pitch, 海洋反射链同款同帧参数 — ps_sky 消费上帧重建值, 大气
+    // 慢变 1 帧滞后零感知)。回退解析: A=0 (LUT 未建) / 太阳强梯度邻域
+    // (dot>0.985≈10°, LUT 1.4°/列双线性在 Mie 前向峰带状) / 深俯角域外
+    // (rd.y<-0.84 即 asin<-1 超出 LUT pitch 行0, CLAMP 外推不可信)。
+    float3 lin;
+    {
+        float4 lutV = skyRadLutTex.SampleLevel(samp, float2(
+            frac(atan2(rd.x, rd.z) / 6.28318531 + 0.5) * (256.0 / 257.0),
+            saturate((asin(clamp(rd.y, -1.0, 1.0)) + 1.0) / 2.57079637)
+                * (127.5 / 129.0)), 0);
+        if (lutV.a > 0.5 && dot(rd, sunDir) < 0.985 && rd.y > -0.84)
+            lin = lutV.rgb;
+        else
+            lin = skSkyRadiance(rd, sunDir, turbidity, moonI, moonColor);
+    }
 
     // 天体辐射 (云后合成 — #风主: 云覆盖率/密度拉满仍遮不住星空/太阳):
     // 旧版天体在云合成前直加 lin, 云合成 lin*(1-cloudA) 线性衰减对 HDR

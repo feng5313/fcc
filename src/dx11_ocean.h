@@ -23,6 +23,9 @@ struct ShaderBuild {
     ID3DBlob* ps = nullptr;
     ID3DBlob* psSurface = nullptr;   // #10284 波面信息图 (可选, 失败不阻断)
     ID3DBlob* psUp = nullptr;        // #2281 I4 中档1/4分辨率上采样 (可选, 失败不阻断)
+    ID3DBlob* psWaterLut = nullptr;  // #2795 水线LUT (可选, 失败回退逐像素二分)
+    ID3DBlob* psCloudShadLut = nullptr;  // #2795 云影LUT (可选, 失败回退实时计算)
+    ID3DBlob* psRadLut = nullptr;    // #2795 天空辐射LUT (可选, 失败回退解析链)
     void release();   // 释放全部对象并归零
 };
 /// 任意线程: 编译 vs_full/ps_ocean (源码经 getSourceCopy 锁内拷贝);
@@ -62,9 +65,17 @@ void setParticleOverlay(void* srv, bool flipY, int ox, int oy, int ow, int oh);
 /// (A<0=非水面无效; 流向=全局 flowXZ 方向)。海洋未运行/资源未就绪=nullptr。
 void* surfaceInfoSrv();
 
+/// #2795 性能: 波面信息图空载门控 — 无粒子浮力消费者时 main 注入 false,
+/// ocean 帧跳过 surfmap 绘制 (512² 每帧 ~0.18ms GPU); 有粒子恢复绘制。
+void setSurfaceInfoWanted(bool wanted);
+
 /// #10287 本帧海洋几何地平线 (图片v; cb.oceanHorizon — 浮叶贴面锚定用,
 /// 与渲染水面同源, 区别于天气天际线 horizonV)。海洋未运行返回 -1。
 float oceanHorizonV();
+
+/// #2795 性能: 天空辐射 LUT SRV (257×129 RGBA16F, 每帧海洋帧重绘;
+/// ps_sky 大气基底查表用, A=0 未就绪由消费端回退解析链)。未建=nullptr。
+void* radLutSrv();
 
 /// #2218 水流平流累计偏移 (世界xz m, CPU积分 u·dt — r23.zw 同源;
 /// grid_export 诊断链重建采样域用)。

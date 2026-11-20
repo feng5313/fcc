@@ -42,6 +42,11 @@ cbuffer CB : register(b0) {
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
+// r17 (#2795 ps_light 专用复用, 与 ps_sky 的云风域各自 Map 写互不冲突):
+// xyz=快路径光照系数 G=pow(lerp(1,k0,lightInfl),1/2.2) (CPU 预算), w=启用
+// (1=白天 sat/con 恒等 → gamma 往返折叠为单乘, 数学精确等价; 0=夜间原链)
+#define lightKG      r17.xyz
+#define lightKGOn    r17.w
 // r20.w (#2564): hdrOut 1=主RT线性光 — 与 ps_sky 共用 CB; 本 pass 用
 // wrap 法(入口 pow1/2.2 解码显示域→原公式→出口 pow2.2 回线性), 公式零改动
 #define hdrOut       r20.w
@@ -65,6 +70,13 @@ float2 pixelToImageUV(float2 px) {
 // 影响全图。gamma 往返保持照片反差特性, 不走 ACES。
 float3 sceneLight(float3 disp) {
     if (lightInfl <= 0.001) return disp;
+    // #2795 白天快路径: sat/con 恒等 (CPU 判定 lightKGOn=1) 时 gamma 往返
+    // pow(pow(x,2.2)*k,1/2.2) ≡ x·pow(k,1/2.2) (k 均匀每帧常量, CPU 预算
+    // G 已含 lerp(1,k0,lightInfl)) — 每像素省 2×vec3 pow (~36 ALU);
+    // 数学精确等价 (浮点舍入差 ~1e-7 不可见)。夜间走原链 (adapt 需 GPU
+    // meanLum, CPU 无法预算)。
+    if (lightKGOn > 0.5)
+        return lerp(disp, saturate(disp * lightKG), saturate(lightInfl));
     float nightF = 1.0 - dayF;
     float duskF = exp(-abs(sunDir.y) * 5.5);
     float stormF = smoothstep(0.55, 1.0, cloudCov);

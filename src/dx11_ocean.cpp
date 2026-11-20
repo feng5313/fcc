@@ -202,6 +202,7 @@ ID3D11Texture2D* s_surfTex = nullptr;
 ID3D11RenderTargetView* s_surfRtv = nullptr;
 ID3D11ShaderResourceView* s_surfSrv = nullptr;
 constexpr int kSurfMapRes = 512;
+static bool s_surfWanted = false;   // #2795 粒子浮力空载门控 (main 每帧注入)
 ID3D11Buffer* s_cb = nullptr;
 float s_oceanHorizonCur = -1.0f;   // #10287 本帧海洋几何地平线 (浮叶锚定)
 ID3D11SamplerState* s_samp = nullptr;
@@ -219,6 +220,36 @@ ID3D11Texture2D* s_lowTex = nullptr;
 ID3D11RenderTargetView* s_lowRtv = nullptr;
 ID3D11ShaderResourceView* s_lowSrv = nullptr;
 int s_lowW = 0, s_lowH = 0;
+
+// #2795 水线 LUT (R32F W×1): 每帧预计算每列水线 y — OceanBSDFCore SSR 段
+// 原每像素 8 次 mask 二分 → 1 次查表。LUT pass 本身 W×8 采样成本可忽略。
+ID3D11PixelShader* s_psWaterLut = nullptr;
+ID3D11Texture2D* s_waterLutTex = nullptr;
+ID3D11RenderTargetView* s_waterLutRtv = nullptr;
+ID3D11ShaderResourceView* s_waterLutSrv = nullptr;
+constexpr int kWaterLutW = 1024;
+
+// #2795 云影 LUT (R16F 256², 域=海面采样域 [-1600,1600]²): lightCloudShadow
+// 是 xz 慢变函数 — 原海面每像素 oceanCloudDensity (7×skFbm2+trail 采样)
+// → 1 次查表。笔迹交互活跃期每帧重烘 (带体云影即时), 否则低频节流
+// (morph 演化慢)。
+ID3D11PixelShader* s_psCloudShadLut = nullptr;
+ID3D11Texture2D* s_cloudShadTex = nullptr;
+ID3D11RenderTargetView* s_cloudShadRtv = nullptr;
+ID3D11ShaderResourceView* s_cloudShadSrv = nullptr;
+constexpr int kCloudShadRes = 256;
+
+// #2795 天空辐射 LUT (RGBA16F 257×129): 海面反射 skSkyRadiance 每像素解析
+// 链 (瑞利+米氏+月夜 ~300 ALU ×2 调用) + skHorizonColor (视线无关的每帧
+// 常量) → 1 次查表。行 0..127 = pitch域[-1,π/2]×yaw域[-π,π] (256列 + 重复
+// 首列防 CLAMP 缝), 行 128 = 地平线色复制; A=1 有效 (null/未建=全0回退解析)。
+// 重建成本 ~0.001ms/帧 (32K texel × 同式) — 每帧重建零陈旧 (太阳/月亮连续动)。
+ID3D11PixelShader* s_psRadLut = nullptr;
+ID3D11Texture2D* s_radLutTex = nullptr;
+ID3D11RenderTargetView* s_radLutRtv = nullptr;
+ID3D11ShaderResourceView* s_radLutSrv = nullptr;
+constexpr int kRadLutW = 257;
+constexpr int kRadLutH = 129;
 
 bool ensureLowRT() {
     // #10737 风主令: 中档海洋长宽各半=面积1/4 (4K=1080p)。
@@ -349,13 +380,14 @@ void drawQuad(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     // 主管线依赖的残留绑定 → 黑屏/驱动异常 (t6 worley + t7/t8 FFT 位移/法线)
     ID3D11ShaderResourceView* sv610[5] = {};
     g_dx11.context->PSGetShaderResources(6, 5, sv610);
-    ID3D11ShaderResourceView* srv[15] = {};   // #2281 I4: t12=低RT上采样源; t13=#2663 云轨迹场;
-                                              // t14=#2730 笔迹半径记录场
-    for (int i = 0; i < nSrv && i < 15; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 15, srv);
+    ID3D11ShaderResourceView* srv[18] = {};   // #2795 t12=低RT上采样源; t13=#2663
+                                              // 云轨迹场; t14=#2730 笔迹半径场;
+                                              // t15/t16/t17=#2795 水线/云影/天空辐射LUT
+    for (int i = 0; i < nSrv && i < 18; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 18, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[15] = {};
-    g_dx11.context->PSSetShaderResources(0, 15, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[18] = {};
+    g_dx11.context->PSSetShaderResources(0, 18, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv610);     // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv610[i]) sv610[i]->Release();
 }
@@ -404,6 +436,9 @@ void ShaderBuild::release() {
     if (ps) ps->Release();
     if (psSurface) psSurface->Release();
     if (psUp) psUp->Release();
+    if (psWaterLut) psWaterLut->Release();       // #2795 修: LUT blob 曾漏释放
+    if (psCloudShadLut) psCloudShadLut->Release();
+    if (psRadLut) psRadLut->Release();
     *this = ShaderBuild{};
 }
 
@@ -424,13 +459,25 @@ bool compileShadersBg(ShaderBuild& b) {
     if (!hasSurf)
         dbgPrint("[ocean] 波面信息图 PS 源缺失 (浮叶贴波面停用)\n");
     const bool hasUp = shaderMgr::getSourceCopy("hlsl/ocean/ps_ocean_up.hlsl",
-                                                "ocean", upSrc);
+                                                 "ocean", upSrc);
     if (!hasUp)
         dbgPrint("[ocean] 上采样 PS 源缺失 (中档退全分辨率)\n");
+    // #2795 水线 LUT PS (可选: 失败回退逐像素二分)
+    std::string wlSrc;
+    const bool hasWl = shaderMgr::getSourceCopy(
+        "hlsl/ocean/ps_waterline_lut.hlsl", "ocean", wlSrc);
+    // #2795 云影 LUT PS (可选: 失败回退实时计算)
+    std::string csSrc;
+    const bool hasCs = shaderMgr::getSourceCopy(
+        "hlsl/ocean/ps_cloud_shadow_lut.hlsl", "ocean", csSrc);
+    // #2795 天空辐射 LUT PS (可选: 失败回退解析链)
+    std::string rlSrc;
+    const bool hasRl = shaderMgr::getSourceCopy(
+        "hlsl/ocean/ps_sky_rad_lut.hlsl", "ocean", rlSrc);
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
     std::vector<const char*> names;
-    tasks.reserve(4); dst.reserve(4); names.reserve(4);
+    tasks.reserve(5); dst.reserve(5); names.reserve(5);
     auto add = [&](const char* src, ID3DBlob** out, const char* name) {
         Dx11ShTask t;
         t.src = src; t.entry = "main";
@@ -442,6 +489,9 @@ bool compileShadersBg(ShaderBuild& b) {
     add(psSrc.c_str(), &b.ps, "ps_ocean");
     if (hasSurf) add(surfSrc.c_str(), &b.psSurface, "ps_ocean_surface");
     if (hasUp) add(upSrc.c_str(), &b.psUp, "ps_ocean_up");
+    if (hasWl) add(wlSrc.c_str(), &b.psWaterLut, "ps_waterline_lut");
+    if (hasCs) add(csSrc.c_str(), &b.psCloudShadLut, "ps_cloud_shadow_lut");
+    if (hasRl) add(rlSrc.c_str(), &b.psRadLut, "ps_sky_rad_lut");
     std::vector<ID3DBlob*> blobs;
     dx11CompileShadersParallel(tasks, blobs);
     if (!blobs[0] || !blobs[1]) {
@@ -508,6 +558,107 @@ void adoptShaders(ShaderBuild& b) {
                 nullptr, &psU)) && psU) {
             SAFE_RELEASE(s_psUp);
             s_psUp = psU;
+        }
+    }
+    // #2795 水线 LUT PS + RT (可选链: 失败回退逐像素二分)
+    if (b.psWaterLut) {
+        ID3D11PixelShader* psW = nullptr;
+        if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                b.psWaterLut->GetBufferPointer(), b.psWaterLut->GetBufferSize(),
+                nullptr, &psW)) && psW) {
+            SAFE_RELEASE(s_psWaterLut);
+            s_psWaterLut = psW;
+        }
+    }
+    if (s_psWaterLut && !s_waterLutTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = kWaterLutW;
+        td.Height = 1;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr,
+                                                     &s_waterLutTex)) &&
+            s_waterLutTex) {
+            g_dx11.device->CreateRenderTargetView(s_waterLutTex, nullptr,
+                                                  &s_waterLutRtv);
+            g_dx11.device->CreateShaderResourceView(s_waterLutTex, nullptr,
+                                                    &s_waterLutSrv);
+            // 创建即清零: LUT 值 0 = shader 端视为未就绪回退二分, 首帧安全
+            if (s_waterLutRtv) {
+                const float z[4] = {0.f, 0.f, 0.f, 0.f};
+                g_dx11.context->ClearRenderTargetView(s_waterLutRtv, z);
+            }
+        }
+    }
+    // #2795 云影 LUT PS + RT (可选链: 失败回退实时 oceanCloudDensity)
+    if (b.psCloudShadLut) {
+        ID3D11PixelShader* psC = nullptr;
+        if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                b.psCloudShadLut->GetBufferPointer(),
+                b.psCloudShadLut->GetBufferSize(), nullptr, &psC)) && psC) {
+            SAFE_RELEASE(s_psCloudShadLut);
+            s_psCloudShadLut = psC;
+        }
+    }
+    if (s_psCloudShadLut && !s_cloudShadTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = td.Height = kCloudShadRes;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr,
+                                                      &s_cloudShadTex)) &&
+            s_cloudShadTex) {
+            g_dx11.device->CreateRenderTargetView(s_cloudShadTex, nullptr,
+                                                   &s_cloudShadRtv);
+            g_dx11.device->CreateShaderResourceView(s_cloudShadTex, nullptr,
+                                                     &s_cloudShadSrv);
+            // 创建即清零: 0 = shader 端视为未就绪回退实时路径, 首帧安全
+            if (s_cloudShadRtv) {
+                const float z[4] = {0.f, 0.f, 0.f, 0.f};
+                g_dx11.context->ClearRenderTargetView(s_cloudShadRtv, z);
+            }
+        }
+    }
+    // #2795 天空辐射 LUT PS + RT (可选链: 失败回退解析链)
+    if (b.psRadLut) {
+        ID3D11PixelShader* psR = nullptr;
+        if (SUCCEEDED(g_dx11.device->CreatePixelShader(
+                b.psRadLut->GetBufferPointer(), b.psRadLut->GetBufferSize(),
+                nullptr, &psR)) && psR) {
+            SAFE_RELEASE(s_psRadLut);
+            s_psRadLut = psR;
+        }
+    }
+    if (s_psRadLut && !s_radLutTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = kRadLutW;
+        td.Height = kRadLutH;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr,
+                                                      &s_radLutTex)) &&
+            s_radLutTex) {
+            g_dx11.device->CreateRenderTargetView(s_radLutTex, nullptr,
+                                                   &s_radLutRtv);
+            g_dx11.device->CreateShaderResourceView(s_radLutTex, nullptr,
+                                                     &s_radLutSrv);
+            // 创建即清零: A=0 = 消费端视为未就绪回退解析链, 首帧安全
+            if (s_radLutRtv) {
+                const float z[4] = {0.f, 0.f, 0.f, 0.f};
+                g_dx11.context->ClearRenderTargetView(s_radLutRtv, z);
+            }
         }
     }
     s_shaderGen = (int)shaderMgr::version();
@@ -653,6 +804,7 @@ void updateHistory() {
     }
     D3D11_TEXTURE2D_DESC sd = {};
     src->GetDesc(&sd);
+    static unsigned s_histSeq = 0;   // (#2795) 0=创建帧/每32帧全量拷贝
     if (!s_histTex || s_histW != (int)sd.Width || s_histH != (int)sd.Height) {
         SAFE_RELEASE(s_histSrv);
         SAFE_RELEASE(s_histTex);
@@ -670,14 +822,43 @@ void updateHistory() {
         g_dx11.device->CreateShaderResourceView(s_histTex, nullptr, &s_histSrv);
         s_histW = (int)sd.Width;
         s_histH = (int)sd.Height;
+        s_histSeq = 0;   // (#2795) 创建帧强制全量 (外圈初始化)
     }
     // (#2727帧率) 隔帧复制: 4K全屏CopyResource(21MB带宽)摊薄一半 — SSR
     // 反射源滞后2帧(反射本身低频模糊, 视觉不可分辨); 220fps时历史帧仍以
     // 110Hz更新, 远超反射内容变化率
     static bool s_histTick = false;
     s_histTick = !s_histTick;
-    if (s_histTick)
-        g_dx11.context->CopyResource(s_histTex, src);
+    if (s_histTick) {
+        // (#2795) bbox 拷贝: 图片占窗口 ~58%(76%²), 只拷图片 AABB+32px 边距
+        // 省 >40% 带宽; 外圈保留上次全量内容(letterbox 不变); 创建帧与每
+        // 32 帧全量 heal (用户拖图 bbox 移动时外圈自愈)
+        bool full = (s_histSeq++ % 32) == 0;
+        ImageXform xf = makeImageXform();
+        if (full || !xf.ok) {
+            g_dx11.context->CopyResource(s_histTex, src);
+        } else {
+            float hw = xf.dw * 0.5f + 32.0f, hh = xf.dh * 0.5f + 32.0f;
+            float ex[4] = { xf.cosR * hw - xf.sinR * hh,  xf.cosR * hw + xf.sinR * hh,
+                           -xf.cosR * hw - xf.sinR * hh, -xf.cosR * hw + xf.sinR * hh };
+            float ey[4] = { xf.sinR * hw + xf.cosR * hh,  xf.sinR * hw - xf.cosR * hh,
+                           -xf.sinR * hw + xf.cosR * hh, -xf.sinR * hw - xf.cosR * hh };
+            float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+            for (int i = 0; i < 4; i++) {
+                x0 = (std::min)(x0, xf.cx + ex[i]); x1 = (std::max)(x1, xf.cx + ex[i]);
+                y0 = (std::min)(y0, xf.cy + ey[i]); y1 = (std::max)(y1, xf.cy + ey[i]);
+            }
+            D3D11_BOX box = {};
+            box.left = (UINT)(std::max)(0.0f, std::floor(x0));
+            box.top = (UINT)(std::max)(0.0f, std::floor(y0));
+            box.right = (UINT)(std::min)((float)sd.Width, std::ceil(x1));
+            box.bottom = (UINT)(std::min)((float)sd.Height, std::ceil(y1));
+            box.front = 0; box.back = 1;
+            if (box.right > box.left && box.bottom > box.top)
+                g_dx11.context->CopySubresourceRegion(s_histTex, 0, box.left,
+                                                      box.top, 0, src, 0, &box);
+        }
+    }
     if (owned) src->Release();   // GetBuffer 增加的引用
 }
 
@@ -893,7 +1074,7 @@ void frame() {
         (ID3D11ShaderResourceView*)getDeformFieldForPostFX(deformDiv);
     cb.deformOn = (deformSrv && deformDiv >= 2) ? 1.0f : 0.0f;
     cb.deformDiv = (float)deformDiv;
-    ID3D11ShaderResourceView* srvs[15] = { scenesnap::srv(),
+    ID3D11ShaderResourceView* srvs[18] = { scenesnap::srv(),
                                           fxcurvemask::srv(fxcurvemask::Slot::Ripple),
                                           rippleSrv,
                                           obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle)
@@ -912,7 +1093,10 @@ void frame() {
                                           deformSrv,   // t11 布料变形场 (#2191)
                                           nullptr,     // t12 保留 (ps_ocean_up 专用槽)
                                            dx11sky::cloudTrailSrv(),   // t13 云轨迹交互场 (#2663)
-                                           dx11sky::cloudTrailRadiusSrv() };  // t14 笔迹半径记录场 (#2730)
+                                           dx11sky::cloudTrailRadiusSrv(),  // t14 笔迹半径记录场 (#2730)
+                                            s_waterLutSrv,   // t15 水线LUT (#2795)
+                                            s_cloudShadSrv,   // t16 云影LUT (#2795)
+                                            s_radLutSrv };    // t17 天空辐射LUT (#2795)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
     cb.partOrig[0] = (float)s_partOX;          // r15: overlay矩形 (#9657)
     cb.partOrig[1] = (float)s_partOY;
@@ -949,6 +1133,42 @@ void frame() {
     cb.gridRadius = dx11oceangrid::kGridRadius;
 
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
+
+    // ── #2795 水线 LUT 预计算 (每帧; W×1 R32F, W×8 mask 采样成本可忽略) ──
+    // 海面 PS (全屏+网格+波面图) SSR 段每像素 8 次 mask 二分 → 1 次查表。
+    if (s_psWaterLut && s_waterLutRtv) {
+        ID3D11ShaderResourceView* wlSrvs[17] = {};
+        wlSrvs[1] = srvs[1];   // t1 = 水面 mask
+        drawQuad(s_waterLutRtv, kWaterLutW, 1, s_psWaterLut, wlSrvs, 17,
+                 nullptr, 0);
+    }
+
+    // ── #2795 云影 LUT 预计算 (256²; 慢变函数低频节流) ──
+    // 笔迹交互活跃 (场能量>0, 带体云影需即时) = 每帧; 否则每 8 帧
+    // (morph 演化速率 e≤1 时 0.13s 内相位变化 <2%)。t13/t14 绑 trail 场
+    // → LUT 含笔迹云影 (与消费端原路径同链)。
+    if (s_psCloudShadLut && s_cloudShadRtv &&
+        p.cloudShadow > 0.001f && p.cloudCoverage > 0.003f) {
+        static unsigned s_shadTick = 0;
+        const bool shadLive = dx11sky::cloudTrailOn() > 0.5f;
+        if (shadLive || (++s_shadTick & 7u) == 0u) {
+            // t16=自身 LUT: 写读同纹理 hazard — 临时摘除 (shader 端
+            // cloudShadLutTex 恒 null 采样=0, 不参与本 pass 计算)
+            ID3D11ShaderResourceView* csSrvs[17];
+            memcpy(csSrvs, srvs, sizeof(csSrvs));
+            csSrvs[16] = nullptr;
+            drawQuad(s_cloudShadRtv, kCloudShadRes, kCloudShadRes,
+                     s_psCloudShadLut, csSrvs, 17, &cb, sizeof(cb));
+        }
+    }
+
+    // ── #2795 天空辐射 LUT (每帧; 257×129 RGBA16F, ~0.001ms): 反射链
+    // skSkyRadiance×2 (~300 ALU/次) + skHorizonColor (视线无关每帧常量)
+    // → 1 次查表。A=0 (未建/失败) 消费端回退解析链。纯解析 pass 不采样
+    // 任何纹理 (null srvs); RTV 与 t17 的 SRV hazard 由运行时写时自动解绑。 ──
+    if (s_psRadLut && s_radLutRtv)
+        drawQuad(s_radLutRtv, kRadLutW, kRadLutH, s_psRadLut, nullptr, 0,
+                 &cb, sizeof(cb));
 
     // ── #2218 逐帧突发采集: 本帧网格 draw 前的真实状态 (CB+GPU mips+钟) ──
     memcpy(s_cbSnap, &cb, sizeof(cb));
@@ -1064,7 +1284,7 @@ void frame() {
         cbLow.imageDisp[1] *= lsy;
         cbLow.screenSize[0] = (float)s_lowW;
         cbLow.screenSize[1] = (float)s_lowH;
-        drawQuad(s_lowRtv, s_lowW, s_lowH, s_ps, srvs, 14, &cbLow, sizeof(cbLow),
+        drawQuad(s_lowRtv, s_lowW, s_lowH, s_ps, srvs, 18, &cbLow, sizeof(cbLow),
                  lbW > 0 ? lbX : -1, lbW > 0 ? lbY : -1,
                  lbW > 0 ? lbW : -1, lbH > 0 ? lbH : -1);
         if (gridDraw) {
@@ -1077,6 +1297,9 @@ void frame() {
             gc.shoreSrv = srvs[10]; gc.deformSrv = srvs[11];
             gc.trailSrv = srvs[13];   // t13 云轨迹场 (#2663)
             gc.trailRadSrv = srvs[14];   // t14 笔迹半径记录场 (#2730)
+            gc.waterLutSrv = srvs[15];   // t15 水线LUT (#2795)
+            gc.cloudShadSrv = srvs[16];   // t16 云影LUT (#2795)
+            gc.radLutSrv = srvs[17];      // t17 天空辐射LUT (#2795)
             gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
             gc.w = s_lowW; gc.h = s_lowH;   // 低RT (draw用当前绑定=低RTV)
             gc.rtv = s_lowRtv;              // #2406 目标RT=低RT (DSV随gc.w/h匹配)
@@ -1092,7 +1315,7 @@ void frame() {
         drawQuad(rtv, g_dx11.width, g_dx11.height, s_psUp, upSrvs, 13,
                  &cb, sizeof(cb), sbX, sbY, sbW, sbH);
     } else {
-        drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 14, &cb, sizeof(cb),
+        drawQuad(rtv, g_dx11.width, g_dx11.height, s_ps, srvs, 18, &cb, sizeof(cb),
                  sbX, sbY, sbW, sbH);
 
         // ── #2180 3D 网格几何 pass (风主钦定方案B): 真·顶点位移波面 ──
@@ -1109,6 +1332,9 @@ void frame() {
             gc.deformSrv = srvs[11];  // t11 布料变形场 (#2191)
             gc.trailSrv = srvs[13];   // t13 云轨迹场 (#2663)
             gc.trailRadSrv = srvs[14];   // t14 笔迹半径记录场 (#2730)
+            gc.waterLutSrv = srvs[15];   // t15 水线LUT (#2795)
+            gc.cloudShadSrv = srvs[16];   // t16 云影LUT (#2795)
+            gc.radLutSrv = srvs[17];      // t17 天空辐射LUT (#2795)
             gc.sampClamp = s_samp; gc.sampWrap = dx11worley::wrapSamp();
             gc.w = g_dx11.width; gc.h = g_dx11.height;
             gc.wireframe = p.oceanWireframe;   // #2180 风主令: mesh线框叠加
@@ -1117,10 +1343,12 @@ void frame() {
     }
 
     // ── #10284 波面信息图 (图片UV域任意2D点→真实波高/浮力方向/流速) ──
-    // 复用本帧 CB/srvs 全链; 512² 开销微小; 失败静默 (消费端见 null 回退)
+    // 复用本帧 CB/srvs 全链; 失败静默 (消费端见 null 回退)
+    // #2795 空载门控: 消费者=粒子浮力(#10284), 无存活粒子时跳过
+    // (main 每帧注入 s_surfWanted; surfmap 保留旧内容无害——无采样者)
     gpuprof::mark("ocps");    // #2281 细分: 海面PS+网格+上采样
-    if (s_psSurface && s_surfRtv && s_surfSrv)
-        drawQuad(s_surfRtv, kSurfMapRes, kSurfMapRes, s_psSurface, srvs, 14,
+    if (s_surfWanted && s_psSurface && s_surfRtv && s_surfSrv)
+        drawQuad(s_surfRtv, kSurfMapRes, kSurfMapRes, s_psSurface, srvs, 18,
                  &cb, sizeof(cb));
 
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -1130,9 +1358,20 @@ void frame() {
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
     // (#2563) 海面(psUp scissor/全分辨率 quad/网格 gridDraw)写主 RT —
-    // gridDraw 覆盖域未精确跟踪, 保守全屏失效 (海洋后常无快照消费者,
-    // 有则下帧/后续 srv() 全屏重建, 与原私有快照拷贝成本相当)
-    scenesnap::dirtyAll();
+    // (#2795) 原 dirtyAll→下一消费者 srv() 全屏 4K CopyResource 重建
+    // (~0.1ms+/帧, sway/orn 每帧消费)。海面绘制域=水 mask bbox (scissor
+    // 同源) + 64px 边距 (网格位移/浪峰外溢余量) — 立即 bbox 拷贝, 后续
+    // srv() 零重建。midLowRes 低RT路径写低RT非主RT, 保守维持全屏失效。
+    if (!midLowRes && sbW > 0 && sbH > 0) {
+        const int m = 128;   // 网格位移/浪峰/线框外溢余量
+        int dx0 = (std::max)(0, sbX - m), dy0 = (std::max)(0, sbY - m);
+        int dx1 = (std::min)(g_dx11.width, sbX + sbW + m);
+        int dy1 = (std::min)(g_dx11.height, sbY + sbH + m);
+        int rect[4] = {dx0, dy0, dx1, dy1};   // scenesnap 协议 {x0,y0,x1,y1}
+        scenesnap::dirty(rect);
+    } else {
+        scenesnap::dirtyAll();
+    }
 }
 
 void setParticleOverlay(void* srv, bool flipY,
@@ -1142,12 +1381,20 @@ void setParticleOverlay(void* srv, bool flipY,
     s_partOX = ox; s_partOY = oy; s_partOW = ow; s_partOH = oh;
 }
 
+void setSurfaceInfoWanted(bool wanted) {   // #2795 粒子浮力空载门控
+    s_surfWanted = wanted;
+}
+
 void* surfaceInfoSrv() {   // #10284 波面信息图
     return (s_psSurface && s_surfSrv) ? s_surfSrv : nullptr;
 }
 
 float oceanHorizonV() {   // #10287 浮叶贴面锚 (与渲染水面同源)
     return s_oceanHorizonCur;
+}
+
+void* radLutSrv() {   // #2795 天空辐射LUT (ps_sky 大气基底查表)
+    return s_radLutSrv;
 }
 
 void shutdown() {
@@ -1163,6 +1410,14 @@ void shutdown() {
     SAFE_RELEASE(s_lowRtv);
     SAFE_RELEASE(s_lowTex);
     s_lowW = s_lowH = 0;
+    SAFE_RELEASE(s_psWaterLut);   // #2795 水线LUT
+    SAFE_RELEASE(s_waterLutSrv);
+    SAFE_RELEASE(s_waterLutRtv);
+    SAFE_RELEASE(s_waterLutTex);
+    SAFE_RELEASE(s_psCloudShadLut);   // #2795 云影LUT
+    SAFE_RELEASE(s_cloudShadSrv);
+    SAFE_RELEASE(s_cloudShadRtv);
+    SAFE_RELEASE(s_cloudShadTex);
     SAFE_RELEASE(s_psSurface);
     SAFE_RELEASE(s_surfSrv);
     SAFE_RELEASE(s_surfRtv);

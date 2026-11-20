@@ -2585,7 +2585,18 @@ void dx11BeginFrame() {
     // 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
     render::dx11FlushRetiredTextures();
     // #2563: 帧边界 — 基底重绘必然使共享场景快照全量过期
-    scenesnap::dirtyAll();
+    // (#2795) 全帧全量失效免除: 图片区域每帧由 ps_light dirty(lbox) 链
+    // 增量刷新 (覆盖图片 bbox); letterbox 区域无特效消费者采样且内容恒=
+    // 清屏色 — 陈旧不可观测。原每帧 dirtyAll → ps_sky 首个 srv() 全屏 4K
+    // CopyResource 重建 (~0.13ms/帧) 消灭。首帧/分辨率变化时仍全量
+    // (resize 后旧尺寸快照区域失效); 稀有全屏写路径 (holdBlit 等) 各自
+    // dirtyAll 声明 (#2569 探测防御保留)。
+    static int s_snapEverW = 0, s_snapEverH = 0;
+    if (s_snapEverW != g_dx11.width || s_snapEverH != g_dx11.height) {
+        s_snapEverW = g_dx11.width;
+        s_snapEverH = g_dx11.height;
+        scenesnap::dirtyAll();
+    }
     // #9656: MSAA 已移除 — 统一离屏 sceneTex 渲染 (合成直拷至 Present)
     // (#2316) 直渲后备缓冲快速路径: 特效全禁+无upscaler时本帧跳过
     // sceneTex 中转 (composite 的全屏 CopyResource 免除)
@@ -2693,6 +2704,12 @@ static bool ensureHoldPipeline() {
 
 void dx11HoldFrameCapture() {
     if (!g_dx11.context || !g_dx11.swapChain) return;
+    // (#2795) hold 仅作切图/rebuild 过渡铺底 (dx11HoldFrameBlit, 无 ImGui)
+    // — 4K 全屏 CopyResource ~0.18ms/帧无谓; 已有有效 hold 时每 8 帧抓
+    // 一次 (≈125ms 新鲜度, 过渡铺底无感); 首帧/失效后立即抓
+    static unsigned s_holdCapTick = 0;
+    if (s_holdValid && ((++s_holdCapTick & 7u) != 0u)) return;
+    s_holdCapTick = 0;
     int w = g_dx11.width, h = g_dx11.height;
     if (!ensureHoldTex(w, h)) return;
 

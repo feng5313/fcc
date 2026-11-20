@@ -14,6 +14,7 @@
 #include "softbody.h"
 #include "softbody_gpu.h"
 #include "softbody_render.h"
+#include "scene_snapshot.h"  // scenesnap::dirty (#2795 前缀缓存回放标脏)
 #include "viewer.h"
 
 #include "file_association.h"
@@ -3483,8 +3484,13 @@ static int mainImpl(int argc, char** argv) {
                 &s_oceanAlignParams[0], &s_oceanAlignParams[4], c, &s_oceanAlignParams[8]);
             // #10284 波面信息图 (真实波高/浮力方向/流速 — 浮叶贴波面随流漂移;
             // 海洋帧由 dx11ocean::frame 生成, 非海洋帧 null → 粒子端 D.w 门控)
-            particles::g_particleSystem->setOceanSurfSrv(s_oceanSplit ? dx11ocean::surfaceInfoSrv()
-                                                                      : nullptr);
+            // #2795 性能: 无存活粒子时注入 false → ocean 帧跳过 surfmap 绘制
+            // (~0.18ms/帧); 有粒子本帧恢复绘制, 绑定沿用旧纹理至下帧刷新
+            bool surfWanted =
+                s_oceanSplit && particles::g_particleSystem->hasRenderableParticles();
+            dx11ocean::setSurfaceInfoWanted(surfWanted);
+            particles::g_particleSystem->setOceanSurfSrv(surfWanted ? dx11ocean::surfaceInfoSrv()
+                                                                    : nullptr);
             // #10287 海洋几何地平线 (与渲染水面同源; 非海洋帧 -1=回退解析天际线)
             particles::g_particleSystem->setOceanHorizon(s_oceanSplit ? dx11ocean::oceanHorizonV()
                                                                       : -1.0f);
@@ -6570,16 +6576,154 @@ static int mainImpl(int argc, char** argv) {
             // uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
             // 不写 → 保持上帧值。
             static bool s_gateContentValid = false;
+            bool pfxReplayThisFrame = false;   // (#2795) 本帧前缀缓存回放
+            // (#2795) 静态前缀缓存 — 相机静止时 dx11Clear+图像渲染(img3d) 与
+            // 天空链(dx11sky::frame: march+场景光照+天空合成)的输出仅随慢变
+            // 参数演化 (云 crossfade/昼夜漂移/视差), 4K 全链 ~1.3ms/帧。
+            // 每 kPfxRefresh 帧重渲染一次, 其余帧 CopySubresourceRegion 回放
+            // 缓存 (~0.2ms 含快照 dirty)。march 块调度为 #2589 时间驱动制,
+            // 跳帧自动累计补偿 (blocksPerFrame cap 8 内) — 云快照周期不变。
+            // 失效: 视图(拖/缩/旋/翻)/图片/窗口尺寸/鼠标(视差+星座悬停) 变化
+            // → 本帧重渲染; 周期刷新覆盖慢漂移 (闪电 ≤23ms 迟滞不可辨, 视频
+            // 30fps < 刷新 44Hz)。sky 段自身的 editor/dbgSkip/dragFreeze 门控
+            // 翻转时行为与逐帧渲染一致 (主 RT 保留上帧内容语义)。
+            static ID3D11Texture2D* s_pfxTex = nullptr;
+            static int s_pfxW = 0, s_pfxH = 0;
+            static bool s_pfxValid = false;
+            static bool s_pfxCapturePending = false;
+            static unsigned s_pfxAge = 9999;
+            static float s_pfxV[6] = {0, 0, 0, 0, 0, 0};   // ox oy scale rot bw bh
+            static double s_pfxM[2] = {-1e9, -1e9};       // 鼠标 (视差+悬停, 与lastMouse同型)
+            static std::string s_pfxImg;
+            static bool s_pfxSkyOn = false;                // 捕获帧天空链是否执行
+            constexpr unsigned kPfxRefresh = 4;
             if (doRender && contentReady && !g_viewer.imageHidden &&
                 !uplwDragFreeze) {
+                // 视图6元组按值快照 (rotation为int, 统一转float比较)
+                const float pfxVNow[6] = {g_viewer.offsetX, g_viewer.offsetY,
+                                          g_viewer.scale, (float)g_viewer.rotation,
+                                          g_viewer.baseW, g_viewer.baseH};
+                // (#2795) 帧内容动态源守卫: 视频/GIF/音乐 (纹理帧持续更新) 与
+                // 全图布料 deform (主图 VS 每帧读位移缓冲) 的画面变化不在视图
+                // 6元组/鼠标快照内 — 回放旧帧=画面跳回; 编辑器 dirty 矩形合成
+                // 同理。布料会话冷却: 布料休眠/唤醒抖动期 (s_gpuActive 帧间
+                // 翻转) deformOn 抖 → 扭曲图帧与缓存帧交替 = 画面疯狂跳变;
+                // 布料激活过则本图会话缓存永久禁用 (切图重置), 回退逐帧渲染。
+                int pfxDv = 0;
+                static bool s_pfxClothEver = false;
+                static std::string s_pfxClothImg;
+                if (g_overlay.currentImage != s_pfxClothImg) {
+                    s_pfxClothImg = g_overlay.currentImage;
+                    s_pfxClothEver = false;   // 切图重置布料冷却
+                }
+                const bool pfxClothNow =
+                    getDeformFieldForPostFX(pfxDv) != nullptr;
+                if (pfxClothNow) s_pfxClothEver = true;
+                // (#2795风主实测黄昏图闪烁根修) 黄昏/夜间 ps_light 的 meanLum
+                // 亮度自适应 (权重=nightF*0.85) 逐帧演化 + 加载期参数收敛 —
+                // 回放帧冻结的是捕获帧光照, 与渲染帧新光照交替 = 颜色混乱疯狂
+                // 闪烁。缓存仅对 dayF≈1 的纯白天 (自适应权重精确=0) 且越过
+                // 5s 启动宽限 (加载期天气/纹理参数收敛中) 的静态图启用。
+                static const double s_pfxBootT = platformGetTime();
+                // (#2795二分诊断) FCC_PFX_OFF=1: 运行时禁用前缀缓存整块
+                // (回退原 dx11Clear+img3d 逐帧直渲染) — 闪烁根源二分开关
+                static const bool s_pfxOff =
+                    [] {
+                        const char* e = getenv("FCC_PFX_OFF");
+                        return e && *e && *e != '0';
+                    }();
+                const bool pfxStaticScene =
+                    !s_pfxOff &&
+                    weather::state().dayF >= 0.999f &&
+                    platformGetTime() - s_pfxBootT >= 5.0;
+                const bool pfxDynamicContent =
+                    editor::isEditorActive() ||
+                    g_viewer.isVideo || g_viewer.isAnimatedGif ||
+                    g_viewer.isMusic || s_pfxClothEver || !pfxStaticScene;
+                bool pfxViewSame = !pfxDynamicContent && g_viewer.dimsLoaded &&
+                                   s_pfxValid &&
+                                   s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&
+                                   s_pfxImg == g_overlay.currentImage &&
+                                   s_pfxM[0] == g_viewer.lastMouseX &&
+                                   s_pfxM[1] == g_viewer.lastMouseY &&
+                                   s_pfxAge < kPfxRefresh;
+                for (int i = 0; i < 6 && pfxViewSame; i++)
+                    pfxViewSame = s_pfxV[i] == pfxVNow[i];
+                const bool pfxHit = pfxViewSame && s_pfxTex && g_dx11.sceneTex &&
+                                    g_dx11.context;
+                // 图片屏幕 AABB (+32px 旋转包围): pfx 回放拷贝与重渲染帧
+                // scenesnap dirty 共用域 (特效 pass scissor/写域均在其内)
+                float psx = (float)g_dx11.width /
+                            (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+                float psy = (float)g_dx11.height /
+                            (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+                float pcx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * psx;
+                float pcy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * psy;
+                float phw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * psx) * 0.5f + 32.0f;
+                float phh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * psy) * 0.5f + 32.0f;
+                float prad = g_viewer.rotation * 3.14159265f / 180.0f;
+                float pcR = cosf(prad), psR = sinf(prad);
+                float pex[4] = {pcR * phw - psR * phh, pcR * phw + psR * phh,
+                                -pcR * phw - psR * phh, -pcR * phw + psR * phh};
+                float pey[4] = {psR * phw + pcR * phh, psR * phw - pcR * phh,
+                                -psR * phw + pcR * phh, -psR * phw - pcR * phh};
+                float px0 = 1e30f, px1 = -1e30f, py0 = 1e30f, py1 = -1e30f;
+                for (int i = 0; i < 4; i++) {
+                    px0 = (std::min)(px0, pcx + pex[i]);
+                    px1 = (std::max)(px1, pcx + pex[i]);
+                    py0 = (std::min)(py0, pcy + pey[i]);
+                    py1 = (std::max)(py1, pcy + pey[i]);
+                }
+                D3D11_BOX imgBox = {};
+                imgBox.left = (UINT)(std::max)(0.0f, std::floor(px0));
+                imgBox.top = (UINT)(std::max)(0.0f, std::floor(py0));
+                imgBox.right = (UINT)(std::min)((float)g_dx11.width, std::ceil(px1));
+                imgBox.bottom = (UINT)(std::min)((float)g_dx11.height, std::ceil(py1));
+                imgBox.front = 0;
+                imgBox.back = 1;
+                const bool imgBoxValid =
+                    imgBox.right > imgBox.left && imgBox.bottom > imgBox.top;
+                if (pfxHit) {
+                    // 回放缓存: 图片 AABB (+32px) 拷回主 RT; letterbox 无动态
+                    // 写入者 (特效 pass 全部 scissor 于图片域) 保持上帧=清屏色
+                    if (imgBoxValid) {
+                        g_dx11.context->CopySubresourceRegion(
+                            g_dx11.sceneTex, 0, imgBox.left, imgBox.top, 0,
+                            s_pfxTex, 0, &imgBox);
+                        int rect[4] = {(int)imgBox.left, (int)imgBox.top,
+                                       (int)imgBox.right, (int)imgBox.bottom};
+                        scenesnap::dirty(rect);   // 主 RT 图片域已更新
+                    }
+                    s_gateContentValid = true;
+                    s_pfxAge++;
+                    pfxReplayThisFrame = true;
+                } else {
 #ifdef _WIN32
-                if (desktopWallpaperIsActive())
-                    dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
-                else
+                    if (desktopWallpaperIsActive())
+                        dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
+                    else
 #endif
-                    dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
-                s_gateContentValid = true;
+                        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+                    renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+                    s_gateContentValid = true;
+                    // (#2795修色乱根源) 重渲染帧写主 RT (清屏+图片 quad) 后
+                    // 必须声明 dirty: 帧首 dirtyAll 已免除 (增量协议), 快照
+                    // SYNCED 时 ps_light 的 scenesnap::srv() 零拷贝 → 读到上
+                    // 帧[光照后]内容 → sceneLight 在已光照图像上迭代叠加
+                    // (dusk tint 滚雪球) = 山体鲜红/色乱/闪烁。letterbox 恒=
+                    // 清屏色陈旧不可观测; STALE 时 dirty 无操作 (下次 srv()
+                    // 全屏刷新自然覆盖)。
+                    if (imgBoxValid) {
+                        int rect[4] = {(int)imgBox.left, (int)imgBox.top,
+                                       (int)imgBox.right, (int)imgBox.bottom};
+                        scenesnap::dirty(rect);
+                    } else {
+                        scenesnap::dirtyAll();
+                    }
+                    // 动态内容帧不捕获, 并持续失效 (防动态源停止后回放旧帧)
+                    s_pfxCapturePending = !pfxDynamicContent;
+                    s_pfxValid &= !pfxDynamicContent;
+                }
             } else if (g_viewer.imageHidden && !uplwDragFreeze) {
                 // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
                 // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
@@ -6798,12 +6942,53 @@ static int mainImpl(int argc, char** argv) {
             // 动态天空/体积云 — 图片区域天空替换 (水波之前: 折射/反射可采到天空)
             // 编辑器/隐藏图片/内容未就绪时暂停 (与水波/摆动同门控)
             // (#2354风主20:36令) 交互优先: 拖动中跳过(见ocean段注)
-            if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
-                !(dbgSkip & 1) && !uplwDragFreeze &&
-                dx11sky::shouldRun()) {
+            // (#2795) 前缀缓存回放帧且缓存含天空输出时跳过整链 (march 由
+            // #2589 时间驱动块调度在下个渲染帧自动累计补偿); 捕获时天空被
+            // 门控关闭 (缓存=纯图像) 而当前门控开启 → 本帧照常渲染覆盖
+            const bool skyGate = doRender && contentReady && !editor::isEditorActive() &&
+                                 !g_viewer.imageHidden && !(dbgSkip & 1) &&
+                                 !uplwDragFreeze && dx11sky::shouldRun();
+            if (skyGate && !(pfxReplayThisFrame && s_pfxSkyOn)) {
                 g_curStageStr = "sky";
 
                 dx11sky::frame();
+            }
+            if (s_pfxCapturePending) {
+                // (#2795) 前缀捕获: 本帧重渲染了 img3d(+天空链) — 拷贝主 RT
+                // 全量入缓存 + 视图/鼠标/图片快照 (下轮失效判定基准)
+                s_pfxCapturePending = false;
+                if (g_dx11.device && g_dx11.context && g_dx11.sceneTex) {
+                    if (!s_pfxTex || s_pfxW != g_dx11.width ||
+                        s_pfxH != g_dx11.height) {
+                        if (s_pfxTex) s_pfxTex->Release();
+                        s_pfxTex = nullptr;
+                        D3D11_TEXTURE2D_DESC td = {};
+                        g_dx11.sceneTex->GetDesc(&td);
+                        td.BindFlags = 0;
+                        td.MiscFlags = 0;
+                        td.CPUAccessFlags = 0;
+                        if (SUCCEEDED(g_dx11.device->CreateTexture2D(
+                                &td, nullptr, &s_pfxTex))) {
+                            s_pfxW = g_dx11.width;
+                            s_pfxH = g_dx11.height;
+                        }
+                    }
+                    if (s_pfxTex) {
+                        g_dx11.context->CopyResource(s_pfxTex, g_dx11.sceneTex);
+                        s_pfxValid = true;
+                        s_pfxAge = 0;
+                        s_pfxV[0] = g_viewer.offsetX;
+                        s_pfxV[1] = g_viewer.offsetY;
+                        s_pfxV[2] = g_viewer.scale;
+                        s_pfxV[3] = (float)g_viewer.rotation;
+                        s_pfxV[4] = g_viewer.baseW;
+                        s_pfxV[5] = g_viewer.baseH;
+                        s_pfxM[0] = g_viewer.lastMouseX;
+                        s_pfxM[1] = g_viewer.lastMouseY;
+                        s_pfxImg = g_overlay.currentImage;
+                        s_pfxSkyOn = skyGate;   // 捕获帧非回放帧, 天空是否入缓存即skyGate
+                    }
+                }
             }
             if (doRender) gpuprof::mark("sky");
             // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑

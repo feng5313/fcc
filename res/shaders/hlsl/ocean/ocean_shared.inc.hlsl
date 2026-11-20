@@ -139,7 +139,18 @@ Texture2D<float> shoreDistTex : register(t10);  // #10150 岸距离场 R32F (米
     Texture2D cloudTrailTex : register(t13);  // #2663 云层轨迹交互场 (dx11_sky 同一张;
                                               // cloudBrushOn=0 时保证不访问, null 安全)
     Texture2D cloudTrailRadTex : register(t14);  // #2730 笔迹半径记录场 (米, dx11_sky)
-SamplerState samp : register(s0);
+    // #2795 水线 LUT (W×1 R32F, ps_waterline_lut 每帧预计算): SSR 段原每像素
+    // 8 次 mask 二分 → 1 次查表。null 时回退原逐像素二分 (健壮性)。
+    Texture2D waterLutTex : register(t15);
+    // #2795 云影 LUT (256² R16F, ps_cloud_shadow_lut 低频预计算, 域
+    // [-r22.w, r22.w]²): 海面每像素 oceanCloudDensity (7×skFbm2+trail 采样)
+    // → 1 次查表。null 时回退原实时路径。
+    Texture2D cloudShadLutTex : register(t16);
+    // #2795 天空辐射 LUT (257×129 RGBA16F, ps_sky_rad_lut 每帧预计算): 反射链
+    // skSkyRadiance (解析单散射 ~300 ALU) + skHorizonColor → 1 次查表。
+    // 末行=地平线色; A=1 有效, null/未建 (A=0) 回退原解析链。
+    Texture2D skyRadLutTex : register(t17);
+    SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 SamplerState sampW : register(s2);   // WRAP (#9656二轮: worley平铺采样)
 
@@ -281,6 +292,16 @@ FftSum fftWavesG(float2 xz, float dist,
             continue;
         }
         float2 dUV = blurDir * sc.xy;
+        // #2795: 水流静止 (blurDir=0) 时 5 邻域全为同一点 — 单 tap 数学等价
+        // (加权平均÷wsum=原值), 省每像素 8 次重复采样 (海面主体全覆盖)
+        if (dot(dUV, dUV) < 1e-12) {
+            float4 d = fftDispTex.SampleLevel(sampW, float3(uv, 1.0), lod);
+            float4 n4 = fftNormTex.SampleLevel(sampW, float3(uv, 1.0), lod);
+            s.h += d.y * sc.z * fade;
+            s.grad += n4.xy * sc.w * fade;
+            s.foam += n4.w * fade;
+            continue;
+        }
         [unroll] for (int k = -2; k <= 2; ++k) {
             float w = 3.0 - abs((float)k);
             float2 o = dUV * (float)k;
@@ -392,12 +413,12 @@ float3 interactionRipple(float2 iuv) {
     float asp = aspect;
     float2 hf = imageToHf(iuv, asp) - r24.zw;
     float dt_ = 2.0 / max(rippleRes, 8.0);
-    float hP = rippleTex.Sample(sampW, hf + float2(dt_, 0)).r
-             - rippleTex.Sample(sampW, hf - float2(dt_, 0)).r;
-    float hQ = rippleTex.Sample(sampW, hf + float2(0, dt_)).r
-             - rippleTex.Sample(sampW, hf - float2(0, dt_)).r;
+    // #2795 前向差分 3 采样 (原中心差分 5 采样): 梯度求值点前移半 texel,
+    // 一阶精度对 512+ 高度场的波纹坡度视觉不可分辨; 4K 水域每 px 省 2 采样
     float h0 = rippleTex.Sample(sampW, hf).r;
-    float2 g = float2(hP, hQ) / (2.0 * dt_);
+    float hP = rippleTex.Sample(sampW, hf + float2(dt_, 0)).r - h0;
+    float hQ = rippleTex.Sample(sampW, hf + float2(0, dt_)).r - h0;
+    float2 g = float2(hP, hQ) / dt_;
     // HF texel 空间物理各向同性 (imageToHf 把短轴按 aspect 压缩 → 两轴每 texel
     // 折合显示像素相等) → 各向同性等步长的中心差分梯度已是物理坡度, 直供世界
     // 法线, 不得再做单轴换算 (旧代码误套 ps_render 的 offset 反变换且方向相反:
@@ -485,9 +506,17 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     // ── 云影 (#2100) ── (采样域=物理水面点 xzPhys, 由入口传入)
     float cloudOcc = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
     if (cloudShadow > 0.001 && cloudCover > 0.003) {
-        float sunUpSh = smoothstep(-0.14, 0.04, sunDir.y);
-        float3 Lsh = (sunUpSh > 0.5) ? sunDir : moonDir;
-        cloudOcc = lerp(cloudOcc, lightCloudShadow(xzPhys, Lsh), saturate(cloudShadow));
+        // #2795: 优先查低频预计算 LUT (域 [-r22.w,r22.w]², xzPhys t 钳域内);
+        // null (0) 回退原实时 oceanCloudDensity 链
+        float shLut = cloudShadLutTex.SampleLevel(sampMask, xzPhys / (2.0 * r22.w) + 0.5, 0).r;
+        if (shLut > 0.0) {
+            cloudOcc = lerp(cloudOcc, shLut, saturate(cloudShadow));
+        } else {
+            float sunUpSh = smoothstep(-0.14, 0.04, sunDir.y);
+            float3 Lsh = (sunUpSh > 0.5) ? sunDir : moonDir;
+            cloudOcc = lerp(cloudOcc, lightCloudShadow(xzPhys, Lsh),
+                            saturate(cloudShadow));
+        }
     }
 
     float3 V = -rd;
@@ -504,18 +533,45 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     n = normalize(float3(n.x * crestFade, 1.0, n.z * crestFade));
 
     // ── 天空环境 (反射回退/环境光/雾色) ──
-    float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor) * 1.35;
+    // #2795: skHorizonColor 视线无关 (每帧常量) — 查 LUT 末行 (v=1 CLAMP),
+    // A=0 (LUT 未建/失败) 回退原解析调用
+    float4 radLutH = skyRadLutTex.SampleLevel(samp, float2(0.5, 1.0), 0);
+    float lutOk = radLutH.a > 0.5 ? 1.0 : 0.0;
+    float3 hazeCol = lutOk > 0.5 ? radLutH.rgb * 1.35
+                  : skHorizonColor(sunDir, turbidity, moonI, moonColor) * 1.35;
 
     // ── SSR 平面镜像反射 (#9656三轮: 水线支点镜像+全FB不均匀拉伸) ──
     float3 rrMir = float3(rd.x, -rd.y, rd.z);
     // 天空反射 — 物理大气辐射 ×2.0 (旧×1.30标在旧膨胀辐射上, 实测镜像方向亮度比
     // ≈1.5 同源补偿); 色相转瑞利湛蓝 → 水面反射呈真实天蓝色而非灰白
-    float3 skyRef = skSkyRadiance(rrMir, sunDir, turbidity, moonI, moonColor) * 2.0;
+    // #2795: skSkyRadiance 解析链 → LUT 查表 (半球 yaw/pitch 域, 257 列含跨缝
+    // 重复列; v=f*127.5/129 顶行免与地平线行混插); A=0 回退解析链
+    float3 skyRef;
+    if (lutOk > 0.5) {
+        float yaw = atan2(rrMir.x, rrMir.z);
+        float u = frac(yaw / 6.28318531 + 0.5) * (256.0 / 257.0);
+        float f = saturate((asin(saturate(rrMir.y)) + 1.0) / 2.57079637);
+        skyRef = skyRadLutTex.SampleLevel(samp, float2(u, f * (127.5 / 129.0)), 0).rgb
+                 * 2.0;
+    } else {
+        skyRef = skSkyRadiance(rrMir, sunDir, turbidity, moonI, moonColor) * 2.0;
+    }
+    // ── 水线 (SSR 深度/折射基准) ──
+    // #2795: waterY 是列 x 的单值函数 — 优先查 W×1 预计算 LUT (每像素 8 次
+    // mask 二分 → 1 次查表); LUT 未就绪 (null 采样=0) 回退原逐像素二分。
+    // 单连通水域两式严格等价: 原式在 [0,iuv.y] 内二分收敛到的就是列水线;
+    // min(iuv.y, wLut) 保持原式 waterY ≤ iuv.y 语义 (dpt=max(iuv.y-waterY,0)
+    // 无负深度跳变; 掠射过渡带像素 iuv.y 略高于水线时与原式同样钳 0)。
     float yLo = 0.0, yHi = iuv.y;
-    [unroll] for (int k = 0; k < 8; k++) {
-        float ym = 0.5 * (yLo + yHi);
-        if (maskTex.Sample(sampMask, float2(iuv.x, ym)).r > 0.5) yHi = ym;
-        else yLo = ym;
+    float wLut = waterLutTex.SampleLevel(sampMask, float2(iuv.x, 0.5), 0).r;
+    if (wLut > 0.0) {
+        yHi = min(iuv.y, wLut);
+    } else {
+        [unroll] for (int k = 0; k < 8; k++) {
+            float ym = 0.5 * (yLo + yHi);
+            if (maskTex.Sample(sampMask, float2(iuv.x, ym)).r > 0.5) yHi = ym;
+            else yLo = ym;
+        }
     }
     float waterY = yHi;
     float dpt = max(iuv.y - waterY, 0.0);
@@ -535,9 +591,11 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                * smoothstep(0.0, 0.03, suv.y);
     float wHist = (histOn > 0.5)
         ? (1.0 - smoothstep(0.35, 0.65, maskTex.Sample(sampMask, suv).r)) : 0.0;
-    float3 hitCol = lerp(skSceneDecode(sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb),
-                         skSceneDecode(histTex.Sample(samp, imageUVToScreenUV(suv)).rgb),
-                         wHist);
+    // #2795: 历史混合带外 (wHist=0, 常态) 免 hist tap — lerp(x,x,0)≡x
+    float3 hitCol = skSceneDecode(sceneTex.Sample(samp, imageUVToScreenUV(suv)).rgb);
+    if (wHist > 0.001)
+        hitCol = lerp(hitCol, skSceneDecode(histTex.Sample(samp, imageUVToScreenUV(suv)).rgb),
+                      wHist);
     float3 reflCol = lerp(skyRef, hitCol, edge);
     reflCol = lerp(reflCol, skyRef, distFade * 0.35);
     float3 waterTint = lerp(shallowCol, deepCol, 0.6) * 2.2;
