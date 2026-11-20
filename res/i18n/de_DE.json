@@ -1440,6 +1440,7 @@
     "update.title": "Aktualisierung",
     "update.current_version": "Aktuelle Version: %s",
     "update.latest_version": "Neueste Version: %s",
+    "update.site_summary": "Erfolgreiche Freigaben: %d · Bezahlte Bestellungen: %d",
     "update.check_now": "Nach Updates suchen",
     "update.checking": "Suche nach Updates...",
     "update.up_to_date": "Sie sind auf dem neuesten Stand",

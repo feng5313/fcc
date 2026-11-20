@@ -1440,6 +1440,7 @@
     "update.title": "アップデート",
     "update.current_version": "現在のバージョン: %s",
     "update.latest_version": "最新バージョン: %s",
+    "update.site_summary": "共有成功: %d 回 · 支払済み注文: %d 件",
     "update.check_now": "更新を確認",
     "update.checking": "更新を確認中...",
     "update.up_to_date": "最新です",

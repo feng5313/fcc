@@ -2110,6 +2110,7 @@ static void testOrdersTodayLimit() {
 // =====================================================================================
 static int g_siteHttpCalls = 0;
 static std::string g_siteLastUrl, g_siteLastBody, g_siteLastMethod;
+static std::string g_siteLastToken;
 static int g_siteStatus = 200;
 static std::string g_siteResp = "{}";
 static uint32_t g_siteLastTmo = 0;
@@ -2119,6 +2120,7 @@ static int fakeSiteHttp(const pay::site::HttpRequest& r, std::string& body) {
     g_siteLastUrl = r.url;
     g_siteLastBody = r.body;
     g_siteLastMethod = r.method;
+    g_siteLastToken = r.visitToken;
     g_siteLastTmo = r.timeoutMs;
     body = g_siteResp;
     return g_siteStatus;
@@ -2346,6 +2348,137 @@ static void testPayTelemetry() {
     pay::setAccountNameForTest("");
 }
 
+// =====================================================================================
+// T29 #2800 风主令：分享程序 — 嵌入令牌(可逆加密禁明文) / 安装上报(once防重 /
+// 防伪拒绝) / 汇总合并拉取(一次请求分享+订单, URL 零 ident 明文)
+// =====================================================================================
+static bool isB64UrlChr(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9') || c == '-' || c == '_';
+}
+
+static void testPayShare() {
+    banner("pay share (#2800): embed token / report once / summary merged fetch");
+    pay::site::setRegKeyForTest(L"Software\\fcc_pay_tests\\site");
+    pay::site::setBaseForTest("https://site.test");
+    pay::site::setHttpForTest(&fakeSiteHttp);
+    pay::site::resetQuotaForTest();
+    pay::setHwidForTest(nullptr);
+
+    // ---- 1. 嵌入令牌: b64url 形状 / 无 ident 明文(安全红线) / 随机 iv 不重复 ----
+    pay::setAccountNameForTest("alice");
+    const std::string idSharer = pay::site::deviceId();
+    std::string emb = pay::site::shareEmbedToken();
+    CHECK(!emb.empty());
+    CHECK(emb.size() >= 140 && emb.size() <= 200);   // iv12+ct81+tag16 → b64≈146
+    bool b64ok = true;
+    for (char c : emb)
+        if (!isB64UrlChr(c)) b64ok = false;
+    CHECK(b64ok);
+    CHECK(emb.find(idSharer) == std::string::npos);  // 红线: 令牌内无 ident 明文
+    CHECK(pay::site::shareEmbedToken() != emb);      // 随机 iv → 每次不同
+
+    // ---- 2. 上报: 报告令牌 POST /api/v1/share + X-Visit-Token(安装者) + 3s ----
+    pay::setAccountNameForTest("bob");
+    const std::string idInstaller = pay::site::deviceId();
+    CHECK(idInstaller != idSharer);
+    g_siteHttpCalls = 0;
+    g_siteStatus = 200;
+    g_siteResp = "{\"ok\":true,\"dup\":false}";
+    CHECK(pay::site::shareReport(emb.c_str()));
+    CHECK(g_siteHttpCalls == 1);
+    CHECK(g_siteLastMethod == "POST");
+    CHECK(g_siteLastUrl == "https://site.test/api/v1/share");
+    CHECK(g_siteLastTmo == 3000);
+    CHECK(!g_siteLastToken.empty() && g_siteLastToken != emb);   // 安装者访问令牌
+    CHECK(g_siteLastBody.find(idSharer) == std::string::npos);   // 红线: body 无明文
+    CHECK(g_siteLastBody.find(idInstaller) == std::string::npos);
+    CHECK(g_siteLastBody.rfind("{\"t\":\"", 0) == 0);            // {"t":"<b64url>"}
+
+    // ---- 3. once 标记: 成功后终身不再发(服务端全局去重兜底) ----
+    g_siteHttpCalls = 0;
+    CHECK(pay::site::shareReport(emb.c_str()));
+    CHECK(g_siteHttpCalls == 0);
+
+    // ---- 4. 服务端 dup 应答也视为完成(ok=true) ----
+    pay::site::resetQuotaForTest();
+    g_siteHttpCalls = 0;
+    g_siteResp = "{\"ok\":true,\"dup\":true}";
+    CHECK(pay::site::shareReport(emb.c_str()));
+    CHECK(g_siteHttpCalls == 1);
+    g_siteHttpCalls = 0;
+    CHECK(pay::site::shareReport(emb.c_str()));
+    CHECK(g_siteHttpCalls == 0);   // dup 后同样 once
+
+    // ---- 5. 失败不置 once: 网络失败/ok=false 下次可重试 ----
+    pay::site::resetQuotaForTest();
+    g_siteHttpCalls = 0;
+    g_siteStatus = 0;              // 传输失败
+    CHECK(!pay::site::shareReport(emb.c_str()));
+    CHECK(g_siteHttpCalls == 1);
+    g_siteStatus = 200;
+    g_siteResp = "{\"ok\":false}"; // 服务器拒绝(坏令牌/错误等)
+    CHECK(!pay::site::shareReport(emb.c_str()));
+    CHECK(g_siteHttpCalls == 2);
+
+    // ---- 6. 防伪拒绝(零网络): 乱串 / 访问令牌冒充(marker 不符) / 自我分享 ----
+    g_siteHttpCalls = 0;
+    CHECK(!pay::site::shareReport("garbage"));
+    CHECK(!pay::site::shareReport(""));
+    CHECK(!pay::site::shareReport(nullptr));
+    pay::site::setBaseForTest(nullptr);   // visitUrl 需真实域名形态
+    std::string vurl = pay::site::visitUrl();
+    std::string vtok =
+        vurl.substr(strlen("https://fcc.zyfun.com/?v="));
+    pay::site::setBaseForTest("https://site.test");
+    CHECK(!pay::site::shareReport(vtok.c_str()));   // fccweb-visit-v1 ≠ share-v1
+    pay::setAccountNameForTest("alice");            // sharer==installer → 拒绝
+    CHECK(!pay::site::shareReport(pay::site::shareEmbedToken().c_str()));
+    pay::setAccountNameForTest("bob");
+    CHECK(g_siteHttpCalls == 0);                    // 全部本地拒绝零网络
+
+    // ---- 7. 汇总合并拉取: GET /api/v1/summary 仅令牌头, URL 零 ident; 快照 ----
+    pay::site::resetQuotaForTest();
+    g_siteStatus = 200;
+    g_siteResp = "{\"orders\":3,\"shares\":5}";
+    CHECK(pay::site::fetchSummary());
+    CHECK(g_siteHttpCalls == 1);
+    CHECK(g_siteLastMethod == "GET");
+    CHECK(g_siteLastUrl == "https://site.test/api/v1/summary");   // 无 ?id=
+    CHECK(g_siteLastUrl.find(idInstaller) == std::string::npos);  // 红线: URL 零明文
+    CHECK(!g_siteLastToken.empty());
+    CHECK(g_siteLastTmo == 3000);
+    auto sum = pay::site::lastSummary();
+    CHECK(sum.ok);
+    CHECK_EQ_U64((uint64_t)sum.orders, 3u);
+    CHECK_EQ_U64((uint64_t)sum.shares, 5u);
+
+    // ---- 8. 汇总与订单查询共享本地 q 配额(2/日), 传输失败回滚 ----
+    pay::site::resetQuotaForTest();      // q 清零
+    g_siteHttpCalls = 0;
+    g_siteStatus = 0;
+    CHECK(!pay::site::fetchSummary());   // 传输失败: 回滚不占额 (call1)
+    g_siteStatus = 200;
+    CHECK(pay::site::fetchSummary());    // q=1 (call2)
+    CHECK(pay::site::fetchSummary());    // q=2 (call3)
+    CHECK(!pay::site::fetchSummary());   // q 尽: 本地拦截零网络
+    CHECK(g_siteHttpCalls == 3);
+    sum = pay::site::lastSummary();
+    CHECK(sum.ok && sum.orders == 3);    // 旧快照保持(失败未覆盖)
+
+    // ---- 9. 异步路径测试禁用(PAY_TESTS 确定性) ----
+    pay::site::resetQuotaForTest();
+    pay::site::shareReportAsync(emb.c_str());
+    pay::site::fetchSummaryAsync();
+    CHECK(g_siteHttpCalls == 3);
+
+    pay::site::resetQuotaForTest();
+    pay::site::setHttpForTest(nullptr);
+    pay::site::setRegKeyForTest(nullptr);
+    pay::site::setBaseForTest(nullptr);
+    pay::setAccountNameForTest("");
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // R2/R3 路径 = 测试 exe 所在目录（build_pay_tests/）
@@ -2386,6 +2519,7 @@ int main() {
     testOrdersTodayLimit();
     testPaySite();
     testPayTelemetry();
+    testPayShare();
 
     // 收尾清理测试产物（注册表键 + 文件）
     pay::resetForTest();

@@ -1441,6 +1441,7 @@
     "update.title": "Mise à jour",
     "update.current_version": "Version actuelle : %s",
     "update.latest_version": "Dernière version : %s",
+    "update.site_summary": "Partages réussis : %d · Commandes payées : %d",
     "update.check_now": "Rechercher des mises à jour",
     "update.checking": "Recherche de mises à jour...",
     "update.up_to_date": "Vous êtes à jour",

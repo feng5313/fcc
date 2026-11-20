@@ -72,6 +72,34 @@ void telemetrySendAsync(const char* event, const char* ver, const char* lang);
 // 落账成功后的后台尽力上传（每日限额内；失败静默不重试轰炸；异步，立即返回）
 void notifySettledAsync();
 
+// ---- 分享程序（#2800 风主令：制作嵌入/安装上报/汇总查询；URL 零 ident 明文） ----
+
+// 站点汇总（更新检查合并拉取：一次请求同时返回已支付订单数+成功分享数）
+struct SiteSummary {
+    bool ok = false;         // 服务器已应答（快照有效）
+    int64_t orders = 0;      // 已支付订单个数
+    int64_t shares = 0;      // 成功分享次数（本机作为分享者）
+};
+
+// 分享者嵌入令牌 = AES-256-GCM(VISIT_KEY) 可逆加密 "<deviceId>|fccweb-share-v1"
+// （base64url，与访问令牌同密钥同风格）。制作分享程序时嵌入尾部 manifest —— 禁
+// ident 明文。UI/任意线程可用（无网络调用）。
+std::string shareEmbedToken();
+
+// 分享安装上报（安装器 install_ok 埋点调用）：embedToken=尾部 manifest 携带的
+// 分享者令牌；内部解密验真 → 生成报告令牌 "<sharer>|<installer>|fccweb-share-v1"
+// → POST /api/v1/share（X-Visit-Token=安装者本人；服务端核对令牌安装者一致 +
+// 安装者全局唯一终身一次防刷）。注册表 once 标记（成功/dup 后终身不再发）。
+// worker 线程调用（网络 3s 超时）。
+bool shareReport(const char* embedToken);
+void shareReportAsync(const char* embedToken);   // detach 尽力（不阻塞安装收尾）
+
+// 汇总查询（更新检查同时触发，#2800）：GET /api/v1/summary 仅带访问令牌头（URL
+// 无 ident）。本地 q 配额 2/日与订单查询共享；服务端权威兜底。worker 线程。
+bool fetchSummary();
+void fetchSummaryAsync();           // detach（更新检查触发）
+SiteSummary lastSummary();          // 线程安全快照（UI 读）
+
 // ---- 传输抽象（生产=net:: WinHTTP 同步；PAY_TESTS 可注入桩） ----
 struct HttpRequest {
     std::string url;

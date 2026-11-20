@@ -57,6 +57,7 @@
 #include "i18n.h"
 #include "image_save.h"  // cliPrint（stage 编排诊断输出）
 #include "imgui.h"
+#include "pay/pay_site.h"  // fetchSummaryAsync/lastSummary (更新检查合并拉取 #2800)
 #include "platform_win32.h"  // dpi()
 #include "self_installer.h"  // isInstallerMode: 安装程序版(尾部 payload)判定
 #include "settings_ui.h"
@@ -839,13 +840,18 @@ void workerLoop() {
         if (g_cancel.load()) return;
         if (g_wake.exchange(false)) {
             runCheck(true);   // 手动(关于页按钮): 用户显式行为, 绕过 24h 节流
+            // (#2800) 更新检查合并拉取: 同时取站点汇总（成功分享数+已支付订单数，
+            // 一次请求; detach 并行不拖慢 GitHub 检查）
+            pay::site::fetchSummaryAsync();
             continue;
         }
         // 用户打开文件 → 异步检查；距上次检查(含失败)<24h 跳过：
         // 一天最多自动检查一次, 链接等失败不重试(#12500)
         if (g_fileOpen.exchange(false)) {
-            if (!shouldSkipCheck(g_lastCheckFt.load(), nowFt()))
+            if (!shouldSkipCheck(g_lastCheckFt.load(), nowFt())) {
                 runCheck(false);
+                pay::site::fetchSummaryAsync();   // (#2800) 同上
+            }
         }
     }
 }
@@ -1170,6 +1176,13 @@ void renderAboutUpdateSection() {
     ImGui::Text(_("update.current_version"), FCC_VERSION_STR);
     ImGui::Text(_("update.latest_version"),
                 s.latest.empty() ? "-" : s.latest.c_str());
+
+    // (#2800) 站点汇总行：更新检查合并拉取的成功分享数+已支付订单数
+    // （fetchSummaryAsync 结果快照；未拉取过不显示）
+    pay::site::SiteSummary sum = pay::site::lastSummary();
+    if (sum.ok)
+        ImGui::TextDisabled(_("update.site_summary"), (int)sum.shares,
+                            (int)sum.orders);
 
     bool busy = (s.state == St::Checking || s.state == St::Downloading ||
                  s.state == St::Verifying || s.state == St::Installing);

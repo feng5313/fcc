@@ -285,6 +285,7 @@
     "update.title": "更新",
     "update.current_version": "当前版本: %s",
     "update.latest_version": "最新版本: %s",
+    "update.site_summary": "成功分享: %d 次 · 已支付订单: %d 笔",
     "update.check_now": "检查更新",
     "update.checking": "检查更新中...",
     "update.up_to_date": "已是最新版本",

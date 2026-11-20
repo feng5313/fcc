@@ -2762,6 +2762,22 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         std::string langCode = I18n::instance().currentLanguageCode();
         pay::site::telemetrySendAsync("install_ok", FCC_VERSION_STR, langCode.c_str());
     }
+    // (#2800 风主令) 分享程序安装上报: 本安装器尾部 manifest 携带分享者令牌
+    // （可逆加密，禁 ident 明文）→ 上报一次成功分享（服务端安装者全局唯一
+    // 终身去重防刷）。官方安装包无 share/ 条目，readFile 失败即 no-op。
+    {
+        std::vector<uint8_t> mf;
+        if (selfinst::readFile("share/manifest.json", mf)) {
+            try {
+                auto man = nlohmann::json::parse(mf.begin(), mf.end());
+                std::string sharerTok = man.is_object()
+                    ? man.value("sharer", std::string()) : std::string();
+                if (!sharerTok.empty())
+                    pay::site::shareReportAsync(sharerTok.c_str());
+            } catch (...) {
+            }
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(st.mtx);
         st.done = true;

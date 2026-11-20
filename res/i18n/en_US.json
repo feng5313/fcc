@@ -1446,6 +1446,7 @@
     "update.title": "Update",
     "update.current_version": "Current version: %s",
     "update.latest_version": "Latest version: %s",
+    "update.site_summary": "Successful shares: %d · Paid orders: %d",
     "update.check_now": "Check for Updates",
     "update.checking": "Checking for updates...",
     "update.up_to_date": "You are up to date",

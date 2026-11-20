@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>
 
 #include "self_installer.h"       // 尾部文件表/makeInstaller/g_shareMode
+#include "pay/pay_site.h"         // shareEmbedToken (分享者令牌嵌入 #2800)
 #include "fcc_version.h"          // FCC_VERSION_STR (分享程序默认名含版本号)
 #include "str_convert.h"          // utf8ToWide/wideToUtf8/utf8ToPath
 #include "i18n.h"
@@ -570,6 +571,10 @@ static void makeWorker(ShareInputs in) {
         if (haveBgm) man["bgm"] = fileNameOf(in.bgmPath);
         if (haveCover) man["cover"] = fileNameOf(in.coverPath);
         if (!coverFns.empty()) man["covers"] = coverFns;   // (#11331)
+        // (#2800 风主令) 分享者令牌嵌入: AES-256-GCM 可逆加密（禁 ident 明文），
+        // 接收方安装成功后据此上报一次成功分享（服务端按安装者全局去重）
+        std::string sharerTok = pay::site::shareEmbedToken();
+        if (!sharerTok.empty()) man["sharer"] = sharerTok;
         std::string s = man.dump();
         addEntry("manifest.json", std::vector<uint8_t>(s.begin(), s.end()));
     }

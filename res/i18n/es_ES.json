@@ -1441,6 +1441,7 @@
     "update.title": "Actualización",
     "update.current_version": "Versión actual: %s",
     "update.latest_version": "Última versión: %s",
+    "update.site_summary": "Compartidos exitosos: %d · Pedidos pagados: %d",
     "update.check_now": "Buscar actualizaciones",
     "update.checking": "Buscando actualizaciones...",
     "update.up_to_date": "Ya tienes la última versión",
