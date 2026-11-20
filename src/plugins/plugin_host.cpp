@@ -1380,6 +1380,18 @@ struct ThumbReq {
 };
 static std::deque<ThumbReq> s_thumbQueue;
 static std::mutex s_thumbQueueMutex;
+
+// (#2797) thumbnail 管线键规范化: '\'→'/' + ASCII 小写(文件系统大小写/斜杠
+// 不敏感, UTF-8 多字节不受影响) — Lua(get_file_path)/capture(saveToJson)/
+// rpc 等跨源请求键互认, 缓存条目不再因路径格式分裂。
+static std::string normThumbKey(const std::string& p) {
+    std::string s = p;
+    for (auto& c : s) {
+        if (c == '\\') c = '/';
+        else if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    }
+    return s;
+}
 static std::condition_variable s_thumbCV;
 static std::atomic<bool> s_thumbThreadRunning{false};
 static std::atomic<uint64_t> s_thumbSeq{0};
@@ -1470,8 +1482,9 @@ static void trimThumbCacheLocked() {
 
 static void publishThumbReady(const std::string& path, std::vector<uint8_t>&& px,
                               int tw, int th, int ow, int oh, double durationSec) {
+    std::string key = normThumbKey(path);   // (#2797) 跨源键互认
     std::lock_guard<std::mutex> lk(s_thumbMutex);
-    auto& e = s_thumbCache[path];
+    auto& e = s_thumbCache[key];
     e.processing = false;
     e.failed = false;
     e.pixels = std::move(px);
@@ -1483,14 +1496,14 @@ static void publishThumbReady(const std::string& path, std::vector<uint8_t>&& px
     e.readySeq = s_thumbReadySeq.fetch_add(1);
     s_thumbTotalReady.fetch_add(1);
     { std::lock_guard<std::mutex> lk2(s_completedMu);
-        s_completedOrder.push_back(path);
+        s_completedOrder.push_back(key);
         if (s_completedOrder.size() > 256) s_completedOrder.erase(s_completedOrder.begin(), s_completedOrder.begin() + 128); }
     trimThumbCacheLocked();
 }
 
 static void publishThumbFailed(const std::string& path) {
     std::lock_guard<std::mutex> lk(s_thumbMutex);
-    auto& e = s_thumbCache[path];
+    auto& e = s_thumbCache[normThumbKey(path)];   // (#2797)
     e.processing = false;
     e.failed = true;
     e.ready = false;
@@ -1942,7 +1955,11 @@ static void ensureThumbThread() {
 
 static void cb_request_thumbnail_pri(const char* path, int maxDim, int priority) {
     if (!path || !path[0]) return;
-    std::string spath(path);
+    // (#2797) 缓存/队列键统一规范化(正斜杠+ASCII小写): 请求源多样 — Lua
+    // (get_file_path 正斜杠) / capture 链(saveToJson 原始反斜杠) / RPC…
+    // 旧实现按原样字符串键, 跨源互认失败(publish 一条代, revision/poll/drop
+    // 查另一格式键恒 miss) → 预览条不刷新。解码走文件系统(大小写/斜杠不敏感)。
+    std::string spath = normThumbKey(path);
     if (maxDim <= 0) maxDim = 256;
     {
         std::lock_guard<std::mutex> lk(s_thumbMutex);
@@ -1968,7 +1985,7 @@ static void cb_request_thumbnail(const char* path, int maxDim) {
 
 static void cb_drop_thumbnail(const char* path) {
     if (!path || !path[0]) return;
-    std::string spath(path);
+    std::string spath = normThumbKey(path);   // (#2797) 跨源键互认
     {
         std::lock_guard<std::mutex> lk(s_thumbMutex);
         s_thumbCache.erase(spath);
@@ -2040,7 +2057,7 @@ static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
                                        double* outDurationSec) {
     if (outDurationSec) *outDurationSec = -1.0;
     if (!path || !path[0]) return 0;
-    std::string spath(path);
+    std::string spath = normThumbKey(path);   // (#2797) one-shot取件键与publish键一致
     ThumbEntry entry;
     bool found = false;
     {
@@ -2092,7 +2109,7 @@ static void cb_free_thumbnail(unsigned int texId) {
 static uint64_t cb_thumbnail_revision(const char* path) {
     if (!path || !path[0]) return 0;
     std::lock_guard<std::mutex> lk(s_thumbMutex);
-    auto it = s_thumbCache.find(std::string(path));
+    auto it = s_thumbCache.find(normThumbKey(path));   // (#2797) 跨源键互认
     if (it == s_thumbCache.end() || !it->second.ready) return 0;
     return it->second.readySeq;
 }
