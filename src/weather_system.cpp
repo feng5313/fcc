@@ -234,7 +234,7 @@ void zoomSkyBody(int body, int dir, float stepPx, float dispH) {
 // 冰雹=积雨云强对流(最厚最暗); 低于下限的"晴空降雨"视觉割裂。
 // 只抬不压 (max 合并): 用户已设更厚的云不动。下限标定同 weather.lua
 // cov→dens 关系 (0.35+cov×0.35) 与 ps_clouds.hlsl coverage 覆盖语义。
-// #2528 风主令: 关(0)=停止降水 → 云量覆盖率/密度复位默认(0.2/0.55),
+// #2528 风主令: 关(0)=停止降水 → 云量覆盖率/密度复位默认 (Params 默认值单一来源),
 // 降水档遗留的阴云参数随之解除 (演进自 #2525 "关闭不回滚" 语义)。
 void setPrecipKind(int k) {
     g_params.precipKind = k;
@@ -246,8 +246,9 @@ void setPrecipKind(int k) {
         case 4:  covMin = 0.85f; denMin = 0.75f; break;  // 冰雹
         default:
             if (k == 0) {   // 关: 复位云量默认 (#2528)
-                g_params.cloudCoverage = 0.2f;
-                g_params.cloudDensity = 0.55f;
+                Params d;   // 默认值单一来源, 避免硬编码与头文件漂移
+                g_params.cloudCoverage = d.cloudCoverage;
+                g_params.cloudDensity = d.cloudDensity;
             }
             return;         // 其他: 不联动
     }
@@ -466,8 +467,8 @@ bool paramsFromJsonBridge(void* jv, Params& out) {
 // ---------------------------------------------------------------------------
 // 用户自定义预设 (天空/海洋分域) — fcc.json weather.custom_presets:
 //   {"sky":[{"name":..,"params":"{平面JSON}"},..],"ocean":[..]}
-// 域隔离: 天空预设只存取天空域 (时间/昼夜/大气/云/降水), 海洋预设只存取
-// 海洋域 (波浪/水色/光学); 几何融合 (horizonV/edgeFade) 与总开关不随预设。
+// 域隔离: 天空预设只存取天空域 (时间/昼夜/大气/云/降水/天际线/边缘融合),
+// 海洋预设只存取海洋域 (波浪/水色/光学); 总开关不随预设。
 // ---------------------------------------------------------------------------
 namespace {
 std::vector<CustomPreset> g_skyPresets;
@@ -503,6 +504,8 @@ void copySkyFields(Params& dst, const Params& src) {
     dst.cloudDetail = src.cloudDetail;
     dst.cloudEvolve = src.cloudEvolve;
     dst.cloudMouseBrush = src.cloudMouseBrush;   // #2663 云层轨迹交互
+    dst.horizonV = src.horizonV;                 // 天空面板"天际线"(高级, 面板值=1-v)
+    dst.edgeFadeSky = src.edgeFadeSky;           // 天空面板"边缘融合"(skySection 高级)
 }
 
 // 海洋域字段 (waterSection 面板可调项, 不含 oceanEnabled)

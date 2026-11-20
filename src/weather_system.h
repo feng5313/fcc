@@ -39,8 +39,8 @@ struct Params {
     float cycleSpeed = 50.0f;      // 分/秒, 50=28.8秒/天
     float sunAzimuth = 200.0f;     // 视线中心方位角 (0=北 90=东 180=南 270=西)
     float sunMaxElev = 36.0f;      // 正午太阳高度角 (度)
-    float moonPhase = 0.23f;       // 月相 0 新月 ~ 0.5 满月 ~ 1 (默认0.23盈凸牙月)
-    float starIntensity = 1.8f;    // 星空强度 0~2
+    float moonPhase = 0.6f;        // 月相 0 新月 ~ 0.5 满月 ~ 1 (#2796风主令: 默认0.6)
+    float starIntensity = 1.36f;   // 星空强度 0~2 (#2796风主令: 默认1.36)
     // #2762 星空整体转动 (右键拖动写入): 天球矩阵左乘 Ru=RotX(pitch)·RotY(yaw)
     // (世界系, 星空图案跟手); yaw wrap ±180 / pitch clamp ±85 防天轴翻转混乱
     float starYaw = 0.0f;          // 星空方位偏转 (度, + = 图案右移)
@@ -63,17 +63,18 @@ struct Params {
     float turbidity = 0.0f;        // 浑浊度 0~10 (默认0=纯瑞利湛蓝; 6 霾 10 浓雾)
     float fogDensity = 0.15f;      // 地平线雾 0~1
 
-    // ── 体积云 ──
-    float cloudCoverage = 0.2f;    // 覆盖率 0~1
-    float cloudDensity = 0.55f;    // 密度 0.05~1
-    float cloudAltitude = 1600.0f; // 云底高度 0~4000 m
+    // ── 体积云 ── (#2796风主令: 覆盖率0.16/密度0.8/云底600m/风速36m/s/演化0.03)
+    float cloudCoverage = 0.16f;   // 覆盖率 0~1
+    float cloudDensity = 0.8f;     // 密度 0.05~1
+    float cloudAltitude = 600.0f;  // 云底高度 0~4000 m
     float cloudThickness = 1600.0f;// 云层厚度 100~2500 m
-    float cloudWind = 250.0f;      // 云风速 0~1000 m/s
+    float cloudWind = 36.0f;       // 云风速 0~1000 m/s
     float cloudWindDir = 250.0f;   // 云风向 0~360
     float cloudDetail = 1.0f;      // 细节侵蚀量 0~2
-    float cloudEvolve = 0.1f;      // 云内部演化速度 0~1 (#2589 风主令: 范围收窄
-                                   // 0~1.0 默认0.1 — 全图实时march下演化呈连续
-                                   // 翻滚, 旧3.0级速度过快; 0=冻结 1=最快翻滚)
+    float cloudEvolve = 0.03f;     // 云内部演化速度 0~1 (#2589 风主令: 范围收窄
+                                   // 0~1.0 — 全图实时march下演化呈连续
+                                   // 翻滚, 旧3.0级速度过快; 0=冻结 1=最快翻滚;
+                                   // #2796风主令: 默认0.03)
     // (云质量档已移除: 跟随全局特效级别 aq — #2100 反馈#3)
     // #2663 云层鼠标轨迹交互: <0 驱散 (轨迹处云层形成条带空洞) /
     // >0 生成 (轨迹处生成喷气航迹式云带); |v|=航迹带宽比例 (1.0=图片
@@ -132,13 +133,14 @@ struct Params {
                                    // 波漂移/低档2D替代波 全链同源)
 
     // ── 几何 / 融合 ──
-    float horizonV = 0.5f;        // 天际线(图片v, 0=顶部/1=底部; 天际线参数=1-v:
-                                   // 0=图底全图天空, 1=图顶全图地面/海面, 默认0.5)
+    float horizonV = 0.34f;       // 天际线(图片v, 0=顶部/1=底部; 面板"天际线"=1-v:
+                                   // 0=图底全图天空, 1=图顶全图地面/海面;
+                                   // #2796风主令: 面板默认0.66 → v=0.34)
                                    // (旧档负值=自动: 天空mask底/水面mask顶, 兼容保留)
     float edgeFade = 1.0f;         // 线框边缘融合宽度 0~1 (风主九轮: 默认最高)
                                    // (legacy: 仅作旧档兼容/新字段缺省回退, 运行时
                                    //  不再直接消费 — #10112: 每种线框mask独立配置)
-    float edgeFadeSky = 1.0f;      // 天空线框边缘融合 0~1
+    float edgeFadeSky = 0.5f;      // 天空线框边缘融合 0~1 (#2796风主令: 默认0.5)
     float edgeFadeWater = 1.0f;    // 水面线框边缘融合 0~1 (同上; 仅海洋pass消费)
 
     // 字段级比较 (memcmp 会连 padding 垃圾字节, 误判 changed → 每帧写盘)
