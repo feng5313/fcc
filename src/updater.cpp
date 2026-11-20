@@ -840,9 +840,8 @@ void workerLoop() {
         if (g_cancel.load()) return;
         if (g_wake.exchange(false)) {
             runCheck(true);   // 手动(关于页按钮): 用户显式行为, 绕过 24h 节流
-            // (#2800) 更新检查合并拉取: 同时取站点汇总（成功分享数+已支付订单数，
-            // 一次请求; detach 并行不拖慢 GitHub 检查）
-            pay::site::fetchSummaryAsync();
+            // (#13745 风主令) 站点汇总/愿望数据为独立流程（启动拉取+愿望区块显示拉取），
+            // 不再挂在版本检查事件上——两个流程互不依赖、各自跑通。
             continue;
         }
         // 用户打开文件 → 异步检查；距上次检查(含失败)<24h 跳过：
@@ -850,7 +849,6 @@ void workerLoop() {
         if (g_fileOpen.exchange(false)) {
             if (!shouldSkipCheck(g_lastCheckFt.load(), nowFt())) {
                 runCheck(false);
-                pay::site::fetchSummaryAsync();   // (#2800) 同上
             }
         }
     }

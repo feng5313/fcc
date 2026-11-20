@@ -2453,16 +2453,21 @@ static void testPayShare() {
     CHECK_EQ_U64((uint64_t)sum.orders, 3u);
     CHECK_EQ_U64((uint64_t)sum.shares, 5u);
 
-    // ---- 8. 汇总与订单查询共享本地 q 配额(2/日), 传输失败回滚 ----
-    pay::site::resetQuotaForTest();      // q 清零
+    // ---- 8. 汇总走愿望独立配额通道(w=20/日): 与订单查询 q(2/日)互不依赖; 传输失败回滚 ----
+    pay::site::resetQuotaForTest();      // 各通道清零
     g_siteHttpCalls = 0;
     g_siteStatus = 0;
-    CHECK(!pay::site::fetchSummary());   // 传输失败: 回滚不占额 (call1)
+    CHECK(!pay::site::fetchSummary());                  // 传输失败: w 回滚不占额 (call1)
     g_siteStatus = 200;
-    CHECK(pay::site::fetchSummary());    // q=1 (call2)
-    CHECK(pay::site::fetchSummary());    // q=2 (call3)
-    CHECK(!pay::site::fetchSummary());   // q 尽: 本地拦截零网络
+    CHECK(!pay::site::queryOrders().quotaHit);          // q=1 (call2)
+    CHECK(!pay::site::queryOrders().quotaHit);          // q=2 (call3)
+    CHECK(pay::site::queryOrders().quotaHit);           // q 尽: 本地拦截零网络
     CHECK(g_siteHttpCalls == 3);
+    CHECK(pay::site::fetchSummary());                   // w=1: q 已尽，summary 独立跑通 (call4)
+    CHECK(g_siteHttpCalls == 4);
+    for (int i = 0; i < 19; ++i) CHECK(pay::site::fetchSummary());   // w=2..20 (calls5..23)
+    CHECK(!pay::site::fetchSummary());                  // w 尽: 本地拦截零网络
+    CHECK(g_siteHttpCalls == 23);
     sum = pay::site::lastSummary();
     CHECK(sum.ok && sum.orders == 3);    // 旧快照保持(失败未覆盖)
 
@@ -2470,7 +2475,7 @@ static void testPayShare() {
     pay::site::resetQuotaForTest();
     pay::site::shareReportAsync(emb.c_str());
     pay::site::fetchSummaryAsync();
-    CHECK(g_siteHttpCalls == 3);
+    CHECK(g_siteHttpCalls == 23);
 
     pay::site::resetQuotaForTest();
     pay::site::setHttpForTest(nullptr);

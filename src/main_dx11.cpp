@@ -3082,6 +3082,10 @@ static int mainImpl(int argc, char** argv) {
         !dx11IsBasicRenderDriver() && !fccRunningUnderWine()) {
         std::string langCode = I18n::instance().currentLanguageCode();
         pay::site::telemetryActiveAsync(FCC_VERSION_STR, langCode.c_str());
+        // ---- (#13745 风主令) 愿望星/愿望树独立同步: 启动即拉取合并汇总（订单/分享/
+        // uid/星数+树增量），与 GitHub 版本检查互不依赖——两个流程独立跑通。
+        // detach 线程执行，不拖慢启动。
+        pay::site::fetchSummaryAsync();
     }
     // ---- 加载插件 DLL（#2269 提前: 原在 DX11后端+shader预热后(~0.42s),
     // mpv函数表 ~0.5s 才就绪, 音乐封面先行管线被插件加载串行拖住 →
