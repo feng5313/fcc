@@ -153,8 +153,11 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
                                                    // z=#2762 月亮盘直径(度, 滚轮缩放);
                                                    // w=#2281 I5 aq档位 0无/1低/2中/3高/4auto)
     float flashCore, flashImgX, flashImgY, hdrOut; // r20 (#10323 live闪核/闪点图片UV;
-                                                  // w=#2564 HDR: 1=主RT线性光, ps_sky
-                                                  // 跳过tonemap写线性·exposure)
+                                                   // w=#2564 HDR: 1=主RT线性光, ps_sky
+                                                   // 跳过tonemap写线性·exposure)
+    float trailBox[4];   // r21 (#2804) 纯trail合成裁剪盒: xy=min图片UV zw=max;
+                         // x>z=禁用。coverage≈0 时 dome 非零域=trail AABB 屏幕投影,
+                         // 盒外合成端跳过 dome 双快照 B-spline 采样 (数学等价)
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -1684,6 +1687,36 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
     sx = px;
     sy = py;
     srPx = radiusM * (std::max)(xf.dh, 1.0f) / (fv * tMid);  // 屏幕 px 半径 (层中距)
+    return true;
+}
+
+// #2804 世界XZ→图片UV (cloudXZToScreen 前段同式, 止于 uv 无屏幕px/半径换算)
+// — 纯 trail 合成裁剪盒的 8 点投影采样用
+static bool cloudXZToUV(float x, float z, const weather::Params& p,
+                        const weather::State& st, const ImageXform& xf,
+                        float& u, float& v) {
+    float cb = p.cloudAltitude;
+    float horiz = sqrtf(x * x + z * z);
+    if (horiz < 1.0f) return false;
+    auto horizAt = [&](float a) {
+        float sp = (std::max)(sinf(a), 1e-4f);
+        float t0 = cb / sp;
+        float t1 = (cb + p.cloudThickness) / sp;
+        return cosf(a) * 0.5f * (t0 + (std::min)(t1, kTrailFarEdgeM));
+    };
+    if (horiz > horizAt(1e-4f)) return false;
+    float lo = 1e-4f, hi = 1.5707963f;
+    for (int k = 0; k < 24; k++) {
+        float mid = 0.5f * (lo + hi);
+        if (horizAt(mid) > horiz) lo = mid; else hi = mid;
+    }
+    float pitch = 0.5f * (lo + hi);
+    float yaw = atan2f(x, z);
+    float fv = p.fovVRad();
+    float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
+    float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
+    u = 0.5f + yaw / fovH;
+    v = st.horizonV - pitch / fv;
     return true;
 }
 
@@ -3280,6 +3313,33 @@ void frame() {
     cb.dayF = st.dayF;
     cb.cloudOn = (s_domeReady && s_domeShow >= 0 && s_dome[s_domeShow].srv &&
                   (p.cloudCoverage > 0.003f || s_trailOn)) ? 1.0f : 0.0f;
+    // #2804 纯 trail 合成裁剪盒: coverage≈0 时 dome 非零域 = trail 场 AABB
+    // (9870a9e65 stamp 时 6×lM+512m 保守扩展已含笔迹半径) 的屏幕投影包络
+    // (8 点采样, yaw/pitch 非线性取保守上界)。盒外 dome 恒空 → 合成端跳过
+    // 双快照 B-spline 32 采样 — 悬停激活 cloudOn 全天空合成 5.6ms 膨胀根修,
+    // 数学等价 (真云场景 coverage>0.003 不启用, 全区域合成路径不变)
+    cb.trailBox[0] = 2.0f; cb.trailBox[1] = 2.0f;
+    cb.trailBox[2] = -1.0f; cb.trailBox[3] = -1.0f;   // 禁用态 (x>z)
+    if (p.cloudCoverage <= 0.003f && s_trailOn &&
+        s_trailAabbMin[0] <= s_trailAabbMax[0]) {
+        const float mg = 512.0f;
+        const float x0 = s_trailAabbMin[0] - mg, x1 = s_trailAabbMax[0] + mg;
+        const float z0 = s_trailAabbMin[1] - mg, z1 = s_trailAabbMax[1] + mg;
+        const float xs[8] = { x0, x1, x0, x1, x0, x1, 0.5f * (x0 + x1), 0.5f * (x0 + x1) };
+        const float zs[8] = { z0, z0, z1, z1, 0.5f * (z0 + z1), 0.5f * (z0 + z1), z0, z1 };
+        float u0 = 2.0f, v0 = 2.0f, u1 = -1.0f, v1 = -1.0f;
+        for (int k = 0; k < 8; k++) {
+            float u, v;
+            if (cloudXZToUV(xs[k], zs[k], p, st, xf, u, v)) {
+                u0 = (std::min)(u0, u); v0 = (std::min)(v0, v);
+                u1 = (std::max)(u1, u); v1 = (std::max)(v1, v);
+            }
+        }
+        if (u1 >= u0 && v1 >= v0) {
+            cb.trailBox[0] = u0; cb.trailBox[1] = v0;
+            cb.trailBox[2] = u1; cb.trailBox[3] = v1;
+        }
+    }
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;
     cb.cloudCoverage = p.cloudCoverage;   // 风暴整幕压暗因子输入

@@ -399,29 +399,6 @@ void runLineDetection() {
         LOGW("[摆动#1694] 识别失败 (保持旧数据)\n");  // 错误路径归级
         return;
     }
-    cliPrint("[sway#1694] v13: F多边形=%d G多边形=%d segs=%d 实体=%d 曲线=%d\n",
-             (int)fPolys.size(), (int)gPolys.size(), res.segTotal,
-             (int)res.entities.size(), (int)res.curves.size());
-    // 树频率按高低诊断 (每次重识别一行, 与 csSwaySolver 同公式)
-    {
-        char buf[256];
-        int n = 0, printed = 0;
-        for (const auto& E : res.entities) {
-            if (!E.isForest) continue;
-            if (n++ >= 8) break;   // 最多8棵防刷屏
-            float h = (std::max)(E.rootY - E.vTop, 0.001f);
-            float hn = (std::min)(h / (std::max)(g_config.swayTreeFreqHeightRef,
-                                                 0.01f), 1.0f);
-            float f = g_config.swayTreeFreqShort +
-                      (g_config.swayTreeFreqTall - g_config.swayTreeFreqShort) * hn;
-            int off = snprintf(buf + printed, sizeof(buf) - printed,
-                               printed ? " h%.3f→%.2fHz" : "树频率[h→Hz]: h%.3f→%.2fHz",
-                               h, f);
-            if (off < 0 || printed + off >= (int)sizeof(buf)) break;
-            printed += off;
-        }
-        if (printed) cliPrint("[sway#1694] %s\n", buf);
-    }
     // 诊断: 线框多边形可视化 (树=红/草=蓝; FCC_WIRE_DIAG=1 门控)
     {
         char wd[8] = {};

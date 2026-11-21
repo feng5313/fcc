@@ -32,6 +32,8 @@ cbuffer CB : register(b0) {
     float4 r18;  // x=当前快照年龄s, y=前快照年龄s, zw=保留 (#2100)
     float4 r19;  // x=deformOn(布料变形场有效), y=deformDiv(网格分度) (#2191), z=moonDiskSz月亮盘直径(#2762 滚轮缩放), w=aq档位
     float4 r20;  // x=live闪核振幅, yz=闪点图片UV, w=保留 (#10323 闪电同步)
+    float4 r21;  // #2804 纯trail合成裁剪盒: xy=min图片UV zw=max图片UV; x>z=禁用
+                 // (coverage≈0 时 dome 非零域=trail AABB屏幕投影, 盒外dome恒空)
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -1078,7 +1080,13 @@ float4 main(PS_IN i) : SV_Target {
     // 高梯度区产生方块状ringing+边缘光晕 = "云层严重倒退/无立体感"根因,
     // 未验收的观感变更违反规则16)
     float cloudA = 0.0;
-    if (cloudOn > 0.5) {
+    // #2804 纯 trail 合成裁剪: coverage≈0 时 dome 非零域 = trail AABB 屏幕
+    // 投影盒 (r21; x>z=禁用)。盒外 dome 恒空 → 跳过双快照 B-spline 采样
+    // (悬停激活 cloudOn 全天空 32 采样 5.6ms 膨胀根修, 数学等价: 盒外
+    // cloudTex 恒 0; 真云场景不启用, 路径不变)
+    bool trailClip = cloudCov <= 0.003 && r21.x <= r21.z &&
+                     any(iuv < r21.xy || iuv > r21.zw);
+    if (cloudOn > 0.5 && !trailClip) {
         // #2100 dome 架构: 云在 768² 八面体半球全景纹理 (参考 cloud_sky.gd),
         // 屏幕方向 → oct uv 采样 (屏幕端零 march); rd.y≤0 地平线下门控
         // #2100 advection: 快照冻结于各自 captureT — 合成端按
