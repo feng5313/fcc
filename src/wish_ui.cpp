@@ -264,7 +264,7 @@ void renderAboutWishSection() {
                                   ImVec2(-1, dpi(90.0f)),
                                   ImGuiInputTextFlags_CallbackResize, wishResizeCb, &g_comp.buf);
         const size_t removed = pay::site::wishTruncateUtf8(g_comp.buf);
-        if (removed) g_comp.truncNotice = true;
+        g_comp.truncNotice = removed > 0;   // #13860：回到限额内即自动消失（不再粘滞）
         if (g_comp.truncNotice)
             ImGui::TextColored(ImVec4(0.90f, 0.62f, 0.20f, 1.0f), "%s", _("wish.truncated"));
 
