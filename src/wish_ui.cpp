@@ -209,9 +209,15 @@ void renderAboutWishSection() {
                 const long long seq = (long long)((n->id >> 8) & 0xFFFF);   // 行首序号=uid内 wish_seq
                 const float seqW = ImGui::CalcTextSize(std::to_string(seq).c_str()).x +
                                    ImGui::GetStyle().ItemInnerSpacing.x;
-                int lines = (int)std::ceil(ImGui::CalcTextSize(n->text.c_str()).x /
-                                           std::max(1.0f, avail - seqW));
+                const bool hasEn = !n->en.empty() && n->en != n->text;   // 有英文对照（非英文原文）
+                const float textAvail = std::max(1.0f, avail - seqW);
+                int lines = (int)std::ceil(ImGui::CalcTextSize(n->text.c_str()).x / textAvail);
                 if (lines < 1) lines = 1;
+                if (hasEn) {   // 对照译文行独立占行（宽=avail），行高动态累计防越界
+                    int enLines = (int)std::ceil(ImGui::CalcTextSize(n->en.c_str()).x / avail);
+                    if (enLines < 1) enLines = 1;
+                    lines += enLines;
+                }
                 const float rowH = fs * (float)lines + dpi(4.0f);
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 dl->AddRectFilled(org, ImVec2(org.x + avail, org.y + rowH),
@@ -245,6 +251,9 @@ void renderAboutWishSection() {
                     g_comp.truncNotice = false;
                 }
                 ImGui::EndDisabled();
+
+                if (hasEn)   // 英文对照行（风主指示：非英文愿望按行翻译对照显示；淡色区分原文）
+                    ImGui::TextDisabled("%s", n->en.c_str());
 
                 TreeCtx child{org.x + fs * 0.35f, org.y + rowH};   // 父文本左侧起纵向干线
                 const auto it = kids.find(n->id);

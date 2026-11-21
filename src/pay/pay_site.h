@@ -114,6 +114,7 @@ struct WishNode {
     int own = 0;             // 该愿望拥有的星数（否定可为负）
     int branch = 0;          // 分支内愿望星总数（含后代，服务端维护）
     std::string text;        // UTF-8，≤2048 字节（服务端截断复查）
+    std::string en;          // 大模型英文翻译（审查同请求产出；空或==text 不对照显示）
     int64_t at = 0;          // 服务器更新时间（unix 秒）
     bool inWindow = false;   // 属于已拉取的排名窗口（UI 只渲染这些根分支）
 };
