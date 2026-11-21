@@ -3436,25 +3436,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             v.showToast(_("特效未安装"));
             v.showInfoBar();
           } else {
-            // 正向循环 无→低→中→高→自动→无; fps<30(信息栏FPS同口径, fps=0无样本
-            // 不算)时跳过更高级别(中/高/自动), 低档不跳过 — 只在 无↔低 之间切换
+            // 简单正向循环 无→低→中→高→自动→无
             int newFx = (aq::mode() + 1) % 5;
-            if (v.fps > 0.f && v.fps < 30.f) {
-              while (newFx > 1) newFx = (newFx + 1) % 5;
-            }
-            {
-              aq::setMode(newFx);
-              g_config.fxQuality = newFx;
-              settingsSave();
-              // 不用static缓存 — static数组仅首次初始化, 语言切换后toast
-              // 仍是启动时语言; 每次调用即查表(与上方modeName同模式)
-              const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
-                                         _("特效:中"), _("特效:高"),
-                                         _("特效:自动")};
-              v.showToast(fxLabels[newFx]);
-              v.showInfoBar();
-              v.needsUpdate = true;
-            }
+            aq::setMode(newFx);
+            g_config.fxQuality = newFx;
+            settingsSave();
+            // 不用static缓存 — static数组仅首次初始化, 语言切换后toast
+            // 仍是启动时语言; 每次调用即查表(与上方modeName同模式)
+            const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
+                                       _("特效:中"), _("特效:高"),
+                                       _("特效:自动")};
+            v.showToast(fxLabels[newFx]);
+            v.showInfoBar();
+            v.needsUpdate = true;
           }
         }
         // 导航三按钮 — 左切换/右切换=切图；播放/暂停=媒体控制(同空格键)或幻灯片开关

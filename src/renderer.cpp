@@ -2571,6 +2571,18 @@ void renderFrame() {
                 ImGui::GetWindowDrawList()->AddRectFilled(
                     ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+                // hover tooltip: 当前限帧模式(模式名与点击切换toast一致,
+                // 自定义上限附具体值)
+                const char* modeName = (g_config.fpsMode == 0) ? _("垂直同步")
+                                     : (g_config.fpsMode == 1) ? _("自定义FPS上限")
+                                                               : _("无限制");
+                char tip[128];
+                if (g_config.fpsMode == 1)
+                    snprintf(tip, sizeof(tip), "%s: %s %d", _("FPS模式"),
+                             modeName, g_config.customFpsCap);
+                else
+                    snprintf(tip, sizeof(tip), "%s: %s", _("FPS模式"), modeName);
+                infoBarTooltip(tip);
             }
             ImGui::PushStyleColor(ImGuiCol_Text, fpsCol);
             ImGui::SetCursorScreenPos(ImVec2(curX, 4));
