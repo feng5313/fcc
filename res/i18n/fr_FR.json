@@ -1480,6 +1480,7 @@
     "wish.support": "Approuver",
     "wish.negate": "S'opposer",
     "wish.tip_cost": "Coûte une étoile de souhait",
+    "wish.tip_negate": "Coûte une étoile de souhait. Les vœux indésirables rejetés sont remboursés avec une étoile bonus après vérification.",
     "wish.deeper": "Branches plus profondes masquées",
     "wish.empty": "Aucun souhait - cliquez sur « Nouveau souhait » pour publier le premier",
     "wish.truncated": "Le texte du souhait dépassait 2048 octets et a été tronqué",

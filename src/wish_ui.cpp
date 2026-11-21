@@ -406,7 +406,7 @@ void renderAboutWishSection() {
                     pay::site::wishPerformAsync(pay::site::WishSupport, n->id, "");
                 ImGui::SameLine();
                 if (actionLink(_("wish.negate"), kNegRed, !w.busy && w.stars != 0,
-                               _("wish.tip_cost"), &rowItemHot))
+                               _("wish.tip_negate"), &rowItemHot))   // #13958：反对提示含返还说明
                     pay::site::wishPerformAsync(pay::site::WishNegate, n->id, "");
                 ImGui::SameLine();
                 if (actionLink(_("wish.child_new"), getAccentColor(), !w.busy && w.stars != 0,
@@ -509,8 +509,16 @@ void renderAboutWishSection() {
     if (g_comp.parentId == 0) renderComposer();   // 新愿望：底部编辑器
 
     // ---- 动作/同步反馈 ----
+    // #13958：服务端 notice（反对垃圾已返还+奖励 / 审查拒绝返还上限提示）就地文字展示，
+    // 勿 toast/弹窗（风主令）。动作成功+notice=正面（绿，反对垃圾返还）；rejected+notice
+    // 与其余错误同红色通道。notice 优先于本地文案，无 notice 维持原有展示。
     if (w.busy) {
         ImGui::TextDisabled("%s", _("wish.busy"));
+    } else if (!w.lastNotice.empty()) {
+        const ImVec4 c = w.lastCode == pay::site::WishOK
+                             ? kSupGreen
+                             : ImVec4(0.90f, 0.30f, 0.30f, 1.0f);
+        ImGui::TextColored(c, "%s", w.lastNotice.c_str());
     } else if (w.lastCode != pay::site::WishOK) {
         ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s", resultMsg(w.lastCode));
     }

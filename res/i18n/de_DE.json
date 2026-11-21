@@ -1479,6 +1479,7 @@
     "wish.support": "Unterstützen",
     "wish.negate": "Ablehnen",
     "wish.tip_cost": "Kostet einen Wunschstern",
+    "wish.tip_negate": "Kostet einen Wunschstern. Negierte Müll-Wünsche werden nach Prüfung erstattet und mit einem Stern belohnt.",
     "wish.deeper": "Tiefere Zweige ausgeblendet",
     "wish.empty": "Noch keine Wünsche - klicken Sie „Neuer Wunsch“, um den ersten zu veröffentlichen",
     "wish.truncated": "Wunschtext überschritt 2048 Bytes und wurde gekürzt",

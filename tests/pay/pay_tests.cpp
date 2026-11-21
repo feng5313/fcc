@@ -2661,6 +2661,27 @@ static void testPayWish() {
         CHECK(s.stars == 3 && s.lastCode == pay::site::WishQueued);
     }
 
+    // ---- 5d. #13958：negate 反对垃圾 refund+notice 透传 / rejected notice 透传 / 无 notice 清空 ----
+    pay::site::resetQuotaForTest();
+    g_siteResp = "{\"stars\":3,\"refund\":true,\"notice\":\"junk confirmed, star refunded +1 bonus\"}";
+    CHECK(pay::site::wishPerform(pay::site::WishNegate, 100, "") == pay::site::WishOK);
+    {
+        pay::site::WishSnapshot s = pay::site::wishSnapshot();
+        CHECK(s.lastCode == pay::site::WishOK);
+        CHECK(s.lastNotice == "junk confirmed, star refunded +1 bonus");
+    }
+    g_siteResp = "{\"stars\":4,\"rejected\":true,\"notice\":\"rejected, no more refund\"}";
+    CHECK(pay::site::wishPerform(pay::site::WishSplit, 100, "x") == pay::site::WishRejected);
+    CHECK(pay::site::wishSnapshot().lastNotice == "rejected, no more refund");
+    g_siteResp = "{\"stars\":2,\"rejected\":false}";   // 无 notice → 清空（维持现有行为）
+    CHECK(pay::site::wishPerform(pay::site::WishSupport, 100, "") == pay::site::WishOK);
+    CHECK(pay::site::wishSnapshot().lastNotice.empty());
+    g_siteStatus = 400;                                // 失败路径 → 清空
+    g_siteResp = "{\"error\":\"no_star\",\"message\":\"x\"}";
+    CHECK(pay::site::wishPerform(pay::site::WishSupport, 100, "") == pay::site::WishNoStar);
+    CHECK(pay::site::wishSnapshot().lastNotice.empty());
+    g_siteStatus = 200;
+
     // ---- 6. 文本上限 2048 字节（UTF-8 字符边界安全） ----
     std::string ascii(3000, 'a');
     CHECK_EQ_U64(pay::site::wishTruncateUtf8(ascii), 952);

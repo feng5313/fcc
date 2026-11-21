@@ -1485,6 +1485,7 @@
     "wish.support": "Support",
     "wish.negate": "Oppose",
     "wish.tip_cost": "Costs one wish star",
+    "wish.tip_negate": "Costs one wish star. Negated junk wishes are refunded with a bonus star after review.",
     "wish.deeper": "Deeper branches hidden",
     "wish.empty": "No wishes yet - click \"New wish\" to publish the first one",
     "wish.truncated": "Wish text exceeded 2048 bytes and was truncated",

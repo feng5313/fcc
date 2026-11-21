@@ -1480,6 +1480,7 @@
     "wish.support": "Apoyar",
     "wish.negate": "Oponerse",
     "wish.tip_cost": "Consume una estrella de deseo",
+    "wish.tip_negate": "Consume una estrella de deseo. Los deseos basura negados se reembolsan con premio tras la revisión.",
     "wish.deeper": "Ramas más profundas ocultas",
     "wish.empty": "Aún no hay deseos - pulsa \"Nuevo deseo\" para publicar el primero",
     "wish.truncated": "El texto del deseo superaba 2048 bytes y se truncó",

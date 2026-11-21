@@ -145,6 +145,8 @@ struct WishSnapshot {
     int64_t syncAt = 0;           // 增量同步游标（服务器时间；dmore 时保留旧值）
     bool busy = false;            // 同步/动作在途（UI 禁用按钮）
     WishResult lastCode = WishOK; // 最近一次动作结果（UI 反馈文案）
+    std::string lastNotice;       // 最近一次动作服务端 notice 文案（#13958：反对垃圾返还/审查
+                                  // 拒绝返还上限；非空时 UI 就地文字展示，空=维持 lastCode 文案）
     int64_t lastWishId = 0;       // 最近一次新愿望 ID
 };
 
