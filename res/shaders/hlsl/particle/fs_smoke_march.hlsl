@@ -320,7 +320,6 @@ float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
             float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
             float3(0.090, -0.274, 0.958),   float3(0.281, 0.424, -0.861),
             float3(-0.169, 0.147, 0.975) };
-        float hfL = hf;
         [loop] for (int j = 1; j < 6; j++) {
             // 锥形扩散(ps_clouds L303原式: sp+=L·ls+kRV·ls·i, 无缩减系数)
             float3 sp = wp + sunDir * ls + kRV[j] * ls * (float)j;

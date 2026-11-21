@@ -1446,7 +1446,10 @@ bool ParticleSystem::ensureSmokeCloudRT() {
     if (gpu_->smokeCloudBroken) return false;
     if (!g_dx11.device || !g_dx11.context) return false;
     const int m = aq::effectiveMode();
-    int pct = 85, vox = 20, nz = 48;   // High: 85%RT(70%上采样颗粒感根因)+20px体素
+    // (#2807 P0画质: 风主令#13769 烟雾云"模糊"根因) High 85→100: volRT=
+    // 粒子RT 同分辨率, S3b 上采样 1:1 零结构性模糊; 成本×1.39 由 march 端
+    // 光 od 隔步更新 (fs_smoke_march) 补回。vox 20px 体素/nz 48 层数不变。
+    int pct = 100, vox = 20, nz = 48;
     if (m == (int)aq::Mode::Low)      { pct = 25; vox = 32; nz = 32; }
     else if (m == (int)aq::Mode::Mid) { pct = 50; vox = 26; nz = 40; }
     // (#12623⑤)域外扩10%余量: RT=图片AABB仅~12px padding, 场体素在图片

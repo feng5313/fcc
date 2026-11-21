@@ -1044,13 +1044,17 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     // 快照内 (8块/帧)
     (void)w; (void)h; (void)scalePct;
     // (#2281 I7) 低档 dome 降分辨率; (#2316 风主令1) 中档同步降 + 低档再降:
-    //   High 1152 (画质不动) / Mid 768 (march 像素+显存 ×0.44, 原与 High
-    //   同 1152 = 中档云精细度/成本与高档无差异的根因) / Low 512 (×0.44)。
-    //   dome texel 角分辨率直接决定云形精细度 — 风主"中低档云仍太精细"
-    //   的对症项; 合成端上采样采样质量联动见 ps_sky (中低档双线性)。
+    //   Low 512 (×0.44) / Mid 768 (march 像素+显存 ×0.44, 原与 High
+    //   同 1152 = 中档云精细度/成本与高档无差异的根因)。
+    //   dome texel 角分辨率直接决定云形精细度 — 合成端上采样采样质量
+    //   联动见 ps_sky (中低档双线性)。
+    // (#2807 P0画质: 风主令#13769 云层/生成云"模糊+锯齿"根因) High
+    //   1152→1536: 4K 屏可见带 texel 3.33px→2.5px, 云边/生成云带格子感
+    //   等比减弱; 成本=块面积×1.78, 但稳态 dome 轮换 ~1 块/帧 (want 驱动,
+    //   cap=3 仅峰值), sky pass 实测增量有限 (见 E2E 验证)。
     const int m = (int)aq::effectiveMode();
     const int kDome = (m == (int)aq::Mode::Low) ? 512
-                    : (m == (int)aq::Mode::Mid) ? 768 : 1152;
+                     : (m == (int)aq::Mode::Mid) ? 768 : 1536;
     if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
@@ -3021,7 +3025,25 @@ void frame() {
                 // 常规周期足够 (排空衰减 τ=8s 是慢过程)。
                 const double cycleTarget = trailFast
                     ? (std::min)(cycleBase, 0.09) : cycleBase;
-                const double cycTgt = cycleTarget;
+                // (#13789风主令: 云交互激活瞬间演化异常加速根修) cycTgt 阶跃
+                // 0.9→0.09 双重脉冲: ①el(旧周期已过~0.4s)/新周期 → want 瞬时
+                // 爆表(⌈284⌉)=cap 连续满块速; ②dome 全刷率×10 阶跃 = 演化
+                // 加速一秒实锤。一阶滞后平滑有效周期 — dome 重写率连续无
+                // 阶跃; 收紧向(进交互)τ=0.25s: 第一秒内从常规速率平滑渐升至
+                // 快周期速率(笔迹首显延迟~0.3s, 远优于 2s 停滞期), cap 公式
+                // 消费同一 cycTgt 自然同步; 放松向(退交互)τ=0.5s 渐回防逆脉
+                // 冲。快周期稳态能力(0.09s)不变。
+                static double s_cycSmooth = -1.0;
+                static double s_cycSmLastT = -1.0;
+                if (s_cycSmooth <= 0.0) s_cycSmooth = cycleTarget;
+                double dtC = (s_cycSmLastT > 0.0 && now > s_cycSmLastT)
+                    ? (now - s_cycSmLastT) : 1.0 / 60.0;
+                s_cycSmLastT = now;
+                if (dtC > 0.25) dtC = 0.25;   // 卡顿帧防平滑跳变
+                const double tauCyc = (cycleTarget < s_cycSmooth) ? 0.25 : 0.50;
+                s_cycSmooth += (cycleTarget - s_cycSmooth)
+                             * (1.0 - std::exp(-dtC / tauCyc));
+                const double cycTgt = (std::max)(s_cycSmooth, 0.02);
                 // #2589 时间驱动块进度 (替代 #2281P4 预算累加制): 应写块 =
                 // ⌈elapsed/target×64⌉ — 周期精确=target 且帧率无关/无预算
                 // 量化累积抖动 → 轮换节奏严格恒定 → crossfade blend 与轮换
