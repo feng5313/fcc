@@ -3012,13 +3012,23 @@ void frame() {
                 double el = now - s_cycleStartT;
                 if (el < 0.0) el = 0.0;
                 int want = (int)ceil(el / cycTgt * 64.0);
-                // (#2804) 常规钳 8→3: 时间驱动下平均值≈周期速率×帧间隔
-                // (200fps/0.9s≈1.4块/帧), 上限只约束掉队追赶的峰值帧 —
-                // 单块 march ~0.3ms×8 = 2.4ms 峰值帧(卡顿感); 钳 3 时
-                // 64块/周期最少需 22帧×3 ≤ 周期时长(fps≥25 即满足, 快照
-                // 语义不变), 峰值 ≤0.9ms — 帧耗时方差收窄, 均值fps提升
-                blocksPerFrame = std::clamp(want - s_domeBlock, 0,
-                                            (cycTgt < 0.05) ? 64 : 3);
+                // (#2804修订) 块数上限自适应帧率: cap = max(3, ⌈64·dt/周期⌉) —
+                // 常规周期(0.9s)@200fps cap=3(峰值帧钳制, 单块march~0.3ms);
+                // 快周期(trailFast 0.09s 云笔迹#2663)@200fps 需~3.6块/帧 → cap=4
+                // 自动放开 — 固定钳3会让 64 块在 0.09s 内完不成 → dome 轮换
+                // 停滞(4周期超时反复重置) → 笔迹要等下个常规周期才轮换显示
+                // ≈2s 巨大延迟(风主实锤); 低帧率机同理自动放宽保追赶。上限64
+                // 与旧语义(cycTgt<0.05 不限)共存: cap 由 dt/周期比实时决定。
+                {
+                    static double s_blkLastNow = -1.0;
+                    double dtF = (s_blkLastNow > 0.0 && now > s_blkLastNow)
+                        ? (now - s_blkLastNow) : 1.0 / 60.0;
+                    s_blkLastNow = now;
+                    if (dtF > 0.25) dtF = 0.25;   // 卡顿帧防上限爆表
+                    int cap = (int)ceil(64.0 * dtF / (std::max)(cycTgt, 1e-3));
+                    cap = std::clamp((std::max)(cap, 3), 3, 64);
+                    blocksPerFrame = std::clamp(want - s_domeBlock, 0, cap);
+                }
             }
             const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
             for (int b = 0; b < blocksPerFrame; b++) {
