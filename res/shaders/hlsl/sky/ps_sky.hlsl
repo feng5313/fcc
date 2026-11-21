@@ -34,6 +34,8 @@ cbuffer CB : register(b0) {
     float4 r20;  // x=live闪核振幅, yz=闪点图片UV, w=保留 (#10323 闪电同步)
     float4 r21;  // #2804 纯trail合成裁剪盒: xy=min图片UV zw=max图片UV; x>z=禁用
                  // (coverage≈0 时 dome 非零域=trail AABB屏幕投影, 盒外dome恒空)
+    float4 r22;  // #2804/#13987 脏块live直写: x=override激活 y=live窗(s, 场年龄
+                 // 超窗=已烘焙交还crossfade) zw=保留
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -90,6 +92,10 @@ cbuffer CB : register(b0) {
 // r20.w (#2564): hdrOut 1=主RT线性光 — 输出写线性·exposure(ACES收口于
 // 统一出口合成), scene 采样=线性域; 默认0=显示空间(与旧8bit行为一致)
 #define hdrOut       r20.w
+// (#2804/#13987) 脏块live直写 blend override: 脏块内容已在 show 上逐帧刷新,
+// 新材质 (<live窗, 未烘焙进快照对) 即时呈现, 旧材质照常 crossfade
+#define trailLiveOn  r22.x
+#define trailLiveWin r22.y
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
@@ -111,6 +117,8 @@ StructuredBuffer<float4> conSeg : register(t14);   // [i*2]=uvA.xy [i*2+1]=(uvB.
 StructuredBuffer<uint2> conTile : register(t15);    // [0]=(gx,gy) 头; [1+t]=(start,count)
 StructuredBuffer<uint> conRef : register(t16);      // tile → 段索引引用
 Texture2D skyRadLutTex : register(t17);   // #2795 天空辐射LUT (海洋帧每帧重绘; A=0回退解析)
+Texture2D trailLiveT : register(t18);     // #2804/#13987 trail活场 (R=生成幅 G=驱散幅
+                                         // B=生成年龄 A=驱散年龄; live直写override mask)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -1132,9 +1140,24 @@ float4 main(PS_IN i) : SV_Target {
             // 增益微弱; 采样 16→1, mask 内天空像素主成本项)
             cl = cloudTex.Sample(samp, cduv);
         }
+        // (#2804/#13987) 脏块 live 直写 blend override: 命中 stamp AABB 的块
+        // 已用 show 快照参数+活场逐帧重写 (trail 内容=当下, ambient=确定性复
+        // 现) — 新材质 (<live窗, 尚未烘焙进快照对) blend 拉满即时呈现; 旧材
+        // 料/域外照常 crossfade = 轮换/激活/退出零跳变。mask=活场当前覆盖
+        // (R=生成幅×2 同 march bandMask 核 / G=驱散幅) × 新鲜度 (B/A 年龄)。
+        float blendEff = cloudBlend;
+        if (trailLiveOn > 0.5 && r21.x <= r21.z &&
+            all(iuv > r21.xy - 0.02) && all(iuv < r21.zw + 0.02)) {
+            float2 tluv = (pBase.xz + 40960.0) * (1.0 / 81920.0);
+            float4 tr = trailLiveT.SampleLevel(samp, tluv, 0);
+            float fresh = 1.0 - smoothstep(0.6 * trailLiveWin, trailLiveWin,
+                                           min(tr.b, tr.a));
+            float m = saturate(max(min(tr.r, 1.0) * 2.0, tr.g)) * fresh;
+            blendEff = max(blendEff, smoothstep(0.05, 0.55, m));
+        }
         // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
         // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
-        if (cloudBlend < 0.999) {
+        if (blendEff < 0.999) {
             float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
                        * dims - 0.5;
             float4 cp = 0.0;
@@ -1163,7 +1186,7 @@ float4 main(PS_IN i) : SV_Target {
                 cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(
                          pBase - windV * agePrev)));
             }
-            cl = lerp(cp, cl, cloudBlend);
+            cl = lerp(cp, cl, blendEff);
         }
         cloudA = cl.a * domeGate;
         lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0) * domeGate;

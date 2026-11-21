@@ -114,12 +114,15 @@ struct CBClouds {                 // 192B
     float moonColor[3], distFadeKm;              // r8
     float screenSize[2], frameId, farKm;         // r9
     float evolve, flashI, flashX, flashY;        // r10
-    float blockX, blockY, domeSize, morphPhase;  // r11 (#2100 dome: 块偏移/尺寸; w=演化相位快照冻结)
-    float morphLive, brushOn, brushK, pad12;       // r12 (#2589 detail域实时演化相位:
-                                       // #2663 brushK=|滑条| 0-1 (二十二轮:
-                                       // march 竖窗厚度与滑条成正比, 3D注入时=1)
-                                                   // 不冻结, 逐帧连续; #2663 y=云层
-                                                   // 轨迹交互开关: |滑条|>0或排空窗)
+    float blockX, blockY, domeSize, trailOffX;  // r11 (#2100 dome: 块偏移/尺寸;
+                                                 // w=#2804 trail活场采样风补偿偏移X —
+                                                 // 脏块live直写专用, 冻结快照=0)
+    float morphLive, brushOn, brushK, trailOffY;  // r12 (#2589 detail域实时演化相位:
+                                        // #2663 brushK=|滑条| 0-1 (二十二轮:
+                                        // march 竖窗厚度与滑条成正比, 3D注入时=1)
+                                                    // 不冻结, 逐帧连续; #2663 y=云层
+                                                    // 轨迹交互开关: |滑条|>0或排空窗;
+                                                    // w=#2804 trail活场偏移Y)
     float trailAabb[4];                          // r13 (#13762) trail场世界xz AABB
                                                   // (xmin,xmax,zmin,zmax) — march brush
                                                   // 分支域剔除: 域外场恒0, 跳过2×采样
@@ -158,6 +161,9 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
     float trailBox[4];   // r21 (#2804) 纯trail合成裁剪盒: xy=min图片UV zw=max;
                          // x>z=禁用。coverage≈0 时 dome 非零域=trail AABB 屏幕投影,
                          // 盒外合成端跳过 dome 双快照 B-spline 采样 (数学等价)
+    float trailLive[4];  // r22 (#2804/#13987) x=脏块live直写激活(合成端 blend
+                         // override 门控) y=live窗(s, 场年龄超过此值=已烘焙, 交还
+                         // crossfade) zw=保留
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -513,6 +519,15 @@ static double s_morphLastT = -1.0;
 static double s_swapT = -1.0, s_cycleDur = 0.53;
 static double s_showT = -1.0, s_prevT = -1.0;   // 快照capture时刻 (#2100 advection)
 static double s_cycleStartT = -1.0;   // #2589 稳态周期开始时刻 (时间驱动块进度)
+// ── (#2804/#13987) 脏块 live 直写: 笔迹即时可见 + 周期率恒定 ──
+static DomeSnap s_showSnap = {};      // show 纹理生成参数 (轮换时=刚完成 write 所用快照)
+static double s_blendDur = 0.53;      // crossfade 分母=上轮实测周期 (揭示率恒实时)
+static bool s_liveDirtyAny = false;   // 本帧脏区 live 直写发生 (合成端 override 门控)
+// stamp 投影 oct uv 脏矩形纪元 (含角半径膨胀): cur=本周期 stamps (trailSnap
+// 未含) / prev=上周期 (已入 trailSnap 但未轮换上屏) — 命中矩形 = live 直写
+// 窗口 (直写 viewport=矩形像素域, 成本∝笔迹面积, 与块数无关)
+struct StampUvRect { bool valid; float u0, v0, u1, v1; };
+static StampUvRect s_stampUvCur{}, s_stampUvPrev{};
 
 // ── 真实星空: 亮星星表 StructuredBuffer t6 + 桶索引 t10 (#风主十一轮) ──
 // 全量 Yale BSC 9069 颗 — 9110 循环/像素不可行, equirect 512x256 桶 CSR
@@ -1720,6 +1735,38 @@ static bool cloudXZToUV(float x, float z, const weather::Params& p,
     return true;
 }
 
+// ── (#2804/#13987) 脏区 live 直写辅助: 世界点→dome oct uv 投影 ──
+// skOctEncode 同式 (45°Y 预旋 + L1 归一); 纯方向球面量
+static void stampUvProject(float wx, float wz, float hAlt,
+                           float& u, float& v) {
+    float len = sqrtf(wx * wx + hAlt * hAlt + wz * wz);
+    if (len < 1.0f) len = 1.0f;
+    float dx = wx / len, dy = hAlt / len, dz = wz / len;
+    const float kR = 0.70710678f;
+    float rx = dx * kR - dz * kR, rz = dx * kR + dz * kR;
+    float s1 = fabsf(rx) + fabsf(dy) + fabsf(rz);
+    float X = rx / s1, Z = rz / s1;
+    u = (X + Z + 1.0f) * 0.5f;
+    v = (Z + 1.0f - X) * 0.5f;
+}
+// stamp 足迹 (平板交点 wx,wz @hAlt, 带半径 rM) 并入当前纪元 uv 矩形。
+// 角半径→uv 膨胀: oct 赤道 1uv=π/2 rad → 1 rad=2/π uv, ×2 曲率/风漂余量
+static void stampUvExtendCur(float wx, float wz, float hAlt, float rM) {
+    float u, v;
+    stampUvProject(wx, wz, hAlt, u, v);
+    float len = sqrtf(wx * wx + hAlt * hAlt + wz * wz);
+    float angR = atanf((std::max)(rM, 8.0f) / (std::max)(len, 1.0f));
+    const float pad = angR * 1.2732f + 0.004f;
+    const float u0 = u - pad, u1 = u + pad, v0 = v - pad, v1 = v + pad;
+    if (!s_stampUvCur.valid) {
+        s_stampUvCur = StampUvRect{true, u0, v0, u1, v1};
+        return;
+    }
+    StampUvRect& a = s_stampUvCur;
+    a.u0 = (std::min)(a.u0, u0); a.u1 = (std::max)(a.u1, u1);
+    a.v0 = (std::min)(a.v0, v0); a.v1 = (std::max)(a.v1, v1);
+}
+
 // 每帧 trail 场更新: 风平流+波前输运+双τ衰减 + 鼠标段 stamps (CPU)
 // (#2663二轮 风主令#12560: 对齐喷气飞机航迹 — 生成=航迹云带 / 驱散=条带
 // 空洞; 场随风漂移粘滞云介质, 十二轮起成形1s后停止扩散、纯消散)
@@ -1812,6 +1859,20 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 // (#13762) 域剔除 AABB 扩展: 覆盖层底/层中两种 stamp 基准
                 trailAabbExtend(x, z, lM);
                 trailAabbExtend(midX, midZ, lM);
+                // (#2804/#13987) live 直写脏区纪元: 管体层底/层中/层顶三基准
+                // 交点投影 oct uv 并入本纪元矩形 (覆盖管体沿视线层内跨距)
+                {
+                    stampUvExtendCur(x, z, p.cloudAltitude, lM);
+                    stampUvExtendCur(midX, midZ,
+                                     p.cloudAltitude + p.cloudThickness * 0.5f,
+                                     lM);
+                    if (tt > 0.0f && midT > tt) {   // 层顶交点=层底沿射线外推
+                        float tT = 2.0f * midT - tt;
+                        stampUvExtendCur(x * (tT / tt), z * (tT / tt),
+                                         p.cloudAltitude + p.cloudThickness,
+                                         lM);
+                    }
+                }
                 // 主场: 生成=层中(+1) / 驱散=层底(×2 单划饱和=完全穿透云层)
                 cbT.splats[nMouse][0] = sgn > 0.0f ? midX : x;
                 cbT.splats[nMouse][1] = sgn > 0.0f ? midZ : z;
@@ -1885,8 +1946,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         cbT.splatsRad[nRad][0] = ix;
         cbT.splatsRad[nRad][1] = iz;
         cbT.splatsRad[nRad][2] = rC;
-        cbT.splatsRad[nRad][3] = s_trailInj[k].s > 0.0f ? 1.0f : -1.0f;
+        cbT.splatsRad[nRad][3] = sgn;   // ±1 (R=半径记录 / G=空洞幅)
         nRad++;
+        stampUvExtendCur(ix, iz, injAltMid, rC);   // (#2804/#13987) live 直写纪元
         if (ir > frameL) frameL = ir;   // 调用方半径=带半径目标
     }
     s_trailInjN = 0;
@@ -2979,6 +3041,7 @@ void frame() {
             // 过度更新; 0.4s 周期太阳滞后=cycleSpeed×0.4s (w3 实测 0.6°),
             // crossfade 掩盖无感。突变追赶(8块全速)与低档减半语义保留。
             int blocksPerFrame;
+            double cycTgt = 0.9;   // #2804 周期目标 (else 分支计算; 轮换 gate 消费)
             if (s_cloudIdle) {
                 // #13708-1 500fps: 无云空闲 — 零 march 零轮换 (dome 已全空)
                 blocksPerFrame = 0;
@@ -3049,51 +3112,14 @@ void frame() {
                                 (std::max)(s_omegaEMA, 1e-4f);
                     cycleBase = std::clamp(cycleBase, 0.15, cycMax);
                 }
-                const bool trailFast = s_trailOn &&
-                                       (now - s_trailLastStampT) < 0.5 &&
-                                       std::fabs(p.cloudMouseBrush) > 0.001f;
-                // (#2795) trailFast 收紧为「最近 0.5s 内有实际 stamp 沉积」—
-                // #2663 的 0.09s 紧周期语义 (航迹传播到 dome 延迟减半) 只在
-                // 描绘期间需要; 滑条非零但未划线/描绘间歇 = 场无新内容,
-                // 常规周期足够 (排空衰减 τ=8s 是慢过程)。
-                // (#2804/#13977二修) 快周期 0.09→0.35s: 旧 0.09s=轮换率×10
-                // 且 cycSmooth τ=0.25s 渐升 = 云演化呈现"1秒越来越快"(风主
-                // 实锤二连); 折中 0.35s (笔迹首显 0.35s 可接受, 呈现加速仅
-                // ×~2.6)。配合切换沿重置 (下方) = 进入即恒速无渐变段。
-                const double cycleTarget = trailFast
-                    ? (std::min)(cycleBase, 0.35) : cycleBase;
-                // (#13789风主令: 云交互激活瞬间演化异常加速根修) cycTgt 阶跃
-                // 0.9→0.09 双重脉冲: ①el(旧周期已过~0.4s)/新周期 → want 瞬时
-                // 爆表(⌈284⌉)=cap 连续满块速; ②dome 全刷率×10 阶跃 = 演化
-                // 加速一秒实锤。一阶滞后平滑有效周期 — dome 重写率连续无
-                // 阶跃; 收紧向(进交互)τ=0.25s: 第一秒内从常规速率平滑渐升至
-                // 快周期速率(笔迹首显延迟~0.3s, 远优于 2s 停滞期), cap 公式
-                // 消费同一 cycTgt 自然同步; 放松向(退交互)τ=0.5s 渐回防逆脉
-                // 冲。快周期稳态能力(0.09s)不变。
-                // (#2804/#13977风主令: 进交互1秒演化加快残余根修) trailFast
-                // 切换沿重置周期时间基准 — 旧周期 el (已过~0.4s) 代入渐降的
-                // cycTgt → want 仍阶段性爆表 → cap=8 满速刷块 ≈1s (演化视觉
-                // 加速); 重置后 el 从 0 起随 cycSmooth 渐降匀速追赶, 快刷率
-                // 从常规平滑升到稳态 64/0.09, 无进入爆发段。
-                static bool s_prevFast = false;
-                const bool fastNow = trailFast;
-                if (fastNow != s_prevFast) {
-                    s_prevFast = fastNow;
-                    s_cycleStartT = now;   // 新周期语义: el=0 匀速起步
-                }
-                static double s_cycSmooth = -1.0;
-                static double s_cycSmLastT = -1.0;
-                if (s_cycSmooth <= 0.0) s_cycSmooth = cycleTarget;
-                double dtC = (s_cycSmLastT > 0.0 && now > s_cycSmLastT)
-                    ? (now - s_cycSmLastT) : 1.0 / 60.0;
-                s_cycSmLastT = now;
-                if (dtC > 0.25) dtC = 0.25;   // 卡顿帧防平滑跳变
-                // (#13977二修) 收紧向 τ 0.25→0.05: 渐升期 = "1秒越来越快"
-                // 观感源之一; 0.05s≈2-6帧近似瞬时进入恒速。
-                const double tauCyc = (cycleTarget < s_cycSmooth) ? 0.05 : 0.50;
-                s_cycSmooth += (cycleTarget - s_cycSmooth)
-                             * (1.0 - std::exp(-dtC / tauCyc));
-                const double cycTgt = (std::max)(s_cycSmooth, 0.02);
+                // (#2804/#13987风主令: 云交互"1秒演化加速"根除) 交互激活不再
+                // 缩短快照周期 — 周期率的任何变化都改变 crossfade 揭示速率
+                // (旧 trailFast 0.9→0.35s: 轮换后首个 crossfade 呈现 0.9s
+                // 演化量跨 0.45s ≈×2 加速 ~1s, 且周期中途轮换 = crossfade
+                // 中途重启跳变; 0.09s 版 ×10)。笔迹即时性改由「脏区 live 直
+                // 写 show 纹理 + 合成端 blend override」承担 (见下方), 周期
+                // 率恒定 = 演化速率恒定, 交互期帧率≈基线 (cap=3 常态)。
+                cycTgt = cycleBase;
                 // #2589 时间驱动块进度 (替代 #2281P4 预算累加制): 应写块 =
                 // ⌈elapsed/target×64⌉ — 周期精确=target 且帧率无关/无预算
                 // 量化累积抖动 → 轮换节奏严格恒定 → crossfade blend 与轮换
@@ -3133,71 +3159,26 @@ void frame() {
                 }
             }
             const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
-            for (int b = 0; b < blocksPerFrame; b++) {
-                if (s_domeBlock >= 64) {
-                    // 快照周期完成: 轮换 write→show→prev, 记录周期时长
-                    s_domeBlock = 0;
-                    s_domeFull = false;
-                    if (s_domeShow >= 0) {
-                        int freed = s_domePrev >= 0 ? s_domePrev : -1;
-                        s_domePrev = s_domeShow;
-                        s_domeShow = s_domeWrite;
-                        // 退役 prev 作新 write (3 纹理环)
-                        s_domeWrite = (freed >= 0) ? freed
-                                                   : 3 - s_domeShow - s_domePrev;
-                    } else {
-                        s_domeShow = s_domeWrite;
-                        s_domeWrite = (s_domeWrite + 1) % 3;
-                        s_domePrev = -1;
-                    }
-                    s_domeReady = true;
-                    s_snapIdx++;
-                    s_cycleSwapped = true;   // #13708-1 无云空闲锁定信号
-                    // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)
-                    s_prevT = s_showT;
-                    s_showT = s_snap.t;
-                    double nowSwp = platformGetTime();
-                    // #2589 分母=上一轮实测周期 (时间驱动后周期恒定=分母精确,
-                    // blend恰好在轮换时刻到达1 → 零冻结段零残差; 原EMA 0.5混合
-                    // 滞后于周期抖动 → 提前饱和冻结段+轮换跳段交替=阶梯根源)
-                    if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
-                        s_cycleDur = nowSwp - s_swapT;
-                    s_swapT = nowSwp;
-                    s_cycleStartT = nowSwp;   // 新周期时间基准
-                    // 新周期快照: 冻结当前 time/太阳/风 (内容跨块一致性的根)
-                    s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
-                    memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
-                    memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
-                    s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
-                    memcpy(s_snap.sunColor, st.sunColor, sizeof(s_snap.sunColor));
-                    memcpy(s_snap.moonColor, st.moonColor, sizeof(s_snap.moonColor));
-                    s_snap.flash = st.flash; s_snap.flashX = st.flashX;
-                    s_snap.flashY = st.flashY;
-                    s_snap.turbidity = p.turbidity;
-                    s_snap.horizonV = st.horizonV;
-                    // #2663二轮 (风主实锤"分界线/分段跳变"): 周期冻结轨迹场
-                    // 快照 — 周期内 64 块读同一快照 (旧: 逐帧活场+按序分块刷新
-                    // = 相邻块内容漂移 → 块边界直线接缝/带体分段跳变); 周期间
-                    // 由既有 crossfade 平滑衔接 (与 s_snap 冻结同哲学)
-                    // #2795: energy 门控 — 空场跳过 2×2048² 拷贝
-                    if (s_trailOn && s_trailEnergy > 0.01f && s_trailSnap.tex) {
-                        g_dx11.context->CopyResource(
-                            s_trailSnap.tex, s_trail[s_trailCur].tex);
-                        if (s_trailRadSnap.tex && s_trailRad[s_trailCur].tex)
-                            g_dx11.context->CopyResource(
-                                s_trailRadSnap.tex, s_trailRad[s_trailCur].tex);
-                        s_trailSnapInit = true;
-                    }
-                }
-                int bx = (s_domeBlock % 8) * kBlk;
-                int by = (s_domeBlock / 8) * kBlk;
-                s_domeBlock++;
+            // (#2804/#13987) 轮换显示门: 前一 crossfade 未完时暂缓轮换 —
+            // 周期率瞬变 (拖tod/画质切换等) 下 crossfade 揭示率恒实时, 轮换
+            // 由显示端 pacing; 稳态 blend 恰在轮换时刻完成 = 零额外延迟。
+            // s_blendDur 钳 2.5s 上界 = 门必在有限时间内放行, 无卡死可能。
+            const bool rotHold = s_domeShow >= 0 && s_swapT > 0.0 &&
+                                 (now - s_swapT) < s_blendDur - 2e-3;
+            // (#2804/#13987) 单块/脏区 march 通用路径: 快照参数 snap + trail 源
+            // (liveTrail=活场[采样加风偏移补偿 off]/周期冻结快照) → dst 纹理
+            // (px,py,pw,ph) 视口 (SV_POSITION 绝对像素定位 → 任意子矩形正确,
+            // 周期分块与脏区直写共用同一数学)。
+            auto marchBlock = [&](int px, int py, int pw, int ph,
+                                  const DomeSnap& snap,
+                                  bool liveTrail, int dstIdx,
+                                  float offX, float offZ) {
                 CBClouds cb = {};
                 // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
-                cb.horizonV = s_snap.horizonV;
+                cb.horizonV = snap.horizonV;
                 cb.fovV = p.fovVRad();   // #2412 相机视角滑条(全链同源)
                 cb.aspect = 1.5f;
-                cb.time = (float)s_snap.t;
+                cb.time = (float)snap.t;
                 cb.cloudBase = p.cloudAltitude;
                 cb.cloudThick = p.cloudThickness;
                 cb.coverage = p.cloudCoverage;
@@ -3222,15 +3203,15 @@ void frame() {
                 cb.lightSteps = ls;
                 cb.noiseScale = 1.0f / 900.0f;
                 cb.evolve = p.cloudEvolve;
-                cb.flashI = s_snap.flash;
+                cb.flashI = snap.flash;
                 // 闪点: 快照时的图片UV → dome oct uv (CPU 换算)
                 {
-                    float iu = s_snap.flashX, iv = s_snap.flashY;
+                    float iu = snap.flashX, iv = snap.flashY;
                     float fv = p.fovVRad();   // #2412 相机视角(同CB)
                     float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
                     float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
                     float yaw = (iu - 0.5f) * fovH;
-                    float pitch = (s_snap.horizonV - iv) * fv;
+                    float pitch = (snap.horizonV - iv) * fv;
                     float cy = cosf(yaw), sy = sinf(yaw);
                     float cp = cosf(pitch), sp = sinf(pitch);
                     float dx = sy * cp, dy = sp, dz = cy * cp;
@@ -3243,13 +3224,13 @@ void frame() {
                     cb.flashX = (X + Z + 1.0f) * 0.5f;
                     cb.flashY = (Z + 1.0f - X) * 0.5f;
                 }
-                memcpy(cb.sunDir, s_snap.sunDir, sizeof(cb.sunDir));
-                cb.dayF = s_snap.dayF;
-                memcpy(cb.moonDir, s_snap.moonDir, sizeof(cb.moonDir));
-                cb.moonI = s_snap.moonI;
-                memcpy(cb.sunColor, s_snap.sunColor, sizeof(cb.sunColor));
-                cb.turbidity = s_snap.turbidity;
-                memcpy(cb.moonColor, s_snap.moonColor, sizeof(cb.moonColor));
+                memcpy(cb.sunDir, snap.sunDir, sizeof(cb.sunDir));
+                cb.dayF = snap.dayF;
+                memcpy(cb.moonDir, snap.moonDir, sizeof(cb.moonDir));
+                cb.moonI = snap.moonI;
+                memcpy(cb.sunColor, snap.sunColor, sizeof(cb.sunColor));
+                cb.turbidity = snap.turbidity;
+                memcpy(cb.moonColor, snap.moonColor, sizeof(cb.moonColor));
                 // #2100 26→36: 可见地平带云在5-30km, 旧26使10-20km云雾化
                 // 42-46%=奶白感; 36让主体带保留对比, ≤3.5°仍全程雾化掩
                 // 盖 farKm=40 裁剪孔 (40km处 fade≈1.11 饱和同旧端点)
@@ -3258,24 +3239,27 @@ void frame() {
                 cb.screenSize[1] = (float)g_dx11.height;
                 cb.frameId = (float)(s_frameId % 1024);
                 cb.farKm = 40.0f;
-                cb.blockX = (float)(s_snapIdx % 64) * 1.7f;  // r11.x=快照种子(抖动相位交错)
-                cb.blockY = (float)by;
+                cb.blockX = (float)px;   // r11.xy=视口原点(像素, shader 已不消费; 保留布局)
+                cb.blockY = (float)py;
                 cb.domeSize = (float)s_cloudW;   // #2100 dome (ps_clouds duv=dome像素/domeSize; I7低档768)
-                cb.morphPhase = (float)s_snap.morph;
                 cb.morphLive = (float)s_morphPhase;   // #2589 实时连续(detail域): 不随快照冻结
-                // t8=轨迹交互场 (#2663二轮: march 读周期冻结快照 — 周期内
-                // 64 块一致; 活场仅供快照/海洋云影); SRV 未就绪时 brushOn=0
-                // (shader 不采样=null 安全)
+                // t8=轨迹交互场: liveTrail=活场直读(#2804/#13987 脏块 live 直
+                // 写, off=风偏移补偿 = 冻结快照 raw 采样与显示端 advection 的
+                // 自洽式: 直写内容显示位置=活场当前位置); 否则周期冻结快照
+                // (#2663二轮: 周期内 64 块读同一快照, 相邻块零接缝)。
                 // #2795: 场能量镜像≈0(从未划线/已排空)时不绑 SRV 且
                 // brushOn=0 — march 每步 cloudShape 的 brush 分支
                 // (trail+trailRad 2×采样+ALU) 整段跳过
                 const bool trailLive = s_trailOn && s_trailEnergy > 0.01f;
-                ID3D11ShaderResourceView* trailSrv =
-                    (trailLive && s_trailSnap.srv) ? s_trailSnap.srv : nullptr;
-                // t9=#2730 笔迹半径记录场快照 (米) — 与场快照同一冻结时刻
-                ID3D11ShaderResourceView* trailRadSrv =
-                    (trailLive && s_trailRadSnap.srv) ? s_trailRadSnap.srv
-                                                      : nullptr;
+                ID3D11ShaderResourceView* trailSrv = trailLive
+                    ? (liveTrail ? s_trail[s_trailCur].srv : s_trailSnap.srv)
+                    : nullptr;
+                // t9=#2730 笔迹半径记录场 (米) — 与场快照同一冻结时刻
+                ID3D11ShaderResourceView* trailRadSrv = trailLive
+                    ? (liveTrail ? s_trailRad[s_trailCur].srv : s_trailRadSnap.srv)
+                    : nullptr;
+                cb.trailOffX = offX;   // r11.w (#2804): 活场风补偿偏移; 冻结=0
+                cb.trailOffY = offZ;   // r12.w
                 cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互 (含排空窗)
                 cb.brushK = s_trailBrushK;  // 二十二轮: (保留诊断, march 半径已读 t9)
                 // (#13762) 域剔除 AABB: 有效域外 trail 场恒 0 → march brush 分支
@@ -3299,9 +3283,139 @@ void frame() {
                     g_dx11.context->PSSetSamplers(2, 1, &ws);
                 if (s_samp3D)
                     g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
-                drawQuadSub(s_dome[s_domeWrite].rtv, bx, by, kBlk, kBlk, s_psClouds,
+                drawQuadSub(s_dome[dstIdx].rtv, px, py, pw, ph, s_psClouds,
                             srvs, (s_noise3DSrv || trailSrv) ? 10 : (wsrv ? 2 : 0),
                             s_cbClouds, &cb, sizeof(cb));
+            };
+            for (int b = 0; b < blocksPerFrame; b++) {
+                if (s_domeBlock >= 64) {
+                    if (rotHold) break;   // 前一 crossfade 未完成: 暂缓轮换
+                    // 快照周期完成: 轮换 write→show→prev, 记录周期时长
+                    s_domeBlock = 0;
+                    s_domeFull = false;
+                    if (s_domeShow >= 0) {
+                        int freed = s_domePrev >= 0 ? s_domePrev : -1;
+                        s_domePrev = s_domeShow;
+                        s_domeShow = s_domeWrite;
+                        // 退役 prev 作新 write (3 纹理环)
+                        s_domeWrite = (freed >= 0) ? freed
+                                                   : 3 - s_domeShow - s_domePrev;
+                    } else {
+                        s_domeShow = s_domeWrite;
+                        s_domeWrite = (s_domeWrite + 1) % 3;
+                        s_domePrev = -1;
+                    }
+                    s_domeReady = true;
+                    s_snapIdx++;
+                    s_cycleSwapped = true;   // #13708-1 无云空闲锁定信号
+                    // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)
+                    s_prevT = s_showT;
+                    s_showT = s_snap.t;
+                    double nowSwp = platformGetTime();
+                    // (#2804/#13987) crossfade 分母 = 上一轮实测周期 (新
+                    // crossfade 揭示的 sim 增量产生于上一轮 → 用上轮时长呈现
+                    // = 揭示率恒实时; 旧分母=本轮实测, 周期率瞬变时首轮 fade
+                    // ×2 加速 = "1秒加快"残余根因)。min(上轮, 目标×1.05) 防
+                    // 周期缩短方向 gate 锁死旧长周期; 钳界 [0.05,2.5]s。
+                    s_blendDur = std::clamp(
+                        (std::min)(s_cycleDur, cycTgt * 1.05), 0.05, 2.5);
+                    if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
+                        s_cycleDur = nowSwp - s_swapT;
+                    s_swapT = nowSwp;
+                    s_cycleStartT = nowSwp;   // 新周期时间基准
+                    // (#2804/#13987) show 纹理参数快照: 刚完成 write 所用的全
+                    // 部冻结参数 — 脏区 live 直写用它确定性复现 ambient
+                    // (同参数同输入=逐位一致, 直写只更新 trail 贡献 = 零跳变)
+                    s_showSnap = s_snap;
+                    // 新周期快照: 冻结当前 time/太阳/风 (内容跨块一致性的根)
+                    s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
+                    memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
+                    memcpy(s_snap.moonDir, st.moonDir, sizeof(s_snap.moonDir));
+                    s_snap.dayF = st.dayF; s_snap.moonI = st.moonI;
+                    memcpy(s_snap.sunColor, st.sunColor, sizeof(s_snap.sunColor));
+                    memcpy(s_snap.moonColor, st.moonColor, sizeof(s_snap.moonColor));
+                    s_snap.flash = st.flash; s_snap.flashX = st.flashX;
+                    s_snap.flashY = st.flashY;
+                    s_snap.turbidity = p.turbidity;
+                    s_snap.horizonV = st.horizonV;
+                    // #2663二轮 (风主实锤"分界线/分段跳变"): 周期冻结轨迹场
+                    // 快照 — 周期内 64 块读同一快照 (旧: 逐帧活场+按序分块刷新
+                    // = 相邻块内容漂移 → 块边界直线接缝/带体分段跳变); 周期间
+                    // 由既有 crossfade 平滑衔接 (与 s_snap 冻结同哲学)
+                    // #2795: energy 门控 — 空场跳过 2×2048² 拷贝
+                    if (s_trailOn && s_trailEnergy > 0.01f && s_trailSnap.tex) {
+                        g_dx11.context->CopyResource(
+                            s_trailSnap.tex, s_trail[s_trailCur].tex);
+                        if (s_trailRadSnap.tex && s_trailRad[s_trailCur].tex)
+                            g_dx11.context->CopyResource(
+                                s_trailRadSnap.tex, s_trailRad[s_trailCur].tex);
+                        s_trailSnapInit = true;
+                    }
+                    // (#2804/#13987) stamp uv 矩形纪元滚动: cur(本周期 stamps,
+                    // 尚未入 trailSnap) → prev(上周期, 已入 trailSnap 但尚未轮
+                    // 换上屏)。两纪元并集 = live 直写窗口 — 笔迹即时可见直到
+                    // 烘焙轮换完成 (~2 周期), 之后交还周期 crossfade。
+                    s_stampUvPrev = s_stampUvCur;
+                    s_stampUvCur = StampUvRect{};
+                }
+                marchBlock((s_domeBlock % 8) * kBlk, (s_domeBlock / 8) * kBlk,
+                           kBlk, kBlk, s_snap,
+                           /*liveTrail*/false, s_domeWrite, 0.0f, 0.0f);
+                s_domeBlock++;
+            }
+            // ── (#2804/#13987) 脏区 live 直写: show 纹理上笔迹投影区逐帧刷新 ──
+            // 直写 viewport = stamp 两纪元 uv 矩形并集的像素域 (成本∝笔迹面积,
+            // 与块调度无关 — 旧块粒度版在低仰角远 stamp 时命中整环带 ~50 块 =
+            // march 14.8ms/fps 暴跌的根因, 本版 ~0.05ms)。live trail 场 +
+            // windV·ageShow 采样偏移 → 笔迹当帧可见; ambient 用 s_showSnap 确
+            // 定性复现 (同参数同输入=逐位一致) = 激活/轮换/退出零跳变; 轮换后
+            // 同帧重刷 = 轮换对交互区不可见。
+            s_liveDirtyAny = false;
+            if (s_domeShow >= 0 && s_domeReady && s_trailOn &&
+                s_trailEnergy > 0.01f &&
+                (s_stampUvCur.valid || s_stampUvPrev.valid)) {
+                StampUvRect r = s_stampUvCur;
+                if (s_stampUvPrev.valid) {
+                    if (!r.valid) {
+                        r = s_stampUvPrev;
+                    } else {
+                        r.u0 = (std::min)(r.u0, s_stampUvPrev.u0);
+                        r.u1 = (std::max)(r.u1, s_stampUvPrev.u1);
+                        r.v0 = (std::min)(r.v0, s_stampUvPrev.v0);
+                        r.v1 = (std::max)(r.v1, s_stampUvPrev.v1);
+                    }
+                }
+                // wrap 角跨越 (u 跨度>0.55) = 保守退化全图
+                bool full = !r.valid || (r.u1 - r.u0) > 0.55f;
+                int px = 0, py = 0, pw = s_cloudW, ph = s_cloudH;
+                if (!full) {
+                    int x0 = (int)floorf(r.u0 * s_cloudW) - 3;
+                    int x1 = (int)ceilf(r.u1 * s_cloudW) + 3;
+                    int y0 = (int)floorf(r.v0 * s_cloudH) - 3;
+                    int y1 = (int)ceilf(r.v1 * s_cloudH) + 3;
+                    x0 = (std::max)(x0, 0);
+                    y0 = (std::max)(y0, 0);
+                    x1 = (std::min)(x1, s_cloudW);
+                    y1 = (std::min)(y1, s_cloudH);
+                    if (x1 > x0 && y1 > y0) {
+                        px = x0; py = y0; pw = x1 - x0; ph = y1 - y0;
+                    } else {
+                        full = true;
+                    }
+                }
+                if (full) {
+                    px = 0; py = 0; pw = s_cloudW; ph = s_cloudH;
+                }
+                const float ageS = (float)std::max(
+                    0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
+                const float offX = st.cloudWindX * 0.6f * ageS;
+                const float offZ = st.cloudWindZ * 0.6f * ageS;
+                marchBlock(px, py, pw, ph, s_showSnap,
+                           /*liveTrail*/true, s_domeShow, offX, offZ);
+                s_liveDirtyAny = true;
+                // 直写 show.rtv, 合成端将绑 show.srv: 同帧 RTV→SRV 必解绑
+                ID3D11RenderTargetView* nullRtv = nullptr;
+                g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
             }
         }
     }
@@ -3343,8 +3457,10 @@ void frame() {
     // 数学等价 (真云场景 coverage>0.003 不启用, 全区域合成路径不变)
     cb.trailBox[0] = 2.0f; cb.trailBox[1] = 2.0f;
     cb.trailBox[2] = -1.0f; cb.trailBox[3] = -1.0f;   // 禁用态 (x>z)
-    if (p.cloudCoverage <= 0.003f && s_trailOn &&
-        s_trailAabbMin[0] <= s_trailAabbMax[0]) {
+    if (s_trailOn && (p.cloudCoverage <= 0.003f || s_liveDirtyAny) &&
+        s_trailAabbMin[0] <= s_trailAabbMax[0]) {   // (#2804/#13987) live直写时
+        // 真云场景也填盒 (override mask 采样域门控; trailClip 仍被 shader 端
+        // coverage≤0.003 条件约束, 裁剪语义不变)
         const float mg = 512.0f;
         const float x0 = s_trailAabbMin[0] - mg, x1 = s_trailAabbMax[0] + mg;
         const float z0 = s_trailAabbMin[1] - mg, z1 = s_trailAabbMax[1] + mg;
@@ -3480,8 +3596,16 @@ void frame() {
     // fade=周期进度(设计原意,行444): 连续追赶循环下EMA收敛到轮换间隔
     // (~0.13s)=快照链连续混合, 云演化/光照平滑无跳变; 手动tod单跳后EMA
     // ≈0.28s光照快速过渡; 稳态=快照周期(云形演化全周期线性混合)。
-    cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && s_cycleDur > 1e-3)
-        ? (float)std::min(1.0, (now - s_swapT) / s_cycleDur) : 1.0f;
+    // (#2804/#13987) 分母=s_blendDur (上轮实测周期): 新 crossfade 揭示的 sim
+    // 增量产生于上一轮 → 周期率瞬变 (拖tod等) 时揭示率仍恒实时; 旧分母=
+    // 本轮实测周期 = 瞬变时首轮 fade ×2 加速 ("1秒加快"残余根因)。
+    cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && s_blendDur > 1e-3)
+        ? (float)std::min(1.0, (now - s_swapT) / s_blendDur) : 1.0f;
+    // (#2804/#13987) 脏块 live 直写激活标记: 合成端对 live 场新材质 (<live窗)
+    // blend 即时拉满呈现; 窗≈2.2×周期 (烘焙轮换完成 ≈2 周期) 后交还 crossfade
+    cb.trailLive[0] = s_liveDirtyAny ? 1.0f : 0.0f;
+    cb.trailLive[1] = (float)std::clamp(2.2 * s_cycleDur, 1.0, 4.0);
+    cb.trailLive[2] = cb.trailLive[3] = 0.0f;
     cb.cloudWind2[0] = st.cloudWindX * 0.6f;   // 与 march 同值 (advection 补偿标度
     cb.cloudWind2[1] = st.cloudWindZ * 0.6f;   // 必须一致, 否则快照错位重影)
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
@@ -3514,7 +3638,11 @@ void frame() {
     cb.deformDiv = (float)deformDiv;
     cb.moonDiskSz = p.moonDiskSize;   // #2762 滚轮悬停缩放 (默认1.24)
     cb.aqMode = (float)aq::effectiveMode();   // #2281 I5: 低档云采样降级分支 (#2316: 等效档)
-    ID3D11ShaderResourceView* srvs[18] = { scenesnap::srv(), cloudShow, skySrv,
+    // t18 (#2804/#13987): trail 活场 (live直写 override mask 采样; 未激活帧
+    // null 绑定 = shader 不采样, 安全)
+    ID3D11ShaderResourceView* trailLiveSrv =
+        s_liveDirtyAny ? s_trail[s_trailCur].srv : nullptr;
+    ID3D11ShaderResourceView* srvs[19] = { scenesnap::srv(), cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
@@ -3532,7 +3660,8 @@ void frame() {
                                                    return e && *e && *e != '0';
                                                }())
                                                    ? (ID3D11ShaderResourceView*)dx11ocean::radLutSrv()
-                                                   : nullptr) };
+                                                   : nullptr),
+                                              trailLiveSrv };
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     // (#2341) 场景光照: sceneLight (#9631) 自 ps_sky 迁出为独立 pass —
     // 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor (95b4ae218) = 光照在
@@ -3734,9 +3863,10 @@ void frame() {
     }
     drawQuad(skyLo ? s_skyLoRtv : rtv,
              (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
-             s_psSky, srvs,
-             (s_conSegSrv || srvs[17]) ? 18
-               : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
+              s_psSky, srvs,
+              (trailLiveSrv) ? 19   // t18 trail活场 (#2804 live直写 override)
+            : (s_conSegSrv || srvs[17]) ? 18
+              : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
              s_cbSky, &cb,
              sizeof(cb), scX, scY, scW, scH);
     if (skyLo) {

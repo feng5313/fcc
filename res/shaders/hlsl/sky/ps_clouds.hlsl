@@ -51,7 +51,7 @@ cbuffer CB : register(b0) {
     float4 r8;   // xyz=moonColor, w=distFadeKm
     float4 r9;   // xy=屏幕尺寸(DX), z=frameId(抖动), w=远裁剪km
     float4 r10;  // x=evolve(#9649 云演化), y=云内闪电亮度, zw=闪点dome UV (#2100)
-    float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=快照冻结演化相位(已弃用) (#2100 dome架构)
+    float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=trailOffX(#2804 活场风补偿) (#2100 dome架构)
     float4 r12;  // #2589 x=实时连续演化相位 morphLive (不随快照冻结, 逐帧积分)
                  // #2663 y=brushOn (云层轨迹交互开关: |滑条|>0 且天空激活)
                  // #2663 z=brushK=|滑条| 0-1 (二十二轮: 竖窗厚度∝滑条)
@@ -86,7 +86,9 @@ cbuffer CB : register(b0) {
 #define frameId       r9.z
 #define farKm         r9.w
 #define evolve        r10.x
-#define morphPhase    r11.w   // #2589 快照冻结演化相位 (分块一致性; 已弃用留填充)
+#define trailOffX   r11.w   // #2804 trail活场采样风补偿偏移X (脏块live直写; 冻结快照=0)
+#define trailOffY   r12.w   // #2804 trail活场采样风补偿偏移Y (与场风平流/显示端
+                            // advection 自洽: 直写内容显示位置=活场当前位置)
 #define morphLive     r12.x   // #2589 实时连续演化相位 (CPU逐帧积分, 不随快照冻结)
 #define brushOn       r12.y   // #2663 云层轨迹交互 (0=跳过采样, 帧级coherent分支)
 #define brushK        r12.z   // #2663二十二轮 |滑条| 0-1 (竖窗厚度缩放)
@@ -183,7 +185,8 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     if (brushOn > 0.5 &&
         p.x > trailAabb.x && p.x < trailAabb.y &&
         p.z > trailAabb.z && p.z < trailAabb.w) {
-        float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
+        float2 tuv = (p.xz + float2(trailOffX, trailOffY) + 40960.0)
+                   * (1.0 / 81920.0);
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float4 tr = trailT.SampleLevel(sampTrail, tuv, 0) * (ef.x * ef.y);
