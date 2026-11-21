@@ -1473,6 +1473,7 @@
     "wish.progress_label": "進捗",
     "wish.queued": "審査サービスは一時利用不可。願望は保留され復旧後に自動審査されます",
     "wish.new": "新しい願望",
+    "wish.tip_new_root": "新しい願望を投稿（星1個消費）",
     "wish.child_new": "分岐願望",
     "wish.tip_new_child": "この願望の下に分岐願望を投稿（星1個消費）",
     "wish.support": "支持",

@@ -235,6 +235,8 @@ void renderAboutWishSection() {
         g_comp.buf.clear();
         g_comp.truncNotice = false;
     }
+    if (ImGui::IsItemHovered())   // hover 提示（风主令：发布新愿望消耗说明）
+        ImGui::SetTooltip("%s", _("wish.tip_new_root"));
     ImGui::EndDisabled();
 
     // ---- 节点组织：窗口内根分支按分支星总数降序；子分支同规则 ----
@@ -352,18 +354,6 @@ void renderAboutWishSection() {
                 } else {
                     ImGui::TextWrapped("%s", disp);
                 }
-                if (ImGui::BeginPopupContextItem("wishctx")) {   // 右键菜单（风主12:15令）
-                    if (ImGui::MenuItem(_("wish.ctx_collapse"))) g_collapsed[n->id] = true;
-                    if (ImGui::MenuItem(_("wish.ctx_expand"))) expandSubtree(kids, n->id);
-                    if (ImGui::MenuItem(_("wish.ctx_copy")))
-                        ImGui::SetClipboardText(n->text.c_str());
-                    if (ImGui::MenuItem(_("wish.ctx_copy_branch"))) {
-                        std::string bt;
-                        branchText(bt, kids, n, 0);
-                        ImGui::SetClipboardText(bt.c_str());
-                    }
-                    ImGui::EndPopup();
-                }
                 ImGui::SameLine();
                 starCount(n->own, n->sup, n->neg);   // 矢量星+该愿望拥有星数（emoji 字形缺失故手绘）
                 ImGui::SameLine();
@@ -446,6 +436,23 @@ void renderAboutWishSection() {
                     dl->AddLine(ImVec2(ctx.vlineX, midY), ImVec2(org.x - dpi(4.0f), midY), ln, dpi(1.2f));
                 }
                 dl->ChannelsMerge();
+
+                // 右键菜单：整行底色区域任意位置右键均可弹出（#13872 风主令；菜单项沿12:15令）
+                if (ImGui::IsMouseHoveringRect(org, ImVec2(org.x + avail, rowBottom)) &&
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                    ImGui::OpenPopup("wishctx");
+                if (ImGui::BeginPopup("wishctx")) {
+                    if (ImGui::MenuItem(_("wish.ctx_collapse"))) g_collapsed[n->id] = true;
+                    if (ImGui::MenuItem(_("wish.ctx_expand"))) expandSubtree(kids, n->id);
+                    if (ImGui::MenuItem(_("wish.ctx_copy")))
+                        ImGui::SetClipboardText(n->text.c_str());
+                    if (ImGui::MenuItem(_("wish.ctx_copy_branch"))) {
+                        std::string bt;
+                        branchText(bt, kids, n, 0);
+                        ImGui::SetClipboardText(bt.c_str());
+                    }
+                    ImGui::EndPopup();
+                }
 
                 // 详情/编辑器等行内附加区自上而下排布；子树干线自其底部起（避免纵线穿框）
                 float extraBottom = rowBottom;

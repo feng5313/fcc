@@ -318,6 +318,7 @@
     "wish.progress_label": "进展",
     "wish.queued": "审核服务暂不可用，愿望已暂存，恢复后自动审核发布",
     "wish.new": "新愿望",
+    "wish.tip_new_root": "发布新愿望（消耗1颗愿望星）",
     "wish.child_new": "分支愿望",
     "wish.tip_new_child": "在此愿望下发布分支愿望（消耗1颗愿望星）",
     "wish.support": "支持",

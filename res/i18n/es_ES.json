@@ -1474,6 +1474,7 @@
     "wish.progress_label": "Progreso",
     "wish.queued": "Servicio de revisión no disponible; deseo en cola, se revisará automáticamente",
     "wish.new": "Nuevo deseo",
+    "wish.tip_new_root": "Publicar un deseo nuevo (consume 1 estrella)",
     "wish.child_new": "Rama de deseo",
     "wish.tip_new_child": "Publicar una rama de deseo bajo este deseo (consume 1 estrella)",
     "wish.support": "Apoyar",
