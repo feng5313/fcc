@@ -1115,17 +1115,26 @@ float4 main(PS_IN i) : SV_Target {
                            -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
                             f3.y) / 6.0;
         float4 cl = 0.0;
-        if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)。
+        if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline。
         // ⚠️ #2281 I5 原条件 aqMode<1.5 写反 — 低档走了 B-spline 16 采样,
         // Mid/High 反走双线性 = 高档画质意外降级 5 天。修复 + 中低档
         // (Low 512²/Mid 768² dome)统一双线性: dome 降分后 B-spline 增益
         // 微弱, 采样 16→1 = 合成端上采样质量与档位联动
-        [unroll] for (int yy = 0; yy < 4; yy++) {
-            float4 row = 0.0;
-            [unroll] for (int xx = 0; xx < 4; xx++)
-                row += cw[xx] * cloudTex.Sample(samp,
-                    (fl + float2(xx, yy) + 0.5) / dims);
-            cl += ch[yy] * row;
+        // (#2804) 16 次点采样 → 4 次双线性合并 tap (GPU Gems "Fast
+        // Third-Order Texture Filtering"; 数学严格等价: 相邻权重对合并进
+        // 硬件双线性, 权重和守恒 (s01+s23)²=1; B-spline 权重非负故分母
+        // 恒 ≥1/6)。合成端双快照 32 采样 → 8 采样 = 悬停/真云合成 4× 加速
+        {
+            float s01x = cw.x + cw.y, s23x = cw.z + cw.w;
+            float s01y = ch.x + ch.y, s23y = ch.z + ch.w;
+            float u1 = fl.x + cw.y / s01x, u2 = fl.x + 2.0 + cw.w / s23x;
+            float v1 = fl.y + ch.y / s01y, v2 = fl.y + 2.0 + ch.w / s23y;
+            float2 duv1 = float2(u1, v1) + 0.5, duv2 = float2(u2, v1) + 0.5;
+            float2 duv3 = float2(u1, v2) + 0.5, duv4 = float2(u2, v2) + 0.5;
+            cl = cloudTex.Sample(samp, duv1 / dims) * (s01x * s01y)
+               + cloudTex.Sample(samp, duv2 / dims) * (s23x * s01y)
+               + cloudTex.Sample(samp, duv3 / dims) * (s01x * s23y)
+               + cloudTex.Sample(samp, duv4 / dims) * (s23x * s23y);
         }
         } else {
             // (#2316令1) 中低档: 双线性单采样 (dome 降分本糊, B-spline
@@ -1134,29 +1143,40 @@ float4 main(PS_IN i) : SV_Target {
         }
         // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
         // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
-        if (cloudBlend < 0.999) {
+        // (#2804修订3) 带体直写域 (r21 盒内) 跳过 crossfade: show 已每帧
+        // 直写最新笔迹 (活场), prev 混合会稀释笔迹即时性 (渐显窗≈周期);
+        // 仅笔迹小域内背景云 morph 退化为周期步进 (跟手性优先)。
+        bool dwDomain = r21.x <= r21.z &&
+                        !any(iuv < r21.xy || iuv > r21.zw);
+        if (cloudBlend < 0.999 && !dwDomain) {
             float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
                        * dims - 0.5;
             float4 cp = 0.0;
             if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
-            float2 fl2 = floor(puv);
-            float2 g = puv - fl2;
-            float2 g2 = g * g;
-            float2 g3 = g2 * g;
-            float4 cw2 = float4(-g3.x + 3.0 * g2.x - 3.0 * g.x + 1.0,
-                                 3.0 * g3.x - 6.0 * g2.x + 4.0,
-                                -3.0 * g3.x + 3.0 * g2.x + 3.0 * g.x + 1.0,
-                                 g3.x) / 6.0;
-            float4 ch2 = float4(-g3.y + 3.0 * g2.y - 3.0 * g.y + 1.0,
-                                 3.0 * g3.y - 6.0 * g2.y + 4.0,
-                                -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
-                                 g3.y) / 6.0;
-            [unroll] for (int yy2 = 0; yy2 < 4; yy2++) {
-                float4 row2 = 0.0;
-                [unroll] for (int xx2 = 0; xx2 < 4; xx2++)
-                    row2 += cw2[xx2] * cloudPrevTex.Sample(samp,
-                        (fl2 + float2(xx2, yy2) + 0.5) / dims);
-                cp += ch2[yy2] * row2;
+            // (#2804) 同主快照: 16 次点采样 → 4 次双线性合并 tap (严格等价)
+            {
+                float2 fl2 = floor(puv);
+                float2 g = puv - fl2;
+                float2 g2 = g * g;
+                float2 g3 = g2 * g;
+                float4 cw2 = float4(-g3.x + 3.0 * g2.x - 3.0 * g.x + 1.0,
+                                     3.0 * g3.x - 6.0 * g2.x + 4.0,
+                                    -3.0 * g3.x + 3.0 * g2.x + 3.0 * g.x + 1.0,
+                                    g3.x) / 6.0;
+                float4 ch2 = float4(-g3.y + 3.0 * g2.y - 3.0 * g.y + 1.0,
+                                     3.0 * g3.y - 6.0 * g2.y + 4.0,
+                                    -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
+                                    g3.y) / 6.0;
+                float t01x = cw2.x + cw2.y, t23x = cw2.z + cw2.w;
+                float t01y = ch2.x + ch2.y, t23y = ch2.z + ch2.w;
+                float w1 = fl2.x + cw2.y / t01x, w2 = fl2.x + 2.0 + cw2.w / t23x;
+                float z1 = fl2.y + ch2.y / t01y, z2 = fl2.y + 2.0 + ch2.w / t23y;
+                float2 puv1 = float2(w1, z1) + 0.5, puv2 = float2(w2, z1) + 0.5;
+                float2 puv3 = float2(w1, z2) + 0.5, puv4 = float2(w2, z2) + 0.5;
+                cp = cloudPrevTex.Sample(samp, puv1 / dims) * (t01x * t01y)
+                   + cloudPrevTex.Sample(samp, puv2 / dims) * (t23x * t01y)
+                   + cloudPrevTex.Sample(samp, puv3 / dims) * (t01x * t23y)
+                   + cloudPrevTex.Sample(samp, puv4 / dims) * (t23x * t23y);
             }
             } else {
                 // (#2316令1) 中低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
