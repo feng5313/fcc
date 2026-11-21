@@ -254,6 +254,43 @@ void renderAboutWishSection() {
     std::sort(roots.begin(), roots.end(), byRank);
     for (auto& kv : kids) std::sort(kv.second.begin(), kv.second.end(), byRank);
 
+    // ---- 文本编辑器（#13856 风主令：分支愿望编辑器行内展开于被点击愿望下方；
+    // 新愿望(parentId==0)仍在区块底部；缓冲按 capacity 增长，超出 2048 字节才截断提示） ----
+    auto renderComposer = [&]() {
+        ImGui::Dummy(ImVec2(0, 4));
+        if (g_comp.buf.capacity() < pay::site::kWishTextMaxBytes + 1)
+            g_comp.buf.reserve(pay::site::kWishTextMaxBytes + 1);
+        ImGui::InputTextMultiline("##wishText", g_comp.buf.data(), g_comp.buf.capacity(),
+                                  ImVec2(-1, dpi(90.0f)),
+                                  ImGuiInputTextFlags_CallbackResize, wishResizeCb, &g_comp.buf);
+        const size_t removed = pay::site::wishTruncateUtf8(g_comp.buf);
+        if (removed) g_comp.truncNotice = true;
+        if (g_comp.truncNotice)
+            ImGui::TextColored(ImVec4(0.90f, 0.62f, 0.20f, 1.0f), "%s", _("wish.truncated"));
+
+        ImGui::BeginDisabled(w.busy || w.stars == 0 || g_comp.buf.size() < kMinPublishBytes);
+        if (ImGui::Button(_("wish.publish"))) {
+            pay::site::WishAction a = g_comp.parentId == 0 ? pay::site::WishPublish
+                                                           : pay::site::WishSplit;
+            pay::site::wishPerformAsync(a, g_comp.parentId, g_comp.buf);
+            g_comp.parentId = -1;
+            g_comp.buf.clear();
+            g_comp.truncNotice = false;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered()) {
+            if (w.stars == 0) ImGui::SetTooltip("%s", _("wish.no_star"));
+            else if (g_comp.buf.size() < kMinPublishBytes)
+                ImGui::SetTooltip("%s", _("wish.bad_text"));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(_("wish.cancel"))) {
+            g_comp.parentId = -1;
+            g_comp.buf.clear();
+            g_comp.truncNotice = false;
+        }
+    };
+
     if (roots.empty()) {
         ImGui::TextDisabled("%s", _("wish.empty"));
     } else {
@@ -410,7 +447,10 @@ void renderAboutWishSection() {
                 }
                 dl->ChannelsMerge();
 
-                if (g_detailId == n->id) {   // 行内详情框：完整原文+英文对照（#13853：点击框外收起）
+                // 详情/编辑器等行内附加区自上而下排布；子树干线自其底部起（避免纵线穿框）
+                float extraBottom = rowBottom;
+                if (g_detailId == n->id) {
+                    // 行内详情框：完整原文+英文对照（#13853：点击框外收起）
                     const float pad = dpi(8.0f);
                     ImDrawList* dlD = ImGui::GetWindowDrawList();
                     dlD->ChannelsSplit(2);
@@ -436,11 +476,13 @@ void renderAboutWishSection() {
                     dlD->AddRect(g_detailRectMin, g_detailRectMax,
                                  ImGui::GetColorU32(ImGuiCol_Border), dpi(3.0f), dpi(1.0f));
                     dlD->ChannelsMerge();
+                    extraBottom = g_detailRectMax.y;
                 }
-
-                // 详情展开时子树干线自框底起（避免纵线穿过详情框）
-                const float trunkY = (g_detailId == n->id) ? g_detailRectMax.y : rowBottom;
-                TreeCtx child{org.x + fs * 0.35f, trunkY};   // 父文本左侧起纵向干线
+                if (g_comp.parentId == n->id) {   // 行内编辑器：展开于被点击愿望下方（#13856）
+                    renderComposer();
+                    extraBottom = std::max(extraBottom, ImGui::GetCursorScreenPos().y);
+                }
+                TreeCtx child{org.x + fs * 0.35f, extraBottom};   // 父文本左侧起纵向干线
                 if (hasKids && !collapsedNode) {   // 折叠时隐藏整个子树（风主12:15令）
                     if (depth + 1 >= kMaxDepth) {
                         ImGui::TextDisabled("%s", _("wish.deeper"));
@@ -461,40 +503,7 @@ void renderAboutWishSection() {
             g_detailId = -1;
     }
 
-    // ---- 文本编辑器（新愿望/分支愿望；缓冲按 capacity 增长，超出 2048 字节才截断并提示） ----
-    if (g_comp.parentId >= 0) {
-        ImGui::Dummy(ImVec2(0, 4));
-        if (g_comp.buf.capacity() < pay::site::kWishTextMaxBytes + 1)
-            g_comp.buf.reserve(pay::site::kWishTextMaxBytes + 1);
-        ImGui::InputTextMultiline("##wishText", g_comp.buf.data(), g_comp.buf.capacity(),
-                                  ImVec2(-1, dpi(90.0f)),
-                                  ImGuiInputTextFlags_CallbackResize, wishResizeCb, &g_comp.buf);
-        const size_t removed = pay::site::wishTruncateUtf8(g_comp.buf);
-        if (removed) g_comp.truncNotice = true;
-        if (g_comp.truncNotice)
-            ImGui::TextColored(ImVec4(0.90f, 0.62f, 0.20f, 1.0f), "%s", _("wish.truncated"));
-
-        ImGui::BeginDisabled(w.busy || w.stars == 0 || g_comp.buf.size() < kMinPublishBytes);
-        if (ImGui::Button(_("wish.publish"))) {
-            pay::site::WishAction a = g_comp.parentId == 0 ? pay::site::WishPublish
-                                                           : pay::site::WishSplit;
-            pay::site::wishPerformAsync(a, g_comp.parentId, g_comp.buf);
-            g_comp.parentId = -1;
-            g_comp.buf.clear();
-            g_comp.truncNotice = false;
-        }
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered()) {
-            if (w.stars == 0) ImGui::SetTooltip("%s", _("wish.no_star"));
-            else if (g_comp.buf.size() < kMinPublishBytes) ImGui::SetTooltip("%s", _("wish.bad_text"));
-        }
-        ImGui::SameLine();
-        if (ImGui::Button(_("wish.cancel"))) {
-            g_comp.parentId = -1;
-            g_comp.buf.clear();
-            g_comp.truncNotice = false;
-        }
-    }
+    if (g_comp.parentId == 0) renderComposer();   // 新愿望：底部编辑器
 
     // ---- 动作/同步反馈 ----
     if (w.busy) {
