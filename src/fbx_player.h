@@ -139,7 +139,8 @@ public:
 
   /// 3D查看器渲染调节 —
   /// 背景亮度(0~1 灰度清屏色) / 光照强度(0~2, 映射光源强度) /
-  /// AA 超采样(粒子管线无SSAA — API保留空转)。
+  /// AA 超采样(1=关/2/4 — 直渲warpSubmit消费, 超采样+box下采样)。
+  /// 面板参数仅会话内有效, 不持久化(#2806风主令)。
   void setBgBrightness(float b);
   float getBgBrightness() const;
   void setLightIntensity(float s);

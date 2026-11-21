@@ -94,10 +94,12 @@ struct FbxWarpRender {
 
 // worker侧离屏渲染(定义见文件尾部; servicePost任务内调用 — 不嵌套投递)
 namespace fbxwarp {
+// ss: 超采样倍率(#2806 直渲AA — 1=关/2/4; 内部以outW*ss离屏出帧后box下采样)
 bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
             const gpuscene::OrbitCamera& cam, bool camAuto,
             const gpuscene::PbrParams& pbr, uint32_t clearColorArgb, int outW,
             int outH, uint32_t* outPixels, gpuscene::OrbitCamera* camOut,
+            int ss = 1,
             bool useMainDev = false,
             gpuscene::SceneGpu** persist = nullptr);   // (#2665) persist复用
 }
@@ -136,10 +138,11 @@ struct FbxPlayer::Impl {
   std::shared_ptr<FbxWarpRender> warp;          // 作业状态(任务保活)
   int warpW = 0, warpH = 0;                     // 渲染尺寸(纹理尺寸=显示逻辑尺寸)
   uint32_t warpTexW = 0, warpTexH = 0;          // bgTex当前内容尺寸
-  // 上次提交签名(相机/时间/尺寸) — 变化才重渲
+  // 上次提交签名(相机/时间/尺寸/AA倍率) — 变化才重渲
   fbxr::Camera warpSigCam;
   double warpSigTime = -1.0;
   int warpSigClip = -2;
+  int warpSigAa = -1;   // (#2806) AA倍率入签名: setAaScale时busy被挤掉的force提交, 下帧非force也能重渲
   // (#2665) WARP动画渲染节流+失败退避 — 每帧渲染走 fbxwarp::render 全周期
   // (make_unique SceneGpu+build顶点/StructuredBuffer churn+drawFrame WARP CPU
   // 软光栅+destroy), 动画播放时30ms/帧无限循环(xin实测birds.glb 14s资源耗尽
@@ -195,7 +198,8 @@ struct FbxPlayer::Impl {
   // ---- 背景/显示 ----
   uint32_t bgTex = 0;           // 1x1 clearColor 纹理(归player注销)
   uint32_t clearColor = 0xFF000000u;
-  int aaScale = 1;              // #2055面板AA超采样倍率(1=关/2/4) — 通知粒子系统(Pass1a0S消费)
+  int aaScale = 1;              // #2055面板AA超采样倍率(1=关/2/4) — 直渲warpSubmit
+                                // 消费(#2806); 亦同步粒子系统(Pass1a0S消费)
   int W = 1920, H = 1080;       // 黑底图逻辑尺寸(16:9)
   bool bgDirty = false;         // 背景纹理待重建(update返回true消费)
 
@@ -276,6 +280,7 @@ struct FbxPlayer::Impl {
                          : -1;
     const double t = clip >= 0 ? time : 0.0;
     if (!force && warpSigClip == clip && warpSigTime == t &&
+        warpSigAa == aaScale &&
         warpSigCam.yaw == cam.yaw && warpSigCam.pitch == cam.pitch &&
         warpSigCam.dist == cam.dist &&
         warpSigCam.target[0] == cam.target[0] &&
@@ -291,6 +296,7 @@ struct FbxPlayer::Impl {
     warpSigCam = cam;
     warpSigTime = t;
     warpSigClip = clip;
+    warpSigAa = aaScale;
     bool fitValid = false;
     gpuscene::OrbitCamera oc = warpFitSnapshot(fitValid);
     if (fitValid) {   // fit后: 渲染相机=fit基座(target/dist/fov) + 查看器增量
@@ -322,6 +328,7 @@ struct FbxPlayer::Impl {
     }
     const bool ok = fbxwarp::render(*scene, -1, clip, t, oc, !fitValid, cp, clear,
                                     oW, oH, px.data(), &camOut,
+                                    /*ss=*/aaScale,
                                     /*useMainDev=*/true, &warpGpu);
     if (warpGpu && !warpGpuScene) warpGpuScene = scene;   // 首次build后记scene
     const double ms = (double)(GetTickCount64() - t0);
@@ -1222,13 +1229,17 @@ float FbxPlayer::getLightIntensity() const {
 void FbxPlayer::setAaScale(int ss) {
   Impl& I = *m_impl;
   if (ss < 1) ss = 1;
-  if (ss > 4) ss = 4; // 1x/2x/4x (#9297风主: 加4x档; #2343粒子管线语义=静态mesh域超采样)
+  if (ss > 4) ss = 4; // 1x/2x/4x (#9297风主: 加4x档)
   if (ss != I.aaScale) {
-    I.aaScale = ss;
-    // 渲染链路消费点(render Pass1a0S) — 主线程直调(owner模式同snapshotBatch);
-    // 几何不变, 下帧渲染自动按新倍率离屏重画
+    I.aaScale = ss;   // 面板参数仅会话内有效, 不持久化(#2806风主令)
+    // 粒子管线消费点(render Pass1a0S静态mesh域超采样) — 主线程直调
+    // (owner模式同snapshotBatch); 几何不变, 下帧渲染自动按新倍率重画
     if (particles::g_particleSystem)
       particles::g_particleSystem->setViewerAaScale(ss);
+    // (#2806) 直渲路径消费点(warpSubmit超采样): #2638起查看器常走gpu_scene
+    // 直渲, 此前只通知粒子系统=面板调节空转的根因。force立即按新倍率重画
+    // (AA已入签名, 若此刻busy被挤掉, 下帧非force提交也会重渲)
+    if (I.warpScene && I.scene) I.warpSubmit(true);
   }
 }
 int FbxPlayer::getAaScale() const { return m_impl->aaScale; }
@@ -1567,12 +1578,20 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
             const gpuscene::OrbitCamera& camIn, bool camAuto,
             const gpuscene::PbrParams& pbr, uint32_t clearColorArgb, int outW,
             int outH, uint32_t* outPixels, gpuscene::OrbitCamera* camOut,
-            bool useMainDev, gpuscene::SceneGpu** persist) {
+            int ss, bool useMainDev, gpuscene::SceneGpu** persist) {
   if (!outPixels) return false;
   if (outW < 8 || outH < 8 || outW > 4096 || outH > 4096) return false;
   if (s.meshes.empty() || s.totalTriangles == 0) return false;
   if (meshIdx < -1 || meshIdx >= (int)s.meshes.size()) return false;
   if (clipIdx >= (int)s.animations.size()) return false;
+  // (#2806) SSAA倍率裁剪: [1,4]档 + D3D11纹理上限16384护栏(与粒子Pass1a0S同款)
+  if (ss < 1) ss = 1;
+  if (ss > 4) ss = 4;
+  if ((long long)outW * ss > 16384 || (long long)outH * ss > 16384) {
+    const int mw = outW > 0 ? 16384 / outW : 1;
+    const int mh = outH > 0 ? 16384 / outH : 1;
+    ss = (std::max)(1, (std::min)((std::min)(ss, mw), mh));
+  }
   gpuscene::OrbitCamera cam = camIn;
 
   std::vector<fbxm::Mat4> worlds, vertXf;
@@ -1725,8 +1744,37 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
     if (persist) *persist = owned.release();   // 移交所有权给调用方
   }
   gpuscene::RenderStats st;
-  const bool ok = gpuP->drawFrame(table.data(), mc, cam, pbr, clearColorArgb,
-                                  outW, outH, outPixels, 0, &st);
+  bool ok = false;
+  if (ss <= 1) {
+    ok = gpuP->drawFrame(table.data(), mc, cam, pbr, clearColorArgb,
+                         outW, outH, outPixels, 0, &st);
+  } else {
+    // (#2806) 直渲SSAA: 以outW*ss×outH*ss超采样出帧 → ss×ss box下采样
+    // (缩略图路径同语义; RT由ensureRt按新尺寸重建, 倍率回落后自动缩回)
+    const int rW = outW * ss, rH = outH * ss;
+    // new[]默认初始化(不清零59MB): drawFrame全像素clear+光栅必全覆盖
+    std::unique_ptr<uint32_t[]> hi(new uint32_t[(size_t)rW * rH]);
+    ok = gpuP->drawFrame(table.data(), mc, cam, pbr, clearColorArgb,
+                         rW, rH, hi.get(), 0, &st);
+    if (ok) {
+      const int n = ss * ss;   // box核内样本数(4/16)
+      for (int y = 0; y < outH; ++y) {
+        for (int x = 0; x < outW; ++x) {
+          uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+          const uint32_t* row = hi.get() + (size_t)y * ss * rW + (size_t)x * ss;
+          for (int cy = 0; cy < ss; ++cy, row += rW) {
+            for (int cx = 0; cx < ss; ++cx) {
+              const uint32_t p = row[cx];
+              c0 += p & 0xFF; c1 += (p >> 8) & 0xFF;
+              c2 += (p >> 16) & 0xFF; c3 += (p >> 24) & 0xFF;
+            }
+          }
+          outPixels[(size_t)y * outW + x] = (c0 / n) | ((c1 / n) << 8) |
+                                            ((c2 / n) << 16) | ((c3 / n) << 24);
+        }
+      }
+    }
+  }
   if (owned) owned->destroy();   // 仅一次性路径销毁; persist路径调用方管理
   saved.restore();
   if (ok && camOut) *camOut = cam;
