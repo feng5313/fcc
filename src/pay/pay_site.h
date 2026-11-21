@@ -124,6 +124,7 @@ struct WishNode {
     int branch = 0;          // 分支内愿望星总数（含后代，服务端维护）
     std::string text;        // UTF-8，≤2048 字节（服务端截断复查）
     std::string en;          // 大模型英文翻译（审查同请求产出；空或==text 不对照显示）
+    std::string title;       // 长愿望(>128字节)服务端大模型生成的列表短标题（空=短愿望直接显示原文 #2810）
     int status = 0;          // 进展：0讨论中 1评估中 2已否定 3开发中（多PR取进度最高者）
     int progress = -1;       // 开发进度%（-1=无，不显示）
     std::string prUrl;       // 多PR编码串 "num,st,pg,url|..."（服务端聚合；prs 为解析态）

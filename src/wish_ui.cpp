@@ -258,11 +258,13 @@ void renderAboutWishSection() {
                 const long long seq = (long long)((n->id >> 8) & 0xFFFF);   // 行首序号=uid内 wish_seq
                 const float seqW = ImGui::CalcTextSize(std::to_string(seq).c_str()).x +
                                    ImGui::GetStyle().ItemInnerSpacing.x;
+                const bool hasTitle = !n->title.empty();   // 长愿望：列表只显示标题（#2810 风主令）
+                const char* disp = hasTitle ? n->title.c_str() : n->text.c_str();
                 const bool hasEn = !n->en.empty() && n->en != n->text;   // 有英文对照（非英文原文）
                 const float textAvail = std::max(1.0f, avail - seqW - iconW);
-                int lines = (int)std::ceil(ImGui::CalcTextSize(n->text.c_str()).x / textAvail);
+                int lines = (int)std::ceil(ImGui::CalcTextSize(disp).x / textAvail);
                 if (lines < 1) lines = 1;
-                if (hasEn) {   // 对照译文行独立占行（宽=avail），行高动态累计防越界
+                if (hasEn && !hasTitle) {   // 短愿望对照译文行独立占行（长愿望译文进详情浮层）
                     int enLines = (int)std::ceil(ImGui::CalcTextSize(n->en.c_str()).x / avail);
                     if (enLines < 1) enLines = 1;
                     lines += enLines;
@@ -280,7 +282,25 @@ void renderAboutWishSection() {
 
                 ImGui::TextDisabled("%lld", seq);   // 行首愿望序号（风主指示：如"1 希望永久免费"）
                 ImGui::SameLine();
-                ImGui::TextWrapped("%s", n->text.c_str());
+                if (hasTitle) {   // 长愿望标题：可点击展开详情浮层（点击外部失焦自动关闭 #2810）
+                    ImGui::TextColored(getAccentColor(), "%s", disp);
+                    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                        ImGui::OpenPopup("wdet");
+                    ImGui::SetNextWindowSize(ImVec2(std::min(avail,
+                        ImGui::CalcTextSize(n->text.c_str()).x +
+                        ImGui::GetStyle().WindowPadding.x * 2.0f), 0.0f), ImGuiCond_Always);
+                    if (ImGui::BeginPopup("wdet")) {
+                        ImGui::TextWrapped("%s", n->text.c_str());   // 详情：完整原文
+                        if (hasEn) {
+                            ImGui::Dummy(ImVec2(0, 3));
+                            ImGui::TextDisabled("%s", n->en.c_str()); // + 英文对照
+                        }
+                        ImGui::EndPopup();   // 点击浮层外/Esc 自动关闭（失焦关闭）
+                    }
+                } else {
+                    ImGui::TextWrapped("%s", disp);
+                }
                 if (ImGui::BeginPopupContextItem("wishctx")) {   // 右键菜单（风主12:15令）
                     if (ImGui::MenuItem(_("wish.ctx_collapse"))) g_collapsed[n->id] = true;
                     if (ImGui::MenuItem(_("wish.ctx_expand"))) expandSubtree(kids, n->id);
@@ -350,7 +370,7 @@ void renderAboutWishSection() {
                 }
                 ImGui::EndDisabled();
 
-                if (hasEn)   // 英文对照行（风主指示：非英文愿望按行翻译对照显示；淡色区分原文）
+                if (hasEn && !hasTitle)   // 英文对照行（风主指示：非英文愿望按行翻译对照显示；长愿望进详情浮层）
                     ImGui::TextDisabled("%s", n->en.c_str());
 
                 TreeCtx child{org.x + fs * 0.35f, org.y + rowH};   // 父文本左侧起纵向干线
