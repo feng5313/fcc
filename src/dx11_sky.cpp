@@ -3105,7 +3105,13 @@ void frame() {
                     s_blkLastNow = now;
                     if (dtF > 0.25) dtF = 0.25;   // 卡顿帧防上限爆表
                     int cap = (int)ceil(64.0 * dtF / (std::max)(cycTgt, 1e-3));
-                    cap = std::clamp((std::max)(cap, 3), 3, 64);
+                    // (#2804修订2) 持续下降螺旋根修: cap 随 dtF 正反馈放大
+                    // (fps降→dtF大→cap大→march块多→GPU重→fps更低, 快周期
+                    // 0.09s 时雪崩至 15fps 风主实锤)。绝对上界 8 块 (High
+                    // ~0.3ms/块=帧预算≤2.4ms, 低 fps 时负载占比有界) — 快
+                    // 周期 64 块追赶期拉长 (带体首显 0.09s→≤0.8s 量级, 仍
+                    // 远优于 #13756 修前 2s 停滞); 常规周期 cap=3 不受影响。
+                    cap = std::clamp((std::max)(cap, 3), 3, 8);
                     blocksPerFrame = std::clamp(want - s_domeBlock, 0, cap);
                 }
             }
