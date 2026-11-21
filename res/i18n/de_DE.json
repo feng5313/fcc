@@ -1464,6 +1464,7 @@
     "wish.ctx_copy": "Kopieren",
     "wish.ctx_copy_branch": "Zweig kopieren",
     "wish.st_talk": "In Diskussion",
+    "wish.sup_neg": "Dafür %d · Dagegen %d",
     "wish.st_eval": "In Bewertung",
     "wish.st_reject": "Abgelehnt",
     "wish.st_dev": "In Entwicklung",

@@ -106,8 +106,8 @@ void drawStar(ImDrawList* dl, ImVec2 c, float r) {
 }
 
 // starCount — 行内矢量星 + 星数：单个 Dummy 预留总宽，图标与数字均由 draw list
-// 固定偏移绘制（风主指示：星与数字之间不得换行）。
-void starCount(int n) {
+// 固定偏移绘制（风主指示：星与数字之间不得换行）。有反对时 hover 提示支持/反对数（#13827）。
+void starCount(int n, int sup, int neg) {
     const float fs = ImGui::GetFontSize();
     const float r = fs * 0.46f;
     const std::string cnt = std::to_string(n);
@@ -118,6 +118,11 @@ void starCount(int n) {
     drawStar(dl, ImVec2(scr.x + r, scr.y + fs * 0.5f), r);
     dl->AddText(ImVec2(scr.x + r * 2.0f + fs * 0.3f, scr.y),
                 ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt.c_str());
+    if (neg > 0 && ImGui::IsItemHovered()) {
+        char tip[96];
+        snprintf(tip, sizeof(tip), _("wish.sup_neg"), sup, neg);
+        ImGui::SetTooltip("%s", tip);
+    }
 }
 
 // wishResizeCb — std::string 编辑缓冲扩容回调（固定 capacity 传 size()+1 时空串容量=1，
@@ -265,7 +270,8 @@ void renderAboutWishSection() {
                 int lines = (int)std::ceil(ImGui::CalcTextSize(disp).x / textAvail);
                 if (lines < 1) lines = 1;
                 if (hasEn && !hasTitle) {   // 短愿望对照译文行独立占行（长愿望译文进详情浮层）
-                    int enLines = (int)std::ceil(ImGui::CalcTextSize(n->en.c_str()).x / avail);
+                    int enLines = (int)std::ceil(ImGui::CalcTextSize(n->en.c_str()).x /
+                                                 std::max(1.0f, avail - seqW));
                     if (enLines < 1) enLines = 1;
                     lines += enLines;
                 }
@@ -314,7 +320,7 @@ void renderAboutWishSection() {
                     ImGui::EndPopup();
                 }
                 ImGui::SameLine();
-                starCount(n->own);   // 矢量星+该愿望拥有星数（emoji 字形缺失故手绘）
+                starCount(n->own, n->sup, n->neg);   // 矢量星+该愿望拥有星数（emoji 字形缺失故手绘）
                 ImGui::SameLine();
                 {   // 进展：多PR序号链接（进度高在前；hover简述；点击打开）；无PR显示状态词
                     const auto stText = [](int st) {
@@ -370,8 +376,18 @@ void renderAboutWishSection() {
                 }
                 ImGui::EndDisabled();
 
-                if (hasEn && !hasTitle)   // 英文对照行（风主指示：非英文愿望按行翻译对照显示；长愿望进详情浮层）
+                if (hasEn && !hasTitle) {   // 英文对照行（#13827 风主令：与中文文本列对齐、
+                    // 自动折行不超底色、与中文行间隔 1 像素；长愿望译文进详情浮层）
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                                        ImVec2(ImGui::GetStyle().ItemSpacing.x, dpi(1.0f)));
+                    ImGui::Dummy(ImVec2(seqW, 0));   // 与中文（序号之后）左对齐
+                    ImGui::SameLine();
+                    ImGui::PushTextWrapPos(ImGui::GetCursorPos().x +
+                                           std::max(1.0f, avail - seqW));
                     ImGui::TextDisabled("%s", n->en.c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::PopStyleVar();
+                }
 
                 TreeCtx child{org.x + fs * 0.35f, org.y + rowH};   // 父文本左侧起纵向干线
                 if (hasKids && !collapsedNode) {   // 折叠时隐藏整个子树（风主12:15令）

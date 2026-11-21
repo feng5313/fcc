@@ -127,6 +127,8 @@ struct WishNode {
     std::string title;       // 长愿望(>128字节)服务端大模型生成的列表短标题（空=短愿望直接显示原文 #2810）
     int status = 0;          // 进展：0讨论中 1评估中 2已否定 3开发中（多PR取进度最高者）
     int progress = -1;       // 开发进度%（-1=无，不显示）
+    int sup = 0;             // 支持动作数（星数 hover 提示用 #13827）
+    int neg = 0;             // 反对动作数（星数 hover 提示用 #13827）
     std::string prUrl;       // 多PR编码串 "num,st,pg,url|..."（服务端聚合；prs 为解析态）
     std::vector<WishPr> prs; // 关联 PR 列表（进度降序；运行期由 prUrl 解析，不持久化）
     int64_t at = 0;          // 服务器更新时间（unix 秒）

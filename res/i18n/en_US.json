@@ -1470,6 +1470,7 @@
     "wish.ctx_copy": "Copy",
     "wish.ctx_copy_branch": "Copy branch",
     "wish.st_talk": "Discussing",
+    "wish.sup_neg": "Support %d · Oppose %d",
     "wish.st_eval": "Evaluating",
     "wish.st_reject": "Rejected",
     "wish.st_dev": "In development",

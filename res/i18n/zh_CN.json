@@ -309,6 +309,7 @@
     "wish.ctx_copy": "复制",
     "wish.ctx_copy_branch": "复制分支",
     "wish.st_talk": "讨论中",
+    "wish.sup_neg": "支持 %d · 反对 %d",
     "wish.st_eval": "评估中",
     "wish.st_reject": "已否定",
     "wish.st_dev": "开发中",
