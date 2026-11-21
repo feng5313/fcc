@@ -1,7 +1,7 @@
 // =====================================================================================
 // wish_ui.cpp — 关于页「愿望树」区块（#13745）：折叠默认关闭、矢量五角星星数（imgui
-// 字体无 emoji 字形，手绘黄填充+橙边）、四件套按钮、2048 字节文本限制（超出才提示）、
-// 显示更多（后继排名 30 分支）。星数为 0 时所有消耗星动作禁用；发布需 ≥10 字节。
+// 字体无 emoji 字形，手绘黄填充+橙边）、行内动作超链接（支持绿/反对红，#13840）、
+// 2048 字节文本限制（超出才提示）、显示更多（后继排名 30 分支）。星数为 0 时消耗星动作禁用；发布需 ≥10 字节。
 // 网络与状态全在 pay::site；本文件只呈现。异步动作在 detach 线程执行（渲染线程不阻塞）。
 // =====================================================================================
 #include "wish_ui.h"
@@ -36,6 +36,10 @@ const ImVec4 kRowTints[3] = {
 
 // 连线颜色：淡灰蓝（树状结构，画在底色之上、控件之下）
 const ImVec4 kTreeLine = ImVec4(0.55f, 0.62f, 0.78f, 0.45f);
+
+// 动作超链接高亮色（#13840 风主令：支持绿、反对红；分支愿望用 ui_theme 强调色）
+const ImVec4 kSupGreen(0.24f, 0.78f, 0.40f, 1.0f);
+const ImVec4 kNegRed(0.92f, 0.34f, 0.34f, 1.0f);
 
 constexpr int kPauseStars = 5;   // 暂停计费所需星数（UI 提示阈值，与 pay_core kWishPauseStars 同值）
 
@@ -118,11 +122,32 @@ void starCount(int n, int sup, int neg) {
     drawStar(dl, ImVec2(scr.x + r, scr.y + fs * 0.5f), r);
     dl->AddText(ImVec2(scr.x + r * 2.0f + fs * 0.3f, scr.y),
                 ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt.c_str());
-    if (neg > 0 && ImGui::IsItemHovered()) {
-        char tip[96];
-        snprintf(tip, sizeof(tip), _("wish.sup_neg"), sup, neg);
-        ImGui::SetTooltip("%s", tip);
+    if (neg > 0 && ImGui::IsItemHovered()) {   // #13840：支持绿/反对红高亮，数字保持默认色
+        ImGui::BeginTooltip();
+        ImGui::TextColored(kSupGreen, "%s", _("wish.support"));
+        ImGui::SameLine(0, 0); ImGui::Text(" %d · ", sup);
+        ImGui::SameLine(0, 0); ImGui::TextColored(kNegRed, "%s", _("wish.negate"));
+        ImGui::SameLine(0, 0); ImGui::Text(" %d", neg);
+        ImGui::EndTooltip();
     }
+}
+
+// actionLink — 行内动作超链接（#13840 风主令：取代按钮形式，行高即字高，英文对照行得以
+// 紧跟中文行 1px）。hover：手型+下划线+提示；disabled 灰显不响应、无提示（同旧禁用按钮）。
+bool actionLink(const char* label, const ImVec4& col, bool enabled, const char* tip) {
+    if (!enabled) {
+        ImGui::TextDisabled("%s", label);
+        return false;
+    }
+    ImGui::TextColored(col, "%s", label);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(mn.x, mx.y - dpi(1.0f)), mx,
+                                            ImGui::ColorConvertFloat4ToU32(col), dpi(1.0f));
+        if (tip) ImGui::SetTooltip("%s", tip);
+    }
+    return ImGui::IsItemClicked(ImGuiMouseButton_Left);
 }
 
 // wishResizeCb — std::string 编辑缓冲扩容回调（固定 capacity 传 size()+1 时空串容量=1，
@@ -240,7 +265,19 @@ void renderAboutWishSection() {
                 const auto kit = kids.find(n->id);
                 const bool hasKids = kit != kids.end();
                 const bool collapsedNode = hasKids && g_collapsed[n->id];
-                const float iconW = hasKids ? fs * 0.5f + dpi(6.0f) : 0.0f;   // 折叠按钮占宽
+                const long long seq = (long long)((n->id >> 8) & 0xFFFF);   // 行首序号=uid内 wish_seq
+                const float seqW = ImGui::CalcTextSize(std::to_string(seq).c_str()).x +
+                                   ImGui::GetStyle().ItemInnerSpacing.x;
+                const bool hasTitle = !n->title.empty();   // 长愿望：列表只显示标题（#2810 风主令）
+                const char* disp = hasTitle ? n->title.c_str() : n->text.c_str();
+                const bool hasEn = !n->en.empty() && n->en != n->text;   // 有英文对照（非英文原文）
+                const bool enRow = hasEn && !hasTitle;   // 短愿望对照译文独立占行（长愿望译文进详情浮层）
+                // 底色通道回填（#13840）：通道1先渲染整行内容，EndGroup 实测包围盒后在通道0画
+                // 底色+树状连线（通道0在内容之下）——折行数估算误差曾致译文超出底色
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->ChannelsSplit(2);
+                dl->ChannelsSetCurrent(1);
+                ImGui::BeginGroup();
                 if (hasKids) {   // 行首折叠/展开矢量图标（▸折叠 / ▾展开；默认全展开）
                     ImGui::PushID((int)(n->id ^ 0x5D17B));
                     const float ts = fs * 0.5f;
@@ -260,32 +297,6 @@ void renderAboutWishSection() {
                     ImGui::PopID();
                     ImGui::SameLine();
                 }
-                const long long seq = (long long)((n->id >> 8) & 0xFFFF);   // 行首序号=uid内 wish_seq
-                const float seqW = ImGui::CalcTextSize(std::to_string(seq).c_str()).x +
-                                   ImGui::GetStyle().ItemInnerSpacing.x;
-                const bool hasTitle = !n->title.empty();   // 长愿望：列表只显示标题（#2810 风主令）
-                const char* disp = hasTitle ? n->title.c_str() : n->text.c_str();
-                const bool hasEn = !n->en.empty() && n->en != n->text;   // 有英文对照（非英文原文）
-                const float textAvail = std::max(1.0f, avail - seqW - iconW);
-                int lines = (int)std::ceil(ImGui::CalcTextSize(disp).x / textAvail);
-                if (lines < 1) lines = 1;
-                if (hasEn && !hasTitle) {   // 短愿望对照译文行独立占行（长愿望译文进详情浮层）
-                    int enLines = (int)std::ceil(ImGui::CalcTextSize(n->en.c_str()).x /
-                                                 std::max(1.0f, avail - seqW));
-                    if (enLines < 1) enLines = 1;
-                    lines += enLines;
-                }
-                const float rowH = fs * (float)lines + dpi(4.0f);
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                dl->AddRectFilled(org, ImVec2(org.x + avail, org.y + rowH),
-                                  ImGui::ColorConvertFloat4ToU32(tintFor(rowIdx++ % 3, darkBg)));
-                if (depth > 0 && ctx.prevY > 0.0f) {   // 父纵向干线 → 本行左侧横向接入
-                    const float midY = org.y + fs * 0.5f;
-                    const ImU32 ln = ImGui::ColorConvertFloat4ToU32(kTreeLine);
-                    dl->AddLine(ImVec2(ctx.vlineX, ctx.prevY), ImVec2(ctx.vlineX, midY), ln, dpi(1.2f));
-                    dl->AddLine(ImVec2(ctx.vlineX, midY), ImVec2(org.x - dpi(4.0f), midY), ln, dpi(1.2f));
-                }
-
                 ImGui::TextDisabled("%lld", seq);   // 行首愿望序号（风主指示：如"1 希望永久免费"）
                 ImGui::SameLine();
                 if (hasTitle) {   // 长愿望标题：可点击展开详情浮层（点击外部失焦自动关闭 #2810）
@@ -359,37 +370,50 @@ void renderAboutWishSection() {
                     }
                 }
 
+                // 动作超链接：支持绿/反对红/分支强调色（#13840 风主令：替代按钮形式，行高即字高）
+                if (enRow)   // 译文行与中文行间隔 1px：行距在行末项 ItemSize 时生效，须先压后排
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                                        ImVec2(ImGui::GetStyle().ItemSpacing.x, dpi(1.0f)));
                 ImGui::SameLine();
-                ImGui::BeginDisabled(w.busy || w.stars == 0);
-                if (ImGui::Button(_("wish.support"))) {
+                if (actionLink(_("wish.support"), kSupGreen, !w.busy && w.stars != 0,
+                               _("wish.tip_cost")))
                     pay::site::wishPerformAsync(pay::site::WishSupport, n->id, "");
-                }
                 ImGui::SameLine();
-                if (ImGui::Button(_("wish.negate"))) {
+                if (actionLink(_("wish.negate"), kNegRed, !w.busy && w.stars != 0,
+                               _("wish.tip_cost")))
                     pay::site::wishPerformAsync(pay::site::WishNegate, n->id, "");
-                }
                 ImGui::SameLine();
-                if (ImGui::Button(_("wish.child_new"))) {
+                if (actionLink(_("wish.child_new"), getAccentColor(), !w.busy && w.stars != 0,
+                               _("wish.tip_new_child"))) {
                     g_comp.parentId = n->id;
                     g_comp.buf.clear();
                     g_comp.truncNotice = false;
                 }
-                ImGui::EndDisabled();
 
-                if (hasEn && !hasTitle) {   // 英文对照行（#13827 风主令：与中文文本列对齐、
-                    // 自动折行不超底色、与中文行间隔 1 像素；长愿望译文进详情浮层）
-                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                                        ImVec2(ImGui::GetStyle().ItemSpacing.x, dpi(1.0f)));
+                if (enRow) {   // 英文对照行：与中文文本列对齐、自动折行不超底色、行间隔1px（#13840）
                     ImGui::Dummy(ImVec2(seqW, 0));   // 与中文（序号之后）左对齐
                     ImGui::SameLine();
+                    ImGui::PopStyleVar();   // 译文行之后恢复默认行距（子行/兄弟行间距不变）
                     ImGui::PushTextWrapPos(ImGui::GetCursorPos().x +
                                            std::max(1.0f, avail - seqW));
                     ImGui::TextDisabled("%s", n->en.c_str());
                     ImGui::PopTextWrapPos();
-                    ImGui::PopStyleVar();
                 }
 
-                TreeCtx child{org.x + fs * 0.35f, org.y + rowH};   // 父文本左侧起纵向干线
+                ImGui::EndGroup();
+                const float rowBottom = ImGui::GetItemRectMax().y;   // 整行实际底部（含译文）
+                dl->ChannelsSetCurrent(0);
+                dl->AddRectFilled(org, ImVec2(org.x + avail, rowBottom),
+                                  ImGui::ColorConvertFloat4ToU32(tintFor(rowIdx++ % 3, darkBg)));
+                if (depth > 0 && ctx.prevY > 0.0f) {   // 父纵向干线 → 本行左侧横向接入
+                    const float midY = org.y + fs * 0.5f;
+                    const ImU32 ln = ImGui::ColorConvertFloat4ToU32(kTreeLine);
+                    dl->AddLine(ImVec2(ctx.vlineX, ctx.prevY), ImVec2(ctx.vlineX, midY), ln, dpi(1.2f));
+                    dl->AddLine(ImVec2(ctx.vlineX, midY), ImVec2(org.x - dpi(4.0f), midY), ln, dpi(1.2f));
+                }
+                dl->ChannelsMerge();
+
+                TreeCtx child{org.x + fs * 0.35f, rowBottom};   // 父文本左侧起纵向干线
                 if (hasKids && !collapsedNode) {   // 折叠时隐藏整个子树（风主12:15令）
                     if (depth + 1 >= kMaxDepth) {
                         ImGui::TextDisabled("%s", _("wish.deeper"));
@@ -397,7 +421,7 @@ void renderAboutWishSection() {
                         for (const auto* c : kit->second) child.prevY = renderNode(c, depth + 1, child);
                     }
                 }
-                const float bottom = std::max(org.y + rowH, ImGui::GetCursorScreenPos().y);
+                const float bottom = std::max(rowBottom, ImGui::GetCursorScreenPos().y);
                 ImGui::PopID();
                 ImGui::Unindent(depth > 0 ? dpi(kIndent) : 0.0f);
                 return bottom;   // 子树底部：兄弟行干线连续延伸
