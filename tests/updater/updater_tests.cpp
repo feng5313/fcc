@@ -231,6 +231,51 @@ static void testReleaseParse() {
 }
 
 // =====================================================================================
+// T4b 站点回退 JSON 解析（fcc.zyfun.com /api/v1/update，#13830）
+// =====================================================================================
+static std::string makeSiteJson(const std::string &tag, const std::string &sha,
+                                const char *url = "https://fcc.zyfun.com/dl/fcc-setup-1.2.14-x64.exe") {
+    return "{\"tag\":\"" + tag + "\",\"asset\":\"fcc-setup-" + tag +
+           "-x64.exe\",\"url\":\"" + (url ? url : "") +
+           "\",\"sha256\":\"" + sha + "\",\"size\":12345}";
+}
+
+static void testSiteUpdateParse() {
+    banner("site update json parse (#13830)");
+    const std::string sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    upd::ReleaseInfo ri;
+    // 完整有效（站点 /dl/ 形态）
+    CHECK(upd::parseSiteUpdateJson(makeSiteJson("1.2.14", sha), ri));
+    CHECK(ri.version == "1.2.14");
+    CHECK(ri.sha256 == sha);
+    CHECK(ri.assetUrl == "https://fcc.zyfun.com/dl/fcc-setup-1.2.14-x64.exe");
+    // GitHub 直链形态（缓存未就绪时服务端返回）
+    CHECK(upd::parseSiteUpdateJson(makeSiteJson("1.2.14", sha,
+            "https://github.com/feng5313/fcc/releases/download/v1.2.14/fcc-setup-1.2.14-x64.exe"), ri));
+    // tag 带 v 前缀 → 归一
+    CHECK(upd::parseSiteUpdateJson(makeSiteJson("v1.2.14", sha), ri) && ri.version == "1.2.14");
+    // tag 垃圾
+    CHECK(!upd::parseSiteUpdateJson(makeSiteJson("latest", sha), ri));
+    CHECK(!upd::parseSiteUpdateJson(makeSiteJson("1.2.x", sha), ri));
+    // sha 长度/字符非法
+    CHECK(!upd::parseSiteUpdateJson(makeSiteJson("1.2.14", sha.substr(0, 63)), ri));
+    std::string badSha = sha; badSha[7] = 'g';
+    CHECK(!upd::parseSiteUpdateJson(makeSiteJson("1.2.14", badSha), ri));
+    // 大写 hex → 归一小写
+    std::string upper = sha;
+    for (auto &c : upper) c = (char)toupper((unsigned char)c);
+    CHECK(upd::parseSiteUpdateJson(makeSiteJson("1.2.14", upper), ri) && ri.sha256 == sha);
+    // url 非 https 拒绝
+    CHECK(!upd::parseSiteUpdateJson(makeSiteJson("1.2.14", sha, "http://fcc.zyfun.com/dl/x.exe"), ri));
+    // url 缺失/空
+    CHECK(!upd::parseSiteUpdateJson(makeSiteJson("1.2.14", sha, nullptr), ri));
+    // 字段缺失 / 非 JSON
+    CHECK(!upd::parseSiteUpdateJson("{\"tag\":\"1.2.14\",\"url\":\"https://x/y.exe\"}", ri));
+    CHECK(!upd::parseSiteUpdateJson("<html>no release</html>", ri));
+    CHECK(!upd::parseSiteUpdateJson("", ri));
+}
+
+// =====================================================================================
 // T5 状态机（http 注入）
 // =====================================================================================
 static void testStateMachine() {
@@ -448,6 +493,7 @@ int main() {
     testSemver();
     testShaParse();
     testReleaseParse();
+    testSiteUpdateParse();
     testStateMachine();
     testBackupRollback();
     testThrottle();

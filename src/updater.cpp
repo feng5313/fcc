@@ -1,12 +1,16 @@
 // ============================================================================
-// updater.cpp — fcc 自动更新实现（docs/pay.md §4.5 / §8 P5）
+// updater.cpp — fcc 自动更新实现（#13830 重构）
 // ============================================================================
 // 明文白名单模块：纯下载与静默安装，无金额/资格语义；自含 SHA-256（不引
-// pay_crypto）。全部网络在 worker 线程（net_http 同步 API）；失败静默。
+// pay_crypto）。全部网络在 worker 线程 / 独立 stage 进程（net_http 同步 API）；
+// 失败静默。
 //
-// 安装编排（stage 模式）见 updater.h 文件头 —— /S 安装器的 killOldInDir 会
-// 终止安装目录内全部 fcc.exe（含本进程），故等待/校验/重启/回滚由
-// %TEMP%\fcc_upd_stage.exe --update-orchestrate <plan> 承担。
+// 检查链：GitHub API IP 直连（Host 头保持域名+忽略证书 CN 不匹配，绕 DNS
+// 污染）×N → GitHub 域名 → fcc.zyfun.com /api/v1/update 回退（#13830）。
+// 下载编排见 updater.h 文件头 —— %TEMP%\fcc_upd_stage.exe
+// --update-download <plan> 独立进程执行「下载→校验→备份→/S 静默安装→
+// 校验版本→重启/回滚」；父进程 watcher 线程轮询存活与阶段状态文件，
+// 「下载中...」+取消按钮+进度停滞 10 分钟自动取消（#13831）。
 //
 // 编译形态：
 //   * fcc 主构建：全量（worker/Env/UI/编排）。
@@ -73,11 +77,18 @@ namespace upd {
 namespace {
 
 const char* kApiUrl = "https://api.github.com/repos/feng5313/fcc/releases/latest";
-const wchar_t* kReleasesPage =
-    L"https://github.com/feng5313/fcc/releases/latest";
-const uint32_t kCheckTimeoutMs = 15000;    // GitHub API 检查（docs §4.5）
+const char* kApiHost = "api.github.com";  // IP 直连时的 Host 头（GitHub 按其路由）
+// api.github.com 前端 IP（绕 DNS 污染直连；首批含亚洲端点+全球 anycast，
+// 任一可达即可；全失效时自动回落域名与 fcc.zyfun.com）
+const char* kApiIps[] = {"20.205.243.168", "140.82.112.5", "140.82.113.5",
+                         "140.82.121.5"};
+const char* kSiteUpdateUrl = "https://fcc.zyfun.com/api/v1/update";
+const char* kSiteDlBase = "https://fcc.zyfun.com/dl/";  // 下载回退（CN 缓存直供）
+const uint32_t kCheckTimeoutMs = 15000;    // GitHub API 检查（域名/站点回退）
+const uint32_t kCheckIpTimeoutMs = 6000;   // 单个 IP 直连候选（快速试下一家）
 const uint32_t kDownloadTimeoutMs = 60000; // 大文件下载每步接收超时
 const DWORD kInstallerWaitMs = 10 * 60 * 1000;    // 安装器等待上限 10 分钟
+const uint64_t kStallCancelMs = 10 * 60 * 1000;   // 下载进度停滞自动取消（#13831）
 const wchar_t* kPayUpdRegKey = L"Software\\FlowSeeSee\\pay_upd";  // docs/pay.md §5.1
 
 // ============================================================================
@@ -103,8 +114,9 @@ const char* stName(St s) {
 std::mutex g_mx;
 St g_state = St::Idle;
 std::string g_latest;      // 最近一次检查到的最新版本号（空=未知）
-std::string g_lastError;   // FAILED 原因（Env/日志用）
+std::string g_lastError;   // FAILED 原因（Env/日志/UI 区分检查失败/下载失败用）
 std::string g_notifiedVer; // 本会话已 Toast 提醒过的版本（每版本至多一次）
+ReleaseInfo g_lastRi;      // 最近一次成功解析的 release（startDownload 用）
 
 struct Snapshot {
     St state;
@@ -123,6 +135,13 @@ void setState(St s, const std::string& err = std::string()) {
     g_lastError = err;
     LOGD("[updater] state=%s%s%s\n", stName(s),
          err.empty() ? "" : " (", err.empty() ? "" : err.c_str());
+}
+
+// 下载失败类错误（UI 显示「下载失败」；否则 FAILED=检查失败「未检查到新版本。」）
+bool isDownloadError(const std::string& err) {
+    return err.rfind("download", 0) == 0 || err == "sha_mismatch" ||
+           err == "backup_failed" || err == "stage_copy_failed" ||
+           err == "stage_start_failed" || err == "plan_write_failed";
 }
 
 bool busyState() {
@@ -515,7 +534,7 @@ bool writeMockPayload(const std::wstring& dest) {
 bool argNeedsValue(const std::wstring& a) {
     return a == L"--exit-sec" || a == L"--debug-server" || a == L"--installer" ||
            a == L"--i18n-dump" || a == L"--gen-shader-cache" ||
-           a == L"--gen-gl-shader-cache" || a == L"--update-orchestrate";
+           a == L"--gen-gl-shader-cache" || a == L"--update-download";
 }
 
 bool argDrop(const std::wstring& a) {
@@ -523,7 +542,8 @@ bool argDrop(const std::wstring& a) {
            a == L"--i18n-dump" || a == L"--gen-shader-cache" ||
            a == L"--gen-gl-shader-cache" || a == L"--shader_cache" ||
            a == L"--debug" || a == L"--log" || a == L"--lua" || a == L"--host" ||
-           a == L"--res-check-now" || a == L"--update-orchestrate" ||
+           a == L"--res-check-now" || a == L"--update-download" ||
+           a == L"--update-orchestrate" ||  // 旧版 stage 参数（历史会话兼容）
            a == L"/S" || a == L"-S" || a == L"-h" || a == L"--help";
 }
 
@@ -556,25 +576,43 @@ std::wstring quoteArg(const std::wstring& a) {
 }
 
 // ============================================================================
-// stage 计划文件（%TEMP%\fcc_upd_plan.json）
+// stage 计划文件（%TEMP%\fcc_upd_plan.json）与阶段状态文件
+// （%TEMP%\fcc_upd_state.json — stage 写/父进程读）
 // ============================================================================
 struct Plan {
-    std::wstring installer, installDir, backupDir;
-    std::string expectedVer;
-    std::vector<std::wstring> args;
+    std::string ver, sha256;     // 目标版本 + 安装包 sha256
+    std::string url;             // 主下载 URL（GitHub asset 直链或站点 /dl/）
+    std::string fallbackUrl;     // 下载回退（fcc.zyfun.com/dl/ 缓存直供）
+    std::wstring installDir, backupDir;
+    DWORD pid = 0;               // stage 进程 pid（stage 自写；重启收养用）
+    std::vector<std::wstring> args;  // 重启参数（原命令行去调试参数）
 };
 
 std::wstring planPathW() {
     return tempDirW() + L"\\fcc_upd_plan.json";
 }
 
+std::wstring statePathW() {
+    return tempDirW() + L"\\fcc_upd_state.json";
+}
+
+// stage 阶段状态（stage 单写者节流写；父进程 watcher 读）
+struct StageState {
+    std::string phase;    // download / verify / install / ok / fail
+    uint64_t got = 0;     // 已收字节（phase=download 进度监视，#13831）
+    uint64_t total = 0;   // 总字节（Content-Length；0=未知）
+};
+
 bool writePlanFile(const std::wstring& path, const Plan& p) {
     try {
         nlohmann::json j;
-        j["installer"] = fcc::pathToUtf8(p.installer);
+        j["ver"] = p.ver;
+        j["sha256"] = p.sha256;
+        j["url"] = p.url;
+        j["fallback_url"] = p.fallbackUrl;
         j["install_dir"] = fcc::pathToUtf8(p.installDir);
         j["backup_dir"] = fcc::pathToUtf8(p.backupDir);
-        j["ver"] = p.expectedVer;
+        if (p.pid) j["pid"] = (uint64_t)p.pid;
         nlohmann::json arr = nlohmann::json::array();
         for (const auto& a : p.args) arr.push_back(fcc::wideToUtf8(a));
         j["args"] = arr;
@@ -595,14 +633,46 @@ bool readPlanFile(const std::wstring& path, Plan& p) {
         std::ifstream f(path, std::ios::binary);
         if (!f) return false;
         nlohmann::json j = nlohmann::json::parse(f);
-        p.installer = fcc::utf8ToPath(j.at("installer").get<std::string>()).wstring();
+        p.ver = j.at("ver").get<std::string>();
+        p.sha256 = j.at("sha256").get<std::string>();
+        p.url = j.at("url").get<std::string>();
+        p.fallbackUrl = j.value("fallback_url", std::string());
         p.installDir = fcc::utf8ToPath(j.at("install_dir").get<std::string>()).wstring();
         p.backupDir = fcc::utf8ToPath(j.at("backup_dir").get<std::string>()).wstring();
-        p.expectedVer = j.at("ver").get<std::string>();
+        p.pid = j.value("pid", 0);
         p.args.clear();
         for (const auto& a : j.at("args"))
             p.args.push_back(fcc::utf8ToWide(a.get<std::string>()));
-        return true;
+        return !p.ver.empty() && !p.sha256.empty() && !p.url.empty();
+    } catch (...) {
+        return false;
+    }
+}
+
+// stage 写阶段状态（进度节流由调用方控制：≥1s 或 ≥512KB 才落盘一次）
+void writeStageState(const std::wstring& path, const StageState& s) {
+    try {
+        nlohmann::json j;
+        j["phase"] = s.phase;
+        j["got"] = s.got;
+        j["total"] = s.total;
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        f << j.dump();
+    } catch (...) {
+    }
+}
+
+// 父进程读阶段状态（半截文件=解析失败 → 视作无更新，沿用上次观察值）
+bool readStageState(const std::wstring& path, StageState& s) {
+    try {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return false;
+        nlohmann::json j = nlohmann::json::parse(f);
+        s.phase = j.at("phase").get<std::string>();
+        s.got = j.value("got", 0);
+        s.total = j.value("total", 0);
+        return !s.phase.empty();
     } catch (...) {
         return false;
     }
@@ -623,6 +693,9 @@ std::condition_variable g_cv;
 std::mutex g_toastMx;
 std::string g_toastKey, g_toastArg;
 bool g_toastPending = false;
+
+std::atomic<bool> g_dlCancel{false};  // UI 取消按钮 → watcher 杀 stage（#13830）
+std::atomic<bool> g_watching{false};  // 下载 watcher 线程在管 stage（清理跳过依据）
 
 void queueToast(const char* i18nKey, const std::string& arg) {
     std::lock_guard<std::mutex> lk(g_toastMx);
@@ -650,66 +723,197 @@ bool failCheck(const char* why) {
                    // 发起时记录 → 24h 内不重试（#12500）
 }
 
-// 安装启动（真实形态）：备份→复制 stage→写计划→拉起 stage→请求退出。
-// 返回 false = 已转 FAILED（原因见 state）。
-bool beginInstall(const std::string& ver, const std::wstring& downloadedExe) {
-    setState(St::Installing);
+// ============================================================================
+// 独立下载进程编排（#13830）：spawn / adopt / watcher / cancel
+// ============================================================================
 #ifndef UPDATER_CORE_ONLY
-    settingsSaveNow();  // 安装前最新落盘（备份取到的是最终配置）
-#endif
-    std::error_code ec;
-    std::filesystem::path installDir = installDirW();
-    std::filesystem::path backupDir =
-        backupRootW() / fcc::utf8ToWide(currentVersion());
-    if (!backupConfigs(installDir, backupDir))
-        return failCheck("backup_failed");
 
-    // 复制自身 → stage（installer 的 killOldInDir 按映像名 fcc.exe 匹配，
-    // stage 改名后不会被误杀；%TEMP% 也不在安装目录内）
-    std::filesystem::path stage = std::filesystem::path(tempDirW()) / L"fcc_upd_stage.exe";
+std::filesystem::path stageExeW() {
+    return std::filesystem::path(tempDirW()) / L"fcc_upd_stage.exe";
+}
+
+// 清理下载产物（取消/收尾）：计划+状态+产物 exe+.part
+void cleanupDownloadArtifacts() {
+    std::filesystem::path tmp(tempDirW());
+    DeleteFileW(planPathW().c_str());
+    DeleteFileW(statePathW().c_str());
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((tmp / L"fcc_update_*.exe").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            DeleteFileW((tmp / fd.cFileName).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    h = FindFirstFileW((tmp / L"fcc_update_*.part").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            DeleteFileW((tmp / fd.cFileName).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+}
+
+// watcher 线程：轮询 stage 存活与阶段状态文件；镜像阶段到 UI；
+// 取消按钮杀进程；下载进度停滞 10 分钟自动取消（#13831）。
+void downloadWatcher(HANDLE hProc) {
+    uint64_t lastGot = 0;
+    ULONGLONG lastProgressTick = GetTickCount64();
+    for (;;) {
+        if (WaitForSingleObject(hProc, 700) == WAIT_OBJECT_0) {
+            // stage 退出：终态（ok=罕见存活场景，如开发树父进程；fail=下载/校验失败）
+            StageState s;
+            std::string ph;
+            if (readStageState(statePathW(), s)) ph = s.phase;
+            if (ph == "ok") setState(St::UpToDate);
+            else if (ph == "fail")
+                setState(St::Failed, "download_failed");
+            else
+                setState(St::Available);  // 无状态文件=被杀/中断 → 可重试
+            LOGI("[updater] 下载 stage 退出: phase=%s\n",
+                 ph.empty() ? "(无状态)" : ph.c_str());
+            cleanupDownloadArtifacts();
+            break;
+        }
+        StageState s;
+        bool have = readStageState(statePathW(), s);
+        const std::string& ph = have ? s.phase : std::string();
+        if (ph == "verify") {
+            if (snap().state != St::Verifying) setState(St::Verifying);
+        } else if (ph == "install") {
+            if (snap().state != St::Installing) {
+                setState(St::Installing);
+                LOGI("[updater] stage 进入安装阶段 — 本进程即将退出\n");
+            }
+            g_exitRequested = true;  // tick()（主线程）→ 优雅退出（配置落盘）
+        } else if (ph == "download" || ph.empty()) {
+            // 进度停滞检测（#13831）：got 字节 10 分钟无增长 → 杀 stage 取消
+            if (have && s.got != lastGot) {
+                lastGot = s.got;
+                lastProgressTick = GetTickCount64();
+            } else if (GetTickCount64() - lastProgressTick > kStallCancelMs) {
+                LOGW("[updater] 下载 10 分钟无进展 — 自动取消（杀 stage pid）\n");
+                TerminateProcess(hProc, 1);
+                WaitForSingleObject(hProc, 5000);
+                setState(St::Failed, "download_stalled");
+                cleanupDownloadArtifacts();
+                break;
+            }
+        }
+        // 取消按钮（安装阶段不可取消 — 安装器已在跑）
+        if (g_dlCancel.exchange(false)) {
+            if (ph != "install") {
+                LOGI("[updater] 用户取消下载 — 杀 stage 进程\n");
+                TerminateProcess(hProc, 1);
+                WaitForSingleObject(hProc, 5000);
+                setState(St::Available);  // 回到「新版本可用」可再试
+                cleanupDownloadArtifacts();
+            }
+            break;
+        }
+    }
+    CloseHandle(hProc);
+    g_watching.store(false);
+}
+
+// 启动 watcher 线程（接管已有句柄）
+void startWatcher(HANDLE hProc) {
+    g_watching.store(true);
+    std::thread(downloadWatcher, hProc).detach();
+}
+
+// 收养在途下载进程（父进程重启/多实例场景）：计划文件 pid 存活且映像
+// 路径 = stage 副本 → 状态置 DOWNLOADING + watcher 接管。true=已收养。
+bool adoptDownloadIfRunning() {
+    Plan p;
+    if (!readPlanFile(planPathW(), p) || p.pid == 0) return false;
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, p.pid);
+    if (!h) return false;
+    // pid 复用防线：校验映像路径确为 stage 副本
+    wchar_t img[MAX_PATH * 2] = {};
+    DWORD sz = MAX_PATH * 2;
+    std::wstring want = stageExeW().wstring();
+    if (!QueryFullProcessImageNameW(h, 0, img, &sz) ||
+        _wcsicmp(img, want.c_str()) != 0) {
+        CloseHandle(h);
+        return false;
+    }
+    DWORD code = 0;
+    if (GetExitCodeProcess(h, &code) && code != STILL_ACTIVE) {
+        CloseHandle(h);
+        return false;
+    }
+    LOGI("[updater] 收养在途下载进程 pid=%lu ver=%s\n", p.pid, p.ver.c_str());
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_latest = p.ver;  // 恢复最新版本号显示
+    }
+    setState(St::Downloading);
+    startWatcher(h);
+    return true;
+}
+
+// 拉起独立下载进程（auto 链 / 关于页「下载并安装」共用；#13830）
+bool spawnDownload(const ReleaseInfo& ri) {
+    if (busyState()) return false;
+    if (adoptDownloadIfRunning()) return true;  // 已在途（多实例）
+
+    setState(St::Downloading);
+    settingsSaveNow();  // 父进程随时可能被安装器终止 — 配置先落盘
+
+    std::error_code ec;
+    std::filesystem::path stage = stageExeW();
     std::filesystem::path self = exeDirW() / L"fcc.exe";
     if (!CopyFileW(self.c_str(), stage.c_str(), FALSE))
         return failCheck("stage_copy_failed");
 
     Plan p;
-    p.installer = downloadedExe;
-    p.installDir = installDir.wstring();
-    p.backupDir = backupDir.wstring();
-    p.expectedVer = ver;
+    p.ver = ri.version;
+    p.sha256 = ri.sha256;
+    p.url = ri.assetUrl;
+    // 下载回退：主 URL（GitHub）不可达时走站点缓存直供（CN 友好）
+    p.fallbackUrl = std::string(kSiteDlBase) + "fcc-setup-" + ri.version +
+                    "-x64.exe";
+    p.installDir = installDirW().wstring();
+    p.backupDir = (backupRootW() / fcc::utf8ToWide(currentVersion())).wstring();
     p.args = filteredRestartArgs();
+    DeleteFileW(statePathW().c_str());  // 清陈旧阶段状态（stage 会重写）
     if (!writePlanFile(planPathW(), p))
         return failCheck("plan_write_failed");
 
-    std::wstring cmd = L"\"" + stage.wstring() + L"\" --update-orchestrate \"" +
+    // 分离进程（父进程退出不影响下载，#13830）：
+    // CREATE_BREAKAWAY_FROM_JOB 挣脱 Job 对象（杀父连锁）；若 Job 不允许
+    // 挣脱则退回普通启动（绝大多数场景无 Job）
+    std::wstring cmd = L"\"" + stage.wstring() + L"\" --update-download \"" +
                        planPathW() + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        DeleteFileW(planPathW().c_str());
-        return failCheck("stage_start_failed");
+    DWORD flags = CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB;
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, flags,
+                        nullptr, nullptr, &si, &pi)) {
+        flags = CREATE_NO_WINDOW;
+        if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, flags,
+                            nullptr, nullptr, &si, &pi)) {
+            DeleteFileW(planPathW().c_str());
+            return failCheck("stage_start_failed");
+        }
     }
-    CloseHandle(pi.hProcess);
+    LOGI("[updater] 下载 stage 已启动 pid=%lu ver=%s url=%s\n",
+         pi.dwProcessId, ri.version.c_str(), ri.assetUrl.c_str());
+    startWatcher(pi.hProcess);
     CloseHandle(pi.hThread);
-    LOGI("[updater] stage 已启动，本进程即将退出以完成更新 %s\n", ver.c_str());
-    g_exitRequested = true;  // tick()（主线程）→ fccForceExitNow(0)
     return true;
 }
 
-// auto 链：DOWNLOADING → VERIFYING → READY → INSTALLING（mock 停在 READY）
-bool autoFlow(const ReleaseInfo& ri) {
+#endif // UPDATER_CORE_ONLY
+
+// auto/mock 链（测试注入与 FCC_UPD_MOCK=1：同步落盘到 READY，无进程副作用）
+bool autoFlowMock(const ReleaseInfo& ri) {
     setState(St::Downloading);
     std::wstring dest = tempDirW() + L"\\fcc_update_" + fcc::utf8ToWide(ri.version) +
-                        L".exe";
-    bool got = false;
-#ifdef UPDATER_TESTS
-    if (g_testHttp) got = writeMockPayload(dest);  // 注入形态：确定性 payload
-    else
-#endif
-        if (mockEnabled()) got = writeMockPayload(dest);
-        else got = net::downloadToFile(ri.assetUrl, dest, kDownloadTimeoutMs);
-    if (!got) return failCheck("download_failed");
+                         L".exe";
+    if (!writeMockPayload(dest)) return failCheck("download_failed");
 
     setState(St::Verifying);
     std::string hex;
@@ -717,19 +921,35 @@ bool autoFlow(const ReleaseInfo& ri) {
         DeleteFileW(dest.c_str());  // 校验失败/缺失 → 删除 → FAILED 不安装
         return failCheck("sha_mismatch");
     }
-
     setState(St::Ready);
-#ifdef UPDATER_TESTS
-    if (g_testHttp) {
-        LOGI("[updater] 测试形态：停在 READY（无安装副作用）\n");
-        return true;  // 状态机验证到 READY 为止
+    LOGI("[updater] 测试/mock 形态：停在 READY（无安装副作用）\n");
+    return true;
+}
+
+// 检查链（#13830 风主令）：GitHub IP 直连×N → GitHub 域名 → fcc.zyfun.com。
+// 任一候选拿到可解析的 release 即成功（403 限速/网络失败自动试下一家）。
+bool fetchReleaseInfo(ReleaseInfo& ri) {
+    // ① GitHub API IP 直连：绕 DNS 污染；Host 头保持域名（GitHub 按其路由），
+    //    证书仅忽略 CN 不匹配（链校验保持完整）
+    const net::HttpHeaders ghAccept{{"Accept", "application/vnd.github+json"}};
+    for (const char* ip : kApiIps) {
+        net::HttpHeaders h = ghAccept;
+        h.emplace_back("Host", kApiHost);
+        net::HttpResult r = net::get(kApiUrl, h, kCheckIpTimeoutMs, nullptr,
+                                     false, {}, ip);
+        if (r.ok() && parseReleaseJson(r.body, ri)) return true;
     }
-#endif
-    if (mockEnabled()) {
-        LOGI("[updater] mock 形态：停在 READY（无安装副作用）\n");
-        return true;
+    // ② GitHub 域名常规（DNS 正常时最稳）
+    {
+        net::HttpResult r = net::get(kApiUrl, ghAccept, kCheckTimeoutMs);
+        if (r.ok() && parseReleaseJson(r.body, ri)) return true;
     }
-    return beginInstall(ri.version, dest);
+    // ③ fcc.zyfun.com 回退（GitHub 确认不可达：污染/阻断/API 限速）
+    {
+        net::HttpResult r = net::get(kSiteUpdateUrl, {}, kCheckTimeoutMs);
+        if (r.ok() && parseSiteUpdateJson(r.body, ri)) return true;
+    }
+    return false;
 }
 
 // 一次完整检查（worker / 手动 / 测试共用）。返回 false=FAILED。
@@ -740,32 +960,22 @@ bool runCheck(bool manual) {
     setState(St::Checking);
     persistLastCheck(nowFt());
 
-    std::string body;
+    ReleaseInfo ri;
     bool ok = false;
 #ifdef UPDATER_TESTS
     if (g_testHttp) {
         const char* b = g_testHttp(kApiUrl);
-        if (b) { body = b; ok = true; }
+        if (b) ok = parseReleaseJson(b, ri);
     } else
 #endif
-        if (mockEnabled()) {
-            body = mockReleaseJson();
-            ok = true;
-        } else {
-            net::HttpResult r =
-                net::get(kApiUrl,
-                         {{"Accept", "application/vnd.github+json"}},
-                         kCheckTimeoutMs);
-            if (r.ok()) { body = std::move(r.body); ok = true; }
-        }
+        if (mockEnabled()) ok = parseReleaseJson(mockReleaseJson(), ri);
+        else ok = fetchReleaseInfo(ri);
     if (!ok) return failCheck("network");
-
-    ReleaseInfo ri;
-    if (!parseReleaseJson(body, ri)) return failCheck("parse");
 
     {
         std::lock_guard<std::mutex> lk(g_mx);
         g_latest = ri.version;
+        g_lastRi = ri;  // startDownload()（关于页按钮）复用
     }
 #ifndef UPDATER_CORE_ONLY
     if (!mockEnabled()) writePayUpdSz(L"latest", ri.version);  // §5.1 提醒数据
@@ -787,7 +997,18 @@ bool runCheck(bool manual) {
 #endif
         }
     }
-    if (autoEnabled()) return autoFlow(ri);
+    if (autoEnabled()) {
+#ifdef UPDATER_TESTS
+        if (g_testHttp) return autoFlowMock(ri);  // 注入形态：同步链到 READY
+        else
+#endif
+            if (mockEnabled()) return autoFlowMock(ri);  // mock 形态：同上
+#ifndef UPDATER_CORE_ONLY
+        return spawnDownload(ri);  // 真实形态：独立进程下载+静默安装（#13830）
+#else
+        return true;
+#endif
+    }
     return true;
 }
 
@@ -854,13 +1075,22 @@ void workerLoop() {
     }
 }
 
-// 一次性清理 %TEMP% 残留更新产物（stage 自删不了自己；由下次启动的新实例收尾）
+// 一次性清理 %TEMP% 残留更新产物（stage 自删不了自己；由下次启动的新实例收尾；
+// 有在途下载（已收养 watcher）时跳过 —— 不误删进行中的计划/状态/产物）
 void cleanupTempArtifacts() {
+    if (g_watching.load()) return;
     std::filesystem::path tmp(tempDirW());
     DeleteFileW((tmp / L"fcc_upd_stage.exe").c_str());
-    DeleteFileW((tmp / L"fcc_upd_plan.json").c_str());
+    DeleteFileW(planPathW().c_str());
+    DeleteFileW(statePathW().c_str());
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW((tmp / L"fcc_update_*.exe").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        DeleteFileW((tmp / fd.cFileName).c_str());
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    h = FindFirstFileW((tmp / L"fcc_update_*.part").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
         DeleteFileW((tmp / fd.cFileName).c_str());
@@ -972,6 +1202,39 @@ bool parseReleaseJson(const std::string& json, ReleaseInfo& out) {
     }
 }
 
+// fcc.zyfun.com /api/v1/update JSON 解析（GitHub 不可达回退源，#13830）：
+// {"tag":"1.2.14","asset":"fcc-setup-1.2.14-x64.exe",
+//  "url":"https://fcc.zyfun.com/dl/fcc-setup-1.2.14-x64.exe","sha256":"<hex>"}
+// tag/url/sha256 三字段齐备且合法才算成功（服务端就绪时 url=站点 /dl/ 且
+// sha256=缓存文件实测值；未就绪时 GitHub 直链 + body sha —— 客户端不区分）。
+bool parseSiteUpdateJson(const std::string& json, ReleaseInfo& out) {
+    try {
+        nlohmann::json j = nlohmann::json::parse(json);
+        if (!j.is_object() || !j.contains("tag") || !j["tag"].is_string())
+            return false;
+        std::string tag = j["tag"].get<std::string>();
+        if (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) tag = tag.substr(1);
+        int v[3];
+        if (!parseVersion(tag, v)) return false;
+        if (!j.contains("url") || !j["url"].is_string()) return false;
+        std::string url = j["url"].get<std::string>();
+        if (url.rfind("https://", 0) != 0) return false;  // 仅 https
+        if (!j.contains("sha256") || !j["sha256"].is_string()) return false;
+        std::string sha = j["sha256"].get<std::string>();
+        if (sha.size() != 64) return false;
+        for (auto& c : sha) {
+            if (!isxdigit((unsigned char)c)) return false;
+            c = (char)tolower((unsigned char)c);
+        }
+        out.version = tag;
+        out.assetUrl = url;
+        out.sha256 = sha;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 // 距上次检查（含失败）<24h → 跳过（last_check 持久化节流；重启续期场景）。
 // 一天最多自动检查一次；链接等失败同样记录时刻 → 当天不重试（#12500）
 bool shouldSkipCheck(long long lastCheckFt, long long nowFt) {
@@ -1006,6 +1269,10 @@ void init() {
         LOGI("[updater] 非安装版 — 不检查更新(worker 未启动)\n");
         return;
     }
+    // 异步收养在途下载进程（父进程退出后下载仍在跑的场景，#13830）：
+    // 计划文件 pid 存活 → DOWNLOADING 状态 + watcher 监视
+    if (adoptDownloadIfRunning())
+        LOGI("[updater] 检测到在途下载进程 — 已接管监视\n");
     std::thread(workerLoop).detach();
 #endif
 }
@@ -1072,7 +1339,9 @@ void checkNow() {
 #endif
 }
 
-// 阻塞 wait 下必须显式唤醒退出（worker 无 1s 超时兜底了）
+// 阻塞 wait 下必须显式唤醒退出（worker 无 1s 超时兜底了）。
+// 注意：只停 worker 线程 —— 绝不杀独立下载 stage 进程（父进程退出不
+// 影响下载，#13830）；stage 由自己的流程或用户取消按钮终止。
 void requestCancel() {
     g_cancel = true;
     {
@@ -1081,27 +1350,116 @@ void requestCancel() {
     }
 }
 
-int runOrchestrator(const std::string& planPathUtf8) {
-    Plan p;
+void startDownload() {
+#ifndef UPDATER_CORE_ONLY
+    if (!updateEnabled()) return;
+    if (g_watching.load()) return;               // 已在途
+    ReleaseInfo ri;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);    // 复用最近一次检查结果
+        if (g_state != St::Available || g_latest.empty()) return;
+        ri = g_lastRi;
+    }
+    if (ri.version.empty() || ri.sha256.empty() || ri.assetUrl.empty()) return;
+    spawnDownload(ri);
+#endif
+}
+
+void cancelDownload() {
+#ifndef UPDATER_CORE_ONLY
+    // 仅置位；watcher 线程执行杀进程+清理（安装阶段自动忽略）
+    if (g_watching.load()) g_dlCancel.store(true);
+#endif
+}
+
+// ---- 独立下载 stage 入口（--update-download <plan>；main() 极早期拦截）----
+// 下载（主 URL 失败→站点回退）→ SHA-256 校验 → 备份配置 → /S 静默安装
+// （安装器 killOldInDir 处理 fcc.exe 进程占用锁定）→ 版本校验 → 重启/回滚。
+// 进度经状态文件外发（父进程 watcher 监视停滞 10 分钟自动取消，#13831）。
+void stageWriteProgress(const std::wstring& statePath, uint64_t got,
+                        uint64_t total) {
+    static std::atomic<uint64_t> s_lastMs{0};
+    static std::atomic<uint64_t> s_lastGot{0};
+    uint64_t now = GetTickCount64();
+    uint64_t lastGot = s_lastGot.load();
+    // 节流：≥1s 或 ≥512KB 才落盘一次（安装包百 MB 级，避免每块都写盘）
+    if (now - s_lastMs.load() < 1000 && got - lastGot < 512 * 1024) return;
+    s_lastMs.store(now);
+    s_lastGot.store(got);
+    writeStageState(statePath, StageState{"download", got, total});
+}
+
+int runUpdateStage(const std::string& planPathUtf8) {
     std::filesystem::path planPath = fcc::utf8ToPath(planPathUtf8);
+    const std::wstring statePath = statePathW();
+    Plan p;
     if (!readPlanFile(planPath.wstring(), p)) {
         UPD_LOG("[updater] stage: 计划文件读取失败\n");
         return 1;
     }
-    UPD_LOG("[updater] stage: 开始编排安装 %s → %s\n",
-             fcc::pathToUtf8(p.installer).c_str(),
-             fcc::pathToUtf8(p.installDir).c_str());
+    // 自写 pid（父进程重启后凭计划文件收养本进程）
+    p.pid = GetCurrentProcessId();
+    writePlanFile(planPath.wstring(), p);
+    UPD_LOG("[updater] stage: 开始下载 %s\n  url=%s\n  fallback=%s\n",
+             p.ver.c_str(), p.url.c_str(), p.fallbackUrl.c_str());
+    writeStageState(statePath, StageState{"download", 0, 0});
 
-    // ② 启动安装器 "<exe>" /S（CREATE_NO_WINDOW）③ 等待退出（≤10 分钟）
-    std::wstring cmd = L"\"" + p.installer + L"\" /S";
+    // ① 下载（主 URL 失败 → fcc.zyfun.com/dl/ 回退）
+    std::filesystem::path dest = std::filesystem::path(tempDirW()) /
+                                 (L"fcc_update_" + fcc::utf8ToWide(p.ver) +
+                                  L".exe");
+    auto prog = [&](uint64_t got, uint64_t total) {
+        stageWriteProgress(statePath, got, total);
+    };
+    bool got = net::downloadToFile(p.url, dest.wstring(), kDownloadTimeoutMs,
+                                   prog);
+    if (!got && !p.fallbackUrl.empty() && p.fallbackUrl != p.url) {
+        UPD_LOG("[updater] stage: 主 URL 失败 — 转站点回退下载\n");
+        got = net::downloadToFile(p.fallbackUrl, dest.wstring(),
+                                  kDownloadTimeoutMs, prog);
+    }
+    if (!got) {
+        UPD_LOG("[updater] stage: 下载失败\n");
+        writeStageState(statePath, StageState{"fail", 0, 0});
+        DeleteFileW(dest.c_str());
+        DeleteFileW((dest.wstring() + L".part").c_str());
+        return 1;
+    }
+
+    // ② SHA-256 校验（失败 → 删产物 → 状态 fail；父进程显示「下载失败」）
+    writeStageState(statePath, StageState{"verify", 0, 0});
+    std::string hex;
+    if (!sha256FileW(dest.wstring(), hex) || hex != p.sha256) {
+        UPD_LOG("[updater] stage: SHA-256 校验失败\n");
+        writeStageState(statePath, StageState{"fail", 0, 0});
+        DeleteFileW(dest.c_str());
+        return 1;
+    }
+
+    // ③ 备份配置 → 安装阶段（父进程看到 install 即优雅退出让路）
+    writeStageState(statePath, StageState{"install", 0, 0});
+    if (!backupConfigs(std::filesystem::path(p.installDir),
+                       std::filesystem::path(p.backupDir))) {
+        writeStageState(statePath, StageState{"fail", 0, 0});
+        DeleteFileW(dest.c_str());
+        return 1;
+    }
+
+    // ④ /S 静默安装（CREATE_NO_WINDOW）⑤ 等待退出（≤10 分钟）
+    //    （安装器 killOldInDir 终止安装目录内全部 fcc.exe — 进程占用锁定
+    //     的自动处理；本 stage 在 %TEMP% 且已改名，不受影响）
+    std::wstring cmd = L"\"" + dest.wstring() + L"\" /S";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        rollbackConfigs(p.backupDir, p.installDir);
+        rollbackConfigs(std::filesystem::path(p.backupDir),
+                        std::filesystem::path(p.installDir));
         writePayUpdSz(L"result", "rollback installer_start_failed");
+        writeStageState(statePath, StageState{"fail", 0, 0});
         UPD_LOG("[updater] stage: 安装器启动失败（已回滚）\n");
+        DeleteFileW(dest.c_str());
         return 1;
     }
     DWORD wait = WaitForSingleObject(pi.hProcess, kInstallerWaitMs);
@@ -1116,29 +1474,37 @@ int runOrchestrator(const std::string& planPathUtf8) {
     CloseHandle(pi.hThread);
 
     if (wait == WAIT_TIMEOUT || code != 0) {
-        rollbackConfigs(p.backupDir, p.installDir);
+        rollbackConfigs(std::filesystem::path(p.backupDir),
+                        std::filesystem::path(p.installDir));
         char reason[64];
         snprintf(reason, sizeof(reason),
                  wait == WAIT_TIMEOUT ? "rollback installer_timeout" : "rollback installer_exit_%lu",
                  (unsigned long)code);
         writePayUpdSz(L"result", reason);
+        writeStageState(statePath, StageState{"fail", 0, 0});
         UPD_LOG("[updater] stage: 安装器失败 %s（已回滚）\n", reason);
+        DeleteFileW(dest.c_str());
         return 1;
     }
 
-    // ④ 校验安装目录 fcc.exe 新版本号（读失败即回滚）
+    // ⑥ 校验安装目录 fcc.exe 新版本号（读失败即回滚）
     std::string gotVer;
-    std::filesystem::path newExe = std::filesystem::path(p.installDir) / L"fcc.exe";
-    if (!readExeVersionW(newExe.wstring(), gotVer) || gotVer != p.expectedVer) {
-        rollbackConfigs(p.backupDir, p.installDir);
+    std::filesystem::path newExe =
+        std::filesystem::path(p.installDir) / L"fcc.exe";
+    if (!readExeVersionW(newExe.wstring(), gotVer) || gotVer != p.ver) {
+        rollbackConfigs(std::filesystem::path(p.backupDir),
+                        std::filesystem::path(p.installDir));
         writePayUpdSz(L"result", "rollback version_mismatch");
+        writeStageState(statePath, StageState{"fail", 0, 0});
         UPD_LOG("[updater] stage: 版本校验失败 got=%s want=%s（已回滚）\n",
-                 gotVer.c_str(), p.expectedVer.c_str());
+                 gotVer.c_str(), p.ver.c_str());
+        DeleteFileW(dest.c_str());
         return 1;
     }
 
-    // ⑤ 成功 → 重启自身（新 fcc.exe + 原命令行去调试参数）
-    writePayUpdSz(L"result", std::string("ok ") + p.expectedVer);
+    // ⑦ 成功 → 重启自身（新 fcc.exe + 原命令行去调试参数）
+    writePayUpdSz(L"result", std::string("ok ") + p.ver);
+    writeStageState(statePath, StageState{"ok", 0, 0});
     std::wstring restart = L"\"" + newExe.wstring() + L"\"";
     for (const auto& a : p.args) restart += L" " + quoteArg(a);
     STARTUPINFOW si2{};
@@ -1152,10 +1518,11 @@ int runOrchestrator(const std::string& planPathUtf8) {
         UPD_LOG("[updater] stage: 重启新版本失败 err=%lu（安装已完成）\n",
                  GetLastError());
     }
-    // 收尾：删除下载的安装器与计划文件（stage 自身由新实例启动后清理）
-    DeleteFileW(p.installer.c_str());
+    // 收尾：删除下载的安装器与计划/状态文件（stage 自身由新实例启动后清理）
+    DeleteFileW(dest.c_str());
     DeleteFileW(planPath.wstring().c_str());
-    UPD_LOG("[updater] stage: 更新完成 %s，已重启\n", p.expectedVer.c_str());
+    DeleteFileW(statePath.c_str());
+    UPD_LOG("[updater] stage: 更新完成 %s，已重启\n", p.ver.c_str());
     return 0;
 }
 
@@ -1163,6 +1530,8 @@ int runOrchestrator(const std::string& planPathUtf8) {
 // UI（关于页「更新」区块 — 明文通用语义；仅安装版渲染，非安装版不检查更新）
 // ============================================================================
 #ifndef UPDATER_CORE_ONLY
+
+static const wchar_t* kReleasesPage = L"https://github.com/feng5313/fcc/releases/latest";
 
 void renderAboutUpdateSection() {
     if (!updateEnabled()) return;  // 非安装版整块不显示（风主令#10362）
@@ -1210,12 +1579,18 @@ void renderAboutUpdateSection() {
         ImGui::TextDisabled("%s", _("update.up_to_date"));
         break;
     case St::Available:
-    case St::Ready: {  // mock 形态 auto 链停于 READY
+    case St::Ready: {  // mock/测试形态 auto 链停于 READY
         const char* ver = s.latest.c_str();
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f),
                            _(s.state == St::Available ? "update.new_available"
                                                       : "update.ready"),
                            ver);
+        if (s.state == St::Available) {
+            // 独立进程下载+静默安装（父进程退出不影响下载，#13830）
+            ImGui::SameLine();
+            if (ImGui::Button(_("update.download_install"), ImVec2(0, 0)))
+                startDownload();
+        }
         ImGui::SameLine();
         if (ImGui::Button(_("update.get_update"), ImVec2(0, 0)))
             ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr,
@@ -1225,19 +1600,30 @@ void renderAboutUpdateSection() {
         break;
     }
     case St::Downloading:
-    case St::Verifying:
-    case St::Installing: {
+    case St::Verifying: {
         float ph = fmodf((float)ImGui::GetTime() * 0.5f, 1.0f);
         ImGui::ProgressBar(ph, ImVec2(-1, 0));
         ImGui::TextDisabled(
-            "%s", _(s.state == St::Downloading  ? "update.downloading"
-                    : s.state == St::Verifying ? "update.verifying"
-                                               : "update.installing"));
+            "%s", _(s.state == St::Downloading ? "update.downloading"
+                                              : "update.verifying"));
+        // 取消按钮：杀独立下载进程（#13830）
+        ImGui::SameLine();
+        if (ImGui::Button(_("update.cancel_download"), ImVec2(0, 0)))
+            cancelDownload();
+        break;
+    }
+    case St::Installing: {
+        float ph = fmodf((float)ImGui::GetTime() * 0.5f, 1.0f);
+        ImGui::ProgressBar(ph, ImVec2(-1, 0));
+        ImGui::TextDisabled("%s", _("update.installing"));
         break;
     }
     case St::Failed:
+        // 检查失败（网络不通/限速/解析失败）→「未检查到新版本。」；
+        // 下载链失败（下载/校验/停滞自动取消，#13831）→「下载失败」
         ImGui::TextColored(ImVec4(0.90f, 0.30f, 0.30f, 1.0f), "%s",
-                           _("update.failed"));
+                           _(isDownloadError(s.error) ? "update.download_failed"
+                                                      : "update.failed"));
         break;
     default:
         break;
@@ -1280,6 +1666,7 @@ void resetForTest() {
     g_latest.clear();
     g_lastError.clear();
     g_notifiedVer.clear();
+    g_lastRi = ReleaseInfo{};
 }
 
 void runCheckOnceForTest() { runCheck(false); }

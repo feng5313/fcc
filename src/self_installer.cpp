@@ -1556,7 +1556,7 @@ bool relaunchGuiAsFccExe(int argc, char** argv, int* childExit) {
         if (_stricmp(a, "/S") == 0 || _stricmp(a, "-S") == 0) return false;
         if (!strcmp(a, "--installer") || !strcmp(a, "--gen-shader-cache") ||
             !strcmp(a, "--gen-gl-shader-cache") || !strcmp(a, "--shader_cache") ||
-            !strcmp(a, "--screenshot") || !strcmp(a, "--update-orchestrate") ||
+            !strcmp(a, "--screenshot") || !strcmp(a, "--update-download") ||
             !strncmp(a, "--convert", 9))
             return false;
     }

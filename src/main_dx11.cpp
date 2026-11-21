@@ -66,7 +66,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "cache_paths.h"
 #include "str_convert.h"  // (#2635) fcc::utf8ToPath: UTF-8 路径必须经其转 fs::path(文件前部 covAnimKindFor 等即需)
 #include "gen_warmup.h"     // #2203 安装期全量暖机链(gen CLI 入口调用)
-#include "updater.h"        // 自动更新(--update-orchestrate stage 编排 + init)
+#include "updater.h"        // 自动更新(--update-download 独立下载stage + init)
 #include "crash_report.h"   // 崩溃捕获/报告/issue 提交/加星检测(docs/pay.md §4.6)
 #include "env.h"            // 全局状态统一单例(远程调试)
 #include "engine/engine.h"        // 引擎核心 Object/Node/WorldTree (refine-plan P0)
@@ -1935,11 +1935,11 @@ static int mainImpl(int argc, char** argv) {
     // 随后若 fcc.json 中保存了用户语言则覆盖 → 所有CLI输出遵循用户选择。
     // GUI模式稍后 settingsInit/I18n::init 会再次设置, 互不影响。
     // FPK 必须先于 I18n 单例构造(initDefaults 读 res/i18n)。
-    // --update-orchestrate 在 %TEMP% 副本运行, 禁止扫盘/等缓存。
+    // --update-download 在 %TEMP% 副本运行, 禁止扫盘/等缓存。
     {
         bool skipFpk = false;
         for (int i = 1; i < argc; i++) {
-            if (!strcmp(argv[i], "--update-orchestrate")) {
+            if (!strcmp(argv[i], "--update-download")) {
                 skipFpk = true;
                 break;
             }
@@ -1960,18 +1960,19 @@ static int mainImpl(int argc, char** argv) {
     }
 
 #ifdef _WIN32
-    // ---- P5 自动更新: --update-orchestrate <plan> stage 编排进程 ----
-    // 更新发起进程退出前复制自身到 %TEMP% 并以本参数拉起（见 updater.h 文件头）。
+    // ---- P5 自动更新: --update-download <plan> 独立下载 stage 进程 ----
+    // 更新发起进程复制自身到 %TEMP% 并以本参数拉起（见 updater.h 文件头）。
     // 必须极早拦截：stage 以 %TEMP% 副本运行，无插件/shader/i18n 环境，
-    // 仅做「等待安装器→校验版本→重启/回滚」纯 Win32 编排，不进任何 UI。
+    // 仅做「下载→校验→/S 静默安装→校验版本→重启/回滚」纯 Win32 编排，
+    // 不进任何 UI（父进程退出不影响下载，#13830）。
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--update-orchestrate") != 0) continue;
+        if (strcmp(argv[i], "--update-download") != 0) continue;
         const char* plan = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[i + 1] : nullptr;
         if (!plan) {
-            cliPrint("%s", _("错误: --update-orchestrate 需要计划文件路径\n"));
+            cliPrint("%s", _("错误: --update-download 需要计划文件路径\n"));
             fccForceExitNow(1);
         }
-        fccForceExitNow(upd::runOrchestrator(plan));
+        fccForceExitNow(upd::runUpdateStage(plan));
     }
 
     // ---- 自安装: --installer <target> 生成安装程序版 ----
@@ -2123,7 +2124,7 @@ static int mainImpl(int argc, char** argv) {
                 !strcmp(argv[i], "--unassociate_file_types") || !strcmp(argv[i], "--screenshot") ||
                 !strcmp(argv[i], "--installer") ||           // 生成安装程序(CLI)
                 !strcmp(argv[i], "--i18n-dump") ||           // 导出翻译表(CLI)
-                !strcmp(argv[i], "--update-orchestrate") ||  // 更新stage编排(CLI)
+                !strcmp(argv[i], "--update-download") ||    // 更新下载stage(CLI)
                 !_stricmp(argv[i], "/S") ||                  // 静默安装 — 失败详情
                 !_stricmp(argv[i], "-S") ||                  //   (shader编译错误等)必须打到
                                                              //   build.bat 控制台(AttachConsole)

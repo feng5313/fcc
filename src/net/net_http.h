@@ -48,12 +48,17 @@ bool systemProxyConfigured();
 // noProxy=true 绕过系统代理直连(搜索类请求避免代理出口被降级)。
 // onProgress(可选): 每接收一块调用 (已收字节, 总字节; Content-Length 缺失
 // 或 chunked 时 total=0)。调用线程=本函数调用线程(worker)。
+// connectIp 非空时(#13830)：TCP 直连该 IP 字面量（WinHttpConnect 用 IP，
+// 绕过域名解析/DNS 污染），URL 的 host 段仅用于请求路径；HTTPS 下证书
+// 仅忽略 CN/SAN 与主机名不匹配（证书链仍完整校验，自签/中间人仍被拒）。
+// 注意 Host 头由 IP 生成，调用方需在 headers 自带 {"Host", 域名} 覆盖。
 HttpResult get(const std::string& url,
                const HttpHeaders& headers = {},
                uint32_t timeoutMs = kDefaultTimeoutMs,
                const std::atomic<bool>* cancel = nullptr,
                bool noProxy = false,
-               const std::function<void(uint64_t, uint64_t)>& onProgress = {});
+               const std::function<void(uint64_t, uint64_t)>& onProgress = {},
+               const char* connectIp = nullptr);
 
 // POST 请求（body 原始字节；Content-Type 等由 headers 传入，缺省 application/json）。
 HttpResult post(const std::string& url,

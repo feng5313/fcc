@@ -141,13 +141,16 @@ static void addHeaders(HINTERNET hRequest, const HttpHeaders& headers) {
 }
 
 // ---- 内部：一次同步请求（GET/POST 通用；body 为空 = GET） ----
+// connectIp 非空时：WinHttpConnect 直连该 IP（Host 头由调用方覆盖、
+// HTTPS 忽略证书 CN 不匹配 — 见 net_http.h get() 注释）。
 static HttpResult requestOnce(const std::string& method, const std::string& url,
                                const std::string& body, const HttpHeaders& headers,
                                uint32_t timeoutMs,
                                const std::atomic<bool>* cancel = nullptr,
                                bool noProxy = false,
                                const std::function<void(uint64_t, uint64_t)>&
-                                   onProgress = {}) {
+                                   onProgress = {},
+                               const char* connectIp = nullptr) {
     HttpResult rv;
 
     if (cancel && cancel->load(std::memory_order_relaxed)) {
@@ -185,7 +188,11 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
     if (uc.dwExtraInfoLength > 0) fullPath += extra;
     if (fullPath.empty()) fullPath = L"/";
 
-    HINTERNET hConnect = WinHttpConnect(hSession, host,
+    // connectIp 非空：直连 IP（URL host 段仅决定路径/端口；Host 头由调用方覆盖）
+    std::wstring ipHostW;
+    if (connectIp) ipHostW = toWide(connectIp);
+    const wchar_t* connectHost = connectIp ? ipHostW.c_str() : host;
+    HINTERNET hConnect = WinHttpConnect(hSession, connectHost,
                                         (INTERNET_PORT)uc.nPort, 0);
     if (!hConnect) { rv.err = GetLastError(); WinHttpCloseHandle(hSession); return rv; }
 
@@ -198,6 +205,13 @@ static HttpResult requestOnce(const std::string& method, const std::string& url,
         rv.err = GetLastError();
         WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
         return rv;
+    }
+    if (connectIp && uc.nScheme == INTERNET_SCHEME_HTTPS) {
+        // SNI=IP 时服务端证书 CN/SAN 必然与 IP 不匹配：仅忽略名称不匹配，
+        // 证书链校验保持完整（自签/劫持证书仍被拒绝）
+        DWORD sec = SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_SECURITY_FLAGS, &sec,
+                         sizeof(sec));
     }
 
     // 请求头：调用方自定义 + Content-Type 缺省
@@ -267,10 +281,11 @@ bool systemProxyConfigured() {
 
 HttpResult get(const std::string& url, const HttpHeaders& headers,
                uint32_t timeoutMs, const std::atomic<bool>* cancel,
-               bool noProxy, const std::function<void(uint64_t, uint64_t)>& onProgress) {
+               bool noProxy, const std::function<void(uint64_t, uint64_t)>& onProgress,
+               const char* connectIp) {
     HttpResult rv = requestOnce("GET", url, std::string(), headers, timeoutMs,
-                                cancel, noProxy, onProgress);
-    if (!rv.ok() && isConnectClassError(rv.err))
+                                cancel, noProxy, onProgress, connectIp);
+    if (!rv.ok() && !connectIp && isConnectClassError(rv.err))
         rv = requestOnce("GET", rewriteUrlIpv4(url), std::string(), headers,
                          timeoutMs, cancel, noProxy, onProgress);
     return rv;

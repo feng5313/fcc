@@ -64,8 +64,9 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
       下载中 → 校验中 → 安装中 → **程序自动退出并由新版本重启**
 - [ ] 重启后关于页版本号 = 新版本；`fcc.json` 内容与更新前
       一致（用户设置零丢失）；自定义 lua/shader 完好
-- [ ] `%TEMP%` 内 `fcc_update_*.exe` / `fcc_upd_stage.exe` / `fcc_upd_plan.json`
-      在新实例启动 ~15s 后被清理
+- [ ] `%TEMP%` 内 `fcc_update_*.exe` / `fcc_update_*.part` / `fcc_upd_stage.exe` /
+      `fcc_upd_plan.json` / `fcc_upd_state.json` 在新实例启动 ~15s 后被清理
+      （有在途下载时跳过清理）
 - [ ] 失败演练（可选，一次性）：篡改 release body 的 sha256 为错误值 →
       旧版检查后下载即删、状态 FAILED 不安装、无弹窗；或用不可用代理模拟
       断网 → 检查静默失败
@@ -83,6 +84,14 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
       `curl -H "Accept: application/vnd.github+json" -H "User-Agent: fcc/x"`
       `https://api.github.com/repos/feng5313/fcc/releases/latest`
       → `tag_name` / `body` / `assets[0].browser_download_url` 三字段齐备
+      （仓库须公开可匿名访问；私有化时 GitHub 检查链 404 → 客户端自动回退
+      fcc.zyfun.com `/api/v1/update`，见下条）
+- [ ] 站点回退抽查（#13830 检查链第③源，GitHub 不可达/限速时生效）：
+      `curl https://fcc.zyfun.com/api/v1/update`
+      → `{"tag","asset","url","sha256"}` — tag=GitHub 最新 release（站点每
+      小时对账）；sha256=缓存文件实测值（缓存就绪）或 body sha；url=站点
+      `/dl/<asset>`（就绪）或 GitHub 直链。服务器对账失败时查
+      `DL_GH_TOKEN`（私有仓库须配）与 `/api/v1/admin/dl` 的 `last_error`
 - [ ] 若付费/更新链路有变更，同步更新本检查单对应小节
 
 ---
@@ -143,7 +152,8 @@ certutil -hashfile fcc-setup-M.m.b-x64.exe SHA256
 ### 7.3 i18n 六语对齐（发布前必查）
 
 - [ ] 六语言（zh_CN/en_US/ja_JP/fr_FR/de_DE/es_ES）key 计数一致：
-  `pay.*` 32（2026-11-08 实测；含 #2332 daily_limit 等新增）、`update.*` 18、
+  `pay.*` 32（2026-11-08 实测；含 #2332 daily_limit 等新增）、`update.*` 21
+  （2026-11-21 #13830：+download_install/cancel_download/download_failed）、
   `crash.*` 24（star.* 与奖励键已随机制删除；
   机制类提示文案不进 UI：#10820/#10822 已删 channel_fail_credit/
   excluded_days/about_link，pay_failed 仅留"请稍后重试"用户指引；
