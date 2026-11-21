@@ -3056,8 +3056,12 @@ void frame() {
                 // #2663 的 0.09s 紧周期语义 (航迹传播到 dome 延迟减半) 只在
                 // 描绘期间需要; 滑条非零但未划线/描绘间歇 = 场无新内容,
                 // 常规周期足够 (排空衰减 τ=8s 是慢过程)。
+                // (#2804/#13977二修) 快周期 0.09→0.35s: 旧 0.09s=轮换率×10
+                // 且 cycSmooth τ=0.25s 渐升 = 云演化呈现"1秒越来越快"(风主
+                // 实锤二连); 折中 0.35s (笔迹首显 0.35s 可接受, 呈现加速仅
+                // ×~2.6)。配合切换沿重置 (下方) = 进入即恒速无渐变段。
                 const double cycleTarget = trailFast
-                    ? (std::min)(cycleBase, 0.09) : cycleBase;
+                    ? (std::min)(cycleBase, 0.35) : cycleBase;
                 // (#13789风主令: 云交互激活瞬间演化异常加速根修) cycTgt 阶跃
                 // 0.9→0.09 双重脉冲: ①el(旧周期已过~0.4s)/新周期 → want 瞬时
                 // 爆表(⌈284⌉)=cap 连续满块速; ②dome 全刷率×10 阶跃 = 演化
@@ -3084,7 +3088,9 @@ void frame() {
                     ? (now - s_cycSmLastT) : 1.0 / 60.0;
                 s_cycSmLastT = now;
                 if (dtC > 0.25) dtC = 0.25;   // 卡顿帧防平滑跳变
-                const double tauCyc = (cycleTarget < s_cycSmooth) ? 0.25 : 0.50;
+                // (#13977二修) 收紧向 τ 0.25→0.05: 渐升期 = "1秒越来越快"
+                // 观感源之一; 0.05s≈2-6帧近似瞬时进入恒速。
+                const double tauCyc = (cycleTarget < s_cycSmooth) ? 0.05 : 0.50;
                 s_cycSmooth += (cycleTarget - s_cycSmooth)
                              * (1.0 - std::exp(-dtC / tauCyc));
                 const double cycTgt = (std::max)(s_cycSmooth, 0.02);
