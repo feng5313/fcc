@@ -19,6 +19,8 @@
 #include "platform_win32.h"  // dpi()
 #include "ui_theme.h"        // getAccentColor()
 
+#include <windows.h>  // ShellExecuteW（进展 PR 链接打开）
+
 namespace wish {
 namespace {
 
@@ -53,6 +55,29 @@ struct TreeCtx {
     float vlineX = 0.0f;   // 父分支纵向干线 x（子行由此接入）
     float prevY = 0.0f;    // 干线当前末端 y（父行底或上一兄弟行底）
 };
+
+std::map<int64_t, bool> g_collapsed;   // 愿望折叠态（默认全展开；进程会话内保持）
+
+// expandSubtree — 递归展开整个子树（右键菜单"展开"）
+void expandSubtree(const std::map<int64_t, std::vector<const pay::site::WishNode*>>& kids,
+                   int64_t id) {
+    g_collapsed[id] = false;
+    auto it = kids.find(id);
+    if (it != kids.end())
+        for (const auto* c : it->second) expandSubtree(kids, c->id);
+}
+
+// branchText — 本条+全部后代文本（按层缩进，右键菜单"复制分支"）
+void branchText(std::string& out,
+                const std::map<int64_t, std::vector<const pay::site::WishNode*>>& kids,
+                const pay::site::WishNode* n, int depth) {
+    out += std::string((size_t)depth * 2, ' ');
+    out += n->text;
+    out += "\n";
+    auto it = kids.find(n->id);
+    if (it != kids.end())
+        for (const auto* c : it->second) branchText(out, kids, c, depth + 1);
+}
 
 struct Composer {
     int64_t parentId = -1;   // -1=未激活；0=根分支；>0=该愿望下的分支
@@ -115,6 +140,7 @@ const char* resultMsg(pay::site::WishResult r) {
     case pay::site::WishTooDeep:   return _("wish.too_deep");
     case pay::site::WishBadText:   return _("wish.bad_text");
     case pay::site::WishBusy:      return _("wish.busy");
+    case pay::site::WishQueued:    return _("wish.queued");
     default:                       return _("wish.failed");
     }
 }
@@ -206,11 +232,34 @@ void renderAboutWishSection() {
                 const float fs = ImGui::GetFontSize();
                 const ImVec2 org = ImGui::GetCursorScreenPos();
                 const float avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                const auto kit = kids.find(n->id);
+                const bool hasKids = kit != kids.end();
+                const bool collapsedNode = hasKids && g_collapsed[n->id];
+                const float iconW = hasKids ? fs * 0.5f + dpi(6.0f) : 0.0f;   // 折叠按钮占宽
+                if (hasKids) {   // 行首折叠/展开矢量图标（▸折叠 / ▾展开；默认全展开）
+                    ImGui::PushID((int)(n->id ^ 0x5D17B));
+                    const float ts = fs * 0.5f;
+                    if (ImGui::InvisibleButton("tog", ImVec2(ts + dpi(4.0f), fs)))
+                        g_collapsed[n->id] = !g_collapsed[n->id];
+                    ImDrawList* dlB = ImGui::GetWindowDrawList();
+                    const ImVec2 a(ImGui::GetItemRectMin().x + dpi(2.0f),
+                                   ImGui::GetItemRectMin().y + (fs - ts) * 0.5f);
+                    const ImU32 tri = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+                    if (collapsedNode) {   // ▸ 右指
+                        dlB->AddTriangleFilled(a, ImVec2(a.x, a.y + ts),
+                                               ImVec2(a.x + ts, a.y + ts * 0.5f), tri);
+                    } else {               // ▾ 下指
+                        dlB->AddTriangleFilled(a, ImVec2(a.x + ts, a.y),
+                                               ImVec2(a.x + ts * 0.5f, a.y + ts), tri);
+                    }
+                    ImGui::PopID();
+                    ImGui::SameLine();
+                }
                 const long long seq = (long long)((n->id >> 8) & 0xFFFF);   // 行首序号=uid内 wish_seq
                 const float seqW = ImGui::CalcTextSize(std::to_string(seq).c_str()).x +
                                    ImGui::GetStyle().ItemInnerSpacing.x;
                 const bool hasEn = !n->en.empty() && n->en != n->text;   // 有英文对照（非英文原文）
-                const float textAvail = std::max(1.0f, avail - seqW);
+                const float textAvail = std::max(1.0f, avail - seqW - iconW);
                 int lines = (int)std::ceil(ImGui::CalcTextSize(n->text.c_str()).x / textAvail);
                 if (lines < 1) lines = 1;
                 if (hasEn) {   // 对照译文行独立占行（宽=avail），行高动态累计防越界
@@ -232,8 +281,47 @@ void renderAboutWishSection() {
                 ImGui::TextDisabled("%lld", seq);   // 行首愿望序号（风主指示：如"1 希望永久免费"）
                 ImGui::SameLine();
                 ImGui::TextWrapped("%s", n->text.c_str());
+                if (ImGui::BeginPopupContextItem("wishctx")) {   // 右键菜单（风主12:15令）
+                    if (ImGui::MenuItem(_("wish.ctx_collapse"))) g_collapsed[n->id] = true;
+                    if (ImGui::MenuItem(_("wish.ctx_expand"))) expandSubtree(kids, n->id);
+                    if (ImGui::MenuItem(_("wish.ctx_copy")))
+                        ImGui::SetClipboardText(n->text.c_str());
+                    if (ImGui::MenuItem(_("wish.ctx_copy_branch"))) {
+                        std::string bt;
+                        branchText(bt, kids, n, 0);
+                        ImGui::SetClipboardText(bt.c_str());
+                    }
+                    ImGui::EndPopup();
+                }
                 ImGui::SameLine();
                 starCount(n->own);   // 矢量星+该愿望拥有星数（emoji 字形缺失故手绘）
+                ImGui::SameLine();
+                {   // 进展（讨论中/评估中/已否定/开发中+百分比；有 PR 链接可点击）
+                    const char* st = n->status == 1 ? _("wish.st_eval")
+                                   : n->status == 2 ? _("wish.st_reject")
+                                   : n->status == 3 ? _("wish.st_dev")
+                                   : _("wish.st_talk");
+                    std::string stLine = st;
+                    if (n->status == 3 && n->progress >= 0)
+                        stLine += " " + std::to_string(n->progress) + "%";
+                    if (!n->prUrl.empty()) {   // 关联 PR：强调色+手型+点击打开
+                        ImGui::TextColored(getAccentColor(), "%s", stLine.c_str());
+                        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                            std::wstring url(n->prUrl.size() + 1, L'\0');
+                            int wl = MultiByteToWideChar(CP_UTF8, 0, n->prUrl.c_str(),
+                                                         (int)n->prUrl.size(), url.data(),
+                                                         (int)url.size());
+                            if (wl > 0) {
+                                url.resize((size_t)wl);
+                                ShellExecuteW(nullptr, L"open", url.c_str(),
+                                              nullptr, nullptr, SW_SHOWNORMAL);
+                            }
+                        }
+                    } else {
+                        ImGui::TextDisabled("%s", stLine.c_str());
+                    }
+                }
 
                 ImGui::SameLine();
                 ImGui::BeginDisabled(w.busy || w.stars == 0);
@@ -256,12 +344,11 @@ void renderAboutWishSection() {
                     ImGui::TextDisabled("%s", n->en.c_str());
 
                 TreeCtx child{org.x + fs * 0.35f, org.y + rowH};   // 父文本左侧起纵向干线
-                const auto it = kids.find(n->id);
-                if (it != kids.end()) {
+                if (hasKids && !collapsedNode) {   // 折叠时隐藏整个子树（风主12:15令）
                     if (depth + 1 >= kMaxDepth) {
                         ImGui::TextDisabled("%s", _("wish.deeper"));
                     } else {
-                        for (const auto* c : it->second) child.prevY = renderNode(c, depth + 1, child);
+                        for (const auto* c : kit->second) child.prevY = renderNode(c, depth + 1, child);
                     }
                 }
                 const float bottom = std::max(org.y + rowH, ImGui::GetCursorScreenPos().y);

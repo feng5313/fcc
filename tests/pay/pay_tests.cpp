@@ -2650,6 +2650,17 @@ static void testPayWish() {
         CHECK(pay::site::wishPerform(pay::site::WishPublish, 0, "wish text ok") == pay::site::WishOK);
     CHECK(g_siteHttpCalls == actBefore + 24);   // POST + 成功后增量回拉 GET 各一次
 
+    // ---- 5c. 大模型不可用→服务端暂存（WishQueued）：星数更新、无回拉 ----
+    pay::site::resetQuotaForTest();
+    int qBefore = g_siteHttpCalls;
+    g_siteResp = "{\"stars\":3,\"queued\":true}";
+    CHECK(pay::site::wishPerform(pay::site::WishPublish, 0, "queued wish") == pay::site::WishQueued);
+    CHECK(g_siteHttpCalls == qBefore + 1);   // 仅 POST（暂存无新行，不回拉）
+    {
+        pay::site::WishSnapshot s = pay::site::wishSnapshot();
+        CHECK(s.stars == 3 && s.lastCode == pay::site::WishQueued);
+    }
+
     // ---- 6. 文本上限 2048 字节（UTF-8 字符边界安全） ----
     std::string ascii(3000, 'a');
     CHECK_EQ_U64(pay::site::wishTruncateUtf8(ascii), 952);

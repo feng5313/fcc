@@ -106,6 +106,7 @@ enum WishResult {
     WishTooDeep = 6,    // 分拆超过分支层深上限
     WishBadText = 7,    // 文本为空/无效
     WishTransport = 8,  // 传输或应答异常（服务端 5xx/解析失败）
+    WishQueued = 9,     // 大模型不可用 → 服务端暂存待审（恢复后自动审核发布/返还）
 };
 
 struct WishNode {
@@ -115,6 +116,9 @@ struct WishNode {
     int branch = 0;          // 分支内愿望星总数（含后代，服务端维护）
     std::string text;        // UTF-8，≤2048 字节（服务端截断复查）
     std::string en;          // 大模型英文翻译（审查同请求产出；空或==text 不对照显示）
+    int status = 0;          // 进展：0讨论中 1评估中 2已否定 3开发中（PR 关联）
+    int progress = -1;       // 开发进度%（-1=无，不显示）
+    std::string prUrl;       // 关联 PR 链接（空=不可点击）
     int64_t at = 0;          // 服务器更新时间（unix 秒）
     bool inWindow = false;   // 属于已拉取的排名窗口（UI 只渲染这些根分支）
 };
