@@ -9097,6 +9097,13 @@ static int mainImpl(int argc, char** argv) {
                 // 弱GPU自适应画质 — 每帧评估(EMA+冷却, 内部幂等)
                 aq::tick(s_prevFrameTotal, frameEnd);
 
+                // (#13768风主令) 帧率事件广播: x=frameMs(μs) y=(render3d+present)
+                // (μs) mods=云轨迹本帧stamp数 — lua on("frame_slow",fn,
+                // {thresholdMs=3}) 订阅(未订阅时插件侧O(1)返回零成本)
+                plugins().broadcastInputEvent(10, 0, (int)(frameMs * 1000.0),
+                                              (int)((t3D + tPresent) * 1000.0),
+                                              dx11sky::cloudTrailStampCount());
+
 #ifdef _WIN32
                 // (#2655) miss 风暴兜底: gen 清单在位但条目冷(升级后源码变更)
                 // 或启动判据未触发的场景 — 累计冷编 miss>60 条(大 shader iGPU

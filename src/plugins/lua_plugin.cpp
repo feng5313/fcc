@@ -1664,6 +1664,7 @@ enum LuaEvType {
     EV_KEY_DOWN = 0, EV_KEY_UP, EV_MOUSE_MOVE, EV_MOUSE_DOWN, EV_MOUSE_UP,
     EV_WHEEL, EV_UI, EV_PARTICLE, EV_PHYSICS, EV_ANIM,
     EV_TICK, EV_TIMER, EV_CUSTOM,
+    EV_FRAME_SLOW,   // (#13768风主令) 帧率事件: 帧时长>thresholdMs 触发
     EV_TYPE_COUNT
 };
 
@@ -1701,6 +1702,8 @@ struct EvSub {
     double nextFire = 0.0;
     long fireCount = 0;             // 0=无限
     long fired = 0;
+    // (#13768) frame_slow: 触发阈值 ms (默认3)
+    double thresholdMs = 3.0;
     // 自定义事件名(空=通配全部自定义事件)
     std::string name;
     std::string src;                // 注册脚本源(callbacks_drop清场)
@@ -1724,6 +1727,8 @@ static std::atomic<bool> g_anyMouseSub{false};
 static std::atomic<bool> g_anyTickSub{false};
 static std::atomic<uint32_t> g_typeSubMask{0};      // bit=LuaEvType有订阅
 static std::atomic<double> g_nextTimerDeadline{0.0};// 0=无timer(worker写)
+// (#13768) frame_slow最小阈值(μs, worker订阅变更时重算; 主线程O(1)门槛)
+static std::atomic<double> g_frameSlowMinUs{0.0};
 
 // 事件队列(主线程→worker)
 static std::mutex g_evQueueMx;
@@ -1792,6 +1797,7 @@ static void evRecomputeAtomics(double nowSec) {
     bool anyKey = false, anyMouse = false, anyTick = false;
     uint32_t mask = 0;
     double nextTimer = 0.0;
+    double frameSlowMinUs = 1e30;   // (#13768) 订阅阈值最小值
     std::vector<EvCapRect> capRects;   // #10830: 带rect的capture订阅快照
     // interest=全部订阅并集(事件入队判定); capture=独占订阅并集
     // (消费宿主输入; 独占分发者由evExclusiveSubId逆序取最后注册的命中者)
@@ -1826,6 +1832,10 @@ static void evRecomputeAtomics(double nowSec) {
                 (nextTimer == 0.0 || s.nextFire < nextTimer))
                 nextTimer = s.nextFire;
             break;
+        case EV_FRAME_SLOW:
+            if (s.thresholdMs * 1000.0 < frameSlowMinUs)
+                frameSlowMinUs = s.thresholdMs * 1000.0;
+            break;
         default: break;
         }
     }
@@ -1838,6 +1848,7 @@ static void evRecomputeAtomics(double nowSec) {
     g_anyTickSub.store(anyTick, std::memory_order_relaxed);
     g_typeSubMask.store(mask, std::memory_order_relaxed);
     g_nextTimerDeadline.store(nextTimer, std::memory_order_relaxed);
+    g_frameSlowMinUs.store(frameSlowMinUs, std::memory_order_relaxed);
     // #2104修复: 鼠标键/滚轮消费位图必须随订阅重算落盘 — 此前只算不存,
     // g_mouseCapButtons恒0 → busInputCallback的case3/4永远返回false,
     // capture订阅"分发正常但消费失效" → 宿主双击检测(切全屏)照常触发
@@ -1927,6 +1938,12 @@ static bool busInputCallback(int event_type, int key, int x, int y,
         busType = EV_PHYSICS; break;
     case 9:   // 动画曲线事件
         busType = EV_ANIM; break;
+    case 10:
+        // (#13768) 帧率事件: x=frameMs(μs), y=gpuTotalMs(μs), key=trailOn,
+        // mods=云轨迹stamp数 — 订阅阈值最小值门槛(O(1)), 各订阅阈值分发再过滤
+        if ((double)x < g_frameSlowMinUs.load(std::memory_order_relaxed))
+            return false;
+        busType = EV_FRAME_SLOW; break;
     default:
         return false;
     }
@@ -2093,6 +2110,15 @@ static void pumpEventBus(lua_State* L) {
                 lua_pushstring(L, e.str.c_str());
                 evDispatch(L, *s, 2);
                 break;
+            case EV_FRAME_SLOW:
+                // (#13768) 各订阅阈值过滤: handler(trailOn, frameMsUs, gpuUs, stampN)
+                if ((double)e.x < s->thresholdMs * 1000.0) break;
+                lua_pushinteger(L, e.key);
+                lua_pushinteger(L, e.x);
+                lua_pushinteger(L, e.y);
+                lua_pushinteger(L, e.mods);
+                evDispatch(L, *s, 4);
+                break;
             default:
                 lua_pushinteger(L, e.key);
                 lua_pushinteger(L, e.x);
@@ -2221,6 +2247,7 @@ static void pumpEventBus(lua_State* L) {
 static bool evResolveType(const char* t, LuaEvType& out) {
     if (!strcmp(t, "tick")) { out = EV_TICK; return true; }
     if (!strcmp(t, "timer")) { out = EV_TIMER; return true; }
+    if (!strcmp(t, "frame_slow")) { out = EV_FRAME_SLOW; return true; }
     if (!strcmp(t, "key")) { out = EV_KEY_DOWN; return true; }
     if (!strcmp(t, "mouse")) { out = EV_MOUSE_MOVE; return true; }
     if (!strcmp(t, "ui")) { out = EV_UI; return true; }
@@ -2333,6 +2360,13 @@ static int l_events_on(lua_State* L) {
         if (lua_isnumber(L, -1)) {
             double hz = lua_tonumber(L, -1);
             if (hz > 0.01 && hz < 1000.0) s.minInterval = 1.0 / hz;
+        }
+        lua_pop(L, 1);
+        // (#13768) frame_slow阈值(ms, ≥0.1)
+        lua_getfield(L, 3, "thresholdMs");
+        if (lua_isnumber(L, -1)) {
+            double th = lua_tonumber(L, -1);
+            if (th >= 0.1 && th < 10000.0) s.thresholdMs = th;
         }
         lua_pop(L, 1);
         // timer参数
