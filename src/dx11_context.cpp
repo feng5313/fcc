@@ -1008,6 +1008,52 @@ void dx11DeviceCreateAudit(uint64_t out[13]) {
     for (int i = 0; i < 13; i++) out[i] = s_d3dCreates[i].load(std::memory_order_relaxed);
 }
 
+// (#13762泄漏定位) FCC_D3DTRACE=tex2d|srv: 打印调用栈前10帧符号
+// (dbghelp动态加载, 仅诊断env开启时有开销; 稳态零影响)
+static void dx11TraceStack(const char* kind) {
+    void* st[10];
+    USHORT n = CaptureStackBackTrace(2, 10, st, nullptr);
+    char buf[2048];
+    int off = snprintf(buf, sizeof buf, "[d3dtrace] %s:\n", kind);
+    HMODULE dh = LoadLibraryA("dbghelp.dll");
+    if (dh) {
+        typedef BOOL (WINAPI *SI)(HANDLE, LPCSTR, BOOL);
+        typedef BOOL (WINAPI *SFA)(HANDLE, DWORD64, DWORD64, PDWORD64, char*, DWORD, DWORD64*);
+        auto si = (SI)GetProcAddress(dh, "SymInitialize");
+        auto sfa = (SFA)GetProcAddress(dh, "SymFromAddr");
+        if (si && sfa && si(GetCurrentProcess(), nullptr, TRUE)) {
+            for (USHORT i = 0; i < n && off < (int)sizeof buf - 128; i++) {
+                char sym[128] = {};
+                DWORD64 disp = 0;
+                if (sfa(GetCurrentProcess(), (DWORD64)st[i], 0, &disp, sym, 127, nullptr))
+                    off += snprintf(buf + off, sizeof buf - off, "  %s+0x%llx\n",
+                                    sym, (unsigned long long)disp);
+                else
+                    off += snprintf(buf + off, sizeof buf - off, "  %p\n", st[i]);
+            }
+        }
+        // SymInitialize 进程级一次性, 不卸载 dbghelp (卸载会清符号)
+    } else {
+        for (USHORT i = 0; i < n && off < (int)sizeof buf - 32; i++)
+            off += snprintf(buf + off, sizeof buf - off, "  %p\n", st[i]);
+    }
+    dbgPrint("%s", buf);
+}
+static bool dx11TraceOn(char k) {
+    // (#13762诊断v3) 前8000次内每16次抽1次打印(覆盖启动+churn期, 500条上限)
+    static std::atomic<uint64_t> s_n{0};
+    uint64_t i = s_n.fetch_add(1, std::memory_order_relaxed);
+    if (i < 8000 && (i & 15) == 0) return true;
+    static int s_init = -1;
+    static char s_k = 0;
+    if (s_init < 0) {
+        s_init = 1;
+        const char* e = getenv("FCC_D3DTRACE");
+        if (e && *e) s_k = *e;
+    }
+    return s_k == k;
+}
+
 // 签名逐条对照 Windows SDK 10.0.26100.0 um/d3d11.h ID3D11Device(14303-14441行),
 // `override` 提供编译期逐位校验 — 任何漂移直接编译失败而非运行期错位。
 class FccPacedDevice : public ID3D11Device {
@@ -1043,11 +1089,11 @@ public:
     HRESULT STDMETHODCALLTYPE CreateTexture1D(const D3D11_TEXTURE1D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture1D** ppTexture1D) override
         { ++s_d3dCreates[1]; return m_real->CreateTexture1D(pDesc, pInitialData, ppTexture1D); }
     HRESULT STDMETHODCALLTYPE CreateTexture2D(const D3D11_TEXTURE2D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture2D** ppTexture2D) override
-        { ++s_d3dCreates[2]; return m_real->CreateTexture2D(pDesc, pInitialData, ppTexture2D); }
+        { ++s_d3dCreates[2]; if (dx11TraceOn('t')) dx11TraceStack("tex2d"); return m_real->CreateTexture2D(pDesc, pInitialData, ppTexture2D); }
     HRESULT STDMETHODCALLTYPE CreateTexture3D(const D3D11_TEXTURE3D_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Texture3D** ppTexture3D) override
         { ++s_d3dCreates[3]; return m_real->CreateTexture3D(pDesc, pInitialData, ppTexture3D); }
     HRESULT STDMETHODCALLTYPE CreateShaderResourceView(ID3D11Resource* pResource, const D3D11_SHADER_RESOURCE_VIEW_DESC* pDesc, ID3D11ShaderResourceView** ppSRView) override
-        { ++s_d3dCreates[4]; return m_real->CreateShaderResourceView(pResource, pDesc, ppSRView); }
+        { ++s_d3dCreates[4]; if (dx11TraceOn('s')) dx11TraceStack("srv"); return m_real->CreateShaderResourceView(pResource, pDesc, ppSRView); }
     HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D11Resource* pResource, const D3D11_UNORDERED_ACCESS_VIEW_DESC* pDesc, ID3D11UnorderedAccessView** ppUAView) override
         { ++s_d3dCreates[5]; return m_real->CreateUnorderedAccessView(pResource, pDesc, ppUAView); }
     HRESULT STDMETHODCALLTYPE CreateRenderTargetView(ID3D11Resource* pResource, const D3D11_RENDER_TARGET_VIEW_DESC* pDesc, ID3D11RenderTargetView** ppRTView) override
@@ -2274,6 +2320,21 @@ void dx11UiFrameRelease() {
     SAFE_RELEASE(s_uiRtv);
     SAFE_RELEASE(s_uiTex);
     s_uiW = s_uiH = 0;
+}
+
+// (#13767) 信息栏 FPS 历史 FIFO (100ms 采样 × 4096)
+constexpr int kFpsHistN = 4096;
+static float s_fpsHist[kFpsHistN] = {};
+static std::atomic<uint64_t> s_fpsHistSeq{0};
+int dx11FpsHistCopy(float* out, int cap, uint64_t* seqOut) {
+    uint64_t seq = s_fpsHistSeq.load(std::memory_order_relaxed);
+    if (seqOut) *seqOut = seq;
+    int n = (int)(seq < (uint64_t)kFpsHistN ? seq : kFpsHistN);
+    if (n > cap) n = cap;
+    // 时间序: 最旧→最新 (seq-n .. seq-1)
+    for (int i = 0; i < n; i++)
+        out[i] = s_fpsHist[(seq - (uint64_t)n + (uint64_t)i) % kFpsHistN];
+    return n;
 }
 
 static void releaseFsHoldResources() {
@@ -3641,6 +3702,18 @@ static void dx11CountFrameFps(bool presented, bool swapchainPath = true) {
             g_dx11.loopFps = (double)s_loopN / (now - s_loopT);
             s_loopT = now;
             s_loopN = 0;
+        }
+    }
+    // (#13767风主令) 信息栏 FPS 历史: 每 100ms 采样 loopFps 入 4096 环形
+    // FIFO (≈410s), rpc perf/fps_hist 读取 — 性能分析用真实历史而非瞬时值
+    {
+        static double s_histT = -1e9;
+        double nowH = platformGetTime();
+        if (s_histT < 0.0) s_histT = nowH;
+        if (nowH - s_histT >= 0.1) {
+            s_histT = nowH;
+            s_fpsHist[s_fpsHistSeq.fetch_add(1, std::memory_order_relaxed) %
+                      kFpsHistN] = (float)g_dx11.loopFps;
         }
     }
 }

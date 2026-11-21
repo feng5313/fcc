@@ -501,6 +501,10 @@ enum GpuDbgSlot {
 /// 注册槽用途名 (幂等; 首次打印一行日志 = 挂钩点活着自证)
 void gpuDbgRegister(int slot, const char* name);
 
+/// (#13767) 信息栏 FPS 历史拷贝: 时间序最旧→最新, 返回条数 (≤cap), 可选
+/// 输出累计采样序号 (100ms/条, 4096 环形 ≈ 410s)
+int dx11FpsHistCopy(float* out, int cap, uint64_t* seqOut = nullptr);
+
 /// 段开始 — 在被测 GPU 命令段首调用 (主渲染线程)
 void gpuDbgBegin(int slot);
 

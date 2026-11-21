@@ -539,6 +539,13 @@ bool ParticleUI::init(int screenW, int screenH) {
     g_particleSystemFS->setPerlinNormalTex(
         g_particleTextures ? g_particleTextures->getPerlinNormalTex() : 0);
   }
+  // 抗锯齿级别 (#2804): 启动时同步config持久化值到FXAA开关 (默认0=关;
+  // FCC_FXAA=0 env诊断在首帧FXAA处后写, 优先级更高不冲突)
+  {
+      const bool aaOn = g_config.antiAliasLevel > 0;
+      g_particleSystem->setFxaaEnabled(aaOn);
+      if (g_particleSystemFS) g_particleSystemFS->setFxaaEnabled(aaOn);
+  }
   // (#2654) mesh库GPU重传: 双系统都在此点后一次性上传(媒体前台期排队让路)
   requestMeshLibraryUpload();
   // 驱动SASS JIT成本thread-local —

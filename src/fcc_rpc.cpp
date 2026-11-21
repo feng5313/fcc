@@ -2050,6 +2050,72 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
 // (updateFramePerfStats每帧写入, RPC线程持锁拷贝), 面板无需开启。
 static bool rpcPerf(const char* op, const nlohmann::json& args,
                     nlohmann::json& out) {
+    // (#13767风主令) fps_hist: 信息栏FPS 100ms采样×4096环形历史。
+    // 参数 (全部可选): lastSec=最近N秒(默认全部409.6s);
+    // fromSec/toSec=时间段[距现在fromSec秒, 距现在toSec秒](fromSec>toSec)。
+    // 返回: 时间序最旧→最新 samples[] + 统计(min/avg/max/p1/p50/p99)。
+    if (!strcmp(op, "fps_hist")) {
+        float buf[4096];
+        uint64_t seq = 0;
+        int n = dx11FpsHistCopy(buf, 4096, &seq);
+        double fromSec = 0.0, toSec = 0.0;   // 0 = 边界不裁
+        bool haveRange = false;
+        if (args.contains("lastSec")) {
+            fromSec = args["lastSec"].get<double>();
+            haveRange = true;
+        } else if (args.contains("fromSec")) {
+            fromSec = args["fromSec"].get<double>();
+            toSec = args.contains("toSec") ? args["toSec"].get<double>() : 0.0;
+            haveRange = true;
+        }
+        if (haveRange) {
+            // 每条100ms: 样本年龄 = (n-1-i)*0.1; 保留 toSec ≤ 年龄 ≤ fromSec
+            int start = 0;
+            if (toSec > 0.0) {
+                int k = (int)(toSec * 10.0 + 0.999999);
+                start = n - k;
+                if (start < 0) start = 0;
+            }
+            int end = n;
+            if (fromSec > 0.0) {
+                int k = (int)(fromSec * 10.0 + 0.999999);
+                end = n - (n - k > 0 ? n - k : 0);
+            }
+            if (start > end) start = end;
+            // 原地压缩
+            int m = 0;
+            for (int i = start; i < end; i++) buf[m++] = buf[i];
+            n = m;
+        }
+        nlohmann::json samples = nlohmann::json::array();
+        double sum = 0.0, mn = 1e30, mx = -1e30;
+        for (int i = 0; i < n; i++) {
+            samples.push_back(buf[i]);
+            sum += buf[i];
+            if (buf[i] < mn) mn = buf[i];
+            if (buf[i] > mx) mx = buf[i];
+        }
+        // 百分位 (排序拷贝)
+        nlohmann::json stats;
+        if (n > 0) {
+            std::vector<float> s(buf, buf + n);
+            std::sort(s.begin(), s.end());
+            auto pct = [&](double p) -> float {
+                int idx = (int)(p * (n - 1) + 0.5);
+                return s[idx < 0 ? 0 : (idx >= n ? n - 1 : idx)];
+            };
+            stats = {{"min", mn}, {"avg", sum / n}, {"max", mx},
+                     {"p1", pct(0.01)}, {"p50", pct(0.50)}, {"p99", pct(0.99)}};
+        }
+        out["ok"] = true;
+        out["hz"] = 10;          // 采样率 10Hz
+        out["seq"] = seq;        // 累计采样数 (进程生命周期)
+        out["n"] = n;
+        out["spanSec"] = n * 0.1;
+        out["samples"] = std::move(samples);
+        out["stats"] = std::move(stats);
+        return true;
+    }
     (void)args;
     if (!strcmp(op, "stats")) {
         PerfRpcSnapshot p;

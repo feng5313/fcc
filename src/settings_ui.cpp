@@ -1184,6 +1184,7 @@ static json configToJson() {
     j["window"]["fx_quality"] = g_config.fxQuality; // 特效级别
     j["window"]["fx_hw_insufficient"] = g_config.fxHwInsufficient; // 硬件性能不足锁(#2344)
   }
+  j["window"]["anti_alias_level"] = g_config.antiAliasLevel; // 抗锯齿级别(FXAA)
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
   j["window"]["settings_width"] = g_config.settingsWindowWidth;
   j["window"]["settings_height"] = g_config.settingsWindowHeight;
@@ -1738,6 +1739,12 @@ static void jsonToConfig(const json &j) {
       int fq = get("window", "fx_quality", g_config.fxQuality);
       if (fq < 0 || fq > 4) fq = 4;
       g_config.fxQuality = fq;
+  }
+  // 抗锯齿级别 (0=关 1=标准 2=高 3=超高, 默认0=关)
+  {
+      int aa = get("window", "anti_alias_level", g_config.antiAliasLevel);
+      if (aa < 0 || aa > 3) aa = 0;
+      g_config.antiAliasLevel = aa;
   }
    // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
    g_config.fxHwInsufficient =
@@ -4896,8 +4903,22 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
-      // #2190 风主令: 抗锯齿级别滑条删除 (FXAA 整体移除 — 对线框 mask
-      // 渐变边缘锯齿无效, 详见 dx11_context.cpp 合成段注释)
+      // 抗锯齿级别 (风主令#2804恢复) — 粒子RT FXAA开关: 0=关(默认) 1-3=开
+      // (粒子FXAA单级实现, >0 即开; 实时生效)
+      {
+        const char* aaNames[] = {_("关闭"), _("标准"), _("高"), _("超高")};
+        int aaVal = g_config.antiAliasLevel;
+        if (uiSliderInt(_("抗锯齿级别"), &aaVal, 0, 3)) {
+          g_config.antiAliasLevel = aaVal;
+          s_configDirty = true;
+          if (particles::g_particleSystem)
+            particles::g_particleSystem->setFxaaEnabled(aaVal > 0);
+          if (particles::g_particleSystemFS)
+            particles::g_particleSystemFS->setFxaaEnabled(aaVal > 0);
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(aaNames[g_config.antiAliasLevel]);
+      }
       // 物理帧率与鼠标更新频率(帧率无关)显示于FPS模式下方
       configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);
       configSliderInt(_("鼠标更新频率"), &g_config.mouseFps, 30, 240);

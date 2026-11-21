@@ -75,8 +75,9 @@ struct FccConfig {
     // 写入。安装后禁用信息栏/设置窗口的特效级别调节(提示"特效未安装")。
     // 运行期只读, 不由应用自身修改。
     bool fxHwInsufficient = false;
-    // #2190 风主令: antiAliasLevel 删除 (FXAA 整体移除 — 对线框 mask
-    // 渐变边缘锯齿无效); 旧 fcc.json 的 anti_alias_level 字段被忽略
+    // 抗锯齿级别 (设置-显示页滑条, 持久化) — 控制粒子RT FXAA
+    //   0=关闭(默认) 1=标准 2=高 3=超高 (粒子FXAA为单级实现, >0 即开)
+    int antiAliasLevel = 0;
     // 以下字段由 fpsMode 派生，不再独立持久化（保留供设置面板兼容）
     bool vsync = false;              // 垂直同步（由 fpsMode 派生）
     int maxFps = 120;                // 最大帧率（由 fpsMode 派生；>=1000=不限哨兵）
