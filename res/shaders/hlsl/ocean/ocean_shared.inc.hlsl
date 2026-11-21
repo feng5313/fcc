@@ -323,11 +323,12 @@ FftSum fftWavesG(float2 xz, float dist,
     float kW = camH / 4.5;
     float flat = lerp(0.015, 1.0, exp(-dist * 0.0175 / kW));
     float hGain = (hGainBase > 0.0) ? waveHeight / hGainBase : 1.0;
-    // #2201 choppy 分段映射 (与 vs_ocean_grid.hlsl cg 同式同步): 修旧
-    // saturate 上半程 [1,2] 死区; ≤1 与旧值逐字节一致 (默认观感不变)
+    // (#13805风主令: choppy 滑条无效根修, 与 dx11_ocean.cpp gch 新映射同步)
+    // 旧 (0.4..3.2)×0.669 分段在 VS 侧被风联动 cap 钳平 = "调了没反应";
+    // 新映射 0→0(纯正弦)/1→1.34(≈参考)/2→2.8(强尖峰) 全区间单调。
     float cGain = (cGainBase > 0.0)
-        ? ((choppy < 1.0) ? lerp(0.4, 2.4, max(choppy, 0.0))
-                          : lerp(2.4, 3.2, min(choppy, 2.0) - 1.0)) * 0.669
+        ? ((choppy < 1.0) ? max(choppy, 0.0) * 1.34
+                          : 1.34 + (min(choppy, 2.0) - 1.0) * 1.46)
         : 1.0;
     s.grad *= flat * slopeGain * hGain * cGain;
     return s;

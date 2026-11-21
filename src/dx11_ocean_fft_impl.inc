@@ -376,20 +376,24 @@ void updateCascade(int c, float dtStep) {
         g_dx11.context->Dispatch(kMapSize / 16, kMapSize / 16, 1);
         clearCsBindings();
     }
-    // ③④ 行 FFT → 转置 → 列 FFT
+    // ③④ 行 FFT → (转置已合并进第一次FFT末尾scatter写) → 列 FFT
+    // (#13802②风主令) TRANSPOSE 独立pass删除: 第一次FFT(mode1)读half0行序
+    // 写half1转置(元素(row,col)→位置[col][row]), 第二次FFT(mode2)读half1
+    // 行序(=原列)写half0行序, UNPACK改读half0。总转置次数=MODULATE预转置
+    // (1)+FFT#1末尾(1)=偶次 — 输出图频率映射与旧链恒等(#2409语义保持),
+    // 省 N²×4谱×2级联 的独立转置pass读写带宽+dispatch开销。数学等价。
     {
-        FftCB cb = {};
-        cb.q[0] = F4((float)c, (float)kMapSize, 0, 0);
         ID3D11ShaderResourceView* bsrv = s_butterflySrv;
         ID3D11UnorderedAccessView* fuav = s_fftUav;
         g_dx11.context->CSSetShaderResources(0, 1, &bsrv);
         g_dx11.context->CSSetUnorderedAccessViews(0, 1, &fuav, nullptr);
+        FftCB cb = {};
+        cb.q[0] = F4((float)c, (float)kMapSize, 1.0f, 0);   // mode1=转置写half1
         setCB(&cb);
         g_dx11.context->CSSetShader(s_fft.cs, nullptr, 0);
         g_dx11.context->Dispatch(1, kMapSize, 4);
-        g_dx11.context->CSSetShader(s_transpose.cs, nullptr, 0);
-        g_dx11.context->Dispatch(kMapSize / 32, kMapSize / 32, 4);
-        g_dx11.context->CSSetShader(s_fft.cs, nullptr, 0);
+        cb.q[0] = F4((float)c, (float)kMapSize, 2.0f, 0);   // mode2=读half1写half0
+        setCB(&cb);
         g_dx11.context->Dispatch(1, kMapSize, 4);
         clearCsBindings();
     }

@@ -15,6 +15,7 @@
 #include "shader_manager.h"
 #include "log.h"
 #include "platform_time.h"      // platformGetTime (#2218 SO 帧时刻)
+#include "weather_system.h"     // (#13802) waveLength 奈奎斯特网格密度
 
 #include <d3dcompiler.h>
 #include <cstring>
@@ -100,6 +101,23 @@ static float targetMeshMul() {
     else if (em == (int)aq::Mode::Mid) m = 1.0f;
     else if (em == (int)aq::Mode::High) m = 0.5f;
     if (g_dx11.width > 0 && g_dx11.width < 1280) m *= 2.0f;
+    // (#13802③风主令) 奈奎斯特网格密度自适应: 顶点间距 (最密环 cell=
+    // 1.25×m) ≤ 几何有效最短波长/2 — 画质零损失前提省顶点吞吐。
+    // 几何只消费级联0 (VS c1 跳过), c0 谱端 2m 低通是**上限**, 实际能量
+    // 由 JONSWAP 谱决定: 峰在 peakLen, 尾巴 w^-5 — λ_e=peakLen/8 处能量
+    // ~(1/8)^5≈0.003% 已不可见 (抹除=零视觉损失)。λ_e 下限 1m 防极端;
+    // λ8→λ_e1m→mul0.5(与旧High同), λ40→λ_e5m→mul2(顶点÷16)。
+    // clipmap 环屏幕采样密度恒定 (cell×距离同比缩) → 单准则管三环。
+    // VS 采样已按 cell mip 低通 (#10150 抖动修复), cell 决定几何波下限,
+    // 本自适应只放宽无能量波段。参数变化触发 draw 前 rebuild。
+    {
+        const float peakLen = std::max(weather::params().waveLength, 4.0f);
+        const float lamE = (std::max)(peakLen / 8.0f, 1.0f);
+        const float mNyq = lamE * 0.5f / 1.25f;
+        float p2 = 0.5f;
+        while (p2 * 2.0f <= mNyq && p2 < 4.0f) p2 *= 2.0f;
+        m = (std::max)(m, p2);
+    }
     return m;
 }
 float s_meshMul = 0.0f;   // 当前 mesh 倍率 (0=未建; 变化时 draw 前重建)
