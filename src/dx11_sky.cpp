@@ -3056,10 +3056,8 @@ void frame() {
                 // #2663 的 0.09s 紧周期语义 (航迹传播到 dome 延迟减半) 只在
                 // 描绘期间需要; 滑条非零但未划线/描绘间歇 = 场无新内容,
                 // 常规周期足够 (排空衰减 τ=8s 是慢过程)。
-                // (#2804修订3) trailFast 不再压缩全域轮换周期 — 笔迹显示
-                // 改由带体块每帧直写 show (下方 dwBlk), 全域轮换恒常规
-                // (为显笔迹刷整个天空=悬停额外消耗主源+快周期 cap 螺旋源)。
-                const double cycleTarget = cycleBase;
+                const double cycleTarget = trailFast
+                    ? (std::min)(cycleBase, 0.09) : cycleBase;
                 // (#13789风主令: 云交互激活瞬间演化异常加速根修) cycTgt 阶跃
                 // 0.9→0.09 双重脉冲: ①el(旧周期已过~0.4s)/新周期 → want 瞬时
                 // 爆表(⌈284⌉)=cap 连续满块速; ②dome 全刷率×10 阶跃 = 演化
@@ -3118,65 +3116,7 @@ void frame() {
                 }
             }
             const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
-            // (#2804修订3) 带体块直写清单: 笔迹域 AABB 中心 → oct uv → 覆盖
-            // 块 3×3 (笔迹 oct 半径≈1 块内, ±1 邻域保守)。直写=同 CB(s_snap
-            // 冻结, 与全域轮换同源 morph/光照=零接缝) 仅 t8/t9 换活场 (带体
-            // 域外活场=快照=恒0), 目标=show 纹理 (显示即时, 不待全域轮换)。
-            // 生成云=原云层上的区域控制(风主#13848/#13964), 每帧直写≈1-9块
-            // march; 全域轮换回常规周期(cap=3)。
-            int dwBlk[9][2] = {};
-            int dwN = 0;
-            const bool trailLive = s_trailOn && s_trailEnergy > 0.01f;
-            // (#2804修订3b) trailSnap 快照提频 0.09s: 轮换 march 块 (读快照)
-            // 与直写块 (读活场) 的内容差压到 0.09s 演化量 (风漂 ≈1.4m <<
-            // 1 dome texel) = 带体跨块边缘零错位 ("云层来回抖动"根修);
-            // 均摊拷贝成本 ~0.1ms/帧 (#2795 energy 门控语义保留)。
-            static double s_trailSnapT = -1.0;
-            if (trailLive && s_trailSnap.tex &&
-                (s_trailSnapT < 0.0 || now - s_trailSnapT >= 0.09)) {
-                g_dx11.context->CopyResource(
-                    s_trailSnap.tex, s_trail[s_trailCur].tex);
-                if (s_trailRadSnap.tex && s_trailRad[s_trailCur].tex)
-                    g_dx11.context->CopyResource(
-                        s_trailRadSnap.tex, s_trailRad[s_trailCur].tex);
-                s_trailSnapInit = true;
-                s_trailSnapT = now;
-            }
-            if (trailLive && s_domeShow >= 0 &&
-                s_trailAabbMin[0] <= s_trailAabbMax[0] &&
-                s_trail[s_trailCur].srv && s_trailRad[s_trailCur].srv) {
-                float cu, cv;
-                if (cloudXZToUV(0.5f * (s_trailAabbMin[0] + s_trailAabbMax[0]),
-                                0.5f * (s_trailAabbMin[1] + s_trailAabbMax[1]),
-                                p, st, xf, cu, cv)) {
-                    // 图片uv→方向→oct uv (同 L3222 段 45°Y预旋公式)
-                    float fv = p.fovVRad();
-                    float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
-                    float fovH = 2.0f * atanf(tanf(fv * 0.5f)
-                                              * (std::max)(asp, 1e-4f));
-                    float yaw = (cu - 0.5f) * fovH;
-                    float pitch = (s_snap.horizonV - cv) * fv;
-                    float cy = cosf(yaw), sy = sinf(yaw);
-                    float cp = cosf(pitch), sp = sinf(pitch);
-                    float dx = sy * cp, dy = sp, dz = cy * cp;
-                    const float kR = 0.70710678f;
-                    float rx = dx * kR - dz * kR, rz = dx * kR + dz * kR;
-                    float s1 = fabsf(rx) + fabsf(dy) + fabsf(rz);
-                    float ou = ((rx / s1) + (rz / s1) + 1.0f) * 0.5f;
-                    float ov = ((rz / s1) + 1.0f - (rx / s1)) * 0.5f;
-                    int ocx = (int)(ou * 8.0f), ocy = (int)(ov * 8.0f);
-                    for (int oy = -1; oy <= 1; oy++)
-                        for (int ox = -1; ox <= 1; ox++) {
-                            int ix = ocx + ox, iy = ocy + oy;
-                            if (ix < 0 || ix > 7 || iy < 0 || iy > 7) continue;
-                            dwBlk[dwN][0] = ix; dwBlk[dwN][1] = iy; dwN++;
-                        }
-                }
-            }
-            for (int b = 0; b < blocksPerFrame + dwN; b++) {
-                const bool dw = b >= blocksPerFrame;   // 带体直写迭代
-                int bx, by;
-                if (!dw) {
+            for (int b = 0; b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
                     // 快照周期完成: 轮换 write→show→prev, 记录周期时长
                     s_domeBlock = 0;
@@ -3232,14 +3172,9 @@ void frame() {
                         s_trailSnapInit = true;
                     }
                 }
-                bx = (s_domeBlock % 8) * kBlk;
-                by = (s_domeBlock / 8) * kBlk;
+                int bx = (s_domeBlock % 8) * kBlk;
+                int by = (s_domeBlock / 8) * kBlk;
                 s_domeBlock++;
-                } else {
-                    // (#2804修订3) 直写迭代: 笔迹覆盖块
-                    bx = dwBlk[b - blocksPerFrame][0] * kBlk;
-                    by = dwBlk[b - blocksPerFrame][1] * kBlk;
-                }
                 CBClouds cb = {};
                 // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
                 cb.horizonV = s_snap.horizonV;
@@ -3317,15 +3252,13 @@ void frame() {
                 // #2795: 场能量镜像≈0(从未划线/已排空)时不绑 SRV 且
                 // brushOn=0 — march 每步 cloudShape 的 brush 分支
                 // (trail+trailRad 2×采样+ALU) 整段跳过
-                 const bool tl = trailLive;   // (#2804修订3) 外层; 直写用活场
-                 ID3D11ShaderResourceView* trailSrv =
-                     dw ? s_trail[s_trailCur].srv   // 直写: 活场 (笔迹最新)
-                        : ((tl && s_trailSnap.srv) ? s_trailSnap.srv : nullptr);
-                 // t9=#2730 笔迹半径记录场快照 (米) — 与场快照同一冻结时刻
-                 ID3D11ShaderResourceView* trailRadSrv =
-                     dw ? s_trailRad[s_trailCur].srv
-                        : ((tl && s_trailRadSnap.srv) ? s_trailRadSnap.srv
-                                                      : nullptr);
+                const bool trailLive = s_trailOn && s_trailEnergy > 0.01f;
+                ID3D11ShaderResourceView* trailSrv =
+                    (trailLive && s_trailSnap.srv) ? s_trailSnap.srv : nullptr;
+                // t9=#2730 笔迹半径记录场快照 (米) — 与场快照同一冻结时刻
+                ID3D11ShaderResourceView* trailRadSrv =
+                    (trailLive && s_trailRadSnap.srv) ? s_trailRadSnap.srv
+                                                      : nullptr;
                 cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互 (含排空窗)
                 cb.brushK = s_trailBrushK;  // 二十二轮: (保留诊断, march 半径已读 t9)
                 // (#13762) 域剔除 AABB: 有效域外 trail 场恒 0 → march brush 分支
@@ -3349,8 +3282,7 @@ void frame() {
                     g_dx11.context->PSSetSamplers(2, 1, &ws);
                 if (s_samp3D)
                     g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
-                drawQuadSub(s_dome[dw ? s_domeShow : s_domeWrite].rtv, bx, by,
-                            kBlk, kBlk, s_psClouds,
+                drawQuadSub(s_dome[s_domeWrite].rtv, bx, by, kBlk, kBlk, s_psClouds,
                             srvs, (s_noise3DSrv || trailSrv) ? 10 : (wsrv ? 2 : 0),
                             s_cbClouds, &cb, sizeof(cb));
             }
@@ -3387,17 +3319,14 @@ void frame() {
     cb.dayF = st.dayF;
     cb.cloudOn = (s_domeReady && s_domeShow >= 0 && s_dome[s_domeShow].srv &&
                   (p.cloudCoverage > 0.003f || s_trailOn)) ? 1.0f : 0.0f;
-    // #2804 纯 trail 合成裁剪盒 + 带体域 crossfade 跳过: coverage≈0 时 dome
-    // 非零域 = trail 场 AABB (9870a9e65 stamp 时 6×lM+512m 保守扩展已含
-    // 笔迹半径) 的屏幕投影包络 (8 点采样, yaw/pitch 非线性取保守上界)。
-    // 盒外 dome 恒空 → 合成端跳过双快照 B-spline 采样 — 悬停激活 cloudOn
-    // 全天空合成膨胀根修, 数学等价 (真云场景 coverage>0.003 不启用裁剪,
-    // 全区域合成路径不变); 真云场景盒内 = 带体直写域 (#2804修订3): show
-    // 已直写最新笔迹, crossfade 从 prev 混合会稀释即时性 (渐显窗≈周期),
-    // 盒内强制单快照 (背景云 morph 步进仅限笔迹小域, 换笔迹跟手)。
+    // #2804 纯 trail 合成裁剪盒: coverage≈0 时 dome 非零域 = trail 场 AABB
+    // (9870a9e65 stamp 时 6×lM+512m 保守扩展已含笔迹半径) 的屏幕投影包络
+    // (8 点采样, yaw/pitch 非线性取保守上界)。盒外 dome 恒空 → 合成端跳过
+    // 双快照 B-spline 32 采样 — 悬停激活 cloudOn 全天空合成 5.6ms 膨胀根修,
+    // 数学等价 (真云场景 coverage>0.003 不启用, 全区域合成路径不变)
     cb.trailBox[0] = 2.0f; cb.trailBox[1] = 2.0f;
     cb.trailBox[2] = -1.0f; cb.trailBox[3] = -1.0f;   // 禁用态 (x>z)
-    if (s_trailOn &&
+    if (p.cloudCoverage <= 0.003f && s_trailOn &&
         s_trailAabbMin[0] <= s_trailAabbMax[0]) {
         const float mg = 512.0f;
         const float x0 = s_trailAabbMin[0] - mg, x1 = s_trailAabbMax[0] + mg;
