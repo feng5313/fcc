@@ -3066,6 +3066,17 @@ void frame() {
                 // 快周期速率(笔迹首显延迟~0.3s, 远优于 2s 停滞期), cap 公式
                 // 消费同一 cycTgt 自然同步; 放松向(退交互)τ=0.5s 渐回防逆脉
                 // 冲。快周期稳态能力(0.09s)不变。
+                // (#2804/#13977风主令: 进交互1秒演化加快残余根修) trailFast
+                // 切换沿重置周期时间基准 — 旧周期 el (已过~0.4s) 代入渐降的
+                // cycTgt → want 仍阶段性爆表 → cap=8 满速刷块 ≈1s (演化视觉
+                // 加速); 重置后 el 从 0 起随 cycSmooth 渐降匀速追赶, 快刷率
+                // 从常规平滑升到稳态 64/0.09, 无进入爆发段。
+                static bool s_prevFast = false;
+                const bool fastNow = trailFast;
+                if (fastNow != s_prevFast) {
+                    s_prevFast = fastNow;
+                    s_cycleStartT = now;   // 新周期语义: el=0 匀速起步
+                }
                 static double s_cycSmooth = -1.0;
                 static double s_cycSmLastT = -1.0;
                 if (s_cycSmooth <= 0.0) s_cycSmooth = cycleTarget;
