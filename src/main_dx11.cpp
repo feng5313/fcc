@@ -1722,12 +1722,16 @@ static int mainImpl(int argc, char** argv) {
         // 特殊字符文件的预热loadfile失败(mpv按UTF-8打开)→promote永远miss,
         // 预读池对非ASCII文件名整体失效(实测中文名反而因祸躲过promote冻结bug,
         // ASCII名test.mp4吃到首帧后437ms冻结=专属卡顿根因)。
+        // (#2819) 本段所有媒体/首图路径一律 UTF-8: argv 此刻仍是 ANSI(GBK, 2625行
+        // 才重建), 中文文件名按 UTF-8 解释会解出错误路径 → warpboot 首图解码失败
+        // (实测 "哈尔兹堡.JPG" 无先行图, DX图延迟全暴露) + 预热 loadfile miss。
+        // 与 #2608 warmPath 同源, 统一取 getUtf8Argv()。
+        auto utf8Args = getUtf8Argv();
+        std::string warmUtf8;
+        const char* warmPath = nullptr;   // 首个非-参数(UTF-8)=启动媒体, null=无文件参数
+        bool warmMusic = false;
         if (!skipDevEarly) {
-            std::string warmUtf8;
-            const char* warmPath = nullptr;
-            bool warmMusic = false;
             {
-                auto utf8Args = getUtf8Argv();
                 for (size_t i = 1; i < utf8Args.size(); i++) {
                     if (!utf8Args[i].empty() && utf8Args[i][0] == '-') continue;
                     warmUtf8 = utf8Args[i];
@@ -1768,11 +1772,12 @@ static int mainImpl(int argc, char** argv) {
             // (#2345) WARP先行可显示的静态图(stbi可解) — 与文件级
             // kWarpStaticImgExt同源, 首图判断与WARP期换图共用
             if (!vmMachine)
-                for (int i = 1; i < argc && !warpImg; i++) {
-                    if (argv[i][0] == '-') continue;
-                    const char* dot = strrchr(argv[i], '.');
+                for (size_t i = 1; i < utf8Args.size() && !warpImg; i++) {
+                    const std::string& a = utf8Args[i];
+                    if (a.empty() || a[0] == '-') continue;
+                    const char* dot = strrchr(a.c_str(), '.');
                     if (!dot) continue;
-                    if (isWarpStaticImagePath(argv[i])) warpImg = argv[i];
+                    if (isWarpStaticImagePath(a.c_str())) warpImg = a.c_str();
                 }
             if (devMode && !strcmp(devMode, "sync")) {
                 dx11CreateDeviceSync();  // 诊断逃生门: 旧行为
@@ -1780,7 +1785,7 @@ static int mainImpl(int argc, char** argv) {
                 int sw, sh;                    // (#2560) 与主链fbW/fbH同源(物理分辨率)
                 bootPrimaryPhysSize(&sw, &sh);
                 warpboot::prepareAsyncKick(warpImg, sw, sh, sw, sh);
-            } else if (argc == 1 && !vmMachine && !selfinst::isInstallerMode()) {
+            } else if (!warmPath && !vmMachine && !selfinst::isInstallerMode()) {
                 // (#2560任务2) 无参双击启动出厂图 WARP 先行 — 显示内容=
                 // embedded://fcc.jpg(出厂特效图), 原路径无先行: 出图=主设备
                 // 创建(驱动级数百ms, UHD620 弱机更久)+首帧渲染, 远超 0.5s。
@@ -1789,8 +1794,10 @@ static int mainImpl(int argc, char** argv) {
                 // 同款先行(CPU合成~50ms)。fpk::init 幂等(1788 再调直接跳过);
                 // 安装器已写 fpk_index → 有缓存快速路径, 无缓存极端场景的
                 // ≤3s 扫描等待在此提前发生(总时线不变, 先行更早 kick)。
-                // 排除: 安装程序版自身(argc==1=安装向导, 2779)/VM/分享程序
-                // (isInstallerMode 分享程序恒 true)。
+                // 无文件参数判据用 warmPath(#2819: AppX注入的 -ServerName 参数
+                // 已被剥离出 argc 但仍在 utf8Args, argc==1 会误判)。
+                // 排除: 安装程序版自身(安装向导)/VM/分享程序(isInstallerMode
+                // 分享程序恒 true)。
                 fpk::init();
                 std::string fp = fpk::factoryImagePath();
                 std::error_code fpEc;

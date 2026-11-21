@@ -1599,15 +1599,17 @@ double gpuDbgMs(int slot) {
 // D3D11CreateDevice统一入口: GPU初始化串行锁内执行(短事务, 与GL创建互斥
 // 消除驱动内交错; 本进程内D3D恒先于GL — worker等d3dCreateDone后才acquire,
 // 见main_dx11.cpp worker链)。锁等待/创建分别计时。
-// (#2573 r2) 清扫收窄: 只删"小体积(≤256KB)且内容含本映像名"的 per-app 条目。
-// r1 全量删除实测灾难: NV DXCache 同目录同格式(.nvph)混存两类数据 —
-// ①驱动 shader/PSO 编译缓存(16MB级大容器, 头部含映像名, 误删=每次启动
-// 特效 shader 全量重编, bf.fcc 实测 present 阻塞 2544ms/帧时序 SLOW
-// 2909ms, 特效几十秒后才显示) ②per-app 设备创建 blob(64KB/4KB 级小
-// 文件, 实测内容含 "fcc.exe" ANSI 字样)。体积+内容双重过滤: 大容器恒
-// 保留(shader 缓存), 小文件须命中映像名才删。映像名动态取本进程
+// (#2573 r2) 清扫收窄: 删"内容含本映像名"的 per-app 条目 — ①per-app 设备创建
+// blob(≤256KB, 4KB/64KB级, 实测内容含 "fcc.exe" ANSI 字样)全删; ②驱动 shader/PSO
+// 编译缓存大容器按上限保留(#2819 起, 见下)。映像名动态取本进程
 // GetModuleFileNameW basename(小写), 大小写不敏感搜索 ANSI 字节串。
 // 读失败(被驱动锁定)保守跳过。FCC_NO_NV_CACHE_SWEEP=1 逃生门不变。
+// (#2819) 大容器改"≤512MB保留/超限删": D3D11CreateDevice 在驱动内加载本应用
+// 全部容器, GB级容器使设备创建恒 1.6~2.1s(epyc实测 含4GB稀疏容器=1687~2083ms,
+// 移出=222~261ms, 48MB=236ms) — "WARP先行图后2s多才出DX图"根因。超限容器多为
+// 开发期 shader 变体/多版本堆积, 删除仅换一次性驱动侧重编(实测删后首帧出图
+// 0.4s, 特效初始化正常), 换来每次启动省1.8s。全量删除(r1)才是灾难:
+// bf.fcc 实测 present 阻塞2544ms/帧时序SLOW2909ms、特效几十秒才显示。
 // 进程内仅首次设备创建时执行一次。
 static void nvDxCacheSweepBeforeDevice() {
     static std::atomic<bool> s_swept{false};
@@ -1634,18 +1636,20 @@ static void nvDxCacheSweepBeforeDevice() {
     HANDLE h = FindFirstFileW((dir + L"\\*.nvph").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     double t0 = platformGetTime();
-    int del = 0, skip = 0, kept = 0;
-    static const DWORD kMaxSmall = 256 * 1024;   // 大容器(shader缓存)恒保留
+    static const DWORD kMaxSmall = 256 * 1024;   // ≤此值=per-app设备创建blob
+    static const ULONGLONG kMaxOwnContainer = 512ull * 1024 * 1024;  // (#2819)
+    int del = 0, skip = 0, kept = 0, pruned = 0;
+    ULONGLONG prunedBytes = 0;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { ++skip; continue; }
-        if (fd.nFileSizeHigh != 0 || fd.nFileSizeLow > kMaxSmall) {
-            ++kept;                              // shader 编译缓存容器
-            continue;
-        }
+        const ULONGLONG sz = ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        const bool big = sz > kMaxSmall;  // >256KB = 驱动 shader/PSO 容器
+        if (big && sz <= kMaxOwnContainer) { ++kept; continue; }  // 热缓存: 不读不删
         std::wstring p = dir + L"\\" + fd.cFileName;
-        // 内容须含本映像名(per-app blob), 大小写不敏感
-        HANDLE fh = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        // 内容须含本映像名(只动本应用条目), 大小写不敏感; 大容器只读头部
+        HANDLE fh = CreateFileW(p.c_str(), GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (fh == INVALID_HANDLE_VALUE) { ++skip; continue; }
         char buf[256 * 1024];
         DWORD got = 0;
@@ -1659,17 +1663,21 @@ static void nvDxCacheSweepBeforeDevice() {
                     if (tolower((unsigned char)buf[i + k]) != imgName[k]) { hit = false; break; }
             }
         }
-        if (!hit) { ++kept; continue; }
+        if (!hit) { ++kept; continue; }                     // 他应用条目: 不动
         DWORD attr = GetFileAttributesW(p.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES &&
             (attr & FILE_ATTRIBUTE_READONLY))
             SetFileAttributesW(p.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
-        if (DeleteFileW(p.c_str())) ++del;
-        else ++skip;  // 他进程持有(在用) → 跳过
+        if (DeleteFileW(p.c_str())) {
+            if (big) { ++pruned; prunedBytes += sz; }
+            else ++del;
+        } else ++skip;  // 他进程持有(在用) → 跳过
     } while (FindNextFileW(h, &fd));
     FindClose(h);
-    dbgPrint("[DX11] 启动清扫DXCache(per-app小条目): deleted=%d skipped=%d "
-             "kept(大容器/无映像名)=%d %.1fms\n", del, skip, kept,
+    dbgPrint("[DX11] 启动清扫DXCache: per-app blob删=%d 超%dMB容器删=%d(%.1fMB) "
+             "skip=%d kept=%d %.1fms\n", del,
+             (int)(kMaxOwnContainer / (1024 * 1024)), pruned,
+             (double)prunedBytes / (1024.0 * 1024.0), skip, kept,
              (platformGetTime() - t0) * 1000.0);
 }
 
@@ -1799,12 +1807,13 @@ static void createDeviceWorker() {
     g_fccDevCreateMs = devMs;         // (#2345) logger就绪前由此路径创建
     g_fccDevLockWaitMs = lockWaitMs;
     dbgPrint("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
-    // #2345: 慢创建诊断 — 主线程首行同步路径正常421ms级(无争用); >800ms
-    // 即驱动级GPU争用(他进程满载渲染/AI推理, 历史实测1.4~9.1s, #9640/#2233
-    // 五轮记录), 非代码回归。提示行供一眼定位"启动2秒"类反馈的根因。
+    // #2345: 慢创建诊断 — >800ms 两类归因(#2819实测分离):
+    // ①本应用 DXCache 容器超限(启动清扫已删>512MB者, 见"启动清扫DXCache"行,
+    //   驱动在 CreateDevice 内加载容器 → GB级=1.7~2s);
+    // ②他进程满载占用驱动(AI推理/另一fcc, 历史实测1.4~9.1s, #9640/#2233)。
     if (devMs > 800.0) {
-      dbgPrint("[DX11] ⚠ 设备创建慢(%.0fms) = GPU争用: 其他进程(另一fcc/AI负载)"
-               "满载占用驱动所致, 非代码回归; 争用消失后同代码实测0.6s级\n", devMs);
+      dbgPrint("[DX11] ⚠ 设备创建慢(%.0fms): 查上条清扫行 — 本应用DXCache容器"
+               "过大(未被删=他进程持有或已≤512MB)或他进程GPU争用\n", devMs);
     }
     if (SUCCEEDED(hr)) {
         dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
