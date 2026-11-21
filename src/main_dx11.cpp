@@ -1785,7 +1785,7 @@ static int mainImpl(int argc, char** argv) {
                 int sw, sh;                    // (#2560) 与主链fbW/fbH同源(物理分辨率)
                 bootPrimaryPhysSize(&sw, &sh);
                 warpboot::prepareAsyncKick(warpImg, sw, sh, sw, sh);
-            } else if (!warmPath && !vmMachine && !selfinst::isInstallerMode()) {
+            } else if (argc == 1 && !vmMachine && !selfinst::isInstallerMode()) {
                 // (#2560任务2) 无参双击启动出厂图 WARP 先行 — 显示内容=
                 // embedded://fcc.jpg(出厂特效图), 原路径无先行: 出图=主设备
                 // 创建(驱动级数百ms, UHD620 弱机更久)+首帧渲染, 远超 0.5s。
@@ -1794,10 +1794,12 @@ static int mainImpl(int argc, char** argv) {
                 // 同款先行(CPU合成~50ms)。fpk::init 幂等(1788 再调直接跳过);
                 // 安装器已写 fpk_index → 有缓存快速路径, 无缓存极端场景的
                 // ≤3s 扫描等待在此提前发生(总时线不变, 先行更早 kick)。
-                // 无文件参数判据用 warmPath(#2819: AppX注入的 -ServerName 参数
-                // 已被剥离出 argc 但仍在 utf8Args, argc==1 会误判)。
-                // 排除: 安装程序版自身(安装向导)/VM/分享程序(isInstallerMode
-                // 分享程序恒 true)。
+                // 判据维持 argc==1: AppX(MSIX)注入的 -ServerName 参数已在
+                // mainImpl 开头从 argv/argc 剥离(#2523), 不会误判; 而 utf8Args
+                // 含未剥离的全部 token(如 "--exit-sec 4" 的值 "4"), 用它判
+                // "无文件参数"会把带参数启动误当无参启动(#2819实测)。
+                // 排除: 安装程序版自身(argc==1=安装向导, 2779)/VM/分享程序
+                // (isInstallerMode 分享程序恒 true)。
                 fpk::init();
                 std::string fp = fpk::factoryImagePath();
                 std::error_code fpEc;
