@@ -296,30 +296,40 @@ void renderAboutWishSection() {
                 ImGui::SameLine();
                 starCount(n->own);   // 矢量星+该愿望拥有星数（emoji 字形缺失故手绘）
                 ImGui::SameLine();
-                {   // 进展（讨论中/评估中/已否定/开发中+百分比；有 PR 链接可点击）
-                    const char* st = n->status == 1 ? _("wish.st_eval")
-                                   : n->status == 2 ? _("wish.st_reject")
-                                   : n->status == 3 ? _("wish.st_dev")
-                                   : _("wish.st_talk");
-                    std::string stLine = st;
-                    if (n->status == 3 && n->progress >= 0)
-                        stLine += " " + std::to_string(n->progress) + "%";
-                    if (!n->prUrl.empty()) {   // 关联 PR：强调色+手型+点击打开
-                        ImGui::TextColored(getAccentColor(), "%s", stLine.c_str());
-                        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-                            std::wstring url(n->prUrl.size() + 1, L'\0');
-                            int wl = MultiByteToWideChar(CP_UTF8, 0, n->prUrl.c_str(),
-                                                         (int)n->prUrl.size(), url.data(),
-                                                         (int)url.size());
-                            if (wl > 0) {
-                                url.resize((size_t)wl);
-                                ShellExecuteW(nullptr, L"open", url.c_str(),
-                                              nullptr, nullptr, SW_SHOWNORMAL);
+                {   // 进展：多PR序号链接（进度高在前；hover简述；点击打开）；无PR显示状态词
+                    const auto stText = [](int st) {
+                        return st == 1 ? _("wish.st_eval") : st == 2 ? _("wish.st_reject")
+                             : st == 3 ? _("wish.st_dev") : _("wish.st_talk");
+                    };
+                    if (n->prs.empty()) {
+                        std::string stLine = stText(n->status);
+                        if (n->status == 3 && n->progress >= 0)
+                            stLine += " " + std::to_string(n->progress) + "%";
+                        ImGui::TextDisabled("%s", stLine.c_str());
+                    } else {
+                        ImGui::TextDisabled("%s", _("wish.progress_label"));
+                        for (const auto& p : n->prs) {
+                            ImGui::SameLine();
+                            ImGui::TextColored(getAccentColor(), "%d", p.num);
+                            if (ImGui::IsItemHovered()) {
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                                std::string tip = stText(p.st);
+                                if (p.st == 3 && p.pg >= 0)
+                                    tip += " " + std::to_string(p.pg) + "%";
+                                ImGui::SetTooltip("%s", tip.c_str());
+                            }
+                            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                                std::wstring url(p.url.size() + 1, L'\0');
+                                int wl = MultiByteToWideChar(CP_UTF8, 0, p.url.c_str(),
+                                                             (int)p.url.size(), url.data(),
+                                                             (int)url.size());
+                                if (wl > 0) {
+                                    url.resize((size_t)wl);
+                                    ShellExecuteW(nullptr, L"open", url.c_str(),
+                                                  nullptr, nullptr, SW_SHOWNORMAL);
+                                }
                             }
                         }
-                    } else {
-                        ImGui::TextDisabled("%s", stLine.c_str());
                     }
                 }
 

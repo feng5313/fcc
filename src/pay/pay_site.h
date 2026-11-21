@@ -109,6 +109,14 @@ enum WishResult {
     WishQueued = 9,     // 大模型不可用 → 服务端暂存待审（恢复后自动审核发布/返还）
 };
 
+// WishPr — 关联 PR（一条愿望可多个，13:25 风主令；进度高在前）
+struct WishPr {
+    int num = 0;         // PR 号（UI 序号链接）
+    int st = 0;          // 进展：0讨论中 1评估中 2已否定 3开发中
+    int pg = -1;         // 进度%（-1=无）
+    std::string url;     // PR 链接
+};
+
 struct WishNode {
     int64_t id = 0;
     int64_t parent = 0;      // 0 = 根分支
@@ -116,9 +124,10 @@ struct WishNode {
     int branch = 0;          // 分支内愿望星总数（含后代，服务端维护）
     std::string text;        // UTF-8，≤2048 字节（服务端截断复查）
     std::string en;          // 大模型英文翻译（审查同请求产出；空或==text 不对照显示）
-    int status = 0;          // 进展：0讨论中 1评估中 2已否定 3开发中（PR 关联）
+    int status = 0;          // 进展：0讨论中 1评估中 2已否定 3开发中（多PR取进度最高者）
     int progress = -1;       // 开发进度%（-1=无，不显示）
-    std::string prUrl;       // 关联 PR 链接（空=不可点击）
+    std::string prUrl;       // 多PR编码串 "num,st,pg,url|..."（服务端聚合；prs 为解析态）
+    std::vector<WishPr> prs; // 关联 PR 列表（进度降序；运行期由 prUrl 解析，不持久化）
     int64_t at = 0;          // 服务器更新时间（unix 秒）
     bool inWindow = false;   // 属于已拉取的排名窗口（UI 只渲染这些根分支）
 };

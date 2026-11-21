@@ -1468,6 +1468,7 @@
     "wish.st_eval": "En evaluación",
     "wish.st_reject": "Rechazado",
     "wish.st_dev": "En desarrollo",
+    "wish.progress_label": "Progreso",
     "wish.queued": "Servicio de revisión no disponible; deseo en cola, se revisará automáticamente",
     "wish.new": "Nuevo deseo",
     "wish.child_new": "Rama de deseo",

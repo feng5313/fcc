@@ -1467,6 +1467,7 @@
     "wish.st_eval": "In Bewertung",
     "wish.st_reject": "Abgelehnt",
     "wish.st_dev": "In Entwicklung",
+    "wish.progress_label": "Fortschritt",
     "wish.queued": "Prüfdienst nicht verfügbar; Wunsch eingereiht und wird automatisch geprüft",
     "wish.new": "Neuer Wunsch",
     "wish.child_new": "Zweigwunsch",

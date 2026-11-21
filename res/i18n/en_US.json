@@ -1473,6 +1473,7 @@
     "wish.st_eval": "Evaluating",
     "wish.st_reject": "Rejected",
     "wish.st_dev": "In development",
+    "wish.progress_label": "Progress",
     "wish.queued": "Review service unavailable; wish queued and will be reviewed automatically",
     "wish.new": "New wish",
     "wish.child_new": "Branch wish",

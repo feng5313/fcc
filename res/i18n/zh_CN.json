@@ -312,6 +312,7 @@
     "wish.st_eval": "评估中",
     "wish.st_reject": "已否定",
     "wish.st_dev": "开发中",
+    "wish.progress_label": "进展",
     "wish.queued": "审核服务暂不可用，愿望已暂存，恢复后自动审核发布",
     "wish.new": "新愿望",
     "wish.child_new": "分支愿望",
