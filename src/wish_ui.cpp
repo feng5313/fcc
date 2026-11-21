@@ -140,13 +140,17 @@ void starCount(int n, int sup, int neg) {
 
 // actionLink — 行内动作超链接（#13840 风主令：取代按钮形式，行高即字高，英文对照行得以
 // 紧跟中文行 1px）。hover：手型+下划线+提示；disabled 灰显不响应、无提示（同旧禁用按钮）。
-bool actionLink(const char* label, const ImVec4& col, bool enabled, const char* tip) {
+// hot（可选）：回报本帧是否被 hover（#13876：行非按钮区点击切换折叠须排除链接区）。
+bool actionLink(const char* label, const ImVec4& col, bool enabled, const char* tip,
+                bool* hot = nullptr) {
     if (!enabled) {
         ImGui::TextDisabled("%s", label);
+        if (hot && ImGui::IsItemHovered()) *hot = true;
         return false;
     }
     ImGui::TextColored(col, "%s", label);
     if (ImGui::IsItemHovered()) {
+        if (hot) *hot = true;
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddLine(ImVec2(mn.x, mx.y - dpi(1.0f)), mx,
@@ -323,11 +327,13 @@ void renderAboutWishSection() {
                 dl->ChannelsSplit(2);
                 dl->ChannelsSetCurrent(1);
                 ImGui::BeginGroup();
+                bool rowItemHot = false;   // 本行交互项(折叠钮/标题/链接)是否被hover（#13876）
                 if (hasKids) {   // 行首折叠/展开矢量图标（▸折叠 / ▾展开；默认全展开）
                     ImGui::PushID((int)(n->id ^ 0x5D17B));
                     const float ts = fs * 0.5f;
                     if (ImGui::InvisibleButton("tog", ImVec2(ts + dpi(4.0f), fs)))
                         g_collapsed[n->id] = !g_collapsed[n->id];
+                    if (ImGui::IsItemHovered()) rowItemHot = true;
                     ImDrawList* dlB = ImGui::GetWindowDrawList();
                     const ImVec2 a(ImGui::GetItemRectMin().x + dpi(2.0f),
                                    ImGui::GetItemRectMin().y + (fs - ts) * 0.5f);
@@ -346,7 +352,10 @@ void renderAboutWishSection() {
                 ImGui::SameLine();
                 if (hasTitle) {   // 长愿望标题：点击行内展开/收起完整文本（#13853 风主令）
                     ImGui::TextColored(getAccentColor(), "%s", disp);
-                    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        rowItemHot = true;
+                    }
                     if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                         g_detailId = (g_detailId == n->id) ? -1 : n->id;
                         g_detailOpenFrame = ImGui::GetFrameCount();
@@ -400,15 +409,15 @@ void renderAboutWishSection() {
                                         ImVec2(ImGui::GetStyle().ItemSpacing.x, dpi(1.0f)));
                 ImGui::SameLine();
                 if (actionLink(_("wish.support"), kSupGreen, !w.busy && w.stars != 0,
-                               _("wish.tip_cost")))
+                               _("wish.tip_cost"), &rowItemHot))
                     pay::site::wishPerformAsync(pay::site::WishSupport, n->id, "");
                 ImGui::SameLine();
                 if (actionLink(_("wish.negate"), kNegRed, !w.busy && w.stars != 0,
-                               _("wish.tip_cost")))
+                               _("wish.tip_cost"), &rowItemHot))
                     pay::site::wishPerformAsync(pay::site::WishNegate, n->id, "");
                 ImGui::SameLine();
                 if (actionLink(_("wish.child_new"), getAccentColor(), !w.busy && w.stars != 0,
-                               _("wish.tip_new_child"))) {
+                               _("wish.tip_new_child"), &rowItemHot)) {
                     g_comp.parentId = n->id;
                     g_comp.buf.clear();
                     g_comp.truncNotice = false;
@@ -436,6 +445,12 @@ void renderAboutWishSection() {
                     dl->AddLine(ImVec2(ctx.vlineX, midY), ImVec2(org.x - dpi(4.0f), midY), ln, dpi(1.2f));
                 }
                 dl->ChannelsMerge();
+
+                // 点击整行底色区域非按钮区 → 切换折叠/展开（#13876 风主令；同▸/▾图标单级切换）
+                if (hasKids && !rowItemHot &&
+                    ImGui::IsMouseHoveringRect(org, ImVec2(org.x + avail, rowBottom)) &&
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+                    g_collapsed[n->id] = !g_collapsed[n->id];
 
                 // 右键菜单：整行底色区域任意位置右键均可弹出（#13872 风主令；菜单项沿12:15令）
                 if (ImGui::IsMouseHoveringRect(org, ImVec2(org.x + avail, rowBottom)) &&
