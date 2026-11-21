@@ -55,7 +55,9 @@ cbuffer CB : register(b0) {
     float4 r12;  // #2589 x=实时连续演化相位 morphLive (不随快照冻结, 逐帧积分)
                  // #2663 y=brushOn (云层轨迹交互开关: |滑条|>0 且天空激活)
                  // #2663 z=brushK=|滑条| 0-1 (二十二轮: 竖窗厚度∝滑条)
+    float4 r13;  // #13762 trail场世界xz AABB (xmin,xmax,zmin,zmax) — brush域剔除
 };
+#define trailAabb r13
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
 #define cosSin        r1.xy
@@ -175,7 +177,12 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     // **等效覆盖率抬升**; 噪声团簇/detail 侵蚀/hf 受光梯度/银边/雾化全走天然云链
     float bandMask = 0.0;
     float trHole = 0.0;
-    if (brushOn > 0.5) {
+    // (#13762) 域剔除: AABB 外 trail 场恒 0 → bandMask/trHole 必 0, rho 不被
+    // 消费 — 跳过 2×采样与管几何 ALU 与域内路径数学等价 (AABB ⊇ 场非零域,
+    // stamp 时按 6×lM+512m 保守扩展)
+    if (brushOn > 0.5 &&
+        p.x > trailAabb.x && p.x < trailAabb.y &&
+        p.z > trailAabb.z && p.z < trailAabb.w) {
         float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
@@ -190,6 +197,12 @@ float cloudShape(float3 p, float lod, float dy, out float band,
         // 圆截面: 水平归一距离取自场核径向衰减 (核心=0 → 壁=1), 与竖向取 max
         rho = sqrt(rhoV * rhoV + (1.0 - min(1.0, tr.r)) * (1.0 - min(1.0, tr.r)));
         bandMask = min(1.0, tr.r * 2.0) * (1.0 - smoothstep(0.45, 1.0, rho));
+        // (#13769风主令: 生成云块状不可接受) trail场40m/texel的覆盖格子
+        // 在带体上呈现块状拼接 — 3D噪声(基础形状同纹理不同频)调制打散:
+        // 均值≈0.98 (0.7~1.25, 高值侧截断), 格子边界→絮状过渡; 噪声冻结
+        // 于结构域q(风移一致) → 与带体同步演化不闪烁
+        float bmN = cloudNoiseT.SampleLevel(sampCN, nq * 2.9 + 31.0, lod).b;
+        bandMask *= saturate(0.7 + 0.55 * bmN);
         // 带体空洞只削比空洞**更旧**的带体材质 (rad.b=空洞年龄 / tr.b=生成年龄,
         // 同一年龄序语义 #13326; 空洞之后重划的新笔迹不被残留 G 逐帧吃掉)
         bandMask *= 1.0 - trR.g * saturate(tr.b - trR.b);

@@ -118,8 +118,12 @@ struct CBClouds {                 // 192B
     float morphLive, brushOn, brushK, pad12;       // r12 (#2589 detail域实时演化相位:
                                        // #2663 brushK=|滑条| 0-1 (二十二轮:
                                        // march 竖窗厚度与滑条成正比, 3D注入时=1)
-                                                  // 不冻结, 逐帧连续; #2663 y=云层
-                                                  // 轨迹交互开关: |滑条|>0或排空窗)
+                                                   // 不冻结, 逐帧连续; #2663 y=云层
+                                                   // 轨迹交互开关: |滑条|>0或排空窗)
+    float trailAabb[4];                          // r13 (#13762) trail场世界xz AABB
+                                                  // (xmin,xmax,zmin,zmax) — march brush
+                                                  // 分支域剔除: 域外场恒0, 跳过2×采样
+                                                  // 与管几何ALU (数学等价)
 };
 struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行星; #2191:
                  // +deform; #10323: +live闪电振幅/闪点图片UV — 与 ps_sky.hlsl 严格一致)
@@ -1391,6 +1395,22 @@ static double s_trailLastStampT = -1e9;
 // #13708-1 无云空闲判据用: 场内容能量镜像 (stamp 注入 + τ 衰减, CPU 计数
 // 免 GPU 回读) — 能量>ε = 场有可见内容; τ=8s 场衰减同源, 3τ 后残值≈5%
 static float s_trailEnergy = 0.0f;
+// (#13762) trail 场世界 xz AABB (brush 域剔除): stamp 时扩展, 排空重置。
+// AABB ⊇ 场非零域是等价性前提 — 外扩 6×lM+512m 覆盖 τgen 膨胀/G 通道
+// 空洞幅/沉积半径下限 (kTrailSeedR) 的全部扩域; 域外剔除纯赚。
+static float s_trailAabbMin[2] = {1e30f, 1e30f};
+static float s_trailAabbMax[2] = {-1e30f, -1e30f};
+static inline void trailAabbReset() {
+    s_trailAabbMin[0] = s_trailAabbMin[1] = 1e30f;
+    s_trailAabbMax[0] = s_trailAabbMax[1] = -1e30f;
+}
+static inline void trailAabbExtend(float x, float z, float r) {
+    const float m = 6.0f * r + 512.0f;
+    s_trailAabbMin[0] = (std::min)(s_trailAabbMin[0], x - m);
+    s_trailAabbMax[0] = (std::max)(s_trailAabbMax[0], x + m);
+    s_trailAabbMin[1] = (std::min)(s_trailAabbMin[1], z - m);
+    s_trailAabbMax[1] = (std::max)(s_trailAabbMax[1], z + m);
+}
 static float s_trailBrushK = 1.0f;         // #2663二十二轮 |滑条| 0-1 (march 竖窗缩放)
 // 鼠标轨迹段状态 (图片 UV 域; 段稠密化沿轨迹插值 stamp)
 static bool s_mTrailValid = false;
@@ -1688,6 +1708,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     const bool draining = now - s_trailLastActiveT < kTrailDrainS;
     s_trailOn = want || (draining && s_trail[0].tex != nullptr);
     if (!s_trailOn) s_trailEnergy = 0.0f;   // 排空窗结束=场已归零 (防冻结)
+    if (!s_trailOn) trailAabbReset();       // (#13762) 场归零同步重置 AABB
     if (!s_trailOn || !s_psTrail || !s_psTrailRad || !ensureTrailRT()) return;
     double dt = (s_trailLastT > 0.0) ? now - s_trailLastT : 0.016;
     if (dt <= 0.0 || dt > 0.25) dt = 0.016;
@@ -1751,6 +1772,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                     return;
                 float scale = (tt > 0.0f) ? fv * tt / dhPx : 1.0f;   // 该处 px→世界米
                 float lM = std::max(rPx * scale, kTrailSeedR);       // 细滑条下限=种子线
+                // (#13762) 域剔除 AABB 扩展: 覆盖层底/层中两种 stamp 基准
+                trailAabbExtend(x, z, lM);
+                trailAabbExtend(midX, midZ, lM);
                 // 主场: 生成=层中(+1) / 驱散=层底(×2 单划饱和=完全穿透云层)
                 cbT.splats[nMouse][0] = sgn > 0.0f ? midX : x;
                 cbT.splats[nMouse][1] = sgn > 0.0f ? midZ : z;
@@ -3176,6 +3200,18 @@ void frame() {
                                                       : nullptr;
                 cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互 (含排空窗)
                 cb.brushK = s_trailBrushK;  // 二十二轮: (保留诊断, march 半径已读 t9)
+                // (#13762) 域剔除 AABB: 有效域外 trail 场恒 0 → march brush 分支
+                // 可整段跳过 (数学等价)。AABB 空 (能量残窗但从未 stamp) = 填
+                // 全域 (保护性, 不剔除)。
+                if (trailSrv && s_trailAabbMin[0] <= s_trailAabbMax[0]) {
+                    cb.trailAabb[0] = s_trailAabbMin[0];
+                    cb.trailAabb[1] = s_trailAabbMax[0];
+                    cb.trailAabb[2] = s_trailAabbMin[1];
+                    cb.trailAabb[3] = s_trailAabbMax[1];
+                } else {
+                    cb.trailAabb[0] = cb.trailAabb[2] = -40960.0f;
+                    cb.trailAabb[1] = cb.trailAabb[3] = 40960.0f;
+                }
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
                 ID3D11ShaderResourceView* srvs[10] = { nullptr, wsrv, nullptr, nullptr,
                                                        nullptr, nullptr, nullptr,
