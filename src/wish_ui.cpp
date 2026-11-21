@@ -62,6 +62,12 @@ struct TreeCtx {
 
 std::map<int64_t, bool> g_collapsed;   // 愿望折叠态（默认全展开；进程会话内保持）
 
+// 行内详情（#13853 风主令：长愿望点击在行下方展开完整文本，点击框外收起）：
+// 当前展开的愿望 id、详情框屏幕矩形（点击外部判定）、展开当帧（防点开即被自身点击关闭）
+int64_t g_detailId = -1;
+ImVec2 g_detailRectMin(0, 0), g_detailRectMax(0, 0);
+int g_detailOpenFrame = -1;
+
 // expandSubtree — 递归展开整个子树（右键菜单"展开"）
 void expandSubtree(const std::map<int64_t, std::vector<const pay::site::WishNode*>>& kids,
                    int64_t id) {
@@ -299,21 +305,12 @@ void renderAboutWishSection() {
                 }
                 ImGui::TextDisabled("%lld", seq);   // 行首愿望序号（风主指示：如"1 希望永久免费"）
                 ImGui::SameLine();
-                if (hasTitle) {   // 长愿望标题：可点击展开详情浮层（点击外部失焦自动关闭 #2810）
+                if (hasTitle) {   // 长愿望标题：点击行内展开/收起完整文本（#13853 风主令）
                     ImGui::TextColored(getAccentColor(), "%s", disp);
                     if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
-                        ImGui::OpenPopup("wdet");
-                    ImGui::SetNextWindowSize(ImVec2(std::min(avail,
-                        ImGui::CalcTextSize(n->text.c_str()).x +
-                        ImGui::GetStyle().WindowPadding.x * 2.0f), 0.0f), ImGuiCond_Always);
-                    if (ImGui::BeginPopup("wdet")) {
-                        ImGui::TextWrapped("%s", n->text.c_str());   // 详情：完整原文
-                        if (hasEn) {
-                            ImGui::Dummy(ImVec2(0, 3));
-                            ImGui::TextDisabled("%s", n->en.c_str()); // + 英文对照
-                        }
-                        ImGui::EndPopup();   // 点击浮层外/Esc 自动关闭（失焦关闭）
+                    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                        g_detailId = (g_detailId == n->id) ? -1 : n->id;
+                        g_detailOpenFrame = ImGui::GetFrameCount();
                     }
                 } else {
                     ImGui::TextWrapped("%s", disp);
@@ -413,7 +410,37 @@ void renderAboutWishSection() {
                 }
                 dl->ChannelsMerge();
 
-                TreeCtx child{org.x + fs * 0.35f, rowBottom};   // 父文本左侧起纵向干线
+                if (g_detailId == n->id) {   // 行内详情框：完整原文+英文对照（#13853：点击框外收起）
+                    const float pad = dpi(8.0f);
+                    ImDrawList* dlD = ImGui::GetWindowDrawList();
+                    dlD->ChannelsSplit(2);
+                    dlD->ChannelsSetCurrent(1);
+                    const ImVec2 bOrg = ImGui::GetCursorScreenPos();
+                    ImGui::Dummy(ImVec2(0, dpi(6.0f)));            // 框内上边距
+                    ImGui::Indent(pad);
+                    ImGui::PushTextWrapPos(ImGui::GetCursorPos().x +
+                                           std::max(1.0f, avail - pad * 2.0f));
+                    ImGui::TextWrapped("%s", n->text.c_str());     // 完整原文（不截断）
+                    if (hasEn) {
+                        ImGui::Dummy(ImVec2(0, 3));
+                        ImGui::TextDisabled("%s", n->en.c_str());  // + 英文对照
+                    }
+                    ImGui::PopTextWrapPos();
+                    ImGui::Unindent(pad);
+                    ImGui::Dummy(ImVec2(0, dpi(6.0f)));            // 框内下边距
+                    g_detailRectMin = bOrg;
+                    g_detailRectMax = ImVec2(bOrg.x + avail, ImGui::GetCursorScreenPos().y);
+                    dlD->ChannelsSetCurrent(0);
+                    dlD->AddRectFilled(g_detailRectMin, g_detailRectMax,
+                                       ImGui::GetColorU32(ImGuiCol_FrameBg), dpi(3.0f));
+                    dlD->AddRect(g_detailRectMin, g_detailRectMax,
+                                 ImGui::GetColorU32(ImGuiCol_Border), dpi(3.0f), dpi(1.0f));
+                    dlD->ChannelsMerge();
+                }
+
+                // 详情展开时子树干线自框底起（避免纵线穿过详情框）
+                const float trunkY = (g_detailId == n->id) ? g_detailRectMax.y : rowBottom;
+                TreeCtx child{org.x + fs * 0.35f, trunkY};   // 父文本左侧起纵向干线
                 if (hasKids && !collapsedNode) {   // 折叠时隐藏整个子树（风主12:15令）
                     if (depth + 1 >= kMaxDepth) {
                         ImGui::TextDisabled("%s", _("wish.deeper"));
@@ -427,6 +454,11 @@ void renderAboutWishSection() {
                 return bottom;   // 子树底部：兄弟行干线连续延伸
             };
         for (const auto* r : roots) renderNode(r, 0, TreeCtx{});
+        // 点击详情框外部 → 收起（#13853）；展开当帧不判（点击即展开的那次点击不算外部点击）
+        if (g_detailId != -1 && g_detailOpenFrame != ImGui::GetFrameCount() &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+            !ImGui::IsMouseHoveringRect(g_detailRectMin, g_detailRectMax))
+            g_detailId = -1;
     }
 
     // ---- 文本编辑器（新愿望/分支愿望；缓冲按 capacity 增长，超出 2048 字节才截断并提示） ----
