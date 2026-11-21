@@ -45,7 +45,6 @@ VS_OUT main(VS_IN i) {
     [unroll] for (int c = 0; c < 2; c++) {
         float4 sc = (c == 0) ? r16 : r17;
         if (sc.x == 0.0 && sc.y == 0.0) continue;   // 未初始化级联跳过
-        if (c == 1) continue;                       // 细节波: 仅 PS 法线域
         float texel0 = 1.0 / (512.0 * max(sc.x, 1e-9));
         float boxM = max(abs(xz.x), abs(xz.y));       // 环为方形域 (half 100/400/1600)
         float ringF = lerp(1.0, 4.0, smoothstep(88.0, 112.0, boxM));
@@ -56,8 +55,15 @@ VS_OUT main(VS_IN i) {
         float3 s = fftDispTex.SampleLevel(sampWLin,
             float3(xz * sc.xy, 0.0), lod).xyz;
         disp.y += s.y * sc.z;
-        disp.x += s.x * r25.x;
-        disp.z += s.z * r25.x;
+        // #2807b: c1 细节级联位移消费 (短波几何尖峰); r25.y=horizGain[1]
+        float hg = (c == 0) ? r25.x : r25.y;
+        // #2807 位移方向根修 (风主实测"波峰圆波谷窄"实锤): fcc FFT 场
+        // y=A·cos(kx-ωt), x_disp=+(kx/k)A·sin(kx-ωt) → 波峰两侧物质被拉离
+        // = 峰圆谷窄 (反向 Gerstner)。正确尖峰 = 峰物质汇聚 → 取负:
+        // x = x0 − Q·A·sin(kx0−ωt)。谱 D_x=-i(kx/k)h̃ 配 IFFT 正核 e^{+ikx}
+        // 得 +sin, 故 VS 端取负号校正。
+        disp.x -= s.x * hg;
+        disp.z -= s.z * hg;
     }
     // ── #10150 岸坡物理: 距离场驱动 (CPU EDT 连续场, 根治多层硬边界) ──
     //   水深 d = max(shoreM,0)·slope; 浅水幅度 k = d/(d+d0), d0=H/1.56
