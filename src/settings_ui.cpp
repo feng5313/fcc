@@ -6686,11 +6686,15 @@ void renderSettingsWindow() {
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 6));
 
-      // 用户协议: 展开/收起按钮 + 只读 LICENSE 全文(与第三方开源许可同构)
+      // 用户协议: 展开/收起按钮 + LICENSE 全文（#13868：完全展开无内滚动条，
+      // 外部 about_scroll 滚动；点击文本框外部收起）
       {
         static bool s_uaShown = false;
-        if (ImGui::Button(s_uaShown ? _("隐藏用户协议") : _("用户协议")))
+        static int s_uaOpenFrame = -1;
+        if (ImGui::Button(s_uaShown ? _("隐藏用户协议") : _("用户协议"))) {
           s_uaShown = !s_uaShown;
+          if (s_uaShown) s_uaOpenFrame = ImGui::GetFrameCount();
+        }
         if (s_uaShown) {
           // LICENSE: 运行期读取(安装版 <exe>/ → 开发树 <root>/),
           // 不编译进 exe(防文档漂移)
@@ -6724,24 +6728,35 @@ void renderSettingsWindow() {
             if (!got)
               s_uaText = _("用户协议文件缺失，重新安装程序可恢复");
           }
-          float uaTextH =
-              std::max(dpi(150.0f), ImGui::GetContentRegionAvail().y);
-          static std::string s_uaBuf;  // 只读展示缓冲(NUL安全)
-          s_uaBuf = s_uaText;
-          ImGui::InputTextMultiline("##licenseFull", s_uaBuf.data(),
-                                    s_uaBuf.size() + 1, ImVec2(-1, uaTextH),
-                                    ImGuiInputTextFlags_ReadOnly);
+          if (ImGui::BeginChild(
+                  "##uaFull", ImVec2(-1, 0),
+                  ImGuiChildFlags_FrameStyle | ImGuiChildFlags_AutoResizeY)) {
+            ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+            ImGui::TextUnformatted(s_uaText.c_str(),
+                                   s_uaText.c_str() + s_uaText.size());
+            ImGui::PopTextWrapPos();
+          }
+          ImGui::EndChild();
+          // 点击文本框外部 → 收起（#13868；展开当帧豁免防点开即被自身点击收起）
+          if (ImGui::GetFrameCount() != s_uaOpenFrame &&
+              ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+              !ImGui::IsItemHovered())
+            s_uaShown = false;
         }
       }
 
       ImGui::Dummy(ImVec2(0, 6));
 
-      // 第三方开源许可: 展开/收起按钮 + 只读全文(与扩展页插件API同构)
+      // 第三方开源许可: 展开/收起按钮 + 全文（#13868：完全展开无内滚动条，
+      // 外部 about_scroll 滚动；点击文本框外部收起）
       {
         static bool s_licShown = false;
+        static int s_licOpenFrame = -1;
         if (ImGui::Button(s_licShown ? _("隐藏第三方开源许可")
-                                     : _("第三方开源许可")))
+                                     : _("第三方开源许可"))) {
           s_licShown = !s_licShown;
+          if (s_licShown) s_licOpenFrame = ImGui::GetFrameCount();
+        }
         if (s_licShown) {
           // 许可清单: 运行期读取(安装版 <exe>/ → 开发树 <root>/3rd/),
           // 不编译进 exe(防文档漂移)
@@ -6776,13 +6791,20 @@ void renderSettingsWindow() {
             if (!got)
               s_licText = _("第三方开源许可文件缺失，重新安装程序可恢复");
           }
-          float licTextH =
-              std::max(dpi(150.0f), ImGui::GetContentRegionAvail().y);
-          static std::string s_licBuf;  // 只读展示缓冲(NUL安全)
-          s_licBuf = s_licText;
-          ImGui::InputTextMultiline("##thirdPartyLic", s_licBuf.data(),
-                                    s_licBuf.size() + 1, ImVec2(-1, licTextH),
-                                    ImGuiInputTextFlags_ReadOnly);
+          if (ImGui::BeginChild(
+                  "##licFull", ImVec2(-1, 0),
+                  ImGuiChildFlags_FrameStyle | ImGuiChildFlags_AutoResizeY)) {
+            ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+            ImGui::TextUnformatted(s_licText.c_str(),
+                                   s_licText.c_str() + s_licText.size());
+            ImGui::PopTextWrapPos();
+          }
+          ImGui::EndChild();
+          // 点击文本框外部 → 收起（#13868；展开当帧豁免防点开即被自身点击收起）
+          if (ImGui::GetFrameCount() != s_licOpenFrame &&
+              ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+              !ImGui::IsItemHovered())
+            s_licShown = false;
         }
       }
 
