@@ -43,9 +43,7 @@ cbuffer CBB : register(b0) {
 #endif
 #ifdef PASS_FFT
 cbuffer CBF : register(b0) {
-    float4 f0;   // x=cascadeIndex, y=mapSize, z=mode: 1=第一次(读half0行序
-                 // →写half1转置, 合并旧TRANSPOSE), 2=第二次(读half1行序
-                 // →写half0行序); 0=旧链兼容(读half0→写half1, 已不使用)
+    float4 f0;   // x=cascadeIndex, y=mapSize
 };
 #endif
 #ifdef PASS_TRANSPOSE
@@ -292,15 +290,10 @@ void main(uint3 gid : SV_DispatchThreadID) {
     // 早退守卫: barrier 前的可变控制流 X4026 非法 (编译器无法证明不变)
     uint cascade = (uint)f0.x;
     uint col = gid.x, row = gid.y, spec = gid.z;
-    // (#13802②) mode: 1=第一次FFT读half0行序写half1转置(合并TRANSPOSE);
-    // 2=第二次读half1(转置后的行=原列)写half0行序。总转置次数=
-    // MODULATE预转置(1)+本pass(1)=偶次=输出图频率映射与旧链恒等。
-    uint halfR = ((uint)f0.z == 2u) ? 1u : 0u;
-    uint halfW = 1u - halfR;
     const uint numStages = (uint)firstbithigh((uint)MAP_SIZE);   // log2
     const uint NN = (uint)MAP_SIZE * (uint)MAP_SIZE;
     uint base = cascade * NN * 8u;
-    rowShared[col] = fftBuf[base + halfR * NN * 4u + spec * NN + row * (uint)MAP_SIZE + col];
+    rowShared[col] = fftBuf[base + 0 + spec * NN + row * (uint)MAP_SIZE + col];
     for (uint stage = 0u; stage < numStages; ++stage) {
         GroupMemoryBarrierWithGroupSync();
         uint rIdx = stage & 1;                    // ping-pong 读半
@@ -313,11 +306,7 @@ void main(uint3 gid : SV_DispatchThreadID) {
         rowShared[wIdx * (uint)MAP_SIZE + col] = upper + cmul(lower, tw);
     }
     GroupMemoryBarrierWithGroupSync();
-    // 第一次(mode1): 输出转置写 — 元素(row,col)写到位置[col][row]
-    // (列主序 scatter), 数学=行FFT+矩阵转置合并
-    uint wx = ((uint)f0.z == 1u) ? row : col;
-    uint wy = ((uint)f0.z == 1u) ? col : row;
-    fftBuf[base + halfW * NN * 4u + spec * NN + wy * (uint)MAP_SIZE + wx] =
+    fftBuf[base + NN * 4u + spec * NN + row * (uint)MAP_SIZE + col] =      // half 1 out
         rowShared[(numStages & 1) * (uint)MAP_SIZE + col];
 }
 
@@ -361,8 +350,7 @@ void main(uint3 gid : SV_DispatchThreadID) {
     int3 id = int3(gid.xy, (int)cascade);
     // ifftshift: ×(-1)^(x+y)
     float signShift = ((gid.x ^ gid.y) & 1u) ? -1.0 : 1.0;
-    // (#13802②) 第二次FFT(转置合并链)写half0 — UNPACK改读half0
-    uint base = cascade * N * N * 8u;                    // half 0
+    uint base = cascade * N * N * 8u + N * N * 4u;       // half 1
     tile4[lid.z * 2 + 0][lid.y][lid.x] = fftBuf[base + (lid.z * 2 + 0) * N * N + gid.y * N + gid.x];
     tile4[lid.z * 2 + 1][lid.y][lid.x] = fftBuf[base + (lid.z * 2 + 1) * N * N + gid.y * N + gid.x];
     GroupMemoryBarrierWithGroupSync();

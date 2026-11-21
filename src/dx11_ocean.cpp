@@ -886,11 +886,13 @@ void frame() {
     const weather::State& st = weather::state();
 
     // ── #2100 FFT 波场更新 (compute 管线: 谱→调制→IFFT→拆包, 每帧1级联) ──
-    // (#13802风主令) 恢复每帧 FFT 推进 — #2727 的 1/3 帧率推进是未申报的
-    // 画质权衡 (低帧率机波浪更新率÷3=风主观测 4fps 雪崩根因), 已删。
-    // 成本 (ocfft 每帧 ~0.3-0.8ms) 由 #13802②谱→调制→IFFT 链数学等价
-    // 优化 + ③ mesh 密度奈奎斯特自适应补偿。
-    dx11oceanfft::frameUpdate(true);
+    // (#2727帧率) 1/3帧率推进: 波浪时间轴按真实dt累计(跳帧dt=3帧间隔, 波形
+    // 演化轨迹连续不跳变), FFT compute(海洋链GPU实测最大单项)摊薄2/3;
+    // 330fps时波场更新110Hz, 波速~1.8m/s×9ms≈1.6cm位移/更新 肉眼不可分辨。
+    // SRV保留上帧, 海面PS照常全速渲染。
+    static unsigned s_fftTick = 0;
+    bool fftAdvance = (++s_fftTick % 3u) == 0u;
+    dx11oceanfft::frameUpdate(fftAdvance);
     gpuprof::mark("ocfft");   // #2281 细分: FFT级联compute
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
     auto fftNorm = (ID3D11ShaderResourceView*)dx11oceanfft::normalSrv();
@@ -926,21 +928,14 @@ void frame() {
     // (choppy滑条作用于物理场) — #2201v5"波高与陡度解耦"意图的正解。
     // 旧链 dispScale 同乘 xz → 大波高(6.2m→5.3×) QkA 超物理 → knee/gMax
     // 饱和 (91.7% 范数钉死) → 果冻晃动 (w3 风主实锤), 全钳制栈已删。
-    // (#13805风主令: choppy 滑条无效根修) 旧封顶 2.06/(0.55+wl/34) 是
-    // 果冻时代的谱幅锚定 — y/xz 解耦后水平位移过量=Jacobian 折叠=尖峰
-    // (想要的视觉特征, 非果冻), 旧 cap 在默认风 wl36 时=1.28, 把滑条
-    // ≥0.96 全部钳平 = "怎么调都圆滑"实锤。新映射: 0→0(纯正弦)/1→1.34
-    // (≈参考 GodotOceanWaves 位移幅度)/2→2.8(强尖峰) 全区间单调有效;
-    // 防撕裂 (大波高+高增益=位移场自交叠) 用物理准则 cap=λp/(0.9·Hs):
-    // 折叠条件 gain·Hs/λp>1 — 微浪 (Hs0.16/λ8) cap≈55 随便尖, Hs6/λ8
-    // cap≈1.48 防极端撕裂, Hs6/λ40 cap≈7.4 长浪满增益。
+    // 封顶 2.06/factor: 风联动谱幅值锚定 (w25→1.60 实测 fold 0.03%,
+    // w40→1.19); 低风 factor<1.28 不封 (小波 QkA 天然安全)。
     {
         float gch = ((p.waveChoppy < 1.0f)
-                         ? p.waveChoppy * 1.34f
-                         : 1.34f + ((std::min)(p.waveChoppy, 2.0f) - 1.0f) * 1.46f);
-        const float peakLen = (std::max)(p.waveLength, 4.0f);
-        const float hs = (std::max)(p.waveHeight, 0.01f);
-        float gCap = (std::min)(3.6f, peakLen / (0.9f * hs));
+                         ? 0.4f + (std::max)(p.waveChoppy, 0.0f) * 2.0f
+                         : 2.4f + ((std::min)(p.waveChoppy, 2.0f) - 1.0f) * 0.8f)
+                    * 0.669f;
+        float gCap = 2.06f / (std::max)(0.55f + (std::min)(wl, 40.0f) / 34.0f, 1.0f);
         cb.horizGain[0] = (std::min)(gch, gCap);
         cb.horizGain[1] = cb.horizGain[0] * 0.35f;   // 细节级联比例
         cb.hgPad[0] = dx11oceangrid::meshInfo().cell[0];   // r25.z: ring0 cell (VS位移LOD)
