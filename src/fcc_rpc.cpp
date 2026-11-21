@@ -2116,6 +2116,29 @@ static bool rpcPerf(const char* op, const nlohmann::json& args,
         out["stats"] = std::move(stats);
         return true;
     }
+    if (!strcmp(op, "d3dtrace")) {
+        // (#2808) FCC_D3DTRACE采样环形缓冲导出(rpc线程做IO, 渲染线程
+        // 只抓RVA — dbghelp死锁#13782教训)。导出后用 fcc.map 离线符号化。
+        wchar_t dir[MAX_PATH];
+        if (!GetTempPathW(MAX_PATH, dir)) {
+            out["error"] = "GetTempPathW failed";
+            return true;
+        }
+        std::wstring p(dir);
+        p += L"fcc_d3dtrace.log";
+        int n = dx11TraceDump(p.c_str());
+        if (n < 0) {
+            out["error"] = "dump failed (file open)";
+            return true;
+        }
+        char path8[MAX_PATH * 2] = {};
+        WideCharToMultiByte(CP_UTF8, 0, p.c_str(), -1, path8, sizeof path8,
+                            nullptr, nullptr);
+        out["ok"] = true;
+        out["count"] = n;
+        out["path"] = path8;
+        return true;
+    }
     (void)args;
     if (!strcmp(op, "stats")) {
         PerfRpcSnapshot p;

@@ -269,6 +269,13 @@ void dx11ShaderCreateGateStats(int* gatedCreates, double* sleepMs,
 /// (弱 iGPU 上 D3D 对象=内核句柄+VA, 泄漏至 128TB VA 耗尽崩溃)。
 void dx11DeviceCreateAudit(uint64_t out[13]);
 
+/// (#2808) FCC_D3DTRACE 采样环形缓冲导出(仅非渲染线程调用; rpc线程IO):
+/// 写文本到 path(格式: fcc.exe+0xRVA, 兼容 temp/parse_map.py 离线符号化)。
+/// 返回写出条数, -1=文件打不开。采样本身在 dx11_context.cpp 内经
+/// dx11TraceOn(env FCC_D3DTRACE=t/s) 门控, 渲染线程只抓RVA入环形
+/// (零符号化/零IO — dbghelp死锁事故#13782教训)。
+int dx11TraceDump(const wchar_t* path);
+
 /// (#2220v3.1) 设备渲染探针: "设备能建"≠"渲染能完成"(VM 假适配器
 /// CreateDevice S_OK 但 GPU 命令永不完成)。tiny RT Clear+staging 拷回+
 /// Query 事件 3s 有界轮询+像素校验; 任一环超时/失败 → false(设备不可用)。

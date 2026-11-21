@@ -28,6 +28,9 @@ struct SceneModelData {
                                  //        蒙皮=bind pose局部)
     std::vector<float> skin8;    // 8N: bidx0..3, w0..3(蒙皮; 静态=slot0 w=1)
     gpuscene::BuildDesc desc;    // verts8/skin8指针 + 材质/子网格/贴图mip链
+    // (#2808) 内容指纹(buildData算一次; commit幂等短路用 — 上游重试环
+    // 每0.5s重放m2p时同内容跳过SceneGpu全量重建, 消除tex2d/srv churn)
+    uint64_t contentHash = 0;
     // 每变体: 子网格索引表(desc.submeshes序=drawOrder序: 不透明在前,
     // 透明在后按z远→近) + 静态归一化参数(蒙皮变体=1/0, 骨根已含归一化)
     struct Variant {
@@ -44,6 +47,7 @@ struct SceneModelAsset {
     std::unique_ptr<gpuscene::SceneGpu> gpu;   // 主设备实例
     std::vector<SceneModelData::Variant> variants;
     bool skeletal = false;
+    uint64_t contentHash = 0;   // (#2808) 建资产时的内容指纹(重复提交比对)
 };
 
 // CPU构建(RPC线程安全): variantMeshes[i]=变体i的mesh索引清单(可为空组);

@@ -29,6 +29,21 @@ std::map<int, std::unique_ptr<SceneModelAsset>>& store() {
     return s;
 }
 
+// (#2808) 内容指纹FNV-1a 64 — commit幂等短路比对(同内容跳过SceneGpu
+// 全量重建)。覆盖: 顶点/蒙皮流、子网格、材质、贴图像素+mip链、变体参数。
+struct Hasher {
+    uint64_t h = 1469598103934665603ull;
+    void mix(const void* p, size_t bytes) {
+        const uint8_t* b = (const uint8_t*)p;
+        for (size_t i = 0; i < bytes; i++) {
+            h ^= b[i];
+            h *= 1099511628211ull;
+        }
+    }
+    void mixU64(uint64_t v) { mix(&v, 8); }
+    void mixF(float f) { mix(&f, 4); }   // float按字节混(免对齐UB)
+};
+
 }  // namespace
 
 std::shared_ptr<SceneModelData> sceneModelBuildData(
@@ -255,12 +270,80 @@ std::shared_ptr<SceneModelData> sceneModelBuildData(
     out->desc.boundsCenter[2] = scene.boundsCenter.z;
     out->desc.boundsRadius = scene.boundsRadius;
 
+    // (#2808) 内容指纹(RPC线程一次性; commit幂等短路比对) — mip链总像素
+    // = Σ max(w>>i,1)·max(h>>i,1), rgba为链式连续存储。
+    {
+        Hasher hs;
+        hs.mixU64(out->skeletal ? 1 : 0);
+        hs.mixU64((uint64_t)out->desc.vertexCount);
+        if (out->desc.vertexCount > 0) {
+            hs.mix(out->desc.verts8,
+                   sizeof(float) * 8 * (size_t)out->desc.vertexCount);
+            if (out->desc.skin8)
+                hs.mix(out->desc.skin8,
+                       sizeof(float) * 8 * (size_t)out->desc.vertexCount);
+        }
+        hs.mixU64(out->desc.submeshes.size());
+        for (const auto& sm : out->desc.submeshes) {
+            hs.mixU64((uint64_t)(uint32_t)sm.vertexOffset << 32 |
+                      (uint32_t)sm.vertexCount);
+            hs.mixU64((uint64_t)(uint32_t)sm.material << 32 |
+                      (sm.transparent ? 1 : 0));
+            hs.mix(sm.centroid, sizeof sm.centroid);
+        }
+        hs.mixU64(out->desc.opaqueCount);
+        for (const auto& mt : out->desc.materials) {
+            hs.mix(mt.baseColor, sizeof mt.baseColor);
+            hs.mixF(mt.roughness);
+            hs.mixU64((uint64_t)(uint32_t)mt.texture << 40 |
+                      (uint32_t)mt.alphaMode << 24 |
+                      (mt.doubleSided ? 1 : 0));
+            hs.mixF(mt.alphaMaskCutoff);
+        }
+        for (const auto& tx : out->desc.textures) {
+            hs.mixU64((uint64_t)(uint32_t)tx.w << 32 | (uint32_t)tx.h);
+            hs.mixU64((uint64_t)(uint32_t)tx.mipCount);
+            size_t totalPx = 0, mw = (size_t)tx.w, mh = (size_t)tx.h;
+            for (int i = 0; i < tx.mipCount; i++) {
+                if (!mw && !mh) break;
+                totalPx += std::max(mw, (size_t)1) * std::max(mh, (size_t)1);
+                mw >>= 1; mh >>= 1;
+            }
+            if (tx.rgba && totalPx) hs.mix(tx.rgba, 4 * totalPx);
+            if (tx.mipOffsets && tx.mipCount > 0)
+                hs.mix(tx.mipOffsets, sizeof(int) * (size_t)tx.mipCount);
+        }
+        hs.mix(out->desc.boundsCenter, sizeof out->desc.boundsCenter);
+        hs.mixF(out->desc.boundsRadius);
+        hs.mixU64(out->variants.size());
+        for (const auto& v : out->variants) {
+            hs.mixU64(v.subs.size());
+            for (int si : v.subs) hs.mixU64((uint64_t)(uint32_t)si);
+            hs.mixF(v.scale);
+            hs.mix(v.center, sizeof v.center);
+        }
+        out->contentHash = hs.h;
+    }
+
     // (静态归一化参数已前置计算 — 顶点流烘焙消费)
     return out;
 }
 
 bool sceneModelCommit(int type, std::shared_ptr<SceneModelData> data) {
     if (!data) return false;
+    // (#2808 churn修复) 内容相同=GPU资产原样复用 — 上游重试环/import重放
+    // 每0.5s重放m2p时, 若每次全量SceneGpu::build(每贴图CreateTexture2D+
+    // CreateSRV+旧资产销毁), 渲染线程驱动对象Create+Release循环=churn
+    // (实测33/s, present尖峰元凶)。短路后m2p立即ok=true, 重试环首轮即停。
+    if (data->contentHash) {
+        auto it = store().find((int)type);
+        if (it != store().end() && it->second && it->second->gpu &&
+            it->second->contentHash == data->contentHash) {
+            it->second->variants = data->variants;   // CPU侧参数同步
+            it->second->skeletal = data->skeletal;
+            return true;
+        }
+    }
     auto asset = std::make_unique<SceneModelAsset>();
     asset->gpu = std::make_unique<gpuscene::SceneGpu>();
     asset->gpu->useMainDevice(true);   // 粒子渲染pass与主循环同设备同线程
@@ -283,6 +366,7 @@ bool sceneModelCommit(int type, std::shared_ptr<SceneModelData> data) {
     }
     asset->variants = std::move(data->variants);
     asset->skeletal = data->skeletal;
+    asset->contentHash = data->contentHash;   // (#2808) 记录指纹(0=外部构建无指纹, 永不短路)
     store()[(int)type] = std::move(asset);
     dbgPrint("[scene_model] type=%d 统一管线资产就绪: verts=%d "
              "subs=%zu variants=%zu skeletal=%d\n",

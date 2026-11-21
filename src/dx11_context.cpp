@@ -1008,50 +1008,96 @@ void dx11DeviceCreateAudit(uint64_t out[13]) {
     for (int i = 0; i < 13; i++) out[i] = s_d3dCreates[i].load(std::memory_order_relaxed);
 }
 
-// (#13762泄漏定位) FCC_D3DTRACE=tex2d|srv: 打印调用栈前10帧符号
-// (dbghelp动态加载, 仅诊断env开启时有开销; 稳态零影响)
+// (#13762/#2808v4) 渲染线程安全版: 栈帧只抓RVA入无锁环形缓冲 —
+// 零符号化/零IO/零动态加载。(v2/v3事故教训: 渲染线程dbghelp并发
+// SymInitialize invade=TRUE, dbghelp非线程安全+loader lock交叉 →
+// 渲染线程死锁画面冻结#13782, #2804回退v0.37.21。) 离线解析链:
+// /rpc/perf/d3dtrace 导出 %TEMP%\fcc_d3dtrace.log(rpc线程做IO+模块名),
+// 再用 fcc.map 符号化(temp/parse_map.py, 14:48已验证work)。
+struct D3dTraceRec {
+    std::atomic<uint32_t> seq;   // 0=写入中 1=就绪(覆盖前先归0)
+    uint32_t tid;
+    uint64_t tick;
+    uint32_t kindTag;            // kind前4字节
+    uint32_t n;
+    void* frames[12];
+};
+static D3dTraceRec s_traceRing[4096];
+static std::atomic<uint64_t> s_traceHead{0};
 static void dx11TraceStack(const char* kind) {
-    void* st[10];
-    USHORT n = CaptureStackBackTrace(2, 10, st, nullptr);
-    char buf[2048];
-    int off = snprintf(buf, sizeof buf, "[d3dtrace] %s:\n", kind);
-    HMODULE dh = LoadLibraryA("dbghelp.dll");
-    if (dh) {
-        typedef BOOL (WINAPI *SI)(HANDLE, LPCSTR, BOOL);
-        typedef BOOL (WINAPI *SFA)(HANDLE, DWORD64, DWORD64, PDWORD64, char*, DWORD, DWORD64*);
-        auto si = (SI)GetProcAddress(dh, "SymInitialize");
-        auto sfa = (SFA)GetProcAddress(dh, "SymFromAddr");
-        if (si && sfa && si(GetCurrentProcess(), nullptr, TRUE)) {
-            for (USHORT i = 0; i < n && off < (int)sizeof buf - 128; i++) {
-                char sym[128] = {};
-                DWORD64 disp = 0;
-                if (sfa(GetCurrentProcess(), (DWORD64)st[i], 0, &disp, sym, 127, nullptr))
-                    off += snprintf(buf + off, sizeof buf - off, "  %s+0x%llx\n",
-                                    sym, (unsigned long long)disp);
-                else
-                    off += snprintf(buf + off, sizeof buf - off, "  %p\n", st[i]);
+    uint64_t i = s_traceHead.fetch_add(1, std::memory_order_relaxed);
+    D3dTraceRec& r = s_traceRing[i & 4095];
+    r.seq.store(0, std::memory_order_relaxed);
+    r.tick = GetTickCount64();
+    r.tid = GetCurrentThreadId();
+    memcpy(&r.kindTag, kind, 4);
+    r.n = CaptureStackBackTrace(2, 12, r.frames, nullptr);
+    r.seq.store(1, std::memory_order_release);
+}
+// 导出(仅非渲染线程调用): 环形缓冲→文本(格式与parse_map.py兼容);
+// 模块名/IO均在调用线程做。返回写出条数(-1=文件打不开)。
+int dx11TraceDump(const wchar_t* path) {
+    if (!path) return -1;
+    FILE* f = _wfopen(path, L"wb");
+    if (!f) return -1;
+    const uint64_t head = s_traceHead.load(std::memory_order_relaxed);
+    const uint64_t start = head > 4096 ? head - 4096 : 0;
+    int written = 0;
+    for (uint64_t i = start; i < head; i++) {
+        D3dTraceRec& r = s_traceRing[i & 4095];
+        if (r.seq.load(std::memory_order_acquire) != 1) continue;
+        char kind5[5] = {};
+        memcpy(kind5, &r.kindTag, 4);
+        fprintf(f, "[d3dtrace] #%llu tid=%lu tick=%llu %s:\n",
+                (unsigned long long)i, r.tid, (unsigned long long)r.tick,
+                kind5);
+        for (uint32_t k = 0; k < r.n && k < 12; k++) {
+            void* a = r.frames[k];
+            HMODULE m = nullptr;
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                    (LPCWSTR)a, &m) && m) {
+                wchar_t wmod[MAX_PATH] = {};
+                GetModuleFileNameW(m, wmod, MAX_PATH);
+                const wchar_t* base = wcsrchr(wmod, L'\\');
+                base = base ? base + 1 : wmod;
+                char mod[64] = "?";
+                WideCharToMultiByte(CP_UTF8, 0, base, -1, mod, sizeof mod,
+                                    nullptr, nullptr);
+                fprintf(f, "  %s+0x%llx (%p)\n", mod,
+                        (unsigned long long)((uintptr_t)a - (uintptr_t)m), a);
+            } else {
+                fprintf(f, "  %p\n", a);
             }
         }
-        // SymInitialize 进程级一次性, 不卸载 dbghelp (卸载会清符号)
-    } else {
-        for (USHORT i = 0; i < n && off < (int)sizeof buf - 32; i++)
-            off += snprintf(buf + off, sizeof buf - off, "  %p\n", st[i]);
+        written++;
     }
-    dbgPrint("%s", buf);
+    fclose(f);
+    return written;
 }
+// (#2808) 采样: 启动期前8000次每16抽1(覆盖初始化链); env FCC_D3DTRACE=t/s
+// 持续模式每kind每秒限4条 — churn≈88/s防刷盘; env首次调用时读一次。
 static bool dx11TraceOn(char k) {
-    // (#13762诊断v3) 前8000次内每16次抽1次打印(覆盖启动+churn期, 500条上限)
     static std::atomic<uint64_t> s_n{0};
     uint64_t i = s_n.fetch_add(1, std::memory_order_relaxed);
     if (i < 8000 && (i & 15) == 0) return true;
-    static int s_init = -1;
-    static char s_k = 0;
-    if (s_init < 0) {
-        s_init = 1;
+    static std::atomic<int> s_k{0};
+    static std::atomic<bool> s_envDone{false};
+    if (!s_envDone.load(std::memory_order_acquire)) {
         const char* e = getenv("FCC_D3DTRACE");
-        if (e && *e) s_k = *e;
+        if (e && *e) s_k.store(*e, std::memory_order_release);
+        s_envDone.store(true, std::memory_order_release);
     }
-    return s_k == k;
+    if (s_k.load(std::memory_order_acquire) != k) return false;
+    static std::atomic<ULONGLONG> s_sec[2]{};
+    static std::atomic<int> s_cnt[2]{};
+    const int idx = (k == 's');
+    const ULONGLONG sec = GetTickCount64() / 1000;
+    if (s_sec[idx].load(std::memory_order_relaxed) != sec) {
+        s_sec[idx].store(sec, std::memory_order_relaxed);
+        s_cnt[idx].store(0, std::memory_order_relaxed);
+    }
+    return s_cnt[idx].fetch_add(1, std::memory_order_relaxed) < 4;
 }
 
 // 签名逐条对照 Windows SDK 10.0.26100.0 um/d3d11.h ID3D11Device(14303-14441行),
