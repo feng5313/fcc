@@ -3209,7 +3209,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // 颜色附件定向边滤波(mesh硬边/方块棱线锯齿), RT内乒乓+拷回
     // (#2361) 内容门控: 空转帧(雨未画+mesh/bb零活+无lua管线)RT全透明,
     // FXAA三pass纯浪费(4K空转-20fps构成之一) — 跳过
-    const bool meshDrawn = (meshTotalVerts_ > 0) && (lastMeshAlive_ > 0);
+    // 专属域pass活数(#2527/#2597/#2641: t8雪flake/雹hail、t5鸟、t16虫、
+    // t3纸、t12烟分流专属列表, 不计入meshAlive/bbAlive) — 任一>0即RT有
+    // 绘制内容, 必须参与内容门控(漏算=纯专属类型场景lastRenderHadContent_
+    // 恒false → overlay合成被跳过 → 粒子完全不显示)
+    const bool domAlive = lastHailAlive_ > 0 || lastFlakeAlive_ > 0 ||
+                          lastFishAlive_ > 0 || lastBirdAlive_ > 0 ||
+                          lastInsectAlive_ > 0 || lastPaperAlive_ > 0 ||
+                          lastSmokeAlive_ > 0;
+    const bool meshDrawn =
+        (meshTotalVerts_ > 0) && (lastMeshAlive_ > 0 || domAlive);
     const bool bbDrawn = needBillboard && (lastBbAlive_ > 0);
     if (fxaaEnabled_.load(std::memory_order_relaxed) &&
         (rtContent || meshDrawn || bbDrawn || !luaPipelines_.empty()))
