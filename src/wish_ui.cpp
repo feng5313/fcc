@@ -40,6 +40,7 @@ const ImVec4 kRowTints[3] = {
 // 动作超链接高亮色（#13840 风主令：支持绿、反对红；分支愿望用 ui_theme 强调色）
 const ImVec4 kSupGreen(0.24f, 0.78f, 0.40f, 1.0f);
 const ImVec4 kNegRed(0.92f, 0.34f, 0.34f, 1.0f);
+const ImVec4 kSkyBlue(0.529f, 0.808f, 0.922f, 1.0f);   // 天蓝 #87CEEB：愿望进展高亮（风主令）
 
 constexpr int kPauseStars = 5;   // 暂停计费所需星数（UI 提示阈值，与 pay_core kWishPauseStars 同值）
 
@@ -386,7 +387,7 @@ void renderAboutWishSection() {
                 ImGui::SameLine();
                 starCount(n->own, n->sup, n->neg);   // 矢量星+该愿望拥有星数（emoji 字形缺失故手绘）
                 ImGui::SameLine();
-                {   // 进展：多PR序号链接（进度高在前；hover简述；点击打开）；无PR显示状态词
+                {   // 进展（天蓝高亮，风主令）：多PR序号链接（进度高在前；hover简述；点击打开）；无PR显示状态词
                     const auto stText = [](int st) {
                         return st == 1 ? _("wish.st_eval") : st == 2 ? _("wish.st_reject")
                              : st == 3 ? _("wish.st_dev") : _("wish.st_talk");
@@ -395,12 +396,12 @@ void renderAboutWishSection() {
                         std::string stLine = stText(n->status);
                         if (n->status == 3 && n->progress >= 0)
                             stLine += " " + std::to_string(n->progress) + "%";
-                        wishTextDim(stLine.c_str());
+                        ImGui::TextColored(kSkyBlue, "%s", stLine.c_str());
                     } else {
-                        wishTextDim(_("wish.progress_label"));
+                        ImGui::TextColored(kSkyBlue, "%s", _("wish.progress_label"));
                         for (const auto& p : n->prs) {
                             ImGui::SameLine();
-                            ImGui::TextColored(getAccentColor(), "%d", p.num);
+                            ImGui::TextColored(kSkyBlue, "%d", p.num);
                             if (ImGui::IsItemHovered()) {
                                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                                 std::string tip = stText(p.st);
