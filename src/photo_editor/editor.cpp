@@ -2834,7 +2834,10 @@ void pollEditorFullUpgrade() {
     bg->invalidateDirtyRect();
     s_baseUpgradeNextRow = 0;
     ctx.baseFullPending = false;
-    ctx.markDirty();
+    // 补齐是#2678F自动流程而非用户修改: 仅置compositeDirty(多图层合成需
+    // 纳入全量底图), 不走markDirty置backupDirty(否则无修改退出也弹保存
+    // 确认#2824); 与冷图加载路径2746"加载完成清backupDirty"语义对齐。
+    ctx.compositeDirty = true;
     clearHistory();          // 基线锚定全量底图（补齐窗口内的笔画并入基线）
     pushHistorySnapshot();
     g_viewer.needsUpdate = true;
