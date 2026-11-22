@@ -534,8 +534,10 @@ static void thumbDbgLog(const char* fmt, ...) {
     static int s_enabled = -1;   // -1=env未读, 0=off, 1=on
     if (s_enabled < 0) {
         s_enabled = 0;
-        const char* e = getenv("FCC_THUMB_LOG");
-        if (e && *e && *e != '0') s_enabled = 1;
+        char ev[16];
+        // 返回值>缓冲区大小时为截断(值超长), 同样视为非"0"启用
+        DWORD evn = GetEnvironmentVariableA("FCC_THUMB_LOG", ev, sizeof(ev));
+        if (evn > sizeof(ev) || (evn > 0 && ev[0] != '0')) s_enabled = 1;
     }
     if (!s_enabled) return;
     wchar_t dirW[MAX_PATH] = {};
