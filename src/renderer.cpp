@@ -892,6 +892,9 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
             fcp::parseFccVStyleAttr(l.vstyles, vs);
             editor::VectorCurveData vd;
             for (size_t ci = 0; ci < pa.size(); ci++) {
+                // (#2820口径) 有效性: 闭合曲线需≥3锚点, 非闭合≥2 (与编辑器统一)
+                bool opc = (ci < po.size()) && po[ci];
+                if (pa[ci].size() < (opc ? 2 : 3)) continue;
                 std::vector<editor::Layer::CurvePt> cps;
                 cps.reserve(pa[ci].size());
                 for (const auto& pp : pa[ci]) cps.push_back({pp.first, pp.second});

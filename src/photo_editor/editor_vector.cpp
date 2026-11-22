@@ -56,10 +56,14 @@ uint64_t layerVectorSignature(const Layer& l) {
 bool layerVectorData(const Layer& l, VectorCurveData& out) {
     out.anchors.clear(); out.isRect.clear(); out.isOpen.clear(); out.styles.clear();
     for (size_t ci = 0; ci < l.curveAnchors.size(); ci++) {
-        if (l.curveAnchors[ci].size() < 2) continue;   // 无效曲线(闭合需3,开放需2)
+        bool open  = (ci < l.curveOpen.size()) && (l.curveOpen[ci] != 0);
+        bool rect  = (ci < l.curveIsRect.size()) && l.curveIsRect[ci];
+        // 有效性(#2820口径): 闭合需≥3锚点, 非闭合≥2
+        size_t need = open ? 2 : 3;
+        if (l.curveAnchors[ci].size() < need) continue;
         out.anchors.push_back(l.curveAnchors[ci]);
-        out.isRect.push_back((ci < l.curveIsRect.size() && l.curveIsRect[ci]) ? 1 : 0);
-        out.isOpen.push_back((ci < l.curveOpen.size() && l.curveOpen[ci]) ? 1 : 0);
+        out.isRect.push_back(rect ? 1 : 0);
+        out.isOpen.push_back(open ? 1 : 0);
         out.styles.push_back(ci < l.curveStyles.size() ? l.curveStyles[ci]
                                                        : Layer::VectorStyle{});
     }
@@ -178,11 +182,13 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     std::vector<float> edges;
     bool anyDrawn = false;
 
-    // 样式→上色参数: 启用渐变=双端色线性渐变(控制点为画布归一化坐标),
+    // 样式→上色参数: useGrad=true=双端色线性渐变(控制点为画布归一化坐标),
     // 否则单一线色; 两端色/线色均带alpha(#14000风主令)
-    auto shade = [&](const Layer::VectorStyle& st, float opacity) {
+    // (#2820/#14009-3) useGrad语义: 填充pass=闭合曲线渐变填充; 描边pass=仅非闭合
+    // 曲线启用渐变时以渐变替代单一线色 — 闭合线框线色不受填充影响
+    auto shade = [&](const Layer::VectorStyle& st, float opacity, bool useGrad) {
         render::Backend::VectorShadeParams p = {};
-        if (st.gradFill) {
+        if (st.gradFill && useGrad) {
             for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
             p.gx0 = st.gx1 * canvasW; p.gy0 = st.gy1 * canvasH;
             p.gx1 = st.gx2 * canvasW; p.gy1 = st.gy2 * canvasH;
@@ -238,14 +244,15 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         // 1) 填充(闭合曲线且启用渐变填充)
         if (!open && st.gradFill) {
             polyEdges(px, edges);
-            render::Backend::VectorShadeParams sp = shade(st, 1.f);
+            render::Backend::VectorShadeParams sp = shade(st, 1.f, true);
             runPass(edges, sp);
         }
-        // 2) 描边(线宽>0); 非闭合曲线启用渐变时以渐变替代单一线色(#13997-5)
+        // 2) 描边(线宽>0); 非闭合曲线启用渐变时以渐变替代单一线色(#13997-5),
+        //    闭合线框线色不受渐变填充影响(#14009-3)
         if (hw > 0.f) {
             float rbb[4];
             ringEdges(px, !open, hw, edges, rbb);
-            render::Backend::VectorShadeParams sp = shade(st, 1.f);
+            render::Backend::VectorShadeParams sp = shade(st, 1.f, open);
             runPass(edges, sp);
         }
     }

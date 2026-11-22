@@ -963,6 +963,17 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         break;
     }
 
+    // (#2820/#14009-6) Tab/Shift+Tab悬停线框控制点=调整层内遮盖次序(keybind分发
+    // editor_curve_forward/backward处理): 键已由上方inputOnKeyMessage入fcc输入队列,
+    // 此处拦截 — 不入ImGui事件队列, 防止ImGui消费Tab切换面板输入焦点。
+    // 弹出菜单/文本输入焦点时由editorWantsTabKey判定放行给ImGui。
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wParam == VK_TAB &&
+        editor::editorWantsTabKey()) {
+      s_imguiInputPending = true;   // 唤醒帧泵: keybind分发需要一帧
+      g_viewer.needsUpdate = true;
+      return DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
     // (#2665) 滚轮/按键/字符等其余输入消息 — 入ImGui队列前同样置即时消费
     // 标志(面板滚动/菜单键盘导航/文本输入的响应不依赖250ms节拍)
     if (fccIsImGuiInputMsg(msg)) {

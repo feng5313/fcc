@@ -1066,6 +1066,10 @@ static void mergeCurveLayers(Layer* dst, const Layer* src){
     for(const auto&curve:src->curveAnchors)dst->curveAnchors.push_back(curve);
     for(bool r:src->curveIsRect)dst->curveIsRect.push_back(r);
     for(bool i:src->curveInverted)dst->curveInverted.push_back(i);
+    for(char o:src->curveOpen)dst->curveOpen.push_back(o);            // (#2820) 非闭合标志随合并
+    for(const auto&s:src->curveStyles)dst->curveStyles.push_back(s);  // (#2820) 矢量样式随合并
+    // (#2820/#14009-5) 源层含矢量线框 → 合并结果为矢量图线框图层
+    if(src->isVectorLayer)dst->isVectorLayer=true;
 }
 
 // (#2755/#13496) 合并选中的图层(右键菜单「合并图层」): 选中层按类型同类各合成一个图层
@@ -2879,7 +2883,6 @@ void exitEditor() {
     // 已保存: 原图文件=编辑结果(比例=退出时画布) ; 未保存丢弃: 原图=进入时原图(比例可能已不同)
     bool wasSaved = !ctx.backupDirty;
     ctx.previewMode = false; // 退出预览状态
-    ctx.curve.vecGradPending = false;   // (#2820) 矢量渐变填充待命随退出复位(防跨会话误应用)
     cleanupPreviewResources(); // 释放预览播放器/纹理
     imageOpsStopFcpAudio(); // 停止fcp音频播放+清理临时文件
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源

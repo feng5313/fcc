@@ -1814,7 +1814,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
                  action == "editor_curve_backward") {
         // (#2820/#14000风主令) 鼠标悬停线框控制点时: Tab上移/Shift+Tab下移该线框
         // 在图层内的遮盖次序(图层内曲线数组次序=矢量绘制次序, 后者盖前者)
-        if (editor::isEditorActive()) {
+        // (#2820/#14009-6) editorWantsTabKey同口径守卫: 弹出菜单/文本输入焦点时
+        // Tab归ImGui导航(不调整层级)
+        if (editor::isEditorActive() && editor::editorWantsTabKey()) {
           editor::editorMoveHoveredCurveZ(action == "editor_curve_forward");
           g_viewer.needsUpdate = true;
         }
@@ -2680,10 +2682,8 @@ static void startDrawing(float mx, float my) {
   g_overlay.drawPoints.push_back(ImVec2(mx, my));
   g_overlay.drawStartPoint = ImVec2(mx, my);
   g_overlay.drawRectMode = rectMode;
-  // 反相模式: editor invertMode开关 或 Shift按下
-  // 右键绘制曲线时currentTool可能是其他工具, 但只要编辑器激活就检查invertMode/Shift
-  g_overlay.drawInvertMode = (editor::isEditorActive() &&
-      (editor::editorCtx().curve.invertMode || (getCurrentMods() & BIND_MOD_SHIFT) != 0));
+  // (#2820/#14009-3) 反相绘制模式已删除: 反相只通过右键菜单和快捷键切换;
+  // Shift键功能=矢量渐变填充(见LMB按下处editorVectorGradientPress)
   // (#2820/#13997) 按住Alt画线=非闭合曲线(首尾不自动连接)
   g_overlay.drawOpenMode = (getCurrentMods() & BIND_MOD_ALT) != 0;
 }
@@ -2691,8 +2691,14 @@ static void startDrawing(float mx, float my) {
 
 // ── 曲线绘制完成: RMB和LMB(编辑器Curve工具)共用 ──
 // 将overlay.drawPoints转为贝塞尔曲线/圆形/椭圆/矩形, 含弧线判断+最小直径过滤
-static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
+// relX/relY=鼠标释放点屏幕坐标 (#2820/#14009-7: 非闭合曲线严格以抬起点为结束端点)
+static void finalizeOverlayDrawing(ViewerState& v, double drawDuration,
+                                   float relX, float relY) {
   if (!g_overlay.isDrawing) return;
+  // (#2820/#14009-7) 非闭合曲线: 采样间隔≥2px, 释放点可能未被采样 —
+  // 追加精确释放点, 保证尾锚点严格=鼠标抬起点(首锚点=startDrawing按下点)
+  if (g_overlay.drawOpenMode && !g_overlay.drawRectMode)
+    g_overlay.drawPoints.push_back(ImVec2(relX, relY));
   // 矩形模式: 只需起点+终点2个点; 曲线模式: 至少5个采样点
   int minPoints = g_overlay.drawRectMode ? 2 : 5;
   if ((int)g_overlay.drawPoints.size() >= minPoints) {
@@ -4112,7 +4118,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // 绘制曲线完成处理
     if (g_overlay.isDrawing) {
       double drawDuration = curTime - s_rmbDownTime;
-      finalizeOverlayDrawing(v, drawDuration);
+      finalizeOverlayDrawing(v, drawDuration, (float)cursorPos.x, (float)cursorPos.y);
     }
     bool wasDragged = s_rmbDraggingParticle;
     if (s_rmbDraggingParticle) {
@@ -4492,7 +4498,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         editor::editorCtx().currentTool == editor::Tool::Curve &&
         g_overlay.visible && v.dimsLoaded &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-      startDrawing((float)cursorPos.x, (float)cursorPos.y);
+      // (#2820/#14009-3) Shift+左键=矢量渐变填充: 选中矢量线框图层时拖动
+      // 两点=渐变控制点(不画线框); 无矢量目标时退回普通画线框
+      bool shiftHeld = (getCurrentMods() & BIND_MOD_SHIFT) != 0;
+      if (shiftHeld && editor::editorVectorGradientPress((float)cursorPos.x,
+                                                         (float)cursorPos.y)) {
+        g_viewer.showToast(_("在画布拖动确定渐变的两个控制点"));
+      } else {
+        startDrawing((float)cursorPos.x, (float)cursorPos.y);
+      }
       v.needsUpdate = true;
     }
   }
@@ -4642,12 +4656,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
   // LMB 释放
   if (!lmbDown && v.lmbWasDown) {
+    // (#2820/#14009-3) Shift+左键矢量渐变填充拖拽: 释放应用渐变(两点=控制点)
+    if (editor::editorVectorGradientDragActive()) {
+      editor::editorVectorGradientRelease();
+      v.needsUpdate = true;
+    }
     // 编辑器模式: LMB释放完成曲线绘制 (复用公共函数)
     // 注意: 即使当前工具不是Curve(例如右键功能临时覆盖currentTool后切回),
     // 只要g_overlay.isDrawing残留为true就必须清除, 防止下次LMB按下误入画曲线模式
     if (g_overlay.isDrawing && editor::isEditorActive()) {
       if (editor::editorCtx().currentTool == editor::Tool::Curve) {
-        finalizeOverlayDrawing(v, 0.5); // LMB无精确按下时间, 用保守值
+        finalizeOverlayDrawing(v, 0.5, (float)cursorPos.x, (float)cursorPos.y); // LMB无精确按下时间, 用保守值
       } else {
         // 当前工具不是Curve: 曲线绘制不可能真正发生, 仅清除残留状态
         g_overlay.isDrawing = false;

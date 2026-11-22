@@ -385,6 +385,64 @@ static void applyVectorGradientFill(EditorContext& ctx,float x0,float y0,float x
     g_viewer.showToast(_("已渐变填充线框"));
 }
 
+// (#2820/#14009-1) overlay曲线(展开序) → 矢量图线框图层判定(隐藏原线框折线用)
+bool editorCurveOverlayIsVector(int overlayCurveIdx){
+    int li=-1,ci=-1;
+    if(!hoveredCurveTarget(overlayCurveIdx,li,ci))return false;
+    auto&ctx=editorCtx();
+    if(li<0||li>=(int)ctx.layers.size())return false;
+    Layer*l=ctx.layers[li].get();
+    return l&&l->isCurveLayer&&l->isVectorLayer;
+}
+
+// (#2820/#14009-6) Tab/Shift+Tab归编辑器判定(悬停控制点=调整层内遮盖次序):
+// WndProc在ImGui事件入队前调用 — 返回true则该Tab不入ImGui队列(防切换面板焦点)
+bool editorWantsTabKey(){
+    auto&ctx=editorCtx();
+    if(!isEditorActive()||ctx.previewMode)return false;
+    if(!g_overlay.visible||g_overlay.isDrawing)return false;
+    if(g_overlay.hoverCurveIdx<0||g_overlay.hoverAnchorIdx<0)return false;
+    int li=-1,ci=-1;
+    if(!hoveredCurveTarget(g_overlay.hoverCurveIdx,li,ci))return false;
+    if(li<0||li>=(int)ctx.layers.size())return false;
+    Layer*l=ctx.layers[li].get();
+    if(!l||!l->isCurveLayer||l->isTextMask||l->locked)return false;  // 不可编辑=无层级可调
+    // ImGui弹出菜单/模态框打开(调色板/右键菜单等): Tab归ImGui导航
+    if(ImGui::GetCurrentContext()){
+        if(ImGui::GetIO().WantTextInput)return false;   // 文本输入框(改名等)
+        ImGuiContext*g=GImGui;
+        if(g&&g->OpenPopupStack.Size>0)return false;
+    }
+    return true;
+}
+
+// (#2820/#14009-3) Shift+左键矢量渐变填充拖拽状态(两点=渐变控制点,画布坐标)
+static struct { bool active=false; float sx=0.f,sy=0.f; } s_vecGrad;
+
+bool editorVectorGradientPress(float mx,float my){
+    auto&ctx=editorCtx();
+    if(!isEditorActive())return false;
+    for(int idx:ctx.getSelectedIndices()){
+        if(idx<0||idx>=(int)ctx.layers.size())continue;
+        Layer*cl=ctx.layers[idx].get();
+        if(cl&&cl->isCurveLayer&&cl->isVectorLayer){
+            float cx,cy;ctx.screenToCanvas(mx,my,cx,cy);
+            s_vecGrad.active=true;s_vecGrad.sx=cx;s_vecGrad.sy=cy;
+            return true;
+        }
+    }
+    return false;
+}
+bool editorVectorGradientDragActive(){return s_vecGrad.active;}
+void editorVectorGradientRelease(){
+    if(!s_vecGrad.active)return;
+    s_vecGrad.active=false;
+    auto&ctx=editorCtx();
+    float ex,ey;ctx.screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex,ey);
+    applyVectorGradientFill(ctx,s_vecGrad.sx,s_vecGrad.sy,ex,ey);
+}
+void editorVectorGradientCancel(){s_vecGrad.active=false;}
+
 // (#2759/#13506) 参与层结构信息: 与syncOverlayFromCurveLayers的overlay展开同口径
 // (参与=visible||选中; 只计锚点数>=3的曲线 — <3锚点的曲线不进overlay也不计数,
 //  杜绝"计数含<3而overlay排除"的结构错位)。sig检测参与集被外部改变(面板选中/眼睛/
@@ -3655,7 +3713,8 @@ static void renderLeftPanel(){
             _("缩放图层"),_("旋转图层"),
             _("曝光"),_("高光"),_("阴影"),_("亮度"),_("对比度"),_("色相"),_("饱和度"),
             _("明度"),_("黑场"),_("白场"),_("Gamma"),_("色温"),_("色调"),
-            _("半径"),_("锐化量"),_("噪点量"),_("强度"),_("大小"),_("连续")
+            _("半径"),_("锐化量"),_("噪点量"),_("强度"),_("大小"),_("连续"),
+            _("线宽线色")   // (#2820/#14009-2) 矢量图模式滑条标签纳入统一列宽计算
         };
         float maxW=0;
         for(const char* l:labels){float w=ImGui::CalcTextSize(l).x;if(w>maxW)maxW=w;}
@@ -4421,12 +4480,17 @@ static void renderLeftPanel(){
         ImGui::SameLine(0,20); // 间隔20像素
         ImGui::Checkbox(_("矩形线框 ( Ctrl )"),&ctx.curve.rectMode);
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"));
-        ImGui::Checkbox(_("反相（Shift）"),&ctx.curve.invertMode);
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("开启或按住Shift键时, 画出的线框带反相属性(橙色显示)\n反相线框从mask区域中挖孔\n图层内正相和反相线框可嵌套"));
+        // (#2820/#14009-3) "反相（Shift）"勾选框已删除(反相只通过右键菜单和快捷键切换),
+        // Shift键功能=矢量渐变填充; (#14009-4) 曲线精度滑条已删除(精度自动计算)
         ImGui::Separator();
-        ImGui::Text("%s",_("左键画线框"));
-        sliderRow("##cprec",&ctx.curve.precision,0.1f,3.0f,_("曲线精度"));
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"));
+        // (#2820/#14009-3) 矢量图模式开启时提示Shift+左键=渐变填充
+        bool anyVecSel=false;
+        for(int idx:ctx.getSelectedIndices()){
+            if(idx<0||idx>=(int)ctx.layers.size())continue;
+            Layer*cl=ctx.layers[idx].get();
+            if(cl&&cl->isCurveLayer&&cl->isVectorLayer){anyVecSel=true;break;}
+        }
+        ImGui::Text("%s",anyVecSel?_("左键画线框，Shift+左键 渐变填充"):_("左键画线框"));
 
         // ── (#2820/#13997) 矢量图模式: 每线框线宽/线色/渐变填充 (默认折叠) ──
         ImGui::Separator();
@@ -4460,9 +4524,12 @@ static void renderLeftPanel(){
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("勾选=给当前选中的线框图层添加矢量图标记: 线框以纯GPU矢量方式渲染显示(线宽/线色/渐变填充)\n与像素/蒙版图层同时选中时仍具限制范围功能"));
                 if(anyOn&&!items.empty()){
                     Layer::VectorStyle& bs=items[0].first->curveStyles[items[0].second];
-                    {   // 线宽: 0~1, 微调步进0.01 (1.0=该线框外接圆半径)
-                        uisl::Opts o;o.step=0.01f;o.fmt="%.2f";o.shown=_("线宽");
-                        o.useItemWidth=false;o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;o.labelPad=8.f;
+                    {   // (#2820/#14009-2) 线宽+线色一行: 滑条标签"线宽线色", 色块紧随标签右侧
+                        // (labelPad预留色块宽度 → 滑条行整体含色块纳入面板自动宽度计算)
+                        const float swatchSz=ImGui::GetTextLineHeight()+4.f; // 色块尺寸(同ColorPopupButton4)
+                        uisl::Opts o;o.step=0.01f;o.fmt="%.2f";o.shown=_("线宽线色");
+                        o.useItemWidth=false;o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;
+                        o.labelPad=8.f+ImGui::GetStyle().ItemSpacing.x+swatchSz;
                         uisl::Result res;float wv=bs.width;
                         if(uisl::sliderFloat("##vecWidth",&wv,0.f,1.f,o,&res)){
                             wv=std::clamp(wv,0.f,1.f);
@@ -4471,8 +4538,8 @@ static void renderLeftPanel(){
                             if(res.dragDone)pushHistorySnapshot();
                         }
                         if(res.hovered)ImGui::SetTooltip("%s",_("描边线宽(0=不描边): 1.0代表该线框外接圆半径"));
-                    }
-                    {   // 线色方块: 点击弹出调色板取色(支持alpha通道)
+                        // 线色方块: 点击弹出调色板取色(支持alpha通道), 位于"线宽线色"标签右侧
+                        ImGui::SameLine();
                         float col[4]={bs.line[0]/255.f,bs.line[1]/255.f,bs.line[2]/255.f,bs.line[3]/255.f};
                         if(ColorPopupButton4("##vecLineColor",col,_("线颜色"))){
                             uint8_t u8[4]={(uint8_t)(col[0]*255.f+0.5f),(uint8_t)(col[1]*255.f+0.5f),
@@ -4480,18 +4547,10 @@ static void renderLeftPanel(){
                             for(auto&it:items)memcpy(it.first->curveStyles[it.second].line,u8,4);
                             ctx.markDirty();g_viewer.needsUpdate=true;pushHistorySnapshot();
                         }
-                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("线框描边颜色(支持透明通道)"));
+                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("线框描边颜色(支持透明通道)\n闭合线框线色不受渐变填充影响; 非闭合曲线启用渐变后线色被渐变覆盖"));
                     }
-                    {   // 渐变填充快捷按钮: 切渐变工具→画布拖两点=渐变控制点
-                        float bw=ImGui::GetContentRegionAvail().x;
-                        const char* blbl=ctx.curve.vecGradPending?_("渐变填充中… 在画布拖动两点"):_("渐变填充");
-                        if(ImGui::Button(blbl,ImVec2(bw,0))){
-                            ctx.currentTool=Tool::Gradient;
-                            ctx.curve.vecGradPending=true;
-                            g_viewer.showToast(_("在画布拖动确定渐变的两个控制点"));
-                        }
-                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("启用渐变工具: 画布拖动的两点=渐变控制点(方向+长度), 不写像素\n仅选中矢量线框图层时应用; 图层内有多个线框时, 选择与两点连线重叠最多的线框做渐变填充\n非闭合曲线: 用渐变替代单一线色描边"));
-                    }
+                    // (#2820/#14009-3) "渐变填充"按钮已删除: Shift+左键在画布拖动两点=渐变填充
+                    // (起始色=前景色, 终止色=背景色, 图层内多线框时选与连线重叠最多者)
                     if(bs.gradFill){
                         ImGui::TextDisabled("%s",_("渐变填充已启用"));
                         ImGui::SameLine();
@@ -5642,6 +5701,7 @@ static void handleCanvasInteraction(){
             s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             s_sel.sel=false;
             s_grad.drag=false;
+            editorVectorGradientCancel();   // (#2820/#14009-3) 面板拖动中断渐变填充
         }
         return;
     }
@@ -5672,6 +5732,7 @@ static void handleCanvasInteraction(){
         s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
         s_sel.sel=false;
         s_grad.drag=false;
+        editorVectorGradientCancel();   // (#2820/#14009-3) 面板内释放取消渐变填充
     }
 
     if(inBlockedPanel)return;
@@ -5922,7 +5983,6 @@ static void handleCanvasInteraction(){
                 s_prevPartTotal=part.totalCurves;
                 s_lastTotalCurves=part.totalCurves;
             } else if(curCount>part.totalCurves){
-            bool shiftDown=ImGui::GetIO().KeyShift;
             // (#2759) 尾部无效曲线(<3锚点无法构成mask): 直接从overlay移除,
             // 否则计数永差 → 每帧重复进入本分支(历史快照刷屏)
             for(int ci=(int)curves.size()-1;ci>=part.totalCurves;ci--){
@@ -5935,8 +5995,9 @@ static void handleCanvasInteraction(){
             int inserted=0;
             for(int ci=part.totalCurves;ci<curCount;ci++){
                 if(!overlayCurveValid(curves[ci]))continue;
-                // 优先使用曲线自身的inverted标志(菜单操作设置), 否则用invertMode/shift
-                bool invertThis=curves[ci].inverted||ctx.curve.invertMode||shiftDown;
+                // (#2820/#14009-3) 反相只保留曲线自身inverted标志(右键菜单/快捷键设置),
+                // invertMode/Shift绘制反相已删除
+                bool invertThis=curves[ci].inverted;
                 Layer* nL=ctx.addLayer(ctx.uniqueLayerName(_("线框")));
                 inserted++;
                 nL->isCurveLayer=true;
@@ -6333,6 +6394,7 @@ static void handleCanvasInteraction(){
             s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             s_sel.sel=false;
             s_grad.drag=false;
+            editorVectorGradientCancel();   // (#2820/#14009-3) 释放取消渐变填充拖拽
             // 控制点拖拽结束: 记录到统一历史(同时快照图层+曲线)
             // (per-frame sync在handleCanvasInteraction之后由renderRightPanel执行,
             //  因此这里置pending, 由sync回写锚点后统一push, 保证快照一致)
@@ -6352,7 +6414,7 @@ static void handleCanvasInteraction(){
             onBezierAnchor=true;
     }
     if(onBezierAnchor) {
-        if(lRel){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_paint.gpuLayers.clear();s_sel.sel=false;s_grad.drag=false;}
+        if(lRel){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_paint.gpuLayers.clear();s_sel.sel=false;s_grad.drag=false;editorVectorGradientCancel();}
         ctx.currentTool=actualTool;
         return;
     }
@@ -6479,12 +6541,6 @@ static void handleCanvasInteraction(){
         if(lRel&&s_grad.drag){
             s_grad.drag=false;
             float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex2,ey2);
-            // (#2820/#13997) 矢量渐变填充待命: 两点只写入线框渐变样式, 不改像素
-            if(ctx.curve.vecGradPending){
-                ctx.curve.vecGradPending=false;
-                applyVectorGradientFill(ctx,s_grad.sx,s_grad.sy,ex2,ey2);
-                break;
-            }
             // 多图层直接渐变(需求#2734-4): 选中且未锁定的所有像素图层, 范围∩选区限制
             auto targets=ctx.collectPaintTargets();
             if(!targets.empty()){
@@ -7231,6 +7287,7 @@ void editorResetInteractionState(){
     s_paint.gpuLayers.clear();
     s_sel.sel=false; s_sel.lasso.clear();
     s_grad.drag=false;
+    editorVectorGradientCancel();   // (#2820/#14009-3) 矢量渐变填充拖拽随工具切换取消
     s_text.placing=true; // 文字工具默认放置模式
     s_rmbDrag=false; s_rmbMoved=false;
     s_dragActive=false;

@@ -212,7 +212,7 @@ struct Layer {
     // ── (#2820/#13997) 矢量图模式 ──
     // 每个线框的绘制样式(与curveAnchors一一对应); 图层内曲线顺序=遮盖顺序(后者在上)
     struct VectorStyle {
-        float width = 0.f;                    // 线宽: 0~1, 1.0=该线框外接圆半径
+        float width = 0.01f;                   // 线宽: 0~1, 1.0=该线框外接圆半径(默认0.01)
         uint8_t line[4] = {0,0,0,255};        // 线颜色(支持alpha)
         bool gradFill = false;                // 渐变填充启用(非闭合曲线=渐变替代单一线色描边)
         uint8_t gc1[4] = {255,255,255,255};   // 渐变起始色(支持alpha)
@@ -452,11 +452,10 @@ struct EditorContext {
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; float precision=2.0f; } magicWand;
     // 线框(Curve)工具参数
+    // (#2820/#14009-3) invertMode反相开关已删除(反相只通过右键菜单/快捷键切换);
+    // Shift键功能=矢量渐变填充(editor_ui s_vecGrad); vecGradPending按钮流程已删除
     struct { bool rectMode=false;      // 矩形线框开关: 开启则绘制矩形线框
-             bool invertMode=false;     // 反相开关: 开启或Shift按下时画出的线框带反相属性
-             float precision=2.0f;     // 曲线精度: 同魔术棒精度, 值越小→控制点越多(细节丰富), 值越大→控制点越少(更平滑)
-             bool vecGradPending=false; // (#2820/#13997) 矢量渐变填充待命: 面板按钮切渐变工具后,
-                                        // 下一次画布拖动两点应用到选中矢量线框图层的线框(不写像素)
+             float precision=2.0f;     // 曲线精度(自动计算默认值, 滑条已删除#14009-4)
     } curve;
     float selectionFeather = 0.f;
 

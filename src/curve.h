@@ -399,7 +399,6 @@ struct OverlayState {
   std::vector<ImVec2> drawPoints; // 拖拽期间的屏幕坐标
   ImVec2 drawStartPoint;          // 绘制起始点(屏幕坐标)
   bool drawRectMode = false;      // 矩形线框绘制模式(实时显示矩形)
-  bool drawInvertMode = false;    // 反相线框绘制模式(橙色实时显示)
   // (#2820/#13997) 非闭合绘制模式(按住Alt画线): 首尾不自动连接
   bool drawOpenMode = false;
 
@@ -610,7 +609,6 @@ struct OverlayState {
     isDrawing = false;
     drawPoints.clear();
     drawRectMode = false;
-    drawInvertMode = false;
     drawOpenMode = false;   // (#2820) 非闭合绘制状态复位
     isDraggingPoint = false;
     isDraggingCurve = false;
@@ -691,7 +689,8 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 std::vector<ImVec2>
 crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
                          float cornerDeg = 60.0f, float minEdge = 6.0f,
-                         int maxExpand = -1, float minRounding = 0.0f);
+                         int maxExpand = -1, float minRounding = 0.0f,
+                         bool open = false);
 
 // pair<float,float> 坐标版(编辑器魔术棒像素坐标容器): 逐点转换→结构化→转回
 inline std::vector<std::pair<float, float>>
@@ -725,6 +724,15 @@ constexpr size_t kWireframeMaxAnchors = 256;
 // 直边零偏差+尖角零偏差)。锚点<3 时返回空。
 std::vector<ImVec2>
 fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
+                          int maxAnchors = (int)kWireframeMaxAnchors);
+
+// 非闭合曲线(Alt画线)开放路径精确拟合 (#2820/#14009-7)。
+// pathPx: 图像像素空间开放轨迹; RDP直接简化开放折线 — 首/尾锚点必然保留
+// (首=鼠标按下点, 尾=鼠标抬起点, 由调用方传入精确端点); 内部相邻<1px去重,
+// eps×1.35预算升压, CR尖角4锚结构化(open语义: 首尾锚点不参与)。
+// 锚点<2 时返回空。
+std::vector<ImVec2>
+fitOpenPathAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
                           int maxAnchors = (int)kWireframeMaxAnchors);
 
 // 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)

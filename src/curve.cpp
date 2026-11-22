@@ -17,6 +17,7 @@
 #include "fpk.h"
 #if defined(_WIN32) && defined(FCC_USE_DX11)
 #include "self_installer.h"  // selfinst::isInstallerMode: 安装/分享程序数据源判定
+#include "photo_editor/editor_ui.h" // (#2820/#14009-1) editorCurveOverlayIsVector: 矢量层隐藏原线框
 #endif
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "capture_recorder.h" // (#13677) 特效持久化后按当前渲染帧更新缩略图(粒子/滤镜在GPU合成里)
@@ -838,10 +839,25 @@ bool OverlayState::addCurveFromFreehand(
   if (normalizedPoints.size() < 3)
     return false;
   std::vector<ImVec2> anchors;
+  // 非闭合曲线(Alt画线): 开放路径直接RDP拟合 — 首=按下点/尾=抬起点精确保留
+  // (#2820/#14009-7, 不做闭环拆链/圆椭圆识别), 闭合曲线走原有分支
+  const bool haveDisp = dispW > 0.0f && dispH > 0.0f;
+  if (open && haveDisp) {
+    std::vector<ImVec2> pathPx;
+    pathPx.reserve(normalizedPoints.size());
+    for (const auto &p : normalizedPoints)
+      pathPx.push_back({p.x * dispW, p.y * dispH});
+    anchors = fitOpenPathAnchorsPrecise(
+        pathPx, 2.0f * std::max(precisionPx, 0.1f));
+    for (auto &a : anchors) {
+      a.x /= dispW;
+      a.y /= dispH;
+    }
+  }
   // 复杂曲线(曲率拐点>3)精确拟合分支 — 在图像像素
   // 空间(等距度量)做复杂度分析与拟合, 免疫非等比显示缩放造成的曲率失真。
   // 不限制控制点数量(硬上限 kWireframeMaxAnchors), 精确匹配+最少控制点。
-  if (dispW > 0.0f && dispH > 0.0f) {
+  if (anchors.empty() && haveDisp) {
     std::vector<ImVec2> pathPx;
     pathPx.reserve(normalizedPoints.size());
     for (const auto &p : normalizedPoints)
@@ -3734,6 +3750,76 @@ fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
   return anchors;
 }
 
+// (#2820/#14009-7) 非闭合曲线(Alt画线)开放路径精确拟合:
+// RDP直接简化开放折线 — 端点必然保留(首=按下点/尾=抬起点, 调用方保证传入
+// 精确端点); 内部相邻<1px去重(端点永不删除, 无闭环首尾合并); eps×1.35预算
+// 升压; CR尖角结构化(open语义: 首尾锚点不参与)。
+std::vector<ImVec2>
+fitOpenPathAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
+                          int maxAnchors) {
+  int n = (int)pathPx.size();
+  if (n < 2 || epsPx <= 0.0f || maxAnchors < 2)
+    return {};
+  auto collectAnchors = [&](float eps) -> std::vector<ImVec2> {
+    std::vector<bool> keep;
+    std::vector<ImVec2> anchors;
+    if (curveRdpSimplify(pathPx, eps, keep)) {
+      anchors.reserve(n);
+      for (int i = 0; i < n; i++)
+        if (keep[i])
+          anchors.push_back(pathPx[i]);
+    } else {
+      anchors = pathPx;   // 点数过少(<3): RDP不适用, 原样返回(端点天然保留)
+    }
+    // 内部相邻<1px去重 — 端点(首/尾)永不删除(严格=按下点/抬起点)
+    if ((int)anchors.size() > 2) {
+      std::vector<ImVec2> dedup;
+      dedup.reserve(anchors.size());
+      dedup.push_back(anchors.front());
+      for (size_t i = 1; i + 1 < anchors.size(); i++) {
+        float dx = anchors[i].x - dedup.back().x;
+        float dy = anchors[i].y - dedup.back().y;
+        if (dx * dx + dy * dy < 1.0f)
+          continue;   // <1px 视为重复
+        dedup.push_back(anchors[i]);
+      }
+      dedup.push_back(anchors.back());
+      anchors = std::move(dedup);
+    }
+    return anchors;
+  };
+  float eps = epsPx;
+  std::vector<ImVec2> anchors = collectAnchors(eps);
+  // 预算升压(同闭合拟合): eps×1.35迭代重简化直至达标, RDP eps单调收敛
+  while ((int)anchors.size() > maxAnchors) {
+    eps *= 1.35f;
+    std::vector<ImVec2> next = collectAnchors(eps);
+    if (next.size() >= anchors.size())
+      break;   // 已收敛(仅剩端点): 截断保护
+    anchors = std::move(next);
+  }
+  if ((int)anchors.size() > maxAnchors) {
+    // 兜底截断: 均匀抽稀内部点, 首尾端点严格保留
+    std::vector<ImVec2> thin;
+    thin.reserve((size_t)maxAnchors);
+    thin.push_back(anchors.front());
+    int inner = (int)anchors.size() - 2;
+    for (int k = 1; k < maxAnchors - 1; k++)
+      thin.push_back(anchors[1 + (int)((long long)inner * k / (maxAnchors - 1))]);
+    thin.push_back(anchors.back());
+    anchors = std::move(thin);
+  }
+  if ((int)anchors.size() < 2)
+    return {};
+  // CR尖角结构化(开放语义): 预算内全部结构化
+  {
+    int budget = maxAnchors - (int)anchors.size();
+    int maxExpand = budget > 0 ? budget / 3 : 0;
+    anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand, eps, true);
+  }
+  return anchors;
+}
+
 // ============================================================================
 // 自动匹配轮廓 — Ramer-Douglas-Peucker 简化 (供 curveAutoFitContour)
 // keep标记保留点(开放路径, 调用方负责闭合)
@@ -3794,15 +3880,19 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 // ============================================================================
 std::vector<ImVec2>
 crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
-                         float cornerDeg, float minEdge, int maxExpand,
-                         float minRounding) {
+                          float cornerDeg, float minEdge, int maxExpand,
+                          float minRounding, bool open) {
   const int n = (int)anchors.size();
   if (n < 3)
     return anchors;
-  const float cosThresh = std::cos(cornerDeg * 3.14159265f / 180.0f);
+  const float cosThresh = std::cos(cornerDeg * 3.14159265358979f / 180.0f);
   auto vlen = [](const ImVec2 &v) {
     return std::sqrt(v.x * v.x + v.y * v.y);
   };
+  // 邻居索引: open=开放路径(首尾无环绕邻居, 端点邻边长0→自然跳过角点结构化),
+  // 否则=闭合环(模索引环绕)
+  auto prevOf = [&](int i) { return open ? (i > 0 ? i - 1 : 0) : (i - 1 + n) % n; };
+  auto nextOf = [&](int i) { return open ? (i + 1 < n ? i + 1 : n - 1) : (i + 1) % n; };
   auto roundingOf = [&](float lin, float lout, float cosA) {
     // 不结构化时CR过角点的圆角偏差(对称边情形精确, 其余保守):
     // 相邻两段各 (len/8)*sin(转角/2) → 合计 min边/4 * sin(转角/2)
@@ -3814,9 +3904,9 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
   std::vector<std::pair<float, int>> sharp;
   if (maxExpand >= 0) {
     for (int i = 0; i < n; i++) {
-      const ImVec2 &prev = anchors[(i - 1 + n) % n];
+      const ImVec2 &prev = anchors[prevOf(i)];
       const ImVec2 &c = anchors[i];
-      const ImVec2 &next = anchors[(i + 1) % n];
+      const ImVec2 &next = anchors[nextOf(i)];
       const float dinx = c.x - prev.x, diny = c.y - prev.y;
       const float doutx = next.x - c.x, douty = next.y - c.y;
       const float lin = vlen({dinx, diny});
@@ -3844,9 +3934,9 @@ crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
   std::vector<ImVec2> out;
   out.reserve((size_t)n * 2);
   for (int i = 0; i < n; i++) {
-    const ImVec2 &prev = anchors[(i - 1 + n) % n];
+    const ImVec2 &prev = anchors[prevOf(i)];
     const ImVec2 &c = anchors[i];
-    const ImVec2 &next = anchors[(i + 1) % n];
+    const ImVec2 &next = anchors[nextOf(i)];
     const float dinx = c.x - prev.x, diny = c.y - prev.y;
     const float doutx = next.x - c.x, douty = next.y - c.y;
     const float lin = vlen({dinx, diny});
@@ -4635,11 +4725,17 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
 
   for (size_t ci = 0; ci < curves.size(); ci++) {
     const auto &curve = curves[ci];
-    if (curve.anchors.size() < 3)
+    // (#2820) 非闭合曲线2锚点即有效(绘制控制点); 闭合曲线需≥3
+    if (curve.anchors.size() < (curve.open ? size_t(2) : size_t(3)))
       continue;
 
     ImU32 curveColor = curve.inverted ? invertedColor : objectKindColor(curve.objectKind);
     ImU32 handleBorderColor = curveColor;
+
+    // (#2820/#14009-1) 矢量图线框图层: 不显示原线框折线, 只显示GPU矢量图
+    // (控制点保留 — 编辑/悬停Tab遮盖层级仍需交互)
+    bool vectorHidden = editor::isEditorActive() &&
+                        editor::editorCurveOverlayIsVector((int)ci);
 
     // 采样量自适应(防顶点爆炸): 锚点很多时(实例: 识别草地765锚点)
     //   24段/弧 → 18360采样点 ≈ 74K ImGui顶点, 超过ImGui单draw命令
@@ -4654,7 +4750,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg,
                              flipH);
 
-    if (s_samples.size() >= 2)
+    if (s_samples.size() >= 2 && !vectorHidden)
       dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
                       curve.open ? 0 : ImDrawFlags_Closed);   // (#2820) 非闭合不连回起点
 
@@ -4682,11 +4778,10 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   }
 
   if (g_overlay.isDrawing && g_overlay.drawPoints.size() > 1) {
-    // 检测是否处于反相绘制状态 由input_handler设置的drawInvertMode标志
-    bool drawInverted = g_overlay.drawInvertMode;
-    ImU32 drawColor = drawInverted ? IM_COL32(255, 152, 0, 180) : objectKindColor(kDefaultObjectKind, 180);
-    ImU32 drawFillColor = drawInverted ? IM_COL32(255, 152, 0, 30) : objectKindColor(kDefaultObjectKind, 30);
-    ImU32 drawHintColor = drawInverted ? IM_COL32(255, 152, 0, 80) : objectKindColor(kDefaultObjectKind, 80);
+    // (#2820/#14009-3) 反相绘制模式已删除(反相只通过右键菜单/快捷键切换)
+    ImU32 drawColor = objectKindColor(kDefaultObjectKind, 180);
+    ImU32 drawFillColor = objectKindColor(kDefaultObjectKind, 30);
+    ImU32 drawHintColor = objectKindColor(kDefaultObjectKind, 80);
     if (g_overlay.drawRectMode) {
       // 矩形线框绘制: 实时显示从起点到当前鼠标位置的矩形
       ImVec2 &p0 = g_overlay.drawStartPoint;
@@ -4698,7 +4793,8 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       // 曲线绘制: 显示鼠标轨迹
       dl->AddPolyline(g_overlay.drawPoints.data(),
                       (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
-      if (g_overlay.drawPoints.size() > 2) {
+      // 闭合提示线(起点连线) — 非闭合模式(Alt)不显示 (#2820/#14009-7)
+      if (g_overlay.drawPoints.size() > 2 && !g_overlay.drawOpenMode) {
         dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
                     drawHintColor, 1.0f);
       }

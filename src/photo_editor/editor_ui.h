@@ -125,6 +125,19 @@ int editorSeparateCurve(int curveIdx);
 // Esc=取消; 重名自动追加数字后缀)。layerIdx=-1 → 当前活动层; 目标无效则忽略
 void editorBeginLayerRename(int layerIdx = -1);
 
+// (#2820/#14009-1) overlay曲线(展开序)是否属于矢量图线框图层(隐藏原线框折线用)
+bool editorCurveOverlayIsVector(int overlayCurveIdx);
+// (#2820/#14009-6) Tab/Shift+Tab归编辑器判定: 编辑器激活+overlay可见+悬停线框
+// 控制点+目标层可编辑+无弹出菜单/文本输入焦点 (WndProc在ImGui处理前调用)
+bool editorWantsTabKey();
+// (#2820/#14009-3) Shift+左键矢量渐变填充: 画布拖动两点=渐变控制点(起点色=前景/
+// 终止色=背景)。Press=按下沿(mx,my屏幕坐标,true=已消费进入拖拽); DragActive=
+// 拖拽进行中(释放时Release应用); Cancel=面板/异常路径取消不应用
+bool editorVectorGradientPress(float mx, float my);
+bool editorVectorGradientDragActive();
+void editorVectorGradientRelease();
+void editorVectorGradientCancel();
+
 // 当前选区GPU纹理(RGBA, A=强度0-255; 缓存, selection.version失效重建;
 // 无选区=INVALID_TEX)。(#2740) 范围蒙版GPU管线共用(editor_paint剪贴板路径)
 render::TexHandle getSelectionTexture();
