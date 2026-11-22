@@ -865,8 +865,11 @@ bool OverlayState::addCurveFromFreehand(
     if (curveInflectionCount(pathPx) > kFreehandInflectionComplex) {
       // eps = 2×渲染偏差目标: CR插值偏差≈相邻锚点弦高的1/4, 2×弦高预算
       // 保证渲染偏差≈precisionPx (同源补偿系数)
+      // (#14061-2) structureCorners=false: 手绘圆润曲线(圆)不做尖角结构化,
+      // 防止小圆被直化成多边形
       anchors = fitFreehandAnchorsPrecise(
-          pathPx, 2.0f * std::max(precisionPx, 0.1f));
+          pathPx, 2.0f * std::max(precisionPx, 0.1f),
+          (int)kWireframeMaxAnchors, /*structureCorners=*/false);
       for (auto &a : anchors) {
         a.x /= dispW;
         a.y /= dispH;
@@ -3645,7 +3648,7 @@ int curveInflectionCount(const std::vector<ImVec2> &pathPx) {
 
 std::vector<ImVec2>
 fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
-                          int maxAnchors) {
+                          int maxAnchors, bool structureCorners) {
   int n = (int)pathPx.size();
   if (n < 3 || epsPx <= 0.0f || maxAnchors < 3)
     return {};
@@ -3742,7 +3745,9 @@ fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
   // minRounding=eps: 偏差驱动 — 圆角偏差≤容差的自然轮廓小弯保留单锚
   // (免C×2重复控制点); maxExpand 预算 = 上限-当前, 预算内全部尖角结构化
   // (结构化角数≤budget/3, 数学保证输出≤maxAnchors)。
-  {
+  // (#14061-2) structureCorners=false: 手绘圆润闭合曲线(圆等)不做尖角
+  // 结构化 — 尖角4锚直化会把小圆变成直边多边形; 纯RDP+CR平滑即可。
+  if (structureCorners) {
     int budget = maxAnchors - (int)anchors.size();
     int maxExpand = budget > 0 ? budget / 3 : 0;
     anchors = crCornerStructureAnchors(anchors, 60.0f, 6.0f, maxExpand, eps);
@@ -4754,15 +4759,12 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
                       curve.open ? 0 : ImDrawFlags_Closed);   // (#2820) 非闭合不连回起点
 
-    // (#2820/#14015-1) 矢量图线框图层: 控制点也隐藏(只显示GPU矢量图);
-    // 悬停命中(findNearestAnchor)是独立几何判定, 不受绘制影响 — Tab遮盖
-    // 层级/拖拽编辑仍可用
-    if (vectorHidden)
-      continue;
-
     // Draw ALL control points; no arc-length LOD thinning. Dense anchors
     // must all be visible; hover/drag highlight (enlarged, amber) is kept.
     // Style: white filled core + curve-color outline, r=4.5px.
+    // (#14061-1) 矢量图线框控制点: 鼠标接近(<300px)才显示, 距离越远越透明;
+    // 悬停/拖拽中的锚点始终不透明。非矢量曲线保持常显。
+    const float anchorFadeDist = 300.0f;
     const size_t nAnch = curve.anchors.size();
     s_anchorsScr.resize(nAnch);
     // Fill all screen coords first (static reuse buffer — no read-while-write).
@@ -4776,10 +4778,27 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                       ((int)ci == g_overlay.hoverCurveIdx &&
                        (int)ai == g_overlay.hoverAnchorIdx);
       const ImVec2 &p = s_anchorsScr[ai];
+      float fade = 1.0f;
+      if (vectorHidden && !isActive) {
+        float dx = p.x - mouseX, dy = p.y - mouseY;
+        float d = std::sqrt(dx * dx + dy * dy);
+        fade = d < anchorFadeDist ? (1.0f - d / anchorFadeDist) : 0.0f;
+      }
+      if (fade <= 0.0f)
+        continue;
       float r = isActive ? grabRadius : 4.5f;
       ImU32 fillColor = isActive ? hoverColor : handleColor;
+      ImU32 borderColor = handleBorderColor;
+      if (fade < 1.0f) {
+        auto fadeCol = [fade](ImU32 c) {
+          return (c & 0x00FFFFFFu) |
+                 ((ImU32)(float(((c >> 24) & 0xFFu)) * fade) << 24);
+        };
+        fillColor = fadeCol(fillColor);
+        borderColor = fadeCol(borderColor);
+      }
       dl->AddCircleFilled(p, r, fillColor);
-      dl->AddCircle(p, r, handleBorderColor, 0, 2.0f);
+      dl->AddCircle(p, r, borderColor, 0, 2.0f);
     }
   }
 

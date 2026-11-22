@@ -4690,7 +4690,7 @@ static void renderLeftPanel(){
                     {   // (#2820/#14009-2) 线宽+线色一行: 滑条标签"线宽线色", 色块紧随标签右侧
                         // (labelPad预留色块宽度 → 滑条行整体含色块纳入面板自动宽度计算)
                         const float swatchSz=ImGui::GetTextLineHeight()+4.f; // 色块尺寸(同ColorPopupButton4)
-                        uisl::Opts o;o.step=0.01f;o.fmt="%.2f";o.shown=_("线宽线色");
+                        uisl::Opts o;o.step=0.001f;o.fmt="%.3f";o.shown=_("线宽线色");
                         o.useItemWidth=false;o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;
                         o.labelPad=8.f+ImGui::GetStyle().ItemSpacing.x+swatchSz;
                         uisl::Result res;float wv=bs.width;

@@ -724,7 +724,8 @@ constexpr size_t kWireframeMaxAnchors = 256;
 // 直边零偏差+尖角零偏差)。锚点<3 时返回空。
 std::vector<ImVec2>
 fitFreehandAnchorsPrecise(const std::vector<ImVec2> &pathPx, float epsPx,
-                          int maxAnchors = (int)kWireframeMaxAnchors);
+                          int maxAnchors = (int)kWireframeMaxAnchors,
+                          bool structureCorners = true);
 
 // 非闭合曲线(Alt画线)开放路径精确拟合 (#2820/#14009-7)。
 // pathPx: 图像像素空间开放轨迹; RDP直接简化开放折线 — 首/尾锚点必然保留

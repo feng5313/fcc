@@ -14,6 +14,7 @@
 #include "../imgui.h"          // ImVec2(锚点采样接口参数类型)
 #include "../curve.h"          // sampleClosedCurve / sampleOpenCurve
 #include "../render_backend.h"
+#include "clipper2/clipper.h"  // (#14061-5) InflatePaths: 等距偏移正确处理自交
 #include <cmath>
 #include <cstring>
 
@@ -113,53 +114,44 @@ static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) 
     }
 }
 
-// 等距偏移环带边集: outer正序+inner逆序构成单一闭合多边形(孔自然排除)。
-// miter法线按相邻段平均, 尖角限制最大外伸2×半宽防爆炸。
+// 等距偏移环带边集 — Clipper2 InflatePaths(#14061-5根治):
+// 对采样折线做真正的等距偏移(±hw的并集), 急转/密点/自交场景输出干净定向
+// 多边形(无绕组歧义)。旧手搓outer+inner环带在急转处自交, poly_coverage的
+// abs(winding)把外侧绕组-1区域误填=无锚点的渲染横线(#14062风主实锤)。
 static void ringEdges(const std::vector<ImVec2>& px, bool closed, float hw,
                       std::vector<float>& edges, float bbox[4]) {
     edges.clear();
     int n = (int)px.size();
     if (n < 2 || hw <= 0.f) return;
-    std::vector<ImVec2> outer((size_t)n), inner((size_t)n);
     bbox[0] = 1e9f; bbox[1] = 1e9f; bbox[2] = -1e9f; bbox[3] = -1e9f;
-    for (int i = 0; i < n; i++) {
-        int pi = closed ? (i - 1 + n) % n : (i > 0 ? i - 1 : i);
-        int ni = closed ? (i + 1) % n : (i + 1 < n ? i + 1 : i);
-        float dx1 = px[i].x - px[pi].x, dy1 = px[i].y - px[pi].y;
-        float dx2 = px[ni].x - px[i].x, dy2 = px[ni].y - px[i].y;
-        float l1 = std::sqrt(dx1 * dx1 + dy1 * dy1), l2 = std::sqrt(dx2 * dx2 + dy2 * dy2);
-        if (l1 < 1e-6f && l2 < 1e-6f) { outer[i] = inner[i] = px[i]; continue; }
-        if (l1 < 1e-6f) { dx1 = dx2; dy1 = dy2; l1 = l2; }
-        if (l2 < 1e-6f) { dx2 = dx1; dy2 = dy1; l2 = l1; }
-        // 单位法线(左正方向), 两段平均后再归一 → miter方向
-        float nx1 = -dy1 / l1, ny1 = dx1 / l1;
-        float nx2 = -dy2 / l2, ny2 = dx2 / l2;
-        float mx = nx1 + nx2, my = ny1 + ny2;
-        float ml = std::sqrt(mx * mx + my * my);
-        if (ml < 1e-6f) { mx = nx1; my = ny1; ml = 1.f; }   // 180°回折: 取入边法线
-        mx /= ml; my /= ml;
-        float cosH = std::max(mx * nx1 + my * ny1, 0.35f);  // 半角余弦下限=miter≤2.9hw
-        float ext = hw / cosH;
-        outer[i] = { px[i].x + mx * ext, px[i].y + my * ext };
-        inner[i] = { px[i].x - mx * ext, px[i].y - my * ext };
-        for (const ImVec2& q : { outer[i], inner[i] }) {
-            bbox[0] = std::min(bbox[0], q.x); bbox[1] = std::min(bbox[1], q.y);
-            bbox[2] = std::max(bbox[2], q.x); bbox[3] = std::max(bbox[3], q.y);
+    // px→Clipper整数域(×256 ≈ 0.004px精度; 4K画布+偏移仍在int64安全域)
+    const double kS = 256.0;
+    Clipper2Lib::Path64 line;
+    line.reserve((size_t)n);
+    for (const auto& p : px)
+        line.push_back({(int64_t)std::llround((double)p.x * kS),
+                        (int64_t)std::llround((double)p.y * kS)});
+    Clipper2Lib::Paths64 sol = Clipper2Lib::InflatePaths(
+        Clipper2Lib::Paths64{line}, (double)hw * kS,
+        Clipper2Lib::JoinType::Miter,
+        closed ? Clipper2Lib::EndType::Polygon
+               : Clipper2Lib::EndType::Butt);
+    edges.reserve(sol.size() * 8);
+    for (const auto& path : sol) {
+        const int m = (int)path.size();
+        if (m < 3) continue;
+        for (int i = 0; i < m; i++) {
+            const auto& a = path[i];
+            const auto& b = path[(i + 1) % m];
+            float ax = (float)(a.x / kS), ay = (float)(a.y / kS);
+            float bx = (float)(b.x / kS), by = (float)(b.y / kS);
+            edges.push_back(ax); edges.push_back(ay);
+            edges.push_back(bx); edges.push_back(by);
+            bbox[0] = std::min(bbox[0], std::min(ax, bx));
+            bbox[1] = std::min(bbox[1], std::min(ay, by));
+            bbox[2] = std::max(bbox[2], std::max(ax, bx));
+            bbox[3] = std::max(bbox[3], std::max(ay, by));
         }
-    }
-    edges.reserve((size_t)2 * n * 4);
-    auto addEdge = [&](const ImVec2& a, const ImVec2& b) {
-        edges.push_back(a.x); edges.push_back(a.y);
-        edges.push_back(b.x); edges.push_back(b.y);
-    };
-    for (int i = 0; i + 1 < n; i++) addEdge(outer[i], outer[i + 1]);
-    if (closed) addEdge(outer[n - 1], outer[0]);
-    for (int i = n - 1; i > 0; i--) addEdge(inner[i], inner[i - 1]);
-    if (closed) {
-        addEdge(inner[0], inner[n - 1]);       // 内环闭合(与外环反向 → 孔洞被绕组排除)
-    } else {
-        addEdge(inner[n - 1], outer[n - 1]);   // 末端封口
-        addEdge(outer[0], inner[0]);           // 始端封口
     }
 }
 
@@ -219,7 +211,10 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                                        (bmaxy - bminy) * (bmaxy - bminy));
         // (#2820/#14017) 描边半宽 = width×外接圆半径×0.5 → 全宽=width×circR,
         // 严格对应滑条数值(1.0=描边宽度恰为外接圆半径)
-        float hw = 0.5f * std::max(st.width, 0.f) * std::max(circR, 1.f);
+        // (#14061-3) width≈0(≤0.005)时强制hw=0: 0=无轮廓, 不允许浮点残留
+        float hw = st.width > 0.005f
+                       ? 0.5f * std::max(st.width, 0.f) * std::max(circR, 1.f)
+                       : 0.f;
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp) {
             if (e.empty()) return;
