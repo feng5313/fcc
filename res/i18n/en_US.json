@@ -103,6 +103,7 @@
     "线宽": "Stroke width",
     "描边线宽(0=不描边): 1.0代表该线框外接圆半径": "Stroke width (0 = none): 1.0 equals the wireframe's bounding-circle radius",
     "线宽线色": "Width & color",
+    "渐变连线未与线框重叠": "Gradient line does not overlap any wireframe",
     "线框描边颜色(支持透明通道)\n闭合线框线色不受渐变填充影响; 非闭合曲线启用渐变后线色被渐变覆盖": "Wireframe stroke color (supports alpha channel)\nClosed wireframe stroke is not affected by gradient fill; open-curve stroke is overridden by the gradient",
     "左键画线框，Shift+左键 渐变填充": "LMB draw wireframe, Shift+LMB gradient fill",
     "线颜色": "Stroke color",

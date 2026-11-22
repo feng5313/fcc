@@ -43,6 +43,7 @@
     "线宽": "Largeur de trait",
     "描边线宽(0=不描边): 1.0代表该线框外接圆半径": "Largeur du trait (0 = aucun) : 1.0 correspond au rayon du cercle englobant du trace",
     "线宽线色": "Largeur et couleur",
+    "渐变连线未与线框重叠": "La ligne de degrade ne chevauche aucune bordure",
     "线框描边颜色(支持透明通道)\n闭合线框线色不受渐变填充影响; 非闭合曲线启用渐变后线色被渐变覆盖": "Couleur du trace (canal alpha pris en charge)\nLe trace ferme n'est pas affecte par le remplissage degrade ; sur les courbes ouvertes le degrade remplace la couleur",
     "左键画线框，Shift+左键 渐变填充": "Glisser-gauche dessine une bordure, Shift+gauche remplissage degrade",
     "线颜色": "Couleur de trait",

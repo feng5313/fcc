@@ -43,6 +43,7 @@
     "线宽": "Grosor de linea",
     "描边线宽(0=不描边): 1.0代表该线框外接圆半径": "Grosor del trazo (0 = ninguno): 1.0 equivale al radio del circulo envolvente del trazo",
     "线宽线色": "Grosor y color",
+    "渐变连线未与线框重叠": "La linea de degradado no superpone ningun marco",
     "线框描边颜色(支持透明通道)\n闭合线框线色不受渐变填充影响; 非闭合曲线启用渐变后线色被渐变覆盖": "Color del trazo (admite canal alfa)\nEl trazo cerrado no se ve afectado por el relleno degradado; en curvas abiertas el degradado sustituye al color",
     "左键画线框，Shift+左键 渐变填充": "Arrastrar-izquierda dibuja marco, Shift+izquierda relleno degradado",
     "线颜色": "Color de linea",

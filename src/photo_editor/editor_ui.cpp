@@ -422,10 +422,11 @@ static float vecPointSegDist(const ImVec2& p,const ImVec2& a,const ImVec2& b){
 
 // (#2820/#13997) 矢量渐变填充应用: 画布拖动两点=渐变控制点,
 // 起点色=前景/终止色=背景(各带alpha)。仅作用于选中的矢量线框图层;
-// (#2820/#14015-4) 填充对象选择规则: 每个线框算"重叠比例"=与两点连线重叠的
-// 采样点(被上层遮盖的不计)÷该线框采样总数, 取比例最高者; 全不重叠取最近者。
-// 遮盖(上层优先): 图层索引更大(栈序上层)或同层内曲线序更大的矢量线框 —
-// 闭合=填充多边形包含; 非闭合=描边环带(采样折线距离≤描边半宽)。
+// (#2820/#14015-4终版) 填充对象选择规则: 连线离散采样, 每个线框算重叠比例=
+// 落入该线框区域(闭合=填充多边形内/贴边≤band; 非闭合=贴近轨迹≤描边半宽+band)
+// 且未被上层遮盖的连线采样点÷连线采样总数, 取比例最高; 全部为0(连线在所有
+// 线框外)不填充。遮盖(上层优先): 图层索引更大(栈序上层)或同层内曲线序更大的
+// 矢量线框 — 闭合=填充多边形包含; 非闭合=描边环带(采样折线距离≤描边半宽)。
 static void applyVectorGradientFill(EditorContext& ctx,float x0,float y0,float x1,float y1){
     std::vector<Layer*> tgt;
     for(int idx:ctx.getSelectedIndices()){
@@ -489,29 +490,45 @@ static void applyVectorGradientFill(EditorContext& ctx,float x0,float y0,float x
         return false;
     };
 
-    int bestLi=-1,bestCi=-1; float bestRatio=0.f,bestHits=0.f,bestDist=1e30f;
+    // (#14015-4终版) 连线离散采样(M点): 重叠判定统一在连线域 —
+    // 每个线框的重叠比例 = 未被上层遮盖的命中连线采样点 ÷ M
+    const int M=64;
+    std::vector<ImVec2> linePts((size_t)M);
+    for(int k=0;k<M;k++){
+        float t=(float)k/(float)(M-1);
+        linePts[(size_t)k]={x0+t*dx,y0+t*dy};
+    }
+    // 点到线框轮廓折线的最近距离≤r
+    auto nearOutline=[&](const ImVec2& p,const VecCand& c,float r)->bool{
+        const auto& s=c.smp;
+        const size_t n=s.size();
+        if(n<2)return false;
+        for(size_t i=0;i<n;i++){
+            if(c.open){ if(i+1<n&&vecPointSegDist(p,s[i],s[i+1])<=r)return true; }
+            else{ if(vecPointSegDist(p,s[i],s[(i+1)%n])<=r)return true; }
+        }
+        return false;
+    };
+    int bestLi=-1,bestCi=-1; float bestRatio=0.f;
     for(const auto& c:all){
         if(std::find(tgt.begin(),tgt.end(),c.l)==tgt.end())continue;   // 仅选中层为填充目标
-        int hits=0; float minPerp=1e30f;
-        for(const auto& s:c.smp){
-            float px=s.x-x0, py=s.y-y0;
-            float tRaw=(px*dx+py*dy)/len2;                    // 渐变轴上的投影参数
-            float t=std::clamp(tRaw,0.f,1.f);
-            float cxp=x0+t*dx-s.x, cyp=y0+t*dy-s.y;
-            float perp=std::sqrt(cxp*cxp+cyp*cyp);
-            minPerp=std::min(minPerp,perp);
-            if(perp<=band&&tRaw>=0.f&&tRaw<=1.f&&!covered(c,s))hits++;   // 未被遮盖的重叠点
-        }
-        float ratio=c.smp.empty()?0.f:(float)hits/(float)c.smp.size();
-        if(ratio>0.f){
-            if(ratio>bestRatio||(ratio==bestRatio&&(float)hits>bestHits)){
-                bestRatio=ratio;bestHits=(float)hits;bestLi=c.li;bestCi=c.ci;
+        int hits=0;
+        for(const auto& p:linePts){
+            bool overlap;
+            if(c.open){
+                // 非闭合曲线: 连线贴近其轨迹(描边带+band)
+                overlap=nearOutline(p,c,c.hw+band);
+            }else{
+                // 闭合线框: 连线点在填充区域内或贴近边界
+                overlap=(c.smp.size()>=3&&vecPointInPoly(p,c.smp))||nearOutline(p,c,band);
             }
-        }else if(bestRatio<=0.f&&minPerp<bestDist){   // 全不重叠: 保留最近者fallback
-            bestDist=minPerp;bestLi=c.li;bestCi=c.ci;
+            if(overlap&&!covered(c,p))hits++;   // 被上层遮盖的连线部分不计
         }
+        float ratio=(float)hits/(float)M;
+        if(ratio>bestRatio){bestRatio=ratio;bestLi=c.li;bestCi=c.ci;}
     }
-    if(bestLi<0||bestCi<0){ g_viewer.showToast(_("没有可填充的线框")); return; }
+    // (#14015-4终版) 连线未与任何线框重叠(全在框外) → 不填充
+    if(bestLi<0||bestCi<0){ g_viewer.showToast(_("渐变连线未与线框重叠")); return; }
     Layer* bestL=ctx.layers[bestLi].get();
     if(!bestL||bestCi>=(int)bestL->curveStyles.size()){ g_viewer.showToast(_("没有可填充的线框")); return; }
     Layer::VectorStyle& st=bestL->curveStyles[(size_t)bestCi];

@@ -43,6 +43,7 @@
     "线宽": "Linienstärke",
     "描边线宽(0=不描边): 1.0代表该线框外接圆半径": "Linienstärke (0 = keine): 1.0 entspricht dem Radius des Umkreises des Wireframes",
     "线宽线色": "Staerke & Farbe",
+    "渐变连线未与线框重叠": "Verlaufslinie ueberlappt kein Wireframe",
     "线框描边颜色(支持透明通道)\n闭合线框线色不受渐变填充影响; 非闭合曲线启用渐变后线色被渐变覆盖": "Wireframe-Linienfarbe (mit Alphakanal)\nGeschlossene Wireframes bleiben von der Verlaufsfuellung unberuehrt; offene Kurven werden vom Verlauf ueberdeckt",
     "左键画线框，Shift+左键 渐变填充": "Links ziehen zeichnet Wireframe, Shift+Links Verlaufsfuellung",
     "线颜色": "Linienfarbe",
