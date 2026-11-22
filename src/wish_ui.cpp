@@ -1,7 +1,8 @@
 // =====================================================================================
 // wish_ui.cpp — 关于页「愿望树」区块（#13745）：折叠默认关闭、矢量五角星星数（imgui
 // 字体无 emoji 字形，手绘黄填充+橙边）、行内动作超链接（支持绿/反对红，#13840）、
-// 2048 字节文本限制（超出才提示）、显示更多（后继排名 30 分支）。星数为 0 时消耗星动作禁用；发布需 ≥10 字节。
+// 2048 字节文本限制（超出才提示）、显示更多（后继排名 30 分支）。星数为 0 时消耗星动作
+// 不再禁用（#14011）：hover 提示照常显示，点击仅弹 toast 不执行；发布需 ≥10 字节。
 // 网络与状态全在 pay::site；本文件只呈现。异步动作在 detach 线程执行（渲染线程不阻塞）。
 // =====================================================================================
 #include "wish_ui.h"
@@ -18,6 +19,7 @@
 #include "pay/pay_site.h"
 #include "platform_win32.h"  // dpi()
 #include "ui_theme.h"        // getAccentColor()
+#include "viewer.h"          // g_viewer.showToast（#14011 无星点击提示）
 
 #include <windows.h>  // ShellExecuteW（进展 PR 链接打开）
 
@@ -224,12 +226,18 @@ void renderAboutWishSection() {
 
     // （星暂停计费横幅已按风主指示移除；暂停机制本身不变，见 pay_core 计费折算）
 
-    // ---- 根分支「新愿望」按钮（消耗一颗星，新愿望拥有一颗星；无星禁用） ----
-    ImGui::BeginDisabled(w.busy || w.stars == 0);
+    // ---- 根分支「新愿望」按钮（消耗一颗星，新愿望拥有一颗星） ----
+    // #14011 风主令：无星不再禁用（禁用态 hover 提示无法显示）——按钮恒可用、hover 照常
+    // 显示消耗说明；无星点击不展开编辑器，只弹 toast 提示获取途径。
+    ImGui::BeginDisabled(w.busy);
     if (ImGui::Button(_("wish.new"))) {
-        g_comp.parentId = 0;
-        g_comp.buf.clear();
-        g_comp.truncNotice = false;
+        if (w.stars == 0) {
+            g_viewer.showToast(_("wish.no_star_toast"));
+        } else {
+            g_comp.parentId = 0;
+            g_comp.buf.clear();
+            g_comp.truncNotice = false;
+        }
     }
     if (ImGui::IsItemHovered())   // hover 提示（风主令：发布新愿望消耗说明）
         ImGui::SetTooltip("%s", _("wish.tip_new_root"));
@@ -401,19 +409,32 @@ void renderAboutWishSection() {
                     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                                         ImVec2(ImGui::GetStyle().ItemSpacing.x, dpi(1.0f)));
                 ImGui::SameLine();
-                if (actionLink(_("wish.support"), kSupGreen, !w.busy && w.stars != 0,
-                               _("wish.tip_cost"), &rowItemHot))
-                    pay::site::wishPerformAsync(pay::site::WishSupport, n->id, "");
+                // #14011：无星不禁用（hover 提示照常显示原文案），点击无星只弹 toast
+                if (actionLink(_("wish.support"), kSupGreen, !w.busy,
+                               _("wish.tip_cost"), &rowItemHot)) {
+                    if (w.stars == 0)
+                        g_viewer.showToast(_("wish.no_star_toast"));
+                    else
+                        pay::site::wishPerformAsync(pay::site::WishSupport, n->id, "");
+                }
                 ImGui::SameLine();
-                if (actionLink(_("wish.negate"), kNegRed, !w.busy && w.stars != 0,
-                               _("wish.tip_negate"), &rowItemHot))   // #13958：反对提示含返还说明
-                    pay::site::wishPerformAsync(pay::site::WishNegate, n->id, "");
+                if (actionLink(_("wish.negate"), kNegRed, !w.busy,
+                               _("wish.tip_negate"), &rowItemHot)) {   // #13958：反对提示含返还说明
+                    if (w.stars == 0)
+                        g_viewer.showToast(_("wish.no_star_toast"));
+                    else
+                        pay::site::wishPerformAsync(pay::site::WishNegate, n->id, "");
+                }
                 ImGui::SameLine();
-                if (actionLink(_("wish.child_new"), getAccentColor(), !w.busy && w.stars != 0,
+                if (actionLink(_("wish.child_new"), getAccentColor(), !w.busy,
                                _("wish.tip_new_child"), &rowItemHot)) {
-                    g_comp.parentId = n->id;
-                    g_comp.buf.clear();
-                    g_comp.truncNotice = false;
+                    if (w.stars == 0) {
+                        g_viewer.showToast(_("wish.no_star_toast"));
+                    } else {
+                        g_comp.parentId = n->id;
+                        g_comp.buf.clear();
+                        g_comp.truncNotice = false;
+                    }
                 }
 
                 if (enRow) {   // 英文对照行：与中文文本列对齐、自动折行不超底色、行间隔1px（#13840）

@@ -1518,6 +1518,7 @@
     "wish.refresh": "Plus...",
     "wish.rejected": "Refusé par la revue de contenu ; étoile de souhait remboursée",
     "wish.no_star": "Aucune étoile de souhait disponible",
+    "wish.no_star_toast": "Aucune étoile de souhait. Obtenez-en en partageant le programme ou en payant.",
     "wish.not_found": "Ce souhait n'existe plus (peut avoir été supprimé par une opposition)",
     "wish.quota": "Limite de requêtes atteinte, réessayez plus tard",
     "wish.too_deep": "Limite de profondeur des branches dépassée",

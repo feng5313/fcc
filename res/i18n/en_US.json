@@ -1523,6 +1523,7 @@
     "wish.refresh": "More...",
     "wish.rejected": "Rejected by content review; your wish star was refunded",
     "wish.no_star": "No unused wish star available",
+    "wish.no_star_toast": "No wish stars. Get them by sharing the program or paying.",
     "wish.not_found": "This wish no longer exists (possibly deleted by opposition)",
     "wish.quota": "Request limit reached, try again later",
     "wish.too_deep": "Wish branch depth limit exceeded",

@@ -1517,6 +1517,7 @@
     "wish.refresh": "Mehr...",
     "wish.rejected": "Von Inhaltsprüfung abgelehnt; Wunschstern zurückerstattet",
     "wish.no_star": "Kein unverbrauchter Wunschstern verfügbar",
+    "wish.no_star_toast": "Keine Wunschsterne. Erhalten Sie welche durch Teilen des Programms oder Bezahlen.",
     "wish.not_found": "Dieser Wunsch existiert nicht mehr (möglicherweise durch Ablehnung gelöscht)",
     "wish.quota": "Anfragegrenze erreicht, versuchen Sie später erneut",
     "wish.too_deep": "Zweigtiefe überschritten",

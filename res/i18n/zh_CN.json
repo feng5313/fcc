@@ -335,6 +335,7 @@
     "wish.refresh": "更多…",
     "wish.rejected": "内容审查未通过，愿望星已返还",
     "wish.no_star": "没有可用的未消耗愿望星",
+    "wish.no_star_toast": "无愿望星，可通过分享程序或付费获取。",
     "wish.not_found": "该愿望已不存在（可能因反对被删除）",
     "wish.quota": "请求次数已达上限（请稍后再试）",
     "wish.too_deep": "愿望分支层级已达上限",
