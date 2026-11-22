@@ -209,6 +209,26 @@ struct Layer {
     // 每条曲线是否为反相线框(与curveAnchors一一对应): 反相=删除mask区域(挖孔)
     // 同一图层内正相/反相曲线可嵌套: 正相OR取并集, 反相做差集挖孔
     std::vector<bool> curveInverted;
+    // ── (#2820/#13997) 矢量图模式 ──
+    // 每个线框的绘制样式(与curveAnchors一一对应); 图层内曲线顺序=遮盖顺序(后者在上)
+    struct VectorStyle {
+        float width = 0.f;                    // 线宽: 0~1, 1.0=该线框外接圆半径
+        uint8_t line[4] = {0,0,0,255};        // 线颜色(支持alpha)
+        bool gradFill = false;                // 渐变填充启用(非闭合曲线=渐变替代单一线色描边)
+        uint8_t gc1[4] = {255,255,255,255};   // 渐变起始色(支持alpha)
+        uint8_t gc2[4] = {0,0,0,255};         // 渐变终止色(支持alpha)
+        float gx1 = 0.f, gy1 = 0.f;           // 渐变控制点1(画布归一化坐标)
+        float gx2 = 1.f, gy2 = 1.f;           // 渐变控制点2(画布归一化坐标)
+    };
+    std::vector<VectorStyle> curveStyles;     // 与curveAnchors一一对应
+    // 每条曲线是否非闭合(与curveAnchors一一对应, Alt画线): 只描边不填充,
+    // 且不参与限制范围(不进eraseMask) — 风主令#13998
+    std::vector<char> curveOpen;
+    bool isVectorLayer = false;               // 矢量图标记: 线框以GPU矢量渲染参与显示合成
+    // GPU矢量内容渲染缓存(画布尺寸RGBA8): 签名变化即重建, 编辑器/看图共用
+    uint32_t vectorTexHandle = 0;             // render::TexHandle
+    int vectorTexW = 0, vectorTexH = 0;
+    uint64_t vectorSig = 0;                   // 已渲染内容签名(0=未渲染)
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);
@@ -435,6 +455,8 @@ struct EditorContext {
     struct { bool rectMode=false;      // 矩形线框开关: 开启则绘制矩形线框
              bool invertMode=false;     // 反相开关: 开启或Shift按下时画出的线框带反相属性
              float precision=2.0f;     // 曲线精度: 同魔术棒精度, 值越小→控制点越多(细节丰富), 值越大→控制点越少(更平滑)
+             bool vecGradPending=false; // (#2820/#13997) 矢量渐变填充待命: 面板按钮切渐变工具后,
+                                        // 下一次画布拖动两点应用到选中矢量线框图层的线框(不写像素)
     } curve;
     float selectionFeather = 0.f;
 
@@ -581,6 +603,11 @@ void bumpLayerHistIdBase(uint32_t id);
 bool editorHideOtherLayers();
 bool editorShowAllLayers();
 
+// (#2820/#14000风主令) 矢量图线框层内遮盖次序调整: 鼠标悬停某线框控制点时
+// forward=true(Tab)上移一层 / false(Shift+Tab)下移一层 (同图层内与相邻曲线交换,
+// 数组后者绘制在上; 不同图层间遮盖由图层栈序决定)。返回true=已移动
+bool editorMoveHoveredCurveZ(bool forward);
+
 // ============================================================================
 // 生命周期
 // ============================================================================
@@ -719,6 +746,26 @@ bool getLiveAdjust(const std::string& imagePath, EditorAdjustData& out);
 
 // 图层合成 (editor_gpu.cpp 或 editor_paint.cpp 实现)
 uint32_t getCompositeTexture();
+
+// ── (#2820/#13997) 矢量图线框 — 纯GPU渲染 (editor_vector.cpp) ──
+// 一组矢量曲线(归一化锚点+样式), 图层内顺序=遮盖顺序(后者在上)
+struct VectorCurveData {
+    std::vector<std::vector<Layer::CurvePt>> anchors;   // 归一化锚点[0,1]²
+    std::vector<char> isRect;                   // 矩形线框(直角化采样)
+    std::vector<char> isOpen;                   // 非闭合曲线(只描边不填充)
+    std::vector<Layer::VectorStyle> styles;     // 每曲线样式
+};
+// 图层矢量内容签名: 锚点/样式/非闭合/矢量标记任一变化即不同(→ GPU RT重建)
+uint64_t layerVectorSignature(const Layer& l);
+// 确保图层GPU矢量内容纹理为最新(画布尺寸RGBA8); INVALID_TEX=不可用/未就绪
+uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
+void releaseLayerVectorTexture(Layer& l);
+// 曲线集→目标RT(画布尺寸RGBA8, alpha-over累加, 清空由调用方负责):
+// 编辑器与看图模式共用的唯一GPU矢量光栅化入口
+bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
+                            uint32_t dstRT);
+// 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
+bool layerVectorData(const Layer& l, VectorCurveData& out);
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA,
                      const std::vector<Layer*>* subset = nullptr);

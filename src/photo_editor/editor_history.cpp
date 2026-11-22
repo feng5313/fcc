@@ -32,6 +32,7 @@ static CurveSnap snapshotCurves() {
         cd.objectKind = (int)c.objectKind;
         cd.isRect = c.isRect;
         cd.inverted = c.inverted;
+        cd.open = c.open;   // (#2820) 非闭合曲线标志随快照
         cd.physActive = c.physics.active;
         cd.massMult = c.physics.massMult;
         cd.damping = c.physics.damping;
@@ -53,6 +54,7 @@ static void restoreCurves(const CurveSnap& snap) {
         c.objectKind = (ObjectKind)cd.objectKind;
         c.isRect = cd.isRect;
         c.inverted = cd.inverted;
+        c.open = cd.open;   // (#2820) 非闭合曲线标志恢复
         c.physics.active = cd.physActive;
         c.physics.massMult = cd.massMult;
         c.physics.damping = cd.damping;
@@ -199,6 +201,9 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         }
         ls.curveIsRect = layer->curveIsRect;
         ls.curveInverted = layer->curveInverted;
+        ls.isVectorLayer = layer->isVectorLayer;   // (#2820) 矢量图模式随快照
+        ls.curveStyles = layer->curveStyles;
+        ls.curveOpen = layer->curveOpen;
         snap.layers.push_back(std::move(ls));
     }
     snap.hasSelection=ctx.selection.hasSelection();
@@ -302,6 +307,9 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         }
         l->curveIsRect = ls.curveIsRect;
         l->curveInverted = ls.curveInverted;
+        l->isVectorLayer = ls.isVectorLayer;   // (#2820) 矢量图模式恢复
+        l->curveStyles = ls.curveStyles;
+        l->curveOpen = ls.curveOpen;
         l->texDirty=true;
         // (#2750) 蒙版层pixels恢复走texDirty; eraseMask纹理仅线框层使用
         if(l->isCurveLayer && l->hasEraseMask()) l->maskTexDirty=true;

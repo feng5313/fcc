@@ -834,7 +834,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
 
 bool OverlayState::addCurveFromFreehand(
     const std::vector<ImVec2> &normalizedPoints, int numAnchors, float dispW,
-    float dispH, float precisionPx) {
+    float dispH, float precisionPx, bool open) {
   if (normalizedPoints.size() < 3)
     return false;
   std::vector<ImVec2> anchors;
@@ -860,9 +860,12 @@ bool OverlayState::addCurveFromFreehand(
   // 简单曲线(拐点≤3)/未知显示尺寸/精确拟合失败: numAnchors 均匀采样
   if (anchors.empty())
     anchors = fitAnchors(normalizedPoints, numAnchors);
-  if (anchors.size() >= 3) {
+  // (#2820/#13997) 非闭合曲线2锚点即成立(首尾不连接), 闭合曲线需≥3
+  if (anchors.size() >= (open ? size_t(2) : size_t(3))) {
     pushUndo();
-    currentCurves().push_back(makeBezierCurve(std::move(anchors)));
+    BezierCurve nc = makeBezierCurve(std::move(anchors));
+    nc.open = open;
+    currentCurves().push_back(std::move(nc));
     save(currentImage);
     return true;
   }
@@ -4534,9 +4537,48 @@ std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
   return points;
 }
 
+// (#2820/#13997) 非闭合曲线采样: 段间共享锚点相接的开放折线(不连回起点)。
+// 端点用镜像外推虚拟控制点(2p1-p0 / 2p2-p1) — 保持首末段切线方向,
+// 又避免重复点导致centripetal参数退化(除0)
+std::vector<ImVec2> sampleOpenCurve(const std::vector<ImVec2> &anchors,
+                                    int segmentsPerArc, bool isRect) {
+  std::vector<ImVec2> upgraded;
+  if (isRect && anchors.size() == 4)
+    upgraded = rectCornerBezierAnchors(anchors);
+  const std::vector<ImVec2> &pts = upgraded.empty() ? anchors : upgraded;
+  std::vector<ImVec2> points;
+  int n = (int)pts.size();
+  if (n < 2 || segmentsPerArc < 1) return points;
+  if (isRect && upgraded.empty()) {   // 直角化: 直线段+中点, 开放不闭合
+    for (int i = 0; i + 1 < n; i++) {
+      const ImVec2 &a = pts[i];
+      const ImVec2 &b = pts[i + 1];
+      points.push_back(a);
+      points.push_back(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f));
+    }
+    points.push_back(pts[n - 1]);
+    return points;
+  }
+  points.reserve((size_t)(n - 1) * (size_t)segmentsPerArc + 1);
+  for (int i = 0; i + 1 < n; i++) {
+    const ImVec2 &p1 = pts[i];
+    const ImVec2 &p2 = pts[i + 1];
+    ImVec2 p0 = (i > 0) ? pts[i - 1] : ImVec2(2.f * p1.x - p2.x, 2.f * p1.y - p2.y);
+    ImVec2 p3 = (i + 2 < n) ? pts[i + 2]
+                            : ImVec2(2.f * p2.x - p1.x, 2.f * p2.y - p1.y);
+    for (int j = 0; j < segmentsPerArc; j++) {
+      float t = (float)j / (float)segmentsPerArc;
+      points.push_back(catmullRomCentripetal(p0, p1, p2, p3, t));
+    }
+  }
+  points.push_back(pts[n - 1]);   // 末点闭合采样序列
+  return points;
+}
+
 static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
                                   int segmentsPerArc, std::vector<ImVec2> &out,
-                                  bool isRect = false) {
+                                  bool isRect = false, bool open = false) {
+  if (open) { out = sampleOpenCurve(anchors, segmentsPerArc, isRect); return; }
   out.clear();
   // 同上 — isRect 4角输入升级为每直角4点贝塞尔后统一CR采样(禁折线)
   std::vector<ImVec2> upgraded;
@@ -4607,14 +4649,14 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     //   稀疏, 2段/弧Catmull-Rom形状保真足够; 锚点少(≤5)的曲线用24段。
     const int spa = std::min(24, std::max(
         2, 2048 / (int)std::max<size_t>(curve.anchors.size(), 1)));
-    sampleClosedCurveInto(curve.anchors, spa, s_samples, curve.isRect);
+    sampleClosedCurveInto(curve.anchors, spa, s_samples, curve.isRect, curve.open);
     for (auto &p : s_samples)
       p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg,
                              flipH);
 
     if (s_samples.size() >= 2)
       dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
-                      ImDrawFlags_Closed);
+                      curve.open ? 0 : ImDrawFlags_Closed);   // (#2820) 非闭合不连回起点
 
     // Draw ALL control points; no arc-length LOD thinning. Dense anchors
     // must all be visible; hover/drag highlight (enlarged, amber) is kept.

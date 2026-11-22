@@ -1810,6 +1810,14 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         if (editor::isEditorActive()) {
           editor::editorBeginLayerRename();
         }
+      } else if (action == "editor_curve_forward" ||
+                 action == "editor_curve_backward") {
+        // (#2820/#14000风主令) 鼠标悬停线框控制点时: Tab上移/Shift+Tab下移该线框
+        // 在图层内的遮盖次序(图层内曲线数组次序=矢量绘制次序, 后者盖前者)
+        if (editor::isEditorActive()) {
+          editor::editorMoveHoveredCurveZ(action == "editor_curve_forward");
+          g_viewer.needsUpdate = true;
+        }
       } else if (action == "editor_tool_brush" ||
                  action == "editor_tool_eraser" ||
                  action == "editor_tool_fill" ||
@@ -2676,6 +2684,8 @@ static void startDrawing(float mx, float my) {
   // 右键绘制曲线时currentTool可能是其他工具, 但只要编辑器激活就检查invertMode/Shift
   g_overlay.drawInvertMode = (editor::isEditorActive() &&
       (editor::editorCtx().curve.invertMode || (getCurrentMods() & BIND_MOD_SHIFT) != 0));
+  // (#2820/#13997) 按住Alt画线=非闭合曲线(首尾不自动连接)
+  g_overlay.drawOpenMode = (getCurrentMods() & BIND_MOD_ALT) != 0;
 }
 
 
@@ -2752,7 +2762,9 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
       }
 
       float sweepAngle = computeTotalSweepAngleDeg(g_overlay.drawPoints);
-      bool isArc = (drawDuration < g_config.sbRmbDrawArcTimeMax &&
+      // (#2820) 非闭合曲线不做圆/椭圆形状识别(二者为闭合轮廓)
+      bool isArc = !g_overlay.drawOpenMode &&
+                   (drawDuration < g_config.sbRmbDrawArcTimeMax &&
                     sweepAngle < g_config.sbRmbDrawArcTurnbackDeg);
 
       if (isArc) {
@@ -2790,9 +2802,12 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
         }
       } else {
         // 传入显示尺寸+精度目标 — 复杂曲线(拐点>3)自动切换精确拟合
+        // (#2820/#13997) Alt按住=非闭合曲线(首尾不连接)
         if (g_overlay.addCurveFromFreehand(normPoints, freehandAnchors,
-                                           dispW, dispH, freehandPrecisionPx))
-          v.showToast(_("已添加曲线"));
+                                           dispW, dispH, freehandPrecisionPx,
+                                           g_overlay.drawOpenMode))
+          v.showToast(g_overlay.drawOpenMode ? _("已添加曲线（非闭合）")
+                                             : _("已添加曲线"));
       }
       }
     }

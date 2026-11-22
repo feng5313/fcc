@@ -172,6 +172,7 @@ struct EditorPassBlobs {
     ID3DBlob* filterMiscB = nullptr;  // hlsl/render/filter_misc_ps.hlsl (#2741④)
     ID3DBlob* pasteApplyB = nullptr;  // hlsl/render/paste_apply_ps.hlsl (#2743)
     ID3DBlob* maskBlendB = nullptr;   // hlsl/render/adjust_mask_blend_ps.hlsl (#2749)
+    ID3DBlob* vectorShadeB = nullptr; // hlsl/render/vector_shade_ps.hlsl (#2820)
     void release() {
         if (eraseClipB) eraseClipB->Release();
         if (compositeB) compositeB->Release();
@@ -184,6 +185,7 @@ struct EditorPassBlobs {
         if (filterMiscB) filterMiscB->Release();
         if (pasteApplyB) pasteApplyB->Release();
         if (maskBlendB) maskBlendB->Release();
+        if (vectorShadeB) vectorShadeB->Release();   // (#2820)
 
         *this = EditorPassBlobs{};
     }
@@ -312,6 +314,7 @@ public:
         SAFE_RELEASE(m_floodCB); SAFE_RELEASE(m_floodApplyCB);
         SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
         SAFE_RELEASE(m_polyCB);
+        SAFE_RELEASE(m_vectorPS); SAFE_RELEASE(m_vectorCB);   // (#2820) 矢量上色pass
         SAFE_RELEASE(m_polyEdgeBuf); SAFE_RELEASE(m_polyEdgeSRV); m_polyEdgeCap = 0;
         for (int i = 0; i < 4; i++) {
             SAFE_RELEASE(m_warpArrBuf[i]); SAFE_RELEASE(m_warpArrSRV[i]);
@@ -3020,6 +3023,37 @@ public:
         return true;
     }
 
+    // (#2820/#13997) 矢量线框上色pass: covRT(R=polygonCoveragePass覆盖率, 解析AA)
+    // → 样式颜色(纯色/线性/径向/角度渐变, 两端色各带alpha)premul over 累加写dstRT。
+    // 逐曲线调用 → 调用次序=遮盖次序; scissor=bbox限制光栅区域。
+    bool vectorShadePass(TexHandle dstRT, TexHandle covTex, int w, int h,
+                         const VectorShadeParams& p, const int bbox[4]) override {
+        if (w <= 0 || h <= 0) return false;
+        if (!m_vectorPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto dit = g_dx11Textures.find(dstRT);
+        if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
+        auto cit = g_dx11Textures.find(covTex);
+        if (cit == g_dx11Textures.end() || !cit->second.srv) return false;
+        // CB布局与vector_shade_ps.hlsl一致: col0/col1/geom/ctrl 各float4
+        float cb[16];
+        cb[0] = p.col0[0]; cb[1] = p.col0[1]; cb[2] = p.col0[2]; cb[3] = p.col0[3];
+        cb[4] = p.col1[0]; cb[5] = p.col1[1]; cb[6] = p.col1[2]; cb[7] = p.col1[3];
+        cb[8] = p.gx0; cb[9] = p.gy0; cb[10] = p.gx1; cb[11] = p.gy1;
+        cb[12] = p.mode; cb[13] = p.hasGrad; cb[14] = p.opacity; cb[15] = 0.f;
+        if (!writeCB(&m_vectorCB, sizeof(cb), cb)) return false;
+        if (!beginPaintTarget(dstRT)) return false;
+        setScissorRect(bbox[0], bbox[1], bbox[2] - bbox[0] + 1,
+                       bbox[3] - bbox[1] + 1);
+        drawEditorPassQuad(m_vectorPS, m_vectorCB, cit->second.srv, nullptr,
+                           m_blendState);   // premul over(ONE / INV_SRC_ALPHA)
+        setScissorRect(0, 0, 0, 0);
+        endPaintTarget();
+        return true;
+    }
+
     // (#2741④) 通用滤镜pass: src(层旧值副本)→filtered→选区mix直写dstRT。
     void filterMiscPass(TexHandle dstRT, TexHandle srcTex, TexHandle clipTex,
                         int w, int h, int mode, float p0, float p1) override {
@@ -3269,6 +3303,8 @@ private:
     ID3D11Buffer* m_textVB = nullptr;       // 动态VB(brush IL布局, glyph quads)
     size_t m_textVBCap = 0;                 // 字节容量
     ID3D11Buffer* m_polyCB = nullptr;       // (#2741④) 多边形覆盖 PS CB(ctrl)
+    ID3D11PixelShader* m_vectorPS = nullptr;  // (#2820) 矢量线框上色pass
+    ID3D11Buffer* m_vectorCB = nullptr;       // (#2820) 矢量上色 PS CB
     ID3D11Buffer* m_polyEdgeBuf = nullptr;  // 边数组StructuredBuffer(t0)
     ID3D11ShaderResourceView* m_polyEdgeSRV = nullptr;
     UINT m_polyEdgeCap = 0;                 // 边元素容量(幂等升容)
@@ -3713,6 +3749,7 @@ public:
         adoptOne(s_editorPassBlobs.floodPsB, &m_floodApplyPS, "floodApply");
         adoptOne(s_editorPassBlobs.textPsB, &m_textPS, "textGlyph");
         adoptOne(s_editorPassBlobs.polyPsB, &m_polyPS, "polyCoverage");
+        adoptOne(s_editorPassBlobs.vectorShadeB, &m_vectorPS, "vectorShade");  // (#2820)
         adoptOne(s_editorPassBlobs.filterMiscB, &m_filterMiscPS, "filterMisc");
         adoptOne(s_editorPassBlobs.maskBlendB, &m_maskBlendPS, "adjustMaskBlend");   // (#2749)
         s_editorPassBlobs.release();
@@ -3905,6 +3942,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/poly_coverage_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.polyPsB},
         {"hlsl/render/filter_misc_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.filterMiscB},
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", &s_editorPassBlobs.maskBlendB},  // (#2749)
+        {"hlsl/render/vector_shade_ps.hlsl", "ps_5_0", &s_editorPassBlobs.vectorShadeB},     // (#2820)
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
@@ -4552,6 +4590,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/flood_fill_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/text_glyph_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/poly_coverage_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/vector_shade_ps.hlsl", "ps_5_0", "render"},   // (#2820) 矢量上色
         {"hlsl/render/filter_misc_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", "render"},   // (#2749)
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):

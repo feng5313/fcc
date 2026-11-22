@@ -682,6 +682,7 @@ void Layer::releaseTexture() {
     if (maskTexHandle && render::g_backend)
         render::g_backend->destroyTexture(maskTexHandle);
     maskTexHandle = 0;
+    releaseLayerVectorTexture(*this);   // (#2820) 矢量内容RT随纹理一起释放
     texDirty = true;
     maskTexDirty = true;
     dirtyRectValid = false;
@@ -808,6 +809,9 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->curveAnchors = curveAnchors;
     c->curveIsRect = curveIsRect;
     c->curveInverted = curveInverted;
+    c->isVectorLayer = isVectorLayer;       // (#2820) 矢量图标记随复制保留
+    c->curveStyles = curveStyles;
+    c->curveOpen = curveOpen;
     c->adjust = adjust;             // 复制图层携带调色参数 (需求#2734-6)
     c->texDirty = true; c->maskTexDirty = hasEraseMask();
     c->dirtyRectValid = false;
@@ -1475,16 +1479,26 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
         if (!inSubset(layer.get())) continue;
         if (!subset && !layer->visible) continue;   // subset模式跳过visible检查(同旧CPU语义)
         if (layer->opacity <= 0.f || layer->w <= 0 || layer->h <= 0) continue;
-        if (layer->isCurveLayer) continue;          // curve层不参与合成
+        // (#2820/#13999) 普通线框层不参与合成; 矢量图线框层以GPU矢量内容参与
+        uint32_t vecTex = 0;
+        if (layer->isCurveLayer) {
+            if (!layer->isVectorLayer) continue;
+            ensureLayerVectorTexture(*layer, g_ctx.canvasW, g_ctx.canvasH);
+            vecTex = layer->vectorTexHandle;
+            if (!vecTex) continue;
+        }
         // (#2750) 蒙版层不参与像素合成(只限编辑范围); 蒙版合并时includeMasks=true
         if (layer->isMaskLayer && !includeMasks) continue;
         render::Mat4 mvp;
         buildLayerRelMVP(mvp, layer.get(), layer->offsetX - orgX, layer->offsetY - orgY,
                          rtW, rtH);
         // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏
-        if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
-        if (!layer->texHandle) continue;
-        B->renderMesh(mesh, (render::TexHandle)layer->texHandle,
+        if (!vecTex) {
+            if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
+            if (!layer->texHandle) continue;
+        }
+        B->renderMesh(mesh, vecTex ? (render::TexHandle)vecTex
+                                   : (render::TexHandle)layer->texHandle,
                       mvp, layer->opacity, 0, 0, 0);
     }
     B->setNearestFilter(false);
@@ -1566,15 +1580,26 @@ void editorAutoBackup() {
     render::g_backend->setNearestFilter(true);
     for (auto& l : ctx.layers) {
         if (!l || !l->visible || l->opacity <= 0.f) continue;
-        if (l->isCurveLayer || l->isMaskLayer) continue;   // curve/mask层不参与输出像素
+        // (#2820/#13999) 矢量图线框层以GPU矢量内容参与备份合成
+        uint32_t vecTex = 0;
+        if (l->isCurveLayer) {
+            if (!l->isVectorLayer) continue;
+            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
+            vecTex = l->vectorTexHandle;
+            if (!vecTex) continue;
+        } else if (l->isMaskLayer) continue;   // mask层不参与输出像素
         render::Mat4 mvp;
         buildLayerCanvasMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH);
         // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏, 否则
         // renderEditorLayers的texDirty路径被抢先消费→场景永不重建→
         // 该层新内容(渐变等)不上屏
-        if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
-        if (!l->texHandle) continue;
-        render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
+        if (!vecTex) {
+            if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
+            if (!l->texHandle) continue;
+        }
+        render::g_backend->renderMesh(mesh,
+                                      vecTex ? (render::TexHandle)vecTex
+                                             : (render::TexHandle)l->texHandle,
                                       mvp, l->opacity, 0, 0, 0);
     }
     render::g_backend->setNearestFilter(false);
@@ -2296,14 +2321,25 @@ bool ensureEditorInitialized() {
                                         // 恢复curve锚点 (#2778 统一解析器,
                                         // 与看图侧渲染共用同一实现)
                                         if (isCurveLayer) {
+                                            // (#2820/#13997) 矢量图标记 + 每线框样式串还原
+                                            l->isVectorLayer =
+                                                (layerTag.find("fcc_vector=\"1\"") != std::string::npos);
+                                            std::string vstyleStr;
+                                            auto vsAttr = layerTag.find("fcc_vstyle=\"");
+                                            if (vsAttr != std::string::npos) {
+                                                auto vsEnd = layerTag.find('"', vsAttr + 12);
+                                                vstyleStr = layerTag.substr(vsAttr + 12, vsEnd - vsAttr - 12);
+                                            }
+                                            std::vector<fcp::FcpVectorStyle> vstyles;
+                                            fcp::parseFccVStyleAttr(vstyleStr, vstyles);
                                             auto curvesAttr = layerTag.find("fcc_curves=\"");
                                             if (curvesAttr != std::string::npos) {
                                                 auto curvesEnd = layerTag.find('"', curvesAttr + 13);
                                                 std::string curvesStr = layerTag.substr(curvesAttr + 13, curvesEnd - curvesAttr - 13);
                                                 std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
-                                                std::vector<char> parsedRect, parsedInv;
+                                                std::vector<char> parsedRect, parsedInv, parsedOpen;
                                                 fcp::parseFccCurvesAttr(curvesStr, parsedAnchors,
-                                                                        parsedRect, parsedInv);
+                                                                        parsedRect, parsedInv, &parsedOpen);
                                                 for (size_t pi = 0; pi < parsedAnchors.size(); pi++) {
                                                     std::vector<Layer::CurvePt> pts;
                                                     pts.reserve(parsedAnchors[pi].size());
@@ -2312,6 +2348,18 @@ bool ensureEditorInitialized() {
                                                     l->curveAnchors.push_back(std::move(pts));
                                                     l->curveIsRect.push_back(parsedRect[pi] != 0);
                                                     l->curveInverted.push_back(parsedInv[pi] != 0);
+                                                    l->curveOpen.push_back(pi < parsedOpen.size() ? parsedOpen[pi] : 0);
+                                                    fcp::FcpVectorStyle fv = (pi < vstyles.size())
+                                                        ? vstyles[pi] : fcp::FcpVectorStyle{};
+                                                    Layer::VectorStyle st;
+                                                    st.width = fv.width;
+                                                    st.gradFill = (fv.fill != 0);
+                                                    memcpy(st.line, fv.line, 4);
+                                                    memcpy(st.gc1, fv.c1, 4);
+                                                    memcpy(st.gc2, fv.c2, 4);
+                                                    st.gx1 = fv.p[0]; st.gy1 = fv.p[1];
+                                                    st.gx2 = fv.p[2]; st.gy2 = fv.p[3];
+                                                    l->curveStyles.push_back(st);
                                                 }
                                             }
                                         }
@@ -2831,6 +2879,7 @@ void exitEditor() {
     // 已保存: 原图文件=编辑结果(比例=退出时画布) ; 未保存丢弃: 原图=进入时原图(比例可能已不同)
     bool wasSaved = !ctx.backupDirty;
     ctx.previewMode = false; // 退出预览状态
+    ctx.curve.vecGradPending = false;   // (#2820) 矢量渐变填充待命随退出复位(防跨会话误应用)
     cleanupPreviewResources(); // 释放预览播放器/纹理
     imageOpsStopFcpAudio(); // 停止fcp音频播放+清理临时文件
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
@@ -3293,6 +3342,17 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     bool isCurveMask = l->isCurveLayer && l->hasEraseMask();
     if (isCurveMask) {
         out.eraseMask = l->eraseMask;
+        // (#2820/#13999) 矢量图线框层同时持久化渲染像素(GPU矢量RT回读, 保存低频):
+        // 供无GPU合成路径(缩略图/内嵌封面/合并导出)与老式回退使用
+        if (l->isVectorLayer) {
+            auto& actx = editorCtx();
+            uint32_t rt = ensureLayerVectorTexture(*l, actx.canvasW, actx.canvasH);
+            if (rt && render::g_backend && l->w > 0 && l->h > 0) {
+                out.rgba.assign((size_t)l->w * l->h * 4, 0);
+                render::g_backend->readbackTexture((render::TexHandle)rt,
+                                                   out.rgba.data(), 0, 0, l->w, l->h);
+            }
+        }
     } else {
         if (l->pixels.size() >= (size_t)l->w * l->h * 4)
             out.rgba = l->pixels;
@@ -3306,12 +3366,14 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     out.inverted = l->inverted;
     // 曲线锚点序列化 (与ORA相同格式)
     if (l->isCurveLayer && !l->curveAnchors.empty()) {
-        std::string cd;
+        std::string cd, vs;
         for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
             bool isRect = (ci < l->curveIsRect.size()) ? l->curveIsRect[ci] : false;
             bool isInverted = (ci < l->curveInverted.size()) ? l->curveInverted[ci] : false;
+            bool isOpen = (ci < l->curveOpen.size()) && (l->curveOpen[ci] != 0);
             if (isRect) cd += "R:";
             if (isInverted) cd += "I:";
+            if (isOpen) cd += "O:";   // (#2820/#13997) 非闭合曲线
             for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
                 char cb[64];
                 snprintf(cb, sizeof(cb), "%s%.6f,%.6f", (ci > 0 || ai > 0) ? ";" : "",
@@ -3319,9 +3381,24 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
                 cd += cb;
             }
             if (ci + 1 < l->curveAnchors.size()) cd += "|";
+            // (#2820) 每线框矢量样式(与曲线一一对应)
+            fcp::FcpVectorStyle fv;
+            if (ci < l->curveStyles.size()) {
+                const auto& st = l->curveStyles[ci];
+                fv.width = st.width;
+                fv.fill = st.gradFill ? 1 : 0;
+                memcpy(fv.line, st.line, 4);
+                memcpy(fv.c1, st.gc1, 4);
+                memcpy(fv.c2, st.gc2, 4);
+                fv.p[0] = st.gx1; fv.p[1] = st.gy1; fv.p[2] = st.gx2; fv.p[3] = st.gy2;
+            }
+            if (ci > 0) vs += "|";
+            vs += fcp::formatFccVStyle(fv);
         }
         out.curves = cd;
+        out.vstyles = vs;
     }
+    out.vectorMode = l->isVectorLayer;   // (#2820) 矢量图标记随图层数据持久化
 }
 
 
@@ -3346,6 +3423,8 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
             r.eraseMask = info.eraseMask;
         r.inverted = info.inverted;
         r.curves = info.curves;   // (#2778) 锚点串: 看图侧统一锚点实时光栅化
+        r.vstyles = info.vstyles;         // (#2820) 矢量样式串
+        r.vectorMode = info.vectorMode;   // (#2820) 矢量图标记
         raws.push_back(std::move(r));
     }
     fcp::cacheFcpLayersRaw(path, canvasW, canvasH, std::move(raws));
@@ -4403,10 +4482,19 @@ static void buildPreviewBackground(std::vector<uint8_t>& bg) {
     bg.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
     for (auto& l : ctx.layers) {
         if (!l || !l->visible || l->opacity <= 0.f || l->isAnimationFrame) continue;
-        if (l->isCurveLayer || l->isMaskLayer) continue;
+        // (#2820/#13999) 普通线框层不参与; 矢量图线框层用GPU矢量内容回读合成
+        std::vector<uint8_t> vecPix;
+        if (l->isCurveLayer) {
+            if (!l->isVectorLayer) continue;
+            uint32_t rt = ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
+            if (!rt || !render::g_backend || l->w <= 0 || l->h <= 0) continue;
+            vecPix.assign((size_t)l->w * l->h * 4, 0);
+            render::g_backend->readbackTexture((render::TexHandle)rt, vecPix.data(),
+                                               0, 0, l->w, l->h);
+        } else if (l->isMaskLayer) continue;
         if (l->w <= 0 || l->h <= 0) continue;
-        if (l->pixels.size() < (size_t)l->w * l->h * 4) continue;
-        const uint8_t* src = l->pixels.data();
+        const uint8_t* src = vecPix.empty() ? l->pixels.data() : vecPix.data();
+        if (vecPix.empty() && l->pixels.size() < (size_t)l->w * l->h * 4) continue;
         uint8_t* dst = bg.data();
         int cw = ctx.canvasW, ch = ctx.canvasH;
         for (int y = 0; y < l->h && y < ch; y++) {
@@ -4801,6 +4889,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             l->uploadMaskTexture();
             ctx.markSceneDirtyFull();
         }
+        // (#2820/#13999) 矢量图线框层: 内容签名变化即重建GPU矢量RT并全量重画
+        if (l->isCurveLayer && l->isVectorLayer) {
+            uint64_t before = l->vectorSig;
+            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
+            if (before != l->vectorSig) ctx.markSceneDirtyFull();
+        }
     }
 
     // 1.2 预览模式: 看图模式语义 — 动画帧不叠加, 动画播放预览纹理
@@ -4858,9 +4952,11 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             lsig ^= l->histId; lsig *= 1099511628211ull;
             lsig ^= (l->visible ? 1ull : 0ull) | (l->isMaskLayer ? 2ull : 0ull) |
                     (l->isCurveLayer ? 4ull : 0ull) | (l->locked ? 8ull : 0ull) |
-                    (!l->eraseMask.empty() ? 16ull : 0ull);
+                    (!l->eraseMask.empty() ? 16ull : 0ull) |
+                    (l->isVectorLayer ? 32ull : 0ull);   // (#2820) 矢量图标记
             lsig *= 1099511628211ull;
             lsig ^= (uint64_t)l->blendMode; lsig *= 1099511628211ull;
+            lsig ^= l->vectorSig; lsig *= 1099511628211ull;  // (#2820) 矢量内容变化→场景重画
             mixf(l->opacity); mixf(l->offsetX); mixf(l->offsetY);
             mixf(l->rotation); mixf(l->scaleX); mixf(l->scaleY);
         }
@@ -4918,9 +5014,14 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         auto& l = ctx.layers[i];
         if (!l || !l->visible || l->opacity <= 0.f) continue;
 
-        // curve图层: 不参与显示渲染! 其eraseMask只用于构建selection(选区限制)
-        // 用户通过overlay看到曲线几何, 不是通过图层纹理
-        if (l->isCurveLayer) continue;
+        // curve图层: 普通线框层不参与显示渲染(eraseMask只用于限制范围),
+        // 矢量图线框层(#2820/#13999风主令)以纯GPU矢量内容RT参与合成
+        uint32_t vecTex = 0;
+        if (l->isCurveLayer) {
+            if (!l->isVectorLayer) continue;
+            vecTex = l->vectorTexHandle;   // 上文已确保为最新内容
+            if (!vecTex) continue;
+        }
 
         // 构建图层专用MVP: 使用图层实际尺寸(l->w, l->h), 而非画布尺寸
         // 这样不同尺寸的图层(如粘贴的剪贴板图像)不会被拉伸到画布大小
@@ -4936,9 +5037,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 范围限制器, 绝不擦除/影响下方图层 → 自身可见表示由下方"蒙版棋盘格"
         // 循环统一绘制
         if (l->isMaskLayer) continue;
-        if (!l->texHandle) continue;
-        render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
+        render::TexHandle showTex = vecTex ? (render::TexHandle)vecTex
+                                           : (render::TexHandle)l->texHandle;
+        if (!showTex || showTex == render::INVALID_TEX) continue;
+        render::g_backend->renderMesh(mesh, showTex,
                                        mvp, l->opacity, 0, 0, 0);
+        if (vecTex) continue;   // 矢量层无Ctrl变形浮动副本
         // (#2735任务4) Ctrl+线框变形浮动副本: 紧随目标图层上方实时显示
         // (编辑期间原图层纹理零写入, 松开Ctrl才单次合并落位)
         render::TexHandle warpFloat = editorWarpFloatTex(l.get());

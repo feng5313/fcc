@@ -686,6 +686,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.name = extractAttr(tag, "name");
         info.fccType = extractAttr(tag, "fcc_type");
         info.curves = extractAttr(tag, "fcc_curves");
+        // (#2820/#13997) 矢量图模式属性
+        info.vstyles = extractAttr(tag, "fcc_vstyle");
+        info.vectorMode = extractAttr(tag, "fcc_vector") == "1";
         info.adjustStr = extractAttr(tag, "fcc_adjust");
         // (#2749) 图层身份(histId)/调色范围链接/线框蒙版反相
         {
@@ -1154,6 +1157,8 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
             r.eraseMask = std::move(l.eraseMask);
         r.inverted = l.inverted;
         r.curves = l.curves;   // (#2778) 锚点串: 看图侧统一锚点实时光栅化
+        r.vstyles = l.vstyles;           // (#2820) 矢量样式串
+        r.vectorMode = l.vectorMode;     // (#2820) 矢量图标记
         raws.push_back(std::move(r));
     }
     cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws));
@@ -1164,9 +1169,11 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
 void parseFccCurvesAttr(const std::string& curvesStr,
                         std::vector<std::vector<std::pair<float,float>>>& outAnchors,
                         std::vector<char>& outIsRect,
-                        std::vector<char>& outIsInverted) {
+                        std::vector<char>& outIsInverted,
+                        std::vector<char>* outIsOpen) {
     outAnchors.clear(); outIsRect.clear(); outIsInverted.clear();
-    // 格式: [R:]x1,y1;x2,y2;...|x3,y3;x4,y4;... (R=矩形线框, I=反相, 顺序不限)
+    if (outIsOpen) outIsOpen->clear();
+    // 格式: [R:][I:][O:]x1,y1;x2,y2;...|x3,y3;... (R=矩形, I=反相, O=非闭合#2820)
     size_t cpos = 0;
     while (cpos < curvesStr.size()) {
         auto pipePos = curvesStr.find('|', cpos);
@@ -1174,10 +1181,12 @@ void parseFccCurvesAttr(const std::string& curvesStr,
             curvesStr.substr(cpos) : curvesStr.substr(cpos, pipePos - cpos);
         bool isRectCurve = false;
         bool isInvertedCurve = false;
+        bool isOpenCurve = false;   // (#2820/#13997) O:前缀=非闭合曲线
         while (oneCurve.size() >= 2 && oneCurve[1] == ':' &&
-               (oneCurve[0] == 'R' || oneCurve[0] == 'I')) {
+               (oneCurve[0] == 'R' || oneCurve[0] == 'I' || oneCurve[0] == 'O')) {
             if (oneCurve[0] == 'R') isRectCurve = true;
             if (oneCurve[0] == 'I') isInvertedCurve = true;
+            if (oneCurve[0] == 'O') isOpenCurve = true;
             oneCurve = oneCurve.substr(2);
         }
         std::vector<std::pair<float,float>> pts;
@@ -1195,14 +1204,82 @@ void parseFccCurvesAttr(const std::string& curvesStr,
             if (semiPos == std::string::npos) break;
             ppos = semiPos + 1;
         }
-        if (pts.size() >= 3) {
+        // (#2820) 非闭合曲线2锚点即成立(闭合需≥3)
+        if (pts.size() >= (isOpenCurve ? size_t(2) : size_t(3))) {
             outAnchors.push_back(std::move(pts));
             outIsRect.push_back(isRectCurve ? 1 : 0);
             outIsInverted.push_back(isInvertedCurve ? 1 : 0);
+            if (outIsOpen) outIsOpen->push_back(isOpenCurve ? 1 : 0);
         }
         if (pipePos == std::string::npos) break;
         cpos = pipePos + 1;
     }
+}
+
+// (#2820/#13997) fcc_vstyle串解析: 每线框一段('|'分隔), 段内分号字段位置固定:
+// w;fill;line;r,g,b,a;c1;r,g,b,a;c2;r,g,b,a;p;x1,y1,x2,y2 — 缺项保持默认
+static void splitSemi(const std::string& s, std::vector<std::string>& out) {
+    out.clear();
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        auto p = s.find(';', pos);
+        if (p == std::string::npos) { out.push_back(s.substr(pos)); break; }
+        out.push_back(s.substr(pos, p - pos));
+        pos = p + 1;
+    }
+}
+static void parseRGBA(const std::string& s, unsigned char out4[4]) {
+    int v[4] = {out4[0], out4[1], out4[2], out4[3]};
+    size_t pos = 0, idx = 0;
+    while (idx < 4 && pos <= s.size()) {
+        auto p = s.find(',', pos);
+        std::string tok = (p == std::string::npos) ? s.substr(pos) : s.substr(pos, p - pos);
+        v[idx++] = std::atoi(tok.c_str());
+        if (p == std::string::npos) break;
+        pos = p + 1;
+    }
+    for (int i = 0; i < 4; i++) out4[i] = (unsigned char)std::clamp(v[i], 0, 255);
+}
+void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) {
+    out.clear();
+    if (s.empty()) return;
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        auto pipe = s.find('|', pos);
+        std::string one = (pipe == std::string::npos) ? s.substr(pos) : s.substr(pos, pipe - pos);
+        std::vector<std::string> f;
+        splitSemi(one, f);   // 期望9字段(未闭合尾段可能不足, 缺项取默认)
+        FcpVectorStyle st;
+        if (f.size() > 0) st.width = std::clamp((float)std::atof(f[0].c_str()), 0.f, 1.f);
+        if (f.size() > 1) st.fill = std::atoi(f[1].c_str()) != 0 ? 1 : 0;
+        if (f.size() > 3) parseRGBA(f[3], st.line);
+        if (f.size() > 5) parseRGBA(f[5], st.c1);
+        if (f.size() > 7) parseRGBA(f[7], st.c2);
+        if (f.size() > 8) {
+            size_t pp = 0, i = 0;
+            while (i < 4 && pp <= f[8].size()) {
+                auto cp = f[8].find(',', pp);
+                std::string tok = (cp == std::string::npos) ? f[8].substr(pp) : f[8].substr(pp, cp - pp);
+                st.p[i++] = (float)std::atof(tok.c_str());
+                if (cp == std::string::npos) break;
+                pp = cp + 1;
+            }
+        }
+        out.push_back(st);
+        if (pipe == std::string::npos) break;
+        pos = pipe + 1;
+    }
+}
+
+std::string formatFccVStyle(const FcpVectorStyle& st) {
+    char buf[160];
+    snprintf(buf, sizeof buf, "%.4f;%d;line;%d,%d,%d,%d;c1;%d,%d,%d,%d;c2;%d,%d,%d,%d;p;%.4f,%.4f,%.4f,%.4f",
+             st.width, st.fill ? 1 : 0,
+             st.line[0], st.line[1], st.line[2], st.line[3],
+             st.c1[0], st.c1[1], st.c1[2], st.c1[3],
+             st.c2[0], st.c2[1], st.c2[2], st.c2[3],
+             st.p[0], st.p[1], st.p[2], st.p[3]);
+    return std::string(buf);
 }
 
 void invalidateFcpLayerCache(const std::string& path) {
@@ -1276,7 +1353,12 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
     for (size_t li = 0; li < doc.layers.size(); li++) {
         const auto& layer = doc.layers[li];
         if (!layer.visible || layer.opacity <= 0.f) continue;
-        if (layer.fccType == "curve" || layer.fccType == "curve-text") continue;
+        // (#2820/#13997) 矢量图线框层以保存的渲染像素参与合成(缩略图/无GPU路径);
+        // 非矢量线框层仅限制编辑范围, 不产出像素
+        const bool vecPix = ((layer.fccType == "curve" || layer.fccType == "curve-text")
+                             && layer.vectorMode
+                             && layer.rgba.size() >= (size_t)layer.w * layer.h * 4);
+        if (!vecPix && (layer.fccType == "curve" || layer.fccType == "curve-text")) continue;
         if (layer.w <= 0 || layer.h <= 0) continue;
         if (layer.isAnimationFrame) {
             if (animFrameSeen) continue; // 只合成首个动画帧
@@ -1485,6 +1567,9 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (!l.visible) tag += " visibility=\"hidden\"";
                 tag += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
                 if (!l.curves.empty()) tag += " fcc_curves=\"" + l.curves + "\"";
+        // (#2820/#13997) 矢量图模式: 标记 + 每线框样式串
+        if (l.vectorMode) tag += " fcc_vector=\"1\"";
+        if (!l.vstyles.empty()) tag += " fcc_vstyle=\"" + l.vstyles + "\"";
                 if (!l.adjustStr.empty()) tag += " fcc_adjust=\"" + l.adjustStr + "\"";
                 // (#2749) 图层身份 + 调色范围链接 + 层反相(线框/蒙版)
                 tag += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";
@@ -1508,7 +1593,11 @@ bool buildFcpEntries(int canvasW, int canvasH,
         std::vector<uint8_t> pixBuf;
         const uint8_t* pix = nullptr;
         bool isCurveData = (l.fccType == "curve" || l.fccType == "curve-text");
-        if (isCurveData) {
+        if (isCurveData && l.vectorMode && l.rgba.size() >= (size_t)l.w * l.h * 4) {
+            // (#2820/#13997) 矢量图线框层: 编码GPU渲染像素(显示内容), 供无GPU合成
+            // 路径(缩略图/内嵌封面/合并导出)使用; 形状范围仍由fcc_curves表达
+            pix = l.rgba.data();
+        } else if (isCurveData) {
             pixBuf.resize((size_t)l.w * l.h * 4);
             for (size_t mi = 0; mi < (size_t)l.w * l.h; mi++) {
                 pixBuf[mi * 4 + 0] = 0;
@@ -1547,6 +1636,9 @@ bool buildFcpEntries(int canvasW, int canvasH,
         stackXml += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
         stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";   // (#2749)
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
+        // (#2820/#13997) 矢量图模式: 标记 + 每线框样式串
+        if (l.vectorMode) stackXml += " fcc_vector=\"1\"";
+        if (!l.vstyles.empty()) stackXml += " fcc_vstyle=\"" + l.vstyles + "\"";
         if (!l.adjustStr.empty()) stackXml += " fcc_adjust=\"" + l.adjustStr + "\"";
         if (!l.adjustMaskStr.empty()) stackXml += " fcc_adjust_mask=\"" + l.adjustMaskStr + "\"";  // (#2749)
         if (l.inverted) stackXml += " fcc_mask_invert=\"1\"";   // (#2749) 线框/蒙版层反相

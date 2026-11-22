@@ -26,6 +26,7 @@ struct CurveSnap {
         int objectKind = 0; // ObjectKind 枚举值
         bool isRect = false; // 矩形线框标志
         bool inverted = false; // 反相线框标志
+        bool open = false;     // (#2820/#13997) 非闭合曲线(Alt画线)
         // CurvePhysicsParams
         bool physActive = false;
         float massMult = 1.0f;
@@ -76,6 +77,11 @@ struct Snapshot {
         std::vector<bool> curveIsRect;
         // 每条曲线是否为反相线框(与curveAnchors一一对应)
         std::vector<bool> curveInverted;
+        // (#2820/#13997) 矢量图模式: 每曲线样式/非闭合标记/矢量标记 (与curveAnchors一一对应)
+        std::vector<Layer::VectorStyle> curveStyles;
+        std::vector<char> curveOpen;
+        bool isVectorLayer = false;
+
     };
     std::vector<LayerSnap> layers;
     int activeLayerIdx=0, canvasW=0, canvasH=0;

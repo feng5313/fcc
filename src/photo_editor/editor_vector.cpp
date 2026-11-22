@@ -1,0 +1,291 @@
+// ============================================================================
+// fcc Photo Editor — 矢量图线框纯GPU渲染 (#2820/#13997, #13999风主令)
+//
+// 管线(零CPU逐像素): 锚点Catmull-Rom采样(仅几何) → 多边形解析覆盖光栅化
+// polygonCoveragePass(每像素闭式积分, 解析AA) → vectorShadePass(样式上色:
+// 纯色或双端色渐变, alpha premul over 累加写图层矢量RT)。
+// 每条曲线独立2个pass(填充/描边) → 曲线次序=图层内遮盖次序(#14000风主令);
+// 图层间遮盖由合成栈序决定(上层盖下层)。所有颜色含alpha通道。
+//
+// 描边=等距偏移环带多边形(outer正序+inner逆序), 凹侧自交由绕组abs+saturate
+// 归一为填充(粗线常见形态, 无空洞)。非闭合曲线只描边不填充(#13998)。
+// ============================================================================
+#include "editor.h"
+#include "../imgui.h"          // ImVec2(锚点采样接口参数类型)
+#include "../curve.h"          // sampleClosedCurve / sampleOpenCurve
+#include "../render_backend.h"
+#include <cmath>
+#include <cstring>
+
+namespace editor {
+
+static const int kVecSegmentsPerArc = 8;   // 采样密度(与mask光栅化同口径)
+
+// FNV哈希辅助(float位混入)
+static inline uint64_t hashBits(uint64_t h, uint32_t b) {
+    h ^= b; return h * 1099511628211ull;
+}
+static inline uint64_t hashF(uint64_t h, float f) {
+    uint32_t b; std::memcpy(&b, &f, 4); return hashBits(h, b);
+}
+
+uint64_t layerVectorSignature(const Layer& l) {
+    if (!l.isVectorLayer) return 0;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t ci = 0; ci < l.curveAnchors.size(); ci++) {
+        const auto& pts = l.curveAnchors[ci];
+        h = hashBits(h, (uint32_t)pts.size());
+        bool open  = (ci < l.curveOpen.size()) && (l.curveOpen[ci] != 0);
+        bool rect  = (ci < l.curveIsRect.size()) && l.curveIsRect[ci];
+        h = hashBits(h, open ? 1u : 0u);
+        h = hashBits(h, rect ? 2u : 0u);
+        for (const auto& p : pts) { h = hashF(h, p.x); h = hashF(h, p.y); }
+        if (ci < l.curveStyles.size()) {
+            const auto& s = l.curveStyles[ci];
+            h = hashF(h, s.width);
+            h = hashBits(h, s.gradFill ? 4u : 0u);
+            for (int k = 0; k < 4; k++) {
+                h = hashBits(h, s.line[k]); h = hashBits(h, s.gc1[k]); h = hashBits(h, s.gc2[k]);
+            }
+            h = hashF(h, s.gx1); h = hashF(h, s.gy1); h = hashF(h, s.gx2); h = hashF(h, s.gy2);
+        }
+    }
+    return h;
+}
+
+bool layerVectorData(const Layer& l, VectorCurveData& out) {
+    out.anchors.clear(); out.isRect.clear(); out.isOpen.clear(); out.styles.clear();
+    for (size_t ci = 0; ci < l.curveAnchors.size(); ci++) {
+        if (l.curveAnchors[ci].size() < 2) continue;   // 无效曲线(闭合需3,开放需2)
+        out.anchors.push_back(l.curveAnchors[ci]);
+        out.isRect.push_back((ci < l.curveIsRect.size() && l.curveIsRect[ci]) ? 1 : 0);
+        out.isOpen.push_back((ci < l.curveOpen.size() && l.curveOpen[ci]) ? 1 : 0);
+        out.styles.push_back(ci < l.curveStyles.size() ? l.curveStyles[ci]
+                                                       : Layer::VectorStyle{});
+    }
+    return !out.anchors.empty();
+}
+
+// ── 覆盖RT(复用) ──
+static render::TexHandle s_covRT = render::INVALID_TEX;
+static int s_covW = 0, s_covH = 0;
+
+static render::TexHandle ensureCoverageRT(int w, int h) {
+    auto* B = render::g_backend;
+    if (!B) return render::INVALID_TEX;
+    if (s_covRT != render::INVALID_TEX && s_covW == w && s_covH == h) return s_covRT;
+    if (s_covRT != render::INVALID_TEX) B->destroyTexture(s_covRT);
+    s_covRT = B->createStagingTexture(w, h);
+    s_covW = w; s_covH = h;
+    return s_covRT;
+}
+
+// 采样锚点→画布像素折线
+static void sampleCurvePx(const std::vector<Layer::CurvePt>& pts, bool isRect, bool open,
+                          int W, int H, std::vector<ImVec2>& out) {
+    out.clear();
+    if (pts.size() < 2 || W <= 0 || H <= 0) return;
+    std::vector<ImVec2> norm;
+    norm.reserve(pts.size());
+    for (const auto& p : pts) norm.push_back({p.x, p.y});
+    std::vector<ImVec2> sampled = open ? sampleOpenCurve(norm, kVecSegmentsPerArc, isRect)
+                                       : sampleClosedCurve(norm, kVecSegmentsPerArc, isRect);
+    out.reserve(sampled.size());
+    for (const auto& s : sampled) out.push_back({s.x * W, s.y * H});
+    if (out.size() < 2) out.clear();
+}
+
+// 闭合多边形边集: (px,py,qx,qy)×n
+static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) {
+    edges.clear();
+    int n = (int)px.size();
+    if (n < 3) return;
+    edges.reserve((size_t)n * 4);
+    for (int i = 0; i < n; i++) {
+        const ImVec2& a = px[i];
+        const ImVec2& b = px[(i + 1) % n];
+        edges.push_back(a.x); edges.push_back(a.y);
+        edges.push_back(b.x); edges.push_back(b.y);
+    }
+}
+
+// 等距偏移环带边集: outer正序+inner逆序构成单一闭合多边形(孔自然排除)。
+// miter法线按相邻段平均, 尖角限制最大外伸2×半宽防爆炸。
+static void ringEdges(const std::vector<ImVec2>& px, bool closed, float hw,
+                      std::vector<float>& edges, float bbox[4]) {
+    edges.clear();
+    int n = (int)px.size();
+    if (n < 2 || hw <= 0.f) return;
+    std::vector<ImVec2> outer((size_t)n), inner((size_t)n);
+    bbox[0] = 1e9f; bbox[1] = 1e9f; bbox[2] = -1e9f; bbox[3] = -1e9f;
+    for (int i = 0; i < n; i++) {
+        int pi = closed ? (i - 1 + n) % n : (i > 0 ? i - 1 : i);
+        int ni = closed ? (i + 1) % n : (i + 1 < n ? i + 1 : i);
+        float dx1 = px[i].x - px[pi].x, dy1 = px[i].y - px[pi].y;
+        float dx2 = px[ni].x - px[i].x, dy2 = px[ni].y - px[i].y;
+        float l1 = std::sqrt(dx1 * dx1 + dy1 * dy1), l2 = std::sqrt(dx2 * dx2 + dy2 * dy2);
+        if (l1 < 1e-6f && l2 < 1e-6f) { outer[i] = inner[i] = px[i]; continue; }
+        if (l1 < 1e-6f) { dx1 = dx2; dy1 = dy2; l1 = l2; }
+        if (l2 < 1e-6f) { dx2 = dx1; dy2 = dy1; l2 = l1; }
+        // 单位法线(左正方向), 两段平均后再归一 → miter方向
+        float nx1 = -dy1 / l1, ny1 = dx1 / l1;
+        float nx2 = -dy2 / l2, ny2 = dx2 / l2;
+        float mx = nx1 + nx2, my = ny1 + ny2;
+        float ml = std::sqrt(mx * mx + my * my);
+        if (ml < 1e-6f) { mx = nx1; my = ny1; ml = 1.f; }   // 180°回折: 取入边法线
+        mx /= ml; my /= ml;
+        float cosH = std::max(mx * nx1 + my * ny1, 0.35f);  // 半角余弦下限=miter≤2.9hw
+        float ext = hw / cosH;
+        outer[i] = { px[i].x + mx * ext, px[i].y + my * ext };
+        inner[i] = { px[i].x - mx * ext, px[i].y - my * ext };
+        for (const ImVec2& q : { outer[i], inner[i] }) {
+            bbox[0] = std::min(bbox[0], q.x); bbox[1] = std::min(bbox[1], q.y);
+            bbox[2] = std::max(bbox[2], q.x); bbox[3] = std::max(bbox[3], q.y);
+        }
+    }
+    edges.reserve((size_t)2 * n * 4);
+    auto addEdge = [&](const ImVec2& a, const ImVec2& b) {
+        edges.push_back(a.x); edges.push_back(a.y);
+        edges.push_back(b.x); edges.push_back(b.y);
+    };
+    for (int i = 0; i + 1 < n; i++) addEdge(outer[i], outer[i + 1]);
+    if (closed) addEdge(outer[n - 1], outer[0]);
+    for (int i = n - 1; i > 0; i--) addEdge(inner[i], inner[i - 1]);
+    if (closed) {
+        addEdge(inner[0], inner[n - 1]);       // 内环闭合(与外环反向 → 孔洞被绕组排除)
+    } else {
+        addEdge(inner[n - 1], outer[n - 1]);   // 末端封口
+        addEdge(outer[0], inner[0]);           // 始端封口
+    }
+}
+
+// 曲线集→矢量RT(逐曲线: 填充覆盖→上色, 描边覆盖→上色; alpha-over累加)
+bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
+                            uint32_t dstRT_) {
+    auto* B = render::g_backend;
+    if (!B || canvasW <= 0 || canvasH <= 0) return false;
+    render::TexHandle dstRT = (render::TexHandle)dstRT_;
+    if (dstRT == render::INVALID_TEX) return false;
+    render::TexHandle cov = ensureCoverageRT(canvasW, canvasH);
+    if (cov == render::INVALID_TEX) return false;
+
+    // 目标清空(透明起始), 后续逐曲线over累加
+    if (!B->beginPaintTarget(dstRT)) return false;
+    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    B->endPaintTarget();
+
+    std::vector<ImVec2> px;
+    std::vector<float> edges;
+    bool anyDrawn = false;
+
+    // 样式→上色参数: 启用渐变=双端色线性渐变(控制点为画布归一化坐标),
+    // 否则单一线色; 两端色/线色均带alpha(#14000风主令)
+    auto shade = [&](const Layer::VectorStyle& st, float opacity) {
+        render::Backend::VectorShadeParams p = {};
+        if (st.gradFill) {
+            for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
+            p.gx0 = st.gx1 * canvasW; p.gy0 = st.gy1 * canvasH;
+            p.gx1 = st.gx2 * canvasW; p.gy1 = st.gy2 * canvasH;
+            p.mode = 0.f;   // 线性: 两控制点定义渐变轴(需求#13997-4)
+            p.hasGrad = 1.f;
+        } else {
+            for (int k = 0; k < 4; k++) { p.col0[k] = st.line[k] / 255.f; p.col1[k] = st.line[k] / 255.f; }
+            p.hasGrad = 0.f;
+        }
+        p.opacity = opacity;
+        return p;
+    };
+
+    for (size_t ci = 0; ci < data.anchors.size(); ci++) {
+        static const Layer::VectorStyle kNoStyle{};
+        const Layer::VectorStyle& st = (ci < data.styles.size()) ? data.styles[ci] : kNoStyle;
+        bool rect = ci < data.isRect.size() && data.isRect[ci];
+        bool open = ci < data.isOpen.size() && data.isOpen[ci];
+        sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, px);
+        if (px.empty()) continue;
+        // 曲线包围盒(画布像素) + 外接圆半径(线宽1.0=该半径)
+        float bminx = 1e9f, bminy = 1e9f, bmaxx = -1e9f, bmaxy = -1e9f;
+        for (const auto& q : px) {
+            bminx = std::min(bminx, q.x); bminy = std::min(bminy, q.y);
+            bmaxx = std::max(bmaxx, q.x); bmaxy = std::max(bmaxy, q.y);
+        }
+        float circR = 0.5f * std::sqrt((bmaxx - bminx) * (bmaxx - bminx) +
+                                       (bmaxy - bminy) * (bmaxy - bminy));
+        float hw = std::max(st.width, 0.f) * std::max(circR, 1.f);
+
+        auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp) {
+            if (e.empty()) return;
+            if (!B->beginPaintTarget(cov)) return;
+            B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+            B->endPaintTarget();
+            float ex0 = 1e9f, ey0 = 1e9f, ex1 = -1e9f, ey1 = -1e9f;
+            for (size_t i = 0; i + 3 < e.size(); i += 4) {
+                ex0 = std::min({ex0, e[i], e[i + 2]});   ex1 = std::max({ex1, e[i], e[i + 2]});
+                ey0 = std::min({ey0, e[i + 1], e[i + 3]}); ey1 = std::max({ey1, e[i + 1], e[i + 3]});
+            }
+            if (ex1 < ex0 || ey1 < ey0) return;
+            int bbox[4] = { std::max(0, (int)std::floor(ex0) - 1),
+                            std::max(0, (int)std::floor(ey0) - 1),
+                            std::min(canvasW - 1, (int)std::ceil(ex1) + 1),
+                            std::min(canvasH - 1, (int)std::ceil(ey1) + 1) };
+            if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) return;
+            if (!B->polygonCoveragePass(cov, canvasW, canvasH, e.data(),
+                                        (int)(e.size() / 4), bbox)) return;
+            if (!B->vectorShadePass(dstRT, cov, canvasW, canvasH, sp, bbox)) return;
+            anyDrawn = true;
+        };
+
+        // 1) 填充(闭合曲线且启用渐变填充)
+        if (!open && st.gradFill) {
+            polyEdges(px, edges);
+            render::Backend::VectorShadeParams sp = shade(st, 1.f);
+            runPass(edges, sp);
+        }
+        // 2) 描边(线宽>0); 非闭合曲线启用渐变时以渐变替代单一线色(#13997-5)
+        if (hw > 0.f) {
+            float rbb[4];
+            ringEdges(px, !open, hw, edges, rbb);
+            render::Backend::VectorShadeParams sp = shade(st, 1.f);
+            runPass(edges, sp);
+        }
+    }
+    return anyDrawn || data.anchors.empty();
+}
+
+void releaseLayerVectorTexture(Layer& l) {
+    if (l.vectorTexHandle && render::g_backend)
+        render::g_backend->destroyTexture((render::TexHandle)l.vectorTexHandle);
+    l.vectorTexHandle = 0;
+    l.vectorTexW = 0; l.vectorTexH = 0; l.vectorSig = 0;
+}
+
+uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
+    auto* B = render::g_backend;
+    if (!B || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
+    uint64_t sig = layerVectorSignature(l);
+    if (sig == 0) return 0;
+    render::TexHandle rt = (render::TexHandle)l.vectorTexHandle;
+    bool needCreate = (rt == render::INVALID_TEX || l.vectorTexW != canvasW ||
+                       l.vectorTexH != canvasH);
+    if (needCreate) {
+        if (rt != render::INVALID_TEX) B->destroyTexture(rt);
+        rt = B->createStagingTexture(canvasW, canvasH);
+        if (rt == render::INVALID_TEX) return 0;
+        l.vectorTexHandle = (uint32_t)rt;
+        l.vectorTexW = canvasW; l.vectorTexH = canvasH;
+        l.vectorSig = 0;   // 强制重建内容
+    }
+    if (sig == l.vectorSig) return (uint32_t)rt;
+    VectorCurveData data;
+    if (!layerVectorData(l, data)) {
+        // 无有效曲线: 清空内容并保持缓存有效(避免每帧重建)
+        if (B->beginPaintTarget(rt)) { B->clearCurrentTarget(0, 0, 0, 0); B->endPaintTarget(); }
+        l.vectorSig = sig;
+        return (uint32_t)rt;
+    }
+    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt)) return 0;
+    l.vectorSig = sig;
+    return (uint32_t)rt;
+}
+
+} // namespace editor

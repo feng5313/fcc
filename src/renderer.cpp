@@ -839,8 +839,9 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 // (#2778) 线框层: 锚点实时光栅化(编辑模式同算法)
                 if (!isMaskL && !ml.curves.empty()) {
                     std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
-                    std::vector<char> parsedRect, parsedInv;
-                    fcp::parseFccCurvesAttr(ml.curves, parsedAnchors, parsedRect, parsedInv);
+                    std::vector<char> parsedRect, parsedInv, parsedOpen;
+                    fcp::parseFccCurvesAttr(ml.curves, parsedAnchors, parsedRect, parsedInv,
+                                            &parsedOpen);   // (#2820) 非闭合曲线不具限制范围
                     if (!parsedAnchors.empty()) {
                         std::vector<std::vector<ImVec2>> anchors;
                         anchors.reserve(parsedAnchors.size());
@@ -853,7 +854,8 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                         rasterizedMasks.emplace_back();
                         if (editor::rasterizeCurveAnchorsToMask(
                                 anchors, parsedRect, parsedInv,
-                                ls.canvasW, ls.canvasH, 0.f, rasterizedMasks.back())) {
+                                ls.canvasW, ls.canvasH, 0.f, rasterizedMasks.back(),
+                                &parsedOpen)) {   // (#2820/#13998) 排除非闭合曲线
                             r.mask = &rasterizedMasks.back();
                         } else {
                             rasterizedMasks.pop_back();   // 光栅化失败: 回退持久化位图
@@ -871,9 +873,57 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         }
     }
     bool animSeen = false;
+    // (#2820/#13999风主令) 看图模式矢量线框层GPU渲染缓存RT(画布尺寸, 逐层重写内容)
+    static render::TexHandle s_vecRT = render::INVALID_TEX;
+    static int s_vecW = 0, s_vecH = 0;
     for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
-        if (l.fccType == "mask" || l.fccType == "curve" || l.fccType == "curve-text") continue;
+        const bool isCurveL = (l.fccType == "curve" || l.fccType == "curve-text");
+        if (l.fccType == "mask") continue;
+        // (#2820) 矢量图线框层: 纯GPU矢量渲染(锚点串+样式串→覆盖pass+上色pass),
+        // 非矢量线框层仍只作范围限制不参与显示像素
+        if (isCurveL) {
+            if (!l.vectorMode) continue;
+            std::vector<std::vector<std::pair<float,float>>> pa;
+            std::vector<char> pr, pi, po;
+            fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po);
+            if (pa.empty()) continue;
+            std::vector<fcp::FcpVectorStyle> vs;
+            fcp::parseFccVStyleAttr(l.vstyles, vs);
+            editor::VectorCurveData vd;
+            for (size_t ci = 0; ci < pa.size(); ci++) {
+                std::vector<editor::Layer::CurvePt> cps;
+                cps.reserve(pa[ci].size());
+                for (const auto& pp : pa[ci]) cps.push_back({pp.first, pp.second});
+                vd.anchors.push_back(std::move(cps));
+                vd.isRect.push_back(ci < pr.size() ? pr[ci] : 0);
+                vd.isOpen.push_back(ci < po.size() ? po[ci] : 0);
+                editor::Layer::VectorStyle st;
+                if (ci < vs.size()) {
+                    const auto& f = vs[ci];
+                    st.width = f.width; st.gradFill = (f.fill != 0);
+                    memcpy(st.line, f.line, 4); memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
+                    st.gx1 = f.p[0]; st.gy1 = f.p[1]; st.gx2 = f.p[2]; st.gy2 = f.p[3];
+                }
+                vd.styles.push_back(st);
+            }
+            if (s_vecRT == render::INVALID_TEX || s_vecW != ls.canvasW || s_vecH != ls.canvasH) {
+                if (s_vecRT != render::INVALID_TEX) B->destroyTexture(s_vecRT);
+                s_vecRT = B->createStagingTexture(ls.canvasW, ls.canvasH);
+                s_vecW = ls.canvasW; s_vecH = ls.canvasH;
+            }
+            if (s_vecRT == render::INVALID_TEX) continue;
+            if (!editor::renderVectorCurvesToRT(ls.canvasW, ls.canvasH, vd, (uint32_t)s_vecRT))
+                continue;
+            float vw = (float)l.w * sx, vh = (float)l.h * sy;
+            render::Mat4 mvp2;
+            buildImageMVP_FBO(mvp2, vw, vh, 1.0f, 0.0f,
+                              (float)l.offX * sx + vw * 0.5f - rtW * 0.5f,
+                              (float)l.offY * sy + vh * 0.5f - rtH * 0.5f,
+                              (float)rtW, (float)rtH, 0.0f);
+            B->renderMesh(g_mesh, s_vecRT, mvp2, l.opacity, 0, 0, 0);
+            continue;
+        }
         if (l.isAnimationFrame) { if (animSeen) continue; animSeen = true; }  // 静态显示=首帧
         if (l.rgba.size() < (size_t)l.w * l.h * 4) continue;
         const auto& a = l.adj;

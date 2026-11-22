@@ -110,6 +110,9 @@ struct FcpLayerInfo {
     std::string name;
     std::string fccType;      // normal|mask|curve|curve-text
     std::string curves;       // 序列化锚点（curve图层）
+    // (#2820/#13997) 矢量图模式: fcc_vector标记 + fcc_vstyle每线框样式串
+    std::string vstyles;
+    bool vectorMode = false;
     std::string adjustStr;    // 序列化调色参数（调光调色/滤镜/美颜, 需求#2746: 图层数据持久化）
     uint32_t layerId = 0;     // (#2749) 图层稳定身份(histId) — 调色范围链接锚点
     std::string adjustMaskStr;// (#2749) 序列化范围链接 "id,id"（线框/蒙版图层histId）
@@ -240,15 +243,34 @@ struct FcpLayerRaw {
     std::string curves;                // (#2778) fcc_curves锚点串 — 看图侧统一用
                                        // 锚点实时光栅化生成范围(与编辑模式同算法),
                                        // eraseMask位图仅作无锚点时的回退
+    // (#2820/#13997) 矢量图模式: fcc_vector标记 + fcc_vstyle每线框样式串
+    bool vectorMode = false;
+    std::string vstyles;
 };
 
+// (#2820/#13997) 每线框矢量样式(中立结构, 编辑器与看图侧共用; 颜色含alpha通道)
+struct FcpVectorStyle {
+    float width = 0.f;                                  // 线宽0~1 (1.0=线框外接圆半径)
+    int fill = 0;                                       // 1=渐变填充启用
+    unsigned char line[4] = {0,0,0,255};                // 线色
+    unsigned char c1[4] = {255,255,255,255};            // 渐变起始色
+    unsigned char c2[4] = {0,0,0,255};                  // 渐变终止色
+    float p[4] = {0.f,0.f,1.f,1.f};                     // 渐变控制点(画布归一化 x1,y1,x2,y2)
+};
+// 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)
+// 格式: w;fill;line;r,g,b,a;c1;r,g,b,a;c2;r,g,b,a;p;x1,y1,x2,y2  |下一条
+void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out);
+// 单条样式→串(保存侧)
+std::string formatFccVStyle(const FcpVectorStyle& st);
 // (#2778) 解析fcc_curves锚点串 → 锚点集(归一化坐标)+isRect/inverted标志
-// 格式: [R:][I:]x1,y1;x2,y2;...|x3,y3;... (R=矩形线框, I=反相)
-// 编辑器加载与看图侧渲染共用(同一解析口径)
+// 格式: [R:][I:][O:]x1,y1;x2,y2;...|x3,y3;... (R=矩形线框, I=反相,
+// O=非闭合曲线 #2820)
+// 编辑器加载与看图侧渲染共用(同一解析口径); outIsOpen 可空(#2820前调用点)
 void parseFccCurvesAttr(const std::string& curvesStr,
                         std::vector<std::vector<std::pair<float,float>>>& outAnchors,
                         std::vector<char>& outIsRect,
-                        std::vector<char>& outIsInverted);
+                        std::vector<char>& outIsInverted,
+                        std::vector<char>* outIsOpen = nullptr);
 
 struct FcpLayerSet {
     int canvasW = 0, canvasH = 0;

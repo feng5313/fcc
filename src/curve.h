@@ -59,6 +59,9 @@ struct BezierCurve {
   bool isRect = false;
   // 反相线框: 删除mask区域(挖孔效果), 显示为橙色
   bool inverted = false;
+  // (#2820/#13997) 非闭合曲线(编辑器按住Alt画线): 首尾不自动连接 —
+  // 矢量渲染只描边不填充, 且不参与限制范围(编辑器#13998风主令)
+  bool open = false;
   // 线框独立物理参数
   CurvePhysicsParams physics;
   // 线框属性（全局 ObjectKind，默认静物）
@@ -397,6 +400,8 @@ struct OverlayState {
   ImVec2 drawStartPoint;          // 绘制起始点(屏幕坐标)
   bool drawRectMode = false;      // 矩形线框绘制模式(实时显示矩形)
   bool drawInvertMode = false;    // 反相线框绘制模式(橙色实时显示)
+  // (#2820/#13997) 非闭合绘制模式(按住Alt画线): 首尾不自动连接
+  bool drawOpenMode = false;
 
   // 控制点拖拽状态（左键拖拽锚点）
   bool isDraggingPoint = false;
@@ -488,7 +493,8 @@ struct OverlayState {
   bool addCurveFromFreehand(const std::vector<ImVec2> &normalizedPoints,
                             int numAnchors, float dispW = -1.0f,
                             float dispH = -1.0f,
-                            float precisionPx = kFreehandPrecisionDefault);
+                            float precisionPx = kFreehandPrecisionDefault,
+                            bool open = false);
   void deleteCurrentCurves();
   void deleteCurve(int curveIdx);
   // 删除指定曲线上的控制点(anchorIdx)，保留至少3个锚点
@@ -605,6 +611,7 @@ struct OverlayState {
     drawPoints.clear();
     drawRectMode = false;
     drawInvertMode = false;
+    drawOpenMode = false;   // (#2820) 非闭合绘制状态复位
     isDraggingPoint = false;
     isDraggingCurve = false;
     dragCurveIdx = -1;
@@ -842,6 +849,10 @@ ImVec2 catmullRom(const ImVec2 &p0, const ImVec2 &p1, const ImVec2 &p2,
 
 std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
                                       int segmentsPerArc, bool isRect = false);
+
+// (#2820/#13997) 非闭合曲线采样: Catmull-Rom 端点钳制(p0/p3不外环绕), 首尾不连接
+std::vector<ImVec2> sampleOpenCurve(const std::vector<ImVec2> &anchors,
+                                    int segmentsPerArc, bool isRect = false);
 
 // ============================================================================
 // 渲染

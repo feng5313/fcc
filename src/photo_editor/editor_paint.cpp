@@ -527,7 +527,8 @@ bool rasterizeCurveAnchorsToMask(const std::vector<std::vector<ImVec2>>& anchors
                                  const std::vector<char>& isRect,
                                  const std::vector<char>& isInverted,
                                  int canvasW, int canvasH, float feather,
-                                 std::vector<uint8_t>& outMask) {
+                                 std::vector<uint8_t>& outMask,
+                                 const std::vector<char>* isOpen) {
     if (canvasW <= 0 || canvasH <= 0) return false;
     struct CurveMaskInfo {
         std::vector<float> flat;
@@ -538,6 +539,8 @@ bool rasterizeCurveAnchorsToMask(const std::vector<std::vector<ImVec2>>& anchors
     std::vector<CurveMaskInfo> infos;
     for (size_t ci = 0; ci < anchors.size(); ci++) {
         const auto& curvePts = anchors[ci];
+        // (#2820/#13998风主令) 非闭合曲线不具限制范围功能: 不参与mask
+        if (isOpen && ci < isOpen->size() && (*isOpen)[ci]) continue;
         if (curvePts.size() < 3) continue;
         bool r = ci < isRect.size() ? isRect[ci] != 0 : false;
         bool inv = ci < isInverted.size() ? isInverted[ci] != 0 : false;

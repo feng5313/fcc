@@ -43,7 +43,8 @@ bool rasterizeCurveAnchorsToMask(const std::vector<std::vector<ImVec2>>& anchors
                                  const std::vector<char>& isRect,
                                  const std::vector<char>& isInverted,
                                  int canvasW, int canvasH, float feather,
-                                 std::vector<uint8_t>& outMask);
+                                 std::vector<uint8_t>& outMask,
+                                 const std::vector<char>* isOpen = nullptr);
 // 魔术棒在所有可见图层的合成像素上操作(推荐用于编辑器)
 void selectMagicWandComposite(Selection& s, const std::vector<std::unique_ptr<Layer>>& layers,
                                int canvasW, int canvasH, int sx, int sy,

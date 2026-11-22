@@ -514,6 +514,25 @@ public:
     return false;
   }
 
+  // ---- (#2820/#13997) 矢量线框上色pass (纯GPU矢量渲染) ----
+  // covTex=polygonCoveragePass产物(R=覆盖率, 解析AA), 按样式(纯色/线性/径向/
+  // 角度渐变, 两端色各带alpha)premul over 累加写dstRT — 每条曲线一次调用,
+  // 调用次序=遮盖次序。bbox=scissor限制区域(RT像素坐标, 含端点)。
+  // 返回false=shader未就绪(已kick后台编译)。
+  struct VectorShadeParams {
+    float col0[4];                      // 起始色 straight rgba 0~1
+    float col1[4];                      // 终止色 straight rgba 0~1
+    float gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;  // 渐变控制点(RT像素坐标)
+    float mode = 0;                     // 0=线性 1=径向 2=角度
+    float hasGrad = 0;                  // 0=单色(col0) 1=渐变
+    float opacity = 1;                  // 整体不透明度(图层opacity)
+  };
+  virtual bool vectorShadePass(TexHandle dstRT, TexHandle covTex, int w, int h,
+                               const VectorShadeParams& p, const int bbox[4]) {
+    (void)dstRT; (void)covTex; (void)w; (void)h; (void)p; (void)bbox;
+    return false;
+  }
+
   // ---- (#2741④) 通用滤镜pass (纯GPU化Wave3) ----
   // 替代已删的CPU逐像素滤镜(editor_rpc filter端点/看图模式兼容路径):
   // mode 0=invert 1=grayscale 2=sepia 3=emboss 4=edgeDetect 5=motionBlur

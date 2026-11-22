@@ -191,6 +191,9 @@ void KeyBindSystem::initDefaults() {
       {"editor_tool_hand", "平移", "编辑", false},
       {"editor_preview", "预览模式(编辑器)", "编辑", false},
       {"editor_rename_layer", "图层改名(编辑器)", "编辑", false},
+      // (#2820/#14000风主令) 矢量线框层内遮盖次序调整(默认Tab/Shift+Tab, 可自定义)
+      {"editor_curve_forward", "线框上移一层(编辑器)", "编辑", false},
+      {"editor_curve_backward", "线框下移一层(编辑器)", "编辑", false},
       {"editor_exit", "退出编辑器", "编辑", false},
 
       // 文件操作 (右键菜单"文件操作"二级菜单与快捷键共用)
@@ -397,8 +400,14 @@ void KeyBindSystem::initDefaults() {
        "H"},
       {BindInputType::Keyboard, GLFW_KEY_V, BIND_MOD_NONE, "editor_preview",
        "V"},
-      {BindInputType::Keyboard, GLFW_KEY_F2, BIND_MOD_NONE, "editor_rename_layer",
-       "F2"},
+       {BindInputType::Keyboard, GLFW_KEY_F2, BIND_MOD_NONE, "editor_rename_layer",
+        "F2"},
+       // (#2820/#14000风主令) 矢量线框层内遮盖次序: Tab上移 / Shift+Tab下移
+       {BindInputType::Keyboard, GLFW_KEY_TAB, BIND_MOD_NONE, "editor_curve_forward",
+        "Tab"},
+       {BindInputType::Keyboard, GLFW_KEY_TAB, BIND_MOD_SHIFT, "editor_curve_backward",
+        "Shift+Tab"},
+
 
       // 文件操作 (右键菜单"文件操作"二级菜单共用入口)
       {BindInputType::Keyboard, GLFW_KEY_O, BIND_MOD_NONE, "open_file",

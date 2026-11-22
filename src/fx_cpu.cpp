@@ -599,8 +599,17 @@ bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canva
             // 线框层: #2778统一口径 — 锚点实时光栅化优先, 无锚点回退持久化位图
             if (!r.curves.empty()) {
                 std::vector<std::vector<std::pair<float, float>>> parsedAnchors;
-                std::vector<char> parsedRect, parsedInv;
-                fcp::parseFccCurvesAttr(r.curves, parsedAnchors, parsedRect, parsedInv);
+                std::vector<char> parsedRect, parsedInv, parsedOpen;
+                fcp::parseFccCurvesAttr(r.curves, parsedAnchors, parsedRect, parsedInv,
+                                        &parsedOpen);
+                // (#2820/#13998风主令) 非闭合曲线不具限制范围功能: 从范围光栅化中剔除
+                for (size_t oi = parsedOpen.size(); oi-- > 0;) {
+                    if (!parsedOpen[oi]) continue;
+                    parsedOpen.erase(parsedOpen.begin() + oi);
+                    if (oi < parsedAnchors.size()) parsedAnchors.erase(parsedAnchors.begin() + oi);
+                    if (oi < parsedRect.size()) parsedRect.erase(parsedRect.begin() + oi);
+                    if (oi < parsedInv.size()) parsedInv.erase(parsedInv.begin() + oi);
+                }
                 if (parsedAnchors.empty()) continue;
                 if (!curveAnchorsCoverage(parsedAnchors, parsedRect, parsedInv, canvasW, canvasH, content))
                     continue;

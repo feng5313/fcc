@@ -914,6 +914,7 @@ add_executable(fcc WIN32
     src/font_registry.cpp
     src/photo_editor/editor.cpp
     src/photo_editor/editor_paint.cpp
+    src/photo_editor/editor_vector.cpp
     src/photo_editor/editor_history.cpp
     src/photo_editor/editor_save_dialog.cpp
     src/photo_editor/editor_ui.cpp
