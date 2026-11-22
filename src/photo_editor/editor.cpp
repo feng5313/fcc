@@ -244,6 +244,111 @@ namespace editor {
 static EditorContext g_ctx;
 static std::unordered_map<Layer*, std::string> g_layerNames;
 
+// === #2826 场景效果图层注入: 捕获于 scene_layer_capture(进入编辑器前),
+// 文档底图建立稳定后按渲染深度插入; 重名图层覆盖像素(保持层位)。 ===
+static SceneLayerCapture g_pendingSceneLayers;
+
+void setPendingSceneLayers(SceneLayerCapture&& cap) {
+    g_pendingSceneLayers = std::move(cap);
+}
+
+// 屏幕域(捕获RT, 归一化imgBox按层srcW/H换算)→双线性缩放到画布尺寸;
+// 直通RGBA预乘空间插值(半透明边缘颜色正确), 画布外补透明
+static void sceneLayerResampleToCanvas(const std::vector<uint8_t>& src,
+                                       int srcW, int srcH, const float imgBox[4],
+                                       std::vector<uint8_t>& dst, int dstW,
+                                       int dstH) {
+    int sx0 = (int)std::floor(imgBox[0] * (float)srcW);
+    int sy0 = (int)std::floor(imgBox[1] * (float)srcH);
+    int sx1 = (int)std::ceil(imgBox[2] * (float)srcW);
+    int sy1 = (int)std::ceil(imgBox[3] * (float)srcH);
+    if (sx0 < 0) sx0 = 0;
+    if (sy0 < 0) sy0 = 0;
+    if (sx1 > srcW) sx1 = srcW;
+    if (sy1 > srcH) sy1 = srcH;
+    dst.assign((size_t)dstW * dstH * 4, 0);
+    if (sx1 <= sx0 || sy1 <= sy0 || dstW <= 0 || dstH <= 0) return;
+    const float cropW = (float)(sx1 - sx0), cropH = (float)(sy1 - sy0);
+    auto pre = [&](const uint8_t* p, float* out) {   // 直通→预乘(float)
+        const float a = (float)p[3] / 255.0f;
+        out[0] = (float)p[0] * a; out[1] = (float)p[1] * a;
+        out[2] = (float)p[2] * a; out[3] = a;
+    };
+    float q00[4], q10[4], q01[4], q11[4];
+    for (int y = 0; y < dstH; ++y) {
+        const float fy = ((float)y + 0.5f) / (float)dstH * cropH - 0.5f + (float)sy0;
+        int y0 = (int)std::floor(fy);
+        float ty = fy - (float)y0;
+        if (y0 < sy0) { y0 = sy0; ty = 0.0f; }
+        if (y0 >= sy1) { y0 = sy1 - 1; ty = 0.0f; }
+        int y1 = (y0 + 1 < sy1) ? y0 + 1 : y0;
+        for (int x = 0; x < dstW; ++x) {
+            const float fx = ((float)x + 0.5f) / (float)dstW * cropW - 0.5f + (float)sx0;
+            int x0 = (int)std::floor(fx);
+            float tx = fx - (float)x0;
+            if (x0 < sx0) { x0 = sx0; tx = 0.0f; }
+            if (x0 >= sx1) { x0 = sx1 - 1; tx = 0.0f; }
+            int x1 = (x0 + 1 < sx1) ? x0 + 1 : x0;
+            pre(&src[((size_t)y0 * srcW + x0) * 4], q00);
+            pre(&src[((size_t)y0 * srcW + x1) * 4], q10);
+            pre(&src[((size_t)y1 * srcW + x0) * 4], q01);
+            pre(&src[((size_t)y1 * srcW + x1) * 4], q11);
+            uint8_t* o = &dst[((size_t)y * dstW + x) * 4];
+            const float a = q00[3] * (1 - tx) * (1 - ty) + q10[3] * tx * (1 - ty) +
+                            q01[3] * (1 - tx) * ty + q11[3] * tx * ty;
+            if (a <= 0.0f) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
+            o[3] = (uint8_t)std::lrint(std::min(1.0f, a) * 255.0f);
+            for (int c = 0; c < 3; ++c) {
+                const float pc = q00[c] * (1 - tx) * (1 - ty) + q10[c] * tx * (1 - ty) +
+                                 q01[c] * (1 - tx) * ty + q11[c] * tx * ty;
+                float s = pc / a;   // 预乘→直通
+                if (s < 0.0f) s = 0.0f;
+                if (s > 1.0f) s = 1.0f;
+                o[c] = (uint8_t)std::lrint(s * 255.0f);
+            }
+        }
+    }
+}
+
+// 应用pending场景层(幂等): 文档稳定点调用; 底图补齐中跳过等下一稳定点
+static void applyPendingSceneLayers() {
+    if (g_pendingSceneLayers.layers.empty()) return;
+    if (g_ctx.baseFullPending) return;   // 画布尺寸未最终确定(全量补齐中)
+    if (g_ctx.layers.empty() || g_ctx.canvasW <= 0 || g_ctx.canvasH <= 0) return;
+    std::vector<uint8_t> canvasPx;
+    int insertIdx = 1;   // 新场景层从背景层正上方依次堆叠(保持深度序)
+    for (auto& in : g_pendingSceneLayers.layers) {
+        sceneLayerResampleToCanvas(in.rgba, in.srcW, in.srcH,
+                                   g_pendingSceneLayers.imgBox, canvasPx,
+                                   g_ctx.canvasW, g_ctx.canvasH);
+        Layer* exist = nullptr;   // 重名覆盖(倒序优先最新)
+        for (auto it = g_ctx.layers.rbegin(); it != g_ctx.layers.rend(); ++it)
+            if (*it && (*it)->name == in.name) { exist = it->get(); break; }
+        if (exist) {   // 覆盖像素, 保持层位与既有属性
+            exist->w = g_ctx.canvasW;
+            exist->h = g_ctx.canvasH;
+            exist->pixels = std::move(canvasPx);
+            exist->texDirty = true;
+            exist->markFullChange();
+            exist->invalidateDirtyRect();
+            canvasPx.clear();
+            continue;
+        }
+        Layer* nl = g_ctx.addLayerAt(insertIdx, in.name, g_ctx.canvasW, g_ctx.canvasH);
+        if (nl) {
+            nl->pixels = std::move(canvasPx);
+            nl->texDirty = true;
+            nl->markFullChange();
+            nl->invalidateDirtyRect();
+            canvasPx.clear();
+            ++insertIdx;
+        }
+    }
+    g_pendingSceneLayers = SceneLayerCapture{};
+    g_ctx.compositeDirty = true;
+    notifyLayersChanged();
+}
+
 // fs::path → UTF-8（MSVC 下 path.string() 是 ACP，中文路径须走 wide 中转）
 static std::string editorPathToUtf8(const fs::path& p) {
 #ifdef _WIN32
@@ -2693,6 +2798,7 @@ bool ensureEditorInitialized() {
                     ctx.animGlobalInterp = 0;
                     loadFileMetaIntoEditor(path);   // (#2778) 标准元数据读取
                     startEditorFullDecode(path);   // 全量档后台解码（最低优先级让路）
+                    applyPendingSceneLayers();   // #2826: 补齐中自动跳过, poll稳定点应用
                     clearHistory();                // 补齐前无基线可撤销；补齐完成后建初始快照
                     finishInit();
                     dbgPrint("[editor] 即时进入: 画布%dx%d纹理(%.0fms)←显示档%dx%d blit, 全量后台补齐 (%s)\n",
@@ -2741,6 +2847,7 @@ bool ensureEditorInitialized() {
     ctx.animFps = 12.0;
     ctx.animGlobalInterp = 0;
     loadFileMetaIntoEditor(path);   // (#2778) 标准元数据读取
+    applyPendingSceneLayers();      // #2826: 文档稳定, 应用场景效果图层(入快照)
     clearHistory();
     pushHistorySnapshot();
     ctx.backupDirty = false; // 加载完成, 无未保存变更
@@ -2761,6 +2868,7 @@ void pollEditorFullUpgrade() {
         ctx.baseFullPending = false;
         s_baseUpgradePix.reset();
         s_baseUpgradeNextRow = 0;
+        applyPendingSceneLayers();   // #2826: 底图缺失(维持即时档), 应用场景层
         return;
     }
 
@@ -2780,6 +2888,7 @@ void pollEditorFullUpgrade() {
         setPreloadPaused(false);   // 消费即恢复邻图预加载
         if (!pd.pixels || pd.w <= 0 || pd.h <= 0 || !render::g_backend) {
             ctx.baseFullPending = false;   // 失败：底图维持显示档拉伸内容（保存路径再兜底）
+            applyPendingSceneLayers();   // #2826: 补齐失败, 画布维持显示档, 应用场景层
             dbgPrint("[editor] 全量补齐失败(解码/后端): %s\n", ctx.sourceImagePath.c_str());
             return;
         }
@@ -2838,6 +2947,7 @@ void pollEditorFullUpgrade() {
     // 纳入全量底图), 不走markDirty置backupDirty(否则无修改退出也弹保存
     // 确认#2824); 与冷图加载路径2746"加载完成清backupDirty"语义对齐。
     ctx.compositeDirty = true;
+    applyPendingSceneLayers();   // #2826: 画布已锚定全量档, 应用场景效果图层
     clearHistory();          // 基线锚定全量底图（补齐窗口内的笔画并入基线）
     pushHistorySnapshot();
     g_viewer.needsUpdate = true;

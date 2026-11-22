@@ -72,6 +72,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "engine/engine.h"        // 引擎核心 Object/Node/WorldTree (refine-plan P0)
 #include "engine/engine_rpc.h"    // engineBootstrap/JSON RPC 通道
 #include "fcc_rpc.h"        // 通用RPC分发(app/env/particle/fbx域)
+#include "scene_layer_capture.h"  // #2826 进入编辑器时场景效果图层捕获
 #include "debug_server.h"   // --debug-server HTTP调试服务 + --host客户端
 #include "llm/llm_agent.h"  // AI助手agent(worker线程; 退出时shutdown join)
 #include "main_dispatch.h"  // 主线程任务分发(fbx等rpc域的主线程路由)
@@ -8942,6 +8943,15 @@ static int mainImpl(int argc, char** argv) {
                 gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
                 GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
                 dx11HoldFrameCapture();
+            }
+
+            // #2826 场景效果图层捕获: "编辑图片"请求挂起时, 在此(场景渲染完成/
+            // ImGui绘制前)分离渲染 天空/水面/海洋/各粒子发射器 并回读建层 —
+            // 主RT先快照后恢复, 本帧上屏仍为完整场景帧; 完成时 enterEditor,
+            // 下一帧起 renderFrame 渲染编辑器UI(无闪烁接管)。
+            if (scenelayer::hasPendingCapture() && doRender && contentReady &&
+                !uplwDragFreeze) {
+                scenelayer::runCaptureIfRequested();
             }
 
             // ImGui 渲染（最上层）

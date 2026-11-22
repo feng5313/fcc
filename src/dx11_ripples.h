@@ -89,6 +89,9 @@ bool shouldRun();
 /// 每帧: 鼠标窗口像素(原点左上) + 是否在客户区/按下
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p);
 
+/// #2826 场景图层捕获: 最近一次 frame() 实际参数(含vfx/光照/风微波全量)
+const Params& lastFrameParams();
+
 /// 排队随机落点 (下一帧 frame() 写入高度场)
 /// maskSlot: 采样/过滤用的曲线 mask; 默认水面
 /// avoidObstacle: 无天空时避开障碍 mask (布料/静物/人脸/挂饰)

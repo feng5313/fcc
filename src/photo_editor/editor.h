@@ -612,6 +612,22 @@ bool editorMoveHoveredCurveZ(bool forward);
 // ============================================================================
 bool enterEditor(const std::string& sourcePath);
 bool ensureEditorInitialized();
+
+// === #2826 场景效果图层注入: 进入编辑器时把当时的 天空/海洋/2D水面/各粒子
+// 发射器 渲染效果捕获为独立图层(直通RGBA屏幕域像素+图片屏幕AABB) ===
+struct SceneLayerInput {
+    std::string name;            // 天空/海洋/水面/<粒子名>
+    std::vector<uint8_t> rgba;   // 直通RGBA8 顶行在前 (srcW×srcH)
+    int srcW = 0, srcH = 0;      // 捕获RT尺寸(rgba分辨率)
+};
+struct SceneLayerCapture {
+    std::vector<SceneLayerInput> layers;       // 已按深度序排列(底→顶)
+    float imgBox[4] = {0, 0, 0, 0};  // 捕获时图片屏幕AABB(归一化UV x0,y0,x1,y1;
+                                    // 各层srcW/H可能不同—aq降采样, 按层域换算)
+};
+// 捕获完成(enterEditor前)注入; 文档基图建立稳定后按深度插入图层:
+// 重名图层覆盖像素(保持原层位), 新图层插在背景层之上; 插入后清空pending
+void setPendingSceneLayers(SceneLayerCapture&& cap);
 /// (#2678风主令) 编辑器视口几何同步到 viewer 口径（viewScale=view显示尺寸/画布尺寸，
 /// 偏移/旋转同 viewer）；面板定位、命中映射与 GPU 绘制共用同一几何。
 void syncEditorViewFromViewer();
