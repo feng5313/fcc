@@ -1505,8 +1505,6 @@
     "wish.queued": "Prüfdienst nicht verfügbar; Wunsch eingereiht und wird automatisch geprüft",
     "wish.new": "Neuer Wunsch",
     "wish.tip_new_root": "Neuen Wunsch veröffentlichen (kostet 1 Stern)",
-    "wish.sync": "Aktualisieren",
-    "wish.tip_sync": "Wunschsterne und neueste Wünsche synchronisieren (12/Woche)",
     "wish.child_new": "Zweigwunsch",
     "wish.tip_new_child": "Unter diesem Wunsch einen Zweigwunsch veröffentlichen (kostet 1 Stern)",
     "wish.support": "Unterstützen",

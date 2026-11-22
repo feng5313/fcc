@@ -1,0 +1,1 @@
+D:\work\fcc /I "" == "msix" (call build.bat install msix silent )  else (call build.bat install silent )  

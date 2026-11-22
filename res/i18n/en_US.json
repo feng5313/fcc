@@ -1511,8 +1511,6 @@
     "wish.queued": "Review service unavailable; wish queued and will be reviewed automatically",
     "wish.new": "New wish",
     "wish.tip_new_root": "Publish a new wish (costs 1 star)",
-    "wish.sync": "Refresh",
-    "wish.tip_sync": "Sync wish stars and latest wishes (12/week)",
     "wish.child_new": "Branch wish",
     "wish.tip_new_child": "Publish a branch wish under this wish (costs 1 star)",
     "wish.support": "Support",
