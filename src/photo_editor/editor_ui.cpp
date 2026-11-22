@@ -302,8 +302,76 @@ static void alignCurveMeta(Layer& l){
     if(l.curveOpen.size()<l.curveAnchors.size())l.curveOpen.resize(l.curveAnchors.size());
 }
 
+// ── (#2820/#14018风主令) 矢量线框渐变控制点(gx1..gy2, 画布归一化坐标)随几何变换同步 ──
+// 与curveAnchors各变换点严格同公式, 保证填充与线框绑定不漂移
+void editorGradPointsTranslate(Layer& l,float dx,float dy){
+    for(auto& st:l.curveStyles){
+        st.gx1+=dx;st.gy1+=dy;st.gx2+=dx;st.gy2+=dy;
+    }
+}
+void editorGradPointsScale(Layer& l,float factor){   // 绕(0.5,0.5)等比缩放
+    for(auto& st:l.curveStyles){
+        st.gx1=0.5f+(st.gx1-0.5f)*factor;st.gy1=0.5f+(st.gy1-0.5f)*factor;
+        st.gx2=0.5f+(st.gx2-0.5f)*factor;st.gy2=0.5f+(st.gy2-0.5f)*factor;
+    }
+}
+void editorGradPointsRotateCenter(Layer& l,float rad,float aspect){   // 绕(0.5,0.5)旋转(宽高比补偿)
+    float c=std::cos(rad),s=std::sin(rad);
+    for(auto& st:l.curveStyles){
+        float dx=(st.gx1-0.5f)*aspect,dy=st.gy1-0.5f;
+        st.gx1=0.5f+(dx*c-dy*s)/aspect;st.gy1=0.5f+dx*s+dy*c;
+        dx=(st.gx2-0.5f)*aspect;dy=st.gy2-0.5f;
+        st.gx2=0.5f+(dx*c-dy*s)/aspect;st.gy2=0.5f+dx*s+dy*c;
+    }
+}
+void editorGradPointsFlip(Layer& l,bool horizontal){   // h: x=1-x / v: y=1-y
+    for(auto& st:l.curveStyles){
+        if(horizontal){st.gx1=1.f-st.gx1;st.gx2=1.f-st.gx2;}
+        else{st.gy1=1.f-st.gy1;st.gy2=1.f-st.gy2;}
+    }
+}
+void editorGradPointsRotate90(Layer& l){   // 顺时针90°: (u,v)->(1-v,u) (画布宽高互换)
+    for(auto& st:l.curveStyles){
+        float u=st.gx1;st.gx1=1.f-st.gy1;st.gy1=u;
+        u=st.gx2;st.gx2=1.f-st.gy2;st.gy2=u;
+    }
+}
+// overlay曲线整条平移(归一化delta): 其层内样式渐变控制点同步(编辑器模式)
+void editorCurveGradTranslate(int overlayCurveIdx,float dx,float dy){
+    auto&ctx=editorCtx();
+    int li=-1,ci=-1;
+    if(!hoveredCurveTarget(overlayCurveIdx,li,ci))return;
+    if(li<0||li>=(int)ctx.layers.size())return;
+    Layer*l=ctx.layers[li].get();
+    if(!l||!l->isCurveLayer)return;
+    alignCurveMeta(*l);
+    if(ci>=(int)l->curveStyles.size())return;
+    auto& st=l->curveStyles[ci];
+    st.gx1+=dx;st.gy1+=dy;st.gx2+=dx;st.gy2+=dy;
+}
+// overlay曲线绕归一化轴心(cxN,cyN)旋转dAng: 渐变控制点同步(与锚点屏幕系旋转等价:
+// 画布等距空间(x*W,y*H)绕轴心旋转)
+void editorCurveGradRotateAround(int overlayCurveIdx,float cxN,float cyN,float dAng){
+    auto&ctx=editorCtx();
+    int li=-1,ci=-1;
+    if(!hoveredCurveTarget(overlayCurveIdx,li,ci))return;
+    if(li<0||li>=(int)ctx.layers.size())return;
+    Layer*l=ctx.layers[li].get();
+    if(!l||!l->isCurveLayer||ctx.canvasW<=0||ctx.canvasH<=0)return;
+    alignCurveMeta(*l);
+    if(ci>=(int)l->curveStyles.size())return;
+    auto& st=l->curveStyles[ci];
+    float W=(float)ctx.canvasW,H=(float)ctx.canvasH;
+    float c=std::cos(dAng),s=std::sin(dAng);
+    float ax=(st.gx1-cxN)*W,ay=(st.gy1-cyN)*H;
+    st.gx1=cxN+(c*ax-s*ay)/W;st.gy1=cyN+(s*ax+c*ay)/H;
+    ax=(st.gx2-cxN)*W;ay=(st.gy2-cyN)*H;
+    st.gx2=cxN+(c*ax-s*ay)/W;st.gy2=cyN+(s*ax+c*ay)/H;
+}
+
 // (#2820/#14000风主令) 悬停线框在图层内上移/下移一层遮盖次序 — 与相邻曲线交换
 // 全部并行数组(锚点/矩形/反相/非闭合/样式), overlay与蒙版随重建同步
+// (#2820/#14015-3) 循环切换: 已在最上→移到最底 / 已在最底→移到最顶
 bool editorMoveHoveredCurveZ(bool forward){
     auto&ctx=editorCtx();
     if(!g_overlay.visible||g_overlay.hoverCurveIdx<0||g_overlay.isDrawing)return false;
@@ -314,23 +382,50 @@ bool editorMoveHoveredCurveZ(bool forward){
     Layer* l=ctx.layers[li].get();
     if(!l||!l->isCurveLayer||l->isTextMask||l->locked)return false;
     alignCurveMeta(*l);
-    int to=ci+(forward?1:-1);
-    if(to<0||to>=(int)l->curveAnchors.size())return false;   // 已在最上/最下
+    const int n=(int)l->curveAnchors.size();
+    if(n<2)return false;   // 单条曲线: 无层级可调
+    const int gOld=g_overlay.hoverCurveIdx;   // 重建前的全局overlay索引
+    int to=forward?(ci+1)%n:(ci-1+n)%n;       // 循环: 顶→底/底→顶
+    if(to==ci)return false;
     auto swapAt=[&](auto&v){ if(ci<(int)v.size()&&to<(int)v.size())std::swap(v[ci],v[to]); };
     swapAt(l->curveAnchors);swapAt(l->curveIsRect);swapAt(l->curveInverted);
     swapAt(l->curveOpen);swapAt(l->curveStyles);
     syncOverlayFromCurveLayers();   // 层=权威: overlay/eraseMask/选区重建
-    // 悬停跟随移动后的曲线(overlay展开顺序与层内一致 → 索引同步位移)
-    g_overlay.hoverCurveIdx=std::clamp(g_overlay.hoverCurveIdx+(forward?1:-1),0,
+    // 悬停跟随移动后的曲线: 层起始不变 → 新全局索引 = 旧全局 - 层内旧位置 + 层内新位置
+    g_overlay.hoverCurveIdx=std::clamp(gOld-ci+to,0,
                                        (int)g_overlay.currentCurves().size()-1);
     ctx.markDirty();pushHistorySnapshot();g_viewer.needsUpdate=true;
     g_viewer.showToast(forward?_("线框上移一层"):_("线框下移一层"));
     return true;
 }
 
-// (#2820/#13997) 矢量渐变填充应用: 画布拖动两点=渐变控制点(方向+长度),
+// (#2820/#14015-4) 点在多边形内(射线法); poly=画布像素多边形(闭合填充区域)
+static bool vecPointInPoly(const ImVec2& p,const std::vector<ImVec2>& poly){
+    bool inside=false;
+    const size_t n=poly.size();
+    for(size_t i=0,j=n-1;i<n;j=i++){
+        const ImVec2& a=poly[i];
+        const ImVec2& b=poly[j];
+        if((a.y>p.y)!=(b.y>p.y)&&
+           p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)inside=!inside;
+    }
+    return inside;
+}
+// (#2820/#14015-4) 点到线段距离
+static float vecPointSegDist(const ImVec2& p,const ImVec2& a,const ImVec2& b){
+    float abx=b.x-a.x,aby=b.y-a.y;
+    float ab2=abx*abx+aby*aby;
+    float t=ab2>1e-12f?std::clamp(((p.x-a.x)*abx+(p.y-a.y)*aby)/ab2,0.f,1.f):0.f;
+    float cx=a.x+t*abx-p.x, cy=a.y+t*aby-p.y;
+    return std::sqrt(cx*cx+cy*cy);
+}
+
+// (#2820/#13997) 矢量渐变填充应用: 画布拖动两点=渐变控制点,
 // 起点色=前景/终止色=背景(各带alpha)。仅作用于选中的矢量线框图层;
-// 图层内多个线框时选"与两点连线重叠最多"者, 全不重叠则取最近者。
+// (#2820/#14015-4) 填充对象选择规则: 每个线框算"重叠比例"=与两点连线重叠的
+// 采样点(被上层遮盖的不计)÷该线框采样总数, 取比例最高者; 全不重叠取最近者。
+// 遮盖(上层优先): 图层索引更大(栈序上层)或同层内曲线序更大的矢量线框 —
+// 闭合=填充多边形包含; 非闭合=描边环带(采样折线距离≤描边半宽)。
 static void applyVectorGradientFill(EditorContext& ctx,float x0,float y0,float x1,float y1){
     std::vector<Layer*> tgt;
     for(int idx:ctx.getSelectedIndices()){
@@ -347,40 +442,84 @@ static void applyVectorGradientFill(EditorContext& ctx,float x0,float y0,float x
     const float len=std::sqrt(len2);
     if(len<2.f){ g_viewer.showToast(_("渐变控制点距离过近")); return; }
     const float band=std::max(4.f,len*0.05f);   // 重叠判定带宽(像素)
-    auto&ctxC=ctx;   // 采样用画布尺寸
-    int bestLi=-1,bestCi=-1; float bestScore=-1.f, bestDist=1e30f;
-    for(size_t ti=0;ti<tgt.size();ti++){
-        Layer* cl=tgt[ti];
+
+    // 全部矢量线框(遮盖源不限选中层 — 视觉上任何上层矢量框都遮盖)
+    struct VecCand{
+        Layer* l; int li,ci; bool open;
+        std::vector<ImVec2> smp;   // 画布像素采样
+        float hw;                  // 描边半宽(开放曲线遮盖判定)
+    };
+    std::vector<VecCand> all;
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        Layer* cl=ctx.layers[li].get();
+        if(!cl||!cl->isCurveLayer||!cl->isVectorLayer)continue;
         alignCurveMeta(*cl);
-        for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
+        for(int ci=0;ci<(int)cl->curveAnchors.size();ci++){
             if(!layerCurveValid(cl,ci))continue;
+            VecCand c{}; c.l=cl;c.li=li;c.ci=ci;
+            c.open=(ci<(int)cl->curveOpen.size())&&(cl->curveOpen[ci]!=0);
+            bool rect=(ci<(int)cl->curveIsRect.size())&&cl->curveIsRect[ci];
             std::vector<ImVec2> norm;
             for(const auto& p:cl->curveAnchors[ci])norm.push_back({p.x,p.y});
-            bool open=(ci<cl->curveOpen.size())&&(cl->curveOpen[ci]!=0);
-            bool rect=(ci<cl->curveIsRect.size())&&cl->curveIsRect[ci];
-            std::vector<ImVec2> smp=open?sampleOpenCurve(norm,8,rect)
-                                        :sampleClosedCurve(norm,8,rect);
-            float score=0.f,minPerp=1e30f;
-            for(const auto& s:smp){
-                float px=s.x*ctxC.canvasW-x0, py=s.y*ctxC.canvasH-y0;
-                float tRaw=(px*dx+py*dy)/len2;                    // 渐变轴上的投影参数
-                float t=std::clamp(tRaw,0.f,1.f);
-                float cxp=x0+t*dx-px, cyp=y0+t*dy-py;
-                float perp=std::sqrt(cxp*cxp+cyp*cyp);
-                if(perp<=band&&tRaw>=0.f&&tRaw<=1.f)score+=1.f;    // 与连线重叠的采样点
-                minPerp=std::min(minPerp,perp);
+            c.smp=c.open?sampleOpenCurve(norm,8,rect):sampleClosedCurve(norm,8,rect);
+            float bx0=1e30f,by0=1e30f,bx1=-1e30f,by1=-1e30f;
+            for(auto&s:c.smp){
+                s={s.x*(float)ctx.canvasW,s.y*(float)ctx.canvasH};
+                bx0=std::min(bx0,s.x);by0=std::min(by0,s.y);
+                bx1=std::max(bx1,s.x);by1=std::max(by1,s.y);
             }
-            if(score>bestScore){bestScore=score;bestLi=(int)ti;bestCi=(int)ci;}
-            else if(score<=0.f&&minPerp<bestDist){bestDist=minPerp;bestLi=(int)ti;bestCi=(int)ci;}
+            // 描边半宽(与editor_vector渲染同口径#14017: 全宽=width×circR);
+            // curveStyles已由alignCurveMeta对齐, 直接索引
+            float circR=0.5f*std::sqrt((bx1-bx0)*(bx1-bx0)+(by1-by0)*(by1-by0));
+            c.hw=0.5f*std::max(cl->curveStyles[ci].width,0.f)*std::max(circR,1.f);
+            all.push_back(std::move(c));
+        }
+    }
+    // 采样点是否被"上层"矢量线框遮盖(闭合=多边形包含; 开放=描边距离)
+    auto covered=[&](const VecCand& self,const ImVec2& p)->bool{
+        for(const auto& o:all){
+            if(o.li<self.li||(o.li==self.li&&o.ci<=self.ci))continue;   // 仅上层
+            if(!o.open){
+                if(o.smp.size()>=3&&vecPointInPoly(p,o.smp))return true;
+            }else if(o.hw>0.f){
+                for(size_t k=0;k+1<o.smp.size();k++)
+                    if(vecPointSegDist(p,o.smp[k],o.smp[k+1])<=o.hw+1.f)return true;
+            }
+        }
+        return false;
+    };
+
+    int bestLi=-1,bestCi=-1; float bestRatio=0.f,bestHits=0.f,bestDist=1e30f;
+    for(const auto& c:all){
+        if(std::find(tgt.begin(),tgt.end(),c.l)==tgt.end())continue;   // 仅选中层为填充目标
+        int hits=0; float minPerp=1e30f;
+        for(const auto& s:c.smp){
+            float px=s.x-x0, py=s.y-y0;
+            float tRaw=(px*dx+py*dy)/len2;                    // 渐变轴上的投影参数
+            float t=std::clamp(tRaw,0.f,1.f);
+            float cxp=x0+t*dx-s.x, cyp=y0+t*dy-s.y;
+            float perp=std::sqrt(cxp*cxp+cyp*cyp);
+            minPerp=std::min(minPerp,perp);
+            if(perp<=band&&tRaw>=0.f&&tRaw<=1.f&&!covered(c,s))hits++;   // 未被遮盖的重叠点
+        }
+        float ratio=c.smp.empty()?0.f:(float)hits/(float)c.smp.size();
+        if(ratio>0.f){
+            if(ratio>bestRatio||(ratio==bestRatio&&(float)hits>bestHits)){
+                bestRatio=ratio;bestHits=(float)hits;bestLi=c.li;bestCi=c.ci;
+            }
+        }else if(bestRatio<=0.f&&minPerp<bestDist){   // 全不重叠: 保留最近者fallback
+            bestDist=minPerp;bestLi=c.li;bestCi=c.ci;
         }
     }
     if(bestLi<0||bestCi<0){ g_viewer.showToast(_("没有可填充的线框")); return; }
-    Layer::VectorStyle& st=tgt[bestLi]->curveStyles[(size_t)bestCi];
+    Layer* bestL=ctx.layers[bestLi].get();
+    if(!bestL||bestCi>=(int)bestL->curveStyles.size()){ g_viewer.showToast(_("没有可填充的线框")); return; }
+    Layer::VectorStyle& st=bestL->curveStyles[(size_t)bestCi];
     st.gradFill=true;
     memcpy(st.gc1,ctx.brush.color,4);      // 起始色=前景色
     memcpy(st.gc2,ctx.gradient.c2,4);      // 终止色=背景色
-    st.gx1=x0/(float)ctxC.canvasW; st.gy1=y0/(float)ctxC.canvasH;
-    st.gx2=x1/(float)ctxC.canvasW; st.gy2=y1/(float)ctxC.canvasH;
+    st.gx1=x0/(float)ctx.canvasW; st.gy1=y0/(float)ctx.canvasH;
+    st.gx2=x1/(float)ctx.canvasW; st.gy2=y1/(float)ctx.canvasH;
     ctx.markDirty();g_viewer.needsUpdate=true;pushHistorySnapshot();
     g_viewer.showToast(_("已渐变填充线框"));
 }
@@ -2218,7 +2357,7 @@ bool editorCurvePixelLinkSelected(){
 static const char* getToolName(Tool t){
     switch(t){
     case Tool::Brush:return "画笔";case Tool::Eraser:return "橡皮擦";
-    case Tool::Fill:return "填充";case Tool::Gradient:return "渐变";
+    case Tool::Fill:return "填充";case Tool::Gradient:return "渐变填充";   // (#2820/#14020)
     case Tool::Text:return "文字";case Tool::Eyedropper:return "取色器";
     case Tool::SelectMagic:return "魔术棒";case Tool::Move:return "左键移动/滚轮缩放图层";
     case Tool::Hand:return "平移";case Tool::Curve:return "线框";
@@ -2391,6 +2530,7 @@ void editorRotateCanvas90(){
             anyCurve=true;
             // curve锚点(0-1归一化)顺时针旋转90°: (u,v)->(1-v,u)
             for(auto&ca:l->curveAnchors)for(auto&pt:ca){float u=pt.x;pt.x=1.f-pt.y;pt.y=u;}
+            editorGradPointsRotate90(*l);   // (#2820/#14018) 渐变控制点同步
             l->w=oldH;l->h=oldW;
             l->texDirty=true;l->maskTexDirty=true;
             l->invalidateDirtyRect();l->invalidateMaskDirtyRect();
@@ -2465,6 +2605,7 @@ void editorFlipCanvasH(){
         if(l->isCurveLayer){
             anyCurve=true;
             for(auto&ca:l->curveAnchors)for(auto&pt:ca)pt.x=1.f-pt.x;
+            editorGradPointsFlip(*l,true);   // (#2820/#14018) 渐变控制点同步
             continue; // curve层mask经s_curveMaskDirty重建
         }
         int lw=l->w,lh=l->h;
@@ -3730,7 +3871,7 @@ static void renderLeftPanel(){
             {Tool::Hand,EDI_Hand,_("平移"),"editor_tool_hand"},
             {Tool::Brush,EDI_Brush,_("画笔"),"editor_tool_brush"},
             {Tool::Eraser,EDI_Eraser,_("橡皮擦"),"editor_tool_eraser"},
-            {Tool::Gradient,EDI_Gradient,_("渐变"),"editor_tool_gradient"},
+            {Tool::Gradient,EDI_Gradient,_("渐变填充"),"editor_tool_gradient"},   // (#2820/#14020) 改名
             {Tool::Text,EDI_Text,_("文字"),nullptr},
             {Tool::Eyedropper,EDI_Picker,_("取色器"),"editor_tool_eyedropper"},
             {Tool::Move,EDI_Move,_("图层编辑"),"editor_tool_move"},
@@ -4232,7 +4373,7 @@ static void renderLeftPanel(){
         sliderRow("##ft",&ctx.fillParams.tolerance,0,255,_("容差"));
         ImGui::Checkbox(_("连续填充"),&ctx.fillParams.contiguous);break;
     case Tool::Gradient:
-        ImGui::Text("%s",_("渐变"));ImGui::Separator();
+        ImGui::Text("%s",_("渐变填充"));ImGui::Separator();   // (#2820/#14020) 标签页改名
         {const char*ty[]={_("线性"),_("径向"),_("角度")};ImGui::Combo(_("类型"),&ctx.gradient.type,ty,3);}
         ImGui::Text("%s",_("起始色=前景色, 终止色=背景色"));
         break;
@@ -4334,6 +4475,7 @@ static void renderLeftPanel(){
                                     pt.y = 0.5f + (pt.y - 0.5f) * factor;
                                 }
                             }
+                            editorGradPointsScale(*sl,factor);   // (#2820/#14018) 渐变控制点同步
                         } else {
                             // 普通图层: 以画布中心为中心缩放 (#2735: 与curve锚点缩放
                             // 绕(0.5,0.5)同轴, 多图层缩放保持对齐)
@@ -4392,6 +4534,7 @@ static void renderLeftPanel(){
                                     pt.y = 0.5f + dx*sinA + dy*cosA;
                                 }
                             }
+                            editorGradPointsRotateCenter(*sl,deltaRad,aspect);   // (#2820/#14018) 渐变控制点同步
                         } else {
                             // 普通图层: 以画布中心为中心旋转 (#2735: 与curve锚点旋转
                             // 绕(0.5,0.5)同轴, 多图层旋转保持对齐)
@@ -4421,6 +4564,7 @@ static void renderLeftPanel(){
                             for(auto&curvePts:sl->curveAnchors){
                                 for(auto&pt:curvePts){pt.x=1.f-pt.x;}
                             }
+                            editorGradPointsFlip(*sl,true);   // (#2820/#14018) 渐变控制点同步
                         } else {
                             for(int y=0;y<sl->h;y++){
                                 uint8_t*r=sl->rowPtr(y);
@@ -4452,6 +4596,7 @@ static void renderLeftPanel(){
                             for(auto&curvePts:sl->curveAnchors){
                                 for(auto&pt:curvePts){pt.y=1.f-pt.y;}
                             }
+                            editorGradPointsFlip(*sl,false);   // (#2820/#14018) 渐变控制点同步
                         } else {
                             for(int y=0;y<sl->h/2;y++){
                                 uint8_t*r1=sl->rowPtr(y),*r2=sl->rowPtr(sl->h-1-y);
@@ -5992,6 +6137,14 @@ static void handleCanvasInteraction(){
             // (#2735) 新建线框图层=增选: 保留既有选中(索引随插入平移), 追加新图层
             std::vector<int> prevSel=ctx.getSelectedIndices();
             int prevActive=ctx.activeLayerIdx;
+            // (#2820/#14015-2) 选中图层中有矢量图线框图层 → 新画的线框默认矢量图模式
+            // (建层循环前一次性快照判定: 插入会平移索引, 循环内逐条读取会错位)
+            bool inheritVector=false;
+            for(int idx:prevSel){
+                if(idx<0||idx>=(int)ctx.layers.size())continue;
+                Layer*pl=ctx.layers[idx].get();
+                if(pl&&pl->isCurveLayer&&pl->isVectorLayer){inheritVector=true;break;}
+            }
             int inserted=0;
             for(int ci=part.totalCurves;ci<curCount;ci++){
                 if(!overlayCurveValid(curves[ci]))continue;
@@ -6002,6 +6155,7 @@ static void handleCanvasInteraction(){
                 inserted++;
                 nL->isCurveLayer=true;
                 nL->initEraseMask();
+                nL->isVectorLayer=inheritVector;   // (#2820/#14015-2) 默认矢量图模式继承
                 // 保存锚点到图层: 单条曲线
                 nL->curveAnchors.clear();
                 nL->curveIsRect.clear();

@@ -138,6 +138,18 @@ bool editorVectorGradientDragActive();
 void editorVectorGradientRelease();
 void editorVectorGradientCancel();
 
+// (#2820/#14018风主令) 矢量线框渐变控制点随几何变换同步(与curveAnchors同公式):
+// 图层编辑tab缩放/旋转/翻转、全图旋转90°/水平翻转、curve_transform RPC共用;
+// overlay曲线定位版供input_handler整条拖动/右键旋转逐帧调用
+void editorGradPointsTranslate(Layer& l, float dx, float dy);
+void editorGradPointsScale(Layer& l, float factor);
+void editorGradPointsRotateCenter(Layer& l, float rad, float aspect);
+void editorGradPointsFlip(Layer& l, bool horizontal);
+void editorGradPointsRotate90(Layer& l);
+void editorCurveGradTranslate(int overlayCurveIdx, float dx, float dy);
+void editorCurveGradRotateAround(int overlayCurveIdx, float cxN, float cyN,
+                                 float dAng);
+
 // 当前选区GPU纹理(RGBA, A=强度0-255; 缓存, selection.version失效重建;
 // 无选区=INVALID_TEX)。(#2740) 范围蒙版GPU管线共用(editor_paint剪贴板路径)
 render::TexHandle getSelectionTexture();

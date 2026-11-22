@@ -217,7 +217,9 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         }
         float circR = 0.5f * std::sqrt((bmaxx - bminx) * (bmaxx - bminx) +
                                        (bmaxy - bminy) * (bmaxy - bminy));
-        float hw = std::max(st.width, 0.f) * std::max(circR, 1.f);
+        // (#2820/#14017) 描边半宽 = width×外接圆半径×0.5 → 全宽=width×circR,
+        // 严格对应滑条数值(1.0=描边宽度恰为外接圆半径)
+        float hw = 0.5f * std::max(st.width, 0.f) * std::max(circR, 1.f);
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp) {
             if (e.empty()) return;

@@ -696,6 +696,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                 pt.y = 0.5f + dx * sa + dy * ca;
                             }
                         }
+                    // (#2820/#14018) 矢量线框渐变控制点随flip/rotate同步(与锚点同公式同顺序)
+                    if (flipH) editor::editorGradPointsFlip(*l, true);
+                    if (flipV) editor::editorGradPointsFlip(*l, false);
+                    if (std::fabs(rotate) >= 1e-4f)
+                        editor::editorGradPointsRotateCenter(*l, rad, aspect);
                     ++n;
                 }
                 if (!n)

@@ -3673,12 +3673,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         float rc = cosf(dAng), rs = sinf(dAng);
         for (auto &a : curvesRot[s_rmbRotIdx].anchors) {
           ImVec2 s = normalizedToScreen(a, cx_rot, cy_rot, dispW_rot, dispH_rot,
-                                       (float)v.rotation, flipRot);
+                                        (float)v.rotation, flipRot);
           float dx = s.x - s_rmbRotCX, dy = s.y - s_rmbRotCY;
           ImVec2 s2(s_rmbRotCX + rc * dx - rs * dy, s_rmbRotCY + rs * dx + rc * dy);
           a = screenToNormalized(s2, cx_rot, cy_rot, dispW_rot, dispH_rot,
                                  (float)v.rotation, flipRot);
         }
+        // (#2820/#14018) 矢量线框旋转: 渐变控制点绕固定轴心(按下时质心)同步旋转
+        ImVec2 pivN = screenToNormalized(ImVec2(s_rmbRotCX, s_rmbRotCY),
+                                         cx_rot, cy_rot, dispW_rot, dispH_rot,
+                                         (float)v.rotation, flipRot);
+        editor::editorCurveGradRotateAround(s_rmbRotIdx, pivN.x, pivN.y, dAng);
       }
       v.needsUpdate = true;
     }
@@ -4036,7 +4041,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     if (g_overlay.visible && v.dimsLoaded && !s_rmbOnControlPoint &&
         !s_rmbOrbitFbx &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-      startDrawing((float)cursorPos.x, (float)cursorPos.y);
+      // (#2820/#14019风主令) 右键功能为线框时: Shift+右键=矢量渐变填充
+      // (与Shift+左键同语义, 拖动两点=渐变控制点); 无矢量目标退回普通画线
+      bool shiftHeld = (getCurrentMods() & BIND_MOD_SHIFT) != 0;
+      if (shiftHeld && editor::editorVectorGradientPress((float)cursorPos.x,
+                                                         (float)cursorPos.y)) {
+        g_viewer.showToast(_("在画布拖动确定渐变的两个控制点"));
+      } else {
+        startDrawing((float)cursorPos.x, (float)cursorPos.y);
+      }
       v.needsUpdate = true;
     }
   } else if (rmbDown && s_rmbWasDown) {
@@ -4115,6 +4128,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   } else if (!rmbDown && s_rmbWasDown) {
     // RMB释放
+    // (#2820/#14019) Shift+右键矢量渐变填充拖拽: 释放应用渐变(两点=控制点)
+    if (editor::editorVectorGradientDragActive()) {
+      editor::editorVectorGradientRelease();
+      v.needsUpdate = true;
+    }
     // 绘制曲线完成处理
     if (g_overlay.isDrawing) {
       double drawDuration = curTime - s_rmbDownTime;
@@ -4535,6 +4553,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           a.y += delta.y;
         }
         g_overlay.dragCurveLastNorm = npos;
+        // (#2820/#14018) 整条移动: 矢量线框渐变控制点随锚点同步平移
+        editor::editorCurveGradTranslate(s_dragCurveIdx, delta.x, delta.y);
       } else {
         if (s_dragAnchorIdx < (int)curves[s_dragCurveIdx].anchors.size()) {
           // 旧式4角矩形线框: 拖拽角点时保持矩形形状(对角点固定, 相邻角点同步)

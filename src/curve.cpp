@@ -4754,6 +4754,12 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
                       curve.open ? 0 : ImDrawFlags_Closed);   // (#2820) 非闭合不连回起点
 
+    // (#2820/#14015-1) 矢量图线框图层: 控制点也隐藏(只显示GPU矢量图);
+    // 悬停命中(findNearestAnchor)是独立几何判定, 不受绘制影响 — Tab遮盖
+    // 层级/拖拽编辑仍可用
+    if (vectorHidden)
+      continue;
+
     // Draw ALL control points; no arc-length LOD thinning. Dense anchors
     // must all be visible; hover/drag highlight (enlarged, amber) is kept.
     // Style: white filled core + curve-color outline, r=4.5px.

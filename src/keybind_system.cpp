@@ -184,7 +184,7 @@ void KeyBindSystem::initDefaults() {
       {"editor_tool_brush", "画笔", "编辑", false},
       {"editor_tool_eraser", "橡皮擦", "编辑", false},
       {"editor_tool_fill", "填充", "编辑", false},
-      {"editor_tool_gradient", "渐变", "编辑", false},
+      {"editor_tool_gradient", "渐变填充", "编辑", false},   // (#2820/#14020) 工具栏hover提示来源
       {"editor_tool_eyedropper", "取色器", "编辑", false},
       {"editor_tool_magic", "魔术棒", "编辑", false},
       {"editor_tool_move", "图层编辑", "编辑", false},
