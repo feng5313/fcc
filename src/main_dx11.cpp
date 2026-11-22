@@ -8774,6 +8774,22 @@ static int mainImpl(int argc, char** argv) {
                     s_fsParticleTexH = 0;
                     dx11FsOverlayClearPresent();
                     platformFsOverlayHide();
+                    // 主层纹理不清理时blit残留最后帧继续叠加=粒子特效没全部
+                    // 隐藏(#2824)。一并销毁主纹理+水下层(含SRV adopt基线#2281,
+                    // 同无发射器清理路径); blit门控因s_particleTex==0自然跳过;
+                    // 退出编辑后两纹理皆空→bootstrap强制跑帧重建恢复。
+                    if (s_particleTex) {
+                        dx11DestroyTexture(s_particleTex);  // external条目=只摘登记
+                        s_particleTex = 0;
+                        s_particleTexW = s_particleTexH = 0;
+                        s_mainSrvAdopted = nullptr;
+                        if (s_fishTex) {  // 水下层一并清理 (#9888)
+                            dx11DestroyTexture(s_fishTex);
+                            s_fishTex = 0;
+                            s_fishTexW = s_fishTexH = 0;
+                            s_fishSrvAdopted = nullptr;
+                        }
+                    }
                 }
 
                 if (runParticleFrame) {
