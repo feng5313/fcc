@@ -115,9 +115,12 @@ static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) 
 }
 
 // 等距偏移环带边集 — Clipper2 InflatePaths(#14061-5根治):
-// 对采样折线做真正的等距偏移(±hw的并集), 急转/密点/自交场景输出干净定向
-// 多边形(无绕组歧义)。旧手搓outer+inner环带在急转处自交, poly_coverage的
-// abs(winding)把外侧绕组-1区域误填=无锚点的渲染横线(#14062风主实锤)。
+// 旧手搓outer+inner环带在急转处自交, poly_coverage的abs(winding)把外侧
+// 绕组-1区域误填=无锚点的渲染横线(#14062风主实锤)。
+// (#回归修复) 闭合路径不可直接EndType::Polygon正偏移 — 那输出的是外扩hw
+// 的整域单环, coverage填其内部=整个线框内部被描边色填满(线宽>0即全黑)。
+// 正确描边带 = 外扩hw环 差集 内缩hw环(标准stroke); 开放路径Butt端帽
+// 本身即单侧带(正确)。
 static void ringEdges(const std::vector<ImVec2>& px, bool closed, float hw,
                       std::vector<float>& edges, float bbox[4]) {
     edges.clear();
@@ -131,11 +134,24 @@ static void ringEdges(const std::vector<ImVec2>& px, bool closed, float hw,
     for (const auto& p : px)
         line.push_back({(int64_t)std::llround((double)p.x * kS),
                         (int64_t)std::llround((double)p.y * kS)});
-    Clipper2Lib::Paths64 sol = Clipper2Lib::InflatePaths(
-        Clipper2Lib::Paths64{line}, (double)hw * kS,
-        Clipper2Lib::JoinType::Miter,
-        closed ? Clipper2Lib::EndType::Polygon
-               : Clipper2Lib::EndType::Butt);
+    Clipper2Lib::Paths64 sol;
+    if (closed) {
+        Clipper2Lib::Paths64 outer = Clipper2Lib::InflatePaths(
+            Clipper2Lib::Paths64{line}, (double)hw * kS,
+            Clipper2Lib::JoinType::Miter,
+            Clipper2Lib::EndType::Polygon);
+        Clipper2Lib::Paths64 inner = Clipper2Lib::InflatePaths(
+            Clipper2Lib::Paths64{line}, -(double)hw * kS,
+            Clipper2Lib::JoinType::Miter,
+            Clipper2Lib::EndType::Polygon);
+        sol = Clipper2Lib::Difference(outer, inner,
+                                      Clipper2Lib::FillRule::Positive);
+    } else {
+        sol = Clipper2Lib::InflatePaths(
+            Clipper2Lib::Paths64{line}, (double)hw * kS,
+            Clipper2Lib::JoinType::Miter,
+            Clipper2Lib::EndType::Butt);
+    }
     edges.reserve(sol.size() * 8);
     for (const auto& path : sol) {
         const int m = (int)path.size();
@@ -210,11 +226,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         float circR = 0.5f * std::sqrt((bmaxx - bminx) * (bmaxx - bminx) +
                                        (bmaxy - bminy) * (bmaxy - bminy));
         // (#2820/#14017) 描边半宽 = width×外接圆半径×0.5 → 全宽=width×circR,
-        // 严格对应滑条数值(1.0=描边宽度恰为外接圆半径)
-        // (#14061-3) width≈0(≤0.005)时强制hw=0: 0=无轮廓, 不允许浮点残留
-        float hw = st.width > 0.005f
-                       ? 0.5f * std::max(st.width, 0.f) * std::max(circR, 1.f)
-                       : 0.f;
+        // 严格对应滑条数值(1.0=描边宽度恰为外接圆半径); width=0 → hw=0 无描边
+        float hw = 0.5f * std::max(st.width, 0.f) * std::max(circR, 1.f);
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp) {
             if (e.empty()) return;

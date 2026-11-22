@@ -1609,6 +1609,81 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
 
+    // ---- vector_set: 矢量图线框调试op(#2820测试定位) ----
+    // 模式1 {curves:[{points:[[nx,ny]..](0-1归一化), rect?:bool, open?:bool},..]}
+    //        直接构造线框图层(新建isCurveLayer层+锚点+样式)。
+    // 模式2 {layer?:int=首个线框层, vector?:bool=true, width?:float,
+    //        line?:[r,g,b,a]} 批量改矢量标记与样式。
+    // 用于debug-server自动化验证矢量渲染(线宽0无描边等)。
+    if (!strcmp(op, "vector_set")) {
+        json r = mainThreadSync<json>(
+            [&] {
+                auto& ctx = editor::editorCtx();
+                if (!editor::isEditorActive())
+                    return json{{"error", "vector_set: editor not active"}};
+                editor::Layer* l = nullptr;
+                int li = -1;
+                if (args.contains("curves")) {
+                    auto cl = ctx.addLayer("vector_probe");
+                    if (!cl) return json{{"error", "addLayer failed"}};
+                    cl->isCurveLayer = true;
+                    cl->visible = true;
+                    for (auto& c : args["curves"]) {
+                        std::vector<editor::Layer::CurvePt> pts;
+                        for (auto& p : c["points"])
+                            pts.push_back({p[0].get<float>(),
+                                           p[1].get<float>()});
+                        cl->curveAnchors.push_back(std::move(pts));
+                        cl->curveIsRect.push_back(c.value("rect", false));
+                        cl->curveOpen.push_back(c.value("open", false) ? 1 : 0);
+                        cl->curveStyles.push_back(editor::Layer::VectorStyle{});
+                    }
+                    l = cl;
+                    for (size_t i = 0; i < ctx.layers.size(); i++)
+                        if (ctx.layers[i].get() == l) { li = (int)i; break; }
+                } else {
+                    li = args.value("layer", -1);
+                    if (li < 0) {
+                        for (size_t i = 0; i < ctx.layers.size(); i++)
+                            if (ctx.layers[i] && ctx.layers[i]->isCurveLayer) {
+                                li = (int)i;
+                                break;
+                            }
+                    }
+                    if (li < 0 || li >= (int)ctx.layers.size() ||
+                        !ctx.layers[li] || !ctx.layers[li]->isCurveLayer)
+                        return json{{"error", "vector_set: no curve layer"}};
+                    l = ctx.layers[li].get();
+                    l->isVectorLayer = args.value("vector", true);
+                }
+                // 样式数组与curveAnchors一一对应(对齐)
+                l->curveStyles.resize(std::max<size_t>(l->curveStyles.size(),
+                                                       l->curveAnchors.size()));
+                if (args.contains("width")) {
+                    float wv = args["width"].get<float>();
+                    for (auto& s : l->curveStyles) s.width = wv;
+                }
+                if (args.contains("line")) {
+                    auto& c = args["line"];
+                    for (auto& s : l->curveStyles)
+                        for (int k = 0; k < 4; k++)
+                            s.line[k] = c[(size_t)k].get<float>();
+                }
+                ctx.markDirty();
+                ctx.markSceneDirtyFull();
+                json res;
+                res["ok"] = true;
+                res["layer"] = li;
+                res["curves"] = (int)l->curveAnchors.size();
+                res["styles"] = (int)l->curveStyles.size();
+                return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
     // ---- get_pixels: 画布/图层像素直读(b64 RGBA8; AI修图反馈闭环) ----
     // {x,y,w,h, layer?} layer=-1(缺省)=全图层合成结果(画布坐标);
     // layer>=0=指定图层像素(图层本地坐标, 含不可见/锁定层)。越界裁剪。
