@@ -57,6 +57,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 #include "imgui_freetype.h"
+#include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 
@@ -1201,7 +1202,7 @@ static bool toolbarButton(const char* id, const char* icon, const char* tooltip,
         ImU32 textColor = selected ? IM_COL32(255, 255, 255, 255) : IM_COL32(220, 220, 230, 255);
         ImGui::GetWindowDrawList()->AddText(ImVec2(textX, textY), textColor, id);
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+    if (ImGui::IsItemHovered()) uiTip("%s", tooltip);
     ImGui::PopStyleColor(4);
     return clicked;
 }

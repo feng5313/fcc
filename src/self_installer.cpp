@@ -50,6 +50,7 @@
 #include "dx11_context.h"
 #include "platform_win32.h"
 #include "settings_ui.h"    // renderFileAssociationSection (向导复用设置窗口关联UI)
+#include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829; self_installer_gui.inc用)
 #include "adaptive_quality.h" // aq::mode/autoFx (#2344 安装默认特效级别检测)
 #include "cache_paths.h"      // (#2655) fccCacheDir/fccExeDir (启动预热定位)
 #include "file_association.h"

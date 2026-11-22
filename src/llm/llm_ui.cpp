@@ -29,6 +29,7 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #endif
 
 #include "../config.h"
+#include "../ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include "../settings_ui.h"
 #include "../debug_server.h"
 #include "../env.h"
@@ -693,7 +694,7 @@ void renderChatWindow() {
                         hovIdx = e.index;
                         hovImg = true;
                         hovEv = &e;
-                        ImGui::SetTooltip("%s", _("多模态截图(已发给模型)"));
+                        uiTip("%s", _("多模态截图(已发给模型)"));
                     }
                 }
                 ImGui::Spacing();

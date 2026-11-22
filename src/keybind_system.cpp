@@ -4,6 +4,7 @@
 #include "keybind_system.h"
 #include "i18n.h"
 #include "settings_ui.h"
+#include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include "ui_theme.h"
 #include "log.h"
 
@@ -1142,7 +1143,7 @@ void KeyBindSystem::renderTab() {
                 break;
               }
             }
-            ImGui::SetTooltip("%s: %s", _("共享按键"), conflictDesc.c_str());
+            uiTip("%s: %s", _("共享按键"), conflictDesc.c_str());
           }
         } else {
           ImGui::AlignTextToFramePadding();

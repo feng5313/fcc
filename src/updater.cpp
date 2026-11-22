@@ -61,6 +61,7 @@
 #include "i18n.h"
 #include "image_save.h"  // cliPrint（stage 编排诊断输出）
 #include "imgui.h"
+#include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include "pay/pay_site.h"  // fetchSummaryAsync/lastSummary (更新检查合并拉取 #2800)
 #include "platform_win32.h"  // dpi()
 #include "self_installer.h"  // isInstallerMode: 安装程序版(尾部 payload)判定
@@ -1600,7 +1601,7 @@ void renderAboutUpdateSection() {
             ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr,
                           SW_SHOWNORMAL);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _("update.get_update_tooltip"));
+            uiTip("%s", _("update.get_update_tooltip"));
         break;
     }
     case St::Downloading:

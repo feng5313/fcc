@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include "i18n.h"
 #include "pay/pay_site.h"
 #include "platform_win32.h"  // dpi()
@@ -159,7 +160,7 @@ bool actionLink(const char* label, const ImVec4& col, bool enabled, const char* 
         const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddLine(ImVec2(mn.x, mx.y - dpi(1.0f)), mx,
                                             ImGui::ColorConvertFloat4ToU32(col), dpi(1.0f));
-        if (tip) ImGui::SetTooltip("%s", tip);
+        if (tip) uiTip("%s", tip);
     }
     return ImGui::IsItemClicked(ImGuiMouseButton_Left);
 }
@@ -238,7 +239,7 @@ void renderAboutWishSection() {
         }
         if (w.stars < kPauseStars && ImGui::IsItemHovered() &&
             ImGui::IsMouseHoveringRect(rectMin, rectMax))
-            ImGui::SetTooltip("%s", _("wish.tip_gain"));   // 不足5颗：提示获取途径（风主指示）
+            uiTip("%s", _("wish.tip_gain"));   // 不足5颗：提示获取途径（风主指示）
     }
     if (!open) return;
 
@@ -258,7 +259,7 @@ void renderAboutWishSection() {
         }
     }
     if (ImGui::IsItemHovered())   // hover 提示（风主令：发布新愿望消耗说明）
-        ImGui::SetTooltip("%s", _("wish.tip_new_root"));
+        uiTip("%s", _("wish.tip_new_root"));
     ImGui::EndDisabled();
 
     // ---- 节点组织：窗口内根分支按分支星总数降序；子分支同规则 ----
@@ -303,9 +304,9 @@ void renderAboutWishSection() {
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered()) {
-            if (w.stars == 0) ImGui::SetTooltip("%s", _("wish.no_star"));
+            if (w.stars == 0) uiTip("%s", _("wish.no_star"));
             else if (g_comp.buf.size() < kMinPublishBytes)
-                ImGui::SetTooltip("%s", _("wish.bad_text"));
+                uiTip("%s", _("wish.bad_text"));
         }
         ImGui::SameLine();
         if (ImGui::Button(_("wish.cancel"))) {
@@ -405,7 +406,7 @@ void renderAboutWishSection() {
                                 std::string tip = stText(p.st);
                                 if (p.st == 3 && p.pg >= 0)
                                     tip += " " + std::to_string(p.pg) + "%";
-                                ImGui::SetTooltip("%s", tip.c_str());
+                                uiTip("%s", tip.c_str());
                             }
                             if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                                 std::wstring url(p.url.size() + 1, L'\0');

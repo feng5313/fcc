@@ -73,6 +73,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include <thread>
 #include <imgui.h>
 #include "imgui_internal.h" // g.Windows / ImGuiWindowFlags_Popup — 用于检测调色板popup区域
+#include "ui_tooltip.h"     // uiTip: 悬浮提示自动换行(#2829)
 #include "panel_snap.h"     // psnap 统一面板吸附管理器 (#2603)
 #include <nlohmann/json.hpp>
 #include "fpk.h"             // 扩展页: vfsListDir枚举扩展包(磁盘+fpk内置)
@@ -633,7 +634,7 @@ void renderAutoFitContourWindow() {
             s_afParamChanged = true;
         }
         if (hov)
-            ImGui::SetTooltip("%s", _("与种子点颜色的相似度阈值\n值越大匹配范围越广"));
+            uiTip("%s", _("与种子点颜色的相似度阈值\n值越大匹配范围越广"));
         changed |= ch;
     }
     {
@@ -645,7 +646,7 @@ void renderAutoFitContourWindow() {
             s_afParamChanged = true;
         }
         if (hov)
-            ImGui::SetTooltip("%s", _("匹配区域边缘柔化半径(像素)\n值越大轮廓越平滑"));
+            uiTip("%s", _("匹配区域边缘柔化半径(像素)\n值越大轮廓越平滑"));
         changed |= ch;
     }
     {
@@ -655,7 +656,7 @@ void renderAutoFitContourWindow() {
         if (ch)
             s_afParamChanged = true;
         if (hov)
-            ImGui::SetTooltip("%s", _("轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)"));
+            uiTip("%s", _("轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)"));
         changed |= ch;
     }
     // 边界模式 (替换旧"缩放"滑条): 外扩=匹配环外侧边界, 收缩=环内侧边界
@@ -691,7 +692,7 @@ void renderAutoFitContourWindow() {
         ImGui::SameLine();
         ImGui::TextUnformatted(_("边界"));
         if (hov)
-            ImGui::SetTooltip("%s", _("N点魔术棒匹配像素形成环绕线框的环\n外扩=吸到环外侧边界(线框画在目标内部/边框上)\n收缩=吸到环内侧边界(线框画在背景上时收紧到目标轮廓)"));
+            uiTip("%s", _("N点魔术棒匹配像素形成环绕线框的环\n外扩=吸到环外侧边界(线框画在目标内部/边框上)\n收缩=吸到环内侧边界(线框画在背景上时收紧到目标轮廓)"));
         changed |= ch;
     }
     // #2272 语义识别开关 — 仅 物体属性线框(天空/水面/树林/草地/人脸) 显示:
@@ -711,7 +712,7 @@ void renderAutoFitContourWindow() {
                            "%s", _(objectKindKey(s_afOrigCurve.objectKind)));
         ImGui::PopID();
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _("按线框物体属性自动识别目标区域\n(天空/水面/树林/草地/人脸)\n容差=识别严格度, 越大匹配越宽松"));
+            uiTip("%s", _("按线框物体属性自动识别目标区域\n(天空/水面/树林/草地/人脸)\n容差=识别严格度, 越大匹配越宽松"));
         changed |= ch;
     }
     // (HSV 三个权重参数滑块不在UI中)
@@ -1006,6 +1007,7 @@ static json configToJson() {
   j["zoom"]["anim_duration"] = g_config.zoomAnimDuration;
   // Toast
   j["display"]["toast_duration"] = g_config.toastDuration;
+  j["display"]["toast_width"] = g_config.toastWidth;  // 提示文本最大宽度(自动换行) #2829
   // 幻灯片切图间隔（秒）
   j["display"]["slideshow_interval"] = g_config.slideshowInterval;
   // 后台加载提示第2类开关（插件/扩展/预加载/视频/缩略图）
@@ -1379,6 +1381,10 @@ static void jsonToConfig(const json &j) {
   g_config.zoomAnimDuration =
       get("zoom", "anim_duration", g_config.zoomAnimDuration);
   g_config.toastDuration = get("display", "toast_duration", g_config.toastDuration);
+  // 弹出提示文本最大宽度(px, 自动换行; 防呆钳制100~2000) #2829
+  g_config.toastWidth = get("display", "toast_width", g_config.toastWidth);
+  if (g_config.toastWidth < 100) g_config.toastWidth = 100;
+  if (g_config.toastWidth > 2000) g_config.toastWidth = 2000;
   // 幻灯片切图间隔（秒，防呆钳制1~60）
   g_config.slideshowInterval =
       get("display", "slideshow_interval", g_config.slideshowInterval);
@@ -4685,7 +4691,7 @@ void renderSettingsWindow() {
         }
         if (s_thumbExtBusy) ImGui::EndDisabled();
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip(
+          uiTip(
               "%s",
               _("在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图"));
       }
@@ -4700,6 +4706,7 @@ void renderSettingsWindow() {
           g_config.preloadCount = d.preloadCount;
           g_config.infoBarDurationMs = d.infoBarDurationMs;
           g_config.toastDuration = d.toastDuration;
+          g_config.toastWidth = d.toastWidth;   // 弹出提示宽度 #2829
           g_config.slideshowInterval = d.slideshowInterval; // 幻灯片间隔
           g_config.busyIndicatorExtras = d.busyIndicatorExtras; // 后台加载提示(第2类)
           g_config.alwaysOnTop = d.alwaysOnTop;
@@ -4775,7 +4782,7 @@ void renderSettingsWindow() {
         }
         ImGui::EndDisabled();
         if (noGpuFx && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip("%s", _("特效未安装"));
+          uiTip("%s", _("特效未安装"));
       }
       configSliderInt(_("预加载数量"), &g_config.preloadCount, 0, 40);
       // CUDA 设备选择 (#2081 worktree)：启动时导出为 CUDA_VISIBLE_DEVICES，
@@ -4828,6 +4835,8 @@ void renderSettingsWindow() {
       // 幻灯片模式切图间隔（信息栏播放/暂停按钮开启）
       configSliderFloat(_("幻灯片间隔(秒)"), &g_config.slideshowInterval, 1.0f, 60.0f, "%.1f");
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
+      // #2829: 弹出提示(toast/悬浮)文本超宽自动换行的最大宽度
+      configSliderInt(_("弹出提示宽度"), &g_config.toastWidth, 100, 1000);
       // 后台加载提示第2类(#2103): 图片左下角黑边黄字。热重载/编译Shader类
       // 恒显示不受此开关影响；本开关只控制插件/扩展/预加载图片/视频/缩略图类。
       configCheckbox(_("后台加载提示"),
@@ -4857,7 +4866,7 @@ void renderSettingsWindow() {
       // 报告仍在本地记录/符号化，看门狗卡死报告按点击打开。与崩溃窗「不再提示」同状态。
       configCheckbox(_("禁用崩溃报告"), &g_config.crashSilent);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _("勾选后崩溃不再自动弹出报告窗口（下次启动生效）"));
+        uiTip("%s", _("勾选后崩溃不再自动弹出报告窗口（下次启动生效）"));
       {
         // 无参数启动内嵌fcc.jpg的起始显示宽度（高度按图片宽高比自适应）
         // 仅 embeddedDisplay 模式下拖动即时应用：等比调整 baseW/baseH，
@@ -6658,7 +6667,7 @@ void renderSettingsWindow() {
         ImGui::Dummy(ImVec2(0, 4));
         ImGui::TextColored(getAccentColor(), "https://fcc.zyfun.com");
         if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("%s", _("访问网站"));
+          uiTip("%s", _("访问网站"));
           ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
@@ -6858,7 +6867,7 @@ void renderSettingsWindow() {
         if (ImGui::Button(_("打开安装目录")))
           openInstallDir();
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s", _("在系统文件管理器中打开程序所在目录"));
+          uiTip("%s", _("在系统文件管理器中打开程序所在目录"));
         ImGui::SameLine();
         // 重新打包安装程序: 系统另存为窗口指定路径 → makeInstaller 打包
         // 安装目录全部程序与数据(缓存/运行期配置除外), 保留用户新增的
@@ -6866,7 +6875,7 @@ void renderSettingsWindow() {
         if (ImGui::Button(_("重新打包安装程序")))
           startRepackFlow();  // 忙时内部直接忽略
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip(
+          uiTip(
               "%s",
               _("把安装目录的程序和所有数据（缓存除外）重新打包为安装程序"));
         ImGui::EndDisabled();
@@ -7996,7 +8005,7 @@ void renderFileAssociationSection(bool* configDirty,
     }
   }
   if (ImGui::IsItemHovered())
-    ImGui::SetTooltip("%s", _("启动时自动注册"));
+    uiTip("%s", _("启动时自动注册"));
 
   const ImVec4 catColor[3] = {
     ImVec4(0.5f, 0.8f, 0.5f, 1),

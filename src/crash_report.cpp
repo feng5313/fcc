@@ -49,6 +49,7 @@
 #include "env.h"
 #include "i18n.h"
 #include "imgui.h"
+#include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include "pay/pay_stub.h"
 #include "platform_win32.h"  // dpi()
 #include "self_installer.h"  // g_installerMode: 安装程序版不弹报告窗(#10892)
@@ -2102,7 +2103,7 @@ void renderPatInputRow() {
     ImGui::InputText("crash_pat", s_patInput, sizeof(s_patInput),
                      ImGuiInputTextFlags_Password);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _("crash.token_input_hint"));
+        uiTip("%s", _("crash.token_input_hint"));
     ImGui::SameLine();
     bool canSave = strlen(s_patInput) >= 20;
     ImGui::BeginDisabled(!canSave);
@@ -2184,11 +2185,11 @@ void renderCrashReportWindow() {
         ImGui::InputTextMultiline("crash_note", s_note, sizeof(s_note),
                                   ImVec2(0, dpi(36.0f)));
         if (ImGui::IsItemHovered() && !s_note[0])
-            ImGui::SetTooltip("%s", _("crash.note_hint"));
+            uiTip("%s", _("crash.note_hint"));
 
         ImGui::Checkbox(_("crash.attach_raw"), &s_attachRaw);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _("crash.attach_raw_tooltip"));
+            uiTip("%s", _("crash.attach_raw_tooltip"));
 
         // token 缺失时内嵌配置（mock 演练免 token）
         if (!tokenConfigured() && !mockIssueEnabled()) {
@@ -2208,7 +2209,7 @@ void renderCrashReportWindow() {
         // 不再提示（持久化到 fcc.json）
         ImGui::Checkbox(_("crash.dont_remind"), &g_config.crashSilent);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _("crash.dont_remind_tooltip"));
+            uiTip("%s", _("crash.dont_remind_tooltip"));
         if (ImGui::IsItemEdited()) settingsSave();
 
         // 提交 / 忽略（底部按钮组居中）

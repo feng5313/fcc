@@ -5,6 +5,7 @@
 #include "renderer.h"
 #include "viewer.h"
 #include "config.h"
+#include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829); toast宽度 g_config.toastWidth
 #include "adaptive_quality.h" // 弱GPU自适应画质(阴影降级查询)
 // 安装程序版"安装"入口/向导覆盖层(self_installer.cpp 提供)
 extern "C" void selfInstOverlayHook();
@@ -2353,7 +2354,7 @@ void renderFrame() {
         // 与设置面板等其余 tooltip 观感一致。
         auto infoBarTooltip = [realWinPadding](const char* text) {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, realWinPadding);
-            ImGui::SetTooltip("%s", text);
+            uiTip("%s", text);
             ImGui::PopStyleVar();
         };
 
@@ -2952,7 +2953,10 @@ void renderFrame() {
     if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
         float alpha = (v.toastHideTime - v.currentTime < 0.3f)
             ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
-        ImVec2 ts = ImGui::CalcTextSize(v.toastText.c_str());
+        // #2829: 弹出提示宽度 — 文本超宽自动换行(设置→常规→显示, 默认500px)。
+        // 短文本 CalcTextSize/AddText 带 wrap_width 与原单行行为完全一致。
+        const float wrapW = (float)std::max(100, g_config.toastWidth);
+        ImVec2 ts = ImGui::CalcTextSize(v.toastText.c_str(), nullptr, false, wrapW);
         float padX = 24.0f, padY = 12.0f;
         float boxW = ts.x + padX * 2.0f;
         float boxH = ts.y + padY * 2.0f;
@@ -2980,16 +2984,19 @@ void renderFrame() {
         fgdl->AddRect(tp, ImVec2(tp.x + boxW, tp.y + boxH),
             IM_COL32(128, 128, 128, (int)(255 * alpha)), 8.0f, 0, 1.0f);
         ImVec2 textPos(tp.x + padX, tp.y + padY);
+        ImFont* toastFont = ImGui::GetFont();
+        float toastFs = ImGui::GetFontSize();
         ImU32 outlineCol = IM_COL32(0, 0, 0, (int)(220 * alpha));
         for (int dx = -1; dx <= 1; dx++)
             for (int dy = -1; dy <= 1; dy++) {
                 if (dx == 0 && dy == 0) continue;
-                fgdl->AddText(ImVec2(textPos.x + (float)dx, textPos.y + (float)dy),
-                    outlineCol, v.toastText.c_str());
+                fgdl->AddText(toastFont, toastFs,
+                    ImVec2(textPos.x + (float)dx, textPos.y + (float)dy),
+                    outlineCol, v.toastText.c_str(), nullptr, wrapW);
             }
-        fgdl->AddText(textPos,
+        fgdl->AddText(toastFont, toastFs, textPos,
             IM_COL32(255, 215, 0, (int)(255 * alpha)),   // 黄
-            v.toastText.c_str());
+            v.toastText.c_str(), nullptr, wrapW);
     }
 
     // Toast 过期后清空文本，触发 updateWindowHitRegion 移除 Toast 区域

@@ -35,6 +35,7 @@
 #include "../viewer.h"            // g_viewer.showToast (导入完成toast, 风主令15:27)
 #include "../self_installer.h"    // (#2480) 分享程序运行态: 尾部imports并集+模型提取根
 #include "imgui.h"
+#include "../ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include "particle_registry.h"    // typeByName/setDensity + kSolidKeyPrefix + g_particleUI
 #include "particle_ui.h"
 
@@ -1021,7 +1022,7 @@ void drawImportWizard() {
                         &s_wiz.mergeMesh);
         ImGui::EndDisabled();
         if (s_wiz.mergeMesh && ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", TR("合并=所选模型拼为一个mesh导入(跨材质自动图集)\n骨骼动画合并后不可用, 将以静态导入"));
+            uiTip("%s", TR("合并=所选模型拼为一个mesh导入(跨材质自动图集)\n骨骼动画合并后不可用, 将以静态导入"));
         float listH = ImGui::GetContentRegionAvail().y - 210.0f;   // 预留动画列表+按钮行
         if (listH < 240.0f) listH = 240.0f;
         ImGui::BeginChild("###impmodels", ImVec2(0, listH), ImGuiChildFlags_Borders);
@@ -1084,7 +1085,7 @@ void drawImportWizard() {
             }
             ImGui::PopID();
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", TR("多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose"));
+                uiTip("%s", TR("多选骨骼动画clip; 首个选中clip=导入自动播放; 全不选=静态bind pose"));
         } else {
             ImGui::TextDisabled("%s", TR("骨骼动画: 无 (场景无动画clip)"));
         }

@@ -24,6 +24,7 @@
 #include "../font_registry.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "../ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include "../render_backend.h"
 #include "../panel_snap.h"  // psnap 统一面板吸附管理器 (#2603)
 #include "../keybind_system.h"
@@ -2421,7 +2422,7 @@ static bool toolBtn(Tool tool,EdIcon icon,const char* tip,float btnSz=30.f,bool 
     } else if(sel)dl->AddRectFilled(bb.Min,bb.Max,eSel(220),4.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,eHov(200),4.f);
     if(!disabled)drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?eIcHi(255):eIc(255));
-    if(hov)ImGui::SetTooltip("%s",tip);
+    if(hov)uiTip("%s",tip);
     // 右键: 设置右键功能 (不切换工具)
     if(rclk){s_rightClickTool=tool;}
     // 左键: 切换工具
@@ -2444,7 +2445,7 @@ static bool iconBtn(EdIcon icon,const char* tip,float size=24.f,bool active=fals
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,eHov(180),3.f);
     ImU32 col=customCol?customCol:(active?eIcHi(255):eIc(255));
     drawIcon(dl,icon,bb.GetCenter(),size*0.72f,col);
-    if(hov)ImGui::SetTooltip("%s",tip);
+    if(hov)uiTip("%s",tip);
     // 右键不触发点击
     return lclk&&!rclk;
 }
@@ -3583,7 +3584,7 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
             return false; // vector已变, 调用方退出本轮(下一帧重绘)
         }
         if(!item.isText() && ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _("右键名称导出到文件"));
+            uiTip("%s", _("右键名称导出到文件"));
     }
 
     // ── 文本条目: 内容输入框(常显, 自动应用) ──
@@ -3949,7 +3950,7 @@ static void renderLeftPanel(){
             ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.25f, 1.0f), "%s",
                                _("editor.fcp_newer_readonly"));
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("fcc_version=%d > %d", ctx.fcpFileVersion,
+                uiTip("fcc_version=%d > %d", ctx.fcpFileVersion,
                                   compat::kFcpFormatVersion);
         }
         char pathDisp[256];
@@ -4038,7 +4039,7 @@ static void renderLeftPanel(){
             }
             // 保存中按钮禁用 — 点击无响应, 只显示进度遮罩+百分比
             // 高版本 fcc 只读 — 同样禁用点击, tooltip 显示升级提示
-            if(hov) ImGui::SetTooltip("%s", saving
+            if(hov) uiTip("%s", saving
                 ? (std::string(_("正在保存")) + " " + std::to_string((int)(saveProgress*100.f)) + "%").c_str()
                 : (ctx.fcpReadOnly ? _("editor.fcp_newer_readonly") : _("保存")));
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saving && !ctx.fcpReadOnly) handleSaveAs();
@@ -4049,7 +4050,7 @@ static void renderLeftPanel(){
             float q = ctx.globalQuality;
             if(sliderRow("##edSaveQuality",&q,0.f,100.f,_("压缩质量")))
                 ctx.globalQuality = q;
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("保存时压缩格式(jpg/avif/webm/fcc图层)压缩质量\n100=最高质量最大体积 0=体积最小"));
+            if(ImGui::IsItemHovered())uiTip("%s",_("保存时压缩格式(jpg/avif/webm/fcc图层)压缩质量\n100=最高质量最大体积 0=体积最小"));
         }
     }
     ImGui::Separator();
@@ -4113,7 +4114,7 @@ static void renderLeftPanel(){
             if(ImGui::IsItemClicked(ImGuiMouseButton_Right)){
                 memcpy(ctx.gradient.c2,palette[i],4);
             }
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("左键=前景色 右键=背景色"));
+            if(ImGui::IsItemHovered())uiTip("%s",_("左键=前景色 右键=背景色"));
             ImGui::PopID();
         }
 
@@ -4144,14 +4145,14 @@ static void renderLeftPanel(){
         ImGui::SetCursorScreenPos(fgMin);
         ImGui::PushID("##fgColorBlock");
         ImGui::InvisibleButton("##fgcb",ImVec2(cbSz,cbSz));
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("前景色"));
+        if(ImGui::IsItemHovered())uiTip("%s",_("前景色"));
         bool fgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
         ImGui::PopID();
         // 背景色可点区域
         ImGui::SetCursorScreenPos(bgMin);
         ImGui::PushID("##bgColorBlock");
         ImGui::InvisibleButton("##bgcb",ImVec2(cbSz,cbSz));
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("背景色"));
+        if(ImGui::IsItemHovered())uiTip("%s",_("背景色"));
         bool bgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
         ImGui::PopID();
 
@@ -4188,7 +4189,7 @@ static void renderLeftPanel(){
             if(i>0) ImGui::SameLine();
             ImGui::Checkbox(boxes[i].label, boxes[i].v);
             if(ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s",_("勾选的通道才会被绘制操作修改\n(画笔/橡皮/填充/渐变/文字)\n仅勾选A: 颜色亮度写入A通道\n不勾选A: 笔画强制不透明, 写所有通道"));
+                uiTip("%s",_("勾选的通道才会被绘制操作修改\n(画笔/橡皮/填充/渐变/文字)\n仅勾选A: 颜色亮度写入A通道\n不勾选A: 笔画强制不透明, 写所有通道"));
         }
     }
     // 当前工具属性
@@ -4228,7 +4229,7 @@ static void renderLeftPanel(){
                 else if(hov)dl->AddRectFilled(mn,mx,eHov(200),4.f);
                 ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
                 drawBrushShapeIcon(dl,center,btnSz*0.7f,i,sel?eIcHi(255):eIc(255));
-                if(hov)ImGui::SetTooltip("%s",shapeNames[i]);
+                if(hov)uiTip("%s",shapeNames[i]);
                 if(ImGui::IsItemClicked())*pShape=(BrushShape)i;
                 ImGui::PopID();
             }
@@ -4428,7 +4429,7 @@ static void renderLeftPanel(){
         sliderRow("##mt",&ctx.magicWand.tolerance,0,255,_("容差"));
         sliderRow("##mf",&ctx.magicWand.feather,0,50,_("羽化"));
         sliderRow("##mp",&ctx.magicWand.precision,0.1f,3.0f,_("粒度"));
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"));
+        if(ImGui::IsItemHovered())uiTip("%s",_("控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"));
         break;
     case Tool::SelectRect:case Tool::SelectEllipse:case Tool::SelectLasso:
         ImGui::Text("%s",_("选择"));ImGui::Separator();
@@ -4439,7 +4440,7 @@ static void renderLeftPanel(){
             break;
         }
         ImGui::Text("%s",_("左键移动/滚轮缩放/滑动条旋转"));
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("左键拖动=移动图层\n滚轮=缩放图层(以鼠标位置为中心)\n滑动条=旋转图层"));
+        if(ImGui::IsItemHovered())uiTip("%s",_("左键拖动=移动图层\n滚轮=缩放图层(以鼠标位置为中心)\n滑动条=旋转图层"));
         ImGui::Separator();
         sliderRow("##lsspeed",&s_layerScaleSpeed,1.f,100.f,_("缩放步进"));
         {
@@ -4641,7 +4642,7 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("线框"));
         ImGui::SameLine(0,20); // 间隔20像素
         ImGui::Checkbox(_("矩形线框 ( Ctrl )"),&ctx.curve.rectMode);
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"));
+        if(ImGui::IsItemHovered())uiTip("%s",_("开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"));
         // (#2820/#14009-3) "反相（Shift）"勾选框已删除(反相只通过右键菜单和快捷键切换),
         // Shift键功能=矢量渐变填充; (#14009-4) 曲线精度滑条已删除(精度自动计算)
         ImGui::Separator();
@@ -4683,7 +4684,7 @@ static void renderLeftPanel(){
                     for(auto*cl:tgt)cl->isVectorLayer=anyOn;
                     ctx.markDirty();pushHistorySnapshot();g_viewer.needsUpdate=true;
                 }
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("勾选=给当前选中的线框图层添加矢量图标记: 线框以纯GPU矢量方式渲染显示(线宽/线色/渐变填充)\n与像素/蒙版图层同时选中时仍具限制范围功能"));
+                if(ImGui::IsItemHovered())uiTip("%s",_("勾选=给当前选中的线框图层添加矢量图标记: 线框以纯GPU矢量方式渲染显示(线宽/线色/渐变填充)\n与像素/蒙版图层同时选中时仍具限制范围功能"));
                 if(anyOn&&!items.empty()){
                     Layer::VectorStyle& bs=items[0].first->curveStyles[items[0].second];
                     {   // (#2820/#14009-2) 线宽+线色一行: 滑条标签"线宽线色", 色块紧随标签右侧
@@ -4699,7 +4700,7 @@ static void renderLeftPanel(){
                             ctx.markDirty();g_viewer.needsUpdate=true;
                             if(res.dragDone)pushHistorySnapshot();
                         }
-                        if(res.hovered)ImGui::SetTooltip("%s",_("描边线宽(0=不描边): 1.0代表该线框外接圆半径"));
+                        if(res.hovered)uiTip("%s",_("描边线宽(0=不描边): 1.0代表该线框外接圆半径"));
                         // 线色方块: 点击弹出调色板取色(支持alpha通道), 位于"线宽线色"标签右侧
                         ImGui::SameLine();
                         float col[4]={bs.line[0]/255.f,bs.line[1]/255.f,bs.line[2]/255.f,bs.line[3]/255.f};
@@ -4709,7 +4710,7 @@ static void renderLeftPanel(){
                             for(auto&it:items)memcpy(it.first->curveStyles[it.second].line,u8,4);
                             ctx.markDirty();g_viewer.needsUpdate=true;pushHistorySnapshot();
                         }
-                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("线框描边颜色(支持透明通道)\n闭合线框线色不受渐变填充影响; 非闭合曲线启用渐变后线色被渐变覆盖"));
+                        if(ImGui::IsItemHovered())uiTip("%s",_("线框描边颜色(支持透明通道)\n闭合线框线色不受渐变填充影响; 非闭合曲线启用渐变后线色被渐变覆盖"));
                     }
                     // (#2820/#14009-3) "渐变填充"按钮已删除: Shift+左键在画布拖动两点=渐变填充
                     // (起始色=前景色, 终止色=背景色, 图层内多线框时选与连线重叠最多者)
@@ -4750,7 +4751,7 @@ static void renderLeftPanel(){
                     ctx.animGlobalInterp=idx;
                     ctx.markDirty();
                 }
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
+                if(ImGui::IsItemHovered())uiTip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
             }
             // 帧压缩质量(全局压缩质量已并入工具面板"压缩质量"滑条)
             {
@@ -4758,7 +4759,7 @@ static void renderLeftPanel(){
                 if(sliderRow("##fcpFQ",&fq,1.f,100.f,_("帧压缩质量"))){
                     ctx.frameQuality = fq;
                 }
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"));
+                if(ImGui::IsItemHovered())uiTip("%s",_("保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"));
             }
             ImGui::Separator();
             // 选中(多选)动画帧图层设置
@@ -4826,7 +4827,7 @@ static void renderLeftPanel(){
                     snprintf(pvTip,sizeof(pvTip),
                         _("预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按%s键或点击图片退出"),
                         pvSc.c_str());
-                    ImGui::SetTooltip("%s",pvTip);
+                    uiTip("%s",pvTip);
                 }
             }
         }
@@ -5426,7 +5427,7 @@ static void renderRightPanel(){
         ImU32 visCol=visHover?eIcHi(255):eIc(255);
         if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,eHov(180),3.f);
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
-        if(visHover)ImGui::SetTooltip("%s",layer->visible?_("可见"):_("隐藏"));
+        if(visHover)uiTip("%s",layer->visible?_("可见"):_("隐藏"));
         // 可见性点击已由延迟点击机制统一处理 (见 release 分发, kind=1)
 
         // 属性按钮: 可见性右侧第二个按钮
@@ -5446,7 +5447,7 @@ static void renderRightPanel(){
             drawIcon(wdl,isLocked?EDI_Lock:EDI_Unlock,
                 {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
                 statusBtnSize*0.72f,propCol);
-            if(propHover)ImGui::SetTooltip("%s",isLocked?_("锁定"):_("未锁定"));
+            if(propHover)uiTip("%s",isLocked?_("锁定"):_("未锁定"));
             // 锁定点击已由延迟点击机制统一处理 (见 release 分发, kind=2)
         }
         // 链接图标: 行右端, 点击=图层多选(同Ctrl点选; 锁定层同样显示/可点)
@@ -5459,7 +5460,7 @@ static void renderRightPanel(){
         drawIcon(wdl,lnkSel?EDI_LinkOn:EDI_LinkOff,
             {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
             statusBtnSize*0.6f,lnkCol); 
-        if(lnkHover)ImGui::SetTooltip("%s",_("点击多选图层 (同Ctrl点选)"));
+        if(lnkHover)uiTip("%s",_("点击多选图层 (同Ctrl点选)"));
         // 链接点击已由延迟点击机制统一处理 (见 release 分发, kind=4)
         // 动画帧开关 (动画模式): 缩略图左侧, 开启=当前图层为动画帧
         // 多选时统一切换所有选中图层
@@ -5473,7 +5474,7 @@ static void renderRightPanel(){
             drawIcon(wdl,EDI_AnimFrame,
                 {(_afTL.x+_afBR.x)*0.5f,(_afTL.y+_afBR.y)*0.5f},
                 statusBtnSize*0.72f,afCol);
-            if(afHover)ImGui::SetTooltip("%s",isAF?_("动画帧"):_("非动画帧"));
+            if(afHover)uiTip("%s",isAF?_("动画帧"):_("非动画帧"));
             // 动画帧点击已由延迟点击机制统一处理 (见 release 分发, kind=3)
         }
         if(layer->texDirty)layer->uploadTexture();
@@ -5570,7 +5571,7 @@ static void renderRightPanel(){
             if(ctx.animMode && ImGui::IsMouseHoveringRect(_afTL,_afBR)) onPropBtn=true;
             if(ImGui::IsMouseHoveringRect(_lnkTL,_lnkBR)) onPropBtn=true;
             if(!onPropBtn)
-                ImGui::SetTooltip("%s\n%s",layer->name.c_str(), // 完整名(行内已截断)
+                uiTip("%s\n%s",layer->name.c_str(), // 完整名(行内已截断)
                     s_lstRowArmed?_("松开取消 / 拖动重排序"):_("点击设为编辑图层"));
         }
 
@@ -5694,7 +5695,7 @@ static void renderRightPanel(){
         if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,eHov(180),3.f);
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
         if(visClick){ctx.showCheckerBg=!ctx.showCheckerBg;ctx.markDirty();}
-        if(visHover)ImGui::SetTooltip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
+        if(visHover)uiTip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
         // 棋盘格缩略图 — 预渲染纹理
         ImVec2 thumbTL={rowStart.x+statusBtnSize+2,rowStart.y};
         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
@@ -5716,7 +5717,7 @@ static void renderRightPanel(){
         float textX=thumbBR.x+4;
         float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
         wdl->AddText(nullptr,0,{textX,textY},mpText(255),_("背景")); // 主题派生
-        if(visHover)ImGui::SetTooltip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
+        if(visHover)uiTip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
         ImGui::Dummy(ImVec2(0,0));
     }
     ImGui::End();

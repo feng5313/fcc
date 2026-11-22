@@ -149,6 +149,7 @@ extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, cons
 
 #include "imgui.h"
 #include "imgui_internal.h" // GImGui, GetCurrentWindowRead (面板拖拽检测)
+#include "../ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -3410,7 +3411,7 @@ void ParticleUI::renderUI() {
     drawTypeBtn(tid, tname);
     if (loading) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            ImGui::SetTooltip("%s", _(u8"安装中..."));
+            uiTip("%s", _(u8"安装中..."));
         ImGui::EndDisabled();
     }
   };
@@ -3655,7 +3656,7 @@ void ParticleUI::renderUI() {
           variantPickPlaced_ = false; // 重新定位(主面板可能已移动)
         }
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s",
+          uiTip("%s",
                             _(u8"自选各分类的粒子数量; 全部为0时随机"));
       }
       // 自选窗口(主面板内容渲染完后于独立小窗口绘制, 见renderUI末尾)
@@ -3873,14 +3874,14 @@ void ParticleUI::renderUI() {
         pSliderFloat(TI(u8"大小(随机上限)", "##size").c_str(),
                      &paramSize_, 0.0f, 1000.0f, "%.3f");
         if (pSliderWasHovered())
-          ImGui::SetTooltip("%s", _(u8"实际大小在 上限×30% ~ 上限 之间随机"));
+          uiTip("%s", _(u8"实际大小在 上限×30% ~ 上限 之间随机"));
       } else if (spt == ParticleType::Firework) {
         if (paramSize_ > 3.0f)
           paramSize_ = 1.0f; // 弹体上限→寿命系数
         pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 0.0f,
                      3.0f, "%.3f");
         if (pSliderWasHovered())
-          ImGui::SetTooltip("%s", _(u8"爆星寿命系数(不影响crackle); 默认1"));
+          uiTip("%s", _(u8"爆星寿命系数(不影响crackle); 默认1"));
       } else {
         {
           float szMin = 0.0f; // 大小滑条最小值0, 全类型生效
@@ -3932,12 +3933,12 @@ void ParticleUI::renderUI() {
           // 固定用各变体默认大小 — cs_emit直读变体shape.x×sizeScale, 本滑条不参与)
           if (particles::isArtifactType((int)spt) && paramTexIdx_ == 0 &&
               pSliderWasHovered())
-            ImGui::SetTooltip("%s",
+            uiTip("%s",
                 _(u8"随机模式: 各器物用变体默认固定大小(无随机浮动), "
                   u8"此滑条不生效; 指定变体或摆放时滑条=精确大小"));
           // 雨大小=彩虹占比语义提示
           if (spt == ParticleType::Rain && pSliderWasHovered())
-            ImGui::SetTooltip("%s",
+            uiTip("%s",
                 _(u8"大小: 彩虹弧占圆形周长的百分比(%) — 发射位置=固定位置时生效; "
                   u8"普通(全图/顶部)雨该参数无视觉效果"));
         }
@@ -3947,7 +3948,7 @@ void ParticleUI::renderUI() {
                  30.0f, "%.3f");
     // 鸟寿命约定提示 — 30(顶格)=无限(鸟群常驻), 同火焰寿命约定
     if (selectedType_ == (int)ParticleType::Bird && ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _(u8"鸟: 30(顶格)=无限寿命(鸟群常驻); <30=有限寿命(±15%错峰)"));
+        uiTip("%s", _(u8"鸟: 30(顶格)=无限寿命(鸟群常驻); <30=有限寿命(±15%错峰)"));
     // 视角(俯→仰)滑条位于「发射位置」上方
     // (始终可见; 与粒子渲染相关, 水波时禁用)
     ImGui::BeginDisabled(isRipple);
@@ -3957,7 +3958,7 @@ void ParticleUI::renderUI() {
     // 雨固定位置(彩虹)模式 — 视角=彩虹弧中心方位语义提示
     if ((ParticleType)selectedType_ == ParticleType::Rain &&
         emitPositionMode_ == 4 && pSliderWasHovered())
-      ImGui::SetTooltip("%s",
+      uiTip("%s",
           _(u8"视角=彩虹弧中心位置: 0.5=顶部, 0/1=底部, "
             u8"0~0.5经左侧线性过渡, 0.5~1经右侧线性过渡"));
     // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
@@ -4158,7 +4159,7 @@ void ParticleUI::renderUI() {
                    emitMin, emitMax, "%.3f");
     }
     if (isRipple && pSliderWasHovered())
-      ImGui::SetTooltip("%s",
+      uiTip("%s",
                         _(u8"全图水波不发射粒子; 在图上移动/点击产生水波"));
     // === 最大粒子数 (v52: 从环境参数类别移到发射率下方) ===
     {
@@ -4192,10 +4193,10 @@ void ParticleUI::renderUI() {
       }
       ImGui::EndDisabled();
       if (vpickActive && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s",
+        uiTip("%s",
                           _(u8"自选模式下数量由「自选」窗口逐分类管理"));
       if (isFw && pSliderWasHovered())
-        ImGui::SetTooltip(
+        uiTip(
             "%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
     }
     if ((ParticleType)selectedType_ == ParticleType::Rain) {
@@ -4205,7 +4206,7 @@ void ParticleUI::renderUI() {
                    0.0f, 1.0f, "%.3f");
       // 固定位置(彩虹)模式下语义提示
       if (emitPositionMode_ == 4 && pSliderWasHovered())
-        ImGui::SetTooltip("%s",
+        uiTip("%s",
             _(u8"不透明度=彩虹清晰度: 0最清晰, 1不可见, 线性过渡 "
               u8"(最清晰时彩虹透明度0.5); 同时控制雨丝浓度。"
               u8"环境参数「光照强度」为额外清晰度系数: 1最清晰, 0/2线性衰减到不可见"));
@@ -4262,44 +4263,44 @@ void ParticleUI::renderUI() {
         ImGui::Separator();
         ImGui::TextColored(getAccentColor(), _(u8"特效参数"));
         if (isRipple && ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s", _(u8"在图上移动/点击鼠标产生水波"));
+          uiTip("%s", _(u8"在图上移动/点击鼠标产生水波"));
         if (pt == ParticleType::Bird) {
           // 飞鸟: vfxA=扇翅频率, vfxC=鼠标吸引, vfxF=飞行速度 (类昆虫)
           pSliderFloat(TI(u8"扇翅频率", "##birdflap").c_str(), &vfxA_,
                        0.0f, 30.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s", _(u8"翅膀扇动频率(Hz). 锁定模型时用该鸟种默认, "
+            uiTip("%s", _(u8"翅膀扇动频率(Hz). 锁定模型时用该鸟种默认, "
                                       u8"随机时各鸟种用各自频率"));
           vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
           pSliderFloat(TI(u8"鼠标吸引", "##birdattract").c_str(), &vfxC_,
                        -1.0f, 1.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s",
+            uiTip("%s",
                               _(u8"正值吸引(鸟群绕鼠标盘旋), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
           vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
           mouseAttract_ = vfxC_;
           pSliderFloat(TI(u8"飞行速度", "##birdflyspd").c_str(), &vfxF_,
                        0.0f, 3.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s", _(u8"1=各鸟种原生速度, 0=悬停, 3=三倍速"));
+            uiTip("%s", _(u8"1=各鸟种原生速度, 0=悬停, 3=三倍速"));
           vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
         } else if (pt == ParticleType::Insect) {
           pSliderFloat(TI(u8"翅膀频率", "##wingfreq").c_str(), &vfxA_,
                        0.0f, 30.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip(
+            uiTip(
                 "%s", _(u8"翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"));
           vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
           pSliderFloat(TI(u8"发光强度", "##insectglow").c_str(), &vfxB_,
                        0.0f, 1.5f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s", _(u8"昆虫自发光强度: 0=熄灭(含虚幻种类), "
+            uiTip("%s", _(u8"昆虫自发光强度: 0=熄灭(含虚幻种类), "
                                       u8"1.5=爆闪. 虚幻种类默认1.0, 其他默认0"));
           vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
           pSliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &vfxC_,
                        -1.0f, 1.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s",
+            uiTip("%s",
                               _(u8"正值吸引(昆虫绕鼠标飞行), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
           vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
           mouseAttract_ = vfxC_;
@@ -4307,7 +4308,7 @@ void ParticleUI::renderUI() {
           pSliderFloat(TI(u8"飞行速度", "##flyspd").c_str(), &vfxF_,
                        0.0f, 3.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip(
+            uiTip(
                 "%s", _(u8"1=各昆虫模型原生速度, 0=悬停, 3=三倍速"));
           vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
         } else if (pt == ParticleType::Lightning) {
@@ -4315,21 +4316,21 @@ void ParticleUI::renderUI() {
           pSliderFloat(TI(u8"分支概率", "##ltBranch").c_str(), &vfxC_,
                        0.0f, 1.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s",
+            uiTip("%s",
                               _(u8"Branching — 中点处分叉概率, 默认0.80"));
           pSliderFloat(TI(u8"递归深度", "##ltDepth").c_str(), &vfxD_,
                        1.0f, 8.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s", _(u8"Detail — 中点位移递归层数, 默认7"));
+            uiTip("%s", _(u8"Detail — 中点位移递归层数, 默认7"));
           pSliderFloat(TI(u8"抖动幅度", "##ltDisp").c_str(), &vfxB_,
                        10.0f, 300.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s",
+            uiTip("%s",
                               _(u8"Displacement — 中点垂直偏移, 默认100"));
           pSliderFloat(TI(u8"线条粗细", "##ltThick").c_str(), &vfxA_,
                        1.0f, 10.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s", _(u8"Thickness — 电弧线宽, 默认2"));
+            uiTip("%s", _(u8"Thickness — 电弧线宽, 默认2"));
           // 光晕颜色: 直接存 RGB, 禁止色相往返导致取色器自动恢复
           {
             float glowRgb[3] = {glowR_, glowG_, glowB_};
@@ -4355,7 +4356,7 @@ void ParticleUI::renderUI() {
               vfxE_ = hue;
             }
             if (ImGui::IsItemHovered())
-              ImGui::SetTooltip("%s", _(u8"Glow Color — 电弧光晕色; "
+              uiTip("%s", _(u8"Glow Color — 电弧光晕色; "
                                         u8"主颜色用下方色相 (Core Color)"));
           }
           vfxC_ = std::clamp(vfxC_, 0.0f, 1.0f);
@@ -4384,7 +4385,7 @@ void ParticleUI::renderUI() {
           pSliderFloat(TI(u8"亮度", "##sparkbright").c_str(), &vfxD_,
                        -1.0f, 1.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s",
+            uiTip("%s",
                               _(u8"点光亮度: 正值照亮负值变暗像素区域, "
                                 u8"1.0全白, -1.0全黑, 0无效果"));
           vfxD_ = std::clamp(vfxD_, -1.0f, 1.0f);
@@ -4393,7 +4394,7 @@ void ParticleUI::renderUI() {
           pSliderFloat(TI(u8"速度系数", "##sparkspeed").c_str(), &vfxF_,
                        0.0f, 5.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s",
+            uiTip("%s",
                               _(u8"运动速度倍率: 1=原生速度, 0.5=半速, 5=五倍速; "
                                 u8"小于0.1时粒子静止"));
           vfxF_ = std::clamp(vfxF_, 0.0f, 5.0f);
@@ -4458,7 +4459,7 @@ void ParticleUI::renderUI() {
             vfxAChanged = pSliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
             // 火焰强度语义提示 — 0=几乎无火; 喷枪/喷射火舌=喷射力度(长度/平直度)
             if (pt == ParticleType::Fire && pSliderWasHovered())
-              ImGui::SetTooltip("%s",
+              uiTip("%s",
                                 _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
                                   u8"喷枪火焰=喷射长度; 喷射火舌=喷射力度(方向维持长度与平直度)"));
             vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
@@ -4476,7 +4477,7 @@ void ParticleUI::renderUI() {
             pSliderInt(TI(u8"随机同时种类", "##fwkinds").c_str(),
                        &fwMaxRandomKinds_, 1, 10);
             if (pSliderWasHovered())
-              ImGui::SetTooltip(
+              uiTip(
                   "%s", _(u8"随机模型时, 画面上同时存在的烟花种类上限"));
             int volPct = (int)lroundf(fwSfxVolume_ * 100.0f);
             if (volPct < 0)
@@ -4487,7 +4488,7 @@ void ParticleUI::renderUI() {
                            0, 100, "%d%%"))
               fwSfxVolume_ = (float)volPct / 100.0f;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
+              uiTip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
           }
           // #12635-2/#2669 烟雾交互画笔(全局渲染属性非per-emitter; 云交互#2663
           // 同款语义: 正=生成轨迹烟带/负=驱散吹洞, Shift临时切换驱散×2) —
@@ -4517,19 +4518,19 @@ void ParticleUI::renderUI() {
                 particles::g_particleSystemFS->setSmokeBrushK(smokeBrushK_);
             }
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s",
+              uiTip("%s",
                 _(u8"鼠标轨迹划过烟雾: 正=生成烟带, 负=驱散吹洞(永久); 按住Shift临时切换驱散并加倍(云交互同款)"));
           }
           if (pt == ParticleType::Ripple) {
             if (pSliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"越大消失越快; 0=永不衰减, 0.60=默认, 顶格≈1秒平复"));
+              uiTip("%s", _(u8"越大消失越快; 0=永不衰减, 0.60=默认, 顶格≈1秒平复"));
             if (pSliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
+              uiTip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
             if (pSliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.0f, 2.0f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
+              uiTip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
           }
           // 面板声明渲染 — 扩展类别(register_type panel)的
           // 自描述滑条(标签/vfx通道/范围/格式/提示), 与内置滑条同管线
@@ -4556,7 +4557,7 @@ void ParticleUI::renderUI() {
               if (slidChanged)
                 anyVfxChanged = true;
               if (pSliderWasHovered() && !pp.tip.empty())
-                ImGui::SetTooltip("%s", _(pp.tip.c_str()));
+                uiTip("%s", _(pp.tip.c_str()));
               *val = std::clamp(*val, pp.minV, pp.maxV);
               // #2605: 器物密度滑条活接(per-variant) — 当前变体user.x
               // (随机模式=全部变体); c2浮力按变体覆盖即时生效
@@ -4599,7 +4600,7 @@ void ParticleUI::renderUI() {
             pSliderFloat(TI(u8"鼠标吸引", "##fishattract").c_str(), &vfxC_,
                          -1.0f, 1.0f, "%.3f");
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s",
+              uiTip("%s",
                                 _(u8"正值吸引(鱼群绕鼠标游聚), 负值驱散(半径×0.33). 绝对值=影响半径(图片半宽的倍数)"));
             vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
             mouseAttract_ = vfxC_;
@@ -4607,7 +4608,7 @@ void ParticleUI::renderUI() {
             if (pSliderFloat(TI(u8"尾摆幅度", "##fishsway").c_str(), &vfxB_,
                              0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"鱼尾/身体游动波幅度: 0=定帧展示, 0.60=标定, 1.5=狂摆"));
+              uiTip("%s", _(u8"鱼尾/身体游动波幅度: 0=定帧展示, 0.60=标定, 1.5=狂摆"));
             vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
             // 游动速度系数 — 实际游速=物种巡航×系数
             // (vfxF→emitParams.w→cs_physics maxSpdF×flyMulF/cs_emit与cpuBurst
@@ -4616,7 +4617,7 @@ void ParticleUI::renderUI() {
             if (pSliderFloat(TI(u8"游动速度", "##fishspd").c_str(), &vfxF_,
                              0.0f, 3.0f, "%.2f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"游速倍率: 0=悬停, 1.0=原速, 3.0=极速"));
+              uiTip("%s", _(u8"游速倍率: 0=悬停, 1.0=原速, 3.0=极速"));
             vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
           }
           // 雪雹 vfxD 发光强度 (无vfxE坠速/vfxF翻滚滑条)
@@ -4625,7 +4626,7 @@ void ParticleUI::renderUI() {
           if (pt == ParticleType::SnowHail) {
             if (pSliderFloat(TI(u8"发光强度", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"全部变体自发光强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
+              uiTip("%s", _(u8"全部变体自发光强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
             // 雪雹坠速/翻滚由类型物理标定(内部恒1.0), 雪flake坠速由质量物理决定
           }
           // 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
@@ -4664,7 +4665,7 @@ void ParticleUI::renderUI() {
               }
             }
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s",
+              uiTip("%s",
                                 _(u8"火焰喷射方向; 12=向上. 根部沿此方向喷出, 尾部逐渐上飘 "
                                   u8"(喷枪火焰几乎不飘, 喷射火舌按强度维持方向)"));
           }
@@ -4672,7 +4673,7 @@ void ParticleUI::renderUI() {
               pt == ParticleType::Smoke) {
             if (pSliderWasHovered()) {
               // (#12902②)全10变体统一: 密度/覆盖率/变化速度
-              ImGui::SetTooltip(
+              uiTip(
                   "%s",
                   _(u8"烟雾密度: 0=不可见, 0.5=半透, 1.5=满浓度; "
                     u8"烟雾覆盖率: 云层coverage同语义, 控制可见烟团比例; "
@@ -4776,7 +4777,7 @@ void ParticleUI::renderUI() {
                      (!randomModel || dynImportType);
     }
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s",
+      uiTip("%s",
                         _(u8"关闭时使用粒子默认颜色. 随机模型时颜色忽略(导入模型类型除外)"));
     if (randomModel && !dynImportType)
       ImGui::EndDisabled();
@@ -4850,7 +4851,7 @@ void ParticleUI::renderUI() {
       bool anisoEnabled = (anisoMode_ >= 1);
       ImGui::Checkbox(TI(u8"异向偏色", "##aniso").c_str(), &anisoEnabled);
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _(u8"掠射角边缘散射光效. 关闭=无散射"));
+        uiTip("%s", _(u8"掠射角边缘散射光效. 关闭=无散射"));
       if (anisoEnabled && anisoMode_ == 0) {
         anisoMode_ = 1;
         anisoR_ = 0.529f;
@@ -4890,7 +4891,7 @@ void ParticleUI::renderUI() {
       // 关闭时最后item是Checkbox
       if (ImGui::IsItemHovered() ||
           (normalMapEnabled_ && pSliderWasHovered()))
-        ImGui::SetTooltip(
+        uiTip(
             "%s",
             _(u8"程序化生成的凹凸贴图, 影响高光和异向偏色的方向性效果"));
     }
@@ -5071,23 +5072,23 @@ void ParticleUI::renderUI() {
   pSliderFloat(TI(_(u8"光照水平角度"), "##lightRoll").c_str(),
                &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
   if (pSliderWasHovered())
-    ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"));
+    uiTip("%s", _(u8"光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"));
   pSliderFloat(TI(_(u8"光照俯仰角度"), "##lightPitch").c_str(),
                &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
   if (pSliderWasHovered())
-    ImGui::SetTooltip(
+    uiTip(
         "%s",
         _(u8"光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"));
   pSliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(),
                &lightDirStr_, 0.0f, 2.0f, "%.3f");
   if (pSliderWasHovered())
-    ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"));
+    uiTip("%s", _(u8"0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"));
   // per-emitter: 不再写全局, 实时更新在下方emitter循环中
   // v50: 环境光系数 (全图平均色环境光的强度倍率)
   pSliderFloat(TI(_(u8"环境光系数"), "##envAmbCoef").c_str(),
                &envAmbientCoef_, 0.0f, 2.0f, "%.3f");
   if (pSliderWasHovered())
-    ImGui::SetTooltip(
+    uiTip(
         "%s", _(u8"环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"));
 
   // v52: 外部风力叠加系数并入环境参数类别 (原独立类别去除)
@@ -5102,7 +5103,7 @@ void ParticleUI::renderUI() {
                      1.0f, "%.3f", 0.001f))
       breezeScale_ = breezeUi * kBreezeScaleMax;  // 仅交互变更时回写(防浮点环回误差误判变更)
     if (pSliderWasHovered())
-      ImGui::SetTooltip("%s",
+      uiTip("%s",
           _(u8"粒子受微风影响的响应档位: 0=不受影响, 1=满档"));
   }
   {
@@ -5111,7 +5112,7 @@ void ParticleUI::renderUI() {
                      1.0f, "%.3f", 0.001f))
       airwaveScale_ = airwaveUi * kAirwaveScaleMax;
     if (pSliderWasHovered())
-      ImGui::SetTooltip("%s",
+      uiTip("%s",
           _(u8"粒子受声浪影响的响应档位: 0=不受影响, 1=满档"));
   }
 
@@ -5243,7 +5244,7 @@ void ParticleUI::renderUI() {
           if (s_emitTipT0 < 0.0f)
             s_emitTipT0 = (float)nowT;
           if (nowT - s_emitTipT0 < 3.0)
-            ImGui::SetTooltip("%s", _(u8"鼠标左键移动，滚轮缩放，右键旋转"));
+            uiTip("%s", _(u8"鼠标左键移动，滚轮缩放，右键旋转"));
         }
       }
     }

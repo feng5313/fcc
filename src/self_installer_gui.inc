@@ -3266,14 +3266,14 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             wizardVmAssocSetAll(true);
         }
         ImGui::Checkbox(L.optCache, &g_opts.cache);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optCacheTip);
+        if (ImGui::IsItemHovered()) uiTip("%s", L.optCacheTip);
         ImGui::Checkbox(L.optAssoc, &g_opts.assoc);
         ImGui::Checkbox(L.optDesktop, &g_opts.desktop);
         // 缩略图总开关(单开关, 不做按格式选择) — 唯一需要管理员权限的步骤,
         // #10254: 提示行明示"会弹 UAC", 用户在勾选时就预期到弹窗。
         ImGui::Checkbox(L.optThumbExt, &g_opts.thumbExt);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s\n%s", L.optThumbExtTip, L.optThumbExtUac);
+            uiTip("%s\n%s", L.optThumbExtTip, L.optThumbExtUac);
 
         // ---- 安装目录: 输入框 + 浏览按钮 ----
         ImGui::Separator();
