@@ -1554,8 +1554,12 @@ void renderAboutUpdateSection() {
     bool busy = (s.state == St::Checking || s.state == St::Downloading ||
                  s.state == St::Verifying || s.state == St::Installing);
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button(_("update.check_now"), ImVec2(0, 0)))
+    if (ImGui::Button(_("update.check_now"), ImVec2(0, 0))) {
         checkNow();
+        // #14031 风主令：检查更新同时同步愿望星数量（与启动时合并拉取同通道，
+        // summary 独立日限 WISH_DAILY=100，正常使用不会触限）
+        pay::site::fetchSummaryAsync();
+    }
     ImGui::EndDisabled();
 
     // remind / auto 开关（改动即持久化 + 即时生效；worker 每次决策实时读取）
