@@ -249,16 +249,20 @@ struct FcpLayerRaw {
 };
 
 // (#2820/#13997) 每线框矢量样式(中立结构, 编辑器与看图侧共用; 颜色含alpha通道)
+// (#2830) 边线参数结构同画笔参数: size/hardness/opacity/color/shape
 struct FcpVectorStyle {
-    float width = 0.f;                                  // 线宽0~1 (1.0=线框外接圆半径)
+    float size = 20.f;                                  // 边线大小(画布像素直径 0~100)
+    float hardness = 0.8f;                              // 硬度0~1
+    float opacity = 1.f;                                // 透明度0~1
+    int shape = 0;                                      // 笔刷形状(BrushShape枚举)
     int fill = 0;                                       // 1=渐变填充启用
-    unsigned char line[4] = {0,0,0,255};                // 线色
+    unsigned char line[4] = {255,255,255,255};          // 边线颜色
     unsigned char c1[4] = {255,255,255,255};            // 渐变起始色
     unsigned char c2[4] = {0,0,0,255};                  // 渐变终止色
     float p[4] = {0.f,0.f,1.f,1.f};                     // 渐变控制点(画布归一化 x1,y1,x2,y2)
 };
 // 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)
-// 格式: w;fill;line;r,g,b,a;c1;r,g,b,a;c2;r,g,b,a;p;x1,y1,x2,y2  |下一条
+// 格式: size;hard;op;shape;fill;r,g,b,a;c1,r,g,b,a;c2,r,g,b,a;x1,y1,x2,y2  |下一条
 void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out);
 // 单条样式→串(保存侧)
 std::string formatFccVStyle(const FcpVectorStyle& st);

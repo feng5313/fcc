@@ -907,8 +907,11 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 editor::Layer::VectorStyle st;
                 if (ci < vs.size()) {
                     const auto& f = vs[ci];
-                    st.width = f.width; st.gradFill = (f.fill != 0);
-                    memcpy(st.line, f.line, 4); memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
+                    // (#2830) 边线=画笔参数结构
+                    st.size = f.size; st.hardness = f.hardness; st.opacity = f.opacity;
+                    st.shape = f.shape; st.gradFill = (f.fill != 0);
+                    memcpy(st.color, f.line, 4);
+                    memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
                     st.gx1 = f.p[0]; st.gy1 = f.p[1]; st.gx2 = f.p[2]; st.gy2 = f.p[3];
                 }
                 vd.styles.push_back(st);

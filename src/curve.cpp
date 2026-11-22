@@ -833,14 +833,13 @@ void OverlayState::setCurrentImage(const std::string &path) {
   }
 }
 
-bool OverlayState::addCurveFromFreehand(
+// (#2830) 自由手绘点序列→贝塞尔锚点(纯拟合, 画线框/矢量图画笔共用口径):
+// open=true→开放路径RDP拟合(首尾精确保留); 闭合复杂曲线(拐点>3)精确拟合;
+// 简单曲线numAnchors均匀采样。normalizedPoints=归一化坐标。
+std::vector<ImVec2> fitFreehandCurveAnchors(
     const std::vector<ImVec2> &normalizedPoints, int numAnchors, float dispW,
     float dispH, float precisionPx, bool open) {
-  if (normalizedPoints.size() < 3)
-    return false;
   std::vector<ImVec2> anchors;
-  // 非闭合曲线(Alt画线): 开放路径直接RDP拟合 — 首=按下点/尾=抬起点精确保留
-  // (#2820/#14009-7, 不做闭环拆链/圆椭圆识别), 闭合曲线走原有分支
   const bool haveDisp = dispW > 0.0f && dispH > 0.0f;
   if (open && haveDisp) {
     std::vector<ImVec2> pathPx;
@@ -879,6 +878,17 @@ bool OverlayState::addCurveFromFreehand(
   // 简单曲线(拐点≤3)/未知显示尺寸/精确拟合失败: numAnchors 均匀采样
   if (anchors.empty())
     anchors = fitAnchors(normalizedPoints, numAnchors);
+  return anchors;
+}
+
+bool OverlayState::addCurveFromFreehand(
+    const std::vector<ImVec2> &normalizedPoints, int numAnchors, float dispW,
+    float dispH, float precisionPx, bool open) {
+  if (normalizedPoints.size() < 3)
+    return false;
+  // (#2830) 拟合逻辑已拆为共用纯函数(与矢量图画笔同一口径)
+  std::vector<ImVec2> anchors = fitFreehandCurveAnchors(
+      normalizedPoints, numAnchors, dispW, dispH, precisionPx, open);
   // (#2820/#13997) 非闭合曲线2锚点即成立(首尾不连接), 闭合曲线需≥3
   if (anchors.size() >= (open ? size_t(2) : size_t(3))) {
     pushUndo();

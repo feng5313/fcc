@@ -1217,7 +1217,8 @@ void parseFccCurvesAttr(const std::string& curvesStr,
 }
 
 // (#2820/#13997) fcc_vstyle串解析: 每线框一段('|'分隔), 段内分号字段位置固定:
-// w;fill;line;r,g,b,a;c1;r,g,b,a;c2;r,g,b,a;p;x1,y1,x2,y2 — 缺项保持默认
+// (#2830) 边线参数结构同画笔参数, 新格式:
+// size;hard;op;shape;fill;r,g,b,a;r,g,b,a;r,g,b,a;x1,y1,x2,y2 — 缺项保持默认
 static void splitSemi(const std::string& s, std::vector<std::string>& out) {
     out.clear();
     size_t pos = 0;
@@ -1250,10 +1251,13 @@ void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) 
         std::vector<std::string> f;
         splitSemi(one, f);   // 期望9字段(未闭合尾段可能不足, 缺项取默认)
         FcpVectorStyle st;
-        if (f.size() > 0) st.width = std::clamp((float)std::atof(f[0].c_str()), 0.f, 1.f);
-        if (f.size() > 1) st.fill = std::atoi(f[1].c_str()) != 0 ? 1 : 0;
-        if (f.size() > 3) parseRGBA(f[3], st.line);
-        if (f.size() > 5) parseRGBA(f[5], st.c1);
+        if (f.size() > 0) st.size = std::clamp((float)std::atof(f[0].c_str()), 0.f, 100.f);
+        if (f.size() > 1) st.hardness = std::clamp((float)std::atof(f[1].c_str()), 0.f, 1.f);
+        if (f.size() > 2) st.opacity = std::clamp((float)std::atof(f[2].c_str()), 0.f, 1.f);
+        if (f.size() > 3) st.shape = std::clamp(std::atoi(f[3].c_str()), 0, 3);
+        if (f.size() > 4) st.fill = std::atoi(f[4].c_str()) != 0 ? 1 : 0;
+        if (f.size() > 5) parseRGBA(f[5], st.line);
+        if (f.size() > 6) parseRGBA(f[6], st.c1);
         if (f.size() > 7) parseRGBA(f[7], st.c2);
         if (f.size() > 8) {
             size_t pp = 0, i = 0;
@@ -1273,8 +1277,8 @@ void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) 
 
 std::string formatFccVStyle(const FcpVectorStyle& st) {
     char buf[160];
-    snprintf(buf, sizeof buf, "%.4f;%d;line;%d,%d,%d,%d;c1;%d,%d,%d,%d;c2;%d,%d,%d,%d;p;%.4f,%.4f,%.4f,%.4f",
-             st.width, st.fill ? 1 : 0,
+    snprintf(buf, sizeof buf, "%.4f;%.4f;%.4f;%d;%d;%d,%d,%d,%d;%d,%d,%d,%d;%d,%d,%d,%d;%.4f,%.4f,%.4f,%.4f",
+             st.size, st.hardness, st.opacity, st.shape, st.fill ? 1 : 0,
              st.line[0], st.line[1], st.line[2], st.line[3],
              st.c1[0], st.c1[1], st.c1[2], st.c1[3],
              st.c2[0], st.c2[1], st.c2[2], st.c2[3],

@@ -211,10 +211,17 @@ struct Layer {
     std::vector<bool> curveInverted;
     // ── (#2820/#13997) 矢量图模式 ──
     // 每个线框的绘制样式(与curveAnchors一一对应); 图层内曲线顺序=遮盖顺序(后者在上)
+    // (#2830) 边线参数结构同画笔参数: 边线渲染完全由画笔模式决定(paintDabs沿曲线打点)
     struct VectorStyle {
-        float width = 0.01f;                   // 线宽: 0~1, 1.0=该线框外接圆半径(默认0.01)
-        uint8_t line[4] = {0,0,0,255};        // 线颜色(支持alpha)
-        bool gradFill = false;                // 渐变填充启用(非闭合曲线=渐变替代单一线色描边)
+        float size = 20.f;                    // 大小(画布像素直径, 0~100)
+        float hardness = 0.8f;                // 硬度 0~1
+        float opacity = 1.f;                  // 透明度 0~1
+        uint8_t color[4] = {255,255,255,255}; // 颜色(支持alpha)
+        int shape = 0;                        // 笔刷形状(BrushShape)
+        // (#2830) 绑定线框: 该曲线边线绑定当前画笔(会话期标记, 不持久化;
+        // 绑定期画笔参数变化实时同步到此, 取消绑定时保留参数)
+        bool brushBound = false;
+        bool gradFill = false;                // 渐变填充启用(闭合曲线渐变填充)
         uint8_t gc1[4] = {255,255,255,255};   // 渐变起始色(支持alpha)
         uint8_t gc2[4] = {0,0,0,255};         // 渐变终止色(支持alpha)
         float gx1 = 0.f, gy1 = 0.f;           // 渐变控制点1(画布归一化坐标)
@@ -445,7 +452,10 @@ struct EditorContext {
 
     // 参数 (画笔/橡皮分离)
     struct { float size=20.f, hardness=0.8f, opacity=1.f; uint8_t color[4]={255,255,255,255}; bool smooth=true;
-             BrushShape shape=BrushShape::Round; } brush;
+             BrushShape shape=BrushShape::Round;
+             bool vectorMode=false;   // (#2830) 矢量图: 画笔生成矢量非闭合曲线并向下合并到矢量线框层
+             bool bindFrame=false;    // (#2830) 绑定线框: 点击线框锚点绑定边线与画笔(不画不拖锚点)
+    } brush;
     struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
     struct { std::string text; float fontSize=32.f; std::string fontFamily; } textParams;
@@ -805,6 +815,9 @@ int editorGpuResizeMask(const uint8_t* src, int sw, int sh,
 extern render::MeshHandle g_editorMesh;
 void initEditorMesh();
 void releaseEditorMesh();
+
+// (#2830) 曲线层合并(src曲线并入dst, mergeDown曲线分支同款; editor.cpp)
+void editorMergeCurveLayers(Layer* dst, const Layer* src);
 
 // 编辑器曲线模式 (editor_ui.cpp 实现, editor.cpp 调用)
 // 进入/退出时切换曲线数据到编辑器独立集

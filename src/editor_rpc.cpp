@@ -182,6 +182,7 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["scaleY"] = l.scaleY;
     j["isMask"] = l.isMaskLayer;
     j["isCurve"] = l.isCurveLayer;
+    j["isVector"] = l.isVectorLayer;   // (#2830) 矢量图线框标志(自动化/AI判读)
     j["isTextMask"] = l.isTextMask;
     j["inverted"] = l.inverted;
     j["locked"] = l.locked;
@@ -457,6 +458,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 std::string p = path;
                 if (p.empty()) p = g_viewer.currentSource;
                 if (p.empty()) return false;
+                // (#2830) 幂等: 已激活且同源时不再重进 — enterEditor会清层重建
+                // +异步解码, 立即后续stroke会与本轮加载竞态(编辑被加载结果覆盖)
+                if (editor::isEditorActive() &&
+                    editor::editorCtx().sourceImagePath == p)
+                    return true;
                 return editor::enterEditor(p);
             },
             false);
@@ -724,7 +730,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 auto& ctx = editor::editorCtx();
                 auto apply = [&args](auto& b, bool isBrush) {
                     if (args.contains("size"))
-                        b.size = std::clamp(args["size"].get<float>(), 1.f, 2000.f);
+                        // (#2830) 下限0: 画笔大小0~100(UI); RPC放宽上限测试粗笔
+                        b.size = std::clamp(args["size"].get<float>(), 0.f, 2000.f);
                     if (args.contains("hardness"))
                         b.hardness =
                             std::clamp(args["hardness"].get<float>(), 0.f, 1.f);
@@ -739,6 +746,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                 args["shape"].get<int>(), 0, 3);
                         if (args.contains("smooth"))
                             b.smooth = args["smooth"].get<bool>();
+                        // (#2830) 矢量图/绑定线框模式
+                        if (args.contains("vectorMode"))
+                            b.vectorMode = args["vectorMode"].get<bool>();
+                        if (args.contains("bindFrame"))
+                            b.bindFrame = args["bindFrame"].get<bool>();
                     }
                 };
                 apply(ctx.brush, true);
@@ -763,7 +775,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                              {{"size", ctx.brush.size},
                               {"hardness", ctx.brush.hardness},
                               {"opacity", ctx.brush.opacity},
-                              {"color", hex}}},
+                              {"color", hex},
+                              {"shape", (int)ctx.brush.shape},
+                              {"vectorMode", ctx.brush.vectorMode},
+                              {"bindFrame", ctx.brush.bindFrame}}},
                             {"eraser",
                              {{"size", ctx.eraser.size},
                               {"hardness", ctx.eraser.hardness},
@@ -822,6 +837,34 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         p.first *= (float)ctx.canvasW;
                         p.second *= (float)ctx.canvasH;
                     }
+                // (#2830) 绑定线框模式阻断绘制(RPC stroke=画笔行为, 同鼠标路径
+                // 画笔标签页勾选bindFrame后画笔不绘制: 左键仅绑定锚点)
+                if (ctx.brush.bindFrame)
+                    return json{{"error",
+                                 "stroke: bindFrame mode blocks painting"}};
+                // (#2830) 矢量图模式: 画笔笔画生成矢量非闭合曲线(并入矢量线框层)
+                if (ctx.brush.vectorMode && !pEraser) {
+                    float vb[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+                    for (const auto& q : pts) {
+                        vb[0] = std::min(vb[0], q.first);
+                        vb[1] = std::min(vb[1], q.second);
+                        vb[2] = std::max(vb[2], q.first);
+                        vb[3] = std::max(vb[3], q.second);
+                    }
+                    if (vb[2] < vb[0]) { vb[0]=vb[1]=vb[2]=vb[3]=0.f; }
+                    // (#14078) 与鼠标路径同流程: 笔迹承载层→转矢量曲线→向下合并
+                    editor::Layer* sl = ctx.addLayerAt(
+                        std::clamp(ctx.activeLayerIdx + 1, 0,
+                                   (int)ctx.layers.size()),
+                        "vectorStrokeRpc");
+                    editor::editorFinishVectorStroke(sl, pts);
+                    json res;
+                    res["ok"] = true;
+                    res["vector"] = true;
+                    res["points"] = pts.size();
+                    bboxResponseMT(res, vb, -1, ctx);
+                    return res;
+                }
                 editor::ProgStrokeParams p;
                 p.size = pSize > 0 ? pSize : ctx.brush.size;
                 p.hardness = pHardness >= 0 ? pHardness : ctx.brush.hardness;
@@ -1627,6 +1670,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     auto cl = ctx.addLayer("vector_probe");
                     if (!cl) return json{{"error", "addLayer failed"}};
                     cl->isCurveLayer = true;
+                    cl->isVectorLayer = args.value("vector", true);   // (#2830) 缺省=矢量(vector_set语义)
                     cl->visible = true;
                     for (auto& c : args["curves"]) {
                         std::vector<editor::Layer::CurvePt> pts;
@@ -1654,28 +1698,146 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         !ctx.layers[li] || !ctx.layers[li]->isCurveLayer)
                         return json{{"error", "vector_set: no curve layer"}};
                     l = ctx.layers[li].get();
-                    l->isVectorLayer = args.value("vector", true);
+                    // (#2830) 双向自动改名(与UI切换按钮同语义, 仅标准名, #14083 i18n);
+                    // vector参数缺省=保持现状(纯样式调用不得翻转矢量状态)
+                    bool wasVec = l->isVectorLayer;
+                    auto vecIt = args.find("vector");
+                    bool toVec = vecIt != args.end()
+                                     ? vecIt->get<bool>()
+                                     : wasVec;
+                    if (toVec != wasVec) {
+                        if (toVec) {
+                            if (editor::isStdLayerName(_("线框"), l->name))
+                                l->name = editor::nextVectorLayerName(ctx, true);
+                        } else if (editor::isStdLayerName(_("矢量图"), l->name)) {
+                            l->name = editor::nextVectorLayerName(ctx, false);
+                        }
+                    }
+                    l->isVectorLayer = toVec;
                 }
                 // 样式数组与curveAnchors一一对应(对齐)
                 l->curveStyles.resize(std::max<size_t>(l->curveStyles.size(),
                                                        l->curveAnchors.size()));
-                if (args.contains("width")) {
-                    float wv = args["width"].get<float>();
-                    for (auto& s : l->curveStyles) s.width = wv;
+                // (#2830) 边线=画笔参数(size/hardness/opacity/color/shape)
+                if (args.contains("size")) {
+                    float wv = args["size"].get<float>();
+                    for (auto& s : l->curveStyles) s.size = wv;
                 }
-                if (args.contains("line")) {
-                    auto& c = args["line"];
+                if (args.contains("hardness")) {
+                    float wv = args["hardness"].get<float>();
+                    for (auto& s : l->curveStyles) s.hardness = wv;
+                }
+                if (args.contains("opacity")) {
+                    float wv = args["opacity"].get<float>();
+                    for (auto& s : l->curveStyles) s.opacity = wv;
+                }
+                if (args.contains("shape")) {
+                    int sh = args["shape"].get<int>();
+                    for (auto& s : l->curveStyles) s.shape = sh;
+                }
+                if (args.contains("color")) {
+                    auto& c = args["color"];
                     for (auto& s : l->curveStyles)
                         for (int k = 0; k < 4; k++)
-                            s.line[k] = c[(size_t)k].get<float>();
+                            s.color[k] = (uint8_t)c[(size_t)k].get<float>();
+                }
+                // (#2830) 渐变填充参数(非闭合曲线=双色渐变边线, 闭合=渐变填充;
+                // 轴(gx1,gy1)→(gx2,gy2)画布归一化, 缺省全0=全宽X轴fallback)
+                if (args.contains("gradFill")) {
+                    bool gf = args["gradFill"].get<bool>();
+                    for (auto& s : l->curveStyles) s.gradFill = gf;
+                }
+                if (args.contains("gc1")) {
+                    auto& c = args["gc1"];
+                    for (auto& s : l->curveStyles)
+                        for (int k = 0; k < 4; k++)
+                            s.gc1[k] = (uint8_t)c[(size_t)k].get<float>();
+                }
+                if (args.contains("gc2")) {
+                    auto& c = args["gc2"];
+                    for (auto& s : l->curveStyles)
+                        for (int k = 0; k < 4; k++)
+                            s.gc2[k] = (uint8_t)c[(size_t)k].get<float>();
+                }
+                if (args.contains("gx1")) {
+                    float v = args["gx1"].get<float>();
+                    for (auto& s : l->curveStyles) s.gx1 = v;
+                }
+                if (args.contains("gy1")) {
+                    float v = args["gy1"].get<float>();
+                    for (auto& s : l->curveStyles) s.gy1 = v;
+                }
+                if (args.contains("gx2")) {
+                    float v = args["gx2"].get<float>();
+                    for (auto& s : l->curveStyles) s.gx2 = v;
+                }
+                if (args.contains("gy2")) {
+                    float v = args["gy2"].get<float>();
+                    for (auto& s : l->curveStyles) s.gy2 = v;
                 }
                 ctx.markDirty();
                 ctx.markSceneDirtyFull();
+                editor::pushHistorySnapshot();   // (#14072-6) 矢量参数/切换纳入undo
                 json res;
                 res["ok"] = true;
                 res["layer"] = li;
                 res["curves"] = (int)l->curveAnchors.size();
                 res["styles"] = (int)l->curveStyles.size();
+                return res;
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- vector_bind: (#2830) 绑定/解绑矢量线框边线到当前画笔 ----
+    // {layer, curve, on?} on缺省=切换; on=true=绑定(画笔参数覆盖边线参数,
+    // 非闭合曲线去除渐变填充) false=解绑(保留参数)。数据层直捣(自动化测试用,
+    // 鼠标路径=绑定模式下点击锚点, 见input_handler)
+    if (!strcmp(op, "vector_bind")) {
+        int li = args.value("layer", -1);
+        int ci = args.value("curve", -1);
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "vector_bind: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (li < 0 || li >= (int)ctx.layers.size())
+                    return json{{"error", "vector_bind: bad layer"}};
+                editor::Layer* l = ctx.layers[li].get();
+                if (!l || !l->isCurveLayer || ci < 0 ||
+                    ci >= (int)l->curveStyles.size())
+                    return json{{"error", "vector_bind: bad curve"}};
+                auto& st = l->curveStyles[ci];
+                st.brushBound = args.contains("on")
+                                    ? args["on"].get<bool>()
+                                    : !st.brushBound;
+                if (st.brushBound) {
+                    // (#14078-4) 绑定非矢量图线框: 线框和所在图层转为矢量图线框图层
+                    if (!l->isVectorLayer) {
+                        l->isVectorLayer = true;
+                        // (#14078-5/#14083) 标准形式名改"矢量图<id>"(i18n;
+                        // 手动改过名的非标准名不自动改; #2830共用UI导出函数)
+                        if (editor::isStdLayerName(_("矢量图"), l->name))
+                            l->name = editor::nextVectorLayerName(ctx, true);
+                    }
+                    st.size = ctx.brush.size;
+                    st.hardness = ctx.brush.hardness;
+                    st.opacity = ctx.brush.opacity;
+                    memcpy(st.color, ctx.brush.color, 4);
+                    st.shape = (int)ctx.brush.shape;
+                    if (ci < (int)l->curveOpen.size() && l->curveOpen[ci] != 0)
+                        st.gradFill = false;   // 非闭合曲线去除渐变填充
+                }
+                ctx.markDirty();
+                ctx.markSceneDirtyFull();
+                editor::pushHistorySnapshot();   // (#14080-6) 绑定纳入undo
+                json res;
+                res["ok"] = true;
+                res["layer"] = li;
+                res["curve"] = ci;
+                res["brushBound"] = st.brushBound;
                 return res;
             },
             json());

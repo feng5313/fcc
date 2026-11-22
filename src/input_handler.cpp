@@ -26,7 +26,8 @@
 #include "debug_server.h"     // toggle_debug_server 动作
 #include "env.h"              // debugServerPort 记录
 #include "llm/llm_ui.h"       // toggle_llm_chat 动作(AI助手窗口)
-#include "pay/pay_stub.h"     // 付费对话框动作 open_pay_dialog/pay_*（密文侧分发）
+#include "pay/pay_stub.h"
+#include "updater.h"  // check_update/update_download 动作（关于页按钮同款）     // 付费对话框动作 open_pay_dialog/pay_*（密文侧分发）
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode
 #include "dx11_sky.h"     // #2762 天空右键拖动 shouldRun 判定
@@ -1371,6 +1372,12 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action.rfind("pay_", 0) == 0) {
         // pay_confirm/pay_check/pay_cancel/pay_close（通道自动决策，无选择页）
         pay::dialogAction(action.c_str() + 4);  // 白名单分发在密文侧
+      } else if (action == "check_update") {
+        // 关于页「立即检查」同款（debug-server 自动化入口，绕 24h 节流）
+        upd::checkNow();
+      } else if (action == "update_download") {
+        // 关于页「下载并安装」同款（仅在 AVAILABLE 状态生效）
+        upd::startDownload();
       } else if (action == "toggle_keybind_settings") {
         toggleKeybindSettings();
       } else if (action == "rotate_right") {
@@ -4450,6 +4457,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         // 同样可编辑); 编辑器模式Ctrl+拖拽=线框范围内像素变形(#2735)。
         // #2632: 开始拖拽控制点/移动线框即隐藏控制点悬浮提示
         g_viewer.hideToast();
+        // (#2830) 绑定线框模式: 画笔工具左键点击锚点=切换该线框边线与画笔的
+        // 绑定; 此模式下左键不得拖动锚点(防误拖动), 也不做任何绘制
+        if (editor::isEditorActive() &&
+            editor::editorCtx().currentTool == editor::Tool::Brush &&
+            editor::editorCtx().brush.bindFrame) {
+          editor::editorToggleBrushBoundEdge(ci);
+          v.needsUpdate = true;
+          startedAnchorDrag = true;   // 拦截本次按下(不进入拖拽/绘制)
+        } else {
         if (!editor::isEditorActive())
           g_overlay.pushUndo(); // 拖拽前保存快照(编辑器模式由统一历史管理)
         // 通过keybind查找Alt+左键 → drag_whole_curve（检查所有匹配action）
@@ -4477,6 +4493,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                                v.flipHRendered() && !editor::isEditorActive());
         v.needsUpdate = true;
         startedAnchorDrag = true;
+        }   // (#2830) else: 非绑定模式才进入拖拽
       }
     }
     // 次优先：天际线拖拽 (#2131) — 控制点未命中且非编辑器模式;
@@ -4511,18 +4528,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.dragOffX = v.offsetX;
       v.dragOffY = v.offsetY;
     }
-    // 编辑器模式 + Curve工具: 左键启动曲线绘制
+    // 编辑器模式: Shift+左键=矢量渐变填充(#14073-2 任意工具对选中矢量线框
+    // 图层有效); Curve工具左键启动曲线绘制(Shift无矢量目标时也退回画线框)
     if (!startedAnchorDrag && !startedSkyLineDrag && editor::isEditorActive() &&
-        editor::editorCtx().currentTool == editor::Tool::Curve &&
         g_overlay.visible && v.dimsLoaded &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
       // (#2820/#14009-3) Shift+左键=矢量渐变填充: 选中矢量线框图层时拖动
-      // 两点=渐变控制点(不画线框); 无矢量目标时退回普通画线框
+      // 两点=渐变控制点(不画线框); 无矢量目标且Curve工具时退回普通画线框
       bool shiftHeld = (getCurrentMods() & BIND_MOD_SHIFT) != 0;
       if (shiftHeld && editor::editorVectorGradientPress((float)cursorPos.x,
-                                                         (float)cursorPos.y)) {
+                                                          (float)cursorPos.y)) {
         g_viewer.showToast(_("在画布拖动确定渐变的两个控制点"));
-      } else {
+      } else if (editor::editorCtx().currentTool == editor::Tool::Curve) {
+        // 画线框仅Curve工具(Shift但无矢量目标时退回普通画线框)
         startDrawing((float)cursorPos.x, (float)cursorPos.y);
       }
       v.needsUpdate = true;
@@ -4652,11 +4670,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         // Ctrl拖控制点=像素联动变形, 提示尾部追加指引
         if (editor::isEditorActive() && editor::editorCurvePixelLinkSelected())
           snprintf(hint, sizeof(hint),
-                   _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动"),
+                   _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级"),
                    dcSc.c_str());
         else
           snprintf(hint, sizeof(hint),
-                   _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框"),
+                   _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级"),
                    dcSc.c_str());
         g_viewer.showToast(_(hint));
       }

@@ -664,6 +664,13 @@ bool skyLineSegmentScreen(ImVec2 &a, ImVec2 &b, float centerX, float centerY,
 
 std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 
+// (#2830) 自由手绘点序列→贝塞尔锚点(纯拟合, 画线框/矢量图画笔共用口径):
+// open=true→开放路径RDP拟合(首尾精确保留); 闭合复杂曲线(拐点>3)精确拟合;
+// 简单曲线numAnchors均匀采样。参数语义同addCurveFromFreehand(见类内注释)
+std::vector<ImVec2> fitFreehandCurveAnchors(
+    const std::vector<ImVec2> &normalizedPoints, int numAnchors, float dispW,
+    float dispH, float precisionPx, bool open);
+
 // 手绘路径曲率拐点计数 — 闭环路径上的凹凸翻转点数。
 // pathPx 为图像像素空间坐标(等距度量, 非等比缩放安全)。先 64 点闭环弧长
 // 均匀重采样消除鼠标抖动/采样不均, 再计算逐点有符号转角(atan2叉积),

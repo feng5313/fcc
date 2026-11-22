@@ -1062,14 +1062,21 @@ static void mergeMaskLayers(Layer* dst, const Layer* src){
 static void mergeCurveLayers(Layer* dst, const Layer* src){
     if(!dst||!src)return;
     mergeMaskLayers(dst,src); // curve图层的mask也合并
-    // 合并所有曲线锚点 (每条曲线作为独立子vector)
-    for(const auto&curve:src->curveAnchors)dst->curveAnchors.push_back(curve);
-    for(bool r:src->curveIsRect)dst->curveIsRect.push_back(r);
-    for(bool i:src->curveInverted)dst->curveInverted.push_back(i);
-    for(char o:src->curveOpen)dst->curveOpen.push_back(o);            // (#2820) 非闭合标志随合并
-    for(const auto&s:src->curveStyles)dst->curveStyles.push_back(s);  // (#2820) 矢量样式随合并
+    // 锚点/样式等逐条拼接(src层曲线追加到dst层尾=遮盖序在上)
+    for(size_t ci=0;ci<src->curveAnchors.size();ci++){
+        dst->curveAnchors.push_back(src->curveAnchors[ci]);
+        if(ci<src->curveIsRect.size())dst->curveIsRect.push_back(src->curveIsRect[ci]);
+        if(ci<src->curveInverted.size())dst->curveInverted.push_back(src->curveInverted[ci]);
+        if(ci<src->curveOpen.size())dst->curveOpen.push_back(src->curveOpen[ci]);
+        if(ci<src->curveStyles.size())dst->curveStyles.push_back(src->curveStyles[ci]);
+    }
     // (#2820/#14009-5) 源层含矢量线框 → 合并结果为矢量图线框图层
     if(src->isVectorLayer)dst->isVectorLayer=true;
+}
+
+// (#2830) editor_ui共用: 曲线层合并(src曲线并入dst, mergeDown曲线分支同款)
+void editorMergeCurveLayers(Layer* dst, const Layer* src){
+    mergeCurveLayers(dst, src);
 }
 
 // (#2755/#13496) 合并选中的图层(右键菜单「合并图层」): 选中层按类型同类各合成一个图层
@@ -2356,9 +2363,13 @@ bool ensureEditorInitialized() {
                                                     fcp::FcpVectorStyle fv = (pi < vstyles.size())
                                                         ? vstyles[pi] : fcp::FcpVectorStyle{};
                                                     Layer::VectorStyle st;
-                                                    st.width = fv.width;
+                                                    // (#2830) 边线=画笔参数结构
+                                                    st.size = fv.size;
+                                                    st.hardness = fv.hardness;
+                                                    st.opacity = fv.opacity;
+                                                    st.shape = fv.shape;
                                                     st.gradFill = (fv.fill != 0);
-                                                    memcpy(st.line, fv.line, 4);
+                                                    memcpy(st.color, fv.line, 4);
                                                     memcpy(st.gc1, fv.c1, 4);
                                                     memcpy(st.gc2, fv.c2, 4);
                                                     st.gx1 = fv.p[0]; st.gy1 = fv.p[1];
@@ -3391,9 +3402,13 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
             fcp::FcpVectorStyle fv;
             if (ci < l->curveStyles.size()) {
                 const auto& st = l->curveStyles[ci];
-                fv.width = st.width;
+                // (#2830) 边线=画笔参数结构
+                fv.size = st.size;
+                fv.hardness = st.hardness;
+                fv.opacity = st.opacity;
+                fv.shape = st.shape;
                 fv.fill = st.gradFill ? 1 : 0;
-                memcpy(fv.line, st.line, 4);
+                memcpy(fv.line, st.color, 4);
                 memcpy(fv.c1, st.gc1, 4);
                 memcpy(fv.c2, st.gc2, 4);
                 fv.p[0] = st.gx1; fv.p[1] = st.gy1; fv.p[2] = st.gx2; fv.p[3] = st.gy2;

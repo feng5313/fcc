@@ -3,18 +3,19 @@
 //
 // 管线(零CPU逐像素): 锚点Catmull-Rom采样(仅几何) → 多边形解析覆盖光栅化
 // polygonCoveragePass(每像素闭式积分, 解析AA) → vectorShadePass(样式上色:
-// 纯色或双端色渐变, alpha premul over 累加写图层矢量RT)。
-// 每条曲线独立2个pass(填充/描边) → 曲线次序=图层内遮盖次序(#14000风主令);
+// 双端色渐变, alpha premul over 累加写图层矢量RT)。
+// 每条曲线独立pass → 曲线次序=图层内遮盖次序(#14000风主令);
 // 图层间遮盖由合成栈序决定(上层盖下层)。所有颜色含alpha通道。
 //
-// 描边=等距偏移环带多边形(outer正序+inner逆序), 凹侧自交由绕组abs+saturate
-// 归一为填充(粗线常见形态, 无空洞)。非闭合曲线只描边不填充(#13998)。
+// (#2830) 边线渲染完全由画笔模式决定(参数结构同画笔): 沿采样折线以画笔
+// dab间距放置stamp, paintDabs直绘矢量RT(与笔迹预览同口径: 喷枪6pass颗粒
+// 累积)。大小/硬度/透明度任意<=0.01时跳过边线渲染。
+// 非闭合曲线只边线不填充(#13998)。
 // ============================================================================
 #include "editor.h"
 #include "../imgui.h"          // ImVec2(锚点采样接口参数类型)
 #include "../curve.h"          // sampleClosedCurve / sampleOpenCurve
 #include "../render_backend.h"
-#include "clipper2/clipper.h"  // (#14061-5) InflatePaths: 等距偏移正确处理自交
 #include <cmath>
 #include <cstring>
 
@@ -43,11 +44,15 @@ uint64_t layerVectorSignature(const Layer& l) {
         for (const auto& p : pts) { h = hashF(h, p.x); h = hashF(h, p.y); }
         if (ci < l.curveStyles.size()) {
             const auto& s = l.curveStyles[ci];
-            h = hashF(h, s.width);
-            h = hashBits(h, s.gradFill ? 4u : 0u);
+            // (#2830) 边线=画笔参数(size/hardness/opacity/color/shape)
+            h = hashF(h, s.size);
+            h = hashF(h, s.hardness);
+            h = hashF(h, s.opacity);
+            h = hashBits(h, (uint32_t)s.shape);
             for (int k = 0; k < 4; k++) {
-                h = hashBits(h, s.line[k]); h = hashBits(h, s.gc1[k]); h = hashBits(h, s.gc2[k]);
+                h = hashBits(h, s.color[k]); h = hashBits(h, s.gc1[k]); h = hashBits(h, s.gc2[k]);
             }
+            h = hashBits(h, s.gradFill ? 4u : 0u);
             h = hashF(h, s.gx1); h = hashF(h, s.gy1); h = hashF(h, s.gx2); h = hashF(h, s.gy2);
         }
     }
@@ -114,61 +119,52 @@ static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) 
     }
 }
 
-// 等距偏移环带边集 — Clipper2 InflatePaths(#14061-5根治):
-// 旧手搓outer+inner环带在急转处自交, poly_coverage的abs(winding)把外侧
-// 绕组-1区域误填=无锚点的渲染横线(#14062风主实锤)。
-// (#回归修复) 闭合路径不可直接EndType::Polygon正偏移 — 那输出的是外扩hw
-// 的整域单环, coverage填其内部=整个线框内部被描边色填满(线宽>0即全黑)。
-// 正确描边带 = 外扩hw环 差集 内缩hw环(标准stroke); 开放路径Butt端帽
-// 本身即单侧带(正确)。
-static void ringEdges(const std::vector<ImVec2>& px, bool closed, float hw,
-                      std::vector<float>& edges, float bbox[4]) {
-    edges.clear();
-    int n = (int)px.size();
-    if (n < 2 || hw <= 0.f) return;
-    bbox[0] = 1e9f; bbox[1] = 1e9f; bbox[2] = -1e9f; bbox[3] = -1e9f;
-    // px→Clipper整数域(×256 ≈ 0.004px精度; 4K画布+偏移仍在int64安全域)
-    const double kS = 256.0;
-    Clipper2Lib::Path64 line;
-    line.reserve((size_t)n);
-    for (const auto& p : px)
-        line.push_back({(int64_t)std::llround((double)p.x * kS),
-                        (int64_t)std::llround((double)p.y * kS)});
-    Clipper2Lib::Paths64 sol;
-    if (closed) {
-        Clipper2Lib::Paths64 outer = Clipper2Lib::InflatePaths(
-            Clipper2Lib::Paths64{line}, (double)hw * kS,
-            Clipper2Lib::JoinType::Miter,
-            Clipper2Lib::EndType::Polygon);
-        Clipper2Lib::Paths64 inner = Clipper2Lib::InflatePaths(
-            Clipper2Lib::Paths64{line}, -(double)hw * kS,
-            Clipper2Lib::JoinType::Miter,
-            Clipper2Lib::EndType::Polygon);
-        sol = Clipper2Lib::Difference(outer, inner,
-                                      Clipper2Lib::FillRule::Positive);
-    } else {
-        sol = Clipper2Lib::InflatePaths(
-            Clipper2Lib::Paths64{line}, (double)hw * kS,
-            Clipper2Lib::JoinType::Miter,
-            Clipper2Lib::EndType::Butt);
-    }
-    edges.reserve(sol.size() * 8);
-    for (const auto& path : sol) {
-        const int m = (int)path.size();
-        if (m < 3) continue;
-        for (int i = 0; i < m; i++) {
-            const auto& a = path[i];
-            const auto& b = path[(i + 1) % m];
-            float ax = (float)(a.x / kS), ay = (float)(a.y / kS);
-            float bx = (float)(b.x / kS), by = (float)(b.y / kS);
-            edges.push_back(ax); edges.push_back(ay);
-            edges.push_back(bx); edges.push_back(by);
-            bbox[0] = std::min(bbox[0], std::min(ax, bx));
-            bbox[1] = std::min(bbox[1], std::min(ay, by));
-            bbox[2] = std::max(bbox[2], std::max(ax, bx));
-            bbox[3] = std::max(bbox[3], std::max(ay, by));
+// (#2830) 边线dab放置: 沿采样折线以画笔dab间距放置stamp(无状态游走,
+// 间距同strokeComputeDabs/笔迹预览口径)
+static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorStyle& st,
+                            std::vector<float>& dabX, std::vector<float>& dabY) {
+    dabX.clear(); dabY.clear();
+    if (px.empty()) return;
+    float radius = std::max(st.size, 0.f) * 0.5f;
+    if (radius <= 0.005f) return;
+    float spacing = std::max(1.f, (st.shape == 2) ? radius * 0.25f : radius * 0.1f);
+    dabX.push_back(px[0].x); dabY.push_back(px[0].y);
+    float dist = 0.f;   // 距上一dab的累计距离
+    for (size_t i = 1; i < px.size(); i++) {
+        float ax = px[i - 1].x, ay = px[i - 1].y;
+        float bx = px[i].x, by = px[i].y;
+        float segLen = std::sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+        if (segLen <= 0.f) continue;
+        float t = 0.f;   // 段内已走距离
+        while (t + (spacing - dist) <= segLen) {
+            t += spacing - dist;
+            float u = t / segLen;
+            dabX.push_back(ax + (bx - ax) * u);
+            dabY.push_back(ay + (by - ay) * u);
+            dist = 0.f;
         }
+        dist += segLen - t;
     }
+}
+
+// (#2830) 边线=画笔模式渲染: paintDabs直绘dstRT(alpha blend累加,
+// 曲线次序=遮盖次序)。喷枪多pass颗粒累积(与预览同口径)。
+static bool paintEdgeDabs(render::TexHandle dstRT, int canvasW, int canvasH,
+                          const std::vector<float>& dabX, const std::vector<float>& dabY,
+                          const Layer::VectorStyle& st,
+                          float r, float g, float b) {
+    auto* B = render::g_backend;
+    if (dabX.empty()) return false;
+    if (!B->beginPaintTarget(dstRT)) return false;
+    float radius = std::max(st.size, 0.f) * 0.5f;
+    int numPasses = (st.shape == 2) ? 6 : 1;   // 喷枪: 6pass时间累积
+    for (int pass = 0; pass < numPasses; pass++) {
+        B->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(), radius, st.hardness,
+                     st.opacity, r, g, b,
+                     0, canvasW, canvasH, render::INVALID_TEX, st.shape, 0xF);
+    }
+    B->endPaintTarget();
+    return true;
 }
 
 // 曲线集→矢量RT(逐曲线: 填充覆盖→上色, 描边覆盖→上色; alpha-over累加)
@@ -190,22 +186,15 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     std::vector<float> edges;
     bool anyDrawn = false;
 
-    // 样式→上色参数: useGrad=true=双端色线性渐变(控制点为画布归一化坐标),
-    // 否则单一线色; 两端色/线色均带alpha(#14000风主令)
-    // (#2820/#14009-3) useGrad语义: 填充pass=闭合曲线渐变填充; 描边pass=仅非闭合
-    // 曲线启用渐变时以渐变替代单一线色 — 闭合线框线色不受填充影响
-    auto shade = [&](const Layer::VectorStyle& st, float opacity, bool useGrad) {
+    // 样式→上色参数: useGrad=true=双端色线性渐变(控制点为画布归一化坐标);
+    // 两端色均带alpha(#14000风主令)。(#2830)渐变仅用于闭合曲线填充
+    auto shade = [&](const Layer::VectorStyle& st, float opacity) {
         render::Backend::VectorShadeParams p = {};
-        if (st.gradFill && useGrad) {
-            for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
-            p.gx0 = st.gx1 * canvasW; p.gy0 = st.gy1 * canvasH;
-            p.gx1 = st.gx2 * canvasW; p.gy1 = st.gy2 * canvasH;
-            p.mode = 0.f;   // 线性: 两控制点定义渐变轴(需求#13997-4)
-            p.hasGrad = 1.f;
-        } else {
-            for (int k = 0; k < 4; k++) { p.col0[k] = st.line[k] / 255.f; p.col1[k] = st.line[k] / 255.f; }
-            p.hasGrad = 0.f;
-        }
+        for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
+        p.gx0 = st.gx1 * canvasW; p.gy0 = st.gy1 * canvasH;
+        p.gx1 = st.gx2 * canvasW; p.gy1 = st.gy2 * canvasH;
+        p.mode = 0.f;   // 线性: 两控制点定义渐变轴(需求#13997-4)
+        p.hasGrad = 1.f;
         p.opacity = opacity;
         return p;
     };
@@ -217,17 +206,6 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         bool open = ci < data.isOpen.size() && data.isOpen[ci];
         sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, px);
         if (px.empty()) continue;
-        // 曲线包围盒(画布像素) + 外接圆半径(线宽1.0=该半径)
-        float bminx = 1e9f, bminy = 1e9f, bmaxx = -1e9f, bmaxy = -1e9f;
-        for (const auto& q : px) {
-            bminx = std::min(bminx, q.x); bminy = std::min(bminy, q.y);
-            bmaxx = std::max(bmaxx, q.x); bmaxy = std::max(bmaxy, q.y);
-        }
-        float circR = 0.5f * std::sqrt((bmaxx - bminx) * (bmaxx - bminx) +
-                                       (bmaxy - bminy) * (bmaxy - bminy));
-        // (#2820/#14017) 描边半宽 = width×外接圆半径×0.5 → 全宽=width×circR,
-        // 严格对应滑条数值(1.0=描边宽度恰为外接圆半径); width=0 → hw=0 无描边
-        float hw = 0.5f * std::max(st.width, 0.f) * std::max(circR, 1.f);
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp) {
             if (e.empty()) return;
@@ -252,18 +230,52 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         };
 
         // 1) 填充(闭合曲线且启用渐变填充)
-        if (!open && st.gradFill) {
+        // (#14080) 渐变双色透明度都为0=清除渐变(跳过渲染, 无需任何提示)
+        bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
+        if (!open && gradOn) {
             polyEdges(px, edges);
-            render::Backend::VectorShadeParams sp = shade(st, 1.f, true);
+            render::Backend::VectorShadeParams sp = shade(st, 1.f);
             runPass(edges, sp);
         }
-        // 2) 描边(线宽>0); 非闭合曲线启用渐变时以渐变替代单一线色(#13997-5),
-        //    闭合线框线色不受渐变填充影响(#14009-3)
-        if (hw > 0.f) {
-            float rbb[4];
-            ringEdges(px, !open, hw, edges, rbb);
-            render::Backend::VectorShadeParams sp = shade(st, 1.f, open);
-            runPass(edges, sp);
+        // 2) 边线(#2830): 完全由画笔参数决定; 大小/硬度/透明度任意<=0.01跳过渲染
+        // (#14078-7) 非闭合曲线渐变填充=渐变dab边线(渐变与画笔边线相互可覆盖:
+        // 渐变填充置gradFill→渐变边线; 绑定画笔清gradFill→画笔色边线;
+        // #14080: 渐变双色全透明=清除渐变→画笔色边线)
+        if (st.size > 0.01f && st.hardness > 0.01f && st.opacity > 0.01f) {
+            static std::vector<float> dabX, dabY;
+            computeEdgeDabs(px, st, dabX, dabY);
+            if (!dabX.empty()) {
+                if (open && gradOn) {
+                    // 渐变边线: dab沿渐变轴投影取色, 分桶批量绘制(32桶视觉平滑)
+                    const int kBuckets = 32;
+                    float ax = st.gx1 * canvasW, ay = st.gy1 * canvasH;
+                    float bx = st.gx2 * canvasW, by = st.gy2 * canvasH;
+                    float dx = bx - ax, dy = by - ay;
+                    float len2 = dx * dx + dy * dy;
+                    if (len2 < 1e-9f) { dx = 1.f; dy = 0.f; len2 = 1.f; }
+                    static std::vector<float> bX[kBuckets], bY[kBuckets];
+                    for (int k = 0; k < kBuckets; k++) { bX[k].clear(); bY[k].clear(); }
+                    for (size_t i = 0; i < dabX.size(); i++) {
+                        float t = ((dabX[i] - ax) * dx + (dabY[i] - ay) * dy) / len2;
+                        int k = (int)(std::clamp(t, 0.f, 0.9999f) * kBuckets);
+                        bX[k].push_back(dabX[i]); bY[k].push_back(dabY[i]);
+                    }
+                    for (int k = 0; k < kBuckets; k++) {
+                        if (bX[k].empty()) continue;
+                        float u = (k + 0.5f) / kBuckets;
+                        float r = (st.gc1[0] + (st.gc2[0] - st.gc1[0]) * u) / 255.f;
+                        float g = (st.gc1[1] + (st.gc2[1] - st.gc1[1]) * u) / 255.f;
+                        float b = (st.gc1[2] + (st.gc2[2] - st.gc1[2]) * u) / 255.f;
+                        if (paintEdgeDabs(dstRT, canvasW, canvasH, bX[k], bY[k], st, r, g, b))
+                            anyDrawn = true;
+                    }
+                } else {
+                    if (paintEdgeDabs(dstRT, canvasW, canvasH, dabX, dabY, st,
+                                      st.color[0] / 255.f, st.color[1] / 255.f,
+                                      st.color[2] / 255.f))
+                        anyDrawn = true;
+                }
+            }
         }
     }
     return anyDrawn || data.anchors.empty();

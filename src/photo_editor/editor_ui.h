@@ -138,6 +138,20 @@ bool editorVectorGradientDragActive();
 void editorVectorGradientRelease();
 void editorVectorGradientCancel();
 
+// (#2830) 绑定线框: 画笔工具+绑定模式下点击线框锚点, 切换该线框边线与
+// 当前画笔的绑定(绑定=边线参数实时跟随画笔; overlayCurveIdx=overlay展开序,
+// 由input_handler锚点命中时调用)。返回false=目标无效未处理
+bool editorToggleBrushBoundEdge(int overlayCurveIdx);
+// (#2830) 标准形式层名判定(前缀+纯数字)与矢量图/线框自动命名(i18n前缀)
+// — UI切换按钮与editor_rpc(vector_set/vector_bind)共用同一改名语义
+bool isStdLayerName(const char* prefix,const std::string& name);
+std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
+
+// (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量非闭合曲线, 向下合并到
+// 矢量线框图层(strokeLayer=实时dab承载层; pts=画布像素笔迹点)
+void editorFinishVectorStroke(Layer* strokeLayer,
+                              const std::vector<std::pair<float,float>>& pts);
+
 // (#2820/#14018风主令) 矢量线框渐变控制点随几何变换同步(与curveAnchors同公式):
 // 图层编辑tab缩放/旋转/翻转、全图旋转90°/水平翻转、curve_transform RPC共用;
 // overlay曲线定位版供input_handler整条拖动/右键旋转逐帧调用

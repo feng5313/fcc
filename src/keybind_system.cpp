@@ -266,6 +266,13 @@ void KeyBindSystem::initDefaults() {
        true},
       {"pay_close", "付费对话框：关闭", "付费", false, true},
 
+      // Updater（无默认绑定；debug-server 自动化入口，语义同关于页按钮；
+      // hidden 同付费动作 #2629 模式 — 键位设置 UI 不显示）
+      {"check_update", "手动检查更新（关于页「立即检查」同款）", "更新", false,
+       true},
+      {"update_download", "下载并安装最新版本（有新版本可用时）", "更新",
+       false, true},
+
       // Debug / AI (热键可改; debug-server开启时同步开启日志文件)
       {"toggle_debug_server", "启动/关闭调试服务 debug-server（含日志）", "调试",
        false},
