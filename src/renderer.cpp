@@ -44,7 +44,6 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 // 照片编辑器
 #include "photo_editor/editor_ui.h"
 #include "photo_editor/editor.h"
-#include "scene_layer_capture.h"  // #2826 进入编辑器时场景效果图层捕获请求
 #include "photo_editor/editor_paint.h"   // (#2749) 调色范围并集蒙版GPU构建(线框/蒙版图层)
 
 #ifdef FCC_USE_DX11
@@ -3180,11 +3179,8 @@ void renderFrame() {
             g_pendingEnterEditor = false;
             std::string path = g_pendingEditorPath;
             g_pendingEditorPath.clear();
-            // #2826 场景效果图层捕获: 推迟到本帧DX场景渲染段末尾(Present前)
-            // 分离渲染 天空/水面/海洋/各粒子发射器 并回读建层, 捕获完成时
-            // (scene_layer_capture内部)再 imageOpsStopFcpAudio+enterEditor;
-            // 主RT先快照后恢复, 上屏仍为完整场景帧(无闪烁)。
-            scenelayer::requestCapture(path);
+            imageOpsStopFcpAudio();   // 进编辑模式停止fcp音频(看图模式音频不带入编辑)
+            editor::enterEditor(path);
         }
         if (editor::isEditorActive()) {
             editor::renderEditorPanels();

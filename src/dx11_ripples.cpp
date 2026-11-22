@@ -2067,14 +2067,8 @@ bool shouldRun() {
             fxcurvemask::active(fxcurvemask::Slot::Ground));
 }
 
-// #2826 场景图层捕获: 最近一次 frame() 实际参数(vfx/光照/风微波全量,
-// 默认值=本会话从未跑过水波)
-static Params s_lastParams;
-const Params& lastFrameParams() { return s_lastParams; }
-
 void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Params& p) {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
-    s_lastParams = p;   // #2826 场景图层捕获: 记录最近帧实际参数供复用
 
     // 低特效模式判定 (每帧刷新); (#2511) 记录入档时刻 — 高档期注入的遗留
     // 波不在池内, 空池跳过仿真会将其冻结在原幅值, 宽限期内全幅衰减到 0

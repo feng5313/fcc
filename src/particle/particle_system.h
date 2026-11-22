@@ -718,10 +718,6 @@ public:
     // FXAA后处理开关(3D渲染抗锯齿, 默认开启; FCC_FXAA=0可关)
     void setFxaaEnabled(bool on) { fxaaEnabled_.store(on); }
     bool fxaaEnabled() const { return fxaaEnabled_.load(); }
-    // #2826 场景图层捕获: 发射器渲染过滤(渲染管线消费, 不影响模拟/发射;
-    // -1=不过滤渲全部, >=0=VS只渲该发射器粒子; 逐发射器分离渲染用, 用后复位)
-    void setRenderFilterEmitter(int id) { filterEmitterId_ = id; }
-    int renderFilterEmitter() const { return filterEmitterId_; }
     // #2343: 查看器面板AA — beh17静态mesh域超采样倍率(1=关/2/4;
     // 旧gpuscene SSAA语义迁移, 主线程直调=owner模式同snapshotBatch)
     void setViewerAaScale(int ss);
@@ -1931,9 +1927,6 @@ private:
     std::atomic<bool> fxaaEnabled_{true};
     std::atomic<int> viewerAaScale_{
         1};  // #2343: 查看器AA(1=关/2/4) — panel/RPC主线程直调, render()消费
-    // #2826 场景图层捕获: 发射器渲染过滤(主线程写, owner线程render()消费;
-    // -1=不过滤, >=0=VS只渲该发射器粒子; 逐发射器分离渲染用完复位-1)
-    int filterEmitterId_ = -1;
 #ifndef FCC_USE_DX11
     unsigned int fxaaProg_ = 0, fxaaCopyProg_ = 0;  // FXAA滤波/拷回
     unsigned int fxaaTex_ = 0, fxaaFbo_ = 0;        // scratch(RGBA8)

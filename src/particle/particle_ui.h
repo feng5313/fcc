@@ -510,16 +510,6 @@ public:
   bool renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
                         float dt, int winW, int winH, bool wantPixels = true);
 
-  // === #2826 场景图层捕获: 逐发射器分离渲染+回读(dt=0不推进模拟) ===
-  // VS发射器过滤(uFilterEmitterId)生效于billboard/mesh/全屏雨丝/彩虹pass。
-  // 主系统单发射器: rawEmitterId=emitters_原始索引(非UI编码id);
-  // 像素RGBA8顶行在前(同renderToPixels); 返回false=系统不可用/未渲染。
-  bool renderSingleEmitterToPixels(int rawEmitterId, unsigned char *pixelBuffer,
-                                   int w, int h);
-  // FS系统单发射器(全屏域): 像素=预乘RGBA顶行在前(同renderFsToPixels)。
-  bool renderFsSingleEmitterToPixels(int rawEmitterId, unsigned char *pixelBuffer,
-                                     int w, int h, int winW, int winH);
-
 private:
   void setScreenSize(int w, int h) {
     screenW_ = w;
@@ -811,10 +801,6 @@ private:
 
 // 全局演示实例
 extern ParticleUI *g_particleUI;
-
-// #2826 场景图层捕获: 发射器类型→显示名(与粒子面板按钮同款i18n翻译;
-// 内置0-17=typeNames数组原值, 动态注册类型=_(注册名))
-std::string particleEmitterTypeName(int type);
 
 // #2503 鼠标扫掠轨迹可视化对比(风主令#11682) — ImGui前景层绘制:
 // 青=raw光标屏轨迹(真值) 绿=CPU轨迹环逆映射 品红=旧GPU判定(y·ca)

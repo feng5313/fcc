@@ -22,7 +22,6 @@
 //       float uEnvWind[2], uEnvWindExt[2];           // reg 1028
 //       float uViewAngle, uFireWindFactor;           // reg 1029 (x,y)
 //       int   uSkipMeshTypes, uEmitterWindCount;     // reg 1029 (z,w)
-//       float uFilterEmitterId[4];                   // reg 1174 #2826 发射器渲染过滤(x=-1全渲)
 //   };
 // ============================================================================
 // 池t0=结构化SRV(stride128; D3D11禁structured+RAW双misc标志→无RAW字节视图)。
@@ -90,8 +89,6 @@ cbuffer ParticleBBVS : register(b1) {
                             // 中心行-图片中心行/NDC-y翻转) (#2420 能量RT全屏)
     float4 uLightScale;     // xy=图片域→屏幕域缩放(图片AABB/粒子RT — RT量化/
                             // 降采样拉伸还原), 光照圈贴图片: 拖动/缩放跟随(#2422)
-    float4 uFilterEmitterId; // x=发射器渲染过滤(#2826场景图层捕获): -1=渲全部,
-                            // >=0=只渲该发射器粒子(按粒子槽extra.y归属)
 };
 
 // per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
@@ -159,11 +156,6 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;o.vUnder=0.0;return o;
     }
     int base=pi*32; // 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
-    // #2826 发射器渲染过滤: 场景图层捕获逐发射器分离渲染时, 非目标发射器
-    // 的粒子整批退化剔除(哨兵同款离屏输出, 零像素贡献)
-    if(uFilterEmitterId.x >= 0.0 && (int)pdF(base+21) != (int)uFilterEmitterId.x){
-        o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vFlipScale=1;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vBillRs=1.0;o.vUnder=0.0;return o;
-    }
     float3 pos=float3(pdF(base+0),pdF(base+1),pdF(base+2));
     // 视角: 绕 X 旋转 Y/Z — 俯视把高度压进景深, 仰视抬升画面高度感
     // per-emitter 视角 — 每个发射器独立(粒子面板视角滑条per-slot),

@@ -7439,54 +7439,6 @@ void ParticleUI::clearPanelSlotGroups() {
   emitterIds_.clear();
 }
 
-// #2826 场景图层捕获: 发射器类型→显示名(与粒子面板slot按钮同款i18n翻译;
-// 数组与drawSlotSelector局部typeNames保持同步 — 不static缓存, 语言切换
-// 后捕获命名即取新语言)
-std::string particleEmitterTypeName(int type) {
-  const char *typeNames[] = {
-      _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
-      _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
-      _(u8"火焰"),   _(u8"烟雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
-      _(u8"水波"),
-      _(u8"昆虫"),
-      _(u8"泡泡")
-  };
-  if (type >= 0 && type < (int)(sizeof(typeNames) / sizeof(typeNames[0])))
-    return typeNames[type];
-  const auto& reg = ParticleRegistry::instance();
-  const std::string raw = reg.typeName(type);  // 动态注册类型(空串=无效)
-  return raw.empty() ? std::string("?") : std::string(_(raw.c_str()));
-}
-
-// === #2826 场景图层捕获: 逐发射器分离渲染+回读(dt=0不推进模拟) ===
-// 进入图片编辑器时把各粒子发射器的渲染效果各捕获为独立图层:
-// VS侧uFilterEmitterId过滤(billboard/mesh/全屏雨丝/彩虹pass), 渲染当前
-// 粒子存量态(不发射/不移动), 回读与renderToPixels/renderFsToPixels同源。
-bool ParticleUI::renderSingleEmitterToPixels(int rawEmitterId,
-                                             unsigned char *pixelBuffer,
-                                             int w, int h) {
-  if (!g_particleSystem || rawEmitterId < 0 ||
-      rawEmitterId >= g_particleSystem->getEmitterCount())
-    return false;
-  g_particleSystem->setRenderFilterEmitter(rawEmitterId);
-  bool ok = renderToPixels(pixelBuffer, w, h, 0.0f, nullptr);
-  g_particleSystem->setRenderFilterEmitter(-1);
-  return ok;
-}
-
-bool ParticleUI::renderFsSingleEmitterToPixels(int rawEmitterId,
-                                               unsigned char *pixelBuffer,
-                                               int w, int h, int winW,
-                                               int winH) {
-  if (!g_particleSystemFS || rawEmitterId < 0 ||
-      rawEmitterId >= g_particleSystemFS->getEmitterCount())
-    return false;
-  g_particleSystemFS->setRenderFilterEmitter(rawEmitterId);
-  bool ok = renderFsToPixels(pixelBuffer, w, h, 0.0f, winW, winH, true);
-  g_particleSystemFS->setRenderFilterEmitter(-1);
-  return ok;
-}
-
 // 全屏粒子系统整帧 — FS系统自持RT渲染FS slot的粒子。
 // DX域: 上屏=RT SRV直通(queryRenderTargetDX→主循环adopt, DComp合成
 // GPU呈现) — 不占主swapchain、不进窗口区域 → FS粒子像素永不拦截鼠标

@@ -49,7 +49,6 @@
 //       int   uTypeVariantCountArr[16][4];               // reg 4173..4188 (64 int 按4/reg)
 //       float uGlobalWind[2]; float _pGW[2];             // reg 4189
 //       float uShadowVP[4][4];                           // reg 4190..4193 #2566 光空间VP(行主序)
-//       float uFilterEmitterId[4];                       // reg 4194 #2826 发射器渲染过滤(x=-1全渲)
 //   };
 //   uCurrentType: -1=合并 / -2=鱼 / -3=不透明真深度 / -4=#2566模型阴影caster
 //                 (仅beh17/18, 输出uShadowVP×worldPos光空间clip, 无FS)
@@ -131,8 +130,6 @@ cbuffer ParticleMeshVS : register(b1) {
     float4 uShadowVP1;                  // 行1
     float4 uShadowVP2;                  // 行2
     float4 uShadowVP3;                  // 行3
-    float4 uFilterEmitterId;            // x=发射器渲染过滤(#2826场景图层捕获):
-                                        // -1=渲全部, >=0=只渲该发射器粒子
 };
 // GLSL uniform 数组按 4/reg 打包(规范2C) — 同名访问函数保持语义
 int   uTexBase(int i)        { return uTexBaseArr[(i) >> 2][(i) & 3]; }
@@ -319,11 +316,6 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vLight=0;o.vCamPitch=0;o.vRim=0;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vVel=float3(0,0,0);o.vSeed=0.0;o.vAge=0.0;o.vImpact=float2(0,0);o.vImpactStr=0.0;o.vWindDrv=0.0;o.vWindDir=float2(0.0,0.0);return o;
     }
     int base=pi*32; // 每粒子32f(8*vec4=128B, 尾部extra2/extra3=扩展自定义状态槽)
-    // #2826 发射器渲染过滤: 场景图层捕获逐发射器分离渲染时, 非目标发射器
-    // 的粒子整批退化剔除(哨兵同款离屏输出, 零像素贡献)
-    if(uFilterEmitterId.x >= 0.0 && (int)pdF(base+21) != (int)uFilterEmitterId.x){
-    o.pos=float4(0,-10,1,1);o.vUV=float2(0,0);o.vColor=float4(0,0,0,0);o.vTexIdx=0;o.vLifeRatio=0;o.vGlow=0;o.vLight=0;o.vCamPitch=0;o.vRim=0;o.vBlink=1.0;o.vType=99u;o.vAtlasColor=0;o.vVel=float3(0,0,0);o.vSeed=0.0;o.vAge=0.0;o.vImpact=float2(0,0);o.vImpactStr=0.0;o.vWindDrv=0.0;o.vWindDir=float2(0.0,0.0);return o;
-    }
     float typeF=pdF(base+16);
 #ifdef VS_FORCE_TYPE
     // #2597 B2: per-type宿主特化钩子(vs_mesh_fish.hlsl等6宿主) — 专批

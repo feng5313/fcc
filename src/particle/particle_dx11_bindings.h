@@ -518,10 +518,8 @@ struct alignas(16) ParticleBBVSParams {
                                 //        offY=屏幕中心行-图片中心行/NDC-y翻转)
     F4 uLightScale;             // +1168 xy=图片域→屏幕域缩放(AABB/RT), zw保留
                                 //        (#2422 光照圈贴图片: 拖动/缩放跟随)
-    F4 uFilterEmitterId;        // +1184 x=发射器渲染过滤ID(#2826 场景图层捕获:
-                                //        -1=不过滤渲全部, >=0=只渲该发射器粒子)
 };
-static_assert(sizeof(ParticleBBVSParams) == 1200, "ParticleBBVS=75reg(+uFilterEmitterId #2826)");
+static_assert(sizeof(ParticleBBVSParams) == 1184, "ParticleBBVS=74reg(uLightScale #2422)");
 
 // fs_particle b2 (12624B = 789 reg)
 struct alignas(16) ParticleBBFSParams {
@@ -580,9 +578,8 @@ struct alignas(16) ParticleMeshVSParams {
     float _pGW[2];                 // +5848 对齐垫片
     // ---- #2566 模型方向光阴影: 光空间VP行主序(uCurrentType==-4 caster pass) ----
     F4 uShadowVP[4];               // +5856 行0..3 (行主序; 与FS b2 uShadowVP同值)
-    F4 uFilterEmitterId;           // +5920 x=发射器渲染过滤ID(#2826, 同BB VS语义)
 };
-static_assert(sizeof(ParticleMeshVSParams) == 5936, "ParticleMeshVS=371reg(+uFilterEmitterId #2826)");
+static_assert(sizeof(ParticleMeshVSParams) == 5920, "ParticleMeshVS=370reg(+uShadowVP #2566)");
 
 // fs_particle_mesh b2 (12816B = 801 reg)
 struct alignas(16) ParticleMeshFSParams {

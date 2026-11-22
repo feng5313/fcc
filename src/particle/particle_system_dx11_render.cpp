@@ -828,17 +828,6 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
                 break;
             }
         }
-        // #2826 场景图层捕获: 发射器过滤模式下, 雨丝聚合pass只归属Rain型
-        // 目标发射器(整层雨丝算该发射器层; 非Rain目标过滤时本pass不画,
-        // 避免每个发射器层都重复带整层雨丝)
-        if (hasRainEmitter && filterEmitterId_ >= 0) {
-            hasRainEmitter = false;
-            if (filterEmitterId_ < (int)emitters_.size() &&
-                emitters_[filterEmitterId_].type == (int)ParticleType::Rain &&
-                emitters_[filterEmitterId_].emitRate > 0.0f) {
-                hasRainEmitter = true;
-            }
-        }
         if (!hasRainEmitter) return false;
     }
     ensureRainProgram();
@@ -996,9 +985,6 @@ bool ParticleSystem::drawRainbow() {
                                  e.textureIndex == 9));
             if (!rbSrc || e.emitRate <= 0.0f) continue;
             if (e.emitPositionMode != 4 || rbCount >= 4) continue;
-            // #2826 场景图层捕获: 发射器过滤时只聚合目标发射器的彩虹弧
-            if (filterEmitterId_ >= 0 &&
-                (&e - emitters_.data()) != filterEmitterId_) continue;
             arcs[rbCount][0] = 0.5f + (float)e.posX / rtW;          // =面板ex
             arcs[rbCount][1] = 0.5f + (float)e.posY / rtH;          // =面板ey(y上)
             arcs[rbCount][2] = (std::max)(e.sizeX, 0.0f) / rtMaxDim; // =er
@@ -1781,8 +1767,6 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         mp.uTime = env_.time;
         mp.uViewAngle = viewAngle_;
         mp.uInsectDisplayMode = insectDisplayMode_;
-        // #2826 场景图层捕获: 发射器渲染过滤(-1=全渲)
-        mp.uFilterEmitterId.x = (float)filterEmitterId_;
         // #2073: 鱼域取景相机后移量 — VS鱼群全图/全屏1:1平面推至域z最近端
         mp.uFishCamBack = fishCamBack_;
         mp.uCurrentType = -1;
@@ -3021,8 +3005,6 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         bv.uLightDomain.w = lightOffY_;
         bv.uLightScale.x = lightScaleX_;
         bv.uLightScale.y = lightScaleY_;
-        // #2826 场景图层捕获: 发射器渲染过滤(-1=全渲)
-        bv.uFilterEmitterId.x = (float)filterEmitterId_;
         // 布料形变场(#2191跟随): 光影点光光心warp — 全图布料激活帧
         // deformSrv有效(uDeformParams.x=1); imgRectFbo_=RT域图片内容矩形
         {
