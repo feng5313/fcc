@@ -1381,10 +1381,10 @@ static void jsonToConfig(const json &j) {
   g_config.zoomAnimDuration =
       get("zoom", "anim_duration", g_config.zoomAnimDuration);
   g_config.toastDuration = get("display", "toast_duration", g_config.toastDuration);
-  // 弹出提示文本最大宽度(px, 自动换行; 防呆钳制100~2000) #2829
+  // 弹出提示文本最大宽度(px, 自动换行; 防呆钳制80~800) #2829
   g_config.toastWidth = get("display", "toast_width", g_config.toastWidth);
-  if (g_config.toastWidth < 100) g_config.toastWidth = 100;
-  if (g_config.toastWidth > 2000) g_config.toastWidth = 2000;
+  if (g_config.toastWidth < 80) g_config.toastWidth = 80;
+  if (g_config.toastWidth > 800) g_config.toastWidth = 800;
   // 幻灯片切图间隔（秒，防呆钳制1~60）
   g_config.slideshowInterval =
       get("display", "slideshow_interval", g_config.slideshowInterval);
@@ -4836,7 +4836,7 @@ void renderSettingsWindow() {
       configSliderFloat(_("幻灯片间隔(秒)"), &g_config.slideshowInterval, 1.0f, 60.0f, "%.1f");
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       // #2829: 弹出提示(toast/悬浮)文本超宽自动换行的最大宽度
-      configSliderInt(_("弹出提示宽度"), &g_config.toastWidth, 100, 1000);
+      configSliderInt(_("弹出提示宽度"), &g_config.toastWidth, 80, 800);
       // 后台加载提示第2类(#2103): 图片左下角黑边黄字。热重载/编译Shader类
       // 恒显示不受此开关影响；本开关只控制插件/扩展/预加载图片/视频/缩略图类。
       configCheckbox(_("后台加载提示"),

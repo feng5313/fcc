@@ -53,7 +53,7 @@ struct FccConfig {
     int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）
     float zoomAnimDuration = 0.15f;  // 平滑缩放动画时长（秒）
     float toastDuration = 2.0f;      // Toast/悬浮提示 显示时长（秒）
-    int toastWidth = 500;            // Toast/悬浮提示 文本最大宽度（像素），超宽自动换行 #2829
+    int toastWidth = 360;            // Toast/悬浮提示 文本最大宽度（像素），超宽自动换行 #2829
     // 幻灯片模式切图间隔（秒，信息栏播放/暂停按钮开启）
     float slideshowInterval = 3.0f;
     // 后台加载提示(图片左下角黑边黄字)。第2类(插件/扩展/预加载图片/视频/

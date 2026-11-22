@@ -2953,9 +2953,9 @@ void renderFrame() {
     if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
         float alpha = (v.toastHideTime - v.currentTime < 0.3f)
             ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
-        // #2829: 弹出提示宽度 — 文本超宽自动换行(设置→常规→显示, 默认500px)。
-        // 短文本 CalcTextSize/AddText 带 wrap_width 与原单行行为完全一致。
-        const float wrapW = (float)std::max(100, g_config.toastWidth);
+        // #2829: 弹出提示宽度 — 文本超宽自动换行(设置→常规→显示, 默认360px、
+        // 滑条80~800)。短文本 CalcTextSize/AddText 带 wrap_width 与原单行行为完全一致。
+        const float wrapW = (float)std::max(80, g_config.toastWidth);
         ImVec2 ts = ImGui::CalcTextSize(v.toastText.c_str(), nullptr, false, wrapW);
         float padX = 24.0f, padY = 12.0f;
         float boxW = ts.x + padX * 2.0f;
