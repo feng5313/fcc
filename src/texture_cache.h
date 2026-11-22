@@ -72,6 +72,12 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
 /// 用于编辑器退出后强制重新加载图片（应用最新调色参数）
 void invalidateTexture(const std::string& path);
 
+/// (#2825) 纹理句柄是否仍在缓存中存活（未被 invalidateTexture/驱逐销毁）。
+/// 编辑器退出时 invalidateTexture 立即销毁GL纹理, 但 g_viewer.textureId
+/// 仍保留旧句柄(悬垂); 布料显示门禁(isFullClothDisplayReady)据此识别
+/// 重载过渡期, 防止渲染悬垂纹理产出透明帧闪桌面。
+bool textureCacheAlive(unsigned int id);
+
 /// 像素缓存读取（命中返回 true, out.pixels 为 shared_ptr 零拷贝共享）
 bool pixelCacheGet(const std::string& path, PixelData& out);
 /// 像素缓存写入（已有更大条目时不覆盖, 防小图降级大缓存）

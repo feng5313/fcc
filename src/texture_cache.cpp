@@ -449,6 +449,14 @@ void invalidateTexture(const std::string& path) {
     }
 }
 
+bool textureCacheAlive(unsigned int id) {
+    std::lock_guard<std::mutex> lk(g_textureMutex);
+    for (const auto& kv : g_textureCache)
+        if (kv.second.id == id)
+            return true;
+    return false;
+}
+
 // ============================================================================
 // 像素缓存读写辅助（warpboot 先行图 / 跨子系统共享解码成果用）
 // ============================================================================

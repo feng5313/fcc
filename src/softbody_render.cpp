@@ -17,6 +17,7 @@
 #include "renderer.h"
 #include "softbody.h"
 #include "viewer.h"
+#include "texture_cache.h" // textureCacheAlive (#2825 悬垂纹理门禁)
 #include "settings_ui.h" // isCurvePhysicsOpen
 #include "i18n.h"
 #include "ui_theme.h"    // uiPx 面板自适应字号缩放
@@ -1680,6 +1681,14 @@ bool isFullClothDisplayReady() {
     return true;
 
   if (!g_viewer.dimsLoaded || g_viewer.textureId == 0)
+    return false;
+
+  // (#2825) 悬垂纹理检查: 编辑器退出时 invalidateTexture 立即销毁GL纹理,
+  // 但 g_viewer.textureId 仍保留旧句柄(非0) → 表面检查放行 → 渲染分支绑定
+  // 悬垂纹理画不出内容 → 透明帧上屏闪桌面。悬垂=未就绪, 走hold铺底过渡
+  // (hold帧=进入编辑器前画面, 内容一致视觉无缝)。位于bypass直通分支之前,
+  // 旁路/无特效档位同样受保护。
+  if (!textureCacheAlive(g_viewer.textureId))
     return false;
 
   // 布料关闭且非 always-clothes：允许平面图
