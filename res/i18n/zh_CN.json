@@ -324,7 +324,7 @@
     "wish.support": "支持",
     "wish.negate": "反对",
     "wish.tip_cost": "消耗1颗愿望星",
-    "wish.tip_negate": "消耗1颗愿望星。反对垃圾愿望经审核可返还并奖励1颗。",
+    "wish.tip_negate": "消耗1颗愿望星，反对恶意愿望有机会获返还愿望星和1颗奖励（AI审核）。",
     "wish.deeper": "更深层分支已隐藏",
     "wish.empty": "还没有愿望——点击「新愿望」发布第一条",
     "wish.truncated": "愿望文本超过2048字节，已截断",
