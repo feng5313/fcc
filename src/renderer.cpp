@@ -162,6 +162,8 @@ InfoBarClickRect g_infoBarNextBtn;
 // 图片区域右上角"最小化/关闭"按钮矩形（悬浮显示时由 renderFrame 更新）
 ImgCornerBtnRect g_imgCornerMinBtn;
 ImgCornerBtnRect g_imgCornerCloseBtn;
+// Toast 提示框矩形（renderFrame 写入实测矩形, updateWindowHitRegion 消费）
+InfoBarClickRect g_toastRect;
 // 图片右上角按钮淡入淡出状态（0=隐藏 1=完全显示）
 static float s_imgCornerAlpha = 0.0f;
 static double s_imgCornerLastT = 0.0;
@@ -2963,6 +2965,11 @@ void renderFrame() {
         float minY = (v.infoBarVisible) ? (g_infoBarH + 4.0f) : 4.0f;
         float tpY = std::max(minY, cy - boxH);
         ImVec2 tp(tpX, tpY);
+        // 记录实测矩形(含钳制结果) — updateWindowHitRegion 据此并入窗口
+        // 可见区域, Toast 在图片/面板之外也能完整显示(修复长文本截断)
+        g_toastRect.x1 = tp.x; g_toastRect.y1 = tp.y;
+        g_toastRect.x2 = tp.x + boxW; g_toastRect.y2 = tp.y + boxH;
+        g_toastRect.valid = true;
         ImDrawList* fgdl = ImGui::GetForegroundDrawList();
         // (#风主令) 底色与ImGui窗口底色一致, 1px灰色边框, 黄字黑边(8向阴影描边)
         ImU32 bgCol = ImGui::GetColorU32(ImGuiCol_WindowBg);
@@ -2989,6 +2996,7 @@ void renderFrame() {
     if (!v.toastText.empty() && v.currentTime >= v.toastHideTime) {
         v.toastText.clear();
         v.needsUpdate = true;
+        g_toastRect.valid = false;   // 同步失效矩形, 命中区域立即移除 Toast
     }
 
     g_rfStage = "rf.popups";

@@ -241,6 +241,16 @@ void renderAboutWishSection() {
     }
     if (ImGui::IsItemHovered())   // hover 提示（风主令：发布新愿望消耗说明）
         ImGui::SetTooltip("%s", _("wish.tip_new_root"));
+    ImGui::SameLine();
+    // ---- 「刷新」按钮（#14031 风主令：检查更新应同步星数的兜底手动入口）----
+    // 走 wish GET 通道（服务端响应携带最新 stars），不受 summary 日配额本地拦截
+    // 影响（fetchSummary 本地计数满时此按钮仍可同步星数与树数据；周限12次内畅用）。
+    ImGui::BeginDisabled(w.busy || !pay::site::wishMoreAllowed());
+    if (ImGui::Button(_("wish.sync")))
+        pay::site::wishPullMoreAsync();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _("wish.tip_sync"));
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
 
     // ---- 节点组织：窗口内根分支按分支星总数降序；子分支同规则 ----

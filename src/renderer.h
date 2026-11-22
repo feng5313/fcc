@@ -65,6 +65,12 @@ struct ImgCornerBtnRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
 extern ImgCornerBtnRect g_imgCornerMinBtn;
 extern ImgCornerBtnRect g_imgCornerCloseBtn;
 
+/// Toast 提示框的屏幕矩形（显示期间有效）。
+/// 由 renderFrame() 按实测文本尺寸(CalcTextSize)+屏幕钳制写入最终矩形，
+/// 由 updateWindowHitRegion 并入窗口可见区域 — Toast 落在图片/面板之外
+/// 时不再因估算矩形过小而被窗口裁剪截断。
+extern InfoBarClickRect g_toastRect;
+
 /// 图片区域右上角按钮几何（renderer/input_handler 共用，保证触发区一致）
 struct ImgCornerBtnGeom {
     float zoneX1=0, zoneY1=0, zoneX2=0, zoneY2=0; // 悬停触发区（按钮条+外扩边距）

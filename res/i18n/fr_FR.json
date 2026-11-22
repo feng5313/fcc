@@ -1506,6 +1506,8 @@
     "wish.queued": "Service de révision indisponible ; souhait mis en file, révisé automatiquement",
     "wish.new": "Nouveau souhait",
     "wish.tip_new_root": "Publier un nouveau souhait (coûte 1 étoile)",
+    "wish.sync": "Actualiser",
+    "wish.tip_sync": "Synchroniser les étoiles et derniers vœux (12/semaine)",
     "wish.child_new": "Branche de souhait",
     "wish.tip_new_child": "Publier une branche de souhait sous ce souhait (coûte 1 étoile)",
     "wish.support": "Approuver",
