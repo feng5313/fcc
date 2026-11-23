@@ -779,6 +779,16 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                             uint32_t dstRT);
 // 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
 bool layerVectorData(const Layer& l, VectorCurveData& out);
+// (#14119/#14120) 屏幕空间矢量层渲染(显示路径专用): 锚点变换到屏幕坐标按
+// 显示分辨率重采样+重描边 — 任意放大倍数矢量不模糊无锯齿; dab数∝屏幕可见
+// 长度=只渲染可见部分零浪费。共享单RT(层序=场景循环内即时合成); edScale<1
+// 返回0(缩小视图调用方回退canvas RT, 缩小重采样即AA)。烘焙/导出走
+// ensureLayerVectorTexture(canvas分辨率)不变
+uint32_t renderVectorLayerScreenRT(const Layer& l, int canvasW, int canvasH,
+                                   float edScale, float viewRotDeg,
+                                   float viewOffX, float viewOffY,
+                                   int fboW, int fboH, bool flipH = false);
+void releaseVectorScreenRT();   // 退出编辑器释放共享RT
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA,
                      const std::vector<Layer*>* subset = nullptr);

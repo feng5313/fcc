@@ -384,4 +384,138 @@ uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
     return (uint32_t)rt;
 }
 
+// ============================================================================
+// (#14119/#14120风主令) 屏幕空间矢量层渲染 — 显示路径
+// 锚点canvas→屏幕变换(buildEditorLayerShowMVP同数学: 矢量层恒画布尺寸/
+// 无层变换)后按显示分辨率重采样+重描边: 任意放大倍数矢量不模糊无锯齿;
+// dab数∝屏幕可见长度=只渲染可见部分零浪费(屏外整条曲线剔除)。
+// 共享单RT; 层序由场景循环内"渲染→立即合成"保持。
+// ============================================================================
+static render::TexHandle s_vecScreenRT = render::INVALID_TEX;
+static int s_vecScreenW = 0, s_vecScreenH = 0;
+
+void releaseVectorScreenRT() {
+    if (s_vecScreenRT != render::INVALID_TEX) {
+        if (render::g_backend) render::g_backend->destroyTexture(s_vecScreenRT);
+        s_vecScreenRT = render::INVALID_TEX;
+    }
+    s_vecScreenW = s_vecScreenH = 0;
+}
+
+// canvas像素→屏幕像素(显示MVP的CPU正向变换; 旋转绕屏幕中心+viewOff;
+// flipH=旋转后绕centerX镜像[看图镜像语义, 同normalizedToScreen])
+static void vecCanvasToScreen(float px, float py, float canvasW, float canvasH,
+                              float edScale, float viewRotDeg,
+                              float viewOffX, float viewOffY,
+                              int fboW, int fboH, bool flipH,
+                              float& sx, float& sy) {
+    float x = (px - canvasW * 0.5f) * edScale;
+    float y = (py - canvasH * 0.5f) * edScale;
+    float vr = viewRotDeg * 3.14159265358979f / 180.f;
+    float c = cosf(vr), s = sinf(vr);
+    float cx = fboW * 0.5f + viewOffX;
+    sx = cx + (x * c - y * s);
+    sy = fboH * 0.5f + viewOffY + (x * s + y * c);
+    if (flipH) sx = 2.f * cx - sx;
+}
+
+uint32_t renderVectorLayerScreenRT(const Layer& l, int canvasW, int canvasH,
+                                   float edScale, float viewRotDeg,
+                                   float viewOffX, float viewOffY,
+                                   int fboW, int fboH, bool flipH) {
+    auto* B = render::g_backend;
+    if (!B || canvasW <= 0 || canvasH <= 0 || fboW <= 0 || fboH <= 0) return 0;
+    if (!l.isVectorLayer || edScale <= 0.f) return 0;
+    if (s_vecScreenRT == render::INVALID_TEX || s_vecScreenW != fboW ||
+        s_vecScreenH != fboH) {
+        if (s_vecScreenRT != render::INVALID_TEX) B->destroyTexture(s_vecScreenRT);
+        s_vecScreenRT = B->createStagingTexture(fboW, fboH);
+        s_vecScreenW = fboW; s_vecScreenH = fboH;
+        if (s_vecScreenRT == render::INVALID_TEX) { s_vecScreenW = 0; s_vecScreenH = 0; return 0; }
+    }
+    // 指纹缓存: 输入(内容+视图几何+目标)不变→跳过重渲染直接复用共享RT
+    // (静止画面零算力; 拖动/缩放/编辑中指纹逐帧变化自然重渲染)
+    uint64_t inFp = layerVectorSignature(l);
+    {
+        uint64_t h = 1469598103934665603ull;
+        h = hashBits(h, (uint32_t)(inFp & 0xFFFFFFFFull));
+        h = hashBits(h, (uint32_t)(inFp >> 32));
+        h = hashF(h, edScale); h = hashF(h, viewRotDeg);
+        h = hashF(h, viewOffX); h = hashF(h, viewOffY);
+        h = hashBits(h, (uint32_t)fboW); h = hashBits(h, (uint32_t)fboH);
+        h = hashBits(h, flipH ? 1u : 0u);
+        static uint64_t s_lastFp = 0;
+        if (h == s_lastFp) return (uint32_t)s_vecScreenRT;
+        s_lastFp = h;
+    }
+    VectorCurveData data;
+    if (!layerVectorData(l, data)) return 0;
+
+    VectorCurveData sd;   // 屏幕空间数据(归一化到fbo)
+    sd.isRect = data.isRect; sd.isOpen = data.isOpen;
+    sd.anchors.reserve(data.anchors.size());
+    sd.styles.reserve(data.styles.size());
+    std::vector<ImVec2> scr;
+    for (size_t ci = 0; ci < data.anchors.size(); ci++) {
+        const bool rect = data.isRect[ci] != 0;
+        const bool open = data.isOpen[ci] != 0;
+        scr.clear();
+        float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+        for (const auto& a : data.anchors[ci]) {
+            float x, y;
+            vecCanvasToScreen(a.x * canvasW, a.y * canvasH, canvasW, canvasH,
+                              edScale, viewRotDeg, viewOffX, viewOffY, fboW, fboH,
+                              flipH, x, y);
+            scr.push_back({x, y});
+            minX = std::min(minX, x); maxX = std::max(maxX, x);
+            minY = std::min(minY, y); maxY = std::max(maxY, y);
+        }
+        // (#14120) 视口剔除: 整条曲线在屏外(含描边半径余量)不渲染
+        const float margin = 64.f;
+        if (minX > fboW + margin || maxX < -margin ||
+            minY > fboH + margin || maxY < -margin)
+            continue;
+        // (#14119) 屏幕空间重采样: 锚点间距>16px插入CR采样点(高倍放大无弦差;
+        // 直线段无弦差跳过; 采样点即新锚点, CR过CR采样=同曲线)
+        std::vector<ImVec2> resampled;
+        if (!rect) {
+            float maxStep = 0.f;
+            const size_t n = scr.size();
+            for (size_t i = 0; i < (open ? n - 1 : n); i++) {
+                const ImVec2& a = scr[i];
+                const ImVec2& b = scr[(i + 1) % n];
+                maxStep = std::max(maxStep,
+                    std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)));
+            }
+            int segs = std::clamp((int)std::ceil(maxStep / 16.f), 2, 48);
+            resampled = open ? sampleOpenCurve(scr, segs, false)
+                             : sampleClosedCurve(scr, segs, false);
+        } else {
+            resampled = scr;
+        }
+        std::vector<Layer::CurvePt> na;
+        na.reserve(resampled.size());
+        for (const auto& p : resampled)
+            na.push_back({p.x / (float)fboW, p.y / (float)fboH});
+        sd.anchors.push_back(std::move(na));
+        // 样式: 边宽×edScale; 渐变控制点canvas→屏幕(归一化到fbo)
+        Layer::VectorStyle st = ci < data.styles.size() ? data.styles[ci]
+                                                        : Layer::VectorStyle{};
+        st.size = std::max(st.size, 0.f) * edScale;
+        float gx, gy;
+        vecCanvasToScreen(st.gx1 * canvasW, st.gy1 * canvasH, canvasW, canvasH,
+                          edScale, viewRotDeg, viewOffX, viewOffY, fboW, fboH,
+                          flipH, gx, gy);
+        st.gx1 = gx / (float)fboW; st.gy1 = gy / (float)fboH;
+        vecCanvasToScreen(st.gx2 * canvasW, st.gy2 * canvasH, canvasW, canvasH,
+                          edScale, viewRotDeg, viewOffX, viewOffY, fboW, fboH,
+                          flipH, gx, gy);
+        st.gx2 = gx / (float)fboW; st.gy2 = gy / (float)fboH;
+        sd.styles.push_back(st);
+    }
+    if (sd.anchors.empty()) return 0;
+    if (!renderVectorCurvesToRT(fboW, fboH, sd, (uint32_t)s_vecScreenRT)) return 0;
+    return (uint32_t)s_vecScreenRT;
+}
+
 } // namespace editor

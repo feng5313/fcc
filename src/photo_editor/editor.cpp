@@ -2962,6 +2962,7 @@ void exitEditor() {
     ctx.gpuCompositeTex = 0; ctx.gpuCompositeW = 0; ctx.gpuCompositeH = 0;
     ctx.sceneValid = false; ctx.sceneDirtyValid = false;
     releaseEditorMesh(); // 释放编辑器专用网格
+    releaseVectorScreenRT();   // (#14119) 屏幕空间矢量共享RT
     ctx.active = false;
     ctx.backupDirty = false;
     // 清除曲线override, 恢复正常模式
@@ -5086,11 +5087,23 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
         // curve图层: 普通线框层不参与显示渲染(eraseMask只用于限制范围),
         // 矢量图线框层(#2820/#13999风主令)以纯GPU矢量内容RT参与合成
+        // (#14119/#14120风主令) 放大视图(edScale>=1)走屏幕空间渲染:
+        // 锚点变换到屏幕坐标按显示分辨率重采样+重描边 — 任意放大倍数矢量
+        // 不模糊无锯齿; dab数∝屏幕可见长度=只渲染可见部分零浪费。
+        // 缩小视图回退canvas RT(缩小重采样即AA)。
         uint32_t vecTex = 0;
+        uint32_t vecScreenTex = 0;
         if (l->isCurveLayer) {
             if (!l->isVectorLayer) continue;
-            vecTex = l->vectorTexHandle;   // 上文已确保为最新内容
-            if (!vecTex) continue;
+            if (edScale >= 1.0f)
+                vecScreenTex = renderVectorLayerScreenRT(*l, ctx.canvasW, ctx.canvasH,
+                                                          edScale, v.rotation,
+                                                          v.offsetX, v.offsetY, fboW, fboH);
+            if (!vecScreenTex) {   // 缩小视图: canvas RT(缩小重采样即AA)
+                ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
+                vecTex = l->vectorTexHandle;
+                if (!vecTex) continue;
+            }
         }
 
         // 构建图层专用MVP: 使用图层实际尺寸(l->w, l->h), 而非画布尺寸
@@ -5107,6 +5120,19 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 范围限制器, 绝不擦除/影响下方图层 → 自身可见表示由下方"蒙版棋盘格"
         // 循环统一绘制
         if (l->isMaskLayer) continue;
+        if (vecScreenTex) {
+            // 屏幕空间内容: 单位quad恒等MVP直绘(内容已在屏幕坐标系)。
+            // 中途切过paint target(屏幕RT渲染), 恢复layersRT目标+脏区
+            // scissor+混合模式后再绘制
+            if (!render::g_backend->beginPaintTarget(ctx.layersRTHandle)) return false;
+            render::g_backend->setScissorRect(dx0, dy0, dscW, dscH);
+            render::g_backend->setBlendMode(0);
+            render::Mat4 ident;
+            render::mat4Identity(ident);
+            render::g_backend->renderMesh(mesh, (render::TexHandle)vecScreenTex,
+                                           ident, l->opacity, 0, 0, 0);
+            continue;   // 矢量层无Ctrl变形浮动副本
+        }
         render::TexHandle showTex = vecTex ? (render::TexHandle)vecTex
                                            : (render::TexHandle)l->texHandle;
         if (!showTex || showTex == render::INVALID_TEX) continue;
