@@ -151,25 +151,45 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
     // 初始dab(同笔迹起笔语义)
     strokeComputeDabsCore(px[0].x, px[0].y, px[0].x, px[0].y, radius, st.shape,
                           st.opacity, 1.f, false, &ds, dabX, dabY, dabOpacity);
-    for (size_t i = 1; i < px.size(); i++)
+    for (size_t i = 1; i < px.size(); i++) {
+        size_t before = dabX.size();
         strokeComputeDabsCore(px[i-1].x, px[i-1].y, px[i].x, px[i].y, radius, st.shape,
                               st.opacity, 1.f, false, &ds, dabX, dabY, dabOpacity);
+        // (#14072-7) 段无dab(间距残差>段长的跳段): 补段起点dab保证采样点全覆盖
+        if (dabX.size() == before) {
+            dabX.push_back(px[i-1].x); dabY.push_back(px[i-1].y);
+        }
+    }
+    // (#14072-7) 闭合曲线首尾衔接: 尾段残差不足spacing时终点前无dab=缝隙,
+    // 强制补路径终点dab(闭合采样终点≈起点, 与首dab重合保证闭合严密)
+    if (!dabX.empty()) {
+        float ex = px.back().x, ey = px.back().y;
+        float dx2 = ex - dabX.back(), dy2 = ey - dabY.back();
+        if (dx2 * dx2 + dy2 * dy2 > 0.25f) {
+            dabX.push_back(ex); dabY.push_back(ey);
+        }
+    }
 }
 
 // (#14072-1) 边线绘制=像素笔迹同一paintDabs调用(Krita式MAX-alpha blend,
-// 喷枪ADD累积; 单次遍历=匀速一笔, 累积语义与真实笔迹一致)
+// 喷枪ADD累积)。
+// (#14072-7) 多遍: 喷枪单遍ADD的颗粒间隙未填补=可见缝隙, 画3遍累积填补
+// (MAX形状遍数不变性: 同列表重复MAX=max, 无副作用)
 static bool paintEdgeDabs(render::TexHandle dstRT, int canvasW, int canvasH,
                           const std::vector<float>& dabX, const std::vector<float>& dabY,
                           const Layer::VectorStyle& st,
                           float r, float g, float b, float opa) {
     auto* B = render::g_backend;
     if (dabX.empty()) return false;
-    if (!B->beginPaintTarget(dstRT)) return false;
     float radius = std::max(st.size, 0.f) * 0.5f;
-    B->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(), radius, st.hardness,
-                 std::clamp(opa, 0.f, 1.f), r, g, b,
-                 0, canvasW, canvasH, render::INVALID_TEX, st.shape, 0xF);
-    B->endPaintTarget();
+    int numPasses = (st.shape == 2) ? 3 : 1;
+    for (int pass = 0; pass < numPasses; pass++) {
+        if (!B->beginPaintTarget(dstRT)) return false;
+        B->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(), radius, st.hardness,
+                     std::clamp(opa, 0.f, 1.f), r, g, b,
+                     0, canvasW, canvasH, render::INVALID_TEX, st.shape, 0xF);
+        B->endPaintTarget();
+    }
     return true;
 }
 
@@ -300,6 +320,10 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                         anyDrawn = true;
                 }
                 // 承载RT整体over合成进矢量RT(straight-alpha 1:1)
+                // (#14072-7) 半透明边线与渐变填充重叠部分只渲染边线:
+                // 先挖除填充在边线覆盖区的alpha(dst.a*=(1-edge.a)), 再合成边线
+                if (edgeOk && !open && gradOn)
+                    B->eraseTexPass(dstRT, edgeRT);
                 if (edgeOk)
                     B->compositeTexPass(dstRT, edgeRT, render::INVALID_TEX, 0, 0, 0xF);
             }

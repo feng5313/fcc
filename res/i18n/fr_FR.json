@@ -1963,10 +1963,9 @@
     "蒙版合并": "Fusion de masques",
     "图层改名": "Renommer le calque",
     "输入新名称": "Saisir un nouveau nom",
-    "切换矢量图: 开": "Basculer vectoriel : MARCHE",
-    "切换矢量图: 关": "Basculer vectoriel : ARRÊT",
-    "切换选中线框图层的矢量图渲染状态\n开=线框以纯GPU矢量方式渲染(边线=画笔参数, 渐变填充), 转矢量时图层自动命名\"矢量图<id>\"\n关=普通线框(蒙版语义不变)": "Bascule le rendu vectoriel des calques de contour sélectionnés\nMARCHE = contours rendus en vectoriel GPU pur (bord = paramètres du pinceau, remplissage dégradé) ; le calque est renommé automatiquement « Vector<id> » lors de la conversion\nARRÊT = contour normal (sémantique de masque inchangée)",
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级": "Clic gauche : déplacer le point de contrôle | Molette : redimensionner | Clic droit : pivoter | %s : déplacer le contour | Tab : changer de niveau",
-    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级": "Clic gauche : déplacer le point de contrôle | Molette : redimensionner | Clic droit : pivoter | %s : déplacer le contour | Ctrl : liaison pixel | Tab : changer de niveau"
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级": "Clic gauche : déplacer le point de contrôle | Molette : redimensionner | Clic droit : pivoter | %s : déplacer le contour | Ctrl : liaison pixel | Tab : changer de niveau",
+    "切换矢量图": "Basculer vectoriel",
+    "切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)": "Bascule le rendu vectoriel des calques de tracés sélectionnés\nVers vectoriel : rendu vectoriel GPU pur (traits de contour, remplissage dégradé) ; calques renommés automatiquement \"Vectoriel<id>\" ; les tracés sans données de contour utilisent les paramètres du pinceau actuel\nRetour : tracé normal (sémantique de masque inchangée)"
   }
 }

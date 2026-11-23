@@ -438,6 +438,12 @@ public:
     (void)dstRT; (void)srcTex; (void)clipTex; (void)ox; (void)oy;
     (void)channelMask;
   }
+  // (#14072-7) 边线区域挖除: dst.a *= (1-src.a), RGB保持 — 半透明边线与
+  // 渐变填充重叠部分只渲染边线(填充在边线覆盖区不贡献)。straight存储
+  // RGB不可乘(1-s)(#2734黑边), 故仅降A由straight合成自然衰减RGB贡献。
+  virtual void eraseTexPass(TexHandle dstRT, TexHandle srcTex) {
+    (void)dstRT; (void)srcTex;
+  }
   // ③ 蒙版并集pass: dst = max(dst, invert ? 1-src : src) — D3D11_BLEND_OP_MAX
   // 硬件混合实现, 幂等可重复调用累积并集(多选区合并, 无读写竞争)。
   // dst=单通道蒙版RT(或RGBA时仅写A通道, 选区.a约定); srcMask采样同①自动判定。

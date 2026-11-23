@@ -453,7 +453,7 @@ struct EditorContext {
     // 参数 (画笔/橡皮分离)
     struct { float size=20.f, hardness=0.8f, opacity=1.f; uint8_t color[4]={255,255,255,255}; bool smooth=true;
              BrushShape shape=BrushShape::Round;
-             bool vectorMode=false;   // (#2830) 矢量图: 画笔生成矢量非闭合曲线并向下合并到矢量线框层
+             bool vectorMode=true;    // (#2830/#14072-7风主令) 矢量图默认勾选: 画笔生成矢量非闭合曲线并向下合并到矢量线框层
              bool bindFrame=false;    // (#2830) 绑定线框: 点击线框锚点绑定边线与画笔(不画不拖锚点)
     } brush;
     struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;

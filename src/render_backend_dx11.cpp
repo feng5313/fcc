@@ -163,6 +163,7 @@ static const char* kCursorPSSrc() { return shaderMgr::getSource("hlsl/render/cur
 struct EditorPassBlobs {
     ID3DBlob* eraseClipB = nullptr;   // hlsl/render/erase_clip_ps.hlsl
     ID3DBlob* compositeB = nullptr;   // hlsl/render/composite_tex_ps.hlsl
+    ID3DBlob* eraseTexB = nullptr;    // hlsl/render/erase_tex_ps.hlsl (#14072-7)
     ID3DBlob* maskUnionB = nullptr;   // hlsl/render/mask_union_ps.hlsl
     ID3DBlob* alphaMaskB = nullptr;   // hlsl/render/alpha_to_mask_ps.hlsl
     ID3DBlob* floodCsB = nullptr;     // hlsl/render/flood_fill_cs.hlsl (#2741①)
@@ -300,6 +301,7 @@ public:
         SAFE_RELEASE(m_beautySmoothCB); SAFE_RELEASE(m_beautyAdjustCB);
         // (#2737) 编辑器pass族
         SAFE_RELEASE(m_eraseClipPS); SAFE_RELEASE(m_compositePS);
+        SAFE_RELEASE(m_eraseTexPS); SAFE_RELEASE(m_eraseTexCB);
         SAFE_RELEASE(m_maskUnionPS); SAFE_RELEASE(m_alphaMaskPS);
         SAFE_RELEASE(m_eraseClipCB); SAFE_RELEASE(m_compositeCB);
         SAFE_RELEASE(m_maskUnionCB);
@@ -2513,6 +2515,41 @@ public:
         destroyTexture(snap);
     }
 
+    // (#14072-7) 边线区域挖除: dst.a *= (1-src.a), RGB保持 — 半透明边线与
+    // 渐变填充重叠部分只渲染边线。dst取快照(读写同纹理禁止), Replace直写
+    void eraseTexPass(TexHandle dstRT, TexHandle srcTex) override {
+        if (!m_eraseTexPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return;
+        }
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        auto dit = g_dx11Textures.find(dstRT);
+        if (dit == g_dx11Textures.end() || !dit->second.tex) return;
+        TexHandle snap = createStagingTexture(dit->second.w, dit->second.h);
+        if (snap == INVALID_TEX) return;
+        copyTexture(snap, dstRT);
+        auto qit = g_dx11Textures.find(snap);
+        if (qit == g_dx11Textures.end() || !qit->second.srv) {
+            destroyTexture(snap);
+            return;
+        }
+        struct EraseTexCB { float p0[4]; };
+        EraseTexCB cb = {};   // 预留(当前shader无常量), 保持CB管线一致
+        if (!writeCB(&m_eraseTexCB, sizeof(cb), &cb)) {
+            destroyTexture(snap);
+            return;
+        }
+        if (!beginPaintTarget(dstRT)) {
+            destroyTexture(snap);
+            return;
+        }
+        drawEditorPassQuad(m_eraseTexPS, m_eraseTexCB, qit->second.srv,
+                           sit->second.srv, nullptr);   // t0=dst快照 t1=src; Replace直写
+        endPaintTarget();
+        destroyTexture(snap);
+    }
+
     // ②b (#2743) 粘贴apply: 画布空间premul srcRT(F16)按mvp重采样(premul域
     // bilinear无黑边)→float域精确unpremul→blendOver公式(straight over含除法,
     // 与老CPU粘贴editor.h blendOver(strength=1)同语义)→Replace直写层RT
@@ -3266,6 +3303,8 @@ private:
     // (#2737) 编辑器pass族: 4个PS(复用adjust族VS/IL/VB)
     ID3D11PixelShader* m_eraseClipPS = nullptr;
     ID3D11PixelShader* m_compositePS = nullptr;
+    ID3D11PixelShader* m_eraseTexPS = nullptr;   // (#14072-7) 边线区域挖除填充alpha
+    ID3D11Buffer* m_eraseTexCB = nullptr;
     ID3D11PixelShader* m_maskUnionPS = nullptr;
     ID3D11PixelShader* m_alphaMaskPS = nullptr;
     ID3D11Buffer* m_eraseClipCB = nullptr;
@@ -3730,6 +3769,7 @@ public:
         };
         adoptOne(s_editorPassBlobs.eraseClipB, &m_eraseClipPS, "eraseClip");
         adoptOne(s_editorPassBlobs.compositeB, &m_compositePS, "composite");
+        adoptOne(s_editorPassBlobs.eraseTexB, &m_eraseTexPS, "erase_tex");   // (#14072-7)
         adoptOne(s_editorPassBlobs.maskUnionB, &m_maskUnionPS, "maskUnion");
         adoptOne(s_editorPassBlobs.alphaMaskB, &m_alphaMaskPS, "alphaToMask");
         adoptOne(s_editorPassBlobs.pasteApplyB, &m_pasteApplyPS, "pasteApply");   // (#2743)
@@ -3932,6 +3972,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         // (#2737) 编辑器pass族(blob在文件内s_editorPassBlobs, 同闸单飞)
         {"hlsl/render/erase_clip_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.eraseClipB},
         {"hlsl/render/composite_tex_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.compositeB},
+        {"hlsl/render/erase_tex_ps.hlsl",      "ps_5_0", &s_editorPassBlobs.eraseTexB},   // (#14072-7)
         {"hlsl/render/mask_union_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.maskUnionB},
         {"hlsl/render/alpha_to_mask_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.alphaMaskB},
         {"hlsl/render/paste_apply_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.pasteApplyB},   // (#2743)
@@ -4582,6 +4623,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         // 编译链同源同entry, FNV键一致命中(安装期预编, 首用零现场编译)
         {"hlsl/render/erase_clip_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/composite_tex_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/erase_tex_ps.hlsl", "ps_5_0", "render"},   // (#14072-7)
         {"hlsl/render/mask_union_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/alpha_to_mask_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/paste_apply_ps.hlsl",   "ps_5_0", "render"},

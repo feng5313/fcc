@@ -558,13 +558,19 @@ bool editorWantsTabKey(){
     if(li<0||li>=(int)ctx.layers.size())return false;
     Layer*l=ctx.layers[li].get();
     if(!l||!l->isCurveLayer||l->isTextMask||l->locked)return false;  // 不可编辑=无层级可调
-    // ImGui弹出菜单/模态框打开(调色板/右键菜单等): Tab归ImGui导航
-    if(ImGui::GetCurrentContext()){
-        if(ImGui::GetIO().WantTextInput)return false;   // 文本输入框(改名等)
-        ImGuiContext*g=GImGui;
-        if(g&&g->OpenPopupStack.Size>0)return false;
-    }
+    // (#14095风主令) 悬停锚点时层级切换**永远有效**: 不再因弹出菜单/文本输入
+    // 焦点放行Tab给ImGui(编辑器模式Tab已由editorTabBlockImGui全拦不入ImGui,
+    // 焦点切换功能已移除, 无冲突面)
     return true;
+}
+
+// (#14093风主令) 编辑器模式Tab完全不入ImGui — 彻底去除面板输入焦点切换
+// (工具面板/图层面板), 避免与悬停控制点Tab调整遮盖层级(editorWantsTabKey)
+// 冲突。previewMode/编辑器外不拦(看图模式Tab导航不受影响)。
+// 悬停控制点的层级调整走fcc keybind队列(inputOnKeyMessage已入队, 不受拦截影响)
+bool editorTabBlockImGui(){
+    if(!isEditorActive())return false;
+    return !editorCtx().previewMode;
 }
 
 // (#2820/#14009-3) Shift+左键矢量渐变填充拖拽状态(两点=渐变控制点,画布坐标)
@@ -5065,15 +5071,20 @@ static void renderLeftPanel(){
             if(tgt.empty()){
                 ImGui::TextDisabled("%s",_("未选中线框图层"));
             } else {
-                for(auto* cl:tgt)alignCurveMeta(*cl);
+                for(auto*cl:tgt)alignCurveMeta(*cl);
                 bool anyOn=false;for(auto*cl:tgt)if(cl->isVectorLayer){anyOn=true;break;}
-                if(ImGui::Button(anyOn?_("切换矢量图: 开"):_("切换矢量图: 关"))){
+                // (#14072-7) 按钮名固定"切换矢量图"(不显示开/关状态字)
+                if(ImGui::Button(_("切换矢量图"))){
                     for(auto*cl:tgt){
                         // (#14078-5) 转矢量=标准名改"矢量图<id>"; (#14080-3) 切回普通=标准名
                         // 改回"线框<id>"; 手动改过名的图层(非标准形式)绝不自动改名(#14083 i18n)
                         if(!anyOn){
                             if(!cl->isVectorLayer&&isStdLayerName(_("线框"),cl->name))
                                 cl->name=nextVectorLayerName(ctx,true);
+                            // (#14072-7) 转矢量且线框无边线数据(size<=0.01=纯蒙版线框)
+                            // → 用当前画笔参数初始化所有线框边线样式
+                            for(auto&st:cl->curveStyles)
+                                if(st.size<=0.01f)st=vectorStyleFromBrush(ctx);
                         }else if(isStdLayerName(_("矢量图"),cl->name)){
                             cl->name=nextVectorLayerName(ctx,false);
                         }
@@ -5081,7 +5092,7 @@ static void renderLeftPanel(){
                     }
                     ctx.markDirty();pushHistorySnapshot();g_viewer.needsUpdate=true;
                 }
-                if(ImGui::IsItemHovered())uiTip("%s",_("切换选中线框图层的矢量图渲染状态\n开=线框以纯GPU矢量方式渲染(边线=画笔参数, 渐变填充), 转矢量时图层自动命名\"矢量图<id>\"\n关=普通线框(蒙版语义不变)"));
+                if(ImGui::IsItemHovered())uiTip("%s",_("切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)"));
                 // (#14080) 渐变填充状态无提示: 渐变双色(前景/背景色)透明度都为0=清除渐变
             }
         }
@@ -5631,10 +5642,19 @@ static void renderRightPanel(){
                     pushHistorySnapshot();
                     break;}
                 case 4:{ // 链接图标: 图层多选toggle (同Ctrl点选; 锁定层同样可多选)
-                    if(ctx.multiSelectIndices.empty())ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
-                    if(ctx.multiSelectIndices.count(ci))ctx.multiSelectIndices.erase(ci);
-                    else ctx.multiSelectIndices.insert(ci);
-                    ctx.activeLayerIdx=ci;
+                    // (#14072-7风主令) 长按(≥0.45s且未滚动)=Shift式连续选中(区间)
+                    double held=ImGui::GetTime()-s_lst.pressT;
+                    if(held>=0.45&&!s_lst.active){
+                        int lo=std::min(ctx.activeLayerIdx,ci),hi=std::max(ctx.activeLayerIdx,ci);
+                        if(ctx.multiSelectIndices.empty())ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+                        for(int k=lo;k<=hi;k++)ctx.multiSelectIndices.insert(k);
+                        // 区间选择以原活动层为锚点, active不变
+                    } else {
+                        if(ctx.multiSelectIndices.empty())ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+                        if(ctx.multiSelectIndices.count(ci))ctx.multiSelectIndices.erase(ci);
+                        else ctx.multiSelectIndices.insert(ci);
+                        ctx.activeLayerIdx=ci;
+                    }
                     // (#2759) 选中变化影响隐藏线框层参与集与编辑范围 → 强制下帧刷新
                     g_viewer.needsUpdate=true;
                     break;}

@@ -2063,10 +2063,9 @@
     "云交互": "Cloud Brush",
     "图层改名": "Rename Layer",
     "输入新名称": "Enter new name",
-    "切换矢量图: 开": "Toggle vector: ON",
-    "切换矢量图: 关": "Toggle vector: OFF",
-    "切换选中线框图层的矢量图渲染状态\n开=线框以纯GPU矢量方式渲染(边线=画笔参数, 渐变填充), 转矢量时图层自动命名\"矢量图<id>\"\n关=普通线框(蒙版语义不变)": "Toggle vector rendering of the selected wireframe layers\nON = wireframes render as pure GPU vector (edge = brush params, gradient fill); layer is auto-named \"Vector<id>\" on conversion\nOFF = normal wireframe (mask semantics unchanged)",
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级": "Left-click: move control point  |  Wheel: scale  |  Right-click: rotate  |  %s: move wireframe  |  Tab: change stacking",
-    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级": "Left-click: move control point  |  Wheel: scale  |  Right-click: rotate  |  %s: move wireframe  |  Ctrl: pixel link  |  Tab: change stacking"
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级": "Left-click: move control point  |  Wheel: scale  |  Right-click: rotate  |  %s: move wireframe  |  Ctrl: pixel link  |  Tab: change stacking",
+    "切换矢量图": "Toggle Vector",
+    "切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)": "Toggle vector rendering of the selected wireframe layers\nTo vector: pure GPU vector rendering (edge strokes, gradient fill); layers auto-renamed \"Vector<id>\"; wireframes without edge data use current brush params\nBack: normal wireframe (mask semantics unchanged)"
   }
 }
