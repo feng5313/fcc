@@ -5121,16 +5121,18 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 循环统一绘制
         if (l->isMaskLayer) continue;
         if (vecScreenTex) {
-            // 屏幕空间内容: 单位quad恒等MVP直绘(内容已在屏幕坐标系)。
-            // 中途切过paint target(屏幕RT渲染), 恢复layersRT目标+脏区
-            // scissor+混合模式后再绘制
+            // 屏幕空间内容直绘(内容已在屏幕坐标系)。MVP带Y翻转(与图像路径
+            // ortho[5]=-2/fboH同朝向): 恒等MVP会垂直镜像RT内容(拖动时矢量
+            // 2倍速反向偏离)。中途切过paint target(屏幕RT渲染), 恢复layersRT
+            // 目标+脏区scissor+混合模式后再绘制
             if (!render::g_backend->beginPaintTarget(ctx.layersRTHandle)) return false;
             render::g_backend->setScissorRect(dx0, dy0, dscW, dscH);
             render::g_backend->setBlendMode(0);
-            render::Mat4 ident;
-            render::mat4Identity(ident);
+            render::Mat4 vecMvp;
+            render::mat4Identity(vecMvp);
+            vecMvp[5] = -1.f;   // Y翻转对齐图像路径的NDC朝向
             render::g_backend->renderMesh(mesh, (render::TexHandle)vecScreenTex,
-                                           ident, l->opacity, 0, 0, 0);
+                                           vecMvp, l->opacity, 0, 0, 0);
             continue;   // 矢量层无Ctrl变形浮动副本
         }
         render::TexHandle showTex = vecTex ? (render::TexHandle)vecTex

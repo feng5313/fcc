@@ -765,10 +765,13 @@ static void drawViewerVectorOverlay(render::MeshHandle mesh, ViewerState& v,
                                                     v.offsetX, v.offsetY,
                                                     fboW, fboH, v.flipHRendered());
     if (!rt) return;
-    render::Mat4 ident;
-    render::mat4Identity(ident);
+    // MVP带Y翻转(与图像路径ortho[5]=-2/fboH同朝向): 恒等MVP会垂直镜像RT
+    // 内容(拖动时矢量2倍速反向偏离图片)
+    render::Mat4 vecMvp;
+    render::mat4Identity(vecMvp);
+    vecMvp[5] = -1.f;
     render::g_backend->setBlendMode(0);
-    render::g_backend->renderMesh(mesh, (render::TexHandle)rt, ident, 1.f, 0, 0, 0);
+    render::g_backend->renderMesh(mesh, (render::TexHandle)rt, vecMvp, 1.f, 0, 0, 0);
 }
 
 // ============================================================================
