@@ -5122,10 +5122,10 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         if (l->isMaskLayer) continue;
         if (vecScreenTex) {
             // 屏幕空间内容直绘(内容已在屏幕坐标系)。MVP带Y翻转(与图像路径
-            // ortho[5]=-2/fboH同朝向): 恒等MVP会垂直镜像RT内容(拖动时矢量
-            // 2倍速反向偏离)。中途切过paint target(屏幕RT渲染), 恢复layersRT
-            // 目标+脏区scissor+混合模式后再绘制
-            if (!render::g_backend->beginPaintTarget(ctx.layersRTHandle)) return false;
+            // ortho[5]=-2/fboH同朝向)。renderVectorLayerScreenRT内部各pass的
+            // begin/end已保存/恢复layersRT(进入时的当前目标) — 此处不得再
+            // begin(单槽m_savedRTV被覆盖→pass结尾恢复错目标=全图闪烁),
+            // 仅恢复脏区scissor与混合模式后绘制
             render::g_backend->setScissorRect(dx0, dy0, dscW, dscH);
             render::g_backend->setBlendMode(0);
             render::Mat4 vecMvp;
