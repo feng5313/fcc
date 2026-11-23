@@ -3670,6 +3670,29 @@ int editorApplyCanvasResize(int nw,int nh,bool scaleOriginal,int anchorCol,int a
         auto&l=ctx2.layers[li];
         ResizedLayer&R=results[li];
         if(R.isMaskLayer){
+            // (#2841) 矢量数据跟随画布几何: 锚点/渐变控制点归一化, 边线粗细=画布像素直径
+            if(l->isCurveLayer){
+                if(scaleOriginal){
+                    // 缩放原图: 锚点归一化不动(跟随画布拉伸=与原图重采样一致),
+                    // 线宽按几何平均比例缩放(等比时精确, 非等比面积守恒)
+                    float k=std::sqrt(((float)nw/(float)oldW)*((float)nh/(float)oldH));
+                    for(auto&st:l->curveStyles)st.size*=k;
+                }else{
+                    // 锚点模式: 原图像素按九宫格平移, 锚点/渐变控制点同规则重映射
+                    int dxs2=0,dys2=0,dxd2=0,dyd2=0;
+                    if(oldW<=nw){ if(anchorCol==0)dxd2=0; else if(anchorCol==1)dxd2=(nw-oldW)/2; else dxd2=nw-oldW; }
+                    else { if(anchorCol==0)dxs2=0; else if(anchorCol==1)dxs2=(oldW-nw)/2; else dxs2=oldW-nw; }
+                    if(oldH<=nh){ if(anchorRow==0)dyd2=0; else if(anchorRow==1)dyd2=(nh-oldH)/2; else dyd2=nh-oldH; }
+                    else { if(anchorRow==0)dys2=0; else if(anchorRow==1)dys2=(oldH-nh)/2; else dys2=oldH-nh; }
+                    float mx=(float)(dxd2-dxs2),my=(float)(dyd2-dys2);
+                    auto remap=[&](float&u,float&v){
+                        u=(u*(float)oldW+mx)/(float)nw;
+                        v=(v*(float)oldH+my)/(float)nh;
+                    };
+                    for(auto&ca:l->curveAnchors)for(auto&pt:ca)remap(pt.x,pt.y);
+                    for(auto&st:l->curveStyles){remap(st.gx1,st.gy1);remap(st.gx2,st.gy2);}
+                }
+            }
             if(!R.hasContent){
                 l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();l->assignNewHistId();
                 continue;
@@ -3703,6 +3726,9 @@ int editorApplyCanvasResize(int nw,int nh,bool scaleOriginal,int anchorCol,int a
     g_viewer.needsUpdate=true;
     // 画布像素变了但GPU调色基线还是旧尺寸 — 强制下帧重建基线
     ctx2.markDirty();
+    // (#2841) 锚点/线宽已随画布几何变换: overlay重建 + eraseMask/选区从锚点权威重建
+    // (锚点=唯一权威, 与看图侧renderer同口径; 重采样/平移的旧mask弃用)
+    syncOverlayFromCurveLayers();
     pushHistorySnapshot();
     g_viewer.showToast(std::string(_("画布已应用: ")) + std::to_string(oldW) + "x" + std::to_string(oldH) + " → " + std::to_string(nw) + "x" + std::to_string(nh));
     dbgPrint("[editor#2531] 画布应用(GPU Lanczos3): %dx%d → %dx%d scale=%d anchor=(%d,%d) layers=%zu\n",
