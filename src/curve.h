@@ -878,6 +878,12 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                  float dispH, float rotationDeg, float mouseX, float mouseY,
                  float grabRadius, bool flipH = false);
 
+// (#2838) 线框控制点 hover 提示: 悬停控制点时经统一 uiTip 显示操作指引
+// (取代旧版进入控制点时的 toast 弹出)。状态驱动 — hover 状态由
+// input_handler 扫描维护, 离开控制点即消失; 超时自动隐藏由全局
+// tooltip_gate(#2621)按「弹出提示时长」门控。
+void drawCurveAnchorHoverTip();
+
 bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
                        float dispW, float dispH, float rotationDeg,
                        float grabRadius, int &outCurveIdx, int &outAnchorIdx,

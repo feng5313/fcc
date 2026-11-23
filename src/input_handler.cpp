@@ -845,8 +845,6 @@ static void wheelZoomDispatch(int delta, int mods) {
                                    g_overlay.hoverCurveIdx >= 0 &&
                                    g_overlay.hoverAnchorIdx >= 0;
   if (!g_overlay.isDraggingCurve && wheelHoverAnchorZoom) {
-    // #2632: 滚轮缩放线框时隐藏控制点悬浮提示
-    v.hideToast();
     auto &curves = g_overlay.currentCurves();
     int ci = g_overlay.hoverCurveIdx;
     float factor = curveBaseFactor;
@@ -3656,8 +3654,6 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           s_rmbRotMoved = false;
           // (#14072-8) 接管即取消滞留的overlay绘制(防旋转期间被4132采样成新线框)
           if (g_overlay.isDrawing) g_overlay.isDrawing = false;
-          // #2632: 右键接管旋转(或纯单击弹控制点菜单)即隐藏控制点悬浮提示
-          g_viewer.hideToast();
           // 供主链释放分支判定(纯单击弹控制点菜单)
           s_rmbOnControlPoint = true;
           s_rmbControlPointCurveIdx = ci_rot;
@@ -4491,8 +4487,6 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         // (#2759/#13506) 取消"仅选中图层的曲线可直接拖拽"门控:
         // 只要鼠标命中控制点即可直接拖拽编辑对应线框图层(未选中的线框层
         // 同样可编辑); 编辑器模式Ctrl+拖拽=线框范围内像素变形(#2735)。
-        // #2632: 开始拖拽控制点/移动线框即隐藏控制点悬浮提示
-        g_viewer.hideToast();
         // (#2830) 绑定线框模式: 画笔工具左键点击锚点=切换该线框边线与画笔的
         // 绑定; 此模式下左键不得拖动锚点(防误拖动), 也不做任何绘制
         // (#14072-2) 消费标志: 锚点按下的整个按住期间编辑工具不起笔迹
@@ -4698,28 +4692,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           g_overlay.hoverAnchorIdx != prevAi)
         v.needsUpdate = true;
 
-      // 控制点悬浮提示 (#2620/#2626): 每次进入控制点都显示, 离开再进入
-      // 重新显示(再入显示#2621), 时长跟随「弹出提示时长」全局设置。
-      // 快捷键串随当前语言本地化(如英文"Alt+LMB"), 整句以%s占位i18n,
-      // 自定义快捷键/任意语言下文案均正确
-      // #2632: 右键旋转线框期间锚点漂移可能重新"进入"控制点,
-      // 此时属实际操作进行中, 不再弹出悬浮提示
-      if (g_overlay.hoverCurveIdx >= 0 && prevCi < 0 && !s_rmbRotCurve) {
-        std::string dcSc = keybinds().shortcutForAction("drag_whole_curve");
-        if (dcSc.empty()) dcSc = std::string("Alt+") + _("左键");
-        char hint[256];
-        // (#2759/#13520) 编辑器模式下选中集同时含线框与像素图层:
-        // Ctrl拖控制点=像素联动变形, 提示尾部追加指引
-        if (editor::isEditorActive() && editor::editorCurvePixelLinkSelected())
-          snprintf(hint, sizeof(hint),
-                   _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级"),
-                   dcSc.c_str());
-        else
-          snprintf(hint, sizeof(hint),
-                   _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级"),
-                   dcSc.c_str());
-        g_viewer.showToast(_(hint));
-      }
+      // 控制点悬浮提示 (#2838): 已由事件驱动 toast 改为状态驱动 hover —
+      // 渲染层 drawCurveAnchorHoverTip 依据此处维护的 hover 状态在鼠标旁
+      // 持续绘制, 离开即隐/再入自动重显, 操作进行中(按键/拖拽/绘制)隐藏
+      // (#2632), 不再占用 toast 通道
 
       // 天际线悬停 (#2131): 控制点未命中时检测浅蓝横线 (仅非编辑器模式)
       bool prevSky = g_overlay.skyLineHover;

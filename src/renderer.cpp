@@ -3072,6 +3072,15 @@ void renderFrame() {
     // #2793 悬停星座即时信息: 星座连线+鼠标旁名称标签 (input_handler
     // setAstroHover 状态 → 前景层绘制; 星点σ×2 在 ps_sky GPU 侧)
     dx11sky::drawAstroOverlay();
+    // (#2838) 线框控制点 hover 提示 — 统一 uiTip(超时按「弹出提示时长」
+    // 由 tooltip_gate #2621 自动隐藏); 图片隐藏/桌面壁纸模式不显示。
+    // ##fcc 零内边距作用域内, tooltip 需恢复真实窗口内边距(同 infoBar
+    // tooltip 先例, 防 CJK 字形贴边/底部裁剪)
+    if (!v.imageHidden && !desktopWallpaperIsActive()) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, realWinPadding);
+        drawCurveAnchorHoverTip();
+        ImGui::PopStyleVar();
+    }
     // #10645 退出确认弹窗(下载任务进行中拦截用户退出) — 无条件绘制
     // (桌面壁纸/图片隐藏模式也要能交互)
     drawExitConfirmPopup();

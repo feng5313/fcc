@@ -8,6 +8,9 @@
 #include "image_list.h" // ImageList::isMusicFile (音乐模式判定, 独立于_viewer.isMusic时序)
 #include "image_meta.h"
 #include "input_handler.h"
+#include "i18n.h"           // (#2838) _(): 控制点hover提示文案i18n
+#include "keybind_system.h" // (#2838) keybinds().shortcutForAction: 提示内快捷键串
+#include "ui_tooltip.h"     // (#2838) uiTip: 统一hover提示(换行+超时门控)
 #include "log.h"
 #include "viewer.h"
 #include "weather_system.h" // imageWeather per-image 桥 (天气/天空/海洋参数)
@@ -4931,6 +4934,39 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
     }
   }
   return found;
+}
+
+// (#2838) 线框控制点 hover 提示 — 取代旧版进入控制点时的 toast 弹出
+// (#2620/#2626)。状态驱动: hover 状态由 input_handler 限120Hz扫描维护,
+// 经统一 uiTip 渲染(跟随鼠标+按「弹出提示宽度」自动换行), 离开控制点
+// 即消失; 持续悬停超时自动隐藏由全局 tooltip_gate(#2621)按「弹出提示
+// 时长」门控, 鼠标移到另一控制点(>8px)重置会话再入重显。
+// 操作进行中不显示(#2632 语义): 按住左键(拖拽点/移动线框)、按住右键
+// (旋转线框)或正在绘制线框时隐藏。
+void drawCurveAnchorHoverTip() {
+    if (!g_overlay.visible || g_overlay.isDrawing ||
+        g_overlay.isDraggingPoint || g_overlay.isDraggingCurve ||
+        g_overlay.hoverCurveIdx < 0 || g_overlay.hoverAnchorIdx < 0)
+        return;
+    ImGuiIO &io = ImGui::GetIO();
+    if (io.MouseDown[0] || io.MouseDown[1])
+        return;
+    // 快捷键串随当前语言本地化(如英文"Alt+LMB"), 整句以%s占位i18n,
+    // 自定义快捷键/任意语言下文案均正确(与原 toast 逻辑一致)
+    std::string dcSc = keybinds().shortcutForAction("drag_whole_curve");
+    if (dcSc.empty()) dcSc = std::string("Alt+") + _("左键");
+    char hint[256];
+    // (#2759/#13520) 编辑器模式下选中集同时含线框与像素图层:
+    // Ctrl拖控制点=像素联动变形, 提示尾部追加指引
+    if (editor::isEditorActive() && editor::editorCurvePixelLinkSelected())
+        snprintf(hint, sizeof(hint),
+                 _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级"),
+                 dcSc.c_str());
+    else
+        snprintf(hint, sizeof(hint),
+                 _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级"),
+                 dcSc.c_str());
+    uiTip("%s", hint);
 }
 
 // ============================================================================
