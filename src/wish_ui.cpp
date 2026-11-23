@@ -95,19 +95,32 @@ Composer g_comp;
 
 constexpr size_t kMinPublishBytes = 10;  // 发布最短字节数（过短无意义，UI 门控）
 
-// drawStar — imgui 矢量五角星（黄填充+橙边）：外顶点半径 r、内凹点 r*0.382、尖端朝上。
-void drawStar(ImDrawList* dl, ImVec2 c, float r) {
+// starPts — 五角星 10 顶点（外半径 r、内凹点 r*0.382、尖端朝上）：实心/空心星共用几何
+void starPts(ImVec2* pts, ImVec2 c, float r) {
     constexpr float kPi = 3.14159265358979323846f;  // IM_PI 在 imgui_internal.h，本文件不依赖
-    const ImU32 fill = ImGui::ColorConvertFloat4ToU32(ImVec4(1.00f, 0.80f, 0.25f, 1.0f));
-    const ImU32 edge = ImGui::ColorConvertFloat4ToU32(ImVec4(0.92f, 0.52f, 0.12f, 1.0f));
-    ImVec2 pts[10];
     const float ri = r * 0.382f;
     for (int i = 0; i < 10; ++i) {
         const float a = -kPi / 2.0f + (float)i * (kPi / 5.0f);
         const float rad = (i & 1) ? ri : r;
         pts[i] = ImVec2(c.x + rad * std::cos(a), c.y + rad * std::sin(a));
     }
+}
+
+// drawStar — imgui 矢量五角星（黄填充+橙边）
+void drawStar(ImDrawList* dl, ImVec2 c, float r) {
+    const ImU32 fill = ImGui::ColorConvertFloat4ToU32(ImVec4(1.00f, 0.80f, 0.25f, 1.0f));
+    const ImU32 edge = ImGui::ColorConvertFloat4ToU32(ImVec4(0.92f, 0.52f, 0.12f, 1.0f));
+    ImVec2 pts[10];
+    starPts(pts, c, r);
     dl->AddConvexPolyFilled(pts, 10, fill);
+    dl->AddPolyline(pts, 10, edge, ImDrawFlags_Closed, dpi(1.2f));
+}
+
+// drawStarHollow — 空心愿望星（#14101 风主令：已消耗计数标记，仅橙描边不填充）
+void drawStarHollow(ImDrawList* dl, ImVec2 c, float r) {
+    const ImU32 edge = ImGui::ColorConvertFloat4ToU32(ImVec4(0.92f, 0.52f, 0.12f, 1.0f));
+    ImVec2 pts[10];
+    starPts(pts, c, r);
     dl->AddPolyline(pts, 10, edge, ImDrawFlags_Closed, dpi(1.2f));
 }
 
@@ -120,6 +133,22 @@ ImVec4 wishDimCol() {
                   a.z + (b.z - a.z) * 0.10f, a.w);
 }
 void wishTextDim(const char* s) { ImGui::TextColored(wishDimCol(), "%s", s); }
+
+// starsTipSeg — hover 提示内"词 + 愿望星图标 + 数量"段（#14101；hollow=空心星已消耗）
+void starsTipSeg(const char* label, int n, bool hollow) {
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(0, 0);
+    const float fs = ImGui::GetFontSize();
+    const float r = fs * 0.42f;
+    const ImVec2 sp = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.15f, fs));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 cc(sp.x + r, sp.y + fs * 0.5f);
+    if (hollow) drawStarHollow(dl, cc, r);
+    else drawStar(dl, cc, r);
+    ImGui::SameLine(0, 0);
+    ImGui::Text(" %d", n);
+}
 
 // starCount — 行内矢量星 + 星数：单个 Dummy 预留总宽，图标与数字均由 draw list
 // 固定偏移绘制（风主指示：星与数字之间不得换行）。有反对时 hover 提示支持/反对数（#13827）。
@@ -237,10 +266,27 @@ void renderAboutWishSection() {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (!w.busy && pay::site::wishMoreAllowed() && ImGui::IsMouseClicked(0))
                 pay::site::wishPullMoreAsync();
+            // #14101 风主令：星数或已消耗数不为 0 时 hover 提示来源构成
+            // “分享★n，付费★m，已消耗☆t”（★实心/☆空心愿望星矢量图标，仅计数标记）
+            const bool srcKnown = w.starShare >= 0 && w.starPay >= 0 && w.starSpent >= 0;
+            if (srcKnown && (w.stars > 0 || w.starSpent > 0)) {
+                ImGui::BeginTooltip();
+                starsTipSeg(_("wish.star_share"), w.starShare, false);
+                ImGui::SameLine(0, 0);
+                ImGui::TextUnformatted(_("wish.stars_sep"));
+                starsTipSeg(_("wish.star_pay"), w.starPay, false);
+                ImGui::SameLine(0, 0);
+                ImGui::TextUnformatted(_("wish.stars_sep"));
+                starsTipSeg(_("wish.star_spent"), w.starSpent, true);
+                if (w.stars < kPauseStars) {   // 不足5颗仍附获取途径提示（风主指示）
+                    ImGui::Separator();
+                    uiTip("%s", _("wish.tip_gain"));
+                }
+                ImGui::EndTooltip();
+            } else if (w.stars < kPauseStars) {
+                uiTip("%s", _("wish.tip_gain"));   // 不足5颗：提示获取途径（风主指示）
+            }
         }
-        if (w.stars < kPauseStars && ImGui::IsItemHovered() &&
-            ImGui::IsMouseHoveringRect(rectMin, rectMax))
-            uiTip("%s", _("wish.tip_gain"));   // 不足5颗：提示获取途径（风主指示）
     }
     if (!open) return;
 

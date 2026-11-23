@@ -13,7 +13,7 @@
 #include <cstdarg>
 
 // 悬浮提示（自动换行版 ImGui::SetTooltip，#2829）
-inline void uiTip(const char* fmt, ...) IM_FMTLIST(1, 2);
+inline void uiTip(const char* fmt, ...) IM_FMTLIST(1);   // #2833：IM_FMTLIST 仅接受 1 参，多传触发 C4002
 inline void uiTip(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);

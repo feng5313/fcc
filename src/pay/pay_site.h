@@ -139,6 +139,9 @@ struct WishSnapshot {
     bool ok = false;              // 至少一次同步成功
     int64_t uid = 0;
     int stars = 0;                // 未消耗愿望星数
+    int starShare = -1;           // 未消耗分享星数（#14101 来源标记，-1=尚未同步）
+    int starPay = -1;             // 未消耗付费星数（#14101 来源标记，-1=尚未同步）
+    int starSpent = -1;           // 已消耗星数含没收（#14101 来源标记，-1=尚未同步）
     std::vector<WishNode> nodes;  // 已知节点（含窗口外的最近变更行；UI 按 inWindow 渲染）
     bool more = false;            // 服务器仍有未拉取分支（显示更多）
     int rankEnd = 0;              // 已拉取到的排名位置（显示更多请求起点）
