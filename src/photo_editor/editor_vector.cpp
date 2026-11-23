@@ -140,13 +140,13 @@ static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) 
 // (strokeComputeDabsCore) — 间距/透明度/喷枪语义完全一致(矢量边线=像素
 // 笔迹渲染效果); 局部状态不污染进行中笔迹的全局间距状态
 static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorStyle& st,
-                            bool open,
+                            bool open, float scale,
                             std::vector<float>& dabX, std::vector<float>& dabY,
                             float& dabOpacity) {
     dabX.clear(); dabY.clear();
     dabOpacity = st.opacity;
     if (px.empty()) return;
-    float radius = std::max(st.size, 0.f) * 0.5f;
+    float radius = std::max(st.size, 0.f) * 0.5f * scale;   // (#2837) 笔径随RT分辨率同步放大
     if (radius <= 0.005f) return;
     // (#14072-8) 纹理形状(喷枪/粉笔)边线加密间距: dab重叠数≈16 → 颗粒保留
     // 概率并集≈1, 配合MAX混合(blendMode=3)彻底消除长段低alpha缝隙
@@ -194,12 +194,12 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
 // alpha≈0.4 vs 交叠区≈1), MAX+加密间距(见computeEdgeDabs)覆盖连续且透明度
 // 精确; 圆形/斜条仍走普通MAX绘画混合(本就无缝)。
 static bool paintEdgeDabs(render::TexHandle dstRT, int canvasW, int canvasH,
-                          const std::vector<float>& dabX, const std::vector<float>& dabY,
-                          const Layer::VectorStyle& st,
-                          float r, float g, float b, float opa) {
+                           const std::vector<float>& dabX, const std::vector<float>& dabY,
+                           const Layer::VectorStyle& st, float scale,
+                           float r, float g, float b, float opa) {
     auto* B = render::g_backend;
     if (dabX.empty()) return false;
-    float radius = std::max(st.size, 0.f) * 0.5f;
+    float radius = std::max(st.size, 0.f) * 0.5f * scale;   // (#2837) 与computeEdgeDabs同口径
     int blendMode = (st.shape == 2 || st.shape == 3) ? 3 : 0;
     if (!B->beginPaintTarget(dstRT)) return false;
     B->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(), radius, st.hardness,
@@ -211,7 +211,7 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int canvasW, int canvasH,
 
 // 曲线集→矢量RT(逐曲线: 填充覆盖→上色, 描边覆盖→上色; alpha-over累加)
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
-                            uint32_t dstRT_) {
+                            uint32_t dstRT_, float scale) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0) return false;
     render::TexHandle dstRT = (render::TexHandle)dstRT_;
@@ -286,7 +286,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         if (st.size > 0.01f && st.hardness > 0.01f && st.opacity > 0.01f) {
             static std::vector<float> dabX, dabY;
             float dabOpacity = st.opacity;
-            computeEdgeDabs(px, st, open, dabX, dabY, dabOpacity);   // (#14072-1) 统一放置
+            computeEdgeDabs(px, st, open, scale, dabX, dabY, dabOpacity);   // (#14072-1) 统一放置
             if (!dabX.empty()) {
                 // (#14072-1) 边线承载RT: Krita式dab在透明底自累积(笔迹内
                 // 透明度正确), 整体over合成进dstRT — 半透明边线/渐变与填充
@@ -325,12 +325,12 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                         float a = (st.gc1[3] + (st.gc2[3] - st.gc1[3]) * u) / 255.f;
                         // (#14072-1) 桶透明度=双色alpha插值本身(不乘st.opacity)
                         if (paintEdgeDabs(eDst, canvasW, canvasH, bX[k], bY[k],
-                                          st, r, g, b, a))
+                                          st, scale, r, g, b, a))
                             anyDrawn = true;
                     }
                 } else {
                     // (#14072-1) 普通边线: 色RGB+核心输出的有效透明度(=像素笔迹同款)
-                    if (paintEdgeDabs(eDst, canvasW, canvasH, dabX, dabY, st,
+                    if (paintEdgeDabs(eDst, canvasW, canvasH, dabX, dabY, st, scale,
                                       st.color[0] / 255.f, st.color[1] / 255.f,
                                       st.color[2] / 255.f, dabOpacity))
                         anyDrawn = true;
@@ -346,6 +346,19 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         }
     }
     return anyDrawn || data.anchors.empty();
+}
+
+// (#2837) 看图矢量清晰化: 按显示缩放比例ratio等比放大合成RT尺寸; 单边不超
+// 16384(D3D11纹理上限, 超限按上限回缩保持长宽比); ratio≤1时维持原尺寸
+void vectorRenderSizeForScale(int texW, int texH, float ratio, int& compW, int& compH) {
+    compW = texW; compH = texH;
+    if (texW <= 0 || texH <= 0 || !(ratio > 1.f)) return;
+    constexpr float kMaxSide = 16384.f;
+    float r = ratio;
+    if (texW * r > kMaxSide || texH * r > kMaxSide)
+        r = kMaxSide / (float)std::max(texW, texH);
+    compW = std::max(1, (int)std::lround(texW * r));
+    compH = std::max(1, (int)std::lround(texH * r));
 }
 
 void releaseLayerVectorTexture(Layer& l) {
