@@ -85,6 +85,10 @@ static int s_prevPartTotal=0;
 // 拖拽进行中不push(条件挡住), 拖拽释放帧/下一帧消费
 static bool s_pendingCurveHistory=false;
 
+// (#2830第九批风主令) 进入编辑模式清除dirty标记(布防帧数, 加载完成后逐帧消费)
+static int s_enterDirtyClearArmed=0;
+void editorArmEnterDirtyClear(){ s_enterDirtyClearArmed=3; }
+
 // (#2735任务4) Ctrl+线框编辑 → 纯GPU同步变换选中非锁定像素图层内容:
 // 风主钦定浮动副本架构: 会话起始=起始锚点+图层纹理GPU快照(预乘化)+
 // 独立浮动副本RT; 拖拽期间每帧只重算浮动副本(mode0, 原图层纹理零写入
@@ -781,7 +785,22 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         memcpy(st.color,ctx.gradient.c2,4);
         st.opacity=ctx.gradient.c2[3]/255.f;
     }
-    // 笔迹层像素弃(仅实时预览用), 层转为矢量非闭合曲线图层
+    // (#2830第九批) 闭合判定: 笔迹首尾相接(圆形/环形拖画)=闭合曲线 —
+    // 阈值=max(4px画布, 路径bbox对角线2.5%); 未相接=非闭合(开放弧)。
+    // 此前恒curveOpen=1 → 闭合拖画渲染永远缺闭合弧=每条线框必有一处缝隙。
+    bool strokeClosed=false;
+    if(pts.size()>=8){
+        float x0=1e9f,y0=1e9f,x1=-1e9f,y1=-1e9f;
+        for(const auto&p:pts){
+            x0=std::min(x0,(float)p.first); x1=std::max(x1,(float)p.first);
+            y0=std::min(y0,(float)p.second); y1=std::max(y1,(float)p.second);
+        }
+        float diag=std::sqrt((x1-x0)*(x1-x0)+(y1-y0)*(y1-y0));
+        float dx=(float)pts.back().first-(float)pts.front().first;
+        float dy=(float)pts.back().second-(float)pts.front().second;
+        strokeClosed=std::sqrt(dx*dx+dy*dy)<std::max(4.f,diag*0.025f);
+    }
+    // 笔迹层像素弃(仅实时预览用), 层转为矢量曲线图层(闭合判定见上)
     strokeLayer->releaseTexture();
     strokeLayer->pixels.clear();
     strokeLayer->eraseMask.clear();
@@ -792,7 +811,7 @@ void editorFinishVectorStroke(Layer* strokeLayer,
     strokeLayer->curveAnchors={anchors};
     strokeLayer->curveIsRect={false};
     strokeLayer->curveInverted={false};
-    strokeLayer->curveOpen={1};
+    strokeLayer->curveOpen={strokeClosed?0:1};
     strokeLayer->curveStyles={st};
     // 向下合并: 仅紧邻下方为矢量线框图层时合并(#14072-4: 中间隔着像素/
     // 蒙版/普通线框层=不合并, 自立保持图层遮挡关系 — 跨层合并会把笔迹
@@ -6974,6 +6993,14 @@ static void handleCanvasInteraction(){
             s_pendingCurveHistory=false;
             ctx.markDirty();      // (#14072-5风主令) 曲线/线框结构变化(画/删/剪切/粘贴/层级)标脏
             pushHistorySnapshot();
+        }
+        // (#2830第九批风主令) 进入编辑模式清除dirty标记: 布防后加载完成的
+        // 前几帧统一清(加载期对账/蒙版重建/锚点回写等置脏=初始化不算修改)
+        if(s_enterDirtyClearArmed>0&&ctx.canvasW>0&&!ctx.layers.empty()&&
+           !g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing){
+            ctx.backupDirty=false;
+            ctx.dirtyCount=0;
+            s_enterDirtyClearArmed--;
         }
     }
 

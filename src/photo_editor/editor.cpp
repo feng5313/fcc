@@ -1968,6 +1968,7 @@ bool enterEditor(const std::string& sourcePath) {
     ctx.baseFullPending = false;   // (#2678风主令·进入即时) 新图重置底图全量补齐状态
     // 设置曲线override: 编辑器使用独立的曲线集, 与物体区域曲线分离
     editorEnterCurveMode();
+    editorArmEnterDirtyClear();   // (#2830第九批风主令) 进入编辑模式清除dirty标记
     dbgPrint("[editor] enterEditor(deferred): %s\n", sourcePath.c_str());
     return true;
 }
@@ -2987,15 +2988,7 @@ void exitEditor() {
             }
             showImage(targetIdx);
         }
-        // (#14072-6风主令) 保存退出后按看图GPU渲染刷新系统缩略图: 此时
-        // isEditorActive()=false且正在看该图 → GPU采集当前帧写.fcc_cache,
-        // 含矢量图渲染与全部场景效果(#14098); 编辑期保存链已走删缓存重建,
-        // 此处覆盖为GPU终态, 保证缩略图与退出后显示一致。
-        if (wasSaved) capture::requestThumbnailUpdate(ctx.sourceImagePath);
-        // 直接同步软体纹理跟踪, 不依赖物理step运行
-        // 编辑器退出后第一帧物理可能因accumulator不足而跳过(s_physicsAccumulator≈0),
-        // 导致checkSoftBodyRebuild不执行, s_lastTextureId不同步,
-        // isFullClothDisplayReady()返回false → 黑屏闪烁
+
         syncLastTextureId();
         // 恢复退出瞬间的显示参数 (保持图片位置/缩放不变)
         // 仅当已保存(原图文件=编辑结果, 比例=退出时画布)时恢复编辑视图;
@@ -4207,14 +4200,10 @@ bool editorSave(bool saveAs) {
 
 // 保存到指定路径(不弹对话框) — 通用格式统一走快照执行器
 // (同步语义, 供自测/外部直接调用; UI路径全部走editorSaveToPathAsync异步)
-// (#14072-6风主令) 保存成功后刷新系统缩略图(单一入口, 全格式统一):
-// requestThumbnailUpdate按当前渲染帧GPU采集写 .fcc_cache sidecar; 编辑器模式
-// 等"非正在看这张图"场景该API回退为删缓存+预览线程按已存文件重建 — 矢量图层
-// 保存像素已烘焙矢量渲染, 重建结果同样含矢量效果(#14098)。
-static void editorThumbRefreshAfterSave(const std::string& path) {
-    if (!path.empty()) capture::requestThumbnailUpdate(path);
-}
-
+// (#2830第九批) 缩略图刷新正道=各落盘函数(writeZipFile@208/editorWriteBytes
+// @3721等#13677)内editorRefreshThumbnail按已存文件重建; 不用requestThumbnail
+// Update — 它在编辑器激活时直接return(#2797风主令), 退出瞬间GPU采集还会截到
+// 过渡黑帧覆盖好缩略图。
 bool editorSaveToPath(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0 || path.empty()) return false;
@@ -4227,12 +4216,12 @@ bool editorSaveToPath(const std::string& path) {
     // FCC/ORA: 专用多层快照保存器(同步实现, 内部自快照后编码)
     if (ext == "fcc") {
         bool ok = editorSaveFcp(path);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; editorThumbRefreshAfterSave(path); }
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
     if (ext == "ora") {
         bool ok = editorSaveOpenRaster(path);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; editorThumbRefreshAfterSave(path); }
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
     if (ext != "avif" && ext != "webp" && ext != "webm" && ext != "ani" &&
@@ -4241,13 +4230,13 @@ bool editorSaveToPath(const std::string& path) {
         // 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
         std::string p2 = path + ".fcc";
         bool ok = editorSaveFcp(p2);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; editorThumbRefreshAfterSave(p2); }
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
     // 通用格式: 主线程快照 + 同步执行(单一执行代码路径, 与异步共享)
     EditorSavePlan plan = buildEditorSavePlan(path, ext);
     bool ok = editorSaveExecPlan(std::move(plan));
-    if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; editorThumbRefreshAfterSave(path); }
+    if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return ok;
 }
 
@@ -4295,7 +4284,7 @@ void editorSaveToPathAsync(const std::string& path) {
     if (ext != "ora" && ext != "fcc") {
         // 主线程构建快照(compositeLayers含GPU回读, 须主线程)
         EditorSavePlan plan = buildEditorSavePlan(path, ext);
-        g_asyncSave.thread = std::thread([plan=std::move(plan), savePath=path]() mutable {
+        g_asyncSave.thread = std::thread([plan=std::move(plan)]() mutable {
             // COM/MTA: WebM硬编(MF AV1 MFT)与音频解码(MF)在工作线程需要COM;
             // 已初始化(RPC_E_CHANGED_MODE)时跳过配对Uninitialize
 #ifdef _WIN32
@@ -4310,7 +4299,6 @@ void editorSaveToPathAsync(const std::string& path) {
             if (ok) {
                 g_ctx.backupDirty = false;
                 g_ctx.compositeDirty = true;   // done前置位: 主线程done检测时不再复位
-                editorThumbRefreshAfterSave(savePath);   // (#14072-6) 保存成功刷新系统缩略图
             }
             g_asyncSave.success.store(ok);
             if (ok) g_asyncSave.successCount.fetch_add(1);
@@ -4366,7 +4354,6 @@ void editorSaveToPathAsync(const std::string& path) {
                 g_ctx.backupDirty = false;
                 g_ctx.compositeDirty = true;
                 g_ctx.metadataDirty = false; // 元数据已随文件持久化
-                editorThumbRefreshAfterSave(threadPath);   // (#14072-6) .fcc保存成功刷新系统缩略图(#14098含矢量渲染)
             }
             g_asyncSave.success.store(ok);
             if (ok) g_asyncSave.successCount.fetch_add(1);
@@ -4532,8 +4519,7 @@ void editorSaveToPathAsync(const std::string& path) {
 
         // ZIP写入
         bool ok = writeZipFile(threadPath, entries);
-        if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true;
-                  editorThumbRefreshAfterSave(threadPath); }   // (#14072-6) .ora保存成功刷新系统缩略图 // done前置位
+        if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true; } // done前置位
         g_asyncSave.success.store(ok);
         if (ok) g_asyncSave.successCount.fetch_add(1);
         g_asyncSave.progress.store(1.f);

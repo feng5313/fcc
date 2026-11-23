@@ -172,6 +172,11 @@ void strokeComputeDabsCore(float lx, float ly, float cx, float cy, float radius,
 // 建层时读取: 右键线框=背景色): true=右键
 extern bool editorCurveDrawnWithRmb;
 
+// (#2830第九批风主令) 进入编辑模式清除dirty标记: 布防一次性清除,
+// 加载完成后的前几帧统一清backupDirty/dirtyCount(加载期任何置脏
+// —对账/蒙版重建/锚点回写等— 均视为初始化, 不算未保存修改)
+void editorArmEnterDirtyClear();
+
 // (#14072-2) input_handler锚点命中消费本次LMB按下(绑定切换/锚点拖拽)时
 // 置位(单帧, input_handler先于editor_ui帧执行); editor_ui读后即清并
 // latch到释放 — 锚点按下的整个按住期间编辑工具不起笔迹
