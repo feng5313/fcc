@@ -1088,8 +1088,26 @@ struct FcpCacheEntry {
 std::mutex s_fcpCacheMu;
 std::unordered_map<std::string, FcpCacheEntry> s_fcpCache;
 uint64_t s_fcpCacheSeq = 0;
+uint64_t s_fcpCacheGen = 0;   // (#2834) 登记代数
 size_t s_fcpCacheBytes = 0;
 constexpr size_t kFcpCacheCapBytes = 96ull * 1024 * 1024;
+
+// (#2834) 内容哈希: 8字节字全量FNV(131MB层≈16M次≈20ms, 解码本为秒级)。
+// 抽样会漏检局部笔画改动, 故不抽样。
+static uint64_t sigHash(const void* p, size_t n) {
+    uint64_t h = 1469598205ull;
+    const uint8_t* b = (const uint8_t*)p;
+    if (!b || n == 0) return h ^ 0x9e3779b97f4a7c15ull;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t v;
+        std::memcpy(&v, b + i, 8);
+        h ^= v; h *= 109951162777ull;
+    }
+    for (; i < n; i++) { h ^= b[i]; h *= 109951162777ull; }
+    h ^= (uint64_t)n; h *= 109951162777ull;
+    return h;
+}
 
 // 参数数值签名(FcpAdjustVals仅float字段) — 变化即重算GPU合成
 static uint64_t adjFingerprint(const FcpAdjustVals& a) {
@@ -1111,10 +1129,28 @@ void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
     set->canvasW = canvasW;
     set->canvasH = canvasH;
     uint64_t fp = 0;
+    uint64_t sig = 0;   // (#2834) 内容签名(像素/蒙版/曲线/样式/几何)
     size_t bytes = 0;
+    sig ^= (uint64_t)canvasW * 104729ull ^ (uint64_t)canvasH * 65521ull;
+    sig *= 109951162777ull;
     for (const auto& r : layers) {
         bytes += r.rgba.size();
         bytes += r.eraseMask.size();   // (#2749) 线框/蒙版层蒙版数据
+        // (#2834) 逐层内容签名: 像素+蒙版+锚点串+样式串+属性, 编辑后必变
+        sig ^= sigHash(r.rgba.data(), r.rgba.size());
+        sig ^= sigHash(r.eraseMask.data(), r.eraseMask.size());
+        sig ^= sigHash(r.curves.data(), r.curves.size());
+        sig ^= sigHash(r.vstyles.data(), r.vstyles.size());
+        sig ^= sigHash(r.fccType.data(), r.fccType.size());
+        sig ^= (uint64_t)r.w * 131071ull ^ (uint64_t)r.h * 7919ull
+             ^ (uint64_t)r.offX * 8209ull ^ (uint64_t)r.offY * 3301ull
+             ^ (uint64_t)r.layerId * 104729ull
+             ^ (uint64_t)(r.opacity * 255.f) * 65521ull
+             ^ (r.visible ? 0x9e3779b97f4a7c15ull : 0)
+             ^ (r.inverted ? 0xc2b2ae3d27d4eb4full : 0)
+             ^ (r.vectorMode ? 0x16091dedb1ec8e6dull : 0)
+             ^ (r.isAnimationFrame ? 0x25403b77f055c619ull : 0);
+        sig *= 109951162777ull;
         if (r.adj.any()) {
             uint64_t linkFp = 0;
             for (uint32_t id : r.maskLinks) {
@@ -1138,8 +1174,10 @@ void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
         }
     }
     set->fp = fp;
+    set->sig = sig;
     set->layers = std::move(layers);
     std::lock_guard<std::mutex> lk(s_fcpCacheMu);
+    set->gen = ++s_fcpCacheGen;   // (#2834) 登记代数(退出编辑器交接确认已用新数据)
     auto it = s_fcpCache.find(path);
     if (it != s_fcpCache.end()) s_fcpCacheBytes -= it->second.bytes;
     FcpCacheEntry e;
@@ -1309,6 +1347,11 @@ void invalidateFcpLayerCache(const std::string& path) {
     if (it == s_fcpCache.end()) return;
     s_fcpCacheBytes -= it->second.bytes;
     s_fcpCache.erase(it);
+}
+
+uint64_t fcpCacheGeneration() {
+    std::lock_guard<std::mutex> lk(s_fcpCacheMu);
+    return s_fcpCacheGen;
 }
 
 bool getCachedFcpLayers(const std::string& path, std::shared_ptr<const FcpLayerSet>& out) {

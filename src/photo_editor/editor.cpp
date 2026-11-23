@@ -2929,11 +2929,55 @@ static void waitForAsyncSave();
 // 前向声明: 预览模式资源清理(定义在renderEditorLayers前)
 static void cleanupPreviewResources();
 
+// (#2834风主令) 退出编辑→看图无缝交接状态: 编辑器场景FB(棋盘+阴影+图层最终合成)
+// 移交给 renderer, 每帧 1:1 覆盖上屏, 直到看图侧用编辑后数据重渲完成或超时。
+static uint32_t s_exitHandoverTex = 0;
+static int s_exitHandoverW = 0, s_exitHandoverH = 0;
+static uint64_t s_exitHandoverGen = 0;   // .fcc图层缓存须≥此代数(退出后重新解码)
+static int s_exitHandoverFrames = 0;
+
+static void releaseExitHandover() {
+    if (s_exitHandoverTex && render::g_backend)
+        render::g_backend->destroyTexture((render::TexHandle)s_exitHandoverTex);
+    s_exitHandoverTex = 0; s_exitHandoverW = 0; s_exitHandoverH = 0;
+    s_exitHandoverGen = 0; s_exitHandoverFrames = 0;
+    releaseEditorMesh();   // (#2834) 覆盖绘制要用, 交接结束才释放编辑器网格
+}
+
+uint64_t exitHandoverFcpGen() { return s_exitHandoverTex ? s_exitHandoverGen : 0; }
+
+void drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh) {
+    if (!s_exitHandoverTex || !render::g_backend) return;
+    // backbuffer尺寸变化 / 图片隐藏模式 / 网格失效 / 超时 → 放弃交接
+    if (fboW != s_exitHandoverW || fboH != s_exitHandoverH || g_viewer.imageHidden ||
+        g_editorMesh == render::INVALID_MESH || ++s_exitHandoverFrames > 6) {
+        releaseExitHandover();
+        return;
+    }
+    render::Mat4 mvp;
+    buildImageMVP_FBO(mvp, (float)fboW, (float)fboH, 1.0f, 0.0f, 0.0f, 0.0f,
+                      (float)fboW, (float)fboH, 0.0f);
+    render::g_backend->setDeformBuffer(nullptr, 0);   // quad不受布料变形影响
+    render::g_backend->setBlendMode(0);
+    render::g_backend->setScissorRect(0, 0, 0, 0);
+    render::g_backend->setNearestFilter(true);        // 1:1 点对点blit
+    render::g_backend->renderMesh(g_editorMesh, (render::TexHandle)s_exitHandoverTex,
+                                  mvp, 1.0f, 0, 0, 0);
+    render::g_backend->setNearestFilter(false);
+    if (viewFresh) releaseExitHandover();
+}
+
 void exitEditor() {
     auto& ctx = g_ctx;
     waitForAsyncSave(); // 等待异步保存完成
     // (#2678) 在飞笔画异步回读必须先落地(pending持Layer*, 下方layers.clear()悬垂)
     editorFlushPendingStrokeReadbacks();
+    // (#2834) 交接FB必须是最终编辑结果: 笔画回读落地后强制一次场景全量重画,
+    // 否则覆盖上屏的是最后一次渲染帧(可能缺最新笔画/线框改动)
+    if (ctx.compositeTexHandle && ctx.canvasW > 0 && ctx.canvasH > 0) {
+        ctx.markSceneDirtyFull();
+        renderEditorLayers(0, 0, ctx.compositeTexW, ctx.compositeTexH);
+    }
     s_editorDecode.reset();  // (#2678F) 在飞解码丢弃(退出后不再落地; worker持副本自灭)
     setPreloadPaused(false); // (#2678F) 丢弃后worker的post判等失败不再恢复, 退出时无条件恢复
     // (#2678风主令·进入即时) 丢弃在飞的全量补齐：底图纹理为图层自有，
@@ -2953,7 +2997,24 @@ void exitEditor() {
     ctx.clearLayersForDocument();   // (#2745) 退出编辑: 多选状态随图层一起复位
     if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
     s_compositeTex = 0;
-    if (ctx.compositeTexHandle && render::g_backend) render::g_backend->destroyTexture(ctx.compositeTexHandle);
+    // (#2834风主令) 场景FB不销毁: 移交给 renderer 逐帧覆盖看图画面(无缝切换),
+    // 直到看图侧用编辑后的数据完成重新渲染。editorMesh 随交接释放。
+    releaseExitHandover();   // 清掉上一次未用完的交接
+    if (ctx.compositeTexHandle && render::g_backend) {
+        s_exitHandoverTex = ctx.compositeTexHandle;
+        s_exitHandoverW = ctx.compositeTexW;
+        s_exitHandoverH = ctx.compositeTexH;
+        // .fcc 来源: 记录当前图层缓存登记代数, 看图侧须拿到退出后重新解码的条目
+        std::string extLower = ctx.sourceImagePath;
+        auto dot = extLower.find_last_of('.');
+        if (dot != std::string::npos) {
+            extLower = extLower.substr(dot + 1);
+            std::transform(extLower.begin(), extLower.end(), extLower.begin(), ::tolower);
+        }
+        s_exitHandoverGen = (extLower == "fcc") ? fcp::fcpCacheGeneration() : 0;
+    } else {
+        releaseEditorMesh();
+    }
     ctx.compositeTexHandle = 0; ctx.compositeTexW = 0; ctx.compositeTexH = 0;
     // (#2678保留模式) 图层暂存/GPU画布合成纹理一并释放; 场景状态复位
     if (ctx.layersRTHandle && render::g_backend) render::g_backend->destroyTexture(ctx.layersRTHandle);
@@ -2961,7 +3022,7 @@ void exitEditor() {
     if (ctx.gpuCompositeTex && render::g_backend) render::g_backend->destroyTexture(ctx.gpuCompositeTex);
     ctx.gpuCompositeTex = 0; ctx.gpuCompositeW = 0; ctx.gpuCompositeH = 0;
     ctx.sceneValid = false; ctx.sceneDirtyValid = false;
-    releaseEditorMesh(); // 释放编辑器专用网格
+    // (#2834) editorMesh 不在此释放: 交接FB覆盖绘制仍需它, 由 releaseExitHandover 释放
     ctx.active = false;
     ctx.backupDirty = false;
     // 清除曲线override, 恢复正常模式

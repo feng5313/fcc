@@ -279,8 +279,18 @@ void parseFccCurvesAttr(const std::string& curvesStr,
 struct FcpLayerSet {
     int canvasW = 0, canvasH = 0;
     uint64_t fp = 0;                        // 参数指纹(0=全默认, 无需GPU起效)
+    // (#2834) 图层内容签名: 像素/蒙版/锚点串/样式串/几何属性全量哈希。
+    // fp 只含调色参数与mask几何尺寸 — 编辑保存后像素与矢量曲线改变而参数不变时
+    // fp 不变, 看图侧会沿用编辑前的GPU合成纹理(画面不更新)。重合成判定必须看 sig。
+    uint64_t sig = 0;
+    // (#2834) 登记代数(cacheFcpLayersRaw写入序号): 退出编辑器交接据此确认
+    // 缓存已是"编辑后重新解码"的数据
+    uint64_t gen = 0;
     std::vector<FcpLayerRaw> layers;        // bottom-up 序(同FcpDocument)
 };
+
+// (#2834) 当前图层缓存登记代数(每次 cacheFcpLayersRaw 写入递增)
+uint64_t fcpCacheGeneration();
 
 // 登记解码结果 (解码线程调用; 图层像素移入缓存, doc此后像素字段不再可用)
 void cacheFcpLayers(const std::string& path, FcpDocument& doc);

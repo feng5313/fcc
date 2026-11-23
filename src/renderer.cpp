@@ -1007,7 +1007,10 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
 // ============================================================================
 // 3D 图像渲染
 // ============================================================================
-void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
+// (#2834风主令) 退出编辑→看图无缝切换: 本帧看图侧是否已用编辑后的数据完成
+// 重新渲染(显示纹理存活 + fcp图层合成/调色纹理与本帧内容一致 + 图层缓存为
+// 退出后重新解码登记的代数) — 未就绪期间由编辑器场景FB 1:1覆盖上屏。
+static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* outFresh) {
     auto& v = g_viewer;
     if (!render::g_backend || g_mesh == render::INVALID_MESH) return;
     // (#2678) 异步操作推进(备份回读/PNG收尾/笔画回读) — 每渲染帧必经,
@@ -1065,6 +1068,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
     if (editorGPUDrawn) return; // GPU已渲染完毕, 不再执行后续renderMesh
 
+    // (#2834风主令) 退出编辑→看图无缝交接判据: 本帧是否已用**编辑后的数据**
+    // 完成看图侧重新渲染(fcp合成/调色纹理均为新内容, 显示纹理存活)。
+    // 未就绪期间 editor::drawExitHandoverFB 用编辑器场景FB 1:1覆盖上屏。
+    bool fcpOk = true, adjOk = true, genOk = true;
+    bool texOk = textureCacheAlive((unsigned int)v.textureId);
+
     // 看图模式GPU调色: 对当前图片纹理应用调光调色/滤镜
     // 创建/复用调色纹理, 从原始纹理GPU调色后用于渲染 (不修改缓存纹理)
     render::TexHandle renderTex = tex;
@@ -1119,25 +1128,46 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         static int s_fcpCompW = 0, s_fcpCompH = 0;
         static std::string s_fcpCompPath;
         static uint64_t s_fcpCompFp = 0;
+        static uint64_t s_fcpCompSig = 0;   // (#2834) 内容签名(编辑后像素/曲线变化检出的唯一依据)
         std::shared_ptr<const fcp::FcpLayerSet> fls;
-        if (fcp::getCachedFcpLayers(imgPath, fls) && fls->fp != 0 && texW > 0 && texH > 0) {
+        bool fcpCached = fcp::getCachedFcpLayers(imgPath, fls);
+        // (#2834风主令) 退出编辑回到看图: 必须用编辑后的数据重新渲染 —
+        // 缓存的合成纹理是编辑前的画面, 参数指纹可能完全相同, 无条件丢弃重建
+        if (editorJustClosed && s_fcpCompTex != render::INVALID_TEX) {
+            render::g_backend->destroyTexture(s_fcpCompTex);
+            s_fcpCompTex = render::INVALID_TEX;
+            s_fcpCompW = 0; s_fcpCompH = 0;
+            s_fcpCompPath.clear(); s_fcpCompFp = 0; s_fcpCompSig = 0;
+        }
+        if (fcpCached && fls->fp != 0 && texW > 0 && texH > 0) {
             if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
-                s_fcpCompH != texH || s_fcpCompPath != imgPath || s_fcpCompFp != fls->fp) {
+                s_fcpCompH != texH || s_fcpCompPath != imgPath ||
+                s_fcpCompFp != fls->fp || s_fcpCompSig != fls->sig) {
                 if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
                     s_fcpCompW = texW; s_fcpCompH = texH;
-                    s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp;
-                    dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu\n",
-                             texW, texH, fls->layers.size(), (unsigned long long)fls->fp);
+                    s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp; s_fcpCompSig = fls->sig;
+                    dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu sig=%llu\n",
+                             texW, texH, fls->layers.size(), (unsigned long long)fls->fp,
+                             (unsigned long long)fls->sig);
                 }
             }
             if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
-                s_fcpCompFp == fls->fp) renderTex = s_fcpCompTex;
+                s_fcpCompFp == fls->fp && s_fcpCompSig == fls->sig) renderTex = s_fcpCompTex;
         } else if (s_fcpCompTex != render::INVALID_TEX) {
             // 非.fcc/无未应用参数/切换或删除图片 → 残留合成纹理必须清除(否则效果串到下一图)
             render::g_backend->destroyTexture(s_fcpCompTex);
             s_fcpCompTex = render::INVALID_TEX;
             s_fcpCompW = 0; s_fcpCompH = 0; s_fcpCompFp = 0; s_fcpCompPath.clear();
+            s_fcpCompSig = 0;
         }
+
+        // (#2834) 交接就绪判定: 图层合成纹理须与本帧内容签名一致; .fcc 的图层缓存
+        // 须为退出编辑器后重新解码登记的代数(旧条目=编辑前数据, 不能算就绪)
+        if (fcpCached && fls->fp != 0)
+            fcpOk = (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
+                     s_fcpCompSig == fls->sig);
+        uint64_t reqGen = editor::exitHandoverFcpGen();
+        genOk = reqGen == 0 || (fcpCached && fls->gen >= reqGen);
 
         // 槽命中时用槽内新鲜数据(拖动中60fps实时), 否则用磁盘缓存
         const editor::EditorAdjustData& adjData = liveHit ? liveAdj : s_adjCachedData;
@@ -1147,6 +1177,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             static int s_viewerAdjW = 0, s_viewerAdjH = 0;
             static std::string s_viewerAdjPath;
             static editor::EditorAdjustData s_viewerAdjPrev;
+            bool adjRecomputed = false;   // (#2834) 本帧是否重建了调色纹理内容
             if (texW > 0 && texH > 0) {
                 bool needRecreate = (s_viewerAdjTex == render::INVALID_TEX) ||
                     s_viewerAdjW != texW || s_viewerAdjH != texH ||
@@ -1156,7 +1187,11 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                 {
                     auto& a = adjData;
                     auto& p = s_viewerAdjPrev;
-                    paramsChanged = a.hdr_exposure!=p.hdr_exposure || a.hdr_highlight!=p.hdr_highlight || a.hdr_shadow!=p.hdr_shadow ||
+                    // (#2834) editorJustClosed 必须参与判定 — 旧版此赋值被块内
+                    // 比较结果整体覆盖, "强制重渲"成了死代码, 编辑后的像素进不了
+                    // 调色纹理(源纹理变了而参数未变 → 沿用编辑前的画面)
+                    paramsChanged = editorJustClosed ||
+                        a.hdr_exposure!=p.hdr_exposure || a.hdr_highlight!=p.hdr_highlight || a.hdr_shadow!=p.hdr_shadow ||
                         a.bc_brightness!=p.bc_brightness || a.bc_contrast!=p.bc_contrast ||
                         a.hsl_hue!=p.hsl_hue || a.hsl_saturation!=p.hsl_saturation || a.hsl_lightness!=p.hsl_lightness ||
                         a.levels_black!=p.levels_black || a.levels_white!=p.levels_white || a.levels_gamma!=p.levels_gamma ||
@@ -1234,12 +1269,21 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                         render::g_backend->applyBeautyAdjust(beautySrc, s_viewerAdjTex, texW, texH, bp);
                     }
                     s_viewerAdjPrev = adjData;
+                    adjRecomputed = true;   // (#2834) 本帧调色纹理内容来自最新源像素
                 }
                 if (s_viewerAdjTex != render::INVALID_TEX)
                     renderTex = s_viewerAdjTex;
+                adjOk = adjRecomputed || !editorJustClosed;  // (#2834) 重建过=一致; 非退出帧沿用缓存一致
+            } else {
+                adjOk = false;
             }
+        } else {
+            adjOk = true;   // (#2834) 无看图侧调色: 源纹理即显示内容
         }
     }
+
+    // (#2834) 交接就绪结论(几何/网格绘制不影响数据一致性, 此处即可判定)
+    if (outFresh) *outFresh = texOk && fcpOk && adjOk && genOk;
 
     // 自适应画质降级第1档=阴影关闭(运行时旁路, 不改用户配置)
     // imageShadowEnabled()=本图"设置"覆盖优先的阴影开关
@@ -1385,6 +1429,14 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                           shadowPadX, shadowPadY,
                           (imageShadowEnabled() && !aqShadowOff)
                               ? g_config.shadowOpacity : 0.0f);
+}
+
+void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
+    bool viewFresh = false;
+    renderImageViewFrame(winX, winY, fboW, fboH, &viewFresh);
+    // (#2834风主令) 退出编辑→看图无缝切换: 先用编辑模式的场景FB 1:1覆盖看图画面
+    // (遮住尚未用编辑后数据重渲的旧内容), 看图侧重渲完成即释放交接。
+    editor::drawExitHandoverFB(winX, winY, fboW, fboH, viewFresh);
 }
 
 // ============================================================================

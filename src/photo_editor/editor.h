@@ -639,6 +639,16 @@ bool editorBaseFullyReady();
 void waitForEditorFullBase();
 void exitEditor();
 bool isEditorActive();
+
+// (#2834风主令) 退出编辑→看图无缝切换交接: exitEditor 把编辑器场景FB(棋盘+阴影+
+// 图层最终合成纹理)移交持有, renderer 每帧 1:1 覆盖上屏遮住尚未重渲的看图画面,
+// 直到看图侧用编辑后数据完成重新渲染(viewFresh=true)或超时释放。
+/// 交接要求不早于此登记代数的 .fcc 图层缓存(退出后重新解码才算新数据);
+/// 0 = 无交接 / 非.fcc来源(不做代数校验) — renderer 就绪判定用
+uint64_t exitHandoverFcpGen();
+/// 在看图渲染之后调用: 有交接则把编辑FB按backbuffer尺寸1:1 alpha覆盖上屏;
+/// viewFresh=true(看图已用编辑后数据重渲完成)或超时后释放交接纹理
+void drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh);
 bool editorConsumesInput();
 void updateEditor();
 bool editorFrameBuilt();
