@@ -311,21 +311,23 @@ bool isScreenshotPending() { return s_pendingShot.load(); }
 // 看不到 → 持久化后按当前帧采集写磁盘缓存。请求可来自工作线程(编辑器保存钩子)，
 // 路径由互斥保护；消费在主循环 tickRecording(Present 前完整帧时点)。
 static std::atomic<bool> s_pendingThumb{false};
+static std::atomic<bool> s_thumbForce{false};  // (#2830) 保存钩子强制采集(绕过#2797静默)
 static std::atomic<double> s_thumbLastUpdate{-1e9};  // 上次实际采集时刻(节流基准, #2797)
 static std::mutex s_thumbMtx;
 static std::string s_thumbPath;                 // 目标图片(UTF-8)
 
-void requestThumbnailUpdate(const std::string& pathUtf8) {
+void requestThumbnailUpdate(const std::string& pathUtf8, bool force) {
     if (pathUtf8.empty()) return;
     // (#2797 风主令) 编辑模式的过程编辑不更新缩略图 — 编辑器激活期间各类
-    // 持久化(粒子/天气/物理/参数面板防抖落盘)一律静默; 保存成功由
-    // editorRefreshThumbnail(.fcc/.ora/写回源/导出路径)独立触发, 未保存
-    // 退出=丢弃不更新。
-    if (editor::isEditorActive()) return;
+    // 持久化(粒子/天气/物理/参数面板防抖落盘)一律静默; force=保存成功钩子
+    // (editorRefreshThumbnail)显式触发, 绕过守卫从FB直写(#2830: 矢量线框/
+    // 粒子/特效只在渲染帧里, CPU重解码重建看不到)。
+    if (!force && editor::isEditorActive()) return;
     {
         std::lock_guard<std::mutex> lk(s_thumbMtx);
         s_thumbPath = pathUtf8;
     }
+    s_thumbForce.store(force);
     s_pendingThumb.store(true);
     g_viewer.needsUpdate = true;   // 渲染节流休眠时唤醒下一帧消费
 }
@@ -528,8 +530,13 @@ static void issueThumbnailCapture() {  // 主线程, Present 前完整帧时点
     std::string cur = v.currentSource, want = path;
     for (char& c : cur) if (c == '\\') c = '/';
     for (char& c : want) if (c == '\\') c = '/';
+    // (#2830) forced=保存成功钩子: 编辑器激活时画布显示的就是刚保存的文档,
+    // FB即所见 → 允许采集(绕过#2797"非看图状态不采集"); 非forced保持原语义
+    const bool forced = s_thumbForce.exchange(false);
     const bool viewingThis =
-        !v.isVideo && v.dimsLoaded && cur == want && !editor::isEditorActive();
+        !v.isVideo && v.dimsLoaded &&
+        (forced ? (editor::isEditorActive() || cur == want)
+                : (cur == want && !editor::isEditorActive()));
     if (!viewingThis) {
         thumbFallback(path);
         return;

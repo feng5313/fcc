@@ -213,10 +213,12 @@ static bool writeZipFile(const std::string& path, const std::vector<ZipEntry>& e
 namespace fs = std::filesystem;
 
 // ============================================================================
-// (#13677) 缩略图刷新 — 保存/持久化后资源管理器与应用内预览条反映最新画面
-// 磁盘缓存 .fcc_cache/<完整文件名>.jpg 重建（含未烘焙特效：.fcc/.ora 图层调色
-// + sidecar 整图调色），缓存 mtime > 源 mtime → Shell 扩展读取侧命中（不派生进程）；
-// 预览条缓存失效并以高优先级重排，立即重取新图。
+// (#2830风主令) 保存成功后缩略图刷新 = 从FB(GPU合成帧)直写, 走既有GPU采集
+// 管线(requestThumbnailUpdate→CopyResource异步回读→裁剪图片区→缩256→
+// writeThumbCache: jpg+touch+stamp+预览条失效)。矢量线框/粒子/特效只在
+// 渲染帧里, 此前CPU重解码regenThumbFile链完全看不到 → 缩略图无矢量信息。
+// 请求可来自保存工作线程(writeZipFile/editorWriteBytes钩子), 主循环
+// Present前完整帧时点消费; force绕过#2797编辑器静默守卫。
 // ============================================================================
 static void editorRefreshThumbnail(const std::string& pathUtf8) {
     if (pathUtf8.empty()) return;
@@ -227,12 +229,7 @@ static void editorRefreshThumbnail(const std::string& pathUtf8) {
         editorInvalidateThumbnailCache(pathUtf8);
         return;
     }
-    // (#2830第十批/#13686) Explorer 自身 thumbcache 只认真实写事件+SHChangeNotify
-    // (mtime 无效): 先补通知让 Shell 立即重新取图; 通知会抬高源代际, 故放在
-    // regen之前 — regen 后 stampCache≥源, Shell 扩展读取侧直接命中新缓存
-    thumbgen::touchSourceFile(pathUtf8);
-    thumbgen::regenThumbFile(pathUtf8, 256, 30000);
-    pluginsDropThumbnailCache(pathUtf8);
+    capture::requestThumbnailUpdate(pathUtf8, true);
 }
 
 // 特效参数只写 sidecar（源文件 mtime 不变）时旧缩略图不会自动失效 → 删除磁盘

@@ -41,7 +41,7 @@ bool isScreenshotPending();
 // 缩略图看不到。特效持久化(面板 saveToJson / saveAdjustDataForPath)后调用本请求，
 // 在 Present 前完整帧时点按当前画面回读→裁剪图片区→缩到 ≤256 → 写 .fcc_cache jpg。
 // "正在看这张图"之外(编辑器模式/其他图/视频)回退：删缓存 + 交预览线程异步重建。
-void requestThumbnailUpdate(const std::string& pathUtf8);
+void requestThumbnailUpdate(const std::string& pathUtf8, bool force = false);
 bool isThumbnailCapturePending();
 
 // ── 录屏状态机(菜单/F8/dispatchUIAction/远程 action 统一入口) ──
