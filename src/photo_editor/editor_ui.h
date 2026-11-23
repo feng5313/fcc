@@ -166,7 +166,7 @@ void strokeComputeDabsCore(float lx, float ly, float cx, float cy, float radius,
                            int shape, float opacity, float flow, bool idleAccum,
                            StrokeDabState* stLocal,
                            std::vector<float>& dabX, std::vector<float>& dabY,
-                           float& dabOpacity);
+                           float& dabOpacity, float spacingOverride = 0.f);
 
 // (#14072-2) 最近一次overlay曲线由右键画出(input_handler按下处置位,
 // 建层时读取: 右键线框=背景色): true=右键

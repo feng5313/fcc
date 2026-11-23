@@ -563,6 +563,10 @@ struct EditorContext {
     std::string ensureUniqueName(const std::string& name, int selfIdx) const;
     // 删除图层; false=拒绝(锁定 或 被某层调色范围链接 — 调用方应弹toast提示)
     bool deleteLayer(int idx);
+    // (#14072-3) 删除所有选中图层(降序删, 至少保留一个图层); 返回删除数量。
+    // 被拒图层按原因收集名称: refusedLocked=锁定, refusedLinked=调色范围链接。
+    int deleteSelectedLayers(std::vector<std::string>* refusedLocked = nullptr,
+                             std::vector<std::string>* refusedLinked = nullptr);
     // 该图层是否被某图层的未应用调色参数(adjust.maskLinks)链接为修改范围
     bool layerLinkedByAdjust(int idx) const;
     // (#2749) 把当前选中的线框/蒙版图层histId写入 targets 的调色范围链接;

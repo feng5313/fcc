@@ -1146,7 +1146,7 @@ static void strokeComputeDabsImpl(float lx, float ly, float cx, float cy,
                                   float radius, int shape, float opacity, float flow,
                                   bool idleAccum, float& remDist, float& accumDabs,
                                   std::vector<float>& dabX, std::vector<float>& dabY,
-                                  float& dabOpacity) {
+                                  float& dabOpacity, float spacingOverride = 0.f) {
     // 画笔不受帧率影响: dab仅按距离放置, 不按时间
     // 圆形/斜条/粉笔: MAX alpha blend, 紧密间距, 不累积
     // 喷枪(shape==2): 颗粒喷洒, ADD alpha累积, 静止时也累积
@@ -1155,7 +1155,11 @@ static void strokeComputeDabsImpl(float lx, float ly, float cx, float cy,
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
     float spacing;
-    if (isParticle) {
+    if (spacingOverride > 0.f) {
+        // (#14072-8) 矢量纹理边线: 加密间距保证dab重叠数足以无缝覆盖
+        spacing = spacingOverride;
+        dabOpacity = opacity * flow;
+    } else if (isParticle) {
         // 喷枪: 宽间距让累积与移动速度相关
         spacing = std::max(1.0f, radius * 0.25f);
         dabOpacity = opacity;
@@ -1224,14 +1228,15 @@ void strokeComputeDabsCore(float lx, float ly, float cx, float cy, float radius,
                            int shape, float opacity, float flow, bool idleAccum,
                            StrokeDabState* stLocal,
                            std::vector<float>& dabX, std::vector<float>& dabY,
-                           float& dabOpacity) {
+                           float& dabOpacity, float spacingOverride) {
     if (stLocal) {
         strokeComputeDabsImpl(lx, ly, cx, cy, radius, shape, opacity, flow,
                               idleAccum, stLocal->remDist, stLocal->accumDabs,
-                              dabX, dabY, dabOpacity);
+                              dabX, dabY, dabOpacity, spacingOverride);
     } else {
         strokeComputeDabsImpl(lx, ly, cx, cy, radius, shape, opacity, flow,
-                              true, s_remDist, s_accumDabs, dabX, dabY, dabOpacity);
+                              true, s_remDist, s_accumDabs, dabX, dabY, dabOpacity,
+                              spacingOverride);
     }
 }
 
@@ -5576,26 +5581,41 @@ static void renderRightPanel(){
                 g_viewer.showToast(_("未选中图层, 无法删除"));
             } else if(ctx.layers.size()<=1){
                 g_viewer.showToast(_("只有一个图层, 无法删除"));
-            } else if(delL->locked){
-                g_viewer.showToast(_("该图层已锁定，无法删除"));
-            } else if(ctx.layerLinkedByAdjust(ctx.activeLayerIdx)){
-                // (#2749) 线框/蒙版图层被未应用调色参数链接 → 拒绝删除并提示(风主令#13470)
-                char tmsg[256];
-                snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法删除"),delL->name.c_str());
-                g_viewer.showToast(tmsg);
-                dbgPrint("[editor#2749] 删除被拒: %s 被调色范围链接\n",delL->name.c_str());
             } else {
-                // curve图层删除: 清除overlay活动曲线引用 + 重建选区(mask来源图层消失)
-                if(delL->isCurveLayer){
+                // (#14072-3风主令) 删除所有选中图层(未多选时=活动层);
+                // 锁定/调色范围链接的图层逐个跳过并按原因toast(#2745不静默)
+                bool anyCurve=false;
+                for(int si: ctx.getSelectedIndices())
+                    if(si>=0&&si<(int)ctx.layers.size()&&ctx.layers[si]&&
+                       ctx.layers[si]->isCurveLayer) anyCurve=true;
+                if(anyCurve){
+                    // curve图层删除: 清除overlay活动曲线引用 + 重建选区(mask来源图层消失)
                     g_overlay.activeCurveOverride=nullptr;
                     ctx.selection.clear();
                     s_curveMaskDirty=true;
                 }
                 // (#2678) 笔画回读冲刷: deleteLayer释放层纹理会作废在飞回读buffer
                 editorFlushPendingStrokeReadbacks();
-                ctx.deleteLayer(ctx.activeLayerIdx);
-                pushHistorySnapshot();   // 需求#2734-11: 结构变化入历史
-                dbgPrint("[editor#2278] 删除图层: %s\n",delL->name.c_str());
+                std::vector<std::string> refLock, refLink;
+                int del=ctx.deleteSelectedLayers(&refLock,&refLink);
+                if(del>0){
+                    pushHistorySnapshot();   // 需求#2734-11: 结构变化入历史
+                    // (#14072-4风主令) 删除当帧即清除渲染: overlay重建+场景全量
+                    // 重画+强制刷新(此前矢量线框残留要等鼠标移动才消失)
+                    syncOverlayFromCurveLayers();
+                    ctx.markSceneDirtyFull();
+                    g_viewer.needsUpdate=true;
+                    dbgPrint("[editor#2278] 删除图层%d个\n",del);
+                }
+                if(!refLock.empty()){
+                    g_viewer.showToast(_("该图层已锁定，无法删除"));
+                } else if(!refLink.empty()){
+                    char tmsg[256];
+                    snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法删除"),refLink[0].c_str());
+                    g_viewer.showToast(tmsg);
+                } else if(del==0){
+                    g_viewer.showToast(_("只有一个图层, 无法删除"));
+                }
             }
         }
         // (#2755/#13502) 显式撑宽内容: Dummy占满按钮行总宽, AlwaysAutoResize必然纳入
@@ -6895,6 +6915,7 @@ static void handleCanvasInteraction(){
                         layerCurve.clear();
                         for(const auto&a:overlayCurve.anchors)layerCurve.push_back({a.x,a.y});
                         s_curveMaskDirty=true; // 锚点变化 → mask需要重建
+                        ctx.markDirty();       // (#14072-5) 锚点变化须标脏: 退出编辑提示保存
                     }
                     // 同步矩形线框标志(undo/redo后或曲线类型变化)
                     bool layerIsRect=(ci<(int)cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
@@ -6902,6 +6923,7 @@ static void handleCanvasInteraction(){
                         if(ci<(int)cl->curveIsRect.size())cl->curveIsRect[ci]=overlayCurve.isRect;
                         else cl->curveIsRect.push_back(overlayCurve.isRect);
                         s_curveMaskDirty=true;
+                        ctx.markDirty();       // (#14072-5) 线框属性变化标脏
                     }
                     // 同步反相线框标志
                     bool layerIsInverted=(ci<(int)cl->curveInverted.size())?cl->curveInverted[ci]:false;
@@ -6909,6 +6931,7 @@ static void handleCanvasInteraction(){
                         if(ci<(int)cl->curveInverted.size())cl->curveInverted[ci]=overlayCurve.inverted;
                         else cl->curveInverted.push_back(overlayCurve.inverted);
                         s_curveMaskDirty=true;
+                        ctx.markDirty();       // (#14072-5) 线框属性变化标脏
                     }
                     // (#2820/#13997) 同步非闭合标志(影响限制范围与矢量绘制形态)
                     bool layerIsOpen=(ci<(int)cl->curveOpen.size())?(cl->curveOpen[ci]!=0):false;
@@ -6916,6 +6939,7 @@ static void handleCanvasInteraction(){
                         if(ci<(int)cl->curveOpen.size())cl->curveOpen[ci]=overlayCurve.open?1:0;
                         else cl->curveOpen.push_back(overlayCurve.open?1:0);
                         s_curveMaskDirty=true;
+                        ctx.markDirty();       // (#14072-5) 线框属性变化标脏
                     }
                 }
             }
@@ -6948,6 +6972,7 @@ static void handleCanvasInteraction(){
         // s_pendingStrokes在飞期间保持pending, 落地帧(editorPollPendingStrokes)后放行
         if(s_pendingCurveHistory&&!g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing&&s_pendingStrokes.empty()){
             s_pendingCurveHistory=false;
+            ctx.markDirty();      // (#14072-5风主令) 曲线/线框结构变化(画/删/剪切/粘贴/层级)标脏
             pushHistorySnapshot();
         }
     }

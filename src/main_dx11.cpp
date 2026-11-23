@@ -974,9 +974,10 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     // (#2820/#14009-6) Tab/Shift+Tab悬停线框控制点=调整层内遮盖次序(keybind分发
     // editor_curve_forward/backward处理): 键已由上方inputOnKeyMessage入fcc输入队列,
     // 此处拦截 — 不入ImGui事件队列, 防止ImGui消费Tab切换面板输入焦点。
-    // 弹出菜单/文本输入焦点时由editorWantsTabKey判定放行给ImGui。
+    // (#14093风主令) 编辑器模式Tab完全拦截(editorTabBlockImGui): 彻底去除
+    // 面板输入焦点切换; 层级调整判定(editorWantsTabKey)在keybind分发侧独立。
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wParam == VK_TAB &&
-        editor::editorWantsTabKey()) {
+        editor::editorTabBlockImGui()) {
       s_imguiInputPending = true;   // 唤醒帧泵: keybind分发需要一帧
       g_viewer.needsUpdate = true;
       return DefWindowProcW(hWnd, msg, wParam, lParam);

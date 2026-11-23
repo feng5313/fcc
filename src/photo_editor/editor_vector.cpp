@@ -147,14 +147,20 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
     if (px.empty()) return;
     float radius = std::max(st.size, 0.f) * 0.5f;
     if (radius <= 0.005f) return;
+    // (#14072-8) 纹理形状(喷枪/粉笔)边线加密间距: dab重叠数≈16 → 颗粒保留
+    // 概率并集≈1, 配合MAX混合(blendMode=3)彻底消除长段低alpha缝隙
+    const bool textured = (st.shape == 2 || st.shape == 3);
+    const float spacingOv = textured ? std::max(0.5f, radius * 0.12f) : 0.f;
     StrokeDabState ds;   // 局部残留状态(remDist=0 → 首调用放置初始dab)
     // 初始dab(同笔迹起笔语义)
     strokeComputeDabsCore(px[0].x, px[0].y, px[0].x, px[0].y, radius, st.shape,
-                          st.opacity, 1.f, false, &ds, dabX, dabY, dabOpacity);
+                          st.opacity, 1.f, false, &ds, dabX, dabY, dabOpacity,
+                          spacingOv);
     for (size_t i = 1; i < px.size(); i++) {
         size_t before = dabX.size();
         strokeComputeDabsCore(px[i-1].x, px[i-1].y, px[i].x, px[i].y, radius, st.shape,
-                              st.opacity, 1.f, false, &ds, dabX, dabY, dabOpacity);
+                              st.opacity, 1.f, false, &ds, dabX, dabY, dabOpacity,
+                              spacingOv);
         // (#14072-7) 段无dab(间距残差>段长的跳段): 补段起点dab保证采样点全覆盖
         if (dabX.size() == before) {
             dabX.push_back(px[i-1].x); dabY.push_back(px[i-1].y);
@@ -171,10 +177,11 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
     }
 }
 
-// (#14072-1) 边线绘制=像素笔迹同一paintDabs调用(Krita式MAX-alpha blend,
-// 喷枪ADD累积)。
-// (#14072-7) 多遍: 喷枪单遍ADD的颗粒间隙未填补=可见缝隙, 画3遍累积填补
-// (MAX形状遍数不变性: 同列表重复MAX=max, 无副作用)
+// (#14072-1) 边线绘制=像素笔迹同一paintDabs调用。
+// (#14072-8) 纹理形状(喷枪/粉笔)用blendMode=3(MAX-alpha语义直绘): 单遍成图,
+// 每像素alpha=opacity — ADD累积的随机方差是"闭合线框有缝隙"根因(实测长段
+// alpha≈0.4 vs 交叠区≈1), MAX+加密间距(见computeEdgeDabs)覆盖连续且透明度
+// 精确; 圆形/斜条仍走普通MAX绘画混合(本就无缝)。
 static bool paintEdgeDabs(render::TexHandle dstRT, int canvasW, int canvasH,
                           const std::vector<float>& dabX, const std::vector<float>& dabY,
                           const Layer::VectorStyle& st,
@@ -182,14 +189,12 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int canvasW, int canvasH,
     auto* B = render::g_backend;
     if (dabX.empty()) return false;
     float radius = std::max(st.size, 0.f) * 0.5f;
-    int numPasses = (st.shape == 2) ? 3 : 1;
-    for (int pass = 0; pass < numPasses; pass++) {
-        if (!B->beginPaintTarget(dstRT)) return false;
-        B->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(), radius, st.hardness,
-                     std::clamp(opa, 0.f, 1.f), r, g, b,
-                     0, canvasW, canvasH, render::INVALID_TEX, st.shape, 0xF);
-        B->endPaintTarget();
-    }
+    int blendMode = (st.shape == 2 || st.shape == 3) ? 3 : 0;
+    if (!B->beginPaintTarget(dstRT)) return false;
+    B->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(), radius, st.hardness,
+                 std::clamp(opa, 0.f, 1.f), r, g, b,
+                 blendMode, canvasW, canvasH, render::INVALID_TEX, st.shape, 0xF);
+    B->endPaintTarget();
     return true;
 }
 

@@ -1422,8 +1422,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     lop == "merge_down" || lop == "move" || lop == "merge_selected") {
                     int idx = args.value("idx", -1);
                     int from = args.value("from", -1), to = args.value("to", -1);
-                    if (lop == "remove" || lop == "duplicate" ||
-                        lop == "activate" || lop == "merge_down") {
+                    if (lop == "duplicate" || lop == "activate" || lop == "merge_down" ||
+                        (lop == "remove" && args.contains("idx"))) {
+                        // (#14072-3) remove不传idx=删除所有选中图层(与UI删除按钮同语义)
                         if (idx < 0 || idx >= (int)ctx.layers.size())
                             return json{{"error", "bad idx"}};
                     } else if (lop == "move") {
@@ -1433,16 +1434,36 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     }
                     if (lop == "remove") {
                         // (#2749) 锁定/被调色范围链接的图层拒绝删除: toast + RPC错误
-                        if (!ctx.deleteLayer(idx)) {
-                            bool linked = ctx.layerLinkedByAdjust(idx);
+                        std::vector<std::string> refLock, refLink;
+                        int del = (idx >= 0) ? (ctx.deleteLayer(idx) ? 1 : 0)
+                                             : ctx.deleteSelectedLayers(&refLock, &refLink);
+                        if (del == 0) {
+                            bool linked = (idx >= 0) ? ctx.layerLinkedByAdjust(idx)
+                                                     : !refLink.empty();
                             char tmsg[256];
                             snprintf(tmsg, sizeof tmsg,
                                 linked ? _("已关联图层%s，无法删除") : _("该图层已锁定，无法删除"),
-                                (idx >= 0 && idx < (int)ctx.layers.size() && ctx.layers[idx])
-                                    ? ctx.layers[idx]->name.c_str() : "");
+                                linked ? (!refLink.empty() ? refLink[0].c_str()
+                                    : (idx >= 0 && idx < (int)ctx.layers.size() && ctx.layers[idx]
+                                       ? ctx.layers[idx]->name.c_str() : "")) : "");
                             g_viewer.showToast(tmsg);
                             return json{{"error", linked ? "linked_by_adjust" : "cannot_delete"}};
                         }
+                        // (#14072-3) 部分被拒(锁定/调色范围链接): 已删的照常删,
+                        // 被拒的按原因toast(#2745原则: 不静默无反应)
+                        if (!refLock.empty()) {
+                            g_viewer.showToast(_("该图层已锁定，无法删除"));
+                        } else if (!refLink.empty()) {
+                            char tmsg[256];
+                            snprintf(tmsg, sizeof tmsg, _("已关联图层%s，无法删除"),
+                                     refLink[0].c_str());
+                            g_viewer.showToast(tmsg);
+                        }
+                        // (#14072-4风主令) 删除当帧清除线框渲染残留: overlay重建 +
+                        // 场景全量重画 + 强制刷新(否则矢量图残留要等鼠标移动才消失)
+                        editor::notifyLayersChanged();
+                        ctx.markSceneDirtyFull();
+                        g_viewer.needsUpdate = true;
                     } else if (lop == "duplicate") {
                         if (!ctx.duplicateLayer(idx))
                             return json{{"error", "duplicate failed"}};

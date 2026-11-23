@@ -1358,9 +1358,12 @@ public:
                 g_dx11.device->CreateBlendState(&ebd, &m_brushEraseBlend[mi]);
             }
             ctx->OMSetBlendState(m_brushEraseBlend[mi], nullptr, 0xFFFFFFFF);
-        } else if (shape == 2) {
+        } else if (shape == 2 && blendMode != 3) {
             // 喷枪: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
             // 重叠dab通过ADD累积填补颗粒间隙 → 连续笔迹
+            // blendMode==3(#14072-8): 矢量边线纹理形状用MAX语义 — ADD累积的
+            // 随机方差产生长段低alpha"缝隙", MAX下每个被保留像素alpha=opacity
+            // (shader同blendMode对喷枪改用满基alpha), 覆盖连续且透明度精确
             if (!m_brushAirbrushBlend[mi]) {
                 D3D11_BLEND_DESC abd = {};
                 abd.RenderTarget[0].BlendEnable = TRUE;

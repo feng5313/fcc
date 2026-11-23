@@ -104,7 +104,9 @@
             h = (h ^ (h >> 13)) * 1274126177u;
             float rnd = float(h & 0xFFFF) / 65535.0;
             if (rnd > density) discard;
-            alpha = 0.12;
+            // (#14072-8) blendMode==3(矢量边线, MAX混合): 基alpha=1 → 像素alpha=
+            // opacity, 覆盖连续且透明度精确; 像素笔迹喷枪仍用0.12靠重叠ADD累积
+            alpha = ((int)brushParams.w == 3) ? 1.0 : 0.12;
         } else if (shape == 3) {
             // 粉笔: per-stroke种子discard + MAX blend
             // density=hardness: h=0→0%保留, h=1→100%保留
