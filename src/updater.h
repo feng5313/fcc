@@ -101,7 +101,7 @@ struct ReleaseInfo {
     std::string assetUrl;   // assets[].browser_download_url（匹配 fcc-setup-<ver>-x64.exe）
 };
 
-bool parseVersion(const std::string& s, int out[3]);        // "v1.2.13"→{1,2,13}
+bool parseVersion(const std::string& s, int out[3]);        // "v0.38.067"→{0,38,67}
 int  compareVersion(const std::string& a, const std::string& b); // -1/0/1, 解析失败=0
 bool extractSha256(const std::string& body, std::string& outHex);
 bool parseReleaseJson(const std::string& json, ReleaseInfo& out);

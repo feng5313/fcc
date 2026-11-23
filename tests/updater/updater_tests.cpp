@@ -151,6 +151,9 @@ static void testSemver() {
     CHECK(upd::parseVersion("1.2", v) && v[0] == 1 && v[1] == 2 && v[2] == 0);   // 短版本补 0
     CHECK(upd::parseVersion("1", v) && v[0] == 1 && v[1] == 0 && v[2] == 0);
     CHECK(upd::parseVersion("01.02.003", v) && v[0] == 1 && v[1] == 2 && v[2] == 3);
+    // build 段 3 位零填充格式（001..999）: 解析数值等价，跨位比较数值序
+    CHECK(upd::parseVersion("0.38.066", v) && v[0] == 0 && v[1] == 38 && v[2] == 66);
+    CHECK(upd::parseVersion("0.38.100", v) && v[0] == 0 && v[1] == 38 && v[2] == 100);
     CHECK(!upd::parseVersion("1.2.13.0", v));  // 四段=格式异常
     CHECK(!upd::parseVersion("1.2.", v));      // 尾随点
     CHECK(!upd::parseVersion("x.y.z", v));
@@ -166,6 +169,8 @@ static void testSemver() {
     CHECK_EQ_I(upd::compareVersion("1.2.13", "2.0.0"), -1);
     CHECK_EQ_I(upd::compareVersion("1.10.0", "1.9.9"), 1);
     CHECK_EQ_I(upd::compareVersion("2.0.0", "1.99.99"), 1);
+    CHECK_EQ_I(upd::compareVersion("1.2.099", "1.2.100"), -1);  // 3位零填充跨位（99<100）
+    CHECK_EQ_I(upd::compareVersion("1.2.099", "1.2.099"), 0);   // 零填充等值
     CHECK_EQ_I(upd::compareVersion("garbage", "1.0.0"), 0);    // 解析失败=不更新
     CHECK_EQ_I(upd::compareVersion("1.2", "1.2.0"), 0);        // 短版本补 0 后相等
 }

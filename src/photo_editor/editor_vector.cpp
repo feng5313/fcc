@@ -355,31 +355,20 @@ void releaseLayerVectorTexture(Layer& l) {
     l.vectorTexW = 0; l.vectorTexH = 0; l.vectorSig = 0;
 }
 
-uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH,
-                                  float renderScale) {
+uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
     auto* B = render::g_backend;
     if (!B || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
     uint64_t sig = layerVectorSignature(l);
     if (sig == 0) return 0;
-    // (#14119/#14132风主令) 纯GPU无回读超采样: 矢量RT按canvas×k渲染
-    // (k=显示缩放向上取整, RT边≤16384), 显示时原MVP把k倍纹理缩到屏幕=
-    // 每屏幕像素≥1纹理像素 — 任意放大不模糊; 平移/旋转零重渲染(纯GPU MVP),
-    // 缩放仅k档变化时重渲染一次(内容渲染同既有管线, 无新增CPU路径)
-    const int kMax = 16384;
-    int k = std::max(1, (int)std::ceil(renderScale - 0.01f));
-    int rtW = canvasW, rtH = canvasH;
-    while (k > 1 && ((long long)rtW * k > kMax || (long long)rtH * k > kMax)) k--;
-    rtW = std::min(kMax, canvasW * k);
-    rtH = std::min(kMax, canvasH * k);
     render::TexHandle rt = (render::TexHandle)l.vectorTexHandle;
-    bool needCreate = (rt == render::INVALID_TEX || l.vectorTexW != rtW ||
-                       l.vectorTexH != rtH);
+    bool needCreate = (rt == render::INVALID_TEX || l.vectorTexW != canvasW ||
+                       l.vectorTexH != canvasH);
     if (needCreate) {
         if (rt != render::INVALID_TEX) B->destroyTexture(rt);
-        rt = B->createStagingTexture(rtW, rtH);
+        rt = B->createStagingTexture(canvasW, canvasH);
         if (rt == render::INVALID_TEX) return 0;
         l.vectorTexHandle = (uint32_t)rt;
-        l.vectorTexW = rtW; l.vectorTexH = rtH;
+        l.vectorTexW = canvasW; l.vectorTexH = canvasH;
         l.vectorSig = 0;   // 强制重建内容
     }
     if (sig == l.vectorSig) return (uint32_t)rt;
@@ -390,12 +379,7 @@ uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH,
         l.vectorSig = sig;
         return (uint32_t)rt;
     }
-    // 虚拟画布=canvas×k: 锚点归一化×rtW自动放大, 样式边宽×k保持物理宽度,
-    // 渐变控制点归一化×rtW自动缩放 — GPU采样/dab全在rtW×rtH分辨率
-    if (k > 1) {
-        for (auto& st : data.styles) st.size = std::max(st.size, 0.f) * (float)k;
-    }
-    if (!renderVectorCurvesToRT(rtW, rtH, data, (uint32_t)rt)) return 0;
+    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt)) return 0;
     l.vectorSig = sig;
     return (uint32_t)rt;
 }

@@ -9,8 +9,9 @@
 
 - [ ] 主分支 `install.bat` 全量构建通过，安装到 `%LOCALAPPDATA%\fcc` 冒烟正常
   （`fcc.exe --exit-sec 5` exit 0）
-- [ ] `build/VERSION` 文件 = 待发布版本 `M.m.b`（构建自动递增，发布前核对无手误；
-      文件缺失时构建自动从最新 git tag +1 初始化）
+- [ ] `build/fcc_build_version.txt` 文件 = 待发布版本 `M.m.b`（构建自动递增，发布前核对无手误；
+      文件缺失时构建自动从最新 git tag +1 初始化；**build 段固定 3 位零填充**（如 `0.38.067`），
+      001..999 溢出进 minor——版本串/文件名字典序 = 数值序，tag 与 asset 名须保持同格式）
 - [ ] 安装包 = `cmake --build . --target installer` 产物，文件名
   **`fcc-setup-<M.m.b>-x64.exe`**（CMake 自动生成该名——asset 名不含 `v` 前缀，
   updater 按此规则匹配）

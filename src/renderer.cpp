@@ -764,7 +764,7 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
 // outTex进程级复用(尺寸变化重建); 调用方按path+参数指纹缓存重算时机
 // ============================================================================
 static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
-                                  render::TexHandle& outTex, float viewScale) {
+                                  render::TexHandle& outTex) {
     auto* B = render::g_backend;
     if (!B || rtW <= 0 || rtH <= 0 || g_mesh == render::INVALID_MESH) return false;
     static render::TexHandle s_out = render::INVALID_TEX;
@@ -876,16 +876,9 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         }
     }
     bool animSeen = false;
-    // (#14119/#14132风主令) 看图模式矢量线框层GPU渲染RT(canvas×k超采样,
-    // k=ceil(viewScale), 边≤16384, 逐层重写内容) — 显示MVP把k倍纹理缩到屏幕
-    // =任意放大不模糊; 无回读纯GPU, 缩放仅k档变化时重渲染
+    // (#2820/#13999风主令) 看图模式矢量线框层GPU渲染缓存RT(画布尺寸, 逐层重写内容)
     static render::TexHandle s_vecRT = render::INVALID_TEX;
     static int s_vecW = 0, s_vecH = 0;
-    const int kMax = 16384;
-    int k = std::max(1, (int)std::ceil(viewScale - 0.01f));
-    while (k > 1 && ((long long)ls.canvasW * k > kMax || (long long)ls.canvasH * k > kMax)) k--;
-    const int vecW = std::min(kMax, ls.canvasW * k);
-    const int vecH = std::min(kMax, ls.canvasH * k);
     for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         const bool isCurveL = (l.fccType == "curve" || l.fccType == "curve-text");
@@ -914,8 +907,8 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 editor::Layer::VectorStyle st;
                 if (ci < vs.size()) {
                     const auto& f = vs[ci];
-                    // (#2830) 边线=画笔参数结构; (#14119) 超采样k档边宽同步放大
-                    st.size = f.size * (float)k; st.hardness = f.hardness; st.opacity = f.opacity;
+                    // (#2830) 边线=画笔参数结构
+                    st.size = f.size; st.hardness = f.hardness; st.opacity = f.opacity;
                     st.shape = f.shape; st.gradFill = (f.fill != 0);
                     memcpy(st.color, f.line, 4);
                     memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
@@ -923,13 +916,13 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 }
                 vd.styles.push_back(st);
             }
-            if (s_vecRT == render::INVALID_TEX || s_vecW != vecW || s_vecH != vecH) {
+            if (s_vecRT == render::INVALID_TEX || s_vecW != ls.canvasW || s_vecH != ls.canvasH) {
                 if (s_vecRT != render::INVALID_TEX) B->destroyTexture(s_vecRT);
-                s_vecRT = B->createStagingTexture(vecW, vecH);
-                s_vecW = vecW; s_vecH = vecH;
+                s_vecRT = B->createStagingTexture(ls.canvasW, ls.canvasH);
+                s_vecW = ls.canvasW; s_vecH = ls.canvasH;
             }
             if (s_vecRT == render::INVALID_TEX) continue;
-            if (!editor::renderVectorCurvesToRT(vecW, vecH, vd, (uint32_t)s_vecRT))
+            if (!editor::renderVectorCurvesToRT(ls.canvasW, ls.canvasH, vd, (uint32_t)s_vecRT))
                 continue;
             float vw = (float)l.w * sx, vh = (float)l.h * sy;
             render::Mat4 mvp2;
@@ -1128,20 +1121,11 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         static uint64_t s_fcpCompFp = 0;
         std::shared_ptr<const fcp::FcpLayerSet> fls;
         if (fcp::getCachedFcpLayers(imgPath, fls) && fls->fp != 0 && texW > 0 && texH > 0) {
-            // (#14119) 矢量超采样k档(viewScale向上取整, 边≤16384) — k变化
-            // 时复合纹理重算(矢量RT按新k重渲染)
-            static int s_vecKLast = 0;
-            int vk = std::max(1, (int)std::ceil(v.scale - 0.01f));
-            const int kMaxV = 16384;
-            while (vk > 1 && ((long long)fls->canvasW * vk > kMaxV ||
-                              (long long)fls->canvasH * vk > kMaxV)) vk--;
             if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
-                s_fcpCompH != texH || s_fcpCompPath != imgPath || s_fcpCompFp != fls->fp ||
-                s_vecKLast != vk) {
-                if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex, v.scale)) {
+                s_fcpCompH != texH || s_fcpCompPath != imgPath || s_fcpCompFp != fls->fp) {
+                if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
                     s_fcpCompW = texW; s_fcpCompH = texH;
                     s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp;
-                    s_vecKLast = vk;
                     dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu\n",
                              texW, texH, fls->layers.size(), (unsigned long long)fls->fp);
                 }

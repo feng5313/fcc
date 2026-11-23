@@ -3,8 +3,8 @@
 #   -DFCC_APP_ICON_SRC=<template .rc.in>
 #   -DFCC_UNINST_RC=<output .rc for uninstaller>   (required)
 #   -DFCC_SETUP_RC=<output .rc for installer>      (optional, legacy)
-#   -DFCC_VERSION=1.28.99
-#   -DFCC_VERSION_RC=1,28,99,0
+#   -DFCC_VERSION=0.38.067
+#   -DFCC_VERSION_RC=0,38,67,0
 #   -DFCC_SRC_ROOT=<absolute source root, for the icon path>
 # Template placeholders: @FCC_VERSION@ @FCC_VERSION_RC@ @FCC_SRC_ROOT@
 # plus FileDescription/OriginalFilename strings post-replaced per variant.

@@ -6,7 +6,7 @@
 // 所有代码通过 FCC_VERSION_STR 宏获取版本号字符串。
 // ============================================================================
 
-extern const char g_fcc_version[];      // "1.2.13"
+extern const char g_fcc_version[];      // "1.2.013"（build 段固定 3 位零填充）
 extern const char g_fcc_build_type[];   // "Release" / "RelWithDebInfo" / ...
 
 // 兼容宏接口：调用方代码无需修改

@@ -4960,10 +4960,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             ctx.markSceneDirtyFull();
         }
         // (#2820/#13999) 矢量图线框层: 内容签名变化即重建GPU矢量RT并全量重画
-        // (#14119) 传edScale=超采样k档与显示路径一致(避免k=1预渲染后显示再重渲染)
         if (l->isCurveLayer && l->isVectorLayer) {
             uint64_t before = l->vectorSig;
-            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH, edScale);
+            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
             if (before != l->vectorSig) ctx.markSceneDirtyFull();
         }
     }
@@ -5087,14 +5086,10 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
         // curve图层: 普通线框层不参与显示渲染(eraseMask只用于限制范围),
         // 矢量图线框层(#2820/#13999风主令)以纯GPU矢量内容RT参与合成
-        // (#14119/#14132风主令) RT按canvas×k超采样(k=ceil(edScale), 边≤16384):
-        // 显示MVP把k倍纹理缩到屏幕=任意放大不模糊; 平移/旋转零重渲染(纯GPU),
-        // 缩放仅k档变化时重渲染 — 无CPU每帧路径无回读
         uint32_t vecTex = 0;
         if (l->isCurveLayer) {
             if (!l->isVectorLayer) continue;
-            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH, edScale);
-            vecTex = l->vectorTexHandle;
+            vecTex = l->vectorTexHandle;   // 上文已确保为最新内容
             if (!vecTex) continue;
         }
 
