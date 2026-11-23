@@ -140,6 +140,7 @@ static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) 
 // (strokeComputeDabsCore) — 间距/透明度/喷枪语义完全一致(矢量边线=像素
 // 笔迹渲染效果); 局部状态不污染进行中笔迹的全局间距状态
 static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorStyle& st,
+                            bool open,
                             std::vector<float>& dabX, std::vector<float>& dabY,
                             float& dabOpacity) {
     dabX.clear(); dabY.clear();
@@ -166,14 +167,24 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
             dabX.push_back(px[i-1].x); dabY.push_back(px[i-1].y);
         }
     }
-    // (#14072-7) 闭合曲线首尾衔接: 尾段残差不足spacing时终点前无dab=缝隙,
-    // 强制补路径终点dab(闭合采样终点≈起点, 与首dab重合保证闭合严密)
+    // (#14072-7) 尾段残差不足spacing时终点前无dab=缝隙,
+    // 强制补路径终点dab
     if (!dabX.empty()) {
         float ex = px.back().x, ey = px.back().y;
         float dx2 = ex - dabX.back(), dy2 = ey - dabY.back();
         if (dx2 * dx2 + dy2 * dy2 > 0.25f) {
             dabX.push_back(ex); dabY.push_back(ey);
         }
+    }
+    // (#2830) 闭合曲线闭合段补描: sampleClosedCurve每弧只采j=0..segs-1(不含
+    // 下一锚点), 采样终点距起点恒为1个采样步长而非重合 — 圆形/椭圆等稀疏
+    // 锚点曲线(自动识别N=16/precision个)该步长=周长/(N*8)可达数十px, 端点
+    // dab半径盖不住=线框缝隙(此前#14072-7误设终点≈起点未覆盖此段)。
+    // 终点dab已保证, 闭合段按同一间距状态补描, 段内间隔≤spacing无可见缝
+    if (!open && px.size() >= 3) {
+        strokeComputeDabsCore(px.back().x, px.back().y, px[0].x, px[0].y, radius,
+                              st.shape, st.opacity, 1.f, false, &ds, dabX, dabY,
+                              dabOpacity, spacingOv);
     }
 }
 
@@ -275,7 +286,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         if (st.size > 0.01f && st.hardness > 0.01f && st.opacity > 0.01f) {
             static std::vector<float> dabX, dabY;
             float dabOpacity = st.opacity;
-            computeEdgeDabs(px, st, dabX, dabY, dabOpacity);   // (#14072-1) 统一放置
+            computeEdgeDabs(px, st, open, dabX, dabY, dabOpacity);   // (#14072-1) 统一放置
             if (!dabX.empty()) {
                 // (#14072-1) 边线承载RT: Krita式dab在透明底自累积(笔迹内
                 // 透明度正确), 整体over合成进dstRT — 半透明边线/渐变与填充

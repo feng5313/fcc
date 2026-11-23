@@ -785,8 +785,9 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         memcpy(st.color,ctx.gradient.c2,4);
         st.opacity=ctx.gradient.c2[3]/255.f;
     }
-    // (#2830第九批) 闭合判定: 笔迹首尾相接(圆形/环形拖画)=闭合曲线 —
-    // 阈值=max(4px画布, 路径bbox对角线2.5%); 未相接=非闭合(开放弧)。
+    // (#2830第九批) 闭合判定: 笔迹首尾相接(圆形/环形拖画)=闭合曲线。
+    // 阈值含画笔直径: 首尾距<1.2×笔宽=笔画视觉上已相接(快速拖圆常差
+    // 10~20px); 另取max(4px, 路径bbox对角线2.5%)兜底; 未相接=非闭合开放弧。
     // 此前恒curveOpen=1 → 闭合拖画渲染永远缺闭合弧=每条线框必有一处缝隙。
     bool strokeClosed=false;
     if(pts.size()>=8){
@@ -798,7 +799,8 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         float diag=std::sqrt((x1-x0)*(x1-x0)+(y1-y0)*(y1-y0));
         float dx=(float)pts.back().first-(float)pts.front().first;
         float dy=(float)pts.back().second-(float)pts.front().second;
-        strokeClosed=std::sqrt(dx*dx+dy*dy)<std::max(4.f,diag*0.025f);
+        float thr=std::max({4.f,diag*0.025f,ctx.brush.size*1.2f});
+        strokeClosed=std::sqrt(dx*dx+dy*dy)<thr;
     }
     // 笔迹层像素弃(仅实时预览用), 层转为矢量曲线图层(闭合判定见上)
     strokeLayer->releaseTexture();

@@ -227,6 +227,10 @@ static void editorRefreshThumbnail(const std::string& pathUtf8) {
         editorInvalidateThumbnailCache(pathUtf8);
         return;
     }
+    // (#2830第十批/#13686) Explorer 自身 thumbcache 只认真实写事件+SHChangeNotify
+    // (mtime 无效): 先补通知让 Shell 立即重新取图; 通知会抬高源代际, 故放在
+    // regen之前 — regen 后 stampCache≥源, Shell 扩展读取侧直接命中新缓存
+    thumbgen::touchSourceFile(pathUtf8);
     thumbgen::regenThumbFile(pathUtf8, 256, 30000);
     pluginsDropThumbnailCache(pathUtf8);
 }
