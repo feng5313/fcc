@@ -917,15 +917,13 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 }
                 vd.styles.push_back(st);
             }
-            // (#2837) 矢量RT按合成RT尺寸(=显示分辨率)重渲: 看图放大时矢量按屏幕
-            // 实际占用像素光栅化(不依赖画布分辨率); sx=渲染/画布分辨率, 同步放大笔径
-            if (s_vecRT == render::INVALID_TEX || s_vecW != rtW || s_vecH != rtH) {
+            if (s_vecRT == render::INVALID_TEX || s_vecW != ls.canvasW || s_vecH != ls.canvasH) {
                 if (s_vecRT != render::INVALID_TEX) B->destroyTexture(s_vecRT);
-                s_vecRT = B->createStagingTexture(rtW, rtH);
-                s_vecW = rtW; s_vecH = rtH;
+                s_vecRT = B->createStagingTexture(ls.canvasW, ls.canvasH);
+                s_vecW = ls.canvasW; s_vecH = ls.canvasH;
             }
             if (s_vecRT == render::INVALID_TEX) continue;
-            if (!editor::renderVectorCurvesToRT(rtW, rtH, vd, (uint32_t)s_vecRT, sx))
+            if (!editor::renderVectorCurvesToRT(ls.canvasW, ls.canvasH, vd, (uint32_t)s_vecRT))
                 continue;
             float vw = (float)l.w * sx, vh = (float)l.h * sy;
             render::Mat4 mvp2;
@@ -1132,10 +1130,6 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
         static std::string s_fcpCompPath;
         static uint64_t s_fcpCompFp = 0;
         static uint64_t s_fcpCompSig = 0;   // (#2834) 内容签名(编辑后像素/曲线变化检出的唯一依据)
-        // (#2837) 已合成采用的显示比例(画布px→屏幕px)与上一帧缩放(稳定判定)
-        static float s_fcpBuiltRatio = -1.f;
-        static float s_fcpPrevViewScale = -2.f;
-        static double s_fcpScaleChangeT = 0.0;   // 缩放最近一次变化时刻(0.35s防抖)
         std::shared_ptr<const fcp::FcpLayerSet> fls;
         bool fcpCached = fcp::getCachedFcpLayers(imgPath, fls);
         // (#2834风主令) 退出编辑回到看图: 必须用编辑后的数据重新渲染 —
@@ -1145,47 +1139,17 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
             s_fcpCompTex = render::INVALID_TEX;
             s_fcpCompW = 0; s_fcpCompH = 0;
             s_fcpCompPath.clear(); s_fcpCompFp = 0; s_fcpCompSig = 0;
-            s_fcpBuiltRatio = -1.f;
-        }
-        // (#2837) 切换图片: 旧图采用的显示比例不适用于新图, 复位后待缩放稳定再重取
-        if (s_fcpCompPath != imgPath) {
-            s_fcpBuiltRatio = -1.f;
-            s_fcpPrevViewScale = -2.f;
         }
         if (fcpCached && fls->fp != 0 && texW > 0 && texH > 0) {
-            // (#2837) 矢量放大清晰化: 合成RT按显示分辨率放大, 矢量层随RT重渲为清晰版
-            // (不依赖图片自身分辨率)。缩放须完全落定(动画结束且scale连续0.35s不变,
-            // 快速滚轮/手势整段算一次放大)才更新目标比例 → 每次放大只重渲一次,
-            // 避免逐级销毁重建大纹理造成卡顿闪烁;
-            // 有看图调色时保持画布尺寸(调色链按texW/H构建)
-            bool adjActive = !(liveHit ? liveAdj : s_adjCachedData).isDefault();
-            if (v.scale != s_fcpPrevViewScale) {
-                s_fcpPrevViewScale = v.scale;
-                s_fcpScaleChangeT = std::chrono::duration<double>(
-                                        std::chrono::steady_clock::now().time_since_epoch())
-                                        .count();
-            }
-            bool zoomSettled =
-                !v.zoomAnimating &&
-                (std::chrono::duration<double>(
-                     std::chrono::steady_clock::now().time_since_epoch())
-                     .count() -
-                 s_fcpScaleChangeT) >= 0.35;
-            float dispRatio = v.baseW > 0 ? (float)v.baseW * v.scale / (float)texW : 1.f;
-            if (zoomSettled && !adjActive && s_fcpBuiltRatio != dispRatio)
-                s_fcpBuiltRatio = dispRatio;
-            int compW = texW, compH = texH;
-            if (!adjActive && s_fcpBuiltRatio > 1.f)
-                editor::vectorRenderSizeForScale(texW, texH, s_fcpBuiltRatio, compW, compH);
-            if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != compW ||
-                s_fcpCompH != compH || s_fcpCompPath != imgPath ||
+            if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
+                s_fcpCompH != texH || s_fcpCompPath != imgPath ||
                 s_fcpCompFp != fls->fp || s_fcpCompSig != fls->sig) {
-                if (fcpGpuCompositeLayers(*fls, compW, compH, s_fcpCompTex)) {
-                    s_fcpCompW = compW; s_fcpCompH = compH;
+                if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
+                    s_fcpCompW = texW; s_fcpCompH = texH;
                     s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp; s_fcpCompSig = fls->sig;
-                    dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d(#2837显示比例%.2f) layers=%zu fp=%llu sig=%llu\n",
-                             compW, compH, s_fcpBuiltRatio, fls->layers.size(),
-                             (unsigned long long)fls->fp, (unsigned long long)fls->sig);
+                    dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu sig=%llu\n",
+                             texW, texH, fls->layers.size(), (unsigned long long)fls->fp,
+                             (unsigned long long)fls->sig);
                 }
             }
             if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
@@ -1196,7 +1160,6 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
             s_fcpCompTex = render::INVALID_TEX;
             s_fcpCompW = 0; s_fcpCompH = 0; s_fcpCompFp = 0; s_fcpCompPath.clear();
             s_fcpCompSig = 0;
-            s_fcpBuiltRatio = -1.f;
         }
 
         // (#2834) 交接就绪判定: 图层合成纹理须与本帧内容签名一致; .fcc 的图层缓存
