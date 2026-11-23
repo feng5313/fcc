@@ -847,6 +847,12 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             int chan = info.isGraySource ? 0 : 3;
             for (size_t i = 0; i < (size_t)lw * lh; i++)
                 info.eraseMask[i] = rgba[i * 4 + chan];
+            // (#2830) 矢量图线框层: 保存时烘焙的渲染像素随层保留 —
+            // compositeFcp 的 vecPix 条件需 rgba 非空(与保存侧转写
+            // isCurveData&&vectorMode&&rgba 对称), 看图/缩略图CPU合成
+            // 才含矢量渲染效果; 非矢量线框层仅限编辑范围不产出像素不保留
+            if (info.vectorMode)
+                info.rgba = std::move(rgba);
         } else {
             info.rgba = std::move(rgba);
         }
@@ -868,6 +874,17 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
                     memcpy(d, s, (size_t)(dX1 - dX0));
                 }
                 info.eraseMask = std::move(full);
+                // (#2830) 矢量层保留的渲染像素同步画布化(与w/h/off改写一致,
+                // 否则vecPix尺寸条件失败)
+                if (info.vectorMode && info.rgba.size() == (size_t)lw * lh * 4) {
+                    std::vector<uint8_t> fullRgba((size_t)cw * ch * 4, 0);
+                    for (int y = dY0; y < dY1; y++) {
+                        const uint8_t* s = info.rgba.data() + ((size_t)(sY0 + y - dY0) * lw + sX0) * 4;
+                        uint8_t* d = fullRgba.data() + ((size_t)y * cw + dX0) * 4;
+                        memcpy(d, s, (size_t)(dX1 - dX0) * 4);
+                    }
+                    info.rgba = std::move(fullRgba);
+                }
             } else {
                 std::vector<uint8_t> full((size_t)cw * ch * 4, 0);
                 int dX0 = std::max(0, info.offX), dY0 = std::max(0, info.offY);
