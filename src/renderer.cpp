@@ -714,66 +714,6 @@ unsigned int mpEqNegHi(int a) {
     return mpLumAdapt(mpCol(245, 185, 95, 255), a);
 }
 
-// (#14119/#14120风主令) 看图模式矢量线框屏幕空间overlay: 锚点变换到屏幕
-// 坐标(含flipH镜像)按显示分辨率重采样+重描边 — 任意放大倍数矢量不模糊无
-// 锯齿; dab数∝屏幕可见长度=只渲染可见部分零浪费。所有矢量层曲线合并进
-// 单RT一次绘制(矢量层间次序保留, 矢量整体显示于像素内容之上=线框语义);
-// 底层纹理不含矢量(compositeFcp/复合管线均跳过矢量层)避免双重绘制。
-static void drawViewerVectorOverlay(render::MeshHandle mesh, ViewerState& v,
-                                    int fboW, int fboH) {
-    if (editor::isEditorActive() || v.isVideo || v.isMusic || !v.dimsLoaded) return;
-    if (v.currentSource.empty() || v.baseW <= 0 || v.baseH <= 0) return;
-    std::shared_ptr<const fcp::FcpLayerSet> fls;
-    if (!fcp::getCachedFcpLayers(v.currentSource, fls) || !fls) return;
-    editor::Layer tmp;
-    tmp.isVectorLayer = true;
-    bool any = false;
-    for (const auto& l : fls->layers) {
-        if (l.fccType != "curve" && l.fccType != "curve-text") continue;
-        if (!l.vectorMode || !l.visible || l.opacity <= 0.f) continue;
-        std::vector<std::vector<std::pair<float,float>>> pa;
-        std::vector<char> pr, pi, po;
-        fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po);
-        if (pa.empty()) continue;
-        std::vector<fcp::FcpVectorStyle> vs;
-        fcp::parseFccVStyleAttr(l.vstyles, vs);
-        for (size_t ci = 0; ci < pa.size(); ci++) {
-            bool opc = (ci < po.size()) && po[ci];
-            if (pa[ci].size() < (opc ? 2 : 3)) continue;
-            std::vector<editor::Layer::CurvePt> cps;
-            cps.reserve(pa[ci].size());
-            for (const auto& pp : pa[ci]) cps.push_back({pp.first, pp.second});
-            tmp.curveAnchors.push_back(std::move(cps));
-            tmp.curveIsRect.push_back(ci < pr.size() ? pr[ci] : 0);
-            tmp.curveOpen.push_back(opc ? 1 : 0);
-            editor::Layer::VectorStyle st{};
-            if (ci < vs.size()) {
-                const auto& f = vs[ci];
-                st.size = f.size; st.hardness = f.hardness; st.opacity = f.opacity;
-                st.shape = f.shape; st.gradFill = (f.fill != 0);
-                memcpy(st.color, f.line, 4);
-                memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
-                st.gx1 = f.p[0]; st.gy1 = f.p[1]; st.gx2 = f.p[2]; st.gy2 = f.p[3];
-            }
-            tmp.curveStyles.push_back(st);
-        }
-        any = true;
-    }
-    if (!any) return;
-    uint32_t rt = editor::renderVectorLayerScreenRT(tmp, (int)v.baseW, (int)v.baseH,
-                                                    v.scale, (float)v.rotation,
-                                                    v.offsetX, v.offsetY,
-                                                    fboW, fboH, v.flipHRendered());
-    if (!rt) return;
-    // MVP带Y翻转(与图像路径ortho[5]=-2/fboH同朝向): 恒等MVP会垂直镜像RT
-    // 内容(拖动时矢量2倍速反向偏离图片)
-    render::Mat4 vecMvp;
-    render::mat4Identity(vecMvp);
-    vecMvp[5] = -1.f;
-    render::g_backend->setBlendMode(0);
-    render::g_backend->renderMesh(mesh, (render::TexHandle)rt, vecMvp, 1.f, 0, 0, 0);
-}
-
 // ============================================================================
 // MVP 构建
 // ============================================================================
@@ -824,7 +764,7 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
 // outTex进程级复用(尺寸变化重建); 调用方按path+参数指纹缓存重算时机
 // ============================================================================
 static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
-                                  render::TexHandle& outTex) {
+                                  render::TexHandle& outTex, float viewScale) {
     auto* B = render::g_backend;
     if (!B || rtW <= 0 || rtH <= 0 || g_mesh == render::INVALID_MESH) return false;
     static render::TexHandle s_out = render::INVALID_TEX;
@@ -936,14 +876,70 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         }
     }
     bool animSeen = false;
+    // (#14119/#14132风主令) 看图模式矢量线框层GPU渲染RT(canvas×k超采样,
+    // k=ceil(viewScale), 边≤16384, 逐层重写内容) — 显示MVP把k倍纹理缩到屏幕
+    // =任意放大不模糊; 无回读纯GPU, 缩放仅k档变化时重渲染
+    static render::TexHandle s_vecRT = render::INVALID_TEX;
+    static int s_vecW = 0, s_vecH = 0;
+    const int kMax = 16384;
+    int k = std::max(1, (int)std::ceil(viewScale - 0.01f));
+    while (k > 1 && ((long long)ls.canvasW * k > kMax || (long long)ls.canvasH * k > kMax)) k--;
+    const int vecW = std::min(kMax, ls.canvasW * k);
+    const int vecH = std::min(kMax, ls.canvasH * k);
     for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         const bool isCurveL = (l.fccType == "curve" || l.fccType == "curve-text");
         if (l.fccType == "mask") continue;
-        // (#14119/#14120) 矢量线框层不在本canvas分辨率合成中渲染(放大即模糊)
-        // — 显示时刻由drawViewerVectorOverlay按屏幕分辨率重采样重描边;
-        // 普通线框层仅作范围限制不参与显示像素(原语义)
-        if (isCurveL) continue;
+        // (#2820) 矢量图线框层: 纯GPU矢量渲染(锚点串+样式串→覆盖pass+上色pass),
+        // 非矢量线框层仍只作范围限制不参与显示像素
+        if (isCurveL) {
+            if (!l.vectorMode) continue;
+            std::vector<std::vector<std::pair<float,float>>> pa;
+            std::vector<char> pr, pi, po;
+            fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po);
+            if (pa.empty()) continue;
+            std::vector<fcp::FcpVectorStyle> vs;
+            fcp::parseFccVStyleAttr(l.vstyles, vs);
+            editor::VectorCurveData vd;
+            for (size_t ci = 0; ci < pa.size(); ci++) {
+                // (#2820口径) 有效性: 闭合曲线需≥3锚点, 非闭合≥2 (与编辑器统一)
+                bool opc = (ci < po.size()) && po[ci];
+                if (pa[ci].size() < (opc ? 2 : 3)) continue;
+                std::vector<editor::Layer::CurvePt> cps;
+                cps.reserve(pa[ci].size());
+                for (const auto& pp : pa[ci]) cps.push_back({pp.first, pp.second});
+                vd.anchors.push_back(std::move(cps));
+                vd.isRect.push_back(ci < pr.size() ? pr[ci] : 0);
+                vd.isOpen.push_back(ci < po.size() ? po[ci] : 0);
+                editor::Layer::VectorStyle st;
+                if (ci < vs.size()) {
+                    const auto& f = vs[ci];
+                    // (#2830) 边线=画笔参数结构; (#14119) 超采样k档边宽同步放大
+                    st.size = f.size * (float)k; st.hardness = f.hardness; st.opacity = f.opacity;
+                    st.shape = f.shape; st.gradFill = (f.fill != 0);
+                    memcpy(st.color, f.line, 4);
+                    memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
+                    st.gx1 = f.p[0]; st.gy1 = f.p[1]; st.gx2 = f.p[2]; st.gy2 = f.p[3];
+                }
+                vd.styles.push_back(st);
+            }
+            if (s_vecRT == render::INVALID_TEX || s_vecW != vecW || s_vecH != vecH) {
+                if (s_vecRT != render::INVALID_TEX) B->destroyTexture(s_vecRT);
+                s_vecRT = B->createStagingTexture(vecW, vecH);
+                s_vecW = vecW; s_vecH = vecH;
+            }
+            if (s_vecRT == render::INVALID_TEX) continue;
+            if (!editor::renderVectorCurvesToRT(vecW, vecH, vd, (uint32_t)s_vecRT))
+                continue;
+            float vw = (float)l.w * sx, vh = (float)l.h * sy;
+            render::Mat4 mvp2;
+            buildImageMVP_FBO(mvp2, vw, vh, 1.0f, 0.0f,
+                              (float)l.offX * sx + vw * 0.5f - rtW * 0.5f,
+                              (float)l.offY * sy + vh * 0.5f - rtH * 0.5f,
+                              (float)rtW, (float)rtH, 0.0f);
+            B->renderMesh(g_mesh, s_vecRT, mvp2, l.opacity, 0, 0, 0);
+            continue;
+        }
         if (l.isAnimationFrame) { if (animSeen) continue; animSeen = true; }  // 静态显示=首帧
         if (l.rgba.size() < (size_t)l.w * l.h * 4) continue;
         const auto& a = l.adj;
@@ -1132,11 +1128,20 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         static uint64_t s_fcpCompFp = 0;
         std::shared_ptr<const fcp::FcpLayerSet> fls;
         if (fcp::getCachedFcpLayers(imgPath, fls) && fls->fp != 0 && texW > 0 && texH > 0) {
+            // (#14119) 矢量超采样k档(viewScale向上取整, 边≤16384) — k变化
+            // 时复合纹理重算(矢量RT按新k重渲染)
+            static int s_vecKLast = 0;
+            int vk = std::max(1, (int)std::ceil(v.scale - 0.01f));
+            const int kMaxV = 16384;
+            while (vk > 1 && ((long long)fls->canvasW * vk > kMaxV ||
+                              (long long)fls->canvasH * vk > kMaxV)) vk--;
             if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
-                s_fcpCompH != texH || s_fcpCompPath != imgPath || s_fcpCompFp != fls->fp) {
-                if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
+                s_fcpCompH != texH || s_fcpCompPath != imgPath || s_fcpCompFp != fls->fp ||
+                s_vecKLast != vk) {
+                if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex, v.scale)) {
                     s_fcpCompW = texW; s_fcpCompH = texH;
                     s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp;
+                    s_vecKLast = vk;
                     dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu\n",
                              texW, texH, fls->layers.size(), (unsigned long long)fls->fp);
                 }
@@ -1388,7 +1393,6 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                                   shadowPadX, shadowPadY,
                                   (imageShadowEnabled() && !aqShadowOff && !aq::fastRenderBypass())
                                       ? g_config.shadowOpacity : 0.0f);
-            drawViewerVectorOverlay(s_fastQuad, v, fboW, fboH);   // (#14119) 矢量屏幕空间overlay
             return;
         }
     }
@@ -1397,7 +1401,6 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                           shadowPadX, shadowPadY,
                           (imageShadowEnabled() && !aqShadowOff)
                               ? g_config.shadowOpacity : 0.0f);
-    drawViewerVectorOverlay(g_mesh, v, fboW, fboH);   // (#14119) 矢量屏幕空间overlay
 }
 
 // ============================================================================

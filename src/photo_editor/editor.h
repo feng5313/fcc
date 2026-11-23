@@ -770,8 +770,12 @@ struct VectorCurveData {
 };
 // 图层矢量内容签名: 锚点/样式/非闭合/矢量标记任一变化即不同(→ GPU RT重建)
 uint64_t layerVectorSignature(const Layer& l);
-// 确保图层GPU矢量内容纹理为最新(画布尺寸RGBA8); INVALID_TEX=不可用/未就绪
-uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
+// 确保图层GPU矢量内容纹理为最新(RGBA8, 无回读纯GPU超采样):
+// renderScale=显示缩放 → RT按canvas×k(k=ceil(renderScale), 边≤16384)渲染,
+// 显示时原MVP把k倍纹理缩到屏幕=每屏幕像素≥1纹理像素(#14119任意放大不模糊;
+// #14132纯GPU: 平移/旋转零重渲染, 缩放仅k档变化时重渲染); 默认1=画布分辨率
+uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH,
+                                  float renderScale = 1.f);
 void releaseLayerVectorTexture(Layer& l);
 // 曲线集→目标RT(画布尺寸RGBA8, alpha-over累加, 清空由调用方负责):
 // 编辑器与看图模式共用的唯一GPU矢量光栅化入口
@@ -779,16 +783,6 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                             uint32_t dstRT);
 // 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
 bool layerVectorData(const Layer& l, VectorCurveData& out);
-// (#14119/#14120) 屏幕空间矢量层渲染(显示路径专用): 锚点变换到屏幕坐标按
-// 显示分辨率重采样+重描边 — 任意放大倍数矢量不模糊无锯齿; dab数∝屏幕可见
-// 长度=只渲染可见部分零浪费。共享单RT(层序=场景循环内即时合成); edScale<1
-// 返回0(缩小视图调用方回退canvas RT, 缩小重采样即AA)。烘焙/导出走
-// ensureLayerVectorTexture(canvas分辨率)不变
-uint32_t renderVectorLayerScreenRT(const Layer& l, int canvasW, int canvasH,
-                                   float edScale, float viewRotDeg,
-                                   float viewOffX, float viewOffY,
-                                   int fboW, int fboH, bool flipH = false);
-void releaseVectorScreenRT();   // 退出编辑器释放共享RT
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA,
                      const std::vector<Layer*>* subset = nullptr);

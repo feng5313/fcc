@@ -2962,7 +2962,6 @@ void exitEditor() {
     ctx.gpuCompositeTex = 0; ctx.gpuCompositeW = 0; ctx.gpuCompositeH = 0;
     ctx.sceneValid = false; ctx.sceneDirtyValid = false;
     releaseEditorMesh(); // 释放编辑器专用网格
-    releaseVectorScreenRT();   // (#14119) 屏幕空间矢量共享RT
     ctx.active = false;
     ctx.backupDirty = false;
     // 清除曲线override, 恢复正常模式
@@ -4961,9 +4960,10 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             ctx.markSceneDirtyFull();
         }
         // (#2820/#13999) 矢量图线框层: 内容签名变化即重建GPU矢量RT并全量重画
+        // (#14119) 传edScale=超采样k档与显示路径一致(避免k=1预渲染后显示再重渲染)
         if (l->isCurveLayer && l->isVectorLayer) {
             uint64_t before = l->vectorSig;
-            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
+            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH, edScale);
             if (before != l->vectorSig) ctx.markSceneDirtyFull();
         }
     }
@@ -5087,23 +5087,15 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
         // curve图层: 普通线框层不参与显示渲染(eraseMask只用于限制范围),
         // 矢量图线框层(#2820/#13999风主令)以纯GPU矢量内容RT参与合成
-        // (#14119/#14120风主令) 放大视图(edScale>=1)走屏幕空间渲染:
-        // 锚点变换到屏幕坐标按显示分辨率重采样+重描边 — 任意放大倍数矢量
-        // 不模糊无锯齿; dab数∝屏幕可见长度=只渲染可见部分零浪费。
-        // 缩小视图回退canvas RT(缩小重采样即AA)。
+        // (#14119/#14132风主令) RT按canvas×k超采样(k=ceil(edScale), 边≤16384):
+        // 显示MVP把k倍纹理缩到屏幕=任意放大不模糊; 平移/旋转零重渲染(纯GPU),
+        // 缩放仅k档变化时重渲染 — 无CPU每帧路径无回读
         uint32_t vecTex = 0;
-        uint32_t vecScreenTex = 0;
         if (l->isCurveLayer) {
             if (!l->isVectorLayer) continue;
-            if (edScale >= 1.0f)
-                vecScreenTex = renderVectorLayerScreenRT(*l, ctx.canvasW, ctx.canvasH,
-                                                          edScale, v.rotation,
-                                                          v.offsetX, v.offsetY, fboW, fboH);
-            if (!vecScreenTex) {   // 缩小视图: canvas RT(缩小重采样即AA)
-                ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
-                vecTex = l->vectorTexHandle;
-                if (!vecTex) continue;
-            }
+            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH, edScale);
+            vecTex = l->vectorTexHandle;
+            if (!vecTex) continue;
         }
 
         // 构建图层专用MVP: 使用图层实际尺寸(l->w, l->h), 而非画布尺寸
@@ -5120,21 +5112,6 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 范围限制器, 绝不擦除/影响下方图层 → 自身可见表示由下方"蒙版棋盘格"
         // 循环统一绘制
         if (l->isMaskLayer) continue;
-        if (vecScreenTex) {
-            // 屏幕空间内容直绘(内容已在屏幕坐标系)。MVP带Y翻转(与图像路径
-            // ortho[5]=-2/fboH同朝向)。renderVectorLayerScreenRT内部各pass的
-            // begin/end已保存/恢复layersRT(进入时的当前目标) — 此处不得再
-            // begin(单槽m_savedRTV被覆盖→pass结尾恢复错目标=全图闪烁),
-            // 仅恢复脏区scissor与混合模式后绘制
-            render::g_backend->setScissorRect(dx0, dy0, dscW, dscH);
-            render::g_backend->setBlendMode(0);
-            render::Mat4 vecMvp;
-            render::mat4Identity(vecMvp);
-            vecMvp[5] = -1.f;   // Y翻转对齐图像路径的NDC朝向
-            render::g_backend->renderMesh(mesh, (render::TexHandle)vecScreenTex,
-                                           vecMvp, l->opacity, 0, 0, 0);
-            continue;   // 矢量层无Ctrl变形浮动副本
-        }
         render::TexHandle showTex = vecTex ? (render::TexHandle)vecTex
                                            : (render::TexHandle)l->texHandle;
         if (!showTex || showTex == render::INVALID_TEX) continue;
