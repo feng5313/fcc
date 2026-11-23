@@ -3599,6 +3599,23 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 纯单击(未移动)保留按下沿供主链释放分支弹控制点右键菜单。
   // 旋转在屏幕像素空间进行(normalizedToScreen→绕轴心→screenToNormalized),
   // 图像旋转/镜像下所见即所得; 轴心=锚点重心(与拖拽滚轮缩放同款)。
+  // (#14072-5) Shift+右键=矢量渐变填充(固定功能): 优先于控制点旋转/
+  // 右键功能映射(编辑工具)/曲线绘制 — 在此之前激活并消费按下沿
+  static bool s_rmbGradWasDown = false;
+  if (editor::isEditorActive() && rmbDown && !s_rmbGradWasDown &&
+      !rmbOnEditorPanel && (getCurrentMods() & BIND_MOD_SHIFT) != 0 &&
+      v.dimsLoaded && v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+    if (editor::editorVectorGradientPress((float)cursorPos.x, (float)cursorPos.y)) {
+      g_viewer.showToast(_("在画布拖动确定渐变的两个控制点"));
+      s_rmbWasDown = true;     // 消费RMB按下沿: 旋转/主链/编辑工具映射全跳过
+      s_rmbDraggingParticle = false;
+      s_rmbLongPressed = false;
+      s_rmbDownTime = curTime;
+      s_rmbDownX = (float)cursorPos.x;
+      s_rmbDownY = (float)cursorPos.y;
+    }
+  }
+  s_rmbGradWasDown = rmbDown;
   static bool s_rmbRotCurve = false;    // 旋转进行中
   static bool s_rmbRotMoved = false;    // 已发生旋转位移
   static bool s_rmbRotWasDown = false;  // 独立RMB边沿(编辑器右键工具模式s_rmbWasDown恒false)
@@ -3608,7 +3625,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   if (rmbDown && !s_rmbRotWasDown) {
     // 按下沿: 命中控制点 → 接管旋转
     s_rmbRotCurve = false;
-    if (!rmbOnEditorPanel && g_overlay.visible && v.dimsLoaded) {
+    if (!rmbOnEditorPanel && !editor::editorVectorGradientDragActive() &&
+        g_overlay.visible && v.dimsLoaded) {
       float dispW_rot = v.baseW * v.scale, dispH_rot = v.baseH * v.scale;
       float cx_rot = v.screenW * 0.5f + v.offsetX, cy_rot = v.screenH * 0.5f + v.offsetY;
       const bool flipRot = v.flipHRendered() && !editor::isEditorActive();
@@ -3636,6 +3654,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           s_rmbRotIdx = ci_rot;
           s_rmbRotCurve = true;
           s_rmbRotMoved = false;
+          // (#14072-8) 接管即取消滞留的overlay绘制(防旋转期间被4132采样成新线框)
+          if (g_overlay.isDrawing) g_overlay.isDrawing = false;
           // #2632: 右键接管旋转(或纯单击弹控制点菜单)即隐藏控制点悬浮提示
           g_viewer.hideToast();
           // 供主链释放分支判定(纯单击弹控制点菜单)
@@ -3711,8 +3731,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 编辑器模式: 右键功能是编辑工具(非Curve)时, 跳过所有画布右键交互(曲线绘制/戳刺/菜单)
   // 右键编辑功能由editor_ui.cpp的handleCanvasInteraction处理(rmb→lmb映射)
   // 控制点旋转进行中不置位(保住s_rmbWasDown翻转, 释放逻辑正常)
+  // (#14072-7) 右键在控制点上: 控制点右键菜单优先(不跳过, 纯单击弹菜单)
+  // (#14072-5) Shift+右键渐变拖拽中: 不跳过(释放分支需应用渐变)
   if (editor::isEditorActive() && editor::editorRightClickIsEditTool() &&
-      !s_rmbRotCurve)
+      !s_rmbRotCurve && !s_rmbOnControlPoint &&
+      !editor::editorVectorGradientDragActive())
     rmbOnEditorPanel = true; // 复用rmbOnEditorPanel标志跳过所有右键逻辑
   // FBX 模型右键拖拽旋转（orbit 相机）状态
   static bool s_rmbOrbitFbx = false;
@@ -3985,7 +4008,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   }
 #endif
 
-  if (rmbDown && !s_rmbWasDown) {
+  // (#14072-8) 右键功能=编辑工具时rmbOnEditorPanel已置位(3714): 主链
+  // press块必须跳过 — 旧行为泄漏startDrawing(RMB画笔同时启动overlay曲线
+  // 绘制且永不finalize) → isDrawing滞留, 后续右键旋转线框时4132持续采样
+  // → "旋转时同时画出新线框"。RMB在该模式完全归editor_ui映射(画笔等)
+  if (!rmbOnEditorPanel && rmbDown && !s_rmbWasDown) {
     s_rmbDownTime = curTime;
     s_rmbDownX = (float)cursorPos.x;
     s_rmbDownY = (float)cursorPos.y;
@@ -4050,11 +4077,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
       // (#2820/#14019风主令) 右键功能为线框时: Shift+右键=矢量渐变填充
       // (与Shift+左键同语义, 拖动两点=渐变控制点); 无矢量目标退回普通画线
+      // (#14072-5) Shift+右键渐变已由专用块优先激活(矢量层存在即消费按下沿),
+      // 此处Shift分支仅剩"无矢量层"回退画线; (#14072-2) 标记右键画出(建层用背景色)
       bool shiftHeld = (getCurrentMods() & BIND_MOD_SHIFT) != 0;
       if (shiftHeld && editor::editorVectorGradientPress((float)cursorPos.x,
-                                                         (float)cursorPos.y)) {
+                                                          (float)cursorPos.y)) {
         g_viewer.showToast(_("在画布拖动确定渐变的两个控制点"));
       } else {
+        editor::editorCurveDrawnWithRmb = true;   // (#14072-2) 右键画线框
         startDrawing((float)cursorPos.x, (float)cursorPos.y);
       }
       v.needsUpdate = true;
@@ -4237,6 +4267,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         // 1. 取色器: 右键取背景色
         // 2. 面板区域: 面板有自己的右键功能
         // 3. 右键功能配置为编辑工具(非Curve): 右键执行编辑操作, 不弹菜单
+        //    (#14072-7) 悬停控制点例外: 控制点右键菜单优先于右键编辑功能
         // 4. (#12470) 右键已被插件capture矩形认领(见上方rmbCapturedByPlugin)
         // 5. (#2785) WARP速览图先行期(含主循环已起但NV帧未上前台的窗口段)
         //    — 右键由warpboot pumpMessage记录延迟操作, DX正式图接管时统一
@@ -4247,7 +4278,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           suppressMenu = true;
         if(rmbOnEditorPanel)
           suppressMenu = true;
-        if(editor::isEditorActive() && editor::editorRightClickIsEditTool())
+        if(editor::isEditorActive() && editor::editorRightClickIsEditTool() &&
+           !g_contextMenuOnCtrlPt)
           suppressMenu = true;
         if(rmbCapturedByPlugin)
           suppressMenu = true;
@@ -4440,7 +4472,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
     bool startedAnchorDrag = false;
     bool startedSkyLineDrag = false;
-    if (v.dimsLoaded && g_overlay.visible) {
+    // (#14072-5) Shift+左键=矢量渐变填充(固定功能): 跳过控制点拖拽拦截
+    // (旧实现按下点在控制点上时被锚点拖拽抢走 → 渐变"经常失效")
+    if (v.dimsLoaded && g_overlay.visible &&
+        !(editor::isEditorActive() &&
+          (getCurrentMods() & BIND_MOD_SHIFT) != 0)) {
       float dispW = v.baseW * v.scale;
       float dispH = v.baseH * v.scale;
       float cx = v.screenW * 0.5f + v.offsetX;
@@ -4459,10 +4495,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         g_viewer.hideToast();
         // (#2830) 绑定线框模式: 画笔工具左键点击锚点=切换该线框边线与画笔的
         // 绑定; 此模式下左键不得拖动锚点(防误拖动), 也不做任何绘制
+        // (#14072-2) 消费标志: 锚点按下的整个按住期间编辑工具不起笔迹
         if (editor::isEditorActive() &&
             editor::editorCtx().currentTool == editor::Tool::Brush &&
             editor::editorCtx().brush.bindFrame) {
           editor::editorToggleBrushBoundEdge(ci);
+          editor::editorNotifyAnchorLmbConsumed();
           v.needsUpdate = true;
           startedAnchorDrag = true;   // 拦截本次按下(不进入拖拽/绘制)
         } else {
@@ -4493,6 +4531,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                                v.flipHRendered() && !editor::isEditorActive());
         v.needsUpdate = true;
         startedAnchorDrag = true;
+        if (editor::isEditorActive())
+          editor::editorNotifyAnchorLmbConsumed();   // (#14072-2) 锚点拖拽同样不起笔迹
         }   // (#2830) else: 非绑定模式才进入拖拽
       }
     }
@@ -4530,17 +4570,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
     // 编辑器模式: Shift+左键=矢量渐变填充(#14073-2 任意工具对选中矢量线框
     // 图层有效); Curve工具左键启动曲线绘制(Shift无矢量目标时也退回画线框)
+    // (#14072-5) 不要求overlay可见(固定功能, 矢量层存在即渐变)
     if (!startedAnchorDrag && !startedSkyLineDrag && editor::isEditorActive() &&
-        g_overlay.visible && v.dimsLoaded &&
+        v.dimsLoaded &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
       // (#2820/#14009-3) Shift+左键=矢量渐变填充: 选中矢量线框图层时拖动
       // 两点=渐变控制点(不画线框); 无矢量目标且Curve工具时退回普通画线框
       bool shiftHeld = (getCurrentMods() & BIND_MOD_SHIFT) != 0;
       if (shiftHeld && editor::editorVectorGradientPress((float)cursorPos.x,
-                                                          (float)cursorPos.y)) {
+                                                           (float)cursorPos.y)) {
         g_viewer.showToast(_("在画布拖动确定渐变的两个控制点"));
       } else if (editor::editorCtx().currentTool == editor::Tool::Curve) {
         // 画线框仅Curve工具(Shift但无矢量目标时退回普通画线框)
+        editor::editorCurveDrawnWithRmb = false;   // (#14072-2) 左键画线框=前景色
         startDrawing((float)cursorPos.x, (float)cursorPos.y);
       }
       v.needsUpdate = true;

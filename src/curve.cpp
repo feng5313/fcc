@@ -4738,6 +4738,26 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   static std::vector<ImVec2> s_samples;
   static std::vector<ImVec2> s_anchorsScr;
 
+  // (#14072-6) 编辑器模式: 鼠标悬停在任一锚点上(抓取半径内) → 该曲线所有
+  // 锚点半透明(其余曲线锚点隐藏, 画面更清爽; 曲线本身不受影响)
+  int hoverAnchorCurve = -1;
+  if (editor::isEditorActive()) {
+    for (size_t hci = 0; hci < curves.size() && hoverAnchorCurve < 0; hci++) {
+      const auto &hc = curves[hci];
+      if (hc.anchors.size() < (hc.open ? size_t(2) : size_t(3)))
+        continue;
+      for (const auto &a : hc.anchors) {
+        ImVec2 hp = normalizedToScreen(a, centerX, centerY, dispW, dispH,
+                                       rotationDeg, flipH);
+        float hdx = hp.x - mouseX, hdy = hp.y - mouseY;
+        if (hdx * hdx + hdy * hdy <= grabRadius * grabRadius) {
+          hoverAnchorCurve = (int)hci;
+          break;
+        }
+      }
+    }
+  }
+
   for (size_t ci = 0; ci < curves.size(); ci++) {
     const auto &curve = curves[ci];
     // (#2820) 非闭合曲线2锚点即有效(绘制控制点); 闭合曲线需≥3
@@ -4783,13 +4803,18 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                                             dispW, dispH, rotationDeg, flipH);
     }
     for (size_t ai = 0; ai < nAnch; ai++) {
+      // (#14072-6) 悬停锚点: 其他曲线锚点隐藏
+      if (hoverAnchorCurve >= 0 && (int)ci != hoverAnchorCurve)
+        continue;
       bool isActive = ((int)ci == g_overlay.dragCurveIdx &&
                        (int)ai == g_overlay.dragAnchorIdx) ||
                       ((int)ci == g_overlay.hoverCurveIdx &&
                        (int)ai == g_overlay.hoverAnchorIdx);
       const ImVec2 &p = s_anchorsScr[ai];
       float fade = 1.0f;
-      if (vectorHidden && !isActive) {
+      if (hoverAnchorCurve >= 0)
+        fade = 0.5f;   // (#14072-6) 悬停曲线所有锚点半透明
+      else if (vectorHidden && !isActive) {
         float dx = p.x - mouseX, dy = p.y - mouseY;
         float d = std::sqrt(dx * dx + dy * dy);
         fade = d < anchorFadeDist ? (1.0f - d / anchorFadeDist) : 0.0f;
@@ -4824,6 +4849,34 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       dl->AddRect(p0, p1, drawColor, 0, 0, 2.0f);
       // 半透明填充提示
       dl->AddRectFilled(p0, p1, drawFillColor, 0);
+    } else if (editor::isEditorActive() &&
+               editor::editorCtx().brush.vectorMode && !g_overlay.drawRectMode) {
+      // (#14072-2) 矢量图模式画线框: 实时预览=画笔笔迹dab(与矢量笔迹同一
+      // 放置核心strokeComputeDabsCore), 右键画=背景色 — 非纯线框线条
+      const auto &br = editor::editorCtx().brush;
+      const auto &gr = editor::editorCtx().gradient;
+      const bool rmbDrawn = editor::editorCurveDrawnWithRmb;
+      const uint8_t *col = rmbDrawn ? gr.c2 : br.color;
+      const float opa = rmbDrawn ? gr.c2[3] / 255.f : br.opacity;
+      const float scale = editor::editorCtx().canvasW > 0
+                              ? dispW / (float)editor::editorCtx().canvasW
+                              : 1.f;
+      const float radius = std::max(br.size * 0.5f, 0.05f) * scale;
+      std::vector<float> dabX, dabY;
+      float dabOpa = 1.f;
+      editor::StrokeDabState ds;
+      const auto &dp = g_overlay.drawPoints;
+      editor::strokeComputeDabsCore(dp[0].x, dp[0].y, dp[0].x, dp[0].y, radius,
+                                    (int)br.shape, opa, 1.f, false, &ds, dabX,
+                                    dabY, dabOpa);
+      for (size_t k = 1; k < dp.size(); k++)
+        editor::strokeComputeDabsCore(dp[k - 1].x, dp[k - 1].y, dp[k].x,
+                                      dp[k].y, radius, (int)br.shape, opa,
+                                      1.f, false, &ds, dabX, dabY, dabOpa);
+      ImU32 dabCol = IM_COL32(col[0], col[1], col[2],
+                              (int)(opa * 255.f + 0.5f));
+      for (size_t k = 0; k < dabX.size(); k++)
+        dl->AddCircleFilled(ImVec2(dabX[k], dabY[k]), radius, dabCol);
     } else {
       // 曲线绘制: 显示鼠标轨迹
       dl->AddPolyline(g_overlay.drawPoints.data(),

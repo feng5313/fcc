@@ -834,12 +834,16 @@ struct EditorCursorState {
     double drawT = 0;          // 最后一次实际绘制时刻(platformGetTime), env诊断跟随滞后用
     double moveT = 0;          // 最后一次光标坐标被更新时刻(鼠标消息驱动)
     unsigned long long drawCount = 0;  // 累计绘制帧数(env算光标上屏率)
+    // (#14072-5) 强制显示系统箭头: 绑定线框模式画布区无ImGui窗口, ImGui后端
+    // 会把OS光标隐藏(None) — 不强制箭头则GPU环(已抑制)与鼠标箭头双双消失
+    bool arrowWanted = false;
 };
 extern EditorCursorState g_cursorState;
 void drawEditorCursorGPU();
 // (#2678风主令·终版) GPU统一光标: 硬件光标机制已删除(驱动乱码/换代方块/尺寸
 // 上限三重不可靠); WM_SETCURSOR按editorGpuCursorHidesArrow隐藏箭头防双光标
 bool editorGpuCursorHidesArrow();    // GPU环绘制期应隐藏系统箭头
+bool editorArrowForced();            // (#14072-5) 强制显示系统箭头(绑定线框模式)
 void editorUpdateBrushCursorFrame(); // GPU统一光标帧钩子(箭头恢复转换)
 /// 画布按住操作中(画笔涂描/橡皮/渐变拖动/选区框选) — 主循环解除帧率上限，光标跟手
 bool editorCanvasInteracting();

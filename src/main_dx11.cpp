@@ -908,9 +908,17 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // (#2678风主令·终版) 画笔光标统一GPU反色环(硬件光标机制已删除);
         // 环绘制期(editorGpuCursorHidesArrow)隐藏系统箭头防双光标,
         // 环结束后editorUpdateBrushCursorFrame恢复箭头。
-        if (LOWORD(lParam) == HTCLIENT && editor::editorGpuCursorHidesArrow()) {
-            SetCursor(nullptr);
-            return TRUE;
+        // (#14072-5) 强制箭头(绑定线框模式): 画布区无ImGui窗口, ImGui后端
+        // 会隐藏OS光标(None) — 不强制则环(已抑制)与鼠标双双消失
+        if (LOWORD(lParam) == HTCLIENT) {
+            if (editor::editorGpuCursorHidesArrow()) {
+                SetCursor(nullptr);
+                return TRUE;
+            }
+            if (editor::editorArrowForced()) {
+                SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                return TRUE;
+            }
         }
         break;
     case WM_CLOSE:

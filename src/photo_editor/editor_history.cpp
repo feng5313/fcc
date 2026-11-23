@@ -133,7 +133,9 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
                 ls.pixelPatch = true;
             }
             // mask补丁(层有mask时)
-            if (!layer->eraseMask.empty() &&
+            // (#14072-4) 矢量图层不记录mask: 内容=锚点+样式(快照已含),
+            // eraseMask可由锚点重建(undo恢复后s_curveMaskDirty重算)
+            if (!layer->isVectorLayer && !layer->eraseMask.empty() &&
                 layer->eraseMask.size()==(size_t)layer->w*layer->h) {
                 std::vector<uint8_t> mp((size_t)rw*rh);
                 for (int y=0;y<rh;y++)
@@ -169,7 +171,8 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
                 if (any)
                     ls.pixels = std::make_shared<const std::vector<uint8_t>>(layer->pixels);
             }
-            if (!layer->eraseMask.empty()) {
+            // (#14072-4) 矢量图层不记录mask(锚点+样式即全部内容, 见补丁路径注)
+            if (!layer->isVectorLayer && !layer->eraseMask.empty()) {
                 bool anyMask=false;
                 for(size_t k=0;k<layer->eraseMask.size();k++){
                     if(layer->eraseMask[k]>0){anyMask=true;break;}

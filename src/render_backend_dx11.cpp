@@ -2460,6 +2460,9 @@ public:
     }
 
     // ② 纹理合成: src(straight-alpha) over到dstRT(ox,oy)偏移, clip调制alpha
+    // (#14072-1) straight over含除法在shader内完成(dst取快照srv, 读写同纹理
+    // 禁止) — 旧blend实现rgb=src.rgb*srcA+dst.rgb*(1-srcA)把straight dst当
+    // premul混, 半透明RGB被预乘=层内容显示变暗(笔迹抬起后变暗根因)
     void compositeTexPass(TexHandle dstRT, TexHandle srcTex, TexHandle clipTex,
                           int ox, int oy, int channelMask = 0xF) override {
         if ((channelMask & 0xF) == 0) return;   // 无可写通道, 跳过
@@ -2471,6 +2474,15 @@ public:
         if (sit == g_dx11Textures.end() || !sit->second.srv) return;
         auto dit = g_dx11Textures.find(dstRT);
         if (dit == g_dx11Textures.end() || !dit->second.tex) return;
+        // dst快照(straight): shader采样dst计算over(Replace直写回dstRT)
+        TexHandle snap = createStagingTexture(dit->second.w, dit->second.h);
+        if (snap == INVALID_TEX) return;
+        copyTexture(snap, dstRT);
+        auto qit = g_dx11Textures.find(snap);
+        if (qit == g_dx11Textures.end() || !qit->second.srv) {
+            destroyTexture(snap);
+            return;
+        }
         ID3D11ShaderResourceView* clipSrv = nullptr;
         if (clipTex != INVALID_TEX) {
             auto cit = g_dx11Textures.find(clipTex);
@@ -2485,32 +2497,20 @@ public:
         cb.p1[2] = (float)ox;            cb.p1[3] = (float)oy;
         cb.p2[0] = clipSrv ? 1.f : 0.f;
         cb.p2[1] = (float)maskChannelOf(clipTex);
-        if (!writeCB(&m_compositeCB, sizeof(cb), &cb)) return;
+        cb.p2[2] = (float)(channelMask & 0xF);   // shader内复刻旧写掩码语义
 
-        // straight-alpha over + 通道写掩码(同paintDabs的[channelMask]缓存模式)
-        int mi = channelMask & 0xF;
-        UINT wm = 0;
-        if (mi & 1) wm |= D3D11_COLOR_WRITE_ENABLE_RED;
-        if (mi & 2) wm |= D3D11_COLOR_WRITE_ENABLE_GREEN;
-        if (mi & 4) wm |= D3D11_COLOR_WRITE_ENABLE_BLUE;
-        if (mi & 8) wm |= D3D11_COLOR_WRITE_ENABLE_ALPHA;
-        if (!m_compositeBlend[mi]) {
-            D3D11_BLEND_DESC bd = {};
-            bd.RenderTarget[0].BlendEnable = TRUE;
-            bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;       // rgb = src.rgb*srcA
-            bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;  //      + dst.rgb*(1-srcA)
-            bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-            bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;        // a = srcA + dstA*(1-srcA)
-            bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-            bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-            bd.RenderTarget[0].RenderTargetWriteMask = wm;
-            g_dx11.device->CreateBlendState(&bd, &m_compositeBlend[mi]);
+        if (!writeCB(&m_compositeCB, sizeof(cb), &cb)) {
+            destroyTexture(snap);
+            return;
         }
-
-        if (!beginPaintTarget(dstRT)) return;
-        drawEditorPassQuad(m_compositePS, m_compositeCB, sit->second.srv,
-                           clipSrv, m_compositeBlend[mi]);
+        if (!beginPaintTarget(dstRT)) {
+            destroyTexture(snap);
+            return;
+        }
+        drawEditorPassQuad3(m_compositePS, m_compositeCB, sit->second.srv,
+                            qit->second.srv, clipSrv, nullptr);   // Replace直写
         endPaintTarget();
+        destroyTexture(snap);
     }
 
     // ②b (#2743) 粘贴apply: 画布空间premul srcRT(F16)按mvp重采样(premul域

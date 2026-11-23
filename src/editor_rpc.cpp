@@ -754,6 +754,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     }
                 };
                 apply(ctx.brush, true);
+                // (#14072-8) RPC一致性: 仅传color时其alpha同步到画笔透明度
+                // (双传color+opacity=显式opacity优先)
+                if (args.contains("color") && !args.contains("opacity"))
+                    ctx.brush.opacity = ctx.brush.color[3] / 255.f;
                 if (args.contains("eraser") && args["eraser"].is_object()) {
                     const json& e = args["eraser"];
                     if (e.contains("size"))
@@ -837,11 +841,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         p.first *= (float)ctx.canvasW;
                         p.second *= (float)ctx.canvasH;
                     }
-                // (#2830) 绑定线框模式阻断绘制(RPC stroke=画笔行为, 同鼠标路径
-                // 画笔标签页勾选bindFrame后画笔不绘制: 左键仅绑定锚点)
-                if (ctx.brush.bindFrame)
-                    return json{{"error",
-                                 "stroke: bindFrame mode blocks painting"}};
+                // (#2830→#14072-2) 绑定线框模式不再阻断RPC绘制(新语义: 仅左键
+                // 点击锚点=绑定切换, 锚点外=画笔流程; RPC无锚点概念恒可画)
                 // (#2830) 矢量图模式: 画笔笔画生成矢量非闭合曲线(并入矢量线框层)
                 if (ctx.brush.vectorMode && !pEraser) {
                     float vb[4] = {1e30f, 1e30f, -1e30f, -1e30f};
@@ -853,11 +854,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     }
                     if (vb[2] < vb[0]) { vb[0]=vb[1]=vb[2]=vb[3]=0.f; }
                     // (#14078) 与鼠标路径同流程: 笔迹承载层→转矢量曲线→向下合并
+                    // (#14072-2) bind=true=右键语义: 新曲线自动绑定当前画笔
                     editor::Layer* sl = ctx.addLayerAt(
                         std::clamp(ctx.activeLayerIdx + 1, 0,
                                    (int)ctx.layers.size()),
                         "vectorStrokeRpc");
-                    editor::editorFinishVectorStroke(sl, pts);
+                    editor::editorFinishVectorStroke(sl, pts,
+                                                     args.value("bind", false));
                     json res;
                     res["ok"] = true;
                     res["vector"] = true;
@@ -876,6 +879,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     memcpy(p.color, pColor, 4);
                 else
                     memcpy(p.color, ctx.brush.color, 4);
+                // (#14072-1) 只传color未传opacity: 按颜色alpha派生笔迹透明度
+                // (与#14072-8同步语义一致: fg alpha≡笔刷透明度; 有效透明度
+                // 在editorPaintStrokeProg单次施加, 不再乘color[3])
+                if (hasColor && pOpacity < 0)
+                    p.opacity = p.color[3] / 255.f;
                 float bbox[4] = {0, 0, 0, 0};
                 int target = editor::editorPaintStrokeProg(pts, p, layerIdx, bbox);
                 if (target < 0)

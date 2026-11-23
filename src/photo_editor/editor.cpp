@@ -1102,19 +1102,25 @@ bool EditorContext::mergeSelectedLayers() {
     };
     std::vector<MSlot> slots;
 
-    // 分类: 0=普通像素, 1=蒙版, 2=线框正选, 3=线框反选
+    // 分类: 0=普通像素, 1=蒙版, 2=线框正选, 3=线框反选, 4=矢量图正选, 5=矢量图反选
+    // (#14072-6) 矢量图与普通线框不可跨类型合并(锚点语义+渲染管线不同)
     auto groupOf = [](const Layer* l) -> int {
         if (!l) return -1;
-        if (l->isCurveLayer) return l->inverted ? 3 : 2;
+        if (l->isCurveLayer) {
+            if (l->isVectorLayer) return l->inverted ? 5 : 4;
+            return l->inverted ? 3 : 2;
+        }
         return l->isMaskLayer ? 1 : 0;
     };
 
-    std::vector<std::pair<int, Layer*>> groups[4]; // sel升序收集 → 组内首个=最底部原始位置
+    std::vector<std::pair<int, Layer*>> groups[6]; // sel升序收集 → 组内首个=最底部原始位置
     for (int i : sel) {
         Layer* l = layers[i].get();
         if (!l) continue;
         // 豁免层: 结构必须原样保留(不参与同类合并)
-        if (!l->visible || l->locked || l->isImported || l->isAnimationFrame) {
+        // (#14072-7) 可见性不再阻挡合并(风主令): 隐藏层同样参与合并;
+        // 合并结果可见性=成员中任一可见
+        if (l->locked || l->isImported || l->isAnimationFrame) {
             slots.push_back({i, l == activePtr, true, std::move(layers[i])});
             continue;
         }
@@ -1128,6 +1134,8 @@ bool EditorContext::mergeSelectedLayers() {
         if (g.empty()) return;
         bool ca = false;
         for (auto& m : g) if (m.second == activePtr) { ca = true; break; }
+        bool anyVis = false;   // (#14072-7) 合并结果可见性=成员任一可见
+        for (auto& m : g) if (m.second->visible) { anyVis = true; break; }
         const int order = g[0].first;
         if (g.size() == 1) { // 该类型只有一个成员: 无需合成, 原样保留
             slots.push_back({order, ca, true, std::move(layers[g[0].first])});
@@ -1150,6 +1158,7 @@ bool EditorContext::mergeSelectedLayers() {
             uniqueLayerName(asMask ? _("蒙版") : _("图层")), canvasW, canvasH);
         std::memcpy(l->pixels.data(), buf.data(), buf.size());
         if (asMask) l->isMaskLayer = true;   // (#2750) 蒙版层=完整RGBA像素+标记
+        l->visible = anyVis;                 // (#14072-7) 结果可见性=成员任一可见
         l->texDirty = true;
         // undo增量: 继承首个源层身份 + 变化区=参与合并层的并集
         l->histId = pend[0]->histId;
@@ -1171,23 +1180,31 @@ bool EditorContext::mergeSelectedLayers() {
     compositeGroup(1, groups[1]);
 
     // 线框组: eraseMask取最大+锚点合并(无CPU/GPU像素合成开销); 正选/反选各成一个层
+    // (#14072-6) 矢量图组(4/5)与普通线框组(2/3)各自独立合并, 互不跨类型
     auto curveGroup = [&](int type, std::vector<std::pair<int, Layer*>>& g) {
         if (g.empty()) return;
         bool ca = false;
         for (auto& m : g) if (m.second == activePtr) { ca = true; break; }
+        bool anyVis = false;   // (#14072-7) 合并结果可见性=成员任一可见
+        for (auto& m : g) if (m.second->visible) { anyVis = true; break; }
         const int order = g[0].first;
         if (g.size() == 1) { slots.push_back({order, ca, true, std::move(layers[g[0].first])}); return; }
         bool allText = true;
         for (auto& m : g) if (!m.second->isTextMask) { allText = false; break; }
-        const bool inv = (type == 3);
+        const bool inv = (type == 3 || type == 5);
+        const bool vec = (type >= 4);
         // #13680 层名禁操作用语: "线框合并"→"线框NN"; 反选=基础名+序号+"(反选)"状态描述
+        // (#14072-6) 矢量组命名"矢量图<id>"(i18n, 与建层/自立命名同语义)
         auto mc = std::make_unique<Layer>(
-            uniqueLayerName(allText ? _("文字蒙版") : _("线框")) +
-                (inv ? (std::string("(") + _("反选") + ")") : std::string()),
+            vec ? nextVectorLayerName(*this, true)
+                : (uniqueLayerName(allText ? _("文字蒙版") : _("线框")) +
+                   (inv ? (std::string("(") + _("反选") + ")") : std::string())),
             canvasW, canvasH);
         mc->isCurveLayer = true;
-        mc->isTextMask = allText;
+        mc->isTextMask = allText && !vec;   // 矢量组恒非文字蒙版
+        mc->isVectorLayer = vec;            // (#14072-6) 矢量组合并结果=矢量图层
         mc->inverted = inv;
+        mc->visible = anyVis;               // (#14072-7) 结果可见性=成员任一可见
         mc->initEraseMask();
         // 源层move出槽(置空): 尾部"未选中层"循环按非空槽回收, 不置空会原样放回=旧层未删除
         std::vector<std::unique_ptr<Layer>> pend;
@@ -1201,6 +1218,8 @@ bool EditorContext::mergeSelectedLayers() {
     };
     curveGroup(2, groups[2]);
     curveGroup(3, groups[3]);
+    curveGroup(4, groups[4]);   // (#14072-6) 矢量图正选组
+    curveGroup(5, groups[5]);   // (#14072-6) 矢量图反选组
 
     // 未选中层: 原样保留(位置不变); 已移走/被并的源层槽为空则跳过
     for (size_t i = 0; i < layers.size(); i++) {
@@ -1243,6 +1262,8 @@ void EditorContext::mergeDown(int idx) {
                 Layer* botL=layers[bot2].get();
                 // 正选和反选不可合并
                 if(botL->inverted!=top->inverted) continue;
+                // (#14072-6) 线框/矢量图不可跨类型合并(锚点语义+渲染管线不同)
+                if(botL->isVectorLayer!=top->isVectorLayer) continue;
                 mergeCurveLayers(botL,top);
                 botL->texDirty=true;
                 botL->maskTexDirty=true;

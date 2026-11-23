@@ -149,8 +149,31 @@ std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
 
 // (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量非闭合曲线, 向下合并到
 // 矢量线框图层(strokeLayer=实时dab承载层; pts=画布像素笔迹点)
+// (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
+// 不自动绑定(风主令: 右键画的矢量线框不绑定画笔)
 void editorFinishVectorStroke(Layer* strokeLayer,
-                              const std::vector<std::pair<float,float>>& pts);
+                              const std::vector<std::pair<float,float>>& pts,
+                              bool bindBrush = false, bool useBgColor = false);
+
+// (#14072-1) 笔迹dab放置核心(状态可注入): 矢量边线渲染与像素笔迹复用
+// 同一放置流程(间距/透明度/喷枪语义完全一致)。stLocal=null用绘画全局
+// 间距状态(进行中笔迹跨帧一致), 否则用调用方局部状态; idleAccum=false
+// 供静态渲染(喷枪不按时间累积)。追加不清空dabX/dabY(调用方控制)
+struct StrokeDabState { float remDist = 0.f; float accumDabs = 0.f; };
+void strokeComputeDabsCore(float lx, float ly, float cx, float cy, float radius,
+                           int shape, float opacity, float flow, bool idleAccum,
+                           StrokeDabState* stLocal,
+                           std::vector<float>& dabX, std::vector<float>& dabY,
+                           float& dabOpacity);
+
+// (#14072-2) 最近一次overlay曲线由右键画出(input_handler按下处置位,
+// 建层时读取: 右键线框=背景色): true=右键
+extern bool editorCurveDrawnWithRmb;
+
+// (#14072-2) input_handler锚点命中消费本次LMB按下(绑定切换/锚点拖拽)时
+// 置位(单帧, input_handler先于editor_ui帧执行); editor_ui读后即清并
+// latch到释放 — 锚点按下的整个按住期间编辑工具不起笔迹
+void editorNotifyAnchorLmbConsumed();
 
 // (#2820/#14018风主令) 矢量线框渐变控制点随几何变换同步(与curveAnchors同公式):
 // 图层编辑tab缩放/旋转/翻转、全图旋转90°/水平翻转、curve_transform RPC共用;

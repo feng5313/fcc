@@ -573,10 +573,11 @@ static struct { bool active=false; float sx=0.f,sy=0.f; } s_vecGrad;
 bool editorVectorGradientPress(float mx,float my){
     auto&ctx=editorCtx();
     if(!isEditorActive())return false;
-    for(int idx:ctx.getSelectedIndices()){
-        if(idx<0||idx>=(int)ctx.layers.size())continue;
-        Layer*cl=ctx.layers[idx].get();
-        if(cl&&cl->isCurveLayer&&cl->isVectorLayer){
+    // (#14072-5) 文档中存在矢量线框图层即可激活(旧实现要求已选中→
+    // "经常失效"; 未选中时释放由applyVectorGradientFill给出操作提示)
+    for(const auto&lp:ctx.layers){
+        const Layer*cl=lp.get();
+        if(cl&&cl->isCurveLayer&&cl->isVectorLayer&&!cl->curveAnchors.empty()){
             float cx,cy;ctx.screenToCanvas(mx,my,cx,cy);
             s_vecGrad.active=true;s_vecGrad.sx=cx;s_vecGrad.sy=cy;
             return true;
@@ -604,7 +605,17 @@ static struct {
     bool active=false;
     Layer* layer=nullptr;   // 笔迹承载层(画完合并; 中断时孤儿清理)
     std::vector<std::pair<float,float>> pts;
+    bool rmb=false;         // (#14072-2) 右键笔画: 收尾边线用背景色(不自动绑定)
 } s_vecStroke;
+
+// (#14072-2) 最近一次overlay曲线由右键画出(input_handler按下处置位):
+// 矢量图勾选时右键画的线框=当前画笔+背景色
+bool editorCurveDrawnWithRmb=false;
+
+// (#14072-2) 锚点LMB消费标志(input_handler置位, editor_ui读后即清)
+static bool s_anchorLmbConsumed=false;
+void editorNotifyAnchorLmbConsumed(){s_anchorLmbConsumed=true;}
+static bool editorAnchorLmbConsumedRead(){bool v=s_anchorLmbConsumed;s_anchorLmbConsumed=false;return v;}
 
 // (#14080) 标准形式图层名判定: 前缀+纯数字(如"矢量图3"/"线框01");
 // 自动改名仅作用于标准名 — 手动改过名的图层绝不自动改名
@@ -724,8 +735,11 @@ static void editorSyncBrushBoundEdges(){
 // (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量非闭合曲线图层,
 // 自动向下合并到矢量线框图层(无目标=自立为矢量线框图层"矢量图<id>")
 // strokeLayer=实时dab承载层(像素仅预览, 转曲线后弃); pts=画布像素笔迹点
+// (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
+// bindBrush仅RPC显式bind=true(鼠标右键笔画不自动绑定, 风主令)
 void editorFinishVectorStroke(Layer* strokeLayer,
-                              const std::vector<std::pair<float,float>>& pts){
+                              const std::vector<std::pair<float,float>>& pts,
+                              bool bindBrush, bool useBgColor){
     auto&ctx=editorCtx();
     if(!strokeLayer)return;
     int strokeIdx=-1;
@@ -757,6 +771,10 @@ void editorFinishVectorStroke(Layer* strokeLayer,
     anchors.reserve(fitted.size());
     for(const auto&p:fitted)anchors.push_back({p.x,p.y});
     Layer::VectorStyle st=vectorStyleFromBrush(ctx);
+    if(useBgColor){   // (#14072-2) 右键笔画=背景色(透明度=背景色alpha, 同#14072-9语义)
+        memcpy(st.color,ctx.gradient.c2,4);
+        st.opacity=ctx.gradient.c2[3]/255.f;
+    }
     // 笔迹层像素弃(仅实时预览用), 层转为矢量非闭合曲线图层
     strokeLayer->releaseTexture();
     strokeLayer->pixels.clear();
@@ -770,17 +788,30 @@ void editorFinishVectorStroke(Layer* strokeLayer,
     strokeLayer->curveInverted={false};
     strokeLayer->curveOpen={1};
     strokeLayer->curveStyles={st};
-    // 向下合并: 笔迹层下方最近的矢量线框图层
+    // 向下合并: 仅紧邻下方为矢量线框图层时合并(#14072-4: 中间隔着像素/
+    // 蒙版/普通线框层=不合并, 自立保持图层遮挡关系 — 跨层合并会把笔迹
+    // 挪到下方矢量层, 破坏与中间像素层的遮挡)
     int target=-1;
     for(int i=strokeIdx-1;i>=0;i--){
         const Layer* l=ctx.layers[i].get();
-        if(l&&l->isCurveLayer&&l->isVectorLayer){target=i;break;}
+        if(!l)continue;
+        if(l->isCurveLayer&&l->isVectorLayer)target=i;
+        break;   // 只看第一个有效层: 非矢量线框=不跨类型合并
     }
     if(target>=0){
         editorMergeCurveLayers(ctx.layers[target].get(),strokeLayer);
+        // (#14072-2) bindBrush仅RPC显式bind=true; 鼠标右键笔画不自动绑定(风主令)
+        if(bindBrush&&!ctx.layers[target]->curveStyles.empty())
+            ctx.layers[target]->curveStyles.back().brushBound=true;
         ctx.deleteLayer(strokeIdx);   // 选中/多选索引已内部修正
     }else{
-        strokeLayer->name=nextVectorLayerName(ctx,true);   // 自立=矢量线框图层
+        // (#14072-3) 自立命名: 承载层创建时已预命名标准"矢量图<id>"(begin),
+        // 已是标准矢量图名则不重命名(nextVectorLayerName扫描含自身会把
+        // 矢量图N误改成矢量图N+1 — 名字翻倍bug); 非标准名(RPC临时名等)才命名
+        if(!isStdLayerName(_("矢量图"),strokeLayer->name))
+            strokeLayer->name=nextVectorLayerName(ctx,true);   // 自立=矢量线框图层
+        if(bindBrush&&!strokeLayer->curveStyles.empty())
+            strokeLayer->curveStyles[0].brushBound=true;   // (#14072-2) 仅RPC显式bind
     }
     syncOverlayFromCurveLayers();            // 层结构变化必须同步overlay
     ctx.markDirty();g_viewer.needsUpdate=true;
@@ -1104,16 +1135,17 @@ static render::TexHandle getRangeClipTexture(EditorContext& ctx, bool curveOnly 
 
 // dab位置计算(单次, 需求#2734-4): 推进s_remDist/s_accumDabs全局间距状态
 // 多图层绘制共享同一dab序列, 状态只推进一次保证各层笔迹一致
-static void strokeComputeDabs(float lx, float ly, float cx, float cy,
-                              float radius, int shape, float opacity, float flow,
-                              std::vector<float>& dabX, std::vector<float>& dabY,
-                              float& dabOpacity) {
-    dabX.clear(); dabY.clear();
+// (#14072-1) 核心抽出(状态可注入): 矢量边线渲染与像素笔迹复用同一放置流程
+static void strokeComputeDabsImpl(float lx, float ly, float cx, float cy,
+                                  float radius, int shape, float opacity, float flow,
+                                  bool idleAccum, float& remDist, float& accumDabs,
+                                  std::vector<float>& dabX, std::vector<float>& dabY,
+                                  float& dabOpacity) {
     // 画笔不受帧率影响: dab仅按距离放置, 不按时间
     // 圆形/斜条/粉笔: MAX alpha blend, 紧密间距, 不累积
     // 喷枪(shape==2): 颗粒喷洒, ADD alpha累积, 静止时也累积
     bool isParticle = (shape == 2); // 仅喷枪走颗粒ADD路径
-    bool accumOnIdle = (shape == 2); // 仅喷枪静止时累积
+    bool accumOnIdle = idleAccum && (shape == 2); // 喷枪静止时累积(静态渲染关)
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
     float spacing;
@@ -1134,42 +1166,66 @@ static void strokeComputeDabs(float lx, float ly, float cx, float cy,
             // 目标: 每秒放置 sprayRate 个dab, deltaTime越大放越多
             float dt = ImGui::GetIO().DeltaTime;
             float sprayRate = 30.0f; // 每秒30个dab (约0.5秒填满一个区域)
-            s_accumDabs += dt * sprayRate;
-            int numDabs = (int)s_accumDabs;
-            s_accumDabs -= numDabs;
+            accumDabs += dt * sprayRate;
+            int numDabs = (int)accumDabs;
+            accumDabs -= numDabs;
             for (int i = 0; i < numDabs && i < 10; i++) { // 每帧最多10个dab防止极端情况
                 dabX.push_back(cx);
                 dabY.push_back(cy);
             }
-            s_remDist = 0.f;
+            remDist = 0.f;
         } else {
             // 其他形状/粉笔: 静止时仅初始dab (帧率独立, 不累积)
-            if (s_remDist < -0.5f) {
+            if (remDist < -0.5f) {
                 // 已画过初始dab
             } else {
                 dabX.push_back(cx);
                 dabY.push_back(cy);
-                s_remDist = -1.f;
+                remDist = -1.f;
             }
         }
     } else {
         // 沿路径放置dab, 考虑跨帧残留距离
-        // 如果s_remDist为负(初始dab标记), 重置为0开始正常间距
-        if (s_remDist < 0.f) s_remDist = 0.f;
+        // 如果remDist为负(初始dab标记), 重置为0开始正常间距
+        if (remDist < 0.f) remDist = 0.f;
         float nx = dx / segLen, ny = dy / segLen;
-        float dist = s_remDist;
+        float dist = remDist;
         while (dist <= segLen) {
             dabX.push_back(lx + nx * dist);
             dabY.push_back(ly + ny * dist);
             dist += spacing;
         }
-        s_remDist = dist - segLen;
+        remDist = dist - segLen;
         // 确保至少有一个dab
         if (dabX.empty()) {
             dabX.push_back(cx);
             dabY.push_back(cy);
-            s_remDist = 0.f;
+            remDist = 0.f;
         }
+    }
+}
+// 像素笔迹入口: 全局间距状态(跨帧/跨层一致)
+static void strokeComputeDabs(float lx, float ly, float cx, float cy,
+                              float radius, int shape, float opacity, float flow,
+                              std::vector<float>& dabX, std::vector<float>& dabY,
+                              float& dabOpacity) {
+    dabX.clear(); dabY.clear();
+    strokeComputeDabsImpl(lx, ly, cx, cy, radius, shape, opacity, flow,
+                          true, s_remDist, s_accumDabs, dabX, dabY, dabOpacity);
+}
+// (#14072-1) 导出核心: 状态注入(矢量边线渲染用局部状态, 不污染进行中笔迹)
+void strokeComputeDabsCore(float lx, float ly, float cx, float cy, float radius,
+                           int shape, float opacity, float flow, bool idleAccum,
+                           StrokeDabState* stLocal,
+                           std::vector<float>& dabX, std::vector<float>& dabY,
+                           float& dabOpacity) {
+    if (stLocal) {
+        strokeComputeDabsImpl(lx, ly, cx, cy, radius, shape, opacity, flow,
+                              idleAccum, stLocal->remDist, stLocal->accumDabs,
+                              dabX, dabY, dabOpacity);
+    } else {
+        strokeComputeDabsImpl(lx, ly, cx, cy, radius, shape, opacity, flow,
+                              true, s_remDist, s_accumDabs, dabX, dabY, dabOpacity);
     }
 }
 
@@ -1907,6 +1963,8 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     // 完全GPU渲染: 用GPU paintDabs在临时纹理上画笔迹, 与实际画笔效果完全一致
     float maxR = texH * 0.3f;
     float renderRadius = std::clamp(brushSize * 0.5f * 0.4f, 2.0f, maxR);
+    // (#14072-5) opacity=有效笔迹透明度(经#14072-8双向同步≡前景色alpha通道,
+    // 调用方传入; 单次施加 — 不再乘color[3]避免alpha²暗淡, 同#14072-1语义)
     float dabOpacity = opacity * flow;
     float dabSpacing = std::max(1.0f, ((shape == 2) ? renderRadius * 0.25f : renderRadius * 0.1f));
 
@@ -4446,6 +4504,8 @@ static void renderLeftPanel(){
                 ctx.brush.color[1]=(uint8_t)(fgc[1]*255);
                 ctx.brush.color[2]=(uint8_t)(fgc[2]*255);
                 ctx.brush.color[3]=(uint8_t)(fgc[3]*255);
+                // (#14072-8) 前景色alpha→画笔透明度同步联动
+                ctx.brush.opacity=ctx.brush.color[3]/255.f;
             }
             float bgc[4]={ctx.gradient.c2[0]/255.f,ctx.gradient.c2[1]/255.f,ctx.gradient.c2[2]/255.f,ctx.gradient.c2[3]/255.f};
             if(ColorPopupExternal4("##bgPicker",bgClicked,bgc,_("背景色"))){
@@ -4534,8 +4594,11 @@ static void renderLeftPanel(){
                 *pSize=std::clamp(*pSize,0.f,100.f);
             if(brushSlider("##bh",pHardness,0.f,1.f,_("硬度"),0.f))
                 *pHardness=std::clamp(*pHardness,0.f,1.f);
-            if(brushSlider("##bop",pOpacity,0.f,1.f,_("透明度"),0.f))
+            if(brushSlider("##bop",pOpacity,0.f,1.f,_("透明度"),0.f)){
                 *pOpacity=std::clamp(*pOpacity,0.f,1.f);
+                // (#14072-8) 透明度参数与前景色alpha通道双向同步联动
+                ctx.brush.color[3]=(uint8_t)(*pOpacity*255.f+0.5f);
+            }
         }
         // 4种笔刷形状 - 与工具按钮风格一致的自定义图标按钮
         ImGui::Separator();
@@ -4633,14 +4696,17 @@ static void renderLeftPanel(){
                 bool prclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
                 if(hov) s_hoveredPreset = i;
                 // 以实际笔迹作为图标: 用当前前景色渲染真实笔迹纹理
+                // (#14072-4) 前景色透明通道参与预览(预设op×前景色alpha=透明融合)
                 int iconSize=(int)btnSz;
                 renderBrushPreviewTexture(s_presetPreviewCache[i],
-                    presets[i].sz, presets[i].hd, presets[i].op, 1.f,
+                    presets[i].sz, presets[i].hd,
+                    presets[i].op*ctx.brush.color[3]/255.f, 1.f,
                     presets[i].sh, ctx.brush.color, iconSize, iconSize, false);
                 // 背景: 自动使用当前背景色 (hover时向白加亮30%)
+                // (#14072-5) 背景色alpha通道参与(透明融合, 不再硬编码255)
                 auto brighten=[](uint8_t c)->uint8_t{return (uint8_t)(c+(255-c)*0.3f);};
-                ImU32 presetBgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],255);
-                ImU32 presetBgHov=IM_COL32(brighten(ctx.gradient.c2[0]),brighten(ctx.gradient.c2[1]),brighten(ctx.gradient.c2[2]),255);
+                ImU32 presetBgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
+                ImU32 presetBgHov=IM_COL32(brighten(ctx.gradient.c2[0]),brighten(ctx.gradient.c2[1]),brighten(ctx.gradient.c2[2]),ctx.gradient.c2[3]);
                 dl->AddRectFilled(mn,mx,presetBgCol,4.f);
                 if(hov)dl->AddRectFilled(mn,mx,presetBgHov,4.f);
                 // 用clip rect限制笔迹在按钮范围内
@@ -4655,6 +4721,9 @@ static void renderLeftPanel(){
                     ctx.brush.size=presets[i].sz;
                     ctx.brush.hardness=presets[i].hd;
                     ctx.brush.opacity=presets[i].op;
+                    // (#14072-5) 同步前景色alpha=预设透明度(维持#14072-8
+                    // 双向同步不变式, 预览/实际绘制透明度一致)
+                    ctx.brush.color[3]=(uint8_t)(presets[i].op*255.f+0.5f);
                     ctx.brush.shape=(BrushShape)presets[i].sh;
                 }
                 // 右键: 上下文菜单 (不透穿鼠标)
@@ -6109,6 +6178,7 @@ static void handleCanvasInteraction(){
     // 每帧默认隐藏光标, 仅在鼠标位于图片区域内且工具为画笔/橡皮时才激活
     // 放在最前面确保所有提前return路径都隐藏光标
     g_cursorState.active=false;
+    g_cursorState.arrowWanted=false;   // (#14072-5) 同理: 提前return路径不强制箭头
     auto&ctx=editorCtx();auto&v=g_viewer;
     if(!v.dimsLoaded||ctx.canvasW<=0)return;
 
@@ -6331,13 +6401,32 @@ static void handleCanvasInteraction(){
     // 不改变ctx.currentTool(面板始终显示当前工具属性), 工具操作用s_rmbActiveTool决定
     static Tool s_rmbActiveTool=Tool::None; // 右键激活的工具(Tool::None=未激活)
     static bool s_rmbPendingRestore=false;
+    // (#14072-9) 右键画笔=背景色笔迹(含alpha通道: 右键笔迹透明度=背景色alpha)
+    static bool s_rmbPaint=false;
     // 上一帧的延迟恢复
     if(s_rmbPendingRestore){
         s_rmbPendingRestore=false;
         s_rmbActiveTool=Tool::None;
+        s_rmbPaint=false;
+    }
+    // 右键按下: 记录要执行的工具, 映射为左键按下/点击
+    if(rClick&&onImage&&!ctrl&&!ImGui::GetIO().KeyShift&&s_rmbActiveTool==Tool::None){
+        if(s_rightClickTool!=Tool::Curve){
+            s_rmbActiveTool=s_rightClickTool;
+            s_rmbPaint=(s_rightClickTool==Tool::Brush);   // (#14072-9) 背景色笔迹
+            // 右键按下映射为左键按下/点击
+            lDown=true;
+            lClick=true;
+            s_dragActive=true;
+            s_dragTool=s_rightClickTool;
+        }
+    }
+    // 右键按住期间: 持续映射为左键按住
+    if(s_rmbActiveTool!=Tool::None&&rDown){
+        lDown=true;
     }
     // 右键按下: 记录要执行的工具, 映射为左键
-    if(rClick&&onImage&&!ctrl&&s_rmbActiveTool==Tool::None){
+    if(rClick&&onImage&&!ctrl&&!ImGui::GetIO().KeyShift&&s_rmbActiveTool==Tool::None){
         if(s_rightClickTool!=Tool::Curve){
             s_rmbActiveTool=s_rightClickTool;
             // 右键按下映射为左键按下/点击
@@ -6456,17 +6545,22 @@ static void handleCanvasInteraction(){
                 Layer*pl=ctx.layers[idx].get();
                 if(pl&&pl->isCurveLayer&&pl->isVectorLayer){inheritVector=true;break;}
             }
+            // (#14072-2/#14072-3) 画笔勾选矢量图: 新画线框(右键功能=线框画的
+            // 线框/Curve工具)自动成为矢量图线框 — 边线用当前画笔参数,
+            // 命名"矢量图<id>"; 右键画的用背景色(左键=前景色), 均不自动绑定
+            bool asVector=ctx.brush.vectorMode;
             int inserted=0;
             for(int ci=part.totalCurves;ci<curCount;ci++){
                 if(!overlayCurveValid(curves[ci]))continue;
                 // (#2820/#14009-3) 反相只保留曲线自身inverted标志(右键菜单/快捷键设置),
                 // invertMode/Shift绘制反相已删除
                 bool invertThis=curves[ci].inverted;
-                Layer* nL=ctx.addLayer(ctx.uniqueLayerName(_("线框")));
+                Layer* nL=ctx.addLayer(asVector?nextVectorLayerName(ctx,true)
+                                              :ctx.uniqueLayerName(_("线框")));
                 inserted++;
                 nL->isCurveLayer=true;
                 nL->initEraseMask();
-                nL->isVectorLayer=inheritVector;   // (#2820/#14015-2) 默认矢量图模式继承
+                nL->isVectorLayer=asVector||inheritVector;   // (#2820/#14015-2) 默认矢量图模式继承
                 // 保存锚点到图层: 单条曲线
                 nL->curveAnchors.clear();
                 nL->curveIsRect.clear();
@@ -6481,7 +6575,15 @@ static void handleCanvasInteraction(){
                 nL->curveIsRect.push_back(curves[ci].isRect); // 矩形线框标志
                 nL->curveInverted.push_back(invertThis); // 反相线框标志
                 nL->curveOpen.push_back(curves[ci].open?1:0);  // (#2820) 非闭合曲线
-                nL->curveStyles.push_back(Layer::VectorStyle{}); // (#2820) 默认样式(后续面板调节)
+                Layer::VectorStyle vst{};   // (#2820) 默认样式(后续面板调节)
+                if(asVector){   // (#14072-2) 边线=当前画笔参数; 右键画=背景色(左键=前景色); 不自动绑定
+                    vst=vectorStyleFromBrush(ctx);
+                    if(editorCurveDrawnWithRmb){
+                        memcpy(vst.color,ctx.gradient.c2,4);
+                        vst.opacity=ctx.gradient.c2[3]/255.f;
+                    }
+                }
+                nL->curveStyles.push_back(vst);
                 // 同步inverted到曲线overlay (用于绘制颜色)
                 curves[ci].inverted=invertThis;
             }
@@ -6884,20 +6986,36 @@ static void handleCanvasInteraction(){
         return;
     }
 
+    // (#14072-2) LMB按下命中锚点(input_handler消费: 绑定切换/锚点拖拽):
+    // latch到释放 — 锚点按下的整个按住期间编辑工具不起笔迹(锚点外按下
+    // 才进入画笔/橡皮流程)
+    static bool s_lmbAnchorPress=false;
+    bool anchorConsumedNow=editorAnchorLmbConsumedRead();   // 读后即清(每帧)
+    if(lClick) s_lmbAnchorPress=anchorConsumedNow;
+    if(lRel) s_lmbAnchorPress=false;
+    if(s_lmbAnchorPress){
+        if(lRel){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_paint.gpuLayers.clear();}
+        ctx.currentTool=actualTool;
+        return;
+    }
+
     switch(ctx.currentTool){
     case Tool::Brush:{
-        // (#2830) 绑定线框模式: 不绘制, 左键仅点击锚点绑定(input_handler拦截), 无笔迹
-        if(ctx.brush.bindFrame){
-            s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;
-            s_paint.gpuLayers.clear();
+        // (#14072-2) 绑定线框模式: 左键在锚点上=绑定切换(input_handler拦截+
+        // 上方onBezierAnchor早退阻断笔迹); 锚点外按下=正常画笔流程(不再全阻断)
+        // (#14072-5) Shift+左键=矢量渐变填充(固定功能): 不起新笔迹
+        // (进行中笔迹不受影响, Shift中途按下不中断收尾)
+        if(!s_paint.painting&&ImGui::GetIO().KeyShift)
             break;
-        }
         // (#2830/#14078) 矢量图模式: 新图层实时绘制笔迹(与像素画笔同路径同
         // 效果=统一渲染流程), 释放时笔迹层转矢量非闭合曲线并向下合并
         if(ctx.brush.vectorMode&&!ctrl){
             float radius=ctx.brush.size*0.5f;
             float hardness=ctx.brush.hardness;
             int brushShape=(int)ctx.brush.shape;
+            // (#14072-9) 右键=背景色笔迹(透明度=背景色alpha通道)
+            const uint8_t* vColor=s_rmbPaint?ctx.gradient.c2:ctx.brush.color;
+            float vOpacity=s_rmbPaint?ctx.gradient.c2[3]/255.f:ctx.brush.opacity;
             if(lDown&&inCanvas){
                 if(!s_paint.painting){
                     Layer* nl=editorBeginVectorStrokeLayer();
@@ -6912,15 +7030,16 @@ static void handleCanvasInteraction(){
                     strokeBoundsBegin();
                     s_vecStroke.active=true;
                     s_vecStroke.layer=nl;
+                    s_vecStroke.rmb=s_rmbPaint;   // (#14072-2) 右键→收尾自动绑定
                     s_vecStroke.pts.clear();
                     s_vecStroke.pts.push_back({cx,cy});
                     gpuPaintSegmentMulti(s_paint.gpuLayers,cx,cy,cx,cy,radius,hardness,
-                                         ctx.brush.opacity,ctx.brush.color,false,1.f,
+                                         vOpacity,vColor,false,1.f,
                                          brushShape,s_paint.clipTex);
                     strokeBoundsAdd(cx,cy,radius);
                 } else if(s_paint.gpuActive){
                     gpuPaintSegmentMulti(s_paint.gpuLayers,s_paint.gpuLX,s_paint.gpuLY,cx,cy,
-                                         radius,hardness,ctx.brush.opacity,ctx.brush.color,
+                                         radius,hardness,vOpacity,vColor,
                                          false,1.f,brushShape,s_paint.clipTex);
                     strokeBoundsAdd(s_paint.gpuLX,s_paint.gpuLY,radius);
                     strokeBoundsAdd(cx,cy,radius);
@@ -6943,9 +7062,12 @@ static void handleCanvasInteraction(){
                 s_vecStroke.pts.push_back({ex2,ey2});
                 std::vector<std::pair<float,float>> pts;
                 pts.swap(s_vecStroke.pts);
+                bool useBg=s_vecStroke.rmb;   // (#14072-2) 右键笔画=背景色边线
+                s_vecStroke.rmb=false;
                 s_paint.gpuLayers.clear();
                 // 笔迹层像素仅预览: 不走gpuPaintEnd回读, 直接转矢量曲线
-                editorFinishVectorStroke(sl,pts);
+                // (#14072-2) 不自动绑定(风主令), bindBrush=false
+                editorFinishVectorStroke(sl,pts,false,useBg);
             }
             break;
         }
@@ -6955,6 +7077,12 @@ static void handleCanvasInteraction(){
         float radius = (eraser ? ctx.eraser.size : ctx.brush.size) * 0.5f;
         float hardness = eraser ? ctx.eraser.hardness : ctx.brush.hardness;
         int brushShape = (int)(eraser ? ctx.eraser.shape : ctx.brush.shape);
+        // (#14072-9) 右键=背景色笔迹(透明度=背景色alpha通道); 左键=前景色
+        // (透明度=画笔透明度, 与前景色alpha经#14072-8双向同步)
+        const uint8_t* strokeColor = eraser ? nullptr
+                                : (s_rmbPaint ? ctx.gradient.c2 : ctx.brush.color);
+        if (!eraser && s_rmbPaint)
+            paintOpacity = ctx.gradient.c2[3] / 255.f;
         // (#14080) 画笔(非擦除)=新图层绘制+画完合并: dab实时画在透明承载层
         // (画布恒等精确对齐, 透明度有效), 释放时合并回各目标层; 擦除保持直画
         // (减alpha语义)。(#2750-4) 无选中像素层回退蒙版层; 范围限制同旧语义
@@ -6991,13 +7119,13 @@ static void handleCanvasInteraction(){
                 }
                 s_paint.gpuLayer=s_paint.gpuActive?s_paint.gpuLayers[0]:nullptr;
                 gpuPaintSegmentMulti(s_paint.gpuLayers, cx, cy, cx, cy, radius, hardness, paintOpacity,
-                                     eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, s_paint.clipTex);
+                                     eraser?ec:strokeColor, eraser, 1.f, brushShape, s_paint.clipTex);
                 strokeBoundsAdd(cx, cy, radius);
             } else if(s_paint.gpuActive) {
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegmentMulti(s_paint.gpuLayers, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
                                      hardness, paintOpacity,
-                                     eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, s_paint.clipTex);
+                                     eraser?ec:strokeColor, eraser, 1.f, brushShape, s_paint.clipTex);
                 if(s_paint.strokeLayer)
                     s_paint.segEnds.insert(s_paint.segEnds.end(),
                                            {s_paint.gpuLX,s_paint.gpuLY,cx,cy});
@@ -7012,8 +7140,10 @@ static void handleCanvasInteraction(){
             if(s_paint.gpuActive){
                 if(s_paint.strokeLayer){
                     // (#14080) 承载层合并回目标层(over合成/变换层dab重放)
+                    // (#14072-9) 重放用本笔实际颜色(右键=背景色)与透明度
                     editorFinishPixelStroke(radius,hardness,paintOpacity,
-                                            ctx.brush.color,brushShape);
+                                            strokeColor?strokeColor:ctx.brush.color,
+                                            brushShape);
                 }else{
                     for(Layer* tl : s_paint.gpuLayers) gpuPaintEnd(tl, s_paint.gpuErase, s_paint.group);
                 }
@@ -7029,6 +7159,9 @@ static void handleCanvasInteraction(){
         float paintOpacity=ctx.eraser.opacity;
         float hardness=ctx.eraser.hardness;
         int brushShape=(int)ctx.eraser.shape;
+        // (#14072-5) Shift+左键=矢量渐变填充(固定功能): 不起新擦除
+        if(!s_paint.painting&&ImGui::GetIO().KeyShift)
+            break;
         // 多图层直接擦除(需求#2734-5): 直接作用于选中且未锁定的所有像素图层
         // (#2750-4) 无选中未锁定像素图层时回退到蒙版图层(橡皮减其alpha=减强度);
         // 蒙版为编辑目标时范围限制仅来自选中线框图层
@@ -7174,6 +7307,8 @@ static void handleCanvasInteraction(){
         if(lClick&&inCanvas){
             uint8_t rgba[4]; samplePixel(ix,iy,rgba);
             memcpy(ctx.brush.color,rgba,4); // 左键=前景色
+            // (#14072-8) 前景色alpha→画笔透明度同步联动
+            ctx.brush.opacity=ctx.brush.color[3]/255.f;
         }
         if(rClickEd&&inCanvas){
             uint8_t rgba[4]; samplePixel(ix,iy,rgba);
@@ -7373,8 +7508,11 @@ static void handleCanvasInteraction(){
     if(lRel&&s_sel.sel&&s_dragTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&s_dragTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 
-    // (#2830) 绑定线框模式: 不显示画笔光标, 显示普通鼠标箭头
+    // (#2830) 绑定线框模式: 不显示画笔光标;
+    // (#14072-5) 强制显示系统箭头(画布区无ImGui窗口, ImGui会把OS光标隐藏,
+    // 不强制箭头则环(已抑制)与鼠标双双消失无法操作)
     bool bindCursor=(ctx.currentTool==Tool::Brush&&ctx.brush.bindFrame);
+    g_cursorState.arrowWanted=bindCursor&&onImage;
     if(onImage&&!bindCursor&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
         bool er=ctx.currentTool==Tool::Eraser;
         float cursorR=(er?ctx.eraser.size:ctx.brush.size)*0.5f*g_viewer.scale;
@@ -7403,18 +7541,27 @@ static void handleCanvasInteraction(){
 bool editorGpuCursorHidesArrow() {
     return g_cursorState.active;
 }
+// (#14072-5) 绑定线框模式画布区: GPU环已抑制, 须强制系统箭头
+bool editorArrowForced() {
+    return g_cursorState.arrowWanted;
+}
 // 每帧调用(handleCanvasInteraction后): GPU环期箭头被WM_SETCURSOR设NULL
 // 隐藏 — 环结束(离开画布/切工具/预览)时鼠标不动则WM_SETCURSOR不来,
-// 箭头会一直隐藏: 转换帧显式恢复
+// 箭头会一直隐藏: 转换帧显式恢复; 强制箭头激活时同样显式设置
 void editorUpdateBrushCursorFrame() {
 #ifdef _WIN32
     static bool s_gpuHide = false;
+    static bool s_arrowWas = false;
     if (editorGpuCursorHidesArrow()) {
         s_gpuHide = true;
     } else if (s_gpuHide) {
         s_gpuHide = false;
         SetCursor(LoadCursor(nullptr, IDC_ARROW));
     }
+    bool arrowNow = editorArrowForced();
+    if (arrowNow && !s_arrowWas)
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));   // 强制箭头转换帧
+    s_arrowWas = arrowNow;
 #endif
 }
 
@@ -8266,9 +8413,10 @@ void renderEditorPanels(){
         static BrushPreviewCache s_hoverPreviewCache;
         float pvW=200.f, pvH=80.f;
         // 渲染悬浮预设的笔迹到纹理 (前景色自动使用当前前景色)
+        // (#14072-4) 前景色透明通道参与(预设op×前景色alpha)
         renderBrushPreviewTexture(s_hoverPreviewCache,
             s_hoverPresetParams.sz, s_hoverPresetParams.hd,
-            s_hoverPresetParams.op, 1.f,
+            s_hoverPresetParams.op*ctx.brush.color[3]/255.f, 1.f,
             s_hoverPresetParams.sh, ctx.brush.color, (int)pvW, (int)pvH, true);
         // 跟随鼠标定位: 显示在鼠标上方
         ImVec2 mp=ImGui::GetIO().MousePos;
@@ -8278,8 +8426,8 @@ void renderEditorPanels(){
         // 用ForegroundDrawList绘制, 绕过窗口系统, 保证最上层显示
         ImDrawList*fg=ImGui::GetForegroundDrawList();
         ImVec2 pmin(px,py), pmax(px+pvW,py+pvH);
-        // 背景: 自动使用当前背景色
-        fg->AddRectFilled(pmin,pmax,IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],255),3.f);
+        // 背景: 自动使用当前背景色 (#14072-5 alpha通道参与透明融合)
+        fg->AddRectFilled(pmin,pmax,IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]),3.f);
         if(s_hoverPreviewCache.tex != render::INVALID_TEX) {
             ImTextureID tid=toImTex(s_hoverPreviewCache.tex);
             if(tid) fg->AddImage(tid, pmin, pmax, ImVec2(0,0),ImVec2(1,1));
@@ -8348,6 +8496,10 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
     }
 
     float radius = p.size * 0.5f;
+    // (#14072-1) 有效透明度=p.opacity单次施加(经#14072-8双向同步≡前景色
+    // alpha; RPC只传color时在editor_rpc按color[3]派生opacity) — 再乘
+    // p.color[3]=alpha²重复计算, 半透明色渲染暗淡
+    float effOpacity = p.opacity;
 
     // (#2830) RPC像素stroke同鼠标绘画新层流程(透明度统一): 非擦除=先画在
     // 透明承载层(Krita式MAX-alpha混合在透明底语义正确), 结束时
@@ -8379,7 +8531,7 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
     uint8_t ec[4] = {0, 0, 0, 0};
     const uint8_t* color = p.eraser ? ec : p.color;
     gpuPaintSegmentMulti(paintTargets, pts[0].first, pts[0].second, pts[0].first, pts[0].second,
-                         radius, p.hardness, p.opacity, color, p.eraser, 1.f, p.shape,
+                         radius, p.hardness, effOpacity, color, p.eraser, 1.f, p.shape,
                          selTex);
     strokeBoundsAdd(pts[0].first, pts[0].second, radius);
     if (carrier)
@@ -8387,7 +8539,7 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
                                {pts[0].first, pts[0].second, pts[0].first, pts[0].second});
     for (size_t i = 1; i < pts.size(); i++) {
         gpuPaintSegmentMulti(paintTargets, pts[i-1].first, pts[i-1].second, pts[i].first,
-                             pts[i].second, radius, p.hardness, p.opacity, color,
+                             pts[i].second, radius, p.hardness, effOpacity, color,
                              p.eraser, 1.f, p.shape, selTex);
         strokeBoundsAdd(pts[i-1].first, pts[i-1].second, radius);
         strokeBoundsAdd(pts[i].first, pts[i].second, radius);
@@ -8398,7 +8550,7 @@ int editorPaintStrokeProg(const std::vector<std::pair<float,float>>& pts,
     if (carrier) {
         // 承载层合并回各目标层(对齐层over合成/变换层dab重放)+逐目标回读
         // (选中态恢复在editorFinishPixelStroke内)
-        editorFinishPixelStroke(radius, p.hardness, p.opacity, p.color, p.shape);
+        editorFinishPixelStroke(radius, p.hardness, effOpacity, p.color, p.shape);
     } else {
         for (Layer* tl : targets) gpuPaintEnd(tl, p.eraser, grp);
     }
