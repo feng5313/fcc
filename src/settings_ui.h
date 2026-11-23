@@ -4,7 +4,9 @@
 // ============================================================================
 #pragma once
 #include "config.h"
+#include <cstdint>
 #include <string>
+#include <unordered_set>
 
 // Initialize settings system (loads fcc.json if exists)
 void settingsInit(const std::string& exeDir);
@@ -233,6 +235,14 @@ float calcFileAssociationSectionHeight(float contentWidth,
 bool tryShowHintToast(const std::string& hintKey, const std::string& text,
                       int maxCount = 5, double cooldownSec = 300.0,
                       double durationSec = -1.0);
+
+// ---- toast「不再提示」屏蔽集合 (#2836) ----
+// 用户点击 toast 尾部链接后，以提示文本哈希为身份记入 fcc.json
+// dismissedTips（16 进制字符串数组，规避 JS 系生态 2^53 精度丢失）。
+// tipsDismissedLoad 仅主线程（settingsInit→tipDismissInit）调用；
+// tipsDismissedStore 仅主线程（WndProc 点击路径）调用。
+bool tipsDismissedLoad(std::unordered_set<uint64_t>& out);
+void tipsDismissedStore(const std::unordered_set<uint64_t>& in);  // 写回+置脏
 
 // ---- 本地扩展/插件目录管理 (#9320) ----
 // UI「添加本地扩展」按钮与 market.add_local / market.remove_local /

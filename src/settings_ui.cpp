@@ -71,9 +71,11 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include <set>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #include <imgui.h>
 #include "imgui_internal.h" // g.Windows / ImGuiWindowFlags_Popup — 用于检测调色板popup区域
 #include "ui_tooltip.h"     // uiTip: 悬浮提示自动换行(#2829)
+#include "tip_dismiss.h"    // tipDismissInit: toast「不再提示」屏蔽集合快照(#2836)
 #include "panel_snap.h"     // psnap 统一面板吸附管理器 (#2603)
 #include <nlohmann/json.hpp>
 #include "fpk.h"             // 扩展页: vfsListDir枚举扩展包(磁盘+fpk内置)
@@ -1989,6 +1991,10 @@ void settingsInit(const std::string &exeDir) {
     }
   }
 
+  // (#2836) toast「不再提示」屏蔽集合快照：主线程一次性载入，
+  // 供任意线程（lua worker 的 show_toast 等）经 tipDismissed() 查询。
+  tipDismissInit();
+
   // P7 版本兼容：启动加载路径迁移（jsonToConfig 之前）。
   // config_version 缺失=0（历史文件）→ 沿 compat::kSteps 链升至当前版本；
   // 未知键永不丢失（s_userSettings 保留全部字段，saveNow 合并写回时带全量）。
@@ -2486,6 +2492,40 @@ static void saveHintCounts() {
     hj[k] = {{"count", v}};
   s_userSettings["hintCounts"] = hj;
   s_configDirty = true;
+}
+
+// ============================================================================
+// toast「不再提示」屏蔽集合 (#2836) — s_userSettings["dismissedTips"]
+// 16 进制字符串数组（uint64 哈希；字符串形式规避 JS 系生态 2^53 精度丢失）。
+// ============================================================================
+bool tipsDismissedLoad(std::unordered_set<uint64_t> &out) {
+  try {
+    auto it = s_userSettings.find("dismissedTips");
+    if (it != s_userSettings.end() && it->is_array()) {
+      for (const auto &v : *it) {
+        if (!v.is_string()) continue;
+        try {
+          out.insert((uint64_t)std::stoull(v.get<std::string>(), nullptr, 16));
+        } catch (...) {}
+      }
+    }
+  } catch (...) {
+  }
+  return true;
+}
+
+void tipsDismissedStore(const std::unordered_set<uint64_t> &in) {
+  try {
+    json arr = json::array();
+    for (uint64_t h : in) {
+      char buf[24];
+      snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)h);
+      arr.push_back(buf);
+    }
+    s_userSettings["dismissedTips"] = arr;
+    settingsSave();
+  } catch (...) {
+  }
 }
 
 bool tryShowHintToast(const std::string &hintKey, const std::string &text,

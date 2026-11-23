@@ -6,6 +6,7 @@
 #include "viewer.h"
 #include "config.h"
 #include "ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829); toast宽度 g_config.toastWidth
+#include "tip_dismiss.h" // (#2836) toast「不再提示」链接矩形登记
 #include "adaptive_quality.h" // 弱GPU自适应画质(阴影降级查询)
 // 安装程序版"安装"入口/向导覆盖层(self_installer.cpp 提供)
 extern "C" void selfInstOverlayHook();
@@ -916,13 +917,15 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 }
                 vd.styles.push_back(st);
             }
-            if (s_vecRT == render::INVALID_TEX || s_vecW != ls.canvasW || s_vecH != ls.canvasH) {
+            // (#2837) 矢量RT按合成RT尺寸(=显示分辨率)重渲: 看图放大时矢量按屏幕
+            // 实际占用像素光栅化(不依赖画布分辨率); sx=渲染/画布分辨率, 同步放大笔径
+            if (s_vecRT == render::INVALID_TEX || s_vecW != rtW || s_vecH != rtH) {
                 if (s_vecRT != render::INVALID_TEX) B->destroyTexture(s_vecRT);
-                s_vecRT = B->createStagingTexture(ls.canvasW, ls.canvasH);
-                s_vecW = ls.canvasW; s_vecH = ls.canvasH;
+                s_vecRT = B->createStagingTexture(rtW, rtH);
+                s_vecW = rtW; s_vecH = rtH;
             }
             if (s_vecRT == render::INVALID_TEX) continue;
-            if (!editor::renderVectorCurvesToRT(ls.canvasW, ls.canvasH, vd, (uint32_t)s_vecRT))
+            if (!editor::renderVectorCurvesToRT(rtW, rtH, vd, (uint32_t)s_vecRT, sx))
                 continue;
             float vw = (float)l.w * sx, vh = (float)l.h * sy;
             render::Mat4 mvp2;
@@ -1129,6 +1132,10 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
         static std::string s_fcpCompPath;
         static uint64_t s_fcpCompFp = 0;
         static uint64_t s_fcpCompSig = 0;   // (#2834) 内容签名(编辑后像素/曲线变化检出的唯一依据)
+        // (#2837) 已合成采用的显示比例(画布px→屏幕px)与上一帧缩放(稳定判定)
+        static float s_fcpBuiltRatio = -1.f;
+        static float s_fcpPrevViewScale = -2.f;
+        static double s_fcpScaleChangeT = 0.0;   // 缩放最近一次变化时刻(0.35s防抖)
         std::shared_ptr<const fcp::FcpLayerSet> fls;
         bool fcpCached = fcp::getCachedFcpLayers(imgPath, fls);
         // (#2834风主令) 退出编辑回到看图: 必须用编辑后的数据重新渲染 —
@@ -1138,17 +1145,47 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
             s_fcpCompTex = render::INVALID_TEX;
             s_fcpCompW = 0; s_fcpCompH = 0;
             s_fcpCompPath.clear(); s_fcpCompFp = 0; s_fcpCompSig = 0;
+            s_fcpBuiltRatio = -1.f;
+        }
+        // (#2837) 切换图片: 旧图采用的显示比例不适用于新图, 复位后待缩放稳定再重取
+        if (s_fcpCompPath != imgPath) {
+            s_fcpBuiltRatio = -1.f;
+            s_fcpPrevViewScale = -2.f;
         }
         if (fcpCached && fls->fp != 0 && texW > 0 && texH > 0) {
-            if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
-                s_fcpCompH != texH || s_fcpCompPath != imgPath ||
+            // (#2837) 矢量放大清晰化: 合成RT按显示分辨率放大, 矢量层随RT重渲为清晰版
+            // (不依赖图片自身分辨率)。缩放须完全落定(动画结束且scale连续0.35s不变,
+            // 快速滚轮/手势整段算一次放大)才更新目标比例 → 每次放大只重渲一次,
+            // 避免逐级销毁重建大纹理造成卡顿闪烁;
+            // 有看图调色时保持画布尺寸(调色链按texW/H构建)
+            bool adjActive = !(liveHit ? liveAdj : s_adjCachedData).isDefault();
+            if (v.scale != s_fcpPrevViewScale) {
+                s_fcpPrevViewScale = v.scale;
+                s_fcpScaleChangeT = std::chrono::duration<double>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count();
+            }
+            bool zoomSettled =
+                !v.zoomAnimating &&
+                (std::chrono::duration<double>(
+                     std::chrono::steady_clock::now().time_since_epoch())
+                     .count() -
+                 s_fcpScaleChangeT) >= 0.35;
+            float dispRatio = v.baseW > 0 ? (float)v.baseW * v.scale / (float)texW : 1.f;
+            if (zoomSettled && !adjActive && s_fcpBuiltRatio != dispRatio)
+                s_fcpBuiltRatio = dispRatio;
+            int compW = texW, compH = texH;
+            if (!adjActive && s_fcpBuiltRatio > 1.f)
+                editor::vectorRenderSizeForScale(texW, texH, s_fcpBuiltRatio, compW, compH);
+            if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != compW ||
+                s_fcpCompH != compH || s_fcpCompPath != imgPath ||
                 s_fcpCompFp != fls->fp || s_fcpCompSig != fls->sig) {
-                if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
-                    s_fcpCompW = texW; s_fcpCompH = texH;
+                if (fcpGpuCompositeLayers(*fls, compW, compH, s_fcpCompTex)) {
+                    s_fcpCompW = compW; s_fcpCompH = compH;
                     s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp; s_fcpCompSig = fls->sig;
-                    dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu sig=%llu\n",
-                             texW, texH, fls->layers.size(), (unsigned long long)fls->fp,
-                             (unsigned long long)fls->sig);
+                    dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d(#2837显示比例%.2f) layers=%zu fp=%llu sig=%llu\n",
+                             compW, compH, s_fcpBuiltRatio, fls->layers.size(),
+                             (unsigned long long)fls->fp, (unsigned long long)fls->sig);
                 }
             }
             if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
@@ -1159,6 +1196,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
             s_fcpCompTex = render::INVALID_TEX;
             s_fcpCompW = 0; s_fcpCompH = 0; s_fcpCompFp = 0; s_fcpCompPath.clear();
             s_fcpCompSig = 0;
+            s_fcpBuiltRatio = -1.f;
         }
 
         // (#2834) 交接就绪判定: 图层合成纹理须与本帧内容签名一致; .fcc 的图层缓存
@@ -3005,15 +3043,21 @@ void renderFrame() {
     // 用ForegroundDrawList绘制(最上层), 避免被编辑器工具面板等后绘制的窗口遮挡
     g_rfStage = "rf.toast";
     if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
-        float alpha = (v.toastHideTime - v.currentTime < 0.3f)
-            ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
         // #2829: 弹出提示宽度 — 文本超宽自动换行(设置→常规→显示, 默认360px、
         // 滑条80~800)。短文本 CalcTextSize/AddText 带 wrap_width 与原单行行为完全一致。
         const float wrapW = (float)std::max(80, g_config.toastWidth);
         ImVec2 ts = ImGui::CalcTextSize(v.toastText.c_str(), nullptr, false, wrapW);
         float padX = 24.0f, padY = 12.0f;
-        float boxW = ts.x + padX * 2.0f;
-        float boxH = ts.y + padY * 2.0f;
+        ImFont* toastFont = ImGui::GetFont();
+        float toastFs = ImGui::GetFontSize();
+        // (#2836) 尾部「不再提示」链接：字号比正文小一号(0.8x)，蓝色链接形式
+        // (下划线+悬停加亮)，独立成行紧随正文；短文本不换行。
+        const char* linkStr = _("不再提示");
+        const float linkFs = toastFs * 0.8f;
+        const ImVec2 ls = toastFont->CalcTextSizeA(linkFs, FLT_MAX, 0.0f, linkStr);
+        const float linkGap = toastFs * 0.35f;
+        float boxW = std::max(ts.x, ls.x) + padX * 2.0f;
+        float boxH = padY * 2.0f + ts.y + linkGap + ls.y;
         // 以toast弹出时的鼠标位置为中心水平居中，上方留20px间距
         float cx = v.toastX;
         float cy = v.toastY - 20.0f;
@@ -3023,6 +3067,16 @@ void renderFrame() {
         float minY = (v.infoBarVisible) ? (g_infoBarH + 4.0f) : 4.0f;
         float tpY = std::max(minY, cy - boxH);
         ImVec2 tp(tpX, tpY);
+        // (#2836) 鼠标悬停盒内暂停倒计时(每帧顺延0.5s) — 默认2s来不及移到
+        // 链接上点击；移出后恢复正常计时淡出。布局先行(盒矩形已含链接行)。
+        {
+            const ImVec2 hmp = ImGui::GetIO().MousePos;
+            if (hmp.x >= tp.x && hmp.x <= tp.x + boxW &&
+                hmp.y >= tp.y && hmp.y <= tp.y + boxH)
+                v.toastHideTime = std::max(v.toastHideTime, v.currentTime + 0.5);
+        }
+        float alpha = (v.toastHideTime - v.currentTime < 0.3f)
+            ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
         // 记录实测矩形(含钳制结果) — updateWindowHitRegion 据此并入窗口
         // 可见区域, Toast 在图片/面板之外也能完整显示(修复长文本截断)
         g_toastRect.x1 = tp.x; g_toastRect.y1 = tp.y;
@@ -3038,8 +3092,6 @@ void renderFrame() {
         fgdl->AddRect(tp, ImVec2(tp.x + boxW, tp.y + boxH),
             IM_COL32(128, 128, 128, (int)(255 * alpha)), 8.0f, 0, 1.0f);
         ImVec2 textPos(tp.x + padX, tp.y + padY);
-        ImFont* toastFont = ImGui::GetFont();
-        float toastFs = ImGui::GetFontSize();
         ImU32 outlineCol = IM_COL32(0, 0, 0, (int)(220 * alpha));
         for (int dx = -1; dx <= 1; dx++)
             for (int dy = -1; dy <= 1; dy++) {
@@ -3051,6 +3103,34 @@ void renderFrame() {
         fgdl->AddText(toastFont, toastFs, textPos,
             IM_COL32(255, 215, 0, (int)(255 * alpha)),   // 黄
             v.toastText.c_str(), nullptr, wrapW);
+        // (#2836) 链接行(尾部)：8向黑描边同正文保证任何底色可读
+        const ImVec2 linkPos(textPos.x, textPos.y + ts.y + linkGap);
+        const ImVec2 lmp = ImGui::GetIO().MousePos;
+        const bool linkHov = (lmp.x >= linkPos.x && lmp.x <= linkPos.x + ls.x &&
+                              lmp.y >= linkPos.y && lmp.y <= linkPos.y + ls.y);
+        const ImU32 linkCol = linkHov
+            ? IM_COL32(130, 202, 255, (int)(255 * alpha))    // 悬停加亮蓝
+            : IM_COL32(64, 156, 255, (int)(255 * alpha));    // 链接蓝
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++) {
+                if (dx == 0 && dy == 0) continue;
+                fgdl->AddText(toastFont, linkFs,
+                    ImVec2(linkPos.x + (float)dx, linkPos.y + (float)dy),
+                    outlineCol, linkStr);
+            }
+        fgdl->AddText(toastFont, linkFs, linkPos, linkCol, linkStr);
+        // 链接下划线(命中区含下划线)
+        const float undY = linkPos.y + ls.y + std::max(1.0f, linkFs * 0.10f);
+        fgdl->AddLine(ImVec2(linkPos.x, undY), ImVec2(linkPos.x + ls.x, undY),
+                      linkCol, std::max(1.0f, linkFs * 0.07f));
+        // 登记链接矩形 — WndProc WM_LBUTTONDOWN 命中→屏蔽+吞消息(main_dx11)
+        TipLinkRect tlr;
+        tlr.x1 = linkPos.x; tlr.y1 = linkPos.y;
+        tlr.x2 = linkPos.x + ls.x; tlr.y2 = undY + 2.0f;
+        tlr.valid = true;
+        tlr.hovered = linkHov;
+        tlr.hash = tipTextHash(v.toastText.c_str(), v.toastText.size());
+        tipToastLinkRectSet(tlr);
     }
 
     // Toast 过期后清空文本，触发 updateWindowHitRegion 移除 Toast 区域
@@ -3058,6 +3138,9 @@ void renderFrame() {
         v.toastText.clear();
         v.needsUpdate = true;
         g_toastRect.valid = false;   // 同步失效矩形, 命中区域立即移除 Toast
+        // (#2836) 同步失效「不再提示」链接命中区
+        TipLinkRect inv;             // 默认 valid=false
+        tipToastLinkRectSet(inv);
     }
 
     g_rfStage = "rf.popups";

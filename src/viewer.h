@@ -3,6 +3,7 @@
 #include "image_list.h"
 #include "imgui.h"
 #include "config.h"
+#include "tip_dismiss.h"   // tipDismissed/tipTextHash: toast「不再提示」(#2836)
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -395,6 +396,8 @@ struct ViewerState {
     }
 
     void showToast(const std::string& text) {
+        // (#2836) 已被用户「不再提示」屏蔽的 toast 不再弹出
+        if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
         toastText = text;
         toastHideTime = currentTime + g_config.toastDuration;
         toastX = lastMouseX;
@@ -404,6 +407,8 @@ struct ViewerState {
     }
     void showToast(const std::string& text, double duration,
                    ImU32 color = kToastColDefault) {   // 颜色参数
+        // (#2836) 已被用户「不再提示」屏蔽的 toast 不再弹出
+        if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
         toastText = text;
         toastHideTime = currentTime + duration;
         toastX = lastMouseX;
@@ -417,6 +422,9 @@ struct ViewerState {
         toastText.clear();
         toastHideTime = 0;
         needsUpdate = true;
+        // (#2836) 同步失效「不再提示」链接命中区（toast已隐藏，防幽灵命中）
+        TipLinkRect inv;             // 默认 valid=false
+        tipToastLinkRectSet(inv);
     }
 
     void showInfoBar() {

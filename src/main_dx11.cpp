@@ -41,6 +41,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "render_backend.h"
 #include "renderer.h"
 #include "tooltip_gate.h"  // #2621: hover tooltip 超时自动隐藏
+#include "tip_dismiss.h"   // #2836: toast「不再提示」链接点击拦截
 #include "ui_theme.h"
 #include "settings_ui.h"
 #include "sfx_file.h"  // fccaudio::ensure() 启动预热(COM MTA主线程永驻)
@@ -911,6 +912,11 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // (#14072-5) 强制箭头(绑定线框模式): 画布区无ImGui窗口, ImGui后端
         // 会隐藏OS光标(None) — 不强制则环(已抑制)与鼠标双双消失
         if (LOWORD(lParam) == HTCLIENT) {
+            // (#2836) toast「不再提示」链接悬停手型（链接形式视觉反馈）
+            if (tipToastLinkHovered()) {
+                SetCursor(LoadCursor(nullptr, IDC_HAND));
+                return TRUE;
+            }
             if (editor::editorGpuCursorHidesArrow()) {
                 SetCursor(nullptr);
                 return TRUE;
@@ -939,6 +945,15 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         inputOnKeyMessage((int)wParam, false, false);
         break;
     case WM_LBUTTONDOWN:
+        // (#2836) toast「不再提示」链接命中：屏蔽该提示并隐藏当前 toast
+        // (置 toastHideTime=0 → renderer 过期分支清理文本+g_toastRect)，
+        // 消息就地吞掉 — toast 非 ImGui 窗口，点击本会穿透到底层 UI。
+        if (tipToastLinkClickHit((float)(short)LOWORD(lParam),
+                                 (float)(short)HIWORD(lParam))) {
+            g_viewer.toastHideTime = 0.0;
+            g_viewer.needsUpdate = true;
+            return 0;
+        }
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
         // (#2220) 按下期间捕获鼠标 — 拖拽/点击越过窗口边界时(快速渲染模式
