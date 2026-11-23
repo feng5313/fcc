@@ -3012,6 +3012,8 @@ void exitEditor() {
             std::transform(extLower.begin(), extLower.end(), extLower.begin(), ::tolower);
         }
         s_exitHandoverGen = (extLower == "fcc") ? fcp::fcpCacheGeneration() : 0;
+        // releaseExitHandover 已释放编辑器四边形网格, 交接覆盖绘制需要它 → 重建
+        initEditorMesh();
     } else {
         releaseEditorMesh();
     }
