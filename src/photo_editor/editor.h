@@ -785,13 +785,8 @@ uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
 void releaseLayerVectorTexture(Layer& l);
 // 曲线集→目标RT(画布尺寸RGBA8, alpha-over累加, 清空由调用方负责):
 // 编辑器与看图模式共用的唯一GPU矢量光栅化入口
-// (#2837) scale=RT/画布分辨率比例(看图放大时>1): 锚点/渐变控制点为归一化
-// 坐标自动按RT尺寸映射, 笔径×scale同步放大 — RT缩回显示时笔径物理粗细不变
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
-                            uint32_t dstRT, float scale = 1.f);
-// (#2837) 看图矢量清晰化: 按显示缩放比例ratio计算合成RT尺寸 — 等比放大,
-// 单边≤16384(D3D11纹理上限, 超限按上限回缩); ratio≤1时维持原尺寸
-void vectorRenderSizeForScale(int texW, int texH, float ratio, int& compW, int& compH);
+                            uint32_t dstRT);
 // 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
 bool layerVectorData(const Layer& l, VectorCurveData& out);
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
