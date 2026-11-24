@@ -2038,6 +2038,9 @@ void renderFrame() {
     }
 
     // 信息栏（桌面壁纸模式不显示；音乐封面不显示）
+    // (#风主令) 绘制走 ForegroundDrawList(前景层, 位于所有 ImGui 窗口/面板
+    // 之上): 原画在 ##fcc 窗口层, 后 Begin 的面板窗口(设置/音乐·视频控制/
+    // 编辑器等)会盖住信息栏。文字经 AddText 直绘(同 Toast/busy 先例)。
     g_rfStage = "rf.infobar";
     if (v.infoBarVisible && !desktopWallpaperIsActive()) {
         float alpha = 1.0f;
@@ -2219,7 +2222,7 @@ void renderFrame() {
         // (#2581) 超大字体自适应：信息栏高度随主字体行高(文字y=3起+底部余量)，
         // 背景与热区判定(input_handler)共用 g_infoBarH，确保文字完整落在背景内。
         g_infoBarH = (std::max)(32.0f, ImGui::GetStyle().FontSizeBase + 10.0f);
-        ImGui::GetWindowDrawList()->AddRectFilled(
+        ImGui::GetForegroundDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, g_infoBarH),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
 
@@ -2273,9 +2276,6 @@ void renderFrame() {
                 leftInfoPtr = &s_exifLru.front().leftInfo;  // valid=false 时为空串
             // 绘制于下方"最左组"（文件名右侧）
         }
-
-
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
 
         // 应用名（中文风吹吹/非中文FCC，绿色，字体15）
         std::string code = I18n::instance().currentLanguageCode();
@@ -2371,7 +2371,7 @@ void renderFrame() {
             bool aboutHov = (mousePos.x >= startX && mousePos.x <= abX2 &&
                              mousePos.y >= 2.0f && mousePos.y <= abY2);
             if (aboutHov) {
-                ImGui::GetWindowDrawList()->AddRectFilled(
+                ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(startX, 2.0f), ImVec2(abX2, abY2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
             }
@@ -2381,24 +2381,26 @@ void renderFrame() {
             g_infoBarAboutBtn.y2 = abY2;
             g_infoBarAboutBtn.valid = true;
         }
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
-        ImGui::PushFont(nullptr, baseSize);
-        // 粗体：绘制两次偏移1px
-        ImGui::SetCursorScreenPos(ImVec2(curX, 3));
-        ImGui::TextUnformatted(appName);
-        ImGui::SetCursorScreenPos(ImVec2(curX + 1, 3));
-        ImGui::TextUnformatted(appName);
-        ImGui::PopFont();
-        ImGui::PopStyleColor();
-        curX += appW + ImGui::CalcTextSize(" ").x;
+        {
+            // 前景层 AddText 直绘(字体/颜色显式传参, 不经窗口光标/样式栈)
+            ImDrawList* fgdl = ImGui::GetForegroundDrawList();
+            ImGui::PushFont(nullptr, baseSize);
+            ImFont* af = ImGui::GetFont();
+            float afs = ImGui::GetFontSize();
+            // 粗体：绘制两次偏移1px
+            fgdl->AddText(af, afs, ImVec2(curX, 3),
+                          IM_COL32(80, 220, 80, (int)(255 * alpha)), appName);
+            fgdl->AddText(af, afs, ImVec2(curX + 1, 3),
+                          IM_COL32(80, 220, 80, (int)(255 * alpha)), appName);
+            ImGui::PopFont();
+            curX += appW + ImGui::CalcTextSize(" ").x;
 
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 160, 255, (int)(255 * alpha)));
-        ImGui::PushFont(nullptr, baseSize * 0.8f);
-        ImGui::SetCursorScreenPos(ImVec2(curX, 5));
-        ImGui::TextUnformatted(ver);
-        ImGui::PopFont();
-        ImGui::PopStyleColor();
-        curX += verW + spacerW;
+            ImGui::PushFont(nullptr, baseSize * 0.8f);
+            fgdl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 5),
+                          IM_COL32(80, 160, 255, (int)(255 * alpha)), ver);
+            ImGui::PopFont();
+            curX += verW + spacerW;
+        }
 
         // center 区（字体 0.93）
         ImGui::PushFont(nullptr, baseSize * 0.93f);
@@ -2416,7 +2418,7 @@ void renderFrame() {
         // ── 最左组: 文件名 + EXIF（文件名在信息栏最左侧, EXIF 在其右侧）──
         {
             constexpr float kLeftMargin = 10.0f; // 信息栏左缘留白（同原EXIF起点）
-            ImDrawList* dl = ImGui::GetWindowDrawList();
+            ImDrawList* dl = ImGui::GetForegroundDrawList();
             // 文件名（白色 0.93 字号；长文件名尾部省略号截断防与中间段重叠）
             // 截断 O(n) CalcTextSizeA 循环仅(输入,宽度,字体)变化时重算 —
             // 避免每帧执行(信息栏可见时长文件名可达百次字形测量/帧)
@@ -2516,7 +2518,7 @@ void renderFrame() {
         // 垂直对齐: 按钮中心 = info 文字中心（文字 y=4 起、行高 centerFontH），
         // 尺寸随主字体放大(#2581)，若上下溢出信息栏(0~g_infoBarH)则按中心自适应缩小。
         {
-            ImDrawList* dl = ImGui::GetWindowDrawList();
+            ImDrawList* dl = ImGui::GetForegroundDrawList();
             ImVec2 mp = ImGui::GetIO().MousePos;
             float textCY = 4.0f + centerFontH * 0.5f; // info 文字垂直中心
             float btnS = std::min(kNavBtnS,
@@ -2595,10 +2597,9 @@ void renderFrame() {
         }
 
         // info 部分（序号/类型/尺寸/缩放，白色；文件名在最左组）
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
-        ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-        ImGui::TextUnformatted(info);
-        ImGui::PopStyleColor();
+        ImGui::GetForegroundDrawList()->AddText(
+            ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+            IM_COL32(255, 255, 255, (int)(255 * alpha)), info);
         curX += infoW;
 
         // 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
@@ -2622,7 +2623,7 @@ void renderFrame() {
                 ? IM_COL32(255, 235, 120, (int)(255 * alpha))
                 : fxBasic;
             if (fxHov) {
-                ImGui::GetWindowDrawList()->AddRectFilled(
+                ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
                 // hover tooltip: 自动模式显示实际档位(完整键, 无拼接无裸键冲突);
@@ -2643,10 +2644,9 @@ void renderFrame() {
                     }
                 }
             }
-            ImGui::PushStyleColor(ImGuiCol_Text, fxCol);
-            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(fxLabels[fxMode]);
-            ImGui::PopStyleColor();
+            ImGui::GetForegroundDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+                fxCol, fxLabels[fxMode]);
             // 记录点击区域(仅可交互版; 安装程序版保持 invalid,
             // input_handler 的 onFx 恒 false → 点击不触发切换)
             if (fxInteractive) {
@@ -2680,7 +2680,7 @@ void renderFrame() {
                 ? IM_COL32(255, 235, 120, (int)(255 * alpha))
                 : fpsBaseCol;
             if (fpsHov) {
-                ImGui::GetWindowDrawList()->AddRectFilled(
+                ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
                 // hover tooltip: 当前限帧模式(模式名与点击切换toast一致,
@@ -2696,10 +2696,9 @@ void renderFrame() {
                     snprintf(tip, sizeof(tip), "%s: %s", _("FPS模式"), modeName);
                 infoBarTooltip(tip);
             }
-            ImGui::PushStyleColor(ImGuiCol_Text, fpsCol);
-            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(fpsStr);
-            ImGui::PopStyleColor();
+            ImGui::GetForegroundDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+                fpsCol, fpsStr);
             // 记录点击区域
             g_infoBarFpsBtn.x1 = fx1; g_infoBarFpsBtn.y1 = fy1;
             g_infoBarFpsBtn.x2 = fx2; g_infoBarFpsBtn.y2 = fy2;
@@ -2709,10 +2708,9 @@ void renderFrame() {
 
         // suffix 部分（白色: 音量/进度等, 紧跟FPS的状态文字, 无热区）
         if (suffixStr[0]) {
-            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
-            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(suffixStr);
-            ImGui::PopStyleColor();
+            ImGui::GetForegroundDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+                IM_COL32(255, 255, 255, (int)(255 * alpha)), suffixStr);
             curX += suffixW;
         }
         curX += kSwGap;
@@ -2727,14 +2725,13 @@ void renderFrame() {
                 : IM_COL32(255, 255, 255, (int)(255 * alpha));
             // hover 时半透明高亮背景
             if (wheelHov) {
-                ImGui::GetWindowDrawList()->AddRectFilled(
+                ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(wx1, wy1), ImVec2(wx2, wy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
             }
-            ImGui::PushStyleColor(ImGuiCol_Text, wheelCol);
-            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(wheelHint);
-            ImGui::PopStyleColor();
+            ImGui::GetForegroundDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+                wheelCol, wheelHint);
             // 记录点击区域
             g_infoBarWheelModeBtn.x1 = wx1; g_infoBarWheelModeBtn.y1 = wy1;
             g_infoBarWheelModeBtn.x2 = wx2; g_infoBarWheelModeBtn.y2 = wy2;
@@ -2753,7 +2750,7 @@ void renderFrame() {
                        ? IM_COL32(255, 165, 30, (int)(255 * alpha))
                        : IM_COL32(255, 255, 255, (int)(255 * alpha)));
             if (hideHov) {
-                ImGui::GetWindowDrawList()->AddRectFilled(
+                ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(hx1, hy1), ImVec2(hx2, hy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
                 // tooltip: 动作说明 + 当前键位(toggle_image_hidden默认H, 键鼠设置可改绑)
@@ -2764,10 +2761,9 @@ void renderFrame() {
                     tipHide += " (" + scHide + ")";
                 infoBarTooltip(tipHide.c_str());
             }
-            ImGui::PushStyleColor(ImGuiCol_Text, hideCol);
-            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(hideHint);
-            ImGui::PopStyleColor();
+            ImGui::GetForegroundDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+                hideCol, hideHint);
             // 记录点击区域
             g_infoBarHideBtn.x1 = hx1; g_infoBarHideBtn.y1 = hy1;
             g_infoBarHideBtn.x2 = hx2; g_infoBarHideBtn.y2 = hy2;
@@ -2786,14 +2782,13 @@ void renderFrame() {
                        ? IM_COL32(255, 165, 30, (int)(255 * alpha))
                        : IM_COL32(255, 255, 255, (int)(255 * alpha)));
             if (topHov) {
-                ImGui::GetWindowDrawList()->AddRectFilled(
+                ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(tx1, ty1), ImVec2(tx2, ty2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
             }
-            ImGui::PushStyleColor(ImGuiCol_Text, topCol);
-            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(topmostHint);
-            ImGui::PopStyleColor();
+            ImGui::GetForegroundDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+                topCol, topmostHint);
             // 记录点击区域
             g_infoBarTopMostBtn.x1 = tx1; g_infoBarTopMostBtn.y1 = ty1;
             g_infoBarTopMostBtn.x2 = tx2; g_infoBarTopMostBtn.y2 = ty2;
@@ -2809,14 +2804,13 @@ void renderFrame() {
                 ? IM_COL32(255, 210, 60, (int)(255 * alpha))
                 : IM_COL32(255, 255, 255, (int)(255 * alpha));
             if (resHov) {
-                ImGui::GetWindowDrawList()->AddRectFilled(
+                ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(rx1, ry1), ImVec2(rx2, ry2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
             }
-            ImGui::PushStyleColor(ImGuiCol_Text, resCol);
-            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(residentHint);
-            ImGui::PopStyleColor();
+            ImGui::GetForegroundDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+                resCol, residentHint);
             // 记录点击区域
             g_infoBarResidentBtn.x1 = rx1; g_infoBarResidentBtn.y1 = ry1;
             g_infoBarResidentBtn.x2 = rx2; g_infoBarResidentBtn.y2 = ry2;
@@ -2840,14 +2834,13 @@ void renderFrame() {
                        ? IM_COL32(255, 165, 30, (int)(255 * alpha))
                        : IM_COL32(255, 255, 255, (int)(255 * alpha)));
             if (miHov) {
-                ImGui::GetWindowDrawList()->AddRectFilled(
+                ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(mi1, my1), ImVec2(mi2, my2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
             }
-            ImGui::PushStyleColor(ImGuiCol_Text, miCol);
-            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-            ImGui::TextUnformatted(multiInstHint);
-            ImGui::PopStyleColor();
+            ImGui::GetForegroundDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),
+                miCol, multiInstHint);
             // 安装程序版不发布热区(同特效项)，点击不触发切换
             if (miInteractive) {
                 g_infoBarMultiInstBtn.x1 = mi1; g_infoBarMultiInstBtn.y1 = my1;
@@ -2860,7 +2853,7 @@ void renderFrame() {
 
         // 右上角"最小化"按钮（—）：紧邻关闭按钮左侧
         {
-            ImDrawList* dl = ImGui::GetWindowDrawList();
+            ImDrawList* dl = ImGui::GetForegroundDrawList();
             // (#2581) 超大字体自适应：按钮随主字体放大(24px基准)，垂直居中于自适应信息栏
             float btnSize = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 2.0f);
             float cx2 = v.screenW;                   // 关闭按钮右边缘 = 屏幕右边缘
@@ -2892,7 +2885,7 @@ void renderFrame() {
         // 右上角"退出"按钮（大叉 ✕）：红色 X 图标，鼠标悬停高亮，点击退出程序
         // 按钮右侧与信息栏右边缘对齐
         {
-            ImDrawList* dl = ImGui::GetWindowDrawList();
+            ImDrawList* dl = ImGui::GetForegroundDrawList();
             // 按钮尺寸跟随信息栏高度(#2581 自适应，24px基准)，垂直居中于信息栏
             float btnSize = ImClamp(ImGui::GetStyle().FontSizeBase * 1.5f, 24.0f, g_infoBarH - 2.0f);
             float bx2 = v.screenW;                   // 右边贴齐信息栏右边缘
@@ -2921,8 +2914,6 @@ void renderFrame() {
             g_infoBarCloseBtn.x2 = bx2; g_infoBarCloseBtn.y2 = by2;
             g_infoBarCloseBtn.valid = true;
         }
-
-        ImGui::PopStyleColor();
     } else {
         // 信息栏隐藏时按钮矩形无效
         g_infoBarCloseBtn.valid = false;
