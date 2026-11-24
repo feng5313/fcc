@@ -2918,6 +2918,10 @@ void frame() {
             static float s_lastCov = -9e9f, s_lastDen = -9e9f, s_lastDet = -9e9f;
             static float s_lastAlt = -9e9f, s_lastThk = -9e9f;
             static float s_lastWind[2] = {-9e9f, -9e9f};
+            // (#2844/#14233) 硬编辑(用户滑条/拖太阳)标记 + 光照类 params 基准
+            static bool s_domeFast = false;
+            static float s_lastTod = -9e9f, s_lastAz = -9e9f, s_lastElev = -9e9f;
+            static float s_lastTurb = -9e9f, s_lastMoonPh = -9e9f;
             if (!s_snapInit) {
                 // 首块前初始化快照 (进程启动后的第一周期)
                 s_snapInit = true;
@@ -2956,8 +2960,28 @@ void frame() {
             // #2100 tod 不在参数触发列表: autoCycle 连续推进 tod, 任何阈值都会
             // 周期性触发全刷 → 周期中途重冻结 s_snap (同周期前后块不同太阳 =
             // 块接缝跳变) / 精确比较则永不轮换 (拉丝+不随昼夜)。太阳变化一律
-            // 由周期轮换原子更新 (整周期单一冻结, crossfade 平滑); 手动拖 tod
-            // 云最迟 0.27s 内跟上
+            // 由周期轮换原子更新 (整周期单一冻结, crossfade 平滑); 用户手设编辑
+            // 走下方 #2844 即刻揭示路径
+            // (#2844/#14233) 用户离散编辑(tod/方位/正午高度/浊度/月相 + 云形滑条
+            // = params 手设值; autoCycle 推进 State 钟不回写 params) → dome 即刻
+            // 揭示: (a) 在途 crossfade 就地走完 (blendDur=已 elapsed, rotHold
+            // 即刻放行), (b) 本轮轮换用下限 fade。否则新光照/云形要等上一轮周期
+            // (最长 0.9s) + 整周期 fade, 亮区滞后 ~1s。
+            auto markDomeFast = [&]() {
+                if (!s_domeReady) return;
+                s_domeFast = true;
+                if (s_swapT > 0.0)
+                    s_blendDur = (std::max)(now - s_swapT, 1e-3);
+            };
+            const bool lightEdit = p.timeOfDay != s_lastTod ||
+                                   p.sunAzimuth != s_lastAz ||
+                                   p.sunMaxElev != s_lastElev ||
+                                   p.turbidity != s_lastTurb ||
+                                   p.moonPhase != s_lastMoonPh;
+            s_lastTod = p.timeOfDay; s_lastAz = p.sunAzimuth;
+            s_lastElev = p.sunMaxElev; s_lastTurb = p.turbidity;
+            s_lastMoonPh = p.moonPhase;
+            if (lightEdit) markDomeFast();
             if (p.cloudCoverage != s_lastCov || p.cloudDensity != s_lastDen ||
                 p.cloudDetail != s_lastDet || p.cloudAltitude != s_lastAlt ||
                 p.cloudThickness != s_lastThk ||
@@ -2967,6 +2991,7 @@ void frame() {
                 s_lastThk = p.cloudThickness;
                 s_lastWind[0] = st.cloudWindX; s_lastWind[1] = st.cloudWindZ;
                 s_domeFull = true; s_domeBlock = 0;
+                markDomeFast();   // (#2844) 云形滑条突变同样即刻揭示
                 // 参数突变: 重冻结快照 (云形/光照立即反映新参数)
                 s_snap.t = st.timeSec; s_snap.morph = s_morphPhase;
                 memcpy(s_snap.sunDir, st.sunDir, sizeof(s_snap.sunDir));
@@ -3317,10 +3342,18 @@ void frame() {
                     // = 揭示率恒实时; 旧分母=本轮实测, 周期率瞬变时首轮 fade
                     // ×2 加速 = "1秒加快"残余根因)。min(上轮, 目标×1.05) 防
                     // 周期缩短方向 gate 锁死旧长周期; 钳界 [0.05,2.5]s。
-                    s_blendDur = std::clamp(
-                        (std::min)(s_cycleDur, cycTgt * 1.05), 0.05, 2.5);
-                    if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
-                        s_cycleDur = nowSwp - s_swapT;
+                    // (#2844/#14233) 硬编辑轮换: fade 取下限即刻呈现新光照/云形;
+                    // 不回写 s_cycleDur — 否则追赶期(0.13s)污染稳态节奏基准,
+                    // 编辑结束后 blend 提前饱和出现阶梯。
+                    if (s_domeFast) {
+                        s_blendDur = 0.05;
+                        s_domeFast = false;
+                    } else {
+                        s_blendDur = std::clamp(
+                            (std::min)(s_cycleDur, cycTgt * 1.05), 0.05, 2.5);
+                        if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
+                            s_cycleDur = nowSwp - s_swapT;
+                    }
                     s_swapT = nowSwp;
                     s_cycleStartT = nowSwp;   // 新周期时间基准
                     // (#2804/#13987) show 纹理参数快照: 刚完成 write 所用的全
