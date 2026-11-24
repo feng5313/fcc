@@ -1478,6 +1478,9 @@ static constexpr double kTrailDrainS = 800.0; // 排空窗 ≥ R 包络 750s (�
 static constexpr float kTrailSeedR = 20.0f;   // 种子半径下限 (0.5 texel;
                                                 // #2663二十二轮 60→20: 细滑条
                                                 // 近场带径 120m→40m=线级)
+static constexpr float kTrailKernelMinM = 100.0f;  // 场核半径地板 (ps_cloud_trail.hlsl
+                                                   // stamp 核 max(s.z,100) 同值) — live
+                                                   // 直写脏区投影半径不得小于此
 static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
 // #2730: 笔迹交点可视距封顶 (farKm=40 → 0.95=38km, 纹理域±40.96km 内) —
 // 射线与云层相交点超过本距即不可渲染 (与普通云 far 裁剪同语义)。
@@ -1752,9 +1755,14 @@ static void stampUvProject(float wx, float wz, float hAlt,
 // stamp 足迹 (平板交点 wx,wz @hAlt, 带半径 rM) 并入当前纪元 uv 矩形。
 // 角半径→uv 膨胀: oct 赤道 1uv=π/2 rad → 1 rad=2/π uv, ×2 曲率/风漂余量
 static void stampUvExtendCur(float wx, float wz, float hAlt, float rM) {
+    float len = sqrtf(wx * wx + hAlt * hAlt + wz * wz);
+    // #2848: 足迹球包含相机 (仅 cloudAltitude≈0 时层底基准落到脚下 t0=0) → 方向无
+    // 定义; 旧式继续投影得 s1=0 → X=0/0=NaN 污染整纪元矩形 → live 直写退化为
+    // 整 dome 每帧全量 march (200→20fps 根因)。带体在层中基准另行投影, 此处跳过。
+    if (len <= rM) return;
     float u, v;
     stampUvProject(wx, wz, hAlt, u, v);
-    float len = sqrtf(wx * wx + hAlt * hAlt + wz * wz);
+    if (!std::isfinite(u) || !std::isfinite(v)) return;
     float angR = atanf((std::max)(rM, 8.0f) / (std::max)(len, 1.0f));
     const float pad = angR * 1.2732f + 0.004f;
     const float u0 = u - pad, u1 = u + pad, v0 = v - pad, v1 = v + pad;
@@ -1856,22 +1864,25 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                     return;
                 float scale = (tt > 0.0f) ? fv * tt / dhPx : 1.0f;   // 该处 px→世界米
                 float lM = std::max(rPx * scale, kTrailSeedR);       // 细滑条下限=种子线
-                // (#13762) 域剔除 AABB 扩展: 覆盖层底/层中两种 stamp 基准
-                trailAabbExtend(x, z, lM);
-                trailAabbExtend(midX, midZ, lM);
-                // (#2804/#13987) live 直写脏区纪元: 管体层底/层中/层顶三基准
-                // 交点投影 oct uv 并入本纪元矩形 (覆盖管体沿视线层内跨距)
-                {
-                    stampUvExtendCur(x, z, p.cloudAltitude, lM);
-                    stampUvExtendCur(midX, midZ,
-                                     p.cloudAltitude + p.cloudThickness * 0.5f,
-                                     lM);
-                    if (tt > 0.0f && midT > tt) {   // 层顶交点=层底沿射线外推
-                        float tT = 2.0f * midT - tt;
-                        stampUvExtendCur(x * (tT / tt), z * (tT / tt),
-                                         p.cloudAltitude + p.cloudThickness,
-                                         lM);
-                    }
+                const float altMid = p.cloudAltitude + p.cloudThickness * 0.5f;
+                const float rProj = (std::max)(lM, kTrailKernelMinM);
+                // (#13762) 域剔除 AABB + (#2804/#13987) live 直写脏区纪元 — 只取本
+                // stamp 实际写入的场域作基准: 生成 → 主场/半径场都在层中交点;
+                // 驱散 → 主场层底交点 (全高柱削天然云) + 半径场 G 层中 (带体空洞)。
+                // 各基准同在一条视线 (同 oct uv 中心, 仅角半径不同) → 每基准一次投影
+                // 即覆盖整段跨距 (旧三基准并集冗余; 层顶外推在 alt=0 时 tt=0 除零)。
+                // 投影半径取场核地板 (shader 核 max(lM,100)), 否则带体外缘超出脏区。
+                // 层底基准在 cloudAltitude=0 时落在本相机脚下 (t0=0, 方向无定义) →
+                // stampUvExtendCur 内部跳过 (#2848: 旧式 NaN 污染纪元矩形 → 整 dome
+                // 每帧全量 march = 200→20fps 根因); AABB 仍须包含 (驱散主场写在脚下)。
+                if (sgn > 0.0f) {
+                    trailAabbExtend(midX, midZ, lM);
+                    stampUvExtendCur(midX, midZ, altMid, rProj);
+                } else {
+                    trailAabbExtend(x, z, lM);
+                    trailAabbExtend(midX, midZ, lM);
+                    stampUvExtendCur(x, z, p.cloudAltitude, rProj);
+                    stampUvExtendCur(midX, midZ, altMid, rProj);
                 }
                 // 主场: 生成=层中(+1) / 驱散=层底(×2 单划饱和=完全穿透云层)
                 cbT.splats[nMouse][0] = sgn > 0.0f ? midX : x;
@@ -3418,8 +3429,16 @@ void frame() {
                         r.v1 = (std::max)(r.v1, s_stampUvPrev.v1);
                     }
                 }
-                // wrap 角跨越 (u 跨度>0.55) = 保守退化全图
-                bool full = !r.valid || (r.u1 - r.u0) > 0.55f;
+                // #2848 非有限矩形 (退化投影残留) — 退化全图直写是最坏兜底 (64 块/帧
+                // = 200→20fps): 丢弃两纪元矩形, 本帧不直写 (带体由周期 crossfade 补上)
+                if (!std::isfinite(r.u0) || !std::isfinite(r.u1) ||
+                    !std::isfinite(r.v0) || !std::isfinite(r.v1)) {
+                    s_stampUvCur = StampUvRect{};
+                    s_stampUvPrev = StampUvRect{};
+                    r = StampUvRect{};   // valid=false 且坐标清零 → 下方矩形数学良定义
+                }
+                // wrap 角跨越 (u 跨度>0.55) = 保守退化全图; 无效矩形 = 不直写
+                bool full = r.valid && (r.u1 - r.u0) > 0.55f;
                 int px = 0, py = 0, pw = s_cloudW, ph = s_cloudH;
                 if (!full) {
                     int x0 = (int)floorf(r.u0 * s_cloudW) - 3;
@@ -3439,16 +3458,18 @@ void frame() {
                 if (full) {
                     px = 0; py = 0; pw = s_cloudW; ph = s_cloudH;
                 }
-                const float ageS = (float)std::max(
-                    0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
-                const float offX = st.cloudWindX * 0.6f * ageS;
-                const float offZ = st.cloudWindZ * 0.6f * ageS;
-                marchBlock(px, py, pw, ph, s_showSnap,
-                           /*liveTrail*/true, s_domeShow, offX, offZ);
-                s_liveDirtyAny = true;
-                // 直写 show.rtv, 合成端将绑 show.srv: 同帧 RTV→SRV 必解绑
-                ID3D11RenderTargetView* nullRtv = nullptr;
-                g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+                if (r.valid) {
+                    const float ageS = (float)std::max(
+                        0.0, st.timeSec - (s_showT > 0 ? s_showT : st.timeSec));
+                    const float offX = st.cloudWindX * 0.6f * ageS;
+                    const float offZ = st.cloudWindZ * 0.6f * ageS;
+                    marchBlock(px, py, pw, ph, s_showSnap,
+                               /*liveTrail*/true, s_domeShow, offX, offZ);
+                    s_liveDirtyAny = true;
+                    // 直写 show.rtv, 合成端将绑 show.srv: 同帧 RTV→SRV 必解绑
+                    ID3D11RenderTargetView* nullRtv = nullptr;
+                    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+                }
             }
         }
     }
