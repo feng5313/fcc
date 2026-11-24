@@ -976,6 +976,43 @@ bool OverlayState::duplicateControlPoint(int curveIdx, int anchorIdx) {
   return true;
 }
 
+// (#2853) 截断线框 — 语义见 curve.h 声明处注释
+int OverlayState::severCurveAtAnchor(int curveIdx, int anchorIdx) {
+  auto &curves = currentCurves();
+  if (curveIdx < 0 || curveIdx >= (int)curves.size())
+    return 0;
+  BezierCurve &c = curves[curveIdx];
+  if (anchorIdx < 0 || anchorIdx >= (int)c.anchors.size())
+    return 0;
+  int n = (int)c.anchors.size();
+  if (!c.open) {
+    // 闭合线框→非闭合曲线: 锚点环以截断点为起点重排, 尾部复制该点 —
+    // 首尾两个同位点即"复制的控制点", 互不连接(开放曲线不闭合回环)
+    if (n < 3)
+      return 0;
+    pushUndo();
+    std::vector<ImVec2> rotated;
+    rotated.reserve((size_t)n + 1);
+    for (int k = 0; k <= n; k++)
+      rotated.push_back(c.anchors[(anchorIdx + k) % n]);
+    c.anchors = std::move(rotated);
+    c.open = true;
+    save(currentImage);
+    return 1;
+  }
+  // 非闭合曲线→两段: 截断点复制为两段公共端点(第二段起点), 第二段
+  // 紧随原曲线插入, 属性(inverted/physics/objectKind/isRect)整体继承
+  if (n < 3 || anchorIdx == 0 || anchorIdx == n - 1)
+    return 0;   // 端点处无中段可拆
+  pushUndo();
+  BezierCurve second = c;
+  second.anchors.assign(c.anchors.begin() + anchorIdx, c.anchors.end());
+  c.anchors.resize((size_t)anchorIdx + 1);
+  curves.insert(curves.begin() + curveIdx + 1, std::move(second));
+  save(currentImage);
+  return 2;
+}
+
 // ============================================================================
 // Undo/Redo
 // ============================================================================
@@ -1744,6 +1781,10 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
     // 反相线框标志(非默认才写, 保持旧档简洁)
     if (c.inverted)
       cobj["inverted"] = true;
+    // (#2853) 非闭合曲线标志(非默认才写, 保持旧档简洁) — 截断线框产物:
+    // open曲线2锚点即成立, 缺失该标志重载后会闭合(2锚点段会被丢弃)
+    if (c.open)
+      cobj["open"] = true;
     // 线框属性 (默认静物不写也可, 非默认才写以保持旧档简洁 — 统一写出便于编辑)
     cobj["objectKind"] = (int)c.objectKind;
     // 线框独立物理参数
@@ -1782,6 +1823,8 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
       curve.anchors = rectCornerBezierAnchors(curve.anchors);
     // 反相线框标志
     curve.inverted = cj.value("inverted", false);
+    // (#2853) 非闭合曲线标志
+    curve.open = cj.value("open", false);
     // 线框属性
     {
       int k = cj.value("objectKind", (int)kDefaultObjectKind);
@@ -1851,11 +1894,11 @@ bool curvesImportFromSystemClipboard(std::vector<BezierCurve> &out) {
   if (arr->size() > kClipMaxCurves)
     return false;
   std::vector<BezierCurve> curves = curvesFromJsonObj(*arr);
-  // 剪贴板数据健壮性: 丢弃空曲线/锚点<3/非有限坐标
+  // 剪贴板数据健壮性: 丢弃空曲线/锚点不足(open=2, 闭合=3)/非有限坐标
   std::vector<BezierCurve> valid;
   valid.reserve(curves.size());
   for (auto &c : curves) {
-    if (c.anchors.size() < 3)
+    if (c.anchors.size() < (c.open ? size_t(2) : size_t(3)))
       continue;
     bool fin = true;
     for (const auto &a : c.anchors)

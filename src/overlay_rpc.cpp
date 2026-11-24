@@ -21,6 +21,9 @@
 //   set_kind     — {idx, kind}               修改物体属性(地面/水面/天空...)
 //   set_inverted — {idx, inverted}           反相(挖孔)开关
 //   set_points   — {idx, points}             重设锚点集
+//   sever        — {idx, anchor}             截断线框(#2853): 控制点处复制一份
+//                  该点为首尾端点(互不连接) — 闭合→非闭合曲线(r=1); 非闭合→
+//                  两段(r=2); 端点/锚点不足拒绝(r=0)。编辑器模式层=权威直改
 //   set_physics  — {idx, active?, massMult?, damping?, stiffness?, springK?}
 //                                            线框独立物理参数
 //   autofit      — {idx, tolerance?, feather?, precision?, mode?, semantic?}
@@ -50,6 +53,7 @@
 #include "image_decoder.h"      // decodeFileDownsampled / PixelData
 #include "gl_helpers.h"         // g_maxTextureSize (解码上限)
 #include "photo_editor/editor.h" // 编辑器画布合成 (autofit像素源)
+#include "photo_editor/editor_ui.h" // (#2853) editorSeverCurveAtAnchor(编辑器模式截断)
 
 #include <nlohmann/json.hpp>
 #include <cmath>
@@ -129,6 +133,7 @@ static json curveToJson(int idx, const BezierCurve& c) {
     j["kind_name"] = objectKindKey(c.objectKind);
     j["inverted"] = c.inverted;
     j["isRect"] = c.isRect;
+    j["open"] = c.open;   // (#2853) 非闭合曲线标记(截断线框产物)
     json anchors = json::array();
     for (const auto& a : c.anchors)
         anchors.push_back({a.x, a.y});
@@ -462,6 +467,56 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
         if (r.is_null()) { out["error"] = "set_points: invalid idx or main thread busy"; return true; }
         out["ok"] = true;
         out["curve"] = std::move(r);
+        return true;
+    }
+    // ---- sever: 截断线框(#2853) — 控制点处复制一份该点为首尾端点(互不连接):
+    //      闭合线框→非闭合曲线(r=1); 非闭合曲线→两段(r=2, 第二段紧随其后
+    //      属性继承); 端点/锚点不足拒绝(r=0)。编辑器模式走层=权威直接改层
+    //      (保留矢量样式与图层归属), 看图模式走 overlay 快照链(undo/redo)。
+    //      与右键菜单"截断线框"/J键同一实现。 ----
+    if (!strcmp(op, "sever")) {
+        int idx = args.value("idx", -1);
+        int anchor = args.value("anchor", -1);
+        json r = mainThreadSync<json>(
+            [idx, anchor] {
+                auto& curves = g_overlay.currentCurves();
+                if (idx < 0 || idx >= (int)curves.size()) return json();
+                if (g_overlay.activeCurveOverride) {   // 编辑器模式: 层=权威
+                    int er = editor::editorSeverCurveAtAnchor(idx, anchor);
+                    return json{{"r", er}};
+                }
+                int vr = g_overlay.severCurveAtAnchor(idx, anchor);
+                if (vr == 1 || vr == 2) {
+                    g_viewer.needsUpdate = true;
+                    noteCurvesExternallyModified();
+                }
+                return json{{"r", vr}};
+            },
+            json());
+        if (r.is_null()) {
+            out["error"] = "sever: invalid idx or main thread busy";
+            return true;
+        }
+        int vr = r.value("r", 0);
+        if (vr == 1 || vr == 2) {
+            out["ok"] = true;
+            out["result"] = vr;   // 1=已截断为非闭合 2=已拆为两段
+            out["count"] = mainThreadSync<int>(
+                [] { return (int)g_overlay.currentCurves().size(); }, -1);
+            // 截断产物快照(闭合→原曲线; 拆分→两段)
+            out["curves"] = mainThreadSync<json>(
+                [idx] {
+                    auto& curves = g_overlay.currentCurves();
+                    json arr = json::array();
+                    for (int k = idx; k <= idx + 1 && k < (int)curves.size(); k++)
+                        arr.push_back(curveChangeJsonMT(k, curves[k], false));
+                    return arr;
+                },
+                json());
+            return true;
+        }
+        out["ok"] = false;
+        out["reason"] = vr == 0 ? "endpoint or insufficient anchors" : "no editable curve layer";
         return true;
     }
     // ---- autofit: 自动匹配轮廓(纯GPU N点并发魔术棒) — 脚本/测试入口 ----

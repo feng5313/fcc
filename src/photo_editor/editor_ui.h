@@ -91,6 +91,7 @@ bool editorHasClipboardData(); // 是否有剪贴板数据
 // 控制点/选区操作 (供keybind系统调用, 支持键鼠设置UI自定义键位)
 bool editorDeleteHoverCtrlPoint();   // 删除悬停控制点(D键, 可自定义)
 bool editorDuplicateHoverCtrlPoint(); // 添加控制点(A键, 可自定义)
+bool editorSeverHoverCtrlPoint();    // 截断悬停控制点所在线框(J键, 可自定义)
 void editorClearSelection();         // 清除选区(Ctrl+D, 可自定义)
 
 // 曲线修改通知(编辑器模式): 外部(右键菜单等)修改overlay曲线后调用,
@@ -120,6 +121,16 @@ bool editorApplyCurveMergeResult(const std::vector<BezierCurve>& before,
 // 该线框已独占图层时仅单独选中该图层。返回: 2=已分离(新图层=宿主层idx+1)
 // 1=已独立仅选中 0=拒绝(图层锁定/文字蒙版层含多线框) -1=曲线不在可见线框图层内
 int editorSeparateCurve(int curveIdx);
+
+// (#2853) 截断线框: 在控制点(anchorIdx)处截断 overlay 曲线(curveIdx=展开序)
+// — 复制该点为首尾端点(互不连接): 闭合线框→非闭合曲线(锚点环以截断点
+// 重排+尾部复制); 非闭合曲线→两段(第二段同层紧随其后, isRect/inverted/
+// open/矢量样式继承)。层=权威直接改层(同editorApplyCurveMergeResult事件
+// 驱动确定性同步 — 对账间接同步会给新增段建通用层丢矢量样式), 完成后
+// syncOverlayFromCurveLayers重建, pending机制push统一历史(undo/redo生效)。
+// 返回: 2=已拆两段 1=已截断为非闭合 0=拒绝(非闭合曲线端点/锚点不足)
+// -1=曲线不在可见线框图层内 -2=图层锁定/文字蒙版层
+int editorSeverCurveAtAnchor(int curveIdx, int anchorIdx);
 
 // (#2791/#13681) 图层行内改名: 图层面板目标行的名字文本变输入框(Enter/失焦=确定,
 // Esc=取消; 重名自动追加数字后缀)。layerIdx=-1 → 当前活动层; 目标无效则忽略

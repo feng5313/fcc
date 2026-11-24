@@ -500,6 +500,13 @@ struct OverlayState {
   bool deleteControlPoint(int curveIdx, int anchorIdx);
   // 复制指定曲线上的控制点(anchorIdx)，在其后方插入
   bool duplicateControlPoint(int curveIdx, int anchorIdx);
+  // (#2853) 截断线框: 在控制点(anchorIdx)处截断 — 复制该点为首尾端点
+  // (互不连接): 闭合线框→非闭合曲线(open, 锚点环以截断点重排+尾部复制);
+  // 非闭合曲线→两段(第二段紧随其后, 属性整体继承)。
+  // 编辑器模式请走 editor::editorSeverCurveAtAnchor(层=权威直接改层,
+  // 保留矢量样式与图层归属)。返回: 2=已拆两段 1=已截断为非闭合
+  // 0=拒绝(非闭合曲线端点/锚点不足)
+  int severCurveAtAnchor(int curveIdx, int anchorIdx);
   void toggleVisible() { visible = !visible; }
 
   // Undo/Redo

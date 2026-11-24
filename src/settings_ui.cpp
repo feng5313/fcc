@@ -3044,6 +3044,20 @@ void renderContextMenu() {
         {
           bool onCtrlPt = onCurve && s_menuCtrlPtAnchor >= 0 &&
                           s_menuCtrlPtAnchor < (int)g_overlay.currentCurves()[s_menuCurveIdx].anchors.size();
+          // (#2853) 截断线框: 控制点处复制一份该点为首尾端点(互不连接) —
+          // 闭合线框→非闭合曲线; 非闭合曲线→两段。默认J键(可自定义)
+          {
+            std::string scSever = keybinds().shortcutForAction("sever_curve");
+            if (ImGui::MenuItem(_("截断线框"), scSever.empty() ? nullptr : scSever.c_str(), false, onCtrlPt)) {
+              int r = editor::editorSeverCurveAtAnchor(s_menuCtrlPtCurve, s_menuCtrlPtAnchor);
+              if (r == 2) v.showToast(_("曲线已拆为两段"));
+              else if (r == 1) v.showToast(_("线框已截断"));
+              else if (r == -2) v.showToast(_("该图层已锁定，无法截断"));
+              else if (r == 0) v.showToast(_("端点无法截断"));
+              v.needsUpdate = true;
+              ImGui::CloseCurrentPopup();
+            }
+          }
           std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
           std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
           if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
@@ -3283,6 +3297,21 @@ void renderContextMenu() {
       {
         bool onCtrlPt = onCurve && s_menuCtrlPtAnchor >= 0 &&
                         s_menuCtrlPtAnchor < (int)g_overlay.currentCurves()[s_menuCurveIdx].anchors.size();
+        // (#2853) 截断线框: 控制点处复制一份该点为首尾端点(互不连接) —
+        // 闭合线框→非闭合曲线; 非闭合曲线→两段。默认J键(可自定义)
+        {
+          std::string scSever = keybinds().shortcutForAction("sever_curve");
+          if (scSever.empty())
+            scSever = "J";
+          if (ImGui::MenuItem(_("截断线框"), scSever.c_str(), false, onCtrlPt)) {
+            int r = g_overlay.severCurveAtAnchor(s_menuCtrlPtCurve, s_menuCtrlPtAnchor);
+            if (r == 1) v.showToast(_("线框已截断"));
+            else if (r == 2) v.showToast(_("曲线已拆为两段"));
+            else v.showToast(_("端点无法截断"));
+            v.needsUpdate = true;
+            ImGui::CloseCurrentPopup();
+          }
+        }
         {
           std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
           if (scDelPt.empty())

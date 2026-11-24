@@ -7864,6 +7864,93 @@ bool editorDuplicateHoverCtrlPoint(){
     }
     return false;
 }
+// J键(可自定义): 截断悬停控制点所在线框(#2853 — 闭合→非闭合/非闭合→两段)
+bool editorSeverHoverCtrlPoint(){
+    if(!editorHoverCtrlPtValid())return false;
+    int r=editorSeverCurveAtAnchor(g_overlay.hoverCurveIdx,
+                                   g_overlay.hoverAnchorIdx);
+    if(r==1){g_viewer.showToast(_("线框已截断"));g_viewer.needsUpdate=true;return true;}
+    if(r==2){g_viewer.showToast(_("曲线已拆为两段"));g_viewer.needsUpdate=true;return true;}
+    if(r==-2)g_viewer.showToast(_("该图层已锁定，无法截断"));
+    else if(r==0)g_viewer.showToast(_("端点无法截断"));
+    return false;
+}
+// (#2853) 截断线框 — 语义见 editor_ui.h 声明处注释
+int editorSeverCurveAtAnchor(int curveIdx, int anchorIdx){
+    auto&ctx=editorCtx();
+    auto&curves=g_overlay.currentCurves();
+    if(curveIdx<0||curveIdx>=(int)curves.size())return -1;
+    if(anchorIdx<0||anchorIdx>=(int)curves[curveIdx].anchors.size())return -1;
+    // 定位宿主层与层内曲线(展开序同syncOverlayFromCurveLayers)
+    int hostLi=-1,hostCi=-1,oi=0;
+    for(int li=0;li<(int)ctx.layers.size()&&hostLi<0;li++){
+        if(!curveLayerActive(ctx,li))continue;
+        Layer* l=ctx.layers[li].get();
+        for(size_t ci=0;ci<l->curveAnchors.size();ci++){
+            if(!layerCurveValid(l,ci))continue;   // (#2820) open曲线2锚点有效
+            if(oi==curveIdx){hostLi=li;hostCi=(int)ci;break;}
+            oi++;
+        }
+    }
+    if(hostLi<0)return -1;
+    Layer*host=ctx.layers[hostLi].get();
+    // 锁定层不可改结构; 文字蒙版层eraseMask由renderTextToMask写入(截断不反映)
+    if(host->locked||host->isTextMask)return -2;
+    // 平行数组与curveAnchors一一对应(缺项补默认, 旧档防御)
+    if(host->curveIsRect.size()<host->curveAnchors.size())
+        host->curveIsRect.resize(host->curveAnchors.size(),false);
+    if(host->curveInverted.size()<host->curveAnchors.size())
+        host->curveInverted.resize(host->curveAnchors.size(),false);
+    if(host->curveOpen.size()<host->curveAnchors.size())
+        host->curveOpen.resize(host->curveAnchors.size(),0);
+    if(host->curveStyles.size()<host->curveAnchors.size())
+        host->curveStyles.resize(host->curveAnchors.size());
+    auto&pts=host->curveAnchors[hostCi];
+    int n=(int)pts.size();
+    bool openFlag=host->curveOpen[hostCi]!=0;
+    if(!openFlag){
+        // 闭合→非闭合: 锚点环以截断点为起点重排, 尾部复制该点为首尾端点
+        // (两份同位点互不连接 — 开放曲线不闭合回环)
+        if(n<3)return 0;
+        std::vector<Layer::CurvePt> rotated;
+        rotated.reserve((size_t)n+1);
+        for(int k=0;k<=n;k++)rotated.push_back(pts[(size_t)((anchorIdx+k)%n)]);
+        pts=std::move(rotated);
+        host->curveOpen[hostCi]=1;
+        host->texDirty=true;
+        host->maskTexDirty=true;
+        host->invalidateMaskDirtyRect();
+        host->markFullChange();
+        ctx.markDirty();
+        // 层=权威: 重建overlay+蒙版+选区(基线同步, 对账零操作)
+        syncOverlayFromCurveLayers();
+        // 置pending: 下一帧per-frame sync push统一历史(undo/redo生效)
+        s_pendingCurveHistory=true;
+        return 1;
+    }
+    // 非闭合→两段: 截断点复制为两段公共端点(第二段起点), 第二段同层
+    // 紧随其后(矢量样式/反相/矩形标志继承; 图层内曲线顺序=遮盖顺序不变)
+    if(n<3||anchorIdx==0||anchorIdx==n-1)return 0;   // 端点处无中段可拆
+    bool isRect=host->curveIsRect[hostCi];
+    bool invert=host->curveInverted[hostCi];
+    Layer::VectorStyle vst=host->curveStyles[hostCi];
+    std::vector<Layer::CurvePt> second(pts.begin()+anchorIdx,pts.end());
+    pts.resize((size_t)anchorIdx+1);   // 第一段保留[0..anchorIdx]
+    host->curveAnchors.insert(host->curveAnchors.begin()+hostCi+1,std::move(second));
+    host->curveIsRect.insert(host->curveIsRect.begin()+hostCi+1,isRect);
+    host->curveInverted.insert(host->curveInverted.begin()+hostCi+1,invert);
+    host->curveOpen.insert(host->curveOpen.begin()+hostCi+1,1);
+    host->curveStyles.insert(host->curveStyles.begin()+hostCi+1,vst);
+    host->texDirty=true;
+    host->maskTexDirty=true;
+    host->invalidateMaskDirtyRect();
+    host->markFullChange();
+    ctx.markDirty();
+    syncOverlayFromCurveLayers();
+    // 置pending: 下一帧per-frame sync push统一历史(undo/redo生效)
+    s_pendingCurveHistory=true;
+    return 2;
+}
 // 曲线修改通知(编辑器模式): 外部(右键菜单等)修改overlay曲线后调用
 // 置pending, 由per-frame curve-layer sync回写图层锚点+mask重建后push统一历史
 void editorNotifyCurveModifiedForHistory(){

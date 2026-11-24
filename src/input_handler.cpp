@@ -1539,6 +1539,28 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
             v.needsUpdate = true;
           }
         }
+      } else if (action == "sever_curve") {
+        // (#2853) 截断线框(悬浮控制点处), 默认J键(键鼠设置可自定义):
+        // 闭合线框→非闭合曲线; 非闭合曲线→两段
+        if (editor::isEditorActive()) {
+          // 编辑器模式: 统一入口(含toast+统一历史)
+          editor::editorSeverHoverCtrlPoint();
+          return;   // 单动作粒度=函数返回
+        }
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          int r = g_overlay.severCurveAtAnchor(g_overlay.hoverCurveIdx,
+                                               g_overlay.hoverAnchorIdx);
+          if (r == 1) {
+            v.showToast(_("线框已截断"));
+            v.needsUpdate = true;
+          } else if (r == 2) {
+            v.showToast(_("曲线已拆为两段"));
+            v.needsUpdate = true;
+          } else {
+            v.showToast(_("端点无法截断"));
+          }
+        }
       } else if (action == "auto_fit_contour") {
         // 自动匹配轮廓, 默认Shift+A(可自定义): 热键按默认参数直接匹配,
         // 不弹参数面板(面板仅右键菜单"自动匹配轮廓..."打开)
