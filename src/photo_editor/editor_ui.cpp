@@ -7957,6 +7957,190 @@ void editorNotifyCurveModifiedForHistory(){
     s_pendingCurveHistory=true;
 }
 
+// (#2855) 从层移除一条曲线(控制点合并用): 单有效曲线层走统一删层入口
+// (linkHost非空时先把像素层调色关联从该层转移到linkHost=继承关联, 使
+// 删除不再被"已关联图层"拒绝); 多曲线层删对应曲线(平行数组同步)。
+// 返回: 2=整层已删除 1=层内曲线已移除(层保留) 0=删层被拒(锁定等)
+static int removeCurveFromLayerForMerge(EditorContext &ctx, int li, int ci,
+                                        Layer *linkHost) {
+    Layer *cl = ctx.layers[li].get();
+    if (!cl) return 0;
+    int validCurves = 0;
+    for (size_t k = 0; k < cl->curveAnchors.size(); k++)
+        if (layerCurveValid(cl, k)) validCurves++;   // (#2820) open口径
+    if (validCurves <= 1) {
+        // 整层删除: 先把像素图层对该层的调色关联转移到linkHost(继承关联)
+        if (linkHost && ctx.layerLinkedByAdjust(li)) {
+            uint32_t deadId = cl->histId;
+            for (auto &pl : ctx.layers) {
+                if (!pl || pl->isCurveLayer || pl->isMaskLayer) continue;
+                auto &links = pl->adjust.maskLinks;
+                bool changed = false;
+                for (uint32_t &id : links)
+                    if (id == deadId) { id = linkHost->histId; changed = true; }
+                if (changed) {   // 去重(linkHost可能已在链接集内)
+                    std::sort(links.begin(), links.end());
+                    links.erase(std::unique(links.begin(), links.end()), links.end());
+                }
+            }
+        }
+        return ctx.deleteLayer(li) ? 2 : 0;
+    }
+    cl->curveAnchors.erase(cl->curveAnchors.begin() + ci);
+    if (ci < (int)cl->curveIsRect.size()) cl->curveIsRect.erase(cl->curveIsRect.begin() + ci);
+    if (ci < (int)cl->curveInverted.size()) cl->curveInverted.erase(cl->curveInverted.begin() + ci);
+    if (ci < (int)cl->curveOpen.size()) cl->curveOpen.erase(cl->curveOpen.begin() + ci);
+    if (ci < (int)cl->curveStyles.size()) cl->curveStyles.erase(cl->curveStyles.begin() + ci);
+    return 1;
+}
+
+// (#2855) 合并控制点 — 语义见 editor_ui.h 声明处注释
+int editorMergeControlPoints(int srcCurve, int srcAnchor, int dstCurve,
+                             int dstAnchor) {
+    auto &ctx = editorCtx();
+    auto &curves = g_overlay.currentCurves();
+    if (srcCurve < 0 || srcCurve >= (int)curves.size() ||
+        dstCurve < 0 || dstCurve >= (int)curves.size())
+        return -1;
+    if (srcAnchor < 0 || srcAnchor >= (int)curves[srcCurve].anchors.size() ||
+        dstAnchor < 0 || dstAnchor >= (int)curves[dstCurve].anchors.size())
+        return -1;
+    // 展开序定位两条曲线的(层,层内曲线) — 同syncOverlayFromCurveLayers口径
+    int srcLi = -1, srcCi = -1, dstLi = -1, dstCi = -1, oi = 0;
+    for (int li = 0; li < (int)ctx.layers.size() && (srcLi < 0 || dstLi < 0);
+         li++) {
+        if (!curveLayerActive(ctx, li)) continue;
+        Layer *l = ctx.layers[li].get();
+        for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+            if (!layerCurveValid(l, ci)) continue;   // (#2820) open口径
+            if (oi == srcCurve) { srcLi = li; srcCi = (int)ci; }
+            if (oi == dstCurve) { dstLi = li; dstCi = (int)ci; }
+            oi++;
+        }
+    }
+    if (srcLi < 0 || dstLi < 0) return -1;
+    Layer *srcL = ctx.layers[srcLi].get(), *dstL = ctx.layers[dstLi].get();
+    if (!srcL || !dstL) return -1;
+    // 作用域(#2778口径)+文字蒙版: 源与目标均须"已选中且未锁定"非文字蒙版层
+    auto scopeOk = [&](int li) {
+        Layer *l = ctx.layers[li].get();
+        return l && ctx.isLayerSelected(li) && !l->locked && !l->isTextMask;
+    };
+    if (!scopeOk(srcLi) || !scopeOk(dstLi)) return -2;
+    // 平行数组与curveAnchors一一对应(缺项补默认, 旧档防御)
+    auto alignMeta = [](Layer *l) {
+        if (l->curveIsRect.size() < l->curveAnchors.size())
+            l->curveIsRect.resize(l->curveAnchors.size(), false);
+        if (l->curveInverted.size() < l->curveAnchors.size())
+            l->curveInverted.resize(l->curveAnchors.size(), false);
+        if (l->curveOpen.size() < l->curveAnchors.size())
+            l->curveOpen.resize(l->curveAnchors.size(), 0);
+        if (l->curveStyles.size() < l->curveAnchors.size())
+            l->curveStyles.resize(l->curveAnchors.size());
+    };
+    alignMeta(srcL);
+    alignMeta(dstL);
+    // 层=权威: 几何取层锚点(拖拽锚点每帧已回写层; 拖动点并入目标位置后
+    // 其原位置与结果无关)
+    auto toGeom = [](Layer *l, int ci) {
+        BezierCurve c;
+        c.anchors.reserve(l->curveAnchors[ci].size());
+        for (const auto &p : l->curveAnchors[ci]) c.anchors.push_back({p.x, p.y});
+        c.open = (ci < (int)l->curveOpen.size()) && (l->curveOpen[ci] != 0);
+        return c;
+    };
+    auto toPts = [](const std::vector<ImVec2> &v) {
+        std::vector<Layer::CurvePt> pts;
+        pts.reserve(v.size());
+        for (const auto &p : v) pts.push_back({p.x, p.y});
+        return pts;
+    };
+    int result = 0;
+    bool cross = (srcCurve != dstCurve);   // 展开序双射: 同overlay曲线=自合并
+    bool srcDeleted = false, dstDeleted = false;
+    if (!cross) {
+        // ---- 自合并 ----
+        CtrlPtMergeGeom g;
+        if (!ctrlPtMergeSelf(toGeom(srcL, srcCi), srcAnchor, dstAnchor, g))
+            return 0;
+        if (g.removeSrc) {
+            int rm = removeCurveFromLayerForMerge(ctx, srcLi, srcCi, nullptr);
+            if (rm == 0) return -2;   // 删层被拒(锁定/被关联)
+            srcDeleted = (rm == 2);
+            result = 4;
+        } else {
+            srcL->curveAnchors[srcCi] = toPts(g.main);
+            srcL->curveOpen[srcCi] = g.mainOpen ? 1 : 0;
+            srcL->curveIsRect[srcCi] = false;
+            if (g.hasSecond) {   // 第二段紧随其后(属性/矢量样式继承)
+                bool invert = srcL->curveInverted[srcCi];
+                Layer::VectorStyle vst = srcL->curveStyles[srcCi];
+                srcL->curveAnchors.insert(srcL->curveAnchors.begin() + srcCi + 1,
+                                          toPts(g.second));
+                srcL->curveIsRect.insert(srcL->curveIsRect.begin() + srcCi + 1, false);
+                srcL->curveInverted.insert(srcL->curveInverted.begin() + srcCi + 1, invert);
+                srcL->curveOpen.insert(srcL->curveOpen.begin() + srcCi + 1,
+                                       g.secondOpen ? 1 : 0);
+                srcL->curveStyles.insert(srcL->curveStyles.begin() + srcCi + 1, vst);
+            }
+            result = 3;
+        }
+    } else {
+        // ---- 跨曲线/跨线框合并: 结果落源(前者)层, 目标曲线移除 ----
+        std::vector<ImVec2> merged;
+        bool mergedOpen = false;
+        if (!ctrlPtMergeTwoCurves(toGeom(srcL, srcCi), srcAnchor,
+                                  toGeom(dstL, dstCi), dstAnchor, merged,
+                                  mergedOpen))
+            return 0;
+        // 1. 源层曲线=合并结果("参数用前者": 矢量样式/反相等保持源曲线;
+        //    "不同图层合并到前者图层")
+        srcL->curveAnchors[srcCi] = toPts(merged);
+        srcL->curveOpen[srcCi] = mergedOpen ? 1 : 0;
+        srcL->curveIsRect[srcCi] = false;
+        // 2. 目标曲线移除(单有效曲线层删层+调色关联转移源层=继承关联;
+        //    多曲线层删对应曲线)
+        int rm = removeCurveFromLayerForMerge(ctx, dstLi, dstCi, srcL);
+        if (rm == 0) return -2;
+        dstDeleted = (rm == 2);
+        result = mergedOpen ? 1 : 2;
+    }
+    // 3. 脏标志(被删层指针已悬空, 不再触碰)
+    auto touchLayer = [](Layer *l) {
+        if (!l) return;
+        l->texDirty = true;
+        l->maskTexDirty = true;
+        l->invalidateMaskDirtyRect();
+        l->markFullChange();
+    };
+    if (!srcDeleted) touchLayer(srcL);
+    if (cross && !dstDeleted && dstL != srcL) touchLayer(dstL);
+    ctx.markDirty();
+    // (#2778风主令) 线框变化完全更新关联像素图层的调光调色/滤镜/美颜
+    // CPU/GPU缓存: 链接源层(或含悬空链接=被删层)的像素层整体失效 →
+    // 下帧全管线重渲(新锚点/新范围)
+    for (auto &pl : ctx.layers) {
+        if (!pl || pl->isCurveLayer || pl->isMaskLayer || !pl->adjust.hasData) continue;
+        bool related = false;
+        for (uint32_t id : pl->adjust.maskLinks) {
+            if ((!srcDeleted && id == srcL->histId) ||
+                !ctx.findLayerByHistId(id)) { related = true; break; }
+        }
+        if (!related) continue;
+        auto it = s_adjStates.find(pl.get());
+        if (it != s_adjStates.end()) {
+            it->second.prevInit = false;       // 参数/基线缓存失效→全管线重渲
+            it->second.prevRangeSig = ~0ull;   // 范围签名强制不匹配
+        }
+        pl->texDirty = true;
+    }
+    // 层=权威: 重建overlay+蒙版+选区(基线同步, 对账零操作)
+    syncOverlayFromCurveLayers();
+    // 置pending: 下一帧per-frame sync push统一历史(undo/redo生效)
+    s_pendingCurveHistory = true;
+    return result;
+}
+
 // (#2778) 线框合并/去重作用域掩码 — 展开顺序与syncOverlayFromCurveLayers
 // 一致(visible线框图层升序×层内curveAnchors序, ≥3锚点才进overlay)。
 // 与overlay短暂失同步时未被赋值的mask元素保持0(不参与, 安全侧)。

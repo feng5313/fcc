@@ -415,6 +415,13 @@ struct OverlayState {
   int hoverCurveIdx = -1;
   int hoverAnchorIdx = -1;
 
+  // (#2855) 拖拽合并悬停反馈状态: input_handler 在控制点拖拽期间维护
+  // (吸附目标锚点+停留进度), drawOverlay 据此高亮目标锚点并绘制进度环;
+  // resetInteraction 复位
+  int mergeHoverCurveIdx = -1;
+  int mergeHoverAnchorIdx = -1;
+  float mergeHoldProgress = 0.0f; // 0~1, 达1即触发合并
+
   // 天际线(浅蓝横线)交互状态 (#2131): 绘制在 drawOverlay,
   // 命中/拖动在 input_handler — 拖动同步到 weather 天际线参数
   bool skyLineHover = false;
@@ -507,6 +514,16 @@ struct OverlayState {
   // 保留矢量样式与图层归属)。返回: 2=已拆两段 1=已截断为非闭合
   // 0=拒绝(非闭合曲线端点/锚点不足)
   int severCurveAtAnchor(int curveIdx, int anchorIdx);
+  // (#2855) 合并控制点: src(srcCurve/srcAnchor=拖动锚点)吸附到 dst
+  // (dstCurve/dstAnchor=停留目标)停留kCtrlPtMergeHoldSec秒自动触发。
+  // src/dst 同曲线=自合并; 两开曲线端点相吸→拼为一条(参数用前者);
+  // 两闭线框任意点相吸→figure-8单条(合并点处两份同位控制点=新点最少)。
+  // 返回: 1=两曲线并一 2=两线框并一 3=自合并 4=自合并退化整条删除
+  // (2锚点开曲线) 0=拒绝(开闭混合/端点非首尾/参数非法)。
+  // 不 pushUndo: 拖拽路径由按下沿快照覆盖(拖动+合并=单步撤销,与纯拖拽
+  // 一致); RPC 离散入口由调用方显式 pushUndo 后调用。
+  int mergeControlPoints(int srcCurve, int srcAnchor, int dstCurve,
+                         int dstAnchor);
   void toggleVisible() { visible = !visible; }
 
   // Undo/Redo
@@ -623,6 +640,9 @@ struct OverlayState {
     dragAnchorIdx = -1;
     hoverCurveIdx = -1;
     hoverAnchorIdx = -1;
+    mergeHoverCurveIdx = -1;   // (#2855) 拖拽合并悬停反馈复位
+    mergeHoverAnchorIdx = -1;
+    mergeHoldProgress = 0.0f;
     skyLineHover = false;
     skyLineDragging = false;
   }
@@ -895,3 +915,39 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
                        float dispW, float dispH, float rotationDeg,
                        float grabRadius, int &outCurveIdx, int &outAnchorIdx,
                        bool flipH = false);
+
+// ============================================================================
+// (#2855) 控制点合并 — 几何核心(纯函数, viewer/编辑器两路共用)
+// 规则: 孤立控制点删除 / 两控制点之间至多一条线 / 单控制点至多连2条线
+// (超出的线分配同位新控制点) / 新控制点数最少
+// ============================================================================
+
+// 拖拽锚点吸附到目标后触发合并的停留时长(秒)
+constexpr double kCtrlPtMergeHoldSec = 1.0;
+
+// (#2855) 自合并几何结果(归一化锚点)
+struct CtrlPtMergeGeom {
+  std::vector<ImVec2> main; // 结果1: 替换源曲线槽位
+  bool mainOpen = false;
+  bool hasSecond = false; // 结果2: 紧随源槽位之后插入
+  std::vector<ImVec2> second;
+  bool secondOpen = false;
+  bool removeSrc = false; // 退化: 源曲线整条删除(2锚点开曲线)
+};
+
+// (#2855) 自合并几何: 曲线 c 的控制点 srcIdx 拖到自身 dstIdx 上
+// (合并点取 dst 锚点位置)。情形: 相邻合并→少1锚点(直连边自环删除);
+// 首尾合并→开曲线闭环; 跨点合并→拆环为两段(figure-8逆操作, 第二段用
+// 同位新控制点); 2锚点开曲线→整条删除(孤立点规则); 环段恰为2锚点时按
+// "两点间至多一条线"转为开曲线。参数非法(同一点/锚点不足)返回false
+bool ctrlPtMergeSelf(const BezierCurve &c, int srcIdx, int dstIdx,
+                     CtrlPtMergeGeom &out);
+
+// (#2855) 跨曲线合并几何: src 的控制点 srcIdx 拖到 dst 的控制点 dstIdx
+// 上(合并点取 dst 锚点位置)。两开曲线: src/dst 锚点均须首/尾端点, 拼接
+// 为一条开曲线(属性由调用方继承src); 两闭线框: 任意锚点, 合并为单条
+// figure-8 闭曲线(合并点处两份同位控制点, 原边全部保留)。
+// 开闭混合或端点非首尾返回false
+bool ctrlPtMergeTwoCurves(const BezierCurve &src, int srcIdx,
+                          const BezierCurve &dst, int dstIdx,
+                          std::vector<ImVec2> &outAnchors, bool &outOpen);

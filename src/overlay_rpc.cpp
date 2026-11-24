@@ -9,9 +9,10 @@
 //   kinds        — ObjectKind 属性枚举表(ground/water/sky/prop/cloth/
 //                  ornament/face/forest/grass, 含中文与英文名)
 //   list         — 当前图片全部线框(kind/inverted/isRect/anchors/physics)
-//   add          — {kind, points:[[x,y]...], rect?, inverted?, physics?}
+//   add          — {kind, points:[[x,y]...], rect?, inverted?, open?, physics?}
 //                  rect=true: points=4角点 → makeRectCurve(直角贝塞尔16锚);
-//                  否则 points≥3 → makeBezierCurve(闭合曲线锚点环)
+//                  否则 points≥3 → makeBezierCurve(闭合曲线锚点环);
+//                  open=true: points≥2 → 非闭合曲线(首尾不连接, #2820口径)
 //   remove       — {idx}                    删除指定线框
 //   clear        — {}                        清空当前图片全部线框
 //   copy         — {idx?}                    复制线框到剪贴板并写系统剪贴板
@@ -24,6 +25,9 @@
 //   sever        — {idx, anchor}             截断线框(#2853): 控制点处复制一份
 //                  该点为首尾端点(互不连接) — 闭合→非闭合曲线(r=1); 非闭合→
 //                  两段(r=2); 端点/锚点不足拒绝(r=0)。编辑器模式层=权威直改
+//   merge        — {idx, anchor, target_idx, target_anchor} 合并控制点(#2855):
+//                  与拖拽停留1秒同一实现, r=1两曲线并一/2两线框并一(figure-8)/
+//                  3自合并/4退化整条删除; 0=拒绝(开闭混合/端点非首尾)
 //   set_physics  — {idx, active?, massMult?, damping?, stiffness?, springK?}
 //                                            线框独立物理参数
 //   autofit      — {idx, tolerance?, feather?, precision?, mode?, semantic?}
@@ -231,17 +235,19 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
         }
         bool rect = args.value("rect", false);
         bool inverted = args.value("inverted", false);
+        bool open = args.value("open", false);   // (#2855) 非闭合曲线(2锚即有效)
         std::vector<ImVec2> pts;
         if (!parsePoints(args, pts)) {
             out["error"] = "add: points must be [[x,y],...] normalized coords";
             return true;
         }
-        // 矩形: 4角点或2对角点(自动补全); 闭合曲线≥3锚点(与手绘一致)
-        size_t minPts = rect ? 2 : 3;
+        // 矩形: 4角点或2对角点(自动补全); 闭合曲线≥3锚点(与手绘一致);
+        // 非闭合曲线≥2锚点(#2820口径)
+        size_t minPts = rect ? 2 : (open ? 2 : 3);
         if (pts.size() < minPts || pts.size() > kWireframeMaxAnchors) {
             out["error"] = "add: points count must be in [3," +
                            std::to_string(kWireframeMaxAnchors) +
-                           "] (rect: 2对角点或4角点)";
+                           "] (rect: 2对角点或4角点; open: 2)";
             return true;
         }
         if (rect && pts.size() == 2) {
@@ -271,6 +277,7 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
                 if ((int)curves.size() >= 4096) return false;  // 防御: 单图上限
                 BezierCurve c = rect ? makeRectCurve(pts)
                                      : makeBezierCurve(pts);
+                c.open = open;   // (#2855) 非闭合: 同锚点集, 首尾不闭合
                 c.objectKind = kind;
                 c.inverted = inverted;
                 c.physics.active = physActive;
@@ -517,6 +524,69 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
         }
         out["ok"] = false;
         out["reason"] = vr == 0 ? "endpoint or insufficient anchors" : "no editable curve layer";
+        return true;
+    }
+    // ---- merge: 合并控制点(#2855) — {idx, anchor, target_idx, target_anchor} ----
+    //      与拖拽停留1秒同一实现: idx/anchor=拖动源锚点, target_*=吸附目标
+    //      (合并点取目标锚点位置)。看图模式: 显式pushUndo(独立单步可撤销,
+    //      拒绝时popUndo)→改→save; 编辑器模式走层=权威直接改层(保留矢量
+    //      样式与图层归属)+统一历史。返回码: 1=两曲线并一 2=两线框并一
+    //      3=自合并 4=自合并退化整条删除 0=拒绝(开闭混合/端点非首尾)
+    //      -2=作用域/锁定/删层被拒。 ----
+    if (!strcmp(op, "merge")) {
+        int idx = args.value("idx", -1);
+        int anchor = args.value("anchor", -1);
+        int tidx = args.value("target_idx", -1);
+        int tanchor = args.value("target_anchor", -1);
+        json r = mainThreadSync<json>(
+            [idx, anchor, tidx, tanchor] {
+                auto& curves = g_overlay.currentCurves();
+                if (idx < 0 || idx >= (int)curves.size() || tidx < 0 ||
+                    tidx >= (int)curves.size())
+                    return json();
+                if (g_overlay.activeCurveOverride) {   // 编辑器模式: 层=权威
+                    int er = editor::editorMergeControlPoints(idx, anchor, tidx,
+                                                              tanchor);
+                    if (er == 1 || er == 2 || er == 3 || er == 4)
+                        g_viewer.needsUpdate = true;
+                    return json{{"r", er}};
+                }
+                g_overlay.pushUndo();   // RPC离散入口: 独立单步撤销
+                int vr = g_overlay.mergeControlPoints(idx, anchor, tidx, tanchor);
+                if (vr > 0) {
+                    g_viewer.needsUpdate = true;
+                    noteCurvesExternallyModified();
+                } else {
+                    g_overlay.popUndo();   // 拒绝: 弹出无用快照
+                }
+                return json{{"r", vr}};
+            },
+            json());
+        if (r.is_null()) {
+            out["error"] = "merge: invalid idx or main thread busy";
+            return true;
+        }
+        int vr = r.value("r", 0);
+        if (vr == 1 || vr == 2 || vr == 3 || vr == 4) {
+            out["ok"] = true;
+            out["result"] = vr;
+            out["count"] = mainThreadSync<int>(
+                [] { return (int)g_overlay.currentCurves().size(); }, -1);
+            // 合并产物快照(源槽位起两条: 主结果+可能的第二段)
+            out["curves"] = mainThreadSync<json>(
+                [idx] {
+                    auto& curves = g_overlay.currentCurves();
+                    json arr = json::array();
+                    for (int k = idx; k <= idx + 1 && k < (int)curves.size(); k++)
+                        arr.push_back(curveChangeJsonMT(k, curves[k], false));
+                    return arr;
+                },
+                json());
+            return true;
+        }
+        out["ok"] = false;
+        out["reason"] = vr == -2 ? "layer locked or out of scope"
+                                 : "rejected (mixed open/closed or non-endpoint)";
         return true;
     }
     // ---- autofit: 自动匹配轮廓(纯GPU N点并发魔术棒) — 脚本/测试入口 ----

@@ -4354,6 +4354,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
   static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
   static bool s_dragWholeCurve = false;
+  // (#2855) 拖拽合并状态: 拖动锚点吸附到合并目标上持续停留
+  // kCtrlPtMergeHoldSec 秒 → 自动合并(每次按下仅提示一次)
+  static int s_mergeTgtCurve = -1, s_mergeTgtAnchor = -1;
+  static double s_mergeHoldStart = 0.0;
+  static bool s_mergeHintShown = false;
 
   // #10830: LMB按下沿的插件capture消费判定(位置相关 — 带rect的capture
   // 只在矩形内消费, 如block-ai棋盘矩形) → 按下点被消费=本轮按下归插件:
@@ -4541,6 +4546,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         g_overlay.dragAnchorIdx = ai;
         s_dragCurveIdx = ci;
         s_dragAnchorIdx = ai;
+        s_mergeHintShown = false;   // (#2855) 本次按住重置合并提示
         g_overlay.dragCurveLastNorm =
             screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
                                cx, cy, dispW, dispH, (float)v.rotation,
@@ -4654,6 +4660,137 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
     v.needsUpdate = true;
+  }
+
+  // (#2855) 控制点拖拽合并: 拖动中的锚点吸附到另一控制点(或自身另一
+  // 控制点)上持续停留 kCtrlPtMergeHoldSec 秒 → 自动合并(两曲线并一/
+  // 两线框并一/自合并拓扑变换), 合并后控制点结构已变 → 终止本次拖拽
+  if (g_overlay.isDraggingPoint && lmbDown && s_dragCurveIdx >= 0) {
+    auto &curves = g_overlay.currentCurves();
+    if (s_dragCurveIdx < (int)curves.size()) {
+      // 编辑器作用域(#2778口径): 源/目标曲线均须"已选中且未锁定"线框层
+      std::vector<uint8_t> scopeMask;
+      const std::vector<uint8_t> *scope = nullptr;
+      bool srcInScope = true;   // 看图模式恒true
+      if (editor::isEditorActive()) {
+        editor::editorCurveScopeMask(s_dragCurveIdx, scopeMask); // 掩码仍填充
+        srcInScope = s_dragCurveIdx < (int)scopeMask.size() &&
+                     scopeMask[s_dragCurveIdx];
+        if (srcInScope)
+          scope = &scopeMask;   // 源不在作用域: 整体不合并
+      }
+      // 最近有效合并目标(排除拖动锚点自身): 两开曲线=首/尾端点相吸;
+      // 两闭线框=任意锚点; 开闭混合不合并
+      int tc = -1, ta = -1;
+      if (srcInScope) {
+        const auto &src = curves[s_dragCurveIdx];
+        const float mx = (float)v.lastMouseX, my = (float)v.lastMouseY;
+        const float r2 = g_config.bezierHandleRadius * g_config.bezierHandleRadius;
+        float best = r2;
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float cx = v.screenW * 0.5f + v.offsetX;
+        float cy = v.screenH * 0.5f + v.offsetY;
+        bool flipH = v.flipHRendered() && !editor::isEditorActive();
+        for (size_t ci = 0; ci < curves.size(); ci++) {
+          if (scope && (ci >= scope->size() || !(*scope)[ci]))
+            continue;   // 目标层未选中/锁定: 不参与
+          const bool self = (int)ci == s_dragCurveIdx;
+          const auto &cand = curves[ci];
+          for (size_t ai = 0; ai < cand.anchors.size(); ai++) {
+            if (self && (int)ai == s_dragAnchorIdx)
+              continue;   // 排除拖动锚点自身
+            if (!self) {
+              if (cand.open != src.open)
+                continue;   // 开闭混合不合并
+              if (src.open &&
+                  (s_dragAnchorIdx != 0 &&
+                   s_dragAnchorIdx != (int)src.anchors.size() - 1))
+                continue;   // 开曲线: 拖动点须首/尾端点
+              if (src.open && ai != 0 && ai != cand.anchors.size() - 1)
+                continue;   // 开曲线: 目标点须首/尾端点
+            }
+            ImVec2 sp = normalizedToScreen(cand.anchors[ai], cx, cy, dispW,
+                                           dispH, (float)v.rotation, flipH);
+            float dx = sp.x - mx, dy = sp.y - my;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < best) {
+              best = d2;
+              tc = (int)ci;
+              ta = (int)ai;
+            }
+          }
+        }
+      }
+      if (tc >= 0) {
+        if (tc != s_mergeTgtCurve || ta != s_mergeTgtAnchor) {
+          s_mergeTgtCurve = tc;   // 目标变更: 计时重置
+          s_mergeTgtAnchor = ta;
+          s_mergeHoldStart = curTime;
+          if (!s_mergeHintShown) {
+            v.showToast(_("停留1秒合并控制点"));
+            s_mergeHintShown = true;
+          }
+        }
+        g_overlay.mergeHoverCurveIdx = tc;
+        g_overlay.mergeHoverAnchorIdx = ta;
+        g_overlay.mergeHoldProgress = (float)std::min(
+            (curTime - s_mergeHoldStart) / kCtrlPtMergeHoldSec, 1.0);
+        v.needsUpdate = true;
+        if (curTime - s_mergeHoldStart >= kCtrlPtMergeHoldSec) {
+          // 触发合并(按住中自动发生): 编辑器=层=权威+统一历史; 看图=
+          // 按下沿快照覆盖(拖动+合并=单步撤销)
+          int r = editor::isEditorActive()
+                      ? editor::editorMergeControlPoints(
+                            s_dragCurveIdx, s_dragAnchorIdx, tc, ta)
+                      : g_overlay.mergeControlPoints(s_dragCurveIdx,
+                                                     s_dragAnchorIdx, tc, ta);
+          if (r == 1)
+            v.showToast(_("曲线已合并"));
+          else if (r == 2)
+            v.showToast(_("线框已合并"));
+          else if (r == 3)
+            v.showToast(_("控制点已合并"));
+          else if (r == 4)
+            v.showToast(_("曲线已删除"));
+          else if (r == -2)
+            v.showToast(_("该图层已锁定，无法合并"));
+          // 拖拽终止(编辑器路径syncOverlayFromCurveLayers已复位overlay
+          // 交互状态, 此处补复位input_handler静态)
+          g_overlay.isDraggingPoint = false;
+          g_overlay.dragCurveIdx = -1;
+          g_overlay.dragAnchorIdx = -1;
+          s_dragCurveIdx = -1;
+          s_dragAnchorIdx = -1;
+          s_dragWholeCurve = false;
+          s_mergeTgtCurve = -1;
+          s_mergeTgtAnchor = -1;
+          s_mergeHoldStart = 0.0;
+          g_overlay.mergeHoverCurveIdx = -1;
+          g_overlay.mergeHoverAnchorIdx = -1;
+          g_overlay.mergeHoldProgress = 0.0f;
+          v.needsUpdate = true;
+        }
+      } else {
+        s_mergeTgtCurve = -1;   // 无有效目标: 状态复位
+        s_mergeTgtAnchor = -1;
+        s_mergeHoldStart = 0.0;
+        if (g_overlay.mergeHoverCurveIdx != -1) {
+          g_overlay.mergeHoverCurveIdx = -1;
+          g_overlay.mergeHoverAnchorIdx = -1;
+          g_overlay.mergeHoldProgress = 0.0f;
+          v.needsUpdate = true;
+        }
+      }
+    }
+  } else if (s_mergeTgtCurve != -1 || g_overlay.mergeHoverCurveIdx != -1) {
+    // 拖拽结束/未拖点: 复位合并悬停状态
+    s_mergeTgtCurve = -1;
+    s_mergeTgtAnchor = -1;
+    s_mergeHoldStart = 0.0;
+    g_overlay.mergeHoverCurveIdx = -1;
+    g_overlay.mergeHoverAnchorIdx = -1;
+    g_overlay.mergeHoldProgress = 0.0f;
   }
 
   // 天际线拖动更新 (#2131): 鼠标位置反算图片v → 直接写 weather 参数(转手动);

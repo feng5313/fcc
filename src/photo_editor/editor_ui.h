@@ -132,6 +132,19 @@ int editorSeparateCurve(int curveIdx);
 // -1=曲线不在可见线框图层内 -2=图层锁定/文字蒙版层
 int editorSeverCurveAtAnchor(int curveIdx, int anchorIdx);
 
+// (#2855) 合并控制点(拖拽吸附目标停留1秒触发): overlay曲线展开序
+// src(srcCurve/srcAnchor=拖动锚点)→dst(dstCurve/dstAnchor=吸附目标)。
+// 自合并: 层内直改(结果1替换+结果2紧随插入, open/isRect修正, 矢量样式
+// 继承); 跨曲线/跨线框: 合并结果写源(前者)层曲线("参数用前者"/"不同
+// 图层合并到前者图层"), 目标曲线移除(单有效曲线层删层+调色关联转移
+// 源层=继承关联, 多曲线层删对应曲线)。层=权威直接改层+
+// syncOverlayFromCurveLayers+pending统一历史(undo/redo生效)。
+// 作用域: 源/目标曲线均须"已选中且未锁定"非文字蒙版线框图层(#2778口径)。
+// 返回: 1=两曲线并一 2=两线框并一 3=自合并 4=自合并退化整条删除
+// 0=拒绝(开闭混合/端点非首尾) -1=曲线定位失败 -2=作用域/锁定/删层被拒
+int editorMergeControlPoints(int srcCurve, int srcAnchor, int dstCurve,
+                             int dstAnchor);
+
 // (#2791/#13681) 图层行内改名: 图层面板目标行的名字文本变输入框(Enter/失焦=确定,
 // Esc=取消; 重名自动追加数字后缀)。layerIdx=-1 → 当前活动层; 目标无效则忽略
 void editorBeginLayerRename(int layerIdx = -1);

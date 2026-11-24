@@ -1014,6 +1014,224 @@ int OverlayState::severCurveAtAnchor(int curveIdx, int anchorIdx) {
 }
 
 // ============================================================================
+// (#2855) 控制点合并 — 几何核心 + viewer 路径
+// 规则: 孤立控制点删除 / 两控制点之间至多一条线 / 单控制点至多连2条线
+// (超出的线分配同位新控制点) / 新控制点数最少
+// ============================================================================
+
+namespace {
+// 环形下标(非负模)
+inline int cycIdx(int i, int n) { return ((i % n) + n) % n; }
+} // namespace
+
+bool ctrlPtMergeSelf(const BezierCurve &c, int srcIdx, int dstIdx,
+                     CtrlPtMergeGeom &out) {
+  int n = (int)c.anchors.size();
+  const bool valid = c.open ? n >= 2 : n >= 3;
+  if (!valid || srcIdx < 0 || srcIdx >= n || dstIdx < 0 || dstIdx >= n ||
+      srcIdx == dstIdx)
+    return false;
+  out = CtrlPtMergeGeom{};
+  const ImVec2 mpos = c.anchors[dstIdx]; // 合并点=目标锚点位置
+  if (!c.open) {
+    // ---- 闭合线框: k=src正向到dst的边数 [1, n-1] ----
+    const int k = cycIdx(dstIdx - srcIdx, n);
+    if (k == 1 || k == n - 1) {
+      // 相邻合并: 直连边成自环→删除(两点间至多一条线), 其余绕行成环
+      // (锚点少1; 合并点在直连边之外的一侧)。3点线框→2点曲线(规则2)
+      const int start = (k == 1) ? dstIdx : srcIdx;
+      out.main.reserve((size_t)n - 1);
+      out.main.push_back(mpos);
+      for (int s = 1; s <= n - 2; s++)
+        out.main.push_back(c.anchors[cycIdx(start + s, n)]);
+      out.mainOpen = (out.main.size() == 2); // 规则2: 两点闭环→开曲线
+      return true;
+    }
+    // 跨点合并: 环拆为两段(figure-8逆操作)。合并点4条边>2(规则3) →
+    // 第二段用1个同位新控制点承接(最少分配); 两段独立成环
+    out.main.reserve((size_t)k);
+    out.main.push_back(mpos);
+    for (int s = 1; s <= k - 1; s++)
+      out.main.push_back(c.anchors[cycIdx(srcIdx + s, n)]);
+    out.mainOpen = (out.main.size() == 2); // 规则2
+    out.hasSecond = true;
+    out.second.reserve((size_t)(n - k));
+    out.second.push_back(mpos); // 同位新控制点
+    for (int s = 1; s <= (n - k) - 1; s++)
+      out.second.push_back(c.anchors[cycIdx(dstIdx + s, n)]);
+    out.secondOpen = (out.second.size() == 2); // 规则2
+    return true;
+  }
+  // ---- 非闭合曲线 ----
+  const int a = std::min(srcIdx, dstIdx), b = std::max(srcIdx, dstIdx);
+  if (b - a == 1) {
+    // 相邻合并: 直连边自环→删除, 少1锚点; 2锚点开曲线→整条删除(孤立点)
+    if (n == 2) {
+      out.removeSrc = true;
+      return true;
+    }
+    out.main.reserve((size_t)n - 1);
+    for (int i = 0; i < a; i++)
+      out.main.push_back(c.anchors[i]);
+    out.main.push_back(mpos);
+    for (int i = b + 1; i < n; i++)
+      out.main.push_back(c.anchors[i]);
+    out.mainOpen = true; // 开曲线少1锚点(规则5: 相邻合并)
+    return true;         // n-1≥2
+  }
+  if (a == 0 && b == n - 1) {
+    // 首尾合并: 闭环成线框 [M, p1..p_{n-2}]; n==3时2锚点按规则2转开曲线
+    out.main.reserve((size_t)n - 1);
+    out.main.push_back(mpos);
+    for (int i = 1; i <= n - 2; i++)
+      out.main.push_back(c.anchors[i]);
+    out.mainOpen = (out.main.size() < 3);
+    return true;
+  }
+  // 跨点合并: 中段[p_a..p_b]闭合成环, 首尾两外侧段经同位新控制点接成
+  // 开曲线(规则3最少新点=1)。含原首锚点p_0的段替换源槽位(与截断惯例
+  // 一致), 另一段紧随其后插入
+  std::vector<ImVec2> loop; // 中段环
+  loop.reserve((size_t)(b - a));
+  loop.push_back(mpos);
+  for (int i = a + 1; i <= b - 1; i++)
+    loop.push_back(c.anchors[i]);
+  const bool loopOpen = (loop.size() == 2); // 规则2
+  std::vector<ImVec2> rest; // 外侧段(含原首尾两端)
+  rest.reserve((size_t)(a + 1 + (n - 1 - b)));
+  for (int i = 0; i < a; i++)
+    rest.push_back(c.anchors[i]);
+  rest.push_back(mpos); // 同位新控制点(M')
+  for (int i = b + 1; i < n; i++)
+    rest.push_back(c.anchors[i]);
+  if (a > 0) {
+    out.main = std::move(rest);
+    out.mainOpen = true;
+    out.hasSecond = true;
+    out.second = std::move(loop);
+    out.secondOpen = loopOpen;
+  } else {
+    out.main = std::move(loop);
+    out.mainOpen = loopOpen;
+    out.hasSecond = true;
+    out.second = std::move(rest);
+    out.secondOpen = true;
+  }
+  return true;
+}
+
+bool ctrlPtMergeTwoCurves(const BezierCurve &src, int srcIdx,
+                          const BezierCurve &dst, int dstIdx,
+                          std::vector<ImVec2> &outAnchors, bool &outOpen) {
+  const int n = (int)src.anchors.size(), m = (int)dst.anchors.size();
+  if (src.open != dst.open)
+    return false; // 开闭混合不合并
+  if (srcIdx < 0 || srcIdx >= n || dstIdx < 0 || dstIdx >= m)
+    return false;
+  outAnchors.clear();
+  const ImVec2 mpos = dst.anchors[dstIdx]; // 合并点=目标锚点位置
+  if (src.open) {
+    // 两开曲线: 源/目标锚点均须首/尾端点 → 端到端拼接为一条开曲线
+    if (n < 2 || m < 2)
+      return false;
+    if ((srcIdx != 0 && srcIdx != n - 1) || (dstIdx != 0 && dstIdx != m - 1))
+      return false;
+    outAnchors.reserve((size_t)(n + m - 1));
+    // 源段: 从拖动端点对侧向拖动端点排列(去掉拖动端点)
+    if (srcIdx == n - 1) {
+      for (int i = 0; i <= n - 2; i++)
+        outAnchors.push_back(src.anchors[i]);
+    } else {
+      for (int i = n - 1; i >= 1; i--)
+        outAnchors.push_back(src.anchors[i]);
+    }
+    outAnchors.push_back(mpos); // 合并点
+    // 目标段: 从目标端点向对侧排列(去掉目标端点)
+    if (dstIdx == 0) {
+      for (int i = 1; i <= m - 1; i++)
+        outAnchors.push_back(dst.anchors[i]);
+    } else {
+      for (int i = m - 2; i >= 0; i--)
+        outAnchors.push_back(dst.anchors[i]);
+    }
+    outOpen = true;
+    return (int)outAnchors.size() >= 3; // n+m-1≥3 恒成立(各≥2)
+  }
+  // 两闭线框: 任意锚点 → 单条 figure-8 闭曲线(合并点处两份同位控制点,
+  // 原边全部保留: an→M'与bm→M为改名端点, M/M'各连2条=规则3最少分配)
+  if (n < 3 || m < 3)
+    return false;
+  outAnchors.reserve((size_t)(n + m));
+  outAnchors.push_back(mpos); // M
+  for (int s = 1; s <= n - 1; s++)
+    outAnchors.push_back(src.anchors[cycIdx(srcIdx + s, n)]);
+  outAnchors.push_back(mpos); // M'(同位新控制点)
+  for (int s = 1; s <= m - 1; s++)
+    outAnchors.push_back(dst.anchors[cycIdx(dstIdx + s, m)]);
+  outOpen = false;
+  return true;
+}
+
+int OverlayState::mergeControlPoints(int srcCurve, int srcAnchor,
+                                     int dstCurve, int dstAnchor) {
+  auto &curves = currentCurves();
+  if (srcCurve < 0 || srcCurve >= (int)curves.size() || dstCurve < 0 ||
+      dstCurve >= (int)curves.size())
+    return 0;
+  if (srcAnchor < 0 || srcAnchor >= (int)curves[srcCurve].anchors.size() ||
+      dstAnchor < 0 || dstAnchor >= (int)curves[dstCurve].anchors.size())
+    return 0;
+  if (srcCurve == dstCurve && srcAnchor == dstAnchor)
+    return 0;
+  // 被移除曲线是否为水面(删后无水面则清除自动水波粒子, 与deleteCurve同)
+  bool removedWater = false;
+  if (srcCurve == dstCurve) {
+    // ---- 自合并 ----
+    CtrlPtMergeGeom g;
+    if (!ctrlPtMergeSelf(curves[srcCurve], srcAnchor, dstAnchor, g))
+      return 0;
+    if (g.removeSrc) {
+      removedWater = curves[srcCurve].objectKind == ObjectKind::Water &&
+                     curves[srcCurve].anchors.size() >= 3;
+      curves.erase(curves.begin() + srcCurve);
+      save(currentImage);
+      if (removedWater && !hasWaterSurfaceCurves() && particles::g_particleUI)
+        particles::g_particleUI->clearWaterRippleParticles();
+      return 4; // 退化: 2锚点开曲线整条删除
+    }
+    curves[srcCurve].anchors = std::move(g.main);
+    curves[srcCurve].open = g.mainOpen;
+    curves[srcCurve].isRect = false; // 合并结果不再保持矩形锚点结构
+    if (g.hasSecond) {
+      BezierCurve second = curves[srcCurve]; // 属性整体继承(参数用前者)
+      second.anchors = std::move(g.second);
+      second.open = g.secondOpen;
+      second.isRect = false;
+      curves.insert(curves.begin() + srcCurve + 1, std::move(second));
+    }
+    save(currentImage);
+    return 3;
+  }
+  // ---- 跨曲线/跨线框合并 ----
+  std::vector<ImVec2> merged;
+  bool mergedOpen = false;
+  if (!ctrlPtMergeTwoCurves(curves[srcCurve], srcAnchor, curves[dstCurve],
+                            dstAnchor, merged, mergedOpen))
+    return 0;
+  removedWater = curves[dstCurve].objectKind == ObjectKind::Water &&
+                 curves[dstCurve].anchors.size() >= 3;
+  // 合并结果写入源(前者)槽位: physics/objectKind/inverted保持源曲线原值
+  curves[srcCurve].anchors = std::move(merged);
+  curves[srcCurve].open = mergedOpen;
+  curves[srcCurve].isRect = false;
+  curves.erase(curves.begin() + dstCurve);
+  save(currentImage);
+  if (removedWater && !hasWaterSurfaceCurves() && particles::g_particleUI)
+    particles::g_particleUI->clearWaterRippleParticles();
+  return curves[srcCurve].open ? 1 : 2; // 1=两曲线并一 2=两线框并一
+}
+
+// ============================================================================
 // Undo/Redo
 // ============================================================================
 
@@ -4850,15 +5068,23 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     }
     for (size_t ai = 0; ai < nAnch; ai++) {
       // (#14072-6) 悬停锚点: 其他曲线锚点隐藏
-      if (hoverAnchorCurve >= 0 && (int)ci != hoverAnchorCurve)
+      // (#2855) 合并悬停目标曲线不受此隐藏(拖拽中鼠标在源锚点上,
+      // 目标锚点须保持可见)
+      if (hoverAnchorCurve >= 0 && (int)ci != hoverAnchorCurve &&
+          !(g_overlay.isDraggingPoint &&
+            (int)ci == g_overlay.mergeHoverCurveIdx))
         continue;
       bool isActive = ((int)ci == g_overlay.dragCurveIdx &&
                        (int)ai == g_overlay.dragAnchorIdx) ||
                       ((int)ci == g_overlay.hoverCurveIdx &&
-                       (int)ai == g_overlay.hoverAnchorIdx);
+                       (int)ai == g_overlay.hoverAnchorIdx) ||
+                      ((int)ci == g_overlay.mergeHoverCurveIdx && // (#2855)
+                       (int)ai == g_overlay.mergeHoverAnchorIdx);
       const ImVec2 &p = s_anchorsScr[ai];
       float fade = 1.0f;
-      if (hoverAnchorCurve >= 0)
+      if (g_overlay.isDraggingPoint && (int)ci == g_overlay.mergeHoverCurveIdx)
+        fade = 1.0f; // (#2855) 合并目标锚点保持全亮
+      else if (hoverAnchorCurve >= 0)
         fade = 0.5f;   // (#14072-6) 悬停曲线所有锚点半透明
       else if (vectorHidden && !isActive) {
         float dx = p.x - mouseX, dy = p.y - mouseY;
@@ -4880,6 +5106,25 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       }
       dl->AddCircleFilled(p, r, fillColor);
       dl->AddCircle(p, r, borderColor, 0, 2.0f);
+    }
+  }
+
+  // (#2855) 拖拽合并反馈: 吸附目标锚点高亮环+停留进度弧(填满即合并)
+  if (g_overlay.isDraggingPoint && g_overlay.mergeHoverCurveIdx >= 0 &&
+      g_overlay.mergeHoverAnchorIdx >= 0) {
+    constexpr float kPi = 3.14159265358979323846f; // IM_PI在imgui_internal.h
+    int mc = g_overlay.mergeHoverCurveIdx, ma = g_overlay.mergeHoverAnchorIdx;
+    if (mc < (int)curves.size() && ma < (int)curves[mc].anchors.size()) {
+      ImVec2 p = normalizedToScreen(curves[mc].anchors[ma], centerX, centerY,
+                                    dispW, dispH, rotationDeg, flipH);
+      float prog = std::clamp(g_overlay.mergeHoldProgress, 0.0f, 1.0f);
+      const float ringR = grabRadius + 3.5f;
+      dl->AddCircle(p, ringR, IM_COL32(76, 175, 80, 235), 24, 2.5f);
+      if (prog > 0.0f) { // 进度弧: 顶部起顺时针
+        dl->PathArcTo(p, ringR, -kPi * 0.5f,
+                      -kPi * 0.5f + prog * kPi * 2.0f, 24);
+        dl->PathStroke(IM_COL32(255, 193, 7, 255), 0, 3.0f);
+      }
     }
   }
 
