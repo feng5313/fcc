@@ -16,6 +16,10 @@ cbuffer PSConst : register(b0) {
     float uHdrLin;      // #2564: 1=目标sceneTex线性光(HDR) — 图片纹理为sRGB
                         // 显示域, 写入前 pow2.2 解码 (出口统一ACES/PQ); 默认0=
                         // 显示域直写(与旧8bit行为一致, 透明区不透明区同式)
+    float uPremulSample;// (#2847) 1=straight纹理但必须在premul域插值(逐texel
+                        // rgb*a后加权求和): 任意缩放采样时透明邻域RGB=0不再把
+                        // 半透明边缘压暗(矢量线框暗边根因, #2841结论); 结果已
+                        // 预乘, 输出仅再乘图层不透明度
 };
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
@@ -73,10 +77,36 @@ float4 main(PS_IN i) : SV_Target {
             return float4(g, g, g, a);
         }
         float4 c;
+        bool premulEd = false;
         if (uVrMode > 0.5) {
             float2 uv = vrProject(tu);
             if (uv.x < 0.0) return float4(0, 0, 0, uAlpha);  // VR180 视野外
             c = uTex.Sample(uSamp, uv);
+        } else if (uPremulSample > 0.5) {
+            // (#2847) premul域双线性: 逐texel先乘自身alpha再加权求和 —
+            // straight纹理(透明区RGB=0)缩小/放大插值不再压暗半透明边缘
+            float2 tsz; uTex.GetDimensions(tsz.x, tsz.y);
+            float2 b = tu * tsz - 0.5;
+            float2 p0 = floor(b);
+            float2 fw = b - p0;
+            float3 rgbP = float3(0.0, 0.0, 0.0);
+            float aP = 0.0;
+            [unroll]
+            for (int j = 0; j < 2; j++) {
+                float wy = (j == 1) ? fw.y : (1.0 - fw.y);
+                [unroll]
+                for (int i = 0; i < 2; i++) {
+                    float w = ((i == 1) ? fw.x : (1.0 - fw.x)) * wy;
+                    // 边缘texel tap钳到[0,1](采样器默认WRAP会从左下越界绕到
+                    // 对边采样) — 边界语义取边缘重复, 与硬件CLAMP一致
+                    float4 s = uTex.SampleLevel(uSamp,
+                        saturate((p0 + float2(i, j) + 0.5) / tsz), 0);
+                    rgbP += s.rgb * s.a * w;
+                    aP   += s.a * w;
+                }
+            }
+            c = float4(rgbP, aP);
+            premulEd = true;
         } else {
             c = uTex.Sample(uSamp, tu);
         }
@@ -84,6 +114,8 @@ float4 main(PS_IN i) : SV_Target {
         float3 rgb = c.rgb;
         if (uHdrLin > 0.5)
             rgb = pow(max(rgb, 0.0), 2.2);   // #2564: sRGB显示域→线性光 (预乘前)
+        if (premulEd)
+            return float4(rgb * uAlpha, a);  // 已预乘: 只乘图层不透明度
         return float4(rgb * a, a);
     } else {
         float dx=0,dy=0;

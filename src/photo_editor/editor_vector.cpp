@@ -371,32 +371,42 @@ void releaseLayerVectorTexture(Layer& l) {
     l.vectorDispTexW = 0; l.vectorDispTexH = 0; l.vectorDispSig = 0;
 }
 
-// (#2846风主令) 矢量清晰渲染公共口径(图片编辑/看图模式共用): 显示texel比
-// (=显示像素/画布像素)→超采样系数。缩放操作进行中(zoomActive=viewer缩放
-// 动画)保持上次系数; 到位(动画结束+250ms防抖, 覆盖滚轮连按重启间隙)后更新
-// 一次 → 超采样RT仅在放大操作到位时重建, 手势期间沿用旧RT不逐帧重建。
-// 上限护栏: ss≤8; 画布×ss每边≤16384且总像素≤16.7M(4096²级RT内存预算,
-// 矢量RT及其内部覆盖/边线RT同尺寸)。
-float vectorDisplaySuperSample(float texelRatio, int canvasW, int canvasH, bool zoomActive) {
-    static float s_latch = 1.f;
-    static std::chrono::steady_clock::time_point s_lastActive{};
-    static bool s_hadActive = false;
+// (#2847风主令) 矢量显示超采样唯一口径(图片编辑/看图共用): targetRatio =
+// **目标**显示像素/画布像素(调用方一律以画布尺寸 + v.targetScale为基准, 两
+// 模式同参同果)。缩放动画中或未静定(<150ms)时沿用上次系数 → 超采样RT只在
+// 缩放到位后重建一次; 动画期间沿用旧RT并在premul域插值显示(renderMesh
+// premulSample), 故不会因尺寸错位产生暗边。分槽独立latch(slot 0=看图
+// 1=编辑), 跨模式互不串扰(#2846单锁串扰根修)。
+// 上限护栏: ss≤8; 画布×ss每边≤16384且总像素≤16.7M(矢量RT及其内部覆盖/
+// 边线RT同尺寸)。
+float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
+                               bool zoomActive, int slot) {
+    struct SlotState {
+        float latch = 1.f;                      // 当前生效系数(RT已按此构建)
+        float pending = -1.f;                   // 待生效系数(目标已变)
+        std::chrono::steady_clock::time_point since{};
+    };
+    static SlotState s_state[2];
+    if (slot < 0 || slot > 1) slot = 0;
+    SlotState& st = s_state[slot];
+    const double cw = (double)std::max(1, canvasW), ch = (double)std::max(1, canvasH);
+    float want = targetRatio;
+    if (want > 1.001f) {
+        want = std::ceil(want * 8.f) / 8.f;     // 1/8步进量化(RT尺寸稳定)
+        const double budget = 16777216.0;       // 16.7M像素/RT内存预算
+        if (cw * want * ch * want > budget) want = (float)std::sqrt(budget / (cw * ch));
+        want = std::min(want, 8.f);
+        want = std::min(want, 16384.f / (float)cw);
+        want = std::min(want, 16384.f / (float)ch);
+    }
+    if (want < 1.f) want = 1.f;
+    if (want == st.latch) return st.latch;
     auto now = std::chrono::steady_clock::now();
-    if (zoomActive) { s_lastActive = now; s_hadActive = true; return s_latch; }
-    if (s_hadActive && now - s_lastActive < std::chrono::milliseconds(250)) return s_latch;
-    s_hadActive = false;
-    float ss = texelRatio;
-    if (!(ss > 1.001f)) { s_latch = 1.f; return 1.f; }
-    ss = std::ceil(ss * 8.f) / 8.f;                       // 1/8步进量化(RT尺寸稳定)
-    double cw = (double)std::max(1, canvasW), ch = (double)std::max(1, canvasH);
-    const double budget = 16777216.0;                     // 16.7M像素/RT内存预算
-    if (cw * ss * ch * ss > budget) ss = (float)std::sqrt(budget / (cw * ch));
-    ss = std::min(ss, 8.f);
-    ss = std::min(ss, 16384.f / (float)cw);
-    ss = std::min(ss, 16384.f / (float)ch);
-    if (ss < 1.f) ss = 1.f;
-    s_latch = ss;
-    return ss;
+    if (st.pending != want) { st.pending = want; st.since = now; }
+    if (zoomActive || now - st.since < std::chrono::milliseconds(150))
+        return st.latch;                        // 手势中/未静定: 保持现有RT
+    st.latch = want;
+    return want;
 }
 
 // (#2846) 显示矢量RT(独立于保存口径vectorTexHandle, 互不干扰): ss>1时按

@@ -207,10 +207,13 @@ public:
   }
   // 使用纹理、MVP 矩阵、alpha 渲染网格。
   // 阴影 uniform 控制 UV [0,1] 外部的柔和阴影渲染。
+  // premulSample=true: straight纹理在premul域插值采样(逐texel rgb*a再加权),
+  // 任意缩放时透明邻域不再把半透明边缘压暗 — 矢量图线框显示暗边根治(#2847)
   virtual void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4 &mvp,
                           float alpha = 1.0f, float shadowSpreadUvX = 0.0f,
                           float shadowSpreadUvY = 0.0f,
-                          float shadowOpacity = 0.0f) = 0;
+                          float shadowOpacity = 0.0f,
+                          bool premulSample = false) = 0;
 
   // 渲染动态网格（布料专用）：简单纹理映射，无阴影逻辑
   // UV 直接作为纹理坐标采样，适合 [0,1] 归一化顶点坐标

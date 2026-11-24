@@ -1002,7 +1002,8 @@ public:
     }
 
     void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4& mvp, float alpha,
-                    float shadowPadX, float shadowPadY, float shadowOpacity) override {
+                    float shadowPadX, float shadowPadY, float shadowOpacity,
+                    bool premulSample = false) override {
         auto mit = m_meshes.find(mesh); if (mit == m_meshes.end()) return;
         auto tit = g_dx11Textures.find(tex); if (tit == g_dx11Textures.end()) return;
         auto& m = mit->second; auto* ctx = g_dx11.context;
@@ -1010,17 +1011,19 @@ public:
         struct { float mvp[16]; } vsData; memcpy(vsData.mvp, mvp, 64);
         D3D11_MAPPED_SUBRESOURCE mp = {};
         if (SUCCEEDED(ctx->Map(m_cbufVS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &vsData, sizeof(vsData)); ctx->Unmap(m_cbufVS, 0); }
-        // 16 floats = 64B — 前8个为原有参数, 后8个为 VR 立体重投影参数
+        // 17 floats = 80B — 前8个为原有参数, 中8个为 VR 立体重投影参数,
         // (projMode 0=关 1=equirect180(VR180) 2=equirect360全景; yaw/pitch 度;
         // tanHalfFov=tan(输出水平FOV/2); eyeHalfRad=占位;
         // winAspect=窗口高/宽; outProj 0=透视rectilinear 1=圆柱cylindrical)
         // (#2564) hdrLin 占用末位 vrPad2: 1=sceneTex 线性光(HDR) — 图片
         // 纹理为 sRGB 显示域, 写入前 pow2.2 解码 (出口统一 ACES/PQ)
         struct PSData { float a,padX,padY,so,forceOpaque,checkerMode,checkerScaleX,checkerScaleY;
-                        float vrMode,vrYaw,vrPitch,vrTanHalf,vrEyeHalf,vrAspect,vrOutProj,hdrLin; }
+                        float vrMode,vrYaw,vrPitch,vrTanHalf,vrEyeHalf,vrAspect,vrOutProj,hdrLin;
+                        float premulSample; }
             psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque, m_checkerMode, m_checkerScaleX, m_checkerScaleY,
                        (float)m_vrProjMode, m_vrYaw, m_vrPitch, m_vrTanHalf, m_vrEyeHalf, m_vrAspect, m_vrOutProj,
-                       dx11HdrOut() ? 1.f : 0.f };
+                       dx11HdrOut() ? 1.f : 0.f,
+                       premulSample ? 1.f : 0.f };
         if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
 
         ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);
@@ -2480,12 +2483,24 @@ public:
         auto dit = g_dx11Textures.find(dstRT);
         if (dit == g_dx11Textures.end() || !dit->second.tex) return;
         // dst快照(straight): shader采样dst计算over(Replace直写回dstRT)
-        TexHandle snap = createStagingTexture(dit->second.w, dit->second.h);
+        // (#2847) 快照复用缓存: 超采样矢量RT(画布×ss)逐曲线全尺寸快照, 每次
+        // 分配/销毁大staging纹理既慢又易分配失败(失败=边线静默丢失), 改为按
+        // 尺寸复用的进程级缓存
+        static TexHandle s_snapCache = INVALID_TEX;
+        static int s_snapW = 0, s_snapH = 0;
+        if (s_snapCache == INVALID_TEX || s_snapW != dit->second.w ||
+            s_snapH != dit->second.h) {
+            if (s_snapCache != INVALID_TEX) destroyTexture(s_snapCache);
+            s_snapCache = createStagingTexture(dit->second.w, dit->second.h);
+            s_snapW = dit->second.w; s_snapH = dit->second.h;
+        }
+        TexHandle snap = s_snapCache;
         if (snap == INVALID_TEX) return;
         copyTexture(snap, dstRT);
         auto qit = g_dx11Textures.find(snap);
         if (qit == g_dx11Textures.end() || !qit->second.srv) {
-            destroyTexture(snap);
+            destroyTexture(s_snapCache);
+            s_snapCache = INVALID_TEX; s_snapW = 0; s_snapH = 0;
             return;
         }
         ID3D11ShaderResourceView* clipSrv = nullptr;
@@ -2504,18 +2519,11 @@ public:
         cb.p2[1] = (float)maskChannelOf(clipTex);
         cb.p2[2] = (float)(channelMask & 0xF);   // shader内复刻旧写掩码语义
 
-        if (!writeCB(&m_compositeCB, sizeof(cb), &cb)) {
-            destroyTexture(snap);
-            return;
-        }
-        if (!beginPaintTarget(dstRT)) {
-            destroyTexture(snap);
-            return;
-        }
+        if (!writeCB(&m_compositeCB, sizeof(cb), &cb)) return;   // 快照留在缓存
+        if (!beginPaintTarget(dstRT)) return;                    // 快照留在缓存
         drawEditorPassQuad3(m_compositePS, m_compositeCB, sit->second.srv,
                             qit->second.srv, clipSrv, nullptr);   // Replace直写
         endPaintTarget();
-        destroyTexture(snap);
     }
 
     // (#14072-7) 边线区域挖除: dst.a *= (1-src.a), RGB保持 — 半透明边线与
@@ -2529,28 +2537,32 @@ public:
         if (sit == g_dx11Textures.end() || !sit->second.srv) return;
         auto dit = g_dx11Textures.find(dstRT);
         if (dit == g_dx11Textures.end() || !dit->second.tex) return;
-        TexHandle snap = createStagingTexture(dit->second.w, dit->second.h);
+        // (#2847) dst快照按尺寸复用(与compositeTexPass同策略): 逐曲线全尺寸
+        // 分配大staging纹理既慢又易失败(失败=填充挖除静默丢失)
+        static TexHandle s_snapCache = INVALID_TEX;
+        static int s_snapW = 0, s_snapH = 0;
+        if (s_snapCache == INVALID_TEX || s_snapW != dit->second.w ||
+            s_snapH != dit->second.h) {
+            if (s_snapCache != INVALID_TEX) destroyTexture(s_snapCache);
+            s_snapCache = createStagingTexture(dit->second.w, dit->second.h);
+            s_snapW = dit->second.w; s_snapH = dit->second.h;
+        }
+        TexHandle snap = s_snapCache;
         if (snap == INVALID_TEX) return;
         copyTexture(snap, dstRT);
         auto qit = g_dx11Textures.find(snap);
         if (qit == g_dx11Textures.end() || !qit->second.srv) {
-            destroyTexture(snap);
+            destroyTexture(s_snapCache);
+            s_snapCache = INVALID_TEX; s_snapW = 0; s_snapH = 0;
             return;
         }
         struct EraseTexCB { float p0[4]; };
         EraseTexCB cb = {};   // 预留(当前shader无常量), 保持CB管线一致
-        if (!writeCB(&m_eraseTexCB, sizeof(cb), &cb)) {
-            destroyTexture(snap);
-            return;
-        }
-        if (!beginPaintTarget(dstRT)) {
-            destroyTexture(snap);
-            return;
-        }
+        if (!writeCB(&m_eraseTexCB, sizeof(cb), &cb)) return;   // 快照留在缓存
+        if (!beginPaintTarget(dstRT)) return;                   // 快照留在缓存
         drawEditorPassQuad(m_eraseTexPS, m_eraseTexCB, qit->second.srv,
                            sit->second.srv, nullptr);   // t0=dst快照 t1=src; Replace直写
         endPaintTarget();
-        destroyTexture(snap);
     }
 
     // ②b (#2743) 粘贴apply: 画布空间premul srcRT(F16)按mvp重采样(premul域
@@ -3448,7 +3460,7 @@ public:
         cbd.Usage = D3D11_USAGE_DYNAMIC; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         cbd.ByteWidth = 64; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufVS);
-        cbd.ByteWidth = 64; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufPS);
+        cbd.ByteWidth = 80; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufPS);   // 17 floats(68B)→对齐80
         return true;
     }
 

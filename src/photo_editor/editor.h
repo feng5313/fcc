@@ -790,9 +790,11 @@ uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
 // (#2846) 确保图层显示矢量RT为最新: 画布×ss超采样(独立缓存, 与保存口径
 // ensureLayerVectorTexture互不干扰); 缩放到位(ss变化)/内容修改即重建
 uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH, float ss);
-// (#2846) 矢量清晰渲染公共口径(图片编辑/看图共用): texelRatio=显示像素/
-// 画布像素 → 超采样系数; zoomActive(缩放动画中)保持上次值, 到位后更新一次
-float vectorDisplaySuperSample(float texelRatio, int canvasW, int canvasH, bool zoomActive);
+// (#2847) 矢量清晰渲染公共口径(图片编辑/看图共用): targetRatio=**目标**显示
+// 像素/画布像素(画布尺寸+v.targetScale口径) → 超采样系数; zoomActive(缩放动画
+// 中)/目标未静定时保持上次值, 到位后更新一次; slot=0看图/1编辑(独立latch)
+float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
+                               bool zoomActive, int slot = 0);
 void releaseLayerVectorTexture(Layer& l);
 // 曲线集→目标RT(画布尺寸RGBA8, alpha-over累加, 清空由调用方负责):
 // 编辑器与看图模式共用的唯一GPU矢量光栅化入口。(#2846)supersample>1时

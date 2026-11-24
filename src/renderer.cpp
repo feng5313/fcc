@@ -778,8 +778,10 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         if (s_out != render::INVALID_TEX) B->destroyTexture(s_out);
         s_out = B->createStagingTexture(rtW, rtH);
         s_outW = rtW; s_outH = rtH;
+        // (#2847) 调用方句柄与s_out同步: 重建即换新句柄(旧句柄已销毁)
+        outTex = s_out;
     }
-    if (s_out == render::INVALID_TEX) return false;
+    if (s_out == render::INVALID_TEX) { outTex = render::INVALID_TEX; return false; }
     int maxW = 0, maxH = 0;
     for (const auto& l : ls.layers) { if (l.w > maxW) maxW = l.w; if (l.h > maxH) maxH = l.h; }
     if (maxW <= 0 || maxH <= 0) { outTex = s_out; return true; }
@@ -796,7 +798,10 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         s_tmpBlend = B->createStagingTexture(maxW, maxH);
         s_tmpW = maxW; s_tmpH = maxH;
         if (s_tmpA == render::INVALID_TEX || s_tmpB == render::INVALID_TEX ||
-            s_tmpBase == render::INVALID_TEX || s_tmpBlend == render::INVALID_TEX) return false;
+            s_tmpBase == render::INVALID_TEX || s_tmpBlend == render::INVALID_TEX) {
+            outTex = render::INVALID_TEX;   // (#2847) 失败必须明确失效, 不得留陈旧内容
+            return false;
+        }
     }
     // 显示纹理可能被降采样(maxDim), 图层按画布→显示比例映射
     const float sx = ls.canvasW > 0 ? (float)rtW / (float)ls.canvasW : 1.f;
@@ -938,7 +943,9 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                               (float)l.offX * sx + vw * 0.5f - rtW * 0.5f,
                               (float)l.offY * sy + vh * 0.5f - rtH * 0.5f,
                               (float)rtW, (float)rtH, 0.0f);
-            B->renderMesh(g_mesh, s_vecRT, mvp2, l.opacity, 0, 0, 0);
+            // (#2847) 矢量RT(straight)必须premul域插值显示: sx≠1时硬件线性
+            // 插值会把透明邻域RGB=0混入半透明边缘=暗边(与编辑模式同修)
+            B->renderMesh(g_mesh, s_vecRT, mvp2, l.opacity, 0, 0, 0, true);
             continue;
         }
         if (l.isAnimationFrame) { if (animSeen) continue; animSeen = true; }  // 静态显示=首帧
@@ -992,6 +999,7 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 if (!B->adjustMaskBlendPass(s_tmpBlend, s_tmpBase, src, rangeMask, &mvp)) {
                     dbgPrint("[renderer#2749] 调色范围合成PS未就绪: 本帧放弃(下帧重试)\n");
                     B->endPaintTarget();
+                    outTex = render::INVALID_TEX;   // (#2847) 句柄已换代, 明确失效
                     return false;
                 }
                 src = s_tmpBlend;
@@ -1148,23 +1156,28 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
             s_fcpCompPath.clear(); s_fcpCompFp = 0; s_fcpCompSig = 0;
         }
         if (fcpCached && fls->fp != 0 && texW > 0 && texH > 0) {
-            // (#2846风主令) 矢量图分辨率无关: 看图放大操作到位时按显示texel比
-            // (baseW*scale/texW)超采样重建合成RT一次 — 矢量层以画布×ss清晰
-            // 重渲(共用editor::vectorDisplaySuperSample/renderVectorCurvesToRT
-            // 口径, 缩放动画期间latch保持上次ss); 栅格层同RT仅采样, 视觉不变。
-            // 仅含矢量层时才超采样(纯栅格图不增内存)。
+            // (#2846/#2847风主令) 矢量图分辨率无关: 含矢量层时按目标显示比例
+            // 超采样重建合成RT(共用editor::vectorDisplaySuperSample与
+            // renderVectorCurvesToRT口径); 栅格层同RT仅采样, 视觉不变。
+            // 纯栅格图不超采样(不增内存)。
             bool hasVec = false;
             for (const auto& fl : fls->layers) {
                 if ((fl.fccType == "curve" || fl.fccType == "curve-text") && fl.vectorMode) {
                     hasVec = true; break;
                 }
             }
+            // (#2847风主令) 矢量清晰化统一口径(与编辑模式同一实现): 合成RT =
+            // **画布**×ss, ss按 目标显示像素/画布像素(baseW*targetScale/canvas)
+            // 计算 → sx=rtW/canvasW=ss, 矢量层1:1映射(无重采样暗边); 缩放动画
+            // 期间沿用旧RT(premul域插值显示), 到位后重建一次。基准从texW改为
+            // canvasW: tex纹理可能被maxDim降采样, 与画布不同则两模式口径分叉。
             int crtW = texW, crtH = texH;
-            if (hasVec) {
+            if (hasVec && fls->canvasW > 0 && fls->canvasH > 0) {
                 float vss = editor::vectorDisplaySuperSample(
-                    (float)((double)v.baseW * v.scale / (double)texW), texW, texH, v.zoomAnimating);
-                crtW = (int)std::lround(texW * (double)vss);
-                crtH = (int)std::lround(texH * (double)vss);
+                    (float)((double)v.baseW * v.targetScale / (double)fls->canvasW),
+                    fls->canvasW, fls->canvasH, v.zoomAnimating, 0);
+                crtW = (int)std::lround((double)fls->canvasW * vss);
+                crtH = (int)std::lround((double)fls->canvasH * vss);
             }
             if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != crtW ||
                 s_fcpCompH != crtH || s_fcpCompPath != imgPath ||

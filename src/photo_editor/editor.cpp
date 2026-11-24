@@ -5014,14 +5014,16 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
     // (#2678保留模式) 上传覆盖整层GPU纹理 → 全量重画(上传本身低频)
-    // (#2846风主令) 矢量图分辨率无关: 显示RT按有效缩放超采样(与看图模式
-    // 共用vectorDisplaySuperSample口径, 放大操作到位时更新一次清晰渲染;
-    // v.zoomAnimating=缩放动画中→latch保持上次ss)
     bool anyVecLayer = false;
     for (const auto& l : ctx.layers)
         if (l && l->visible && l->isCurveLayer && l->isVectorLayer) { anyVecLayer = true; break; }
-    float vecDispSS = anyVecLayer ? vectorDisplaySuperSample(edScale, ctx.canvasW, ctx.canvasH,
-                                                             v.zoomAnimating) : 1.f;
+    // (#2847) 矢量显示RT按**目标**缩放超采样(与看图共用唯一口径, slot=1):
+    // targetScale*baseW/canvasW = 目标显示像素/画布像素; 缩放动画期间沿用旧RT,
+    // 显示走premul域插值(renderMesh premulSample) → 尺寸错位不再产生暗边
+    float edTargetScale = (v.baseW > 0)
+        ? v.targetScale * v.baseW / (float)std::max(1, ctx.canvasW) : edScale;
+    float vecDispSS = anyVecLayer ? vectorDisplaySuperSample(edTargetScale, ctx.canvasW,
+                                                             ctx.canvasH, v.zoomAnimating, 1) : 1.f;
     for (auto& l : ctx.layers) {
         if (!l || !l->visible) continue;
         if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
@@ -5184,7 +5186,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
                                            : (render::TexHandle)l->texHandle;
         if (!showTex || showTex == render::INVALID_TEX) continue;
         render::g_backend->renderMesh(mesh, showTex,
-                                       mvp, l->opacity, 0, 0, 0);
+                                      mvp, l->opacity, 0, 0, 0, vecTex != 0);
         if (vecTex) continue;   // 矢量层无Ctrl变形浮动副本
         // (#2735任务4) Ctrl+线框变形浮动副本: 紧随目标图层上方实时显示
         // (编辑期间原图层纹理零写入, 松开Ctrl才单次合并落位)
