@@ -787,20 +787,43 @@ struct VectorCurveData {
     std::vector<char> isOpen;                   // 非闭合曲线(只描边不填充)
     std::vector<Layer::VectorStyle> styles;     // 每曲线样式
 };
+// (#2847风主令) 矢量显示区域(编辑/看图共用唯一口径): 画布可见子区域(画布px) +
+// 光栅系数(RT像素/画布px) + RT实际像素尺寸
+struct VectorDisplayRegion {
+    float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+    float rasterScale = 1.f;
+    int W = 0, H = 0;
+};
 // 图层矢量内容签名: 锚点/样式/非闭合/矢量标记任一变化即不同(→ GPU RT重建)
 uint64_t layerVectorSignature(const Layer& l);
 // 确保图层GPU矢量内容纹理为最新(画布尺寸RGBA8); INVALID_TEX=不可用/未就绪
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
-// (#2846) 确保图层显示矢量RT为最新: 画布×ss超采样(独立缓存, 与保存口径
-// ensureLayerVectorTexture互不干扰); 缩放到位(ss变化)/内容修改即重建
-uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH, float ss);
-// (#2847风主令) 矢量显示RT唯一实现(编辑/看图共用): 调用方持槽位(tex/w/h/sig)
-// 与内容签名(ss须已混入签名), 命中即复用零重建, 失效即按画布×ss重渲;
+// (#2846/#2847) 确保图层显示矢量RT为最新: 按共用区域口径(画布可见区域×显示像素比,
+// 独立缓存, 与保存口径ensureLayerVectorTexture互不干扰); 区域/系数/内容变化即重建
+uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
+                                         const VectorDisplayRegion& region);
+// (#2847风主令) 矢量显示RT唯一实现(编辑/看图共用): 调用方持槽位(tex/w/h/sig)与
+// 内容签名(区域+系数须已由调用方混入), 命中即复用零重建, 失效即按region重渲;
 // 槽位拥有纹理所有权。返回0=不可用
 uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
                                    uint64_t& slotSig, uint64_t contentSig,
                                    int canvasW, int canvasH,
-                                   const VectorCurveData& data, float ss);
+                                   const VectorCurveData& data,
+                                   const VectorDisplayRegion& region);
+// (#2847风主令) 矢量光栅系数封顶(编辑/看图共用): min(目标ss, 实际显示比向上1/8
+// 量化), ≥1 → RT像素需求由视口有界, 缩放动画期不再分配"整幅画布×旧高ss"级大纹理
+float vectorDisplayRasterScale(float ss, float showScale);
+// (#2847风主令) 矢量显示区域唯一口径: RT=画布可见区域(viewer旋转/平移/缩放逆
+// 变换包围盒+512显示px边距, 量化网格)按 rasterScale 光栅化 → 任意放大都清晰且
+// 内存由视口有界。visibleScale=实际显示比(动画期取min保证覆盖), rasterScale=
+// vectorDisplaySuperSample生效系数。返回false=画布完全移出视口
+bool vectorDisplayRegion(int canvasW, int canvasH, float rasterScale, float visibleScale,
+                         float viewRot, float viewOffX, float viewOffY,
+                         int fboW, int fboH, VectorDisplayRegion& out);
+// 整幅画布光栅内存护栏(非画布对齐矢量层回退): ≤8x/每边≤16384/≤16.7M像素
+float clampFullCanvasScale(float want, int canvasW, int canvasH);
+// 矢量层是否与画布1:1对齐(可用子区域光栅化); false→调用方回退整幅画布区域
+bool vectorLayerCanvasAligned(const Layer& l, int canvasW, int canvasH);
 // (#2847风主令) 画布空间图层→屏幕显示MVP唯一实现(图片编辑/看图共用同一数学):
 // showScale=显示像素/画布像素, 图层offset为画布像素坐标(左上锚定)
 void buildCanvasLayerShowMVP(render::Mat4& mvp, float lW, float lH,
@@ -815,12 +838,14 @@ void buildCanvasLayerShowMVP(render::Mat4& mvp, float lW, float lH,
 float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
                                bool zoomActive, int slot = 0);
 void releaseLayerVectorTexture(Layer& l);
-// 曲线集→目标RT(画布尺寸RGBA8, alpha-over累加, 清空由调用方负责):
-// 编辑器与看图模式共用的唯一GPU矢量光栅化入口。(#2846)supersample>1时
-// RT及其内部viewport=画布×ss(锚点归一化覆盖不变,dab半径/间距×ss),
-// dstRT实际尺寸须=round(画布×ss)
+// 曲线集→目标RT: 编辑器与看图模式共用的唯一GPU矢量光栅化入口。
+// (#2847风主令) scale=显示像素/画布像素(可<1), originX/Y=光栅区域画布左上角,
+// rtW/rtH=RT实际像素(0=整画布×scale) → RT覆盖画布可见区域按显示分辨率光栅化
+// (任意放大都清晰, 内存由视口有界)。scale=1且origin=0与旧口径逐字一致(保存路径)
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
-                            uint32_t dstRT, float supersample = 1.f);
+                            uint32_t dstRT, float scale = 1.f,
+                            float originX = 0.f, float originY = 0.f,
+                            int rtW = 0, int rtH = 0);
 // 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
 bool layerVectorData(const Layer& l, VectorCurveData& out);
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
@@ -840,6 +865,10 @@ void editorPollAsyncOps();
 void editorPollPendingStrokes();
 // (#2678) 阻塞冲刷在飞笔画回读(undo/保存/退出编辑器前调用; ≤1次GPU拷贝时长)
 void editorFlushPendingStrokeReadbacks();
+// (#2849) 曲线蒙版GPU光栅化的CPU副本(eraseMask/选区)异步回读: 每帧推进/
+// modal前置冲刷 — 实现在editor_paint.cpp
+void editorPollCurveMaskReadbacks();
+void editorFlushCurveMaskReadbacks();
 // 参数变化时持久化到fcc.json
 void editorPreRenderAdjust();
 

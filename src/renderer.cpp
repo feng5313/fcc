@@ -814,19 +814,17 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
     B->setNearestFilter(sx == 1.f && sy == 1.f);   // 1:1点对点; 降采样时线性
     // (#2749) 调色范围并集蒙版(画布空间): 被链接引用的缓存线框/蒙版层 → R8 RT
     // INVALID=不限制范围。一次构建供所有链接图层共用, 循环结束销毁。
-    // (#2778) 统一算法: curve/curve-text层优先用fcc_curves锚点实时光栅化
-    // (editor::rasterizeCurveAnchorsToMask, 与编辑模式rebuildCurveMasks-
-    // FromAnchors同一实现) — 持久化eraseMask位图仅无锚点时回退,
-    // 消除两模式形状差异(锚点=唯一权威)。
+    // (#2778/#2849) 统一算法: curve/curve-text层优先用fcc_curves锚点**纯GPU**
+    // 光栅化(editor::rasterizeCurveAnchorsToRT, 与编辑模式rebuildCurveMasks-
+    // FromAnchors同一实现, GPU纹理直用零CPU回读) — 持久化eraseMask位图仅
+    // 无锚点/GPU未就绪时回退, 消除两模式形状差异(锚点=唯一权威)。
     render::TexHandle rangeMask = render::INVALID_TEX;
     {
         bool anyLinks = false;
         for (const auto& l : ls.layers)
             if (l.adj.any() && !l.maskLinks.empty()) { anyLinks = true; break; }
         if (anyLinks) {
-            // (#2778) 锚点→eraseMask光栅化结果缓存(按层指针+锚点串, 本次合成内复用)
             std::vector<editor::MaskRefData> refs;
-            std::vector<std::vector<uint8_t>> rasterizedMasks;   // 光栅化结果保活
             for (const auto& ml : ls.layers) {
                 if (ml.fccType != "mask" && ml.fccType != "curve" && ml.fccType != "curve-text") continue;
                 // (#2750) 蒙版层=完整RGBA像素(直通alpha=强度); 线框层=锚点光栅化/eraseMask
@@ -845,7 +843,8 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 r.inverted = !isMaskL && ml.inverted;
                 r.rgba = isMaskL ? &ml.rgba : nullptr;
                 r.mask = isMaskL ? nullptr : &ml.eraseMask;
-                // (#2778) 线框层: 锚点实时光栅化(编辑模式同算法)
+                // (#2778/#2849) 线框层: 锚点实时纯GPU光栅化(编辑模式同算法),
+                // R8 RT直入并集(零CPU位图/展开/上传)
                 if (!isMaskL && !ml.curves.empty()) {
                     std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
                     std::vector<char> parsedRect, parsedInv, parsedOpen;
@@ -860,22 +859,30 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                             for (const auto& pp : pa) a.push_back({pp.first, pp.second});
                             anchors.push_back(std::move(a));
                         }
-                        rasterizedMasks.emplace_back();
-                        if (editor::rasterizeCurveAnchorsToMask(
+                        bool anyCurve = false;
+                        render::TexHandle rt = editor::rasterizeCurveAnchorsToRT(
                                 anchors, parsedRect, parsedInv,
-                                ls.canvasW, ls.canvasH, 0.f, rasterizedMasks.back(),
-                                &parsedOpen)) {   // (#2820/#13998) 排除非闭合曲线
-                            r.mask = &rasterizedMasks.back();
-                        } else {
-                            rasterizedMasks.pop_back();   // 光栅化失败: 回退持久化位图
+                                ls.canvasW, ls.canvasH, 0.f, &anyCurve,
+                                &parsedOpen);   // (#2820/#13998) 排除非闭合曲线
+                        if (rt != render::INVALID_TEX && anyCurve &&
+                            ml.w == ls.canvasW && ml.h == ls.canvasH) {
+                            r.maskTex = (uint32_t)rt;   // GPU直通(层w/h须=画布, 同旧尺寸校验口径)
+                            r.maskTexOwned = true;
+                        } else if (rt != render::INVALID_TEX) {
+                            B->destroyTexture(rt);
+                            if (anyCurve) r.mask = nullptr;   // 尺寸不匹配: 旧口径=该ref整体跳过
+                            // anyCurve=false: 回退持久化位图(旧rasterize失败回退口径)
                         }
+                        // rt=INVALID: GPU未就绪(已kick后台) — 回退持久化位图, 下次合成重试
                     }
                 }
-                // 数据有效性最终校验(与原口径一致)
-                if (isMaskL ? (r.rgba == nullptr || ml.rgba.empty() ||
-                               (size_t)ml.w * ml.h * 4 != ml.rgba.size())
-                            : (r.mask == nullptr || r.mask->empty()))
-                    continue;
+                // 数据有效性最终校验(与原口径一致; GPU直通ref放行)
+                if (r.maskTex == 0) {
+                    if (isMaskL ? (r.rgba == nullptr || ml.rgba.empty() ||
+                                   (size_t)ml.w * ml.h * 4 != ml.rgba.size())
+                                : (r.mask == nullptr || r.mask->empty()))
+                        continue;
+                }
                 refs.push_back(r);
             }
             rangeMask = editor::buildMaskUnionRTFromData(ls.canvasW, ls.canvasH, refs);
@@ -1035,6 +1042,7 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     static std::vector<Slot> s_slots;
     static uint64_t s_clock = 0, s_docFp = 0;
     static int s_cW = 0, s_cH = 0;
+    static int s_vecRtDiag = 0;   // (#2847) 重建打点计数(限量)
     if (s_cW != ls.canvasW || s_cH != ls.canvasH || s_docFp != ls.fp) {
         // 画布换代/换图: 全部槽位失效(避免陈旧大图驻留显存)
         for (auto& e : s_slots)
@@ -1056,12 +1064,40 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         if ((l.fccType != "curve" && l.fccType != "curve-text") || !l.vectorMode) continue;
         editor::VectorCurveData vd;
         if (!viewerVectorData(l, vd)) continue;
+        // (#2847风主令) 光栅区域与编辑模式同口径: 画布对齐层=可见子区域×显示像素比
+        // → 任意放大都清晰且内存由视口有界(旧"画布×ss≤16.7M像素"护栏=放大到一定
+        // 比例矢量不再变清晰的根因); 非对齐层回退整幅画布+护栏系数
+        const bool aligned = (l.w == ls.canvasW && l.h == ls.canvasH &&
+                              l.offX == 0 && l.offY == 0);
+        // 光栅系数封顶(与编辑同一口径): 不超过当前实际显示比 → RT内存由视口有界
+        const float rs = editor::vectorDisplayRasterScale(ss, showScale);
+        editor::VectorDisplayRegion reg;
+        bool quadRegion = false;
+        if (aligned) {
+            if (!editor::vectorDisplayRegion(ls.canvasW, ls.canvasH, rs,
+                                             std::min(rs, showScale), viewRot,
+                                             viewOffX, viewOffY, fboW, fboH, reg))
+                continue;   // 画布完全移出视口: 无可见矢量
+            quadRegion = true;
+        } else {
+            const float sc = editor::clampFullCanvasScale(rs, ls.canvasW, ls.canvasH);
+            reg.x0 = 0.f; reg.y0 = 0.f;
+            reg.x1 = (float)ls.canvasW; reg.y1 = (float)ls.canvasH;
+            reg.rasterScale = sc;
+            reg.W = (int)std::lround(ls.canvasW * (double)sc);
+            reg.H = (int)std::lround(ls.canvasH * (double)sc);
+            if (reg.W <= 0 || reg.H <= 0) continue;
+        }
         const uint64_t key = viewerVecLayerKey(l);
-        const uint64_t sig = viewerVecContentSig(l, ss);
+        uint64_t sig = viewerVecContentSig(l, reg.rasterScale);
+        sig ^= viewerVecFloatBits(reg.x0); sig *= 1099511628211ull;   // 区域/系数入签名
+        sig ^= viewerVecFloatBits(reg.y0); sig *= 1099511628211ull;
+        sig ^= (uint64_t)(uint32_t)reg.W; sig *= 1099511628211ull;
+        sig ^= (uint64_t)(uint32_t)reg.H; sig *= 1099511628211ull;
         Slot* sl = nullptr;
         for (auto& e : s_slots) if (e.key == key) { sl = &e; break; }
         if (!sl) {
-            constexpr size_t kMaxSlots = 3;   // LRU上限(单个RT最大≈67MB)
+            constexpr size_t kMaxSlots = 3;   // LRU上限(单个RT≈视口尺寸级)
             if (s_slots.size() >= kMaxSlots) {
                 size_t victim = 0;
                 for (size_t i = 1; i < s_slots.size(); i++)
@@ -1074,14 +1110,28 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             sl->key = key;
         }
         sl->use = ++s_clock;
+        const uint64_t prevSig = sl->sig;
         const uint32_t tex = editor::ensureVectorDisplayRTSlot(
-            sl->tex, sl->W, sl->H, sl->sig, sig, ls.canvasW, ls.canvasH, vd, ss);
+            sl->tex, sl->W, sl->H, sl->sig, sig, ls.canvasW, ls.canvasH, vd, reg);
         if (!tex) continue;
+        if (sl->sig != prevSig && s_vecRtDiag < 60) {   // 重建打点(验证区域口径/内存有界)
+            s_vecRtDiag++;
+            dbgPrint("[vecRT#2847] rebuild %dx%d scale=%.3f origin=%.0f,%.0f canvas=%dx%d show=%.3f\n",
+                     reg.W, reg.H, (double)reg.rasterScale, (double)reg.x0, (double)reg.y0,
+                     ls.canvasW, ls.canvasH, (double)showScale);
+        }
         render::Mat4 mvp;
-        editor::buildCanvasLayerShowMVP(mvp, (float)l.w, (float)l.h,
-                                        (float)l.offX, (float)l.offY, 0.0f, 1.0f, 1.0f,
-                                        ls.canvasW, ls.canvasH, fboW, fboH,
-                                        showScale, viewRot, viewOffX, viewOffY);
+        if (quadRegion)
+            // 子区域RT: quad覆盖该画布子区域(画布对齐层内容=画布坐标)
+            editor::buildCanvasLayerShowMVP(mvp, reg.x1 - reg.x0, reg.y1 - reg.y0,
+                                            reg.x0, reg.y0, 0.0f, 1.0f, 1.0f,
+                                            ls.canvasW, ls.canvasH, fboW, fboH,
+                                            showScale, viewRot, viewOffX, viewOffY);
+        else
+            editor::buildCanvasLayerShowMVP(mvp, (float)l.w, (float)l.h,
+                                            (float)l.offX, (float)l.offY, 0.0f, 1.0f, 1.0f,
+                                            ls.canvasW, ls.canvasH, fboW, fboH,
+                                            showScale, viewRot, viewOffX, viewOffY);
         // straight-alpha矢量RT必须premul域插值(与编辑模式同一采样口径)
         B->renderMesh(mesh, (render::TexHandle)tex, mvp, l.opacity, 0, 0, 0, true);
     }

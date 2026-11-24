@@ -108,18 +108,23 @@ static render::TexHandle ensureEdgeRT(int w, int h) {
     return s_edgeRT;
 }
 
-// 采样锚点→画布像素折线
+// 采样锚点→RT像素折线。(#2847风主令) 显示光栅化按"画布可见区域×显示像素比"
+// 定向: px = norm*canvas*scale - origin*scale (origin=区域左上角画布像素)。
+// scale=1且origin=0时与旧口径完全一致(保存/缩略图路径不变)。
 static void sampleCurvePx(const std::vector<Layer::CurvePt>& pts, bool isRect, bool open,
-                          int W, int H, std::vector<ImVec2>& out) {
+                          int canvasW, int canvasH, float scale,
+                          float originX, float originY, std::vector<ImVec2>& out) {
     out.clear();
-    if (pts.size() < 2 || W <= 0 || H <= 0) return;
+    if (pts.size() < 2 || canvasW <= 0 || canvasH <= 0 || scale <= 0.f) return;
     std::vector<ImVec2> norm;
     norm.reserve(pts.size());
     for (const auto& p : pts) norm.push_back({p.x, p.y});
     std::vector<ImVec2> sampled = open ? sampleOpenCurve(norm, kVecSegmentsPerArc, isRect)
                                        : sampleClosedCurve(norm, kVecSegmentsPerArc, isRect);
+    const float kx = (float)canvasW * scale, ky = (float)canvasH * scale;
+    const float ox = originX * scale, oy = originY * scale;
     out.reserve(sampled.size());
-    for (const auto& s : sampled) out.push_back({s.x * W, s.y * H});
+    for (const auto& s : sampled) out.push_back({s.x * kx - ox, s.y * ky - oy});
     if (out.size() < 2) out.clear();
 }
 
@@ -214,20 +219,24 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
 }
 
 // 曲线集→矢量RT(逐曲线: 填充覆盖→上色, 描边覆盖→上色; alpha-over累加)
-// (#2846) supersample=超采样系数: RT与所有内部viewport=画布×ss, 锚点为
-// 归一化坐标覆盖不变, 边线dab半径/间距×ss → 同一几何的高分辨率光栅化
-// (矢量分辨率无关; dstRT实际尺寸须=round(画布×ss), 见ensureLayerVector
-// DisplayTexture/看图s_vecRT同口径创建)。默认1=画布原分辨率(保存口径)。
+// 编辑器与看图模式共用的唯一GPU矢量光栅化入口。(#2847风主令) scale=显示像素/
+// 画布像素(可<1), originX/Y=光栅区域画布左上角, rtW/rtH=RT实际像素(0=整画布×scale)
+// → RT覆盖画布**可见区域**按显示分辨率光栅化(内存由视口有界, 任意放大都清晰)。
+// scale=1且origin=0与旧口径逐字一致(保存/缩略图路径)。
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
-                            uint32_t dstRT_, float supersample) {
+                            uint32_t dstRT_, float scale,
+                            float originX, float originY, int rtW, int rtH) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0) return false;
     render::TexHandle dstRT = (render::TexHandle)dstRT_;
     if (dstRT == render::INVALID_TEX) return false;
-    const float ss = supersample >= 1.f ? supersample : 1.f;
-    const int W = (int)std::lround(canvasW * (double)ss);
-    const int H = (int)std::lround(canvasH * (double)ss);
+    const float ss = scale >= 1e-4f ? scale : 1.f;
+    const int W = rtW > 0 ? rtW : (int)std::lround(canvasW * (double)ss);
+    const int H = rtH > 0 ? rtH : (int)std::lround(canvasH * (double)ss);
     if (W <= 0 || H <= 0) return false;
+    // 画布归一化坐标 → RT像素(子区域定向)
+    auto cx = [&](float nx) { return nx * (float)canvasW * ss - originX * ss; };
+    auto cy = [&](float ny) { return ny * (float)canvasH * ss - originY * ss; };
     render::TexHandle cov = ensureCoverageRT(W, H);
     if (cov == render::INVALID_TEX) return false;
 
@@ -245,8 +254,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     auto shade = [&](const Layer::VectorStyle& st, float opacity) {
         render::Backend::VectorShadeParams p = {};
         for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
-        p.gx0 = st.gx1 * W; p.gy0 = st.gy1 * H;
-        p.gx1 = st.gx2 * W; p.gy1 = st.gy2 * H;
+        p.gx0 = cx(st.gx1); p.gy0 = cy(st.gy1);
+        p.gx1 = cx(st.gx2); p.gy1 = cy(st.gy2);
         p.mode = 0.f;   // 线性: 两控制点定义渐变轴(需求#13997-4)
         p.hasGrad = 1.f;
         p.opacity = opacity;
@@ -258,7 +267,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         const Layer::VectorStyle& st = (ci < data.styles.size()) ? data.styles[ci] : kNoStyle;
         bool rect = ci < data.isRect.size() && data.isRect[ci];
         bool open = ci < data.isOpen.size() && data.isOpen[ci];
-        sampleCurvePx(data.anchors[ci], rect, open, W, H, px);
+        sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, ss,
+                      originX, originY, px);
         if (px.empty()) continue;
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp) {
@@ -316,8 +326,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                     // 渐变边线: dab沿渐变轴投影取色, 分桶批量绘制(32桶视觉平滑);
                     // (#14072-4) 桶alpha随双色alpha插值(半透明渐变色→半透明渲染)
                     const int kBuckets = 32;
-                    float ax = st.gx1 * W, ay = st.gy1 * H;
-                    float bx = st.gx2 * W, by = st.gy2 * H;
+                    float ax = cx(st.gx1), ay = cy(st.gy1);
+                    float bx = cx(st.gx2), by = cy(st.gy2);
                     float dx = bx - ax, dy = by - ay;
                     float len2 = dx * dx + dy * dy;
                     if (len2 < 1e-9f) { dx = 1.f; dy = 0.f; len2 = 1.f; }
@@ -371,14 +381,13 @@ void releaseLayerVectorTexture(Layer& l) {
     l.vectorDispTexW = 0; l.vectorDispTexH = 0; l.vectorDispSig = 0;
 }
 
-// (#2847风主令) 矢量显示超采样唯一口径(图片编辑/看图共用): targetRatio =
+// (#2847风主令) 矢量显示系数唯一口径(图片编辑/看图共用): targetRatio =
 // **目标**显示像素/画布像素(调用方一律以画布尺寸 + v.targetScale为基准, 两
-// 模式同参同果)。缩放动画中或未静定(<150ms)时沿用上次系数 → 超采样RT只在
-// 缩放到位后重建一次; 动画期间沿用旧RT并在premul域插值显示(renderMesh
-// premulSample), 故不会因尺寸错位产生暗边。分槽独立latch(slot 0=看图
-// 1=编辑), 跨模式互不串扰(#2846单锁串扰根修)。
-// 上限护栏: ss≤8; 画布×ss每边≤16384且总像素≤16.7M(矢量RT及其内部覆盖/
-// 边线RT同尺寸)。
+// 模式同参同果)。缩放动画中或未静定(<150ms)时沿用上次系数 → RT只在缩放到位
+// 后重建一次; 动画期间沿用旧RT并在premul域插值显示(renderMesh premulSample),
+// 故尺寸错位不产生暗边。分槽独立latch(slot 0=看图/1=编辑), 互不串扰(#2846根修)。
+// (#2847续) 画布级内存上限已移出本函数: RT=可见区域×显示比(视口有界), 旧
+// "画布×ss≤16.7M像素"护栏是"放大到一定比例矢量不再变清晰"的根因。
 float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
                                bool zoomActive, int slot) {
     struct SlotState {
@@ -389,17 +398,11 @@ float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
     static SlotState s_state[2];
     if (slot < 0 || slot > 1) slot = 0;
     SlotState& st = s_state[slot];
-    const double cw = (double)std::max(1, canvasW), ch = (double)std::max(1, canvasH);
     float want = targetRatio;
-    if (want > 1.001f) {
-        want = std::ceil(want * 8.f) / 8.f;     // 1/8步进量化(RT尺寸稳定)
-        const double budget = 16777216.0;       // 16.7M像素/RT内存预算
-        if (cw * want * ch * want > budget) want = (float)std::sqrt(budget / (cw * ch));
-        want = std::min(want, 8.f);
-        want = std::min(want, 16384.f / (float)cw);
-        want = std::min(want, 16384.f / (float)ch);
-    }
-    if (want < 1.f) want = 1.f;
+    if (want > 1.001f) want = std::ceil(want * 8.f) / 8.f;   // 1/8步进量化(RT尺寸稳定)
+    if (want > 1024.f) want = 1024.f;
+    if (want < 1.f) want = 1.f;   // 缩小于100%: 可见区域=整画布, 按画布分辨率光栅
+    (void)canvasW; (void)canvasH;
     if (want == st.latch) return st.latch;
     auto now = std::chrono::steady_clock::now();
     if (st.pending != want) { st.pending = want; st.since = now; }
@@ -409,19 +412,108 @@ float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
     return want;
 }
 
+// 整幅画布光栅的内存护栏(非画布对齐矢量层回退路径, 区域=全画布): ≤8x、
+// 每边≤16384、总像素≤16.7M(#2846原口径)
+float clampFullCanvasScale(float want, int canvasW, int canvasH) {
+    const double cw = (double)std::max(1, canvasW), ch = (double)std::max(1, canvasH);
+    if (want > 1.001f) {
+        const double budget = 16777216.0;
+        if (cw * want * ch * want > budget) want = (float)std::sqrt(budget / (cw * ch));
+        want = std::min(want, 8.f);
+        want = std::min(want, 16384.f / (float)cw);
+        want = std::min(want, 16384.f / (float)ch);
+    }
+    return want < 1.f ? 1.f : want;
+}
+
+// (#2847风主令) 矢量光栅系数封顶口径(编辑/看图共用): 目标系数ss(缩放静定后=
+// 实际显示比)与**当前实际显示比**取小者 → RT像素需求由视口尺寸有界, 缩放动画
+// 期不会因"整幅画布×旧高ss"反复分配数十MB级大纹理(#2846露桌面闪烁根因)。
+// ≥100%时显示比向上1/8量化保证不低于实际显示比(点对点清晰); <100%取1(画布分辨率)。
+float vectorDisplayRasterScale(float ss, float showScale) {
+    float want = ss;
+    if (showScale > 1.001f) {
+        const float q = std::ceil(showScale * 8.f) / 8.f;   // 向上量化=不欠采样
+        if (want > q) want = q;
+    } else {
+        want = 1.f;
+    }
+    return want < 1.f ? 1.f : want;
+}
+
+// (#2847风主令) 矢量显示区域唯一口径(编辑/看图共用): RT = 画布**可见区域**按
+// rasterScale(封顶后的光栅比)光栅化 → 任意放大都清晰, 内存由视口尺寸有界。
+// 可见范围按 visibleScale(=min(rasterScale, 实际显示比), 取小者保证覆盖当前画面)
+// 逆变换(viewer旋转/平移/缩放)的包围盒 + 512显示px边距, 并量化到固定网格 →
+// 小幅平移/缩放复用同一RT(零重渲)。护栏: 每边≤16384、总像素≤26M(超限降
+// rasterScale, 显示仍按实际比 → premul插值, 不产生暗边)。
+bool vectorDisplayRegion(int canvasW, int canvasH, float rasterScale, float visibleScale,
+                         float viewRot, float viewOffX, float viewOffY,
+                         int fboW, int fboH, VectorDisplayRegion& out) {
+    out.x0 = 0.f; out.y0 = 0.f;
+    out.x1 = (float)std::max(0, canvasW); out.y1 = (float)std::max(0, canvasH);
+    out.rasterScale = rasterScale >= 1e-4f ? rasterScale : 1.f;
+    out.W = 0; out.H = 0;
+    if (canvasW <= 0 || canvasH <= 0 || out.rasterScale <= 0.f) return false;
+    float scVis = visibleScale >= 1e-4f ? visibleScale : out.rasterScale;
+    if (fboW > 0 && fboH > 0 && scVis > 0.f) {
+        const double rad = (double)viewRot * 3.14159265358979323846 / 180.0;
+        const float rc = (float)std::cos(rad), rs = (float)std::sin(rad);
+        const float m = 512.f;                 // 显示px边距(平移复用窗口)
+        const float cx0 = (float)fboW * 0.5f + viewOffX;
+        const float cy0 = (float)fboH * 0.5f + viewOffY;
+        const float sx[2] = { -m, (float)fboW + m };
+        const float sy[2] = { -m, (float)fboH + m };
+        float mnX = 1e30f, mxX = -1e30f, mnY = 1e30f, mxY = -1e30f;
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) {
+            const float dx = sx[i] - cx0, dy = sy[j] - cy0;
+            // buildCanvasLayerShowMVP正向旋转 (x,y)→(x*rc-y*rs, x*rs+y*rc), 逆=转置
+            const float ix = dx * rc + dy * rs;
+            const float iy = -dx * rs + dy * rc;
+            const float px = ix / scVis + (float)canvasW * 0.5f;
+            const float py = iy / scVis + (float)canvasH * 0.5f;
+            mnX = std::min(mnX, px); mxX = std::max(mxX, px);
+            mnY = std::min(mnY, py); mxY = std::max(mxY, py);
+        }
+        const float q = 512.f / out.rasterScale;   // 量化网格(生效比固定→动画期稳定)
+        out.x0 = std::max(0.f, std::floor(mnX / q) * q);
+        out.y0 = std::max(0.f, std::floor(mnY / q) * q);
+        out.x1 = std::min((float)canvasW, std::ceil(mxX / q) * q);
+        out.y1 = std::min((float)canvasH, std::ceil(mxY / q) * q);
+    }
+    const float rw = out.x1 - out.x0, rh = out.y1 - out.y0;
+    if (rw <= 0.f || rh <= 0.f) return false;      // 画布完全移出视口
+    float sc = out.rasterScale;
+    const double budget = 26214400.0;           // RT像素上限(≈100MB, 视口级+边距)
+    if (rw * sc > 16384.f) sc = std::min(sc, 16384.f / rw);
+    if (rh * sc > 16384.f) sc = std::min(sc, 16384.f / rh);
+    if ((double)(rw * sc) * (double)(rh * sc) > budget)
+        sc = (float)std::sqrt(budget / ((double)rw * (double)rh));
+    out.rasterScale = sc;
+    out.W = (int)std::lround(rw * (double)sc);
+    out.H = (int)std::lround(rh * (double)sc);
+    return out.W > 0 && out.H > 0;
+}
+
+// 矢量层是否与画布1:1对齐(可安全按画布子区域光栅化); 否则回退整幅画布RT
+bool vectorLayerCanvasAligned(const Layer& l, int canvasW, int canvasH) {
+    return l.w == canvasW && l.h == canvasH && std::abs(l.offsetX) < 0.01f &&
+           std::abs(l.offsetY) < 0.01f && std::abs(l.rotation) < 0.01f &&
+           std::abs(l.scaleX - 1.f) < 0.001f && std::abs(l.scaleY - 1.f) < 0.001f;
+}
+
 // (#2847风主令) 矢量显示RT唯一实现(图片编辑/看图共用同一函数): 调用方提供
-// 自有槽位(tex/w/h/sig)与内容签名(ss已混入), 命中即复用(零重建), 失效即按
-// 画布×ss 重渲。槽位拥有纹理所有权: 编辑侧=Layer字段(随层释放), 看图侧=按
-// .fcc图层条目键的进程级缓存。纯GPU光栅化, 无CPU像素中转。
+// 自有槽位(tex/w/h/sig)与内容签名(区域+系数已由调用方混入), 命中即复用(零重建),
+// 失效即按 region(画布子区域×rasterScale) 重渲。槽位拥有纹理所有权: 编辑侧=Layer
+// 字段(随层释放), 看图侧=按.fcc图层条目键的进程级缓存。纯GPU光栅化, 无CPU中转。
 uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
                                    uint64_t& slotSig, uint64_t contentSig,
                                    int canvasW, int canvasH,
-                                   const VectorCurveData& data, float ss) {
+                                   const VectorCurveData& data,
+                                   const VectorDisplayRegion& region) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0 || contentSig == 0) return 0;
-    if (ss < 1.f) ss = 1.f;
-    const int W = (int)std::lround(canvasW * (double)ss);
-    const int H = (int)std::lround(canvasH * (double)ss);
+    const int W = region.W, H = region.H;
     if (W <= 0 || H <= 0) return 0;
     render::TexHandle rt = (render::TexHandle)slotTex;
     if (rt == render::INVALID_TEX || slotW != W || slotH != H) {
@@ -441,23 +533,29 @@ uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
         slotSig = contentSig;
         return (uint32_t)rt;
     }
-    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt, ss)) return 0;
+    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt,
+                                region.rasterScale, region.x0, region.y0, W, H))
+        return 0;
     slotSig = contentSig;
     return (uint32_t)rt;
 }
 
-// (#2846) 显示矢量RT(独立于保存口径vectorTexHandle, 互不干扰): ss>1时按
-// 画布×ss超采样重渲(缩放到位ss变化/矢量内容修改即重建) → 放大与编辑均清晰。
-uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH, float ss) {
+// (#2846/#2847) 显示矢量RT(独立于保存口径vectorTexHandle, 互不干扰): 按共用
+// 区域口径(画布可见区域×显示像素比)重渲 → 任意缩放级别都清晰。
+uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
+                                         const VectorDisplayRegion& region) {
     if (!l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
     uint64_t sig = layerVectorSignature(l);
     if (sig == 0) return 0;
-    sig = hashF(sig, ss);   // ss混入签名: 缩放到位→重建
+    // 区域+系数混入签名: 缩放到位/平移换区/内容修改 → 重建
+    sig = hashF(sig, region.rasterScale);
+    sig = hashF(sig, region.x0); sig = hashF(sig, region.y0);
+    sig = hashBits(sig, (uint32_t)region.W); sig = hashBits(sig, (uint32_t)region.H);
     VectorCurveData data;
     layerVectorData(l, data);   // 空曲线集 → 槽位函数负责清空内容
     return ensureVectorDisplayRTSlot(l.vectorDispTexHandle, l.vectorDispTexW,
                                      l.vectorDispTexH, l.vectorDispSig, sig,
-                                     canvasW, canvasH, data, ss);
+                                     canvasW, canvasH, data, region);
 }
 
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
