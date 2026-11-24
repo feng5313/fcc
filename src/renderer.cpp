@@ -917,13 +917,20 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 }
                 vd.styles.push_back(st);
             }
-            if (s_vecRT == render::INVALID_TEX || s_vecW != ls.canvasW || s_vecH != ls.canvasH) {
+            // (#2846风主令) RT=画布×sx(sx=合成RT/画布texel比): 放大到位时调用方
+            // 按显示texel比超采样rtW/H → 矢量以显示分辨率清晰重渲(分辨率无关);
+            // 缩放动画期间调用方latch保持ss → 本块不逐帧重建
+            const float vss = sx;
+            const int vecW = (int)std::lround(ls.canvasW * (double)vss);
+            const int vecH = (int)std::lround(ls.canvasH * (double)vss);
+            if (s_vecRT == render::INVALID_TEX || s_vecW != vecW || s_vecH != vecH) {
                 if (s_vecRT != render::INVALID_TEX) B->destroyTexture(s_vecRT);
-                s_vecRT = B->createStagingTexture(ls.canvasW, ls.canvasH);
-                s_vecW = ls.canvasW; s_vecH = ls.canvasH;
+                s_vecRT = B->createStagingTexture(vecW, vecH);
+                s_vecW = vecW; s_vecH = vecH;
             }
             if (s_vecRT == render::INVALID_TEX) continue;
-            if (!editor::renderVectorCurvesToRT(ls.canvasW, ls.canvasH, vd, (uint32_t)s_vecRT))
+            if (!editor::renderVectorCurvesToRT(ls.canvasW, ls.canvasH, vd,
+                                                (uint32_t)s_vecRT, vss))
                 continue;
             float vw = (float)l.w * sx, vh = (float)l.h * sy;
             render::Mat4 mvp2;
@@ -1141,14 +1148,32 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
             s_fcpCompPath.clear(); s_fcpCompFp = 0; s_fcpCompSig = 0;
         }
         if (fcpCached && fls->fp != 0 && texW > 0 && texH > 0) {
-            if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != texW ||
-                s_fcpCompH != texH || s_fcpCompPath != imgPath ||
+            // (#2846风主令) 矢量图分辨率无关: 看图放大操作到位时按显示texel比
+            // (baseW*scale/texW)超采样重建合成RT一次 — 矢量层以画布×ss清晰
+            // 重渲(共用editor::vectorDisplaySuperSample/renderVectorCurvesToRT
+            // 口径, 缩放动画期间latch保持上次ss); 栅格层同RT仅采样, 视觉不变。
+            // 仅含矢量层时才超采样(纯栅格图不增内存)。
+            bool hasVec = false;
+            for (const auto& fl : fls->layers) {
+                if ((fl.fccType == "curve" || fl.fccType == "curve-text") && fl.vectorMode) {
+                    hasVec = true; break;
+                }
+            }
+            int crtW = texW, crtH = texH;
+            if (hasVec) {
+                float vss = editor::vectorDisplaySuperSample(
+                    (float)((double)v.baseW * v.scale / (double)texW), texW, texH, v.zoomAnimating);
+                crtW = (int)std::lround(texW * (double)vss);
+                crtH = (int)std::lround(texH * (double)vss);
+            }
+            if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != crtW ||
+                s_fcpCompH != crtH || s_fcpCompPath != imgPath ||
                 s_fcpCompFp != fls->fp || s_fcpCompSig != fls->sig) {
-                if (fcpGpuCompositeLayers(*fls, texW, texH, s_fcpCompTex)) {
-                    s_fcpCompW = texW; s_fcpCompH = texH;
+                if (fcpGpuCompositeLayers(*fls, crtW, crtH, s_fcpCompTex)) {
+                    s_fcpCompW = crtW; s_fcpCompH = crtH;
                     s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp; s_fcpCompSig = fls->sig;
                     dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu sig=%llu\n",
-                             texW, texH, fls->layers.size(), (unsigned long long)fls->fp,
+                             crtW, crtH, fls->layers.size(), (unsigned long long)fls->fp,
                              (unsigned long long)fls->sig);
                 }
             }
@@ -1170,6 +1195,15 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
         uint64_t reqGen = editor::exitHandoverFcpGen();
         genOk = reqGen == 0 || (fcpCached && fls->gen >= reqGen);
 
+        // (#2846) 调色链RT尺寸=renderTex实际尺寸(矢量超采样合成时=s_fcpCompW/H):
+        // 用texW/H会把超采样合成降采样回画布分辨率 → 矢量清晰丢失
+        int compW = texW, compH = texH;
+        if (renderTex != tex && renderTex != render::INVALID_TEX) {
+            int rw = 0, rh = 0;
+            render::g_backend->getTextureSize(renderTex, rw, rh);
+            if (rw > 0 && rh > 0) { compW = rw; compH = rh; }
+        }
+
         // 槽命中时用槽内新鲜数据(拖动中60fps实时), 否则用磁盘缓存
         const editor::EditorAdjustData& adjData = liveHit ? liveAdj : s_adjCachedData;
         if (!adjData.isDefault()) {
@@ -1179,9 +1213,9 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
             static std::string s_viewerAdjPath;
             static editor::EditorAdjustData s_viewerAdjPrev;
             bool adjRecomputed = false;   // (#2834) 本帧是否重建了调色纹理内容
-            if (texW > 0 && texH > 0) {
+            if (compW > 0 && compH > 0) {
                 bool needRecreate = (s_viewerAdjTex == render::INVALID_TEX) ||
-                    s_viewerAdjW != texW || s_viewerAdjH != texH ||
+                    s_viewerAdjW != compW || s_viewerAdjH != compH ||
                     s_viewerAdjPath != imgPath;
                 // 编辑器刚关闭: 强制重新处理 (JSON可能已更新)
                 bool paramsChanged = editorJustClosed;
@@ -1209,8 +1243,8 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
                     if (needRecreate) {
                         if (s_viewerAdjTex != render::INVALID_TEX)
                             render::g_backend->destroyTexture(s_viewerAdjTex);
-                        s_viewerAdjTex = render::g_backend->createStagingTexture(texW, texH);
-                        s_viewerAdjW = texW; s_viewerAdjH = texH;
+                        s_viewerAdjTex = render::g_backend->createStagingTexture(compW, compH);
+                        s_viewerAdjW = compW; s_viewerAdjH = compH;
                         s_viewerAdjPath = imgPath;
                     }
                     auto& a = adjData;
@@ -1220,11 +1254,19 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
                                              a.beauty_sharpen > 0.001f || a.beauty_eye_brighten > 0.001f);
                     bool hasBeauty = hasBeautySmooth || hasBeautyAdjust;
 
-                    // 临时纹理 (blur + beauty共用)
+                    // 临时纹理 (blur + beauty共用) — (#2846)尺寸随renderTex
+                    // 实际尺寸(compW/H), 矢量超采样重建后必须同步重建否则降采样
                     static render::TexHandle s_vBlurA = render::INVALID_TEX;
                     static render::TexHandle s_vBlurB = render::INVALID_TEX;
-                    if (s_vBlurA == render::INVALID_TEX) s_vBlurA = render::g_backend->createStagingTexture(texW, texH);
-                    if (s_vBlurB == render::INVALID_TEX) s_vBlurB = render::g_backend->createStagingTexture(texW, texH);
+                    static int s_vBlurW = 0, s_vBlurH = 0;
+                    if (s_vBlurA == render::INVALID_TEX || s_vBlurW != compW ||
+                        s_vBlurH != compH) {
+                        if (s_vBlurA != render::INVALID_TEX) render::g_backend->destroyTexture(s_vBlurA);
+                        if (s_vBlurB != render::INVALID_TEX) render::g_backend->destroyTexture(s_vBlurB);
+                        s_vBlurA = render::g_backend->createStagingTexture(compW, compH);
+                        s_vBlurB = render::g_backend->createStagingTexture(compW, compH);
+                        s_vBlurW = compW; s_vBlurH = compH;
+                    }
 
                     auto fillAdjustParams = [&]() {
                         render::Backend::AdjustParams ap = {};
@@ -1237,27 +1279,27 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
                         ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
                         ap.filmAmount=a.film_amount; ap.vintageAmount=a.vintage_amount;
                         ap.scratchSeed=a.scratch_seed;
-                        ap.imgW=(float)texW; ap.imgH=(float)texH;
+                        ap.imgW=(float)compW; ap.imgH=(float)compH;
                         return ap;
                     };
 
                     // Step 1: 可选模糊 (源=renderTex, .fcc时已含图层效果)
                     render::TexHandle src = renderTex;
                     if (hasBlur) {
-                        render::g_backend->applyBlurPass(renderTex, s_vBlurA, texW, texH, a.blur_radius, 0);
-                        render::g_backend->applyBlurPass(s_vBlurA, s_vBlurB, texW, texH, a.blur_radius, 1);
+                        render::g_backend->applyBlurPass(renderTex, s_vBlurA, compW, compH, a.blur_radius, 0);
+                        render::g_backend->applyBlurPass(s_vBlurA, s_vBlurB, compW, compH, a.blur_radius, 1);
                         src = s_vBlurB;
                     }
 
                     // Step 2: 调色 → 有美颜时输出到tempA, 否则直接到viewerAdjTex
                     render::TexHandle adjustDst = hasBeauty ? s_vBlurA : s_viewerAdjTex;
-                    render::g_backend->applyAdjustments(src, adjustDst, texW, texH, fillAdjustParams());
+                    render::g_backend->applyAdjustments(src, adjustDst, compW, compH, fillAdjustParams());
 
                     // Step 3+4: 美颜处理
                     if (hasBeauty) {
                         render::TexHandle beautySrc = s_vBlurA;
                         if (hasBeautySmooth) {
-                            render::g_backend->applyBeautySmooth(s_vBlurA, s_vBlurB, texW, texH, a.beauty_smooth);
+                            render::g_backend->applyBeautySmooth(s_vBlurA, s_vBlurB, compW, compH, a.beauty_smooth);
                             beautySrc = s_vBlurB;
                         }
                         render::Backend::BeautyParams bp = {};
@@ -1266,8 +1308,8 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
                         bp.redden = a.beauty_redden;
                         bp.sharpen = a.beauty_sharpen;
                         bp.eyeBrighten = a.beauty_eye_brighten;
-                        bp.imgW = (float)texW; bp.imgH = (float)texH;
-                        render::g_backend->applyBeautyAdjust(beautySrc, s_viewerAdjTex, texW, texH, bp);
+                        bp.imgW = (float)compW; bp.imgH = (float)compH;
+                        render::g_backend->applyBeautyAdjust(beautySrc, s_viewerAdjTex, compW, compH, bp);
                     }
                     s_viewerAdjPrev = adjData;
                     adjRecomputed = true;   // (#2834) 本帧调色纹理内容来自最新源像素

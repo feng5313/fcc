@@ -5014,6 +5014,14 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
     // (#2678保留模式) 上传覆盖整层GPU纹理 → 全量重画(上传本身低频)
+    // (#2846风主令) 矢量图分辨率无关: 显示RT按有效缩放超采样(与看图模式
+    // 共用vectorDisplaySuperSample口径, 放大操作到位时更新一次清晰渲染;
+    // v.zoomAnimating=缩放动画中→latch保持上次ss)
+    bool anyVecLayer = false;
+    for (const auto& l : ctx.layers)
+        if (l && l->visible && l->isCurveLayer && l->isVectorLayer) { anyVecLayer = true; break; }
+    float vecDispSS = anyVecLayer ? vectorDisplaySuperSample(edScale, ctx.canvasW, ctx.canvasH,
+                                                             v.zoomAnimating) : 1.f;
     for (auto& l : ctx.layers) {
         if (!l || !l->visible) continue;
         if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
@@ -5023,10 +5031,11 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             ctx.markSceneDirtyFull();
         }
         // (#2820/#13999) 矢量图线框层: 内容签名变化即重建GPU矢量RT并全量重画
+        // (#2846) 显示用超采样RT(放大到位/内容修改即重建, 清晰渲染)
         if (l->isCurveLayer && l->isVectorLayer) {
-            uint64_t before = l->vectorSig;
-            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
-            if (before != l->vectorSig) ctx.markSceneDirtyFull();
+            uint64_t before = l->vectorDispSig;
+            ensureLayerVectorDisplayTexture(*l, ctx.canvasW, ctx.canvasH, vecDispSS);
+            if (before != l->vectorDispSig) ctx.markSceneDirtyFull();
         }
     }
 
@@ -5152,7 +5161,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         uint32_t vecTex = 0;
         if (l->isCurveLayer) {
             if (!l->isVectorLayer) continue;
-            vecTex = l->vectorTexHandle;   // 上文已确保为最新内容
+            vecTex = l->vectorDispTexHandle;   // (#2846) 超采样显示RT(上文已确保)
+            if (!vecTex) vecTex = l->vectorTexHandle;
             if (!vecTex) continue;
         }
 

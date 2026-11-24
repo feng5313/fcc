@@ -7382,6 +7382,9 @@ static void handleCanvasInteraction(){
                 bool vecSrc=false;
                 const uint8_t*src=lyr->rowPtr(ly)+lx*4;
                 if(lyr->isCurveLayer){
+                    // (#2846) 显示路径改用超采样RT后vectorTexHandle不再被显示确保;
+                    // 取色按保存口径按需确保画布尺寸矢量RT(签名缓存,重复调用廉价)
+                    ensureLayerVectorTexture(*lyr, ctx.canvasW, ctx.canvasH);
                     if(!lyr->vectorTexHandle||!render::g_backend)continue;
                     render::g_backend->readbackTexture((render::TexHandle)lyr->vectorTexHandle,
                                                        vecPx, lx, ly, 1, 1);

@@ -17,6 +17,7 @@
 #include "../imgui.h"          // ImVec2(锚点采样接口参数类型)
 #include "../curve.h"          // sampleClosedCurve / sampleOpenCurve
 #include "../render_backend.h"
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -139,14 +140,16 @@ static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) 
 // (#14072-1) 边线dab放置: 采样折线逐段喂入与像素笔迹**同一**放置核心
 // (strokeComputeDabsCore) — 间距/透明度/喷枪语义完全一致(矢量边线=像素
 // 笔迹渲染效果); 局部状态不污染进行中笔迹的全局间距状态
+// (#2846) ss=超采样系数: 半径/间距×ss(位置已是ss缩放坐标)→同一几何的
+// 高分辨率dab放置
 static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorStyle& st,
-                            bool open,
+                            bool open, float ss,
                             std::vector<float>& dabX, std::vector<float>& dabY,
                             float& dabOpacity) {
     dabX.clear(); dabY.clear();
     dabOpacity = st.opacity;
     if (px.empty()) return;
-    float radius = std::max(st.size, 0.f) * 0.5f;
+    float radius = std::max(st.size, 0.f) * 0.5f * ss;
     if (radius <= 0.005f) return;
     // (#14072-8) 纹理形状(喷枪/粉笔)边线加密间距: dab重叠数≈16 → 颗粒保留
     // 概率并集≈1, 配合MAX混合(blendMode=3)彻底消除长段低alpha缝隙
@@ -172,7 +175,8 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
     if (!dabX.empty()) {
         float ex = px.back().x, ey = px.back().y;
         float dx2 = ex - dabX.back(), dy2 = ey - dabY.back();
-        if (dx2 * dx2 + dy2 * dy2 > 0.25f) {
+        float eps2 = 0.25f * ss * ss;   // (#2846) 0.5画布px阈值×ss(坐标已缩放)
+        if (dx2 * dx2 + dy2 * dy2 > eps2) {
             dabX.push_back(ex); dabY.push_back(ey);
         }
     }
@@ -193,30 +197,38 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
 // 每像素alpha=opacity — ADD累积的随机方差是"闭合线框有缝隙"根因(实测长段
 // alpha≈0.4 vs 交叠区≈1), MAX+加密间距(见computeEdgeDabs)覆盖连续且透明度
 // 精确; 圆形/斜条仍走普通MAX绘画混合(本就无缝)。
-static bool paintEdgeDabs(render::TexHandle dstRT, int canvasW, int canvasH,
+static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
                           const std::vector<float>& dabX, const std::vector<float>& dabY,
-                          const Layer::VectorStyle& st,
+                          const Layer::VectorStyle& st, float ss,
                           float r, float g, float b, float opa) {
     auto* B = render::g_backend;
     if (dabX.empty()) return false;
-    float radius = std::max(st.size, 0.f) * 0.5f;
+    float radius = std::max(st.size, 0.f) * 0.5f * ss;   // (#2846) 半径×ss(超采样texel)
     int blendMode = (st.shape == 2 || st.shape == 3) ? 3 : 0;
     if (!B->beginPaintTarget(dstRT)) return false;
     B->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(), radius, st.hardness,
                  std::clamp(opa, 0.f, 1.f), r, g, b,
-                 blendMode, canvasW, canvasH, render::INVALID_TEX, st.shape, 0xF);
+                 blendMode, W, H, render::INVALID_TEX, st.shape, 0xF);
     B->endPaintTarget();
     return true;
 }
 
 // 曲线集→矢量RT(逐曲线: 填充覆盖→上色, 描边覆盖→上色; alpha-over累加)
+// (#2846) supersample=超采样系数: RT与所有内部viewport=画布×ss, 锚点为
+// 归一化坐标覆盖不变, 边线dab半径/间距×ss → 同一几何的高分辨率光栅化
+// (矢量分辨率无关; dstRT实际尺寸须=round(画布×ss), 见ensureLayerVector
+// DisplayTexture/看图s_vecRT同口径创建)。默认1=画布原分辨率(保存口径)。
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
-                            uint32_t dstRT_) {
+                            uint32_t dstRT_, float supersample) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0) return false;
     render::TexHandle dstRT = (render::TexHandle)dstRT_;
     if (dstRT == render::INVALID_TEX) return false;
-    render::TexHandle cov = ensureCoverageRT(canvasW, canvasH);
+    const float ss = supersample >= 1.f ? supersample : 1.f;
+    const int W = (int)std::lround(canvasW * (double)ss);
+    const int H = (int)std::lround(canvasH * (double)ss);
+    if (W <= 0 || H <= 0) return false;
+    render::TexHandle cov = ensureCoverageRT(W, H);
     if (cov == render::INVALID_TEX) return false;
 
     // 目标清空(透明起始), 后续逐曲线over累加
@@ -233,8 +245,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     auto shade = [&](const Layer::VectorStyle& st, float opacity) {
         render::Backend::VectorShadeParams p = {};
         for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
-        p.gx0 = st.gx1 * canvasW; p.gy0 = st.gy1 * canvasH;
-        p.gx1 = st.gx2 * canvasW; p.gy1 = st.gy2 * canvasH;
+        p.gx0 = st.gx1 * W; p.gy0 = st.gy1 * H;
+        p.gx1 = st.gx2 * W; p.gy1 = st.gy2 * H;
         p.mode = 0.f;   // 线性: 两控制点定义渐变轴(需求#13997-4)
         p.hasGrad = 1.f;
         p.opacity = opacity;
@@ -246,7 +258,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         const Layer::VectorStyle& st = (ci < data.styles.size()) ? data.styles[ci] : kNoStyle;
         bool rect = ci < data.isRect.size() && data.isRect[ci];
         bool open = ci < data.isOpen.size() && data.isOpen[ci];
-        sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, px);
+        sampleCurvePx(data.anchors[ci], rect, open, W, H, px);
         if (px.empty()) continue;
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp) {
@@ -262,12 +274,12 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             if (ex1 < ex0 || ey1 < ey0) return;
             int bbox[4] = { std::max(0, (int)std::floor(ex0) - 1),
                             std::max(0, (int)std::floor(ey0) - 1),
-                            std::min(canvasW - 1, (int)std::ceil(ex1) + 1),
-                            std::min(canvasH - 1, (int)std::ceil(ey1) + 1) };
+                            std::min(W - 1, (int)std::ceil(ex1) + 1),
+                            std::min(H - 1, (int)std::ceil(ey1) + 1) };
             if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) return;
-            if (!B->polygonCoveragePass(cov, canvasW, canvasH, e.data(),
+            if (!B->polygonCoveragePass(cov, W, H, e.data(),
                                         (int)(e.size() / 4), bbox)) return;
-            if (!B->vectorShadePass(dstRT, cov, canvasW, canvasH, sp, bbox)) return;
+            if (!B->vectorShadePass(dstRT, cov, W, H, sp, bbox)) return;
             anyDrawn = true;
         };
 
@@ -286,12 +298,12 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         if (st.size > 0.01f && st.hardness > 0.01f && st.opacity > 0.01f) {
             static std::vector<float> dabX, dabY;
             float dabOpacity = st.opacity;
-            computeEdgeDabs(px, st, open, dabX, dabY, dabOpacity);   // (#14072-1) 统一放置
+            computeEdgeDabs(px, st, open, ss, dabX, dabY, dabOpacity);   // (#14072-1) 统一放置
             if (!dabX.empty()) {
                 // (#14072-1) 边线承载RT: Krita式dab在透明底自累积(笔迹内
                 // 透明度正确), 整体over合成进dstRT — 半透明边线/渐变与填充
                 // 正确透明融合(直绘dstRT的RGB=REPLACE会形成不透明硬边界)
-                render::TexHandle edgeRT = ensureEdgeRT(canvasW, canvasH);
+                render::TexHandle edgeRT = ensureEdgeRT(W, H);
                 bool edgeOk = edgeRT != render::INVALID_TEX;
                 if (edgeOk) {
                     if (B->beginPaintTarget(edgeRT)) {
@@ -304,8 +316,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                     // 渐变边线: dab沿渐变轴投影取色, 分桶批量绘制(32桶视觉平滑);
                     // (#14072-4) 桶alpha随双色alpha插值(半透明渐变色→半透明渲染)
                     const int kBuckets = 32;
-                    float ax = st.gx1 * canvasW, ay = st.gy1 * canvasH;
-                    float bx = st.gx2 * canvasW, by = st.gy2 * canvasH;
+                    float ax = st.gx1 * W, ay = st.gy1 * H;
+                    float bx = st.gx2 * W, by = st.gy2 * H;
                     float dx = bx - ax, dy = by - ay;
                     float len2 = dx * dx + dy * dy;
                     if (len2 < 1e-9f) { dx = 1.f; dy = 0.f; len2 = 1.f; }
@@ -324,13 +336,13 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                         float b = (st.gc1[2] + (st.gc2[2] - st.gc1[2]) * u) / 255.f;
                         float a = (st.gc1[3] + (st.gc2[3] - st.gc1[3]) * u) / 255.f;
                         // (#14072-1) 桶透明度=双色alpha插值本身(不乘st.opacity)
-                        if (paintEdgeDabs(eDst, canvasW, canvasH, bX[k], bY[k],
-                                          st, r, g, b, a))
+                        if (paintEdgeDabs(eDst, W, H, bX[k], bY[k],
+                                          st, ss, r, g, b, a))
                             anyDrawn = true;
                     }
                 } else {
                     // (#14072-1) 普通边线: 色RGB+核心输出的有效透明度(=像素笔迹同款)
-                    if (paintEdgeDabs(eDst, canvasW, canvasH, dabX, dabY, st,
+                    if (paintEdgeDabs(eDst, W, H, dabX, dabY, st, ss,
                                       st.color[0] / 255.f, st.color[1] / 255.f,
                                       st.color[2] / 255.f, dabOpacity))
                         anyDrawn = true;
@@ -353,6 +365,74 @@ void releaseLayerVectorTexture(Layer& l) {
         render::g_backend->destroyTexture((render::TexHandle)l.vectorTexHandle);
     l.vectorTexHandle = 0;
     l.vectorTexW = 0; l.vectorTexH = 0; l.vectorSig = 0;
+    if (l.vectorDispTexHandle && render::g_backend)
+        render::g_backend->destroyTexture((render::TexHandle)l.vectorDispTexHandle);
+    l.vectorDispTexHandle = 0;
+    l.vectorDispTexW = 0; l.vectorDispTexH = 0; l.vectorDispSig = 0;
+}
+
+// (#2846风主令) 矢量清晰渲染公共口径(图片编辑/看图模式共用): 显示texel比
+// (=显示像素/画布像素)→超采样系数。缩放操作进行中(zoomActive=viewer缩放
+// 动画)保持上次系数; 到位(动画结束+250ms防抖, 覆盖滚轮连按重启间隙)后更新
+// 一次 → 超采样RT仅在放大操作到位时重建, 手势期间沿用旧RT不逐帧重建。
+// 上限护栏: ss≤8; 画布×ss每边≤16384且总像素≤16.7M(4096²级RT内存预算,
+// 矢量RT及其内部覆盖/边线RT同尺寸)。
+float vectorDisplaySuperSample(float texelRatio, int canvasW, int canvasH, bool zoomActive) {
+    static float s_latch = 1.f;
+    static std::chrono::steady_clock::time_point s_lastActive{};
+    static bool s_hadActive = false;
+    auto now = std::chrono::steady_clock::now();
+    if (zoomActive) { s_lastActive = now; s_hadActive = true; return s_latch; }
+    if (s_hadActive && now - s_lastActive < std::chrono::milliseconds(250)) return s_latch;
+    s_hadActive = false;
+    float ss = texelRatio;
+    if (!(ss > 1.001f)) { s_latch = 1.f; return 1.f; }
+    ss = std::ceil(ss * 8.f) / 8.f;                       // 1/8步进量化(RT尺寸稳定)
+    double cw = (double)std::max(1, canvasW), ch = (double)std::max(1, canvasH);
+    const double budget = 16777216.0;                     // 16.7M像素/RT内存预算
+    if (cw * ss * ch * ss > budget) ss = (float)std::sqrt(budget / (cw * ch));
+    ss = std::min(ss, 8.f);
+    ss = std::min(ss, 16384.f / (float)cw);
+    ss = std::min(ss, 16384.f / (float)ch);
+    if (ss < 1.f) ss = 1.f;
+    s_latch = ss;
+    return ss;
+}
+
+// (#2846) 显示矢量RT(独立于保存口径vectorTexHandle, 互不干扰): ss>1时按
+// 画布×ss超采样重渲(缩放到位ss变化/矢量内容修改即重建) → 放大与编辑均清晰。
+uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH, float ss) {
+    auto* B = render::g_backend;
+    if (!B || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
+    if (ss < 1.f) ss = 1.f;
+    const int W = (int)std::lround(canvasW * (double)ss);
+    const int H = (int)std::lround(canvasH * (double)ss);
+    if (W <= 0 || H <= 0) return 0;
+    uint64_t sig = layerVectorSignature(l);
+    if (sig == 0) return 0;
+    sig = hashF(sig, ss);   // ss混入签名: 缩放到位→重建
+    render::TexHandle rt = (render::TexHandle)l.vectorDispTexHandle;
+    bool needCreate = (rt == render::INVALID_TEX || l.vectorDispTexW != W ||
+                       l.vectorDispTexH != H);
+    if (needCreate) {
+        if (rt != render::INVALID_TEX) B->destroyTexture(rt);
+        rt = B->createStagingTexture(W, H);
+        if (rt == render::INVALID_TEX) return 0;
+        l.vectorDispTexHandle = (uint32_t)rt;
+        l.vectorDispTexW = W; l.vectorDispTexH = H;
+        l.vectorDispSig = 0;   // 强制重建内容
+    }
+    if (sig == l.vectorDispSig) return (uint32_t)rt;
+    VectorCurveData data;
+    if (!layerVectorData(l, data)) {
+        // 无有效曲线: 清空内容并保持缓存有效(避免每帧重建)
+        if (B->beginPaintTarget(rt)) { B->clearCurrentTarget(0, 0, 0, 0); B->endPaintTarget(); }
+        l.vectorDispSig = sig;
+        return (uint32_t)rt;
+    }
+    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt, ss)) return 0;
+    l.vectorDispSig = sig;
+    return (uint32_t)rt;
 }
 
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {

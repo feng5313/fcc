@@ -236,6 +236,11 @@ struct Layer {
     uint32_t vectorTexHandle = 0;             // render::TexHandle
     int vectorTexW = 0, vectorTexH = 0;
     uint64_t vectorSig = 0;                   // 已渲染内容签名(0=未渲染)
+    // (#2846) 显示超采样矢量RT(独立缓存, 保存口径vectorTex*不受影响):
+    // 放大到位按显示texel比ss重建 → 矢量分辨率无关清晰
+    uint32_t vectorDispTexHandle = 0;         // render::TexHandle
+    int vectorDispTexW = 0, vectorDispTexH = 0;
+    uint64_t vectorDispSig = 0;               // 内容签名⊕ss(0=未渲染)
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);
@@ -782,11 +787,19 @@ struct VectorCurveData {
 uint64_t layerVectorSignature(const Layer& l);
 // 确保图层GPU矢量内容纹理为最新(画布尺寸RGBA8); INVALID_TEX=不可用/未就绪
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
+// (#2846) 确保图层显示矢量RT为最新: 画布×ss超采样(独立缓存, 与保存口径
+// ensureLayerVectorTexture互不干扰); 缩放到位(ss变化)/内容修改即重建
+uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH, float ss);
+// (#2846) 矢量清晰渲染公共口径(图片编辑/看图共用): texelRatio=显示像素/
+// 画布像素 → 超采样系数; zoomActive(缩放动画中)保持上次值, 到位后更新一次
+float vectorDisplaySuperSample(float texelRatio, int canvasW, int canvasH, bool zoomActive);
 void releaseLayerVectorTexture(Layer& l);
 // 曲线集→目标RT(画布尺寸RGBA8, alpha-over累加, 清空由调用方负责):
-// 编辑器与看图模式共用的唯一GPU矢量光栅化入口
+// 编辑器与看图模式共用的唯一GPU矢量光栅化入口。(#2846)supersample>1时
+// RT及其内部viewport=画布×ss(锚点归一化覆盖不变,dab半径/间距×ss),
+// dstRT实际尺寸须=round(画布×ss)
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
-                            uint32_t dstRT);
+                            uint32_t dstRT, float supersample = 1.f);
 // 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
 bool layerVectorData(const Layer& l, VectorCurveData& out);
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
