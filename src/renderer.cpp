@@ -882,72 +882,15 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         }
     }
     bool animSeen = false;
-    // (#2820/#13999风主令) 看图模式矢量线框层GPU渲染缓存RT(画布尺寸, 逐层重写内容)
-    static render::TexHandle s_vecRT = render::INVALID_TEX;
-    static int s_vecW = 0, s_vecH = 0;
     for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
-        const bool isCurveL = (l.fccType == "curve" || l.fccType == "curve-text");
         if (l.fccType == "mask") continue;
-        // (#2820) 矢量图线框层: 纯GPU矢量渲染(锚点串+样式串→覆盖pass+上色pass),
-        // 非矢量线框层仍只作范围限制不参与显示像素
-        if (isCurveL) {
-            if (!l.vectorMode) continue;
-            std::vector<std::vector<std::pair<float,float>>> pa;
-            std::vector<char> pr, pi, po;
-            fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po);
-            if (pa.empty()) continue;
-            std::vector<fcp::FcpVectorStyle> vs;
-            fcp::parseFccVStyleAttr(l.vstyles, vs);
-            editor::VectorCurveData vd;
-            for (size_t ci = 0; ci < pa.size(); ci++) {
-                // (#2820口径) 有效性: 闭合曲线需≥3锚点, 非闭合≥2 (与编辑器统一)
-                bool opc = (ci < po.size()) && po[ci];
-                if (pa[ci].size() < (opc ? 2 : 3)) continue;
-                std::vector<editor::Layer::CurvePt> cps;
-                cps.reserve(pa[ci].size());
-                for (const auto& pp : pa[ci]) cps.push_back({pp.first, pp.second});
-                vd.anchors.push_back(std::move(cps));
-                vd.isRect.push_back(ci < pr.size() ? pr[ci] : 0);
-                vd.isOpen.push_back(ci < po.size() ? po[ci] : 0);
-                editor::Layer::VectorStyle st;
-                if (ci < vs.size()) {
-                    const auto& f = vs[ci];
-                    // (#2830) 边线=画笔参数结构
-                    st.size = f.size; st.hardness = f.hardness; st.opacity = f.opacity;
-                    st.shape = f.shape; st.gradFill = (f.fill != 0);
-                    memcpy(st.color, f.line, 4);
-                    memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
-                    st.gx1 = f.p[0]; st.gy1 = f.p[1]; st.gx2 = f.p[2]; st.gy2 = f.p[3];
-                }
-                vd.styles.push_back(st);
-            }
-            // (#2846风主令) RT=画布×sx(sx=合成RT/画布texel比): 放大到位时调用方
-            // 按显示texel比超采样rtW/H → 矢量以显示分辨率清晰重渲(分辨率无关);
-            // 缩放动画期间调用方latch保持ss → 本块不逐帧重建
-            const float vss = sx;
-            const int vecW = (int)std::lround(ls.canvasW * (double)vss);
-            const int vecH = (int)std::lround(ls.canvasH * (double)vss);
-            if (s_vecRT == render::INVALID_TEX || s_vecW != vecW || s_vecH != vecH) {
-                if (s_vecRT != render::INVALID_TEX) B->destroyTexture(s_vecRT);
-                s_vecRT = B->createStagingTexture(vecW, vecH);
-                s_vecW = vecW; s_vecH = vecH;
-            }
-            if (s_vecRT == render::INVALID_TEX) continue;
-            if (!editor::renderVectorCurvesToRT(ls.canvasW, ls.canvasH, vd,
-                                                (uint32_t)s_vecRT, vss))
-                continue;
-            float vw = (float)l.w * sx, vh = (float)l.h * sy;
-            render::Mat4 mvp2;
-            buildImageMVP_FBO(mvp2, vw, vh, 1.0f, 0.0f,
-                              (float)l.offX * sx + vw * 0.5f - rtW * 0.5f,
-                              (float)l.offY * sy + vh * 0.5f - rtH * 0.5f,
-                              (float)rtW, (float)rtH, 0.0f);
-            // (#2847) 矢量RT(straight)必须premul域插值显示: sx≠1时硬件线性
-            // 插值会把透明邻域RGB=0混入半透明边缘=暗边(与编辑模式同修)
-            B->renderMesh(g_mesh, s_vecRT, mvp2, l.opacity, 0, 0, 0, true);
-            continue;
-        }
+        // (#2847风主令) 线框层不参与合成像素: 矢量内容改由与图片编辑完全同构的
+        // 显示RT在图片绘制后叠加(共用 vectorDisplaySuperSample + 
+        // ensureVectorDisplayRTSlot + premul域直绘), 合成/调色链尺寸恒定 →
+        // 缩放期零重建零CPU上传(#2846整链超采样=每手势多次数十MB纹理churn根修);
+        // 非矢量线框层仅作调色范围限制(rangeMask)
+        if (l.fccType == "curve" || l.fccType == "curve-text") continue;
         if (l.isAnimationFrame) { if (animSeen) continue; animSeen = true; }  // 静态显示=首帧
         if (l.rgba.size() < (size_t)l.w * l.h * 4) continue;
         const auto& a = l.adj;
@@ -1021,23 +964,165 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
 }
 
 // ============================================================================
+// (#2847风主令) 看图矢量线框层叠加 — 与图片编辑显示路径完全同构:
+// 同一 vectorDisplaySuperSample 口径(画布×ss) + 同一 ensureVectorDisplayRTSlot
+// 缓存单元 + 同一 buildCanvasLayerShowMVP 数学 + 同一 premul域插值直绘。
+// 纯GPU光栅化, 无CPU像素中转; 合成/调色链尺寸与缩放无关(不再整链超采样)。
+// ============================================================================
+
+// .fcc矢量线框层条目 → VectorCurveData(锚点串+样式串; 有效性判据与编辑器统一)
+static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData& vd) {
+    std::vector<std::vector<std::pair<float, float>>> pa;
+    std::vector<char> pr, pi, po;
+    fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po);
+    if (pa.empty()) return false;
+    std::vector<fcp::FcpVectorStyle> vs;
+    fcp::parseFccVStyleAttr(l.vstyles, vs);
+    for (size_t ci = 0; ci < pa.size(); ci++) {
+        bool opc = (ci < po.size()) && po[ci];
+        if (pa[ci].size() < (opc ? 2 : 3)) continue;   // 闭合≥3 / 非闭合≥2
+        std::vector<editor::Layer::CurvePt> cps;
+        cps.reserve(pa[ci].size());
+        for (const auto& pp : pa[ci]) cps.push_back({pp.first, pp.second});
+        vd.anchors.push_back(std::move(cps));
+        vd.isRect.push_back(ci < pr.size() ? pr[ci] : 0);
+        vd.isOpen.push_back(ci < po.size() ? po[ci] : 0);
+        editor::Layer::VectorStyle st;
+        if (ci < vs.size()) {
+            const auto& f = vs[ci];
+            st.size = f.size; st.hardness = f.hardness; st.opacity = f.opacity;
+            st.shape = f.shape; st.gradFill = (f.fill != 0);
+            memcpy(st.color, f.line, 4);
+            memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
+            st.gx1 = f.p[0]; st.gy1 = f.p[1]; st.gx2 = f.p[2]; st.gy2 = f.p[3];
+        }
+        vd.styles.push_back(st);
+    }
+    return !vd.anchors.empty();
+}
+
+static uint64_t viewerVecFloatBits(float f) {
+    uint32_t b; memcpy(&b, &f, 4); return b;
+}
+
+// 图层身份键(槽位归属) 与内容签名(锚点/样式串 + ss → RT重建判据)
+static uint64_t viewerVecLayerKey(const fcp::FcpLayerRaw& l) {
+    uint64_t h = 1469598103934665603ull;
+    h ^= (uint64_t)l.layerId; h *= 1099511628211ull;
+    h ^= (uint64_t)(uint32_t)l.offX; h *= 1099511628211ull;
+    h ^= (uint64_t)(uint32_t)l.offY; h *= 1099511628211ull;
+    h ^= (uint64_t)(uint32_t)l.w; h *= 1099511628211ull;
+    h ^= (uint64_t)(uint32_t)l.h; h *= 1099511628211ull;
+    return h;
+}
+static uint64_t viewerVecContentSig(const fcp::FcpLayerRaw& l, float ss) {
+    uint64_t h = std::hash<std::string>()(l.curves);
+    h ^= std::hash<std::string>()(l.vstyles) * 1099511628211ull;
+    h ^= viewerVecFloatBits(ss); h *= 1099511628211ull;
+    return h ? h : 1ull;
+}
+
+// 图片绘制之后的矢量叠加(栈序=图层序; 显示口径与编辑模式同参同果)
+static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fboH,
+                                    float showScale, float targetRatio, bool zoomAnimating,
+                                    float viewRot, float viewOffX, float viewOffY) {
+    auto* B = render::g_backend;
+    if (!B || ls.canvasW <= 0 || ls.canvasH <= 0) return;
+    const float ss = editor::vectorDisplaySuperSample(targetRatio, ls.canvasW, ls.canvasH,
+                                                      zoomAnimating, 0);   // slot=0 看图
+    struct Slot { uint64_t key = 0; uint32_t tex = 0; int W = 0, H = 0;
+                  uint64_t sig = 0; uint64_t use = 0; };
+    static std::vector<Slot> s_slots;
+    static uint64_t s_clock = 0, s_docFp = 0;
+    static int s_cW = 0, s_cH = 0;
+    if (s_cW != ls.canvasW || s_cH != ls.canvasH || s_docFp != ls.fp) {
+        // 画布换代/换图: 全部槽位失效(避免陈旧大图驻留显存)
+        for (auto& e : s_slots)
+            if (e.tex) B->destroyTexture((render::TexHandle)e.tex);
+        s_slots.clear();
+        s_cW = ls.canvasW; s_cH = ls.canvasH; s_docFp = ls.fp;
+    }
+    // 显示网格与编辑器同一4顶点quad(不受布料变形影响)
+    editor::initEditorMesh();
+    render::MeshHandle mesh = editor::g_editorMesh;
+    if (mesh == render::INVALID_MESH) mesh = g_mesh;
+    B->setDeformBuffer(nullptr, 0);
+    B->setBlendMode(0);
+    // 缩放到位/半整数倍=点对点最近邻(与编辑模式同一过滤判据)
+    float halfStep = std::round(showScale * 2.f) * 0.5f;
+    B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
+    for (const auto& l : ls.layers) {   // bottom-up(与编辑模式同一遮盖次序)
+        if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
+        if ((l.fccType != "curve" && l.fccType != "curve-text") || !l.vectorMode) continue;
+        editor::VectorCurveData vd;
+        if (!viewerVectorData(l, vd)) continue;
+        const uint64_t key = viewerVecLayerKey(l);
+        const uint64_t sig = viewerVecContentSig(l, ss);
+        Slot* sl = nullptr;
+        for (auto& e : s_slots) if (e.key == key) { sl = &e; break; }
+        if (!sl) {
+            constexpr size_t kMaxSlots = 3;   // LRU上限(单个RT最大≈67MB)
+            if (s_slots.size() >= kMaxSlots) {
+                size_t victim = 0;
+                for (size_t i = 1; i < s_slots.size(); i++)
+                    if (s_slots[i].use < s_slots[victim].use) victim = i;
+                if (s_slots[victim].tex) B->destroyTexture((render::TexHandle)s_slots[victim].tex);
+                s_slots.erase(s_slots.begin() + (long)victim);
+            }
+            s_slots.push_back(Slot{});
+            sl = &s_slots.back();
+            sl->key = key;
+        }
+        sl->use = ++s_clock;
+        const uint32_t tex = editor::ensureVectorDisplayRTSlot(
+            sl->tex, sl->W, sl->H, sl->sig, sig, ls.canvasW, ls.canvasH, vd, ss);
+        if (!tex) continue;
+        render::Mat4 mvp;
+        editor::buildCanvasLayerShowMVP(mvp, (float)l.w, (float)l.h,
+                                        (float)l.offX, (float)l.offY, 0.0f, 1.0f, 1.0f,
+                                        ls.canvasW, ls.canvasH, fboW, fboH,
+                                        showScale, viewRot, viewOffX, viewOffY);
+        // straight-alpha矢量RT必须premul域插值(与编辑模式同一采样口径)
+        B->renderMesh(mesh, (render::TexHandle)tex, mvp, l.opacity, 0, 0, 0, true);
+    }
+    B->setNearestFilter(false);
+}
+
+// ============================================================================
 // 3D 图像渲染
 // ============================================================================
 // (#2834风主令) 退出编辑→看图无缝切换: 本帧看图侧是否已用编辑后的数据完成
 // 重新渲染(显示纹理存活 + fcp图层合成/调色纹理与本帧内容一致 + 图层缓存为
 // 退出后重新解码登记的代数) — 未就绪期间由编辑器场景FB 1:1覆盖上屏。
-static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* outFresh) {
+// (#2847) outDrawn=本帧是否真正绘制了可见内容(图片/编辑场景): 未绘制的帧
+// 不得上屏(透明底=露出桌面闪烁)。早退路径打点诊断(限量)。
+static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
+                                 bool* outFresh, bool* outDrawn) {
     auto& v = g_viewer;
-    if (!render::g_backend || g_mesh == render::INVALID_MESH) return;
+    static int s_blankDiag = 0;
+    auto blankDiag = [&](const char* why) {
+        if (s_blankDiag < 40) {
+            s_blankDiag++;
+            dbgPrint("[blankFrame#2847] %s: tex=%u dims=%d base=%dx%d scale=%.3f "
+                     "editor=%d handover=%d comp=%u fcp=%u (本帧不上屏)\n",
+                     why, (unsigned)(unsigned int)(intptr_t)v.textureId, (int)v.dimsLoaded,
+                     v.baseW, v.baseH, v.scale, (int)editor::isEditorActive(),
+                     (int)editor::exitHandoverActive(),
+                     (unsigned)(editor::isEditorActive()
+                                    ? editor::editorCtx().compositeTexHandle : 0),
+                     0u);
+        }
+    };
+    if (!render::g_backend || g_mesh == render::INVALID_MESH) { blankDiag("backend/mesh"); return; }
     // (#2678) 异步操作推进(备份回读/PNG收尾/笔画回读) — 每渲染帧必经,
     // 编辑器关闭后在飞回读也能收尾(内部全静态状态, 非编辑器模式无操作)
     editor::editorPollAsyncOps();
-    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
-    if (!v.textureId) return;
+    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) { blankDiag("几何未就绪"); return; }
+    if (!v.textureId) { blankDiag("底图纹理缺失"); return; }
     // 图片隐藏模式 — 跳过图片/阴影/编辑器图层绘制（覆盖 DX11 与 GL 路径）。
     // 帧缓冲已清为全透明（主循环 dx11Clear(0,0,0,0) / glClear 透明色），
     // ImGui 信息栏等 UI 照常绘制；全屏粒子在独立 overlay 窗口不受影响。
-    if (v.imageHidden) return;
+    if (v.imageHidden) { if (outDrawn) *outDrawn = true; return; }   // 语义正确=可上屏
 
     // 音乐封面保留纹理 alpha（透明 PNG）。视频帧无 alpha 语义：
     // GPU FBO 常写出 A=0，预乘后整帧变全透明 → 无画面。视频强制不透明。
@@ -1072,6 +1157,9 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
                 render::g_backend->renderMesh(editorMesh, (render::TexHandle)ectx.compositeTexHandle,
                                               compositeMvp, 1.0f, 0, 0, 0);
                 render::g_backend->setNearestFilter(false); // 恢复线性过滤
+                if (outDrawn) *outDrawn = true;   // (#2847) 编辑场景已上屏内容
+            } else {
+                blankDiag("编辑场景FB缺失");
             }
         }
     }
@@ -1093,6 +1181,8 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
     // 看图模式GPU调色: 对当前图片纹理应用调光调色/滤镜
     // 创建/复用调色纹理, 从原始纹理GPU调色后用于渲染 (不修改缓存纹理)
     render::TexHandle renderTex = tex;
+    // (#2847) .fcc图层集引用提到函数作用域: 矢量层在图片绘制后按编辑同构口径叠加
+    std::shared_ptr<const fcp::FcpLayerSet> flsShared;
     {
         // 缓存: 仅在图片切换(index变化)或编辑器关闭时重新加载JSON
         // (避免每帧磁盘I/O导致帧率骤降)
@@ -1147,6 +1237,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
         static uint64_t s_fcpCompSig = 0;   // (#2834) 内容签名(编辑后像素/曲线变化检出的唯一依据)
         std::shared_ptr<const fcp::FcpLayerSet> fls;
         bool fcpCached = fcp::getCachedFcpLayers(imgPath, fls);
+        if (fcpCached) flsShared = fls;   // (#2847) 图片绘制后的矢量叠加取用
         // (#2834风主令) 退出编辑回到看图: 必须用编辑后的数据重新渲染 —
         // 缓存的合成纹理是编辑前的画面, 参数指纹可能完全相同, 无条件丢弃重建
         if (editorJustClosed && s_fcpCompTex != render::INVALID_TEX) {
@@ -1156,29 +1247,11 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
             s_fcpCompPath.clear(); s_fcpCompFp = 0; s_fcpCompSig = 0;
         }
         if (fcpCached && fls->fp != 0 && texW > 0 && texH > 0) {
-            // (#2846/#2847风主令) 矢量图分辨率无关: 含矢量层时按目标显示比例
-            // 超采样重建合成RT(共用editor::vectorDisplaySuperSample与
-            // renderVectorCurvesToRT口径); 栅格层同RT仅采样, 视觉不变。
-            // 纯栅格图不超采样(不增内存)。
-            bool hasVec = false;
-            for (const auto& fl : fls->layers) {
-                if ((fl.fccType == "curve" || fl.fccType == "curve-text") && fl.vectorMode) {
-                    hasVec = true; break;
-                }
-            }
-            // (#2847风主令) 矢量清晰化统一口径(与编辑模式同一实现): 合成RT =
-            // **画布**×ss, ss按 目标显示像素/画布像素(baseW*targetScale/canvas)
-            // 计算 → sx=rtW/canvasW=ss, 矢量层1:1映射(无重采样暗边); 缩放动画
-            // 期间沿用旧RT(premul域插值显示), 到位后重建一次。基准从texW改为
-            // canvasW: tex纹理可能被maxDim降采样, 与画布不同则两模式口径分叉。
-            int crtW = texW, crtH = texH;
-            if (hasVec && fls->canvasW > 0 && fls->canvasH > 0) {
-                float vss = editor::vectorDisplaySuperSample(
-                    (float)((double)v.baseW * v.targetScale / (double)fls->canvasW),
-                    fls->canvasW, fls->canvasH, v.zoomAnimating, 0);
-                crtW = (int)std::lround((double)fls->canvasW * vss);
-                crtH = (int)std::lround((double)fls->canvasH * vss);
-            }
+            // (#2847风主令) 合成RT恒=底图纹理尺寸: 缩放期零重建/零逐层CPU上传
+            // (#2846把整条合成+调色链按显示比例超采样 → 每次缩放到位销毁/重建
+            // 数十MB纹理, 是看图缩放卡顿与闪烁的来源)。矢量清晰度改由与图片
+            // 编辑同构的叠加RT(画布×ss)承担, 见 drawViewerVectorOverlay。
+            const int crtW = texW, crtH = texH;
             if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != crtW ||
                 s_fcpCompH != crtH || s_fcpCompPath != imgPath ||
                 s_fcpCompFp != fls->fp || s_fcpCompSig != fls->sig) {
@@ -1398,6 +1471,20 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
+    // (#2847风主令) 矢量线框层叠加(与图片编辑显示完全同构, 见 drawViewerVectorOverlay):
+    // 画布→屏幕共用MVP数学 + 画布×ss共用显示RT + premul域插值
+    auto drawVecOverlay = [&]() {
+        // (#2846口径一致) 仅未应用参数(.fcc图层含调色数值→走GPU合成链)的文档
+        // 逐层实时叠加矢量; fp=0时底图纹理已含烘焙内容, 重复叠加会双倍alpha
+        if (!flsShared || flsShared->fp == 0) return;
+        const float cs = (float)std::max(1, flsShared->canvasW);
+        const float showScale = v.baseW > 0 ? v.scale * v.baseW / cs : v.scale;
+        const float targetRatio = v.baseW > 0 ? v.targetScale * v.baseW / cs : v.scale;
+        drawViewerVectorOverlay(*flsShared, fboW, fboH, showScale, targetRatio,
+                                v.zoomAnimating, (float)v.rotation,
+                                v.offsetX, v.offsetY);
+    };
+
     // 快速渲染模式(无GPU/VM) — 4顶点quad替代512²网格(26万顶点软光栅
     // 是WARP最大瓶颈), 且禁用阴影。quad无deform buffer绑定, 平面显示图片。
     // 特效全禁(fx_quality=0)时同样用quad — 布料/柔体已被effectsDisabled
@@ -1477,6 +1564,8 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
                                   shadowPadX, shadowPadY,
                                   (imageShadowEnabled() && !aqShadowOff && !aq::fastRenderBypass())
                                       ? g_config.shadowOpacity : 0.0f);
+            if (outDrawn) *outDrawn = true;
+            drawVecOverlay();   // (#2847) 矢量层叠加(与编辑同构)
             return;
         }
     }
@@ -1485,14 +1574,22 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH, bool* o
                           shadowPadX, shadowPadY,
                           (imageShadowEnabled() && !aqShadowOff)
                               ? g_config.shadowOpacity : 0.0f);
+    if (outDrawn) *outDrawn = true;
+    drawVecOverlay();   // (#2847) 矢量层叠加(与编辑同构)
 }
 
-void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
+// (#2847) 返回true=本帧确有可见内容上屏(图片/编辑场景/退出交接覆盖任一)。
+// 主循环据此决定是否Present — 未绘制的帧透明底=露出桌面(闪烁)。
+bool renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     bool viewFresh = false;
-    renderImageViewFrame(winX, winY, fboW, fboH, &viewFresh);
+    bool drawn = false;
+    renderImageViewFrame(winX, winY, fboW, fboH, &viewFresh, &drawn);
     // (#2834风主令) 退出编辑→看图无缝切换: 先用编辑模式的场景FB 1:1覆盖看图画面
     // (遮住尚未用编辑后数据重渲的旧内容), 看图侧重渲完成即释放交接。
-    editor::drawExitHandoverFB(winX, winY, fboW, fboH, viewFresh);
+    // (#2847) 释放还须本帧真画了内容 — 否则空帧释放=透明帧上屏露桌面
+    if (editor::drawExitHandoverFB(winX, winY, fboW, fboH, viewFresh && drawn))
+        drawn = true;
+    return drawn;
 }
 
 // ============================================================================

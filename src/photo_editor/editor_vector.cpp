@@ -409,40 +409,55 @@ float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
     return want;
 }
 
-// (#2846) 显示矢量RT(独立于保存口径vectorTexHandle, 互不干扰): ss>1时按
-// 画布×ss超采样重渲(缩放到位ss变化/矢量内容修改即重建) → 放大与编辑均清晰。
-uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH, float ss) {
+// (#2847风主令) 矢量显示RT唯一实现(图片编辑/看图共用同一函数): 调用方提供
+// 自有槽位(tex/w/h/sig)与内容签名(ss已混入), 命中即复用(零重建), 失效即按
+// 画布×ss 重渲。槽位拥有纹理所有权: 编辑侧=Layer字段(随层释放), 看图侧=按
+// .fcc图层条目键的进程级缓存。纯GPU光栅化, 无CPU像素中转。
+uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
+                                   uint64_t& slotSig, uint64_t contentSig,
+                                   int canvasW, int canvasH,
+                                   const VectorCurveData& data, float ss) {
     auto* B = render::g_backend;
-    if (!B || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
+    if (!B || canvasW <= 0 || canvasH <= 0 || contentSig == 0) return 0;
     if (ss < 1.f) ss = 1.f;
     const int W = (int)std::lround(canvasW * (double)ss);
     const int H = (int)std::lround(canvasH * (double)ss);
     if (W <= 0 || H <= 0) return 0;
-    uint64_t sig = layerVectorSignature(l);
-    if (sig == 0) return 0;
-    sig = hashF(sig, ss);   // ss混入签名: 缩放到位→重建
-    render::TexHandle rt = (render::TexHandle)l.vectorDispTexHandle;
-    bool needCreate = (rt == render::INVALID_TEX || l.vectorDispTexW != W ||
-                       l.vectorDispTexH != H);
-    if (needCreate) {
+    render::TexHandle rt = (render::TexHandle)slotTex;
+    if (rt == render::INVALID_TEX || slotW != W || slotH != H) {
         if (rt != render::INVALID_TEX) B->destroyTexture(rt);
         rt = B->createStagingTexture(W, H);
-        if (rt == render::INVALID_TEX) return 0;
-        l.vectorDispTexHandle = (uint32_t)rt;
-        l.vectorDispTexW = W; l.vectorDispTexH = H;
-        l.vectorDispSig = 0;   // 强制重建内容
+        if (rt == render::INVALID_TEX) {
+            slotTex = 0; slotW = 0; slotH = 0; slotSig = 0;
+            return 0;
+        }
+        slotTex = (uint32_t)rt; slotW = W; slotH = H;
+        slotSig = 0;   // 强制重建内容
     }
-    if (sig == l.vectorDispSig) return (uint32_t)rt;
-    VectorCurveData data;
-    if (!layerVectorData(l, data)) {
+    if (contentSig == slotSig) return (uint32_t)rt;
+    if (data.anchors.empty()) {
         // 无有效曲线: 清空内容并保持缓存有效(避免每帧重建)
         if (B->beginPaintTarget(rt)) { B->clearCurrentTarget(0, 0, 0, 0); B->endPaintTarget(); }
-        l.vectorDispSig = sig;
+        slotSig = contentSig;
         return (uint32_t)rt;
     }
     if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt, ss)) return 0;
-    l.vectorDispSig = sig;
+    slotSig = contentSig;
     return (uint32_t)rt;
+}
+
+// (#2846) 显示矢量RT(独立于保存口径vectorTexHandle, 互不干扰): ss>1时按
+// 画布×ss超采样重渲(缩放到位ss变化/矢量内容修改即重建) → 放大与编辑均清晰。
+uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH, float ss) {
+    if (!l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
+    uint64_t sig = layerVectorSignature(l);
+    if (sig == 0) return 0;
+    sig = hashF(sig, ss);   // ss混入签名: 缩放到位→重建
+    VectorCurveData data;
+    layerVectorData(l, data);   // 空曲线集 → 槽位函数负责清空内容
+    return ensureVectorDisplayRTSlot(l.vectorDispTexHandle, l.vectorDispTexW,
+                                     l.vectorDispTexH, l.vectorDispSig, sig,
+                                     canvasW, canvasH, data, ss);
 }
 
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {

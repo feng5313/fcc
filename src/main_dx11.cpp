@@ -6506,8 +6506,11 @@ static int mainImpl(int argc, char** argv) {
                  (g_viewer.textureId != 0 ||
                   (g_viewer.isVideo && media::widEmbed())));
             // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
+            // (#2847) 退出编辑交接期同样直通: 上屏内容=编辑器场景FB(drawExitHandoverFB),
+            // 不依赖看图纹理/布料就绪 — 否则交接覆盖被门禁跳过=透明帧上屏露桌面
             const bool contentReady =
-                mediaReady && (editor::isEditorActive() || isFullClothDisplayReady());
+                mediaReady && (editor::isEditorActive() || editor::exitHandoverActive() ||
+                               isFullClothDisplayReady());
 
             double t3DStart = platformGetTime();
             // #9656 渲染门控: 未到期帧跳过全部 GPU pass(pmode2), 主循环只跑逻辑
@@ -6625,6 +6628,10 @@ static int mainImpl(int argc, char** argv) {
             // uplwDragFreeze 帧三分支全跳过(sceneTex 保持旧有效帧),
             // 不写 → 保持上帧值。
             static bool s_gateContentValid = false;
+            // (#2847风主令) 本帧是否真正绘制了可见内容(图片/编辑场景/退出交接):
+            // 未绘制帧的后备缓冲=全透明, Present即"露出桌面"闪烁(实测看图缩放
+            // 与退出编辑回看图偶发)。此类帧不上屏=保持上一已上屏画面。
+            bool frameContentDrawn = true;
             bool pfxReplayThisFrame = false;   // (#2795) 本帧前缀缓存回放
             // (#2795) 静态前缀缓存 — 相机静止时 dx11Clear+图像渲染(img3d) 与
             // 天空链(dx11sky::frame: march+场景光照+天空合成)的输出仅随慢变
@@ -6774,8 +6781,10 @@ static int mainImpl(int argc, char** argv) {
                     else
 #endif
                         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                    renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
-                    s_gateContentValid = true;
+                    frameContentDrawn =
+                        renderImage3D_Dynamic(0, 0, g_dx11.width, g_dx11.height);
+                    // (#2847) 有效性=真绘制了内容(旧版恒true: 早退空帧也上屏=露桌面)
+                    s_gateContentValid = frameContentDrawn;
                     // (#2795修色乱根源) 重渲染帧写主 RT (清屏+图片 quad) 后
                     // 必须声明 dirty: 帧首 dirtyAll 已免除 (增量协议), 快照
                     // SYNCED 时 ps_light 的 scenesnap::srv() 零拷贝 → 读到上
@@ -6791,7 +6800,9 @@ static int mainImpl(int argc, char** argv) {
                         scenesnap::dirtyAll();
                     }
                     // 动态内容帧不捕获, 并持续失效 (防动态源停止后回放旧帧)
-                    s_pfxCapturePending = !pfxDynamicContent;
+                    // (#2847) 空帧(未绘制图片)不得入前缀缓存 — 否则空白被反复
+                    // 回放=连续露桌面
+                    s_pfxCapturePending = !pfxDynamicContent && frameContentDrawn;
                     s_pfxValid &= !pfxDynamicContent;
                 }
             } else if (g_viewer.imageHidden && !uplwDragFreeze) {
@@ -6800,22 +6811,26 @@ static int mainImpl(int argc, char** argv) {
                 // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
                 dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
                 s_gateContentValid = true;   // 隐藏=语义正确, 透明帧应上屏
+                frameContentDrawn = true;    // (#2847) 语义透明帧可Present
             } else if (!uplwDragFreeze) {
                 // 未就绪: 铺上一帧 (hold); 尚无 hold 时用透明底 (与 contentReady 路径一致)。
                 // 桌面壁纸模式例外: 用不透明黑底 (壁纸必须满屏)。
                 if (dx11HoldFrameValid()) {
                     dx11HoldFrameBlit();
                     s_gateContentValid = true;   // hold=上一有效画面
+                    frameContentDrawn = true;    // (#2847) hold铺底=有效画面
                 } else {
 #ifdef _WIN32
                     if (desktopWallpaperIsActive()) {
                         dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
                         s_gateContentValid = true;   // 壁纸黑底=有效满屏
+                        frameContentDrawn = true;    // (#2847)
                     } else
 #endif
                     {
                         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
                         s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
+                        frameContentDrawn = false;   // (#2847) 无画面可上屏→跳过Present
                     }
                 }
                 static int s_holdGateLog = 0;
@@ -8961,7 +8976,7 @@ static int mainImpl(int argc, char** argv) {
             g_curStageStr = "holdCapture";
 
             if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
-                !uplwDragFreeze)  // 隐藏帧(全透明)不入hold
+                !uplwDragFreeze && frameContentDrawn)  // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
             {
                 gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
                 GPU_DBG_SCOPE(kGpuDbgHoldCap);   // (#2727诊断) hold抓帧子段
@@ -9054,7 +9069,10 @@ static int mainImpl(int argc, char** argv) {
             // (#2665) wid合成期视频由vid窗自呈, 宿主渲染帧(UI刷新)必须即时flip,
             // 不受视频pacing门控(否则菜单/面板上屏等"新媒体帧"而滞后)
             const bool presSkip = !dx11WidCompositionActive() && videoPacingGateActive() && !newMediaFrame;
-            if (doRender && !presSkip) dx11Present(syncInterval);
+            // (#2847风主令) 未绘制可见内容的帧不上屏 — 后备缓冲=全透明, Present
+            // 即"露出桌面"(看图缩放/退出编辑回看图偶发闪烁); 跳过=屏幕保持上一
+            // 已上屏画面(该帧无新内容, 语义正确, 同#2361跳帧不Present原则)
+            if (doRender && !presSkip && frameContentDrawn) dx11Present(syncInterval);
             // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
             // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
             // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位

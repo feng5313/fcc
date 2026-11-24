@@ -2946,13 +2946,17 @@ static void releaseExitHandover() {
 
 uint64_t exitHandoverFcpGen() { return s_exitHandoverTex ? s_exitHandoverGen : 0; }
 
-void drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh) {
-    if (!s_exitHandoverTex || !render::g_backend) return;
+// (#2847) 退出编辑交接FB仍在持有(看图侧尚未用编辑后数据完成重渲): 主循环据此
+// 放行画面门禁 — 交接期上屏内容=编辑器场景FB, 不依赖看图纹理/布料就绪
+bool exitHandoverActive() { return s_exitHandoverTex != 0; }
+
+bool drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh) {
+    if (!s_exitHandoverTex || !render::g_backend) return false;
     // backbuffer尺寸变化 / 图片隐藏模式 / 网格失效 / 超时 → 放弃交接
     if (fboW != s_exitHandoverW || fboH != s_exitHandoverH || g_viewer.imageHidden ||
         g_editorMesh == render::INVALID_MESH || ++s_exitHandoverFrames > 6) {
         releaseExitHandover();
-        return;
+        return false;
     }
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, (float)fboW, (float)fboH, 1.0f, 0.0f, 0.0f, 0.0f,
@@ -2965,6 +2969,7 @@ void drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh) 
                                   mvp, 1.0f, 0, 0, 0);
     render::g_backend->setNearestFilter(false);
     if (viewFresh) releaseExitHandover();
+    return true;   // (#2847) 本帧由交接画面覆盖 = 有可见内容
 }
 
 void exitEditor() {
@@ -4889,20 +4894,23 @@ static void editorScissorClear(render::MeshHandle mesh, int fboW, int fboH) {
     render::g_backend->setBlendMode(0);
 }
 
-// 显示用图层quad的屏幕MVP: viewer缩放/旋转/平移 + 图层自身offset/rotation/scale
-// (渲染几何=画布左上锚定; 图层循环与(#2744)蒙版棋盘层绘制共用同一份数学)
-static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
-                                    int canvasW, int canvasH, int fboW, int fboH,
-                                    float edScale, float viewRot,
-                                    float viewOffX, float viewOffY) {
-    float canvasAnchorX = (l->offsetX + l->w * 0.5f - canvasW * 0.5f) * edScale;
-    float canvasAnchorY = (l->offsetY + l->h * 0.5f - canvasH * 0.5f) * edScale;
+// (#2847风主令) 画布空间图层→屏幕显示MVP唯一实现(图片编辑/看图共用同一数学):
+// viewer缩放/旋转/平移 + 图层自身offset/rotation/scale (渲染几何=画布左上锚定)
+// edScale = 显示像素/画布像素(viewer口径下 = v.scale*baseW/canvasW)
+void buildCanvasLayerShowMVP(render::Mat4& mvp, float lW, float lH,
+                             float lOffX, float lOffY, float layerRot,
+                             float layerSX, float layerSY,
+                             int canvasW, int canvasH, int fboW, int fboH,
+                             float edScale, float viewRot,
+                             float viewOffX, float viewOffY) {
+    float canvasAnchorX = (lOffX + lW * 0.5f - canvasW * 0.5f) * edScale;
+    float canvasAnchorY = (lOffY + lH * 0.5f - canvasH * 0.5f) * edScale;
     float screenOffX = viewOffX + canvasAnchorX;
     float screenOffY = viewOffY + canvasAnchorY;
-    bool hasLayerRot = std::abs(l->rotation) > 0.01f;
-    bool hasLayerScale = std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f;
+    bool hasLayerRot = std::abs(layerRot) > 0.01f;
+    bool hasLayerScale = std::abs(layerSX - 1.f) > 0.01f || std::abs(layerSY - 1.f) > 0.01f;
     if (!hasLayerRot && !hasLayerScale) {
-        buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, edScale, viewRot,
+        buildImageMVP_FBO(mvp, lW, lH, edScale, viewRot,
                           screenOffX, screenOffY, (float)fboW, (float)fboH, 0.0f);
         return;
     }
@@ -4916,8 +4924,8 @@ static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
     ortho[13] = 1.0f;
     ortho[15] = 1.0f;
     // viewer平移 (屏幕中心 + viewer偏移 + 图层偏移)
-    float dispW = (float)l->w * edScale;
-    float dispH = (float)l->h * edScale;
+    float dispW = lW * edScale;
+    float dispH = lH * edScale;
     render::Mat4 Tview;
     render::mat4Identity(Tview);
     Tview[12] = fboW * 0.5f + screenOffX;
@@ -4939,11 +4947,11 @@ static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
     // 图层缩放 (相对于画布中心)
     render::Mat4 Slayer;
     for (int j = 0; j < 16; ++j) Slayer[j] = 0.0f;
-    Slayer[0] = std::max(l->scaleX, 0.001f);
-    Slayer[5] = std::max(l->scaleY, 0.001f);
+    Slayer[0] = std::max(layerSX, 0.001f);
+    Slayer[5] = std::max(layerSY, 0.001f);
     Slayer[10] = 1.0f; Slayer[15] = 1.0f;
     // 图层旋转
-    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrad = layerRot * 3.14159265358979f / 180.0f;
     float lrc = cosf(lrad), lrs = sinf(lrad);
     render::Mat4 Rlayer;
     for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
@@ -4960,6 +4968,18 @@ static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
     render::Mat4 tmp4;
     render::mat4Mul(tmp4, Tview, tmp3);
     render::mat4Mul(mvp, ortho, tmp4);
+}
+
+// 显示用图层quad的屏幕MVP: viewer缩放/旋转/平移 + 图层自身offset/rotation/scale
+// (渲染几何=画布左上锚定; 图层循环与(#2744)蒙版棋盘层绘制共用同一份数学)
+static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
+                                    int canvasW, int canvasH, int fboW, int fboH,
+                                    float edScale, float viewRot,
+                                    float viewOffX, float viewOffY) {
+    buildCanvasLayerShowMVP(mvp, (float)l->w, (float)l->h, l->offsetX, l->offsetY,
+                            l->rotation, l->scaleX, l->scaleY,
+                            canvasW, canvasH, fboW, fboH, edScale, viewRot,
+                            viewOffX, viewOffY);
 }
 
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {

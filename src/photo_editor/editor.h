@@ -651,9 +651,13 @@ bool isEditorActive();
 /// 交接要求不早于此登记代数的 .fcc 图层缓存(退出后重新解码才算新数据);
 /// 0 = 无交接 / 非.fcc来源(不做代数校验) — renderer 就绪判定用
 uint64_t exitHandoverFcpGen();
+// (#2847) 退出编辑交接FB是否仍持有(看图侧未完成编辑后数据重渲) — 主循环
+// 画面门禁据此放行, 交接期上屏=编辑器场景FB
+bool exitHandoverActive();
 /// 在看图渲染之后调用: 有交接则把编辑FB按backbuffer尺寸1:1 alpha覆盖上屏;
 /// viewFresh=true(看图已用编辑后数据重渲完成)或超时后释放交接纹理
-void drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh);
+// (#2847) 返回true=本帧绘制了交接画面(viewFresh且看图侧已真绘制内容时释放)
+bool drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh);
 bool editorConsumesInput();
 void updateEditor();
 bool editorFrameBuilt();
@@ -790,6 +794,21 @@ uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
 // (#2846) 确保图层显示矢量RT为最新: 画布×ss超采样(独立缓存, 与保存口径
 // ensureLayerVectorTexture互不干扰); 缩放到位(ss变化)/内容修改即重建
 uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH, float ss);
+// (#2847风主令) 矢量显示RT唯一实现(编辑/看图共用): 调用方持槽位(tex/w/h/sig)
+// 与内容签名(ss须已混入签名), 命中即复用零重建, 失效即按画布×ss重渲;
+// 槽位拥有纹理所有权。返回0=不可用
+uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
+                                   uint64_t& slotSig, uint64_t contentSig,
+                                   int canvasW, int canvasH,
+                                   const VectorCurveData& data, float ss);
+// (#2847风主令) 画布空间图层→屏幕显示MVP唯一实现(图片编辑/看图共用同一数学):
+// showScale=显示像素/画布像素, 图层offset为画布像素坐标(左上锚定)
+void buildCanvasLayerShowMVP(render::Mat4& mvp, float lW, float lH,
+                             float lOffX, float lOffY, float layerRot,
+                             float layerSX, float layerSY,
+                             int canvasW, int canvasH, int fboW, int fboH,
+                             float showScale, float viewRot,
+                             float viewOffX, float viewOffY);
 // (#2847) 矢量清晰渲染公共口径(图片编辑/看图共用): targetRatio=**目标**显示
 // 像素/画布像素(画布尺寸+v.targetScale口径) → 超采样系数; zoomActive(缩放动画
 // 中)/目标未静定时保持上次值, 到位后更新一次; slot=0看图/1编辑(独立latch)

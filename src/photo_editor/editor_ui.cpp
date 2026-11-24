@@ -1944,6 +1944,89 @@ PanelState getRightPanelState(){PanelState p;p.valid=s_rightPanel.valid;p.pos_x=
 static void checkPanelSwap(){}
 
 // 获取图片屏幕矩形 (统一管理器同源)
+// ============================================================================
+// (#2847风主令·纯GPU软件) 矢量线框层取色 = 异步采样GPU矢量显示RT。
+// 协议(与笔画/备份回读同一): beginAsyncReadback 仅记录GPU命令立即返回 →
+// 每帧 pollAsyncReadback 非阻塞轮询(完成才Map拷贝) → endAsyncReadback 释放。
+// 零同步回读、零CPU光栅化(矢量光栅唯一实现=renderVectorCurvesToRT)。
+// ============================================================================
+struct VecPickSlot {
+    Layer* layer = nullptr;
+    int ix = -1, iy = -1;              // 上次请求中心(画布像素)
+    uint64_t dispSig = 0;              // 显示RT内容签名(变化即重采样)
+    int ox = 0, oy = 0, bw = 0, bh = 0;   // RT texel采样区
+    float stepX = 1.f, stepY = 1.f;       // texel/画布像素(=RT尺寸/图层尺寸)
+    render::Backend::AsyncReadback* rb = nullptr;
+    std::vector<uint8_t> buf;             // RGBA8 bw*bh
+    bool valid = false;
+};
+static VecPickSlot s_vecPick[4];
+
+// 完成帧消费(非阻塞): poll成功→拷入缓存→end释放映射
+static void vecPickPollDone() {
+    auto* B = render::g_backend;
+    if (!B) return;
+    for (auto& s : s_vecPick) {
+        if (!s.rb) continue;
+        const uint8_t* ptr = nullptr; int pitch = 0;
+        if (!B->pollAsyncReadback(s.rb, ptr, pitch)) continue;   // 在飞: 零阻塞跳过
+        if (ptr && s.bw > 0 && s.bh > 0) {
+            s.buf.resize((size_t)s.bw * s.bh * 4);
+            for (int y = 0; y < s.bh; y++)
+                memcpy(s.buf.data() + (size_t)y * s.bw * 4,
+                       ptr + (size_t)y * pitch, (size_t)s.bw * 4);
+            s.valid = true;
+        } else {
+            s.valid = false;
+        }
+        B->endAsyncReadback(s.rb);
+        s.rb = nullptr;
+    }
+}
+
+// 可见矢量层各请求一次5×5画布邻域异步采样; 位置与RT内容未变则沿用缓存(零GPU流量)
+static void vecPickRequest(EditorContext& ctx, int ix, int iy) {
+    auto* B = render::g_backend;
+    if (!B) return;
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible || !l->isCurveLayer || !l->isVectorLayer) continue;
+        if (!l->vectorDispTexHandle || l->vectorDispTexW <= 0 || l->vectorDispTexH <= 0) continue;
+        VecPickSlot* s = nullptr;
+        for (auto& e : s_vecPick) if (e.layer == l.get()) { s = &e; break; }
+        if (!s) for (auto& e : s_vecPick) if (!e.rb) { s = &e; break; }   // 空闲槽复用
+        if (!s) continue;                                                  // 全在飞: 本帧跳过
+        // 显示映射(与矢量层quad显示同数学): RT texel u ↔ 画布x = offX + u*l->w/RTW
+        const float stepX = (float)l->vectorDispTexW / (float)(l->w > 0 ? l->w : ctx.canvasW);
+        const float stepY = (float)l->vectorDispTexH / (float)(l->h > 0 ? l->h : ctx.canvasH);
+        if (s->layer == l.get() && s->ix == ix && s->iy == iy &&
+            s->dispSig == l->vectorDispSig && s->valid) continue;   // 无变化=不重复采样
+        if (s->rb) { B->endAsyncReadback(s->rb); s->rb = nullptr; }
+        int ox = std::max(0, (int)std::floor(((float)ix - 2.f - l->offsetX) * stepX));
+        int oy = std::max(0, (int)std::floor(((float)iy - 2.f - l->offsetY) * stepY));
+        int bw = std::min((int)std::ceil(5.f * stepX) + 1, l->vectorDispTexW - ox);
+        int bh = std::min((int)std::ceil(5.f * stepY) + 1, l->vectorDispTexH - oy);
+        if (bw <= 0 || bh <= 0) { s->valid = false; continue; }
+        s->layer = l.get(); s->ix = ix; s->iy = iy; s->dispSig = l->vectorDispSig;
+        s->ox = ox; s->oy = oy; s->bw = bw; s->bh = bh;
+        s->stepX = stepX; s->stepY = stepY;
+        s->valid = false;
+        s->rb = B->beginAsyncReadback((render::TexHandle)l->vectorDispTexHandle, ox, oy, bw, bh);
+    }
+}
+
+// 取色: 读槽位缓存最近texel(无同步回读; 数据最多滞后1帧)
+static bool vecPickSample(const Layer& l, int px, int py, uint8_t out[4]) {
+    for (const auto& s : s_vecPick) {
+        if (s.layer != &l || !s.valid || s.buf.empty()) continue;
+        const int sx = (int)std::lround(((float)px - l.offsetX) * s.stepX - (float)s.ox);
+        const int sy = (int)std::lround(((float)py - l.offsetY) * s.stepY - (float)s.oy);
+        if (sx < 0 || sx >= s.bw || sy < 0 || sy >= s.bh) return false;
+        memcpy(out, s.buf.data() + ((size_t)sy * s.bw + sx) * 4, 4);
+        return true;
+    }
+    return false;
+}
+
 static void getImageRect(float&imgL,float&imgT,float&imgR,float&imgB){
     psnap::imageRect(imgL,imgT,imgR,imgB);
 }
@@ -7362,6 +7445,10 @@ static void handleCanvasInteraction(){
         }
         break;
     case Tool::Eyedropper:{
+        // (#2847风主令) 矢量层取色走GPU: 完成帧非阻塞消费异步采样结果, 并按当前
+        // 鼠标位置发起新请求(滞后1帧, 点击时缓存已就绪)
+        vecPickPollDone();
+        if(onImage&&inCanvas) vecPickRequest(ctx, ix, iy);
         // 局部像素采样: 从各图层直接计算单个像素的合成颜色, 避免全量compositeLayers
         // 对鼠标周围5x5区域逐像素采样, 仅需 25 * numLayers 次像素查找
         bool rClickEd=ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&onImage;
@@ -7382,12 +7469,9 @@ static void handleCanvasInteraction(){
                 bool vecSrc=false;
                 const uint8_t*src=lyr->rowPtr(ly)+lx*4;
                 if(lyr->isCurveLayer){
-                    // (#2846) 显示路径改用超采样RT后vectorTexHandle不再被显示确保;
-                    // 取色按保存口径按需确保画布尺寸矢量RT(签名缓存,重复调用廉价)
-                    ensureLayerVectorTexture(*lyr, ctx.canvasW, ctx.canvasH);
-                    if(!lyr->vectorTexHandle||!render::g_backend)continue;
-                    render::g_backend->readbackTexture((render::TexHandle)lyr->vectorTexHandle,
-                                                       vecPx, lx, ly, 1, 1);
+                    // (#2847风主令·纯GPU) 矢量层取色=读异步GPU采样缓存(零同步回读、
+                    // 零CPU光栅重复实现); 采样未就绪的帧跳过该层(下一帧起生效)
+                    if(!vecPickSample(*lyr, px, py, vecPx))continue;
                     src=vecPx; vecSrc=true;   // 矢量内容已是最终像素(不受eraseMask调制)
                 }
                 float sa=(src[3]/255.f)*lyr->opacity;

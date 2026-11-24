@@ -21,7 +21,8 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
                        float fboW, float fboH, float shadowPx);
 
 /// 使用 3D 网格着色器渲染当前图像（在 ImGui::Render 之前调用）
-void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH);
+// (#2847) 返回true=本帧确有可见内容(图片/编辑场景/退出交接)绘制, 可Present
+bool renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH);
 
 /// 每帧更新: 时间、缩放/旋转动画、FPS（不含 ImGui）
 void updateViewerFrameLogic();
