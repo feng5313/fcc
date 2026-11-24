@@ -237,7 +237,9 @@ void skySection() {
     sliderF(_("云覆盖率"), &p.cloudCoverage, 0.0f, 1.0f);
     sliderF(_("云密度"), &p.cloudDensity, 0.0f, 1.0f, "%.3f");
     sliderF(_("云底高度 (米)"), &p.cloudAltitude, 0.0f, 4000.0f, "%.0f");
-    sliderF(_("云层厚度 (米)"), &p.cloudThickness, 100.0f, 2500.0f, "%.0f");
+    // #2845: 厚度范围放宽 (旧上限 2500m 拉满仍显窄) — march 步数恒定,
+    // 增厚只放大步距并由 mip 预滤波自适应 → 性能不变
+    sliderF(_("云层厚度 (米)"), &p.cloudThickness, 100.0f, 8000.0f, "%.0f");
     sliderF(_("云细节侵蚀"), &p.cloudDetail, 0.0f, 2.0f);
     sliderF(_("云演化"), &p.cloudEvolve, 0.0f, 1.0f, "%.2f");
     sliderF(_("云风速 (米/秒)"), &p.cloudWind, 0.0f, 1000.0f, "%.0f");

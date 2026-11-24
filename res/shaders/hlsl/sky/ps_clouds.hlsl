@@ -129,20 +129,36 @@ void weatherAt(float2 xz, out float4 grad, out float wb) {
                            skFbm2(wq * 0.55 + 41.9, 2, 2.5, 0.55)) - 0.44;
     float2 morph = lerp(morphA, morphB, mfade);
     float2 wdq = (wq + morph * 0.8) * 1.20;
-    // 云型场: cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS / 1=CUMULUS
-    // 高塔 — #2100 参考weather.bmp R通道实测 [0.59,0.91]μ0.748 (窄幅, 无
-    // stratus) → 本场从ALU fbm重映射到同窄幅: 消除stratus梯度水平条纹
-    // #2100 参考weather纹理特征尺度 2-6km → 场单元 5km (视野内多团块/晴隙并存)
+    // 云型场 (#2845 形态族别): cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS /
+    // 1=CUMULUS 高塔。真实云族按**云底高度**分族 (低族可对流发育, 中族成层团块,
+    // 高族卷状薄 sheet), 层的**垂直发育幅度**(厚度)只在族内放大剖面 — 旧式云型
+    // 只由天气图空间场决定且与厚度无关: 同一层内 stratus 剖面(0.11·thk)与
+    // cumulus 剖面(1.0·thk)并存, 厚度拉满时数百 m 薄片与数 km 高塔同屏 =
+    // "不同形态云层混乱" (风主#2845)。
+    // dev = 厚度发育量 × 高度族别衰减: thk≤400m→0 (纯成层), thk≥3000m→1;
+    //       云底 >2200m 起逐入中/高云族, 最多只剩 25% 发育量 (不产生平流层塔)。
+    // wN = 天气场归一 (skFbm2 面积实测 μ0.425 σ0.119 → 归一到 0..1, μ=0.5),
+    //      只在族别区间内做空间扰动 → 同一层形态族别一致、团块仍有疏密差异。
     float wType = skFbm2(wdq + 3.3, 2, 2.5, 0.55);
-    float cloudType = saturate(0.59 + (wType - 0.25) * 1.2);
+    float wN = saturate((wType - 0.20) * 2.2);
+    float dev = saturate((cloudThick - 400.0) / 2600.0)
+              * (1.0 - 0.75 * smoothstep(2200.0, 4000.0, cloudBase));
+    float cloudType = lerp(0.18 + 0.30 * wN, 0.62 + 0.38 * wN, dev);
     float wS = 1.0 - saturate(cloudType * 2.0);
     float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
     float wC = saturate(cloudType - 0.5) * 2.0;
     grad = float4(0.02, 0.05, 0.09, 0.11) * wS
          + float4(0.02, 0.20, 0.48, 0.625) * wSC
          + float4(0.01, 0.0625, 0.78, 1.0) * wC;
-    // 覆盖场 (#2100 参考直译 + 覆盖率语义; wb 语义原样, coverage CB 注入)
-    wb = saturate((skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.30) * 4.0);
+    // 覆盖场 — #2845 饼干化根修: 参考 weather.bmp B 通道实测 μ0.577 σ0.174
+    // ∈[0.07,1] **平滑连续** (特征 ~2km), wc=coverage·wb 随位置缓变 → coverage
+    // remap 门限 (1-wc) 在空间中起伏 → 云团顶/底轮廓 = 噪声等值面。旧式
+    // saturate((v-0.30)*4) 把同一 fbm 二值化: 成片 wb=0 (全空) / wb=1
+    // (wc=coverage 均质) → 天气单元内 base·g 全域越过门限 = 满幅均质雾块,
+    // 竖向轮廓只剩等高度 g 斜坡 → 平顶平底圆盘 (风主#2845 红圈)。
+    // 改为 σ对齐线性映射 (参考同分布); 滑条抬升保留原语义 cov²→wb=1
+    // (cov=0 空 / cov=1 门限 0 = 阴天满覆盖)。
+    wb = saturate(0.577 + (skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.425) * 1.462);
     wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
 }
 
@@ -254,9 +270,15 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     // 上升流世界速度不变 (旧式在 3.33km 域折算 ≈1.15 m/s)，换算到新域
     qd.y -= time * 1.15 / 1000.0;
     // #2589 r2: detail域采样坐标固定 — 形态演化由 morph 域统一承担
-    // lod 补偿 = +log2(基础纹素/detail纹素) = +log2(6.25) → 采样核世界尺度
-    // 与基础域一致
-    float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, lod + 2.644);
+    // #2845 mip 余量按各域纹素分别取: 基础域保持 ×2.6 (#2842 齿纹修复不变),
+    // detail 域只需核≈步距 (纹素 = kNoiseTexelM/6.25 = 15.6m) →
+    // lod_d = log2(d·1.0/15.6) = lod - log2(2.6) + log2(6.25) = lod + 1.267。
+    // 旧式 lod+2.644 把 detail 核也拉到基础纹素×2.6 (≈98m): 侵蚀场被预滤波到
+    // 均值附近 (实测 std 0.087→0.061, min 0.45→0.56) → 消蚀失去空间调制 =
+    // 表面平滑无花椰菜突起、顶缘读作直线。掠射长视路 (dt 数百 m) 两式几乎
+    // 同级 → #2842 层叠纹抗走样不受影响。
+    float dlod = max(lod + 1.267, 0.0);
+    float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, dlod);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
     det = lerp(det, 1.0 - det, saturate(hfE * 4.0));
     // #2100 detFade 0.4地板+40km衰减: 旧 1-len/25000 使可见地平带(10-30km)
