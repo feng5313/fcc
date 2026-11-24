@@ -994,6 +994,7 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         vd.anchors.push_back(std::move(cps));
         vd.isRect.push_back(ci < pr.size() ? pr[ci] : 0);
         vd.isOpen.push_back(ci < po.size() ? po[ci] : 0);
+        vd.isInverted.push_back(ci < pi.size() ? pi[ci] : 0);   // (#2852) 反相线框
         editor::Layer::VectorStyle st;
         if (ci < vs.size()) {
             const auto& f = vs[ci];

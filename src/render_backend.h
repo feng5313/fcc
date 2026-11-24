@@ -447,6 +447,13 @@ public:
   virtual void eraseTexPass(TexHandle dstRT, TexHandle srcTex) {
     (void)dstRT; (void)srcTex;
   }
+  // (#2852) 矢量反相挖孔: dst(premul RGBA)整体×(1-cov.r) — covTex=
+  // polygonCoveragePass产物(R=解析AA覆盖, A恒1); 与eraseTexPass(src.a=
+  // 边线承载RT的dab覆盖alpha)通道语义不同。premul整体缩放(含RGB)=挖孔区域
+  // 完全透明, 与位图模式maskCombinePass(…,2)差集挖孔同语义。
+  virtual void eraseCovTexPass(TexHandle dstRT, TexHandle covTex) {
+    (void)dstRT; (void)covTex;
+  }
   // ③ 蒙版并集pass: dst = max(dst, invert ? 1-src : src) — D3D11_BLEND_OP_MAX
   // 硬件混合实现, 幂等可重复调用累积并集(多选区合并, 无读写竞争)。
   // dst=单通道蒙版RT(或RGBA时仅写A通道, 选区.a约定); srcMask采样同①自动判定。

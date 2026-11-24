@@ -41,8 +41,10 @@ uint64_t layerVectorSignature(const Layer& l) {
         h = hashBits(h, (uint32_t)pts.size());
         bool open  = (ci < l.curveOpen.size()) && (l.curveOpen[ci] != 0);
         bool rect  = (ci < l.curveIsRect.size()) && l.curveIsRect[ci];
+        bool inv   = (ci < l.curveInverted.size()) && (l.curveInverted[ci] != 0);
         h = hashBits(h, open ? 1u : 0u);
         h = hashBits(h, rect ? 2u : 0u);
+        h = hashBits(h, inv ? 8u : 0u);   // (#2852) 反相标志参与签名(变化→RT重渲)
         for (const auto& p : pts) { h = hashF(h, p.x); h = hashF(h, p.y); }
         if (ci < l.curveStyles.size()) {
             const auto& s = l.curveStyles[ci];
@@ -62,16 +64,19 @@ uint64_t layerVectorSignature(const Layer& l) {
 }
 
 bool layerVectorData(const Layer& l, VectorCurveData& out) {
-    out.anchors.clear(); out.isRect.clear(); out.isOpen.clear(); out.styles.clear();
+    out.anchors.clear(); out.isRect.clear(); out.isOpen.clear();
+    out.isInverted.clear(); out.styles.clear();
     for (size_t ci = 0; ci < l.curveAnchors.size(); ci++) {
         bool open  = (ci < l.curveOpen.size()) && (l.curveOpen[ci] != 0);
         bool rect  = (ci < l.curveIsRect.size()) && l.curveIsRect[ci];
+        bool inv   = (ci < l.curveInverted.size()) && (l.curveInverted[ci] != 0);
         // 有效性(#2820口径): 闭合需≥3锚点, 非闭合≥2
         size_t need = open ? 2 : 3;
         if (l.curveAnchors[ci].size() < need) continue;
         out.anchors.push_back(l.curveAnchors[ci]);
         out.isRect.push_back(rect ? 1 : 0);
         out.isOpen.push_back(open ? 1 : 0);
+        out.isInverted.push_back(inv ? 1 : 0);   // (#2852) 反相线框数据
         out.styles.push_back(ci < l.curveStyles.size() ? l.curveStyles[ci]
                                                        : Layer::VectorStyle{});
     }
@@ -266,16 +271,22 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         return p;
     };
 
-    for (size_t ci = 0; ci < data.anchors.size(); ci++) {
+    // (#2852) 单条曲线渲染(填充/挖孔+边线), 两遍调用: 正相曲线按图层序(遮盖
+    // 次序)先渲染; 反相曲线后统一挖孔 — 挖孔作用不依赖绘制先后(对齐非矢量图
+    // 模式的mask差集语义): 反相闭合线框内部不渲染渐变填充, 其边线照常渲染并
+    // 覆盖外部线框的渐变填充区域。
+    auto processCurve = [&](size_t ci) {
         static const Layer::VectorStyle kNoStyle{};
         const Layer::VectorStyle& st = (ci < data.styles.size()) ? data.styles[ci] : kNoStyle;
         bool rect = ci < data.isRect.size() && data.isRect[ci];
         bool open = ci < data.isOpen.size() && data.isOpen[ci];
+        bool inv = ci < data.isInverted.size() && data.isInverted[ci];
         sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, ss,
                       originX, originY, px);
-        if (px.empty()) continue;
+        if (px.empty()) return;
 
-        auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp) {
+        auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp,
+                           bool eraseMode) {
             if (e.empty()) return;
             if (!B->beginPaintTarget(cov)) return;
             B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
@@ -293,16 +304,22 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) return;
             if (!B->polygonCoveragePass(cov, W, H, e.data(),
                                         (int)(e.size() / 4), bbox)) return;
+            if (eraseMode) { B->eraseCovTexPass(dstRT, cov); return; }   // (#2852) 挖孔: dst×(1-cov.r)
             if (!B->vectorShadePass(dstRT, cov, W, H, sp, bbox)) return;
         };
 
         // 1) 填充(闭合曲线且启用渐变填充)
         // (#14080) 渐变双色透明度都为0=清除渐变(跳过渲染, 无需任何提示)
         bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
-        if (!open && gradOn) {
+        // (#2852) 反相闭合线框=挖孔(与gradOn无关): 内部不渲染渐变填充,
+        // 直接挖除已渲染内容(与非矢量图模式maskCombinePass差集一致)
+        if (!open && inv) {
+            polyEdges(px, edges);
+            runPass(edges, render::Backend::VectorShadeParams{}, true);
+        } else if (!open && gradOn) {
             polyEdges(px, edges);
             render::Backend::VectorShadeParams sp = shade(st, 1.f);
-            runPass(edges, sp);
+            runPass(edges, sp, false);
         }
         // 2) 边线(#2830): 完全由画笔参数决定; 大小/硬度/透明度任意<=0.01跳过渲染
         // (#14078-7) 非闭合曲线渐变填充=渐变dab边线(渐变与画笔边线相互可覆盖:
@@ -374,13 +391,20 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                 // 承载RT整体over合成进矢量RT(straight-alpha 1:1)
                 // (#14072-7) 半透明边线与渐变填充重叠部分只渲染边线:
                 // 先挖除填充在边线覆盖区的alpha(dst.a*=(1-edge.a)), 再合成边线
-                if (edgeOk && !open && gradOn)
+                // (#2852) 反相闭合线框同样先挖后画: 边线覆盖外部线框的渐变填充
+                if (edgeOk && !open && (gradOn || inv))
                     B->eraseTexPass(dstRT, edgeRT);
                 if (edgeOk)
                     B->compositeTexPass(dstRT, edgeRT, render::INVALID_TEX, 0, 0, 0xF);
             }
         }
-    }
+    };   // processCurve
+    // (#2852) 两遍: 正相曲线先按图层序渲染(遮盖次序, 与旧版完全一致), 反相
+    // 曲线后挖孔 — 挖孔作用于全部已渲染填充, 效果与绘制先后无关(位图模式口径)
+    for (size_t ci = 0; ci < data.anchors.size(); ci++)
+        if (!(ci < data.isInverted.size() && data.isInverted[ci])) processCurve(ci);
+    for (size_t ci = 0; ci < data.anchors.size(); ci++)
+        if (ci < data.isInverted.size() && data.isInverted[ci]) processCurve(ci);
     // (#2847风主令) 成功语义=目标已按该区域清空并绘制; 区域内无曲线=合法空内容
     // (旧口径 anyDrawn=false 被调用方当作失败→保留旧区域内容按新区域quad绘制
     //  →矢量错位/闪烁, 且每帧重复重渲)

@@ -785,6 +785,7 @@ struct VectorCurveData {
     std::vector<std::vector<Layer::CurvePt>> anchors;   // 归一化锚点[0,1]²
     std::vector<char> isRect;                   // 矩形线框(直角化采样)
     std::vector<char> isOpen;                   // 非闭合曲线(只描边不填充)
+    std::vector<char> isInverted;               // (#2852) 反相线框(内部挖孔不渲染填充)
     std::vector<Layer::VectorStyle> styles;     // 每曲线样式
 };
 // (#2847风主令) 矢量显示区域(编辑/看图共用唯一口径): 画布可见子区域(画布px) +
