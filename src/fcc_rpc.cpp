@@ -1615,8 +1615,8 @@ static bool rpcRipples(const char* op, const nlohmann::json& args,
 
 // #2730 sky 域: 云轨迹交互 E2E 笔迹注入 (不动真实键鼠) + 状态取证。
 // cloud_trail_path {u,v}=图片UV笔迹点, {frames}=覆盖帧数; cloud_trail_mouse
-// {x,y}=DX px; cloud_trail_info → brush/生效幅/场开关/本帧stamp数 + 决定生成
-// 范围的实测参数 (altMid=cloudAltitude+0.62·thickness, horizonV, fovV)。
+// {x,y}=DX px; cloud_trail_info → brush/生效幅/场开关/本帧stamp数 + 交互场
+// 基准参数 (#2851 场=世界XZ平面以云底面为基准 → trailFieldPlane 说明 + horizonV/fovV)。
 static bool rpcSky(const char* op, const nlohmann::json& args,
                    nlohmann::json& out) {
     if (!strcmp(op, "cloud_trail_path")) {
@@ -1650,10 +1650,10 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
     const weather::State& st = weather::state();
     out["ok"] = true;
     out["brush"] = p.cloudMouseBrush;
-    out["brushK"] = dx11sky::cloudTrailBrushK();
+    out["rodDev"] = dx11sky::cloudTrailRodDev();   // #2851 族别竖向发育量 (生成棍高度)
     out["trailOn"] = dx11sky::cloudTrailOn() > 0.5f;
     out["stampN"] = dx11sky::cloudTrailStampCount();
-    out["altMid"] = p.cloudAltitude + p.cloudThickness * 0.62f;   // 生成范围决定量
+    out["trailFieldPlane"] = "cloud-base world XZ (m)";   // #2851 场基准面 (云底面世界XZ)
     out["cloudAltitude"] = p.cloudAltitude;
     out["cloudThickness"] = p.cloudThickness;
     out["horizonV"] = st.horizonV;

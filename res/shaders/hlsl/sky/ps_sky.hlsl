@@ -96,6 +96,8 @@ cbuffer CB : register(b0) {
 // 新材质 (<live窗, 未烘焙进快照对) 即时呈现, 旧材质照常 crossfade
 #define trailLiveOn  r22.x
 #define trailLiveWin r22.y
+#define trailLiveBase r22.z  // #2851 云底基准高度(地板后, m) — 生成柱域标度
+#define trailLiveRodH r22.w  // #2851 柱高 famTop·cloudThickness (m) — mask 跨度上限
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
@@ -1148,8 +1150,17 @@ float4 main(PS_IN i) : SV_Target {
         float blendEff = cloudBlend;
         if (trailLiveOn > 0.5 && r21.x <= r21.z &&
             all(iuv > r21.xy - 0.02) && all(iuv < r21.zw + 0.02)) {
-            float2 tluv = (pBase.xz + 40960.0) * (1.0 / 81920.0);
-            float4 tr = trailLiveT.SampleLevel(samp, tluv, 0);
+            // #2851/#14288: mask 必须与 march live 直写**同场同式** (规则见 sky_common
+            // skTrailFieldXZ = 世界XZ), 否则 blend 拉不满 = 驱散洞随 crossfade (~0.9s)
+            // 才显现 (风主#14288「有时1秒延迟」根因)。方向取被烘焙的 dBake (=直写时
+            // march 用的 rd), 换算到云底面世界 XZ (stamp 基准面), 风补偿 cloudWind2·
+            // ageShow (=直写 CB trailOff 同值)。柱剪影的内向拉伸已由 stamp 椭圆轴向烘
+            // 进场里 → 一次采样覆盖「鼠标点→柱顶」整段屏幕跨度。
+            float3 dBake = normalize(pBase - windV * ageShow);
+            float2 cT = skTrailFieldXZ(dBake * (trailLiveBase / max(dBake.y, 1e-4)));
+            float2 windOff = cloudWind2 * ageShow;
+            float4 tr = trailLiveT.SampleLevel(samp,
+                (cT + windOff + 40960.0) * (1.0 / 81920.0), 0);
             float fresh = 1.0 - smoothstep(0.6 * trailLiveWin, trailLiveWin,
                                            min(tr.b, tr.a));
             float m = saturate(max(min(tr.r, 1.0) * 2.0, tr.g)) * fresh;

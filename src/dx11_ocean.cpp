@@ -1056,8 +1056,8 @@ void frame() {
         cb.ohPad[0] = dx11HdrOut() ? 1.0f : 0.0f;
         // #2663 r21.z 云轨迹交互: 云影与天空云同步 (t13=dx11_sky 轨迹场)
         cb.ohPad[1] = dx11sky::cloudTrailOn();
-        // #2663二十二轮 r21.w: 竖窗厚度系数 (与天空云 march r12.z 同源)
-        cb.ohPad[2] = dx11sky::cloudTrailBrushK();
+        // #2851 r21.w: 族别竖向发育量 (与天空云 march 同式 skTrailDev; 诊断回读)
+        cb.ohPad[2] = dx11sky::cloudTrailRodDev();
     }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     // (#2281 I6) 低/中档禁 SSR — histOn=0 走 shader 既有 scene 回退
@@ -1093,7 +1093,7 @@ void frame() {
                                           deformSrv,   // t11 布料变形场 (#2191)
                                           nullptr,     // t12 保留 (ps_ocean_up 专用槽)
                                            dx11sky::cloudTrailSrv(),   // t13 云轨迹交互场 (#2663)
-                                           dx11sky::cloudTrailRadiusSrv(),  // t14 笔迹半径记录场 (#2730)
+                                           nullptr,     // t14 (#2851 笔迹半径记录场已删; 槽占位保索引)
                                             s_waterLutSrv,   // t15 水线LUT (#2795)
                                             s_cloudShadSrv,   // t16 云影LUT (#2795)
                                             s_radLutSrv };    // t17 天空辐射LUT (#2795)
