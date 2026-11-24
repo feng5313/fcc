@@ -810,16 +810,18 @@ uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
                                    int canvasW, int canvasH,
                                    const VectorCurveData& data,
                                    const VectorDisplayRegion& region);
-// (#2847风主令) 矢量光栅系数封顶(编辑/看图共用): min(目标ss, 实际显示比向上1/8
-// 量化), ≥1 → RT像素需求由视口有界, 缩放动画期不再分配"整幅画布×旧高ss"级大纹理
+// (#2847风主令) 矢量光栅系数封顶(编辑/看图共用): min(目标ss, 实际显示比向下1/8
+// 量化), ≥1 → 恒不高于实际显示比(不欠覆盖屏幕边缘)且RT像素需求由视口有界
 float vectorDisplayRasterScale(float ss, float showScale);
-// (#2847风主令) 矢量显示区域唯一口径: RT=画布可见区域(viewer旋转/平移/缩放逆
-// 变换包围盒+512显示px边距, 量化网格)按 rasterScale 光栅化 → 任意放大都清晰且
-// 内存由视口有界。visibleScale=实际显示比(动画期取min保证覆盖), rasterScale=
-// vectorDisplaySuperSample生效系数。返回false=画布完全移出视口
-bool vectorDisplayRegion(int canvasW, int canvasH, float rasterScale, float visibleScale,
+// (#2847风主令) 矢量显示区域唯一口径: 区域=视口四角按**实际显示比showScale**逆变换
+// (与显示quad同一数学)并裁剪到画布 → 恒完整覆盖可见区(露白底根修); rasterScale=
+// min(max(rs,show), fboW/区域宽) → 静定时RT=1:1显示texel, RT像素≤视口尺寸;
+// gestureActive(手势中)区域向外量化到画布固定网格→区域稳定→零重渲(轻度欠采样)。
+// showScale=0沿用rs旧口径; rs≤1时区域=整幅画布。返回false=画布完全移出视口
+bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
                          float viewRot, float viewOffX, float viewOffY,
-                         int fboW, int fboH, VectorDisplayRegion& out);
+                         int fboW, int fboH, VectorDisplayRegion& out,
+                         float showScale = 0.f, bool gestureActive = false);
 // 整幅画布光栅内存护栏(非画布对齐矢量层回退): ≤8x/每边≤16384/≤16.7M像素
 float clampFullCanvasScale(float want, int canvasW, int canvasH);
 // 矢量层是否与画布1:1对齐(可用子区域光栅化); false→调用方回退整幅画布区域

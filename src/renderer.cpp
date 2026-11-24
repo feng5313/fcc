@@ -1042,7 +1042,6 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     static std::vector<Slot> s_slots;
     static uint64_t s_clock = 0, s_docFp = 0;
     static int s_cW = 0, s_cH = 0;
-    static int s_vecRtDiag = 0;   // (#2847) 重建打点计数(限量)
     if (s_cW != ls.canvasW || s_cH != ls.canvasH || s_docFp != ls.fp) {
         // 画布换代/换图: 全部槽位失效(避免陈旧大图驻留显存)
         for (auto& e : s_slots)
@@ -1074,9 +1073,9 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         editor::VectorDisplayRegion reg;
         bool quadRegion = false;
         if (aligned) {
-            if (!editor::vectorDisplayRegion(ls.canvasW, ls.canvasH, rs,
-                                             std::min(rs, showScale), viewRot,
-                                             viewOffX, viewOffY, fboW, fboH, reg))
+            if (!editor::vectorDisplayRegion(ls.canvasW, ls.canvasH, rs, viewRot,
+                                             viewOffX, viewOffY, fboW, fboH, reg,
+                                             showScale, zoomAnimating))
                 continue;   // 画布完全移出视口: 无可见矢量
             quadRegion = true;
         } else {
@@ -1110,16 +1109,9 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             sl->key = key;
         }
         sl->use = ++s_clock;
-        const uint64_t prevSig = sl->sig;
         const uint32_t tex = editor::ensureVectorDisplayRTSlot(
             sl->tex, sl->W, sl->H, sl->sig, sig, ls.canvasW, ls.canvasH, vd, reg);
         if (!tex) continue;
-        if (sl->sig != prevSig && s_vecRtDiag < 60) {   // 重建打点(验证区域口径/内存有界)
-            s_vecRtDiag++;
-            dbgPrint("[vecRT#2847] rebuild %dx%d scale=%.3f origin=%.0f,%.0f canvas=%dx%d show=%.3f\n",
-                     reg.W, reg.H, (double)reg.rasterScale, (double)reg.x0, (double)reg.y0,
-                     ls.canvasW, ls.canvasH, (double)showScale);
-        }
         render::Mat4 mvp;
         if (quadRegion)
             // 子区域RT: quad覆盖该画布子区域(画布对齐层内容=画布坐标)
@@ -2326,12 +2318,16 @@ void renderFrame() {
         // 计算实际缩放百分比：显示像素 / 原始像素 × 100
         // baseW = origW * fitRatio, 显示宽度 = baseW * scale
         // 所以实际缩放 = fitRatio * scale = (baseW / currentNaturalW) * scale
-        int actualZoom = 0;
-        if (v.currentNaturalW > 0 && v.baseW > 0) {
-            actualZoom = (int)std::round((v.baseW / (float)v.currentNaturalW) * v.scale * 100.0f);
-        } else {
-            actualZoom = (int)std::round(v.scale * 100);
-        }
+        // (#2847风主令) 无限放大时 scale*100 远超 int 范围(实测scale=1.3e9 →
+        // (int)溢出显示为负数): double计算, 溢出区间用浮点格式显示
+        double zoomPct = (v.currentNaturalW > 0 && v.baseW > 0)
+            ? (double)v.baseW / (double)v.currentNaturalW * (double)v.scale * 100.0
+            : (double)v.scale * 100.0;
+        char zoomStr[32];
+        if (zoomPct > 2100000.0 || zoomPct < -2100000.0)
+            snprintf(zoomStr, sizeof(zoomStr), _("%.2g%%"), zoomPct);
+        else
+            snprintf(zoomStr, sizeof(zoomStr), "%d%%", (int)std::round(zoomPct));
 
         // 尺寸显示：只显示原始尺寸（不显示降采样/小分辨率提示）
         char dimStr[64];
@@ -2346,11 +2342,11 @@ void renderFrame() {
         // 文件名(fn)单独绘制于信息栏最左侧（EXIF左侧），
         // 中间段 info 仅保留 序号/类型/尺寸/缩放（其余布局不变）
         if (typeTag[0])
-            snprintf(info, sizeof(info), "%d / %zu  %s  %s  %d%%  ",
-                     idx + 1, v.images.size(), typeTag, dimStr, actualZoom);
+            snprintf(info, sizeof(info), "%d / %zu  %s  %s  %s  ",
+                     idx + 1, v.images.size(), typeTag, dimStr, zoomStr);
         else
-            snprintf(info, sizeof(info), "%d / %zu  %s  %d%%  ",
-                     idx + 1, v.images.size(), dimStr, actualZoom);
+            snprintf(info, sizeof(info), "%d / %zu  %s  %s  ",
+                     idx + 1, v.images.size(), dimStr, zoomStr);
         // 编辑器模式追加前，info 尾部需要给 FPS 留出 3 个空格的间隔
         // FPS 文字独立渲染（带颜色），便于点击检测
         char fpsStr[64];

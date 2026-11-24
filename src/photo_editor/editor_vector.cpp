@@ -241,13 +241,17 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     if (cov == render::INVALID_TEX) return false;
 
     // 目标清空(透明起始), 后续逐曲线over累加
-    if (!B->beginPaintTarget(dstRT)) return false;
-    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
-    B->endPaintTarget();
+    bool cleared = false;
+    if (B->beginPaintTarget(dstRT)) {
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+        cleared = true;
+    } else {
+        return false;
+    }
 
     std::vector<ImVec2> px;
     std::vector<float> edges;
-    bool anyDrawn = false;
 
     // 样式→上色参数: useGrad=true=双端色线性渐变(控制点为画布归一化坐标);
     // 两端色均带alpha(#14000风主令)。(#2830)渐变仅用于闭合曲线填充
@@ -290,7 +294,6 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             if (!B->polygonCoveragePass(cov, W, H, e.data(),
                                         (int)(e.size() / 4), bbox)) return;
             if (!B->vectorShadePass(dstRT, cov, W, H, sp, bbox)) return;
-            anyDrawn = true;
         };
 
         // 1) 填充(闭合曲线且启用渐变填充)
@@ -309,6 +312,20 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             static std::vector<float> dabX, dabY;
             float dabOpacity = st.opacity;
             computeEdgeDabs(px, st, open, ss, dabX, dabY, dabOpacity);   // (#14072-1) 统一放置
+            // (#2847风主令) 区域光栅剔除越界dab: RT只覆盖画布可见区域, 高倍缩放
+            // 时整条曲线的dab足迹可达数万枚×半径(=size×ss/2)数百px → GPU开销
+            // 随放大平方级膨胀, 矢量当帧画不完=风主实测"矢量来不及显示, 露底色
+            // 闪烁"。剔除后开销由视口尺寸有界(可见弧长×dab足迹)。
+            {
+                const float pad = std::max(st.size, 0.f) * ss * 0.75f + 2.f;
+                size_t keep = 0;
+                for (size_t i = 0; i < dabX.size(); i++)
+                    if (dabX[i] >= -pad && dabX[i] <= (float)W + pad &&
+                        dabY[i] >= -pad && dabY[i] <= (float)H + pad) {
+                        dabX[keep] = dabX[i]; dabY[keep] = dabY[i]; keep++;
+                    }
+                dabX.resize(keep); dabY.resize(keep);
+            }
             if (!dabX.empty()) {
                 // (#14072-1) 边线承载RT: Krita式dab在透明底自累积(笔迹内
                 // 透明度正确), 整体over合成进dstRT — 半透明边线/渐变与填充
@@ -346,16 +363,13 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                         float b = (st.gc1[2] + (st.gc2[2] - st.gc1[2]) * u) / 255.f;
                         float a = (st.gc1[3] + (st.gc2[3] - st.gc1[3]) * u) / 255.f;
                         // (#14072-1) 桶透明度=双色alpha插值本身(不乘st.opacity)
-                        if (paintEdgeDabs(eDst, W, H, bX[k], bY[k],
-                                          st, ss, r, g, b, a))
-                            anyDrawn = true;
+                        paintEdgeDabs(eDst, W, H, bX[k], bY[k], st, ss, r, g, b, a);
                     }
                 } else {
                     // (#14072-1) 普通边线: 色RGB+核心输出的有效透明度(=像素笔迹同款)
-                    if (paintEdgeDabs(eDst, W, H, dabX, dabY, st, ss,
-                                      st.color[0] / 255.f, st.color[1] / 255.f,
-                                      st.color[2] / 255.f, dabOpacity))
-                        anyDrawn = true;
+                    paintEdgeDabs(eDst, W, H, dabX, dabY, st, ss,
+                                  st.color[0] / 255.f, st.color[1] / 255.f,
+                                  st.color[2] / 255.f, dabOpacity);
                 }
                 // 承载RT整体over合成进矢量RT(straight-alpha 1:1)
                 // (#14072-7) 半透明边线与渐变填充重叠部分只渲染边线:
@@ -367,7 +381,10 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             }
         }
     }
-    return anyDrawn || data.anchors.empty();
+    // (#2847风主令) 成功语义=目标已按该区域清空并绘制; 区域内无曲线=合法空内容
+    // (旧口径 anyDrawn=false 被调用方当作失败→保留旧区域内容按新区域quad绘制
+    //  →矢量错位/闪烁, 且每帧重复重渲)
+    return cleared;
 }
 
 void releaseLayerVectorTexture(Layer& l) {
@@ -429,62 +446,79 @@ float clampFullCanvasScale(float want, int canvasW, int canvasH) {
 // (#2847风主令) 矢量光栅系数封顶口径(编辑/看图共用): 目标系数ss(缩放静定后=
 // 实际显示比)与**当前实际显示比**取小者 → RT像素需求由视口尺寸有界, 缩放动画
 // 期不会因"整幅画布×旧高ss"反复分配数十MB级大纹理(#2846露桌面闪烁根因)。
-// ≥100%时显示比向上1/8量化保证不低于实际显示比(点对点清晰); <100%取1(画布分辨率)。
+// 向下1/8量化: 恒不高于实际显示比 → quad覆盖(视口/rs)≥可见画布范围, 屏幕边缘
+// 不会欠覆盖(风主实测"放大十几倍只有边缘闪白"=旧向上量化欠覆盖); <100%取1。
 float vectorDisplayRasterScale(float ss, float showScale) {
-    float want = ss;
-    if (showScale > 1.001f) {
-        const float q = std::ceil(showScale * 8.f) / 8.f;   // 向上量化=不欠采样
-        if (want > q) want = q;
-    } else {
-        want = 1.f;
-    }
+    float want = std::min(ss, showScale);
+    if (want > 1.001f) want = std::floor(want * 8.f) / 8.f;   // 向下量化=不欠覆盖
     return want < 1.f ? 1.f : want;
 }
 
-// (#2847风主令) 矢量显示区域唯一口径(编辑/看图共用): RT = 画布**可见区域**按
-// rasterScale(封顶后的光栅比)光栅化 → 任意放大都清晰, 内存由视口尺寸有界。
-// 可见范围按 visibleScale(=min(rasterScale, 实际显示比), 取小者保证覆盖当前画面)
-// 逆变换(viewer旋转/平移/缩放)的包围盒 + 512显示px边距, 并量化到固定网格 →
-// 小幅平移/缩放复用同一RT(零重渲)。护栏: 每边≤16384、总像素≤26M(超限降
-// rasterScale, 显示仍按实际比 → premul插值, 不产生暗边)。
-bool vectorDisplayRegion(int canvasW, int canvasH, float rasterScale, float visibleScale,
+// (#2847风主令) 矢量显示区域唯一口径(编辑/看图共用):
+// · 区域 = 视口四角按**实际显示比showScale**逆变换(与显示quad buildCanvasLayerShowMVP
+//   同一数学)并裁剪到画布 → 恒完整覆盖可见画布范围。旧口径按光栅系数rs逆变换, 而
+//   rs=min(ss,show)向下量化且缩放动画期ss被latch滞后(实测show=2.0时rs=1.125) →
+//   区域与quad映射不一致, 缩放中矢量错位/缺席 = 露白底闪烁(#14265根因)。
+// · RT像素 = 区域×rasterScale ≤ 视口尺寸(开销由视口有界; 静定时rasterScale=显示比
+//   =1:1texel, 任意放大清晰)。
+// · gestureActive(手势进行中): 区域向外量化到网格 → 区域值稳定→签名不变→**零重渲**
+//   (旧口径每帧重渲视口级矢量RT=刷新不及时根因); 该帧既有RT按其自身区域正确映射显示
+//   (轻度放大=模糊但不闪白/不错位)。静定后精确区域一次性清晰重渲。
+// · showScale≤1: 区域=整幅画布, rasterScale=rs(≥1)。护栏: 每边≤16384、总像素≤26M。
+bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
                          float viewRot, float viewOffX, float viewOffY,
-                         int fboW, int fboH, VectorDisplayRegion& out) {
-    out.x0 = 0.f; out.y0 = 0.f;
+                         int fboW, int fboH, VectorDisplayRegion& out,
+                         float showScale, bool gestureActive) {
+    out.x0 = 0.f; out.y0 = 0.f; out.W = 0; out.H = 0;
+    out.rasterScale = rs >= 1e-4f ? rs : 1.f;
     out.x1 = (float)std::max(0, canvasW); out.y1 = (float)std::max(0, canvasH);
-    out.rasterScale = rasterScale >= 1e-4f ? rasterScale : 1.f;
-    out.W = 0; out.H = 0;
-    if (canvasW <= 0 || canvasH <= 0 || out.rasterScale <= 0.f) return false;
-    float scVis = visibleScale >= 1e-4f ? visibleScale : out.rasterScale;
-    if (fboW > 0 && fboH > 0 && scVis > 0.f) {
+    if (canvasW <= 0 || canvasH <= 0) return false;
+    const float show = showScale > 1e-4f ? showScale : out.rasterScale;
+    float target = out.rasterScale;
+    if (fboW > 0 && fboH > 0 && show > 1.f) {
+        // 视口四角 → 画布坐标(逆 buildCanvasLayerShowMVP: p=c+Rinv(s-fbo/2-off)/show)
         const double rad = (double)viewRot * 3.14159265358979323846 / 180.0;
-        const float rc = (float)std::cos(rad), rs = (float)std::sin(rad);
-        const float m = 512.f;                 // 显示px边距(平移复用窗口)
+        const float rc = (float)std::cos(rad), rsin = (float)std::sin(rad);
         const float cx0 = (float)fboW * 0.5f + viewOffX;
         const float cy0 = (float)fboH * 0.5f + viewOffY;
-        const float sx[2] = { -m, (float)fboW + m };
-        const float sy[2] = { -m, (float)fboH + m };
+        const float sx[2] = { 0.f, (float)fboW };
+        const float sy[2] = { 0.f, (float)fboH };
         float mnX = 1e30f, mxX = -1e30f, mnY = 1e30f, mxY = -1e30f;
         for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) {
             const float dx = sx[i] - cx0, dy = sy[j] - cy0;
             // buildCanvasLayerShowMVP正向旋转 (x,y)→(x*rc-y*rs, x*rs+y*rc), 逆=转置
-            const float ix = dx * rc + dy * rs;
-            const float iy = -dx * rs + dy * rc;
-            const float px = ix / scVis + (float)canvasW * 0.5f;
-            const float py = iy / scVis + (float)canvasH * 0.5f;
+            const float ix = dx * rc + dy * rsin;
+            const float iy = -dx * rsin + dy * rc;
+            const float px = ix / show + (float)canvasW * 0.5f;
+            const float py = iy / show + (float)canvasH * 0.5f;
             mnX = std::min(mnX, px); mxX = std::max(mxX, px);
             mnY = std::min(mnY, py); mxY = std::max(mxY, py);
         }
-        const float q = 512.f / out.rasterScale;   // 量化网格(生效比固定→动画期稳定)
-        out.x0 = std::max(0.f, std::floor(mnX / q) * q);
-        out.y0 = std::max(0.f, std::floor(mnY / q) * q);
-        out.x1 = std::min((float)canvasW, std::ceil(mxX / q) * q);
-        out.y1 = std::min((float)canvasH, std::ceil(mxY / q) * q);
+        // 裁剪到画布(画布外无曲线=透明): 缩小RT尺寸与光栅开销
+        mnX = std::max(mnX, 0.f); mnY = std::max(mnY, 0.f);
+        mxX = std::min(mxX, (float)canvasW); mxY = std::min(mxY, (float)canvasH);
+        if (mxX - mnX <= 0.f || mxY - mnY <= 0.f)
+            return false;                       // 画布完全移出视口: 无可见矢量
+        if (gestureActive) {
+            // 固定网格(与当前可见跨度无关→手势期内区域值稳定→零重渲)
+            const float gx = std::max(4.f, (float)canvasW / 16.f);
+            const float gy = std::max(4.f, (float)canvasH / 16.f);
+            mnX = std::max(0.f, std::floor(mnX / gx) * gx);
+            mnY = std::max(0.f, std::floor(mnY / gy) * gy);
+            mxX = std::min((float)canvasW, std::ceil(mxX / gx) * gx);
+            mxY = std::min((float)canvasH, std::ceil(mxY / gy) * gy);
+            // RT尺寸有界(≤视口): 手势期允许欠采样(覆盖完整优先于清晰)
+            target = std::min(target, (float)fboW / std::max(1.f, mxX - mnX));
+        } else {
+            target = std::min(std::max(target, show),
+                              (float)fboW / std::max(1.f, mxX - mnX));
+        }
+        out.x0 = mnX; out.y0 = mnY; out.x1 = mxX; out.y1 = mxY;
     }
     const float rw = out.x1 - out.x0, rh = out.y1 - out.y0;
-    if (rw <= 0.f || rh <= 0.f) return false;      // 画布完全移出视口
-    float sc = out.rasterScale;
-    const double budget = 26214400.0;           // RT像素上限(≈100MB, 视口级+边距)
+    if (rw <= 0.f || rh <= 0.f) return false;
+    float sc = target >= 1e-4f ? target : 1.f;
+    const double budget = 26214400.0;           // RT像素上限(≈100MB)
     if (rw * sc > 16384.f) sc = std::min(sc, 16384.f / rw);
     if (rh * sc > 16384.f) sc = std::min(sc, 16384.f / rh);
     if ((double)(rw * sc) * (double)(rh * sc) > budget)
@@ -517,14 +551,19 @@ uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
     if (W <= 0 || H <= 0) return 0;
     render::TexHandle rt = (render::TexHandle)slotTex;
     if (rt == render::INVALID_TEX || slotW != W || slotH != H) {
-        if (rt != render::INVALID_TEX) B->destroyTexture(rt);
-        rt = B->createStagingTexture(W, H);
-        if (rt == render::INVALID_TEX) {
-            slotTex = 0; slotW = 0; slotH = 0; slotSig = 0;
-            return 0;
+        // (#2847风主令) 先建新RT并成功光栅化, 才销毁旧RT: 旧实现先销毁再建, 分配
+        // 失败/光栅化失败即留下透明空RT(或0) → 该帧矢量缺席=闪烁露底色。
+        render::TexHandle fresh = B->createStagingTexture(W, H);
+        if (fresh == render::INVALID_TEX)
+            return (uint32_t)rt;   // 保旧内容(陈旧但可见)
+        if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)fresh,
+                                    region.rasterScale, region.x0, region.y0, W, H)) {
+            B->destroyTexture(fresh);
+            return (uint32_t)rt;   // 保旧内容(陈旧但可见)
         }
-        slotTex = (uint32_t)rt; slotW = W; slotH = H;
-        slotSig = 0;   // 强制重建内容
+        if (rt != render::INVALID_TEX) B->destroyTexture(rt);
+        slotTex = (uint32_t)fresh; slotW = W; slotH = H; slotSig = contentSig;
+        return (uint32_t)fresh;
     }
     if (contentSig == slotSig) return (uint32_t)rt;
     if (data.anchors.empty()) {
@@ -533,9 +572,10 @@ uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
         slotSig = contentSig;
         return (uint32_t)rt;
     }
+    // 同尺寸重渲染(区域/系数/内容变化): 失败保留旧内容不清空, 签名不变→下帧重试
     if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt,
                                 region.rasterScale, region.x0, region.y0, W, H))
-        return 0;
+        return (uint32_t)rt;
     slotSig = contentSig;
     return (uint32_t)rt;
 }

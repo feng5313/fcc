@@ -5054,8 +5054,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto vectorRegionFor = [&](const Layer& l, VectorDisplayRegion& reg) -> bool {
         if (vectorLayerCanvasAligned(l, ctx.canvasW, ctx.canvasH))
             return vectorDisplayRegion(ctx.canvasW, ctx.canvasH, vecRasterSS,
-                                       std::min(vecRasterSS, edScale), ctx.viewRotation,
-                                       ctx.viewOffsetX, ctx.viewOffsetY, fboW, fboH, reg);
+                                       ctx.viewRotation, ctx.viewOffsetX, ctx.viewOffsetY,
+                                       fboW, fboH, reg, edScale, v.zoomAnimating);
         const float sc = clampFullCanvasScale(vecRasterSS, ctx.canvasW, ctx.canvasH);
         reg.x0 = 0.f; reg.y0 = 0.f;
         reg.x1 = (float)ctx.canvasW; reg.y1 = (float)ctx.canvasH;
