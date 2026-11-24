@@ -371,6 +371,9 @@ void pushHistorySnapshot() {
     // (#2678) undo快照拷贝layer->pixels — 在飞笔画异步回读必须先落地
     // (modal语义: 快照时序正确性优先, 阻塞≤1次GPU拷贝时长; 队列FIFO顺序保持)
     editorFlushPendingStrokeReadbacks();
+    // (#2849) 曲线蒙版GPU光栅化的eraseMask/选区CPU副本在飞回读同样先落地
+    // (快照含eraseMask补丁+selectionMask, 陈旧副本会经undo恢复错误几何)
+    editorFlushCurveMaskReadbacks();
     // (#2745) 快照前自愈选中态: 陈旧多选索引会把**错误图层**的histId写进快照,
     // undo/redo按histId恢复后即为"残留选中"(前轮复现根因之一)
     editorCtx().sanitizeSelection();
@@ -378,10 +381,12 @@ void pushHistorySnapshot() {
 }
 bool undoHistory() {
     editorFlushPendingStrokeReadbacks();   // 恢复前像素/顺序必须就绪
+    editorFlushCurveMaskReadbacks();       // (#2849) 曲线蒙版副本同样落地(层即将换代)
     return g_history && g_history->undo(editorCtx());
 }
 bool redoHistory() {
     editorFlushPendingStrokeReadbacks();
+    editorFlushCurveMaskReadbacks();       // (#2849)
     return g_history && g_history->redo(editorCtx());
 }
 bool canUndo() { return g_history && g_history->canUndo(); }

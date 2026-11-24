@@ -165,6 +165,7 @@ struct EditorPassBlobs {
     ID3DBlob* compositeB = nullptr;   // hlsl/render/composite_tex_ps.hlsl
     ID3DBlob* eraseTexB = nullptr;    // hlsl/render/erase_tex_ps.hlsl (#14072-7)
     ID3DBlob* maskUnionB = nullptr;   // hlsl/render/mask_union_ps.hlsl
+    ID3DBlob* maskCombineB = nullptr; // hlsl/render/mask_combine_ps.hlsl (#2849)
     ID3DBlob* alphaMaskB = nullptr;   // hlsl/render/alpha_to_mask_ps.hlsl
     ID3DBlob* floodCsB = nullptr;     // hlsl/render/flood_fill_cs.hlsl (#2741①)
     ID3DBlob* floodPsB = nullptr;     // hlsl/render/flood_fill_ps.hlsl (#2741①)
@@ -177,7 +178,9 @@ struct EditorPassBlobs {
     void release() {
         if (eraseClipB) eraseClipB->Release();
         if (compositeB) compositeB->Release();
+        if (eraseTexB) eraseTexB->Release();   // (#2849) 补漏: 热重载残留泄漏
         if (maskUnionB) maskUnionB->Release();
+        if (maskCombineB) maskCombineB->Release();
         if (alphaMaskB) alphaMaskB->Release();
         if (floodCsB) floodCsB->Release();
         if (floodPsB) floodPsB->Release();
@@ -305,6 +308,8 @@ public:
         SAFE_RELEASE(m_maskUnionPS); SAFE_RELEASE(m_alphaMaskPS);
         SAFE_RELEASE(m_eraseClipCB); SAFE_RELEASE(m_compositeCB);
         SAFE_RELEASE(m_maskUnionCB);
+        SAFE_RELEASE(m_maskCombinePS); SAFE_RELEASE(m_maskCombineCB);   // (#2849)
+        SAFE_RELEASE(m_maskCarveBlend);
         SAFE_RELEASE(m_pasteApplyPS); SAFE_RELEASE(m_pasteApplyCB);   // (#2743)
         SAFE_RELEASE(m_maskBlendPS); SAFE_RELEASE(m_maskBlendCB);     // (#2749)
         for (int i = 0; i < 16; i++) SAFE_RELEASE(m_compositeBlend[i]);
@@ -2642,6 +2647,62 @@ public:
         endPaintTarget();
     }
 
+    // (#2849) 蒙版组合: mode 1=并集(dst=max(dst,v), 复用m_maskUnionBlend硬件MAX)
+    // 2=挖孔(dst*=(1-v), SrcBlend=DEST_COLOR: PSOut(1-v)×dst)。返回false=shader
+    // 未就绪(已kick后台, 调用方下帧重试) — 与maskUnionPass的差异: 不静默丢内容。
+    bool maskCombinePass(TexHandle dstRT, TexHandle srcTex, int mode,
+                         bool invert = false) override {
+        if (mode != 1 && mode != 2) return false;
+        if (!m_maskCombinePS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+            dx11KickRenderShadersBg();
+            return false;
+        }
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return false;
+        float cb[4] = { (float)mode, invert ? 1.f : 0.f,
+                        (float)maskChannelOf(srcTex), 0.f };
+        if (!writeCB(&m_maskCombineCB, sizeof(cb), cb)) return false;
+        int bi = maskChannelOf(dstRT);
+        ID3D11BlendState* bs = nullptr;
+        if (mode == 1) {
+            if (!m_maskUnionBlend[bi]) {
+                D3D11_BLEND_DESC bd = {};
+                bd.RenderTarget[0].BlendEnable = TRUE;
+                bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;      // dst = max(src, dst)
+                bd.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+                bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_MAX;
+                bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+                bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+                bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX;
+                bd.RenderTarget[0].RenderTargetWriteMask = (bi == 0)
+                    ? D3D11_COLOR_WRITE_ENABLE_ALL : D3D11_COLOR_WRITE_ENABLE_ALPHA;
+                g_dx11.device->CreateBlendState(&bd, &m_maskUnionBlend[bi]);
+            }
+            bs = m_maskUnionBlend[bi];
+        } else {
+            if (bi != 0) return false;   // 挖孔仅支持单通道R8 dst(alpha混合语义不含)
+            if (!m_maskCarveBlend) {
+                D3D11_BLEND_DESC bd = {};
+                bd.RenderTarget[0].BlendEnable = TRUE;
+                bd.RenderTarget[0].SrcBlend = D3D11_BLEND_DEST_COLOR;   // dst=(1-v)×dst
+                bd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+                bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+                bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_DEST_ALPHA;
+                bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+                bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+                g_dx11.device->CreateBlendState(&bd, &m_maskCarveBlend);
+            }
+            bs = m_maskCarveBlend;
+        }
+        if (!bs) return false;
+        if (!beginPaintTarget(dstRT)) return false;
+        drawEditorPassQuad(m_maskCombinePS, m_maskCombineCB, sit->second.srv,
+                           nullptr, bs);
+        endPaintTarget();
+        return true;
+    }
+
     // ④ alpha提取: src.a → 单通道dstRT(无blend直写)
     void alphaToMaskPass(TexHandle srcTex, TexHandle dstRT) override {
         if (!m_alphaMaskPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
@@ -3329,6 +3390,9 @@ private:
     ID3D11Buffer* m_pasteApplyCB = nullptr;
     ID3D11BlendState* m_compositeBlend[16] = {};  // [channelMask] straight-over+写掩码
     ID3D11BlendState* m_maskUnionBlend[2] = {};   // [0]=单通道RT全掩码 [1]=RGBA仅A
+    ID3D11PixelShader* m_maskCombinePS = nullptr; // (#2849) 蒙版组合(并集MAX/挖孔)
+    ID3D11Buffer* m_maskCombineCB = nullptr;
+    ID3D11BlendState* m_maskCarveBlend = nullptr; // (#2849) 挖孔: PSOut(1-v)×dst(DEST_COLOR)
 
     // (#2741) Wave3: 洪水填充(CS+PS)/文字字形/多边形覆盖 PS族(复用brush VS/IL
     // 与adjust族VS/IL/VB), flood中间buffer按尺寸缓存复用(与shader换装解耦)
@@ -3786,6 +3850,7 @@ public:
         adoptOne(s_editorPassBlobs.compositeB, &m_compositePS, "composite");
         adoptOne(s_editorPassBlobs.eraseTexB, &m_eraseTexPS, "erase_tex");   // (#14072-7)
         adoptOne(s_editorPassBlobs.maskUnionB, &m_maskUnionPS, "maskUnion");
+        adoptOne(s_editorPassBlobs.maskCombineB, &m_maskCombinePS, "maskCombine");   // (#2849)
         adoptOne(s_editorPassBlobs.alphaMaskB, &m_alphaMaskPS, "alphaToMask");
         adoptOne(s_editorPassBlobs.pasteApplyB, &m_pasteApplyPS, "pasteApply");   // (#2743)
         // (#2741) Wave3: CS用CreateComputeShader, PS同adoptOne
@@ -3989,6 +4054,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/composite_tex_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.compositeB},
         {"hlsl/render/erase_tex_ps.hlsl",      "ps_5_0", &s_editorPassBlobs.eraseTexB},   // (#14072-7)
         {"hlsl/render/mask_union_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.maskUnionB},
+        {"hlsl/render/mask_combine_ps.hlsl",   "ps_5_0", &s_editorPassBlobs.maskCombineB},  // (#2849)
         {"hlsl/render/alpha_to_mask_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.alphaMaskB},
         {"hlsl/render/paste_apply_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.pasteApplyB},   // (#2743)
         // (#2741) Wave3: 洪水填充(CS传播+PS应用)/文字字形/多边形覆盖光栅化
@@ -4650,6 +4716,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/vector_shade_ps.hlsl", "ps_5_0", "render"},   // (#2820) 矢量上色
         {"hlsl/render/filter_misc_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", "render"},   // (#2749)
+        {"hlsl/render/mask_combine_ps.hlsl", "ps_5_0", "render"},       // (#2849) 蒙版组合
         // 截屏录屏 GPU 合成管线 (#10886 GPU直通, 运行期 capNv12Ensure 用):
         // 不预编则录屏首帧主线程编译被 #2228 闸拒绝(实测), 须磁盘缓存命中。
         {"hlsl/backend/capture_compose_vs.hlsl", "vs_5_0", "dx11-capture"},

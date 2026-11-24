@@ -17,9 +17,11 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <queue>
+#include <thread>
 #include <unordered_map>
 
 // UTF-8 → UTF-16 转换：由 str_convert.h 提供。
@@ -518,25 +520,51 @@ void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, fl
     if (!s.isEmpty && feather > 0) featherSelection(s, feather);
 }
 
-// (#2778) 线框锚点集→eraseMask — 编辑模式与看图模式统一的唯一光栅化算法
-// (编辑器rebuildCurveMasksFromAnchors与看图侧fcc渲染共用):
-// 每条曲线CR采样(8段/弧, isRect直角化)→selectLasso解析覆盖光栅化(GPU)→
-// 面积降序组合(正相MAX并集/反相cur*(255-sub)/255挖孔)。
-// outMask=输出w*h单字节(内容覆盖); 锚点全无效或GPU未就绪返回false
-bool rasterizeCurveAnchorsToMask(const std::vector<std::vector<ImVec2>>& anchors,
-                                 const std::vector<char>& isRect,
-                                 const std::vector<char>& isInverted,
-                                 int canvasW, int canvasH, float feather,
-                                 std::vector<uint8_t>& outMask,
-                                 const std::vector<char>* isOpen) {
-    if (canvasW <= 0 || canvasH <= 0) return false;
-    struct CurveMaskInfo {
-        std::vector<float> flat;
-        bool isRect;
-        bool isInverted;
+// ============================================================================
+// (#2849风主令) 矢量线框覆盖位图纯GPU光栅化
+// ============================================================================
+// 线框锚点集→画布空间覆盖蒙版RT(R8): 每条闭合曲线CR采样(8段/弧, isRect直角化,
+// 几何准备)→polygonCoveragePass解析覆盖(梯形闭式积分+绕组, 与旧selectLasso同
+// 数学)→按需GPU羽化→面积降序组合(正相maskCombinePass并集MAX/反相挖孔
+// dst*=(1-cov), 语义同旧CPU cur*(255-sub)/255)。零CPU逐像素、零同步回读
+// (选区/范围限制在GPU纹理完成, CPU持久副本按需异步落地, 见下方落地registry)。
+// 三态返回语义见editor_paint.h声明处注释。
+// GPU羽化: blur_ps与CPU featherSelection同数学(σ=max(r/2,0.5), 核界ceil(r),
+// 边界clamp); shader核宽上限16 → 半径>16按σ合成分解为多趟(Σσi²=σ², 每趟
+// ri≤16, H/V两方向ping-pong) — σ_total=R/2逐字成立, 仅u8量化次数增多。
+static void featherMaskRT(render::TexHandle cov, render::TexHandle tmp,
+                          int w, int h, float radius) {
+    auto* B = render::g_backend;
+    if (!B || radius <= 0.f) return;
+    int passes = 1;
+    float r = radius;
+    if (radius > 16.f) {
+        passes = (int)std::ceil(radius * radius / 256.f);
+        r = radius / std::sqrt((float)passes);
+    }
+    for (int k = 0; k < passes; k++) {
+        B->applyBlurPass(cov, tmp, w, h, r, 0);
+        B->applyBlurPass(tmp, cov, w, h, r, 1);
+    }
+}
+
+render::TexHandle rasterizeCurveAnchorsToRT(const std::vector<std::vector<ImVec2>>& anchors,
+                                            const std::vector<char>& isRect,
+                                            const std::vector<char>& isInverted,
+                                            int canvasW, int canvasH, float feather,
+                                            bool* outAnyCurve,
+                                            const std::vector<char>* isOpen) {
+    if (outAnyCurve) *outAnyCurve = false;
+    auto* B = render::g_backend;
+    if (!B || canvasW <= 0 || canvasH <= 0) return render::INVALID_TEX;
+    // —— 几何准备(锚点采样+边集+面积, 非像素计算) ——
+    struct CurveRTInfo {
+        std::vector<float> edges;   // (px,py,qx,qy)×n 画布像素
+        int bbox[4];
+        bool inverted;
         int area;
     };
-    std::vector<CurveMaskInfo> infos;
+    std::vector<CurveRTInfo> infos;
     for (size_t ci = 0; ci < anchors.size(); ci++) {
         const auto& curvePts = anchors[ci];
         // (#2820/#13998风主令) 非闭合曲线不具限制范围功能: 不参与mask
@@ -546,39 +574,201 @@ bool rasterizeCurveAnchorsToMask(const std::vector<std::vector<ImVec2>>& anchors
         bool inv = ci < isInverted.size() ? isInverted[ci] != 0 : false;
         std::vector<ImVec2> anchorsPx = curvePts;   // 归一化锚点采样(同显示口径)
         std::vector<ImVec2> sampled = sampleClosedCurve(anchorsPx, 8, r);
-        std::vector<float> flat;
-        flat.reserve(sampled.size() * 2);
+        if (sampled.size() < 3) continue;
+        CurveRTInfo info;
+        info.inverted = inv;
+        info.edges.reserve(sampled.size() * 4);
         float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
-        for (const auto& pt : sampled) {
-            flat.push_back(pt.x * canvasW);
-            flat.push_back(pt.y * canvasH);
-            minX = std::min(minX, pt.x); minY = std::min(minY, pt.y);
-            maxX = std::max(maxX, pt.x); maxY = std::max(maxY, pt.y);
+        for (int i = 0; i < (int)sampled.size(); i++) {
+            const ImVec2& a = sampled[i];
+            const ImVec2& b = sampled[(i + 1) % sampled.size()];
+            info.edges.push_back(a.x * canvasW);
+            info.edges.push_back(a.y * canvasH);
+            info.edges.push_back(b.x * canvasW);
+            info.edges.push_back(b.y * canvasH);
+            minX = std::min(minX, a.x); minY = std::min(minY, a.y);
+            maxX = std::max(maxX, a.x); maxY = std::max(maxY, a.y);
         }
-        int area = (int)((maxX - minX) * (maxY - minY) * canvasW * canvasH);
-        infos.push_back({std::move(flat), r, inv, area});
+        info.bbox[0] = std::max(0, (int)std::floor(minX * canvasW));
+        info.bbox[1] = std::max(0, (int)std::floor(minY * canvasH));
+        info.bbox[2] = std::min(canvasW - 1, (int)std::ceil(maxX * canvasW));
+        info.bbox[3] = std::min(canvasH - 1, (int)std::ceil(maxY * canvasH));
+        info.area = (int)((maxX - minX) * (maxY - minY) * canvasW * canvasH);
+        infos.push_back(std::move(info));
     }
-    if (infos.empty()) return false;
+    if (outAnyCurve) *outAnyCurve = !infos.empty();
+    // 累积RT: R8(>8MB不预置须显式清零); 锚点全无效=清零RT(空mask语义)
+    render::TexHandle accum = B->createMaskTexture(canvasW, canvasH);
+    render::TexHandle cov = B->createMaskTexture(canvasW, canvasH);
+    render::TexHandle blur = feather > 0.f ? B->createMaskTexture(canvasW, canvasH)
+                                           : render::INVALID_TEX;
+    if (accum == render::INVALID_TEX || cov == render::INVALID_TEX ||
+        (feather > 0.f && blur == render::INVALID_TEX)) {
+        if (accum != render::INVALID_TEX) B->destroyTexture(accum);
+        if (cov != render::INVALID_TEX) B->destroyTexture(cov);
+        if (blur != render::INVALID_TEX) B->destroyTexture(blur);
+        return render::INVALID_TEX;
+    }
+    auto clearRT = [&](render::TexHandle t) {
+        if (!B->beginPaintTarget(t)) return false;
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+        return true;
+    };
+    // 失败清理: 半成品RT全部销毁, INVALID+anyCurve=true → 调用方下帧重试
+    auto failAll = [&]() {
+        B->destroyTexture(accum);
+        B->destroyTexture(cov);
+        if (blur != render::INVALID_TEX) B->destroyTexture(blur);
+        return render::INVALID_TEX;
+    };
+    if (!clearRT(accum)) return failAll();
+    // 面积降序: 嵌套挖孔语义(大曲线先并集, 小反相曲线后挖孔) — 同旧CPU口径
     std::sort(infos.begin(), infos.end(),
-              [](const CurveMaskInfo& a, const CurveMaskInfo& b) { return a.area > b.area; });
-    outMask.assign((size_t)canvasW * canvasH, 0);
+              [](const CurveRTInfo& a, const CurveRTInfo& b) { return a.area > b.area; });
     for (const auto& info : infos) {
-        Selection tmp;
-        selectLasso(tmp, canvasW, canvasH, info.flat, feather);
-        if (!tmp.hasSelection() || tmp.mask.size() != (size_t)canvasW * canvasH) continue;
-        if (!info.isInverted) {
-            for (size_t si = 0; si < (size_t)canvasW * canvasH; si++)
-                outMask[si] = (uint8_t)std::max(outMask[si], tmp.mask[si]);
+        // cov清零(coverage pass带bbox scissor, 场外残留须擦)
+        if (!clearRT(cov)) return failAll();
+        int n = (int)info.edges.size() / 4;
+        if (!B->polygonCoveragePass(cov, canvasW, canvasH, info.edges.data(), n,
+                                    info.bbox))
+            return failAll();
+        if (feather > 0.f) featherMaskRT(cov, blur, canvasW, canvasH, feather);
+        bool ok = info.inverted ? B->maskCombinePass(accum, cov, 2)
+                                : B->maskCombinePass(accum, cov, 1);
+        if (!ok) return failAll();   // shader未就绪: 已kick后台编译
+    }
+    B->destroyTexture(cov);
+    if (blur != render::INVALID_TEX) B->destroyTexture(blur);
+    return accum;
+}
+
+// ============================================================================
+// (#2849) 曲线蒙版异步落地 — GPU权威RT→CPU持久副本(eraseMask/选区)
+// ============================================================================
+// 协议与笔画/取色器同一: beginAsyncReadback仅记录GPU命令立即返回 → 每帧
+// editorPollCurveMaskReadbacks非阻塞轮询(完成才Map拷贝) → endAsyncReadback释放。
+// 零同步回读。token防护: 层槽=maskRev代数(重建换代丢弃), 选区槽=选区代数
+// (fromCurves被像素选区替换/换代重建丢弃); 层销毁悬垂丢弃(指针活性校验)。
+// modal前置(undo快照/保存): editorFlushCurveMaskReadbacks冲刷(阻塞≤1次GPU
+// 拷贝时长, 同#2678笔画冲刷口径 — 快照时序正确性优先)。
+struct CurveMaskRb {
+    Layer* layer = nullptr;             // null=选区槽
+    uint32_t token = 0;
+    int w = 0, h = 0;
+    render::TexHandle rt = render::INVALID_TEX;   // 选区槽持有RT(读毕销毁)
+    render::Backend::AsyncReadback* rb = nullptr;
+};
+static std::vector<CurveMaskRb> s_curveMaskRb;
+static uint32_t s_curveSelToken = 0;
+
+static bool curveMaskLayerAlive(const Layer* l) {
+    if (!l) return false;
+    for (auto& lyr : editorCtx().layers)
+        if (lyr.get() == l) return true;
+    return false;
+}
+
+// 完成帧应用(R8 staging, pitch可能对齐 → 逐行拷贝)
+static void curveMaskApply(CurveMaskRb& s, const uint8_t* ptr, int pitch) {
+    if (s.layer) {
+        Layer* l = s.layer;
+        if (!curveMaskLayerAlive(l)) return;
+        if (l->maskRev != s.token) return;   // 已重建换代: 丢弃陈旧内容
+        if (!l->isCurveLayer || (int)l->eraseMask.size() != s.w * s.h) return;
+        for (int y = 0; y < s.h; y++)
+            memcpy(l->eraseMask.data() + (size_t)y * s.w,
+                   ptr + (size_t)y * pitch, (size_t)s.w);
+        l->invalidateMaskDirtyRect();   // CPU副本=GPU权威; 若走上传须全量
+    } else {
+        auto& sel = editorCtx().selection;
+        if (!sel.fromCurves || s.token != s_curveSelToken) return;
+        if ((int)sel.mask.size() != s.w * s.h) return;
+        for (int y = 0; y < s.h; y++)
+            memcpy(sel.mask.data() + (size_t)y * s.w,
+                   ptr + (size_t)y * pitch, (size_t)s.w);
+        bool any = false;
+        for (uint8_t v : sel.mask)
+            if (v) { any = true; break; }
+        sel.isEmpty = !any;
+        ++sel.version;   // selTex等GPU缓存失效 → 下次访问重建
+    }
+}
+
+void curveMaskQueueReadback(Layer* l) {
+    auto* B = render::g_backend;
+    if (!l || !B) return;
+    // 换代: 丢弃该层旧回读(RT是层持有, 不销毁)
+    for (auto it = s_curveMaskRb.begin(); it != s_curveMaskRb.end();) {
+        if (it->layer == l) {
+            if (it->rb) B->endAsyncReadback(it->rb);
+            it = s_curveMaskRb.erase(it);
         } else {
-            for (size_t si = 0; si < (size_t)canvasW * canvasH; si++) {
-                int cur = outMask[si];
-                int sub = tmp.mask[si];
-                outMask[si] = (uint8_t)(cur * (255 - sub) / 255);
-            }
+            ++it;
         }
     }
-    return true;
+    render::TexHandle rt = (render::TexHandle)l->maskTexHandle;
+    if (!rt || l->w <= 0 || l->h <= 0 ||
+        l->eraseMask.size() != (size_t)l->w * l->h)
+        return;
+    auto* rb = B->beginAsyncReadback(rt, 0, 0, l->w, l->h);
+    if (!rb) return;
+    s_curveMaskRb.push_back({l, l->maskRev, l->w, l->h, render::INVALID_TEX, rb});
 }
+
+void curveSelectionQueueReadback(render::TexHandle selRT, int w, int h) {
+    auto* B = render::g_backend;
+    if (!B || selRT == render::INVALID_TEX || w <= 0 || h <= 0) return;
+    // 选区槽唯一: 丢弃旧读+销毁旧RT; token内部自增(换代即弃)
+    for (auto it = s_curveMaskRb.begin(); it != s_curveMaskRb.end();) {
+        if (it->layer == nullptr) {
+            if (it->rb) B->endAsyncReadback(it->rb);
+            if (it->rt != render::INVALID_TEX) B->destroyTexture(it->rt);
+            it = s_curveMaskRb.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    auto* rb = B->beginAsyncReadback(selRT, 0, 0, w, h);
+    if (!rb) {
+        B->destroyTexture(selRT);
+        return;
+    }
+    s_curveMaskRb.push_back({nullptr, ++s_curveSelToken, w, h, selRT, rb});
+}
+
+bool curveMaskReadbacksBusy() { return !s_curveMaskRb.empty(); }
+
+void editorPollCurveMaskReadbacks() {
+    auto* B = render::g_backend;
+    if (!B || s_curveMaskRb.empty()) return;
+    for (auto it = s_curveMaskRb.begin(); it != s_curveMaskRb.end();) {
+        const uint8_t* ptr = nullptr; int pitch = 0;
+        if (!B->pollAsyncReadback(it->rb, ptr, pitch)) { ++it; continue; }
+        if (ptr) curveMaskApply(*it, ptr, pitch);
+        if (it->rb) B->endAsyncReadback(it->rb);
+        if (it->rt != render::INVALID_TEX) B->destroyTexture(it->rt);
+        it = s_curveMaskRb.erase(it);
+    }
+}
+
+void editorFlushCurveMaskReadbacks() {
+    auto* B = render::g_backend;
+    if (!B) { s_curveMaskRb.clear(); return; }
+    while (!s_curveMaskRb.empty()) {
+        const uint8_t* ptr = nullptr; int pitch = 0;
+        if (!B->pollAsyncReadback(s_curveMaskRb[0].rb, ptr, pitch)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        if (ptr) curveMaskApply(s_curveMaskRb[0], ptr, pitch);
+        if (s_curveMaskRb[0].rb) B->endAsyncReadback(s_curveMaskRb[0].rb);
+        if (s_curveMaskRb[0].rt != render::INVALID_TEX)
+            B->destroyTexture(s_curveMaskRb[0].rt);
+        s_curveMaskRb.erase(s_curveMaskRb.begin());
+    }
+}
+
 
 // 魔术棒: 在给定RGBA像素缓冲区(合成图像)上执行flood fill选区
 // pixels/w/h = 合成后的像素 (所有可见图层合成结果)
@@ -1130,6 +1320,26 @@ render::TexHandle buildMaskUnionRTFromData(int canvasW, int canvasH,
     render::TexHandle out = render::INVALID_TEX;
     static thread_local std::vector<uint8_t> rgbaBuf;
     for (const auto& r : refs) {
+        // (#2849) GPU直通蒙版(画布空间R8, rasterizeCurveAnchorsToRT产物):
+        // 零CPU展开/上传, 放置同CPU位图口径(w/h/offX仿射), 用后按owned销毁
+        if (r.maskTex != 0) {
+            if (out == render::INVALID_TEX) {
+                out = B->createMaskTexture(canvasW, canvasH);
+                if (out == render::INVALID_TEX) {
+                    if (r.maskTexOwned)
+                        B->destroyTexture((render::TexHandle)r.maskTex);
+                    return render::INVALID_TEX;
+                }
+            }
+            Layer stand;
+            stand.w = r.w; stand.h = r.h;
+            stand.offsetX = (float)r.offX; stand.offsetY = (float)r.offY;
+            render::Mat4 mvp;
+            buildMaskSampleMVP(mvp, &stand, canvasW, canvasH);
+            B->maskUnionPass(out, (render::TexHandle)r.maskTex, r.inverted, &mvp);
+            if (r.maskTexOwned) B->destroyTexture((render::TexHandle)r.maskTex);
+            continue;
+        }
         const bool useRgba = r.rgba && (size_t)r.w * r.h * 4 == r.rgba->size();
         if (!useRgba && (!r.mask || r.w <= 0 || r.h <= 0)) continue;
         if (!useRgba && (size_t)r.w * r.h != r.mask->size()) continue;

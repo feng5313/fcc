@@ -940,7 +940,10 @@ static void syncOverlayFromCurveLayers(){
     g_viewer.needsUpdate=true;
 }
 
-// (#2749) 锚点→eraseMask(正相并集/反相挖孔, 面积大→小嵌套)+编辑选区重建。
+// (#2749/#2849) 锚点→eraseMask+编辑选区 — 纯GPU光栅化(rasterizeCurveAnchorsToRT,
+// #2849风主令: 矢量光栅化禁止CPU逐像素重复实现/同步回读): GPU R8 RT直接挂
+// maskTexHandle(GPU权威, 编辑范围限制/线框范围显示即刻生效), CPU持久副本
+// (eraseMask/选区mask, undo/保存/选区显示缓存消费)异步落地(curveMaskQueue*)。
 // 跳过文字mask图层(其eraseMask由renderTextToMask直接写入)。
 // (#2759/#13506风主裁决) 可见性唯一作用=内容显示, 不影响功能:
 // 蒙版内容(eraseMask)对**所有**线框层(含隐藏)保持与锚点一致 — 隐藏层的
@@ -948,6 +951,7 @@ static void syncOverlayFromCurveLayers(){
 // 编辑选区(范围)只由**选中**的线框图层派生(含隐藏, #2756语义)。
 static void rebuildCurveMasksFromAnchors(){
     auto&ctx=editorCtx();
+    auto*B=render::g_backend;
     std::vector<Layer*> maskLayers;   // 参与内容重建的线框层(全部, 含隐藏)
     std::vector<Layer*> selLayers;    // 派生编辑选区的线框层(仅选中, 含隐藏)
     for(int li=0;li<(int)ctx.layers.size();li++){
@@ -961,52 +965,94 @@ static void rebuildCurveMasksFromAnchors(){
         if(cl->eraseMask.size()!=(size_t)ctx.canvasW*ctx.canvasH){
             cl->initEraseMask();
         }
-        std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
-        // (#2778) 锚点→eraseMask统一算法(editor_paint导出, 看图侧fcc渲染共用)
-        {
-            std::vector<std::vector<ImVec2>> anchors;
-            std::vector<char> isRect, isInverted, isOpen;
-            anchors.reserve(cl->curveAnchors.size());
-            for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
-                const auto&pts=cl->curveAnchors[ci];
-                std::vector<ImVec2> a;
-                a.reserve(pts.size());
-                for(const auto&pt:pts)a.push_back({pt.x,pt.y});
-                anchors.push_back(std::move(a));
-                isRect.push_back((ci<cl->curveIsRect.size())&&cl->curveIsRect[ci]?1:0);
-                isInverted.push_back((ci<cl->curveInverted.size())&&cl->curveInverted[ci]?1:0);
-                isOpen.push_back((ci<cl->curveOpen.size())&&cl->curveOpen[ci]?1:0);
+        // 锚点打包(归一化, 同旧口径)
+        std::vector<std::vector<ImVec2>> anchors;
+        std::vector<char> isRect, isInverted, isOpen;
+        anchors.reserve(cl->curveAnchors.size());
+        for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
+            const auto&pts=cl->curveAnchors[ci];
+            std::vector<ImVec2> a;
+            a.reserve(pts.size());
+            for(const auto&pt:pts)a.push_back({pt.x,pt.y});
+            anchors.push_back(std::move(a));
+            isRect.push_back((ci<cl->curveIsRect.size())&&cl->curveIsRect[ci]?1:0);
+            isInverted.push_back((ci<cl->curveInverted.size())&&cl->curveInverted[ci]?1:0);
+            isOpen.push_back((ci<cl->curveOpen.size())&&cl->curveOpen[ci]?1:0);
+        }
+        // (#2849) 纯GPU: 锚点→画布空间R8覆盖RT(语义/面积降序组合/反相挖孔/
+        // 羽化selectionFeather全同旧CPU实现, 见rasterizeCurveAnchorsToRT)
+        bool anyCurve=false;
+        render::TexHandle rt=B?rasterizeCurveAnchorsToRT(anchors,isRect,isInverted,
+                                    ctx.canvasW,ctx.canvasH,ctx.selectionFeather,
+                                    &anyCurve,&isOpen)
+                              :render::INVALID_TEX;
+        if(rt!=render::INVALID_TEX){
+            if(cl->maskTexHandle&&(render::TexHandle)cl->maskTexHandle!=rt)
+                B->destroyTexture((render::TexHandle)cl->maskTexHandle);
+            cl->maskTexHandle=(uint32_t)rt;   // GPU权威(R8, 范围限制/显示直用)
+            ++cl->maskRev;                    // 蒙版代数: 消费方重渲+回读token
+            cl->maskTexDirty=false;
+            curveMaskQueueReadback(cl);       // eraseMask CPU副本异步落地(undo/保存)
+        }else if(anyCurve){
+            // GPU未就绪(shader后台编译中): 保留旧mask, 下帧重试(7080脏标志消费)
+            s_curveMaskDirty=true;
+        }else{
+            // 无有效闭合曲线(全非闭合/锚点不足): 空mask语义 — CPU清零+GPU侧
+            // 重建全零纹理(maskTexDirty路径), 与旧CPU实现infos.empty()口径一致
+            std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
+            if(cl->maskTexHandle&&B){
+                B->destroyTexture((render::TexHandle)cl->maskTexHandle);
+                cl->maskTexHandle=0;
             }
-            rasterizeCurveAnchorsToMask(anchors,isRect,isInverted,
-                                        ctx.canvasW,ctx.canvasH,
-                                        ctx.selectionFeather,cl->eraseMask,&isOpen);
+            cl->maskTexDirty=true;   // uploadMaskTexture按全零eraseMask建纹理
         }
         cl->texDirty=true;
-        cl->maskTexDirty=true;  // GPU erase blend需要新mask纹理
         cl->markFullChange();
         cl->invalidateMaskDirtyRect();
     }
-    // 重建编辑选区: 按图层顺序处理(下→上), 上层优先覆盖; 图层级inverted取反
-    // (#2756风主令#13500) 选区只由**选中**线框层派生(隐藏与否无关); 未选中线框不构成范围。
-    // 无选中线框时: 曲线派生的选区清除(范围随之失效), 像素工具选区(魔术棒/矩形/套索)保持不变。
+    // 重建编辑选区: (#2756风主令#13500) 选区只由**选中**线框层派生(隐藏与否
+    // 无关); 未选中线框不构成范围。旧CPU逐层全量覆盖=最上层有效mask层胜出。
+    // 无选中线框时: 曲线派生的选区清除(范围随之失效), 像素工具选区保持不变。
     if(selLayers.empty()){
         if(ctx.selection.fromCurves) ctx.selection.clear();
         return;
     }
-    ctx.selection.reset(ctx.canvasW,ctx.canvasH);
-    bool anySel=false;
-    for(auto*cl:selLayers){
-        if(!cl->hasEraseMask())continue;
-        for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
-            uint8_t m=cl->eraseMask[si];
-            if(cl->inverted) m=255-m;
-            ctx.selection.mask[si]=m;
-            if(m>0)anySel=true;
-        }
+    Layer* top=nullptr;   // 自上而下首个有效mask层(末层胜出语义)
+    for(auto it=selLayers.rbegin();it!=selLayers.rend();++it){
+        if((*it)->maskTexHandle||(*it)->hasEraseMask()){top=*it;break;}
     }
-    ctx.selection.isEmpty=!anySel;
-    ctx.selection.fromCurves=true;
-    ++ctx.selection.version;
+    if(!top){
+        // 选中线框全无有效mask: 曲线派生选区=空(旧anySel=false口径)
+        ctx.selection.reset(ctx.canvasW,ctx.canvasH);
+        ctx.selection.fromCurves=true;
+        return;
+    }
+    // (#2849) 选区在GPU纹理上完成: 清零selRT+maskCombinePass并集(=拷贝, 层级
+    // inverted取反), CPU副本异步落地(version落地帧再递增 — 过渡帧沿用旧selTex)
+    if(!B){s_curveMaskDirty=true;return;}
+    if(top->maskTexDirty||!top->maskTexHandle)top->uploadMaskTexture();
+    render::TexHandle src=(render::TexHandle)top->maskTexHandle;
+    render::TexHandle selRT=src!=render::INVALID_TEX
+        ?B->createMaskTexture(ctx.canvasW,ctx.canvasH):render::INVALID_TEX;
+    bool ok=selRT!=render::INVALID_TEX;
+    if(ok){
+        if(B->beginPaintTarget(selRT)){
+            B->clearCurrentTarget(0.f,0.f,0.f,0.f);
+            B->endPaintTarget();
+            ok=B->maskCombinePass(selRT,src,1,top->inverted);
+        }else ok=false;
+    }
+    if(ok){
+        if(ctx.selection.w!=ctx.canvasW||ctx.selection.h!=ctx.canvasH||
+           (int)ctx.selection.mask.size()!=ctx.canvasW*ctx.canvasH)
+            ctx.selection.reset(ctx.canvasW,ctx.canvasH);   // 尺寸变才重置(旧mask保活至落地)
+        ctx.selection.fromCurves=true;
+        ctx.selection.isEmpty=false;   // 乐观: 落地帧扫描修正(2帧窗口无人工操作可达)
+        curveSelectionQueueReadback(selRT,ctx.canvasW,ctx.canvasH);   // token内部自增
+    }else{
+        if(selRT!=render::INVALID_TEX)B->destroyTexture(selRT);
+        s_curveMaskDirty=true;   // 选区GPU未就绪: 下帧重试
+    }
 }
 
 static bool s_frameBuilt=false;

@@ -34,17 +34,33 @@ void selectEllipse(Selection& s, int cw, int ch, float cx, float cy, float rx, f
 void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather = 0);
 void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather = 0);
 
-// (#2778) 线框锚点集→eraseMask — 编辑模式与看图模式统一的唯一光栅化算法
-// (编辑器rebuildCurveMasksFromAnchors与看图侧fcc渲染共用):
-// 每条曲线CR采样(8段/弧, isRect直角化)→selectLasso GPU光栅化→面积降序组合
-// (正相MAX并集 / 反相 cur*(255-sub)/255 挖孔)。
-// outMask=输出w*h单字节(内容覆盖); 锚点全无效或GPU未就绪返回false(调用方回退)
-bool rasterizeCurveAnchorsToMask(const std::vector<std::vector<ImVec2>>& anchors,
-                                 const std::vector<char>& isRect,
-                                 const std::vector<char>& isInverted,
-                                 int canvasW, int canvasH, float feather,
-                                 std::vector<uint8_t>& outMask,
-                                 const std::vector<char>* isOpen = nullptr);
+// (#2849风主令) 线框锚点集→覆盖蒙版RT — 纯GPU光栅化(编辑/看图共用唯一实现,
+// 禁止CPU逐像素重复实现): 每条闭合曲线CR采样(8段/弧, isRect直角化, 几何准备)
+// →polygonCoveragePass解析覆盖(R8)→按需GPU羽化(blur_ps与CPU featherSelection
+// 同σ数学, 大半径σ合成多趟)→面积降序组合(正相maskCombinePass MAX并集/
+// 反相挖孔 dst*=(1-cov))。
+// 返回画布空间R8蒙版RT(调用方destroyTexture); 三态:
+//   RT有效 + *outAnyCurve=有闭合有效曲线参与(false=锚点全无效, RT已清零=空mask,
+//   与旧CPU版infos.empty()口径互补 — 看图侧false时回退持久化位图);
+//   RT=INVALID + *outAnyCurve=true = GPU未就绪(已kick后台编译, 调用方下帧重试);
+//   RT=INVALID + *outAnyCurve=false = 无GPU后端/画布无效。
+render::TexHandle rasterizeCurveAnchorsToRT(const std::vector<std::vector<ImVec2>>& anchors,
+                                            const std::vector<char>& isRect,
+                                            const std::vector<char>& isInverted,
+                                            int canvasW, int canvasH, float feather,
+                                            bool* outAnyCurve,
+                                            const std::vector<char>* isOpen = nullptr);
+// (#2849) 曲线蒙版异步落地(选区/范围限制在GPU纹理完成, CPU副本按需异步取用,
+// 禁止同步回读): 层eraseMask副本=GPU R8 RT经beginAsyncReadback, token=maskRev
+// 代数(重建换代即丢弃), 层销毁悬垂丢弃; 每帧editorPollCurveMaskReadbacks推进,
+// modal前置(undo/保存)editorFlushCurveMaskReadbacks冲刷(≤1次GPU拷贝时长)。
+void curveMaskQueueReadback(Layer* l);
+// 选区副本: selRT=GPU选区RT(清零底+maskCombinePass并集拷贝, 槽内保活至读毕),
+// 选区代数内部自增(fromCurves被像素选区替换/换代重建时丢弃)
+void curveSelectionQueueReadback(render::TexHandle selRT, int w, int h);
+bool curveMaskReadbacksBusy();
+void editorPollCurveMaskReadbacks();
+void editorFlushCurveMaskReadbacks();
 // 魔术棒在所有可见图层的合成像素上操作(推荐用于编辑器)
 void selectMagicWandComposite(Selection& s, const std::vector<std::unique_ptr<Layer>>& layers,
                                int canvasW, int canvasH, int sx, int sy,
@@ -104,6 +120,10 @@ struct MaskRefData {
     bool inverted = false;
     const std::vector<uint8_t>* mask = nullptr;
     const std::vector<uint8_t>* rgba = nullptr;
+    // (#2849) GPU直通蒙版(画布空间R8, rasterizeCurveAnchorsToRT产物): 优先于
+    // mask位图(零CPU展开/上传); maskTexOwned=true时消费后销毁。
+    uint32_t maskTex = 0;
+    bool maskTexOwned = false;
 };
 render::TexHandle buildMaskUnionRTFromData(int canvasW, int canvasH,
                                            const std::vector<MaskRefData>& refs);

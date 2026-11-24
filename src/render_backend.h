@@ -455,8 +455,18 @@ public:
   // 不贡献并集(层外=0)。mvp空=按dst的uv直接采样(尺寸对齐1:1)。
   virtual void maskUnionPass(TexHandle dstRT, TexHandle srcMaskTex,
                              bool invert = false,
-                             const Mat4 *mvp = nullptr) {
+                             const Mat4* mvp = nullptr) {
     (void)dstRT; (void)srcMaskTex; (void)invert; (void)mvp;
+  }
+  // (#2849) 蒙版组合pass(矢量线框覆盖位图纯GPU化): mode 1=并集(dst=max(dst,
+  // invert?1-src:src), 硬件MAX混合同maskUnionPass) 2=挖孔(dst*=(1-src), 硬件
+  // 混合 SrcBlend=DEST_COLOR — 反相曲线从累积蒙版挖孔)。与maskUnionPass的
+  // 区别: 无mvp(画布空间1:1对齐)且返回就绪状态(调用方下帧重试, 不静默丢曲线)。
+  // src采样通道自动判定(单通道.r/RGBA.a); dst=单通道蒙版RT(或RGBA仅写A)。
+  virtual bool maskCombinePass(TexHandle dstRT, TexHandle srcTex, int mode,
+                               bool invert = false) {
+    (void)dstRT; (void)srcTex; (void)mode; (void)invert;
+    return false;
   }
   // ④ alpha提取pass: 提取src的alpha写入单通道dstRT(像素图层→蒙版转换)。
   // src(RGBA)与dst(createMaskTexture产物)尺寸须一致。

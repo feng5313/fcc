@@ -37,8 +37,8 @@ void applyEffectChain(const uint8_t* src, uint8_t* dst, int w, int h,
 void polygonCoverage(const std::vector<float>& pts, int cw, int ch,
                      std::vector<uint8_t>& out);
 
-// 线框锚点集 → 画布空间覆盖(语义同 editor::rasterizeCurveAnchorsToMask:
-// CR采样8段/弧 + isRect直角化 + 面积降序组合, I组=挖孔)
+// 线框锚点集 → 画布空间覆盖(语义同 editor::rasterizeCurveAnchorsToRT 的GPU产物:
+// CR采样8段/弧 + isRect直角化 + 面积降序组合, I组=挖孔) — 无GPU缩略图烘焙用
 // anchors = 归一化锚点组; out = canvasW*canvasH 覆盖字节; 全无效返回 false
 bool curveAnchorsCoverage(const std::vector<std::vector<std::pair<float, float>>>& anchors,
                           const std::vector<char>& isRect,
