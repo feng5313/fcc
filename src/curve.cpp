@@ -5002,8 +5002,9 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   static std::vector<ImVec2> s_samples;
   static std::vector<ImVec2> s_anchorsScr;
 
-  // (#14072-6) 编辑器模式: 鼠标悬停在任一锚点上(抓取半径内) → 该曲线所有
-  // 锚点半透明(其余曲线锚点隐藏, 画面更清爽; 曲线本身不受影响)
+  // (#2861) 编辑器模式: 鼠标悬停在任一锚点上(抓取半径内) → 该曲线所有
+  // 锚点颜色高亮; 其余曲线锚点不隐藏, 按离鼠标距离控制透明度(近显远隐;
+  // 曲线本身不受影响)
   int hoverAnchorCurve = -1;
   if (editor::isEditorActive()) {
     for (size_t hci = 0; hci < curves.size() && hoverAnchorCurve < 0; hci++) {
@@ -5058,6 +5059,8 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     // Style: white filled core + curve-color outline, r=4.5px.
     // (#14061-1) 矢量图线框控制点: 鼠标接近(<300px)才显示, 距离越远越透明;
     // 悬停/拖拽中的锚点始终不透明。非矢量曲线保持常显。
+    // (#2861) 悬停锚点所在曲线所有锚点=高亮色填充; 其余曲线锚点不再隐藏,
+    // 同样按离鼠标距离渐隐透明。
     const float anchorFadeDist = 300.0f;
     const size_t nAnch = curve.anchors.size();
     s_anchorsScr.resize(nAnch);
@@ -5067,13 +5070,6 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                                             dispW, dispH, rotationDeg, flipH);
     }
     for (size_t ai = 0; ai < nAnch; ai++) {
-      // (#14072-6) 悬停锚点: 其他曲线锚点隐藏
-      // (#2855) 合并悬停目标曲线不受此隐藏(拖拽中鼠标在源锚点上,
-      // 目标锚点须保持可见)
-      if (hoverAnchorCurve >= 0 && (int)ci != hoverAnchorCurve &&
-          !(g_overlay.isDraggingPoint &&
-            (int)ci == g_overlay.mergeHoverCurveIdx))
-        continue;
       bool isActive = ((int)ci == g_overlay.dragCurveIdx &&
                        (int)ai == g_overlay.dragAnchorIdx) ||
                       ((int)ci == g_overlay.hoverCurveIdx &&
@@ -5081,12 +5077,21 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                       ((int)ci == g_overlay.mergeHoverCurveIdx && // (#2855)
                        (int)ai == g_overlay.mergeHoverAnchorIdx);
       const ImVec2 &p = s_anchorsScr[ai];
+      // (#2855) 拖拽合并目标曲线: 锚点保持全亮(鼠标在源锚点上,
+      // 目标锚点须保持可见)
+      const bool mergeTargetCurve = g_overlay.isDraggingPoint &&
+                                    (int)ci == g_overlay.mergeHoverCurveIdx;
+      // (#2861) 悬停锚点所在曲线: 所有锚点颜色高亮(不透明)
+      const bool hoverCurve =
+          hoverAnchorCurve >= 0 && (int)ci == hoverAnchorCurve;
       float fade = 1.0f;
-      if (g_overlay.isDraggingPoint && (int)ci == g_overlay.mergeHoverCurveIdx)
+      if (mergeTargetCurve)
         fade = 1.0f; // (#2855) 合并目标锚点保持全亮
-      else if (hoverAnchorCurve >= 0)
-        fade = 0.5f;   // (#14072-6) 悬停曲线所有锚点半透明
-      else if (vectorHidden && !isActive) {
+      else if (hoverCurve)
+        fade = 1.0f; // (#2861) 悬停曲线所有锚点高亮
+      else if (hoverAnchorCurve >= 0 || (vectorHidden && !isActive)) {
+        // (#2861/#14061-1) 距离渐隐: 悬停锚点时其余曲线锚点近显远隐;
+        // 无悬停时矢量层控制点按距离渐显
         float dx = p.x - mouseX, dy = p.y - mouseY;
         float d = std::sqrt(dx * dx + dy * dy);
         fade = d < anchorFadeDist ? (1.0f - d / anchorFadeDist) : 0.0f;
@@ -5094,7 +5099,8 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       if (fade <= 0.0f)
         continue;
       float r = isActive ? grabRadius : 4.5f;
-      ImU32 fillColor = isActive ? hoverColor : handleColor;
+      // (#2861) 悬停曲线所有锚点高亮色填充; isActive锚点(悬停/拖拽)放大
+      ImU32 fillColor = (isActive || hoverCurve) ? hoverColor : handleColor;
       ImU32 borderColor = handleBorderColor;
       if (fade < 1.0f) {
         auto fadeCol = [fade](ImU32 c) {
