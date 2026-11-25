@@ -11,6 +11,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 // 提示文本身份哈希（FNV-1a 64bit）。toast 文本即身份：文本变化视为新提示。
 uint64_t tipTextHash(const char* s, size_t len);
@@ -25,6 +27,40 @@ bool tipDismissed(uint64_t h);
 
 // 屏蔽该提示并持久化（主线程调用：WndProc 点击命中路径）
 void tipDismiss(uint64_t h);
+
+// ---- (#2860) 已知 toast 清单：设置面板「提示引导」勾选框数据源 ----
+// showToast 调用过（含已被屏蔽）的提示文本 + 哈希，持久化 fcc.json
+// knownTips，供常规标签页逐条勾选（勾选=弹出；取消勾选=「不再提示」）。
+struct TipKnownEntry {
+    uint64_t hash = 0;
+    std::string text;
+};
+
+// showToast 任意路径（含 lua worker/插件线程）调用：登记提示文本进已知
+// 清单（被屏蔽的也登记，供设置面板重新勾选启用）。只进内存；落盘由主
+// 线程 tipKnownFlush() 经 settingsTick 节流完成。
+void tipKnownRegister(const char* s, size_t len);
+
+// 主线程（settingsTick 节流）：有新登记 → 写 fcc.json knownTips（置脏）
+void tipKnownFlush();
+
+// 主线程（设置面板渲染）：已知清单快照（首次出现顺序）+ dismissed 中
+// 已无文本的遗留哈希（text 为空，UI 显示占位行）
+std::vector<TipKnownEntry> tipKnownList();
+
+// 解除屏蔽并持久化（主线程调用：设置面板重新勾选恢复弹出）
+void tipUndismiss(uint64_t h);
+
+// 全选：全部恢复弹出（主线程调用：设置面板「全选」按钮）
+void tipUndismissAll();
+
+// 反选：反转全部已知提示（含遗留屏蔽哈希）的屏蔽状态（主线程：
+// 设置面板「反选」按钮）
+void tipToggleAll();
+
+// 清除：清空已知清单 + 屏蔽集合，全部提示恢复显示（主线程：
+// 设置面板「清除」按钮）
+void tipKnownClear();
 
 // renderer 每帧登记当前 toast 链接矩形（客户区屏幕坐标）
 struct TipLinkRect {

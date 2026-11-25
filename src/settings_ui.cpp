@@ -2306,6 +2306,7 @@ static void startRepackFlow() {
 bool settingsTick() {
   repackDrainToast();  // 重新打包结果 toast(每帧消费, 无节流)
   shareprog::tick();   // #2410 分享程序制作进度/结果 + libmpv 下载/重启
+  tipKnownFlush();     // (#2860) 「提示引导」已知 toast 清单 → knownTips 置脏
   if (!s_configDirty)
     return false;
   double now = platformGetTime();
@@ -2536,6 +2537,44 @@ void tipsDismissedStore(const std::unordered_set<uint64_t> &in) {
       arr.push_back(buf);
     }
     s_userSettings["dismissedTips"] = arr;
+    settingsSave();
+  } catch (...) {
+  }
+}
+
+// (#2860) 设置面板「提示引导」已知 toast 清单 — s_userSettings["knownTips"]
+// [{h:16进制哈希, t:文本}]（首次出现顺序；哈希同 dismissedTips 的字符串
+// 形式）。登记/溢出丢最老在 tip_dismiss.cpp，此处仅 IO。
+bool tipsKnownLoad(std::vector<TipKnownEntry> &out) {
+  try {
+    auto it = s_userSettings.find("knownTips");
+    if (it != s_userSettings.end() && it->is_array()) {
+      for (const auto &v : *it) {
+        if (!v.is_object() || !v.contains("h") || !v.contains("t")) continue;
+        try {
+          TipKnownEntry e;
+          e.hash = (uint64_t)std::stoull(v["h"].get<std::string>(), nullptr, 16);
+          e.text = v["t"].get<std::string>();
+          if (e.text.empty()) continue;   // 空文本无展示意义
+          out.push_back(std::move(e));
+        } catch (...) {
+        }
+      }
+    }
+  } catch (...) {
+  }
+  return true;
+}
+
+void tipsKnownStore(const std::vector<TipKnownEntry> &in) {
+  try {
+    json arr = json::array();
+    for (const auto &e : in) {
+      char buf[24];
+      snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)e.hash);
+      arr.push_back({{"h", buf}, {"t", e.text}});
+    }
+    s_userSettings["knownTips"] = arr;
     settingsSave();
   } catch (...) {
   }
@@ -5060,6 +5099,42 @@ void renderSettingsWindow() {
           g_config.themeAccentB = (int)(accCol[2] * 255.0f + 0.5f);
           g_config.themeAccentA = (int)(accCol[3] * 255.0f + 0.5f);
           s_configDirty = true;
+        }
+      }
+
+      // ---- 提示引导 (#2860)：toast 提示管理清单（默认折叠）----
+      // 勾选=该提示正常弹出；取消勾选=不再弹出（同 toast 尾部「不再提示」链接）。
+      ImGui::Separator();
+      if (ImGui::CollapsingHeader(_("提示引导"))) {
+        // 首行全局控制：全选=全部恢复弹出；反选=反转屏蔽；清除=清空列表（全部恢复显示）
+        if (ImGui::Button(_("全选"))) tipUndismissAll();
+        ImGui::SameLine();
+        if (ImGui::Button(_("反选"))) tipToggleAll();
+        ImGui::SameLine();
+        if (ImGui::Button(_("清除"))) tipKnownClear();
+        ImGui::TextWrapped("%s", _("勾选的提示正常弹出；取消勾选后不再弹出（同提示上的「不再提示」）"));
+        const std::vector<TipKnownEntry> tips = tipKnownList();
+        if (tips.empty()) {
+          ImGui::TextDisabled("%s", _("暂无已登记提示"));
+        } else {
+          for (const auto& t : tips) {
+            char hashBuf[24];
+            snprintf(hashBuf, sizeof(hashBuf), "%016llx",
+                     (unsigned long long)t.hash);
+            ImGui::PushID(hashBuf);   // 哈希字符串作稳定 ID（文本含 ## 等不碰撞）
+            // 遗留屏蔽哈希无文本 → 占位行；动态长文本截断防面板溢出
+            std::string label = t.text.empty()
+                ? std::string(_("未知提示")) + " 0x" + hashBuf : t.text;
+            if (label.size() > 90) label = label.substr(0, 87) + "...";
+            bool on = !tipDismissed(t.hash);   // 默认勾选=未屏蔽
+            if (ImGui::Checkbox(label.c_str(), &on)) {
+              if (on) tipUndismiss(t.hash);    // 重新勾选：恢复弹出
+              else    tipDismiss(t.hash);      // 取消勾选：屏蔽（同「不再提示」）
+            }
+            if (t.text.size() > 90 && ImGui::IsItemHovered())
+              ImGui::SetTooltip("%s", t.text.c_str());
+            ImGui::PopID();
+          }
         }
       }
 

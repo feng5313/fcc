@@ -3,10 +3,13 @@
 // ============================================================================
 #include "tip_dismiss.h"
 
-#include "settings_ui.h"   // tipsDismissedLoad/Store（fcc.json 持久化）
+#include "settings_ui.h"   // tipsDismissedLoad/Store + tipsKnownLoad/Store（fcc.json 持久化）
 
 #include <mutex>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace {
 
@@ -15,6 +18,13 @@ std::mutex s_mtx;
 std::unordered_set<uint64_t> s_dismissed;   // 已屏蔽提示哈希
 bool s_loaded = false;                      // tipDismissInit 是否已快照
 TipLinkRect s_toastLink;                    // 当前帧 toast 链接矩形
+
+// (#2860) 已知 toast 清单（设置面板「提示引导」数据源，保序）
+constexpr size_t kKnownMaxEntries = 500;    // json 体积上限：溢出丢最老
+constexpr size_t kKnownMaxText = 200;       // 动态文本（拼接文件名等）截断
+std::vector<TipKnownEntry> s_known;
+std::unordered_map<uint64_t, size_t> s_knownIndex;   // hash → 下标（去重）
+bool s_knownDirty = false;
 
 }  // namespace
 
@@ -33,6 +43,97 @@ void tipDismissInit() {
     if (s_loaded) return;
     s_loaded = true;
     tipsDismissedLoad(s_dismissed);
+    // (#2860) 已知 toast 清单随启动加载（tipKnownFlush 置脏前先有旧数据）
+    tipsKnownLoad(s_known);
+    for (size_t i = 0; i < s_known.size(); ++i)
+        s_knownIndex.emplace(s_known[i].hash, i);
+}
+
+void tipKnownRegister(const char* s, size_t len) {
+    if (!s || len == 0) return;
+    uint64_t h = tipTextHash(s, len);
+    std::lock_guard<std::mutex> lk(s_mtx);
+    if (s_knownIndex.count(h)) return;
+    std::string text(s, len > kKnownMaxText ? kKnownMaxText : len);
+    if (s_known.size() >= kKnownMaxEntries) {
+        // 溢出丢最老；下标整体平移 → 索引重建（500 条一次 O(n)，极罕见）
+        s_known.erase(s_known.begin());
+        s_knownIndex.clear();
+        for (size_t i = 0; i < s_known.size(); ++i)
+            s_knownIndex.emplace(s_known[i].hash, i);
+    }
+    s_knownIndex.emplace(h, s_known.size());
+    s_known.push_back({h, std::move(text)});
+    s_knownDirty = true;
+}
+
+void tipKnownFlush() {
+    std::vector<TipKnownEntry> snap;
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        if (!s_knownDirty) return;
+        s_knownDirty = false;   // 先复位：落盘期间新登记 → 下轮 tick 再写
+        snap = s_known;
+    }
+    tipsKnownStore(snap);   // 主线程：写 s_userSettings["knownTips"] + 置脏
+}
+
+std::vector<TipKnownEntry> tipKnownList() {
+    std::lock_guard<std::mutex> lk(s_mtx);
+    std::vector<TipKnownEntry> out;
+    out.reserve(s_known.size() + 8);
+    for (const auto& k : s_known) out.push_back(k);
+    // #2836 时代屏蔽的遗留哈希无文本记录 → 追加占位条目（text 空），
+    // 供设置面板显示并重新勾选启用。
+    for (uint64_t h : s_dismissed)
+        if (!s_knownIndex.count(h)) out.push_back({h, std::string()});
+    return out;
+}
+
+void tipUndismiss(uint64_t h) {
+    std::unordered_set<uint64_t> all;
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        if (!s_dismissed.erase(h)) return;   // 未屏蔽，无需落盘
+        all = s_dismissed;
+    }
+    tipsDismissedStore(all);
+}
+
+void tipUndismissAll() {
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        if (s_dismissed.empty()) return;
+        s_dismissed.clear();
+    }
+    tipsDismissedStore({});   // 全选：全部恢复弹出
+}
+
+void tipToggleAll() {
+    std::unordered_set<uint64_t> next;
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        if (s_known.empty() && s_dismissed.empty()) return;
+        // 全集 = 已知清单 + 遗留屏蔽哈希；反选后屏蔽 = 全集 − 原屏蔽
+        std::unordered_set<uint64_t> all;
+        for (const auto& k : s_known) all.insert(k.hash);
+        for (uint64_t h : s_dismissed) all.insert(h);
+        for (uint64_t h : all)
+            if (!s_dismissed.count(h)) next.insert(h);
+    }
+    tipsDismissedStore(next);
+}
+
+void tipKnownClear() {
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        s_known.clear();
+        s_knownIndex.clear();
+        s_dismissed.clear();
+        s_knownDirty = false;   // 空态与即将写出的空 json 一致
+    }
+    tipsDismissedStore({});   // 清除：全部恢复显示
+    tipsKnownStore({});       // 清空已知清单
 }
 
 bool tipDismissed(uint64_t h) {

@@ -396,6 +396,8 @@ struct ViewerState {
     }
 
     void showToast(const std::string& text) {
+        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选启用）
+        tipKnownRegister(text.c_str(), text.size());
         // (#2836) 已被用户「不再提示」屏蔽的 toast 不再弹出
         if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
         toastText = text;
@@ -407,6 +409,8 @@ struct ViewerState {
     }
     void showToast(const std::string& text, double duration,
                    ImU32 color = kToastColDefault) {   // 颜色参数
+        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选启用）
+        tipKnownRegister(text.c_str(), text.size());
         // (#2836) 已被用户「不再提示」屏蔽的 toast 不再弹出
         if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
         toastText = text;
