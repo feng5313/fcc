@@ -848,11 +848,12 @@ void editorFinishVectorStroke(Layer* strokeLayer,
 
 // (#2830) 矢量图画笔开始: 新建笔迹承载层(实时dab=像素画笔同路径渲染);
 // 返回nullptr=失败(画布未就绪)
+// (#14332风主令) 新画的矢量图曲线=最上层: 承载层插入图层栈顶
+// (收尾向下合并仅看紧邻下方=原顶层矢量线框层, 合并结果仍在顶部)
 static Layer* editorBeginVectorStrokeLayer(){
     auto&ctx=editorCtx();
     if(ctx.canvasW<=0||ctx.canvasH<=0)return nullptr;
-    Layer* nl=ctx.addLayerAt(std::clamp(ctx.activeLayerIdx+1,0,
-                                        (int)ctx.layers.size()),
+    Layer* nl=ctx.addLayerAt((int)ctx.layers.size(),   // 最上层
                              nextVectorLayerName(ctx,true));
     return nl;
 }
@@ -2111,6 +2112,85 @@ static HoverPresetParams s_hoverPresetParams;
 // 喷枪CPU预览用全局seed (已废弃, 预览改用GPU)
 uint32_t g_airbrushSeed = 0;
 
+// ============================================================================
+// (#2862) 历史画笔: 会话期矢量画笔使用记录 (画笔标签页"笔迹"下方)
+// 显示60格 = 第1格当前画笔(实时自动更新, 排最前) + 59条FIFO记录(新的靠前)
+// ============================================================================
+struct BrushHistEntry { float sz=0,hd=0,op=0; int sh=0; uint8_t col[4]={0,0,0,0}; };
+static std::vector<BrushHistEntry> s_brushHist;
+static BrushPreviewCache s_histPreviewCache[60];    // 历史画笔图标缓存
+static int s_hoveredHist = -1;                      // 悬浮历史按钮索引(-1无, 供独立预览窗)
+static BrushHistEntry s_hoverHistEntry;             // 悬浮历史项参数
+// 20秒规则: 实际绘画收尾时装载快照; 参数被修改→取消, 稳定超20秒→入队
+static struct BrushHistPending {
+    bool armed = false;
+    double steadySince = 0;
+    BrushHistEntry snap;
+} s_brushHistPending;
+
+static bool brushHistSame(const BrushHistEntry& a, const BrushHistEntry& b){
+    return a.sz==b.sz && a.hd==b.hd && a.op==b.op && a.sh==b.sh && !memcmp(a.col,b.col,4);
+}
+static BrushHistEntry brushHistFromCtx(const EditorContext& ctx){
+    BrushHistEntry e;
+    e.sz=ctx.brush.size; e.hd=ctx.brush.hardness; e.op=ctx.brush.opacity;
+    e.sh=(int)ctx.brush.shape;
+    memcpy(e.col,ctx.brush.color,4);
+    return e;
+}
+// (#14332) 当前编辑图片中所有矢量线框/曲线所用画笔(实时: 每帧重收集)
+// — 图层栈顶→底遍历(新画的在上=靠前), 层内曲线按序, 同参数去重
+static std::vector<BrushHistEntry> brushHistFromCanvas(const EditorContext& ctx){
+    std::vector<BrushHistEntry> out;
+    for(int li=(int)ctx.layers.size()-1;li>=0;li--){
+        const Layer* l=ctx.layers[li].get();
+        if(!l||!l->isCurveLayer||!l->isVectorLayer)continue;
+        for(const auto& st : l->curveStyles){
+            BrushHistEntry e;
+            e.sz=st.size; e.hd=st.hardness; e.op=st.opacity;
+            e.sh=st.shape;
+            memcpy(e.col,st.color,4);
+            bool dup=false;
+            for(const auto& x:out)if(brushHistSame(x,e)){dup=true;break;}
+            if(!dup)out.push_back(e);
+        }
+    }
+    return out;
+}
+// FIFO入队(头插=新的靠前), 自动去重: 相同项先移除; 上限59(第1格留当前画笔)
+static void brushHistPush(const BrushHistEntry& e){
+    s_brushHist.erase(std::remove_if(s_brushHist.begin(),s_brushHist.end(),
+        [&](const BrushHistEntry& x){return brushHistSame(x,e);}),s_brushHist.end());
+    s_brushHist.insert(s_brushHist.begin(),e);
+    if(s_brushHist.size()>59)s_brushHist.resize(59);
+}
+// (#2862) 实际绘画收尾: 装载20秒规则快照(参数保持20秒未修改→入队)
+static void editorBrushHistArm(){
+    s_brushHistPending.snap = brushHistFromCtx(editorCtx());
+    s_brushHistPending.steadySince = ImGui::GetTime();
+    s_brushHistPending.armed = true;
+}
+
+void editorBrushHistoryTick(){
+    // (#2862) 历史按钮悬浮状态每帧重置(画笔面板悬停时设置, 独立预览窗消费;
+    // 放tick保证面板未渲染/工具切走时不残留悬浮预览框)
+    s_hoveredHist = -1;
+    if(!s_brushHistPending.armed)return;
+    BrushHistEntry cur = brushHistFromCtx(editorCtx());
+    if(!brushHistSame(cur,s_brushHistPending.snap)){  // 参数已修改→取消
+        s_brushHistPending.armed = false;
+        return;
+    }
+    if(ImGui::GetTime()-s_brushHistPending.steadySince > 20.0){  // 保留超20秒未修改→入队
+        brushHistPush(s_brushHistPending.snap);
+        s_brushHistPending.armed = false;
+    }
+}
+
+void editorBrushHistoryRecordSave(){
+    brushHistPush(brushHistFromCtx(editorCtx()));
+}
+
 static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize, float hardness,
                                        float opacity, float flow, int shape, const uint8_t color[4],
                                        int texW, int texH, bool horizontal=true) {
@@ -2195,9 +2275,16 @@ static void cleanupBrushPreviewCache() {
                 s_presetPreviewCache[i].tex = render::INVALID_TEX;
             }
         }
+        for(int i=0;i<60;i++) {   // (#2862) 历史画笔图标缓存
+            if(s_histPreviewCache[i].tex != render::INVALID_TEX) {
+                render::g_backend->destroyTexture(s_histPreviewCache[i].tex);
+                s_histPreviewCache[i].tex = render::INVALID_TEX;
+            }
+        }
     }
     s_brushPreviewCache.valid = false;
     for(int i=0;i<12;i++) s_presetPreviewCache[i].valid = false;
+    for(int i=0;i<60;i++) s_histPreviewCache[i].valid = false;   // (#2862)
 }
 
 // ============================================================================
@@ -2270,6 +2357,50 @@ static void cleanupShapeIconCache() {
             s_shapeIconCache[i].shape = -1;
         }
     }
+}
+
+// (#14332) 矢量图线框/曲线拖拽预览dab: GPU渲染单个dab(与实际笔迹同一
+// paintDabs路径, 含形状/硬度/透明度), 拖拽预览逐dab AddImage缩放绘制。
+// 按 shape/颜色/硬度/透明度 指纹缓存(拖拽期参数稳定→单纹理复用)
+static struct DabIconCache {
+    render::TexHandle tex = render::INVALID_TEX;
+    int shape = -1;
+    uint8_t col[4] = {0,0,0,0};
+    float hd = -1.f, op = -1.f;
+} s_dabIconCache;
+
+ImTextureID editorDabIconTexture(int shape, const uint8_t col[4],
+                                 float hardness, float opacity){
+    if(!render::g_backend)return (ImTextureID)nullptr;
+    if(s_dabIconCache.tex != render::INVALID_TEX && s_dabIconCache.shape == shape &&
+       !memcmp(s_dabIconCache.col,col,4) && s_dabIconCache.hd == hardness &&
+       s_dabIconCache.op == opacity)
+        return toImTex(s_dabIconCache.tex);
+    const int sz = 64;
+    if(s_dabIconCache.tex == render::INVALID_TEX){
+        s_dabIconCache.tex = render::g_backend->createStagingTexture(sz,sz);
+        if(s_dabIconCache.tex == render::INVALID_TEX)return (ImTextureID)nullptr;
+    }
+    render::g_backend->beginPaintTarget(s_dabIconCache.tex);
+    render::g_backend->clearCurrentTarget(0.f,0.f,0.f,0.f);
+    render::g_backend->endPaintTarget();
+    // 中心单个dab, 半径贴近纹理边界(AddImage按dab半径缩放绘制)
+    float dabX = (float)sz*0.5f, dabY = (float)sz*0.5f;
+    float radius = (float)sz*0.5f;
+    // 喷枪多pass填充颗粒密度(同笔迹预览口径); 其他形状单pass
+    int passes = (shape == 2) ? 6 : 1;
+    for(int p = 0; p < passes; p++){
+        render::g_backend->beginPaintTarget(s_dabIconCache.tex);
+        render::g_backend->paintDabs(&dabX,&dabY,1, radius, hardness, opacity,
+                                      col[0]/255.f,col[1]/255.f,col[2]/255.f,
+                                      0, sz, sz, render::INVALID_TEX, shape);
+        render::g_backend->endPaintTarget();
+    }
+    s_dabIconCache.shape = shape;
+    memcpy(s_dabIconCache.col,col,4);
+    s_dabIconCache.hd = hardness;
+    s_dabIconCache.op = opacity;
+    return toImTex(s_dabIconCache.tex);
 }
 
 // ============================================================================
@@ -4449,6 +4580,27 @@ void editorUnifiedSave(const std::string& path){
 }
 
 // ============================================================================
+// (#2862) 半透明色块透出底色标准棋盘格 — 与图片显示区(全透明时)棋盘格同款:
+// 同ps.hlsl GPU checker口径((x+y)%2交替, 102/153灰), 8px方格逐格绘制
+// (无纹理采样拉伸, 小尺寸区域不产生斜纹摩尔纹)
+// ============================================================================
+static void drawColorCheckerUnder(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx){
+    const int cell = 8;
+    const ImU32 colA = IM_COL32(102,102,102,255);   // (x+y)偶
+    const ImU32 colB = IM_COL32(153,153,153,255);   // (x+y)奇
+    const int x0=(int)mn.x, y0=(int)mn.y;
+    const int x1=(int)mx.x, y1=(int)mx.y;
+    for(int y=y0;y<y1;y+=cell){
+        for(int x=x0;x<x1;x+=cell){
+            float ex=std::min((float)(x+cell),mx.x), ey=std::min((float)(y+cell),mx.y);
+            if(ex<=(float)x||ey<=(float)y)continue;
+            dl->AddRectFilled(ImVec2((float)x,(float)y),ImVec2(ex,ey),
+                              ((((x-x0)/cell)+((y-y0)/cell))&1)?colB:colA);
+        }
+    }
+}
+
+// ============================================================================
 // 左面板: 编辑工具+属性 (吸附图片左/右边缘, isLeftSide记忆默认侧)
 // ============================================================================
 static void renderLeftPanel(){
@@ -4736,10 +4888,12 @@ static void renderLeftPanel(){
         ImU32 grayFrameCol=IM_COL32(120,120,130,200);
         ImU32 fgCol=IM_COL32(ctx.brush.color[0],ctx.brush.color[1],ctx.brush.color[2],ctx.brush.color[3]);
         ImU32 bgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
-        // 先画背景色(下层)
+        // 先画背景色(下层) — (#2862) 半透明时透出底色标准棋盘格
+        if(ctx.gradient.c2[3]<255)drawColorCheckerUnder(dl,bgMin,bgMax);
         dl->AddRectFilled(bgMin,bgMax,bgCol,2.f);
         dl->AddRect(bgMin,bgMax,grayFrameCol,2.f,0,1.f);
-        // 再画前景色(上层)
+        // 再画前景色(上层) — (#2862) 半透明时透出底色标准棋盘格
+        if(ctx.brush.color[3]<255)drawColorCheckerUnder(dl,fgMin,fgMax);
         dl->AddRectFilled(fgMin,fgMax,fgCol,2.f);
         dl->AddRect(fgMin,fgMax,grayFrameCol,2.f,0,1.f);
 
@@ -5013,13 +5167,9 @@ static void renderLeftPanel(){
                     presets[i].sz, presets[i].hd,
                     presets[i].op*ctx.brush.color[3]/255.f, 1.f,
                     presets[i].sh, ctx.brush.color, iconSize, iconSize, false);
-                // 背景: 自动使用当前背景色 (hover时向白加亮30%)
-                // (#14072-5) 背景色alpha通道参与(透明融合, 不再硬编码255)
-                auto brighten=[](uint8_t c)->uint8_t{return (uint8_t)(c+(255-c)*0.3f);};
-                ImU32 presetBgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
-                ImU32 presetBgHov=IM_COL32(brighten(ctx.gradient.c2[0]),brighten(ctx.gradient.c2[1]),brighten(ctx.gradient.c2[2]),ctx.gradient.c2[3]);
-                dl->AddRectFilled(mn,mx,presetBgCol,4.f);
-                if(hov)dl->AddRectFilled(mn,mx,presetBgHov,4.f);
+                // 背景: (#14332) 统一=全透明+标准棋盘格(不再用当前背景色)
+                drawColorCheckerUnder(dl,mn,mx);
+                if(hov)dl->AddRectFilled(mn,mx,IM_COL32(255,255,255,38),4.f);
                 // 用clip rect限制笔迹在按钮范围内
                 if(s_presetPreviewCache[i].tex != render::INVALID_TEX) {
                     ImTextureID tid=toImTex(s_presetPreviewCache[i].tex);
@@ -5078,9 +5228,8 @@ static void renderLeftPanel(){
             float previewW=ImGui::GetContentRegionAvail().x;
             ImVec2 pos=ImGui::GetCursorScreenPos();
             ImDrawList*dl=ImGui::GetWindowDrawList();
-            // 背景: 自动使用当前背景色
-            ImU32 bgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
-            dl->AddRectFilled(pos,{pos.x+previewW,pos.y+previewH},bgCol,3.f);
+            // 背景: (#14332) 统一=全透明+标准棋盘格(不再用当前背景色)
+            drawColorCheckerUnder(dl,pos,{pos.x+previewW,pos.y+previewH});
             // 用真实渲染的笔迹纹理(仅显示当前画笔, 不受悬浮预设影响), 前景色自动使用当前前景色
             int texW=(int)previewW, texH=(int)previewH;
             renderBrushPreviewTexture(s_brushPreviewCache,
@@ -5092,6 +5241,82 @@ static void renderLeftPanel(){
             }
             // 占位推进布局光标, 避免与下方内容重叠
             ImGui::Dummy(ImVec2(previewW, previewH));
+        }
+        // (#2862) 历史画笔: 笔迹下方可折叠类别(默认折叠)
+        // 显示60格(自动去重): [0]当前画笔(实时) → 当前图片所有矢量线框/曲线
+        // 所用画笔(实时自动更新, #14332) → FIFO记录(实际绘画保持20秒未修改
+        // 参数/保存时入队, 新的靠前)
+        ImGui::Separator();
+        {
+            static bool s_histOpen = false;   // 默认折叠
+            BrushHistEntry cur = brushHistFromCtx(ctx);
+            // 显示序列(去重): 当前画笔 → 文档矢量曲线画笔(实时) → FIFO记录
+            std::vector<BrushHistEntry> disp;
+            disp.reserve(60);
+            disp.push_back(cur);
+            auto pushUnique=[&](const BrushHistEntry& e){
+                for(const auto& x:disp)if(brushHistSame(x,e))return;
+                if(disp.size()<60)disp.push_back(e);
+            };
+            for(const auto& e:brushHistFromCanvas(ctx))pushUnique(e);
+            for(const auto& e:s_brushHist)pushUnique(e);
+            char head[64];
+            snprintf(head,sizeof head,"%s (%d)",_("历史画笔"),(int)disp.size());
+            ImGuiTreeNodeFlags hf = s_histOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+            s_histOpen = ImGui::CollapsingHeader(head,hf);
+            if(s_histOpen){
+                int btnPerRow=6;
+                float gap=2.f;
+                float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
+                ImDrawList*dl=ImGui::GetWindowDrawList();
+                // 显示序列: [0]=当前画笔(实时) [1..]=文档矢量曲线画笔(实时)→FIFO记录
+                for(int i=0;i<(int)disp.size();i++){
+                    if(i%btnPerRow>0)ImGui::SameLine(0,gap);
+                    const BrushHistEntry* e = &disp[i];
+                    bool isCur = (i==0);
+                    ImGui::PushID(300+i);
+                    // 纯手动按钮检测(同预设画笔), 不用InvisibleButton
+                    ImGuiWindow*pw=ImGui::GetCurrentWindow();
+                    ImGuiID pid=pw->GetID("##hist");
+                    ImRect hbb(pw->DC.CursorPos,{pw->DC.CursorPos.x+btnSz,pw->DC.CursorPos.y+btnSz});
+                    ImGui::ItemSize(ImVec2(btnSz,btnSz),0);
+                    bool hAdded=ImGui::ItemAdd(hbb,pid);
+                    ImVec2 mn=hbb.Min,mx=hbb.Max;
+                    bool hov=hAdded&&hbb.Contains(ImGui::GetIO().MousePos);
+                    bool hlclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                    // 以实际笔迹作为图标(该画笔自己的颜色)
+                    int iconSize=(int)btnSz;
+                    renderBrushPreviewTexture(s_histPreviewCache[i],
+                        e->sz, e->hd, e->op, 1.f, e->sh, e->col, iconSize, iconSize, false);
+                    // 背景: (#14332) 统一=全透明+标准棋盘格(不再用当前背景色)
+                    drawColorCheckerUnder(dl,mn,mx);
+                    if(hov)dl->AddRectFilled(mn,mx,IM_COL32(255,255,255,38),4.f);
+                    if(s_histPreviewCache[i].tex != render::INVALID_TEX) {
+                        ImTextureID tid=toImTex(s_histPreviewCache[i].tex);
+                        if(tid) dl->AddImage(tid, mn, mx, ImVec2(0,0), ImVec2(1,1));
+                    }
+                    // 边框: 当前画笔项=选中色
+                    dl->AddRect(mn,mx,isCur?eSel(255):IM_COL32(100,100,110,180),4.f,0,1.f);
+                    // 悬浮: 独立笔迹预览框(见renderEditorPanels悬浮预览区)
+                    if(hov){
+                        s_hoveredHist = i;
+                        s_hoverHistEntry = *e;
+                        uiTip("%s (%s%.1f %s%.2f %s%.2f)",
+                              isCur?_("当前画笔"):_("历史画笔"),
+                              _("大小"),e->sz,_("硬度"),e->hd,_("透明度"),e->op);
+                    }
+                    // 左键: 应用该画笔参数到当前画笔(当前项=自身无操作)
+                    if(hlclk && !isCur){
+                        ctx.brush.size=e->sz;
+                        ctx.brush.hardness=e->hd;
+                        ctx.brush.opacity=e->op;   // 与col[3]一致(#14072-8口径)
+                        memcpy(ctx.brush.color,e->col,4);
+                        ctx.brush.shape=(BrushShape)e->sh;
+                        g_viewer.needsUpdate=true;
+                    }
+                    ImGui::PopID();
+                }
+            }
         }
         break;}
     case Tool::Fill:
@@ -6205,21 +6430,8 @@ static void renderRightPanel(){
         if(ctx.animMode) thumbStartX += statusBtnSize+2; // 动画帧按钮占位
         ImVec2 thumbTL={thumbStartX,rowStart.y};
         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
-        // 棋盘格透明背景 — 预渲染纹理替代逐格绘制
-        {
-            static uint32_t s_checkerHandle=0;
-            if(!s_checkerHandle&&render::g_backend){
-                s_checkerHandle=render::g_backend->createStreamingTexture(8,8);
-                uint8_t ck[8*8*4];
-                for(int yy=0;yy<8;yy++)for(int xx=0;xx<8;xx++){
-                    uint8_t v=((xx+yy)&1)?153:204;
-                    int idx=(yy*8+xx)*4;
-                    ck[idx]=v;ck[idx+1]=v;ck[idx+2]=v;ck[idx+3]=255;
-                }
-                render::g_backend->updateTextureData(s_checkerHandle,ck,8,8);
-            }
-            if(s_checkerHandle)wdl->AddImage(toImTex(s_checkerHandle),thumbTL,thumbBR,ImVec2(0,0),ImVec2(1,1));
-        }
+        // 棋盘格透明背景 — (#2862) 与图片显示区同款标准棋盘格(共用helper)
+        drawColorCheckerUnder(wdl,thumbTL,thumbBR);
         wdl->AddImage(tid,thumbTL,thumbBR,ImVec2(0,0),ImVec2(1,1));
         if(isDark){
             wdl->AddRect(thumbTL,thumbBR,IM_COL32(120,120,130,255),0,0,1.5f);
@@ -6393,23 +6605,10 @@ static void renderRightPanel(){
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
         if(visClick){ctx.showCheckerBg=!ctx.showCheckerBg;ctx.markDirty();}
         if(visHover)uiTip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
-        // 棋盘格缩略图 — 预渲染纹理
-        ImVec2 thumbTL={rowStart.x+statusBtnSize+2,rowStart.y};
-        ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
-        {
-            static uint32_t s_chkHandle2=0;
-            if(!s_chkHandle2&&render::g_backend){
-                s_chkHandle2=render::g_backend->createStreamingTexture(8,8);
-                uint8_t ck[8*8*4];
-                for(int yy=0;yy<8;yy++)for(int xx=0;xx<8;xx++){
-                    uint8_t v=((xx+yy)&1)?153:204;
-                    int idx=(yy*8+xx)*4;
-                    ck[idx]=v;ck[idx+1]=v;ck[idx+2]=v;ck[idx+3]=255;
-                }
-                render::g_backend->updateTextureData(s_chkHandle2,ck,8,8);
-            }
-            if(s_chkHandle2)wdl->AddImage(toImTex(s_chkHandle2),thumbTL,thumbBR,ImVec2(0,0),ImVec2(1,1));
-        }
+         // 棋盘格缩略图 — (#2862) 与图片显示区同款标准棋盘格(共用helper)
+         ImVec2 thumbTL={rowStart.x+statusBtnSize+2,rowStart.y};
+         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
+         drawColorCheckerUnder(wdl,thumbTL,thumbBR);
         // 名称
         float textX=thumbBR.x+4;
         float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
@@ -6884,14 +7083,23 @@ static void handleCanvasInteraction(){
             // 线框/Curve工具)自动成为矢量图线框 — 边线用当前画笔参数,
             // 命名"矢量图<id>"; 右键画的用背景色(左键=前景色), 均不自动绑定
             bool asVector=ctx.brush.vectorMode;
+            // (#14332风主令) 新画的矢量图线框/曲线=最上层插入(非矢量线框
+            // 保持活动层上方不动); 末尾插入既有层索引不变(多选恢复见下)
+            bool topMost=asVector||inheritVector;
             int inserted=0;
+            int baseIdx=-1;   // 首个新层索引(END插入路径)
             for(int ci=part.totalCurves;ci<curCount;ci++){
                 if(!overlayCurveValid(curves[ci]))continue;
                 // (#2820/#14009-3) 反相只保留曲线自身inverted标志(右键菜单/快捷键设置),
                 // invertMode/Shift绘制反相已删除
                 bool invertThis=curves[ci].inverted;
-                Layer* nL=ctx.addLayer(asVector?nextVectorLayerName(ctx,true)
-                                              :ctx.uniqueLayerName(_("线框")));
+                Layer* nL = topMost
+                    ? ctx.addLayerAt((int)ctx.layers.size(),
+                                     asVector?nextVectorLayerName(ctx,true)
+                                             :ctx.uniqueLayerName(_("线框")))
+                    : ctx.addLayer(asVector?nextVectorLayerName(ctx,true)
+                                           :ctx.uniqueLayerName(_("线框")));
+                if(baseIdx<0)baseIdx=(int)ctx.layers.size()-1;
                 inserted++;
                 nL->isCurveLayer=true;
                 nL->initEraseMask();
@@ -6911,29 +7119,44 @@ static void handleCanvasInteraction(){
                 nL->curveInverted.push_back(invertThis); // 反相线框标志
                 nL->curveOpen.push_back(curves[ci].open?1:0);  // (#2820) 非闭合曲线
                 Layer::VectorStyle vst{};   // (#2820) 默认样式(后续面板调节)
-                if(asVector){   // (#14072-2) 边线=当前画笔参数; 右键画=背景色(左键=前景色); 不自动绑定
+                if(asVector){   // (#14072-2) 边线=当前画笔参数; 右键画=背景色(左键=前景色)
                     vst=vectorStyleFromBrush(ctx);
                     if(editorCurveDrawnWithRmb){
                         memcpy(vst.color,ctx.gradient.c2,4);
                         vst.opacity=ctx.gradient.c2[3]/255.f;
                     }
                 }
+                // (#2862) 绑定线框勾选时: 左键新画的线框、曲线默认绑定当前画笔
+                // (右键画的不自动绑定, #14332风主令)
+                if(asVector && ctx.brush.bindFrame && !editorCurveDrawnWithRmb)
+                    vst.brushBound=true;
                 nL->curveStyles.push_back(vst);
                 // 同步inverted到曲线overlay (用于绘制颜色)
                 curves[ci].inverted=invertThis;
             }
-            // (#2735) 重建多选 = 原选中(>prevActive的索引平移+inserted) ∪ 新建图层
+            // (#2735) 重建多选 = 原选中 ∪ 新建图层
             // addLayer内部会清多选并设activeLayerIdx=最后插入的图层(保留)
             if(inserted>0){
                 ctx.multiSelectIndices.clear();
-                for(int idx:prevSel){
-                    int shifted=idx+(idx>prevActive?inserted:0);
-                    if(shifted>=0&&shifted<(int)ctx.layers.size())
-                        ctx.multiSelectIndices.insert(shifted);
+                if(topMost){
+                    // (#14332) 末尾插入: 既有层索引不变, 多选=原选中∪新层, 活动层=最后新建
+                    for(int idx:prevSel){
+                        if(idx>=0&&idx<(int)ctx.layers.size())
+                            ctx.multiSelectIndices.insert(idx);
+                    }
+                    for(int k=0;k<inserted;k++)
+                        ctx.multiSelectIndices.insert(baseIdx+k);
+                    ctx.activeLayerIdx=baseIdx+inserted-1;
+                }else{
+                    for(int idx:prevSel){
+                        int shifted=idx+(idx>prevActive?inserted:0);
+                        if(shifted>=0&&shifted<(int)ctx.layers.size())
+                            ctx.multiSelectIndices.insert(shifted);
+                    }
+                    for(int k=1;k<=inserted;k++)
+                        ctx.multiSelectIndices.insert(prevActive+k);
+                    ctx.activeLayerIdx=prevActive+inserted; // 活动层=最后新建的线框层(必在集合内)
                 }
-                for(int k=1;k<=inserted;k++)
-                    ctx.multiSelectIndices.insert(prevActive+k);
-                ctx.activeLayerIdx=prevActive+inserted; // 活动层=最后新建的线框层(必在集合内)
                 ctx.sanitizeSelection();                // (#2745) 插入后自愈(索引平移后的一致性)
             }
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
@@ -7414,8 +7637,10 @@ static void handleCanvasInteraction(){
                 s_vecStroke.rmb=false;
                 s_paint.gpuLayers.clear();
                 // 笔迹层像素仅预览: 不走gpuPaintEnd回读, 直接转矢量曲线
-                // (#14072-2) 不自动绑定(风主令), bindBrush=false
-                editorFinishVectorStroke(sl,pts,false,useBg);
+                // (#2862) 绑定线框勾选时: 左键新画的矢量笔画默认绑定当前画笔
+                // (右键=背景色笔画不自动绑定, #14332风主令)
+                editorFinishVectorStroke(sl,pts,ctx.brush.bindFrame&&!useBg,useBg);
+                editorBrushHistArm();   // (#2862) 历史画笔20秒规则装载快照
             }
             break;
         }
@@ -7485,6 +7710,7 @@ static void handleCanvasInteraction(){
         }
         if(lRel&&s_paint.painting){
             s_paint.painting=false;
+            if(!eraser)editorBrushHistArm();   // (#2862) 历史画笔20秒规则装载快照(实际绘画, 橡皮不入)
             if(s_paint.gpuActive){
                 if(s_paint.strokeLayer){
                     // (#14080) 承载层合并回目标层(over合成/变换层dab重放)
@@ -8898,6 +9124,7 @@ void renderEditorPanels(){
     // 这里通过renderCanvasInteraction处理鼠标操作
     handleCanvasInteraction();
     editorSyncBrushBoundEdges();   // (#2830) 绑定期画笔参数实时同步到已绑定边线
+    editorBrushHistoryTick();      // (#2862) 历史画笔20秒规则检查(参数保持20秒未修改→入队)
     editorUpdateBrushCursorFrame();  // (#2678风主令) GPU统一光标帧钩子(箭头恢复转换)
     // 左右面板
     renderLeftPanel();
@@ -9033,16 +9260,25 @@ void renderEditorPanels(){
         }
     }
 
-    // 预设画笔悬浮独立预览框 — 使用ForegroundDrawList保证始终在最上层
-    if(s_hoveredPreset >= 0){
+    // 预设/历史画笔悬浮独立预览框 — 使用ForegroundDrawList保证始终在最上层
+    if(s_hoveredHist >= 0 || s_hoveredPreset >= 0){
         static BrushPreviewCache s_hoverPreviewCache;
         float pvW=200.f, pvH=80.f;
-        // 渲染悬浮预设的笔迹到纹理 (前景色自动使用当前前景色)
+        // (#2862) 历史按钮悬浮: 用该项自己的画笔参数与颜色;
+        // 预设悬浮: 前景色自动使用当前前景色
         // (#14072-4) 前景色透明通道参与(预设op×前景色alpha)
+        float hSz=0, hHd=0, hOp=0; int hSh=0; const uint8_t* hCol=ctx.brush.color;
+        if(s_hoveredHist >= 0){
+            hSz=s_hoverHistEntry.sz; hHd=s_hoverHistEntry.hd;
+            hOp=s_hoverHistEntry.op; hSh=s_hoverHistEntry.sh;
+            hCol=s_hoverHistEntry.col;
+        }else{
+            hSz=s_hoverPresetParams.sz; hHd=s_hoverPresetParams.hd;
+            hOp=s_hoverPresetParams.op*ctx.brush.color[3]/255.f;
+            hSh=s_hoverPresetParams.sh;
+        }
         renderBrushPreviewTexture(s_hoverPreviewCache,
-            s_hoverPresetParams.sz, s_hoverPresetParams.hd,
-            s_hoverPresetParams.op*ctx.brush.color[3]/255.f, 1.f,
-            s_hoverPresetParams.sh, ctx.brush.color, (int)pvW, (int)pvH, true);
+            hSz, hHd, hOp, 1.f, hSh, hCol, (int)pvW, (int)pvH, true);
         // 跟随鼠标定位: 显示在鼠标上方
         ImVec2 mp=ImGui::GetIO().MousePos;
         float px=mp.x+16.f, py=mp.y-pvH-16.f;
@@ -9051,8 +9287,8 @@ void renderEditorPanels(){
         // 用ForegroundDrawList绘制, 绕过窗口系统, 保证最上层显示
         ImDrawList*fg=ImGui::GetForegroundDrawList();
         ImVec2 pmin(px,py), pmax(px+pvW,py+pvH);
-        // 背景: 自动使用当前背景色 (#14072-5 alpha通道参与透明融合)
-        fg->AddRectFilled(pmin,pmax,IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]),3.f);
+        // 背景: (#14332) 统一=全透明+标准棋盘格(不再用当前背景色)
+        drawColorCheckerUnder(fg,pmin,pmax);
         if(s_hoverPreviewCache.tex != render::INVALID_TEX) {
             ImTextureID tid=toImTex(s_hoverPreviewCache.tex);
             if(tid) fg->AddImage(tid, pmin, pmax, ImVec2(0,0),ImVec2(1,1));

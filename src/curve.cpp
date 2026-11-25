@@ -5170,10 +5170,20 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
         editor::strokeComputeDabsCore(dp[k - 1].x, dp[k - 1].y, dp[k].x,
                                       dp[k].y, radius, (int)br.shape, opa,
                                       1.f, false, &ds, dabX, dabY, dabOpa);
-      ImU32 dabCol = IM_COL32(col[0], col[1], col[2],
-                              (int)(opa * 255.f + 0.5f));
-      for (size_t k = 0; k < dabX.size(); k++)
-        dl->AddCircleFilled(ImVec2(dabX[k], dabY[k]), radius, dabCol);
+      // (#14332) 拖拽预览dab用当前笔刷形状的GPU渲染纹理(与实际笔迹同一
+      // paintDabs路径); GPU不可用回退圆形
+      ImTextureID dabId = editor::editorDabIconTexture((int)br.shape, col,
+                                                        br.hardness, opa);
+      if(dabId){
+        for (size_t k = 0; k < dabX.size(); k++)
+          dl->AddImage(dabId, ImVec2(dabX[k]-radius, dabY[k]-radius),
+                       ImVec2(dabX[k]+radius, dabY[k]+radius));
+      }else{
+        ImU32 dabCol = IM_COL32(col[0], col[1], col[2],
+                                (int)(opa * 255.f + 0.5f));
+        for (size_t k = 0; k < dabX.size(); k++)
+          dl->AddCircleFilled(ImVec2(dabX[k], dabY[k]), radius, dabCol);
+      }
     } else {
       // 曲线绘制: 显示鼠标轨迹
       dl->AddPolyline(g_overlay.drawPoints.data(),

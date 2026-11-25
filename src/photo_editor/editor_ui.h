@@ -176,10 +176,23 @@ std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
 // (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量非闭合曲线, 向下合并到
 // 矢量线框图层(strokeLayer=实时dab承载层; pts=画布像素笔迹点)
 // (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
-// 不自动绑定(风主令: 右键画的矢量线框不绑定画笔)
+// bindBrush=true=新笔画默认绑定当前画笔(#2862: 绑定线框勾选时)
 void editorFinishVectorStroke(Layer* strokeLayer,
                               const std::vector<std::pair<float,float>>& pts,
                               bool bindBrush = false, bool useBgColor = false);
+
+// (#2862) 历史画笔(会话期, 画笔标签页笔迹下方可折叠类别):
+// 保存时画布当前使用的矢量画笔入FIFO队列(editorSaveToPathAsync调用)
+void editorBrushHistoryRecordSave();
+// (#2862) 历史画笔20秒规则tick: 实际绘画使用且参数保持20秒未修改→入队
+// (renderEditorPanels每帧调用)
+void editorBrushHistoryTick();
+
+// (#14332) 矢量图线框/曲线拖拽预览: 当前画笔单个dab的GPU渲染纹理
+// (与实际笔迹同一paintDabs路径, 含形状/硬度/透明度; 按
+// shape/颜色/硬度/透明度指纹缓存)。返回null=GPU不可用(调用方回退圆形)
+ImTextureID editorDabIconTexture(int shape, const uint8_t col[4],
+                                 float hardness, float opacity);
 
 // (#14072-1) 笔迹dab放置核心(状态可注入): 矢量边线渲染与像素笔迹复用
 // 同一放置流程(间距/透明度/喷枪语义完全一致)。stLocal=null用绘画全局

@@ -457,13 +457,13 @@ struct EditorContext {
     Selection selection;
 
     // 参数 (画笔/橡皮分离)
-    struct { float size=20.f, hardness=0.8f, opacity=1.f; uint8_t color[4]={255,255,255,255}; bool smooth=true;
+    struct { float size=20.f, hardness=0.8f, opacity=1.f; uint8_t color[4]={255,128,0,255}; bool smooth=true;   // (#2862) 前景色默认橙
              BrushShape shape=BrushShape::Round;
              bool vectorMode=true;    // (#2830/#14072-7风主令) 矢量图默认勾选: 画笔生成矢量非闭合曲线并向下合并到矢量线框层
              bool bindFrame=false;    // (#2830) 绑定线框: 点击线框锚点绑定边线与画笔(不画不拖锚点)
     } brush;
     struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
-    struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
+    struct { uint8_t c1[4]={255,255,255,255}, c2[4]={255,255,255,255}; int type=0; } gradient;   // (#2862) 背景色(c2)默认白
     struct { std::string text; float fontSize=32.f; std::string fontFamily; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; float precision=2.0f; } magicWand;
@@ -755,8 +755,8 @@ void editorLoadBrushPresets(std::vector<BrushPreset>& presets);
 // 前景/背景色 + 画笔/橡皮擦/渐变填充参数。读写由 editor_ui.cpp 每帧快照比对防抖驱动,
 // exitEditor 调 editorToolPrefsFlush 立即落盘。
 struct EditorToolPrefs {
-    uint8_t fg[4] = {255,255,255,255};   // 前景色 = EditorContext::brush.color
-    uint8_t bg[4] = {0,0,0,255};         // 背景色 = EditorContext::gradient.c2
+    uint8_t fg[4] = {255,128,0,255};      // (#2862) 前景色默认橙 = EditorContext::brush.color
+    uint8_t bg[4] = {255,255,255,255};    // (#2862) 背景色默认白 = EditorContext::gradient.c2
     float brushSize = 20.f, brushHardness = 0.8f, brushOpacity = 1.f;
     int brushShape = 0;                  // 0圆 1斜条 2喷枪 3扁平 (BrushShape)
     bool brushSmooth = true, brushVector = true;

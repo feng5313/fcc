@@ -1785,7 +1785,10 @@ void EditorContext::initCanvas(int w, int h) {
     canvasW = w; canvasH = h;
     syncEditorViewFromViewer();   // 一步到位：与看图显示几何一致，无 0.8 缩、无缓动
     selection.reset(w, h);
-    currentTool = Tool::Hand;  // 默认平移状态
+    // (#2862) 启动程序后首次进入图片编辑默认激活画笔, 之后载入文档恢复默认平移
+    static bool s_firstEditorOpen = true;
+    currentTool = s_firstEditorOpen ? Tool::Brush : Tool::Hand;
+    s_firstEditorOpen = false;
 }
 
 void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path) {
@@ -4343,6 +4346,9 @@ void editorSaveToPathAsync(const std::string& path) {
     }
 
     // 重置状态(格式确定后, savePath含可能的.fcc兜底修正)
+    // (#2862) 历史画笔: 保存时画布当前使用的矢量画笔入FIFO队列(重入.fcc
+    // 路径已在上分支提前return, 此处=实际开始保存, 只记录一次)
+    editorBrushHistoryRecordSave();
     g_asyncSave.progress.store(0.f);
     g_asyncSave.active.store(true);
     g_asyncSave.done.store(false);
