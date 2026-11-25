@@ -84,8 +84,12 @@
         // 层级设计要求, 烟雾≠天空云层; ×windFactor=风感度控制最终影响强度
         if(type != 10u && type != 6u && !sparkPin4 && !(type==4u && svSp4==8u)){
             if(type == 11u || type == 12u){
-                windForce += uBreezeWind.xyz * breezeScale * 100.0 * windFactor;
-                windForce += uAirwaveWind.xyz * airwaveScale * 100.0 * windFactor;
+                // #2857: 与轻飘物同式(不乘windFactor, 风主令#14331参照轻飘物)
+                // — 微风/声浪系数本身即per-type响应倍率; 旧×windFactor双重
+                // 衰减+滑条联动语义歧义(风感度由基础Perlin风场/云平流通道
+                // 单独承载)
+                windForce += uBreezeWind.xyz * breezeScale * 100.0;
+                windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
             } else {
                 // 微风力: 直接施加, 不经massInv, 系数含100放大
                 windForce += uBreezeWind.xyz * breezeScale * 100.0;
