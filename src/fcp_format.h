@@ -26,12 +26,17 @@
 // kFcpFormatVersion，src/compat.h 单一定义点）；metadata.json 恒含
 // format_version。读路径：属性缺失=按 v1 处理（历史文件）；未知更高版本
 // → FcpDocument::formatVersion > kFcpFormatVersion，调用方（编辑器）应
-// 只读打开（写功能禁用，docs/pay.md §4.7）。
+// 只读打开（写功能禁用，docs/data-compatibility-refine.md §8）。
 // ============================================================================
 #include <cstdint>
 #include <memory>   // shared_ptr: 图层缓存句柄(#2746, 渲染侧零拷贝读取)
 #include <string>
 #include <vector>
+
+// (#2820/#13997) 每线框矢量样式与 fcc_curves/fcc_vstyle 纯字符串编解码
+// → 已拆至 fcp_str.h（#2859 P5: 实现在 compat.cpp 供单测直测；此处重导出,
+//   必须位于 namespace fcp 之外——fcp_str.h 自带 namespace fcp 包裹）
+#include "fcp_str.h"
 
 namespace fcp {
 
@@ -62,6 +67,12 @@ struct FcpMetadataItem {
     std::string type;                 // text | binary | audio
     std::vector<uint8_t> data;        // 内容字节(不限长度)
     int frame = -1;                   // 所属动画帧序号(fcc_anim_idx); -1=文件级
+    // A1/A3(#2859): 稳定条目id — data文件名与条目引用的锚(增删/重排不漂移)。
+    // 旧档缺失(-1) → 解析时按条目序补0..N-1(与旧data/N命名连续) ; 新增条目
+    // 保存时取 max+1。frameLayer=帧级条目归属帧图层的histId(#2749稳定身份,
+    // 插帧/重排不漂移; 0=未声明走frame序号, 旧版读者忽略这两个键零兼容)。
+    int id = -1;
+    int frameLayer = 0;
 
     bool isText() const { return type == "text"; }
     bool isBinary() const { return type == "binary"; }
@@ -70,7 +81,8 @@ struct FcpMetadataItem {
 
     std::string text() const { return std::string((const char*)data.data(), data.size()); }
 
-    // manifest.json 序列化 (name/type/file/size[/frame]) — file由调用方分配序号后填入
+    // manifest.json 序列化 (name/type/file/size[/frame][/id/frame_layer])
+    // — file=data/<id>(自包含引用, 旧版读者按file字段定位不受影响)
     static void serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson);
 };
 
@@ -247,35 +259,6 @@ struct FcpLayerRaw {
     bool vectorMode = false;
     std::string vstyles;
 };
-
-// (#2820/#13997) 每线框矢量样式(中立结构, 编辑器与看图侧共用; 颜色含alpha通道)
-// (#2830) 边线参数结构同画笔参数: size/hardness/opacity/color/shape
-struct FcpVectorStyle {
-    float size = 20.f;                                  // 边线大小(画布像素直径 0~100)
-    float hardness = 0.8f;                              // 硬度0~1
-    float opacity = 1.f;                                // 透明度0~1
-    int shape = 0;                                      // 笔刷形状(BrushShape枚举)
-    int fill = 0;                                       // 1=渐变填充启用
-    unsigned char line[4] = {255,255,255,255};          // 边线颜色
-    unsigned char c1[4] = {255,255,255,255};            // 渐变起始色
-    unsigned char c2[4] = {0,0,0,255};                  // 渐变终止色
-    float p[4] = {0.f,0.f,1.f,1.f};                     // 渐变控制点(画布归一化 x1,y1,x2,y2)
-    int mode = 0;                                       // 渐变模式(#2858): 0=线性 1=径向 2=角度
-};
-// 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)
-// 格式: size;hard;op;shape;fill;r,g,b,a;c1,r,g,b,a;c2,r,g,b,a;x1,y1,x2,y2;mode  |下一条
-void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out);
-// 单条样式→串(保存侧)
-std::string formatFccVStyle(const FcpVectorStyle& st);
-// (#2778) 解析fcc_curves锚点串 → 锚点集(归一化坐标)+isRect/inverted标志
-// 格式: [R:][I:][O:]x1,y1;x2,y2;...|x3,y3;... (R=矩形线框, I=反相,
-// O=非闭合曲线 #2820)
-// 编辑器加载与看图侧渲染共用(同一解析口径); outIsOpen 可空(#2820前调用点)
-void parseFccCurvesAttr(const std::string& curvesStr,
-                        std::vector<std::vector<std::pair<float,float>>>& outAnchors,
-                        std::vector<char>& outIsRect,
-                        std::vector<char>& outIsInverted,
-                        std::vector<char>* outIsOpen = nullptr);
 
 struct FcpLayerSet {
     int canvasW = 0, canvasH = 0;

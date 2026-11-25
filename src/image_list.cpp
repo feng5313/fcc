@@ -29,6 +29,8 @@ using json = nlohmann::json;
 // ---- 目录级排序持久化 {dir}/.fcc_cache/fcc.json ----
 // 只存列表排序规格（与每图 sidecar .fcc_cache/{名}.fcc.json 同目录不同文件）；
 // 读写走宽字符路径（中文/unicode 目录安全）。
+// P7: version 键占位(缺失=v1 历史档, 读端容错忽略); 未来更高版本不降级。
+static constexpr int kDirSortSpecVersion = 1;
 static fs::path dirSortSpecPath(const fs::path& dir) {
     return dir / ".fcc_cache" / "fcc.json";
 }
@@ -78,6 +80,10 @@ void ImageList::saveDirSortSpec() const {
     }
     j["sortMode"] = m_sortMode;
     j["sortAscending"] = m_sortAscending;
+    // P7: 落章 version(缺失/损坏才写, 未来更高版本不降级)
+    if (!j.contains("version") || !j["version"].is_number_integer() ||
+        j["version"].get<int>() < kDirSortSpecVersion)
+        j["version"] = kDirSortSpecVersion;
     std::fstream ofs = openSpecFile(dirSortSpecPath(m_dir), std::ios::out | std::ios::trunc);
     if (!ofs.is_open()) {
         dbgPrint("[ImageList] dir sort spec write failed: %s\n",

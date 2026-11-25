@@ -1,13 +1,16 @@
 // ============================================================================
-// compat.cpp — P7 版本兼容管理实现（docs/pay.md §4.7 / R9）
+// compat.cpp — P7 版本兼容管理实现（docs/data-compatibility-refine.md §8 / R9）
 //
 // 纯逻辑：仅依赖 nlohmann/json 与标准库（无 log.cpp/Env 依赖），可同时编入
 // fcc.exe、fcc_lua_plugin.dll 与单测 harness。调用方负责日志与 UI。
 // ============================================================================
 #include "compat.h"
+#include "fcp_str.h"      // P5(#2859): FCP纯字符串编解码(本TU实现, 单测直测)
+#include "image_meta.h"   // P7 读收口: 内嵌元数据迁移版读接口(本TU实现)
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 
@@ -265,3 +268,190 @@ LuaApiDecl parseLuaApiDecl(const std::string& scriptHead) {
 }
 
 } // namespace compat
+
+// ============================================================================
+// P7 读收口 — 内嵌元数据(JPEG APP2/PNG tEXt/.fcc metadata.json)JSON串迁移
+// （实现于本TU: image_meta.cpp 被编入 mpv 插件须保持零 nlohmann 依赖;
+//   本函数纯字符串变换不依赖 image_meta 任何符号, lua 插件链接安全;
+//   读侧包装(readMeta×迁移)由调用方 curve.cpp 组合——主体链接两者）
+// ============================================================================
+namespace image_meta {
+
+// 解析失败/非对象/"{}"空壳原样返回(调用方空判断语义不变);
+// 版本有推进才重dump, 未变化返回原文(热路径零额外序列化开销)。
+std::string migrateJsonString(const std::string& raw) {
+    if (raw.empty() || raw == "{}") return raw;
+    nlohmann::json j = nlohmann::json::parse(raw, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return raw;
+    int before = compat::inferImageMetaVersion(j);
+    int after = compat::migrateImageMeta(j);
+    if (after < 0 || after == before) return raw;  // 失败/未变: 原样
+    return j.dump();
+}
+
+} // namespace image_meta
+
+// ============================================================================
+// FCP 纯字符串编解码 — 自 fcp_format.cpp 迁入（#2859 P5: 供单测直测；
+// fcp_format.h 经 fcp_str.h 重导出，既有消费者零改动；实现仅依赖标准库；
+// namespace fcp 与原 fcp_format.h 声明一致）
+// ============================================================================
+namespace fcp {
+// (#2820/#13997) fcc_vstyle串解析: 每线框一段('|'分隔), 段内分号字段位置固定:
+// (#2830) 边线参数结构同画笔参数, 新格式:
+// size;hard;op;shape;fill;r,g,b,a;r,g,b,a;r,g,b,a;x1,y1,x2,y2 — 缺项保持默认
+static void splitSemi(const std::string& s, std::vector<std::string>& out) {
+    out.clear();
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        auto p = s.find(';', pos);
+        if (p == std::string::npos) { out.push_back(s.substr(pos)); break; }
+        out.push_back(s.substr(pos, p - pos));
+        pos = p + 1;
+    }
+}
+static void parseRGBA(const std::string& s, unsigned char out4[4]) {
+    int v[4] = {out4[0], out4[1], out4[2], out4[3]};
+    size_t pos = 0, idx = 0;
+    while (idx < 4 && pos <= s.size()) {
+        auto p = s.find(',', pos);
+        std::string tok = (p == std::string::npos) ? s.substr(pos) : s.substr(pos, p - pos);
+        v[idx++] = std::atoi(tok.c_str());
+        if (p == std::string::npos) break;
+        pos = p + 1;
+    }
+    for (int i = 0; i < 4; i++) out4[i] = (unsigned char)std::clamp(v[i], 0, 255);
+}
+void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) {
+    out.clear();
+    if (s.empty()) return;
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        auto pipe = s.find('|', pos);
+        std::string one = (pipe == std::string::npos) ? s.substr(pos) : s.substr(pos, pipe - pos);
+        std::vector<std::string> f;
+        splitSemi(one, f);   // 期望9字段(未闭合尾段可能不足, 缺项取默认)
+        FcpVectorStyle st;
+        if (f.size() > 0) st.size = std::clamp((float)std::atof(f[0].c_str()), 0.f, 100.f);
+        if (f.size() > 1) st.hardness = std::clamp((float)std::atof(f[1].c_str()), 0.f, 1.f);
+        if (f.size() > 2) st.opacity = std::clamp((float)std::atof(f[2].c_str()), 0.f, 1.f);
+        if (f.size() > 3) st.shape = std::clamp(std::atoi(f[3].c_str()), 0, 3);
+        if (f.size() > 4) st.fill = std::atoi(f[4].c_str()) != 0 ? 1 : 0;
+        if (f.size() > 5) parseRGBA(f[5], st.line);
+        if (f.size() > 6) parseRGBA(f[6], st.c1);
+        if (f.size() > 7) parseRGBA(f[7], st.c2);
+        if (f.size() > 8) {
+            size_t pp = 0, i = 0;
+            while (i < 4 && pp <= f[8].size()) {
+                auto cp = f[8].find(',', pp);
+                std::string tok = (cp == std::string::npos) ? f[8].substr(pp) : f[8].substr(pp, cp - pp);
+                st.p[i++] = (float)std::atof(tok.c_str());
+                if (cp == std::string::npos) break;
+                pp = cp + 1;
+            }
+        }
+        if (f.size() > 9) st.mode = std::clamp(std::atoi(f[9].c_str()), 0, 2);   // (#2858) 渐变模式
+        out.push_back(st);
+        if (pipe == std::string::npos) break;
+        pos = pipe + 1;
+    }
+}
+
+std::string formatFccVStyle(const FcpVectorStyle& st) {
+    char buf[160];
+    snprintf(buf, sizeof buf, "%.4f;%.4f;%.4f;%d;%d;%d,%d,%d,%d;%d,%d,%d,%d;%d,%d,%d,%d;%.4f,%.4f,%.4f,%.4f;%d",
+             st.size, st.hardness, st.opacity, st.shape, st.fill ? 1 : 0,
+             st.line[0], st.line[1], st.line[2], st.line[3],
+             st.c1[0], st.c1[1], st.c1[2], st.c1[3],
+             st.c2[0], st.c2[1], st.c2[2], st.c2[3],
+             st.p[0], st.p[1], st.p[2], st.p[3],
+             st.mode);
+    return std::string(buf);
+}
+
+// A2(#2859): 样式token — formatFccVStyle转义(';'→'_'、','→'-'，字段均为
+// 非负数无歧义)后前缀S。无逗号无分号 → 旧版曲线解析器视作非点token跳过。
+std::string encodeVStyleToken(const FcpVectorStyle& st) {
+    std::string s = formatFccVStyle(st);
+    for (auto& c : s) {
+        if (c == ';') c = '_';
+        else if (c == ',') c = '-';
+    }
+    return "S" + s;
+}
+
+bool decodeVStyleToken(const std::string& tok, FcpVectorStyle& out) {
+    if (tok.size() < 2 || tok[0] != 'S') return false;
+    std::string s = tok.substr(1);
+    for (auto& c : s) {
+        if (c == '_') c = ';';
+        else if (c == '-') c = ',';
+    }
+    std::vector<FcpVectorStyle> v;
+    parseFccVStyleAttr(s, v);   // 单条无'|'分隔
+    if (v.size() != 1) return false;
+    out = v[0];
+    return true;
+}
+
+// (#2778) 解析fcc_curves锚点串 — 编辑器加载与看图侧渲染共用的统一解析器
+// (原editor.cpp加载路径内联解析提取为公共实现, 保证两模式口径一致)
+void parseFccCurvesAttr(const std::string& curvesStr,
+                        std::vector<std::vector<std::pair<float,float>>>& outAnchors,
+                        std::vector<char>& outIsRect,
+                        std::vector<char>& outIsInverted,
+                        std::vector<char>* outIsOpen,
+                        std::vector<std::string>* outStyleToks) {
+    outAnchors.clear(); outIsRect.clear(); outIsInverted.clear();
+    if (outIsOpen) outIsOpen->clear();
+    if (outStyleToks) outStyleToks->clear();
+    // 格式: [R:][I:][O:]x1,y1;x2,y2;...|x3,y3;... (R=矩形, I=反相, O=非闭合#2820)
+    // A2(#2859): 每条曲线可尾随样式token ";S..."(无逗号→本解析器与旧版
+    // 一致地视作非点token跳过, 不影响锚点提取; 命中S前缀则捕获供调用方解码)
+    size_t cpos = 0;
+    while (cpos < curvesStr.size()) {
+        auto pipePos = curvesStr.find('|', cpos);
+        std::string oneCurve = (pipePos == std::string::npos) ?
+            curvesStr.substr(cpos) : curvesStr.substr(cpos, pipePos - cpos);
+        bool isRectCurve = false;
+        bool isInvertedCurve = false;
+        bool isOpenCurve = false;   // (#2820/#13997) O:前缀=非闭合曲线
+        while (oneCurve.size() >= 2 && oneCurve[1] == ':' &&
+               (oneCurve[0] == 'R' || oneCurve[0] == 'I' || oneCurve[0] == 'O')) {
+            if (oneCurve[0] == 'R') isRectCurve = true;
+            if (oneCurve[0] == 'I') isInvertedCurve = true;
+            if (oneCurve[0] == 'O') isOpenCurve = true;
+            oneCurve = oneCurve.substr(2);
+        }
+        std::vector<std::pair<float,float>> pts;
+        std::string styleTok;   // A2: 该曲线的尾随样式token(""=无)
+        size_t ppos = 0;
+        while (ppos < oneCurve.size()) {
+            auto semiPos = oneCurve.find(';', ppos);
+            std::string ptStr = (semiPos == std::string::npos) ?
+                oneCurve.substr(ppos) : oneCurve.substr(ppos, semiPos - ppos);
+            auto commaPos = ptStr.find(',');
+            if (commaPos != std::string::npos) {
+                float px = (float)std::atof(ptStr.c_str());
+                float py = (float)std::atof(ptStr.c_str() + commaPos + 1);
+                pts.push_back({px, py});
+            } else if (!ptStr.empty() && ptStr[0] == 'S' && styleTok.empty()) {
+                styleTok = ptStr;   // A2: 无逗号+S前缀=样式token(首个)
+            }
+            if (semiPos == std::string::npos) break;
+            ppos = semiPos + 1;
+        }
+        // (#2820) 非闭合曲线2锚点即成立(闭合需≥3)
+        if (pts.size() >= (isOpenCurve ? size_t(2) : size_t(3))) {
+            outAnchors.push_back(std::move(pts));
+            outIsRect.push_back(isRectCurve ? 1 : 0);
+            outIsInverted.push_back(isInvertedCurve ? 1 : 0);
+            if (outIsOpen) outIsOpen->push_back(isOpenCurve ? 1 : 0);
+            if (outStyleToks) outStyleToks->push_back(std::move(styleTok));
+        }
+        if (pipePos == std::string::npos) break;
+        cpos = pipePos + 1;
+    }
+}
+
+} // namespace fcp

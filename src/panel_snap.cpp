@@ -26,9 +26,11 @@ static constexpr float kSnapThreshold = 20.0f;
 // 打开后精修对齐帧数 (AlwaysAutoResize 需数帧才收敛到真实尺寸)
 static constexpr int kSettleFrames = 3;
 
-// ── 吸附边持久化: {exeDir}/panel_snap.json — {"面板名":{"x":1,"y":3}} ──
+// ── 吸附边持久化: {exeDir}/panel_snap.json — {"version":1,"面板名":{"x":1,"y":3}} ──
 // 记住各面板最后吸附的图片上/下/左/右边缘, 面板隐藏→显示时(含进程重启后)
 // 在持久化吸附边显示; 记录为(0,0)=上次自由态 → 回 OpenCfg 默认。
+// P7: version 键占位(缺失=v1 历史档); 未来更高版本的文件不被本版降级覆盖。
+static constexpr int kPanelSnapVersion = 1;
 static std::string persistPath() { return fccExeDir() + "\\panel_snap.json"; }
 
 // Windows UTF-8 路径文件流 (exeDir 可能含非 ASCII 用户名, 同 curve.cpp 惯例)
@@ -81,6 +83,10 @@ static void savePersistedSnap(const char* name, int sx, int sy) {
     if (!name) return;
     auto& j = persistCache();
     j[name] = { {"x", sx}, {"y", sy} };
+    // P7: 落章 version(缺失/损坏才写, 未来更高版本不降级)
+    if (!j.contains("version") || !j["version"].is_number_integer() ||
+        j["version"].get<int>() < kPanelSnapVersion)
+        j["version"] = kPanelSnapVersion;
     try {
         std::ofstream f = openPersistOfstream(persistPath());
         if (f) f << j.dump(1);

@@ -2534,15 +2534,20 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 if (d.is_string()) texDirs.push_back(d.get<std::string>());
 
         // 1) 解析items(单模型形态归一为1项)
-        struct Item { int model; int variant; };
+        // A4(#2859): tex=模型组键(贴图名/@solidN) — 序号漂移(分组算法/
+        // FBX内容变化)时的稳定回退; meshesOfGroup按key扫全部mesh, 键匹配
+        // 与索引语义等价, 故 tex 命中优先、序号兜底、旧档(无tex)纯序号。
+        struct Item { int model; int variant; std::string tex; };
         std::vector<Item> items;
         if (args.contains("items") && args["items"].is_array()) {
             for (const auto& it : args["items"])
                 items.push_back({it.value("model", -1),
-                                 it.value("variant", 0)});
+                                 it.value("variant", 0),
+                                 it.value("tex", "")});
         } else {
             items.push_back({args.value("model", -1),
-                             args.value("variant", 0)});
+                             args.value("variant", 0),
+                             args.value("tex", "")});
         }
         if (items.empty()) {
             out["error"] = "model_to_particle: no items";
@@ -2666,16 +2671,20 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         std::vector<std::vector<int>> variantMeshes((size_t)std::max(nVar, 1));
         {
             const std::vector<Grp> grps = collectGroupsScene();
-            auto appendGroup = [&](int model, int variant) {
-                if (model < 0 || model >= (int)grps.size()) return;
-                meshesOfGroup(grps[(size_t)model],
-                              variantMeshes[(size_t)variant]);
+            // A4(#2859): tex键优先(命中=与索引同语义但抗漂移), 序号兜底
+            auto appendGroup = [&](const Item& it) {
+                int gi = -1;
+                if (!it.tex.empty()) {
+                    for (size_t k = 0; k < grps.size(); ++k)
+                        if (grps[k].key == it.tex) { gi = (int)k; break; }
+                }
+                if (gi < 0 && it.model >= 0 && it.model < (int)grps.size())
+                    gi = it.model;   // 旧档(无tex)或键失配: 序号兜底
+                if (gi < 0) return;
+                const int v = merge ? 0 : it.variant;   // merge: 防御钳制单变体
+                meshesOfGroup(grps[(size_t)gi], variantMeshes[(size_t)v]);
             };
-            if (merge) {
-                for (const auto& it : items) appendGroup(it.model, 0);
-            } else {
-                for (const auto& it : items) appendGroup(it.model, it.variant);
-            }
+            for (const auto& it : items) appendGroup(it);
         }
         bool anyMesh = false;
         for (const auto& vm : variantMeshes)

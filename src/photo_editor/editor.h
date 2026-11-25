@@ -506,7 +506,7 @@ struct EditorContext {
     // ---- P7 版本兼容: FCP 只读保护 ----
     // 加载的 .fcc 文件格式版本(stack.xml fcc_version, 缺失=1, 0=非fcc来源)
     // 高于本版 kFcpFormatVersion → fcpReadOnly=true: 所有保存入口拒绝
-    // (写功能禁用, docs/pay.md §4.7「未知更高版本→只读打开」)
+    // (写功能禁用, docs/data-compatibility-refine.md §8「未知更高版本→只读打开」)
     int fcpFileVersion = 0;
     bool fcpReadOnly = false;
 

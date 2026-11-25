@@ -35,7 +35,7 @@ build_pay_tests\compat_tests.exe
 FCP fixture 由 `temp/gen_compat_fixtures.py` 生成（python zipfile ZIP_STORED，
 mimetype 恒首位；脚本在 temp/ 不入库，可随时重跑重建）。
 
-## 覆盖矩阵（154 断言）
+## 覆盖矩阵（206 断言）
 
 | 组 | 内容 |
 |----|------|
@@ -44,6 +44,14 @@ mimetype 恒首位；脚本在 temp/ 不入库，可随时重跑重建）。
 | fcp version | stack.xml 解析：缺失=v1/正常=1/更高=99/垃圾"abc"=v1/负数=v1/子串边界(`xffcc_version`)不命中/无根元素=v1；fcpReadOnly(0/1=false,2/99=true)；metadata.json format_version 落章（未知键保留/重复落章稳定/损坏/空/非对象透传 false）；真实 fixture ZIP 最小读取器逐条目断言（mimetype 首位+版本+未知键） |
 | lua api decl | 无声明 has=false；代码行之后的声明不生效；`>=1`/`>=2`；区间 `>=1 <=3`；只有 `<=2`；多行头部注释区+空行容忍；损坏声明（`>=abc`）malformed 放行；宿主版本判定矩阵（过旧跳过/命中/过新跳过/未声明恒满足）；版本常量契约 |
 | state | lastConfigVersion 随 migrateConfigJson 更新（Env compat.configVersion 数据源） |
+| fcp str codecs (#2859) | A2 样式token：encode/decode roundtrip 全字段无损；**转义安全契约（token 无逗号无分号→旧版曲线解析器静默跳过）**；解码失败矩阵（空/单S/非S前缀；垃圾体=宽松解析默认值口径）；parseFccCurvesAttr+token 锚点口径与无 token 出口逐点一致（旧版读者行为零变化）；token 按曲线捕获对齐；**无效曲线丢弃时 token 同步丢弃**；formatFccVStyle/parseFccVStyleAttr 位置配对/缺项默认/空串；kFcpManifestVersion 契约 |
+| image_meta::migrateJsonString (#2859) | P7 读收口：v0→落章 dump（未知键保留）；v1 原样字节一致（未变零序列化）；空串/`{}`空壳短路/损坏/非对象/未来版本(meta_version=9) 原样返回 |
+
+注：`parseFccCurvesAttr`/`parseFccVStyleAttr`/`formatFccVStyle`/A2 token 编解码/
+`image_meta::migrateJsonString` 的**实现自 fcp_format.cpp / image_meta.cpp 迁至
+compat.cpp**（#2859 P5：纯字符串零重依赖，本测试直接链接；image_meta.cpp 被编入
+mpv 插件须保持零 nlohmann 依赖——迁移逻辑集中 compat.cpp 依赖隔离，lua/mpv 插
+件链接安全）。fcp_format.h 经 `fcp_str.h` 重导出，既有消费者零改动。
 
 ## 未覆盖（设计取舍，说明）
 

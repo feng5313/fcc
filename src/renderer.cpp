@@ -981,7 +981,8 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
 static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData& vd) {
     std::vector<std::vector<std::pair<float, float>>> pa;
     std::vector<char> pr, pi, po;
-    fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po);
+    std::vector<std::string> ptoks;   // A2(#2859): 内嵌样式token
+    fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po, &ptoks);
     if (pa.empty()) return false;
     std::vector<fcp::FcpVectorStyle> vs;
     fcp::parseFccVStyleAttr(l.vstyles, vs);
@@ -995,16 +996,19 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         vd.isRect.push_back(ci < pr.size() ? pr[ci] : 0);
         vd.isOpen.push_back(ci < po.size() ? po[ci] : 0);
         vd.isInverted.push_back(ci < pi.size() ? pi[ci] : 0);   // (#2852) 反相线框
+        // A2(#2859): token优先(每曲线携带自己的样式), 无token/解码失败
+        // 回退fcc_vstyle位置配对(旧档)
+        fcp::FcpVectorStyle fv;
+        bool tokOk = ci < ptoks.size() && !ptoks[ci].empty() &&
+                     fcp::decodeVStyleToken(ptoks[ci], fv);
+        if (!tokOk && ci < vs.size()) fv = vs[ci];
         editor::Layer::VectorStyle st;
-        if (ci < vs.size()) {
-            const auto& f = vs[ci];
-            st.size = f.size; st.hardness = f.hardness; st.opacity = f.opacity;
-            st.shape = f.shape; st.gradFill = (f.fill != 0);
-            memcpy(st.color, f.line, 4);
-            memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
-            st.gx1 = f.p[0]; st.gy1 = f.p[1]; st.gx2 = f.p[2]; st.gy2 = f.p[3];
-            st.gradMode = f.mode;   // (#2858) 渐变模式
-        }
+        st.size = fv.size; st.hardness = fv.hardness; st.opacity = fv.opacity;
+        st.shape = fv.shape; st.gradFill = (fv.fill != 0);
+        memcpy(st.color, fv.line, 4);
+        memcpy(st.gc1, fv.c1, 4); memcpy(st.gc2, fv.c2, 4);
+        st.gx1 = fv.p[0]; st.gy1 = fv.p[1]; st.gx2 = fv.p[2]; st.gy2 = fv.p[3];
+        st.gradMode = fv.mode;   // (#2858) 渐变模式
         vd.styles.push_back(st);
     }
     return !vd.anchors.empty();

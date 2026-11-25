@@ -74,23 +74,30 @@ uint32_t fcpCrc32(const uint8_t* data, size_t len) {
 // ============================================================================
 // 用户元数据 manifest 序列化/解析 (metadata/manifest.json + metadata/data/N)
 // manifest格式: {"version":1,"items":[{"name":"...","type":"text|binary|audio",
-//              "file":"data/N","size":N[,"frame":N]}, ...]}
-//   file相对metadata/目录, 不限个数不限长度
+//              "file":"data/<id>","size":N[,"frame":N][,"id":N][,"frame_layer":N]},
+//              ...]}
+//   file相对metadata/目录, 不限个数不限长度; A1(#2859): file=data/<稳定id>
+//   (旧档data/N=N即条目序, 解析时按序补id → 命名连续不漂移)
 //   frame: 缺省/-1=文件级; >=0=动画帧专属(帧序=fcc_anim_idx)
+//   frame_layer: A3(#2859) 帧级条目归属帧图层histId(稳定身份, 插帧/重排
+//   不漂移; 0/缺失=未声明, 消费端走frame序号)
 // 注: 所有条目ZIP STORED写入(fcpWriteZipFile固定STORED, 元数据不压缩)
 // ============================================================================
 void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson) {
     nlohmann::json root;
-    root["version"] = 1;
+    root["version"] = compat::kFcpManifestVersion;   // P7: 单一定义点(读端校验)
     nlohmann::json arr = nlohmann::json::array();
     for (size_t i = 0; i < items.size(); i++) {
         const auto& it = items[i];
         nlohmann::json e;
         e["name"] = it.name;
         e["type"] = it.type.empty() ? "text" : it.type;
-        e["file"] = "data/" + std::to_string(i);   // 相对metadata/目录, 序号=条目索引(与buildFcpEntries写data文件一致)
+        // A1: file=data/<稳定id> — 自包含引用(旧版读者按file值定位不受影响)
+        e["file"] = "data/" + std::to_string(it.id >= 0 ? it.id : (int)i);
         e["size"] = it.data.size();                // 记录大小(校验/展示用)
         if (it.frame >= 0) e["frame"] = it.frame;  // 帧级条目标记(缺省=文件级)
+        e["id"] = it.id >= 0 ? it.id : (int)i;     // 稳定条目id(旧版读者忽略)
+        if (it.frameLayer > 0) e["frame_layer"] = it.frameLayer;  // A3: 帧图层histId
         arr.push_back(std::move(e));
     }
     root["items"] = std::move(arr);
@@ -110,7 +117,19 @@ static bool parseMetadataItemsFromZip(const uint8_t* data, size_t size,
     nlohmann::json root;
     try { root = nlohmann::json::parse(mb.begin(), mb.end()); } catch (...) { return false; }
     if (!root.is_object() || !root.contains("items") || !root["items"].is_array()) return false;
+    // P7: manifest 版本守卫——高于本版支持的清单结构 → 告警跳过条目解析
+    // (条目数据原样留在ZIP内不破坏; 低版本清单=当前结构直接解析)
+    {
+        int mv = root.value("version", 0);
+        if (mv > compat::kFcpManifestVersion) {
+            dbgPrint("[fcp] 警告: metadata manifest version=%d 高于本版支持 %d, "
+                     "跳过用户元数据条目解析(数据保留在文件内)\n",
+                     mv, compat::kFcpManifestVersion);
+            return false;
+        }
+    }
     const auto& arr = root["items"];
+    int maxId = -1;   // A1: 解析后为缺失id的条目补号(=max+1递增)
     for (const auto& e : arr) {
         if (!e.is_object()) continue;
         FcpMetadataItem it;
@@ -124,7 +143,16 @@ static bool parseMetadataItemsFromZip(const uint8_t* data, size_t size,
         auto db = zipExtractFile(data, size, entries[di]); // STORED/DEFLATE均可(zipExtractFile统一处理)
         it.data = std::move(db);                       // 不限长度(受ZIP单条目4GB上限约束)
         it.frame = e.value("frame", -1);               // 帧级归属(缺省-1=文件级)
+        it.id = e.value("id", -1);                     // A1: 稳定条目id(旧档缺失)
+        it.frameLayer = e.value("frame_layer", 0);     // A3: 帧图层histId(缺省0=未声明)
+        if (it.id > maxId) maxId = it.id;
         outItems.push_back(std::move(it));             // 保持manifest顺序(与编辑器添加顺序一致)
+    }
+    // A1: 旧档(无id)按条目序补0..N-1 — 与旧data/N命名连续(重存不改名);
+    // 混合档(部分有id)缺失者取max+1递增
+    for (size_t i = 0; i < outItems.size(); ++i) {
+        if (outItems[i].id < 0)
+            outItems[i].id = ++maxId >= 0 ? maxId : (int)i;   // maxId=-1时首号=0
     }
     return true;                                        // 成功解析(items可能为空=显式无元数据)
 }
@@ -950,7 +978,20 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         fileLevel.reserve(outDoc.metadataItems.size());
         for (auto& it : outDoc.metadataItems) {
             if (it.frame < 0) { fileLevel.push_back(std::move(it)); continue; }
-            int li = (it.frame < (int)idxToLayer.size()) ? idxToLayer[it.frame] : -1;
+            // A3(#2859): frame_layer(帧图层histId稳定身份)优先 — 插帧/重排后
+            // 仍精准归属; 未声明(旧档)走frame序号映射
+            int li = -1;
+            if (it.frameLayer > 0) {
+                for (size_t k = 0; k < outDoc.layers.size(); k++) {
+                    if (outDoc.layers[k].isAnimationFrame &&
+                        outDoc.layers[k].layerId == (uint32_t)it.frameLayer) {
+                        li = (int)k;
+                        break;
+                    }
+                }
+            }
+            if (li < 0 && it.frame < (int)idxToLayer.size())
+                li = idxToLayer[it.frame];
             if (li >= 0) {
                 outDoc.layers[li].frameMetadata.push_back(std::move(it));
             } else {
@@ -1219,129 +1260,9 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
     cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws));
 }
 
-// (#2778) 解析fcc_curves锚点串 — 编辑器加载与看图侧渲染共用的统一解析器
-// (原editor.cpp加载路径内联解析提取为公共实现, 保证两模式口径一致)
-void parseFccCurvesAttr(const std::string& curvesStr,
-                        std::vector<std::vector<std::pair<float,float>>>& outAnchors,
-                        std::vector<char>& outIsRect,
-                        std::vector<char>& outIsInverted,
-                        std::vector<char>* outIsOpen) {
-    outAnchors.clear(); outIsRect.clear(); outIsInverted.clear();
-    if (outIsOpen) outIsOpen->clear();
-    // 格式: [R:][I:][O:]x1,y1;x2,y2;...|x3,y3;... (R=矩形, I=反相, O=非闭合#2820)
-    size_t cpos = 0;
-    while (cpos < curvesStr.size()) {
-        auto pipePos = curvesStr.find('|', cpos);
-        std::string oneCurve = (pipePos == std::string::npos) ?
-            curvesStr.substr(cpos) : curvesStr.substr(cpos, pipePos - cpos);
-        bool isRectCurve = false;
-        bool isInvertedCurve = false;
-        bool isOpenCurve = false;   // (#2820/#13997) O:前缀=非闭合曲线
-        while (oneCurve.size() >= 2 && oneCurve[1] == ':' &&
-               (oneCurve[0] == 'R' || oneCurve[0] == 'I' || oneCurve[0] == 'O')) {
-            if (oneCurve[0] == 'R') isRectCurve = true;
-            if (oneCurve[0] == 'I') isInvertedCurve = true;
-            if (oneCurve[0] == 'O') isOpenCurve = true;
-            oneCurve = oneCurve.substr(2);
-        }
-        std::vector<std::pair<float,float>> pts;
-        size_t ppos = 0;
-        while (ppos < oneCurve.size()) {
-            auto semiPos = oneCurve.find(';', ppos);
-            std::string ptStr = (semiPos == std::string::npos) ?
-                oneCurve.substr(ppos) : oneCurve.substr(ppos, semiPos - ppos);
-            auto commaPos = ptStr.find(',');
-            if (commaPos != std::string::npos) {
-                float px = (float)std::atof(ptStr.c_str());
-                float py = (float)std::atof(ptStr.c_str() + commaPos + 1);
-                pts.push_back({px, py});
-            }
-            if (semiPos == std::string::npos) break;
-            ppos = semiPos + 1;
-        }
-        // (#2820) 非闭合曲线2锚点即成立(闭合需≥3)
-        if (pts.size() >= (isOpenCurve ? size_t(2) : size_t(3))) {
-            outAnchors.push_back(std::move(pts));
-            outIsRect.push_back(isRectCurve ? 1 : 0);
-            outIsInverted.push_back(isInvertedCurve ? 1 : 0);
-            if (outIsOpen) outIsOpen->push_back(isOpenCurve ? 1 : 0);
-        }
-        if (pipePos == std::string::npos) break;
-        cpos = pipePos + 1;
-    }
-}
+// (#2778) parseFccCurvesAttr / (#2820) parseFccVStyleAttr / formatFccVStyle /
+// A2 token编解码 → 已迁至 compat.cpp（#2859 P5 单测直测；声明见 fcp_str.h）
 
-// (#2820/#13997) fcc_vstyle串解析: 每线框一段('|'分隔), 段内分号字段位置固定:
-// (#2830) 边线参数结构同画笔参数, 新格式:
-// size;hard;op;shape;fill;r,g,b,a;r,g,b,a;r,g,b,a;x1,y1,x2,y2 — 缺项保持默认
-static void splitSemi(const std::string& s, std::vector<std::string>& out) {
-    out.clear();
-    size_t pos = 0;
-    while (pos <= s.size()) {
-        auto p = s.find(';', pos);
-        if (p == std::string::npos) { out.push_back(s.substr(pos)); break; }
-        out.push_back(s.substr(pos, p - pos));
-        pos = p + 1;
-    }
-}
-static void parseRGBA(const std::string& s, unsigned char out4[4]) {
-    int v[4] = {out4[0], out4[1], out4[2], out4[3]};
-    size_t pos = 0, idx = 0;
-    while (idx < 4 && pos <= s.size()) {
-        auto p = s.find(',', pos);
-        std::string tok = (p == std::string::npos) ? s.substr(pos) : s.substr(pos, p - pos);
-        v[idx++] = std::atoi(tok.c_str());
-        if (p == std::string::npos) break;
-        pos = p + 1;
-    }
-    for (int i = 0; i < 4; i++) out4[i] = (unsigned char)std::clamp(v[i], 0, 255);
-}
-void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) {
-    out.clear();
-    if (s.empty()) return;
-    size_t pos = 0;
-    while (pos <= s.size()) {
-        auto pipe = s.find('|', pos);
-        std::string one = (pipe == std::string::npos) ? s.substr(pos) : s.substr(pos, pipe - pos);
-        std::vector<std::string> f;
-        splitSemi(one, f);   // 期望9字段(未闭合尾段可能不足, 缺项取默认)
-        FcpVectorStyle st;
-        if (f.size() > 0) st.size = std::clamp((float)std::atof(f[0].c_str()), 0.f, 100.f);
-        if (f.size() > 1) st.hardness = std::clamp((float)std::atof(f[1].c_str()), 0.f, 1.f);
-        if (f.size() > 2) st.opacity = std::clamp((float)std::atof(f[2].c_str()), 0.f, 1.f);
-        if (f.size() > 3) st.shape = std::clamp(std::atoi(f[3].c_str()), 0, 3);
-        if (f.size() > 4) st.fill = std::atoi(f[4].c_str()) != 0 ? 1 : 0;
-        if (f.size() > 5) parseRGBA(f[5], st.line);
-        if (f.size() > 6) parseRGBA(f[6], st.c1);
-        if (f.size() > 7) parseRGBA(f[7], st.c2);
-        if (f.size() > 8) {
-            size_t pp = 0, i = 0;
-            while (i < 4 && pp <= f[8].size()) {
-                auto cp = f[8].find(',', pp);
-                std::string tok = (cp == std::string::npos) ? f[8].substr(pp) : f[8].substr(pp, cp - pp);
-                st.p[i++] = (float)std::atof(tok.c_str());
-                if (cp == std::string::npos) break;
-                pp = cp + 1;
-            }
-        }
-        if (f.size() > 9) st.mode = std::clamp(std::atoi(f[9].c_str()), 0, 2);   // (#2858) 渐变模式
-        out.push_back(st);
-        if (pipe == std::string::npos) break;
-        pos = pipe + 1;
-    }
-}
-
-std::string formatFccVStyle(const FcpVectorStyle& st) {
-    char buf[160];
-    snprintf(buf, sizeof buf, "%.4f;%.4f;%.4f;%d;%d;%d,%d,%d,%d;%d,%d,%d,%d;%d,%d,%d,%d;%.4f,%.4f,%.4f,%.4f;%d",
-             st.size, st.hardness, st.opacity, st.shape, st.fill ? 1 : 0,
-             st.line[0], st.line[1], st.line[2], st.line[3],
-             st.c1[0], st.c1[1], st.c1[2], st.c1[3],
-             st.c2[0], st.c2[1], st.c2[2], st.c2[3],
-             st.p[0], st.p[1], st.p[2], st.p[3],
-             st.mode);
-    return std::string(buf);
-}
 
 void invalidateFcpLayerCache(const std::string& path) {
     std::lock_guard<std::mutex> lk(s_fcpCacheMu);
@@ -1744,7 +1665,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
         emit(std::move(e));
     }
 
-    // 3.5 用户元数据条目 (metadata/manifest.json + metadata/data/N)
+    // 3.5 用户元数据条目 (metadata/manifest.json + metadata/data/<id>)
     // 不限个数不限长度, 支持文本/二进制/音频; 全部STORED不压缩
     // 动画帧图层的frameMetadata合入(帧级条目: frame字段=animFrameIdx)
     {
@@ -1755,21 +1676,30 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (fm.data.empty() && fm.type != "text") continue;
                 FcpMetadataItem copy = fm;
                 copy.frame = l.animFrameIdx;                 // 归属帧序(fcc_anim_idx)
+                copy.frameLayer = l.layerId;                 // A3: 帧图层histId(插帧/重排不漂移)
                 allItems.push_back(std::move(copy));
             }
         }
+        // A1(#2859): id规范化 — 已有id(旧档解析补号/编辑保留)原样; 新增条目
+        // (id=-1)取max+1递增 → data文件名跨增删/重排稳定, ZIP重打包未动条目字节不变
         if (!allItems.empty()) {
+            int maxId = -1;
+            for (const auto& it : allItems)
+                if (it.id > maxId) maxId = it.id;
+            for (auto& it : allItems)
+                if (it.id < 0) it.id = ++maxId;
             std::string manifestJson;
             FcpMetadataItem::serializeManifest(allItems, manifestJson);
             {
                 FcpOutEntry e;
-                e.name = "metadata/manifest.json";   // 清单: name/type/file/size[/frame]
+                e.name = "metadata/manifest.json";   // 清单: name/type/file/size[/frame][/id/frame_layer]
                 e.data.assign(manifestJson.begin(), manifestJson.end());
                 emit(std::move(e));
             }
             for (size_t mi = 0; mi < allItems.size(); mi++) {
                 FcpOutEntry e;
-                e.name = "metadata/data/" + std::to_string(mi);  // 与manifest的file字段(data/N)对应
+                // 与manifest的file字段(data/<id>)对应 — 序号仅作迭代变量
+                e.name = "metadata/data/" + std::to_string(allItems[mi].id);
                 e.data = allItems[mi].data;                      // 深拷贝原始字节(不限长度, STORED不压缩)
                 emit(std::move(e));
             }

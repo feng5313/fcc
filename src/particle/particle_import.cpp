@@ -324,13 +324,19 @@ static void dialogThread() {
 
 // ── #2432风主令16:04: 导入=C++直调注册管线(不生成lua); lua指定归面板 ──
 // 持久化: g_config.particleImports (fcc.json particle.imports; 启动重放)
+struct ImportItem {
+    int model = -1;         // 模型组序号(fbx分组算法派生, 漂移敏感)
+    std::string name;       // 变体显示名(FBX节点名)
+    std::string tex;        // A4(#2859): 模型组键(贴图名/@solidN键) — 序号漂移时
+                            // 的稳定回退键(引擎侧 tex 优先, 与 mesh 集合语义等价)
+};
 struct ImportRecord {
     std::string ident;         // 注册名(sanitizeIdent)
     std::string presetName;    // 预设显示名
     std::string path;          // 模型文件路径
     float density = kDefDensity;
     bool merge = false;                      // 合并为单mesh(跨组图集)
-    std::vector<std::pair<int, std::string>> items;  // (model序号, 变体显示名)
+    std::vector<ImportItem> items;           // 导入模型组清单
     uint64_t animMask = 0;                   // 骨骼动画多选(合并时强制0)
     // 运行时字段(不持久化): 启动重放单次启动/预设按钮已建
     bool started = false;
@@ -568,7 +574,8 @@ static bool loadImportsJson() {
                 r.animMask = e.value("animMask", 0ull);
                 for (auto &it : e.value("items", nlohmann::json::array()))
                     r.items.push_back({it.value("model", -1),
-                                       it.value("name", "")});
+                                       it.value("name", ""),
+                                       it.value("tex", "")});
                 if (!r.ident.empty() && !r.path.empty() && !r.items.empty())
                     s_imports.push_back(std::move(r));
             }
@@ -605,7 +612,8 @@ static bool loadImportsJson() {
                             for (auto &it : e.value("items",
                                                     nlohmann::json::array()))
                                 r.items.push_back({it.value("model", -1),
-                                                   it.value("name", "")});
+                                                   it.value("name", ""),
+                                                   it.value("tex", "")});
                             if (r.ident.empty() || r.path.empty() ||
                                 r.items.empty())
                                 continue;
@@ -646,7 +654,8 @@ static void saveImportsJson() {
             {"merge", r.merge},   {"animMask", r.animMask},
             {"items", nlohmann::json::array()}};
         for (const auto &it : r.items)
-            e["items"].push_back({{"model", it.first}, {"name", it.second}});
+            e["items"].push_back({{"model", it.model}, {"name", it.name},
+                                  {"tex", it.tex}});
         arr.push_back(std::move(e));
     }
     g_config.particleImports = arr.dump();
@@ -694,7 +703,7 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
     int ty = out.value("type", -1);
     for (int i = 0; i < nVar; ++i) {
         // merge=单变体(预设名); 非merge=逐模型变体
-        const std::string &vn = rec.merge ? rec.presetName : rec.items[i].second;
+        const std::string &vn = rec.merge ? rec.presetName : rec.items[i].name;
         nlohmann::json rv = {{"type", ty},
                              {"id", rec.ident + "_" + std::to_string(i + 1)},
                              {"cn", vn},
@@ -716,10 +725,13 @@ static bool runImportRegistration(const ImportRecord &rec, std::string &err) {
         // 一律0 — 写序号会超出variants=1容量(语义对齐防回归)
         mtp["merge"] = true;
         for (const auto &itm : rec.items)
-            mtp["items"].push_back({{"model", itm.first}, {"variant", 0}});
+            mtp["items"].push_back({{"model", itm.model},
+                                    {"tex", itm.tex},   // A4: 组键随传
+                                    {"variant", 0}});
     } else {
         for (size_t i = 0; i < rec.items.size(); ++i)
-            mtp["items"].push_back({{"model", rec.items[i].first},
+            mtp["items"].push_back({{"model", rec.items[i].model},
+                                    {"tex", rec.items[i].tex},   // A4: 组键随传
                                     {"variant", (int)i}});
     }
     out = nlohmann::json::object();
@@ -1105,7 +1117,7 @@ void drawImportWizard() {
             rec.density = kDefDensity;
             rec.merge = s_wiz.mergeMesh && selCount > 1;
             for (auto &m : s_wiz.models)
-                if (m.sel) rec.items.push_back({m.idx, m.name});
+                if (m.sel) rec.items.push_back({m.idx, m.name, m.tex});
             rec.animMask = rec.merge ? 0 : s_wiz.animSelMask;  // 合并=静态
             rec.wizard = true;   // 本次会话向导导入(tick终态toast)
             // #2480: 安装版模型资产复制到 res/import/<ident>/(失败报错

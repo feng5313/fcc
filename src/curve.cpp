@@ -3495,7 +3495,9 @@ void OverlayState::load(const std::string &imagePath) {
       if (embeddedLabel == "fcc.jpg") {
         size_t metaSize = fcc_embedded::metaSize();
         if (metaSize > 0) {
-          embeddedMeta.assign(fcc_embedded::metaData(), metaSize);
+          // P7: 出厂内嵌元数据同样过 meta_version 迁移(与 APP2/tEXt 路径同口径)
+          embeddedMeta = image_meta::migrateJsonString(
+              std::string(fcc_embedded::metaData(), metaSize));
           json metaRoot;
           try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
           if (metaRoot.is_object() && metaRoot.contains("ts") && metaRoot["ts"].is_number())
@@ -3507,7 +3509,9 @@ void OverlayState::load(const std::string &imagePath) {
         size_t size = 0;
         music_cover_meta::getRawData(&data, &size);
         if (data && size > 0) {
-          embeddedMeta = image_meta::readMetaFromMemory(data, size);
+          // P7读收口: 内嵌元数据与sidecar同构迁移
+          embeddedMeta =
+              image_meta::migrateJsonString(image_meta::readMetaFromMemory(data, size));
           if (!embeddedMeta.empty()) {
             json metaRoot;
             try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
@@ -3617,7 +3621,8 @@ void OverlayState::load(const std::string &imagePath) {
   // .fcc文件读内嵌metadata.json(编辑器保存时自动嵌入的fcc.json数据)
   std::string meta;
   if (image_meta::supportsMetadata(imagePath))
-    meta = image_meta::readMeta(imagePath);
+    // P7读收口: 内嵌元数据读出即过迁移(与sidecar同构)
+    meta = image_meta::migrateJsonString(image_meta::readMeta(imagePath));
   else {
     std::string ext = imagePath;
     auto dotPos = ext.find_last_of('.');
@@ -3625,7 +3630,7 @@ void OverlayState::load(const std::string &imagePath) {
       ext = ext.substr(dotPos);
       for (auto &c : ext) c = (char)tolower((unsigned char)c);
       if (ext == ".fcc")
-        meta = fcp::loadFcpMetadata(imagePath);   // ZIP轻量?零像素解?
+        meta = image_meta::migrateJsonString(fcp::loadFcpMetadata(imagePath));   // ZIP轻量?零像素解? P7读收口
     }
   }
   lms("readMeta(图片内嵌元数据)");   // (#2345) 打点

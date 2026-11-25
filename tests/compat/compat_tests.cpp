@@ -1,4 +1,4 @@
-// =====================================================================================
+﻿// =====================================================================================
 // compat_tests.cpp — P7 版本兼容管理单测（独立 main，不引 gtest；不接入 CMake 主目标）
 // =====================================================================================
 // 覆盖（P7 兼容矩阵）：
@@ -31,9 +31,12 @@
 #include <nlohmann/json.hpp>
 
 #include "../../src/compat.h"
+#include "../../src/fcp_str.h"    // P5(#2859): FCP纯字符串编解码(实现在compat.cpp)
+#include "../../src/image_meta.h" // P7读收口: migrateJsonString(实现在compat.cpp)
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
+namespace fcps = fcp;   // F组调用短别名（fcps::FcpVectorStyle/编解码在namespace fcp）
 
 // ---------------------------------------------------------------- 微型断言框架
 static int g_pass = 0, g_fail = 0;
@@ -517,6 +520,168 @@ static void testLastConfigVersion() {
     CHECK_EQ_I(compat::lastConfigVersion(), 1);
 }
 
+// =====================================================================================
+// F. FCP 纯字符串编解码（#2859 P5 — 自 fcp_format.cpp 迁入 compat.cpp 后直测）
+//    A2: 样式token内嵌fcc_curves(配对依赖消除), 旧版解析器零破坏
+// =====================================================================================
+static void testFcpStrCodecs() {
+    banner("fcp str codecs (vstyle token / curves)");
+
+    // T29: token编解码roundtrip — 自定义样式(全字段非默认)无损往返
+    {
+        fcps::FcpVectorStyle st;
+        st.size = 55.5f; st.hardness = 0.25f; st.opacity = 0.75f;
+        st.shape = 2; st.fill = 1;
+        st.line[0] = 12; st.line[1] = 34; st.line[2] = 56; st.line[3] = 78;
+        st.c1[0] = 200; st.c1[1] = 100; st.c1[2] = 50; st.c1[3] = 25;
+        st.c2[0] = 1; st.c2[1] = 2; st.c2[2] = 3; st.c2[3] = 4;
+        st.p[0] = 0.1f; st.p[1] = 0.2f; st.p[2] = 0.8f; st.p[3] = 0.9f;
+        st.mode = 2;
+        std::string tok = fcps::encodeVStyleToken(st);
+        // 转义安全契约: token内无逗号无分号(旧版曲线解析器视非点token跳过)
+        CHECK(tok.find(',') == std::string::npos);
+        CHECK(tok.find(';') == std::string::npos);
+        CHECK(tok.size() >= 2 && tok[0] == 'S');
+        fcps::FcpVectorStyle back;
+        CHECK(fcps::decodeVStyleToken(tok, back));
+        CHECK(back.size == st.size && back.hardness == st.hardness &&
+              back.opacity == st.opacity);
+        CHECK(back.shape == st.shape && back.fill == st.fill && back.mode == st.mode);
+        CHECK(memcmp(back.line, st.line, 4) == 0 &&
+              memcmp(back.c1, st.c1, 4) == 0 && memcmp(back.c2, st.c2, 4) == 0);
+        for (int i = 0; i < 4; i++) CHECK(back.p[i] == st.p[i]);
+    }
+
+    // T30: token解码失败矩阵 — 空串/单S/非S前缀(垃圾体=宽松解析出1条默认值,
+    //      与parseFccVStyleAttr字段级容错口径一致, 调用方拿默认样式无害)
+    {
+        fcps::FcpVectorStyle st;
+        CHECK(!fcps::decodeVStyleToken("", st));
+        CHECK(!fcps::decodeVStyleToken("S", st));
+        CHECK(!fcps::decodeVStyleToken("X123", st));
+        fcps::FcpVectorStyle junk;
+        CHECK(fcps::decodeVStyleToken("S垃圾内容", junk));   // 宽松: 1条+字段默认
+        CHECK(junk.size == 0.f);                       // atof("垃圾内容")=0
+    }
+
+    // T31: parseFccCurvesAttr + token — 锚点提取不受token影响(旧版口径),
+    //      token按曲线捕获对齐
+    {
+        fcps::FcpVectorStyle st;
+        st.size = 42.f; st.hardness = 0.5f;
+        std::string tok = fcps::encodeVStyleToken(st);
+        // 两条曲线: 第二条带R:前缀+尾随token
+        std::string curves = "0.1,0.2;0.3,0.4;0.5,0.6" + std::string("|R:") +
+                             "0.7,0.8;0.9,1.0;1.1,1.2;" + tok;
+        std::vector<std::vector<std::pair<float,float>>> a1, a2;
+        std::vector<char> r1, i1, o1, r2, i2, o2;
+        std::vector<std::string> t1;
+        fcps::parseFccCurvesAttr(curves, a1, r1, i1, &o1, &t1);
+        // 无token出口(旧调用方式)解析同一串 → 锚点口径一致(旧版读者行为)
+        fcps::parseFccCurvesAttr(curves, a2, r2, i2, &o2);
+        CHECK_EQ_I((int)a1.size(), 2);
+        CHECK(a1.size() == a2.size());
+        if (a1.size() == a2.size()) {
+            for (size_t k = 0; k < a1.size(); k++) {
+                CHECK(a1[k].size() == a2[k].size());
+                for (size_t m = 0; m < a1[k].size() && m < a2[k].size(); m++)
+                    CHECK(a1[k][m].first == a2[k][m].first &&
+                          a1[k][m].second == a2[k][m].second);
+            }
+        }
+        CHECK_EQ_I(r1[1], 1);   // 第二条R:前缀生效
+        // token对齐: 第一条无, 第二条有且可解码
+        CHECK_EQ_I((int)t1.size(), 2);
+        if (t1.size() == 2) {
+            CHECK(t1[0].empty());
+            fcps::FcpVectorStyle dec;
+            CHECK(fcps::decodeVStyleToken(t1[1], dec));
+            CHECK(dec.size == st.size && dec.hardness == st.hardness);
+        }
+    }
+
+    // T32: 无效曲线(锚点不足)被丢弃 → 其token同步丢弃保持对齐
+    {
+        fcps::FcpVectorStyle st;
+        std::string tok = fcps::encodeVStyleToken(st);
+        // 第1条仅1点(闭合需≥3)→丢弃; 第2条3点有效
+        std::string curves = "0.1,0.2;" + tok + "|0.3,0.4;0.5,0.6;0.7,0.8";
+        std::vector<std::vector<std::pair<float,float>>> a;
+        std::vector<char> r, i, o;
+        std::vector<std::string> t;
+        fcps::parseFccCurvesAttr(curves, a, r, i, &o, &t);
+        CHECK_EQ_I((int)a.size(), 1);
+        CHECK_EQ_I((int)t.size(), 1);
+        if (!t.empty()) CHECK(t[0].empty());   // 第1条token随曲线丢弃, 第2条无token
+    }
+
+    // T33: formatFccVStyle/parseFccVStyleAttr 基础口径(位置配对/缺项默认)
+    {
+        fcps::FcpVectorStyle st;
+        st.size = 30.f; st.hardness = 0.9f; st.mode = 1;
+        std::string two = fcps::formatFccVStyle(st) + "|" + fcps::formatFccVStyle(fcps::FcpVectorStyle{});
+        std::vector<fcps::FcpVectorStyle> v;
+        fcps::parseFccVStyleAttr(two, v);
+        CHECK_EQ_I((int)v.size(), 2);
+        if (v.size() == 2) {
+            CHECK(v[0].size == 30.f && v[0].mode == 1);
+            CHECK(v[1].size == fcps::FcpVectorStyle{}.size);   // 缺省默认
+        }
+        // 缺项串(截断): 前3字段
+        std::vector<fcps::FcpVectorStyle> v2;
+        fcps::parseFccVStyleAttr("10.0;0.5;1.0", v2);
+        CHECK_EQ_I((int)v2.size(), 1);
+        if (!v2.empty()) {
+            CHECK(v2[0].size == 10.f && v2[0].hardness == 0.5f);
+            CHECK(v2[0].line[0] == fcps::FcpVectorStyle{}.line[0]);   // 其余默认
+        }
+        // 空串/空段
+        std::vector<fcps::FcpVectorStyle> v3;
+        fcps::parseFccVStyleAttr("", v3);
+        CHECK(v3.empty());
+    }
+
+    // T34: manifest版本常量契约(写侧serializeManifest使用, 读端守卫比对)
+    {
+        CHECK_EQ_I(compat::kFcpManifestVersion, 1);
+    }
+}
+
+// =====================================================================================
+// G. image_meta::migrateJsonString — P7 读收口(内嵌元数据 APP2/tEXt 迁移)
+// =====================================================================================
+static void testMigrateJsonString() {
+    banner("image_meta::migrateJsonString");
+
+    // T35: v0(无meta_version)→落章dump; v1→原样返回(未变零序列化)
+    {
+        json j = loadJsonFixture("meta_v0.json");
+        std::string raw = j.dump();
+        std::string out = image_meta::migrateJsonString(raw);
+        json parsed = json::parse(out);
+        CHECK(parsed.contains("meta_version") &&
+              parsed["meta_version"].get<int>() == 1);
+        CHECK(parsed.contains("user_future_thing"));   // 未知键保留
+        // v1 → 原样(字节一致, 未变不重dump)
+        json j1 = loadJsonFixture("meta_v1.json");
+        std::string raw1 = j1.dump();
+        std::string out1 = image_meta::migrateJsonString(raw1);
+        CHECK(out1 == raw1);
+    }
+
+    // T36: 空壳/损坏/非对象/未来版本 — 原样返回
+    {
+        CHECK(image_meta::migrateJsonString("").empty());
+        CHECK(image_meta::migrateJsonString("{}") == "{}");   // 空壳短路(调用方空判断语义不变)
+        CHECK(image_meta::migrateJsonString("not json") == "not json");
+        CHECK(image_meta::migrateJsonString("[1,2,3]") == "[1,2,3]");
+        json j = json::object();
+        j["meta_version"] = 9;   // 未来版本: 不降级不破坏
+        std::string raw = j.dump();
+        CHECK(image_meta::migrateJsonString(raw) == raw);
+    }
+}
+
 int main() {
     // 定位 fixtures：可执行文件位于 build_pay_tests\，仓库根 = 上两级
     fs::path repoRoot = fs::path(__FILE__).parent_path().parent_path().parent_path();
@@ -534,6 +699,8 @@ int main() {
     testFcpVersion();
     testLuaApiDecl();
     testLastConfigVersion();
+    testFcpStrCodecs();
+    testMigrateJsonString();
 
     printf("\ncompat tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

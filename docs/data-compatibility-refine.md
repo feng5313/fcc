@@ -198,4 +198,37 @@ FCP 写新格式→**旧版 fcc 立即对该文件只读降级**（P7 只读守�
 | keybinds 命名迁移 | src/keybind_system.cpp:543-720 |
 | 单测 | tests/compat/compat_tests.cpp + fixtures(fcc_json_v0/v1, meta_v0/v1, fcp_v0/v1/future99) |
 
+## 10. 落地实施记录（#2859 需求3，2026-11-25）
+
+按 §4 P1~P5 + §7 优先级全部实施完毕，**全部零 fcc_version bump**（纯增量读写端增强，旧版读者零破坏）：
+
+| 项 | 实施 | 文件:位置 |
+|---|---|---|
+| G1 内嵌读收口 | `image_meta::migrateJsonString`（解析→migrateImageMeta→推进才dump，未变/失败/损坏/"{}"原样）；curve.cpp 四处消费端组合（音乐封面 readMetaFromMemory、普通图 readMeta、出厂图 fcc_embedded、.fcc loadFcpMetadata） | src/image_meta.h:28-33、src/compat.cpp:271-291（image_meta节）、src/curve.cpp（4处调用） |
+| G2 缩略图效果链 | loadSidecarRoot 两条路径（sidecar文件/.fcc内嵌）解析后过 migrateImageMeta | src/fx_cpu.cpp:638-680 |
+| G3 编辑器 adjust 写侧落章 | saveAdjustDataForPath 读入即迁移→合并写回（v0 旧档被触碰即补 meta_version） | src/photo_editor/editor.cpp:5520-5526 |
+| G4 manifest 版本守卫 | kFcpManifestVersion=1（compat.h 单一定义点）；读端 version>支持值→告警跳过条目（数据留 ZIP 不破坏） | src/compat.h:34-37、src/fcp_format.cpp（serializeManifest+parseMetadataItemsFromZip） |
+| G5 小文件版本化 | panel_snap.json / 目录级 .fcc_cache/fcc.json 写侧落章 `"version":1`（缺失/损坏才写，未来版本不降级；读端 value 容错=旧档 v1） | src/panel_snap.cpp、src/image_list.cpp |
+| G6 SOP 引用落盘 | compat.h/cpp、editor.cpp/h、fcp_format.h 中 7 处失效 `docs/pay.md §4.7` 引用 → 本文档 §8 | 各文件头/注释 |
+| A4 imports 模型回退 | ImportItem{model,name,**tex**}：tex=模型组键（贴图名/@solidN键，与引擎 Grp.key 一一对应）随 fcc.json + mtp items 持久化；引擎 appendGroup **tex 键优先**（命中=与索引同语义但抗分组重排漂移）、序号兜底、旧档纯序号；merge 钳制 variant=0 防越界回归 | src/particle/particle_import.cpp（结构体/读写/mtp/向导）、src/particle/particle_registry.cpp（Item 解析+appendGroup） |
+| A1 manifest 稳定 id | FcpMetadataItem.id：旧档解析按条目序补 0..N-1（与旧 data/N 命名**连续**，重存不改名）；新增条目取 max+1；`file="data/<id>"` 自包含引用（旧版读者按 file 值定位不受影响）；saveFcpFile 侧 id 规范化+data 文件名按 id（增删/重排不再全链前移，ZIP 重打包未动条目字节不变） | src/fcp_format.h（struct）、src/fcp_format.cpp（serialize/parse/打包） |
+| A3 frame 稳定引用 | FcpMetadataItem.frameLayer=帧图层 histId（#2749 稳定身份，插帧/重排不漂移）；saveFcpFile 合入帧条目时填 l.layerId；两处消费端（parseFcp 分发、editor 加载分发）**frameLayer 优先**、frame 序号回退；未声明=0 走序号（旧档）；旧版读者忽略该键 | src/fcp_format.cpp（合并+分发）、src/photo_editor/editor.cpp（分发） |
+| A2 vstyle 配对消除 | **样式token内嵌曲线串**：`encodeVStyleToken`="S"+formatFccVStyle 转义（';'→'_'、','→'-'，字段非负无损）；写侧 fillFcpLayerInfo 曲线段尾追加 token（**fcc_vstyle 属性双写**——旧版位置配对保持正确，旧版重存也不丢样式）；读端（editor 加载、renderer viewerVectorData）token 优先、缺 token/解码失败回退位置配对；token 无逗号→**旧版解析器静默跳过不产坏点**；parseFccCurvesAttr 捕获 token（无效曲线丢弃时 token 同步丢弃保持对齐） | src/fcp_str.h（声明）、src/compat.cpp（实现）、src/photo_editor/editor.cpp（写+读）、src/renderer.cpp（读） |
+| P5 可测性拆分 | 纯字符串编解码（FcpVectorStyle + parseFccCurvesAttr/parseFccVStyleAttr/formatFccVStyle/token 编解码）自 fcp_format.cpp 迁至 compat.cpp、声明拆 src/fcp_str.h（fcp_format.h 重导出，消费者零改动，**零 CMakeLists 变更**）；image_meta::migrateJsonString 实现同置 compat.cpp——**依赖隔离**：image_meta.cpp 被编入 mpv 插件保持零 nlohmann 依赖，迁移逻辑集中 compat.cpp（lua/mpv 插件链接安全） | src/fcp_str.h(新)、src/compat.cpp、src/fcp_format.h/cpp、src/image_meta.h/cpp |
+| P5 测试矩阵 | compat_tests 154→**206 断言全绿**：F 组（token roundtrip/转义安全契约/旧版口径逐点一致/token 对齐/无效曲线同步丢弃/宽松容错）+ G 组（migrateJsonString v0 落章/v1 字节不变/空壳/损坏/未来版本原样）+ T34 manifest 常量契约 | tests/compat/compat_tests.cpp、tests/compat/README.md |
+
+**兼容性矩阵（本次改造后）**
+
+| 场景 | 行为 |
+|---|---|
+| 新版读旧档（v0 sidecar/无 id manifest/无 token 曲线/无 tex imports） | 迁移/补号/位置配对/序号兜底——与改造前逐字节等价 |
+| 旧版读新档 | fcc_curves 多出无逗号 token→静默跳过（锚点不变）；manifest 多出 id/frame_layer 键→忽略（file 自包含仍可定位）；imports 多出 tex 键→忽略（model 序号仍有效）；fcc_vstyle 属性双写→位置配对仍正确 |
+| 旧版重存新档 | 样式经 fcc_vstyle 位置配对保留（token 丢失无害，新版下次保存重嵌）；manifest id 丢失无害（重解析补号） |
+| 未来版本 manifest(version=2)/fcc_version=99 | 守卫拒载条目/只读降级（数据不丢） |
+
+**发布协调**：本次零 bump——无需版本窗口策略；A1/A3/A2 的"写新读新"已是默认行为（旧版读者兼容由双写+自包含引用保证），将来若停止双写 fcc_vstyle 或改 file 命名规则，再启用 §6.2 版本窗口策略。
+
 （完）
+
+
+

@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>  // sidecar "adjust" 解析(#13677)
 
+#include "compat.h"          // P7: migrateImageMeta(sidecar读收口)
 #include "str_convert.h"      // fcc::utf8ToPath(Unicode 安全路径)
 #include "curve.h"  // sampleClosedCurve (CR采样/isRect直角化, 与编辑/看图同口径)
 
@@ -635,6 +636,7 @@ bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canva
 }
 
 // sidecar 根 JSON: {dir}/.fcc_cache/{文件名}.fcc.json；.fcc 无 sidecar → 内嵌 metadata.json
+// P7: 两个读路径都过 migrateImageMeta(与 curve.cpp sidecarJsonAt 同口径)
 static nlohmann::json loadSidecarRoot(const std::string& imagePath) {
     size_t slash = imagePath.find_last_of("/\\");
     std::string dir = (slash != std::string::npos) ? imagePath.substr(0, slash) : "";
@@ -646,7 +648,10 @@ static nlohmann::json loadSidecarRoot(const std::string& imagePath) {
             try {
                 nlohmann::json j;
                 jf >> j;
-                if (j.is_object()) return j;
+                if (j.is_object()) {
+                    compat::migrateImageMeta(j);
+                    return j;
+                }
             } catch (...) {}
         }
     }
@@ -658,7 +663,10 @@ static nlohmann::json loadSidecarRoot(const std::string& imagePath) {
         if (!meta.empty()) {
             try {
                 nlohmann::json j = nlohmann::json::parse(meta);
-                if (j.is_object()) return j;
+                if (j.is_object()) {
+                    compat::migrateImageMeta(j);
+                    return j;
+                }
             } catch (...) {}
         }
     }

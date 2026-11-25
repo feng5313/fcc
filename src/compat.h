@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// compat.h — P7 版本兼容管理（docs/pay.md §4.7 / R9）
+// compat.h — P7 版本兼容管理（docs/data-compatibility-refine.md §8 / R9）
 //
 // 明文白名单模块：纯迁移框架，无任何金额/资格语义。
 // 目标：旧版本数据/格式/脚本在新版 fcc 上无缝加载；未知字段永不丢失；
@@ -29,13 +29,16 @@ namespace compat {
 inline constexpr int kConfigVersion = 1;
 inline constexpr int kImageMetaVersion = 1;
 inline constexpr int kFcpFormatVersion = 1;
+// FCP 用户元数据清单 metadata/manifest.json 的 "version" 字段
+// (条目结构变化时递增; 读端高于此值→告警跳过条目解析, 数据原样留在ZIP内)
+inline constexpr int kFcpManifestVersion = 1;
 // v2: fcc.events事件总线 / fcc.rpc_register扩展RPC域 /
 //             fcc.register_run+run(--run入口) / xgl自注册渲染管线 /
 //             audio域 / particle spawn_batch·kill_tagged·bio_grid_info
 inline constexpr int kLuaApiVersion = 3;
 
 // ---- 迁移步骤与链 ----------------------------------------------------------
-// 迁移函数铁律（docs/pay.md §4.7「迁移步骤编写规范」）：
+// 迁移函数铁律（docs/data-compatibility-refine.md §8「迁移步骤编写规范」）：
 //   1. 不得删除无法识别的键/字段（只增/改/留 — 保证旧版 fcc 可回滚读取）；
 //   2. 幂等：对同版本重复执行结果一致；
 //   3. 返回 false = 本步失败 → migrate 整体失败并保留原 json（不写回损坏数据）。
@@ -80,7 +83,7 @@ int migrateImageMeta(nlohmann::json& j);
 int stackXmlFccVersion(const std::string& stackXml);
 
 // 只读判定：文件版本高于当前宿主支持版本（未知更高版本 → 只读打开，
-// 编辑器写功能禁用；docs/pay.md §4.7）
+// 编辑器写功能禁用；docs/data-compatibility-refine.md §8）
 inline bool fcpReadOnly(int fileVersion) { return fileVersion > kFcpFormatVersion; }
 
 // metadata.json 落章 format_version（FCP 容器格式版本，区别于 meta_version）：

@@ -2403,8 +2403,10 @@ bool ensureEditorInitialized() {
                                                 std::string curvesStr = layerTag.substr(curvesAttr + 13, curvesEnd - curvesAttr - 13);
                                                 std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
                                                 std::vector<char> parsedRect, parsedInv, parsedOpen;
+                                                std::vector<std::string> parsedToks;   // A2: 内嵌样式token
                                                 fcp::parseFccCurvesAttr(curvesStr, parsedAnchors,
-                                                                        parsedRect, parsedInv, &parsedOpen);
+                                                                        parsedRect, parsedInv, &parsedOpen,
+                                                                        &parsedToks);
                                                 for (size_t pi = 0; pi < parsedAnchors.size(); pi++) {
                                                     std::vector<Layer::CurvePt> pts;
                                                     pts.reserve(parsedAnchors[pi].size());
@@ -2414,8 +2416,15 @@ bool ensureEditorInitialized() {
                                                     l->curveIsRect.push_back(parsedRect[pi] != 0);
                                                     l->curveInverted.push_back(parsedInv[pi] != 0);
                                                     l->curveOpen.push_back(pi < parsedOpen.size() ? parsedOpen[pi] : 0);
-                                                    fcp::FcpVectorStyle fv = (pi < vstyles.size())
-                                                        ? vstyles[pi] : fcp::FcpVectorStyle{};
+                                                    // A2(#2859): token优先(每曲线携带自己的样式),
+                                                    // 无token/解码失败回退fcc_vstyle位置配对(旧档)
+                                                    fcp::FcpVectorStyle fv;
+                                                    bool tokOk = pi < parsedToks.size() &&
+                                                                 !parsedToks[pi].empty() &&
+                                                                 fcp::decodeVStyleToken(parsedToks[pi], fv);
+                                                    if (!tokOk)
+                                                        fv = (pi < vstyles.size())
+                                                            ? vstyles[pi] : fcp::FcpVectorStyle{};
                                                     Layer::VectorStyle st;
                                                     // (#2830) 边线=画笔参数结构
                                                     st.size = fv.size;
@@ -2536,7 +2545,13 @@ bool ensureEditorInitialized() {
                             int frameItems = 0;
                             for (auto& it : loadedItems) {
                                 if (it.frame < 0) { fileLevel.push_back(std::move(it)); continue; }
-                                Layer* tl = (it.frame < (int)animIdxLayer.size()) ? animIdxLayer[it.frame] : nullptr;
+                                // A3(#2859): frame_layer(帧图层histId稳定身份)优先
+                                // — 插帧/重排后仍精准归属; 未声明(旧档)走frame序号
+                                Layer* tl = nullptr;
+                                if (it.frameLayer > 0)
+                                    tl = ctx.findLayerByHistId((uint32_t)it.frameLayer);
+                                if (!tl && it.frame < (int)animIdxLayer.size())
+                                    tl = animIdxLayer[it.frame];
                                 if (tl) {
                                     tl->frameMetadata.push_back(std::move(it));
                                     frameItems++;
@@ -3518,7 +3533,6 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
                          l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
                 cd += cb;
             }
-            if (ci + 1 < l->curveAnchors.size()) cd += "|";
             // (#2820) 每线框矢量样式(与曲线一一对应)
             fcp::FcpVectorStyle fv;
             if (ci < l->curveStyles.size()) {
@@ -3535,6 +3549,12 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
                 fv.p[0] = st.gx1; fv.p[1] = st.gy1; fv.p[2] = st.gx2; fv.p[3] = st.gy2;
                 fv.mode = st.gradMode;   // (#2858) 渐变模式
             }
+            // A2(#2859): 样式token内嵌曲线段尾(每曲线携带自己的样式, 消除
+            // fcc_vstyle位置配对漂移); token无逗号→旧版解析器静默跳过零破坏;
+            // vstyle属性继续双写(旧版位置配对保持正确, 旧版重存亦不丢样式)
+            if (!l->curveAnchors[ci].empty())
+                cd += ";" + fcp::encodeVStyleToken(fv);
+            if (ci + 1 < l->curveAnchors.size()) cd += "|";
             if (ci > 0) vs += "|";
             vs += fcp::formatFccVStyle(fv);
         }
@@ -3593,7 +3613,7 @@ static void fcpEntryToZip(fcp::FcpOutEntry entry, void* userData) {
 }
 
 // ============================================================================
-// P7 版本兼容: FCP 只读保护（写功能禁用）— docs/pay.md §4.7
+// P7 版本兼容: FCP 只读保护（写功能禁用）— docs/data-compatibility-refine.md §8
 // 加载的 .fcc 格式版本高于本版(stack.xml fcc_version > kFcpFormatVersion)
 // 时所有保存入口拒绝（含另存为 — 防止降级转写丢未来版本数据）。
 // ============================================================================
@@ -5518,6 +5538,9 @@ bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData&
         }
     }
     if (!imgObj.is_object()) imgObj = json::object();
+    // P7: 读端升级+写回落章——编辑器触碰过的 v0 旧档也补 meta_version
+    // (与 curve.cpp sidecar 读口径一致; 失败原样保留不影响本函数合并写回)
+    compat::migrateImageMeta(imgObj);
 
     if (d.isDefault()) {
         // 参数为默认值: 删除adjust字段
