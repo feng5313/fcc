@@ -4882,7 +4882,7 @@ void ParticleUI::renderUI() {
         si2[2] = paramTexIdx_;    si2[3] = anisoMode_;
         si2[4] = fwMaxRandomKinds_; si2[5] = paramMeshIdx_;
         si2[6] = (int)useCustomColor_;  si2[7] = (int)normalMapEnabled_;
-        si2[8] = (int)stardustEnabled_;
+        si2[8] = (int)stardustEnabled_; si2[9] = (int)pixelCollision_;
       }
       bool panelChanged = !panelPushShadow_.valid ||
                           memcmp(sf, panelPushShadow_.f, sizeof(sf)) != 0 ||
@@ -4986,6 +4986,7 @@ void ParticleUI::renderUI() {
         // 视角 per-emitter (视角滑条只影响当前slot粒子, 禁全局)
         em.viewAngle = viewAngle_;
         em.stardustEnabled = stardustEnabled_;
+        em.pixelCollision = pixelCollision_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
           float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
           float sep = 4.0f * (1.0f + 2.0f * wf);

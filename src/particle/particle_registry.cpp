@@ -1255,6 +1255,14 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     rdF("vfxD", cfg.vfxD); rdF("vfxE", cfg.vfxE); rdF("vfxF", cfg.vfxF);
     rdF("breezeScale", cfg.breezeScale);
     rdF("airwaveScale", cfg.airwaveScale);
+    // #2857: 像素碰撞per-emitter json覆盖(与breeze/airwave同族; 缺省保持
+    // 类型默认) — 接受bool/数值(参照normalMapEnabled双分支)
+    {
+        auto itP = args.find("pixelCollision");
+        if (itP != args.end() && (itP->is_boolean() || itP->is_number()))
+            cfg.pixelCollision = itP->is_boolean()
+                ? itP->get<bool>() : (itP->get<double>() > 0.5);
+    }
     rdF("viewAngle", cfg.viewAngle);
     rdF("lightDirStr", cfg.lightDirStr); // #1846c: 调试注入光照强度(彩虹清晰度系数验证)
     // #1873会话21(#8774"光照默认90/90"): 光照角json字段此前无读取通道(静默
@@ -1854,6 +1862,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         j["sizeOverride"] = e.sizeOverride;
                         j["sizeVariance"] = e.sizeVariance; // #8769: info缺此字段→watchdog判"缺失"误补全量发射器=update风暴
                         j["envAmbientCoef"] = e.envAmbientCoef; // #8729: 环境光(自愈旧档暗值)
+                        // #2857: 像素碰撞读回 — info缺输出=勾选框/存档链路验证盲区
+                        j["pixelCollision"] = e.pixelCollision;
                         // 光照三参数读回 — fsExitDefaults声明值验证
                         // (emitters.update已支持同名写入, info缺输出=验证盲区)
                         j["lightDirStr"] = e.lightDirStr;

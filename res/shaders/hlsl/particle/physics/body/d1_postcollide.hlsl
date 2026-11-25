@@ -64,10 +64,15 @@
                 if(grad > maxGrad) {
                     maxGrad = grad;
                     // 使用alpha或亮度的法线(哪个梯度大用哪个)
+                    // #2857: 外法线=障碍物表面朝粒子来向 — 纹理空间Sobel(sXa,sYa)
+                    // 指向α/亮度增大方向=障碍物内部(纹理y=top-down直传与世界y反向
+                    // 翻转) → 外法线=(-sXa, +sYa)。旧公式(-sYa, sXa)是梯度旋转90°
+                    // 切线: 横条边缘法线落x向(纯下落粒子v·n≈0不反弹=不阻挡),
+                    // 竖条边缘法线落y向(下落粒子被持续上推=沿条爬升诡异)
                     if(gradA > gradL)
-                        bestNormal = float2(-sYa, sXa) / max(sqrt(sXa*sXa+sYa*sYa), 0.001);
+                        bestNormal = float2(-sXa, sYa) / max(sqrt(sXa*sXa+sYa*sYa), 0.001);
                     else
-                        bestNormal = float2(-sYl, sXl) / max(gradL, 0.001);
+                        bestNormal = float2(-sXl, sYl) / max(gradL, 0.001);
                 }
             }
             if(maxGrad > uCollision.x) {
