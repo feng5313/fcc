@@ -1284,6 +1284,8 @@
     "勾选的提示正常弹出；取消勾选后不再弹出（同提示上的「不再提示」）": "Les astuces cochées s'affichent normalement ; décochez-les pour ne plus les afficher (identique à « Ne plus afficher » sur l'astuce)",
     "暂无已登记提示": "Aucune astuce enregistrée",
     "未知提示": "Astuce inconnue",
+    "禁用": "Désactiver",
+    "勾选后不再显示任何提示引导，仅推荐资深用户勾选。": "Une fois coché, plus aucun indice toast ne s'affichera ; recommandé aux utilisateurs avancés uniquement.",
     "主题颜色": "Couleur du thème",
     "保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积": "Qualité de compression de la séquence d'images animées (anim.avif) à l'enregistrement fcp\n100 = meilleure qualité, taille maximale",
     "保存时压缩格式(jpg/avif/webm/fcc图层)压缩质量\n100=最高质量最大体积 0=体积最小": "Qualité de compression (jpg/avif/webm/calques fcc) à l'enregistrement\n100 = meilleure qualité, taille maximale ; 0 = taille minimale",

@@ -1289,6 +1289,8 @@
     "勾选的提示正常弹出；取消勾选后不再弹出（同提示上的「不再提示」）": "Checked tips pop up normally; uncheck to stop them (same as \"Don't show again\" on a tip)",
     "暂无已登记提示": "No tips registered yet",
     "未知提示": "Unknown tip",
+    "禁用": "Disable",
+    "勾选后不再显示任何提示引导，仅推荐资深用户勾选。": "When checked, no toast tips will be shown at all; recommended for advanced users only.",
     "主题颜色": "Theme color",
     "保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积": "Compression quality of the animation frame sequence (anim.avif) when saving fcp\n100 = best quality, largest size",
     "保存时压缩格式(jpg/avif/webm/fcc图层)压缩质量\n100=最高质量最大体积 0=体积最小": "Compression quality of lossy formats (jpg/avif/webm/fcc layers) when saving\n100 = best quality, largest size; 0 = smallest size",

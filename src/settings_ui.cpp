@@ -1010,6 +1010,7 @@ static json configToJson() {
   // Toast
   j["display"]["toast_duration"] = g_config.toastDuration;
   j["display"]["toast_width"] = g_config.toastWidth;  // 提示文本最大宽度(自动换行) #2829
+  j["display"]["toast_disabled"] = g_config.toastDisabled;  // #14327 全局禁用toast
   // 幻灯片切图间隔（秒）
   j["display"]["slideshow_interval"] = g_config.slideshowInterval;
   // 后台加载提示第2类开关（插件/扩展/预加载/视频/缩略图）
@@ -1385,6 +1386,7 @@ static void jsonToConfig(const json &j) {
   g_config.toastDuration = get("display", "toast_duration", g_config.toastDuration);
   // 弹出提示文本最大宽度(px, 自动换行; 防呆钳制80~800) #2829
   g_config.toastWidth = get("display", "toast_width", g_config.toastWidth);
+  g_config.toastDisabled = get("display", "toast_disabled", g_config.toastDisabled);  // #14327
   if (g_config.toastWidth < 80) g_config.toastWidth = 80;
   if (g_config.toastWidth > 800) g_config.toastWidth = 800;
   // 幻灯片切图间隔（秒，防呆钳制1~60）
@@ -5112,6 +5114,15 @@ void renderSettingsWindow() {
         if (ImGui::Button(_("反选"))) tipToggleAll();
         ImGui::SameLine();
         if (ImGui::Button(_("清除"))) tipKnownClear();
+        ImGui::SameLine();
+        // (#14327) 首行尾部「禁用」：全局关闭所有 toast 显示（资深用户向）
+        bool toastDisabled = g_config.toastDisabled;
+        if (ImGui::Checkbox(_("禁用"), &toastDisabled)) {
+          g_config.toastDisabled = toastDisabled;
+          s_configDirty = true;
+        }
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", _("勾选后不再显示任何提示引导，仅推荐资深用户勾选。"));
         ImGui::TextWrapped("%s", _("勾选的提示正常弹出；取消勾选后不再弹出（同提示上的「不再提示」）"));
         const std::vector<TipKnownEntry> tips = tipKnownList();
         if (tips.empty()) {

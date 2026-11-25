@@ -1284,6 +1284,8 @@
     "勾选的提示正常弹出；取消勾选后不再弹出（同提示上的「不再提示」）": "Los avisos marcados se muestran con normalidad; desmárcalos para dejar de verlos (igual que «No mostrar de nuevo» en el aviso)",
     "暂无已登记提示": "Aún no hay avisos registrados",
     "未知提示": "Aviso desconocido",
+    "禁用": "Desactivar",
+    "勾选后不再显示任何提示引导，仅推荐资深用户勾选。": "Al marcarlo no se mostrará ningún aviso; solo se recomienda a usuarios avanzados.",
     "主题颜色": "Color del tema",
     "保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积": "Calidad de compresión de la secuencia de fotogramas animados (anim.avif) al guardar fcp\n100 = mejor calidad, mayor tamaño",
     "保存时压缩格式(jpg/avif/webm/fcc图层)压缩质量\n100=最高质量最大体积 0=体积最小": "Calidad de compresión (jpg/avif/webm/capas fcc) al guardar\n100 = mejor calidad, mayor tamaño; 0 = menor tamaño",
