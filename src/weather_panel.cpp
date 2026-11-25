@@ -52,11 +52,13 @@ namespace ui {
 // ── 带左右微调按钮的滑条 (控件本体在 ui_slider.cpp 统一实现, #2679) ──
 // [<按钮][滑条][>按钮][右侧标签]; 长按按 io.KeyRepeatRate 重复
 // 本面板差异: 滑条+按钮占可用宽度62%上限, 尾部标签按实测宽预留(#2581超大字体不裁切);
-// 步进下限由显示精度决定(整数显示→步进≥1), 保证每次微调可见变化
+// 步进下限由显示精度决定(整数显示→步进≥1), 保证每次微调可见变化;
+// step>0 = 显式期望步进(仍对齐10幂, 覆盖默认的 (hi-lo)/1000 推档)
 static bool sliderF(const char* label, float* v, float lo, float hi,
-                    const char* fmt = "%.2f") {
+                    const char* fmt = "%.2f", float step = 0.0f) {
     uisl::Opts o;
     o.fmt = fmt;
+    o.step = step;
     o.useItemWidth = false;
     o.widthRatioCap = 0.62f;
     return uisl::sliderFloat(label, v, lo, hi, o);
@@ -199,7 +201,7 @@ void skySection() {
     // 循环自身只推进运行钟, 不改手设 → 重开图片恒从手设时刻起播 (#2367)
     {
         float t = p.autoCycle ? st.timeOfDay : p.timeOfDay;
-        if (sliderF(_("时刻 (0-24时)"), &t, 0.0f, 24.0f, "%.1f"))
+        if (sliderF(_("时刻 (0-24时)"), &t, 0.0f, 24.0f, "%.2f", 0.01f))
             setTimeOfDay(t);
     }
     bool ac = p.autoCycle;
@@ -208,8 +210,8 @@ void skySection() {
         // #9736: 值越大循环越快; 每现实秒=特效分钟数(分/秒);
         // 0~120 (最大现实1秒=特效2小时); 0=对应现实时间(1:1实时)
         sliderF(_("循环速度 (分/秒)"), &p.cycleSpeed, 0.0f, 120.0f, "%.1f");
-    sliderF(_("太阳方位 (度)"), &p.sunAzimuth, 0.0f, 360.0f, "%.0f");
-    sliderF(_("太阳高度 (度)"), &p.sunMaxElev, 0.0f, 88.0f, "%.0f");
+    sliderF(_("太阳方位 (度)"), &p.sunAzimuth, 0.0f, 360.0f, "%.2f", 0.01f);
+    sliderF(_("太阳高度 (度)"), &p.sunMaxElev, 0.0f, 88.0f, "%.2f", 0.01f);
     sliderF(_("月相"), &p.moonPhase, 0.0f, 1.0f);
     {
         const char* dayLabel = st.dayF > 0.75f ? _("白天")
@@ -234,18 +236,18 @@ void skySection() {
 
     // ── 云层 (质量跟随全局特效级别 — aq, 无独立档位) ──
     sectionTitle(_("云层"));
-    sliderF(_("云覆盖率"), &p.cloudCoverage, 0.0f, 1.0f);
+    sliderF(_("云覆盖率"), &p.cloudCoverage, 0.0f, 1.0f, "%.4f", 0.0001f);
     sliderF(_("云密度"), &p.cloudDensity, 0.0f, 1.0f, "%.3f");
-    sliderF(_("云底高度 (米)"), &p.cloudAltitude, 0.0f, 4000.0f, "%.0f");
+    sliderF(_("云底高度 (米)"), &p.cloudAltitude, 0.0f, 4000.0f, "%.0f", 1.0f);
     // #2845: 厚度范围放宽 (旧上限 2500m 拉满仍显窄) — march 步数恒定,
     // 增厚只放大步距并由 mip 预滤波自适应 → 性能不变
-    sliderF(_("云层厚度 (米)"), &p.cloudThickness, 100.0f, 8000.0f, "%.0f");
+    sliderF(_("云层厚度 (米)"), &p.cloudThickness, 100.0f, 8000.0f, "%.0f", 1.0f);
     sliderF(_("云细节侵蚀"), &p.cloudDetail, 0.0f, 2.0f);
-    sliderF(_("云演化"), &p.cloudEvolve, 0.0f, 1.0f, "%.2f");
+    sliderF(_("云演化"), &p.cloudEvolve, 0.0f, 1.0f, "%.3f", 0.001f);
     sliderF(_("云风速 (米/秒)"), &p.cloudWind, 0.0f, 1000.0f, "%.0f");
     sliderF(_("云风向 (度)"), &p.cloudWindDir, 0.0f, 360.0f, "%.0f");
     // #2663 云层轨迹交互: <0 驱散 / >0 生成, |v|=带半径比例(1.0=图宽一半)
-    sliderF(_("云交互"), &p.cloudMouseBrush, -1.0f, 1.0f, "%.2f");
+    sliderF(_("云交互"), &p.cloudMouseBrush, -1.0f, 1.0f, "%.3f", 0.001f);
     ImGui::Separator();
 
     // ── 天气粒子联动 (#9632/#9656): 雨/雪/冰雹 + 强度滑条 + 闪电 ──
