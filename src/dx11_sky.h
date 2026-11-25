@@ -126,6 +126,31 @@ void frame();
 
 /// 演化相位 (CPU积分, 秒级; 供 ps_ocean 云影同步 #2100)
 float morphPhase();
+// (#2865) 云影同源参数包: show 纹理实际烘焙所用的冻结云形参数/演化相位/时基 +
+// 平流标度单一常量。海洋云影 (dx11_ocean) 必须与天空可见云同一参数域与同一标度
+// (旧 ocean 直读实时滑条且风速 ×10 = 影子与云漂速差 16 倍、拖滑条时影子先变)。
+struct CloudShowParams {
+    float altitude, thickness, coverage, density, detailAmp, evolve;
+    float morph;      // show 冻结演化相位
+    double t;         // show 冻结时基 (st.timeSec)
+    float advectK;    // 云介质平流标度 (与 sky march / 场平流同值)
+};
+CloudShowParams cloudShowParams();
+// (#2865) 云 dome/trail 状态诊断 (sky RPC cloud_diag, 只读): 验收取证用 —
+// 合成门控/裁剪开关/裁剪盒/场域/块位图/live脏标记/crossfade 分母等。
+struct CloudDiag {
+    float cloudOn, clipOn;
+    float box[4];                    // trailBox (x>z=禁用)
+    float aabbMin[2], aabbMax[2];    // 场 AABB (含平移后的剔除域另计)
+    int domeBlock;                   // 周期块进度 0..64
+    int blocksThisFrame;             // 本帧 march 块总数 (周期 + show 即时)
+    int dirtyPop, donePop;           // 命中块位图 / 已写入当前show位图 计数
+    bool showEmpty, prevEmpty, liveDirty, domeFull, domeReady;
+    float ageShow, agePrev;
+    double cycleDur, blendDur;       // 周期实测 / crossfade 分母
+    float trailEnergy;
+};
+CloudDiag cloudDiag();
 
 void shutdown();
 

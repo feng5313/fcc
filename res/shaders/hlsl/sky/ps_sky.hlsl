@@ -35,7 +35,9 @@ cbuffer CB : register(b0) {
     float4 r21;  // #2804 纯trail合成裁剪盒: xy=min图片UV zw=max图片UV; x>z=禁用
                  // (coverage≈0 时 dome 非零域=trail AABB屏幕投影, 盒外dome恒空)
     float4 r22;  // #2804/#13987 脏块live直写: x=override激活 y=live窗(s, 场年龄
-                 // 超窗=已烘焙交还crossfade) zw=保留
+                 // 超窗=已烘焙交还crossfade) zw=本shader未消费 (CPU填云底/柱高诊断)
+    float4 r23;  // #2865 x=合成裁剪开关 (CPU 由 dome baked 内容镜像判定: show与
+                 // prev 皆无天然云 + 域投影良定义); yzw=保留
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -98,6 +100,7 @@ cbuffer CB : register(b0) {
 #define trailLiveWin r22.y
 #define trailLiveBase r22.z  // #2851 云底基准高度(地板后, m) — 生成柱域标度
 #define trailLiveRodH r22.w  // #2851 柱高 famTop·cloudThickness (m) — mask 跨度上限
+#define cloudClipOn  r23.x   // #2865 合成裁剪开关 (CPU baked 内容镜像判定)
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
@@ -1090,11 +1093,12 @@ float4 main(PS_IN i) : SV_Target {
     // 高梯度区产生方块状ringing+边缘光晕 = "云层严重倒退/无立体感"根因,
     // 未验收的观感变更违反规则16)
     float cloudA = 0.0;
-    // #2804 纯 trail 合成裁剪: coverage≈0 时 dome 非零域 = trail AABB 屏幕
-    // 投影盒 (r21; x>z=禁用)。盒外 dome 恒空 → 跳过双快照 B-spline 采样
-    // (悬停激活 cloudOn 全天空 32 采样 5.6ms 膨胀根修, 数学等价: 盒外
-    // cloudTex 恒 0; 真云场景不启用, 路径不变)
-    bool trailClip = cloudCov <= 0.003 && r21.x <= r21.z &&
+    // #2804/#2865 纯 trail 合成裁剪: 域外 dome 恒空 → 跳过双快照 B-spline 采样
+    // (悬停激活 cloudOn 全天空 32 采样膨胀的性能优化, 数学等价)。开关由 CPU 按
+    // **baked 内容镜像**判定 (r23.x): show 与 prev 都无天然云 + trail 域投影良定义
+    // + 已过参数突变稳定窗。旧在此处用 cloudCov<=0.003 实时滑条判定 → 覆盖率下调
+    // 瞬间把仍含云的 show 整段跳过 = 云层整体/部分被矩形硬切消失 (风主#14335①)。
+    bool trailClip = cloudClipOn > 0.5 && r21.x <= r21.z &&
                      any(iuv < r21.xy || iuv > r21.zw);
     if (cloudOn > 0.5 && !trailClip) {
         // #2100 dome 架构: 云在 768² 八面体半球全景纹理 (参考 cloud_sky.gd),
@@ -1161,9 +1165,13 @@ float4 main(PS_IN i) : SV_Target {
             float2 windOff = cloudWind2 * ageShow;
             float4 tr = trailLiveT.SampleLevel(samp,
                 (cT + windOff + 40960.0) * (1.0 / 81920.0), 0);
-            float fresh = 1.0 - smoothstep(0.6 * trailLiveWin, trailLiveWin,
-                                           min(tr.b, tr.a));
-            float m = saturate(max(min(tr.r, 1.0) * 2.0, tr.g)) * fresh;
+            // (#2865) blend 拉满按 **材质存在** 判定 (旧乘 fresh 新鲜度衰减):
+            // show/prev 两张纹理的 advection 基准不同 (ageShow≠agePrev), 同一笔迹
+            // 在两者中的显示位置差 = kCloudAdvectK·wind·(agePrev−ageShow)·(refH/
+            // cloudAltM−1) → crossfade 期两套错位重复带 = 大风速下"块边界/斜切边"
+            // (风主#14335②实测)。笔迹覆盖处强制 blend=1 → 只显示 show 一套位置;
+            // 域外天然云照旧 crossfade (#2804/#13987 周期率恒定语义不变)。
+            float m = saturate(max(min(tr.r, 1.0) * 2.0, tr.g));
             blendEff = max(blendEff, smoothstep(0.05, 0.55, m));
         }
         // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —

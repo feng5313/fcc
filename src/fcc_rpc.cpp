@@ -1645,6 +1645,33 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
         out["ok"] = true;
         return true;
     }
+    // (#2865) dome/trail 状态诊断 (只读, 验收取证): 合成门控/裁剪开关/裁剪盒/
+    // 场域/块进度/命中块位图/crossfade 分母/场能量
+    if (!strcmp(op, "cloud_diag")) {
+        auto d = fcc::mainThreadSync<dx11sky::CloudDiag>(
+            [] { return dx11sky::cloudDiag(); }, dx11sky::CloudDiag{});
+        out["ok"] = true;
+        out["cloudOn"] = d.cloudOn;
+        out["clipOn"] = d.clipOn;
+        out["box"] = {d.box[0], d.box[1], d.box[2], d.box[3]};
+        out["aabbMin"] = {d.aabbMin[0], d.aabbMin[1]};
+        out["aabbMax"] = {d.aabbMax[0], d.aabbMax[1]};
+        out["domeBlock"] = d.domeBlock;
+        out["blocksThisFrame"] = d.blocksThisFrame;
+        out["dirtyPop"] = d.dirtyPop;
+        out["donePop"] = d.donePop;
+        out["showEmpty"] = d.showEmpty;
+        out["prevEmpty"] = d.prevEmpty;
+        out["liveDirty"] = d.liveDirty;
+        out["domeFull"] = d.domeFull;
+        out["domeReady"] = d.domeReady;
+        out["ageShow"] = d.ageShow;
+        out["agePrev"] = d.agePrev;
+        out["cycleDur"] = d.cycleDur;
+        out["blendDur"] = d.blendDur;
+        out["trailEnergy"] = d.trailEnergy;
+        return true;
+    }
     if (strcmp(op, "cloud_trail_info")) return false;
     const weather::Params& p = weather::params();
     const weather::State& st = weather::state();
