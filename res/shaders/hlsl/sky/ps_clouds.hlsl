@@ -186,18 +186,21 @@ float cloudShape(float3 p, float lod, float dy, out float band,
 
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
 
-    // ── #2851 云交互 = 世界XZ场单采样双通道 (规则见 sky_common skTrailFieldXZ) ──
-    //   R=生成柱剪影 (stamp 内向拉伸 → 屏幕自鼠标点向上延伸到柱顶), G=驱散整柱
-    //   (整条视线贯穿); 竖向材质窗按族别形态 skTrailRod。
+    // ── #2851 云交互 = 方向域单采样双通道 (规则见 sky_common.hlsl skTrailRefH) ──
+    //   cRay = refH·(p.xz/p.y): 本视线在参考面上的位置, 沿整条视线恒定 →
+    //     · R 通道 (生成): 按族别竖向窗 skTrailRod 自云底起立成**立柱** (屏幕足迹
+    //       自鼠标点向上延伸; 逐视线恒定 → 与 march 步进无关, 掠射长视路不再一步
+    //       跨过柱交点段 = 近地平线生成体整片消失的根因);
+    //     · G 通道 (驱散): 「相机 ↔ 鼠标点云底部3D位置」整条直线一律清零 (#14283)。
     // (#13762) 域剔除: AABB = stamp 场坐标并集外扩, 域外场恒 0 → 跳过采样与
     // 竖向窗 ALU 与域内路径数学等价
     float bandMask = 0.0;
     float trHole = 0.0;
     if (brushOn > 0.5 && p.y > 1.0) {
-        float2 cXZ = skTrailFieldXZ(p);
-        if (cXZ.x > trailAabb.x && cXZ.x < trailAabb.y &&
-            cXZ.y > trailAabb.z && cXZ.y < trailAabb.w) {
-            float2 tuv = (cXZ + float2(trailOffX, trailOffY) + 40960.0)
+        float2 cRay = skTrailRayC(p);
+        if (cRay.x > trailAabb.x && cRay.x < trailAabb.y &&
+            cRay.y > trailAabb.z && cRay.y < trailAabb.w) {
+            float2 tuv = (cRay + float2(trailOffX, trailOffY) + 40960.0)
                        * (1.0 / 81920.0);
             float2 ef = smoothstep(0.0, 0.03, tuv)
                       * (1.0 - smoothstep(0.97, 1.0, tuv));

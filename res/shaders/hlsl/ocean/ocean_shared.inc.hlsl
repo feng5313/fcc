@@ -344,12 +344,12 @@ float oceanCloudDensity(float3 p) {
     // 天然云型无占据处也能生成 (晴空云影), 故早退门限含 bandMask
     float bandMask = 0.0;
     float trHole = 0.0;
-    // #2851: 与 ps_clouds 同一规则 — **世界XZ场**单采样双通道 (R=柱剪影按族别竖向窗
-    // 自云底起立, G=削整根竖直柱 ⇒ 沿视线贯穿); 柱的地面影子 = 其 XZ 足迹 ✓
-    // (风补偿留周期快照语义, 不做 live 直写)
+    // #2851: 与 ps_clouds 同一规则 — **方向域** skTrailRayC 单采样双通道 (R=立柱云影
+    // 按族别竖向窗自云底起立, G=洞沿「相机↔鼠标云底部3D点」整条视线贯穿); 逐视线
+    // 恒定 → 与步进无关 (风补偿留周期快照语义, 不做 live 直写)
     if (cloudBrushOn > 0.5 && p.y > 1.0) {
-        float2 cXZ = skTrailFieldXZ(p);
-        float2 tuv = (cXZ + 40960.0) * (1.0 / 81920.0);
+        float2 cRay = skTrailRayC(p);
+        float2 tuv = (cRay + 40960.0) * (1.0 / 81920.0);
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float4 tr = cloudTrailTex.SampleLevel(samp, tuv, 0) * (ef.x * ef.y);

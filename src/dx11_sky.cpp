@@ -1478,15 +1478,31 @@ static constexpr float kTrailFarEdgeM = 38000.0f;   // 与普通云 far 裁剪�
 // #13368 (风主令): 笔迹屏幕直径 = |滑条| × 图片宽度px × 本系数 — 沉积半径随交点
 // 距离等比放大 (与 cloudXZToScreen srPx 互逆) → 全天空等粗, 不随仰角撑成桶状/缩成发丝。
 static constexpr float kTrailDiaFrac = 0.3f;   // 笔刷屏幕直径系数 (风主#13368)
-// #2851 场 = **世界 XZ 平面 (以云底面为基准)** — stamp 位置 = 鼠标射线与云底面交点
-// (世界米), 消费侧按采样点世界 XZ 索引同一场 (与 sky_common.hlsl skTrailFieldXZ 同式,
-// 风平流也在世界 XZ = 物理正确)。旧「方向图」参数化 (refH 平面交点 / κ 压缩) 已废:
-// 那种 footprint 只覆盖视线方向上的笔刷圆盘 → 屏幕读作横向贴纸而非立柱 (风主#14283)。
-// #2851 云底高度地板: alt→0 时柱位无定义 (层底=相机处), 取地板防除零/塌缩。
-static constexpr float kTrailBaseFloorM = 200.0f;
-// #2851 场基准面高度 = 云底 (世界XZ平面以云底面为基准, 与 stamp/消费同式)。
-static inline float trailBaseAlt(const weather::Params& p) {
-    return (std::max)(p.cloudAltitude, kTrailBaseFloorM);
+// #2851 交互参考面高度与族别发育量 — 与 sky_common.hlsl skTrailRefH/skTrailDev
+// **同式** (CPU stamp/脏区投影与 shader march 采样必须逐位一致)。refH 恒 >0 →
+// cloudAltitude=0 时不再退化到相机原点 (旧 #2848 NaN 根因结构性消除)。
+// #2851 交互参考面高度 = **常量** (与 sky_common skTrailRefH 同值): 只是方向→场
+// 坐标的参数化标度, 常量才能与 dome 快照冻结参数解耦 (按 alt/thk 推导会在滑条编辑
+// 后出现 live 直写用旧快照 refH ≠ CPU stamp refH → 带体整片不显示)。
+static inline float trailRefH() { return 2000.0f; }
+// #2851 地平线压缩系数 (与 sky_common skTrailRefK 同值): 场映射 c = refH·dir.xz/
+// (dir.y + κ) → 地平线落在有限半径 refH/κ=13.3km (纯平面交点 refH·cotθ 在 θ<2.8°
+// 超出场域 ±40.96km → 近地平线 stamp 被拒, 划不出云)。
+static inline float trailRefK() { return 0.15f; }
+// 方向 → 场坐标 (与 skTrailRayC 同式; dir.y+κ>0 恒成立)
+static inline void trailDirToXZ(float yaw, float pitch, float& ox, float& oz) {
+    float f = trailRefH() / (sinf(pitch) + trailRefK());
+    float cp = cosf(pitch);
+    ox = sinf(yaw) * cp * f;
+    oz = cosf(yaw) * cp * f;
+}
+// 场坐标半径 → 仰角 (imageUVToCloudXZ 的反解): |c|=refH·cosθ/(sinθ+κ) 的二次根
+// s = (√(R²(1−κ²)+1) − R²κ)/(R²+1), R=|c|/refH (取 θ∈[0,π/2] 分支)
+static inline float trailXZToPitch(float horiz) {
+    float R = horiz / trailRefH();
+    float k = trailRefK();
+    float s = (sqrtf(R * R * (1.0f - k * k) + 1.0f) - R * R * k) / (R * R + 1.0f);
+    return asinf((std::min)(s, 1.0f));
 }
 static inline float trailRodDev(const weather::Params& p) {
     float dev = (std::min)(std::max((p.cloudThickness - 400.0f) / 2600.0f, 0.0f), 1.0f);
@@ -1500,6 +1516,8 @@ static inline float trailRodTopFrac(const weather::Params& p) {
     return (std::max)(0.16f + 0.84f * dev,
                       (std::min)(1.0f, 300.0f / (std::max)(p.cloudThickness, 1.0f)));
 }
+// #2851 云底高度地板 (与 skTrailGenC 同值): alt→0 时柱位无定义 (层底=相机处)
+static constexpr float kTrailBaseFloorM = 200.0f;
 // #2851 立柱顶端仰角: 竖直柱自云底 (视线仰角 theta) 起立 rodH 高, 其顶在屏幕上
 // 的仰角 = atan(tanθ·(1+rodH/baseAlt)) — live 直写区/合成 override 门控必须覆盖
 // 「鼠标点 → 柱顶」整段竖向跨度 (旧只覆盖角半径δ圆盘 → 棍上部延迟显现)
@@ -1523,14 +1541,6 @@ static inline void trailScreenExtend(float u0, float u1, float v0, float v1) {
 }
 // 场足迹方位向半轴地板 (1.5 texel = 60m): 亚纹el级细笔刷按此铺开 → 连续不断珠
 static constexpr float kTrailAxisMinM = 60.0f;
-// #2851 柱剪影在云底面上的**径向内向拉伸**半轴 (米): 仰角 θ' 的视线命中竖直柱
-// (轴 XZ=a, y∈[base,top]) ⟺ 其与云底面交点 u ∈ [base·(x0−rW)/top, x0+rW] →
-// 内向半轴 = x0 − base(x0−rW)/top。拉伸使 stamp 一次写入即覆盖「鼠标点→柱顶」的
-// 整段屏幕跨度 (也是掠射长视路 march 步长不跨过 footprint 的保障)。
-static inline float trailRodInExt(float x0, float baseAlt, float top, float rW) {
-    float inExt = x0 - (x0 - rW) * baseAlt / (std::max)(top, 1.0f);
-    return (std::min)((std::max)(inExt, kTrailAxisMinM), 39000.0f);
-}
 static float s_trailGrowL = 0.0f;    // 带半径目标 (场方位向米)
 static float s_trailGrowPx = 0.0f;   // 同一目标的屏幕 px 半径 (overlay 黄圈)
 static unsigned s_trailUpdId = 0;    // (保留: 诊断/未来用途)
@@ -1614,11 +1624,12 @@ static void destroyTrailRT() {
     s_mTrailValid = false;
 }
 
-// 图片 UV → 笔迹**场坐标** (#2851: 场 = 世界 XZ 平面, 基准 = 视线与**云底面**交点的
-// 世界米 XZ, 与 sky_common skTrailFieldXZ(采样点世界XZ) 同一索引空间)。stamp 写在该
-// 交点 + 柱剪影轴向 (外向 rW / 内向拉伸) → 生成体自鼠标点向上延伸到柱顶 (棍状);
-// 驱散写对称圆 rW → 削整根竖直柱 ⇒ 「相机↔鼠标点云底部3D位置」整条直线清空
-// (风主#14283)。返回 false = 地平线以下 / 云底首交超出 farEdge / 超出场域 ±40.96km。
+// 图片 UV → 笔迹**场坐标** (#2851: 方向域映射 c = refH·dir.xz/(dir.y+κ), 与
+// sky_common skTrailRayC 同式)。云层内任意采样点 p=rd·t 的 p.xz/(p.y+κ|p|) **只由
+// 视线方向决定** → 同一条视线映射到同一场坐标, 于是: 生成充满整条穿层段 (自云底
+// 起立的棍, 位置恒=鼠标射线与云底面交点)、驱散贯穿「相机↔鼠标点云底部3D位置」整条
+// 直线、笔刷屏幕等粗 (风主#14283/#2851)。返回 false = 地平线以下 / 射线到不了可视
+// 云层 (层底首交超出 farEdge)。
 static bool imageUVToCloudXZ(float iu, float iv, const weather::Params& p,
                              const weather::State& st, const ImageXform& xf,
                              float& ox, float& oz, float& tRefOut) {
@@ -1629,15 +1640,9 @@ static bool imageUVToCloudXZ(float iu, float iv, const weather::Params& p,
     float pitch = (st.horizonV - iv) * fv;
     if (pitch <= 0.005f) return false;   // 地平线及以下
     float sp = (std::max)(sinf(pitch), 1e-4f);
-    const float bAlt = trailBaseAlt(p);
-    if (bAlt / sp > kTrailFarEdgeM) return false;  // 云底首交超出可视距
-    // #2851 场坐标 = 视线与**云底面**交点的世界 XZ (米)
-    float hd = bAlt / (std::max)(tanf(pitch), 1e-4f);
-    float cp = cosf(pitch);
-    ox = sinf(yaw) * cp * hd;
-    oz = cosf(yaw) * cp * hd;
-    tRefOut = hd / (std::max)(cp, 1e-4f);   // 斜距到云底面交点
-    if (fabsf(ox) > 40960.0f || fabsf(oz) > 40960.0f) return false;  // 超出场域
+    if (p.cloudAltitude / sp > kTrailFarEdgeM) return false;  // 层底首交超出可视距
+    trailDirToXZ(yaw, pitch, ox, oz);
+    tRefOut = sqrtf(ox * ox + oz * oz) / (std::max)(cosf(pitch), 1e-4f);
     return true;
 }
 
@@ -1652,8 +1657,8 @@ static bool screenToImageUVLocal(const ImageXform& m, float px, float py,
     return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
 }
 
-// 笔迹场坐标 → 屏幕 px (#2851 反解: 场坐标=云底面交点世界 XZ → pitch=atan(云底/水平距),
-// yaw=atan2(x,z))
+// 笔迹场坐标 → 屏幕 px (#2851: imageUVToCloudXZ 的反解 — κ压缩方向域映射反解
+// pitch=trailXZToPitch(|c|), yaw=atan2(x,z))
 static bool cloudXZToScreen(float x, float z, float radiusM,
                             const weather::Params& p,
                             const weather::State& st,
@@ -1661,7 +1666,7 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
                             float& sx, float& sy, float& srPx) {
     float horiz = sqrtf(x * x + z * z);
     if (horiz < 1.0f) return false;
-    float pitch = atanf(trailBaseAlt(p) / horiz);
+    float pitch = trailXZToPitch(horiz);
     if (pitch <= 0.005f) return false;
     float sp = (std::max)(sinf(pitch), 1e-4f);
     if (p.cloudAltitude / sp > kTrailFarEdgeM) return false;   // 该方向本无可视云
@@ -1682,10 +1687,7 @@ static bool cloudXZToScreen(float x, float z, float radiusM,
     }
     sx = px;
     sy = py;
-    // 世界米半径 → 屏幕 px: 半径/斜距 = 横向张角 (与 stamp rW=min(δ·斜距,·) 互逆 →
-    // overlay 黄圈恒等于实际柱截面宽)
-    float slant = sqrtf(horiz * horiz + trailBaseAlt(p) * trailBaseAlt(p));
-    srPx = radiusM / slant * (xf.dw / (std::max)(fovH, 1e-4f));
+    srPx = radiusM / horiz * (xf.dw / (std::max)(fovH, 1e-4f));  // 方位向米→px
     return true;
 }
 
@@ -1696,7 +1698,7 @@ static bool cloudXZToUV(float x, float z, const weather::Params& p,
                         float& u, float& v) {
     float horiz = sqrtf(x * x + z * z);
     if (horiz < 1.0f) return false;
-    float pitch = atanf(trailBaseAlt(p) / horiz);
+    float pitch = trailXZToPitch(horiz);
     if (pitch <= 0.005f) return false;
     float sp = (std::max)(sinf(pitch), 1e-4f);
     if (p.cloudAltitude / sp > kTrailFarEdgeM) return false;
@@ -1836,44 +1838,57 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                     return;
                 float horiz = sqrtf(x * x + z * z);
                 const float dAng = rPx * fv / dhPx;              // 屏幕角半径 δ (rad)
-                // #2851 定稿 = **世界XZ场** (march/云影/override 按采样点世界 XZ 索引):
-                // stamp 基准 = 鼠标射线与云底面交点 (世界米)。
-                //  · 生成 footprint = 竖直柱剪影: 径向外向半轴=rW, **内向拉伸**
-                //    trailRodInExt → 屏幕上自鼠标点向上延伸到柱顶仰角 (棍状, 风主
-                //    #14283), 方位向=rW; 柱半径 rW = min(δ·斜距, 0.5·rodH) = 屏幕等粗
-                //    (#13368) + 棍状封顶 (任何笔刷/云厚组合都不撑成墙)。
-                //  · 驱散 footprint = 对称圆 rW → 削掉整根竖直柱 ⇒ 沿视线自鼠标点向上
-                //    贯穿整条直线 (#14283)。
-                const float bAlt = trailBaseAlt(p);
-                const float x0 = horiz;                       // 云底水平距 (场半径)
+                const float theta = trailXZToPitch(horiz);       // 视线仰角 (κ反解)
+                const float yawA = atan2f(x, z);
+                // #2851 域定稿 = **方向域** (march/云影/override 统一按 c=refH·p.xz/
+                // (p.y+κ|p|) 采样, 沿整条视线恒定 → 与 march 步进无关; κ 压缩使近
+                // 地平线视线也落入场域)。stamp = 等角圆盘在κ压缩场中的**数值投影像**
+                // (θ±δ/yaw±δ 四点 → 径向不对称、方位向随半径自然缩放) → 屏幕恒等粗
+                // (#13368); 生成再按柱高封顶 δ ≤ 0.5·rodH/斜距 → 任何笔刷/云厚组合都
+                // 读作**棍**而非墙 (风主#14283「生成云必需是棍状结构」), 位置恒=鼠标点
+                // 云底3D交点。
+                const float bAlt = (std::max)(baseAlt, kTrailBaseFloorM);
+                const float x0 = bAlt / (std::max)(tanf(theta), 1e-4f);  // 云底水平距
                 const float slant = sqrtf(x0 * x0 + bAlt * bAlt);
-                const float theta = atanf(bAlt / (std::max)(x0, 1.0f));  // 鼠标点仰角
-                float rW = dAng * slant;                      // 屏幕等粗 → 世界米半径
-                if (sgn > 0.0f) rW = (std::min)(rW, rodH * 0.5f);
-                rW = (std::max)(rW, kTrailAxisMinM);
-                const float topY = bAlt + ((sgn > 0.0f) ? rodH : p.cloudThickness);
-                float duOut = rW;                             // 外向半轴
-                float duIn = (sgn > 0.0f) ? trailRodInExt(x0, bAlt, topY, rW) : rW;
-                float aAz = rW;                               // 方位向半轴
-                // (#13762) 域剔除 AABB (trailAabbExtend 内部再按 6r+512m 保守)
-                trailAabbExtend(x, z, (std::max)(aAz, duIn));
-                // live 直写脏区 + 屏幕足迹 = 柱跨度链式投影 (世界米半径 rW):
-                // 生成 y∈[云底,柱顶]; 驱散 y∈[云底,层顶] (旧按柱顶截断 → 洞上部要等
-                // 一个快照周期才显现 = #14288)
-                float thLo = atanf(bAlt / (std::max)(x0 + rW, 1.0f));
-                float thHi = (std::min)(atanf(topY / (std::max)(x0 - rW, 1.0f)) + 0.01f,
+                float dAngUse = dAng;
+                if (sgn > 0.0f)
+                    dAngUse = (std::min)(dAng, rodH * 0.5f / (std::max)(slant, 1.0f));
+                float cxo, czo, cxi, czi, cy1, cz1, cy2, cz2;
+                trailDirToXZ(yawA, (std::max)(theta - dAngUse, 0.002f), cxo, czo);
+                trailDirToXZ(yawA, (std::min)(theta + dAngUse, 1.5608f), cxi, czi);
+                trailDirToXZ(yawA + dAngUse, theta, cy1, cz1);
+                trailDirToXZ(yawA - dAngUse, theta, cy2, cz2);
+                float hOut = sqrtf(cxo * cxo + czo * czo);
+                float hIn = sqrtf(cxi * cxi + czi * czi);
+                float duOut = (std::max)(hOut - horiz, kTrailAxisMinM);   // 外向半轴
+                float duIn = (std::max)(horiz - hIn, kTrailAxisMinM);     // 内向半轴
+                float aAz = (std::max)(0.5f * sqrtf((cy1 - cy2) * (cy1 - cy2) +
+                                                   (cz1 - cz2) * (cz1 - cz2)),
+                                      kTrailAxisMinM);                    // 方位向半轴
+                // (#13762) 域剔除 AABB: 足迹的轴对齐包络 (外向/方位向取大者外扩,
+                // trailAabbExtend 内部再按 6r+512m 保守)
+                trailAabbExtend(x, z, (std::max)(aAz, duOut));
+                // #2851 live 直写脏区 + 屏幕足迹 = **整段竖向跨度** (生成: 云底→柱顶;
+                // 驱散: 云底→层顶且方向域沿整条视线生效, 旧按柱顶截断 → 上部空洞要等
+                // 一个快照周期才显现 = #14288)。跨度按 3 点投影成链状小盘 (角半径恒
+                // = δ_use → 与 march 消费同口径), 面积远小于单一整盘
+                float yA = bAlt;
+                float yB = (sgn > 0.0f) ? bAlt + rodH : bAlt + p.cloudThickness;
+                float thTop = atanf(yB / (std::max)(x0, 1.0f));
+                float thLo = (std::max)(theta - dAngUse, 0.005f);
+                float thHi = (std::min)(((sgn < 0.0f) ? 1.5608f : thTop) + dAngUse,
                                         1.5608f);
                 float dxh = x / (std::max)(horiz, 1.0f);
                 float dzh = z / (std::max)(horiz, 1.0f);
                 for (int k = 0; k <= 2; k++) {
                     float f = k * 0.5f;
-                    float y = bAlt + (topY - bAlt) * f;
+                    float y = yA + (yB - yA) * f;
                     float hd = y / (std::max)(tanf(theta), 1e-4f);
-                    stampUvExtendCur(dxh * hd, dzh * hd, y, rW);
+                    float len = y / (std::max)(sinf(theta), 1e-3f);
+                    stampUvExtendCur(dxh * hd, dzh * hd, y, dAngUse * len);
                 }
-                // 合成端 override 门控盒 (图片UV): u 向 = yaw ± (rW/斜距)/cosθ, v 向 = 跨度
-                float duAng = (rW / (std::max)(slant, 1.0f)) /
-                              ((std::max)(cosf(theta), 0.2f) * fovH);
+                // 合成端 override 门控盒 (图片UV): u 向 = yaw ± δ_use/cosθ, v 向 = 跨度
+                float duAng = dAngUse / ((std::max)(cosf(theta), 0.2f) * fovH);
                 trailScreenExtend(uu - duAng, uu + duAng,
                                   st.horizonV - thHi / fv, st.horizonV - thLo / fv);
                 // 主场: 生成=+1 / 驱散=−2 (单划饱和=完全穿透云层)
@@ -1939,41 +1954,50 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         float ix = s_trailInj[k].x, iz = s_trailInj[k].z, ir = s_trailInj[k].r;
         float sgnI = s_trailInj[k].s;
         float rho = (std::max)(sqrtf(ix * ix + iz * iz), 1.0f);
-        // #2851: 场坐标 = 注入点沿视线投影到**云底面**的世界 XZ; 半径=物体世界半径
-        // (生成封顶 0.5·柱高保棍状), 轴向=柱剪影 (外向 rW / 内向拉伸 / 方位 rW)
-        float x0 = rho * injBase / injMidAlt;
-        float cx = ix * injBase / injMidAlt, cz = iz * injBase / injMidAlt;
-        float horiz = (std::max)(sqrtf(cx * cx + cz * cz), 1.0f);
+        float theta = atanf(injMidAlt / rho);                  // 注入点仰角
+        float tOrig = sqrtf(rho * rho + injMidAlt * injMidAlt);
+        float dAng = (std::max)(ir, 8.0f) / tOrig;             // 注入角半径
+        if (sgnI > 0.0f)
+            dAng = (std::min)(dAng, rodH * 0.5f / (std::max)(tOrig, 1.0f));
+        float yawA = atan2f(ix, iz);
+        float cx, cz;
+        trailDirToXZ(yawA, theta, cx, cz);
+        float horiz = sqrtf(cx * cx + cz * cz);
         if (fabsf(cx) > 40960.0f || fabsf(cz) > 40960.0f) continue;   // 超出场域
-        float theta = atanf(injBase / horiz);                  // 柱底仰角
-        float slant = sqrtf(horiz * horiz + injBase * injBase);
-        float rW = (std::max)(ir, kTrailAxisMinM);
-        if (sgnI > 0.0f) rW = (std::min)(rW, rodH * 0.5f);
-        float topY = injBase + ((sgnI > 0.0f) ? rodH : p.cloudThickness);
-        float duOut = rW;
-        float duIn = (sgnI > 0.0f) ? trailRodInExt(horiz, injBase, topY, rW) : rW;
-        float aAz = rW;
+        float cox, coz, cix, ciz, cy1, cz1, cy2, cz2;
+        trailDirToXZ(yawA, (std::max)(theta - dAng, 0.002f), cox, coz);
+        trailDirToXZ(yawA, (std::min)(theta + dAng, 1.5608f), cix, ciz);
+        trailDirToXZ(yawA + dAng, theta, cy1, cz1);
+        trailDirToXZ(yawA - dAng, theta, cy2, cz2);
+        float duOut = (std::max)(sqrtf(cox * cox + coz * coz) - horiz, kTrailAxisMinM);
+        float duIn = (std::max)(horiz - sqrtf(cix * cix + ciz * ciz), kTrailAxisMinM);
+        float aAz = (std::max)(0.5f * sqrtf((cy1 - cy2) * (cy1 - cy2) +
+                                           (cz1 - cz2) * (cz1 - cz2)),
+                               kTrailAxisMinM);
         cbT.splats[nMouse][0] = cx;
         cbT.splats[nMouse][1] = cz;
         cbT.splats[nMouse][2] = aAz;
         cbT.splats[nMouse][3] = s_trailInj[k].s;
-        cbT.splatsAx[nMouse][0] = cx / horiz;                  // 径向单位向量(向外)
-        cbT.splatsAx[nMouse][1] = cz / horiz;
+        cbT.splatsAx[nMouse][0] = cx / (std::max)(horiz, 1.0f);
+        cbT.splatsAx[nMouse][1] = cz / (std::max)(horiz, 1.0f);
         cbT.splatsAx[nMouse][2] = duOut;
         cbT.splatsAx[nMouse][3] = duIn;
         nMouse++;
-        trailAabbExtend(cx, cz, (std::max)(aAz, duIn));   // (#13762) 域剔除 AABB
-        float thLo = atanf(injBase / (horiz + rW));
-        float thHi = (std::min)(atanf(topY / (std::max)(horiz - rW, 1.0f)) + 0.01f,
-                                1.5608f);
+        trailAabbExtend(cx, cz, (std::max)(aAz, duOut));   // (#13762) 域剔除 AABB
+        float yA = injBase;
+        float yB = (sgnI > 0.0f) ? injBase + rodH : injBase + p.cloudThickness;
+        float thTop = atanf(yB / rho);
+        float thLo = (std::max)(theta - dAng, 0.005f);
+        float thHi = (std::min)(((sgnI < 0.0f) ? 1.5608f : thTop) + dAng, 1.5608f);
         float uxh = ix / rho, uzh = iz / rho;
-        for (int j = 0; j <= 2; j++) {   // live 直写纪元: 柱跨度链式投影 (世界米)
+        for (int j = 0; j <= 2; j++) {   // live 直写纪元: 跨度链式投影
             float f = j * 0.5f;
-            float y = injBase + (topY - injBase) * f;
+            float y = yA + (yB - yA) * f;
             float hd = y / (std::max)(tanf(theta), 1e-4f);
-            stampUvExtendCur(uxh * hd, uzh * hd, y, rW);
+            float len = y / (std::max)(sinf(theta), 1e-3f);
+            stampUvExtendCur(uxh * hd, uzh * hd, y, dAng * len);
         }
-        float duAng = (rW / slant) / ((std::max)(cosf(theta), 0.2f) * fovH);
+        float duAng = dAng / ((std::max)(cosf(theta), 0.2f) * fovH);
         float iu = 0.5f + atan2f(cx, cz) / fovH;
         trailScreenExtend(iu - duAng, iu + duAng,
                           st.horizonV - thHi / fv, st.horizonV - thLo / fv);
@@ -3526,7 +3550,7 @@ void frame() {
             u1 = (std::max)(u1, u); v1 = (std::max)(v1, v);
             float horizK = sqrtf(xs[k] * xs[k] + zs[k] * zs[k]);
             if (horizK < 1.0f) continue;
-            float thTop = trailRodTopTheta(atanf(baseAltB / horizK), baseAltB, rodHB)
+            float thTop = trailRodTopTheta(trailXZToPitch(horizK), baseAltB, rodHB)
                           + mgAng;
             v0 = (std::min)(v0, st.horizonV - (std::min)(thTop, 1.5608f) / fvB);
         }

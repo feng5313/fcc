@@ -1616,7 +1616,7 @@ static bool rpcRipples(const char* op, const nlohmann::json& args,
 // #2730 sky 域: 云轨迹交互 E2E 笔迹注入 (不动真实键鼠) + 状态取证。
 // cloud_trail_path {u,v}=图片UV笔迹点, {frames}=覆盖帧数; cloud_trail_mouse
 // {x,y}=DX px; cloud_trail_info → brush/生效幅/场开关/本帧stamp数 + 交互场
-// 基准参数 (#2851 场=世界XZ平面以云底面为基准 → trailFieldPlane 说明 + horizonV/fovV)。
+// 基准参数 (#2851 trailRefH=常量2000m 视线投影参考面, horizonV, fovV)。
 static bool rpcSky(const char* op, const nlohmann::json& args,
                    nlohmann::json& out) {
     if (!strcmp(op, "cloud_trail_path")) {
@@ -1653,7 +1653,7 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
     out["rodDev"] = dx11sky::cloudTrailRodDev();   // #2851 族别竖向发育量 (生成棍高度)
     out["trailOn"] = dx11sky::cloudTrailOn() > 0.5f;
     out["stampN"] = dx11sky::cloudTrailStampCount();
-    out["trailFieldPlane"] = "cloud-base world XZ (m)";   // #2851 场基准面 (云底面世界XZ)
+    out["trailRefH"] = 2000.0f;   // #2851 交互参考面 (常量标度, 与 shader 同值)
     out["cloudAltitude"] = p.cloudAltitude;
     out["cloudThickness"] = p.cloudThickness;
     out["horizonV"] = st.horizonV;
