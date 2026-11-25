@@ -19,7 +19,10 @@
     // 3) 自适应: 同时检测亮度梯度和alpha边界(物体轮廓有alpha变化)
     // 像素碰撞: 烟花(type=13)永远禁碰 (否则升空/爆星被弹回并毁掉轨迹)
     // per-type 独立开关: uTypePixelCollision[type/4][type%4] > 0.5
-    int ti = int(min(type, 16u));
+    // #2857: 旧min(type,16)把动态类型(≥17, 器物/导入模型等)全钳进type16(昆虫)
+    // 槽 — CPU按实际em.type写64扁平槽, 读取错位=动态类型勾选框永远无效。
+    // 数组容量=kMaxParticleTypes(64), 直读type(钳63防越界)
+    int ti = int(min(type, 63u));
     float pixelCollisionEnabled = uTypePixelCollision[ti/4][ti%4];
     // 光影(sv0)固定位置钉住(#11605): 碰撞会推pos/vel — 位置冻结粒子不参与
     if(pixelCollisionEnabled > 0.5 && type!=13u && !sparkPin4) {
