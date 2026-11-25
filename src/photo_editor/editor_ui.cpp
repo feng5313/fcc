@@ -536,6 +536,7 @@ static void applyVectorGradientFill(EditorContext& ctx,float x0,float y0,float x
     memcpy(st.gc2,ctx.gradient.c2,4);      // 终止色=背景色
     st.gx1=x0/(float)ctx.canvasW; st.gy1=y0/(float)ctx.canvasH;
     st.gx2=x1/(float)ctx.canvasW; st.gy2=y1/(float)ctx.canvasH;
+    st.gradMode=std::clamp(ctx.gradient.type,0,2);   // (#2858) 矢量渐变3种模式(线性/径向/角度)生效
     ctx.markDirty();g_viewer.needsUpdate=true;pushHistorySnapshot();
     g_viewer.showToast(_("已渐变填充线框"));
 }
@@ -7574,7 +7575,9 @@ static void handleCanvasInteraction(){
             // (#14073-1) 渐变填充工具对选中的矢量图线框图层的线框有效
             // (等同线框工具Shift+左键矢量渐变): 激活矢量渐变拖拽(选中层含矢量线框时)
             // Shift+左键路径由input_handler统一激活并toast, 此处仅普通左键
-            if(!ImGui::GetIO().KeyShift)editorVectorGradientPress(cx,cy);
+            // (#2858) press期望屏幕坐标(内部screenToCanvas), 原传画布坐标cx,cy
+            // 致双重变换: 起点被压到视口相关窄带且dy按缩放比压缩 → 渐变轴趋平
+            if(!ImGui::GetIO().KeyShift)editorVectorGradientPress(mx,my);
         }
         if(lRel&&s_grad.drag){
             s_grad.drag=false;

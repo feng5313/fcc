@@ -1324,6 +1324,7 @@ void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) 
                 pp = cp + 1;
             }
         }
+        if (f.size() > 9) st.mode = std::clamp(std::atoi(f[9].c_str()), 0, 2);   // (#2858) 渐变模式
         out.push_back(st);
         if (pipe == std::string::npos) break;
         pos = pipe + 1;
@@ -1332,12 +1333,13 @@ void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) 
 
 std::string formatFccVStyle(const FcpVectorStyle& st) {
     char buf[160];
-    snprintf(buf, sizeof buf, "%.4f;%.4f;%.4f;%d;%d;%d,%d,%d,%d;%d,%d,%d,%d;%d,%d,%d,%d;%.4f,%.4f,%.4f,%.4f",
+    snprintf(buf, sizeof buf, "%.4f;%.4f;%.4f;%d;%d;%d,%d,%d,%d;%d,%d,%d,%d;%d,%d,%d,%d;%.4f,%.4f,%.4f,%.4f;%d",
              st.size, st.hardness, st.opacity, st.shape, st.fill ? 1 : 0,
              st.line[0], st.line[1], st.line[2], st.line[3],
              st.c1[0], st.c1[1], st.c1[2], st.c1[3],
              st.c2[0], st.c2[1], st.c2[2], st.c2[3],
-             st.p[0], st.p[1], st.p[2], st.p[3]);
+             st.p[0], st.p[1], st.p[2], st.p[3],
+             st.mode);
     return std::string(buf);
 }
 

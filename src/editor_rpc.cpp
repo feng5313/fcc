@@ -1685,7 +1685,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
     // 模式1 {curves:[{points:[[nx,ny]..](0-1归一化), rect?:bool, open?:bool},..]}
     //        直接构造线框图层(新建isCurveLayer层+锚点+样式)。
     // 模式2 {layer?:int=首个线框层, vector?:bool=true, width?:float,
-    //        line?:[r,g,b,a]} 批量改矢量标记与样式。
+    //        line?:[r,g,b,a], gradFill?, gc1?, gc2?, gx1/gy1/gx2/gy2?,
+    //        gradMode?:int(0线性/1径向/2角度, #2858)} 批量改矢量标记与样式。
     // 用于debug-server自动化验证矢量渲染(线宽0无描边等)。
     if (!strcmp(op, "vector_set")) {
         json r = mainThreadSync<json>(
@@ -1803,6 +1804,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (args.contains("gy2")) {
                     float v = args["gy2"].get<float>();
                     for (auto& s : l->curveStyles) s.gy2 = v;
+                }
+                if (args.contains("gradMode")) {
+                    int gm = args["gradMode"].get<int>();
+                    gm = gm < 0 ? 0 : (gm > 2 ? 2 : gm);   // (#2858) 0=线性 1=径向 2=角度
+                    for (auto& s : l->curveStyles) s.gradMode = gm;
                 }
                 ctx.markDirty();
                 ctx.markSceneDirtyFull();

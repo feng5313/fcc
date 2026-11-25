@@ -2425,6 +2425,7 @@ bool ensureEditorInitialized() {
                                                     memcpy(st.gc2, fv.c2, 4);
                                                     st.gx1 = fv.p[0]; st.gy1 = fv.p[1];
                                                     st.gx2 = fv.p[2]; st.gy2 = fv.p[3];
+                                                    st.gradMode = fv.mode;   // (#2858) 渐变模式
                                                     l->curveStyles.push_back(st);
                                                 }
                                             }
@@ -3529,6 +3530,7 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
                 memcpy(fv.c1, st.gc1, 4);
                 memcpy(fv.c2, st.gc2, 4);
                 fv.p[0] = st.gx1; fv.p[1] = st.gy1; fv.p[2] = st.gx2; fv.p[3] = st.gy2;
+                fv.mode = st.gradMode;   // (#2858) 渐变模式
             }
             if (ci > 0) vs += "|";
             vs += fcp::formatFccVStyle(fv);

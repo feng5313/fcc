@@ -32,8 +32,13 @@ float4 main(PS_IN i) : SV_Target {
             t = (len > 1e-6) ? length(p - g0) / len : 0.0;
         } else {                         // 角度: g0为心, g0→g1为0°, 顺时针归一化
             float2 v = p - g0;
-            float ang = atan2(v.y, v.x) - atan2(d.y, d.x);
-            t = (ang + 3.14159265) / 6.28318531;
+            // (#2858) 相对角必须环绕归一到(-π,π]: 两atan2差值域[-2π,2π]不经
+            // 归一时在atan2自身分支线(水平向左φ=±π)跳变2π → saturate钳位产生
+            // 恒为水平的硬接缝(与两控制点连线无关)。归一后接缝仅落在g0→g1
+            // 连线的反向延长线上(锥形渐变固有wrap边)。
+            float rel = atan2(v.y, v.x) - atan2(d.y, d.x);
+            rel = atan2(sin(rel), cos(rel));
+            t = (rel + 3.14159265) / 6.28318531;
         }
         t = saturate(t);
     }

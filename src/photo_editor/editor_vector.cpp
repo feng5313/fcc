@@ -57,6 +57,7 @@ uint64_t layerVectorSignature(const Layer& l) {
                 h = hashBits(h, s.color[k]); h = hashBits(h, s.gc1[k]); h = hashBits(h, s.gc2[k]);
             }
             h = hashBits(h, s.gradFill ? 4u : 0u);
+            h = hashBits(h, (uint32_t)s.gradMode);   // (#2858) 渐变模式参与签名(变化→RT重渲)
             h = hashF(h, s.gx1); h = hashF(h, s.gy1); h = hashF(h, s.gx2); h = hashF(h, s.gy2);
         }
     }
@@ -258,14 +259,15 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     std::vector<ImVec2> px;
     std::vector<float> edges;
 
-    // 样式→上色参数: useGrad=true=双端色线性渐变(控制点为画布归一化坐标);
+    // 样式→上色参数: useGrad=true=双端色渐变(控制点为画布归一化坐标);
     // 两端色均带alpha(#14000风主令)。(#2830)渐变仅用于闭合曲线填充
+    // (#2858) 渐变模式随样式: 0=线性 1=径向 2=角度(渐变填充工具下拉选择)
     auto shade = [&](const Layer::VectorStyle& st, float opacity) {
         render::Backend::VectorShadeParams p = {};
         for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
         p.gx0 = cx(st.gx1); p.gy0 = cy(st.gy1);
         p.gx1 = cx(st.gx2); p.gy1 = cy(st.gy2);
-        p.mode = 0.f;   // 线性: 两控制点定义渐变轴(需求#13997-4)
+        p.mode = (float)std::clamp(st.gradMode, 0, 2);   // 线性/径向/角度(需求#2858, shader同枚举)
         p.hasGrad = 1.f;
         p.opacity = opacity;
         return p;
@@ -357,19 +359,37 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                 }
                 render::TexHandle eDst = edgeOk ? edgeRT : dstRT;
                 if (open && gradOn) {
-                    // 渐变边线: dab沿渐变轴投影取色, 分桶批量绘制(32桶视觉平滑);
-                    // (#14072-4) 桶alpha随双色alpha插值(半透明渐变色→半透明渲染)
+                    // 渐变边线: dab按渐变模式取t(与vector_shade_ps.hlsl同口径:
+                    // 线性=轴向投影/径向=距离/角度=绕g0方位角), 分桶批量绘制
+                    // (32桶视觉平滑); (#14072-4) 桶alpha随双色alpha插值(半透明渐变色→半透明渲染)
                     const int kBuckets = 32;
                     float ax = cx(st.gx1), ay = cy(st.gy1);
                     float bx = cx(st.gx2), by = cy(st.gy2);
                     float dx = bx - ax, dy = by - ay;
                     float len2 = dx * dx + dy * dy;
                     if (len2 < 1e-9f) { dx = 1.f; dy = 0.f; len2 = 1.f; }
+                    float len = std::sqrt(len2);
+                    int gmode = std::clamp(st.gradMode, 0, 2);
+                    auto gradT = [&](float px_, float py_) {
+                        float t;
+                        if (gmode == 0)      // 线性: 点在g0→g1轴上的投影
+                            t = ((px_ - ax) * dx + (py_ - ay) * dy) / len2;
+                        else if (gmode == 1) // 径向: 到g0距离 / |g1-g0|
+                            t = std::sqrt((px_ - ax) * (px_ - ax) + (py_ - ay) * (py_ - ay)) / len;
+                        else {               // 角度: g0为心, g0→g1为0°, 顺时针归一化
+                            // (#2858) 相对角环绕归一到(-π,π](与shader同口径,
+                            // 消除atan2分支线处的水平硬接缝)
+                            float rel = std::atan2(py_ - ay, px_ - ax) - std::atan2(dy, dx);
+                            rel = std::atan2(std::sin(rel), std::cos(rel));
+                            t = (rel + 3.14159265f) / 6.28318531f;
+                        }
+                        return std::clamp(t, 0.f, 0.9999f);
+                    };
                     static std::vector<float> bX[kBuckets], bY[kBuckets];
                     for (int k = 0; k < kBuckets; k++) { bX[k].clear(); bY[k].clear(); }
                     for (size_t i = 0; i < dabX.size(); i++) {
-                        float t = ((dabX[i] - ax) * dx + (dabY[i] - ay) * dy) / len2;
-                        int k = (int)(std::clamp(t, 0.f, 0.9999f) * kBuckets);
+                        float t = gradT(dabX[i], dabY[i]);
+                        int k = (int)(t * kBuckets);
                         bX[k].push_back(dabX[i]); bY[k].push_back(dabY[i]);
                     }
                     for (int k = 0; k < kBuckets; k++) {

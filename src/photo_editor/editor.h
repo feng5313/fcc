@@ -226,6 +226,7 @@ struct Layer {
         uint8_t gc2[4] = {0,0,0,255};         // 渐变终止色(支持alpha)
         float gx1 = 0.f, gy1 = 0.f;           // 渐变控制点1(画布归一化坐标)
         float gx2 = 1.f, gy2 = 1.f;           // 渐变控制点2(画布归一化坐标)
+        int gradMode = 0;                     // 渐变模式(#2858): 0=线性 1=径向 2=角度(与ctx.gradient.type一致)
     };
     std::vector<VectorStyle> curveStyles;     // 与curveAnchors一一对应
     // 每条曲线是否非闭合(与curveAnchors一一对应, Alt画线): 只描边不填充,

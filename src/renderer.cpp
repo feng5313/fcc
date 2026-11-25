@@ -1003,6 +1003,7 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
             memcpy(st.color, f.line, 4);
             memcpy(st.gc1, f.c1, 4); memcpy(st.gc2, f.c2, 4);
             st.gx1 = f.p[0]; st.gy1 = f.p[1]; st.gx2 = f.p[2]; st.gy2 = f.p[3];
+            st.gradMode = f.mode;   // (#2858) 渐变模式
         }
         vd.styles.push_back(st);
     }

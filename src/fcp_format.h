@@ -260,9 +260,10 @@ struct FcpVectorStyle {
     unsigned char c1[4] = {255,255,255,255};            // 渐变起始色
     unsigned char c2[4] = {0,0,0,255};                  // 渐变终止色
     float p[4] = {0.f,0.f,1.f,1.f};                     // 渐变控制点(画布归一化 x1,y1,x2,y2)
+    int mode = 0;                                       // 渐变模式(#2858): 0=线性 1=径向 2=角度
 };
 // 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)
-// 格式: size;hard;op;shape;fill;r,g,b,a;c1,r,g,b,a;c2,r,g,b,a;x1,y1,x2,y2  |下一条
+// 格式: size;hard;op;shape;fill;r,g,b,a;c1,r,g,b,a;c2,r,g,b,a;x1,y1,x2,y2;mode  |下一条
 void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out);
 // 单条样式→串(保存侧)
 std::string formatFccVStyle(const FcpVectorStyle& st);
