@@ -1,8 +1,8 @@
 #pragma once
 // ============================================================================
-// 统一滑动条控件（带左右微调按钮）— 全项目滑条逻辑唯一实现处 (#2679)
-//   < 按钮 + 滑条 + > 按钮 + [右侧标签]；微调步进恒为10的整数次方，
-//   调节结果归整为步进的整数倍（滑条落值/按钮步进都对齐）。
+// 统一滑动条/下拉框控件（带左右微调按钮）— 全项目行控件逻辑唯一实现处 (#2679/#14295)
+//   < 按钮 + 滑条|下拉框 + > 按钮 + [右侧标签]；滑条微调步进恒为10的整数次方，
+//   调节结果归整为步进的整数倍（滑条落值/按钮步进都对齐）；下拉框按 ±1 项步进。
 // 各面板差异（宽度域、标签列宽、长按重复、disabled、副作用）由 Opts 表达。
 // ============================================================================
 #include <imgui.h>
@@ -51,6 +51,7 @@ struct Opts {
   bool useItemWidth = true;    // true: CalcItemWidth()扣两侧按钮；false: ContentRegionAvail 扣按钮+标签
   float width = -1.0f;         // >=0: 显式滑条宽（优先于两种推导，弹窗精确布局用）
   float widthRatioCap = 0.0f;  // >0: 滑条宽 ≤ avail*ratioCap-2*btnW-4（天气面板 62%）
+  int popupMaxItems = -1;      // >=0: 下拉弹层最多显示n项(长列表全显, 同旧Combo第5参)
   bool repeat = true;          // 长按连续步进；false=单次点击（均衡器防爆音）
   bool disabled = false;       // BeginDisabled 包裹整行
 };
@@ -68,5 +69,11 @@ bool sliderInt(const char *label, int *v, int mn, int mx, const Opts &o = {},
                Result *res = nullptr);
 bool sliderDouble(const char *label, double *v, double mn, double mx,
                   const Opts &o = {}, Result *res = nullptr);
+
+// 下拉框 + 左右微调按钮（布局/宽度/右侧标签与滑条同构）：
+// items[i] = 第 i 项显示名，v = 选中下标 [0,count)（越界复位为 0）。
+// < / > 按 ±1 项步进（长按重复，到头不动）；预览文本仅当帧渲染，临时指针可用。
+bool comboInt(const char *label, int *v, const char *const *items, int count,
+              const Opts &o = {}, Result *res = nullptr);
 
 }  // namespace uisl

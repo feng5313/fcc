@@ -186,31 +186,12 @@ static EmitterConfig *emById(int id) {
 
 
 // ============================================================================
-// 带左右微调按钮的滑动条 (参考图片编辑器面板 editor_ui.cpp 的实现)
-// 左右各加一个小箭头按钮, 步进 = (max-min)/1000 (int最小1), 长按按KeyRepeatRate重复
+// 带左右微调按钮的滑动条/下拉框 (控件本体在 src/ui_slider.cpp 统一实现, #2679/#14295)
 // ============================================================================
-// 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复(默认50ms=20次/秒)
-static bool pRepeatButton(const char *label, const ImVec2 &size) {
-  ImGui::PushButtonRepeat(true);
-  bool clicked = ImGui::Button(label, size);
-  ImGui::PopButtonRepeat();
-  return clicked;
-}
-
 // 记录 pSlider* 中滑条本体(非按钮)的hover状态 — 供紧随其后的tooltip使用
 // (组合控件后 ImGui::IsItemHovered 指向最后的">"按钮, 不再是滑条)
 static bool s_pSliderHovered = false;
 static bool pSliderWasHovered() { return s_pSliderHovered; }
-
-// 滑条右侧的可见标签: label中"##"之前的部分 (与编辑器面板sliderRow布局一致)
-static void pLabelRight(const char *label) {
-  const char *hash = strstr(label, "##");
-  ImGui::SameLine();
-  if (hash)
-    ImGui::TextUnformatted(label, hash);
-  else
-    ImGui::TextUnformatted(label);
-}
 
 // 带微调按钮的浮点滑条 (统一实现 uisl; 粒子面板统一使用; 标签格式fmt默认"%.3f";
 // step>0=显式微调步进(如0.001), 0=按范围/1000自动推导并对齐10幂)
@@ -249,44 +230,17 @@ static bool pSliderInt(const char *label, int *v, int mn, int mx,
 }
 
 // 带微调按钮的整型下拉框 — "模型分类"从滑条改下拉框
-// (36变体级动态域, 滑条拖不准也看不全名)。布局与pSliderInt一致
-// (<微调按钮> <下拉框> <微调按钮> + 右侧标签), 数据源/语义完全同构:
-// items[i-mn] = 值i的显示名。
+// (36变体级动态域, 滑条拖不准也看不全名)。统一实现 uisl::comboInt (#14295),
+// 布局与pSliderInt一致 (<微调按钮> <下拉框> <微调按钮> + 右侧标签),
+// 数据源/语义完全同构: items[i-mn] = 值i的显示名。
 static bool pComboInt(const char *label, int *v, int mn, int mx,
                       const char *const *items) {
-  bool changed = false;
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  float comboW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f,
-                            40.0f);
-  ImGui::PushID(label);
-  if (pRepeatButton("<", {btnW, 0})) {
-    *v = std::clamp(*v - 1, mn, mx);
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(comboW);
-  const char *cur = (*v >= mn && *v <= mx && items[*v - mn]) ? items[*v - mn] : "";
-  if (ImGui::BeginCombo("##c", cur)) {
-    for (int i = mn; i <= mx; i++) {
-      const char *nm = items[i - mn] ? items[i - mn] : "";
-      bool sel = (*v == i);
-      if (ImGui::Selectable(nm, sel)) {
-        *v = i;
-        changed = true;
-      }
-      if (sel) ImGui::SetItemDefaultFocus();
-    }
-    ImGui::EndCombo();
-  }
-  s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  ImGui::SameLine(0, 2);
-  if (pRepeatButton(">", {btnW, 0})) {
-    *v = std::clamp(*v + 1, mn, mx);
-    changed = true;
-  }
-  ImGui::PopID();
-  pLabelRight(label);
-  return changed;
+  int idx = std::clamp(*v, mn, mx) - mn;
+  uisl::Result r;
+  uisl::comboInt(label, &idx, items, mx - mn + 1, {}, &r);
+  s_pSliderHovered = r.hovered;
+  *v = idx + mn;
+  return r.changed;
 }
 
 // 填充类型变体名表 — 内置switch名 + lua注册变体(registry动态域)
@@ -3121,36 +3075,29 @@ void ParticleUI::renderUI() {
         g_overlay.save(g_overlay.currentImage);
       }
     } else {
-      // 下拉选择框 — 只显示粒子名, 去掉"配置 n: "前缀
+      // 下拉选择框 — 只显示粒子名, 去掉"配置 n: "前缀; #14295 加左右微调按钮
+      // (统一 uisl::comboInt), 可在多个粒子配置间逐条切换。
       // (#2780)缓冲384: 预设名最长255字节+序号后缀, 256会截断致显示重名
-      char slotLabel[384];
-      // 翻译的标签 + ImGui稳定ID
-      {
-        char slotText[384];
-        snprintf(slotText, sizeof(slotText), "%s",
-                 getSlotName(currentSlot_).c_str());
-        snprintf(slotLabel, sizeof(slotLabel), "%s###slotcombo", slotText);
-      }
+      static std::vector<std::string> s_slotNames;  // 项名缓冲(当帧有效)
+      s_slotNames.assign(slotCount, std::string());
+      for (int i = 0; i < slotCount; i++) s_slotNames[i] = getSlotName(i);
+      std::vector<const char *> slotItems(slotCount);
+      for (int i = 0; i < slotCount; i++) slotItems[i] = s_slotNames[i].c_str();
 
+      int slotIdx = std::clamp(currentSlot_, 0, slotCount - 1);
+      uisl::Opts co;
+      co.labelRight = false;  // 无右侧标签(行尾接"新增"等按钮)
       ImGui::PushItemWidth(contentW * 0.5f);
-      if (ImGui::BeginCombo(u8"##slotcombo", slotLabel)) {
-        for (int i = 0; i < slotCount; i++) {
-          char label[384];
-          snprintf(label, sizeof(label), "%s", getSlotName(i).c_str());
-          bool selected = (currentSlot_ == i);
-          if (ImGui::Selectable(label, selected)) {
-            vec[currentSlot_] = getSettings();
-            syncCurrentSlotEmitters();
-            currentSlot_ = i;
-            setMembersFromSettings(vec[i]);
-            currentPreset_ = vec[i].preset;
-            if (i < (int)slotEmitterGroups_.size())
-              emitterIds_ = slotEmitterGroups_[i];
-            else
-              emitterIds_.clear();
-          }
-        }
-        ImGui::EndCombo();
+      if (uisl::comboInt(u8"##slotcombo", &slotIdx, slotItems.data(), slotCount, co)) {
+        vec[currentSlot_] = getSettings();
+        syncCurrentSlotEmitters();
+        currentSlot_ = slotIdx;
+        setMembersFromSettings(vec[slotIdx]);
+        currentPreset_ = vec[slotIdx].preset;
+        if (slotIdx < (int)slotEmitterGroups_.size())
+          emitterIds_ = slotEmitterGroups_[slotIdx];
+        else
+          emitterIds_.clear();
       }
       ImGui::PopItemWidth();
 
@@ -5652,7 +5599,7 @@ void ParticleUI::renderVariantPicker() {
   const ImGuiStyle &st = ImGui::GetStyle();
   const int listMaxRows = 12;
   const bool scrolled = variantPickBufN_ > listMaxRows;
-  float labelMaxW = 0.0f; // 最长分类名宽(pLabelRight标签在滑条区右侧)
+  float labelMaxW = 0.0f; // 最长分类名宽(右侧标签由 uisl 控件绘制在滑条区右侧)
   for (int i = 0; i < variantCount; i++)
     labelMaxW = (std::max)(
         labelMaxW,

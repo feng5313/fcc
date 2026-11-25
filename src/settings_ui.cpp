@@ -4258,16 +4258,6 @@ static bool s_uiRepeatButton(const char *label, const ImVec2 &size) {
   return clicked;
 }
 
-// 滑条右侧的可见标签: label中"##"之前的部分 (与编辑器面板sliderRow布局一致)
-static void s_uiLabelRight(const char *label) {
-  const char *hash = strstr(label, "##");
-  ImGui::SameLine();
-  if (hash)
-    ImGui::TextUnformatted(label, hash);
-  else
-    ImGui::TextUnformatted(label);
-}
-
 // 带左右微调按钮的浮点滑条 (统一实现 uisl; CalcItemWidth()宽度域, 尊重所在窗口PushItemWidth)
 //   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进对齐10幂, 调节值归整为步进倍数, 长按重复
 static bool uiSliderFloat(const char *label, float *v, float mn, float mx,
@@ -4291,43 +4281,12 @@ static void configSliderFloat(const char *label, float *v, float min, float max,
     s_configDirty = true;
 }
 
-// 带左右微调按钮的下拉框（布局照粒子面板"分类"pComboInt：
-// <按钮> <下拉框> <按钮> + 右侧标签；长按重复）。items[i]=第i项显示名指针，
-// v=选中下标。ImGui BeginCombo 预览标签跨帧存指针——items 各项必须指向稳定
-// 存储（i18n map/全局容器），指针数组本身可为栈上局部量（仅本帧使用）。
+// 带左右微调按钮的下拉框（统一实现 uisl::comboInt，#14295）：
+// <按钮> <下拉框> <按钮> + 右侧标签；长按重复。items[i]=第i项显示名指针，
+// v=选中下标。预览文本仅当帧渲染（BeginCombo 内 RenderTextClipped），临时指针可用。
 static bool uiComboVec(const char *label, int *v,
                        std::vector<const char *> &items) {
-  bool changed = false;
-  if (*v < 0 || *v >= (int)items.size())
-    *v = 0;
-  float btnW = ImGui::GetFrameHeight() * 0.7f;
-  float comboW = (std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - 4.0f, 40.0f);
-  ImGui::PushID(label);
-  if (s_uiRepeatButton("<", {btnW, 0}) && *v > 0) {
-    *v -= 1;
-    changed = true;
-  }
-  ImGui::SameLine(0, 2);
-  ImGui::SetNextItemWidth(comboW);
-  if (ImGui::BeginCombo("##c", items[*v])) {
-    for (int i = 0; i < (int)items.size(); i++) {
-      bool sel = (*v == i);
-      if (ImGui::Selectable(items[i], sel)) {
-        *v = i;
-        changed = true;
-      }
-      if (sel) ImGui::SetItemDefaultFocus();
-    }
-    ImGui::EndCombo();
-  }
-  ImGui::SameLine(0, 2);
-  if (s_uiRepeatButton(">", {btnW, 0}) && *v + 1 < (int)items.size()) {
-    *v += 1;
-    changed = true;
-  }
-  ImGui::PopID();
-  s_uiLabelRight(label);
-  return changed;
+  return uisl::comboInt(label, v, items.data(), (int)items.size());
 }
 
 static void configSliderInt(const char *label, int *v, int min, int max) {
@@ -7802,35 +7761,17 @@ void renderCurvePhysicsWindow() {
                                 ImGui::GetFrameHeight()));
       ImGui::SameLine();
     }
-    // 下拉框自适应高度、去除滚动条 — Combo 第5参=全部项数(9)，使弹出列表
-    // 恰好容纳所有物体属性项；左右微调按钮照 pComboInt 布局(< 下拉 >)。
+    // 下拉框自适应高度、去除滚动条(popupMaxItems=全部项数，弹出列表恰好容纳所有
+    // 物体属性项)；左右微调按钮统一实现 uisl::comboInt (#14295)，与上下行同布局。
     {
-      float btnW = ImGui::GetFrameHeight() * 0.7f;
-      float lblW = ImGui::CalcTextSize(_("线框属性")).x + ImGui::GetStyle().ItemSpacing.x;
-      ImGui::PushID("objkind");
-      if (s_uiRepeatButton("<", {btnW, 0}) && sel > 0) {
-        sel -= 1;
-        curve.objectKind = kKindOrder[sel];
-        s_cpDirty = true;
-      }
-      ImGui::SameLine(0, 2);
-      ImGui::SetNextItemWidth((std::max)(ImGui::CalcItemWidth() - 2.0f * btnW - lblW - 6.0f,
-                                         40.0f));
-      if (ImGui::Combo("##c", &sel, kindNames, (int)ObjectKind::Count,
-                       (int)ObjectKind::Count)) {
+      uisl::Opts ko;
+      ko.popupMaxItems = (int)ObjectKind::Count;
+      if (uisl::comboInt(_("线框属性"), &sel, kindNames,
+                         (int)ObjectKind::Count, ko)) {
         sel = std::clamp(sel, 0, (int)ObjectKind::Count - 1);  // 0=静物
         curve.objectKind = kKindOrder[sel];
         s_cpDirty = true;
       }
-      ImGui::SameLine(0, 2);
-      if (s_uiRepeatButton(">", {btnW, 0}) && sel + 1 < (int)ObjectKind::Count) {
-        sel += 1;
-        curve.objectKind = kKindOrder[sel];
-        s_cpDirty = true;
-      }
-      ImGui::PopID();
-      ImGui::SameLine();
-      ImGui::TextUnformatted(_("线框属性"));
     }
   }
 

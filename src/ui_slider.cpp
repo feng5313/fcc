@@ -4,6 +4,7 @@
 // ============================================================================
 #include "ui_slider.h"
 
+#include <cfloat>
 #include <type_traits>
 
 namespace uisl {
@@ -139,6 +140,69 @@ bool sliderDouble(const char *label, double *v, double mn, double mx,
   }
   if (res) *res = r;
   return r.changed;
+}
+
+// 下拉框 + 左右微调按钮 (#14295)：< ±1项 > + 下拉框 + [右侧标签]；
+// 宽度域/按钮/标签布局与滑条完全同构（sliderWidth/drawLabelRight 复用）。
+bool comboInt(const char *label, int *v, const char *const *items, int count,
+              const Opts &o, Result *res) {
+  if (!items || count <= 0) {
+    if (res) *res = Result{};
+    return false;
+  }
+  if (*v < 0 || *v >= count) *v = 0;  // 列表变短/初值越界复位
+  const float btnW = ImGui::GetFrameHeight() * 0.7f;
+  const char *shown = o.shown ? o.shown : label;
+  float labelReserve = 0.0f;
+  if (o.labelRight) {
+    const char *hash = strstr(shown, "##");
+    float tw = o.labelW >= 0.0f ? o.labelW : ImGui::CalcTextSize(shown, hash).x;
+    labelReserve = tw + ImGui::GetStyle().ItemSpacing.x + o.labelPad;
+  }
+  const int prev = *v;
+  bool stepped = false, hovered = false;
+
+  if (o.disabled) ImGui::BeginDisabled();
+  ImGui::PushID(label);
+  // 宽度域须在首个 ItemAdd(微调按钮)前捕获（同 rowImpl，#2786）
+  const float itemWidth = ImGui::CalcItemWidth();
+  if (stepBtn("<", {btnW, 0}, o.repeat)) {
+    if (*v > 0) { *v -= 1; stepped = true; }
+  }
+  ImGui::SameLine(0, 2);
+  ImGui::SetNextItemWidth(sliderWidth(o, btnW, labelReserve, itemWidth));
+  if (o.popupMaxItems >= 0) {  // 长列表全显(同旧 Combo popup_max_height_in_items)
+    const ImGuiStyle &st = ImGui::GetStyle();
+    const float maxH = (ImGui::GetFontSize() + st.ItemSpacing.y) *
+                           (float)o.popupMaxItems -
+                       st.ItemSpacing.y + st.WindowPadding.y * 2.0f;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, maxH));
+  }
+  if (ImGui::BeginCombo("##c", items[*v] ? items[*v] : "")) {
+    for (int i = 0; i < count; i++) {
+      const bool sel = (*v == i);
+      if (ImGui::Selectable(items[i] ? items[i] : "", sel)) *v = i;
+      if (sel) ImGui::SetItemDefaultFocus();
+    }
+    ImGui::EndCombo();
+  }
+  // 弹层关闭时 LastItemData = 下拉框本体（悬停提示用）；开启时鼠标在弹层内，恒不记
+  hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+  ImGui::SameLine(0, 2);
+  if (stepBtn(">", {btnW, 0}, o.repeat)) {
+    if (*v + 1 < count) { *v += 1; stepped = true; }
+  }
+  ImGui::PopID();
+  if (o.disabled) ImGui::EndDisabled();
+  if (o.labelRight) drawLabelRight(shown, o);
+
+  const bool changed = (*v != prev);
+  if (res) {
+    res->changed = changed;
+    res->stepped = stepped;
+    res->hovered = hovered;
+  }
+  return changed;
 }
 
 }  // namespace uisl

@@ -2903,6 +2903,19 @@ static bool sliderIntRow(const char*id,int*v,int mn,int mx,const char* label){
     o.labelPad=8.f;
     return uisl::sliderInt(id,v,mn,mx,o);
 }
+// 下拉框行 (统一实现 uisl::comboInt, #14295): < > 微调按钮 + 下拉框 + 右侧标签
+// (标签列宽与其他滑条对齐); items[i]=第i项显示名(仅当帧使用), v=选中下标。
+static bool comboRow(const char*id,int*v,const char* const* items,int count,
+                     const char* label,uisl::Result* res=nullptr,
+                     const uisl::Opts* extra=nullptr){
+    uisl::Opts o;
+    if(extra)o=*extra;
+    o.shown=label;
+    o.useItemWidth=false;
+    o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;
+    o.labelPad=8.f;
+    return uisl::comboInt(id,v,items,count,o,res);
+}
 static bool toolBtn(Tool tool,EdIcon icon,const char* tip,float btnSz=30.f,bool disabled=false){
     auto&ctx=editorCtx();bool sel=ctx.currentTool==tool;
     ImGuiWindow*w=ImGui::GetCurrentWindow();if(w->SkipItems)return false;
@@ -3961,12 +3974,19 @@ static void renderInlinePanels(){
             uisl::sliderFloat("##cspw",&pw,1.f,800.f,o);
             o.shown=_("高度比例");
             uisl::sliderFloat("##csph",&ph,1.f,800.f,o);
+            // 比例→像素: 画布尺寸小时 0.1% 不足1px, lround 回到原值 → 微调按钮
+            // "按下无效" (#14296)。按调节方向保底 ±1px, 每按一次必有可见变化。
+            auto ratioToPx=[&](int base,int cur,float prev,float now){
+                int n=std::max(1,(int)std::lround((float)base*now/100.f));
+                if(n==cur&&now!=prev)n=std::max(1,cur+(now>prev?1:-1));
+                return n;
+            };
             if(std::abs(pw-pwPrev)>0.001f){
-                sw=std::max(1,(int)std::lround((float)ctx2.canvasW*pw/100.f));
+                sw=ratioToPx(ctx2.canvasW,sw,pwPrev,pw);
                 if(keepAspect&&ctx2.canvasW>0)
                     sh=std::max(1,(int)std::lround((float)sw*ctx2.canvasH/ctx2.canvasW));
             }else if(std::abs(ph-phPrev)>0.001f){
-                sh=std::max(1,(int)std::lround((float)ctx2.canvasH*ph/100.f));
+                sh=ratioToPx(ctx2.canvasH,sh,phPrev,ph);
                 if(keepAspect&&ctx2.canvasH>0)
                     sw=std::max(1,(int)std::lround((float)sh*ctx2.canvasW/ctx2.canvasH));
             }
@@ -4454,13 +4474,10 @@ static void renderLeftPanel(){
         };
         int rmbIdx=0;
         for(int i=0;i<10;i++){if(s_rightClickTool==rmbEnums[i]){rmbIdx=i;break;}}
-        // combo+label一起填满面板宽度
-        const char* rmbLabel=_("右键功能");
-        float labelW=ImGui::CalcTextSize(rmbLabel).x+ImGui::GetStyle().ItemSpacing.x;
-        float comboW=ImGui::GetContentRegionAvail().x-labelW;
-        ImGui::SetNextItemWidth(comboW);
-        // 第5参数popup_max_height_in_items=10: 完整显示所有10个选项, 不出现滚动条
-        if(ImGui::Combo(rmbLabel,&rmbIdx,rmbTools,10,10)){
+        // 下拉行(< > 微调按钮 + 下拉框 + 右侧标签), popupMaxItems=10:
+        // 完整显示所有10个选项, 不出现滚动条
+        uisl::Opts ro; ro.popupMaxItems=10;
+        if(comboRow("##rmbtool",&rmbIdx,rmbTools,10,_("右键功能"),nullptr,&ro)){
             s_rightClickTool=rmbEnums[rmbIdx];
         }
     }
@@ -4977,7 +4994,7 @@ static void renderLeftPanel(){
         ImGui::Checkbox(_("连续填充"),&ctx.fillParams.contiguous);break;
     case Tool::Gradient:
         ImGui::Text("%s",_("渐变填充"));ImGui::Separator();   // (#2820/#14020) 标签页改名
-        {const char*ty[]={_("线性"),_("径向"),_("角度")};ImGui::Combo(_("类型"),&ctx.gradient.type,ty,3);}
+        {const char*ty[]={_("线性"),_("径向"),_("角度")};comboRow("##gradType",&ctx.gradient.type,ty,3,_("类型"));}
         ImGui::Text("%s",_("起始色=前景色, 终止色=背景色"));
         break;
     case Tool::Text:
@@ -4990,23 +5007,19 @@ static void renderLeftPanel(){
           ImGui::SameLine();
           ImGui::TextUnformatted(_("输入文字"));}
         sliderRow("##fs",&ctx.textParams.fontSize,1,1000,_("字号"));
-         // 字体下拉框: 标签在右, 与"字号"使用相同的label宽度对齐
-         {const char*curFont=ctx.textParams.fontFamily.empty()?_("默认"):ctx.textParams.fontFamily.c_str();
-          float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(_("字体")).x+ImGui::GetStyle().ItemSpacing.x+8.f);
-          ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW);
-          if(ImGui::BeginCombo("##textfont",curFont)){
-                  ctx.textParams.fontFamily.clear();
-              if(ctx.textParams.fontFamily.empty())ImGui::SetItemDefaultFocus();
-              for(int i=0;i<(int)g_fontFamilies.size();i++){
-                  bool isSel=(g_fontFamilies[i].name==ctx.textParams.fontFamily);
-                  if(ImGui::Selectable(g_fontFamilies[i].name.c_str(),isSel))
-                      ctx.textParams.fontFamily=g_fontFamilies[i].name;
-                  if(isSel)ImGui::SetItemDefaultFocus();
-              }
-              ImGui::EndCombo();
-          }
-          ImGui::SameLine();
-          ImGui::TextUnformatted(_("字体"));
+         // 字体下拉框(带左右微调按钮, #14295): 项0="默认"(空family), 其余=系统字体;
+         // 标签在右, 与"字号"使用相同的label宽度对齐
+         {
+           std::vector<const char*> fonts;
+           fonts.reserve(g_fontFamilies.size()+1);
+           fonts.push_back(_("默认"));
+           for(const auto&f:g_fontFamilies) fonts.push_back(f.name.c_str());
+           int fidx=0;
+           for(int i=0;i<(int)g_fontFamilies.size();i++)
+               if(g_fontFamilies[i].name==ctx.textParams.fontFamily){fidx=i+1;break;}
+           if(comboRow("##textfont",&fidx,fonts.data(),(int)fonts.size(),_("字体"))){
+               ctx.textParams.fontFamily=(fidx<=0)?std::string():g_fontFamilies[fidx-1].name;
+           }
          }
         break;
     case Tool::SelectMagic:
@@ -5297,12 +5310,12 @@ static void renderLeftPanel(){
             {
                 const char* items[]={_("无"),_("线性"),_("淡入")};
                 int idx=std::clamp(ctx.animGlobalInterp,0,2);
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize(_("全局插值")).x-ImGui::GetStyle().ItemSpacing.x);
-                if(ImGui::Combo(_("全局插值"),&idx,items,3)){
+                uisl::Result r;
+                if(comboRow("##animGInterp",&idx,items,3,_("全局插值"),&r)){
                     ctx.animGlobalInterp=idx;
                     ctx.markDirty();
                 }
-                if(ImGui::IsItemHovered())uiTip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
+                if(r.hovered)uiTip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
             }
             // 帧压缩质量(全局压缩质量已并入工具面板"压缩质量"滑条)
             {
@@ -5333,8 +5346,7 @@ static void renderLeftPanel(){
                 {
                     const char* items[]={_("无"),_("线性"),_("淡入")};
                     int idx=std::clamp(selAF[0]->frameInterp,0,2);
-                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize(_("插值(下一帧)")).x-ImGui::GetStyle().ItemSpacing.x);
-                    if(ImGui::Combo(_("插值(下一帧)"),&idx,items,3)){
+                    if(comboRow("##animFrameInterp",&idx,items,3,_("插值(下一帧)"))){
                         for(auto* l:selAF) l->frameInterp=idx;
                         ctx.markDirty();
                     }
