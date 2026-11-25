@@ -2035,6 +2035,19 @@ void settingsInit(const std::string &exeDir) {
 
 std::string settingsJsonPath() { return s_jsonPath; }
 
+// 附加键写入 fcc.json (内存合并 + 置脏, 单一写者 settingsTick): 非 config 字段
+// 的全局持久化入口(编辑器工具参数 #14297/#14298)。未知键在 s_userSettings 中
+// 随全量写回保留, 自行读写整份文件会与 settingsSaveNow 互相覆盖。
+void settingsSetExtraJson(const char* key, const std::string& jsonText) {
+  if (!key || !*key) return;
+  try {
+    s_userSettings[key] = json::parse(jsonText);
+  } catch (...) {
+    return;
+  }
+  settingsSave();
+}
+
 // (#2400) 语言切换+持久化单一权威入口 — 设置面板radio与插件/lua/RPC同源:
 // 应用(setLanguage) + fcc.json"language"(节流保存)。自定义语言/译文仅
 // 运行期注册(#2624: language.json 已废除)。

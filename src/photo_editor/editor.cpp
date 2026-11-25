@@ -2976,6 +2976,7 @@ bool drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh) 
 
 void exitEditor() {
     auto& ctx = g_ctx;
+    editorToolPrefsFlush();   // 工具参数(前景/背景色+画笔/橡皮/渐变)防抖期内退出 → 立即落盘 (#14297/#14298)
     waitForAsyncSave(); // 等待异步保存完成
     // (#2678) 在飞笔画异步回读必须先落地(pending持Layer*, 下方layers.clear()悬垂)
     editorFlushPendingStrokeReadbacks();
@@ -5818,6 +5819,72 @@ void editorLoadBrushPresets(std::vector<BrushPreset>& presets) {
         presets.push_back(p);
     }
     dbgPrint("[editor] loadBrushPresets: %zu presets from %s\n", presets.size(), jsonPath.c_str());
+}
+
+// ============================================================================
+// 工具参数持久化 (前景/背景色 + 画笔/橡皮/渐变, 全局 fcc.json "editor_tools")
+// (#14297/#14298风主令) — 写入走 settingsSetExtraJson(内存合并+置脏, 单一写者),
+// 避免自行写整份 fcc.json 被 settingsSaveNow 全量写回覆盖; 读取按磁盘文件。
+// ============================================================================
+
+void editorSaveToolPrefs(const EditorToolPrefs& p) {
+    json j;
+    j["fg"] = json::array({p.fg[0], p.fg[1], p.fg[2], p.fg[3]});
+    j["bg"] = json::array({p.bg[0], p.bg[1], p.bg[2], p.bg[3]});
+    j["brush_size"] = p.brushSize;
+    j["brush_hardness"] = p.brushHardness;
+    j["brush_opacity"] = p.brushOpacity;
+    j["brush_shape"] = p.brushShape;
+    j["brush_smooth"] = p.brushSmooth;
+    j["brush_vector"] = p.brushVector;
+    j["eraser_size"] = p.eraserSize;
+    j["eraser_hardness"] = p.eraserHardness;
+    j["eraser_opacity"] = p.eraserOpacity;
+    j["eraser_shape"] = p.eraserShape;
+    j["gradient_type"] = p.gradientType;
+    settingsSetExtraJson("editor_tools", j.dump());
+}
+
+bool editorLoadToolPrefs(EditorToolPrefs& p) {
+    std::string jsonPath = ::settingsJsonPath();
+    if (jsonPath.empty()) return false;
+
+    std::ifstream jf(jsonPath);
+    if (!jf) return false;
+    json root;
+    try { jf >> root; } catch (...) { return false; }
+    if (!root.is_object() || !root.contains("editor_tools")) return false;
+    const json& j = root["editor_tools"];
+    if (!j.is_object()) return false;
+
+    auto rgba = [&](const char* key, uint8_t out[4]) {
+        if (j.contains(key) && j[key].is_array() && j[key].size() == 4)
+            for (int i = 0; i < 4; i++)
+                out[i] = (uint8_t)std::clamp(j[key][i].get<int>(), 0, 255);
+    };
+    rgba("fg", p.fg);
+    rgba("bg", p.bg);
+    auto getF = [&](const char* key, float def) {
+        return j.contains(key) && j[key].is_number() ? j[key].get<float>() : def;
+    };
+    auto getI = [&](const char* key, int def) {
+        return j.contains(key) && j[key].is_number() ? j[key].get<int>() : def;
+    };
+    auto getB = [&](const char* key, bool def) {
+        return j.contains(key) && j[key].is_boolean() ? j[key].get<bool>() : def;
+    };
+    p.brushSize = getF("brush_size", p.brushSize);
+    p.brushHardness = getF("brush_hardness", p.brushHardness);
+    p.brushOpacity = getF("brush_opacity", p.brushOpacity);
+    p.brushShape = getI("brush_shape", p.brushShape);
+    p.brushSmooth = getB("brush_smooth", p.brushSmooth);
+    p.brushVector = getB("brush_vector", p.brushVector);
+    p.eraserSize = getF("eraser_size", p.eraserSize);
+    p.eraserHardness = getF("eraser_hardness", p.eraserHardness);
+    p.eraserOpacity = getF("eraser_opacity", p.eraserOpacity);
+    p.eraserShape = getI("eraser_shape", p.eraserShape);
+    p.gradientType = getI("gradient_type", p.gradientType);
+    return true;
 }
 
 } // namespace editor

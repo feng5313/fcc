@@ -2916,6 +2916,64 @@ static bool comboRow(const char*id,int*v,const char* const* items,int count,
     o.labelPad=8.f;
     return uisl::comboInt(id,v,items,count,o,res);
 }
+
+// ── 工具参数持久化 (#14297/#14298风主令): 前景/背景色 + 画笔/橡皮擦/渐变填充
+// 参数 → fcc.json "editor_tools" (全局, 非按图)。每帧快照比对覆盖全部写入口
+// (色板/取色器/滑条/形状按钮/下拉), 变化后防抖0.6s落盘; exitEditor 经
+// editorToolPrefsFlush 立即落盘; 首次进入编辑器读回并应用到上下文。
+static EditorToolPrefs s_tpSnap;
+static bool s_tpLoaded=false, s_tpDirty=false;
+static double s_tpLastChange=0.0;
+
+static EditorToolPrefs tpFromCtx(EditorContext& ctx){
+    EditorToolPrefs p;
+    memcpy(p.fg,ctx.brush.color,4);
+    memcpy(p.bg,ctx.gradient.c2,4);
+    p.brushSize=ctx.brush.size; p.brushHardness=ctx.brush.hardness;
+    p.brushOpacity=ctx.brush.opacity; p.brushShape=(int)ctx.brush.shape;
+    p.brushSmooth=ctx.brush.smooth; p.brushVector=ctx.brush.vectorMode;
+    p.eraserSize=ctx.eraser.size; p.eraserHardness=ctx.eraser.hardness;
+    p.eraserOpacity=ctx.eraser.opacity; p.eraserShape=(int)ctx.eraser.shape;
+    p.gradientType=ctx.gradient.type;
+    return p;
+}
+static bool tpSame(const EditorToolPrefs&a,const EditorToolPrefs&b){
+    return memcmp(a.fg,b.fg,4)==0 && memcmp(a.bg,b.bg,4)==0
+        && a.brushSize==b.brushSize && a.brushHardness==b.brushHardness
+        && a.brushOpacity==b.brushOpacity && a.brushShape==b.brushShape
+        && a.brushSmooth==b.brushSmooth && a.brushVector==b.brushVector
+        && a.eraserSize==b.eraserSize && a.eraserHardness==b.eraserHardness
+        && a.eraserOpacity==b.eraserOpacity && a.eraserShape==b.eraserShape
+        && a.gradientType==b.gradientType;
+}
+static void editorToolPrefsTick(EditorContext& ctx){
+    if(!s_tpLoaded){
+        EditorToolPrefs p;
+        if(editorLoadToolPrefs(p)){
+            memcpy(ctx.brush.color,p.fg,4);
+            memcpy(ctx.gradient.c2,p.bg,4);
+            ctx.brush.size=p.brushSize; ctx.brush.hardness=p.brushHardness;
+            ctx.brush.shape=(BrushShape)p.brushShape;
+            ctx.brush.smooth=p.brushSmooth; ctx.brush.vectorMode=p.brushVector;
+            ctx.eraser.size=p.eraserSize; ctx.eraser.hardness=p.eraserHardness;
+            ctx.eraser.shape=(BrushShape)p.eraserShape;
+            ctx.gradient.type=p.gradientType;
+            // 透明度与前景色alpha同源(#14072-8): 以持久化透明度回写alpha
+            ctx.brush.opacity=std::clamp(p.brushOpacity,0.f,1.f);
+            ctx.brush.color[3]=(uint8_t)(ctx.brush.opacity*255.f+0.5f);
+            ctx.eraser.opacity=std::clamp(p.eraserOpacity,0.f,1.f);
+        }
+        s_tpSnap=tpFromCtx(ctx); s_tpLoaded=true;
+    }
+    EditorToolPrefs cur=tpFromCtx(ctx);
+    if(!tpSame(cur,s_tpSnap)){ s_tpSnap=cur; s_tpDirty=true; s_tpLastChange=ImGui::GetTime(); }
+    if(s_tpDirty && ImGui::GetTime()-s_tpLastChange>0.6){
+        editorSaveToolPrefs(s_tpSnap); s_tpDirty=false;
+    }
+}
+void editorToolPrefsFlush(){
+    if(s_tpDirty){ editorSaveToolPrefs(s_tpSnap); s_tpDirty=false; }
+}
 static bool toolBtn(Tool tool,EdIcon icon,const char* tip,float btnSz=30.f,bool disabled=false){
     auto&ctx=editorCtx();bool sel=ctx.currentTool==tool;
     ImGuiWindow*w=ImGui::GetCurrentWindow();if(w->SkipItems)return false;
@@ -4409,6 +4467,10 @@ static void renderLeftPanel(){
     if(!ImGui::Begin(title,nullptr,wf)){finishPanelSnap(s_leftPanel);ImGui::End();return;}
     finishPanelSnap(s_leftPanel);
 
+    // 前景/背景色 + 画笔/橡皮/渐变参数持久化 (#14297/#14298): 首帧读回应用,
+    // 之后快照比对防抖落盘
+    editorToolPrefsTick(ctx);
+
     // 计算统一label宽度: 取所有滑动条label的最大宽度, 保证滑动条等长对齐
     {
         const char* labels[]={
@@ -4695,6 +4757,50 @@ static void renderLeftPanel(){
         if(ImGui::IsItemHovered())uiTip("%s",_("背景色"));
         bool bgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
         ImGui::PopID();
+
+        // 交换前景色/背景色 — 色块区右上角矢量图标 (#14297风主示意图):
+        // 只画一条双头带箭头小弧线(不重复画色块): 圆心在图标区左下, 弧自上方扫向
+        // 右方, 上端箭头朝西北、下端箭头朝正下 — 与示意图朝向/箭头方向一致。
+        // 无按钮底/边框(纯图标), 点击交换两色。
+        {
+            float availX=(bgMax.x-(fgMax.x+4.f)), availY=(bgMin.y-gridStart.y-2.f);
+            float icSz=(std::min)((std::max)(16.f,(std::min)(availX,availY)),cbSz*0.8f);
+            ImVec2 icMin={bgMax.x-icSz,gridStart.y};
+
+            ImGui::SetCursorScreenPos(icMin);
+            ImGui::PushID("##swapFgBg");
+            ImGui::InvisibleButton("##swap",ImVec2(icSz,icSz));
+            bool swHov=ImGui::IsItemHovered();
+
+            const float PI=3.14159265f,A=PI/180.f;
+            ImVec2 C={icMin.x+icSz*0.42f,icMin.y+icSz*0.72f};   // 圆心(图标区左下)
+            float R=icSz*0.40f, tk2=(std::max)(1.2f,icSz*0.055f), hs=icSz*0.13f;
+            ImU32 arcCol=swHov?IM_COL32(255,255,255,240):IM_COL32(215,218,226,200);
+            float a0=285.f,a1=355.f;                            // 上→右 顺时针扫
+            dl->PathClear();
+            for(int k=0;k<=18;k++){float t=(a0+(a1-a0)*(float)k/18.f)*A;
+                dl->PathLineTo({C.x+cosf(t)*R,C.y+sinf(t)*R});}
+            dl->PathStroke(arcCol,false,tk2);
+            auto head=[&](float deg,float dirx,float diry){     // 端点箭头(方向向量)
+                float t=deg*A, x=C.x+cosf(t)*R, y=C.y+sinf(t)*R;
+                float nx=-diry, ny=dirx;                        // 法向(箭头底边)
+                dl->AddTriangleFilled({x+nx*hs,y+ny*hs},{x-nx*hs,y-ny*hs},
+                                      {x+dirx*hs*1.7f,y+diry*hs*1.7f},arcCol);
+            };
+            float t0=a0*A, t1=a1*A;
+            head(a0,-(-sinf(t0)),-cosf(t0));   // 上端: 逆着扫描方向 = 朝西北
+            head(a1,-sinf(t1),cosf(t1));       // 下端: 顺着扫描方向 = 朝正下
+
+            if(ImGui::IsItemClicked()){
+                uint8_t tmp[4];
+                memcpy(tmp,ctx.brush.color,4);
+                memcpy(ctx.brush.color,ctx.gradient.c2,4);
+                memcpy(ctx.gradient.c2,tmp,4);
+                // 前景色alpha≡画笔透明度 (#14072-8)
+                ctx.brush.opacity=ctx.brush.color[3]/255.f;
+            }
+            ImGui::PopID();
+        }
 
         // 移动光标到调色板下方
         ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+paletteH+4.f});

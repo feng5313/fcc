@@ -128,6 +128,11 @@ bool settingsConsumesInput();
 // Get the path to fcc.json (for cleanup in tests)
 std::string settingsJsonPath();
 
+// 附加键写入 fcc.json: 存入内存设置并置脏(单一写者 settingsTick 合并落盘)。
+// jsonText=该键值的 JSON 文本。用于非 config 字段的全局持久化(编辑器工具参数等),
+// 避免自行读写整份 fcc.json 与 settingsSaveNow 全量写回互相覆盖。
+void settingsSetExtraJson(const char* key, const std::string& jsonText);
+
 // Returns true if the right-click context menu popup is currently open
 bool isContextMenuOpen();
 

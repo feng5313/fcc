@@ -749,6 +749,24 @@ void editorDrainImportQueue(int maxImports = 4);
 struct BrushPreset { float sz,hd,op; int sh; };
 void editorSaveBrushPresets(const std::vector<BrushPreset>& presets);
 void editorLoadBrushPresets(std::vector<BrushPreset>& presets);
+
+// 工具参数持久化到 fcc.json "editor_tools" (全局, 非按图片隔离) (#14297/#14298风主令):
+// 前景/背景色 + 画笔/橡皮擦/渐变填充参数。读写由 editor_ui.cpp 每帧快照比对防抖驱动,
+// exitEditor 调 editorToolPrefsFlush 立即落盘。
+struct EditorToolPrefs {
+    uint8_t fg[4] = {255,255,255,255};   // 前景色 = EditorContext::brush.color
+    uint8_t bg[4] = {0,0,0,255};         // 背景色 = EditorContext::gradient.c2
+    float brushSize = 20.f, brushHardness = 0.8f, brushOpacity = 1.f;
+    int brushShape = 0;                  // 0圆 1斜条 2喷枪 3扁平 (BrushShape)
+    bool brushSmooth = true, brushVector = true;
+    float eraserSize = 20.f, eraserHardness = 0.8f, eraserOpacity = 1.f;
+    int eraserShape = 0;
+    int gradientType = 0;                // 0线性 1径向 2角度
+};
+void editorSaveToolPrefs(const EditorToolPrefs& p);
+bool editorLoadToolPrefs(EditorToolPrefs& p);   // false=无持久化数据(用默认)
+// 工具参数落盘冲刷 (editor_ui.cpp 实现; exitEditor 退出编辑模式时调用)
+void editorToolPrefsFlush();
 // 看图模式: 从.fcc.json加载adjustData并应用到给定像素(用于renderer)
 // 返回调整后的RGBA像素 (如果无调整数据则返回原pixels)
 void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t>& pixels, int w, int h);
