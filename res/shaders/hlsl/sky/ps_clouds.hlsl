@@ -198,15 +198,24 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     float trHole = 0.0;
     if (brushOn > 0.5 && p.y > 1.0) {
         float2 cRay = skTrailRayC(p);
-        if (cRay.x > trailAabb.x && cRay.x < trailAabb.y &&
-            cRay.y > trailAabb.z && cRay.y < trailAabb.w) {
+        // (#2863) AABB 剔除改距离域羽化: 域边缘 3% 带 smoothstep 软过渡 —
+        // 场值在椭圆边缘本已渐零(数学等价), 但任何残余域估计误差(AABB 余量
+        // /风扩滞后)在硬比较边界会切出矩形台阶 = march 端块状硬边界根因之一;
+        // 羽化后边界贡献连续归零, 剔除优化保留(domW≈0 早跳过)。
+        float2 domLo = float2(trailAabb.x, trailAabb.z);
+        float2 domHi = float2(trailAabb.y, trailAabb.w);
+        float2 tD = (cRay - domLo) / (domHi - domLo + 1e-9);
+        float2 eD = smoothstep(0.0, 0.03, tD) * (1.0 - smoothstep(0.97, 1.0, tD));
+        float domW = eD.x * eD.y;
+        if (domW > 0.001) {
             float2 tuv = (cRay + float2(trailOffX, trailOffY) + 40960.0)
                        * (1.0 / 81920.0);
             float2 ef = smoothstep(0.0, 0.03, tuv)
                       * (1.0 - smoothstep(0.97, 1.0, tuv));
             float4 tr = trailT.SampleLevel(sampTrail, tuv, 0) * (ef.x * ef.y);
             bandMask = skTrailBrush(tr.r)
-                     * skTrailRod(hf, skTrailDev(cloudBase, cloudThick), cloudThick);
+                     * skTrailRod(hf, skTrailDev(cloudBase, cloudThick), cloudThick)
+                     * domW;
             if (bandMask > 0.0) {
                 // (#13769风主令: 生成云块状不可接受) 场格子 → 3D噪声(基础形状同纹理
                 // 不同频)调制打散成絮状; 噪声冻结于结构域 q → 与带体同步漂移不闪烁
@@ -215,7 +224,7 @@ float cloudShape(float3 p, float lod, float dy, out float band,
                 // 空洞只削比空洞**更旧**的材质 (同 texel 年龄序 #13326: B=生成/A=驱散)
                 bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);
             }
-            trHole = tr.g;
+            trHole = tr.g * domW;
         }
     }
     band = bandMask;

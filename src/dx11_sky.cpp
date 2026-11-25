@@ -2059,6 +2059,18 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // = 云 march 同值 ×0.6; #2676 曾误改 1.0× = 带漂移快于云介质 67%)
     cbT.r2[0] = st.cloudWindX * 0.6f * (float)dt / 81920.0f;
     cbT.r2[1] = st.cloudWindZ * 0.6f * (float)dt / 81920.0f;
+    // (#2863) AABB 风扩: 场非零域随平流向 +wind 漂移 (材料寿命 30s 内最多
+    // 0.6·wind·30s — 默认风 36m/s 即 648m, 已超 trailAabbExtend 固定 512m
+    // 余量), 而 march 端剔除域静止 → 漂出部分被 ps_clouds AABB 硬比较切掉
+    // = 沿场域投影边界的屏幕矩形硬边 (与滑动速度无关, 慢速同样随时间显现)。
+    // 四向保守外扩跟随平流 (封顶全域 ±40960: 退化=不剔除, 能量空时
+    // brushOn=0 trailSrv=null 性能不受损)。合成端 trailBox 同源跟随变大。
+    float advX = std::fabs(st.cloudWindX) * 0.6f * (float)dt;
+    float advZ = std::fabs(st.cloudWindZ) * 0.6f * (float)dt;
+    s_trailAabbMin[0] = (std::max)(s_trailAabbMin[0] - advX, -40960.0f);
+    s_trailAabbMax[0] = (std::min)(s_trailAabbMax[0] + advX, 40960.0f);
+    s_trailAabbMin[1] = (std::max)(s_trailAabbMin[1] - advZ, -40960.0f);
+    s_trailAabbMax[1] = (std::min)(s_trailAabbMax[1] + advZ, 40960.0f);
     // 消散湍流: 图案时间 (wrap 512s 防大数值 hash 精度劣化) + 帧步长
     cbT.r2[2] = (float)std::fmod(now, 512.0);
     cbT.r2[3] = (float)dt;
@@ -3034,6 +3046,15 @@ void frame() {
                 s_snap.flash = st.flash;
                 s_snap.turbidity = p.turbidity;
                 s_snap.horizonV = st.horizonV;
+                // (#2863) 突变期间清直写窗口: 连续拖滑条时参数每帧变化 →
+                // s_domeFull 每帧重开(块0起) → 64 块完成条件永不满足 → 轮换
+                // 冻结; 直写窗口(trail 活场实时)与周围 show(trailSnap 旧冻结)
+                // 的窗口边界 = 新旧材质差硬边。清窗口 = 直写停, show 静态一致;
+                // 拖动停止后 8 帧追赶完成轮换, 新 stamps 重建窗口恢复 (笔迹
+                // 材料在活场累积无损)。光照漂移重开不清(autoCycle 连续小步进
+                // 下轮换正常进行, 窗口差异每周期 crossfade 自愈)。
+                s_stampUvCur.valid = false;
+                s_stampUvPrev.valid = false;
             }
             // (#2281 #10813) 光照漂移检测: 光照输入(sun/moon/dayF/turbidity/
             // flash)只在快照周期轮换时进入dome, P4预算周期0.4s(低档0.8s)+
@@ -3299,7 +3320,11 @@ void frame() {
                 cb.blockX = (float)px;   // r11.xy=视口原点(像素, shader 已不消费; 保留布局)
                 cb.blockY = (float)py;
                 cb.domeSize = (float)s_cloudW;   // #2100 dome (ps_clouds duv=dome像素/domeSize; I7低档768)
-                cb.morphLive = (float)s_morphPhase;   // #2589 实时连续(detail域): 不随快照冻结
+                cb.morphLive = (float)snap.morph;   // #2589 detail域演化相位
+                // (#2863) 快照冻结版 (旧: 实时 s_morphPhase): 同周期块间 morph
+                // 相位差 = evolve·周期, evolve 大时块边界形态跳变 = "块状来回
+                // 闪烁+硬边界"根因; 冻结后周期内 64 块像素级一致, 演化经轮换
+                // crossfade 平滑步进 (与光照/云形快照同纪律)。
                 // t8=轨迹交互场: liveTrail=活场直读(#2804/#13987 脏块 live 直
                 // 写, off=风偏移补偿 = 冻结快照 raw 采样与显示端 advection 的
                 // 自洽式: 直写内容显示位置=活场当前位置); 否则周期冻结快照
@@ -3340,7 +3365,14 @@ void frame() {
                             srvs, (s_noise3DSrv || trailSrv) ? 9 : (wsrv ? 2 : 0),
                             s_cbClouds, &cb, sizeof(cb));
             };
-            for (int b = 0; b < blocksPerFrame; b++) {
+            // (#2863) 噪声烘焙竞态 gate: warmUp 放行 (ensureCloudRT 完成即
+            // s_warmPending=false) 早于后台 bakeCloudNoise 完成 (~1.2s) — 期间
+            // march 读 null t7 采样=0, 块内容塌成"无云块"仍照常推进+轮换;
+            // 烘焙完成落在周期中途时首/次快照=无云块+有云块混合, crossfade
+            // 渐现"部分块有云" = 启动分块显现。gate: 噪声就绪前不 march 不
+            // 推进块 — cloudOn 门 (首快照完成前不合成) 保证整幅出现, 且
+            // 烘焙完成后 8 块/帧 0.13s 即出云 (旧路径需等下下周期 ~2.9s)。
+            for (int b = 0; s_noise3DSrv && b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
                     if (rotHold) break;   // 前一 crossfade 未完成: 暂缓轮换
                     // 快照周期完成: 轮换 write→show→prev, 记录周期时长
@@ -3429,7 +3461,9 @@ void frame() {
             // 定性复现 (同参数同输入=逐位一致) = 激活/轮换/退出零跳变; 轮换后
             // 同帧重刷 = 轮换对交互区不可见。
             s_liveDirtyAny = false;
-            if (s_domeShow >= 0 && s_domeReady && s_trailOn &&
+            // (#2863) 直写同受噪声 gate 约束: t7 未就绪时直写会把空块写上
+            // show (ps_clouds 采样 null=0, 柱体塌) — 与周期块同源竞态。
+            if (s_noise3DSrv && s_domeShow >= 0 && s_domeReady && s_trailOn &&
                 s_trailEnergy > 0.01f &&
                 (s_stampUvCur.valid || s_stampUvPrev.valid)) {
                 StampUvRect r = s_stampUvCur;
@@ -3558,6 +3592,44 @@ void frame() {
         if (s_trailSbMax[0] >= s_trailSbMin[0]) {
             u0 = (std::min)(u0, s_trailSbMin[0]); u1 = (std::max)(u1, s_trailSbMax[0]);
             v0 = (std::min)(v0, s_trailSbMin[1]); v1 = (std::max)(v1, s_trailSbMax[1]);
+        }
+        // (#2863) 并入直写窗口纪元矩形 (dome oct uv 域) 的屏幕投影: 盒
+        // (trailAabb 场域投影) 与直写窗口 (oct 纪元矩形) 是两条不同计算
+        // 路径的域 — oct 映射非线性 → 屏幕上边界不对齐; 直写出盒部分的新
+        // 材质 override 不拉满 blend (与 prev 混合=半透明) vs 盒内全强 =
+        // 盒边界 blend 阶梯 (屏幕矩形硬边, 与滑动速度无关, 慢速同样出现)。
+        // oct 4 角+4 边中点解码→yaw/pitch→屏幕投影包围盒并入, 恒 ⊇ 直写
+        // 窗口, 两域不重合归零 (skOctDecode/skImageUVToRay 逆式 CPU 复刻)。
+        {
+            const float octK = 0.70710678f;
+            const float fovHB = 2.0f * atanf(tanf(fvB * 0.5f) *
+                (std::max)(xf.dw / (std::max)(xf.dh, 1.0f), 1e-4f));
+            auto octToScreen = [&](float ou, float ov, float& su, float& sv) {
+                float X = ou - ov, Z = ou + ov - 1.0f;
+                float Y = 1.0f - fabsf(X) - fabsf(Z);
+                float len = sqrtf(X * X + Y * Y + Z * Z);
+                if (len < 1e-9f) return false;
+                float rx = X / len, ry = Y / len, rz = Z / len;
+                float dx = (rx + rz) * octK, dy = ry, dz = (rz - rx) * octK;
+                su = 0.5f + atan2f(dx, dz) / fovHB;
+                sv = st.horizonV - asinf(std::clamp(dy, -1.0f, 1.0f)) / fvB;
+                return true;
+            };
+            for (int e = 0; e < 2; e++) {
+                const StampUvRect& R = e ? s_stampUvPrev : s_stampUvCur;
+                if (!R.valid) continue;
+                const float cs[8][2] = {
+                    {R.u0, R.v0}, {R.u1, R.v0}, {R.u0, R.v1}, {R.u1, R.v1},
+                    {0.5f * (R.u0 + R.u1), R.v0}, {0.5f * (R.u0 + R.u1), R.v1},
+                    {R.u0, 0.5f * (R.v0 + R.v1)}, {R.u1, 0.5f * (R.v0 + R.v1)} };
+                for (int k = 0; k < 8; k++) {
+                    float su, sv;
+                    if (octToScreen(cs[k][0], cs[k][1], su, sv)) {
+                        u0 = (std::min)(u0, su); v0 = (std::min)(v0, sv);
+                        u1 = (std::max)(u1, su); v1 = (std::max)(v1, sv);
+                    }
+                }
+            }
         }
         if (u1 >= u0 && v1 >= v0) {
             cb.trailBox[0] = u0; cb.trailBox[1] = v0;
