@@ -57,7 +57,7 @@ void openPayDialog();
 // 实现于密文侧，白名单：）"open"|"confirm"|"check"|"cancel"|"close"（未知忽略）
 void dialogAction(const char* act);
 
-// 关于页「付费支持」区块渲染（settings_ui About tab 内调用；语义全在密文模块）
+// 关于页「付费或捐赠」区块渲染（settings_ui About tab 内调用；语义全在密文模块）
 void renderAboutPaySection();
 
 // 每帧角标 + 付费对话框渲染（renderer 帧循环调用；dl=前景绘制层，

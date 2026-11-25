@@ -259,7 +259,7 @@ void KeyBindSystem::initDefaults() {
       // Pay dialog（无默认绑定；键位绑定与 debug-server 自动化入口）。
       // hidden=true: 键鼠设置UI不显示付费分类（#2629风主令）；action注册
       // 保留 — debug-server ui.trigger 自动化与既有用户绑定仍可达。
-      {"open_pay_dialog", "打开付费支持对话框", "付费", false, true},
+      {"open_pay_dialog", "打开付费或捐赠对话框", "付费", false, true},
       {"pay_confirm", "付费对话框：确认支付", "付费", false, true},
       {"pay_check", "付费对话框：我已完成支付（检测一次）", "付费", false,
        true},

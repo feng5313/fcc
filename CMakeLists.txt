@@ -815,7 +815,7 @@ endif()
 # ---- fcc 源文件(DX11唯一后端, #10086 GL链清除) ----
 set(FCC_RENDER_BACKEND_SRC src/render_backend_dx11.cpp src/dx11_context.cpp)
 set(FCC_COMPILE_DEFS FCC_USE_DX11)
-# GitHub 版功能开关(#2221/风主令#10362): 付费支持/反馈与贡献/加星区块及明文侧
+# GitHub 版功能开关(#2221/风主令#10362): 付费或捐赠/反馈与贡献/加星区块及明文侧
 # 付费挂载点仅在定义宏 GITHUB 时编译。真源=本文件默认值(改它即生效): option() 不
 # 刷新已存在的缓存条目(#2221实测坑: 默认值改ON后旧build目录仍编出OFF版), 故用
 # FORCE 写缓存; 需临时反向覆盖时走环境变量 FCC_GITHUB=OFF/ON(同 PAY_SHARD_B 注入方式)。

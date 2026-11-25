@@ -90,7 +90,7 @@ void cancelDownload();
 // 返回进程退出码：0=成功（新 fcc.exe 已拉起），1=失败（已回滚+写标记）。
 int runUpdateStage(const std::string& planPathUtf8);
 
-// ---- UI（settings_ui.cpp 关于页「付费支持」区块之后挂载；ImGui 渲染线程）----
+// ---- UI（settings_ui.cpp 关于页「付费或捐赠」区块之后挂载；ImGui 渲染线程）----
 
 void renderAboutUpdateSection();
 

@@ -6952,7 +6952,7 @@ void renderSettingsWindow() {
       ImGui::TextDisabled(_("版本: %s  编译时间: %s %s"), FCC_VERSION_STR,
                           __DATE__, __TIME__);
 
-      // GitHub 版专属区块（FCC_GITHUB）: 「付费支持」(docs/pay.md §4.2.1, 渲染
+      // GitHub 版专属区块（FCC_GITHUB）: 「付费或捐赠」(docs/pay.md §4.2.1, 渲染
       // 语义全在密文模块)。「反馈与贡献」区块（token 管理 + 加星支持）已按
       // 作者要求移除（2026-10-20）；token 配置入口在崩溃报告窗口内嵌区。
       // 崩溃报告 UI 在独立窗口。非 GitHub 版不编译 → 关于页无此区块。
@@ -6967,7 +6967,7 @@ void renderSettingsWindow() {
       wish::renderAboutWishSection();
 
       // 关于页「更新」区块（docs/pay.md §4.5；明文通用语义，
-      // 挂载于「付费支持」与「安装目录」之间）
+      // 挂载于「付费或捐赠」与「安装目录」之间）
       upd::renderAboutUpdateSection();
 
       // ---- 安装目录操作 ----
