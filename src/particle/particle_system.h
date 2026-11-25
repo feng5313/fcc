@@ -349,9 +349,11 @@ inline float getDefaultBreeze(ParticleType t) {
     if (t == ParticleType::Rain) return 500.0f;
     // 鱼群默认不受微风影响 — 水下鱼无风语义
     if (t == ParticleType::Fish) return 0.0f;
-    // 烟雾/火焰默认微风系数1000 (风主#10670; 烟雾云组变体在shader层
-    // 不受微风/声浪影响, 系数值对云组无效果)
-    if (t == ParticleType::Smoke || t == ParticleType::Fire) return 1000.0f;
+    // 烟雾/火焰默认微风系数: 烟雾1000→10696(轻飘物族值, #2857风主令#14324
+    // 烟雾受风十分微弱参照轻飘物修复 — 1000×windFactor0.35双重衰减≈32倍弱;
+    // 火焰保持1000: 喷口锚定不动, 微风系数仅供VS倾斜形态)
+    if (t == ParticleType::Smoke) return 10696.0f;
+    if (t == ParticleType::Fire) return 1000.0f;
     // 飞鸟默认微风系数3000 (风主#10670追加)
     if (t == ParticleType::Bird) return 3000.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
@@ -367,8 +369,10 @@ inline float getDefaultAirwave(ParticleType t) {
     if (t == ParticleType::Rain) return 500.0f;
     // 鱼群默认不受声浪影响 — 水下鱼无声浪语义
     if (t == ParticleType::Fish) return 0.0f;
-    // 烟雾/火焰默认声浪系数1000 (风主#10670; 云组变体shader层豁免)
-    if (t == ParticleType::Smoke || t == ParticleType::Fire) return 1000.0f;
+    // 烟雾/火焰默认声浪系数: 烟雾1000→8576(轻飘物族值, #2857同微风系数
+    // 修复; 火焰保持1000: 喷口锚定不动, 声浪仅供VS倾斜形态)
+    if (t == ParticleType::Smoke) return 8576.0f;
+    if (t == ParticleType::Fire) return 1000.0f;
     // 飞鸟默认声浪系数8000 (风主#10670追加)
     if (t == ParticleType::Bird) return 8000.0f;
     // 落叶/花瓣/纸片 — 落叶柳叶实测值
