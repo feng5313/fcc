@@ -459,13 +459,10 @@ struct ViewerState {
         tipKnownRegister(text.c_str(), text.size());
         // (#2836) 已被用户「不再提示」屏蔽的 hover 提示不再弹出
         if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
-        // 同文本逐帧刷新(悬停期间): 仅延长显示时长, 不重设弹出位置(显示后
-        // 不跟随鼠标)、不清挂起态(鼠标悬于面板上持续显示)
-        if (hoverTipText == text) {
-            hoverTipHideTime = currentTime + g_config.toastDuration;
-            needsUpdate = true;
-            return;
-        }
+        // (#2876) 同文本(悬停期间逐帧调用): 已在显示即不管 — hideTime 一次性
+        // 设定不刷新(风主令: 弹出后按「弹出提示时长」定时消失, 悬停不动也到点
+        // 消失), 弹出位置不动(不跟随鼠标)。文本变化=新提示: 重设位置与时长。
+        if (hoverTipText == text) return;
         hoverTipText = text;
         hoverTipHideTime = currentTime + g_config.toastDuration;
         hoverTipHoverHold = false;   // 新提示清残留挂起态
