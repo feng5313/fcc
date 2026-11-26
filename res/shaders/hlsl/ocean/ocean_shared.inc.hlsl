@@ -396,8 +396,9 @@ float oceanCloudDensity(float3 p) {
     dBrd = pow(dBrd, lerp(1.30, 0.55, 0.5));
     dNat = dNat * dNat * (3.0 - 2.0 * dNat);
     dBrd = dBrd * dBrd * (3.0 - 2.0 * dBrd);
-    // #2730 (风主令): 笔迹云影密度同样 = 普通云密度的 1/3
-    return max(dNat, dBrd * (1.0 / 3.0)) * cloudDens;
+    // (#2870 风主令#14432: 生成云密度 = 原生云密度一半) — 笔迹云影幅
+    // 1/3 → 0.5 (与 ps_clouds.hlsl cloudShape 同步; 旧 1/3 偏离设计)
+    return max(dNat, dBrd * 0.5) * cloudDens;
 }
 
 // 云影透过率: 水面物理点沿光路径单采样 Beer; Ly 下限 0.15 封顶斜程。

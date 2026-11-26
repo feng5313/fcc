@@ -256,15 +256,20 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     // (#2870 风主令#14430: 生成笔迹 = 纯增量, 不驱散轨迹处原有云) —
     // 天然云密度链与笔迹带体链**分离 max 合成**: 旧式带内把总幅度 ×1/3
     // 连原有云一并压掉 (浓云上划生成线 → 轨迹处密度砍 2/3 = "生成驱散
-    // 云层"根因)。笔迹带体保留 #2730 (1/3 幅 + 门限全开 + gEff 抬升) —
-    // 晴空 contrail 行为不变; band 出参 = 笔迹密度占比 (detail 前取值,
-    // 不随侵蚀噪声抖动) → march 端折算只打折笔迹增量。
+    // 云层"根因)。
+    // (#2870 风主令#14432: 生成云密度 = 原生云密度一半) — 笔迹材质幅
+    // = 0.5 (min(wcB,0.35)·0.5), **单一密度因子**: 撤 march 端 #14287 的
+    // 消光/光od ×0.5 折算 (旧 1/3 幅 ×0.5 消光 = 总 1/6 ≠ 一半, 叠加处
+    // lerp 占比失效 ≈ 原生浓度 = "过于密实"观感); 密度幅折半经 od/消光
+    // 链自动同源传导 (#14287 "视消光与自阴影同源折算" 语义由密度幅承担)。
+    // 门限全开+gEff 抬升 (带体连续/整柱) 保留; band 出参 = 笔迹密度占比
+    // (march 端环境光地板加权用)。
     // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 幅度封顶 0.35,
     // 填充由 remap 门限承担 — cov 高只加填充区域, 不加单点厚度
     float baseNat = skRemap(base * g, 1.0 - wcN, 1.0, 0.0, 1.0) * min(wcN, 0.35);
     float wcB = max(wcN, bandMask);
     float baseBrd = skRemap(base * max(g, bandMask), 1.0 - wcB, 1.0, 0.0, 1.0)
-                 * min(wcB, 0.35) * (1.0 / 3.0);
+                 * min(wcB, 0.35) * 0.5;
     base = max(baseNat, baseBrd);
     band = (bandMask > 0.0) ? saturate(baseBrd / max(base, 1e-4)) : 0.0;
 
@@ -493,12 +498,11 @@ float4 main(PS_IN i) : SV_Target {
         weatherAt(p.xz, wGrad, wWb);
         float d = cloudShape(p, viewLod, rd.y * dt, band, wGrad, wWb);   // dy=步竖向位移
         if (d > 0.005) {
-            // #14287: 生成云密度 = 云密度参数一半 (视消光与自阴影同源折算);
-            // (#2870) 折算按笔迹密度占比加权 — 只打折笔迹增量, 浓云叠加处
-            // 天然云消光/自阴影原样 (旧 band>0 二值折算连原有云砍半 =
-            // 生成笔迹"驱散"云层第二因子)
-            float kBrd = lerp(1.0, 0.5, band);
-            float od = lightOpticalDepth(p, L, wGrad, wWb, kBrd);
+            // #14287 生成云"密度参数一半"语义 → (#2870 风主令#14432) 由
+            // cloudShape 笔迹材质幅 0.5 承担 (od/消光链自动同源传导);
+            // 此处不再折算 (旧 1/3 幅 ×0.5 消光双重折算 = 总 1/6 偏离
+            // 设计, 叠加处占比加权失效 ≈ 原生浓度 = "过于密实"根因)
+            float od = lightOpticalDepth(p, L, wGrad, wWb, 1.0);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
             // = 锐利明暗对比 (立体感主源) ──
@@ -516,11 +520,10 @@ float4 main(PS_IN i) : SV_Target {
             float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf)) * ambMul;
             // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
-            // #14287: 生成云消光 = 天然云一半 (风主令「生成云密度为云密度参数一半」)
-            // (#2870) 按笔迹占比加权 — 天然云消光原样 (旧二值折算把叠加处
-            // 原有云的视消光也砍半 = 云变透明被驱散观感)
-            float extKPix = extK * lerp(1.0, 0.5, band);
-            float dT = exp(-d * extKPix * dt);
+            // (#2870 风主令#14432) 消光折算撤除 — 生成云浓度半幅已在
+            // cloudShape 密度链实现 (旧 0.5 消光与之叠加 = 1/4, 且叠加
+            // 处把原有云的视消光一并砍半)
+            float dT = exp(-d * extK * dt);
             Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
             T *= dT;
         }
