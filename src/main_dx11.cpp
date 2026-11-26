@@ -40,7 +40,6 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "capture_recorder.h"  // #2304: 退出收尾录制/完整帧时点tick
 #include "render_backend.h"
 #include "renderer.h"
-#include "tooltip_gate.h"  // #2621: hover tooltip 超时自动隐藏
 #include "tip_dismiss.h"   // #2836: toast「不再提示」链接点击拦截
 #include "ui_theme.h"
 #include "settings_ui.h"
@@ -918,7 +917,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 return TRUE;
             }
             // (#2868) toast 拖动中=四向移动光标（拖动可拖的视觉反馈）
-            if (g_viewer.toastDragging) {
+            // (#2876) hover 提示面板拖动同款
+            if (g_viewer.toastDragging || g_viewer.hoverTipDragging) {
                 SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
                 return TRUE;
             }
@@ -953,9 +953,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // (#2836) toast「不再提示」链接命中：屏蔽该提示并隐藏当前 toast
         // (置 toastHideTime=0 → renderer 过期分支清理文本+g_toastRect)，
         // 消息就地吞掉 — toast 非 ImGui 窗口，点击本会穿透到底层 UI。
+        // (#2876) 链接槽由当前显示面板登记(toast 或 hover 提示)，命中即
+        // dismiss 对应文本；两种面板一并清理(未显示侧为无操作)。
         if (tipToastLinkClickHit((float)(short)LOWORD(lParam),
                                  (float)(short)HIWORD(lParam))) {
             g_viewer.toastHideTime = 0.0;
+            g_viewer.hideHoverTip();
             g_viewer.needsUpdate = true;
             return 0;
         }
@@ -990,6 +993,26 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 g_viewer.toastGrabDY = g_viewer.toastY - pmy;
                 g_viewer.toastDragMoveDist = 0;
                 SetCapture(hWnd);           // 捕获语义同下行通用块(释放必达)
+                g_viewer.needsUpdate = true;
+                return 0;
+            }
+        }
+        // (#2876) hover 提示面板盒内按下(链接矩形已在上行先行命中处理)=拖动
+        // 开始。消息就地吞掉(同 toast)；拖动推进由 input_handler trackCursor
+        // 每帧轮询推进。与 toast 不同: 拖动不持久化锚点(新 hover 提示重弹
+        // 鼠标旁)、无「双击解除锚点」语义。
+        {
+            const float pmx = (float)(short)LOWORD(lParam);
+            const float pmy = (float)(short)HIWORD(lParam);
+            if (g_hoverTipRect.valid && !g_viewer.hoverTipText.empty() &&
+                (g_viewer.currentTime < g_viewer.hoverTipHideTime ||
+                 g_viewer.hoverTipHoverHold) &&
+                pmx >= g_hoverTipRect.x1 && pmx <= g_hoverTipRect.x2 &&
+                pmy >= g_hoverTipRect.y1 && pmy <= g_hoverTipRect.y2) {
+                g_viewer.hoverTipDragging = true;
+                g_viewer.hoverTipGrabDX = g_viewer.hoverTipX - pmx;
+                g_viewer.hoverTipGrabDY = g_viewer.hoverTipY - pmy;
+                SetCapture(hWnd);           // 捕获语义同 toast(释放必达)
                 g_viewer.needsUpdate = true;
                 return 0;
             }
@@ -4443,7 +4466,6 @@ static int mainImpl(int argc, char** argv) {
     // ---- ImGui 上下文创建 + 字体加载 (不依赖DX11设备，提前与异步设备创建并行) ----
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    tooltipGateInstall();  // #2621: hover tooltip 超时自动隐藏(与「弹出提示时长」联动)
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     // UI 间距/边框按系统 DPI 缩放（字号在每帧按 dpi 乘算，见 renderer）
@@ -6195,7 +6217,10 @@ static int mainImpl(int argc, char** argv) {
                     g_viewer.infoBarVisible ||
                     (!g_viewer.toastText.empty() &&
                      (g_viewer.currentTime < g_viewer.toastHideTime ||
-                      g_viewer.toastHoverHold));   // (#2868) 挂起挽留期照常渲染
+                      g_viewer.toastHoverHold)) ||   // (#2868) 挂起挽留期照常渲染
+                    (!g_viewer.hoverTipText.empty() &&
+                     (g_viewer.currentTime < g_viewer.hoverTipHideTime ||
+                      g_viewer.hoverTipHoverHold));   // (#2876) hover 提示面板显示期照常渲染
                 bool pendingLoad = !g_viewer.pendingImagePath.empty();
                 // (#2678) 预加载暂停门控: 首图/切图在飞期让出CPU给主链出图
                 // (弱机解码风暴饿死主线程实锤); 落定后worker自动恢复预载。
@@ -6268,7 +6293,11 @@ static int mainImpl(int argc, char** argv) {
                     mix((!g_viewer.toastText.empty() &&
                          (g_viewer.currentTime < g_viewer.toastHideTime ||
                           g_viewer.toastHoverHold)) ? 1ull : 0ull);   // (#2868) 含挂起态: 挽留/清理唤醒
+                    mix((!g_viewer.hoverTipText.empty() &&
+                         (g_viewer.currentTime < g_viewer.hoverTipHideTime ||
+                          g_viewer.hoverTipHoverHold)) ? 1ull : 0ull);   // (#2876) hover 面板状态入签名(显示/挽留/清理唤醒)
                     mix(g_viewer.toastText.size());
+                    mix(g_viewer.hoverTipText.size());   // (#2876) hover 文本变化驱动唤醒
                     mix(g_viewer.imageHidden ? 1ull : 0ull);
                     mix(aq::effectsDisabled() ? 1ull : 0ull);
                     mix(uiActive ? 1ull : 0ull);

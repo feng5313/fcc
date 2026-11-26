@@ -72,6 +72,11 @@ extern ImgCornerBtnRect g_imgCornerCloseBtn;
 /// 时不再因估算矩形过小而被窗口裁剪截断。
 extern InfoBarClickRect g_toastRect;
 
+/// (#2876) hover 提示面板(toast 同款实现)的屏幕矩形（显示期间有效）。
+/// 语义同 g_toastRect：renderFrame() 写入实测矩形，updateWindowHitRegion
+/// 并入窗口可见区域，WndProc/input_handler 据此命中拖动。
+extern InfoBarClickRect g_hoverTipRect;
+
 /// 图片区域右上角按钮几何（renderer/input_handler 共用，保证触发区一致）
 struct ImgCornerBtnGeom {
     float zoneX1=0, zoneY1=0, zoneX2=0, zoneY2=0; // 悬停触发区（按钮条+外扩边距）

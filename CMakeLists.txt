@@ -870,7 +870,6 @@ add_executable(fcc WIN32
     # 报错源hot_reload.cpp仅DX11编译)
     src/hot_reload_error.cpp
     src/input_handler.cpp
-    src/tooltip_gate.cpp   # #2621: hover tooltip 超时自动隐藏(与「弹出提示时长」联动)
     src/input_events.cpp
     src/mouse_sampler.cpp
     src/curve.cpp

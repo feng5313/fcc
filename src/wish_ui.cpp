@@ -116,14 +116,6 @@ void drawStar(ImDrawList* dl, ImVec2 c, float r) {
     dl->AddPolyline(pts, 10, edge, ImDrawFlags_Closed, dpi(1.2f));
 }
 
-// drawStarHollow — 空心愿望星（#14101 风主令：已消耗计数标记，仅橙描边不填充）
-void drawStarHollow(ImDrawList* dl, ImVec2 c, float r) {
-    const ImU32 edge = ImGui::ColorConvertFloat4ToU32(ImVec4(0.92f, 0.52f, 0.12f, 1.0f));
-    ImVec2 pts[10];
-    starPts(pts, c, r);
-    dl->AddPolyline(pts, 10, edge, ImDrawFlags_Closed, dpi(1.2f));
-}
-
 // 愿望树灰字提亮色（风主令）：全树次要文字只比正文（"愿望树"标题同级 ImGuiCol_Text）
 // 暗约 10%——正文色向窗口底色插值 10%，替代主题默认 TextDisabled（过暗）。
 ImVec4 wishDimCol() {
@@ -133,22 +125,6 @@ ImVec4 wishDimCol() {
                   a.z + (b.z - a.z) * 0.10f, a.w);
 }
 void wishTextDim(const char* s) { ImGui::TextColored(wishDimCol(), "%s", s); }
-
-// starsTipSeg — hover 提示内"词 + 愿望星图标 + 数量"段（#14101；hollow=空心星已消耗）
-void starsTipSeg(const char* label, int n, bool hollow) {
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(0, 0);
-    const float fs = ImGui::GetFontSize();
-    const float r = fs * 0.42f;
-    const ImVec2 sp = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.15f, fs));
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 cc(sp.x + r, sp.y + fs * 0.5f);
-    if (hollow) drawStarHollow(dl, cc, r);
-    else drawStar(dl, cc, r);
-    ImGui::SameLine(0, 0);
-    ImGui::Text(" %d", n);
-}
 
 // starCount — 行内矢量星 + 星数：单个 Dummy 预留总宽，图标与数字均由 draw list
 // 固定偏移绘制（风主指示：星与数字之间不得换行）。有反对时 hover 提示支持/反对数（#13827）。
@@ -163,13 +139,9 @@ void starCount(int n, int sup, int neg) {
     drawStar(dl, ImVec2(scr.x + r, scr.y + fs * 0.5f), r);
     dl->AddText(ImVec2(scr.x + r * 2.0f + fs * 0.3f, scr.y),
                 ImGui::GetColorU32(wishDimCol()), cnt.c_str());
-    if (neg > 0 && ImGui::IsItemHovered()) {   // #13840：支持绿/反对红高亮，数字保持默认色
-        ImGui::BeginTooltip();
-        ImGui::TextColored(kSupGreen, "%s", _("wish.support"));
-        ImGui::SameLine(0, 0); ImGui::Text(" %d · ", sup);
-        ImGui::SameLine(0, 0); ImGui::TextColored(kNegRed, "%s", _("wish.negate"));
-        ImGui::SameLine(0, 0); ImGui::Text(" %d", neg);
-        ImGui::EndTooltip();
+    if (neg > 0 && ImGui::IsItemHovered()) {   // #13840：有反对时提示支持/反对数
+        // (#2876) hover 提示改 toast 面板（纯文本，单色）
+        uiTip("%s %d · %s %d", _("wish.support"), sup, _("wish.negate"), neg);
     }
 }
 
@@ -267,22 +239,20 @@ void renderAboutWishSection() {
             if (!w.busy && pay::site::wishMoreAllowed() && ImGui::IsMouseClicked(0))
                 pay::site::wishPullMoreAsync();
             // #14101 风主令：星数或已消耗数不为 0 时 hover 提示来源构成
-            // “分享★n，付费★m，已消耗☆t”（★实心/☆空心愿望星矢量图标，仅计数标记）
+            // “分享n，付费m，已消耗t”。(#2876) hover 提示改 toast 面板(纯文本单段)，
+            // 不足5颗时获取途径提示拼接于末尾(toast 单文本面板, 分隔符连接)。
             const bool srcKnown = w.starShare >= 0 && w.starPay >= 0 && w.starSpent >= 0;
             if (srcKnown && (w.stars > 0 || w.starSpent > 0)) {
-                ImGui::BeginTooltip();
-                starsTipSeg(_("wish.star_share"), w.starShare, false);
-                ImGui::SameLine(0, 0);
-                ImGui::TextUnformatted(_("wish.stars_sep"));
-                starsTipSeg(_("wish.star_pay"), w.starPay, false);
-                ImGui::SameLine(0, 0);
-                ImGui::TextUnformatted(_("wish.stars_sep"));
-                starsTipSeg(_("wish.star_spent"), w.starSpent, true);
+                char tip[384];
+                snprintf(tip, sizeof(tip), "%s %d %s %s %d %s %s %d",
+                         _("wish.star_share"), w.starShare, _("wish.stars_sep"),
+                         _("wish.star_pay"), w.starPay, _("wish.stars_sep"),
+                         _("wish.star_spent"), w.starSpent);
                 if (w.stars < kPauseStars) {   // 不足5颗仍附获取途径提示（风主指示）
-                    ImGui::Separator();
-                    uiTip("%s", _("wish.tip_gain"));
+                    size_t len = strlen(tip);
+                    snprintf(tip + len, sizeof(tip) - len, " %s", _("wish.tip_gain"));
                 }
-                ImGui::EndTooltip();
+                uiTip("%s", tip);
             } else if (w.stars < kPauseStars) {
                 uiTip("%s", _("wish.tip_gain"));   // 不足5颗：提示获取途径（风主指示）
             }

@@ -2986,6 +2986,25 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
     }
   }
 
+  // (#2876) hover 提示面板拖动推进 — 同 toast 机制(trackCursor 恒执行块,
+  // 位置取统一采样器, 不依赖消息路由)。与 toast 不同: 释放不持久化锚点
+  // (新 hover 提示重弹鼠标旁)。面板消失(hoverTipText 空)即中止拖动。
+  if (v.hoverTipDragging) {
+    const bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const bool alive = !v.hoverTipText.empty() &&
+                       (v.currentTime < v.hoverTipHideTime ||
+                        v.hoverTipHoverHold);
+    if (lmb && alive) {
+      v.hoverTipX = (float)s.cursorPos.x + v.hoverTipGrabDX;
+      v.hoverTipY = (float)s.cursorPos.y + v.hoverTipGrabDY;
+      v.needsUpdate = true;   // 逐帧渲染: 面板移动+命中区跟随
+    } else {
+      v.hoverTipDragging = false;
+      v.lmbWasDown = lmb;
+      v.mouseWasOnImage = false;
+    }
+  }
+
   if (v.residentMode) {
     if (!s.mouseOnOurWindow && !v.isDragging) {
       v.mouseWasOnImage = false;
@@ -3016,11 +3035,20 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 位置推进/释放落锚在 trackCursor 恒执行块)。会话标志吞到释放沿为止
   // (防单击切图/双击全屏透传)。
   static bool s_lmbOnToastSession = false;   // 本次按下起于toast盒
+  static bool s_lmbOnHoverTipSession = false;   // (#2876) 本次按下起于hover提示面板
   const bool onToastBox =
       g_toastRect.valid && !v.toastText.empty() &&
       (v.currentTime < v.toastHideTime || v.toastHoverHold) &&
       cursorPos.x >= (long)g_toastRect.x1 && cursorPos.x <= (long)g_toastRect.x2 &&
       cursorPos.y >= (long)g_toastRect.y1 && cursorPos.y <= (long)g_toastRect.y2;
+  // (#2876) hover 提示面板同语义兜底(轮询竞态先见按下沿): 面板可能部分
+  // 盖在图片上, 按下即进入拖动并冻结已启动的图片拖拽(与WndProc路径互为
+  // 幂等置位; 位置推进在trackCursor恒执行块)
+  const bool onHoverTipBox =
+      g_hoverTipRect.valid && !v.hoverTipText.empty() &&
+      (v.currentTime < v.hoverTipHideTime || v.hoverTipHoverHold) &&
+      cursorPos.x >= (long)g_hoverTipRect.x1 && cursorPos.x <= (long)g_hoverTipRect.x2 &&
+      cursorPos.y >= (long)g_hoverTipRect.y1 && cursorPos.y <= (long)g_hoverTipRect.y2;
   {
     const bool lmbNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     if (lmbNow && !v.lmbWasDown && onToastBox) {
@@ -3032,9 +3060,20 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
       s_lmbOnToastSession = true;
     }
-    if (!lmbNow)
+    if (lmbNow && !v.lmbWasDown && onHoverTipBox) {
+      if (!v.hoverTipDragging) {
+        v.hoverTipGrabDX = v.hoverTipX - (float)cursorPos.x;
+        v.hoverTipGrabDY = v.hoverTipY - (float)cursorPos.y;
+        v.hoverTipDragging = true;
+      }
+      s_lmbOnHoverTipSession = true;
+    }
+    if (!lmbNow) {
       s_lmbOnToastSession = false;   // 释放: 会话结束(下一按下沿重判)
-    if (v.toastDragging || s_lmbOnToastSession) {
+      s_lmbOnHoverTipSession = false;
+    }
+    if (v.toastDragging || s_lmbOnToastSession ||
+        v.hoverTipDragging || s_lmbOnHoverTipSession) {
       if (v.isDragging) {            // 竞态已启动的图片拖拽立即终止
         v.isDragging = false;
         v.needsUpdate = true;

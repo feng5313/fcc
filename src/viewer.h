@@ -114,6 +114,18 @@ struct ViewerState {
     bool toastHoverHold = false;
     ImU32 toastColor = kToastColDefault;   // 字体色(成功绿/失败橙)
 
+    // (#2876) hover 提示通道 — 实现改用 toast 面板（风主令）：在 hover 触发时
+    // 鼠标旁弹出、显示后不跟随鼠标、可拖动(不持久化锚点, 新提示重弹鼠标旁)、
+    // 带「不再提示」超链接、可在设置「提示引导」开关。生命周期：悬停期间同
+    // 文本逐帧刷新仅延长时长(位置不动)；离开 hover 目标不立刻消失, 按
+    // 「弹出提示时长」定时消失。与 toast 通道独立(位置不用 toast 固定锚点)。
+    std::string hoverTipText;
+    double hoverTipHideTime = 0;
+    float hoverTipX = 0, hoverTipY = 0;  // 弹出锚点(触发时鼠标位置, 拖动中实时更新)
+    bool hoverTipHoverHold = false;      // 悬停面板内/拖动中挂起(定时到不消失)
+    bool hoverTipDragging = false;       // 拖动中(WndProc按下沿置位, input_handler推进)
+    float hoverTipGrabDX = 0, hoverTipGrabDY = 0;   // 按下点→锚点偏移(拖动不跳变)
+
     // 退出标志
     bool shouldExit = false;
     double startTime = 0; // 程序启动时间（用于保护期）
@@ -436,6 +448,39 @@ struct ViewerState {
         toastY = g_config.toastAnchorValid ? g_config.toastAnchorY : (float)lastMouseY;
         toastColor = color;
         needsUpdate = true;
+    }
+
+    // (#2876) hover 提示(uiTip 统一入口, 实现=toast 面板)。独立于 toast 通道:
+    // 弹出位置=hover 触发时鼠标位置(不用 toast 固定锚点), 拖动不写锚点配置。
+    void showHoverTip(const std::string& text) {
+        // (#14327) 全局禁用：不显示任何提示引导
+        if (g_config.toastDisabled) return;
+        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选启用）
+        tipKnownRegister(text.c_str(), text.size());
+        // (#2836) 已被用户「不再提示」屏蔽的 hover 提示不再弹出
+        if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
+        // 同文本逐帧刷新(悬停期间): 仅延长显示时长, 不重设弹出位置(显示后
+        // 不跟随鼠标)、不清挂起态(鼠标悬于面板上持续显示)
+        if (hoverTipText == text) {
+            hoverTipHideTime = currentTime + g_config.toastDuration;
+            needsUpdate = true;
+            return;
+        }
+        hoverTipText = text;
+        hoverTipHideTime = currentTime + g_config.toastDuration;
+        hoverTipHoverHold = false;   // 新提示清残留挂起态
+        hoverTipX = (float)lastMouseX;   // 弹出位置=hover 触发时鼠标位置
+        hoverTipY = (float)lastMouseY;
+        needsUpdate = true;
+    }
+    void hideHoverTip() {   // (#2876) 立即隐藏(「不再提示」点击等)
+        hoverTipText.clear();
+        hoverTipHideTime = 0;
+        hoverTipHoverHold = false;
+        needsUpdate = true;
+        // (#2836) 同步失效「不再提示」链接命中区
+        TipLinkRect inv;             // 默认 valid=false
+        tipToastLinkRectSet(inv);
     }
 
     // 立即隐藏当前toast(如控制点悬浮提示被实际操作取代时, #2632)

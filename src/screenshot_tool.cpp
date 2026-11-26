@@ -18,7 +18,6 @@
 #include "platform_win32.h"
 #include "font_registry.h"
 #include "settings_ui.h"
-#include "tooltip_gate.h"  // #2621: hover tooltip 超时自动隐藏
 #include "i18n.h"
 #include "ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "zoom_step.h"     // 滚轮缩放像素步进(Shift=1屏幕像素)
@@ -2704,7 +2703,6 @@ int runScreenshotMode() {
     // ImGui init (same as main_dx11.cpp)
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    tooltipGateInstall();  // #2621: hover tooltip 超时自动隐藏(与「弹出提示时长」联动)
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     ImGuiStyle& style = ImGui::GetStyle();

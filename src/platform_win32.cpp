@@ -966,6 +966,37 @@ void updateWindowHitRegion() {
         }
     }
 
+    // (#2876) hover 提示面板区域 — 同 toast 语义：实测矩形(渲染帧写入)并入
+    // 窗口可见区域，面板落在图片/面板之外不因窗口裁剪截断；首帧兜底估算同
+    // toast(300px 保守宽)。toast 显示期间 renderer 不绘制 hover 面板(g_toastRect
+    // 避让置 invalid) → 此块自然不命中。
+    if (!g_viewer.hoverTipText.empty() &&
+        (g_viewer.currentTime < g_viewer.hoverTipHideTime ||
+         g_viewer.hoverTipHoverHold)) {
+        if (g_hoverTipRect.valid && g_hoverTipRect.x2 > g_hoverTipRect.x1) {
+            HRGN tipRgn = CreateRectRgn((int)g_hoverTipRect.x1, (int)g_hoverTipRect.y1,
+                                        (int)(g_hoverTipRect.x2 + 1.0f),
+                                        (int)(g_hoverTipRect.y2 + 1.0f));
+            CombineRgn(hitRgn, hitRgn, tipRgn, RGN_OR); DeleteObject(tipRgn);
+        } else {
+            // 首帧兜底估算：与 renderer.cpp 渲染逻辑近似(宽度按300px保守值)
+            float padX = 24.0f, padY = 12.0f;
+            float cx = g_viewer.hoverTipX;
+            float cy = g_viewer.hoverTipY - 20.0f;
+            float minY = g_viewer.infoBarVisible ? 36.0f : 4.0f;
+            float boxW = 300.0f + padX * 2.0f;
+            float boxH = 20.0f + padY * 2.0f;
+            float tpX = cx - boxW * 0.5f;
+            if (tpX < 4.0f) tpX = 4.0f;
+            if (tpX + boxW > g_viewer.screenW - 4.0f) tpX = g_viewer.screenW - boxW - 4.0f;
+            float tpY = cy - boxH;
+            if (tpY < minY) tpY = minY;
+            HRGN tipRgn = CreateRectRgn((int)tpX, (int)tpY,
+                                        (int)(tpX + boxW), (int)(tpY + boxH));
+            CombineRgn(hitRgn, hitRgn, tipRgn, RGN_OR); DeleteObject(tipRgn);
+        }
+    }
+
     // 插件UI窗口（如声浪面板）：合并所有可见的非主窗口ImGui窗口到命中区域
     {
         ImGuiContext& g = *GImGui;

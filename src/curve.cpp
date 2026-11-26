@@ -5257,9 +5257,9 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
 
 // (#2838) 线框控制点 hover 提示 — 取代旧版进入控制点时的 toast 弹出
 // (#2620/#2626)。状态驱动: hover 状态由 input_handler 限120Hz扫描维护,
-// 经统一 uiTip 渲染(跟随鼠标+按「弹出提示宽度」自动换行), 离开控制点
-// 即消失; 持续悬停超时自动隐藏由全局 tooltip_gate(#2621)按「弹出提示
-// 时长」门控, 鼠标移到另一控制点(>8px)重置会话再入重显。
+// 经统一 uiTip 渲染(#2876 改 toast 面板: 按「弹出提示宽度」自动换行,
+// 悬停期间同文本逐帧刷新仅延长时长, 弹出位置固定不跟随鼠标), 离开
+// 控制点后按「弹出提示时长」消退。
 // 操作进行中不显示(#2632 语义): 按住左键(拖拽点/移动线框)、按住右键
 // (旋转线框)或正在绘制线框时隐藏。
 void drawCurveAnchorHoverTip() {

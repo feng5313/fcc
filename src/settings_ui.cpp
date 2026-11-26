@@ -5151,7 +5151,7 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s", _("勾选后不再显示任何提示引导，仅推荐资深用户勾选。"));
+          uiTip("%s", _("勾选后不再显示任何提示引导，仅推荐资深用户勾选。"));
         ImGui::TextWrapped("%s", _("勾选的提示正常弹出；取消勾选后不再弹出（同提示上的「不再提示」）"));
         const std::vector<TipKnownEntry> tips = tipKnownList();
         if (tips.empty()) {
@@ -5172,7 +5172,7 @@ void renderSettingsWindow() {
               else    tipDismiss(t.hash);      // 取消勾选：屏蔽（同「不再提示」）
             }
             if (t.text.size() > 90 && ImGui::IsItemHovered())
-              ImGui::SetTooltip("%s", t.text.c_str());
+              uiTip("%s", t.text.c_str());
             ImGui::PopID();
           }
         }
