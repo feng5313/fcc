@@ -84,7 +84,17 @@ float cloudShadowMul() {
     float sunUp = smoothstep(-0.02, 0.12, sunDir.y);   // 夜间无日影
     float occlSun = cloudTex.SampleLevel(samp, skOctEncode(sunDir), 0).a;
     float occlUp  = cloudTex.SampleLevel(samp, skOctEncode(float3(0.0, 1.0, 0.0)), 0).a;
-    return saturate(1.0 - cloudShadowK * (0.75 * occlSun * sunUp + 0.70 * occlUp * dayF));
+    // (#2873③ 风主令) 主体遮挡是物理量 (穿层透射 e^-τ, τ 经 march 体现在 a),
+    // cloudShadow 滑条只调影深比例 — 旧式整项乘滑条 0.3 → 满铺厚云场景仍剩 57%
+    // 「阳光没有被挡住」。现按光照份额拆分: 直射份额 fd 由太阳仰角决定, 其余为
+    // 天空漫射; 遮挡 = Σ(份额×该方向云遮挡), cov/den/thk 拉满 → a→1 → 收敛到
+    // 地板 0.1 (风主令: 天空光照 10%)。
+    float fd = 0.65 * sunUp;                       // 直射占天光份额
+    // (#2873③) 面积权重: 场景无阴影投影, 单 texel 遮挡会因太阳恰好落在一朵云上
+    // 而把整幅画面压到地板 (稀疏云也全黑)。按云覆盖率折算随机点的受光概率 =
+    // 面积平均遮挡 (漫射同样按 dom 天顶遮挡 × 覆盖率)。
+    float occ = saturate(cloudCov) * (occlSun * fd + occlUp * (1.0 - fd));
+    return max(saturate(1.0 - (0.85 + 0.15 * cloudShadowK) * occ), 0.1);
 }
 
 float3 sceneLight(float3 disp) {
@@ -106,6 +116,12 @@ float3 sceneLight(float3 disp) {
     // #12675 风主令: 浑浊整体降低天空光照 — 雾霾吸光压暗 (与 CPU
     // weather::hazeAmbientMul 同常数 exp(-1.5·τM), τM=0.030·turb^1.3)
     inten *= exp(-0.045 * pow(max(turbidity, 0.0), 1.3));
+    // (#2873② 风主令) turb=0 低日「过于暗淡」根修: 洁净大气低日直射仍强
+    // (skSunTransmit 透射 lum≈0.22), 旧式只有 warmTint 压 G/B → 场景被压成暗棕,
+    // 完全不符合现实 (真实金色时刻亮度接近日间、色温暖)。浊度↑不增亮, 保持
+    // #12657/#12675「浑浊压暗」语义; CPU 快路径同式镜像 (dx11_sky lightKG)。
+    float golden = 1.0 - smoothstep(0.02, 0.30, sunDir.y);
+    inten *= lerp(1.0, 1.6, golden * (1.0 - saturate(turbidity / 5.0)));
 
     // 亮度自适应 (#2316 GPU直通零回读): cnt>8 有效时 sum/cnt clamp
     float2 mr = meanRGTex.Load(int3(0, 0, 0)).xy;
@@ -115,8 +131,6 @@ float3 sceneLight(float3 disp) {
 
     // 风暴压暗 (与天空同族, 略浅保持画面可读)
     float storm = lerp(1.0, 0.52, stormF);
-    // (#2873④) 云影遮挡: 穿层太阳 + 天顶漫射按 dome 遮挡衰减 (与快路径同源)
-    inten *= shK;
 
     // 闪电瞬时打光 (#9632): 夜间效果最显著
     float flashTint = 0.0;
@@ -139,6 +153,10 @@ float3 sceneLight(float3 disp) {
     float3 lin = pow(saturate(disp), 2.2);
     lin *= lerp(1.0, inten * tint * storm * exposure, lightInfl);
     float3 g = pow(saturate(lin), 1.0 / 2.2);
+    // (#2873③ 风主令) 云影遮挡按**显示域**压暗 — 快路径 (lightKGOn) gamma 往返
+    // 已折叠, shK 本就直乘显示值; 旧式乘在线性域使两路相差 γ^2, 满铺厚云场景
+    // 实测仍剩 36% (风主令: cov/den/thk 拉满 → 天空光照 10%)。
+    g *= shK;
 
     // 调色 (gamma 域, 图片编辑式): 饱和度 + 对比度
     // #2524: 晨昏饱和度抬升 (橙红调更浓)

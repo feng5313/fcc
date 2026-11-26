@@ -300,8 +300,15 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     float phaseV = lerp(phaseM, 1.0, isoT);
     // 瑞利多次散射填充 (有界饱和, 同气溶胶 fill): 厚气团 (低日/地平线) 抬升漫射场
     float rayFill = 1.0 + skRayleighMulti * (1.0 - exp(-beta * mv));
+    // (#2873②) 地平 airlight (多次散射幕光): 单散射场在厚气团下随气团塌暗, 背阳
+    // 侧地平实测线性仅 ≈(0.06,0.06,0.08) → 天空与远云读作深灰「过于暗淡」; 真实
+    // 大气经多次散射在长路径方向保持淡蓝灰幕。有界随视线气团饱和, 洁净空气增益
+    // (浊度↑不增亮, 保持 #12657/#12675 语义)。
+    float airFill = (1.0 - saturate(turbidity / 6.0)) * (1.0 - exp(-beta * mv * 1.2));
+    float3 airlight = float3(0.115, 0.150, 0.245) * airFill * dayF;
     float3 field = skRayleighTint * (inc * midR) * (skRayleighGain * mv * phaseR * rayFill)
-                 + skAerosolTint * inc * (skAerosolGain * sigM * colM * phaseV * fill);
+                 + skAerosolTint * inc * (skAerosolGain * sigM * colM * phaseV * fill)
+                 + airlight;
 
     // ── 夜间基底 + 晨昏/暮光锚色 (已认可观感保留) ──
     float3 zenNight = float3(0.0022, 0.0045, 0.011);
@@ -334,9 +341,11 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
         float colH = (1.0 - exp(-beta * mvH)) / max(beta, 1e-4);
         float fillH = 1.0 + skAerosolMulti * (1.0 - exp(-beta * mvH));
         float rayFillH = 1.0 + skRayleighMulti * (1.0 - exp(-beta * mvH));
+        float airFillH = (1.0 - saturate(turbidity / 6.0)) * (1.0 - exp(-beta * mvH * 1.2));
         float3 horF = skRayleighTint * (inc * hR) * (skRayleighGain * mvH * phaseR * rayFillH)
                     + skAerosolTint * inc
-                      * (skAerosolGain * sigM * colH * phaseV * fillH);
+                      * (skAerosolGain * sigM * colH * phaseV * fillH)
+                    + float3(0.115, 0.150, 0.245) * airFillH * dayF;
         col = lerp(col, horF * lerp(0.65, 0.30, saturate(tm / 0.5)), below * 0.85);
     }
     return col * skSkyGain;

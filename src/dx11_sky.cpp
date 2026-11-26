@@ -4406,8 +4406,15 @@ void frame() {
                                        return e && *e && *e != '0';
                                    }());
                 if (fast) {
+                    // (#2873②) 与 ps_light sceneLight 同式: turb=0 低日金色时刻增亮
+                    // (快路径只在 dayF=1 生效, 此处 golden≤0.54 → 增益≤1.32)
+                    float gv = (cb.sunDir[1] - 0.02f) / 0.28f;
+                    gv = (std::max)(0.0f, (std::min)(1.0f, gv));
+                    const float golden = 1.0f - gv * gv * (3.0f - 2.0f * gv);
+                    const float clean = 1.0f - (std::min)((std::max)(cb.turbidity / 5.0f, 0.0f), 1.0f);
                     const float inten =
-                        expf(-0.045f * powf((std::max)(cb.turbidity, 0.0f), 1.3f));
+                        expf(-0.045f * powf((std::max)(cb.turbidity, 0.0f), 1.3f)) *
+                        (1.0f + 0.6f * golden * clean);
                     const float storm = 1.0f + (0.52f - 1.0f) * stormSm;
                     const float wDusk = duskF * 0.9f;
                     const float tint[3] = {1.0f + (1.14f - 1.0f) * wDusk,
