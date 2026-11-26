@@ -342,6 +342,19 @@ float skPhaseHG(float cosT, float g1, float g2, float mixF) {
     return lerp(p1, p2, mixF) * 4.0 * SKY_PI;   // 归一到 O(1)
 }
 
+// 单叶 HG 原式 (未归一, k=1/4π; 参考 clouds.glsl L72-75) — (#2873) 体积云
+// march (ps_clouds) 与合成端实时重光照 (ps_sky) 共用唯一定义, 双份漂移 =
+// 烘焙基与重光照相位不一致 = 云明暗错位
+float skHGCloud(float cosT, float g) {
+    return 0.0795775 * (1.0 - g * g)
+         / pow(1.0 + g * g - 2.0 * g * cosT, 1.5);
+}
+
+// 体积云视程标度 (#2873): march 端与合成端远距大气透视必须同一常量
+// (旧 haze 只存在于 march 输出, 重光照移到合成端后两侧各自取值会漂移)
+static const float skCloudFarKm = 40.0;    // 视程远裁剪
+static const float skCloudFadeKm = 36.0;   // 远距雾化距离基准
+
 // ----------------------------------------------------------------------------
 // 虚拟相机: 图像 UV → 世界射线
 // ----------------------------------------------------------------------------

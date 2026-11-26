@@ -37,7 +37,8 @@ cbuffer CB : register(b0) {
     float4 r22;  // #2804/#13987 脏块live直写: x=override激活 y=live窗(s, 场年龄
                  // 超窗=已烘焙交还crossfade) zw=本shader未消费 (CPU填云底/柱高诊断)
     float4 r23;  // #2865 x=合成裁剪开关 (CPU 由 dome baked 内容镜像判定: show与
-                 // prev 皆无天然云 + 域投影良定义); yzw=保留
+                 // prev 皆无天然云 + 域投影良定义); y=#2873 show冻结云底高度m
+                 // (合成端远距雾化 distKm 与 march 同源); zw=保留
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -101,9 +102,11 @@ cbuffer CB : register(b0) {
 #define trailLiveBase r22.z  // #2851 云底基准高度(地板后, m) — 生成柱域标度
 #define trailLiveRodH r22.w  // #2851 柱高 famTop·cloudThickness (m) — mask 跨度上限
 #define cloudClipOn  r23.x   // #2865 合成裁剪开关 (CPU baked 内容镜像判定)
+#define cloudBaseF   r23.y   // #2873 show 冻结云底高度 m — 远距雾化 distKm 同源
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
-Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (线性 L + alpha)
+Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (#2873: 散射基
+                                      // r=直射标量/g=地反弹/b=天空环境 + a=遮挡)
 Texture2D maskTex  : register(t2);    // 天空线框 mask (R8, 图片UV)
 Texture2D obstTex  : register(t3);    // 遮挡层1: 障碍线框 (Prop/Face/Cloth)
 Texture2D forestTex : register(t4);   // 遮挡层2: 树林线框 (#9641 树冠遮挡天空)
@@ -123,7 +126,10 @@ StructuredBuffer<uint2> conTile : register(t15);    // [0]=(gx,gy) 头; [1+t]=(s
 StructuredBuffer<uint> conRef : register(t16);      // tile → 段索引引用
 Texture2D skyRadLutTex : register(t17);   // #2795 天空辐射LUT (海洋帧每帧重绘; A=0回退解析)
 Texture2D trailLiveT : register(t18);     // #2804/#13987 trail活场 (R=生成幅 G=驱散幅
-                                         // B=生成年龄 A=驱散年龄; live直写override mask)
+                                          // B=生成年龄 A=驱散年龄; live直写override mask)
+Texture2D cloudLightTex : register(t19);  // #2873 云重光照常量 2×2 (ps_clouds
+                                          // lightPack pass: atmoSun/ambS/atmoGnd/haze
+                                          // — 合成端逐像素实时重光照, 太阳移动当帧生效)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -958,7 +964,12 @@ float sunCloudA(float3 rd) {
     float3 pBase = rd * (cloudAltM / max(rd.y, cloudGateY));
     float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
     float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
-    return cloudTex.Sample(samp, uv).a;
+    // (#2873) dome 只存未雾化的遮挡度 u; 远距雾化衰减 (1-0.33·fade) 旧烘在
+    // alpha 内, 现与主合成同式在此施加 = god rays 遮挡与可见云逐位一致
+    float u = cloudTex.Sample(samp, uv).a;
+    float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
+                       skCloudFarKm * 1000.0) / 1000.0;
+    return u * (1.0 - 0.33 * saturate(distKm / skCloudFadeKm));
 }
 
 float3 sunGlow(float3 rd, float3 sd, float3 trans) {
@@ -1087,7 +1098,7 @@ float4 main(PS_IN i) : SV_Target {
     if (moonI > 0.001) moon4 = moonDisk(rd, moonDir, iuv);
     float3 moonG = (moonI > 0.001) ? moonGlow(rd, moonDir, iuv) : 0.0;
 
-    // ── 体积云合成: C = base*T + L ──
+    // ── 体积云合成: C = base*T + L (#2873: L 由 dome 散射基 ×当帧光照重光照) ──
     // #9656三改: 回退358e7132 — ①删除[探针]遗留(图片左上角红色矩形=测试
     // 残留, 风主定罪) ②bicubic上采样回退双线性 (Catmull-Rom负权重在云alpha
     // 高梯度区产生方块状ringing+边缘光晕 = "云层严重倒退/无立体感"根因,
@@ -1207,8 +1218,48 @@ float4 main(PS_IN i) : SV_Target {
             }
             cl = lerp(cp, cl, blendEff);
         }
-        cloudA = cl.a * domeGate;
-        lin = lin * (1.0 - cloudA) + max(cl.rgb, 0.0) * domeGate;
+        // ── (#2873) 实时重光照: dome 存「与光源无关的散射基」, 光照色/相位/
+        // 远距雾化用**当帧**太阳状态逐像素施加 ──
+        // 旧式把 L 烘进 dome 纹理 → 太阳变更必须等整周期分块 march +
+        // crossfade (~0.6s) 才显现 (风主#14446「移动太阳位置, 对应位置云层
+        // 过600ms才被照亮」根因)。现 crossfade 只混合形态/光学基, 光照恒实时。
+        // ⚠️ 与 ps_clouds main 累积式逐项同构 (r=Σw·beers(od), g/b=环境两基,
+        //    a=遮挡); 光照常量取自 cloudLightTex (ps_clouds lightPack pass,
+        //    skSkyRadiance/skSunTransmit/skHorizonColor 与天空背景同源)。
+        float4 lp0 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.25), 0);
+        float4 lp1 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.75), 0);
+        float4 lp2 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.25), 0);
+        float3 atmoSun = lp0.rgb;
+        float3 ambS    = float3(lp0.w, lp1.x, lp1.y);
+        float3 atmoGnd = float3(lp1.z, lp1.w, lp2.x);
+        float3 hazeCol = lp2.yzw;
+        // 光源方向 + 晨昏因子 (与 ps_clouds cloudLightTerms 同式: sunUp 宽过渡
+        // -0.14→0.04, 云层海拔高日落后仍受照 ~10° #9625; duskRim #2524)
+        float cSunUp = smoothstep(-0.14, 0.04, sunDir.y);
+        float3 cL = (cSunUp > 0.5) ? sunDir : moonDir;
+        float cDusk = (1.0 - smoothstep(0.06, 0.50, sunDir.y)) * cSunUp;
+        // 相位 — 参考三叶 max (clouds.glsl L158-160, HG 未归一, 前向峰 0.8):
+        // max(HG(0.6), HG(0.4-1.4·光源仰角), HG(-0.2)) — 太阳高中/后向叶主导
+        // = 逆光云缘发光/向阳面亮, 太阳低前向叶主导 = 晨昏金边; + 银边窄叶
+        // (g=0.92, 峰~24, ~8°半宽 = 贴云轮廓亮线, #风主: 太阳在云后云要有亮边;
+        // #2524 太阳越低×1→×4.5, 夜间 duskRim→0 回落 ×1)。相位只依赖
+        // (rd, L) → 每 texel 恒定, 从 march 求出和号外提出 = 严格等价。
+        float cCos = dot(rd, cL);
+        float cGmid = clamp(0.4 - 1.4 * cL.y, -0.95, 0.95);
+        float phase = max(max(skHGCloud(cCos, 0.6), skHGCloud(cCos, cGmid)),
+                          skHGCloud(cCos, -0.2));
+        phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk);
+        float3 cloudL = cl.r * atmoSun * phase + cl.g * atmoGnd + cl.b * ambS;
+        // 远距大气透视 (ps_clouds 原式随迁, 常量 skCloudFadeKm/skCloudFarKm 同源):
+        // fade = saturate(distKm/fadeKm); L ← lerp(L, hazeCol·u, fade·0.55);
+        // u ← u·(1 - 0.33·fade) (= 旧 T ← lerp(T, 1-(1-T)·0.45, fade·0.6))
+        float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
+                           skCloudFarKm * 1000.0) / 1000.0;
+        float fade = saturate(distKm / skCloudFadeKm);
+        float uOc = cl.a;
+        cloudL = lerp(cloudL, hazeCol * uOc, fade * 0.55);
+        cloudA = uOc * (1.0 - 0.33 * fade) * domeGate;
+        lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
     }
 
     // ── 天体云遮蔽合成 (#风主: 云拉满遮不住星空/太阳) ──

@@ -1,9 +1,15 @@
 
 // ============================================================================
-// ps_clouds.hlsl — 体积云 Raymarch (半/低分辨率通道)
+// ps_clouds.hlsl — 体积云 Raymarch (半/低分辨率通道) + (#2873) 重光照常量打包
 //
-// 输出 RT (RGBA16F): rgb = 累积散射辐射 L (线性, 含云后天空透过率),
-//                    a   = 遮挡度 (1 - 透射率 T)。合成式: C = skyBase*T + L。
+// (#2873) 输出 RT (RGBA16F) = 「与光源无关的散射基」, 不再烘最终颜色:
+//   r = Σw·beers(od)  直射标量基   g = Σw·(1-sF)·ambMul 地面反弹基
+//   b = Σw·sF·ambMul  天空环境基   a = 1-T              遮挡度
+//   (w=T_prev(1-dT); atmoSun/ambS/atmoGnd/phase/haze 每 texel 恒定 → 提出求和)
+// 合成端 ps_sky 用**当帧**太阳状态 + lightPack 小图逐项重光照:
+//   C = skyBase*T + [r·atmoSun·phase(rd,L) + g·atmoGnd + b·ambS] (远距雾化同端)
+// → 移动太阳时云光影当帧跟上 (旧烘 L → 等整周期 march+crossfade ≈0.6s)。
+// lightPack=1 时本 pass 只把四个逐帧 uniform 光照项写入 2×2 RT (march 跳过)。
 //
 // 算法 (参考直译 clayjohn v2 clouds.glsl + Schneider HZD):
 //   - 云层平板 [cloudBase, cloudBase+thickness], 风切变多层 FBM 域扭曲
@@ -61,6 +67,8 @@ cbuffer CB : register(b0) {
     float4 r13;  // #13762 trail场世界xz AABB (xmin,xmax,zmin,zmax) — brush域剔除
     float4 r14;  // (#2870) 生成场世界域风补偿 xy=off (78aed96 平面交点域)
     float4 r15;  // (#2870) 生成场世界xz AABB — 生成段brush域剔除
+    float4 r16;  // (#2873) x=lightPack: 1=本 pass 只把云重光照常量打包写入
+                 //   2×2 RT (march/形态采样整段跳过), 0=dome march 块; yzw=保留
 };
 
 #define trailAabb r13
@@ -104,6 +112,7 @@ cbuffer CB : register(b0) {
 #define cflashI       r10.y
 #define cflashX       r10.z
 #define cflashY       r10.w
+#define lightPack     r16.x   // (#2873) 1=重光照常量打包 pass (见 cloudLightTerms)
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
 // 屏幕像素 → 图像 UV (与 ripples/sway 同一公式)
@@ -384,40 +393,29 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK) 
          * cd * ls * 3.0;
 }
 
-// HG 相位原式 (参考 clouds.glsl L72-75 未归一, k=1/4π; skPhaseHG 为
-// ×4π 归一版供他处 — 直译参考光照链必须用本原式, 量级才与参考一致)
-float skHG(float cosT, float g) {
-    return 0.0795775 * (1.0 - g * g)
-         / pow(1.0 + g * g - 2.0 * g * cosT, 1.5);
-}
+// HG 相位原式已迁 sky_common.skHGCloud (#2873) — march 与合成端重光照同源
 
-float4 main(PS_IN i) : SV_Target {
-    // #2100 dome 架构 (参考 cloud_sky.gd: 768² 八面体半球全景纹理, 分块
-    // 更新): 本 pass 画的是 dome 的一个子块 — 方向 = skOctDecode(uv)。
-    // ⚠️ SV_Position 对 PS 是 RT 绝对坐标 (已含 drawQuadSub viewport 偏移
-    // bx/by) — 旧式 (i.pos.xy + r11.xy) 双重偏移使除 (0,0) 外全部块 duv>1
-    // → skOctDecode rd.y<0 → 地平线门控清零 = dome 整体空白 (cov 0~0.95
-    // 屏幕无云, 0.95 的"阴天感"实为风暴压暗因子) 的根因
-    float2 duv = i.pos.xy / r11.z;   // xy=dome绝对像素, z=dome尺寸
-    float3 rd = skOctDecode(duv);
-    // 仰角门限按几何推 (下方 t0>farM 自裁): 旧固定 rd.y<0.015 使云底贴不到地平线
-    // (风主令: 云底高度=0 时云层底部应连着地平线 → alt=0 时 t0=0, 全仰角皆可穿层)
-    if (rd.y <= 0.0002) return float4(0, 0, 0, 0);
-    float2 iuv = duv;   // 闪电闪点用 dome uv (CPU 端已换算)
+// ----------------------------------------------------------------------------
+// (#2873) 云重光照常量打包 — 「光源无关的散射基 + 当帧光源」分离的根
+//
+// dome 不再烘焙最终颜色 L: 只存与太阳方向**无关**的累积分量 (见 main 累积链),
+// 直射色/相位/环境色/远距雾化全部移到 ps_sky 合成端逐像素用**实时**太阳状态
+// 计算。旧式光照烘进 dome 纹理, 太阳变更必须等整周期分块 march + crossfade
+// (~0.6s) 才显现 = 风主#14446「移动太阳位置, 对应位置云层过600ms才被照亮」。
+//
+// 本 pass (lightPack=1, 2×2 RT) 把四个逐帧 uniform 光照项写入纹理小图:
+//   px(0,0)=(atmoSun.rgb, amb.r) px(0,1)=(amb.g, amb.b, gnd.r, gnd.g)
+//   px(1,0)=(gnd.b, haze.rgb)    px(1,1)=保留
+// 消费端见 ps_sky.hlsl 体积云合成。⚠️ 与 skSkyRadiance/skSunTransmit/
+// skHorizonColor (天空背景同源) 及 ps_sky 消费式必须逐项一致。
+struct CloudLight { float3 sun; float3 amb; float3 gnd; float3 haze; };
 
-    // 云层平板相交 (相机 y=0)
-    float t0 = cloudBase / rd.y;
-    float t1 = (cloudBase + cloudThick) / rd.y;
-    float farM = farKm * 1000.0;
-    if (t0 > farM) return float4(0, 0, 0, 0);
-    t1 = min(t1, farM);
-
+CloudLight cloudLightTerms() {
     // ── 光照三色 — 参考直译 (clayjohn v2 clouds.glsl L163-167): 全部取自
     // 天空模型采样, 与背景天空物理一致 (无白偏/elevK/加性橙/魔法常数) ──
     // sunUp 宽过渡 (-0.14→0.04): 切换点附近太阳贡献已≈0 (气团透射自然
     // 衰减), 云层海拔高 — 日落后仍受照 ~10° (#9625)
     float sunUp = smoothstep(-0.14, 0.04, sunDir.y);
-    float3 L = (sunUp > 0.5) ? sunDir : moonDir;
     // #2524 晨昏因子: 太阳越接近地平线越强 (0.5→0.06 宽域缓变, 风主:
     // 白亮→橙红过渡要平缓), 乘 sunUp 夜间归零 (不误增强月光路径)
     float duskRim = (1.0 - smoothstep(0.06, 0.50, sunDir.y)) * sunUp;
@@ -454,6 +452,53 @@ float4 main(PS_IN i) : SV_Target {
     float3 gndS = skSkyRadiance(float3(0.7071, -0.7071, 0.0), sunDir, turbidity,
                                 moonI, moonColor) * 0.45;
     float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), 0.5);
+    // 远距大气透视雾色 (#2873 移入打包: 旧在 march 输出端与 Lacc 混合,
+    // 烘焙后随快照冻结; 现合成端按 live 太阳色 + dome 存储遮挡施加)
+    float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor);
+    CloudLight c;
+    c.sun = atmoSun; c.amb = ambS; c.gnd = atmoGnd; c.haze = hazeCol;
+    return c;
+}
+
+float4 main(PS_IN i) : SV_Target {
+    // (#2873) 重光照常量打包 pass (2×2 RT, lightPack=1): 只写四个逐帧 uniform
+    // 光照项, dome 方向/形态采样整段跳过 — 打包布局见 cloudLightTerms 注释
+    if (lightPack > 0.5) {
+        CloudLight c = cloudLightTerms();
+        if (i.pos.y < 1.0)
+            return (i.pos.x < 1.0) ? float4(c.sun, c.amb.x)
+                                   : float4(c.amb.g, c.amb.b, c.gnd.r, c.gnd.g);
+        return (i.pos.x < 1.0) ? float4(c.gnd.b, c.haze.rgb) : float4(0, 0, 0, 0);
+    }
+
+    // #2100 dome 架构 (参考 cloud_sky.gd: 768² 八面体半球全景纹理, 分块
+    // 更新): 本 pass 画的是 dome 的一个子块 — 方向 = skOctDecode(uv)。
+    // ⚠️ SV_Position 对 PS 是 RT 绝对坐标 (已含 drawQuadSub viewport 偏移
+    // bx/by) — 旧式 (i.pos.xy + r11.xy) 双重偏移使除 (0,0) 外全部块 duv>1
+    // → skOctDecode rd.y<0 → 地平线门控清零 = dome 整体空白 (cov 0~0.95
+    // 屏幕无云, 0.95 的"阴天感"实为风暴压暗因子) 的根因
+    float2 duv = i.pos.xy / r11.z;   // xy=dome绝对像素, z=dome尺寸
+    float3 rd = skOctDecode(duv);
+    // 仰角门限按几何推 (下方 t0>farM 自裁): 旧固定 rd.y<0.015 使云底贴不到地平线
+    // (风主令: 云底高度=0 时云层底部应连着地平线 → alt=0 时 t0=0, 全仰角皆可穿层)
+    if (rd.y <= 0.0002) return float4(0, 0, 0, 0);
+    float2 iuv = duv;   // 闪电闪点用 dome uv (CPU 端已换算)
+
+    // 云层平板相交 (相机 y=0)
+    float t0 = cloudBase / rd.y;
+    float t1 = (cloudBase + cloudThick) / rd.y;
+    float farM = farKm * 1000.0;
+    if (t0 > farM) return float4(0, 0, 0, 0);
+    t1 = min(t1, farM);
+
+    // (#2873) 光源方向只用于向光 od 采样 (自阴影空间分布); 直射色/环境色/相位/
+    // 远距雾化全部移出 march → 打包 pass + ps_sky 合成端实时重光照
+    // (旧: 光照烘进 dome 纹理, 太阳移动要等整周期分块 march + crossfade
+    //  ≈0.6s 才照亮 = 风主#14446)
+    // sunUp 宽过渡 (-0.14→0.04): 切换点附近太阳贡献已≈0 (气团透射自然
+    // 衰减), 云层海拔高 — 日落后仍受照 ~10° (#9625)
+    float sunUp = smoothstep(-0.14, 0.04, sunDir.y);
+    float3 L = (sunUp > 0.5) ? sunDir : moonDir;
 
     // 步进 — 参考直译 (clouds.glsl march L174-175): 均匀步距 ss = span/steps,
     // 起点逐 texel hash 抖动。旧「近细远粗指数增长 + 空气段×4跳步」使采样步距
@@ -464,31 +509,10 @@ float4 main(PS_IN i) : SV_Target {
     float ign = skHash12(i.pos.xy * float2(1.0, 1.7) + 3.7);
     float t = t0 + dt * ign;
 
-    float cosT = dot(rd, L);
-    // 参考三叶 max 相位 (L158-160 原式, HG 未归一 — 前向峰值 0.8):
-    // max(HG(0.6), HG(0.4-1.4·光源仰角), HG(-0.2)) — 太阳高时中/后向叶
-    // 主导 = 逆光云缘发光/向阳面亮, 太阳低时前向叶主导 = 晨昏金边
-    float gMid = clamp(0.4 - 1.4 * L.y, -0.95, 0.95);
-    float phase = max(max(skHG(cosT, 0.6), skHG(cosT, gMid)),
-                      skHG(cosT, -0.2));
-    // 银边 (#风主: 太阳在云后, 除云边圣光外云要有亮边) — 独立强前向
-    // 窄叶 (g=0.92, 峰 ~24 vs 三叶 0.8, ~8° 半宽 = 贴云轮廓亮线而非
-    // 区域渐变): 只在光源方向附近的云缘薄壳生效, 位置/强度由太阳方位
-    // (tod/azimuth 动态)+云形态(dome 实时)共同决定; 与三叶相加 (侧/背
-    // 光观感不变), beersT 薄缘亮环 (od<1) 联动 = 云缝边缘银线;
-    // 夜间 L=moonDir 自动变月光云缘; dome RGBA16F HDR 无 clip
-    // #2524 晨昏金边增强 (风主: 金边不够明显): 太阳越低银边叶越强
-    // (×1→×4.5, duskRim 与直射色同因子); 与 skSunTransmit+atmoT 橙红
-    // 饱和化同链 = 低角度直射云缘呈更亮的橙红金边 (夜间 duskRim→0
-    // 月光云缘回落 ×1)
-    phase += skHG(cosT, 0.92) * (1.0 + 3.5 * duskRim);
-
-    // 云内闪电照亮 (#9656-D/二轮): 闪点为中心高斯晕, 只照亮云体(乘d)并受
-    // 累积透射T自遮挡 — 云层内部区域闪亮而非全屏白闪
-    // #10323 闪电同步 (风主令): 本 pass 是分块快照渲染 (s_snap 冻结, 4-8块/帧,
-    // 全 dome 一周期 ~0.5s), 用冻结的 cflashI/闪点打光 = 天空比水面/图片晚亮且
-    // 逐块"扫"过来; 闪照移到 ps_sky 合成端逐像素 live 施加, 此处归零防二次叠加
-    float3 cloudFlash = 0.0;
+    // (#2873) 相位 (三叶 max + 银边窄叶) 与光源色同移到 ps_sky 合成端 —
+    // 相位只依赖 (视方向 rd, 光源方向 L), 每 dome texel 恒定, 移出后与
+    // Σw·beers(od) 基相乘数学等价; 参考注释见 ps_sky.hlsl 云重光照段
+    // (云内闪电 #10323 本就移到合成端 live 施加, march 侧无闪照项)
 
     // 视/光消光统一标度 K=0.2 (#2100 参考场值域对齐): 参考链 od=density·d·路径
     // (density默认0.05, d~0.1) → 垂直od≈12; 我们 R 修复后 d~0.02-0.10 (参考
@@ -502,7 +526,13 @@ float4 main(PS_IN i) : SV_Target {
     // 线性 od(1.0)≈7 仍偏透, ×4 后 od≈33 浓云厚实); 低段≤0.5 精确不变
     float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, density));
     float extK = density * 0.023 * densGain;
-    float3 Lacc = 0.0;
+    // (#2873) dome 输出 = 「与光源无关的散射基」四分量 (合成端实时重光照):
+    //   r = Σ w·beers(od)      直射标量基 (w=T_prev(1-dT), Σw = 1-T_final)
+    //   g = Σ w·(1-sF)·ambMul  地面反弹基 (sF=高度混合因子)
+    //   b = Σ w·sF·ambMul      天空环境基
+    //   a = 1 - T              遮挡度 (语义与旧一致; 远距雾化衰减移到合成端)
+    // atmoSun/ambS/atmoGnd/phase/haze 每 texel 恒定 → 提出求和号后严格等价
+    float Dacc = 0.0, Gacc = 0.0, Vacc = 0.0;
     float T = 1.0;
     float band = 0.0;   // 本采样点笔迹占据度 (圆剖面)
 
@@ -536,26 +566,24 @@ float4 main(PS_IN i) : SV_Target {
             // #2840 暗部修复(风主令: 最暗部亮度减半): 深光区环境光消光 —
             // 满密度厚云阴影底=amb地板 0.07; odS≤2.5 (默认密度 od≤2.4) 零回归
             float ambMul = 0.07 + 0.93 * exp(-max(od - 2.5, 0.0) * 0.45);
-            float3 amb = lerp(atmoGnd, ambS, smoothstep(0.0, 1.0, hf)) * ambMul;
+            float sF = smoothstep(0.0, 1.0, hf);   // 地面反弹↔天空环境混合因子
             // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
             // (#2870 风主令#14435: 生成云恢复 78aed96 效果) 撤 #14287 视消光
             // 折算 (78aed96 全额消光, 生成材质浓度由 1/3 幅单独承担)
             float dT = exp(-d * extK * dt);
-            Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
+            float w = T * (1.0 - dT);   // 本步散射能量权重 (#2873: 与光源无关)
+            Dacc += w * beersT;
+            Gacc += w * (1.0 - sF) * ambMul;
+            Vacc += w * sF * ambMul;
             T *= dT;
         }
         // 步进 (参考同构: 均匀 ss, 逐 texel 相位 ign 去行相干; ±18% 均值不变)
         t += dt * (0.82 + 0.36 * frac(ign * 7.31 + float(s) * 0.618034));
     }
 
-    // 远距大气透视: 远处云混入地平线色 (薄雾感)
-    float distKm = t0 / 1000.0;
-    float fade = saturate(distKm / max(distFadeKm, 1.0));
-    float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor);
-    float hazeT = 1.0 - fade * 0.55;
-    Lacc = lerp(Lacc, hazeCol * (1.0 - T), 1.0 - hazeT);
-    T = lerp(T, 1.0 - (1.0 - T) * 0.45, fade * 0.6);
-
-    return float4(Lacc, 1.0 - T);
+    // (#2873) 远距大气透视 (雾化 + 遮挡衰减) 移到 ps_sky 合成端: 雾色取 live
+    // 太阳/月亮辐射 (打包 haze 项), fade 由 dome 存储遮挡与视距重算 —
+    // distKm = t0/1000 (t0=cloudBase/rd.y, ≤farM), fade = saturate(distKm/skCloudFadeKm)
+    return float4(Dacc, Gacc, Vacc, 1.0 - T);
 }

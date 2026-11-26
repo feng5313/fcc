@@ -146,7 +146,7 @@ struct CloudDiag {
     float aabbMin[2], aabbMax[2];    // 场 AABB (含平移后的剔除域另计)
     int domeBlock;                   // 周期块进度 0..64
     int blocksThisFrame;             // 本帧 march 块总数 (周期 + show 即时)
-    int dirtyPop, donePop;           // 命中块位图 / 已写入当前show位图 计数
+    int dirtyPop, donePop;           // 命中块位图 / (#2873) show live 光照待刷块数
     bool showEmpty, prevEmpty, liveDirty, domeFull, domeReady;
     float ageShow, agePrev;
     double cycleDur, blendDur;       // 周期实测 / crossfade 分母
