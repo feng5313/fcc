@@ -125,6 +125,11 @@ struct ViewerState {
     bool hoverTipHoverHold = false;      // 悬停面板内/拖动中挂起(定时到不消失)
     bool hoverTipDragging = false;       // 拖动中(WndProc按下沿置位, input_handler推进)
     float hoverTipGrabDX = 0, hoverTipGrabDY = 0;   // 按下点→锚点偏移(拖动不跳变)
+    // (#2876) 会话抑制(防消失后同文本重弹闪烁): 悬停连续期间(uiTip 调用帧间隔
+    // ≤3)本会话已显示过的文本; 定时消失后同文本不再弹, 鼠标离开目标(调用中断)
+    // 会话结束, 再悬停重新弹。
+    std::string hoverTipSessionText;
+    int hoverTipLastCallFrame = -1000;   // 上次 showHoverTip 的 ImGui 帧号
 
     // 退出标志
     bool shouldExit = false;
@@ -459,9 +464,18 @@ struct ViewerState {
         tipKnownRegister(text.c_str(), text.size());
         // (#2836) 已被用户「不再提示」屏蔽的 hover 提示不再弹出
         if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
-        // (#2876) 同文本(悬停期间逐帧调用): 已在显示即不管 — hideTime 一次性
-        // 设定不刷新(风主令: 弹出后按「弹出提示时长」定时消失, 悬停不动也到点
-        // 消失), 弹出位置不动(不跟随鼠标)。文本变化=新提示: 重设位置与时长。
+        // (#2876) 消失后同文本抑制(防闪烁): 定时消失后鼠标仍悬停目标、uiTip 逐帧
+        // 再调用 → 若无抑制会当"新提示"再弹 → 弹了又消失 → 不断闪烁。
+        // 抑制条件: 文本==本会话已显示过的文本(hoverTipSessionText)且调用连续
+        // (帧间隔≤3, 即鼠标一直悬停); 调用中断>3 帧=鼠标离开过目标 → 会话结束,
+        // 清会话文本 → 再次悬停同目标重新弹出(正常 hover 行为)。
+        const int frame = ImGui::GetFrameCount();
+        if (frame - hoverTipLastCallFrame > 3) hoverTipSessionText.clear();
+        hoverTipLastCallFrame = frame;
+        if (text == hoverTipSessionText) return;
+        hoverTipSessionText = text;      // 会话首见文本(显示过即记, 含消失后)
+        // 同文本已在显示(悬停期间逐帧调用): hideTime 一次性设定不刷新(风主令:
+        // 弹出后按「弹出提示时长」定时消失, 悬停不动也到点消失), 位置不动。
         if (hoverTipText == text) return;
         hoverTipText = text;
         hoverTipHideTime = currentTime + g_config.toastDuration;
