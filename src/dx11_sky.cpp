@@ -123,6 +123,10 @@ struct CBClouds {                 // 192B
                                                     // 轨迹交互开关: |滑条|>0或排空窗;
                                                     // w=#2804 trail活场偏移Y)
     float trailAabb[4];                          // r13 (#13762) trail场世界xz AABB
+    float trailGenOff[4];                        // r14 (#2870) 生成场世界域风补偿
+                                                 //     xy=off (驱散场 r11.w/r12.w
+                                                 //     为方向域; 生成场平面世界XZ域)
+    float trailGenAabb[4];                       // r15 (#2870) 生成场世界xz AABB
                                                   // (xmin,xmax,zmin,zmax) — march brush
                                                   // 分支域剔除: 域外场恒0, 跳过2×采样
                                                   // 与管几何ALU (数学等价)
@@ -1448,6 +1452,19 @@ double s_lastCloudT = -1.0;
 // → 孔洞光照穿透一致; 海洋云影同步 (dx11_ocean t13 + r21.z)。
 // 滑条归零后排空窗 (~3τ) 内继续衰减更新 = 云渐回原状而非跳变。
 static DomeRT s_trail[2] = {{nullptr, nullptr, nullptr}};
+// (#2870 风主令#14435/#14436: 生成云恢复 78aed96 完整链, 驱散链保持 9dc0) —
+// 双链分离: s_trail=驱散场(9dc0 方向域语义不变) / s_trailGen=生成场(78aed96
+// 平面交点世界XZ 域, R=生成幅 B=生成年龄) / s_trailRad=半径记录场(78aed96,
+// R=沉积时半径 — 生成管剖面消费)。两链各自 stamp/pass/平流/AABB, march 端
+// 生成段采 t8/t9 (78aed96 原式管剖面), 驱散段采 t10 (9dc0 原式视线域)。
+static DomeRT s_trailGen[2] = {{nullptr, nullptr, nullptr}};
+static DomeRT s_trailRad[2] = {{nullptr, nullptr, nullptr}};
+static int s_trailGenCur = 0;
+static ID3D11PixelShader* s_psTrailGen = nullptr;  // 生成场 pass (78aed96 式)
+static ID3D11PixelShader* s_psTrailRad = nullptr;  // 半径记录场 pass (78aed96 式)
+static ID3D11Buffer* s_cbTrailGen = nullptr;
+static float s_trailGenAabbMin[2] = {1e30f, 1e30f};
+static float s_trailGenAabbMax[2] = {-1e30f, -1e30f};
 // (#2865) #2663二轮 周期冻结快照 s_trailSnap 退役 — march/云影/override 一律
 // 直读活场并按各自纹理 advection 基准做风补偿 (同源单一公式), 冻结副本既无
 // 补偿又使 prev 缺 trail (crossfade 期笔迹淡出) = 块状闪烁与硬边界来源
@@ -1623,6 +1640,16 @@ struct CBTrailT {                     // 与 ps_cloud_trail.hlsl 严格一致
                                        // 相机向外), z=θ−δ 外向半轴_m, w=θ+δ 内向
                                        // 半轴_m (投影非线性 → 不对称)
 };
+// (#2870) 生成链 CB (78aed96 布局): r1.x=生成场stamp数 / r1.y=半径场stamp数;
+// 生成场与半径场 pass 共用本 CB (同 78aed96 双 pass 单 CB); 风平流=0.6·wind
+// 世界XZ 域 (78aed96 值, 与 kCloudAdvectK 同源)。
+struct CBTrailGenT {
+    float r0[4];                      // x=dissK, y=decayG(空转), z=pad, w=ampCap
+    float r1[4];                      // x=生成stamp数, y=半径stamp数, zw=pad
+    float r2[4];                      // xy=风平流uv偏移(世界XZ), z=湍流时间, w=帧dt
+    float splatsGen[32][4];           // 生成: xy=层中交点XZ, z=lM半径_m, w=+1
+    float splatsRad[32][4];           // 半径场: xy=层中交点XZ, z=lM半径_m, w=+1
+};
 
 static bool ensureTrailRT() {
     if (s_trail[0].tex) return true;
@@ -1647,6 +1674,24 @@ static bool ensureTrailRT() {
     }
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    // (#2870) 生成链: 生成场 + 半径记录场 (78aed96 语义, 与驱散场同格式)
+    const float zeroG[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 2; i++) {
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_trailGen[i].tex)) ||
+            FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_trailRad[i].tex)))
+            return false;
+        g_dx11.device->CreateRenderTargetView(s_trailGen[i].tex, nullptr, &s_trailGen[i].rtv);
+        g_dx11.device->CreateShaderResourceView(s_trailGen[i].tex, nullptr, &s_trailGen[i].srv);
+        g_dx11.device->CreateRenderTargetView(s_trailRad[i].tex, nullptr, &s_trailRad[i].rtv);
+        g_dx11.device->CreateShaderResourceView(s_trailRad[i].tex, nullptr, &s_trailRad[i].srv);
+        if (!s_trailGen[i].rtv || !s_trailGen[i].srv ||
+            !s_trailRad[i].rtv || !s_trailRad[i].srv) return false;
+        g_dx11.context->OMSetRenderTargets(1, &s_trailGen[i].rtv, nullptr);
+        g_dx11.context->ClearRenderTargetView(s_trailGen[i].rtv, zeroG);
+        g_dx11.context->OMSetRenderTargets(1, &s_trailRad[i].rtv, nullptr);
+        g_dx11.context->ClearRenderTargetView(s_trailRad[i].rtv, zeroG);
+    }
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     // 轨迹更新 CB
     D3D11_BUFFER_DESC cd = {};
     cd.Usage = D3D11_USAGE_DYNAMIC;
@@ -1655,6 +1700,9 @@ static bool ensureTrailRT() {
     cd.ByteWidth = sizeof(CBTrailT);
     g_dx11.device->CreateBuffer(&cd, nullptr, &s_cbTrail);
     if (!s_cbTrail) return false;
+    cd.ByteWidth = sizeof(CBTrailGenT);
+    g_dx11.device->CreateBuffer(&cd, nullptr, &s_cbTrailGen);
+    if (!s_cbTrailGen) return false;
     return true;
 }
 static void destroyTrailRT() {
@@ -1662,9 +1710,17 @@ static void destroyTrailRT() {
         SAFE_RELEASE(s_trail[i].srv);
         SAFE_RELEASE(s_trail[i].rtv);
         SAFE_RELEASE(s_trail[i].tex);
+        SAFE_RELEASE(s_trailGen[i].srv);   // (#2870) 生成链资源
+        SAFE_RELEASE(s_trailGen[i].rtv);
+        SAFE_RELEASE(s_trailGen[i].tex);
+        SAFE_RELEASE(s_trailRad[i].srv);
+        SAFE_RELEASE(s_trailRad[i].rtv);
+        SAFE_RELEASE(s_trailRad[i].tex);
     }
     s_trailCur = 0;
+    s_trailGenCur = 0;
     SAFE_RELEASE(s_cbTrail);
+    SAFE_RELEASE(s_cbTrailGen);
     s_trailCur = 0;
     s_trailOn = false;
     s_trailLastT = -1.0;
@@ -1690,6 +1746,41 @@ static bool imageUVToCloudXZ(float iu, float iv, const weather::Params& p,
     if (p.cloudAltitude / sp > kTrailFarEdgeM) return false;  // 层底首交超出可视距
     trailDirToXZ(yaw, pitch, ox, oz);
     tRefOut = sqrtf(ox * ox + oz * oz) / (std::max)(cosf(pitch), 1e-4f);
+    return true;
+}
+
+// (#2870 风主令#14435: 生成云恢复 78aed96 链) 生成链专用平面交点函数
+// (78aed96 原式): 层底平面交点 ox/oz (驱散带体 stamp 不用本函数) + **层中
+// 交点 mx/mz** (生成 stamp 基准 — GPU skTrailTubeRho 管轴同式 0.5·(t0+min(t1,
+// far)))。生成场=平面交点世界 XZ 域 (march 逐采样点采 p.xz → 真实 3D 管消费)。
+static bool imageUVToCloudXZPlane(float iu, float iv,
+                                  const weather::Params& p,
+                                  const weather::State& st,
+                                  const ImageXform& xf,
+                                  float& ox, float& oz, float& t3Out,
+                                  float* mxOut = nullptr, float* mzOut = nullptr,
+                                  float* mtOut = nullptr) {
+    float fv = p.fovVRad();
+    float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
+    float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
+    float yaw = (iu - 0.5f) * fovH;
+    float pitch = (st.horizonV - iv) * fv;
+    if (pitch <= 0.005f) return false;   // 地平线及以下
+    float cb = p.cloudAltitude;
+    float cy = cosf(yaw), sy = sinf(yaw), cp = cosf(pitch), sp = sinf(pitch);
+    float t0 = cb / std::max(sp, 1e-4f);
+    if (t0 > kTrailFarEdgeM) return false;   // 连层底都到不了: 该方向本无云可画
+    ox = sy * cp * t0;
+    oz = cy * cp * t0;
+    t3Out = t0;
+    if (mxOut || mzOut || mtOut) {
+        float t1 = (cb + p.cloudThickness) / std::max(sp, 1e-4f);
+        float tMid = 0.5f * (t0 + (std::min)(t1, kTrailFarEdgeM));
+        if (mxOut) *mxOut = sy * cp * tMid;
+        if (mzOut) *mzOut = cy * cp * tMid;
+        if (mtOut) *mtOut = tMid;
+    }
+    if (fabsf(ox) > 40960.0f || fabsf(oz) > 40960.0f) return false;
     return true;
 }
 
@@ -1827,6 +1918,10 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     s_trailOn = want || (draining && s_trail[0].tex != nullptr);
     if (!s_trailOn) s_trailEnergy = 0.0f;   // 排空窗结束=场已归零 (防冻结)
     if (!s_trailOn) trailAabbReset();       // (#13762) 场归零同步重置 AABB
+    if (!s_trailOn) {   // (#2870) 生成链 AABB 同步重置
+        s_trailGenAabbMin[0] = s_trailGenAabbMin[1] = 1e30f;
+        s_trailGenAabbMax[0] = s_trailGenAabbMax[1] = -1e30f;
+    }
     if (!s_trailOn || !s_psTrail || !ensureTrailRT()) return;
     double dt = (s_trailLastT > 0.0) ? now - s_trailLastT : 0.016;
     if (dt <= 0.0 || dt > 0.25) dt = 0.016;
@@ -1836,6 +1931,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
 
     // ── 种子线 stamps (鼠标轨迹段稠密化; 沉积按划过距离计 → 速度/帧率无关) ──
     CBTrailT cbT = {};
+    CBTrailGenT cbG = {};   // (#2870) 生成链 CB (78aed96 布局: 生成场+半径场)
+    int nGen = 0;           // 生成链 stamp 数 (r1.x/r1.y)
     int nMouse = 0;        // stamp 数 (ps_cloud_trail.hlsl r1.x)
     float frameL = 0.0f;   // 本帧带半径目标 (世界 m)
     const float fv = p.fovVRad();
@@ -1955,6 +2052,32 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 cbT.splatsAx[nMouse][3] = duIn;
                 nMouse++;
                 if (aAz > frameL) frameL = aAz;   // 带半径目标 (overlay 黄圈同值)
+                // (#2870 风主令#14435: 生成链 stamp 78aed96 原式) — 层中交点
+                // (平面几何) + 沉积半径 lM 写生成场/半径记录场; 驱散 (sgn<0)
+                // 不写生成链 (9dc0 驱散场单独承担, 生成材质经 march 端 trHole
+                // 消费链被驱散场 G 削减 — 9dc0 驱散语义「生成材质一律清零」)
+                if (sgn > 0.0f && nGen < 32) {
+                    float gx, gz, gt, mx, mz, mt;
+                    if (imageUVToCloudXZPlane(uu, vv, p, st, xf, gx, gz, gt,
+                                              &mx, &mz, &mt)) {
+                        const float scale = fv * gt / dhPx;   // 屏幕 px → 世界米
+                        const float lM = (std::max)(rPx * scale, 8.0f);
+                        cbG.splatsGen[nGen][0] = mx;
+                        cbG.splatsGen[nGen][1] = mz;
+                        cbG.splatsGen[nGen][2] = lM;
+                        cbG.splatsGen[nGen][3] = 1.0f;
+                        cbG.splatsRad[nGen][0] = mx;
+                        cbG.splatsRad[nGen][1] = mz;
+                        cbG.splatsRad[nGen][2] = lM;
+                        cbG.splatsRad[nGen][3] = 1.0f;
+                        nGen++;
+                        const float mA = 6.0f * lM + 512.0f;   // 78aed96 域剔除余量
+                        s_trailGenAabbMin[0] = (std::min)(s_trailGenAabbMin[0], mx - mA);
+                        s_trailGenAabbMax[0] = (std::max)(s_trailGenAabbMax[0], mx + mA);
+                        s_trailGenAabbMin[1] = (std::min)(s_trailGenAabbMin[1], mz - mA);
+                        s_trailGenAabbMax[1] = (std::max)(s_trailGenAabbMax[1], mz + mA);
+                    }
+                }
             };
             if (!projOk) {
                 s_mTrailValid = false;   // 离开图片/地平线下: 段断开
@@ -2138,6 +2261,34 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvField, 1,
              s_cbTrail, &cbT, sizeof(cbT));
     s_trailCur = dst;
+    // (#2870) 生成链双 pass (78aed96 式): 生成场 (R=生成幅/B=年龄, 世界XZ 圆盘
+    // stamp) + 半径记录场 (R=沉积半径, 风平流粘滞); 共用 cbG (r1.x=生成计数/
+    // r1.y=半径计数), 平流同 0.6·wind 世界XZ 域; 生成场+半径场同步 ping-pong。
+    if (s_psTrailGen && s_psTrailRad && s_trailGen[0].tex) {
+        cbG.r0[0] = cbT.r0[0];      // dissK (#2765 消散速度系数)
+        cbG.r0[1] = cbT.r0[1];      // decayG (生成场 G 空转, 填同值保布局)
+        cbG.r0[2] = 0.0f;
+        cbG.r0[3] = cbT.r0[3];      // ampCap
+        cbG.r1[0] = (float)nGen;
+        cbG.r1[1] = (float)nGen;    // 半径场 stamp 数 (同生成 stamp)
+        cbG.r2[0] = cbT.r2[0];      // 风平流 (kCloudAdvectK 世界XZ 域同源)
+        cbG.r2[1] = cbT.r2[1];
+        cbG.r2[2] = cbT.r2[2];      // 湍流时间
+        cbG.r2[3] = cbT.r2[3];      // dt
+        int srcG = s_trailGenCur, dstG = 1 - s_trailGenCur;
+        ID3D11ShaderResourceView* srvGen[1] = { s_trailGen[srcG].srv };
+        drawQuad(s_trailGen[dstG].rtv, kTrailRes, kTrailRes, s_psTrailGen,
+                 srvGen, 1, s_cbTrailGen, &cbG, sizeof(cbG));
+        ID3D11ShaderResourceView* srvRad[1] = { s_trailRad[srcG].srv };
+        drawQuad(s_trailRad[dstG].rtv, kTrailRes, kTrailRes, s_psTrailRad,
+                 srvRad, 1, s_cbTrailGen, &cbG, sizeof(cbG));
+        s_trailGenCur = dstG;
+        // 生成场 AABB 随平流平移 (同 s_trailAabb 逻辑, 材料风漂域内恒覆盖)
+        s_trailGenAabbMin[0] = (std::max)(s_trailGenAabbMin[0] + advX, -40960.0f);
+        s_trailGenAabbMax[0] = (std::min)(s_trailGenAabbMax[0] + advX, 40960.0f);
+        s_trailGenAabbMin[1] = (std::max)(s_trailGenAabbMin[1] + advZ, -40960.0f);
+        s_trailGenAabbMax[1] = (std::min)(s_trailGenAabbMax[1] + advZ, 40960.0f);
+    }
 }
 
 // ── #2765 场回读统计 (诊断, sky RPC cloud_trail_stats): staging 拷贝活场 →
@@ -2627,6 +2778,8 @@ void ShaderBuild::release() {
     if (psMeanAvg) psMeanAvg->Release();   // (#2316) 均值GPU归约PS
     if (psSkyUp) psSkyUp->Release();       // (#2316令1方案①) skyLo blit
     if (psTrail) psTrail->Release();       // #2663 云轨迹场更新PS
+    if (psTrailGen) psTrailGen->Release();  // (#2870) 生成链
+    if (psTrailRad) psTrailRad->Release();
     *this = ShaderBuild{};
 }
 
@@ -2675,6 +2828,16 @@ bool compileShadersBg(ShaderBuild& b) {
         if (shaderMgr::getSourceCopy("hlsl/sky/ps_cloud_trail.hlsl", "sky",
                                      psTrailSrc))
             add(psTrailSrc.c_str(), "ps_5_0", &b.psTrail, "ps_cloud_trail");
+        // (#2870) 生成链: 生成场 pass (78aed96 式世界XZ 圆盘) + 半径记录场
+        std::string psTrailGenSrc, psTrailRadSrc;
+        if (shaderMgr::getSourceCopy("hlsl/sky/ps_cloud_trail_gen.hlsl", "sky",
+                                     psTrailGenSrc))
+            add(psTrailGenSrc.c_str(), "ps_5_0", &b.psTrailGen,
+                "ps_cloud_trail_gen");
+        if (shaderMgr::getSourceCopy("hlsl/sky/ps_cloud_trail_rad.hlsl", "sky",
+                                     psTrailRadSrc))
+            add(psTrailRadSrc.c_str(), "ps_5_0", &b.psTrailRad,
+                "ps_cloud_trail_rad");
     }
     std::vector<ID3DBlob*> blobs;
     dx11CompileShadersParallel(tasks, blobs);
@@ -2743,6 +2906,8 @@ void adoptShaders(ShaderBuild& b) {
     adoptOpt(b.psMeanAvg, s_psMeanAvg);   // (#2316) 均值GPU归约 PS
     adoptOpt(b.psSkyUp, s_psSkyUp);       // (#2316令1方案①) skyLo blit PS
     adoptOpt(b.psTrail, s_psTrail);       // #2663 云轨迹场更新 PS
+    adoptOpt(b.psTrailGen, s_psTrailGen); // (#2870) 生成链场更新 PS
+    adoptOpt(b.psTrailRad, s_psTrailRad); // (#2870) 半径记录场更新 PS
     b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
 
@@ -3374,10 +3539,19 @@ void frame() {
                 const bool trailLive = s_trailOn && s_trailEnergy > 0.01f;
                 ID3D11ShaderResourceView* trailSrv =
                     trailLive ? s_trail[s_trailCur].srv : nullptr;
+                // (#2870) 生成链: 生成场(t8)+半径记录场(t9) — 78aed96 消费链;
+                // 驱散场挪 t10 (9dc0 消费链), 绑定数组 9→11
+                ID3D11ShaderResourceView* trailGenSrv =
+                    trailLive ? s_trailGen[s_trailGenCur].srv : nullptr;
+                ID3D11ShaderResourceView* trailRadSrv =
+                    trailLive ? s_trailRad[s_trailGenCur].srv : nullptr;
                 const double offAge = (std::max)(0.0, st.timeSec - bakeBaseT);
                 cb.trailOffX = st.cloudWindX * kCloudAdvectK * (float)offAge;  // r11.w
                 cb.trailOffY = st.cloudWindZ * kCloudAdvectK * (float)offAge;  // r12.w
-                cb.brushOn = trailSrv ? 1.0f : 0.0f;  // #2663 云轨迹交互 (含排空窗)
+                // (#2870) 生成场风补偿 (世界XZ 域, 同系数): 采样坐标 = p.xz+off
+                cb.trailGenOff[0] = st.cloudWindX * kCloudAdvectK * (float)offAge;
+                cb.trailGenOff[1] = st.cloudWindZ * kCloudAdvectK * (float)offAge;
+                cb.brushOn = (trailSrv || trailGenSrv) ? 1.0f : 0.0f;  // #2663 云轨迹交互
                 cb.brushK = trailRodDev(p);  // r12.z (#2851: 只供诊断回读, march
                                              // 竖向窗自行按同式 skTrailDev 计算)
                 // (#13762) 域剔除 AABB: 有效域外 trail 场恒 0 → march brush 分支
@@ -3399,16 +3573,32 @@ void frame() {
                     cb.trailAabb[0] = cb.trailAabb[2] = -40960.0f;
                     cb.trailAabb[1] = cb.trailAabb[3] = 40960.0f;
                 }
+                // (#2870) 生成场 AABB (世界XZ 域, 剔除同式)
+                if (trailGenSrv && s_trailGenAabbMin[0] <= s_trailGenAabbMax[0]) {
+                    const float gx0 = s_trailGenAabbMin[0] - cb.trailGenOff[0];
+                    const float gx1 = s_trailGenAabbMax[0] - cb.trailGenOff[0];
+                    const float gz0 = s_trailGenAabbMin[1] - cb.trailGenOff[1];
+                    const float gz1 = s_trailGenAabbMax[1] - cb.trailGenOff[1];
+                    cb.trailGenAabb[0] = (std::min)(gx0, gx1);
+                    cb.trailGenAabb[1] = (std::max)(gx0, gx1);
+                    cb.trailGenAabb[2] = (std::min)(gz0, gz1);
+                    cb.trailGenAabb[3] = (std::max)(gz0, gz1);
+                } else {
+                    cb.trailGenAabb[0] = cb.trailGenAabb[2] = -40960.0f;
+                    cb.trailGenAabb[1] = cb.trailGenAabb[3] = 40960.0f;
+                }
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
-                ID3D11ShaderResourceView* srvs[9] = { nullptr, wsrv, nullptr, nullptr,
-                                                      nullptr, nullptr, nullptr,
-                                                      s_noise3DSrv, trailSrv };  // t7=噪声3D t8=trail
+                ID3D11ShaderResourceView* srvs[11] = { nullptr, wsrv, nullptr, nullptr,
+                                                       nullptr, nullptr, nullptr,
+                                                       s_noise3DSrv,
+                                                       trailGenSrv, trailRadSrv,
+                                                       trailSrv };  // t7=噪声3D t8/t9=生成链 t10=驱散场
                 if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
                     g_dx11.context->PSSetSamplers(2, 1, &ws);
                 if (s_samp3D)
                     g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
                 drawQuadSub(s_dome[dstIdx].rtv, px, py, pw, ph, s_psClouds,
-                            srvs, (s_noise3DSrv || trailSrv) ? 9 : (wsrv ? 2 : 0),
+                            srvs, (s_noise3DSrv || trailSrv) ? 11 : (wsrv ? 2 : 0),
                             s_cbClouds, &cb, sizeof(cb));
                 s_diag.blocksThisFrame++;   // (#2865) 诊断: 本帧 march 块数
             };
@@ -4065,6 +4255,8 @@ void shutdown() {
     SAFE_RELEASE(s_psSkyUp);   // blit PS (热重载链)
     destroyTrailRT();          // #2663 云轨迹交互场
     SAFE_RELEASE(s_psTrail);   // 热重载链 (与 RT 分离: 闭场时 shader 可存活)
+    SAFE_RELEASE(s_psTrailGen);   // (#2870) 生成链热重载
+    SAFE_RELEASE(s_psTrailRad);
     dx11worley::shutdown();   // #9656二轮: worley图集共享方之一 (sky先释放)
     SAFE_RELEASE(s_starBuf);   // #9656二轮 亮星星表
     SAFE_RELEASE(s_starSrv);

@@ -172,6 +172,29 @@ float skTrailRod(float hf, float dev, float thick) {
     return smoothstep(0.005, 0.05, hf) * (1.0 - smoothstep(famTop * 0.55, famTop, hf));
 }
 
+// ----------------------------------------------------------------------------
+// (#2870 风主令#14435: 生成云恢复 78aed96 链) #2731 云交互笔迹体积管剖面
+// (ps_clouds march 生成段消费, 78aed96 原式)。竖向窗 = 云层体积段
+// [cloudBase, cloudBase+cloudThick] (轴=段中点, 钳到整管留层内; 首交
+// t0=cloudBase/dirY 超出 farEdge → >1 = 该方向无云体积可生成)。
+// 返回竖向归一距离 rhoV (0=管轴, 1=管壁): 与水平归一距离 rhoH (场核径向
+// 衰减) 合成 L2 圆截面; 半径 = 沉积记录 rWorld (半径场)。
+// ----------------------------------------------------------------------------
+float skTrailTubeRho(float3 p, float cloudBase, float cloudThick, float farEdge,
+                     float rWorld) {
+    float dirY = p.y / max(length(p), 1e-3);
+    if (dirY <= 1e-4) return 2.0;
+    float t0 = cloudBase / dirY;
+    if (t0 > farEdge) return 2.0;
+    float rW = max(rWorld, 8.0);
+    float axis = 0.5 * (t0 + min((cloudBase + cloudThick) / dirY, farEdge)) * dirY;
+    // 带体不得与云厚强相关: 轴钳到「整管留在层内」区间 — 掠射时相交段中点
+    // 贴近层底会把管下半裁掉; 层厚 < 2rW 时退化贴层中面 (压扁是语义必然)
+    float lo = cloudBase + rW, hi = cloudBase + cloudThick - rW;
+    axis = (hi > lo) ? clamp(axis, lo, hi) : (cloudBase + cloudThick * 0.5);
+    return abs(p.y - axis) / rW;
+}
+
 
 // ----------------------------------------------------------------------------
 // 大气 — 解析单散射 (瑞利分子 + 气溶胶米氏), 通道化光学厚度 λ⁻⁴

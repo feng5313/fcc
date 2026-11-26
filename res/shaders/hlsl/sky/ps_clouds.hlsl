@@ -31,14 +31,16 @@
 Texture3D cloudNoiseT : register(t7);
 SamplerState sampCN : register(s3);
 
-// #2663 云层轨迹交互场 (世界XZ 累积场, dx11_sky ping-pong 更新):
-// R=生成累积(航迹云带) [0,1] / G=驱散累积(条带空洞) [0,1]; 域 ±40.96km
-// (farKm=40 上限); 场自身随风平流粘滞云介质 (更新pass内位移, 此处绝对
-// 采样) = 喷气航迹语义; τ 衰减+扩散加宽自然消散/愈合。
-Texture2D trailT : register(t8);
+// #2663 云层轨迹交互场 — (#2870 风主令#14435/#14436) 双链分离:
+// 生成链 (78aed96 恢复): t8=生成场 (世界XZ 平面交点域, R=生成幅/B=年龄,
+//   stamp=层中交点圆盘) + t9=半径记录场 (R=沉积时半径 — 管剖面消费);
+// 驱散链 (9dc0 保持): t10=驱散场 (视线域, G=驱散幅/A=年龄, 整条视线清零
+//   #14283)。两场各自风平流 (r11.w/r12.w=驱散域补偿, r14=生成域补偿)。
+Texture2D trailT : register(t8);      // 生成场 (78aed96 语义)
 SamplerState sampTrail : register(s0);   // drawQuadSub s0=LINEAR CLAMP
-// #2851: 笔迹半径记录场 (旧 t9) 已删 — 带体粗细完全由主场径向剖面承担,
-// 沉积时半径被场值本身记录 (Shift/滑条当前值不得改变已生成带体, #2730 语义不变)
+Texture2D trailRadT : register(t9);   // (#2870) 半径记录场 (米) — 粗细随
+                                      // 沉积时滑条, 不随当前滑条/Shift (#2730)
+Texture2D trailDisT : register(t10);  // (#2870) 驱散场 (9dc0 视线域)
 
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
@@ -57,8 +59,13 @@ cbuffer CB : register(b0) {
                  // #2663 y=brushOn (云层轨迹交互开关: |滑条|>0 且天空激活)
                  // #2663 z=brushK=|滑条| 0-1 (二十二轮: 竖窗厚度∝滑条)
     float4 r13;  // #13762 trail场世界xz AABB (xmin,xmax,zmin,zmax) — brush域剔除
+    float4 r14;  // (#2870) 生成场世界域风补偿 xy=off (78aed96 平面交点域)
+    float4 r15;  // (#2870) 生成场世界xz AABB — 生成段brush域剔除
 };
+
 #define trailAabb r13
+#define trailGenOff r14
+#define trailGenAabb r15
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
 #define cosSin        r1.xy
@@ -187,15 +194,44 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
 
     // ── #2851 云交互 = 方向域单采样双通道 (规则见 sky_common.hlsl skTrailRefH) ──
-    //   cRay = refH·(p.xz/p.y): 本视线在参考面上的位置, 沿整条视线恒定 →
-    //     · R 通道 (生成): 按族别竖向窗 skTrailRod 自云底起立成**立柱** (屏幕足迹
-    //       自鼠标点向上延伸; 逐视线恒定 → 与 march 步进无关, 掠射长视路不再一步
-    //       跨过柱交点段 = 近地平线生成体整片消失的根因);
-    //     · G 通道 (驱散): 「相机 ↔ 鼠标点云底部3D位置」整条直线一律清零 (#14283)。
-    // (#13762) 域剔除: AABB = stamp 场坐标并集外扩, 域外场恒 0 → 跳过采样与
-    // 竖向窗 ALU 与域内路径数学等价
+    // ── (#2870 风主令#14435/#14436) 云交互双链分离 ──
+    // 生成链 (78aed96 原式恢复): 天然云链的体积足迹 (管剖面 skTrailTubeRho,
+    //   管底缘=视线与云层体积首交点 → 屏幕下缘贴住鼠标指向处; 半径=沉积
+    //   时记录) + 等效覆盖率抬升; 噪声团簇/detail 侵蚀/hf 受光梯度/银边/雾化
+    //   全走天然云链 — t8 生成场 (世界XZ 平面交点域) + t9 半径记录场。
+    // 驱散链 (9dc0 保持): t10 驱散场 (视线域 skTrailRayC) — G 通道整条视线
+    //   清零 (#14283) + AABB 羽化域剔除 (#2863); 驱散同时经年龄序削生成
+    //   材质 (9dc0 驱散语义「生成材质一律清零」)。
     float bandMask = 0.0;
     float trHole = 0.0;
+    float rho = 2.0;      // 生成链圆截面归一距离 (天然像素不用)
+    float trGenB = 0.0;   // 生成场 B 通道 (生成年龄 — 驱散段年龄序用)
+    if (brushOn > 0.5 &&
+        p.x > trailGenAabb.x && p.x < trailGenAabb.y &&
+        p.z > trailGenAabb.z && p.z < trailGenAabb.w) {
+        // 生成链: 世界 XZ 直采 (78aed96 域) + 风补偿
+        float2 tuv = (p.xz + trailGenOff.xy + 40960.0) * (1.0 / 81920.0);
+        float2 ef = smoothstep(0.0, 0.03, tuv)
+                  * (1.0 - smoothstep(0.97, 1.0, tuv));
+        float4 tr = trailT.SampleLevel(sampTrail, tuv, 0) * (ef.x * ef.y);
+        trGenB = tr.b;
+        // #2730 (风主令: Shift 时已生成带体不得变厚): 半径读**沉积时记录** (米),
+        // 不用当前滑条/Shift 生效值 brushK
+        float4 trR = trailRadT.SampleLevel(sampTrail, tuv, 0);
+        float rWorld = max(trR.r, 8.0);
+        float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, farKm * 950.0,
+                                    rWorld);
+        // 圆截面: 水平归一距离取自场核径向衰减 (核心=0 → 壁=1), 与竖向取 max
+        rho = sqrt(rhoV * rhoV + (1.0 - min(1.0, tr.r)) * (1.0 - min(1.0, tr.r)));
+        bandMask = min(1.0, tr.r * 2.0) * (1.0 - smoothstep(0.45, 1.0, rho));
+        // (#13769风主令: 生成云块状不可接受) trail场40m/texel的覆盖格子
+        // 在带体上呈现块状拼接 — 3D噪声(基础形状同纹理不同频)调制打散:
+        // 均值≈0.98 (0.7~1.25, 高值侧截断), 格子边界→絮状过渡; 噪声冻结
+        // 于结构域q(风移一致) → 与带体同步演化不闪烁
+        float bmN = cloudNoiseT.SampleLevel(sampCN, nq * 2.9 + 31.0, lod).b;
+        bandMask *= saturate(0.7 + 0.55 * bmN);
+    }
+    // 驱散链 (9dc0 原式): 视线域采样 + AABB 羽化 + 整条视线清零
     if (brushOn > 0.5 && p.y > 1.0) {
         float2 cRay = skTrailRayC(p);
         // (#2863) AABB 剔除改距离域羽化: 域边缘 3% 带 smoothstep 软过渡 —
@@ -208,30 +244,24 @@ float cloudShape(float3 p, float lod, float dy, out float band,
         float2 eD = smoothstep(0.0, 0.03, tD) * (1.0 - smoothstep(0.97, 1.0, tD));
         float domW = eD.x * eD.y;
         if (domW > 0.001) {
-            float2 tuv = (cRay + float2(trailOffX, trailOffY) + 40960.0)
-                       * (1.0 / 81920.0);
-            float2 ef = smoothstep(0.0, 0.03, tuv)
-                      * (1.0 - smoothstep(0.97, 1.0, tuv));
-            float4 tr = trailT.SampleLevel(sampTrail, tuv, 0) * (ef.x * ef.y);
-            bandMask = skTrailBrush(tr.r)
-                     * skTrailRod(hf, skTrailDev(cloudBase, cloudThick), cloudThick)
-                     * domW;
-            if (bandMask > 0.0) {
-                // (#13769风主令: 生成云块状不可接受) 场格子 → 3D噪声(基础形状同纹理
-                // 不同频)调制打散成絮状; 噪声冻结于结构域 q → 与带体同步漂移不闪烁
-                float bmN = cloudNoiseT.SampleLevel(sampCN, nq * 2.9 + 31.0, lod).b;
-                bandMask *= saturate(0.7 + 0.55 * bmN);
-                // 空洞只削比空洞**更旧**的材质 (同 texel 年龄序 #13326: B=生成/A=驱散)
-                bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);
-            }
-            trHole = tr.g * domW;
+            float2 tuvD = (cRay + float2(trailOffX, trailOffY) + 40960.0)
+                        * (1.0 / 81920.0);
+            float2 efD = smoothstep(0.0, 0.03, tuvD)
+                       * (1.0 - smoothstep(0.97, 1.0, tuvD));
+            float4 trDis = trailDisT.SampleLevel(sampTrail, tuvD, 0) * (efD.x * efD.y);
+            trHole = trDis.g * domW;
+            // (#2870) 9dc0 驱散语义: 驱散同时削生成材质 (「相机↔鼠标点云底
+            // 部3D位置整条直线上的天然云与生成材质一律清零」#14283); 年龄序
+            // #13326: 只削比空洞更旧的带体, 空洞后新笔迹不被残留 G 逐帧吃掉
+            if (bandMask > 0.0)
+                bandMask *= 1.0 - trDis.g * saturate(trGenB - trDis.a);
         }
     }
     band = bandMask;
-    // (#2870 风主令#14435: 生成云材质恢复 78aed96 效果) hfE = 笔迹自身圆剖面
-    // (中心 0.5 → 壁 0.15, 侵蚀/密度pow不随云厚漂移, 78aed96 #2730 同式);
-    // 78aed96 用管剖面 rho, 现架构以 bandMask 归一实现同构剖面
-    float hfE = (bandMask > 0.001) ? clamp(0.15 + 0.35 * bandMask, 0.0, 1.0) : hf;
+    // #2730 (风主令: 带体不得与云厚强相关): 笔迹像素的高度因子用**自身圆剖面**
+    // (中心 0.5=致密, 壁 0.15=絮散), 不吃天然层 hf=(p.y-cloudBase)/cloudThick →
+    // 侵蚀强度/密度 pow/受光不再随 cloudThickness 漂移 (78aed96 原式)
+    float hfE = (bandMask > 0.001) ? clamp(0.5 - 0.35 * rho, 0.0, 1.0) : hf;
     // 早退: 天然云型无占据且此处无笔迹足迹 → 不采基础纹理 (晴空零成本)
     if (g <= 0.0 && bandMask <= 0.0) return 0.0;
 
