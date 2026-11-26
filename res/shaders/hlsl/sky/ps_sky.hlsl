@@ -1257,14 +1257,14 @@ float4 main(PS_IN i) : SV_Target {
         float phase = max(max(skHGCloud(cCos, 0.6), skHGCloud(cCos, cGmid)),
                           skHGCloud(cCos, -0.2));
         phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk);
-        // (#2873 风主令#14446①) 晨昏地照方向性 — atmoGnd 是逐帧常量 (打包小图),
-        // 而真实黄昏云底受照来自**地平线晨昏带**, 沿方位向阳侧递增: 无方向性时
-        // 云底全向同亮 = 「固定位置的伪造明暗成分」。按视方向与太阳的水平夹角
-        // 加权 (仅晨昏生效, cDusk→0 时恒等 = 白天观感不回归)。
+        // (#2873 风主令#14446①②) 晨昏地照方向性 — atmoGnd 是逐帧常量 (打包小图),
+        // 而真实黄昏云底受照来自**地平晨昏带**: 辉带随方位向阳递增但**不塌到零**
+        // (暮光带横向延展 ±60°以上 + 全向暮空散射), 旧 pow(azSun,1.5)×0.62 使背阳
+        // 侧压到 0.38 → 云底背阳面被压暗 (「过于暗淡」) 且向阳/背阳界限生硬。
         float3 rdH = normalize(float3(rd.x, 0.0, rd.z));
         float3 sdH = float3(sunDir.x, 0.0, sunDir.z);
         float azSun = saturate(dot(rdH, sdH / max(length(sdH), 1e-4f)));
-        float gndAz = 1.0 - cDusk * (1.0 - pow(azSun, 1.5)) * 0.62;
+        float gndAz = 1.0 - cDusk * (1.0 - pow(azSun, 0.5)) * 0.32;
         float3 cloudL = cl.r * atmoSun * phase + cl.g * atmoGnd * gndAz + cl.b * ambS;
         // 视距与 march 同源: distKm = t0 = cloudBase/rd.y (≤ skCloudFarKm, 掠射钳远裁剪)
         float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
@@ -1274,7 +1274,16 @@ float4 main(PS_IN i) : SV_Target {
         // 口径唯一 = skCloudTrans; 旧线性 fade×0.55 只混雾不衰减 → 掠射远云团比近处
         // 受照云更亮 (风主#14453「上暗下亮不符光照方向」), 且与浊度无关。
         float transV = skCloudTrans(distKm, turbidity);
-        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75;
+        // 远距大气透视: Beer 视程消光 (云自身光沿视线被分子/气溶胶移出) + 路径亮度。
+        // 口径唯一 = skCloudTrans; 旧线性 fade×0.55 只混雾不衰减 → 掠射远云团比近处
+        // 受照云更亮 (风主#14453「上暗下亮不符光照方向」), 且与浊度无关。
+        // (#2873①) 雾色方位随光源: hazeCol 是打包常量 (固定世界 +Z 向地平辐射) →
+        // 全向同亮 = 「与太阳方位无关的固定明暗成分」; 前向散射雾霭真实随视方向与
+        // 光源水平夹角递减 (昼/夜按各自光源 cL), 向阳侧雾亮、背阳侧收敛。
+        float3 ldH = float3(cL.x, 0.0, cL.z);
+        float azHaze = saturate(dot(rdH, ldH / max(length(ldH), 1e-4f)));
+        float hazeAz = lerp(0.5, 1.0, pow(azHaze, 0.6));
+        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz;
         cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
         lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
     }

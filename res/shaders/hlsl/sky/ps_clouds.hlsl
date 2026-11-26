@@ -347,6 +347,11 @@ float cloudShape(float3 p, float lod, float dy, out float band,
 static const float kNoiseTexelM = 12500.0 / 128.0;
 float skLodFor(float d) { return max(0.0, log2(d * 2.6 / kNoiseTexelM)); }
 
+// (#2873 风主令#14446) 光学厚层扩散照明幅度标定 (两流近似相对量):
+// 直射份额 kMsSun×atmoSun×相位 / 环境份额 kMsAmb×(天空环境|地照)
+static const float kMsSun = 0.08;   // 扩散直射份额 (薄云=0, 厚云饱和)
+static const float kMsAmb = 0.60;   // 漫射穿透地板 (低日增强, 去固定黑斑/过暗)
+
 // 向光光学深度 (Beer 定律输入)
 // #9750 十五轮D 立体感根修 (clayjohn v2 clouds.glsl 同构): 旧 ls=层厚·0.28
 // → 6 步总程 1.68×层厚, 采样全部穿出云层的空白/远云区 → 层内所有点的 od
@@ -468,15 +473,18 @@ CloudLight cloudLightTerms() {
     // (#2873①) 方向 = 光源方位侧 -14° (地面反照侧), 不再固定 +X
     float3 gndS = skSkyRadiance(dirAtElev(lAz, -0.25), sunDir, turbidity,
                                 moonI, moonColor) * 0.45;
-    // (#2873 风主令#14446①②) 低日层底照明源根修: 日仰角 <≈10° 时地照方向辐射
-    // 塌到 ≈0 → 云底只剩地面反弹暗棕 (与高度混合的固定明暗 = 「伪造成分」,
-    // 「云底没有全部照亮」)。真实黄昏云底受照来自**向阳方位的地平晨昏带**辐射
-    // (地面反照 + 低空前向散射雾霭), 按仰角平滑混入 (方位与太阳一致 → 向阳侧亮)
+    // (#2873 风主令#14446①②) 层底受照主源根修 — 云底面法向朝下, 直射光只能来自
+    // 层下方半球 (地平辉带/雾霭前向散射 + 地面反照), 旧式把该辐射连乘两次衰减
+    // (horLit×0.28 → 再与暗棕地反照 lerp 0.5) → atmoGnd≈(0.14,0.06,0.02), 而 march
+    // 在层底首交面 hf≈0 → 全部环境能量走 Gacc×atmoGnd → 云底整体读作暗棕灰斑块
+    // (与太阳方位几乎无关 = 「伪造阴影」), 低日更「过于暗淡」。
+    // 现: 晨昏时以向阳方位地平辉带辐射为主体 (×0.75), 棕反照混比降到 0.22;
+    // 昼间 (duskGnd=0) 保持已验收语义不变。
     float duskGnd = 1.0 - smoothstep(0.02, 0.22, sunDir.y);
     float3 horLit = skSkyRadiance(dirAtElev(lightAzUnit(sunDir), 0.02), sunDir,
                                   turbidity, moonI, moonColor) * skHorizonAmbGain;
-    gndS = lerp(gndS, horLit * 0.28, duskGnd);
-    float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), 0.5);
+    gndS = lerp(gndS, horLit * lerp(0.28, 0.75, duskGnd), duskGnd);
+    float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), lerp(0.5, 0.22, duskGnd));
     // 远距大气透视雾色 (#2873 移入打包: 旧在 march 输出端与 Lacc 混合,
     // 烘焙后随快照冻结; 现合成端按 live 太阳色 + dome 存储遮挡施加)
     float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor);
@@ -581,23 +589,39 @@ float4 main(PS_IN i) : SV_Target {
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
             // = 锐利明暗对比 (立体感主源) ──
-            // (#2873 风主令#14446②) Beer-Powder 在 od→0 (无遮挡表面) 归零:
-            // 低日掠射光穿层路径长 → 全域 od>3, 层底受照面全无直射 = 「云底
-            // 没有全部照亮」而只剩固定高度混合的环境项。物理上无遮挡表面应受
-            // 全日照 → 取 max(Beer·Powder, 0.45·exp(-od/2)): 层底/薄缘按受照
-            // 程度点亮, 深部 (od>6) 仍归零保持立体对比。
-            float beersT = max(2.0 * exp(-od) * (1.0 - exp(-od * 2.0)),
-                               0.45 * exp(-od * 0.5));
+            // (#2873 风主令#14446①②) 光学厚介质的多次散射照明 — 根修
+            // 大厚度/高密度层向光光程 od 达数十~数百: 单散射 Beer·Powder 归零 →
+            // 受照面全无直射, 深部环境光又被旧 ambMul 压到地板 → 「云底没有全部
+            // 照亮」+「明暗为固定位置伪造阴影」+「低日过暗」。
+            // 物理: 云滴单次散射反照率 ω≈0.99, 光学厚层内的辐射由多重散射维持
+            // (两流/扩散近似: 随层光学厚度趋饱和而非继续变黑); 掠射低日另有隙光与
+            // 地平晨昏带侧向泄漏 → 门限 od0 随太阳仰角降低。
+            // 薄云 (od≤od0) thick=0 → Beer·Powder 明暗对比逐位不变 (#2840/#2842
+            // 已验收的立体感与暗部消光不回归)。
+            float leak = 1.0 - smoothstep(0.02, 0.35, sunDir.y);
+            float od0 = lerp(22.0, 8.0, leak);
+            float thick = saturate((od - od0) / 60.0);    // 扩散直射份额 (有界)
+            float thickA = saturate((od - 2.5) / 25.0);  // 漫射穿透份额 (od≥27 满)
+            float odS = min(od, 14.0);                   // 直射衰减封顶
+            float beersT = max(2.0 * exp(-odS) * (1.0 - exp(-2.0 * odS)),
+                               kMsSun * thick);
             // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
             // #2730: 笔迹像素受光不吃层底地面反弹 (旧下半黑桶根因之一) —
             // 至少按层中下部照明, 与 cloudThickness 无关 (风主令)
             if (band > 0.001) hf = max(hf, 0.45);
-            // #2840 暗部修复(风主令: 最暗部亮度减半): 深光区环境光消光 —
-            // 满密度厚云阴影底=amb地板 0.07; odS≤2.5 (默认密度 od≤2.4) 零回归
-            float ambMul = 0.07 + 0.93 * exp(-max(od - 2.5, 0.0) * 0.45);
+            // (#2873①②) 漫射穿透地板: 掠射低日直射进不到层底半球, 层底辐射只能来自
+            // 晨昏辉带/缝隙泄漏与多次散射 → 旧按向光光程把深部环境光压到 7%~15%
+            // (od 驱动、与光源方位弱相关) = 「固定位置伪造阴影」+「过于暗淡」。
+            // 地板随低日因子增强 (昼间保留 #2840 已验收暗部对比), od≤2.5 逐位不变。
+            float ambMul = max(0.07 + 0.93 * exp(-max(od - 2.5, 0.0) * 0.45),
+                               kMsAmb * thickA * (0.35 + 0.65 * leak));
             float sF = smoothstep(0.0, 1.0, hf);   // 地面反弹↔天空环境混合因子
+            // (#2873②) 低日层底的天光输运泄漏: 掠射直射进不了层底半球, 晨昏地平
+            // 辉带经缝隙/多次散射横向铺到层底 → 层底不再只吃暗棕地照 (昼间 leak=0
+            // 保持已验收混合不变)。
+            sF = saturate(sF + 0.35 * thickA * leak);
             // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
             // (#2870 风主令#14435: 生成云恢复 78aed96 效果) 撤 #14287 视消光
