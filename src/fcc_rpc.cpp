@@ -1615,8 +1615,8 @@ static bool rpcRipples(const char* op, const nlohmann::json& args,
 
 // #2730 sky 域: 云轨迹交互 E2E 笔迹注入 (不动真实键鼠) + 状态取证。
 // cloud_trail_path {u,v}=图片UV笔迹点, {frames}=覆盖帧数; cloud_trail_mouse
-// {x,y}=DX px; cloud_trail_info → brush/生效幅/场开关/本帧stamp数 + 决定生成
-// 范围的实测参数 (altMid=cloudAltitude+0.62·thickness, horizonV, fovV)。
+// {x,y}=DX px; cloud_trail_info → brush/生效幅/场开关/本帧stamp数 + 交互场
+// 基准参数 (#2851 trailRefH=常量2000m 视线投影参考面, horizonV, fovV)。
 static bool rpcSky(const char* op, const nlohmann::json& args,
                    nlohmann::json& out) {
     if (!strcmp(op, "cloud_trail_path")) {
@@ -1645,15 +1645,42 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
         out["ok"] = true;
         return true;
     }
+    // (#2865) dome/trail 状态诊断 (只读, 验收取证): 合成门控/裁剪开关/裁剪盒/
+    // 场域/块进度/命中块位图/crossfade 分母/场能量
+    if (!strcmp(op, "cloud_diag")) {
+        auto d = fcc::mainThreadSync<dx11sky::CloudDiag>(
+            [] { return dx11sky::cloudDiag(); }, dx11sky::CloudDiag{});
+        out["ok"] = true;
+        out["cloudOn"] = d.cloudOn;
+        out["clipOn"] = d.clipOn;
+        out["box"] = {d.box[0], d.box[1], d.box[2], d.box[3]};
+        out["aabbMin"] = {d.aabbMin[0], d.aabbMin[1]};
+        out["aabbMax"] = {d.aabbMax[0], d.aabbMax[1]};
+        out["domeBlock"] = d.domeBlock;
+        out["blocksThisFrame"] = d.blocksThisFrame;
+        out["dirtyPop"] = d.dirtyPop;
+        out["donePop"] = d.donePop;
+        out["showEmpty"] = d.showEmpty;
+        out["prevEmpty"] = d.prevEmpty;
+        out["liveDirty"] = d.liveDirty;
+        out["domeFull"] = d.domeFull;
+        out["domeReady"] = d.domeReady;
+        out["ageShow"] = d.ageShow;
+        out["agePrev"] = d.agePrev;
+        out["cycleDur"] = d.cycleDur;
+        out["blendDur"] = d.blendDur;
+        out["trailEnergy"] = d.trailEnergy;
+        return true;
+    }
     if (strcmp(op, "cloud_trail_info")) return false;
     const weather::Params& p = weather::params();
     const weather::State& st = weather::state();
     out["ok"] = true;
     out["brush"] = p.cloudMouseBrush;
-    out["brushK"] = dx11sky::cloudTrailBrushK();
+    out["rodDev"] = dx11sky::cloudTrailRodDev();   // #2851 族别竖向发育量 (生成棍高度)
     out["trailOn"] = dx11sky::cloudTrailOn() > 0.5f;
     out["stampN"] = dx11sky::cloudTrailStampCount();
-    out["altMid"] = p.cloudAltitude + p.cloudThickness * 0.62f;   // 生成范围决定量
+    out["trailRefH"] = 2000.0f;   // #2851 交互参考面 (常量标度, 与 shader 同值)
     out["cloudAltitude"] = p.cloudAltitude;
     out["cloudThickness"] = p.cloudThickness;
     out["horizonV"] = st.horizonV;
