@@ -1975,9 +1975,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                           imageUVToCloudXZ(iu, iv, p, st, xf, xz[0], xz[1], t3);
             s_mTrailLastT = now;
             // #13368 (风主令): 屏幕直径 = |滑条| × 图片宽度px × kTrailDiaFrac;
-            // #2851 起把它换算成**屏幕角半径** δ = rPx·fovV/图高, stamp 椭圆双轴
-            // 由 δ 与该视线仰角决定 → 全天空等粗, 与云底高度/云层厚度无关。
-            const float rPx = std::max(ampCap * xf.dw * kTrailDiaFrac * 0.5f, 1.0f);
+            // (#2870 风主令#14442: 生成/驱散轨迹半径 ×0.3)
+            const float rPx = std::max(ampCap * xf.dw * kTrailDiaFrac * 0.5f
+                                       * 0.3f, 1.0f);
             const float spcPx = rPx * 0.2f;   // 屏幕间距 (5× 冗余重叠, 与距离无关)
             // #2851 单一 stamp 基准 = 视线的κ压缩方向域场坐标 (同一场坐标覆盖整条
             // 视线): 生成 = 自云底起立的棍 (风主#14283), 驱散 = 整条直线穿透
