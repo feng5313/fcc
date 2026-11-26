@@ -25,6 +25,8 @@ struct FcpVectorStyle {
     unsigned char c2[4] = {0,0,0,255};                  // 渐变终止色
     float p[4] = {0.f,0.f,1.f,1.f};                     // 渐变控制点(画布归一化 x1,y1,x2,y2)
     int mode = 0;                                       // 渐变模式(#2858): 0=线性 1=径向 2=角度
+    int prSz = 1;                                       // (#14519) 压感调制半径开关(1=开, 缺省兼容旧档)
+    int prOp = 0;                                       // (#14519) 压感调制不透明度开关
 };
 
 // 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)
@@ -50,6 +52,7 @@ void parseFccCurvesAttr(const std::string& curvesStr,
                         std::vector<char>& outIsRect,
                         std::vector<char>& outIsInverted,
                         std::vector<char>* outIsOpen = nullptr,
-                        std::vector<std::string>* outStyleToks = nullptr);
+                        std::vector<std::string>* outStyleToks = nullptr,
+                        std::vector<std::vector<float>>* outPressure = nullptr);
 
 } // namespace fcp

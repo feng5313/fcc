@@ -2403,15 +2403,22 @@ bool ensureEditorInitialized() {
                                                 std::string curvesStr = layerTag.substr(curvesAttr + 13, curvesEnd - curvesAttr - 13);
                                                 std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
                                                 std::vector<char> parsedRect, parsedInv, parsedOpen;
+                                                std::vector<std::vector<float>> parsedPress;   // (#14519) 锚点压力
                                                 std::vector<std::string> parsedToks;   // A2: 内嵌样式token
                                                 fcp::parseFccCurvesAttr(curvesStr, parsedAnchors,
                                                                         parsedRect, parsedInv, &parsedOpen,
-                                                                        &parsedToks);
+                                                                        &parsedToks, &parsedPress);
                                                 for (size_t pi = 0; pi < parsedAnchors.size(); pi++) {
                                                     std::vector<Layer::CurvePt> pts;
                                                     pts.reserve(parsedAnchors[pi].size());
-                                                    for (const auto& pp : parsedAnchors[pi])
-                                                        pts.push_back({pp.first, pp.second});
+                                                    for (size_t ai = 0; ai < parsedAnchors[pi].size(); ai++) {
+                                                        float pr = (pi < parsedPress.size() &&
+                                                                    ai < parsedPress[pi].size())
+                                                                       ? parsedPress[pi][ai] : 1.f;
+                                                        pts.push_back({parsedAnchors[pi][ai].first,
+                                                                       parsedAnchors[pi][ai].second,
+                                                                       pr});
+                                                    }
                                                     l->curveAnchors.push_back(std::move(pts));
                                                     l->curveIsRect.push_back(parsedRect[pi] != 0);
                                                     l->curveInverted.push_back(parsedInv[pi] != 0);
@@ -2438,6 +2445,8 @@ bool ensureEditorInitialized() {
                                                     st.gx1 = fv.p[0]; st.gy1 = fv.p[1];
                                                     st.gx2 = fv.p[2]; st.gy2 = fv.p[3];
                                                     st.gradMode = fv.mode;   // (#2858) 渐变模式
+                                                    st.prSz = fv.prSz != 0;   // (#14519) 压感调制
+                                                    st.prOp = fv.prOp != 0;
                                                     l->curveStyles.push_back(st);
                                                 }
                                             }
@@ -3528,9 +3537,15 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
             if (isInverted) cd += "I:";
             if (isOpen) cd += "O:";   // (#2820/#13997) 非闭合曲线
             for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
-                char cb[64];
-                snprintf(cb, sizeof(cb), "%s%.6f,%.6f", (ci > 0 || ai > 0) ? ";" : "",
-                         l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
+                char cb[80];
+                // (#14519) 压力≠1时写第3值(压感笔/喷枪叠加); 旧读器天然忽略
+                float pr = l->curveAnchors[ci][ai].pressure;
+                if (std::abs(pr - 1.f) > 0.001f)
+                    snprintf(cb, sizeof(cb), "%s%.6f,%.6f,%.4f", (ci > 0 || ai > 0) ? ";" : "",
+                             l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y, pr);
+                else
+                    snprintf(cb, sizeof(cb), "%s%.6f,%.6f", (ci > 0 || ai > 0) ? ";" : "",
+                             l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
                 cd += cb;
             }
             // (#2820) 每线框矢量样式(与曲线一一对应)
@@ -3548,8 +3563,9 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
                 memcpy(fv.c2, st.gc2, 4);
                 fv.p[0] = st.gx1; fv.p[1] = st.gy1; fv.p[2] = st.gx2; fv.p[3] = st.gy2;
                 fv.mode = st.gradMode;   // (#2858) 渐变模式
+                fv.prSz = st.prSz ? 1 : 0;   // (#14519) 压感调制
+                fv.prOp = st.prOp ? 1 : 0;
             }
-            // A2(#2859): 样式token内嵌曲线段尾(每曲线携带自己的样式, 消除
             // fcc_vstyle位置配对漂移); token无逗号→旧版解析器静默跳过零破坏;
             // vstyle属性继续双写(旧版位置配对保持正确, 旧版重存亦不丢样式)
             if (!l->curveAnchors[ci].empty())
@@ -3727,8 +3743,15 @@ static bool editorSaveOpenRaster(const std::string& path) {
                 if (isRect) stackXml += "R:";
                 if (isInverted) stackXml += "I:";
                 for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
-                    char cb[64];
-                    snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
+                    char cb[80];
+                    // (#14519) 压力≠1时写第3值(压感笔/喷枪叠加); 旧读器天然忽略
+                    float pr = l->curveAnchors[ci][ai].pressure;
+                    if (std::abs(pr - 1.f) > 0.001f)
+                        snprintf(cb,sizeof(cb),"%s%.6f,%.6f,%.4f", (ci>0||ai>0)?";":"",
+                                 l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y, pr);
+                    else
+                        snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"",
+                                 l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
                     stackXml += cb;
                 }
                 if (ci + 1 < l->curveAnchors.size()) stackXml += "|"; // 曲线间分隔
@@ -4523,8 +4546,15 @@ void editorSaveToPathAsync(const std::string& path) {
                 if (isRect) cd += "R:";
                 if (isInverted) cd += "I:";
                 for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
-                    char cb[64];
-                    snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
+                    char cb[80];
+                    // (#14519) 压力≠1时写第3值(压感笔/喷枪叠加); 旧读器天然忽略
+                    float pr = l->curveAnchors[ci][ai].pressure;
+                    if (std::abs(pr - 1.f) > 0.001f)
+                        snprintf(cb,sizeof(cb),"%s%.6f,%.6f,%.4f", (ci>0||ai>0)?";":"",
+                                 l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y, pr);
+                    else
+                        snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"",
+                                 l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
                     cd += cb;
                 }
                 if (ci + 1 < l->curveAnchors.size()) cd += "|";

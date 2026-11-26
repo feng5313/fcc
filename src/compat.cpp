@@ -351,6 +351,8 @@ void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) 
             }
         }
         if (f.size() > 9) st.mode = std::clamp(std::atoi(f[9].c_str()), 0, 2);   // (#2858) 渐变模式
+        if (f.size() > 10) st.prSz = std::atoi(f[10].c_str()) != 0 ? 1 : 0;      // (#14519) 压感半径
+        if (f.size() > 11) st.prOp = std::atoi(f[11].c_str()) != 0 ? 1 : 0;      // (#14519) 压感不透明度
         out.push_back(st);
         if (pipe == std::string::npos) break;
         pos = pipe + 1;
@@ -358,14 +360,14 @@ void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) 
 }
 
 std::string formatFccVStyle(const FcpVectorStyle& st) {
-    char buf[160];
-    snprintf(buf, sizeof buf, "%.4f;%.4f;%.4f;%d;%d;%d,%d,%d,%d;%d,%d,%d,%d;%d,%d,%d,%d;%.4f,%.4f,%.4f,%.4f;%d",
+    char buf[176];
+    snprintf(buf, sizeof buf, "%.4f;%.4f;%.4f;%d;%d;%d,%d,%d,%d;%d,%d,%d,%d;%d,%d,%d,%d;%.4f,%.4f,%.4f,%.4f;%d;%d;%d",
              st.size, st.hardness, st.opacity, st.shape, st.fill ? 1 : 0,
              st.line[0], st.line[1], st.line[2], st.line[3],
              st.c1[0], st.c1[1], st.c1[2], st.c1[3],
              st.c2[0], st.c2[1], st.c2[2], st.c2[3],
              st.p[0], st.p[1], st.p[2], st.p[3],
-             st.mode);
+             st.mode, st.prSz, st.prOp);
     return std::string(buf);
 }
 
@@ -401,13 +403,17 @@ void parseFccCurvesAttr(const std::string& curvesStr,
                         std::vector<char>& outIsRect,
                         std::vector<char>& outIsInverted,
                         std::vector<char>* outIsOpen,
-                        std::vector<std::string>* outStyleToks) {
+                        std::vector<std::string>* outStyleToks,
+                        std::vector<std::vector<float>>* outPressure) {
     outAnchors.clear(); outIsRect.clear(); outIsInverted.clear();
     if (outIsOpen) outIsOpen->clear();
     if (outStyleToks) outStyleToks->clear();
+    if (outPressure) outPressure->clear();
     // 格式: [R:][I:][O:]x1,y1;x2,y2;...|x3,y3;... (R=矩形, I=反相, O=非闭合#2820)
     // A2(#2859): 每条曲线可尾随样式token ";S..."(无逗号→本解析器与旧版
     // 一致地视作非点token跳过, 不影响锚点提取; 命中S前缀则捕获供调用方解码)
+    // (#14519) 锚点可带第3值=压力 "x,y,p"(压感笔/喷枪叠加): 旧版解析器atof
+    // 读x后从首逗号+1读y, 第3值天然被忽略 → 零兼容破坏; 无第3值=满压1
     size_t cpos = 0;
     while (cpos < curvesStr.size()) {
         auto pipePos = curvesStr.find('|', cpos);
@@ -424,6 +430,7 @@ void parseFccCurvesAttr(const std::string& curvesStr,
             oneCurve = oneCurve.substr(2);
         }
         std::vector<std::pair<float,float>> pts;
+        std::vector<float> press;   // (#14519) 每锚点压力(缺省1)
         std::string styleTok;   // A2: 该曲线的尾随样式token(""=无)
         size_t ppos = 0;
         while (ppos < oneCurve.size()) {
@@ -435,6 +442,11 @@ void parseFccCurvesAttr(const std::string& curvesStr,
                 float px = (float)std::atof(ptStr.c_str());
                 float py = (float)std::atof(ptStr.c_str() + commaPos + 1);
                 pts.push_back({px, py});
+                float p = 1.f;
+                auto comma2 = ptStr.find(',', commaPos + 1);
+                if (comma2 != std::string::npos)
+                    p = (float)std::atof(ptStr.c_str() + comma2 + 1);
+                press.push_back(p);
             } else if (!ptStr.empty() && ptStr[0] == 'S' && styleTok.empty()) {
                 styleTok = ptStr;   // A2: 无逗号+S前缀=样式token(首个)
             }
@@ -448,6 +460,7 @@ void parseFccCurvesAttr(const std::string& curvesStr,
             outIsInverted.push_back(isInvertedCurve ? 1 : 0);
             if (outIsOpen) outIsOpen->push_back(isOpenCurve ? 1 : 0);
             if (outStyleToks) outStyleToks->push_back(std::move(styleTok));
+            if (outPressure) outPressure->push_back(std::move(press));
         }
         if (pipePos == std::string::npos) break;
         cpos = pipePos + 1;

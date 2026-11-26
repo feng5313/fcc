@@ -172,11 +172,13 @@ bool isStdLayerName(const char* prefix,const std::string& name);
 std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
 
 // (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量非闭合曲线, 向下合并到
-// 矢量线框图层(strokeLayer=实时dab承载层; pts=画布像素笔迹点)
+// 矢量线框图层(strokeLayer=已实时矢量渲染的笔迹层; pts=画布像素笔迹点,
+// pressures=对应控制点压力#14519 — 喷枪原始点锚点承载叠加/压感笔笔压)
 // (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
 // bindBrush=true=新笔画默认绑定当前画笔(#2862: 绑定线框勾选时)
 void editorFinishVectorStroke(Layer* strokeLayer,
                               const std::vector<std::pair<float,float>>& pts,
+                              const std::vector<float>& pressures,
                               bool bindBrush = false, bool useBgColor = false);
 
 // (#2862) 历史画笔(会话期, 画笔标签页笔迹下方可折叠类别):

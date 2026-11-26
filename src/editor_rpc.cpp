@@ -855,11 +855,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     if (vb[2] < vb[0]) { vb[0]=vb[1]=vb[2]=vb[3]=0.f; }
                     // (#14078) 与鼠标路径同流程: 笔迹承载层→转矢量曲线→向下合并
                     // (#14072-2) bind=true=右键语义: 新曲线自动绑定当前画笔
+                    // (#2878) pressures空=控制点全满压(RPC无压力语义)
                     editor::Layer* sl = ctx.addLayerAt(
                         std::clamp(ctx.activeLayerIdx + 1, 0,
                                    (int)ctx.layers.size()),
                         "vectorStrokeRpc");
-                    editor::editorFinishVectorStroke(sl, pts,
+                    editor::editorFinishVectorStroke(sl, pts, {},
                                                      args.value("bind", false));
                     json res;
                     res["ok"] = true;

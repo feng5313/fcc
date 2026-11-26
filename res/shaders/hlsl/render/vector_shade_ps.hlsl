@@ -45,5 +45,9 @@ float4 main(PS_IN i) : SV_Target {
     // lerp 在两端色间取色与alpha(端色各自带alpha → 透明可渐变)
     float4 c = lerp(vCol0, vCol1, t);
     float a = clamp(c.a * alpha, 0.0, 1.0);
-    return float4(c.rgb * a, a);         // premul (blend: ONE / INV_SRC_ALPHA)
+    // (#2878) straight输出(rgb=满强度色, a=覆盖): 矢量RT约定=straight
+    // (消费端ps.hlsl premulSample逐texel rgb*a采样/erase_tex/composite_tex
+    // 同约定)。旧premul输出被straight采样二次乘a=半透明边界cov²暗化
+    // (边线与填充交界黑线根因)。
+    return float4(c.rgb, a);   // straight (blend: SRC_ALPHA / INV_SRC_ALPHA)
 }

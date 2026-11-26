@@ -3,7 +3,11 @@
 //
 // 管线(零CPU逐像素): 锚点Catmull-Rom采样(仅几何) → 多边形解析覆盖光栅化
 // polygonCoveragePass(每像素闭式积分, 解析AA) → vectorShadePass(样式上色:
-// 双端色渐变, alpha premul over 累加写图层矢量RT)。
+// 双端色渐变, straight over 累加写图层矢量RT)。
+// (#2878) 矢量RT约定=straight(全链统一: vectorShade/eraseCov/eraseTex/
+// compositeTex写入消费+ps.hlsl premulSample逐texel rgb*a采样; 旧写入端
+// premul被straight消费端二次乘a=半透明AA边界暗化=边线与填充交界黑线根因,
+// 退出编辑的F16烘焙合成链按premul消费恰好正常=三模式表现分裂根源)。
 // 每条曲线独立pass → 曲线次序=图层内遮盖次序(#14000风主令);
 // 图层间遮盖由合成栈序决定(上层盖下层)。所有颜色含alpha通道。
 //
@@ -45,7 +49,10 @@ uint64_t layerVectorSignature(const Layer& l) {
         h = hashBits(h, open ? 1u : 0u);
         h = hashBits(h, rect ? 2u : 0u);
         h = hashBits(h, inv ? 8u : 0u);   // (#2852) 反相标志参与签名(变化→RT重渲)
-        for (const auto& p : pts) { h = hashF(h, p.x); h = hashF(h, p.y); }
+        for (const auto& p : pts) {
+            h = hashF(h, p.x); h = hashF(h, p.y);
+            h = hashF(h, p.pressure);   // (#14519) 压力参与签名(变化→RT重渲)
+        }
         if (ci < l.curveStyles.size()) {
             const auto& s = l.curveStyles[ci];
             // (#2830) 边线=画笔参数(size/hardness/opacity/color/shape)
@@ -150,35 +157,54 @@ static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) 
 
 // (#14072-1) 边线dab放置: 采样折线逐段喂入与像素笔迹**同一**放置核心
 // (strokeComputeDabsCore) — 间距/透明度/喷枪语义完全一致(矢量边线=像素
-// 笔迹渲染效果); 局部状态不污染进行中笔迹的全局间距状态
+// 笔迹渲染效果, #2878风主令: 矢量与像素零差异); 局部状态不污染进行中笔迹
+// 的全局间距状态
 // (#2846) ss=超采样系数: 半径/间距×ss(位置已是ss缩放坐标)→同一几何的
 // 高分辨率dab放置
-static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorStyle& st,
+// (#14519) pxP=控制点压力(与px折线一一对应): 段内dab压力=段首压力
+// (像素笔迹每段调用单压力的段阶梯语义); 输出dabP供paintEdgeDabs调制
+static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<float>& pxP,
+                            const Layer::VectorStyle& st,
                             bool open, float ss,
                             std::vector<float>& dabX, std::vector<float>& dabY,
-                            float& dabOpacity) {
-    dabX.clear(); dabY.clear();
+                            std::vector<float>& dabP, float& dabOpacity) {
+    dabX.clear(); dabY.clear(); dabP.clear();
     dabOpacity = st.opacity;
     if (px.empty()) return;
     float radius = std::max(st.size, 0.f) * 0.5f * ss;
     if (radius <= 0.005f) return;
-    // (#14072-8) 纹理形状(喷枪/粉笔)边线加密间距: dab重叠数≈16 → 颗粒保留
-    // 概率并集≈1, 配合MAX混合(blendMode=3)彻底消除长段低alpha缝隙
-    const bool textured = (st.shape == 2 || st.shape == 3);
-    const float spacingOv = textured ? std::max(0.5f, radius * 0.12f) : 0.f;
+    // (#2878) 间距不再加密(旧textured加密+MAX被废除): 像素笔迹同款间距 —
+    // 喷枪0.25r(ADD累积浓度∝速度/密度, #14519喷枪叠加)+粉笔/圆形0.1r(MAX)
     StrokeDabState ds;   // 局部残留状态(remDist=0 → 首调用放置初始dab)
+    size_t before, beforeP;
+    auto dabsOf = [&](float lx, float ly, float cx, float cy) {
+        before = dabX.size();
+        strokeComputeDabsCore(lx, ly, cx, cy, radius, st.shape,
+                              st.opacity, 1.f, false, &ds, dabX, dabY,
+                              dabOpacity, 0.f);
+        beforeP = dabP.size();
+    };
     // 初始dab(同笔迹起笔语义)
-    strokeComputeDabsCore(px[0].x, px[0].y, px[0].x, px[0].y, radius, st.shape,
-                          st.opacity, 1.f, false, &ds, dabX, dabY, dabOpacity,
-                          spacingOv);
+    dabsOf(px[0].x, px[0].y, px[0].x, px[0].y);
+    for (size_t i = 0; i < dabX.size() - beforeP; i++)
+        dabP.push_back(pxP.empty() ? 1.f : pxP[0]);
     for (size_t i = 1; i < px.size(); i++) {
-        size_t before = dabX.size();
+        before = dabX.size();
         strokeComputeDabsCore(px[i-1].x, px[i-1].y, px[i].x, px[i].y, radius, st.shape,
-                              st.opacity, 1.f, false, &ds, dabX, dabY, dabOpacity,
-                              spacingOv);
-        // (#14072-7) 段无dab(间距残差>段长的跳段): 补段起点dab保证采样点全覆盖
+                              st.opacity, 1.f, false, &ds, dabX, dabY,
+                              dabOpacity, 0.f);
+        // 段内dab压力=段首压力(像素笔迹=每段调用单压力的段阶梯语义,
+        // 增量渲染与全量重渲浓度一致)
+        float p0 = pxP.empty() ? 1.f : (i - 1 < pxP.size() ? pxP[i-1] : 1.f);
+        for (size_t k = 0, n = dabX.size() - before; k < n; k++)
+            dabP.push_back(p0);
+        // (#14072-7/#2878) 段无dab(间距残差>段长的跳段): 补段起点dab并
+        // 重置间距残差 — 旧版只补点不重置remDist, 连续跳段时残差继续
+        // 累积(段起点间出现>spacing空隙=边线带内竖向绿缝根因)
         if (dabX.size() == before) {
             dabX.push_back(px[i-1].x); dabY.push_back(px[i-1].y);
+            dabP.push_back(p0);
+            ds.remDist = 0.f;
         }
     }
     // (#14072-7) 尾段残差不足spacing时终点前无dab=缝隙,
@@ -189,6 +215,7 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
         float eps2 = 0.25f * ss * ss;   // (#2846) 0.5画布px阈值×ss(坐标已缩放)
         if (dx2 * dx2 + dy2 * dy2 > eps2) {
             dabX.push_back(ex); dabY.push_back(ey);
+            dabP.push_back(pxP.empty() ? 1.f : pxP.back());
         }
     }
     // (#2830) 闭合曲线闭合段补描: sampleClosedCurve每弧只采j=0..segs-1(不含
@@ -197,30 +224,59 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const Layer::VectorSt
     // dab半径盖不住=线框缝隙(此前#14072-7误设终点≈起点未覆盖此段)。
     // 终点dab已保证, 闭合段按同一间距状态补描, 段内间隔≤spacing无可见缝
     if (!open && px.size() >= 3) {
+        before = dabX.size();
         strokeComputeDabsCore(px.back().x, px.back().y, px[0].x, px[0].y, radius,
                               st.shape, st.opacity, 1.f, false, &ds, dabX, dabY,
-                              dabOpacity, spacingOv);
+                              dabOpacity, 0.f);
+        float p0 = pxP.empty() ? 1.f : pxP.back();
+        for (size_t i = 0; i < dabX.size() - before; i++)
+            dabP.push_back(p0);
     }
 }
 
-// (#14072-1) 边线绘制=像素笔迹同一paintDabs调用。
-// (#14072-8) 纹理形状(喷枪/粉笔)用blendMode=3(MAX-alpha语义直绘): 单遍成图,
-// 每像素alpha=opacity — ADD累积的随机方差是"闭合线框有缝隙"根因(实测长段
-// alpha≈0.4 vs 交叠区≈1), MAX+加密间距(见computeEdgeDabs)覆盖连续且透明度
-// 精确; 圆形/斜条仍走普通MAX绘画混合(本就无缝)。
+// (#2878) 边线绘制=像素笔迹同一paintDabs调用(blendMode=0: 喷枪shape==2
+// 自动走ADD累积/粉笔·圆形·斜条走MAX — 与像素模式混合语义逐位一致;
+// 旧blendMode=3(MAX+满基alpha)被废除: 风主令矢量与像素零差异)。
+// (#14519) 压力分桶: dab压力→桶内同压力, 半径×pow(p,0.75)(prSz)/
+// 不透明度×p(prOp)与像素笔迹实时调制同式; 桶数32视觉平滑。
+// (#2878) deterministicSeed=true: 颗粒种子确定性 — 喷枪per-dab位置哈希
+// (互补=连续喷涂); 粉笔strokeSeed=首锚点归一化坐标哈希(editor::vectorStrokeSeed,
+// 调用方传入)整笔画共用(重叠不互补=颗粒感+露填充色#14490, 像素模式per-stroke
+// 语义) → 增量渲染(起笔点同式)与全量重渲恒等。
 static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
                           const std::vector<float>& dabX, const std::vector<float>& dabY,
+                          const std::vector<float>& dabP,
                           const Layer::VectorStyle& st, float ss,
-                          float r, float g, float b, float opa) {
+                          float r, float g, float b, float opa,
+                          float strokeSeed) {
     auto* B = render::g_backend;
-    if (dabX.empty()) return false;
-    float radius = std::max(st.size, 0.f) * 0.5f * ss;   // (#2846) 半径×ss(超采样texel)
-    int blendMode = (st.shape == 2 || st.shape == 3) ? 3 : 0;
-    if (!B->beginPaintTarget(dstRT)) return false;
-    B->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(), radius, st.hardness,
-                 std::clamp(opa, 0.f, 1.f), r, g, b,
-                 blendMode, W, H, render::INVALID_TEX, st.shape, 0xF);
-    B->endPaintTarget();
+    if (dabX.empty() || !B) return false;
+    const float baseRadius = std::max(st.size, 0.f) * 0.5f * ss;   // (#2846) 半径×ss
+    const int kBuckets = 32;
+    static std::vector<int> bIdx[kBuckets];
+    for (int k = 0; k < kBuckets; k++) bIdx[k].clear();
+    for (size_t i = 0; i < dabX.size(); i++) {
+        float p = (i < dabP.size()) ? std::clamp(dabP[i], 0.f, 1.f) : 1.f;
+        int k = std::min(kBuckets - 1, (int)(p * kBuckets));
+        bIdx[k].push_back((int)i);
+    }
+    static std::vector<float> bx, by;
+    for (int k = 0; k < kBuckets; k++) {
+        if (bIdx[k].empty()) continue;
+        float p = (k + 0.5f) / kBuckets;
+        float radius = baseRadius;
+        if (st.prSz) radius *= std::max(0.05f, std::pow(p, 0.75f));
+        float bucketOpa = std::clamp(opa, 0.f, 1.f);
+        if (st.prOp) bucketOpa *= std::max(0.02f, p);
+        bx.clear(); by.clear();
+        for (int idx : bIdx[k]) { bx.push_back(dabX[idx]); by.push_back(dabY[idx]); }
+        if (!B->beginPaintTarget(dstRT)) return false;
+        B->paintDabs(bx.data(), by.data(), (int)bx.size(), radius, st.hardness,
+                     bucketOpa, r, g, b,
+                     0, W, H, render::INVALID_TEX, st.shape, 0xF, true,
+                     st.shape == 3 ? strokeSeed : -1.f);
+        B->endPaintTarget();
+    }
     return true;
 }
 
@@ -283,8 +339,52 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         bool rect = ci < data.isRect.size() && data.isRect[ci];
         bool open = ci < data.isOpen.size() && data.isOpen[ci];
         bool inv = ci < data.isInverted.size() && data.isInverted[ci];
-        sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, ss,
-                      originX, originY, px);
+        // (#2878/#14519) 喷枪(shape==2): 锚点直连折线(不经Catmull-Rom采样) —
+        // ①重复控制点(喷枪定时叠加单元)保留为零长段→每点1 dab ADD累积,
+        // 样条平滑会把重复点拟掉=叠加信息丢失; ②锚点=原始笔迹点, 直连=
+        // 像素笔迹路径精确复现。其他形状照常样条采样(光滑曲线)。
+        // pxP=锚点压力(与px一一对应, 段内dab线性插值)。
+        static std::vector<float> pxP;
+        pxP.clear();
+        if (st.shape == 2) {
+            const auto& src = data.anchors[ci];
+            px.clear();
+            px.reserve(src.size());
+            pxP.reserve(src.size());
+            for (const auto& p : src) {
+                px.push_back({cx(p.x), cy(p.y)});
+                pxP.push_back(p.pressure);
+            }
+            if (px.size() < 2) return;
+        } else {
+            sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, ss,
+                          originX, originY, px);
+            // (#14519) 采样点压力: px回归一化域(逆变换)后取**最近锚点压力**
+            // (样条过锚点, 容差内最近锚点≈真实参数位置; 压力沿笔画缓变→
+            // 误差小)。无此步则压力数组空=重渲恒满压, 压感笔画收尾跳变。
+            // 仅当锚点存在非满压(压感笔迹)时重采样(纯鼠标笔画=全1跳过)。
+            const auto& src = data.anchors[ci];
+            bool hasPress = false;
+            for (const auto& a : src)
+                if (a.pressure < 0.999f) { hasPress = true; break; }
+            if (hasPress && !px.empty() && !src.empty()) {
+                pxP.resize(px.size());
+                // 逆变换: px = norm*canvas*ss - origin*ss → norm=(px/ss+origin)/canvas
+                const float invW = 1.f / (float)canvasW;
+                const float invH = 1.f / (float)canvasH;
+                for (size_t i = 0; i < px.size(); i++) {
+                    float nx = (px[i].x / ss + originX) * invW;
+                    float ny = (px[i].y / ss + originY) * invH;
+                    float best = 1e30f, pr = 1.f;
+                    for (const auto& a : src) {
+                        float ddx = a.x - nx, ddy = a.y - ny;
+                        float d2 = ddx * ddx + ddy * ddy;
+                        if (d2 < best) { best = d2; pr = a.pressure; }
+                    }
+                    pxP[i] = pr;
+                }
+            }
+        }
         if (px.empty()) return;
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp,
@@ -328,9 +428,16 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         // 渐变填充置gradFill→渐变边线; 绑定画笔清gradFill→画笔色边线;
         // #14080: 渐变双色全透明=清除渐变→画笔色边线)
         if (st.size > 0.01f && st.hardness > 0.01f && st.opacity > 0.01f) {
-            static std::vector<float> dabX, dabY;
+            static std::vector<float> dabX, dabY, dabP;
             float dabOpacity = st.opacity;
-            computeEdgeDabs(px, st, open, ss, dabX, dabY, dabOpacity);   // (#14072-1) 统一放置
+            computeEdgeDabs(px, pxP, st, open, ss, dabX, dabY, dabP, dabOpacity);   // (#14072-1) 统一放置
+            // (#2878) 粉笔笔画种子: 首锚点归一化坐标哈希(与增量渲染起笔点
+            // 同式=恒等; 喷枪/其他形状=-1不用)
+            float chalkSeed = -1.f;
+            if (st.shape == 3 && ci < data.anchors.size() && !data.anchors[ci].empty()) {
+                const auto& a0 = data.anchors[ci][0];
+                chalkSeed = editor::vectorStrokeSeed(a0.x, a0.y);
+            }
             // (#2847风主令) 区域光栅剔除越界dab: RT只覆盖画布可见区域, 高倍缩放
             // 时整条曲线的dab足迹可达数万枚×半径(=size×ss/2)数百px → GPU开销
             // 随放大平方级膨胀, 矢量当帧画不完=风主实测"矢量来不及显示, 露底色
@@ -341,9 +448,11 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                 for (size_t i = 0; i < dabX.size(); i++)
                     if (dabX[i] >= -pad && dabX[i] <= (float)W + pad &&
                         dabY[i] >= -pad && dabY[i] <= (float)H + pad) {
-                        dabX[keep] = dabX[i]; dabY[keep] = dabY[i]; keep++;
+                        dabX[keep] = dabX[i]; dabY[keep] = dabY[i];
+                        dabP[keep] = (i < dabP.size()) ? dabP[i] : 1.f;
+                        keep++;
                     }
-                dabX.resize(keep); dabY.resize(keep);
+                dabX.resize(keep); dabY.resize(keep); dabP.resize(keep);
             }
             if (!dabX.empty()) {
                 // (#14072-1) 边线承载RT: Krita式dab在透明底自累积(笔迹内
@@ -386,7 +495,9 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                         return std::clamp(t, 0.f, 0.9999f);
                     };
                     static std::vector<float> bX[kBuckets], bY[kBuckets];
+                    static std::vector<float> bDummyP;
                     for (int k = 0; k < kBuckets; k++) { bX[k].clear(); bY[k].clear(); }
+                    bDummyP.clear();
                     for (size_t i = 0; i < dabX.size(); i++) {
                         float t = gradT(dabX[i], dabY[i]);
                         int k = (int)(t * kBuckets);
@@ -400,20 +511,30 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                         float b = (st.gc1[2] + (st.gc2[2] - st.gc1[2]) * u) / 255.f;
                         float a = (st.gc1[3] + (st.gc2[3] - st.gc1[3]) * u) / 255.f;
                         // (#14072-1) 桶透明度=双色alpha插值本身(不乘st.opacity)
-                        paintEdgeDabs(eDst, W, H, bX[k], bY[k], st, ss, r, g, b, a);
+                        // (#2878) 渐变边线非喷枪主流场景: 压力数组随主列表(桶内
+                        // 取对应压力); 渐变+喷枪组合罕见, 压力并桶用dabP均值
+                        bDummyP.assign(bX[k].size(), 1.f);
+                        paintEdgeDabs(eDst, W, H, bX[k], bY[k], bDummyP, st, ss, r, g, b, a,
+                                      chalkSeed);
                     }
                 } else {
-                    // (#14072-1) 普通边线: 色RGB+核心输出的有效透明度(=像素笔迹同款)
-                    paintEdgeDabs(eDst, W, H, dabX, dabY, st, ss,
+                    // (#2878) 普通边线: dab透明度=st.opacity(与像素笔迹完全
+                    // 同款, 风主令#14517矢量=像素零差异; 旧"不透明贴纸opa=1"
+                    // 废除); 压力调制见paintEdgeDabs分桶(prSz/prOp)
+                    paintEdgeDabs(eDst, W, H, dabX, dabY, dabP, st, ss,
                                   st.color[0] / 255.f, st.color[1] / 255.f,
-                                  st.color[2] / 255.f, dabOpacity);
+                                  st.color[2] / 255.f, dabOpacity, chalkSeed);
                 }
                 // 承载RT整体over合成进矢量RT(straight-alpha 1:1)
-                // (#14072-7) 半透明边线与渐变填充重叠部分只渲染边线:
-                // 先挖除填充在边线覆盖区的alpha(dst.a*=(1-edge.a)), 再合成边线
+                // (#2878) 先挖除填充再合成边线(边线区域填充不贡献):
+                // 覆盖mask M=saturate(a/st.opacity) — 边线主体(a≥opacity)
+                // 填充全挖(不论半透明与否完全遮盖渐变填充#14489, 边线显示
+                // 纯边线色), dab抗锯齿软边(a<opacity)按a/opacity比例保留填充
+                // (AA区与填充色宽融合带#14497), 颗粒间隙(a=0, 喷枪/粉笔)
+                // 填充原样保留露出填充色(#14490风主令)。
                 // (#2852) 反相闭合线框同样先挖后画: 边线覆盖外部线框的渐变填充
                 if (edgeOk && !open && (gradOn || inv))
-                    B->eraseTexPass(dstRT, edgeRT);
+                    B->eraseTexPass(dstRT, edgeRT, st.opacity);
                 if (edgeOk)
                     B->compositeTexPass(dstRT, edgeRT, render::INVALID_TEX, 0, 0, 0xF);
             }

@@ -244,13 +244,23 @@ public:
   // texW/texH = 纹理尺寸
   // selTex = 选区纹理句柄 (INVALID_TEX=无选区限制)
   // channelMask = 通道写入过滤位掩码 bit0=R bit1=G bit2=B bit3=A (0xF=全通道)
+  // deterministicSeed(#2878) = true: 颗粒种子确定性 — 矢量渲染重渲与增量
+  // 渲染结果恒等(绘画中=完成后一致根保障); false(默认)=时序种子(像素笔迹
+  // 行为, 与旧版逐位一致)
+  // 确定性种子分形:
+  //   喷枪(shape==2): per-dab位置哈希(重叠dab颗粒互补=连续喷涂)
+  //   粉笔(shape==3): strokeSeed>=0时整笔画共用(重叠不互补=颗粒感, 同像素
+  //   模式per-stroke语义; 由调用方按笔画身份算好传入, 如首锚点坐标哈希);
+  //   strokeSeed<0(默认)回退per-dab位置哈希
   virtual void paintDabs(const float* dabX, const float* dabY, int dabCount,
                          float radius, float hardness, float opacity,
                          float r, float g, float b,
                          int blendMode, int texW, int texH,
                          TexHandle selTex = INVALID_TEX,
                          int shape = 0,
-                         int channelMask = 0xF) = 0;
+                         int channelMask = 0xF,
+                         bool deterministicSeed = false,
+                         float strokeSeed = -1.f) = 0;
   // (#2678) 渐变填充: 单quad覆盖整个paint target, per-pixel按位置计算t
   // (0=线性 1=径向 2=角度), 颜色=c1→c2插值(含alpha), 预乘src-over混合。
   // 坐标=图层像素坐标; 着色器未就绪返回false(调用方回退CPU路径)。
@@ -441,11 +451,13 @@ public:
     (void)dstRT; (void)srcTex; (void)clipTex; (void)ox; (void)oy;
     (void)channelMask;
   }
-  // (#14072-7) 边线区域挖除: dst.a *= (1-src.a), RGB保持 — 半透明边线与
-  // 渐变填充重叠部分只渲染边线(填充在边线覆盖区不贡献)。straight存储
-  // RGB不可乘(1-s)(#2734黑边), 故仅降A由straight合成自然衰减RGB贡献。
-  virtual void eraseTexPass(TexHandle dstRT, TexHandle srcTex) {
-    (void)dstRT; (void)srcTex;
+  // (#14072-7/#2878) 边线区域挖除: dst.a *= (1-M), RGB保持(straight存储RGB
+  // 不可乘(1-s), #2734黑边)。(#2878)覆盖mask M=saturate(src.a/opacity):
+  // 边线主体(a≥opacity)填充全挖(不论是否半透明完全遮盖渐变填充#14489),
+  // dab抗锯齿软边按a/opacity比例保留填充(AA区与填充融合#14497), 未覆盖处
+  // (a=0颗粒间隙)填充保留(#14490)。
+  virtual void eraseTexPass(TexHandle dstRT, TexHandle srcTex, float opacity) {
+    (void)dstRT; (void)srcTex; (void)opacity;
   }
   // (#2852) 矢量反相挖孔: dst(premul RGBA)整体×(1-cov.r) — covTex=
   // polygonCoveragePass产物(R=解析AA覆盖, A恒1); 与eraseTexPass(src.a=

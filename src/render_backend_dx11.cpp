@@ -325,6 +325,7 @@ public:
         SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
         SAFE_RELEASE(m_polyCB);
         SAFE_RELEASE(m_vectorPS); SAFE_RELEASE(m_vectorCB);   // (#2820) 矢量上色pass
+        SAFE_RELEASE(m_vectorShadeBlend);   // (#2878) straight over
         SAFE_RELEASE(m_polyEdgeBuf); SAFE_RELEASE(m_polyEdgeSRV); m_polyEdgeCap = 0;
         for (int i = 0; i < 4; i++) {
             SAFE_RELEASE(m_warpArrBuf[i]); SAFE_RELEASE(m_warpArrSRV[i]);
@@ -1208,7 +1209,9 @@ public:
                    int blendMode, int texW, int texH,
                    TexHandle selTex = INVALID_TEX,
                    int shape = 0,
-                   int channelMask = 0xF) override {
+                   int channelMask = 0xF,
+                   bool deterministicSeed = false,
+                   float strokeSeed = -1.f) override {
         if (dabCount <= 0 || texW <= 0 || texH <= 0) return;
         if ((channelMask & 0xF) == 0) return; // 通道过滤: 无可写通道, 跳过绘制
         // #2228 主线程零编译: 缺对象(后台编译中/失败)→kick+跳过本批dab
@@ -1282,10 +1285,28 @@ public:
         // - 喷枪(shape==2): per-dab种子(frameSeed*1000+d), 重叠dab颗粒互补 → 连续笔迹
         // - 粉笔(shape==3): per-stroke种子(frameSeed), 同一笔画所有dab共用 → 重叠不互补 → 颗粒感
         //   不同笔画/图层的frameSeed递增 → 颗粒图案不同 → 合并时自然叠加
+        // - deterministicSeed(#2878): 确定性种子 — 矢量渲染全量重渲与增量渲染恒等:
+        //   喷枪=per-dab位置哈希(重叠互补=连续喷涂语义);
+        //   粉笔=strokeSeed(>=0)整笔画共用(调用方按笔画身份传入, 如首锚点
+        //   坐标哈希; 重叠不互补=颗粒感+露填充色, 同像素模式per-stroke语义
+        //   #14490) — strokeSeed<0回退位置哈希(每dab图案独立互补填平颗粒)
         for (int d = 0; d < dabCount; d++) {
             float dx = dabX[d], dy = dabY[d];
-            float dabSeed = (shape == 3) ? (float)s_frameSeed
-                                         : (float)(s_frameSeed * 1000 + (uint32_t)d);
+            float dabSeed;
+            if (deterministicSeed) {
+                if (shape == 3 && strokeSeed >= 0.f) {
+                    dabSeed = strokeSeed;   // 粉笔笔画级恒定种子
+                } else {
+                    // 位置哈希: 量化0.125纹素防浮点噪声; 混合后均匀映射[0,1000)
+                    uint32_t hx = (uint32_t)(dx * 8.f), hy = (uint32_t)(dy * 8.f);
+                    uint32_t h = hx * 73856093u ^ hy * 19349663u;
+                    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+                    dabSeed = (float)(h & 0xFFFFFFu) * (1000.f / 16777216.f);
+                }
+            } else {
+                dabSeed = (shape == 3) ? (float)s_frameSeed
+                                       : (float)(s_frameSeed * 1000 + (uint32_t)d);
+            }
             verts[vi++] = dx - r2; verts[vi++] = dy - r2; verts[vi++] = -1; verts[vi++] = -1; verts[vi++] = dabSeed;
             verts[vi++] = dx + r2; verts[vi++] = dy - r2; verts[vi++] =  1; verts[vi++] = -1; verts[vi++] = dabSeed;
             verts[vi++] = dx - r2; verts[vi++] = dy + r2; verts[vi++] = -1; verts[vi++] =  1; verts[vi++] = dabSeed;
@@ -2534,9 +2555,11 @@ public:
         endPaintTarget();
     }
 
-    // (#14072-7) 边线区域挖除: dst.a *= (1-src.a), RGB保持 — 半透明边线与
-    // 渐变填充重叠部分只渲染边线。dst取快照(读写同纹理禁止), Replace直写
-    void eraseTexPass(TexHandle dstRT, TexHandle srcTex) override {
+    // (#14072-7/#2878) 边线区域挖除: dst.a *= (1-M), RGB保持。(#2878)覆盖mask
+    // M=saturate(src.a/opacity): 主体全挖(完全遮盖填充#14489)/AA软边按a/opac
+    // ity比例保留填充(#14497)/颗粒间隙(a=0)保留填充(#14490)。
+    // dst取快照(读写同纹理禁止), Replace直写
+    void eraseTexPass(TexHandle dstRT, TexHandle srcTex, float opacity) override {
         if (!m_eraseTexPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
             return;
@@ -2565,7 +2588,8 @@ public:
             return;
         }
         struct EraseTexCB { float p0[4]; };
-        EraseTexCB cb = {};   // 预留(当前shader无常量), 保持CB管线一致
+        EraseTexCB cb = {};
+        cb.p0[0] = 1.f / std::max(opacity, 1e-3f);   // (#2878) invOpacity=覆盖mask分母
         if (!writeCB(&m_eraseTexCB, sizeof(cb), &cb)) return;   // 快照留在缓存
         if (!beginPaintTarget(dstRT)) return;                   // 快照留在缓存
         drawEditorPassQuad(m_eraseTexPS, m_eraseTexCB, qit->second.srv,
@@ -3203,8 +3227,24 @@ public:
         if (!beginPaintTarget(dstRT)) return false;
         setScissorRect(bbox[0], bbox[1], bbox[2] - bbox[0] + 1,
                        bbox[3] - bbox[1] + 1);
+        // (#2878) straight over(SRC_ALPHA/INV_SRC_ALPHA): 矢量RT约定=straight
+        // (ps.hlsl premulSample逐texel rgb*a采样)。旧premul over(ONE/INV_SRC_
+        // ALPHA)+premul输出被straight采样二次乘a=半透明边界cov²暗化(边线
+        // 与填充交界黑线根因)
+        if (!m_vectorShadeBlend) {
+            D3D11_BLEND_DESC bd = {};
+            bd.RenderTarget[0].BlendEnable = TRUE;
+            bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+            bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+            bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+            bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_SRC_ALPHA;
+            bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+            bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+            bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+            g_dx11.device->CreateBlendState(&bd, &m_vectorShadeBlend);
+        }
         drawEditorPassQuad(m_vectorPS, m_vectorCB, cit->second.srv, nullptr,
-                           m_blendState);   // premul over(ONE / INV_SRC_ALPHA)
+                           m_vectorShadeBlend);
         setScissorRect(0, 0, 0, 0);
         endPaintTarget();
         return true;
@@ -3468,6 +3508,7 @@ private:
     ID3D11Buffer* m_polyCB = nullptr;       // (#2741④) 多边形覆盖 PS CB(ctrl)
     ID3D11PixelShader* m_vectorPS = nullptr;  // (#2820) 矢量线框上色pass
     ID3D11Buffer* m_vectorCB = nullptr;       // (#2820) 矢量上色 PS CB
+    ID3D11BlendState* m_vectorShadeBlend = nullptr;   // (#2878) straight over
     ID3D11Buffer* m_polyEdgeBuf = nullptr;  // 边数组StructuredBuffer(t0)
     ID3D11ShaderResourceView* m_polyEdgeSRV = nullptr;
     UINT m_polyEdgeCap = 0;                 // 边元素容量(幂等升容)

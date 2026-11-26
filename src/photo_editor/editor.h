@@ -49,6 +49,19 @@ enum class BrushShape : int {
 
 enum class InputMode { MouseTouch, Touch };
 
+// (#2878) 粉笔(shape==3)矢量渲染笔画种子: 首锚点归一化坐标哈希 →
+// 同一笔画所有dab共用同一颗粒图案(与像素模式per-stroke种子语义一致:
+// 重叠不互补=颗粒感, 未覆盖处露填充色#14490); 位置哈希会使每个dab图案
+// 独立互补填平颗粒。首锚点=绘画起笔点(拟合保留首点), 归一化域量化
+// 1024档: 幂等(重渲/保存重载恒同种子, 序列化精度1e-6<<量化步长)。
+// 喷枪不适用(颗粒互补=连续喷涂语义), 保持per-dab位置哈希。
+inline float vectorStrokeSeed(float nx, float ny) {
+    uint32_t hx = (uint32_t)(nx * 1024.f), hy = (uint32_t)(ny * 1024.f);
+    uint32_t h = hx * 73856093u ^ hy * 19349663u;
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    return (float)(h & 0xFFFFFFu) * (1000.f / 16777216.f);
+}
+
 enum BlendMode {
     BlendNormal = 0, BlendMultiply, BlendScreen, BlendOverlay,
     BlendDarken, BlendLighten, BlendColorDodge, BlendColorBurn,
@@ -200,8 +213,9 @@ struct Layer {
         return false;
     }
     // curve图层自有锚点(0-1归一化坐标), 不依赖overlay系统
-    struct CurvePt{float x,y;};
-    // 每个子vector = 一条独立贝塞尔曲线的锚点
+    // (#14519风主令) pressure=控制点压力(0~1): 压感笔笔压/喷枪叠加单元强度,
+    // 调制笔迹渲染dab强度(见editor_vector.cpp pressure分桶); 鼠标/触摸=满压1
+    struct CurvePt{float x,y;float pressure=1.f;};    // 每个子vector = 一条独立贝塞尔曲线的锚点
     // 同一图层可包含多条曲线, mask为所有曲线的并集
     std::vector<std::vector<CurvePt>> curveAnchors;
     // 每条曲线是否为矩形线框(与curveAnchors一一对应), mask生成时4角直线多边形
@@ -227,6 +241,9 @@ struct Layer {
         float gx1 = 0.f, gy1 = 0.f;           // 渐变控制点1(画布归一化坐标)
         float gx2 = 1.f, gy2 = 1.f;           // 渐变控制点2(画布归一化坐标)
         int gradMode = 0;                     // 渐变模式(#2858): 0=线性 1=径向 2=角度(与ctx.gradient.type一致)
+        // (#14519) 压感调制(同brush开关快照; 锚点级pressure见CurvePt):
+        // prSz=压力调制dab半径(×pow(p,0.75)), prOp=压力调制dab不透明度(×p)
+        bool prSz = true, prOp = false;
     };
     std::vector<VectorStyle> curveStyles;     // 与curveAnchors一一对应
     // 每条曲线是否非闭合(与curveAnchors一一对应, Alt画线): 只描边不填充,
