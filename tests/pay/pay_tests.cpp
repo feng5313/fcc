@@ -5,7 +5,7 @@
 //   1. 密码学：SHA-256/HMAC-SHA256 官方向量、HKDF RFC 5869 官方向量、AES-GCM 往返+防篡改
 //   2. HWID 稳定性：同机两次派生一致
 //   3. 计费向量：0/1/29/30/31/182/365/366/730/1000 天 pCents/owe/封顶（两年不累计）
-//   4. 月付/年付/结清/顶格 72 重置后 anchor/owe/inst/paidCents 状态断言
+//   4. 月付/年付/结清/顶格 36 重置后 anchor/owe/inst/paidCents 状态断言
 //   5. 三副本：R1 破坏→仲裁恢复同步；全毁→首装；counter 回滚→被拒
 //   6. 删除事件：unl 写入后 daysUsed 停止增长（时钟注入）
 //   7. 时钟回拨防护：days 只增不减；chFail 豁免（冲抵 90 天等值+提醒延迟）
@@ -209,26 +209,26 @@ static void testHwidStable() {
 static void testBillingVectors() {
     banner("billing: fixed yearly fee ladder (no cap)");
 
-    // 单一计费模式：应付 = 满整年 × 固定年费 3600（无上限；超两年多次付费）
+    // 单一计费模式：应付 = 满整年 × 固定年费 1800（无上限；超两年多次付费）
     struct Vec { uint64_t d; uint64_t owe; };
     const Vec v[] = {
         { 0,    0 },      // 未使用
         { 1,    0 },      // 当年未满 → 无应付（提前付费=捐赠+倍率）
         { 364,  0 },      // 差一天满首年 → 0
-        { 365,  3600 },   // 满首年 → 应付一年费
-        { 366,  3600 },
-        { 729,  3600 },   // 差一天满 2 年
-        { 730,  7200 },   // 满 2 年（超两年 → 多次付费，无封顶）
-        { 1000, 7200 },
-        { 1095, 10800 },  // 满 3 年，线性累计
+        { 365,  1800 },   // 满首年 → 应付一年费
+        { 366,  1800 },
+        { 729,  1800 },   // 差一天满 2 年
+        { 730,  3600 },   // 满 2 年（超两年 → 多次付费，无封顶）
+        { 1000, 3600 },
+        { 1095, 5400 },  // 满 3 年，线性累计
     };
     for (const auto& e : v)
         CHECK_EQ_U64(pay::oweForBillDays(e.d), e.owe);
     // 边界复核
     CHECK_EQ_U64(pay::oweForBillDays(364), 0);
-    CHECK_EQ_U64(pay::oweForBillDays(365), 3600);
-    CHECK_EQ_U64(pay::oweForBillDays(729), 3600);
-    CHECK_EQ_U64(pay::oweForBillDays(730), 7200);
+    CHECK_EQ_U64(pay::oweForBillDays(365), 1800);
+    CHECK_EQ_U64(pay::oweForBillDays(729), 1800);
+    CHECK_EQ_U64(pay::oweForBillDays(730), 3600);
 }
 
 // =====================================================================================
@@ -242,13 +242,13 @@ static void testPaymentsLifecycle() {
     CHECK_EQ_U64(pay::daysUsed(), 0);
     CHECK_EQ_U64(pay::oweCents(), 0);
 
-    // day182（账期182，提前付费=捐赠）：付固定 3600；注入倍率 r=2 →
+    // day182（账期182，提前付费=捐赠）：付固定 1800；注入倍率 r=2 →
     // 捐赠跨度 (365-182)×2 = 366d ≤730 → 暂停计费 366 天（T182 起）
     relaunch(dayFT(182));
     CHECK_EQ_U64(pay::oweCents(), 0);                // 首年未满 → 无应付（捐赠区）
     pay::setBonusRandomForTest(2);
     CHECK(pay::applyYearlyPayment());
-    CHECK_EQ_U64(pay::paidCents(), 3600);
+    CHECK_EQ_U64(pay::paidCents(), 1800);
     CHECK_EQ_U64(pay::lastPayBonusDays(), 366);      // (365-182)×2（暂停计费天数）
     CHECK_EQ_U64(pay::lastPayBonusMult(), 2);        // 内部倍率（UI 不提及）
     CHECK(!pay::permFreeActive());                   // ≤730 → 暂停而非永久
@@ -263,7 +263,7 @@ static void testPaymentsLifecycle() {
     relaunch(dayFT(609));
     CHECK_EQ_U64(pay::oweCents(), 0);                // 账期 243 < 365 → 无应付
     CHECK(pay::applyYearlyPayment());
-    CHECK_EQ_U64(pay::paidCents(), 7200);
+    CHECK_EQ_U64(pay::paidCents(), 3600);
     CHECK_EQ_U64(pay::lastPayBonusDays(), 244);      // (365-243)×2
     CHECK_EQ_U64(pay::oweCents(), 0);
 
@@ -276,7 +276,7 @@ static void testPaymentsLifecycle() {
     CHECK(pay::applyYearlyPayment());
     CHECK_EQ_U64(pay::lastPayBonusDays(), 3350);
     CHECK_EQ_U64(pay::lastPayBonusMult(), 10);
-    CHECK_EQ_U64(pay::paidCents(), 3600);
+    CHECK_EQ_U64(pay::paidCents(), 1800);
     CHECK(pay::permFreeActive());                    // >730 → 永久停止计费
     relaunch(dayFT(1000));
     CHECK_EQ_U64(pay::oweCents(), 0);                // 冻结在 pauseFrom=T30
@@ -292,38 +292,38 @@ static void testPaymentsLifecycle() {
     relaunch(dayFT(549));                            // 期满：anchor=T0+366=T366
     CHECK_EQ_U64(pay::oweCents(), 0);                // 账期 elapsed(T366,T549)=183
     relaunch(dayFT(800));
-    CHECK_EQ_U64(pay::oweCents(), 3600);             // 账期 434 满一年 → 应付
+    CHECK_EQ_U64(pay::oweCents(), 1800);             // 账期 434 满一年 → 应付
 
     // 年付@day400（满首年应付一笔）：付款覆盖首年 → 第 2 年度进行中 → 应付 0
     setup();
     pay::init();
     relaunch(dayFT(400));
-    CHECK_EQ_U64(pay::oweCents(), 3600);             // 满首年应付年费
+    CHECK_EQ_U64(pay::oweCents(), 1800);             // 满首年应付年费
     CHECK(pay::applyYearlyPayment());                // 覆盖首个使用年度
-    CHECK_EQ_U64(pay::paidCents(), 3600);
+    CHECK_EQ_U64(pay::paidCents(), 1800);
     CHECK_EQ_U64(pay::oweCents(), 0);
     relaunch(dayFT(500));
     CHECK_EQ_U64(pay::oweCents(), 0);                // 第 2 年度未满
 
-    // 满两年多次付费链（无封顶，风主令 #10787）：day731 → 应付 7200 →
+    // 满两年多次付费链（无封顶，风主令 #10787）：day731 → 应付 3600 →
     // 付一年费覆盖首年 → 仍欠第 2 年 → 再付一次清结
     setup();
     pay::init();
     relaunch(dayFT(731));
-    CHECK_EQ_U64(pay::oweCents(), 7200);             // 两整年（无封顶）
+    CHECK_EQ_U64(pay::oweCents(), 3600);             // 两整年（无封顶）
     CHECK(pay::badgeVisible());
     CHECK(pay::applyYearlyPayment());
-    CHECK_EQ_U64(pay::paidCents(), 3600);
-    CHECK_EQ_U64(pay::oweCents(), 3600);             // 第 2 年仍欠 → 多次付费
+    CHECK_EQ_U64(pay::paidCents(), 1800);
+    CHECK_EQ_U64(pay::oweCents(), 1800);             // 第 2 年仍欠 → 多次付费
     CHECK(pay::applyYearlyPayment());
-    CHECK_EQ_U64(pay::paidCents(), 7200);
+    CHECK_EQ_U64(pay::paidCents(), 3600);
     CHECK_EQ_U64(pay::oweCents(), 0);
 
     // 重启后状态持久（三副本）
     relaunch(dayFT(732));
     CHECK_EQ_U64(pay::daysUsed(), 732);              // 计时连续（无重置机制）
     CHECK_EQ_U64(pay::oweCents(), 0);
-    CHECK_EQ_U64(pay::paidCents(), 7200);
+    CHECK_EQ_U64(pay::paidCents(), 3600);
 
     pay::setBonusRandomForTest(-1);                  // 恢复真实随机
 }
@@ -457,13 +457,13 @@ static void testClockRollback() {
     pay::init();
     relaunch(dayFT(400));
     CHECK_EQ_U64(pay::daysUsed(), 400);
-    CHECK_EQ_U64(pay::oweCents(), 3600);             // 满首年 → 应付年费一笔
+    CHECK_EQ_U64(pay::oweCents(), 1800);             // 满首年 → 应付年费一笔
     CHECK(pay::badgeVisible());                      // 应付>0 且未延迟 → 提示
 
     // 时钟回拨到 day100：days/owe 不回退（lastRun 峰值）
     relaunch(dayFT(100));
     CHECK_EQ_U64(pay::daysUsed(), 400);
-    CHECK_EQ_U64(pay::oweCents(), 3600);
+    CHECK_EQ_U64(pay::oweCents(), 1800);
     CHECK(pay::badgeVisible());
 
     // 时钟回拨到过去极远：同上
@@ -482,7 +482,7 @@ static void testChannelFailExemption() {
     setup();
     pay::init();
     relaunch(dayFT(394));
-    CHECK_EQ_U64(pay::oweCents(), 3600);             // 满首年 → 应付一笔年费
+    CHECK_EQ_U64(pay::oweCents(), 1800);             // 满首年 → 应付一笔年费
     CHECK(pay::channelOk());
     CHECK(!pay::badgeVisible());                     // 未满 13 个月，绝不提示
     relaunch(dayFT(395));
@@ -492,7 +492,7 @@ static void testChannelFailExemption() {
     CHECK(pay::recordChannelFailure());
     CHECK(!pay::channelOk());                        // 30 天内通道不健康
     CHECK(!pay::badgeVisible());                     // 提醒延迟 30 天
-    CHECK_EQ_U64(pay::oweCents(), 3600);             // 应付不变（无冲抵）
+    CHECK_EQ_U64(pay::oweCents(), 1800);             // 应付不变（无冲抵）
     CHECK_EQ_U64(pay::chFailExemptUntilFt(), dayFT(395 + 30));
 
     // 30 天冷却内重复故障不记
@@ -504,10 +504,10 @@ static void testChannelFailExemption() {
     CHECK(!pay::channelOk());
     CHECK(!pay::badgeVisible());
 
-    // day426（chFail+31d）：恢复提醒；应付仍为满首年一笔 3600（无冲抵）
+    // day426（chFail+31d）：恢复提醒；应付仍为满首年一笔 1800（无冲抵）
     relaunch(dayFT(426));
     CHECK(pay::channelOk());
-    CHECK_EQ_U64(pay::oweCents(), 3600);
+    CHECK_EQ_U64(pay::oweCents(), 1800);
     CHECK(pay::badgeVisible());
     CHECK_EQ_U64(pay::chFailExemptUntilFt(), 0);     // 过期后不再显示
 }
@@ -530,7 +530,7 @@ static void testPayUiFormatting() {
     banner("pay_ui: money/date formatting");
 
     CHECK(pay::formatCents(1999) == "19.99");
-    CHECK(pay::formatCents(7200) == "72.00");
+    CHECK(pay::formatCents(3600) == "36.00");
     CHECK(pay::formatCents(0) == "0.00");
     CHECK(pay::formatCents(5) == "0.05");
     CHECK(pay::formatCents(12) == "0.12");
@@ -566,15 +566,15 @@ static void testPayUiPlans() {
     setup();
     pay::init();
     relaunch(dayFT(0));
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 3600);   // 固定年费 36.00
+    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 1800);   // 固定年费 18.00
     CHECK(pay::planAvailable((int)pay::PayPlan::Year));                  // 唯一可选方案
 
     relaunch(dayFT(182));
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 3600);   // 恒定（无时点定价）
+    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 1800);   // 恒定（无时点定价）
     CHECK(pay::planAvailable((int)pay::PayPlan::Year));
 
     relaunch(dayFT(730));
-    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 3600);   // 满两年付款仍单笔年费（多次付费）
+    CHECK_EQ_U64(pay::planAmountCents((int)pay::PayPlan::Year), 1800);   // 满两年付款仍单笔年费（多次付费）
     CHECK(pay::planAvailable((int)pay::PayPlan::Year));
 }
 
@@ -647,7 +647,7 @@ static void testPayUiChannelMachine() {
     CHECK(!pay::channelOk());
     pay::payDlgClose();
 
-    // ③ start=Ok（注入即时成功）→ 立即落账 dlg:ok（年付固定 3600 @day182）
+    // ③ start=Ok（注入即时成功）→ 立即落账 dlg:ok（年付固定 1800 @day182）
     setup();
     pay::init();
     relaunch(dayFT(182));
@@ -655,7 +655,7 @@ static void testPayUiChannelMachine() {
     payDlgWalkToConfirm();
     pay::payDlgStartTransfer();
     CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
-    CHECK_EQ_U64(pay::paidCents(), 3600);
+    CHECK_EQ_U64(pay::paidCents(), 1800);
     pay::payDlgClose();
 
     // ④ 按钮检测 Unknown → 留在页面提示（无脑不重试）
@@ -677,7 +677,7 @@ static void testPayUiChannelMachine() {
     g_uiScript.poll = "ok";
     CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
     CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
-    CHECK_EQ_U64(pay::paidCents(), 3600);            // 同一笔：④未落账，此处落账
+    CHECK_EQ_U64(pay::paidCents(), 1800);            // 同一笔：④未落账，此处落账
     pay::payDlgClose();
 
     // ⑥ 「取消支付」未确认付款 → api.check 一次后关对话框 + stop
@@ -703,7 +703,7 @@ static void testPayUiChannelMachine() {
     pay::payDlgCancelClicked();
     CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
     CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
-    CHECK_EQ_U64(pay::paidCents(), 3600);            // 取消按钮也落账（#10811）
+    CHECK_EQ_U64(pay::paidCents(), 1800);            // 取消按钮也落账（#10811）
     pay::payDlgClose();
 
     pay::setChannelApiForTest(pay::ChannelApi{});    // 桩解除
@@ -1211,7 +1211,7 @@ static void testAlipayChannelMatrix() {
     pay::ChannelRequest req;
     req.kind = 0;
     req.plan = (int)pay::PayPlan::Year;
-    req.amountCents = 3600;
+    req.amountCents = 1800;
     pay::ChannelApi api = pay::channel::channelApi();
 
     // ① 成功链：precreate 出码 → check 三态（查无×2=Unknown → TRADE_SUCCESS 验签 Ok）
@@ -1297,7 +1297,7 @@ static void testAlipayChannelMatrix() {
         for (size_t j = i + 1; j < nos.size(); j++)
             CHECK(nos[i] != nos[j]);
 
-    // ⑫ pay_ui 集成：注入真通道 api + mock 网关，按钮检测落账（年付固定 3600 @day182）
+    // ⑫ pay_ui 集成：注入真通道 api + mock 网关，按钮检测落账（年付固定 1800 @day182）
     setup();
     pay::init();
     relaunch(dayFT(182));
@@ -1310,7 +1310,7 @@ static void testAlipayChannelMatrix() {
     pay::payDlgCheckClicked();                        // 用户扫码付款后点按钮
     CHECK(pay::payDlgPumpOnce() == pay::TransferOutcome::Ok);
     CHECK(strcmp(pay::uiStateStr(), "dlg:ok") == 0);
-    CHECK_EQ_U64(pay::paidCents(), 3600);
+    CHECK_EQ_U64(pay::paidCents(), 1800);
     pay::payDlgClose();
 
     // ⑬ 集成：单次真实故障（HTTP 500）→ 立即豁免 Fail（不再×3）
@@ -1362,7 +1362,7 @@ static int ppGateway(const pay::channel::GatewayRequest& gr, std::string& body) 
         if (g_pp.mode == "pdtfail") { body = "FAIL\n"; return 200; }
         std::string inv = pay::channel::liveInfo().outTradeNo;
         if (g_pp.mode == "invbad") inv = "FCCOTHER000000000000";
-        const char* gross = g_pp.mode == "amtbad" ? "1.00" : "36.00";
+        const char* gross = g_pp.mode == "amtbad" ? "1.00" : "18.00";
         body = std::string("SUCCESS\npayment_status=Completed\nmc_gross=") +
                gross + "\nmc_currency=USD\ninvoice=" + inv + "\ntxn_id=TESTTX\n";
         return 200;
@@ -1414,7 +1414,7 @@ static void loopbackKick(const std::string& approveUrl) {
         return;
     }
     const char req[] =
-        "GET /pp-return?tx=TXTEST&st=Completed&amt=36.00&cc=USD HTTP/1.0\r\n"
+        "GET /pp-return?tx=TXTEST&st=Completed&amt=18.00&cc=USD HTTP/1.0\r\n"
         "Host: 127.0.0.1\r\n\r\n";
     send(s, req, (int)strlen(req), 0);
     // send 后直接关闭不等响应：数据进监听 backlog，由随后的 pollEvent（pollTx）
@@ -1444,7 +1444,7 @@ static void testPaypalHostedFlow() {
     pay::ChannelRequest req;
     req.kind = 1;
     req.plan = 0;
-    req.amountCents = 3600;
+    req.amountCents = 1800;
 
     // ① 无 PDT 验真令牌 → 通道未配置：诚实 Fail（不开浏览器、零网关调用）
     {
@@ -1480,7 +1480,7 @@ static void testPaypalHostedFlow() {
             CHECK(u.find("cmd=_s-xclick") != std::string::npos);
             CHECK(u.find("hosted_button_id=WAGJNGGMCPWXY") != std::string::npos);
             CHECK(u.find("currency_code=USD") != std::string::npos);
-            CHECK(u.find("amount=36.00") != std::string::npos);
+            CHECK(u.find("amount=18.00") != std::string::npos);
             CHECK(u.find("invoice=FCC") != std::string::npos);
             CHECK(u.find("return=http%3A%2F%2F127.0.0.1%3A") != std::string::npos);
             CHECK(u.find("%2Fpp-return") != std::string::npos);
@@ -1582,7 +1582,7 @@ static void testMockEnvInjection() {
     pay::ChannelRequest req;
     req.kind = 0;
     req.plan = (int)pay::PayPlan::Year;
-    req.amountCents = 3600;
+    req.amountCents = 1800;
     pay::ChannelApi api = pay::channel::channelApi();
 
     SetEnvironmentVariableA("FCC_PAY_MOCK_ALIPAY", "1");
@@ -1670,11 +1670,11 @@ static void testVersion0Policy() {
     setup();
     pay::init();                                        // 首装 T0
     pay::setVersion0ForTest(1);                         // 模拟 0.x 构建=免费态
-    relaunch(dayFT(800));                               // 账期 800d：正常模式应付 7200
+    relaunch(dayFT(800));                               // 账期 800d：正常模式应付 3600
     CHECK_EQ_U64(pay::oweCents(), 0);                   // 免费期不计费
     CHECK(!pay::badgeVisible());                        // 不提示（内置规则）
     CHECK(pay::applyYearlyPayment());                   // 主动付费=捐赠成功落账
-    CHECK_EQ_U64(pay::paidCents(), 3600);               // 实付照常累计
+    CHECK_EQ_U64(pay::paidCents(), 1800);               // 实付照常累计
     CHECK(pay::permFreeActive());                       // 成功捐赠者 → 立即永久免计费
     CHECK(pay::version0FreeActive());                   // 免费态（确认页捐赠提示分支）
     CHECK_EQ_U64(pay::lastPayBonusDays(), 0);           // 随机倍率提示不触发（界面无提示）
@@ -1744,7 +1744,7 @@ static void testOrderLedgerRedetect() {
     pay::ChannelRequest req;
     req.kind = 0;
     req.plan = (int)pay::PayPlan::Year;
-    req.amountCents = 3600;
+    req.amountCents = 1800;
     pay::ChannelApi api = pay::channel::channelApi();
     g_ali.mode = "ok";
     CHECK(api.start(req) == pay::TransferOutcome::Pending);
@@ -1754,14 +1754,14 @@ static void testOrderLedgerRedetect() {
         std::vector<pay::OrderRec> pend;
         CHECK_EQ_U64((uint64_t)pay::orderListPending(pend), 1u);
         CHECK(pend[0].channel == 0);
-        CHECK_EQ_U64(pend[0].amountCents, 3600u);
+        CHECK_EQ_U64(pend[0].amountCents, 1800u);
     }
 
     // ② 模拟重启后启动补检测：网关确认收款 → 落账 + settled
     relaunch(dayFT(5));
     g_ali.mode = "now";
     pay::channel::redetectPendingOrders();
-    CHECK_EQ_U64(pay::paidCents(), 3600u);
+    CHECK_EQ_U64(pay::paidCents(), 1800u);
     {
         std::vector<pay::OrderRec> all;
         pay::orderListAll(all);
@@ -1773,12 +1773,12 @@ static void testOrderLedgerRedetect() {
     relaunch(dayFT(6));
     g_ali.mode = "now";
     pay::channel::redetectPendingOrders();
-    CHECK_EQ_U64(pay::paidCents(), 3600u);
+    CHECK_EQ_U64(pay::paidCents(), 1800u);
 
     // ④ 查无交易 → detached，不落账
     setup();
     pay::init();
-    CHECK(pay::orderRegister("FCC20261026000001deadbeef", 0, 3600));
+    CHECK(pay::orderRegister("FCC20261026000001deadbeef", 0, 1800));
     g_ali.mode = "exhaust";
     relaunch(dayFT(7));
     pay::channel::redetectPendingOrders();
@@ -1793,7 +1793,7 @@ static void testOrderLedgerRedetect() {
     // ⑤ 传输故障 → 保持 pending（不落账不误免）
     setup();
     pay::init();
-    CHECK(pay::orderRegister("FCC20261026000002feedface", 0, 3600));
+    CHECK(pay::orderRegister("FCC20261026000002feedface", 0, 1800));
     g_ali.mode = "queryNetErr";
     relaunch(dayFT(8));
     pay::channel::redetectPendingOrders();
@@ -1806,7 +1806,7 @@ static void testOrderLedgerRedetect() {
     // ⑥ PayPal 订单（重启无 tx，无服务端查询能力）→ 保持原状
     setup();
     pay::init();
-    CHECK(pay::orderRegister("FCC20261026000003cafebabe", 1, 3600));
+    CHECK(pay::orderRegister("FCC20261026000003cafebabe", 1, 1800));
     relaunch(dayFT(9));
     pay::channel::redetectPendingOrders();
     CHECK_EQ_U64(pay::paidCents(), 0u);
@@ -1818,7 +1818,7 @@ static void testOrderLedgerRedetect() {
     // ⑦ UI 主动流程已落账（markSettled）→ 启动补检测跳过
     setup();
     pay::init();
-    CHECK(pay::orderRegister("FCC20261026000004abcdef01", 0, 3600));
+    CHECK(pay::orderRegister("FCC20261026000004abcdef01", 0, 1800));
     CHECK(pay::orderMarkSettled("FCC20261026000004abcdef01"));   // UI 已落账路径的账本标记
     relaunch(dayFT(10));
     g_ali.mode = "now";
@@ -1840,7 +1840,7 @@ static void testOrderLedgerRedetect() {
         CHECK(!snap.empty() && snap[0].status == 1);
     }
     {
-        CHECK(pay::orderRegister("FCC20261026000005a5a5a5a5", 0, 3600));
+        CHECK(pay::orderRegister("FCC20261026000005a5a5a5a5", 0, 1800));
         std::vector<pay::OrderRec> snap;
         pay::ledgerSnapshot(snap);
         CHECK_EQ_U64((uint64_t)snap.size(), 2u);                // 新登记即时进快照（免重扫）
@@ -1861,7 +1861,7 @@ static void testOrderLedgerRedetect() {
     {
         setup();
         pay::init();
-        CHECK(pay::orderRegister("FCC20261026000006b1nd1ng1", 0, 3600));   // 本机本账户写入
+        CHECK(pay::orderRegister("FCC20261026000006b1nd1ng1", 0, 1800));   // 本机本账户写入
         std::vector<pay::OrderRec> v;
         CHECK_EQ_U64((uint64_t)pay::orderListAll(v), 1u);
 
@@ -1909,7 +1909,7 @@ static int ppsGateway(const pay::channel::GatewayRequest& gr, std::string& body)
         const std::string inv = ppsInvoiceFromUrl(gr.url);
         const char* status = g_ppsMode == "pending" ? "Pending"
                            : g_ppsMode == "denied"  ? "Denied" : "Processed";
-        const char* value  = g_ppsMode == "amount" ? "35.00" : "36.00";
+        const char* value  = g_ppsMode == "amount" ? "17.00" : "18.00";
         body = std::string("{\"transaction_details\":[{\"invoice_number\":\"") + inv +
                "\",\"status\":\"" + status + "\",\"gross_amount\":{\"currency_code\":\"USD\",\"value\":\"" +
                value + "\"}}]}";
@@ -1937,7 +1937,7 @@ static void testPaypalRedetectSearch() {
 
     struct Case { const char* mode; int wantStatus; uint64_t wantPaid; };
     const Case cases[] = {
-        { "ok",        1, 3600 },   // Processed + 金额币种相符 → 落账
+        { "ok",        1, 1800 },   // Processed + 金额币种相符 → 落账
         { "amount",    0, 0    },   // 金额不符 → 不落账，保持 pending
         { "pending",   0, 0    },   // Pending → 保持 pending
         { "denied",    2, 0    },   // 终态未付 → 置失联
@@ -1948,7 +1948,7 @@ static void testPaypalRedetectSearch() {
     for (const auto& c : cases) {
         setup();
         pay::init();
-        CHECK(pay::orderRegister(kNo, 1, 3600));
+        CHECK(pay::orderRegister(kNo, 1, 1800));
         g_ppsMode = c.mode;
         relaunch(dayFT(day++));
         pay::channel::redetectPendingOrders();
@@ -1960,7 +1960,7 @@ static void testPaypalRedetectSearch() {
     setup();
     pay::init();
     pay::channel::clearCredsForTest();
-    CHECK(pay::orderRegister(kNo, 1, 3600));
+    CHECK(pay::orderRegister(kNo, 1, 1800));
     g_ppsMode = "ok";
     pay::channel::setGatewayForTest(&ppsGateway);   // 重置调用计数
     relaunch(dayFT(day++));
@@ -1992,7 +1992,7 @@ static int ptGateway(const pay::channel::GatewayRequest& gr, std::string& body) 
     if (g_ptMode == "fail") { body = "FAIL"; return 200; }
     const char* status = g_ptMode == "denied" ? "Denied"
                        : g_ptMode == "pending" ? "Pending" : "Completed";
-    const char* gross = g_ptMode == "amount" ? "35.00" : "36.00";
+    const char* gross = g_ptMode == "amount" ? "17.00" : "18.00";
     body = std::string("SUCCESS\npayment_status=") + status + "\nmc_gross=" + gross +
            "\nmc_currency=USD\ninvoice=" + kPtInvoice + "\ntxn_id=" + g_ptLastTx + "\n";
     return 200;
@@ -2006,7 +2006,7 @@ static void testPaypalTxnRedetect() {
 
     struct Case { const char* mode; int wantStatus; uint64_t wantPaid; };
     const Case cases[] = {
-        { "ok",      1, 3600 },  // SUCCESS+Completed+金额币种单号全符 → 落账
+        { "ok",      1, 1800 },  // SUCCESS+Completed+金额币种单号全符 → 落账
         { "denied",  2, 0    },  // SUCCESS+Denied 终态未达成 → 置失联
         { "pending", 0, 0    },  // SUCCESS+Pending 未定 → 保持 pending
         { "amount",  0, 0    },  // 金额不符 → 无法确认，不落账
@@ -2017,7 +2017,7 @@ static void testPaypalTxnRedetect() {
     for (const auto& c : cases) {
         setup();
         pay::init();
-        CHECK(pay::orderRegister(kNo2, 1, 3600));
+        CHECK(pay::orderRegister(kNo2, 1, 1800));
         CHECK(pay::orderSetTxn(kNo2, "TSTX0001"));   // #2332 tx 即刻落盘
         {   // 落盘后立即回读可见（解码 txn 区）
             std::vector<pay::OrderRec> v;
@@ -2042,23 +2042,23 @@ static void testPaypalTxnRedetect() {
     // 幂等：已落账单再补检测不重复（settled 跳过，零网关调用）
     setup();
     pay::init();
-    CHECK(pay::orderRegister(kNo2, 1, 3600));
+    CHECK(pay::orderRegister(kNo2, 1, 1800));
     CHECK(pay::orderSetTxn(kNo2, "TSTX0002"));
     g_ptMode = "ok";
     relaunch(dayFT(day++));
     pay::channel::redetectPendingOrders();
-    CHECK_EQ_U64(pay::paidCents(), 3600u);
+    CHECK_EQ_U64(pay::paidCents(), 1800u);
     pay::channel::setGatewayForTest(&ptGateway);   // 重置调用计数
     relaunch(dayFT(day++));
     pay::channel::redetectPendingOrders();
     CHECK_EQ_U64((uint64_t)pay::channel::gatewayCallCountForTest(), 0u);
-    CHECK_EQ_U64(pay::paidCents(), 3600u);
+    CHECK_EQ_U64(pay::paidCents(), 1800u);
 
     // 无 tx 且无凭据（旧形态）→ 诚实跳过零调用，保持 pending
     setup();
     pay::init();
     pay::channel::clearCredsForTest();
-    CHECK(pay::orderRegister(kNo2, 1, 3600));
+    CHECK(pay::orderRegister(kNo2, 1, 1800));
     g_ptMode = "ok";
     pay::channel::setGatewayForTest(&ptGateway);
     relaunch(dayFT(day++));
@@ -2088,18 +2088,18 @@ static void testOrdersTodayLimit() {
     char no[40];
     for (int i = 1; i <= 5; i++) {
         snprintf(no, sizeof(no), "FCC2026TESTTODAY%03daa", i);
-        CHECK(pay::orderRegister(no, 0, 3600));            // 生成即登记（任何状态均计入）
+        CHECK(pay::orderRegister(no, 0, 1800));            // 生成即登记（任何状态均计入）
     }
     pay::ledgerRefresh();                                  // 激活快照缓存（运行期=后台线程）
     CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 5u);   // 达上限=UI 禁用确认（>=5）
     pay::setClockForTest(now + kDay);                      // "明天"生成 → 不计入当日
-    CHECK(pay::orderRegister("FCC2026TESTTODAY99aa", 1, 3600));
+    CHECK(pay::orderRegister("FCC2026TESTTODAY99aa", 1, 1800));
     CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 5u);
     pay::setClockForTest(now - kDay);                      // "昨天"生成 → 不计入当日
-    CHECK(pay::orderRegister("FCC2026TESTTODAY98aa", 1, 3600));
+    CHECK(pay::orderRegister("FCC2026TESTTODAY98aa", 1, 1800));
     CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 5u);
     pay::setClockForTest(now);                             // 第 6 笔当日单：计数准确无遗漏
-    CHECK(pay::orderRegister("FCC2026TESTTODAY06aa", 0, 3600));
+    CHECK(pay::orderRegister("FCC2026TESTTODAY06aa", 0, 1800));
     CHECK_EQ_U64((uint64_t)pay::ordersTodayCount(), 6u);
     pay::resetForTest();
 }
@@ -2163,8 +2163,8 @@ static void testPaySite() {
     // ---- 2. 上传: 仅已结算单、JSON 形状、accepted/total 解析 ----
     setup();
     pay::init();
-    CHECK(pay::orderRegister("FCC2026PAYSITE01aa", 0, 3600));
-    CHECK(pay::orderRegister("FCC2026PAYSITE02ab", 1, 3600));
+    CHECK(pay::orderRegister("FCC2026PAYSITE01aa", 0, 1800));
+    CHECK(pay::orderRegister("FCC2026PAYSITE02ab", 1, 1800));
     CHECK(pay::orderMarkSettled("FCC2026PAYSITE01aa"));
     pay::ledgerRefresh();
     g_siteHttpCalls = 0;
@@ -2189,17 +2189,17 @@ static void testPaySite() {
         if (p) {
             std::string sig(p + 7, 64);
             CHECK(allLowerHex64(sig));
-            // 已知单: no=FCC2026PAYSITE01aa ch=0 amt=3600 txn=""(未调 orderSetTxn)
+            // 已知单: no=FCC2026PAYSITE01aa ch=0 amt=1800 txn=""(未调 orderSetTxn)
             long long at = 0;
             if (const char* q = strstr(g_siteLastBody.c_str(), "\"at\":"))
                 sscanf(q + 5, "%lld", &at);
             CHECK(at > 0);
-            CHECK(sig == pay::site::orderSigForTest("FCC2026PAYSITE01aa", 0, 3600, at, ""));
+            CHECK(sig == pay::site::orderSigForTest("FCC2026PAYSITE01aa", 0, 1800, at, ""));
             // 规范形状: 异参异签名 / 同参恒定
-            CHECK(pay::site::orderSigForTest("FCC20261108000000deadbe01", 0, 3600, 1794110000, "T1")
-               != pay::site::orderSigForTest("FCC20261108000000deadbe02", 0, 3600, 1794110000, "T1"));
-            CHECK(pay::site::orderSigForTest("FCC20261108000000deadbe01", 0, 3600, 1794110000, "T1")
-               == pay::site::orderSigForTest("FCC20261108000000deadbe01", 0, 3600, 1794110000, "T1"));
+            CHECK(pay::site::orderSigForTest("FCC2026154000000deadbe01", 0, 1800, 1794110000, "T1")
+               != pay::site::orderSigForTest("FCC2026154000000deadbe02", 0, 1800, 1794110000, "T1"));
+            CHECK(pay::site::orderSigForTest("FCC2026154000000deadbe01", 0, 1800, 1794110000, "T1")
+               == pay::site::orderSigForTest("FCC2026154000000deadbe01", 0, 1800, 1794110000, "T1"));
         }
     }
 
@@ -2222,7 +2222,7 @@ static void testPaySite() {
         CHECK(found);
     }
     // 新结算单 → 重新进入待传队列; 本地配额 2 次/日, 第 3 次本地拦截零网络
-    CHECK(pay::orderRegister("FCC2026PAYSITE03ab", 0, 3600));
+    CHECK(pay::orderRegister("FCC2026PAYSITE03ab", 0, 1800));
     CHECK(pay::orderMarkSettled("FCC2026PAYSITE03ab"));
     pay::ledgerRefresh();
     g_siteResp = "{\"id\":\"x\",\"accepted\":1,\"deduped\":0,\"total\":1}";
@@ -2230,12 +2230,12 @@ static void testPaySite() {
     CHECK(up.ok && !up.quotaHit && g_siteHttpCalls == 1);
     up = pay::site::uploadSettled();                        // 已标记: 零网络不耗次
     CHECK(up.ok && !up.quotaHit && g_siteHttpCalls == 1);
-    CHECK(pay::orderRegister("FCC2026PAYSITE04cd", 1, 3600));
+    CHECK(pay::orderRegister("FCC2026PAYSITE04cd", 1, 1800));
     CHECK(pay::orderMarkSettled("FCC2026PAYSITE04cd"));
     pay::ledgerRefresh();
     up = pay::site::uploadSettled();                        // 耗 2 次
     CHECK(up.ok && g_siteHttpCalls == 2);
-    CHECK(pay::orderRegister("FCC2026PAYSITE05ef", 0, 3600));
+    CHECK(pay::orderRegister("FCC2026PAYSITE05ef", 0, 1800));
     CHECK(pay::orderMarkSettled("FCC2026PAYSITE05ef"));
     pay::ledgerRefresh();
     up = pay::site::uploadSettled();
@@ -2492,23 +2492,23 @@ static void testWishStarPauseBilling() {
     banner("wish star billing pause (#13745)");
     setup();
     pay::init();
-    relaunch(dayFT(400));                    // 满首年 → 已有欠费 3600（暂停不清旧账）
-    CHECK_EQ_U64(pay::oweCents(), 3600);
+    relaunch(dayFT(400));                    // 满首年 → 已有欠费 1800（暂停不清旧账）
+    CHECK_EQ_U64(pay::oweCents(), 1800);
     CHECK(pay::billingStatusRank() == 3);
 
     pay::wishStarsUpdate(5);                 // 达标 → 暂停计费（附加条件：停止累积，不抹欠费）
     CHECK_EQ_U64(pay::wishStars(), 5);
     CHECK(pay::wishPauseActive());
-    CHECK_EQ_U64(pay::oweCents(), 3600);
+    CHECK_EQ_U64(pay::oweCents(), 1800);
     CHECK(pay::billingStatusRank() == 1);
 
     relaunch(dayFT(800));                    // 暂停期内重启：星数持久化，账期冻结在起点
     CHECK_EQ_U64(pay::wishStars(), 5);
-    CHECK_EQ_U64(pay::oweCents(), 3600);     // 400..800 的 400 天未计费
+    CHECK_EQ_U64(pay::oweCents(), 1800);     // 400..800 的 400 天未计费
 
     pay::wishStarsUpdate(4);                 // 跌破 → 结束冻结（暂停天数不补入账）
     relaunch(dayFT(1130));                   // 解冻后推进：账期 = 400 + (1130-800) = 730 天
-    CHECK_EQ_U64(pay::oweCents(), 7200);     // 无暂停则此时刻应为 10800（1130 天）→ 证明暂停生效
+    CHECK_EQ_U64(pay::oweCents(), 3600);     // 无暂停则此时刻应为 5400（1130 天）→ 证明暂停生效
     CHECK(!pay::wishPauseActive());
 
     // 与其他不计费条件共存：永久免费优先（星数不影响 permFree 语义）
@@ -2537,7 +2537,7 @@ static void testWishStarPauseBilling() {
     relaunch(dayFT(701));
     CHECK_EQ_U64(pay::oweCents(), 0);        // 账期 = 701-548 = 153 天 < 365 → 无应付
     relaunch(dayFT(920));                    // 解冻后账期正常推进
-    CHECK_EQ_U64(pay::oweCents(), 3600);     // 920-548 = 372 天满一年 → 应付一笔
+    CHECK_EQ_U64(pay::oweCents(), 1800);     // 920-548 = 372 天满一年 → 应付一笔
 }
 
 // =====================================================================================
