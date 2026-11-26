@@ -585,10 +585,11 @@ static void snapFreezeAll(DomeSnap& s, const weather::Params& p,
     s.steps = s_marchSteps;    // (#2872) 步进数同源
     s.lightSteps = s_marchLightSteps;
 }
-// (#2873) 纹理已烘焙光照与 live 光照差是否超阈 (方向 dot<0.99985≈1°)。
-// 只用于判定 show 是否需要整幅 live 重 march — 色/相位/雾色由合成端实时施加,
-// 此处只管向光 od 自阴影**分布**, 故阈值取粗 (autoCycle 连续漂移下若取细阈值
-// = 每帧整幅 march, 实测 200fps→35fps, 风主#14450)。
+// (#2873) 纹理已烘焙光照与 live 光照差是否超阈 (方向 dot<0.99452≈6°)。
+// 只用于判定 show 是否需要整幅 live 重 march — 色/相位/强度/银边由合成端逐像素
+// 实时施加 (零滞后), 此处只管向光 od **自阴影分布** (柔和低频项), 故阈值取粗:
+// autoCycle 连续漂移下取细阈值 = 整幅重烘高频触发, 实测单块 High≈1.8ms GPU →
+// 200fps→35fps (风主#14450)。
 static bool lightDiffers(const DomeSnap& s, const weather::Params& p,
                          const weather::State& st) {
     auto dot3 = [](const float* a, const float* b) {
@@ -598,13 +599,13 @@ static bool lightDiffers(const DomeSnap& s, const weather::Params& p,
         return (std::max)(std::fabs(a[0] - b[0]),
                           (std::max)(std::fabs(a[1] - b[1]), std::fabs(a[2] - b[2])));
     };
-    return dot3(s.sunDir, st.sunDir) < 0.99985f ||
-           dot3(s.moonDir, st.moonDir) < 0.99985f ||
-           cmax(s.sunColor, st.sunColor) > 0.05f ||
-           cmax(s.moonColor, st.moonColor) > 0.05f ||
-           std::fabs(s.dayF - st.dayF) > 0.03f ||
-           std::fabs(s.moonI - st.moonI) > 0.05f ||
-           std::fabs(s.turbidity - p.turbidity) > 0.1f;
+    return dot3(s.sunDir, st.sunDir) < 0.99452f ||
+           dot3(s.moonDir, st.moonDir) < 0.99452f ||
+           cmax(s.sunColor, st.sunColor) > 0.15f ||
+           cmax(s.moonColor, st.moonColor) > 0.15f ||
+           std::fabs(s.dayF - st.dayF) > 0.15f ||
+           std::fabs(s.moonI - st.moonI) > 0.12f ||
+           std::fabs(s.turbidity - p.turbidity) > 0.2f;
 }
 // ── (#2804/#13987) 脏块 live 直写: 笔迹即时可见 + 周期率恒定 ──
 static DomeSnap s_showSnap = {};      // show 纹理生成参数 (轮换时=刚完成 write 所用快照)
@@ -3514,43 +3515,57 @@ void frame() {
             //      自己的冻结快照 → 只改明暗基、逐位其余一致, 不经轮换不经 crossfade
             //   ③ write 端仍在周期内冻结光照 (#2100 块间一致性), 轮换后若与 live
             //      差超阈立即整幅刷回
-            // ⚠️ 刷新只影响向光 od 自阴影**分布**(色/相位已由合成端实时给出),
-            //    故阈值取粗 (方向1°/dayF 0.03) 且设最小刷新间隔 0.25s + 帧率自适应
-            //    预算 (目标 0.15s 刷完) — 否则昼夜循环每帧置满位图 = 连续整幅
-            //    march, 实测 autoCycle 下 200fps→35fps (风主#14450)。
+            // ⚠️ 刷新只影响向光 od 自阴影**分布**(色/相位/强度/银边已由合成端逐像素
+            //    当帧实时给出), 故阈值取柔和级别 (方向6°/dayF 0.15/色 0.15) + 刷新
+            //    间隔封顶 (手设编辑 0.4s / 循环漂移 1.0s) + march GPU 时间预算份额
+            //    (High ≈1块/帧, 整幅 ≈64 帧刷完) — 实测单块 High≈1.8ms, 旧「0.3ms/块」
+            //    假设下昼夜循环整幅重烘可达数百块/s → autoCycle 200fps→35fps (风主#14450)。
             {
                 const bool showStale =
                     s_domeReady && s_domeShow >= 0 && !s_cloudIdle &&
                     lightDiffers(s_showSnap, p, st);
-                // 已在刷的不重置位图 (否则低位块反复刷、高位块饿死); 刷新间隔
-                // ≥0.25s 封顶 (拖太阳时 od 分布 ≤0.25s 跟上, 明暗/银边实时靠合成端)
+                // 已在刷的不重置位图 (否则低位块反复刷、高位块饿死); 手设编辑
+                // (拖太阳/时刻滑条) 0.4s 内跟上 od 分布, autoCycle 连续漂移 1.0s
                 static double s_lightNextT = 0.0;
                 if (showStale && !s_lightMask && now >= s_lightNextT) {
                     s_lightMask = ~0ull;
-                    s_lightNextT = now + 0.25;
+                    s_lightNextT = now + (lightEdit ? 0.4 : 1.0);
                 }
             }
-            // #2100 autoCycle 稳态 8 块/帧: 周期 8 帧 0.13s, 太阳滞后 ≤2°;
-            // 非循环稳态 4 块/帧不变 (默认观感/性能零变化)
-            // (#2281 I7) 低档减半 (追赶 4/稳态 2): 快照周期 0.27→0.53s,
-            // 云演化速度减半 — 低档语义内可接受, crossfade 平滑掩盖
-            // (#2281 P1) autoCycle 稳态也降 4 块: epyc 4K 全特效实测 sky
-            // pass 4.6→1.5ms (march 块数减半主导)。周期=64块/(4块×渲染率),
-            // 高帧率下 <0.1s, 太阳滞后仍无感; 参数突变追赶(s_domeFull=8块)
-            // 保留 — 突变后云形/光照立即跟上语义不变
-            // (#2281 P4) 稳态改快照周期目标驱动的块预算制: 高/中档周期
-            // 0.4s, 低档 0.8s — 块/帧 = 64/(周期×fps) 跨帧累积, 高帧率下
-            // 每帧 ≤1 块 (march 摊销成本较固定4块降 4~8 倍)。固定 4 块在
-            // 260fps=每秒 16 个完整快照周期, 云演化是分钟级现象 = 结构性
-            // 过度更新; 0.4s 周期太阳滞后=cycleSpeed×0.4s (w3 实测 0.6°),
-            // crossfade 掩盖无感。突变追赶(8块全速)与低档减半语义保留。
+            // 快照周期块预算制 (#2589 时间驱动进度 + #2873 GPU 时间份额):
+            // 稳态块率 = 64/周期目标 (morph 演化速率决定), 每帧不超过 march 预算
+            // 剩余份额; 参数突变走 s_domeFull 追赶 (独占预算)。低档周期加长见
+            // cycleBase 分支 (#2281 I7)。
+            // (#2873风主令#14450) march GPU 时间预算 — 单块 march 成本按 dome 分辨率
+            // 与步进数实时折算 (实测 High: dome 1536²/块 192²/主步 72 + 每步 3 向光子
+            // 子步 ≈1.8ms GPU; #2804/#2281 按 ~0.3ms/块低估 6 倍 → 高速昼夜循环把
+            // march 拉到数百块/s, GPU 吃满, 200fps→35fps)。每帧 march 总预算固定,
+            // 三类消费者按优先级取整块: 笔迹脏块(交互即时) > live 光照重烘 > 周期块
+            // (重建追赶期独占全额)。fps 降 → 预算内块数同步减少 → march GPU 占比有界,
+            // 同时根除 #2804「fps降→dtF大→块多→GPU更重」下降螺旋。
+            const float kMarchBudgetMs = 4.0f;
+            float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
+                          ((std::max)(s_marchSteps, 8.0f) / 72.0f);
+            blkMs = std::clamp(blkMs, 0.08f, 3.0f);
+            const int marchBudget = (std::max)(1, (int)floorf(kMarchBudgetMs / blkMs));
+            const bool lightPend = s_lightMask != 0;
+            const bool dirtPend = s_domeDirtyMask != 0 &&
+                                  (s_lastStampN > 0 || now >= s_trailMarchNextT);
+            int nTrailShare = dirtPend ? (std::min)(marchBudget, (marchBudget + 1) / 2) : 0;
+            int nLightShare = lightPend ? (std::min)(marchBudget - nTrailShare,
+                                                     (marchBudget - nTrailShare + 1) / 2) : 0;
+            if (nLightShare < 1 && lightPend && marchBudget - nTrailShare >= 1)
+                nLightShare = 1;
             int blocksPerFrame;
             double cycTgt = 0.9;   // #2804 周期目标 (else 分支计算; 轮换 gate 消费)
             if (s_cloudIdle) {
                 // #13708-1 500fps: 无云空闲 — 零 march 零轮换 (dome 已全空)
                 blocksPerFrame = 0;
             } else if (s_domeFull) {
-                blocksPerFrame = 8;
+                // 重建追赶: 独占本帧 march 预算 (show 未就绪, 笔迹/光照重烘无意义)
+                blocksPerFrame = (std::min)(8, marchBudget);
+                nTrailShare = 0;
+                nLightShare = 0;
                 s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
                 s_cycleStartT = -1.0;   // #2589 稳态周期基准重置(下窗重建)
             } else {
@@ -3568,53 +3583,21 @@ void frame() {
                 // #2663 云轨迹交互激活时快照周期收紧 (0.15→0.09s): 航迹效果
                 // 传播到 dome 的延迟减半 (march块率≈×1.7, 仅交互激活期间;
                 // 风主令#12560 响应不平滑/太慢对症)
-                // (#2795) 光源角速度自适应周期: 快照滞后仅由光源(太阳/月亮)
-                // 转动产生 — autoCycle/手动拖 tod 时保持 0.15s 紧周期(滞后≤2°
-                // 语义不变); 光源静止场景(固定 tod)周期延长至 0.45s, march
-                // 块率×0.33 (静止场景无光照滞后可损失, 云形演化由 crossfade
-                // 平滑, morph/风移 0.45s 内相位变化 <1% 不可辨)。
+                // (#2873风主令#14450) 周期只按 morph 演化速率定, 不再随光源角速度收紧。
+                // 旧 #2795「光源角速度自适应周期」把 autoCycle/拖 tod 时的周期压到
+                // 0.15s (滞后≤2°) — 但该滞后语义是为「光照烘进快照」设计的; #2873 已把
+                // 云的明暗基/色彩/相位/银边移到合成端逐像素实时施加, 快照周期与光照
+                // 滞后无关。实测单块 march ≈1.8ms GPU (High), 0.15s 周期 = 427块/s
+                // ≈ 吃满 GPU → 昼夜循环 200fps→35fps (风主#14450)。上限仍受演化速率
+                // 约束 (快照跨度≤3%重组相位: e=1 → 0.24s; e≤0.27 → 0.9s)。
                 double cycleBase;
                 if (aq::effectiveMode() == (int)aq::Mode::Low) {
                     cycleBase = 0.8;
                 } else if (s_envCycle > 0.0) {
                     cycleBase = s_envCycle;   // 显式 env 覆盖
                 } else {
-                    // 光源角速度 (EMA 平滑): 太阳/月亮取大者
-                    static float s_prevSun[3] = {0, 0, 0};
-                    static float s_prevMoon[3] = {0, 0, 0};
-                    static double s_dirPrevT = -1.0;
-                    static float s_omegaEMA = -1.0f;
-                    double nowDir = platformGetTime();
-                    float omega = 0.0f;
-                    if (s_dirPrevT > 0.0 && nowDir > s_dirPrevT) {
-                        float ds = st.sunDir[0] * s_prevSun[0] +
-                                   st.sunDir[1] * s_prevSun[1] +
-                                   st.sunDir[2] * s_prevSun[2];
-                        float dm = st.moonDir[0] * s_prevMoon[0] +
-                                   st.moonDir[1] * s_prevMoon[1] +
-                                   st.moonDir[2] * s_prevMoon[2];
-                        float ang = acosf(std::clamp(ds, -1.0f, 1.0f)) +
-                                    acosf(std::clamp(dm, -1.0f, 1.0f));
-                        omega = ang / (float)(nowDir - s_dirPrevT);
-                        s_omegaEMA = (s_omegaEMA < 0.0f)
-                                         ? omega
-                                         : s_omegaEMA * 0.9f + omega * 0.1f;
-                    }
-                    memcpy(s_prevSun, st.sunDir, sizeof(s_prevSun));
-                    memcpy(s_prevMoon, st.moonDir, sizeof(s_prevMoon));
-                    s_dirPrevT = nowDir;
-                    // 滞后角预算 2°(0.035 rad, 同旧 0.15s@cycleSpeed50 的
-                    // 1.875°) / 角速度 → 静止(ω→0)取周期上限; 上限另受
-                    // morph 演化速率约束 (快照跨度≤3%重组相位, e=1 时
-                    // 6.7s/轮 → 0.24s 封顶; e≤0.27 时 0.9s — 风移 225m/0.9s
-                    // 在 10km ≈1.3°, crossfade 平滑不可辨; 滑条调参走
-                    // s_domeFull 追赶不受影响)
-                    const float kSunLagRad = 0.035f;
                     double cycMax = 0.24 / (std::max)(p.cloudEvolve, 0.05f);
-                    cycMax = (std::min)(cycMax, 0.9);
-                    cycleBase = kSunLagRad /
-                                (std::max)(s_omegaEMA, 1e-4f);
-                    cycleBase = std::clamp(cycleBase, 0.15, cycMax);
+                    cycleBase = (std::min)(cycMax, 0.9);
                 }
                 // (#2804/#13987风主令: 云交互"1秒演化加速"根除) 交互激活不再
                 // 缩短快照周期 — 周期率的任何变化都改变 crossfade 揭示速率
@@ -3638,27 +3621,14 @@ void frame() {
                 double el = now - s_cycleStartT;
                 if (el < 0.0) el = 0.0;
                 int want = (int)ceil(el / cycTgt * 64.0);
-                // (#2804修订) 块数上限自适应帧率: cap = max(3, ⌈64·dt/周期⌉) —
-                // 常规周期(0.9s)@200fps cap=3(峰值帧钳制, 单块march~0.3ms);
-                // 快周期(trailFast 0.09s 云笔迹#2663)@200fps 需~3.6块/帧 → cap=4
-                // 自动放开 — 固定钳3会让 64 块在 0.09s 内完不成 → dome 轮换
-                // 停滞(4周期超时反复重置) → 笔迹要等下个常规周期才轮换显示
-                // ≈2s 巨大延迟(风主实锤); 低帧率机同理自动放宽保追赶。上限64
-                // 与旧语义(cycTgt<0.05 不限)共存: cap 由 dt/周期比实时决定。
+                // (#2873风主令#14450) 周期块上限 = 本帧 march 预算剩余份额。
+                // 旧 cap=clamp(⌈64·dt/周期⌉,3,8) 以「0.3ms/块」假设给帧预算
+                // ≤2.4ms, 实测单块 High≈1.8ms → 8块/帧=14ms GPU, 高帧率需求下
+                // march 直接吃掉大半帧时间。落后超过半幅时临时放宽到 2× 份额
+                // 追赶 (仍受绝对上界 8), 防 #2589 周期超时自愈反复重置。
                 {
-                    static double s_blkLastNow = -1.0;
-                    double dtF = (s_blkLastNow > 0.0 && now > s_blkLastNow)
-                        ? (now - s_blkLastNow) : 1.0 / 60.0;
-                    s_blkLastNow = now;
-                    if (dtF > 0.25) dtF = 0.25;   // 卡顿帧防上限爆表
-                    int cap = (int)ceil(64.0 * dtF / (std::max)(cycTgt, 1e-3));
-                    // (#2804修订2) 持续下降螺旋根修: cap 随 dtF 正反馈放大
-                    // (fps降→dtF大→cap大→march块多→GPU重→fps更低, 快周期
-                    // 0.09s 时雪崩至 15fps 风主实锤)。绝对上界 8 块 (High
-                    // ~0.3ms/块=帧预算≤2.4ms, 低 fps 时负载占比有界) — 快
-                    // 周期 64 块追赶期拉长 (带体首显 0.09s→≤0.8s 量级, 仍
-                    // 远优于 #13756 修前 2s 停滞); 常规周期 cap=3 不受影响。
-                    cap = std::clamp((std::max)(cap, 3), 3, 8);
+                    int cap = (std::max)(marchBudget - nTrailShare - nLightShare, 1);
+                    if (want - s_domeBlock > 32) cap = (std::min)((std::max)(cap * 2, 4), 8);
                     blocksPerFrame = std::clamp(want - s_domeBlock, 0, cap);
                 }
             }
@@ -3928,8 +3898,10 @@ void frame() {
             if (pend && dirtRefresh && s_noise3DSrv && s_domeShow >= 0 &&
                 s_domeReady) {
                 const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
-                const int capTrail = (s_cloudW >= 1280) ? 8
-                                      : (s_cloudW >= 768) ? 12 : 16;
+                // (#2873#14450) 上限改为 march 预算份额; 描绘中(有新 stamp)可临时
+                // 超支到 2× 预算 (≤8块) — 交互即时性优先, 超支只发生在描绘帧。
+                const int capTrail =
+                    s_lastStampN > 0 ? (std::min)(8, marchBudget * 2) : nTrailShare;
                 int n = 0;
                 while (pend && n < capTrail) {
                     int b = 0;
@@ -3948,20 +3920,14 @@ void frame() {
                              pend == 0;   // (#2872) 脏块全刷完才强制 blend=1
 
             // ── (#2873) show live 光照重 march ──
-            // 帧率自适应预算: 目标 ~0.15s 刷完整幅 (High 1536²/72步 ≈0.3ms/块 →
-            // ≈2.4ms/帧, 且仅在刷新窗口内); 绝对上限按 dome 档位分级, 防 #2804
-            // 「fps降→块多→GPU重→fps更低」下降螺旋。加上调用侧 ≥0.25s 间隔封顶,
-            // 昼夜循环稳态占空比 ≈6% (风主#14450: autoCycle 200fps→35fps 教训)。
-            // 刷完锁存 s_showSnap 光照字段=live → staleness 判定归零, 静止场景零开销。
-            static double s_lightPrevT = -1.0;
+            // (#2873#14450) 预算份额制: 本帧只刷 nLightShare 块 (march GPU 预算内,
+            // High ≈1块/帧), 整幅约 64 帧刷完; 调用侧另有刷新间隔封顶 (方向阈值已
+            // 放宽到柔和 od 分布级别 — 明暗基/色彩/相位/银边由合成端逐像素实时施加,
+            // 无需跟帧)。刷完锁存 s_showSnap 光照字段=live → staleness 归零,
+            // 静止场景零开销; 预算制同时根除 #2804 下降螺旋。
             if (s_lightMask && s_noise3DSrv && s_domeShow >= 0 && s_domeReady &&
                 !s_cloudIdle) {
-                double dtL = (s_lightPrevT > 0.0 && now > s_lightPrevT)
-                                 ? (now - s_lightPrevT) : 1.0 / 60.0;
-                if (dtL > 0.25) dtL = 0.25;   // 卡顿帧防预算爆表
-                const int capLight = (s_cloudW >= 1280) ? 16
-                                    : (s_cloudW >= 768) ? 24 : 32;
-                const int cap = std::clamp((int)ceil(64.0 * dtL / 0.15), 3, capLight);
+                const int cap = (std::max)(nLightShare, 1);
                 const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
                 int n = 0;
                 while (s_lightMask && n < cap) {
@@ -3978,7 +3944,6 @@ void frame() {
             } else if (s_lightMask) {
                 s_lightMask = 0;   // 无消费者 (空闲锁定/噪声未就绪) → 丢弃
             }
-            s_lightPrevT = now;
             // (#2865) 诊断镜像 (作用域内 statics 无法在合成段读取)
             s_diag.domeBlock = s_domeBlock;
             s_diag.domeFull = s_domeFull;
