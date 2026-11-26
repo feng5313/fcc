@@ -1010,11 +1010,7 @@ void frame() {
     cb.rippleOn = (rippleSrv && cb.rippleRes > 8.0f && p.rippleStr > 0.001f) ? 1.0f : 0.0f;
 
     cb.fogDensity = p.fogDensity;
-    // (#2865) 云影/云遮挡同源参数包: sky 的 show 冻结快照 (与可见云同一参数域、
-    // 同一平流标度) — 旧直读实时滑条且风速 ×10 (影子漂速与云差 16 倍、拖滑条时
-    // 影子先于云变化)
-    const dx11sky::CloudShowParams csp = dx11sky::cloudShowParams();
-    cb.cloudCover = csp.coverage;   // 云遮挡: 衰减直射耀斑/月光
+    cb.cloudCover = p.cloudCoverage;   // 云遮挡: 衰减直射耀斑/月光
     cb.flash = st.flashScene;          // #9632/#9656 全图打光(云内闪仅轻微)
     // 波列层数: 特效级别联动。中档=7层(#10737 面积1/4语义下细节可辨,
     // #2354 曾砍5层依附于被否决的1/4RT, #2417 恢复); 低档整个 ocean 禁用
@@ -1060,8 +1056,8 @@ void frame() {
         cb.ohPad[0] = dx11HdrOut() ? 1.0f : 0.0f;
         // #2663 r21.z 云轨迹交互: 云影与天空云同步 (t13=dx11_sky 轨迹场)
         cb.ohPad[1] = dx11sky::cloudTrailOn();
-        // #2851 r21.w: 族别竖向发育量 (与天空云 march 同式 skTrailDev; 诊断回读)
-        cb.ohPad[2] = dx11sky::cloudTrailRodDev();
+        // #2663二十二轮 r21.w: 竖窗厚度系数 (与天空云 march r12.z 同源)
+        cb.ohPad[2] = dx11sky::cloudTrailBrushK();
     }
     // #9642-5 SSR 历史帧: 有历史纹理时反射采样上一帧全特效画面
     // (#2281 I6) 低/中档禁 SSR — histOn=0 走 shader 既有 scene 回退
@@ -1097,7 +1093,7 @@ void frame() {
                                           deformSrv,   // t11 布料变形场 (#2191)
                                           nullptr,     // t12 保留 (ps_ocean_up 专用槽)
                                            dx11sky::cloudTrailSrv(),   // t13 云轨迹交互场 (#2663)
-                                           nullptr,     // t14 (#2851 笔迹半径记录场已删; 槽占位保索引)
+                                           dx11sky::cloudTrailRadiusSrv(),  // t14 笔迹半径记录场 (#2730)
                                             s_waterLutSrv,   // t15 水线LUT (#2795)
                                             s_cloudShadSrv,   // t16 云影LUT (#2795)
                                             s_radLutSrv };    // t17 天空辐射LUT (#2795)
@@ -1120,17 +1116,16 @@ void frame() {
     cb.casc1[2] = ci1.dispScale; cb.casc1[3] = ci1.normScale;
     cb.fftOn = fftOn ? 1.0f : 0.0f;
     cb.normalStr = 1.0f;
-    // 云影 (#2100/#2865): 云场参数与 dx11_sky **show 冻结快照**同源 (noiseScale=
-    // 1/900 在 shader 端硬编码) — 影子密度场与可见云逐点对齐、漂速同标度、
-    // 演化相位同一冻结域 (拖滑条期间影子不抢跑)
+    // 云影 (#2100): 云场参数与 dx11_sky 云CB同源 (noiseScale=1/900 在 shader 端
+    // 硬编码) — 影子密度场与可见云逐点对齐
     cb.cloudShadow = p.cloudShadow;
-    cb.cloudBase = csp.altitude;
-    cb.cloudThick = csp.thickness;
-    cb.cloudEvolve = csp.evolve;
-    cb.windVX = st.cloudWindX * csp.advectK;   // (#2865) 与云 march/场平流同源常量
-    cb.windVZ = st.cloudWindZ * csp.advectK;   // (旧 ×10 = 影子漂速 16× 于云)
-    cb.cloudDens = csp.density;
-    cb.morphPhase = csp.morph;   // (#2865) show 冻结相位 (旧实时 s_morphPhase)
+    cb.cloudBase = p.cloudAltitude;
+    cb.cloudThick = p.cloudThickness;
+    cb.cloudEvolve = p.cloudEvolve;
+    cb.windVX = st.cloudWindX * 10.0f;   // #2100 ×10 与云 march/advection 同值
+    cb.windVZ = st.cloudWindZ * 10.0f;
+    cb.cloudDens = p.cloudDensity;
+    cb.morphPhase = dx11sky::morphPhase();   // #2100 演化相位 CPU 积分同步
     // r22 (#2180): 网格几何 pass — 虚拟眼固定 (0,camH,0) → 网格原点=世界(0,0);
     // gridOn=网格实际绘制 (全屏入口据此在内圈早退防双算)
     cb.camGridX = 0.0f; cb.camGridZ = 0.0f;
@@ -1159,11 +1154,8 @@ void frame() {
     // 笔迹交互活跃 (场能量>0, 带体云影需即时) = 每帧; 否则每 8 帧
     // (morph 演化速率 e≤1 时 0.13s 内相位变化 <2%)。t13/t14 绑 trail 场
     // → LUT 含笔迹云影 (与消费端原路径同链)。
-    // (#2865) 门控补 trail 分支: 覆盖率≈0 时划出的交互云同样必须在水面投出
-    // 影子 (旧 cov>0.003 一刀切 = 晴空笔迹无云影, 与天空侧不同源)
     if (s_psCloudShadLut && s_cloudShadRtv &&
-        p.cloudShadow > 0.001f &&
-        (csp.coverage > 0.003f || dx11sky::cloudTrailOn() > 0.5f)) {
+        p.cloudShadow > 0.001f && p.cloudCoverage > 0.003f) {
         static unsigned s_shadTick = 0;
         const bool shadLive = dx11sky::cloudTrailOn() > 0.5f;
         if (shadLive || (++s_shadTick & 7u) == 0u) {

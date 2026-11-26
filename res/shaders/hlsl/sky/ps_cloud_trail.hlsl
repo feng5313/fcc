@@ -26,13 +26,10 @@ SamplerState sampTrail : register(s0);   // drawQuadSub s0=LINEAR CLAMP
 cbuffer CB : register(b0) {
     float4 r0;           // x=dissK(生成带消散速度系数=云演化/0.1, #2765: 0=永不
                          //    消散/1=当前速度) y=decayG(空洞愈合τdiss)
-                         //    z=pad(未用) w=ampCap(R 幅上限)
-    float4 r1;           // x=stamp数, yzw=pad
+                         // z=pad(十五轮起未用) w=ampCap(R 幅上限)
+    float4 r1;           // x=stamp数, y=R消散速度(十三轮 0.33), zw=pad
     float4 r2;           // xy=风平流uv偏移(本帧), z=湍流时间(s,wrap512), w=帧dt
-    float4 splats[32];   // 种子线: xy=场坐标(视线与参考面交点 xz), z=方位向半轴_m,
-                         // w=strength(带符号: +生成/−驱散)
-    float4 splatsAx[32]; // #2851 等角圆盘径向界: xy=径向单位向量(自相机向外),
-                         // z=θ−δ 外向半轴_m, w=θ+δ 内向半轴_m (投影非线性→不对称)
+    float4 splats[32];   // 种子线: xy=worldXZ, z=radius_m, w=strength(带符号)
 };
 
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -106,28 +103,22 @@ float4 main(PS_IN i) : SV_Target {
         v.x *= lerp(1.0, 0.55 + 0.45 * tbN, tgA)
              / max(lerp(1.0, 0.55 + 0.45 * tbP, tgP), 1e-4);
     }
-    // ⑤ 种子线 stamps (#2851: 足迹 = **屏幕等角圆盘** 在参考面上的像。CPU 按该
-    //    视线仰角 θ 把角半径 δ 精确换算成径向不对称半轴 (θ−δ 向外、θ+δ 向内 —
-    //    投影非线性, 对称椭圆会在低仰角超覆盖 ~1.4×), 方位向半轴 = δ·horiz。
-    //    max 并集 = 连续无串珠; 生成=+ / 驱散=−; stamp 处年龄清零)
+    // ⑤ 种子线 stamps (宽平台核: 0.8r 内恒幅并集连续, 外 0.2r 平滑降至 0;
+    //    旧 0.5r 平台+0.5r 稠密间距在竖直快速划动/远距投影下段间留缝 =
+    //    等距横条串珠 (w2_23-06-52/w2_23-20-40.png); 十八轮: 间距 0.2r +
+    //    平台 0.8r + 32 stamps = 4× 冗余并集恒连续; 生成=+ / 驱散=−;
+    //    stamp 处年龄清零)
     [loop] for (int m = 0; m < 32; m++) {
         if ((float)m >= r1.x) break;
         float4 s = splats[m];
         if (s.z <= 0.0) continue;
-        float4 ax = splatsAx[m];                 // xy=径向单位, z=外向半轴, w=内向半轴
-        float2 d = xz - s.xy;
-        float du = dot(d, ax.xy);                     // 径向分量 ( outward + )
-        float dv = dot(d, float2(-ax.xy.y, ax.xy.x)); // 方位向分量
-        if (du > ax.z || du < -ax.w || abs(dv) > s.z) continue;   // 粗筛
-        // 归一化椭圆等效距离 (0=中心, 1=壁) → 径向剖面
-        float t = (du >= 0.0) ? du / max(ax.z, 1e-3) : -du / max(ax.w, 1e-3);
-        float tv = dv / max(s.z, 1e-3);
-        float dist = sqrt(t * t + tv * tv);
-        if (dist >= 1.0) continue;
+        float dist = length(xz - s.xy);
+        if (dist >= s.z) continue;
         // #2730: 沉积改 **max 并集** (非累加) — 场值 = 到轨迹中心线的径向剖面
-        //   (中心1/壁0), 一次划过即成形; march 端占据度 skTrailBrush(tr.r) 是真
-        //   归一径向剖面, 不再被累加幅稀释
-        float f = 1.0 - smoothstep(0.0, 1.0, dist);
+        //   (中心1/壁0), 一次划过即成形; march 端 rhoH=1-tr.r 是真归一距离,
+        //   不再被累加幅稀释 (旧 += 使核内 R≈0.5 → rhoH=0.5 → 门限抬高 = 不显示)
+        float rr = max(s.z, 100.0);
+        float f = 1.0 - smoothstep(0.0, rr, dist);
         if (s.w > 0.0) { v.x = max(v.x, f * s.w); age.x = 0.0; }
         else           { v.y = max(v.y, f * (-s.w)); age.y = 0.0; }
     }

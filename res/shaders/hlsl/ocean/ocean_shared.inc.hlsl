@@ -102,7 +102,7 @@ cbuffer CB : register(b0) {
 #define oceanHorizon r21.x
 #define hdrOut       r21.y    // #2564: 1=主RT线性光 (输出线性·exposure, scene采样免解码)
 #define cloudBrushOn r21.z    // #2663 云轨迹交互 (云影与天空云同步调制)
-#define cloudBrushK  r21.w    // (#2851 起未用: 竖向窗改族别公式 skTrailRod) — CB 槽保留布局
+#define cloudBrushK  r21.w    // #2663二十二轮 |滑条| 0-1 (竖窗厚度缩放, 与天空云同步)
 #define camXZ        r22.xy   // #2180 网格原点=虚拟眼正下方世界xz (全屏入口=0,0)
 #define deformOn     r23.x    // #2191 布料变形场有效
 #define deformDiv    r23.y    // #2191 deform 网格分度
@@ -138,7 +138,7 @@ Texture2D<float> shoreDistTex : register(t10);  // #10150 岸距离场 R32F (米
                                                       // deformOn=0 时保证不访问, null 安全)
     Texture2D cloudTrailTex : register(t13);  // #2663 云层轨迹交互场 (dx11_sky 同一张;
                                               // cloudBrushOn=0 时保证不访问, null 安全)
-                                              // (#2851: t14 笔迹半径记录场已删)
+    Texture2D cloudTrailRadTex : register(t14);  // #2730 笔迹半径记录场 (米, dx11_sky)
     // #2795 水线 LUT (W×1 R32F, ps_waterline_lut 每帧预计算): SSR 段原每像素
     // 8 次 mask 二分 → 1 次查表。null 时回退原逐像素二分 (健壮性)。
     Texture2D waterLutTex : register(t15);
@@ -344,18 +344,21 @@ float oceanCloudDensity(float3 p) {
     // 天然云型无占据处也能生成 (晴空云影), 故早退门限含 bandMask
     float bandMask = 0.0;
     float trHole = 0.0;
-    // #2851: 与 ps_clouds 同一规则 — **方向域** skTrailRayC 单采样双通道 (R=立柱云影
-    // 按族别竖向窗自云底起立, G=洞沿「相机↔鼠标云底部3D点」整条视线贯穿); 逐视线
-    // 恒定 → 与步进无关 (风补偿留周期快照语义, 不做 live 直写)
-    if (cloudBrushOn > 0.5 && p.y > 1.0) {
-        float2 cRay = skTrailRayC(p);
-        float2 tuv = (cRay + 40960.0) * (1.0 / 81920.0);
+    if (cloudBrushOn > 0.5) {
+        float2 tuv = (p.xz + 40960.0) * (1.0 / 81920.0);
         float2 ef = smoothstep(0.0, 0.03, tuv)
                   * (1.0 - smoothstep(0.97, 1.0, tuv));
         float4 tr = cloudTrailTex.SampleLevel(samp, tuv, 0) * (ef.x * ef.y);
-        bandMask = skTrailBrush(tr.r)
-                 * skTrailRod(hf, skTrailDev(cloudBase, cloudThick), cloudThick);
-        bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);   // 空洞只削更旧材质 (#13326)
+        // #2730: 阴影管半径读沉积时记录 (米) + **L2 圆截面** (L∞=方管) —
+        // Shift/滑条当前值不得改变已生成带体的阴影粗细
+        // #2762 rad.g/b = 带体空洞幅/年龄 (层中同心驱散盘, 与 ps_clouds 同式);
+        // 主场 tr.g (层底) 只削天然云影 (#13370 下缘贴鼠标)
+        float4 trR = cloudTrailRadTex.SampleLevel(samp, tuv, 0);
+        float rWorld = max(trR.r, 8.0);
+        float rhoV = skTrailTubeRho(p, cloudBase, cloudThick, 38000.0, rWorld);
+        float rhoH = 1.0 - min(1.0, tr.r);
+        bandMask = min(1.0, tr.r * 2.0) * (1.0 - smoothstep(0.45, 1.0, sqrt(rhoV * rhoV + rhoH * rhoH)));
+        bandMask *= 1.0 - trR.g * saturate(tr.b - trR.b);   // 空洞只削更旧带体 (#13326)
         trHole = tr.g;
     }
     if (hp <= 0.0 && bandMask <= 0.0) return 0.0;
@@ -377,31 +380,18 @@ float oceanCloudDensity(float3 p) {
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
     float wc = saturate(cloudCover) * wb;
-    // (#2870 风主令#14430: 生成笔迹 = 纯增量, 不驱散轨迹处原有云) —
-    // 天然云影链与笔迹云影链分离 max 合成 (与 ps_clouds.hlsl cloudShape
-    // 同步根修): 旧式带内总云影密度 ×1/3 + pow 剖面切到笔迹自身 = 原有云影
-    // 砍 2/3/形态被换 = 云影侧"生成驱散"根因 (天上云浓/水面影淡错位)。
-    // 笔迹云影保留 #2730 (1/3 幅 + 门限抬满 + 自身剖面 0.5), 晴空 contrail
-    // 云影行为不变; 空洞 trHole 只削天然云, 笔迹已在上方按年龄序自保护。
-    float wcNat = wc * (1.0 - trHole);
-    float dNat = skRemap(base * hp, 1.0 - wcNat, 1.0, 0.0, 1.0) * wcNat;
-    // (#2870 风主令#14434: 生成云影有原生云结构, 不是实心条) — 门限与
-    // hp 半开 (bandMask·0.5, 与 ps_clouds.hlsl cloudShape 同步): 带体内部
-    // 走原生云式噪声门限筛, 云影呈团块云絮结构
-    float wcB = max(wcNat, bandMask * 0.5);
-    float dBrd = skRemap(base * max(hp, bandMask * 0.5), 1.0 - wcB, 1.0, 0.0, 1.0) * wcB;
-    if (dNat <= 0.004 && dBrd <= 0.004) return 0.0;
-    dNat = saturate(dNat);
-    dBrd = saturate(dBrd);
-    // #2730: 笔迹云影用自身剖面高度 (0.5), 不吃天然层 hf → 阴影不随云厚漂移;
-    // 天然链照旧按 hf 剖面 (带内原有云影形态不变)
-    dNat = pow(dNat, lerp(1.30, 0.55, hf));
-    dBrd = pow(dBrd, lerp(1.30, 0.55, 0.5));
-    dNat = dNat * dNat * (3.0 - 2.0 * dNat);
-    dBrd = dBrd * dBrd * (3.0 - 2.0 * dBrd);
-    // (#2870 风主令#14432: 生成云密度 = 原生云密度一半) — 笔迹云影幅
-    // 1/3 → 0.5 (与 ps_clouds.hlsl cloudShape 同步; 旧 1/3 偏离设计)
-    return max(dNat, dBrd * 0.5) * cloudDens;
+    // #2663/#2730 笔迹足迹注入 (与 ps_clouds 同式): 管内等效覆盖率抬到满,
+    // 占据度剖面 bandMask 替代该处云型高度梯度 hp → 天然云影链塑形;
+    // 空洞 trHole 只削天然云, 笔迹已在上方按年龄序自保护。
+    wc = max(wc * (1.0 - trHole), bandMask);
+    float d = skRemap(base * max(hp, bandMask), 1.0 - wc, 1.0, 0.0, 1.0) * wc;
+    if (d <= 0.004) return 0.0;
+    d = saturate(d);
+    // #2730: 笔迹云影用自身剖面高度 (0.5), 不吃天然层 hf → 阴影不随云厚漂移
+    d = pow(d, lerp(1.30, 0.55, bandMask > 0.001 ? 0.5 : hf));
+    d = d * d * (3.0 - 2.0 * d);
+    // #2730 (风主令): 笔迹云影密度同样 = 普通云密度的 1/3
+    return d * cloudDens * (bandMask > 0.0 ? (1.0 / 3.0) : 1.0);
 }
 
 // 云影透过率: 水面物理点沿光路径单采样 Beer; Ly 下限 0.15 封顶斜程。

@@ -125,51 +125,29 @@ float skRemap(float v, float lo, float hi, float nlo, float nhi) {
 }
 
 // ----------------------------------------------------------------------------
-// #2851 云交互场索引基准 (ps_clouds march / ps_sky override / ocean 云影共用)
-// 场 = **方向图**: stamp 位置 = 鼠标视线与参考面 y=skTrailRefH() 的交点 XZ
-// (c = refH·cotθ·dir, 只由视线方向决定)。消费侧统一按
-//   skTrailRayC(p) = refH·(p.xz/p.y)
-// 采样同一 texel 的两个通道 (风主#14283 两条语义同时成立):
-//   · R = 生成笔迹 → 本视线的云体积段按族别竖向窗 skTrailRod 自**云底**起立成
-//     立柱 (棍状): 屏幕足迹自鼠标点 (=射线与云底面交点) 向上延伸, 横向宽 = 该
-//     视线距离处的笔刷世界直径投影 (透视自然、随云高远小近大);
-//   · G = 驱散笔迹 → 「相机 ↔ 鼠标点云底部3D位置」整条直线上的云一律清零。
-// 方向域坐标沿整条视线**恒定** → 与 march 步进无关。旧按 skTrailGenC =
-// refH·p.xz/云底 采样竖直柱截面: 掠射长视路的 march 步长可达公里级, 一步跨过
-// 柱交点段 → 近地平线生成体整片消失 (#2851 实测)。
-// refH 取**常量** 2000m: 只是方向→场坐标的参数化标度 (stamp 与 march 必须同值),
-// 常量才能与 dome 快照冻结参数解耦 (旧按 alt/thk 推导 → 滑条编辑后 live 直写用旧
-// 快照 refH ≠ CPU stamp refH = 带体整片不显示 #2851)。
-float skTrailRefH() {
-    return 2000.0;
-}
-// 地平线压缩系数 κ: 映射 c = refH·dir.xz/(dir.y + κ) 使**地平线**也落到有限
-// 半径 refH/κ (13.3km) → 近地平线笔迹不再落出场域 (纯平面交点 refH·cotθ 在
-// θ<2.8° 时超出 ±40.96km → stamp 被拒 = 近地平线划不出云 #2851)。CPU trailRefK
-// 必须同值。
-float skTrailRefK() {
-    return 0.15;
-}
-// 方向域坐标 (沿整条视线恒定: p.xz/(p.y + κ|p|) 对 p 缩放不变)
-float2 skTrailRayC(float3 p) {
-    return skTrailRefH() * (p.xz / (p.y + skTrailRefK() * length(p)));
-}
-// 族别竖向发育顶 — 与 weatherAt 的 dev **同式** (厚度发育 × 云底高度族别衰减):
-// 低族对流高塔(顶→层顶)/中族成层团块/高族卷状薄 sheet (风主#2845)
-float skTrailDev(float base, float thick) {
-    return saturate((thick - 400.0) / 2600.0)
-         * (1.0 - 0.75 * smoothstep(2200.0, 4000.0, base));
-}
-// 笔刷占据度 (场 R 通道径向剖面 → 圆盘核心饱和/外缘絮散)
-float skTrailBrush(float trR) {
-    return smoothstep(0.06, 0.45, trR);
-}
-// 棍状竖向窗占据度 (hf = 层内归一高度, dev = 族别发育量, thick = 云层厚度)。
-// 底缘紧贴云底 (=鼠标点) 起立, 顶缘 famTop 取族别发育量, 并保证**棍至少 ~300m
-// 高** (薄层取满层): 否则薄云层的生成体光学厚度趋零 = 划了看不到 (风主#14283)。
-float skTrailRod(float hf, float dev, float thick) {
-    float famTop = max(lerp(0.16, 1.0, dev), min(1.0, 300.0 / max(thick, 1.0)));
-    return smoothstep(0.005, 0.05, hf) * (1.0 - smoothstep(famTop * 0.55, famTop, hf));
+// #2731 云交互笔迹体积管剖面 (ps_clouds march 与 ocean 云影共用同一几何规则)
+// 竖向窗 = 云层体积段 [cloudBase, cloudBase+cloudThick] (轴=段中点，钳到整管
+//   留层内; 首交 t0=cloudBase/dirY 超出 farEdge → >1 = 该方向无云体积可生成)。
+//   穿过笔迹足迹的最小仰角射线恰 = 鼠标射线 (足迹 XZ=首交点水平投影，CPU
+//   imageUVToCloudXZ 同式)，其进入云层点即层底 → 带体/空洞屏幕下缘恒贴住
+//   鼠标指向处 (#13370: 鼠标位置对齐云**底部驱散起始点**)。
+// 返回 **竖向归一距离** rhoV (0=管轴, 1=管壁): 与水平归一距离 rhoH (场核径向
+//   衰减) 合成 L2 圆截面; 半径 = 固定世界直径 rWorld (只由 |云交互| 决定 →
+//   屏幕粗细随距离自然透视, 不随云厚撑成桶状)。
+// ----------------------------------------------------------------------------
+float skTrailTubeRho(float3 p, float cloudBase, float cloudThick, float farEdge,
+                     float rWorld) {
+    float dirY = p.y / max(length(p), 1e-3);
+    if (dirY <= 1e-4) return 2.0;
+    float t0 = cloudBase / dirY;
+    if (t0 > farEdge) return 2.0;
+    float rW = max(rWorld, 8.0);
+    float axis = 0.5 * (t0 + min((cloudBase + cloudThick) / dirY, farEdge)) * dirY;
+    // 带体不得与云厚强相关: 轴钳到「整管留在层内」区间 — 掠射时相交段中点
+    // 贴近层底会把管下半裁掉; 层厚 < 2rW 时退化贴层中面 (压扁是语义必然)
+    float lo = cloudBase + rW, hi = cloudBase + cloudThick - rW;
+    axis = (hi > lo) ? clamp(axis, lo, hi) : (cloudBase + cloudThick * 0.5);
+    return abs(p.y - axis) / rW;
 }
 
 
