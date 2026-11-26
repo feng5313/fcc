@@ -253,22 +253,18 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     // (wb 覆盖场已由 weatherAt 计算/传入 — #2795 光 od 共享视点天气图)
     // 天然覆盖场 (空洞 G 削减天然云 = 驱散穿透云层语义)
     float wcN = saturate(coverage) * wb * (1.0 - trHole);
-    // (#2870 风主令#14430: 生成笔迹 = 纯增量, 不驱散轨迹处原有云) —
-    // 天然云密度链与笔迹带体链**分离 max 合成**: 旧式带内把总幅度 ×1/3
-    // 连原有云一并压掉 (浓云上划生成线 → 轨迹处密度砍 2/3 = "生成驱散
-    // 云层"根因)。
-    // (#2870 风主令#14432: 生成云密度 = 原生云密度一半) — 笔迹材质幅
-    // = 0.5 (min(wcB,0.35)·0.5), **单一密度因子**: 撤 march 端 #14287 的
-    // 消光/光od ×0.5 折算 (旧 1/3 幅 ×0.5 消光 = 总 1/6 ≠ 一半, 叠加处
-    // lerp 占比失效 ≈ 原生浓度 = "过于密实"观感); 密度幅折半经 od/消光
-    // 链自动同源传导 (#14287 "视消光与自阴影同源折算" 语义由密度幅承担)。
-    // 门限全开+gEff 抬升 (带体连续/整柱) 保留; band 出参 = 笔迹密度占比
-    // (march 端环境光地板加权用)。
+    // (#2870 风主令#14434: 生成云要有原生云的细节形态, 不能是纯白实心) —
+    // 旧式笔迹链**门限全开+gEff 满柱** (#2730 连续带): 带体连续实心无噪声
+    // 筛 → march 长路径把幅噪声平均 = 均匀纯白 + 薄介质 Beer 亮环 = 无
+    // 原生云团块结构/明暗立体。根修 = 门限与 gEff **半开** (bandMask·0.5,
+    // 密度一半的填充语义): 带体内部走原生云式噪声门限筛 (团块云絮结构),
+    // detail 侵蚀/高度 pow 走原生云同链 → 花椰菜/底密顶絮/od 自阴影明暗
+    // 全部恢复; 轨迹方向连续性由场端 stamp max 并集承担 (串珠不回归)。
     // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 幅度封顶 0.35,
     // 填充由 remap 门限承担 — cov 高只加填充区域, 不加单点厚度
     float baseNat = skRemap(base * g, 1.0 - wcN, 1.0, 0.0, 1.0) * min(wcN, 0.35);
-    float wcB = max(wcN, bandMask);
-    float baseBrd = skRemap(base * max(g, bandMask), 1.0 - wcB, 1.0, 0.0, 1.0)
+    float wcB = max(wcN, bandMask * 0.5);
+    float baseBrd = skRemap(base * max(g, bandMask * 0.5), 1.0 - wcB, 1.0, 0.0, 1.0)
                  * min(wcB, 0.35) * 0.5;
     base = max(baseNat, baseBrd);
     band = (bandMask > 0.0) ? saturate(baseBrd / max(base, 1e-4)) : 0.0;

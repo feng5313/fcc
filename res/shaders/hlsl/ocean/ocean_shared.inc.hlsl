@@ -385,8 +385,11 @@ float oceanCloudDensity(float3 p) {
     // 云影行为不变; 空洞 trHole 只削天然云, 笔迹已在上方按年龄序自保护。
     float wcNat = wc * (1.0 - trHole);
     float dNat = skRemap(base * hp, 1.0 - wcNat, 1.0, 0.0, 1.0) * wcNat;
-    float wcB = max(wcNat, bandMask);
-    float dBrd = skRemap(base * max(hp, bandMask), 1.0 - wcB, 1.0, 0.0, 1.0) * wcB;
+    // (#2870 风主令#14434: 生成云影有原生云结构, 不是实心条) — 门限与
+    // hp 半开 (bandMask·0.5, 与 ps_clouds.hlsl cloudShape 同步): 带体内部
+    // 走原生云式噪声门限筛, 云影呈团块云絮结构
+    float wcB = max(wcNat, bandMask * 0.5);
+    float dBrd = skRemap(base * max(hp, bandMask * 0.5), 1.0 - wcB, 1.0, 0.0, 1.0) * wcB;
     if (dNat <= 0.004 && dBrd <= 0.004) return 0.0;
     dNat = saturate(dNat);
     dBrd = saturate(dBrd);
