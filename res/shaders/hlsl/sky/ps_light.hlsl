@@ -29,6 +29,8 @@ cbuffer CB : register(b0) {
     float4 r13;  float4 r14;  float4 r15;  float4 r16;   // 行星0-3
     float4 r17;  float4 r18;                   // 云风/快照年龄
     float4 r19;  float4 r20;                   // 布料变形/闪核
+    float4 r21;  float4 r22;                   // trail 裁剪盒/live 门控 (本 pass 未用)
+    float4 r23;  // x=云合成裁剪 y=show云底 | z=#2873 场景云影强度 | w=保留
 };
 #define sunDir       r3.xyz
 #define turbidity    r5.w
@@ -39,6 +41,7 @@ cbuffer CB : register(b0) {
 #define flashI       r9.z
 #define exposure     r2.z
 #define dayF         r7.z
+#define cloudOn      r7.w
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
@@ -50,8 +53,12 @@ cbuffer CB : register(b0) {
 // r20.w (#2564): hdrOut 1=主RT线性光 — 与 ps_sky 共用 CB; 本 pass 用
 // wrap 法(入口 pow1/2.2 解码显示域→原公式→出口 pow2.2 回线性), 公式零改动
 #define hdrOut       r20.w
+// (#2873 风主令#14446④) 场景云影强度 (weather.cloudShadow, 经 CBSky r23.z) —
+// 旧 ps_light 只用 cloudCov>0.55 stormF 压暗, 密度/厚度对场景光照零影响
+#define cloudShadowK r23.z
 
 Texture2D sceneTex : register(t0);                 // 图片渲染原样 (g_dx11.sceneTex)
+Texture2D<float4> cloudTex : register(t14);        // 云 dome show (oct uv, a=1-T 遮挡)
 Texture2D<float4> meanRGTex : register(t13);       // 1×1 R16G16F 均值归约 (sum,cnt)
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -68,15 +75,28 @@ float2 pixelToImageUV(float2 px) {
 
 // 场景光照评分 (#9631, 自 ps_sky 原样迁出): 时间/天气导致的明暗/颜色
 // 影响全图。gamma 往返保持照片反差特性, 不走 ACES。
+// (#2873 风主令#14446④) 云影遮挡 — dome show 的 a = march 视程遮挡 (1-T),
+// 沿太阳方向取样 = 阳光穿层被挡程度, 沿天顶方向取样 = 天空漫射被挡程度;
+// 覆盖率/密度/厚度全部经 march 消光体现在 a → 三滑条拉满场景可见变暗
+// (旧只有 cloudCov>0.55 stormF, den/thk 对场景光照零影响)。
+float cloudShadowMul() {
+    if (cloudShadowK <= 0.001 || cloudOn < 0.5) return 1.0;
+    float sunUp = smoothstep(-0.02, 0.12, sunDir.y);   // 夜间无日影
+    float occlSun = cloudTex.SampleLevel(samp, skOctEncode(sunDir), 0).a;
+    float occlUp  = cloudTex.SampleLevel(samp, skOctEncode(float3(0.0, 1.0, 0.0)), 0).a;
+    return saturate(1.0 - cloudShadowK * (0.75 * occlSun * sunUp + 0.70 * occlUp * dayF));
+}
+
 float3 sceneLight(float3 disp) {
     if (lightInfl <= 0.001) return disp;
+    float shK = cloudShadowMul();
     // #2795 白天快路径: sat/con 恒等 (CPU 判定 lightKGOn=1) 时 gamma 往返
     // pow(pow(x,2.2)*k,1/2.2) ≡ x·pow(k,1/2.2) (k 均匀每帧常量, CPU 预算
     // G 已含 lerp(1,k0,lightInfl)) — 每像素省 2×vec3 pow (~36 ALU);
     // 数学精确等价 (浮点舍入差 ~1e-7 不可见)。夜间走原链 (adapt 需 GPU
     // meanLum, CPU 无法预算)。
     if (lightKGOn > 0.5)
-        return lerp(disp, saturate(disp * lightKG), saturate(lightInfl));
+        return lerp(disp, saturate(disp * lightKG * shK), saturate(lightInfl));
     float nightF = 1.0 - dayF;
     float duskF = exp(-abs(sunDir.y) * 5.5);
     float stormF = smoothstep(0.55, 1.0, cloudCov);
@@ -95,6 +115,8 @@ float3 sceneLight(float3 disp) {
 
     // 风暴压暗 (与天空同族, 略浅保持画面可读)
     float storm = lerp(1.0, 0.52, stormF);
+    // (#2873④) 云影遮挡: 穿层太阳 + 天顶漫射按 dome 遮挡衰减 (与快路径同源)
+    inten *= shK;
 
     // 闪电瞬时打光 (#9632): 夜间效果最显著
     float flashTint = 0.0;

@@ -785,6 +785,13 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float bandLo = lerp(0.30, 0.0, ef);
     float bandHi = lerp(0.70, 0.88, ef);
     float blend = smoothstep(bandLo, bandHi, mBlur);
+    // (#2873 风主令#14446④) mask=硬边覆盖度图 (CPU栅格化 255=线框内, 无CPU blur),
+    // 宽羽化 mBlur (ef=1 时半径 0.08 UV) 把海洋内容渗到线框**外**的陆地/建筑; 绘制
+    // scissor=水域bbox → 越界带在 bbox 顶边被直切 = 图片出现「上下明暗分界线
+    // (非线框边界)」(风主暮光档实测 y=bbox顶 ΔL≈7 硬带)。按未模糊覆盖度门控:
+    // 线框外 blend=0 (底图原样), 柔化只在线框内侧渐入 (岸线连续淡出语义不变)。
+    float mRaw = maskTex.SampleLevel(sampMask, iuv, 0).r;
+    blend *= smoothstep(0.01, 0.30, mRaw);
     // #10150 风主令: 边界透明过渡随坡度水深 — 水深→0 (岸线) blend→0
     // (底图岸/滩透出), 水深渐深→不透明。过渡带宽=水深归零带 (~H/slope):
     // 缓坡宽过渡/陡坡窄过渡, 与破碎带物理自洽 (指数吸收 Beer 定律)。

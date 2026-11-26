@@ -218,6 +218,15 @@ static const float skTauAerosolPow = 1.3;
 float skTauAerosol(float turbidity) {
     return skTauAerosolK * pow(max(turbidity, 0.0), skTauAerosolPow);
 }
+// 气溶胶下限 (#2873 风主令#14446③): 真实大气不存在零气溶胶 — turb=0 时纯瑞利
+// 在低日 (AM≈20+) 把 G/B 消到 ≈0 → 天空/云/场景全面过暗 (实测天顶显示值 ≈74,28,17),
+// 「完全不符合现实」。下限 τM=0.045 (≈浊度1.6) 提供较平坦消光 + 米氏前向峰 aureole;
+// 正午 AM1.5 仅增 0.067 OD (<3%) → turb0 晴空湛蓝基线不回归。
+static const float skAerosolFloor = 0.045;
+float skTauAerosolEff(float turbidity) { return skTauAerosol(turbidity) + skAerosolFloor; }
+// 瑞利多次散射填充 (有界, 与气溶胶 fill 同语义): 单散射场在厚气团 (低日/地平线)
+// 下漫射亮度塌到 ≈0, 真实大气经多次散射仍保持亮蓝灰幕。
+static const float skRayleighMulti = 1.6;
 // 单次散射反照率 ω: 脏霾吸光多(ω低=压暗) → 浊雾端略升(灰白雾幕感)
 static const float skOmegaMin = 0.45;
 static const float skOmegaMax = 0.75;
@@ -236,8 +245,12 @@ static const float skSkyGain      = 0.60;    // 辐射→显示标定增益 (ACE
 // 旧实现系数 (0.35+0.22·(t-1)) 在 t<0.59 为负 → 大气零衰减/越厚越亮反相 (#2675根修)
 // 晨昏饱和外推 (#2524): 色差绕亮度轴放大 1+0.7·duskAmt — 太阳盘/云直射/海面耀斑同源
 float3 skSunTransmit(float sunDirY, float turbidity) {
-    float am = skAirMass(sunDirY);
-    float tm = skTauAerosol(turbidity);
+    // 气团封顶 (#2873 风主令#14446③): Kasten-Young 地平线 am≈38, 但散射加权路径的
+    // 光学厚度随大气密度指数衰减而饱和; 旧按 am=23 (日仰角1.7°) 纯瑞利消光把 G/B
+    // 打到 ≈0.03/0.006 → 低日云层/场景全面过暗「完全不符合现实」。封顶 am≤12
+    // (≈地平线散射加权饱和气团) 还原晨昏橙金光束亮度。
+    float am = min(skAirMass(sunDirY), 12.0);
+    float tm = skTauAerosolEff(turbidity);
     float3 trans = exp(-(skTauRayleigh + tm) * am);
     float duskAmt = 1.0 - smoothstep(0.06, 0.50, sunDirY);
     float lum = dot(trans, float3(0.299, 0.587, 0.114));
@@ -256,14 +269,14 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     float duskF = exp(-abs(sunElev) * 5.5);                 // 晨昏 (太阳近地平线) 峰值
     float twiF = smoothstep(-0.28, -0.02, sunElev) * (1.0 - dayF); // 民用暮光余晖
     float cosSun = dot(rd, sunDir);
-    float tm = skTauAerosol(turbidity);
+    float tm = skTauAerosolEff(turbidity);
     // β̄ = 通道平均总消光 (视线散射列深积分用)
     float beta = (skTauRayleigh.x + skTauRayleigh.y + skTauRayleigh.z) / 3.0 + tm;
     float omega = lerp(skOmegaMin, skOmegaMax, saturate(turbidity / 10.0));
 
     // ── 白天单散射场 (瑞利蓝 + 气溶胶雾) ──
     float mv = min(skAirMass(up), skPathCap);
-    float amS = skAirMass(max(sunElev, 0.02));
+    float amS = min(skAirMass(max(sunElev, 0.02)), 12.0);   // 同 skSunTransmit 封顶口径
     // 直射光束/散射点→眼透射均按总消光 (τR+τM) 衰减 — 浑浊→压暗
     // (#12657 旧式散射光源只用 τM·ab 衰减 → 浑浊几乎不压暗 = 增亮根因①)
     float3 inc  = exp(-(skTauRayleigh + tm) * amS);
@@ -285,7 +298,9 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
     // 亮边 (太阳近旁 aureole, 与 ps_sky sunGlow 同源)
     float isoT = saturate(tm / 0.12);
     float phaseV = lerp(phaseM, 1.0, isoT);
-    float3 field = skRayleighTint * (inc * midR) * (skRayleighGain * mv * phaseR)
+    // 瑞利多次散射填充 (有界饱和, 同气溶胶 fill): 厚气团 (低日/地平线) 抬升漫射场
+    float rayFill = 1.0 + skRayleighMulti * (1.0 - exp(-beta * mv));
+    float3 field = skRayleighTint * (inc * midR) * (skRayleighGain * mv * phaseR * rayFill)
                  + skAerosolTint * inc * (skAerosolGain * sigM * colM * phaseV * fill);
 
     // ── 夜间基底 + 晨昏/暮光锚色 (已认可观感保留) ──
@@ -318,7 +333,8 @@ float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,
         float3 hR = exp(-(skTauRayleigh + tm) * (amS + mvH) * 0.5);
         float colH = (1.0 - exp(-beta * mvH)) / max(beta, 1e-4);
         float fillH = 1.0 + skAerosolMulti * (1.0 - exp(-beta * mvH));
-        float3 horF = skRayleighTint * (inc * hR) * (skRayleighGain * mvH * phaseR)
+        float rayFillH = 1.0 + skRayleighMulti * (1.0 - exp(-beta * mvH));
+        float3 horF = skRayleighTint * (inc * hR) * (skRayleighGain * mvH * phaseR * rayFillH)
                     + skAerosolTint * inc
                       * (skAerosolGain * sigM * colH * phaseV * fillH);
         col = lerp(col, horF * lerp(0.65, 0.30, saturate(tm / 0.5)), below * 0.85);

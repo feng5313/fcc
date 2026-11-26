@@ -630,10 +630,14 @@ static double s_shapeEditT = -1.0;    // 最近一次云形参数突变时刻 (�
 static uint64_t s_domeDirtyMask = 0;
 static double s_domeDirtyUntilT = -1.0;
 // (#2873) show 纹理需用 **live 光照** 重 march 的块位图 (8×8=64 块)。
-// 太阳/月相/浊度/云色变更 → 置满; frame() 按帧率自适应预算逐块就地刷回
-// (形态冻结), 刷完锁存 s_showSnap 光照字段=live。自阴影基由此跟随太阳,
-// 不再等整周期轮换+crossfade (风主#14446 滞后根因)。
+// 太阳/月相/浊度/云色变更 → 置满; frame() **单帧整幅降质爆刷** (风主令#14446①:
+// 旧按份额逐块刷 → 相邻块明暗基不同步 ΔL≈25 = 自左至右块状递次更新硬边界),
+// 形态冻结、全块同参数同帧 → 零边界; 刷完锁存 s_showSnap 光照字段=live。
 static uint64_t s_lightMask = 0;
+// (#2873①) show 当前烘焙降质系数: 爆刷后置 kLightBurstScale, 轮换/复位回 1 —
+// 笔迹脏块等后续 show 重 march 沿用同值, 保证同一纹理内步进数一致 (无块边界)
+static float s_showQ = 1.0f;
+static const float kLightBurstScale = 0.35f;   // 降质: steps×0.35 / lightSteps→≥2
 // (#2872) dome RT 重建 (画质档变/首次创建) 后置位 — frame()  dome 段消费并
 // **整周期原子复位** (块进度/时基/crossfade/位图/空闲锁), 否则新纹理已清零
 // 而块进度续跑 → 一轮"完成"后 show 只有尾部几块有云 = 启动分块显现硬边界。
@@ -2093,6 +2097,10 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // 松开恢复 — 只改生效值, 滑条/UI 显示不动; brush=0 时 Shift 仍为 0
     // (关闭语义不被修饰键翻转)
     if (GetAsyncKeyState(VK_SHIFT) & 0x8000) brush *= -1.0f;
+    // (#2873 风主令#14446⑤) 星空在显时云交互只允许**驱散**: 生成的云带会遮住
+    // 星空不符现实。判据与 ps_sky starDayK 同源 (太阳仰角 <0.02rad≈1.1° 且
+    // starIntensity>0 = 星空显示); 生成值置 0 = 笔刷不激活, 驱散 (brush<0) 保留。
+    if (brush > 0.0f && p.starIntensity > 0.001f && st.sunDir[1] < -0.02f) brush = 0.0f;
     // #2663七轮 (风主令: coverage=0 也要能测/生效): 晴空 contrail 语义 —
     // 覆盖率门控撤除, 滑条|v|>0 且天空开即激活 (带体地板注入不依赖自然云)
     const bool brushWant = std::fabs(brush) > 0.001f && p.skyEnabled;
@@ -3427,6 +3435,7 @@ void frame() {
                 s_domeDirtyMask = 0;
                 s_domeDirtyUntilT = -1.0;
                 s_lightMask = 0;   // (#2873) 新纹理未烘焙, live 光照位图一并复位
+                s_showQ = 1.0f;    // (#2873①) 新纹理无降质烘焙残留
                 s_trailFootNextT = -1.0;   // 位图重建立即执行
                 s_trailMarchNextT = -1.0;  // 即时块刷新立即执行
                 s_liveDirtyAny = false;
@@ -3482,8 +3491,9 @@ void frame() {
             s_lastElev = p.sunMaxElev; s_lastTurb = p.turbidity;
             s_lastMoonPh = p.moonPhase;
             // (#2873) 光照类编辑不再走 markDomeFast 即刻揭示: 云色/相位/强度由合成端
-            // 实时重光照承担, 向光自阴影基由 show live 重 march 承担 (见下方 staleness)
-            if (lightEdit && !s_lightMask) s_lightMask = ~0ull;
+            // 实时重光照承担, 向光自阴影基由 show live 重 march 承担 (见下方 staleness
+            // — (#2873①) 爆刷为单帧整幅降质, 故编辑不再无条件置满位图: 连续拖滑条
+            // 每帧置满 = 每帧 ≈22ms GPU; 改由 staleness 阈值+间隔封顶统一驱动)
             if (p.cloudCoverage != s_lastCov || p.cloudDensity != s_lastDen ||
                 p.cloudDetail != s_lastDet || p.cloudAltitude != s_lastAlt ||
                 p.cloudThickness != s_lastThk ||
@@ -3525,11 +3535,11 @@ void frame() {
                     s_domeReady && s_domeShow >= 0 && !s_cloudIdle &&
                     lightDiffers(s_showSnap, p, st);
                 // 已在刷的不重置位图 (否则低位块反复刷、高位块饿死); 手设编辑
-                // (拖太阳/时刻滑条) 0.4s 内跟上 od 分布, autoCycle 连续漂移 1.0s
+                // (拖太阳/时刻滑条) 0.2s 内跟上 od 分布, autoCycle 连续漂移 1.0s
                 static double s_lightNextT = 0.0;
                 if (showStale && !s_lightMask && now >= s_lightNextT) {
                     s_lightMask = ~0ull;
-                    s_lightNextT = now + (lightEdit ? 0.4 : 1.0);
+                    s_lightNextT = now + (lightEdit ? 0.2 : 1.0);
                 }
             }
             // 快照周期块预算制 (#2589 时间驱动进度 + #2873 GPU 时间份额):
@@ -3648,7 +3658,7 @@ void frame() {
             // live 直写带 off → 两者在窗口边界错位 = 逆风划云头部硬边界)。
             auto marchBlock = [&](int px, int py, int pw, int ph,
                                   const DomeSnap& snap, int dstIdx,
-                                  double bakeBaseT) {
+                                  double bakeBaseT, float qScale = 1.0f) {
                 CBClouds cb = {};
                 // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
                 cb.horizonV = snap.horizonV;
@@ -3662,14 +3672,20 @@ void frame() {
                 cb.coverage = snap.coverage;
                 cb.density = snap.density;
                 cb.detailAmp = snap.detailAmp;   // (#2316令1) 画质档折减已冻结在快照
-                cb.steps = snap.steps;   // (#2872) 快照同源 (旧直读当帧画质档)
+                // (#2872) 快照同源 (旧直读当帧画质档); (#2873①) qScale<1 =
+                // 降质重光照爆刷 (向光 od 自阴影基只需低频明暗分布, 同批全块
+                // 同参数 = 块间零差异), nSteps 216→76, 单块 GPU ≈1.8ms→0.35ms
+                cb.steps = (qScale < 1.0f) ? (std::max)(8.0f, snap.steps * qScale)
+                                           : snap.steps;
                 cb.windX = snap.windX * kCloudAdvectK;   // #2100 ×10→×0.6 (#9656两轮:
                 cb.windZ = snap.windZ * kCloudAdvectK;   // ×10=260m/s 演化太快→×0.3
                                                  // 相对当前 = 15.6m/s (风主令 06:50);
                                                  // 与场平流/显示 advection 同源常量;
                                                  // (#2872) 取快照风 — 实时风会让周期
                                                  // 内先后烘焙的块形态域错位 = 块硬边界
-                cb.lightSteps = snap.lightSteps;   // (#2872) 快照同源
+                cb.lightSteps = (qScale < 1.0f)
+                                    ? (std::max)(2.0f, snap.lightSteps * qScale)
+                                    : snap.lightSteps;   // (#2872) 快照同源
                 cb.noiseScale = 1.0f / 900.0f;
                 cb.evolve = snap.evolve;
                 cb.flashI = snap.flash;
@@ -3853,6 +3869,7 @@ void frame() {
                     // 部冻结参数 — show 上的即时重 march 用它确定性复现 ambient
                     // (同参数同输入=逐位一致, 只更新 trail 贡献 = 零跳变)
                     s_showSnap = s_snap;
+                    s_showQ = 1.0f;   // (#2873①) 新 show 全块满质烘焙 (降质归一)
                     // (#2873) 本周期冻结光照与 live 差超阈 → 新 show 立即整幅刷回
                     // live (形态不变, 只改向光自阴影基; 间隔由 staleness 处统一封顶)
                     if (s_domeReady && !s_cloudIdle && lightDiffers(s_showSnap, p, st))
@@ -3907,8 +3924,10 @@ void frame() {
                     int b = 0;
                     while (!(pend & (1ull << b))) b++;
                     pend &= ~(1ull << b);
+                    // (#2873①) qScale=s_showQ: show 已被降质爆刷时同参重 march,
+                    // 否则同纹理内满质块/降质块混装 = 密度差异块边界
                     marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
-                               s_showSnap, s_domeShow, baseT);
+                               s_showSnap, s_domeShow, baseT, s_showQ);
                     n++;
                 }
                 // 写 show.rtv 后合成端要绑 show.srv: 同帧 RTV→SRV 必解绑
@@ -3920,25 +3939,26 @@ void frame() {
                              pend == 0;   // (#2872) 脏块全刷完才强制 blend=1
 
             // ── (#2873) show live 光照重 march ──
-            // (#2873#14450) 预算份额制: 本帧只刷 nLightShare 块 (march GPU 预算内,
-            // High ≈1块/帧), 整幅约 64 帧刷完; 调用侧另有刷新间隔封顶 (方向阈值已
-            // 放宽到柔和 od 分布级别 — 明暗基/色彩/相位/银边由合成端逐像素实时施加,
-            // 无需跟帧)。刷完锁存 s_showSnap 光照字段=live → staleness 归零,
-            // 静止场景零开销; 预算制同时根除 #2804 下降螺旋。
+            // (#2873 风主令#14446①) **单帧整幅降质爆刷**: mask 一帧内全部重
+            // march → 全图同一时刻换到 live 光照基, 块间零差异。旧份额制
+            // (High ≈1块/帧, 64 帧刷完 ≈1.8s) 使刷新期相邻块明暗基不同步
+            // ΔL≈25 → 「自左至右块状递次更新带硬边界」(实测 blk.py t=0.5s 格差
+            // 15~25)。降质 (steps×0.35, lightSteps≥2) 后单块 GPU ≈1.8ms→0.35ms,
+            // 整幅 ≈22ms; 调用侧间隔封顶 (手设 0.2s / 循环 1.0s) → march GPU
+            // 占比 ≤11%, #14450 帧率基线不回退。满质由快照周期轮换 crossfade 恢复。
             if (s_lightMask && s_noise3DSrv && s_domeShow >= 0 && s_domeReady &&
                 !s_cloudIdle) {
-                const int cap = (std::max)(nLightShare, 1);
                 const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
-                int n = 0;
-                while (s_lightMask && n < cap) {
+                while (s_lightMask) {
                     int b = 0;
                     while (!(s_lightMask & (1ull << b))) b++;
                     s_lightMask &= ~(1ull << b);
                     marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
-                               s_showSnap, s_domeShow, baseT);
-                    n++;
+                               s_showSnap, s_domeShow, baseT, kLightBurstScale);
                 }
-                if (!s_lightMask) snapFreezeLight(s_showSnap, p, st);
+                // 降质镜像随内容落地: 后续笔迹脏块等 show 重 march 同参 (无混装边界)
+                s_showQ = kLightBurstScale;
+                snapFreezeLight(s_showSnap, p, st);
                 ID3D11RenderTargetView* nullRtv = nullptr;   // RTV→SRV 同帧解绑
                 g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
             } else if (s_lightMask) {
@@ -4323,9 +4343,12 @@ void frame() {
         if (wantLight) {
             gpuDbgRegister(kGpuDbgSkyLight, "sky_light");
             GPU_DBG_SCOPE(kGpuDbgSkyLight);   // (#2727诊断) ps_light 子段
-            ID3D11ShaderResourceView* lsrv[14] = {};
+            ID3D11ShaderResourceView* lsrv[15] = {};
             lsrv[0] = scenesnap::srv();    // t0: 图片渲染原样 (共享快照)
             lsrv[13] = s_meanRGSrv;        // t13: 均值GPU归约 (亮度自适应)
+            // (#2873 风主令#14446④) t14 = 云 dome show: ps_light 按太阳/天顶
+            // 方向采样 a(=1-T 遮挡) 得场景云影; dome 未建时占位 (cloudOn=0 不采)
+            lsrv[14] = cloudShow ? cloudShow : s_meanRGSrv;
             // (#2563) 光照域=图片内(#2364 门控) → 光栅化加图片屏幕 bbox
             // scissor: 图片外像素不写 (shader 本就输出原样, 不写=等价),
             // 写域收敛到 bbox, 下游 dirty 同步量等比缩小
@@ -4360,6 +4383,9 @@ void frame() {
             // 的单乘系数 (pow(pow(x,2.2)*k,1/2.2)=x·pow(k,1/2.2) 精确等价,
             // 每像素省 ~36 ALU)。其余状态回退 shader 原链 (r17.w=0)。
             CBSky cbLight = cb;
+            // (#2873④) 场景云影强度 → r23.z (weather.cloudShadow, 与海面云影
+            // 同参数); dome 未就绪/无云 → 0 = shader 端整段跳过
+            cbLight.cpad2 = (cb.cloudOn > 0.5f) ? p.cloudShadow : 0.0f;
             {
                 const float nightF = 1.0f - cb.dayF;
                 const float duskF = expf(-fabsf(cb.sunDir[1]) * 5.5f);
@@ -4401,37 +4427,22 @@ void frame() {
                     r17[3] = 0.0f;
                 }
             }
-            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 14,
+            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 15,
                      s_cbSky, &cbLight, sizeof(cb), lscX, lscY, lscW, lscH);
             // 光照后主 RT → 共享快照: 图片 bbox 增量同步 (bbox 外主 RT 未被
             // 写, 快照仍=主 RT 值, SYNCED 保持); 先解绑 OM 同旧版拷贝路径
             ID3D11RenderTargetView* nullRtv = nullptr;
             g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
             if (lscX >= 0) {
-                // (#2804) 差集 dirty: 图片bbox − 天空bbox (天空域紧随 ps_sky
-                // 覆盖+重同步, 中间拷贝纯浪费); 无天空bbox时退化为原全量
-                if (skyScX < 0) {
-                    const int lbox[4] = { lscX, lscY, lscX + lscW, lscY + lscH };
-                    scenesnap::dirty(lbox);
-                } else {
-                    int hx0 = (std::max)(lscX, skyScX);
-                    int hy0 = (std::max)(lscY, skyScY);
-                    int hx1 = (std::min)(lscX + lscW, skyScX + skyScW);
-                    int hy1 = (std::min)(lscY + lscH, skyScY + skyScH);
-                    int bx0 = lscX, by0 = lscY, bx1 = lscX + lscW, by1 = lscY + lscH;
-                    if (hx1 <= hx0 || hy1 <= hy0) {   // 无相交: 全量
-                        const int lbox[4] = { bx0, by0, bx1, by1 };
-                        scenesnap::dirty(lbox);
-                    } else {                           // 上下左右环 ≤4 矩形
-                        const int ring[4][4] = {
-                            { bx0, by0, bx1, hy0 }, { bx0, hy1, bx1, by1 },
-                            { bx0, hy0, hx0, hy1 }, { hx1, hy0, bx1, hy1 } };
-                        for (int r = 0; r < 4; r++) {
-                            if (ring[r][2] > ring[r][0] && ring[r][3] > ring[r][1])
-                                scenesnap::dirty(ring[r]);
-                        }
-                    }
-                }
+                // (#2873 风主令#14446③) 光照后同步**整个图片 bbox** — 旧优化
+                // 「图片bbox − 天空bbox」让天空 bbox 内部永不被光照刷新: ps_sky
+                // 对 mask<0.004 (线框外但在 bbox 矩形内) 的像素直通快照, 该快照
+                // 只被上一帧 ps_sky 的同一直通覆盖 → 天空线框与 bbox 底边之间的
+                // 图片**完全不吃天气光照** = 「上下明暗分界线(非天空线框边界),
+                // 分界线与线框之间亮度计算错误」(风主实测 ΔL≈27, bbox底+8px)。
+                // 省下的 ~0.2ms/帧天空域拷贝以正确性为先取消。
+                const int lbox[4] = { lscX, lscY, lscX + lscW, lscY + lscH };
+                scenesnap::dirty(lbox);
             } else {
                 scenesnap::dirtyAll();   // 图片 bbox 失效兜底 → 全屏同步
             }

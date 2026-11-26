@@ -974,7 +974,10 @@ float sunCloudA(float3 rd) {
 
 float3 sunGlow(float3 rd, float3 sd, float3 trans) {
     float mu = dot(rd, sd);
-    float elevK = smoothstep(0.03, 0.30, sd.y);
+    float elevK = smoothstep(-0.02, 0.14, sd.y);
+    // (#2873 风主令#14446③) 旧下限 0.03 (≈日仰角1.7°) 使低日晨昏晕圈整体
+    // 消失并在 1.7° 处突然出现 — 而真实黄昏最亮的正是贴地平线的前向散射晕;
+    // 现太阳落到地平线附近仍保留 (trans 的气团消光已自然压低能量)
     if (elevK < 0.001 || mu < -0.06) return 0.0;  // 夜侧/深背向 (域内平滑归零)
     // 角距近似 cosθ≈1-θ²/2 → θ≈sqrt(2(1-μ)) (省 acos, 小角误差<2%)
     float ang = sqrt(max(2.0 * (1.0 - mu), 0.0));
@@ -1254,7 +1257,15 @@ float4 main(PS_IN i) : SV_Target {
         float phase = max(max(skHGCloud(cCos, 0.6), skHGCloud(cCos, cGmid)),
                           skHGCloud(cCos, -0.2));
         phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk);
-        float3 cloudL = cl.r * atmoSun * phase + cl.g * atmoGnd + cl.b * ambS;
+        // (#2873 风主令#14446①) 晨昏地照方向性 — atmoGnd 是逐帧常量 (打包小图),
+        // 而真实黄昏云底受照来自**地平线晨昏带**, 沿方位向阳侧递增: 无方向性时
+        // 云底全向同亮 = 「固定位置的伪造明暗成分」。按视方向与太阳的水平夹角
+        // 加权 (仅晨昏生效, cDusk→0 时恒等 = 白天观感不回归)。
+        float3 rdH = normalize(float3(rd.x, 0.0, rd.z));
+        float3 sdH = float3(sunDir.x, 0.0, sunDir.z);
+        float azSun = saturate(dot(rdH, sdH / max(length(sdH), 1e-4f)));
+        float gndAz = 1.0 - cDusk * (1.0 - pow(azSun, 1.5)) * 0.62;
+        float3 cloudL = cl.r * atmoSun * phase + cl.g * atmoGnd * gndAz + cl.b * ambS;
         // 视距与 march 同源: distKm = t0 = cloudBase/rd.y (≤ skCloudFarKm, 掠射钳远裁剪)
         float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
                            skCloudFarKm * 1000.0) / 1000.0;
@@ -1280,7 +1291,12 @@ float4 main(PS_IN i) : SV_Target {
     // (Beer-Lambert×气团: 低仰角星比天顶星先熄, 物理正确)
     float extAir = min(skAirMass(max(rd.y, 0.02)), skPathCap);
     float astroExt = exp(-skTauAerosol(turbidity) * 8.0 * extAir);
-    lin += starsC * astroExt * occ;
+    // (#2873 风主令#14446) 白昼抑星 — 晨昏太阳已升起时天空亮度远超星点,
+    // 星空与太阳同显不符现实: 随太阳仰角平滑归零 (旧域 -0.16→+0.02 在日仰角
+    // −2.4° 仍留 29% 星点挂在显示值 ≈(163,100,75) 的亮橙天上 = 违和),
+    // 现窗 −12.6°→−1.1°: 民用暮光末段渐显, 太阳出地平线即全隐; 气溶胶消光同源叠加
+    float starDayK = 1.0 - smoothstep(-0.22, -0.02, sunDir.y);
+    lin += starsC * astroExt * occ * starDayK;
     // #风主令(晨昏黑日): 浊度>5 太阳降可见度而非降亮度 — 盘色已用浊0基线
     // (恒亮, 晨昏红/落山渐隐保留), 雾遮改乘 alpha: turb≤5 完整可见,
     // 5→9 朦胧淡出 (雾中亮斑, 背景透出), ≥9 浓雾全隐

@@ -411,6 +411,19 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK) 
 // skHorizonColor (天空背景同源) 及 ps_sky 消费式必须逐项一致。
 struct CloudLight { float3 sun; float3 amb; float3 gnd; float3 haze; };
 
+// (#2873 风主令#14446①) 光源方位侧采样方向 — 环境/地照旧取**固定方位**
+// ((0.7071,±0.7071,0), 即世界 +X 侧) = 与太阳/月亮方位无关 → 云的明暗分布随
+// 太阳移动不变 = 「云层大部分明暗成分为固定位置的伪造阴影」。现取光源
+// (白天=太阳 / 夜间=月亮) 方位平面内给定仰角的单位方向。
+float3 lightAzUnit(float3 L) {
+    float3 h = float3(L.x, 0.0, L.z);
+    return h / max(length(h), 1e-4f);
+}
+float3 dirAtElev(float3 lAz, float sinElev) {
+    float c = sqrt(max(1.0 - sinElev * sinElev, 0.0));
+    return normalize(lAz * c + float3(0.0, sinElev, 0.0));
+}
+
 CloudLight cloudLightTerms() {
     // ── 光照三色 — 参考直译 (clayjohn v2 clouds.glsl L163-167): 全部取自
     // 天空模型采样, 与背景天空物理一致 (无白偏/elevK/加性橙/魔法常数) ──
@@ -440,7 +453,9 @@ CloudLight cloudLightTerms() {
     // 对比 (云体只剩均匀灰白)。×1.3 → sun:amb≈8:1 (直射主导, 环境托底)
     // 天空环境光 — 物理大气辐射 (skSkyRadiance) ×1.8: 旧×1.3标定在旧膨胀辐射上,
     // 换物理辐射后同源补偿 (实测正午天顶45°亮度比≈1.4), sun:amb 直射主导结构不变
-    float3 ambS = skSkyRadiance(float3(0.7071, 0.7071, 0.0), sunDir, turbidity,
+    // (#2873①) 采样方向 = 光源方位侧 45°仰角 (太阳/月亮同域, 漫射最亮侧)
+    float3 lAz = lightAzUnit((sunUp > 0.5) ? sunDir : moonDir);
+    float3 ambS = skSkyRadiance(dirAtElev(lAz, 0.7071), sunDir, turbidity,
                                 moonI, moonColor) * 1.8;
     ambS = lerp(ambS, float3(length(ambS), length(ambS), length(ambS)), 0.5);
     // 地面反弹 — #2100 参考直译 (L166-167): LUT(down45°)×5×0.05=×0.25 混
@@ -450,8 +465,17 @@ CloudLight cloudLightTerms() {
     static const float3 kGndAlbedo = float3(0.27, 0.19, 0.03);
     // 地面反弹 — 物理辐射 ×0.45 (旧×0.25在旧膨胀辐射上, 实测地平线方向亮度比≈1.8
     // 同源补偿); 混暗棕 ground albedo → 云底阴影层次保留
-    float3 gndS = skSkyRadiance(float3(0.7071, -0.7071, 0.0), sunDir, turbidity,
+    // (#2873①) 方向 = 光源方位侧 -14° (地面反照侧), 不再固定 +X
+    float3 gndS = skSkyRadiance(dirAtElev(lAz, -0.25), sunDir, turbidity,
                                 moonI, moonColor) * 0.45;
+    // (#2873 风主令#14446①②) 低日层底照明源根修: 日仰角 <≈10° 时地照方向辐射
+    // 塌到 ≈0 → 云底只剩地面反弹暗棕 (与高度混合的固定明暗 = 「伪造成分」,
+    // 「云底没有全部照亮」)。真实黄昏云底受照来自**向阳方位的地平晨昏带**辐射
+    // (地面反照 + 低空前向散射雾霭), 按仰角平滑混入 (方位与太阳一致 → 向阳侧亮)
+    float duskGnd = 1.0 - smoothstep(0.02, 0.22, sunDir.y);
+    float3 horLit = skSkyRadiance(dirAtElev(lightAzUnit(sunDir), 0.02), sunDir,
+                                  turbidity, moonI, moonColor) * skHorizonAmbGain;
+    gndS = lerp(gndS, horLit * 0.28, duskGnd);
     float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), 0.5);
     // 远距大气透视雾色 (#2873 移入打包: 旧在 march 输出端与 Lacc 混合,
     // 烘焙后随快照冻结; 现合成端按 live 太阳色 + dome 存储遮挡施加)
@@ -557,7 +581,13 @@ float4 main(PS_IN i) : SV_Target {
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
             // = 锐利明暗对比 (立体感主源) ──
-            float beersT = 2.0 * exp(-od) * (1.0 - exp(-od * 2.0));
+            // (#2873 风主令#14446②) Beer-Powder 在 od→0 (无遮挡表面) 归零:
+            // 低日掠射光穿层路径长 → 全域 od>3, 层底受照面全无直射 = 「云底
+            // 没有全部照亮」而只剩固定高度混合的环境项。物理上无遮挡表面应受
+            // 全日照 → 取 max(Beer·Powder, 0.45·exp(-od/2)): 层底/薄缘按受照
+            // 程度点亮, 深部 (od>6) 仍归零保持立体对比。
+            float beersT = max(2.0 * exp(-od) * (1.0 - exp(-od * 2.0)),
+                               0.45 * exp(-od * 0.5));
             // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
