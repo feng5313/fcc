@@ -917,6 +917,11 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 SetCursor(LoadCursor(nullptr, IDC_HAND));
                 return TRUE;
             }
+            // (#2868) toast 拖动中=四向移动光标（拖动可拖的视觉反馈）
+            if (g_viewer.toastDragging) {
+                SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
+                return TRUE;
+            }
             if (editor::editorGpuCursorHidesArrow()) {
                 SetCursor(nullptr);
                 return TRUE;
@@ -953,6 +958,40 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             g_viewer.toastHideTime = 0.0;
             g_viewer.needsUpdate = true;
             return 0;
+        }
+        // (#2868) toast 盒内按下(链接矩形已在上行先行命中处理)=拖动开始。
+        // 消息就地吞掉: ImGui 不见按下沿(底部控件/视频面板滑条不误响应),
+        // 拖动推进由 input_handler trackCursor 每帧轮询推进(统一采样器+
+        // GetAsyncKeyState, 不依赖消息路由, 扫出窗口仍跟手)。双击(系统
+        // 双击时限内两次按下)=解除固定锚点恢复跟随鼠标, 当前 toast 立即
+        // 跳回光标旁(并可继续按住拖动)。
+        {
+            const float pmx = (float)(short)LOWORD(lParam);
+            const float pmy = (float)(short)HIWORD(lParam);
+            if (g_toastRect.valid && !g_viewer.toastText.empty() &&
+                g_viewer.currentTime < g_viewer.toastHideTime &&
+                pmx >= g_toastRect.x1 && pmx <= g_toastRect.x2 &&
+                pmy >= g_toastRect.y1 && pmy <= g_toastRect.y2) {
+                static double s_lastToastPressT = -1e9;
+                const double now = (double)GetTickCount64() * 0.001;
+                if (now - s_lastToastPressT <
+                    (double)GetDoubleClickTime() * 0.001) {
+                    s_lastToastPressT = -1e9;
+                    g_config.toastAnchorValid = false;
+                    settingsSave();
+                    g_viewer.toastX = pmx;   // 双击: toast 跳回光标旁
+                    g_viewer.toastY = pmy;
+                } else {
+                    s_lastToastPressT = now;
+                }
+                g_viewer.toastDragging = true;
+                g_viewer.toastGrabDX = g_viewer.toastX - pmx;
+                g_viewer.toastGrabDY = g_viewer.toastY - pmy;
+                g_viewer.toastDragMoveDist = 0;
+                SetCapture(hWnd);           // 捕获语义同下行通用块(释放必达)
+                g_viewer.needsUpdate = true;
+                return 0;
+            }
         }
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:

@@ -1011,6 +1011,10 @@ static json configToJson() {
   j["display"]["toast_duration"] = g_config.toastDuration;
   j["display"]["toast_width"] = g_config.toastWidth;  // 提示文本最大宽度(自动换行) #2829
   j["display"]["toast_disabled"] = g_config.toastDisabled;  // #14327 全局禁用toast
+  // (#2868) toast 固定锚点 — 拖动过toast后所有提示在该位置弹出
+  j["display"]["toast_anchor"] = g_config.toastAnchorValid;
+  j["display"]["toast_anchor_x"] = g_config.toastAnchorX;
+  j["display"]["toast_anchor_y"] = g_config.toastAnchorY;
   // 幻灯片切图间隔（秒）
   j["display"]["slideshow_interval"] = g_config.slideshowInterval;
   // 后台加载提示第2类开关（插件/扩展/预加载/视频/缩略图）
@@ -1387,6 +1391,14 @@ static void jsonToConfig(const json &j) {
   // 弹出提示文本最大宽度(px, 自动换行; 防呆钳制80~800) #2829
   g_config.toastWidth = get("display", "toast_width", g_config.toastWidth);
   g_config.toastDisabled = get("display", "toast_disabled", g_config.toastDisabled);  // #14327
+  // (#2868) toast 固定锚点(缺键=默认跟随鼠标); 越界值丢弃防窗口缩小后锚点
+  // 永久跑出屏外(渲染侧仍按屏幕钳制, 此处仅剔除明显坏值)
+  g_config.toastAnchorValid = get("display", "toast_anchor", g_config.toastAnchorValid);
+  g_config.toastAnchorX = get("display", "toast_anchor_x", g_config.toastAnchorX);
+  g_config.toastAnchorY = get("display", "toast_anchor_y", g_config.toastAnchorY);
+  if (g_config.toastAnchorX < -8192 || g_config.toastAnchorX > 8192 ||
+      g_config.toastAnchorY < -8192 || g_config.toastAnchorY > 8192)
+    g_config.toastAnchorValid = false;
   if (g_config.toastWidth < 80) g_config.toastWidth = 80;
   if (g_config.toastWidth > 800) g_config.toastWidth = 800;
   // 幻灯片切图间隔（秒，防呆钳制1~60）
@@ -4789,6 +4801,9 @@ void renderSettingsWindow() {
           g_config.infoBarDurationMs = d.infoBarDurationMs;
           g_config.toastDuration = d.toastDuration;
           g_config.toastWidth = d.toastWidth;   // 弹出提示宽度 #2829
+          g_config.toastAnchorValid = d.toastAnchorValid;  // (#2868) 恢复跟随鼠标弹出
+          g_config.toastAnchorX = d.toastAnchorX;
+          g_config.toastAnchorY = d.toastAnchorY;
           g_config.slideshowInterval = d.slideshowInterval; // 幻灯片间隔
           g_config.busyIndicatorExtras = d.busyIndicatorExtras; // 后台加载提示(第2类)
           g_config.alwaysOnTop = d.alwaysOnTop;
@@ -4919,6 +4934,20 @@ void renderSettingsWindow() {
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       // #2829: 弹出提示(toast/悬浮)文本超宽自动换行的最大宽度
       configSliderInt(_("弹出提示宽度"), &g_config.toastWidth, 80, 800);
+      // (#2868) toast 位置: 拖动 toast 后所有提示固定在该处弹出; 此处恢复
+      // 默认跟随鼠标(与双击 toast 同效)。当前 toast 立即回到鼠标旁。
+      if (g_config.toastAnchorValid) {
+        ImGui::SameLine(0, 12);
+        if (ImGui::SmallButton(_("重置提示位置"))) {
+          g_config.toastAnchorValid = false;
+          settingsSave();
+          if (!g_viewer.toastText.empty()) {
+            g_viewer.toastX = (float)g_viewer.lastMouseX;
+            g_viewer.toastY = (float)g_viewer.lastMouseY;
+            g_viewer.needsUpdate = true;
+          }
+        }
+      }
       // 后台加载提示第2类(#2103): 图片左下角黑边黄字。热重载/编译Shader类
       // 恒显示不受此开关影响；本开关只控制插件/扩展/预加载图片/视频/缩略图类。
       configCheckbox(_("后台加载提示"),

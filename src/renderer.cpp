@@ -3216,7 +3216,8 @@ void renderFrame() {
         const float linkGap = toastFs * 0.35f;
         float boxW = std::max(ts.x, ls.x) + padX * 2.0f;
         float boxH = padY * 2.0f + ts.y + linkGap + ls.y;
-        // 以toast弹出时的鼠标位置为中心水平居中，上方留20px间距
+        // 以toast锚点为中心水平居中，上方留20px间距；锚点=弹出位
+        // (默认鼠标旁, #2868拖动后为持久锚点/拖动实时位置)
         float cx = v.toastX;
         float cy = v.toastY - 20.0f;
         // 钳制到屏幕边界
@@ -3227,10 +3228,13 @@ void renderFrame() {
         ImVec2 tp(tpX, tpY);
         // (#2836) 鼠标悬停盒内暂停倒计时(每帧顺延0.5s) — 默认2s来不及移到
         // 链接上点击；移出后恢复正常计时淡出。布局先行(盒矩形已含链接行)。
+        // (#2868) 拖动期间同样顺延 — 拖到屏幕边缘时盒被钳制、鼠标可能在
+        // 盒外, 不能只靠悬停判定续命。
         {
             const ImVec2 hmp = ImGui::GetIO().MousePos;
-            if (hmp.x >= tp.x && hmp.x <= tp.x + boxW &&
-                hmp.y >= tp.y && hmp.y <= tp.y + boxH)
+            if (v.toastDragging ||
+                (hmp.x >= tp.x && hmp.x <= tp.x + boxW &&
+                 hmp.y >= tp.y && hmp.y <= tp.y + boxH))
                 v.toastHideTime = std::max(v.toastHideTime, v.currentTime + 0.5);
         }
         float alpha = (v.toastHideTime - v.currentTime < 0.3f)

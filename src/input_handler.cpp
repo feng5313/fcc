@@ -2952,6 +2952,36 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
       v.lastMouseY >= 0 && v.lastMouseY < kInfoBarTopEdgeH)
     v.needsUpdate = true;
 
+  // (#2868) toast 拖动推进 — 必须置于速退早退之前: WndProc 吞掉按下沿置
+  // toastDragging 后, 无论鼠标扫出交互区/速退区域本块每帧恒执行(位置取
+  // 统一采样器, 不依赖消息路由)。松开且累计位移超拖拽阈值 → 持久化锚点
+  // (客户区内钳制, 渲染侧另有盒级钳制); toast 中途消失仅中止拖动。
+  // 释放当帧同步清 lmbWasDown/mouseWasOnImage: 防释放沿落入单击/移出图片
+  // 速退判定(拖 toast 离开图片属正常操作, 不应切图/退出)。
+  if (v.toastDragging) {
+    const bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const bool alive = !v.toastText.empty() && v.currentTime < v.toastHideTime;
+    if (lmb && alive) {
+      v.toastX = (float)s.cursorPos.x + v.toastGrabDX;
+      v.toastY = (float)s.cursorPos.y + v.toastGrabDY;
+      v.toastDragMoveDist += s.mouseMoveDist;
+      v.needsUpdate = true;   // 逐帧渲染: 锚点移动+存活顺延+命中区跟随
+    } else {
+      if (!lmb && v.toastDragMoveDist > (double)g_config.dragThreshold) {
+        g_config.toastAnchorX =
+            std::max(0.0f, std::min(v.toastX, (float)v.screenW));
+        g_config.toastAnchorY =
+            std::max(0.0f, std::min(v.toastY, (float)v.screenH));
+        g_config.toastAnchorValid = true;
+        settingsSave();
+      }
+      v.toastDragging = false;
+      v.toastDragMoveDist = 0;
+      v.lmbWasDown = lmb;
+      v.mouseWasOnImage = false;
+    }
+  }
+
   if (v.residentMode) {
     if (!s.mouseOnOurWindow && !v.isDragging) {
       v.mouseWasOnImage = false;
@@ -2973,6 +3003,43 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   (void)wasSettingsOpen;
   bool particlePanelOpen =
       (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+
+  // (#2868风主令: toast盒上鼠标事件不得透传给图片) toast盒=实体UI。
+  // 双路径拦截: ① WndProc 吞掉按下沿消息(常规, ImGui/底层控件无感);
+  // ② 消息泵节流间隙 GetAsyncKeyState 轮询先见按下沿(实测竞态: toast
+  // 拖动时图片被同时拖走) — 此处以物理光标命中兜底, 按下沿在盒内即刻
+  // 进入拖动并冻结已启动的图片拖拽(与WndProc路径互为幂等置位, 无害;
+  // 位置推进/释放落锚在 trackCursor 恒执行块)。会话标志吞到释放沿为止
+  // (防单击切图/双击全屏透传)。
+  static bool s_lmbOnToastSession = false;   // 本次按下起于toast盒
+  const bool onToastBox =
+      g_toastRect.valid && !v.toastText.empty() &&
+      v.currentTime < v.toastHideTime &&
+      cursorPos.x >= (long)g_toastRect.x1 && cursorPos.x <= (long)g_toastRect.x2 &&
+      cursorPos.y >= (long)g_toastRect.y1 && cursorPos.y <= (long)g_toastRect.y2;
+  {
+    const bool lmbNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (lmbNow && !v.lmbWasDown && onToastBox) {
+      if (!v.toastDragging) {
+        v.toastGrabDX = v.toastX - (float)cursorPos.x;
+        v.toastGrabDY = v.toastY - (float)cursorPos.y;
+        v.toastDragging = true;
+        v.toastDragMoveDist = 0;
+      }
+      s_lmbOnToastSession = true;
+    }
+    if (!lmbNow)
+      s_lmbOnToastSession = false;   // 释放: 会话结束(下一按下沿重判)
+    if (v.toastDragging || s_lmbOnToastSession) {
+      if (v.isDragging) {            // 竞态已启动的图片拖拽立即终止
+        v.isDragging = false;
+        v.needsUpdate = true;
+      }
+      v.lmbWasDown = lmbNow;         // 边沿同步防幽灵释放/误单击
+      v.mouseOnImage = false;
+      return;                        // 位置推进在trackCursor, 此处仅吞交互
+    }
+  }
 
   // 粒子面板"固定发射位置"十字星图标拖拽中 —
   // 实时更新发射位置(双向同步面板滑条+emitter), 按住期间抑制其他左键逻辑
@@ -3559,7 +3626,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
   // 图像拖拽 — 全图布料模式下同样更新offsetX/offsetY
   // 全图布料物理变形由updateSoftBody中的速度力驱动（叠加在位移之上）
-  if (v.isDragging) {
+  // (#2868风主令) 光标处于toast盒内 → 本帧冻结图片拖动(toast不透传鼠标
+  // 事件给图片, 同下方插件capture矩形冻结先例): 按下起于图片、按住扫入
+  // toast盒时图片停住, 扫出后恢复跟随。
+  if (v.isDragging && !onToastBox) {
     // #10830: 光标处于插件capture矩形内(如block-ai棋盘) → 本帧冻结图片
     // 拖动(需求: 鼠标在游戏区域内禁用左键拖图) — 不更新offset/hasDragged;
     // 棋盘外起手扫入棋盘的场景同样冻结, 出矩形后恢复跟随

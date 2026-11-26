@@ -102,7 +102,11 @@ struct ViewerState {
     // 提示文字（Toast）
     std::string toastText;
     double toastHideTime = 0;
-    float toastX = 0, toastY = 0;  // toast弹出时的鼠标位置快照
+    float toastX = 0, toastY = 0;  // toast锚点(跟随鼠标或#2868固定锚点/拖动实时位置)
+    // (#2868) toast 拖动状态 — WndProc 按下沿吞消息置位, input_handler 每帧推进
+    bool toastDragging = false;          // 拖动中(renderer据此顺延存活)
+    float toastGrabDX = 0, toastGrabDY = 0;   // 按下点→锚点偏移(拖动保持相对位置不跳变)
+    double toastDragMoveDist = 0;        // 拖动累计位移(释放时>dragThreshold才持久化锚点, 防纯点击误固定)
     ImU32 toastColor = kToastColDefault;   // 字体色(成功绿/失败橙)
 
     // 退出标志
@@ -404,8 +408,9 @@ struct ViewerState {
         if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
         toastText = text;
         toastHideTime = currentTime + g_config.toastDuration;
-        toastX = lastMouseX;
-        toastY = lastMouseY;
+        // (#2868) 固定锚点优先(拖动过toast后所有提示在该位置弹出)
+        toastX = g_config.toastAnchorValid ? g_config.toastAnchorX : (float)lastMouseX;
+        toastY = g_config.toastAnchorValid ? g_config.toastAnchorY : (float)lastMouseY;
         toastColor = kToastColDefault;   // 每次重置, 防上次带色残留
         needsUpdate = true;
     }
@@ -419,8 +424,9 @@ struct ViewerState {
         if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
         toastText = text;
         toastHideTime = currentTime + duration;
-        toastX = lastMouseX;
-        toastY = lastMouseY;
+        // (#2868) 固定锚点优先(拖动过toast后所有提示在该位置弹出)
+        toastX = g_config.toastAnchorValid ? g_config.toastAnchorX : (float)lastMouseX;
+        toastY = g_config.toastAnchorValid ? g_config.toastAnchorY : (float)lastMouseY;
         toastColor = color;
         needsUpdate = true;
     }

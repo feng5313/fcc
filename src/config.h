@@ -55,6 +55,11 @@ struct FccConfig {
     float toastDuration = 2.0f;      // Toast/悬浮提示 显示时长（秒）
     int toastWidth = 360;            // Toast/悬浮提示 文本最大宽度（像素），超宽自动换行 #2829
     bool toastDisabled = false;      // (#14327) 全局禁用所有 toast 提示（「提示引导」首行「禁用」勾选框）
+    // (#2868) toast 固定锚点 — 拖动过 toast 后所有提示改在该位置弹出
+    // (客户区坐标, 弹出/渲染时仍按屏幕边界钳制); 无效=默认跟随鼠标弹出。
+    // 双击 toast 或设置面板「重置提示位置」恢复跟随鼠标。
+    bool toastAnchorValid = false;
+    float toastAnchorX = 0, toastAnchorY = 0;
     // 幻灯片模式切图间隔（秒，信息栏播放/暂停按钮开启）
     float slideshowInterval = 3.0f;
     // 后台加载提示(图片左下角黑边黄字)。第2类(插件/扩展/预加载图片/视频/
