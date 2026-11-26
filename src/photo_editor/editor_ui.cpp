@@ -373,6 +373,22 @@ void editorCurveGradRotateAround(int overlayCurveIdx,float cxN,float cyN,float d
     ax=(st.gx2-cxN)*W;ay=(st.gy2-cyN)*H;
     st.gx2=cxN+(c*ax-s*ay)/W;st.gy2=cyN+(s*ax+c*ay)/H;
 }
+// (#2879) overlay曲线绕归一化轴心(cxN,cyN)按factor等比缩放: 渐变控制点同步
+// (与锚点绕同轴心同系数缩放严格同公式, 保证填充与线框绑定不漂移)
+void editorCurveGradScaleAround(int overlayCurveIdx,float cxN,float cyN,
+                                float factor){
+    auto&ctx=editorCtx();
+    int li=-1,ci=-1;
+    if(!hoveredCurveTarget(overlayCurveIdx,li,ci))return;
+    if(li<0||li>=(int)ctx.layers.size())return;
+    Layer*l=ctx.layers[li].get();
+    if(!l||!l->isCurveLayer)return;
+    alignCurveMeta(*l);
+    if(ci>=(int)l->curveStyles.size())return;
+    auto& st=l->curveStyles[ci];
+    st.gx1=cxN+(st.gx1-cxN)*factor;st.gy1=cyN+(st.gy1-cyN)*factor;
+    st.gx2=cxN+(st.gx2-cxN)*factor;st.gy2=cyN+(st.gy2-cyN)*factor;
+}
 
 // (#2820/#14000风主令) 悬停线框在图层内上移/下移一层遮盖次序 — 与相邻曲线交换
 // 全部并行数组(锚点/矩形/反相/非闭合/样式), overlay与蒙版随重建同步

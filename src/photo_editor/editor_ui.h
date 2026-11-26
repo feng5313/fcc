@@ -229,7 +229,11 @@ void editorGradPointsFlip(Layer& l, bool horizontal);
 void editorGradPointsRotate90(Layer& l);
 void editorCurveGradTranslate(int overlayCurveIdx, float dx, float dy);
 void editorCurveGradRotateAround(int overlayCurveIdx, float cxN, float cyN,
-                                 float dAng);
+                                  float dAng);
+// (#2879) overlay曲线绕归一化轴心(cxN,cyN)按factor等比缩放: 渐变控制点
+// 同步(滚轮缩放线框时与锚点绕同轴心同系数, 填充与线框绑定不漂移)
+void editorCurveGradScaleAround(int overlayCurveIdx, float cxN, float cyN,
+                                float factor);
 
 // 当前选区GPU纹理(RGBA, A=强度0-255; 缓存, selection.version失效重建;
 // 无选区=INVALID_TEX)。(#2740) 范围蒙版GPU管线共用(editor_paint剪贴板路径)

@@ -805,20 +805,118 @@ static float curveBboxSpanPx(const std::vector<BezierCurve> &curves, int ci,
   return normalizedBboxSpanPx(minX, maxX, minY, maxY, dispWpx, dispHpx);
 }
 
-// 以重心为中心等比缩放曲线锚点(factor=倍率)
-static void scaleCurveAnchorsToFactor(BezierCurve &c, float factor) {
-  if (c.anchors.empty())
-    return;
+// 曲线锚点重心(归一化坐标)
+static ImVec2 curveAnchorsCentroid(const BezierCurve &c) {
   ImVec2 centroid(0, 0);
+  if (c.anchors.empty())
+    return centroid;
   for (const auto &a : c.anchors) {
     centroid.x += a.x;
     centroid.y += a.y;
   }
   centroid.x /= (float)c.anchors.size();
   centroid.y /= (float)c.anchors.size();
+  return centroid;
+}
+
+// 绕指定轴心等比缩放曲线锚点(factor=倍率)
+static void scaleCurveAnchorsAround(BezierCurve &c, float pivX, float pivY,
+                                    float factor) {
   for (auto &a : c.anchors) {
-    a.x = centroid.x + (a.x - centroid.x) * factor;
-    a.y = centroid.y + (a.y - centroid.y) * factor;
+    a.x = pivX + (a.x - pivX) * factor;
+    a.y = pivY + (a.y - pivY) * factor;
+  }
+}
+
+// 以重心为中心等比缩放曲线锚点(factor=倍率)
+static void scaleCurveAnchorsToFactor(BezierCurve &c, float factor) {
+  if (c.anchors.empty())
+    return;
+  ImVec2 centroid = curveAnchorsCentroid(c);
+  scaleCurveAnchorsAround(c, centroid.x, centroid.y, factor);
+}
+
+// ============================================================================
+// (#2879风主令) 挖孔跟随: 缩放/移动/旋转线框时, 几何上位于其内部的反相
+// 线框(挖孔)同步变换。包含关系在手势开始时快照: 与mask光栅化同口径
+// (sampleClosedCurve 8段/弧)采样, 候选全部采样点落入父线框多边形(射线法)
+// 才算"内部"; 手势进行中不重判(变换后包含关系改变不影响本组跟随)。
+// 挖孔语义=面积次序无关的差集(正相并集/反相挖除), 与图层归属无关 →
+// 跟随集跨图层按几何包含判定。
+// ============================================================================
+static std::vector<int> s_holeFollowSet;   // 跟随的内部反相线框索引集
+static int s_holeFollowCi = -1;            // 被变换的父线框索引
+
+// 点在多边形内(射线法); poly=归一化坐标闭合多边形
+static bool curvePolyContains(const std::vector<ImVec2> &poly,
+                              const ImVec2 &p) {
+  bool inside = false;
+  const size_t n = poly.size();
+  for (size_t i = 0, j = n - 1; i < n; j = i++) {
+    const ImVec2 &a = poly[i];
+    const ImVec2 &b = poly[j];
+    if ((a.y > p.y) != (b.y > p.y) &&
+        p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
+      inside = !inside;
+  }
+  return inside;
+}
+
+// 快照线框ci的挖孔跟随集(闭合线框才有"内部"; 开曲线/无效曲线无内部概念)
+static void captureHoleFollowSet(const std::vector<BezierCurve> &curves,
+                                 int ci) {
+  s_holeFollowSet.clear();
+  s_holeFollowCi = ci;
+  if (ci < 0 || ci >= (int)curves.size())
+    return;
+  const BezierCurve &parent = curves[ci];
+  if (parent.open || parent.anchors.size() < 3)
+    return;
+  std::vector<ImVec2> poly =
+      sampleClosedCurve(parent.anchors, 8, parent.isRect);
+  if (poly.size() < 3)
+    return;
+  for (int cj = 0; cj < (int)curves.size(); cj++) {
+    if (cj == ci)
+      continue;
+    const BezierCurve &c = curves[cj];
+    if (!c.inverted || c.open || c.anchors.size() < 3)
+      continue;
+    std::vector<ImVec2> smp = sampleClosedCurve(c.anchors, 8, c.isRect);
+    if (smp.size() < 3)
+      continue;
+    bool allIn = true;
+    for (const auto &p : smp) {
+      if (!curvePolyContains(poly, p)) {
+        allIn = false;
+        break;
+      }
+    }
+    if (allIn)
+      s_holeFollowSet.push_back(cj);
+  }
+}
+
+static void clearHoleFollowSet() {
+  s_holeFollowSet.clear();
+  s_holeFollowCi = -1;
+}
+
+// (#2879) 缩放线框(绕其重心, factor=倍率)连同挖孔跟随集(同轴心同倍率)与
+// 渐变控制点(#2820/#14018 同公式, 填充与线框绑定不漂移)。调用前须已对ci
+// captureHoleFollowSet(悬停滚轮=突发窗口首格/拖拽滚轮=拖拽开始时快照)。
+static void scaleCurveWithHoles(std::vector<BezierCurve> &curves, int ci,
+                                float factor) {
+  if (ci < 0 || ci >= (int)curves.size() || curves[ci].anchors.empty())
+    return;
+  ImVec2 piv = curveAnchorsCentroid(curves[ci]);
+  scaleCurveAnchorsAround(curves[ci], piv.x, piv.y, factor);
+  editor::editorCurveGradScaleAround(ci, piv.x, piv.y, factor);
+  for (int hi : s_holeFollowSet) {
+    if (hi < 0 || hi >= (int)curves.size() || hi == ci)
+      continue;
+    scaleCurveAnchorsAround(curves[hi], piv.x, piv.y, factor);
+    editor::editorCurveGradScaleAround(hi, piv.x, piv.y, factor);
   }
 }
 
@@ -857,14 +955,18 @@ static void wheelZoomDispatch(int delta, int mods) {
       // 由per-frame sync回写图层锚点后push统一历史)
       static double s_wheelScaleLast = -1e9;
       double nowT = platformGetTime();
-      if (nowT - s_wheelScaleLast > 0.8) {
+      bool newBurst = nowT - s_wheelScaleLast > 0.8;
+      if (newBurst) {
         if (editor::isEditorActive())
           editor::editorNotifyCurveModifiedForHistory();
         else
           g_overlay.pushUndo();
       }
+      // (#2879) 新突发窗口/换目标线框: 变换前快照挖孔跟随集
+      if (newBurst || s_holeFollowCi != ci)
+        captureHoleFollowSet(curves, ci);
       s_wheelScaleLast = nowT;
-      scaleCurveAnchorsToFactor(curves[ci], factor);
+      scaleCurveWithHoles(curves, ci, factor);
       // (#2735) 缩放后鼠标吸附到悬停锚点的新位置: 锚点绕重心缩放后移位,
       // 原鼠标位置脱离grabRadius会使hover失效, 无法连续滚轮缩放
       int ai = g_overlay.hoverAnchorIdx;
@@ -894,8 +996,12 @@ static void wheelZoomDispatch(int delta, int mods) {
       factor = wheelPixelZoomFactor(
           curveBboxSpanPx(curves, ci, v.baseW * v.scale, v.baseH * v.scale),
           wheelDir, curveBaseFactor);
-    if (ci >= 0 && ci < (int)curves.size())
-      scaleCurveAnchorsToFactor(curves[ci], factor);
+    if (ci >= 0 && ci < (int)curves.size()) {
+      // (#2879) 拖拽开始已快照挖孔跟随集; 异常态兜底重捕
+      if (s_holeFollowCi != ci)
+        captureHoleFollowSet(curves, ci);
+      scaleCurveWithHoles(curves, ci, factor);
+    }
     v.needsUpdate = true;
     return;
   }
@@ -3787,6 +3893,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           s_rmbRotIdx = ci_rot;
           s_rmbRotCurve = true;
           s_rmbRotMoved = false;
+          // (#2879) 旋转整条线框: 变换前快照挖孔跟随集(绕同轴心同步旋转)
+          captureHoleFollowSet(curvesRot, ci_rot);
           // (#14072-8) 接管即取消滞留的overlay绘制(防旋转期间被4132采样成新线框)
           if (g_overlay.isDrawing) g_overlay.isDrawing = false;
           // 供主链释放分支判定(纯单击弹控制点菜单)
@@ -3837,11 +3945,29 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           a = screenToNormalized(s2, cx_rot, cy_rot, dispW_rot, dispH_rot,
                                  (float)v.rotation, flipRot);
         }
+        // (#2879) 内部反相线框(挖孔)绕同轴心同步旋转
+        for (int hi : s_holeFollowSet) {
+          if (hi < 0 || hi >= (int)curvesRot.size() || hi == s_rmbRotIdx)
+            continue;
+          for (auto &a : curvesRot[hi].anchors) {
+            ImVec2 s = normalizedToScreen(a, cx_rot, cy_rot, dispW_rot,
+                                          dispH_rot, (float)v.rotation, flipRot);
+            float dx = s.x - s_rmbRotCX, dy = s.y - s_rmbRotCY;
+            ImVec2 s2(s_rmbRotCX + rc * dx - rs * dy,
+                      s_rmbRotCY + rs * dx + rc * dy);
+            a = screenToNormalized(s2, cx_rot, cy_rot, dispW_rot, dispH_rot,
+                                   (float)v.rotation, flipRot);
+          }
+        }
         // (#2820/#14018) 矢量线框旋转: 渐变控制点绕固定轴心(按下时质心)同步旋转
         ImVec2 pivN = screenToNormalized(ImVec2(s_rmbRotCX, s_rmbRotCY),
                                          cx_rot, cy_rot, dispW_rot, dispH_rot,
                                          (float)v.rotation, flipRot);
         editor::editorCurveGradRotateAround(s_rmbRotIdx, pivN.x, pivN.y, dAng);
+        // (#2879) 挖孔渐变控制点绕同轴心同步旋转
+        for (int hi : s_holeFollowSet)
+          if (hi >= 0 && hi < (int)curvesRot.size() && hi != s_rmbRotIdx)
+            editor::editorCurveGradRotateAround(hi, pivN.x, pivN.y, dAng);
       }
       v.needsUpdate = true;
     }
@@ -3849,6 +3975,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   } else if (!rmbDown && s_rmbRotWasDown && s_rmbRotCurve) {
     // 释放: 旋转过→持久化+不弹菜单; 纯单击→走主链释放分支弹控制点菜单
     s_rmbRotCurve = false;
+    clearHoleFollowSet();   // (#2879) 旋转手势结束: 挖孔跟随集失效
     if (s_rmbRotMoved) {
       if (editor::isEditorActive())
         editor::editorNotifyCurveModifiedForHistory(); // sync回写+统一历史
@@ -4651,6 +4778,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                                       "drag_whole_curve") != lmbActions.end());
         if (s_dragWholeCurve) {
           g_overlay.isDraggingCurve = true;
+          // (#2879) 拖拽整条线框: 变换前快照挖孔跟随集(移动/滚轮缩放共用)
+          captureHoleFollowSet(g_overlay.currentCurves(), ci);
           // 开始拖拽整条线框时提示可缩放
           tryShowHintToast("scale_curve_hint", "Alt+左键+滚轮 缩放线框");
         } else
@@ -4746,6 +4875,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         for (auto &a : curves[s_dragCurveIdx].anchors) {
           a.x += delta.x;
           a.y += delta.y;
+        }
+        // (#2879) 内部反相线框(挖孔)同步平移 + 渐变控制点随锚点同公式平移
+        for (int hi : s_holeFollowSet) {
+          if (hi < 0 || hi >= (int)curves.size() || hi == s_dragCurveIdx)
+            continue;
+          for (auto &a : curves[hi].anchors) {
+            a.x += delta.x;
+            a.y += delta.y;
+          }
+          editor::editorCurveGradTranslate(hi, delta.x, delta.y);
         }
         g_overlay.dragCurveLastNorm = npos;
         // (#2820/#14018) 整条移动: 矢量线框渐变控制点随锚点同步平移
@@ -4876,6 +5015,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           s_dragCurveIdx = -1;
           s_dragAnchorIdx = -1;
           s_dragWholeCurve = false;
+          clearHoleFollowSet();   // (#2879) 曲线结构已变: 挖孔跟随集失效
           s_mergeTgtCurve = -1;
           s_mergeTgtAnchor = -1;
           s_mergeHoldStart = 0.0;
@@ -5016,6 +5156,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       s_dragCurveIdx = -1;
       s_dragAnchorIdx = -1;
       s_dragWholeCurve = false;
+      clearHoleFollowSet();   // (#2879) 拖拽手势结束: 挖孔跟随集失效
       g_overlay.save(g_overlay.currentImage);
       v.needsUpdate = true;
     }
