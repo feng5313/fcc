@@ -171,7 +171,9 @@ void weatherAt(float2 xz, out float4 grad, out float wb) {
 // (extK 链, 风主认可光影版语义)
 // lod = 基础域 mip 级 (采样核随步距/散布选级); detail 域 (qd=q·6.0 = 参考
 // small_scale 1km 标度) 自动 +log2(6.25)=2.644 级，两域采样核世界尺度一致。
-// band = 笔迹(云交互)占据度 (0=无笔迹); #2851 起占据度 = 视线投影圆盘 × 族别竖向窗
+// band = 笔迹(云交互)密度占比 (0=纯天然云/1=纯笔迹带); #2851 起占据度 =
+// 视线投影圆盘 × 族别竖向窗, #2870 起改输出密度占比 (天然/笔迹 max 合成分量)
+// — march 端消光/光od/环境光折算据此加权 (只打折笔迹增量, 不碰天然云)
 // (#2795) grad/wb = 调用方传入的天气图 (视点查询值, 光 od 共享复用)
 float cloudShape(float3 p, float lod, float dy, out float band,
                  float4 grad, float wb) {
@@ -250,18 +252,21 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     // weather_coverage = coverage · weather.b; remap(base·g, 1-wc, 1)·wc
     // (wb 覆盖场已由 weatherAt 计算/传入 — #2795 光 od 共享视点天气图)
     // 天然覆盖场 (空洞 G 削减天然云 = 驱散穿透云层语义)
-    float wc = saturate(coverage) * wb * (1.0 - trHole);
-    // #2730: 笔迹足迹内等效覆盖率抬到满 (门限全开 → 连续), 幅度仍 min(wc,0.35) 且
-    // 消光 extK∝density → 浓淡跟随云密度滑条 (无材质满幅/无消光增益 = 风主两令)
-    wc = max(wc, bandMask);
-    float gEff = max(g, bandMask);
-    base = skRemap(base * gEff, 1.0 - wc, 1.0, 0.0, 1.0);
-    // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 旧 base·wc 使
-    // cov→1 局地密度→饱和 (厚重/黑)。密度幅度封顶 0.35, 填充由 remap
-    // 门限承担 — cov 高只加填充区域, 不加单点厚度
-    // #2730 (风主令: 笔迹带体密度 = 普通云密度的 1/3): 幅度仍走天然链 min(wc,0.35),
-    // 笔迹处乘 1/3 → 消光/自阴影同比例减淡, 且整体仍 ∝ density 滑条
-    base *= min(wc, 0.35) * (bandMask > 0.0 ? (1.0 / 3.0) : 1.0);
+    float wcN = saturate(coverage) * wb * (1.0 - trHole);
+    // (#2870 风主令#14430: 生成笔迹 = 纯增量, 不驱散轨迹处原有云) —
+    // 天然云密度链与笔迹带体链**分离 max 合成**: 旧式带内把总幅度 ×1/3
+    // 连原有云一并压掉 (浓云上划生成线 → 轨迹处密度砍 2/3 = "生成驱散
+    // 云层"根因)。笔迹带体保留 #2730 (1/3 幅 + 门限全开 + gEff 抬升) —
+    // 晴空 contrail 行为不变; band 出参 = 笔迹密度占比 (detail 前取值,
+    // 不随侵蚀噪声抖动) → march 端折算只打折笔迹增量。
+    // #2100 覆盖率≠密度 (风主: 提高覆盖率不应该提高密度): 幅度封顶 0.35,
+    // 填充由 remap 门限承担 — cov 高只加填充区域, 不加单点厚度
+    float baseNat = skRemap(base * g, 1.0 - wcN, 1.0, 0.0, 1.0) * min(wcN, 0.35);
+    float wcB = max(wcN, bandMask);
+    float baseBrd = skRemap(base * max(g, bandMask), 1.0 - wcB, 1.0, 0.0, 1.0)
+                 * min(wcB, 0.35) * (1.0 / 3.0);
+    base = max(baseNat, baseBrd);
+    band = (bandMask > 0.0) ? saturate(baseBrd / max(base, 1e-4)) : 0.0;
 
     // ── detail 侵蚀 — 参考直译 (clouds.glsl L132 small_scale: p*0.001 = 1km
     // 重复域, 纹素 ≈15.6m; R通道 PW 花椰菜入 hfbm = r·0.625+g·0.25+b·0.125) ──
@@ -488,8 +493,12 @@ float4 main(PS_IN i) : SV_Target {
         weatherAt(p.xz, wGrad, wWb);
         float d = cloudShape(p, viewLod, rd.y * dt, band, wGrad, wWb);   // dy=步竖向位移
         if (d > 0.005) {
-            // #14287: 生成云密度 = 云密度参数一半 (视消光与自阴影同源折算)
-            float od = lightOpticalDepth(p, L, wGrad, wWb, band > 0.001 ? 0.5 : 1.0);
+            // #14287: 生成云密度 = 云密度参数一半 (视消光与自阴影同源折算);
+            // (#2870) 折算按笔迹密度占比加权 — 只打折笔迹增量, 浓云叠加处
+            // 天然云消光/自阴影原样 (旧 band>0 二值折算连原有云砍半 =
+            // 生成笔迹"驱散"云层第二因子)
+            float kBrd = lerp(1.0, 0.5, band);
+            float od = lightOpticalDepth(p, L, wGrad, wWb, kBrd);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
             // = 锐利明暗对比 (立体感主源) ──
@@ -498,8 +507,9 @@ float4 main(PS_IN i) : SV_Target {
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
             // #2730: 笔迹像素受光不吃层底地面反弹 (旧下半黑桶根因之一) —
-            // 至少按层中下部照明, 与 cloudThickness 无关 (风主令)
-            if (band > 0.001) hf = max(hf, 0.45);
+            // 至少按层中下部照明, 与 cloudThickness 无关 (风主令);
+            // (#2870) 地板按笔迹占比加权 (浓云内自然云底环境光照旧)
+            hf = max(hf, 0.45 * band);
             // #2840 暗部修复(风主令: 最暗部亮度减半): 深光区环境光消光 —
             // 满密度厚云阴影底=amb地板 0.07; odS≤2.5 (默认密度 od≤2.4) 零回归
             float ambMul = 0.07 + 0.93 * exp(-max(od - 2.5, 0.0) * 0.45);
@@ -507,7 +517,9 @@ float4 main(PS_IN i) : SV_Target {
             // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
             // #14287: 生成云消光 = 天然云一半 (风主令「生成云密度为云密度参数一半」)
-            float extKPix = extK * (band > 0.001 ? 0.5 : 1.0);
+            // (#2870) 按笔迹占比加权 — 天然云消光原样 (旧二值折算把叠加处
+            // 原有云的视消光也砍半 = 云变透明被驱散观感)
+            float extKPix = extK * lerp(1.0, 0.5, band);
             float dT = exp(-d * extKPix * dt);
             Lacc += T * (amb + beersT * atmoSun * phase + cloudFlash) * (1.0 - dT);
             T *= dT;

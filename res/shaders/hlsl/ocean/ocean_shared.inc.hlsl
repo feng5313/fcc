@@ -377,18 +377,27 @@ float oceanCloudDensity(float3 p) {
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
     float wc = saturate(cloudCover) * wb;
-    // #2663/#2730 笔迹足迹注入 (与 ps_clouds 同式): 管内等效覆盖率抬到满,
-    // 占据度剖面 bandMask 替代该处云型高度梯度 hp → 天然云影链塑形;
-    // 空洞 trHole 只削天然云, 笔迹已在上方按年龄序自保护。
-    wc = max(wc * (1.0 - trHole), bandMask);
-    float d = skRemap(base * max(hp, bandMask), 1.0 - wc, 1.0, 0.0, 1.0) * wc;
-    if (d <= 0.004) return 0.0;
-    d = saturate(d);
-    // #2730: 笔迹云影用自身剖面高度 (0.5), 不吃天然层 hf → 阴影不随云厚漂移
-    d = pow(d, lerp(1.30, 0.55, bandMask > 0.001 ? 0.5 : hf));
-    d = d * d * (3.0 - 2.0 * d);
+    // (#2870 风主令#14430: 生成笔迹 = 纯增量, 不驱散轨迹处原有云) —
+    // 天然云影链与笔迹云影链分离 max 合成 (与 ps_clouds.hlsl cloudShape
+    // 同步根修): 旧式带内总云影密度 ×1/3 + pow 剖面切到笔迹自身 = 原有云影
+    // 砍 2/3/形态被换 = 云影侧"生成驱散"根因 (天上云浓/水面影淡错位)。
+    // 笔迹云影保留 #2730 (1/3 幅 + 门限抬满 + 自身剖面 0.5), 晴空 contrail
+    // 云影行为不变; 空洞 trHole 只削天然云, 笔迹已在上方按年龄序自保护。
+    float wcNat = wc * (1.0 - trHole);
+    float dNat = skRemap(base * hp, 1.0 - wcNat, 1.0, 0.0, 1.0) * wcNat;
+    float wcB = max(wcNat, bandMask);
+    float dBrd = skRemap(base * max(hp, bandMask), 1.0 - wcB, 1.0, 0.0, 1.0) * wcB;
+    if (dNat <= 0.004 && dBrd <= 0.004) return 0.0;
+    dNat = saturate(dNat);
+    dBrd = saturate(dBrd);
+    // #2730: 笔迹云影用自身剖面高度 (0.5), 不吃天然层 hf → 阴影不随云厚漂移;
+    // 天然链照旧按 hf 剖面 (带内原有云影形态不变)
+    dNat = pow(dNat, lerp(1.30, 0.55, hf));
+    dBrd = pow(dBrd, lerp(1.30, 0.55, 0.5));
+    dNat = dNat * dNat * (3.0 - 2.0 * dNat);
+    dBrd = dBrd * dBrd * (3.0 - 2.0 * dBrd);
     // #2730 (风主令): 笔迹云影密度同样 = 普通云密度的 1/3
-    return d * cloudDens * (bandMask > 0.0 ? (1.0 / 3.0) : 1.0);
+    return max(dNat, dBrd * (1.0 / 3.0)) * cloudDens;
 }
 
 // 云影透过率: 水面物理点沿光路径单采样 Beer; Ly 下限 0.15 封顶斜程。
