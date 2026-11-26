@@ -3200,7 +3200,10 @@ void renderFrame() {
     // 提示文字（Toast）— 显示在鼠标光标上方
     // 用ForegroundDrawList绘制(最上层), 避免被编辑器工具面板等后绘制的窗口遮挡
     g_rfStage = "rf.toast";
-    if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
+    // (#2868风主令) toastHideTime一次性设定持续计时(不再顺延); 计时到但
+    // 挂起(toastHoverHold: 悬停盒内/拖动中)→不消失全亮显示, 鼠标离开→立刻消失
+    if (!v.toastText.empty() &&
+        (v.currentTime < v.toastHideTime || v.toastHoverHold)) {
         // #2829: 弹出提示宽度 — 文本超宽自动换行(设置→常规→显示, 默认360px、
         // 滑条80~800)。短文本 CalcTextSize/AddText 带 wrap_width 与原单行行为完全一致。
         const float wrapW = (float)std::max(80, g_config.toastWidth);
@@ -3226,19 +3229,21 @@ void renderFrame() {
         float minY = (v.infoBarVisible) ? (g_infoBarH + 4.0f) : 4.0f;
         float tpY = std::max(minY, cy - boxH);
         ImVec2 tp(tpX, tpY);
-        // (#2836) 鼠标悬停盒内暂停倒计时(每帧顺延0.5s) — 默认2s来不及移到
-        // 链接上点击；移出后恢复正常计时淡出。布局先行(盒矩形已含链接行)。
-        // (#2868) 拖动期间同样顺延 — 拖到屏幕边缘时盒被钳制、鼠标可能在
-        // 盒外, 不能只靠悬停判定续命。
+        // (#2868风主令) 悬停挽留=挂起而非顺延: toastHideTime持续计时不冻结,
+        // 计时到鼠标仍在盒内(或拖动中, 拖到屏幕边缘钳制时鼠标可能在盒外)
+        // → toastHoverHold挂起(全亮不消失); 鼠标离开 → 过期清理当帧执行,
+        // toast立刻消失。悬停期间计时照走(风主令: 持续计时, 离开即走)。
         {
             const ImVec2 hmp = ImGui::GetIO().MousePos;
-            if (v.toastDragging ||
-                (hmp.x >= tp.x && hmp.x <= tp.x + boxW &&
-                 hmp.y >= tp.y && hmp.y <= tp.y + boxH))
-                v.toastHideTime = std::max(v.toastHideTime, v.currentTime + 0.5);
+            const bool inBox =
+                hmp.x >= tp.x && hmp.x <= tp.x + boxW &&
+                hmp.y >= tp.y && hmp.y <= tp.y + boxH;
+            v.toastHoverHold = inBox || v.toastDragging;
         }
-        float alpha = (v.toastHideTime - v.currentTime < 0.3f)
-            ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
+        // 挂起期(计时已到仍挽留)恒全亮不淡出; 正常期尾段0.3s淡出
+        // (计时已过但本帧仍进显示块的离开帧, 差值为负→钳0, 下一帧即清理)
+        float alpha = (!v.toastHoverHold && v.toastHideTime - v.currentTime < 0.3f)
+            ? (float)std::max(0.0, (v.toastHideTime - v.currentTime) / 0.3) : 1.0f;
         // 记录实测矩形(含钳制结果) — updateWindowHitRegion 据此并入窗口
         // 可见区域, Toast 在图片/面板之外也能完整显示(修复长文本截断)
         g_toastRect.x1 = tp.x; g_toastRect.y1 = tp.y;
@@ -3296,10 +3301,14 @@ void renderFrame() {
     }
 
     // Toast 过期后清空文本，触发 updateWindowHitRegion 移除 Toast 区域
-    if (!v.toastText.empty() && v.currentTime >= v.toastHideTime) {
+    // (#2868风主令) 挂起挽留: 计时到但悬停/拖动中不清理; 挂起解除当帧
+    // (鼠标离开)立即清理 → 计时到+离开=立刻消失。清理后挂起态复位。
+    if (!v.toastText.empty() && v.currentTime >= v.toastHideTime &&
+        !v.toastHoverHold) {
         v.toastText.clear();
         v.needsUpdate = true;
         g_toastRect.valid = false;   // 同步失效矩形, 命中区域立即移除 Toast
+        v.toastHoverHold = false;
         // (#2836) 同步失效「不再提示」链接命中区
         TipLinkRect inv;             // 默认 valid=false
         tipToastLinkRectSet(inv);

@@ -104,9 +104,14 @@ struct ViewerState {
     double toastHideTime = 0;
     float toastX = 0, toastY = 0;  // toast锚点(跟随鼠标或#2868固定锚点/拖动实时位置)
     // (#2868) toast 拖动状态 — WndProc 按下沿吞消息置位, input_handler 每帧推进
-    bool toastDragging = false;          // 拖动中(renderer据此顺延存活)
+    bool toastDragging = false;          // 拖动中(挂起挽留, 不淡出)
     float toastGrabDX = 0, toastGrabDY = 0;   // 按下点→锚点偏移(拖动保持相对位置不跳变)
     double toastDragMoveDist = 0;        // 拖动累计位移(释放时>dragThreshold才持久化锚点, 防纯点击误固定)
+    // (#2868风主令) 悬停挽留挂起态: toastHideTime一次性设定持续计时不顺延,
+    // 计时到但鼠标悬停盒内/拖动中 → 挂起(全亮不消失); 鼠标离开 → 立刻消失。
+    // renderer 每帧更新(inBox || toastDragging), 各alive判定(命中区/盒命中/
+    // needsRefresh/拖动)均纳入挂起态。
+    bool toastHoverHold = false;
     ImU32 toastColor = kToastColDefault;   // 字体色(成功绿/失败橙)
 
     // 退出标志
@@ -408,6 +413,7 @@ struct ViewerState {
         if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
         toastText = text;
         toastHideTime = currentTime + g_config.toastDuration;
+        toastHoverHold = false;   // (#2868) 新toast清残留挂起态
         // (#2868) 固定锚点优先(拖动过toast后所有提示在该位置弹出)
         toastX = g_config.toastAnchorValid ? g_config.toastAnchorX : (float)lastMouseX;
         toastY = g_config.toastAnchorValid ? g_config.toastAnchorY : (float)lastMouseY;
@@ -424,6 +430,7 @@ struct ViewerState {
         if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
         toastText = text;
         toastHideTime = currentTime + duration;
+        toastHoverHold = false;   // (#2868) 新toast清残留挂起态
         // (#2868) 固定锚点优先(拖动过toast后所有提示在该位置弹出)
         toastX = g_config.toastAnchorValid ? g_config.toastAnchorX : (float)lastMouseX;
         toastY = g_config.toastAnchorValid ? g_config.toastAnchorY : (float)lastMouseY;
@@ -435,6 +442,7 @@ struct ViewerState {
     void hideToast() {
         toastText.clear();
         toastHideTime = 0;
+        toastHoverHold = false;   // (#2868) 立即隐藏: 同步解除挂起(防过期清理被挽留)
         needsUpdate = true;
         // (#2836) 同步失效「不再提示」链接命中区（toast已隐藏，防幽灵命中）
         TipLinkRect inv;             // 默认 valid=false

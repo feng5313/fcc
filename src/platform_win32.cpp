@@ -939,7 +939,9 @@ void updateWindowHitRegion() {
     // 优先用 renderFrame 写入的实测矩形(CalcTextSize+屏幕钳制结果)，杜绝
     // 长文本 Toast 超出估算宽度被窗口裁剪截断；首帧兜底(Toast 刚弹出尚未
     // 渲染)退回保守估算，下一帧由实测矩形接管。
-    if (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime) {
+    if (!g_viewer.toastText.empty() &&
+        (g_viewer.currentTime < g_viewer.toastHideTime ||
+         g_viewer.toastHoverHold)) {   // (#2868) 挂起挽留期命中区保留
         if (g_toastRect.valid && g_toastRect.x2 > g_toastRect.x1) {
             HRGN toastRgn = CreateRectRgn((int)g_toastRect.x1, (int)g_toastRect.y1,
                                            (int)(g_toastRect.x2 + 1.0f),

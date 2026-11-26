@@ -969,7 +969,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             const float pmx = (float)(short)LOWORD(lParam);
             const float pmy = (float)(short)HIWORD(lParam);
             if (g_toastRect.valid && !g_viewer.toastText.empty() &&
-                g_viewer.currentTime < g_viewer.toastHideTime &&
+                (g_viewer.currentTime < g_viewer.toastHideTime ||
+                 g_viewer.toastHoverHold) &&
                 pmx >= g_toastRect.x1 && pmx <= g_toastRect.x2 &&
                 pmy >= g_toastRect.y1 && pmy <= g_toastRect.y2) {
                 static double s_lastToastPressT = -1e9;
@@ -6192,7 +6193,9 @@ static int mainImpl(int argc, char** argv) {
                 if (animating && !dx11WidCompositionActive()) g_viewer.showInfoBar();
                 bool needsRefresh =
                     g_viewer.infoBarVisible ||
-                    (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime);
+                    (!g_viewer.toastText.empty() &&
+                     (g_viewer.currentTime < g_viewer.toastHideTime ||
+                      g_viewer.toastHoverHold));   // (#2868) 挂起挽留期照常渲染
                 bool pendingLoad = !g_viewer.pendingImagePath.empty();
                 // (#2678) 预加载暂停门控: 首图/切图在飞期让出CPU给主链出图
                 // (弱机解码风暴饿死主线程实锤); 落定后worker自动恢复预载。
@@ -6263,7 +6266,8 @@ static int mainImpl(int argc, char** argv) {
                     mix(g_viewer.infoBarVisible ? 1ull : 0ull);
                     mix(g_viewer.currentTime > g_viewer.infoBarHideTime ? 1ull : 0ull);
                     mix((!g_viewer.toastText.empty() &&
-                         g_viewer.currentTime < g_viewer.toastHideTime) ? 1ull : 0ull);
+                         (g_viewer.currentTime < g_viewer.toastHideTime ||
+                          g_viewer.toastHoverHold)) ? 1ull : 0ull);   // (#2868) 含挂起态: 挽留/清理唤醒
                     mix(g_viewer.toastText.size());
                     mix(g_viewer.imageHidden ? 1ull : 0ull);
                     mix(aq::effectsDisabled() ? 1ull : 0ull);

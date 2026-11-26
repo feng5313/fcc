@@ -2960,7 +2960,9 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   // 速退判定(拖 toast 离开图片属正常操作, 不应切图/退出)。
   if (v.toastDragging) {
     const bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-    const bool alive = !v.toastText.empty() && v.currentTime < v.toastHideTime;
+    // 挂起态(计时到但悬停/拖动中)同alive — 拖动可从挂起toast继续
+    const bool alive = !v.toastText.empty() &&
+                       (v.currentTime < v.toastHideTime || v.toastHoverHold);
     if (lmb && alive) {
       v.toastX = (float)s.cursorPos.x + v.toastGrabDX;
       v.toastY = (float)s.cursorPos.y + v.toastGrabDY;
@@ -2974,6 +2976,8 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
             std::max(0.0f, std::min(v.toastY, (float)v.screenH));
         g_config.toastAnchorValid = true;
         settingsSave();
+        // (#2868风主令) 计时持续走不冻结: 拖完不重置hideTime, 挂起
+        // (toastHoverHold, 鼠标仍在盒内)只挡"消失"动作, 移开立刻消失。
       }
       v.toastDragging = false;
       v.toastDragMoveDist = 0;
@@ -3014,7 +3018,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static bool s_lmbOnToastSession = false;   // 本次按下起于toast盒
   const bool onToastBox =
       g_toastRect.valid && !v.toastText.empty() &&
-      v.currentTime < v.toastHideTime &&
+      (v.currentTime < v.toastHideTime || v.toastHoverHold) &&
       cursorPos.x >= (long)g_toastRect.x1 && cursorPos.x <= (long)g_toastRect.x2 &&
       cursorPos.y >= (long)g_toastRect.y1 && cursorPos.y <= (long)g_toastRect.y2;
   {
