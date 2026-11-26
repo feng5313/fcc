@@ -964,12 +964,12 @@ float sunCloudA(float3 rd) {
     float3 pBase = rd * (cloudAltM / max(rd.y, cloudGateY));
     float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
     float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
-    // (#2873) dome 只存未雾化的遮挡度 u; 远距雾化衰减 (1-0.33·fade) 旧烘在
-    // alpha 内, 现与主合成同式在此施加 = god rays 遮挡与可见云逐位一致
+    // (#2873) dome 只存未雾化的遮挡度 u; 远距衰减与主合成同式 (Beer 视程消光)
+    // = god rays 遮挡与可见云逐位一致
     float u = cloudTex.Sample(samp, uv).a;
     float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
                        skCloudFarKm * 1000.0) / 1000.0;
-    return u * (1.0 - 0.33 * saturate(distKm / skCloudFadeKm));
+    return u * (1.0 - 0.33 * (1.0 - skCloudTrans(distKm, turbidity)));
 }
 
 float3 sunGlow(float3 rd, float3 sd, float3 trans) {
@@ -1226,9 +1226,14 @@ float4 main(PS_IN i) : SV_Target {
         // ⚠️ 与 ps_clouds main 累积式逐项同构 (r=Σw·beers(od), g/b=环境两基,
         //    a=遮挡); 光照常量取自 cloudLightTex (ps_clouds lightPack pass,
         //    skSkyRadiance/skSunTransmit/skHorizonColor 与天空背景同源)。
+        // ⚠️ SV_Position=(x,y) 写行=y/列=x, 采样 uv=(u,v) 取 列=u/行=v —
+        // pos(1,0)=(amb.g,amb.b,gnd.r,gnd.g) 在 uv(0.75,0.25);
+        // pos(0,1)=(gnd.b,haze.rgb) 在 uv(0.25,0.75)。旧解包把两者写反 →
+        // ambS=(ambR,gndB,hazeR) / atmoGnd=(hazeG,hazeB,ambG) / haze=(ambB,gndR,gndG)
+        // = 云暗部绿调 + 远距雾色变暗 (风主#14452 天空云色两根因)。
         float4 lp0 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.25), 0);
-        float4 lp1 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.75), 0);
-        float4 lp2 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.25), 0);
+        float4 lp1 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.25), 0);
+        float4 lp2 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.75), 0);
         float3 atmoSun = lp0.rgb;
         float3 ambS    = float3(lp0.w, lp1.x, lp1.y);
         float3 atmoGnd = float3(lp1.z, lp1.w, lp2.x);
@@ -1250,15 +1255,16 @@ float4 main(PS_IN i) : SV_Target {
                           skHGCloud(cCos, -0.2));
         phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk);
         float3 cloudL = cl.r * atmoSun * phase + cl.g * atmoGnd + cl.b * ambS;
-        // 远距大气透视 (ps_clouds 原式随迁, 常量 skCloudFadeKm/skCloudFarKm 同源):
-        // fade = saturate(distKm/fadeKm); L ← lerp(L, hazeCol·u, fade·0.55);
-        // u ← u·(1 - 0.33·fade) (= 旧 T ← lerp(T, 1-(1-T)·0.45, fade·0.6))
+        // 视距与 march 同源: distKm = t0 = cloudBase/rd.y (≤ skCloudFarKm, 掠射钳远裁剪)
         float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
                            skCloudFarKm * 1000.0) / 1000.0;
-        float fade = saturate(distKm / skCloudFadeKm);
         float uOc = cl.a;
-        cloudL = lerp(cloudL, hazeCol * uOc, fade * 0.55);
-        cloudA = uOc * (1.0 - 0.33 * fade) * domeGate;
+        // 远距大气透视: Beer 视程消光 (云自身光沿视线被分子/气溶胶移出) + 路径亮度。
+        // 口径唯一 = skCloudTrans; 旧线性 fade×0.55 只混雾不衰减 → 掠射远云团比近处
+        // 受照云更亮 (风主#14453「上暗下亮不符光照方向」), 且与浊度无关。
+        float transV = skCloudTrans(distKm, turbidity);
+        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75;
+        cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
         lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
     }
 

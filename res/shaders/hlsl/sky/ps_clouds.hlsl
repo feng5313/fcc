@@ -403,9 +403,10 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK) 
 // 计算。旧式光照烘进 dome 纹理, 太阳变更必须等整周期分块 march + crossfade
 // (~0.6s) 才显现 = 风主#14446「移动太阳位置, 对应位置云层过600ms才被照亮」。
 //
-// 本 pass (lightPack=1, 2×2 RT) 把四个逐帧 uniform 光照项写入纹理小图:
-//   px(0,0)=(atmoSun.rgb, amb.r) px(0,1)=(amb.g, amb.b, gnd.r, gnd.g)
-//   px(1,0)=(gnd.b, haze.rgb)    px(1,1)=保留
+// 本 pass (lightPack=1, 2×2 RT) 把四个逐帧 uniform 光照项写入纹理小图
+// (pos(x,y): y=行 / x=列; 消费端按 uv=(列,行) 采样):
+//   pos(0,0)=(atmoSun.rgb, amb.r)  pos(1,0)=(amb.g, amb.b, gnd.r, gnd.g)
+//   pos(0,1)=(gnd.b, haze.rgb)      pos(1,1)=保留
 // 消费端见 ps_sky.hlsl 体积云合成。⚠️ 与 skSkyRadiance/skSunTransmit/
 // skHorizonColor (天空背景同源) 及 ps_sky 消费式必须逐项一致。
 struct CloudLight { float3 sun; float3 amb; float3 gnd; float3 haze; };
@@ -582,8 +583,8 @@ float4 main(PS_IN i) : SV_Target {
         t += dt * (0.82 + 0.36 * frac(ign * 7.31 + float(s) * 0.618034));
     }
 
-    // (#2873) 远距大气透视 (雾化 + 遮挡衰减) 移到 ps_sky 合成端: 雾色取 live
-    // 太阳/月亮辐射 (打包 haze 项), fade 由 dome 存储遮挡与视距重算 —
-    // distKm = t0/1000 (t0=cloudBase/rd.y, ≤farM), fade = saturate(distKm/skCloudFadeKm)
+    // (#2873) 远距大气透视 (雾化 + 遮挡衰减 + 视程消光) 在 ps_sky 合成端: 雾色取 live
+    // 太阳/月亮辐射 (打包 haze 项), 视程透射 = skCloudTrans(distKm, turbidity),
+    // distKm = t0/1000 (t0=cloudBase/rd.y, ≤farM) — march 端只出散射基与遮挡
     return float4(Dacc, Gacc, Vacc, 1.0 - T);
 }

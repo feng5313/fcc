@@ -353,7 +353,18 @@ float skHGCloud(float cosT, float g) {
 // 体积云视程标度 (#2873): march 端与合成端远距大气透视必须同一常量
 // (旧 haze 只存在于 march 输出, 重光照移到合成端后两侧各自取值会漂移)
 static const float skCloudFarKm = 40.0;    // 视程远裁剪
-static const float skCloudFadeKm = 36.0;   // 远距雾化距离基准
+static const float skCloudFadeKm = 36.0;   // (旧线性 fade 基准, 已由 Beer 视程消光取代)
+
+// (#2873 令#14453) 云视程大气透射 — 合成端唯一口径 (主云合成 + god rays 同源):
+// 旧线性 fade(dist/skCloudFadeKm)×0.55 只混雾不衰减云自身光 → 掠射远云团
+// (穿层路径长, 薄缘直射累积) 比近处受照云更亮 = 「远云上暗下亮不符光照方向」;
+// 且与浊度无关 → 浓霾下远云仍锐亮。水平路径消光远强于垂直柱积分:
+// base≈0.030/km (能见度 ~30km 量级), aero 把垂直 τM 折算为水平路径消光。
+static const float skAerialBaseKm = 0.030;
+static const float skAerialAeroKm = 0.35;
+float skCloudTrans(float distKm, float turbidity) {
+    return exp(-distKm * (skAerialBaseKm + skAerialAeroKm * skTauAerosol(turbidity)));
+}
 
 // ----------------------------------------------------------------------------
 // 虚拟相机: 图像 UV → 世界射线
