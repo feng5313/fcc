@@ -2060,7 +2060,11 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                     float gx, gz, gt, mx, mz, mt;
                     if (imageUVToCloudXZPlane(uu, vv, p, st, xf, gx, gz, gt,
                                               &mx, &mz, &mt)) {
-                        const float scale = fv * gt / dhPx;   // 屏幕 px → 世界米
+                        // (#2870 风主令#14440: 驱散轨迹半径=生成的2倍根因)
+                        // scale 按**层中交点距离 mt** (管实际所在) 折算世界
+                        // 半径 → 屏幕粗细= rPx·(mt/mt)=rPx 与驱散轨迹一致;
+                        // 旧用层底 gt(=t0) → 生成屏幕粗细=rPx·t0/tMid ≈ 一半
+                        const float scale = fv * mt / dhPx;   // 屏幕 px → 世界米
                         const float lM = (std::max)(rPx * scale, 8.0f);
                         cbG.splatsGen[nGen][0] = mx;
                         cbG.splatsGen[nGen][1] = mz;
