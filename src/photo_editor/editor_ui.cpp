@@ -702,7 +702,7 @@ bool editorToggleBrushBoundEdge(int overlayCurveIdx){
     return true;
 }
 
-// (#2830) 取消勾选"绑定线框": 取消所有绑定(保留参数)
+// (#2830) 取消勾选"绑定": 取消所有绑定(保留参数)
 static void editorCancelAllBrushBinds(){
     auto&ctx=editorCtx();
     bool any=false;
@@ -5008,7 +5008,7 @@ static void renderLeftPanel(){
         // "橡皮擦"标题 (擦除直接作用于选中的未锁定像素图层, 需求#2734-5)
         ImGui::Text("%s",er?_("橡皮擦"):_("画笔"));
         if(!er){
-            // (#2830) "画笔"右侧: 矢量图/绑定线框勾选框
+            // (#2830) "画笔"右侧: 矢量图/绑定勾选框
             ImGui::SameLine();
             if(ImGui::Checkbox(_("矢量图"),&ctx.brush.vectorMode)){
                 // (#14078) 取消矢量图时同步取消绑定线框(联动)
@@ -5025,14 +5025,13 @@ static void renderLeftPanel(){
             }
             if(ImGui::IsItemHovered())uiTip("%s",_("勾选=画笔生成矢量非闭合曲线图层, 自动向下合并到矢量线框图层\n边线渲染完全由画笔参数决定"));
             ImGui::SameLine();
-            // (#14078) 矢量图未勾选时禁用绑定线框
+            // (#14078) 矢量图未勾选时禁用绑定
             ImGui::BeginDisabled(!ctx.brush.vectorMode);
-            if(ImGui::Checkbox(_("绑定线框"),&ctx.brush.bindFrame)){
+            if(ImGui::Checkbox(_("绑定"),&ctx.brush.bindFrame)){
                 if(ctx.brush.bindFrame)g_viewer.showToast(_("点击线框控制点切换绑定"));
                 else editorCancelAllBrushBinds();   // 取消所有绑定(保留参数)
                 g_viewer.needsUpdate=true;
             }
-            if(ImGui::IsItemHovered())uiTip("%s",_("勾选=点击线框锚点把边线绑定到当前画笔(再次点击取消)\n绑定期调节画笔参数实时更新边线; 不显示画笔光标, 左键不拖动锚点\n取消勾选=取消所有绑定(保留参数)"));
             ImGui::EndDisabled();
         }
         ImGui::Separator();
