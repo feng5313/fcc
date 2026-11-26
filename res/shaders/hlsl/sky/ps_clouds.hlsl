@@ -415,10 +415,10 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK, 
 // 本 pass (lightPack=1, 2×2 RT) 把四个逐帧 uniform 光照项写入纹理小图
 // (pos(x,y): y=行 / x=列; 消费端按 uv=(列,行) 采样):
 //   pos(0,0)=(atmoSun.rgb, amb.r)  pos(1,0)=(amb.g, amb.b, gnd.r, gnd.g)
-//   pos(0,1)=(gnd.b, haze.rgb)      pos(1,1)=保留
+//   pos(0,1)=(gnd.b, haze.rgb)      pos(1,1)=(gloom, 0,0,0)  (#2873①a 层整体遮蔽)
 // 消费端见 ps_sky.hlsl 体积云合成。⚠️ 与 skSkyRadiance/skSunTransmit/
 // skHorizonColor (天空背景同源) 及 ps_sky 消费式必须逐项一致。
-struct CloudLight { float3 sun; float3 amb; float3 gnd; float3 haze; };
+struct CloudLight { float3 sun; float3 amb; float3 gnd; float3 haze; float gloom; };
 
 // (#2873 风主令#14446①) 光源方位侧采样方向 — 环境/地照旧取**固定方位**
 // ((0.7071,±0.7071,0), 即世界 +X 侧) = 与太阳/月亮方位无关 → 云的明暗分布随
@@ -431,6 +431,32 @@ float3 lightAzUnit(float3 L) {
 float3 dirAtElev(float3 lAz, float sinElev) {
     float c = sqrt(max(1.0 - sinElev * sinElev, 0.0));
     return normalize(lAz * c + float3(0.0, sinElev, 0.0));
+}
+
+// (#2873 风主令#14506①) 太阳是否位于**层底下方** — 层底视仰角 tanB =
+// cloudBase/(0.35·farM) (典型可见距离处层底的仰角)。太阳低于它 ⇒ 阳光不被本层
+// 遮挡, 层下半球仍有直射与地平辉带 (黄昏满铺云: 天空正常橙色/云底受照, 场景不得
+// 压全黑); 太阳高于它 ⇒ 层下半球只剩缝隙透入与地面反照 (正午满铺: 天空几乎全黑)。
+// 旧 altOpen 只看云底高度 (alt>0 即全开) → alt=1675 高日满铺云仍读亮蓝 ✗。
+float sunBelowLayer() {
+    // max(...,1) 防 farKm=0 (打包 pass 若未填层几何) 时 0/0 → NaN 污染 gloom/光照
+    float tanB = cloudBase / max(farKm * 1000.0 * 0.35, 1.0);
+    return 1.0 - smoothstep(tanB, tanB + 0.25, sunDir.y);
+}
+
+// (#2873 风主令#14506①a) 层整体遮蔽系数 — 太阳位于层**上方**时, 到达层底以下的
+// 直射通量 = 层的面积平均透射 = 缝隙全透 (1-coverage) + 覆盖区透射 T̄。
+// T̄ = max(exp(-τ), 1/(1+τ/6)), τ = σ·⟨d⟩·thick (⟨d⟩=0.35=cloudShape 幅度上限);
+// exp 项是单散射 Beer, 两流 1/(1+τ/6) 是光学厚层的多次散射逃逸下限 (云滴 ω≈0.997,
+// 光不被吸收而是散射穿出) — cov/den/thk 拉满 → τ≈258 → T̄≈0.023 ⇒ 天空几乎全黑;
+// cov=0.29 → 缝隙主导 → gloom≈0.73 (只按被挡面积压暗, 不误杀缝隙天空)。
+// 太阳在层**下方** (黄昏) → gloom=1, 地平辉带照常照亮云底与层下天空。
+float cloudGloom() {
+    float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, density));
+    float tau = density * 0.023 * densGain * 0.35 * cloudThick;
+    float covT = max(exp(-tau), 1.0 / (1.0 + tau / 6.0));
+    float esc = lerp(1.0, covT, saturate(coverage));
+    return lerp(1.0, esc, 1.0 - sunBelowLayer());
 }
 
 CloudLight cloudLightTerms() {
@@ -484,10 +510,10 @@ CloudLight cloudLightTerms() {
     // (与太阳方位几乎无关 = 「伪造阴影」), 低日更「过于暗淡」。
     // 现: 晨昏时以向阳方位地平辉带辐射为主体 (×0.75), 棕反照混比降到 0.22;
     // 昼间 (duskGnd=0) 保持已验收语义不变。
-    // (#2873③) altOpen: 云底贴地时层下方不存在无遮挡半球 (厚云直接落地), 辉带/隙光
-    // 无从进入 → 门控归零, 满铺厚云趋近全黑 (风主令: 云层亮度≈10%)。
-    float altOpen = smoothstep(0.0, 500.0, cloudBase);
-    float duskGnd = (1.0 - smoothstep(0.02, 0.22, sunDir.y)) * altOpen;
+    // (#2873 风主令#14506①) 门控改为「太阳是否位于层底下方」(见 sunBelowLayer):
+    // 太阳在层上方时层下半球无辉带可入 → 满铺厚云趋近全黑; 太阳在层下方 (黄昏)
+    // 时辉带仍照亮云底 → 天空保持正常橙色。旧 altOpen 只看云底高度 (alt>0 即全开)。
+    float duskGnd = (1.0 - smoothstep(0.02, 0.22, sunDir.y)) * sunBelowLayer();
     float3 horLit = skSkyRadiance(dirAtElev(lightAzUnit(sunDir), 0.02), sunDir,
                                   turbidity, moonI, moonColor) * skHorizonAmbGain;
     gndS = lerp(gndS, horLit * lerp(0.28, 0.75, duskGnd), duskGnd);
@@ -497,6 +523,7 @@ CloudLight cloudLightTerms() {
     float3 hazeCol = skHorizonColor(sunDir, turbidity, moonI, moonColor);
     CloudLight c;
     c.sun = atmoSun; c.amb = ambS; c.gnd = atmoGnd; c.haze = hazeCol;
+    c.gloom = cloudGloom();
     return c;
 }
 
@@ -508,7 +535,7 @@ float4 main(PS_IN i) : SV_Target {
         if (i.pos.y < 1.0)
             return (i.pos.x < 1.0) ? float4(c.sun, c.amb.x)
                                    : float4(c.amb.g, c.amb.b, c.gnd.r, c.gnd.g);
-        return (i.pos.x < 1.0) ? float4(c.gnd.b, c.haze.rgb) : float4(0, 0, 0, 0);
+        return (i.pos.x < 1.0) ? float4(c.gnd.b, c.haze.rgb) : float4(c.gloom, 0, 0, 0);
     }
 
     // #2100 dome 架构 (参考 cloud_sky.gd: 768² 八面体半球全景纹理, 分块
@@ -607,11 +634,12 @@ float4 main(PS_IN i) : SV_Target {
             // 已验收的立体感与暗部消光不回归)。
             float leak = 1.0 - smoothstep(0.02, 0.35, sunDir.y);
             float od0 = lerp(22.0, 8.0, leak);
-            // (#2873③) 层内漫射光源可用度: 缝隙透入 (1-coverage) + 低日层底下方
-            // 半球泄漏 (leak×altOpen)。覆盖率拉满且云底贴地 → 0 → 厚云内部无漫射
-            // 源, 直射又被自身光程挡死 → 趋近全黑 (风主令: 云层亮度≈10%)。
+            // (#2873 风主令#14506①) 层内可用漫射光源 = 缝隙透入 (1-coverage) +
+            // 太阳位于层底下方时的层下半球 (辉带/地面反照)。太阳高于层底 + 覆盖率
+            // 拉满 → 0 → 无漫射源且直射被自身光程挡死 → 天空几乎全黑; 黄昏太阳在
+            // 层下 → 仍有 0.6 份额 → 云底受照、天空保持正常橙色。
             float msIn = saturate((1.0 - saturate(coverage)) * 0.8
-                                  + leak * smoothstep(0.0, 500.0, cloudBase) * 0.6);
+                                  + sunBelowLayer() * 0.6);
             float thick = saturate((od - od0) / 60.0) * msIn;   // 扩散直射份额 (需光源可用)
             float thickA = saturate((od - 2.5) / 25.0);         // 漫射穿透份额 (msIn 在消费端乘)
             // (#2873① 风主令#14501) 直射散射基 — Beer 透射 exp(-κ·od) 单调:
@@ -626,16 +654,12 @@ float4 main(PS_IN i) : SV_Target {
             // #2730: 笔迹像素受光不吃层底地面反弹 (旧下半黑桶根因之一) —
             // 至少按层中下部照明, 与 cloudThickness 无关 (风主令)
             if (band > 0.001) hf = max(hf, 0.45);
-            // (#2873①②) 漫射穿透地板: 掠射低日直射进不到层底半球, 层底辐射只能来自
-            // 晨昏辉带/缝隙泄漏与多次散射 → 旧按向光光程把深部环境光压到 7%~15%
-            // (od 驱动、与光源方位弱相关) = 「固定位置伪造阴影」+「过于暗淡」。
-            // 地板随低日因子增强 (昼间保留 #2840 已验收暗部对比), od≤2.5 逐位不变。
             // (#2873①② 根修) 光学厚层的漫射逃逸辐射 — 云滴单次散射反照率 ω≈0.997,
             // 光在层内**不被吸收而是多次散射**, 终将从层底逃逸 → 厚云底读作中灰
             // 而非黑 (旧地板 kMsAmb*thickA*(0.35+0.65leak)*msIn 在昼间仅 0.067,
             // 高日厚层整幅塌成均匀暗幕 = 「云不可见」)。现份额 0.75×msIn (缝隙/
             // 下层半球泄漏决定可用辐射) ×(0.5+0.5leak)。od≤2.5 (薄云) 逐位不变。
-            float ambMul = max(0.07 + 0.93 * exp(-max(od - 2.5, 0.0) * 0.45),
+            float ambMul = max(0.05 + 0.95 * exp(-max(od - 2.5, 0.0) * 0.45),
                                kMsAmb * thickA * msIn * (0.5 + 0.5 * leak));
             float sF = smoothstep(0.0, 1.0, hf);   // 地面反弹↔天空环境混合因子
             // (#2873②) 低日层底的天光输运泄漏: 掠射直射进不了层底半球, 晨昏地平
@@ -660,5 +684,9 @@ float4 main(PS_IN i) : SV_Target {
     // (#2873) 远距大气透视 (雾化 + 遮挡衰减 + 视程消光) 在 ps_sky 合成端: 雾色取 live
     // 太阳/月亮辐射 (打包 haze 项), 视程透射 = skCloudTrans(distKm, turbidity),
     // distKm = t0/1000 (t0=cloudBase/rd.y, ≤farM) — march 端只出散射基与遮挡
-    return float4(Dacc, Gacc, Vacc, 1.0 - T);
+    // (#2873 风主令#14506①a) 层整体遮蔽 (见 cloudGloom) 只作用于**环境两基** —
+    // 层内样本的环境照明来自层顶以上天球, 被本层整体遮挡; 直射基 Dacc 的遮挡已由
+    // lightOpticalDepth 逐样本沿程计入, 再乘 gloom 会双重计数。
+    float gloom = cloudGloom();
+    return float4(Dacc, Gacc * gloom, Vacc * gloom, 1.0 - T);
 }

@@ -30,7 +30,7 @@ cbuffer CB : register(b0) {
     float4 r17;  float4 r18;                   // 云风/快照年龄
     float4 r19;  float4 r20;                   // 布料变形/闪核
     float4 r21;  float4 r22;                   // trail 裁剪盒/live 门控 (本 pass 未用)
-    float4 r23;  // x=云合成裁剪 y=show云底 | z=#2873 场景云影强度 | w=保留
+    float4 r23;  // x=云合成裁剪 y=show云底 | z=#2873 场景云影强度 | w=#2873 层底视仰角tan
 };
 #define sunDir       r3.xyz
 #define turbidity    r5.w
@@ -56,6 +56,7 @@ cbuffer CB : register(b0) {
 // (#2873 风主令#14446④) 场景云影强度 (weather.cloudShadow, 经 CBSky r23.z) —
 // 旧 ps_light 只用 cloudCov>0.55 stormF 压暗, 密度/厚度对场景光照零影响
 #define cloudShadowK r23.z
+#define cloudTanB    r23.w   // (#2873 风主令#14506①) 层底视仰角 tan = alt/(0.35·farM)
 
 Texture2D sceneTex : register(t0);                 // 图片渲染原样 (g_dx11.sceneTex)
 Texture2D<float4> cloudTex : register(t14);        // 云 dome show (oct uv, a=1-T 遮挡)
@@ -89,11 +90,19 @@ float cloudShadowMul() {
     // 「阳光没有被挡住」。现按光照份额拆分: 直射份额 fd 由太阳仰角决定, 其余为
     // 天空漫射; 遮挡 = Σ(份额×该方向云遮挡), cov/den/thk 拉满 → a→1 → 收敛到
     // 地板 0.1 (风主令: 天空光照 10%)。
+    // (#2873 风主令#14506①) 遮挡份额按「太阳是否位于层底上方」门控 (与 ps_clouds
+    // sunBelowLayer 同源几何): tanB = 层底在典型可见距离处的视仰角正切。
+    //  kSun — 直射穿层: 太阳低于层底 (黄昏) → 0, 阳光不经云层直达场景 ⇒ 满铺云
+    //          不得把场景压全黑 (风主令①b);
+    //  kAmb — 天空漫射被挡份额: 低日天光集中在层底以下的辉带 (不被挡), 高日天光
+    //          多在层上方 (被挡) ⇒ 正午满铺场景≈10% (风主令①a)。
+    float kSun = smoothstep(cloudTanB, cloudTanB + 0.25, sunDir.y);
+    float kAmb = smoothstep(cloudTanB, 0.75, sunDir.y);
     float fd = 0.65 * sunUp;                       // 直射占天光份额
     // (#2873③) 面积权重: 场景无阴影投影, 单 texel 遮挡会因太阳恰好落在一朵云上
     // 而把整幅画面压到地板 (稀疏云也全黑)。按云覆盖率折算随机点的受光概率 =
     // 面积平均遮挡 (漫射同样按 dom 天顶遮挡 × 覆盖率)。
-    float occ = saturate(cloudCov) * (occlSun * fd + occlUp * (1.0 - fd));
+    float occ = saturate(cloudCov) * (occlSun * fd * kSun + occlUp * (1.0 - fd) * kAmb);
     return max(saturate(1.0 - (0.85 + 0.15 * cloudShadowK) * occ), 0.1);
 }
 

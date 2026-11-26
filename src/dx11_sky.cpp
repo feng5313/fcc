@@ -1242,10 +1242,13 @@ bool ensureCloudRT(int w, int h, int scalePct) {
 // ps_clouds lightPack pass 输出 atmoSun/ambS/atmoGnd/haze 四个逐帧 uniform
 // 光照项, ps_sky t19 消费逐像素实时重光照 → 太阳移动时云光影当帧跟上
 // (旧: 光照烘进 dome 分块快照, 要等整周期 march + crossfade ≈0.6s)。
-// 仅光照输入 (sunDir/sunColor/moonI/moonColor/turbidity) 变更时重绘。
+// 光照输入 (sunDir/sunColor/moonI/moonColor/turbidity) + 层几何/密度 (cloudBase/
+// cloudThick/coverage/density — cloudGloom/duskGnd 消费) 变更时重绘。
 static DomeRT s_cloudLight = { nullptr, nullptr, nullptr };
 static bool s_lightPackValid = false;    // 已写过至少一次 (SRV 可安全绑定)
-static float s_lightPackSig[11] = { 0 }; // 上次打包的光照输入签名
+static float s_lightPackSig[15] = { 0 }; // 上次打包的输入签名 (光照 + 层几何/密度 —
+                                         // #2873①a cloudGloom/duskGnd 依赖 cloudBase/
+                                         // farKm/coverage/density/cloudThick, 必须入签)
 
 static bool ensureCloudLightPack() {
     if (s_cloudLight.tex) return true;
@@ -1407,10 +1410,15 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
 // 返回 false = 小图不可用 → 合成端必须停云合成 (否则散射基 ×0 = 黑云)。
 static bool dispatchCloudLightPack(const CBSky& cb) {
     if (!ensureCloudLightPack() || !s_psClouds || !s_cbClouds) return false;
-    const float sig[11] = { cb.sunDir[0], cb.sunDir[1], cb.sunDir[2], cb.moonI,
+    const float sig[15] = { cb.sunDir[0], cb.sunDir[1], cb.sunDir[2], cb.moonI,
                             cb.sunColor[0], cb.sunColor[1], cb.sunColor[2],
                             cb.moonColor[0], cb.moonColor[1], cb.moonColor[2],
-                            cb.turbidity };
+                            cb.turbidity,
+                            // (#2873①a) cloudGloom/duskGnd 的层几何输入 — 与 dome
+                            // march 同源的 show 冻结快照 (旧 cbL 未填这些 → 打包端
+                            // cloudBase/farKm/coverage/density/thick 全为 0)
+                            s_showSnap.altitude, s_showSnap.thickness,
+                            s_showSnap.coverage, s_showSnap.density };
     if (s_lightPackValid && memcmp(sig, s_lightPackSig, sizeof(sig)) == 0)
         return true;   // 光照输入未变 → 复用上次打包值 (静止场景零 dispatch)
     memcpy(s_lightPackSig, sig, sizeof(sig));
@@ -1422,6 +1430,11 @@ static bool dispatchCloudLightPack(const CBSky& cb) {
     cbL.turbidity = cb.turbidity;
     memcpy(cbL.moonColor, cb.moonColor, sizeof(cbL.moonColor));
     cbL.dayF = cb.dayF;
+    cbL.cloudBase = s_showSnap.altitude;
+    cbL.cloudThick = s_showSnap.thickness;
+    cbL.coverage = s_showSnap.coverage;
+    cbL.density = s_showSnap.density;
+    cbL.farKm = 40.0f;   // = sky_common skCloudFarKm (march 同值)
     cbL.lightPack = 1.0f;
     drawQuadSub(s_cloudLight.rtv, 0, 0, 2, 2, s_psClouds, nullptr, 0,
                 s_cbClouds, &cbL, sizeof(cbL));
@@ -3365,9 +3378,14 @@ void frame() {
                           cloudMaxHz > 0.0f;
     double now = platformGetTime();
     bool runClouds = false;
+    // (#2873 风主令#14506①) 距上次云 pass 的真实间隔 — march 块预算须按时间折算:
+    // 空闲渲染节流 (~1fps) 下「每调用 4ms 份额」只推进 2 块/s, 整幅重建要 30s,
+    // 期间 show dome 仍是旧快照而场景光照已按遮挡压暗 → 「满云层场景黑/天空亮」。
+    double cloudElapsed = 1.0 / 60.0;
     if (cloudsOn) {
-        if (s_lastCloudT < 0.0 ||
-            (now - s_lastCloudT) >= 1.0 / (double)cloudMaxHz) {
+        const double prevT = s_lastCloudT;
+        if (prevT < 0.0 || (now - prevT) >= 1.0 / (double)cloudMaxHz) {
+            cloudElapsed = (prevT < 0.0) ? 1.0 / 60.0 : (now - prevT);
             s_lastCloudT = now;
             runClouds = true;
         }
@@ -3557,7 +3575,12 @@ void frame() {
             float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
                           ((std::max)(s_marchSteps, 8.0f) / 72.0f);
             blkMs = std::clamp(blkMs, 0.08f, 3.0f);
-            const int marchBudget = (std::max)(1, (int)floorf(kMarchBudgetMs / blkMs));
+            // (#2873 风主令#14506①根修) 预算按真实间隔折算 (上限 48ms/调用):
+            // 每秒 GPU 占比仍 ≈4ms×60 = 有界, 但空闲节流 (1fps) 下不再被摊薄成
+            // 2块/s → 整幅重建从 ≈30s 降到 ≤2 次调用 (~1s), sky/scene 不再长时不一致。
+            const float marchMs = std::clamp(kMarchBudgetMs * (float)std::max(1.0, cloudElapsed * 60.0),
+                                             kMarchBudgetMs, 48.0f);
+            const int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
             const bool lightPend = s_lightMask != 0;
             const bool dirtPend = s_domeDirtyMask != 0 &&
                                   (s_lastStampN > 0 || now >= s_trailMarchNextT);
@@ -3572,8 +3595,9 @@ void frame() {
                 // #13708-1 500fps: 无云空闲 — 零 march 零轮换 (dome 已全空)
                 blocksPerFrame = 0;
             } else if (s_domeFull) {
-                // 重建追赶: 独占本帧 march 预算 (show 未就绪, 笔迹/光照重烘无意义)
-                blocksPerFrame = (std::min)(8, marchBudget);
+                // 重建追赶: 独占本次 march 预算 (show 未就绪, 笔迹/光照重烘无意义)。
+                // 上限 32 块 (#2873: 旧 8 — 空闲节流下整幅重建需数十次调用)。
+                blocksPerFrame = (std::min)(32, marchBudget);
                 nTrailShare = 0;
                 nLightShare = 0;
                 s_blockBudget = 0.0f;   // 追赶结束后从满预算重启稳态
@@ -3638,7 +3662,9 @@ void frame() {
                 // 追赶 (仍受绝对上界 8), 防 #2589 周期超时自愈反复重置。
                 {
                     int cap = (std::max)(marchBudget - nTrailShare - nLightShare, 1);
-                    if (want - s_domeBlock > 32) cap = (std::min)((std::max)(cap * 2, 4), 8);
+                    // (#2873 风主令#14506①) 加倍追赶上限随本次时间折算预算 (旧硬钳 8:
+                    // 低帧率下 want 增长远快于进度 → 周期永不完成, 云长期停留在旧快照)
+                    if (want - s_domeBlock > 32) cap = std::min(std::max(cap * 2, 4), 32);
                     blocksPerFrame = std::clamp(want - s_domeBlock, 0, cap);
                 }
             }
@@ -4386,6 +4412,10 @@ void frame() {
             // (#2873④) 场景云影强度 → r23.z (weather.cloudShadow, 与海面云影
             // 同参数); dome 未就绪/无云 → 0 = shader 端整段跳过
             cbLight.cpad2 = (cb.cloudOn > 0.5f) ? p.cloudShadow : 0.0f;
+            // (#2873 风主令#14506①) 层底视仰角 tan = cloudBaseF/(0.35·farM) —
+            // ps_light 遮挡份额按太阳位于层底上/下门控 (与 ps_clouds sunBelowLayer
+            // 同几何; farM=40km 与 CBClouds.farKm 同口径)
+            cbLight.cpad3 = cb.cloudBaseF / (40.0f * 1000.0f * 0.35f);
             {
                 const float nightF = 1.0f - cb.dayF;
                 const float duskF = expf(-fabsf(cb.sunDir[1]) * 5.5f);

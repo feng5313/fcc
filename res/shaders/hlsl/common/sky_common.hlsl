@@ -255,6 +255,10 @@ float3 skSunTransmit(float sunDirY, float turbidity) {
     float duskAmt = 1.0 - smoothstep(0.06, 0.50, sunDirY);
     float lum = dot(trans, float3(0.299, 0.587, 0.114));
     trans = max(lum + (trans - lum) * (1.0 + 0.7 * duskAmt), 0.0);
+    // (#2873② 风主令#14506) 光谱单调: 长波透射 ≥ 短波 — 色差放大在极低日把 B 抬到
+    // 高于 G (紫调暗日), 物理上瑞利消光随波长单调递减 → 强制 R≥G≥B。
+    trans.g = min(trans.g, trans.r);
+    trans.b = min(trans.b, trans.g);
     trans *= smoothstep(-0.12, 0.02, sunDirY);   // 太阳落下 → 归零
     return trans;
 }

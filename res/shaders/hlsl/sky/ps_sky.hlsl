@@ -752,8 +752,14 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
 // ----------------------------------------------------------------------------
 float3 duskSunDisc(float3 trans, float sunY) {
     float duskAmt = 1.0 - smoothstep(0.06, 0.45, sunY);
-    float3 duskCol = float3(4.2, 0.58, 0.04) * saturate(trans.r / 0.2);
-    return lerp(trans * 60.0, duskCol, duskAmt);
+    // (#2873 风主令#14506②) 只换**色相**, 亮度随物理透射标定 — 旧式把盘色整个
+    // 替换为写死目标色 (4.2,0.58,0.04), 丢掉 trans·60 亮度链: 正午 trans·60≈48
+    // HDR vs 低日 4.2 HDR = 辐射差 11×(3.5档), 真实低日直射仅低 1~2 档 →
+    // 「太阳本身过于暗淡」。现按同一亮度 lum(trans)·60 缩放橙红色相。
+    float3 hue = float3(4.2, 0.58, 0.04);
+    float hueLum = dot(hue, float3(0.299, 0.587, 0.114));       // ≈1.60
+    float lumIn = dot(trans, float3(0.299, 0.587, 0.114)) * 60.0;
+    return lerp(trans * 60.0, hue * (lumIn / max(hueLum, 1e-3)), duskAmt);
 }
 
 // #13708-1 世界方向 → 图片uv (skImageUVToRay 精确逆; 星点/连线/行星同式)
@@ -1237,10 +1243,19 @@ float4 main(PS_IN i) : SV_Target {
         float4 lp0 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.25), 0);
         float4 lp1 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.25), 0);
         float4 lp2 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.75), 0);
+        float4 lp3 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.75), 0);
         float3 atmoSun = lp0.rgb;
         float3 ambS    = float3(lp0.w, lp1.x, lp1.y);
         float3 atmoGnd = float3(lp1.z, lp1.w, lp2.x);
         float3 hazeCol = lp2.yzw;
+        // (#2873 风主令#14506①a) 层整体遮蔽系数 (ps_clouds cloudGloom): 太阳位于
+        // 层**上方**且层厚/密/满铺 → 层下只剩逃逸通量 (满云≈0.02) ⇒ 天空几乎全黑;
+        // 太阳在层下方 (黄昏) → 1 ⇒ 天空照常橙色、场景不被压黑。
+        // 层下**所有**方向的天空背景都只被这份额逃逸通量照亮 (掠射视线即使穿不到
+        // 层, 其气柱 airlight 的照明源也在层上; 缝隙方向看的是层后天空 → esc 里的
+        // (1-coverage) 项已把它折回亮), 故整幅压暗而非只压掠射带。
+        float gloomK = lp3.x;
+        lin *= gloomK;
         // 光源方向 + 晨昏因子 (与 ps_clouds cloudLightTerms 同式: sunUp 宽过渡
         // -0.14→0.04, 云层海拔高日落后仍受照 ~10° #9625; duskRim #2524)
         float cSunUp = smoothstep(-0.14, 0.04, sunDir.y);
@@ -1283,7 +1298,7 @@ float4 main(PS_IN i) : SV_Target {
         float3 ldH = float3(cL.x, 0.0, cL.z);
         float azHaze = saturate(dot(rdH, ldH / max(length(ldH), 1e-4f)));
         float hazeAz = lerp(0.5, 1.0, pow(azHaze, 0.6));
-        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz;
+        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz * gloomK;
         cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
         lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
     }
