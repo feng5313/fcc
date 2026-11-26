@@ -680,8 +680,9 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       }
     } else if (!ctrl && !alt && g_overlay.visible &&
                g_overlay.hoverCurveIdx >= 0 && g_overlay.hoverAnchorIdx >= 0) {
-      if (g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
-                                       g_overlay.hoverAnchorIdx)) {
+      // (#2880) 删除后鼠标吸附到该线框临近控制点
+      if (deleteCtrlPointWarpCursor(g_overlay.hoverCurveIdx,
+                                    g_overlay.hoverAnchorIdx)) {
         v.showToast(_("控制点已删除"));
         v.needsUpdate = true;
       }
@@ -918,6 +919,85 @@ static void scaleCurveWithHoles(std::vector<BezierCurve> &curves, int ci,
     scaleCurveAnchorsAround(curves[hi], piv.x, piv.y, factor);
     editor::editorCurveGradScaleAround(hi, piv.x, piv.y, factor);
   }
+}
+
+// ============================================================================
+// (#2880) 线框控制点鼠标归位 — 锚点屏幕坐标转换与#2735滚轮缩放吸附同款
+// (SetCursorPos同系; 编辑器模式不做水平翻转, 同旋转/缩放代码口径)
+// ============================================================================
+// 锚点归一化坐标→屏幕坐标; 索引无效/图未加载返回false
+static bool anchorScreenPos(std::vector<BezierCurve> &curves, int ci, int ai,
+                            float &ox, float &oy) {
+  if (ci < 0 || ci >= (int)curves.size())
+    return false;
+  const auto &anchors = curves[ci].anchors;
+  if (ai < 0 || ai >= (int)anchors.size())
+    return false;
+  auto &v = g_viewer;
+  if (!v.dimsLoaded)
+    return false;
+  float cx = v.screenW * 0.5f + v.offsetX;
+  float cy = v.screenH * 0.5f + v.offsetY;
+  ImVec2 s = normalizedToScreen(anchors[ai], cx, cy, v.baseW * v.scale,
+                                v.baseH * v.scale, (float)v.rotation,
+                                v.flipHRendered() && !editor::isEditorActive());
+  ox = s.x;
+  oy = s.y;
+  return true;
+}
+
+void warpCursorToCurveAnchor(int curveIdx, int anchorIdx) {
+  auto &curves = g_overlay.currentCurves();
+  float sx, sy;
+  if (anchorScreenPos(curves, curveIdx, anchorIdx, sx, sy))
+    SetCursorPos((int)sx, (int)sy);
+}
+
+// (#2880) 删除控制点并鼠标吸附到该线框临近控制点: 先捕获被删点归一化
+// 坐标再删除; 删除成功且线框未整条删除(≤2锚点路径会整条删)时, 移到剩余
+// 控制点中离被删点屏幕位置最近的一个。
+bool deleteCtrlPointWarpCursor(int curveIdx, int anchorIdx) {
+  auto &curves = g_overlay.currentCurves();
+  ImVec2 delN(0, 0);
+  bool haveN = false;
+  if (curveIdx >= 0 && curveIdx < (int)curves.size() &&
+      anchorIdx >= 0 && anchorIdx < (int)curves[curveIdx].anchors.size()) {
+    delN = curves[curveIdx].anchors[anchorIdx];
+    haveN = true;
+  }
+  if (!g_overlay.deleteControlPoint(curveIdx, anchorIdx))
+    return false;
+  if (!haveN)
+    return true;
+  if (curveIdx < 0 || curveIdx >= (int)curves.size())
+    return true;   // 线框已整条删除
+  const auto &anchors = curves[curveIdx].anchors;
+  if (anchors.empty())
+    return true;   // 线框已整条删除(≤2锚点路径)
+  auto &v = g_viewer;
+  if (!v.dimsLoaded)
+    return true;
+  float cx = v.screenW * 0.5f + v.offsetX;
+  float cy = v.screenH * 0.5f + v.offsetY;
+  float dispW = v.baseW * v.scale, dispH = v.baseH * v.scale;
+  float rot = (float)v.rotation;
+  bool flip = v.flipHRendered() && !editor::isEditorActive();
+  ImVec2 ds = normalizedToScreen(delN, cx, cy, dispW, dispH, rot, flip);
+  int best = -1;
+  float bestD = 1e30f;
+  for (int i = 0; i < (int)anchors.size(); i++) {
+    ImVec2 s = normalizedToScreen(anchors[i], cx, cy, dispW, dispH, rot, flip);
+    float d = (s.x - ds.x) * (s.x - ds.x) + (s.y - ds.y) * (s.y - ds.y);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  if (best >= 0) {
+    ImVec2 s = normalizedToScreen(anchors[best], cx, cy, dispW, dispH, rot, flip);
+    SetCursorPos((int)s.x, (int)s.y);
+  }
+  return true;
 }
 
 // ============================================================================
@@ -1624,8 +1704,9 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         }
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
-          if (g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
-                                           g_overlay.hoverAnchorIdx)) {
+          // (#2880) 删除后鼠标吸附到该线框临近控制点
+          if (deleteCtrlPointWarpCursor(g_overlay.hoverCurveIdx,
+                                        g_overlay.hoverAnchorIdx)) {
             v.showToast(_("控制点已删除"));
             v.needsUpdate = true;
           }
@@ -3861,9 +3942,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static float s_rmbRotCX = 0, s_rmbRotCY = 0; // 轴心屏幕坐标
   static float s_rmbRotAng = 0;         // 鼠标相对轴心角度(增量基准)
   static int s_rmbRotIdx = -1;          // 旋转中的线框索引
+  static int s_rmbRotAnchor = -1;       // (#2880) 按下时命中的控制点索引(释放归位目标)
   if (rmbDown && !s_rmbRotWasDown) {
     // 按下沿: 命中控制点 → 接管旋转
     s_rmbRotCurve = false;
+    s_rmbRotAnchor = -1;
     if (!rmbOnEditorPanel && !editor::editorVectorGradientDragActive() &&
         g_overlay.visible && v.dimsLoaded) {
       float dispW_rot = v.baseW * v.scale, dispH_rot = v.baseH * v.scale;
@@ -3891,6 +3974,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           s_rmbRotAng =
               atan2f((float)cursorPos.y - cS.y, (float)cursorPos.x - cS.x);
           s_rmbRotIdx = ci_rot;
+          s_rmbRotAnchor = ai_rot;   // (#2880) 记录按下时控制点(释放归位)
           s_rmbRotCurve = true;
           s_rmbRotMoved = false;
           // (#2879) 旋转整条线框: 变换前快照挖孔跟随集(绕同轴心同步旋转)
@@ -3982,6 +4066,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       else
         g_overlay.save(g_overlay.currentImage);
       s_rmbWasDown = false; // 主链释放分支跳过(不弹菜单)
+      // (#2880) 旋转结束抬起右键: 鼠标归位到原控制点(锚点随线框旋转已移位,
+      // 吸附到其当前屏幕位置, 同#2735滚轮缩放吸附语义)
+      warpCursorToCurveAnchor(s_rmbRotIdx, s_rmbRotAnchor);
     }
   }
   s_rmbRotWasDown = rmbDown;

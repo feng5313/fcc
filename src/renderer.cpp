@@ -979,11 +979,14 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
 // ============================================================================
 
 // .fcc矢量线框层条目 → VectorCurveData(锚点串+样式串; 有效性判据与编辑器统一)
+// (#14519) 锚点压力第3值与prSz/prOp与编辑器加载链同口径(看图模式压感笔画
+// 渲染与编辑模式一致 — 断链=看图恒满压/压感开关失效)
 static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData& vd) {
     std::vector<std::vector<std::pair<float, float>>> pa;
     std::vector<char> pr, pi, po;
     std::vector<std::string> ptoks;   // A2(#2859): 内嵌样式token
-    fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po, &ptoks);
+    std::vector<std::vector<float>> ppress;   // (#14519) 锚点压力
+    fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po, &ptoks, &ppress);
     if (pa.empty()) return false;
     std::vector<fcp::FcpVectorStyle> vs;
     fcp::parseFccVStyleAttr(l.vstyles, vs);
@@ -992,7 +995,11 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         if (pa[ci].size() < (opc ? 2 : 3)) continue;   // 闭合≥3 / 非闭合≥2
         std::vector<editor::Layer::CurvePt> cps;
         cps.reserve(pa[ci].size());
-        for (const auto& pp : pa[ci]) cps.push_back({pp.first, pp.second});
+        for (size_t k = 0; k < pa[ci].size(); k++) {
+            float ppr = (ci < ppress.size() && k < ppress[ci].size())
+                            ? ppress[ci][k] : 1.f;
+            cps.push_back({pa[ci][k].first, pa[ci][k].second, ppr});
+        }
         vd.anchors.push_back(std::move(cps));
         vd.isRect.push_back(ci < pr.size() ? pr[ci] : 0);
         vd.isOpen.push_back(ci < po.size() ? po[ci] : 0);
@@ -1010,6 +1017,8 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         memcpy(st.gc1, fv.c1, 4); memcpy(st.gc2, fv.c2, 4);
         st.gx1 = fv.p[0]; st.gy1 = fv.p[1]; st.gx2 = fv.p[2]; st.gy2 = fv.p[3];
         st.gradMode = fv.mode;   // (#2858) 渐变模式
+        st.prSz = fv.prSz != 0;  // (#14519) 压感调制(与编辑器加载同口径)
+        st.prOp = fv.prOp != 0;
         vd.styles.push_back(st);
     }
     return !vd.anchors.empty();
@@ -3604,6 +3613,12 @@ void renderFrame() {
         if (editor::isEditorActive()) {
             editor::renderEditorPanels();
         }
+        // (#2880) GPU画笔光标帧钩子提升到renderFrame级无条件调用:
+        // renderEditorPanels提前return(编辑器退出后整个if不进入/文档加载
+        // 中/画布未就绪/layers空)时旧位置(面板内部)不跑, 残留active让
+        // WM_SETCURSOR持续隐藏系统箭头 → 退出编辑模式后鼠标无光标无法
+        // 操作。钩子内部自清残留状态并恢复箭头(转换帧显式SetCursor)。
+        editor::editorUpdateBrushCursorFrame();
     }
 
     // 音频会话音量自愈(#2154): Windows音量混合器按应用**记忆**会话音量,

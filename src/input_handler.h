@@ -83,3 +83,14 @@ void consumeCloseImGuiPopupsRequest();
 /// → 菜单点击无反应/迟一拍执行("第二次点击才执行第一次的操作")/hover 死
 /// ("鼠标卡死"感; 键盘走 keybind 系统不受影响)。仅主线程。
 bool anyPanelOrPopupOpen();
+
+// ============================================================================
+// (#2880) 线框控制点鼠标归位 — 看图/编辑模式统一(锚点屏幕坐标与
+// SetCursorPos同系, 转换同#2735滚轮缩放吸附)
+// ============================================================================
+/// 鼠标归位到线框指定控制点的当前屏幕位置(索引无效/图未加载则不动)。
+void warpCursorToCurveAnchor(int curveIdx, int anchorIdx);
+/// 删除控制点并鼠标吸附: 删除成功且线框未整条删除时, 移到该线框剩余
+/// 控制点中离被删点最近的一个(≤2锚点路径整条删除线框时不移动)。
+/// 返回值=deleteControlPoint结果。
+bool deleteCtrlPointWarpCursor(int curveIdx, int anchorIdx);

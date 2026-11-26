@@ -22,6 +22,7 @@
 #include "../settings_ui.h"
 #include "../curve.h"
 #include "../font_registry.h"
+#include "../input_handler.h"  // (#2880) deleteCtrlPointWarpCursor 删点鼠标吸附
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "../ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
@@ -8180,11 +8181,22 @@ bool editorGpuCursorHidesArrow() {
 bool editorArrowForced() {
     return g_cursorState.arrowWanted;
 }
-// 每帧调用(handleCanvasInteraction后): GPU环期箭头被WM_SETCURSOR设NULL
-// 隐藏 — 环结束(离开画布/切工具/预览)时鼠标不动则WM_SETCURSOR不来,
-// 箭头会一直隐藏: 转换帧显式恢复; 强制箭头激活时同样显式设置
+// (#2880) 每帧无条件调用(renderFrame级, renderEditorPanels之后): GPU环期
+// 箭头被WM_SETCURSOR设NULL隐藏 — 环结束(离开画布/切工具/预览/退出编辑)
+// 时鼠标不动则WM_SETCURSOR不来, 箭头会一直隐藏: 转换帧显式恢复; 强制
+// 箭头激活时同样显式设置。renderEditorPanels提前return路径(编辑器退出/
+// 文档加载中/画布未就绪/layers空)不会运行handleCanvasInteraction, 残留
+// active会让WM_SETCURSOR持续隐藏箭头 → 鼠标无光标无法操作, 此处强制清除。
 void editorUpdateBrushCursorFrame() {
 #ifdef _WIN32
+    {
+        auto& ctx = editorCtx();
+        if (!isEditorActive() || ctx.canvasW <= 0 || ctx.layers.empty() ||
+            !ctx.pendingImagePath.empty()) {
+            g_cursorState.active = false;
+            g_cursorState.arrowWanted = false;
+        }
+    }
     static bool s_gpuHide = false;
     static bool s_arrowWas = false;
     if (editorGpuCursorHidesArrow()) {
@@ -8242,8 +8254,9 @@ static bool editorHoverCtrlPtValid(){
 // D键(可自定义): 删除悬停控制点
 bool editorDeleteHoverCtrlPoint(){
     if(!editorHoverCtrlPtValid())return false;
-    if(g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
-                                    g_overlay.hoverAnchorIdx)){
+    // (#2880) 删除后鼠标吸附到该线框临近控制点(线框整条删除则不动)
+    if(deleteCtrlPointWarpCursor(g_overlay.hoverCurveIdx,
+                                 g_overlay.hoverAnchorIdx)){
         g_viewer.showToast(_("控制点已删除"));
         g_viewer.needsUpdate=true;
         // 置pending: 由per-frame curve-layer sync回写图层锚点后push统一历史
@@ -9126,6 +9139,14 @@ void editorSyncGpuPixels(){
 
 
 void cleanupEditorUIResources(){
+    // (#2880) 退出编辑模式即时复位画笔光标: 清残留状态+显式恢复系统箭头
+    // (renderFrame级帧钩子为兜底; 此处保证退出当帧鼠标即有光标 — 鼠标不动
+    // 时WM_SETCURSOR不来, 依赖帧钩子会晚一拍)
+    g_cursorState.active = false;
+    g_cursorState.arrowWanted = false;
+#ifdef _WIN32
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+#endif
     lstResetGesture(); // drop stale layer-list gesture/fling state
     if (s_selTex != render::INVALID_TEX && render::g_backend) {
         render::g_backend->destroyTexture(s_selTex);
@@ -9180,7 +9201,8 @@ void renderEditorPanels(){
     handleCanvasInteraction();
     editorSyncBrushBoundEdges();   // (#2830) 绑定期画笔参数实时同步到已绑定边线
     editorBrushHistoryTick();      // (#2862) 历史画笔20秒规则检查(参数保持20秒未修改→入队)
-    editorUpdateBrushCursorFrame();  // (#2678风主令) GPU统一光标帧钩子(箭头恢复转换)
+    // (#2880) 光标帧钩子已提升到renderFrame级无条件调用(renderer.cpp):
+    // 本函数提前return路径(文档加载中/画布未就绪/layers空)不再漏跑
     // 左右面板
     renderLeftPanel();
     renderRightPanel();
