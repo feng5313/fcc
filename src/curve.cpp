@@ -942,15 +942,25 @@ bool OverlayState::deleteControlPoint(int curveIdx, int anchorIdx) {
   // 矩形线框: 4角固定, 不可删除控制点(删除会破坏矩形形状)
   if (curves[curveIdx].isRect)
     return false;
-  // 闭合曲线至少保留3个锚点
-  if (anchors.size() <= 3) {
-    // 锚点不足以构成闭合曲?鈫?直接删除整条曲线
+  // (#2874) 删点后有效曲线口径: 开曲线≥2锚点, 闭合≥3锚点(#2820统一口径)。
+  // 3锚点闭合线框删1点→剩2锚点转为非闭合线段(open), 不再整条删除;
+  // 2锚点开曲线删1点→仅剩1点无效→整条删除(孤立点规则, 同#2855合并退化)。
+  const bool wasWater = curves[curveIdx].objectKind == ObjectKind::Water &&
+                        curves[curveIdx].anchors.size() >= 3;
+  const bool open = curves[curveIdx].open;
+  if (anchors.size() <= 2) {
     deleteCurve(curveIdx);
     return true;
   }
   pushUndo();
   anchors.erase(anchors.begin() + anchorIdx);
+  // 闭合3点删1点 → 剩2锚点闭合无效 → 转为非闭合线段(2锚点开曲线合法)
+  if (!open && anchors.size() == 2)
+    curves[curveIdx].open = true;
   save(currentImage);
+  // 删点致水面线框(≥3锚点)失效 → 清除自动水波粒子(同deleteCurve联动)
+  if (wasWater && !hasWaterSurfaceCurves() && particles::g_particleUI)
+    particles::g_particleUI->clearWaterRippleParticles();
   return true;
 }
 

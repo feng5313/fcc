@@ -503,7 +503,9 @@ struct OverlayState {
                             bool open = false);
   void deleteCurrentCurves();
   void deleteCurve(int curveIdx);
-  // 删除指定曲线上的控制点(anchorIdx)，保留至少3个锚点
+  // 删除指定曲线上的控制点(anchorIdx)。(#2874) 有效曲线口径: 开曲线≥2
+  // 锚点, 闭合≥3 — 3锚点闭合线框删1点转为2锚点非闭合线段(不再整条删除);
+  // 2锚点开曲线删1点仅剩1点无效 → 整条删除
   bool deleteControlPoint(int curveIdx, int anchorIdx);
   // 复制指定曲线上的控制点(anchorIdx)，在其后方插入
   bool duplicateControlPoint(int curveIdx, int anchorIdx);
