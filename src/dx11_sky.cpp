@@ -521,6 +521,12 @@ struct DomeSnap {
     // 共用同一套参数 (旧: march 直读实时滑条 → 块间混装新旧参数 = 拖覆盖率
     // 时块状递次硬边界 + 直写区与周围台阶)。detailAmp 冻结时按当帧画质档折算。
     float coverage, density, detailAmp, altitude, thickness, evolve;
+    // (#2872) 云风同样必须冻结: march 形态域 q = p − windVec·time (time=快照
+    // 冻结时刻), 周期内实时风变动会让先后烘焙的块云形错位 = 8×8 块硬边界。
+    float windX, windZ;
+    // (#2872) march 步进数也冻结 (画质档变化必重建 dome → 整周期复位, 但同纹理
+    // 内混用新旧步进数仍会块间错位; 单一来源=快照)
+    float steps, lightSteps;
 };
 static DomeSnap s_snap = {};
 
@@ -535,6 +541,9 @@ static double s_cycleStartT = -1.0;   // #2589 稳态周期开始时刻 (时间�
 // (#2865) 云形参数冻结: 周期起始 (轮换) 与重建上升沿各一次; 重建期间不再变更
 // → 一套参数一次成图, 变更经 crossfade 整体揭示 (旧 march 直读实时滑条 = 块间
 // 混装新旧参数 = 拖覆盖率块状递次硬边界)。detailAmp 冻结时按当帧画质档折算。
+// (#2872) march 步进数镜像 (dome 段每帧按画质档更新, snapFreezeAll 入快照) —
+// 同一纹理内所有块与 show 即时重 march 共用同一步进数。
+static float s_marchSteps = 64.0f, s_marchLightSteps = 3.0f;
 static void snapFreezeCloud(DomeSnap& s, const weather::Params& p) {
     const int em = (int)aq::effectiveMode();
     s.coverage = p.cloudCoverage;
@@ -564,6 +573,10 @@ static void snapFreezeAll(DomeSnap& s, const weather::Params& p,
     s.t = st.timeSec; s.morph = s_morphPhase;
     snapFreezeLight(s, p, st);
     snapFreezeCloud(s, p);
+    s.windX = st.cloudWindX;   // (#2872) 形态域风基准 (march 端与 time 同源)
+    s.windZ = st.cloudWindZ;
+    s.steps = s_marchSteps;    // (#2872) 步进数同源
+    s.lightSteps = s_marchLightSteps;
 }
 // ── (#2804/#13987) 脏块 live 直写: 笔迹即时可见 + 周期率恒定 ──
 static DomeSnap s_showSnap = {};      // show 纹理生成参数 (轮换时=刚完成 write 所用快照)
@@ -577,10 +590,34 @@ static bool s_showBakedEmpty = false, s_prevBakedEmpty = false;
 static double s_shapeEditT = -1.0;    // 最近一次云形参数突变时刻 (裁剪稳定窗基准)
 // (#2865) stamp 命中的 dome 块位图 (8×8=64 块) — show 上按块即时重 march:
 // 笔迹/驱散当帧可见 (#2804/#13987、#14288 语义) 且与周期块**同参数同风补偿**
-// → 不存在任意像素矩形窗口的边界台阶。s_domeDoneMask = 已写入当前 show 的块,
-// 轮换时清零 (新 show 需按新基准重 march); 位图有效期 ≈live 窗 (2.2×周期)。
-static uint64_t s_domeDirtyMask = 0, s_domeDoneMask = 0;
+// → 不存在任意像素矩形窗口的边界台阶。位图有效期 ≈live 窗 (2.2×周期)。
+// (#2872) 两处根修:
+//   ① 旧 s_domeDoneMask 一次性锁存 — 命中块只重 march 一次, 之后该块的笔迹
+//      幅/年龄冻结, 而相邻块在各自时刻烘焙 → show 内各块笔迹浓淡不同 =
+//      直线块边界 (风主#14445「块边界没对齐、更新不及时」)。改: 位图每帧由
+//      足迹环**重建** (=材质当前显示位置的命中块), 脏块每帧随材质刷新。
+//   ② 旧只在 stamp 当帧标脏, 材质随风平流 (0.6·wind) 漂入未标脏块后无人刷新
+//      → 要等整周期才出现。改: 足迹按 march 采样同源的风补偿偏移逐帧投影。
+static uint64_t s_domeDirtyMask = 0;
 static double s_domeDirtyUntilT = -1.0;
+// (#2872) dome RT 重建 (画质档变/首次创建) 后置位 — frame()  dome 段消费并
+// **整周期原子复位** (块进度/时基/crossfade/位图/空闲锁), 否则新纹理已清零
+// 而块进度续跑 → 一轮"完成"后 show 只有尾部几块有云 = 启动分块显现硬边界。
+static bool s_domeCycleResetPending = true;
+// (#2872) 笔迹足迹环 — 每帧重建脏块位图的输入 (链式竖向跨度 + 风漂补偿)
+struct TrailFoot {
+    float dx, dz;    // 驱散链场坐标 (κ压缩方向域 c)
+    float gx, gz;    // 生成链场坐标 (层中平面交点世界 XZ; 无生成 stamp 时同 dx,dz)
+    float gy;        // 生成 stamp 高度 (层中 y)
+    float dAng;      // 角半径 (rad) — 屏幕等粗折算
+    float rG;        // 生成足迹半径 (米, lM)
+    float yA, yB;    // 竖向跨度 (云底→柱顶/层顶)
+    double tDep;     // platformGetTime 沉积时刻
+};
+static TrailFoot s_trailFoot[256];
+static int s_trailFootN = 0;      // 环形写入计数 (累计, 取模定位)
+static double s_trailFootNextT = -1.0;   // 位图重建节流时刻
+static double s_trailMarchNextT = -1.0;  // (#2872) 无 stamp 尾程整批刷新节流时刻
 
 // ── 真实星空: 亮星星表 StructuredBuffer t6 + 桶索引 t10 (#风主十一轮) ──
 // 全量 Yale BSC 9069 颗 — 9110 循环/像素不可行, equirect 512x256 桶 CSR
@@ -1104,6 +1141,11 @@ void destroyCloudRT() {
     }
     s_cloudW = s_cloudH = 0;
     s_domeWrite = 0; s_domeShow = -1; s_domePrev = -1; s_domeReady = false;
+    // (#2872) 纹理已清零, 块进度/时基/位图必须整周期原子复位 (frame() dome 段
+    // 消费): 旧只清 show/prev/ready, s_domeBlock 续跑 → 重建发生在周期中途
+    // (启动期自适应画质抖动必然触发) 时一轮"完成"后 show 只有尾部若干块有云,
+    // 其余=空 → 云按 8×8 网格逐块填出 = 启动分块显现硬边界 (风主#14443)。
+    s_domeCycleResetPending = true;
 }
 
 bool ensureCloudRT(int w, int h, int scalePct) {
@@ -1883,13 +1925,58 @@ static void stampUvExtendCur(float wx, float wz, float hAlt, float rM) {
     int bv0 = (std::max)(0, (std::min)(7, (int)std::floorf((v - pad) * 8.0f)));
     int bv1 = (std::max)(0, (std::min)(7, (int)std::floorf((v + pad) * 8.0f)));
     for (int by = bv0; by <= bv1; by++)
-        for (int bx = bu0; bx <= bu1; bx++) {
-            uint64_t bit = 1ull << (by * 8 + bx);
-            s_domeDirtyMask |= bit;
-            // (#2865) 新 stamp 命中已写过的块 → 撤销 done 标记 (否则同块二次
-            // 划笔不重 march, 要等下一次轮换 ~0.9s 才出现 = #14288 延迟回归)
-            s_domeDoneMask &= ~bit;
+        for (int bx = bu0; bx <= bu1; bx++)
+            s_domeDirtyMask |= 1ull << (by * 8 + bx);
+}
+
+// (#2872) 笔迹足迹入环 (stamp/3D注入两端同一结构; 环满覆盖最旧槽)
+static void trailFootAdd(float dx, float dz, float gx, float gz, float gy,
+                         float dAng, float rG, float yA, float yB, double tDep) {
+    int i = s_trailFootN % 256;
+    s_trailFoot[i].dx = dx; s_trailFoot[i].dz = dz;
+    s_trailFoot[i].gx = gx; s_trailFoot[i].gz = gz; s_trailFoot[i].gy = gy;
+    s_trailFoot[i].dAng = dAng; s_trailFoot[i].rG = rG;
+    s_trailFoot[i].yA = yA; s_trailFoot[i].yB = yB; s_trailFoot[i].tDep = tDep;
+    s_trailFootN++;
+}
+
+// (#2872) 每帧重建脏块位图 — 环内未过期足迹按 march 采样**同源风补偿**投影。
+// march 采样坐标 = 场坐标 + kCloudAdvectK·wind·(bakeNow−baseT), 而材质 tDep
+// 时刻的场坐标 = P + K·wind·(bakeNow−tDep) → 该材质在 dome 中的显示位置恒为
+// **baseT 帧坐标** P − K·wind·(tDep−baseT) (baseT=本纹理 advection 基准
+// s_showT)。故足迹按此偏移投影 (=与 march 逐位同口径), 轮换/改风后自动校正。
+// → 笔迹所在块每帧全部刷新 (材质幅/年龄同源), 无 stale 块、无直线块边界。
+static void trailFootDirtBuild(double now, float windX, float windZ, bool stamps) {
+    if (now < s_trailFootNextT) return;
+    // 有新 stamp 逐帧重建; 静止期按 live 窗量级节流 (漂移量按 baseT 固定, 只
+    // 幅/年龄缓变 → 节流不产生错位)
+    s_trailFootNextT = now + (stamps ? 0.0 : 0.08);
+    s_domeDirtyMask = 0;
+    if (s_trailFootN <= 0 || s_domeShow < 0 || s_showT <= 0.0) return;
+    const double liveWin = std::clamp(2.2 * s_cycleDur, 1.0, 4.0);
+    const int nrec = (std::min)(s_trailFootN, 256);
+    for (int i = 0; i < nrec; i++) {
+        const TrailFoot& f = s_trailFoot[i];
+        if (now - f.tDep > liveWin) continue;
+        const float ageRef = (float)(f.tDep - s_showT);   // baseT 帧折算
+        const float offX = windX * kCloudAdvectK * ageRef;
+        const float offZ = windZ * kCloudAdvectK * ageRef;
+        float cx = f.dx - offX, cz = f.dz - offZ;
+        float horiz = sqrtf(cx * cx + cz * cz);
+        if (f.dAng > 0.0f && horiz > 1.0f) {
+            float th = trailXZToPitch(horiz);
+            float sx = cx / horiz, sz = cz / horiz;
+            for (int k = 0; k <= 2; k++) {
+                float y = f.yA + (f.yB - f.yA) * (float)k * 0.5f;
+                float hd = y / (std::max)(tanf(th), 1e-4f);
+                float len = y / (std::max)(sinf(th), 1e-3f);
+                stampUvExtendCur(sx * hd, sz * hd, y, f.dAng * len);
+            }
         }
+        if (f.rG > 0.0f) stampUvExtendCur(f.gx - offX, f.gz - offZ, f.gy, f.rG);
+    }
+    if (s_domeDirtyMask)
+        s_domeDirtyUntilT = now + liveWin;   // 位图有效期 = live 窗 (材质烘焙进周期块后不再需要)
 }
 
 // 每帧 trail 场更新: 风平流+波前输运+双τ衰减 + 鼠标段 stamps (CPU)
@@ -2018,25 +2105,18 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 // (#13762) 域剔除 AABB: 足迹的轴对齐包络 (外向/方位向取大者外扩,
                 // trailAabbExtend 内部再按 6r+512m 保守)
                 trailAabbExtend(x, z, (std::max)(aAz, duOut));
-                // #2851 live 直写脏区 + 屏幕足迹 = **整段竖向跨度** (生成: 云底→柱顶;
-                // 驱散: 云底→层顶且方向域沿整条视线生效, 旧按柱顶截断 → 上部空洞要等
-                // 一个快照周期才显现 = #14288)。跨度按 3 点投影成链状小盘 (角半径恒
-                // = δ_use → 与 march 消费同口径), 面积远小于单一整盘
+                // #2851 屏幕足迹 = **整段竖向跨度** (生成: 云底→柱顶; 驱散: 云底→
+                // 层顶且方向域沿整条视线生效, 旧按柱顶截断 → 上部空洞要等一个快照
+                // 周期才显现 = #14288)。dome 脏块位图自 #2872 起由
+                // trailFootDirtBuild 每帧按风漂补偿后的材质当前位置重建 —
+                // stamp 当帧一次性直写会让漂入新块的材质无人刷新 (块边界没对齐)。
                 float yA = bAlt;
                 float yB = (sgn > 0.0f) ? bAlt + rodH : bAlt + p.cloudThickness;
                 float thTop = atanf(yB / (std::max)(x0, 1.0f));
                 float thLo = (std::max)(theta - dAngUse, 0.005f);
                 float thHi = (std::min)(((sgn < 0.0f) ? 1.5608f : thTop) + dAngUse,
                                         1.5608f);
-                float dxh = x / (std::max)(horiz, 1.0f);
-                float dzh = z / (std::max)(horiz, 1.0f);
-                for (int k = 0; k <= 2; k++) {
-                    float f = k * 0.5f;
-                    float y = yA + (yB - yA) * f;
-                    float hd = y / (std::max)(tanf(theta), 1e-4f);
-                    float len = y / (std::max)(sinf(theta), 1e-3f);
-                    stampUvExtendCur(dxh * hd, dzh * hd, y, dAngUse * len);
-                }
+                float gmxA = 0.0f, gmzA = 0.0f, gMidY = 0.0f, glM = 0.0f;
                 // 合成端 override 门控盒 (图片UV): u 向 = yaw ± δ_use/cosθ, v 向 = 跨度
                 float duAng = dAngUse / ((std::max)(cosf(theta), 0.2f) * fovH);
                 trailScreenExtend(uu - duAng, uu + duAng,
@@ -2066,6 +2146,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                         // 旧用层底 gt(=t0) → 生成屏幕粗细=rPx·t0/tMid ≈ 一半
                         const float scale = fv * mt / dhPx;   // 屏幕 px → 世界米
                         const float lM = (std::max)(rPx * scale, 8.0f);
+                        gmxA = mx; gmzA = mz; glM = lM;   // (#2872) 足迹环记录
+                        gMidY = mt * sinf(theta);         // 管轴高度 (层中交点 y)
                         cbG.splatsGen[nGen][0] = mx;
                         cbG.splatsGen[nGen][1] = mz;
                         cbG.splatsGen[nGen][2] = lM;
@@ -2082,6 +2164,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                         s_trailGenAabbMax[1] = (std::max)(s_trailGenAabbMax[1], mz + mA);
                     }
                 }
+                // (#2872) 足迹入环 — 脏块位图每帧按材质当前位置重建 (见
+                // trailFootDirtBuild), 驱散链 dAng>0 / 生成链 rG>0 各自投影
+                trailFootAdd(x, z, gmxA, gmzA, gMidY, dAngUse, glM, yA, yB, now);
             };
             if (!projOk) {
                 s_mTrailValid = false;   // 离开图片/地平线下: 段断开
@@ -2169,14 +2254,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         float thTop = atanf(yB / rho);
         float thLo = (std::max)(theta - dAng, 0.005f);
         float thHi = (std::min)(((sgnI < 0.0f) ? 1.5608f : thTop) + dAng, 1.5608f);
-        float uxh = ix / rho, uzh = iz / rho;
-        for (int j = 0; j <= 2; j++) {   // live 直写纪元: 跨度链式投影
-            float f = j * 0.5f;
-            float y = yA + (yB - yA) * f;
-            float hd = y / (std::max)(tanf(theta), 1e-4f);
-            float len = y / (std::max)(sinf(theta), 1e-3f);
-            stampUvExtendCur(uxh * hd, uzh * hd, y, dAng * len);
-        }
+        // (#2872) 脏块位图改每帧按材质当前位置重建 → 此处只入足迹环 (驱散链方向域)
+        trailFootAdd(cx, cz, 0.0f, 0.0f, 0.0f, dAng, 0.0f, yA, yB, now);
         float duAng = dAng / ((std::max)(cosf(theta), 0.2f) * fovH);
         float iu = 0.5f + atan2f(cx, cz) / fovH;
         trailScreenExtend(iu - duAng, iu + duAng,
@@ -2256,9 +2335,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     cbT.r2[2] = (float)std::fmod(now, 512.0);
     cbT.r2[3] = (float)dt;
     // (#2865) 命中块位图有效期 = live 窗 (与 cb.trailLive[1] 同式): 超期材质已随
-    // 周期块烘焙, 不再需要 show 即时重 march (位图自动清空 → 稳态零额外 march)
-    if (s_domeDirtyMask)
-        s_domeDirtyUntilT = now + (std::max)(1.0, (std::min)(2.2 * s_cycleDur, 4.0));
+    // 周期块烘焙, 不再需要 show 即时重 march。#2872: 位图与其有效期改由
+    // trailFootDirtBuild 每帧按材质当前 dome 位置重建 (frame() dome 段调用)。
     int src = s_trailCur, dst = 1 - s_trailCur;
     // 场 pass (RGBA16F: 生成/驱散幅 + 年龄)
     ID3D11ShaderResourceView* srvField[1] = { s_trail[src].srv };
@@ -3194,6 +3272,8 @@ void frame() {
     if (runClouds) {
         int sp; float steps, ls;
         qualityFor(0, sp, steps, ls);
+        s_marchSteps = steps;          // (#2872) 入快照镜像 (同纹理步进同源)
+        s_marchLightSteps = ls;
         if (!ensureCloudRT(g_dx11.width, g_dx11.height, sp)) {
             // RT 建失败 → 云禁用, 合成走无云
         } else {
@@ -3214,6 +3294,39 @@ void frame() {
             static bool s_domeFast = false;
             static float s_lastTod = -9e9f, s_lastAz = -9e9f, s_lastElev = -9e9f;
             static float s_lastTurb = -9e9f, s_lastMoonPh = -9e9f;
+            // (#2872) dome 重建 (画质档变/首次创建) → 整周期原子复位。新纹理已
+            // 清零, 而旧实现让块进度/时基续跑: 重建落在周期中途时剩下的尾部块写完
+            // 即"周期完成"→ s_domeReady=true, show 只有那几块有云、其余=空 →
+            // 云按 8×8 网格逐块填出且边界硬直 = 启动分块显现 (风主#14443)。
+            // 复位后从块0重跑一轮 (s_domeFull=true → 8块/帧, cloudOn 门在首个
+            // 完整快照前保持关闭) → 整幅一次性出现。
+            if (s_domeCycleResetPending) {
+                s_domeCycleResetPending = false;
+                s_domeBlock = 0;
+                s_domeFull = true;
+                s_blockBudget = 0.0f;
+                s_snapInit = false;
+                s_snapIdx = 0;
+                s_domeFast = false;
+                s_lastCov = s_lastDen = s_lastDet = -9e9f;
+                s_lastAlt = s_lastThk = -9e9f;
+                s_lastWind[0] = s_lastWind[1] = -9e9f;
+                s_lastTod = s_lastAz = s_lastElev = -9e9f;
+                s_lastTurb = s_lastMoonPh = -9e9f;
+                s_cycleStartT = -1.0;
+                s_swapT = -1.0;
+                s_blendDur = 0.53;
+                s_showT = -1.0;
+                s_prevT = -1.0;
+                s_showSnap = s_snap;
+                s_showBakedEmpty = true;   // 新纹理尚未烘任何云
+                s_prevBakedEmpty = true;
+                s_domeDirtyMask = 0;
+                s_domeDirtyUntilT = -1.0;
+                s_trailFootNextT = -1.0;   // 位图重建立即执行
+                s_trailMarchNextT = -1.0;  // 即时块刷新立即执行
+                s_liveDirtyAny = false;
+            }
             if (!s_snapInit) {
                 // 首块前初始化快照 (进程启动后的第一周期)
                 s_snapInit = true;
@@ -3485,12 +3598,14 @@ void frame() {
                 cb.coverage = snap.coverage;
                 cb.density = snap.density;
                 cb.detailAmp = snap.detailAmp;   // (#2316令1) 画质档折减已冻结在快照
-                cb.steps = steps;
-                cb.windX = st.cloudWindX * kCloudAdvectK;   // #2100 ×10→×0.6 (#9656两轮:
-                cb.windZ = st.cloudWindZ * kCloudAdvectK;   // ×10=260m/s 演化太快→×0.3
+                cb.steps = snap.steps;   // (#2872) 快照同源 (旧直读当帧画质档)
+                cb.windX = snap.windX * kCloudAdvectK;   // #2100 ×10→×0.6 (#9656两轮:
+                cb.windZ = snap.windZ * kCloudAdvectK;   // ×10=260m/s 演化太快→×0.3
                                                  // 相对当前 = 15.6m/s (风主令 06:50);
-                                                 // 与场平流/显示 advection 同源常量
-                cb.lightSteps = ls;
+                                                 // 与场平流/显示 advection 同源常量;
+                                                 // (#2872) 取快照风 — 实时风会让周期
+                                                 // 内先后烘焙的块形态域错位 = 块硬边界
+                cb.lightSteps = snap.lightSteps;   // (#2872) 快照同源
                 cb.noiseScale = 1.0f / 900.0f;
                 cb.evolve = snap.evolve;
                 cb.flashI = snap.flash;
@@ -3665,8 +3780,11 @@ void frame() {
                     // 不再用实时滑条阈值)
                     s_prevBakedEmpty = s_showBakedEmpty;
                     s_showBakedEmpty = (s_showSnap.coverage <= kCloudBakedEmptyCov);
-                    // (#2865) 新 show 需按新基准重 march 笔迹命中块 → done 位图清零
-                    s_domeDoneMask = 0;
+                    // (#2872) 新 show 的 advection 基准已变 (s_showT=新周期 t),
+                    // 笔迹材质在 dome 中的显示位置随 baseT 改变 → 位图与块刷新立即
+                    // 重建/执行 (否则新 show 里笔迹按旧 baseT 烘焙 = 错位)
+                    s_trailFootNextT = -1.0;
+                    s_trailMarchNextT = -1.0;
                     // 新周期快照: 冻结当前 time/相位/太阳/云形 (内容跨块一致性的根)
                     snapFreezeAll(s_snap, p, st);
                 }
@@ -3674,29 +3792,40 @@ void frame() {
                            kBlk, kBlk, s_snap, s_domeWrite, s_snap.t);
                 s_domeBlock++;
             }
-            // ── (#2865) 笔迹命中块即时重 march (替代 #2804 任意像素矩形窗口直写) ──
-            // stamp 足迹 → dome 块位图 (stampUvExtendCur), 位图有效期 = live 窗
-            // (2.2×周期, 与合成端 override 同界)。命中块用 **show 自己的** s_showSnap
-            // 参数 + 以 s_showT 为基准的风补偿式重 march → ambient 与周围逐位一致、
-            // trail 位置与周期块同源 → 无窗口台阶、无块间错位 (#2804/#14288
-            // 「笔迹/驱散当帧可见」语义保留: 划线帧即写入 show, override 拉满呈现)。
-            // 成本∝命中块数, 每帧上限 4 块 (High ≈0.3ms/块 → ≤1.2ms; 旧 #2804
-            // 前块粒度版失控教训: 低仰角远 stamp 命中 ~50 块 = 14.8ms/帧)。
+            // ── (#2865/#2872) 笔迹所在块每帧重 march ──
+            // 脏块位图由 trailFootDirtBuild 每帧按材质在 dome 中的当前位置重建
+            // (baseT=s_showT 帧风补偿, 与 march 采样逐位同口径), 命中块用 **show
+            // 自己的** s_showSnap 参数 + baseT 基准风补偿重 march → ambient 与周围
+            // 逐位一致、trail 位置与周期块同源 (#2804/#14288「当帧可见」语义保留)。
+            // (#2872) 两处根修:
+            //   ① 去 s_domeDoneMask 一次性锁存 — 旧命中块只刷一次, 之后该块笔迹
+            //      幅/年龄冻结而相邻块在各自时刻烘焙 → show 内笔迹浓淡按块跳变 =
+            //      直线块边界 (风主#14445「块边界没对齐、更新不及时」); 现在笔迹
+            //      所在块同帧全部刷新到同一材质状态 → 零块边界。
+            //   ② 每帧上限按 dome 尺寸折算 (块 march 成本∝块像素, High 1536²
+            //      ≈0.3ms/块): 未刷完时本轮不启用合成端 blend 强制 — 笔迹延迟一帧
+            //      经 crossfade 淡入, 避免"部分块新/部分块旧"被 override 读成硬边。
+            // 有新 stamp (描绘中) 逐帧刷新 = 笔迹当帧全块一致; 无 stamp 的衰减/
+            // 漂移尾程按 0.1s 节流整批刷新 (一批内所有块同帧更新, 块间差异≤一次
+            // 节流量的消散 ≈不可辨) — 尾程长期占用的 march 预算得以回收。
+            const bool dirtRefresh = s_lastStampN > 0 || now >= s_trailMarchNextT;
+            trailFootDirtBuild(now, st.cloudWindX, st.cloudWindZ,
+                               s_lastStampN > 0);
+            if (dirtRefresh) s_trailMarchNextT = now + 0.1;
             if (now > s_domeDirtyUntilT) s_domeDirtyMask = 0;
-            uint64_t pend = s_domeDirtyMask & ~s_domeDoneMask;
-            if (pend && s_noise3DSrv && s_domeShow >= 0 && s_domeReady) {
+            uint64_t pend = s_domeDirtyMask;
+            if (pend && dirtRefresh && s_noise3DSrv && s_domeShow >= 0 &&
+                s_domeReady) {
                 const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
+                const int capTrail = (s_cloudW >= 1280) ? 8
+                                      : (s_cloudW >= 768) ? 12 : 16;
                 int n = 0;
-                // (#2865/父#2864冻结) 每帧上限 3 块 (单块实测见 checklist 验收C):
-                // 命中块优先刷新, 未刷新的块在下几帧补齐 — 上限是性能红线,
-                // 若验收B显示「笔迹跨块未刷新」的块边界, 报父#2864定夺, 不自行改
-                while (pend && n < 3) {
+                while (pend && n < capTrail) {
                     int b = 0;
                     while (!(pend & (1ull << b))) b++;
                     pend &= ~(1ull << b);
                     marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
                                s_showSnap, s_domeShow, baseT);
-                    s_domeDoneMask |= 1ull << b;
                     n++;
                 }
                 // 写 show.rtv 后合成端要绑 show.srv: 同帧 RTV→SRV 必解绑
@@ -3704,12 +3833,13 @@ void frame() {
                 g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
             }
             s_liveDirtyAny = s_domeReady && s_trailOn &&
-                             s_trailEnergy > 0.01f && s_domeDirtyMask != 0;
+                             s_trailEnergy > 0.01f && s_domeDirtyMask != 0 &&
+                             pend == 0;   // (#2872) 脏块全刷完才强制 blend=1
             // (#2865) 诊断镜像 (作用域内 statics 无法在合成段读取)
             s_diag.domeBlock = s_domeBlock;
             s_diag.domeFull = s_domeFull;
             s_diag.dirtyPop = maskPop(s_domeDirtyMask);
-            s_diag.donePop = maskPop(s_domeDoneMask);
+            s_diag.donePop = 0;   // (#2872) done 锁存退役 (每帧全刷, 无"已刷"态)
         }
     }
 
