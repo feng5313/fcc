@@ -2680,7 +2680,7 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
         fovH_ / (std::max)(s_hit.xf.dw, 1e-4f),
         s_hit.fovV / (std::max)(s_hit.xf.dh, 1e-4f));
     // 预筛角: 恒星 hitR 上界 4px; 行星 hitR 随缩放放大 (#2887), 取 max
-    const float hitRP = 2.1f * 0.7f * sigScaleP + 1.0f;
+    const float hitRP = 2.1f * 0.21f * sigScaleP + 1.0f;
     const float cosAngR = cosf(2.0f * 1.4143f *
                                (std::max)(4.0f, hitRP) * radPerPx);
     float bestD2 = 1e18f;
@@ -2743,7 +2743,7 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
         if (!skyDirToScreen(s_hit.planetDir[i], s_hit, px, py)) continue;
         float dx = mx - px, dy = my - py;
         float d2 = dx * dx + dy * dy;
-        float hitR = (std::max)(3.0f, 2.1f * 0.7f * sigScaleP + 1.0f);  // #2887 行星减半+跟随缩放
+        float hitR = (std::max)(3.0f, 2.1f * 0.21f * sigScaleP + 1.0f);  // #2887 行星0.21σ(×0.3令)+跟随缩放
         if (d2 < hitR * hitR && d2 < bestD2) {
             bestD2 = d2; bestPlanet = i; bestStar = -1;
         }

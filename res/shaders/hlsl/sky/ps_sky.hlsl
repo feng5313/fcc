@@ -410,8 +410,8 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             // #13708-1 星空强度→大小线性同星点 (2.0=基准, 0=25%);
             // #13725: min 封顶 — 缩小跟随, 放大不超 100% 基准
             // #2887 风主令: 行星跟随图片缩放 (去 #13725 min封顶 — 放大也
-            // 变大; 恒星σ封顶不变=背景前景层级); 0.7=行星减半基准
-            float sigP = 0.7 * (imageDisp.y / 512.0)
+            // 变大; 恒星σ封顶不变=背景前景层级); 0.21=两轮减半×0.3基准
+            float sigP = 0.21 * (imageDisp.y / 512.0)
                        * (0.25 + 0.375 * starInt);
             float g = d2p / (2.0 * sigP * sigP);
             float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)
@@ -445,7 +445,7 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                 // = 视觉不可辨 (#2887首版教训); 环系放大到可见尺寸,
                 // 径向比例结构保持真实 (土星外缘2.27R/木星1.81R)
                 float ringK = imageDisp.y / 512.0;             // 跟随缩放(去封顶, 与行星同)
-                float ROut = ((ri == 1) ? 4.5 : 2.25) * ringK; // 环外缘 px (风主令×0.3; 行星盘2σ=1.4px, 环:盘≈3.2:1/1.6:1)
+                float ROut = ((ri == 1) ? 1.35 : 0.675) * ringK; // 环外缘 px (风主令×0.3, 随行星0.21σ)
                 float cMaxR = (ROut + 2.0) * radPerPxP;        // 粗筛: 外缘+余量
                 if (dot(dvP, dvP) > cMaxR * cMaxR) continue;
                 float2 uvP = float2(0.5 + atan2(plR.x, plR.z) / fovHr,
@@ -738,13 +738,11 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
                 float rankGate = 1.0 - microK * densG;
-                // #2887 屏幕密度恒定补偿: 门控改 imageDisp 域(恒单像素)后,
-                // 缩图时天空屏幕像素减 → 密度升, 按 (imageDisp/screen)²
-                // 反比收缩显示比例 (放大满密度; skyLo 下两域已同步×loK,
-                // 比值不受 RT 降分影响 — 旧 screenSize 门控的"缩图稀疏化"
-                // 语义由此承接)
-                float areaK = saturate(imageDisp.y / max(screenSize.y, 1.0));
-                rankGate *= areaK * areaK;
+                // #2887b (风主令): 微星密度以 4K(2160) 显示为基准, 随图片
+                // 显示分辨率等比例(线性) — 分辨率高密度高, 低则低;
+                // skyLo(中低档)半分RT下 CB imageDisp 为 RT 域, ×2 还原
+                float dispH = imageDisp.y * ((aqMode < 2.5) ? 2.0 : 1.0);
+                rankGate = min(rankGate * (dispH / 2160.0), 1.0);
                 // #13708 (风主令): 低特效微星密度 1/8, 中特效 1/4 (高档不动)
                 if (aqMode < 1.5) rankGate *= 0.125;
                 else if (aqMode < 2.5) rankGate *= 0.25;
