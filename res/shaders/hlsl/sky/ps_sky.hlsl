@@ -738,12 +738,13 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
                 float rankGate = 1.0 - microK * densG;
-                // #2887b (风主令 明确语义): 单位屏幕硬件面积微星数量固定
-                // — 屏幕px密度恒定(与图片显示分辨率无关) = 显示比例
-                // ∝显示像素面积 (dh/2160)² 平方律 (>4K 满密度封顶后
-                // 星表耗尽密度自然降); skyLo 半分RT下 ×2 还原显示域
-                float dispH = imageDisp.y * ((aqMode < 2.5) ? 2.0 : 1.0);
-                float dsR = dispH / 2160.0;
+                // #2887b (风主令明确语义): 不论图片大小, 单位屏幕硬件面积
+                // 微星数量固定 = 屏幕px密度恒定 → 显示比例∝(dh/2160)²面积律
+                // (>4K满密度封顶, 星表耗尽密度自然降)。dh=r24.w CPU直传真实
+                // 显示高 (skyLo半分RT的 imageDisp 域换算不触该字段 — 旧
+                // aqMode 推断 skyLo 与 skyLoEnabled()/auto 解析脱钩, 中低档
+                // ×2还原过度 = 密度×4爆表根因)
+                float dsR = r24.w / 2160.0;
                 rankGate = min(rankGate * dsR * dsR, 1.0);
                 // #13708 (风主令): 低特效微星密度 1/8, 中特效 1/4 (高档不动)
                 if (aqMode < 1.5) rankGate *= 0.125;

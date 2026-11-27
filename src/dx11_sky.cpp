@@ -4275,7 +4275,10 @@ void frame() {
                 rgDst[j][0] = R[0][0] * ex + R[1][0] * ey + R[2][0] * ez;
                 rgDst[j][1] = R[0][1] * ex + R[1][1] * ey + R[2][1] * ez;
                 rgDst[j][2] = R[0][2] * ex + R[1][2] * ey + R[2][2] * ez;
-                rgDst[j][3] = 1.0f;
+                // r24.w 复用: 木星槽 w=真实显示高 xf.dh (≥512>0.5=环启用
+                // 恒真; 微星密度基准用 — skyLo RT 域换算不触本字段, shader
+                // 拿到的恒真实显示分辨率, 免 aqMode 推断 skyLo 脱钩)
+                rgDst[j][3] = (j == 0) ? (float)xf.dh : 1.0f;
             }
         }
         // #2762 天体交互帧快照 (命中测试: 滚轮缩放盘径/悬停星名 toast)
