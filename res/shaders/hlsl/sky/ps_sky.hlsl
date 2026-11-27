@@ -425,7 +425,9 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                 float3(0.70, 0.60, 0.52),               // 木: 暗红灰尘埃
                 float3(0.96, 0.93, 0.86),               // 土: 亮暖白水冰
             };
-            static const float rgAmp[2] = { 0.16, 1.05 };
+            // 土星: 风主令两级×0.2 (1.05→0.042); 木星: 窄带视觉积分低,
+            // 0.16看不出效果→0.3 (窄环×暗于行星, 保持真实暗窄特征可辨)
+            static const float rgAmp[2] = { 0.30, 0.042 };
             [unroll] for (int ri = 0; ri < 2; ri++) {
                 if (rgs[ri].w < 0.5) continue;
                 int pi = rgPi[ri];
@@ -437,7 +439,7 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                 // = 视觉不可辨 (#2887首版教训); 环系放大到可见尺寸,
                 // 径向比例结构保持真实 (土星外缘2.27R/木星1.81R)
                 float ringK = min(1.0, imageDisp.y / 512.0);   // #13725 缩放跟随
-                float ROut = ((ri == 1) ? 15.0 : 6.5) * ringK; // 环外缘 px
+                float ROut = ((ri == 1) ? 15.0 : 7.5) * ringK; // 环外缘 px
                 float cMaxR = (ROut + 2.0) * radPerPxP;        // 粗筛: 外缘+余量
                 if (dot(dvP, dvP) > cMaxR * cMaxR) continue;
                 float2 uvP = float2(0.5 + atan2(plR.x, plR.z) / fovHr,
@@ -476,10 +478,10 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                     prof += 0.74 * cA;
                     // 恩克缝 (A环内 @2.21R): 高斯凹口
                     prof -= 0.74 * cA * 0.7 * exp(-(rho - 2.21) * (rho - 2.21) * 550.0);
-                } else {        // 木星: 薄主环 (真实1.72-1.81R; 6.5px外缘下
-                                // 0.3px带宽不可辨 → 稍展宽保持窄暗特征)
-                    prof = 0.9 * smoothstep(1.58, 1.70, rho) *
-                           (1.0 - smoothstep(1.88, 2.00, rho));
+                } else {        // 木星: 薄主环 (真实1.72-1.81R; 7.5px外缘
+                                // 下窄带积分低, 展宽+提亮到可辨=0.3)
+                    prof = 0.9 * smoothstep(1.52, 1.68, rho) *
+                           (1.0 - smoothstep(1.92, 2.08, rho));
                 }
                 col += rgCol[ri] * (prof * rgAmp[ri]) * plR.w;
             }
@@ -632,8 +634,19 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
          float centerDark = 1.0 - 0.9 * exp(-db * db * 300.0);
          // #9849 银河细密噪点 (风主: 均匀雾状): 雾光乘双频 fbm 碎絮
          // (0.24°/0.1° 特征 = 屏 8px/3px 细粒), 星沙门 0.30→0.15 加密
-         float nebFine = skFbm2(float2(lon * 260.0, wel * 520.0), 2, 2.4, 0.55);
-         float nebFine2 = skFbm2(float2(lon * 640.0 + 7.7, wel * 1280.0), 2, 2.4, 0.55);
+         // #2890d 横纹根修 (风主#14614: 银河亮区横线细条纹): 双频 fbm
+         // 的 (lon, wel) equirect 2D 参数化 + wel:lon 频率 2:1 — 屏幕上
+         // 两轴每px角当量近似相等 → y 向噪声频率恒为 x 向 2 倍 = 颗粒
+         // 水平拉长 + value-noise 格边平行屏幕轴 = 亮区横竖交叉纹 (横
+         // 线切断倾斜带体 = "横线细条纹")。银河系其余噪声 (neb/fogW/
+         // dust/purpF) 全为 rq 3D 球面参数化, grainMW 是唯一 2D 孤儿。
+         // 改 rq 3D (3D 格点无屏幕轴向锁定 + 天然各向同性 + lon±π 接
+         // 缝连续); 频率按屏幕采样密度自适应 (最高octave 每px步长≤0.25
+         // 格=特征≥4px, 消低分屏欠采样混叠); 双频层次 2.46 保持。
+         float kGrain2 = min(1280.0, 0.104 * pxPerRad);  // 细层: 特征≈9.6px
+         float kGrain1 = kGrain2 * 0.40625;              // 粗层: ≈23.6px
+         float nebFine = skFbm3(rq * kGrain1, 2, 2.4, 0.55);
+         float nebFine2 = skFbm3(rq * kGrain2 + float3(7.7, 13.1, 5.3), 2, 2.4, 0.55);
           float grainMW = 0.55 + 0.45 * nebFine * nebFine2;
           float dens = saturate((intensity - 1.0) * 0.35);   // 高强度→银河密度升
           col += mwCol * (core * rift * neb * coreDark * 0.06
@@ -644,15 +657,22 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
         // = 硬边界主因), 硬边彻底消除
         [unroll] for (int m = 0; m < 3; m++) {
             float cs = (m == 0) ? 840.0 : (m == 1) ? 430.0 : 215.0;
-            float2 sc = float2(lon * cs / SKY_PI, wel * cs * 2.0 / SKY_PI);
+            // #2890d 密星各向同性格: 旧 wel 格密度 = 2×lon (equirect 角
+            // 度域补偿) — 屏幕两轴每px角当量相等 → 格 2.4:1 横长 (4K
+            // m0=9×3.7px) → 星点 y 行密度 2.4× 于 x + 格边平行屏幕轴
+            // = 带内水平星线纹 ("亮区横线细条纹"主源之一, 与 grainMW
+            // 同构)。√2 互换两轴密度 (几何平均, 总星数密度不变): 格近
+            // 方形 → 星点均匀分布, 行纹消除; 随机星沙无"已认可位置"。
+            float2 sc = float2(lon * cs * 1.4142 / SKY_PI,
+                               wel * cs * 2.0 / 1.4142 / SKY_PI);
             float2 cellM = floor(sc);
             float hm = skHash12(cellM + 900.7 + m * 37.1);
             if (hm < 0.15) continue;                  // #9849 密星门 0.30→0.15 加密
             float densM = band * rift * neb;
             float2 spM = 0.5 + (float2(skHash12(cellM + 51.3),
                                        skHash12(cellM + 77.9)) - 0.5) * 0.9;
-            float lonC = (cellM.x + spM.x) * SKY_PI / cs;
-            float elC  = (cellM.y + spM.y) * SKY_PI / (cs * 2.0);
+            float lonC = (cellM.x + spM.x) * SKY_PI / (cs * 1.4142);
+            float elC  = (cellM.y + spM.y) * SKY_PI / (cs * 2.0 / 1.4142);
             float ceM = cos(elC);
             float3 dirM = float3(sin(lonC) * ceM, sin(elC), cos(lonC) * ceM);
             float ch2 = dot(rq - dirM, rq - dirM);  // 差向量防消差(随天球转)
