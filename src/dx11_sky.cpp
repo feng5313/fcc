@@ -1627,6 +1627,11 @@ static ID3D11PixelShader* s_psTrailRad = nullptr;  // 半径记录场 pass (78ae
 static ID3D11Buffer* s_cbTrailGen = nullptr;
 static float s_trailGenAabbMin[2] = {1e30f, 1e30f};
 static float s_trailGenAabbMax[2] = {-1e30f, -1e30f};
+// (#2873⑦ 风主令#14592) 生成笔刷角半径 tanδ 锁存 → CB r14.z: march 端把笔迹读作
+// 「视线×层中面交点为球心、世界半径 = 交点斜距·tanδ」的有限体积圆棍 (沿视线弦长
+// ≈2rW), 而不是贯穿整层的无限柱 (旧掠射视路穿 30+km → τ 饱和 = 密实白条、滑条无效)。
+// 只在生成 stamp 更新 → Shift/驱散不改已生成材质 (#2730)。
+static float s_trailTanD = 0.0f;
 // (#2865) #2663二轮 周期冻结快照 s_trailSnap 退役 — march/云影/override 一律
 // 直读活场并按各自纹理 advection 基准做风补偿 (同源单一公式), 冻结副本既无
 // 补偿又使 prev 缺 trail (crossfade 期笔迹淡出) = 块状闪烁与硬边界来源
@@ -2132,6 +2137,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     if (!s_trailOn) {   // (#2870) 生成链 AABB 同步重置
         s_trailGenAabbMin[0] = s_trailGenAabbMin[1] = 1e30f;
         s_trailGenAabbMax[0] = s_trailGenAabbMax[1] = -1e30f;
+        s_trailTanD = 0.0f;   // (#2873⑦) 场排空 → 角半径锁存同步归零
     }
     if (!s_trailOn || !s_psTrail || !ensureTrailRT()) return;
     double dt = (s_trailLastT > 0.0) ? now - s_trailLastT : 0.016;
@@ -2214,6 +2220,11 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 float dAngUse = dAng;
                 if (sgn > 0.0f)
                     dAngUse = (std::min)(dAng, rodH * 0.5f / (std::max)(slant, 1.0f));
+                // (#2873⑦) 角半径锁存在**方向域 stamp** 处: 近地平线视线的世界平面交点
+                // 超出 ±40.96km 场域被拒 (旧只在该分支锁存 → tanδ=0 → 天空底部生成体
+                // 半径退化为 8m = 「天空底部完全不生成」#14596/#14592)
+                if (sgn > 0.0f)
+                    s_trailTanD = (std::max)(s_trailTanD, tanf(dAng));
                 float cxo, czo, cxi, czi, cy1, cz1, cy2, cz2;
                 trailDirToXZ(yawA, (std::max)(theta - dAngUse, 0.002f), cxo, czo);
                 trailDirToXZ(yawA, (std::min)(theta + dAngUse, 1.5608f), cxi, czi);
@@ -2270,6 +2281,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                         // 旧用层底 gt(=t0) → 生成屏幕粗细=rPx·t0/tMid ≈ 一半
                         const float scale = fv * mt / dhPx;   // 屏幕 px → 世界米
                         const float lM = (std::max)(rPx * scale, 8.0f);
+                        // (#2873⑦) 锁存笔刷角半径 (生成 stamp 才更新) → CB r14.z
+                        s_trailTanD = (std::max)(s_trailTanD, tanf(dAng));
                         gmxA = mx; gmzA = mz; glM = lM;   // (#2872) 足迹环记录
                         gMidY = mt * sinf(theta);         // 管轴高度 (层中交点 y)
                         cbG.splatsGen[nGen][0] = mx;
@@ -3789,6 +3802,7 @@ void frame() {
                 // (#2870) 生成场风补偿 (世界XZ 域, 同系数): 采样坐标 = p.xz+off
                 cb.trailGenOff[0] = st.cloudWindX * kCloudAdvectK * (float)offAge;
                 cb.trailGenOff[1] = st.cloudWindZ * kCloudAdvectK * (float)offAge;
+                cb.trailGenOff[2] = s_trailTanD;   // r14.z (#2873⑦) 生成笔刷角半径 tanδ
                 cb.brushOn = (trailSrv || trailGenSrv) ? 1.0f : 0.0f;  // #2663 云轨迹交互
                 cb.brushK = trailRodDev(p);  // r12.z (#2851: 只供诊断回读, march
                                              // 竖向窗自行按同式 skTrailDev 计算)
