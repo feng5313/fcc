@@ -101,7 +101,7 @@ const char* kCSBake() { return shaderMgr::getSource("hlsl/sky/cs_bake_cloud_nois
 const char* kPSTrail() { return shaderMgr::getSource("hlsl/sky/ps_cloud_trail.hlsl", "sky"); }   // #2663 云轨迹场更新
 
 // ── cbuffer 布局 (与 HLSL 严格一致) ──
-struct CBClouds {                 // 4.3KB (192B + #2892 r17/dissSplat/dissAx)
+struct CBClouds {                 // 192B
     float imageCenter[2], imageDisp[2];          // r0
     float cosSin[2], horizonV, fovV;             // r1
     float aspect, time, cloudBase, cloudThick;   // r2
@@ -131,16 +131,10 @@ struct CBClouds {                 // 4.3KB (192B + #2892 r17/dissSplat/dissAx)
                                                    // 分支域剔除: 域外场恒0, 跳过2×采样
                                                    // 与管几何ALU (数学等价)
     float lightPack, lpPad0, lpPad1, lpPad2;     // r16 (#2873) x=1: 本 pass 只把云
-                                                    // 重光照常量(atmoSun/ambS/atmoGnd/haze)
-                                                    // 打包写入 2×2 RT (march 整段跳过);
-                                                    // 合成端 ps_sky t19 逐像素实时重光照
-                                                    // — 与 ps_clouds.hlsl r16 严格一致
-    float dissN, dsPad0, dsPad1, dsPad2;         // r17 (#2892) x=驱散解析 stamp 数
-                                                    // (块过滤后的子集 — 见 s_diss 注释)
-    float dissSplat[128][4];                     // r18.. (#2892) xy=场坐标中心(米)
-                                                    // z=方位向半轴 w=stamp年龄(秒)
-    float dissAx[128][4];                        // (#2892) xy=径向单位向量
-                                                    // z=外向半轴 w=内向半轴
+                                                   // 重光照常量(atmoSun/ambS/atmoGnd/haze)
+                                                   // 打包写入 2×2 RT (march 整段跳过);
+                                                   // 合成端 ps_sky t19 逐像素实时重光照
+                                                   // — 与 ps_clouds.hlsl r16 严格一致
 };
 struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行星; #2191:
                  // +deform; #10323: +live闪电振幅/闪点图片UV — 与 ps_sky.hlsl 严格一致)
@@ -1722,23 +1716,6 @@ static SRWLOCK s_trailInjLock = SRWLOCK_INIT;
 static TrailInj s_trailInj[16];
 static int s_trailInjN = 0;
 
-// (#2892 风主令#14638) 驱散解析 stamp 直通镜像 — 洞轮廓锯齿根修:
-// 场纹理 40m/texel 在 4K 屏=20-36px 台阶, 驱散洞直径仅 1-2 texel →
-// 洞轮廓本身就是场纹素台阶 = "那么大的锯齿"; 生成云是解析棍几何无此问题。
-// 解法与生成云对齐: march 端直接消费 stamp 椭圆的**原始浮点数据** (零量化),
-// 场纹理只承载镜像过期后的历史。每 stamp 按场同律衰减 (见 ps_clouds 解析
-// 段: min(2f,1)·exp(-t/τ)·gz包络 — max/cap 与乘衰减可交换 ⇒ 与场值逐位同式),
-// 10s 硬归零点过期交接 = 值已同为 0, 无跳变。每帧按 kCloudAdvectK·wind 平流
-// 推进 (= 材料当前场位置, march 采样端 cRay+trailOff 同坐标系); u/v = stamp
-// 椭圆极点在 dome uv 的投影包络 (marchBlock 按 8×8 块矩形相交过滤 CB 子集)。
-static constexpr int kDissRing = 1024;   // 10s×快速划 ~850 stamp 冗余量
-static constexpr int kDissCB = 128;      // CBClouds dissSplat 容量 (块过滤后上限)
-static constexpr double kDissLife = 10.0;// = 场 G 硬归零点 (kLifeS, 过期值恒0)
-struct DissStamp { float x, z, aAz, ux, uz, duOut, duIn, u0, v0, u1, v1;
-                   double t; };
-static DissStamp s_diss[kDissRing];
-static int s_dissHead = 0, s_dissN = 0;
-
 // ── #2663六轮 轨迹显示 (风主令#12567×3): 消费侧种子线 stamps 屏幕轨迹环
 // 与当前帧 stamp 圆 — 与生成的云带同源同屏验证 (weather.cloudTrailDebug) ──
 static bool s_trailDisp = false;
@@ -2319,30 +2296,6 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
                 cbT.splatsAx[nMouse][1] = z / (std::max)(horiz, 1.0f);
                 cbT.splatsAx[nMouse][2] = duOut;
                 cbT.splatsAx[nMouse][3] = duIn;
-                // (#2892) 驱散 stamp 入解析镜像 — march 端解析直通 (洞轮廓零
-                // 场量化)。插入抽取: 距环尾 (上一镜像) < 0.45·等效半径时跳过 —
-                // 场仍逐 stamp 全量沉积 (并集真值), 镜像只需包络 (被跳过的中间
-                // stamp 的椭圆并被相邻镜像的并近似覆盖, 包络起伏 ≤5%r), 换取
-                // 10s 快速划 ~850 stamp 不爆 kDissRing。uv 包络帧末统一重投影。
-                if (sgn < 0.0f) {
-                    const float skipR = 0.45f * (std::max)(aAz, duOut);
-                    bool skip = false;
-                    if (s_dissN > 0) {
-                        const DissStamp& pv =
-                            s_diss[(s_dissHead + s_dissN - 1) % kDissRing];
-                        const float ddx = x - pv.x, ddz = z - pv.z;
-                        skip = (ddx * ddx + ddz * ddz) < skipR * skipR;
-                    }
-                    if (!skip) {
-                        DissStamp& ds = s_diss[s_dissHead];
-                        ds.x = x; ds.z = z; ds.aAz = aAz;
-                        ds.ux = cbT.splatsAx[nMouse][0];
-                        ds.uz = cbT.splatsAx[nMouse][1];
-                        ds.duOut = duOut; ds.duIn = duIn; ds.t = now;
-                        s_dissHead = (s_dissHead + 1) % kDissRing;
-                        if (s_dissN < kDissRing) s_dissN++;
-                    }
-                }
                 nMouse++;
                 if (aAz > frameL) frameL = aAz;   // 带半径目标 (overlay 黄圈同值)
                 // (#2870 风主令#14435: 生成链 stamp 78aed96 原式) — 层中交点
@@ -2462,26 +2415,6 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         cbT.splatsAx[nMouse][1] = cz / (std::max)(horiz, 1.0f);
         cbT.splatsAx[nMouse][2] = duOut;
         cbT.splatsAx[nMouse][3] = duIn;
-        // (#2892) 3D 注入驱散同样入解析镜像 (sgnI<0, 同抽取规则)
-        if (sgnI < 0.0f) {
-            const float skipR = 0.45f * (std::max)(aAz, duOut);
-            bool skip = false;
-            if (s_dissN > 0) {
-                const DissStamp& pv =
-                    s_diss[(s_dissHead + s_dissN - 1) % kDissRing];
-                const float ddx = cx - pv.x, ddz = cz - pv.z;
-                skip = (ddx * ddx + ddz * ddz) < skipR * skipR;
-            }
-            if (!skip) {
-                DissStamp& ds = s_diss[s_dissHead];
-                ds.x = cx; ds.z = cz; ds.aAz = aAz;
-                ds.ux = cbT.splatsAx[nMouse][0];
-                ds.uz = cbT.splatsAx[nMouse][1];
-                ds.duOut = duOut; ds.duIn = duIn; ds.t = now;
-                s_dissHead = (s_dissHead + 1) % kDissRing;
-                if (s_dissN < kDissRing) s_dissN++;
-            }
-        }
         nMouse++;
         trailAabbExtend(cx, cz, (std::max)(aAz, duOut));   // (#13762) 域剔除 AABB
         float yA = injBase;
@@ -2500,60 +2433,6 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     s_trailInjN = 0;
     ReleaseSRWLockExclusive(&s_trailInjLock);
     s_lastStampN = nMouse;   // #2730 验收取证: 本帧实际沉积 stamp 数
-    // (#2892) 解析镜像维护: 过期淘汰 (10s = 场 G 硬归零点, 过期值恒 0 →
-    // 交接无跳变) → 平流推进 (与场更新 r2 同式 0.6·wind·dt → 材料当前场位置,
-    // march 采样端 cRay+trailOff 同坐标系) → 椭圆极点 dome uv 投影包络重算
-    // (marchBlock 按 8×8 块矩形相交取 CB 子集; 45°Y 预旋 + L1 归一同
-    // skOctEncode, 跨 wrap 角点时保守取全域)
-    {
-        while (s_dissN > 0 && now - s_diss[s_dissHead].t > kDissLife) {
-            s_dissHead = (s_dissHead + 1) % kDissRing;
-            s_dissN--;
-        }
-        const float advMx = st.cloudWindX * kCloudAdvectK * (float)dt;
-        const float advMz = st.cloudWindZ * kCloudAdvectK * (float)dt;
-        const float kR = 0.70710678f;
-        for (int i = 0; i < s_dissN; i++) {
-            DissStamp& d = s_diss[(s_dissHead + i) % kDissRing];
-            d.x += advMx;
-            d.z += advMz;
-            // 椭圆 5 极点: 中心 / 外向+duOut / 内向-duIn / 方位 ±aAz
-            const float px[5] = { d.x, d.x + d.ux * d.duOut,
-                                  d.x - d.ux * d.duIn,
-                                  d.x - d.uz * d.aAz, d.x + d.uz * d.aAz };
-            const float pz[5] = { d.z, d.z + d.uz * d.duOut,
-                                  d.z - d.uz * d.duIn,
-                                  d.z + d.ux * d.aAz, d.z - d.ux * d.aAz };
-            float u0 = 1.0f, v0 = 1.0f, u1 = 0.0f, v1 = 0.0f;
-            for (int k = 0; k < 5; k++) {
-                const float horiz = sqrtf(px[k] * px[k] + pz[k] * pz[k]);
-                const float th = trailXZToPitch(horiz);
-                const float yaw = atan2f(px[k], pz[k]);
-                const float cp = cosf(th), sp = sinf(th);
-                const float cy = cosf(yaw), sy = sinf(yaw);
-                const float dx = sy * cp, dy = sp, dz = cy * cp;
-                const float rx = dx * kR - dz * kR, rz = dx * kR + dz * kR;
-                const float s1 = fabsf(rx) + fabsf(dy) + fabsf(rz);
-                const float X = rx / s1, Z = rz / s1;
-                const float u = (X + Z + 1.0f) * 0.5f;
-                const float v = (Z + 1.0f - X) * 0.5f;
-                u0 = (std::min)(u0, u); u1 = (std::max)(u1, u);
-                v0 = (std::min)(v0, v); v1 = (std::max)(v1, v);
-            }
-            if (u1 - u0 > 0.5f || v1 - v0 > 0.5f) {   // 跨 wrap 角点: 保守全域
-                u0 = 0.0f; v0 = 0.0f; u1 = 1.0f; v1 = 1.0f;
-            } else {
-                // 投影非线性余量 (同 stampUvExtendCur 的 pad 式)
-                const float rM = (std::max)((std::max)(d.duOut, d.duIn), d.aAz);
-                const float horiz = sqrtf(d.x * d.x + d.z * d.z);
-                const float angR = atanf(rM * 2.0f / (std::max)(horiz, 1.0f));
-                const float pad = angR * 1.2732f + 0.004f;
-                u0 = (std::max)(0.0f, u0 - pad); u1 = (std::min)(1.0f, u1 + pad);
-                v0 = (std::max)(0.0f, v0 - pad); v1 = (std::min)(1.0f, v1 + pad);
-            }
-            d.u0 = u0; d.v0 = v0; d.u1 = u1; d.v1 = v1;
-        }
-    }
     s_trailEnergy += (float)nMouse;   // #13708-1 场能量注入 (每 stamp 等权)
     if (nMouse > 0)
         s_trailLastStampT = now;      // #2795 描绘活跃时刻 (周期收紧窗基准)
@@ -2826,16 +2705,15 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     static_assert(sizeof(kStarNamed) / sizeof(kStarNamed[0]) ==
                       sizeof(kStars) / sizeof(kStars[0]),
                   "kStarNamed must match kStars");
-    // #2887b 星表星显示分辨率密度门控 (与 ps_sky.hlsl magCap 同式):
-    // hover 只响应实际渲染的星 (防悬停未渲染暗星名不符实)
-    const float magCap = 11.8f + 3.3333f *
-        log10f((std::max)(s_hit.xf.dh / 2160.0f, 1e-4f));
+    // #2887 (风主令#14642): 星表星密度门控 hover 同步 (与 ps_sky.hlsl 同式
+    // 同哈希) — 未渲染暗星不响应, 名实相符; 骨干星 mag≤4.5 豁免
+    const float dsD = (std::min)(s_hit.xf.dh / 2160.0f, 1.0f);
+    const float dsA = dsD * dsD;
     for (int i = 0; i < kStarN; i++) {
         const unsigned char con = kStarCon[i];
         const unsigned short nm = kStarNamed[i];
         if (con >= 88 && nm == 0xFFFF) continue;   // 无星座无名 → 不响应
         const StarDef& ns = kStars[i];
-        if (ns.mag > magCap) continue;             // 未渲染暗星不响应
         // #2793 (风主令): 获取 GPU 同源锚定方向 — 不重算
         const float* sd = nullptr;
         if (!starAnchoredDir(i, &sd)) continue;
@@ -3988,35 +3866,6 @@ void frame() {
                 cb.trailGenOff[1] = st.cloudWindZ * kCloudAdvectK * (float)offAge;
                 cb.trailGenOff[2] = s_trailTanD;   // r14.z (#2873⑦) 生成笔刷角半径 tanδ
                 cb.brushOn = (trailSrv || trailGenSrv) ? 1.0f : 0.0f;  // #2663 云轨迹交互
-                // (#2892) 驱散解析 stamp 直通 → CB: march 端解析消费洞轮廓
-                // (零场量化; 镜像坐标已平流到材料当前位置)。逐块过滤: 块 dome
-                // uv 矩形 ∩ stamp uv 投影包络, 环尾→头扫描 (新优先, 容量
-                // kDissCB 截断 — 溢出时最老者先弃, 其值已衰减且由场值兜底)
-                if (trailLive) {
-                    const float bu0 = (float)px / (float)s_cloudW;
-                    const float bu1 = (float)(px + pw) / (float)s_cloudW;
-                    const float bv0 = (float)py / (float)s_cloudW;
-                    const float bv1 = (float)(py + ph) / (float)s_cloudW;
-                    int nD = 0;
-                    for (int k = s_dissN - 1; k >= 0 && nD < kDissCB; k--) {
-                        const DissStamp& d =
-                            s_diss[(s_dissHead + k) % kDissRing];
-                        if (d.u1 < bu0 || d.u0 > bu1 ||
-                            d.v1 < bv0 || d.v0 > bv1) continue;
-                        cb.dissSplat[nD][0] = d.x;
-                        cb.dissSplat[nD][1] = d.z;
-                        cb.dissSplat[nD][2] = d.aAz;
-                        cb.dissSplat[nD][3] = (float)(now - d.t);   // w=年龄(s)
-                        cb.dissAx[nD][0] = d.ux;
-                        cb.dissAx[nD][1] = d.uz;
-                        cb.dissAx[nD][2] = d.duOut;
-                        cb.dissAx[nD][3] = d.duIn;
-                        nD++;
-                    }
-                    cb.dissN = (float)nD;
-                } else {
-                    cb.dissN = 0.0f;
-                }
                 cb.brushK = trailRodDev(p);  // r12.z (#2851: 只供诊断回读, march
                                              // 竖向窗自行按同式 skTrailDev 计算)
                 // (#13762) 域剔除 AABB: 有效域外 trail 场恒 0 → march brush 分支
@@ -4446,10 +4295,7 @@ void frame() {
                 rgDst[j][0] = R[0][0] * ex + R[1][0] * ey + R[2][0] * ez;
                 rgDst[j][1] = R[0][1] * ex + R[1][1] * ey + R[2][1] * ez;
                 rgDst[j][2] = R[0][2] * ex + R[1][2] * ey + R[2][2] * ez;
-                // r24.w 复用: 木星槽 w=真实显示高 xf.dh (≥512>0.5=环启用
-                // 恒真; 微星密度基准用 — skyLo RT 域换算不触本字段, shader
-                // 拿到的恒真实显示分辨率, 免 aqMode 推断 skyLo 脱钩)
-                rgDst[j][3] = (j == 0) ? (float)xf.dh : 1.0f;
+                rgDst[j][3] = 1.0f;
             }
         }
         // #2762 天体交互帧快照 (命中测试: 滚轮缩放盘径/悬停星名 toast)

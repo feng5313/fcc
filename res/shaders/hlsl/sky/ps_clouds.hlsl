@@ -69,11 +69,6 @@ cbuffer CB : register(b0) {
     float4 r15;  // (#2870) 生成场世界xz AABB — 生成段brush域剔除
     float4 r16;  // (#2873) x=lightPack: 1=本 pass 只把云重光照常量打包写入
                  //   2×2 RT (march/形态采样整段跳过), 0=dome march 块; yzw=保留
-    float4 r17;  // (#2892) x=驱散解析 stamp 数 (CPU s_diss 镜像, 平流推进,
-                 //   逐 dome 块 uv 过滤子集; 解析直通=洞轮廓零场量化,
-                 //   修 4K 屏 20-36px/纹素台阶"大锯齿"根因)
-    float4 dissSplat[128];  // (#2892) xy=场坐标中心(米) z=方位向半轴 w=stamp年龄(s)
-    float4 dissAx[128];     // (#2892) xy=径向单位 z=外向半轴 w=内向半轴
 };
 
 #define trailAabb r13
@@ -246,7 +241,7 @@ void trailRodGeo(float rdY, float t0, float t1, out float dC, out float rW, out 
 // (#2795) grad/wb = 调用方传入的天气图 (视点查询值, 光 od 共享复用)
 // band = 笔迹占据度 (0=无笔迹)
 float cloudShape(float3 p, float lod, float dy, out float band,
-                 float4 grad, float wb, float trHoleAna, float trHoleAnaAge) {
+                 float4 grad, float wb) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
     float hb = 0.0;   // 笔迹圆棍本体高度分数 (管底→管顶; 天然像素不参与)
 
@@ -273,14 +268,6 @@ float cloudShape(float3 p, float lod, float dy, out float band,
         float rdY = p.y / max(lp, 1e-3f);
         float4 tr = trailField(p);          // R=生成幅 G=驱散幅 B/A=年龄 (含域羽化)
         trHole = tr.g;
-        // (#2892) 解析 stamp 直通: 洞强 = max(场, 解析) — stamp 椭圆原始浮点
-        // 轮廓 (零场量化, 4K 屏场纹素台阶根除); 生成材质削减 cutF 各自按
-        // 年龄序 (#14283/#13326), 取更强 — 解析项年龄 = stamp 沉积年龄
-        float cutF = tr.g * saturate(tr.b - tr.a);
-        if (trHoleAna >= 0.0) {
-            trHole = max(trHole, trHoleAna);
-            cutF = max(cutF, trHoleAna * saturate(tr.b - trHoleAnaAge));
-        }
         if (tr.r > 0.0 || tr.g > 0.0) {
             float tG0 = cloudBase / max(rdY, 1e-4f);
             float tG1 = min((cloudBase + cloudThick) / max(rdY, 1e-4f), farKm * 1000.0);
@@ -304,8 +291,7 @@ float cloudShape(float3 p, float lod, float dy, out float band,
                 // 取满量程 → 底密顶絮与侵蚀随 detailAmp 全程咬合; 天然像素 band=0 用 hf。
                 hb = saturate(0.5 + 0.5 * (lp - dC) / max(rW, 1.0));
                 // (#14283) 驱散削生成材质; (#13326) 年龄序: 只削比空洞更旧的带体
-                // (#2892) cutF = 场项+解析项取更强 (见上)
-                bandMask *= 1.0 - cutF;
+                bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);
             }
         }
     }
@@ -430,13 +416,13 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
         // 预滤波下限 = 视步核 (minLod): od 的空间频率必须低于视采样 dt, 否则
         // 暗部高频欠采样逐 texel 抖动 = 「颗粒感严重」(风主令④)
         cd += cloudShape(sp, max(skLodFor(ls * (1.0 + (float)i)), minLod),
-                         L.y * ls, odBand, grad, wb, -1.0, 0.0);
+                         L.y * ls, odBand, grad, wb);
     }
     // 远采样 (参考 L195: 低频大尺度云柱自阴影, 密度 pow 高度衰减) — 同受限程约束
     float3 dp = p + L * min(ls * 18.0, samplePath);
     float dhf = saturate((dp.y - baseY) / max(thk, 1.0));
     cd += pow(cloudShape(dp, max(skLodFor(ls * 18.0), minLod),
-                         L.y * ls * 18.0, odBand, grad, wb, -1.0, 0.0),
+                         L.y * ls * 18.0, odBand, grad, wb),
               (1.0 - dhf) * 0.8 + 0.5);
     // σ 与视消光同源 (density·0.023·densGain·d), ρ̄ = 光路局部平均场密度:
     // od = σ·ρ̄·geoPath (旧 cd·ls 只计采样步距, 低估真实光程 ~3.4×)
@@ -646,34 +632,6 @@ float4 main(PS_IN i) : SV_Target {
         if (dC > 0.0 && spanM > 300.0 && trailField(rd).r > 0.02)
             nSteps = min(256.0, max(nSteps, spanM / 300.0));
     }
-    // (#2892) 驱散解析 stamp 直通 — 本像素解析洞强 (零场量化): 采样坐标 =
-    // cRay + trailOff (材料当前场位置, 与 trailField 采样同偏移); val =
-    // min(2f,1)·exp(-age/τ)·gz包络 = 场对该 stamp 的逐位精确值 (max/cap 与
-    // 乘衰减可交换)。洞沿整条视线恒定 (skTrailRayC 对 p 缩放不变) → 每像素
-    // 单次求值等效全部 march 步; winner 同步记录 stamp 年龄 (cloudShape
-    // 生成材质削减的年龄序 #13326 用)。τ=6s = CPU kTrailTauDiss,
-    // 10s 硬归零 = 场 kLifeS (过期 stamp 值恒 0 → 交接无跳变)
-    float trHoleAna = -1.0, trHoleAnaAge = 0.0;
-    if (brushOn > 0.5 && r17.x > 0.0) {
-        float2 cRayA = skTrailRayC(rd) + float2(trailOffX, trailOffY);
-        [loop] for (int m = 0; m < 128; m++) {
-            if ((float)m >= r17.x) break;
-            float4 s = dissSplat[m];
-            if (s.z <= 0.0) continue;
-            float4 ax = dissAx[m];
-            float2 d = cRayA - s.xy;
-            float du = dot(d, ax.xy);                     // 径向 (外向 +)
-            float dv = dot(d, float2(-ax.y, ax.x));       // 方位向
-            if (du > ax.z || du < -ax.w || abs(dv) > s.z) continue;
-            float nR = (du >= 0.0) ? du / max(ax.z, 1e-3) : -du / max(ax.w, 1e-3);
-            float nA = dv / max(s.z, 1e-3);
-            float dist = sqrt(nR * nR + nA * nA);
-            if (dist >= 1.0) continue;
-            float dec = exp(-s.w / 6.0) * (1.0 - smoothstep(9.2, 10.0, s.w));
-            float val = min((1.0 - smoothstep(0.0, 1.0, dist)) * 2.0, 1.0) * dec;
-            if (val > trHoleAna) { trHoleAna = val; trHoleAnaAge = s.w; }
-        }
-    }
     float dt = max(5.0, spanM / nSteps);
     float ign = skHash12(i.pos.xy * float2(1.0, 1.7) + 3.7);
     float t = t0 + dt * ign;
@@ -719,10 +677,8 @@ float4 main(PS_IN i) : SV_Target {
         float4 wGrad;
         float wWb;
         weatherAt(p.xz, wGrad, wWb);
-        // 天然云与笔迹同一密度链 (笔迹只注入范围 + 三成密度, 见 cloudShape);
-        // (#2892) trHoleAna = 本像素解析洞强 (生成/天然两条削减链共用)
-        float d = cloudShape(p, viewLod, rd.y * dt, band, wGrad, wWb,
-                             trHoleAna, trHoleAnaAge);   // dy=步竖向位移
+        // 天然云与笔迹同一密度链 (笔迹只注入范围 + 三成密度, 见 cloudShape)
+        float d = cloudShape(p, viewLod, rd.y * dt, band, wGrad, wWb);   // dy=步竖向位移
         if (d > 0.005) {
             // (#2873⑤ 风主令#14589/#14590) 生成云密度 = 原生满幅云三成光学厚度 —
             // densK 由本视线参照光程折算 (main genDensK), 形态场与天然云同标度 →
