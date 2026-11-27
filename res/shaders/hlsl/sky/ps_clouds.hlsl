@@ -191,14 +191,17 @@ void weatherAt(float2 xz, out float4 grad, out float wb) {
 //   滑条全程失效; 取弦长恒 ~1km 后 τ = σ·d·2rW 只随 density 与噪声场变化。
 static const float kTrailDensityFrac = 0.30;   // 生成云密度 = 原生三成 (风主设计值)
 static const float kTrailCovFrac = 0.50;       // 等效覆盖率抬升 (保留原生噪声团簇筛)
-static const float kTrailCovFloor = 0.40;      // 笔迹区等效覆盖率下限 (低天气覆盖处也能生成)
+static const float kTrailCovFloor = 0.24;      // 笔迹区等效覆盖率下限 (低天气覆盖处也能生成;
+                                               // 取窄值让噪声等值面主导轮廓 → 团簇絮缘而非
+                                               // 笔刷形状的平滑白毯, 侵蚀才咬得动 #14590)
 static const float kTrailRodMinM = 500.0;      // 圆棍世界半径下限 (抑仰角相关的形态剧变)
-static const float kTrailRodMaxM = 2000.0;     // 上限 (抑大笔刷掠射长弦光学饱和)
+static const float kTrailRodMaxM = 2000.0;     // 上限 (抑大笔刷掠射长弦光学饱和;
+                                               // 实测更大半径会让向光光程随单体变粗而压暗)
 // 「三成密度」的参照光程 (米) — 生成体沿视线只有 ~1-4km 短弦, 而天然满幅云沿本视线
 // 穿层可达数十 km; 若只按 σ·0.3 作用于短弦, τ≈0.15 → 生成云在亮天空上读作灰暗薄纱
 // (形态与原生云完全不同 #14589/#14590)。按 τ_gen = 0.3·τ_nat(满幅, 参照光程) 折算
 // 消光系数 → 任何仰角浓淡一致、且严格随 density 滑条单调。
-static const float kTrailTauRefM = 6000.0;
+static const float kTrailTauRefM = 4500.0;
 
 // 方向域笔迹场查询 (生成 R / 驱散 G / 年龄 B/A) — march 与 main 步进门控共用,
 // domW(AABB 距离域羽化 #2863) 与场域边缘衰减一并乘入, 避免两处口径漂移。
@@ -281,8 +284,12 @@ float cloudShape(float3 p, float lod, float dy, out float band,
                 // 与带体同步演化不闪烁)
                 float bmN = cloudNoiseT.SampleLevel(sampCN, nq * 2.9 + 31.0, lod).b;
                 bandMask *= saturate(0.7 + 0.55 * bmN);
-                // detail 侵蚀/浓淡按球自身高度分数 (天然像素 hb=0 逐位不变)
-                hb = saturate((p.y - (yC - rW)) / (2.0 * rW));
+                // detail 侵蚀/浓淡分数 = **沿视线穿过本圆棍体的归一高度分数** (球底→球顶,
+                // (p.y-yC)/(rW·rdY) ≡ (lp-dC)/rW)。旧式除以世界竖向跨度 2rW: 掠射/中仰角
+                // 的弦只穿过球体中部薄层 → hb≈0.5·rdY 近常数 → eGain 与 detailAmp 几乎
+                // 无关 (风主令#14590「细节侵蚀对生成云作用微弱」根因)。现按真实穿体路径
+                // 取满量程 → 底密顶絮与侵蚀随 detailAmp 全程咬合; 天然像素 band=0 用 hf。
+                hb = saturate(0.5 + 0.5 * (lp - dC) / max(rW, 1.0));
                 // (#14283) 驱散削生成材质; (#13326) 年龄序: 只削比空洞更旧的带体
                 bandMask *= 1.0 - tr.g * saturate(tr.b - tr.a);
             }
@@ -344,7 +351,10 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     // 占据度混入**圆棍本体分数** hb: 天然像素 hb=0 逐位不变; 笔迹若吃整层 hf
     // (≈rW/cloudThick≈0.1) 则侵蚀与浓淡完全不随 detailAmp/density 变化 (#14590)。
     float hEff = lerp(hf, hb, saturate(bandMask));
-    float eGain = 0.4 * detFade * hEff * lerp(0.75, 1.75, saturate(detailAmp));
+    // 孤立小云体的表面/体积比远大于成层云 → 侵蚀咬合按占据度加强 (风主令#14590:
+    // detailAmp 必须对生成云明显有效); 天然像素 band=0 时逐位不变。
+    float eGain = 0.4 * detFade * hEff * lerp(0.75, 1.75, saturate(detailAmp))
+                * (1.0 + 1.6 * bandMask);
     det = lerp(det, 1.0 - det, saturate(hEff * 4.0));
     base = skRemap(base, det * eGain, 1.0, 0.0, 1.0);
     return pow(saturate(base), (1.0 - hEff) * 0.8 + 0.5);
@@ -614,8 +624,11 @@ float4 main(PS_IN i) : SV_Target {
         thGen = 2.0 * rW;
         // 笔迹消光折算 (见 kTrailTauRefM): τ_gen = 三成 × 满幅云沿参照光程的 τ
         genDensK = kTrailDensityFrac * min(spanM, kTrailTauRefM) / max(2.0 * rW, 1.0);
-        if (dC > 0.0 && spanM > 2.0 * rW && trailField(rd).r > 0.02)
-            nSteps = min(256.0, max(nSteps, spanM / (0.5 * rW)));
+        // 步距门控 — 笔迹单体沿视线只有 3~9km, 天然步距(数百 m~km)会一步跨掉它或把
+        // 内部噪声积分平均化 → 该方向确有材质时把步距压到 ≤300m (≈基础噪声纹素,
+        // 单体内部真实分异; 无笔迹时逐位不变)
+        if (dC > 0.0 && spanM > 300.0 && trailField(rd).r > 0.02)
+            nSteps = min(256.0, max(nSteps, spanM / 300.0));
     }
     float dt = max(5.0, spanM / nSteps);
     float ign = skHash12(i.pos.xy * float2(1.0, 1.7) + 3.7);
