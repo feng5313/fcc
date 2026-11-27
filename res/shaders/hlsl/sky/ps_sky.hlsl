@@ -409,8 +409,9 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             // #13708-3 行星σ随显示尺寸同缩 (与星点段同式);
             // #13708-1 星空强度→大小线性同星点 (2.0=基准, 0=25%);
             // #13725: min 封顶 — 缩小跟随, 放大不超 100% 基准
-            // #2887 风主令: 行星渲染大小减半 (1.4→0.7; 环系独立尺度不变)
-            float sigP = 0.7 * min(1.0, imageDisp.y / 512.0)
+            // #2887 风主令: 行星跟随图片缩放 (去 #13725 min封顶 — 放大也
+            // 变大; 恒星σ封顶不变=背景前景层级); 0.7=行星减半基准
+            float sigP = 0.7 * (imageDisp.y / 512.0)
                        * (0.25 + 0.375 * starInt);
             float g = d2p / (2.0 * sigP * sigP);
             float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)
@@ -443,8 +444,8 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                 // 环自尺度 (px): 行星光点仅~2σ≈2px, 真实比例环直径~10px
                 // = 视觉不可辨 (#2887首版教训); 环系放大到可见尺寸,
                 // 径向比例结构保持真实 (土星外缘2.27R/木星1.81R)
-                float ringK = min(1.0, imageDisp.y / 512.0);   // #13725 缩放跟随
-                float ROut = ((ri == 1) ? 7.5 : 3.75) * ringK; // 环外缘 px (行星减半同步×0.5, 风主令)
+                float ringK = imageDisp.y / 512.0;             // 跟随缩放(去封顶, 与行星同)
+                float ROut = ((ri == 1) ? 4.5 : 2.25) * ringK; // 环外缘 px (风主令×0.3; 行星盘2σ=1.4px, 环:盘≈3.2:1/1.6:1)
                 float cMaxR = (ROut + 2.0) * radPerPxP;        // 粗筛: 外缘+余量
                 if (dot(dvP, dvP) > cMaxR * cMaxR) continue;
                 float2 uvP = float2(0.5 + atan2(plR.x, plR.z) / fovHr,

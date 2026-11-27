@@ -2642,11 +2642,13 @@ int skyBodyHitTest(float mx, float my, float* diskPxOut) {
 //   时 hover 自然失活 (云遮蔽 occ 属逐像素局部量, CPU 不复刻)
 bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     if (!s_hit.valid || s_hit.starInt <= 0.05f) return false;
-    // 点尺寸σpx (ps_sky.hlsl 行222-224 同式); #13725: min 封顶 —
-    // 缩放100% (dh=512) 为最大基准, 缩小同步缩小, 放大不变大;
-    // #13708-1 星空强度→大小线性 (2.0=基准, 0=25%, 与shader同式)
+    // 点尺寸σpx (ps_sky.hlsl 同式); 恒星: #13725 min 封顶 (缩放100%为
+    // 基准, 放大不变大); 行星: #2887 风主令跟随图片缩放 (放大也变大,
+    // 与月亮盘 rPx∝dh 同语义) — 两域分离
     const float sigScale = (std::min)(1.0f, s_hit.xf.dh / 512.0f)
-                         * (0.25f + 0.375f * s_hit.starInt);
+                         * (0.25f + 0.375f * s_hit.starInt);   // 恒星
+    const float sigScaleP = (s_hit.xf.dh / 512.0f)
+                          * (0.25f + 0.375f * s_hit.starInt);  // 行星
     auto sigPxOf = [sigScale](float mag) -> float {
         float s = (mag < 2.5f)
             ? 1.30f + (0.95f - 1.30f) * (std::max)(0.0f, (std::min)(1.0f, (mag + 1.5f) / 4.0f))
@@ -2677,7 +2679,10 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     const float radPerPx = (std::max)(
         fovH_ / (std::max)(s_hit.xf.dw, 1e-4f),
         s_hit.fovV / (std::max)(s_hit.xf.dh, 1e-4f));
-    const float cosAngR = cosf(2.0f * 1.4143f * 4.0f * radPerPx);
+    // 预筛角: 恒星 hitR 上界 4px; 行星 hitR 随缩放放大 (#2887), 取 max
+    const float hitRP = 2.1f * 0.7f * sigScaleP + 1.0f;
+    const float cosAngR = cosf(2.0f * 1.4143f *
+                               (std::max)(4.0f, hitRP) * radPerPx);
     float bestD2 = 1e18f;
     int bestStar = -1;             // kStars 索引 (命中星)
     // #2793 (风主令) hover 覆盖全部星表恒星 (非仅 140 颗命名星 — 暗星
@@ -2738,7 +2743,7 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
         if (!skyDirToScreen(s_hit.planetDir[i], s_hit, px, py)) continue;
         float dx = mx - px, dy = my - py;
         float d2 = dx * dx + dy * dy;
-        float hitR = (std::max)(3.0f, 2.1f * 1.4f * sigScale + 1.0f);
+        float hitR = (std::max)(3.0f, 2.1f * 0.7f * sigScaleP + 1.0f);  // #2887 行星减半+跟随缩放
         if (d2 < hitR * hitR && d2 < bestD2) {
             bestD2 = d2; bestPlanet = i; bestStar = -1;
         }
