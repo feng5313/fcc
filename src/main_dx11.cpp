@@ -950,13 +950,16 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         break;
     case WM_LBUTTONDOWN:
         // (#2836) toast「不再提示」链接命中：屏蔽该提示并隐藏当前 toast
-        // (置 toastHideTime=0 → renderer 过期分支清理文本+g_toastRect)，
-        // 消息就地吞掉 — toast 非 ImGui 窗口，点击本会穿透到底层 UI。
+        // (hideToast 立即清文本+挂起+链接矩形), 消息就地吞掉 — toast 非
+        // ImGui 窗口，点击本会穿透到底层 UI。
+        // (#2893风主令) 点击后 toast 必须立刻消失: 旧实现仅置 toastHideTime=0,
+        // 但点击时鼠标必在 toast 盒内 → toastHoverHold 挽留 → 过期清理被挡,
+        // toast 挂到鼠标离开才消失; hideToast 直接清 toastHoverHold 修复。
         // (#2876) 链接槽由当前显示面板登记(toast 或 hover 提示)，命中即
         // dismiss 对应文本；两种面板一并清理(未显示侧为无操作)。
         if (tipToastLinkClickHit((float)(short)LOWORD(lParam),
                                  (float)(short)HIWORD(lParam))) {
-            g_viewer.toastHideTime = 0.0;
+            g_viewer.hideToast();
             g_viewer.hideHoverTip();
             g_viewer.needsUpdate = true;
             return 0;

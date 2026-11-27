@@ -261,6 +261,11 @@ void presetOut(int& ow, int& oh) {
 }
 
 void toast(const std::string& s) { g_viewer.showToast(s); }
+// (#2893) 动态文本 toast(文件名/错误详情拼接, 每次内容变化): 稳定身份键,
+// 点「不再提示」按类屏蔽(全文哈希随内容漂移=屏蔽失效反复弹)
+void toast(const std::string& s, const char* tipKey) {
+    g_viewer.showToast(s, g_config.toastDuration, kToastColDefault, tipKey);
+}
 
 }  // namespace
 
@@ -648,8 +653,9 @@ static void doScreenshot() {  // 执行体: Present 前完整帧时点(主线程
     }
     s_lastShotPathUtf8 = fcc::wideToUtf8(out.wstring());
     dbgPrint("[capture] 截图已保存 %dx%d -> %s\n", cw, ch, out.string().c_str());
+    // (#2893) 文件名动态 → 稳定身份键「截屏已保存」
     toast(std::string(_("截屏已保存")) + " -> " +
-          fcc::wideToUtf8(out.filename().wstring()));
+          fcc::wideToUtf8(out.filename().wstring()), "截屏已保存");
 }
 
 // ── 录屏状态机 ──
@@ -796,12 +802,15 @@ void tickRecording() {
                         t->Release();
                     if (okTex != 1) {
                         dbgPrint("[capture] GPU直通submit失败, 停止录制\n");
-                        toast(std::string(_("录屏保存失败")) + ": GPU");
+                        // (#2893) 类别稳定身份键(与录屏保存失败同类)
+                        toast(std::string(_("录屏保存失败")) + ": GPU",
+                              "录屏保存失败");
                         stopRecording();
                     }
                 } else {
                     dbgPrint("[capture] GPU合成管线不可用, 停止录制\n");
-                    toast(std::string(_("录屏保存失败")) + ": GPU pipeline");
+                    toast(std::string(_("录屏保存失败")) + ": GPU pipeline",
+                          "录屏保存失败");
                     stopRecording();
                 }
                 s_gridN++;
@@ -888,12 +897,15 @@ void tickPoll() {
     if (s_resOk) {
         std::string name = fs::path(fcc::utf8ToWide(s_resPath)).filename().string();
         dbgPrint("[capture] 录屏已保存 -> %s\n", s_resPath.c_str());
-        if (!s_autoStopToastPending) toast(std::string(_("录屏已保存")) + " -> " + name);
+        // (#2893) 文件名动态 → 稳定身份键「录屏已保存」
+        if (!s_autoStopToastPending)
+            toast(std::string(_("录屏已保存")) + " -> " + name, "录屏已保存");
         else toast(std::string(_("录屏已保存")) + " -> " + name + " (" +
-                   std::string(_("已达到最大录制时长")) + ")");
+                   std::string(_("已达到最大录制时长")) + ")", "录屏已保存");
     } else {
         dbgPrint("[capture] 录屏失败: %s\n", s_resErr.c_str());
-        toast(std::string(_("录屏保存失败")) + ": " + s_resErr);
+        // (#2893) 错误详情动态 → 稳定身份键「录屏保存失败」
+        toast(std::string(_("录屏保存失败")) + ": " + s_resErr, "录屏保存失败");
     }
     s_autoStopToastPending = false;
 }

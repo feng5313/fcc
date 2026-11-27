@@ -4259,7 +4259,10 @@ bool editorSave(bool saveAs) {
         int filterIndex = 0;
         auto r = editorSaveDialog(baseName, initDir, outPath, filterIndex);
         if (r == SaveDialogResult::UnsupportedExt) {
-            g_viewer.showToast(_("不支持的扩展名: ") + outPath);
+            // (#2893) 路径动态 → 稳定身份键
+            g_viewer.showToast(_("不支持的扩展名: ") + outPath,
+                               g_config.toastDuration, kToastColDefault,
+                               "不支持的扩展名");
             return false;
         }
         if (r != SaveDialogResult::Ok) return false;

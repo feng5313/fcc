@@ -1291,7 +1291,10 @@ void tick() {
         if (!key.empty()) {
             char buf[160];
             snprintf(buf, sizeof(buf), _(key.c_str()), arg.c_str());
-            g_viewer.showToast(buf);
+            // (#2893) arg动态(版本号等) → 稳定身份键=i18n key(英文语义键
+            // 跨语言稳定; known面板显示词条翻译文本)
+            g_viewer.showToast(buf, g_config.toastDuration, kToastColDefault,
+                               key.c_str());
         }
     }
     // 2) 一次性 %TEMP% 清理（启动 15s 后，等 stage 完全退出）

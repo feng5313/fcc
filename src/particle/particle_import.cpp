@@ -798,9 +798,10 @@ static void tickImports() {
             // showToast仅UI线程安全, 由本tick代发
             if (r.wizard && s_regFail.count(r.ident)) {
                 r.wizard = false;
+                // (#2893) 错误详情动态 → 稳定身份键
                 g_viewer.showToast(std::string(TR("导入失败")) + ": " +
                                        s_regFail[r.ident],
-                                   5.0, kToastColReloadFail);
+                                   5.0, kToastColReloadFail, "导入失败");
             }
             if (r.presetAdded) continue;
             // #2766: 注册全链成功才派生预设 — 半链失败(类型在而mesh/贴图
@@ -820,10 +821,11 @@ static void tickImports() {
                 dirty = true;
                 if (r.wizard) {   // 风主令15:27语义: 预设真正就绪时提示
                     r.wizard = false;
+                    // (#2893) 预设名动态 → 稳定身份键
                     g_viewer.showToast(
                         std::string(TR("导入完成 — 预设按钮已加入列表")) +
                             ": " + r.presetName,
-                        3.5, kToastColReloadOk);
+                        3.5, kToastColReloadOk, "导入完成 — 预设按钮已加入列表");
                 }
             }
         }
@@ -1124,10 +1126,11 @@ void drawImportWizard() {
             // 中止导入, 不静默回退原路径 — 副本自包含是重打包/分享前提)
             std::string copyErr;
             if (!impCopyAssets(rec, s_wiz.models, copyErr)) {
+                // (#2893) 错误详情动态 → 稳定身份键
                 g_viewer.showToast(
                     std::string(TR("导入失败: 模型文件复制到安装目录失败")) +
                         ": " + copyErr,
-                    5.0, kToastColReloadFail);
+                    5.0, kToastColReloadFail, "导入失败: 模型文件复制到安装目录失败");
             } else {
                 {
                     std::lock_guard<std::mutex> lk(s_importsMtx);
