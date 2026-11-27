@@ -738,11 +738,14 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
                 float rankGate = 1.0 - microK * densG;
-                // #2887b (风主令): 微星密度以 4K(2160) 显示为基准, 随图片
-                // 显示分辨率等比例(线性) — 分辨率高密度高, 低则低;
+                // #2887b (风主令): 微星**屏幕密度**以 4K(2160) 显示为基准,
+                // 随显示分辨率等比例(线性) — 分辨率低屏幕密度低。屏幕密度
+                // =星数/显示像素², 故显示比例=密度比×像素面积比
+                // =(dh/2160)³ 立方律 (旧线性=缩小屏幕密度反升爆表);
                 // skyLo(中低档)半分RT下 CB imageDisp 为 RT 域, ×2 还原
                 float dispH = imageDisp.y * ((aqMode < 2.5) ? 2.0 : 1.0);
-                rankGate = min(rankGate * (dispH / 2160.0), 1.0);
+                float dsR = dispH / 2160.0;
+                rankGate = min(rankGate * dsR * dsR * dsR, 1.0);
                 // #13708 (风主令): 低特效微星密度 1/8, 中特效 1/4 (高档不动)
                 if (aqMode < 1.5) rankGate *= 0.125;
                 else if (aqMode < 2.5) rankGate *= 0.25;
