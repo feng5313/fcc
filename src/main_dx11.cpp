@@ -4147,8 +4147,10 @@ static int mainImpl(int argc, char** argv) {
                         zms(), nReal);
                     // 显式告知当前是旧版、新版后台编译换装中(快照收敛后 nReal=0
                     // 不再弹, 仅真改后首次启动一次)
+                    // (#2893) nReal计数动态 → 稳定身份键
                     g_viewer.showToast(
-                        std::to_string(nReal) + _("个粒子shader已更新, 新版后台编译换装中"), 4.0);
+                        std::to_string(nReal) + _("个粒子shader已更新, 新版后台编译换装中"),
+                        4.0, kToastColDefault, "粒子shader已更新");
                 }
                 isup.release();
             }
@@ -6135,8 +6137,10 @@ static int mainImpl(int argc, char** argv) {
                     // #2517: 拒绝原因(无GPU环境等)非空时明确告知用户 — 单文件
                     // 打开只标loadFailed=纯黑无提示，用户无从得知原因
                     std::string fbxErr = g_viewer.fbxPlayer.loadErrorMessage();
+                    // (#2893) 错误详情动态 → 稳定身份键「FBX加载失败」按类屏蔽
                     if (!fbxErr.empty())
-                        g_viewer.showToast(fbxErr, 5.0, kToastColReloadFail);
+                        g_viewer.showToast(fbxErr, 5.0, kToastColReloadFail,
+                                           "FBX加载失败");
                     dbgPrint("[显示图片] FBX 加载失败%s%s\n",
                              fbxErr.empty() ? "" : " ", fbxErr.c_str());
                     g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;

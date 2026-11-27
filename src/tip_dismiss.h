@@ -34,12 +34,20 @@ void tipDismiss(uint64_t h);
 struct TipKnownEntry {
     uint64_t hash = 0;
     std::string text;
+    // (#2893) text 为 i18n 源串 key（动态类 toast 的稳定身份键短语）→ 面板
+    // 渲染时经 _() 翻译显示（语言切换实时生效）；false=显示文本快照（静态
+    // 类 toast 传入的已翻译全文），按原文显示。
+    bool i18nKey = false;
 };
 
-// showToast 任意路径（含 lua worker/插件线程）调用：登记提示文本进已知
-// 清单（被屏蔽的也登记，供设置面板重新勾选启用）。只进内存；落盘由主
-// 线程 tipKnownFlush() 经 settingsTick 节流完成。
-void tipKnownRegister(const char* s, size_t len);
+// showToast 任意路径（含 lua worker/插件线程）调用：登记提示进已知清单
+// （被屏蔽的也登记，供设置面板重新勾选启用）。identity=提示身份哈希
+// （#2893: 动态文本 toast 传稳定 tipKey 的哈希, 身份不再随文本内容漂移;
+// 静态文本=全文哈希）; displayText=设置面板显示文本（i18nKey=true 时为
+// i18n 源串 key, 渲染时经 _() 翻译）。只进内存；落盘由主线程
+// tipKnownFlush() 经 settingsTick 节流完成。
+void tipKnownRegister(uint64_t identity, const char* displayText,
+                      bool i18nKey);
 
 // 主线程（settingsTick 节流）：有新登记 → 写 fcc.json knownTips（置脏）
 void tipKnownFlush();

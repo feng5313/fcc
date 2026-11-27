@@ -2231,9 +2231,12 @@ static void repackDrainToast() {
         error = g_repack.error;
     }
     if (phase == 3)
-        g_viewer.showToast(std::string(_("打包完成")) + ": " + target);
+        // (#2893) target动态 → 稳定身份键
+        g_viewer.showToast(std::string(_("打包完成")) + ": " + target,
+                           3.0, kToastColDefault, "打包完成");
     else if (phase == 4)
-        g_viewer.showToast(std::string(_("打包失败")) + ": " + error);
+        g_viewer.showToast(std::string(_("打包失败")) + ": " + error,
+                           3.0, kToastColDefault, "打包失败");
 }
 
 // 点击"重新打包安装程序": 忙时忽略; 否则起工作线程执行 对话框+打包
@@ -2557,8 +2560,9 @@ void tipsDismissedStore(const std::unordered_set<uint64_t> &in) {
 }
 
 // (#2860) 设置面板「提示引导」已知 toast 清单 — s_userSettings["knownTips"]
-// [{h:16进制哈希, t:文本}]（首次出现顺序；哈希同 dismissedTips 的字符串
-// 形式）。登记/溢出丢最老在 tip_dismiss.cpp，此处仅 IO。
+// [{h:16进制哈希, t:文本, i:i18n源串key标志(#2893,缺省false兼容旧数据)}]
+// （首次出现顺序；哈希同 dismissedTips 的字符串形式）。登记/溢出丢最老在
+// tip_dismiss.cpp，此处仅 IO。
 bool tipsKnownLoad(std::vector<TipKnownEntry> &out) {
   try {
     auto it = s_userSettings.find("knownTips");
@@ -2569,6 +2573,7 @@ bool tipsKnownLoad(std::vector<TipKnownEntry> &out) {
           TipKnownEntry e;
           e.hash = (uint64_t)std::stoull(v["h"].get<std::string>(), nullptr, 16);
           e.text = v["t"].get<std::string>();
+          e.i18nKey = v.value("i", false);
           if (e.text.empty()) continue;   // 空文本无展示意义
           out.push_back(std::move(e));
         } catch (...) {
@@ -2586,7 +2591,9 @@ void tipsKnownStore(const std::vector<TipKnownEntry> &in) {
     for (const auto &e : in) {
       char buf[24];
       snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)e.hash);
-      arr.push_back({{"h", buf}, {"t", e.text}});
+      json o = {{"h", buf}, {"t", e.text}};
+      if (e.i18nKey) o["i"] = true;   // 缺省false省体积, 兼容旧数据
+      arr.push_back(std::move(o));
     }
     s_userSettings["knownTips"] = arr;
     settingsSave();
@@ -2616,9 +2623,12 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
   saveHintCounts();
 
   if (durationSec > 0.0)
-    g_viewer.showToast(_(text.c_str()), durationSec, kToastColDefault);
+    // (#2893) text为静态源串(hintKey语义) → 身份键=源串(跨语言稳定)
+    g_viewer.showToast(_(text.c_str()), durationSec, kToastColDefault,
+                       text.c_str());
   else
-    g_viewer.showToast(_(text.c_str()));
+    g_viewer.showToast(_(text.c_str()), g_config.toastDuration,
+                       kToastColDefault, text.c_str());
   return true;
 }
 
@@ -5181,8 +5191,11 @@ void renderSettingsWindow() {
                      (unsigned long long)t.hash);
             ImGui::PushID(hashBuf);   // 哈希字符串作稳定 ID（文本含 ## 等不碰撞）
             // 遗留屏蔽哈希无文本 → 占位行；动态长文本截断防面板溢出
+            // (#2893) i18nKey=true(动态类toast稳定身份键): text为i18n源串,
+            // 经 _() 翻译显示 — 语言切换实时生效
             std::string label = t.text.empty()
-                ? std::string(_("未知提示")) + " 0x" + hashBuf : t.text;
+                ? std::string(_("未知提示")) + " 0x" + hashBuf
+                : (t.i18nKey ? _(t.text.c_str()) : t.text);
             if (label.size() > 90) label = label.substr(0, 87) + "...";
             bool on = !tipDismissed(t.hash);   // 默认勾选=未屏蔽
             if (ImGui::Checkbox(label.c_str(), &on)) {
@@ -5190,7 +5203,7 @@ void renderSettingsWindow() {
               else    tipDismiss(t.hash);      // 取消勾选：屏蔽（同「不再提示」）
             }
             if (t.text.size() > 90 && ImGui::IsItemHovered())
-              uiTip("%s", t.text.c_str());
+              uiTip("%s", t.i18nKey ? _(t.text.c_str()) : t.text.c_str());
             ImGui::PopID();
           }
         }

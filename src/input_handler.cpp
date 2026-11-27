@@ -223,7 +223,9 @@ void saveVideoFrame() {
     if (ok) {
       dbgPrint("[截帧] 已保存 %dx%d -> %s\n", fw, fh, outPath.c_str());
       capture::noteLastShotPath(outPath);  // #10880: rpc/自动化路径查询
-      v.showToast(std::string(_("视频截帧")) + " -> " + filename);
+      // (#2893) filename动态 → 稳定身份键
+      v.showToast(std::string(_("视频截帧")) + " -> " + filename,
+                  g_config.toastDuration, kToastColDefault, "视频截帧");
     } else {
       dbgPrint("[截帧] JPEG 编码失败 %dx%d\n", fw, fh);
       v.showToast(std::string(_("视频截帧")) + " FAILED");
@@ -1184,7 +1186,8 @@ static void wheelZoomDispatch(int delta, int mods) {
           media::setVolume(nv);
         char m[64];
         snprintf(m, sizeof(m), _("音量: %d%%"), nv);
-        v.showToast(m);
+        // (#2893) 音量值动态 → 稳定身份键「音量」
+        v.showToast(m, g_config.toastDuration, kToastColDefault, "音量");
       }
     } else if (action == "volume_down" && volumeCapable) {
       int nv = std::max(0, v.videoVolume - 5);
@@ -1194,7 +1197,8 @@ static void wheelZoomDispatch(int delta, int mods) {
           media::setVolume(nv);
         char m[64];
         snprintf(m, sizeof(m), _("音量: %d%%"), nv);
-        v.showToast(m);
+        // (#2893) 音量值动态 → 稳定身份键「音量」
+        v.showToast(m, g_config.toastDuration, kToastColDefault, "音量");
       }
     }
   } // end for wheelActions
@@ -1468,8 +1472,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           int got = debugServerStart(want);
           if (got > 0) {
             Env::instance().debugServerPort = got;
+            // (#2893) 端口号动态 → 稳定身份键
             v.showToast("debug-server: http://127.0.0.1:" +
-                            std::to_string(got), 4.0);
+                            std::to_string(got), 4.0,
+                        kToastColDefault, "调试服务");
           } else {
             v.showToast(_("调试服务启动失败(端口被占用)"));
           }
@@ -1929,7 +1935,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           if (n > 0) {
             char msg[64];
             snprintf(msg, sizeof(msg), "已复制 %d 条曲线", n);
-            v.showToast(msg);
+            // (#2893) 计数动态 → 稳定身份键
+            v.showToast(msg, g_config.toastDuration, kToastColDefault, "已复制曲线");
           } else {
             v.showToast(_("无曲线可复制"));
           }
@@ -1952,7 +1959,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
             int n = (int)g_overlay.clipboard.size();
             char msg[64];
             snprintf(msg, sizeof(msg), "已粘贴 %d 条曲线", n);
-            v.showToast(msg);
+            // (#2893) 计数动态 → 稳定身份键
+            v.showToast(msg, g_config.toastDuration, kToastColDefault, "已粘贴曲线");
             v.needsUpdate = true;
           } else {
             v.showToast(_("剪贴板为空"));
@@ -1968,7 +1976,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           if (n > 0 && (int)g_overlay.currentCurves().size() < before) {
             char msg[64];
             snprintf(msg, sizeof(msg), "已剪切 %d 条曲线", n);
-            v.showToast(msg);
+            // (#2893) 计数动态 → 稳定身份键
+            v.showToast(msg, g_config.toastDuration, kToastColDefault, "已剪切曲线");
           } else {
             v.showToast(_("无曲线可剪切"));
           }
@@ -2133,7 +2142,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           media::setSpeed(sp);
           char m[32];
           snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-          v.showToast(m);
+          // (#2893) 速度值动态 → 稳定身份键「播放速度」
+          v.showToast(m, g_config.toastDuration, kToastColDefault, "播放速度");
         }
       } else if (action == "video_speed_dn") {
         if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
@@ -2141,7 +2151,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           media::setSpeed(sp);
           char m[32];
           snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-          v.showToast(m);
+          // (#2893) 速度值动态 → 稳定身份键「播放速度」
+          v.showToast(m, g_config.toastDuration, kToastColDefault, "播放速度");
         }
       } else if (action == "rotate_cw_fine") {
         if (editor::isEditorActive()) return;  // 编辑模式暂停旋转
@@ -2196,7 +2207,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
             media::setVolume(nv);
             char m[64];
             snprintf(m, sizeof(m), _("音量: %d%%"), nv);
-            v.showToast(m);
+            // (#2893) 音量值动态 → 稳定身份键「音量」
+            v.showToast(m, g_config.toastDuration, kToastColDefault, "音量");
           }
         }
       } else if (action == "volume_down") {
@@ -2207,7 +2219,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
             media::setVolume(nv);
             char m[64];
             snprintf(m, sizeof(m), _("音量: %d%%"), nv);
-            v.showToast(m);
+            // (#2893) 音量值动态 → 稳定身份键「音量」
+            v.showToast(m, g_config.toastDuration, kToastColDefault, "音量");
           }
         }
       } else if (action == "volume_mute") {
@@ -2222,7 +2235,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
             media::setVolume(v.videoVolume);
             char m[64];
             snprintf(m, sizeof(m), _("音量: %d%%"), v.videoVolume);
-            v.showToast(m);
+            // (#2893) 音量值动态 → 稳定身份键「音量」
+            v.showToast(m, g_config.toastDuration, kToastColDefault, "音量");
           }
         }
       }
@@ -3771,7 +3785,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             case 1: modeName = _("自定义FPS上限"); break;
             case 2: modeName = _("无限制"); break;
           }
-          if (modeName) v.showToast(std::string(_("FPS模式")) + ": " + modeName);
+          if (modeName) v.showToast(std::string(_("FPS模式")) + ": " + modeName,
+                                    g_config.toastDuration, kToastColDefault,
+                                    "FPS模式");
           v.showInfoBar();
           v.needsUpdate = true;
         }

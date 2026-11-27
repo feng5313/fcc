@@ -5,6 +5,7 @@
 
 #include "settings_ui.h"   // tipsDismissedLoad/Store + tipsKnownLoad/Store（fcc.json 持久化）
 
+#include <cstring>       // strlen: known 登记文本截断 (#2893)
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -49,12 +50,13 @@ void tipDismissInit() {
         s_knownIndex.emplace(s_known[i].hash, i);
 }
 
-void tipKnownRegister(const char* s, size_t len) {
-    if (!s || len == 0) return;
-    uint64_t h = tipTextHash(s, len);
+void tipKnownRegister(uint64_t identity, const char* displayText, bool i18nKey) {
+    if (!displayText || !*displayText) return;
     std::lock_guard<std::mutex> lk(s_mtx);
-    if (s_knownIndex.count(h)) return;
-    std::string text(s, len > kKnownMaxText ? kKnownMaxText : len);
+    if (s_knownIndex.count(identity)) return;
+    std::string text(displayText,
+                     strlen(displayText) > kKnownMaxText ? kKnownMaxText
+                                                         : strlen(displayText));
     if (s_known.size() >= kKnownMaxEntries) {
         // 溢出丢最老；下标整体平移 → 索引重建（500 条一次 O(n)，极罕见）
         s_known.erase(s_known.begin());
@@ -62,8 +64,8 @@ void tipKnownRegister(const char* s, size_t len) {
         for (size_t i = 0; i < s_known.size(); ++i)
             s_knownIndex.emplace(s_known[i].hash, i);
     }
-    s_knownIndex.emplace(h, s_known.size());
-    s_known.push_back({h, std::move(text)});
+    s_knownIndex.emplace(identity, s_known.size());
+    s_known.push_back({identity, std::move(text), i18nKey});
     s_knownDirty = true;
 }
 

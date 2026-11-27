@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "config.h"
 #include "tip_dismiss.h"   // tipDismissed/tipTextHash: toast「不再提示」(#2836)
+#include <cstring>         // strlen: tipKey 身份哈希 (#2893)
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -101,6 +102,9 @@ struct ViewerState {
 
     // 提示文字（Toast）
     std::string toastText;
+    // (#2893) 当前 toast 身份哈希（稳定 tipKey 或全文），showToast 时计算,
+    // renderer 链接登记/点击屏蔽共用 — 动态文本(重载失败等)身份不随内容漂移
+    uint64_t toastTipHash = 0;
     double toastHideTime = 0;
     float toastX = 0, toastY = 0;  // toast锚点(跟随鼠标或#2868固定锚点/拖动实时位置)
     // (#2868) toast 拖动状态 — WndProc 按下沿吞消息置位, input_handler 每帧推进
@@ -120,6 +124,8 @@ struct ViewerState {
     // 文本逐帧刷新仅延长时长(位置不动)；离开 hover 目标不立刻消失, 按
     // 「弹出提示时长」定时消失。与 toast 通道独立(位置不用 toast 固定锚点)。
     std::string hoverTipText;
+    // (#2893) 当前 hover 提示身份哈希（稳定 tipKey 或全文），语义同 toastTipHash
+    uint64_t hoverTipHash = 0;
     double hoverTipHideTime = 0;
     float hoverTipX = 0, hoverTipY = 0;  // 弹出锚点(触发时鼠标位置, 拖动中实时更新)
     bool hoverTipHoverHold = false;      // 悬停面板内/拖动中挂起(定时到不消失)
@@ -422,30 +428,29 @@ struct ViewerState {
     }
 
     void showToast(const std::string& text) {
-        // (#14327) 全局禁用：不显示任何 toast 提示
-        if (g_config.toastDisabled) return;
-        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选启用）
-        tipKnownRegister(text.c_str(), text.size());
-        // (#2836) 已被用户「不再提示」屏蔽的 toast 不再弹出
-        if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
-        toastText = text;
-        toastHideTime = currentTime + g_config.toastDuration;
-        toastHoverHold = false;   // (#2868) 新toast清残留挂起态
-        // (#2868) 固定锚点优先(拖动过toast后所有提示在该位置弹出)
-        toastX = g_config.toastAnchorValid ? g_config.toastAnchorX : (float)lastMouseX;
-        toastY = g_config.toastAnchorValid ? g_config.toastAnchorY : (float)lastMouseY;
-        toastColor = kToastColDefault;   // 每次重置, 防上次带色残留
-        needsUpdate = true;
+        // (#2893) 单参转发: 时长默认/无色/全文身份(静态文本语义)
+        showToast(text, g_config.toastDuration, kToastColDefault, nullptr);
     }
     void showToast(const std::string& text, double duration,
-                   ImU32 color = kToastColDefault) {   // 颜色参数
+                   ImU32 color = kToastColDefault,   // 颜色参数
+                   const char* tipKey = nullptr) {   // (#2893) 稳定身份键
         // (#14327) 全局禁用：不显示任何 toast 提示
         if (g_config.toastDisabled) return;
-        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选启用）
-        tipKnownRegister(text.c_str(), text.size());
+        // (#2893) 身份: tipKey 非空=稳定键哈希(动态文本类: 重载失败/已删除等
+        // 拼接内容每次变化, 全文哈希导致「不再提示」屏蔽失效反复弹), 否则=全文
+        // 哈希(静态文本语义不变)。登记/过滤/链接点击屏蔽三处共用同一身份。
+        const uint64_t identity = tipKey
+            ? tipTextHash(tipKey, strlen(tipKey))
+            : tipTextHash(text.c_str(), text.size());
+        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选
+        // 启用）; 动态类显示文本=tipKey 源串（面板渲染时经 _() 翻译, 语言切换
+        // 实时生效 #2893）
+        tipKnownRegister(identity, tipKey ? tipKey : text.c_str(),
+                         tipKey != nullptr);
         // (#2836) 已被用户「不再提示」屏蔽的 toast 不再弹出
-        if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
+        if (tipDismissed(identity)) return;
         toastText = text;
+        toastTipHash = identity;   // renderer 链接登记/点击屏蔽共用此身份
         toastHideTime = currentTime + duration;
         toastHoverHold = false;   // (#2868) 新toast清残留挂起态
         // (#2868) 固定锚点优先(拖动过toast后所有提示在该位置弹出)
@@ -457,13 +462,20 @@ struct ViewerState {
 
     // (#2876) hover 提示(uiTip 统一入口, 实现=toast 面板)。独立于 toast 通道:
     // 弹出位置=hover 触发时鼠标位置(不用 toast 固定锚点), 拖动不写锚点配置。
-    void showHoverTip(const std::string& text) {
+    void showHoverTip(const std::string& text, const char* tipKey = nullptr) {
         // (#14327) 全局禁用：不显示任何提示引导
         if (g_config.toastDisabled) return;
-        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选启用）
-        tipKnownRegister(text.c_str(), text.size());
+        // (#2893) 身份: tipKey 稳定键哈希(动态文本)或全文哈希(静态文本),
+        // 登记/过滤/链接点击屏蔽三处共用 — 语义同 showToast
+        const uint64_t identity = tipKey
+            ? tipTextHash(tipKey, strlen(tipKey))
+            : tipTextHash(text.c_str(), text.size());
+        // (#2860) 登记进「提示引导」已知清单（被屏蔽的也登记，供设置面板重新勾选
+        // 启用）; 动态类显示文本=tipKey 源串（面板渲染时经 _() 翻译 #2893）
+        tipKnownRegister(identity, tipKey ? tipKey : text.c_str(),
+                         tipKey != nullptr);
         // (#2836) 已被用户「不再提示」屏蔽的 hover 提示不再弹出
-        if (tipDismissed(tipTextHash(text.c_str(), text.size()))) return;
+        if (tipDismissed(identity)) return;
         // (#2876) 消失后同文本抑制(防闪烁): 定时消失后鼠标仍悬停目标、uiTip 逐帧
         // 再调用 → 若无抑制会当"新提示"再弹 → 弹了又消失 → 不断闪烁。
         // 抑制条件: 文本==本会话已显示过的文本(hoverTipSessionText)且调用连续
@@ -478,6 +490,7 @@ struct ViewerState {
         // 弹出后按「弹出提示时长」定时消失, 悬停不动也到点消失), 位置不动。
         if (hoverTipText == text) return;
         hoverTipText = text;
+        hoverTipHash = identity;   // renderer 链接登记/点击屏蔽共用此身份
         hoverTipHideTime = currentTime + g_config.toastDuration;
         hoverTipHoverHold = false;   // 新提示清残留挂起态
         hoverTipX = (float)lastMouseX;   // 弹出位置=hover 触发时鼠标位置

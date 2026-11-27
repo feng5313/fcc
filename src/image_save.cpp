@@ -1520,7 +1520,9 @@ static void saveAsync(const std::string& srcUtf8, const std::string& dstUtf8,
         fcc::mainThreadPost([ok, dstW, nameUtf8, errMsg]() {
             s_saveInFlight.store(false);
             if (ok) {
-                g_viewer.showToast("已保存: " + nameUtf8);
+                // (#2893) nameUtf8动态 → 稳定身份键; 时长沿用默认(原单参语义)
+                g_viewer.showToast("已保存: " + nameUtf8, g_config.toastDuration,
+                                   kToastColDefault, "已保存");
             } else {
                 DeleteFileW(dstW.c_str());
                 g_viewer.showToast(std::string(_("保存失败")));

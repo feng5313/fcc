@@ -17,3 +17,16 @@ inline void uiTip(const char* fmt, ...) {
     va_end(args);
     g_viewer.showHoverTip(buf);
 }
+
+// (#2893) 动态文本 hover 提示（wish 计数/keybind 冲突描述/图层名等拼接内容
+// 每次变化）专用: tipKey=稳定身份键, 点击「不再提示」按类别屏蔽而非按全文
+// （全文哈希会随内容漂移导致屏蔽失效反复弹）。静态文本用 uiTip 即可。
+inline void uiTipKey(const char* tipKey, const char* fmt, ...) IM_FMTLIST(2);
+inline void uiTipKey(const char* tipKey, const char* fmt, ...) {
+    char buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    g_viewer.showHoverTip(buf, tipKey);
+}

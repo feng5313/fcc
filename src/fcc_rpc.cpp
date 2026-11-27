@@ -851,8 +851,10 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         // — ext/lua重跑生成代码经'toast'字段传入, 编程调用不传则不弹)
         std::string toast = args.value("toast", "");
         if (!toast.empty())
+            // (#2893) toast=首条错误详情(动态) → 稳定身份键「重载失败」:
+            // 点击「不再提示」按类屏蔽, 修正全文哈希随错误内容漂移反复弹
             g_viewer.showToast(std::string(_("重载失败")) + ": " + toast,
-                               6.0, kToastColReloadFail);   // 失败橙
+                               6.0, kToastColReloadFail, "重载失败");   // 失败橙
         out["ok"] = true;
         return true;
     }
@@ -867,9 +869,10 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         if (text.empty()) text = _("已恢复, 当前使用最新版本");
         bool appended = hotreload::reportInfo(title, text);
         if (args.value("toast", false))
+            // (#2893) label动态 → 稳定身份键「已重载」
             g_viewer.showToast(std::string(_("已重载")) +
                                (label.empty() ? "" : ": " + label),
-                               3.0, kToastColReloadOk);   // 成功绿
+                               3.0, kToastColReloadOk, "已重载");   // 成功绿
         out["ok"] = true;
         out["appended"] = appended;
         return true;

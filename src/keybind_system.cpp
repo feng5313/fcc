@@ -1152,7 +1152,8 @@ void KeyBindSystem::renderTab() {
                 break;
               }
             }
-            uiTip("%s: %s", _("共享按键"), conflictDesc.c_str());
+            // (#2893) 冲突描述动态 → 稳定身份键「共享按键」(词表已有词条)
+            uiTipKey("共享按键", "%s: %s", _("共享按键"), conflictDesc.c_str());
           }
         } else {
           ImGui::AlignTextToFramePadding();

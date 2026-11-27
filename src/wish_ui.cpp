@@ -141,7 +141,9 @@ void starCount(int n, int sup, int neg) {
                 ImGui::GetColorU32(wishDimCol()), cnt.c_str());
     if (neg > 0 && ImGui::IsItemHovered()) {   // #13840：有反对时提示支持/反对数
         // (#2876) hover 提示改 toast 面板（纯文本，单色）
-        uiTip("%s %d · %s %d", _("wish.support"), sup, _("wish.negate"), neg);
+        // (#2893) sup/neg 计数动态 → 稳定身份键（词表已有词条, 面板可翻译）
+        uiTipKey("wish.support", "%s %d · %s %d", _("wish.support"), sup,
+                 _("wish.negate"), neg);
     }
 }
 

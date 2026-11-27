@@ -2189,8 +2189,11 @@ static ImVec2 hoverTipPosLikeImGui(float mx, float my, float boxW, float boxH,
 // 否则按 toast 语义(锚点上方 20px 水平居中, 钳制屏幕与信息栏); 链接命中区
 // 登记进 TipLinkRect(单槽: 同一时刻仅当前显示面板登记, WndProc 统一命中→
 // tipDismiss); rectOut=面板实测矩形(拖动/链接/窗口可见区命中数据源)。
+// (#2893) tipHash=提示身份哈希(showToast/showHoverTip 时计算: 稳定tipKey或
+// 全文) — 点击「不再提示」屏蔽该身份; 动态文本(重载失败等)身份不随内容漂移。
 static void drawTipPanel(const std::string& text, float anchorX, float anchorY,
-                          float alpha, InfoBarClickRect& rectOut, bool hoverPos)
+                          float alpha, InfoBarClickRect& rectOut, bool hoverPos,
+                          uint64_t tipHash)
 {
     // #2829: 弹出提示宽度 — 文本超宽自动换行(设置→常规→显示, 默认360px、
     // 滑条80~800)。短文本 CalcTextSize/AddText 带 wrap_width 与原单行行为完全一致。
@@ -2297,7 +2300,7 @@ static void drawTipPanel(const std::string& text, float anchorX, float anchorY,
     tlr.x2 = linkPos.x + ls.x; tlr.y2 = undY + 2.0f;
     tlr.valid = true;
     tlr.hovered = linkHov;
-    tlr.hash = tipTextHash(text.c_str(), text.size());
+    tlr.hash = tipHash;   // (#2893) 身份=showToast时计算(稳定tipKey/全文), 与过滤/登记一致
     tipToastLinkRectSet(tlr);
 }
 
@@ -3382,7 +3385,8 @@ void renderFrame() {
         // 差值为负→钳0, 下一帧即清理)
         float alpha = (!v.toastHoverHold && v.toastHideTime - v.currentTime < 0.12f)
             ? (float)std::max(0.0, (v.toastHideTime - v.currentTime) / 0.12) : 1.0f;
-        drawTipPanel(v.toastText, v.toastX, v.toastY, alpha, g_toastRect, false);
+        drawTipPanel(v.toastText, v.toastX, v.toastY, alpha, g_toastRect, false,
+                     v.toastTipHash);
     }
 
     // (#2876) hover 提示面板(实现=toast 面板, uiTip 统一入口) — toast 显示
@@ -3409,7 +3413,7 @@ void renderFrame() {
                 ? (float)std::max(0.0, (v.hoverTipHideTime - v.currentTime) / 0.12)
                 : 1.0f;
             drawTipPanel(v.hoverTipText, v.hoverTipX, v.hoverTipY, alpha,
-                         g_hoverTipRect, true);
+                         g_hoverTipRect, true, v.hoverTipHash);
         } else if (!v.hoverTipText.empty()) {
             // toast 优先避让期: 面板不可见, 命中矩形失效(防拖动命中幽灵
             // 面板)、挂起解除(过期计时照走, 恢复显示时按悬停状态重判)

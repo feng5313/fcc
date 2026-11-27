@@ -495,7 +495,9 @@ void processPendingDelete() {
         v.shouldExit = true;
     } else {
         v.deferredNavigateAbs.store(newIdx, std::memory_order_relaxed);
-        v.showToast(std::string(_("已删除: ")) + filename, 3.0);
+        // (#2893) filename动态 → 稳定身份键
+        v.showToast(std::string(_("已删除: ")) + filename, 3.0,
+                    kToastColDefault, "已删除");
     }
     v.needsUpdate = true;
 }
@@ -517,8 +519,10 @@ void copyCurrentFileToClipboard() {
     std::string path = currentFileOpPath();
     if (path.empty()) return;
     if (copyFileToClipboard(path))
+        // (#2893) 文件名动态 → 稳定身份键
         g_viewer.showToast(std::string(_("已复制: ")) +
-                               fcc::wideToUtf8(utf8ToPath(path).filename().wstring()), 3.0);
+                               fcc::wideToUtf8(utf8ToPath(path).filename().wstring()),
+                           3.0, kToastColDefault, "已复制");
 #endif
 }
 
@@ -527,8 +531,10 @@ void cutCurrentFileToClipboard() {
     std::string path = currentFileOpPath();
     if (path.empty()) return;
     if (cutFileToClipboard(path))
+        // (#2893) 文件名动态 → 稳定身份键
         g_viewer.showToast(std::string(_("已剪切: ")) +
-                               fcc::wideToUtf8(utf8ToPath(path).filename().wstring()), 3.0);
+                               fcc::wideToUtf8(utf8ToPath(path).filename().wstring()),
+                           3.0, kToastColDefault, "已剪切");
 #endif
 }
 
@@ -705,8 +711,10 @@ void processPendingRename() {
         v.pendingVideoPath.clear();
     }
     v.deferredNavigateAbs.store(idx, std::memory_order_relaxed);
+    // (#2893) 新文件名动态 → 稳定身份键
     v.showToast(std::string(_("已重命名: ")) +
-                    fcc::wideToUtf8(newPath.filename().wstring()), 3.0);
+                    fcc::wideToUtf8(newPath.filename().wstring()), 3.0,
+                kToastColDefault, "已重命名");
     v.needsUpdate = true;
 }
 

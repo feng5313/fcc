@@ -3578,8 +3578,10 @@ void editorRotateCanvas90(){
     invalidateAdjustBaseline();
     ctx.markDirty();
     pushHistorySnapshot();
+    // (#2893) 尺寸动态 → 稳定身份键
     g_viewer.showToast(std::string(_("已旋转90度: "))+std::to_string(oldW)+"x"+std::to_string(oldH)
-                       +" → "+std::to_string(oldH)+"x"+std::to_string(oldW));
+                       +" → "+std::to_string(oldH)+"x"+std::to_string(oldW),
+                       g_config.toastDuration, kToastColDefault, "已旋转90度");
     dbgPrint("[editor#2274] 旋转90度: %dx%d → %dx%d layers=%zu\n",
              oldW,oldH,oldH,oldW,ctx.layers.size());
 }
@@ -4331,7 +4333,9 @@ int editorApplyCanvasResize(int nw,int nh,bool scaleOriginal,int anchorCol,int a
     // (锚点=唯一权威, 与看图侧renderer同口径; 重采样/平移的旧mask弃用)
     syncOverlayFromCurveLayers();
     pushHistorySnapshot();
-    g_viewer.showToast(std::string(_("画布已应用: ")) + std::to_string(oldW) + "x" + std::to_string(oldH) + " → " + std::to_string(nw) + "x" + std::to_string(nh));
+    // (#2893) 尺寸动态 → 稳定身份键
+    g_viewer.showToast(std::string(_("画布已应用: ")) + std::to_string(oldW) + "x" + std::to_string(oldH) + " → " + std::to_string(nw) + "x" + std::to_string(nh),
+                       g_config.toastDuration, kToastColDefault, "画布已应用");
     dbgPrint("[editor#2531] 画布应用(GPU Lanczos3): %dx%d → %dx%d scale=%d anchor=(%d,%d) layers=%zu\n",
              oldW,oldH,nw,nh,(int)scaleOriginal,anchorCol,anchorRow,ctx2.layers.size());
     return 1;
@@ -4767,7 +4771,10 @@ static void handleSaveAs(){
         int filterIndex = 0;
         auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath, filterIndex);
         if (r == SaveDialogResult::UnsupportedExt) {
-            g_viewer.showToast(_("不支持的扩展名: ") + outPath);
+            // (#2893) 路径动态 → 稳定身份键
+            g_viewer.showToast(_("不支持的扩展名: ") + outPath,
+                               g_config.toastDuration, kToastColDefault,
+                               "不支持的扩展名");
             return;
         }
         if (r != SaveDialogResult::Ok) return;
@@ -4796,7 +4803,10 @@ static void browseSaveAsPath(){
     int filterIndex = 0;
     auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath, filterIndex);
     if (r == SaveDialogResult::UnsupportedExt) {
-        g_viewer.showToast(_("不支持的扩展名: ") + outPath);
+        // (#2893) 路径动态 → 稳定身份键
+        g_viewer.showToast(_("不支持的扩展名: ") + outPath,
+                           g_config.toastDuration, kToastColDefault,
+                           "不支持的扩展名");
         return;
     }
     if (r != SaveDialogResult::Ok) return;
@@ -4974,8 +4984,9 @@ static void renderLeftPanel(){
             ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.25f, 1.0f), "%s",
                                _("editor.fcp_newer_readonly"));
             if (ImGui::IsItemHovered())
-                uiTip("fcc_version=%d > %d", ctx.fcpFileVersion,
-                                  compat::kFcpFormatVersion);
+                // (#2893) 版本号动态 → 稳定身份键(词表已有词条)
+                uiTipKey("editor.fcp_newer_readonly", "fcc_version=%d > %d",
+                         ctx.fcpFileVersion, compat::kFcpFormatVersion);
         }
         char pathDisp[256];
         strncpy(pathDisp, s_saveAsPath.c_str(), 255); pathDisp[255]=0;
@@ -6403,7 +6414,9 @@ static void renderRightPanel(){
                 } else if(!refLink.empty()){
                     char tmsg[256];
                     snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法删除"),refLink[0].c_str());
-                    g_viewer.showToast(tmsg);
+                    // (#2893) 图层名动态 → 稳定身份键
+                    g_viewer.showToast(tmsg, g_config.toastDuration,
+                                       kToastColDefault, "已关联图层，无法删除");
                 } else if(del==0){
                     g_viewer.showToast(_("只有一个图层, 无法删除"));
                 }
@@ -6751,8 +6764,10 @@ static void renderRightPanel(){
             if(ctx.animMode && ImGui::IsMouseHoveringRect(_afTL,_afBR)) onPropBtn=true;
             if(ImGui::IsMouseHoveringRect(_lnkTL,_lnkBR)) onPropBtn=true;
             if(!onPropBtn)
-                uiTip("%s\n%s",layer->name.c_str(), // 完整名(行内已截断)
-                    s_lstRowArmed?_("松开取消 / 拖动重排序"):_("点击设为编辑图层"));
+                // (#2893) 图层名动态 → 稳定身份键(词表已有词条)
+                uiTipKey("点击设为编辑图层", "%s\n%s",
+                         layer->name.c_str(), // 完整名(行内已截断)
+                         s_lstRowArmed?_("松开取消 / 拖动重排序"):_("点击设为编辑图层"));
         }
 
         // 推进光标到下一行
@@ -6834,9 +6849,11 @@ static void renderRightPanel(){
                 }
                 if(linker){
                     char tmsg[256];
-                    snprintf(tmsg,sizeof(tmsg),_("已关联图层%s，无法转换"),
+                    snprintf(tmsg,sizeof tmsg,_("已关联图层%s，无法转换"),
                              linker->name.c_str());
-                    g_viewer.showToast(tmsg);
+                    // (#2893) 图层名动态 → 稳定身份键
+                    g_viewer.showToast(tmsg, g_config.toastDuration,
+                                       kToastColDefault, "已关联图层，无法转换");
                 }else{
                     ml->isMaskLayer=false;
                     ml->markDirtyRect(0,0,ml->w-1,ml->h-1);
@@ -7481,7 +7498,10 @@ static void handleCanvasInteraction(){
                             snprintf(tmsg,sizeof tmsg,
                                 linked?_("已关联图层%s，无法删除"):_("该图层已锁定，无法删除"),
                                 cl->name.c_str());
-                            g_viewer.showToast(tmsg);
+                            // (#2893) 图层名动态 → 稳定身份键
+                            g_viewer.showToast(tmsg, g_config.toastDuration,
+                                kToastColDefault, linked ? "已关联图层，无法删除"
+                                                          : "该图层已锁定，无法删除");
                             aborted=true;break;
                         }
                     } else {

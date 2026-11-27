@@ -275,7 +275,10 @@ void cycleFinish(CycleState c) {
                  text.c_str());
         return;
     }
-    g_viewer.showToast(text, dur, failed ? kToastColReloadFail : kToastColReloadOk);
+    // (#2893) toast 身份键: 重载失败/已重载类文本拼接动态内容(组数/首错/
+    // label), 全文哈希致「不再提示」屏蔽失效 → 传稳定类别键按类屏蔽
+    g_viewer.showToast(text, dur, failed ? kToastColReloadFail : kToastColReloadOk,
+                       failed ? "重载失败" : "已重载");
     dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
     // 重载失败弹独立报错窗口(只读文本框贴图片左侧, 追加不覆盖,
     // 清除/关闭按钮), 显示完整错误文本(toast只有首行截断); 成功不弹。
@@ -653,7 +656,8 @@ void dispatchGroups(const std::vector<std::string>& files,
         if (!injectOnly) {
             char buf[512];
             snprintf(buf, sizeof(buf), _("已重载: %s"), label.c_str());
-            g_viewer.showToast(buf, 3.0, kToastColReloadOk);
+            // (#2893) label动态 → 稳定身份键
+            g_viewer.showToast(buf, 3.0, kToastColReloadOk, "已重载");
             dbgPrint("[hot-reload] toast: 已重载: %s\n", label.c_str());
         }
         return;
@@ -1435,7 +1439,8 @@ static void forceScanAll(double now) {
         report.resize(end);
         char t[768];
         snprintf(t, sizeof(t), _("强制扫描: %s"), report.c_str());
-        g_viewer.showToast(t, 4.0);
+        // (#2893) report动态(变更域列表) → 稳定身份键
+        g_viewer.showToast(t, 4.0, kToastColDefault, "强制扫描");
         dbgPrint("[hot-reload] toast: %s\n", t);
     }
 }
