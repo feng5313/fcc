@@ -1255,7 +1255,7 @@ float4 main(PS_IN i) : SV_Target {
         // 层, 其气柱 airlight 的照明源也在层上; 缝隙方向看的是层后天空 → esc 里的
         // (1-coverage) 项已把它折回亮), 故整幅压暗而非只压掠射带。
         float gloomK = lp3.x;
-        lin *= gloomK;
+        float sunTransK = lp3.y;   // 直射穿层透射 (cloudSunTrans, 无两流逃逸地板)
         // 光源方向 + 晨昏因子 (与 ps_clouds cloudLightTerms 同式: sunUp 宽过渡
         // -0.14→0.04, 云层海拔高日落后仍受照 ~10° #9625; duskRim #2524)
         float cSunUp = smoothstep(-0.14, 0.04, sunDir.y);
@@ -1280,7 +1280,13 @@ float4 main(PS_IN i) : SV_Target {
         float3 sdH = float3(sunDir.x, 0.0, sunDir.z);
         float azSun = saturate(dot(rdH, sdH / max(length(sdH), 1e-4f)));
         float gndAz = 1.0 - cDusk * (1.0 - pow(azSun, 0.5)) * 0.32;
-        float3 cloudL = cl.r * atmoSun * phase + cl.g * atmoGnd * gndAz + cl.b * ambS;
+        // 直射项按**穿层直射透射**门控 (sunTransK): 层内散射体要受照, 光必须沿
+        // 太阳方向穿过本层未被挡 — 满云拉满 τ≈258 → ≈0 ⇒ 太阳方位侧不再出现亮斑
+        // (旧只靠逐样本向光 od, 光程限程+场隙缝使 beersT 残值 ~0.008, 被 HG 前向
+        // 峰+银边窄叶 ×24 放大成 HDR ≈0.6 = 「满云上仍明显照亮大片云」根因);
+        // 薄层/缝隙 τ小 → sunTransK≈1 ⇒ 已验收的「太阳在云后云缘发亮」不回归。
+        float3 cloudL = cl.r * atmoSun * phase * sunTransK
+                      + cl.g * atmoGnd * gndAz + cl.b * ambS;
         // 视距与 march 同源: distKm = t0 = cloudBase/rd.y (≤ skCloudFarKm, 掠射钳远裁剪)
         float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
                            skCloudFarKm * 1000.0) / 1000.0;
@@ -1298,8 +1304,18 @@ float4 main(PS_IN i) : SV_Target {
         float3 ldH = float3(cL.x, 0.0, cL.z);
         float azHaze = saturate(dot(rdH, ldH / max(length(ldH), 1e-4f)));
         float hazeAz = lerp(0.5, 1.0, pow(azHaze, 0.6));
-        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz * gloomK;
+        // 远距雾化 = 视程内气柱的**前向散射** airlight, 光源同样是沿视线方向的
+        // 直射 → 满云挡死直射时按穿层直射透射压暗 (gloomK 的两流漫射地板不足以
+        // 压住 HDR 前向峰, 实测在太阳方位侧留下一片亮橙雾幕 = N1「满云上仍照亮大片云」)
+        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz
+                 * min(gloomK, sunTransK);
         cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
+        // (#2873 风主令#14446 N1) 日盘前向散射峰的压暗系数 — gloomK 的两流逃逸
+        // 地板 (~2%) 对**直射路径**不成立: 峰/盘的光必须沿视线到太阳的整条路不被
+        // 挡才存在, 光学厚层把它按 exp(-τ) 挡死 (缝隙仍透)。实测满云 (τ≈258) 时
+        // 背景仍留一片亮橙前向峰 = 「太阳在满云上仍照亮大片云」。
+        float peakW = smoothstep(0.955, 0.9965, dot(rd, sunDir));   // ~17°→4.6° 邻域
+        lin *= lerp(gloomK, min(gloomK, sunTransK), peakW);
         lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
     }
 
