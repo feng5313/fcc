@@ -145,6 +145,36 @@ float2 pixelToImageUV(float2 px) {
                   l.y / max(imageDisp.y, 1e-3) + 0.5);
 }
 
+// (#2892 风主令#14638) trail 活场高阶重建 — B-spline 4×4 (C1 连续)。
+// override blend mask (L~1300) 的等值带 = live 直写域的 crossfade 混合带:
+// 单 LINEAR tap 的等值线是 texel 网格对齐折线 (κ 压缩方向域 1 texel 屏幕
+// 10~30px) → 新划驱散洞的边缘外圈混合带呈折线锯齿。与 ps_clouds march 端
+// trailFieldHQ 同核同源 (场分辨率 2048² 常量, CPU kTrailRes 同值)。
+float4 trailLiveBs(float2 uv) {
+    float2 uvw = uv * 2048.0 - 0.5;
+    float2 fl = floor(uvw);
+    float2 f = uvw - fl;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+    float4 bx = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
+                        3.0 * f3.x - 6.0 * f2.x + 4.0,
+                       -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
+                        f3.x) / 6.0;
+    float4 by = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
+                        3.0 * f3.y - 6.0 * f2.y + 4.0,
+                       -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
+                        f3.y) / 6.0;
+    float4 acc = 0.0;
+    [unroll] for (int yy = 0; yy < 4; yy++) {
+        float4 row = 0.0;
+        [unroll] for (int xx = 0; xx < 4; xx++)
+            row += bx[xx] * trailLiveT.SampleLevel(samp,
+                     (fl + float2(xx, yy) + 0.5) * (1.0 / 2048.0), 0);
+        acc += by[yy] * row;
+    }
+    return acc;
+}
+
 // ----------------------------------------------------------------------------
 // (bicubic 上采样已回退 #9656三改 — 见 main 内体积云合成注释)
 // ----------------------------------------------------------------------------
@@ -244,6 +274,11 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
         // (A·e, 桶网格=锚定az/el), 查找用赤道系 rq 直接查 → 匹配 rq≈A·e
         // → 屏幕 rd=R^T·A·e = 设计锚定位 (推导: A·e(猎户)≈rq(yaw0,pitch13)
         // ✓ T_eq=M0⁻¹·Tw·M0 原设计)。
+        // #2887b (风主令: 不论图片大小, 单位屏幕硬件面积星数固定 —
+        // 星表星同步): 星数∝显示px²; 天文星等累积律每等×2.51 →
+        // 星等上限=档位上限+3.33·log10(dh/2160) (缩图只留亮星 =
+        // 低分辨率下暗星拥挤不可辨的物理语义)
+        float magCap = 11.8 + 3.3333 * log10(max(r24.w / 2160.0, 1e-4));
         float azS = atan2(rq.x, rq.z);
         float elS = asin(clamp(rq.y, -1.0, 1.0));
         float gxS = (azS / 6.2831853 + 0.5) * 512.0;
@@ -266,6 +301,7 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                     // 1/4 (mag≤6.3), 高档全量禁妥协
                     if (aqMode < 1.5) { if (mag > 6.3) continue; }
                     else if (aqMode < 2.5) { if (mag > 11.8) continue; }
+                    if (mag > magCap) continue;   // #2887b 显示分辨率密度门控
                     // 星等→点尺寸: 亮骨干段光斑放大 (σ→1.3px 级) — 光晕
                     // 尺寸是单像素微星无法模仿的区分器 (#风主: 星座恒星被
                     // 微星海淹没不可辨 = "星座没显示"; 4c0fdbab 微星让位
@@ -1292,8 +1328,9 @@ float4 main(PS_IN i) : SV_Target {
             float3 dBake = normalize(pBase - windV * ageShow);
             float2 cT = skTrailRayC(dBake);   // #2851 κ压缩方向域 (与 march 同式)
             float2 windOff = cloudWind2 * ageShow;
-            float4 tr = trailLiveT.SampleLevel(samp,
-                (cT + windOff + 40960.0) * (1.0 / 81920.0), 0);
+            // (#2892) B-spline 高阶重建 (与 march trailFieldHQ 同核) —
+            // LINEAR 折线等值线会使洞缘 crossfade 混合带呈 texel 级锯齿
+            float4 tr = trailLiveBs((cT + windOff + 40960.0) * (1.0 / 81920.0));
             // (#2865) blend 拉满按 **材质存在** 判定 (旧乘 fresh 新鲜度衰减):
             // show/prev 两张纹理的 advection 基准不同 (ageShow≠agePrev), 同一笔迹
             // 在两者中的显示位置差 = kCloudAdvectK·wind·(agePrev−ageShow)·(refH/

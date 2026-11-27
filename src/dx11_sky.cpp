@@ -2694,11 +2694,16 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     static_assert(sizeof(kStarNamed) / sizeof(kStarNamed[0]) ==
                       sizeof(kStars) / sizeof(kStars[0]),
                   "kStarNamed must match kStars");
+    // #2887b 星表星显示分辨率密度门控 (与 ps_sky.hlsl magCap 同式):
+    // hover 只响应实际渲染的星 (防悬停未渲染暗星名不符实)
+    const float magCap = 11.8f + 3.3333f *
+        log10f((std::max)(s_hit.xf.dh / 2160.0f, 1e-4f));
     for (int i = 0; i < kStarN; i++) {
         const unsigned char con = kStarCon[i];
         const unsigned short nm = kStarNamed[i];
         if (con >= 88 && nm == 0xFFFF) continue;   // 无星座无名 → 不响应
         const StarDef& ns = kStars[i];
+        if (ns.mag > magCap) continue;             // 未渲染暗星不响应
         // #2793 (风主令): 获取 GPU 同源锚定方向 — 不重算
         const float* sd = nullptr;
         if (!starAnchoredDir(i, &sd)) continue;
