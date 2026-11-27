@@ -628,26 +628,73 @@ void editorVectorGradientCancel(){s_vecGrad.active=false;}
 // (#2830) 矢量图画笔 + 绑定线框
 // ============================================================================
 
-// (#2830/#2878) 矢量图画画笔笔迹收集状态(画布坐标; 笔迹=实时矢量渲染:
-// 增量dab直画笔迹层vectorTex, 释放时转矢量曲线并向下合并到矢量线框图层
-// — 绘画中与完成后同一条dab链(#2878风主令: 矢量与像素零差异))
+// (#2830/#2878/#14591/#14597风主令) 矢量图画画笔笔迹收集状态(画布坐标):
+// 绘画阶段矢量图渲染 — 组序列(≥2px采样, 同位置合并压力累加)=**渲染输入=
+// 最终锚点(全程同一份数据, 零重算零替换)**→editorRenderLiveStroke调
+// renderVectorCurvesToRT直渲vectorTex(与收尾/编辑/看图同一条矢量渲染代码);
+// 组只追加+CR样条局部性→已画完段渲染逐帧恒定(零变化#14597, 零闪烁);
+// 收尾editorFinishVectorStroke原样复用(松手前后逐位一致)。
 // (#14519) pts压力: 压感笔笔压/喷枪定时叠加单元强度(鼠标/触摸=1)
 static struct {
     bool active=false;
     Layer* layer=nullptr;   // 笔迹承载层(画完合并; 中断时孤儿清理)
-    struct P { float x, y, p; };   // 画布坐标+压力
+    struct P { float x, y, p; };   // 画布坐标+压力(收尾闭合判定用)
     std::vector<P> pts;
     bool rmb=false;         // (#14072-2) 右键笔画: 收尾边线用背景色(不自动绑定)
-    // (#2878) 增量dab状态(局部间距残留, 与渲染折线段续算)
-    float dabRem = 0.f;
-    // (#2878) 粉笔笔画种子: lDown时按起笔点归一化坐标哈希(editor::vectorStrokeSeed,
-    // 与全量重渲paintEdgeDabs按首锚点算同式=恒等); 整笔画共用(颗粒感, 像素
-    // 模式per-stroke语义) — 喷枪不用(位置哈希互补)
-    float strokeSeed = -1.f;
     // (#14519) 喷枪定时控制点: 静止时累积时间, 每1/30s在当前位置添重复
     // 控制点(=像素模式静止累积sprayRate=30同浓度增速)
     float idleT = 0.f;
+    // (#14591/#14597) 实时渲染数据
+    struct G { float x, y, p; };       // 组(同位置合并, 压力=叠加次数)
+    std::vector<G> grps;               // 组序列=渲染输入=最终锚点
+    Layer::VectorStyle liveSt{};       // 实时渲染样式(起笔定)
 } s_vecStroke;
+
+// (#14591/#14597风主令) 笔迹组累积(全程唯一数据): 新组追加(组序列前缀恒定
+// +CR样条局部性→已画完段渲染逐帧恒定=零变化#14597); 同位置组压力累加
+// (喷枪停留浓度实时渐浓, p=叠加次数, 渲染dab alpha×clamp(p,1,8.3))。
+static void vecStrokeAddGrp(float x,float y,float p){
+    auto&vs=s_vecStroke;
+    if(!vs.grps.empty()&&vs.grps.back().x==x&&vs.grps.back().y==y){
+        vs.grps.back().p+=p;   // 同位置: 压力承载叠加次数(#14519/#14526)
+        return;
+    }
+    vs.grps.push_back({x,y,p});
+}
+
+// (#14591/#14597风主令) 绘画阶段矢量图渲染: 渲染输入=**全部组**(每≥2px
+// 采样组, 同位置合并)→renderVectorCurvesToRT直渲vectorTex(与收尾/编辑/
+// 看图**同一条矢量渲染代码**)。组只追加+CR样条局部性(新增组只影响末段)
+// →已画完段渲染逐帧恒定(零变化#14597零闪烁); 每组压力=渲染浓度(最近锚
+// 点压力=组精确压力→喷枪停留浓度实时渐浓, 压感渐变细粒度承载); 单组=
+// 微偏移退化(点按/起笔停留, 样条centripetal重复点规避; dab半径≫偏移=
+// 同位置)。curveAnchors=本帧渲染输入(收尾editorFinishVectorStroke原样
+// 复用=零重算零替换, 松手前后逐位一致)。
+static void editorRenderLiveStroke(){
+    auto&vs=s_vecStroke;
+    Layer* sl=vs.layer;
+    if(!sl||!sl->vectorTexHandle)return;
+    auto&ctx=editorCtx();
+    if(vs.grps.empty())return;
+    std::vector<Layer::CurvePt> render;
+    render.reserve(vs.grps.size()+1);
+    for(const auto&g:vs.grps)
+        render.push_back({g.x/ctx.canvasW,g.y/ctx.canvasH,g.p});
+    if(render.size()==1){
+        auto a=render[0];
+        render.push_back({a.x+0.25f/ctx.canvasW,
+                          a.y+0.25f/ctx.canvasH,a.pressure});
+    }
+    sl->curveAnchors={render};
+    sl->curveIsRect={false};
+    sl->curveInverted={false};
+    sl->curveOpen={1};   // 实时恒开弧(闭合收尾判定)
+    sl->curveStyles={vs.liveSt};
+    VectorCurveData data;
+    if(layerVectorData(*sl,data))
+        renderVectorCurvesToRT(ctx.canvasW,ctx.canvasH,data,sl->vectorTexHandle,
+                               1.f,0.f,0.f,0,0,true);   // 快速压力回查(#14597防卡)
+}
 
 // (#14072-2) 最近一次overlay曲线由右键画出(input_handler按下处置位):
 // 矢量图勾选时右键画的线框=当前画笔+背景色
@@ -775,11 +822,11 @@ static void editorSyncBrushBoundEdges(){
     }
 }
 
-// (#2830/#2878) 矢量图笔迹收尾: 层已是矢量层(实时渲染就绪), 填充锚点数据
-// 并向下合并到矢量线框图层(无目标=自立"矢量图<id>")。
-// 喷枪(shape==2): 锚点=原始笔迹点**不拟合** — 重复控制点(定时叠加单元)
-// 与压力承载叠加信息, 拟合会抹掉重复点=叠加丢失(#14519);
-// 其他形状: 贝塞尔拟合(锚点经济/可编辑, 几何微差=浓度统计恒等)。
+// (#2830/#2878/#14591) 矢量图笔迹收尾: 层已是矢量层(实时渲染就绪)。
+// 鼠标路径(实时锚点已填): **原样复用**curveAnchors/curveStyles(与绘画中
+// 最后一帧渲染同一份输入=松手前后逐位一致, 起终点浓度变化#14593根除),
+// 仅闭合判定+向下合并; RPC等外部路径(curveAnchors空): 锚点重拟合(喷枪=
+// 同位置合并+停留峰强制+RDP段拟合; 其他=贝塞尔拟合)+向下合并。
 // (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
 // bindBrush仅RPC显式bind=true(鼠标右键笔画不自动绑定, 风主令)
 void editorFinishVectorStroke(Layer* strokeLayer,
@@ -803,11 +850,13 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         strokeLayer->texDirty=false;
         strokeLayer->dirtyRectValid=false;
     }
-    Layer::VectorStyle st=vectorStyleFromBrush(ctx);
-    if(useBgColor){   // (#14072-2) 右键笔画=背景色(透明度=背景色alpha, 同#14072-9语义)
-        memcpy(st.color,ctx.gradient.c2,4);
-        st.opacity=ctx.gradient.c2[3]/255.f;
-    }
+    // (#14591) 实时锚点收尾判定: 层curveAnchors=绘画中实时渲染输入(终化后
+    // =最终锚点)+curveStyles=实时样式(editorRenderLiveStroke已填)→原样复用
+    // **零重算**(松手前后同一份渲染输入=逐位一致零跳变, #14593起终点浓度
+    // 变化根除); RPC等外部路径(无实时渲染, curveAnchors空)走原锚点重拟合
+    bool liveAnchors=strokeLayer->vectorStrokeLive&&
+                     !strokeLayer->curveAnchors.empty()&&
+                     !strokeLayer->curveStyles.empty();
     // (#2830第九批) 闭合判定: 笔迹首尾相接(圆形/环形拖画)=闭合曲线。
     // 阈值含画笔直径: 首尾距<1.2×笔宽=笔画视觉上已相接(快速拖圆常差
     // 10~20px); 另取max(4px, 路径bbox对角线2.5%)兜底; 未相接=非闭合开放弧。
@@ -823,6 +872,12 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         float dy=(float)pts.back().second-(float)pts.front().second;
         float thr=std::max({4.f,diag*0.025f,ctx.brush.size*1.2f});
         strokeClosed=std::sqrt(dx*dx+dy*dy)<thr;
+    }
+    if(!liveAnchors){   // RPC等外部路径: 锚点重拟合(实时锚点路径零重算)
+    Layer::VectorStyle st=vectorStyleFromBrush(ctx);
+    if(useBgColor){   // (#14072-2) 右键笔画=背景色(透明度=背景色alpha, 同#14072-9语义)
+        memcpy(st.color,ctx.gradient.c2,4);
+        st.opacity=ctx.gradient.c2[3]/255.f;
     }
     // 锚点生成: 喷枪=贝塞尔锚点链(同位置合并+停留峰强制+RDP段拟合); 其他=拟合
     std::vector<Layer::CurvePt> anchors;
@@ -941,17 +996,21 @@ void editorFinishVectorStroke(Layer* strokeLayer,
             anchors.push_back({p.x,p.y,pr});
         }
     }
-    // (#2878) 层已在editorBeginVectorStrokeLayer矢量化(vectorTex=增量渲染
-    // 内容): 此处只填锚点数据; 签名变化→消费方(显示/保存/合成)ensureLayer
-    // VectorTexture全量重渲(ADD/MAX幂等+位置哈希种子→与增量结果数学恒等,
-    // 绘画中=完成后一致)。
+    // 填充重拟合锚点数据(实时锚点路径=else分支零重算零替换, #14591:
+    // 与绘画中最后一帧同一份渲染输入=松手前后逐位一致)
     strokeLayer->curveAnchors={anchors};
     strokeLayer->curveIsRect={false};
     strokeLayer->curveInverted={false};
     strokeLayer->curveOpen={strokeClosed?0:1};
     strokeLayer->curveStyles={st};
-    // (#2878) 收尾: 锚点已填→签名生效→清进行中标志, 显示/合成链恢复签名
-    // 驱动的幂等全量重渲(与增量渲染数学恒等=零跳变)
+    }else{
+        // (#14591) 实时锚点: curveAnchors/curveStyles/curveIsRect/
+        // curveInverted已=实时渲染数据, 仅闭合判定生效(闭合=补闭合段;
+        // 开放=与实时恒等) — 零重算零替换
+        strokeLayer->curveOpen={strokeClosed?0:1};
+    }
+    // 收尾: 清进行中标志→签名生效, 消费方(显示/保存/合成)ensureLayerVector
+    // Texture幂等重渲(渲染输入=实时锚点→与绘画中最后一帧同款渲染零跳变)
     strokeLayer->vectorStrokeLive=false;
     // 向下合并: 仅紧邻下方为矢量线框图层时合并(#14072-4: 中间隔着像素/
     // 蒙版/普通线框层=不合并, 自立保持图层遮挡关系 — 跨层合并会把笔迹
@@ -985,10 +1044,10 @@ void editorFinishVectorStroke(Layer* strokeLayer,
     pushHistorySnapshot();
 }
 
-// (#2830/#2878) 笔迹承载层: 新建并**即时RT化** — 笔迹=实时渲染(增量dab
-// 直画vectorTex, 见editorStrokeDab), 显示走vectorStrokeLive直通(像素/矢量
-// 模式同链; 像素模式at=目标层上方, 矢量模式at=顶层) → 绘画中与完成后同一
-// 条渲染链(#2878风主令: 所有模式共用, 像素模式唯一区别=收尾转像素图层)。
+// (#2830/#2878/#14591) 笔迹承载层: 新建并**即时RT化** — 矢量模式=实时
+// 锚点渲染(editorRenderLiveStroke直渲vectorTex), 像素模式=增量dab直画
+// vectorTex(见editorStrokeDab); 显示走vectorStrokeLive直通(像素/矢量同链;
+// 像素模式at=目标层上方, 矢量模式at=顶层)。
 // 返回nullptr=失败(画布未就绪/GPU未就绪)
 // (#14332风主令) 新画的矢量图曲线=最上层: 承载层插入图层栈顶
 // (收尾向下合并仅看紧邻下方=原顶层矢量线框层, 合并结果仍在顶部)
@@ -1018,11 +1077,11 @@ static Layer* editorBeginVectorStrokeLayer(int at=-1, const char* name=nullptr){
     return nl;
 }
 
-// (#2878) 统一笔迹增量dab渲染 — **所有模式共用渲染代码**(风主令: 绘画笔迹/
-// 渲染笔迹/预览笔迹同链; 像素模式唯一区别=收尾转像素图层): 段dab用与像素
-// 笔迹同一strokeComputeDabsCore(局部间距状态dabRem跨帧续算)直画承载层
-// vectorTex(画布1:1)。ADD(喷枪)/MAX(粉笔)幂等累积+确定性种子(位置哈希/
-// 粉笔笔画种子) → 与完成后全量重渲(renderVectorCurvesToRT同参数)数学恒等。
+// (#2878/#14591) 像素笔迹增量dab渲染 — 直画承载层vectorTex(画布1:1;
+// 矢量模式已改实时锚点渲染editorRenderLiveStroke, 本函数=像素模式专用):
+// 段dab用与像素笔迹同一strokeComputeDabsCore(局部间距状态dabRem跨帧
+// 续算)直画承载层vectorTex。ADD(喷枪)/MAX(粉笔)幂等累积+确定性种子
+// (位置哈希/粉笔笔画种子) → 收尾burn内容=绘画中内容(像素链无重渲)。
 // (#14524风主令) press=段压力: 压感调制大小+透明度由**硬度**线性插值 —
 // 硬度0=毛笔(半径×pow(p,0.75)只控大小), 硬度1=金刚石(不透明度×p只控透明
 // 度), 中间=半径×pow(p,0.75(1-h))+不透明度×pow(p,h); 无压感笔=满压1不受
@@ -1065,15 +1124,6 @@ static void editorStrokeDab(Layer* l, float lx, float ly, float cx, float cy,
     float maxX=std::max(lx,cx)+radius, maxY=std::max(ly,cy)+radius;
     ctx.markSceneDirtyCanvasRect((int)std::floor(minX),(int)std::floor(minY),
                                  (int)std::ceil(maxX),(int)std::ceil(maxY));
-}
-
-// (#2878) 矢量模式包装(选区无限/全通道/s_vecStroke状态)
-static void editorVectorStrokeDab(Layer* l, float lx, float ly, float cx, float cy,
-                                  float press, float radius, float hardness, float opacity,
-                                  const uint8_t color[4], int shape){
-    editorStrokeDab(l,lx,ly,cx,cy,press,radius,hardness,opacity,color,shape,
-                    render::INVALID_TEX,0xF,
-                    s_vecStroke.strokeSeed,s_vecStroke.dabRem);
 }
 
 // (#2830) 矢量图画笔中断清理: 弃孤儿笔迹承载层(无历史无回读, 直接删)
@@ -7841,17 +7891,21 @@ static void handleCanvasInteraction(){
         // (进行中笔迹不受影响, Shift中途按下不中断收尾)
         if(!s_paint.painting&&ImGui::GetIO().KeyShift)
             break;
-        // (#2830/#14078/#2878) 矢量图模式: 新图层**实时矢量渲染**(增量dab
-        // 直画vectorTex, 与像素笔迹同一dab链=绘画中与完成后一致, 风主令
-        // #14489②/#14517废除旧"像素预览+收尾转矢量"两条流程), 释放时填锚点
-        // 数据并向下合并
+        // (#2830/#14078/#2878/#14591/#14597风主令) 矢量图模式: 绘画阶段矢量
+        // 图渲染 — 全部组(≥2px采样, 只追加+CR样条局部性=已画完段渲染逐帧
+        // 恒定零变化)→renderVectorCurvesToRT直渲vectorTex(与收尾/编辑/看图
+        // 同一条矢量渲染代码); 释放=editorFinishVectorStroke原样复用组序列
+        // (零重算零替换=松手前后逐位一致), 向下合并
         if(ctx.brush.vectorMode&&!ctrl){
             float radius=ctx.brush.size*0.5f;
-            float hardness=ctx.brush.hardness;
             int brushShape=(int)ctx.brush.shape;
-            // (#14072-9) 右键=背景色笔迹(透明度=背景色alpha通道)
-            const uint8_t* vColor=s_rmbPaint?ctx.gradient.c2:ctx.brush.color;
-            float vOpacity=s_rmbPaint?ctx.gradient.c2[3]/255.f:ctx.brush.opacity;
+            auto dirtyStroke=[&](){   // 笔画bbox脏区(渲染内容上屏)
+                if(s_strokeBoundsValid)
+                    ctx.markSceneDirtyCanvasRect((int)std::floor(s_strokeMinX),
+                                                 (int)std::floor(s_strokeMinY),
+                                                 (int)std::ceil(s_strokeMaxX),
+                                                 (int)std::ceil(s_strokeMaxY));
+            };
             if(lDown&&inCanvas){
                 if(!s_paint.painting){
                     Layer* nl=editorBeginVectorStrokeLayer();
@@ -7868,16 +7922,20 @@ static void handleCanvasInteraction(){
                     s_vecStroke.rmb=s_rmbPaint;   // (#14072-2) 右键→收尾自动绑定
                     s_vecStroke.pts.clear();
                     s_vecStroke.pts.push_back({cx,cy,editorPenPressure()});
-                    s_vecStroke.dabRem=0.f;
                     s_vecStroke.idleT=0.f;
-                    // (#2878) 粉笔笔画种子: 起笔点归一化坐标哈希(与全量重渲
-                    // paintEdgeDabs按首锚点算同式 → 绘画中与完成后恒等)
-                    s_vecStroke.strokeSeed=editor::vectorStrokeSeed(
-                        cx/(float)ctx.canvasW, cy/(float)ctx.canvasH);
-                    // (#2878) 初始dab: 增量矢量渲染(不再走像素gpuPaintSegmentMulti)
-                    editorVectorStrokeDab(nl,cx,cy,cx,cy,editorPenPressure(),
-                                          radius,hardness,vOpacity,vColor,brushShape);
+                    // (#14591/#14597) 组序列初始化+实时渲染样式(起笔定色)
+                    s_vecStroke.grps.clear();
+                    s_vecStroke.liveSt=vectorStyleFromBrush(ctx);
+                    if(s_rmbPaint){
+                        memcpy(s_vecStroke.liveSt.color,ctx.gradient.c2,4);
+                        s_vecStroke.liveSt.opacity=ctx.gradient.c2[3]/255.f;
+                    }
+                    // (#14591) 首组→实时渲染(单组退化, 起笔即矢量渲染,
+                    // 全程唯一组序列渲染链; 喷枪起笔停留浓度实时渐浓可见)
+                    vecStrokeAddGrp(cx,cy,editorPenPressure());
                     strokeBoundsAdd(cx,cy,radius);
+                    editorRenderLiveStroke();
+                    dirtyStroke();
                 } else if(s_paint.gpuActive){
                     // 笔迹点采样: ≥2px屏幕像素(同画线框sampleDrawPoint口径)
                     bool addedPt=false;
@@ -7886,18 +7944,18 @@ static void handleCanvasInteraction(){
                     float dx=cx-last.x,dy=cy-last.y;
                     if(dx*dx+dy*dy>=thr){
                         float press=editorPenPressure();
-                        // (#2878) 新采样点=新锚点: 增量dab段(同像素笔迹段渲染)
-                        editorVectorStrokeDab(s_vecStroke.layer,last.x,last.y,cx,cy,
-                                              last.p,radius,hardness,vOpacity,
-                                              vColor,brushShape);
                         s_vecStroke.pts.push_back({cx,cy,press});
+                        vecStrokeAddGrp(cx,cy,press);
+                        // (#14591) 实时矢量渲染(在线锚点单调延伸)
+                        editorRenderLiveStroke();
+                        dirtyStroke();
                         strokeBoundsAdd(last.x,last.y,radius);
                         strokeBoundsAdd(cx,cy,radius);
                         addedPt=true;
                     }
                     // (#14519) 喷枪定时控制点: 静止(无新采样点)时按1/30s在
-                    // 当前位置添加重复控制点=叠加单元(与像素模式静止累积
-                    // sprayRate=30同浓度增速); 压感笔静止点压力=当前笔压
+                    // 当前位置添加重复控制点=叠加单元(组压力=叠加次数,
+                    // 实时渲染浓度渐变可见); 压感笔静止点压力=当前笔压
                     if(brushShape==2){
                         if(addedPt)s_vecStroke.idleT=0.f;
                         else{
@@ -7912,11 +7970,12 @@ static void handleCanvasInteraction(){
                                 nIdle++;
                                 float press=editorPenPressure();
                                 s_vecStroke.pts.push_back({mx2,my2,press});
-                                // 零长段→喷枪1 dab(ADD叠加, 见strokeComputeDabsImpl)
-                                editorVectorStrokeDab(s_vecStroke.layer,mx2,my2,mx2,my2,
-                                                      press,radius,hardness,vOpacity,
-                                                      vColor,brushShape);
+                                vecStrokeAddGrp(mx2,my2,press);
                                 strokeBoundsAdd(mx2,my2,radius);
+                            }
+                            if(nIdle>0){
+                                editorRenderLiveStroke();
+                                dirtyStroke();
                             }
                         }
                     }
@@ -7927,7 +7986,7 @@ static void handleCanvasInteraction(){
             if(lRel&&s_paint.painting){
                 s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
                 Layer* sl=s_vecStroke.layer;
-                s_vecStroke.layer=nullptr; s_vecStroke.active=false;
+                s_vecStroke.active=false;
                 // 释放点=精确尾锚点(同画线框#14009-7口径); 与最后采样点
                 // 同位置=松手不叠加(#14578: 释放点无条件计入=终点浓度多
                 // 计1基=起终点莫名加亮), 不计入笔迹
@@ -7937,12 +7996,15 @@ static void handleCanvasInteraction(){
                 float rdx=ex2-lastPt.x, rdy=ey2-lastPt.y;
                 if(rdx*rdx+rdy*rdy>1e-6f){
                     s_vecStroke.pts.push_back({ex2,ey2,editorPenPressure()});
-                    // 尾段增量dab(最后采样点→释放点, 同像素笔迹收尾渲染)
-                    const auto& prev=s_vecStroke.pts[s_vecStroke.pts.size()-2];
-                    editorVectorStrokeDab(sl,prev.x,prev.y,ex2,ey2,prev.p,
-                                          radius,hardness,vOpacity,vColor,brushShape);
+                    vecStrokeAddGrp(ex2,ey2,editorPenPressure());
                     strokeBoundsAdd(ex2,ey2,radius);
                 }
+                // (#14591) 最终实时矢量渲染(全部组=最终锚点; vs.layer此时
+                // 仍持有, 渲染后才置空=最终渲染必执行); 收尾
+                // editorFinishVectorStroke原样复用这份锚点(零重算)
+                editorRenderLiveStroke();
+                dirtyStroke();
+                s_vecStroke.layer=nullptr;
                 std::vector<std::pair<float,float>> pts;
                 std::vector<float> pressures;
                 pts.reserve(s_vecStroke.pts.size());
@@ -7952,8 +8014,9 @@ static void handleCanvasInteraction(){
                 bool useBg=s_vecStroke.rmb;   // (#14072-2) 右键笔画=背景色边线
                 s_vecStroke.rmb=false;
                 s_paint.gpuLayers.clear();
-                // (#2878) 笔迹已是矢量层实时渲染(零转换零重画=与绘画中
-                // 完全一致); 此处仅填锚点数据+向下合并
+                // (#14591) 收尾: 实时锚点已填(层curveAnchors=实时渲染数据,
+                // editorFinishVectorStroke跳过锚点重算=与绘画中恒等), 仅做
+                // 闭合终化/向下合并
                 // (#2862) 绑定线框勾选时: 左键新画的矢量笔画默认绑定当前画笔
                 // (右键=背景色笔画不自动绑定, #14332风主令)
                 editorFinishVectorStroke(sl,pts,pressures,ctx.brush.bindFrame&&!useBg,useBg);

@@ -915,10 +915,13 @@ void releaseLayerVectorTexture(Layer& l);
 // (#2847风主令) scale=显示像素/画布像素(可<1), originX/Y=光栅区域画布左上角,
 // rtW/rtH=RT实际像素(0=整画布×scale) → RT覆盖画布可见区域按显示分辨率光栅化
 // (任意放大都清晰, 内存由视口有界)。scale=1且origin=0与旧口径逐字一致(保存路径)
+// (#14591/#14597) fastNearestPress=true=实时渲染快速路径(采样点最近锚点压力
+// O(采样+锚点)滑窗推进, 全量扫描=O(采样×锚点)长笔画重渲数百ms卡死UI);
+// 缺省false=显示/保存/合成口径全量扫描逐位不变
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
                             uint32_t dstRT, float scale = 1.f,
                             float originX = 0.f, float originY = 0.f,
-                            int rtW = 0, int rtH = 0);
+                            int rtW = 0, int rtH = 0, bool fastNearestPress = false);
 // 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
 bool layerVectorData(const Layer& l, VectorCurveData& out);
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,

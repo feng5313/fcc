@@ -329,7 +329,8 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
 // scale=1且origin=0与旧口径逐字一致(保存/缩略图路径)。
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
                             uint32_t dstRT_, float scale,
-                            float originX, float originY, int rtW, int rtH) {
+                            float originX, float originY, int rtW, int rtH,
+                            bool fastNearestPress) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0) return false;
     render::TexHandle dstRT = (render::TexHandle)dstRT_;
@@ -407,6 +408,26 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                 // 逆变换: px = norm*canvas*ss - origin*ss → norm=(px/ss+origin)/canvas
                 const float invW = 1.f / (float)canvasW;
                 const float invH = 1.f / (float)canvasH;
+                if (fastNearestPress) {
+                    // (#14591/#14597) 实时渲染快速路径: 采样沿锚点序单调推进,
+                    // 最近锚点逐采样推进≤1(±8窗口兜自交回退), O(采样+锚点);
+                    // 全量扫描O(采样×锚点)=长笔画每次全量重渲数百ms卡死UI
+                    // (#14597实测)。仅实时链启用, 显示/保存口径逐位不变。
+                    size_t k = 0;
+                    for (size_t i = 0; i < px.size(); i++) {
+                        float nx = (px[i].x / ss + originX) * invW;
+                        float ny = (px[i].y / ss + originY) * invH;
+                        size_t lo = k > 8 ? k - 8 : 0;
+                        size_t hi = std::min(src.size(), k + 9);
+                        float best = 1e30f, pr = 1.f;
+                        for (size_t j = lo; j < hi; j++) {
+                            float ddx = src[j].x - nx, ddy = src[j].y - ny;
+                            float d2 = ddx * ddx + ddy * ddy;
+                            if (d2 < best) { best = d2; pr = src[j].pressure; k = j; }
+                        }
+                        pxP[i] = pr;
+                    }
+                } else {
                 for (size_t i = 0; i < px.size(); i++) {
                     float nx = (px[i].x / ss + originX) * invW;
                     float ny = (px[i].y / ss + originY) * invH;
@@ -417,6 +438,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                         if (d2 < best) { best = d2; pr = a.pressure; }
                     }
                     pxP[i] = pr;
+                }
                 }
             }
         }
