@@ -1012,12 +1012,18 @@ public:
 
     void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4& mvp, float alpha,
                     float shadowPadX, float shadowPadY, float shadowOpacity,
-                    bool premulSample = false) override {
+                    bool premulSample = false, const float* uvRect = nullptr) override {
         auto mit = m_meshes.find(mesh); if (mit == m_meshes.end()) return;
         auto tit = g_dx11Textures.find(tex); if (tit == g_dx11Textures.end()) return;
         auto& m = mit->second; auto* ctx = g_dx11.context;
 
-        struct { float mvp[16]; } vsData; memcpy(vsData.mvp, mvp, 64);
+        // (#2878) uUvRect: 顶点UV仿射变换(恒等默认=逐位原语义); 见vs.hlsl
+        struct VsData { float mvp[16]; float uvRect[4]; } vsData;
+        memcpy(vsData.mvp, mvp, 64);
+        if (uvRect) { vsData.uvRect[0] = uvRect[0]; vsData.uvRect[1] = uvRect[1];
+                      vsData.uvRect[2] = uvRect[2]; vsData.uvRect[3] = uvRect[3]; }
+        else { vsData.uvRect[0] = 1.f; vsData.uvRect[1] = 1.f;
+               vsData.uvRect[2] = 0.f; vsData.uvRect[3] = 0.f; }
         D3D11_MAPPED_SUBRESOURCE mp = {};
         if (SUCCEEDED(ctx->Map(m_cbufVS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &vsData, sizeof(vsData)); ctx->Unmap(m_cbufVS, 0); }
         // 17 floats = 80B — 前8个为原有参数, 中8个为 VR 立体重投影参数,
@@ -2555,11 +2561,13 @@ public:
         endPaintTarget();
     }
 
-    // (#14072-7/#2878) 边线区域挖除: dst.a *= (1-M), RGB保持。(#2878)覆盖mask
-    // M=saturate(src.a/opacity): 主体全挖(完全遮盖填充#14489)/AA软边按a/opac
-    // ity比例保留填充(#14497)/颗粒间隙(a=0)保留填充(#14490)。
+    // (#2878九轮·黑缝根修) 边线与填充的**premul加法合成**(挖除+合成一步):
+    // 旧链=erase(a×(1-M))→composite(over (1-s.a)二次衰减)→AA过渡带alpha谷
+    // (黑底图透黑=风主令"边线和填充区的AA区露出黑色底色"); 新链=加法让位
+    // (out.a=d.a×(1-M)+s.a, 填充满时AA恒满零谷), 见erase_tex_ps.hlsl。
     // dst取快照(读写同纹理禁止), Replace直写
-    void eraseTexPass(TexHandle dstRT, TexHandle srcTex, float opacity) override {
+    void eraseTexPass(TexHandle dstRT, TexHandle srcTex, float opacity,
+                      bool doErase) override {
         if (!m_eraseTexPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
             return;
@@ -2590,6 +2598,7 @@ public:
         struct EraseTexCB { float p0[4]; };
         EraseTexCB cb = {};
         cb.p0[0] = 1.f / std::max(opacity, 1e-3f);   // (#2878) invOpacity=覆盖mask分母
+        cb.p0[1] = doErase ? 1.f : 0.f;               // (#2878九轮) 闭合填充挖除标志
         if (!writeCB(&m_eraseTexCB, sizeof(cb), &cb)) return;   // 快照留在缓存
         if (!beginPaintTarget(dstRT)) return;                   // 快照留在缓存
         drawEditorPassQuad(m_eraseTexPS, m_eraseTexCB, qit->second.srv,
@@ -3609,7 +3618,8 @@ public:
         D3D11_BUFFER_DESC cbd = {};
         cbd.Usage = D3D11_USAGE_DYNAMIC; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        cbd.ByteWidth = 64; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufVS);
+        // (#2878) VS CB=mvp(64B)+uUvRect(16B)=80B (与renderMesh VsData/vs.hlsl一致)
+        cbd.ByteWidth = 80; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufVS);
         cbd.ByteWidth = 80; g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cbufPS);   // 17 floats(68B)→对齐80
         return true;
     }

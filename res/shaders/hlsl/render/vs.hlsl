@@ -1,5 +1,9 @@
 
-cbuffer Constants : register(b0) { float4x4 uMVP; };
+cbuffer Constants : register(b0) { float4x4 uMVP; float4 uUvRect; };
+// (#2878风主令·所有模式共用渲染代码) uUvRect=(scaleU,scaleV,offU,offV):
+// 顶点UV仿射变换 — 同一张"画布子区域"矢量RT可贴到整图UV域的物理变形网格
+// (WARP/mesh路径), 使看图/编辑/WARP/退出交接共用同一RT与同一MVP数学,
+// 仅显示载体(mesh变形 vs quad平面)不同; 恒等(1,1,0,0)=原语义逐位不变。
 cbuffer DeformCB : register(b1) { uint g_DeformEnabled; uint g_VertexCount; float2 g_pad; };
 StructuredBuffer<float4> g_DeformBuffer : register(t0);
 struct VS_IN { float3 pos : POSITION; float2 uv : TEXCOORD0; };
@@ -21,6 +25,6 @@ VS_OUT main(VS_IN i, uint vid : SV_VertexID) {
         else if (i.pos.y < -0.999) xy.y = clamp(xy.y, -1.001, -0.999);
     }
     o.pos = mul(uMVP, float4(xy, 0, 1));
-    o.uv = i.uv;
+    o.uv = i.uv * uUvRect.xy + uUvRect.zw;
     return o;
 }

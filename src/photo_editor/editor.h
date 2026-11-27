@@ -241,8 +241,8 @@ struct Layer {
         float gx1 = 0.f, gy1 = 0.f;           // 渐变控制点1(画布归一化坐标)
         float gx2 = 1.f, gy2 = 1.f;           // 渐变控制点2(画布归一化坐标)
         int gradMode = 0;                     // 渐变模式(#2858): 0=线性 1=径向 2=角度(与ctx.gradient.type一致)
-        // (#14519) 压感调制(同brush开关快照; 锚点级pressure见CurvePt):
-        // prSz=压力调制dab半径(×pow(p,0.75)), prOp=压力调制dab不透明度(×p)
+        // (#14524) 压感调制已改为硬度线性插值(渲染端统一, 见editorStrokeDab/
+        // paintEdgeDabs): prSz/prOp字段**废弃保留**仅为旧档序列化兼容, 渲染不读
         bool prSz = true, prOp = false;
     };
     std::vector<VectorStyle> curveStyles;     // 与curveAnchors一一对应
@@ -250,6 +250,11 @@ struct Layer {
     // 且不参与限制范围(不进eraseMask) — 风主令#13998
     std::vector<char> curveOpen;
     bool isVectorLayer = false;               // 矢量图标记: 线框以GPU矢量渲染参与显示合成
+    // (#2878) 矢量笔迹进行中(增量dab直画vectorTex): 显示/合成链直通现有RT
+    // 不按签名重渲(锚点未填, 重渲=清空=笔迹不显示); 收尾editorFinishVectorStroke
+    // 填锚点+清标志→签名变化→ensure幂等全量重渲(与增量数学恒等=零跳变)。
+    // 与像素模式同架构: RT+增量dab直画显示, 唯一区别=收尾转矢量曲线(锚点)
+    bool vectorStrokeLive = false;
     // GPU矢量内容渲染缓存(画布尺寸RGBA8): 签名变化即重建, 编辑器/看图共用
     uint32_t vectorTexHandle = 0;             // render::TexHandle
     int vectorTexW = 0, vectorTexH = 0;
@@ -474,16 +479,17 @@ struct EditorContext {
     Selection selection;
 
     // 参数 (画笔/橡皮分离)
-    // pressureSize/pressureOpacity: 压感笔压力调制半径(pow(p,0.75))/不透明度;
-    // 触摸与鼠标=满压(1.0)不受影响 (见 editor_ui.cpp Tool::Brush/Eraser)
+    // (#14524风主令) 压感调制=大小与透明度同时控制, 比例由硬度线性插值:
+    // 硬度0=最软毛笔(只控大小, 半径×pow(p,0.75)); 硬度1=金刚石笔(只控透明
+    // 度, 不透明度×p); 中间值两者线性分配(半径×pow(p,0.75(1-h))+不透明度
+    // ×pow(p,h))。无压感笔(鼠标/触摸)=满压1.0不受影响。喷枪(shape==2)完全
+    // 不受压感控制(叠加纯由时间决定)。
     struct { float size=20.f, hardness=0.8f, opacity=1.f; uint8_t color[4]={255,128,0,255}; bool smooth=true;   // (#2862) 前景色默认橙
              BrushShape shape=BrushShape::Round;
              bool vectorMode=true;    // (#2830/#14072-7风主令) 矢量图默认勾选: 画笔生成矢量非闭合曲线并向下合并到矢量线框层
              bool bindFrame=false;    // (#2830) 绑定线框: 点击线框锚点绑定边线与画笔(不画不拖锚点)
-             bool pressureSize=true; bool pressureOpacity=false;   // 压感调制(8fe4410d9)
     } brush;
-    struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round;
-             bool pressureSize=true; bool pressureOpacity=false; } eraser;
+    struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={255,255,255,255}; int type=0; } gradient;   // (#2862) 背景色(c2)默认白
     struct { std::string text; float fontSize=32.f; std::string fontFamily; } textParams;
 
@@ -842,18 +848,40 @@ uint64_t layerVectorSignature(const Layer& l);
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
 // (#2846/#2847) 确保图层显示矢量RT为最新: 按共用区域口径(画布可见区域×显示像素比,
 // 独立缓存, 与保存口径ensureLayerVectorTexture互不干扰); 区域/系数/内容变化即重建
+// (#2878) 内部挂进程级共享缓存: Layer字段=弱引用
 uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
                                          const VectorDisplayRegion& region);
-// (#2847风主令) 矢量显示RT唯一实现(编辑/看图共用): 调用方持槽位(tex/w/h/sig)与
-// 内容签名(区域+系数须已由调用方混入), 命中即复用零重建, 失效即按region重渲;
-// 槽位拥有纹理所有权。返回0=不可用
-uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
-                                   uint64_t& slotSig, uint64_t contentSig,
-                                   int canvasW, int canvasH,
-                                   const VectorCurveData& data,
-                                   const VectorDisplayRegion& region);
-// (#2847风主令) 矢量光栅系数封顶(编辑/看图共用): min(目标ss, 实际显示比向下1/8
-// 量化), ≥1 → 恒不高于实际显示比(不欠覆盖屏幕边缘)且RT像素需求由视口有界
+// (#2878风主令·四模式渲染统一) 进程级矢量显示RT**唯一共享缓存**: 编辑/看图/
+// WARP/退出交接全部模式共用 — 键=内容签名(区域已混入), 同内容同区域=同一张
+// RT → 跨模式命中(进编辑复用看图RT/退出编辑看图复用编辑RT=逐位一致零跳变);
+// 纹理所有权归缓存(LRU+文档换代); Layer.vectorDispTex=弱引用。
+// vectorDisplayCacheReset: 文档指纹/画布换代全清(幂等, 看图侧驱动)
+void vectorDisplayCacheReset(uint64_t docFp, int canvasW, int canvasH);
+uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canvasH,
+                                     const VectorCurveData& data,
+                                     const VectorDisplayRegion& region);
+// (#2878) 内容规范签名+区域混入键(编辑/看图/WARP三链同式): 渲染输入
+// VectorCurveData的规范哈希 — 跨模式同内容同键(旧两套签名函数键值域不同=
+// 统一缺口), 与regionMixKey异或构成共享缓存完整键
+uint64_t vectorCurveDataSignature(const VectorCurveData& vd);
+uint64_t regionMixKey(const VectorDisplayRegion& region);
+// (#2878十轮·风主令"所有模式共用渲染代码") 矢量显示**唯一上屏函数**:
+// 所有模式(看图/编辑/WARP/退出交接)的MVP数学+premul采样+RT收敛到此;
+// layerRot/layerSX/layerSY=层自身变换(编辑传Layer实际值, 看图fcp层无
+// 变换字段传0/1/1 — 同一数据同一数学); warpMvp=WARP/mesh载体主图mvp
+// (变形与图内容同一映射, nullptr=平面quad走buildCanvasLayerShowMVP);
+// uvRect=(scaleU,scaleV,offU,offV) WARP网格顶点UV仿射→同一张区域RT
+// (含阴影pad复合, nullptr=恒等) — 四模式命中同一张RT逐位一致
+void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
+                         const VectorDisplayRegion& region, bool regionQuad,
+                         int fboW, int fboH, float showScale,
+                         float viewRot, float viewOffX, float viewOffY,
+                         float layerW, float layerH, float layerOffX, float layerOffY,
+                         float layerRot, float layerSX, float layerSY,
+                         render::MeshHandle mesh, const render::Mat4* warpMvp,
+                         const float* uvRect, float opacity);
+// (#2847/#14550) 矢量光栅系数封顶(编辑/看图共用): min(目标ss, 实际显示比)
+// 精确值 ≥1 → 静定后RT texel 1:1对齐屏幕(所见即所得, 废除旧1/8量化拉伸)
 float vectorDisplayRasterScale(float ss, float showScale);
 // (#2847风主令) 矢量显示区域唯一口径: 区域=视口四角按**实际显示比showScale**逆变换
 // (与显示quad同一数学)并裁剪到画布 → 恒完整覆盖可见区(露白底根修); rasterScale=
@@ -878,7 +906,8 @@ void buildCanvasLayerShowMVP(render::Mat4& mvp, float lW, float lH,
                              float viewOffX, float viewOffY);
 // (#2847) 矢量清晰渲染公共口径(图片编辑/看图共用): targetRatio=**目标**显示
 // 像素/画布像素(画布尺寸+v.targetScale口径) → 超采样系数; zoomActive(缩放动画
-// 中)/目标未静定时保持上次值, 到位后更新一次; slot=0看图/1编辑(独立latch)
+// 中)/目标未静定时保持上次值, 到位后更新一次; (#2878四模式统一)slot参数已
+// 废弃: 单槽latch所有模式共用(编辑与看图同一g_viewer几何, 系数连续)
 float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
                                bool zoomActive, int slot = 0);
 void releaseLayerVectorTexture(Layer& l);

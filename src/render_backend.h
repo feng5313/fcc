@@ -209,11 +209,15 @@ public:
   // 阴影 uniform 控制 UV [0,1] 外部的柔和阴影渲染。
   // premulSample=true: straight纹理在premul域插值采样(逐texel rgb*a再加权),
   // 任意缩放时透明邻域不再把半透明边缘压暗 — 矢量图线框显示暗边根治(#2847)
+  // uvRect=(scaleU,scaleV,offU,offV) (#2878风主令·所有模式共用渲染代码):
+  // 顶点UV仿射变换 — 同一张画布子区域矢量RT可贴到整图UV域的物理变形网格
+  // (WARP/mesh路径), 使四模式命中同一张RT逐位一致; nullptr=恒等(原语义)
   virtual void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4 &mvp,
                           float alpha = 1.0f, float shadowSpreadUvX = 0.0f,
                           float shadowSpreadUvY = 0.0f,
                           float shadowOpacity = 0.0f,
-                          bool premulSample = false) = 0;
+                          bool premulSample = false,
+                          const float* uvRect = nullptr) = 0;
 
   // 渲染动态网格（布料专用）：简单纹理映射，无阴影逻辑
   // UV 直接作为纹理坐标采样，适合 [0,1] 归一化顶点坐标
@@ -456,7 +460,11 @@ public:
   // 边线主体(a≥opacity)填充全挖(不论是否半透明完全遮盖渐变填充#14489),
   // dab抗锯齿软边按a/opacity比例保留填充(AA区与填充融合#14497), 未覆盖处
   // (a=0颗粒间隙)填充保留(#14490)。
-  virtual void eraseTexPass(TexHandle dstRT, TexHandle srcTex, float opacity) {
+  // (#2878九轮) 边线与填充的premul加法合成(挖除+合成一步, 黑缝根修):
+  // doErase=true=闭合填充曲线(M=边线覆盖挖除让位+加法补回, AA零谷);
+  // false=非闭合纯加法叠加。见erase_tex_ps.hlsl
+  virtual void eraseTexPass(TexHandle dstRT, TexHandle srcTex, float opacity,
+                            bool doErase = true) {
     (void)dstRT; (void)srcTex; (void)opacity;
   }
   // (#2852) 矢量反相挖孔: dst(premul RGBA)整体×(1-cov.r) — covTex=

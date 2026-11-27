@@ -193,11 +193,21 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
         strokeComputeDabsCore(px[i-1].x, px[i-1].y, px[i].x, px[i].y, radius, st.shape,
                               st.opacity, 1.f, false, &ds, dabX, dabY,
                               dabOpacity, 0.f);
-        // 段内dab压力=段首压力(像素笔迹=每段调用单压力的段阶梯语义,
-        // 增量渲染与全量重渲浓度一致)
+        // (#14524) 段内dab压力=两端锚点压力**线性插值**(按dab在段内位置t) —
+        // 相邻控制点压力不同时连线渲染平滑过渡(粗细渐变), 非段首阶梯突变;
+        // 像素笔迹每段单压力为实时采样粒度, 矢量锚点级压力→插值=正确语义
         float p0 = pxP.empty() ? 1.f : (i - 1 < pxP.size() ? pxP[i-1] : 1.f);
-        for (size_t k = 0, n = dabX.size() - before; k < n; k++)
-            dabP.push_back(p0);
+        float p1 = pxP.empty() ? 1.f : (i < pxP.size() ? pxP[i] : 1.f);
+        const float sdx = px[i].x - px[i-1].x, sdy = px[i].y - px[i-1].y;
+        const float segLen2 = sdx * sdx + sdy * sdy;
+        for (size_t k = 0, n = dabX.size() - before; k < n; k++) {
+            float t = 0.f;
+            if (segLen2 > 1e-12f) {
+                float ddx = dabX[before + k] - px[i-1].x, ddy = dabY[before + k] - px[i-1].y;
+                t = std::clamp((ddx * sdx + ddy * sdy) / segLen2, 0.f, 1.f);
+            }
+            dabP.push_back(p0 + (p1 - p0) * t);
+        }
         // (#14072-7/#2878) 段无dab(间距残差>段长的跳段): 补段起点dab并
         // 重置间距残差 — 旧版只补点不重置remDist, 连续跳段时残差继续
         // 累积(段起点间出现>spacing空隙=边线带内竖向绿缝根因)
@@ -228,17 +238,33 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
         strokeComputeDabsCore(px.back().x, px.back().y, px[0].x, px[0].y, radius,
                               st.shape, st.opacity, 1.f, false, &ds, dabX, dabY,
                               dabOpacity, 0.f);
+        // (#14524) 闭合段dab压力=尾→首线性插值(平滑过渡)
         float p0 = pxP.empty() ? 1.f : pxP.back();
-        for (size_t i = 0; i < dabX.size() - before; i++)
-            dabP.push_back(p0);
+        float p1 = pxP.empty() ? 1.f : pxP[0];
+        const float sdx = px[0].x - px.back().x, sdy = px[0].y - px.back().y;
+        const float segLen2 = sdx * sdx + sdy * sdy;
+        for (size_t k = 0, n = dabX.size() - before; k < n; k++) {
+            float t = 0.f;
+            if (segLen2 > 1e-12f) {
+                float ddx = dabX[before + k] - px.back().x, ddy = dabY[before + k] - px.back().y;
+                t = std::clamp((ddx * sdx + ddy * sdy) / segLen2, 0.f, 1.f);
+            }
+            dabP.push_back(p0 + (p1 - p0) * t);
+        }
     }
 }
 
 // (#2878) 边线绘制=像素笔迹同一paintDabs调用(blendMode=0: 喷枪shape==2
 // 自动走ADD累积/粉笔·圆形·斜条走MAX — 与像素模式混合语义逐位一致;
 // 旧blendMode=3(MAX+满基alpha)被废除: 风主令矢量与像素零差异)。
-// (#14519) 压力分桶: dab压力→桶内同压力, 半径×pow(p,0.75)(prSz)/
-// 不透明度×p(prOp)与像素笔迹实时调制同式; 桶数32视觉平滑。
+// (#14524风主令) 压力分桶: dab压力→桶内同压力, 压感调制=大小+透明度由
+// **硬度**线性插值(硬度0=毛笔只控大小pow(p,0.75), 硬度1=金刚石只控透明
+// 度p, 中间线性分配; 与editorStrokeDab实时调制同式; 喷枪完全不受压感—
+// 叠加纯由时间决定); prSz/prOp字段废弃; 桶数32视觉平滑。
+// (#14526风主令) 喷枪压力=同位置合并组的**叠加次数**(可>1, 不clamp):
+// dab alpha×clamp(p,1,8.3)=n次dab ADD叠加的线性等效(0.12基alpha×8.3≈
+// 饱和); 相邻组压力经computeEdgeDabs段内线性插值=浓度沿连线渐变; 压感笔
+// 喷枪实时压力恒1不受影响。
 // (#2878) deterministicSeed=true: 颗粒种子确定性 — 喷枪per-dab位置哈希
 // (互补=连续喷涂); 粉笔strokeSeed=首锚点归一化坐标哈希(editor::vectorStrokeSeed,
 // 调用方传入)整笔画共用(重叠不互补=颗粒感+露填充色#14490, 像素模式per-stroke
@@ -253,21 +279,37 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
     if (dabX.empty() || !B) return false;
     const float baseRadius = std::max(st.size, 0.f) * 0.5f * ss;   // (#2846) 半径×ss
     const int kBuckets = 32;
+    // (#14526) 喷枪压力域[0,8.3](合并组叠加量), 其他形状[0,1](压感)
+    const bool spray = (st.shape == 2);
+    const float kSprayMax = 8.3f;
     static std::vector<int> bIdx[kBuckets];
     for (int k = 0; k < kBuckets; k++) bIdx[k].clear();
     for (size_t i = 0; i < dabX.size(); i++) {
-        float p = (i < dabP.size()) ? std::clamp(dabP[i], 0.f, 1.f) : 1.f;
-        int k = std::min(kBuckets - 1, (int)(p * kBuckets));
+        float p = (i < dabP.size()) ? dabP[i] : 1.f;
+        if (!spray) p = std::clamp(p, 0.f, 1.f);
+        int k = spray
+            ? std::min(kBuckets - 1, (int)(std::min(p, kSprayMax) / kSprayMax * kBuckets))
+            : std::min(kBuckets - 1, (int)(p * kBuckets));
         bIdx[k].push_back((int)i);
     }
+    // (#14524) 压感调制参数(硬度线性插值; 喷枪shape==2不受压感)
+    const float modH = (st.shape == 2) ? -1.f : std::clamp(st.hardness, 0.f, 1.f);
     static std::vector<float> bx, by;
     for (int k = 0; k < kBuckets; k++) {
         if (bIdx[k].empty()) continue;
-        float p = (k + 0.5f) / kBuckets;
         float radius = baseRadius;
-        if (st.prSz) radius *= std::max(0.05f, std::pow(p, 0.75f));
         float bucketOpa = std::clamp(opa, 0.f, 1.f);
-        if (st.prOp) bucketOpa *= std::max(0.02f, p);
+        if (spray) {
+            // (#14526) 喷枪: 桶压力=叠加量→alpha×clamp(p,1,8.3)
+            float p = (k + 0.5f) * (kSprayMax / kBuckets);
+            bucketOpa *= std::clamp(p, 1.f, kSprayMax);
+        } else {
+            float p = (k + 0.5f) / kBuckets;
+            if (modH >= 0.f) {
+                radius *= std::max(0.05f, std::pow(p, 0.75f * (1.f - modH)));
+                bucketOpa *= std::max(0.02f, std::pow(p, modH));
+            }
+        }
         bx.clear(); by.clear();
         for (int idx : bIdx[k]) { bx.push_back(dabX[idx]); by.push_back(dabY[idx]); }
         if (!B->beginPaintTarget(dstRT)) return false;
@@ -525,18 +567,18 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                                   st.color[0] / 255.f, st.color[1] / 255.f,
                                   st.color[2] / 255.f, dabOpacity, chalkSeed);
                 }
-                // 承载RT整体over合成进矢量RT(straight-alpha 1:1)
-                // (#2878) 先挖除填充再合成边线(边线区域填充不贡献):
-                // 覆盖mask M=saturate(a/st.opacity) — 边线主体(a≥opacity)
-                // 填充全挖(不论半透明与否完全遮盖渐变填充#14489, 边线显示
-                // 纯边线色), dab抗锯齿软边(a<opacity)按a/opacity比例保留填充
-                // (AA区与填充色宽融合带#14497), 颗粒间隙(a=0, 喷枪/粉笔)
-                // 填充原样保留露出填充色(#14490风主令)。
-                // (#2852) 反相闭合线框同样先挖后画: 边线覆盖外部线框的渐变填充
-                if (edgeOk && !open && (gradOn || inv))
-                    B->eraseTexPass(dstRT, edgeRT, st.opacity);
+                // (#2878九轮·黑缝根修) 挖除+合成一步(premul加法, erase_tex_ps):
+                // 旧链=erase(a×(1-M))→composite(over (1-s.a)二次衰减)→AA过渡
+                // 带alpha谷(黑底图透黑=风主令"边线和填充区的AA区露出黑色底
+                // 色"); 新链=out.a=d.a×(1-M)+s.a(挖除让位量=边线补回量, 加法)
+                // — 填充不透明时AA过渡带总alpha恒满零谷零黑缝, 颜色=边线渐
+                // 入填充; 主体(s.a≥op)填充全让位=纯边线色(#14489); 颗粒间隙
+                // (s.a=0, 喷枪/粉笔)填充保留露出填充色(#14490)。
+                // doErase=闭合填充曲线(挖除让位); 非闭合=纯加法(边线独立叠加)
+                // (#2852) 反相闭合线框同样挖除让位: 边线覆盖外部线框的渐变填充
                 if (edgeOk)
-                    B->compositeTexPass(dstRT, edgeRT, render::INVALID_TEX, 0, 0, 0xF);
+                    B->eraseTexPass(dstRT, edgeRT, st.opacity,
+                                    !open && (gradOn || inv));
             }
         }
     };   // processCurve
@@ -557,8 +599,8 @@ void releaseLayerVectorTexture(Layer& l) {
         render::g_backend->destroyTexture((render::TexHandle)l.vectorTexHandle);
     l.vectorTexHandle = 0;
     l.vectorTexW = 0; l.vectorTexH = 0; l.vectorSig = 0;
-    if (l.vectorDispTexHandle && render::g_backend)
-        render::g_backend->destroyTexture((render::TexHandle)l.vectorDispTexHandle);
+    // (#2878) vectorDispTex=进程级共享缓存弱引用(所有模式共用RT): 不在此
+    // 销毁(缓存LRU/文档换代统一管理; Layer析构后RT仍可被其他模式命中复用)
     l.vectorDispTexHandle = 0;
     l.vectorDispTexW = 0; l.vectorDispTexH = 0; l.vectorDispSig = 0;
 }
@@ -567,7 +609,15 @@ void releaseLayerVectorTexture(Layer& l) {
 // **目标**显示像素/画布像素(调用方一律以画布尺寸 + v.targetScale为基准, 两
 // 模式同参同果)。缩放动画中或未静定(<150ms)时沿用上次系数 → RT只在缩放到位
 // 后重建一次; 动画期间沿用旧RT并在premul域插值显示(renderMesh premulSample),
-// 故尺寸错位不产生暗边。分槽独立latch(slot 0=看图/1=编辑), 互不串扰(#2846根修)。
+// 故尺寸错位不产生暗边。
+// (#2878风主令·四模式渲染统一) 分槽废除: 编辑/看图/WARP/退出交接共用**单槽**
+// latch — 同一画布同一系数 → 同一RT分辨率 → 所有模式AA质量逐位一致(旧分槽
+// 使编辑与看图各自量化系数, 同屏两套RT口径=五种渲染效果差异的根因之一;
+// 编辑与看图本就用同一g_viewer几何, 切换时系数连续=退出编辑零跳变)。
+// (#14550/#14551风主令·所见即所得) 废除1/8向上量化: 静定后系数=精确目标
+// 显示比(RT texel 1:1对齐屏幕=编辑所见即所得); 旧量化使show非1/8整数倍时
+// RT按show/rs≈1.03拉伸=风主实测"看图模式矢量图被小幅放大"。RT重建频率由
+// 150ms静定门槛约束(手势动画期latch保持旧值), 静定后show本身稳定不变。
 // (#2847续) 画布级内存上限已移出本函数: RT=可见区域×显示比(视口有界), 旧
 // "画布×ss≤16.7M像素"护栏是"放大到一定比例矢量不再变清晰"的根因。
 float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
@@ -577,11 +627,10 @@ float vectorDisplaySuperSample(float targetRatio, int canvasW, int canvasH,
         float pending = -1.f;                   // 待生效系数(目标已变)
         std::chrono::steady_clock::time_point since{};
     };
-    static SlotState s_state[2];
-    if (slot < 0 || slot > 1) slot = 0;
-    SlotState& st = s_state[slot];
+    static SlotState s_state;
+    (void)slot;   // (#2878) 历史分槽参数保留兼容, 一律共槽
+    SlotState& st = s_state;
     float want = targetRatio;
-    if (want > 1.001f) want = std::ceil(want * 8.f) / 8.f;   // 1/8步进量化(RT尺寸稳定)
     if (want > 1024.f) want = 1024.f;
     if (want < 1.f) want = 1.f;   // 缩小于100%: 可见区域=整画布, 按画布分辨率光栅
     (void)canvasW; (void)canvasH;
@@ -611,11 +660,15 @@ float clampFullCanvasScale(float want, int canvasW, int canvasH) {
 // (#2847风主令) 矢量光栅系数封顶口径(编辑/看图共用): 目标系数ss(缩放静定后=
 // 实际显示比)与**当前实际显示比**取小者 → RT像素需求由视口尺寸有界, 缩放动画
 // 期不会因"整幅画布×旧高ss"反复分配数十MB级大纹理(#2846露桌面闪烁根因)。
-// 向下1/8量化: 恒不高于实际显示比 → quad覆盖(视口/rs)≥可见画布范围, 屏幕边缘
-// 不会欠覆盖(风主实测"放大十几倍只有边缘闪白"=旧向上量化欠覆盖); <100%取1。
+// (#14550/#14551风主令·所见即所得) 废除向下1/8量化: 静定后rs=精确min(ss,show)
+// → RT texel 1:1对齐屏幕像素(编辑所见即所得, 零拉伸); 旧floor量化在show非
+// 1/8整数倍时RT按show/rs≈1.03倍拉伸显示=风主实测"看图模式矢量图被小幅放大
+// +四模式渲染效果不同"。手势动画期ss latch滞后 → rs<show=旧RT临时拉伸过渡
+// (premul域插值显示无暗边, 150ms静定即精确重建一次; 动画期逐帧重建RT是GPU
+// 成本不可行); gestureActive时vectorDisplayRegion按固定网格+视口约束给出
+// 稳定rasterScale → sig稳定零重渲。
 float vectorDisplayRasterScale(float ss, float showScale) {
     float want = std::min(ss, showScale);
-    if (want > 1.001f) want = std::floor(want * 8.f) / 8.f;   // 向下量化=不欠覆盖
     return want < 1.f ? 1.f : want;
 }
 
@@ -701,71 +754,188 @@ bool vectorLayerCanvasAligned(const Layer& l, int canvasW, int canvasH) {
            std::abs(l.scaleX - 1.f) < 0.001f && std::abs(l.scaleY - 1.f) < 0.001f;
 }
 
-// (#2847风主令) 矢量显示RT唯一实现(图片编辑/看图共用同一函数): 调用方提供
-// 自有槽位(tex/w/h/sig)与内容签名(区域+系数已由调用方混入), 命中即复用(零重建),
-// 失效即按 region(画布子区域×rasterScale) 重渲。槽位拥有纹理所有权: 编辑侧=Layer
-// 字段(随层释放), 看图侧=按.fcc图层条目键的进程级缓存。纯GPU光栅化, 无CPU中转。
-uint32_t ensureVectorDisplayRTSlot(uint32_t& slotTex, int& slotW, int& slotH,
-                                   uint64_t& slotSig, uint64_t contentSig,
-                                   int canvasW, int canvasH,
-                                   const VectorCurveData& data,
-                                   const VectorDisplayRegion& region) {
+// (#2878十轮·风主令"所有模式共用渲染代码") 矢量显示**唯一上屏函数**: 任何
+// 模式(看图/编辑/WARP/退出交接)的矢量内容上屏都经此 — MVP数学唯一
+// (buildCanvasLayerShowMVP, 子区域RT口径或整层口径含层旋转/缩放; WARP传主图
+// mvp=变形载体与图内容逐位对齐) + premul域插值采样唯一(renderMesh第8参=true)
+// + RT唯一(共享缓存同sig同张)。uvRect=(scaleU,scaleV,offU,offV): WARP变形
+// 网格经VS UV仿射采样同一张画布子区域RT(含主图阴影pad复合映射, PS pad传0),
+// 旧版"整画布独立RT+主图mvp阴影拉伸"=第4种效果的根源, 已废除。
+void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
+                         const VectorDisplayRegion& region, bool regionQuad,
+                         int fboW, int fboH, float showScale,
+                         float viewRot, float viewOffX, float viewOffY,
+                         float layerW, float layerH, float layerOffX, float layerOffY,
+                         float layerRot, float layerSX, float layerSY,
+                         render::MeshHandle mesh, const render::Mat4* warpMvp,
+                         const float* uvRect, float opacity) {
+    auto* B = render::g_backend;
+    if (!B || tex == render::INVALID_TEX || mesh == render::INVALID_MESH) return;
+    render::Mat4 mvp;
+    if (warpMvp) {
+        // WARP/mesh载体: 主图mvp(含阴影缩放, 变形位移与图内容同一映射);
+        // UV映射由uvRect完成(顶点UV→RT子区域texel, pad已复合)
+        memcpy(mvp, *warpMvp, sizeof(mvp));
+    } else if (regionQuad) {
+        // 子区域RT: quad覆盖该画布子区域(画布对齐层内容=画布坐标)
+        buildCanvasLayerShowMVP(mvp, region.x1 - region.x0, region.y1 - region.y0,
+                                region.x0, region.y0, 0.0f, 1.0f, 1.0f,
+                                canvasW, canvasH, fboW, fboH, showScale,
+                                viewRot, viewOffX, viewOffY);
+    } else {
+        // 整层口径(非对齐层/进行中笔迹vectorTex画布1:1): 层自身几何含旋转/缩放
+        buildCanvasLayerShowMVP(mvp, layerW, layerH, layerOffX, layerOffY,
+                                layerRot, layerSX, layerSY,
+                                canvasW, canvasH, fboW, fboH, showScale,
+                                viewRot, viewOffX, viewOffY);
+    }
+    // straight-alpha矢量RT必须premul域插值(所有模式同一采样口径);
+    // uvRect=nullptr恒等(quad/编辑), =region映射(WARP变形网格采样同一RT)
+    B->renderMesh(mesh, tex, mvp, opacity, 0, 0, 0, true, uvRect);
+}
+
+// (#2878风主令·四模式渲染统一) 矢量显示RT**进程级唯一缓存**: 所有模式
+// (编辑/看图/WARP/退出交接)共用 — 键=内容签名sig(调用方已混入区域), LRU
+// 上限kMax; 文档指纹/画布换代全清。层身份不入键: 同内容同区域=同一RT
+// (内容签名含全部锚点/样式, 不同层内容不同则键必不同; 复制层同内容共享
+// 同一张RT无害) → 跨模式命中同一张RT = 渲染结果逐位一致:
+// · 进编辑=复用看图渲好的RT(零重建零跳变)
+// · 退出编辑=看图首帧命中编辑最后渲染的RT(交接帧与看图帧一致)
+// 纹理所有权归缓存; Layer.vectorDispTexHandle=弱引用(显示/回读, 不销毁)。
+// LRU: 每帧显示中的层touch=不被淘汰; 被淘汰层下次请求按sig幂等重渲(无害)。
+struct SharedVecRTSlot { uint32_t tex = 0; int W = 0, H = 0;
+                         uint64_t sig = 0; uint64_t use = 0; };
+static std::vector<SharedVecRTSlot> s_sharedVecRT;
+static uint64_t s_sharedVecClock = 0, s_sharedVecFp = 0;
+static int s_sharedVecCW = 0, s_sharedVecCH = 0;
+
+// 文档/画布换代清理(幂等; backend存活才销毁纹理, 否则等进程退出统一回收)
+void vectorDisplayCacheReset(uint64_t docFp, int canvasW, int canvasH) {
+    auto* B = render::g_backend;
+    if (s_sharedVecCW == canvasW && s_sharedVecCH == canvasH &&
+        s_sharedVecFp == docFp) return;
+    if (B) {
+        for (auto& e : s_sharedVecRT)
+            if (e.tex) B->destroyTexture((render::TexHandle)e.tex);
+    }
+    s_sharedVecRT.clear();
+    s_sharedVecFp = docFp;
+    s_sharedVecCW = canvasW; s_sharedVecCH = canvasH;
+}
+
+// (#2878) 共享缓存版ensure: sig含内容+区域(调用方混入), 命中touch返回,
+// 未命中建RT→renderVectorCurvesToRT→登记→LRU淘汰超限
+uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canvasH,
+                                     const VectorCurveData& data,
+                                     const VectorDisplayRegion& region) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0 || contentSig == 0) return 0;
     const int W = region.W, H = region.H;
     if (W <= 0 || H <= 0) return 0;
-    render::TexHandle rt = (render::TexHandle)slotTex;
-    if (rt == render::INVALID_TEX || slotW != W || slotH != H) {
-        // (#2847风主令) 先建新RT并成功光栅化, 才销毁旧RT: 旧实现先销毁再建, 分配
-        // 失败/光栅化失败即留下透明空RT(或0) → 该帧矢量缺席=闪烁露底色。
-        render::TexHandle fresh = B->createStagingTexture(W, H);
-        if (fresh == render::INVALID_TEX)
-            return (uint32_t)rt;   // 保旧内容(陈旧但可见)
-        if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)fresh,
-                                    region.rasterScale, region.x0, region.y0, W, H)) {
-            B->destroyTexture(fresh);
-            return (uint32_t)rt;   // 保旧内容(陈旧但可见)
+    for (auto& e : s_sharedVecRT)
+        if (e.sig == contentSig) {
+            e.use = ++s_sharedVecClock;
+            return e.tex;   // 命中: 同内容同区域=同一RT(跨模式共享)
         }
-        if (rt != render::INVALID_TEX) B->destroyTexture(rt);
-        slotTex = (uint32_t)fresh; slotW = W; slotH = H; slotSig = contentSig;
-        return (uint32_t)fresh;
+    // 未命中: 先建新RT并成功光栅化才动缓存(分配/光栅化失败保旧态)
+    render::TexHandle fresh = B->createStagingTexture(W, H);
+    if (fresh == render::INVALID_TEX) return 0;
+    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)fresh,
+                                region.rasterScale, region.x0, region.y0, W, H)) {
+        B->destroyTexture(fresh);
+        return 0;
     }
-    if (contentSig == slotSig) return (uint32_t)rt;
-    if (data.anchors.empty()) {
-        // 无有效曲线: 清空内容并保持缓存有效(避免每帧重建)
-        if (B->beginPaintTarget(rt)) { B->clearCurrentTarget(0, 0, 0, 0); B->endPaintTarget(); }
-        slotSig = contentSig;
-        return (uint32_t)rt;
+    constexpr size_t kMax = 6;   // LRU上限(编辑显示中+看图当前+WARP, 每张≈视口级)
+    if (s_sharedVecRT.size() >= kMax) {
+        size_t victim = 0;
+        for (size_t i = 1; i < s_sharedVecRT.size(); i++)
+            if (s_sharedVecRT[i].use < s_sharedVecRT[victim].use) victim = i;
+        if (s_sharedVecRT[victim].tex)
+            B->destroyTexture((render::TexHandle)s_sharedVecRT[victim].tex);
+        s_sharedVecRT.erase(s_sharedVecRT.begin() + (long)victim);
     }
-    // 同尺寸重渲染(区域/系数/内容变化): 失败保留旧内容不清空, 签名不变→下帧重试
-    if (!renderVectorCurvesToRT(canvasW, canvasH, data, (uint32_t)rt,
-                                region.rasterScale, region.x0, region.y0, W, H))
-        return (uint32_t)rt;
-    slotSig = contentSig;
-    return (uint32_t)rt;
+    s_sharedVecRT.push_back(SharedVecRTSlot{(uint32_t)fresh, W, H, contentSig,
+                                            ++s_sharedVecClock});
+    return (uint32_t)fresh;
+}
+
+// (#2878) 区域混入共享键(编辑/看图/WARP三链同式调用): rasterScale+x0/y0+W/H
+// — 与内容规范签名异或构成共享缓存完整键(同内容同区域=同一RT)
+uint64_t regionMixKey(const VectorDisplayRegion& region) {
+    uint64_t h = 1469598103934665603ull;
+    auto mixb = [&h](uint32_t b) { h ^= (uint64_t)b; h *= 1099511628211ull; };
+    auto mixf = [&mixb](float f) { uint32_t b; memcpy(&b, &f, 4); mixb(b); };
+    mixf(region.rasterScale);
+    mixf(region.x0); mixf(region.y0);
+    mixb((uint32_t)region.W); mixb((uint32_t)region.H);
+    return h;
+}
+
+// (#2878风主令·四模式渲染统一) VectorCurveData**内容规范签名**: 编辑(Layer)
+// 与看图(fcp层)两链数据源不同, 但渲染输入同为VectorCurveData → 对渲染输入
+// 本身哈希 = 跨模式同内容同键(共享缓存命中 → 编辑/看图/WARP/退出交接渲染
+// 结果逐位一致)。锚点(x,y,pressure float位)+样式全字段+开/矩形/反相标记。
+uint64_t vectorCurveDataSignature(const VectorCurveData& vd) {
+    uint64_t h = 1469598103934665603ull;
+    auto mixb = [&h](uint32_t b) { h ^= (uint64_t)b; h *= 1099511628211ull; };
+    auto mixf = [&mixb](float f) { uint32_t b; memcpy(&b, &f, 4); mixb(b); };
+    for (size_t ci = 0; ci < vd.anchors.size(); ci++) {
+        for (const auto& p : vd.anchors[ci]) {
+            mixf(p.x); mixf(p.y); mixf(p.pressure);
+        }
+        mixb((uint32_t)vd.anchors[ci].size());
+        if (ci < vd.isRect.size()) mixb(vd.isRect[ci] ? 1u : 0u);
+        if (ci < vd.isOpen.size()) mixb(vd.isOpen[ci] ? 1u : 0u);
+        if (ci < vd.isInverted.size()) mixb(vd.isInverted[ci] ? 1u : 0u);
+        if (ci < vd.styles.size()) {
+            const auto& st = vd.styles[ci];
+            mixf(st.size); mixf(st.hardness); mixf(st.opacity);
+            mixb((uint32_t)st.shape);
+            mixb(st.gradFill ? 1u : 0u);
+            for (int k = 0; k < 4; k++) mixb(st.color[k]);
+            for (int k = 0; k < 4; k++) mixb(st.gc1[k]);
+            for (int k = 0; k < 4; k++) mixb(st.gc2[k]);
+            mixf(st.gx1); mixf(st.gy1); mixf(st.gx2); mixf(st.gy2);
+            mixb((uint32_t)st.gradMode);
+        }
+    }
+    return h ? h : 1ull;
 }
 
 // (#2846/#2847) 显示矢量RT(独立于保存口径vectorTexHandle, 互不干扰): 按共用
 // 区域口径(画布可见区域×显示像素比)重渲 → 任意缩放级别都清晰。
+// (#2878) 改挂进程级共享缓存(所有模式唯一RT源): Layer字段=弱引用(不拥有
+// 纹理, 显示链quad判断/锚点hover回读继续用), 释放由缓存LRU/文档换代统一管理。
+// 编辑器侧不调cacheReset: 画布尺寸变化由sig含W/H自然失效; 文档换代清空只由
+// 看图侧(fp档位)驱动 — 退出编辑重渲按渲染幂等性逐位复原(无视觉跳变)。
+// (#2878) 签名=vectorCurveDataSignature(渲染输入规范哈希, 与看图侧同键) —
+// 旧layerVectorSignature编辑/看图两套键值域不同=跨模式永不命中(统一缺口)。
 uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
                                          const VectorDisplayRegion& region) {
     if (!l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
-    uint64_t sig = layerVectorSignature(l);
-    if (sig == 0) return 0;
-    // 区域+系数混入签名: 缩放到位/平移换区/内容修改 → 重建
-    sig = hashF(sig, region.rasterScale);
-    sig = hashF(sig, region.x0); sig = hashF(sig, region.y0);
-    sig = hashBits(sig, (uint32_t)region.W); sig = hashBits(sig, (uint32_t)region.H);
+    uint64_t lsig = layerVectorSignature(l);
+    if (lsig == 0) return 0;   // 内容空(无有效曲线)
     VectorCurveData data;
-    layerVectorData(l, data);   // 空曲线集 → 槽位函数负责清空内容
-    return ensureVectorDisplayRTSlot(l.vectorDispTexHandle, l.vectorDispTexW,
-                                     l.vectorDispTexH, l.vectorDispSig, sig,
-                                     canvasW, canvasH, data, region);
+    layerVectorData(l, data);
+    // 内容规范签名 + 区域混入(区域/系数变化→重建)
+    uint64_t sig = vectorCurveDataSignature(data);
+    sig ^= regionMixKey(region);   // 区域/系数入键(与看图侧同式)
+    if (sig == 0) sig = 1;
+    uint32_t tex = ensureVectorDisplayRTShared(sig, canvasW, canvasH, data, region);
+    // 弱引用登记(显示quad判断/锚点hover回读用; 不销毁)
+    l.vectorDispTexHandle = tex;
+    l.vectorDispTexW = tex ? region.W : 0;
+    l.vectorDispTexH = tex ? region.H : 0;
+    l.vectorDispSig = tex ? sig : 0;
+    return tex;
 }
 
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
     auto* B = render::g_backend;
     if (!B || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
+    // (#2878) 笔迹进行中: 锚点未填(签名≠内容), 重渲=清空增量dab笔迹 →
+    // 直通现有RT(合成/保存链消费增量内容; 收尾清标志后走正常幂等重渲)
+    if (l.vectorStrokeLive) return l.vectorTexHandle;
     uint64_t sig = layerVectorSignature(l);
     if (sig == 0) return 0;
     render::TexHandle rt = (render::TexHandle)l.vectorTexHandle;

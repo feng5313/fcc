@@ -3008,6 +3008,11 @@ void exitEditor() {
     waitForAsyncSave(); // 等待异步保存完成
     // (#2678) 在飞笔画异步回读必须先落地(pending持Layer*, 下方layers.clear()悬垂)
     editorFlushPendingStrokeReadbacks();
+    // (#2878五轮) 交接帧不含编辑器UI: 强制重渲前清选中态(锚点/控制点标记
+    // 按选中层绘制, 不清则交接帧携带编辑器标记覆盖看图画面=退出回看图
+    // "最差包含所有错误"的一部分; 保存已完成(waitForAsyncSave), 清选中无副作用)
+    ctx.activeLayerIdx = -1;
+    ctx.multiSelectIndices.clear();
     // (#2834) 交接FB必须是最终编辑结果: 笔画回读落地后强制一次场景全量重画,
     // 否则覆盖上屏的是最后一次渲染帧(可能缺最新笔画/线框改动)
     if (ctx.compositeTexHandle && ctx.canvasW > 0 && ctx.canvasH > 0) {
@@ -5086,6 +5091,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     // 编辑器有效缩放: 与棋盘层共用 syncEditorViewFromViewer 的像素对齐口径
     // (viewScale = v.scale*baseW/canvasW 且显示高度取整到整像素, 消除底边1px透明条)
     float edScale = ctx.viewScale;
+    // (#2878七轮·矢量图大小模式间统一) 矢量显示比=**浮点同式**(v.scale×
+    // baseW/canvasW, 与看图drawVecOverlay的showScale逐位同值) — 编辑器
+    // 底图用取整edScale(防闪烁), 矢量RT/quad/区域用浮点: 风主实测"看图
+    // 矢量图被小幅放大vs编辑大小同WARP"=取整口径与浮点口径的模式间差
+    float vecEdScale = (v.baseW > 0)
+        ? v.scale * v.baseW / (float)std::max(1, ctx.canvasW) : edScale;
     // 缩放为50%整数倍时像素点对点显示; >=100%也用最近邻
     {
         float nearestHalf = std::round(edScale * 2.f) * 0.5f;
@@ -5104,17 +5115,22 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     // (旧口径"画布×ss≤16.7M像素"护栏 = 放大到一定比例矢量不再变清晰的根因)。
     float edTargetScale = (v.baseW > 0)
         ? v.targetScale * v.baseW / (float)std::max(1, ctx.canvasW) : edScale;
+    // (#2878) 手势标志=缩放/拖动/旋转/Alt平移任一动画: 动画期区域量化到固定
+    // 网格→sig稳定零重渲(拖动平移旧版只看zoomAnimating→视口四角逐帧亚像素
+    // 变化→RT逐帧重建churn); 静定后精确区域一次性重建
+    bool vecGestureActive = v.zoomAnimating || v.isDragging ||
+                             v.rotAnimating || v.offsetAnimating;
     float vecDispSS = anyVecLayer ? vectorDisplaySuperSample(edTargetScale, ctx.canvasW,
-                                                             ctx.canvasH, v.zoomAnimating, 1) : 1.f;
-    // 光栅系数封顶(与看图同一口径): 不超过当前实际显示比 → RT内存由视口有界
-    const float vecRasterSS = vectorDisplayRasterScale(vecDispSS, edScale);
+                                                              ctx.canvasH, vecGestureActive, 1) : 1.f;
+    // 光栅系数封顶(与看图同一口径, 矢量浮点显示比): 不超过当前实际显示比
+    const float vecRasterSS = vectorDisplayRasterScale(vecDispSS, vecEdScale);
     // 图层→光栅区域(画布对齐层=可见子区域; 变换层回退整幅画布+护栏系数);
     // false=画布完全移出视口(无可见矢量)
     auto vectorRegionFor = [&](const Layer& l, VectorDisplayRegion& reg) -> bool {
         if (vectorLayerCanvasAligned(l, ctx.canvasW, ctx.canvasH))
             return vectorDisplayRegion(ctx.canvasW, ctx.canvasH, vecRasterSS,
                                        ctx.viewRotation, ctx.viewOffsetX, ctx.viewOffsetY,
-                                       fboW, fboH, reg, edScale, v.zoomAnimating);
+                                       fboW, fboH, reg, vecEdScale, vecGestureActive);
         const float sc = clampFullCanvasScale(vecRasterSS, ctx.canvasW, ctx.canvasH);
         reg.x0 = 0.f; reg.y0 = 0.f;
         reg.x1 = (float)ctx.canvasW; reg.y1 = (float)ctx.canvasH;
@@ -5133,7 +5149,10 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         }
         // (#2820/#13999) 矢量图线框层: 内容签名变化即重建GPU矢量RT并全量重画
         // (#2847) 按共用区域口径重渲(区域/系数/内容变化即重建, 清晰渲染)
-        if (l->isCurveLayer && l->isVectorLayer) {
+        // (#2878) 笔迹进行中(vectorStrokeLive): 跳过签名重建(锚点未填, 重渲=
+        // 清空dispTex=增量笔迹不显示); 显示链直通vectorTex(画布1:1, 像素模式
+        // 同架构), 收尾清标志后正常重建(幂等=零跳变)
+        if (l->isCurveLayer && l->isVectorLayer && !l->vectorStrokeLive) {
             VectorDisplayRegion reg;
             if (!vectorRegionFor(*l, reg)) continue;
             uint64_t before = l->vectorDispSig;
@@ -5266,8 +5285,14 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         bool vecRegionQuad = false;   // RT覆盖画布子区域 → quad取该区域
         if (l->isCurveLayer) {
             if (!l->isVectorLayer) continue;
-            vecTex = l->vectorDispTexHandle;   // (#2847) 共用区域口径显示RT(上文已确保)
-            if (!vecTex) vecTex = l->vectorTexHandle;
+            // (#2878) 进行中笔迹: 增量dab直画vectorTexHandle(画布1:1)直通显示
+            // (像素模式同架构); 非进行中: 显示口径dispTex优先, 回退保存口径RT
+            if (l->vectorStrokeLive)
+                vecTex = l->vectorTexHandle;
+            else {
+                vecTex = l->vectorDispTexHandle;   // (#2847) 共用区域口径显示RT(上文已确保)
+                if (!vecTex) vecTex = l->vectorTexHandle;
+            }
             if (!vecTex) continue;
             VectorDisplayRegion reg;
             vecRegionQuad = vectorRegionFor(*l, reg) &&
@@ -5275,6 +5300,18 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
                             vecTex == l->vectorDispTexHandle &&
                             l->vectorDispTexW == reg.W && l->vectorDispTexH == reg.H;
             if (vecRegionQuad) vecReg = reg;
+            // (#2878十轮·风主令"所有模式共用渲染代码") 矢量内容上屏=唯一
+            // 上屏函数drawVectorLayerQuad(看图/WARP/退出交接同一实现: quad
+            // MVP数学+premul域插值采样); 显示比=vecEdScale浮点(与看图
+            // showScale同式同值); 整层口径含层自身旋转/缩放
+            editor::drawVectorLayerQuad(
+                (render::TexHandle)vecTex, ctx.canvasW, ctx.canvasH,
+                vecReg, vecRegionQuad, fboW, fboH, vecEdScale,
+                (float)v.rotation, (float)v.offsetX, (float)v.offsetY,
+                (float)l->w, (float)l->h, l->offsetX, l->offsetY,
+                l->rotation, l->scaleX, l->scaleY,
+                mesh, nullptr, nullptr, l->opacity);
+            continue;   // 矢量层无Ctrl变形浮动副本
         }
 
         // 构建图层专用MVP: 使用图层实际尺寸(l->w, l->h), 而非画布尺寸
@@ -5283,26 +5320,20 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 语义一致) — buildImageMVP_FBO把quad中心放屏幕中心+off, 需补
         // (图层左上角 - 画布左上角)的画布锚定修正, 否则offset=0的小图层
         // 显示在画布中央而预览/保存按左上角放置 → 位置不一致
+        // (#2878十轮) 矢量层已在上文经drawVectorLayerQuad上屏并continue,
+        // 此处仅像素图层(quad MVP=buildCanvasLayerShowMVP层变换数学)
         render::Mat4 mvp;
-        if (vecRegionQuad)
-            buildCanvasLayerShowMVP(mvp, vecReg.x1 - vecReg.x0, vecReg.y1 - vecReg.y0,
-                                    vecReg.x0, vecReg.y0, 0.0f, 1.0f, 1.0f,
-                                    ctx.canvasW, ctx.canvasH, fboW, fboH, edScale,
-                                    v.rotation, v.offsetX, v.offsetY);
-        else
-            buildEditorLayerShowMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH, fboW, fboH,
-                                    edScale, v.rotation, v.offsetX, v.offsetY);
+        buildEditorLayerShowMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH, fboW, fboH,
+                                edScale, v.rotation, v.offsetX, v.offsetY);
 
         // 蒙版图层: 不参与像素合成(#2734风主14:53语义纠正): 蒙版层只是编辑
         // 范围限制器, 绝不擦除/影响下方图层 → 自身可见表示由下方"蒙版棋盘格"
         // 循环统一绘制
         if (l->isMaskLayer) continue;
-        render::TexHandle showTex = vecTex ? (render::TexHandle)vecTex
-                                           : (render::TexHandle)l->texHandle;
+        render::TexHandle showTex = (render::TexHandle)l->texHandle;
         if (!showTex || showTex == render::INVALID_TEX) continue;
         render::g_backend->renderMesh(mesh, showTex,
-                                      mvp, l->opacity, 0, 0, 0, vecTex != 0);
-        if (vecTex) continue;   // 矢量层无Ctrl变形浮动副本
+                                      mvp, l->opacity, 0, 0, 0, false);
         // (#2735任务4) Ctrl+线框变形浮动副本: 紧随目标图层上方实时显示
         // (编辑期间原图层纹理零写入, 松开Ctrl才单次合并落位)
         render::TexHandle warpFloat = editorWarpFloatTex(l.get());
