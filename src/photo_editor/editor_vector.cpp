@@ -211,10 +211,18 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
         // (#14072-7/#2878) 段无dab(间距残差>段长的跳段): 补段起点dab并
         // 重置间距残差 — 旧版只补点不重置remDist, 连续跳段时残差继续
         // 累积(段起点间出现>spacing空隙=边线带内竖向绿缝根因)
+        // (#14578) 真缝隙才补: 段终点距最后dab超过1个最小间距才补 — 段长
+        // 小于剩余间距(喷锚停留峰±侧2px锚点小段)时为间距正常续算, 无条件
+        // 补点+重置remDist=dab间距塌缩到段长(2px)=峰处浓度密集(起终点莫名
+        // 加亮根因之一)
         if (dabX.size() == before) {
-            dabX.push_back(px[i-1].x); dabY.push_back(px[i-1].y);
-            dabP.push_back(p0);
-            ds.remDist = 0.f;
+            float gdx = px[i].x - dabX.back(), gdy = px[i].y - dabY.back();
+            float spMin = std::max(1.f, 0.1f * radius);
+            if (gdx * gdx + gdy * gdy > spMin * spMin) {
+                dabX.push_back(px[i-1].x); dabY.push_back(px[i-1].y);
+                dabP.push_back(p0);
+                ds.remDist = 0.f;
+            }
         }
     }
     // (#14072-7) 尾段残差不足spacing时终点前无dab=缝隙,
@@ -926,9 +934,9 @@ uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
     auto* B = render::g_backend;
     if (!B || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;
-    // (#2878) 笔迹进行中: 锚点未填(签名≠内容), 重渲=清空增量dab笔迹 →
-    // 直通现有RT(合成/保存链消费增量内容; 收尾清标志后走正常幂等重渲)
-    if (l.vectorStrokeLive) return l.vectorTexHandle;
+    // (#14580风主令) 统一签名驱动渲染: 绘画中(vectorStrokeLive)锚点已由
+    // editorRenderLiveStroke实时填充+签名失效→重渲=实时矢量渲染(与收尾/
+    // 编辑/看图同一条矢量渲染代码); 旧"进行中直通RT(增量dab内容)"废除。
     uint64_t sig = layerVectorSignature(l);
     if (sig == 0) return 0;
     render::TexHandle rt = (render::TexHandle)l.vectorTexHandle;
