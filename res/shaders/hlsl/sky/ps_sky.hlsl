@@ -258,6 +258,15 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
     float pxPerRadC = max(imageDisp.y / max(fovV, 1e-3), 4.0);
     float fovHr = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
 
+    // #2887 (风主令#14642): 屏幕px密度恒定 — 不论图片大小, 单位屏幕硬件
+    // 面积星数固定 = 星数∝显示像素面积。imageDisp 为 CPU 直填 xf.dw/dh
+    // 真实显示域 (skyLo RT 分辨率无关), 星表星/密星/微星三层密度门控统一
+    // 消费面积比 A=(dh/2160)²; ≤4K(2160) 满密度 A=1 原行为逐位不变
+    // (黑名单教训: rankGate 消费端是 sd.w<rankGate 即下限 — 旧各律把
+    // "保留比例"直接乘在下限上=方向弄反, 缩图 rankGate 暴跌星数反暴增)
+    float dsD = saturate(imageDisp.y / 2160.0);
+    float dsA = dsD * dsD;
+
     float3 col = 0.0;
     // ── 真实星表 t6/t10 (#风主十一轮: Yale BSC 全量 9069 颗, 真实
     //    RA/Dec/星等/光谱色卡, 数据源 open-sky/stars.js)。
@@ -274,11 +283,6 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
         // (A·e, 桶网格=锚定az/el), 查找用赤道系 rq 直接查 → 匹配 rq≈A·e
         // → 屏幕 rd=R^T·A·e = 设计锚定位 (推导: A·e(猎户)≈rq(yaw0,pitch13)
         // ✓ T_eq=M0⁻¹·Tw·M0 原设计)。
-        // #2887b (风主令: 不论图片大小, 单位屏幕硬件面积星数固定 —
-        // 星表星同步): 星数∝显示px²; 天文星等累积律每等×2.51 →
-        // 星等上限=档位上限+3.33·log10(dh/2160) (缩图只留亮星 =
-        // 低分辨率下暗星拥挤不可辨的物理语义)
-        float magCap = 11.8 + 3.3333 * log10(max(r24.w / 2160.0, 1e-4));
         float azS = atan2(rq.x, rq.z);
         float elS = asin(clamp(rq.y, -1.0, 1.0));
         float gxS = (azS / 6.2831853 + 0.5) * 512.0;
@@ -301,7 +305,6 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                     // 1/4 (mag≤6.3), 高档全量禁妥协
                     if (aqMode < 1.5) { if (mag > 6.3) continue; }
                     else if (aqMode < 2.5) { if (mag > 11.8) continue; }
-                    if (mag > magCap) continue;   // #2887b 显示分辨率密度门控
                     // 星等→点尺寸: 亮骨干段光斑放大 (σ→1.3px 级) — 光晕
                     // 尺寸是单像素微星无法模仿的区分器 (#风主: 星座恒星被
                     // 微星海淹没不可辨 = "星座没显示"; 4c0fdbab 微星让位
@@ -330,6 +333,14 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                     float chord2 = dot(dvS, dvS);
                     float cMax = rMaxPx * radPerPx;   // #2795 radPerPx 已外提
                     if (chord2 > cMax * cMax) continue;
+                    // #2887 (风主令#14642): 星表星屏幕密度门控 — 星数∝显示
+                    // px² (缩图只留骨干亮星, 低分辨率暗星拥挤不可辨物理语义)。
+                    // 骨干星 (mag≤4.5, 星座连线) 豁免恒渲染; 暗星按方向哈希
+                    // rank 均匀保留 A 比例 (星数精确∝A, 无星等分布假设;
+                    // CPU hover skyAstroHitTest 同式同步 — 两端同值 sd)
+                    if (mag > 4.5 && skHash12(float2(
+                            sd.x * 127.1 + sd.z * 311.7,
+                            sd.y * 269.5 + sd.z * 183.3)) > dsA) continue;
                     // #13708-1 屏幕px域精确距离: wd=Rᵀ·sd → uv (skImageUVToRay
                     // 精确逆, 与星点渲染同式) → 显示px — 任意画面比例/仰角恒圆
                     // (旧 east/north 切向×kAniso 角域近似 = 扁图椭圆根因)
@@ -710,6 +721,10 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float2 cellM = floor(sc);
             float hm = skHash12(cellM + 900.7 + m * 37.1);
             if (hm < 0.15) continue;                  // #9849 密星门 0.30→0.15 加密
+            // #2887 (风主令#14642): 密星同面积律 — 保留域 [0.15, 0.15+0.85A]
+            // ∝ 面积比 (角域 hash 网格全天星数恒定, 缩图须收缩; A=1 时上界
+            // =1 与原 85% 门逐位一致)
+            if (hm > 0.15 + 0.85 * dsA) continue;
             float densM = band * rift * neb;
             float2 spM = 0.5 + (float2(skHash12(cellM + 51.3),
                                        skHash12(cellM + 77.9)) - 0.5) * 0.9;
@@ -773,15 +788,10 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float microK = (aqMode < 2.5) ? 0.051 : 0.255;
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
-                float rankGate = 1.0 - microK * densG;
-                // #2887b (风主令明确语义): 不论图片大小, 单位屏幕硬件面积
-                // 微星数量固定 = 屏幕px密度恒定 → 显示比例∝(dh/2160)²面积律
-                // (>4K满密度封顶, 星表耗尽密度自然降)。dh=r24.w CPU直传真实
-                // 显示高 (skyLo半分RT的 imageDisp 域换算不触该字段 — 旧
-                // aqMode 推断 skyLo 与 skyLoEnabled()/auto 解析脱钩, 中低档
-                // ×2还原过度 = 密度×4爆表根因)
-                float dsR = r24.w / 2160.0;
-                rankGate = min(rankGate * dsR * dsR, 1.0);
+                // #2887 (风主令#14642): 微星数∝显示px面积 — keep=
+                // microK·densG·A (rank 均匀分布: 消费端 sd.w≥rankGate 的
+                // 保留比例=keep ∝A; A=1 与原密度逐位一致)
+                float rankGate = 1.0 - microK * densG * dsA;
                 // #13708 (风主令): 低特效微星密度 1/8, 中特效 1/4 (高档不动)
                 if (aqMode < 1.5) rankGate *= 0.125;
                 else if (aqMode < 2.5) rankGate *= 0.25;

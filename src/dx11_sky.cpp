@@ -2633,6 +2633,17 @@ int skyBodyHitTest(float mx, float my, float* diskPxOut) {
     return 0;
 }
 
+// #2887: ps_sky.hlsl skHash12 的 C++ 逐位复刻 (星表星密度门控 hover 同步;
+// 输入含负值 — HLSL frac = x - floor(x) 语义)
+static float skyHash12(float px, float py) {
+    auto fr = [](float v) { return v - floorf(v); };
+    float p3x = fr(px * 0.1031f), p3y = fr(py * 0.1031f), p3z = p3x;  // p.xyx
+    float d = p3x * (p3y + 33.33f) + p3y * (p3z + 33.33f) +
+              p3z * (p3x + 33.33f);
+    p3x += d; p3y += d; p3z += d;
+    return fr((p3x + p3y) * p3z);
+}
+
 // #2793 星/行星命中 (即时 hover 信息消费): 鼠标 DX px → true + textOut=
 // 本地化 "星名 · 星座" (行星无星座), conOut=星座idx+1 (行星=0);
 // 激活半径 = max(3px, 2.1·σpx+1) (渲染光晕边界外扩, 下限 3px — 风主令);
@@ -2694,19 +2705,23 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     static_assert(sizeof(kStarNamed) / sizeof(kStarNamed[0]) ==
                       sizeof(kStars) / sizeof(kStars[0]),
                   "kStarNamed must match kStars");
-    // #2887b 星表星显示分辨率密度门控 (与 ps_sky.hlsl magCap 同式):
-    // hover 只响应实际渲染的星 (防悬停未渲染暗星名不符实)
-    const float magCap = 11.8f + 3.3333f *
-        log10f((std::max)(s_hit.xf.dh / 2160.0f, 1e-4f));
+    // #2887 (风主令#14642): 星表星密度门控 hover 同步 (与 ps_sky.hlsl 同式
+    // 同哈希) — 未渲染暗星不响应, 名实相符; 骨干星 mag≤4.5 豁免
+    const float dsD = (std::min)(s_hit.xf.dh / 2160.0f, 1.0f);
+    const float dsA = dsD * dsD;
     for (int i = 0; i < kStarN; i++) {
         const unsigned char con = kStarCon[i];
         const unsigned short nm = kStarNamed[i];
         if (con >= 88 && nm == 0xFFFF) continue;   // 无星座无名 → 不响应
         const StarDef& ns = kStars[i];
-        if (ns.mag > magCap) continue;             // 未渲染暗星不响应
         // #2793 (风主令): 获取 GPU 同源锚定方向 — 不重算
         const float* sd = nullptr;
         if (!starAnchoredDir(i, &sd)) continue;
+        // #2887: 渲染密度门控同式 (sd 为 GPU 同源锚定方向, 与 shader
+        // starBuf 存储同值 → 哈希逐位一致)
+        if (ns.mag > 4.5f && skyHash12(sd[0] * 127.1f + sd[2] * 311.7f,
+                                       sd[1] * 269.5f + sd[2] * 183.3f) > dsA)
+            continue;
         // #2795 鼠标命中锥外 → 完整判定 (半径/投影/mask) 必败, 跳过
         if (sd[0] * Rm[0] + sd[1] * Rm[1] + sd[2] * Rm[2] < cosAngR)
             continue;
@@ -4280,10 +4295,7 @@ void frame() {
                 rgDst[j][0] = R[0][0] * ex + R[1][0] * ey + R[2][0] * ez;
                 rgDst[j][1] = R[0][1] * ex + R[1][1] * ey + R[2][1] * ez;
                 rgDst[j][2] = R[0][2] * ex + R[1][2] * ey + R[2][2] * ez;
-                // r24.w 复用: 木星槽 w=真实显示高 xf.dh (≥512>0.5=环启用
-                // 恒真; 微星密度基准用 — skyLo RT 域换算不触本字段, shader
-                // 拿到的恒真实显示分辨率, 免 aqMode 推断 skyLo 脱钩)
-                rgDst[j][3] = (j == 0) ? (float)xf.dh : 1.0f;
+                rgDst[j][3] = 1.0f;
             }
         }
         // #2762 天体交互帧快照 (命中测试: 滚轮缩放盘径/悬停星名 toast)
