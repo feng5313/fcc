@@ -141,6 +141,61 @@ static void sampleCurvePx(const std::vector<Layer::CurvePt>& pts, bool isRect, b
     if (out.size() < 2) out.clear();
 }
 
+// (#2878统一链) 曲线采样+采样点压力回查(renderVectorCurvesToRT边线与
+// vectorEdgeDabBatches同一条链): 采样点压力=最近锚点压力(样条过锚点,
+// 容差内最近锚点≈真实参数位置)。fastNearestPress=滑窗O(N+M)实时链专用,
+// false=全量扫描(显示/保存口径), 两者结果一致。
+static void sampleCurveWithPress(const std::vector<Layer::CurvePt>& src, bool rect, bool open,
+                                 int canvasW, int canvasH, float ss,
+                                 float originX, float originY, bool fastNearestPress,
+                                 std::vector<ImVec2>& px, std::vector<float>& pxP) {
+    pxP.clear();
+    sampleCurvePx(src, rect, open, canvasW, canvasH, ss, originX, originY, px);
+    // (#14519) 仅当锚点存在非满压(压感<1或喷枪停留浓度>1)时回查(纯鼠标
+    // 非停留笔画=全1跳过); 无此步压力数组空=重渲恒满压, 压感笔画收尾跳变
+    bool hasPress = false;
+    for (const auto& a : src)
+        if (a.pressure < 0.999f || a.pressure > 1.001f) { hasPress = true; break; }
+    if (hasPress && !px.empty() && !src.empty()) {
+        pxP.resize(px.size());
+        // 逆变换: px = norm*canvas*ss - origin*ss → norm=(px/ss+origin)/canvas
+        const float invW = 1.f / (float)canvasW;
+        const float invH = 1.f / (float)canvasH;
+        if (fastNearestPress) {
+            // (#14591/#14597) 实时渲染快速路径: 采样沿锚点序单调推进,
+            // 最近锚点逐采样推进≤1(±8窗口兜自交回退), O(采样+锚点);
+            // 全量扫描O(采样×锚点)=长笔画每次全量重渲数百ms卡死UI
+            // (#14597实测)。仅实时链启用, 显示/保存口径逐位不变。
+            size_t k = 0;
+            for (size_t i = 0; i < px.size(); i++) {
+                float nx = (px[i].x / ss + originX) * invW;
+                float ny = (px[i].y / ss + originY) * invH;
+                size_t lo = k > 8 ? k - 8 : 0;
+                size_t hi = std::min(src.size(), k + 9);
+                float best = 1e30f, pr = 1.f;
+                for (size_t j = lo; j < hi; j++) {
+                    float ddx = src[j].x - nx, ddy = src[j].y - ny;
+                    float d2 = ddx * ddx + ddy * ddy;
+                    if (d2 < best) { best = d2; pr = src[j].pressure; k = j; }
+                }
+                pxP[i] = pr;
+            }
+        } else {
+            for (size_t i = 0; i < px.size(); i++) {
+                float nx = (px[i].x / ss + originX) * invW;
+                float ny = (px[i].y / ss + originY) * invH;
+                float best = 1e30f, pr = 1.f;
+                for (const auto& a : src) {
+                    float ddx = a.x - nx, ddy = a.y - ny;
+                    float d2 = ddx * ddx + ddy * ddy;
+                    if (d2 < best) { best = d2; pr = a.pressure; }
+                }
+                pxP[i] = pr;
+            }
+        }
+    }
+}
+
 // 闭合多边形边集: (px,py,qx,qy)×n
 static void polyEdges(const std::vector<ImVec2>& px, std::vector<float>& edges) {
     edges.clear();
@@ -252,32 +307,35 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
             dabP.push_back(p0 + (p1 - p0) * t);
         }
     }
+    // 停留组等效(#2878统一链): 喷枪组压力p(=叠加次数)展开为同位置round(p)
+    // 枚**单位dab**(ADD线性累积=像素链停留逐位同款: 透明度=累积速率, 饱和至1);
+    // 旧"单dab alpha×clamp(p,1,8.3)"把透明度当最大浓度上限=两模式透明度
+    // 算法不同根因(同参数矢量淡/像素浓, #14591实测)
+    if (st.shape == 2) {
+        static std::vector<float> exX, exY, exP;
+        exX.clear(); exY.clear(); exP.clear();
+        for (size_t i = 0; i < dabX.size(); i++) {
+            float p = (i < dabP.size()) ? dabP[i] : 1.f;
+            int rep = p > 1.5f ? (int)std::lround(p) : 1;
+            for (int r = 0; r < rep; r++) {
+                exX.push_back(dabX[i]); exY.push_back(dabY[i]);
+                exP.push_back(1.f);
+            }
+        }
+        dabX.swap(exX); dabY.swap(exY); dabP.swap(exP);
+    }
 }
 
-// (#2878) 边线绘制=像素笔迹同一paintDabs调用(blendMode=0: 喷枪shape==2
-// 自动走ADD累积/粉笔·圆形·斜条走MAX — 与像素模式混合语义逐位一致;
-// 旧blendMode=3(MAX+满基alpha)被废除: 风主令矢量与像素零差异)。
-// (#14524风主令) 压力分桶: dab压力→桶内同压力, 压感调制=大小+透明度由
-// **硬度**线性插值(硬度0=毛笔只控大小pow(p,0.75), 硬度1=金刚石只控透明
-// 度p, 中间线性分配; 与editorStrokeDab实时调制同式; 喷枪完全不受压感—
-// 叠加纯由时间决定); prSz/prOp字段废弃; 桶数32视觉平滑。
-// (#14526风主令) 喷枪压力=同位置合并组的**叠加次数**(可>1, 不clamp):
-// dab alpha×clamp(p,1,8.3)=n次dab ADD叠加的线性等效(0.12基alpha×8.3≈
-// 饱和); 相邻组压力经computeEdgeDabs段内线性插值=浓度沿连线渐变; 压感笔
-// 喷枪实时压力恒1不受影响。
-// (#2878) deterministicSeed=true: 颗粒种子确定性 — 喷枪per-dab位置哈希
-// (互补=连续喷涂); 粉笔strokeSeed=首锚点归一化坐标哈希(editor::vectorStrokeSeed,
-// 调用方传入)整笔画共用(重叠不互补=颗粒感+露填充色#14490, 像素模式per-stroke
-// 语义) → 增量渲染(起笔点同式)与全量重渲恒等。
-static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
-                          const std::vector<float>& dabX, const std::vector<float>& dabY,
-                          const std::vector<float>& dabP,
-                          const Layer::VectorStyle& st, float ss,
-                          float r, float g, float b, float opa,
-                          float strokeSeed) {
-    auto* B = render::g_backend;
-    if (dabX.empty() || !B) return false;
-    const float baseRadius = std::max(st.size, 0.f) * 0.5f * ss;   // (#2846) 半径×ss
+// (#2878统一链) dab分桶+桶级调制(喷枪桶压力=叠加量→alpha×clamp(p,1,8.3);
+// 其他形状=压感硬度线性插值: 半径×pow(p,0.75(1-h))+alpha×pow(p,h)):
+// renderVectorCurvesToRT边线(paintEdgeDabs)与像素收尾变换层烧录
+// (vectorEdgeDabBatches)共用同一条调制链 — 两模式透明度/粗细逐位一致。
+static void bucketEdgeDabs(const std::vector<float>& dabX, const std::vector<float>& dabY,
+                           const std::vector<float>& dabP, const Layer::VectorStyle& st,
+                           float baseRadius, float opa,
+                           std::vector<EdgeDabBatch>& out) {
+    out.clear();
+    if (dabX.empty()) return;
     const int kBuckets = 32;
     // (#14526) 喷枪压力域[0,8.3](合并组叠加量), 其他形状[0,1](压感)
     const bool spray = (st.shape == 2);
@@ -294,7 +352,6 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
     }
     // (#14524) 压感调制参数(硬度线性插值; 喷枪shape==2不受压感)
     const float modH = (st.shape == 2) ? -1.f : std::clamp(st.hardness, 0.f, 1.f);
-    static std::vector<float> bx, by;
     for (int k = 0; k < kBuckets; k++) {
         if (bIdx[k].empty()) continue;
         float radius = baseRadius;
@@ -310,12 +367,49 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
                 bucketOpa *= std::max(0.02f, std::pow(p, modH));
             }
         }
-        bx.clear(); by.clear();
-        for (int idx : bIdx[k]) { bx.push_back(dabX[idx]); by.push_back(dabY[idx]); }
+        EdgeDabBatch& b = out.emplace_back();
+        b.radius = radius;
+        b.opacity = bucketOpa;
+        for (int idx : bIdx[k]) { b.x.push_back(dabX[idx]); b.y.push_back(dabY[idx]); }
+    }
+}
+
+// (#2878) 边线绘制=像素笔迹同一paintDabs调用(blendMode=0: 喷枪shape==2
+// 自动走ADD累积/粉笔·圆形·斜条走MAX — 与像素模式混合语义逐位一致;
+// 旧blendMode=3(MAX+满基alpha)被废除: 风主令矢量与像素零差异)。
+// (#14524风主令) 压力分桶: dab压力→桶内同压力, 压感调制=大小+透明度由
+// **硬度**线性插值(硬度0=毛笔只控大小pow(p,0.75), 硬度1=金刚石只控透明
+// 度p, 中间线性分配; 与实时调制同式; 喷枪完全不受压感—叠加纯由时间
+// 决定); prSz/prOp字段废弃; 桶数32视觉平滑。
+// (#14526风主令) 喷枪压力=同位置合并组的**叠加次数**(可>1, 不clamp):
+// computeEdgeDabs停留等效展开为N枚单位dab(ADD线性=像素链停留语义,
+// 透明度=累积速率); 相邻组压力段内线性插值=浓度沿连线渐变; 压感笔
+// 喷枪实时压力恒1不受影响。
+// (#2878) deterministicSeed=true: 颗粒种子确定性 — 喷枪per-dab位置哈希
+// (互补=连续喷涂); 粉笔strokeSeed=首锚点归一化坐标哈希(editor::vectorStrokeSeed,
+// 调用方传入)整笔画共用(重叠不互补=颗粒感+露填充色#14490, 像素模式per-stroke
+// 语义) → 增量渲染(起笔点同式)与全量重渲恒等。
+// (#2878统一链) selTex/cmask=像素模式选区/通道掩码(渲染链统一后像素模式
+// 实时渲染复用本函数; 矢量口径INVALID/0xF)
+static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
+                          const std::vector<float>& dabX, const std::vector<float>& dabY,
+                          const std::vector<float>& dabP,
+                          const Layer::VectorStyle& st, float ss,
+                          float r, float g, float b, float opa,
+                          float strokeSeed,
+                          render::TexHandle selTex = render::INVALID_TEX,
+                          int cmask = 0xF) {
+    auto* B = render::g_backend;
+    if (dabX.empty() || !B) return false;
+    const float baseRadius = std::max(st.size, 0.f) * 0.5f * ss;   // (#2846) 半径×ss
+    static std::vector<EdgeDabBatch> batches;
+    bucketEdgeDabs(dabX, dabY, dabP, st, baseRadius, opa, batches);
+    for (const auto& bat : batches) {
+        if (bat.x.empty()) continue;
         if (!B->beginPaintTarget(dstRT)) return false;
-        B->paintDabs(bx.data(), by.data(), (int)bx.size(), radius, st.hardness,
-                     bucketOpa, r, g, b,
-                     0, W, H, render::INVALID_TEX, st.shape, 0xF, true,
+        B->paintDabs(bat.x.data(), bat.y.data(), (int)bat.x.size(), bat.radius, st.hardness,
+                     bat.opacity, r, g, b,
+                     0, W, H, selTex, st.shape, cmask, true,
                      st.shape == 3 ? strokeSeed : -1.f);
         B->endPaintTarget();
     }
@@ -330,7 +424,8 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
                             uint32_t dstRT_, float scale,
                             float originX, float originY, int rtW, int rtH,
-                            bool fastNearestPress) {
+                            bool fastNearestPress,
+                            render::TexHandle selTex, int cmask) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0) return false;
     render::TexHandle dstRT = (render::TexHandle)dstRT_;
@@ -387,61 +482,13 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         // 曲线控制点保留/共线直线合并)经CR样条恢复曲线形状 — 旧"喷枪锚点
         // 直连折线+自造合并"一并废除(自造合并短弦判定恒共线→快速画曲线塌
         // 直线#14572); 停留叠加浓度=锚点压力>1(采样点取最近锚点压力+
-        // computeEdgeDabs段内线性插值, paintEdgeDabs alpha×clamp(p,1,8.3))。
+        // computeEdgeDabs段内线性插值)。
         // pxP=采样点压力(与px一一对应, 段内dab线性插值)。
+        // (#2878统一链) 采样+压力回查提取为sampleCurveWithPress(与
+        // vectorEdgeDabBatches收尾烧录同一条链)。
         static std::vector<float> pxP;
-        pxP.clear();
-        {
-            sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, ss,
-                          originX, originY, px);
-            // (#14519) 采样点压力: px回归一化域(逆变换)后取**最近锚点压力**
-            // (样条过锚点, 容差内最近锚点≈真实参数位置; 压力沿笔画缓变→
-            // 误差小)。无此步则压力数组空=重渲恒满压, 压感笔画收尾跳变。
-            // 仅当锚点存在非满压(压感<1或喷枪停留浓度>1)时重采样(纯鼠标
-            // 非停留笔画=全1跳过)。
-            const auto& src = data.anchors[ci];
-            bool hasPress = false;
-            for (const auto& a : src)
-                if (a.pressure < 0.999f || a.pressure > 1.001f) { hasPress = true; break; }
-            if (hasPress && !px.empty() && !src.empty()) {
-                pxP.resize(px.size());
-                // 逆变换: px = norm*canvas*ss - origin*ss → norm=(px/ss+origin)/canvas
-                const float invW = 1.f / (float)canvasW;
-                const float invH = 1.f / (float)canvasH;
-                if (fastNearestPress) {
-                    // (#14591/#14597) 实时渲染快速路径: 采样沿锚点序单调推进,
-                    // 最近锚点逐采样推进≤1(±8窗口兜自交回退), O(采样+锚点);
-                    // 全量扫描O(采样×锚点)=长笔画每次全量重渲数百ms卡死UI
-                    // (#14597实测)。仅实时链启用, 显示/保存口径逐位不变。
-                    size_t k = 0;
-                    for (size_t i = 0; i < px.size(); i++) {
-                        float nx = (px[i].x / ss + originX) * invW;
-                        float ny = (px[i].y / ss + originY) * invH;
-                        size_t lo = k > 8 ? k - 8 : 0;
-                        size_t hi = std::min(src.size(), k + 9);
-                        float best = 1e30f, pr = 1.f;
-                        for (size_t j = lo; j < hi; j++) {
-                            float ddx = src[j].x - nx, ddy = src[j].y - ny;
-                            float d2 = ddx * ddx + ddy * ddy;
-                            if (d2 < best) { best = d2; pr = src[j].pressure; k = j; }
-                        }
-                        pxP[i] = pr;
-                    }
-                } else {
-                for (size_t i = 0; i < px.size(); i++) {
-                    float nx = (px[i].x / ss + originX) * invW;
-                    float ny = (px[i].y / ss + originY) * invH;
-                    float best = 1e30f, pr = 1.f;
-                    for (const auto& a : src) {
-                        float ddx = a.x - nx, ddy = a.y - ny;
-                        float d2 = ddx * ddx + ddy * ddy;
-                        if (d2 < best) { best = d2; pr = a.pressure; }
-                    }
-                    pxP[i] = pr;
-                }
-                }
-            }
-        }
+        sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
+                             originX, originY, fastNearestPress, px, pxP);
         if (px.empty()) return;
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp,
@@ -572,7 +619,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                         // 取对应压力); 渐变+喷枪组合罕见, 压力并桶用dabP均值
                         bDummyP.assign(bX[k].size(), 1.f);
                         paintEdgeDabs(eDst, W, H, bX[k], bY[k], bDummyP, st, ss, r, g, b, a,
-                                      chalkSeed);
+                                      chalkSeed, selTex, cmask);
                     }
                 } else {
                     // (#2878) 普通边线: dab透明度=st.opacity(与像素笔迹完全
@@ -580,7 +627,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                     // 废除); 压力调制见paintEdgeDabs分桶(prSz/prOp)
                     paintEdgeDabs(eDst, W, H, dabX, dabY, dabP, st, ss,
                                   st.color[0] / 255.f, st.color[1] / 255.f,
-                                  st.color[2] / 255.f, dabOpacity, chalkSeed);
+                                  st.color[2] / 255.f, dabOpacity, chalkSeed,
+                                  selTex, cmask);
                 }
                 // (#2878九轮·黑缝根修) 挖除+合成一步(premul加法, erase_tex_ps):
                 // 旧链=erase(a×(1-M))→composite(over (1-s.a)二次衰减)→AA过渡
@@ -607,6 +655,36 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     // (旧口径 anyDrawn=false 被调用方当作失败→保留旧区域内容按新区域quad绘制
     //  →矢量错位/闪烁, 且每帧重复重渲)
     return cleared;
+}
+
+// (#2878统一链) 组序列(归一化锚点+压力)→样条采样+computeEdgeDabs+
+// bucketEdgeDabs分桶调制→桶批次dab列表(画布坐标): 与renderVector
+// CurvesToRT边线渲染同一条链(采样/放置/停留展开/调制逐位一致)。
+// editorFinishPixelStroke变换层兜底逐桶喂paintDabsToLayer(canvas
+// ToLayerLocal层变换落笔)=收尾烧录与实时渲染同图案。scale=1口径
+// (editorRenderLiveGrp实时渲染同参); chalkSeedOut=粉笔笔画种子(首
+// 锚点归一化哈希, 与链内同式, 仅shape==3生效)。
+bool vectorEdgeDabBatches(const std::vector<Layer::CurvePt>& anchors, bool open,
+                          const Layer::VectorStyle& st, int canvasW, int canvasH,
+                          std::vector<EdgeDabBatch>& out, float& chalkSeedOut) {
+    out.clear();
+    chalkSeedOut = -1.f;
+    if (anchors.size() < 2 || canvasW <= 0 || canvasH <= 0) return false;
+    if (st.size <= 0.01f || st.hardness <= 0.01f || st.opacity <= 0.01f) return false;
+    // 采样+压力回查(滑窗路径, 与实时渲染同口径)
+    static std::vector<ImVec2> px;
+    static std::vector<float> pxP;
+    sampleCurveWithPress(anchors, false, open, canvasW, canvasH, 1.f, 0.f, 0.f,
+                         true, px, pxP);
+    if (px.empty()) return false;
+    static std::vector<float> dabX, dabY, dabP;
+    float dabOpacity = st.opacity;
+    computeEdgeDabs(px, pxP, st, open, 1.f, dabX, dabY, dabP, dabOpacity);
+    if (dabX.empty()) return false;
+    chalkSeedOut = editor::vectorStrokeSeed(anchors[0].x, anchors[0].y);
+    bucketEdgeDabs(dabX, dabY, dabP, st, std::max(st.size, 0.f) * 0.5f,
+                   st.opacity, out);
+    return !out.empty();
 }
 
 void releaseLayerVectorTexture(Layer& l) {

@@ -241,7 +241,7 @@ struct Layer {
         float gx1 = 0.f, gy1 = 0.f;           // 渐变控制点1(画布归一化坐标)
         float gx2 = 1.f, gy2 = 1.f;           // 渐变控制点2(画布归一化坐标)
         int gradMode = 0;                     // 渐变模式(#2858): 0=线性 1=径向 2=角度(与ctx.gradient.type一致)
-        // (#14524) 压感调制已改为硬度线性插值(渲染端统一, 见editorStrokeDab/
+        // (#14524) 压感调制已改为硬度线性插值(渲染端统一, 见bucketEdgeDabs/
         // paintEdgeDabs): prSz/prOp字段**废弃保留**仅为旧档序列化兼容, 渲染不读
         bool prSz = true, prOp = false;
     };
@@ -921,7 +921,15 @@ void releaseLayerVectorTexture(Layer& l);
 bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& data,
                             uint32_t dstRT, float scale = 1.f,
                             float originX = 0.f, float originY = 0.f,
-                            int rtW = 0, int rtH = 0, bool fastNearestPress = false);
+                            int rtW = 0, int rtH = 0, bool fastNearestPress = false,
+                            render::TexHandle selTex = render::INVALID_TEX,
+                            int cmask = 0xF);
+// (#2878统一链) 桶批次边线dab(与renderVectorCurvesToRT边线同一条采样/放置/
+// 调制链): 像素笔迹收尾变换层兜底烧录用(收尾与实时渲染同图案)
+struct EdgeDabBatch { std::vector<float> x, y; float radius = 0.f, opacity = 0.f; };
+bool vectorEdgeDabBatches(const std::vector<Layer::CurvePt>& anchors, bool open,
+                          const Layer::VectorStyle& st, int canvasW, int canvasH,
+                          std::vector<EdgeDabBatch>& out, float& chalkSeedOut);
 // 线框图层→VectorCurveData(取闭合曲线; open曲线不进限制范围但参与矢量绘制)
 bool layerVectorData(const Layer& l, VectorCurveData& out);
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
