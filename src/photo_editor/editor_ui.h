@@ -176,14 +176,10 @@ std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
 // pressures=对应控制点压力#14519 — 喷枪原始点锚点承载叠加/压感笔笔压)
 // (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
 // bindBrush=true=新笔画默认绑定当前画笔(#2862: 绑定线框勾选时)
-// (#14489变更/#14576) pixelFinish=true=像素模式收尾(绘画结束矢量笔迹转
-// 像素): 仅填锚点+清live标志, 调用方ensureLayerVectorTexture幂等重渲后
-// burn回目标层 — 跳过线框合并/命名/overlay/历史(像素历史由回读组管理)
 void editorFinishVectorStroke(Layer* strokeLayer,
                               const std::vector<std::pair<float,float>>& pts,
                               const std::vector<float>& pressures,
-                              bool bindBrush = false, bool useBgColor = false,
-                              bool pixelFinish = false);
+                              bool bindBrush = false, bool useBgColor = false);
 
 // (#2862) 历史画笔(会话期, 画笔标签页笔迹下方可折叠类别):
 // 保存时画布当前使用的矢量画笔入FIFO队列(editorSaveToPathAsync调用)
