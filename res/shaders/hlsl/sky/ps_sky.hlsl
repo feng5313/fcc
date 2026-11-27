@@ -221,7 +221,11 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
     // #13708-1: 星点/行星/月亮/太阳已全部改屏幕px域精确圆形判定
     // (skDirToUV 投影), kAniso 角域近似已废除 (扁图椭圆根因)
     float pxPerRad = max(imageDisp.y / max(fovV, 1e-3), 40.0);
-    float pxPerRadC = max(screenSize.y / max(fovV, 1e-3), 40.0);
+    // #2887 (风主令: 微星永远单像素, 放大方块根修): 微星门控域改天空
+    // 实际显示像素 imageDisp — 旧 screenSize 窗口域在放大图片时低估
+    // 天空像素角密度 N 倍 (恒定角阈 → 星斑 N×N 方块且放大); imageDisp
+    // 域=渲染像素 1:1 → 恒单像素。缩图稀疏化行为移交 rankGate 密度补偿
+    float pxPerRadC = max(imageDisp.y / max(fovV, 1e-3), 4.0);
     float fovHr = 2.0 * atan(tan(fovV * 0.5) * max(aspect, 1e-4));
 
     float3 col = 0.0;
@@ -405,7 +409,8 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             // #13708-3 行星σ随显示尺寸同缩 (与星点段同式);
             // #13708-1 星空强度→大小线性同星点 (2.0=基准, 0=25%);
             // #13725: min 封顶 — 缩小跟随, 放大不超 100% 基准
-            float sigP = 1.4 * min(1.0, imageDisp.y / 512.0)
+            // #2887 风主令: 行星渲染大小减半 (1.4→0.7; 环系独立尺度不变)
+            float sigP = 0.7 * min(1.0, imageDisp.y / 512.0)
                        * (0.25 + 0.375 * starInt);
             float g = d2p / (2.0 * sigP * sigP);
             float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)
@@ -427,7 +432,7 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             };
             // 土星: 风主令两级×0.2 (1.05→0.042); 木星: 窄带视觉积分低,
             // 0.16看不出效果→0.3 (窄环×暗于行星, 保持真实暗窄特征可辨)
-            static const float rgAmp[2] = { 0.30, 0.042 };
+            static const float rgAmp[2] = { 0.09, 0.042 };  // 木0.3×0.3/土两级×0.2 (风主令)
             [unroll] for (int ri = 0; ri < 2; ri++) {
                 if (rgs[ri].w < 0.5) continue;
                 int pi = rgPi[ri];
@@ -439,7 +444,7 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
                 // = 视觉不可辨 (#2887首版教训); 环系放大到可见尺寸,
                 // 径向比例结构保持真实 (土星外缘2.27R/木星1.81R)
                 float ringK = min(1.0, imageDisp.y / 512.0);   // #13725 缩放跟随
-                float ROut = ((ri == 1) ? 15.0 : 7.5) * ringK; // 环外缘 px
+                float ROut = ((ri == 1) ? 7.5 : 3.75) * ringK; // 环外缘 px (行星减半同步×0.5, 风主令)
                 float cMaxR = (ROut + 2.0) * radPerPxP;        // 粗筛: 外缘+余量
                 if (dot(dvP, dvP) > cMaxR * cMaxR) continue;
                 float2 uvP = float2(0.5 + atan2(plR.x, plR.z) / fovHr,
@@ -732,6 +737,13 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float bandGate = saturate(1.0 - band * 3.0);
             if (densG > 0.01 && bandGate > 0.01) {
                 float rankGate = 1.0 - microK * densG;
+                // #2887 屏幕密度恒定补偿: 门控改 imageDisp 域(恒单像素)后,
+                // 缩图时天空屏幕像素减 → 密度升, 按 (imageDisp/screen)²
+                // 反比收缩显示比例 (放大满密度; skyLo 下两域已同步×loK,
+                // 比值不受 RT 降分影响 — 旧 screenSize 门控的"缩图稀疏化"
+                // 语义由此承接)
+                float areaK = saturate(imageDisp.y / max(screenSize.y, 1.0));
+                rankGate *= areaK * areaK;
                 // #13708 (风主令): 低特效微星密度 1/8, 中特效 1/4 (高档不动)
                 if (aqMode < 1.5) rankGate *= 0.125;
                 else if (aqMode < 2.5) rankGate *= 0.25;
