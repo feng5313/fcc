@@ -5075,23 +5075,41 @@ void renderSettingsWindow() {
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("主题颜色"));
       {
-        // 预设主题: 黑色(H0S0V0)/白色(H0S0V255), 文字反色, A255
+        // 预设主题: 黑色(H0S0V0)/白色(H0S0V255), 文字反色, A255。
+        // (#2881) 按钮即主题预览: 灰色边框, 底色=主题底色, 文字=主题文字色
+        // (黑主题钮=黑底白字, 白主题钮=白底黑字); 悬停/按下按底色明暗微调。
         ImGui::SameLine(0, 20);
-        if (ImGui::SmallButton(_("黑色主题"))) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.25f, 0.25f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.38f, 0.38f, 0.38f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.5f, 0.5f, 0.5f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        if (ImGui::Button(_("黑色主题"))) {
           g_config.themeBgR = g_config.themeBgG = g_config.themeBgB = 0;
           g_config.themeBgA = 255;
           g_config.themeTextR = g_config.themeTextG = g_config.themeTextB = 255;
           g_config.themeTextA = 255;
           s_configDirty = true;
         }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(5);
         ImGui::SameLine(0, 20);
-        if (ImGui::SmallButton(_("白色主题"))) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.86f, 0.86f, 0.86f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.72f, 0.72f, 0.72f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.5f, 0.5f, 0.5f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        if (ImGui::Button(_("白色主题"))) {
           g_config.themeBgR = g_config.themeBgG = g_config.themeBgB = 255;
           g_config.themeBgA = 255;
           g_config.themeTextR = g_config.themeTextG = g_config.themeTextB = 0;
           g_config.themeTextA = 255;
           s_configDirty = true;
         }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(5);
       }
       {
         // 统一使用 ColorPopupButton4 (与粒子面板完全一致的 HSV色轮+AlphaBar)

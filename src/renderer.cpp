@@ -2232,14 +2232,34 @@ static void drawTipPanel(const std::string& text, float anchorX, float anchorY,
     rectOut.valid = true;
     ImDrawList* fgdl = ImGui::GetForegroundDrawList();
     // (#风主令) 底色与ImGui窗口底色一致, 1px灰色边框, 黄字黑边(8向阴影描边)
+    // (#2881) 白色主题(亮底): 黑描边+黄字在亮底上不可读 → 正文改白边橙字、
+    // 链接改白边蓝字。亮/暗按实际面板底色亮度判定(自定义亮底主题同样适配)。
     ImU32 bgCol = ImGui::GetColorU32(ImGuiCol_WindowBg);
+    const float bgA0 = (float)((bgCol >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;  // 稳态底色不透明度
     ImU32 bgA = (ImU32)(((bgCol >> IM_COL32_A_SHIFT) & 0xFF) * alpha);
     bgCol = (bgCol & ~IM_COL32_A_MASK) | (bgA << IM_COL32_A_SHIFT);
+    const float bgLum = (((bgCol      ) & 0xFF) * 0.299f +
+                         ((bgCol >>  8) & 0xFF) * 0.587f +
+                         ((bgCol >> 16) & 0xFF) * 0.114f) / 255.0f;
+    const bool lightBg = bgLum > 0.5f;
     fgdl->AddRectFilled(tp, ImVec2(tp.x + boxW, tp.y + boxH), bgCol, 8.0f);
     fgdl->AddRect(tp, ImVec2(tp.x + boxW, tp.y + boxH),
         IM_COL32(128, 128, 128, (int)(255 * alpha)), 8.0f, 0, 1.0f);
     ImVec2 textPos(tp.x + padX, tp.y + padY);
-    ImU32 outlineCol = IM_COL32(0, 0, 0, (int)(220 * alpha));
+    // (#2881风主反馈) 描边与底色淡出步调统一: 8向描边是叠层合成(同一像素被
+    // k遍覆盖时累计不透明度=1-(1-a)^k), 线性缩小每遍a时描边实际淡出远慢于
+    // 单次绘制的底色(角部k≈8几乎不淡)→尾段描边幽灵滞留、正文透出描边底色
+    // =闪烁感。修正: 淡出尾段(f<0.6)把每遍alpha平滑过渡到反解曲线
+    // a=1-(1-A_bg·f)^0.4(令k≈2.5的累计不透明度≈底色线性淡出), 稳态(f=1)
+    // 保持原线性220, 起淡无跳变。描边色随底色亮度取白(亮)/黑(暗)。
+    const float aLin = (220.0f / 255.0f) * alpha;
+    const float aComp = 1.0f - powf(std::max(0.0f, 1.0f - bgA0 * alpha), 0.4f);
+    const float tb = std::clamp((1.0f - alpha) / 0.4f, 0.0f, 1.0f);
+    const float sBlend = tb * tb * (3.0f - 2.0f * tb);   // smoothstep尾段渐入
+    const int outlineA = (int)(255.0f * ((1.0f - sBlend) * aLin + sBlend * aComp));
+    ImU32 outlineCol = lightBg
+        ? IM_COL32(255, 255, 255, outlineA)
+        : IM_COL32(0, 0, 0, outlineA);
     for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++) {
             if (dx == 0 && dy == 0) continue;
@@ -2248,16 +2268,19 @@ static void drawTipPanel(const std::string& text, float anchorX, float anchorY,
                 outlineCol, text.c_str(), nullptr, wrapW);
         }
     fgdl->AddText(toastFont, toastFs, textPos,
-        IM_COL32(255, 215, 0, (int)(255 * alpha)),   // 黄
+        lightBg ? IM_COL32(191, 105, 0, (int)(255 * alpha))    // (#2881) 亮底橙字(亮度×0.75)
+                : IM_COL32(255, 215, 0, (int)(255 * alpha)),   // 黄
         text.c_str(), nullptr, wrapW);
-    // (#2836) 链接行(尾部)：8向黑描边同正文保证任何底色可读；
+    // (#2836) 链接行(尾部)：8向描边同正文(黑/白随底色)保证可读；
     // (#2876) 水平居中显示于面板内
     const ImVec2 linkPos(tp.x + (boxW - ls.x) * 0.5f, textPos.y + ts.y + linkGap);
     const ImVec2 lmp = ImGui::GetIO().MousePos;
     const bool linkHov = (lmp.x >= linkPos.x && lmp.x <= linkPos.x + ls.x &&
                           lmp.y >= linkPos.y && lmp.y <= linkPos.y + ls.y);
+    // (#2881) 亮底: 白边蓝字, 悬停深蓝(亮蓝在白底上对比不足); 暗底: 原亮蓝悬停
     const ImU32 linkCol = linkHov
-        ? IM_COL32(130, 202, 255, (int)(255 * alpha))    // 悬停加亮蓝
+        ? (lightBg ? IM_COL32(0, 110, 220, (int)(255 * alpha))
+                   : IM_COL32(130, 202, 255, (int)(255 * alpha)))
         : IM_COL32(64, 156, 255, (int)(255 * alpha));    // 链接蓝
     for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++) {
@@ -3357,10 +3380,11 @@ void renderFrame() {
                 hmp.y >= g_toastRect.y1 && hmp.y <= g_toastRect.y2;
             v.toastHoverHold = inBox || v.toastDragging;
         }
-        // 挂起期(计时已到仍挽留)恒全亮不淡出; 正常期尾段0.3s淡出
-        // (计时已过但本帧仍进显示块的离开帧, 差值为负→钳0, 下一帧即清理)
-        float alpha = (!v.toastHoverHold && v.toastHideTime - v.currentTime < 0.3f)
-            ? (float)std::max(0.0, (v.toastHideTime - v.currentTime) / 0.3) : 1.0f;
+        // 挂起期(计时已到仍挽留)恒全亮不淡出; 正常期尾段120ms淡出
+        // (#2881风主令: 0.3s→120ms) (计时已过但本帧仍进显示块的离开帧,
+        // 差值为负→钳0, 下一帧即清理)
+        float alpha = (!v.toastHoverHold && v.toastHideTime - v.currentTime < 0.12f)
+            ? (float)std::max(0.0, (v.toastHideTime - v.currentTime) / 0.12) : 1.0f;
         drawTipPanel(v.toastText, v.toastX, v.toastY, alpha, g_toastRect, false);
     }
 
@@ -3381,10 +3405,11 @@ void renderFrame() {
                     hmp.y >= g_hoverTipRect.y1 && hmp.y <= g_hoverTipRect.y2;
                 v.hoverTipHoverHold = inBox || v.hoverTipDragging;
             }
-            // 挂起期恒全亮; 正常期尾段0.3s淡出(与 toast 一致的消失体验)
+            // 挂起期恒全亮; 正常期尾段120ms淡出(与 toast 一致的消失体验,
+            // #2881风主令: 0.3s→120ms)
             float alpha = (!v.hoverTipHoverHold &&
-                           v.hoverTipHideTime - v.currentTime < 0.3f)
-                ? (float)std::max(0.0, (v.hoverTipHideTime - v.currentTime) / 0.3)
+                           v.hoverTipHideTime - v.currentTime < 0.12f)
+                ? (float)std::max(0.0, (v.hoverTipHideTime - v.currentTime) / 0.12)
                 : 1.0f;
             drawTipPanel(v.hoverTipText, v.hoverTipX, v.hoverTipY, alpha,
                          g_hoverTipRect, true);
