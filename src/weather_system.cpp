@@ -136,8 +136,10 @@ void dragSun(float dxPx, float dyPx, float dispW) {
     // 拖上 (dy<0) 高度增; 域 [0, amp] — 拖到底=日出/日落线上
     float elevNew = (std::min)((std::max)(elev - dyPx * degPerPx, 0.0f), amp * 0.999f);
     float a = asinf(elevNew / amp) * 24.0f / (2.0f * 3.14159265f);   // 0~6h (自日出偏移)
-    // 弧段: 下午 (12-18) 沿降弧回解, 其余 (上午/夜) 沿升弧; 夜间拖高=走向日出
-    float tNew = (t >= 12.0f && t < 18.0f) ? (18.0f - a) : (6.0f + a);
+    // 弧段: t≥12 (下午及黄昏线下微沉段, #2886 星空模式阈值放宽后可达)
+    // 沿降弧 18-a — 黄昏拖高=太阳沿傍晚弧回升, 不跳到清晨升弧; 其余沿
+    // 升弧 6+a
+    float tNew = (t >= 12.0f) ? (18.0f - a) : (6.0f + a);
     // 冻结当前太阳方位: az 补偿 t 变化引起的 yaw 漂移
     const float yawOld = (t - 12.0f) / 12.0f * 180.0f + (p.sunAzimuth - 180.0f);
     float az = yawOld - (tNew - 12.0f) / 12.0f * 180.0f + 180.0f;

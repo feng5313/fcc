@@ -4296,7 +4296,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         ImVec2 n0 = screenToNorm(cursorPos);
         if (n0.y < weather::state().horizonV) {   // 地平线以上=天空区
           s_rmbSkyDrag = true;
-          s_rmbSkyModeStars = weather::state().sunDir[1] <= 0.02f;
+          // 星空模式=真夜晚: 太阳沉过星可见曲线中点 (ps_sky.hlsl
+          // starDayK=1-smoothstep(-0.22,-0.02,sunY), sunY<-0.12 星半亮且
+          // dayF=0 天空全暗) 且星空未关 (starIntensity>0.05, 同 hover
+          // 阈值)。暮光/日出线星不可见 → 太阳模式 (#2886: 旧阈值 0.02,
+          // 太阳拖到地平线即锁星空模式 → 太阳卡死, 无星空可见时月亮挂球
+          // 独自随拖动乱飞)
+          s_rmbSkyModeStars = weather::state().sunDir[1] < -0.12f &&
+                              weather::params().starIntensity > 0.05f;
           s_rmbSkyLastX = (float)cursorPos.x;
           s_rmbSkyLastY = (float)cursorPos.y;
           // 消费按下沿: 主链不走控制点/柔体拖拽/曲线绘制启动分支
