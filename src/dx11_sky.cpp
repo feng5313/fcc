@@ -178,7 +178,8 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
                           // 会把仍含云的 show 整段跳过 = 云层整体/部分消失)。
                           // y=#2873 show 冻结云底高度 m (s_showSnap.altitude) —
                           // 合成端远距雾化 distKm 与 march t0 同源; zw=保留
-                          // (与 ps_sky.hlsl r23 严格一致)
+    float ringJ[4];        // r24 (#2887) 木星环: xyz=环平面法向wd(与行星同链) w=启用
+    float ringS[4];        // r25 (#2887) 土星环: xyz=法向wd(同链) w=启用
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -4200,6 +4201,43 @@ void frame() {
             dst[i][1] = R[0][1] * ex + R[1][1] * ey + R[2][1] * ez;
             dst[i][2] = R[0][2] * ex + R[1][2] * ey + R[2][2] * ez;
             dst[i][3] = kPlanets[i].amp;
+        }
+        // #2887 木/土星环平面法向 (真实特征): 木星环倾角3°(≈躺黄道面,
+        // 法向=黄道面法向); 土星自转轴倾角26.7°, 北极黄道系固定指向
+        // (黄经79.5°, 黄纬63.3°=90°-26.7°)。与行星方向同链: 黄道系→
+        // 赤道系(同上式)→kStarAlign·kPlanetAlign 锚定→Rᵀ 挂天球随转。
+        {
+            const float iS = 26.7f * 3.14159265f / 180.0f;
+            const float lS = 79.5f * 3.14159265f / 180.0f;
+            const float nEcl[2][3] = {
+                { 0.0f, 0.0f, 1.0f },                                   // 木: 黄道面法向
+                { sinf(iS) * cosf(lS), sinf(iS) * sinf(lS), cosf(iS) },  // 土: 自转轴北极
+            };
+            float* rgDst[2] = { cb.ringJ, cb.ringS };
+            for (int j = 0; j < 2; j++) {
+                // 黄道系→赤道系 (与行星同式: y'=y·cosE-z·sinE, z'=y·sinE+z·cosE)
+                float ex0 = nEcl[j][0];
+                float ey0 = nEcl[j][1] * cosf(epsE) - nEcl[j][2] * sinf(epsE);
+                float ez0 = nEcl[j][1] * sinf(epsE) + nEcl[j][2] * cosf(epsE);
+                // 锚定链 kPlanetAlign·(kStarAlign·n) (与行星同式)
+                float tx = kStarAlign[0][0] * ex0 + kStarAlign[0][1] * ey0 +
+                           kStarAlign[0][2] * ez0;
+                float ty = kStarAlign[1][0] * ex0 + kStarAlign[1][1] * ey0 +
+                           kStarAlign[1][2] * ez0;
+                float tz = kStarAlign[2][0] * ex0 + kStarAlign[2][1] * ey0 +
+                           kStarAlign[2][2] * ez0;
+                float ex = kPlanetAlign[0][0] * tx + kPlanetAlign[0][1] * ty +
+                           kPlanetAlign[0][2] * tz;
+                float ey = kPlanetAlign[1][0] * tx + kPlanetAlign[1][1] * ty +
+                           kPlanetAlign[1][2] * tz;
+                float ez = kPlanetAlign[2][0] * tx + kPlanetAlign[2][1] * ty +
+                           kPlanetAlign[2][2] * tz;
+                // wd=Rᵀ·n (与行星同式, 挂天球同转)
+                rgDst[j][0] = R[0][0] * ex + R[1][0] * ey + R[2][0] * ez;
+                rgDst[j][1] = R[0][1] * ex + R[1][1] * ey + R[2][1] * ez;
+                rgDst[j][2] = R[0][2] * ex + R[1][2] * ey + R[2][2] * ez;
+                rgDst[j][3] = 1.0f;
+            }
         }
         // #2762 天体交互帧快照 (命中测试: 滚轮缩放盘径/悬停星名 toast)
         s_hit.valid = true;

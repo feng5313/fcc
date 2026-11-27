@@ -37,8 +37,11 @@ cbuffer CB : register(b0) {
     float4 r22;  // #2804/#13987 脏块live直写: x=override激活 y=live窗(s, 场年龄
                  // 超窗=已烘焙交还crossfade) zw=本shader未消费 (CPU填云底/柱高诊断)
     float4 r23;  // #2865 x=合成裁剪开关 (CPU 由 dome baked 内容镜像判定: show与
-                 // prev 皆无天然云 + 域投影良定义); y=#2873 show冻结云底高度m
-                 // (合成端远距雾化 distKm 与 march 同源); zw=保留
+                  // prev 皆无天然云 + 域投影良定义); y=#2873 show冻结云底高度m
+                  // (合成端远距雾化 distKm 与 march 同源); zw=保留
+     float4 r24;  // #2887 木星环: xyz=环平面法向wd(与行星同链, CPU锚定+天球旋转)
+                  // w=启用(1)
+     float4 r25;  // #2887 土星环: xyz=法向wd w=启用(1)
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -408,6 +411,78 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
             float core = saturate(1.0 - g * 0.5) * 1.5;  // plateau 圆斑 (缩面积提亮度)
             float halo = exp(-g * 0.55) * 0.25;
             col += kPCol[pi] * (core + halo) * pl[pi].w;
+        }
+        // ── #2887 木/土星环 (真实特征): 土星 C暗环(1.24-1.53R)/B主环
+        //    (最亮1.53-1.95R)/卡西尼缝(1.95-2.03R)/A环(2.03-2.27R)/
+        //    恩克缝(@2.21R), 水冰亮暖白; 木星主环1.72-1.81R极暗(尘埃)。
+        //    几何: 环法向n(CB r24/r25与行星同链挂天球) → 屏幕椭圆:
+        //    短轴=n屏幕切向投影, 压缩率=|n·p̂|(侧对成线/正对成圆);
+        //    盘基准=行星core斑半径2σ, 半径比例=真实值 ──
+        {
+            float4 rgs[2] = { r24, r25 };
+            static const int rgPi[2] = { 2, 3 };        // 木/土 (kPCol同序)
+            static const float3 rgCol[2] = {
+                float3(0.70, 0.60, 0.52),               // 木: 暗红灰尘埃
+                float3(0.96, 0.93, 0.86),               // 土: 亮暖白水冰
+            };
+            static const float rgAmp[2] = { 0.16, 1.05 };
+            [unroll] for (int ri = 0; ri < 2; ri++) {
+                if (rgs[ri].w < 0.5) continue;
+                int pi = rgPi[ri];
+                float4 plR = pl[pi];
+                float3 dvP = rd - plR.xyz;
+                float radPerPxP = max(fovHr / max(imageDisp.x, 1.0),
+                                      fovV / max(imageDisp.y, 1.0));
+                // 环自尺度 (px): 行星光点仅~2σ≈2px, 真实比例环直径~10px
+                // = 视觉不可辨 (#2887首版教训); 环系放大到可见尺寸,
+                // 径向比例结构保持真实 (土星外缘2.27R/木星1.81R)
+                float ringK = min(1.0, imageDisp.y / 512.0);   // #13725 缩放跟随
+                float ROut = ((ri == 1) ? 15.0 : 6.5) * ringK; // 环外缘 px
+                float cMaxR = (ROut + 2.0) * radPerPxP;        // 粗筛: 外缘+余量
+                if (dot(dvP, dvP) > cMaxR * cMaxR) continue;
+                float2 uvP = float2(0.5 + atan2(plR.x, plR.z) / fovHr,
+                                    horizonV - asin(clamp(plR.y, -1.0, 1.0)) / fovV);
+                float2 dPx = (iuv - uvP) * imageDisp;
+                float3 p = normalize(plR.xyz);
+                float3 n = normalize(rgs[ri].xyz);
+                float cosI = abs(dot(n, p));
+                float2 uvN = float2(0.5 + atan2(n.x, n.z) / fovHr,
+                                    horizonV - asin(clamp(n.y, -1.0, 1.0)) / fovV);
+                float2 dSv = (uvN - uvP) * imageDisp;   // n屏幕切向分量
+                float lenN = length(dSv);
+                float dL, dS;
+                if (lenN < 1e-4) {          // n∥p̂ 环正对: 圆
+                    dL = dPx.x; dS = dPx.y;
+                } else {
+                    float2 eS = dSv / lenN; // 短轴单位 (px域)
+                    float2 eL = float2(-eS.y, eS.x);
+                    dS = dot(dPx, eS) / max(cosI, 1e-3);   // 还原真实短轴
+                    dL = dot(dPx, eL);
+                }
+                float rr = sqrt(dL * dL + dS * dS);
+                // ρ = 真实半径比例 (r → R单位): 土星环系 1.1~2.31R,
+                // 木星主环 1.72~1.81R (真实结构)
+                float rho = rr / ROut * ((ri == 1) ? 2.27 : 1.81);
+                float prof = 0.0;
+                if (ri == 1) {  // 土星: C/B/卡西尼缝/A+恩克缝 (smoothstep软化)
+                    float cC = smoothstep(1.17, 1.27, rho) *
+                              (1.0 - smoothstep(1.48, 1.58, rho));
+                    prof += 0.32 * cC;
+                    float cB = smoothstep(1.49, 1.58, rho) *
+                              (1.0 - smoothstep(1.89, 1.99, rho));
+                    prof += 1.00 * cB;
+                    float cA = smoothstep(1.99, 2.07, rho) *
+                              (1.0 - smoothstep(2.23, 2.31, rho));
+                    prof += 0.74 * cA;
+                    // 恩克缝 (A环内 @2.21R): 高斯凹口
+                    prof -= 0.74 * cA * 0.7 * exp(-(rho - 2.21) * (rho - 2.21) * 550.0);
+                } else {        // 木星: 薄主环 (真实1.72-1.81R; 6.5px外缘下
+                                // 0.3px带宽不可辨 → 稍展宽保持窄暗特征)
+                    prof = 0.9 * smoothstep(1.58, 1.70, rho) *
+                           (1.0 - smoothstep(1.88, 2.00, rho));
+                }
+                col += rgCol[ri] * (prof * rgAmp[ri]) * plR.w;
+            }
         }
     }
     // 银河 (#9656十三轮b 随天球旋转根修): 风主"天球旋转时银河和非常见
