@@ -638,7 +638,9 @@ static uint64_t s_lightMask = 0;
 // (#2873①) show 当前烘焙降质系数: 爆刷后置 kLightBurstScale, 轮换/复位回 1 —
 // 笔迹脏块等后续 show 重 march 沿用同值, 保证同一纹理内步进数一致 (无块边界)
 static float s_showQ = 1.0f;
-static const float kLightBurstScale = 0.35f;   // 降质: steps×0.35 / lightSteps→≥2
+static const float kLightBurstScale = 0.35f;   // (#2889) 爆刷降质: 只作用向光 od
+                                               // 采样 lightSteps×0.35 (视步数不降,
+                                               // 云形态与满质逐位一致)
 // (#2872) dome RT 重建 (画质档变/首次创建) 后置位 — frame()  dome 段消费并
 // **整周期原子复位** (块进度/时基/crossfade/位图/空闲锁), 否则新纹理已清零
 // 而块进度续跑 → 一轮"完成"后 show 只有尾部几块有云 = 启动分块显现硬边界。
@@ -3715,11 +3717,14 @@ void frame() {
                 cb.coverage = snap.coverage;
                 cb.density = snap.density;
                 cb.detailAmp = snap.detailAmp;   // (#2316令1) 画质档折减已冻结在快照
-                // (#2872) 快照同源 (旧直读当帧画质档); (#2873①) qScale<1 =
-                // 降质重光照爆刷 (向光 od 自阴影基只需低频明暗分布, 同批全块
-                // 同参数 = 块间零差异), nSteps 216→76, 单块 GPU ≈1.8ms→0.35ms
-                cb.steps = (qScale < 1.0f) ? (std::max)(8.0f, snap.steps * qScale)
-                                           : snap.steps;
+                // (#2872) 快照同源 (旧直读当帧画质档); (#2873①→#2889) qScale
+                // 降质**只作用于向光 od 采样步数** (低频明暗分布, 同批全块同参数
+                // = 块间零差异); 视步数不再降 — 旧版 nSteps 216→76 使爆刷重烘的
+                // 云 alpha/轮廓欠采样坍缩变薄 (视路 span∝云厚 → 厚云淡出更多,
+                // 风主#14608「移动太阳时云层大部分淡出, 停止后轮换满质 crossfade
+                // 恢复 = 淡入」根因) — 视步数与该纹理满质烘焙一致 (同 dt/同抖动
+                // hash/同步进序列) → 形态三通道逐位不变, 移动太阳只改明暗。
+                cb.steps = snap.steps;
                 cb.windX = snap.windX * kCloudAdvectK;   // #2100 ×10→×0.6 (#9656两轮:
                 cb.windZ = snap.windZ * kCloudAdvectK;   // ×10=260m/s 演化太快→×0.3
                                                  // 相对当前 = 15.6m/s (风主令 06:50);
@@ -3987,9 +3992,10 @@ void frame() {
             // march → 全图同一时刻换到 live 光照基, 块间零差异。旧份额制
             // (High ≈1块/帧, 64 帧刷完 ≈1.8s) 使刷新期相邻块明暗基不同步
             // ΔL≈25 → 「自左至右块状递次更新带硬边界」(实测 blk.py t=0.5s 格差
-            // 15~25)。降质 (steps×0.35, lightSteps≥2) 后单块 GPU ≈1.8ms→0.35ms,
-            // 整幅 ≈22ms; 调用侧间隔封顶 (手设 0.2s / 循环 1.0s) → march GPU
-            // 占比 ≤11%, #14450 帧率基线不回退。满质由快照周期轮换 crossfade 恢复。
+            // 15~25)。降质只作用向光 od 采样步数 (lightSteps, 低频量观感无碍),
+            // 视步数与满质一致 → 云形态/可见性逐位不变 (#2889); 单块 GPU ≈0.9ms,
+            // 整幅 ≈59ms; 调用侧间隔封顶 (手设 0.2s / 循环 1.0s) → 拖动期摊薄后
+            // 平均帧率与旧版同量级, #14450 基线不回退。
             if (s_lightMask && s_noise3DSrv && s_domeShow >= 0 && s_domeReady &&
                 !s_cloudIdle) {
                 const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
