@@ -6,7 +6,6 @@
 原则上所有命令都应该使用daemon工具，除非确定是即时结束返回的命令！
 必要时，充分利用debug-server技能调试，控制/获取fcc.exe运行期信息。如果有崩溃，用scripts\crash_to_callstack.py分析Release版crash信息。
 阅读 docs/dev-begin.md 开发新手指引！
-必读开发指导 D:\work\fcc-web\docs\dev-guide.md（fcc/fcc-web 双侧架构、部署传输铁律、seal流程、愿望树全机制、LLM审查队列、测试体系与陷阱速查——违反其中铁律曾致部署损坏/漏提交/回归漂移）！
 自动测试必须加--exit-sec 5 参数5秒自动退出！ 禁止用res/fcc.jpg测试！
 禁止使用 PowerShell！
 禁止在bash和daemon工具命令行使用管道嵌套多个命令！
