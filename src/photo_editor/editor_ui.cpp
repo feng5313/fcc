@@ -824,18 +824,20 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         float thr=std::max({4.f,diag*0.025f,ctx.brush.size*1.2f});
         strokeClosed=std::sqrt(dx*dx+dy*dy)<thr;
     }
-    // 锚点生成: 喷枪=同位置压力合并(#14526/#14531风主令)+中间连线保留; 其他=拟合
+    // 锚点生成: 喷枪=贝塞尔锚点链(同位置合并+停留峰强制+RDP段拟合); 其他=拟合
     std::vector<Layer::CurvePt> anchors;
     if(st.shape==2){
-        // (#14531风主令) 喷枪控制点合并规则:
-        // ① 同位置连续点→合并, 压力=叠加次数(渲染端dab alpha×clamp(p,1,8.3)
-        // =ADD线性等效, paintEdgeDabs);
-        // ② 同一位置最多3控制点: 压力主点 + **两侧各1个连线插值专用点**
-        // (与前后相邻组连线的端点, 浓度衔接由段插值承担);
-        // ③ 中间轨迹保留: 折线组序列全保留(浓度分布沿路径), 只做同位置
-        // 组内合并 — 直线密集采样组也保留(连线插值考虑中间连线效果,
-        // 风主#14531: "笔迹变成只有2控制点纯直线"=丢中间轨迹=错误);
-        // ④ 组压力>1仅出现在停留叠加处(浓度峰), 移动组压力=1(基浓度)。
+        // (#14568/#14572/#14573风主令·删除重写) 喷枪与非喷枪同款贝塞尔锚点
+        // 链, "原始点直连折线+自造合并算法"全删(旧链式短弦逐点判定数学上恒
+        // 共线→快速画曲线塌成直线, #14572实测):
+        // ① 同位置连续点→合并一组, 压力=叠加次数(渲染dab alpha×clamp(p,1,8.3)
+        //    =N枚基dab叠加的线性等效, paintEdgeDabs);
+        // ② 停留峰(p>1)=浓度台阶, 压力不可线性插值→峰组与前后相邻组强制锚点
+        //    (浓度分段边界; 直线中途停留的浓斑必留锚点, 不随直线合并丢失);
+        // ③ 峰间移动序列(压力恒1, 可插值)→RDP贝塞尔拟合: 曲线弧控制点保留
+        //    (垂距>容差, 位置不同的控制点不合并), 共线直线合并成两端点;
+        // ④ 渲染端sampleOpenCurve样条采样(利用贝塞尔特性: 少量控制点精确
+        //    表达曲线), 段内压力线性插值=浓度渐变(editor_vector.cpp #14572同改)。
         struct SprayGrp { float x, y, p; };
         std::vector<SprayGrp> grps;
         grps.reserve(pts.size());
@@ -847,70 +849,57 @@ void editorFinishVectorStroke(Layer* strokeLayer,
             else
                 grps.push_back({(float)pts[i].first,(float)pts[i].second,pr});
         }
-        // (#14078) 单组退化重复(鼠标点按=非空笔画)
-        if(grps.size()==1)grps.push_back(grps[0]);
-        else if(grps.empty())grps={{0.5f,0.5f,1.f},{0.5f,0.5f,1.f}};
-        // 组稀疏化(密集移动组合并): 保留=**首组+尾组恒保留**+压力变化组
-        // (浓度分段边界: 停留p=N→移动p=1的回落点, 丢它=浓度分布塌成纯直线
-        // 渐变)+转折组(方向>15°, 轨迹形状); 共线且同压的中间组=连线插值等效
-        // (浓度恒定段, dab spacing由渲染端沿段均匀放置)省略。
-        // (#14558风主令根修) 旧版两处缺陷: ①共线同压推进"替换kept尾"在
-        // kept仅首组时把**首组吃掉** → 快速画直线全程共线同压只剩尾组 →
-        // 锚点1个(开曲线需≥2) → 喷枪曲线整个不渲染=风主实测"只剩终点处有
-        // 控制点"; ②尾组"替换kept尾"会覆盖已保留的压力边界/转折组。
-        std::vector<SprayGrp> kept;
-        kept.reserve(grps.size());
-        for(size_t i=0;i<grps.size();i++){
-            const auto& g=grps[i];
-            if(kept.empty()){ kept.push_back(g); continue; }   // 首组恒保留
-            const auto& pk=kept.back();
-            if(std::abs(g.p-pk.p)>1e-3f){ kept.push_back(g); continue; } // 浓度变化
-            if(kept.size()>=2){
-                const auto& pp=kept[kept.size()-2];
-                float ax=pk.x-pp.x, ay=pk.y-pp.y;
-                float bx=g.x-pk.x, by=g.y-pk.y;
-                float cross=ax*by-ay*bx;
-                float la=std::sqrt(ax*ax+ay*ay), lb=std::sqrt(bx*bx+by*by);
-                if(la>1e-6f&&lb>1e-6f&&std::abs(cross/(la*lb))>0.26f){
-                    kept.push_back(g); continue;   // 转折>15°(轨迹)
+        if(grps.empty())
+            grps={{ctx.canvasW*0.5f,ctx.canvasH*0.5f,1.f}};
+        if(grps.size()==1){
+            // (#14078) 点按(单组): 2锚点微偏移0.25px(样条centripetal重复点
+            // 退化规避; dab半径≫0.25px, 视觉=同位置浓斑), 压力=叠加次数
+            anchors.push_back({grps[0].x/ctx.canvasW,grps[0].y/ctx.canvasH,grps[0].p});
+            anchors.push_back({(grps[0].x+0.25f)/ctx.canvasW,
+                               (grps[0].y+0.25f)/ctx.canvasH,grps[0].p});
+        }else{
+            // 强制锚点: 停留峰(±相邻组)+首尾组; 其余组进段拟合
+            const int n=(int)grps.size();
+            std::vector<char> force(n,0);
+            for(int i=0;i<n;i++)
+                if(grps[i].p>1.0001f){
+                    force[i]=1;
+                    if(i>0)force[i-1]=1;
+                    if(i+1<n)force[i+1]=1;
                 }
-                // 共线同压中间组: 段端点推进(替换尾; 首组已有≥2保留点不受损)
-                kept.back()=g;
-            }
-            // kept.size()==1: 中间共线同压组直接省略(首组保持不动)
-        }
-        // 尾组恒保留: 与已保留尾组不同(位置或压力)则**追加**(不覆盖浓度边界
-        // /转折组), 相同则并入
-        const auto& gb=grps.back();
-        if(kept.empty()) kept.push_back(gb);
-        else if(gb.x!=kept.back().x||gb.y!=kept.back().y||
-                std::abs(gb.p-kept.back().p)>1e-3f) kept.push_back(gb);
-        // 锚点有效性(#2820口径开曲线≥2锚点): 点按/极短笔画单组复制成2点
-        // (零长段=喷枪叠加dab渲染, 同位置两点=浓斑)
-        if(kept.size()==1) kept.push_back(kept[0]);
-        // 保留组→锚点: 停留组(p>1)输出3点[sideL,main,sideR](同位置): **sideL/
-        // sideR压力=1(连线基浓度), 仅main压力=叠加次数** — 段间压力插值
-        // (#14524)只发生在零长段内(无长度=叠加不扩散到连线):
-        // · 段[前组→sideL]: 插值前组压→1 = 连线均匀基浓度
-        // · 段[sideL→main]零长: 1枚基浓度dab(位置=main)
-        // · 段[main→sideR]零长: 1枚叠加dab(压力=组压力, alpha×clamp(p,1,8.3)
-        //   =N枚基dab ADD线性等效)
-        // · 段[sideR→后组]: 插值1→后组压 = 连线均匀基浓度
-        // → 两端停留点浓斑(叠加), 中间连线均匀无叠加(风主令"两端点有叠加,
-        // 连线无叠加的直线"); 旧版3点同压=叠加值沿整条连线线性衰减(实测
-        // "深浅不一的段拼成的直线"); 常规组单点(p=1, 段插值恒1)
-        anchors.reserve(kept.size()*3);
-        auto pushPt=[&](const SprayGrp& g, float p){
-            anchors.push_back({g.x/ctx.canvasW,g.y/ctx.canvasH,p});
-        };
-        for(size_t i=0;i<kept.size();i++){
-            const auto& g=kept[i];
-            if(g.p>1.0001f){
-                pushPt(g,1.f);   // sideL: 与前段连线端点(基浓度)
-                pushPt(g,g.p);   // main: 叠加主点(压力=同位置叠加次数)
-                pushPt(g,1.f);   // sideR: 与后段连线端点(基浓度)
-            }else{
-                pushPt(g,g.p);   // 常规组: 单点(p=1基浓度)
+            force[0]=1; force[n-1]=1;
+            anchors.reserve((size_t)n+8);
+            auto pushGrp=[&](int i){
+                anchors.push_back({grps[i].x/ctx.canvasW,
+                                   grps[i].y/ctx.canvasH,grps[i].p});
+            };
+            // 拟合参数与非喷枪分支同口径(精度/显示尺寸)
+            float prec=std::clamp(ctx.curve.precision,0.1f,3.0f);
+            float dispW=(float)ctx.canvasW*g_viewer.scale;
+            float dispH=(float)ctx.canvasH*g_viewer.scale;
+            int j=0;
+            while(j<n){
+                if(force[j]){ pushGrp(j); j++; continue; }
+                int k=j;
+                while(k<n&&!force[k])k++;          // 非强制段[j,k)
+                std::vector<ImVec2> seg;           // 拟合输入=[j-1,k]含两端强制锚点
+                seg.reserve((size_t)(k-j+1));
+                for(int s=j-1;s<=k;s++)
+                    seg.push_back({grps[s].x/ctx.canvasW,grps[s].y/ctx.canvasH});
+                std::vector<ImVec2> fitted=fitFreehandCurveAnchors(
+                    seg,(int)seg.size(),dispW,dispH,prec,true);
+                // 段内中间锚点(首尾=直出的强制锚点, 跳过): 压力=最近组压力
+                for(size_t f=1;f+1<fitted.size();f++){
+                    float best=1e30f,pr=1.f;
+                    for(int s=j;s<k;s++){
+                        float ddx=grps[s].x/ctx.canvasW-fitted[f].x;
+                        float ddy=grps[s].y/ctx.canvasH-fitted[f].y;
+                        float d2=ddx*ddx+ddy*ddy;
+                        if(d2<best){best=d2;pr=grps[s].p;}
+                    }
+                    anchors.push_back({fitted[f].x,fitted[f].y,pr});
+                }
+                j=k;
             }
         }
     }else{

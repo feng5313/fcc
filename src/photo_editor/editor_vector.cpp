@@ -381,34 +381,27 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         bool rect = ci < data.isRect.size() && data.isRect[ci];
         bool open = ci < data.isOpen.size() && data.isOpen[ci];
         bool inv = ci < data.isInverted.size() && data.isInverted[ci];
-        // (#2878/#14519) 喷枪(shape==2): 锚点直连折线(不经Catmull-Rom采样) —
-        // ①重复控制点(喷枪定时叠加单元)保留为零长段→每点1 dab ADD累积,
-        // 样条平滑会把重复点拟掉=叠加信息丢失; ②锚点=原始笔迹点, 直连=
-        // 像素笔迹路径精确复现。其他形状照常样条采样(光滑曲线)。
-        // pxP=锚点压力(与px一一对应, 段内dab线性插值)。
+        // (#14572/#14573风主令) 喷枪(shape==2)统一样条采样链: 贝塞尔锚点
+        // (editorFinishVectorStroke删除重写#14568: 停留峰强制锚点+RDP段拟合,
+        // 曲线控制点保留/共线直线合并)经CR样条恢复曲线形状 — 旧"喷枪锚点
+        // 直连折线+自造合并"一并废除(自造合并短弦判定恒共线→快速画曲线塌
+        // 直线#14572); 停留叠加浓度=锚点压力>1(采样点取最近锚点压力+
+        // computeEdgeDabs段内线性插值, paintEdgeDabs alpha×clamp(p,1,8.3))。
+        // pxP=采样点压力(与px一一对应, 段内dab线性插值)。
         static std::vector<float> pxP;
         pxP.clear();
-        if (st.shape == 2) {
-            const auto& src = data.anchors[ci];
-            px.clear();
-            px.reserve(src.size());
-            pxP.reserve(src.size());
-            for (const auto& p : src) {
-                px.push_back({cx(p.x), cy(p.y)});
-                pxP.push_back(p.pressure);
-            }
-            if (px.size() < 2) return;
-        } else {
+        {
             sampleCurvePx(data.anchors[ci], rect, open, canvasW, canvasH, ss,
                           originX, originY, px);
             // (#14519) 采样点压力: px回归一化域(逆变换)后取**最近锚点压力**
             // (样条过锚点, 容差内最近锚点≈真实参数位置; 压力沿笔画缓变→
             // 误差小)。无此步则压力数组空=重渲恒满压, 压感笔画收尾跳变。
-            // 仅当锚点存在非满压(压感笔迹)时重采样(纯鼠标笔画=全1跳过)。
+            // 仅当锚点存在非满压(压感<1或喷枪停留浓度>1)时重采样(纯鼠标
+            // 非停留笔画=全1跳过)。
             const auto& src = data.anchors[ci];
             bool hasPress = false;
             for (const auto& a : src)
-                if (a.pressure < 0.999f) { hasPress = true; break; }
+                if (a.pressure < 0.999f || a.pressure > 1.001f) { hasPress = true; break; }
             if (hasPress && !px.empty() && !src.empty()) {
                 pxP.resize(px.size());
                 // 逆变换: px = norm*canvas*ss - origin*ss → norm=(px/ss+origin)/canvas
