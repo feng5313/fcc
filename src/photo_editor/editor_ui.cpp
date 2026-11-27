@@ -850,15 +850,19 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         // (#14078) 单组退化重复(鼠标点按=非空笔画)
         if(grps.size()==1)grps.push_back(grps[0]);
         else if(grps.empty())grps={{0.5f,0.5f,1.f},{0.5f,0.5f,1.f}};
-        // 组稀疏化(密集移动组合并): 保留=首尾组+**压力变化组**(浓度分段
-        // 边界: 停留p=N→移动p=1的回落点, 丢它=浓度分布塌成纯直线渐变)
-        // +转折组(方向>15°, 轨迹形状); 共线且同压的中间组=连线插值等效
-        // (浓度恒定段, dab spacing由渲染端沿段均匀放置)可合并。
+        // 组稀疏化(密集移动组合并): 保留=**首组+尾组恒保留**+压力变化组
+        // (浓度分段边界: 停留p=N→移动p=1的回落点, 丢它=浓度分布塌成纯直线
+        // 渐变)+转折组(方向>15°, 轨迹形状); 共线且同压的中间组=连线插值等效
+        // (浓度恒定段, dab spacing由渲染端沿段均匀放置)省略。
+        // (#14558风主令根修) 旧版两处缺陷: ①共线同压推进"替换kept尾"在
+        // kept仅首组时把**首组吃掉** → 快速画直线全程共线同压只剩尾组 →
+        // 锚点1个(开曲线需≥2) → 喷枪曲线整个不渲染=风主实测"只剩终点处有
+        // 控制点"; ②尾组"替换kept尾"会覆盖已保留的压力边界/转折组。
         std::vector<SprayGrp> kept;
         kept.reserve(grps.size());
         for(size_t i=0;i<grps.size();i++){
             const auto& g=grps[i];
-            if(kept.empty()){ kept.push_back(g); continue; }
+            if(kept.empty()){ kept.push_back(g); continue; }   // 首组恒保留
             const auto& pk=kept.back();
             if(std::abs(g.p-pk.p)>1e-3f){ kept.push_back(g); continue; } // 浓度变化
             if(kept.size()>=2){
@@ -870,11 +874,20 @@ void editorFinishVectorStroke(Layer* strokeLayer,
                 if(la>1e-6f&&lb>1e-6f&&std::abs(cross/(la*lb))>0.26f){
                     kept.push_back(g); continue;   // 转折>15°(轨迹)
                 }
+                // 共线同压中间组: 段端点推进(替换尾; 首组已有≥2保留点不受损)
+                kept.back()=g;
             }
-            // 共线同压中间组: 替换kept尾(段端点推进)
-            kept.back()=g;
+            // kept.size()==1: 中间共线同压组直接省略(首组保持不动)
         }
-        if(kept.size()>=1)kept.back()=grps.back();   // 尾组恒保留
+        // 尾组恒保留: 与已保留尾组不同(位置或压力)则**追加**(不覆盖浓度边界
+        // /转折组), 相同则并入
+        const auto& gb=grps.back();
+        if(kept.empty()) kept.push_back(gb);
+        else if(gb.x!=kept.back().x||gb.y!=kept.back().y||
+                std::abs(gb.p-kept.back().p)>1e-3f) kept.push_back(gb);
+        // 锚点有效性(#2820口径开曲线≥2锚点): 点按/极短笔画单组复制成2点
+        // (零长段=喷枪叠加dab渲染, 同位置两点=浓斑)
+        if(kept.size()==1) kept.push_back(kept[0]);
         // 保留组→锚点: 停留组(p>1)输出3点[sideL,main,sideR](同位置): **sideL/
         // sideR压力=1(连线基浓度), 仅main压力=叠加次数** — 段间压力插值
         // (#14524)只发生在零长段内(无长度=叠加不扩散到连线):
