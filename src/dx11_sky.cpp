@@ -2691,8 +2691,11 @@ bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     int bestPlanet = -1;
     for (int i = 0; i < 4; i++) {   // 行星: σ=1.05px (ps_sky.hlsl 同步)
         const float* pd = s_hit.planetDir[i];
-        // #2795 同星循环的鼠标命中锥预筛 (pd 即 wd 空间方向)
-        if (pd[0] * Rm[0] + pd[1] * Rm[1] + pd[2] * Rm[2] < cosAngR)
+        // #2795 同星循环的鼠标命中锥预筛: pd 为 wd 世界方向 (Rᵀ·p,
+        // 4196), 与鼠标逆投影方向 m 同系 → 直接 dot(pd, m); 星 sd 为
+        // 天球系才需 dot(sd, R·m)=dot(wd,m)。旧误用 Rm = 天球系×世界
+        // 系错配点积, 天球旋转后恒失败 → 行星 hover 失效 (#2887)
+        if (pd[0] * m[0] + pd[1] * m[1] + pd[2] * m[2] < cosAngR)
             continue;
         if (astroRenderDisp(1.75f * kPlanets[i].amp, pd) < 0.2f)
             continue;
