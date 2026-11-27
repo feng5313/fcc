@@ -1335,9 +1335,37 @@ static ID3D11PixelShader* s_psSkyUp = nullptr;   // 内联 blit (热重载链)
 static int s_skyLoW = 0, s_skyLoH = 0;
 
 static const char* kPSSkyUp() {
+    // #2890 银河亮区横线细条纹根修 (风主#14614): 旧=双线性单 Sample,
+    // 2× 上采样时屏幕行对 0.75/0.25 与 0.25/0.75 混相邻源行 → 源行亮度
+    // 差的一半转屏幕 2px 行交替 = 银河亮区横线细条纹 (亮区源内容行差大
+    // → 只在亮区明显; FCC_SKYLO=0 A/B 风主实测确认无条纹)。4-tap
+    // B-spline 核 (同 ps_sky cloudTex 上采样基函数 — 云 RT 50% 双线性
+    // 2×2 块纹同构同修): 频响在源奈奎斯特 ≈0 → 行交替消除; 16 采样纯
+    // 带宽 blit, 相对 ps_sky 省下的 75% 合成成本可忽略。
     return "Texture2D tex : register(t0); SamplerState samp : register(s0);\n"
            "struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
-           "float4 main(PS_IN i) : SV_Target { return tex.Sample(samp, i.uv); }";
+           "float4 main(PS_IN i) : SV_Target {\n"
+           "    uint2 d; uint lv; tex.GetDimensions(0, d.x, d.y, lv);\n"
+           "    float2 p = i.uv * (float2)d - 0.5;\n"
+           "    float2 fl = floor(p); float2 f = p - fl;\n"
+           "    float2 f2 = f * f; float2 f3 = f2 * f;\n"
+           "    float4 cw = float4(-f3.x + 3 * f2.x - 3 * f.x + 1,\n"
+           "                        3 * f3.x - 6 * f2.x + 4,\n"
+           "                       -3 * f3.x + 3 * f2.x + 3 * f.x + 1,\n"
+           "                        f3.x) / 6.0;\n"
+           "    float4 ch = float4(-f3.y + 3 * f2.y - 3 * f.y + 1,\n"
+           "                        3 * f3.y - 6 * f2.y + 4,\n"
+           "                       -3 * f3.y + 3 * f2.y + 3 * f.y + 1,\n"
+           "                        f3.y) / 6.0;\n"
+           "    float4 acc = 0;\n"
+           "    [unroll] for (int yy = 0; yy < 4; yy++) {\n"
+           "        float4 row = 0;\n"
+           "        [unroll] for (int xx = 0; xx < 4; xx++)\n"
+           "            row += cw[xx] * tex.SampleLevel(samp,\n"
+           "                (fl + float2(xx, yy) + 0.5) / (float2)d, 0);\n"
+           "        acc += ch[yy] * row;\n"
+           "    }\n"
+           "    return acc; }";
 }
 
 static void destroySkyLoRT() {
