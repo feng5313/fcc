@@ -632,11 +632,12 @@ void editorVectorGradientCancel(){s_vecGrad.active=false;}
 struct VecGrp { float x, y, p; };
 
 // (#2830/#2878/#14591/#14597风主令) 矢量图画画笔笔迹收集状态(画布坐标):
-// 绘画阶段矢量图渲染 — 组序列(≥2px采样, 同位置合并压力累加)=**渲染输入=
-// 最终锚点(全程同一份数据, 零重算零替换)**→editorRenderLiveGrp调
+// 绘画阶段矢量图渲染 — 组序列(≥2px采样, 同位置合并压力累加)=**实时渲染输入**
+// (全程唯一数据, 只追加不修改)→editorRenderLiveGrp调
 // renderVectorCurvesToRT直渲vectorTex(与收尾/编辑/看图同一条矢量渲染代码);
 // 组只追加+CR样条局部性→已画完段渲染逐帧恒定(零变化#14597, 零闪烁);
-// 收尾editorFinishVectorStroke原样复用(松手前后逐位一致)。
+// 收尾editorFinishVectorStroke按同一份采样执行控制点合并(#2896: 密集组→
+// 稀疏贝塞尔锚点, 容差内形状/压力保真)。
 // (#14519) pts压力: 压感笔笔压/喷枪定时叠加单元强度(鼠标/触摸=1)
 static struct {
     bool active=false;
@@ -654,7 +655,7 @@ static struct {
     // (#14519) 喷枪定时控制点: 静止时累积时间, 每1/30s在当前位置添重复
     // 控制点(=像素模式静止累积sprayRate=30同浓度增速)
     float idleT = 0.f;
-    std::vector<VecGrp> grps;         // 组序列=渲染输入=最终锚点
+    std::vector<VecGrp> grps;         // 组序列=实时渲染输入(收尾按此合并#2896)
     Layer::VectorStyle liveSt{};      // 实时渲染样式(起笔定)
 } s_vecStroke;
 
@@ -676,7 +677,7 @@ static void vecStrokeAddGrp(std::vector<VecGrp>& grps, float x, float y, float p
 // (新增组只影响末段)→已画完段渲染逐帧恒定(零变化#14597零闪烁); 每组压力
 // =渲染浓度(喷枪停留浓度实时渐浓); 单组=微偏移退化(点按/起笔停留, 样条
 // centripetal重复点规避; dab半径≫偏移=同位置)。curveAnchors=本帧渲染输入
-// (收尾editorFinishVectorStroke原样复用=零重算零替换, 松手前后逐位一致)。
+// (收尾editorFinishVectorStroke按同一份采样执行控制点合并#2896, 容差内保真)。
 // (#2878统一链) clipTex/cmask=像素链选区/通道掩码(矢量链=INVALID/0xF)。
 static void editorRenderLiveGrp(Layer* sl, const std::vector<VecGrp>& grps,
                                 const Layer::VectorStyle& liveSt,
@@ -919,16 +920,213 @@ static bool wireframeStrokeAnchors(const std::vector<std::pair<float,float>>& pt
     return true;
 }
 
-// (#2830/#2878/#14591) 矢量图笔迹收尾: 层已是矢量层(实时渲染就绪)。
-// 鼠标路径(实时锚点已填): **原样复用**curveAnchors/curveStyles(与绘画中
-// 最后一帧渲染同一份输入=松手前后逐位一致, 起终点浓度变化#14593根除),
-// 仅闭合判定+向下合并; RPC等外部路径(curveAnchors空): 锚点重拟合(喷枪=
-// 同位置合并+停留峰强制+RDP段拟合; 其他=贝塞尔拟合)+向下合并。
+// ============================================================================
+// (#2896风主令#14692/#14693) 矢量图笔迹收尾**通用控制点合并链** — 所有画笔共用
+// (原#14568喷枪专用合并拓展为通用; 像素模式不合并#14694: 收尾烧录像素层,
+//  锚点不持久, pxGrps须与实时渲染逐位一致)
+//
+// 密集采样组(绘画中每≥2px一点, 一条笔画可达数百~数千锚点)→稀疏贝塞尔控制点:
+// ① 组构建: 同位置连续点合并, 压力累加=停留叠加次数(#14526, 与实时链同式);
+//    喷枪另把<2显示px位移并入同组(实时idle叠加单元的生成条件=本帧无新采样点),
+//    抖动/慢速停留的叠加次数因此不丢(#14699"不能丢失原始信息");
+// ② 强制锚点=首尾组 + 喷枪停留峰(p>1, 浓度台阶不可线性插值); 峰输出**同位置重叠
+//    3控制点**[sideL(基浓度),main(叠加次数N),sideR(基浓度)] — #14531/#14558老实现
+//    效果良好的规则, 曾被#14568改写为"峰±相邻移动组"而丢失(→端点只剩1点=端点与
+//    连线不可能不同浓度#14698)。side点沿前后**路径方向**微偏移0.5画布px: 破
+//    "采样点压力=最近锚点"的同位平局(平局取先入者→sideL的1掩盖main的N=浓斑失效
+//    #14700仿真实证), 偏移共线于路径=形状零偏差, 叠加梯度 confined 在±0.5px内 →
+//    连线保持均匀基浓度不被浓斑拖浓;
+// ③ 几何合并: 强制点之间各段→fitFreehandCurveAnchors开放RDP(容差=2×precision
+//    显示px; CR弦高偏差≈eps/4→渲染偏差≈precision): 共线直线合并为两端点、
+//    曲线弧拐点保留、尖角[入,角,角,出]4锚结构化 — 贝塞尔/centripetal CR特性
+//    用少量控制点精确表达形状(旧密集锚点=完全没用贝塞尔特性的根因);
+// ④ 压力保真补点: 被③删除的采样点压力由相邻保留锚点段内线性插值复现(渲染链
+//    computeEdgeDabs #14524同式), 仅插值偏差>kPressEps(压感急变)才补控制点;
+// ⑤ 喷枪沉积守恒: 渲染端每采样段≥1枚dab ⇒ dab枚数∝弧数×8段(短弧)或弧长/dab间距
+//    (长弧)。合并减少锚点=减少dab枚数=ADD累积浓度骤降(#14696"叠加少了很多")。
+//    密度入压力 p=基线该Voronoi格dab数/合并该格dab数(main保留叠加次数不覆盖) →
+//    rep=round(p)展开同量单位dab, 总沉积与合并前守恒;
+// ⑥ 去重: 相邻<1显示px合并(首尾恒保留, 同位置语义点永不删);
+//    闭合曲线首尾重合去尾(环无重复点)。
+// out=归一化锚点(与实时渲染同一坐标口径), pressure=该锚点原始压力。
+static void vecStrokeMergeAnchors(const std::vector<std::pair<float,float>>& pts,
+                                  const std::vector<float>& pressures,
+                                  const Layer::VectorStyle& st, bool closed,
+                                  std::vector<Layer::CurvePt>& out){
+    auto&ctx=editorCtx();auto&v=g_viewer;
+    out.clear();
+    if(ctx.canvasW<=0||ctx.canvasH<=0)return;
+    const float cw=(float)ctx.canvasW,ch=(float)ctx.canvasH;
+    const float scale=v.scale>0.01f?v.scale:1.f;
+    struct G{float x,y,p;};
+    // ① 组构建(与实时链vecStrokeAddGrp同式): 同位置连续点合并=压力累加(叠加次数);
+    //    喷枪另把<2显示px位移并入同一组——实时idle叠加单元的生成条件正是"本帧无
+    //    新采样点(移动<2px显示)", 抖动/慢速停留的叠加次数因此不丢(#14699)
+    const float thrC=2.f/scale;
+    std::vector<G> g;g.reserve(pts.size());
+    for(size_t i=0;i<pts.size();i++){
+        float p=(i<pressures.size())?pressures[i]:1.f;
+        bool same=!g.empty()&&g.back().x==(float)pts[i].first&&
+                  g.back().y==(float)pts[i].second;
+        if(!same&&!g.empty()&&st.shape==2){
+            float dx=(float)pts[i].first-g.back().x,dy=(float)pts[i].second-g.back().y;
+            same=dx*dx+dy*dy<thrC*thrC;
+        }
+        if(same)g.back().p+=p;   // 压力承载叠加次数(#14526)
+        else g.push_back({(float)pts[i].first,(float)pts[i].second,p});
+    }
+    if(g.empty())g.push_back({cw*0.5f,ch*0.5f,1.f});   // RPC空笔迹兜底(原口径)
+    if(g.size()==1){   // 点按: 2锚点微偏移0.25px(样条centripetal重复点退化规避)
+        out.push_back({g[0].x/cw,g[0].y/ch,g[0].p});
+        out.push_back({(g[0].x+0.25f)/cw,(g[0].y+0.25f)/ch,g[0].p});
+        return;
+    }
+    const int n=(int)g.size();
+    const float prec=std::clamp(ctx.curve.precision,0.1f,3.0f);
+    // 度量域=屏幕像素(与wireframeStrokeAnchors/画线框同口径); 图像未就绪退画布空间
+    const float dispW=(v.dimsLoaded?v.baseW*scale:cw),
+                dispH=(v.dimsLoaded?v.baseH*scale:ch);
+    const float kx=dispW/cw,ky=dispH/ch;   // 画布px→显示px(去重阈值)
+    // 喷枪dab间距(渲染端strokeComputeDabsImpl: max(1,r*0.25))与采样段数(8段/弧) —
+    // 沉积守恒判据需用"渲染端将产生的dab枚数"度量
+    const float spacing=std::max(1.f,st.size*0.5f*0.25f);
+    auto dabEst=[&](float len){ return std::max(8.f,len/spacing+1.f); };
+    const float kOff=0.5f;   // side点沿路径微偏移(画布px; ≪笔宽与拟合容差=形状无损)
+    // ② 强制锚点: 首尾组 + 喷枪停留峰(浓度台阶)。峰**不连带±相邻移动组**(它们是
+    //    普通移动点, 交③段拟合合并 → 连线保持基浓度)
+    std::vector<char> force(n,0);
+    force[0]=1;force[n-1]=1;
+    if(st.shape==2)
+        for(int i=0;i<n;i++)
+            if(g[i].p>1.0001f)force[i]=1;
+    // ③ 逐段几何拟合(ancIdx=锚点最近组索引供④⑤定位; ancDup=同位置语义点不去重;
+    //    ancMain=叠加主点不参与密度覆盖)
+    std::vector<Layer::CurvePt> anc;
+    std::vector<int> ancIdx;
+    std::vector<char> ancDup,ancMain;
+    auto pushAnc=[&](float nx,float ny,float p,int idx,char dup,char main){
+        anc.push_back({nx,ny,p});ancIdx.push_back(idx);
+        ancDup.push_back(dup);ancMain.push_back(main);
+    };
+    auto pushAncAt=[&](size_t at,float nx,float ny,float p,int idx){
+        anc.insert(anc.begin()+at,{nx,ny,p});ancIdx.insert(ancIdx.begin()+at,idx);
+        ancDup.insert(ancDup.begin()+at,0);ancMain.insert(ancMain.begin()+at,0);
+    };
+    int j=0;
+    while(j<n){
+        if(force[j]){
+            if(st.shape==2&&g[j].p>1.0001f){
+                // 同位置重叠3控制点[sideL(基浓度),main(叠加次数N),sideR(基浓度)];
+                // side点沿前后**路径方向**微偏移kOff: 破"采样点压力=最近锚点"的同位
+                // 平局(平局取先入者, sideL的1会掩盖main的N=浓斑失效#14700), 且偏移
+                // 共线于路径=形状零偏差; 叠加梯度 confined 在±kOff内=连线不被拖浓
+                float fx=0.f,fy=0.f;
+                if(j+1<n){fx=g[j+1].x-g[j].x;fy=g[j+1].y-g[j].y;}
+                else if(j>0){fx=g[j].x-g[j-1].x;fy=g[j].y-g[j-1].y;}
+                float lf=std::sqrt(fx*fx+fy*fy);
+                if(lf<1e-6f){fx=1.f;fy=0.f;lf=1.f;}else{fx/=lf;fy/=lf;}
+                float bx=fx,by=fy;   // 行进方向(无前置锚点时=前进方向)
+                if(!anc.empty()){
+                    bx=g[j].x-anc.back().x*cw;by=g[j].y-anc.back().y*ch;
+                    float lb=std::sqrt(bx*bx+by*by);
+                    if(lb<1e-6f){bx=fx;by=fy;}else{bx/=lb;by/=lb;}
+                }
+                pushAnc((g[j].x-bx*kOff)/cw,(g[j].y-by*kOff)/ch,1.f,j,1,0);  // sideL
+                pushAnc(g[j].x/cw,g[j].y/ch,g[j].p,j,1,1);                    // main
+                pushAnc((g[j].x+fx*kOff)/cw,(g[j].y+fy*kOff)/ch,1.f,j,1,0);  // sideR
+            }else{
+                pushAnc(g[j].x/cw,g[j].y/ch,g[j].p,j,0,0);
+            }
+            j++;continue;
+        }
+        int k=j;
+        while(k<n&&!force[k])k++;              // 非强制段[j,k), 端点=强制组 j-1/k
+        std::vector<ImVec2> seg;
+        seg.reserve((size_t)(k-j+1));
+        for(int s=j-1;s<=k;s++)seg.push_back({g[s].x/cw,g[s].y/ch});
+        std::vector<ImVec2> fitted=fitFreehandCurveAnchors(
+            seg,(int)seg.size(),dispW,dispH,prec,true);
+        for(size_t f=1;f+1<fitted.size();f++){   // 中间锚点(两端强制点跳过)
+            int bi=j-1;float best=1e30f;
+            for(int s=j;s<k;s++){
+                float dx=g[s].x/cw-fitted[f].x,dy=g[s].y/ch-fitted[f].y;
+                float d2=dx*dx+dy*dy;
+                if(d2<best){best=d2;bi=s;}
+            }
+            pushAnc(fitted[f].x,fitted[f].y,g[bi].p,bi,0,0);
+        }
+        j=k;
+    }
+    // ④ 压力保真补点(每轮补区间内最大偏差点; 预算32; side点压=1使喷枪静默)
+    const float kPressEps=0.05f;
+    for(int budget=32;budget>0;budget--){
+        float worst=kPressEps;int insAt=-1,insIdx=-1;
+        for(size_t m=0;m+1<anc.size();m++){
+            int u=ancIdx[m],w=ancIdx[m+1];
+            if(w<=u+1)continue;
+            float pu=anc[m].pressure,pw=anc[m+1].pressure;
+            for(int s=u+1;s<w;s++){
+                float t=(float)(s-u)/(float)(w-u);
+                float e=std::abs(g[s].p-(pu+(pw-pu)*t));
+                if(e>worst){worst=e;insAt=(int)m+1;insIdx=s;}
+            }
+        }
+        if(insIdx<0)break;
+        pushAncAt((size_t)insAt,g[insIdx].x/cw,g[insIdx].y/ch,g[insIdx].p,insIdx);
+    }
+    // ⑤ 喷枪沉积守恒(#14696/#14699"叠加效果不能变"): 渲染端每采样段≥1枚dab ⇒
+    //    dab枚数∝弧数×8段(短弧)或弧长/spacing(长弧)。合并减少锚点=减少dab数=ADD
+    //    浓度骤降。密度入压力: p=基线该Voronoi格dab数/合并该格dab数 → 渲染端按
+    //    rep=round(p)展开同量单位dab, 总沉积与合并前守恒。main保留叠加次数不覆盖。
+    if(st.shape==2){
+        for(size_t m=0;m<anc.size();m++){
+            if(ancMain[m])continue;
+            int u=(m>0)?(ancIdx[m-1]+ancIdx[m])/2:0;
+            int w=(m+1<anc.size())?(ancIdx[m]+ancIdx[m+1])/2:n-1;
+            if(w<u)std::swap(u,w);
+            u=std::clamp(u,0,n-1);w=std::clamp(w,0,n-1);
+            float baseN=0.f;
+            for(int s=u;s<w;s++){
+                float dx=g[s+1].x-g[s].x,dy=g[s+1].y-g[s].y;
+                baseN+=dabEst(std::sqrt(dx*dx+dy*dy));
+            }
+            float cell=0.f;
+            if(m>0){float dx=(anc[m].x-anc[m-1].x)*cw,dy=(anc[m].y-anc[m-1].y)*ch;
+                    cell+=0.5f*dabEst(std::sqrt(dx*dx+dy*dy));}
+            if(m+1<anc.size()){float dx=(anc[m+1].x-anc[m].x)*cw,
+                                dy=(anc[m+1].y-anc[m].y)*ch;
+                    cell+=0.5f*dabEst(std::sqrt(dx*dx+dy*dy));}
+            float dens=baseN/std::max(cell,1.f);
+            anc[m].pressure=std::max(anc[m].pressure,std::min(dens,32.f));
+        }
+    }
+    // ⑥ 去重: 相邻<1显示px合并(首尾恒保留, 同位置语义点永不删);
+    //    闭合曲线首尾重合去尾(尾点为语义点时保留)
+    std::vector<char> outDup;
+    for(size_t i=0;i<anc.size();i++){
+        if(!out.empty()&&i+1<anc.size()&&!ancDup[i]){
+            float dx=(anc[i].x-out.back().x)*cw*kx,dy=(anc[i].y-out.back().y)*ch*ky;
+            if(dx*dx+dy*dy<1.f)continue;
+        }
+        out.push_back(anc[i]);outDup.push_back(ancDup[i]);
+    }
+    if(closed&&out.size()>=3&&!outDup.back()){
+        float dx=(out.front().x-out.back().x)*cw*kx,dy=(out.front().y-out.back().y)*ch*ky;
+        if(dx*dx+dy*dy<1.f){out.pop_back();outDup.pop_back();}
+    }
+}
+
+
+
+// (#2830/#2878/#14591/#2896) 矢量图笔迹收尾: 层已是矢量层(实时渲染就绪)。
+// 绘制结束一律执行**通用控制点合并链**(vecStrokeMergeAnchors, 所有画笔共用):
+// 实时密集锚点/RPC原始点 → 稀疏贝塞尔控制点(几何RDP拟合+压力可插值性判据),
+// 然后闭合终化+向下合并; 压力在保留锚点取原始采样值, 段内由渲染端插值复现。
 // (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
 // bindBrush仅RPC显式bind=true(鼠标右键笔画不自动绑定, 风主令)
 // (#2895/#14683风主令) closeMode: 0=自动判定(首尾相接) / 1=**线框终化**(右键功能
 // =线框: 按overlay线框口径成形为闭合曲线, 圆/椭圆识别, 压力保留; 成形失败保持
-// 原样) / 2=Alt非闭合曲线(实时锚点原样复用); strokeDurationSec=起笔到释放时长
+// 原样) / 2=Alt非闭合曲线(强制开放, 锚点仍走通用合并); strokeDurationSec=起笔到释放时长
 // (线框快速弧识别用)
 void editorFinishVectorStroke(Layer* strokeLayer,
                               const std::vector<std::pair<float,float>>& pts,
@@ -952,10 +1150,9 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         strokeLayer->texDirty=false;
         strokeLayer->dirtyRectValid=false;
     }
-    // (#14591) 实时锚点收尾判定: 层curveAnchors=绘画中实时渲染输入(终化后
-    // =最终锚点)+curveStyles=实时样式(editorRenderLiveStroke已填)→原样复用
-    // **零重算**(松手前后同一份渲染输入=逐位一致零跳变, #14593起终点浓度
-    // 变化根除); RPC等外部路径(无实时渲染, curveAnchors空)走原锚点重拟合
+    // (#14591) 实时锚点路径判定: 层curveAnchors=绘画中实时渲染输入(密集组序列)
+    // +curveStyles=实时样式(editorRenderLiveStroke已填)→样式取起笔定值不重取;
+    // (#2896) 锚点仍须按同一份采样数据(pts/pressures)执行合并稀疏化
     bool liveAnchors=strokeLayer->vectorStrokeLive&&
                      !strokeLayer->curveAnchors.empty()&&
                      !strokeLayer->curveStyles.empty();
@@ -975,142 +1172,33 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         float thr=std::max({4.f,diag*0.025f,ctx.brush.size*1.2f});
         strokeClosed=std::sqrt(dx*dx+dy*dy)<thr;
     }
-    if(!liveAnchors){   // RPC等外部路径: 锚点重拟合(实时锚点路径零重算)
-    Layer::VectorStyle st=vectorStyleFromBrush(ctx);
-    if(useBgColor){   // (#14072-2) 右键笔画=背景色(透明度=背景色alpha, 同#14072-9语义)
-        memcpy(st.color,ctx.gradient.c2,4);
-        st.opacity=ctx.gradient.c2[3]/255.f;
+    // (#2896风主令#14692/#14693) 收尾统一执行**通用控制点合并链**
+    // (vecStrokeMergeAnchors): 原喷枪专用合并拓展为所有画笔共用, 实时锚点
+    // 路径不再"原样复用密集锚点"(每≥2px一个控制点=完全没有利用贝塞尔特性
+    // 与压力参数的根因); RPC等外部路径与本链同源。像素模式不合并(#14694:
+    // editorFinishPixelStroke独立烧录像素层, 锚点不持久)。
+    // Ctrl矩形(closeMode=3)例外: 实时4角锚点原样复用(#14687松手零跳变)
+    if(!(liveAnchors&&closeMode==3)){
+        // 样式: 实时路径=起笔定(liveSt已写入curveStyles, 右键=背景色#14072-2);
+        // RPC等外部路径=当前画笔参数(+右键背景色)
+        Layer::VectorStyle st=(liveAnchors&&!strokeLayer->curveStyles.empty())
+                              ?strokeLayer->curveStyles[0]:vectorStyleFromBrush(ctx);
+        if(!liveAnchors&&useBgColor){
+            memcpy(st.color,ctx.gradient.c2,4);
+            st.opacity=ctx.gradient.c2[3]/255.f;
+        }
+        std::vector<Layer::CurvePt> anchors;
+        vecStrokeMergeAnchors(pts,pressures,st,strokeClosed,anchors);
+        // 有效性保护: 闭合曲线需≥3锚点(layerVectorData口径), 合并后不足=退
+        // 开放曲线(2锚点有效, 笔迹不消失)
+        if(strokeClosed&&anchors.size()<3)strokeClosed=false;
+        strokeLayer->curveAnchors={anchors};
+        strokeLayer->curveIsRect={false};
+        strokeLayer->curveInverted={false};
+        strokeLayer->curveStyles={st};
     }
-    // 锚点生成: 喷枪=贝塞尔锚点链(同位置合并+停留峰强制+RDP段拟合); 其他=拟合
-    std::vector<Layer::CurvePt> anchors;
-    if(st.shape==2){
-        // (#14568/#14572/#14573风主令·删除重写) 喷枪与非喷枪同款贝塞尔锚点
-        // 链, "原始点直连折线+自造合并算法"全删(旧链式短弦逐点判定数学上恒
-        // 共线→快速画曲线塌成直线, #14572实测):
-        // ① 同位置连续点→合并一组, 压力=叠加次数(渲染dab alpha×clamp(p,1,8.3)
-        //    =N枚基dab叠加的线性等效, paintEdgeDabs);
-        // ② 停留峰(p>1)=浓度台阶, 压力不可线性插值→峰组与前后相邻组强制锚点
-        //    (浓度分段边界; 直线中途停留的浓斑必留锚点, 不随直线合并丢失);
-        // ③ 峰间移动序列(压力恒1, 可插值)→RDP贝塞尔拟合: 曲线弧控制点保留
-        //    (垂距>容差, 位置不同的控制点不合并), 共线直线合并成两端点;
-        // ④ 渲染端sampleOpenCurve样条采样(利用贝塞尔特性: 少量控制点精确
-        //    表达曲线), 段内压力线性插值=浓度渐变(editor_vector.cpp #14572同改)。
-        struct SprayGrp { float x, y, p; };
-        std::vector<SprayGrp> grps;
-        grps.reserve(pts.size());
-        for(size_t i=0;i<pts.size();i++){
-            float pr=(i<pressures.size())?pressures[i]:1.f;
-            if(!grps.empty()&&grps.back().x==(float)pts[i].first&&
-               grps.back().y==(float)pts[i].second)
-                grps.back().p+=pr;   // 同位置: 压力承载叠加次数(#14526)
-            else
-                grps.push_back({(float)pts[i].first,(float)pts[i].second,pr});
-        }
-        if(grps.empty())
-            grps={{ctx.canvasW*0.5f,ctx.canvasH*0.5f,1.f}};
-        if(grps.size()==1){
-            // (#14078) 点按(单组): 2锚点微偏移0.25px(样条centripetal重复点
-            // 退化规避; dab半径≫0.25px, 视觉=同位置浓斑), 压力=叠加次数
-            anchors.push_back({grps[0].x/ctx.canvasW,grps[0].y/ctx.canvasH,grps[0].p});
-            anchors.push_back({(grps[0].x+0.25f)/ctx.canvasW,
-                               (grps[0].y+0.25f)/ctx.canvasH,grps[0].p});
-        }else{
-            // 强制锚点: 停留峰(±相邻组)+首尾组; 其余组进段拟合
-            const int n=(int)grps.size();
-            std::vector<char> force(n,0);
-            for(int i=0;i<n;i++)
-                if(grps[i].p>1.0001f){
-                    force[i]=1;
-                    if(i>0)force[i-1]=1;
-                    if(i+1<n)force[i+1]=1;
-                }
-            force[0]=1; force[n-1]=1;
-            anchors.reserve((size_t)n+8);
-            auto pushGrp=[&](int i){
-                anchors.push_back({grps[i].x/ctx.canvasW,
-                                   grps[i].y/ctx.canvasH,grps[i].p});
-            };
-            // 拟合参数与非喷枪分支同口径(精度/显示尺寸)
-            float prec=std::clamp(ctx.curve.precision,0.1f,3.0f);
-            float dispW=(float)ctx.canvasW*g_viewer.scale;
-            float dispH=(float)ctx.canvasH*g_viewer.scale;
-            int j=0;
-            while(j<n){
-                if(force[j]){ pushGrp(j); j++; continue; }
-                int k=j;
-                while(k<n&&!force[k])k++;          // 非强制段[j,k)
-                std::vector<ImVec2> seg;           // 拟合输入=[j-1,k]含两端强制锚点
-                seg.reserve((size_t)(k-j+1));
-                for(int s=j-1;s<=k;s++)
-                    seg.push_back({grps[s].x/ctx.canvasW,grps[s].y/ctx.canvasH});
-                std::vector<ImVec2> fitted=fitFreehandCurveAnchors(
-                    seg,(int)seg.size(),dispW,dispH,prec,true);
-                // 段内中间锚点(首尾=直出的强制锚点, 跳过): 压力=最近组压力
-                for(size_t f=1;f+1<fitted.size();f++){
-                    float best=1e30f,pr=1.f;
-                    for(int s=j;s<k;s++){
-                        float ddx=grps[s].x/ctx.canvasW-fitted[f].x;
-                        float ddy=grps[s].y/ctx.canvasH-fitted[f].y;
-                        float d2=ddx*ddx+ddy*ddy;
-                        if(d2<best){best=d2;pr=grps[s].p;}
-                    }
-                    anchors.push_back({fitted[f].x,fitted[f].y,pr});
-                }
-                j=k;
-            }
-        }
-    }else{
-        // 笔迹点→归一化 → 复用画线框贝塞尔拟合口径(#14078-3)
-        std::vector<ImVec2> normPts;
-        normPts.reserve(pts.size());
-        for(const auto&p:pts)
-            normPts.push_back({(float)p.first/ctx.canvasW,(float)p.second/ctx.canvasH});
-        // 与finalizeOverlayDrawing同口径: 精度/锚点数/显示尺寸
-        float prec=std::clamp(ctx.curve.precision,0.1f,3.0f);
-        int freehandAnchors=(int)std::lround(16.0f/ctx.curve.precision);
-        int cap=std::max(24,(int)normPts.size());
-        freehandAnchors=std::clamp(freehandAnchors,4,std::min(cap,192));
-        float dispW=(float)ctx.canvasW*g_viewer.scale;
-        float dispH=(float)ctx.canvasH*g_viewer.scale;
-        std::vector<ImVec2> fitted;
-        if(normPts.size()>=3)
-            fitted=fitFreehandCurveAnchors(normPts,freehandAnchors,dispW,dispH,prec,true);
-        // (#14078) 鼠标点下去就有效: 拟合不足时退化用原始首尾点, 不做空笔画删除
-        if(fitted.size()<2){
-            ImVec2 a=normPts.empty()?ImVec2(0.5f,0.5f):normPts.front();
-            ImVec2 b=normPts.empty()?a:normPts.back();
-            fitted={a,b};
-        }
-        anchors.reserve(fitted.size());
-        // (#14519) 拟合锚点压力: 按锚点位置从原始笔迹点取**最近点压力**
-        // (非全1!) — 压感笔画收尾全量重渲的压力调制与增量渲染一致, 不跳变;
-        // 压力沿笔画缓变(平滑滤波后), 拟合容差内最近点压力≈真实值
-        for(const auto&p:fitted){
-            float pr=1.f;
-            if(normPts.size()>1&&pressures.size()==normPts.size()){
-                float best=1e30f;
-                for(size_t j=0;j<normPts.size();j++){
-                    float ddx=normPts[j].x-p.x, ddy=normPts[j].y-p.y;
-                    float d2=ddx*ddx+ddy*ddy;
-                    if(d2<best){best=d2;pr=pressures[j];}
-                }
-            }
-            anchors.push_back({p.x,p.y,pr});
-        }
-    }
-    // 填充重拟合锚点数据(实时锚点路径=else分支零重算零替换, #14591:
-    // 与绘画中最后一帧同一份渲染输入=松手前后逐位一致)
-    strokeLayer->curveAnchors={anchors};
-    strokeLayer->curveIsRect={false};
-    strokeLayer->curveInverted={false};
     strokeLayer->curveOpen={strokeClosed?0:1};
-    strokeLayer->curveStyles={st};
-    }else{
-        // (#14591) 实时锚点: curveAnchors/curveStyles/curveIsRect/
-        // curveInverted已=实时渲染数据, 仅闭合判定生效(闭合=补闭合段;
-        // 开放=与实时恒等) — 零重算零替换
-        strokeLayer->curveOpen={strokeClosed?0:1};
-    }
+
     // (#2895/#14687风主令) Ctrl起笔右键=矩形矢量线框: 实时渲染输入(起笔点→
     // 释放点的矩形锚点)原样终化=isRect直角闭合, 松手零跳变; 边线样式=起笔定
     // (右键=背景色)。矩形过小(低于画线框最小直径)或非矩形(点按)=退自由闭合终化
@@ -8020,8 +8108,8 @@ static void handleCanvasInteraction(){
         // (#2830/#14078/#2878/#14591/#14597风主令) 矢量图模式: 绘画阶段矢量
         // 图渲染 — 全部组(≥2px采样, 只追加+CR样条局部性=已画完段渲染逐帧
         // 恒定零变化)→renderVectorCurvesToRT直渲vectorTex(与收尾/编辑/看图
-        // 同一条矢量渲染代码); 释放=editorFinishVectorStroke原样复用组序列
-        // (零重算零替换=松手前后逐位一致), 向下合并
+        // 同一条矢量渲染代码); 释放=editorFinishVectorStroke按同一份组序列
+        // 执行控制点合并(#2896: 密集组→稀疏贝塞尔锚点), 向下合并
         // (#2895/#14685风主令) Ctrl+右键矢量线框=矩形笔画: Ctrl不得落入像素
         // 擦除分支, 仍走矢量实时渲染链(笔迹=当前画笔参数)
         bool rmbWireStroke=(s_rmbPaint&&s_rightClickTool==Tool::Curve);
@@ -8147,9 +8235,9 @@ static void handleCanvasInteraction(){
                     vecStrokeAddGrp(s_vecStroke.grps,ex2,ey2,editorPenPressure());
                     strokeBoundsAdd(ex2,ey2,radius);
                 }
-                // (#14591) 最终实时矢量渲染(全部组=最终锚点; vs.layer此时
-                // 仍持有, 渲染后才置空=最终渲染必执行); 收尾
-                // editorFinishVectorStroke原样复用这份锚点(零重算)
+                // (#14591) 最终实时矢量渲染(全部组=最终渲染输入; vs.layer此时
+                // 仍持有, 渲染后才置空=最终渲染必执行); 收尾按这份采样执行
+                // 控制点合并(editorFinishVectorStroke→vecStrokeMergeAnchors)
                 editorRenderLiveStroke();
                 dirtyStroke();
                 s_vecStroke.layer=nullptr;
@@ -8165,9 +8253,8 @@ static void handleCanvasInteraction(){
                 double durS=ImGui::GetTime()-s_vecStroke.startT;
                 s_vecStroke.closeMode=0;
                 s_paint.gpuLayers.clear();
-                // (#14591) 收尾: 实时锚点已填(层curveAnchors=实时渲染数据,
-                // editorFinishVectorStroke跳过锚点重算=与绘画中恒等), 仅做
-                // 闭合终化/向下合并
+                // (#2896风主令) 收尾: 通用控制点合并(密集采样→稀疏贝塞尔锚点,
+                // 所有画笔共用) + 闭合终化/向下合并; 样式沿用起笔定liveSt
                 // (#2862) 绑定线框勾选时: 左键新画的矢量笔画默认绑定当前画笔
                 // (右键=背景色笔画不自动绑定, #14332风主令)
                 editorFinishVectorStroke(sl,pts,pressures,ctx.brush.bindFrame&&!useBg,

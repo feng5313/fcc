@@ -171,9 +171,12 @@ bool editorToggleBrushBoundEdge(int overlayCurveIdx);
 bool isStdLayerName(const char* prefix,const std::string& name);
 std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
 
-// (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量非闭合曲线, 向下合并到
+// (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量曲线, 向下合并到
 // 矢量线框图层(strokeLayer=已实时矢量渲染的笔迹层; pts=画布像素笔迹点,
 // pressures=对应控制点压力#14519 — 喷枪原始点锚点承载叠加/压感笔笔压)
+// (#2896风主令#14692/#14693) 绘制结束统一执行**通用控制点合并**: 密集采样点
+// (每≥2px一个)→稀疏贝塞尔锚点(几何RDP拟合+压力可插值性判据), 所有画笔共用;
+// 像素模式不走此链(不合并)
 // (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
 // bindBrush=true=新笔画默认绑定当前画笔(#2862: 绑定线框勾选时)
 // (#2895/#14683/#14685风主令) closeMode: 0=首尾相接自动判定 / 1=线框终化(右键功能
