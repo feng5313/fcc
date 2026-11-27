@@ -110,13 +110,6 @@ float4 main(PS_IN i) : SV_Target {
     //    视线仰角 θ 把角半径 δ 精确换算成径向不对称半轴 (θ−δ 向外、θ+δ 向内 —
     //    投影非线性, 对称椭圆会在低仰角超覆盖 ~1.4×), 方位向半轴 = δ·horiz。
     //    max 并集 = 连续无串珠; 生成=+ / 驱散=−; stamp 处年龄清零)
-    //    (#2892) 面积超采样沉积: 每 texel 2×2 子采样 (±10m=0.25texel) 均值 =
-    //    椭圆在该 texel 面积上的覆盖积分 → 存储场连续化 (洞轮廓等值线=连续
-    //    曲线, 根除 40m/texel 纹素格折线在 4K 屏的 20-80px 台阶锯齿;
-    //    march 云削减 / ps_sky override blend / ocean 云影三条消费链同受益)。
-    //    粗筛半轴外扩 15m (>0.25texel·√2) 保证边缘 texel 不提前退出。
-    static const float2 kSub[4] = { float2(-10.0, -10.0), float2(10.0, -10.0),
-                                    float2(-10.0, 10.0),  float2(10.0, 10.0) };
     [loop] for (int m = 0; m < 32; m++) {
         if ((float)m >= r1.x) break;
         float4 s = splats[m];
@@ -125,24 +118,16 @@ float4 main(PS_IN i) : SV_Target {
         float2 d = xz - s.xy;
         float du = dot(d, ax.xy);                     // 径向分量 ( outward + )
         float dv = dot(d, float2(-ax.xy.y, ax.xy.x)); // 方位向分量
-        if (du > ax.z + 15.0 || du < -ax.w - 15.0 ||
-            abs(dv) > s.z + 15.0) continue;           // 粗筛 (子采样包络)
-        float f = 0.0;
-        [unroll] for (int q = 0; q < 4; q++) {
-            float2 dq = d + kSub[q];
-            float duq = dot(dq, ax.xy);
-            float dvq = dot(dq, float2(-ax.xy.y, ax.xy.x));
-            float tq = (duq >= 0.0) ? duq / max(ax.z, 1e-3)
-                                    : -duq / max(ax.w, 1e-3);
-            float tvq = dvq / max(s.z, 1e-3);
-            float distq = sqrt(tq * tq + tvq * tvq);
-            f += (distq < 1.0) ? (1.0 - smoothstep(0.0, 1.0, distq)) : 0.0;
-        }
-        f *= 0.25;
-        if (f <= 0.0) continue;
+        if (du > ax.z || du < -ax.w || abs(dv) > s.z) continue;   // 粗筛
+        // 归一化椭圆等效距离 (0=中心, 1=壁) → 径向剖面
+        float t = (du >= 0.0) ? du / max(ax.z, 1e-3) : -du / max(ax.w, 1e-3);
+        float tv = dv / max(s.z, 1e-3);
+        float dist = sqrt(t * t + tv * tv);
+        if (dist >= 1.0) continue;
         // #2730: 沉积改 **max 并集** (非累加) — 场值 = 到轨迹中心线的径向剖面
         //   (中心1/壁0), 一次划过即成形; march 端占据度 skTrailBrush(tr.r) 是真
         //   归一径向剖面, 不再被累加幅稀释
+        float f = 1.0 - smoothstep(0.0, 1.0, dist);
         if (s.w > 0.0) { v.x = max(v.x, f * s.w); age.x = 0.0; }
         else           { v.y = max(v.y, f * (-s.w)); age.y = 0.0; }
     }
