@@ -2995,53 +2995,30 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration,
         freehandAnchors = std::clamp(freehandAnchors, 4, std::min(cap, 192));
       }
 
-      float sweepAngle = computeTotalSweepAngleDeg(g_overlay.drawPoints);
-      // (#2820) 非闭合曲线不做圆/椭圆形状识别(二者为闭合轮廓)
-      bool isArc = !g_overlay.drawOpenMode &&
-                   (drawDuration < g_config.sbRmbDrawArcTimeMax &&
-                    sweepAngle < g_config.sbRmbDrawArcTurnbackDeg);
-
-      if (isArc) {
-        ChordSagitta cs = computeChordSagitta(g_overlay.drawPoints);
-        if (cs.ratio > g_config.sbRmbDrawArcSagittaRatio) {
-          auto circle = circleAnchorsFromChord(
-              cs.chordStart, cs.chordEnd,
-              numAnchors, dispW, dispH);
-          if (circle.size() >= 3) {
-            std::vector<ImVec2> normAnchors;
-            normAnchors.reserve(circle.size());
-            for (const auto& sp : circle) {
-              normAnchors.push_back(screenToNormalized(
-                  sp, cx, cy, dispW, dispH, (float)v.rotation, flipH));
-            }
-            g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
-            g_overlay.save(g_overlay.currentImage);
-            v.showToast(_("已添加圆形"));
-          }
-        } else {
-          auto ellipse = ellipseAnchorsFromArc(
-              g_overlay.drawPoints, normPoints,
-              numAnchors, dispW, dispH);
-          if (ellipse.size() >= 3) {
-            std::vector<ImVec2> normAnchors;
-            normAnchors.reserve(ellipse.size());
-            for (const auto& sp : ellipse) {
-              normAnchors.push_back(screenToNormalized(
-                  sp, cx, cy, dispW, dispH, (float)v.rotation, flipH));
-            }
-            g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
-            g_overlay.save(g_overlay.currentImage);
-            v.showToast(_("已添加椭圆"));
-          }
-        }
-      } else {
-        // 传入显示尺寸+精度目标 — 复杂曲线(拐点>3)自动切换精确拟合
-        // (#2820/#13997) Alt按住=非闭合曲线(首尾不连接)
-        if (g_overlay.addCurveFromFreehand(normPoints, freehandAnchors,
-                                           dispW, dispH, freehandPrecisionPx,
-                                           g_overlay.drawOpenMode))
+      // (#2895/#14683风主令) 成形口径抽为共用函数(与矢量图右键笔画同一条链):
+      // 最小直径过滤 → 快速弧圆/椭圆识别 → 闭合/开放拟合(Alt=非闭合)
+      WireframeFit fit = fitWireframeFromFreehand(
+          g_overlay.drawPoints, normPoints, drawDuration, numAnchors, freehandAnchors,
+          dispW, dispH, freehandPrecisionPx, g_overlay.drawOpenMode,
+          [&](const ImVec2 &sp) {
+            return screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation, flipH);
+          });
+      switch (fit.kind) {
+      case WireframeFit::Circle:
+        if (g_overlay.addCurveFromAnchors(std::move(fit.anchors), false))
+          v.showToast(_("已添加圆形"));
+        break;
+      case WireframeFit::Ellipse:
+        if (g_overlay.addCurveFromAnchors(std::move(fit.anchors), false))
+          v.showToast(_("已添加椭圆"));
+        break;
+      case WireframeFit::Curve:
+        if (g_overlay.addCurveFromAnchors(std::move(fit.anchors), g_overlay.drawOpenMode))
           v.showToast(g_overlay.drawOpenMode ? _("已添加曲线（非闭合）")
                                              : _("已添加曲线"));
+        break;
+      default:
+        break;   // None=低于最小直径/识别失败, 与旧行为一致(不入库)
       }
       }
     }

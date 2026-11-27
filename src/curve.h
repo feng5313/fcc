@@ -501,6 +501,9 @@ struct OverlayState {
                             float dispH = -1.0f,
                             float precisionPx = kFreehandPrecisionDefault,
                             bool open = false);
+  // (#2895/#14683) 已成形锚点入库(圆/椭圆识别与手绘拟合共用出口):
+  // anchors=归一化坐标, open=非闭合; 锚点不足(闭合<3/开放<2)返回false
+  bool addCurveFromAnchors(std::vector<ImVec2> &&anchors, bool open = false);
   void deleteCurrentCurves();
   void deleteCurve(int curveIdx);
   // 删除指定曲线上的控制点(anchorIdx)。(#2874) 有效曲线口径: 开曲线≥2
@@ -699,6 +702,24 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 std::vector<ImVec2> fitFreehandCurveAnchors(
     const std::vector<ImVec2> &normalizedPoints, int numAnchors, float dispW,
     float dispH, float precisionPx, bool open);
+
+// (#2895/#14683风主令) 手绘线框成形统一口径(overlay画线框/矢量图右键笔画共用):
+// 最小直径过滤(g_config.sbRmbDraw*) → 快速弧圆/椭圆识别 → 闭合或开放拟合。
+// screenPoints与dispW/dispH同度量空间(屏幕像素: 编辑器笔画也映射到屏幕像素,
+// 使阈值/容差与画线框一致), normPoints=归一化;
+// toNorm=圆/椭圆生成点(度量空间)→归一化换算(overlay含旋转/镜像)。
+// kind=0未成形(低于最小直径或拟合锚点不足)/1圆/2椭圆/3曲线; anchors=归一化坐标。
+struct WireframeFit {
+  enum Kind { None = 0, Circle = 1, Ellipse = 2, Curve = 3 };
+  std::vector<ImVec2> anchors;
+  int kind = None;
+};
+WireframeFit fitWireframeFromFreehand(const std::vector<ImVec2> &screenPoints,
+                                      const std::vector<ImVec2> &normPoints,
+                                      double durationSec, int numAnchors,
+                                      int freehandAnchors, float dispW, float dispH,
+                                      float precisionPx, bool open,
+                                      const std::function<ImVec2(const ImVec2 &)> &toNorm);
 
 // 手绘路径曲率拐点计数 — 闭环路径上的凹凸翻转点数。
 // pathPx 为图像像素空间坐标(等距度量, 非等比缩放安全)。先 64 点闭环弧长

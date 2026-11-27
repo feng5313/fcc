@@ -176,10 +176,14 @@ std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
 // pressures=对应控制点压力#14519 — 喷枪原始点锚点承载叠加/压感笔笔压)
 // (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
 // bindBrush=true=新笔画默认绑定当前画笔(#2862: 绑定线框勾选时)
+// (#2895/#14683/#14685风主令) closeMode: 0=首尾相接自动判定 / 1=线框终化(右键功能
+// =线框: 与画线框同一条成形口径终化为闭合曲线, 圆/椭圆识别) / 2=Alt非闭合 /
+// 3=Ctrl矩形(笔迹bbox→4角直角闭合); strokeDurationSec=起笔到释放时长(快速弧识别)
 void editorFinishVectorStroke(Layer* strokeLayer,
                               const std::vector<std::pair<float,float>>& pts,
                               const std::vector<float>& pressures,
-                              bool bindBrush = false, bool useBgColor = false);
+                              bool bindBrush = false, bool useBgColor = false,
+                              int closeMode = 0, double strokeDurationSec = 0.0);
 
 // (#2862) 历史画笔(会话期, 画笔标签页笔迹下方可折叠类别):
 // 保存时画布当前使用的矢量画笔入FIFO队列(editorSaveToPathAsync调用)

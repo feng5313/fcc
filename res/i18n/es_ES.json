@@ -57,8 +57,6 @@
     "已取消边线绑定": "Vinculo del borde cancelado",
     "已取消所有绑定": "Todos los vinculos cancelados",
     "未选中线框图层": "Ninguna capa de trazo seleccionada",
-    "勾选=给当前选中的线框图层添加矢量图标记: 线框以纯GPU矢量方式渲染显示(边线=画笔参数, 渐变填充)\n边线参数在画笔标签页调节; 与像素/蒙版图层同时选中时仍具限制范围功能": "Marcado = etiqueta la capa de trazo seleccionada como vectorial: los trazos se renderizan como vectores GPU puros (borde = parametros del pincel, relleno degradado)\nLos parametros del borde se ajustan en la pestana del pincel; sigue limitando el rango de edicion cuando se seleccionan capas de pixeles/mascara",
-    "勾选=画笔生成矢量非闭合曲线图层, 自动向下合并到矢量线框图层\n边线渲染完全由画笔参数决定": "Marcado = el pincel genera capas de curvas vectoriales abiertas y las combina hacia abajo en la capa de marcos vectoriales\nEl renderizado del borde lo determinan por completo los parametros del pincel",
     "渐变连线未与线框重叠": "La linea de degradado no superpone ningun marco",
     "左键画线框，Shift+左键 渐变填充": "Arrastrar-izquierda dibuja marco, Shift+izquierda relleno degradado",
     "渐变填充": "Relleno degradado",

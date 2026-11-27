@@ -892,16 +892,66 @@ bool OverlayState::addCurveFromFreehand(
   // (#2830) 拟合逻辑已拆为共用纯函数(与矢量图画笔同一口径)
   std::vector<ImVec2> anchors = fitFreehandCurveAnchors(
       normalizedPoints, numAnchors, dispW, dispH, precisionPx, open);
+  return addCurveFromAnchors(std::move(anchors), open);
+}
+
+// (#2895/#14683) 已成形锚点入库(圆/椭圆识别与手绘拟合共用出口)
+bool OverlayState::addCurveFromAnchors(std::vector<ImVec2> &&anchors, bool open) {
   // (#2820/#13997) 非闭合曲线2锚点即成立(首尾不连接), 闭合曲线需≥3
-  if (anchors.size() >= (open ? size_t(2) : size_t(3))) {
-    pushUndo();
-    BezierCurve nc = makeBezierCurve(std::move(anchors));
-    nc.open = open;
-    currentCurves().push_back(std::move(nc));
-    save(currentImage);
-    return true;
+  if (anchors.size() < (open ? size_t(2) : size_t(3)))
+    return false;
+  pushUndo();
+  BezierCurve nc = makeBezierCurve(std::move(anchors));
+  nc.open = open;
+  currentCurves().push_back(std::move(nc));
+  save(currentImage);
+  return true;
+}
+
+// (#2895/#14683风主令) 手绘线框成形统一口径(overlay画线框与矢量图右键笔画共用):
+// 最小直径过滤 → 快速弧圆/椭圆识别 → 闭合/开放拟合。screenPoints与dispW/dispH
+// 同度量空间(屏幕像素; 编辑器笔画也映射到屏幕像素=阈值容差一致), normPoints=归一化。
+// open=Alt非闭合(不做形状识别; 调用方需已追加精确释放点)。
+WireframeFit fitWireframeFromFreehand(const std::vector<ImVec2> &screenPoints,
+                                      const std::vector<ImVec2> &normPoints,
+                                      double durationSec, int numAnchors,
+                                      int freehandAnchors, float dispW, float dispH,
+                                      float precisionPx, bool open,
+                                      const std::function<ImVec2(const ImVec2 &)> &toNorm) {
+  WireframeFit r;
+  if (screenPoints.size() < 3 || normPoints.size() < 3 || dispW <= 0.f || dispH <= 0.f)
+    return r;
+  if (computeScreenBBoxMaxDim(screenPoints) < g_config.sbRmbDrawMinDiameter) return r;
+
+  float sweepAngle = computeTotalSweepAngleDeg(screenPoints);
+  // (#2820) 非闭合曲线不做圆/椭圆形状识别(二者为闭合轮廓)
+  bool isArc = !open && (durationSec < g_config.sbRmbDrawArcTimeMax &&
+                         sweepAngle < g_config.sbRmbDrawArcTurnbackDeg);
+  if (isArc) {
+    ChordSagitta cs = computeChordSagitta(screenPoints);
+    if (cs.ratio > g_config.sbRmbDrawArcSagittaRatio) {
+      auto circle = circleAnchorsFromChord(cs.chordStart, cs.chordEnd, numAnchors, dispW, dispH);
+      if (circle.size() >= 3) {
+        r.anchors.reserve(circle.size());
+        for (const auto &sp : circle) r.anchors.push_back(toNorm(sp));
+        r.kind = WireframeFit::Circle;
+      }
+    } else {
+      auto ellipse = ellipseAnchorsFromArc(screenPoints, normPoints, numAnchors, dispW, dispH);
+      if (ellipse.size() >= 3) {
+        r.anchors.reserve(ellipse.size());
+        for (const auto &sp : ellipse) r.anchors.push_back(toNorm(sp));
+        r.kind = WireframeFit::Ellipse;
+      }
+    }
+    return r;   // 识别失败(kind=0)=不成形, 与旧overlay行为一致(不回退拟合)
   }
-  return false;
+
+  r.anchors = fitFreehandCurveAnchors(normPoints, freehandAnchors, dispW, dispH, precisionPx, open);
+  // (#2820/#13997) 非闭合2锚点即成立, 闭合需≥3
+  if (r.anchors.size() >= (open ? size_t(2) : size_t(3))) r.kind = WireframeFit::Curve;
+  else r.anchors.clear();
+  return r;
 }
 
 void OverlayState::deleteCurrentCurves() {

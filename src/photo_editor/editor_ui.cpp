@@ -644,6 +644,13 @@ static struct {
     struct P { float x, y, p; };   // 画布坐标+压力(收尾闭合判定用)
     std::vector<P> pts;
     bool rmb=false;         // (#14072-2) 右键笔画: 收尾边线用背景色(不自动绑定)
+    // (#2895/#14683风主令) 收尾闭合形态(起笔定): 0=自动判定(首尾相接, 左键/RPC)
+    // 1=线框闭合(右键功能=线框: 按overlay线框口径终化为闭合曲线) 2=Alt非闭合曲线
+    int closeMode=0;
+    double startT=0.0;      // 起笔时刻(ImGui时间, 线框圆/椭圆识别的绘制时长)
+    // (#2895/#14687风主令) Ctrl矩形线框: 起笔点/当前点(画布像素), 实时渲染
+    // =该两点确定的矩形(大小随拖动改变)
+    float rx0=0.f,ry0=0.f,rx1=0.f,ry1=0.f;
     // (#14519) 喷枪定时控制点: 静止时累积时间, 每1/30s在当前位置添重复
     // 控制点(=像素模式静止累积sprayRate=30同浓度增速)
     float idleT = 0.f;
@@ -673,7 +680,8 @@ static void vecStrokeAddGrp(std::vector<VecGrp>& grps, float x, float y, float p
 // (#2878统一链) clipTex/cmask=像素链选区/通道掩码(矢量链=INVALID/0xF)。
 static void editorRenderLiveGrp(Layer* sl, const std::vector<VecGrp>& grps,
                                 const Layer::VectorStyle& liveSt,
-                                render::TexHandle clipTex, int cmask){
+                                render::TexHandle clipTex, int cmask,
+                                bool forceClosed=false){
     if(!sl||!sl->vectorTexHandle)return;
     auto&ctx=editorCtx();
     if(grps.empty())return;
@@ -690,17 +698,50 @@ static void editorRenderLiveGrp(Layer* sl, const std::vector<VecGrp>& grps,
     sl->curveAnchors={render};
     sl->curveIsRect={false};
     sl->curveInverted={false};
-    sl->curveOpen={1};   // 实时恒开弧(闭合收尾判定)
+    // 实时形态=收尾形态(零跳变): 线框笔画(closeMode=1)锚点≥3即闭合渲染,
+    // 画线框过程闭环跟随光标(同overlay闭合预览); 锚点不足退开弧(点按浓斑有效)
+    sl->curveOpen={(forceClosed&&render.size()>=3)?0:1};
     sl->curveStyles={liveSt};
     VectorCurveData data;
     if(layerVectorData(*sl,data))
         renderVectorCurvesToRT(ctx.canvasW,ctx.canvasH,data,sl->vectorTexHandle,
                                1.f,0.f,0.f,0,0,true,clipTex,cmask);   // 快速压力回查(#14597防卡)
 }
+// (#2895/#14687风主令) Ctrl矩形线框实时渲染: 起笔点→当前点矩形(4角直角闭合,
+// isRect), 大小随拖动改变; 与收尾同一输入=松手零跳变
+static void editorRenderLiveRect(Layer* sl,float x0,float y0,float x1,float y1,
+                                 const Layer::VectorStyle& liveSt){
+    if(!sl||!sl->vectorTexHandle)return;
+    auto&ctx=editorCtx();
+    if(ctx.canvasW<=0||ctx.canvasH<=0)return;
+    float cw=(float)ctx.canvasW,ch=(float)ctx.canvasH;
+    if(x1<x0)std::swap(x0,x1);
+    if(y1<y0)std::swap(y0,y1);
+    std::vector<Layer::CurvePt> rect={{x0/cw,y0/ch,1.f},{x1/cw,y0/ch,1.f},
+                                      {x1/cw,y1/ch,1.f},{x0/cw,y1/ch,1.f}};
+    sl->curveAnchors={rect};
+    sl->curveIsRect={true};
+    sl->curveInverted={false};
+    sl->curveOpen={0};
+    sl->curveStyles={liveSt};
+    VectorCurveData data;
+    if(layerVectorData(*sl,data))
+        renderVectorCurvesToRT(ctx.canvasW,ctx.canvasH,data,sl->vectorTexHandle,
+                               1.f,0.f,0.f,0,0,true,render::INVALID_TEX,0xF);
+}
+
 // 矢量模式包装(s_vecStroke状态)
 static void editorRenderLiveStroke(){
+    if(s_vecStroke.closeMode==3){
+        float dx=s_vecStroke.rx1-s_vecStroke.rx0,dy=s_vecStroke.ry1-s_vecStroke.ry0;
+        if(std::abs(dx)>1.f||std::abs(dy)>1.f){
+            editorRenderLiveRect(s_vecStroke.layer,s_vecStroke.rx0,s_vecStroke.ry0,
+                                 s_vecStroke.rx1,s_vecStroke.ry1,s_vecStroke.liveSt);
+            return;
+        }   // 点按无拖动=退自由笔画实时渲染(浓斑可见)
+    }
     editorRenderLiveGrp(s_vecStroke.layer,s_vecStroke.grps,s_vecStroke.liveSt,
-                        render::INVALID_TEX,0xF);
+                        render::INVALID_TEX,0xF,s_vecStroke.closeMode==1);
 }
 
 // (#14072-2) 最近一次overlay曲线由右键画出(input_handler按下处置位):
@@ -829,6 +870,55 @@ static void editorSyncBrushBoundEdges(){
     }
 }
 
+// (#2895/#14683风主令) 矢量线框笔画收尾锚点: 与overlay画线框**同一条**成形口径
+// (fitWireframeFromFreehand: 最小直径过滤→快速弧圆/椭圆识别→闭合拟合), 度量空间
+// =屏幕像素(识别阈值/拟合容差随缩放与画线框一致), 锚点压力=最近原始笔迹点
+// (#14519同式)=喷枪停留浓度/压感保留。out=归一化锚点, kind=成形类别;
+// false=未成形(点按/低于最小直径)
+static bool wireframeStrokeAnchors(const std::vector<std::pair<float,float>>& pts,
+                                   const std::vector<float>& pressures,
+                                   double durationSec,
+                                   std::vector<Layer::CurvePt>& out,int& kind){
+    auto&ctx=editorCtx();auto&v=g_viewer;
+    kind=WireframeFit::None;
+    if(pts.size()<3||ctx.canvasW<=0||ctx.canvasH<=0)return false;
+    float prec=std::clamp(ctx.curve.precision,0.1f,3.0f);
+    int numAnchors=std::clamp((int)std::lround(16.0f/prec),4,24);
+    int cap=std::max(24,(int)pts.size());
+    int freehandAnchors=std::clamp((int)std::lround(16.0f/prec),4,std::min(cap,192));
+    float cw=(float)ctx.canvasW,ch=(float)ctx.canvasH;
+    // 画布像素→屏幕像素(与screenToCanvas互逆); 图像未就绪时按画布空间度量
+    float dispW=(v.dimsLoaded?v.baseW*v.scale:cw), dispH=(v.dimsLoaded?v.baseH*v.scale:ch);
+    float imgL=(v.dimsLoaded?v.screenW*0.5f+v.offsetX-dispW*0.5f:0.f);
+    float imgT=(v.dimsLoaded?v.screenH*0.5f+v.offsetY-dispH*0.5f:0.f);
+    float kx=dispW/cw, ky=dispH/ch;
+    std::vector<ImVec2> scr,norm;
+    scr.reserve(pts.size()); norm.reserve(pts.size());
+    for(const auto&p:pts){
+        scr.push_back({imgL+(float)p.first*kx,imgT+(float)p.second*ky});
+        norm.push_back({(float)p.first/cw,(float)p.second/ch});
+    }
+    WireframeFit fit=fitWireframeFromFreehand(scr,norm,durationSec,numAnchors,
+                                              freehandAnchors,dispW,dispH,prec,false,
+                                              [&](const ImVec2&s){return ImVec2{(s.x-imgL)/dispW,(s.y-imgT)/dispH};});
+    if(fit.kind==WireframeFit::None)return false;
+    out.reserve(fit.anchors.size());
+    for(const auto&a:fit.anchors){
+        float pr=1.f;
+        if(pressures.size()==pts.size()){
+            float nx=a.x*cw,ny=a.y*ch,best=1e30f;
+            for(size_t j=0;j<pts.size();j++){
+                float ddx=(float)pts[j].first-nx,ddy=(float)pts[j].second-ny;
+                float d2=ddx*ddx+ddy*ddy;
+                if(d2<best){best=d2;pr=pressures[j];}
+            }
+        }
+        out.push_back({a.x,a.y,pr});
+    }
+    kind=fit.kind;
+    return true;
+}
+
 // (#2830/#2878/#14591) 矢量图笔迹收尾: 层已是矢量层(实时渲染就绪)。
 // 鼠标路径(实时锚点已填): **原样复用**curveAnchors/curveStyles(与绘画中
 // 最后一帧渲染同一份输入=松手前后逐位一致, 起终点浓度变化#14593根除),
@@ -836,10 +926,15 @@ static void editorSyncBrushBoundEdges(){
 // 同位置合并+停留峰强制+RDP段拟合; 其他=贝塞尔拟合)+向下合并。
 // (#14072-2) useBgColor=右键笔画: 边线色用当前背景色(透明度=背景色alpha);
 // bindBrush仅RPC显式bind=true(鼠标右键笔画不自动绑定, 风主令)
+// (#2895/#14683风主令) closeMode: 0=自动判定(首尾相接) / 1=**线框终化**(右键功能
+// =线框: 按overlay线框口径成形为闭合曲线, 圆/椭圆识别, 压力保留; 成形失败保持
+// 原样) / 2=Alt非闭合曲线(实时锚点原样复用); strokeDurationSec=起笔到释放时长
+// (线框快速弧识别用)
 void editorFinishVectorStroke(Layer* strokeLayer,
                               const std::vector<std::pair<float,float>>& pts,
                               const std::vector<float>& pressures,
-                              bool bindBrush, bool useBgColor){
+                              bool bindBrush, bool useBgColor,
+                              int closeMode, double strokeDurationSec){
     auto&ctx=editorCtx();
     if(!strokeLayer)return;
     int strokeIdx=-1;
@@ -1015,6 +1110,42 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         // curveInverted已=实时渲染数据, 仅闭合判定生效(闭合=补闭合段;
         // 开放=与实时恒等) — 零重算零替换
         strokeLayer->curveOpen={strokeClosed?0:1};
+    }
+    // (#2895/#14687风主令) Ctrl起笔右键=矩形矢量线框: 实时渲染输入(起笔点→
+    // 释放点的矩形锚点)原样终化=isRect直角闭合, 松手零跳变; 边线样式=起笔定
+    // (右键=背景色)。矩形过小(低于画线框最小直径)或非矩形(点按)=退自由闭合终化
+    if(closeMode==3){
+        float cw=(float)ctx.canvasW,ch=(float)ctx.canvasH;
+        auto&v=g_viewer;
+        float kx=(v.dimsLoaded)?v.baseW*v.scale/cw:1.f, ky=(v.dimsLoaded)?v.baseH*v.scale/ch:1.f;
+        float x0=1e9f,y0=1e9f,x1=-1e9f,y1=-1e9f;
+        if(!strokeLayer->curveAnchors.empty())
+            for(const auto&a:strokeLayer->curveAnchors[0]){
+                x0=std::min(x0,a.x*cw); x1=std::max(x1,a.x*cw);
+                y0=std::min(y0,a.y*ch); y1=std::max(y1,a.y*ch);
+            }
+        float maxDim=std::max((x1-x0)*kx,(y1-y0)*ky);
+        if(strokeLayer->curveAnchors.size()==1&&strokeLayer->curveAnchors[0].size()==4&&
+           maxDim>=g_config.sbRmbDrawMinDiameter&&(x1-x0)>1e-3f&&(y1-y0)>1e-3f){
+            strokeLayer->curveIsRect={true};
+            strokeLayer->curveInverted={false};
+            strokeLayer->curveOpen={0};
+            g_viewer.showToast(_("已添加矩形线框"));
+        }else closeMode=1;
+    }
+    // (#2895/#14683风主令) 线框终化(closeMode=1): 锚点替换为与画线框同一条
+    // 成形口径的结果并强制闭合(压力=最近原始笔迹点保留浓度); 成形失败
+    // (点按/低于最小直径)保持原样=笔迹不消失
+    if(closeMode==1){
+        std::vector<Layer::CurvePt> wf; int wfKind=WireframeFit::None;
+        if(wireframeStrokeAnchors(pts,pressures,strokeDurationSec,wf,wfKind)){
+            strokeLayer->curveAnchors={wf};
+            strokeLayer->curveIsRect={false};
+            strokeLayer->curveInverted={false};
+            strokeLayer->curveOpen={0};
+            if(wfKind==WireframeFit::Circle)g_viewer.showToast(_("已添加圆形"));
+            else if(wfKind==WireframeFit::Ellipse)g_viewer.showToast(_("已添加椭圆"));
+        }
     }
     // 收尾: 清进行中标志→签名生效, 消费方(显示/保存/合成)ensureLayerVector
     // Texture幂等重渲(渲染输入=实时锚点→与绘画中最后一帧同款渲染零跳变)
@@ -3241,9 +3372,15 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
 static Tool s_rightClickTool = Tool::Curve;
 // 右键功能是否为编辑工具(非Curve): 用于通知input_handler不要弹出右键菜单/
 // 不要启动overlay曲线绘制链
-// (#2878统一链) 矢量图勾选+画笔工具: 右键=**矢量图线框**(背景色矢量笔画,
-// 与左键同一条渲染链) — 同样算编辑工具(旁路input_handler overlay贝塞尔
-// 线框链, 风主令#14489: 两键笔迹必须完全一致)
+// (#2878统一链) 矢量图勾选+画笔工具: 右键=**矢量图线框**(背景色矢量笔画实时
+// 渲染链, 收尾按线框口径终化为闭合曲线#2895) — 同样算编辑工具(旁路input_handler
+// overlay贝塞尔线框链, 风主令#14489: 两键笔迹必须完全一致)
+// 右键功能是否为编辑工具(非Curve): 用于通知input_handler不要弹出右键菜单/
+// 不要启动overlay曲线绘制链
+// (#2878统一链) 矢量图勾选+画笔工具: 右键=**矢量图线框**(背景色矢量笔画实时
+// 渲染链, 收尾按线框口径终化为闭合曲线#2895, Ctrl起笔=矩形#2895/#14685) —
+// 同样算编辑工具(旁路input_handler overlay贝塞尔线框链, 风主令#14489:
+// 两键笔迹必须完全一致)
 bool editorRightClickIsEditTool(){
     if(s_rightClickTool != Tool::Curve) return true;
     if(!isEditorActive()) return false;
@@ -5303,7 +5440,6 @@ static void renderLeftPanel(){
                 }
                 g_viewer.needsUpdate=true;
             }
-            if(ImGui::IsItemHovered())uiTip("%s",_("勾选=画笔生成矢量非闭合曲线图层, 自动向下合并到矢量线框图层\n边线渲染完全由画笔参数决定"));
             ImGui::SameLine();
             // (#14078) 矢量图未勾选时禁用绑定
             ImGui::BeginDisabled(!ctx.brush.vectorMode);
@@ -7236,9 +7372,27 @@ static void handleCanvasInteraction(){
     // 条渲染链**, 仅色/透明度=背景色) — 旧径走input_handler overlay贝塞尔
     // 线框链(锚点拟合丢失喷枪停留浓度)=右键笔迹与左键完全不同根因(风主令
     // #14489清理); 像素/非画笔工具的Curve右键功能保持原overlay线框语义
-    if(rClick&&onImage&&!ctrl&&!ImGui::GetIO().KeyShift&&s_rmbActiveTool==Tool::None){
-        bool vecRmb=(s_rightClickTool==Tool::Curve)&&ctx.brush.vectorMode&&
-                    (ctx.currentTool==Tool::Brush);
+    // (#2895/#14683风主令) Curve右键功能的矢量笔画收尾按线框口径终化=闭合
+    // 线框(Alt起笔=非闭合曲线/Ctrl起笔=矩形#14685), 见s_vecStroke.closeMode
+    // (#2895/#14684风主令) 右键按下命中线框控制点=input_handler旋转/控制点菜单
+    // 接管(与上方左键onBezierAnchor同findNearestAnchor口径): latch到释放 —
+    // 旋转时只旋转, 不再同时画出新线框
+    static bool s_rmbAnchorPress=false;
+    bool onAnchorRmb=false;
+    if(g_overlay.visible&&(rDown||rClick)){
+        float dispW2=v.baseW*v.scale,dispH2=v.baseH*v.scale;
+        float ccx2=v.screenW*0.5f+v.offsetX,ccy2=v.screenH*0.5f+v.offsetY;
+        int ci2,ai2;
+        if(findNearestAnchor(mx,my,ccx2,ccy2,dispW2,dispH2,(float)v.rotation,
+                             g_config.bezierHandleRadius,ci2,ai2))
+            onAnchorRmb=true;
+    }
+    if(rClick) s_rmbAnchorPress=onAnchorRmb;
+    if(rRel) s_rmbAnchorPress=false;
+    bool vecRmb=(s_rightClickTool==Tool::Curve)&&ctx.brush.vectorMode&&
+                (ctx.currentTool==Tool::Brush);
+    if(rClick&&onImage&&!ImGui::GetIO().KeyShift&&!s_rmbAnchorPress&&
+       (!ctrl||vecRmb)&&s_rmbActiveTool==Tool::None){
         if(s_rightClickTool!=Tool::Curve||vecRmb){
             s_rmbActiveTool=vecRmb?Tool::Brush:s_rightClickTool;
             s_rmbPaint=(s_rmbActiveTool==Tool::Brush);   // (#14072-9) 背景色笔迹
@@ -7789,7 +7943,9 @@ static void handleCanvasInteraction(){
     // 右键功能执行已在上面处理(s_rmbActive映射到lDown/lClick/lRel)
     // (#2878) Curve右键功能: 像素/非画笔工具=overlay线框链(input_handler);
     // 矢量图勾选+画笔=矢量图线框(上面rmb→lmb映射, 与左键同一条渲染链)
-    if(rClick&&onImage&&ctrl){s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;}
+    // (#2895/#14685风主令) 矢量图勾选+画笔+右键功能=线框时 Ctrl+右键归**矩形
+    // 矢量线框笔画**(与画线框Ctrl矩形同语义, 笔迹=当前画笔参数), 不触发选区
+    if(rClick&&onImage&&ctrl&&!vecRmb){s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;}
     if(rDown&&s_rmbDrag&&ctrl){
         float ddx=cx-s_rmbSx,ddy=cy-s_rmbSy;
         if(ddx*ddx+ddy*ddy>25)s_rmbMoved=true;
@@ -7866,7 +8022,10 @@ static void handleCanvasInteraction(){
         // 恒定零变化)→renderVectorCurvesToRT直渲vectorTex(与收尾/编辑/看图
         // 同一条矢量渲染代码); 释放=editorFinishVectorStroke原样复用组序列
         // (零重算零替换=松手前后逐位一致), 向下合并
-        if(ctx.brush.vectorMode&&!ctrl){
+        // (#2895/#14685风主令) Ctrl+右键矢量线框=矩形笔画: Ctrl不得落入像素
+        // 擦除分支, 仍走矢量实时渲染链(笔迹=当前画笔参数)
+        bool rmbWireStroke=(s_rmbPaint&&s_rightClickTool==Tool::Curve);
+        if(ctx.brush.vectorMode&&(!ctrl||rmbWireStroke)){
             float radius=ctx.brush.size*0.5f;
             int brushShape=(int)ctx.brush.shape;
             auto dirtyStroke=[&](){   // 笔画bbox脏区(渲染内容上屏)
@@ -7890,6 +8049,14 @@ static void handleCanvasInteraction(){
                     s_vecStroke.active=true;
                     s_vecStroke.layer=nl;
                     s_vecStroke.rmb=s_rmbPaint;   // (#14072-2) 右键→收尾自动绑定
+                    // (#2895/#14683风主令) 右键功能=线框的矢量笔画: 收尾按线框
+                    // 口径终化(闭合+圆/椭圆识别, 压力仍承载); Ctrl起笔=矩形线框
+                    // (#14685), Alt起笔=非闭合曲线; 左键/RPC=首尾相接自动判定
+                    s_vecStroke.closeMode=(s_rmbPaint&&s_rightClickTool==Tool::Curve)
+                                          ?(ImGui::GetIO().KeyCtrl?3:(ImGui::GetIO().KeyAlt?2:1)):0;
+                    s_vecStroke.startT=ImGui::GetTime();
+                    s_vecStroke.rx0=s_vecStroke.rx1=cx;   // (#2895) 矩形起笔点
+                    s_vecStroke.ry0=s_vecStroke.ry1=cy;
                     s_vecStroke.pts.clear();
                     s_vecStroke.pts.push_back({cx,cy,editorPenPressure()});
                     s_vecStroke.idleT=0.f;
@@ -7949,6 +8116,15 @@ static void handleCanvasInteraction(){
                             }
                         }
                     }
+                    // (#2895/#14687风主令) Ctrl矩形线框: 拖动过程实时渲染=起笔点
+                    // 到当前点的矩形(大小随拖动改变, 不受2px采样阈值限制)
+                    if(s_vecStroke.closeMode==3){
+                        s_vecStroke.rx1=cx; s_vecStroke.ry1=cy;
+                        strokeBoundsAdd(cx,cy,radius);
+                        strokeBoundsAdd(s_vecStroke.rx0,s_vecStroke.ry0,radius);
+                        editorRenderLiveStroke();
+                        dirtyStroke();
+                    }
                     s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                     s_paint.lx=cx; s_paint.ly=cy;
                 }
@@ -7962,6 +8138,8 @@ static void handleCanvasInteraction(){
                 // 计1基=起终点莫名加亮), 不计入笔迹
                 float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,
                                              ImGui::GetIO().MousePos.y,ex2,ey2);
+                // (#2895/#14687风主令) 矩形线框: 释放点=矩形对角点(与实时渲染同输入)
+                if(s_vecStroke.closeMode==3){ s_vecStroke.rx1=ex2; s_vecStroke.ry1=ey2; }
                 const auto& lastPt=s_vecStroke.pts.back();
                 float rdx=ex2-lastPt.x, rdy=ey2-lastPt.y;
                 if(rdx*rdx+rdy*rdy>1e-6f){
@@ -7983,13 +8161,17 @@ static void handleCanvasInteraction(){
                 s_vecStroke.pts.clear();
                 bool useBg=s_vecStroke.rmb;   // (#14072-2) 右键笔画=背景色边线
                 s_vecStroke.rmb=false;
+                int closeMode=s_vecStroke.closeMode;   // (#2895) 线框终化形态
+                double durS=ImGui::GetTime()-s_vecStroke.startT;
+                s_vecStroke.closeMode=0;
                 s_paint.gpuLayers.clear();
                 // (#14591) 收尾: 实时锚点已填(层curveAnchors=实时渲染数据,
                 // editorFinishVectorStroke跳过锚点重算=与绘画中恒等), 仅做
                 // 闭合终化/向下合并
                 // (#2862) 绑定线框勾选时: 左键新画的矢量笔画默认绑定当前画笔
                 // (右键=背景色笔画不自动绑定, #14332风主令)
-                editorFinishVectorStroke(sl,pts,pressures,ctx.brush.bindFrame&&!useBg,useBg);
+                editorFinishVectorStroke(sl,pts,pressures,ctx.brush.bindFrame&&!useBg,
+                                         useBg,closeMode,durS);
                 editorBrushHistArm();   // (#2862) 历史画笔20秒规则装载快照
             }
             break;
