@@ -7928,12 +7928,16 @@ static void handleCanvasInteraction(){
                 s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
                 Layer* sl=s_vecStroke.layer;
                 s_vecStroke.layer=nullptr; s_vecStroke.active=false;
-                // 释放点=精确尾锚点(同画线框#14009-7口径)
+                // 释放点=精确尾锚点(同画线框#14009-7口径); 与最后采样点
+                // 同位置=松手不叠加(#14578: 释放点无条件计入=终点浓度多
+                // 计1基=起终点莫名加亮), 不计入笔迹
                 float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,
                                              ImGui::GetIO().MousePos.y,ex2,ey2);
-                s_vecStroke.pts.push_back({ex2,ey2,editorPenPressure()});
-                // 尾段增量dab(最后采样点→释放点, 同像素笔迹收尾渲染)
-                if(s_vecStroke.pts.size()>=2){
+                const auto& lastPt=s_vecStroke.pts.back();
+                float rdx=ex2-lastPt.x, rdy=ey2-lastPt.y;
+                if(rdx*rdx+rdy*rdy>1e-6f){
+                    s_vecStroke.pts.push_back({ex2,ey2,editorPenPressure()});
+                    // 尾段增量dab(最后采样点→释放点, 同像素笔迹收尾渲染)
                     const auto& prev=s_vecStroke.pts[s_vecStroke.pts.size()-2];
                     editorVectorStrokeDab(sl,prev.x,prev.y,ex2,ey2,prev.p,
                                           radius,hardness,vOpacity,vColor,brushShape);
