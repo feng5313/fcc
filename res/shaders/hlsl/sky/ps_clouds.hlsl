@@ -236,8 +236,8 @@ void trailRodGeo(float rdY, float t0, float t1, out float dC, out float rW, out 
 // 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
 // → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
 // (extK 链, 风主认可光影版语义)
-// lod = 基础域 mip 级 (采样核随步距/散布选级); detail 域 (qd=q·6.0 = 参考
-// small_scale 1km 标度) 自动 +log2(6.25) 级，两域采样核世界尺度一致。
+// lod = 基础域 mip 级 (采样核随步距/散布选级); detail 域 (qd=q·3.0 = 2km
+// 标度, #2891 粒度×2) mip 偏移 +0.267, 两域采样核世界尺度一致。
 // (#2795) grad/wb = 调用方传入的天气图 (视点查询值, 光 od 共享复用)
 // band = 笔迹占据度 (0=无笔迹)
 float cloudShape(float3 p, float lod, float dy, out float band,
@@ -331,15 +331,16 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     // 重复域, 纹素 ≈15.6m; R通道 PW 花椰菜入 hfbm = r·0.625+g·0.25+b·0.125) ──
     // 旧域 q*1.8 (3.33km 重复) 比参考粗 3.3× → 侵蚀褶是数百 m 尺度的大褶,
     // 在掠射长视路上读作嵌套贝壳层纹 (云厚↑采样核随之放大、密度↑消光对比
-    // 放大 → 越厚越浓越明显)。现 q*6.0 = p/1000m 与参考同标度。
-    float3 qd = q * 6.0;
-    // 上升流世界速度不变 (旧式在 3.33km 域折算 ≈1.15 m/s)，换算到新域
-    qd.y -= time * 1.15 / 1000.0;
+    // 放大 → 越厚越浓越明显)。#2891 风主令: 细节太细碎 → 采样粒度放大一倍,
+    // q*3.0 = p/2000m (参考 small_scale 1km 标度的 2×)。
+    float3 qd = q * 3.0;
+    // 上升流世界速度不变 (1.15 m/s), 换算到 2km 域
+    qd.y -= time * 1.15 / 2000.0;
     // #2589 r2: detail域采样坐标固定 — 形态演化由 morph 域统一承担
     // #2845 mip 余量按各域纹素分别取: 基础域保持 ×2.6 (#2842 齿纹修复不变),
-    // detail 域只需核≈步距 (纹素 = kNoiseTexelM/6.25 = 15.6m) →
-    // lod_d = log2(d·1.0/15.6) = lod - log2(2.6) + log2(6.25) = lod + 1.267。
-    float dlod = max(lod + 1.267, 0.0);
+    // detail 域纹素 = 2000/128 = 15.6m (#2891 域×2 ⇒ mip 偏移同步 -1 级:
+    // 0.267 = 旧 1.267 - log2(2), 有效滤波核世界尺度与旧 1km 域逐位一致)。
+    float dlod = max(lod + 0.267, 0.0);
     float4 dT = cloudNoiseT.SampleLevel(sampCN, qd, dlod);
     float det = dT.r * 0.625 + dT.g * 0.25 + dT.b * 0.125;
     // #2100 detFade 0.4地板+40km衰减: 旧 1-len/25000 使可见地平带(10-30km)
@@ -365,7 +366,8 @@ float cloudShape(float3 p, float lod, float dy, out float band,
 // 盒滤波 (硬件三线性≈box) 通带边界≈核宽, sinc 旁瓣在 1.5×核宽处仍有 ~20%
 // 幅度; 步距 S 只有当核 ≥2.6S 时旁瓣成分才满足 Nyquist (周期 ≥2S)。旧 ×1.4
 // 余量下掠射长视路 (S≈100-190m) 残留 detail 旁瓣被高消光对比放大 = 齿纹。
-// cloudShape 内 detail 域自动 +log2(6.25)。视/光 march 共用同一规则。
+// cloudShape 内 detail 域按域标度自动偏移 (2km 域 ⇒ +0.267)。视/光 march
+// 共用同一规则。
 static const float kNoiseTexelM = 12500.0 / 128.0;
 float skLodFor(float d) { return max(0.0, log2(d * 2.6 / kNoiseTexelM)); }
 
