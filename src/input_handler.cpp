@@ -1423,6 +1423,33 @@ static std::deque<std::string> s_uiActionQueue;   // 待主线程执行的动作
 // dispatch 按下时置位, processKeyboard 每帧检测 keyup 后清除并停移动。
 static std::map<int, int> s_fbxMoveKeys;
 
+// (#2906/#14774风主令) 控制点右键菜单动作集 — 鼠标悬浮线框控制点时,
+// 这些动作的热键拥有最高优先权, 同键的其余动作一律抑制(不重复触发)。
+// 与 settings_ui.cpp 右键菜单两个控制点分支逐项对应:
+//   看图模式精简菜单(「精简右键菜单」分支) / 编辑器控制点菜单(编辑器分支)。
+// 两分支项目不同(看图菜单有"线框设置/退出区域编辑", 编辑器菜单有"反相/分离
+// 线框"), 故按模式取用; close_popup/exit 不在集内(Esc仍走统一关闭链)。
+static bool isCtrlPtMenuAction(const std::string &a, bool editorMode) {
+  static const char *viewActions[] = {
+      "edit_curve_physics", "auto_fit_contour", "copy_curve", "cut_curve",
+      "paste_curve", "delete_curve", "sever_curve", "delete_ctrl_point",
+      "duplicate_ctrl_point", "merge_overlapping_curves",
+      "dedup_overlapping_curves", "undo", "redo", "save_to_metadata",
+      "toggle_overlay"};
+  static const char *editorActions[] = {
+      "editor_invert_curve", "auto_fit_contour", "separate_curve",
+      "copy_curve", "cut_curve", "paste_curve", "delete_curve", "sever_curve",
+      "delete_ctrl_point", "duplicate_ctrl_point", "merge_overlapping_curves",
+      "dedup_overlapping_curves"};
+  const char **list = editorMode ? editorActions : viewActions;
+  size_t n = editorMode ? sizeof(editorActions) / sizeof(editorActions[0])
+                        : sizeof(viewActions) / sizeof(viewActions[0]);
+  for (size_t i = 0; i < n; i++)
+    if (a == list[i])
+      return true;
+  return false;
+}
+
 // 单个动作分发 — processKeyboard原分发循环体(continue→return语义等价)。
 // glfwKey: 源按键(0=编程调用, 仅exit的Esc特判用);
 // popupClosedThisKey/deferredNav: 同批动作间共享状态(close_popup后同键
@@ -2605,6 +2632,28 @@ static void processKeyboard(double curTime) {
 
     if (actions.empty())
       continue;
+
+    // (#2906/#14774风主令) 悬浮线框控制点时: 控制点右键菜单动作优先,
+    // 同键其余动作全部抑制。判定必须在分发**之前**快照——菜单动作内部
+    // resetInteraction()会清空hover索引(旧实现H合并成功后, 同批的
+    // toggle_image_hidden失去悬停条件而把图片错误隐藏)。
+    if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+        g_overlay.hoverAnchorIdx >= 0) {
+      const bool ed = editor::isEditorActive();
+      bool hasMenuAct = false;
+      for (const auto &a : actions)
+        if (isCtrlPtMenuAction(a, ed)) {
+          hasMenuAct = true;
+          break;
+        }
+      if (hasMenuAct) {
+        actions.erase(std::remove_if(actions.begin(), actions.end(),
+                                     [&](const std::string &a) {
+                                       return !isCtrlPtMenuAction(a, ed);
+                                     }),
+                      actions.end());
+      }
+    }
 
     // 执行所有匹配的action（先执行非切换图片的操作，最后执行图片切换）
     // 这样切换图片不会影响其他操作在同一张图片上执行
