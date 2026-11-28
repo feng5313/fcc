@@ -421,12 +421,19 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
     // 远采样 (参考 L195: 低频大尺度云柱自阴影, 密度 pow 高度衰减) — 同受限程约束
     float3 dp = p + L * min(ls * 18.0, samplePath);
     float dhf = saturate((dp.y - baseY) / max(thk, 1.0));
-    cd += pow(cloudShape(dp, max(skLodFor(ls * 18.0), minLod),
-                         L.y * ls * 18.0, odBand, grad, wb),
-              (1.0 - dhf) * 0.8 + 0.5);
-    // σ 与视消光同源 (density·0.023·densGain·d), ρ̄ = 光路局部平均场密度:
+    float cdFar = pow(cloudShape(dp, max(skLodFor(ls * 18.0), minLod),
+                                 L.y * ls * 18.0, odBand, grad, wb),
+                      (1.0 - dhf) * 0.8 + 0.5);
+    // (#2900) rhoAvg 与 lightSteps 解耦 — 远采样项固定权重 1/2 (=爆刷 2 步
+    // 语义, kLightBurstScale 折减后的 od 标定)。旧式 (Σd+dFar)/N 使向光 od
+    // 随步数漂移: 爆刷 2 步 rhoAvg≈1.5ρ vs 满质 Mid 3 步 1.33ρ / High 6 步
+    // 1.17ρ → 拖太阳时爆刷版暗部强, 松手后 crossfade 揭示满质周期版整幅变亮
+    // = 「云层阴影暗部逐渐变亮, 立体感微弱」根因。爆刷(2步)逐位等价
+    // (cd/2+dFar/2 ≡ (cd+dFar)/2); 满质向爆刷标定对齐 → 两版数值一致,
+    // 大尺度云柱自阴影 (立体感主源) 恒为拖动时观感。
+    // σ 与视消光同源 (density·0.023·densGain·d), ρ̄ = 循环步均值 + 远采样项:
     // od = σ·ρ̄·geoPath (旧 cd·ls 只计采样步距, 低估真实光程 ~3.4×)
-    float rhoAvg = saturate(cd / max(lightSteps, 1.0));
+    float rhoAvg = saturate(cd / max(lightSteps, 1.0) + cdFar * 0.5);
     return density * densK * 0.023 * lerp(1.0, 4.0, smoothstep(0.5, 1.0, density))
          * rhoAvg * geoPath;
 }

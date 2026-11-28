@@ -3784,8 +3784,12 @@ void frame() {
                                                  // 与场平流/显示 advection 同源常量;
                                                  // (#2872) 取快照风 — 实时风会让周期
                                                  // 内先后烘焙的块形态域错位 = 块硬边界
+                // (#2900) 爆刷向光步数归一 2: 旧 max(2, N·0.35) 在 High 档给
+                // 2.1 (非整数 → shader (int) 截 2 步但 rhoAvg 分母 2.1, 与
+                // lightOpticalDepth 远采样固定权重 1/2 的 2 步语义错位)。
+                // od 数值已与步数解耦 (ps_clouds #2900) — 折减纯为性能。
                 cb.lightSteps = (qScale < 1.0f)
-                                    ? (std::max)(2.0f, snap.lightSteps * qScale)
+                                    ? 2.0f
                                     : snap.lightSteps;   // (#2872) 快照同源
                 cb.noiseScale = 1.0f / 900.0f;
                 cb.evolve = snap.evolve;
