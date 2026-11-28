@@ -1182,11 +1182,8 @@ public:
     // 只读访问 — 单粒子渲染导出(model_rpc)把主系统天气光照同步到FS实例用
     float weatherLightR() const { return weatherLightR_; }
 
-    // #2669 烟雾3D体积云: 天空光照快照(S3 march消费)
-    // #2905风主令光源规则: 有天空线框(skyEnabled)→太阳/月亮融合(白天太阳
-    // 主导, 夜间月亮接管)+天空整体光照(partLight); 无天空线框→环境参数
-    // 光照(面板lightDirRoll/Pitch/Str), 光源默认在图片顶部(roll=90°)。
-    // 派生逻辑在 main_dx11.cpp(主/FS双系统同设)。
+    // #2669 烟雾3D体积云: 天空光照快照(S3 march消费 — 与天空云层同源光照;
+    // 无天空线框=固定柔和斜上光维持体积层次)
     void setSmokeSkyLight(const float sunDir[3], float sunI,
                           const float sunCol[3], float dayF, float flash) {
         smokeSunDir_[0] = sunDir[0];
@@ -1198,14 +1195,6 @@ public:
         smokeSunCol_[2] = sunCol[2];
         smokeDayF_ = dayF;
         smokeFlash_ = flash;
-    }
-    // #2905 烟雾环境光(uAmb.rgb): 有天空线框=天空整体光照(partLight);
-    // 无天空线框=环境参数(图片平均色×环境光系数)。与weatherLight_分离
-    // (那是单粒子受光乘法通道, 语义不同)。主/FS系统每帧由main_dx11设置。
-    void setSmokeAmbient(float r, float g, float b) {
-        smokeAmb_[0] = r;
-        smokeAmb_[1] = g;
-        smokeAmb_[2] = b;
     }
     // #12635-2 烟雾交互画笔强度(参照云交互#2663 cloudMouseBrush):
     // 正=鼠标划过驱散, 负=增强; UI滑条写, S2 stamp消费; Shift反转在render端
@@ -1320,11 +1309,9 @@ public:
     /// 供 --gen-shader-cache 等离线场景调用, 与 ensureRainShader 同模式幂等
     void ensureRainbowProgram();
 
-    /// (#2904) 预编译镜头水滴程序族(cs_lens_decay/cs_lens_sim/
-    /// vs_lens_quad/fs_lens_quad/fs_lens_trail/fs_lens_layer; 全屏大三角
-    /// VS共用vs_fullscreen_rain) — 全屏雨开启时雨滴溅上镜头+滑落的
-    /// 屏幕空间特效(3A级对象池+微滴层)。供暖机/gen调用, 幂等。
-    void ensureLensDropsProgram();
+    /// (#2904) 预编译镜头水滴 FS(fs_lens_rain; VS共用vs_fullscreen_rain) —
+    /// 全屏雨开启时雨滴溅上镜头+滑落的屏幕空间特效。供暖机/gen调用, 幂等。
+    void ensureLensRainProgram();
 
     /// 热重载 — 用新源码重建全部 GL program (SSBO/纹理全部保留)。
     /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
@@ -1826,33 +1813,8 @@ private:
         ID3D11PixelShader* rainPS = nullptr;
         // (#2622) 独立彩虹FS(VS共用rainVS大三角源)
         ID3D11PixelShader* rainbowPS = nullptr;
-        // (#2904) 镜头水滴5-pass程序族(3A级重写):
-        // CS×2(衰减/状态机) + 实例quad VS + FS×3(大滴/尾迹/微滴层;
-        // 微滴层VS共用rainVS大三角源)
-        ID3D11ComputeShader* csLensDecay = nullptr;   // wetMask衰减/恢复
-        ID3D11ComputeShader* csLensSim = nullptr;     // 256槽对象池状态机
-        ID3D11VertexShader* lensQuadVS = nullptr;     // 实例quad(滴+尾迹覆盖)
-        ID3D11PixelShader* lensQuadPS = nullptr;      // 大滴透镜折射渲染
-        ID3D11PixelShader* lensTrailPS = nullptr;     // 尾迹写wetMask(add blend)
-        ID3D11PixelShader* lensLayerPS = nullptr;     // 全屏微滴层+湿痕
-        // 对象池(StructuredBuffer<LensDrop> 256×40B UAV+SRV双视图)
-        ID3D11Buffer* lensPool = nullptr;
-        ID3D11UnorderedAccessView* lensPoolUav = nullptr;
-        ID3D11ShaderResourceView* lensPoolSrv = nullptr;
-        // counter([0]spawn预算+[1+i]被吞体积, uint×257)
-        ID3D11Buffer* lensCounter = nullptr;
-        ID3D11UnorderedAccessView* lensCounterUav = nullptr;
-        ID3D11ShaderResourceView* lensCounterSrv = nullptr;
-        // wetMask(半分辨率R32G32F: R=微滴清除量 G=尾迹水量;
-        // UAV=衰减CS / RTV=尾迹add blend / SRV=微滴层)
-        ID3D11Texture2D* lensWetTex = nullptr;
-        ID3D11UnorderedAccessView* lensWetUav = nullptr;
-        ID3D11RenderTargetView* lensWetRtv = nullptr;
-        ID3D11ShaderResourceView* lensWetSrv = nullptr;
-        int lensWetW = 0, lensWetH = 0;
-        // 微滴折射图(512²RGBA8: R=高度/GB=折射偏移, C++生成一次)
-        ID3D11Texture2D* lensMicroTex = nullptr;
-        ID3D11ShaderResourceView* lensMicroSrv = nullptr;
+        // (#2904) 镜头水滴FS(VS共用rainVS大三角源; 全屏雨联动屏幕空间特效)
+        ID3D11PixelShader* lensRainPS = nullptr;
         ID3D11VertexShader* rippleDropVS = nullptr;
         ID3D11PixelShader* rippleDropPS = nullptr;
         ID3D11VertexShader* rippleUpdateVS = nullptr;
@@ -1866,8 +1828,7 @@ private:
         ID3D11Buffer* cbMeshFS = nullptr;        // ParticleMeshFSParams
         ID3D11Buffer* cbRain = nullptr;          // FullscreenRainParams
         ID3D11Buffer* cbRainbow = nullptr;       // RainbowParams (#2622独立彩虹)
-        ID3D11Buffer* cbLensSim = nullptr;       // LensDropSimParams (#2904 CS b0)
-        ID3D11Buffer* cbLensRender = nullptr;    // LensDropRenderParams (#2904渲染b1)
+        ID3D11Buffer* cbLensRain = nullptr;      // LensRainParams (#2904镜头水滴)
         ID3D11Buffer* cbRippleDrop = nullptr;    // RippleDropParams
         ID3D11Buffer* cbRippleUpdate = nullptr;  // RippleUpdateParams
         ID3D11Buffer* cbRippleRender = nullptr;  // RippleRenderParams
@@ -2331,15 +2292,12 @@ private:
     // 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float weatherLightR_ = 1.0f, weatherLightG_ = 1.0f, weatherLightB_ = 1.0f;  // #10077 天气光照色
-    // #2669 烟雾体积云光照快照(主/FS系统每帧被 main_dx11 #2905 光源派生覆盖;
-    // 构造默认=图片顶部光: y主分量顶光od上亮下暗+z正面分量保前向散射亮环)
-    float smokeSunDir_[3] = {0.0f, 1.0f, 0.55f};
-    float smokeSunI_ = 1.0f;   // 顶部光默认强度(main_dx11每帧覆盖)
+    // #2669 烟雾体积云光照快照(无天空/FS系统=固定柔和斜上光维持体积层次;
+    // DComp独立层恒等光语义同#2367 weatherLight)
+    float smokeSunDir_[3] = {0.30f, 0.70f, 0.60f};
+    float smokeSunI_ = 0.5f;   // 柔和斜上光(主系统每帧被weather快照覆盖)
     float smokeSunCol_[3] = {1.0f, 1.0f, 1.0f};
     float smokeDayF_ = 1.0f, smokeFlash_ = 0.0f;
-    // #2905 烟雾环境光(uAmb.rgb; main_dx11每帧覆盖: 有天空=partLight,
-    // 无天空=图片平均色×环境光系数; 构造默认恒等)
-    float smokeAmb_[3] = {1.0f, 1.0f, 1.0f};
     float smokeBrushK_ = 0.10f;   // #12635-2 烟雾交互画笔(云交互#2663同款语义:
                                   // 正=生成/负=驱散, Shift按下×-2临时驱散加倍)
     // 交互鼠标快照(update端mdActive(E2E)覆盖env_.mouseWorld*; render端CB消费)
@@ -2402,20 +2360,11 @@ private:
     // 十字参考圆对齐. 返回true=本帧实际绘制(FXAA内容门控消费)
     // (ensureRainbowProgram在public区供gen预热)
     bool drawRainbow();
-    // (#2904) 镜头水滴5-pass族(3A级重写): L1衰减CS/L2状态机CS/L3尾迹
-    // (RTV+add)/L4微滴层(rainVS大三角)/L5大滴实例quad(vs_lens_quad);
-    // b0=SimParams(CS), b1=RenderParams(渲染); t33=场景折射/t50=微滴
-    // 折射图/t51=wetMask. 风主令: spawn平均≤3滴/s(vfxD×雨强), 寿命≤30s,
-    // 大雨大滴/小雨细碎, 滑落姿态受风力风向. 画在mesh/bb之后(贴镜头=
-    // 最顶层), FXAA之前. 返回true=本帧实际演算+绘制(FXAA内容门控消费)
-    bool drawLensDrops();
-    // (#2904) wetMask半分辨率三视图幂等重建(尺寸随RT; ensure/draw消费)
-    bool ensureLensWetMask(int w, int h);
-    // (#2904) 模拟跨帧状态: spawn预算累积(泊松) / 湿度平滑(微滴层门控)
-    float lensSpawnAcc_ = 0.0f;
-    float lensHumidity_ = 0.0f;
-    // (#2904) 池容量(=lens_drop_shared.hlsli LENS_DROP_MAX同步)
-    static constexpr int kLensDropMax = 256;
+    // (#2904) 镜头水滴(vs_fullscreen_rain大三角+fs_lens_rain; b1=LensRainParams,
+    // t33=场景折射). 全屏雨开启时雨滴溅上镜头+滑落; 水滴数量/大小受降雨量,
+    // 滑落姿态受风力风向; 强度=雨emitter vfxD平均(0=关). 画在mesh/bb之后
+    // (贴镜头=最顶层), FXAA之前. 返回true=本帧实际绘制(FXAA内容门控消费)
+    bool drawLensRain();
     // 水波sim族(DX: RG32F乒乓RTV+t48读SRV, PS draw非CS)
     void destroyRippleSim();
     void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);

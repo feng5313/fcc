@@ -4808,14 +4808,6 @@ const char* const kDxCsRel[] = {
     "hlsl/particle/vs_smoke_tri.hlsl",
     "hlsl/particle/fs_smoke_march.hlsl",
     "hlsl/particle/fs_smoke_up.hlsl",
-    // (#2904) 镜头水滴5-pass族: 预编译入cache(防首跑主线程懒编译被
-    // #2228闸门拒绝→本进程永久无水滴)
-    "hlsl/particle/cs_lens_decay.hlsl",
-    "hlsl/particle/cs_lens_sim.hlsl",
-    "hlsl/particle/vs_lens_quad.hlsl",
-    "hlsl/particle/fs_lens_quad.hlsl",
-    "hlsl/particle/fs_lens_trail.hlsl",
-    "hlsl/particle/fs_lens_layer.hlsl",
 };
 constexpr int kDxCsCount = (int)(sizeof(kDxCsRel) / sizeof(kDxCsRel[0]));
 
@@ -5225,9 +5217,6 @@ void ParticleSystem::adoptFinishPhase2() {
             // 闸门拒绝(cache miss)时, 热重载线程编译产物经此换装恢复, 不再
             // "无换装槽位丢弃"致本进程永久无蒙皮(查看器骨骼动画消失根因)
             else if (rel == "hlsl/particle/cs_skin_pose.hlsl") sw(gpu_->csSkin);
-            // #2904 镜头水滴: 衰减/状态机两CS
-            else if (rel == "hlsl/particle/cs_lens_decay.hlsl") sw(gpu_->csLensDecay);
-            else if (rel == "hlsl/particle/cs_lens_sim.hlsl") sw(gpu_->csLensSim);
             else bound = false;
         } else if (adopt_.n.items[i].kind == ReloadProgs::kVs) {
             ID3D11VertexShader* s = (ID3D11VertexShader*)o;
@@ -5242,8 +5231,6 @@ void ParticleSystem::adoptFinishPhase2() {
             else if (meshHostTypeFor(rel.c_str()) >= 0)   // #2597 B2: 宿主槽表
                 sw(gpu_->meshVSByType[meshHostTypeFor(rel.c_str())]);
             else if (rel == "hlsl/particle/vs_light_resolve.hlsl") sw(gpu_->lightResolveVS);
-            else if (rel == "hlsl/particle/vs_lens_quad.hlsl")   // #2904镜头水滴
-                sw(gpu_->lensQuadVS);                            // 实例quad
             else if (rel == "hlsl/particle/vs_fullscreen_rain.hlsl") {
                 // rain+ripple×3共用源: 产物AddRef共享四槽
                 sw(gpu_->rainVS);
@@ -5277,10 +5264,6 @@ void ParticleSystem::adoptFinishPhase2() {
             // #2669 烟雾3D体积云: S3 march + S3b上采样
             else if (rel == "hlsl/particle/fs_smoke_march.hlsl") sw(gpu_->psSmokeMarch);
             else if (rel == "hlsl/particle/fs_smoke_up.hlsl") sw(gpu_->psSmokeUp);
-            // #2904 镜头水滴: 大滴/尾迹/微滴层三FS(微滴层VS=rainVS大三角)
-            else if (rel == "hlsl/particle/fs_lens_quad.hlsl") sw(gpu_->lensQuadPS);
-            else if (rel == "hlsl/particle/fs_lens_trail.hlsl") sw(gpu_->lensTrailPS);
-            else if (rel == "hlsl/particle/fs_lens_layer.hlsl") sw(gpu_->lensLayerPS);
             else bound = false;
         }
         if (!bound) {
