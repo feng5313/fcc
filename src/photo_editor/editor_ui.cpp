@@ -911,9 +911,12 @@ static void editorSyncBrushBoundEdges(){
 // =屏幕像素(识别阈值/拟合容差随缩放与画线框一致), 锚点压力=最近原始笔迹点
 // (#14519同式)=喷枪停留浓度/压感保留。out=归一化锚点, kind=成形类别;
 // false=未成形(点按/低于最小直径)
+// (#14731) air=喷枪: 压力回查在聚合序列上(精确同位置点压力累加=实时链组
+// 叠加口径) — 旧口径平局取先入者p=1, 停留叠加浓度全丢; 非喷枪无浓度概念
+// (#14703)保持原平局取先(域[0,1])
 static bool wireframeStrokeAnchors(const std::vector<std::pair<float,float>>& pts,
                                    const std::vector<float>& pressures,
-                                   double durationSec,
+                                   double durationSec, bool air,
                                    std::vector<Layer::CurvePt>& out,int& kind){
     auto&ctx=editorCtx();auto&v=g_viewer;
     kind=WireframeFit::None;
@@ -939,9 +942,29 @@ static bool wireframeStrokeAnchors(const std::vector<std::pair<float,float>>& pt
                                               [&](const ImVec2&s){return ImVec2{(s.x-imgL)/dispW,(s.y-imgT)/dispH};});
     if(fit.kind==WireframeFit::None)return false;
     out.reserve(fit.anchors.size());
+    // (#14731) air聚合: 同位置点压力累加(实时链组口径, 停留浓度不丢)
+    std::vector<float> agx,agy,agp;
+    if(air&&pressures.size()==pts.size()){
+        agx.reserve(pts.size());agy.reserve(pts.size());agp.reserve(pts.size());
+        for(size_t j=0;j<pts.size();j++){
+            if(!agx.empty()&&agx.back()==(float)pts[j].first&&
+               agy.back()==(float)pts[j].second)
+                agp.back()+=pressures[j];
+            else{agx.push_back((float)pts[j].first);
+                 agy.push_back((float)pts[j].second);
+                 agp.push_back(pressures[j]);}
+        }
+    }
     for(const auto&a:fit.anchors){
         float pr=1.f;
-        if(pressures.size()==pts.size()){
+        if(!agx.empty()){
+            float nx=a.x*cw,ny=a.y*ch,best=1e30f;
+            for(size_t j=0;j<agx.size();j++){
+                float ddx=agx[j]-nx,ddy=agy[j]-ny;
+                float d2=ddx*ddx+ddy*ddy;
+                if(d2<best){best=d2;pr=agp[j];}
+            }
+        }else if(pressures.size()==pts.size()){
             float nx=a.x*cw,ny=a.y*ch,best=1e30f;
             for(size_t j=0;j<pts.size();j++){
                 float ddx=(float)pts[j].first-nx,ddy=(float)pts[j].second-ny;
@@ -953,6 +976,63 @@ static bool wireframeStrokeAnchors(const std::vector<std::pair<float,float>>& pt
     }
     kind=fit.kind;
     return true;
+}
+
+// (#14731) 线框终化喷枪浓度守恒: wireframeStrokeAnchors成形结果覆盖通用合并
+// 输出=⑤沉积守恒链(baseN/cell)被绕过→浓度大幅丢失根因: 基线(实时链)每采样
+// 段≥1 dab(慢画/密集采样浓度≫1/spacingBase), 成形锚点压力=最近原始点压力
+// (普通全1)→渲染浓度=1/spacingBase→丢失量∝笔宽(粗喷枪最重)。补偿与⑤
+// (#14710)同口径: 每锚格=归属其的原始弧(几何最近锚归属=渲染端sampleCurve
+// WithPress喷枪最近锚点浓度归属同式), baseN=格内基线dab估计(dabEst含每弧
+// 8枚下限), cell=渲染端锚间连线半格/spacing(纯比例), dens=baseN/cell→渲染
+// 端间距=spacingBase/dens展开同量dab; 停留叠加浓度(回查聚合压力)与dens取
+// max。成形几何≠笔迹几何(圆/椭圆重构): 基线浓度按最近锚归属摊到成形环上
+// (闭合缺口段=成形语义浓度, 分布均匀化在锚粒度)。
+static void vecStrokeDensifyWireframe(std::vector<Layer::CurvePt>& wf,
+                                      const std::vector<std::pair<float,float>>& pts,
+                                      const Layer::VectorStyle& st){
+    if(st.shape!=2||wf.size()<3||pts.size()<3)return;
+    auto&ctx=editorCtx();
+    const float cw=(float)ctx.canvasW,ch=(float)ctx.canvasH;
+    if(cw<=0||ch<=0)return;
+    // g序列(同①几何口径): 精确同位置合并(浓度归属只需几何, 压力已在回查聚合)
+    std::vector<float> gx,gy;
+    gx.reserve(pts.size());gy.reserve(pts.size());
+    for(size_t i=0;i<pts.size();i++){
+        if(!gx.empty()&&gx.back()==(float)pts[i].first&&
+           gy.back()==(float)pts[i].second)continue;
+        gx.push_back((float)pts[i].first);gy.push_back((float)pts[i].second);
+    }
+    const int n=(int)gx.size();
+    if(n<3)return;
+    const float spacing=std::max(1.f,st.size*0.5f*0.25f);   // 同渲染端spacingBase
+    auto dabEst=[&](float len){return std::max(8.f,len/spacing+1.f);};
+    const size_t M=wf.size();
+    std::vector<float> wx(M),wy(M);
+    for(size_t m=0;m<M;m++){wx[m]=wf[m].x*cw;wy[m]=wf[m].y*ch;}
+    // 每g点归属几何最近wf锚 → 弧归属末端g点所属锚(开放基线无环绕弧)
+    std::vector<int> own(n);
+    for(int i=0;i<n;i++){
+        float best=1e30f;int bi=0;
+        for(size_t m=0;m<M;m++){
+            float dx=gx[i]-wx[m],dy=gy[i]-wy[m];
+            float d2=dx*dx+dy*dy;
+            if(d2<best){best=d2;bi=(int)m;}
+        }
+        own[i]=bi;
+    }
+    std::vector<float> baseN(M,0.f);
+    for(int s=0;s+1<n;s++)
+        baseN[own[s+1]]+=dabEst(std::hypot(gx[s+1]-gx[s],gy[s+1]-gy[s]));
+    // cell=渲染端锚间连线半格/spacing(wf闭合环形首尾互邻; 渲染段=锚点连线
+    // +闭合段补描, 段dab=段长×dens/spacingBase=纯比例口径#14710)
+    for(size_t m=0;m<M;m++){
+        size_t pm=(m+M-1)%M,nx2=(m+1)%M;
+        float cell=0.5f*(std::hypot(wx[m]-wx[pm],wy[m]-wy[pm])
+                        +std::hypot(wx[m]-wx[nx2],wy[m]-wy[nx2]))/spacing;
+        float dens=baseN[m]/std::max(cell,0.05f);
+        wf[m].pressure=std::max(wf[m].pressure,std::min(dens,256.f));
+    }
 }
 
 // ============================================================================
@@ -1356,7 +1436,12 @@ void editorFinishVectorStroke(Layer* strokeLayer,
     // (点按/低于最小直径)保持原样=笔迹不消失
     if(closeMode==1){
         std::vector<Layer::CurvePt> wf; int wfKind=WireframeFit::None;
-        if(wireframeStrokeAnchors(pts,pressures,strokeDurationSec,wf,wfKind)){
+        // (#14731) air=喷枪(curveStyles[0]=合并链已写入的终化样式): 成形结果
+        // 覆盖通用合并输出→须补浓度守恒(回查聚合压力+densify密度补偿)
+        bool wfAir=!strokeLayer->curveStyles.empty()&&
+                   strokeLayer->curveStyles[0].shape==2;
+        if(wireframeStrokeAnchors(pts,pressures,strokeDurationSec,wfAir,wf,wfKind)){
+            if(wfAir)vecStrokeDensifyWireframe(wf,pts,strokeLayer->curveStyles[0]);
             strokeLayer->curveAnchors={wf};
             strokeLayer->curveIsRect={false};
             strokeLayer->curveInverted={false};
