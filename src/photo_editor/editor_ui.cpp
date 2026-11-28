@@ -422,6 +422,39 @@ bool editorMoveHoveredCurveZ(bool forward){
     return true;
 }
 
+// (#14708风主令) Ctrl+滚轮=改悬停矢量控制点压力(喷枪压力=浓度当量可>1);
+// Ctrl+Shift=微调步进0.001; **重叠控制点全部改**(距悬停锚点≤1.5画布px, 含
+// 收尾合并生成的端点[main,side]/内部峰[sideL,main,sideR]同位结构)。
+// 0.8s突发窗口并入同一条历史(首格快照预编辑态); pressure参与vectorSig→RT重渲。
+bool editorAdjustHoverAnchorPressure(float dirv,float step){
+    auto&ctx=editorCtx();
+    if(!g_overlay.visible||g_overlay.hoverCurveIdx<0||g_overlay.isDrawing)return false;
+    if(g_overlay.isDraggingCurve||g_overlay.isDraggingPoint)return false;
+    int li=-1,ci=-1;
+    if(!hoveredCurveTarget(g_overlay.hoverCurveIdx,li,ci))return false;
+    if(li<0||li>=(int)ctx.layers.size())return false;
+    Layer* l=ctx.layers[li].get();
+    if(!l||!l->isCurveLayer||l->locked)return false;
+    if(ci<0||ci>=(int)l->curveAnchors.size())return false;
+    auto&pts=l->curveAnchors[ci];
+    int ai=g_overlay.hoverAnchorIdx;
+    if(ai<0||ai>=(int)pts.size())return false;
+    float cw=(float)ctx.canvasW,ch=(float)ctx.canvasH;
+    static double s_lastT=-1e9;
+    double nowT=platformGetTime();
+    if(nowT-s_lastT>0.8){ pushHistorySnapshot(); s_lastT=nowT; }
+    float np=std::clamp(pts[ai].pressure+dirv*step,0.001f,256.f);
+    const float thr=1.5f;   // 重叠判定半径(画布px)
+    for(auto&p:pts){
+        float dx=(p.x-pts[ai].x)*cw,dy=(p.y-pts[ai].y)*ch;
+        if(dx*dx+dy*dy<=thr*thr)p.pressure=np;
+    }
+    ctx.markDirty();g_viewer.needsUpdate=true;
+    char msg[96];snprintf(msg,sizeof msg,_("压力 %.3f"),np);
+    g_viewer.showToast(msg,g_config.toastDuration,kToastColDefault,"压力");
+    return true;
+}
+
 // (#2820/#14015-4) 点在多边形内(射线法); poly=画布像素多边形(闭合填充区域)
 static bool vecPointInPoly(const ImVec2& p,const std::vector<ImVec2>& poly){
     bool inside=false;
@@ -6442,9 +6475,37 @@ static bool duplicateSelectedLayers(EditorContext&ctx){
 
 // (#2755/#13496,#13497) 「合并图层」统一入口(顶部图标按钮 + 图层右键菜单共用):
 // 同类(像素/蒙版/线框正选/线框反选)各合成一层, 选中集映射到结果层.
+// (#14709风主令) 只选中一个图层且下一层(紧邻下方)是同类图层 → 向下合并一次
+// (复用mergeDown: 锁定拒绝/GPU合成/曲线锚点并集/选中多选fixup全同款,
+// 成功判定=层数-1; 同类口径=mergeSelectedLayers的groupOf六类互不跨)。
 // 无同类可合并 → toast提示不入历史(#2745原则: 不"静默无反应")
 static void mergeSelectedLayersUI(EditorContext&ctx){
     editorFlushPendingStrokeReadbacks(); // 合成取像素, 在飞笔迹先落地
+    std::vector<int> sel=ctx.getSelectedIndices(); // 单选(无多选)=活动层
+    if(sel.size()==1){
+        const int idx=sel[0];
+        Layer*top=(idx>=0&&idx<(int)ctx.layers.size())?ctx.layers[idx].get():nullptr;
+        Layer*bot=(idx>0&&idx<(int)ctx.layers.size())?ctx.layers[idx-1].get():nullptr;
+        if(top&&bot){
+            bool sameGroup;
+            if(top->isCurveLayer&&bot->isCurveLayer)
+                sameGroup=(top->inverted==bot->inverted)&&
+                          (top->isVectorLayer==bot->isVectorLayer);
+            else
+                sameGroup=(!top->isCurveLayer&&!bot->isCurveLayer)&&
+                          (top->isMaskLayer==bot->isMaskLayer);
+            if(sameGroup){
+                const size_t before=ctx.layers.size();
+                ctx.mergeDown(idx);        // 紧邻同类→合并目标必为idx-1
+                if(ctx.layers.size()==before-1){   // 合并成功(层-1)
+                    syncOverlayFromCurveLayers(); // 线框层变化后overlay与图层一致重建
+                    pushHistorySnapshot();
+                    return;
+                }
+                // 失败(锁定/GPU合成失败): 继续走多选路径(单选必toast提示)
+            }
+        }
+    }
     if(ctx.mergeSelectedLayers()){
         syncOverlayFromCurveLayers();    // 线框层重排后overlay曲线与图层一致重建
         pushHistorySnapshot();
@@ -7995,8 +8056,16 @@ static void handleCanvasInteraction(){
                                 s_warp.lastWarpT=platformGetTime();
                             }
                         }
+                        // (#14702) overlay锚点无压力字段(BezierCurve::anchors=ImVec2,
+                        // curve.h:57), 回写须按索引保留图层原压力(喷枪浓度当量/压感),
+                        // 否则点击选中/拖拽/滚轮缩放一次即全部归1=浓度严重丢失变浅
+                        std::vector<float> oldPr;oldPr.reserve(layerCurve.size());
+                        for(const auto&pt:layerCurve)oldPr.push_back(pt.pressure);
                         layerCurve.clear();
-                        for(const auto&a:overlayCurve.anchors)layerCurve.push_back({a.x,a.y});
+                        for(size_t ai=0;ai<overlayCurve.anchors.size();ai++)
+                            layerCurve.push_back({overlayCurve.anchors[ai].x,
+                                                  overlayCurve.anchors[ai].y,
+                                                  ai<oldPr.size()?oldPr[ai]:1.f});
                         s_curveMaskDirty=true; // 锚点变化 → mask需要重建
                         ctx.markDirty();       // (#14072-5) 锚点变化须标脏: 退出编辑提示保存
                     }

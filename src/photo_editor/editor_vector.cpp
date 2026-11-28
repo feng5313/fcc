@@ -230,32 +230,66 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
     if (radius <= 0.005f) return;
     // (#2878) 间距不再加密(旧textured加密+MAX被废除): 像素笔迹同款间距 —
     // 喷枪0.25r(ADD累积浓度∝速度/密度, #14519喷枪叠加)+粉笔/圆形0.1r(MAX)
+    // (#14703风主令, 仅喷枪有浓度概念) 喷枪压力=浓度→**沉积密度**: 段内间距
+    // =spacingBase/max(1,round(p)), 每枚dab单位压力(alpha=opacity, 不再把压力
+    // 转换为大小/透明度)。旧"同位置round(p)枚副本"共享paintDabs位置哈希seed
+    // (render_backend_dx11.cpp:1307) → brush_ps.hlsl:99-106颗粒discard同一图案
+    // 重复ADD: 存留像素饱和、间隙永空 → 平均浓度≈density(仿真实测缓慢直线
+    // -40%, 独立位置最少的直线丢最严重#14701); 加密间距恢复颗粒互补=与密集
+    // 实时基线逐位同密度。零长段/补描点按round(p)枚沿局部方向黄金散布±spacingBase
+    // (破同seed, 偏移≪笔宽不可见)。
+    const bool spray = (st.shape == 2);
+    const float spacingBase = std::max(1.f, radius * 0.25f);   // radius已含ss
+    auto repOf = [](float p) { return p > 1.5f ? std::max(1, (int)std::lround(p)) : 1; };
+    float dirX = 1.f, dirY = 0.f;   // 最近有效路径方向(零长段散布用)
+    auto setDir = [&](float ax, float ay) {
+        float l = std::sqrt(ax * ax + ay * ay);
+        if (l > 1e-6f) { dirX = ax / l; dirY = ay / l; }
+    };
+    auto sprayCopies = [&](float x, float y, float p) {
+        int rep = repOf(p);
+        for (int c = 0; c < rep; c++) {
+            float t = rep > 1 ? ((float)c + 0.5f) / (float)rep - 0.5f : 0.f;
+            dabX.push_back(x + dirX * t * spacingBase);
+            dabY.push_back(y + dirY * t * spacingBase);
+            dabP.push_back(1.f);
+        }
+    };
     StrokeDabState ds;   // 局部残留状态(remDist=0 → 首调用放置初始dab)
     size_t before, beforeP;
-    auto dabsOf = [&](float lx, float ly, float cx, float cy) {
+    auto dabsOf = [&](float lx, float ly, float cx, float cy, float spOv) {
         before = dabX.size();
         strokeComputeDabsCore(lx, ly, cx, cy, radius, st.shape,
                               st.opacity, 1.f, false, &ds, dabX, dabY,
-                              dabOpacity, 0.f);
+                              dabOpacity, spOv);
         beforeP = dabP.size();
     };
+    if (px.size() > 1) setDir(px[1].x - px[0].x, px[1].y - px[0].y);
     // 初始dab(同笔迹起笔语义)
-    dabsOf(px[0].x, px[0].y, px[0].x, px[0].y);
-    for (size_t i = 0; i < dabX.size() - beforeP; i++)
-        dabP.push_back(pxP.empty() ? 1.f : pxP[0]);
+    if (spray) {
+        sprayCopies(px[0].x, px[0].y, pxP.empty() ? 1.f : pxP[0]);
+        ds.remDist = 0.f;
+    } else {
+        dabsOf(px[0].x, px[0].y, px[0].x, px[0].y, 0.f);
+        for (size_t i = 0; i < dabX.size() - beforeP; i++)
+            dabP.push_back(pxP.empty() ? 1.f : pxP[0]);
+    }
     for (size_t i = 1; i < px.size(); i++) {
-        before = dabX.size();
-        strokeComputeDabsCore(px[i-1].x, px[i-1].y, px[i].x, px[i].y, radius, st.shape,
-                              st.opacity, 1.f, false, &ds, dabX, dabY,
-                              dabOpacity, 0.f);
-        // (#14524) 段内dab压力=两端锚点压力**线性插值**(按dab在段内位置t) —
-        // 相邻控制点压力不同时连线渲染平滑过渡(粗细渐变), 非段首阶梯突变;
-        // 像素笔迹每段单压力为实时采样粒度, 矢量锚点级压力→插值=正确语义
         float p0 = pxP.empty() ? 1.f : (i - 1 < pxP.size() ? pxP[i-1] : 1.f);
         float p1 = pxP.empty() ? 1.f : (i < pxP.size() ? pxP[i] : 1.f);
         const float sdx = px[i].x - px[i-1].x, sdy = px[i].y - px[i-1].y;
         const float segLen2 = sdx * sdx + sdy * sdy;
+        setDir(sdx, sdy);
+        // 喷枪: 压力→本段间距加密(段内压力渐变用中值近似, CR采样段远短于压力变化尺度)
+        int repMid = repOf(0.5f * (p0 + p1));
+        dabsOf(px[i-1].x, px[i-1].y, px[i].x, px[i].y,
+               (spray && repMid > 1) ? spacingBase / (float)repMid : 0.f);
+        // (#14524) 段内dab压力=两端锚点压力**线性插值**(按dab在段内位置t) —
+        // 相邻控制点压力不同时连线渲染平滑过渡(粗细渐变), 非段首阶梯突变;
+        // 像素笔迹每段单压力为实时采样粒度, 矢量锚点级压力→插值=正确语义
+        // (喷枪压力已折算为间距密度, dabP恒1不进alpha调制)
         for (size_t k = 0, n = dabX.size() - before; k < n; k++) {
+            if (spray) { dabP.push_back(1.f); continue; }
             float t = 0.f;
             if (segLen2 > 1e-12f) {
                 float ddx = dabX[before + k] - px[i-1].x, ddy = dabY[before + k] - px[i-1].y;
@@ -267,8 +301,8 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
         // 重置间距残差 — 旧版只补点不重置remDist, 连续跳段时残差继续
         // 累积(段起点间出现>spacing空隙=边线带内竖向绿缝根因)
         if (dabX.size() == before) {
-            dabX.push_back(px[i-1].x); dabY.push_back(px[i-1].y);
-            dabP.push_back(p0);
+            if (spray) sprayCopies(px[i-1].x, px[i-1].y, p0);
+            else { dabX.push_back(px[i-1].x); dabY.push_back(px[i-1].y); dabP.push_back(p0); }
             ds.remDist = 0.f;
         }
     }
@@ -279,8 +313,8 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
         float dx2 = ex - dabX.back(), dy2 = ey - dabY.back();
         float eps2 = 0.25f * ss * ss;   // (#2846) 0.5画布px阈值×ss(坐标已缩放)
         if (dx2 * dx2 + dy2 * dy2 > eps2) {
-            dabX.push_back(ex); dabY.push_back(ey);
-            dabP.push_back(pxP.empty() ? 1.f : pxP.back());
+            if (spray) sprayCopies(ex, ey, pxP.empty() ? 1.f : pxP.back());
+            else { dabX.push_back(ex); dabY.push_back(ey); dabP.push_back(pxP.empty() ? 1.f : pxP.back()); }
         }
     }
     // (#2830) 闭合曲线闭合段补描: sampleClosedCurve每弧只采j=0..segs-1(不含
@@ -289,16 +323,17 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
     // dab半径盖不住=线框缝隙(此前#14072-7误设终点≈起点未覆盖此段)。
     // 终点dab已保证, 闭合段按同一间距状态补描, 段内间隔≤spacing无可见缝
     if (!open && px.size() >= 3) {
-        before = dabX.size();
-        strokeComputeDabsCore(px.back().x, px.back().y, px[0].x, px[0].y, radius,
-                              st.shape, st.opacity, 1.f, false, &ds, dabX, dabY,
-                              dabOpacity, 0.f);
-        // (#14524) 闭合段dab压力=尾→首线性插值(平滑过渡)
         float p0 = pxP.empty() ? 1.f : pxP.back();
         float p1 = pxP.empty() ? 1.f : pxP[0];
         const float sdx = px[0].x - px.back().x, sdy = px[0].y - px.back().y;
         const float segLen2 = sdx * sdx + sdy * sdy;
+        setDir(sdx, sdy);
+        int repMid = repOf(0.5f * (p0 + p1));
+        dabsOf(px.back().x, px.back().y, px[0].x, px[0].y,
+               (spray && repMid > 1) ? spacingBase / (float)repMid : 0.f);
+        // (#14524) 闭合段dab压力=尾→首线性插值(平滑过渡; 喷枪已折算间距密度)
         for (size_t k = 0, n = dabX.size() - before; k < n; k++) {
+            if (spray) { dabP.push_back(1.f); continue; }
             float t = 0.f;
             if (segLen2 > 1e-12f) {
                 float ddx = dabX[before + k] - px.back().x, ddy = dabY[before + k] - px.back().y;
@@ -306,23 +341,6 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
             }
             dabP.push_back(p0 + (p1 - p0) * t);
         }
-    }
-    // 停留组等效(#2878统一链): 喷枪组压力p(=叠加次数)展开为同位置round(p)
-    // 枚**单位dab**(ADD线性累积=像素链停留逐位同款: 透明度=累积速率, 饱和至1);
-    // 旧"单dab alpha×clamp(p,1,8.3)"把透明度当最大浓度上限=两模式透明度
-    // 算法不同根因(同参数矢量淡/像素浓, #14591实测)
-    if (st.shape == 2) {
-        static std::vector<float> exX, exY, exP;
-        exX.clear(); exY.clear(); exP.clear();
-        for (size_t i = 0; i < dabX.size(); i++) {
-            float p = (i < dabP.size()) ? dabP[i] : 1.f;
-            int rep = p > 1.5f ? (int)std::lround(p) : 1;
-            for (int r = 0; r < rep; r++) {
-                exX.push_back(dabX[i]); exY.push_back(dabY[i]);
-                exP.push_back(1.f);
-            }
-        }
-        dabX.swap(exX); dabY.swap(exY); dabP.swap(exP);
     }
 }
 

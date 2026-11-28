@@ -91,6 +91,7 @@ bool editorDeleteHoverCtrlPoint();   // 删除悬停控制点(D键, 可自定义
 bool editorDuplicateHoverCtrlPoint(); // 添加控制点(A键, 可自定义)
 bool editorSeverHoverCtrlPoint();    // 截断悬停控制点所在线框(J键, 可自定义)
 void editorClearSelection();         // 清除选区(Ctrl+D, 可自定义)
+bool editorAdjustHoverAnchorPressure(float dirv,float step); // (#14708)Ctrl(+Shift)滚轮调悬停控制点压力(0.05/0.001), 重叠点全改
 
 // 曲线修改通知(编辑器模式): 外部(右键菜单等)修改overlay曲线后调用,
 // 由per-frame curve-layer sync回写图层锚点后push统一历史(undo/redo生效)

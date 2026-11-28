@@ -1019,6 +1019,20 @@ static void wheelZoomDispatch(int delta, int mods) {
   // Shift精细步进的参考边 = 图片当前显示长边(屏幕像素)
   const float refDispPx = std::max(v.baseW * v.scale, v.baseH * v.scale);
 
+  // (#14708) 编辑器模式 Ctrl+滚轮 = 调悬停矢量控制点压力(喷枪压力=浓度当量,
+  // 限0.001~256); Ctrl+Shift=微调步进0.001, 单Ctrl步进0.05; 重叠控制点全改。
+  // 优先级高于 #2620 线框缩放与画布缩放。
+  if ((mods & BIND_MOD_CTRL) && editor::isEditorActive() &&
+      g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+      g_overlay.hoverAnchorIdx >= 0 && !g_overlay.isDraggingCurve) {
+    const float pressureStep = shiftFine ? 0.001f : 0.05f;
+    if (editor::editorAdjustHoverAnchorPressure(delta > 0 ? 1.f : -1.f,
+                                                pressureStep)) {
+      v.needsUpdate = true;
+      return;
+    }
+  }
+
   // (#2620) 悬停控制点时: 滚轮缩放该线框 (Shift=1像素步进)
   // 优先级低于拖拽中的缩放; 0.8s突发窗口内连续滚轮并入同一条undo/历史
   const bool wheelHoverAnchorZoom = g_overlay.visible &&
