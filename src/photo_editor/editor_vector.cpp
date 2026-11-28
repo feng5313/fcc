@@ -280,10 +280,12 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
         const float sdx = px[i].x - px[i-1].x, sdy = px[i].y - px[i-1].y;
         const float segLen2 = sdx * sdx + sdy * sdy;
         setDir(sdx, sdy);
-        // 喷枪: 压力→本段间距加密(段内压力渐变用中值近似, CR采样段远短于压力变化尺度)
-        int repMid = repOf(0.5f * (p0 + p1));
+        // 喷枪: 压力→本段间距**连续**调制(#14710: repOf round量化把dens∈[1,1.5)
+        // 抹成1=快画段浓度补偿丢失; 连续=守恒精确; 段内压力渐变用中值近似,
+        // 采样段=弧/8粒度; dens<1(滚轮调低浓度)→间距更宽=更淡)
+        float dens = std::max(0.05f, 0.5f * (p0 + p1));
         dabsOf(px[i-1].x, px[i-1].y, px[i].x, px[i].y,
-               (spray && repMid > 1) ? spacingBase / (float)repMid : 0.f);
+               spray ? spacingBase / dens : 0.f);
         // (#14524) 段内dab压力=两端锚点压力**线性插值**(按dab在段内位置t) —
         // 相邻控制点压力不同时连线渲染平滑过渡(粗细渐变), 非段首阶梯突变;
         // 像素笔迹每段单压力为实时采样粒度, 矢量锚点级压力→插值=正确语义
@@ -328,9 +330,9 @@ static void computeEdgeDabs(const std::vector<ImVec2>& px, const std::vector<flo
         const float sdx = px[0].x - px.back().x, sdy = px[0].y - px.back().y;
         const float segLen2 = sdx * sdx + sdy * sdy;
         setDir(sdx, sdy);
-        int repMid = repOf(0.5f * (p0 + p1));
+        float dens = std::max(0.05f, 0.5f * (p0 + p1));
         dabsOf(px.back().x, px.back().y, px[0].x, px[0].y,
-               (spray && repMid > 1) ? spacingBase / (float)repMid : 0.f);
+               spray ? spacingBase / dens : 0.f);
         // (#14524) 闭合段dab压力=尾→首线性插值(平滑过渡; 喷枪已折算间距密度)
         for (size_t k = 0, n = dabX.size() - before; k < n; k++) {
             if (spray) { dabP.push_back(1.f); continue; }

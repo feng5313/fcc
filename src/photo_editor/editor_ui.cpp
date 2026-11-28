@@ -1136,6 +1136,55 @@ static void vecStrokeMergeAnchors(const std::vector<std::pair<float,float>>& pts
         ancPos.insert(ancPos.begin()+insAt,insIdx);ancEnd.insert(ancEnd.begin()+insAt,insIdx);
         ancKind.insert(ancKind.begin()+insAt,(char)K_NORM);ancDup.insert(ancDup.begin()+insAt,0);
     }
+    // ④b (#14710) 喷枪密度保真补点: 不均匀直线浓度载体=组间距(基线dab密度沿程
+    //    变化, 锚点压力全1) → ④压力插值判据不可见 → ③RDP共线折叠成大格 → ⑤格
+    //    内基线dab数被平均成单一p = 渐变浓度均匀化+浓区丢浓度。**累积dab等分
+    //    打包**: 不均匀区间(弧密度max/min>1.5)内补点=基线累积dab等值点 → 每格
+    //    渲染dab数=等步长Δ=基线该格dab数 → 浓区格小/淡区格疏, 分布按基线密度
+    //    保留; 均匀区间不补(大格⑤平均=均匀密度, sim6场景D/E 4锚点)。贪心"最偏
+    //    弧"版本已废弃(均匀细分→台阶仍被格平均抹平, sim6场景B浓区0.628实证)。
+    //    ancDup=1豁免⑥去重(密集组<1显示px不被删, 密度信息优先#14699); 总预算24。
+    if(air){
+        const float kUniRatio=1.5f;
+        struct Rng{int m,u,w;float dsum;};
+        std::vector<Rng> rngs;float totAll=0.f;
+        for(size_t m=0;m+1<anc.size();m++){
+            if(ancKind[m]==K_MAIN||ancKind[m+1]==K_MAIN)continue;
+            int u=ancPos[m],w=ancPos[m+1];
+            if(w<=u+1)continue;
+            float dMin=1e30f,dMax=0.f,dsum=0.f;
+            for(int s=u;s<w;s++){
+                if(inPeakArc(s))continue;
+                float d=std::hypot(g[s+1].x-g[s].x,g[s+1].y-g[s].y);
+                float ds=dabEst(d);dsum+=ds;
+                if(d>1e-4f){float den=ds/d;dMin=std::min(dMin,den);dMax=std::max(dMax,den);}
+            }
+            if(dsum>0.5f&&dMax>dMin*kUniRatio){rngs.push_back({(int)m,u,w,dsum});totAll+=dsum;}
+        }
+        // m降序处理: 后区间先插, 前区间锚点索引不漂移
+        std::sort(rngs.begin(),rngs.end(),
+                  [](const Rng&a,const Rng&b){return a.m>b.m;});
+        for(const Rng&r:rngs){
+            int nk=std::max(1,(int)std::lround(24.f*r.dsum/std::max(totAll,1.f)));
+            float dStep=r.dsum/(float)(nk+1);
+            if(dStep<1.f)continue;   // 份额过小无意义
+            float acc=0.f;int placed=0;
+            for(int s=r.u;s<r.w&&placed<nk;s++){
+                if(inPeakArc(s))continue;
+                acc+=dabEst(std::hypot(g[s+1].x-g[s].x,g[s+1].y-g[s].y));
+                if(acc>=(float)(placed+1)*dStep){
+                    // 等值点落在本弧 → 锚点=弧末端组(每弧至多1锚)
+                    anc.insert(anc.begin()+r.m+1+placed,
+                               {g[s+1].x/cw,g[s+1].y/ch,g[s+1].p});
+                    ancPos.insert(ancPos.begin()+r.m+1+placed,s+1);
+                    ancEnd.insert(ancEnd.begin()+r.m+1+placed,s+1);
+                    ancKind.insert(ancKind.begin()+r.m+1+placed,(char)K_NORM);
+                    ancDup.insert(ancDup.begin()+r.m+1+placed,1);   // 豁免⑥去重
+                    placed++;
+                }
+            }
+        }
+    }
     // ⑤ 喷枪沉积守恒(#14696/#14701"叠加效果不能丢"): 渲染端每采样段≥1枚dab ⇒ dab枚数
     //    ∝弧数×8段(短弧)或弧长/spacing(长弧), 合并减锚点=减dab=ADD浓度骤降。密度入
     //    压力: 非main锚按格位置Voronoi分区(sideL=rep/sideR=end使簇内弧自然让给main),
@@ -1156,9 +1205,14 @@ static void vecStrokeMergeAnchors(const std::vector<std::pair<float,float>>& pts
                 baseN+=dabEst(std::hypot(g[s+1].x-g[s].x,g[s+1].y-g[s].y));
             }
             float cell=0.f;char k=ancKind[m];
+            // (#14710) cell=渲染端该锚点承载格的dab能力**纯比例项**格长/spacing:
+            // 旧dabEst口径含8枚/弧下限+1, 但渲染端间距加密只在段dab>1区
+            // (max(1,段长×p/spacing))生效 → 短格(密集锚点/RDP折叠)的p补偿
+            // 被下限吞掉=丢浓度; 纯比例下渲染下限8×弧数恰与baseN的基线下限
+            // 抵消(基线弧数≥合并弧数), 全粒度守恒(merge_sim6验证)。
             auto halfCell=[&](size_t o){
                 float dx=(anc[o].x-anc[m].x)*cw,dy=(anc[o].y-anc[m].y)*ch;
-                cell+=0.5f*dabEst(std::hypot(dx,dy));
+                cell+=0.5f*std::hypot(dx,dy)/spacing;
             };
             if(k==K_NORM){
                 if(m>0)halfCell(m-1);
@@ -1170,7 +1224,7 @@ static void vecStrokeMergeAnchors(const std::vector<std::pair<float,float>>& pts
                 if(m+1<anc.size()&&ancKind[m+1]!=K_MAIN)halfCell(m+1);
                 else if(m+2<anc.size())halfCell(m+2);
             }
-            float dens=baseN/std::max(cell,1.f);
+            float dens=baseN/std::max(cell,0.05f);   // (#14710) 下限防0除(旧max(1)=格<spacing丢浓度)
             anc[m].pressure=std::max(anc[m].pressure,std::min(dens,256.f));
         }
     }
