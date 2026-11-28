@@ -439,19 +439,21 @@ bool editorAdjustHoverAnchorPressure(float dirv,float step){
     auto&pts=l->curveAnchors[ci];
     int ai=g_overlay.hoverAnchorIdx;
     if(ai<0||ai>=(int)pts.size())return false;
+    // (#14713) 非喷枪压力=压感域[0,1]; 喷枪=浓度当量[0.001,256]
+    int shape=2;
+    if(ci<(int)l->curveStyles.size())shape=l->curveStyles[ci].shape;
+    const bool spray=(shape==2);
     float cw=(float)ctx.canvasW,ch=(float)ctx.canvasH;
     static double s_lastT=-1e9;
     double nowT=platformGetTime();
     if(nowT-s_lastT>0.8){ pushHistorySnapshot(); s_lastT=nowT; }
-    float np=std::clamp(pts[ai].pressure+dirv*step,0.001f,256.f);
+    float np=std::clamp(pts[ai].pressure+dirv*step,spray?0.001f:0.f,spray?256.f:1.f);
     const float thr=1.5f;   // 重叠判定半径(画布px)
     for(auto&p:pts){
         float dx=(p.x-pts[ai].x)*cw,dy=(p.y-pts[ai].y)*ch;
         if(dx*dx+dy*dy<=thr*thr)p.pressure=np;
     }
     ctx.markDirty();g_viewer.needsUpdate=true;
-    char msg[96];snprintf(msg,sizeof msg,_("压力 %.3f"),np);
-    g_viewer.showToast(msg,g_config.toastDuration,kToastColDefault,"压力");
     return true;
 }
 

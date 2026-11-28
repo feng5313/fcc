@@ -145,9 +145,15 @@ static void sampleCurvePx(const std::vector<Layer::CurvePt>& pts, bool isRect, b
 // vectorEdgeDabBatches同一条链): 采样点压力=最近锚点压力(样条过锚点,
 // 容差内最近锚点≈真实参数位置)。fastNearestPress=滑窗O(N+M)实时链专用,
 // false=全量扫描(显示/保存口径), 两者结果一致。
+// (#14713) 非喷枪(shape!=2): 采样点压力=锚点压力**沿弧参数线性插值** —
+// 最近锚点=弧粒度阶梯(两锚点间连线压力跳变无渐变, 合并稀疏锚点后粗阶梯
+// 显性); 每弧S采样点(8段采样, rect非4角直角多边形=直线2点采样), 开放
+// 末点=尾锚点压力, 闭合环形(k+1)%n。喷枪保持最近锚点(浓度=格分段语义,
+// #14710等分打包守恒已仿真验证)。
 static void sampleCurveWithPress(const std::vector<Layer::CurvePt>& src, bool rect, bool open,
                                  int canvasW, int canvasH, float ss,
                                  float originX, float originY, bool fastNearestPress,
+                                 int shape,
                                  std::vector<ImVec2>& px, std::vector<float>& pxP) {
     pxP.clear();
     sampleCurvePx(src, rect, open, canvasW, canvasH, ss, originX, originY, px);
@@ -158,6 +164,22 @@ static void sampleCurveWithPress(const std::vector<Layer::CurvePt>& src, bool re
         if (a.pressure < 0.999f || a.pressure > 1.001f) { hasPress = true; break; }
     if (hasPress && !px.empty() && !src.empty()) {
         pxP.resize(px.size());
+        if (shape != 2) {
+            // (#14713) 非喷枪=锚点压力沿弧参数线性插值
+            const int n = (int)src.size();
+            const int S = (rect && n != 4) ? 2 : 8;
+            for (size_t i = 0; i < px.size(); i++) {
+                size_t k = i / (size_t)S;
+                const int j = (int)(i % (size_t)S);
+                const float u = (float)j / (float)S;
+                if (!open) k %= (size_t)n;              // 闭合环形
+                size_t k2 = open ? (k + 1) : ((k + 1) % (size_t)n);
+                if (k2 >= (size_t)n) k2 = (size_t)n - 1; // 开放末点
+                pxP[i] = src[k].pressure +
+                         (src[k2].pressure - src[k].pressure) * u;
+            }
+            return;
+        }
         // 逆变换: px = norm*canvas*ss - origin*ss → norm=(px/ss+origin)/canvas
         const float invW = 1.f / (float)canvasW;
         const float invH = 1.f / (float)canvasH;
@@ -508,7 +530,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         // vectorEdgeDabBatches收尾烧录同一条链)。
         static std::vector<float> pxP;
         sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
-                             originX, originY, fastNearestPress, px, pxP);
+                             originX, originY, fastNearestPress, st.shape, px, pxP);
         if (px.empty()) return;
 
         auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp,
@@ -695,7 +717,7 @@ bool vectorEdgeDabBatches(const std::vector<Layer::CurvePt>& anchors, bool open,
     static std::vector<ImVec2> px;
     static std::vector<float> pxP;
     sampleCurveWithPress(anchors, false, open, canvasW, canvasH, 1.f, 0.f, 0.f,
-                         true, px, pxP);
+                         true, st.shape, px, pxP);
     if (px.empty()) return false;
     static std::vector<float> dabX, dabY, dabP;
     float dabOpacity = st.opacity;
