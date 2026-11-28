@@ -5957,6 +5957,10 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx,
     return -1;
   if (curves[idx].anchors.size() < 3)
     return -1;
+  // (#14734风主令) H/X仅支持闭合线框: 非闭合曲线不参与(保持不动) —
+  // 开放路径进布尔并集会被吸收删除/边界混乱(非闭合曲线消失根因)
+  if (curves[idx].open)
+    return -1;
   // (#2778) 作用域掩码: 目标线框自身不在允许集 → 不操作(调用方提示)
   if (allowed && (idx >= (int)allowed->size() || !(*allowed)[idx]))
     return -2;
@@ -5976,6 +5980,9 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx,
       continue;
     const BezierCurve &c = curves[j];
     if (c.anchors.size() < 3)
+      continue;
+    // (#14734) 非闭合曲线不参与合并(保持不动)
+    if (c.open)
       continue;
     if (c.objectKind != base.objectKind || c.inverted != base.inverted)
       continue;
@@ -6059,6 +6066,9 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx,
     return -1;
   if (curves[idx].anchors.size() < 3)
     return -1;
+  // (#14734风主令) H/X仅支持闭合线框: 非闭合曲线不参与(保持不动)
+  if (curves[idx].open)
+    return -1;
   // (#2778) 作用域掩码: 目标线框自身不在允许集 → 不操作(调用方提示)
   if (allowed && (idx >= (int)allowed->size() || !(*allowed)[idx]))
     return -2;
@@ -6072,6 +6082,8 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx,
   for (int j = 0; j < (int)curves.size() && !anyOverlap; j++) {
     if (j == idx || curves[j].anchors.size() < 3)
       continue;
+    if (curves[j].open)
+      continue;   // (#14734) 非闭合曲线不参与
     if (allowed && j < (int)allowed->size() && !(*allowed)[j])
       continue;   // (#2778) 掩码外曲线不参与
     ClipPaths cp = curveToClipPaths(curves[j]);
@@ -6091,6 +6103,8 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx,
     const BezierCurve c = curves[j];
     if (c.anchors.size() < 3)
       continue;
+    if (c.open)
+      continue;   // (#14734) 非闭合曲线保持不动
     if (allowed && j < (int)allowed->size() && !(*allowed)[j])
       continue;   // (#2778) 掩码外曲线保持原样
     const ClipPaths cpPaths = curveToClipPaths(c);
