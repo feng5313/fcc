@@ -2399,8 +2399,12 @@ bool ensureEditorInitialized() {
                                             fcp::parseFccVStyleAttr(vstyleStr, vstyles);
                                             auto curvesAttr = layerTag.find("fcc_curves=\"");
                                             if (curvesAttr != std::string::npos) {
-                                                auto curvesEnd = layerTag.find('"', curvesAttr + 13);
-                                                std::string curvesStr = layerTag.substr(curvesAttr + 13, curvesEnd - curvesAttr - 13);
+                                                // (#14715根修) "fcc_curves=\""=12字符: 旧+13吞掉首字符
+                                                // (O:前缀被吞→open丢失→非闭合曲线加载成闭合线框;
+                                                // 首锚x经atof容错":"仍解析对→锚点数不变纯丢open,
+                                                // 看图侧extractAttr偏移正确=两模式渲染分裂)
+                                                auto curvesEnd = layerTag.find('"', curvesAttr + 12);
+                                                std::string curvesStr = layerTag.substr(curvesAttr + 12, curvesEnd - curvesAttr - 12);
                                                 std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
                                                 std::vector<char> parsedRect, parsedInv, parsedOpen;
                                                 std::vector<std::vector<float>> parsedPress;   // (#14519) 锚点压力
