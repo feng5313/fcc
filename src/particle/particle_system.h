@@ -1182,8 +1182,11 @@ public:
     // 只读访问 — 单粒子渲染导出(model_rpc)把主系统天气光照同步到FS实例用
     float weatherLightR() const { return weatherLightR_; }
 
-    // #2669 烟雾3D体积云: 天空光照快照(S3 march消费 — 与天空云层同源光照;
-    // 无天空线框=固定柔和斜上光维持体积层次)
+    // #2669 烟雾3D体积云: 天空光照快照(S3 march消费)
+    // #2905风主令光源规则: 有天空线框(skyEnabled)→太阳/月亮融合(白天太阳
+    // 主导, 夜间月亮接管)+天空整体光照(partLight); 无天空线框→环境参数
+    // 光照(面板lightDirRoll/Pitch/Str), 光源默认在图片顶部(roll=90°)。
+    // 派生逻辑在 main_dx11.cpp(主/FS双系统同设)。
     void setSmokeSkyLight(const float sunDir[3], float sunI,
                           const float sunCol[3], float dayF, float flash) {
         smokeSunDir_[0] = sunDir[0];
@@ -1195,6 +1198,14 @@ public:
         smokeSunCol_[2] = sunCol[2];
         smokeDayF_ = dayF;
         smokeFlash_ = flash;
+    }
+    // #2905 烟雾环境光(uAmb.rgb): 有天空线框=天空整体光照(partLight);
+    // 无天空线框=环境参数(图片平均色×环境光系数)。与weatherLight_分离
+    // (那是单粒子受光乘法通道, 语义不同)。主/FS系统每帧由main_dx11设置。
+    void setSmokeAmbient(float r, float g, float b) {
+        smokeAmb_[0] = r;
+        smokeAmb_[1] = g;
+        smokeAmb_[2] = b;
     }
     // #12635-2 烟雾交互画笔强度(参照云交互#2663 cloudMouseBrush):
     // 正=鼠标划过驱散, 负=增强; UI滑条写, S2 stamp消费; Shift反转在render端
@@ -2292,12 +2303,15 @@ private:
     // 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float weatherLightR_ = 1.0f, weatherLightG_ = 1.0f, weatherLightB_ = 1.0f;  // #10077 天气光照色
-    // #2669 烟雾体积云光照快照(无天空/FS系统=固定柔和斜上光维持体积层次;
-    // DComp独立层恒等光语义同#2367 weatherLight)
-    float smokeSunDir_[3] = {0.30f, 0.70f, 0.60f};
-    float smokeSunI_ = 0.5f;   // 柔和斜上光(主系统每帧被weather快照覆盖)
+    // #2669 烟雾体积云光照快照(主/FS系统每帧被 main_dx11 #2905 光源派生覆盖;
+    // 构造默认=图片顶部光: y主分量顶光od上亮下暗+z正面分量保前向散射亮环)
+    float smokeSunDir_[3] = {0.0f, 1.0f, 0.55f};
+    float smokeSunI_ = 1.0f;   // 顶部光默认强度(main_dx11每帧覆盖)
     float smokeSunCol_[3] = {1.0f, 1.0f, 1.0f};
     float smokeDayF_ = 1.0f, smokeFlash_ = 0.0f;
+    // #2905 烟雾环境光(uAmb.rgb; main_dx11每帧覆盖: 有天空=partLight,
+    // 无天空=图片平均色×环境光系数; 构造默认恒等)
+    float smokeAmb_[3] = {1.0f, 1.0f, 1.0f};
     float smokeBrushK_ = 0.10f;   // #12635-2 烟雾交互画笔(云交互#2663同款语义:
                                   // 正=生成/负=驱散, Shift按下×-2临时驱散加倍)
     // 交互鼠标快照(update端mdActive(E2E)覆盖env_.mouseWorld*; render端CB消费)

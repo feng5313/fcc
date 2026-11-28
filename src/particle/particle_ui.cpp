@@ -394,8 +394,8 @@ static int particleCountCapOf(int typeIdx, int variant = -1) {
     return 120;
   if (typeIdx == (int)ParticleType::Rain)
     return 80;
-  if (typeIdx == (int)ParticleType::Smoke)  // 烟雾(含云组变体): #13085风主令上限300
-    return 300;
+  if (typeIdx == (int)ParticleType::Smoke)  // 烟雾(含云组变体): #2905风主令上限100
+    return 100;
   if (typeIdx == (int)ParticleType::Lightning)
     return 6;
   if (typeIdx == (int)ParticleType::SnowHail)
@@ -925,11 +925,11 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   // (#12902八②③)雾气600/毒气380; (#12902八④)燃香90(旧55×kSv3核≈3px<
   // 体素20px=稀释殆尽不显示根因之一)
   static const float kSize[10]   = {260.f,320.f,135.f,600.f,380.f, 185.f,150.f,90.f,170.f,90.f};
-  // count=maxParticles: #13085风主令全10变体统一配额300(稳态粒子数由rate×life
-  // 决定, 配额只是上限 — 不再因旧24/45/90上限截断云团连续性)
-  static const float kCount[10]  = {300,300,300,300,300, 300,300,300,300,300};
-  // rate=发射率: #13085风主令全10变体统一默认16 (旧按变体语义12/14/9/5等)
-  static const float kRate[10]   = {16,16,16,16,16, 16,16,16,16,16};
+  // count=maxParticles: #2905风主令全10变体统一配额10(调节范围0~100,
+  // 稳态粒子数由rate×life决定, 配额只是上限)
+  static const float kCount[10]  = {10,10,10,10,10, 10,10,10,10,10};
+  // rate=发射率: #2905风主令全10变体统一默认3 (旧16)
+  static const float kRate[10]   = {3,3,3,3,3, 3,3,3,3,3};
   static const float kSpeed[10]  = {3.5f,3.0f,3.5f,1.6f,2.5f, 3.0f,2.0f,2.5f,3.0f,2.0f};
   static const float kLife[10]   = {7,7,8,9,8, 8,8,10,8,11};
   // vfxC: (#12902②)全10变体=变化速度0-1.5(→morph形态演化0.15×vfxC相位/s;
@@ -950,6 +950,9 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   vfxB = kVfxB[ssv];
   vfxC = kVfxC[ssv];
   vfxD = 0.8f;                         // 遗留槽(szHi重映射已废, 无消费)
+  // #2905风主令: 风感度默认0.1(旧走类型默认1.0=过强漂移;
+  // 烟雾应基本悬停原地, 微风仅轻推)
+  wind = 0.1f;
 }
 
 // 轻飘物家族变体级大小默认 — v9肥皂泡(#2439并入家族) 3.0 (#2674风主令),
@@ -1565,8 +1568,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
                             paramLightness_);
     break;
   case ParticleType::Smoke:
-    particleCount_ = 300;      // #13085风主令: 默认最大粒子数300 (旧8太稀薄)
-    paramEmitRate_ = 16.0f;    // #13085风主令: 发射率默认16 (旧1)
+    particleCount_ = 10;       // #2905风主令: 默认最大粒子数10 (调节范围0~100)
+    paramEmitRate_ = 3.0f;     // #2905风主令: 发射率默认3 (旧16)
     paramSize_ = 300.0f;     // v58: 恢复300
     paramSpeed_ = 1.0f;      // v58: 发射速度默认1
     emitPositionMode_ = 4;   // 固定位置 (v58: 烟雾默认固定位置升腾)
@@ -4110,12 +4113,17 @@ void ParticleUI::renderUI() {
       // Bird锁定变体按变体放宽(椋鸟5000, #2327)
       int countMax =
           particleCountCapOf(selectedType_, panelCountCapVariant(selectedType_, paramTexIdx_));
+      // #2905风主令: 烟雾最大粒子数调节范围0~100(下限0=完全关闭发射;
+      // 其余类型保持下限1)
+      const int countMin = (selectedType_ == (int)ParticleType::Smoke) ? 0 : 1;
       // 模型自选模式 — 数量由自选窗口逐分类管理, 本滑条禁用
       const bool vpickActive = variantPickActiveNow();
       if (particleCount_ > countMax)
         particleCount_ = countMax;
+      if (particleCount_ < countMin)
+        particleCount_ = countMin;
       ImGui::BeginDisabled(vpickActive);
-      if (pSliderInt(TI(countLabel, "##count").c_str(), &particleCount_, 1,
+      if (pSliderInt(TI(countLabel, "##count").c_str(), &particleCount_, countMin,
                      countMax)) {
         // 原地更新已有emitter的maxParticles, 不重建emitter
         // 重建会丢失per-emitter状态并触发initialFill爆发
@@ -4125,7 +4133,9 @@ void ParticleUI::renderUI() {
             EmitterConfig *emp = emById(id); // 路由
             if (!emp)
               continue;
-            emp->maxParticles = std::max(particleCount_ / nEm, 1);
+            // #2905: 均分允许0(烟雾下限0=关闭发射; 旧max(,1)钳死下限)
+            emp->maxParticles = (countMin == 0) ? (particleCount_ / nEm)
+                                                : std::max(particleCount_ / nEm, 1);
           }
         }
       }

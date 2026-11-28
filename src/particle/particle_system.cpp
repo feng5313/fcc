@@ -243,9 +243,9 @@ TypeParams getDefaultParams(ParticleType type) {
         case ParticleType::Smoke:
             // 升腾烟系: 从底部升起的长寿命烟团; 上升由 CS 目标升速驱动
             // 云组变体(sv0-4)的wind/speed/life旧云雾默认由UI变体切换按变体写入面板
-            // #2857旧注释; #2902风主令: 风感度1.0=当前观感(旧版微风/声浪不乘
-            // windFactor=等效×1; 湍流噪声项×1与0.35差异为小项可忽略)
-            p.windFactor = 1.0f;
+            // #2905风主令: 风感度默认0.1(烟雾基本悬停原地, 微风仅轻推;
+            // 旧1.0=整团随微风漂移过快)
+            p.windFactor = 0.1f;
             p.sizeBase = 300.0f;
             p.sizeVariance = 0.0f;
             p.lifeBase = 8.0f;   // 长寿命: 慢升腾+扩散全程可见

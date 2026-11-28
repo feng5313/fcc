@@ -3611,16 +3611,78 @@ static int mainImpl(int argc, char** argv) {
             // 粒子亮度 (FS 实例 weatherLight 恒为默认恒等 1,1,1)
             particles::g_particleSystem->setWeatherLight(s_weatherLight[0], s_weatherLight[1],
                                                          s_weatherLight[2]);
-            // #2669 烟雾3D体积云光照快照(与天空云层同源): sunColor含强度,
-            // uSun.w=1(强度并入色); 环境光=partLight(昼夜调子), 闪=flashScene
-            // (云外bolt全量语义)。FS系统不设(DComp独立层恒等光, #2367先例,
-            // 保持构造默认斜上光)。
+            // #2669+#2905 烟雾3D体积云光源派生(所有烟雾特效统一):
+            // ── 有天空线框(skyEnabled=线框即开关#9750) → 太阳/月亮融合:
+            //    直射色=太阳色+月光项(ps_clouds L529-530同式: 白天太阳
+            //    主导/夜间月亮接管, 太阳落山后月光维持明暗立体感);
+            //    方向=强度加权(主导光源方向, 黄昏平滑过渡);
+            //    环境光=partLight(天空整体光照#10077)。
+            // ── 无天空线框 → 环境参数光照(面板「环境参数」光照方向/强度/
+            //    环境光系数): 光源默认在图片顶部(lightDirRoll=90°上亮,
+            //    y主分量顶光od上亮下暗+z正面分量保前向散射亮环),
+            //    环境光=图片平均色×环境光系数。
+            // FS系统同设(#2367禁的是weatherLight压暗FS单粒子, smoke光照
+            // 是独立CB直射/环境参数, 契合#2905"所有烟雾特效"诉求)。
             {
                 const auto& st = weather::state();
-                const float sd[3] = {st.sunDir[0], st.sunDir[1], st.sunDir[2]};
-                const float scol[3] = {st.sunColor[0], st.sunColor[1], st.sunColor[2]};
-                particles::g_particleSystem->setSmokeSkyLight(sd, 1.0f, scol,
+                const bool skyOn = weather::params().skyEnabled;
+                float sd[3], scol[3], sunI = 1.0f;
+                float ambR = 1.0f, ambG = 1.0f, ambB = 1.0f;
+                if (skyOn) {
+                    const float sunUpC = st.sunColor[0] / 2.6f;  // 天气端sunUp曲线
+                    const float moonW = st.moonI * 0.75f * (1.0f - sunUpC);
+                    float dx = st.sunDir[0] * st.sunColor[0] + st.moonDir[0] * moonW;
+                    float dy = st.sunDir[1] * st.sunColor[0] + st.moonDir[1] * moonW;
+                    float dz = st.sunDir[2] * st.sunColor[0] + st.moonDir[2] * moonW;
+                    float dLen = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dLen < 1e-5f) {  // 日月皆落山: 用太阳方向(shader端sunUp=0直射归零)
+                        dx = st.sunDir[0]; dy = st.sunDir[1]; dz = st.sunDir[2];
+                        dLen = 1e-5f;
+                    }
+                    sd[0] = dx / dLen; sd[1] = dy / dLen; sd[2] = dz / dLen;
+                    scol[0] = st.sunColor[0] + st.moonColor[0] * moonW;
+                    scol[1] = st.sunColor[1] + st.moonColor[1] * moonW;
+                    scol[2] = st.sunColor[2] + st.moonColor[2] * moonW;
+                    ambR = st.partLight[0]; ambG = st.partLight[1]; ambB = st.partLight[2];
+                } else {
+                    // 环境参数光照(默认roll=90°=顶部光源/pitch=0/str=1)
+                    float roll = 90.0f, pitch = 0.0f, lstr = 1.0f, acoef = 1.0f;
+                    if (particles::g_particleUI) {
+                        roll = particles::g_particleUI->getLightRoll();
+                        pitch = particles::g_particleUI->getLightPitch();
+                        lstr = particles::g_particleUI->getLightStr();
+                        acoef = particles::g_particleUI->getAmbientCoef();
+                    }
+                    // roll光源方位(0°=左/90°=顶部/180°=右/270°=下);
+                    // pitch 0°=正面全亮(z大)/90°=方向侧光(z→0)
+                    const float rr = roll * 3.14159265f / 180.0f;
+                    const float pr = pitch * 3.14159265f / 180.0f;
+                    float lx = -cosf(rr), ly = sinf(rr);
+                    float lz = cosf(pr) * 0.85f;
+                    float lLen = std::sqrt(lx * lx + ly * ly + lz * lz);
+                    if (lLen < 1e-5f) lLen = 1e-5f;
+                    sd[0] = lx / lLen; sd[1] = ly / lLen; sd[2] = lz / lLen;
+                    sunI = lstr;  // 0=纯环境光/1=默认/2=强(面板语义直映射)
+                    scol[0] = scol[1] = scol[2] = 1.0f;
+                    // 环境光=图片平均色×环境光系数(主系统envAmbient_;
+                    // FS实例与主系统同源读)
+                    float er = 0.15f, eg = 0.15f, eb = 0.15f;
+                    if (particles::g_particleSystem) {
+                        er = particles::g_particleSystem->envAmbientR();
+                        eg = particles::g_particleSystem->envAmbientG();
+                        eb = particles::g_particleSystem->envAmbientB();
+                    }
+                    ambR = er * acoef; ambG = eg * acoef; ambB = eb * acoef;
+                }
+                particles::g_particleSystem->setSmokeSkyLight(sd, sunI, scol,
                                                               st.dayF, st.flashScene);
+                particles::g_particleSystem->setSmokeAmbient(ambR, ambG, ambB);
+                if (particles::g_particleSystemFS) {
+                    particles::g_particleSystemFS->setSmokeSkyLight(sd, sunI, scol,
+                                                                    st.dayF,
+                                                                    st.flashScene);
+                    particles::g_particleSystemFS->setSmokeAmbient(ambR, ambG, ambB);
+                }
             }
         }
 

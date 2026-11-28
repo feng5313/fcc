@@ -1170,11 +1170,11 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     cfg.dirY = -1;
     cfg.emitRate = 30.0f;
     cfg.maxParticles = 800;
-    // #13085风主令: 烟雾默认=最大粒子数300/发射率16 (与面板applyTypeDefaults
+    // #2905风主令: 烟雾默认=最大粒子数10/发射率3 (与面板applyTypeDefaults
     // 同源; json显式字段在下方覆盖获胜)
     if (cfg.type == (int)ParticleType::Smoke) {
-        cfg.emitRate = 16.0f;
-        cfg.maxParticles = 300;
+        cfg.emitRate = 3.0f;
+        cfg.maxParticles = 10;
     }
     // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值(register_type
     // defaults={字段=值}) — 硬编码默认之后/json覆盖之前应用(json显式字段获胜)

@@ -2838,8 +2838,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         sc.uSun[2] = smokeSunDir_[2]; sc.uSun[3] = smokeSunI_;
         sc.uSunCol[0] = smokeSunCol_[0]; sc.uSunCol[1] = smokeSunCol_[1];
         sc.uSunCol[2] = smokeSunCol_[2]; sc.uSunCol[3] = smokeDayF_;
-        sc.uAmb[0] = weatherLightR_; sc.uAmb[1] = weatherLightG_;
-        sc.uAmb[2] = weatherLightB_; sc.uAmb[3] = smokeFlash_;
+        // #2905 烟雾环境光独立通道: 有天空=partLight(天空整体光照)/无天空=
+        // 图片平均色×环境光系数(main_dx11派生写入smokeAmb_; 旧weatherLight_
+        // 无天空恒等(1,1,1)=环境光过亮淹没直射明暗=立体感弱根因之一)
+        sc.uAmb[0] = smokeAmb_[0]; sc.uAmb[1] = smokeAmb_[1];
+        sc.uAmb[2] = smokeAmb_[2]; sc.uAmb[3] = smokeFlash_;
         sc.uMarch[0] = noiseSrv ? 1.0f : 0.0f;
         sc.uMarch[1] = marchK;
         sc.uMarch[2] = smokeVfxD_;   // (#12902①)遗留槽: 云组szHi重映射已删, 无消费

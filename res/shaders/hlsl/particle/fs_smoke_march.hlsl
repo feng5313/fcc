@@ -241,7 +241,7 @@ float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
     float3 sunWarm = uSunCol.rgb;
     sunWarm.g *= 1.0 - 0.55 * duskK;
     sunWarm.b *= 1.0 - 0.85 * duskK;
-    float3 atmoSun = sunWarm * lerp(5.0, 6.0, duskK) * sunUp * uSun.w * sceneK;
+    float3 atmoSun = sunWarm * lerp(11.0, 12.5, duskK) * sunUp * uSun.w * sceneK;
     // sv1乌云直射×0.15+银边禁用(雨云内部几乎无光; 0.6下银边叶×4.5dusk在
     // cosT≈sunDir.z≈0.9薄缘仍爆白球=UFO灯, 真实雨云轮廓无银边)
     // sv2蒸气直射×0.40(稀薄水汽弱散射; 逆光cosT≈1全场命中银边叶HG(0.92)=
@@ -250,13 +250,13 @@ float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
     int svM = (int)(uMouse.y + 0.5);
     bool svSteam = (svM == 2 || svM == 5);   // 蒸汽车组(轻透材质同sv2)
     atmoSun *= sv1Cloud ? 0.15 : (svSteam ? 0.40 : (svM == 3 ? 0.08 : 1.0));
-    // 天空环境×0.8(向光/背光侧直射带对比: 云层标定sun:amb≈8:1, 旧amb1.2
-    // 使直射/amb≈0.3=内部明暗带弱=平涂感; 团实心od≫1时直射带是唯一立体
-    // 感来源——顶部光路短beersT大亮/底部光路长暗)
-    float3 ambS = uAmb.rgb * 0.8;
+    // 天空环境×0.38(#2905立体感: 旧0.8在uAmb恒等/图片平均色时直射带
+    // 被环境光淹没=平涂无立体; 云层标定sun:amb≈8-16:1直射主导 — 降到
+    // 0.38托底不淹没, 亮暗带对比立起来; uSunCol已在main_dx11带强度)
+    float3 ambS = uAmb.rgb * 0.38;
     ambS = lerp(ambS, float3(length(ambS), length(ambS), length(ambS)), 0.5);
     static const float3 kGndAlbedo = float3(0.27, 0.19, 0.03);
-    float3 gndS = uAmb.rgb * 0.25;                          // 地面反弹暗棕
+        float3 gndS = uAmb.rgb * 0.12;                          // 地面反弹暗棕(#2905随ambS 0.8→0.38等比)
     float3 atmoGnd = lerp(gndS, kGndAlbedo * length(gndS), 0.5);
 
     // 相位: 三叶max HG原式+银边窄叶(ps_clouds L416-429直译; cosT=dot(rd,L)
@@ -274,13 +274,15 @@ float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
     if (svSteam) phase = min(phase, 3.5);
     if (svM == 3) phase = min(phase, 2.0);   // 雾: 正向散射叶更弱(暮雾无直射)
 
-    // 消光标定(px域): 云层L448 densGain曲线原样; 基准0.15配合幅度0.42→
-    // 核心od≈4-6(光od进穿透带出明暗带; 更高则实心平涂)
+    // 消光标定(px域): 云层L448 densGain曲线原样;
+    // (#2905立体感)基准0.15→0.24: 默认10粒子薄场下视线od太低(烟近
+    // 全透明+光od进不了beersT活跃带=无明暗), 提高基准让薄场也有
+    // 可见浓度+自遮蔽对比(密度滑条语义不变: 0=extK0完全不可见)
     // (#12791/#12623③)密度滑条vfxA全幅线性: 旧地板0.30=密度0仍厚不透明
-    // 根因; 0→extK=0完全不可见, 0.5→od÷3=半透, 1.5=原满浓度
+    // 根因; 0→extK=0完全不可见, 0.5→半透, 1.5=原满浓度
     float densityK = saturate(uInject.z / 1.5);
     float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, densityK));
-    float extK = 0.15 * densityK * densGain;
+    float extK = 0.24 * densityK * densGain;
 
     // 步距→mip(ps_clouds L460同式: 基础texel=420/128=3.28px)
     float mip = max(0.0, log2(dz * 1.4 / 3.281));
@@ -329,7 +331,8 @@ float4 PSMain(PS_IN i) : SV_Target {   // 粒子管线入口=PSMain
         // 自身挡光→核暗缘亮结构(18px只看局部=整柱无影=均匀发光根因)
         float3 dp = wp + sunDir * (ls * (svSteam ? 45.0 : 18.0));
         cd += smokeShape(dp, mip, saturate((dp.y + uDomain.y) / (uDomain.y * 2.0)));
-        float od = extK * cd * ls * 3.0;   // 云层L315物理一致: od=extK·cd·ls·3(消光同标度)
+        float od = extK * cd * ls * 5.5;   // #2905立体感: ×3→×5.5(自遮蔽
+        // 光路更深=向光/背光beersT对比拉大; 云层L315物理一致: od=extK·cd·ls·增益)
         // 双Beer·Powder(ps_clouds原式: 薄缘od<1亮环/厚体od>3暗核)
         // sv3雾: 双B-P在薄场恒od_light≈0.2→beersT恒0.5峰值=直射glow不稳;
         // 雾内光=多个散射漫射场→固定漫射值(浓区略暗)
