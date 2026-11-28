@@ -3784,13 +3784,15 @@ void frame() {
                                                  // 与场平流/显示 advection 同源常量;
                                                  // (#2872) 取快照风 — 实时风会让周期
                                                  // 内先后烘焙的块形态域错位 = 块硬边界
-                // (#2900) 爆刷向光步数归一 2: 旧 max(2, N·0.35) 在 High 档给
-                // 2.1 (非整数 → shader (int) 截 2 步但 rhoAvg 分母 2.1, 与
-                // lightOpticalDepth 远采样固定权重 1/2 的 2 步语义错位)。
-                // od 数值已与步数解耦 (ps_clouds #2900) — 折减纯为性能。
-                cb.lightSteps = (qScale < 1.0f)
-                                    ? 2.0f
-                                    : snap.lightSteps;   // (#2872) 快照同源
+                // (#2900) 向光 od 采样步数**恒为 2** — 与爆刷版共用同一采样集
+                // (d0,d1,dFar) + 同一 rhoAvg 公式 → 逐位数值一致。旧式满质按
+                // 画质档 3/5/6 步: 锥形扩散第 3+ 步横向偏移数百 m 在碎积云区
+                // 系统性采出云柱 (d3≈0) → rhoAvg=(d0+d1)/3 vs 爆刷 (d0+d1)/2,
+                // od 差 ~33% → 停止拖太阳后 crossfade 揭示满质版 = 云层整幅变
+                // 亮 (风主#14739: 阴影暗部逐渐变亮, 立体感远不如爆刷版)。
+                // od 为柔和低频项 (#2873), 2 步标定 = 风主验收的爆刷版观感;
+                // qScale 降质参数自此只承载 dstIdx==show 的 live 光照语义。
+                cb.lightSteps = 2.0f;
                 cb.noiseScale = 1.0f / 900.0f;
                 cb.evolve = snap.evolve;
                 cb.flashI = snap.flash;

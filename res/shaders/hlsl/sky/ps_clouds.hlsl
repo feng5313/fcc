@@ -425,12 +425,12 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
                                  L.y * ls * 18.0, odBand, grad, wb),
                       (1.0 - dhf) * 0.8 + 0.5);
     // (#2900) rhoAvg 与 lightSteps 解耦 — 远采样项固定权重 1/2 (=爆刷 2 步
-    // 语义, kLightBurstScale 折减后的 od 标定)。旧式 (Σd+dFar)/N 使向光 od
-    // 随步数漂移: 爆刷 2 步 rhoAvg≈1.5ρ vs 满质 Mid 3 步 1.33ρ / High 6 步
-    // 1.17ρ → 拖太阳时爆刷版暗部强, 松手后 crossfade 揭示满质周期版整幅变亮
-    // = 「云层阴影暗部逐渐变亮, 立体感微弱」根因。爆刷(2步)逐位等价
-    // (cd/2+dFar/2 ≡ (cd+dFar)/2); 满质向爆刷标定对齐 → 两版数值一致,
-    // 大尺度云柱自阴影 (立体感主源) 恒为拖动时观感。
+    // 语义)。旧式 (Σd+dFar)/N 使向光 od 随步数漂移: 爆刷 2 步 rhoAvg≈1.5ρ vs
+    // 满质 Mid 3 步 1.33ρ / High 6 步 1.17ρ (锥形扩散第 3+ 步横向数百 m 在
+    // 碎积云区系统性出云柱 d3≈0 → od 差可达 ~33%) → 拖太阳时爆刷版暗部强,
+    // 松手后 crossfade 揭示满质周期版整幅变亮 = 「云层阴影暗部逐渐变亮,
+    // 立体感微弱」根因。CPU 端 (#2900) lightSteps 已恒 2 (爆刷与满质共用
+    // 同一采样集) → cd/2+dFar/2 ≡ (cd+dFar)/2 逐位等价爆刷版, 两版零漂移。
     // σ 与视消光同源 (density·0.023·densGain·d), ρ̄ = 循环步均值 + 远采样项:
     // od = σ·ρ̄·geoPath (旧 cd·ls 只计采样步距, 低估真实光程 ~3.4×)
     float rhoAvg = saturate(cd / max(lightSteps, 1.0) + cdFar * 0.5);
