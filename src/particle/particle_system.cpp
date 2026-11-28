@@ -76,7 +76,8 @@ TypeParams getDefaultParams(ParticleType type) {
     switch (type) {
         case ParticleType::Leaf:
             // 落叶柳叶实测参数 (所有落叶/花瓣/纸片统一)
-            p.windFactor = 0.32f;
+            // #2902风主令: 风感度统一0~2线性, 全类型默认1.0(=旧观感基准)
+            p.windFactor = 1.0f;
             p.sizeBase = 12.0f;
             p.sizeVariance = 4.8f;
             p.lifeBase = 12.0f;
@@ -88,8 +89,8 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_LEAF_BASE;
             break;
         case ParticleType::Petal:
-            // 同落叶
-            p.windFactor = 0.32f;
+            // 同落叶 (#2902: 风感度默认1.0)
+            p.windFactor = 1.0f;
             p.sizeBase = 12.0f;
             p.sizeVariance = 4.0f;
             p.lifeBase = 12.0f;
@@ -101,7 +102,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_PETAL_BASE;
             break;
         case ParticleType::Dandelion:
-            p.windFactor = 1.0f; // 极轻缓降(质量0.03) → 风感度范围 0~1
+            p.windFactor = 1.0f; // 极轻缓降(质量0.03); #2902: 风感度范围0~2
             p.sizeBase = 10.0f;  // #2594风主令: 默认大小10(渲染×5见vs_particle_mesh)
             p.sizeVariance = 6.0f;
             p.lifeBase = 8.0f;   // #2475风主令: 轻飘物默认寿命8
@@ -113,8 +114,8 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_DAND_BASE;
             break;
         case ParticleType::Paper:
-            // 同落叶
-            p.windFactor = 0.32f;
+            // 同落叶 (#2902: 风感度默认1.0)
+            p.windFactor = 1.0f;
             p.sizeBase = 12.0f;
             p.sizeVariance = 6.0f;
             p.lifeBase = 12.0f;
@@ -126,7 +127,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_PAPER_BASE;
             break;
         case ParticleType::Spark:
-            p.windFactor = 0.5f;
+            p.windFactor = 1.0f;
             p.sizeBase = 8.0f;
             p.sizeVariance = 3.0f;
             // 流光默认寿命3秒
@@ -139,7 +140,7 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Bird:
             // 飞鸟 — 3D mesh + 目标驱动飞行 + 鸟群编队
-            p.windFactor = 0.35f;
+            p.windFactor = 1.0f;
             p.sizeBase = 18.0f;       // 翅展像素基准 (per-species体型在VS/CS按variant调整)
             p.sizeVariance = 4.0f;
             p.lifeBase = 30.0f;       // 顶格30=无限寿命(cs_emit写1e5) → 默认鸟群常驻
@@ -153,9 +154,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_FLY_BASE;
             break;
         case ParticleType::Fish:
-            // 水下鱼不受面板风, 游动完全由专用游泳块驱动
-            // (CS侧type==6u也硬清windFactor双保险)
-            p.windFactor = 0.0f;
+            // 水下鱼不受风, 游动完全由专用游泳块驱动
+            // (CS侧type==6u硬清windFactor=0双保险; #2902: 面板值统一默认1.0)
+            p.windFactor = 1.0f;
             // 参数大小默认10 — 各鱼种在此基础上按现实比例
             // 缩放(VS sizeMul=全长归一化: 小杂鱼0.49L~鲨鱼1.54L, 符合真实体型差)
             p.sizeBase = 10.0f;
@@ -173,7 +174,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_FISH_BASE;
             break;
         case ParticleType::Rain:
-            p.windFactor = 0.2f;   // #2720 风主令: 天气粒子(雪花/雨/冰雹)风感度默认0.2
+            p.windFactor = 1.0f;   // #2720旧0.2; #2902风主令: 全类型默认1.0(雨帘倾斜CPU端0.2折算保观感)
             p.sizeBase = 7.0f;
             p.sizeVariance = 1.5f;
             p.lifeBase = 2.0f;
@@ -186,9 +187,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::SnowHail:
-            // #2720 风主令: 天气粒子风感度默认 — 雨冰雹0.2/雪花0.5
-            // (原0.8=雪flake最轻粒子满档横扫; 微风/声浪系数同步降500)
-            p.windFactor = 0.5f;
+            // #2720旧0.5; #2902风主令: 全类型风感度默认1.0(=旧受风观感:
+            // 微风/声浪旧版不乘windFactor=恒×1, 湍流噪声项小幅增强可忽略)
+            p.windFactor = 1.0f;
             p.sizeBase = 10.0f;
             p.sizeVariance = 3.0f;
             // 雪花默认寿命10s (cs_emit对hv4-9冰雹/陨石钳2.8s防堆积)
@@ -202,7 +203,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_SNOWHAIL_BASE;
             break;
         case ParticleType::Lightning:
-            p.windFactor = 0.0f;
+            p.windFactor = 1.0f;
             p.sizeBase = 100.0f; // 用户指定默认大小100
             p.sizeVariance = 12.0f;
             p.lifeBase = 0.48f;
@@ -213,7 +214,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_LIGHT_BASE;
             break;
         case ParticleType::Fire:
-            p.windFactor = 0.2f; // 质量默认0 → 风感度 0~1; 乘 VS 歪斜 + 发射分离
+            p.windFactor = 1.0f; // #2902: 默认1.0; VS歪斜/发射分离已×0.2折算=旧默认0.2观感
             p.sizeBase = 30.0f;   // 默认30, UI 0~160
             p.sizeVariance = 10.0f;
             p.lifeBase = 2.0f;
@@ -226,7 +227,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_FIRE_BASE;
             break;
         case ParticleType::Firework:
-            p.windFactor = 0.15f;
+            p.windFactor = 1.0f;
             p.sizeBase = 1.0f; // 「大小」=爆星寿命系数 0~3; 弹体数由 GPU 会话上限自管
             p.sizeVariance = 0.0f;
             p.lifeBase = 3.2f;
@@ -242,8 +243,8 @@ TypeParams getDefaultParams(ParticleType type) {
         case ParticleType::Smoke:
             // 升腾烟系: 从底部升起的长寿命烟团; 上升由 CS 目标升速驱动
             // 云组变体(sv0-4)的wind/speed/life旧云雾默认由UI变体切换按变体写入面板
-            // #2857: 风感度0.35→1.0(轻飘物参照, 风主令#14324: 烟雾受风十分微弱
-            // — windFactor×breezeScale默认1000两重衰减=约32倍弱于轻飘物)
+            // #2857旧注释; #2902风主令: 风感度1.0=当前观感(旧版微风/声浪不乘
+            // windFactor=等效×1; 湍流噪声项×1与0.35差异为小项可忽略)
             p.windFactor = 1.0f;
             p.sizeBase = 300.0f;
             p.sizeVariance = 0.0f;
@@ -256,7 +257,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_SMOKE_BASE;
             break;
         case ParticleType::Splash:
-            p.windFactor = 0.0f;
+            p.windFactor = 1.0f;
             p.sizeBase = 70.0f;
             p.sizeVariance = 10.0f;
             p.lifeBase = 0.65f;   // 稍慢, 看清上扬飞沫
@@ -268,7 +269,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Ripple:
-            p.windFactor = 0.0f;
+            p.windFactor = 1.0f;
             p.sizeBase = 95.0f;
             p.sizeVariance = 12.0f;
             p.lifeBase = 1.15f;   // 更慢扩散 = 波纹感
@@ -279,7 +280,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Insect:
-            p.windFactor = 0.35f;     // 类似萤火虫
+            p.windFactor = 1.0f;     // #2902: 旧0.35类似萤火虫; 统一默认1.0
             p.sizeBase = 8.0f;        // 昆虫默认大小8
             p.sizeVariance = 6.0f;
             p.lifeBase = 30.0f;       // 顶格30=无限寿命(cs_emit写1e5) → 默认常驻

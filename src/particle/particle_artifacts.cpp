@@ -187,11 +187,12 @@ bool runRegistration(int &typeOut, int &shardOut, std::string &err) {
                                     // 质量(重物快落少受风); 碎片经emId归属
                                     // 继承同质量
                                     {"mass", 10.0f},
-                                    // #12363 风感度默认0.05(风主令): 实体器物
-                                    // 受风影响极小(质量1.0刚体, 旧默认1.0=
-                                    // 下落轨迹被风大幅吹偏不真实); 键映射
-                                    // 面板paramWindFactor_+emitter override双链
-                                    {"windFactorOverride", 0.05f},
+                                     // #2902风主令: 风感度统一0~2线性默认
+                                     // 1.0(覆盖旧#12363的0.05; wf=1=当前
+                                     // 观感, 器物刚体受风小可自行调低);
+                                     // 键映射面板paramWindFactor_+emitter
+                                     // override双链
+                                     {"windFactorOverride", 1.0f},
                                     // #12365 微风/声浪系数默认1000(风主令):
                                     // 面板breezeScale_/airwaveScale_+emitter
                                     // 双链(滑条0~80000/0~30000域内); 碎片

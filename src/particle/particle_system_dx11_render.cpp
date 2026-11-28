@@ -104,16 +104,17 @@ static ID3D11Buffer* createCb(size_t bytes) {
     if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &b))) return nullptr;
     return b;
 }
-// 火焰风感度(首Fire emitter的windFactorOverride, 默认0.2, clamp01)
+// 火焰风感度(首Fire emitter的windFactorOverride, 默认1.0, clamp0~2)
 // — 与dx11.cpp匿名ns同源副本(那边被update消费, 这边被bb pass消费)
+// #2902: VS歪斜端×0.2折算 → wf1.0=旧默认0.2观感
 static float fireWindFactorFromEmitters(const std::vector<EmitterConfig>& emitters) {
-    float wf = 0.2f;
+    float wf = 1.0f;
     for (const auto& em : emitters) {
         if (em.type != (int)ParticleType::Fire) continue;
         if (em.windFactorOverride >= 0.0f) wf = em.windFactorOverride;
         break;
     }
-    return std::clamp(wf, 0.0f, 1.0f);
+    return std::clamp(wf, 0.0f, 2.0f);
 }
 // hlsl源获取(锁内拷贝, 与热重载无指针竞争)
 static bool psrcCopy(const char* relPath, std::string& out) {
@@ -856,7 +857,9 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
         rp.uWind[0] = env_.breezeWindX * kB + env_.airwaveWindX * kA;
         rp.uWind[1] = env_.breezeWindZ * kB + env_.airwaveWindZ * kA;
     }
-    rp.uWindFactor = wF;
+    // #2902风主令: 雨帘倾斜×0.2折算 — wf1.0=旧默认0.2观感(fs_fullscreen_rain
+    // 内wF直接乘风横速/坠速增益, 0~2线性), 不改#2903正在编辑的shader本体
+    rp.uWindFactor = wF * 0.2f;
     rp.uFallSpeed = fallPx;
     rp.uOpacity = opac;
     rp.uDensity = dens;

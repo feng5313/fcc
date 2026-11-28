@@ -60,7 +60,7 @@
     if(type==2u && p.typeColor.y >= 30.5 && p.typeColor.y < 31.5){
         gravity = 980.0 * worldK;
         int emIdV9 = int(p.extra.y);
-        if(emIdV9 < 0 || emIdV9 >= uEmitterWindCount) windFactor = 1.2;
+        if(emIdV9 < 0 || emIdV9 >= uEmitterWindCount) windFactor = 1.0;
         turbFactor = 2.5;
     }
     // 烟花: UI「大小」→爆星寿命系数 (turb 槽复用); 禁用统一物理
@@ -274,10 +274,10 @@
             paperFA.x *= lerp(1.0, 0.55, foldC);     // flutterMul: 折态→颤振减弱
             paperFB.z *= lerp(1.0, 0.50, foldC);     // dragMul: 折态→阻力降→疾坠
             paperFB.y *= lerp(1.0, 0.0, foldC);      // glide: 折态滑翔关闭(纯落体), 展开缓降
-            // ── v12风力/湍流响应修复(风主#8502): 风感×2.2(0.32→0.70大而轻纸片,
-            //    滑条仍线性) + 湍流感×1.8 + 补齐湍流翻滚扭矩(perlin噪声×turbFactor,
-            //    个体系数0.4~1.6×seed; 折态×(1-0.7foldC)气动稳)
-            windFactor *= 2.2;
+            // ── v12湍流响应(风主#8502): 湍流感×1.8 + 补齐湍流翻滚扭矩
+            //    (perlin噪声×turbFactor, 个体系数0.4~1.6×seed;
+            //    折态×(1-0.7foldC)气动稳)。风感×2.2已删(#2902风主令:
+            //    风感度统一线性0~2, wf=1=基准观感, 变体特化破坏线性) ──
             turbFactor *= 1.8;
             // #2475: 纸片翻滚接入用户全局湍流 — turbUI/0.2默认基准归一(默认观感
             // 不变, 0=真零翻滚, 滑条0~2线性×0~10); 与b3同源: per-emitter
@@ -418,12 +418,8 @@
         gravity = 0.0;
         drag = 0.0;
     }
-    // hv6-9火流星风感度保底 — 高空等离子体受风横推可见(风向滑条生效)
-    // 雪flake飘落块drift 1.5 + CPU默认windFactor 0.8(轻雪高风感) —
-    // 滑条风感度是用户全权控制, GPU不保底压制滑条低段
-    if(type==8u && hvPhys>=6u) windFactor = max(windFactor, 0.45);
-    if(type==8u && hvPhys==4u) windFactor = max(windFactor, 0.30);
-    if(type==8u && hvPhys==5u) windFactor = max(windFactor, 0.30);
+    // 风感度=用户全权线性控制(0~2, #2902风主令: 0=完全不受风) —
+    // GPU不保底压制滑条低段(旧hv6-9保底0.45/hv4-5保底0.30会令wf=0仍受风, 已删)
     if(type!=7u && type!=8u && type!=9u)
         turbFactor *= (0.6 + seedC * 0.8);
 

@@ -1130,10 +1130,9 @@ void syncWeatherParticles(float dt) {
             // (#10150旧10s硬编码高分屏行程不足; GPU侧hv4-5钳5.5s内)
             if (snowLife > 0.0f) c.lifeOverride = snowLife;
             if (fallLife > 0.0f) c.lifeOverride = fallLife;
-            // #9656五轮: 天气降水温和风耦合0.35 (type默认0.8横扫出屏) —
-            // #2441后风受力走微风/声浪直接通道(不乘windFactor),
-            // 此值仅调制湍流噪声幅度(雪飘摆)
-            c.windFactorOverride = 0.35f;
+            // #9656旧0.35(仅调制湍流噪声幅度); #2902风主令: 风感度全通道
+            // 线性0~2默认1.0 — wf=1=当前观感(旧版微风/声浪不乘windFactor=恒×1)
+            c.windFactorOverride = 1.0f;
             if (s_precipId >= 0 && s_precipId < ps->getEmitterCount()) {
                 // 七轮: 旧槽归属我方(type8/rain同族) → 就地改写+定向清场
                 // (面板参数变更同语义), 不走 remove→add 复用路径 —

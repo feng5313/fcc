@@ -85,13 +85,14 @@ float s_emitRand01() {
     return (float)(s_emitRng >> 8) / 16777216.0f;
 }
 float fireWindFactorFromEmitters(const std::vector<EmitterConfig>& emitters) {
-    float wf = 0.2f;
+    // #2902风主令: 火焰风感度0~2线性, 默认1.0(VS歪斜端×0.2折算=旧0.2观感)
+    float wf = 1.0f;
     for (const auto& em : emitters) {
         if (em.type != (int)ParticleType::Fire) continue;
         if (em.windFactorOverride >= 0.0f) wf = em.windFactorOverride;
         break;
     }
-    return std::clamp(wf, 0.0f, 1.0f);
+    return std::clamp(wf, 0.0f, 2.0f);
 }
 // 弹体数会话上限 — 成长按活跃发射时间+20/s(对齐~1发/s的maxSize+=20节奏);
 // 无烟花发射器时回落160, 重开烟花/切图重新渐进。
@@ -5933,7 +5934,7 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
     intensity = std::clamp(rate / 40.0f, 0.35f, 2.2f);
     fallSpeedPx = std::clamp(speedSum / (float)n, 40.0f, 1200.0f);
     opacity = std::clamp(alphaSum / (float)n, 0.05f, 1.0f);
-    windFactor = std::clamp(windSum / (float)n, 0.0f, 15.0f);
+    windFactor = std::clamp(windSum / (float)n, 0.0f, 2.0f);
     density = std::clamp(densSum / (float)n, 0.0f, 1.5f);
     streak = std::clamp(streakSum / (float)n, 0.0f, 1.5f);
     splash = std::clamp(splashSum / (float)n, 0.0f, 1.5f);

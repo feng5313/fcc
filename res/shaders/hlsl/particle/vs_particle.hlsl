@@ -79,7 +79,7 @@ cbuffer ParticleBBVS : register(b1) {
     float2 uEnvWind;         // 火焰 VS 顶点风偏剪切 (全局兜底: 面板风+微风+声浪)
     float2 uEnvWindExt;      // 全局外部风叠加 (微风+声浪, 与面板风分离)
     float  uViewAngle;       // 0=俯视 … 0.5=平视 … 1=仰视
-    float  uFireWindFactor;  // 火焰风感度 0~1 (乘歪斜幅度)
+    float  uFireWindFactor;  // 火焰风感度 0~2 (×0.2折算=旧默认观感, 乘歪斜幅度)
     int    uSkipMeshTypes;
     int    uEmitterWindCount;
     float4 uDeformParams;   // x=deformOn(全图布料形变场), y=deformDiv (#2191跟随)
@@ -479,7 +479,8 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
             windTurb = max(emitters[emId].windEnv.z, 0.0);
         }
         float2 leanWind = emWind + uEnvWindExt;
-        float leanK = 2.4 * clamp(uFireWindFactor, 0.0, 1.0);
+        // #2902风主令: 风感度0~2线性; ×0.2折算=wf1.0对应旧默认0.2观感
+        float leanK = 0.48 * clamp(uFireWindFactor, 0.0, 2.0);
         // 环境湍流滑条 0~2 → 吹歪 1×~2× (只放大已受风的焰段)
         float wt = clamp(windTurb * 0.5, 0.0, 1.0);
         leanK *= lerp(1.0, 2.0, wt);

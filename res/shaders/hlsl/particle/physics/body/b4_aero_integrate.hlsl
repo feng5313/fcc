@@ -24,9 +24,8 @@
     if((type==7u || boltMeshFamP) && fallTargetPx > 1.0){
         float gAbs = max(abs(gravity), 1.0);
         dragK = gAbs / max(fallTargetPx * fallTargetPx, 100.0);
-        // 压横向飘移, 冰雹要砸下来不是飘 (0.60: 风感度保底0.30后
-        // 有效0.18, 面板风横向力可感但仍显著弱于flake, 保留"冰雹直落"物理层次)
-        if(type==8u){ windFactor *= 0.60; }
+        // (旧冰雹windFactor×0.60横向压制已删 — windFactor在b3消费完毕,
+        //  此处无后续读者=死代码; #2902风感度统一线性0~2)
     }
     // v46: 昆虫/飞鸟/鱼群 靠自身动力移动, 不受空气阻力影响(活物)
     // #2551 风主令: 浮态落叶/花瓣/纸片(t0/1/3)完全跟随水流 — 空气阻力

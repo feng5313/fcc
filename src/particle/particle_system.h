@@ -287,6 +287,9 @@ inline float getDefaultVfxD(ParticleType t) {
         return 1.00f;  // 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
     case ParticleType::SnowHail:
         return 0.60f;  // 雪雹: 自发光强度 (0灭~1.5爆闪, 0.6默认)
+    case ParticleType::Rain:
+        return 0.60f;  // 镜头水滴强度 (#2904: 0=关, 0.6=默认六成; 雨帘溅上
+                       // 镜头的水滴密度/大小, 滑落姿态随风; 哨兵≥0.5约定保持)
     case ParticleType::Spark:
         return 0.90f;  // 流光: 亮度 (sv1-9发光变体默认0.9; sv0光影变体切换默认0.5)
     default:
@@ -409,7 +412,8 @@ struct TypeParams {
     float gravity = 9.8f;           // 重力加速度 (m/s², 统一常量, 所有类型相同)
                                     // GPU端×100×k px/s² (k=图片渲染高/1000, #2720 图片高=100m)。
                                     // 质量>0下落, <0上升(浮力), 0漂浮
-    float windFactor = 1.0f;        // 风力影响系数 (0=不受风, 1=完全受风)
+    float windFactor = 1.0f;        // 风感度 (#2902风主令: 0~2线性倍率, 全类型默认1.0;
+                                    // 0=完全不受风, 1=基准效果(旧观感), 2=加倍)
     float sizeBase = 10.0f;         // 基础大小 (像素)
     float sizeVariance = 3.0f;      // 大小随机范围
     float lifeBase = 5.0f;          // 基础寿命 (秒)
@@ -1305,6 +1309,10 @@ public:
     /// 供 --gen-shader-cache 等离线场景调用, 与 ensureRainShader 同模式幂等
     void ensureRainbowProgram();
 
+    /// (#2904) 预编译镜头水滴 FS(fs_lens_rain; VS共用vs_fullscreen_rain) —
+    /// 全屏雨开启时雨滴溅上镜头+滑落的屏幕空间特效。供暖机/gen调用, 幂等。
+    void ensureLensRainProgram();
+
     /// 热重载 — 用新源码重建全部 GL program (SSBO/纹理全部保留)。
     /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
     void reloadPrograms();
@@ -1805,6 +1813,8 @@ private:
         ID3D11PixelShader* rainPS = nullptr;
         // (#2622) 独立彩虹FS(VS共用rainVS大三角源)
         ID3D11PixelShader* rainbowPS = nullptr;
+        // (#2904) 镜头水滴FS(VS共用rainVS大三角源; 全屏雨联动屏幕空间特效)
+        ID3D11PixelShader* lensRainPS = nullptr;
         ID3D11VertexShader* rippleDropVS = nullptr;
         ID3D11PixelShader* rippleDropPS = nullptr;
         ID3D11VertexShader* rippleUpdateVS = nullptr;
@@ -1818,6 +1828,7 @@ private:
         ID3D11Buffer* cbMeshFS = nullptr;        // ParticleMeshFSParams
         ID3D11Buffer* cbRain = nullptr;          // FullscreenRainParams
         ID3D11Buffer* cbRainbow = nullptr;       // RainbowParams (#2622独立彩虹)
+        ID3D11Buffer* cbLensRain = nullptr;      // LensRainParams (#2904镜头水滴)
         ID3D11Buffer* cbRippleDrop = nullptr;    // RippleDropParams
         ID3D11Buffer* cbRippleUpdate = nullptr;  // RippleUpdateParams
         ID3D11Buffer* cbRippleRender = nullptr;  // RippleRenderParams
@@ -2349,6 +2360,11 @@ private:
     // 十字参考圆对齐. 返回true=本帧实际绘制(FXAA内容门控消费)
     // (ensureRainbowProgram在public区供gen预热)
     bool drawRainbow();
+    // (#2904) 镜头水滴(vs_fullscreen_rain大三角+fs_lens_rain; b1=LensRainParams,
+    // t33=场景折射). 全屏雨开启时雨滴溅上镜头+滑落; 水滴数量/大小受降雨量,
+    // 滑落姿态受风力风向; 强度=雨emitter vfxD平均(0=关). 画在mesh/bb之后
+    // (贴镜头=最顶层), FXAA之前. 返回true=本帧实际绘制(FXAA内容门控消费)
+    bool drawLensRain();
     // 水波sim族(DX: RG32F乒乓RTV+t48读SRV, PS draw非CS)
     void destroyRippleSim();
     void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);

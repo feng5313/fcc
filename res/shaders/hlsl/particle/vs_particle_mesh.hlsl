@@ -885,9 +885,11 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                        clamp(length(uEnvWindExt) * 2.5, 0.0, 1.0);
             // 注入风drive倍率与物理CS一致 — 烟组变体×5, 云组(旧云雾)×2 (#2641合并)
             // (低风更快达到可见平流; 封顶clamp 0~1保持上限不变)
+            // #2902风主令: 外部风(bN/aN)drive×风感度 — 与物理CS cloudAdvDrive
+            // 同式(风感度全通道线性: 0=无平流, 1=基准, 2=加倍)
             float mulLoc = (type==11u || pdF(base+17) < 127.0) ? 2.0 : 5.0;
             float drv = clamp(length(emWind2) * wfLoc * mulLoc / 12.0, 0.0, 1.0);
-            vWindDrv = max(drv, max(bN, aN));
+            vWindDrv = max(drv, max(bN, aN) * clamp(wfLoc, 0.0, 2.0));
             // 注入风 + 外部风 + 全局风等效向量(面板风废除后云雾平流方向统一源)
             float2 wSum = emWind2 + uEnvWindExt + uGlobalWind;
             vWindDir = (dot(wSum, wSum) > 1e-10) ? normalize(wSum) : float2(0.0,0.0);

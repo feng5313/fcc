@@ -43,8 +43,8 @@
     float3 windForce = (emWindBase*100.0*cloudWindMul + wn*emWindTurb*50.0*cloudWindMul*turbFactor) * windFactor;
     // 微风/声浪风力: per-type系数(uTypeWindScale)控制各emitter的响应倍率
     // 所有粒子类型都受微风/声浪影响 (系数为0时自然不受力)
-    // 注意: 不乘windFactor — windFactor只控制基础Perlin风场;
-    //       微风/声浪系数本身就是per-type的独立控制, 不应被windFactor=0的类型(火/闪电/烟花)屏蔽
+    // #2902风主令: 微风/声浪力×windFactor — 风感度0=完全不受风, 1.0=当前
+    // 效果(旧版不乘=恒×1), 0~2线性倍率, 默认1.0
     // 注意2: 外部风力(微风/声浪)不乘massInv, 用与风力值匹配的固定系数;
     //        质量0的昆虫(massInv=5)不能被放大, 质量5的落叶(massInv=0.2)也不能被缩小
     // extWindN 提升作用域 — t11/t12 动态平流上限需要归一化外部风力
@@ -83,19 +83,11 @@
         // (#12796)烟雾全变体(含云组)受微风/声浪 — 天空云层豁免=dx11_sky
         // 层级设计要求, 烟雾≠天空云层; ×windFactor=风感度控制最终影响强度
         if(type != 10u && type != 6u && !sparkPin4 && !(type==4u && svSp4==8u)){
-            if(type == 11u || type == 12u){
-                // #2857: 与轻飘物同式(不乘windFactor, 风主令#14331参照轻飘物)
-                // — 微风/声浪系数本身即per-type响应倍率; 旧×windFactor双重
-                // 衰减+滑条联动语义歧义(风感度由基础Perlin风场/云平流通道
-                // 单独承载)
-                windForce += uBreezeWind.xyz * breezeScale * 100.0;
-                windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
-            } else {
-                // 微风力: 直接施加, 不经massInv, 系数含100放大
-                windForce += uBreezeWind.xyz * breezeScale * 100.0;
-                // 声浪力: 直接施加, 不经massInv, 系数含100放大
-                windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
-            }
+            // #2902风主令: 微风/声浪力统一×windFactor — 风感度全通道线性生效
+            // (0=不受风, 1=基准效果=旧版观感, 2=加倍); 微风/声浪系数是per-emitter
+            // 环境响应倍率, windFactor是粒子自身受风灵敏度, 两级独立控制
+            windForce += uBreezeWind.xyz * breezeScale * 100.0 * windFactor;
+            windForce += uAirwaveWind.xyz * airwaveScale * 100.0 * windFactor;
         }
         // 归一化外部风强度(0~1): 供 t11/t12 平流上限动态扩展
         float bN = clamp(breezeScale / 80000.0, 0.0, 1.0);

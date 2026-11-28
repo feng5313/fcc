@@ -794,9 +794,10 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
     em.normalMapEnabled = normalMapEnabled_;
     em.normalStrength = normalStrength_;
     if ((ParticleType)selectedType_ == ParticleType::Fire) {
-      // 风感度 0~1 → 发射域 4~12 (与 VS 歪斜共用同一滑条)
-      float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
-      float sep = 4.0f * (1.0f + 2.0f * wf);
+      // 风感度 0~2 → 发射域 4~7.2 (#2902: ×0.2折算=wf1.0对应旧默认0.2观感;
+      // 与 VS 歪斜共用同一滑条)
+      float wf = std::clamp(paramWindFactor_, 0.0f, 2.0f);
+      float sep = 4.0f * (1.0f + 0.4f * wf);
       em.sizeX = sep;
       em.sizeY = sep;
       em.sizeZ = 24.0f;
@@ -3797,22 +3798,12 @@ void ParticleUI::renderUI() {
     pSliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f,
                  20.0f, "%.3f", 0.001f);  // #2725: 微调步进0.001(原自动推导0.01)
     {
-      // 质量默认=0 (漂浮类): 风感度 0~1; 其余仍 0~15
-      // #12363 behavior18静态mesh域(器物/碎片/导入模型)同0~1(风主令:
-      // 实体器物风感度默认0.05, 高上限无意义)
-      const bool mass0Default =
-          (getDefaultMass((ParticleType)selectedType_) == 0.0f);
-      const bool beh18Domain =
-          (selectedType_ >= (int)ParticleType::Count
-           && selectedType_ < kMaxParticleTypes
-           && ParticleRegistry::instance().behaviorOf(selectedType_) == 18);
-      const float windMax =
-          (mass0Default || beh18Domain) ? 1.0f : 15.0f;
-      if (paramWindFactor_ > windMax)
-        paramWindFactor_ = windMax;
-      // #2725: 微调步进0.001 (0~15域原自动推导0.01; 0~1域本就0.001)
+      // #2902风主令: 全类型风感度统一 0~2 线性, 默认1.0
+      // (0=完全不受风, 1=基准效果=旧观感, 2=加倍; 旧0~15/漂浮类0~1分域废除,
+      //  旧档>2持久化值钳回2)
+      paramWindFactor_ = std::clamp(paramWindFactor_, 0.0f, 2.0f);
       pSliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_,
-                   0.0f, windMax, "%.3f", 0.001f);
+                   0.0f, 2.0f, "%.3f", 0.001f);
     }
     {
       ParticleType spt = (ParticleType)selectedType_;
@@ -4988,8 +4979,9 @@ void ParticleUI::renderUI() {
         em.stardustEnabled = stardustEnabled_;
         em.pixelCollision = pixelCollision_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
-          float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
-          float sep = 4.0f * (1.0f + 2.0f * wf);
+          // 风感度 0~2 → 发射域 4~7.2 (#2902: ×0.2折算=旧默认观感)
+          float wf = std::clamp(paramWindFactor_, 0.0f, 2.0f);
+          float sep = 4.0f * (1.0f + 0.4f * wf);
           em.sizeX = sep;
           em.sizeY = sep;
           em.sizeZ = 24.0f;
@@ -5250,7 +5242,7 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.paramTexIdx = p.value("paramTexIdx", 0);
           cp.settings.paramMeshIdx = p.value("paramMeshIdx", 0);
           cp.settings.paramGravity = 9.8f; // 固定常量
-          cp.settings.paramWindFactor = p.value("paramWindFactor", 2.0f);
+          cp.settings.paramWindFactor = p.value("paramWindFactor", 1.0f);
           cp.settings.paramSize = p.value("paramSize", 20.0f);
           cp.settings.paramLife = p.value("paramLife", 10.0f);
           cp.settings.paramEmitRate = p.value("paramEmitRate", 50.0f);
@@ -5734,13 +5726,13 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
    const float wdxG = sinf(windRadG), wdyG = cosf(windRadG);
    // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
    // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
-  // 扩展量 ∝ 风感度: wf=0 不扩展, wf=15(满) 扩展 0.30
+   // 扩展量 ∝ 风感度(#2902: 0~2线性, wf=0 不扩展, 扩展系数0.30×wf/15温和辅助)
   float upShiftX = 0.0f, upShiftY = 0.0f; // 中心偏移 (向逆风方向)
   float upSizeX = 0.0f, upSizeY = 0.0f;   // 尺寸增加
   if (!volInside && !meteorInside) { // 流星发射域恒锚图片内, 禁图外扩展
-    float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
+    float wf = std::clamp(s.paramWindFactor, 0.0f, 2.0f);
     if (wf > 0.01f) {
-      // wf 范围 0~15, 归一化到 0~1, 扩展系数 0.30×(wf/15)
+      // wf 范围 0~2, 扩展系数 0.30×(wf/15) (wf=1≈0.02图宽, 与旧默认观感同量级)
       float f = 0.30f * (wf / 15.0f);
       // shift = -windDir * dim * f * 0.5: 向逆风方向偏移半个扩展量
       upShiftX = -wdxG * sw * f * 0.5f;
@@ -6090,7 +6082,7 @@ void ParticleUI::applyEmitterPoseFS(const ParticleSettings &s,
   // 逆风扩展 (mode0同款公式, 域=整屏): 风生粒子从屏外逆风侧生成再吹入
   float upShiftX = 0.0f, upShiftY = 0.0f, upSizeX = 0.0f, upSizeY = 0.0f;
   {
-    float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
+    float wf = std::clamp(s.paramWindFactor, 0.0f, 2.0f);
     if (wf > 0.01f) {
       float f = 0.30f * (wf / 15.0f);
       upShiftX = -wdxG * sw * f * 0.5f;
@@ -6352,9 +6344,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
           e.lifeOverride = 2.0f;
         e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
         // 质量由面板 paramMass 决定 (默认0: 升腾靠体积特效); 禁强制改写
-        // 分离域 ∝ 风感度: 0→4, 1→12
-        float wf = std::clamp(s.paramWindFactor, 0.0f, 1.0f);
-        float sep = 4.0f * (1.0f + 2.0f * wf);
+        // 分离域 ∝ 风感度(#2902: 0~2线性, ×0.2折算→wf1.0=旧默认0.2观感, 0→4, 2→7.2)
+        float wf = std::clamp(s.paramWindFactor, 0.0f, 2.0f);
+        float sep = 4.0f * (1.0f + 0.4f * wf);
         e.sizeX = sep;
         e.sizeY = sep;
         e.sizeZ = 24.0f;

@@ -87,7 +87,7 @@ struct ParticleSettings {
   int paramMeshIdx = 0;      // 模型/形状索引
   float paramGravity = 9.8f; // 固定常量 (保留用于序列化兼容)
   // 空气阻力从质量推导(无独立阻力参数)
-  float paramWindFactor = 2.0f;
+  float paramWindFactor = 1.0f;  // 风感度(#2902: 0~2线性, 默认1.0)
   float paramSize = 20.0f;
   float paramLife = 10.0f;
   float paramEmitRate = 50.0f;
@@ -533,7 +533,7 @@ private:
   std::string selectedTypeNameMemo_;
   float paramGravity_ = 9.8f; // 固定常量, 不再可调
   // 空气阻力从质量推导(无独立阻力参数)
-  float paramWindFactor_ = 2.0f;
+  float paramWindFactor_ = 1.0f;  // 风感度(#2902: 0~2线性, 默认1.0)
   float paramSize_ = 20.0f;
   float paramLife_ = 10.0f;
   float paramEmitRate_ = 50.0f;
