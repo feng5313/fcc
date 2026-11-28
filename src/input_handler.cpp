@@ -1454,10 +1454,14 @@ static bool isCtrlPtMenuAction(const std::string &a, bool editorMode) {
 // glfwKey: 源按键(0=编程调用, 仅exit的Esc特判用);
 // popupClosedThisKey/deferredNav: 同批动作间共享状态(close_popup后同键
 // exit不退出; 导航类延迟到批末执行)。
+// editorExitThisKey(#2906/#14777): 同批已请求退出编辑器 → exit不再退出程序。
+// Esc 同时绑定 editor_exit/close_popup/exit, 三者必须按「界面优先 → 退出编辑器
+// → 退出程序」互斥, 只走一条路(绑定表顺序与用户改绑均不可靠)。
 static void dispatchUIAction(const std::string &action, ViewerState &v,
                              int glfwKey,
                              bool &popupClosedThisKey,
-                             std::string &deferredNav) {
+                             std::string &deferredNav,
+                             bool &editorExitThisKey) {
       // 快速渲染模式(无GPU/VM)旁路态下物理模拟未初始化, 特效运行类action
       // 统一禁用(菜单已同步隐藏)
       // (#2361) fastRenderBypass=仅旁路档; 用户授权档解锁(粒子池已按档分缩)。
@@ -1479,12 +1483,20 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       }
       // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
       if (action == "exit") {
+        // (#2906/#14777) 界面优先(#2220钦定: Esc先关ImGui界面, 没开界面才退出):
+        // 必须前置于编辑器判定 — 编辑器内打开右键菜单/面板时按Esc只关界面,
+        // 不得连带退出编辑器或退出程序。
+        if (popupClosedThisKey)
+          return;   // 单动作粒度=函数返回
         // 编辑器激活时: exit键改为退出编辑器(带保存提示), 不退出程序
         if (editor::isEditorActive()) {
           editor::requestExitEditor();
+          editorExitThisKey = true;
           return;   // 单动作粒度=函数返回
         }
-        if (popupClosedThisKey)
+        // (#2906/#14777) 同批已由 editor_exit 退出编辑器 → 本键不再退出程序
+        // (旧行为依赖 close_popup③「面板仍注册」偶然兜底, 无面板时Esc会连程序一起退出)
+        if (editorExitThisKey)
           return;   // 单动作粒度=函数返回
         // 插件全屏UI（如预览条）打开时：仅 Esc 先关 UI 不退出（同键有 explorer_close）。
         // Q 等其它 exit 绑定仍应直接退出程序。
@@ -2074,9 +2086,12 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 编辑器模式: 由handleKeys统一处理
         if (editor::isEditorActive()) return; 
       } else if (action == "editor_exit") {
-        // 编辑器模式: 退出编辑器
-        if (editor::isEditorActive()) {
+        // 编辑器模式: 退出编辑器。界面优先(#2906/#14777): 本键已关闭ImGui界面
+        // 则不再退出编辑器; 同批已请求过退出(editor_exit/exit任一路径)则不重复。
+        if (editor::isEditorActive() && !popupClosedThisKey &&
+            !editorExitThisKey) {
           editor::requestExitEditor();
+          editorExitThisKey = true;
         }
       } else if (action == "editor_preview") {
         // 编辑器预览模式切换: 看图模式语义预览fcp图片/动画 (v键)
@@ -2353,8 +2368,9 @@ bool executeUIActionNow(const std::string &action) {
     return false;
   auto &v = g_viewer;
   bool popupClosed = false;
+  bool editorExit = false;
   std::string deferredNav;
-  dispatchUIAction(action, v, 0, popupClosed, deferredNav);
+  dispatchUIAction(action, v, 0, popupClosed, deferredNav, editorExit);
   if (!deferredNav.empty())
     execDeferredNav(deferredNav);
   return true;
@@ -2472,6 +2488,7 @@ static void processKeyboard(double curTime) {
             has("stop_recording") || has("toggle_capture_panel") ||
             has("screenshot_fullscreen") || has("screenshot")) {
           bool dummyClosed = false;
+          bool dummyEditorExit = false;
           std::string dummyNav;
           for (const auto &a : acts) {
             if (a == "toggle_debug_server" || a == "toggle_llm_chat" ||
@@ -2479,7 +2496,7 @@ static void processKeyboard(double curTime) {
                 a == "stop_recording" || a == "toggle_capture_panel" ||
                 a == "screenshot_fullscreen" || a == "screenshot")
               dispatchUIAction(a, v, glfwKey, dummyClosed,
-                               dummyNav);
+                               dummyNav, dummyEditorExit);
           }
           break;
         }
@@ -2659,9 +2676,22 @@ static void processKeyboard(double curTime) {
     // 这样切换图片不会影响其他操作在同一张图片上执行
     std::string deferredNav; // "next_image" or "prev_image", 延迟执行
     bool popupClosedThisKey = false; // close_popup是否已处理（防止同键exit重复退出）
-    for (auto &action : actions)
+    bool editorExitThisKey = false;  // (#2906/#14777) 同批已请求退出编辑器
+
+    // (#2906/#14777) close_popup 恒定优先执行: Esc 同绑 editor_exit/close_popup/
+    // exit, 而绑定表顺序(默认 editor_exit 在前)+用户改绑均不可靠 → 先跑关闭链,
+    // 关到界面则同键其余退出动作(编辑器/程序)全部让位(#2220钦定语义)。
+    if (std::find(actions.begin(), actions.end(), "close_popup") !=
+        actions.end())
+      dispatchUIAction("close_popup", v, glfwKey, popupClosedThisKey,
+                       deferredNav, editorExitThisKey);
+
+    for (auto &action : actions) {
+      if (action == "close_popup")
+        continue; // 已在上方优先执行
       dispatchUIAction(action, v, glfwKey,
-                       popupClosedThisKey, deferredNav);
+                       popupClosedThisKey, deferredNav, editorExitThisKey);
+    }
 
     execDeferredNav(deferredNav);
   }
