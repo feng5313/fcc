@@ -921,34 +921,20 @@ static bool wireframeStrokeAnchors(const std::vector<std::pair<float,float>>& pt
 }
 
 // ============================================================================
-// (#2896风主令#14692/#14693) 矢量图笔迹收尾**通用控制点合并链** — 所有画笔共用
-// (原#14568喷枪专用合并拓展为通用; 像素模式不合并#14694: 收尾烧录像素层,
-//  锚点不持久, pxGrps须与实时渲染逐位一致)
-//
-// 密集采样组(绘画中每≥2px一点, 一条笔画可达数百~数千锚点)→稀疏贝塞尔控制点:
-// ① 组构建: 同位置连续点合并, 压力累加=停留叠加次数(#14526, 与实时链同式);
-//    喷枪另把<2显示px位移并入同组(实时idle叠加单元的生成条件=本帧无新采样点),
-//    抖动/慢速停留的叠加次数因此不丢(#14699"不能丢失原始信息");
-// ② 强制锚点=首尾组 + 喷枪停留峰(p>1, 浓度台阶不可线性插值); 峰输出**同位置重叠
-//    3控制点**[sideL(基浓度),main(叠加次数N),sideR(基浓度)] — #14531/#14558老实现
-//    效果良好的规则, 曾被#14568改写为"峰±相邻移动组"而丢失(→端点只剩1点=端点与
-//    连线不可能不同浓度#14698)。side点沿前后**路径方向**微偏移0.5画布px: 破
-//    "采样点压力=最近锚点"的同位平局(平局取先入者→sideL的1掩盖main的N=浓斑失效
-//    #14700仿真实证), 偏移共线于路径=形状零偏差, 叠加梯度 confined 在±0.5px内 →
-//    连线保持均匀基浓度不被浓斑拖浓;
-// ③ 几何合并: 强制点之间各段→fitFreehandCurveAnchors开放RDP(容差=2×precision
-//    显示px; CR弦高偏差≈eps/4→渲染偏差≈precision): 共线直线合并为两端点、
-//    曲线弧拐点保留、尖角[入,角,角,出]4锚结构化 — 贝塞尔/centripetal CR特性
-//    用少量控制点精确表达形状(旧密集锚点=完全没用贝塞尔特性的根因);
-// ④ 压力保真补点: 被③删除的采样点压力由相邻保留锚点段内线性插值复现(渲染链
-//    computeEdgeDabs #14524同式), 仅插值偏差>kPressEps(压感急变)才补控制点;
-// ⑤ 喷枪沉积守恒: 渲染端每采样段≥1枚dab ⇒ dab枚数∝弧数×8段(短弧)或弧长/dab间距
-//    (长弧)。合并减少锚点=减少dab枚数=ADD累积浓度骤降(#14696"叠加少了很多")。
-//    密度入压力 p=基线该Voronoi格dab数/合并该格dab数(main保留叠加次数不覆盖) →
-//    rep=round(p)展开同量单位dab, 总沉积与合并前守恒;
-// ⑥ 去重: 相邻<1显示px合并(首尾恒保留, 同位置语义点永不删);
-//    闭合曲线首尾重合去尾(环无重复点)。
-// out=归一化锚点(与实时渲染同一坐标口径), pressure=该锚点原始压力。
+// (#2896风主令#14692~#14702) 矢量图笔迹收尾**通用控制点合并链** — 所有画笔共用
+// (像素模式不合并#14694: 收尾烧录像素层, pxGrps须与实时渲染逐位一致)
+// 密集采样组(一条笔画数百~数千组)→稀疏贝塞尔控制点, 六步:
+// ① 组构建=与实时链vecStrokeAddGrp逐位一致的精确同位置累加(压力=叠加次数): g即
+//    实时渲染真基线, 任何粗化都会让⑤低估基线dab数→合并后淡(#14701根修);
+// ② 峰单元(喷枪): 精确停留组+抖动簇(手抖往返), N按渲染端承载采样数折算;
+// ③ 重叠控制点结构(#14698老语义): 起点[main在首,sideR]/终点[sideL,main在尾]=每端点
+//    重叠2控制点(曲线首/末采样重合main→初始dab与终点补dab取N, #14702根修), 内部峰
+//    [sideL,main,sideR]=3点; side沿来路/去向偏kOff破最近锚点平局+承载两侧连线浓度;
+//    单元间普通组→fitFreehandCurveAnchors开放RDP稀疏化(贝塞尔特性根修#14692);
+// ④ 压力保真补点: 段内插值偏差>kPressEps才补(渲染computeEdgeDabs #14524同式);
+// ⑤ 沉积守恒: p=max(p,基线格dab数/合并格dab数)→渲染端rep=round(p)展开同量单位dab;
+// ⑥ <1显示px去重(语义点豁免)+闭合首尾重合去尾。
+// out=归一化锚点(与实时渲染同一坐标口径), pressure=该锚点压力/叠加次数/密度。
 static void vecStrokeMergeAnchors(const std::vector<std::pair<float,float>>& pts,
                                   const std::vector<float>& pressures,
                                   const Layer::VectorStyle& st, bool closed,
@@ -959,20 +945,14 @@ static void vecStrokeMergeAnchors(const std::vector<std::pair<float,float>>& pts
     const float cw=(float)ctx.canvasW,ch=(float)ctx.canvasH;
     const float scale=v.scale>0.01f?v.scale:1.f;
     struct G{float x,y,p;};
-    // ① 组构建(与实时链vecStrokeAddGrp同式): 同位置连续点合并=压力累加(叠加次数);
-    //    喷枪另把<2显示px位移并入同一组——实时idle叠加单元的生成条件正是"本帧无
-    //    新采样点(移动<2px显示)", 抖动/慢速停留的叠加次数因此不丢(#14699)
-    const float thrC=2.f/scale;
+    // ① 组构建(与实时链vecStrokeAddGrp逐位一致): 仅精确同位置连续点合并, 压力累加=
+    //    停留叠加次数。慢画/抖动时实时链每idle tick生成独立密集组(每弧渲染端≥1枚
+    //    dab), 亚阈值合并会粗化真基线→⑤按粗化g低估基线dab数→合并后必淡(#14701根修)
     std::vector<G> g;g.reserve(pts.size());
     for(size_t i=0;i<pts.size();i++){
         float p=(i<pressures.size())?pressures[i]:1.f;
-        bool same=!g.empty()&&g.back().x==(float)pts[i].first&&
-                  g.back().y==(float)pts[i].second;
-        if(!same&&!g.empty()&&st.shape==2){
-            float dx=(float)pts[i].first-g.back().x,dy=(float)pts[i].second-g.back().y;
-            same=dx*dx+dy*dy<thrC*thrC;
-        }
-        if(same)g.back().p+=p;   // 压力承载叠加次数(#14526)
+        if(!g.empty()&&g.back().x==(float)pts[i].first&&g.back().y==(float)pts[i].second)
+            g.back().p+=p;   // 压力承载叠加次数(#14526)
         else g.push_back({(float)pts[i].first,(float)pts[i].second,p});
     }
     if(g.empty())g.push_back({cw*0.5f,ch*0.5f,1.f});   // RPC空笔迹兜底(原口径)
@@ -992,112 +972,173 @@ static void vecStrokeMergeAnchors(const std::vector<std::pair<float,float>>& pts
     const float spacing=std::max(1.f,st.size*0.5f*0.25f);
     auto dabEst=[&](float len){ return std::max(8.f,len/spacing+1.f); };
     const float kOff=0.5f;   // side点沿路径微偏移(画布px; ≪笔宽与拟合容差=形状无损)
-    // ② 强制锚点: 首尾组 + 喷枪停留峰(浓度台阶)。峰**不连带±相邻移动组**(它们是
-    //    普通移动点, 交③段拟合合并 → 连线保持基浓度)
-    std::vector<char> force(n,0);
-    force[0]=1;force[n-1]=1;
-    if(st.shape==2)
-        for(int i=0;i<n;i++)
-            if(g[i].p>1.0001f)force[i]=1;
-    // ③ 逐段几何拟合(ancIdx=锚点最近组索引供④⑤定位; ancDup=同位置语义点不去重;
-    //    ancMain=叠加主点不参与密度覆盖)
-    std::vector<Layer::CurvePt> anc;
-    std::vector<int> ancIdx;
-    std::vector<char> ancDup,ancMain;
-    auto pushAnc=[&](float nx,float ny,float p,int idx,char dup,char main){
-        anc.push_back({nx,ny,p});ancIdx.push_back(idx);
-        ancDup.push_back(dup);ancMain.push_back(main);
-    };
-    auto pushAncAt=[&](size_t at,float nx,float ny,float p,int idx){
-        anc.insert(anc.begin()+at,{nx,ny,p});ancIdx.insert(ancIdx.begin()+at,idx);
-        ancDup.insert(ancDup.begin()+at,0);ancMain.insert(ancMain.begin()+at,0);
-    };
-    int j=0;
-    while(j<n){
-        if(force[j]){
-            if(st.shape==2&&g[j].p>1.0001f){
-                // 同位置重叠3控制点[sideL(基浓度),main(叠加次数N),sideR(基浓度)];
-                // side点沿前后**路径方向**微偏移kOff: 破"采样点压力=最近锚点"的同位
-                // 平局(平局取先入者, sideL的1会掩盖main的N=浓斑失效#14700), 且偏移
-                // 共线于路径=形状零偏差; 叠加梯度 confined 在±kOff内=连线不被拖浓
-                float fx=0.f,fy=0.f;
-                if(j+1<n){fx=g[j+1].x-g[j].x;fy=g[j+1].y-g[j].y;}
-                else if(j>0){fx=g[j].x-g[j-1].x;fy=g[j].y-g[j-1].y;}
-                float lf=std::sqrt(fx*fx+fy*fy);
-                if(lf<1e-6f){fx=1.f;fy=0.f;lf=1.f;}else{fx/=lf;fy/=lf;}
-                float bx=fx,by=fy;   // 行进方向(无前置锚点时=前进方向)
-                if(!anc.empty()){
-                    bx=g[j].x-anc.back().x*cw;by=g[j].y-anc.back().y*ch;
-                    float lb=std::sqrt(bx*bx+by*by);
-                    if(lb<1e-6f){bx=fx;by=fy;}else{bx/=lb;by/=lb;}
+    // ② 峰单元识别(喷枪叠加语义): 精确停留组(p>1.0001)+抖动簇(锚定吸收距簇首<3×采样阈
+    //    的连续同压组; 组数>=3且路径长>3×跨度=手抖往返而非单向推进, 慢画不成簇)。
+    //    N=簇内弧基线dab数/承载采样数(main渲染端承载=起点初始dab+近侧满rep采样, 仿真
+    //    merge_sim4标定: 起点5/终点4/内部8); 质心位置形状无损(±跨度≪拟合容差)。
+    //    首尾组恒成单元(#14702起始点几乎不会生成2个叠加控制点→必然丢失浓度), 已被峰
+    //    簇覆盖(rep==0或end==n-1)不重复; 非喷枪无叠加语义→单元仅首尾(单锚发射)。
+    struct Peak{int rep,end;float x,y,N;};
+    std::vector<Peak> units;
+    const bool air=(st.shape==2);
+    if(air){
+        const float clR=6.f/scale,clR2=clR*clR;
+        for(int i=0;i<n;){
+            if(g[i].p>1.0001f){units.push_back({i,i,g[i].x,g[i].y,g[i].p});i++;continue;}
+            int j=i+1;
+            while(j<n){
+                float dx=g[j].x-g[i].x,dy=g[j].y-g[i].y;
+                if(dx*dx+dy*dy>=clR2||g[j].p>1.0001f)break;
+                j++;
+            }
+            j--;
+            int cnt=j-i+1;
+            if(cnt>=3){
+                float cx=0.f,cy=0.f,path=0.f,arcsum=0.f;
+                for(int s=i;s<=j;s++){cx+=g[s].x;cy+=g[s].y;}
+                cx/=(float)cnt;cy/=(float)cnt;
+                float span=std::hypot(g[j].x-g[i].x,g[j].y-g[i].y);
+                for(int s=i;s<j;s++){
+                    float d=std::hypot(g[s+1].x-g[s].x,g[s+1].y-g[s].y);
+                    path+=d;arcsum+=dabEst(d);
                 }
-                pushAnc((g[j].x-bx*kOff)/cw,(g[j].y-by*kOff)/ch,1.f,j,1,0);  // sideL
-                pushAnc(g[j].x/cw,g[j].y/ch,g[j].p,j,1,1);                    // main
-                pushAnc((g[j].x+fx*kOff)/cw,(g[j].y+fy*kOff)/ch,1.f,j,1,0);  // sideR
-            }else{
-                pushAnc(g[j].x/cw,g[j].y/ch,g[j].p,j,0,0);
+                if(path>3.f*span){
+                    float denom=(i==0)?5.f:(j==n-1)?4.f:8.f;
+                    units.push_back({i,j,cx,cy,std::max(arcsum/denom,g[i].p)});
+                    i=j+1;continue;
+                }
             }
-            j++;continue;
+            i++;
         }
-        int k=j;
-        while(k<n&&!force[k])k++;              // 非强制段[j,k), 端点=强制组 j-1/k
-        std::vector<ImVec2> seg;
-        seg.reserve((size_t)(k-j+1));
-        for(int s=j-1;s<=k;s++)seg.push_back({g[s].x/cw,g[s].y/ch});
-        std::vector<ImVec2> fitted=fitFreehandCurveAnchors(
-            seg,(int)seg.size(),dispW,dispH,prec,true);
-        for(size_t f=1;f+1<fitted.size();f++){   // 中间锚点(两端强制点跳过)
-            int bi=j-1;float best=1e30f;
-            for(int s=j;s<k;s++){
-                float dx=g[s].x/cw-fitted[f].x,dy=g[s].y/ch-fitted[f].y;
-                float d2=dx*dx+dy*dy;
-                if(d2<best){best=d2;bi=s;}
-            }
-            pushAnc(fitted[f].x,fitted[f].y,g[bi].p,bi,0,0);
-        }
-        j=k;
     }
-    // ④ 压力保真补点(每轮补区间内最大偏差点; 预算32; side点压=1使喷枪静默)
+    bool cov0=false,covN=false;
+    for(const Peak&u:units){if(u.rep==0)cov0=true;if(u.end==n-1)covN=true;}
+    if(!cov0)units.insert(units.begin(),{0,0,g[0].x,g[0].y,g[0].p});
+    if(!covN)units.push_back({n-1,n-1,g[n-1].x,g[n-1].y,g[n-1].p});
+    // ③ 锚点发射+段拟合。重叠结构(ca4c649b6老语义, #14698"每端点重叠2个控制点/每个
+    //    点最多3个"): 起点=[main在首,sideR]→曲线首采样重合main=初始dab压力N; 终点=
+    //    [sideL,main在尾]→末采样重合main=终点补描dab压力N; 内部峰=[sideL,main,sideR]
+    //    =基线"峰组±邻弧各4采样取N"逐位对应。side点沿来路/去向偏kOff: 破最近锚点同位
+    //    平局(平局取先入者)且承载两侧连线浓度。单元间普通组→开放RDP段拟合(贝塞尔稀疏
+    //    化, 峰吸收簇内组不参与)。ancPos=④⑤格位置(sideL=rep/sideR=end/普通=idx/main
+    //    无格), ancEnd=簇尾(吸收弧区间[rep,end)), ancDup=同位语义点豁免去重
+    enum{K_MAIN=0,K_SL=1,K_SR=2,K_NORM=3};
+    std::vector<Layer::CurvePt> anc;
+    std::vector<int> ancPos,ancEnd;
+    std::vector<char> ancKind,ancDup;
+    auto pushAnc=[&](float nx,float ny,float p,int pos,int end,char kind,char dup){
+        anc.push_back({nx,ny,p});ancPos.push_back(pos);ancEnd.push_back(end);
+        ancKind.push_back(kind);ancDup.push_back(dup);
+    };
+    for(size_t ui=0;ui<units.size();ui++){
+        const Peak&u=units[ui];
+        int r=u.rep,e=u.end;float x=u.x,y=u.y;
+        bool first=ui==0,last=ui+1==units.size();
+        float fx,fy,bx,by;   // 去向/来路单位向量(画布px)
+        if(e+1<n){fx=g[e+1].x-x;fy=g[e+1].y-y;}
+        else if(r>0){fx=x-g[r-1].x;fy=y-g[r-1].y;}
+        else{fx=1.f;fy=0.f;}
+        if(r>0){bx=g[r-1].x-x;by=g[r-1].y-y;}
+        else if(e+1<n){bx=x-g[e+1].x;by=y-g[e+1].y;}
+        else{bx=-1.f;by=0.f;}
+        float lf=std::hypot(fx,fy);if(lf<1e-6f){fx=1.f;fy=0.f;}else{fx/=lf;fy/=lf;}
+        float lb=std::hypot(bx,by);if(lb<1e-6f){bx=-1.f;by=0.f;}else{bx/=lb;by/=lb;}
+        if(!air){
+            pushAnc(x/cw,y/ch,u.N,r,r,K_NORM,0);
+        }else if(first){
+            pushAnc(x/cw,y/ch,u.N,-1,e,K_MAIN,1);
+            pushAnc((x+fx*kOff)/cw,(y+fy*kOff)/ch,1.f,e,e,K_SR,1);
+        }else if(last){
+            pushAnc((x+bx*kOff)/cw,(y+by*kOff)/ch,1.f,r,r,K_SL,1);
+            pushAnc(x/cw,y/ch,u.N,-1,e,K_MAIN,1);
+        }else{
+            pushAnc((x+bx*kOff)/cw,(y+by*kOff)/ch,1.f,r,r,K_SL,1);
+            pushAnc(x/cw,y/ch,u.N,-1,e,K_MAIN,1);
+            pushAnc((x+fx*kOff)/cw,(y+fy*kOff)/ch,1.f,e,e,K_SR,1);
+        }
+        if(ui+1<units.size()){
+            int s0=e+1,s1=units[ui+1].rep-1;
+            if(s1>=s0){
+                std::vector<ImVec2> seg;seg.reserve((size_t)(s1-s0+3));
+                seg.push_back({x/cw,y/ch});
+                for(int s=s0;s<=s1;s++)seg.push_back({g[s].x/cw,g[s].y/ch});
+                seg.push_back({units[ui+1].x/cw,units[ui+1].y/ch});
+                std::vector<ImVec2> fitted=fitFreehandCurveAnchors(
+                    seg,(int)seg.size(),dispW,dispH,prec,true);
+                for(size_t f=1;f+1<fitted.size();f++){
+                    int bi=s0;float best=1e30f;
+                    for(int s=s0;s<=s1;s++){
+                        float dx=g[s].x/cw-fitted[f].x,dy=g[s].y/ch-fitted[f].y;
+                        float d2=dx*dx+dy*dy;
+                        if(d2<best){best=d2;bi=s;}
+                    }
+                    pushAnc(fitted[f].x,fitted[f].y,g[bi].p,bi,bi,K_NORM,0);
+                }
+            }
+        }
+    }
+    // 峰吸收弧区间(④⑤共用): 簇内弧基线沉积由main的N承载, 不得重复计入连线密度或补点
+    auto inPeakArc=[&](int s){
+        for(const Peak&u:units)if(u.rep<=s&&s<u.end)return true;
+        return false;
+    };
+    // ④ 压力保真补点(每轮补区间内最大偏差点; 预算32; main邻接区间=浓度台阶不插值)
     const float kPressEps=0.05f;
     for(int budget=32;budget>0;budget--){
         float worst=kPressEps;int insAt=-1,insIdx=-1;
         for(size_t m=0;m+1<anc.size();m++){
-            int u=ancIdx[m],w=ancIdx[m+1];
+            if(ancKind[m]==K_MAIN||ancKind[m+1]==K_MAIN)continue;
+            int u=ancPos[m],w=ancPos[m+1];
             if(w<=u+1)continue;
             float pu=anc[m].pressure,pw=anc[m+1].pressure;
             for(int s=u+1;s<w;s++){
+                if(inPeakArc(s))continue;
                 float t=(float)(s-u)/(float)(w-u);
-                float e=std::abs(g[s].p-(pu+(pw-pu)*t));
-                if(e>worst){worst=e;insAt=(int)m+1;insIdx=s;}
+                float ev=std::abs(g[s].p-(pu+(pw-pu)*t));
+                if(ev>worst){worst=ev;insAt=(int)m+1;insIdx=s;}
             }
         }
         if(insIdx<0)break;
-        pushAncAt((size_t)insAt,g[insIdx].x/cw,g[insIdx].y/ch,g[insIdx].p,insIdx);
+        anc.insert(anc.begin()+insAt,{g[insIdx].x/cw,g[insIdx].y/ch,g[insIdx].p});
+        ancPos.insert(ancPos.begin()+insAt,insIdx);ancEnd.insert(ancEnd.begin()+insAt,insIdx);
+        ancKind.insert(ancKind.begin()+insAt,(char)K_NORM);ancDup.insert(ancDup.begin()+insAt,0);
     }
-    // ⑤ 喷枪沉积守恒(#14696/#14699"叠加效果不能变"): 渲染端每采样段≥1枚dab ⇒
-    //    dab枚数∝弧数×8段(短弧)或弧长/spacing(长弧)。合并减少锚点=减少dab数=ADD
-    //    浓度骤降。密度入压力: p=基线该Voronoi格dab数/合并该格dab数 → 渲染端按
-    //    rep=round(p)展开同量单位dab, 总沉积与合并前守恒。main保留叠加次数不覆盖。
-    if(st.shape==2){
-        for(size_t m=0;m<anc.size();m++){
-            if(ancMain[m])continue;
-            int u=(m>0)?(ancIdx[m-1]+ancIdx[m])/2:0;
-            int w=(m+1<anc.size())?(ancIdx[m]+ancIdx[m+1])/2:n-1;
-            if(w<u)std::swap(u,w);
-            u=std::clamp(u,0,n-1);w=std::clamp(w,0,n-1);
+    // ⑤ 喷枪沉积守恒(#14696/#14701"叠加效果不能丢"): 渲染端每采样段≥1枚dab ⇒ dab枚数
+    //    ∝弧数×8段(短弧)或弧长/spacing(长弧), 合并减锚点=减dab=ADD浓度骤降。密度入
+    //    压力: 非main锚按格位置Voronoi分区(sideL=rep/sideR=end使簇内弧自然让给main),
+    //    p=max(p,min(基线格dab数/合并格dab数,256)) → 渲染端rep=round(p)展开同量单位
+    //    dab(无上限, editor_vector.cpp停留展开)。main格空=保持叠加次数N。侧点cell只计
+    //    外侧半份: 端点弧main侧4枚由N承载, 计入会稀释连线密度(仿真标定#14701线中段)
+    if(air){
+        std::vector<size_t> posm;
+        for(size_t m=0;m<anc.size();m++)if(ancKind[m]!=K_MAIN)posm.push_back(m);
+        for(size_t mi=0;mi<posm.size();mi++){
+            size_t m=posm[mi];int pos=ancPos[m];
+            int lo=(mi>0)?(ancPos[posm[mi-1]]+pos)/2:0;
+            int hi=(mi+1<posm.size())?(pos+ancPos[posm[mi+1]])/2:n-1;
+            if(hi<lo)std::swap(lo,hi);
             float baseN=0.f;
-            for(int s=u;s<w;s++){
-                float dx=g[s+1].x-g[s].x,dy=g[s+1].y-g[s].y;
-                baseN+=dabEst(std::sqrt(dx*dx+dy*dy));
+            for(int s=lo;s<hi;s++){
+                if(inPeakArc(s))continue;
+                baseN+=dabEst(std::hypot(g[s+1].x-g[s].x,g[s+1].y-g[s].y));
             }
-            float cell=0.f;
-            if(m>0){float dx=(anc[m].x-anc[m-1].x)*cw,dy=(anc[m].y-anc[m-1].y)*ch;
-                    cell+=0.5f*dabEst(std::sqrt(dx*dx+dy*dy));}
-            if(m+1<anc.size()){float dx=(anc[m+1].x-anc[m].x)*cw,
-                                dy=(anc[m+1].y-anc[m].y)*ch;
-                    cell+=0.5f*dabEst(std::sqrt(dx*dx+dy*dy));}
+            float cell=0.f;char k=ancKind[m];
+            auto halfCell=[&](size_t o){
+                float dx=(anc[o].x-anc[m].x)*cw,dy=(anc[o].y-anc[m].y)*ch;
+                cell+=0.5f*dabEst(std::hypot(dx,dy));
+            };
+            if(k==K_NORM){
+                if(m>0)halfCell(m-1);
+                if(m+1<anc.size())halfCell(m+1);
+            }else if(k==K_SL){          // 外侧=前一锚(main侧半份不计)
+                if(m>0&&ancKind[m-1]!=K_MAIN)halfCell(m-1);
+                else if(m>1)halfCell(m-2);
+            }else{                      // K_SR: 外侧=后一锚
+                if(m+1<anc.size()&&ancKind[m+1]!=K_MAIN)halfCell(m+1);
+                else if(m+2<anc.size())halfCell(m+2);
+            }
             float dens=baseN/std::max(cell,1.f);
-            anc[m].pressure=std::max(anc[m].pressure,std::min(dens,32.f));
+            anc[m].pressure=std::max(anc[m].pressure,std::min(dens,256.f));
         }
     }
     // ⑥ 去重: 相邻<1显示px合并(首尾恒保留, 同位置语义点永不删);
