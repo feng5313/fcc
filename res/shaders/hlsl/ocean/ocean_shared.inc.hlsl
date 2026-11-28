@@ -98,7 +98,8 @@ cbuffer CB : register(b0) {
 #define windVX       r20.x
 #define windVZ       r20.y
 #define cloudDens    r20.z
-#define morphPhase   r20.w   // #2589 演化相位(CPU积分实时连续; dx11_ocean已填)
+#define morphPhase   r20.w   // #2908 morphEff 插值相位 (与天空 crossfade 同节奏
+                             // 连续推进; dx11_ocean 填 csp.morphEff, 3D噪声z轴坐标)
 #define oceanHorizon r21.x
 #define hdrOut       r21.y    // #2564: 1=主RT线性光 (输出线性·exposure, scene采样免解码)
 #define cloudBrushOn r21.z    // #2663 云轨迹交互 (云影与天空云同步调制)
@@ -364,16 +365,19 @@ float oceanCloudDensity(float3 p) {
     float shape = skFbm3(q * 4.0, 3, 2.0, 0.5);
     float base = skRemap(shape, 0.30, 0.75, 0.82, 0.95);
     float2 wq = (p.xz - float2(windVX, windVZ) * time) / 12500.0;
-    // #2589 r2 变形场双固定场crossfade(同步ps_clouds): 旧闭环圆周平移
-    // =采样域平移, e=1时平移速度>风速 → 云飘向偏离风向随相位转动;
-    // 零平移纯形态演化 — 两组固定fbm场按morphPhase(实时连续)cos包络
-    // 交叉淡化=天气图原地重组(生长消亡), cos在wrap[0,1)无缝
-    float mfade = 0.5 - 0.5 * cos(morphPhase * 6.2831853);
-    float2 morphA = float2(skFbm2(wq * 1.146 + 5.2, 2, 2.5, 0.55),
-                           skFbm2(wq * 1.146 + 9.7, 2, 2.5, 0.55)) - 0.44;
-    float2 morphB = float2(skFbm2(wq * 1.146 + 77.3, 2, 2.5, 0.55),
-                           skFbm2(wq * 1.146 + 41.9, 2, 2.5, 0.55)) - 0.44;
-    float2 morph = lerp(morphA, morphB, mfade);
+    // #2908 方案A (同步 ps_clouds weatherAt 根修): morph = 3D 噪声 z 轴连续
+    // 推进 — 旧 morphA/morphB 双固定场按 morphPhase 的 cos 包络交叉淡化 =
+    // 两形态 6.7s 往返摆动 (与天空云同病灶; 影随云动时不同步的「节奏反复」
+    // 组成部分)。morphPhase 现为 dx11_ocean 填入的 morphEff 插值相位 (与天空
+    // crossfade 同节奏连续推进, 见 cloudShowParams); z=morphPhase·2.2 与天空
+    // kMorphZ 同标度 (呼吸感联动: Δz≈k·0.15·e·周期 自归一)。wq·1.146 标度 /
+    // warp 幅度 1.66 / wb 域 (·2.50+77.7) 与 x/y 偏移去相关 (5.2/9.7) 逐项
+    // 保持; 用 skFbm3P (真 Perlin C², skFbm3 的标量 normalize=sign() 退化
+    // 对角平面波 = 斑驳源)。
+    float2 morph = float2(skFbm3P(float3(wq * 1.146 + 5.2, morphPhase * 2.2),
+                                  2, 2.5, 0.55),
+                          skFbm3P(float3(wq * 1.146 + 9.7, morphPhase * 2.2),
+                                  2, 2.5, 0.55)) - 0.44;
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
     wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
     float wc = saturate(cloudCover) * wb;

@@ -1120,9 +1120,10 @@ void frame() {
     cb.casc1[2] = ci1.dispScale; cb.casc1[3] = ci1.normScale;
     cb.fftOn = fftOn ? 1.0f : 0.0f;
     cb.normalStr = 1.0f;
-    // 云影 (#2100/#2865): 云场参数与 dx11_sky **show 冻结快照**同源 (noiseScale=
-    // 1/900 在 shader 端硬编码) — 影子密度场与可见云逐点对齐、漂速同标度、
-    // 演化相位同一冻结域 (拖滑条期间影子不抢跑)
+    // 云影 (#2100/#2865/#2908): 云场参数与 dx11_sky **show 冻结快照**同源
+    // (noiseScale=1/900 在 shader 端硬编码) — 影子密度场与可见云逐点对齐、
+    // 漂速同标度、演化相位为 prev/show 冻结值按 crossfade 揭示进度的插值
+    // (与天空云同节奏连续演化, 拖滑条期间影子不抢跑)
     cb.cloudShadow = p.cloudShadow;
     cb.cloudBase = csp.altitude;
     cb.cloudThick = csp.thickness;
@@ -1130,7 +1131,9 @@ void frame() {
     cb.windVX = st.cloudWindX * csp.advectK;   // (#2865) 与云 march/场平流同源常量
     cb.windVZ = st.cloudWindZ * csp.advectK;   // (旧 ×10 = 影子漂速 16× 于云)
     cb.cloudDens = csp.density;
-    cb.morphPhase = csp.morph;   // (#2865) show 冻结相位 (旧实时 s_morphPhase)
+    cb.morphPhase = csp.morphEff;   // (#2908) 插值相位: 与天空 crossfade 同节奏
+                                     // 连续推进 (旧 show 冻结相位在轮换时刻阶跃;
+                                     // 更旧实时 s_morphPhase 与云不同步抢跑)
     // r22 (#2180): 网格几何 pass — 虚拟眼固定 (0,camH,0) → 网格原点=世界(0,0);
     // gridOn=网格实际绘制 (全屏入口据此在内圈早退防双算)
     cb.camGridX = 0.0f; cb.camGridZ = 0.0f;

@@ -61,7 +61,10 @@ cbuffer CB : register(b0) {
     float4 r9;   // xy=屏幕尺寸(DX), z=frameId(抖动), w=远裁剪km
     float4 r10;  // x=evolve(#9649 云演化), y=云内闪电亮度, zw=闪点dome UV (#2100)
     float4 r11;  // xy=dome块偏移(像素), z=dome尺寸, w=trailOffX(#2804 活场风补偿) (#2100 dome架构)
-    float4 r12;  // #2589 x=实时连续演化相位 morphLive (不随快照冻结, 逐帧积分)
+    float4 r12;  // #2908 x=morph演化 z 轴坐标 morphLive (CPU 逐帧积分
+                 //   0.15·evolve/s, 快照冻结 — 周期块/脏块/live重march共用
+                 //   同一冻结相位 = 块间一致, 连续性由合成端 crossfade 承担;
+                 //   z=morphLive·kMorphZ 见 weatherAt)
                  // #2663 y=brushOn (云层轨迹交互开关: |滑条|>0 且天空激活)
                  // #2663 z=brushK=|滑条| 0-1 (二十二轮: 竖窗厚度∝滑条)
     float4 r13;  // #13762 trail场世界xz AABB (xmin,xmax,zmin,zmax) — brush域剔除
@@ -105,7 +108,8 @@ cbuffer CB : register(b0) {
 #define trailOffX   r11.w   // #2804 trail活场采样风补偿偏移X (脏块live直写; 冻结快照=0)
 #define trailOffY   r12.w   // #2804 trail活场采样风补偿偏移Y (与场风平流/显示端
                             // advection 自洽: 直写内容显示位置=活场当前位置)
-#define morphLive     r12.x   // #2589 实时连续演化相位 (CPU逐帧积分, 不随快照冻结)
+#define morphLive     r12.x   // #2908 morph演化 z 轴坐标 (CPU 逐帧积分 0.15·evolve/s,
+                              // 快照冻结; z=morphLive·kMorphZ 切 3D 噪声场, 见 weatherAt)
 #define brushOn       r12.y   // #2663 云层轨迹交互 (0=跳过采样, 帧级coherent分支)
 #define brushK        r12.z   // (#2851 起未用: 竖向窗改族别公式 skTrailRod, 粗细只由
                             //  主场径向剖面承担) — CB 槽保留原布局供诊断回读
@@ -131,21 +135,37 @@ float2 pixelToImageUV(float2 px) {
 // (216 步 × 8 次 × ~500 ops ≈ 每 px 95 万 ALU)。光程 ≤0.5×层厚 (数百 m)
 // << 5km 特征尺度 → 光采样点共享视点天气 (Δgrad/Δwb <1%, od 内不可辨);
 // 视 march 每步仍精确计算, 天气计算量 8→1/步, 形态逐点公式零改动。
+// (#2908 方案A) morph 演化速率标定: morphLive (CPU 逐帧积分 0.15·evolve/s,
+// 快照冻结) 乘 kMorphZ 映射为 3D 噪声 z 轴坐标 — z 特征尺度 1 (skFbm3P 一阶
+// 八度单元), 形态显著变化周期 T ≈ 1/(0.15·k) = 3.0s@e=1 (k=2.2, 延时摄影
+// 目标 2~4s; 旧双场 cos 往返全周期 6.7s)。cloudEvolve 滑条语义不变 (只控
+// 速率)。呼吸感联动: crossfade 稀释 ∝ 相邻快照 z 差 Δz = k·0.15·e·快照周期
+// (CPU 端 cycMax=0.16/e 令 Δz ≈ 0.053 全档自归一 = 稀释不可辨), k 从 3 起步
+// 调 2.2 与周期收紧联动 (Δz 再 ×0.73) — 「云层忽浓忽淡的呼吸感」根除。
+static const float kMorphZ = 2.2;
+
 void weatherAt(float2 xz, out float4 grad, out float wb) {
     float2 wq = (xz - windVec * time) / 6000.0;
-    // 演化 (#9649→#2100→#2589 r2): 变形场双固定场crossfade — 历史: time线性
-    // 平移=剪切无界累积拉斜; 闭环圆周平移(cos/sin, r1)=采样域平移, e=1时
-    // 平移速度>风速 → 云飘向偏离风向且随相位转动 (风主#12266实测"飘向随
-    // 随机变化"), 快照冻结下平移跳变=阶梯感放大时尤甚 (r1被否根因)。r2:
-    // 零平移纯形态演化 — 两组固定fbm场按 morphLive(实时连续相位) 的 cos
-    // 包络交叉淡化: 场值插值路径上每点都是合法云分布 = 天气图原地重组
-    // (云团生长消亡), 无任何位置分量; cos 在 wrap[0,1) 无缝, e=0 冻结
-    float mfade = 0.5 - 0.5 * cos(morphLive * 6.2831853);
-    float2 morphA = float2(skFbm2(wq * 0.55 + 5.2, 2, 2.5, 0.55),
-                           skFbm2(wq * 0.55 + 9.7, 2, 2.5, 0.55)) - 0.44;
-    float2 morphB = float2(skFbm2(wq * 0.55 + 77.3, 2, 2.5, 0.55),
-                           skFbm2(wq * 0.55 + 41.9, 2, 2.5, 0.55)) - 0.44;
-    float2 morph = lerp(morphA, morphB, mfade);
+    // 演化 (#9649→#2100→#2589 r2→#2908 方案A): 3D 噪声 z 轴连续推进 —
+    // 历史: time 线性平移=剪切无界累积拉斜; 闭环圆周平移(cos/sin, r1)=采样
+    // 域平移, e=1 时平移速度>风速 → 云飘向偏离风向且随相位转动 (风主#12266
+    // 实测"飘向随机变化", r1 被否根因)。r2 双固定场 morphA/morphB 按
+    // morphLive 的 cos 包络交叉淡化 — lerp 往返 = 两形态 6.7s 摆动 (风主
+    // "两形态6秒切换"根因), 且 A/B lerp 中间态=两场各半的模糊混合。
+    // 方案A: morph 双通道直接取 3D 噪声场在 z=morphLive·k 的切片 — 每相位
+    // 点独立新形态, 单向推进永不重复/回头 (延时摄影云海翻涌核心); 相邻快照
+    // z 差 ≈ k·0.15·e·周期 ≈ 0.053 (e≥0.18, CPU 端 cycMax=0.16/e 自归一) << 1
+    // → crossfade 插值路径 ≈ 真实中间场切片 (无中间形态模糊/呼吸感, e=0 z 冻
+    // 结平滑无突变)。零平移纯形态演化 (天气图原地重组, 云团生长消亡, 无位置
+    // 分量) 保持 r2 语义。
+    // 用 skFbm3P (真 Perlin C², #2100 云专用): skFbm3 的 skHash13 标量
+    // normalize=sign() 退化对角平面波 = 海绵状微斑驳源。x/y 双通道沿用旧式
+    // xy 偏移去相关 (5.2/9.7), 八度/增益/幅度域与 -0.44 偏移逐项不变
+    // (warp 统计保持标定); 4×skFbm2 → 2×skFbm3P 采样成本基本持平。
+    float2 morph = float2(skFbm3P(float3(wq * 0.55 + 5.2, morphLive * kMorphZ),
+                                  2, 2.5, 0.55),
+                          skFbm3P(float3(wq * 0.55 + 9.7, morphLive * kMorphZ),
+                                  2, 2.5, 0.55)) - 0.44;
     float2 wdq = (wq + morph * 0.8) * 1.20;
     // 云型场 (#2845 形态族别): cloudType 0=STRATUS 扁层云 / 0.5=STRATOCUMULUS /
     // 1=CUMULUS 高塔。真实云族按**云底高度**分族 (低族可对流发育, 中族成层团块,
@@ -336,7 +356,8 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     float3 qd = q * 3.0;
     // 上升流世界速度不变 (1.15 m/s), 换算到 2km 域
     qd.y -= time * 1.15 / 2000.0;
-    // #2589 r2: detail域采样坐标固定 — 形态演化由 morph 域统一承担
+    // #2589 r2: detail域采样坐标固定 — 形态演化由 morph 域统一承担 (#2908:
+    // morph 域=3D 噪声 z 轴连续推进, 见 weatherAt; detail 域仍固定不另演化)
     // #2845 mip 余量按各域纹素分别取: 基础域保持 ×2.6 (#2842 齿纹修复不变),
     // detail 域纹素 = 2000/128 = 15.6m (#2891 域×2 ⇒ mip 偏移同步 -1 级:
     // 0.267 = 旧 1.267 - log2(2), 有效滤波核世界尺度与旧 1km 域逐位一致)。

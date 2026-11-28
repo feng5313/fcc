@@ -116,12 +116,13 @@ struct CBClouds {                 // 192B
     float blockX, blockY, domeSize, trailOffX;  // r11 (#2100 dome: 块偏移/尺寸;
                                                  // w=#2804 trail活场采样风补偿偏移X —
                                                  // 脏块live直写专用, 冻结快照=0)
-    float morphLive, brushOn, brushK, trailOffY;  // r12 (#2589 detail域实时演化相位:
-                                        // #2851 brushK=族别竖向发育量 rodDev — 仅
-                                        // 诊断回读, march 自行按 skTrailDev 同式算)
-                                                    // 不冻结, 逐帧连续; #2663 y=云层
-                                                    // 轨迹交互开关: |滑条|>0或排空窗;
-                                                    // w=#2804 trail活场偏移Y)
+    float morphLive, brushOn, brushK, trailOffY;  // r12 (#2908 x=morph演化 z 轴坐标:
+                                        // 快照冻结·CPU逐帧积分, 见 ps_clouds kMorphZ;
+                                        // #2663 y=云层轨迹交互开关: |滑条|>0或排空窗;
+                                        // #2851 z=族别竖向发育量 rodDev — 仅诊断回读,
+                                        // march 自行按 skTrailDev 同式算;
+                                        // w=#2804 trail活场采样风补偿偏移Y —
+                                        // 脏块live直写专用, 冻结快照=0)
     float trailAabb[4];                          // r13 (#13762) trail场世界xz AABB
     float trailGenOff[4];                        // r14 (#2870) 生成场世界域风补偿
                                                  //     xy=off (驱散场 r11.w/r12.w
@@ -521,7 +522,7 @@ static int s_cloudW = 0, s_cloudH = 0;
 // 周期冻结快照状态 (march CB 的全部时变量)
 struct DomeSnap {
     double t;                              // st.timeSec
-    double morph;                          // #2100 演化相位 (CPU积分, 快照冻结)
+    double morph;                          // #2100 演化相位 (#2908: 3D噪声 z 轴时间坐标, 快照冻结)
     float sunDir[3], moonDir[3], dayF, moonI;
     float sunColor[3], moonColor[3], flash, flashX, flashY;
     float turbidity, horizonV;
@@ -540,7 +541,8 @@ static DomeSnap s_snap = {};
 
 // #2100 演化相位 CPU 积分: 滑条变更只改速率不改相位 (旧 time·0.05·evolve
 // 直接乘 = uptime 小时级相位×Δevolve 瞬移 = 演化跳变根因; 参考 cloud_sky.gd
-// 位置积分同构)
+// 位置积分同构)。#2908 方案A: 语义=3D噪声 z 轴时间坐标 (非 cos 相位),
+// wrap 4096 大周期 — 详见 frame() 内推进处注释
 static double s_morphPhase = 0.0;
 static double s_morphLastT = -1.0;
 static double s_swapT = -1.0, s_cycleDur = 0.53;
@@ -610,7 +612,17 @@ static bool lightDiffers(const DomeSnap& s, const weather::Params& p,
 }
 // ── (#2804/#13987) 脏块 live 直写: 笔迹即时可见 + 周期率恒定 ──
 static DomeSnap s_showSnap = {};      // show 纹理生成参数 (轮换时=刚完成 write 所用快照)
-static double s_blendDur = 0.53;      // crossfade 分母=上轮实测周期 (揭示率恒实时)
+static DomeSnap s_prevSnap = {};      // (#2908) prev 纹理参数快照 (轮换时随 show
+                                       // 滚动; 云影 morphEff 插值起点, 见 cloudShowParams)
+// (#2908) dome 周期块进度 0..64 (文件作用域: cloud_diag 节奏诊断消费)
+static int s_domeBlock = 0;
+// (#2908 节奏根修 v4) crossfade 揭示分母 = wall-clock **本轮实测周期** (时间
+// 均滑; 轮换处先更新 s_cycleDur 再取值): 任意预算档揭示率恒等于真实烘焙节
+// 拍; 轮换不等 blend (Δz≈0.053 下截断不可见) → 无锁死无振荡。历史病理链:
+// v0 min(cycTgt×1.05) 钳制 → 预算拉伸周期下 2.3 倍速+55% 冻结; v1 块进度
+// → 帧级 ±40% 速率闪烁; v2 上轮实测分母+rotHold → 滑条瞬变冻结-反弹振荡。
+// 分母恒 ≈ 周期 → blend 恰在轮换前后完成 = 连续 (残差截断 ≤ (1−f)·Δz)。
+static double s_blendDur = 0.53;
 static bool s_liveDirtyAny = false;   // 本帧脏区 live 直写发生 (合成端 override 门控)
 // (#2865) 「dome 烘焙为空」内容镜像 (逐纹理, 轮换时随 3 纹理环滚动):
 // 合成裁剪/门控建立在 **实际烘进纹理的 coverage** 上, 不再用实时滑条阈值 —
@@ -1207,8 +1219,15 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     //   等比减弱; 成本=块面积×1.78, 但稳态 dome 轮换 ~1 块/帧 (want 驱动,
     //   cap=3 仅峰值), sky pass 实测增量有限 (见 E2E 验证)。
     const int m = (int)aq::effectiveMode();
+    // (#2908 节奏根修 v5) High dome 1536→768: march 单块成本∝块面积 (×0.44
+    // → 0.45ms) — 演化快照周期 0.16s (呼吸感 Δz 自归一) 在预算内可达, march
+    // GPU 180ms/s (旧 1536² 下 720ms/s, e=1 拉满实测 57fps 卡顿)。dome 为低
+    // 频形态场 (细节由 detail 域 2km 域独立承担, 见 ps_clouds #2589 r2 注释),
+    // 合成端 High 档 B-spline 4×4 上采样保留; 视觉差异由风主 A/B 裁定, 不
+    // 达标回退本行即可 (#2807 曾因 4K 屏云形块状量化 1152→1536, 1080p 屏可
+    // 见带 texel≈5px 仍在量化阈内)。
     const int kDome = (m == (int)aq::Mode::Low) ? 512
-                     : (m == (int)aq::Mode::Mid) ? 768 : 1536;
+                     : (m == (int)aq::Mode::Mid) ? 768 : 768;
     if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
@@ -3366,6 +3385,20 @@ CloudShowParams cloudShowParams() {
     o.detailAmp = s_showSnap.detailAmp;
     o.evolve = s_showSnap.evolve;
     o.morph = (float)s_showSnap.morph;
+    // (#2908) morphEff = 云影消费的插值演化相位: 按 crossfade 揭示进度
+    // (wall-clock, 与合成端 cloudBlend 同一分母/时钟) 在 prev/show 两冻结相位
+    // 间线性插值 — 云影逐帧 march 无自己的 crossfade, 直接消费冻结相位会在
+    // 轮换时刻阶跃 (morph 域 3D z 轴推进后阶跃量=全周期 z 增量, 每 0.2~0.9s
+    // 一次跳变); 插值后云影与天空云同节奏连续演化, 且与 dome crossfade 在轮
+    // 换处双双连续 (blend 达 1 时 morphEff=show 相位, 新周期起点=prev 相位=
+    // 同值)。e=0 两相位相等 → 恒定。无 prev 纹理 (首周期/重置) 兜底=show 冻
+    // 结值。
+    o.morphEff = (float)s_showSnap.morph;
+    if (s_domeReady && s_domePrev >= 0 && s_swapT > 0.0 && s_blendDur > 1e-3) {
+        double bf = std::min(1.0, (platformGetTime() - s_swapT) / s_blendDur);
+        o.morphEff = (float)(s_prevSnap.morph +
+                             (s_showSnap.morph - s_prevSnap.morph) * bf);
+    }
     o.t = s_showSnap.t;
     o.advectK = kCloudAdvectK;
     return o;
@@ -3427,11 +3460,18 @@ void frame() {
     if (s_morphLastT >= 0.0) {
         double dtp = st.timeSec - s_morphLastT;
         if (dtp > 0.0 && dtp < 1.0)
-            s_morphPhase += dtp * 0.15 * (double)p.cloudEvolve;   // #2589 风主令#12268: 速率×6 (0.025→0.15, e=1时约6.7s一轮)
+            s_morphPhase += dtp * 0.15 * (double)p.cloudEvolve;   // #2589 风主令#12268: 速率×6 (0.025→0.15; #2908 语义=噪声z轴坐标, e=1 时 z 推进 0.45/s → 形态显著变化 ~2.2s)
     }
     s_morphLastT = st.timeSec;
-    // #2589 wrap [0,1): cos/sin循环周期1; 防大相位float精度崩(长跑cos失真)
-    s_morphPhase -= floor(s_morphPhase);
+    // #2908 方案A: 语义从 cos 相位 [0,1) 改为 3D 噪声 z 轴时间坐标 (ps_clouds
+    // weatherAt z=morphLive·kMorphZ 切片连续推进, 每相位点独立新形态单向
+    // 永不重复 — 根除两形态 6.7s cos 往返摆动)。wrap 改大周期 4096: ALU 噪声
+    // 非周期 → 任意 wrap 都是 z 场重洗牌, 但 e=1 时 4096/0.15 ≈ 7.6h 一次且
+    // 经快照 crossfade 平滑揭示 (视觉=一次云重组渐变); 上界保 morphLive
+    // float32 (≤4096, 步长 2^-11) 与 z=morphLive·kMorphZ (≤12288, 五次
+    // 插值量化 ~0.001) 精度安全。4096 为整数: ocean 云影 cos(2π·φ) 消费方
+    // (周期 1 语义, r20.w) 在 wrap 处无缝。旧 wrap[0,1) 是 cos 周期语义遗物。
+    s_morphPhase -= floor(s_morphPhase / 4096.0) * 4096.0;
     // ── pass A: 体积云 raymarch (节流: 云演化慢, 30~60Hz 足够) ──
     float cloudMaxHz = 60.0f;
     {
@@ -3483,7 +3523,7 @@ void frame() {
             // 平时 2 块/帧 = 全图 32 帧 (0.53s@60Hz) 一快照周期。
             // 周期内冻结 s_snap (time/太阳/风) → 64 块内容像素级一致
             // = 分块边界零台阶 (旧逐帧漂移 sunDir/time → 边界撕裂根因)
-            static int s_domeBlock = 0;
+            // (#2908) s_domeBlock 提升文件作用域 (cloud_diag 节奏诊断消费)
             static bool s_domeFull = true;
             static float s_blockBudget = 0.0f;   // (#2281 P4) 稳态块预算跨帧累积
             static bool s_snapInit = false;
@@ -3520,6 +3560,7 @@ void frame() {
                 s_showT = -1.0;
                 s_prevT = -1.0;
                 s_showSnap = s_snap;
+                s_prevSnap = s_snap;   // (#2908) 插值起点同步复位 (无 prev 纹理时 morphEff=show 冻结值兜底)
                 s_showBakedEmpty = true;   // 新纹理尚未烘任何云
                 s_prevBakedEmpty = true;
                 s_domeDirtyMask = 0;
@@ -3563,12 +3604,14 @@ void frame() {
             // 走下方 #2844 即刻揭示路径
             // (#2844/#14233) 用户离散编辑(tod/方位/正午高度/浊度/月相 + 云形滑条
             // = params 手设值; autoCycle 推进 State 钟不回写 params) → dome 即刻
-            // 揭示: (a) 在途 crossfade 就地走完 (blendDur=已 elapsed, rotHold
-            // 即刻放行), (b) 本轮轮换用下限 fade。否则新光照/云形要等上一轮周期
-            // (最长 0.9s) + 整周期 fade, 亮区滞后 ~1s。
+            // 揭示: (#2908) markDomeFast 置 s_blendFastT 窗 → blend 恒 1 (在途
+            // crossfade 就地走完 + 重建轮换即时呈现; 旧: blendDur=已 elapsed +
+            // 轮换 fade 取下限)。否则新云形要等上一轮周期 (最长 0.9s) + 整周期
+            // fade, 亮区滞后 ~1s。
             auto markDomeFast = [&]() {
                 if (!s_domeReady) return;
                 s_domeFast = true;
+                // 在途 crossfade 就地走完 (wall-clock 分母=已 elapsed → blend 即刻到 1)
                 if (s_swapT > 0.0)
                     s_blendDur = (std::max)(now - s_swapT, 1e-3);
             };
@@ -3643,7 +3686,14 @@ void frame() {
             // 三类消费者按优先级取整块: 笔迹脏块(交互即时) > live 光照重烘 > 周期块
             // (重建追赶期独占全额)。fps 降 → 预算内块数同步减少 → march GPU 占比有界,
             // 同时根除 #2804「fps降→dtF大→块多→GPU更重」下降螺旋。
-            const float kMarchBudgetMs = 4.0f;
+            // (#2908 节奏根修 v3 — 呼吸感根治) march 预算随 evolve 扩容:
+            // 快照周期收紧 (cycMax 0.16/e) 需要更高块率 — crossfade 稀释
+            // (呼吸感) ∝ 相邻快照 z 差 Δz = kMorphZ·0.15·e·周期, 周期必须跟
+            // 得上目标。预算 = 4ms×(1+2e): e=1 → 12ms/调用 (march GPU ~40%,
+            // 延时摄影拉满模式的合理代价 — 实际块数仍由 want 时间驱动定, 预
+            // 算只放行不追加); 默认档 e≤0.05 → ~4.1ms, 稳态 fps 不受影响
+            // (393-409 基线 = 默认档白天稳态语义)。
+            const float kMarchBudgetMs = 4.0f * (1.0f + 2.0f * p.cloudEvolve);
             float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
                           ((std::max)(s_marchSteps, 8.0f) / 72.0f);
             blkMs = std::clamp(blkMs, 0.08f, 3.0f);
@@ -3693,16 +3743,23 @@ void frame() {
                 // 旧 #2795「光源角速度自适应周期」把 autoCycle/拖 tod 时的周期压到
                 // 0.15s (滞后≤2°) — 但该滞后语义是为「光照烘进快照」设计的; #2873 已把
                 // 云的明暗基/色彩/相位/银边移到合成端逐像素实时施加, 快照周期与光照
-                // 滞后无关。实测单块 march ≈1.8ms GPU (High), 0.15s 周期 = 427块/s
-                // ≈ 吃满 GPU → 昼夜循环 200fps→35fps (风主#14450)。上限仍受演化速率
-                // 约束 (快照跨度≤3%重组相位: e=1 → 0.24s; e≤0.27 → 0.9s)。
+                // 滞后无关。实测单块 march ≈1.8ms GPU (High), 周期率与预算的交互见
+                // kMarchBudgetMs 处 (#2908 预算随 evolve 扩容后周期可收紧)。
+                // (#2908 节奏根修 v3) 周期上限 = 0.16/evolve (旧 0.24): 快照跨度
+                // Δz = kMorphZ·0.15·e·周期 → 0.16/e 下 Δz ≈ 0.053 **全档自归一**
+                // (e≥0.18; e<0.18 落 0.9s 封顶, Δz 更小) — crossfade 稀释(呼吸感)
+                // 与滑条位置无关恒不可辨; 旧 0.24/e 在预算拉伸周期 (High e=1 实际
+                // 0.39s ≫ 名义 0.24s) 下 Δz=0.176 → 两场 lerp 中间态显著稀释 =
+                // 「云层忽浓忽淡呼吸感/节奏反复」根因 (风主三次实测)。低档预算
+                // 减半 → 周期下限同比例放宽由预算钳制自然承担 (块率不足时周期
+                // 拉长, v2 分母 regime-aware 令揭示率恒等于实际烘焙节拍)。
                 double cycleBase;
                 if (aq::effectiveMode() == (int)aq::Mode::Low) {
                     cycleBase = 0.8;
                 } else if (s_envCycle > 0.0) {
                     cycleBase = s_envCycle;   // 显式 env 覆盖
                 } else {
-                    double cycMax = 0.24 / (std::max)(p.cloudEvolve, 0.05f);
+                    double cycMax = 0.16 / (std::max)(p.cloudEvolve, 0.05f);
                     cycleBase = (std::min)(cycMax, 0.9);
                 }
                 // (#2804/#13987风主令: 云交互"1秒演化加速"根除) 交互激活不再
@@ -3741,12 +3798,11 @@ void frame() {
                 }
             }
             const int kBlk = s_cloudW / 8;   // dome/8 (低档768→96, #2281 I7)
-            // (#2804/#13987) 轮换显示门: 前一 crossfade 未完时暂缓轮换 —
-            // 周期率瞬变 (拖tod/画质切换等) 下 crossfade 揭示率恒实时, 轮换
-            // 由显示端 pacing; 稳态 blend 恰在轮换时刻完成 = 零额外延迟。
-            // s_blendDur 钳 2.5s 上界 = 门必在有限时间内放行, 无卡死可能。
-            const bool rotHold = s_domeShow >= 0 && s_swapT > 0.0 &&
-                                 (now - s_swapT) < s_blendDur - 2e-3;
+            // (#2908 v4) rotHold 轮换显示门移除: 轮换只等烘焙 (64 块完成),
+            // 不等 blend — Δz≈0.053 下 blend 中途截断跳变不可见 (旧门防的是
+            // A/B 大差场的重开跳变, 该约束随 Δz 收紧失效; v2 重引入的门在滑
+            // 条瞬变时旧长分母扣住轮换 = 冻结-反弹振荡, 风主实测「节奏反复」)。
+            // 轮换后新 blend 从 prev(=老 show) 起点连续, 截断残差 ≤ (1−f)·Δz。
             // (#2865) 单块 march 通用路径 (周期块 / show 上笔迹命中块共用):
             // snap = 该纹理的**唯一**参数与时基域; bakeBaseT = 该纹理的 advection
             // 基准时刻 (周期块=s_snap.t 轮换后成为其 s_showT; show 直写块=s_showT)。
@@ -3851,6 +3907,11 @@ void frame() {
                 // 旧取实时 s_morphPhase → 同一纹理内各块/直写块按各自 bake 时刻取值,
                 // 相邻块形态重组相位不同 = 演化大时块状来回闪烁+硬边界 (风主#14335③);
                 // 连续性由合成端 crossfade (prev/show 两相位) 承担, 与 #2589 观感一致。
+                // (#2908 方案A) 相位=3D噪声 z 轴坐标 (weatherAt z 切片连续推进):
+                // 快照冻结令周期块/笔迹脏块/live光照重march 全部同相位 → 笔迹材质
+                // (经 wb/grad 天气图) 与周围天然云逐位一致 — trail 对齐审计结论:
+                // morph 相位与 trailOffX/Y 风advection时基正交, 冻结快照已消除
+                // bake 时刻相位差, 无需额外补偿 (对齐 trailOffX/Y 同式时基差值模式)。
                 // t8=轨迹交互场 (#2865): 一律读**活场** (周期块与即时块同源), 采样
                 // 偏移按本纹理 advection 基准补偿 → 显示位置 = 材质当前场位置。
                 // #2795: 场能量镜像≈0(从未划线/已排空)时不绑 SRV 且 brushOn=0 —
@@ -3931,7 +3992,7 @@ void frame() {
             // 烘焙完成后 8 块/帧 0.13s 即出云 (旧路径需等下下周期 ~2.9s)。
             for (int b = 0; s_noise3DSrv && b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
-                    if (rotHold) break;   // 前一 crossfade 未完成: 暂缓轮换
+                    // (#2908 v4) 轮换不等 blend (rotHold 移除, 见上方注释)
                     // 快照周期完成: 轮换 write→show→prev, 记录周期时长
                     s_domeBlock = 0;
                     s_domeFull = false;
@@ -3954,28 +4015,30 @@ void frame() {
                     s_prevT = s_showT;
                     s_showT = s_snap.t;
                     double nowSwp = platformGetTime();
-                    // (#2804/#13987) crossfade 分母 = 上一轮实测周期 (新
-                    // crossfade 揭示的 sim 增量产生于上一轮 → 用上轮时长呈现
-                    // = 揭示率恒实时; 旧分母=本轮实测, 周期率瞬变时首轮 fade
-                    // ×2 加速 = "1秒加快"残余根因)。min(上轮, 目标×1.05) 防
-                    // 周期缩短方向 gate 锁死旧长周期; 钳界 [0.05,2.5]s。
-                    // (#2844/#14233) 硬编辑轮换: fade 取下限即刻呈现新光照/云形;
-                    // 不回写 s_cycleDur — 否则追赶期(0.13s)污染稳态节奏基准,
-                    // 编辑结束后 blend 提前饱和出现阶梯。
+                    // (#2908 节奏根修 v4) crossfade 分母 = **本轮实测周期** (先更
+                    // 新 s_cycleDur 再取值 — v2 用上轮值+rotHold 反馈环在滑条
+                    // 瞬变时振荡: 旧长分母扣住轮换=冻结段, 再反弹=忽快忽慢):
+                    // 轮换不再等待 blend (rotHold 移除) — Δz≈0.053 下 blend 中途
+                    // 截断的跳变 ≤ 残差×Δz 不可见 (旧 rotHold 防的是 A/B 大差场
+                    // 的重开跳变, 该约束随 Δz 收紧失效); 分母纯实测 = 任意预算
+                    // 档揭示率恒等于真实烘焙节拍, 无锁死 (轮换永不等待 blend,
+                    // 周期缩短方向一帧内收敛)。硬编辑轮换 fade 取下限 0.05 即
+                    // 刻呈现; 追赶期不回写 s_cycleDur (稳态节奏基准防污染保留)。
+                    if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
+                        s_cycleDur = nowSwp - s_swapT;
                     if (s_domeFast) {
                         s_blendDur = 0.05;
                         s_domeFast = false;
                     } else {
-                        s_blendDur = std::clamp(
-                            (std::min)(s_cycleDur, cycTgt * 1.05), 0.05, 2.5);
-                        if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
-                            s_cycleDur = nowSwp - s_swapT;
+                        s_blendDur = std::clamp(s_cycleDur, 0.05, 2.5);
                     }
                     s_swapT = nowSwp;
                     s_cycleStartT = nowSwp;   // 新周期时间基准
                     // (#2804/#13987) show 纹理参数快照: 刚完成 write 所用的全
                     // 部冻结参数 — show 上的即时重 march 用它确定性复现 ambient
-                    // (同参数同输入=逐位一致, 只更新 trail 贡献 = 零跳变)
+                    // (同参数同输入=逐位一致, 只更新 trail 贡献 = 零跳变);
+                    // (#2908) 旧值先滚入 s_prevSnap (云影 morphEff 插值起点)
+                    s_prevSnap = s_showSnap;
                     s_showSnap = s_snap;
                     s_showQ = 1.0f;   // (#2873①) 新 show 全块满质烘焙 (降质归一)
                     // (#2873) 本周期冻结光照与 live 差超阈 → 新 show 立即整幅刷回
@@ -4337,12 +4400,9 @@ void frame() {
                                                             : s_dome[s_domeWrite].srv;
     ID3D11ShaderResourceView* cloudPrev = (s_domePrev >= 0) ? s_dome[s_domePrev].srv
                                                             : nullptr;
-    // fade=周期进度(设计原意,行444): 连续追赶循环下EMA收敛到轮换间隔
-    // (~0.13s)=快照链连续混合, 云演化/光照平滑无跳变; 手动tod单跳后EMA
-    // ≈0.28s光照快速过渡; 稳态=快照周期(云形演化全周期线性混合)。
-    // (#2804/#13987) 分母=s_blendDur (上轮实测周期): 新 crossfade 揭示的 sim
-    // 增量产生于上一轮 → 周期率瞬变 (拖tod等) 时揭示率仍恒实时; 旧分母=
-    // 本轮实测周期 = 瞬变时首轮 fade ×2 加速 ("1秒加快"残余根因)。
+    // (#2908 节奏根修 v4) wall-clock 揭示 (时间均滑): 分母 s_blendDur = 本轮
+    // 实测周期 (轮换处先更新后取值) — 揭示率恒等于真实烘焙节拍; 轮换不等
+    // blend (Δz≈0.053 截断不可见) → 无冻结段/无振荡/无锁死。见轮换处注释。
     cb.cloudBlend = (cloudPrev && s_swapT > 0.0 && s_blendDur > 1e-3)
         ? (float)std::min(1.0, (now - s_swapT) / s_blendDur) : 1.0f;
     // (#2804/#13987) 脏块 live 直写激活标记: 合成端对 live 场新材质 (<live窗)

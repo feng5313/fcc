@@ -133,7 +133,9 @@ float morphPhase();
 // (旧 ocean 直读实时滑条且风速 ×10 = 影子与云漂速差 16 倍、拖滑条时影子先变)。
 struct CloudShowParams {
     float altitude, thickness, coverage, density, detailAmp, evolve;
-    float morph;      // show 冻结演化相位
+    float morph;      // show 冻结演化相位 (#2908: 3D噪声 z 轴时间坐标)
+    float morphEff;   // (#2908) prev/show 冻结相位按 crossfade 揭示进度插值 —
+                      // 云影消费 (与天空云同节奏连续推进, 见 cloudShowParams)
     double t;         // show 冻结时基 (st.timeSec)
     float advectK;    // 云介质平流标度 (与 sky march / 场平流同值)
 };
@@ -149,7 +151,7 @@ struct CloudDiag {
     int dirtyPop, donePop;           // 命中块位图 / (#2873) show live 光照待刷块数
     bool showEmpty, prevEmpty, liveDirty, domeFull, domeReady;
     float ageShow, agePrev;
-    double cycleDur, blendDur;       // 周期实测 / crossfade 分母
+    double cycleDur, blendDur;       // 周期实测 / (#2908) 揭示时长=周期 (块进度驱动)
     float trailEnergy;
 };
 CloudDiag cloudDiag();
