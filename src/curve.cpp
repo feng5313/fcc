@@ -1333,6 +1333,12 @@ bool OverlayState::popUndo() {
 }
 
 bool OverlayState::undo() {
+  // (#2897风主令) 编辑器模式: 统一历史由 editor::HistoryManager 管理,
+  // 看图模式undo栈与编辑器曲线互不可见(popUndo/pushUndo/observe同款守卫,
+  // undo/redo漏守卫会把看图历史快照恢复进currentCurves()=编辑器曲线集,
+  // 或把编辑器曲线快照混入redoStack串台到看图模式)。
+  if (activeCurveOverride)
+    return false;
   dbgPrint("[Undo#1818] undo()调用: undo栈=%zu redo栈=%zu\n", undoStack.size(),
            redoStack.size());
   ensureHistoryLoaded(); // (#2558) 恢复磁盘历史(在observe入栈之前)
@@ -1367,6 +1373,9 @@ bool OverlayState::undo() {
 }
 
 bool OverlayState::redo() {
+  // (#2897风主令) 编辑器模式守卫(同undo: 统一历史由editor管理, 互不可见)
+  if (activeCurveOverride)
+    return false;
   ensureHistoryLoaded(); // (#2558) 恢复磁盘历史(在observe入栈之前)
   // 未入栈的粒子持久化变更先入栈 (observe可能清空redoStack → 恰当:
   // 新动作作废重做历史, 本次redo自然失败)
@@ -2395,11 +2404,17 @@ static json buildImageJsonObj(const OverlayState *overlay,
   }
 
   // curves（本模块拥有：无曲线则删除残留）
-  auto cit = imageCurves.find(imagePath);
-  if (cit != imageCurves.end() && !cit->second.empty())
-    imgObj["curves"] = curvesToJsonObj(cit->second);
-  else
-    imgObj.erase("curves");
+  // (#2897风主令) 编辑器激活(override非空)时本模块内存imageCurves不代表权威
+  // 状态(编辑器线框在图层/s_editorCurves, 看图曲线冻结在进入前状态): curves节
+  // 保留磁盘现值, 既不写入也不删除 — 所有编辑器期间触发的save()(画线框/粘贴/
+  // 拖拽收尾等)都无法把编辑器曲线错写进sidecar, 也防"无曲线则删除"误删看图线框。
+  if (!overlay->activeCurveOverride) {
+    auto cit = imageCurves.find(imagePath);
+    if (cit != imageCurves.end() && !cit->second.empty())
+      imgObj["curves"] = curvesToJsonObj(cit->second);
+    else
+      imgObj.erase("curves");
+  }
 
   // (#2558) undo/redo 已拆分至 .fcc.history.json (saveHistoryJson),
   // 不再随 .fcc.json 持久化/解析 — 大体积历史拖慢出图

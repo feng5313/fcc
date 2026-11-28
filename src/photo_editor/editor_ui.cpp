@@ -6785,8 +6785,14 @@ static void renderRightPanel(){
                     if(si>=0&&si<(int)ctx.layers.size()&&ctx.layers[si]&&
                        ctx.layers[si]->isCurveLayer) anyCurve=true;
                 if(anyCurve){
-                    // curve图层删除: 清除overlay活动曲线引用 + 重建选区(mask来源图层消失)
-                    g_overlay.activeCurveOverride=nullptr;
+                    // curve图层删除: 清除overlay悬停/拖拽的活动曲线引用(图层即将
+                    // 消失) + 重建选区(mask来源图层消失)。
+                    // (#2897风主令) 严禁置空activeCurveOverride: override=nullptr后
+                    // currentCurves()=imageCurves(看图模式数据), 编辑器内后续曲线
+                    // 操作/对账会把编辑器线框直接写进看图模式并随save()持久化
+                    // sidecar("退出编辑器后看图模式多出线框"根因)。清引用用
+                    // resetInteraction(下方syncOverlayFromCurveLayers同样内含)。
+                    g_overlay.resetInteraction();
                     ctx.selection.clear();
                     s_curveMaskDirty=true;
                 }
@@ -9671,11 +9677,12 @@ static void handleKeys(){
             // Ctrl+A: 生成全图矩形线框 (覆盖整个图像的4角矩形curve)
             auto&curves=g_overlay.currentCurves();
             curves.push_back(makeRectCurve({{0,0},{1,0},{1,1},{0,1}}));
-            g_overlay.save(g_overlay.currentImage);
             g_overlay.resetInteraction();
             ctx.selection.selectAll(ctx.canvasW,ctx.canvasH);
             g_viewer.needsUpdate=true;
             // overlay→layer同步由per-frame sync自动处理(创建curve图层+pushHistorySnapshot)
+            // (#2897风主令) 编辑器线框数据在图层(编辑器自有), 不落sidecar:
+            // 旧g_overlay.save()是看图模式遗留, 会写看图数据/错写污染, 已删。
         }
         // Del键删除选区像素现由keybind系统统一处理(editor_delete_sel)
         // Ctrl+D清除选区也由keybind系统统一分发(editor_deselect →

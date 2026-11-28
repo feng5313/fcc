@@ -569,6 +569,9 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       return;
     }
     case GLFW_KEY_Z:
+      // (#2897) 编辑器模式: undo/redo由编辑器统一历史管理(keybind路径同款守卫)
+      if (editor::isEditorActive())
+        return;
       if (shift) {
         if (g_overlay.redo()) {
           v.showToast(_("重做"));
@@ -582,6 +585,8 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       }
       return;
     case GLFW_KEY_Y:
+      if (editor::isEditorActive())
+        return;
       if (g_overlay.redo()) {
         v.showToast(_("重做"));
         v.needsUpdate = true;
