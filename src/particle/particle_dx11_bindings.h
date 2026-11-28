@@ -96,6 +96,9 @@ enum SrvSlot {
     kTSmokeNoise   = 48,  // Texture3D uSmokeNoise — 天空云噪声128³(dx11sky桥接)
     kCSmokeAcc     = 49,  // StructuredBuffer<uint4> S1增量(cs_smoke_merge读)
     kCSmokeFieldSrc= 50,  // Texture3D 旧场(cs_smoke_merge平流/扩散采样)
+    // ---- #2904 镜头水滴(fs_lens_layer消费; render/E每帧绑) ----
+    kTLensMicro    = 51,  // Texture2D uLensMicro — 微滴折射图512²RGBA8
+    kTLensWet      = 52,  // Texture2D uLensWet — wetMask半分辨率R32G32F
 };
 
 // ----------------------------------------------------------------------------
@@ -632,6 +635,26 @@ struct alignas(16) FullscreenRainParams {
     float uWeatherLight[3]; float _pad2;                          // +176
 };
 static_assert(sizeof(FullscreenRainParams) == 192, "FullscreenRain=12reg(彩虹剥离#2622)");
+
+// (#2904) 镜头水滴5-pass程序族参数块(3A级重写) — 结构与
+// lens_drop_shared.hlsli cbuffer声明逐字段同源
+// cs_lens_decay/cs_lens_sim: b0=SimParams; u0/u1见各shader头注
+struct alignas(16) LensDropSimParams {
+    float uScreenSize[2]; float uDt; float uTime;          // +0 RTpx/步长/秒
+    float uIntensity; float uWind[2]; float uLensStrength; // +16 雨强0.35~2.2/屏投影风/vfxD
+    float uEvapScale; float uWetSize[2]; float uHumidity;  // +32 蒸发标度/wetMask px/湿度
+};
+static_assert(sizeof(LensDropSimParams) == 48, "LensDropSim=3reg(#2904)");
+
+// vs_lens_quad/fs_lens_quad/fs_lens_trail/fs_lens_layer: b1(VS+PS共享;
+// fs_lens_layer的VS=vs_fullscreen_rain无参数)
+struct alignas(16) LensDropRenderParams {
+    float uScreenSize[2]; float uTime; float uIntensity;   // +0
+    float uWind[2]; float uLensStrength; float uOpacity;   // +16
+    float uWeatherLight[3]; float uHasScene;               // +32 #10077天气光/场景背景门控
+    float uMicroDens; float uTrailRefr; float uDt; float _padLR; // +48 微滴密度/尾迹折射/帧率补偿
+};
+static_assert(sizeof(LensDropRenderParams) == 64, "LensDropRender=4reg(#2904)");
 
 // vs_fullscreen_rain/fs_rainbow b1 (176B = 11 reg; VS无参数, 仅PS消费)
 // (#2622) 彩虹独立FS — 几何域=显示参考域(归一化): RT→显示X/Y独立仿射

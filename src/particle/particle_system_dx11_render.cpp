@@ -175,6 +175,22 @@ static bool compilePSFrom(const char* relPath, ID3D11PixelShader** out) {
     blob->Release();
     return SUCCEEDED(hr) && *out;
 }
+// (#2904) 渲染域CS编译(dx11.cpp compileCSFrom为static不可见, 本域同构;
+// 懒加载主线程路径)
+static bool compileCSFrom(const char* relPath, ID3D11ComputeShader** out) {
+    std::string src;
+    if (!psrcCopy(relPath, src)) return false;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShaderEx(src.c_str(), "CSMain", "cs_5_0",
+                             dxb::compileFlagsFor(relPath), &blob) || !blob)
+        return false;
+    HRESULT hr = g_dx11.device
+        ? g_dx11.device->CreateComputeShader(blob->GetBufferPointer(),
+                                             blob->GetBufferSize(), nullptr, out)
+        : E_FAIL;
+    blob->Release();
+    return SUCCEEDED(hr) && *out;
+}
 // 纯编译版(#2217/#2228铁律): 任意线程安全 — 只D3DCompile产blob,
 // 零设备Create*调用; blob→Create*Shader归owner线程adopt。
 // 热重载bg/init线程用; compileVS/PSFrom仅保留给主线程懒加载路径
@@ -396,11 +412,23 @@ void ParticleSystem::GPUResources::releaseRenderState() {
     SAFE_RELEASE(rippleDropVS);   SAFE_RELEASE(rippleDropPS);
     SAFE_RELEASE(rippleUpdateVS); SAFE_RELEASE(rippleUpdatePS);
     SAFE_RELEASE(rippleRenderVS); SAFE_RELEASE(rippleRenderPS);
+    // (#2904) 镜头水滴5-pass族+GPU资源(池/counter/wetMask/微滴折射图)
+    SAFE_RELEASE(csLensDecay);   SAFE_RELEASE(csLensSim);
+    SAFE_RELEASE(lensQuadVS);    SAFE_RELEASE(lensQuadPS);
+    SAFE_RELEASE(lensTrailPS);   SAFE_RELEASE(lensLayerPS);
+    SAFE_RELEASE(lensPool);      SAFE_RELEASE(lensPoolUav);
+    SAFE_RELEASE(lensPoolSrv);   SAFE_RELEASE(lensCounter);
+    SAFE_RELEASE(lensCounterUav); SAFE_RELEASE(lensCounterSrv);
+    SAFE_RELEASE(lensWetTex);    SAFE_RELEASE(lensWetUav);
+    SAFE_RELEASE(lensWetRtv);    SAFE_RELEASE(lensWetSrv);
+    lensWetW = lensWetH = 0;
+    SAFE_RELEASE(lensMicroTex);  SAFE_RELEASE(lensMicroSrv);
     // 渲染域cbuffer
     SAFE_RELEASE(cbBbVS); SAFE_RELEASE(cbBbFS);
     SAFE_RELEASE(cbMeshVS); SAFE_RELEASE(cbMeshFS);
     SAFE_RELEASE(cbRain);
     SAFE_RELEASE(cbRainbow);   // #2622独立彩虹
+    SAFE_RELEASE(cbLensSim); SAFE_RELEASE(cbLensRender);   // #2904镜头水滴
     SAFE_RELEASE(cbRippleDrop); SAFE_RELEASE(cbRippleUpdate);
     SAFE_RELEASE(cbRippleRender); SAFE_RELEASE(cbFxaa);
     SAFE_RELEASE(cbBox);   // #2343: 查看器AA box resolve
@@ -510,6 +538,8 @@ void ParticleSystem::ensureRenderStateDX() {
     gpu_->cbMeshFS = createCb(sizeof(dxb::ParticleMeshFSParams));
     gpu_->cbRain = createCb(sizeof(dxb::FullscreenRainParams));
     gpu_->cbRainbow = createCb(sizeof(dxb::RainbowParams));   // #2622独立彩虹
+    gpu_->cbLensSim = createCb(sizeof(dxb::LensDropSimParams));     // #2904 CS b0
+    gpu_->cbLensRender = createCb(sizeof(dxb::LensDropRenderParams)); // #2904渲染b1
     gpu_->cbRippleDrop = createCb(sizeof(dxb::RippleDropParams));
     gpu_->cbRippleUpdate = createCb(sizeof(dxb::RippleUpdateParams));
     gpu_->cbRippleRender = createCb(sizeof(dxb::RippleRenderParams));
@@ -812,6 +842,181 @@ void ParticleSystem::ensureRainbowProgram() {
 }
 
 // ============================================================================
+// (#2904) 镜头水滴5-pass程序族+GPU资源 — 3A级重写
+// CS×2(cs_lens_decay衰减/cs_lens_sim状态机) + 实例quad(vs_lens_quad)
+// + FS×3(fs_lens_quad大滴/fs_lens_trail尾迹/fs_lens_layer微滴层;
+// 微滴层VS=rainVS大三角)。池=StructuredBuffer<LensDrop>256×40B
+// UAV+SRV双视图; counter=uint[1+256]([0]spawn预算+[1+i]被吞体积);
+// wetMask=半分辨率R32G32F(衰减UAV/尾迹RTV+add/微滴SRV三视图);
+// 微滴折射图=512²RGBA8(R=高度/GB=折射偏移)C++生成一次。幂等;
+// 热重载走dx11.cpp换装槽(cs×2/vs×1/ps×3)。风主量级令(#14754/#14772):
+// 平均spawn≤3滴/s, 寿命≤30s, 大雨大滴/小雨细碎。
+// ============================================================================
+void ParticleSystem::ensureLensDropsProgram() {
+    if (gpu_ && gpu_->csLensDecay && gpu_->csLensSim && gpu_->lensQuadVS &&
+        gpu_->lensQuadPS && gpu_->lensTrailPS && gpu_->lensLayerPS &&
+        gpu_->lensPool && gpu_->lensCounter && gpu_->lensWetTex &&
+        gpu_->lensMicroTex)
+        return;
+    if (!gpu_ || !g_dx11.device) return;
+    ensureRenderStateDX();
+    if (!gpu_->renderStateReady) return;
+    bool ok = true;
+    if (!gpu_->csLensDecay &&
+        !compileCSFrom("hlsl/particle/cs_lens_decay.hlsl", &gpu_->csLensDecay))
+        ok = false;
+    if (!gpu_->csLensSim &&
+        !compileCSFrom("hlsl/particle/cs_lens_sim.hlsl", &gpu_->csLensSim))
+        ok = false;
+    if (!gpu_->lensQuadVS &&
+        !compileVSFrom("hlsl/particle/vs_lens_quad.hlsl", &gpu_->lensQuadVS))
+        ok = false;
+    if (!gpu_->lensQuadPS &&
+        !compilePSFrom("hlsl/particle/fs_lens_quad.hlsl", &gpu_->lensQuadPS))
+        ok = false;
+    if (!gpu_->lensTrailPS &&
+        !compilePSFrom("hlsl/particle/fs_lens_trail.hlsl", &gpu_->lensTrailPS))
+        ok = false;
+    if (!gpu_->lensLayerPS &&
+        !compilePSFrom("hlsl/particle/fs_lens_layer.hlsl", &gpu_->lensLayerPS))
+        ok = false;
+    if (ok && !gpu_->lensPool) {
+        // 对象池: 256×40B(全零=state FREE全空闲), UAV+SRV双视图
+        D3D11_BUFFER_DESC bd = {};
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        bd.ByteWidth = kLensDropMax * 40;
+        bd.StructureByteStride = 40;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        std::vector<unsigned char> zeros(bd.ByteWidth, 0);
+        D3D11_SUBRESOURCE_DATA init = {zeros.data(), 0, 0};
+        if (SUCCEEDED(g_dx11.device->CreateBuffer(&bd, &init, &gpu_->lensPool))) {
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+            ud.Format = DXGI_FORMAT_UNKNOWN;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            ud.Buffer.FirstElement = 0;
+            ud.Buffer.NumElements = kLensDropMax;
+            g_dx11.device->CreateUnorderedAccessView(gpu_->lensPool, &ud,
+                                                     &gpu_->lensPoolUav);
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+            sd.Format = DXGI_FORMAT_UNKNOWN;
+            sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            sd.Buffer.FirstElement = 0;
+            sd.Buffer.NumElements = kLensDropMax;
+            g_dx11.device->CreateShaderResourceView(gpu_->lensPool, &sd,
+                                                    &gpu_->lensPoolSrv);
+        }
+        // counter: [0]spawn预算 + [1+i]被吞体积(量化1e-8)
+        bd.ByteWidth = (1 + kLensDropMax) * 4;
+        bd.StructureByteStride = 4;
+        if (SUCCEEDED(g_dx11.device->CreateBuffer(&bd, &init,
+                                                  &gpu_->lensCounter))) {
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+            ud.Format = DXGI_FORMAT_UNKNOWN;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            ud.Buffer.FirstElement = 0;
+            ud.Buffer.NumElements = 1 + kLensDropMax;
+            g_dx11.device->CreateUnorderedAccessView(gpu_->lensCounter, &ud,
+                                                     &gpu_->lensCounterUav);
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+            sd.Format = DXGI_FORMAT_UNKNOWN;
+            sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            sd.Buffer.FirstElement = 0;
+            sd.Buffer.NumElements = 1 + kLensDropMax;
+            g_dx11.device->CreateShaderResourceView(gpu_->lensCounter, &sd,
+                                                    &gpu_->lensCounterSrv);
+        }
+        if (!gpu_->lensPoolUav || !gpu_->lensPoolSrv || !gpu_->lensCounterUav ||
+            !gpu_->lensCounterSrv)
+            ok = false;
+    }
+    if (ok && !gpu_->lensWetTex) {
+        // wetMask: 半分辨率R32G32F(R=微滴清除量 G=尾迹水量)三视图
+        // (衰减UAV/尾迹RTV+add blend/微滴层SRV) — 尺寸跟随RT在draw时幂等重建
+        ok = ensureLensWetMask(gpu_->rtW / 2, gpu_->rtH / 2);
+    }
+    if (ok && !gpu_->lensMicroTex) {
+        // 微滴折射图: 512²RGBA8(R=高度/GB=折射偏移xy×2-1)
+        // CPU生成一次: 泊松撒~420微滴(高斯球冠+8%双滴聚合形态),
+        // 偏移=径向×(1-h)凸透镜边缘折射(3A wet-lens预烘焙法)
+        struct Rng { unsigned s; float operator()() {
+            s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+            return float(s & 0xFFFFFFu) / 16777216.0f; } };
+        Rng rng{12345u};
+        const int W = 512, H = 512;
+        std::vector<unsigned char> px(W * H * 4, 0);
+        for (int n = 0; n < 420; n++) {
+            float cx = rng() * W, cy = rng() * H;
+            // 微滴半径1.5~5px(纹理域; 平铺后屏幕上=微滴层小水珠)
+            float rad = 1.5f + rng() * rng() * 3.5f;
+            // 8%双滴: 邻近聚合形态(真实玻璃微滴常呈哑铃/聚合状)
+            float c2x = cx, c2y = cy, r2 = rad;
+            if (rng() < 0.08f) {
+                c2x = cx + (rng() - 0.5f) * rad * 4;
+                c2y = cy + (rng() - 0.5f) * rad * 4;
+                r2 = rad * (0.55f + 0.45f * rng());
+            }
+            int x0 = (int)std::max(cx - rad - 2, 0.0f);
+            int x1 = (int)std::min(cx + rad + 2, (float)W - 1);
+            int y0 = (int)std::max(cy - rad - 2, 0.0f);
+            int y1 = (int)std::min(cy + rad + 2, (float)H - 1);
+            for (int y = y0; y <= y1; y++) {
+                for (int x = x0; x <= x1; x++) {
+                    float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+                    float d = std::sqrt(dx * dx + dy * dy) / rad;
+                    float h = 0;
+                    if (d < 1) h = std::sqrt(std::max(0.0f, 1 - d * d));
+                    // 双滴聚合
+                    if (r2 > 0) {
+                        float ex = x + 0.5f - c2x, ey = y + 0.5f - c2y;
+                        float ed = std::sqrt(ex * ex + ey * ey) / r2;
+                        if (ed < 1)
+                            h = std::max(h, std::sqrt(std::max(0.0f, 1 - ed * ed)) * 0.9f);
+                    }
+                    if (h <= 0.001f) continue;
+                    unsigned char* p = &px[(y * W + x) * 4];
+                    // R=高度(高光/遮蔽); GB=折射偏移[-1,1]=径向×(1-h)
+                    float inv = 1.0f / std::max(std::sqrt(dx * dx + dy * dy), 0.5f);
+                    float off = (1.0f - h) * 0.9f;
+                    p[0] = (unsigned char)(std::max((int)p[0], (int)(h * 255.0f)));
+                    p[1] = (unsigned char)(std::clamp(dx * inv * off * 127.0f + 127.0f, 0.0f, 255.0f));
+                    p[2] = (unsigned char)(std::clamp(dy * inv * off * 127.0f + 127.0f, 0.0f, 255.0f));
+                    p[3] = 255;
+                }
+            }
+        }
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = W; td.Height = H;
+        td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA sd = {px.data(), (UINT)(W * 4), 0};
+        if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, &sd, &gpu_->lensMicroTex))) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+            sv.Format = td.Format;
+            sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sv.Texture2D.MostDetailedMip = 0;
+            sv.Texture2D.MipLevels = 1;
+            g_dx11.device->CreateShaderResourceView(gpu_->lensMicroTex, &sv,
+                                                    &gpu_->lensMicroSrv);
+        }
+        if (!gpu_->lensMicroSrv) ok = false;
+    }
+    if (!ok) {
+        // 失败30s节流(防每帧重试刷屏; 源码修复热重载自动恢复)
+        static double s_lastLensFail = -100.0;
+        double nowT = platformGetTime();
+        if (nowT - s_lastLensFail >= 30.0) {
+            s_lastLensFail = nowT;
+            dbgPrint("[particles] lens drops program/pool build FAILED: %s\n",
+                     dx11LastShaderError());
+        }
+    }
+}
+
+// ============================================================================
 // 全屏程序化雨丝 [GL drawFullscreenRain 4619-4787 逐行对应]
 // Pass 0(零mesh, 含配套水花); b1=FullscreenRainParams; t33/t34/t35/t39
 // ============================================================================
@@ -1037,6 +1242,269 @@ bool ParticleSystem::drawRainbow() {
         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->Draw(3, 0);   // 全屏大三角
+    }
+    return true;
+}
+
+// (#2904) wetMask半分辨率R32G32F三视图(UAV衰减/RTV尾迹add/SRV微滴层)
+// — 尺寸幂等重建(RT尺寸变化时; 重建即清零=镜头"擦干"重淋, 观感无害)
+bool ParticleSystem::ensureLensWetMask(int w, int h) {
+    if (w <= 0 || h <= 0 || !gpu_ || !g_dx11.device) return false;
+    if (gpu_->lensWetTex && gpu_->lensWetW == w && gpu_->lensWetH == h &&
+        gpu_->lensWetUav && gpu_->lensWetRtv && gpu_->lensWetSrv)
+        return true;
+    SAFE_RELEASE(gpu_->lensWetTex);
+    SAFE_RELEASE(gpu_->lensWetUav);
+    SAFE_RELEASE(gpu_->lensWetRtv);
+    SAFE_RELEASE(gpu_->lensWetSrv);
+    gpu_->lensWetW = gpu_->lensWetH = 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w; td.Height = (UINT)h;
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32G32_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE |
+                   D3D11_BIND_UNORDERED_ACCESS;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &gpu_->lensWetTex)))
+        return false;
+    D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+    rd.Format = td.Format;
+    rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    g_dx11.device->CreateRenderTargetView(gpu_->lensWetTex, &rd, &gpu_->lensWetRtv);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MostDetailedMip = 0;
+    sd.Texture2D.MipLevels = 1;
+    g_dx11.device->CreateShaderResourceView(gpu_->lensWetTex, &sd, &gpu_->lensWetSrv);
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    ud.Format = td.Format;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+    g_dx11.device->CreateUnorderedAccessView(gpu_->lensWetTex, &ud, &gpu_->lensWetUav);
+    // 初始清零(静止湿玻璃; ClearRenderTargetView对R32G32F有效)
+    if (gpu_->lensWetRtv && g_dx11.context) {
+        float zero[4] = {0, 0, 0, 0};
+        g_dx11.context->ClearRenderTargetView(gpu_->lensWetRtv, zero);
+    }
+    gpu_->lensWetW = w;
+    gpu_->lensWetH = h;
+    return gpu_->lensWetUav && gpu_->lensWetRtv && gpu_->lensWetSrv;
+}
+
+// ============================================================================
+// (#2904) 镜头水滴5-pass渲染序列(3A级重写) — 全屏雨开启时雨滴溅上
+// 「镜头」+滑落。风主量级令: 平均spawn≤3滴/s(泊松预算), 寿命≤30s,
+// 大雨大滴/小雨细碎, 滑落姿态受风力风向(轨迹倾斜+风加速度)。
+// L1 cs_lens_decay: wetMask衰减/恢复(清除回填∝湿度, 尾迹蒸发)
+// L2 cs_lens_sim:   256槽对象池状态机(每线程一滴)
+// L3 fs_lens_trail: SLIDE滴尾迹→wetMask RTV(bsAdditive顺序无关+uDt帧率无关)
+// L4 fs_lens_layer: 全屏微滴层(预烘焙折射图×3层×(1-清除))+湿痕(rainVS大三角)
+// L5 fs_lens_quad:  大滴实例quad(凸透镜折射/色散/球面高光/泪滴形/出生环)
+// 画在mesh/bb之后(贴镜头=最顶层), FXAA之前。OM/viewport自保存自恢复。
+// 返回true=本帧实际演算+绘制(FXAA内容门控消费)。
+// ============================================================================
+bool ParticleSystem::drawLensDrops() {
+    // 门控: 活跃雨发射器存在且镜头水滴强度>0(雨发射器不存在→强度无权威=不画)
+    float lensS = 0.0f;
+    int nRain = 0;
+    for (const auto& e : emitters_) {
+        if (e.type != (int)ParticleType::Rain || e.emitRate <= 0.0f) continue;
+        lensS += e.vfxD;
+        nRain++;
+    }
+    if (nRain <= 0 || lensS < 0.005f) return false;
+    lensS = std::clamp(lensS / (float)nRain, 0.0f, 1.5f);
+    ensureLensDropsProgram();
+    if (!gpu_ || !gpu_->csLensDecay || !gpu_->csLensSim || !gpu_->lensQuadVS ||
+        !gpu_->lensQuadPS || !gpu_->lensTrailPS || !gpu_->lensLayerPS ||
+        !gpu_->lensPoolUav || !gpu_->lensPoolSrv || !gpu_->lensCounterUav ||
+        !gpu_->cbLensSim || !gpu_->cbLensRender || !gpu_->lensMicroSrv ||
+        !gpu_->rainVS ||   // L4微滴层VS=rainVS大三角(雨开则必在)
+        !g_dx11.context)
+        return false;
+    auto* ctx = g_dx11.context;
+    if (!ensureLensWetMask(std::max(gpu_->rtW / 2, 1), std::max(gpu_->rtH / 2, 1)))
+        return false;
+    if (!gpu_->lensWetUav || !gpu_->lensWetRtv || !gpu_->lensWetSrv) return false;
+
+    // 雨帘权威参数(降雨量) — 与drawFullscreenRain同源; 风=SnowHail标准
+    // 消费者系数通道(与雨帘倾斜同域, 滑落轨迹恒与雨帘倾斜一致#2441链)
+    float inten = 0.0f, fallPx = 500.0f, opac = 1.0f, wF = 0.25f;
+    float dens = 0.85f, streak = 0.7f, splash = 0.65f;
+    queryRainDrawParams(inten, fallPx, opac, wF, dens, streak, splash);
+    float windX = 0.0f, windZ = 0.0f;
+    {
+        const float kB = particles::getDefaultBreeze(particles::ParticleType::SnowHail);
+        const float kA = particles::getDefaultAirwave(particles::ParticleType::SnowHail);
+        windX = env_.breezeWindX * kB + env_.airwaveWindX * kA;
+        windZ = env_.breezeWindZ * kB + env_.airwaveWindZ * kA;
+    }
+    const float lens01 = lensS / 1.5f;
+    const float inten01 = std::clamp((inten - 0.35f) / 1.85f, 0.0f, 1.0f);
+    const float wind01 = std::clamp(std::sqrt(windX * windX + windZ * windZ) / 3.0f, 0.0f, 1.0f);
+    const float dt = std::clamp(env_.deltaTime, 0.0f, 0.05f);
+
+    // 湿度平滑(微滴层渐显渐隐, τ=2.5s): 雨大→满屏细密水珠, 雨小→稀疏
+    {
+        float target = inten01 * lens01;
+        float wa = 1.0f - expf(-dt / 2.5f);
+        lensHumidity_ += (target - lensHumidity_) * wa;
+    }
+
+    // ===== Pass L1: wetMask衰减/恢复 CS =====
+    {
+        dxb::LensDropSimParams sp = {};
+        sp.uScreenSize[0] = (float)gpu_->rtW;
+        sp.uScreenSize[1] = (float)gpu_->rtH;
+        sp.uDt = dt;
+        sp.uTime = env_.time;
+        sp.uIntensity = inten;
+        sp.uWind[0] = windX;
+        sp.uWind[1] = windZ;
+        sp.uLensStrength = lensS;
+        // 蒸发标度: 小雨快干(镜头干得快)/大雨持续湿润
+        sp.uEvapScale = 1.6f - 0.9f * inten01;
+        sp.uWetSize[0] = (float)gpu_->lensWetW;
+        sp.uWetSize[1] = (float)gpu_->lensWetH;
+        sp.uHumidity = lensHumidity_;
+        uploadCb(gpu_->cbLensSim, &sp, sizeof(sp));
+        ctx->CSSetShader(gpu_->csLensDecay, nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, &gpu_->cbLensSim);
+        ctx->CSSetUnorderedAccessViews(0, 1, &gpu_->lensWetUav, nullptr);
+        ctx->Dispatch((gpu_->lensWetW + 7) / 8, (gpu_->lensWetH + 7) / 8, 1);
+        ID3D11UnorderedAccessView* nullUav = nullptr;
+        ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+        ctx->CSSetShader(nullptr, nullptr, 0);
+    }
+
+    // ===== Pass L2: 对象池状态机 CS =====
+    {
+        // spawn率(满雨满风=3滴/s #14754; 小雨~0.8): 平方感雨量
+        float rate = (0.8f + 2.2f * std::pow(inten01, 1.5f)) * lens01 *
+                     (0.75f + 0.25f * wind01);
+        lensSpawnAcc_ += rate * dt;
+        int nSpawn = (int)lensSpawnAcc_;
+        lensSpawnAcc_ -= (float)nSpawn;
+        if (nSpawn > kLensDropMax) nSpawn = kLensDropMax;
+        // 帧首仅写counter[0]=预算([1..]被吞登记CS自管理, 勿清)
+        unsigned int cnt0 = (unsigned int)nSpawn;
+        updSub(gpu_->lensCounter, 0, &cnt0, 4);
+        // 参数块复用b0(状态机与衰减同参数; wetSize/humidity它不消费)
+        ctx->CSSetShader(gpu_->csLensSim, nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, &gpu_->cbLensSim);
+        ID3D11UnorderedAccessView* uavs[2] = {gpu_->lensPoolUav, gpu_->lensCounterUav};
+        ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+        ctx->Dispatch(4, 1, 1);   // 256线程=4组×64
+        ID3D11UnorderedAccessView* nullUavs[2] = {nullptr, nullptr};
+        ctx->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+        ctx->CSSetShader(nullptr, nullptr, 0);
+        // 自测诊断(FCC_LENS_RAIN_TEST验收): 5s节流报spawn率/预算/湿度
+        static double s_lastLensDbg = -100.0;
+        static double s_rateAvg = 0.0;
+        static double s_rateAcc = 0.0;
+        static double s_rateT = 0.0;
+        double nowT = platformGetTime();
+        s_rateAcc += rate * dt;   // 累积滴数(率×步长), 除以时间窗=均值
+        s_rateT += dt;
+        if (s_rateT > 0.5) { s_rateAvg = s_rateAcc / s_rateT; s_rateAcc = 0; s_rateT = 0; }
+        if (nowT - s_lastLensDbg >= 5.0) {
+            s_lastLensDbg = nowT;
+            dbgPrint("[lensrain] spawn=%.2f滴/s(峰值令≤3) 本帧预算=%d 湿度=%.2f "
+                     "inten=%.2f 风01=%.2f 池=%d槽 wetMask=%dx%d\n",
+                     s_rateAvg, nSpawn, lensHumidity_, inten, wind01,
+                     kLensDropMax, gpu_->lensWetW, gpu_->lensWetH);
+        }
+    }
+
+    // ===== 渲染参数块b1(VS+PS共享) =====
+    dxb::LensDropRenderParams rp = {};
+    rp.uScreenSize[0] = (float)gpu_->rtW;
+    rp.uScreenSize[1] = (float)gpu_->rtH;
+    rp.uTime = env_.time;
+    rp.uIntensity = inten;
+    rp.uWind[0] = windX;
+    rp.uWind[1] = windZ;
+    rp.uLensStrength = lensS;
+    rp.uOpacity = std::clamp(opac, 0.1f, 1.0f);
+    rp.uWeatherLight[0] = weatherLightR_;
+    rp.uWeatherLight[1] = weatherLightG_;
+    rp.uWeatherLight[2] = weatherLightB_;
+    rp.uHasScene = (collisionTexture_ && hasSceneBg_) ? 1.0f : 0.0f;
+    rp.uMicroDens = lensHumidity_ * (0.55f + 0.45f * inten01);
+    rp.uTrailRefr = 0.85f + 0.30f * wind01;
+    rp.uDt = dt;
+
+    // ===== Pass L3: 尾迹写wetMask(RTV+add blend; 顺序无关, uDt帧率无关) =====
+    {
+        // 切OM到wetMask半分辨率viewport(自保存调用方OM)
+        ID3D11RenderTargetView* prevRtv[2] = {};
+        ID3D11DepthStencilView* prevDsv = nullptr;
+        ctx->OMGetRenderTargets(2, prevRtv, &prevDsv);
+        UINT prevVpN = 1;
+        D3D11_VIEWPORT prevVp = {};
+        ctx->RSGetViewports(&prevVpN, &prevVp);
+        ctx->OMSetRenderTargets(1, &gpu_->lensWetRtv, nullptr);
+        D3D11_VIEWPORT vpW = {0, 0, (FLOAT)gpu_->lensWetW, (FLOAT)gpu_->lensWetH, 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vpW);
+        uploadCb(gpu_->cbLensRender, &rp, sizeof(rp));
+        ctx->VSSetShader(gpu_->lensQuadVS, nullptr, 0);
+        ctx->PSSetShader(gpu_->lensTrailPS, nullptr, 0);
+        ctx->VSSetConstantBuffers(1, 1, &gpu_->cbLensRender);
+        ID3D11ShaderResourceView* vsSrv = gpu_->lensPoolSrv;
+        ctx->VSSetShaderResources(0, 1, &vsSrv);
+        ctx->OMSetBlendState(gpu_->bsAdditive, nullptr, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->DrawInstanced(4, kLensDropMax, 0, 0);
+        // 解绑VS SRV(池) — 后续pass不再读
+        ID3D11ShaderResourceView* nullSrv = nullptr;
+        ctx->VSSetShaderResources(0, 1, &nullSrv);
+        // 恢复调用方OM+viewport(L4/L5画主RT)
+        ctx->OMSetRenderTargets(2, prevRtv, prevDsv);
+        if (prevRtv[0]) prevRtv[0]->Release();
+        if (prevRtv[1]) prevRtv[1]->Release();
+        if (prevDsv) prevDsv->Release();
+        ctx->RSSetViewports(1, &prevVp);
+    }
+
+    // ===== Pass L4: 全屏微滴层+湿痕(rainVS大三角; 贴镜头底层质感) =====
+    {
+        ctx->VSSetShader(gpu_->rainVS, nullptr, 0);
+        ctx->PSSetShader(gpu_->lensLayerPS, nullptr, 0);
+        ctx->PSSetConstantBuffers(1, 1, &gpu_->cbLensRender);
+        ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
+        ID3D11ShaderResourceView* srvs[3] = {
+            (rp.uHasScene > 0.5f) ? gpu_->extCollisionSrv : nullptr,
+            gpu_->lensMicroSrv, gpu_->lensWetSrv};
+        ctx->PSSetShaderResources(dxb::kTSceneBg, 1, &srvs[0]);
+        ctx->PSSetShaderResources(dxb::kTLensMicro, 2, &srvs[1]);
+        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->Draw(3, 0);
+    }
+
+    // ===== Pass L5: 大滴实例quad(透镜折射; 顶层) =====
+    {
+        ctx->VSSetShader(gpu_->lensQuadVS, nullptr, 0);
+        ctx->PSSetShader(gpu_->lensQuadPS, nullptr, 0);
+        ctx->VSSetConstantBuffers(1, 1, &gpu_->cbLensRender);
+        ctx->PSSetConstantBuffers(1, 1, &gpu_->cbLensRender);
+        ID3D11ShaderResourceView* vsSrv = gpu_->lensPoolSrv;
+        ctx->VSSetShaderResources(0, 1, &vsSrv);
+        ID3D11ShaderResourceView* srv33 =
+            (rp.uHasScene > 0.5f) ? gpu_->extCollisionSrv : nullptr;
+        ctx->PSSetShaderResources(dxb::kTSceneBg, 1, &srv33);
+        ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->DrawInstanced(4, kLensDropMax, 0, 0);
+        // 解绑: 池SRV(VS)+t50/t51/t33(防残留绑定被后续pass误读)
+        ID3D11ShaderResourceView* nullSrv = nullptr;
+        ctx->VSSetShaderResources(0, 1, &nullSrv);
+        ctx->PSSetShaderResources(dxb::kTSceneBg, 1, &nullSrv);
+        ctx->PSSetShaderResources(dxb::kTLensMicro, 2, &nullSrv);
     }
     return true;
 }
@@ -2838,8 +3306,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         sc.uSun[2] = smokeSunDir_[2]; sc.uSun[3] = smokeSunI_;
         sc.uSunCol[0] = smokeSunCol_[0]; sc.uSunCol[1] = smokeSunCol_[1];
         sc.uSunCol[2] = smokeSunCol_[2]; sc.uSunCol[3] = smokeDayF_;
-        sc.uAmb[0] = weatherLightR_; sc.uAmb[1] = weatherLightG_;
-        sc.uAmb[2] = weatherLightB_; sc.uAmb[3] = smokeFlash_;
+        // #2905 烟雾环境光独立通道: 有天空=partLight(天空整体光照)/无天空=
+        // 图片平均色×环境光系数(main_dx11派生写入smokeAmb_; 旧weatherLight_
+        // 无天空恒等(1,1,1)=环境光过亮淹没直射明暗=立体感弱根因之一)
+        sc.uAmb[0] = smokeAmb_[0]; sc.uAmb[1] = smokeAmb_[1];
+        sc.uAmb[2] = smokeAmb_[2]; sc.uAmb[3] = smokeFlash_;
         sc.uMarch[0] = noiseSrv ? 1.0f : 0.0f;
         sc.uMarch[1] = marchK;
         sc.uMarch[2] = smokeVfxD_;   // (#12902①)遗留槽: 云组szHi重映射已删, 无消费
@@ -3208,6 +3679,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // 接口不变。
     if (!luaPipelines_.empty())
         luaPipelines_.renderVSFS(0, screenW_, screenH_, env_.time);
+
+    // ===== Pass 2.5: (#2904) 镜头水滴(3A级对象池+微滴层) — 贴镜头=
+    // 一切粒子之上(屏幕空间特效), FXAA之前 =====
+    // 门控=活跃雨emitter(位7同源; drawLensDrops内部自扫vfxD强度)
+    if ((drawTypeMask_ & (1ull << 7)) != 0)
+        rtContent = drawLensDrops() || rtContent;
+
     // FXAA后处理(3D渲染抗锯齿, 默认开启) — 全部pass完成后对粒子RT
     // 颜色附件定向边滤波(mesh硬边/方块棱线锯齿), RT内乒乓+拷回
     // (#2361) 内容门控: 空转帧(雨未画+mesh/bb零活+无lua管线)RT全透明,

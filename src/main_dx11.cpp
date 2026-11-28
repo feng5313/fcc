@@ -3611,16 +3611,78 @@ static int mainImpl(int argc, char** argv) {
             // 粒子亮度 (FS 实例 weatherLight 恒为默认恒等 1,1,1)
             particles::g_particleSystem->setWeatherLight(s_weatherLight[0], s_weatherLight[1],
                                                          s_weatherLight[2]);
-            // #2669 烟雾3D体积云光照快照(与天空云层同源): sunColor含强度,
-            // uSun.w=1(强度并入色); 环境光=partLight(昼夜调子), 闪=flashScene
-            // (云外bolt全量语义)。FS系统不设(DComp独立层恒等光, #2367先例,
-            // 保持构造默认斜上光)。
+            // #2669+#2905 烟雾3D体积云光源派生(所有烟雾特效统一):
+            // ── 有天空线框(skyEnabled=线框即开关#9750) → 太阳/月亮融合:
+            //    直射色=太阳色+月光项(ps_clouds L529-530同式: 白天太阳
+            //    主导/夜间月亮接管, 太阳落山后月光维持明暗立体感);
+            //    方向=强度加权(主导光源方向, 黄昏平滑过渡);
+            //    环境光=partLight(天空整体光照#10077)。
+            // ── 无天空线框 → 环境参数光照(面板「环境参数」光照方向/强度/
+            //    环境光系数): 光源默认在图片顶部(lightDirRoll=90°上亮,
+            //    y主分量顶光od上亮下暗+z正面分量保前向散射亮环),
+            //    环境光=图片平均色×环境光系数。
+            // FS系统同设(#2367禁的是weatherLight压暗FS单粒子, smoke光照
+            // 是独立CB直射/环境参数, 契合#2905"所有烟雾特效"诉求)。
             {
                 const auto& st = weather::state();
-                const float sd[3] = {st.sunDir[0], st.sunDir[1], st.sunDir[2]};
-                const float scol[3] = {st.sunColor[0], st.sunColor[1], st.sunColor[2]};
-                particles::g_particleSystem->setSmokeSkyLight(sd, 1.0f, scol,
+                const bool skyOn = weather::params().skyEnabled;
+                float sd[3], scol[3], sunI = 1.0f;
+                float ambR = 1.0f, ambG = 1.0f, ambB = 1.0f;
+                if (skyOn) {
+                    const float sunUpC = st.sunColor[0] / 2.6f;  // 天气端sunUp曲线
+                    const float moonW = st.moonI * 0.75f * (1.0f - sunUpC);
+                    float dx = st.sunDir[0] * st.sunColor[0] + st.moonDir[0] * moonW;
+                    float dy = st.sunDir[1] * st.sunColor[0] + st.moonDir[1] * moonW;
+                    float dz = st.sunDir[2] * st.sunColor[0] + st.moonDir[2] * moonW;
+                    float dLen = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dLen < 1e-5f) {  // 日月皆落山: 用太阳方向(shader端sunUp=0直射归零)
+                        dx = st.sunDir[0]; dy = st.sunDir[1]; dz = st.sunDir[2];
+                        dLen = 1e-5f;
+                    }
+                    sd[0] = dx / dLen; sd[1] = dy / dLen; sd[2] = dz / dLen;
+                    scol[0] = st.sunColor[0] + st.moonColor[0] * moonW;
+                    scol[1] = st.sunColor[1] + st.moonColor[1] * moonW;
+                    scol[2] = st.sunColor[2] + st.moonColor[2] * moonW;
+                    ambR = st.partLight[0]; ambG = st.partLight[1]; ambB = st.partLight[2];
+                } else {
+                    // 环境参数光照(默认roll=90°=顶部光源/pitch=0/str=1)
+                    float roll = 90.0f, pitch = 0.0f, lstr = 1.0f, acoef = 1.0f;
+                    if (particles::g_particleUI) {
+                        roll = particles::g_particleUI->getLightRoll();
+                        pitch = particles::g_particleUI->getLightPitch();
+                        lstr = particles::g_particleUI->getLightStr();
+                        acoef = particles::g_particleUI->getAmbientCoef();
+                    }
+                    // roll光源方位(0°=左/90°=顶部/180°=右/270°=下);
+                    // pitch 0°=正面全亮(z大)/90°=方向侧光(z→0)
+                    const float rr = roll * 3.14159265f / 180.0f;
+                    const float pr = pitch * 3.14159265f / 180.0f;
+                    float lx = -cosf(rr), ly = sinf(rr);
+                    float lz = cosf(pr) * 0.85f;
+                    float lLen = std::sqrt(lx * lx + ly * ly + lz * lz);
+                    if (lLen < 1e-5f) lLen = 1e-5f;
+                    sd[0] = lx / lLen; sd[1] = ly / lLen; sd[2] = lz / lLen;
+                    sunI = lstr;  // 0=纯环境光/1=默认/2=强(面板语义直映射)
+                    scol[0] = scol[1] = scol[2] = 1.0f;
+                    // 环境光=图片平均色×环境光系数(主系统envAmbient_;
+                    // FS实例与主系统同源读)
+                    float er = 0.15f, eg = 0.15f, eb = 0.15f;
+                    if (particles::g_particleSystem) {
+                        er = particles::g_particleSystem->envAmbientR();
+                        eg = particles::g_particleSystem->envAmbientG();
+                        eb = particles::g_particleSystem->envAmbientB();
+                    }
+                    ambR = er * acoef; ambG = eg * acoef; ambB = eb * acoef;
+                }
+                particles::g_particleSystem->setSmokeSkyLight(sd, sunI, scol,
                                                               st.dayF, st.flashScene);
+                particles::g_particleSystem->setSmokeAmbient(ambR, ambG, ambB);
+                if (particles::g_particleSystemFS) {
+                    particles::g_particleSystemFS->setSmokeSkyLight(sd, sunI, scol,
+                                                                    st.dayF,
+                                                                    st.flashScene);
+                    particles::g_particleSystemFS->setSmokeAmbient(ambR, ambG, ambB);
+                }
             }
         }
 
@@ -8573,6 +8635,65 @@ static int mainImpl(int argc, char** argv) {
                     dbgPrint(
                         "[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水 5=mode4透视repro)\n",
                         s_fsMode);
+                }
+                // ===== FCC_LENS_RAIN_TEST: #2904镜头水滴GPU模拟自测 =====
+                // 用法: set FCC_LENS_RAIN_TEST=1 & fcc.exe --log --no-exit --exit-sec 5
+                // 1=小雨(细碎小滴为主) 2=暴雨(大滴+滑落+尾迹) 3=暴雨+强西风
+                // (滑落轨迹向东倾斜/失稳提前) — 日志验收spawn率/池活数
+                {
+                    static int s_lrMode = -2;  // -2=env未读, -1=未设置, >0=场景号
+                    static bool s_lrDone = false;
+                    if (s_lrMode == -2) {
+                        s_lrMode = -1;
+                        if (const char* e = getenv("FCC_LENS_RAIN_TEST"))
+                            if (*e) s_lrMode = atoi(e);
+                    }
+                    if (s_lrMode > 0 && !s_lrDone && contentReady &&
+                        s_particleInitDone && s_partFinishStage >= 4 &&
+                        particles::g_particleSystem) {
+                        s_lrDone = true;
+                        if (s_lrMode >= 3) {
+                            // 强西风: 滑落轨迹倾斜/风加速度可自检(getEnvironment引用
+                            // 直改字段, 其余env字段保持运行态)
+                            particles::Environment& env =
+                                particles::g_particleSystem->getEnvironment();
+                            env.breezeWindX = 2.2f;
+                            env.breezeWindZ = 0.4f;
+                        }
+                        const bool heavy = (s_lrMode >= 2);
+                        particles::EmitterConfig rc{};
+                        rc.type = (int)particles::ParticleType::Rain;
+                        rc.shape = particles::EmitterShape::Box;
+                        rc.emitRate = heavy ? 160.0f : 32.0f;   // 雨强度I≈1/0.05
+                        rc.maxParticles = heavy ? 320 : 64;
+                        rc.colorAlpha = heavy ? 0.80f : 0.50f;  // 不透明度
+                        rc.vfxA = heavy ? 0.50f : 0.05f;        // 密度
+                        rc.vfxB = heavy ? 0.80f : 0.50f;        // 雨丝粗细
+                        rc.vfxC = heavy ? 1.50f : 0.20f;        // 水花
+                        rc.vfxD = particles::getDefaultVfxD(
+                            particles::ParticleType::Rain);      // 镜头水滴强度0.6
+                        rc.vfxE = particles::getDefaultVfxE(
+                            particles::ParticleType::Rain);
+                        rc.vfxF = particles::getDefaultVfxF(
+                            particles::ParticleType::Rain);
+                        rc.massOverride = 0.0f;
+                        rc.sizeOverride = 0.0f;
+                        rc.lifeOverride = 0.0f;
+                        rc.speedOverride = -1.0f;
+                        rc.gravityOverride = 0.0f;
+                        rc.windFactorOverride = -1.0f;
+                        rc.posX = 0.0f; rc.posY = 0.0f; rc.posZ = 0.0f;
+                        rc.sizeX = (float)(g_dx11.width > 0 ? g_dx11.width : 1920) * 0.9f;
+                        rc.sizeY = (float)(g_dx11.height > 0 ? g_dx11.height : 1080) * 0.9f;
+                        rc.sizeZ = 200.0f;
+                        rc.dirX = 0.0f; rc.dirY = -1.0f; rc.dirZ = 0.0f;
+                        rc.textureIndex = -1;
+                        particles::g_particleSystem->addEmitter(rc);
+                        dbgPrint("[lensrain] mode=%d injected (1=小雨细碎 2=暴雨大滴+滑落 "
+                                 "3=暴雨+西风倾斜) — 镜头水滴对象池+微滴层运行, 日志每"
+                                 "5s报spawn/池活数\n",
+                                 s_lrMode);
+                    }
                 }
                 // 漂移诊断: 每300帧输出鱼群质心/平均
                 // 速度/散布 — 质心持续单向移动=整体漂移; FCC_FISHDRIFT=1独立门控
