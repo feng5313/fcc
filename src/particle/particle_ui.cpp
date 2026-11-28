@@ -896,13 +896,14 @@ static float smokeVariantDefaultAlpha(int ssv) {
   return kAlpha[std::clamp(ssv, 0, 9)];
 }
 
-// #2669 烟雾10变体按名字语义的默认参数表(风主#12687 3A级验收) —
+// #2669 烟雾10变体按名字语义的默认参数表(风主#12687 3A级验收;
+// #2905二轮风主令#14783 per-variant默认值精调) —
 // setPanelVariant/switchVariant/restoreDefaults三处变体路径共用单一来源。
-// 语义: 白云蓬松大团/乌云大扁暗团/蒸气白色竖团/雾气贴地薄层/毒气黄绿团/
+// 语义: 白云蓬松大团/乌云大扁暗团/蒸汽白色竖团/雾气贴地薄层/毒气黄绿团/
 //       热汽轻透升柱/酸雾低黄绿团/炊烟细柱渐散/黑烟紧实浓团/燃香极细袅袅
 static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
     float& rate, float& size, float& speed, float& life, float& wind,
-    float& alpha, float& radius, float& posY,
+    float& mass, float& alpha, float& radius, float& posY,
     float& vfxA, float& vfxB, float& vfxC, float& vfxD) {
   // radius=DiskXY出生散布半径(×max(sw,sh)); #2669云组sv0: 0.42散布430px+
   // size220影响半径~85px → 中等团簇(相邻偶交叠成簇, 团间蓝天隙); 瓣场域
@@ -912,39 +913,51 @@ static void applySmokeVariantDefaults(int ssv, int& count, int& mode,
   // 过密融合成单一平滑大块泡沫贴片; R54 0.42过疏=独立卵形泡沫群; 0.30×1024
   // =307px散布90粒子间距~75px vs 影响100px=部分交叠多圆弧拼合)
   // (#12623⑥⑦)sv5热汽/7炊烟/8黑烟/9燃香=固定位置半径0(精确点发射)
-  // sv2蒸气0.05: 贴源窄柱(旧0.08横向散布过宽=蛋形非竖柱)
+  // sv2蒸汽0.05: 贴源窄柱(旧0.08横向散布过宽=蛋形非竖柱)
+  // (#2905二轮)sv6酸雾: 固定位置(0.5,0.5,0)精确点(旧底部带+0.22散布)
   // posY语义: 1=屏幕上方0=底(applyEmitterPose case4: e.posY=oy+(posY-0.5)*sh)
   // (#12902九②)白云/乌云=真顶部0.97+散布0.06 — 默认顶部带(mode1)后仅作手动
   // 切固定位置fallback(0.47×sh≈331+61px散布=392微出域顶387→clamp堆积云顶缘
-  // 可接受; 八期0.92+0.12偏中带); 蒸气sv2=0.50
+  // 可接受; 八期0.92+0.12偏中带); 蒸汽sv2=0.50
   // 水线上方mode4(#12902八④: 旧0.20底部带在海洋3D水面下方被裁=不显示根因);
   // 烟柱类=图中心0.5精确点
-  static const float kPosY[10]   = {0.97f,0.97f,0.50f,0.08f,0.16f, 0.50f,0.16f,0.50f,0.50f,0.50f};
-  // (#12902九②)顶部带散布同步收敛0.12→0.06(云集中顶缘成带)
-  static const float kRadius[10] = {0.06f,0.06f,0.05f,0.42f,0.22f, 0.0f,0.22f,0.0f,0.0f,0.0f};
+  static const float kPosY[10]   = {0.97f,0.97f,0.50f,0.08f,0.16f, 0.50f,0.50f,0.50f,0.50f,0.50f};
+  // (#12902九②)顶部带散布同步收敛0.12→0.06(云集中顶缘成带);
+  // (#2905二轮)sv6酸雾固定位置精确点=0(emitPosX/Y在调用处置0.5)
+  static const float kRadius[10] = {0.06f,0.06f,0.05f,0.42f,0.22f, 0.0f,0.0f,0.0f,0.0f,0.0f};
   // (#12902八②③)雾气600/毒气380; (#12902八④)燃香90(旧55×kSv3核≈3px<
   // 体素20px=稀释殆尽不显示根因之一)
-  static const float kSize[10]   = {260.f,320.f,135.f,600.f,380.f, 185.f,150.f,90.f,170.f,90.f};
-  // count=maxParticles: #2905风主令全10变体统一配额10(调节范围0~100,
-  // 稳态粒子数由rate×life决定, 配额只是上限)
-  static const float kCount[10]  = {10,10,10,10,10, 10,10,10,10,10};
-  // rate=发射率: #2905风主令全10变体统一默认3 (旧16)
-  static const float kRate[10]   = {3,3,3,3,3, 3,3,3,3,3};
+  // (#2905二轮)sv9燃香大小1.0(极细烟丝)
+  static const float kSize[10]   = {260.f,320.f,135.f,600.f,380.f, 185.f,150.f,90.f,170.f,1.f};
+  // count=maxParticles: #2905风主令配额域0~100; (#2905二轮风主令#14783)
+  // 蒸汽/雾气/毒气=100满配(大面积覆盖), 炊烟/黑烟/燃香=18(细柱类),
+  // 白云/乌云/热汽/酸雾=10
+  static const float kCount[10]  = {10,10,100,100,100, 10,10,18,18,18};
+  // rate=发射率: (#2905二轮风主令#14783)蒸汽/雾气/毒气=30(密集),
+  // 燃香=3.6(袅袅), 其余3
+  static const float kRate[10]   = {3,3,30,30,30, 3,3,3,3,3.6f};
   static const float kSpeed[10]  = {3.5f,3.0f,3.5f,1.6f,2.5f, 3.0f,2.0f,2.5f,3.0f,2.0f};
-  static const float kLife[10]   = {7,7,8,9,8, 8,8,10,8,11};
+  // (#2905二轮)sv7炊烟/sv9燃香寿命6.0
+  static const float kLife[10]   = {7,7,8,9,8, 8,8,6,8,6};
+  // (#2905二轮风主令#14783)per-variant质量: 燃香-0.5(袅袅中速升),
+  // 炊烟/黑烟-0.005(近零微升=几乎悬停靠升腾物理), 其余0(漂浮,
+  // 升腾靠CS目标升速) — 负质量=上升, |m|越大升越快
+  static const float kMass[10]   = {0,0,0,0,0, 0,0,-0.005f,-0.005f,-0.5f};
   // vfxC: (#12902②)全10变体=变化速度0-1.5(→morph形态演化0.15×vfxC相位/s;
   // 烟组旧升腾语义0-10已废除, 升腾=物理端vBase+场平流kRiseK固定表)
   static const float kVfxC[10]   = {0.35f,0.30f,0.70f,0.45f,0.60f, 0.50f,0.45f,0.60f,0.70f,0.65f};
   count = (int)kCount[ssv];
   rate = kRate[ssv]; size = kSize[ssv]; speed = kSpeed[ssv]; life = kLife[ssv];
+  mass = kMass[ssv];
   // 白云/乌云(sv0/1)默认顶部带 — 风主令(旧mode4固定点, 云集中顶缘一点)
-  // (#12623⑧+#12902八④)雾气/毒气/酸雾(sv3/4/6)=底部水平带; 蒸气sv2改
-  // mode4固定水线上方(旧mode2底部带在海洋3D水面下被裁=不显示); 其余固定位置
+  // (#12623⑧+#12902八④)雾气/毒气(sv3/4)=底部水平带; 蒸汽sv2改
+  // mode4固定水线上方(旧mode2底部带在海洋3D水面下被裁=不显示);
+  // (#2905二轮)sv6酸雾=mode4固定位置(0.5,0.5,0); 其余固定位置
   mode = (ssv == 0 || ssv == 1) ? 1
-       : (ssv == 3 || ssv == 4 || ssv == 6) ? 2 : 4;
-  // (#12902八①③)per-variant密度/覆盖率默认: 白云/乌云0.10/0.50(顶部轻纱
-  // 淡云), 毒气密度0.30, 其余0.5/0.9
-  static const float kVfxA[10] = {0.10f,0.10f,0.50f,0.50f,0.30f, 0.50f,0.50f,0.50f,0.50f,0.50f};
+       : (ssv == 3 || ssv == 4) ? 2 : 4;
+  // (#12902八①③)per-variant密度/覆盖率默认: 毒气密度0.30, 其余0.5/0.9
+  // (#2905三/四轮风主令#14788/#14789)白云/乌云=0.2, 蒸汽=0.3, 雾气=0.06
+  static const float kVfxA[10] = {0.20f,0.20f,0.30f,0.06f,0.30f, 0.50f,0.50f,0.50f,0.50f,0.50f};
   static const float kVfxB[10] = {0.50f,0.50f,0.90f,0.90f,0.90f, 0.90f,0.90f,0.90f,0.90f,0.90f};
   vfxA = kVfxA[ssv];
   vfxB = kVfxB[ssv];
@@ -1000,7 +1013,8 @@ void ParticleUI::setPanelVariant(int texIdx) {
     int ssv = texIdx - 1;
     applySmokeVariantDefaults(ssv, particleCount_, emitPositionMode_,
         paramEmitRate_, paramSize_, paramSpeed_, paramLife_, paramWindFactor_,
-        paramAlpha_, emitRadius_, emitPosY_, vfxA_, vfxB_, vfxC_, vfxD_);
+        paramMass_, paramAlpha_, emitRadius_, emitPosY_,
+        vfxA_, vfxB_, vfxC_, vfxD_);
     emitPosX_ = 0.5f;
     // #12791 全10变体支持自定义色: 取色器初值=变体经典色(关闭时GPU走
     // per-variant固有色, 勾选后HSL初值即变体语义色, 无stale残留)
@@ -3476,7 +3490,8 @@ void ParticleUI::renderUI() {
       int ssv = paramTexIdx_ - 1;
       applySmokeVariantDefaults(ssv, particleCount_, emitPositionMode_,
           paramEmitRate_, paramSize_, paramSpeed_, paramLife_, paramWindFactor_,
-          paramAlpha_, emitRadius_, emitPosY_, vfxA_, vfxB_, vfxC_, vfxD_);
+          paramMass_, paramAlpha_, emitRadius_, emitPosY_,
+          vfxA_, vfxB_, vfxC_, vfxD_);
       emitPosX_ = 0.5f;
       // #12791 全10变体支持自定义色(同setPanelVariant)
       getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);
@@ -3728,7 +3743,8 @@ void ParticleUI::renderUI() {
           int ssv = paramTexIdx_ - 1;
           applySmokeVariantDefaults(ssv, particleCount_, emitPositionMode_,
               paramEmitRate_, paramSize_, paramSpeed_, paramLife_, paramWindFactor_,
-              paramAlpha_, emitRadius_, emitPosY_, vfxA_, vfxB_, vfxC_, vfxD_);
+              paramMass_, paramAlpha_, emitRadius_, emitPosY_,
+              vfxA_, vfxB_, vfxC_, vfxD_);
           emitPosX_ = 0.5f;
           // #12791 全10变体支持自定义色(同setPanelVariant)
           getSmokeClassicColor(ssv, paramHue_, paramSaturation_, paramLightness_);

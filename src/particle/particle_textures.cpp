@@ -209,10 +209,10 @@ const VariantName g_fishNames[10] = {
 // (#2641)云雾(11)并入烟雾(12) — 合并后烟雾10变体: sv0-4云组(旧云雾家族,
 // 静态体积云团), sv5-9烟组(升腾烟系); g_cloudMistNames已删除
 const VariantName g_smokeNames[10] = {
-    // 云组: sv0白云(旧棉花白云)/sv1乌云(旧乌云01)/sv2蒸气(旧水蒸气01)/
-    //       sv3雾气(旧雾气01)/sv4毒气(旧毒气01)
+    // 云组: sv0白云(旧棉花白云)/sv1乌云(旧乌云01)/sv2蒸汽(旧水蒸气01,
+    // #2905二轮风主令改名蒸气→蒸汽)/sv3雾气(旧雾气01)/sv4毒气(旧毒气01)
     {u8"白云","WhiteCloud"}, {u8"乌云","DarkCloud"},
-    {u8"蒸气","Steam"}, {u8"雾气","Mist"}, {u8"毒气","ToxicGas"},
+    {u8"蒸汽","Steam"}, {u8"雾气","Mist"}, {u8"毒气","ToxicGas"},
     // 烟组: sv5热汽(旧沸腾水汽)/sv6酸雾(旧火山酸雾)/sv7炊烟(旧炊烟袅袅)/
     //       sv8黑烟(旧浓密黑烟)/sv9燃香(旧蜡烛余烟)
     {u8"热汽","HotVapor"}, {u8"酸雾","AcidFog"},
@@ -555,8 +555,8 @@ void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit) 
     switch (std::clamp(variantIndex, 0, 9)) {
     case 0: hue=210.f; sat=0.02f; lit=0.95f; break; // 白云 微蓝白(旧棉花白云)
     case 1: hue=220.f; sat=0.08f; lit=0.28f; break; // 乌云 暴雨灰
-    case 2: hue=200.f; sat=0.01f; lit=0.96f; break; // 蒸气 洁白细汽
-    case 3: hue=200.f; sat=0.02f; lit=0.96f; break; // 雾气 晨雾
+    case 2: hue=210.f; sat=0.02f; lit=0.95f; break; // 蒸汽 白云同色(#2905二轮: 旧洁白细汽太灰暗)
+    case 3: hue=210.f; sat=0.02f; lit=0.95f; break; // 雾气 白云同色(#2905二轮: 旧晨雾太灰暗)
     case 4: hue=95.f;  sat=0.75f; lit=0.48f; break; // 毒气 黄绿
     case 5: hue=210.f; sat=0.04f; lit=0.96f; break; // 热汽 亮白(旧沸腾水汽)
     case 6: hue=75.f;  sat=0.28f; lit=0.62f; break; // 酸雾 黄绿(旧火山酸雾)
