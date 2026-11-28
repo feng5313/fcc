@@ -8215,16 +8215,34 @@ static void handleCanvasInteraction(){
                                 s_warp.lastWarpT=platformGetTime();
                             }
                         }
-                        // (#14702) overlay锚点无压力字段(BezierCurve::anchors=ImVec2,
-                        // curve.h:57), 回写须按索引保留图层原压力(喷枪浓度当量/压感),
-                        // 否则点击选中/拖拽/滚轮缩放一次即全部归1=浓度严重丢失变浅
-                        std::vector<float> oldPr;oldPr.reserve(layerCurve.size());
-                        for(const auto&pt:layerCurve)oldPr.push_back(pt.pressure);
-                        layerCurve.clear();
-                        for(size_t ai=0;ai<overlayCurve.anchors.size();ai++)
-                            layerCurve.push_back({overlayCurve.anchors[ai].x,
-                                                  overlayCurve.anchors[ai].y,
-                                                  ai<oldPr.size()?oldPr[ai]:1.f});
+                         // (#14702) overlay锚点无压力字段(BezierCurve::anchors=ImVec2,
+                         // curve.h:57), 回写须保留图层原压力(喷枪浓度当量/压感),
+                         // 否则点击选中/拖拽/滚轮缩放一次即全部归1=浓度严重丢失变浅
+                         // (#14733) X去重/布尔重构场景锚点重排/增删: 索引对位
+                         // 错位(压力张冠李戴/新交点全1)→先按位置容差匹配原锚
+                         // 压力(保留锚浓度不丢), 失配(拖拽位置变化)退索引对位
+                         std::vector<float> oldPx,oldPy,oldPr;
+                         oldPx.reserve(layerCurve.size());
+                         oldPy.reserve(layerCurve.size());
+                         oldPr.reserve(layerCurve.size());
+                         for(const auto&pt:layerCurve){
+                             oldPx.push_back(pt.x);oldPy.push_back(pt.y);
+                             oldPr.push_back(pt.pressure);
+                         }
+                         layerCurve.clear();
+                         for(size_t ai=0;ai<overlayCurve.anchors.size();ai++){
+                             float x=overlayCurve.anchors[ai].x,
+                                   y=overlayCurve.anchors[ai].y;
+                             float pr=-1.f;
+                             for(size_t oi=0;oi<oldPr.size();oi++){
+                                 if(std::abs(oldPx[oi]-x)<=0.001f&&
+                                    std::abs(oldPy[oi]-y)<=0.001f){
+                                     pr=oldPr[oi];break;
+                                 }
+                             }
+                             if(pr<0.f)pr=(ai<oldPr.size())?oldPr[ai]:1.f;
+                             layerCurve.push_back({x,y,pr});
+                         }
                         s_curveMaskDirty=true; // 锚点变化 → mask需要重建
                         ctx.markDirty();       // (#14072-5) 锚点变化须标脏: 退出编辑提示保存
                     }
@@ -9402,14 +9420,51 @@ int editorMergeControlPoints(int srcCurve, int srcAnchor, int dstCurve,
         c.open = (ci < (int)l->curveOpen.size()) && (l->curveOpen[ci] != 0);
         return c;
     };
-    auto toPts = [](const std::vector<ImVec2> &v) {
+    // (#14733风主令) 压力保真: 旧toPts丢压力→喷枪矢量图线框/曲线控制点
+    // 合并后锚压力全部回落1(喷枪压力=浓度, 渲染端间距密度调制)→浓度大幅
+    // 丢失根因。合并几何=原锚位置重排+合并点(dst位置, 位模式精确copy)→
+    // 位置→原压力精确回查; 合并点承载双方浓度和(p_src+p_dst, 渲染端浓度=
+    // 两控制点密度汇聚语义, 守恒偏保守方向); 非喷枪无浓度概念(压感[0,1])
+    // 合并点=目标锚压力不加成。
+    bool cross = (srcCurve != dstCurve);   // 展开序双射: 同overlay曲线=自合并
+    bool mergeAir = srcCi < (int)srcL->curveStyles.size() &&
+                    srcL->curveStyles[srcCi].shape == 2;
+    std::unordered_map<uint64_t, float> pressMap;
+    auto posKey = [](float x, float y) {
+        uint64_t k; float xy[2] = {x, y};
+        memcpy(&k, xy, sizeof(k));
+        return k;
+    };
+    auto addCurvePress = [&](Layer *l, int ci) {
+        if (!l || ci < 0 || ci >= (int)l->curveAnchors.size()) return;
+        for (const auto &p : l->curveAnchors[ci])
+            pressMap[posKey(p.x, p.y)] = p.pressure;
+    };
+    addCurvePress(srcL, srcCi);
+    if (cross) addCurvePress(dstL, dstCi);
+    float pSrc = (srcAnchor < (int)srcL->curveAnchors[srcCi].size())
+                     ? srcL->curveAnchors[srcCi][srcAnchor].pressure : 1.f;
+    const auto &dstArr = cross ? dstL->curveAnchors[dstCi]
+                               : srcL->curveAnchors[srcCi];
+    uint64_t dstKey = (dstAnchor < (int)dstArr.size())
+                          ? posKey(dstArr[dstAnchor].x, dstArr[dstAnchor].y)
+                          : 0;
+    auto toPts = [&](const std::vector<ImVec2> &v) {
         std::vector<Layer::CurvePt> pts;
         pts.reserve(v.size());
-        for (const auto &p : v) pts.push_back({p.x, p.y});
+        for (const auto &p : v) {
+            uint64_t k = posKey(p.x, p.y);
+            auto it = pressMap.find(k);
+            float pr = 1.f;
+            if (it != pressMap.end()) {
+                pr = it->second;
+                if (k == dstKey && mergeAir) pr += pSrc;   // 合并点=双方浓度汇聚
+            }
+            pts.push_back({p.x, p.y, pr});
+        }
         return pts;
     };
     int result = 0;
-    bool cross = (srcCurve != dstCurve);   // 展开序双射: 同overlay曲线=自合并
     bool srcDeleted = false, dstDeleted = false;
     if (!cross) {
         // ---- 自合并 ----
@@ -9570,12 +9625,40 @@ bool editorApplyCurveMergeResult(const std::vector<BezierCurve>& before,
         }
     }
     if(hostCi<0)return false;
+    // (#14733风主令) 压力回查源: 宿主+被吸收曲线的层原锚(H合并布尔并集
+    // 几何=原锚保留+新交点: 原锚位置容差匹配保压力浓度, 新交点无压力源
+    // 默认1; 旧push_back({a.x,a.y})丢压力=喷枪浓度大幅丢失根因之一)
+    std::vector<const std::vector<Layer::CurvePt> *> pressSrc;
+    if (hostCi < (int)host->curveAnchors.size())
+        pressSrc.push_back(&host->curveAnchors[hostCi]);
+    for (const auto &ab : absorbed) {
+        for (auto &pl : ctx.layers) {
+            Layer *cl = pl.get();
+            if (!cl || !cl->isCurveLayer || cl == host) continue;
+            for (int ci = 0; ci < (int)cl->curveAnchors.size(); ci++) {
+                const auto &c2 = cl->curveAnchors[ci];
+                if (c2.size() == ab.size() &&
+                    anchorsEq(c2.data(), ab.data(), c2.size())) {
+                    pressSrc.push_back(&cl->curveAnchors[ci]);
+                    break;
+                }
+            }
+        }
+    }
+    auto pressOf = [&](float x, float y) -> float {
+        for (const auto *src : pressSrc)
+            for (const auto &p : *src)
+                if (std::abs(p.x - x) <= 0.001f && std::abs(p.y - y) <= 0.001f)
+                    return p.pressure;
+        return 1.f;
+    };
     // 1. 宿主层锚点/isRect/inverted更新为并集结果
     {
         auto&lc=host->curveAnchors[hostCi];
         lc.clear();
         lc.reserve(hostNew->anchors.size());
-        for(const auto&a:hostNew->anchors)lc.push_back({a.x,a.y});
+        for(const auto&a:hostNew->anchors)
+            lc.push_back({a.x,a.y,pressOf(a.x,a.y)});
         if(hostCi<(int)host->curveIsRect.size())host->curveIsRect[hostCi]=hostNew->isRect;
         if(hostCi<(int)host->curveInverted.size())host->curveInverted[hostCi]=hostNew->inverted;
     }

@@ -1786,6 +1786,12 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 仅悬浮在控制点上时有效
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
+          // (#14734风主令) H/X仅支持闭合线框(开放曲线非闭合拓扑, 布尔
+          // 合并/去重语义不适用)
+          if (g_overlay.currentCurves()[g_overlay.hoverCurveIdx].open) {
+            v.showToast(_("仅支持闭合线框"));
+            return;
+          }
           // (#2778) 编辑器模式: 仅已选中且未锁定的线框图层内的线框参与
           std::vector<uint8_t> scopeMask;
           const std::vector<uint8_t>* allowed = nullptr;
@@ -1821,6 +1827,11 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 仅悬浮在控制点上时有效
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
+          // (#14734风主令) H/X仅支持闭合线框
+          if (g_overlay.currentCurves()[g_overlay.hoverCurveIdx].open) {
+            v.showToast(_("仅支持闭合线框"));
+            return;
+          }
           // (#2778) 编辑器模式: 仅已选中且未锁定的线框图层内的线框参与
           std::vector<uint8_t> scopeMask;
           const std::vector<uint8_t>* allowed = nullptr;

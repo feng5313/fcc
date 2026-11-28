@@ -90,6 +90,7 @@
     "仅对已选中且未锁定的线框图层生效": "Only affects wireframes in selected & unlocked wireframe layers",
     "线框已去重": "Overlaps trimmed",
     "无重叠线框": "No overlapping wireframes",
+    "仅支持闭合线框": "Only closed wireframes are supported",
     "暂停": "Pause",
     "播放": "Play",
     "静音": "Muted",

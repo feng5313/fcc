@@ -564,6 +564,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 auto& curves = g_overlay.currentCurves();
                 if (curveIdx < 0 || curveIdx >= (int)curves.size())
                     return json{{"error", opName + ": bad curve idx"}};
+                // (#14734风主令) H/X仅支持闭合线框
+                if (curves[curveIdx].open)
+                    return json{{"error", opName + ": only closed curves supported"}};
                 std::vector<uint8_t> scopeMask;
                 int hostLayerIdx = -1;
                 if (!editor::editorCurveScopeMask(curveIdx, scopeMask, &hostLayerIdx))

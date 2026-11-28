@@ -1189,6 +1189,7 @@
     "仅对已选中且未锁定的线框图层生效": "N'affecte que les cadres des calques sélectionnés et déverrouillés",
     "线框已去重": "Chevauchements supprimés",
     "无重叠线框": "Aucun cadre chevauchant",
+    "仅支持闭合线框": "Seuls les cadres fermés sont pris en charge",
     "缩放原图": "Mettre original à l'échelle",
     "缩放图层": "Mettre calque à l'échelle",
     "缩放步进": "Pas de mise à l'échelle",

@@ -1187,6 +1187,7 @@
     "仅对已选中且未锁定的线框图层生效": "Wirkt nur auf Drahtgitter in ausgewählten, entsperrten Ebenen",
     "线框已去重": "Überlappungen entfernt",
     "无重叠线框": "Keine überlappenden Drahtgitter",
+    "仅支持闭合线框": "Nur geschlossene Drahtgitter werden unterstützt",
     "缩放原图": "Original skalieren",
     "缩放图层": "Ebene skalieren",
     "缩放步进": "Skalierungsschritt",

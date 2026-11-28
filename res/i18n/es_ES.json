@@ -1188,6 +1188,7 @@
     "仅对已选中且未锁定的线框图层生效": "Solo afecta a marcos de capas seleccionadas y desbloqueadas",
     "线框已去重": "Solapamientos recortados",
     "无重叠线框": "Sin marcos superpuestos",
+    "仅支持闭合线框": "Solo se admiten marcos cerrados",
     "缩放原图": "Escalar original",
     "缩放图层": "Escalar capa",
     "缩放步进": "Paso de escala",

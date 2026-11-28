@@ -3156,7 +3156,9 @@ void renderContextMenu() {
           // (#2778) 编辑器模式: 仅已选中且未锁定的线框图层内的线框参与
           {
             std::string scM = keybinds().shortcutForAction("merge_overlapping_curves");
-            if (ImGui::MenuItem(_("线框合并"), scM.empty() ? nullptr : scM.c_str(), false, onCtrlPt)) {
+            // (#14734) H/X仅支持闭合线框(开放曲线置灰)
+            bool mergeOk = onCtrlPt && !g_overlay.currentCurves()[s_menuCtrlPtCurve].open;
+            if (ImGui::MenuItem(_("线框合并"), scM.empty() ? nullptr : scM.c_str(), false, mergeOk)) {
               std::vector<uint8_t> scopeMask;
               const std::vector<uint8_t>* allowed = nullptr;
               int hostLayerIdx = -1;
@@ -3189,7 +3191,9 @@ void renderContextMenu() {
           // 精确匹配范围; 完全覆盖→删除, 分裂→多条, 必要时自动添加控制点)
           {
             std::string scD = keybinds().shortcutForAction("dedup_overlapping_curves");
-            if (ImGui::MenuItem(_("线框去重"), scD.empty() ? nullptr : scD.c_str(), false, onCtrlPt)) {
+            // (#14734) H/X仅支持闭合线框(开放曲线置灰)
+            bool dedupOk = onCtrlPt && !g_overlay.currentCurves()[s_menuCtrlPtCurve].open;
+            if (ImGui::MenuItem(_("线框去重"), scD.empty() ? nullptr : scD.c_str(), false, dedupOk)) {
               std::vector<uint8_t> scopeMask;
               const std::vector<uint8_t>* allowed = nullptr;
               bool inScope = true;
@@ -3418,7 +3422,9 @@ void renderContextMenu() {
             std::string scM = keybinds().shortcutForAction("merge_overlapping_curves");
             if (scM.empty())
               scM = "H";
-            if (ImGui::MenuItem(_("线框合并"), scM.c_str(), false, onCtrlPt)) {
+            // (#14734) H/X仅支持闭合线框(开放曲线置灰)
+            bool mergeOk = onCtrlPt && !g_overlay.currentCurves()[s_menuCtrlPtCurve].open;
+            if (ImGui::MenuItem(_("线框合并"), scM.c_str(), false, mergeOk)) {
               std::vector<uint8_t> scopeMask;
               const std::vector<uint8_t>* allowed = nullptr;
               int hostLayerIdx = -1;
@@ -3453,7 +3459,9 @@ void renderContextMenu() {
             std::string scD = keybinds().shortcutForAction("dedup_overlapping_curves");
             if (scD.empty())
               scD = "X";
-            if (ImGui::MenuItem(_("线框去重"), scD.c_str(), false, onCtrlPt)) {
+            // (#14734) H/X仅支持闭合线框(开放曲线置灰)
+            bool dedupOk = onCtrlPt && !g_overlay.currentCurves()[s_menuCtrlPtCurve].open;
+            if (ImGui::MenuItem(_("线框去重"), scD.c_str(), false, dedupOk)) {
               std::vector<uint8_t> scopeMask;
               const std::vector<uint8_t>* allowed = nullptr;
               bool inScope = true;
