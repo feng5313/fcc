@@ -273,6 +273,8 @@ void PSMain(float4 fragCoord : SV_Position, out float4 fragColor : SV_Target0)
   // 密度×2 (滑条值按标准公式放大后参与 dens01 / splashStr)
   float dens01 = clamp(densMul * 2.0 / 1.5, 0.0, 1.0);
   // 粗细=0 → 无线宽; 密度=0 → 不出丝 (禁止下限钳制)
+  // 像素宽度 ∝ thick/densX, 条数 ∝ densX*densY*thresh (#2903: densX×2 →
+  // 条数×2 + 宽度减半, thick/thresh 保持原标定不得再减半)
   float thick = 0.088 * streak01;
   float thresh = dens01 * 0.92;
 
@@ -289,12 +291,14 @@ void PSMain(float4 fragCoord : SV_Position, out float4 fragColor : SV_Target0)
     float sBase = fallPx * fallBoost / H;
     // 密度/粗细任一为 0: 雨丝层全关 (水花仍可由 uSplash 控制)
     if(dens01 > 0.001 && streak01 > 0.001){
-      float dScale = lerp(0.55, 1.4, dens01);
+      // #2903风主令: 横向网格×2 — 雨丝密度加倍 + 像素粗细减半(同一加密, 无饱和)
+      float dScale = lerp(0.55, 1.4, dens01) * 2.0;
       a += rainLayer(uv,            52.0*dScale, 14.0, sBase*14.0*1.05, lean,       thick,       thresh, 0.0) * 0.65;
       a += rainLayer(uv*1.31+3.7,   78.0*dScale, 18.0, sBase*18.0*1.15, lean*1.1,   thick*0.72, max(thresh-0.08, 0.0), 17.0) * 0.42;
       a += rainLayer(uv*0.68-1.9,   34.0*dScale, 10.0, sBase*10.0*0.92, lean*0.85,  thick*1.2,  min(thresh+0.06, 0.95), 41.0) * 0.38;
       a += rainLayer(uv*2.05+9.2,  110.0*dScale, 22.0, sBase*22.0*1.22, lean*1.18,  thick*0.5,  max(thresh-0.12, 0.0), 73.0) * 0.26;
       a *= lerp(0.5, 1.3, clamp(inten * 0.5, 0.0, 1.0));
+      a *= 0.5;   // #2903风主令: 雨丝透明度减半 (水花/水波不受影响)
     }
     // === 假水花: 非水面; 水面由 DX 真水波负责 ===
     // uSplash=0 → 关; 否则尺寸跟「水花大小」, 密度略抬强度不抬尺寸
