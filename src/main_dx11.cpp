@@ -3494,6 +3494,9 @@ static int mainImpl(int argc, char** argv) {
         int fsW = 0, fsH = 0;
         ID3D11ShaderResourceView* fsSrv = nullptr;
     };
+    // (#2899) consume延迟槽: runParticleFrameDX产出存此, 主链Present后消费
+    static PwResult s_pendConsume;
+    static bool s_pendConsumeValid = false;
     // #9888 海洋折射分层: 主线程每帧更新 (runParticleFrameDX消费; 标量宽松一致)
     static bool s_oceanSplit = false;
     // 对齐参数 a=(enable,camH,k,0) b=(horizonV,fovV,aspect,waveH)
@@ -8874,6 +8877,7 @@ static int mainImpl(int argc, char** argv) {
                 if (editor::isEditorActive()) {
                     runParticleFrame = false;
                     s_particleBudget = 0;
+                    s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 帧末消费会重现overlay
                     // FS粒子overlay是DComp顶层叠加窗(悬浮于编辑器之上), 粒子帧
                     // 冻结后残留最后呈现帧=全屏粒子不隐藏(#2584)。复用else分支
                     // (consumeParticleFrameDX尾部)的隐藏序列: 清纹理+全透明帧
@@ -8949,7 +8953,15 @@ static int mainImpl(int argc, char** argv) {
                                      particleH);
                         }
                         PwResult r = runParticleFrameDX(particleW, particleH, particleDt);
-                        consumeParticleFrameDX(r);
+                        // (#2899) consume延迟到主链Present后: consume内的FS overlay
+                        // Present(0)触发DXGI隐式flush, 帧中部flush切断CPU-GPU流水线
+                        // (CPU等GPU完成已提交命令→GPU等CPU提交后续→双向空转)。
+                        // 后移到主链Present后=两次Present的flush点合并到帧末,
+                        // CPU全帧连续提交,GPU连续执行。纹理叠加(#9657涟漪后/海洋前)
+                        // 本就用上帧adopt的纹理, 零时序影响; FS overlay与主链均为
+                        // DComp排队, 同帧提交先后与合成无关。
+                        s_pendConsume = r;
+                        s_pendConsumeValid = true;
                     } else {
                         // #9882: 跳帧迭代未跑帧核心 — dt退还budget守恒(mode2下模拟
                         // 时间不随渲染门控丢帧而变慢)
@@ -8963,6 +8975,7 @@ static int mainImpl(int argc, char** argv) {
             // 无发射器(数据在场即激活, #10227)时才清理/隐藏 — 有FS发射器禁止
             if (particles::g_particleUI && !particles::g_particleUI->hasMainEmitters() &&
                 !particles::g_particleUI->hasFsEmitters()) {
+                s_pendConsumeValid = false;  // (#2899) 丢弃延迟consume槽: 与overlay清理同步
                 if (s_fsParticleTex) {
                     dx11DestroyTexture(s_fsParticleTex);
                     s_fsParticleTex = 0;
@@ -9147,6 +9160,15 @@ static int mainImpl(int argc, char** argv) {
             // 即"露出桌面"(看图缩放/退出编辑回看图偶发闪烁); 跳过=屏幕保持上一
             // 已上屏画面(该帧无新内容, 语义正确, 同#2361跳帧不Present原则)
             if (doRender && !presSkip && frameContentDrawn) dx11Present(syncInterval);
+            // (#2899) 消费延迟的粒子帧: FS overlay Present(flush点)与主链Present
+            // 合并到帧末 — 消除帧中部flush对CPU-GPU流水线的切断(双向空转)。
+            // 无条件消费(粒子FS层内容不受presSkip/frameContentDrawn门控,
+            // 与旧时序等价: consume原本在粒子块内无条件跑)。
+            if (s_pendConsumeValid) {
+                s_pendConsumeValid = false;
+                consumeParticleFrameDX(s_pendConsume);
+                s_pendConsume = PwResult{};
+            }
             // (#2665根修) vid窗跟随改主线程每帧一次(插件内矩形去抖+层序维护):
             // 旧版由插件泵线程~1kHz移动vid窗(=主窗owner) → WM_WINDOWPOSCHANGED同步
             // SendMessage给正卡在Present的主线程(互相序列化)+owned主窗被连带挪位

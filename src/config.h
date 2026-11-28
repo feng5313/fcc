@@ -122,6 +122,9 @@ struct FccConfig {
     float sbMinMass = 0.001f;  // 弹簧固有质量(kg): 粒子质量最小值，防止零质量导致数值不稳定
     int sbMeshDivisions = 256;
     int meshDivisions = 512;      // 渲染网格细分数(物理网格≤256由bilinear插值)
+    // (#2899实测) 渲染网格 512→128(64²物理场2×奈奎斯特)无帧率收益: img3d段
+    // 0.5ms 为 PS 像素成本(全屏图片采样+阴影), 顶点成本在 2080Ti 上不可测。
+    // 维持 512: deform 曲率逼近平滑(画质优先), 顶点 fetch 成本可忽略。
     int sbIterations = 4;         // PBD距离约束迭代
     float sbDamping = 60.0f;      // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼,
                                   // >1000=过阻尼) 实际zeta = sbDamping * forceFactor(0.001) 5=振荡,
