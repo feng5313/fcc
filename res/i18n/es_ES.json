@@ -1999,6 +1999,8 @@
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级": "Clic izq.: mover punto de control | Rueda: escalar | Clic der.: rotar | %s: mover contorno | Tab: cambiar nivel",
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级": "Clic izq.: mover punto de control | Rueda: escalar | Clic der.: rotar | %s: mover contorno | Ctrl: enlace de píxeles | Tab: cambiar nivel",
     "切换矢量图": "Alternar vector",
-    "切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)": "Alterna el renderizado vectorial de las capas de contorno seleccionadas\nA vector: renderizado vectorial puro por GPU (trazos de borde, relleno de degradado); capas renombradas automáticamente \"Vector<id>\"; los contornos sin datos de borde usan los parámetros del pincel actual\nVolver: contorno normal (semántica de máscara sin cambios)"
+    "切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)": "Alterna el renderizado vectorial de las capas de contorno seleccionadas\nA vector: renderizado vectorial puro por GPU (trazos de borde, relleno de degradado); capas renombradas automáticamente \"Vector<id>\"; los contornos sin datos de borde usan los parámetros del pincel actual\nVolver: contorno normal (semántica de máscara sin cambios)",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调": "Clic izq.: mover punto de control | Rueda: escalar | Clic der.: rotar | %s: mover contorno | Tab: cambiar nivel | Ctrl+rueda: ajustar presión, Mayús para paso fino",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调": "Clic izq.: mover punto de control | Rueda: escalar | Clic der.: rotar | %s: mover contorno | Ctrl: enlace de píxeles | Tab: cambiar nivel | Ctrl+rueda: ajustar presión, Mayús para paso fino"
   }
 }

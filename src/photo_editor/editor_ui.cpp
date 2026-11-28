@@ -3610,6 +3610,18 @@ bool editorRightClickIsEditTool(){
 // 未选中的线框图层控制点同样可直接拖拽编辑(见input_handler锚点拖拽),
 // 不再需要"属于选中层"判定。
 
+// (#14715风主令) 悬停曲线属于矢量图线框图层(控制点hover提示分写:
+// 矢量图版尾部含"Ctrl+滚轮调节压力, 按住Shift微调"指引, 普通线框版不变)
+bool editorHoverCurveIsVector(){
+    if(!isEditorActive())return false;
+    if(g_overlay.hoverCurveIdx<0)return false;
+    int li=-1,ci=-1;
+    if(!hoveredCurveTarget(g_overlay.hoverCurveIdx,li,ci))return false;
+    if(li<0||li>=(int)editorCtx().layers.size())return false;
+    Layer*l=editorCtx().layers[li].get();
+    return l&&l->isCurveLayer&&l->isVectorLayer;
+}
+
 // (#2759/#13520) 选中集同时含线框图层与可变形像素图层
 // (非蒙版/非锁定 — 与Ctrl像素变形warp的目标判定同口径):
 // 控制点hover提示尾部显示"Ctrl像素联动"操作指引

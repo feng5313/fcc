@@ -5325,16 +5325,31 @@ void drawCurveAnchorHoverTip() {
     std::string dcSc = keybinds().shortcutForAction("drag_whole_curve");
     if (dcSc.empty()) dcSc = std::string("Alt+") + _("左键");
     char hint[256];
-    // (#2759/#13520) 编辑器模式下选中集同时含线框与像素图层:
-    // Ctrl拖控制点=像素联动变形, 提示尾部追加指引
-    if (editor::isEditorActive() && editor::editorCurvePixelLinkSelected())
-        snprintf(hint, sizeof(hint),
-                 _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级"),
-                 dcSc.c_str());
-    else
-        snprintf(hint, sizeof(hint),
-                 _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级"),
-                 dcSc.c_str());
+    // (#14715风主令) 矢量图控制点与普通线框控制点提示**分写**: 矢量图版
+    // 尾部追加"Ctrl+滚轮调节压力, 按住Shift微调"(#14708交互); 普通线框版
+    // 不变(普通线框压力无浓度语义不引导调压)
+    const bool vecTip = editor::editorHoverCurveIsVector();
+    if (vecTip) {
+        // (#2759/#13520) 编辑器模式下选中集同时含线框与像素图层:
+        // Ctrl拖控制点=像素联动变形, 提示尾部追加指引
+        if (editor::isEditorActive() && editor::editorCurvePixelLinkSelected())
+            snprintf(hint, sizeof(hint),
+                     _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调"),
+                     dcSc.c_str());
+        else
+            snprintf(hint, sizeof(hint),
+                     _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调"),
+                     dcSc.c_str());
+    } else {
+        if (editor::isEditorActive() && editor::editorCurvePixelLinkSelected())
+            snprintf(hint, sizeof(hint),
+                     _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级"),
+                     dcSc.c_str());
+        else
+            snprintf(hint, sizeof(hint),
+                     _("鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级"),
+                     dcSc.c_str());
+    }
     uiTip("%s", hint);
 }
 

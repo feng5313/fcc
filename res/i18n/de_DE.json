@@ -1999,6 +1999,8 @@
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级": "Linksklick: Kontrollpunkt bewegen | Rad: skalieren | Rechtsklick: drehen | %s: Drahtgitter bewegen | Tab: Ebenenreihenfolge wechseln",
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级": "Linksklick: Kontrollpunkt bewegen | Rad: skalieren | Rechtsklick: drehen | %s: Drahtgitter bewegen | Ctrl: Pixel-Verknüpfung | Tab: Ebenenreihenfolge wechseln",
     "切换矢量图": "Vektor umschalten",
-    "切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)": "Vektor-Rendering der ausgewählten Drahtgitter-Ebenen umschalten\nZu Vektor: reines GPU-Vektor-Rendering (Konturlinien, Verlaufsfüllung); Ebenen automatisch \"Vektor<id>\" umbenannt; Drahtgitter ohne Kantendaten verwenden aktuelle Pinselparameter\nZurück: normales Drahtgitter (Maskensemantik unverändert)"
+    "切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)": "Vektor-Rendering der ausgewählten Drahtgitter-Ebenen umschalten\nZu Vektor: reines GPU-Vektor-Rendering (Konturlinien, Verlaufsfüllung); Ebenen automatisch \"Vektor<id>\" umbenannt; Drahtgitter ohne Kantendaten verwenden aktuelle Pinselparameter\nZurück: normales Drahtgitter (Maskensemantik unverändert)",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调": "Linksklick: Kontrollpunkt bewegen | Rad: skalieren | Rechtsklick: drehen | %s: Drahtgitter bewegen | Tab: Ebenenreihenfolge wechseln | Strg+Rad: Druck einstellen, Umschalt für Feinschritt",
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调": "Linksklick: Kontrollpunkt bewegen | Rad: skalieren | Rechtsklick: drehen | %s: Drahtgitter bewegen | Ctrl: Pixel-Verknüpfung | Tab: Ebenenreihenfolge wechseln | Strg+Rad: Druck einstellen, Umschalt für Feinschritt"
   }
 }

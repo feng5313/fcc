@@ -78,7 +78,9 @@ bool editorRightClickIsEditTool();
 // (#2759/#13520) 选中集同时含线框图层与可变形像素图层(Ctrl像素联动可用):
 // 控制点hover提示尾部追加"Ctrl像素联动"指引
 bool editorCurvePixelLinkSelected();
-
+// (#14715) 悬停曲线属于矢量图线框图层: 控制点hover提示分写(矢量图版
+// 尾部含"Ctrl+滚轮调节压力, 按住Shift微调"指引, 普通线框版不变)
+bool editorHoverCurveIsVector();
 // 选区像素操作 (供右键菜单调用, 内部使用s_clip)
 bool editorCopySelection();   // 复制选区像素到剪贴板
 bool editorCutSelection();    // 剪切选区像素
