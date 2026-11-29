@@ -72,6 +72,12 @@ public:
     const FccPhysicsPluginFuncs* physicsFuncs() const;
     // Find file format plugin that can handle a given extension
     const FccFileFormatPluginFuncs* findFileFormatPlugin(const char* ext) const;
+    // ---- v47: 通用编辑提供者协议(零插件格式知识) ----
+    // 请求插件把源文件转为可编辑 .fcc 工程; 返回 malloc 路径(调用方 free),
+    // nullptr=无插件支持/失败
+    char* makeEditProjectForPath(const char* path);
+    // 编辑保存后写回源文件(由宿主从工程 metadata fcc_edit_source 键取源路径)
+    bool saveBackToSource(const char* srcPath, const char* projPath);
     // Check if any plugin supports a given file extension
     bool isExtensionSupported(const std::string& ext) const;
     // Get all plugin-registered extensions

@@ -3803,8 +3803,17 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 
     // v4: File format plugin
     if (api->category == FCC_CAT_FILE_FORMAT && api->funcs) {
-        const auto* fff = static_cast<const FccFileFormatPluginFuncs*>(api->funcs);
-        m_fileFormatFuncs = std::make_unique<FccFileFormatPluginFuncs>(*fff);
+        // v47: 尾部追加了编辑提供者字段 — 旧版插件(v<=46)的 funcs 内存不含
+        // 新字段, 整结构拷贝会越界读 → 按 api->version 截断拷贝(新字段留空)
+        auto fff = std::make_unique<FccFileFormatPluginFuncs>();
+        {
+            size_t copyBytes = sizeof(FccFileFormatPluginFuncs);
+            if (api->version < 47)
+                copyBytes = offsetof(FccFileFormatPluginFuncs, make_edit_project);
+            memcpy(fff.get(), api->funcs, copyBytes);
+        }
+        const auto* fffRaw = fff.get();
+        m_fileFormatFuncs = std::move(fff);
         // Query supported extensions from the plugin
         // Common formats to probe:
         static const char* probeExts[] = {
@@ -3814,7 +3823,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
             ".cr2", ".nef", ".arw", ".dng", ".rbg", ".xcf"
         };
         for (auto ext : probeExts) {
-            if (fff->can_handle && fff->can_handle(ext)) {
+            if (fffRaw->can_handle && fffRaw->can_handle(ext)) {
                 registerExtension(ext);
                 int idx = (int)m_plugins.size() - 1;
                 m_extToPluginIdx[ext] = idx;
@@ -4320,6 +4329,66 @@ const FccFileFormatPluginFuncs* PluginHost::findFileFormatPlugin(const char* ext
         return static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
     }
     return m_fileFormatFuncs.get();
+}
+
+// ---- v47: 通用编辑提供者协议 ----
+// 版本安全的 v47 字段访问: 精确插件(p.api->funcs, version>=47 判定);
+// 不回退到拷贝缓存(旧版截断拷贝后新字段恒 null)
+static const FccFileFormatPluginFuncs* v47FileFormatFuncs(
+    const std::vector<LoadedPlugin>& plugins) {
+    for (const auto& p : plugins) {
+        if (p.api && p.category == FCC_CAT_FILE_FORMAT && p.api->version >= 47)
+            return static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+    }
+    return nullptr;
+}
+
+char* PluginHost::makeEditProjectForPath(const char* path) {
+    if (!path || !*path) return nullptr;
+    const char* dot = strrchr(path, '.');
+    if (!dot) return nullptr;
+    std::string e = dot;
+    for (auto& c : e) c = (char)tolower(c);
+    const FccFileFormatPluginFuncs* ff = nullptr;
+    auto it = m_extToPluginIdx.find(e);
+    if (it != m_extToPluginIdx.end()) {
+        int idx = it->second;
+        if (idx >= 0 && idx < (int)m_plugins.size()) {
+            const auto& p = m_plugins[idx];
+            if (p.api && p.category == FCC_CAT_FILE_FORMAT && p.api->version >= 47)
+                ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+        }
+    }
+    if (!ff) ff = v47FileFormatFuncs(m_plugins);
+    if (!ff || !ff->make_edit_project) return nullptr;
+    const char* proj = ff->make_edit_project(path);
+    if (!proj || !*proj) return nullptr;
+    dbgPrint("[Plugin] 编辑工程已生成: %s\n", proj);
+    char* out = _strdup(proj);
+    return out;
+}
+
+bool PluginHost::saveBackToSource(const char* srcPath, const char* projPath) {
+    if (!srcPath || !projPath) return false;
+    const char* dot = strrchr(srcPath, '.');
+    if (!dot) return false;
+    std::string e = dot;
+    for (auto& c : e) c = (char)tolower(c);
+    const FccFileFormatPluginFuncs* ff = nullptr;
+    auto it = m_extToPluginIdx.find(e);
+    if (it != m_extToPluginIdx.end()) {
+        int idx = it->second;
+        if (idx >= 0 && idx < (int)m_plugins.size()) {
+            const auto& p = m_plugins[idx];
+            if (p.api && p.category == FCC_CAT_FILE_FORMAT && p.api->version >= 47)
+                ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+        }
+    }
+    if (!ff) ff = v47FileFormatFuncs(m_plugins);
+    if (!ff || !ff->save_back_to_source) return false;
+    int ok = ff->save_back_to_source(srcPath, projPath);
+    dbgPrint("[Plugin] 写回源文件 %s: %s\n", srcPath, ok ? "成功" : "失败");
+    return ok != 0;
 }
 
 bool PluginHost::isExtensionSupported(const std::string& ext) const {

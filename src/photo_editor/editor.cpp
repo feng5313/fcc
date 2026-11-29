@@ -3637,6 +3637,27 @@ static void fcpEntryToZip(fcp::FcpOutEntry entry, void* userData) {
     entries->push_back(std::move(e));
 }
 
+// v47(#2938) 插件编辑源写回: 保存的 .fcc 工程内嵌 metadata 含
+// fcc_edit_source 键(插件转换产出的工程) → 请求对应插件把编辑结果写回
+// 原源文件(PDF 等)。宿主零插件格式知识 — 键不存在=普通工程零干预。
+// 保存线程内调用: 插件内部自带串行锁(PDFium), PluginHost 只读容器安全。
+static void editorPluginWritebackIfEditSource(const std::string& savedPath) {
+    if (savedPath.size() < 5 ||
+        _stricmp(savedPath.c_str() + savedPath.size() - 4, ".fcc") != 0)
+        return;
+    std::string meta = fcp::loadFcpMetadata(savedPath);   // 轻量: 只解ZIP条目
+    if (meta.empty()) return;
+    auto pos = meta.find("\"fcc_edit_source\"");
+    if (pos == std::string::npos) return;
+    auto colon = meta.find(':', pos);
+    auto q1 = colon == std::string::npos ? std::string::npos : meta.find('\"', colon);
+    auto q2 = q1 == std::string::npos ? std::string::npos : meta.find('\"', q1 + 1);
+    if (q1 == std::string::npos || q2 == std::string::npos || q2 <= q1 + 1) return;
+    std::string src = meta.substr(q1 + 1, q2 - q1 - 1);
+    if (src.empty()) return;
+    PluginHost::instance().saveBackToSource(src.c_str(), savedPath.c_str());
+}
+
 // ============================================================================
 // P7 版本兼容: FCP 只读保护（写功能禁用）— docs/data-compatibility-refine.md §8
 // 加载的 .fcc 格式版本高于本版(stack.xml fcc_version > kFcpFormatVersion)
@@ -3682,6 +3703,8 @@ static bool editorSaveFcp(const std::string& path) {
     bool ok = writeZipFile(path, entries);
     // (#2746) 写入成功即同步看图侧图层起效数据(像素+参数数值), 防旧参数重复叠加
     if (ok) editorSyncFcpLayerCacheFromInfos(path, ctx.canvasW, ctx.canvasH, fl);
+    // v47(#2938) 插件编辑源工程 → 写回原源文件
+    if (ok) editorPluginWritebackIfEditSource(path);
     return ok;
 }
 
@@ -4489,6 +4512,8 @@ void editorSaveToPathAsync(const std::string& path) {
                 g_ctx.backupDirty = false;
                 g_ctx.compositeDirty = true;
                 g_ctx.metadataDirty = false; // 元数据已随文件持久化
+                // v47(#2938) 插件编辑源工程 → 写回原源文件(PDF 等)
+                editorPluginWritebackIfEditSource(threadPath);
             }
             g_asyncSave.success.store(ok);
             if (ok) g_asyncSave.successCount.fetch_add(1);

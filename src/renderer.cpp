@@ -3629,6 +3629,13 @@ void renderFrame() {
             std::string path = g_pendingEditorPath;
             g_pendingEditorPath.clear();
             imageOpsStopFcpAudio();   // 进编辑模式停止fcp音频(看图模式音频不带入编辑)
+            // v47 通用编辑提供者(#2938): 插件注册格式(PDF 等非原生格式)由插件
+            // 转换产出可编辑 .fcc 工程(矢量曲线+图层); 原生格式返回 null 走
+            // 原路径 — 宿主零插件格式知识。插件未就绪/不支持=优雅降级直开。
+            if (char* proj = PluginHost::instance().makeEditProjectForPath(path.c_str())) {
+                path = proj;
+                free(proj);
+            }
             editor::enterEditor(path);
         }
         if (editor::isEditorActive()) {

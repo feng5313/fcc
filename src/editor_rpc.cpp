@@ -50,6 +50,7 @@
 #include "photo_editor/editor_ui.h"
 #include "curve.h"       // g_overlay (curve_anchors直接驱动线框编辑链路)
 #include "input_handler.h"   // (#2920) inputSimRmbDraw (sim_rmb_draw真实链模拟)
+#include "plugins/plugin_host.h"  // v47(#2938) enter 插件编辑工程桥
 #include "i18n.h"
 #include "viewer.h"
 #include "main_dispatch.h"
@@ -464,6 +465,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (editor::isEditorActive() &&
                     editor::editorCtx().sourceImagePath == p)
                     return true;
+                // v47(#2938) 通用编辑提供者: 插件格式(PDF 等)由插件转换产出
+                // .fcc 工程; 原生格式/插件未就绪=null 走原路径(与 E 键入口一致)
+                if (char* proj = PluginHost::instance().makeEditProjectForPath(p.c_str())) {
+                    p = proj;
+                    free(proj);
+                }
                 return editor::enterEditor(p);
             },
             false);
