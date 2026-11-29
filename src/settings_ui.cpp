@@ -8178,6 +8178,53 @@ static bool shouldShowAssocPrompt() {
 // 路径 — 安装线程(installThread)按需以 --associate_file_types 重注册,
 // 此处 UI 仅负责选择状态展示与即时注册操作。
 // ============================================================================
+// 纯插件格式: 插件运行时自声明(registeredExtensions)排除内置静态并集 →
+// 仅插件支持的格式; 格式知识完全来自插件注册, 主工程零格式字样。
+// 渲染与高度模拟共用此单一数据源; registeredExtensions 已去重且规范为
+// ".ext" 小写, 与静态表格式一致。每帧现算(插件扫描异步完成时机不定)。
+static std::vector<std::string> getPluginOnlyExts() {
+  const auto& builtin = getAllSupportedExts();
+  std::vector<std::string> v;
+  for (auto& e : plugins().registeredExtensions())
+    if (std::find(builtin.begin(), builtin.end(), e) == builtin.end())
+      v.push_back(e);
+  return v;
+}
+
+// 逐扩展名复选框流式布局(组内容区): 状态从注册表读取, 勾选/取消走通用单
+// 扩展链路(零格式知识); 先判换行再 SameLine, 避免末尾 SameLine 把后续
+// 区块拽到同一行重叠。静态组与动态插件组共用(高度模拟与此逐行同源)。
+static void renderExtCheckboxFlow(const std::vector<std::string>& exts,
+                                  const std::string& exePath, bool* configDirty) {
+  ImGui::Indent(16);
+  float availW = ImGui::GetContentRegionAvail().x * 0.9f;
+  float lineW = 0;
+  bool sameLinePending = false;
+  const float boxPad = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x
+                       + ImGui::GetStyle().ItemSpacing.x;
+  for (auto& ext : exts) {
+    float itemW = ImGui::CalcTextSize(ext.c_str()).x + boxPad;
+    if (lineW > 0.0f && lineW + itemW > availW) {
+      lineW = 0;
+      sameLinePending = false;
+    }
+    if (sameLinePending)
+      ImGui::SameLine();
+
+    bool on = isExtAssociatedWithFcc(ext);
+    ImGui::PushID(ext.c_str());
+    if (ImGui::Checkbox(ext.c_str(), &on)) {
+      if (on) registerOneExtension(exePath, ext, true);
+      else unregisterOneExtension(ext);
+      if (configDirty) *configDirty = true;
+    }
+    ImGui::PopID();
+    lineW += ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
+    sameLinePending = true;
+  }
+  ImGui::Unindent(16);
+}
+
 void renderFileAssociationSection(bool* configDirty,
                                   const bool* videoMusicAvail) {
   static std::string s_exePath;
@@ -8252,34 +8299,47 @@ void renderFileAssociationSection(bool* configDirty,
     ImGui::PopID();
 
     // 每个扩展名：从注册表读取状态（7-Zip ReadFromRegistry）
-    // 先判断是否换行再 SameLine，避免末尾 SameLine 把后续区块拽到同一行重叠
-    ImGui::Indent(16);
-    float availW = ImGui::GetContentRegionAvail().x * 0.9f;
-    float lineW = 0;
-    bool sameLinePending = false;
-    const float boxPad = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x
-                         + ImGui::GetStyle().ItemSpacing.x;
-    for (auto& ext : g.exts) {
-      float itemW = ImGui::CalcTextSize(ext.c_str()).x + boxPad;
-      if (lineW > 0.0f && lineW + itemW > availW) {
-        lineW = 0;
-        sameLinePending = false;
-      }
-      if (sameLinePending)
-        ImGui::SameLine();
+    renderExtCheckboxFlow(g.exts, s_exePath, configDirty);
+  }
 
-      bool on = isExtAssociatedWithFcc(ext);
-      ImGui::PushID(ext.c_str());
-      if (ImGui::Checkbox(ext.c_str(), &on)) {
-        if (on) registerOneExtension(s_exePath, ext, true);
-        else unregisterOneExtension(ext);
+  // 动态"插件"组: 纯插件格式(getPluginOnlyExts 单一数据源), 空组不渲染。
+  // 不受 vmAvail 门控 — 插件格式来自已加载插件, 存在性天然正确。
+  {
+    std::vector<std::string> pluginExts = getPluginOnlyExts();
+    static bool s_pluginGroupLogged = false;
+    if (!pluginExts.empty()) {
+      if (!s_pluginGroupLogged) {  // 首次渲染打印数据源(诊断/机制证据)
+        s_pluginGroupLogged = true;
+        std::string extList;
+        for (auto& e : pluginExts) {
+          if (!extList.empty()) extList += ' ';
+          extList += e;
+        }
+        dbgPrint("[关联] 插件格式组: %s\n", extList.c_str());
+      }
+
+      ImGui::Dummy(ImVec2(0, 2));
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.75f, 0.6f, 0.9f, 1));
+      ImGui::TextUnformatted(_("插件"));
+      ImGui::PopStyleColor();
+
+      // 组级"全部"勾选: 循环单扩展链路(插件格式无批量异步函数)
+      ImGui::SameLine();
+      ImGui::PushID("all_plugin_exts");
+      bool allOn = true;
+      for (auto& e : pluginExts)
+        if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
+      if (ImGui::Checkbox(_("全部"), &allOn)) {
+        for (auto& e : pluginExts) {
+          if (allOn) registerOneExtension(s_exePath, e, true);
+          else unregisterOneExtension(e);
+        }
         if (configDirty) *configDirty = true;
       }
       ImGui::PopID();
-      lineW += ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
-      sameLinePending = true;
+
+      renderExtCheckboxFlow(pluginExts, s_exePath, configDirty);
     }
-    ImGui::Unindent(16);
   }
 }
 
@@ -8318,6 +8378,31 @@ float calcFileAssociationSectionHeight(float contentWidth,
     }
     H += rows * cbH + (rows - 1) * st.ItemSpacing.y;
     H += st.ItemSpacing.y;  // Unindent 后行距
+  }
+
+  // 动态"插件"组: 与渲染同源(getPluginOnlyExts 同数据源/不受 mpv 门控/
+  // 同布局公式), 空组零高度
+  {
+    const std::vector<std::string> pluginExts = getPluginOnlyExts();
+    if (!pluginExts.empty()) {
+      H += st.ItemSpacing.y;
+      H += fontH + st.ItemSpacing.y;  // 组标题行("全部"checkbox 同行)
+      // 逐扩展名流式换行: 与 renderExtCheckboxFlow 同公式
+      const float availW = contentWidth * 0.9f;
+      const float boxPad = cbH + st.ItemInnerSpacing.x + st.ItemSpacing.x;
+      float lineW = 0;
+      int rows = 1;
+      for (auto& ext : pluginExts) {
+        float itemW = ImGui::CalcTextSize(ext.c_str()).x + boxPad;
+        if (lineW > 0.0f && lineW + itemW > availW) {
+          rows++;
+          lineW = 0;
+        }
+        lineW += itemW + st.ItemSpacing.x;
+      }
+      H += rows * cbH + (rows - 1) * st.ItemSpacing.y;
+      H += st.ItemSpacing.y;  // Unindent 后行距
+    }
   }
   return H;
 }
