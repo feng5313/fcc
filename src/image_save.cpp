@@ -1406,7 +1406,10 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                 int ow = 0, oh = 0;
                 if (!applyTransform(frames[fi].rgba.data(), frames[fi].w, frames[fi].h, tf, ow, oh)) return false;
                 fcp::FcpLayerInfo layer;
-                layer.name = "frame" + std::to_string(fi);
+                // (#2924风主令) 帧层名两位补零: frame00式(多帧时列表排序友好)
+                char frameName[32];
+                snprintf(frameName, sizeof(frameName), "frame%02d", (int)fi);
+                layer.name = frameName;
                 layer.fccType = "normal";
                 if (!tf.empty()) {
                     outW = ow; outH = oh;

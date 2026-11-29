@@ -123,7 +123,7 @@ static void customPresetUI(bool sky) {
                                 }
                             if (!dup) break;
                             char uniq[160]; // s_editBuf(128)上限+序号+余量
-                            snprintf(uniq, sizeof(uniq), "%s%d",
+                            snprintf(uniq, sizeof(uniq), "%s%02d",
                                      base.c_str(), n);
                             newName = uniq;
                         }

@@ -798,7 +798,7 @@ bool isStdLayerName(const char* prefix,const std::string& name){
 }
 
 // (#2830) 矢量图线框图层命名: "矢量图<id>"(id=现有最大+1);
-// (#14080-3) 切回普通线框: 改名回"线框<id>"(两位数字, 与手绘线框层命名同风格)
+// (#2924风主令) 矢量图/线框统一两位数字补零("矢量图01"/"线框01", 排序友好同风格)
 // (#14083) 名字经i18n; (#2830) 导出供editor_rpc共用
 std::string nextVectorLayerName(const EditorContext& ctx,bool toVector){
     const char* prefix=toVector?_("矢量图"):_("线框");
@@ -811,8 +811,7 @@ std::string nextVectorLayerName(const EditorContext& ctx,bool toVector){
         if(id>maxId)maxId=id;
     }
     char buf[48];
-    if(toVector)snprintf(buf,sizeof buf,"%s%d",prefix,maxId+1);
-    else snprintf(buf,sizeof buf,"%s%02d",prefix,maxId+1);
+    snprintf(buf,sizeof buf,"%s%02d",prefix,maxId+1);
     return std::string(buf);
 }
 
@@ -5132,7 +5131,8 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
         if(ImGui::Button(_("添加文本"), ImVec2(btnW2, 0))){
             fcp::FcpMetadataItem it;
             char autoName[64];
-            snprintf(autoName, sizeof(autoName), "%s%d", _("文本"), ui.nextAutoName++);
+            // (#2924风主令) 自动名"文本NN"两位补零(与图层"图层01"命名同风格, 列表排序友好)
+            snprintf(autoName, sizeof(autoName), "%s%02d", _("文本"), ui.nextAutoName++);
             it.name = autoName;
             it.type = "text";
             // 名称自动复制到文本内容(随后可直接编辑)
