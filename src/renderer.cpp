@@ -748,6 +748,9 @@ void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
 // → alpha-over合成到outTex。与编辑模式同一shader链(纯GPU, 无CPU像素计算)
 // outTex进程级复用(尺寸变化重建); 调用方按path+参数指纹缓存重算时机
 // ============================================================================
+// (#2921) 前向声明: 调色范围矢量隐式蒙版构建用到(定义在下方967)
+static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData& vd);
+
 static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                                   render::TexHandle& outTex) {
     auto* B = render::g_backend;
@@ -827,9 +830,30 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
                 r.inverted = !isMaskL && ml.inverted;
                 r.rgba = isMaskL ? &ml.rgba : nullptr;
                 r.mask = isMaskL ? nullptr : &ml.eraseMask;
-                // (#2778/#2849) 线框层: 锚点实时纯GPU光栅化(编辑模式同算法),
-                // R8 RT直入并集(零CPU位图/展开/上传)
-                if (!isMaskL && !ml.curves.empty()) {
+                // (#2921) 矢量图线框层: 隐式像素蒙版=完整矢量渲RGBA的alpha通道
+                // (编辑模式rebuildCurveMasksFromAnchors同口径); 羽化=0(看图侧同
+                // 旧rasterize口径)。失败/GPU未就绪回退持久化eraseMask位图
+                // (=保存时矢量alpha落地副本, 语义一致)。
+                if (!isMaskL && ml.vectorMode) {
+                    editor::VectorCurveData vd;
+                    if (viewerVectorData(ml, vd) &&
+                        ml.w == ls.canvasW && ml.h == ls.canvasH) {
+                        render::TexHandle vrt = B->createStagingTexture(ls.canvasW, ls.canvasH);
+                        if (vrt != render::INVALID_TEX) {
+                            if (editor::renderVectorCurvesToRT(ls.canvasW, ls.canvasH, vd, vrt)) {
+                                render::TexHandle mrt = editor::vectorAlphaMaskRT(
+                                        vrt, ls.canvasW, ls.canvasH, 0.f);
+                                if (mrt != render::INVALID_TEX) {
+                                    r.maskTex = (uint32_t)mrt;   // GPU直通
+                                    r.maskTexOwned = true;
+                                }
+                            }
+                            B->destroyTexture(vrt);
+                        }
+                    }
+                } else if (!isMaskL && !ml.curves.empty()) {
+                    // (#2778/#2849) 线框层: 锚点实时纯GPU光栅化(编辑模式同算法),
+                    // R8 RT直入并集(零CPU位图/展开/上传)
                     std::vector<std::vector<std::pair<float,float>>> parsedAnchors;
                     std::vector<char> parsedRect, parsedInv, parsedOpen;
                     fcp::parseFccCurvesAttr(ml.curves, parsedAnchors, parsedRect, parsedInv,

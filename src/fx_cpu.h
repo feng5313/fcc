@@ -25,6 +25,9 @@ struct RangeSource {
     std::string curves;                  // fcc_curves锚点串(线框层优先)
     const std::vector<uint8_t>* eraseMask = nullptr;  // 线框层回退位图(1字节/像素)
     const std::vector<uint8_t>* rgba = nullptr;       // 蒙版层内容(alpha=强度)
+    // (#2921) 矢量图线框层: 隐式像素蒙版=rgba(保存的矢量渲像素)alpha直通,
+    // 无rgba回退eraseMask; 不走锚点光栅化(渲染语义已含反相/挖孔/非闭合)
+    bool vectorMode = false;
 };
 
 // 效果链(顺序同 renderer.cpp fcpGpuCompositeLayers): blur → adjust → beautySmooth → beautyAdjust

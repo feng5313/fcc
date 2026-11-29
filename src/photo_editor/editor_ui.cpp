@@ -1626,6 +1626,48 @@ static void rebuildCurveMasksFromAnchors(){
         if(cl->eraseMask.size()!=(size_t)ctx.canvasW*ctx.canvasH){
             cl->initEraseMask();
         }
+        // (#2921) 矢量图图层: 隐式像素蒙版=完整矢量渲RGBA的alpha通道(替代
+        // 闭合线框光栅化 — 反相挖孔/非闭合边线等矢量语义已含于渲染输出)。
+        // 羽化掺入签名: 羽化参数变化→蒙版重应用(普通线框路径下次rebuild生效)。
+        if(cl->isVectorLayer){
+            uint64_t vsig=layerVectorSignature(*cl);
+            uint64_t fsig=(uint64_t)(int)std::lround(ctx.selectionFeather*64.f);
+            uint64_t key=vsig^(fsig*0x9E3779B97F4A7C15ull);
+            if(key==cl->maskVecSig&&(vsig==0||cl->maskTexHandle))
+                continue;   // 幂等: 蒙版已是当前签名+羽化产物
+            render::TexHandle vecTex=B
+                ?(render::TexHandle)ensureLayerVectorTexture(*cl,ctx.canvasW,ctx.canvasH)
+                :(render::TexHandle)0;
+            render::TexHandle rt=(vecTex&&vecTex!=render::INVALID_TEX)
+                ?vectorAlphaMaskRT(vecTex,ctx.canvasW,ctx.canvasH,ctx.selectionFeather)
+                :render::INVALID_TEX;
+            if(rt!=render::INVALID_TEX){
+                if(cl->maskTexHandle&&(render::TexHandle)cl->maskTexHandle!=rt)
+                    B->destroyTexture((render::TexHandle)cl->maskTexHandle);
+                cl->maskTexHandle=(uint32_t)rt;   // GPU权威(R8, 范围限制/显示直用)
+                ++cl->maskRev;                    // 蒙版代数: 消费方重渲+回读token
+                cl->maskTexDirty=false;
+                cl->maskVecSig=key;
+                curveMaskQueueReadback(cl);       // eraseMask CPU副本异步落地(undo/保存)
+            }else if(vsig==0){
+                // 矢量无有效数据(签名0): 空mask语义 — CPU清零+GPU侧重建全零
+                // 纹理(maskTexDirty路径), 与普通线框infos.empty()口径一致
+                std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
+                if(cl->maskTexHandle&&B){
+                    B->destroyTexture((render::TexHandle)cl->maskTexHandle);
+                    cl->maskTexHandle=0;
+                }
+                cl->maskTexDirty=true;   // uploadMaskTexture按全零eraseMask建纹理
+                cl->maskVecSig=key;
+            }else{
+                // GPU未就绪(渲/提取shader后台编译/RT创建失败): 保留旧mask, 下帧重试
+                s_curveMaskDirty=true;
+            }
+            cl->texDirty=true;
+            cl->markFullChange();
+            cl->invalidateMaskDirtyRect();
+            continue;
+        }
         // 锚点打包(归一化, 同旧口径)
         std::vector<std::vector<ImVec2>> anchors;
         std::vector<char> isRect, isInverted, isOpen;
@@ -6345,6 +6387,9 @@ static void renderLeftPanel(){
                         }
                         cl->isVectorLayer=!anyOn;
                     }
+                    // (#2921) 切换=隐式像素蒙版(矢量渲alpha)与线框光栅化的
+                    // 语义切换: 置脏立即重建蒙版与派生选区
+                    s_curveMaskDirty=true;
                     ctx.markDirty();pushHistorySnapshot();g_viewer.needsUpdate=true;
                 }
                 if(ImGui::IsItemHovered())uiTip("%s",_("切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)"));
@@ -8278,6 +8323,20 @@ static void handleCanvasInteraction(){
             }
         }
         
+        // (#2921) 矢量图图层隐式蒙版对账: 渲染输入签名(锚点/样式/渐变/反相等)
+        // 与蒙版生成签名不等 → 置脏走rebuildCurveMasksFromAnchors重建
+        // (样式编辑等未显式置脏的路径由此兜底; 笔迹live期间锚点未终化不比对)
+        if(!g_overlay.isDrawing){
+            for(auto&lyr:ctx.layers){
+                if(!lyr||!lyr->isCurveLayer||!lyr->isVectorLayer||lyr->isTextMask)continue;
+                uint64_t vsig=layerVectorSignature(*lyr);
+                uint64_t fsig=(uint64_t)(int)std::lround(ctx.selectionFeather*64.f);
+                if(lyr->maskVecSig!=(vsig^(fsig*0x9E3779B97F4A7C15ull))){
+                    s_curveMaskDirty=true;
+                    break;
+                }
+            }
+        }
         // 只在mask脏时才重新生成 (锚点→eraseMask+编辑选区, 实现见
         // rebuildCurveMasksFromAnchors; 画布锚点拖动路径经此消费)
         if(s_curveMaskDirty&&!g_overlay.isDrawing){

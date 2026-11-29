@@ -643,6 +643,35 @@ render::TexHandle rasterizeCurveAnchorsToRT(const std::vector<std::vector<ImVec2
     return accum;
 }
 
+// (#2921) 矢量渲像素→隐式像素蒙版RT: alpha通道提取(清零R8+maskUnionPass
+// MAX累积, RGBA采样自动取A) + 可选羽化(featherMaskRT同σ数学)。
+render::TexHandle vectorAlphaMaskRT(render::TexHandle srcRgba, int w, int h, float feather) {
+    auto* B = render::g_backend;
+    if (!B || !srcRgba || srcRgba == render::INVALID_TEX || w <= 0 || h <= 0)
+        return render::INVALID_TEX;
+    render::TexHandle rt = B->createMaskTexture(w, h);
+    render::TexHandle tmp = feather > 0.f ? B->createMaskTexture(w, h)
+                                          : render::INVALID_TEX;
+    if (rt == render::INVALID_TEX || (feather > 0.f && tmp == render::INVALID_TEX)) {
+        if (rt != render::INVALID_TEX) B->destroyTexture(rt);
+        if (tmp != render::INVALID_TEX) B->destroyTexture(tmp);
+        return render::INVALID_TEX;
+    }
+    if (!B->beginPaintTarget(rt)) { B->destroyTexture(rt); return render::INVALID_TEX; }
+    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    B->endPaintTarget();
+    // maskCombinePass(mode1=并集, 清零底=alpha拷贝): 失败返回false(shader后台
+    // 编译中, 已kick) → 丢弃半成品由调用方下帧重试(maskUnionPass会静默丢内容)
+    if (!B->maskCombinePass(rt, srcRgba, 1, false)) {
+        B->destroyTexture(rt);
+        if (tmp != render::INVALID_TEX) B->destroyTexture(tmp);
+        return render::INVALID_TEX;
+    }
+    featherMaskRT(rt, tmp, w, h, feather);
+    if (tmp != render::INVALID_TEX) B->destroyTexture(tmp);
+    return rt;
+}
+
 // ============================================================================
 // (#2849) 曲线蒙版异步落地 — GPU权威RT→CPU持久副本(eraseMask/选区)
 // ============================================================================
