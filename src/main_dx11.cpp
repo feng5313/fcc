@@ -3366,6 +3366,30 @@ static int mainImpl(int argc, char** argv) {
         fccForceExitNow(1);
     }
 
+    // (#2930) 插件格式启动准入同步（通用机制，零格式硬编码）：
+    // PluginHost::load() 的后台扫描线程对插件自声明格式(register_format →
+    // isPluginImageFormat 运行期动态查询)的注册可能晚于 build() 的目录扫描，
+    // 命令行/文件关联打开插件格式文件会被漏掉 → 列表空，误报"未找到图片"
+    // 提前退出（主循环 addPluginFiles 补扫已到不了）。仅当列表为空且插件
+    // 扫描仍在进行时同步等待（有界超时防插件装载挂死），注册完成后用同一
+    // 输入重建列表；常规启动（列表非空/扫描已完/未请求装载）零等待。
+    // 主体对格式的知识完全来自插件运行时自声明，任何插件格式通用受益。
+    auto syncPluginFormatsForStartup = [](auto&& rebuild) {
+        if (!g_viewer.images.empty() || g_viewer.embeddedDisplay)
+            return;
+        if (!plugins().isScanning())
+            return;
+        const double tSync = platformGetTime();
+        while (plugins().isScanning() && platformGetTime() - tSync < 10.0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (plugins().pluginsScanned() && plugins().hasCustomFormats() &&
+            g_viewer.images.empty()) {
+            dbgPrint("[Startup] plugin formats registered (+%.0fms), rebuild image list\n",
+                     (platformGetTime() - tSync) * 1000.0);
+            rebuild();
+        }
+    };
+
     // ---- 图像列表 ----
     double tDirStart = platformGetTime();
 #ifdef _WIN32
@@ -3378,14 +3402,20 @@ static int mainImpl(int argc, char** argv) {
         // 无参数启动（内嵌图片）只加载单文件，不扫描临时目录
         if (g_viewer.embeddedDisplay)
             g_viewer.images.buildSingle(fs::path(wpath));
-        else
+        else {
             g_viewer.images.build(fs::path(wpath));
+            syncPluginFormatsForStartup(
+                [&] { g_viewer.images.build(fs::path(wpath)); });
+        }
     }
 #else
     if (g_viewer.embeddedDisplay)
         g_viewer.images.buildSingle(utf8ToPath(pathArg));
-    else
+    else {
         g_viewer.images.build(utf8ToPath(pathArg));
+        syncPluginFormatsForStartup(
+            [&] { g_viewer.images.build(utf8ToPath(pathArg)); });
+    }
 #endif
     double tDirEnd = platformGetTime();
     if (g_viewer.images.empty()) {

@@ -325,6 +325,11 @@ public:
     // ---- v4: Plugin scan completion detection ----
     // Returns true when async plugin scanning has finished (all DLLs loaded)
     bool pluginsScanned() const { return m_pluginsScanned.load(std::memory_order_acquire); }
+    // True while the async plugin scan (load() → scan thread) is in progress;
+    // load() sets it synchronously, the scan thread clears it on completion.
+    // Startup admission may wait on this (bounded) so plugin-registered
+    // formats are visible to the image list before "no images" is declared.
+    bool isScanning() const { return m_pluginsScanning.load(std::memory_order_acquire); }
     // Returns true if any file format plugin registered custom extensions
     bool hasCustomFormats() const { return !m_registeredExtensions.empty(); }
     // Get all discovered plugin DLL filenames (including disabled ones)
