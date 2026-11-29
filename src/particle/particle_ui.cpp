@@ -383,9 +383,9 @@ static int particleCountCapOf(int typeIdx, int variant = -1) {
     return 80;
   if (typeIdx == (int)ParticleType::Smoke)  // 烟雾(含云组变体): #2905风主令上限100
     return 100;
-  // (#2919)流光·电场(sv7): 多电场贯通放电为O(N²)扫描, 上限16粒子
+  // (#2919)流光·电场(sv7): 多电场贯通放电为O(N²)扫描, #14899风主令调节范围1~30
   if (typeIdx == (int)ParticleType::Spark && variant == particles::kSparkFieldVariant)
-    return 16;
+    return 30;
   if (typeIdx == (int)ParticleType::SnowHail)
     return 140;
   if (typeIdx == (int)ParticleType::Fire)
@@ -398,6 +398,10 @@ static int particleCountCapOf(int typeIdx, int variant = -1) {
 // (renderUI emitMax块)同判定口径。
 static int panelCountCapVariant(int typeIdx, int texIdx1based) {
   if (typeIdx == (int)ParticleType::Bird && texIdx1based > 0)
+    return texIdx1based - 1;
+  // (#2919)流光锁定变体需按变体取上限(电场sv7=30, #14899); 其他流光变体表内
+  // 无条目→落到类型默认300, 与旧行为一致
+  if (typeIdx == (int)ParticleType::Spark && texIdx1based > 0)
     return texIdx1based - 1;
   return -1;
 }
@@ -865,14 +869,14 @@ static void applySparkFieldDefaults(int& count, int& mode, float& rate, float& s
                                     float& life, float& speed, float& mass,
                                     float& radius, float& vfxA, float& vfxB,
                                     float& vfxC, float& alpha) {
-  count = 1;   // 一个电场=一个电极球(同固定点多粒叠加会成死白团#14861); 上限见particleCountCapOf(16)
-  mode = 4;    // 固定位置
+  count = 1;   // 默认一个电场=一个电极球(多粒叠加会成死白团#14861); 上限见particleCountCapOf(#14899=30)
+  mode = 4;    // 固定位置(#14903风主重申默认)
   rate = 2.0f;
-  life = 30.0f;                 // 顶格≈无限(电场常驻, 能量态不被重生打断)
+  life = 12.0f;                 // (#14899风主令)默认寿命12s(旧30顶格→重生周期太长不便观察)
   size = particles::kFieldBodySizePx;
   speed = 2.0f;                 // 近静止出生(同轻飘物慢速)
   mass = 0.0f;                  // 质量0: 漂浮(风主令#14821)
-  radius = 0.3f;                // 影响范围(归一×画面长宽较大者)
+  radius = 0.0f;                // (#14903)默认影响范围0=按电场强度自动计算
   vfxA = particles::kFieldBlinkDefaultHz;
   vfxB = particles::kFieldDefaultStrengthKV;
   vfxC = particles::kFieldDefaultChargeSec;

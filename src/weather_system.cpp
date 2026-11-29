@@ -905,15 +905,18 @@ void syncWeatherParticles(float dt) {
                 g_state.flash = 1.0f;            // (衰减14/s, 70ms后仍>0.35,
             }                                    //  视觉合并为一次强闪)
         }
-        // 云外bolt (#9656三轮): 1次/9秒 × I — 旧1次/分钟肉眼几乎看不到
-        // 闪电粒子 ("没有闪电粒子"根因); bolt发射窗0.05s
-        if (u01(s_rng) < 1.0f - expf(-p.lightning * dt / 9.0f)) {
+        // 云外bolt (#9656三轮 / #2919修复#14897): 1次/6秒 × I。发射窗 0.05s→1.2s:
+        // 电场对贯通放电即一起销毁(寿命截到弧长≈0.25s), 旧0.05s窗只来得及出
+        // 一对弧再无回击 → 天气闪电只剩天空打光, 通道看不见(#14897风主实测)。
+        // 窗内槽位一空即补发新正负对 → 同一闪点连续多次回击(真实雷击retracing),
+        // 每对出生种子不同 → 每次回击通道蜿蜒形态略异。
+        if (u01(s_rng) < 1.0f - expf(-p.lightning * dt / 6.0f)) {
             g_state.flash = 1.0f;
             g_state.flashScene = 0.30f;           // 全量打光 (三轮: ×0.3)
             g_state.flashX = 0.2f + u01(s_rng) * 0.6f;
             float hTop = clampf(g_state.horizonV - 0.04f, 0.06f, 0.9f);
             g_state.flashY = 0.10f + u01(s_rng) * (hTop - 0.10f) * 0.55f;
-            s_boltWin = 0.05f;                   // ~3帧@60fps 窗口发2~4根
+            s_boltWin = 1.2f;                    // 回击窗(补发新对直至窗结束)
         }
     }
 

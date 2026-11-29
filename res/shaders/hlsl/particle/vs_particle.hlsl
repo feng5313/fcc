@@ -126,7 +126,7 @@ struct PsoOut {
     float vUnder : TEXCOORD12;     // 海洋水下权重 (#9888): 1=水下(折射层)
     nointerpolation float vDust : TEXCOORD13;   // 1=昆虫星尘子粒子(extra3.x标志)
     float4 vFieldA : TEXCOORD14;   // (#2919)电场: x=能量 y=电离剩余s z=boltSeed w=强度S
-    float4 vFieldB : TEXCOORD15;   // (#2919)电场: x=本体直径px y=预留 z=电弧剩余s w=画布半宽px
+    float4 vFieldB : TEXCOORD15;   // (#2919)电场: x=本体球直径px(=size,同sprite全宽域) y=亮度vfxD(-1..1) z=电弧剩余s w=画布宽px(VS rs)
     float4 vFieldC : TEXCOORD16;   // (#2919)电场: yz=伙伴位移px(贯通电弧)
 };
 
@@ -270,6 +270,8 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
     float rsBaseF=rs;   // (#2919)电场: 伙伴展开前的本域画布半宽(辉光球壳基准)
+    float fieldBlink=0.0;   // (#14899)电场: 闪烁频率Hz(emitters.velParams.w)→FS事件序列
+    float fieldBright=0.9;  // (#14899)电场: 面板亮度(emitters.vfxD=emitShift.z)→FS发光亮度
     // 流光视觉放大2.0x — 真实炭火余烬=小而醒目的自发光体; 旧8px基准在
     // screenScale<1(小图RT)时quad仅~5px, 白热核+光晕不足1-2px=暗淡小点
     // (且FXAA边缘滤波会抹掉<2px的白热点, 放大使白核≥3px实心抗抹)
@@ -301,7 +303,15 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         // (#14862)本体=全透明球状结构: 透明度实时读发射器(面板「自定义颜色」
         // alpha改存量粒子同帧生效; 默认0=完全不可见), 与火焰/光影槽同款套路
         int emIdFd = (int)pdF(base + 21);
-        if(emIdFd >= 0 && emIdFd < uEmitterWindCount) alpha = emitters[emIdFd].sizeDir.w;
+        if(emIdFd >= 0 && emIdFd < uEmitterWindCount){
+            alpha = emitters[emIdFd].sizeDir.w;   // (#14862)本体透明度=自定义颜色alpha实时
+            // (#14901)「大小」实时跟面板: 粒子存的是出生快照, 面板改值对存量粒子
+            // 毫无效果(旧症状"大小参数毫无效果"); 与sv0光照半径同款实时读表套路
+            float szEm = emitters[emIdFd].lifeParams.z;
+            if(szEm > 0.5) size = szEm;
+            fieldBlink = emitters[emIdFd].velParams.w;    // (#14899)闪烁频率→FS
+            fieldBright = emitters[emIdFd].emitShift.z;   // (#14899)亮度vfxD→FS
+        }
     }
     // 光影(sv0点光)光照半径实时跟随emitter「大小」(sizeOverride=
     // lifeParams.z): 无限寿命粒子永不重生, 出生size快照会让面板/
@@ -653,10 +663,10 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     o.vBillRs = max(rs, 1.0);
     // (#2919) sv7电场 → FS: extra2=(能量,活动量s,boltSeed,强度S万伏/米);
     // extra3=(伙伴idx+1, 电弧剩余s, 面板半径px, 有效半径px)。
-    // vFieldB.x=本体直径px(超导体球壳基准), vFieldC.yz=伙伴位移px(贯通电弧)。
+    // vFieldB.x=本体球半径px(超导体球壳基准=size), vFieldC.yz=伙伴位移px(贯通电弧)。
     o.vFieldA = float4(pdF(base + 24), pdF(base + 25), pdF(base + 26), pdF(base + 27));
-    o.vFieldB = float4(size, 0.0, pdF(base + 29), rs);
-    o.vFieldC = float4(0.0, 0.0, 0.0, rsBaseF);   // w=本域画布半宽(球壳基准不随伙伴展开变化)
+    o.vFieldB = float4(size, fieldBright, pdF(base + 29), rs);
+    o.vFieldC = float4(fieldBlink, 0.0, 0.0, rsBaseF);   // w=本域画布半宽(球壳基准不随伙伴展开变化)
     if(type==4u && (int)texIdxF == 49 && pdF(base + 28) > 0.5){
         int pb = ((int)pdF(base + 28) - 1) * 32;
         float3 pp2 = float3(pdF(pb + 0), pdF(pb + 1), pdF(pb + 2));

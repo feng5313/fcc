@@ -1680,13 +1680,13 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
         ps.paramMass = 0.0f;                      // 质量0: 漂浮(同轻飘物)
         ps.paramSize = particles::kFieldBodySizePx;  // 本体12px(默认不显示)
         ps.paramSpeed = 2.0f;                     // 近静止出生
-        ps.paramLife = 30.0f;                     // 常驻(顶格=无限)
+        ps.paramLife = 12.0f;                     // (#14899风主令)默认寿命12s
         ps.paramEmitRate = 2.0f;
-        ps.particleCount = 1;                     // 一个电场=一个电极球(上限见particleCountCapOf(16))
+        ps.particleCount = 1;                     // 一个电场=一个电极球(上限见particleCountCapOf(30))
         ps.emitPositionMode = 4;                  // 固定位置
         ps.emitPosX = 0.5f;
         ps.emitPosY = 0.5f;
-        ps.emitRadius = 0.3f;                     // 影响范围(0=按强度自动)
+        ps.emitRadius = 0.0f;                     // (#14903)默认影响范围0=按强度自动
         ps.paramAlpha = particles::kFieldBodyAlpha;  // (#14862)本体全透明球(自定义色透明度才显示)
     }
     ps.smokeBrushK   = std::clamp(pj.value("smokeBrushK", ps.smokeBrushK), -1.0f, 1.0f);

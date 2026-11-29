@@ -1205,7 +1205,8 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
         cfg.massOverride = 0.0f;
         cfg.sizeOverride = kFieldBodySizePx;
         cfg.speedOverride = 2.0f;
-        cfg.lifeOverride = 30.0f;
+        cfg.lifeOverride = 12.0f;   // (#14899风主令)默认寿命12s(旧30)
+        cfg.fieldRangePx = 0.0f;    // (#14903)默认影响范围0=按电场强度自动计算
         cfg.emitPositionMode = 4;   // 固定位置
         cfg.posX = cfg.posY = cfg.posZ = 0.0f;
         cfg.sizeX = cfg.sizeY = cfg.sizeZ = 0.0f;   // 精确点(半径槽=影响范围语义)

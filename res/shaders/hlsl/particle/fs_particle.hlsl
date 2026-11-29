@@ -2,7 +2,7 @@
 // hlsl/particle/fs_particle.hlsl — billboard pass 片元着色器
 // (DX11 移植自 glsl/particle/fs_particle.glsl, 逐段忠实转换)
 // ============================================================================
-// build-bump 2919-11: shader磁盘缓存键=FNV(入口源文本), 改被include文件须改本行才失效重编
+// build-bump 2919-19: shader磁盘缓存键=FNV(入口源文本), 改被include文件须改本行才失效重编
 
 // 绑定 (规范表2A/2C/2D):
 //   t32 Texture2DArray uTextureAtlas  — 分页atlas(层=页) (GL unit0), 采样 s0(linear+clamp)
@@ -78,7 +78,7 @@ struct PsoIn {
     float vUnder : TEXCOORD12;
     nointerpolation float vDust : TEXCOORD13;   // 1=昆虫星尘子粒子(vs extra3.x标志)
     float4 vFieldA : TEXCOORD14;   // (#2919)电场: x=能量 y=活动量s z=boltSeed w=强度S(万伏/米)
-    float4 vFieldB : TEXCOORD15;   // (#2919)电场: x=本体直径px y=预留 z=电弧剩余s w=画布半宽px
+    float4 vFieldB : TEXCOORD15;   // (#2919)电场: x=本体球直径px y=亮度vfxD(-1..1) z=电弧剩余s w=画布宽px(rs)
     float4 vFieldC : TEXCOORD16;   // (#2919)电场: yz=伙伴位移px(贯通电弧)
 };
 

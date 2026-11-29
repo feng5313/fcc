@@ -14,31 +14,40 @@
 //   正负电场贯通放电损失全部能量。
 // ============================================================================
 #define FIELD_BOLT_DUR 0.22   // 电离闪光时长(s) — 与 type/bb_fn_efield.hlsl 同值
-#define FIELD_ARC_DUR  0.30   // 贯通电弧时长(s) — 同上
+#define FIELD_ARC_DUR  0.20   // 贯通电弧时长(s) — #14902风主暂定0.2秒, 弧尽即双方销毁
 #define FIELD_ARC_MIN_ENERGY 0.5 // 贯通放电最低储能(击穿电位恢复半程) — 防每帧重燃=常亮
 #define FIELD_ION_COST 0.05      // 单电场单次电离能量损失比例(风主令"只损失部分能量");
                                  // 可持续事件率=1/(chargeT*FIELD_ION_COST)=20/chargeT →
                                  // 充能时间效果明显, 且高强度(λ≤1.6/s)不被能量耗尽压暗(#14879实测
                                  // S=1000 反而比 S=800 暗: cost=0.10时 λ_max=1/s 顶到耗尽)
+#define FIELD_TIP_BASE 0.46    // 单极电离最远距离比例 = 影响半径×(BASE+RANGE×过电压饱和度)
+#define FIELD_TIP_RANGE 0.42   // — 与 type/bb_fn_efield.hlsl 的 tipMax 同式(#14902:
+                               // 异性对"双方单极放电最远距离之和"内即贯通, 不再吸到相撞)
+#define FIELD_TIP_MAX 0.86
+#define FIELD_TIP_MIN 0.20
 #define FIELD_SCAN_MAX 262144u   // 伙伴扫描上限(活粒子窗口远超此值时截断, 成本界)
 // ---- #14878 多电场相互作用: 同性相斥/异性相吸 + 异性放电一起销毁 ----
 #define FIELD_COULOMB   120.0    // 库仑系数(px²·万伏⁻²米⁻²标定): a = K·|S1|·|S2|/d² px/s²
 #define FIELD_VDRAG     1.2      // 速度弛豫(s⁻¹): 终端漂移速度≈a/FIELD_VDRAG(过阻尼语义)
 #define FIELD_DRIFT_MAX 500.0    // 电场间漂移速度上限(px/s) — 防近距奇点爆炸
-#define FIELD_ELEC_FRAC 0.34     // 电极等效半径 = 影响半径×此比例(超导体球等效尺寸)
 #define FIELD_ELEC_MIN_R 26.0    // 电极等效半径下限(px, 本体极小时仍可贯通)
 
 if(type==4u && svSp4==7u && life > 0.0){
     int emIdE = int(p.extra.y);
-    float chargeT = 10.0, blinkHz = 3.0, sevE = 0.0, lockE = 0.0;
+    float chargeT = 10.0, blinkHz = 3.0, sevE = 0.0, lockE = 0.0, modeE = 4.0;
     if(emIdE >= 0 && emIdE < uEmitterWindCount){
         chargeT = max(emitters[emIdE].velParams.z, 0.05);   // vfxC 充能时间(s)
         blinkHz = max(emitters[emIdE].velParams.w, 0.0);    // vfxA 平均电离频率(Hz)
         sevE = emitters[emIdE].velParams.y;                 // vfxB 电场强度(万伏/米, 带号)
         lockE = emitters[emIdE].extraParams.z;              // 1=锁定变体(sv7), 0=随机变体域
+        modeE = emitters[emIdE].emitShift.w;                // 出生位置模式(流光域上传)
     }
-    // 强度: 锁定发射器实时取面板滑条(改值即时生效); 随机变体域取出生逐粒子随机值。
-    float S = (lockE > 0.5 && abs(sevE) > 0.001) ? sevE : p.extra2.w;
+    // 强度: **仅"固定位置(mode4)+锁定sv7"取面板滑条**(改值即时生效); 非固定位置或
+    // 随机变体域一律用出生逐粒子随机值(#14899风主令"非固定位置模式电场强度要随机
+    // ±1000"; 旧此处无条件取面板值 → 出生随机被每帧覆盖, 实测mode1粒子S恒=面板值)。
+    // 判定式与 cs_emit_post 电场出生块同口径(单源规则)。
+    float S = (lockE > 0.5 && abs(sevE) > 0.001 && abs(modeE - 4.0) <= 0.5)
+            ? sevE : p.extra2.w;
     p.extra2.w = S;
 
     float h = uHumidity;                      // NaN防护: clamp(NaN)=NaN会毒化k/pGate全链
@@ -56,18 +65,22 @@ if(type==4u && svSp4==7u && life > 0.0){
     // 充能: 能量损失后自动补满 (满能量=1.0)
     float energy = min(p.extra2.x + dt / chargeT, 1.0);
 
-    // ---- #14878 多电场相互作用(#2919): 扫描全部电场粒子 ----
+    // ---- #14878/#14902 多电场相互作用(#2919): 扫描全部电场粒子 ----
     // 库仑力: a = FIELD_COULOMB·|S1|·|S2|/d², 同号反向(斥)/异号同向(吸)。
-    // 异性电离贯通判据(强度·湿度·距离): 球面场S的电极电荷∝S·rEff²(rEff=影响半径
-    // ×FIELD_ELEC_FRAC), 间隙中点场强 E_gap = 4(|S1|r1² + |S2|r2²)/d² — 对称式,
-    // 两端线程算得同值 → 同帧一致判定; E_gap≥Eb(h)才可能击穿, 概率另受闪烁频率
-    // 与双方储能门控(随机回击节奏)。放电: 全部能量损失 + 双方寿命截到电弧时长
-    // → 弧灭即一起销毁(#14878), 发射器补发新粒子后重复吸引→放电循环。
+    // 异性贯通判据(强度·湿度·距离): 每方单极电离最远距离 tip = 影响半径×
+    //   (FIELD_TIP_BASE+FIELD_TIP_RANGE×过电压饱和度)(与FS丝束长度同式), 距离进入
+    //   tipOwn+tipQ(两端电离域相接)即贯通 — 旧E_gap式需贴近才击穿, 表现为"异性吸到
+    //   相撞"(#14902)。贯通节奏由弱场过电压比×「闪烁频率」决定; 放电: 全部能量损失 +
+    //   双方寿命截到弧长(0.2s) → 弧尽同时销毁, 发射器补发新粒子后重复吸引→放电循环。
     float pGate = clamp((k - 1.0) / (k + 1.0), 0.0, 1.0);
     float pEv = blinkHz * dt * pGate;                    // 单电场电离泊松概率
-    float rOwn = max(R * FIELD_ELEC_FRAC, FIELD_ELEC_MIN_R);
+    // 本粒子单极电离最远距离(与FS丝束tipMax同式): 过电压越强/半径越大→ reach越远
+    float tipOwn = clamp(FIELD_TIP_BASE + FIELD_TIP_RANGE * clamp((k - 1.0) / 2.0, 0.0, 1.0),
+                         FIELD_TIP_MIN, FIELD_TIP_MAX) * R;
     float2 coulomb = float2(0.0, 0.0);
-    float bestGapE = 0.0;
+    float bestReach = 0.0;
+    float bestKq = 0.0;
+    float bestD = 1e9;
     int bestJ = -1;
     uint scanN = min(uint(uFrameParams.y), FIELD_SCAN_MAX);
     for(uint j = 0u; j < scanN; j++){
@@ -78,14 +91,21 @@ if(type==4u && svSp4==7u && life > 0.0){
         float Sq = q.extra2.w;
         if(Sq == 0.0) continue;
         float2 dxy = q.posSize.xy - pos.xy;
-        float dd = max(length(dxy), 8.0);                // 近距截断防力奇点
+        float dd = max(length(dxy), 8.0);
         float2 dirij = dxy / dd;
         float fmag = FIELD_COULOMB * abs(S) * abs(Sq) / (dd * dd);
         coulomb += (S * Sq < 0.0 ? dirij : -dirij) * fmag;
         if(S * Sq < 0.0 && q.extra2.x >= FIELD_ARC_MIN_ENERGY && energy >= FIELD_ARC_MIN_ENERGY){
-            float rEffQ = max(max(q.extra3.w, q.extra3.z) * FIELD_ELEC_FRAC, FIELD_ELEC_MIN_R);
-            float gapE = 4.0 * (abs(S) * rOwn * rOwn + abs(Sq) * rEffQ * rEffQ) / (dd * dd);
-            if(gapE > bestGapE){ bestGapE = gapE; bestJ = int(j); }
+            float kq = abs(Sq) / max(Eb, 1.0);
+            float rQ = max(q.extra3.w, q.extra3.z);
+            if(rQ < 1.0) rQ = halfDiag * clamp(kq / 3.0, 0.12, 1.0);
+            float tipQ = clamp(FIELD_TIP_BASE + FIELD_TIP_RANGE * clamp((kq - 1.0) / 2.0, 0.0, 1.0),
+                               FIELD_TIP_MIN, FIELD_TIP_MAX) * rQ;
+            // #14902: 距离进入"双方单极放电最远距离之和"即贯通(旧E_gap式要求贴近
+            // 才击穿 → 异性对吸到相撞); 取最远可达伙伴为贯通对象
+            if(dd <= tipOwn + tipQ && (tipOwn + tipQ) > bestReach){
+                bestReach = tipOwn + tipQ; bestKq = min(k, kq); bestD = dd; bestJ = int(j);
+            }
         }
     }
 
@@ -100,15 +120,17 @@ if(type==4u && svSp4==7u && life > 0.0){
 
     float arcLife = max(p.extra3.y - dt, 0.0);
     if(bestJ >= 0){
-        float kg = bestGapE / max(Eb, 1.0);              // 间隙过电压比(湿度已含在Eb)
-        float pArc = blinkHz * dt * clamp((kg - 1.0) / (kg + 1.0), 0.0, 1.0);
+        // #14902: 进入贯通域即放电 — 近到域内80%就不再等概率(否则库仑吸引把双方拉到
+        // 相撞才触发, 风主实测症状"异性吸到相撞"); 边缘区仍按「闪烁频率」随机节奏
+        float pArc = (bestD <= bestReach * 0.8) ? 1.0
+                   : blinkHz * dt * clamp((bestKq - 1.0) / (bestKq + 1.0), 0.0, 1.0);
         // 成对共享骰面(min索引+强度积) → 两端线程同帧判定一致(一起销毁)
         float r1 = frac(sin(float(min(idx, bestJ)) * 7.13 + abs(S) * 0.013 + time * 9.7) * 43758.5453);
         p.extra3.x = float(bestJ + 1);                   // 伙伴idx+1(VS取位置画贯通弧)
         if(pArc > 0.0 && r1 < pArc){
             energy = 0.0;                                // 异性贯通: 全部能量损失
             arcLife = FIELD_ARC_DUR;
-            life = min(life, FIELD_ARC_DUR * 0.85);   // 双方寿命截到电弧时长→弧灭即一起销毁(#14878)
+            life = min(life, FIELD_ARC_DUR);   // 双方寿命截到弧时长(0.2s)→弧尽即同时销毁(#14902)
         } else if(arcLife <= 0.0){
             p.extra3.x = 0.0;
         }
