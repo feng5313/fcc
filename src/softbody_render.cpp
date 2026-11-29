@@ -2120,7 +2120,7 @@ const char *particleTypeEn(particles::ParticleType t) {
   case PT::Fish: return "Fish";
   case PT::Rain: return "Rain";
   case PT::SnowHail: return "SnowHail";
-  case PT::Lightning: return "Lightning";
+  // Lightning(9)槽退役(#2919独立类别删除) → "?" 占位, 归一化后不可达
   case PT::Fire: return "Fire";
   case PT::CloudMist: return "CloudMist";
   case PT::Smoke: return "Smoke";

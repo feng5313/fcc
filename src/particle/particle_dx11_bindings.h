@@ -351,7 +351,7 @@ struct alignas(16) PhysicsParams {
     int32_t uEmitterWindCount;     // +816 风场条目上界
     int32_t uMaxParticlesPhys;     // +820 fwAllocChild边界
     float uOceanHorizon;            // +824 #10287 海洋地平线v(-1=无效)
-    int32_t _padB1_5;               // +828
+    float uHumidity;              // +828 (#2919)空气湿度0~1 — 电场电离(原_padB1_5垫片)
     int32_t uKillEmitters4[64];    // +832 (hlsl int4[16]) -1=空槽
     int32_t uTexBase4[64];         // +1088
     uint32_t uBehaviorAlias4[64];  // +1344
@@ -528,7 +528,7 @@ struct alignas(16) ParticleBBFSParams {
     F4 uTypeAniso[64];          // +2048
     F4 uTypeNormalWind[64];     // +3072
     F4 uAtlasUVs[512];          // +4096 512槽位(仅前atlasCount_个有效)
-    float uLtGlow[3]; float _p0;         // +12288 闪电光晕色
+    float uLtGlow[3]; float uFieldHumidity;  // +12288 电离光晕色 + 电场空气湿度0~1(#2919)
     float uScreenSize[2]; float uTime; float _p1; // +12304
     float uEnvWind[2]; float uAtmosCenter[2];     // +12320
     float uAtmosDisp[2]; float uAtmosCosSin[2];   // +12336

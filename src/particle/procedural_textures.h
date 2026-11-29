@@ -12,7 +12,7 @@
 //   4.  纸张 (纤维纹理)
 //   5.  火 (湍流火焰)
 //   6.  雪花 (10种: 真实4/卡通3/玄幻3)
-//   7.  闪电 (分支放电)
+//   (闪电分支放电生成器随 #2919 闪电独立类别删除 — 电离发光改为GPU实时分形弧)
 //   8.  水 (波纹叠加)
 //   9.  冰 (晶体Voronoi)
 //   10. 蒸汽 (柔化噪声)
@@ -144,14 +144,6 @@ struct SnowflakeParams {
     SnowStyle style = SNOW_DENDRITE;
 };
 
-struct LightningParams {
-    int width = 256, height = 512;
-    uint32_t seed = 1;
-    float jaggedness = 0.7f;  // 锯齿程度
-    int branches = 4;         // 分支数量
-    float glowWidth = 3.0f;
-};
-
 struct WaterParams {
     int width = 256, height = 256;
     uint32_t seed = 1;
@@ -225,7 +217,6 @@ Texture generateArtifactTexture(int kind, uint32_t seed);
 Texture generateArtifactNormal(int kind, uint32_t seed);
 Texture generateFire(const FireParams& p);
 Texture generateSnowflake(const SnowflakeParams& p);
-Texture generateLightning(const LightningParams& p);
 Texture generateWater(const WaterParams& p);
 Texture generateIce(const IceParams& p);
 Texture generateSteam(const SteamParams& p);

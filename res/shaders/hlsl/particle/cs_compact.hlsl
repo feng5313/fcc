@@ -144,7 +144,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
             InterlockedAdd(aliveCounter[0].fishAlive, 1u, fslot);
             fishIdx[fslot] = idx;
         }
-    } else if (tDom==4u||tDom==9u||tDom==10u||tDom==13u) {
+    } else if (tDom==4u||tDom==10u||tDom==13u) {   // (#2919)t9闪电槽删除(电场=sv7随t4)
         uint slot;
         InterlockedAdd(aliveCounter[0].bbAlive, 1u, slot);
         bbIdx[slot] = idx;

@@ -513,13 +513,15 @@ static bool psrcCopy(const char* relPath, std::string& out) {
 }
 
 // ============================================================================
-// (#2595拆分Phase2/#2587收官) 物理9单元架构: dispatch链/单元表 (§4.1/§4.2)
+// (#2595拆分Phase2/#2587收官) 物理8单元架构: dispatch链/单元表 (§4.1/§4.2)
 // ============================================================================
 // 旧单体cs_physics.hlsl已退役(#2587: 金标准2026-11-06通过后拆除回退通道 —
 // 其include全部物种f段, 改任一f段→旧单体巨无霸(1.2MB级SKIP产物)×过滤/全量
 // ×注入版重编=热重载"几分钟"根因; 拆分架构的编译收益被双宿主完全抵消)。
-// 单元表(顺序=每帧dispatch序§4.2: pre→bird→fish→insect→mid→vol→fw→light→post)
-static const char* const kPhysUnitRel[9] = {
+// (#2919)闪电独立类别删除 → cs_phys_light单元(物种闪电领袖t9)随之移除;
+// 电场(流光sv7)电离模拟并入 cs_phys_post(species/field.hlsl)。
+// 单元表(顺序=每帧dispatch序§4.2: pre→bird→fish→insect→mid→vol→fw→post)
+static const char* const kPhysUnitRel[8] = {
     "hlsl/particle/cs_phys_pre.hlsl",
     "hlsl/particle/cs_phys_bird.hlsl",
     "hlsl/particle/cs_phys_fish.hlsl",
@@ -527,26 +529,25 @@ static const char* const kPhysUnitRel[9] = {
     "hlsl/particle/cs_phys_mid.hlsl",
     "hlsl/particle/cs_phys_vol.hlsl",
     "hlsl/particle/cs_phys_fw.hlsl",
-    "hlsl/particle/cs_phys_light.hlsl",
     "hlsl/particle/cs_phys_post.hlsl",
 };
-// 类型过滤码(§4.3.3重映射后type; -1=无过滤恒dispatch — insect/vol/fw/light体积小
+// 类型过滤码(§4.3.3重映射后type; -1=无过滤恒dispatch — insect/vol/fw体积小
 // 无#2349历史§5.2; 物种激活=运行时决策零permutation, 缓存键恒定)
-static const int kPhysUnitTypeFilter[9] = { -1, 5, 6, -1, -1, -1, -1, -1, -1 };
+static const int kPhysUnitTypeFilter[8] = { -1, 5, 6, -1, -1, -1, -1, -1 };
 // 单元dispatch必要性(运行时决策; bird/fish=激活集判定结果传入, 其余恒dispatch)
 static bool physUnitActive(int unit, bool fishOn, bool birdOn) {
     if (kPhysUnitTypeFilter[unit] == 5)  return birdOn;
     if (kPhysUnitTypeFilter[unit] == 6)  return fishOn;
     return true;
 }
-// 就绪判定(§5.2: 9单元非空; 单元素失败=仅跳过该单元dispatch+dbgPrint D3区)
+// 就绪判定(§5.2: 8单元非空; 单元素失败=仅跳过该单元dispatch+dbgPrint D3区)
 static bool physUnitsReady(ID3D11ComputeShader* const* csPhys) {
-    for (int u = 0; u < 9; u++) if (!csPhys[u]) return false;
+    for (int u = 0; u < 8; u++) if (!csPhys[u]) return false;
     return true;
 }
 // rel→单元序号(adopt换装表D5用; -1=非物理单元)
 static int physUnitIndexFor(const char* rel) {
-    for (int u = 0; u < 9; u++)
+    for (int u = 0; u < 8; u++)
         if (std::strcmp(kPhysUnitRel[u], rel) == 0) return u;
     return -1;
 }
@@ -861,7 +862,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(cbLuaSetState); SAFE_RELEASE(cbCompact); SAFE_RELEASE(cbSort);
     SAFE_RELEASE(cbFillSentinel);
     SAFE_RELEASE(csDefrag);
-    for (int i = 0; i < 9; i++) SAFE_RELEASE(csPhys[i]);   // (#2595拆分)物理9单元
+    for (int i = 0; i < 8; i++) SAFE_RELEASE(csPhys[i]);   // (#2595拆分)物理8单元(#2919删light)
     for (int i = 0; i < 7; i++) SAFE_RELEASE(csEmitUnit[i]);  // (#2597拆分)发射7单元
     SAFE_RELEASE(csLuaSpawn); SAFE_RELEASE(csLuaClear);
     SAFE_RELEASE(csLuaSetState); SAFE_RELEASE(csCompact);
@@ -2502,9 +2503,9 @@ void ParticleSystem::fillDefaultTypeVfx() {
         float a, b, c;
         getDefaultVfx((ParticleType)i, a, b, c);
         typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
-        // w槽: 闪电/雪雹/流光=vfxD(递归深度/自发光/亮度), 其余=sizeBase
-        typeVfx_[i][3] = (i == (int)ParticleType::Lightning ||
-                          i == (int)ParticleType::SnowHail ||
+        // w槽: 雪雹/流光=vfxD(自发光/亮度), 其余=sizeBase
+        // (#2919)闪电槽退役: 原闪电w=递归深度分支已删除
+        typeVfx_[i][3] = (i == (int)ParticleType::SnowHail ||
                           i == (int)ParticleType::Spark)
             ? getDefaultVfxD((ParticleType)i)
             : getDefaultParams((ParticleType)i).sizeBase;
@@ -2566,6 +2567,15 @@ float ParticleSystem::computeEmitterWaterFish(float posX, float posY, float half
     }
     if (unknown == 25) return 0.0f; // 无任何水面mask体系 → 非水面鱼
     return water > 0 ? 1.0f : 0.0f;
+}
+
+// (#2919) 电场空气湿度 — 天空天气云覆盖率/云层密度 + 全屏雨强度(仅降水类型=雨)
+// 单源合成; 无天气模块时回退0(干燥空气)。
+float ParticleSystem::computeAirHumidity() const {
+    const weather::Params& wp = weather::params();
+    float rain = (wp.precipKind == 1) ? std::clamp(wp.precipIntensity, 0.0f, 1.0f) : 0.0f;
+    return fieldHumidity(std::clamp(wp.cloudCoverage, 0.0f, 1.0f),
+                         std::clamp(wp.cloudDensity, 0.0f, 1.0f), rain);
 }
 
 void ParticleSystem::uploadEmitterData() {
@@ -2823,10 +2833,9 @@ void ParticleSystem::uploadEmitterData() {
             typeVfx_[ti][1] = em.vfxB;
             typeVfx_[ti][2] = em.vfxC;
             typeVfx_[ti][3] = tp.sizeBase;
-            // 闪电: w=递归深度; 烟花: w=「已初始化」哨兵; 雪雹: w=自发光强度;
+            // 烟花: w=「已初始化」哨兵; 雪雹: w=自发光强度;
             // 流光: w=亮度vfxD(-1~1, FS点光分支读uTypeVfx[4].w)
-            if (ti == (int)ParticleType::Lightning)
-                typeVfx_[ti][3] = em.vfxD;
+            // (#2919)闪电槽退役 — 原 w=递归深度分支已删除
             if (ti == (int)ParticleType::Firework)
                 typeVfx_[ti][3] = 1.0f;
             if (ti == (int)ParticleType::SnowHail)
@@ -2893,6 +2902,11 @@ void ParticleSystem::uploadEmitterData() {
         // coneAngle始终上传 — shape控制发射位置分布, coneAngle控制速度方向扩散
         g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
         }
+        // (#2919)流光·电场(sv7): dirCone.z=影响半径px(单源直传, 不经方向归一化) —
+        // cs_emit出生写入粒子extra3.z, cs_phys_post电场块按强度/湿度算有效半径存extra3.w
+        if ((int)em.type == (int)ParticleType::Spark &&
+            em.textureIndex == particles::kSparkFieldVariant)
+            g.dirCone[2] = em.fieldRangePx;
 
         // windEnv槽: xy=外部注入风(天气云风/RPC; 普通粒子恒0 — 粒子面板风
         // 已废除, 受风统一=全局微风/声浪通道), z=全局湍流(微风面板参数)
@@ -3601,8 +3615,8 @@ void ParticleSystem::update(float dt) {
     // (DX版init已全量编译含physics — 无GL懒加载账; 保留懒加载守卫做
     // 热重载失败后的防御重建路径)
     tTag("post-defrag");
-    // (#2595拆分D3) 9单元懒加载兜底: 单单元失败仅跳过该单元dispatch+dbgPrint不阻塞
-    for (int u = 0; u < 9; u++) {
+    // (#2595拆分D3) 8单元懒加载兜底: 单单元失败仅跳过该单元dispatch+dbgPrint不阻塞
+    for (int u = 0; u < 8; u++) {
         if (!gpu_->csPhys[u]) {
             if (!compileCSFrom(kPhysUnitRel[u], &gpu_->csPhys[u]))
                 dbgPrint("[particles] #2595 懒加载失败: %s (跳过该单元dispatch)\n",
@@ -3970,6 +3984,7 @@ void ParticleSystem::update(float dt) {
     memcpy(pp.uTypeSizeScale, tt.sizeScale, sizeof(pp.uTypeSizeScale));
     pp.uMaxParticlesPhys = maxParticles_;   // fwAllocChild边界
     pp.uOceanHorizon = oceanHorizon_;       // #10287 浮叶贴面锚(-1=回退B.x)
+    pp.uHumidity = computeAirHumidity();    // (#2919)电场电离: 天气合成空气湿度
     pp.uEmitterWindCount = emitterWindCount_;
     pp.uKillFire = pendingKillFire_ ? 1 : 0;
     // 清除指定类型粒子 (队列: 当前槽空闲时出队一个type — 语义见GL版注释)
@@ -4216,9 +4231,10 @@ void ParticleSystem::update(float dt) {
     if (!physDeferred_) {
         tTag("pre-phys-dispatch");
         int numGroups = (csRange + 63) / 64;
-        // (§4.2 dispatch序 pre→bird→fish→insect→mid→vol→fw→light→post;
+        // (§4.2 dispatch序 pre→bird→fish→insect→mid→vol→fw→post;
         //  未激活/编译失败单元=跳过, alive协议§4.3.3保证语义不变)
-        for (int u = 0; u < 9; u++) {
+        // (#2919)light单元随闪电类别删除; 电场模拟在post(species/field.hlsl)
+        for (int u = 0; u < 8; u++) {
             if (!gpu_->csPhys[u] || !physUnitActive(u, fishOn, birdOn)) continue;
             ctx->CSSetShader(gpu_->csPhys[u], nullptr, 0);
             ctx->Dispatch(numGroups, 1, 1);
@@ -4792,7 +4808,7 @@ const char* const kDxCsRel[] = {
     "hlsl/particle/cs_mesh_sort.hlsl",
     "hlsl/particle/cs_bb_sort.hlsl",
     "hlsl/particle/cs_fill_sentinel.hlsl",
-    // (#2595拆分§4.1) 物理9单元(dispatch序§4.2); gen预热清单自动纳入(§6)
+    // (#2595拆分§4.1) 物理8单元(dispatch序§4.2; #2919删cs_phys_light); gen预热清单自动纳入(§6)
     "hlsl/particle/cs_phys_pre.hlsl",
     "hlsl/particle/cs_phys_bird.hlsl",
     "hlsl/particle/cs_phys_fish.hlsl",
@@ -4800,7 +4816,6 @@ const char* const kDxCsRel[] = {
     "hlsl/particle/cs_phys_mid.hlsl",
     "hlsl/particle/cs_phys_vol.hlsl",
     "hlsl/particle/cs_phys_fw.hlsl",
-    "hlsl/particle/cs_phys_light.hlsl",
     "hlsl/particle/cs_phys_post.hlsl",
     // #2515: 查看器/GPU蒙皮姿态CS入预编清单 — 曾缺席致首跑必走主线程懒编译,
     // 被#2228闸门拒绝后 csSkinTried 一次性标志=本进程永久无蒙皮(骨骼动画消失)
@@ -5338,7 +5353,9 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
              out.insert("vs_type17.hlsl");           // 泡泡VS风变形(#2439并入家族v9; case缺失=VS风变形+FS薄膜虹彩全被过滤)
              out.insert("fs_type17_bubble.hlsl"); break;  // 泡泡FS薄膜虹彩(#2439并入家族v9)
     case 3:  out.insert("vs_type3.hlsl"); break;        // 纸片(mesh形变)
-    case 4:  break;   // Spark 流光(#2597 cs_emit_spark宿主恒全量, 无渲染域片段)
+    case 4:  // Spark 流光(#2597 cs_emit_spark宿主恒全量) + (#2919)电场sv7渲染模块
+             out.insert("bb_fn_efield.hlsl"); out.insert("bb_call_efield.hlsl");
+             break;
     case 5:  // Bird 飞鸟(mesh: 昆虫/飞鸟共用翅膀/身体模块)
              out.insert("fs_insect.hlsl");
              out.insert("vs_bird_a.hlsl"); out.insert("vs_bird_b.hlsl"); break;
@@ -5355,7 +5372,6 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
     case 8:  // SnowHail 雪雹(雪flake/冰雹/陨石 + VS mesh形变)
              out.insert("fs_snow.hlsl");
              out.insert("vs_snowmesh.hlsl"); break;
-    case 9:  out.insert("fs_lightning.hlsl"); break;   // Lightning 闪电
     case 10: out.insert("fs_fire.hlsl"); break;        // Fire 火焰(强度坍缩; emit随cs_emit_fire宿主#2597)
     case 11: // CloudMist 旧云雾(#2641已并入烟雾) — 入口归一化12后不可达;
              // 防御同款模块(fs_cloud.hlsl已删, fs_smoke分支12共用)

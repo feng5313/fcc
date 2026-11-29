@@ -114,7 +114,7 @@
 #endif
     } else {
         if(pt!=9u && !leafRT && !precipRT) vel.z += (rnd()-0.5)*sp*0.3;
-        if(pt==9u){ vel=float3(0.0,0.0,0.0); psize=clamp(psize, 140.0, 520.0); iyv=psize; initPitch=0.0; irv=0.0; life=min(life, 0.90); initLife=life; }
+        // (#2919)闪电(pt9)专属出生(vel清零/psize 140~520/life≤0.9)随独立类别删除
     }
     // 通用无限寿命 — 寿命>=29.9(滑条顶格30) → 写1e5
     // ≈27.7h, 不因寿命到期销毁; 出图(oob出界回收)/
@@ -222,6 +222,17 @@
     // #9954 反推出生预置漂浮深度目标: c2落水重采样门(|extra2.y|<1e-4)跳过,
     // z漂移目标=出生z → 落点即出生目标(零落水后横漂)
     if(leafRT) p.extra2.y = leafZT;
+    // (#2919) sv7电场出生态(扩展槽清零之后写入): extra2=(能量1.0满格, 电离剩余0,
+    // boltSeed随机, 强度S万伏/米) — 随机变体域(extraParams.z=锁变体标志=0, 即
+    // emitter textureIndex<0)逐粒子随机±1000万伏/米 → 天然正负电场对(贯通放电
+    // 条件); 锁定sv7时用面板强度(velParams.y=vfxB)
+    if(pt==4u && variant==7u){
+        float erE = e.dirCone.z;
+        float sgnE = (e.extraParams.z < 0.5) ? (rnd() * 2.0 - 1.0) * 1000.0
+                                             : e.velParams.y;
+        p.extra2 = float4(1.0, 0.0, rnd() * 1e5, sgnE);
+        p.extra3 = float4(0.0, 0.0, erE, erE);   // z/w=影响半径px(出生快照, CS逐帧更新w)
+    }
     // #12295 摆放模式出生即钉: 冻结发射器(emitShift.z=1)首帧(帧序=
     // physics→emit→render, pin在下一物理帧才接管)即正确姿态+零速度 —
     // 否则max=1静物每次重生闪一帧随机roll/默认朝向。mesh域(17/18)=

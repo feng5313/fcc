@@ -35,12 +35,8 @@
     if(type!=16u && type!=5u && type!=6u && !floatW4)
         accel -= velDir * dragK * speed * speed;
 
-    // 流光电弧(sv7) — 高频颤抖 (电弧沿路径抖动)
-    if(type==4u && svSp4==7u){
-        float jagT = time * 34.0 + seed * 0.71;
-        accel.xy += float2(perlin3D(float3(seed*0.31, jagT, 3.7)),
-                           perlin3D(float3(seed*0.17, jagT*1.13, 9.1))) * 900.0;
-    }
+    // (#2919)流光电弧(sv7→电场)高频颤抖已删除 — 电场粒子=超导体本体,
+    // 遵轻飘物浮态物理(质量0/风力随波), 电离放电形态由CS事件+FS分形电弧表现
 
     // --- 5. 翻滚升力 (v4: 大幅增强!) ---
     // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果

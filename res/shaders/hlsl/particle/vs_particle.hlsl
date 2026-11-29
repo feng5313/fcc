@@ -125,6 +125,9 @@ struct PsoOut {
     nointerpolation float vBillRs : TEXCOORD11;    // billboard 半宽(像素), 供闪电 3px 热芯
     float vUnder : TEXCOORD12;     // 海洋水下权重 (#9888): 1=水下(折射层)
     nointerpolation float vDust : TEXCOORD13;   // 1=昆虫星尘子粒子(extra3.x标志)
+    float4 vFieldA : TEXCOORD14;   // (#2919)电场: x=能量 y=电离剩余s z=boltSeed w=强度S
+    float4 vFieldB : TEXCOORD15;   // (#2919)电场: x=本体直径px y=预留 z=电弧剩余s w=画布半宽px
+    float4 vFieldC : TEXCOORD16;   // (#2919)电场: yz=伙伴位移px(贯通电弧)
 };
 
 float3 typeClassicRGB(uint type){
@@ -206,6 +209,7 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // 压零=死色圆盘; 分摊e×1.25/max(N,1.25)使中心E≈|b|(光通量守恒,
     // 单粒子域N≤1.25时全能量) — 山树纹理在中等亮度下保留。
     bool sparkDom = (type==4u && texIdxF>=42.0 && texIdxF<=51.0
+                     && texIdxF != 49.0          // (#2919)sv7电场quad=影响范围, 不入点光/阴影域
                      && pdF(base+28) <= 0.5);
     float sN = 1.0;
     bool lightSpot = false;
@@ -265,6 +269,7 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
+    float rsBaseF=rs;   // (#2919)电场: 伙伴展开前的本域画布半宽(辉光球壳基准)
     // 流光视觉放大2.0x — 真实炭火余烬=小而醒目的自发光体; 旧8px基准在
     // screenScale<1(小图RT)时quad仅~5px, 白热核+光晕不足1-2px=暗淡小点
     // (且FXAA边缘滤波会抹掉<2px的白热点, 放大使白核≥3px实心抗抹)
@@ -273,6 +278,27 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // 彩虹锁定变体衬景粒(出生端cs_emit_spark psize=0): 零尺寸纯FS弧 —
     // 豁免267行2px下限防小光点残留(风主令"删除光斑"); 随机域sv9光斑不受影响
     if(type==4u && size < 0.01) rs = 0.0;
+    // (#2919) sv7电场: quad=电离辉光画布。尺度与"影响半径"分离 —
+    // 影响半径(extra3.z面板设定/0=按强度自动)是CS贯通放电的可达域(世界px,
+    // 可远超画面), 画布若直用它会把分形通道推到画面外(天空scope实测消失)。
+    // 画布半径: 用户半径>0则用之(钳到视半对角); 否则按强度占满量程比例×
+    // 视半对角(0.12~0.45 → 微弱场短弧, 强场长弧); 有伙伴电弧时展开覆盖伙伴。
+    // 不经screenScale(世界px≡NDC换算域, 同lightSpot);
+    // 粒子本体「大小」仅供物理/碰撞, 默认不显示sprite。
+    if(type==4u && (int)texIdxF == 49){
+        float viewHalf = 0.5 * length(uScreenSize.xy);
+        float rp = pdF(base + 30);                       // 面板影响半径px(出生快照)
+        float sv = abs(pdF(base + 27));                  // 电场强度万伏/米
+        float rsF = rp > 1.0 ? min(rp, viewHalf)
+                             : viewHalf * clamp(0.12 + 0.30 * (sv / 1000.0), 0.12, 0.45);
+        rsBaseF = rsF;                                   // 伙伴展开前的本域画布(球壳基准)
+        float pn = pdF(base + 28);                       // 伙伴idx+1(贯通电弧须覆盖伙伴位移)
+        if(pn > 0.5){
+            int pbR = ((int)pn - 1) * 32;
+            rsF = max(rsF, length(float2(pdF(pbR + 0), pdF(pbR + 1)) - pos.xy) * 1.3);
+        }
+        rs = clamp(rsF, 2.0, viewHalf * 1.1);
+    }
     // 光影(sv0点光)光照半径实时跟随emitter「大小」(sizeOverride=
     // lifeParams.z): 无限寿命粒子永不重生, 出生size快照会让面板/
     // 半径滑条调光照范围失效 — 实时读emitter表(火焰hue/lit同款套路)
@@ -621,6 +647,26 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         o.vUnder = 0.0;
     }
     o.vBillRs = max(rs, 1.0);
+    // (#2919) sv7电场 → FS: extra2=(能量,活动量s,boltSeed,强度S万伏/米);
+    // extra3=(伙伴idx+1, 电弧剩余s, 面板半径px, 有效半径px)。
+    // vFieldB.x=本体直径px(超导体球壳基准), vFieldC.yz=伙伴位移px(贯通电弧)。
+    o.vFieldA = float4(pdF(base + 24), pdF(base + 25), pdF(base + 26), pdF(base + 27));
+    o.vFieldB = float4(size, 0.0, pdF(base + 29), rs);
+    o.vFieldC = float4(0.0, 0.0, 0.0, rsBaseF);   // w=本域画布半宽(球壳基准不随伙伴展开变化)
+    if(type==4u && (int)texIdxF == 49 && pdF(base + 28) > 0.5){
+        int pb = ((int)pdF(base + 28) - 1) * 32;
+        float3 pp2 = float3(pdF(pb + 0), pdF(pb + 1), pdF(pb + 2));
+        float vaT2 = uViewAngle;
+        int emIdVa2 = (int)pdF(base + 21);
+        if(emIdVa2 >= 0 && emIdVa2 < uEmitterWindCount)
+            vaT2 = emitters[emIdVa2].viewParams.x;
+        float t2 = clamp(vaT2, 0.0, 1.0);
+        float pc2 = (t2 < 0.5) ? lerp(1.10, 0.0, t2 * 2.0)
+                               : lerp(0.0, -0.50, (t2 - 0.5) * 2.0);
+        float ca2 = cos(pc2), sa2 = sin(pc2);
+        pp2 = float3(pp2.x, pp2.y * ca2 - pp2.z * sa2, pp2.y * sa2 + pp2.z * ca2);
+        o.vFieldC.yz = float2(pp2.x - pos.x, pp2.y - pos.y);
+    }
     o.vUV = (type==10u && vid < (uint)FIRE_VERTS) ? uvq : qu[vi];
     o.vLifeRatio=life/max(initLife,0.001); o.vFlipScale=flipS;
     o.vSplash = vSplash;

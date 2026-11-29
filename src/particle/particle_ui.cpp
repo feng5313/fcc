@@ -290,12 +290,8 @@ fillVariantNames(int typeIdx,
     variantCount = 0;
     break;
   }
-  case ParticleType::Lightning: {
-    for (int i = 0; i < 10; i++)
-      variantNames[i] = _(g_lightningNames[i].cn);
-    variantCount = 10;
-    break;
-  }
+  // (#2919)闪电独立类别删除 — 旧type9档在加载侧归一化为流光·电场(sv7),
+  // 变体表不再存在(原g_lightningNames已删)
   case ParticleType::Fire: {
     for (int i = 0; i < 10; i++)
       variantNames[i] = _(g_fireNames[i].cn);
@@ -387,8 +383,9 @@ static int particleCountCapOf(int typeIdx, int variant = -1) {
     return 80;
   if (typeIdx == (int)ParticleType::Smoke)  // 烟雾(含云组变体): #2905风主令上限100
     return 100;
-  if (typeIdx == (int)ParticleType::Lightning)
-    return 6;
+  // (#2919)流光·电场(sv7): 多电场贯通放电为O(N²)扫描, 上限16粒子
+  if (typeIdx == (int)ParticleType::Spark && variant == particles::kSparkFieldVariant)
+    return 16;
   if (typeIdx == (int)ParticleType::SnowHail)
     return 140;
   if (typeIdx == (int)ParticleType::Fire)
@@ -847,13 +844,38 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
 //  复刻 — 调试用途以纸片类为准)
 // 火星→流光变体默认闪烁频率(Hz, vfxA): 0=恒亮 — 变体切换/恢复默认/
 // RPC select_variant三路径共用; 与vs_particle.hlsl blink消费端对应
-// sv: 0光影 1星芒 2十字光 3螺旋屑 4六角星 5萤火虫 6熔滴 7电弧 8流星 9光斑
+// sv: 0光影 1星芒 2十字光 3螺旋屑 4六角星 5萤火虫 6熔滴 7电场(#2919原电弧)
+//     8流星 9光斑
 static float sparkBlinkDefault(int sv) {
-  if (sv == 1 || sv == 2 || sv == 4 || sv == 7)
-    return 12.0f;  // 星芒/十字光/六角星/电弧: 锐利形态闪烁醒目(风主#10539定12Hz)
+  if (sv == particles::kSparkFieldVariant)
+    return particles::kFieldBlinkDefaultHz;  // (#2919)电场: 平均电离频率(Hz)
+  if (sv == 1 || sv == 2 || sv == 4)
+    return 12.0f;  // 星芒/十字光/六角星: 锐利形态闪烁醒目(风主#10539定12Hz)
   if (sv == 5)
     return 1.2f;   // 萤火虫: 慢闪(原shader硬编码1.2Hz观感保留)
   return 0.0f;     // 其余+流星: 恒亮
+}
+
+// (#2919) 流光·电场(sv7)变体默认 — setPanelVariant/switchVariant/restoreDefaults
+// 三路径 + RPC共用单一来源。语义:
+//   发射位置=固定位置精确点(半径滑条=影响范围, 非出生散布; 0=按强度自动)
+//   质量0(同轻飘物浮态漂浮), 大小=粒子本体(超导体, 默认不显示)
+//   vfxA=平均电离频率 / vfxB=电场强度(万伏/米) / vfxC=充能时间(秒) / vfxD=辉光亮度
+static void applySparkFieldDefaults(int& count, int& mode, float& rate, float& size,
+                                    float& life, float& speed, float& mass,
+                                    float& radius, float& vfxA, float& vfxB,
+                                    float& vfxC) {
+  count = 6;   // 默认单源常驻; 上限见particleCountCapOf(16)
+  mode = 4;    // 固定位置
+  rate = 2.0f;
+  life = 30.0f;                 // 顶格≈无限(电场常驻, 能量态不被重生打断)
+  size = particles::kFieldBodySizePx;
+  speed = 2.0f;                 // 近静止出生(同轻飘物慢速)
+  mass = 0.0f;                  // 质量0: 漂浮(风主令#14821)
+  radius = 0.3f;                // 影响范围(归一×画面长宽较大者)
+  vfxA = particles::kFieldBlinkDefaultHz;
+  vfxB = particles::kFieldDefaultStrengthKV;
+  vfxC = particles::kFieldDefaultChargeSec;
 }
 
 // 流光·彩虹(sv9)亮度默认 — 单一来源(setPanelVariant/switchVariant/
@@ -1018,6 +1040,14 @@ void ParticleUI::setPanelVariant(int texIdx) {
     int ssv = texIdx - 1;
     vfxA_ = sparkBlinkDefault(ssv);
     vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+    if (ssv == particles::kSparkFieldVariant) {   // (#2919)电场: 专属默认(单源helper)
+      applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
+                              paramSize_, paramLife_, paramSpeed_, paramMass_,
+                              emitRadius_, vfxA_, vfxB_, vfxC_);
+      emitPosX_ = 0.5f;
+      emitPosY_ = 0.5f;
+      glowR_ = 0.2196f; glowG_ = 0.7412f; glowB_ = 0.9725f;  // 电离光晕默认#38bdf8
+    }
     if (ssv == 0) {
       // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
       // 无限寿命 + 固定位置精确点(半径区域=光照quad非出生散布)
@@ -1312,9 +1342,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     case ParticleType::SnowHail:
       g_particleTextures->ensureSlots(TEX_SNOWHAIL_BASE, domCnt(typeIdx, 10)); // 雪雹10变体
       break;
-    case ParticleType::Lightning:
-      g_particleTextures->ensureSlots(TEX_LIGHT_BASE, domCnt(typeIdx, 10));
-      break;
     case ParticleType::Fire:
       g_particleTextures->ensureSlots(TEX_FIRE_BASE, domCnt(typeIdx, 10));
       break;
@@ -1396,11 +1423,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
       vfxE_ = tm->defaults.vfx[4]; vfxF_ = tm->defaults.vfx[5];
     }
   }
-  if ((ParticleType)typeIdx == ParticleType::Lightning) {
-    glowR_ = 0.2196f;
-    glowG_ = 0.7412f;
-    glowB_ = 0.9725f; // #38bdf8
-  }
+  // (#2919)电离光晕色默认(#38bdf8)随 流光·电场(sv7) 变体默认写入(三路径helper)
 
   // 面板公共默认值 (恢复默认时也走这条路径; 所有参数最终per-emitter写入)
   // 视角默认单源 — 鱼行为域0.2偏俯视(动态类型经behaviorOf解析, 风主#9371:
@@ -1529,20 +1552,14 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
-  case ParticleType::Lightning:
-    particleCount_ = 4;
-    paramEmitRate_ = 3.0f;
-    emitPositionMode_ = 0; // 全图
-    getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
-                            paramLightness_);
-    break;
+  // (#2919)闪电独立类别删除 — 旧type9档加载侧归一化为流光·电场(sv7), 无类别默认
   case ParticleType::Spark:
     particleCount_ = 300; // 默认最大粒子数 300
     paramEmitRate_ = 10.0f;
     paramLife_ = 3.0f; // 流光类型默认寿命3秒 (光影sv0变体切换时覆盖为30无限)
-    emitPositionMode_ = 0; // 流光默认全图发射 (光影sv0固定位置/流星sv8顶部另有专属默认)
-    vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角/电弧变体默认12, 萤火虫1.2)
-    // 流光开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电弧/流星/喷溅)
+    emitPositionMode_ = 0; // 流光默认全图发射 (光影sv0/电场sv7固定位置、流星sv8顶部另有专属默认)
+    vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角默认12, 萤火虫1.2, 电场=平均电离频率3)
+    // 流光开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电场/流星/喷溅)
     paramTexIdx_ = 0;
     useCustomColor_ = false;
     paramHue_ = -1.0f;  // 随机模型用贴图色
@@ -1740,7 +1757,7 @@ int ParticleUI::saveCustomPreset(const char *name) {
         if (e.name == cp.name) { dup = true; break; }
       if (!dup) break;
       char buf[144]; // 128(自动命名上限)+序号+余量
-      snprintf(buf, sizeof(buf), "%s%d", base.c_str(), n);
+      snprintf(buf, sizeof(buf), "%s%02d", base.c_str(), n);
       cp.name = buf;
     }
   }
@@ -2997,9 +3014,10 @@ void ParticleUI::renderUI() {
     // 下拉选择框 — 命名基于预设或粒子类型
     const char *singleTypeNames[] = {
         _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
-        _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
+        _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"电场"),
         _(u8"火焰"),   _(u8"烟雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
         _(u8"水波"), // 14=旧水花槽已合并为全图水波; 11=旧云雾槽已并入烟雾
+                     // 9=旧闪电槽(#2919独立类别删除→归一化流光·电场; 仅防御显示)
         _(u8"昆虫"),  // 16
         _(u8"泡泡")   // 17 (#2432)
     };
@@ -3018,7 +3036,7 @@ void ParticleUI::renderUI() {
       case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 同表(不可达)
       case ParticleType::Smoke: tbl = g_smokeNames; cnt = 10; break;
       case ParticleType::SnowHail: tbl = g_snowHailNames; cnt = 10; break;
-      case ParticleType::Lightning: tbl = g_lightningNames; cnt = 10; break;
+      // (#2919)闪电槽无变体表(独立类别删除, 归一化流光·电场) → nullptr回退类型名
       case ParticleType::Fire: tbl = g_fireNames; cnt = 10; break;
       case ParticleType::Firework: tbl = g_fireworkNames; cnt = 10; break;
       case ParticleType::Insect: tbl = g_insectNames; cnt = 10; break;
@@ -3245,7 +3263,7 @@ void ParticleUI::renderUI() {
                 }
               if (!dup) break;
               char buf[280]; // editNameBuf_(255字节)上限+序号+余量
-              snprintf(buf, sizeof(buf), "%s%d", base.c_str(), n);
+              snprintf(buf, sizeof(buf), "%s%02d", base.c_str(), n);
               newName = buf;
             }
             customPresets_[ci].name = newName;
@@ -3292,7 +3310,7 @@ void ParticleUI::renderUI() {
     const char *typeNames2[] = {
         _(u8"落叶"), _(u8"花瓣"),   _(u8"轻飘物"), _(u8"纸片"),
         _(u8"流光"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
-        _(u8"雪雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"烟雾"),
+        _(u8"雪雹"), _(u8"电场"),   _(u8"火焰"),   _(u8"烟雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
         _(u8"昆虫"),  // 16 (含第17项昆虫, 防选中时OOB读)
         _(u8"泡泡")}; // 17 (#2432); 11=旧云雾槽已并入烟雾(#2641)
@@ -3314,7 +3332,8 @@ void ParticleUI::renderUI() {
     // (#2780)自动命名查重: 删除过预设后N回卷会与存量预设重名, 递增到唯一
     char presetName[128];
     for (int n = sameTypeCount + 1;; n++) {
-      snprintf(presetName, sizeof(presetName), "%s%d", tName, n);
+      // (#2924风主令) 自动名两位补零("火焰01"式, 列表排序友好)
+      snprintf(presetName, sizeof(presetName), "%s%02d", tName, n);
       bool dup = false;
       for (auto &cp : customPresets_)
         if (cp.name == presetName) { dup = true; break; }
@@ -3332,9 +3351,10 @@ void ParticleUI::renderUI() {
     particles::openImportFileDialog();
   const char *typeNames[] = {
       _(u8"落叶"),   _(u8"花瓣"), _(u8"轻飘物"), _(u8"纸片"), _(u8"流光"),
-      _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"闪电"),
+      _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹"), _(u8"电场"),
       _(u8"火焰"),   _(u8"烟雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
       _(u8"水波"), // 14 不显示; 15=全图水波; 11=旧云雾不显示(#2641已并入烟雾)
+                     // 9=旧闪电槽按钮已删除(#2919→流光·电场), 仅占位防OOB
       _(u8"昆虫"),  // 16
       _(u8"泡泡")   // 17 泡泡 (#2432 独立PS)
   };
@@ -3342,13 +3362,13 @@ void ParticleUI::renderUI() {
   // (#10231 风主令: "雨""雪雹""水波"按钮删除 — 雨/雪/冰雹走天气面板
   // 「天空」属性的天气粒子; 水波走「线框属性=水面」的水波(涟漪特效)参数区)
   // (#2641)云雾按钮删除 — 已并入烟雾(变体白云/乌云/蒸气/雾气/毒气)
+  // (#2919)闪电按钮删除 — 不再是可独立添加的粒子(电离放电走流光·电场sv7)
   static const int kTypeBtnOrder[] = {
       (int)ParticleType::Leaf,  (int)ParticleType::Petal,
       (int)ParticleType::Dandelion, (int)ParticleType::Paper,
       (int)ParticleType::Insect, (int)ParticleType::Bird,
-      (int)ParticleType::Fish,   (int)ParticleType::Lightning,
-      (int)ParticleType::Fire,   (int)ParticleType::Smoke,
-      (int)ParticleType::Firework,
+      (int)ParticleType::Fish,   (int)ParticleType::Fire,
+      (int)ParticleType::Smoke,  (int)ParticleType::Firework,
       (int)ParticleType::Spark   // 泡泡类别已删除(#2439并入轻飘物家族v9)
   };
   int typeBtnCol = 0;
@@ -3515,6 +3535,14 @@ void ParticleUI::renderUI() {
       int ssv = paramTexIdx_ - 1;
       vfxA_ = sparkBlinkDefault(ssv);
       vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+      if (ssv == particles::kSparkFieldVariant) {   // (#2919)电场: 专属默认(单源helper)
+        applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
+                                paramSize_, paramLife_, paramSpeed_, paramMass_,
+                                emitRadius_, vfxA_, vfxB_, vfxC_);
+        emitPosX_ = 0.5f;
+        emitPosY_ = 0.5f;
+        glowR_ = 0.2196f; glowG_ = 0.7412f; glowB_ = 0.9725f;
+      }
       if (ssv == 0) {
         // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
         // 无限寿命 + 固定位置精确点(半径区域=光照quad非出生散布)
@@ -3763,6 +3791,14 @@ void ParticleUI::renderUI() {
           int ssv = paramTexIdx_ - 1;
           vfxA_ = sparkBlinkDefault(ssv);
           vfxD_ = (ssv == 0) ? 0.5f : 0.9f;
+          if (ssv == particles::kSparkFieldVariant) {  // (#2919)电场: 专属默认(单源)
+            applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
+                                    paramSize_, paramLife_, paramSpeed_, paramMass_,
+                                    emitRadius_, vfxA_, vfxB_, vfxC_);
+            emitPosX_ = 0.5f;
+            emitPosY_ = 0.5f;
+            glowR_ = 0.2196f; glowG_ = 0.7412f; glowB_ = 0.9725f;
+          }
           if (ssv == 0) {
             // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
             // 无限寿命 + 固定位置精确点(半径区域=光照quad非出生散布)
@@ -3850,9 +3886,7 @@ void ParticleUI::renderUI() {
         {
           float szMin = 0.0f; // 大小滑条最小值0, 全类型生效
           float szMax = 150.0f;
-          if (spt == ParticleType::Lightning)
-            szMax = 480.0f;
-          else if (spt == ParticleType::Fire) {
+          if (spt == ParticleType::Fire) {
             szMin = 0.0f;
             szMax = 160.0f;
           } else if (spt == ParticleType::Rain) {
@@ -3997,7 +4031,12 @@ void ParticleUI::renderUI() {
             // (旧行为: 不更新=残留旧DiskXY半径, 半径滑到0无效)
             float er = std::clamp(emitRadius_, 0.0f, 1.0f) *
                        (std::max)(scopeW_, scopeH_);
-            if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
+            if (selectedType_ == (int)ParticleType::Spark &&
+                paramTexIdx_ == particles::kSparkFieldVariant + 1) {
+              // (#2919)电场(sv7): 半径=影响范围实时联动(fieldRangePx单源→
+              // dirCone.z→CS有效半径; 出生恒精确点, 不改shape/sizeX/Y)
+              em.fieldRangePx = er;
+            } else if (selectedType_ == (int)ParticleType::Spark && paramTexIdx_ == 1) {
               // 光影(sv0): 半径滑条=光照范围 — paramSize_联动(VS实时读
               // sizeOverride: 光照半径px=2×sizeOverride=er), 出生恒精确点
               paramSize_ = sparkLightHalfRadius(emitRadius_, scopeW_, scopeH_);
@@ -4224,12 +4263,12 @@ void ParticleUI::renderUI() {
       const bool hasCustomPanel = !regPanel.empty();
       bool showVfx =
           (pt == ParticleType::Rain || pt == ParticleType::Fish ||
-           pt == ParticleType::SnowHail || pt == ParticleType::Lightning ||
+           pt == ParticleType::SnowHail ||
             pt == ParticleType::Fire || pt == ParticleType::Firework ||
             pt == ParticleType::Smoke ||  // (#2641)云雾并入, CloudMist死槽
             pt == ParticleType::Ripple || pt == ParticleType::Bird ||
            pt == ParticleType::Insect || pt == ParticleType::Spark ||
-           hasCustomPanel);
+           hasCustomPanel);   // (#2919)闪电类别删除(电场参数在Spark分支)
       if (showVfx) {
         ImGui::Separator();
         ImGui::TextColored(getAccentColor(), _(u8"特效参数"));
@@ -4282,58 +4321,6 @@ void ParticleUI::renderUI() {
             uiTip(
                 "%s", _(u8"1=各昆虫模型原生速度, 0=悬停, 3=三倍速"));
           vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
-        } else if (pt == ParticleType::Lightning) {
-          // 与 fl.html 分形闪电参数对齐
-          pSliderFloat(TI(u8"分支概率", "##ltBranch").c_str(), &vfxC_,
-                       0.0f, 1.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s",
-                              _(u8"Branching — 中点处分叉概率, 默认0.80"));
-          pSliderFloat(TI(u8"递归深度", "##ltDepth").c_str(), &vfxD_,
-                       1.0f, 8.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s", _(u8"Detail — 中点位移递归层数, 默认7"));
-          pSliderFloat(TI(u8"抖动幅度", "##ltDisp").c_str(), &vfxB_,
-                       10.0f, 300.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s",
-                              _(u8"Displacement — 中点垂直偏移, 默认100"));
-          pSliderFloat(TI(u8"线条粗细", "##ltThick").c_str(), &vfxA_,
-                       1.0f, 10.0f, "%.3f");
-          if (pSliderWasHovered())
-            uiTip("%s", _(u8"Thickness — 电弧线宽, 默认2"));
-          // 光晕颜色: 直接存 RGB, 禁止色相往返导致取色器自动恢复
-          {
-            float glowRgb[3] = {glowR_, glowG_, glowB_};
-            if (ImGui::ColorEdit3(TI(u8"光晕颜色", "##ltGlow").c_str(),
-                                  glowRgb)) {
-              glowR_ = glowRgb[0];
-              glowG_ = glowRgb[1];
-              glowB_ = glowRgb[2];
-              // 兼容旧字段: 同步色相到 vfxE
-              float mx = std::max(glowR_, std::max(glowG_, glowB_));
-              float mn = std::min(glowR_, std::min(glowG_, glowB_));
-              float hue = 199.0f;
-              if (mx > mn + 1e-5f) {
-                float d = mx - mn;
-                if (mx == glowR_)
-                  hue = fmodf((glowG_ - glowB_) / d + 6.0f, 6.0f);
-                else if (mx == glowG_)
-                  hue = (glowB_ - glowR_) / d + 2.0f;
-                else
-                  hue = (glowR_ - glowG_) / d + 4.0f;
-                hue *= 60.0f;
-              }
-              vfxE_ = hue;
-            }
-            if (ImGui::IsItemHovered())
-              uiTip("%s", _(u8"Glow Color — 电弧光晕色; "
-                                        u8"主颜色用下方色相 (Core Color)"));
-          }
-          vfxC_ = std::clamp(vfxC_, 0.0f, 1.0f);
-          vfxD_ = std::clamp(vfxD_, 1.0f, 8.0f);
-          vfxB_ = std::clamp(vfxB_, 10.0f, 300.0f);
-          vfxA_ = std::clamp(vfxA_, 1.0f, 10.0f);
         } else if (pt == ParticleType::Spark) {
           // 风主令#12378: 彩虹(sv9锁定)只显示「亮度」滑条(vfxD重语义=
           // 彩虹透明度0=无弧1=最亮, render弧alpha直读), 闪烁/速度滑条隐藏
@@ -4345,6 +4332,26 @@ void ParticleUI::renderUI() {
                          0.0f, 1.0f, "%.3f");
             vfxD_ = std::clamp(vfxD_, 0.0f, 1.0f);
           } else {
+          // (#2919)流光·电场(sv7): 首位=电场强度(vfxB, ±1000万伏/米, 单位隐藏,
+          // 微调步进0.1), 次位=充能时间(vfxC, 秒, 微调步进0.1)。
+          // 「能量」为隐藏参数(无滑条): 粒子extra2.x, 满能量出生+损失后自动充能。
+          if (paramTexIdx_ == (particles::kSparkFieldVariant + 1)) {
+            pSliderFloat(TI(u8"电场强度", "##efstrength").c_str(), &vfxB_,
+                         -particles::kFieldStrengthMaxKV,
+                         particles::kFieldStrengthMaxKV, "%.1f", 0.1f);
+            if (pSliderWasHovered())
+              uiTip("%s", _(u8"电场强度: 正/负号=正/负电场; 超过空气击穿场强"
+                            u8"(干燥约300, 潮湿更低)即电离放电; "
+                            u8"随机模式下逐粒子随机取值(天然形成正负电场对)"));
+            vfxB_ = std::clamp(vfxB_, -particles::kFieldStrengthMaxKV,
+                               particles::kFieldStrengthMaxKV);
+            pSliderFloat(TI(u8"充能时间", "##efcharge").c_str(), &vfxC_,
+                         0.0f, 1000.0f, "%.1f", 0.1f);
+            if (pSliderWasHovered())
+              uiTip("%s", _(u8"充能时间: 电场能量损失后补满所需时间(默认10秒); "
+                            u8"单次电离只损失部分能量, 正负电场贯通放电损失全部能量"));
+            vfxC_ = std::clamp(vfxC_, 0.0f, 1000.0f);
+          }
           // 流光: vfxA=闪烁频率(Hz) — 随机明灭(tick率=频率, 参考烟花闪烁半球主粒子);
           // 0=恒亮. 渲染期参数(vs每帧读emitter表), 拖动实时生效不清粒子
           pSliderFloat(TI(u8"闪烁频率(Hz)", "##sparkblink").c_str(), &vfxA_,
@@ -5520,40 +5527,6 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   if (variantCountN_ > 0)
     memcpy(variantCounts_, s.variantCounts,
            sizeof(int) * (size_t)variantCountN_);
-  if (s.selectedType == (int)ParticleType::Lightning && s.glowR == 0.2196f &&
-      s.glowG == 0.7412f && s.glowB == 0.9725f && s.vfxE > 1.0f) {
-    float gh = std::fmod(s.vfxE, 360.0f);
-    float gs = 0.75f, gl = 0.58f;
-    float h01 = gh / 360.0f;
-    float C = (1.0f - fabsf(2.0f * gl - 1.0f)) * gs;
-    float X = C * (1.0f - fabsf(fmodf(h01 * 6.0f, 2.0f) - 1.0f));
-    float M = gl - C * 0.5f;
-    if (h01 < 1.0f / 6.0f) {
-      glowR_ = C + M;
-      glowG_ = X + M;
-      glowB_ = M;
-    } else if (h01 < 2.0f / 6.0f) {
-      glowR_ = X + M;
-      glowG_ = C + M;
-      glowB_ = M;
-    } else if (h01 < 3.0f / 6.0f) {
-      glowR_ = M;
-      glowG_ = C + M;
-      glowB_ = X + M;
-    } else if (h01 < 4.0f / 6.0f) {
-      glowR_ = M;
-      glowG_ = X + M;
-      glowB_ = C + M;
-    } else if (h01 < 5.0f / 6.0f) {
-      glowR_ = X + M;
-      glowG_ = M;
-      glowB_ = C + M;
-    } else {
-      glowR_ = C + M;
-      glowG_ = M;
-      glowB_ = X + M;
-    }
-  }
 }
 
 // 应用自选列表 — 写面板镜像+清场+重建当前slot发射器。整包闭包
@@ -5919,6 +5892,19 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     // 半径>0 → 出生圆盘/飞鸟昆虫活动范围 = 位置+半径 (允许图外)
     // 半径归一化0~1对应图片长/宽中较大者: R = radius * max(sw, sh)
     float emitR = std::clamp(s.emitRadius, 0.0f, 1.0f) * (std::max)(sw, sh);
+    if (st == (int)ParticleType::Spark &&
+        s.paramTexIdx == particles::kSparkFieldVariant + 1) {
+      // (#2919)流光·电场(sv7): 「半径」语义=电场影响范围(非出生散布) →
+      // fieldRangePx单源(uploadEmitterData经dirCone.z直传GPU, cs_emit存
+      // extra3.z, CS按强度/湿度算有效半径存extra3.w, VS quad半径读之);
+      // 发射=固定位置精确点(Box0, 同烟雾/火焰半径0语义)
+      e.fieldRangePx = emitR;
+      e.shape = EmitterShape::Box;
+      e.sizeX = 0.0f;
+      e.sizeY = 0.0f;
+      e.sizeZ = 0.0f;
+      break;
+    }
     if (st == (int)ParticleType::Rain ||
         (st == (int)ParticleType::Spark && s.paramTexIdx == 10)) {
       // 雨/流光彩虹「固定位置」=彩虹 — 独立fs_rainbow消费em.sizeX当彩虹圆
@@ -5973,8 +5959,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeX = 0.0f;
       e.sizeY = 0.0f;
       e.sizeZ = 0.0f;
-    } else if (st == (int)ParticleType::Lightning ||
-               st == (int)ParticleType::Firework) {
+    } else if (st == (int)ParticleType::Firework) {   // (#2919)闪电槽删除, 仅烟花保留小盒
       e.sizeX = 4.0f;
       e.sizeY = 4.0f;
       e.sizeZ = 8.0f;
@@ -6213,9 +6198,6 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     case ParticleType::SnowHail:
       g_particleTextures->ensureSlots(TEX_SNOWHAIL_BASE, 10); // 雪雹10变体
       break;
-    case ParticleType::Lightning:
-      g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
-      break;
     case ParticleType::Fire:
       g_particleTextures->ensureSlots(TEX_FIRE_BASE, 10);
       break;
@@ -6392,22 +6374,6 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
         e.massOverride = 0.0f;
         e.shape = EmitterShape::Box; // 全图, 位置无关
-      } else if (t == 9) {
-        e.maxParticles = std::min(std::max(e.maxParticles, 1), 6);
-        e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
-        // 闪电大小与UI滑条一致(2~480); 未设置(负)→类型默认100
-        if (e.sizeOverride < 0.0f)
-          e.sizeOverride = 100.0f;
-        e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 480.0f);
-        e.lifeOverride =
-            std::min(e.lifeOverride > 0 ? e.lifeOverride : 0.50f, 0.85f);
-        // 全图发射勿把域压成 6px 点; 仅固定点模式才收窄
-        // 固定点+半径>0 → 域=半径圆盘, 不再收窄
-        if (s.emitPositionMode == 4 &&
-            std::clamp(s.emitRadius, 0.0f, 1.0f) <= 0.0f) {
-          e.sizeX = std::min(e.sizeX, 6.0f);
-          e.sizeY = std::min(e.sizeY, 6.0f);
-        }
       } else {
         e.maxParticles = std::min(e.maxParticles, 64);
         e.emitRate = std::min(e.emitRate, 30.0f);

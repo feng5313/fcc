@@ -18,7 +18,7 @@
 //       float uTypeAniso[64][4];                     // reg 2048..3071
 //       float uTypeNormalWind[64][4];                // reg 3072..4095
 //       float uAtlasUVs[512][4];                     // reg 4096..9215
-//       float uLtGlow[3]; float _p0;                 // reg 9216
+//       float uLtGlow[3]; float uFieldHumidity;      // reg 9216
 //       float uScreenSize[2]; float uTime; float _p1;// reg 9217
 //       float uEnvWind[2]; float uAtmosCenter[2];    // reg 9218
 //       float uAtmosDisp[2]; float uAtmosCosSin[2];  // reg 9219
@@ -37,8 +37,8 @@ cbuffer ParticleBBFS : register(b2) {
     float4 uTypeAniso[64];     // [anisoR, anisoG, anisoB, anisoStrength]
     float4 uTypeNormalWind[64];// [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
     float4 uAtlasUVs[512];     // 512槽位
-    float3 uLtGlow;            // 闪电光晕色 (fl.html glowColor)
-    float  _p0;
+    float3 uLtGlow;            // 电离光晕色 (#2919原闪电光晕槽 → 流光·电场)
+    float  uFieldHumidity;     // 空气湿度0~1 (云覆盖率/云层密度/雨强度合成)
     float2 uScreenSize;
     float  uTime;
     float  _p1;
@@ -75,6 +75,9 @@ struct PsoIn {
     nointerpolation float vBillRs : TEXCOORD11;
     float vUnder : TEXCOORD12;
     nointerpolation float vDust : TEXCOORD13;   // 1=昆虫星尘子粒子(vs extra3.x标志)
+    float4 vFieldA : TEXCOORD14;   // (#2919)电场: x=能量 y=活动量s z=boltSeed w=强度S(万伏/米)
+    float4 vFieldB : TEXCOORD15;   // (#2919)电场: x=本体直径px y=预留 z=电弧剩余s w=画布半宽px
+    float4 vFieldC : TEXCOORD16;   // (#2919)电场: yz=伙伴位移px(贯通电弧)
 };
 
 // varying 以 static 全局展开 (等价 GLSL 全局 in; 每线程私有, mainBody 入口赋值)
@@ -83,6 +86,7 @@ static float vLifeRatio; static float vGlow; static float vFlipScale;
 static float vBlink; static float vSeed; static float vSplash;
 static uint vType; static int vAtlasColor; static float vBillRs;
 static float vUnder; static float vDust;
+static float4 vFieldA; static float4 vFieldB; static float4 vFieldC;   // (#2919)电场状态/本体直径/伙伴位移
 static float4 gl_FragCoord;   // = i.pos (像素中心 (x+0.5,y+0.5), 与GL一致)
 
 // ── 海洋分层输出 (#9888 MRT): 水上/水下按 vUnder 分写 (同 fs_particle_mesh;
@@ -236,6 +240,7 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
     vBlink = i.vBlink; vSeed = i.vSeed; vSplash = i.vSplash;
     vType = i.vType; vAtlasColor = i.vAtlasColor; vBillRs = i.vBillRs;
     vUnder = i.vUnder; vDust = i.vDust;
+    vFieldA = i.vFieldA; vFieldB = i.vFieldB; vFieldC = i.vFieldC;   // (#2919)电场状态/本体直径/伙伴位移
     // GL gl_FragCoord.y=底起 vs DX SV_Position.y=顶起 — y翻转成GL等价,
     // fragToImageUv/atmos查表(L97-101)与GL逐位一致(#10108)
     gl_FragCoord = float4(i.pos.x, uScreenSize.y - i.pos.y, i.pos.z, i.pos.w);
@@ -244,19 +249,21 @@ void mainBody(PsoIn i, inout float4 fragColor, inout float4 fragUnder){
     float atmosW = atmosCoverage(vType);
     if(atmosW < 0.002) discard;
 
-
     // 类型分发(#10646 模块化): 函数定义在 type/bb_fn_firework.hlsl
     #include "type/bb_call_firework.hlsl"
 
+    // (#2919) 电场(流光sv7): 本体不显示, quad=影响范围, 只画空气电离放电辉光
+    #include "type/bb_call_efield.hlsl"
+
     // 天气/体积: 纯 GPU 程序化 (雪花改 atlas 双面面片, 不走此支)
-    if(vType==7u || vType==9u || vType==10u || vType==11u || vType==12u || vType==14u || vType==15u){
+    // (#2919)vType==9u(闪电)分支随独立类别删除
+    if(vType==7u || vType==10u || vType==11u || vType==12u || vType==14u || vType==15u){
         float3 rgb=float3(0,0,0); float a=0.0;
         // 类型调用片段(#10646 模块化: 调用与函数定义同生共死过滤)
         if(false){}   // else-if 链锚点(全类型过滤时链仍合法)
         #include "type/bb_call_rain.hlsl"
         #include "type/bb_call_splash.hlsl"
         #include "type/bb_call_ripple.hlsl"
-        #include "type/bb_call_lightning.hlsl"
         #include "type/bb_call_fire.hlsl"
         #include "type/bb_call_vol.hlsl"
         // (同firework分支: a*=atmosW顺序突变形态触发fxc优化器内部bug,

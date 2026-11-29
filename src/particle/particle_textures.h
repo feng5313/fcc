@@ -49,7 +49,8 @@ static constexpr int TEX_FISH_COUNT  = 10;
 static constexpr int TEX_RAIN_BASE   = 72;
 // 雪雹变体 (82-91): 雪flake/冰雹/陨石家族10变体
 static constexpr int TEX_SNOWHAIL_BASE = 82;
-// 闪电变体 (92-101): 10种
+// 旧闪电变体 (92-101): (#2919)独立类别删除(电离发光并入流光·电场sv7) —
+// 槽段保留仅作旧档变体号迁移源标识, 运行时不再分配
 static constexpr int TEX_LIGHT_BASE  = 92;
 // 火焰变体 (102-111): 10种
 static constexpr int TEX_FIRE_BASE   = 102;
@@ -135,7 +136,7 @@ extern const VariantName g_fishNames[10];  // 鱼群变体名
 // sv5-9烟组热汽/酸雾/炊烟/黑烟/燃香) — g_cloudMistNames已删除
 extern const VariantName g_smokeNames[10];
 extern const VariantName g_snowHailNames[10];
-extern const VariantName g_lightningNames[10];
+// (#2919)闪电独立类别删除: g_lightningNames已删除(电离发光并入流光·电场sv7)
 extern const VariantName g_fireNames[10];
 extern const VariantName g_fireworkNames[10];
 extern const VariantName g_insectNames[10];

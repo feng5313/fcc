@@ -27,6 +27,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID,
 #include "hlsl/particle/physics/body/d1_postcollide.hlsl"
     // --- 阶段8: 越界回收判定 ---
 #include "hlsl/particle/physics/body/d2_oob_recycle.hlsl"
+    // --- (#2919) 电场(流光sv7): 能量充能/电离放电/正负贯通 (改p, 随d3守卫写回落盘) ---
+#include "hlsl/particle/physics/species/field.hlsl"
     // --- 阶段9: 死亡路径/昆虫星尘/存活写回(epoch守卫) ---
 #include "hlsl/particle/physics/body/d3_death_writeback.hlsl"
     // 终端无PS_PACK(d3=共享数据直写终点)

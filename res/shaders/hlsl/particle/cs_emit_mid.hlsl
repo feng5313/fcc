@@ -503,18 +503,7 @@
             break;
         }
         case 7: shapeParam=0.0; break;                  // Rain: 条状billboard
-        case 9: {
-            // 闪电领袖: 大 billboard 画整条折线电弧
-            shapeParam=float(min(variant,9u));
-            psize = clamp(psize, 140.0, 520.0);
-            life = lerp(0.40, 0.70, rnd());
-            initLife = life;
-            vel = float3(0.0, 0.0, 0.0);
-            iyv = psize;
-            ipv = 0.0;
-            irv = 0.0;
-            break;
-        }
+        // case 9(Lightning)槽退役(#2919独立类别删除, 归一化流光·电场sv7)
         case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2; break;
         case 12: shapeParam=0.0; irv=(rnd()-0.5)*0.15; break;
         case 14: shapeParam=0.75+rnd()*0.7; break; // Splash: 撞击强度

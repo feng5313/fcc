@@ -56,7 +56,7 @@ static int typeTexBase(int type) {
         case 6: return 62;   // Fish(鱼群) TEX_FISH_BASE
         case 7: return 72;   // Rain   TEX_RAIN_BASE
         case 8: return 82;   // SnowHail TEX_SNOWHAIL_BASE
-        case 9: return 92;   // Lightning TEX_LIGHT_BASE
+        // 9(Lightning)槽已退役(#2919): 独立类别删除, 变体贴图域不再分配 → 走default -1
         case 10: return 102; // Fire   TEX_FIRE_BASE
         case 11: return 112; // CloudMist TEX_CLOUDMIST_BASE
         case 12: return 122; // Smoke  TEX_SMOKE_BASE
@@ -1119,11 +1119,25 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // textureIndex读取后再重映射)
     const bool wasCloudMist = (cfg.type == (int)ParticleType::CloudMist);
     if (wasCloudMist) cfg.type = (int)ParticleType::Smoke;
+    // (#2919)旧闪电(9)独立类别删除 → RPC入口归一化 流光·电场(sv7);
+    // 变体号在下方textureIndex读取后强制=7, 特效参数按电场默认重置(json显式获胜)
+    const bool wasLightning = (cfg.type == (int)ParticleType::Lightning);
+    if (wasLightning) cfg.type = (int)ParticleType::Spark;
+    // (#2919)显式声明 sv7(电场)变体的 RPC 同样走电场默认 — 与旧闪电归一化
+    // 同口径(type=4+textureIndex=7 是面板/天气/扩展的标准写法, 缺默认会让
+    // vfxA闪烁=0/vfxD亮度=0 → 电离活动量恒0=辉光球不显示)
+    const bool fieldReqJson =
+        args.contains("textureIndex") && args["textureIndex"].is_number() &&
+        args["textureIndex"].get<int>() == kSparkFieldVariant;
+    const bool isFieldEmitter =
+        wasLightning || (cfg.type == (int)ParticleType::Spark && fieldReqJson);
     TypeParams tp = getDefaultParams((ParticleType)cfg.type);
     getDefaultVfx((ParticleType)cfg.type, cfg.vfxA, cfg.vfxB, cfg.vfxC);
     cfg.vfxD = getDefaultVfxD((ParticleType)cfg.type);
     cfg.vfxE = getDefaultVfxE((ParticleType)cfg.type);
     cfg.vfxF = getDefaultVfxF((ParticleType)cfg.type);
+    // (#2919)电场默认在下方"类型通用默认"块之后应用(见Smoke块后), 否则被
+    // getDefaultMass/sizeBase/lifeBase/speedBase/max/emitRate 全部冲掉
     // 动态类型默认参数=registry注册快照(defaultsFrom克隆)
     if (cfg.type >= (int)ParticleType::Count) {
         const TypeMeta* m = ParticleRegistry::instance().getTypeMeta(cfg.type);
@@ -1175,6 +1189,26 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     if (cfg.type == (int)ParticleType::Smoke) {
         cfg.emitRate = 3.0f;
         cfg.maxParticles = 10;
+    }
+    // (#2919)电场(sv7)专属默认 — 旧闪电归一化与显式 textureIndex=7 同口径: 必须在
+    // 上面类型通用默认(mass/sizeBase/lifeBase/speedBase/max/emitRate)之后应用,
+    // 否则被流光默认冲掉; json显式字段在下方rdF覆盖获胜。语义: 强度500万伏/米/
+    // 充能10s/平均电离3Hz/质量0(同轻飘物浮态)/本体12px不显示/固定位置精确点/常驻寿命
+    if (isFieldEmitter) {
+        cfg.vfxA = kFieldBlinkDefaultHz;
+        cfg.vfxB = kFieldDefaultStrengthKV;
+        cfg.vfxC = kFieldDefaultChargeSec;
+        cfg.vfxD = 0.9f;
+        cfg.vfxE = 0.0f;
+        cfg.massOverride = 0.0f;
+        cfg.sizeOverride = kFieldBodySizePx;
+        cfg.speedOverride = 2.0f;
+        cfg.lifeOverride = 30.0f;
+        cfg.emitPositionMode = 4;   // 固定位置
+        cfg.posX = cfg.posY = cfg.posZ = 0.0f;
+        cfg.sizeX = cfg.sizeY = cfg.sizeZ = 0.0f;   // 精确点(半径槽=影响范围语义)
+        cfg.emitRate = 2.0f;
+        cfg.maxParticles = 6;
     }
     // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值(register_type
     // defaults={字段=值}) — 硬编码默认之后/json覆盖之前应用(json显式字段获胜)
@@ -1240,6 +1274,10 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // sv{水蒸气/毒气/白云/乌云/雾气}→新烟雾sv{蒸气4/毒气/白云0/乌云1/雾气3}
     if (wasCloudMist && cfg.textureIndex >= 0)
         cfg.textureIndex = legacyCloudMistSvToSmoke(cfg.textureIndex);
+    // (#2919)旧闪电10变体统一归一化为电场单一变体(sv7); 电场影响半径json可设
+    // (fieldRangePx px, 0=按强度自动; applyEmitterPose面板路径单源写入)
+    if (wasLightning) cfg.textureIndex = kSparkFieldVariant;
+    rdF("fieldRangePx", cfg.fieldRangePx);
     rdF("gravityOverride", cfg.gravityOverride);
     rdF("windFactorOverride", cfg.windFactorOverride);
     rdF("sizeOverride", cfg.sizeOverride);

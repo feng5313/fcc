@@ -7,7 +7,7 @@
     #include "type/bb_fn_firework.hlsl"
     #include "type/bb_fn_fire.hlsl"
     #include "type/bb_fn_vol.hlsl"
-    #include "type/bb_fn_lightning.hlsl"
+    #include "type/bb_fn_efield.hlsl"   // (#2919)流光·电场(分形电弧核源自原闪电bb_fn_lightning)
     #include "type/bb_fn_ripple.hlsl"
     #include "type/bb_fn_splash.hlsl"
     #include "type/bb_fn_rain.hlsl"

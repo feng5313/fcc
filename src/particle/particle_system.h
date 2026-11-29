@@ -7,8 +7,8 @@
 //   - Compute Shader并行物理模拟 (Verlet/Euler积分)
 //   - 真实感风场: GPU Perlin噪声 + 湍流扩散
 //   - 碰撞检测: 地面反弹 + 边界裁剪
-//   - 14+种粒子类型: 落叶/花瓣/蒲公英/纸片/流光/萤火虫/
-//                     雪花/雨/冰雹/闪电/火焰/蒸汽/烟雾/烟花
+//   - 14+种粒子类型: 落叶/花瓣/轻飘物/纸片/流光(含电场)/飞鸟/鱼群/
+//                     雪花/雨/冰雹/火焰/蒸汽/烟雾/烟花
 //   - 程序化贴图: 所有粒子使用程序化生成的纹理
 //
 // 渲染管线:
@@ -27,6 +27,7 @@
 #include <thread>
 #include <vector>
 #include <atomic>
+#include <cmath>
 
 // [aqDiag插桩] epoch递增日志(临时诊断, 声明见log.h)
 void dbgPrint(const char* fmt, ...);
@@ -107,7 +108,8 @@ enum class ParticleType : uint32_t {
                      // behavior行为域, 固定不可改)
     Rain = 7,        // 雨 (直线快速下落 → 落地配套水花/水波)
     SnowHail = 8,    // 雪雹 (雪flake/冰雹/陨石家族; 槽位值8固定)
-    Lightning = 9,   // 闪电 (瞬时+闪灭)
+    Lightning = 9,   // 旧闪电 — (#2919)独立类别删除: 电离发光并入流光·电场(sv7),
+                     // 枚举槽保留(存档兼容/Count不漂移), 旧档/RPC入口归一化
     Fire = 10,       // 火焰 (上升+湍流)
     CloudMist = 11,  // 旧云雾 — 已并入烟雾(Smoke=12): 旧档加载/RPC入口归一化
                      // 为12+变体重映射; 枚举槽保留(存档兼容/Count不漂移), UI类别删除
@@ -148,6 +150,39 @@ inline int legacySmokeSvToSmoke(int sv) {
 // 沉底绘制/微风声浪不受影响/vfxC=变化0~1.5); 烟组(sv5-9)=升腾烟系
 inline bool isSmokeCloudVariant(int sv) { return sv >= 0 && sv < 5; }
 
+// ============================================================================
+// (#2919) 电场 (流光 sv7, 原「电弧」改名) — 空气电离放电特效
+// ============================================================================
+// 旧闪电(type9)独立类别删除 → 归一化为流光 sv7电场 (变体号1-based由调用侧+1)
+inline constexpr int kSparkFieldVariant = 7;   // 流光变体7=电场
+inline bool isFieldSparkVariant(int sv) { return sv == kSparkFieldVariant; }
+inline int legacyLightningSvToField(int sv) { (void)sv; return kSparkFieldVariant; }
+
+// 电场物理常量 — 单位: 万伏/米(10 kV/m); 干燥空气击穿场强 ≈ 3 MV/m = 300万伏/米
+inline constexpr float kFieldBreakdownKV = 300.0f;
+inline constexpr float kFieldStrengthMaxKV = 1000.0f;   // 面板量程上限
+inline constexpr float kFieldDefaultStrengthKV = 500.0f;
+inline constexpr float kFieldDefaultChargeSec = 10.0f;  // 充能时间默认(秒)
+inline constexpr float kFieldBlinkDefaultHz = 3.0f;     // 平均电离频率默认(Hz, vfxA)
+inline constexpr float kFieldBodySizePx = 12.0f;        // 粒子本体默认大小(px, 默认不显示)
+
+/// 空气湿度 0~1 — 天空云覆盖率/云层密度 + 全屏雨强度合成 (单源, CS/面板同源)
+inline float fieldHumidity(float cloudCover, float cloudDensity, float rainIntensity) {
+    return std::clamp(0.30f * cloudCover + 0.25f * cloudDensity + 0.60f * rainIntensity,
+                      0.0f, 1.0f);
+}
+/// 湿度h下空气击穿场强(万伏/米) — 潮湿空气更易电离 (h=1 → 干燥值45%)
+inline float fieldBreakdownKV(float h) { return kFieldBreakdownKV * (1.0f - 0.55f * h); }
+/// 过电压比 k=|S|/Eb(h) — k>1 才发生电离放电
+inline float fieldOvervoltage(float strengthKV, float h) {
+    return std::fabs(strengthKV) / fieldBreakdownKV(h);
+}
+/// 半径0(未限制)时按电场强度自动推算影响半径比例(0~1, ×画面半对角px)
+inline float fieldAutoRangeFraction(float strengthKV, float h) {
+    float k = fieldOvervoltage(strengthKV, h);
+    return std::clamp(k / 3.0f, 0.12f, 1.0f);
+}
+
 // 获取类型名称
 inline const char* typeName(ParticleType t) {
     switch (t) {
@@ -170,7 +205,7 @@ inline const char* typeName(ParticleType t) {
     case ParticleType::SnowHail:
         return "雪雹";
     case ParticleType::Lightning:
-        return "闪电";
+        return "电场";  // 旧闪电槽(#2919) — 电离发光并入流光·电场(sv7), 归一化后不可达
     case ParticleType::Fire:
         return "火焰";
     case ParticleType::CloudMist:
@@ -212,11 +247,6 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
         b = 1.10f;
         c = 0.85f;
         break;  // 雪雹: 晶透/切面/沟壑
-    case ParticleType::Lightning:
-        a = 2.0f;
-        b = 100.0f;
-        c = 0.80f;
-        break;  // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:
         a = 0.90f;
         b = 0.75f;
@@ -279,8 +309,6 @@ inline float getDefaultVfxD(ParticleType t) {
         return 0.60f;  // 衰减速度默认0.60
     case ParticleType::Fire:
         return 1.00f;  // 分离度: 1=发射域×3 (4→12)
-    case ParticleType::Lightning:
-        return 7.0f;  // 递归深度 1-8
     case ParticleType::Fish:
         return 1.00f;  // 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
     case ParticleType::SnowHail:
@@ -310,8 +338,6 @@ inline float getDefaultVfxE(ParticleType t) {
         return 1.00f;  // 雪雹: 坠速倍率(恒1.0)
     case ParticleType::Fire:
         return 0.0f;  // 喷射方向0~360°(0=上,90=右,顺时针)
-    case ParticleType::Lightning:
-        return 199.0f;  // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:
         return 0.0f;
     }
@@ -478,18 +504,23 @@ struct EmitterConfig {
     float colorAlpha = 1.0f;  // 透明度 (0~1, 默认1.0=不透明)
     // 发射小数累积器 (CPU端维护, 防止低发射率丢帧)
     float emitAccumulator = 0.0f;
-    // 类型特效参数 (雨/雪/闪电/体积火雾烟等, 含义随类型变化)
-    float vfxA = 0.7f;  // 主强度: 雨痕长度/雪蓬松/闪电粗细/火焰强度/雾密度…
-    float vfxB = 0.6f;  // 次级: 水花/闪光/闪电抖动/湍流/柔软度…
-    float vfxC = 0.5f;  // 三级: 水波/翻滚/闪电分支概率/热度/扩散…
-    float vfxD = 0.6f;  // 四级: 水波衰减 / 闪电递归深度(1-8)
-    float vfxE = 0.0f;  // 五级: 水波透视; 闪电: 光晕色相(兼容旧档)
+    // 类型特效参数 (雨/雪/体积火雾烟/流光电场等, 含义随类型变化)
+    float vfxA = 0.7f;  // 主强度: 雨痕长度/雪蓬松/火焰强度/雾密度…; 流光:闪烁频率Hz;
+                        // 流光·电场: 平均电离频率Hz
+    float vfxB = 0.6f;  // 次级: 水花/闪光/湍流/柔软度…; 流光·电场: 电场强度(万伏/米)
+    float vfxC = 0.5f;  // 三级: 水波/翻滚/热度/扩散…; 流光·电场: 充能时间(秒)
+    float vfxD = 0.6f;  // 四级: 水波衰减 / 流光亮度(-1~1)
+    float vfxE = 0.0f;  // 五级: 水波透视
     float vfxF = 0.0f;  // 六级: 水波波纹速度; 昆虫飞行速度倍率
     // 雪雹终端坠速px/s绝对覆盖 (#10251: 天气按"图片高度=近场10米"把真实m/s
     // 换算成本屏px/s; 负=滑条famK路径; 经emitShift.w上传, b2/cs_emit直读)
     float fallSpeedPx = -1.0f;
-    // 闪电光晕 RGB (直接存储, 避免色相往返导致 ColorEdit 自动恢复)
+    // 电离光晕 RGB (原闪电光晕槽复用 → 流光·电场; 直接存储避免色相往返)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f;  // #38bdf8
+    // (#2919)电场影响半径 px — applyEmitterPose(固定位置)单源写入:
+    // = emitRadius×max(sw,sh); 0=按电场强度自动推算。上传GPU经 dirCone.z
+    // (不经方向归一化), cs_emit出生写粒子extra3.z, CS每帧算有效半径存extra3.w
+    float fieldRangePx = 0.0f;
     // 烟花音效音量 (0~1; 其它类型忽略)
     float sfxVolume = 1.0f;
     // 烟花随机模型: 同时存在的模型种类上限 (1~10)
@@ -699,6 +730,11 @@ public:
     // 设置环境参数
     void setEnvironment(const Environment& env) { env_ = env; }
     Environment& getEnvironment() { return env_; }
+
+    // (#2919) 电场空气湿度 0~1 — 天空天气云覆盖率/云层密度/全屏雨强度单源合成
+    // (weather::params()直读, 无跨模块注入); 上传 PhysicsParams.uHumidity(CS)
+    // 与 ParticleBBFSParams.uFieldHumidity(FS), 电场电离放电判定消费
+    float computeAirHumidity() const;
 
     // 设置屏幕尺寸 (用于渲染投影)
     void setScreenSize(int w, int h) {
@@ -1625,11 +1661,12 @@ private:
         ID3D11Buffer* cbFillSentinel = nullptr;  // b1 cs_fill_sentinel
 
         // ---- 计算着色器 (D域; 源自 hlsl/particle/cs_*.hlsl) ----
-        // (#2595拆分/#2587收官) 物理9单元 csPhys[pre|bird|fish|insect|mid|vol|fw|light|post]
+        // (#2595拆分/#2587收官) 物理8单元 csPhys[pre|bird|fish|insect|mid|vol|fw|post]
         // (顺序=每帧dispatch序§4.2; 表kPhysUnitRel见dx11.cpp) — 唯一路径
+        // (#2919)light单元随闪电类别删除(电场模拟并入post/species/field.hlsl)
         // (旧单体cs_physics.hlsl已退役#2587: include全物种段的双宿主=热重载
         // 巨无霸重编根因, 金标准通过后回退通道拆除)
-        ID3D11ComputeShader* csPhys[9] = {};
+        ID3D11ComputeShader* csPhys[8] = {};
         // (#2597拆分§3.1) 发射7单元 csEmitUnit[gen|spark|bird|fish|snow|fire|fw]
         // (顺序=每帧dispatch序; 表kEmitUnitRel/行为域kEmitUnitBehavior见
         // dx11.cpp) — 唯一路径(旧单体cs_emit.hlsl已退役#2587, 同上);

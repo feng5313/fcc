@@ -1781,6 +1781,7 @@ static const uint32_t MESH_CACHE_VERSION = 395; // #2600R4: recalcMeshNormals加
 
 // #2572R2: 内置段稳定键表(编译期固定ASCII slug=枚举名小写, 禁i18n本地化名);
 // name→槽位映射只依赖此表, 与注册时序无关。
+// 槽9 "lightning"=退役闪电占位(#2919独立类别删除, 枚举槽保留 → cache键表不漂移)
 static const char* kBuiltinMeshSlug[(int)ParticleType::Count] = {
     "leaf", "petal", "dandelion", "paper", "spark", "bird", "fish", "rain",
     "snowhail", "lightning", "fire", "cloudmist", "smoke", "firework",
@@ -2021,7 +2022,7 @@ bool ParticleMeshLibrary::initFromScratch() {
         dbgPrint("[pmesh] snowbolt merged verts=%d idx=%d (#2527分密度: flake6/雹504/陨石960展开)\n",
                  (int)bolt.vertices.size(), (int)bolt.indices.size());
     }
-    meshes[9]  = volBoxHi; // Lightning
+    meshes[9]  = volBoxHi; // 槽9退役(#2919旧闪电独立类别删除, 归一化流光后不再取用)
     meshes[10] = volBoxHi; // Fire
     meshes[11] = volBox; // CloudMist(云雾) 体积盒
     meshes[12] = volBox; // Smoke volume

@@ -535,7 +535,8 @@ void copyOceanFields(Params& dst, const Params& src) {
     dst.flowDir = src.flowDir;
 }
 
-// 自动名 "基名N": 取现有同名前缀最大N+1 (防删除后重名)
+// (#2924风主令) 自动名 "基名NN" 两位补零: 取现有同名前缀最大N+1 (防删除后重名,
+// 列表排序友好, 与图层"图层01"/矢量图"矢量图01"命名同风格)
 std::string autoPresetName(const std::vector<CustomPreset>& ps, const char* base) {
     int maxN = 0;
     size_t bl = strlen(base);
@@ -544,7 +545,7 @@ std::string autoPresetName(const std::vector<CustomPreset>& ps, const char* base
             maxN = (std::max)(maxN, atoi(cp.name.c_str() + bl));
     }
     char buf[64];
-    snprintf(buf, sizeof(buf), "%s%d", base, maxN + 1);
+    snprintf(buf, sizeof(buf), "%s%02d", base, maxN + 1);
     return buf;
 }
 } // namespace
@@ -953,7 +954,8 @@ void syncWeatherParticles(float dt) {
 
     static int s_precipId = -1;
     static int s_precipKind = -1;
-    static int s_lightId = -1;
+    static int s_lightPosId = -1;   // (#2919)闪电bolt=正电场(流光sv7)发射器
+    static int s_lightNegId = -1;   // (#2919)闪电bolt=负电场(流光sv7)发射器
 
     // 面板/物理权威默认 (rpcMakeEmitter 同源) + 顶部发射带几何
     auto mkBase = [&](particles::ParticleType t, particles::EmitterConfig& c,
@@ -1170,43 +1172,62 @@ void syncWeatherParticles(float dt) {
         }
     }
 
-    // 闪电bolt发射器 (#9656-D/三轮): 常态零速率; 云外bolt事件开0.05s
-    // 发射窗 (90/s≈3~4根); 发射域=闪点邻域 (bolt出现在云闪处, 视觉连贯)
-    // (#9656五轮: 同降水发射器槽位归属校验, clearEmitters后自愈重建)
-    const bool lightValid = s_lightId >= 0 && s_lightId < ps->getEmitterCount()
-        && ps->getEmitter(s_lightId).type == (int)particles::ParticleType::Lightning;
+    // 闪电bolt (#9656-D / #2919改造): 原「闪电」粒子类别已删除 → 用一对
+    // 正/负电场(流光sv7)在闪点邻域贯通放电复现bolt。常态零速率; bolt事件
+    // 开0.05s发射窗(每侧2粒); 贯通放电损失全部能量 → 短充能时间内多次
+    // 回击闪烁(真实雷击retracing)。全图打光(flashScene)不变。
+    const int kFL = (int)particles::ParticleType::Spark;
+    const bool lightValid =
+        ownEmitterValid(s_lightPosId, kFL, particles::kSparkFieldVariant) &&
+        ownEmitterValid(s_lightNegId, kFL, particles::kSparkFieldVariant);
     if (p.lightning <= 1e-4f) {
         // 七轮: 关闭路径同降水 — 就地置rate=0+清场, 不走removeEmitter
-        // (复用链槽位中毒同款规避; remove被吞/复用后残留s_lightId幽灵写)
+        // (复用链槽位中毒同款规避; remove被吞/复用后残留id幽灵写)
         if (lightValid) {
-            ps->getEmitter(s_lightId).emitRate = 0.0f;
-            ps->killEmitterParticles({s_lightId});
+            ps->getEmitter(s_lightPosId).emitRate = 0.0f;
+            ps->getEmitter(s_lightNegId).emitRate = 0.0f;
+            ps->killEmitterParticles({s_lightPosId, s_lightNegId});
         }
-        s_lightId = -1;
+        s_lightPosId = -1; s_lightNegId = -1;
         s_boltWin = 0.0f;
     } else {
         if (s_boltWin > 0.0f) s_boltWin -= dt;
         const float lRate = s_boltWin > 0.0f ? 90.0f : 0.0f;
-        // 闪点 (图片UV) → 粒子坐标 (+Y上); 邻域盒
+        // 闪点 (图片UV) → 粒子坐标 (+Y上); 负电场=云底闪点, 正电场=下方
+        // (云地闪几何: 电弧自上而下贯通)
         const float bx = (g_state.flashX - 0.5f) * sw;
         const float by = (0.5f - g_state.flashY) * sh;
-        if (!lightValid) {
+        const float strength = 600.0f + 400.0f * p.lightning;  // 万伏/米(过电压比≈2~3.3)
+        auto mkField = [&](float fx, float fy, float signKV) {
             particles::EmitterConfig c;
-            mkBase(particles::ParticleType::Lightning, c, false);
-            c.posX = bx;
-            c.posY = by;
-            c.sizeX = sw * 0.22f;
-            c.sizeY = sh * 0.16f;
+            mkBase(particles::ParticleType::Spark, c, false);
+            c.textureIndex = particles::kSparkFieldVariant;  // 锁定sv7(禁随机变体)
+            c.emitPositionMode = 4;                          // 固定位置语义
+            c.shape = particles::EmitterShape::Box;          // 零尺寸盒=精确点
+            c.sizeX = c.sizeY = c.sizeZ = 0.0f;
+            c.posX = fx; c.posY = fy; c.posZ = 0.0f;
+            c.fieldRangePx = 0.0f;   // 影响半径按强度自动(全屏级, 保证互达)
+            c.massOverride = 0.0f;   // 电场粒子质量0(同轻飘物漂浮)
+            c.sizeOverride = particles::kFieldBodySizePx;    // 本体默认不显示
+            c.speedOverride = 2.0f;  // 近静止出生(Spark族默认150不适用电场)
+            c.lifeOverride = 2.0f;   // bolt存活窗(内含多次回击)
+            c.vfxA = 8.0f;           // 平均电离频率(Hz)
+            c.vfxB = signKV;         // 电场强度(万伏/米, 带号)
+            c.vfxC = 1.0f;           // 充能时间(s) — 回击间隔
+            c.maxParticles = 1;    // 每侧1粒 — 多粒重叠画布会把贯通电弧区糊成死白团
             c.emitRate = lRate;
-            c.maxParticles = 6;
-            s_lightId = ps->addEmitter(c);
+            return c;
+        };
+        if (!lightValid) {
+            s_lightPosId = ps->addEmitter(mkField(bx + sw * 0.06f, by - sh * 0.42f, strength));
+            s_lightNegId = ps->addEmitter(mkField(bx, by, -strength));
         } else {
-            particles::EmitterConfig& c = ps->getEmitter(s_lightId);
-            c.emitRate = lRate;
-            c.posX = bx;
-            c.posY = by;
-            c.sizeX = sw * 0.22f;
-            c.sizeY = sh * 0.16f;
+            particles::EmitterConfig& cp = ps->getEmitter(s_lightPosId);
+            particles::EmitterConfig& cn = ps->getEmitter(s_lightNegId);
+            cp.emitRate = lRate; cn.emitRate = lRate;
+            cp.vfxB = strength; cn.vfxB = -strength;   // 强度随闪电强度滑条实时
+            cp.posX = bx + sw * 0.06f; cp.posY = by - sh * 0.42f;
+            cn.posX = bx; cn.posY = by;
         }
     }
 }

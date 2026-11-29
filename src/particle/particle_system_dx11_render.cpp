@@ -1849,16 +1849,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         mf.uWeatherLight[0] = weatherLightR_;
         mf.uWeatherLight[1] = weatherLightG_;
         mf.uWeatherLight[2] = weatherLightB_;
-        {
-            // 闪电光晕: 直接用emitter RGB (禁色相往返)
-            float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
-            for (auto& em : emitters_) {
-                if (em.type != (int)ParticleType::Lightning) continue;
-                gr = em.glowR; gg = em.glowG; gb = em.glowB;
-                break;
-            }
-            mf.uLtGlow[0] = gr; mf.uLtGlow[1] = gg; mf.uLtGlow[2] = gb;
-        }
+        // (#2919)闪电独立类别删除 — mesh FS的 type/fs_lightning.hlsl 片段已移除,
+        // uLtGlow在此无消费者(电场辉光走bb FS: bf.uLtGlow/uFieldHumidity)
         // (#2361) mesh FS uScreenSize=RT物理尺寸(gl_FragCoord域: fragToImageUv/
         // 折射UV/y翻转, fs_particle_mesh头注"xy=RT尺寸"本语义) — RT按档缩放时
         // 与VS(数据域逻辑屏幕尺寸)分离
@@ -3045,14 +3037,17 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             if (auN > 0) memcpy(bf.uAtlasUVs, atlasUVs_, (size_t)auN * 16);
         }
         {
-            // 闪电光晕: 直接用emitter RGB (禁色相往返)
+            // (#2919)电离光晕色: 取首个 流光·电场(sv7) emitter 的 glow RGB
+            // (原闪电光晕槽复用; 禁色相往返); 无电场发射器 → #38bdf8默认
             float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
             for (auto& em : emitters_) {
-                if (em.type != (int)ParticleType::Lightning) continue;
+                if (em.type != (int)ParticleType::Spark ||
+                    em.textureIndex != particles::kSparkFieldVariant) continue;
                 gr = em.glowR; gg = em.glowG; gb = em.glowB;
                 break;
             }
             bf.uLtGlow[0] = gr; bf.uLtGlow[1] = gg; bf.uLtGlow[2] = gb;
+            bf.uFieldHumidity = computeAirHumidity();  // (#2919)电场电离空气湿度
         }
         // (#2361) bb FS uScreenSize=RT物理尺寸(fragToImageUv/y翻转消费
         // gl_FragCoord, fs_particle.hlsl) — 与VS(逻辑屏幕域NDC换算)分离

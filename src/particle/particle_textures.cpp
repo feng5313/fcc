@@ -175,13 +175,6 @@ const VariantName g_snowHailNames[10] = {
     {u8"陨铁","MeteoricIron"}, {u8"熔岩核","MagmaCore"},
     {u8"暗星尘","DarkStardust"}, {u8"焰星","FlameStar"}
 };
-const VariantName g_lightningNames[10] = {
-    {u8"云地直闪","CloudGround"}, {u8"分叉云地","ForkedCG"},
-    {u8"云间横闪","CloudCloud"}, {u8"珠闪","Bead"},
-    {u8"面闪","Sheet"}, {u8"紫电","Purple"},
-    {u8"青电","Cyan"}, {u8"球闪","Ball"},
-    {u8"多回击","MultiStroke"}, {u8"蛛网闪","Spider"}
-};
 const VariantName g_fireNames[10] = {
     {u8"篝火","Campfire"}, {u8"火炬","Torch"}, {u8"炉火","Furnace"},
     {u8"野火","Wildfire"}, {u8"烛火","Candle"}, {u8"喷枪火焰","Blowtorch"},
@@ -253,7 +246,8 @@ const VariantName g_sparkNames[10] = {
     {u8"六角星","HexStar"},    // 4 六角星
     {u8"萤火虫","Firefly"},    // 5 萤火虫(漂浮游走+慢闪, 默认橙黄)
     {u8"熔滴","MeltDrop"},     // 6 拉长熔滴
-    {u8"电弧","Arc"},          // 7 蓝色锯齿电弧
+    {u8"电场","EField"},          // 7 电场(#2919原「电弧」改名): 超导体粒子本体不显示,
+                                  //   空气电离放电用分形闪电辉光随机表现
     {u8"流星","Meteor"},       // 8 带尾迹流星
     {u8"彩虹","Rainbow"}       // 9 彩虹(独立fs_rainbow全屏拱形FS #2622; 选中默认圆心0.5,0.5+半径0.3; 光斑贴图作随机域衬景)
 };
@@ -542,7 +536,7 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
     case ParticleType::Fish:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 鱼群: 中性白(鱼皮贴图自带配色)
     case ParticleType::Rain:      hue=0.f;   sat=0.04f; lit=0.88f; break; // 近无色水
     case ParticleType::SnowHail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰
-    case ParticleType::Lightning: hue=45.f;  sat=0.10f; lit=0.98f; break; // 暖白电弧 (非蓝)
+    // Lightning(#2919独立类别删除): 电场电离光色由 glow RGB 直存, 无经典色相默认
     case ParticleType::Fire:      hue=22.f;  sat=0.95f; lit=0.55f; break; // 深橙焰
     case ParticleType::CloudMist:  // 已并入烟雾 — 与Smoke同色(入口归一化后不可达)
     case ParticleType::Smoke:     hue=25.f;  sat=0.08f; lit=0.22f; break; // 暖灰烟
@@ -856,7 +850,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot > TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { return; }
     // === 雪雹: 冰雹槽位10变体 (雪flake/冰雹/陨石) ===
     if (slot >= TEX_SNOWHAIL_BASE && slot < TEX_SNOWHAIL_BASE + 10) { out = ptex::generateSnowBoltVariant(slot-TEX_SNOWHAIL_BASE, baseSeed); return; }
-    // 闪电: 实时生成, 不放入atlas
+    // 闪电槽(92-101): (#2919)独立类别删除, 域保留但不生成(电场sv7走流光域)
     if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) { return; }
     // === 10种火焰 (103-112) ===
     if (slot >= TEX_FIRE_BASE && slot < TEX_FIRE_BASE + 10) {

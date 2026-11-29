@@ -96,7 +96,7 @@ cbuffer b0 Env(960B) b1 PhysicsParams(1888B)
 | mid  | cs_phys_mid.hlsl             | c1 c2                          | ~125KB     | ~5s  | SKIP 0.62s / OPT 1.7s |
 | vol  | cs_phys_vol.hlsl             | fire_smoke_cloud               | ~80KB      | ~3s  | SKIP 0.06s / OPT 0.12s |
 | fw   | cs_phys_fireworks.hlsl       | fireworks                      | ~110KB     | ~4s  | SKIP 3.1s / OPT 5.6s |
-| light | cs_phys_lightning.hlsl      | lightning                      | ~80KB      | ~3s  | SKIP 0.04s / OPT 0.05s |
+| light | cs_phys_lightning.hlsl      | lightning                      | ~80KB      | ~3s  | SKIP 0.04s / OPT 0.05s — **已删除(#2919)**: 闪电独立类别删除, 电场(流光sv7)电离模拟并入 post(species/field.hlsl), 现 8 单元 |
 | post | cs_phys_post.hlsl            | d1 d2 d3                       | ~95KB      | ~4s  | SKIP 0.26s / OPT 0.54s |
 
 \* 含公共 decl/库重复计入（decl_core 18K+decl_fw_alloc 5K+decl_env_water 5K+noise_bolt 2K+bird_grid 5K+f0_wp_lib 50K 按各自依赖计入）

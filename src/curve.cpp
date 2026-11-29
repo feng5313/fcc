@@ -21,6 +21,7 @@
 #if defined(_WIN32) && defined(FCC_USE_DX11)
 #include "self_installer.h"  // selfinst::isInstallerMode: 安装/分享程序数据源判定
 #include "photo_editor/editor_ui.h" // (#2820/#14009-1) editorCurveOverlayIsVector: 矢量层隐藏原线框
+#include "dx11_context.h"           // (#14837) g_dx11: 线框反色混合态
 #endif
 #include "cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "capture_recorder.h" // (#13677) 特效持久化后按当前渲染帧更新缩略图(粒子/滤镜在GPU合成里)
@@ -1614,6 +1615,14 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
         if (ps.paramTexIdx > 0)
             ps.paramTexIdx = 1 + particles::legacyCloudMistSvToSmoke(ps.paramTexIdx - 1);
     }
+    // (#2919)旧闪电(type9)独立类别删除 → 归一化为 流光·电场(sv7): 变体号固定
+    // =8(1-based); 特效/物理参数无语义延续 → 在json读取之后按电场默认重置
+    const bool wasLightning =
+        (ps.selectedType == (int)particles::ParticleType::Lightning);
+    if (wasLightning) {
+        ps.selectedType = (int)particles::ParticleType::Spark;
+        ps.paramTexIdx = particles::kSparkFieldVariant + 1;
+    }
     ps.paramMeshIdx  = pj.value("paramMeshIdx", ps.paramMeshIdx);
     ps.paramGravity  = 9.8f;  // 固定常量
     ps.paramWindFactor = pj.value("paramWindFactor", ps.paramWindFactor);
@@ -1659,6 +1668,26 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.vfxD          = pj.value("vfxD", ps.vfxD);
     ps.vfxE          = pj.value("vfxE", ps.vfxE);
     ps.vfxF          = pj.value("vfxF", ps.vfxF);
+    // (#2919)旧闪电档参数(粗细/抖动/分支/递归/色相 + 大小100/寿命0.48/质量1/
+    // 速度0/全图发射)对电场无语义延续 → 全部按电场默认重置(与面板
+    // applySparkFieldDefaults/registry RPC同源), glow光晕色保留旧档值
+    if (wasLightning) {
+        ps.vfxA = particles::kFieldBlinkDefaultHz;
+        ps.vfxB = particles::kFieldDefaultStrengthKV;
+        ps.vfxC = particles::kFieldDefaultChargeSec;
+        ps.vfxD = 0.9f;
+        ps.vfxE = 0.0f;
+        ps.paramMass = 0.0f;                      // 质量0: 漂浮(同轻飘物)
+        ps.paramSize = particles::kFieldBodySizePx;  // 本体12px(默认不显示)
+        ps.paramSpeed = 2.0f;                     // 近静止出生
+        ps.paramLife = 30.0f;                     // 常驻(顶格=无限)
+        ps.paramEmitRate = 2.0f;
+        ps.particleCount = 6;                     // 上限见particleCountCapOf(16)
+        ps.emitPositionMode = 4;                  // 固定位置
+        ps.emitPosX = 0.5f;
+        ps.emitPosY = 0.5f;
+        ps.emitRadius = 0.3f;                     // 影响范围(0=按强度自动)
+    }
     ps.smokeBrushK   = std::clamp(pj.value("smokeBrushK", ps.smokeBrushK), -1.0f, 1.0f);
     ps.glowR         = pj.value("glowR", ps.glowR);
     ps.glowG         = pj.value("glowG", ps.glowG);
@@ -5065,6 +5094,60 @@ static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
 // 渲染
 // ============================================================================
 
+#if defined(_WIN32) && defined(FCC_USE_DX11)
+// (#14837风主令) 线框/曲线反色渲染: blend result = src*(1-dst), src=白 →
+// 逐像素 1-dst(经典XOR反色), 与 drawInvertCursor 的 m_cursorInvertBlend 同
+// 方案。经 ImDrawList::AddCallback 在 ImGui 命令流中切/复原混合态(后端逐
+// 命令执行用户回调)。
+static ID3D11BlendState *s_invBS = nullptr;   // 反色: src*(1-dst)
+static ID3D11BlendState *s_imguiBS = nullptr; // ImGui后端同款alpha混合(复原用)
+static ID3D11Device *s_bsDev = nullptr;       // 建态设备(设备重建→对象失效重建)
+static void invertBlendEnsure() {
+  if (!g_dx11.device || !g_dx11.context)
+    return;
+  if (s_bsDev != g_dx11.device) {
+    if (s_invBS) { s_invBS->Release(); s_invBS = nullptr; }
+    if (s_imguiBS) { s_imguiBS->Release(); s_imguiBS = nullptr; }
+    s_bsDev = g_dx11.device;
+  }
+  if (s_invBS && s_imguiBS)
+    return;
+  D3D11_BLEND_DESC inv = {};
+  inv.RenderTarget[0].BlendEnable = TRUE;
+  inv.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+  inv.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+  inv.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+  inv.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+  inv.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+  inv.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+  inv.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+  g_dx11.device->CreateBlendState(&inv, &s_invBS);
+  D3D11_BLEND_DESC stdesc = {}; // 与 imgui_impl_dx11.cpp 后端一致
+  stdesc.RenderTarget[0].BlendEnable = TRUE;
+  stdesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+  stdesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+  stdesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+  stdesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+  stdesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+  stdesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+  stdesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+  g_dx11.device->CreateBlendState(&stdesc, &s_imguiBS);
+}
+static void invertBlendOnCb(const ImDrawList *, const ImDrawCmd *) {
+  invertBlendEnsure();
+  if (s_invBS && s_imguiBS)
+    g_dx11.context->OMSetBlendState(s_invBS, nullptr, 0xFFFFFFFF);
+}
+static void invertBlendOffCb(const ImDrawList *, const ImDrawCmd *) {
+  if (s_invBS && s_imguiBS) // 复原后端标准alpha混合(后续UI命令不受影响)
+    g_dx11.context->OMSetBlendState(s_imguiBS, nullptr, 0xFFFFFFFF);
+}
+#else
+// 非DX11构建: 无反色混合通道, 回调空实现保编译
+static void invertBlendOnCb(const ImDrawList *, const ImDrawCmd *) {}
+static void invertBlendOffCb(const ImDrawList *, const ImDrawCmd *) {}
+#endif
+
 void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                  float dispH, float rotationDeg, float mouseX, float mouseY,
                  float grabRadius, bool flipH) {
@@ -5081,6 +5164,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   // Reused buffer avoids per-curve heap alloc on every ImGui rebuild.
   static std::vector<ImVec2> s_samples;
   static std::vector<ImVec2> s_anchorsScr;
+  static std::vector<ImVec4> s_invRings; // (#14837) 反色描边锚点(x,y,r)
 
   // (#2861) 编辑器模式: 鼠标悬停在任一锚点上(抓取半径内) → 该曲线所有
   // 锚点颜色高亮; 其余曲线锚点不隐藏, 按离鼠标距离控制透明度(近显远隐;
@@ -5110,6 +5194,11 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       continue;
 
     ImU32 curveColor = curve.inverted ? invertedColor : objectKindColor(curve.objectKind);
+    // (#14837风主令) 编辑模式非矢量线框/曲线: 灰色(objectKindColor默认158灰)在
+    // 灰棋盘格画布背景上不可分辨 → 反色渲染: blend result=src*(1-dst)(src=白
+    // →逐像素1-dst经典XOR, 同drawInvertCursor的m_cursorInvertBlend方案);
+    // 反相曲线保持橙色标记
+    const bool invRender = editor::isEditorActive() && !curve.inverted;
     ImU32 handleBorderColor = curveColor;
 
     // (#2820/#14009-1) 矢量图线框图层: 不显示原线框折线, 只显示GPU矢量图
@@ -5130,9 +5219,23 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg,
                              flipH);
 
-    if (s_samples.size() >= 2 && !vectorHidden)
-      dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
-                      curve.open ? 0 : ImDrawFlags_Closed);   // (#2820) 非闭合不连回起点
+    if (s_samples.size() >= 2 && !vectorHidden) {
+      if (invRender) { // (#14837) 反色渲染: blend输出1-dst(颜色值无关)
+        // AA渐隐区rgb恒白(仅alpha渐变)→反色混合下全强度→线宽+2px过粗,
+        // 关闭本draw的线AA: 精确thickness硬边XOR线(=原视觉宽度)
+        dl->AddCallback(invertBlendOnCb, nullptr);
+        const ImDrawListFlags prevFlags = dl->Flags;
+        dl->Flags &= ~(ImDrawListFlags_AntiAliasedLines |
+                       ImDrawListFlags_AntiAliasedLinesUseTex);
+        dl->AddPolyline(s_samples.data(), (int)s_samples.size(), IM_COL32_WHITE,
+                        2.0f, curve.open ? 0 : ImDrawFlags_Closed);
+        dl->Flags = prevFlags;
+        dl->AddCallback(invertBlendOffCb, nullptr);
+      } else {
+        dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
+                        curve.open ? 0 : ImDrawFlags_Closed);   // (#2820) 非闭合不连回起点
+      }
+    }
 
     // Draw ALL control points; no arc-length LOD thinning. Dense anchors
     // must all be visible; hover/drag highlight (enlarged, amber) is kept.
@@ -5191,7 +5294,23 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
         borderColor = fadeCol(borderColor);
       }
       dl->AddCircleFilled(p, r, fillColor);
-      dl->AddCircle(p, r, borderColor, 0, 2.0f);
+      if (invRender && fade >= 1.0f) {
+        // (#14837) 常显锚点反色描边; 渐隐锚点保留普通描边(渐隐alpha有效)
+        s_invRings.emplace_back(p.x, p.y, r, 0.f);
+      } else {
+        dl->AddCircle(p, r, borderColor, 0, 2.0f);
+      }
+    }
+    if (!s_invRings.empty()) { // (#14837) 反色描边整批绘制(混合态一次切换)
+      dl->AddCallback(invertBlendOnCb, nullptr);
+      const ImDrawListFlags prevFlags = dl->Flags; // 关线AA=精确2px硬边
+      dl->Flags &= ~(ImDrawListFlags_AntiAliasedLines |
+                     ImDrawListFlags_AntiAliasedLinesUseTex);
+      for (const ImVec4 &ring : s_invRings)
+        dl->AddCircle(ImVec2(ring.x, ring.y), ring.z, IM_COL32_WHITE, 0, 2.0f);
+      dl->Flags = prevFlags;
+      dl->AddCallback(invertBlendOffCb, nullptr);
+      s_invRings.clear();
     }
   }
 
@@ -5219,13 +5338,28 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     ImU32 drawColor = objectKindColor(kDefaultObjectKind, 180);
     ImU32 drawFillColor = objectKindColor(kDefaultObjectKind, 30);
     ImU32 drawHintColor = objectKindColor(kDefaultObjectKind, 80);
+    // (#14837) 编辑模式非矢量画线预览同反色渲染
+    const bool invPreview = editor::isEditorActive() &&
+                            !editor::editorCtx().brush.vectorMode;
     if (g_overlay.drawRectMode) {
       // 矩形线框绘制: 实时显示从起点到当前鼠标位置的矩形
       ImVec2 &p0 = g_overlay.drawStartPoint;
       ImVec2 &p1 = g_overlay.drawPoints.back();
-      dl->AddRect(p0, p1, drawColor, 0, 0, 2.0f);
+      if (invPreview) { // (#14837) 反色渲染: blend输出1-dst
+        dl->AddCallback(invertBlendOnCb, nullptr);
+        const ImDrawListFlags prevFlags = dl->Flags; // 关线AA=精确2px硬边
+        dl->Flags &= ~(ImDrawListFlags_AntiAliasedLines |
+                       ImDrawListFlags_AntiAliasedLinesUseTex);
+        dl->AddRect(p0, p1, IM_COL32_WHITE, 0, 0, 2.0f);
+        dl->Flags = prevFlags;
+        dl->AddCallback(invertBlendOffCb, nullptr);
+      } else {
+        dl->AddRect(p0, p1, drawColor, 0, 0, 2.0f);
+      }
       // 半透明填充提示
-      dl->AddRectFilled(p0, p1, drawFillColor, 0);
+      dl->AddRectFilled(p0, p1,
+                        invPreview ? IM_COL32(255, 255, 255, 30) : drawFillColor,
+                        0);
     } else if (editor::isEditorActive() &&
                editor::editorCtx().brush.vectorMode && !g_overlay.drawRectMode) {
       // (#14072-2) 矢量图模式画线框: 实时预览=画笔笔迹dab(与矢量笔迹同一
@@ -5266,12 +5400,34 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       }
     } else {
       // 曲线绘制: 显示鼠标轨迹
-      dl->AddPolyline(g_overlay.drawPoints.data(),
-                      (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
+      if (invPreview) { // (#14837) 反色渲染: blend输出1-dst
+        dl->AddCallback(invertBlendOnCb, nullptr);
+        const ImDrawListFlags prevFlags = dl->Flags; // 关线AA=精确2px硬边
+        dl->Flags &= ~(ImDrawListFlags_AntiAliasedLines |
+                       ImDrawListFlags_AntiAliasedLinesUseTex);
+        dl->AddPolyline(g_overlay.drawPoints.data(),
+                        (int)g_overlay.drawPoints.size(), IM_COL32_WHITE, 2.0f, 0);
+        dl->Flags = prevFlags;
+        dl->AddCallback(invertBlendOffCb, nullptr);
+      } else {
+        dl->AddPolyline(g_overlay.drawPoints.data(),
+                        (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
+      }
       // 闭合提示线(起点连线) — 非闭合模式(Alt)不显示 (#2820/#14009-7)
       if (g_overlay.drawPoints.size() > 2 && !g_overlay.drawOpenMode) {
-        dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
-                    drawHintColor, 1.0f);
+        if (invPreview) { // (#14837) 反色渲染: blend输出1-dst
+          dl->AddCallback(invertBlendOnCb, nullptr);
+          const ImDrawListFlags prevFlags = dl->Flags; // 关线AA=精确1px硬边
+          dl->Flags &= ~(ImDrawListFlags_AntiAliasedLines |
+                         ImDrawListFlags_AntiAliasedLinesUseTex);
+          dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
+                      IM_COL32_WHITE, 1.0f);
+          dl->Flags = prevFlags;
+          dl->AddCallback(invertBlendOffCb, nullptr);
+        } else {
+          dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
+                      drawHintColor, 1.0f);
+        }
       }
     }
   }

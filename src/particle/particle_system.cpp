@@ -202,17 +202,7 @@ TypeParams getDefaultParams(ParticleType type) {
             p.turbulenceFactor = 0.12f; // 低湍流, 禁止飘得像树叶
             p.textureIndex = TEX_SNOWHAIL_BASE;
             break;
-        case ParticleType::Lightning:
-            p.windFactor = 1.0f;
-            p.sizeBase = 100.0f; // 用户指定默认大小100
-            p.sizeVariance = 12.0f;
-            p.lifeBase = 0.48f;
-            p.lifeVariance = 0.10f;
-            p.speedBase = 0.0f;
-            p.rotationSpeed = 0.0f;
-            p.glowIntensity = 0.0f; // 预乘, 禁 additive 铁丝
-            p.textureIndex = TEX_LIGHT_BASE;
-            break;
+        // Lightning(9)槽退役(#2919): 独立类别删除, 旧档入口归一化为流光·电场(sv7)
         case ParticleType::Fire:
             p.windFactor = 1.0f; // #2902: 默认1.0; VS歪斜/发射分离已×0.2折算=旧默认0.2观感
             p.sizeBase = 30.0f;   // 默认30, UI 0~160
@@ -322,7 +312,6 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::SnowHail: return 0.1f;  // 雪雹家族默认质量0.1
                                                    // (极轻随风; 家族默认=首变体flake hv0-3。
                                                    //  GPU cs_physics按hv分化: flake0.1/冰雹3/陨石10)
-        case ParticleType::Lightning: return 1.0f;
         case ParticleType::Fire:      return 0.0f;   // 质量0: 升腾靠体积特效, 粒子不默认上升
         case ParticleType::CloudMist:  // (#2641)已并入烟雾 — 云组缓升靠初速度+FS
         case ParticleType::Smoke:     return 0.0f;   // 质量0: 升腾靠CS目标升速(vfxC)

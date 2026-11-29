@@ -31,7 +31,7 @@
 //       float uEnvAmbient[4];         // xyz=环境光色 w=pad                  (reg 775)
 //       float uEnvAmbientCoef_[4];    // x=环境光系数 yzw=pad                (reg 776)
 //       float uWeatherLight[4];       // xyz=昼夜/天气光照色 w=pad           (reg 777)
-//       float uLtGlow[4];             // xyz=闪电光晕色 w=pad                (reg 778)
+//       float uLtGlow[4];             // xyz=(#2919)闪电槽退役占位 w=pad      (reg 778)
 //       float uScreenSize_[4];        // xy=RT尺寸 z=uTime w=pad             (reg 779)
 //       float uAtmosCenterDisp[4];    // xy=uAtmosCenter zw=uAtmosDisp       (reg 780)
 //       float uAtmosCosSin_[4];       // xy=cos/sin zw=(z=uNormalStrength,w=pad) (reg 781)
@@ -75,7 +75,7 @@ cbuffer ParticleMeshFS : register(b2)
     float3 uEnvAmbient; float _p1;    // reg 775: 全局环境光颜色(图片平均色)
     float  uEnvAmbientCoef; float3 _p2; // reg 776: 环境光系数(0~2, 用户控制)
     float3 uWeatherLight; float _p3;  // reg 777: 昼夜/天气光照色 (#10077)
-    float3 uLtGlow; float _p4;        // reg 778: 闪电光晕色
+    float3 uLtGlow; float _p4;        // reg 778: (#2919)闪电槽退役→无消费者, 占位维持cbuffer偏移
     float2 uScreenSize; float uTime; float _p5; // reg 779
     float2 uAtmosCenter; float2 uAtmosDisp;     // reg 780
     float2 uAtmosCosSin; float uNormalStrength; float _p6; // reg 781
@@ -571,32 +571,6 @@ float3 blackbodyApprox(float t){
  c=lerp(c,float3(1.0,0.82,0.25),smoothstep(0.40,0.72,t));
  return lerp(c,float3(1.0,0.97,0.88),smoothstep(0.65,1.0,t));
 }
-float sdSegment(float3 p, float3 a, float3 b){
- float3 pa=p-a, ba=b-a;
- float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
- return length(pa-ba*h);
-}
-// 3D 动态闪电 — 控制点连续扰动 (禁止固定折线棍)
-float3 lightningPtWarp(float3 pt, float along, float tAnim, float seedN, float jag, int sv){
- float crawl=sin(tAnim*18.0-along*12.0+seedN*6.283);
- float crawl2=cos(tAnim*22.0+along*9.0-seedN*4.0);
- float wx=perlin3D(float3(along*5.0,tAnim*1.05,seedN*4.0))*2.0-1.0;
- float wy=perlin3D(float3(along*4.0+1.3,tAnim*1.25,seedN*2.0))*2.0-1.0;
- float wz=perlin3D(float3(along*6.0+2.7,tAnim*1.45,seedN*3.0))*2.0-1.0;
- float amp=jag*(0.40+0.60*along);
- float3 off=float3(wx*amp+crawl*jag*0.14, wy*amp*0.40+crawl2*jag*0.08, wz*amp*0.90+crawl*jag*0.22);
- if(sv==2) off=float3(off.x*1.35, off.y*0.55, off.z*1.05);
- else if(sv==9) off=float3(off.x*0.95, off.y*0.65, off.z*1.25);
- else if(sv==4) off=float3(off.x*1.1, off.y*1.2, off.z*1.4);
- return pt+off;
-}
-float3 lightningSampleWarp(float3 p, float tAnim, float seedN, float jag){
- return p+float3(
-  perlin3D(p*float3(2.6,3.1,2.4)+float3(tAnim*0.55,seedN,0.0)),
-  perlin3D(p*float3(2.3,2.7,3.2)+float3(0.0,tAnim*0.65,seedN)),
-  perlin3D(p*float3(3.1,2.2,2.6)+float3(seedN,tAnim*0.45,0.0))
- )*jag*0.048-jag*0.024;
-}
 
 // 盒壁软衰减 — 密度必须在包围盒边缘归零, 消灭面片剪影
 // 云雾生消: 寿命比例前25%淡入、后25%淡出 (线性; 禁止二次Hermite把有效过渡压成一瞬)
@@ -823,7 +797,7 @@ float volDensity(float3 p, uint type, float splash, out float3 emitCol, out floa
   #include "type/fs_rain.hlsl"      // 雨丝 (type7 splash<0.5)
   #include "type/fs_splash.hlsl"    // 水花 (type14 / type7雨溅 splash<1.5)
   #include "type/fs_water.hlsl"     // 水波 (type15 / type7雨波 splash>=1.5)
-  #include "type/fs_lightning.hlsl" // 闪电 (type9)
+  // (#2919)闪电(type9)独立类别删除 → type/fs_lightning.hlsl 片段移除
   #include "type/fs_fire.hlsl"      // 火焰 (type10)
   #include "type/fs_smoke.hlsl"     // 烟雾 (type12; #2641云雾并入: sv0-4云组+sv5-9烟组)
   #include "type/fs_snowvol.hlsl"   // 雪花体积 (type6域; 鱼body分支在mainBody处展开)
@@ -904,7 +878,6 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
  }
   int STEPS=9;
   if(vType==7u && vSplash<0.5) STEPS=7;
-  else if(vType==9u) STEPS=20; // 电弧防断线
   else if(vType==10u) STEPS=16;
    else if(vType==11u) STEPS=12;  // 旧云雾槽(不可达, #2641并入12; 防御保留)
    else if(vType==12u) STEPS=(vTexIdx<127.0)?12:10; // 云组=旧云雾12步; 烟组=等轴盒+0.92球early-out后10步保守
@@ -933,7 +906,6 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
    else if(svG==6||svG==8) emitGain=2.0; // 酸雾/黑烟: 浓重偏暗/低albedo高absorb
    else emitGain=1.9;                  // 炊烟/燃香: 中等通透
   }
- if(vType==9u) emitGain=3.2;
  if(vType==10u) emitGain=2.2;
  if(vType==6u) emitGain=3.6+1.4*clamp(uTypeVfx[6].y,0.0,1.5); // 闪光→更亮
  if(vType==7u && vSplash<0.5) emitGain=3.4;
@@ -958,7 +930,7 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
   float3 pos=ro+rd*t;
   if(max(abs(pos.x),max(abs(pos.y),abs(pos.z)))>1.1) continue;
   float sb=(vType==11u||vType==12u)?volSoftBoundCloud(pos):volSoftBound(pos);
-  bool slim=(vType==7u&&vSplash<0.5)||vType==9u||vType==6u;
+  bool slim=(vType==7u&&vSplash<0.5)||vType==6u;   // (#2919)vType9闪电槽退役删除
   if(!slim && sb<0.001) continue;
   float3 emitCol; float absorb;
   float dens=volDensity(pos, vType, vSplash, emitCol, absorb);
@@ -971,7 +943,6 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
   }
   float edgeW=slim?1.0:((vType==11u||vType==12u)?1.0:smoothstep(0.0,0.5,sb));
   float eg=emitGain;
-  if(vType==9u) eg=3.4;
   if(vType==10u) eg=2.6;
   accum+=transm*emitCol*dens*stepLen*eg*shadow*edgeW;
   float absMul=(vType==11u||vType==12u)?1.0:1.7;
@@ -998,7 +969,7 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
    // d0/d1: 供 type9/10/其它类型分支引用, 必须在此定义
   float d0=(vType==7u&&vSplash<0.5)?0.0008:((vType==11u||vType==12u)?0.0010:0.0025);
   float d1=(vType==7u&&vSplash<0.5)?0.018:((vType==11u||vType==12u)?0.018:0.03);
-  float bodyFade=(vType==11u||vType==12u||vType==10u||vType==9u)
+  float bodyFade=(vType==11u||vType==12u||vType==10u)   // (#2919)vType9闪电槽退役删除
    ? ((vType==11u||vType==12u) ? smoothstep(0.0005,0.007,od) : smoothstep(d0,d1,peakDens))
    : smoothstep(d0,d1,peakDens)*smoothstep(0.01,0.25,softAccum);
    // 云组变体(旧云雾)上限1.65 — 亮云防冲白; 烟组1.8 (#2641合并)
@@ -1248,10 +1219,6 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
   float sDensFinal=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
   alpha*=lerp(0.30, 1.0, sDensFinal/1.5);
  }
- if(vType==9u){
-  alpha=clamp(max(alpha, length(accum)*0.55*vColor.a*lifeFade*bodyFade),0.0,1.4);
-  rgb*=lerp(0.55,1.0,clamp(alpha*1.2,0.0,1.0));
- }
  if(vType==10u)
   alpha=clamp(max(alpha, dot(accum,float3(0.4,0.35,0.1))*0.45*vColor.a*lifeFade*bodyFade),0.0,1.2);
 }
@@ -1295,7 +1262,8 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     float endFade = birthFade * deathFade * vNearFade;
  // 体积: 靠 dens 软边界消盒轮廓
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
-  if(vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
+  if(vType==7u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
+   // (#2919)vType9闪电槽退役 — 不在体积raymarch列表
    // vType==6为实体鱼群mesh, 不在体积raymarch列表(否则鱼被雾化劫持→暗灰像素)
    if((vType==11u||vType==12u||vType==10u) && !gl_FrontFacing) discard;
   // fix: volBox side faces (+-X/+-Y) project as thin strips under flat ext due to perspFactor
@@ -1327,9 +1295,7 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
     fragSet(float4(col*aOut, aOut));
   } else {
    if(a<0.004)discard;
-   // 闪电: 非预乘, 配合 SRC_ALPHA,ONE 只乘一次 a
-   if(vType==9u) fragSet(float4(rgb * atmosW, clamp(a,0.0,1.0)));
-   else fragSet(float4(rgb*a, a));
+   fragSet(float4(rgb*a, a));
   }
   return;
  }

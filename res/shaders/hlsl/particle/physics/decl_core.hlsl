@@ -195,7 +195,8 @@ cbuffer PhysicsParams : register(b1) {
     int   uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
     float uOceanHorizon;  // #10287 海洋几何地平线图片v(-1=无效; 浮叶贴面锚,
                           // dx11ocean::oceanHorizonV — 水流模式替代B.x天际线)
-    int   _padB1_5;
+    float uHumidity;      // (#2919)空气湿度0~1 (云覆盖率/云层密度/雨强度合成) —
+                          //         电场(sv7)电离放电判定; 原_padB1_5垫片槽
     // --- int数组(4个/reg打包, 经索引helper访问) ---
     // 清除指定发射器所有存量粒子 (面板删除slot→该slot粒子立刻消亡);
     // 粒子 extra.y=发射器槽位(稳定槽位: ==CPU数组下标, 增删不移位);
