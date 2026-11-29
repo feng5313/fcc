@@ -7939,16 +7939,13 @@ static void handleCanvasInteraction(){
             }
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
             s_pendingCurveHistory=true;
-            // (#2920) 建层后按层序重建overlay: 新层插入位置(非矢量线框=活动层
-            // 上方, 矢量图线框=末尾)与overlay尾部追加序不一致时(非topMost插入
-            // 必错位, topMost末尾插入巧合一致), overlay曲线序≠层序展开序 →
-            // 下一帧锚点回写按层序映射张冠李戴: 新层锚点被既有曲线覆盖, 原矢量
-            // 图线框层锚点被新曲线覆盖(右键画出矢量图线框+原矢量线框降级为
-            // 非矢量)。层=权威, 走唯一重建入口(基线/蒙版内部同步, 与分离/
-            // 截断/合并改层路径同模式)
-            syncOverlayFromCurveLayers();
+            // (#2759) 建层后结构基线更新
             part=curveParticipationInfo(ctx);
-            curCount=(int)curves.size();
+            s_prevPartSig=part.sig;
+            s_prevPartTotal=part.totalCurves;
+            s_lastTotalCurves=part.totalCurves;
+            curCount=part.totalCurves;
+            s_curveMaskDirty=true; // 新曲线 → mask需要重建
             } else if(curCount<part.totalCurves){
             // (#2759/#13506) 曲线减少(overlay删除了曲线): 按"锚点内容精确匹配"
             // 定位被删曲线并移除。编辑器内删除路径(删曲线/剪切/Ctrl+D清除选区)不改动
