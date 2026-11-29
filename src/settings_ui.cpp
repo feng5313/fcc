@@ -1300,7 +1300,7 @@ static void jsonToConfig(const json &j) {
     try {
       if (j.contains(cat) && j[cat].contains(key))
         return j[cat][key].get<std::decay_t<decltype(def)>>();
-    } catch (...) {
+    } catch (...) { LOGW("[设置] %s.%s类型不符→回退默认\n", cat, key);
     }
     return def;
   };
@@ -1976,7 +1976,7 @@ void settingsInit(const std::string &exeDir) {
       try {
         std::filesystem::copy_file(legacyPath, s_jsonPath);
         dbgPrint("[设置] 已从旧版 icc.json 迁移到 fcc.json\n");
-      } catch (...) {}
+      } catch (...) { LOGW("[设置] icc.json→fcc.json迁移失败(用默认配置)\n"); }
     }
   }
 
@@ -1985,7 +1985,7 @@ void settingsInit(const std::string &exeDir) {
     try {
       std::ifstream ifs(s_jsonPath);
       ifs >> s_userSettings;
-    } catch (...) {
+    } catch (...) { LOGW("[设置] 读fcc.json失败(用默认配置)\n");
     }
   } else if (selfinst::g_installerMode) {
     // 已安装配置继承(仅内存, 不复制文件): 接收方装过 fcc 时分享/安装
@@ -1999,7 +1999,7 @@ void settingsInit(const std::string &exeDir) {
         try {
           std::ifstream ifs(inst);
           ifs >> s_userSettings;
-        } catch (...) {
+        } catch (...) { LOGW("[设置] 读已安装LOCALAPPDATA fcc.json失败(不继承)\n");
         }
       }
     }
@@ -2021,7 +2021,7 @@ void settingsInit(const std::string &exeDir) {
       if (s_userSettings.is_object() && s_userSettings.contains("config_version") &&
           s_userSettings["config_version"].is_number_integer())
         before = s_userSettings["config_version"].get<int>();
-    } catch (...) {
+    } catch (...) { LOGW("[设置] 读config_version失败(视为0, 交给迁移链)\n");
     }
     int after = compat::migrateConfigJson(s_userSettings);
     if (after >= 0 && after != before)
@@ -2164,7 +2164,7 @@ static void settingsCollectPresetsAndKeybinds() {
       kbArr.push_back(el);
     }
     s_userSettings["keybindings"] = kbArr;
-  } catch (...) {
+  } catch (...) { LOGW("[设置] preset/keybind收集异常(preset或键位未持久化)\n");
   }
 }
 
@@ -2175,16 +2175,22 @@ void settingsSave() {
   s_configDirty = true;
 }
 
-// 真正的全量写盘（原 settingsSave 逻辑；preset/keybind 收集见共享函数）
-void settingsSaveNow() {
+// §5-1 diff化快照：上次成功写出的设置对象（主线程路径：settingsTick /
+// desktop_wallpaper persistConfig）。初始 null 永不等于对象 → 首次必写；
+// settingsFlushPending（退出快写 dump(-1)）置回 null 使快照失效。
+static json s_lastSavedSettings;
+
+// 真正的全量写盘（原 settingsSave 逻辑；preset/keybind 收集见共享函数）。
+// §5-1: merge 结果与上次快照深比较，无变化则跳过 dump(2)+写盘（滑块每帧置脏
+// 但值不变时不再反复序列化 500+ key）。返回 true = 本次确实落盘。
+bool settingsSaveNow() {
   if (s_settingsReadOnly)   // (#2220) gen 只读: 不落盘
-    return;
+    return false;
   if (s_jsonPath.empty())
-    return;
+    return false;
   // 持久化前先更新全局物理默认值快照(仅当前图片无专有参数时)，
   // 确保configToJson()中使用gp读取的物理值是最新的全局默认值
   updateGlobalPhysicsDefaults();
-  FileWriteGuard writeGuard;
   try {
     // 粒子自定义 preset → g_config + 键位绑定 → s_userSettings（抽取共享）
     settingsCollectPresetsAndKeybinds();
@@ -2193,10 +2199,31 @@ void settingsSaveNow() {
     for (auto &[key, val] : cfg.items()) {
       s_userSettings[key] = val;
     }
+    if (s_userSettings == s_lastSavedSettings)   // 逐键等值 → 免 dump 免写盘
+      return false;
+    std::string dumped = s_userSettings.dump(2);
+    FileWriteGuard writeGuard;                   // 只有真正写盘才计入退出守卫
     std::ofstream ofs(s_jsonPath);
-    ofs << s_userSettings.dump(2);
-  } catch (...) {
+    if (!ofs) {
+      LOGW("[设置] settingsSaveNow 打开 %s 失败\n", s_jsonPath.c_str());
+      return false;
+    }
+    ofs << dumped;
+    ofs.close();
+    if (!ofs) {
+      LOGW("[设置] settingsSaveNow 写出 %s 失败\n", s_jsonPath.c_str());
+      return false;
+    }
+    s_lastSavedSettings = s_userSettings;   // 拷贝快照(s_userSettings是活动配置, 不可move)
+    return true;
+  } catch (const json::exception &e) {   // nlohmann: dump/类型/序列化错误
+    LOGW("[设置] settingsSaveNow JSON异常: %s\n", e.what());
+  } catch (const std::exception &e) {    // filesystem/bad_alloc 等标准异常
+    LOGW("[设置] settingsSaveNow 异常: %s\n", e.what());
+  } catch (...) {                        // 非标准异常
+    LOGW("[设置] settingsSaveNow 未知异常(配置未落盘)\n");
   }
+  return false;
 }
 
 // ============================================================================
@@ -2331,8 +2358,8 @@ bool settingsTick() {
     return false;
   s_configDirty = false;
   s_lastSettingsFlush = now;
-  settingsSaveNow();
-  return true;
+  // §5-1 diff化: 返回值=本帧是否真正落盘（内容无变化则未写，写盘计数由此统计）
+  return settingsSaveNow();
 }
 
 // Helper: get/set config value in fcc.json
@@ -2487,7 +2514,15 @@ void settingsFlushPending() {
       s_userSettings[key] = val;
     std::ofstream ofs(s_jsonPath, std::ios::binary | std::ios::trunc);
     ofs << s_userSettings.dump(-1);
-  } catch (...) {
+    // 退出快写用 dump(-1)且无条件写 → 快照失效（json null 永不等于对象），
+    // 下次 settingsSaveNow 必写。本函数语义不变：脏即写，不做 diff 跳过。
+    s_lastSavedSettings = json();
+  } catch (const json::exception &e) {   // nlohmann: dump/类型/序列化
+    LOGW("[设置] settingsFlushPending JSON异常: %s\n", e.what());
+  } catch (const std::exception &e) {    // filesystem/bad_alloc 等标准异常
+    LOGW("[设置] settingsFlushPending 异常: %s\n", e.what());
+  } catch (...) {                        // 非标准异常
+    LOGW("[设置] settingsFlushPending 未知异常(退出配置可能未落盘)\n");
   }
 }
 
@@ -2537,10 +2572,10 @@ bool tipsDismissedLoad(std::unordered_set<uint64_t> &out) {
         if (!v.is_string()) continue;
         try {
           out.insert((uint64_t)std::stoull(v.get<std::string>(), nullptr, 16));
-        } catch (...) {}
+        } catch (...) { LOGW("[设置] dismissedTips哈希解析失败(跳过该条)\n"); }
       }
     }
-  } catch (...) {
+  } catch (...) { LOGW("[设置] tipsDismissedLoad异常(屏蔽集合可能为空)\n");
   }
   return true;
 }
@@ -2555,7 +2590,7 @@ void tipsDismissedStore(const std::unordered_set<uint64_t> &in) {
     }
     s_userSettings["dismissedTips"] = arr;
     settingsSave();
-  } catch (...) {
+  } catch (...) { LOGW("[设置] tipsDismissedStore异常(屏蔽集合未持久化)\n");
   }
 }
 
@@ -2576,11 +2611,11 @@ bool tipsKnownLoad(std::vector<TipKnownEntry> &out) {
           e.i18nKey = v.value("i", false);
           if (e.text.empty()) continue;   // 空文本无展示意义
           out.push_back(std::move(e));
-        } catch (...) {
+        } catch (...) { LOGW("[设置] knownTips条目解析失败(跳过该条)\n");
         }
       }
     }
-  } catch (...) {
+  } catch (...) { LOGW("[设置] tipsKnownLoad异常(已知清单可能为空)\n");
   }
   return true;
 }
@@ -2597,7 +2632,7 @@ void tipsKnownStore(const std::vector<TipKnownEntry> &in) {
     }
     s_userSettings["knownTips"] = arr;
     settingsSave();
-  } catch (...) {
+  } catch (...) { LOGW("[设置] tipsKnownStore异常(已知清单未持久化)\n");
   }
 }
 
@@ -2645,13 +2680,13 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   // 任何退出路径(WM_CLOSE/WM_QUIT/shouldExit检查/错误退出)统一先
   // 走钩子 — 排干待打印的 --lua 结果, 保证 fcc_cli 单命令输出不丢。
   if (g_fccPreExitHook) {
-    try { g_fccPreExitHook(); } catch (...) {}
+    try { g_fccPreExitHook(); } catch (...) { LOGW("[退出] preExitHook异常(强制退出路径, --lua结果可能未排干)\n"); }
     g_fccPreExitHook = nullptr;  // 只跑一次(防重入/递归退出)
   }
   // 脏配置尽量落盘；有进行中的写则最多等 waitMs，然后强杀进程。
   // 必须用 TerminateProcess：ExitProcess 会跑 DLL_PROCESS_DETACH（mpv 等常卡数秒）。
   capture::shutdownIfRecording();  // #2304: 录制中退出=同步收尾(排空+封装MP4), TerminateProcess前最后机会
-  try { settingsFlushPending(); } catch (...) {}
+  try { settingsFlushPending(); } catch (...) { LOGW("[退出] settingsFlushPending异常(配置可能未落盘, 强制退出路径)\n"); }
   if (fileWriteInFlight().load(std::memory_order_acquire) > 0)
     waitFileWritesIdle(waitMs > 0 ? waitMs : 0);
   dbgPrint("[退出] TerminateProcess\n");
@@ -2670,11 +2705,11 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   upd::requestCancel();
   watchdog::suspendMainThreadCheck();
   if (g_fccPreExitHook) {
-    try { g_fccPreExitHook(); } catch (...) {}
+    try { g_fccPreExitHook(); } catch (...) { LOGW("[退出] preExitHook异常(优雅退出路径, --lua结果可能未排干)\n"); }
     g_fccPreExitHook = nullptr;
   }
   capture::shutdownIfRecording();  // #2304: 录制中退出同步收尾(同force路径)
-  try { settingsFlushPending(); } catch (...) {}
+  try { settingsFlushPending(); } catch (...) { LOGW("[退出] settingsFlushPending异常(配置可能未落盘, 优雅退出路径)\n"); }
   fflush(stdout);
   fflush(stderr);
 #ifdef _WIN32

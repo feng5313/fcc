@@ -21,8 +21,10 @@ void applyFpsMode(int mode);
 // 500ms 节流合并驱动（每帧调用一次）。需要立即落盘用 settingsSaveNow()。
 void settingsSave();
 
-// 真正的全量写盘（粒子 preset + keybindings + pretty-print）
-void settingsSaveNow();
+// 真正的全量写盘（粒子 preset + keybindings + pretty-print）。
+// §5-1 diff化: 与上次写出快照深比较，无变化则跳过序列化与写盘。
+// 返回 true = 本次确实落盘（供写盘次数统计）。
+bool settingsSaveNow();
 
 // (#2220) 配置只读模式 — gen 进程(--gen-shader-cache 安装期预热)在内存中
 // 临时改动插件开关等(免重 DLL 开销), 退出落盘会把内存态毒化进用户 fcc.json

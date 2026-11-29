@@ -375,7 +375,7 @@ static void drainDisposeQueue(VideoPluginHandle* h) {
     }
     for (VideoPlayer* vp : batch) {
         if (!vp) continue;
-        try { vp->shutdown(); } catch (...) {}
+        try { vp->shutdown(); } catch (...) { LOGW("[mpv] drainDisposeQueue: vp->shutdown 异常\n"); }
         delete vp;
     }
     dbgPrint("[视频] #1918 后台销毁预读槽 x%zu (离主线程)\n", batch.size());
@@ -549,7 +549,7 @@ static int acquireStandbySlot(VideoPluginHandle* h, std::unique_lock<std::mutex>
             s.state = SlotState::Busy;
             s.path.clear();
             lk.unlock();
-            try { if (vp) vp->stop(); } catch (...) {}
+            try { if (vp) vp->stop(); } catch (...) { LOGW("[mpv] 抢占LRU预读槽: vp->stop 异常\n"); }
             lk.lock();
             if (victim < (int)h->slots.size() && h->slots[victim].vp == vp) {
                 h->slots[victim].state = SlotState::Idle;
@@ -914,7 +914,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     if (!vp || h->workerStop.load(std::memory_order_acquire) ||
         epochAtStart != h->prefetchEpoch.load(std::memory_order_acquire)) {
         if (vp) {
-            try { vp->stop(); } catch (...) {}
+            try { vp->stop(); } catch (...) { LOGW("[mpv] 预读放弃(worker停/epoch变): vp->stop 异常\n"); }
             std::lock_guard<std::mutex> lk(h->poolMu);
             markSlotIdleLocked(h, vp);
         }
@@ -941,7 +941,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
              (active->hasPendingLoadAfterRc() &&
               active->pendingLoadMatches(path.c_str())))) {
             dbgPrint("[视频] 预读放弃: 活跃槽已接管同路径: %s\n", path.c_str());
-            try { vp->stop(); } catch (...) {}
+            try { vp->stop(); } catch (...) { LOGW("[mpv] 预读放弃(活跃槽已接管同路径): vp->stop 异常\n"); }
             std::lock_guard<std::mutex> lk(h->poolMu);
             markSlotIdleLocked(h, vp);
             return;
@@ -985,7 +985,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         h->slots[idx].loadId != myLoadId ||
         h->slots[idx].path != path;
     if (stale || !ok) {
-        try { vp->stop(); } catch (...) {}
+        try { vp->stop(); } catch (...) { LOGW("[mpv] 预读stale或loadFile失败: vp->stop 异常\n"); }
         markSlotIdleLocked(h, vp);
         return;
     }
@@ -1034,7 +1034,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
             h->slots[idx2].loadId != myLoadId ||
             h->slots[idx2].path != path;
         if (stale2) {
-            try { vp->stop(); } catch (...) {}
+            try { vp->stop(); } catch (...) { LOGW("[mpv] 首帧等待后stale: vp->stop 异常\n"); }
             markSlotIdleLocked(h, vp);
             return;
         }
@@ -1053,7 +1053,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     // 这样不会占用一个 Ready 名额，下次 acquireStandbySlot 立刻可复用。
     if (!pathInFocus(h, path)) {
         lk.unlock();
-        try { vp->stop(); } catch (...) {}
+        try { vp->stop(); } catch (...) { LOGW("[mpv] 预读完成但离开焦点丢弃: vp->stop 异常\n"); }
         lk.lock();
         const int dropIdx = findSlotIndexByVp(h, vp);
         if (dropIdx >= 0) {
@@ -1229,7 +1229,7 @@ static void stopPrefetchWorker(VideoPluginHandle* h) {
         }
     }
     for (VideoPlayer* vp : abortList) {
-        try { vp->stop(); } catch (...) {}
+        try { vp->stop(); } catch (...) { LOGW("[mpv] 停预读worker打断在途load: vp->stop 异常\n"); }
     }
 
     if (h->worker.joinable()) h->worker.join();
@@ -1276,7 +1276,7 @@ void vp_destroy(VideoPluginHandle* h) {
         }
         for (VideoPlayer* vp : players) {
             if (!vp) continue;
-            try { vp->shutdown(); } catch (...) {}
+            try { vp->shutdown(); } catch (...) { LOGW("[mpv] vp_destroy全部槽: vp->shutdown 异常\n"); }
             delete vp;
         }
     } catch (...) {
@@ -1391,11 +1391,11 @@ void vp_shutdown(VideoPluginHandle* h) {
         }
         for (VideoPlayer* vp : extras) {
             if (!vp) continue;
-            try { vp->shutdown(); } catch (...) {}
+            try { vp->shutdown(); } catch (...) { LOGW("[mpv] vp_shutdown非活跃槽: vp->shutdown 异常\n"); }
             delete vp;
         }
         if (keep) {
-            try { keep->shutdown(); } catch (...) {}
+            try { keep->shutdown(); } catch (...) { LOGW("[mpv] vp_shutdown保留活跃槽: keep->shutdown 异常\n"); }
         }
     } catch (...) { dbgPrint("[插件] vp_shutdown 异常(已捕获)\n"); }
 }
@@ -1635,7 +1635,7 @@ void vp_release_path(VideoPluginHandle* h, const char* path) {
         }
     }
     for (auto& [idx, vp] : toStop) {
-        try { vp->stop(); } catch (...) {}
+        try { vp->stop(); } catch (...) { LOGW("[mpv] 按路径停匹配预读槽: vp->stop 异常\n"); }
         std::lock_guard<std::mutex> lk(h->poolMu);
         if (idx >= 0 && idx < (int)h->slots.size() && h->slots[idx].vp == vp) {
             h->slots[idx].state = SlotState::Idle;
@@ -1692,7 +1692,7 @@ void vp_stop(VideoPluginHandle* h) {
     try {
         // 切到静止图：停活跃；预读槽保留（仍受内存驱逐）
         if (h->player) h->player->stop();
-    } catch (...) {}
+    } catch (...) { LOGW("[mpv] vp_stop活跃播放器: player->stop 异常\n"); }
 }
 
 bool vp_render_to_fbo(VideoPluginHandle* h, unsigned int fbo, int w, int hgt) {
@@ -1729,7 +1729,7 @@ void vp_release_sw(VideoPluginHandle* h) {
     if (!h || !h->player) return;
     try {
         h->player->releaseSWFrame();
-    } catch (...) {}
+    } catch (...) { LOGW("[mpv] vp_release_sw: releaseSWFrame 异常\n"); }
 }
 
 bool vp_copy_latest_sw(VideoPluginHandle* h, uint8_t* outPixels, int* outW, int* outH) {
@@ -1766,7 +1766,7 @@ void vp_release_gpu_frame(VideoPluginHandle* h) {
     if (!h || !h->player) return;
     try {
         h->player->releaseGpuFrame();
-    } catch (...) {}
+    } catch (...) { LOGW("[mpv] vp_release_gpu_frame: releaseGpuFrame 异常\n"); }
 }
 
 bool vp_is_ready(VideoPluginHandle* h) {
@@ -1861,7 +1861,7 @@ bool vp_has_new_frame(VideoPluginHandle* h) {
 }
 
 void vp_set_volume(VideoPluginHandle* h, int vol) {
-    if (h && h->player) try { h->player->setVolume(vol); } catch(...) {}
+    if (h && h->player) try { h->player->setVolume(vol); } catch(...) { LOGW("[mpv] vp_set_volume→setVolume 异常\n"); }
 }
 
 int vp_volume(VideoPluginHandle* h) {
@@ -1869,15 +1869,15 @@ int vp_volume(VideoPluginHandle* h) {
 }
 
 void vp_seek(VideoPluginHandle* h, double seconds) {
-    if (h && h->player) try { h->player->seek(seconds); } catch(...) {}
+    if (h && h->player) try { h->player->seek(seconds); } catch(...) { LOGW("[mpv] vp_seek→seek 异常\n"); }
 }
 
 void vp_seek_relative(VideoPluginHandle* h, double delta) {
-    if (h && h->player) try { h->player->seekRelative(delta); } catch(...) {}
+    if (h && h->player) try { h->player->seekRelative(delta); } catch(...) { LOGW("[mpv] vp_seek_relative→seekRelative 异常\n"); }
 }
 
 void vp_set_speed(VideoPluginHandle* h, double speed) {
-    if (h && h->player) try { h->player->setSpeed(speed); } catch(...) {}
+    if (h && h->player) try { h->player->setSpeed(speed); } catch(...) { LOGW("[mpv] vp_set_speed→setSpeed 异常\n"); }
 }
 
 double vp_speed(VideoPluginHandle* h) {
@@ -1886,11 +1886,11 @@ double vp_speed(VideoPluginHandle* h) {
 }
 
 void vp_toggle_pause(VideoPluginHandle* h) {
-    if (h && h->player) try { h->player->togglePause(); } catch(...) {}
+    if (h && h->player) try { h->player->togglePause(); } catch(...) { LOGW("[mpv] vp_toggle_pause→togglePause 异常\n"); }
 }
 
 void vp_set_paused(VideoPluginHandle* h, bool paused) {
-    if (h && h->player) try { h->player->setPaused(paused); } catch(...) {}
+    if (h && h->player) try { h->player->setPaused(paused); } catch(...) { LOGW("[mpv] vp_set_paused→setPaused 异常\n"); }
 }
 
 bool vp_is_paused(VideoPluginHandle* h) {
@@ -1909,7 +1909,7 @@ double vp_position(VideoPluginHandle* h) {
 }
 
 void vp_set_loop(VideoPluginHandle* h, bool loop) {
-    if (h && h->player) try { h->player->setLoop(loop); } catch(...) {}
+    if (h && h->player) try { h->player->setLoop(loop); } catch(...) { LOGW("[mpv] vp_set_loop→setLoop 异常\n"); }
 }
 
 bool vp_loop(VideoPluginHandle* h) {
@@ -1936,14 +1936,14 @@ bool vp_track_info(VideoPluginHandle* h, int idx,
 }
 
 void vp_set_sid(VideoPluginHandle* h, int id) {
-    if (h && h->player) try { h->player->setSid(id); } catch(...) {}
+    if (h && h->player) try { h->player->setSid(id); } catch(...) { LOGW("[mpv] vp_set_sid→setSid 异常\n"); }
 }
 int vp_get_sid(VideoPluginHandle* h) {
     if (!h || !h->player) return 0;
     try { return h->player->getSid(); } catch(...) { return 0; }
 }
 void vp_set_aid(VideoPluginHandle* h, int id) {
-    if (h && h->player) try { h->player->setAid(id); } catch(...) {}
+    if (h && h->player) try { h->player->setAid(id); } catch(...) { LOGW("[mpv] vp_set_aid→setAid 异常\n"); }
 }
 int vp_get_aid(VideoPluginHandle* h) {
     if (!h || !h->player) return 0;
@@ -1955,7 +1955,7 @@ int vp_audio_channels(VideoPluginHandle* h) {
     try { return h->player->getAudioChannels(); } catch(...) { return 2; }
 }
 void vp_set_audio_channels(VideoPluginHandle* h, const char* mode) {
-    if (h && h->player) try { h->player->setAudioChannels(mode); } catch(...) {}
+    if (h && h->player) try { h->player->setAudioChannels(mode); } catch(...) { LOGW("[mpv] vp_set_audio_channels→setAudioChannels 异常\n"); }
 }
 void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
     if (!h || !h->player || !buf || buf_sz <= 0) { if (buf && buf_sz>0) buf[0]=0; return; }
@@ -1967,7 +1967,7 @@ void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
 
 // ---- Audio balance (stereo pan) ----
 void vp_set_audio_balance(VideoPluginHandle* h, float balance) {
-    if (h && h->player) try { h->player->setAudioBalance(balance); } catch(...) {}
+    if (h && h->player) try { h->player->setAudioBalance(balance); } catch(...) { LOGW("[mpv] vp_set_audio_balance→setAudioBalance 异常\n"); }
 }
 float vp_get_audio_balance(VideoPluginHandle* h) {
     if (!h || !h->player) return 0.0f;
@@ -1976,12 +1976,12 @@ float vp_get_audio_balance(VideoPluginHandle* h) {
 
 // ---- Equalizer (multi-band) ----
 void vp_set_equalizer(VideoPluginHandle* h, const float* freqs, const float* gains, int count) {
-    if (h && h->player) try { h->player->setEqualizer(freqs, gains, count); } catch(...) {}
+    if (h && h->player) try { h->player->setEqualizer(freqs, gains, count); } catch(...) { LOGW("[mpv] vp_set_equalizer→setEqualizer 异常\n"); }
 }
 
 // ---- VR stereo mode (video filter chain) ----
 void vp_set_stereo_mode(VideoPluginHandle* h, int mode) {
-    if (h && h->player) try { h->player->setStereoMode(mode); } catch(...) {}
+    if (h && h->player) try { h->player->setStereoMode(mode); } catch(...) { LOGW("[mpv] vp_set_stereo_mode→setStereoMode 异常\n"); }
 }
 
 // ---- Music cover browsing ----
@@ -2030,7 +2030,7 @@ void vp_music_cover_label(VideoPluginHandle* h, char* buf, int buf_sz) {
 }
 void vp_music_cover_reset(VideoPluginHandle* h) {
     try { s_coverBrowser.reset(); }
-    catch(...) {}
+    catch(...) { LOGW("[mpv] vp_music_cover_reset→CoverBrowser.reset 异常\n"); }
 }
 bool vp_music_cover_source_path(VideoPluginHandle* h, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return false;
@@ -2050,7 +2050,7 @@ bool vp_music_cover_raw_data(VideoPluginHandle* h, const uint8_t** outData, int*
 }
 void vp_music_cover_select(VideoPluginHandle* h, int idx) {
     try { s_coverBrowser.select(idx); }
-    catch(...) {}
+    catch(...) { LOGW("[mpv] vp_music_cover_select→CoverBrowser.select 异常\n"); }
     // 用户从封面弹出框主动选择 → 标记需要持久化
     s_userSelectedCover = true;
 }
@@ -2186,7 +2186,7 @@ void vp_music_lyrics_current_line(VideoPluginHandle* h, double pos, char* buf, i
         std::string line = s_lyrics.currentLine(pos);
         strncpy(buf, line.c_str(), buf_sz - 1);
         buf[buf_sz - 1] = 0;
-    } catch(...) {}
+    } catch(...) { LOGW("[mpv] vp_music_lyrics_current_line→Lyrics.currentLine 异常\n"); }
 }
 void vp_music_lyrics_line_at_offset(VideoPluginHandle* h, double pos, int offset, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return;
@@ -2195,7 +2195,7 @@ void vp_music_lyrics_line_at_offset(VideoPluginHandle* h, double pos, int offset
         std::string line = s_lyrics.lineAtOffset(pos, offset);
         strncpy(buf, line.c_str(), buf_sz - 1);
         buf[buf_sz - 1] = 0;
-    } catch(...) {}
+    } catch(...) { LOGW("[mpv] vp_music_lyrics_line_at_offset→Lyrics.lineAtOffset 异常\n"); }
 }
 
 // ---- Music lyrics multi-source ----
@@ -2209,7 +2209,7 @@ void vp_music_lyrics_source_label(VideoPluginHandle* h, int idx, char* buf, int 
         std::string label = s_lyrics.sourceLabel(idx);
         strncpy(buf, label.c_str(), buf_sz - 1);
         buf[buf_sz - 1] = 0;
-    } catch(...) {}
+    } catch(...) { LOGW("[mpv] vp_music_lyrics_source_label→Lyrics.sourceLabel 异常\n"); }
 }
 int vp_music_lyrics_selected_source(VideoPluginHandle* h) {
     return s_lyrics.selectedSource();
