@@ -19,7 +19,7 @@
 | 锁 | lock_guard/unique_lock/shared_lock 1,011 / 84；热点 lua_plugin 68、texture_cache 57、particle_registry 52、video_player 43、plugin_host 40 |
 | GL 遗留死体 | ~~`FCC_USE_DX11` 恒定义（CMakeLists:179 + :817）→ 三态极性栈实测可判定条件 249 处、**死体 ≈983 行 / 29 文件**~~ **已清零(#2914 序6)**：当轮复算可判定条件 250 / 死体 1219 行（含空行与注释行口径），删除共 1810 行（指令行与空支折叠一并移除），复扫死体=0；`gl_helpers.cpp/h` 出构建并删除，存活符号迁 `src/tex_limits.h` |
 | CI | `.github/workflows/ci.yml`：`branches:[master]`@L15/L17（仓库无 master → main 永不触发）；test job `continue-on-error:true`@L76；`--auto-test`@L105 / `--test-all`@L113 **src 无实现**；GL4.3 陈旧文本 L8/L76 |
-| 构建 | CMakeLists 无 `target_precompile_headers`、无 `UNITY_BUILD`；`cmake_minimum_required(VERSION 3.15)`@:1（另一处 @:318）；include 膨胀 main_dx11 126、settings_ui 80、renderer 74、plugin_host 73（189 TU）；Release `/O2 /Ob2`，无 `/GL` |
+| 构建 | CMakeLists 无 `target_precompile_headers`、无 `UNITY_BUILD`；`cmake_minimum_required(VERSION 3.15)`@:1（项目内仅此一处命令，`:318` 是注释行 — #2913 实测更正）；include 膨胀 main_dx11 126、settings_ui 80、renderer 74、plugin_host 73（189 TU）；Release `/O2 /Ob2`，无 `/GL` |
 | COM | `ComPtr<>` 40 / 8 文件（image_bgm、webm/audio_codec、videoenc×5、firework_sfx）；**DX11 渲染域 ComPtr = 0**；裸 `ID3D11*` 声明 1,553~1,697 / 53~55（render_backend_dx11 275、particle_system.h 147、dx11_context 124、dx11_sky 108） |
 | 轮询 | `Sleep/sleep_for/sleep_until/this_thread::sleep` 146 / 47（video_player 25、main_dx11 12、model_rpc 9、plugin_host 9） |
 | I/O | `fopen/_wfopen/_open/_s` 122 / 42；打开后无失败判定候选下界 24 / 13（lua_plugin 5、editor 4、log 3）；按密度：image_save 13、lua_plugin 12、dx11_context 8、editor 8 |
@@ -37,7 +37,8 @@
    - ① 先给全部 3rd/工具目标显式钉回 `/W1`：已有显式项 animated_gif:372、libwebm:397、psd_sdk:433、clipper2:447、libraw:544、ufbx:553、fastgltf:575、imgui:623；需补 `target_compile_options(... PRIVATE /W1)` 的纯继承目标 nlohmann_json(:186)、libwebp(:207)、libavif(:320)、opus(:593)、freetype(:635)。
    - ② 再升全局 `:141`。
    - ③ `/W4 + /sdl` 为长期目标，存量规模需一次全量编译清点（§9 G-5）。
-4. **PCH**：`target_precompile_headers(fcc ...)`，覆盖 windows.h/d3d11.h/imgui/json 等重头（189 TU，main_dx11 include 126）。前置：`cmake_minimum_required` **两处**（`:1` 与 `:318`）同步抬到 **3.16**（该命令自 3.16 引入；本机 CMake 4.3.3 在 min 3.15 实测可 configure+build，抬版是稳妥语义要求）。收益以全量编译时长前后对比衡量，不预设时长。
+4. **PCH**：`target_precompile_headers(fcc ...)`，覆盖 windows.h/d3d11.h/imgui/json 等重头（189 TU，main_dx11 include 126）。前置：`cmake_minimum_required` `:1` 抬到 **3.16**（项目内仅此一处命令；本机 CMake 4.3.3 在 min 3.15 实测亦可 configure+build，抬版是稳妥语义要求）。收益以全量编译时长前后对比衡量。
+   - **#2913 序4 实测：已落地**（commit `338160982`）。`src/fcc_pch.h` = windows.h(含 WIN32_LEAN_AND_MEAN/_WIN32_WINNT 0x0A00/NOMINMAX)+shellapi.h+d3d11.h/dxgi.h+wrl/client.h+std 9件+imgui.h+json.hpp（依据直含计数 windows.h 122/imgui.h 42/json.hpp 43/d3d11.h 18）；miniz `.c` 用 genex 排除。同口径全量重编：**无 PCH 83.9~84.8s → 有 PCH 79.7~81.0s（均值 −3.6s / −4.3%）**，BUILD OK、冒烟出图正常。三处必要修正：PCH 路径须绝对（相对→C1083）、LEAN_AND_MEAN 不拉 shellapi（wish_ui ShellExecuteW C3861）、`IMGUI_DEFINE_MATH_OPERATORS` 须先于 imgui.h（imgui_internal C2065）。副作用：per-source `/GS-` 与 PCH 共存新增 2 条 C4652（命令行覆盖 PCH，编译语义不变）。
 5. **UNITY_BUILD 单独评估**（不与 PCH 捆绑）：全仓 4 文件共 10 处 `#include "*.cpp/.inc"`（dx11_sky.cpp:711/840/844/849/853/858、dx11_ocean_fft.cpp:38+46 同一 .inc 两次、self_installer.cpp:1795、ucl_hash/HashTables.cpp:3），gl_helpers.cpp 亦为多文件 include → 这些目标须显式 `UNITY_BUILD FALSE`，否则重定义。dx11_sky/dx11_ocean_fft 属并行事务热区。
    - **#2913 序5 实测结论：不开**。合并 TU 后第三方即大量冲突（unity ON、fcc 目标级排除：683 error — LibRaw `utils_libraw.cpp`/`open.cpp` 跨 TU 宏与成员访问崩坏 C2059/C2039、avif_obj 的 libyuv `Abs(int)` C2084 重定义），收益无从谈起；且与 PCH 同口径时长对比为负（见 §9 G-8）。开关与 fcc 排除面已落 CMakeLists（`FCC_UNITY_BUILD`/`FCC_UNITY_BUILD_FCC`，默认 OFF），逐文件 `SKIP_UNITY_BUILD_INCLUSION` 就位；开启前置＝先做符号/宏隔离改造（§3-2 样板抽取 + 3rd vendored 源逐库验证）。
 6. **push 积压**：main ahead 93 commits，按功能批次 push。
@@ -138,10 +139,10 @@
 
 | # | 项 | 引用 | 验收 |
 |---|---|---|---|
-| 1 | CI yml：`branches:[main]` + 硬门禁 + GL4.3 注释清理 | §2-1 | main push 自动出红/绿；注入失败必须红 |
-| 2 | `catch(...)` 补日志（mpv→settings_ui→curve）+ settingsSaveNow 分层捕获与 diff 化 | §2-2、§5-1 | 空体归零；写盘次数↓；帧间隔无回归 |
-| 3 | 3rd 钉 `/W1` → 全局 `/W3` | §2-3 | 3rd 输出无 /W3 噪声；无新增 error |
-| 4 | PCH（含 `CMakeLists:1`+`:318` min→3.16） | §2-4 | 全量编译时长前后对比数据；行为零变化 |
+| 1 | CI yml：`branches:[main]` + 硬门禁 + GL4.3 注释清理 | §2-1 | **已完成(#2912 `eea41c79f`)**：main push 自动出红/绿；注入失败必须红 |
+| 2 | `catch(...)` 补日志（mpv→settings_ui→curve）+ settingsSaveNow 分层捕获与 diff 化 | §2-2、§5-1 | **已完成(#2912 `7a9d03730`)**：热点空体归零 60 处；同值置脏跳过写盘（mtime/md5 不变）、异值必写 |
+| 3 | 3rd 钉 `/W1` → 全局 `/W3` | §2-3 | **已完成(#2913 `2a2635798`)**：`fcc_pin_warning_level()` 剔继承再钉唯一级别（D9025=0）；3rd/插件实测 Level1；偏差＝nlohmann_json INTERFACE 无 TU 不钉 |
+| 4 | PCH（`CMakeLists:1` min→3.16） | §2-4 | **已完成(#2913 `338160982`)**：同口径全量重编 83.9~84.8s → 79.7~81.0s（−4.3%）；冒烟出图正常 |
 | 5 | UNITY_BUILD 单独试跑（4 文件显式 FALSE） | §2-5 | **已完成(#2913)=不开**：unity ON 两种形态分别 683/265 error（3rd 与 fcc 符号冲突，见 §9 G-8），无收益可测；开关+4 文件排除面已落 CMakeLists，默认 OFF |
 | 6 | GL 死代码清理（先跑极性栈脚本 + 存活符号迁移 + 文档同步） | §3-1 | **已完成(#2914)**：死体 1219 行清零、共删 1810 行、`contour_fit_gpu.cpp` DX11 主体 md5 未变；gl_helpers 出构建、GLTexture→TexCacheEntry、文档同步 |
 | 7 | 并发契约：invalidateTexture 补锁、`*Locked`+断言、锁序表、detach 审计 | §4 | debug-server 断言零触发；新增并发单测 |
