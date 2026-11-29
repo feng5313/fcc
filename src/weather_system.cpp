@@ -1215,6 +1215,9 @@ void syncWeatherParticles(float dt) {
             c.vfxB = signKV;         // 电场强度(万伏/米, 带号)
             c.vfxC = 1.0f;           // 充能时间(s) — 回击间隔
             c.maxParticles = 1;    // 每侧1粒 — 多粒重叠画布会把贯通电弧区糊成死白团
+            c.colorAlpha = particles::kFieldBodyAlpha;   // (#14862)本体全透明(只放电辉光可见)
+            c.glowR = particles::kFieldGlowR; c.glowG = particles::kFieldGlowG;
+            c.glowB = particles::kFieldGlowB;            // (#14861)紫罗兰电离基调
             c.emitRate = lRate;
             return c;
         };

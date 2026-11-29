@@ -2,6 +2,8 @@
 // hlsl/particle/fs_particle.hlsl — billboard pass 片元着色器
 // (DX11 移植自 glsl/particle/fs_particle.glsl, 逐段忠实转换)
 // ============================================================================
+// build-bump 2919-11: shader磁盘缓存键=FNV(入口源文本), 改被include文件须改本行才失效重编
+
 // 绑定 (规范表2A/2C/2D):
 //   t32 Texture2DArray uTextureAtlas  — 分页atlas(层=页) (GL unit0), 采样 s0(linear+clamp)
 //   t34 Texture2D       uAtmosMask    — 大气/障碍mask (GL unit2), 采样 s0

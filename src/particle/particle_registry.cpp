@@ -1200,6 +1200,8 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
         cfg.vfxC = kFieldDefaultChargeSec;
         cfg.vfxD = 0.9f;
         cfg.vfxE = 0.0f;
+        cfg.colorAlpha = kFieldBodyAlpha;   // (#14862)本体全透明球(自定义色透明度才显示)
+        cfg.glowR = kFieldGlowR; cfg.glowG = kFieldGlowG; cfg.glowB = kFieldGlowB;  // (#14861)紫罗兰基调
         cfg.massOverride = 0.0f;
         cfg.sizeOverride = kFieldBodySizePx;
         cfg.speedOverride = 2.0f;
@@ -1208,7 +1210,7 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
         cfg.posX = cfg.posY = cfg.posZ = 0.0f;
         cfg.sizeX = cfg.sizeY = cfg.sizeZ = 0.0f;   // 精确点(半径槽=影响范围语义)
         cfg.emitRate = 2.0f;
-        cfg.maxParticles = 6;
+        cfg.maxParticles = 1;   // 一个电场=一个电极球(多粒同固定点会叠成死白团#14861)
     }
     // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值(register_type
     // defaults={字段=值}) — 硬编码默认之后/json覆盖之前应用(json显式字段获胜)

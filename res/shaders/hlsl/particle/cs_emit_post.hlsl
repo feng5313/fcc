@@ -230,7 +230,7 @@
         float erE = e.dirCone.z;
         float sgnE = (e.extraParams.z < 0.5) ? (rnd() * 2.0 - 1.0) * 1000.0
                                              : e.velParams.y;
-        p.extra2 = float4(1.0, 0.0, rnd() * 1e5, sgnE);
+        p.extra2 = float4(1.0, 0.11, rnd() * 1e5, sgnE);   // y=出生活动量(防重生~1s暗窗, ≈BOLT_DUR/2)
         p.extra3 = float4(0.0, 0.0, erE, erE);   // z/w=影响半径px(出生快照, CS逐帧更新w)
     }
     // #12295 摆放模式出生即钉: 冻结发射器(emitShift.z=1)首帧(帧序=

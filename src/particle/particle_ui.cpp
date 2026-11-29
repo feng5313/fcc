@@ -864,8 +864,8 @@ static float sparkBlinkDefault(int sv) {
 static void applySparkFieldDefaults(int& count, int& mode, float& rate, float& size,
                                     float& life, float& speed, float& mass,
                                     float& radius, float& vfxA, float& vfxB,
-                                    float& vfxC) {
-  count = 6;   // 默认单源常驻; 上限见particleCountCapOf(16)
+                                    float& vfxC, float& alpha) {
+  count = 1;   // 一个电场=一个电极球(同固定点多粒叠加会成死白团#14861); 上限见particleCountCapOf(16)
   mode = 4;    // 固定位置
   rate = 2.0f;
   life = 30.0f;                 // 顶格≈无限(电场常驻, 能量态不被重生打断)
@@ -876,6 +876,7 @@ static void applySparkFieldDefaults(int& count, int& mode, float& rate, float& s
   vfxA = particles::kFieldBlinkDefaultHz;
   vfxB = particles::kFieldDefaultStrengthKV;
   vfxC = particles::kFieldDefaultChargeSec;
+  alpha = particles::kFieldBodyAlpha;   // (#14862)本体全透明球(自定义色透明度才显示)
 }
 
 // 流光·彩虹(sv9)亮度默认 — 单一来源(setPanelVariant/switchVariant/
@@ -1043,10 +1044,10 @@ void ParticleUI::setPanelVariant(int texIdx) {
     if (ssv == particles::kSparkFieldVariant) {   // (#2919)电场: 专属默认(单源helper)
       applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
                               paramSize_, paramLife_, paramSpeed_, paramMass_,
-                              emitRadius_, vfxA_, vfxB_, vfxC_);
+                              emitRadius_, vfxA_, vfxB_, vfxC_, paramAlpha_);
       emitPosX_ = 0.5f;
       emitPosY_ = 0.5f;
-      glowR_ = 0.2196f; glowG_ = 0.7412f; glowB_ = 0.9725f;  // 电离光晕默认#38bdf8
+      glowR_ = particles::kFieldGlowR; glowG_ = particles::kFieldGlowG; glowB_ = particles::kFieldGlowB;  // (#14861)紫罗兰基调
     }
     if (ssv == 0) {
       // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
@@ -1212,6 +1213,9 @@ float ParticleUI::defaultAlphaOf(int typeIdx, int texIdx) const {
   } else if (typeIdx == (int)ParticleType::Smoke) {
     // #12791 烟雾变体默认不透明度(单一来源; 随机模式=1.0)
     a = (texIdx > 0) ? smokeVariantDefaultAlpha(texIdx - 1) : 1.0f;
+  } else if (typeIdx == (int)ParticleType::Spark &&
+             texIdx == particles::kSparkFieldVariant + 1) {
+    a = particles::kFieldBodyAlpha;   // (#14862)电场本体=全透明球(取消自定义色也回全透明)
   } else if (typeIdx >= (int)ParticleType::Count && typeIdx < kMaxParticleTypes) {
     // 动态注册类型声明默认(register_type defaults={alpha=值}; 驼峰/蛇形同键)
     const TypeMeta *tm = ParticleRegistry::instance().getTypeMeta(typeIdx);
@@ -3538,10 +3542,10 @@ void ParticleUI::renderUI() {
       if (ssv == particles::kSparkFieldVariant) {   // (#2919)电场: 专属默认(单源helper)
         applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
                                 paramSize_, paramLife_, paramSpeed_, paramMass_,
-                                emitRadius_, vfxA_, vfxB_, vfxC_);
+                                emitRadius_, vfxA_, vfxB_, vfxC_, paramAlpha_);
         emitPosX_ = 0.5f;
         emitPosY_ = 0.5f;
-        glowR_ = 0.2196f; glowG_ = 0.7412f; glowB_ = 0.9725f;
+        glowR_ = particles::kFieldGlowR; glowG_ = particles::kFieldGlowG; glowB_ = particles::kFieldGlowB;
       }
       if (ssv == 0) {
         // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +
@@ -3794,10 +3798,10 @@ void ParticleUI::renderUI() {
           if (ssv == particles::kSparkFieldVariant) {  // (#2919)电场: 专属默认(单源)
             applySparkFieldDefaults(particleCount_, emitPositionMode_, paramEmitRate_,
                                     paramSize_, paramLife_, paramSpeed_, paramMass_,
-                                    emitRadius_, vfxA_, vfxB_, vfxC_);
+                                    emitRadius_, vfxA_, vfxB_, vfxC_, paramAlpha_);
             emitPosX_ = 0.5f;
             emitPosY_ = 0.5f;
-            glowR_ = 0.2196f; glowG_ = 0.7412f; glowB_ = 0.9725f;
+            glowR_ = particles::kFieldGlowR; glowG_ = particles::kFieldGlowG; glowB_ = particles::kFieldGlowB;
           }
           if (ssv == 0) {
             // 光影(点光): 单光源永驻 — 最大1粒子(频率10持续重生保活) +

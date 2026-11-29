@@ -165,6 +165,12 @@ inline constexpr float kFieldDefaultStrengthKV = 500.0f;
 inline constexpr float kFieldDefaultChargeSec = 10.0f;  // 充能时间默认(秒)
 inline constexpr float kFieldBlinkDefaultHz = 3.0f;     // 平均电离频率默认(Hz, vfxA)
 inline constexpr float kFieldBodySizePx = 12.0f;        // 粒子本体默认大小(px, 默认不显示)
+// (#14862)本体=全透明球状结构: 默认透明度0(完全不可见), 仅「自定义颜色」
+// 调高透明度才显示球体 — registry/面板/curve旧档/天气四处共用单一来源
+inline constexpr float kFieldBodyAlpha = 0.0f;
+// (#14861)电离辉光基调 RGB — 紫罗兰(参考图电离子球/特斯拉线圈); 与FS
+// PAL_GLOW同语义, 端部玫红由FS叠加
+inline constexpr float kFieldGlowR = 0.55f, kFieldGlowG = 0.32f, kFieldGlowB = 1.0f;
 
 /// 空气湿度 0~1 — 天空云覆盖率/云层密度 + 全屏雨强度合成 (单源, CS/面板同源)
 inline float fieldHumidity(float cloudCover, float cloudDensity, float rainIntensity) {

@@ -1682,16 +1682,23 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
         ps.paramSpeed = 2.0f;                     // 近静止出生
         ps.paramLife = 30.0f;                     // 常驻(顶格=无限)
         ps.paramEmitRate = 2.0f;
-        ps.particleCount = 6;                     // 上限见particleCountCapOf(16)
+        ps.particleCount = 1;                     // 一个电场=一个电极球(上限见particleCountCapOf(16))
         ps.emitPositionMode = 4;                  // 固定位置
         ps.emitPosX = 0.5f;
         ps.emitPosY = 0.5f;
         ps.emitRadius = 0.3f;                     // 影响范围(0=按强度自动)
+        ps.paramAlpha = particles::kFieldBodyAlpha;  // (#14862)本体全透明球(自定义色透明度才显示)
     }
     ps.smokeBrushK   = std::clamp(pj.value("smokeBrushK", ps.smokeBrushK), -1.0f, 1.0f);
     ps.glowR         = pj.value("glowR", ps.glowR);
     ps.glowG         = pj.value("glowG", ps.glowG);
     ps.glowB         = pj.value("glowB", ps.glowB);
+    // (#14861)旧闪电存档的光晕色槽(#38bdf8)语义已废 → 换电场紫罗兰基调
+    if (wasLightning) {
+        ps.glowR = particles::kFieldGlowR;
+        ps.glowG = particles::kFieldGlowG;
+        ps.glowB = particles::kFieldGlowB;
+    }
     ps.fwSfxVolume   = pj.value("fwSfxVolume", ps.fwSfxVolume);
     ps.fwMaxRandomKinds = std::clamp(pj.value("fwMaxRandomKinds", ps.fwMaxRandomKinds), 1, 10);
     ps.viewAngle     = pj.value("viewAngle", ps.viewAngle);

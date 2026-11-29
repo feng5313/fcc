@@ -215,6 +215,20 @@
     // 封顶后气动层次=落叶; 轻感由低终端速度(drag大)+高漂移系数
     // (turbFactor3.0)+风感(windFactor1.0)表达, 升降仍由质量符号管
     if(type==2u && massInv > 1.0) massInv = 1.0;
+
+    // (#2919)电场(流光sv7): 环境风力**不经massInv**直加(见下注释), 实测天气云风36
+    // 把电场粒子以≈-380px/s吹离固定发射点→越界回收→粒子反复重生(电离效果整体
+    // 飞出画面, 且异性对/同号对永远够不到彼此)。电场运动只由静电力
+    // (physics/species/field.hlsl post域)驱动: 风感度/湍流归零, 重力仍按质量表达
+    // (质量0本已重力0), 气动响应封顶1。
+    if(type==4u && svSp4 == 7u){
+        windFactor = 0.0;
+        turbFactor = 0.0;
+        if(massInv > 1.0) massInv = 1.0;
+        // 速度系数=0会让b4完全冻结积分(b4: vel+=a*dt*sparkSpdMul, pos+=v*dt*sparkSpdMul)
+        // → 静电力漂移失效(实测双电场相距540px纹丝不动)。电场至少按1积分, >1放大电动运动。
+        if(sparkSpdMul < 1.0) sparkSpdMul = 1.0;
+    }
     // === 纸片per-variant飘落参数(读一次, 质量/阻力/滑翔/摆动/扭矩块共用) ===
     // 默认 fallA=(1,1,0,0) fallB=(0,0,1,1) = 硬编码观感
     float4 paperFA = float4(1.0, 1.0, 0.0, 0.0);   // flutterMul, tumbleMul, yawSpin, swayAmp

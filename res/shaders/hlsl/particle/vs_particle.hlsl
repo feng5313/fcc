@@ -298,6 +298,10 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
             rsF = max(rsF, length(float2(pdF(pbR + 0), pdF(pbR + 1)) - pos.xy) * 1.3);
         }
         rs = clamp(rsF, 2.0, viewHalf * 1.1);
+        // (#14862)本体=全透明球状结构: 透明度实时读发射器(面板「自定义颜色」
+        // alpha改存量粒子同帧生效; 默认0=完全不可见), 与火焰/光影槽同款套路
+        int emIdFd = (int)pdF(base + 21);
+        if(emIdFd >= 0 && emIdFd < uEmitterWindCount) alpha = emitters[emIdFd].sizeDir.w;
     }
     // 光影(sv0点光)光照半径实时跟随emitter「大小」(sizeOverride=
     // lifeParams.z): 无限寿命粒子永不重生, 出生size快照会让面板/
