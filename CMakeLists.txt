@@ -138,7 +138,10 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 if(MSVC)
     message(STATUS "Compiler: MSVC ${MSVC_VERSION}")
     # MSVC 特有设置
-    add_compile_options(/utf-8 /W1 /bigobj /Zc:__cplusplus /MP /EHa)
+    # #2913 序3(docs/refine1.md §2-3): /W1 → /W3。目录级 flag 会被此后每个
+    # add_subdirectory/add_library 目标继承，第三方与工具目标在文件末尾用
+    # fcc_pin_warning_level() 统一钉回各自级别（避免 /W3+/W1 叠加 D9025）。
+    add_compile_options(/utf-8 /W3 /bigobj /Zc:__cplusplus /MP /EHa)
     # 防止 Windows.h 定义 min/max 宏干扰 std::min/std::max
     add_compile_definitions(NOMINMAX)
     # RelWithDebInfo: 优化 + PDB；Release: 明确禁止 PDB
@@ -173,6 +176,32 @@ else()
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} -g -O2")
     set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} -g -O2")
 endif()
+
+# ============================================================================
+# #2913 序3(docs/refine1.md §2-3): 警告级别钉回工具
+# ----------------------------------------------------------------------------
+# 目录级 add_compile_options(/W3) 在目标创建时固化进其 COMPILE_OPTIONS；此后
+# target_compile_options(/W1) 只是追加，cl 命令行同时出现 /W3+/W1 → 实测每个
+# TU 输出一行 "cl: 命令行 warning D9025: 正在重写/W3(用/W1)"，污染第三方输出。
+# 本函数直接改写目标 COMPILE_OPTIONS：剔除继承的 /Wn 后钉入唯一级别，零覆盖冲突。
+# ============================================================================
+function(fcc_pin_warning_level _level)
+    if(NOT MSVC)
+        return()
+    endif()
+    foreach(_targ ${ARGN})
+        if(NOT TARGET ${_targ})
+            continue()
+        endif()
+        get_target_property(_opts ${_targ} COMPILE_OPTIONS)
+        if(NOT _opts)
+            set(_opts "")
+        endif()
+        list(REMOVE_ITEM _opts "/W1" "/W2" "/W3" "/W4")
+        list(APPEND _opts "${_level}")
+        set_target_properties(${_targ} PROPERTIES COMPILE_OPTIONS "${_opts}")
+    endforeach()
+endfunction()
 
 # DX11唯一后端(#10086 GL链清除) — FCC_USE_DX11宏恒定义(共享代码#ifdef
 # 消费); 旧GL构建分支/GLFW依赖已随GL源文件一并移除
@@ -337,14 +366,15 @@ foreach(_fsv CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS)
     endforeach()
 endforeach()
 unset(_AOM_INJECTED_TOKENS)
-# fcc 全局 add_compile_options(/utf-8 /W1 ...) 在 add_subdirectory 时已初始化进
+# fcc 全局 add_compile_options(/utf-8 /W3 ...) 在 add_subdirectory 时已初始化进
 # libavif 目标属性（目录属性修改只影响之后创建的目标，对已有目标无效）：
 # - /utf-8 与 libavif 自带 /source-charset:utf-8 冲突 (cl D8016 硬错误)
-# - /W1 与 libavif avif_enable_warnings 的 /W4 叠加 (D9025 噪音)
-# → 直接从 avif_obj 目标 COMPILE_OPTIONS 移除（libavif 的 genex 项不受影响）
+# - 继承的 /Wn 与 libavif avif_enable_warnings 的 INTERFACE /W4 叠加 (D9025 噪音)
+# → 直接从 avif_obj 目标 COMPILE_OPTIONS 移除（不追加自有级别，维持上游 /W4；
+#   libavif 的 genex 项不受影响）
 get_target_property(_avif_obj_opts avif_obj COMPILE_OPTIONS)
 if(_avif_obj_opts)
-    list(REMOVE_ITEM _avif_obj_opts "/utf-8" "/W1")
+    list(REMOVE_ITEM _avif_obj_opts "/utf-8" "/W1" "/W2" "/W3" "/W4")
     set_target_properties(avif_obj PROPERTIES COMPILE_OPTIONS "${_avif_obj_opts}")
 endif()
 unset(_avif_obj_opts)
@@ -1328,6 +1358,30 @@ endif()
 # Main exe does NOT link libmpv directly — it loads the plugin at runtime.
 # ============================================================================
 include(src/plugins/plugin_cmake.cmake)
+
+# ============================================================================
+# #2913 序3(docs/refine1.md §2-3): 第三方/工具目标警告级别钉回
+# ----------------------------------------------------------------------------
+# 必须在全部 add_subdirectory/add_library 之后执行（目录级 flag 只在目标创建时
+# 生效，事后只能改目标属性）。与 §2-3 清单的实测偏差：
+#   · nlohmann_json(:186) = INTERFACE header-only，零编译 TU → 不钉 /W1；
+#     若加 INTERFACE /W1 会把链接方(fcc/插件)全部降回 /W1，反而抵消升档。
+#   · libavif(:320) = avif_obj(OBJECT)/avif，上游经 avif_enable_warnings
+#     INTERFACE /W4 → 只剔除继承项不追加（见上方 avif_obj 块），维持原行为。
+#   · libwebp/opus/freetype 上游零自带警告 flag → 纯继承目标，逐个钉回 /W1。
+#   · fcc_cli(/W1)、paycrypt(/W3)、selfseal(/W3)、FccThumb(/W3)、mpv/lua/webm/
+#     videoenc/dlss 插件(/W1) 保持原显式级别，此处统一规范化以消除 D9025。
+#   · json/imgui 等第三方头在 fcc TU 内的 /W3 噪声属 §9 G-5 存量清点范畴，
+#     不为其降级主目标也不强行 /wd。
+# ============================================================================
+fcc_pin_warning_level(/W1
+    animated_gif libwebm psd_sdk clipper2 libraw ufbx fastgltf imgui
+    sharpyuv webpdecode webpdspdecode webputilsdecode webpencode webpdsp
+    webputils webp webpdecoder webpdemux libwebpmux cpufeatures-webp
+    opus freetype
+    fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
+    fcc_videoenc_plugin fcc_dlss_plugin)
+fcc_pin_warning_level(/W3 paycrypt selfseal FccThumb)
 
 # ============================================================================
 # Standalone Installer EXE (#1637 自安装单文件)
