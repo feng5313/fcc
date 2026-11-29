@@ -25,7 +25,6 @@
 
 extern ViewerState g_viewer;
 
-#ifdef FCC_USE_DX11
 #include "fx_curve_mask.h"   // 地平线自动解析 (天空/水面 mask bounds)
 #include "curve.h"           // hasSkySurfaceCurves — 天空特效开关派生 (#9750)
 #include "particle/particle_system.h"   // 天气→粒子联动 (#9632)
@@ -33,7 +32,6 @@ extern ViewerState g_viewer;
 #include "dx11_context.h"               // g_fastRenderMode
 #include "adaptive_quality.h"           // effectsDisabled(): 特效级别=无 #10189
 #include <random>
-#endif
 
 // g_overlay (curve.cpp 定义) — 仅主线程访问 (面板/frameUpdate/load)
 struct OverlayState;
@@ -677,9 +675,7 @@ void frameUpdate(float dt) {
 
     // #9750: "动态天空"勾选框已移除 — 天空特效开关语义 =「天空」线框存在
     // (与布料/水面特效一致, 线框即开关); 派生状态每帧同步, 持久化字段保留
-#ifdef FCC_USE_DX11
     p.skyEnabled = hasSkySurfaceCurves();
-#endif
 
     // 自动昼夜循环 (#9736: cycleSpeed=每现实秒对应的特效分钟数, 分/秒;
     // 0=1:1实时(1现实秒=1特效秒), 值越大循环越快)
@@ -790,7 +786,6 @@ void frameUpdate(float dt) {
     g_state.autoHorizon = hv < 0.0f;
     if (g_state.autoHorizon) {
         hv = 0.6f;
-#ifdef FCC_USE_DX11
         float uMin, vMin, uMax, vMax;
         if (fxcurvemask::active(fxcurvemask::Slot::Ripple) &&
             fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin,
@@ -801,7 +796,6 @@ void frameUpdate(float dt) {
                                             uMax, vMax)) {
             hv = vMax;        // 天空线框底边 = 地平线
         }
-#endif
         hv = clampf(hv, 0.15f, 0.97f);
     } else {
         hv = clampf(hv, 0.0f, 1.0f);   // #2131 天际线全义 0=图底(全天空)~1=图顶(全地面)
@@ -881,7 +875,6 @@ void resetAnimClock() {
 // 雨与冰雹由 main_dx11 既有注入路径驱动水波高度场 (海洋与经典水波同源);
 // 雪flake不注水波 (物理正确)。 仅管理本模块自建发射器, 不碰用户发射器。
 // ---------------------------------------------------------------------------
-#ifdef FCC_USE_DX11
 void syncWeatherParticles(float dt) {
     if (aq::fastRenderBypass()) return;   // (#2361) 授权档天气粒子真跑(慢=代价)
     // #10189 风主令: 特效级别=无 — 天气粒子/闪电全旁路 (粒子渲染/update
@@ -1217,7 +1210,6 @@ void syncWeatherParticles(float dt) {
         }
     }
 }
-#endif // FCC_USE_DX11
 
 // 主循环节流调用: 参数变化 → 写回 imageWeather + 触发 .fcc.json 落盘
 void autoSaveIfChanged(double now) {

@@ -19,7 +19,6 @@
 //   A = perlinFbm (5base, 3oct) — 扭曲主通道 (平滑无辐条)
 //   各通道线性校正均值 0.50 (perlin 对称分布无削顶)
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include <d3d11.h>
 
@@ -35,4 +34,3 @@ void shutdown();
 
 } // namespace dx11worley
 
-#endif

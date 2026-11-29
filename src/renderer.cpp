@@ -13,7 +13,6 @@ extern "C" void selfInstOverlayHook();
 extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可交互)
 #include "curve.h"
 #include "log.h"
-#include "gl_helpers.h"
 #include "texture_cache.h"  // destroyAnimOwnedTexture (动画纹理所有权)
 
 #include "plugins/plugin_host.h"
@@ -47,13 +46,11 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "photo_editor/editor.h"
 #include "photo_editor/editor_paint.h"   // (#2749) 调色范围并集蒙版GPU构建(线框/蒙版图层)
 
-#ifdef FCC_USE_DX11
 #include "dx11_context.h"
 #include "dx11_sky.h"  // drawTrailDebugOverlay (#2663 云轨迹交互显示)
 #include "warp_boot.h"   // (#2345) WARP先行期交互渲染前对齐
 extern "C" uint32_t dx11CreateColorTexture(int w, int h);
 extern "C" bool dx11CopyFromRawTexture(uint32_t dstId, void* srcTex2d);
-#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -73,11 +70,6 @@ using namespace fcc;
 #include "imgui_internal.h"
 #include "engine/engine_rpc.h"   // P1: uiDrawAll("/world/ui" 声明式面板)
 
-#ifndef FCC_USE_DX11
-#include "imgui_impl_glfw.h"
-#include "imgui_impl_opengl3.h"
-#include "imgui_impl_opengl3_loader.h"
-#endif
 
 #include "platform_time.h"
 
@@ -98,12 +90,6 @@ void settingsInitDefaults();   // settings_ui.cpp
 engine::Node* ensureWatchdogBadgeNode();  // watchdog_ui.cpp (#2719 引擎化)
 
 // GLFW类型(g_window)仅GL构建需要(glfw_impl后端); DX构建无GLFW(F#2173)
-#ifndef FCC_USE_DX11
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
-#endif
-#include <GLFW/glfw3.h>
-#endif
 
 #include <algorithm>
 #include <chrono>
@@ -138,9 +124,6 @@ const char* g_rfStage = "";
 const char* g_uiStage = "";
 // #9621: 视频首帧上屏信号（见 renderer.h 声明处注释）
 std::atomic<bool> g_videoFirstFrameShown{false};
-#ifndef FCC_USE_DX11
-GLFWwindow* g_window = nullptr;
-#endif
 
 // 信息栏退出按钮矩形（每帧由 renderFrame 更新）
 InfoBarCloseBtnRect g_infoBarCloseBtn;
@@ -1469,7 +1452,6 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
                          ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
     // 默认关闭 VR 重投影(视频分支按需开启; 防切图后旧参数残留)
     render::g_backend->setVrViewParams(0, 0, 0, 1.0f, 1.5707964f, 1.0f, 0.0f);
-#ifdef FCC_USE_DX11
     // (#2345) WARP先行期交互对齐 — 首帧渲染前把viewer几何对齐到注入
     // 快照(拦截启动段对viewer几何的意外重置, 如showImage同图幂等分支),
     // 保证首帧MVP=用户交互最终视觉(与屏幕WARP图零跳变)。窗口期=WARP
@@ -1491,7 +1473,6 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
             if (fixed) v.needsUpdate = true;
         }
     }
-#endif
     // (#2703风主令) 拖动期图片位置=渲染提交时刻的最新鼠标位置直接计算:
     // 主循环 input 阶段(帧开头)算的 offsetX 到渲染(帧末尾)之间隔着整帧的
     // 物理/特效耗时(低特效拖动期可达数百ms) → MVP 用的是几百ms前的鼠标位置
@@ -1811,13 +1792,11 @@ void updateViewerFrameLogic() {
     // #9656 口径: 主循环率 (loopFps)。排队语义 Present 下主循环被 GPU 反压
     // 步进, 主循环率=呈现率, 单一数字诚实; FCC_PRESENT_MODE=2 渲染门控下
     // 主循环率=程序真实性能(输入响应/逻辑吞吐), 呈现率(presFps)日志诊断。
-    #ifdef FCC_USE_DX11
     {
         extern double dx11GetLoopFps();
         double lf = dx11GetLoopFps();
         if (lf > 0.0) v.fps = lf;
     }
-#endif
 }
 
 // ============================================================================
@@ -2074,9 +2053,7 @@ bool shouldRebuildImGui(double now, double minIntervalSec) {
     {
         extern double dx11GetPresentedFps();
         double presHz = 0.0;
-#ifdef FCC_USE_DX11
         presHz = dx11GetPresentedFps();
-#endif
         double realHz = (presHz > 0.5) ? presHz : mainHz;
         if (realHz >= 1.0 && realHz < 30.0)
             maxHz = (maxHz > 15.0) ? 15.0 : maxHz;
@@ -2311,16 +2288,10 @@ void renderFrame() {
     auto& v = g_viewer;
 
     // ImGui 帧
-#ifdef FCC_USE_DX11
     extern void ImGui_ImplWin32_NewFrame();
     extern void ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui_ImplDX11_NewFrame();
-#else
-    extern void ImGui_ImplGlfw_NewFrame();
-    ImGui_ImplGlfw_NewFrame();
-    ImGui_ImplOpenGL3_NewFrame();
-#endif
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(v.screenW, v.screenH);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
@@ -3800,7 +3771,6 @@ static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
 }
 
 
-#ifdef FCC_USE_DX11
 // File-level music cover state (resettable by plugin via invalidateMusicCoverTexture)
 static bool s_musicHasCover = false;
 
@@ -3999,7 +3969,6 @@ void renderVideoFrame() {
     bool gpuPresented = false;
     const uint8_t* slotPixels = nullptr;
     int slotW = renderW, slotH = renderH;
-#ifdef FCC_USE_DX11
     if (media::gpuPathActive() && !v.isMusic) {
         void* gpuD3d = nullptr;
         int gw = renderW, gh = renderH;
@@ -4045,7 +4014,6 @@ void renderVideoFrame() {
             frameRendered = gpuPresented;
         }
     } else
-#endif
     if (!v.isMusic) {
         try {
             frameRendered = media::acquireNewSWFrame(&slotPixels, slotW, slotH);
@@ -4203,218 +4171,3 @@ void releaseVideoDisplayTexture() {
     s_lastVideoSwH = 0;
     s_lastVideoSwPath.clear();
 }
-#else
-// OpenGL 路径也提供同名 API（从 FBO 回读）
-static std::vector<uint8_t> s_lastVideoSwPixelsGL;
-static int s_lastVideoSwWGL = 0;
-static int s_lastVideoSwHGL = 0;
-static std::string s_lastVideoSwPathGL;
-// 视频纹理状态（供 releaseVideoDisplayTexture 释放）
-static unsigned int s_videoTexGL = 0;
-static unsigned int s_videoFboGL = 0;
-static int s_videoWGL = 0, s_videoHGL = 0;
-static std::string s_videoTexSourceGLFile;
-
-bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
-    if (s_lastVideoSwPathGL.empty() || s_lastVideoSwPathGL != g_viewer.currentSource)
-        return false;
-    if (s_lastVideoSwPixelsGL.empty() || s_lastVideoSwWGL <= 0 || s_lastVideoSwHGL <= 0)
-        return false;
-    if (outPixels) *outPixels = s_lastVideoSwPixelsGL.data();
-    if (outW) *outW = s_lastVideoSwWGL;
-    if (outH) *outH = s_lastVideoSwHGL;
-    return true;
-}
-
-static bool s_musicHasCoverGL = false;
-void invalidateMusicCoverTexture() {
-    s_musicHasCoverGL = false;
-}
-void renderVideoFrame() {
-    auto& v = g_viewer;
-    if (!media::available() || (!v.isVideo && !v.isAnimatedGif && !v.isMusic)) return;
-    // 音乐画面唯一来源是插件 display override（MusicCover 封面列表 → 主体判定
-    // 静态/动画形式）。mpv 把音频内嵌封面解码成一条单帧 albumart 视频轨，消费它
-    // 会在 override 到位前把文件内嵌封面抢先上屏（先显示错误画面再切换）→ 不消费。
-    if (v.isMusic) return;
-
-    int vw = media::frameW();
-    int vh = media::frameH();
-
-    // 渲染分辨率：按需封顶（同DX11路径，详见注释）
-    int renderW, renderH;
-    {
-        renderW = vw > 0 ? vw : v.currentNaturalW;
-        renderH = vh > 0 ? vh : v.currentNaturalH;
-        if (renderW <= 0 || renderH <= 0) {
-            renderW = 1280; renderH = 720;
-        }
-    }
-    // GL FBO渲染分辨率封顶（同DX11 SW路径逻辑）
-    if (!v.isMusic) {
-        int maxW = (int)v.screenW;
-        int maxH = (int)v.screenH;
-        if (maxW < 1280) maxW = 1920;
-        if (maxH < 720) maxH = 1080;
-        if (maxW > 3840) maxW = 3840;
-        if (maxH > 2160) maxH = 2160;
-        if (renderW > maxW || renderH > maxH) {
-            float scale = std::min((float)maxW / renderW, (float)maxH / renderH);
-            renderW = std::max(2, (int)(renderW * scale));
-            renderH = std::max(2, (int)(renderH * scale));
-            renderW = (renderW + 1) & ~1;
-            renderH = (renderH + 1) & ~1;
-        }
-    }
-
-    GLint prevViewport[4], prevTex2D, prevProg;
-    GLint prevBlendSrcRGB, prevBlendDstRGB, prevBlendSrcA, prevBlendDstA;
-    GLboolean prevBlend, prevScissor;
-    glGetIntegerv(GL_VIEWPORT, prevViewport);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
-    glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRGB);
-    glGetIntegerv(GL_BLEND_DST_RGB, &prevBlendDstRGB);
-    glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevBlendSrcA);
-    glGetIntegerv(GL_BLEND_DST_ALPHA, &prevBlendDstA);
-    prevBlend = glIsEnabled(GL_BLEND);
-    prevScissor = glIsEnabled(GL_SCISSOR_TEST);
-
-    // 视频纹理状态在文件级
-    // s_videoTexGL/s_videoFboGL/s_videoWGL/s_videoHGL/s_videoTexSourceGLFile，
-    // 供 releaseVideoDisplayTexture 释放；此处引用别名保持下文代码不变
-    unsigned int& s_videoTex = s_videoTexGL;
-    unsigned int& s_videoFbo = s_videoFboGL;
-    int& s_videoW = s_videoWGL;
-    int& s_videoH = s_videoHGL;
-    std::string& s_videoTexSourceGL = s_videoTexSourceGLFile;
-
-    if (s_videoTexSourceGL != v.currentSource) {
-        if (s_videoTex) glDeleteTextures(1, &s_videoTex);
-        if (s_videoFbo) myGlDeleteFramebuffers(1, &s_videoFbo);
-        s_videoTex = 0;
-        s_videoFbo = 0;
-        s_videoW = 0; s_videoH = 0;
-        s_videoTexSourceGL = v.currentSource;
-        // 切到视频时销毁上一动画独占纹理（防泄漏）
-        if (v.textureId && v.textureIsAnimOwned) {
-            destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
-            v.textureIsAnimOwned = false;
-        }
-        if (v.textureId)
-            v.textureId = (ImTextureID)0;
-        // SW 缓存也作废：截帧/桌面背景不再返回邻居帧
-        s_lastVideoSwPixelsGL.clear();
-        s_lastVideoSwWGL = 0;
-        s_lastVideoSwHGL = 0;
-        s_lastVideoSwPathGL.clear();
-    }
-
-    bool needNew = (s_videoTex == 0) ||
-                   (vw > 0 && vh > 0 && (s_videoW != renderW || s_videoH != renderH));
-    unsigned int renderTex = s_videoTex;
-    unsigned int renderFbo = s_videoFbo;
-    unsigned int stagingTex = 0;
-    unsigned int stagingFbo = 0;
-
-    if (needNew) {
-        glGenTextures(1, &stagingTex);
-        glBindTexture(GL_TEXTURE_2D, stagingTex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, renderW, renderH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        myGlGenFramebuffers(1, &stagingFbo);
-        myGlBindFramebuffer(GL_FRAMEBUFFER, stagingFbo);
-        myGlFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, stagingTex, 0);
-        myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
-        renderTex = stagingTex; renderFbo = stagingFbo;
-    }
-
-    bool frameRendered = media::renderToFBO(renderFbo, renderW, renderH);
-
-    // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
-    static std::string s_musicCoverSourceGL;
-    if (v.isMusic) {
-        if (s_musicCoverSourceGL != v.currentSource) {
-            s_musicHasCoverGL = false;
-            s_musicCoverSourceGL = v.currentSource;
-        }
-        if (frameRendered) s_musicHasCoverGL = true;
-    } else {
-        s_musicHasCoverGL = false;
-        s_musicCoverSourceGL.clear();
-    }
-
-    if (frameRendered) {
-        // (#12283) 视频/动图消费到新帧(renderToFBO 以 MPV_RENDER_UPDATE_FRAME
-        // 门控) → 计入画面真实上屏帧率。音乐封面帧不计入。
-        if (!v.isMusic) countVideoFrameShown();
-        // 回读当前帧供截帧/桌面背景
-        {
-            size_t n = (size_t)renderW * (size_t)renderH * 4;
-            s_lastVideoSwPixelsGL.resize(n);
-            myGlBindFramebuffer(GL_FRAMEBUFFER, renderFbo);
-            glReadPixels(0, 0, renderW, renderH, GL_RGBA, GL_UNSIGNED_BYTE,
-                         s_lastVideoSwPixelsGL.data());
-            myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
-            s_lastVideoSwWGL = renderW;
-            s_lastVideoSwHGL = renderH;
-            s_lastVideoSwPathGL = v.currentSource;
-        }
-        // 尺寸更新
-        if (vw > 0 && vh > 0) {
-            if (v.isMusic) {
-                applyMusicCoverSize(v, vw, vh);
-            } else if (vw != v.currentNaturalW || vh != v.currentNaturalH) {
-                v.images.setDimensions(v.images.currentIndex(), vw, vh);
-                if (!v.videoFullscreen)
-                    v.calcBaseSize(vw, vh);
-                v.currentTexW = vw; v.currentTexH = vh;
-                v.imageDownsampled = false;
-            }
-        }
-        v.textureId = (ImTextureID)(intptr_t)s_videoTex;
-        v.textureIsAnimOwned = false;  // 视频帧纹理归renderVideoFrame所有
-        if (!v.dimsLoaded) {
-            v.dimsLoaded = true;
-            if (!v.isMusic) v.showInfoBar();
-        }
-        v.needsUpdate = true;
-    } else {
-        if (stagingTex) glDeleteTextures(1, &stagingTex);
-        if (stagingFbo) myGlDeleteFramebuffers(1, &stagingFbo);
-        if (v.isMusic) {
-            if (s_musicHasCoverGL && s_videoTex != 0) {
-                v.textureId = (ImTextureID)(intptr_t)s_videoTex;
-            v.textureIsAnimOwned = false;
-                v.needsUpdate = true;
-            }
-            // 与 DX11 路径一致: 封面由插件 override 提供, 不走 fcc.jpg 兜底
-        }
-    }
-
-    glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
-    glBindTexture(GL_TEXTURE_2D, prevTex2D);
-    glUseProgram(prevProg);
-    glBlendFuncSeparate(prevBlendSrcRGB, prevBlendDstRGB, prevBlendSrcA, prevBlendDstA);
-    if (prevBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-    if (prevScissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
-}
-
-// 释放视频显示纹理（GL 实现）— 切离视频时由 showImage 调用
-void releaseVideoDisplayTexture() {
-    if (s_videoTex) glDeleteTextures(1, &s_videoTex);
-    if (s_videoFbo) myGlDeleteFramebuffers(1, &s_videoFbo);
-    s_videoTex = 0;
-    s_videoFbo = 0;
-    s_videoW = 0; s_videoH = 0;
-    s_videoTexSourceGL.clear();
-    s_lastVideoSwPixelsGL.clear();
-    s_lastVideoSwWGL = 0;
-    s_lastVideoSwHGL = 0;
-    s_lastVideoSwPathGL.clear();
-}
-#endif // FCC_USE_DX11

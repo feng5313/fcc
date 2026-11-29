@@ -2,7 +2,7 @@
 // ============================================================================
 // fcc 3D 渲染后端抽象层
 // - 1024×1024 细分的网格四边形，支持变形
-// - 后端无关：OpenGL 3.3（已完成），GLES 3.0 / Vulkan（将来）
+// - 后端无关：DX11 已实现（当前唯一后端，#10086 GL 链清除），GLES 3.0 / Vulkan（将来）
 // - 渲染/交互分离，支持多平台
 // ============================================================================
 
@@ -609,12 +609,10 @@ public:
 Backend *createBackend();
 void destroyBackend(Backend *backend);
 
-#ifdef FCC_USE_DX11
 /// 预编译 image VS/PS（内部用）
 int precompileBuiltinShaders();
 /// render 组热重载 — 释放后端全部shader对象并立即重建主管线
 void dx11ReloadRenderShaders();
-#endif
 
 // ---- 全局后端实例 ----
 // 由 main 创建，各渲染消费者共享。抽象指针，不绑定任何具体后端。
@@ -628,10 +626,8 @@ void glParticlesReloadForHotReload();
 
 } // namespace render
 
-#ifdef FCC_USE_DX11
 /// 预编译 image + overlay HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
 /// coreOnly=true 只编核心 7 条(内置2+overlay3+cursor2) — 核心子集
 /// (gen =core 调试用): hold/镜像3条与照片编辑器7条为运行期惰性集
 /// (#2126/#2235 后台编译链兜底), 首次使用时现编(内容寻址缓存)。
 int dx11PrecompileRenderShaders(bool coreOnly = false);
-#endif

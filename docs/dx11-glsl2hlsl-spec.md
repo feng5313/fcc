@@ -9,7 +9,7 @@
 
 - **目标**：`FCC_USE_DX11 AND WIN32` 构建链路中不再出现任何 OpenGL/GLFW/GLSL：
   编译单元、链接库、shader 文件、运行期隐藏 GL 上下文、WGL interop、PBO 回读。
-- **不动**：非 Windows GL 路径（`src/main.cpp`、`src/render_backend_opengl.cpp`、`res/shaders/glsl/**`、`gl_helpers.cpp` 的 GL 分支、`particle_system_opengl.cpp` 的 GL 编译）。这些文件保持原样，GLSL 是它们的唯一 shader 语言。
+- **已清除**：原"不动"清单里的非 Windows GL 路径（`src/main.cpp`、`src/render_backend_opengl.cpp`、`res/shaders/glsl/**`、`particle_system_opengl.cpp`）已随 GL 链下线；`gl_helpers.cpp/h` 的 GL 分支与死支由 #2914 序6 删除，存活符号（g_maxTextureSize/g_pixelBuffer/g_fboW/g_fboH）迁至 `src/tex_limits.h`。仓内 shader 只有 `res/shaders/hlsl/**`。
 - **保真**：HLSL 版粒子系统视觉/物理行为与 GL 版一致（同一份数据布局、同一组常量语义）。移植是"翻译"不是"重设计"。所有原始注释必须保留（翻译注释中与 GL 强相关措辞除外）。
 - **性能**：粒子渲染直接产出 DX11 纹理（SRV）供主循环合成，零 CPU 回读（诊断/缩略图除外）。
 
@@ -17,10 +17,10 @@
 
 ```
 res/shaders/hlsl/                    # DX11 域 (已存在, ocean/sky/render/...)
-  common/                            # 公共库 (与 glsl/common 对称)
+    common/                            # 公共库 (原 glsl/common 对应物已随 GL 链清除)
     noise.hlsl  pbr_core.hlsl  bio_grid.hlsl  snow.hlsl
     water_mask.hlsl  wind_ripple.hlsl
-  particle/                          # 粒子系统 (与 glsl/particle 对称)
+  particle/                          # 粒子系统 (原 glsl/particle 对应物已随 GL 链清除)
     cs_physics.hlsl  cs_emit.hlsl  cs_defrag.hlsl  cs_compact.hlsl
     cs_fill_sentinel.hlsl  cs_mesh_sort.hlsl  cs_bb_sort.hlsl
     cs_lua_spawn.hlsl  cs_lua_clear.hlsl  cs_lua_setstate.glsl→hlsl

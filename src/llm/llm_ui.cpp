@@ -22,11 +22,9 @@
 #include "../fcc_keycodes.h"    // consumesKey: GLFW键码(DX11自建/GL构建glfw3.h)
 #include "stb_image.h"        // 事件缩略图PNG解码
 
-#ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void* dx11GetTextureSRV(uint32_t handle);
 extern "C" void dx11DestroyTexture(uint32_t handle);
-#endif
 
 #include "../config.h"
 #include "../ui_tooltip.h"  // uiTip: 悬浮提示自动换行(#2829)
@@ -343,7 +341,6 @@ const char* tagOf(const std::string& type) {
 void drawEventThumb(int index, const std::string& b64) {
     auto it = g_thumbs.find(index);
     if (it == g_thumbs.end()) {
-#ifdef FCC_USE_DX11
         std::vector<uint8_t> png;
         int w = 0, h = 0, n = 0;
         ThumbTex t;
@@ -366,11 +363,7 @@ void drawEventThumb(int index, const std::string& b64) {
             if (old->second.tex) dx11DestroyTexture(old->second.tex);
             g_thumbs.erase(old);
         }
-#else
-        it = g_thumbs.emplace(index, ThumbTex{}).first;
-#endif
     }
-#ifdef FCC_USE_DX11
     if (it->second.tex) {
         void* srv = dx11GetTextureSRV(it->second.tex);
         if (srv) {
@@ -384,7 +377,6 @@ void drawEventThumb(int index, const std::string& b64) {
                          ImVec2(it->second.w * scale, it->second.h * scale));
         }
     }
-#endif
 }
 
 ImVec4 evColor(const std::string& type) {
@@ -547,10 +539,8 @@ bool consumesKey(int glfwKey, int mods) {
 
 // 会话清空联动: 事件index归零, 缩略图纹理与选择缓冲必须重置(防index错配)
 static void resetEventVisuals() {
-#ifdef FCC_USE_DX11
     for (auto& kv : g_thumbs)
         if (kv.second.tex) dx11DestroyTexture(kv.second.tex);
-#endif
     g_thumbs.clear();
 }
 

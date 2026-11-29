@@ -11,87 +11,10 @@
 #include <cstdio>
 #include <algorithm>
 
-#ifndef FCC_USE_DX11
-#include "../gl_shader_cache.h"
-
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
-#endif
-#include "imgui_impl_opengl3_loader.h"
-#include <GLFW/glfw3.h>
-#endif
 
 namespace particles {
 
-#ifndef FCC_USE_DX11
-// ---- 扩展GL函数指针(懒加载; owner线程GL上下文内首次使用时载入) ----
-typedef void (*PFN_DISPATCHCOMPUTE)(GLuint, GLuint, GLuint);
-typedef void (*PFN_MEMORYBARRIER)(GLbitfield);
-typedef void (*PFN_BINDBUFFERBASE)(GLenum, GLuint, GLuint);
-typedef void (*PFN_DRAWARRAYSINSTANCED)(GLenum, GLint, GLsizei, GLsizei);
-typedef void (*PFN_BINDVERTEXARRAY)(GLuint);
-typedef GLint (*PFN_GETUNIFORMLOCATION2)(GLuint, const GLchar*);
-typedef void (*PFN_UNIFORM1F2)(GLint, GLfloat);
-typedef void (*PFN_UNIFORM2F2)(GLint, GLfloat, GLfloat);
-typedef void (*PFN_UNIFORM1I2)(GLint, GLint);
-typedef void (*PFN_UNIFORM4I2)(GLint, GLint, GLint, GLint, GLint);
-typedef void (*PFN_UNIFORM4F2)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
-typedef void (*PFN_BLENDFUNC2)(GLenum, GLenum);
-typedef void (*PFN_DEPTHFUNC2)(GLenum);
-typedef void (*PFN_DEPTHMASK2)(GLboolean);
 
-// imgui loader未覆盖的枚举(与particle_system_opengl.cpp同值)
-#ifndef GL_SHADER_STORAGE_BUFFER
-#define GL_SHADER_STORAGE_BUFFER 0x90D2
-#endif
-#ifndef GL_DYNAMIC_DRAW
-#define GL_DYNAMIC_DRAW 0x88E8
-#endif
-#ifndef GL_SHADER_STORAGE_BARRIER_BIT
-#define GL_SHADER_STORAGE_BARRIER_BIT 0x00000200
-#endif
-#ifndef GL_LEQUAL
-#define GL_LEQUAL 0x0203
-#endif
-
-static PFN_DISPATCHCOMPUTE s_dispatchCompute = nullptr;
-static PFN_MEMORYBARRIER s_memoryBarrier = nullptr;
-static PFN_BINDBUFFERBASE s_bindBufferBase = nullptr;
-static PFN_DRAWARRAYSINSTANCED s_drawArraysInstanced = nullptr;
-static PFN_BINDVERTEXARRAY s_bindVertexArray = nullptr;
-static PFN_GETUNIFORMLOCATION2 s_getUniformLocation = nullptr;
-static PFN_UNIFORM1F2 s_uniform1f = nullptr;
-static PFN_UNIFORM2F2 s_uniform2f = nullptr;
-static PFN_UNIFORM1I2 s_uniform1i = nullptr;
-static PFN_UNIFORM4I2 s_uniform4i = nullptr;
-static PFN_UNIFORM4F2 s_uniform4f = nullptr;
-static PFN_BLENDFUNC2 s_blendFunc = nullptr;
-static PFN_DEPTHFUNC2 s_depthFunc = nullptr;
-static PFN_DEPTHMASK2 s_depthMask = nullptr;
-static bool s_glLoaded = false;
-
-static void lazyLoadGL() {
-    if (s_glLoaded) return;
-    s_glLoaded = true;
-    auto g = [](const char* n) { return (void*)glfwGetProcAddress(n); };
-    s_dispatchCompute = (PFN_DISPATCHCOMPUTE)g("glDispatchCompute");
-    s_memoryBarrier = (PFN_MEMORYBARRIER)g("glMemoryBarrier");
-    s_bindBufferBase = (PFN_BINDBUFFERBASE)g("glBindBufferBase");
-    s_drawArraysInstanced = (PFN_DRAWARRAYSINSTANCED)g("glDrawArraysInstanced");
-    s_bindVertexArray = (PFN_BINDVERTEXARRAY)g("glBindVertexArray");
-    s_getUniformLocation = (PFN_GETUNIFORMLOCATION2)g("glGetUniformLocation");
-    s_uniform1f = (PFN_UNIFORM1F2)g("glUniform1f");
-    s_uniform2f = (PFN_UNIFORM2F2)g("glUniform2f");
-    s_uniform1i = (PFN_UNIFORM1I2)g("glUniform1i");
-    s_uniform4i = (PFN_UNIFORM4I2)g("glUniform4i");
-    s_uniform4f = (PFN_UNIFORM4F2)g("glUniform4f");
-    s_blendFunc = (PFN_BLENDFUNC2)g("glBlendFunc");
-    s_depthFunc = (PFN_DEPTHFUNC2)g("glDepthFunc");
-    s_depthMask = (PFN_DEPTHMASK2)g("glDepthMask");
-}
-#endif // !FCC_USE_DX11
-
-#ifdef FCC_USE_DX11
 // ---- DX: 管线DX资源整体释放(registerPipeline失败路径/removePipeline共用) ----
 static void releasePipelineDX(LuaPipelineSet::Pipeline& p) {
     if (p.vsDX) { p.vsDX->Release(); p.vsDX = nullptr; }
@@ -219,7 +142,6 @@ void LuaPipelineSet::uploadAndBindStage(StageCBs& s, int stage) {
             ctx->PSSetConstantBuffers((UINT)c.slot, 1, &c.buf);
     }
 }
-#endif // FCC_USE_DX11
 
 static LuaPipelineSet::Pipeline* findIn(std::vector<LuaPipelineSet::Pipeline>& v,
                                         const std::string& name) {
@@ -252,7 +174,6 @@ bool LuaPipelineSet::registerPipeline(const std::string& name,
     if (find(name)) removePipeline(name);
     Pipeline p;
     p.name = name;
-#ifdef FCC_USE_DX11
     // ---- DX: D3DCompile(dx11CompileShader带FNV-1a磁盘缓存)+Create*Shader ----
     if (!g_dx11.device) {
         err = "xgl: D3D device not ready";
@@ -366,89 +287,13 @@ bool LuaPipelineSet::registerPipeline(const std::string& name,
     }
     pipes_.push_back(std::move(p));
     return true;
-#else
-    // 渲染管线
-    if (!vsSrc.empty()) {
-        p.programVSFS = glShaderCache::buildProgramVSFS(
-            ("xgl_" + name).c_str(), vsSrc.c_str(), fsSrc.c_str(),
-            ("xgl/" + name + ".vs").c_str(), ("xgl/" + name + ".fs").c_str());
-        if (!p.programVSFS) {
-            const char* le = glShaderCache::lastBuildError();
-            err = std::string("xgl vs/fs build failed: ") + (le ? le : "?");
-            return false;
-        }
-    }
-    // 计算管线
-    if (!csSrc.empty()) {
-        p.programCS = glShaderCache::buildProgramCS(
-            ("xgl_" + name + "_cs").c_str(), csSrc.c_str(),
-            ("xgl/" + name + ".cs").c_str());
-        if (!p.programCS) {
-            const char* le = glShaderCache::lastBuildError();
-            err = std::string("xgl cs build failed: ") + (le ? le : "?");
-            if (p.programVSFS) {
-                glShaderCache::forgetProgram(p.programVSFS);
-                glDeleteProgram(p.programVSFS);
-            }
-            return false;
-        }
-    }
-    // SSBO 预分配(binding 20..23)
-    for (size_t i = 0; i < buffers.size(); i++) {
-        int itemSz = buffers[i][0];    // floats/条目
-        int cap = buffers[i][1];       // 条目容量
-        if (itemSz < 1 || itemSz > 4096) {
-            err = "xgl: itemSize out of range [1,4096]";
-            removePipeline(name);
-            return false;
-        }
-        if (cap < 1 || cap > 4 * 1024 * 1024) {
-            err = "xgl: capacity out of range";
-            removePipeline(name);
-            return false;
-        }
-        glGenBuffers(1, &p.ssbo[i]);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, p.ssbo[i]);
-        glBufferData(GL_SHADER_STORAGE_BUFFER,
-                     (GLsizeiptr)cap * itemSz * (GLsizeiptr)sizeof(float),
-                     nullptr, GL_DYNAMIC_DRAW);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        p.itemSize[i] = itemSz;
-        p.capacity[i] = cap;
-        p.count[i] = 0;
-    }
-    // 网格模式守卫: meshVerts>0 必须声明SSBO[1]顶点缓冲
-    if (meshVerts > 0) {
-        if (!p.ssbo[1]) {
-            err = "xgl: meshVerts>0 requires buffers[1] as vertex buffer";
-            removePipeline(name);
-            return false;
-        }
-        p.meshVerts = meshVerts;
-    }
-    pipes_.push_back(std::move(p));
-    return true;
-#endif // !FCC_USE_DX11
 }
 
 bool LuaPipelineSet::removePipeline(const std::string& name) {
     for (size_t i = 0; i < pipes_.size(); i++) {
         if (pipes_[i].name != name) continue;
         Pipeline& p = pipes_[i];
-#ifdef FCC_USE_DX11
         releasePipelineDX(p);
-#else
-        if (p.programVSFS) {
-            glShaderCache::forgetProgram(p.programVSFS);
-            glDeleteProgram(p.programVSFS);
-        }
-        if (p.programCS) {
-            glShaderCache::forgetProgram(p.programCS);
-            glDeleteProgram(p.programCS);
-        }
-        for (int b = 0; b < kMaxBuffers; b++)
-            if (p.ssbo[b]) glDeleteBuffers(1, &p.ssbo[b]);
-#endif
         pipes_.erase(pipes_.begin() + (long)i);
         return true;
     }
@@ -460,7 +305,6 @@ bool LuaPipelineSet::uploadBuffer(const std::string& name, int idx,
                                   std::string& err) {
     Pipeline* p = find(name);
     if (!p) { err = "xgl: pipeline not found: " + name; return false; }
-#ifdef FCC_USE_DX11
     if (idx < 0 || idx >= kMaxBuffers || !p->bufDX[idx]) {
         err = "xgl: buffer index not registered";
         return false;
@@ -483,39 +327,11 @@ bool LuaPipelineSet::uploadBuffer(const std::string& name, int idx,
                                           0);
     p->count[idx] = n;
     return true;
-#else
-    if (idx < 0 || idx >= kMaxBuffers || !p->ssbo[idx]) {
-        err = "xgl: buffer index not registered";
-        return false;
-    }
-    int itemSz = p->itemSize[idx];
-    if (!data.empty() && (int)data.size() % itemSz != 0) {
-        err = "xgl: data size must be multiple of itemSize";
-        return false;
-    }
-    int n = itemSz > 0 ? (int)(data.size() / itemSz) : 0;
-    if (n > p->capacity[idx]) {
-        err = "xgl: exceeds buffer capacity";
-        return false;
-    }
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, p->ssbo[idx]);
-    if (!data.empty())
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                        (GLsizeiptr)data.size() * sizeof(float),
-                        data.data());
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    p->count[idx] = n;
-    return true;
-#endif
 }
 
 bool LuaPipelineSet::setBufferCount(const std::string& name, int idx, int n) {
     Pipeline* p = find(name);
-#ifdef FCC_USE_DX11
     if (!p || idx < 0 || idx >= kMaxBuffers || !p->bufDX[idx]) return false;
-#else
-    if (!p || idx < 0 || idx >= kMaxBuffers || !p->ssbo[idx]) return false;
-#endif
     if (n < 0) n = 0;
     if (n > p->capacity[idx]) n = p->capacity[idx];
     p->count[idx] = n;
@@ -538,50 +354,9 @@ bool LuaPipelineSet::setUniforms(
     return true;
 }
 
-#ifndef FCC_USE_DX11
-void LuaPipelineSet::bindBuffers(const Pipeline& p) {
-    for (int i = 0; i < kMaxBuffers; i++)
-        if (p.ssbo[i])
-            s_bindBufferBase(GL_SHADER_STORAGE_BUFFER, kBindingBase + i,
-                             p.ssbo[i]);
-}
-
-void LuaPipelineSet::setAutoUniforms(uint32_t prog, const Pipeline& p,
-                                      double t, int rtW, int rtH) {
-    GLint loc;
-    loc = s_getUniformLocation(prog, "uTime");
-    if (loc >= 0) s_uniform1f(loc, (float)t);
-    if (rtW > 0) {
-        loc = s_getUniformLocation(prog, "uScreenSize");
-        if (loc >= 0) s_uniform2f(loc, (float)rtW, (float)rtH);
-    }
-    loc = s_getUniformLocation(prog, "uInstanceCount");
-    if (loc >= 0) s_uniform1i(loc, p.count[0]);
-    loc = s_getUniformLocation(prog, "uBufferCount");
-    if (loc >= 0)
-        s_uniform4i(loc, p.count[0], p.count[1], p.count[2], p.count[3]);
-}
-
-void LuaPipelineSet::setUserUniforms(uint32_t prog, const Pipeline& p) {
-    for (auto& key : p.uOrder) {
-        auto it = p.uVal.find(key);
-        if (it == p.uVal.end()) continue;
-        GLint loc = s_getUniformLocation(prog, key.c_str());
-        if (loc < 0) continue;
-        auto itv = p.uIsVec.find(key);
-        if (itv != p.uIsVec.end() && itv->second) {
-            const std::array<float, 4>& v = it->second;
-            s_uniform4f(loc, v[0], v[1], v[2], v[3]);
-        } else {
-            s_uniform1f(loc, it->second[0]);
-        }
-    }
-}
-#endif // !FCC_USE_DX11
 
 void LuaPipelineSet::dispatchCS(double timeSec) {
     lastGpuTimeUs_.store((int64_t)(timeSec * 1e6), std::memory_order_relaxed);
-#ifdef FCC_USE_DX11
     // DX: 主线程即时context; 缓冲绑定=UAV u0..3(写)+SRV t0..3(按声明, 禁
     // 同资源双挂); dispatch后清UAV槽(规范§5防SRV/UAV冲突)
     if (!g_dx11.context) return;
@@ -610,26 +385,11 @@ void LuaPipelineSet::dispatchCS(double timeSec) {
         ctx->CSSetShaderResources(0, kMaxBuffers, nullSrv);
         ctx->CSSetShader(nullptr, nullptr, 0);
     }
-#else
-    lazyLoadGL();
-    for (auto& p : pipes_) {
-        if (!p.programCS || p.count[0] <= 0) continue;
-        glUseProgram(p.programCS);
-        bindBuffers(p);
-        setAutoUniforms(p.programCS, p, timeSec, 0, 0);
-        setUserUniforms(p.programCS, p);
-        int groups = (p.count[0] + 63) / 64;
-        s_dispatchCompute(groups, 1, 1);
-        s_memoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-        glUseProgram(0);
-    }
-#endif
 }
 
 void LuaPipelineSet::renderVSFS(uint32_t dummyVAO, int rtW, int rtH,
                                 double timeSec) {
     lastGpuTimeUs_.store((int64_t)(timeSec * 1e6), std::memory_order_relaxed);
-#ifdef FCC_USE_DX11
     // dummyVAO=DX构建激活门控: 0=禁用早退(E的render调用点联调前传0;
     // 父令"先做安全空实现", 激活=调用点改传1)
     if (!dummyVAO) return;
@@ -730,36 +490,6 @@ void LuaPipelineSet::renderVSFS(uint32_t dummyVAO, int rtW, int rtH,
     if (prevRs) prevRs->Release();
     if (prevTopo != D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED)
         ctx->IASetPrimitiveTopology(prevTopo);
-#else
-    lazyLoadGL();
-    bool any = false;
-    for (auto& p : pipes_)
-        if (p.programVSFS && p.count[0] > 0) { any = true; break; }
-    if (!any || !dummyVAO) return;
-    // 状态: 预乘alpha混合 + 深度测试LEQUAL不写(与粒子billboard同款;
-    // FBO深度由renderToPixels帧首清过, mesh pass深度自然遮挡)
-    glEnable(GL_BLEND);
-    s_blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    s_depthFunc(GL_LEQUAL);
-    s_depthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);
-    s_bindVertexArray(dummyVAO);
-    for (auto& p : pipes_) {
-        if (!p.programVSFS || p.count[0] <= 0) continue;
-        glUseProgram(p.programVSFS);
-        bindBuffers(p);
-        setAutoUniforms(p.programVSFS, p, timeSec, rtW, rtH);
-        setUserUniforms(p.programVSFS, p);
-        // 网格模式: SSBO[1]顶点×实例; 否则全屏三角(gl_VertexID展开)
-        s_drawArraysInstanced(GL_TRIANGLES, 0,
-                              p.meshVerts > 0 ? p.meshVerts : 3,
-                              p.count[0]);
-    }
-    s_bindVertexArray(0);
-    s_depthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-    glUseProgram(0);
-#endif
 }
 
 void LuaPipelineSet::shutdown() {

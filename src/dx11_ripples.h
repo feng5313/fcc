@@ -6,7 +6,6 @@
 // 在 image+softbody 画完后、粒子 overlay 之前:
 //   resolve RT → 扭曲替换写回 RTV (不透明替换, 不是 alpha blend 盖层)
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "fx_curve_mask.h"
 
@@ -195,4 +194,3 @@ WindParamsGL getWindParams();
 
 } // namespace dx11ripples
 
-#endif

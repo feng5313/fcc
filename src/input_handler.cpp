@@ -28,11 +28,9 @@
 #include "llm/llm_ui.h"       // toggle_llm_chat 动作(AI助手窗口)
 #include "pay/pay_stub.h"
 #include "updater.h"  // check_update/update_download 动作（关于页按钮同款）     // 付费对话框动作 open_pay_dialog/pay_*（密文侧分发）
-#ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode
 #include "dx11_sky.h"     // #2762 天空右键拖动 shouldRun 判定
 #include "warp_boot.h"    // #2785 WARP先行期右键菜单门卫(holdsPresentation)
-#endif
 #include "media_api.h"
 #include "music_control_panel.h"
 #include "photo_editor/editor.h"
@@ -57,9 +55,6 @@
 #include "mouse_sampler.h" // setPointerDomain(trackCursor喂入光标命中域)
 #endif
 
-#ifndef FCC_USE_DX11
-#include "imgui_impl_opengl3_loader.h"
-#endif
 
 // 统一键码常量: GL构建=glfw3.h原文; DX构建(GLFW移除)=本地同值常量
 // (F#2173, 见 fcc_keycodes.h)
@@ -776,15 +771,6 @@ void registerInputCallbacks() {
   // DX11模式: 输入通过 imgui_impl_win32 的 WndProc 处理, 无回调注册;
   // GL模式: ImGui_ImplGlfw 已安装回调, 鼠标/键盘事件由Win32原生处理
   // (processMouse/processKeyboard); GLFW回调仅用于非Win32平台
-#ifndef FCC_USE_DX11
-# ifndef _WIN32
-  glfwSetKeyCallback(g_window, keyCallback);
-  glfwSetMouseButtonCallback(g_window, mouseButtonCallback);
-  glfwSetCursorPosCallback(g_window, cursorPosCallback);
-# else
-  (void)0;   // Win32 GL: WndProc驱动, 无注册
-# endif
-#endif
 }
 
 // ============================================================================
@@ -1107,7 +1093,6 @@ static void wheelZoomDispatch(int delta, int mods) {
     return;
   }
 
-#ifdef FCC_USE_DX11
   // #2762 (风主令) 悬停太阳/月亮盘: 滚轮缩放天体盘直径 (Shift=1px 精确
   // 步进, 普通步进 4px; px→度 基准=图片显示高对应 fovV = 与屏幕渲染尺寸
   // 同源)。线框隐藏时优先 (天空特效典型态; 线框可见时控制点缩放优先)。
@@ -1126,7 +1111,6 @@ static void wheelZoomDispatch(int delta, int mods) {
       }
     }
   }
-#endif
 
   // 滚轮模式切换：无修饰键时，Switch模式下滚轮切图而非缩放
   if (v.wheelMode == WheelMode::Switch && mods == BIND_MOD_NONE) {
@@ -1467,7 +1451,6 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       // (#2361) fastRenderBypass=仅旁路档; 用户授权档解锁(粒子池已按档分缩)。
       // 图片参数(T)恒可用: 参数编辑UI与特效运行无关(风主令), 右键菜单本就
       // 不受此门控, 按键同步。
-#ifdef FCC_USE_DX11
       if (aq::fastRenderBypass() &&
           (action == "toggle_overlay" || action == "toggle_softbody" ||
            action == "toggle_cloth" || action == "toggle_wind" ||
@@ -1475,7 +1458,6 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
            action == "edit_curve_physics")) {
         return;   // 单动作粒度=函数返回
       }
-#endif
       // close_popup(#2220统一关闭链): 关闭打开的ImGui UI, 优先于exit处理
       if (action == "close_popup") {
         popupClosedThisKey = escCloseImGuiUI();
@@ -4380,7 +4362,6 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // #2762 天空右键拖动进行中 (DX11 分支维护; 供下方长按判定排除)
   static bool s_rmbSkyDrag = false;
 
-#ifdef FCC_USE_DX11
   // ── #2762 天空右键拖动: 白天=转太阳(水平方位/垂直高度), 夜晚=整体转星空 ──
   // 仿 #2620 三态模式: 线框隐藏 (天空特效典型态; 线框可见时右键=绘制曲线
   // 优先不接管) + 天空在渲 + 按下在图片内地平线以上 → 拖动接管; 拖动过
@@ -4460,7 +4441,6 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     if (astroCon != s_astroHoverLastCon) v.needsUpdate = true;
     s_astroHoverLastCon = astroCon;
   }
-#endif
 
   // (#14072-8) 右键功能=编辑工具时rmbOnEditorPanel已置位(3714): 主链
   // press块必须跳过 — 旧行为泄漏startDrawing(RMB画笔同时启动overlay曲线
@@ -4737,10 +4717,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           suppressMenu = true;
         if(rmbCapturedByPlugin)
           suppressMenu = true;
-#ifdef FCC_USE_DX11
         if (warpboot::interactionActive())
           suppressMenu = true;
-#endif
         if (!didSoftbodyImpulse && !suppressMenu) {
           g_contextMenuTriggered = true;
           g_contextMenuX = (float)cursorPos.x;

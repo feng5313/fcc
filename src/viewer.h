@@ -335,11 +335,7 @@ struct ViewerState {
     int normRotation() const { return ((rotation % 360) + 360) % 360; }
     // 翻转是否实际生效 — DX11走"翻转渲染完成的FB"(dx11FlipFrameH);
     // GL回退模式(非产品路径)无FB翻转管线, 恒false避免曲线单独镜像错乱
-#ifdef FCC_USE_DX11
     bool flipHRendered() const { return flipH; }
-#else
-    bool flipHRendered() const { return false; }
-#endif
     // 是否旋转了90°或270°（宽高互换）
     bool isRotated90() const { return (normRotation() % 180) == 90; }
 

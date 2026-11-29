@@ -6,7 +6,6 @@
 // (#10737 中档1/4分辨率, compute 成本÷4)。系统 include 由宿主提供一次。
 // 内部逻辑与单实例版逐字一致 (仅 namespace/分辨率宏化)。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 // (宿主已位于 FFT_NS namespace 内 — impl 不再自包 namespace, 避免双重嵌套)
 // 头文件公共类型 (dx11_ocean_fft.h 的 dx11oceanfft ns; 宿主已 include)
@@ -1068,4 +1067,3 @@ void importCascades(const CascadeSync in[kCascades]) {
 
 // (FFT_NS namespace 由宿主开闭 — impl 直接展开在宿主 ns 内)
 
-#endif

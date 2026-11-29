@@ -1831,7 +1831,6 @@ static bool registerShellExt(const fs::path& dir, bool register_) {
 // 暖机链), WARP 上运行期冷编译更慢 — 装时编好才是正解。
 // ============================================================================
 // 探测结果进程内缓存(一次安装只判一次; -1=未探测 0=有GPU+DX11 1=无)
-#ifdef FCC_USE_DX11
 static int s_noGpuNoDx11 = -1;
 static bool noGpuNoDx11() {
     if (s_noGpuNoDx11 >= 0) return s_noGpuNoDx11 == 1;
@@ -1887,9 +1886,6 @@ static bool noGpuNoDx11() {
     s_noGpuNoDx11 = noGpu ? 1 : 0;
     return noGpu;
 }
-#else   // GL 构建: 无 BasicRender/FL11 概念, 恒走缓存生成
-static bool noGpuNoDx11() { return false; }
-#endif  // FCC_USE_DX11
 
 // (#2344/#2494/#2706/#13622风主令) 安装程序"硬件性能不足"弹框判定:
 // 只有硬件本身处于特效默认关闭门槛内(不超过 Intel HD Graphics 520)或无显卡/
@@ -1899,9 +1895,7 @@ static bool noGpuNoDx11() { return false; }
 // 弹出提示"); 门槛内机器上面已返回 true, 该路径对其等价保留。
 static bool installFxNoneDetected() {
     if (noGpuNoDx11()) return true;   // (#2494) 无GPU/不支持DX11 → 弹框
-#ifdef FCC_USE_DX11
     if (dx11FxLowEndGpu()) return true;  // (#2706) 不超过 HD Graphics 520 → 弹框
-#endif
     return false;
 }
 
@@ -2722,11 +2716,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     {
         int fx = o.fxQuality;
         bool overwrite = (fx >= 0);
-#ifdef FCC_USE_DX11
         const bool hwLowEnd = dx11FxLowEndGpu();
-#else
-        const bool hwLowEnd = false;  // GL 构建无 DXGI 分档: 只按安装全程实测档定特效
-#endif
         // (#2678风主令续/#2706风主令) 特效默认关闭门槛 = 不超过 Intel HD Graphics
         // 520(含无显卡) → fx=0+硬件性能不足锁, 优先于检测流程值/捕获档/既有值,
         // 无条件覆盖(旧版判据仅在 fx<0 捕获路径生效, 显式auto(4)绕过=xin实测

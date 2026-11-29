@@ -9,7 +9,6 @@
 // 供 --gen-shader-cache / --gen-gl-shader-cache 调用(安装器 /S、build.bat
 // install_prewarm、开发树 fcc_runtime_cache stamp gen)。
 // ============================================================================
-#ifdef FCC_USE_DX11
 namespace genwarm {
 
 // 装载段: settingsInit(fcc.json 扩展开关/localDirs, 装载集与运行期一致) →
@@ -42,4 +41,3 @@ void genProgress(double frac, const char* stage, int n = -1, int m = -1);
 std::mutex& printMx();
 
 }  // namespace genwarm
-#endif

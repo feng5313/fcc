@@ -55,7 +55,7 @@
 #include "log.h"
 #include "texture_cache.h"      // g_pixelCache (autofit像素源)
 #include "image_decoder.h"      // decodeFileDownsampled / PixelData
-#include "gl_helpers.h"         // g_maxTextureSize (解码上限)
+#include "tex_limits.h"         // g_maxTextureSize (解码上限)
 #include "photo_editor/editor.h" // 编辑器画布合成 (autofit像素源)
 #include "photo_editor/editor_ui.h" // (#2853) editorSeverCurveAtAnchor(编辑器模式截断)
 

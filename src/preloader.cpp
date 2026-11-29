@@ -6,7 +6,6 @@
 #include "image_list.h"
 #include "fcp_anim_player.h" // 动画fcp跳过预加载(播放器自管渐进解码)
 #include "texture_cache.h"
-#include "gl_helpers.h"
 #include "viewer.h"
 #include "log.h"
 

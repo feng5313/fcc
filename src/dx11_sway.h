@@ -6,7 +6,6 @@
 //   截屏(sceneTex) → mask内UV位移采样 → 不透明写回 RTV
 // 风源合成复用水波模型: 面板风(风力/风向/湍流) + 微风 + 声浪
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include <vector>
 
@@ -77,4 +76,3 @@ void shutdown();
 
 } // namespace dx11sway
 
-#endif

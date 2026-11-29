@@ -33,14 +33,12 @@ void dbgPrint(const char* fmt, ...);
 
 #include "lua_pipeline.h"  // Lua自注册渲染/计算管线(xgl域)
 
-#ifdef FCC_USE_DX11
 // DX11域: D3D11类型 + 寄存器绑定契约(表2A/2B/2C/2D单一登记处,
 // 与res/shaders/hlsl/particle/*.hlsl头部注释互为镜像 — 详见该头文件)
 // dx11_context.h: Dx11ShTask(#2349 并行编译任务)等编译辅助接口
 #include <d3d11.h>
 #include "particle_dx11_bindings.h"
 #include "../dx11_context.h"
-#endif
 #include "skin_gpu.h"
 
 namespace particles {
@@ -784,7 +782,6 @@ public:
     void setCollisionTexture(uint32_t tex) { collisionTexture_ = tex; }
     // Perlin法线贴图纹理 (TEXTURE4)
     void setPerlinNormalTex(uint32_t tex) { perlinNormalTex_ = tex; }
-#ifdef FCC_USE_DX11
     // === DX11域纹理桥挂载(子任务E; F/integration调用) ===
     // GL句柄(uint32)在DX域不可用 — 实际SRV由此挂载到GPUResources桥接位,
     // render()/update()按位消费(同setCollisionTexture的非0句柄门控语义):
@@ -801,7 +798,6 @@ public:
     // 按指针变化重新adopt, 勿跨代缓存)。
     bool queryRenderTargetDX(ID3D11ShaderResourceView** outMain, ID3D11ShaderResourceView** outFish,
                              int* w, int* h);
-#endif
     void setPixelCollisionEnabled(bool en) { enablePixelCollision_ = en; }
     // sceneUVMode: 0=全屏UV(验收棋盘), 1=图片UV(ImageArea 原图折射)
     void setSceneUVMode(int mode) { sceneUVMode_ = mode; }
@@ -870,9 +866,7 @@ public:
     // #10284 波面信息图注入 (DX11: dx11ocean::surfaceInfoSrv; GL域忽略;
     // nullptr=停用 → 浮叶回退解析 bob/随波漂移)。非本系统所有, 不 Release。
     void setOceanSurfSrv(void* srv) {
-#ifdef FCC_USE_DX11
         if (gpu_) gpu_->extOceanSurfSrv = (ID3D11ShaderResourceView*)srv;
-#endif
     }
     // #10287 海洋几何地平线 (图片v; dx11ocean::oceanHorizonV, -1=无效) —
     // 水流模式浮叶贴面锚 (B.w 保持波高单一语义, 见 decl_env_water)
@@ -1088,13 +1082,6 @@ public:
     void setWaterMaskExpected(bool v) { waterMaskExpected_.store(v, std::memory_order_relaxed); }
 
 private:
-#ifndef FCC_USE_DX11
-    // warmup共享提交序列 (sync=false: 各段间glFinish分段计时, 尾部同步等完;
-    // sync=true: defrag+phys提交后立即return — 见上方Z3注释)
-    // stage: 0=全量 1=prePhys(跳phys段) 2=physOnly(仅phys段) — Z6b分段
-    // (DX11域: D3D编译期已完成无驱动SASS JIT账, warmup系列为轻空实现)
-    void warmupComputeImpl(bool asyncMode, int stage = 0);
-#endif
     bool physDeferred_ = false;                   // Z6b: update()跳过phys dispatch(首帧先出)
     bool rippleSimDeferred_ = false;              // Z6c-v2: 首帧跳过水面sim init
     int gpuBurstPending_ = 0;                     // GPU burst待发数(鱼群发射器)
@@ -1354,7 +1341,6 @@ public:
 
     // 资源热重载: reloadPrograms 拆分 — 后台编译+owner换装,
     /// 编译期间粒子继续用旧 program 渲染(画面不冻结), 编毕换装毫秒级。
-#ifdef FCC_USE_DX11
     /// DX11版程序集: **blob形态**(D3DCompile产物; #2228铁律: 后台线程零
     /// 设备Create* — Create*Shader与主线程Present并发在NVIDIA驱动有崩溃
     /// 路径, 故buildReloadProgs(bg线程)只产blob, adoptReloadProgs(owner
@@ -1380,22 +1366,6 @@ public:
         /// ⇒ buildReloadProgs 判定"内容未变"的跳过产物。
         std::string sig;
     };
-#else
-    struct ReloadProgs {
-        unsigned int physics = 0, emit = 0, defrag = 0, compact = 0, sort = 0, bbSort = 0,
-                     render = 0;
-        unsigned int luaSpawn = 0;     // Lua精确出生CS
-        unsigned int luaClear = 0;     // Lua快照清场CS
-        unsigned int luaSetState = 0;  // Lua活粒子属性批更新CS
-        unsigned int mesh = 0, rain = 0;
-        unsigned int fillSentinel = 0;
-        unsigned int rippleDrop = 0, rippleUpdate = 0, rippleRender = 0;
-        /// 程序集内容签名(与 glShaderCache keyFor 同源)。非空且与
-        /// progsSig_ 一致 + 全 handle=0 ⇒ buildReloadProgs 判定"内容未变"
-        /// 的跳过产物(adopt 直接确认, 不换装)。
-        std::string sig;
-    };
-#endif
     /// 编译全部程序 (任意持有共享 GL context 的线程; 源码经 getSourceCopy
     /// 锁内拷贝, 与主流程热重载无指针竞争)。失败返回 false (产物内部自清)。
     /// mesh/rain/ripple 可选程序按当前系统状态决定是否构建(标志读取良性)。
@@ -1408,7 +1378,6 @@ public:
     /// #2228铁律: 内部做 blob→Create*Shader+换装 — 必须owner(主)线程调用
     /// (Create*Shader与Present并发在NVIDIA驱动有崩溃路径)。
     void adoptReloadProgs(ReloadProgs& n);
-#ifdef FCC_USE_DX11
     /// init线程产出的程序集blob在主线程换装(#2228铁律: init后台线程
     /// 只D3DCompile产blob, Create*Shader归主线程)。主线程帧驱动入口
     /// (runParticleFrameDX首部)每帧调用: pendingAdoptInit_ 非空→adopt
@@ -1420,7 +1389,6 @@ public:
     /// (#2669) 烟雾3D体积云资源幂等重建(aq档位/域尺寸变化触发; 失败置
     /// smokeCloudBroken本运行禁用) — render端管线块消费
     bool ensureSmokeCloudRT();
-#endif
 
     /// base 形态程序集构建(静态, 不依赖系统实例状态) — 用
     /// getSourceCopyBase 的源码(无注入拼接)构建全量粒子程序(核心8+render+
@@ -1576,7 +1544,6 @@ private:
     // 本帧上传到 emitterSSBO 的发射器条目数 (per-emitter风场有效上界)
     int emitterWindCount_ = 0;
 
-#ifdef FCC_USE_DX11
     // ========================================================================
     // GPU资源 — DX11域完整定义(particle_system_dx11.cpp 实现 init/shutdown;
     // 子任务E的 particle_system_dx11_render.cpp 直接访问 render-side 段)。
@@ -1886,13 +1853,8 @@ private:
         // #2566: 阴影深度图幂等懒建(需shadowOn且模型在场; 失败下帧重试)
         /*[S4#2566]*/ bool ensureModelShadow();
     };
-#else
-    // GPU资源 (后端特定实现)
-    struct GPUResources;
-#endif
     GPUResources* gpu_ = nullptr;
 
-#ifdef FCC_USE_DX11
     // === #2328 异步回读ring(3槽) — 消除update()内CPU↔GPU同步回读点 ===
     // pollAsyncReadbacks(): 帧首轮询, query完成才Map消费快照
     //   (counters[81..87]窗口下限/活数 + counters全量统计/fwSfx事件 +
@@ -1908,7 +1870,6 @@ private:
     // burst/轨迹) — true时update()跳过全部dispatch与回读(render照常,
     // 雨丝等程序化pass仍画; 自愈: 发射恢复/批到达下帧自动回全链)。
     bool idleNoWork();
-#endif
 
     int maxParticles_ = 0;
     // 烟花: killAll/切图后首帧禁止按大 dt 一次打光整份壳配额
@@ -1953,13 +1914,6 @@ private:
     std::atomic<bool> fxaaEnabled_{true};
     std::atomic<int> viewerAaScale_{
         1};  // #2343: 查看器AA(1=关/2/4) — panel/RPC主线程直调, render()消费
-#ifndef FCC_USE_DX11
-    unsigned int fxaaProg_ = 0, fxaaCopyProg_ = 0;  // FXAA滤波/拷回
-    unsigned int fxaaTex_ = 0, fxaaFbo_ = 0;        // scratch(RGBA8)
-    int fxaaW_ = 0, fxaaH_ = 0;
-    bool fxaaBroken_ = false;  // 程序构建失败永久停用
-    void applyFxaaPass(int w, int h);
-#endif
     // 下一帧物理CS清除这些发射器的所有存量粒子 (-1=空槽) —
     // 面板删除slot时立刻清除该slot粒子; addEmitter复用ID时撤销对应项;
     // 与pendingKillType_同级的单帧脉冲 (physDeferred帧保留到实际dispatch消费)
@@ -2127,23 +2081,11 @@ private:
     std::vector<RippleDropSeg> pendingGlDrops_;
     // mask纹理上传: GL=粒子GL上下文 / DX=主线程D3D11(gpu_->*MaskTexD)
     void flushMaskTextures();
-#ifndef FCC_USE_DX11
-    void bindAtmosMaskUniforms(uint32_t program, int texUnit);
-    void bindMaskUvUniforms(uint32_t program);
-#endif
     // 发射器水面鱼判定(自uploadEmitterData lambda抽取, 诊断复用同源)
     float computeEmitterWaterFish(float posX, float posY, float halfW, float halfH) const;
-#ifndef FCC_USE_DX11
-    // 水面线框mask → CS (鱼群出生rejection+活动域限制) — emit/physics dispatch前调用;
-    // texUnit建议7(4已被collision占用)
-    void bindWaterMaskUniforms(uint32_t program, int texUnit);
-#endif
     // 纹理图集UV数据
     float atlasUVs_[512 * 4] = {};  // 512槽位(TEX_SLOT_CAPACITY), 每个(u0,v0,u1,v1)
     int atlasPages_[512] = {};      // 槽→页号(2D_ARRAY层)
-#ifndef FCC_USE_DX11
-    uint32_t atlasPagesSSBO_ = 0;  // 页号表SSBO(binding14)
-#endif
     int atlasCount_ = 0;
     // #2662: 槽→器物法线槽链接表(uSlotNormal t22; 默认-1=无) — 渲染帧
     // SubData上传DX; worker线程setSlotNormalLink写(mutex保护)
@@ -2166,7 +2108,6 @@ private:
     // 亚微秒级)。空=未知(首次/init失败), 永不触发跳过。
     std::string progsSig_;
     std::mutex progsSigMtx_;
-#ifdef FCC_USE_DX11
     // DX11域私有: GPU资源本体全在 GPUResources(见上方完整定义)
     void ensureVariantBuffer();    // 变体参数buffer(=init即建, GL同构调用点)
     void uploadVariantParamsDX();  // dirty时整表UpdateSubresource(1MB, 低频)
@@ -2217,40 +2158,9 @@ private:
     bool adoptStep(int budget);        // 推≤budget个Create; true=换装完成
     void adoptFinishPhase2();          // 全Create后指针换装+收尾
     void adoptAbortCreate();           // Create失败: 半成品自清+错误上报
-#else
-    uint32_t variantSSBO_ = 0;     // binding=13 (12=SlotEpochs 占用)
-    void ensureVariantSSBO();      // GL线程: 懒创建+首上传
-    void uploadVariantParamsGL();  // GL线程: dirty时整表上传(52KB, 低频)
-#endif
     // 复用UBO
-#ifndef FCC_USE_DX11
-    uint32_t envUBO_ = 0;
-    uint32_t emitUBO_ = 0;
-#endif
 
-#ifndef FCC_USE_DX11
-    uint32_t meshVertSSBO_ = 0, meshInfoSSBO_ = 0, meshProgram_ = 0;
-    // 多变体mesh非均匀偏移表 — binding=11, [type*12+variant]
-    // =展开顶点流起始偏移, [+10]=末变体结束, [+11]=max变体展开数(draw count)。
-    // 网格无此表时meshInfo.z>0走旧均匀步长模式, 零破坏兼容。
-    uint32_t meshVarOffSSBO_ = 0;
-#endif
     int meshVarMaxVerts_[kMaxParticleTypes] = {};  // 每type最大变体展开顶点数 (0=均匀模式)
-#ifndef FCC_USE_DX11
-    uint32_t rainProgram_ = 0;  // 全屏程序化雨丝 (零 mesh)
-#endif
-#ifndef FCC_USE_DX11
-    // 全图水波 (jquery.ripples 高度场)
-    uint32_t rippleDropProgram_ = 0;
-    uint32_t rippleUpdateProgram_ = 0;
-    uint32_t rippleRenderProgram_ = 0;
-    uint32_t rippleTex_[2] = {0, 0};
-    uint32_t rippleFbo_[2] = {0, 0};
-    int rippleWrite_ = 0;
-    int rippleRead_ = 1;
-    int rippleResolution_ = 256;
-    float rippleDropAccum_ = 0.0f;
-#endif
     bool rippleSimReady_ = false;
     bool rippleSimWasActive_ = false;  // active上升沿清残留波场
     int rippleSimFailCnt_ = 0;         // 创建失败冷却计数 (≥3停止重试)
@@ -2344,26 +2254,9 @@ private:
     // #2276 CPU端活跃类型位(发射器emitRate>0 ∪ lua spawn批): GPU积压早退帧也要并入掩码,
     // 使render()在任何一帧都能看到新激活类型 (粘滞位不丢: 早退帧禁回读, 保留上次快照)
     uint64_t cpuActiveTypeMask() const;
-#ifndef FCC_USE_DX11
-    // 全屏 FS 雨丝 (DX域雨渲染=子任务E)
-    void ensureRainProgram();
-    void drawFullscreenRain(bool testMode);
-#endif
     float queryRainIntensity() const;
     void queryRainDrawParams(float& intensity, float& fallSpeedPx, float& opacity,
                              float& windFactor, float& density, float& streak, float& splash) const;
-#ifndef FCC_USE_DX11
-    // 水波sim预创建 → 已公开化至上方 public 区
-    void destroyRippleSim();
-    // x,y: 元素内像素坐标, 原点左上 (与 jquery.ripples drop() 一致)
-    void rippleDrop(float x, float y, float elW, float elH, float radiusPx, float strength);
-    void rippleUpdateSim();
-    // 模拟驱动 (render() mesh pass前调用; GL上下文内):
-    // 消费DX转发落点队列 + 每帧 updateSim×1; testMode=0x100验收注入
-    void rippleStepSim();
-    void drawFullscreenRipples(bool testMode);
-#endif
-#ifdef FCC_USE_DX11
     // ===== DX11域渲染私有(子任务E; 实现见particle_system_dx11_render.cpp) =====
     // 全屏FS雨丝(DX: b1=FullscreenRainParams, t33/t34/t35/t39)
     // (#2361) 返回true=本帧实际绘制(无发射器早退=false) — FXAA内容门控消费
@@ -2402,7 +2295,6 @@ private:
     float rippleDropAccum_ = 0.0f;
     // 渲染域懒编译失败熔断计数(≥3停试; adoptReloadProgs成功复位)
     int renderProgFailCnt_ = 0;
-#endif
     bool queryRippleActive() const;
     void queryRippleDrawParams(float& dropRate, float& strength, float& perturbance,
                                float& radiusPx) const;

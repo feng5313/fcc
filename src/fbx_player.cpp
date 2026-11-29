@@ -24,9 +24,7 @@
 
 // #2517: 无GPU(纯软件适配器/WARP)环境判定 — 查看器切轻量离屏渲染路径依据
 // (GL参考实现无此层, 编译期隔离)
-#ifdef FCC_USE_DX11
 #include "dx11_context.h"
-#endif
 
 #include "particle/particle_mesh.h"       // buildFbxVariants域/commitFbxVariants
 #include "particle/particle_registry.h"   // registerType/setMeshDepthMode
@@ -54,12 +52,10 @@
 #include "gpu_scene/gpu_scene.h"   // (#2517) WARP查看器离屏PBR渲染(轻量管线)
 
 // DX纹理桥（render_backend_dx11.cpp公共层 — 黑底图1x1纹理创建/注销）
-#ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t* rgba, int w,
                                   int h);
 extern "C" void dx11DestroyTexture(uint32_t h);
-#endif
 
 // ============================================================================
 // 查看器专用类型名（registry register_type 按名复活/复用槽段）
@@ -237,7 +233,6 @@ struct FbxPlayer::Impl {
   // →布料全图rebuild风暴=调节时疯狂闪烁根因. 同ID原地UpdateTexture内容,
   // textureId不变→不触发rebuild(与hi-res内容替换同源语义).
   void rebuildBgTex() {
-#ifdef FCC_USE_DX11
     uint32_t px = clearColor;
     uint8_t rgba[4] = {(uint8_t)(px & 0xFF), (uint8_t)((px >> 8) & 0xFF),
                        (uint8_t)((px >> 16) & 0xFF), 0xFF};
@@ -249,7 +244,6 @@ struct FbxPlayer::Impl {
     if (!nt) return;
     bgTex = nt;
     bgDirty = true;
-#endif
   }
 
   // ---- (#2517) WARP查看器: 相机fit快照(worker写/主线程读, 锁内) ----
@@ -266,7 +260,6 @@ struct FbxPlayer::Impl {
   // ---- (#2517) WARP查看器: 渲染一帧离屏画面(主线程同步; 主设备) ----
   // 签名门控(相机/动画时钟未变=零开销); 像素由 warpConsume 上传为查看器纹理。
   void warpSubmit(bool force) {
-#ifdef FCC_USE_DX11
     if (!warpScene || !scene || !warp) return;
     if (warpW < 8 || warpH < 8) return;
     // (#2665) 节流+失败退避(见字段注释) — force(手动操作/参数变更)不受限
@@ -357,7 +350,6 @@ struct FbxPlayer::Impl {
       dbgPrint("[fbx] WARP离屏渲染: %dx%d %.0fms ok=%d\n", oW, oH, ms,
                ok ? 1 : 0);
     }
-#endif
   }
 
   // ---- (#2517) 消费worker结果 → 背景纹理(内容=模型画面) ----
@@ -376,7 +368,6 @@ struct FbxPlayer::Impl {
       warp->ready = false;
     }
     if (w <= 0 || h <= 0 || px.size() < (size_t)w * (size_t)h) return false;
-#ifdef FCC_USE_DX11
     const uint8_t* rgba = (const uint8_t*)px.data();
     if (bgTex && warpTexW == (uint32_t)w && warpTexH == (uint32_t)h) {
       dx11UpdateTexture(bgTex, rgba, w, h);   // 同ID原地更新(纹理ID稳定)
@@ -386,7 +377,6 @@ struct FbxPlayer::Impl {
       warpTexW = (uint32_t)w;
       warpTexH = (uint32_t)h;
     }
-#endif
     static int s_consumeLogN = 0;
     if (s_consumeLogN < 5 || ms > 200.0) {
       if (s_consumeLogN < 5) ++s_consumeLogN;
@@ -673,7 +663,6 @@ struct FbxPlayer::Impl {
     paused = false;
     loop = true;
     curAnim = scene->animations.empty() ? -1 : 0;
-#ifdef FCC_USE_DX11
     if (warpScene) {
       // (#2517) WARP低性能机: 粒子管线首帧要付15s+的巨型shader WARP JIT
       // (无跨device/跨进程缓存), 改走 gpu_scene 轻量PBR离屏渲染(实测
@@ -698,7 +687,6 @@ struct FbxPlayer::Impl {
                warpW, warpH);
       return;
     }
-#endif
     // 材质内容签名分组: glb/gltf每prim独立材质条目(material值=prim序),
     // 按内容(贴图+baseColor位+uvXf位)去重合组 — 鸽子glb 10材质→10组
     groups.clear();
@@ -771,7 +759,6 @@ FbxPlayer::~FbxPlayer() { unload(); }
 bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
   // 先unload顶掉在飞job(世代闩锁保证其晚到也不发布/不clobber)
   unload();
-#ifdef FCC_USE_DX11
   // #2638(风主令#12463): 3D查看器不需要特效 → gpu_scene轻量PBR直渲**常开**
   // (直渲管线与真GPU输出逐像素一致, #2517行为无低性能限制/风主令#11784;
   // 彻底脱离粒子管线注入链: dyn_slots动态段/全图集relayout/粒子init等待,
@@ -779,7 +766,6 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
   m_impl->warpScene = true;
   dbgPrint("[fbx] 3D查看器: gpu_scene轻量直渲(不依赖粒子管线): %s\n",
            pathUtf8.c_str());
-#endif
   auto scene = std::make_shared<fbx::FbxSceneData>();
   Impl* impl = m_impl.get();
   uint64_t g0;
@@ -827,7 +813,6 @@ void FbxPlayer::unload() {
   Impl& I = *m_impl;
   I.stopWorker();
   I.setLoadError(std::string());   // #2517: 失败原因随场景一并清理
-#ifdef FCC_USE_DX11
   // WARP离屏渲染会话作废: 代号++(在飞任务结果按gen自弃), 状态释放
   I.warpScene = false;
   if (I.warp) {
@@ -844,7 +829,6 @@ void FbxPlayer::unload() {
   delete I.warpGpu;
   I.warpGpu = nullptr;
   I.warpGpuScene.reset();
-#endif
   // 杀查看器粒子（类型/槽段保留复用 — registerType同名容量自适应）
   I.killViewerParticles();
   // #2772: 统一管线GPU资产释放(类型保留复用; 下次注入重建)
@@ -865,9 +849,7 @@ void FbxPlayer::unload() {
   I.needResend = false;
   if (I.bgTex) {
     // 双销毁防护: viewer动画纹理归viewer, 此处只销毁player纹理
-#ifdef FCC_USE_DX11
     dx11DestroyTexture(I.bgTex);
-#endif
     I.bgTex = 0;
   }
 }
@@ -1471,7 +1453,6 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
   if (maxDim < 96) maxDim = 96;
   if (maxDim > 256) maxDim = 256;
 
-#ifdef FCC_USE_DX11
   // #2517: 无GPU(软件渲染)环境拒绝 — worker设备在VM上同为WARP, 实测产出≈空帧
   // 垃圾(230400px仅~1%非黑), 明确失败好过垃圾缩略图(gpu_scene.h铁律同源)。
   if (dx11IsWarpSoftwareAdapter()) {
@@ -1479,7 +1460,6 @@ bool renderFbxThumbnail(const std::string& pathUtf8, int maxDim,
              pathUtf8.c_str());
     return false;
   }
-#endif
 
   // #2343: 场景与worker消费数据全部shared_ptr — servicePostWait超时后
   // 主线程返回析构栈对象而worker可能仍在跑, desc持有指向s/data内部
@@ -1663,7 +1643,6 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
     }
   }
 
-#ifdef FCC_USE_DX11
   // (#2517) 主设备模式: 渲染前保存/渲染后恢复主渲染状态(共用立即context,
   // 与主循环imgui/overlay管线互不破坏)
   struct MainCtxSave {
@@ -1719,9 +1698,6 @@ bool render(const fbx::FbxSceneData& s, int meshIdx, int clipIdx, double time,
     }
   } saved;
   if (useMainDev) saved.save(g_dx11.context);
-#else
-  struct MainCtxSave { void save(void*) {} void restore() {} } saved;
-#endif
   // (#2665) persist复用: WARP动画查看器逐帧渲染复用调用方持有的已build实例,
   // 跳过make_unique+build+destroy全周期(D3D对象churn, xin实测14s资源耗尽)。
   // persist=nullptr=旧行为(一次性离屏: RPC/缩略图); *persist为空时build并
@@ -1798,7 +1774,6 @@ bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
   if (s.meshes.empty() || s.totalTriangles == 0) return false;
   if (meshIdx < -1 || meshIdx >= (int)s.meshes.size()) return false;
   if (clipIdx >= (int)s.animations.size()) return false;
-#ifdef FCC_USE_DX11
   // (#2517) WARP: 本路径经 worker 专用WARP设备执行, 与主线程present并发时
   // WARP引擎互锁(实测 drawFrame 2.5分钟不返回) — 明确拒绝。查看器显示不走
   // 本路径(主设备+主线程渲染, 见 fbx_player.cpp 的 warpSubmit)。
@@ -1806,7 +1781,6 @@ bool renderFbxSceneOffline(const fbx::FbxSceneData& s, int meshIdx,
     dbgPrint("[model.render] WARP(软件渲染)不支持离屏worker渲染, 拒绝\n");
     return false;
   }
-#endif
   if (!gpuscene::ensureService()) {
     dbgPrint("[model.render] GPU渲染服务不可用\n");
     return false;

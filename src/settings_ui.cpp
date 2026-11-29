@@ -24,9 +24,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "input_handler.h" // saveVideoFrame
 #include "adaptive_quality.h" // aq::setMode/mode/fastRenderBypass(特效级别 #10893)
 #include "capture_recorder.h"  // #2304 截屏录屏: 菜单状态/动作
-#ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode(快速渲染模式禁用物理/特效菜单)
-#endif
 #include "keybind_system.h"
 #include "log.h"
 #include "shader_manager.h"  // getLuaInjectsJson(#9628 扩展着色器编译状态)
@@ -97,7 +95,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 // 自动匹配轮廓 — 像素缓存/解码
 #include "texture_cache.h"   // g_pixelCache
 #include "image_decoder.h"   // decodeFileDownsampled / PixelData
-#include "gl_helpers.h"      // g_maxTextureSize
+#include "tex_limits.h"      // g_maxTextureSize
 #include <mutex>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -204,7 +202,6 @@ static int s_ac_openAutoFitWindow(int curveIdx, bool withWindow = true) {
                 pd = it->second;
         }
         if (!pd.pixels || pd.w <= 8 || pd.h <= 8) {
-            extern int g_maxTextureSize;
             watchdog::selfBudget(30000);  // 同步解码不可分片, 预算窗口
             pd = decodeFileDownsampled(v.currentSource, g_maxTextureSize);
             if (pd.pixels && pd.w > 8 && pd.h > 8) {
@@ -1780,9 +1777,7 @@ static void jsonToConfig(const json &j) {
     // 不自愈 — 该类机器落盘 fx=0+锁是真实硬件判定(非误锁), 自愈会把它拉回
     // "低"跑特效卡死。门槛外(UHD620级及更强)存量锁全部为旧误锁 → 解锁。
     if (!selfinst::g_installerMode && g_config.fxHwInsufficient
-#ifdef FCC_USE_DX11
         && !dx11FxLowEndGpu()
-#endif
     ) {
         g_config.fxHwInsufficient = false;
         if (g_config.fxQuality == 0) g_config.fxQuality = 1;
@@ -1797,11 +1792,7 @@ static void jsonToConfig(const json &j) {
         // (2D水波/天空轻特效可跑, 重特效快速渲染模式旁路), NVIDIA 行为
         // 零变化。真性能不足(tick 实测降档到无)仍走向导确认框。
         // 见settingsSave侧注释
-#ifdef FCC_USE_DX11
         g_config.fxQuality = 4;
-#else
-        g_config.fxQuality = 0;
-#endif
         g_config.fxHwInsufficient = false;
     }
   g_config.settingsWindowWidth =

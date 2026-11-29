@@ -2728,7 +2728,7 @@ bool ensureEditorInitialized() {
     if (!ctx.basePixelsMissing()) {
         PixelData disp;
         if (pixelCacheGet(path, disp) && disp.pixels && disp.w > 0 && disp.h > 0) {
-            GLTexture gt = loadTextureFromCache(path);   // 主线程：已上传的显示档纹理
+            TexCacheEntry gt = loadTextureFromCache(path);   // 主线程：已上传的显示档纹理
             if (gt.id && render::g_backend) {
                 int cw = (disp.origW > 0 ? disp.origW : disp.w);
                 int ch = (disp.origH > 0 ? disp.origH : disp.h);

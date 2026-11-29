@@ -6,7 +6,6 @@
 //               #10112 水面/海洋优先级高于天空, 重叠带由 ps_ocean 动态全遮盖)
 // Slot::Sky:    天空并集 (纯净, 不跨槽挖除)
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "fx_curve_mask.h"
 #include "curve.h"
@@ -775,4 +774,3 @@ void shutdown() {
 
 } // namespace fxcurvemask
 
-#endif

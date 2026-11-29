@@ -3,7 +3,6 @@
 // ============================================================================
 #include "dx11_context.h"
 
-#ifdef FCC_USE_DX11
 
 #include "adaptive_quality.h" // (#2316) effectsDisabled: 直渲快速路径判定
 #include "config.h"
@@ -6832,4 +6831,3 @@ int dx11PrecompileTasksParallel(std::vector<Dx11ShTask>& tasks) {
     return ok;
 }
 
-#endif // FCC_USE_DX11

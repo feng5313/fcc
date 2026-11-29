@@ -22,7 +22,6 @@
 #include "i18n.h"
 #include "ui_theme.h"    // uiPx 面板自适应字号缩放
 
-#ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
 #include "fx_curve_mask.h"
 #include "main_dispatch.h"   // fcc::mainThreadPost (#2217: initGPU设备Create*归主线程)
@@ -30,7 +29,6 @@
 extern bool g_fastRenderMode;
 #include "self_installer.h"  // g_installerMode (#11319 安装/分享版延迟布料预热)
 #include "share_program.h"   // fxGenBegin/End (#11319 busy"正在生成特效")
-#endif
 
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
@@ -63,11 +61,9 @@ extern bool g_fastRenderMode;
 #include <pdh.h>
 #endif
 
-#ifdef FCC_USE_DX11
 #include "dx11_context.h"
 #include "adaptive_quality.h" // effectsDisabled(): 特效级别=无时布料/柔体旁路
 #include <dxgi1_4.h>
-#endif
 
 // ============================================================================
 // 配置快照
@@ -199,7 +195,6 @@ bool s_clothForceDisable = false;
 bool s_alwaysClothes = false;
 bool s_prevClothForceDisable = false;
 
-#ifdef FCC_USE_DX11
 std::atomic<bool> s_useGPU{false};  // 原子: 后台线程initGPU完成后设true
 bool s_gpuUploaded = false;
 bool s_gpuActive = false; // GPU物理是否在本帧活跃
@@ -221,23 +216,14 @@ bool s_awaitingAsyncRebuild = false;
 // needRebuild后异步rebuild需要数帧完成，期间deform buffer必须保持null
 // 防止旧的GPU物理输出（bufRender中残留上一封面的变形顶点）被VS读取导致乱模
 int s_deformClearCountdown = 0;           // >0: 保持deform buffer清除
-#endif
 } // namespace
 
 void setForceCPUSoftBody(bool enabled) {
-#ifdef FCC_USE_DX11
   s_forceCPU = enabled;
-#else
-  (void)enabled;
-#endif
 }
 
 bool isForceCPUSoftBody() {
-#ifdef FCC_USE_DX11
   return s_forceCPU;
-#else
-  return true;
-#endif
 }
 
 // GPU 预热线程体(启动预热与延迟 warmup 共用): precompile(纯D3DCompile
@@ -261,7 +247,6 @@ void initSoftBodyRender() {
   if (s_initialized)
     return;
   // srand已在main()入口通过高精度时间种子初始化，此处不再重复
-#ifdef FCC_USE_DX11
   if (s_forceCPU) {
     s_initialized = true;
     dbgPrint("[布料渲染] CPU模式 (--cpu 强制)\n");
@@ -288,29 +273,19 @@ void initSoftBodyRender() {
   // 调用(与D3D设备创建1.4s窗口并行, precompileShaders纯D3DCompile无
   // 设备/无shaderMgr依赖), 启动等待循环泵mainThreadPump执行initGPU。
   std::thread(softbodyGpuWarmupThread).detach();
-#else
-  s_initialized = true;
-  dbgPrint("[布料渲染] CPU模式 (非DX11)\n");
-#endif
 }
 
 void warmupSoftBodyIfDeferred() {
-#ifdef FCC_USE_DX11
   if (s_initialized || s_forceCPU || !selfinst::g_installerMode)
     return;   // 已启动 / CPU 模式 / 开发版(initSoftBodyRender 已预热)
   s_initialized = true;
   dbgPrint("[布料渲染] 延迟预热启动 (内容含布料特效)\n");
   std::thread(softbodyGpuWarmupThread).detach();
-#endif
 }
 
 bool isSoftBodyGPUReady() {
-#ifdef FCC_USE_DX11
   if (s_forceCPU) return true;
   return s_useGPU.load(std::memory_order_acquire);
-#else
-  return true;
-#endif
 }
 
 void kickFirstFramePhysics() {
@@ -375,7 +350,6 @@ bool prepareFirstFramePhysics() {
     updateSoftBody(physDt);
   }
 
-#ifdef FCC_USE_DX11
   // 2. 等待异步rebuild (GPU已就绪路径, --cpu/泵等待后进入)
   if (s_rebuildRunning.load(std::memory_order_acquire)) {
     double tStart = platformGetTime();
@@ -401,16 +375,11 @@ bool prepareFirstFramePhysics() {
            (platformGetTime() - tStep) * 1000.0, (int)ready,
            (platformGetTime() - tPrep) * 1000.0);
   return ready;
-#else
-  (void)tPrep;
-  return true;
-#endif
 }
 
 // ============================================================================
 // GPU上传 (rebuild时)
 // ============================================================================
-#ifdef FCC_USE_DX11
 static void uploadToGPU() {
   // 读全容器→入口持sb(调用点均持s_rebuildMutex: 消费者段/安全网 — 锁序 ✓)
   std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
@@ -486,7 +455,6 @@ static void uploadToGPU() {
 
   s_gpuUploaded = true;
 }
-#endif
 
 // ============================================================================
 // GPU端交互参数 (替代CPU poke/drag + 全量同步)
@@ -518,7 +486,6 @@ bool checkSoftBodyRebuild() {
   if (!s_initialized)
     initSoftBodyRender();
 
-#ifdef FCC_USE_DX11
   // 快速渲染模式(无GPU/VM) — 禁用布料/柔体(软光栅跑不动物理管线)。
   // 例外: --always-clothes 显式要求布料(尊重用户命令行, 虽然会很卡)。
   // (#2361) fastRenderBypass=仅旁路档; 用户授权档(低/中/高)跑完整管线(慢=代价)。
@@ -542,7 +509,6 @@ bool checkSoftBodyRebuild() {
       return false;
     }
   }
-#endif
   // 特效级别=无 — 布料/柔体全禁(与快速渲染模式同款旁路, 可逆)
   {
     static bool s_fxOffCleared = false;
@@ -718,7 +684,6 @@ bool checkSoftBodyRebuild() {
     // 读取上一帧的物理变形数据导致乱模。
     // 上传的平坦VBO提供正确的静止顶点位置，deform buffer清除后
     // VS着色器会使用VBO位置而非旧的物理输出。
-#ifdef FCC_USE_DX11
     if (s_gpuActive) {
       s_gpuActive = false;
       if (render::g_backend)
@@ -735,7 +700,6 @@ bool checkSoftBodyRebuild() {
     // cd=2: 异步rebuild通常1帧完成+upload，2帧保护足够防止旧变形数据闪烁
     if (s_deformClearCountdown == 0)
       s_deformClearCountdown = 2;
-#endif
 
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
     static size_t s_prevCurveCount = 0;
@@ -864,7 +828,6 @@ bool checkSoftBodyRebuild() {
         bindCopy.push_back(c);
     }
 
-#ifdef FCC_USE_DX11
     // 无条件上传平坦VBO：无论 s_rebuildRunning 是否 true 都必须执行。
     // 因为同一帧内 s_rebuildResultReady 检测可能已将旧重建顶点写入 VBO，
     // 不覆盖为平坦网格的话渲染时 deform buffer=null → VS 用旧顶点 → 乱模。
@@ -973,9 +936,7 @@ bool checkSoftBodyRebuild() {
       needRebuild = false;
     }
   }
-#endif // FCC_USE_DX11
 
-#ifdef FCC_USE_DX11
   // 主线程: 检查异步rebuild是否完成，完成则上传GPU
   // needRebuild=true 时丢弃竞态完成的旧结果（参数已过时）
   if (s_rebuildResultReady.load(std::memory_order_acquire)) {
@@ -1026,7 +987,6 @@ bool checkSoftBodyRebuild() {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);
     uploadToGPU();
   }
-#endif
 
   return needRebuild;
 }
@@ -1043,7 +1003,6 @@ void updateSoftBody(float dt) {
   if (s_deformClearCountdown > 0)
     s_deformClearCountdown--;
 
-#ifdef FCC_USE_DX11
   // 安全网: checkSoftBodyRebuild可能因resultReady处理设gpuUploaded=false后
   // uploadToGPU因时序问题未执行, 此处强制补偿
   // 必须在锁内: 防止异步rebuild线程swap g_softbody时数据竞争
@@ -1052,7 +1011,6 @@ void updateSoftBody(float dt) {
     std::lock_guard<std::mutex> lk(s_rebuildMutex);
     uploadToGPU();
   }
-#endif
 
   // 微风计时/导出必须在 rebuild 早退之前: 粒子每帧采样 getBreezeForce,
   // rebuild 若跳过会导致 breeze 卡在 0。声浪 direct/cloth 由插件写入, 不依赖此处。
@@ -1272,7 +1230,6 @@ void updateSoftBody(float dt) {
 
   bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
 
-#ifdef FCC_USE_DX11
   // ================================================================
   // --cpu: 强制 CPU 柔体。必须最先处理并 return, 禁止落入 sbgpu::stepPhysics
   // 注意: 画面仍由 DX11 绘制 (任何路径都要 GPU 渲染), 这不等于柔体在 GPU 上算
@@ -1311,10 +1268,8 @@ void updateSoftBody(float dt) {
     }
     return;
   }
-#endif
 
   if (hasCurves || g_softbody.active) {
-#ifdef FCC_USE_DX11
     // GPU参数段容器读+stepPhysics: 与异步move/lua worker互斥(本段无其他锁, 单sb安全)
     std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
     // 仅当当前画面仍等待本次hybrid异步结果时跳过物理。
@@ -1592,15 +1547,12 @@ void updateSoftBody(float dt) {
         }
       }
     }
-#endif
   } else {
-#ifdef FCC_USE_DX11
     if (s_gpuActive) {
       s_gpuActive = false;
       if (render::g_backend)
         render::g_backend->setDeformBuffer(nullptr, 0);
     }
-#endif
   }
 }
 
@@ -1694,10 +1646,8 @@ bool isFullClothDisplayReady() {
   // 布料关闭且非 always-clothes：允许平面图
   // 快速渲染模式下布料已禁用 → 允许平面图（否则门禁永远hold首帧）
   // (#2361) fastRenderBypass=仅旁路档; 用户授权档布料真跑 → 门禁正常hold
-#ifdef FCC_USE_DX11
   if (aq::fastRenderBypass())
     return true;
-#endif
   // 特效级别=无 — 布料/柔体已旁路禁用, 允许平面图(同 fastRender)
   if (aq::effectsDisabled())
     return true;
@@ -1735,7 +1685,6 @@ bool isFullClothDisplayReady() {
 
   if (s_forceCPU)
     return g_softbody.vertexCount > 0;
-#ifdef FCC_USE_DX11
   // (#2550) Intel deform 永久解绑 (#2354, 非音乐): 渲染侧 quad 回退=平面图
   // 终态显示 — 若仍等 s_gpuActive 则永远等不到(解绑路径恒 false) →
   // clothReady 恒 false → contentReady=0 → display-gate hold/transparent →
@@ -1749,9 +1698,6 @@ bool isFullClothDisplayReady() {
   }
   // GPU: deform SRV 必须已绑定, 否则 VS 用平坦网格 = 平面图掩盖
   return s_gpuActive;
-#else
-  return g_softbody.vertexCount > 0;
-#endif
 }
 
 // 天空/海洋后处理 pass 布料变形场 (#2191): s_gpuActive 与主图 VS deform
@@ -1760,7 +1706,6 @@ bool isFullClothDisplayReady() {
 // --cpu 路径 deform 走 VBO 无 SRV, 不支持 (返回 nullptr = 现状行为)。
 void *getDeformFieldForPostFX(int &div) {
   div = 0;
-#ifdef FCC_USE_DX11
   if (s_forceCPU)
     return nullptr;
   if (!s_useGPU.load(std::memory_order_acquire))
@@ -1772,9 +1717,6 @@ void *getDeformFieldForPostFX(int &div) {
     return nullptr;
   div = s_meshDiv;
   return srv;
-#else
-  return nullptr;
-#endif
 }
 
 void setClothWind(bool active, float forceX, float forceZ) {
@@ -1844,7 +1786,6 @@ SoftBodyDebugState getSoftBodyDebugState() {
   s.particleCount = g_softbody.particleCount;
   s.hybridMode = g_softbody.hybridMode;
   s.physDiv = g_softbody.physDiv;
-#ifdef FCC_USE_DX11
   s.gpuActive = s_gpuActive;
   s.gpuUploaded = s_gpuUploaded;
   s.awaitingRebuild = s_awaitingAsyncRebuild;
@@ -1856,19 +1797,6 @@ SoftBodyDebugState getSoftBodyDebugState() {
   s.gpuInited = s_useGPU.load(std::memory_order_acquire);
   s.cpuSteps = s_cpuPhysSteps.load(std::memory_order_relaxed);
   s.gpuSteps = s_gpuPhysSteps.load(std::memory_order_relaxed);
-#else
-  s.gpuActive = false;
-  s.gpuUploaded = true;
-  s.awaitingRebuild = false;
-  s.deformCountdown = 0;
-  s.clothForceDisable = false;
-  s.clothOverride = false;
-  s.meshDiv = 0;
-  s.forceCPU = true;
-  s.gpuInited = false;
-  s.cpuSteps = 0;
-  s.gpuSteps = 0;
-#endif
   return s;
 }
 
@@ -2107,7 +2035,6 @@ void sampleProcessPerf(double now) {
   snap.threadCount = countProcessThreads();
   auto tS2 = std::chrono::steady_clock::now();    // (#2345) 系统线程快照段结束
 
-#ifdef FCC_USE_DX11
   if (g_dx11.dxgiDevice) {
     IDXGIAdapter *adapter = nullptr;
     if (SUCCEEDED(g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter),
@@ -2135,7 +2062,6 @@ void sampleProcessPerf(double now) {
       adapter->Release();
     }
   }
-#endif
 
   auto tS3 = std::chrono::steady_clock::now();   // (#2345) DXGI显存查询段结束
 

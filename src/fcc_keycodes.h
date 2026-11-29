@@ -9,7 +9,6 @@
 //   一致(GLFW_KEY_*自3.0起为保证兼容性永不改动), 与keybind_system.cpp的
 //   本地兜底宏(#ifndef GLFW_KEY_ESCAPE块)同源先例。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 // 输入动作(GLFW事件语义)
 #define GLFW_RELEASE 0
@@ -161,11 +160,3 @@
 #define GLFW_MOUSE_BUTTON_RIGHT GLFW_MOUSE_BUTTON_2
 #define GLFW_MOUSE_BUTTON_MIDDLE GLFW_MOUSE_BUTTON_3
 
-#else // !FCC_USE_DX11 — GL构建直用glfw3.h原文(常量值权威来源)
-
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
-#endif
-#include <GLFW/glfw3.h>
-
-#endif // FCC_USE_DX11

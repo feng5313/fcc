@@ -19,12 +19,10 @@
 #include "log.h"
 #include "imgui.h"
 #include "panel_snap.h"      // psnap 统一面板吸附管理器 (#2603)
-#ifdef FCC_USE_DX11
 #include "dx11_context.h"     // g_fastRenderMode
 #include "ui_theme.h"         // uiPx (#2581 超大字体面板自适应)
 #include "ui_slider.h"        // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "adaptive_quality.h"  // (#2361) fastRenderBypass: 用户授权档天气面板解锁
-#endif
 
 #include <algorithm>   // std::clamp/std::max
 #include <cmath>
@@ -530,14 +528,12 @@ void waterSection() {
 // ============================================================================
 void registerWeatherKeybinds() {
     auto cb = [](const char* /*actionId*/, void* /*userdata*/) {
-#ifdef FCC_USE_DX11
         // 快速渲染模式(无GPU/VM)下天空/海洋不可用
         // (#2361) fastRenderBypass=仅旁路档; 用户授权档解锁(粒子init门控同步豁免)
         if (aq::fastRenderBypass()) {
             dbgPrint("[天气] 快速渲染模式: K键已禁用\n");
             return;
         }
-#endif
         // 视频模式禁用 (天空/海洋为图片特效)
         // 3D模型查看模式(fbx)不需要特效支持 — 同款禁用(#2636)
         if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
@@ -583,9 +579,7 @@ void registerWeatherKeybinds() {
 // 3D模型查看模式(fbx)特效不支持, 面板同样不绘制(#2636)
 bool isPanelVisible() {
     if (!g_config.weatherPanelOpen) return false;
-#ifdef FCC_USE_DX11
     if (aq::fastRenderBypass()) return false;   // (#2361) 授权档解锁
-#endif
     if (g_viewer.isVideo || g_viewer.isAnimatedGif) return false;
     if (g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad)
         return false;

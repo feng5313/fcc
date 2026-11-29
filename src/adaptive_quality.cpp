@@ -17,9 +17,7 @@
 
 #include "config.h"
 #include "log.h"
-#ifdef FCC_USE_DX11
 #include "dx11_context.h" // ::g_fastRenderMode
-#endif
 
 #include "particle/particle_system.h"
 #include "particle/particle_ui.h"
@@ -379,15 +377,11 @@ void init(bool stressTest, bool installerMode) {
     // 自动档起步=无特效 — 该级硬件特效跑不动, 起步档即自动档最终值; 旧版普通
     // 运行一律高起步 → xin"自动识别为高特效"+特效跑不动卡死。门槛外维持原分叉:
     // 安装=低试探收敛(实测fps定档), 普通=高起步。
-#ifdef FCC_USE_DX11
     if (dx11FxLowEndGpu()) {
         s_autoBaseline = (int)Mode::None;
     } else {
         s_autoBaseline = installerMode ? (int)Mode::Low : (int)Mode::High;
     }
-#else
-    s_autoBaseline = installerMode ? (int)Mode::Low : (int)Mode::High;
-#endif
     s_autoFx.store(s_autoBaseline);
     s_inited = true;
     dbgPrint("[自适应画质] 启用 自动起步档=%s%s\n", fxName(s_autoBaseline),
@@ -494,11 +488,7 @@ int currentLevel() {
 // (#2361) 仅Auto/无档维持更底层旁路; 用户显式固定档(向导强制开启)=授权软件光栅
 // 运行可运行的shader特效(体验较差承诺), 信息栏显示/切换锁跟随真实档位。
 bool fastRenderBypass() {
-#ifdef FCC_USE_DX11
     return ::g_fastRenderMode && !fastFxAllowedCore();
-#else
-    return false;
-#endif
 }
 void setMeshDivHook(MeshDivHook hook) { s_meshHook = hook; }
 
@@ -529,7 +519,6 @@ void setMode(int m) {
 
 void tick(double /*frameSec*/, double curTime) {
     if (!s_inited) return;
-#ifdef FCC_USE_DX11
     // 无GPU环境(非用户显式授权档): 物理已全禁用, 无可降级
     // (#2361) 向导强制开启的固定档(低/中/高)恢复tick(粒子延迟重应用等);
     // Auto/无档维持基准旁路
@@ -540,7 +529,6 @@ void tick(double /*frameSec*/, double curTime) {
     // 有15fps可接受/xin不是低性能硬件)。自动决策停用; 固定档/粒子重应用
     // 等非决策逻辑照常, 用户手动档位不受影响。
     if (dx11UplwActive()) return;
-#endif
 #ifdef _WIN32
     // 编辑器模式: 渲染管线完全不同(编辑器自己管网格), 不干预
     if (editor::isEditorActive()) return;

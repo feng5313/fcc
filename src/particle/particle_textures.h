@@ -194,12 +194,10 @@ public:
     uint32_t getTextureHandle() const { return atlasTexture_; }
     // Perlin法线贴图纹理 (256x256, RGB=height/dhdx/dhdy)
     uint32_t getPerlinNormalTex() const { return perlinNormalTex_; }
-#ifdef FCC_USE_DX11
     // F#2173 DX桥: atlas/perlin的D3D SRV(经setAtlasSrvDX/setPerlinNormalSrvDX
     // 挂到粒子系统t32/t36)。未创建返回nullptr。
     ID3D11ShaderResourceView* atlasSrvDX() const { return atlasSrvD_; }
     ID3D11ShaderResourceView* perlinSrvDX() const { return perlinSrvD_; }
-#endif
     void ensurePerlinNormalTex();
     void requestPerlinNormalTexAsync();
     const float* getAtlasUVs() const { return atlasUVData_.data(); }
@@ -293,7 +291,6 @@ private:
     // relayout); computeLayout保持零GL调用(任意线程安全语义)
     void ensureAtlasGPU();
     uint32_t perlinNormalTex_ = 0; // Perlin法线贴图纹理 (256x256); DX域=非0标志
-#ifdef FCC_USE_DX11
     // F#2173 DX域资源: atlas=Texture2DArray(层=页, MIP全链+GenerateMips,
     // 与GL版glGenerateMipmap视觉同构); perlin=Texture2D。SRV挂粒子系统桥位。
     ID3D11Texture2D* atlasTexD_ = nullptr;
@@ -304,7 +301,6 @@ private:
     void ensureAtlasGPU_DX();          // DEFAULT堆2D_ARRAY+SRV(MISC_GENERATE_MIPS)
     void ensurePerlinTexDX(int w, int h);  // 懒建2D+SRV
     void uploadPerlinDataDX(const uint8_t* rgba, int w, int h);
-#endif
     int maxTexDim_ = 8192;              // 硬件GL_MAX_TEXTURE_SIZE(init查询)
     bool relayoutPending_ = false;      // 声明变化→owner线程relayout排队
     bool initialized_ = false;

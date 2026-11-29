@@ -17,7 +17,7 @@
 | 全局耦合 | `g_viewer` 2,068 / 74 文件（main_dx11 独占 813、editor_ui 133、platform_win32 101）；`g_*` 声明行 799/642 唯一名（排除 const/constexpr/enum/extern 后 642/609，精确可变集合需 AST） |
 | 线程 | `std::thread(` 133 / 63；`.detach()` **101 / 50**（texture_cache uploadWorkerLoop@134、解码@1122/1262） |
 | 锁 | lock_guard/unique_lock/shared_lock 1,011 / 84；热点 lua_plugin 68、texture_cache 57、particle_registry 52、video_player 43、plugin_host 40 |
-| GL 遗留死体 | `FCC_USE_DX11` 恒定义（CMakeLists:179 + :817）→ 三态极性栈实测可判定条件 249 处、**死体 ≈983 行 / 29 文件**（lua_pipeline 219、renderer 189、particle_textures 108、gl_helpers.cpp 92、platform_win32 69、particle_collision 59、particle_system.h 46、main_dx11 40） |
+| GL 遗留死体 | ~~`FCC_USE_DX11` 恒定义（CMakeLists:179 + :817）→ 三态极性栈实测可判定条件 249 处、**死体 ≈983 行 / 29 文件**~~ **已清零(#2914 序6)**：当轮复算可判定条件 250 / 死体 1219 行（含空行与注释行口径），删除共 1810 行（指令行与空支折叠一并移除），复扫死体=0；`gl_helpers.cpp/h` 出构建并删除，存活符号迁 `src/tex_limits.h` |
 | CI | `.github/workflows/ci.yml`：`branches:[master]`@L15/L17（仓库无 master → main 永不触发）；test job `continue-on-error:true`@L76；`--auto-test`@L105 / `--test-all`@L113 **src 无实现**；GL4.3 陈旧文本 L8/L76 |
 | 构建 | CMakeLists 无 `target_precompile_headers`、无 `UNITY_BUILD`；`cmake_minimum_required(VERSION 3.15)`@:1（另一处 @:318）；include 膨胀 main_dx11 126、settings_ui 80、renderer 74、plugin_host 73（189 TU）；Release `/O2 /Ob2`，无 `/GL` |
 | COM | `ComPtr<>` 40 / 8 文件（image_bgm、webm/audio_codec、videoenc×5、firework_sfx）；**DX11 渲染域 ComPtr = 0**；裸 `ID3D11*` 声明 1,553~1,697 / 53~55（render_backend_dx11 275、particle_system.h 147、dx11_context 124、dx11_sky 108） |
@@ -44,7 +44,7 @@
 
 ## 3. P1 — 机械清理
 
-1. **GL 死代码删除（本项目最高风险项：预处理极性）**
+1. **GL 死代码删除（本项目最高风险项：预处理极性）** — ✅ **已完成(#2914 序6)**：极性栈脚本 `temp/gl_dead_scan.py`（三态 Kleene，可判定条件 250 / 死体 1219 行 / 有死体文件 29）→ `--apply` 删除 1810 行；`temp/gl_delete_verify.py` 证 65 文件与「HEAD−计划区间」逐字节一致、`contour_fit_gpu.cpp` DX11 主体 1741 行 md5 未变；复扫死体=0。存活符号 `g_maxTextureSize/g_pixelBuffer/g_fboW/g_fboH` → `src/tex_limits.h`（C++17 inline；`ensureFBO/initFBOFuncs/g_fbo/myGl*` 随死支消失，零活引用），10 个 include 点改头或移除，`gl_helpers.cpp/h` 出构建删除；`struct GLTexture` → `TexCacheEntry`（5 文件 30 处）；文档同步 `render_backend.h:5`、本文 §1/§3-1、`docs/dev-begin.md`、`docs/dx11-glsl2hlsl-spec.md`。
    - `#ifdef/#if defined(FCC_USE_DX11)` → `#else` 体是死支；`#ifndef/#if !defined(FCC_USE_DX11)` → **正文**是死支。
    - **禁删区**：`contour_fit_gpu.cpp:55-1801` 是 `#else // FCC_USE_DX11` 的 DX11 活体（该文件只有 :43-54 的 9 行 GL stub）；不可判定条件（`_WIN32`、`FCC_HAS_FASTGLTF`、`FCC_HAS_LIBRAW`）的 `#else` 不是死支（gltf_model.cpp 916 行属此类）。执行前必须先跑极性栈脚本取当轮清单。
    - 删除前置：`gl_helpers.h` 被 10 个源 include（main_dx11:22、overlay_rpc:58、platform_win32:9、preloader:9、renderer:16、screenshot_tool:17、settings_ui:100、texture_cache.cpp:9、particle/particle_ui:13、plugins/plugin_host:12）；其中存活符号 `g_maxTextureSize`(9/6 真在用)、`g_pixelBuffer`(13/5)、`g_fboW/g_fboH`(16/6)、`g_fbo`(10/3)、`ensureFBO`(5/3)、`initFBOFuncs`(4/2) → 先迁到非 GL 头（如 `tex_limits.h`），再删 include，最后从 `CMakeLists.txt:1107-1108` 移除并删 gl_helpers.cpp(180)/h(68)。
@@ -143,7 +143,7 @@
 | 3 | 3rd 钉 `/W1` → 全局 `/W3` | §2-3 | 3rd 输出无 /W3 噪声；无新增 error |
 | 4 | PCH（含 `CMakeLists:1`+`:318` min→3.16） | §2-4 | 全量编译时长前后对比数据；行为零变化 |
 | 5 | UNITY_BUILD 单独试跑（4 文件显式 FALSE） | §2-5 | **已完成(#2913)=不开**：unity ON 两种形态分别 683/265 error（3rd 与 fcc 符号冲突，见 §9 G-8），无收益可测；开关+4 文件排除面已落 CMakeLists，默认 OFF |
-| 6 | GL 死代码清理（先跑极性栈脚本 + 存活符号迁移 + 文档同步） | §3-1 | 构建通过、冒烟一致、死行数归零且 `contour_fit_gpu.cpp` 主体未减 |
+| 6 | GL 死代码清理（先跑极性栈脚本 + 存活符号迁移 + 文档同步） | §3-1 | **已完成(#2914)**：死体 1219 行清零、共删 1810 行、`contour_fit_gpu.cpp` DX11 主体 md5 未变；gl_helpers 出构建、GLTexture→TexCacheEntry、文档同步 |
 | 7 | 并发契约：invalidateTexture 补锁、`*Locked`+断言、锁序表、detach 审计 | §4 | debug-server 断言零触发；新增并发单测 |
 | 8 | 样板抽取 + I/O 补判定 + ComPtr 约定试点 + extern C 收拢 + 注释与仓库卫生 | §3-2~7 | 纯搬运 diff；行数下降可量化；冒烟一致 |
 | 9 | **度量基线先行**：空闲 CPU/pass、锁竞争、gpuprof 端点、唤醒完备性审计 | §5-2/4/6、G-6 | 取得前后对比数据（后续行为改动的准入条件） |

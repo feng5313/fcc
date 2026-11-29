@@ -308,7 +308,6 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     if (!strcmp(op, "gpu_tier")) {
         // (#2706风主令) 特效默认关闭门槛核对 — 本机适配器分档清单 + 合成用例
         // (args.cases=[{name,vendor,dedicated},...] 纯型号判定, 无 GPU 机器也可测)
-#ifdef FCC_USE_DX11
         out["fxLowEndGpu"] = dx11FxLowEndGpu();  // true=不超过HD Graphics 520→特效默认无
         out["lowEndGpu"] = dx11LowEndGpu();      // #2678 呈现性能判据(语义不同, 保持)
         std::vector<Dx11AdapterInfo> ads;
@@ -335,9 +334,6 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             }
             out["cases"] = res;
         }
-#else
-        out["fxLowEndGpu"] = false;  // GL 构建无 DXGI 型号分档
-#endif
         return true;
     }
     if (!strcmp(op, "restart")) {
