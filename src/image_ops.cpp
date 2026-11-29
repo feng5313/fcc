@@ -1555,6 +1555,10 @@ void showImage(int idx) {
 }
 
 void showImageSkipSmall(int direction) {
+    // (#2933) 导航事件: 插件(如多页文档)可接管, 返回true=宿主跳过切换
+    if (plugins().broadcastInputEvent(
+            FCC_EVENT_NAVIGATE, direction >= 0 ? 1 : -1, 0, 0, 0))
+        return;
     if (g_viewer.images.empty()) return;
     s_lastNavDir = (direction >= 0) ? 1 : -1;
     int n = (int)g_viewer.images.size();
@@ -1566,6 +1570,9 @@ void showImageSkipSmall(int direction) {
 int imageOpsLastNavDir() { return s_lastNavDir; }
 
 void showImageFirst() {
+    // (#2933) 导航事件: 插件可接管(如跳到文档首页)
+    if (plugins().broadcastInputEvent(FCC_EVENT_NAVIGATE, -3, 0, 0, 0))
+        return;
     if (g_viewer.images.empty()) return;
     if (g_viewer.images.currentIndex() == 0) return;
     s_lastNavDir = -1;
@@ -1573,6 +1580,9 @@ void showImageFirst() {
 }
 
 void showImageLast() {
+    // (#2933) 导航事件: 插件可接管(如跳到文档末页)
+    if (plugins().broadcastInputEvent(FCC_EVENT_NAVIGATE, 3, 0, 0, 0))
+        return;
     if (g_viewer.images.empty()) return;
     const int last = (int)g_viewer.images.size() - 1;
     if (g_viewer.images.currentIndex() == last) return;
@@ -1581,6 +1591,10 @@ void showImageLast() {
 }
 
 void showImagePage(int direction) {
+    // (#2933) 导航事件: 插件可接管(如文档内大步进翻页)
+    if (plugins().broadcastInputEvent(
+            FCC_EVENT_NAVIGATE, direction >= 0 ? 2 : -2, 0, 0, 0))
+        return;
     if (g_viewer.images.empty()) return;
     const int n = (int)g_viewer.images.size();
     const int step = std::max(1, n / 10);
