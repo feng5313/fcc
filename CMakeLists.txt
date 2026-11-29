@@ -210,6 +210,38 @@ endfunction()
 # 消费); 旧GL构建分支/GLFW依赖已随GL源文件一并移除
 set(FCC_USE_DX11 ON)
 
+# ============================================================================
+# #2913 序5(docs/refine1.md §2-5): UNITY_BUILD 试跑开关（默认 OFF）
+# ----------------------------------------------------------------------------
+# unity 把多个 TU 拼成批文件（CMAKE_UNITY_BUILD_BATCH_SIZE，默认 8），削减前端
+# 重复解析。收益必须与 PCH 分开计量：PCH(序4)已开启，unity 的增量以
+# 「PCH 轮 vs PCH+unity 轮」全量时长对比（实测数据见 commit message）。
+# CMAKE_UNITY_BUILD 必须在任何 add_subdirectory/add_library 之前设置 —— 它只
+# 初始化此后新建目标的 UNITY_BUILD 属性。
+# 环境变量覆盖沿用 #2221 FCC_GITHUB 惯例（ZERO_CHECK 增量重配置继承进程环境，
+# 无需绕过 build.bat 直接调 cmake -D）。
+# ============================================================================
+if(DEFINED ENV{FCC_UNITY_BUILD})
+    # cmd `set X=ON && ...` 会把尾随空格带进环境变量 → CMake boolish 解析
+    # "ON " 不成立，必须 STRIP+TOUPPER 后再写缓存（实测踩坑）。
+    set(_fcc_ub "$ENV{FCC_UNITY_BUILD}")
+    string(STRIP "${_fcc_ub}" _fcc_ub)
+    string(TOUPPER "${_fcc_ub}" _fcc_ub)
+    set(FCC_UNITY_BUILD "${_fcc_ub}" CACHE BOOL "Unity build (docs/refine1.md §2-5)" FORCE)
+else()
+    option(FCC_UNITY_BUILD "Unity build: batch TUs into unity blobs (docs/refine1.md §2-5)" OFF)
+endif()
+if(DEFINED ENV{FCC_UNITY_BUILD_FCC})
+    set(_fcc_ubf "$ENV{FCC_UNITY_BUILD_FCC}")
+    string(STRIP "${_fcc_ubf}" _fcc_ubf)
+    string(TOUPPER "${_fcc_ubf}" _fcc_ubf)
+    set(FCC_UNITY_BUILD_FCC "${_fcc_ubf}" CACHE BOOL "fcc 目标参与 unity(逐文件排除替代目标级排除)" FORCE)
+else()
+    option(FCC_UNITY_BUILD_FCC "仅 fcc 参与 unity(其余第三方/工具目标排除；实测第三方合并 TU 报 683 error)" OFF)
+endif()
+set(CMAKE_UNITY_BUILD "${FCC_UNITY_BUILD}")
+message(STATUS "UNITY_BUILD: ${FCC_UNITY_BUILD} (fcc 参与=${FCC_UNITY_BUILD_FCC})")
+
 # ---- nlohmann/json (header-only, via submodule) ----
 set(JSON_BuildTests OFF CACHE INTERNAL "")
 set(JSON_Install OFF CACHE INTERNAL "")
@@ -1140,6 +1172,24 @@ endif()
 # gl_helpers.cpp: DX空壳实现(多文件include, F#2173)
 target_sources(fcc PRIVATE src/main_dx11.cpp src/gen_warmup_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/scene_snapshot.cpp src/warp_boot.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
 
+# ============================================================================
+# #2913 序5(docs/refine1.md §2-5): fcc 的 unity 排除面
+# ----------------------------------------------------------------------------
+# 这些源把 .cpp/.inc 当实现体 #include —— unity 拼 TU 后其 static/文件作用域
+# 符号重定义：dx11_sky.cpp(711/840/844/849/853/858 六个 .inc)、
+# dx11_ocean_fft.cpp(38+46 同一 .inc 两次)、self_installer.cpp:1795、
+# ucl_hash/HashTables.cpp:3。
+# 默认形态按 §2-5 字面要求把所在目标(fcc)整体排除出 unity；
+# FCC_UNITY_BUILD_FCC=ON 时改为逐文件排除，其余 fcc TU 仍参与 unity（对照实测
+# 与重定义结论见 commit message）。
+# ============================================================================
+set_source_files_properties(
+    src/dx11_sky.cpp src/dx11_ocean_fft.cpp src/self_installer.cpp
+    src/ucl_hash/HashTables.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION TRUE)
+if(FCC_UNITY_BUILD AND NOT FCC_UNITY_BUILD_FCC)
+    set_target_properties(fcc PROPERTIES UNITY_BUILD FALSE)
+endif()
+
 # ---- 引擎核心 L2/L3 (refine-plan P0: Object/ClassDB/Node/WorldTree/RPC) ----
 target_sources(fcc PRIVATE
     src/engine/object.cpp       # 对象基类: 属性反射 + Signal(深度限8)
@@ -1396,6 +1446,28 @@ fcc_pin_warning_level(/W1
     fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
     fcc_videoenc_plugin fcc_dlss_plugin)
 fcc_pin_warning_level(/W3 paycrypt selfseal FccThumb)
+
+# ============================================================================
+# #2913 序5: 「只让 fcc 参与 unity」形态（FCC_UNITY_BUILD=ON + FCC_UNITY_BUILD_FCC=ON）
+# ----------------------------------------------------------------------------
+# 实测 unity ON 时第三方/工具目标合并 TU 即报 683 error（LibRaw 跨 TU 宏与成员
+# 访问崩坏、avif_obj 的 libyuv Abs C2084 重定义），而 fcc 目标本体在逐文件排除
+# (.inc include 源) 后零错误 → 本形态把非 fcc 目标全部排除出 unity，让收益可测。
+# ============================================================================
+if(FCC_UNITY_BUILD AND FCC_UNITY_BUILD_FCC)
+    set(_fcc_non_fcc_targets
+        animated_gif clipper2 fastgltf freetype imgui libraw libwebm psd_sdk ufbx
+        opus avif avif_obj avif_static sharpyuv webp webpdecoder webpdecode
+        webpdemux webpdsp webpdspdecode webpencode webputils webputilsdecode
+        libwebpmux cpufeatures-webp FccThumb fcc_cli paycrypt selfseal installer_stub
+        fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin fcc_videoenc_plugin fcc_dlss_plugin)
+    foreach(_t ${_fcc_non_fcc_targets})
+        if(TARGET ${_t})
+            set_property(TARGET ${_t} PROPERTY UNITY_BUILD FALSE)
+        endif()
+    endforeach()
+    unset(_fcc_non_fcc_targets)
+endif()
 
 # ============================================================================
 # Standalone Installer EXE (#1637 自安装单文件)

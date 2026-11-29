@@ -39,6 +39,7 @@
    - ③ `/W4 + /sdl` 为长期目标，存量规模需一次全量编译清点（§9 G-5）。
 4. **PCH**：`target_precompile_headers(fcc ...)`，覆盖 windows.h/d3d11.h/imgui/json 等重头（189 TU，main_dx11 include 126）。前置：`cmake_minimum_required` **两处**（`:1` 与 `:318`）同步抬到 **3.16**（该命令自 3.16 引入；本机 CMake 4.3.3 在 min 3.15 实测可 configure+build，抬版是稳妥语义要求）。收益以全量编译时长前后对比衡量，不预设时长。
 5. **UNITY_BUILD 单独评估**（不与 PCH 捆绑）：全仓 4 文件共 10 处 `#include "*.cpp/.inc"`（dx11_sky.cpp:711/840/844/849/853/858、dx11_ocean_fft.cpp:38+46 同一 .inc 两次、self_installer.cpp:1795、ucl_hash/HashTables.cpp:3），gl_helpers.cpp 亦为多文件 include → 这些目标须显式 `UNITY_BUILD FALSE`，否则重定义。dx11_sky/dx11_ocean_fft 属并行事务热区。
+   - **#2913 序5 实测结论：不开**。合并 TU 后第三方即大量冲突（unity ON、fcc 目标级排除：683 error — LibRaw `utils_libraw.cpp`/`open.cpp` 跨 TU 宏与成员访问崩坏 C2059/C2039、avif_obj 的 libyuv `Abs(int)` C2084 重定义），收益无从谈起；且与 PCH 同口径时长对比为负（见 §9 G-8）。开关与 fcc 排除面已落 CMakeLists（`FCC_UNITY_BUILD`/`FCC_UNITY_BUILD_FCC`，默认 OFF），逐文件 `SKIP_UNITY_BUILD_INCLUSION` 就位；开启前置＝先做符号/宏隔离改造（§3-2 样板抽取 + 3rd vendored 源逐库验证）。
 6. **push 积压**：main ahead 93 commits，按功能批次 push。
 
 ## 3. P1 — 机械清理
@@ -118,9 +119,10 @@
 
 | 项 | 内容 | 前置 |
 |---|---|---|
-| G-5 | `/W3`/`/W4` 存量警告规模清点（定 `/wd` 白名单） | 需一次全量编译，且 §2-3① 已把 3rd 钉回 /W1 |
+| G-5 | `/W3`/`/W4` 存量警告规模清点（定 `/wd` 白名单） | 需一次全量编译，且 §2-3① 已把 3rd 钉回 /W1。**#2913 序3 已清 /W3**：/W1 唯一实例 3 → /W3 唯一实例 286（+283）；类别 C4996×187(CRT POSIX 弃用)、C4244×76/C4267×9/C4305×6/C4309×2(窄化转换)、C4101×3/C4102×1；3rd 桶 17 = vendored 头随主目标 TU 编译(nanosvg.h/nanosvgrast.h/backward.hpp/stb_image_write.h) + C4005×2(level-1，升档前已有)；钉回目标自身零 /W3 噪声。/W4 与豁免白名单决策仍待做 |
 | G-6 | 空闲态 CPU% / gpuprof pass 基线、唤醒延迟 | debug-server + `--exit-sec 5`；是 §5-3 事件化的验收基准 |
 | G-7 | 3rd 预编译库 COFF 是否含 `/GL`（`dumpbin /directives`） | LTCG 前置之一；另需 crash_to_callstack Release 符号化回归 + exe 体积/链接时长对比，三项全过才开 `/GL+/LTCG` |
+| G-8 | UNITY_BUILD 实测（#2913 序5，PCH 已开，同口径全量重编）：unity OFF+PCH 均值 80.4s(79.7/81.0)；unity ON + fcc 目标级排除 → **errC=683**（LibRaw `utils_libraw.cpp/open.cpp/init_close_utils.cpp` 跨 TU 宏与成员访问 C2059/C2143/C2039、avif_obj 的 libyuv `Abs(int)` C2084）；unity ON + 仅 fcc 参与（第三方/工具全排除）→ **errC=265** 全在 fcc（`ptex::makeTex` ×procedural_textures3/4/5、`particles::PI/pushTri/clampf01`、匿名 ns `uploadCb/updSub/readRangeDX/createCb/psrcCopy/fireWindFactorFromEmitters`、music/video 面板 file-scope `s_alpha/s_lastMX/s_pX/s_loopMode…`）。两次均无时长可比；探针证实 VS18+CMake4.3.3 确实合并 TU（`CMakeFiles/<t>.dir/Unity/unity_0_cxx.cxx`+C2084） | 开启前置：§3-2 样板抽取 + fcc file-scope/匿名 ns 重名清理 + 3rd 逐库符号隔离；重测按「PCH 轮 vs PCH+unity 轮」分开计量（开关 `FCC_UNITY_BUILD`/`FCC_UNITY_BUILD_FCC`，默认 OFF） |
 | — | `g_texMutex3D`/`g_texCache3D` 是否零消费者死设施 | 静态引用清点即可 |
 | — | `g_*` 可变集合、fopen 无判定精确候选 | 需 AST 级脚本 |
 
@@ -140,7 +142,7 @@
 | 2 | `catch(...)` 补日志（mpv→settings_ui→curve）+ settingsSaveNow 分层捕获与 diff 化 | §2-2、§5-1 | 空体归零；写盘次数↓；帧间隔无回归 |
 | 3 | 3rd 钉 `/W1` → 全局 `/W3` | §2-3 | 3rd 输出无 /W3 噪声；无新增 error |
 | 4 | PCH（含 `CMakeLists:1`+`:318` min→3.16） | §2-4 | 全量编译时长前后对比数据；行为零变化 |
-| 5 | UNITY_BUILD 单独试跑（4 文件显式 FALSE） | §2-5 | 无重定义；收益与 PCH 分开计量 |
+| 5 | UNITY_BUILD 单独试跑（4 文件显式 FALSE） | §2-5 | **已完成(#2913)=不开**：unity ON 两种形态分别 683/265 error（3rd 与 fcc 符号冲突，见 §9 G-8），无收益可测；开关+4 文件排除面已落 CMakeLists，默认 OFF |
 | 6 | GL 死代码清理（先跑极性栈脚本 + 存活符号迁移 + 文档同步） | §3-1 | 构建通过、冒烟一致、死行数归零且 `contour_fit_gpu.cpp` 主体未减 |
 | 7 | 并发契约：invalidateTexture 补锁、`*Locked`+断言、锁序表、detach 审计 | §4 | debug-server 断言零触发；新增并发单测 |
 | 8 | 样板抽取 + I/O 补判定 + ComPtr 约定试点 + extern C 收拢 + 注释与仓库卫生 | §3-2~7 | 纯搬运 diff；行数下降可量化；冒烟一致 |
