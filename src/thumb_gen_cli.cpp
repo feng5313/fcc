@@ -3,9 +3,9 @@
 // ============================================================================
 // 详见 thumb_gen_cli.h。设计要点:
 // - 精简无头路径: 3D(fbx/glb/gltf)走 renderFbxThumbnail(主程序内, gpuscene
-//   GPU 渲染), 普通图像走 decodeFileDownsampled(CPU) — 均不加载插件宿主
-//   (避免 lua/mpv/webm 伴随加载拖慢与干扰); 仅视频/音乐才加载 mpv 插件走
-//   PluginHost::getThumbnailRaw(内部自带磁盘缓存读写)
+//   GPU 渲染, 无需插件宿主); 普通图像走 decodeFileDownsampled(CPU), CLI 进程
+//   先装载插件宿主并等扫描完成(插件注册的解码器装载后才可查);
+//   视频/音乐加载 mpv 插件走 PluginHost::getThumbnailRaw(内部自带磁盘缓存读写)
 // - 统一写 .jpg 缓存 (缩略图缓存统一 JPEG):
 //   WIC/资源管理器 Shell 扩展与 fcc 应用内预览条均直读 jpg
 // - 文件名清洗/缓存路径规则与 plugin_host.cpp thumbWorker 逐字一致:
@@ -179,6 +179,18 @@ static bool writeJpgCache(const std::string& jpgPath, const uint8_t* rgba,
     return writeFileBytesW(fcc::utf8ToPath(jpgPath), jpg.data(), jpg.size());
 }
 
+// 等插件宿主扫描完成: 插件(含其注册的解码器)在扫描线程装载,
+// 未完成时查表必空 — 与 PluginHost::waitForMPV 同语义的通用等待
+static bool waitPluginScanDone(int timeoutMs) {
+    if (plugins().pluginsScanned()) return true;
+    int waited = 0;
+    while (!plugins().pluginsScanned() && waited < timeoutMs) {
+        Sleep(10);
+        waited += 10;
+    }
+    return plugins().pluginsScanned();
+}
+
 static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
                          bool force, bool cliMode, int argc, char** argv, int* rc);
 
@@ -347,6 +359,17 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
         if (!ok) return true;
     } else {
         // ---- 普通图像: CPU 解码 (tga/pcx/cur/ani/xcur/avif/webp/svg/ora/fcc...) ----
+        // CLI 进程自行装载插件宿主(与视频/音乐分支同模式): 插件注册的解码器
+        // 在宿主扫描线程装载, 不装载则 decodeViaPlugin 查表必空; 应用内已由
+        // 主程序装载, 只等扫描完成。存命令行供插件 DLL has_arg 查询(#2438)。
+        if (cliMode) {
+            plugins().setCommandLine(argc, argv);
+            plugins().load(false);
+            if (!waitPluginScanDone(8000))
+                dbgPrint("[gen-thumb] plugin scan not ready, image thumb may fail\n");
+        } else if (!waitPluginScanDone(3000)) {
+            dbgPrint("[gen-thumb] plugin scan not ready (app), image thumb may fail\n");
+        }
         // (#2790) .fcc/.ora 图层调光调色/滤镜/美颜必须在缩略图里起效:
         // 无 GPU 路径走 CPU 效果链 + 调色范围链接混合(fcpEffects=true)
         PixelData pd = decodeFileDownsampled(pathUtf8, maxDim, true);
