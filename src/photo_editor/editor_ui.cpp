@@ -7861,9 +7861,14 @@ static void handleCanvasInteraction(){
             // 线框/Curve工具)自动成为矢量图线框 — 边线用当前画笔参数,
             // 命名"矢量图<id>"; 右键画的用背景色(左键=前景色), 均不自动绑定
             bool asVector=ctx.brush.vectorMode;
+            // (#2920) 矢量层判定统一口径: 勾选矢量图或选中集含矢量线框层(继承
+            // #14015-2) → 命名"矢量图<id>"/最上层插入/isVectorLayer/边线样式
+            // 四处同源(旧实现命名按asVector、标志按asVector||inheritVector
+            // → 继承层叫"线框01"却是矢量层, 面板名实不符)
+            bool vecLayer=asVector||inheritVector;
             // (#14332风主令) 新画的矢量图线框/曲线=最上层插入(非矢量线框
             // 保持活动层上方不动); 末尾插入既有层索引不变(多选恢复见下)
-            bool topMost=asVector||inheritVector;
+            bool topMost=vecLayer;
             int inserted=0;
             int baseIdx=-1;   // 首个新层索引(END插入路径)
             for(int ci=part.totalCurves;ci<curCount;ci++){
@@ -7873,15 +7878,15 @@ static void handleCanvasInteraction(){
                 bool invertThis=curves[ci].inverted;
                 Layer* nL = topMost
                     ? ctx.addLayerAt((int)ctx.layers.size(),
-                                     asVector?nextVectorLayerName(ctx,true)
+                                     vecLayer?nextVectorLayerName(ctx,true)
                                              :ctx.uniqueLayerName(_("线框")))
-                    : ctx.addLayer(asVector?nextVectorLayerName(ctx,true)
+                    : ctx.addLayer(vecLayer?nextVectorLayerName(ctx,true)
                                            :ctx.uniqueLayerName(_("线框")));
                 if(baseIdx<0)baseIdx=(int)ctx.layers.size()-1;
                 inserted++;
                 nL->isCurveLayer=true;
                 nL->initEraseMask();
-                nL->isVectorLayer=asVector||inheritVector;   // (#2820/#14015-2) 默认矢量图模式继承
+                nL->isVectorLayer=vecLayer;   // (#2820/#14015-2/#2920) 默认矢量图模式继承(与命名同源)
                 // 保存锚点到图层: 单条曲线
                 nL->curveAnchors.clear();
                 nL->curveIsRect.clear();
@@ -7897,7 +7902,7 @@ static void handleCanvasInteraction(){
                 nL->curveInverted.push_back(invertThis); // 反相线框标志
                 nL->curveOpen.push_back(curves[ci].open?1:0);  // (#2820) 非闭合曲线
                 Layer::VectorStyle vst{};   // (#2820) 默认样式(后续面板调节)
-                if(asVector){   // (#14072-2) 边线=当前画笔参数; 右键画=背景色(左键=前景色)
+                if(vecLayer){   // (#14072-2/#2920) 边线=当前画笔参数(矢量层必初始化, 无边线数据=纯蒙版不可见); 右键画=背景色(左键=前景色)
                     vst=vectorStyleFromBrush(ctx);
                     if(editorCurveDrawnWithRmb){
                         memcpy(vst.color,ctx.gradient.c2,4);
@@ -7906,7 +7911,7 @@ static void handleCanvasInteraction(){
                 }
                 // (#2862) 绑定线框勾选时: 左键新画的线框、曲线默认绑定当前画笔
                 // (右键画的不自动绑定, #14332风主令)
-                if(asVector && ctx.brush.bindFrame && !editorCurveDrawnWithRmb)
+                if(vecLayer && ctx.brush.bindFrame && !editorCurveDrawnWithRmb)
                     vst.brushBound=true;
                 nL->curveStyles.push_back(vst);
                 // 同步inverted到曲线overlay (用于绘制颜色)
@@ -7939,13 +7944,16 @@ static void handleCanvasInteraction(){
             }
             // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
             s_pendingCurveHistory=true;
-            // (#2759) 建层后结构基线更新
+            // (#2920) 建层后按层序重建overlay: 新层插入位置(非矢量线框=活动层
+            // 上方, 矢量图线框=末尾)与overlay尾部追加序不一致时(非topMost插入
+            // 必错位, topMost末尾插入巧合一致), overlay曲线序≠层序展开序 →
+            // 下一帧锚点回写按层序映射张冠李戴: 新层锚点被既有曲线覆盖, 原矢量
+            // 图线框层锚点被新曲线覆盖(右键画出矢量图线框+原矢量线框降级为
+            // 非矢量)。层=权威, 走唯一重建入口(基线/蒙版内部同步, 与分离/
+            // 截断/合并改层路径同模式)
+            syncOverlayFromCurveLayers();
             part=curveParticipationInfo(ctx);
-            s_prevPartSig=part.sig;
-            s_prevPartTotal=part.totalCurves;
-            s_lastTotalCurves=part.totalCurves;
-            curCount=part.totalCurves;
-            s_curveMaskDirty=true; // 新曲线 → mask需要重建
+            curCount=(int)curves.size();
             } else if(curCount<part.totalCurves){
             // (#2759/#13506) 曲线减少(overlay删除了曲线): 按"锚点内容精确匹配"
             // 定位被删曲线并移除。编辑器内删除路径(删曲线/剪切/Ctrl+D清除选区)不改动

@@ -3,6 +3,8 @@
 // fcc — 输入处理：GLFW 回调 + Win32 原始输入轮询
 // ============================================================================
 #include <string>
+#include <utility>
+#include <vector>
 
 // 注册 GLFW 输入回调
 void registerInputCallbacks();
@@ -28,6 +30,11 @@ void inputEnsureVkMap();
 
 /// 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
 void saveVideoFrame();
+
+/// (#2920) 自动化测试: 模拟右键画线框完整链路(屏幕坐标点列, 主线程执行) —
+/// editorCurveDrawnWithRmb=true → startDrawing → 逐点sampleDrawPoint →
+/// finalizeOverlayDrawing(与真实右键input_handler 4509链同一组函数, RPC驱动)
+void inputSimRmbDraw(const std::vector<std::pair<float, float>>& screenPts);
 
 // ============================================================================
 // 速退模式公共接口（统一入口，消除分散在各文件中的重复代码）

@@ -366,8 +366,8 @@ nlohmann::json buildHelpJson() {
         "bbox_norm+screen_rect",
         json::array({"info", "new_canvas", "enter", "exit", "tool", "brush",
                      "stroke", "draw", "fill", "gradient", "text", "select",
-                     "vector_set",
-                     "layer.list", "layer.add", "layer.remove", "layer.set",
+                     "vector_set", "sim_rmb_draw",
+                     "layer.list", "layer.dump", "layer.add", "layer.remove", "layer.set",
                      "layer.activate", "layer.duplicate", "layer.merge_down",
                      "layer.merge_visible", "layer.move", "adjust", "filter",
                      "get_pixels", "set_pixels", "undo", "redo", "save"}));

@@ -3119,6 +3119,22 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration,
   v.needsUpdate = true;
 }
 
+// (#2920) 自动化测试: 模拟右键画线框完整链路(与真实右键主链4509同一组函数,
+// GetAsyncKeyState硬件态不可注入 → RPC走真实函数序列驱动, 含全部副作用:
+// editorCurveDrawnWithRmb/pushUndo/save/拟合/最小直径过滤)
+void inputSimRmbDraw(const std::vector<std::pair<float, float>>& screenPts) {
+  if (screenPts.size() < 2) return;
+  auto& v = g_viewer;
+  if (!v.dimsLoaded) return;
+  editor::editorCurveDrawnWithRmb = true;   // 右键语义(真实链4521同位)
+  startDrawing(screenPts[0].first, screenPts[0].second);
+  for (size_t i = 1; i < screenPts.size(); i++)
+    sampleDrawPoint(screenPts[i].first, screenPts[i].second);
+  const auto& last = screenPts.back();
+  finalizeOverlayDrawing(v, 0.5, last.first, last.second);
+  // editorCurveDrawnWithRmb保持true(真实链同语义: 直到左键画线框5023才复位)
+}
+
 // Cursor tracking only (GetCursorPos / region / WindowFromPoint / hide).
 // Returns false if mouse button path should be skipped this frame.
 struct CursorTrackState {

@@ -49,6 +49,7 @@
 #include "photo_editor/editor_history.h"
 #include "photo_editor/editor_ui.h"
 #include "curve.h"       // g_overlay (curve_anchors直接驱动线框编辑链路)
+#include "input_handler.h"   // (#2920) inputSimRmbDraw (sim_rmb_draw真实链模拟)
 #include "i18n.h"
 #include "viewer.h"
 #include "main_dispatch.h"
@@ -544,6 +545,37 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 curves.push_back(std::move(c));   // 下帧sync自动建线框图层
                 g_viewer.needsUpdate = true;
                 return json{{"ok", true}, {"index", (int)curves.size() - 1}};
+            },
+            json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // ---- sim_rmb_draw: 模拟右键画线框完整真实链(#2920) — points=[[x,y],...]
+    // 屏幕坐标序列, 走input_handler真实函数序列(startDrawing→sampleDrawPoint
+    // →finalizeOverlayDrawing, 含拟合/最小直径过滤/pushUndo/save全部副作用);
+    // 与curve_add(直接push)对照可定位两链差异。主线程同步执行。
+    if (!strcmp(op, "sim_rmb_draw")) {
+        if (!args.contains("points") || !args["points"].is_array() ||
+            args["points"].size() < 2) {
+            out["error"] = "sim_rmb_draw: expected points [[x,y],...] (screen coords, >=2)";
+            return true;
+        }
+        std::vector<std::pair<float, float>> pts;
+        bool bad = false;
+        for (auto& p : args["points"]) {
+            if (!p.is_array() || p.size() < 2 || !p[0].is_number() ||
+                !p[1].is_number()) { bad = true; break; }
+            pts.push_back({p[0].get<float>(), p[1].get<float>()});
+        }
+        if (bad) { out["error"] = "sim_rmb_draw: bad point entry"; return true; }
+        json r = mainThreadSync<json>(
+            [pts] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "sim_rmb_draw: editor not active"}};
+                inputSimRmbDraw(pts);
+                return json{{"ok", true}, {"note", "next frames reconcile layers"}};
             },
             json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
@@ -1380,6 +1412,73 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                 {"layers", std::move(arr)},
                                 {"active", ctx.activeLayerIdx},
                                 {"count", (int)ctx.layers.size()}};
+                }
+                // (#2920) layer.dump: 线框/矢量图层数据取证 — 每条曲线锚点(归一化
+                // 平铺[x0,y0,...])+附属标志+矢量样式摘要(AI判读/对账调试; 只读)
+                if (lop == "dump") {
+                    int want = -1;
+                    if (args.contains("idx") && args["idx"].is_number())
+                        want = args["idx"].get<int>();
+                    json arr = json::array();
+                    for (size_t i = 0; i < ctx.layers.size(); i++) {
+                        if (want >= 0 && (int)i != want) continue;
+                        const editor::Layer* l = ctx.layers[i].get();
+                        if (!l) continue;
+                        json lj{{"idx", (int)i},
+                                {"name", l->name},
+                                {"isCurve", l->isCurveLayer},
+                                {"isVector", l->isVectorLayer}};
+                        if (l->isCurveLayer) {
+                            json cvs = json::array();
+                            for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+                                json anch = json::array();
+                                for (const auto& a : l->curveAnchors[ci])
+                                    anch.push_back(a.x), anch.push_back(a.y);
+                                json cj{{"n", (int)l->curveAnchors[ci].size()},
+                                        {"anchors", std::move(anch)}};
+                                if (ci < l->curveOpen.size())
+                                    cj["open"] = (l->curveOpen[ci] != 0);
+                                if (ci < l->curveIsRect.size())
+                                    cj["isRect"] = l->curveIsRect[ci];
+                                if (ci < l->curveInverted.size())
+                                    cj["inverted"] = l->curveInverted[ci];
+                                if (ci < l->curveStyles.size()) {
+                                    const auto& st = l->curveStyles[ci];
+                                    char hex[16];
+                                    snprintf(hex, sizeof hex, "%02X%02X%02X%02X",
+                                             st.color[0], st.color[1],
+                                             st.color[2], st.color[3]);
+                                    cj["style"] = json{{"size", st.size},
+                                                       {"opacity", st.opacity},
+                                                       {"hardness", st.hardness},
+                                                       {"shape", st.shape},
+                                                       {"color", std::string(hex)},
+                                                       {"brushBound", st.brushBound},
+                                                       {"gradFill", st.gradFill}};
+                                }
+                                cvs.push_back(std::move(cj));
+                            }
+                            lj["curves"] = std::move(cvs);
+                        }
+                        arr.push_back(std::move(lj));
+                    }
+                    // (#2920) overlay曲线侧数据(对账调试: 尾部追加序+锚点数,
+                    // 与层侧展开序对比可定位错位/双建层)
+                    json ov = json::array();
+                    for (const auto& c : g_overlay.currentCurves()) {
+                        json oj{{"n", (int)c.anchors.size()},
+                                {"open", c.open},
+                                {"isRect", c.isRect},
+                                {"inverted", c.inverted}};
+                        json anch = json::array();
+                        for (const auto& a : c.anchors)
+                            anch.push_back(a.x), anch.push_back(a.y);
+                        oj["anchors"] = std::move(anch);
+                        ov.push_back(std::move(oj));
+                    }
+                    return json{{"ok", true},
+                                {"layers", std::move(arr)},
+                                {"overlayCurves", std::move(ov)}};
                 }
                 if (lop == "add") {
                     std::string name = args.value("name", _("图层"));
