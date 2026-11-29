@@ -1,4 +1,7 @@
-cmake_minimum_required(VERSION 3.15)
+# #2913 序4: 3.15 → 3.16 —— target_precompile_headers 自 3.16 引入。
+# (docs/refine1.md §2-4 提到「两处 :1 与 :318」，实测项目内只有本处一条命令，
+#  :318 是注释行；第三方子模块自带的 minimum_required 不受影响。)
+cmake_minimum_required(VERSION 3.16)
 
 # 在 project() 之前启用 CMP0091，使 MSVC 运行时库由抽象变量控制
 cmake_policy(SET CMP0091 NEW)
@@ -1203,6 +1206,17 @@ target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
 target_include_directories(fcc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
+
+# ============================================================================
+# #2913 序4(docs/refine1.md §2-4): 预编译头 PCH
+# ----------------------------------------------------------------------------
+# src/fcc_pch.h 覆盖 windows.h(122 文件直含)/imgui.h(42)/nlohmann/json.hpp(43)/
+# d3d11.h(18) 等重头 — fcc 的 C++ TU 各解析一遍，PCH 后只编译一次。
+# · CMake 生成 cmake_pch.cxx(/Yc) 并给每个 TU 注入 /Yu + /FI cmake_pch.hxx。
+# · miniz .c（C 源）用 COMPILE_LANGUAGE genex 排除：PCH 含 C++ only 头。
+# · installer_stub/fcc_cli/插件不启用（TU 数少，且 stub 要求零依赖最小体积）。
+# ============================================================================
+target_precompile_headers(fcc PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_pch.h>)
 
 # 安装包外壳 + ZIP (miniz raw DEFLATE)。外壳 exe 收成字节数组链进 fcc,
 # makeInstaller 写出 [stub][ZIP]。miniz 的 zip 容器不用, 只编 deflate/inflate。
