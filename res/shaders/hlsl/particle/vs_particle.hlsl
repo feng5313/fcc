@@ -452,7 +452,27 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         int fsv = (int)clamp(texIdxF - 101.5, 0.0, 9.0);
         bool isJet = (fsv == 5 || fsv == 8);
         float fAx = clamp(uTypeVfx[10].x / 0.9, 0.0, 1.67);
+        // #14817 火焰emitter实时参数单点读取(hue/lit/alpha同款套路, 每帧
+        // uploadEmitterData): 无限寿命火焰永不重生, 出生快照会让滑条/十字
+        // 交互改参数对存量粒子失效
         float jetTheta = pdF(base+15);
+        int emIdF = (int)pdF(base+21);
+        if(emIdF >= 0 && emIdF < uEmitterWindCount){
+            // 喷射方向实时: emitParams.w=面板vfxE(十字右键旋转/滑条) —
+            // 出生快照(angVel.w)仅作无归属emitter回退; <=-0.5=未初始化→0(上)
+            float wJ = emitters[emIdF].emitParams.w;
+            if(wJ > -0.5) jetTheta = radians(clamp(wJ, 0.0, 360.0));
+            // 大小实时: lifeParams.z=面板「大小」滑条(滚轮/滑条, sizeOverride
+            // 实时上传) — 重算出生链(×fsz变体系数×强度坍缩, 与cs_emit_fire
+            // 同源双表); 光影点光sizeOverride同款(无限寿命不重生)
+            float szRtF = emitters[emIdF].lifeParams.z;
+            if(szRtF > 0.5){
+                static const float fszVs[10] = {1.35,0.55,0.95,1.55,0.70,0.85,0.80,1.10,0.42,1.70};
+                float szLiveF = szRtF * fszVs[fsv]
+                              * (0.15 + 0.85 * pow(fAx, 1.2));
+                rs = max(szLiveF, 2.0) * depthF * screenScale * 2.4;
+            }
+        }
         bool jetBend = abs(jetTheta) > 0.001;
         float jetLen = 1.0;
         if(fsv == 8)
@@ -540,6 +560,15 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         if((fsv == 4 || fsv == 5) && initLife < 1e4)
             deathK = clamp(lifeR / 0.25, 0.06, 1.0);
         rot = float2(0.0, -0.5) + (rot - float2(0.0, -0.5)) * grow * deathK;
+        // #14817 基底严格对准发射位置: 固定位置(mode4)+半径0=精确点发射
+        // (CPU Box0哨兵) → 画布上移半幅(底=粒子pos=发射位置x,y); grow/
+        // 喷射旋转不动点=根锚(0,-0.5), 平移后=发射点 → 火焰绕发射位置
+        // 旋转 ✓. 其余模式画布中心=pos保持旧行为(限定影响面).
+        if(emIdF >= 0 && emIdF < uEmitterWindCount
+           && emitters[emIdF].emitShift.w > 3.5
+           && abs(emitters[emIdF].sizeDir.x) < 0.5
+           && abs(emitters[emIdF].sizeDir.y) < 0.5)
+            rot.y += 0.5;
     }
     float2 po=rot*float2(rs,rs*flipSY);
     float2 ndc=(pos.xy+po)/(uScreenSize*0.5);

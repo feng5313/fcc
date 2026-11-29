@@ -2945,8 +2945,12 @@ void ParticleSystem::uploadEmitterData() {
                        : (em.type == (int)ParticleType::Spark) ? em.vfxD : 0.0f;
         g.emitShift[3] = (em.type == (int)ParticleType::SnowHail)
                              ? std::max(em.fallSpeedPx, 0.0f)
-                         : (em.type == (int)ParticleType::Spark)
+                         : (em.type == (int)ParticleType::Spark ||
+                            em.type == (int)ParticleType::Fire)
                              ? (float)em.emitPositionMode : 0.0f;
+        // (#14817) 火焰同流光转发出生位置模式: VS实时旋转/基底对准需判
+        // mode4(emitShift.w); 全部既有消费者按类型门控(流光/雪雹/器物18),
+        // 火焰type10与其互不相交零干扰
         // per-emitter 视角+水面鱼标志(水面鱼判定通用化到鱼行为域, 见GL版注释)
         const bool fishWaterType =
             (em.type == (int)ParticleType::Fish ||

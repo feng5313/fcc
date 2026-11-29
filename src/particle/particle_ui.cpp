@@ -793,15 +793,9 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
     em.anisoStrength = (anisoMode_ >= 1) ? anisoStrength_ : 0.0f;
     em.normalMapEnabled = normalMapEnabled_;
     em.normalStrength = normalStrength_;
-    if ((ParticleType)selectedType_ == ParticleType::Fire) {
-      // 风感度 0~2 → 发射域 4~7.2 (#2902: ×0.2折算=wf1.0对应旧默认0.2观感;
-      // 与 VS 歪斜共用同一滑条)
-      float wf = std::clamp(paramWindFactor_, 0.0f, 2.0f);
-      float sep = 4.0f * (1.0f + 0.4f * wf);
-      em.sizeX = sep;
-      em.sizeY = sep;
-      em.sizeZ = 24.0f;
-    }
+    // (#14817) 火焰sep发射分离覆写已删: 旧块写sizeX/Y=4~7.2与applyEmitterPose
+    // 公式不一致(0→4/1→12)且破坏mode4半径0精确点 — 发射域由applyEmitterPose
+    // 按模式每帧单源管理(全图盒/顶部带/固定位置半径或Box0)
     em.lifeOverride = paramLife_;
     em.speedOverride = paramSpeed_;
     em.massOverride = paramMass_;
@@ -2486,6 +2480,9 @@ bool ParticleUI::emitIconRotateStart(int slot) {
 // #12378 彩虹: dx→viewAngle_(弧中心方位0~1, 右拖顺时针+; k=0.0075/2π
 // ≈0.00119/px与器物同角速度) — dy无语义(2D方位单轴), emitter原地更新
 // 彩虹弧当帧跟随.
+// #14817 火焰: dx→喷射方向vfxE(0~360°, 0=上/顺时针, 0.43°/px与摆放同角
+// 速度; shift=×0.25微步进) — 实时通道: emitter.vfxE(emitParams.w)每帧
+// 上传, VS实时读旋转画布朝向, 火焰绕发射位置坐标旋转(根锚=基底).
 void ParticleUI::emitIconRotateBy(float dx, float dy, bool fine) {
   if (!emitIconRotating_)
     return;
@@ -2500,6 +2497,29 @@ void ParticleUI::emitIconRotateBy(float dx, float dy, bool fine) {
         EmitterConfig *emp = emById(id);
         if (emp)
           emp->viewAngle = viewAngle_;
+      }
+    }
+    return;
+  }
+  // #14817 火焰固定位置: 右键旋转=喷射方向(vfxE) — 绕发射位置实时旋转
+  if (selectedType_ == (int)ParticleType::Fire && emitPositionMode_ == 4) {
+    constexpr float kDegPerPx = 0.43f;  // 同摆放0.0075rad/px角速度
+    float k = fine ? kDegPerPx * 0.25f : kDegPerPx;
+    vfxE_ = std::fmod(vfxE_ + dx * k + 360.0f, 360.0f);
+    if (vfxE_ < 0.0f) vfxE_ += 360.0f;
+    // 同步emitter: vfxE→emitParams.w(VS实时旋转) + dirX/dirY(发射初速
+    // 方向, 同「喷射方向」滑条路径4619)
+    float jetRad = vfxE_ * 3.14159265f / 180.0f;
+    if (!emitterIds_.empty() && g_particleSystem) {
+      for (int id : emitterIds_) {
+        EmitterConfig *emp = emById(id); // 路由(mode4恒主系统)
+        if (!emp)
+          continue;
+        if (emp->type != (int)ParticleType::Fire)
+          continue;
+        emp->vfxE = vfxE_;
+        emp->dirX = sinf(jetRad);
+        emp->dirY = cosf(jetRad);
       }
     }
     return;
@@ -5004,14 +5024,8 @@ void ParticleUI::renderUI() {
         em.viewAngle = viewAngle_;
         em.stardustEnabled = stardustEnabled_;
         em.pixelCollision = pixelCollision_;
-        if ((ParticleType)selectedType_ == ParticleType::Fire) {
-          // 风感度 0~2 → 发射域 4~7.2 (#2902: ×0.2折算=旧默认观感)
-          float wf = std::clamp(paramWindFactor_, 0.0f, 2.0f);
-          float sep = 4.0f * (1.0f + 0.4f * wf);
-          em.sizeX = sep;
-          em.sizeY = sep;
-          em.sizeZ = 24.0f;
-        }
+        // (#14817) 火焰sep发射分离覆写已删(同applyCustomParamsToEmitters):
+        // 发射域由applyEmitterPose按模式每帧单源管理
         if (paramMeshIdx_ == 0)
           em.shape = EmitterShape::Box;
         else if (paramMeshIdx_ == 1)
@@ -5958,11 +5972,12 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeY = 0.0f;
       e.sizeZ = 0.0f;
     } else if (st == (int)ParticleType::Fire) {
-      float wf = std::clamp(s.paramWindFactor, 0.0f, 1.0f);
-      float sep = 4.0f * (1.0f + 2.0f * wf); // 0→4, 1→12
-      e.sizeX = sep;
-      e.sizeY = sep;
-      e.sizeZ = 24.0f;
+      // #14817风主令: 半径0=精确点发射(Box0哨兵同烟雾/摆放域) — 旧sep
+      // 4~12px随机散布=基底不对准发射位置根因; 多颗散布走半径>0的DiskXY
+      e.shape = EmitterShape::Box;
+      e.sizeX = 0.0f;
+      e.sizeY = 0.0f;
+      e.sizeZ = 0.0f;
     } else if (st == (int)ParticleType::Smoke) {
       // (#12623⑥)固定位置半径0=精确点发射(Box0哨兵同鱼/摆放域;
       // 旧恒size×25%随机散布=「半径0不应该随机位置」根因); 出生后
