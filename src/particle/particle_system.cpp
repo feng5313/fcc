@@ -217,8 +217,8 @@ TypeParams getDefaultParams(ParticleType type) {
             p.windFactor = 1.0f; // #2902: 默认1.0; VS歪斜/发射分离已×0.2折算=旧默认0.2观感
             p.sizeBase = 30.0f;   // 默认30, UI 0~160
             p.sizeVariance = 10.0f;
-            p.lifeBase = 2.0f;
-            p.lifeVariance = 0.30f;
+            p.lifeBase = 30.0f;   // #14816风主令: 顶格30=无限寿命(火焰常驻)
+            p.lifeVariance = 0.0f; // 归零 — 方差跨29.9无限边界造成生死混合(鸟/昆虫同款)
             p.speedBase = 0.0f;   // 升腾靠体积 FS, 粒子不默认上升
             p.speedVariance = 6.0f;
             p.rotationSpeed = 0.0f;

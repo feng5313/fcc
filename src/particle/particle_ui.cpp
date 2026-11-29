@@ -1571,7 +1571,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
                             paramLightness_);
     break;
   case ParticleType::Fire:
-    particleCount_ = 3;
+    particleCount_ = 1;      // #14816风主令: 火焰默认最大粒子数1
     paramEmitRate_ = 3.0f;
     emitPositionMode_ = 4;
     emitPosX_ = 0.50f;
