@@ -32,14 +32,18 @@ int inputVkToGlfw(int vk);
 int inputGlfwToVk(int glfwKey);
 
 /// 每帧轻量补采媒体键等可能不走 WM_KEY* 的 VK。
+/// (#2925) 调用方须先验证窗口真实持有键盘焦点(GetFocus()==g_hwnd):
+/// 失焦期轮询全局电平会把用户在其它应用按的媒体键误引入本程序。
 void inputPollSpecialKeys();
 
 /// (#2493) 从 GetAsyncKeyState 异步电平补造丢失的键边缘。
 /// 场景: WM_KEYDOWN 被环境层截获转译(典型: TSF/IME 把字母键转成
 /// VK_PROCESSKEY(0xE5), 宿主 WndProc 收不到字母 VK 本体) — 音乐/视频
 /// 模式下字母快捷键全部失灵的根因。仅同步已注册映射的 VK；电平一致时
-/// 零副作用。调用方必须保证窗口持有键盘焦点(WM_KILLFOCUS 未置位)，
-/// 否则会把用户在其它应用的击键误引入本程序。
+/// 零副作用。调用方必须保证窗口真实持有键盘焦点 — 消息层未置失焦标志
+/// (WM_KILLFOCUS 未到)不等于有焦点: 后台启动的窗口从未获焦也永远收
+/// 不到 KILLFOCUS, 须用 GetFocus()==g_hwnd 电平验证, 否则会把用户在
+/// 其它应用的击键误引入本程序。
 void inputResyncAsyncEdges();
 
 #endif

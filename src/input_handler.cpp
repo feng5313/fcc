@@ -2364,17 +2364,24 @@ static void processKeyboard(double curTime) {
   // 壁纸模式提前return)之前, 保证任意UI状态下远程动作可达
   pumpUIActions();
   inputEnsureVkMap();
-  inputPollSpecialKeys(); // media keys etc.
+  // (#2925) 媒体键全局电平轮询 — 仅窗口真实持有键盘焦点时执行。
+  // 后台启动的窗口从未获焦也收不到 WM_KILLFOCUS, g_fccKeyboardFocusLost
+  // 恒 false, 无条件轮询会把用户在其它应用按的媒体键误引入本程序。
+  // GetFocus()=本线程焦点电平(主线程=消息泵线程), 与焦点转移同步无消息
+  // 延迟; 失焦期电平由获焦时 inputOnFocusChanged 的 GetKeyboardState 兜底。
+  if (GetFocus() == g_hwnd)
+    inputPollSpecialKeys(); // media keys etc.
 
   // (#2493) 键边缘异步电平补采 — 真实按键的 WM_KEYDOWN 可被环境层截获
   // 转译(典型: TSF/IME 把字母合成 VK_PROCESSKEY(0xE5), WndProc 收到的
   // wParam 不再是字母 VK 本体) → 消息层永远无边缘: keybind 分发/捕获
   // 全盲(音乐/视频模式按Q不退出、键鼠UI字母键绑不上)。GetAsyncKeyState
   // 读物理键盘电平不受 IME 影响, 分歧时补造边缘即可恢复。
-  // 门卫: 窗口持有键盘焦点(WM_KILLFOCUS 未置位)才补采 — 失焦期用户在
-  // 其它应用打字不得误触发本程序快捷键(与下方驻留/失焦守卫同语义)。
+  // 门卫(#2925): 窗口真实持有键盘焦点才补采 — WM_KILLFOCUS 未置位≠有
+  // 焦点(后台启动的窗口从未获焦也收不到 KILLFOCUS), 须叠加 GetFocus()
+  // 电平检查, 否则会把用户在其它应用的击键误引入本程序。
   extern bool g_fccKeyboardFocusLost;
-  if (!g_fccKeyboardFocusLost)
+  if (!g_fccKeyboardFocusLost && GetFocus() == g_hwnd)
     inputResyncAsyncEdges();
 
   // 更新全局按键边缘触发状态（事件驱动；跨设置/非设置模式共享）
@@ -2510,9 +2517,13 @@ static void processKeyboard(double curTime) {
   // fcc失去键盘焦点时（用户切换到其他窗口），不处理任何键盘操作
   // 使用WM_KILLFOCUS消息追踪，比GetForegroundWindow()更可靠（NOREDIRECTIONBITMAP窗口）
   // 比WindowFromPoint更全面（不依赖鼠标位置）
+  // (#2925) 叠加 GetFocus() 电平检查: 后台启动的窗口从未获焦也收不到
+  // WM_KILLFOCUS, g_fccKeyboardFocusLost 恒 false → 单靠消息标志守卫失效,
+  // 用户在其它应用的击键(经inputResyncAsyncEdges等电平路径)会被误分发。
   // 调试/自动测试模式(--exit-sec N>0)旁路 — 允许后台键盘注入(与上方驻留门卫同语义)
   extern bool g_fccKeyboardFocusLost;
-  if (g_fccKeyboardFocusLost && g_debugExitSec <= 0) {
+  if ((g_fccKeyboardFocusLost || GetFocus() != g_hwnd) &&
+      g_debugExitSec <= 0) {
     g_escWasDownGlobal = escNow;
     g_enterWasDownGlobal = enterNow;
     for (int i = 0; i < g_vkToGlfwCount; i++)
