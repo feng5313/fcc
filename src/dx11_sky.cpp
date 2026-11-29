@@ -1218,15 +1218,16 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     //   等比减弱; 成本=块面积×1.78, 但稳态 dome 轮换 ~1 块/帧 (want 驱动,
     //   cap=3 仅峰值), sky pass 实测增量有限 (见 E2E 验证)。
     const int m = (int)aq::effectiveMode();
-    // (#2908 节奏根修 v5) High dome 1536→768: march 单块成本∝块面积 (×0.44
-    // → 0.45ms) — 演化快照周期 0.16s (呼吸感 Δz 自归一) 在预算内可达, march
-    // GPU 180ms/s (旧 1536² 下 720ms/s, e=1 拉满实测 57fps 卡顿)。dome 为低
-    // 频形态场 (细节由 detail 域 2km 域独立承担, 见 ps_clouds #2589 r2 注释),
-    // 合成端 High 档 B-spline 4×4 上采样保留; 视觉差异由风主 A/B 裁定, 不
-    // 达标回退本行即可 (#2807 曾因 4K 屏云形块状量化 1152→1536, 1080p 屏可
-    // 见带 texel≈5px 仍在量化阈内)。
+    // (#2917) High 1536 恢复: #2908 曾为 e=1 拉满档预算降 768 (块成本
+    // ×0.44), 但 dome 承载 march 全部形态/侵蚀细节 (散射基), 角分辨率
+    // =云清晰度上限 — 768² 掠射带 texel≈5~15 屏幕px, 合成端 B-spline
+    // 只能把块状感平滑成整体糊 =「高特效云层非常模糊」(风主#14819 裁定
+    // 不达标, 即 #2908 注释预留的回退行)。代价: e=1 拉满档块预算 12ms
+    // →march ~720ms/s (~57fps, #2873 预算制保证占比有界不螺旋, 延时摄影
+    // 模式专属); 稳态默认档 (e≤0.05, 周期 0.9s 封顶) 仅 ~128ms/s, 帧
+    // 率影响 <5%。
     const int kDome = (m == (int)aq::Mode::Low) ? 512
-                     : (m == (int)aq::Mode::Mid) ? 768 : 768;
+                     : (m == (int)aq::Mode::Mid) ? 768 : 1536;
     if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
@@ -3518,8 +3519,8 @@ void frame() {
             // RT 建失败 → 云禁用, 合成走无云
         } else {
             // #2100 dome 分块快照更新 (参考 cloud_sky.gd: 64 块轮换):
-            // 768²/8×8=96²块; 参数变化 → 全刷 (8 块/帧 ~0.13s 追赶);
-            // 平时 2 块/帧 = 全图 32 帧 (0.53s@60Hz) 一快照周期。
+            // dome/8×8 分块 (Mid 768→96² / High 1536→192²); 参数变化 → 全刷
+            // (8 块/帧 追赶); 平时 2 块/帧 = 全图 32 帧 (0.53s@60Hz) 一快照周期。
             // 周期内冻结 s_snap (time/太阳/风) → 64 块内容像素级一致
             // = 分块边界零台阶 (旧逐帧漂移 sunDir/time → 边界撕裂根因)
             // (#2908) s_domeBlock 提升文件作用域 (cloud_diag 节奏诊断消费)
