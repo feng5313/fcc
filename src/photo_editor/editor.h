@@ -264,6 +264,9 @@ struct Layer {
     uint32_t vectorDispTexHandle = 0;         // render::TexHandle
     int vectorDispTexW = 0, vectorDispTexH = 0;
     uint64_t vectorDispSig = 0;               // 内容签名⊕ss(0=未渲染)
+    // (#2921) 隐式像素蒙版生成签名: maskTexHandle按矢量渲alpha重建时记录的
+    // layerVectorSignature值; 每帧对账不等→置脏走rebuildCurveMasksFromAnchors
+    uint64_t maskVecSig = 0;
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);

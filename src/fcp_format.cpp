@@ -1326,6 +1326,7 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
                 rs.curves = l.curves;
                 rs.eraseMask = &l.eraseMask;
                 rs.rgba = &l.rgba;
+                rs.vectorMode = l.vectorMode;   // (#2921) 矢量图线框层=rgba alpha隐式蒙版
                 refs.push_back(std::move(rs));
             }
             fxcpu::buildRangeMask(refs, cw, chh, rangeMask);

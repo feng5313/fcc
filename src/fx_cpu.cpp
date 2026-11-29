@@ -596,6 +596,32 @@ bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canva
                 uint8_t* drow = content.data() + (size_t)cy * canvasW;
                 for (int cx = dX0; cx < dX1; cx++) drow[cx] = srow[(cx - r.offX) * 4 + 3];
             }
+        } else if (r.vectorMode) {
+            // (#2921) 矢量图线框层: 隐式像素蒙版=保存的矢量渲像素alpha直通
+            // (同蒙版层rgba铺画布); 无渲像素回退eraseMask位图(=渲alpha落地副本)
+            if (r.rgba && r.rgba->size() >= (size_t)r.w * r.h * 4) {
+                content.assign((size_t)canvasW * canvasH, 0);
+                int dX0 = std::max(0, r.offX), dY0 = std::max(0, r.offY);
+                int dX1 = std::min(canvasW, r.offX + r.w), dY1 = std::min(canvasH, r.offY + r.h);
+                for (int cy = dY0; cy < dY1; cy++) {
+                    const uint8_t* srow = r.rgba->data() + ((size_t)(cy - r.offY) * r.w) * 4;
+                    uint8_t* drow = content.data() + (size_t)cy * canvasW;
+                    for (int cx = dX0; cx < dX1; cx++) drow[cx] = srow[(cx - r.offX) * 4 + 3];
+                }
+            } else {
+                if (r.w <= 0 || r.h <= 0 || !r.eraseMask || r.eraseMask->size() < (size_t)r.w * r.h) continue;
+                content.assign((size_t)canvasW * canvasH, 0);
+                int dX0 = std::max(0, r.offX), dY0 = std::max(0, r.offY);
+                int dX1 = std::min(canvasW, r.offX + r.w), dY1 = std::min(canvasH, r.offY + r.h);
+                for (int cy = dY0; cy < dY1; cy++) {
+                    const uint8_t* srow = r.eraseMask->data() + (size_t)(cy - r.offY) * r.w;
+                    uint8_t* drow = content.data() + (size_t)cy * canvasW;
+                    for (int cx = dX0; cx < dX1; cx++) drow[cx] = srow[cx - r.offX];
+                }
+            }
+            if (r.inverted) {
+                for (size_t i = 0; i < content.size(); i++) content[i] = (uint8_t)(255 - content[i]);
+            }
         } else {
             // 线框层: #2778统一口径 — 锚点实时光栅化优先, 无锚点回退持久化位图
             if (!r.curves.empty()) {

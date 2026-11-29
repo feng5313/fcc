@@ -50,6 +50,12 @@ render::TexHandle rasterizeCurveAnchorsToRT(const std::vector<std::vector<ImVec2
                                             int canvasW, int canvasH, float feather,
                                             bool* outAnyCurve,
                                             const std::vector<char>* isOpen = nullptr);
+// (#2921) 矢量渲像素→隐式像素蒙版RT: srcRgba(画布尺寸RGBA, straight alpha,
+// renderVectorCurvesToRT产物)的alpha通道=覆盖强度, 提取进画布空间R8蒙版RT
+// (清零底+maskCombinePass mode1并集=alpha拷贝), 可选GPU羽化(与rasterize路径同σ数学)。
+// 反相/挖孔/非闭合边线等矢量语义已含于渲染输出, 调用方无需二次处理。
+// 返回RT调用方destroyTexture; INVALID=GPU未就绪(已kick后台编译)或后端缺失。
+render::TexHandle vectorAlphaMaskRT(render::TexHandle srcRgba, int w, int h, float feather);
 // (#2849) 曲线蒙版异步落地(选区/范围限制在GPU纹理完成, CPU副本按需异步取用,
 // 禁止同步回读): 层eraseMask副本=GPU R8 RT经beginAsyncReadback, token=maskRev
 // 代数(重建换代即丢弃), 层销毁悬垂丢弃; 每帧editorPollCurveMaskReadbacks推进,
