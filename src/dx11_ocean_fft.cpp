@@ -10,7 +10,6 @@
 // (谱按新分辨率重写, evolve 平滑趋近, 无整幅跳变)。
 // 频率节流被明确排除 (#2218 果冻晃动根修: 每帧全量更新是一等公民语义)。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "dx11_ocean_fft.h"
 #include "dx11_context.h"
@@ -205,4 +204,3 @@ void shutdown() {
 
 } // namespace dx11oceanfft
 
-#endif

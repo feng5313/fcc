@@ -4,17 +4,16 @@
 #
 # 门禁分层（务实）:
 #   build  — 全量构建 + shader cache 生成 + CLI 冒烟(--help/-v 纯CPU)  [硬门禁]
-#   test   -- --auto-test / --test-all --exit-sec N                      [软门禁]
-#            windows-latest runner 无独显（WARP 软渲 + GL4.3 context 可能失败），
-#            失败不阻断但上传日志供诊断；接入带 GPU 的 self-hosted runner 后
-#            可把该 job 改为硬门禁。
+#   test   -- --auto-test / --test-all --exit-sec N   [push/PR 硬门禁]
+#            windows-latest runner 无独显（WARP 软渲），失败阻断；仅
+#            workflow_dispatch（手动）允许软失败，用于取诊断日志。
 name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
   workflow_dispatch:
 
 env:
@@ -69,11 +68,12 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: Auto tests (soft gate — runner has no dGPU)
+    name: Auto tests (hard gate on push/PR — runner has no dGPU)
     needs: build
     runs-on: windows-latest
     timeout-minutes: 20
-    continue-on-error: true   # WARP 软渲/GL4.3 可能失败；GPU self-hosted 后改硬门禁
+    # 仅手动触发（workflow_dispatch）允许软失败以便取诊断日志；push/PR 失败即红。
+    continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

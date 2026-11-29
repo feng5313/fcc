@@ -23,7 +23,6 @@
 // ============================================================================
 #include "particle_system.h"
 
-#ifdef FCC_USE_DX11
 
 #include "particle_mesh.h"
 #include "particle_textures.h"
@@ -6430,4 +6429,3 @@ void ParticleSystem::rippleQueueDrop(float iu0, float iv0, float iu1, float iv1,
 
 } // namespace particles
 
-#endif // FCC_USE_DX11

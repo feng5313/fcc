@@ -7,7 +7,6 @@
 // D24S8 深度 = 波峰遮波谷自遮挡; alpha blend RGB=SRC_ALPHA/INV, A=ZERO/ONE
 // (保持底图 alpha = DComp 窗口透明语义)。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "dx11_ocean_grid.h"
 #include "dx11_context.h"
@@ -856,4 +855,3 @@ void shutdown() {
 
 } // namespace dx11oceangrid
 
-#endif

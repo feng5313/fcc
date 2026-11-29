@@ -14,10 +14,8 @@
 #include "share_program.h"        // shareprog::fxGenerating (#11319 分享特效生成)
 #include "self_installer.h"       // g_installerMode/g_shareMusic (#11324)
 #endif
-#ifdef FCC_USE_DX11
 #include "hot_reload.h"           // hotreload::status().inFlight（编译着色器）
 #include "dx11_context.h"         // dx11IsWarpSoftwareAdapter（纯软件适配器判定）
-#endif
 
 #include <chrono>
 #include <cstdio>   // snprintf（编译着色器提示 %s 拼接）
@@ -49,15 +47,11 @@ int sampleLuaBusy() {
 // 编译着色器在飞（第1类，不可关闭）。仅 DX11 有热重载中心。
 // 返回 true 时 outLabel = 在飞周期标签(文件相对路径/扩展包文件, 空=纯注入)。
 bool shaderBusy(std::string& outLabel) {
-#ifdef FCC_USE_DX11
     hotreload::Status st = hotreload::status();
     if (st.inFlight <= 0)
         return false;
     outLabel = st.inFlightLabel;
     return true;
-#else
-    return false;
-#endif
 }
 
 // 第2类：聚合返回当前在跑的第2类文案 key（中文原文）；无则空串。
@@ -156,7 +150,6 @@ bool warpSimSample(double t) {
 
 // (#2552) 切图侧布防入口(curve.cpp 切图默认块调用)。
 void warpSimNotifyArm() {
-#ifdef FCC_USE_DX11
     if (!dx11IsWarpSoftwareAdapter()) return;   // 真GPU(含warpboot期): 恒不提示
     if (s_warpSessionDone) return;              // 会话已付JIT, 不再打扰
     const double t = nowSec();
@@ -169,7 +162,6 @@ void warpSimNotifyArm() {
     } else {
         s_warpArmT = t;   // 风暴窗口内换图: 续期
     }
-#endif
 }
 
 // 聚合当前"应显示"的原始文案(已翻译); 无忙碌返回空串。

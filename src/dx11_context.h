@@ -3,7 +3,6 @@
 // fcc — DX11 渲染上下文：D3D11 设备 + 合成交换链 + DirectComposition
 // 全 GPU 管线，零 CPU 回读，DWM 原生 Alpha 合成
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include <cstddef>
 #include <cstdint>
@@ -822,4 +821,3 @@ void dx11FsOverlayClearPresent();
 /// 释放overlay交换链/RTV/DComp target (窗口销毁/程序退出/主窗尺寸变化)
 void dx11FsOverlayRelease();
 
-#endif // FCC_USE_DX11

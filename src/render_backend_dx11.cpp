@@ -4,7 +4,6 @@
 // ============================================================================
 #include "render_backend.h"
 
-#ifdef FCC_USE_DX11
 
 #include "dx11_context.h"
 #include "scene_snapshot.h" // (#2563) 主RT矩形合成→共享快照区域失效
@@ -4839,4 +4838,3 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
     return ok + dx11PrecompileTasksParallel(tasks);
 }
 
-#endif // FCC_USE_DX11

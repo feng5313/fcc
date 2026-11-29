@@ -8,7 +8,6 @@
 //   4. 碰撞: GPU空间哈希
 //   5. 渲染: CS写位移缓冲, VS读取, 零CPU回读
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "dx11_context.h"
 #include "log.h"
@@ -1073,4 +1072,3 @@ void updateParticlesGPU(const GPUParticleInit *particles, const int *indices,
 
 } // namespace sbgpu
 
-#endif // FCC_USE_DX11

@@ -12,7 +12,6 @@
 // Slot::Forest    — ObjectKind::Forest (树林风吹摆动)
 // Slot::Grass     — ObjectKind::Grass (草地风吹摆动)
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include <cstdint>
 #include <d3d11.h>
@@ -83,4 +82,3 @@ void shutdown();
 
 } // namespace fxcurvemask
 
-#endif

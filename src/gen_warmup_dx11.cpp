@@ -8,7 +8,6 @@
 // ============================================================================
 #include "gen_warmup.h"
 
-#ifdef FCC_USE_DX11
 
 #include "dx11_context.h"
 #include "shader_manager.h"
@@ -652,4 +651,3 @@ void finish() {
 
 }  // namespace genwarm
 
-#endif  // FCC_USE_DX11

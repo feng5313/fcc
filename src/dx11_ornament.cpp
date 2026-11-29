@@ -13,7 +13,6 @@
 //
 // 坐标约定 (与 dx11_sway/dx11_ripples 同一空间): mask = 图片 UV [0,1]²
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "dx11_ornament.h"
 #include "dx11_context.h"
@@ -1280,5 +1279,4 @@ void shutdown() {
 
 } // namespace dx11orn
 
-#endif
 

@@ -7,7 +7,6 @@
 //       + 折射 (原图水底 + 水深吸收) + Schlick Fresnel + GGX 日/月耀斑
 //       + 浪尖/岸边/雨滴泡沫 + 大气透视。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "dx11_ocean.h"
 #include "dx11_context.h"
@@ -1526,4 +1525,3 @@ void shutdown() {
 
 } // namespace dx11ocean
 
-#endif

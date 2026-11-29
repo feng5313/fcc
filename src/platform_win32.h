@@ -160,12 +160,10 @@ void invalidateHitRegionCache();
 /// 获取当前交互区域 (供input_handler判断鼠标是否在交互区域)
 HRGN getInteractiveRgn();
 
-#ifdef FCC_USE_DX11
 /// (#2220) 交互区域矩形快照(最多 maxRects 个) — 快速渲染模式 UPLW 呈现前
 /// 按区域提升 alpha≥1, 使 OS 级命中测试跟随权威交互区域而非内容 alpha。
 /// 返回矩形数; 主线程调用。
 int fccInteractiveRectsSnapshot(RECT* out, int maxRects);
-#endif
 
 /// 查询本进程 WASAPI 会话音量(Windows音量混合器按应用记忆的百分比)。
 /// 音频会话在进程首次音频输出后才存在; 多会话取最小值(最受限)。

@@ -7,7 +7,6 @@
 // water.gdshader vertex() 直译) — 波高物理量直接成为几何起伏 (mesh 波浪/
 // 轮廓/视差/自遮挡)。生命周期并入 dx11_ocean 热重载链 (#10138)。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include <cstddef>
 #include <cstdint>
@@ -101,4 +100,3 @@ void shutdown();
 
 } // namespace dx11oceangrid
 
-#endif

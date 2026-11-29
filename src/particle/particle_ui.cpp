@@ -10,7 +10,7 @@
 #include "curve.h"         // OverlayState / imageParticles
 #include "image_list.h"    // ImageList::isFbxFile (#2559 模型查看器粒子配置抑制)
 #include "fx_curve_mask.h" // fxcurvemask::active (水波mask在场判定, rippleFrameTick)
-#include "gl_helpers.h"    // ensureFBO, g_fbo, myGl*
+#include "tex_limits.h"    // g_maxTextureSize (解码上限)
 #include "i18n.h"          // _()
 #include "image_decoder.h" // PixelData
 #include "insect_config.h" // InsectConfigManager
@@ -135,17 +135,8 @@ extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, cons
 #include <windows.h>
 #endif
 
-#ifndef FCC_USE_DX11
-// GL域(F#2173): GLFW过程地址 + imgui loader符号(glViewport/glClear等)
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
-#endif
-#include <GLFW/glfw3.h>
-#include "imgui_impl_opengl3_loader.h"
-#else
 // DX域: 渲染函数走D3D11(粒子系统自持RT); dx11_context供设备查询
 #include "../dx11_context.h"
-#endif
 
 #include "imgui.h"
 #include "imgui_internal.h" // GImGui, GetCurrentWindowRead (面板拖拽检测)
@@ -2567,17 +2558,13 @@ void ParticleUI::updateAndRender(float dt) {
   if (g_collisionSystem && g_collisionSystem->isReady()) {
     g_particleSystem->setCollisionTexture(
         g_collisionSystem->getCollisionTexture());
-#ifdef FCC_USE_DX11
     // F#2173 DX桥: 碰撞/场景bg SRV挂粒子系统t36(physics)/t33(render)
     g_particleSystem->setCollisionSrvDX(g_collisionSystem->collisionSrvDX());
-#endif
   }
   g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
-#ifdef FCC_USE_DX11
   // F#2173 DX桥: 图集t32 + Perlin法线t36(render mesh pass)
   g_particleSystem->setAtlasSrvDX(g_particleTextures->atlasSrvDX());
   g_particleSystem->setPerlinNormalSrvDX(g_particleTextures->perlinSrvDX());
-#endif
   // pixelCollision 现已改为 per-emitter 参数, 不再使用全局开关
   // (碰撞纹理仍需上传, per-type 像素碰撞标志由 uploadEmitterData 自动收集)
 
@@ -7069,7 +7056,6 @@ void ParticleUI::syncViewerImageToScene() {
 }
 
 bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
-#ifdef FCC_USE_DX11
   // F#2173 DX版: "bound FBO"语义=粒子系统自持RT(E的render()帧首绑RTV+清
   // 全透+清深+viewport, GL版此处的外部FBO清屏职责已内化) — 本函数只做
   // 尺寸同步+碰撞背景+updateAndRender。
@@ -7154,12 +7140,6 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
   // 前的旧粒子帧(#10108"旧粒子严重残留"; GL版粒子画进场景FBO每帧重建
   // 无此问题)。发射器计数仅是渲染开关, 不再透传为返回值。
   return true;
-#else
-  (void)w;
-  (void)h;
-  (void)dt;
-  return false;
-#endif
 }
 
 bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
@@ -7199,7 +7179,6 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
   // active=0,emit=0 → 如果提前return → update() 永远不执行 → emit永远=0 → 死锁!
   // 解决: 让 update() 先执行, 在渲染后检查是否有粒子输出。
 
-#ifdef FCC_USE_DX11
   // F#2173 DX版: 主pass常规路径=renderToBoundFBO(粒子RT直通SRV, 附录A#0)。
   // 本函数保留给需要CPU像素的消费方(诊断/快照): 流程与renderToBoundFBO
   // 同源(尺寸同步+碰撞背景+updateAndRender), 之后staging回读主RT/鱼MRT
@@ -7336,28 +7315,6 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
 
   return true;
 
-#else
-  // OpenGL模式: 使用标准FBO
-  if (!ensureFBO(w, h))
-    return false;
-  myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-  glViewport(0, 0, g_fboW, g_fboH);
-  glClearColor(0, 0, 0, 0);
-  // 帧首清深度(ensureFBO已挂D24附件) — 消除跨帧stale深度
-  // ⚠ DepthMask(FALSE)时clear(DEPTH)是NO-OP — 先置TRUE
-  {
-    typedef void (*GLDepthMaskProc)(int);
-    static GLDepthMaskProc pDepthMask = (GLDepthMaskProc)glfwGetProcAddress("glDepthMask");
-    if (pDepthMask) pDepthMask(GL_TRUE);
-  }
-  glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
-  setCollisionFBO((uint32_t)(uintptr_t)g_fbo, g_fboW, g_fboH);
-  updateAndRender(dt);
-  glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  glReadPixels(0, 0, g_fboW, g_fboH, 0x80E1, GL_UNSIGNED_BYTE, pixelBuffer);
-  myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
-  return true;
-#endif
 }
 
 // 是否存在全屏slot的emitter — 帧驱动/区域/叠加门控用。
@@ -7432,7 +7389,6 @@ void ParticleUI::clearPanelSlotGroups() {
 bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
                                   float dt, int winW, int winH,
                                   bool wantPixels) {
-#ifdef FCC_USE_DX11
   if (!g_particleSystemFS || !pixelBuffer || w <= 0 || h <= 0)
     return false;
   // 首次调用分段计时(一次性) — 定位首帧哑帧耗时构成
@@ -7724,10 +7680,6 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
   s_fsTimed = true;
   return true;
 
-#else
-  (void)pixelBuffer; (void)w; (void)h; (void)dt; (void)winW; (void)winH;
-  return false;
-#endif
 }
 
 

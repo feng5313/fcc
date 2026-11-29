@@ -19,7 +19,7 @@
 
 #include "file_association.h"
 #include "avif_codec.h"
-#include "gl_helpers.h"  // g_pixelBuffer, g_fboW, g_fboH, ensureFBO, initFBOFuncs
+#include "tex_limits.h"  // g_pixelBuffer, g_fboW, g_fboH（回读缓冲状态）
 #include "i18n.h"
 #include "fcc_version.h"
 
@@ -1791,7 +1791,6 @@ static int mainImpl(int argc, char** argv) {
     // IO/负载/窗口/precompile并发逐项排除)。同步阻塞无窗口期main无泵需求
     // (crash filter未装, 421ms窗口内崩溃无报告—可接受); 幂等, 后续前置点
     // 调用跳过。gen离线模式预扫跳过(不需要设备, 免白付421ms+占GPU)。
-#ifdef FCC_USE_DX11
     {
         bool skipDevEarly = false;
         for (int i = 1; i < argc; i++)
@@ -1910,7 +1909,6 @@ static int mainImpl(int argc, char** argv) {
             }
         }
     }
-#endif
     // 注册退出前置钩子 — 所有 fccForceExitNow 退出路径(WM_CLOSE/
     // WM_QUIT/shouldExit检查/错误退出)统一先排干待打印的 --lua 结果
     g_fccPreExitHook = fccLuaPumpDrainOnExit;
@@ -2288,7 +2286,6 @@ static int mainImpl(int argc, char** argv) {
         }
     }
 
-#ifdef FCC_USE_DX11
     // 安装/构建: 预编译全部 HLSL → DXBC 磁盘缓存（无需窗口/设备）
     // --shader_cache 是 --gen-shader-cache 的无参数别名（生成到 exe 旁 shader_cache）
     // (#2260-R2 修正) 安装期 gen 恒全量(57+38条) — 保证安装后首跑零编译
@@ -2509,7 +2506,6 @@ static int mainImpl(int argc, char** argv) {
         //          4=缓存不完备(#2235, 调用方应增量重试)
         fccGracefulExitNow(cacheMissing > 0 ? 4 : ((warmRv == 0 && chainRv == 2) ? 2 : 0));
     }
-#endif
 
     // --gen-gl-shader-cache [目录]: 仅预编译粒子域 shader
     // (与 --gen-shader-cache 中的粒子段等价, 但跳过其它HLSL组, 用于单独刷新
@@ -2525,7 +2521,6 @@ static int mainImpl(int argc, char** argv) {
             cliPrint("Error: cannot load d3dcompiler (d3dcompiler_47.dll required)\n");
             fccForceExitNow(1);
         }
-#ifdef FCC_USE_DX11
         // #2203 暖机链(装载→粒子HLSL→设备/JIT/泵/落盘/快照) — 与 --gen-shader-cache
         // 同款, 仅跳过其它 HLSL 组(本开关语义=只刷新粒子域)
         int warmRv = genwarm::setup(argc, argv);
@@ -2549,11 +2544,6 @@ static int mainImpl(int argc, char** argv) {
         //          (#2235) | 0=成功
         fccGracefulExitNow(
             partRv == 3 ? 3 : (cacheMissing > 0 ? 4 : ((warmRv == 0 && chainRv == 2) ? 2 : 0)));
-#else
-        int partRv = fccPrecompileParticleHlsl();
-        // 退出码: 3=HLSL错误(阻断) | 0=成功
-        fccGracefulExitNow(partRv == 3 ? 3 : 0);
-#endif
     }
 
     // 安装时使用: 注册媒体文件类型关联，然后退出
@@ -3094,7 +3084,6 @@ static int mainImpl(int argc, char** argv) {
     // 只杀旧不退新), 无浪费设备工作。3535/4185调用幂等跳过。
     // --gen-shader-cache / --gen-gl-shader-cache 不需要 DX11 设备;
     // --screenshot 已在上方独立模式提前退出, 不经过此处。
-#ifdef FCC_USE_DX11
     {
         bool skipDeviceEarly = false;
         for (int i = 1; i < argc; i++) {
@@ -3117,7 +3106,6 @@ static int mainImpl(int argc, char** argv) {
         // (--cpu 已在上方解析; 幂等, 3445 处调用空跑)
         if (!skipDeviceEarly) initSoftBodyRender();
     }
-#endif
 
     // ---- 多语言 + 设置初始化（必须尽早执行，mpvPluginEnabled 等配置在此加载） ----
     I18n::instance().init();
@@ -4315,7 +4303,6 @@ static int mainImpl(int argc, char** argv) {
     // 且两者不再在NV驱动全局锁上互踢交错(旧"先GL后D3D"并发设计在AI推理
     // 负载下随机放大到十几秒+桌面忙碌)。
     // --gen-shader-cache / --gen-gl-shader-cache 不需要 DX11 设备
-#ifdef FCC_USE_DX11
     {
         bool skipDevice = false;
         for (int i = 1; i < argc; i++) {
@@ -4327,7 +4314,6 @@ static int mainImpl(int argc, char** argv) {
         }
         if (!skipDevice) dx11CreateDeviceAsync();
     }
-#endif
 
     // 禁止Windows创建ghost窗口 — 必须在任何窗口创建之前调用
     // WS_EX_NOREDIRECTIONBITMAP + DComp窗口在SetWindowRgn后可能被DWM误判为"不响应"
@@ -4433,9 +4419,7 @@ static int mainImpl(int argc, char** argv) {
     // 合成, SLWA(255) 整窗命中, 不受内容呈现时机影响, 照常显示。
     // 首帧内容由 presentFastUplw 首次成功提交时 ShowWindow 兜底(仅纯VM)。
     bool deferShow = false;
-#ifdef FCC_USE_DX11
     deferShow = dx11IsWarpSoftwareAdapter() && !desktopWallpaperIsActive();
-#endif
     // (#2595 Phase3) FCC_HEADLESS=1: 窗口不显示(金标准无人值守跑批) —
     // 渲染循环/物理/快照退出链零影响(隐藏窗口照常Present/UPLW), 无桌面干扰
     static const bool s_headless = [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
@@ -4448,7 +4432,6 @@ static int mainImpl(int argc, char** argv) {
     // 已是 factoryImagePath 本地化真实路径(2918), 与kick阶段1同源, 先行
     // 图与接管帧同图零跳变; 移除 !dx11UplwActive() 排除: UPLW(Intel)由
     // warp_boot 内部走 UpdateLayeredWindow 同构上屏(DComp对UPLW无效)。
-#ifdef FCC_USE_DX11
     // (#2678) UPLW机(Intel集显)先行上屏不受设备创建状态门限 — #2233已把
     // 设备创建提前到 main 第一行同步完成(弱机实测59ms), 旧门 !dx11DeviceCreated()
     // 恒false=本块整跳→presentWithHwnd从未调用→先行图永不上屏(xin实测视觉出图
@@ -4505,7 +4488,6 @@ static int mainImpl(int argc, char** argv) {
                  (platformGetTime() - tWarpBoot) * 1000);
         if (warpOk) bootMark("WARP首图先行上屏");  // (#2345) 打点
     }
-#endif
 
     // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
     // WS_EX_TOPMOST 降级为 NOTOPMOST）
@@ -4921,7 +4903,6 @@ static int mainImpl(int argc, char** argv) {
             // 再强等一轮; 仍失败则进入主循环但禁止画图直到就绪
             dbgPrint("[启动] --always-clothes: prepare 未就绪, 主循环前禁出图\n");
         }
-#ifdef FCC_USE_DX11
         if (g_dx11.context) g_dx11.context->Flush();
         // DX 水波资源可与粒子并行预热 (不依赖粒子 GL 就绪; 用保守半径)
         if (hasWaterSurfaceCurves() || hasGroundSurfaceCurves()) dx11ripples::warmUpForFirstFrame();
@@ -4940,7 +4921,6 @@ static int mainImpl(int argc, char** argv) {
             dx11ocean::warmUpForFirstFrame();
         // 挂饰摆动 shader 预热 (同样首帧前编译; 无独立预热入口,
         //         shouldRun 仅做曲线检查, 惰性编译由 frame() 首帧完成)
-#endif
         // hold 帧已覆盖切换空洞; suppress 会让新纹理+旧 deform 短暂错配
         if (!g_config.clothEnabled && !alwaysClothes()) suppressTextureRebuildFrames(4);
     }
@@ -5568,7 +5548,7 @@ static int mainImpl(int argc, char** argv) {
                     // embedded:/decodeFileQuick不支持, 保持全尺寸口径
                     bool _embFallback = g_viewer.pendingImagePath.rfind(
                                             "embedded:/", 0) == 0;
-                    GLTexture tex2 = loadTextureSync(
+                    TexCacheEntry tex2 = loadTextureSync(
                         g_viewer.pendingImagePath,
                         _embFallback ? 0 : displayQuickDim());
                     if (tex2.id ||
@@ -5586,7 +5566,7 @@ static int mainImpl(int argc, char** argv) {
                     }
                 }
                 double _tLoadStart = platformGetTime();
-                GLTexture tex = loadTexture(g_viewer.pendingImagePath);
+                TexCacheEntry tex = loadTexture(g_viewer.pendingImagePath);
                 // 内嵌图片：缓存 miss 时从内存同步解码（后备保障）
                 if (!tex.id && g_viewer.pendingImagePath.size() >= 10 &&
                     g_viewer.pendingImagePath.substr(0, 10) == "embedded:/") {
@@ -5820,15 +5800,8 @@ static int mainImpl(int argc, char** argv) {
                     int gifW = g_viewer.gifPlayer.getWidth();
                     int gifH = g_viewer.gifPlayer.getHeight();
                     if (rgba && gifW > 0 && gifH > 0) {
-#ifdef FCC_USE_DX11
                         dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, gifW,
                                           gifH);
-#else
-                        glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
-                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, gifW, gifH, GL_RGBA,
-                                        GL_UNSIGNED_BYTE, rgba);
-                        glBindTexture(GL_TEXTURE_2D, 0);
-#endif
                         g_viewer.needsUpdate = true;
                     }
                 }
@@ -5853,15 +5826,8 @@ static int mainImpl(int argc, char** argv) {
                     int wpW = g_viewer.webpPlayer.getWidth();
                     int wpH = g_viewer.webpPlayer.getHeight();
                     if (rgba && wpW > 0 && wpH > 0) {
-#ifdef FCC_USE_DX11
                         dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, wpW,
                                           wpH);
-#else
-                        glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
-                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, wpW, wpH, GL_RGBA, GL_UNSIGNED_BYTE,
-                                        rgba);
-                        glBindTexture(GL_TEXTURE_2D, 0);
-#endif
                         g_viewer.needsUpdate = true;
                     }
                 }
@@ -5882,24 +5848,9 @@ static int mainImpl(int argc, char** argv) {
                     if (rgba && cW > 0 && cH > 0) {
                         // 只销毁动画独占纹理
                         if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
-#ifdef FCC_USE_DX11
                             dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
-#else
-                            glDeleteTextures(1, (unsigned int*)(intptr_t*)&g_viewer.textureId);
-#endif
                         }
-#ifdef FCC_USE_DX11
                         unsigned int tex = dx11CreateTexture(rgba, cW, cH);
-#else
-                        unsigned int tex;
-                        glGenTextures(1, &tex);
-                        glBindTexture(GL_TEXTURE_2D, tex);
-                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cW, cH, 0, GL_RGBA,
-                                     GL_UNSIGNED_BYTE, rgba);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                        glBindTexture(GL_TEXTURE_2D, 0);
-#endif
                         int idx = g_viewer.images.currentIndex();
                         g_viewer.textureId = (ImTextureID)(intptr_t)tex;
                         g_viewer.textureIsAnimOwned = true;
@@ -5939,14 +5890,7 @@ static int mainImpl(int argc, char** argv) {
                     int cW = g_viewer.cursorPlayer.getWidth();
                     int cH = g_viewer.cursorPlayer.getHeight();
                     if (rgba && cW > 0 && cH > 0) {
-#ifdef FCC_USE_DX11
                         dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, cW, cH);
-#else
-                        glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
-                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cW, cH, GL_RGBA, GL_UNSIGNED_BYTE,
-                                        rgba);
-                        glBindTexture(GL_TEXTURE_2D, 0);
-#endif
                         g_viewer.needsUpdate = true;
                     }
                 }
@@ -5969,24 +5913,9 @@ static int mainImpl(int argc, char** argv) {
                     if (rgba && fpW > 0 && fpH > 0) {
                         // 只销毁动画独占纹理
                         if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
-#ifdef FCC_USE_DX11
                             dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
-#else
-                            glDeleteTextures(1, (unsigned int*)(intptr_t*)&g_viewer.textureId);
-#endif
                         }
-#ifdef FCC_USE_DX11
                         unsigned int tex = dx11CreateTexture(rgba, fpW, fpH);
-#else
-                        unsigned int tex;
-                        glGenTextures(1, &tex);
-                        glBindTexture(GL_TEXTURE_2D, tex);
-                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fpW, fpH, 0, GL_RGBA,
-                                     GL_UNSIGNED_BYTE, rgba);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                        glBindTexture(GL_TEXTURE_2D, 0);
-#endif
                         int idx = g_viewer.images.currentIndex();
                         g_viewer.textureId = (ImTextureID)(intptr_t)tex;
                         g_viewer.textureIsAnimOwned = true;
@@ -6049,15 +5978,8 @@ static int mainImpl(int argc, char** argv) {
                     int fpW = g_viewer.fcpPlayer.getWidth();
                     int fpH = g_viewer.fcpPlayer.getHeight();
                     if (rgba && fpW > 0 && fpH > 0) {
-#ifdef FCC_USE_DX11
                         dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, fpW,
                                           fpH);
-#else
-                        glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
-                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fpW, fpH, GL_RGBA, GL_UNSIGNED_BYTE,
-                                        rgba);
-                        glBindTexture(GL_TEXTURE_2D, 0);
-#endif
                         g_viewer.needsUpdate = true;
                     }
                 }
@@ -6128,15 +6050,8 @@ static int mainImpl(int argc, char** argv) {
                     int wmW = g_viewer.webmPlayer.getWidth();
                     int wmH = g_viewer.webmPlayer.getHeight();
                     if (rgba && wmW > 0 && wmH > 0) {
-#ifdef FCC_USE_DX11
                         dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, wmW,
                                           wmH);
-#else
-                        glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
-                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, wmW, wmH, GL_RGBA, GL_UNSIGNED_BYTE,
-                                        rgba);
-                        glBindTexture(GL_TEXTURE_2D, 0);
-#endif
                         g_viewer.needsUpdate = true;
                     }
                 }

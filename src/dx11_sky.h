@@ -7,7 +7,6 @@
 //   pass B (全分辨率): 大气/日月/星空/云合成 → 天空线框 mask 内替换写回 RT
 // 与海洋/水波共享天气状态 (weather::params/state)。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
 #include <string>       // #2762 skyAstroHitTest
@@ -160,4 +159,3 @@ void shutdown();
 
 } // namespace dx11sky
 
-#endif

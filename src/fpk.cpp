@@ -27,9 +27,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#if defined(FCC_USE_DX11)
 #include "self_installer.h"
-#endif
 #endif
 
 namespace fpk {

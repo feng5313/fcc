@@ -24,15 +24,11 @@
 #include "webm_player.h"      // (#2567) AV1无音轨webm启动先行预热
 #include "desktop_wallpaper.h" // desktopWallpaperIsActive(隐藏互斥场景)
 
-#ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t);
 #include "dx11_ripples.h"
 #include "dx11_context.h"   // dx11HoldFrameInvalidate (#2559 切模型作废hold帧)
 #include "warp_boot.h"    // (#2345) WARP先行期交互注入(consumeInteraction)
-#else
-#include "imgui_impl_opengl3_loader.h"
-#endif
 
 #include "platform_win32.h"
 
@@ -242,11 +238,7 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
 
     // 初始化媒体管线(与视频/音乐播放共用; 已初始化则跳过)
     if (!g_viewer.mediaInitialized) {
-#ifdef FCC_USE_DX11
         if (!media::init(true)) return false;
-#else
-        if (!media::init(false)) return false;
-#endif
         media::setVolume(g_viewer.videoVolume);
         g_viewer.mediaInitialized = true;
     }
@@ -291,11 +283,7 @@ bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
     // videoReady 替代 mpvAvailable — 避免加载竞态窗口内 media::init 静默失败
     if (!plugins().videoReady()) return false;
     if (!g_viewer.mediaInitialized) {
-#ifdef FCC_USE_DX11
         if (!media::init(true)) return false;
-#else
-        if (!media::init(false)) return false;
-#endif
         media::setVolume(g_viewer.videoVolume);
         g_viewer.mediaInitialized = true;
     }
@@ -1190,9 +1178,7 @@ void showImage(int idx) {
         // 与冷启动一致走不透明黑底兜底(模型视图黑底, 视觉无缝)
         v.textureId = (ImTextureID)0;
         v.textureIsAnimOwned = false;
-#ifdef FCC_USE_DX11
         dx11HoldFrameInvalidate();
-#endif
 
         v.pendingFbxLoad = true;
         v.pendingFbxPath = newSource;
@@ -1276,11 +1262,7 @@ void showImage(int idx) {
             // 永久 ERROR_INVALID_HANDLE gle=6 → 黑屏/帧错位/双音频), GL ctx
             // 必须由存活线程(主线程/渲染线程)创建。330ms 启动一次可接受,
             // 后续异步化需 "mpv 部分(线程池) + GL ctx 部分(渲染线程)" 拆分。
-#ifdef FCC_USE_DX11
             if (!media::init(true)) {
-#else
-            if (!media::init(false)) {
-#endif
                 v.images.entry(idx).loadFailed = true;
                 dbgPrint("[显示图片] media::init 失败\n");
                 return;
@@ -1392,7 +1374,7 @@ void showImage(int idx) {
         // 先查缓存（命中 = 零 IO/解码, 即时切图）
         // 缓存查询+同步解码耗时观测
         double _tDecStart = platformGetTime();
-        GLTexture tex = loadTexture(newSource);
+        TexCacheEntry tex = loadTexture(newSource);
         // 内嵌图片：缓存 miss 时从内存同步解码（瞬时无 IO）
         if (!tex.id && newSource.size() >= 10 &&
             newSource.substr(0, 10) == "embedded:/") {
@@ -1407,11 +1389,7 @@ void showImage(int idx) {
             v.isMusic = false;
             v.pendingVideoInit = false;
             if (v.placeholderTexId) {
-#ifdef FCC_USE_DX11
                 dx11DestroyTexture(v.placeholderTexId);
-#else
-                glDeleteTextures(1, &v.placeholderTexId);
-#endif
                 v.placeholderTexId = 0;
             }
             v.currentSource = newSource;
@@ -1419,7 +1397,6 @@ void showImage(int idx) {
             v.images.entry(idx).loadFailed = false;
             v.calcBaseSize(tex.origW, tex.origH);
             v.dimsLoaded = true;
-#ifdef FCC_USE_DX11
             // (#2345) WARP先行期用户拖动/缩放/旋转注入(启动首图路径) —
             // 首帧渲染即含用户几何, 与屏幕WARP最终视觉一致(NV接管零跳变);
             // consumeInteraction幂等, pendingImage路径(main_dx11)同款兜底
@@ -1447,7 +1424,6 @@ void showImage(int idx) {
                              "scale×%.2f rot=%.0f°\n", ox, oy, sc, rot);
                 }
             }
-#endif
             // 静态纹理接管 — 旧动画独占纹理销毁(离开动画场景已在统一块处理,
             // 此处为到达此路径的防御), 新纹理归 textureCache
             if (v.textureId && v.textureIsAnimOwned) {
@@ -1525,9 +1501,7 @@ void showImage(int idx) {
     if (v.isMusic && !v.firstFit) {
         // 音乐模式切歌：保持用户的缩放和拖拽位置，面板不跳动
         // 软重置水波：衰减速度1.5维持0.3秒后恢复
-#ifdef FCC_USE_DX11
         dx11ripples::requestSoftReset(0.3f, 1.5f);
-#endif
     } else if (v.firstFit) {
         // 启动首图：重置缩放和中心
         v.scale = 1.0f;
@@ -2426,22 +2400,14 @@ void tryCompletePendingVideo() {
         static int s_mediaStage = 0;  // 主线程串行(主循环调用), 无需原子
         if (s_mediaStage == 0) {
             bool began = false;
-#ifdef FCC_USE_DX11
             began = media::initBeginTwoPhase(true);
-#else
-            began = media::initBeginTwoPhase(false);
-#endif
             if (began) {
                 s_mediaStage = 1;
                 dbgPrint("[视频] 两阶段init: mpv核心后台初始化已启动(主线程不阻塞)\n");
                 return;  // 本帧返回 — 关键: 主循环泵消息, 窗口可响应
             }
             // 回退: 同步单阶段(老函数表)
-#ifdef FCC_USE_DX11
             if (!media::init(true)) {
-#else
-            if (!media::init(false)) {
-#endif
                 v.pendingVideoInit = false;
                 dbgPrint("[视频] 延迟初始化失败: media::init 失败 (vf=%p vh=%p init=%p mpvLoaded=%d)\n",
                          (const void*)plugins().videoFuncs(), (const void*)plugins().videoHandle(),

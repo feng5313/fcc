@@ -21,8 +21,8 @@ build\Release\fcc.exe <图片或目录>   :: 运行
 ## 2. 关键代码
 
 ```
-src/main_dx11.cpp        ★ 主入口（DX11+DComp；main.cpp 是 GL 参考实现）
-src/render_backend.h     ★ 渲染后端抽象（40+ 纯虚方法；实现 *_dx11.cpp / *_opengl.cpp）
+src/main_dx11.cpp        ★ 主入口（DX11+DComp；GL 参考实现 main.cpp 已随 GL 链清除）
+src/render_backend.h     ★ 渲染后端抽象（40+ 纯虚方法；实现 render_backend_dx11.cpp）
 src/viewer.h  config.h   ★ 全局 g_viewer / g_config（190+ 字段）
 src/env.cpp              ★ Env 单例：点分名注册全局状态，供 Lua/debug-server 读写
 src/fcc_rpc.cpp          RPC 分发（app/env/ui/overlay/particle/fbx/model）
@@ -36,8 +36,8 @@ AGENTS.md ★ 开发规则必读
 
 ## 3. 架构要点
 
-- **渲染**：D3D11 → SwapChain → DirectComposition → DWM，零 CPU 回读。所有渲染走 `render::Backend` 抽象，新能力需同时补 DX11/GL 两端。
-- **线程**：主线程=渲染线程**禁止阻塞**（长任务异步）；粒子 GL 调用必须 `particleRunOnOwner` 路由；解码池/插件线程不得碰 GL。
+- **渲染**：D3D11 → SwapChain → DirectComposition → DWM，零 CPU 回读。所有渲染走 `render::Backend` 抽象（当前唯一实现 = DX11，GL 后端已废弃 #2914序6）。
+- **线程**：主线程=渲染线程**禁止阻塞**（长任务异步）；粒子 GPU 提交必须经 `particleRunOnOwner` 路由到 owner 线程；解码池/插件线程不得碰 DX11 设备/立即上下文。
 - **插件**（C ABI v37）：DLL 导出唯一函数 `fcc_plugin_get_api()`；生命周期 init(hostApi) → update() → shutdown()；宿主经 `FccHostApi` 回调表（190+ 指针）供配置/纹理/UI/输入/日志能力；加载 `<exe>/plugins/*.dll`。插件可经 `rpc_register_domains` 注册 RPC 域（RPC `plugin.list/rpc_domains/call` 枚举与调用）。
 - **全局状态**：`g_viewer` / `g_config` / `g_backend` / `plugins()` / `Env::instance()`。跨线程访问须加锁或原子。
 
@@ -88,4 +88,4 @@ curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('app.version')"
 `AGENTS.md`（规则必读）· `README.md` · `docs/coordinates.md`（粒子坐标系）· `skills/debug-server/SKILL.md`
 
 ---
-> 最后更新：2026-09-12
+> 最后更新：2026-11-29

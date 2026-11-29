@@ -5,7 +5,6 @@
 // ============================================================================
 #include "dx11_worley.h"
 
-#ifdef FCC_USE_DX11
 
 #include "dx11_context.h"
 #include <cmath>
@@ -259,4 +258,3 @@ void shutdown() {
 }
 } // namespace dx11worley
 
-#endif // FCC_USE_DX11

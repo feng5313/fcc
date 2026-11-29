@@ -2542,7 +2542,7 @@ static json buildImageJsonObj(const OverlayState *overlay,
     if (wit != weatherMap.end() && !wit->second.empty()) {
       try {
         imgObj["weather"] = json::parse(wit->second);
-      } catch (...) {
+      } catch (...) { LOGW("[元数据] weather节JSON解析失败(该图天气参数未写出)\n");
       }
     } else {
       imgObj.erase("weather");   // 本模块拥有：天气参数未配置 → 删除残留节
@@ -2575,7 +2575,7 @@ static json loadJsonBytes(const std::vector<uint8_t> &bytes, bool migrate) {
         compat::migrateImageMeta(j);
       return j;
     }
-  } catch (...) {
+  } catch (...) { LOGW("[元数据] sidecar字节解析失败→空对象\n");
   }
   return json::object();
 }
@@ -3018,7 +3018,7 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
     if (hf) {
       try {
         hf >> histRoot;
-      } catch (...) {
+      } catch (...) { LOGW("[元数据] history文件解析失败(undo/redo按缺失处理)\n");
       }
     }
   }
@@ -3574,7 +3574,7 @@ void OverlayState::load(const std::string &imagePath) {
           embeddedMeta = image_meta::migrateJsonString(
               std::string(fcc_embedded::metaData(), metaSize));
           json metaRoot;
-          try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
+          try { metaRoot = json::parse(embeddedMeta); } catch(...) { LOGW("[元数据] fcc.jpg出厂meta解析失败(ts按0)\n"); }
           if (metaRoot.is_object() && metaRoot.contains("ts") && metaRoot["ts"].is_number())
             embeddedMetaTs = metaRoot["ts"].get<int64_t>();
         }
@@ -3589,7 +3589,7 @@ void OverlayState::load(const std::string &imagePath) {
               image_meta::migrateJsonString(image_meta::readMetaFromMemory(data, size));
           if (!embeddedMeta.empty()) {
             json metaRoot;
-            try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
+            try { metaRoot = json::parse(embeddedMeta); } catch(...) { LOGW("[元数据] 音乐内嵌封面meta解析失败(ts按0)\n"); }
             if (metaRoot.is_object() && metaRoot.contains("ts") && metaRoot["ts"].is_number())
               embeddedMetaTs = metaRoot["ts"].get<int64_t>();
           }
@@ -3611,7 +3611,7 @@ void OverlayState::load(const std::string &imagePath) {
       // (旧此处只取 curves/physics/particles → 水波参数落回 defaultRippleSettings,
       //  lightDirStr=0.18 ≠ 出厂 0.09 → 水波亮度与无参数启动不同)
       json embRoot;
-      try { embRoot = json::parse(embeddedMeta); } catch(...) {}
+      try { embRoot = json::parse(embeddedMeta); } catch(...) { LOGW("[元数据] 内嵌封面embRoot解析失败(ripple/weather未恢复)\n"); }
       if (embRoot.is_object()) {
         if (embRoot.contains("ripple") && embRoot["ripple"].is_object())
           imageRipple[imagePath] = parseParticleSettingsFromJson(embRoot["ripple"]);
@@ -3633,7 +3633,7 @@ void OverlayState::load(const std::string &imagePath) {
         // 额外解析 particles 数组
         {
           json metaRoot;
-          try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
+          try { metaRoot = json::parse(embeddedMeta); } catch(...) { LOGW("[元数据] 内嵌封面particles数组解析失败\n"); }
           if (metaRoot.is_object() && metaRoot.contains("particles") && metaRoot["particles"].is_array()) {
             for (const auto &pj : metaRoot["particles"]) {
               if (!pj.is_object()) continue;
@@ -3714,7 +3714,7 @@ void OverlayState::load(const std::string &imagePath) {
   int64_t metaTs = 0;
   if (!meta.empty()) {
     json metaPeekRoot;
-    try { metaPeekRoot = json::parse(meta); } catch(...) {}
+    try { metaPeekRoot = json::parse(meta); } catch(...) { LOGW("[元数据] 文件meta时间戳解析失败(metaTs按0)\n"); }
     if (metaPeekRoot.is_object() && metaPeekRoot.contains("ts") &&
         metaPeekRoot["ts"].is_number())
       metaTs = metaPeekRoot["ts"].get<int64_t>();
@@ -3747,7 +3747,7 @@ void OverlayState::load(const std::string &imagePath) {
         // 额外: 解析元数据中的 "particles" 数组 (多slot完整粒子列表)
         {
           json metaRoot;
-          try { metaRoot = json::parse(meta); } catch(...) {}
+          try { metaRoot = json::parse(meta); } catch(...) { LOGW("[元数据] 文件meta particles数组解析失败\n"); }
           if (metaRoot.is_object() && metaRoot.contains("particles") && metaRoot["particles"].is_array()) {
             for (const auto &pj : metaRoot["particles"]) {
               if (!pj.is_object()) continue;

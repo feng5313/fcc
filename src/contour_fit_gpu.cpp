@@ -18,7 +18,6 @@
 #include "contour_fit_gpu.h"
 #include "log.h"
 
-#ifdef FCC_USE_DX11
 #include "dx11_context.h"     // dx11CompileShader (D3DCompile+磁盘缓存, 线程安全)
 #include "shader_manager.h"   // shaderMgr::getSource/getSourceCopy
 #include "main_dispatch.h"    // #2228 fcc::mainThreadPost (bg初始化→主线程换装)
@@ -26,7 +25,6 @@
 #include <atomic>             // #2228 init/组重建派发闸
 #include <memory>             // std::make_shared
 #include <thread>             // #2228 后台初始化线程
-#endif
 
 #include <algorithm>
 #include <chrono>
@@ -40,19 +38,6 @@
 
 namespace contourGpu {
 
-#ifndef FCC_USE_DX11
-// GL参考后端: 无D3D11 compute能力, 显式失败(无静默回退)
-bool fitContourGpu(const std::vector<ImVec2> &, const uint8_t *, int, int,
-                   const Params &, std::vector<ImVec2> &, float *) {
-    static bool s_logged = false;
-    if (!s_logged) {
-        dbgPrint("[轮廓GPU] 非DX11后端不可用\n");
-        s_logged = true;
-    }
-    return false;
-}
-
-#else // FCC_USE_DX11 — 纯GPU实现
 
 namespace {
 
@@ -1777,7 +1762,6 @@ bool fitContourGpu(const std::vector<ImVec2> &poly, const uint8_t *rgba, int W,
     return true;
 }
 
-#ifdef FCC_USE_DX11
 // 安装期(--gen-shader-cache)预编译全部 12 个 CS(#2126/#2272): 轮廓功能首次
 // 使用才懒编译 → 首次照片编辑冷编译。仅 D3DCompile+磁盘缓存(内容寻址同键),
 // 不创建专用 D3D 设备。GL 参考后端无此函数(条件编译由宿主 gen 分支保证)。
@@ -1795,7 +1779,5 @@ int precompileShaders() {
     }
     return dx11PrecompileTasksParallel(tasks);
 }
-#endif
 
 } // namespace contourGpu
-#endif // FCC_USE_DX11

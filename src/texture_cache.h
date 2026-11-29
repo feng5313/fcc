@@ -14,8 +14,8 @@
 #include "image_decoder.h"
 #include "render_backend.h"
 
-/// GL 纹理缓存条目
-struct GLTexture {
+/// 纹理缓存条目（DX11 句柄 + 尺寸/上传状态）
+struct TexCacheEntry {
     unsigned int id = 0;
     int w = 0, h = 0;
     int origW = 0, origH = 0;   // 原始图像尺寸（降采样前）
@@ -33,8 +33,8 @@ extern std::mutex g_pixelMutex;
 extern std::set<std::string> g_decoding;
 extern std::mutex g_decodingMutex;
 
-/// GL 纹理缓存
-extern std::unordered_map<std::string, GLTexture> g_textureCache;
+/// 纹理缓存（源路径 → 已上传纹理条目）
+extern std::unordered_map<std::string, TexCacheEntry> g_textureCache;
 extern std::mutex g_textureMutex;
 
 /// 3D 渲染后端纹理缓存（用于着色器阴影渲染）
@@ -92,11 +92,11 @@ void destroyAnimOwnedTexture(unsigned int texId);
 
 // ---- 纹理加载（仅主线程 — GL 调用）----
 /// 尝试缓存 → 像素缓存 → 上传到 GL
-GLTexture loadTexture(const std::string& path);
-GLTexture loadTextureFromCache(const std::string& path);
+TexCacheEntry loadTexture(const std::string& path);
+TexCacheEntry loadTextureFromCache(const std::string& path);
 /// 同步加载：缓存miss时直接解码→上传（不经过预加载器，用于首图快速显示）
 /// quickMaxDim>0 时走 decodeFileQuick 生成屏幕尺寸缩略图（用于渐进式加载）
-GLTexture loadTextureSync(const std::string& path, int quickMaxDim = 0);
+TexCacheEntry loadTextureSync(const std::string& path, int quickMaxDim = 0);
 
 // ---- 渐进式加载：异步 quick 解码管线 ----
 /// 异步解码屏幕尺寸缩略图（避免阻塞主线程，特别是大图解码数百 ms 时）

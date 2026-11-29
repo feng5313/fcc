@@ -6,7 +6,6 @@
 //   高度场 = 图片 UV [0,1]² (与线框 / 水面 mask 同一空间)
 //   屏幕像素经 ImageMap ↔ 图片 UV; 平移缩放不破坏波纹相对图片位置
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "dx11_ripples.h"
 #include "dx11_context.h"
@@ -2850,4 +2849,3 @@ void shutdown() {
 
 } // namespace dx11ripples
 
-#endif

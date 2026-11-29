@@ -40,9 +40,7 @@
 #include <memory>
 #include <mutex>
 #include <atomic>
-#ifdef FCC_USE_DX11
 #include "../dx11_context.h"   // ID3D11*/ID3DBlob(dx11CompileShader/g_dx11)
-#endif
 
 namespace particles {
 
@@ -51,7 +49,6 @@ public:
     static constexpr int kMaxBuffers = 4;      // SSBO 20..23
     static constexpr int kBindingBase = 20;
 
-#ifdef FCC_USE_DX11
     // ---- DX11: 单stage(VS/PS/CS)的cbuffer反射表(公开于Pipeline成员) ----
     // D3DReflect逐name定位(variable→cbuffer索引/字节偏移/字节数);
     // 打补丁到CPU影子, 每dispatch/draw整体UpdateSubresource(=GL glUniform
@@ -85,15 +82,9 @@ public:
             cbs[u.cb].dirty = true;
         }
     };
-#endif
 
     struct Pipeline {
         std::string name;
-#ifndef FCC_USE_DX11
-        uint32_t programVSFS = 0;              // 0=无渲染管线(cs-only)
-        uint32_t programCS = 0;                // 0=无计算
-        uint32_t ssbo[kMaxBuffers] = {0, 0, 0, 0};
-#else
         // ---- DX11域: shader句柄 + 缓冲双视图(SRV/UAV) ----
         ID3D11VertexShader* vsDX = nullptr;    // 0=nullptr=无渲染管线(cs-only)
         ID3D11PixelShader* psDX = nullptr;
@@ -101,7 +92,6 @@ public:
         ID3D11Buffer* bufDX[kMaxBuffers] = {nullptr, nullptr, nullptr, nullptr};
         ID3D11ShaderResourceView* srvDX[kMaxBuffers] = {nullptr, nullptr, nullptr, nullptr};
         ID3D11UnorderedAccessView* uavDX[kMaxBuffers] = {nullptr, nullptr, nullptr, nullptr};
-#endif
         int itemSize[kMaxBuffers] = {0, 0, 0, 0};   // floats/条目
         int capacity[kMaxBuffers] = {0, 0, 0, 0};   // 条目容量
         int count[kMaxBuffers] = {0, 0, 0, 0};      // 当前条目数(upload时更新)
@@ -113,9 +103,7 @@ public:
         std::vector<std::string> uOrder;
         std::map<std::string, std::array<float, 4>> uVal;
         std::map<std::string, int> uIsVec;           // 1=vec4, 0=float
-#ifdef FCC_USE_DX11
         StageCBs cbsVS, cbsPS, cbsCS;   // 各stage反射cbuffer表(VS/FS共注册)
-#endif
     };
 
     // ---- owner线程GL上下文内调用 ----
@@ -169,12 +157,6 @@ public:
 
 private:
     Pipeline* find(const std::string& name);
-#ifndef FCC_USE_DX11
-    void setAutoUniforms(uint32_t prog, const Pipeline& p, double t,
-                         int rtW, int rtH);
-    void bindBuffers(const Pipeline& p);
-    void setUserUniforms(uint32_t prog, const Pipeline& p);
-#else
     // DX: 反射blob的cbuffer布局到StageCBs; patch自动/用户uniform;
     // 上传脏cbuffer并绑定到指定stage(0=CS, 1=VS, 2=PS)
     static bool reflectStage(ID3DBlob* blob, StageCBs& out);
@@ -182,7 +164,6 @@ private:
                                   int rtW, int rtH);
     static void patchUserUniforms(StageCBs& s, const Pipeline& p);
     static void uploadAndBindStage(StageCBs& s, int stage);
-#endif
 
     std::vector<Pipeline> pipes_;
 

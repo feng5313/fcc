@@ -25,7 +25,6 @@
 // ============================================================================
 #include "particle_system.h"
 
-#ifdef FCC_USE_DX11
 
 #include "particle_textures.h"   // TEX_DYN_BASE(动态域槽位起点)
 #include "particle_registry.h"   // behaviorOf/meshDepthModeOf/variantDomainCount/version
@@ -3976,4 +3975,3 @@ void ParticleSystem::trackSample() {
 
 } // namespace particles
 
-#endif // FCC_USE_DX11

@@ -9,7 +9,7 @@
 #include "../viewer.h"
 #include "../ui_theme.h"   // uiPx 面板自适应字号缩放
 #include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
-#include "../gl_helpers.h"
+#include "../tex_limits.h"   // g_pixelBuffer / g_fboW / g_fboH (插件回读回调)
 #include "../texture_cache.h"
 #include "../softbody.h"
 #include "../softbody_render.h"
@@ -44,9 +44,7 @@
 #include "imgui.h"             // (#2748) lua窗口跳帧重放: DrawList缓存/前景层注入
 #include "imgui_internal.h"    // (#2748) ImGuiContext.Windows/FindWindowByID/Active
 
-#ifdef FCC_USE_DX11
 #include "../dx11_context.h"
-#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -371,23 +369,15 @@ static const uint8_t* cb_get_texture_pixels(int* w, int* h) {
     return g_pixelBuffer;
 }
 // DX11 texture creation — forward declarations
-#ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t handle);
 extern "C" void* dx11GetTextureSRV(uint32_t handle);
-#endif
 
 static unsigned int cb_upload_texture(const uint8_t* rgba, int w, int h) {
-#ifdef FCC_USE_DX11
     return dx11CreateTexture(rgba, w, h);
-#else
-    return 0;
-#endif
 }
 static void cb_free_texture(unsigned int id) {
-#ifdef FCC_USE_DX11
     dx11DestroyTexture(id);
-#endif
 }
 
 // Render hooks
@@ -877,26 +867,18 @@ static bool cb_ui_is_window_hovered() {
     return ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
 }
 static void cb_ui_image(unsigned int texture_id, float w, float h) {
-#ifdef FCC_USE_DX11
     // DX11: must convert internal texture handle to SRV pointer for ImGui
     void* srv = dx11GetTextureSRV(texture_id);
     if (srv) {
         ImGui::Image((ImTextureID)(intptr_t)srv, ImVec2(w, h));
     }
-#else
-    ImGui::Image((ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
-#endif
 }
 static bool cb_ui_image_button(const char* label, unsigned int texture_id, float w, float h) {
-#ifdef FCC_USE_DX11
     void* srv = dx11GetTextureSRV(texture_id);
     if (srv) {
         return ImGui::ImageButton(label, (ImTextureID)(intptr_t)srv, ImVec2(w, h));
     }
     return false;
-#else
-    return ImGui::ImageButton(label, (ImTextureID)(intptr_t)texture_id, ImVec2(w, h));
-#endif
 }
 
 // ============================================================================
@@ -2072,21 +2054,7 @@ static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
     }
     if (!found || entry.pixels.empty()) return 0;
     if (outDurationSec) *outDurationSec = entry.durationSec;
-#ifdef FCC_USE_DX11
     unsigned int tex = dx11CreateTexture(entry.pixels.data(), entry.w, entry.h);
-#else
-    unsigned int tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    // Mipmaps: filmstrip often draws below decode size; trilinear avoids shimmer/jaggies
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, entry.w, entry.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, entry.pixels.data());
-    glGenerateMipmap(GL_TEXTURE_2D);
-    glBindTexture(GL_TEXTURE_2D, 0);
-#endif
     if (outW) *outW = entry.w;
     if (outH) *outH = entry.h;
     if (outOrigW) *outOrigW = entry.origW;
@@ -2096,11 +2064,7 @@ static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
 
 static void cb_free_thumbnail(unsigned int texId) {
     if (!texId) return;
-#ifdef FCC_USE_DX11
     dx11DestroyTexture(texId);
-#else
-    glDeleteTextures(1, &texId);
-#endif
 }
 
 // (#2797 v47) 缩略图代际查询: poll_thumbnail 是 one-shot(取走即删内存
@@ -2522,46 +2486,25 @@ static void cb_invalidate_video_texture() {
 }
 // DX11 texture creation — declarations already at top of file
 static unsigned int cb_create_dx11_texture(const uint8_t* rgba, int w, int h) {
-#ifdef FCC_USE_DX11
     return dx11CreateTexture(rgba, w, h);
-#else
-    return 0;
-#endif
 }
 static void cb_destroy_texture(unsigned int handle) {
-#ifdef FCC_USE_DX11
     dx11DestroyTexture(handle);
-#endif
 }
 static void cb_set_display_texture(unsigned int handle, int w, int h) {
     PluginHost::instance().setDisplayTextureHandle(handle, w, h);
 }
 static void cb_get_dx11_device(void** device, void** context) {
-#ifdef FCC_USE_DX11
     if (device) *device = (void*)g_dx11.device;
     if (context) *context = (void*)g_dx11.context;
-#else
-    if (device) *device = nullptr;
-    if (context) *context = nullptr;
-#endif
 }
-#ifdef FCC_USE_DX11
 extern "C" uint64_t dx11CopyIssued();
 extern "C" uint64_t dx11CopyCompleted();
-#endif
 static uint64_t cb_dx11_copy_issued() {
-#ifdef FCC_USE_DX11
     return dx11CopyIssued();
-#else
-    return 0;
-#endif
 }
 static uint64_t cb_dx11_copy_completed() {
-#ifdef FCC_USE_DX11
     return dx11CopyCompleted();
-#else
-    return 0;
-#endif
 }
 
 // ---- Physics system access ----

@@ -7,12 +7,6 @@
 
 #include <atomic>
 
-#ifndef FCC_USE_DX11
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
-#endif
-#include <GLFW/glfw3.h>
-#endif
 
 /// 构建用于 FBO 空间的图像渲染正交 MVP 矩阵
 /// (左右翻转不经此函数 — 翻转渲染完成的FB, 见 dx11FlipFrameH)
@@ -117,8 +111,4 @@ extern render::MeshHandle g_mesh;
 // 恒 true）— main_dx11 粒子worker启动让路用：视频模式下粒子GL等首帧再开跑，
 // 避免视频rc(lite-GL+GL探测)/mpv装载与粒子GL链在NV驱动锁上串行互踢。
 extern std::atomic<bool> g_videoFirstFrameShown;
-#ifdef FCC_USE_DX11
 // DX11 模式：没有 GLFW 窗口
-#else
-extern GLFWwindow* g_window;
-#endif

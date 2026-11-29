@@ -1338,14 +1338,12 @@ void acceptLoop(int port) {
 // 交换链格式为 DXGI_FORMAT_B8G8R8A8_UNORM(内存字节序 B,G,R,A),
 // 取通道须按实际布局重排为 RGBA。
 // ============================================================================
-#ifdef FCC_USE_DX11
 #include "dx11_context.h"
 #include <d3d11.h>
 #include "adaptive_quality.h"  // (#2329) effectsDisabled: 直渲快速路径判定(screenshot数据源)
 // 项目不链 uuid.lib — 本地 GUID(同 dx11_context.cpp)
 static const IID IID_ID3D11Texture2D_ = {
     0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c }};
-#endif
 
 namespace {
 struct SnapReq {
@@ -1763,7 +1761,6 @@ bool debugServerCapturePending() {
 }
 
 void debugServerCaptureFrameTick() {
-#ifdef FCC_USE_DX11
     // #2100/#2300 非阻塞回读: 本函数运行在主(渲染)线程帧循环 — 任何阻塞式
     // GPU等待都会在GPU争用时卡死主线程(AI助手本机LLM推理共卡GPU时Copy+Map
     // 实测可达数秒, 主线程>5s无心跳→watchdog判死弹窗"自动退出")。
@@ -2074,7 +2071,6 @@ void debugServerCaptureFrameTick() {
         g_uiWin.done = true; g_uiWin.ok = true;
         g_uiWin.cv.notify_all();
     }
-#endif // FCC_USE_DX11
 }
 
 // ── (#2219) ImGui 窗口列举/截图 — HTTP 线程入口 ──────────────────────────

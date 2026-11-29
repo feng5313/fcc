@@ -7,7 +7,6 @@
 //   3. sky pass (每帧): 解析大气+日月+星空+云合成 → mask 内替换写回 RT
 // 合成 pass 每帧执行 (廉价), 仅重的云 raymarch 节流 — 无跳帧闪烁问题。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include "dx11_sky.h"
 #include "dx11_context.h"
@@ -4778,4 +4777,3 @@ void shutdown() {
 
 } // namespace dx11sky
 
-#endif

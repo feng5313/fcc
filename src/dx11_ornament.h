@@ -14,7 +14,6 @@
 //
 // 风源: 与 dx11_sway 同一合成 (微风 + 声浪)。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 struct ID3D11VertexShader;
 struct ID3D11PixelShader;
@@ -72,4 +71,3 @@ void shutdown();
 
 } // namespace dx11orn
 
-#endif

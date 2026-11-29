@@ -7,7 +7,6 @@
 //   波浪交互: 复用水波高度场 (鼠标/雨/声浪落点) 作为叠加交互波
 // 启用时水波模块仅保留仿真 (渲染由本模块接管, 见 dx11ripples 抑制接口)。
 // ============================================================================
-#ifdef FCC_USE_DX11
 
 #include <d3dcommon.h>  // ID3DBlob (SDK 里是 ID3D10Blob 的 typedef, 不可前向声明)
 #include <string>
@@ -104,4 +103,3 @@ void shutdown();
 
 } // namespace dx11ocean
 
-#endif

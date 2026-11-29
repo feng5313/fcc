@@ -14,10 +14,8 @@
 #include "plugins/fcc_plugin_api.h"
 #include "keybind_system.h"
 #include "log.h"
-#ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode
 #include "adaptive_quality.h" // (#2361) fastRenderBypass: 用户授权档声浪解锁
-#endif
 
 #include <imgui.h>
 #include "panel_snap.h"   // psnap 统一面板吸附管理器 (#2603)
@@ -35,14 +33,12 @@ bool g_airwavePanelJustOpened = false;
 // ============================================================================
 void registerAirwaveKeybinds() {
     auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
-#ifdef FCC_USE_DX11
         // 快速渲染模式(无GPU/VM)下声浪物理不初始化, J键禁用
         // (#2361) fastRenderBypass=仅旁路档; 用户授权档解锁
         if (aq::fastRenderBypass()) {
             dbgPrint("[声浪] 快速渲染模式: J键已禁用\n");
             return;
         }
-#endif
         // 视频模式(视频/GIF动画)禁用音频分析与全图气动, J键一并禁用
         if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
             dbgPrint("[声浪#1684] 视频模式: J键已禁用\n");
@@ -76,10 +72,8 @@ void drawAirwavePanel() {
     static psnap::Ctx s_snapCtx;   // 统一吸附状态机 (#2603)
     if (!s_hostApi) return;
 
-#ifdef FCC_USE_DX11
     // 快速渲染模式(无GPU/VM)下声浪物理不初始化, 面板不绘制
     if (aq::fastRenderBypass()) { psnap::close(s_snapCtx); return; }   // (#2361) 授权档面板解锁
-#endif
 
     // 视频模式(视频/GIF动画)禁用声浪/声场, 面板不绘制
     // (J键热键与右键菜单入口均已禁用; 此处为双保险, 兜底任何路径打开面板)

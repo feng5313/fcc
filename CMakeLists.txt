@@ -1,4 +1,7 @@
-cmake_minimum_required(VERSION 3.15)
+# #2913 序4: 3.15 → 3.16 —— target_precompile_headers 自 3.16 引入。
+# (docs/refine1.md §2-4 提到「两处 :1 与 :318」，实测项目内只有本处一条命令，
+#  :318 是注释行；第三方子模块自带的 minimum_required 不受影响。)
+cmake_minimum_required(VERSION 3.16)
 
 # 在 project() 之前启用 CMP0091，使 MSVC 运行时库由抽象变量控制
 cmake_policy(SET CMP0091 NEW)
@@ -138,7 +141,10 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 if(MSVC)
     message(STATUS "Compiler: MSVC ${MSVC_VERSION}")
     # MSVC 特有设置
-    add_compile_options(/utf-8 /W1 /bigobj /Zc:__cplusplus /MP /EHa)
+    # #2913 序3(docs/refine1.md §2-3): /W1 → /W3。目录级 flag 会被此后每个
+    # add_subdirectory/add_library 目标继承，第三方与工具目标在文件末尾用
+    # fcc_pin_warning_level() 统一钉回各自级别（避免 /W3+/W1 叠加 D9025）。
+    add_compile_options(/utf-8 /W3 /bigobj /Zc:__cplusplus /MP /EHa)
     # 防止 Windows.h 定义 min/max 宏干扰 std::min/std::max
     add_compile_definitions(NOMINMAX)
     # RelWithDebInfo: 优化 + PDB；Release: 明确禁止 PDB
@@ -174,9 +180,67 @@ else()
     set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} -g -O2")
 endif()
 
+# ============================================================================
+# #2913 序3(docs/refine1.md §2-3): 警告级别钉回工具
+# ----------------------------------------------------------------------------
+# 目录级 add_compile_options(/W3) 在目标创建时固化进其 COMPILE_OPTIONS；此后
+# target_compile_options(/W1) 只是追加，cl 命令行同时出现 /W3+/W1 → 实测每个
+# TU 输出一行 "cl: 命令行 warning D9025: 正在重写/W3(用/W1)"，污染第三方输出。
+# 本函数直接改写目标 COMPILE_OPTIONS：剔除继承的 /Wn 后钉入唯一级别，零覆盖冲突。
+# ============================================================================
+function(fcc_pin_warning_level _level)
+    if(NOT MSVC)
+        return()
+    endif()
+    foreach(_targ ${ARGN})
+        if(NOT TARGET ${_targ})
+            continue()
+        endif()
+        get_target_property(_opts ${_targ} COMPILE_OPTIONS)
+        if(NOT _opts)
+            set(_opts "")
+        endif()
+        list(REMOVE_ITEM _opts "/W1" "/W2" "/W3" "/W4")
+        list(APPEND _opts "${_level}")
+        set_target_properties(${_targ} PROPERTIES COMPILE_OPTIONS "${_opts}")
+    endforeach()
+endfunction()
+
 # DX11唯一后端(#10086 GL链清除) — FCC_USE_DX11宏恒定义(共享代码#ifdef
 # 消费); 旧GL构建分支/GLFW依赖已随GL源文件一并移除
 set(FCC_USE_DX11 ON)
+
+# ============================================================================
+# #2913 序5(docs/refine1.md §2-5): UNITY_BUILD 试跑开关（默认 OFF）
+# ----------------------------------------------------------------------------
+# unity 把多个 TU 拼成批文件（CMAKE_UNITY_BUILD_BATCH_SIZE，默认 8），削减前端
+# 重复解析。收益必须与 PCH 分开计量：PCH(序4)已开启，unity 的增量以
+# 「PCH 轮 vs PCH+unity 轮」全量时长对比（实测数据见 commit message）。
+# CMAKE_UNITY_BUILD 必须在任何 add_subdirectory/add_library 之前设置 —— 它只
+# 初始化此后新建目标的 UNITY_BUILD 属性。
+# 环境变量覆盖沿用 #2221 FCC_GITHUB 惯例（ZERO_CHECK 增量重配置继承进程环境，
+# 无需绕过 build.bat 直接调 cmake -D）。
+# ============================================================================
+if(DEFINED ENV{FCC_UNITY_BUILD})
+    # cmd `set X=ON && ...` 会把尾随空格带进环境变量 → CMake boolish 解析
+    # "ON " 不成立，必须 STRIP+TOUPPER 后再写缓存（实测踩坑）。
+    set(_fcc_ub "$ENV{FCC_UNITY_BUILD}")
+    string(STRIP "${_fcc_ub}" _fcc_ub)
+    string(TOUPPER "${_fcc_ub}" _fcc_ub)
+    set(FCC_UNITY_BUILD "${_fcc_ub}" CACHE BOOL "Unity build (docs/refine1.md §2-5)" FORCE)
+else()
+    option(FCC_UNITY_BUILD "Unity build: batch TUs into unity blobs (docs/refine1.md §2-5)" OFF)
+endif()
+if(DEFINED ENV{FCC_UNITY_BUILD_FCC})
+    set(_fcc_ubf "$ENV{FCC_UNITY_BUILD_FCC}")
+    string(STRIP "${_fcc_ubf}" _fcc_ubf)
+    string(TOUPPER "${_fcc_ubf}" _fcc_ubf)
+    set(FCC_UNITY_BUILD_FCC "${_fcc_ubf}" CACHE BOOL "fcc 目标参与 unity(逐文件排除替代目标级排除)" FORCE)
+else()
+    option(FCC_UNITY_BUILD_FCC "仅 fcc 参与 unity(其余第三方/工具目标排除；实测第三方合并 TU 报 683 error)" OFF)
+endif()
+set(CMAKE_UNITY_BUILD "${FCC_UNITY_BUILD}")
+message(STATUS "UNITY_BUILD: ${FCC_UNITY_BUILD} (fcc 参与=${FCC_UNITY_BUILD_FCC})")
 
 # ---- nlohmann/json (header-only, via submodule) ----
 set(JSON_BuildTests OFF CACHE INTERNAL "")
@@ -337,14 +401,15 @@ foreach(_fsv CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS)
     endforeach()
 endforeach()
 unset(_AOM_INJECTED_TOKENS)
-# fcc 全局 add_compile_options(/utf-8 /W1 ...) 在 add_subdirectory 时已初始化进
+# fcc 全局 add_compile_options(/utf-8 /W3 ...) 在 add_subdirectory 时已初始化进
 # libavif 目标属性（目录属性修改只影响之后创建的目标，对已有目标无效）：
 # - /utf-8 与 libavif 自带 /source-charset:utf-8 冲突 (cl D8016 硬错误)
-# - /W1 与 libavif avif_enable_warnings 的 /W4 叠加 (D9025 噪音)
-# → 直接从 avif_obj 目标 COMPILE_OPTIONS 移除（libavif 的 genex 项不受影响）
+# - 继承的 /Wn 与 libavif avif_enable_warnings 的 INTERFACE /W4 叠加 (D9025 噪音)
+# → 直接从 avif_obj 目标 COMPILE_OPTIONS 移除（不追加自有级别，维持上游 /W4；
+#   libavif 的 genex 项不受影响）
 get_target_property(_avif_obj_opts avif_obj COMPILE_OPTIONS)
 if(_avif_obj_opts)
-    list(REMOVE_ITEM _avif_obj_opts "/utf-8" "/W1")
+    list(REMOVE_ITEM _avif_obj_opts "/utf-8" "/W1" "/W2" "/W3" "/W4")
     set_target_properties(avif_obj PROPERTIES COMPILE_OPTIONS "${_avif_obj_opts}")
 endif()
 unset(_avif_obj_opts)
@@ -1104,8 +1169,25 @@ if(NOT MSVC)
 endif()
 
 # ---- fcc 主源(渲染/主循环/设备, DX11唯一 #10086) ----
-# gl_helpers.cpp: DX空壳实现(多文件include, F#2173)
-target_sources(fcc PRIVATE src/main_dx11.cpp src/gen_warmup_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/scene_snapshot.cpp src/warp_boot.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/gl_helpers.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
+target_sources(fcc PRIVATE src/main_dx11.cpp src/gen_warmup_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/scene_snapshot.cpp src/warp_boot.cpp src/gpu_profiler.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
+
+# ============================================================================
+# #2913 序5(docs/refine1.md §2-5): fcc 的 unity 排除面
+# ----------------------------------------------------------------------------
+# 这些源把 .cpp/.inc 当实现体 #include —— unity 拼 TU 后其 static/文件作用域
+# 符号重定义：dx11_sky.cpp(711/840/844/849/853/858 六个 .inc)、
+# dx11_ocean_fft.cpp(38+46 同一 .inc 两次)、self_installer.cpp:1795、
+# ucl_hash/HashTables.cpp:3。
+# 默认形态按 §2-5 字面要求把所在目标(fcc)整体排除出 unity；
+# FCC_UNITY_BUILD_FCC=ON 时改为逐文件排除，其余 fcc TU 仍参与 unity（对照实测
+# 与重定义结论见 commit message）。
+# ============================================================================
+set_source_files_properties(
+    src/dx11_sky.cpp src/dx11_ocean_fft.cpp src/self_installer.cpp
+    src/ucl_hash/HashTables.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION TRUE)
+if(FCC_UNITY_BUILD AND NOT FCC_UNITY_BUILD_FCC)
+    set_target_properties(fcc PROPERTIES UNITY_BUILD FALSE)
+endif()
 
 # ---- 引擎核心 L2/L3 (refine-plan P0: Object/ClassDB/Node/WorldTree/RPC) ----
 target_sources(fcc PRIVATE
@@ -1173,6 +1255,17 @@ target_include_directories(fcc PRIVATE src src/plugins src/particle 3rd)
 target_include_directories(fcc PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # 版本信息源文件（configure_file 生成，版本变更时仅重编译此文件）
 target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
+
+# ============================================================================
+# #2913 序4(docs/refine1.md §2-4): 预编译头 PCH
+# ----------------------------------------------------------------------------
+# src/fcc_pch.h 覆盖 windows.h(122 文件直含)/imgui.h(42)/nlohmann/json.hpp(43)/
+# d3d11.h(18) 等重头 — fcc 的 C++ TU 各解析一遍，PCH 后只编译一次。
+# · CMake 生成 cmake_pch.cxx(/Yc) 并给每个 TU 注入 /Yu + /FI cmake_pch.hxx。
+# · miniz .c（C 源）用 COMPILE_LANGUAGE genex 排除：PCH 含 C++ only 头。
+# · installer_stub/fcc_cli/插件不启用（TU 数少，且 stub 要求零依赖最小体积）。
+# ============================================================================
+target_precompile_headers(fcc PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_pch.h>)
 
 # 安装包外壳 + ZIP (miniz raw DEFLATE)。外壳 exe 收成字节数组链进 fcc,
 # makeInstaller 写出 [stub][ZIP]。miniz 的 zip 容器不用, 只编 deflate/inflate。
@@ -1328,6 +1421,52 @@ endif()
 # Main exe does NOT link libmpv directly — it loads the plugin at runtime.
 # ============================================================================
 include(src/plugins/plugin_cmake.cmake)
+
+# ============================================================================
+# #2913 序3(docs/refine1.md §2-3): 第三方/工具目标警告级别钉回
+# ----------------------------------------------------------------------------
+# 必须在全部 add_subdirectory/add_library 之后执行（目录级 flag 只在目标创建时
+# 生效，事后只能改目标属性）。与 §2-3 清单的实测偏差：
+#   · nlohmann_json(:186) = INTERFACE header-only，零编译 TU → 不钉 /W1；
+#     若加 INTERFACE /W1 会把链接方(fcc/插件)全部降回 /W1，反而抵消升档。
+#   · libavif(:320) = avif_obj(OBJECT)/avif，上游经 avif_enable_warnings
+#     INTERFACE /W4 → 只剔除继承项不追加（见上方 avif_obj 块），维持原行为。
+#   · libwebp/opus/freetype 上游零自带警告 flag → 纯继承目标，逐个钉回 /W1。
+#   · fcc_cli(/W1)、paycrypt(/W3)、selfseal(/W3)、FccThumb(/W3)、mpv/lua/webm/
+#     videoenc/dlss 插件(/W1) 保持原显式级别，此处统一规范化以消除 D9025。
+#   · json/imgui 等第三方头在 fcc TU 内的 /W3 噪声属 §9 G-5 存量清点范畴，
+#     不为其降级主目标也不强行 /wd。
+# ============================================================================
+fcc_pin_warning_level(/W1
+    animated_gif libwebm psd_sdk clipper2 libraw ufbx fastgltf imgui
+    sharpyuv webpdecode webpdspdecode webputilsdecode webpencode webpdsp
+    webputils webp webpdecoder webpdemux libwebpmux cpufeatures-webp
+    opus freetype
+    fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
+    fcc_videoenc_plugin fcc_dlss_plugin)
+fcc_pin_warning_level(/W3 paycrypt selfseal FccThumb)
+
+# ============================================================================
+# #2913 序5: 「只让 fcc 参与 unity」形态（FCC_UNITY_BUILD=ON + FCC_UNITY_BUILD_FCC=ON）
+# ----------------------------------------------------------------------------
+# 实测 unity ON 时第三方/工具目标合并 TU 即报 683 error（LibRaw 跨 TU 宏与成员
+# 访问崩坏、avif_obj 的 libyuv Abs C2084 重定义），而 fcc 目标本体在逐文件排除
+# (.inc include 源) 后零错误 → 本形态把非 fcc 目标全部排除出 unity，让收益可测。
+# ============================================================================
+if(FCC_UNITY_BUILD AND FCC_UNITY_BUILD_FCC)
+    set(_fcc_non_fcc_targets
+        animated_gif clipper2 fastgltf freetype imgui libraw libwebm psd_sdk ufbx
+        opus avif avif_obj avif_static sharpyuv webp webpdecoder webpdecode
+        webpdemux webpdsp webpdspdecode webpencode webputils webputilsdecode
+        libwebpmux cpufeatures-webp FccThumb fcc_cli paycrypt selfseal installer_stub
+        fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin fcc_videoenc_plugin fcc_dlss_plugin)
+    foreach(_t ${_fcc_non_fcc_targets})
+        if(TARGET ${_t})
+            set_property(TARGET ${_t} PROPERTY UNITY_BUILD FALSE)
+        endif()
+    endforeach()
+    unset(_fcc_non_fcc_targets)
+endif()
 
 # ============================================================================
 # Standalone Installer EXE (#1637 自安装单文件)

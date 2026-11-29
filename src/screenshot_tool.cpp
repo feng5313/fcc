@@ -14,7 +14,6 @@
 #include "log.h"
 #include "dx11_context.h"
 #include "render_backend.h"
-#include "gl_helpers.h"
 #include "platform_win32.h"
 #include "font_registry.h"
 #include "settings_ui.h"

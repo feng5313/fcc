@@ -39,15 +39,11 @@
 #include "../compat.h"     // kFcpFormatVersion(只读提示 tooltip)
 #include "../clipboard_util.h" // 系统剪贴板(跨fcc进程图像复制/粘贴)
 
-#ifdef FCC_USE_DX11
 #include "../dx11_context.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 extern "C" void* dx11GetTextureSRV(uint32_t);
 static ImTextureID toImTex(uint32_t h){return h?(ImTextureID)dx11GetTextureSRV(h):(ImTextureID)nullptr;}
-#else
-static ImTextureID toImTex(uint32_t h){return (ImTextureID)(intptr_t)h;}
-#endif
 
 #ifdef _WIN32
 #include <windows.h>
