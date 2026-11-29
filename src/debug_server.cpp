@@ -367,7 +367,7 @@ nlohmann::json buildHelpJson() {
         json::array({"info", "new_canvas", "enter", "exit", "tool", "brush",
                      "stroke", "draw", "fill", "gradient", "text", "select",
                      "vector_set",
-                     "layer.list", "layer.add", "layer.remove", "layer.set",
+                     "layer.list", "layer.dump", "layer.add", "layer.remove", "layer.set",
                      "layer.activate", "layer.duplicate", "layer.merge_down",
                      "layer.merge_visible", "layer.move", "adjust", "filter",
                      "get_pixels", "set_pixels", "undo", "redo", "save"}));

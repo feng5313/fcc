@@ -1381,6 +1381,57 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                 {"active", ctx.activeLayerIdx},
                                 {"count", (int)ctx.layers.size()}};
                 }
+                // (#2920) layer.dump: 线框/矢量图层数据取证 — 每条曲线锚点(归一化
+                // 平铺[x0,y0,...])+附属标志+矢量样式摘要(AI判读/对账调试; 只读)
+                if (lop == "dump") {
+                    int want = -1;
+                    if (args.contains("idx") && args["idx"].is_number())
+                        want = args["idx"].get<int>();
+                    json arr = json::array();
+                    for (size_t i = 0; i < ctx.layers.size(); i++) {
+                        if (want >= 0 && (int)i != want) continue;
+                        const editor::Layer* l = ctx.layers[i].get();
+                        if (!l) continue;
+                        json lj{{"idx", (int)i},
+                                {"name", l->name},
+                                {"isCurve", l->isCurveLayer},
+                                {"isVector", l->isVectorLayer}};
+                        if (l->isCurveLayer) {
+                            json cvs = json::array();
+                            for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+                                json anch = json::array();
+                                for (const auto& a : l->curveAnchors[ci])
+                                    anch.push_back(a.x), anch.push_back(a.y);
+                                json cj{{"n", (int)l->curveAnchors[ci].size()},
+                                        {"anchors", std::move(anch)}};
+                                if (ci < l->curveOpen.size())
+                                    cj["open"] = (l->curveOpen[ci] != 0);
+                                if (ci < l->curveIsRect.size())
+                                    cj["isRect"] = l->curveIsRect[ci];
+                                if (ci < l->curveInverted.size())
+                                    cj["inverted"] = l->curveInverted[ci];
+                                if (ci < l->curveStyles.size()) {
+                                    const auto& st = l->curveStyles[ci];
+                                    char hex[16];
+                                    snprintf(hex, sizeof hex, "%02X%02X%02X%02X",
+                                             st.color[0], st.color[1],
+                                             st.color[2], st.color[3]);
+                                    cj["style"] = json{{"size", st.size},
+                                                       {"opacity", st.opacity},
+                                                       {"hardness", st.hardness},
+                                                       {"shape", st.shape},
+                                                       {"color", std::string(hex)},
+                                                       {"brushBound", st.brushBound},
+                                                       {"gradFill", st.gradFill}};
+                                }
+                                cvs.push_back(std::move(cj));
+                            }
+                            lj["curves"] = std::move(cvs);
+                        }
+                        arr.push_back(std::move(lj));
+                    }
+                    return json{{"ok", true}, {"layers", std::move(arr)}};
+                }
                 if (lop == "add") {
                     std::string name = args.value("name", _("图层"));
                     bool mask = args.value("mask", false);
