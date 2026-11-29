@@ -17,6 +17,10 @@ build\Release\fcc.exe <图片或目录>   :: 运行
 - **改 Shader（res/shaders/）和 Lua（lua/）无需编译**，运行期热加载
 - 首次构建自动初始化 submodule + 预构建第三方库，耗时几分钟正常
 - 首次构建自动下载汇编器 nasm/yasm（`scripts/fetch_nasm.bat`，锁定版本 SHA256 校验，存 `build_tools/`）；libaom 还需要 perl（`rtcd.pl` 生成 RTCD 源），`build.bat` 自动把 Git 自带 perl（`<git>\usr\bin`）加入 PATH；机器 PATH 无 perl 且无 Git 时自行安装
+- **产物目录**：Release → `build\Release\fcc.exe`；RelWithDebInfo → `build_RelWithDebInfo\RelWithDebInfo\fcc.exe`（独立目录，不是 `build\RelWithDebInfo`）
+- **PCH**：`target_precompile_headers(fcc PCH src/fcc_pch.h)`（windows.h/d3d11.h/dxgi.h/wrl/imgui.h/json.hpp + 常用 std），`cmake_minimum_required` 须 ≥3.16。新 `.cpp` 自动吃到 PCH，头里已有的同名 include 冗余无害；miniz 等 C 源已按语言排除
+- **警告级别**：主目标 `/W3`；第三方与插件目标由 `fcc_pin_warning_level()` 从继承链剔除 `/Wn` 后钉回 `/W1`（避免 D9025）。**新增/改动代码必须零警告**；存量警告按类别待修（见 `docs/refine1.md` §9 G-5），不得用 `/wd` 大面积静默
+- **UNITY_BUILD 默认 OFF**（开关 `FCC_UNITY_BUILD` / `FCC_UNITY_BUILD_FCC`）：实测开启会跨 TU 重定义（第三方 683 error、fcc 侧 265，见 refine1 §9 G-8）；开启前置＝先完成符号/宏隔离改造，逐文件用 `SKIP_UNITY_BUILD_INCLUSION TRUE` 排除
 
 ## 2. 关键代码
 
@@ -28,7 +32,9 @@ src/env.cpp              ★ Env 单例：点分名注册全局状态，供 Lua/
 src/fcc_rpc.cpp          RPC 分发（app/env/ui/overlay/particle/fbx/model）
 src/particle/            粒子系统（16 类型 GPU Compute + RPC 注册表）
 src/plugins/             插件宿主 + C ABI（fcc_plugin_api.h v37）+ mpv/lua/webm
-src/settings_ui.cpp      设置面板 + 配置序列化（configToJson/jsonToConfig 全量桥）
+src/settings_ui.cpp      设置面板 + 配置序列化（configToJson/jsonToConfig 全量桥；写盘已 diff 化）
+src/texture_cache.h      纹理/像素缓存（条目类型 TexCacheEntry，原 GLTexture 已改名 #2914序6）
+src/tex_limits.h         GPU 上限与共享缓冲符号（g_maxTextureSize / g_fboW / g_fboH / g_pixelBuffer；GL 后端废弃后由 gl_helpers.h 迁入，gl_helpers.cpp/h 已删除）
 src/{softbody*,photo_editor/,debug_server.cpp,image_decoder.cpp,...}
 3rd/  第三方库    res/  资源（shaders/i18n/模型/音效）    lua/  运行期脚本
 AGENTS.md ★ 开发规则必读
@@ -66,6 +72,14 @@ curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('app.version')"
 4. 禁止 PowerShell；禁止直接 cmake
 5. 不乱杀 fcc.exe（只杀路径完全一致的）；不在桌面显示测试窗口
 
+### 代码规范（refine1 序1~6 已落地，新代码必须遵守）
+
+- **禁止空体 `catch(...)`**：每处至少 `LOGW("[域] 动作失败\n")` + 调用点标签；关键路径分层捕获 `json::exception` → `std::exception`(带 e.what) → `...`。存量热点（mpv_plugin_impl / settings_ui / curve）已清零。
+- **日志走分级宏** `LOGD/LOGI/LOGW`（`log.h`），不要再新增裸 `dbgPrint`；诊断 env 开关集中注册到 Env，稳态路径避免反复 `getenv`。
+- **配置保存**：改配置只调 `settingsSave()`（置脏）；落盘由 `settingsTick()`（renderer.cpp 每帧调用）按 ≥500ms 节流合并写，内容与上次快照相同则跳过写盘；退出走 `settingsFlushPending()`；不要每帧直调 `settingsSaveNow()`。
+- **CI**：main 的 push/PR 已是硬门禁（`ci.yml`）；`--auto-test/--test-all` 在 src 尚无实现，测试接线（refine1 §11 序12/13）完成前 test job 会红——这是预期，不是新 bug。
+- **不要再写 GL 分支**：`FCC_USE_DX11` 恒定义，GL 后端与 `gl_helpers.cpp/h` 已删除；改预处理块时注意极性——`#ifndef FCC_USE_DX11` 的**正文**才是死支（如 `contour_fit_gpu.cpp` 主体是 DX11 活代码）。
+
 ## 6. 常见任务
 
 | 任务 | 做法 |
@@ -85,7 +99,7 @@ curl -X POST http://127.0.0.1:8620/lua -d "return fcc.env_get('app.version')"
 
 ## 8. 参考
 
-`AGENTS.md`（规则必读）· `README.md` · `docs/coordinates.md`（粒子坐标系）· `skills/debug-server/SKILL.md`
+`AGENTS.md`（规则必读）· `docs/refine1.md`（优化计划与执行进展：序1~6 已落地 main，序7~15 待做）· `README.md` · `docs/coordinates.md`（粒子坐标系）· `skills/debug-server/SKILL.md`
 
 ---
 > 最后更新：2026-11-29

@@ -154,3 +154,14 @@
 | 13 | CI test job 改跑真实入口（依赖序 12） | §2-1、§8 | test job 跑真实存在的入口且失败即红 |
 | 14 | 架构演进：fcc_rpc 壳收尾、particle_rpc 拆出、env 表化、ABI 分组、particle_ui 数据驱动 | §7 | RPC 回归（plugin.list / env 全字段可读写）；ABI 只追加 |
 | 15 | g_viewer → WorldTree 渐进迁移（长期） | §7-5 | 每域迁移附单测与冒烟清单 |
+
+---
+
+## 12. 执行进展（截至 2026-11-29）
+
+- **分支与合并**：序1~序6 在 worktree `D:/work/worktrees/refine1`（分支 refine1，从 `c84087178` 分出）执行；已 `git merge --no-ff refine1` 回 main = **merge commit `caada2045`**（80 files，+396/−2002；`particle_system_dx11.cpp` / `particle_ui.cpp` 由 ort 自动合并，无冲突）。
+- **落地提交链**：`eea41c79f` 序1 CI → `7a9d03730` 序2 吞异常补日志 + settingsSaveNow diff 化 → `2a2635798` 序3 全局 /W3 + 第三方钉回 /W1 → `338160982` 序4 PCH（`src/fcc_pch.h`，min→3.16）→ `496148a14` 序5 UNITY_BUILD 结论=不开 → `629908ec3` 序6 GL 死代码清理（新建 `src/tex_limits.h`、删 `gl_helpers.cpp/h`、`GLTexture→TexCacheEntry`）→ `0fbff3e9e` 文档校正。
+- **合并后 main 验收**：`install.bat` exit 0 —— configure 9.5s、PCH 生效（cmake_pch.cxx）、**无 error**、警告仅 /W3 存量类别（C4996/C4244/C4267/C4305/C4309/C4101/C4102）+ C4652×2（`/GS-` 源与 PCH 共存，预期内）；res.fpk 重打包、`fcc-setup-0.38.472-x64.exe` 签名并静默安装。运行 `build\Release\fcc.exe --debug-server --exit-sec 20`：`[帧率] mode=image fps=250 avgMs≈4.07 pres≈3.27`、粒子 `initDone=1 stage=4`、`[GPU Prof] gpu≈3.91ms part≈3.01 composite≈0.20`、正常到期退出 exitCode=0。
+- **指导文档同步**：`docs/dev-begin.md` 已补入产物目录事实（RelWithDebInfo → `build_RelWithDebInfo\RelWithDebInfo\`）、PCH、警告级别规范、UNITY_BUILD 默认 OFF、`tex_limits.h`/`TexCacheEntry` 位置，以及编码规范（禁空体 `catch(...)`、日志走 `LOGD/LOGI/LOGW`、配置写盘机制与 diff 化、CI 硬门禁预期、不再写 GL 分支及预处理极性陷阱）。
+- **待做**：序7~15（并发契约、样板抽取 + I/O + ComPtr 约定、度量基线 G-6、Sleep 事件化、mainImpl 等拆分、测试接线 CTest、CI 真实入口、架构演进、g_viewer→WorldTree）；实测遗留 G-5（/W3 存量修复与 /W4+/sdl 清点）、G-7（`dumpbin` 查 3rd 是否含 `/GL`，LTCG 前置三项之一）。
+
