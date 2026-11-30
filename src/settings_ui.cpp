@@ -4672,6 +4672,37 @@ std::vector<std::string> localPkgDirs(const std::string& kind) {
 
 
 
+// 关于页标题字形底计算(#14937 底部对齐): 返回当前字体/字号下文本内
+// 字形位图底 max(Y1)*scale(相对文本盒顶)。汉字下探 descent 区而 ASCII
+// 数字/字母贴基线——基线对齐会使版本号相对"风吹吹"视觉偏高，按字形
+// 实际底对齐才是视觉底部对齐。
+static float aboutTextBottom(const char *s) {
+  const float size = ImGui::GetFontSize();
+  ImFontBaked *bk = ImGui::GetFontBaked();
+  const float scale = size / bk->Size;
+  float bot = 0.0f;
+  for (const char *p = s; *p;) {
+    unsigned c = (unsigned char)*p;
+    int adv = 1;
+    if (c >= 0xF0) {
+      c = ((c & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) |
+          (p[3] & 0x3F);
+      adv = 4;
+    } else if (c >= 0xE0) {
+      c = ((c & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+      adv = 3;
+    } else if (c >= 0xC0) {
+      c = ((c & 0x1F) << 6) | (p[1] & 0x3F);
+      adv = 2;
+    }
+    if (p[adv - 1] == '\0') break;  // UTF-8 截断保护
+    p += adv;
+    const ImFontGlyph *g = bk->FindGlyph((ImWchar)c);
+    if (g && g->Y1 > bot) bot = g->Y1;
+  }
+  return bot * scale;
+}
+
 // ============================================================================
 // Settings window
 // ============================================================================
@@ -6853,9 +6884,16 @@ void renderSettingsWindow() {
         ImGui::Dummy(ImVec2(0, 10));
         float aboutBase = ImGui::GetStyle().FontSizeBase;
         ImGui::PushFont(nullptr, aboutBase * 1.6f);
+        // 应用名字形实际底部(相对盒顶): max(glyph->Y1)*scale
+        const float botBig = aboutTextBottom(appName);
         ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s", appName);
         ImGui::SameLine();
         ImGui::PushFont(nullptr, aboutBase * 1.07f);
+        // 版本号与左侧大字底部对齐(#14937): SameLine 默认顶对齐，按两文本
+        // 字形底差下移小字(汉字下探 descent 区而数字贴基线，基线对齐
+        // 会使版本号视觉偏高)
+        const float botSmall = aboutTextBottom(FCC_VERSION_STR);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + botBig - botSmall);
         ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " %s",
                            FCC_VERSION_STR);
         ImGui::PopFont();
