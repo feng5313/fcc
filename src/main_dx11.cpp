@@ -1646,9 +1646,12 @@ static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
 static const char* wdCurrentFile() { return g_viewer.currentSource.c_str(); }
 static void wdRestartWithFile(const char* fileUtf8) {
     // 重启重开: debugServerRestartProcess(参数=绝对exe+文件); 失败兜底强退
+    // (#2925) 看门狗重启=用户主动语义(卡死弹窗中选择重启) → --foreground
+    // 前台激活; 否则裸CreateProcess重启不抢焦点违背用户预期
     std::string launch, wd, err;
-    std::string args =
-        (fileUtf8 && fileUtf8[0]) ? ("\"" + std::string(fileUtf8) + "\"") : std::string();
+    std::string args = "--foreground";
+    if (fileUtf8 && fileUtf8[0])
+        args += " \"" + std::string(fileUtf8) + "\"";
     if (!debugServerRestartProcess(args, launch, wd, err)) {
         dbgPrint("[watchdog] 重启失败: %s — 强制退出\n", err.c_str());
         TerminateProcess(GetCurrentProcess(), 1);
@@ -2983,6 +2986,7 @@ static int mainImpl(int argc, char** argv) {
         .default_value(false)
         .implicit_value(true);
     ap.add_argument("--exit-sec").help("N秒后自动退出（调试用）").scan<'i', int>().default_value(0);
+    ap.add_argument("--foreground").flag().help("前台启动(激活窗口; 供更新完成重启/看门狗重启/分享自重启等用户主动语义的间接启动显式请求)");
     ap.add_argument("--test-crash")
         .flag()
         .help("崩溃演练: 3个触发点(工作线程/渲染帧/主循环)轮流强制崩溃");
@@ -3005,6 +3009,8 @@ static int mainImpl(int argc, char** argv) {
     bool allowMultiCli = ap.get<bool>("--allow-multi");
     int exitSec = ap.get<int>("--exit-sec");
     g_debugExitSec = exitSec;  // 调试/自动测试模式: input_handler驻留门旁路(允许后台键盘注入)
+    // (#2925) 启动前台激活策略解析(STARTUPINFO/--foreground, 见 platform_win32.h)
+    fccResolveLaunchShowCmd(ap.get<bool>("--foreground"));
     crashrep::setTestCrashEnabled(ap.get<bool>("--test-crash"));
     bool openParticle = ap.get<bool>("--particle");
     // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
@@ -4457,15 +4463,14 @@ static int mainImpl(int argc, char** argv) {
     // (#2595 Phase3) FCC_HEADLESS=1: 窗口不显示(金标准无人值守跑批) —
     // 渲染循环/物理/快照退出链零影响(隐藏窗口照常Present/UPLW), 无桌面干扰
     static const bool s_headless = [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
-    // (#2925) --exit-sec 调试/自动测试模式: 窗口显示但不激活 — SW_SHOWNORMAL
-    // 会激活窗口并抢走用户当前应用(编辑器/浏览器)的键盘焦点, 用户继续打字的
-    // 击键全部路由给本实例(窗口真实持有焦点, 焦点门卫必然放行) = "后台实例
-    // 响应其它应用输入导致状态混乱"的根因。SW_SHOWNOACTIVATE 不抢焦点, 键盘
-    // 焦点保持用户原应用; 自动测试注入(PostMessage WM_KEYDOWN)不依赖激活,
-    // 渲染(Present/DComp/UPLW)与截图不依赖激活, 照常工作。
+    // (#2925) 启动显示策略统一入口(风主令: 仅 explorer 双击/桌面图标/右键
+    // 菜单/关联文件、cmd start 这类 ShellExecute 启动, 及显式 --foreground
+    // 才激活抢前台; cmd 直接运行/脚本/守护进程/事务自动测试一律
+    // SW_SHOWNOACTIVATE 不抢用户当前应用键盘焦点 — 抢焦点后用户继续打字
+    // 的击键全部路由给本程序 = "后台实例响应其它应用输入"的根因)。
+    // 自动测试注入(PostMessage WM_KEYDOWN)不依赖激活, 渲染/截图不依赖激活。
     if (!deferShow && !s_headless)
-        ShowWindow(g_hwnd, g_debugExitSec > 0 ? SW_SHOWNOACTIVATE
-                                              : SW_SHOWNORMAL);
+        ShowWindow(g_hwnd, fccLaunchShowCmd());
 
     // ---- (#2345) WARP首图先行·阶段2(窗口后上屏) ----
     // 阶段1(main首行后台)已就绪则上屏(~5ms) — 用户~0.3s看到图;

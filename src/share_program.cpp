@@ -43,6 +43,10 @@
 namespace fs = std::filesystem;
 using nlohmann::json;
 
+// (#2925) 主窗口句柄(platform_win32.cpp 定义): relaunchSelf 前台语义透传用。
+// 须在全局作用域声明(namespace 内 extern 会引入 shareprog::g_hwnd 新符号)
+extern HWND g_hwnd;
+
 extern HWND g_hwnd;  // platform_win32.cpp 定义(主窗口; 对话框 owner)
 
 namespace shareprog {
@@ -658,6 +662,13 @@ static void relaunchSelf() {
     DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH * 4);
     if (n == 0 || n >= MAX_PATH * 4) return;
     std::wstring cmd = GetCommandLineW();  // 保留原命令行(含测试参数)
+    // (#2925) 前台语义透传: 本实例当前持有键盘焦点(用户正在前台看) →
+    // 重启实例继续前台(--foreground); 后台实例(自动化/无焦点)不传 →
+    // 保持后台不抢焦点。GetFocus 须窗口线程调用(tick 主线程 ✓)。
+    // 原命令行已含 --foreground(上级传递)不重复。
+    if (g_hwnd && GetFocus() == g_hwnd &&
+        cmd.find(L"--foreground") == std::wstring::npos)
+        cmd += L" --foreground";
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};

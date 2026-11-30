@@ -21,6 +21,21 @@ extern std::atomic<bool> g_fccExiting;
 /// 启用 Per-Monitor DPI 感知（须在创建窗口 / GetSystemMetrics 之前调用）
 void enableDpiAwareness();
 
+/// (#2925) 启动前台激活策略 — 解析(进程生命周期内首次调用, 幂等)。
+/// 允许抢前台焦点的只有两类启动: ① 启动者经 ShellExecute 显式表达
+/// "显示窗口"意图(STARTUPINFO 带 STARTF_USESHOWWINDOW — explorer 双击
+/// exe/桌面图标/右键菜单/关联文件、cmd start 均属此类, wShowWindow
+/// 原值透传保真); ② 命令行显式 --foreground(更新完成重启/看门狗重启/
+/// 分享自重启等用户主动语义的间接启动)。其余(cmd 直接运行/脚本/守护
+/// 进程/事务自动测试/--exit-sec)一律 SW_SHOWNOACTIVATE: 显示窗口但不
+/// 激活, 不抢用户当前应用的键盘焦点 — 抢焦点后用户继续打字的击键全部
+/// 路由给本程序 = "后台实例响应其它应用输入导致状态混乱"的根因。
+/// foregroundFlag: 命令行是否带 --foreground(优先级最高)。
+int fccResolveLaunchShowCmd(bool foregroundFlag);
+
+/// (#2925) 已解析的启动显示命令(未解析时保守返回 SW_SHOWNOACTIVATE)。
+int fccLaunchShowCmd();
+
 /// 刷新并缓存主显示器（或指定窗口所在显示器）的 DPI 缩放（96 DPI = 1.0）
 float refreshDpiScale(HWND hwnd = nullptr);
 

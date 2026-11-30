@@ -1327,6 +1327,36 @@ HWND createLayeredWindow(int width, int height) {
 // 实际同步到窗口 z-order。设置窗勾选、插件 API、启动初始化、
 // 桌面壁纸 detach 恢复均走此入口。
 // ============================================================================
+int fccResolveLaunchShowCmd(bool foregroundFlag) {
+    static int s_showCmd = -1;   // -1=未解析(幂等: 首次调用后缓存)
+    if (s_showCmd >= 0)
+        return s_showCmd;
+    STARTUPINFOW si = {};
+    GetStartupInfoW(&si);
+    if (foregroundFlag) {
+        s_showCmd = SW_SHOWNORMAL;
+    } else if (si.dwFlags & STARTF_USESHOWWINDOW) {
+        // 启动者显式表达显示意图(ShellExecute: explorer/cmd start):
+        // wShowWindow 原值透传(SW_SHOWNORMAL 激活; start /min 最小化等保真)
+        s_showCmd = si.wShowWindow;
+    } else {
+        // 无显示意图(CreateProcess 裸启: cmd 直接运行/脚本/守护/自动化)
+        s_showCmd = SW_SHOWNOACTIVATE;
+    }
+    dbgPrint("[焦点] 启动显示策略: showCmd=%d (startup=%s foreground=%d)\n",
+             s_showCmd,
+             (si.dwFlags & STARTF_USESHOWWINDOW) ? "USESHOWWINDOW" : "none",
+             foregroundFlag ? 1 : 0);
+    return s_showCmd;
+}
+
+int fccLaunchShowCmd() {
+    // 调用方须先经 fccResolveLaunchShowCmd 解析(main 窗口显示前已做);
+    // 未解析时以 foreground=false 兜底解析(裸 CreateProcess 路径 =
+    // NOACTIVATE, 保守不激活)
+    return fccResolveLaunchShowCmd(false);
+}
+
 void applyAlwaysOnTop() {
     if (!g_hwnd)
         return;
@@ -1480,13 +1510,10 @@ static void uplwFlushH(HWND hwnd, int w, int h) {
             // (#2595) FCC_HEADLESS=1: UPLW首帧兜底显示同样抑制(隐藏窗照常UPLW)
             static const bool s_headless =
                 [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
-            // (#2925) --exit-sec 调试/自动测试模式: 显示但不激活(不抢用户
-            // 当前应用的键盘焦点), 语义同 main_dx11 createLayeredWindow 后
-            // 的 SW_SHOWNOACTIVATE 分支(根因详见该处注释)。
-            extern int g_debugExitSec; // input_handler.h: --exit-sec N>0
+            // (#2925) 启动显示策略统一入口(同 main_dx11 主窗口显示:
+            // explorer/cmd start/--foreground 才激活, 其余不抢焦点)
             if (!s_headless)
-                ShowWindow(hwnd, g_debugExitSec > 0 ? SW_SHOWNOACTIVATE
-                                                    : SW_SHOWNORMAL);
+                ShowWindow(hwnd, fccLaunchShowCmd());
         }
     } else {
         ++s_uplwFails;

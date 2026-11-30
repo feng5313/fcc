@@ -1507,9 +1507,11 @@ int runUpdateStage(const std::string& planPathUtf8) {
     }
 
     // ⑦ 成功 → 重启自身（新 fcc.exe + 原命令行去调试参数）
+    // (#2925) 更新完成重启=用户主动语义(点了下载并安装) → --foreground
+    // 前台激活(裸CreateProcess重启不抢焦点违背用户预期)
     writePayUpdSz(L"result", std::string("ok ") + p.ver);
     writeStageState(statePath, StageState{"ok", 0, 0});
-    std::wstring restart = L"\"" + newExe.wstring() + L"\"";
+    std::wstring restart = L"\"" + newExe.wstring() + L"\" --foreground";
     for (const auto& a : p.args) restart += L" " + quoteArg(a);
     STARTUPINFOW si2{};
     si2.cb = sizeof(si2);
