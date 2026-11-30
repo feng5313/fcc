@@ -14,8 +14,10 @@
 // (旧版rgb与alpha同乘亮度=平方律→一团死白饱和#14861)。
 // ============================================================================
 
-#define FIELD_BOLT_DUR 0.22   // 电离活动量基准时长(s) — 与 physics/species/field.hlsl 同值
-#define FIELD_ARC_DUR  0.20   // 贯通电弧时长(s) — 与 physics/species/field.hlsl 同值(#14902暂定0.2s)
+#define FIELD_BOLT_DUR_MIN 0.5    // (#14936风主令)单电场单次放电持续下限(s)
+#define FIELD_BOLT_DUR_MAX 8.0    // — 上限(s); 逐事件随机(旧固定0.22s"持续时间太短")
+#define FIELD_PULSE_DUR 0.35      // 活动量冲击基准时长(s) — 与 physics/species/field.hlsl 同值
+#define FIELD_ARC_DUR  0.20       // 贯通电弧时长(s) — 与 physics/species/field.hlsl 同值(#14902暂定0.2s)
 
 float ltHashF(float n){
     // 大seed(rnd()*1e5)直入sin会因float32精度输出彼此相关 → 多条丝角度趋同
@@ -160,8 +162,8 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
     float r = length(p);
     float Rpx = max(vBillRs, 1.0);
 
-    float steady = clamp(act / FIELD_BOLT_DUR, 0.0, 3.5);       // 新act模型不再顶到1.2(#14875)
-    float pulse = clamp((act - FIELD_BOLT_DUR) / (FIELD_BOLT_DUR * 1.4), 0.0, 1.0);
+    float steady = clamp(act / FIELD_PULSE_DUR, 0.0, 3.5);       // 新act模型不再顶到1.2(#14875)
+    float pulse = clamp((act - FIELD_PULSE_DUR) / (FIELD_PULSE_DUR * 1.4), 0.0, 1.0);
 
     // ---- 调色(#14861参考图基调: 紫罗兰丝体+粉白电极核+玫红端部) ----
     float3 PAL_CORE = float3(0.88, 0.84, 1.00);
@@ -204,44 +206,58 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
         float le = (t - 0.95) / 0.11;                            // pow(负底数)在HLSL可为NaN → 自乘
         float limb = exp(-le * le) * 0.35;                       // 球缘微亮(玻璃感, 非亮环)
         densB += cov;
-        accB += bodyC * (cov * 0.42 + limb * 0.55) * aBody * 1.5;
+        // (#14904)本体=「用户色×透明度」与背景lerp的球体: 预乘贡献=覆盖×着色×透明度,
+        // 着色上限1(球缘limb提亮)。旧式(cov*0.42+limb*0.55)*aBody*1.5只给0.63×色而
+        // 遮罩恒=aBody ⇒ 遮掉的背景多于补上的色 → 亮背景上偏黑且高alpha反而更暗。
+        accB += bodyC * clamp(cov * (0.92 + limb * 1.10), 0.0, 1.0) * aBody;
     }
 
     // ---- 2) 电极核辉光(储能化身: 小而亮的粉白核, 无环带) ----
+    // (#14904风主令)核辉光属**粒子本体**, 必须同样受「自定义颜色」透明度控制:
+    // 旧不受aBody门控 → 透明度=0时中心仍有一坨亮球 = "透明通道完全无法控制透明度"。
     float cr = max(ballR * 0.50, 1e-4);                   // 电极核小而亮(#14879实测核团过大抢掉丝束)
-    float eg = exp(-r * r / (cr * cr)) * energy;
+    float eg = exp(-r * r / (cr * cr)) * energy * aBody;
     float egain = min(steady, 1.6);                       // 核辉光封顶: 与数十条丝根部叠加不再糊成死白团
     densG += eg * egain;
     accG += lerp(tipC, coreC, 0.40) * eg * egain * (0.6 + 0.4 * pulse) * 0.9;
 
-    // ---- 3) 单电场电离丝束: 事件序列驱动(#14899风主令: 一次闪烁=一条线) ----
-    // λ = 闪烁频率×过电压门控×能量可得; 事件m的时刻 T_m=(m+hash(m))/λ, 存活
-    // FIELD_BOLT_DUR → 同屏线条数≈λ×BOLT_DUR(旧模型按活动量点亮14~30条整束,
-    // 线过多且「闪烁频率」不改变条数)。起点在电极球壳上缓慢漂移(#14901),
-    // 终点在空气中较快游走(#14852)。贯通期(arcLife>0)电晕降半但不全灭: 真实雷击
-    // 通道两端仍有电极辉光, 全灭会让天气闪电几乎看不见(#14822)。
+    // ---- 3) 单电场电离丝束: 事件序列驱动(#14899一次闪烁=一条线, #14936持续0.5~8s随机) ----
+    // λ = 闪烁频率×过电压门控×能量可得; 事件m的时刻 T_m=(m+hash(m))/λ, 各自存活
+    // D_m∈[0.5,8]s → 同屏丝数≈λ×E[D]; 起点在电极球壳上缓慢漂移(#14901),
+    // 终点在空气中较快游走(#14852)。贯通期(arcLife>0)电晕全灭: 只保留双方连线
+    // 连续电离(#14904)。
     float arcLife = vFieldB.z;
     // (#14904风主令)异性贯通放电期间**抑制单电场电离线**(单击放电), 只保留双方
     // 连线连续电离; 天气闪电因此靠贯通通道(#14853两端等亮+加粗提亮)可见。
     float coronaScale = (arcLife > 0.0) ? 0.0 : 1.0;
     float reach = clamp((k - 1.0) / 2.0, 0.0, 1.0);              // 过电压越强通道越长
     float tipMax = clamp(0.46 + 0.42 * reach, ballR + 0.18, 0.86);
-    float pGate = clamp((k - 1.0) / (k + 1.0), 0.0, 1.0);
+    float pGate = clamp((k - 1.0) * 2.0, 0.0, 1.0);   // #14904: k>1接近满速, 与CS侧同式
+                                                       // (旧(k-1)/(k+1)使实际频率仅参数1/3)
     float blinkHz = max(vFieldC.x, 0.0);                         // VS实时传emitters[].velParams.w
     float lam = blinkHz * pGate * clamp(energy * 3.0, 0.0, 1.0); // 能量枯竭→不再新闪
     if(lam > 0.02 && arcLife <= 0.0 && r < tipMax + 0.22){
         float mHi = floor(uTime * lam);
-        float mLo = floor((uTime - FIELD_BOLT_DUR) * lam);
+        // (#14936风主令)单次放电持续 D_m = 0.5~8s 逐事件随机(旧固定0.22s"持续时间太短");
+        // 存活窗按最长时长回溯 → 同屏并存丝数≈λ×E[D](默认λ=2 ≈8条), 放电与充能平衡时
+        // 电离亮线永不消失(#14852)。索引窗截到12条(λ很大时最老的长命线被裁, 密度归一
+        // 使观感一致, 保FS每像素成本界)。
+        float mLo = floor((uTime - FIELD_BOLT_DUR_MAX) * lam);
         float bAmt = clamp(0.66 + 0.24 * h + 0.12 * (k - 1.0), 0.0, 1.0);
         float flareUv = 6.5 / Rpx;
-        for(int mi = 0; mi < 6; mi++){
+        // 并存丝数按实际并发(λ×E[D]=4.25λ)归一亮度: 高λ时亮度不再线性堆叠而饱和,
+        // 归一只按并发数(不按λ)→ blink↑ 观感单调升不平滑下降(#14936实测λ=12被过dim误导)
+        float conc = min(lam * 4.25, 16.0);
+        float densNorm = 1.0 / (1.0 + 0.25 * conc);
+        for(int mi = 0; mi < 16; mi++){
             float m = mHi - float(mi);
             if(m < mLo) break;                                   // 只剩存活窗内的事件
             float s = seedN + m * 137.31;
+            float Dm = FIELD_BOLT_DUR_MIN + (FIELD_BOLT_DUR_MAX - FIELD_BOLT_DUR_MIN) * ltHashF(s + 63.7);
             float Tm = (m + ltHashF(s + 79.7)) / lam;            // 该次闪烁时刻(泊松化)
             float age = uTime - Tm;
-            if(age < 0.0 || age > FIELD_BOLT_DUR) continue;
-            float vis = 1.0 - age / FIELD_BOLT_DUR;              // 余晖衰减
+            if(age < 0.0 || age > Dm) continue;
+            float vis = 1.0 - age / Dm;                          // 自身时长内缓慢余晖衰减
             // 起点方位: 球壳上, 缓慢漂移(防哈希相关成平行线#14855)
             float a0 = ltHashF(s + 9.1) * 6.2831853
                      + uTime * (0.12 + 0.10 * ltHashF(s + 5.0));
@@ -267,7 +283,7 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
             ltBundle(p, st, en, disp, thick, s + ltHashF(Tm * 3.1 + s) * 57.0, 0.0, 0.42,
                      bAmt, 0.34, mb, flareUv, hotA, coreA, glowA, flareA, rootA);
             // 一条线一次闪烁: 亮度=余晖衰减 + CS事件刚发生的冲击(pulse), 贯通期降半
-            float bri = (0.55 + 0.85 * vis + pulse * 0.45) * fbri * coronaScale;
+            float bri = (0.55 + 0.85 * vis + pulse * 0.45) * fbri * coronaScale * densNorm;
             float cov = clamp(coreA * 0.9 + glowA * 0.5 + hotA * 1.2, 0.0, 1.5);
             densG += cov;
             float3 fc = lerp(glowC, coreC, clamp(coreA / max(coreA + glowA, 1e-4), 0.0, 1.0));
@@ -284,10 +300,14 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
     }
 
 
-    // ---- 4) 正负电场贯通放电(#14853/#14861): 特斯拉式丛状细丝束 ----
-    //     对称剖面(两端等宽等亮, 无起终点区别); 只在负极(S<0)绘制防双侧双线
+    // ---- 4) 正负电场贯通放电(#14853/#14861/#14956): 特斯拉式丛状细丝束 ----
+    //     对称剖面(两端等宽等亮, 无起终点区别); 只在负极(S<0)绘制防双侧双线。
+    //     (#14956风主令)一次放电=一条线显示0.2s后随粒子销毁, **没有回击**;
+    //     通道按主链加粗提亮(天气闪电须一眼可见, 旧~5px细丝被云闪洗白)。
     if(arcLife > 0.0 && S < 0.0){
-        float2 endp = vFieldC.yz / Rpx;              // 伙伴位移px → UV
+        // 画布p空间↔屏幕: 屏幕偏移 = p*(Rpx/2)(quad角点qo=±0.5, p=vUV*2-1) ⇒ 伙伴位移
+        // 必须 ×2 换算到p空间, 否则贯通线只画出真实间距的一半(#14956实测症状"太短")。
+        float2 endp = 2.0 * vFieldC.yz / Rpx;              // 伙伴位移px → UV
         float len = length(endp);
         if(len > 0.02 && r < len + 0.30){
             float fade = clamp(arcLife / FIELD_ARC_DUR, 0.0, 1.0);
@@ -297,27 +317,32 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
             float aseed = seedN + len * 7.3 + ltHashF(floor(uTime * 30.0) + seedN) * 31.0;
             float2 tang = endp / max(len, 1e-4);
             float2 perp = float2(-tang.y, tang.x);
-            float bAmt = clamp(0.78 + 0.22 * h, 0.0, 1.0);
-            // 贯通条数收敛到少数长丝(#14855/#14857: 多条近直丝横排=平行直线/平行虚线)
-            int ns = clamp((int)(2600.0 / Rpx), 4, 8);
-            float flareUv = max(6.5 / Rpx, 1e-4);
-            for(int j = 0; j < 8; j++){
+            // (#14904风主令)贯通主线数按**双方电场强度绝对值之和**: ≥8000才3条,
+            // 越弱越少(弱场=1条) —— 旧固定4~8条导致"连线过于夸张密集";
+            // 每条最多5个小分支(ltBundle maxBranch=5, branchAmt亦随强度收缩)
+            float sumS = abs(S) + abs(vFieldC.w);
+            float sf = saturate(sumS / 8000.0);
+            int ns = clamp(1 + (int)(2.0 * sf + 0.5), 1, 3);
+            // (#14948风主令)闪烁频率=0 ⇒ 只要**一条异性放电线**: 不派生小分支
+            float bAmt = clamp(0.35 + 0.65 * sf, 0.0, 1.0) * step(0.05, blinkHz);
+            float flareUv = max(13.0 / Rpx, 1e-4);   // 端部辉光核(×2: p空间→屏幕为半幅)
+            for(int j = 0; j < 3; j++){
                 if(j >= ns) break;
                 float js = aseed + float(j) * 23.71;
-                float off = (float(j) - float(ns - 1) * 0.5) * len * 0.022;
+                float off = (float(j) - float(ns - 1) * 0.5) * len * 0.030;
                 // 两端收敛(丛状喷流): 中段横向张开, 端部并拢
                 float2 aa = tang * ballR * 0.6 + perp * off * 0.35;
                 float2 bb2 = endp - tang * len * 0.05 - perp * off * 0.35;
                 float hotA = 0.0, coreA = 0.0, glowA = 0.0, flareA = 0.0, rootA = 0.0;
-                ltBundle(p, aa, bb2, len * (0.16 + 0.20 * h), max(5.0, 7.4 * ltHashF(js)) / Rpx,
-                         js, 1.0, 1.0, bAmt, 0.36, 6, flareUv, hotA, coreA, glowA, flareA, rootA);
-                // 回击亮度缓衰减(#14822实测旧 fade²+能量归零 使贯通弧几乎看不见)
-                float bri = fadeS * (0.75 + 0.50 * ltHashF(js + 7.0));
+                ltBundle(p, aa, bb2, len * (0.16 + 0.20 * h), max(28.0, 44.0 * ltHashF(js)) / Rpx,
+                         js, 1.0, 1.0, bAmt, 0.36, 5, flareUv, hotA, coreA, glowA, flareA, rootA);
+                // 亮度沿0.2s缓衰减(全时长保持电离态); 主链整体提亮(#14956: 天气闪电须可见)
+                float bri = fadeS * (1.00 + 0.45 * ltHashF(js + 7.0));
                 float cov = clamp(coreA * 0.9 + glowA * 0.6 + hotA * 1.4, 0.0, 1.8);
                 densG += cov * fadeS;
                 float3 fc = lerp(glowC, coreC, clamp(coreA / max(coreA + glowA, 1e-4), 0.0, 1.0));
                 fc = lerp(fc, hotW, hotA * 0.75);
-                accG += fc * cov * bri * 2.8;
+                accG += fc * cov * bri * 3.4;
                 // 两端电极辉光对称(#14853: 无起终点区别 → 本端电晕与对端余辉同权重合并)
                 float ecov = clamp(rootA + flareA * 2.4, 0.0, 1.8) * fadeS;
                 densG += ecov * 0.55;
@@ -326,19 +351,23 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
         }
     }
 
-    // 加色混合(SRC_ALPHA,ONE): out=rgb×alpha。形状遮罩分组:
-    //   电离发光 alpha=shapeG×briGain(亮度滑条线性承载#14899), 本体球 alpha=shapeB×自定义透明度
-    // v6实测教训: 亮度乘rgb时亮芯acc≫1被软饱和+RT钳到1 → 滑条无差异; 乘在**未饱和的
-    // shapeG**上才线性可见(shapeG=clamp(densG*2.5) 与 briGain 同乘, 只有 gain=1 才顶满)
-    float shapeG = clamp(densG * 2.5, 0.0, 1.0);
-    float shapeB = clamp(densB * 2.5, 0.0, 1.0);
-    float amask = min(shapeG * briGain + shapeB, 1.0);
-    if(amask < 0.012){ alpha = 0.0; rgb = float3(0.0, 0.0, 0.0); return; }
+    // 混合语义(#14904根因): sv7只在 billboard Pass 2b 绘制 = blend(SRC_ALPHA,ONE),
+    // RGB与A同式累加; 粒子RT(unorm8)再以(ONE,INV_SRC_ALPHA)预乘over合成到场景 ⇒
+    //   场景 = bg×(1-Σalpha) + Σ(rgb×alpha)
+    // 所以 alpha 是"遮掉多少背景", rgb×alpha 是"补上多少光"。旧把 densG/densB 覆盖度
+    // 计入 alpha(shapeG*briGain+shapeB*aBody) → 遮光多于补光, 亮背景上球体与辉光都
+    // 偏黑且透明度越低越黑(实测 alpha0.1 球内均亮188 vs 球外420)。现令
+    // alpha = 各通道最大实际贡献(最小必要遮罩), rgb = 贡献/alpha ⇒ rgb≤1不饱和,
+    // 背景只被"光本身"替换: 弱场=几乎纯加亮, 强场=饱和白。
     float edge = 1.0 - smoothstep(0.975, 1.0, r);   // 仅画布最外缘羽化(#14861: 无圆形包围壳)
-    amask *= edge;
-    // rgb带色相与形态: 软饱和(#14861 min()硬钳成纯白团)压缩超1部分保色相, 再钳≤1
-    // ⇒ out=rgb×alpha 全程不越1, 亮度滑条对核心与边缘同样线性可见(1.0最亮/0半亮/-1全黑)
-    float3 toned = (accG + accB) * edge;
-    rgb = min(toned / (1.0 + max(toned - 1.0, 0.0) * 0.55), 1.0);
-    alpha = amask;
+    float3 add = (accG * briGain + accB) * edge;             // 期望加色贡献(亮度只作用电离)
+    float3 addS = add / (1.0 + max(add - 1.0, 0.0) * 0.55); // 软饱和保色相(#14861)
+    // 遮罩两级: 电离发光=最小必要遮罩(=其自身亮度, 纯加亮不多遮);
+    // 本体球=**标准alpha混合**(覆盖×透明度) ⇒ α=1完全替换背景为球色, α=0完全透出背景。
+    float covIon = clamp(max(addS.r, max(addS.g, addS.b)), 0.0, 1.0);
+    float covBody = clamp(densB, 0.0, 1.0) * aBody;
+    float cov = clamp(max(covIon, covBody), 0.0, 1.0) * edge;
+    if(cov < 0.012){ alpha = 0.0; rgb = float3(0.0, 0.0, 0.0); return; }
+    rgb = addS / max(cov, 1e-4);   // cov≥各通道 ⇒ rgb≤1(unorm RT不被饱和截断)
+    alpha = cov;
 }

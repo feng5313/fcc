@@ -160,10 +160,10 @@ inline int legacyLightningSvToField(int sv) { (void)sv; return kSparkFieldVarian
 
 // 电场物理常量 — 单位: 万伏/米(10 kV/m); 干燥空气击穿场强 ≈ 3 MV/m = 300万伏/米
 inline constexpr float kFieldBreakdownKV = 300.0f;
-inline constexpr float kFieldStrengthMaxKV = 1000.0f;   // 面板量程上限
-inline constexpr float kFieldDefaultStrengthKV = 500.0f;
+inline constexpr float kFieldStrengthMaxKV = 5000.0f;   // 面板量程上限(#14904风主令 ±5000)
+inline constexpr float kFieldDefaultStrengthKV = 0.0f;  // 默认0 = 逐粒子随机±量程(天然正负对)
 inline constexpr float kFieldDefaultChargeSec = 10.0f;  // 充能时间默认(秒)
-inline constexpr float kFieldBlinkDefaultHz = 3.0f;     // 平均电离频率默认(Hz, vfxA)
+inline constexpr float kFieldBlinkDefaultHz = 2.0f;     // 平均电离频率默认(Hz, vfxA)(#14936风主令 3.0→2.0)
 inline constexpr float kFieldBodySizePx = 12.0f;        // 粒子本体默认大小(px, 默认不显示)
 // (#14862)本体=全透明球状结构: 默认透明度0(完全不可见), 仅「自定义颜色」
 // 调高透明度才显示球体 — registry/面板/curve旧档/天气四处共用单一来源

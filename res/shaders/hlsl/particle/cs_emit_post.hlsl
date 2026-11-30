@@ -223,14 +223,15 @@
     // z漂移目标=出生z → 落点即出生目标(零落水后横漂)
     if(leafRT) p.extra2.y = leafZT;
     // (#2919) sv7电场出生态(扩展槽清零之后写入): extra2=(能量1.0满格, 电离剩余0,
-    // boltSeed随机, 强度S万伏/米) — #14899: **非固定位置模式**(emitShift.w=出生位置
-    // 模式, 流光域上传)或随机变体域(extraParams.z=锁变体标志=0, 即textureIndex<0)
-    // 逐粒子在±1000万伏/米均匀随机 → 天然正负电场对(贯通放电条件);
-    // 固定位置+锁定sv7时用面板强度(velParams.y=vfxB)便于单电场精确调参
+    // boltSeed随机, 强度S万伏/米) — #14899/#14904: **面板强度为0**(默认) 或
+    // **非固定位置模式**(emitShift.w=出生位置模式, 流光域上传) 或 随机变体域
+    // (extraParams.z=锁变体标志=0) → 逐粒子在±5000万伏/米均匀随机(天然正负电场对);
+    // 固定位置+锁定sv7+非零强度时用面板值(velParams.y=vfxB)便于精确调参
     if(pt==4u && variant==7u){
         float erE = e.dirCone.z;
-        float sgnE = (e.extraParams.z < 0.5 || abs(e.emitShift.w - 4.0) > 0.5)
-                   ? (rnd() * 2.0 - 1.0) * 1000.0 : e.velParams.y;
+        float sgnE = (e.extraParams.z < 0.5 || abs(e.emitShift.w - 4.0) > 0.5
+                      || abs(e.velParams.y) < 0.5)
+                   ? (rnd() * 2.0 - 1.0) * 5000.0 : e.velParams.y;
         p.extra2 = float4(1.0, 0.11, rnd() * 1e5, sgnE);   // y=出生活动量(防重生~1s暗窗, ≈BOLT_DUR/2)
         p.extra3 = float4(0.0, 0.0, erE, erE);   // z/w=影响半径px(出生快照, CS逐帧更新w)
     }

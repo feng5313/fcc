@@ -887,10 +887,17 @@ void syncWeatherParticles(float dt) {
 
     Params& p = g_params;
 
-    // ── 闪电 (#9656-D): 双泊松分频 — 云内闪 (I=1 平均1次/秒, 云层内部
-    //    照亮+轻微全图提亮) 与 云外bolt (I=1 平均1次/分钟, 触顶半区可视
-    //    条纹+全量打光), <1 线性缩放; flash/flashScene 在 frameUpdate 衰减
+    // ── 闪电 (#9656-D / #2919 / #14904): 双泊松分频 — 云内闪 (I=1 平均1次/秒,
+    //    云层内部照亮+轻微全图提亮) 与 云外bolt; bolt频率与**风暴强度耦合**
+    //    (max(雨强,云覆盖率)): 旧固定1次/6秒 → 雨开启时风主实测"发生频率太低
+    //    和原先设计不符"(暴雨应有密集雷击); 现 rate = lightning*(0.25+0.75*storm)
+    //    → 暴雨+闪电满档≈1次/秒, 无雨弱云≈1次/4秒。
+    //    bolt事件闪点单独缓存(s_boltFX/FY): 旧每帧用 g_state.flashX/Y 同步发射器
+    //    → 随后的云内闪把 bolt 对拖到别处 = "位置不在天空闪光处"(#14904)。
     static float s_boltWin = 0.0f;      // bolt发射窗口余量(秒)
+    static float s_boltFX = 0.5f;       // bolt事件专属闪点(图片UV)
+    static float s_boltFY = 0.18f;
+    static bool s_boltReloc = false;    // bolt事件换了闪点(下方电极段据此清旧对)
     if (p.lightning > 1e-4f) {
         static std::mt19937 s_rng(0x21005eed);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
@@ -898,25 +905,31 @@ void syncWeatherParticles(float dt) {
         if (u01(s_rng) < 1.0f - expf(-p.lightning * 1.0f * dt)) {
             g_state.flash = 1.35f;                 // 云内亮核
             g_state.flashScene = 0.10f;            // 全图轻微同步 (#9656三轮: ×0.3 降过亮)
-            g_state.flashX = 0.12f + u01(s_rng) * 0.76f;
-            float hTop = clampf(g_state.horizonV - 0.06f, 0.08f, 0.9f);
-            g_state.flashY = 0.06f + u01(s_rng) * (hTop - 0.06f);
+            // (#14904) bolt发射窗内云内闪沿用bolt闪点: 否则随机闪点把天空照亮挪到别处,
+            // 与已锁定的闪电通道错位(风主"天气闪电位置不在天空闪光处")
+            if (s_boltWin > 0.0f) { g_state.flashX = s_boltFX; g_state.flashY = s_boltFY; }
+            else {
+                g_state.flashX = 0.12f + u01(s_rng) * 0.76f;
+                float hTop = clampf(g_state.horizonV - 0.06f, 0.08f, 0.9f);
+                g_state.flashY = 0.06f + u01(s_rng) * (hTop - 0.06f);
+            }
             if (u01(s_rng) < 0.45f) {            // 部分事件带1~2次回击
                 g_state.flash = 1.0f;            // (衰减14/s, 70ms后仍>0.35,
             }                                    //  视觉合并为一次强闪)
         }
-        // 云外bolt (#9656三轮 / #2919修复#14897): 1次/6秒 × I。发射窗 0.05s→1.2s:
-        // 电场对贯通放电即一起销毁(寿命截到弧长≈0.25s), 旧0.05s窗只来得及出
-        // 一对弧再无回击 → 天气闪电只剩天空打光, 通道看不见(#14897风主实测)。
-        // 窗内槽位一空即补发新正负对 → 同一闪点连续多次回击(真实雷击retracing),
-        // 每对出生种子不同 → 每次回击通道蜿蜒形态略异。
-        if (u01(s_rng) < 1.0f - expf(-p.lightning * dt / 6.0f)) {
+        const float precipK = clampf(p.precipIntensity, 0.0f, 1.0f);
+        const float covK = clampf(p.cloudCoverage, 0.0f, 1.0f);
+        const float storm = precipK > covK ? precipK : covK;   // (maxf不存在于本文件)
+        if (u01(s_rng) < 1.0f - expf(-p.lightning * (0.25f + 0.75f * storm) * dt)) {
             g_state.flash = 1.0f;
             g_state.flashScene = 0.30f;           // 全量打光 (三轮: ×0.3)
             g_state.flashX = 0.2f + u01(s_rng) * 0.6f;
             float hTop = clampf(g_state.horizonV - 0.04f, 0.06f, 0.9f);
             g_state.flashY = 0.10f + u01(s_rng) * (hTop - 0.10f) * 0.55f;
-            s_boltWin = 1.2f;                    // 回击窗(补发新对直至窗结束)
+            s_boltFX = g_state.flashX;            // 本事件闪点锁定(云内闪不得挪动bolt)
+            s_boltFY = g_state.flashY;
+            s_boltWin = 0.05f;                   // (#14956)单次发射脉冲窗(每侧恰1粒, maxParticles=1); 无回击补发
+            s_boltReloc = true;                  // 新闪点: 下方电极段据此清旧对(见该段注释)
         }
     }
 
@@ -1175,10 +1188,12 @@ void syncWeatherParticles(float dt) {
         }
     }
 
-    // 闪电bolt (#9656-D / #2919改造): 原「闪电」粒子类别已删除 → 用一对
-    // 正/负电场(流光sv7)在闪点邻域贯通放电复现bolt。常态零速率; bolt事件
-    // 开0.05s发射窗(每侧2粒); 贯通放电损失全部能量 → 短充能时间内多次
-    // 回击闪烁(真实雷击retracing)。全图打光(flashScene)不变。
+    // 闪电bolt (#9656-D / #2919改造 / #14956风主令): 原「闪电」粒子类别已删除 → 用一对
+    // 正/负电场(流光sv7)在闪点邻域贯通放电复现bolt。**跟随bolt闪光事件立刻放电**:
+    // 事件触发极短发射脉冲(每侧恰1粒) → fieldRangePx覆盖电极间距使贯通判据当场命中
+    // (不等"可达域") → 一条放电线显示0.2s后随粒子一起销毁。无回击补发(风主令: 从来没
+    // 要求回击); 只有bolt事件有通道, 云内闪仅照亮云层(原始设计逻辑)。常态零速率;
+    // 全图打光(flashScene)不变。
     const int kFL = (int)particles::ParticleType::Spark;
     const bool lightValid =
         ownEmitterValid(s_lightPosId, kFL, particles::kSparkFieldVariant) &&
@@ -1195,12 +1210,34 @@ void syncWeatherParticles(float dt) {
         s_boltWin = 0.0f;
     } else {
         if (s_boltWin > 0.0f) s_boltWin -= dt;
+        // (#14904)bolt事件换了闪点 → 先清旧电极对: 旧粒子仍存活时会被弹性归位拉向新
+        // 锚点(实测相对发射点偏移~1200px), 通道出现在与天空闪光无关的位置上。
+        if (lightValid && s_boltReloc) ps->killEmitterParticles({s_lightPosId, s_lightNegId});
+        s_boltReloc = false;
         const float lRate = s_boltWin > 0.0f ? 90.0f : 0.0f;
-        // 闪点 (图片UV) → 粒子坐标 (+Y上); 负电场=云底闪点, 正电场=下方
-        // (云地闪几何: 电弧自上而下贯通)
-        const float bx = (g_state.flashX - 0.5f) * sw;
-        const float by = (0.5f - g_state.flashY) * sh;
-        const float strength = 600.0f + 400.0f * p.lightning;  // 万伏/米(过电压比≈2~3.3)
+        // 闪点 = **本bolt事件**锁定的闪光位置(#14904: 通道必须出现在天空闪光处)。
+        // (#14956/#14904根因)贯通主线由**负极**粒子绘制 ⇒ 两端电极必须在画面内:
+        // 负极=闪点(云底), 正极在其下方 boltLen 处(云地闪, 通道自闪点向下展开),
+        // 整体钳制不触边。
+        // **坐标系单源**: 粒子pos域=ParticleSystem::screenW_/H_(渲染RT=图片内容矩形),
+        // 而 g_viewer.screenW/H 是交换链尺寸(高DPI下≈2.4×RT) — 旧直用后者放置电极 ⇒
+        // boltLen/闪点整体超界, VS画布又被 viewHalf*1.1 钳制 → 整条通道被裁掉, 只在画面
+        // 顶边露一小块(风主实测"天气闪电完全没有显示")。
+        int psW = 0, psH = 0;
+        ps->getScreenSize(psW, psH);
+        const float bsw = (psW > 16) ? (float)psW : sw;   // pos域宽(回退窗口尺寸)
+        const float bsh = (psH > 16) ? (float)psH : sh;   // pos域高
+        const float bx = (s_boltFX - 0.5f) * bsw;
+        const float by = (0.5f - s_boltFY) * bsh;
+        const float boltLen = 0.52f * bsh;
+        float yNeg = by;                     // 负极=闪点(FS在负极侧画贯通主线)
+        float yPos = by - boltLen;           // 正极(下方, 通道下端)
+        if (yPos < -0.46f * bsh) { yPos = -0.46f * bsh; yNeg = yPos + boltLen; }
+        if (yNeg > 0.46f * bsh) { yNeg = 0.46f * bsh; yPos = yNeg - boltLen; }
+        // 强度保持过电压比 k≈1.3~2.3(击穿300): 双方强度和=800~1400 <8000 ⇒
+        // FS贯通主线数=1条(#14904"只有一条主线"), 且画布按物理过电压比取尺度
+        // (与面板量程±5000无关) → 长度与原设计一致。
+        const float strength = 400.0f + 300.0f * p.lightning;  // 万伏/米
         auto mkField = [&](float fx, float fy, float signKV) {
             particles::EmitterConfig c;
             mkBase(particles::ParticleType::Spark, c, false);
@@ -1209,12 +1246,13 @@ void syncWeatherParticles(float dt) {
             c.shape = particles::EmitterShape::Box;          // 零尺寸盒=精确点
             c.sizeX = c.sizeY = c.sizeZ = 0.0f;
             c.posX = fx; c.posY = fy; c.posZ = 0.0f;
-            c.fieldRangePx = 0.0f;   // 影响半径按强度自动(全屏级, 保证互达)
+            c.fieldRangePx = boltLen * 1.2f;   // (#14956)影响半径覆盖电极间距 ⇒ 贯通判据出生帧即命中(不等"可达域")
             c.massOverride = 0.0f;   // 电场粒子质量0(同轻飘物漂浮)
             c.sizeOverride = particles::kFieldBodySizePx;    // 本体默认不显示
             c.speedOverride = 2.0f;  // 近静止出生(Spark族默认150不适用电场)
-            c.lifeOverride = 2.0f;   // bolt存活窗(内含多次回击)
-            c.vfxA = 8.0f;           // 平均电离频率(Hz)
+            c.lifeOverride = 0.3f;   // (#14956)放电0.2s后销毁(CS贯通时截到弧长); 未贯通也速死不残留
+            c.vfxA = 0.0f;           // (#14948风主令)天气闪电**只用一条异性放电线**: 闪烁频率0 ⇒
+                                     // 两侧电极不产生单电场电晕丝(CS/FS事件率λ=0), 只显示贯通主线
             c.vfxB = signKV;         // 电场强度(万伏/米, 带号)
             c.vfxC = 1.0f;           // 充能时间(s) — 回击间隔
             c.maxParticles = 1;    // 每侧1粒 — 多粒重叠画布会把贯通电弧区糊成死白团
@@ -1225,15 +1263,15 @@ void syncWeatherParticles(float dt) {
             return c;
         };
         if (!lightValid) {
-            s_lightPosId = ps->addEmitter(mkField(bx + sw * 0.06f, by - sh * 0.42f, strength));
-            s_lightNegId = ps->addEmitter(mkField(bx, by, -strength));
+            s_lightPosId = ps->addEmitter(mkField(bx + bsw * 0.02f, yPos, strength));
+            s_lightNegId = ps->addEmitter(mkField(bx, yNeg, -strength));
         } else {
             particles::EmitterConfig& cp = ps->getEmitter(s_lightPosId);
             particles::EmitterConfig& cn = ps->getEmitter(s_lightNegId);
             cp.emitRate = lRate; cn.emitRate = lRate;
             cp.vfxB = strength; cn.vfxB = -strength;   // 强度随闪电强度滑条实时
-            cp.posX = bx + sw * 0.06f; cp.posY = by - sh * 0.42f;
-            cn.posX = bx; cn.posY = by;
+            cp.posX = bx + bsw * 0.02f; cp.posY = yPos;
+            cn.posX = bx; cn.posY = yNeg;
         }
     }
 }

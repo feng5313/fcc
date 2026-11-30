@@ -13,13 +13,15 @@
 //   过电压比 k=|S|/Eb(h)>1 才放电; 单电场单次电离只损失部分能量,
 //   正负电场贯通放电损失全部能量。
 // ============================================================================
-#define FIELD_BOLT_DUR 0.22   // 电离闪光时长(s) — 与 type/bb_fn_efield.hlsl 同值
+#define FIELD_PULSE_DUR 0.35   // 活动量冲击基准时长(s) — 与 type/bb_fn_efield.hlsl 同值
+                               // (#14936: 放电本身持续0.5~8s逐事件随机, 此处只管冲击抬升)
 #define FIELD_ARC_DUR  0.20   // 贯通电弧时长(s) — #14902风主暂定0.2秒, 弧尽即双方销毁
 #define FIELD_ARC_MIN_ENERGY 0.5 // 贯通放电最低储能(击穿电位恢复半程) — 防每帧重燃=常亮
-#define FIELD_ION_COST 0.05      // 单电场单次电离能量损失比例(风主令"只损失部分能量");
-                                 // 可持续事件率=1/(chargeT*FIELD_ION_COST)=20/chargeT →
-                                 // 充能时间效果明显, 且高强度(λ≤1.6/s)不被能量耗尽压暗(#14879实测
-                                 // S=1000 反而比 S=800 暗: cost=0.10时 λ_max=1/s 顶到耗尽)
+#define FIELD_ION_COST 0.004     // 单电场单次电离能量损失比例(风主令"只损失部分能量")。
+                                 // #14904: 「闪烁频率」语义=单电场随机放电**平均频率**,
+                                 // 可持续事件率=1/(chargeT·cost)=250/chargeT 须覆盖滑条
+                                 // 上限20Hz(默认chargeT=10→25/s✅); 旧0.05时上限仅
+                                 // 20/chargeT(chargeT=10→2/s) → 实测平均频率远低于参数。
 #define FIELD_TIP_BASE 0.46    // 单极电离最远距离比例 = 影响半径×(BASE+RANGE×过电压饱和度)
 #define FIELD_TIP_RANGE 0.42   // — 与 type/bb_fn_efield.hlsl 的 tipMax 同式(#14902:
                                // 异性对"双方单极放电最远距离之和"内即贯通, 不再吸到相撞)
@@ -72,15 +74,15 @@ if(type==4u && svSp4==7u && life > 0.0){
     //   tipOwn+tipQ(两端电离域相接)即贯通 — 旧E_gap式需贴近才击穿, 表现为"异性吸到
     //   相撞"(#14902)。贯通节奏由弱场过电压比×「闪烁频率」决定; 放电: 全部能量损失 +
     //   双方寿命截到弧长(0.2s) → 弧尽同时销毁, 发射器补发新粒子后重复吸引→放电循环。
-    float pGate = clamp((k - 1.0) / (k + 1.0), 0.0, 1.0);
+    // 过电压门控: k>1即接近满速(#14904「闪烁频率」语义=平均放电频率);
+    // 旧 (k-1)/(k+1) 在 k=2 只有0.33 → 实测平均频率≈参数的1/3, 远低于设定。
+    float pGate = clamp((k - 1.0) * 2.0, 0.0, 1.0);
     float pEv = blinkHz * dt * pGate;                    // 单电场电离泊松概率
     // 本粒子单极电离最远距离(与FS丝束tipMax同式): 过电压越强/半径越大→ reach越远
     float tipOwn = clamp(FIELD_TIP_BASE + FIELD_TIP_RANGE * clamp((k - 1.0) / 2.0, 0.0, 1.0),
                          FIELD_TIP_MIN, FIELD_TIP_MAX) * R;
     float2 coulomb = float2(0.0, 0.0);
     float bestReach = 0.0;
-    float bestKq = 0.0;
-    float bestD = 1e9;
     int bestJ = -1;
     uint scanN = min(uint(uFrameParams.y), FIELD_SCAN_MAX);
     for(uint j = 0u; j < scanN; j++){
@@ -104,7 +106,7 @@ if(type==4u && svSp4==7u && life > 0.0){
             // #14902: 距离进入"双方单极放电最远距离之和"即贯通(旧E_gap式要求贴近
             // 才击穿 → 异性对吸到相撞); 取最远可达伙伴为贯通对象
             if(dd <= tipOwn + tipQ && (tipOwn + tipQ) > bestReach){
-                bestReach = tipOwn + tipQ; bestKq = min(k, kq); bestD = dd; bestJ = int(j);
+                bestReach = tipOwn + tipQ; bestJ = int(j);
             }
         }
     }
@@ -112,36 +114,43 @@ if(type==4u && svSp4==7u && life > 0.0){
     // 静电力→加速度并入**局部vel**: d3写回前用 p.velLife=float4(vel,life)/p.posSize=
     // float4(pos,size) 从局部变量重建, 直改p.*会被覆盖丢弃(extra2/extra3不受影响)。
     // 弛豫阻尼防 runaway, 终端速度≈coulomb/FIELD_VDRAG, 上限钳制防近距奇点。
-    float2 vF = vel.xy + coulomb * dt;
+    // (#14904)「固定位置」发射的电极=锚定(特斯拉线圈/云地闪语义): 旧库仑吸引把正负
+    // 对拉到一起 → 天气闪电通道越放越短(风主实测"太短")。锚定域禁用库仑漂移, 改为向
+    // 发射点位弹性归位(仍可被风吹偏但回位); 其余发射模式保持自由漂移(异性对须相互
+    // 靠近才进入贯通域)。
+    bool anchored = (modeE > 3.5 && emIdE >= 0 && emIdE < uEmitterWindCount);
+    float2 vF = vel.xy + (anchored ? float2(0.0, 0.0) : coulomb * dt);
     vF *= exp(-dt * FIELD_VDRAG);
+    if(anchored){
+        float2 dA = emitters[emIdE].posShape.xy - pos.xy;
+        vF = vF * exp(-dt * 2.0) + dA * dt * 6.0;
+    }
     float vsF = length(vF);
     if(vsF > FIELD_DRIFT_MAX) vF = vF * (FIELD_DRIFT_MAX / max(vsF, 1e-4));
     vel.xy = vF;
 
     float arcLife = max(p.extra3.y - dt, 0.0);
     if(bestJ >= 0){
-        // #14902: 进入贯通域即放电 — 近到域内80%就不再等概率(否则库仑吸引把双方拉到
-        // 相撞才触发, 风主实测症状"异性吸到相撞"); 边缘区仍按「闪烁频率」随机节奏
-        float pArc = (bestD <= bestReach * 0.8) ? 1.0
-                   : blinkHz * dt * clamp((bestKq - 1.0) / (bestKq + 1.0), 0.0, 1.0);
-        // 成对共享骰面(min索引+强度积) → 两端线程同帧判定一致(一起销毁)
-        float r1 = frac(sin(float(min(idx, bestJ)) * 7.13 + abs(S) * 0.013 + time * 9.7) * 43758.5453);
-        p.extra3.x = float(bestJ + 1);                   // 伙伴idx+1(VS取位置画贯通弧)
-        if(pArc > 0.0 && r1 < pArc){
-            energy = 0.0;                                // 异性贯通: 全部能量损失
+        // (#14956风主令)贯通判据(双方电离域相接)命中即**立刻**放电 — 不再按
+        // 「闪烁频率」概率等待, 也**没有回击**: 一次放电把双方寿命截到弧长(0.2s),
+        // 弧尽即同时销毁; 放电中(arcLife>0)与已放电(能量枯竭)一律不重燃。
+        p.extra3.x = float(bestJ + 1);            // 伙伴idx+1(VS取位置画贯通线)
+        if(arcLife <= 0.0 && energy >= FIELD_ARC_MIN_ENERGY){
+            energy = 0.0;                         // 异性贯通: 全部能量损失
             arcLife = FIELD_ARC_DUR;
-            life = min(life, FIELD_ARC_DUR);   // 双方寿命截到弧时长(0.2s)→弧尽即同时销毁(#14902)
+            life = min(life, FIELD_ARC_DUR);      // 双方寿命截到弧时长→弧尽同时销毁(#14902)
         } else if(arcLife <= 0.0){
-            p.extra3.x = 0.0;
+            p.extra3.x = 0.0;                     // 已放电未死: 不再登记贯通对象
         }
     } else if(arcLife <= 0.0){
         p.extra3.x = 0.0;
     }
 
-    // ---- 单电场电离(#14852特斯拉喷流): 活动量模型 ----
-    // act = Σ事件抬升 × 指数衰减(τ=2s, 与blink无关): 平衡值 act_ss = λ·0.35·BOLT_DUR·τ
-    // = 0.154λ (λ=blink×过电压门控)。旧抬升1.2/上限2.4使 λ≥0.29 即顶到饱和 →
-    // 「闪烁频率」「充能时间」几乎无观感差异(#14875实测), 现抬升0.35/上限4.0。
+    // ---- 单电场电离(#14852特斯拉喷流): 活动量模型(冲击抬升, 供FS电极核/微抖) ----
+    // act = Σ事件抬升 × 指数衰减(τ=2s, 与blink无关): 平衡值 act_ss = λ·0.35·PULSE_DUR·τ
+    // = 0.245λ。旧抬升1.2/上限2.4使 λ≥0.29 即顶到饱和 → 「闪烁频率」「充能时间」
+    // 几乎无观感差异(#14875实测), 现抬升0.35/上限4.0。放电丝存活时长由FS按事件
+    // 各自随机(#14936 0.5~8s), 本活动量不再代表闪光时长。
     // 能量: 单次电离只损失固定比例 FIELD_ION_COST(风主令), 可持续事件率
     // =1/(chargeT·FIELD_ION_COST) → 充能时间越长越稀疏暗淡(#14875)。
     float tauInv = 0.5;
@@ -150,7 +159,7 @@ if(type==4u && svSp4==7u && life > 0.0){
     if(blinkHz > 0.05 && arcLife <= 0.0 && energy >= cost && pGate > 0.0){
         float r2 = frac(sin(seed * 0.113 + time * 5.9 + float(idx) * 3.77) * 24631.713);
         if(r2 < pEv){
-            act = min(act + FIELD_BOLT_DUR * 0.35, FIELD_BOLT_DUR * 4.0);
+            act = min(act + FIELD_PULSE_DUR * 0.35, FIELD_PULSE_DUR * 4.0);
             energy -= cost;                       // 只损失部分能量
         }
     }

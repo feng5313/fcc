@@ -269,7 +269,8 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
-    float rsBaseF=rs;   // (#2919)电场: 伙伴展开前的本域画布半宽(辉光球壳基准)
+    float rsBaseF=rs;   // (#2919)电场: 伙伴展开前的本域画布半宽(未跨伙伴扩幅的基准)
+    float partnerS=0.0; // (#14904)贯通伙伴电场强度(万伏/米) → FS按双方强度和定主线数
     float fieldBlink=0.0;   // (#14899)电场: 闪烁频率Hz(emitters.velParams.w)→FS事件序列
     float fieldBright=0.9;  // (#14899)电场: 面板亮度(emitters.vfxD=emitShift.z)→FS发光亮度
     // 流光视觉放大2.0x — 真实炭火余烬=小而醒目的自发光体; 旧8px基准在
@@ -291,20 +292,30 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
         float viewHalf = 0.5 * length(uScreenSize.xy);
         float rp = pdF(base + 30);                       // 面板影响半径px(出生快照)
         float sv = abs(pdF(base + 27));                  // 电场强度万伏/米
+        // 画布按**物理过电压比**(sv/900 = k/3, k=|S|/击穿场强300)取尺度 — 与面板量程
+        // (±5000, #14904)无关, 天气闪电(强度百级)与原设计长度一致
         float rsF = rp > 1.0 ? min(rp, viewHalf)
-                             : viewHalf * clamp(0.12 + 0.30 * (sv / 1000.0), 0.12, 0.45);
+                             : viewHalf * clamp(0.12 + 0.30 * (sv / 900.0), 0.12, 0.45);
         rsBaseF = rsF;                                   // 伙伴展开前的本域画布(球壳基准)
         float pn = pdF(base + 28);                       // 伙伴idx+1(贯通电弧须覆盖伙伴位移)
         if(pn > 0.5){
             int pbR = ((int)pn - 1) * 32;
-            rsF = max(rsF, length(float2(pdF(pbR + 0), pdF(pbR + 1)) - pos.xy) * 1.3);
+            // ×2.2: 画布p空间↔屏幕为半幅(p=vUV*2-1, quad角点±0.5) ⇒ 要覆盖距离dist的
+            // 伙伴并留出蜿蜒余量, rs须≥2.2*dist(#14956实测贯通线被画布边界裁短)
+            rsF = max(rsF, length(float2(pdF(pbR + 0), pdF(pbR + 1)) - pos.xy) * 2.2);
+            partnerS = pdF(pbR + 27);                    // 伙伴强度(贯通主线数按双方强度和)
         }
-        rs = clamp(rsF, 2.0, viewHalf * 1.1);
+        rs = clamp(rsF, 2.0, viewHalf * 1.8);
         // (#14862)本体=全透明球状结构: 透明度实时读发射器(面板「自定义颜色」
         // alpha改存量粒子同帧生效; 默认0=完全不可见), 与火焰/光影槽同款套路
         int emIdFd = (int)pdF(base + 21);
         if(emIdFd >= 0 && emIdFd < uEmitterWindCount){
             alpha = emitters[emIdFd].sizeDir.w;   // (#14862)本体透明度=自定义颜色alpha实时
+            // (#14904风主令)自定义颜色**RGB也须实时**: 旧只alpha实时, hue/lit存出生
+            // 快照 → 面板改色要等粒子重生才变(实测改色相后存量球仍是旧色)。
+            // 与火焰(10)/光影(sv0)同款: typeParams.z<0 = 随机模型/贴图本色
+            float4 tpF = emitters[emIdFd].typeParams;
+            if(tpF.z >= 0.0){ hue = tpF.z; lit = tpF.w; } else hue = -1.0;
             // (#14901)「大小」实时跟面板: 粒子存的是出生快照, 面板改值对存量粒子
             // 毫无效果(旧症状"大小参数毫无效果"); 与sv0光照半径同款实时读表套路
             float szEm = emitters[emIdFd].lifeParams.z;
@@ -383,6 +394,10 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     if(type==14u) rs *= 0.69;
     if(type==15u) rs *= 2.6;
     float flipSY=max(abs(cos(pitch)),0.05);
+    // (#2919 #14956) sv7电场画布必须是屏幕轴对齐正方形: 粒子pitch会把画布纵向压扁
+    // cos(pitch)(实测≈0.45), 使正负贯通线长度只剩电极间距的一半(天气闪电"太短/看不见")。
+    // roll的旋转在 vFieldC 处已反向补偿, 画布本身不受 roll/pitch 影响。
+    if(type==4u && (int)texIdxF == 49) flipSY = 1.0;
     float flipS=cos(pitch);
     // 火焰细分网格顶点反解 — 必须 type==10u 且 vid<FIRE_VERTS
     // (非火焰类型粒子 vid=0..3, 禁误入网格分支)
@@ -666,7 +681,7 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
     // vFieldB.x=本体球半径px(超导体球壳基准=size), vFieldC.yz=伙伴位移px(贯通电弧)。
     o.vFieldA = float4(pdF(base + 24), pdF(base + 25), pdF(base + 26), pdF(base + 27));
     o.vFieldB = float4(size, fieldBright, pdF(base + 29), rs);
-    o.vFieldC = float4(fieldBlink, 0.0, 0.0, rsBaseF);   // w=本域画布半宽(球壳基准不随伙伴展开变化)
+    o.vFieldC = float4(fieldBlink, 0.0, 0.0, partnerS);  // x=闪烁频率 w=伙伴强度(#14904主线数)
     if(type==4u && (int)texIdxF == 49 && pdF(base + 28) > 0.5){
         int pb = ((int)pdF(base + 28) - 1) * 32;
         float3 pp2 = float3(pdF(pb + 0), pdF(pb + 1), pdF(pb + 2));
@@ -679,7 +694,12 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
                                : lerp(0.0, -0.50, (t2 - 0.5) * 2.0);
         float ca2 = cos(pc2), sa2 = sin(pc2);
         pp2 = float3(pp2.x, pp2.y * ca2 - pp2.z * sa2, pp2.y * sa2 + pp2.z * ca2);
-        o.vFieldC.yz = float2(pp2.x - pos.x, pp2.y - pos.y);
+        // (#14956)画布quad顶点按 roll 旋转(见上方 rot), UV轴相对屏幕轴同角旋转 ⇒
+        // 伙伴位移必须反向旋转 -roll 换算到画布UV, 否则贯通线方向被roll转飞(实测天气
+        // 闪电通道不再连接两端电极, 而在空中横甩一段)。
+        float2 dP2 = float2(pp2.x - pos.x, pp2.y - pos.y);
+        float crl = cos(-roll), srl = sin(-roll);
+        o.vFieldC.yz = float2(dP2.x * crl - dP2.y * srl, dP2.x * srl + dP2.y * crl);
     }
     o.vUV = (type==10u && vid < (uint)FIRE_VERTS) ? uvq : qu[vi];
     o.vLifeRatio=life/max(initLife,0.001); o.vFlipScale=flipS;

@@ -1566,7 +1566,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     paramEmitRate_ = 10.0f;
     paramLife_ = 3.0f; // 流光类型默认寿命3秒 (光影sv0变体切换时覆盖为30无限)
     emitPositionMode_ = 0; // 流光默认全图发射 (光影sv0/电场sv7固定位置、流星sv8顶部另有专属默认)
-    vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角默认12, 萤火虫1.2, 电场=平均电离频率3)
+    vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角默认12, 萤火虫1.2, 电场=平均电离频率kFieldBlinkDefaultHz=2)
     // 流光开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电场/流星/喷溅)
     paramTexIdx_ = 0;
     useCustomColor_ = false;
@@ -4346,11 +4346,11 @@ void ParticleUI::renderUI() {
           if (paramTexIdx_ == (particles::kSparkFieldVariant + 1)) {
             pSliderFloat(TI(u8"电场强度", "##efstrength").c_str(), &vfxB_,
                          -particles::kFieldStrengthMaxKV,
-                         particles::kFieldStrengthMaxKV, "%.1f", 0.1f);
+                         particles::kFieldStrengthMaxKV, "%.0f", 1.0f);
             if (pSliderWasHovered())
-              uiTip("%s", _(u8"电场强度: 正/负号=正/负电场; 超过空气击穿场强"
-                            u8"(干燥约300, 潮湿更低)即电离放电; "
-                            u8"随机模式下逐粒子随机取值(天然形成正负电场对)"));
+              uiTip("%s", _(u8"电场强度: 正/负号=正/负电场; 0=逐粒子随机±5000万伏/米"
+                            u8"(天然形成正负电场对); 超过空气击穿场强(干燥约300, "
+                            u8"潮湿更低)即电离放电"));
             vfxB_ = std::clamp(vfxB_, -particles::kFieldStrengthMaxKV,
                                particles::kFieldStrengthMaxKV);
             pSliderFloat(TI(u8"充能时间", "##efcharge").c_str(), &vfxC_,
@@ -4365,6 +4365,9 @@ void ParticleUI::renderUI() {
           pSliderFloat(TI(u8"闪烁频率(Hz)", "##sparkblink").c_str(), &vfxA_,
                        0.0f, 20.0f, "%.3f");
           vfxA_ = std::clamp(vfxA_, 0.0f, 20.0f);
+          if (pSliderWasHovered() && paramTexIdx_ == (particles::kSparkFieldVariant + 1))
+            uiTip("%s", _(u8"闪烁频率: 单电场随机放电的平均频率(Hz, 默认2); "
+                          u8"单次放电持续0.5~8秒随机, 与充能时间共同决定同屏并存丝数"));
           // vfxD=亮度 — 全部流光变体点光照亮/变暗像素区域:
           // 正值照亮(趋向光色/白), 负值变暗; 1.0全白, -1.0全黑, 0=中性无效果
           // (实时渲染参数: FS每帧读uTypeVfx[4], 拖动即时生效不清粒子)
