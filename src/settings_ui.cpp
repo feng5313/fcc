@@ -8178,16 +8178,30 @@ static bool shouldShowAssocPrompt() {
 // 路径 — 安装线程(installThread)按需以 --associate_file_types 重注册,
 // 此处 UI 仅负责选择状态展示与即时注册操作。
 // ============================================================================
-// 纯插件格式: 插件运行时自声明(registeredExtensions)排除内置静态并集 →
-// 仅插件支持的格式; 格式知识完全来自插件注册, 主工程零格式字样。
-// 渲染与高度模拟共用此单一数据源; registeredExtensions 已去重且规范为
-// ".ext" 小写, 与静态表格式一致。每帧现算(插件扫描异步完成时机不定)。
-static std::vector<std::string> getPluginOnlyExts() {
-  const auto& builtin = getAllSupportedExts();
-  std::vector<std::string> v;
-  for (auto& e : plugins().registeredExtensions())
-    if (std::find(builtin.begin(), builtin.end(), e) == builtin.end())
-      v.push_back(e);
+// 纯插件格式: 登记数据源快照(插件加载时push登记, 见PluginHost::registerExtension)
+// 排除内置静态并集 → 仅插件支持的格式; 格式知识完全来自插件注册, 主工程零
+// 格式字样。渲染与高度模拟共用此单一数据源; registeredExtensions 已去重且
+// 规范为 ".ext" 小写, 与静态表格式一致。
+// push登记消费: 每帧仅O(1)比对登记版本号(失效标记), 版本未变直接复用快照;
+// 插件注册完成/卸载时版本递增 → 本帧重建快照 → 已打开的设置窗口下一帧
+// 即见新组(延迟出现)。快照主线程私有, 与扫描线程登记写入无数据竞争。
+static const std::vector<std::string>& getPluginOnlyExts() {
+  static std::vector<std::string> v;
+  static uint64_t vVer = 0;
+  static bool vInit = false;
+  const uint64_t ver = plugins().registeredExtensionsVersion();
+  if (!vInit || ver != vVer) {
+    vInit = true;
+    vVer = ver;
+    v.clear();
+    const auto& builtin = getAllSupportedExts();
+    for (auto& e : plugins().registeredExtensions())
+      if (std::find(builtin.begin(), builtin.end(), e) == builtin.end())
+        v.push_back(e);
+    // 登记变化证据日志: 时机=push登记到达(插件加载/重扫/卸载), 非渲染查询
+    dbgPrint("[关联] 插件格式登记快照: v=%llu, %zu 项\n",
+             (unsigned long long)ver, v.size());
+  }
   return v;
 }
 
@@ -8305,7 +8319,7 @@ void renderFileAssociationSection(bool* configDirty,
   // 动态"插件"组: 纯插件格式(getPluginOnlyExts 单一数据源), 空组不渲染。
   // 不受 vmAvail 门控 — 插件格式来自已加载插件, 存在性天然正确。
   {
-    std::vector<std::string> pluginExts = getPluginOnlyExts();
+    const std::vector<std::string>& pluginExts = getPluginOnlyExts();  // 快照引用(零拷贝)
     static bool s_pluginGroupLogged = false;
     if (!pluginExts.empty()) {
       if (!s_pluginGroupLogged) {  // 首次渲染打印数据源(诊断/机制证据)
@@ -8383,7 +8397,7 @@ float calcFileAssociationSectionHeight(float contentWidth,
   // 动态"插件"组: 与渲染同源(getPluginOnlyExts 同数据源/不受 mpv 门控/
   // 同布局公式), 空组零高度
   {
-    const std::vector<std::string> pluginExts = getPluginOnlyExts();
+    const std::vector<std::string>& pluginExts = getPluginOnlyExts();  // 同源快照引用
     if (!pluginExts.empty()) {
       H += st.ItemSpacing.y;
       H += fontH + st.ItemSpacing.y;  // 组标题行("全部"checkbox 同行)

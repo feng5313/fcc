@@ -5482,7 +5482,7 @@ static int mainImpl(int argc, char** argv) {
                 // 插件扫描完成后再检查关联提示（此时 MPV 状态已确定）
                 if (g_viewer.embeddedDisplay && !isAssocPromptOpen()) checkAssocPromptOnStartup();
                 if (plugins().hasCustomFormats()) {
-                    auto& registeredExts = plugins().registeredExtensions();
+                    auto registeredExts = plugins().registeredExtensions();  // 锁内快照
                     // Determine the directory to scan (same dir as the input file)
                     fs::path inputPath(pathArg);
                     fs::path scanDir;

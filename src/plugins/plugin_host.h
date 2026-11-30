@@ -80,8 +80,14 @@ public:
     bool saveBackToSource(const char* srcPath, const char* projPath);
     // Check if any plugin supports a given file extension
     bool isExtensionSupported(const std::string& ext) const;
-    // Get all plugin-registered extensions
-    const std::vector<std::string>& registeredExtensions() const { return m_registeredExtensions; }
+    // All plugin-registered extensions — 锁内拷贝快照: 登记发生在插件加载
+    // (register_format push写入, 扫描线程), 消费方持快照, 消除并发遍历竞态
+    std::vector<std::string> registeredExtensions() const;
+    // 登记版本号(push登记+1, 清空+1): 消费方失效标记 — 每帧O(1)比对, 版本
+    // 变化即重建快照 → 已打开的UI下一帧自动刷新(无需渲染时重查插件状态)
+    uint64_t registeredExtensionsVersion() const {
+        return m_registeredExtensionsVersion.load(std::memory_order_acquire);
+    }
     // Register a file extension (called by host API callback)
     void registerExtension(const std::string& ext);
     // Set command line arguments (called once at startup)
@@ -337,7 +343,10 @@ public:
     // formats are visible to the image list before "no images" is declared.
     bool isScanning() const { return m_pluginsScanning.load(std::memory_order_acquire); }
     // Returns true if any file format plugin registered custom extensions
-    bool hasCustomFormats() const { return !m_registeredExtensions.empty(); }
+    bool hasCustomFormats() const {
+        std::lock_guard<std::mutex> lk(m_registeredExtensionsMutex);
+        return !m_registeredExtensions.empty();
+    }
     // Get all discovered plugin DLL filenames (including disabled ones)
     const std::vector<std::string>& discoveredPluginDLLs() const { return m_discoveredDLLs; }
     // Discovery-only refresh (no loading): 市场下载插件落盘后由设置页调用,
@@ -479,8 +488,11 @@ private:
     std::unique_ptr<FccDisplayPluginFuncs> m_displayFuncs;
     std::unique_ptr<FccPhysicsPluginFuncs> m_physicsFuncs;
 
-    // Plugin-registered file extensions
+    // Plugin-registered file extensions — 扫描线程push登记(插件加载/
+    // register_format), 任意线程快照读: mutex互斥 + 版本号失效通知
     std::vector<std::string> m_registeredExtensions;
+    mutable std::mutex m_registeredExtensionsMutex;
+    std::atomic<uint64_t> m_registeredExtensionsVersion{0};
     // Extension → plugin index mapping (for file format plugins)
     std::unordered_map<std::string, int> m_extToPluginIdx;
 

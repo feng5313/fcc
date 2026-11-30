@@ -4188,11 +4188,14 @@ bool PluginHost::load(bool mpvEnabled) {
             m_mpvLoading.store(false, std::memory_order_release);
             dbgPrint("[Plugin] MPV plugin was requested but not loaded — marking as failed\n");
         }
-        if (!m_registeredExtensions.empty()) {
-            dbgPrint("[Plugin] Scan complete, %zu custom format(s) registered: ",
-                     m_registeredExtensions.size());
-            for (auto& ext : m_registeredExtensions) dbgPrint("%s ", ext.c_str());
-            dbgPrint("\n");
+        {
+            auto registeredExts = registeredExtensions();  // 锁内快照(统一风格)
+            if (!registeredExts.empty()) {
+                dbgPrint("[Plugin] Scan complete, %zu custom format(s) registered: ",
+                         registeredExts.size());
+                for (auto& ext : registeredExts) dbgPrint("%s ", ext.c_str());
+                dbgPrint("\n");
+            }
         }
         } catch (const std::exception& e) {
             dbgPrint("[Plugin] Exception in scan thread: %s\n", e.what());
@@ -4251,7 +4254,12 @@ void PluginHost::unload() {
     m_fileFormatFuncs.reset();
     m_displayFuncs.reset();
     m_physicsFuncs.reset();
-    m_registeredExtensions.clear();
+    {
+        // 清空登记表: 锁内清+版本递增(消费方失效标记→快照重建为空)
+        std::lock_guard<std::mutex> lk(m_registeredExtensionsMutex);
+        m_registeredExtensions.clear();
+        m_registeredExtensionsVersion.fetch_add(1, std::memory_order_release);
+    }
     m_extToPluginIdx.clear();
     m_displayOverrideActive = false;
     m_displayOverridePixels.clear();
@@ -4396,10 +4404,18 @@ bool PluginHost::isExtensionSupported(const std::string& ext) const {
     if (e.empty()) return false;
     if (e[0] != '.') e = "." + e;
     for (auto& c : e) c = (char)tolower(c);
+    std::lock_guard<std::mutex> lk(m_registeredExtensionsMutex);
     for (auto& reg : m_registeredExtensions) {
         if (reg == e) return true;
     }
     return false;
+}
+
+std::vector<std::string> PluginHost::registeredExtensions() const {
+    // 锁内拷贝快照: 与登记写入(扫描线程/toggleMpv重扫)互斥 —
+    // 旧版返回裸引用供消费方遍历, 写入方并发push_back为数据竞争(UB)
+    std::lock_guard<std::mutex> lk(m_registeredExtensionsMutex);
+    return m_registeredExtensions;
 }
 
 void PluginHost::registerExtension(const std::string& ext) {
@@ -4407,11 +4423,14 @@ void PluginHost::registerExtension(const std::string& ext) {
     if (e.empty()) return;
     if (e[0] != '.') e = "." + e;
     for (auto& c : e) c = (char)tolower(c);
-    // Avoid duplicates
+    // push登记: 锁内去重写入+版本递增 — 登记时机=插件加载(register_format
+    // 回调/格式探查)或运行期重扫; 版本号即消费方(设置UI)失效标记
+    std::lock_guard<std::mutex> lk(m_registeredExtensionsMutex);
     for (auto& reg : m_registeredExtensions) {
         if (reg == e) return;
     }
     m_registeredExtensions.push_back(e);
+    m_registeredExtensionsVersion.fetch_add(1, std::memory_order_release);
 }
 
 // ---- v5: Plugin keybind registration ----
