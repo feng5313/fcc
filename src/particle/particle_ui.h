@@ -675,6 +675,11 @@ private:
   // 最后一次applySettingsList应用的设置列表 (用于screenSize变化时重新应用)
   std::vector<ParticleSettings> lastAppliedSettings_;
 
+  // 面板槽配置归属的媒体路径 — rebuildAllEmitters在"本图无粒子数据"回退分支
+  // 只有等于currentImage时才按面板参数建发射器(#14978: 否则切到不同尺寸的空图
+  // 会把上一图的面板类型发射器重建出来=所有粒子类型跨图传染并落盘)
+  std::string configuredImage_;
+
   // scope计算结果 (setupEnvironment计算, createCustomEmitter使用)
   float scopeOffX_ = 0, scopeOffY_ = 0, scopeW_ = 1920, scopeH_ = 1080;
 

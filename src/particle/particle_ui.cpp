@@ -650,7 +650,10 @@ void ParticleUI::rebuildAllEmitters() {
     applySettingsList(lastAppliedSettings_);
   } else if (currentPreset_ >= (int)PresetEffect::CustomPresetBase) {
     applyPreset();
-  } else {
+  } else if (configuredImage_ == g_overlay.currentImage) {
+    // 仅当面板槽配置确实归属本图(用户在本图显式配置过)才按面板参数重建;
+    // 否则本图是"无粒子数据"的图 — 无条件rebuildCurrentSlotEmitter会把上一图的
+    // 类型发射器建出来并在renderUI自动持久化时落盘 = 跨图传染(#14978, 全类型)
     rebuildCurrentSlotEmitter();
   }
 }
@@ -5142,6 +5145,7 @@ void ParticleUI::renderUI() {
       bool shouldSave = currentPreset_ >= 0 || hasExistingSettings ||
                         !emitterIds_.empty();
       if (shouldSave) {
+        configuredImage_ = curPath;   // 本图确有面板槽配置(数据/预设/已建发射器) → 绑定归属
         // 确保有vector且currentSlot_有效
         auto &vec = g_overlay.imageParticles[curPath];
         bool firstSlot = vec.empty();
@@ -6665,12 +6669,19 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
   if (list.empty()) {
     clearAllSlotEmitters();
     lastAppliedSettings_.clear();
+    configuredImage_.clear();   // 本图无粒子数据 → 面板槽不再归属本图(#14978防跨图重建)
     haveLastImgWorld_ = false;
     return;
   }
 
   // 保存设置列表, 用于screenSize变化时重新应用
   lastAppliedSettings_ = list;
+  {
+    extern OverlayState g_overlay;
+    extern std::recursive_mutex g_imgPartMtx;
+    std::lock_guard<std::recursive_mutex> partLk(g_imgPartMtx);
+    configuredImage_ = g_overlay.currentImage;   // 有数据的图: 槽配置归属本图
+  }
   haveLastImgWorld_ = false; // 切图/重载后重新对齐 viewDelta 基准
   lastScope_ =
       scope_; // 同步: 避免首帧 updateAndRender 误判 scope 变化触发 rebuildAll
