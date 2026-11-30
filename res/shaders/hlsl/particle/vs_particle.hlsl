@@ -305,7 +305,9 @@ PsoOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID)
             rsF = max(rsF, length(float2(pdF(pbR + 0), pdF(pbR + 1)) - pos.xy) * 2.2);
             partnerS = pdF(pbR + 27);                    // 伙伴强度(贯通主线数按双方强度和)
         }
-        rs = clamp(rsF, 2.0, viewHalf * 1.8);
+        // (#14979)上限1.8→2.6: 异性电极间距大时 rsF=2.2*dist 被旧上限截掉 → 通道冲出画布被
+        // quad直边平截成"直角方头"; 离屏 fragment 被视口剔除, 抬上限不增每像素成本。
+        rs = clamp(rsF, 2.0, viewHalf * 2.6);
         // (#14862)本体=全透明球状结构: 透明度实时读发射器(面板「自定义颜色」
         // alpha改存量粒子同帧生效; 默认0=完全不可见), 与火焰/光影槽同款套路
         int emIdFd = (int)pdF(base + 21);
