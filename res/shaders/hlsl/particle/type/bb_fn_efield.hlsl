@@ -18,6 +18,11 @@
 #define FIELD_BOLT_DUR_MAX 8.0    // — 上限(s); 逐事件随机(旧固定0.22s"持续时间太短")
 #define FIELD_PULSE_DUR 0.35      // 活动量冲击基准时长(s) — 与 physics/species/field.hlsl 同值
 #define FIELD_ARC_DUR  0.20       // 贯通电弧时长(s) — 与 physics/species/field.hlsl 同值(#14902暂定0.2s)
+#define FIELD_MORPH_R1 8.5        // (#14966+风主"曲线变化速度x10")电离线弯曲演化速率1(rad/s)
+#define FIELD_MORPH_R2 13.5       // — 速率2(两频叠加=不规则柔摆, 非整条同步摆动)
+#define FIELD_BEND_AMP 0.5        // (#14967风主令)"曲线弯曲太多, 减半" — 横向偏移幅度系数
+#define FIELD_BEND_WL  2.0        // — "波长x2": 全部沿程空间频率减半(微抖/蜿蜒/演化波)
+#define FIELD_WALK_D   0.93       // — 随机游走相关长度同倍拉长(旧0.86, 波长×≈2更平滑)
 
 float ltHashF(float n){
     // 大seed(rnd()*1e5)直入sin会因float32精度输出彼此相关 → 多条丝角度趋同
@@ -29,29 +34,42 @@ float ltHashF(float n){
 // 蜿蜒路径(整条正弦弓形=「弯曲过于刻意」已删): 不规则随机游走(步长小, 前向
 // 衰减0.80 → 游走有惯性不碎) + 极小高频微抖 + 少数丝一处折角(kink)模拟真实
 // 放电方向突变; 总横向偏移约±5%通道长度。a→b, pts[0..N]。
-void ltPathF(float2 a, float2 b, float disp, float seedN, int N, inout float2 pts[33]){
+// (#14966风主令)tm=演化时钟(s): 静态哈希路径读作"静态曲线" → 叠加两频沿程正弦
+// 演化项(空间频率/相位/幅值按线自身种子固定, 时间相位低速推进), 整条线连续柔摆;
+// 端点仍锚定电极, 分支挂在主径pts[]上随之同步弯折。
+void ltPathF(float2 a, float2 b, float disp, float seedN, float tm, int N, inout float2 pts[33]){
     float2 dv = b - a;
     float ln = max(length(dv), 1e-5);
     float2 dir = dv / ln;
     float2 pr = float2(-dir.y, dir.x);
+    disp *= FIELD_BEND_AMP;   // (#14967风主令)弯曲幅度减半(游走/微抖/蜿蜒/折角/演化同基)
     float ph = ltHashF(seedN + 3.3) * 6.2831853;
     // 低频大尺度蜿蜒(随机幅值+随机周期): 真实放电丝先左右摆再回正; 与随机游走
     // 叠加后不再是整条正弦弓形(#14855实测「近直丝成平行直线」根因=旧路径只有
     // ±0.35disp的微抖, disp又只取5%通道长)
     float swA = disp * (0.18 + 0.30 * ltHashF(seedN + 61.0));
-    float swP = 1.7 + 2.6 * ltHashF(seedN + 79.0);
+    float swP = (1.7 + 2.6 * ltHashF(seedN + 79.0)) / FIELD_BEND_WL;   // (#14967)波长x2
     float kOn = ltHashF(seedN + 9.3) * float(N) / max(float(N), 1);   // 折角起点t
     // 折角: 真实闪电以连续抖动为主, 少数一处方向突变; 旧概率0.40+幅值0.55disp
     // → 大量90°方波转角(#14861实测"线框感"), 现降到0.26/0.33
     float kAmp = (ltHashF(seedN + 13.1) < 0.26 ? disp * 0.33 : 0.0)
                * (ltHashF(seedN + 23.7) < 0.5 ? -1.0 : 1.0);
+    // (#14966)演化项: 幅值按disp的0.12~0.30随机(#14967减半后总横向偏移约2.5~6%通道长,
+    // 远离#14948主径自交环路区); 两频正弦叠加使每条线连续柔摆
+    float mAmp = disp * (0.12 + 0.18 * ltHashF(seedN + 503.0));
+    float mPh1 = ltHashF(seedN + 411.0) * 6.2831853;
+    float mPh2 = ltHashF(seedN + 433.0) * 6.2831853;
+    float mSp1 = (1.0 + 2.0 * ltHashF(seedN + 457.0)) / FIELD_BEND_WL;   // (#14967)波长x2
+    float mSp2 = (2.0 + 4.0 * ltHashF(seedN + 479.0)) / FIELD_BEND_WL;   // —
     float acc = 0.0;
     for(int i = 0; i <= N; i++){
         float t = float(i) / max(float(N), 1);
-        acc = acc * 0.86 + (ltHashF(seedN + float(i) * 7.13) - 0.5) * disp * 0.52;
-        float micro = sin(ph + t * 11.0) * disp * 0.055;
-        float swoop = swA * sin(ph * 1.7 + t * swP);
-        pts[i] = a + dv * t + pr * (acc + micro + swoop + kAmp * saturate(t - kOn));
+        acc = acc * FIELD_WALK_D + (ltHashF(seedN + float(i) * 7.13) - 0.5) * disp * 0.52;
+        float micro = sin(ph + t * 11.0 / FIELD_BEND_WL + tm * FIELD_MORPH_R1 * 0.6) * disp * 0.055;
+        float swoop = swA * sin(ph * 1.7 + t * swP + tm * FIELD_MORPH_R2 * 0.4);
+        float morph = mAmp * (sin(mPh1 + t * mSp1 * 6.2831853 + tm * FIELD_MORPH_R1) * 0.75
+                              + sin(mPh2 + t * mSp2 * 6.2831853 + tm * FIELD_MORPH_R2) * 0.45);
+        pts[i] = a + dv * t + pr * (acc + micro + swoop + morph + kAmp * saturate(t - kOn));
     }
     pts[0] = a; pts[N] = b;   // 端点锚定(起点在电极面/终点或伙伴电极)
 }
@@ -86,11 +104,11 @@ float3 ltLineGlow(float2 p, float2 pts[33], int N, float ra, float rb, float sym
 // + 子分支一级(6段); rootA=根部电晕累积(球壳起点成簇处最亮), flareA=末端微弱余辉。
 void ltBundle(float2 p, float2 a, float2 b, float disp, float thickUV, float seedN,
               float sym, float fadeTip, float branchAmt, float branchLenF, int maxBranch,
-              float flareUv, inout float hotA, inout float coreA, inout float glowA,
+              float flareUv, float tm, inout float hotA, inout float coreA, inout float glowA,
               inout float flareA, inout float rootA){
     const int N = 24;
     float2 pts[33];
-    ltPathF(a, b, disp, seedN, N, pts);
+    ltPathF(a, b, disp, seedN, tm, N, pts);
     float3 hg = ltLineGlow(p, pts, N, thickUV, thickUV * 0.38, sym, fadeTip, seedN);
     hotA += hg.x; coreA += hg.y; glowA += hg.z;
     float2 dvR = p - a;                                   // 根部电晕(喷流起点)
@@ -118,7 +136,7 @@ void ltBundle(float2 p, float2 a, float2 b, float disp, float thickUV, float see
         float tl = length(b - a);
         float blen = tl * branchLenF * (0.55 + 0.85 * ltHashF(seedN + 33.0 + float(bi)));
         float2 bp[33];
-        ltPathF(bs, bs + bd * blen, disp * 0.45, seedN + 100.0 + float(bi) * 17.3, 8, bp);
+        ltPathF(bs, bs + bd * blen, disp * 0.45, seedN + 100.0 + float(bi) * 17.3, tm, 8, bp);
         float bt = thickUV * 0.72;   // 分支加粗(旧0.55: 细分支被AA断成虚点#14857/#14861)
         float3 hb = ltLineGlow(p, bp, 8, bt, bt * 0.25, sym, fadeTip * 0.6, seedN + 130.0 + float(bi) * 3.1);
         hotA += hb.x * 0.8; coreA += hb.y * 0.75; glowA += hb.z * 0.6;
@@ -137,7 +155,7 @@ void ltBundle(float2 p, float2 a, float2 b, float disp, float thickUV, float see
             float c2 = cos(a2), s2v = sin(a2);
             float2 d2 = float2(tg2.x * c2 - tg2.y * s2v, tg2.x * s2v + tg2.y * c2);
             float2 sp[33];
-            ltPathF(s2, s2 + d2 * blen * 0.55, disp * 0.34, seedN + 200.0 + float(bi) * 13.1, 6, sp);
+            ltPathF(s2, s2 + d2 * blen * 0.55, disp * 0.34, seedN + 200.0 + float(bi) * 13.1, tm, 6, sp);
             float3 hs = ltLineGlow(p, sp, 6, bt * 0.6, bt * 0.18, sym, fadeTip * 0.4, seedN + 230.0 + float(bi) * 7.7);
             hotA += hs.x * 0.5; coreA += hs.y * 0.45; glowA += hs.z * 0.38;
         }
@@ -283,7 +301,7 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
             float thick = (mb > 0 ? max(5.2, 6.8 * fbri) : max(4.2, 5.4 * fbri)) / Rpx;
             float hotA = 0.0, coreA = 0.0, glowA = 0.0, flareA = 0.0, rootA = 0.0;
             ltBundle(p, st, en, disp, thick, s + ltHashF(Tm * 3.1 + s) * 57.0, 0.0, 0.42,
-                     bAmt, 0.34, mb, flareUv, hotA, coreA, glowA, flareA, rootA);
+                     bAmt, 0.34, mb, flareUv, uTime, hotA, coreA, glowA, flareA, rootA);
             // 一条线一次闪烁: 亮度=余晖衰减 + CS事件刚发生的冲击(pulse), 贯通期降半
             float bri = (0.55 + 0.85 * vis + pulse * 0.45) * fbri * coronaScale * densNorm;
             float cov = clamp(coreA * 0.9 + glowA * 0.5 + hotA * 1.2, 0.0, 1.5);
@@ -344,8 +362,10 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
                 // (#14948实测标定)旧 disp=14-32%通道长 ⇒ 主径自交成多边形环路(线框感);
                 // 真实云地闪横向摆幅≈5~12%长 → 细密锯齿不回头。线宽按截图量测定标:
                 // p空间值≡屏幕全宽px, 旧28-44"太粗", 7-12仅≈3px亮核(线框), 取9-16px
+                // (#14966)贯通弧寿命仅0.2s(#14902) ⇒ 演化时钟再推进1.6×, 使该窗口内
+                // 相位程≈2.7/4.3rad(通道全程可见蜿蜒流动); 单电场丝用基准速率
                 ltBundle(p, aa, bb2, len * (0.05 + 0.07 * h), max(9.0, 16.0 * ltHashF(js)) / Rpx,
-                         js, 1.0, 1.0, bAmt, 0.40, maxBr, flareUv, hotA, coreA, glowA, flareA, rootA);
+                         js, 1.0, 1.0, bAmt, 0.40, maxBr, flareUv, uTime * 1.6, hotA, coreA, glowA, flareA, rootA);
                 float bri = fadeS * (1.00 + 0.45 * ltHashF(js + 7.0));
                 // 辉光加权抬高(旧glow*0.6 ⇒ 只见1-3px亮线"线框", 无电离光晕)
                 float cov = clamp(coreA * 0.9 + glowA * 1.6 + hotA * 1.4, 0.0, 2.2);

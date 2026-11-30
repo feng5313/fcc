@@ -1193,7 +1193,8 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
     // (#2919)电场(sv7)专属默认 — 旧闪电归一化与显式 textureIndex=7 同口径: 必须在
     // 上面类型通用默认(mass/sizeBase/lifeBase/speedBase/max/emitRate)之后应用,
     // 否则被流光默认冲掉; json显式字段在下方rdF覆盖获胜。语义: 强度500万伏/米/
-    // 充能10s/平均电离3Hz/质量0(同轻飘物浮态)/本体12px不显示/固定位置精确点/常驻寿命
+    // 充能10s/平均电离3Hz/质量0(同轻飘物浮态)/本体12px不显示/全图发射(风主新令,
+    // 旧固定位置)/常驻寿命
     if (isFieldEmitter) {
         cfg.vfxA = kFieldBlinkDefaultHz;
         cfg.vfxB = kFieldDefaultStrengthKV;
@@ -1207,11 +1208,12 @@ static particles::EmitterConfig rpcMakeEmitter(const json& args) {
         cfg.speedOverride = 2.0f;
         cfg.lifeOverride = 12.0f;   // (#14899风主令)默认寿命12s(旧30)
         cfg.fieldRangePx = 0.0f;    // (#14903)默认影响范围0=按电场强度自动计算
-        cfg.emitPositionMode = 4;   // 固定位置
-        cfg.posX = cfg.posY = cfg.posZ = 0.0f;
-        cfg.sizeX = cfg.sizeY = cfg.sizeZ = 0.0f;   // 精确点(半径槽=影响范围语义)
+        cfg.emitPositionMode = 0;   // 全图(风主新令, 旧固定位置)—电极散布整幅图
+        // 出生域沿用上方通用全图盒(Box 900×560×60); 面板槽位每帧由
+        // applyEmitterPose case0刷成图片实域(sw*0.8/sh*0.8), 半径槽不参与散布
         cfg.emitRate = 2.0f;
-        cfg.maxParticles = 1;   // 一个电场=一个电极球(多粒同固定点会叠成死白团#14861)
+        cfg.maxParticles = 12;  // 非固定位置默认12(风主新令, 多电极跨图异性放电);
+                                // 固定位置=1见particle_ui.fieldCountDefaultForMode
     }
     // #8865(风主"所有参数默认值都应可API修改"): 类别通用默认值(register_type
     // defaults={字段=值}) — 硬编码默认之后/json覆盖之前应用(json显式字段获胜)

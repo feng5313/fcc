@@ -860,17 +860,25 @@ static float sparkBlinkDefault(int sv) {
   return 0.0f;     // 其余+流星: 恒亮
 }
 
+// (#2919)电场默认最大粒子数按发射位置分档 — 单一来源(风主新令: 非固定位置默认12):
+//   固定位置=1(同精确点叠成死白团#14861); 其余(全图/顶部/底部/逆风侧/全屏)=12
+//   (多电极散布跨图, 天然形成正负异性贯通放电)。上限见particleCountCapOf(#14899=30)
+static int fieldCountDefaultForMode(int mode) {
+  return mode == 4 ? 1 : 12;
+}
+
 // (#2919) 流光·电场(sv7)变体默认 — setPanelVariant/switchVariant/restoreDefaults
 // 三路径 + RPC共用单一来源。语义:
-//   发射位置=固定位置精确点(半径滑条=影响范围, 非出生散布; 0=按强度自动)
+//   发射位置=全图(风主新令, 旧固定位置); 「半径」滑条恒=影响范围(非出生散布;
+//   0=按强度自动), 切到固定位置时该精确点才作电极位
 //   质量0(同轻飘物浮态漂浮), 大小=粒子本体(超导体, 默认不显示)
 //   vfxA=平均电离频率 / vfxB=电场强度(万伏/米) / vfxC=充能时间(秒) / vfxD=辉光亮度
 static void applySparkFieldDefaults(int& count, int& mode, float& rate, float& size,
                                     float& life, float& speed, float& mass,
                                     float& radius, float& vfxA, float& vfxB,
                                     float& vfxC, float& alpha) {
-  count = 1;   // 默认一个电场=一个电极球(多粒叠加会成死白团#14861); 上限见particleCountCapOf(#14899=30)
-  mode = 4;    // 固定位置(#14903风主重申默认)
+  mode = 0;    // 全图(风主新令)
+  count = fieldCountDefaultForMode(mode);
   rate = 2.0f;
   life = 12.0f;                 // (#14899风主令)默认寿命12s(旧30顶格→重生周期太长不便观察)
   size = particles::kFieldBodySizePx;
@@ -1565,7 +1573,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {  // GL/emitter结�
     particleCount_ = 300; // 默认最大粒子数 300
     paramEmitRate_ = 10.0f;
     paramLife_ = 3.0f; // 流光类型默认寿命3秒 (光影sv0变体切换时覆盖为30无限)
-    emitPositionMode_ = 0; // 流光默认全图发射 (光影sv0/电场sv7固定位置、流星sv8顶部另有专属默认)
+    emitPositionMode_ = 0; // 流光默认全图发射 (电场sv7默认同为全图·12粒; 光影sv0固定位置、流星sv8顶部另有专属默认)
     vfxA_ = 0.0f; // 闪烁频率默认0=恒亮 (星芒/十字/六角默认12, 萤火虫1.2, 电场=平均电离频率kFieldBlinkDefaultHz=2)
     // 流光开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电场/流星/喷溅)
     paramTexIdx_ = 0;
@@ -4108,6 +4116,12 @@ void ParticleUI::renderUI() {
         // → 静物摆放默认: 最大粒子数1 / 寿命30顶格(cs_emit≥29.9=1e5无限常驻) /
         // 位置居中(0.5,0.5) / 半径0(精确点+免物理冻结)。随后下方owner job内
         // 重断言后rebuild(防排队job覆盖)。
+        // (#2919)电场(sv7)发射位置切换 — 最大粒子数随位置分档(固定位置1/其余12):
+        // 全图多电极才能跨图异性放电, 固定位置多粒会叠在同一点成死白团(#14861)。
+        // 下方rebuildCurrentSlotEmitter按新粒数重建, 与滑条显示一致。
+        if (selectedType_ == (int)ParticleType::Spark &&
+            paramTexIdx_ == particles::kSparkFieldVariant + 1)
+          particleCount_ = fieldCountDefaultForMode(emitPositionMode_);
         reassertPlacementDefaults();
         // 切到全屏(5)时把面板「光照强度」参数置1 — 全屏粒子
         // 显示在桌面暗底上, 面板默认/图片亮底调校值会偏暗; 直接改面板滑条
