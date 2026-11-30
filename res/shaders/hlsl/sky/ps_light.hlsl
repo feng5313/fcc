@@ -138,8 +138,11 @@ float3 sceneLight(float3 disp) {
     float adapt = clamp(0.45 / max(meanLum, 0.06), 0.55, 2.2);
     inten *= lerp(1.0, adapt, nightF * 0.85);
 
-    // 风暴压暗 (与天空同族, 略浅保持画面可读)
-    float storm = lerp(1.0, 0.52, stormF);
+    // (#14948根修) 旧"风暴压暗" storm=lerp(1,0.52,stormF) 与 #2873 的 cloudShadowMul
+    // 双重计入同一云量遮挡(cov>0.55  Legacy × march物理遮挡) ⇒ 满铺云照片被压到
+    // ≈1/3亮度(风主"有天空的图片全图显示为半透明/切图后图片完全不显示")。遮挡量
+    // 唯一权威=shK(下方按显示域直乘, cov/den/thk拉满仍收敛地板0.1, #2873语义不变);
+    // stormF 只保留色彩语义(sat 去饱和), 不再参与亮度链。
 
     // 闪电瞬时打光 (#9632): 夜间效果最显著
     float flashTint = 0.0;
@@ -160,7 +163,7 @@ float3 sceneLight(float3 disp) {
     // (ps_sky lin*exposure / ocean skTonemap(col,exposure)), 天空投到
     // 场景的光强与之成正比 — 曝光调节时图片亮度与天空海洋同步变化
     float3 lin = pow(saturate(disp), 2.2);
-    lin *= lerp(1.0, inten * tint * storm * exposure, lightInfl);
+    lin *= lerp(1.0, inten * tint * exposure, lightInfl);   // (#14948) storm 已删(见上), 遮挡只由 shK
     float3 g = pow(saturate(lin), 1.0 / 2.2);
     // (#2873③ 风主令) 云影遮挡按**显示域**压暗 — 快路径 (lightKGOn) gamma 往返
     // 已折叠, shK 本就直乘显示值; 旧式乘在线性域使两路相差 γ^2, 满铺厚云场景

@@ -4625,15 +4625,17 @@ void frame() {
                     const float inten =
                         expf(-0.045f * powf((std::max)(cb.turbidity, 0.0f), 1.3f)) *
                         (1.0f + 0.6f * golden * clean);
-                    const float storm = 1.0f + (0.52f - 1.0f) * stormSm;
+                    // (#14948根修) 旧 storm=lerp(1,0.52,stormSm) 与 ps_light cloudShadowMul
+                    // 双重计入云量遮挡 ⇒ 满铺云照片只剩≈1/3亮度; 遮挡唯一权威=shK(GPU侧),
+                    // CPU快路径同式删除该乘子(两侧保持数学等价)。
                     const float wDusk = duskF * 0.9f;
-                    const float tint[3] = {1.0f + (1.14f - 1.0f) * wDusk,
+                    float tint[3] = {1.0f + (1.14f - 1.0f) * wDusk,
                                            1.0f + (0.72f - 1.0f) * wDusk,
                                            1.0f + (0.42f - 1.0f) * wDusk};
                     const float L = cb.lightInfluence;
                     float* r17 = &cbLight.cloudWind2[0];   // r17 复用 (ps_light 视角
                     for (int ci = 0; ci < 3; ci++) {        // = kG.xyz/w, 与 ps_sky
-                        const float k0 = inten * tint[ci] * storm * cb.exposure;  // 云风域各自 Map 写)
+                        const float k0 = inten * tint[ci] * cb.exposure;  // 云风域各自 Map 写)
                         const float kEff = 1.0f + (k0 - 1.0f) * L;   // lerp(1,k0,L)
                         r17[ci] = powf(kEff, 1.0f / 2.2f);
                     }
