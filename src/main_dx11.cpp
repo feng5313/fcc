@@ -1040,10 +1040,14 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         g_viewer.needsUpdate = true;
         break;
     case WM_SETFOCUS:
+        dbgPrint("[焦点] WM_SETFOCUS 获得键盘焦点 pid=%lu\n",
+                 GetCurrentProcessId());
         g_fccKeyboardFocusLost = false;
         inputOnFocusChanged(true);
         break;
     case WM_KILLFOCUS:
+        dbgPrint("[焦点] WM_KILLFOCUS 失去键盘焦点 pid=%lu\n",
+                 GetCurrentProcessId());
         g_fccKeyboardFocusLost = true;
         inputOnFocusChanged(false);
         break;
@@ -4453,7 +4457,15 @@ static int mainImpl(int argc, char** argv) {
     // (#2595 Phase3) FCC_HEADLESS=1: 窗口不显示(金标准无人值守跑批) —
     // 渲染循环/物理/快照退出链零影响(隐藏窗口照常Present/UPLW), 无桌面干扰
     static const bool s_headless = [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
-    if (!deferShow && !s_headless) ShowWindow(g_hwnd, SW_SHOWNORMAL);
+    // (#2925) --exit-sec 调试/自动测试模式: 窗口显示但不激活 — SW_SHOWNORMAL
+    // 会激活窗口并抢走用户当前应用(编辑器/浏览器)的键盘焦点, 用户继续打字的
+    // 击键全部路由给本实例(窗口真实持有焦点, 焦点门卫必然放行) = "后台实例
+    // 响应其它应用输入导致状态混乱"的根因。SW_SHOWNOACTIVATE 不抢焦点, 键盘
+    // 焦点保持用户原应用; 自动测试注入(PostMessage WM_KEYDOWN)不依赖激活,
+    // 渲染(Present/DComp/UPLW)与截图不依赖激活, 照常工作。
+    if (!deferShow && !s_headless)
+        ShowWindow(g_hwnd, g_debugExitSec > 0 ? SW_SHOWNOACTIVATE
+                                              : SW_SHOWNORMAL);
 
     // ---- (#2345) WARP首图先行·阶段2(窗口后上屏) ----
     // 阶段1(main首行后台)已就绪则上屏(~5ms) — 用户~0.3s看到图;
