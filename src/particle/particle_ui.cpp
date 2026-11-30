@@ -6649,6 +6649,16 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
   // (任何g_particleSystem解引用都会崩溃)。
   if (!g_particleSystem)
     return;
+  // 空列表=切到「无粒子数据」的图 — 面板身份状态(预设/当前槽/发射器id)必须在**调用
+  // 线程**(主线程=渲染UI同线程)同步复位, 再路由owner清场。否则同帧稍后执行的自动
+  // 持久化块(renderUI「有预设/有发射器」判据)读到上一张图的残留 currentPreset_/
+  // emitterIds_ → 把上一图的配置写进本图 .fcc.json, scope变化又按 lastAppliedSettings_
+  // 重建发射器 = "切图后电场粒子传递到下一张图片"(风主令: 无数据图不得带过来)。
+  if (list.empty()) {
+    currentPreset_ = -1;
+    currentSlot_ = 0;
+    emitterIds_.clear();
+  }
   // GL/emitter结构变更归owner线程(粒子GL专用线程)
   if (!onParticleOwnerThread() && particleRouteActive())
     return particleRunOnOwner([this, list] { applySettingsList(list); });
