@@ -1388,6 +1388,22 @@ static bool rpcDebug(const char* op, const nlohmann::json& args,
         }
         return true;
     }
+    if (!strcmp(op, "assoc_list")) {
+        // 设置页"文件关联"列表实际数据(与渲染完全同源快照) — 运行期真实状态
+        nlohmann::json groups = nlohmann::json::array();
+        for (const auto& g : settingsAssocListForDebug()) {
+            nlohmann::json jg;
+            jg["group"] = g.group;
+            jg["fromPlugin"] = g.fromPlugin;
+            jg["exts"] = g.exts;
+            groups.push_back(jg);
+        }
+        out["groups"] = groups;
+        out["plugins_scanned"] = PluginHost::instance().pluginsScanned();
+        out["registered_version"] =
+            (uint64_t)PluginHost::instance().registeredExtensionsVersion();
+        return true;
+    }
     (void)args;
     out["error"] = std::string("debug: unknown op '") + op + "'";
     return true;

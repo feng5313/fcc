@@ -277,3 +277,12 @@ LocalPkgResult addLocalPkgDir(const std::string& dirU8);
 LocalPkgResult removeLocalPkgDir(const std::string& dirU8);
 // 已注册本地目录清单(kind: "extension"(默认) | "plugin")
 std::vector<std::string> localPkgDirs(const std::string& kind = "extension");
+
+// debug-server 查询: 设置页"文件关联"列表实际数据（与 renderFileAssociationSection
+// 完全同源的数据快照; rpcDebug op=assoc_list 消费 — 运行期真实状态, 非日志旁证）
+struct SettingsAssocListDebug {
+    const char* group;              // 组标题
+    std::vector<std::string> exts;  // 实际将渲染的扩展名列表
+    bool fromPlugin;                // true=动态"插件"组(插件自声明格式)
+};
+std::vector<SettingsAssocListDebug> settingsAssocListForDebug();

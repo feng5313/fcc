@@ -8586,3 +8586,18 @@ void renderAssocPrompt() {
     }
   }
 }
+
+// ============================================================================
+// debug-server 关联列表查询 (rpcDebug op=assoc_list 消费)
+// 与 renderFileAssociationSection 完全同源的数据快照: 运行期真实状态
+// ============================================================================
+std::vector<SettingsAssocListDebug> settingsAssocListForDebug() {
+    std::vector<SettingsAssocListDebug> r;
+    // 三静态组 — 与渲染同源(图片/视频/音乐)
+    r.push_back({"图片", getImageExts(), false});
+    r.push_back({"视频", getVideoExts(), false});
+    r.push_back({"音乐", getMusicExts(), false});
+    // 动态"插件"组 — getPluginOnlyExts 同源(纯插件格式, 排除静态并集)
+    r.push_back({"插件", getPluginOnlyExts(), true});
+    return r;
+}
