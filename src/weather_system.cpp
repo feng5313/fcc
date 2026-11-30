@@ -898,6 +898,8 @@ void syncWeatherParticles(float dt) {
     static float s_boltFX = 0.5f;       // bolt事件专属闪点(图片UV)
     static float s_boltFY = 0.18f;
     static bool s_boltReloc = false;    // bolt事件换了闪点(下方电极段据此清旧对)
+    static float s_boltTilt = 0.0f;     // (#14948)本事件通道倾角rad(0=垂直向下,正=右偏)
+    static float s_boltLenK = 1.0f;     // (#14948)本事件通道长度系数0.45~1.25
     if (p.lightning > 1e-4f) {
         static std::mt19937 s_rng(0x21005eed);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
@@ -930,6 +932,14 @@ void syncWeatherParticles(float dt) {
             s_boltFY = g_state.flashY;
             s_boltWin = 0.05f;                   // (#14956)单次发射脉冲窗(每侧恰1粒, maxParticles=1); 无回击补发
             s_boltReloc = true;                  // 新闪点: 下方电极段据此清旧对(见该段注释)
+            // (#14948风主令)通道方向/长度逐事件随机 — 旧固定"闪点正下方0.52屏高"⇒
+            // 每次都是同一根竖直通道。常规±34°摆动, 22%概率叠加0.6~1.1rad大斜角
+            // (斜击/近水平云间通道), 长度0.45~1.25×基准。
+            float tilt = (u01(s_rng) - 0.5f) * 1.19f;
+            if (u01(s_rng) < 0.22f)
+                tilt += (u01(s_rng) < 0.5f ? -1.0f : 1.0f) * (0.6f + 0.5f * u01(s_rng));
+            s_boltTilt = tilt;
+            s_boltLenK = 0.45f + 0.8f * u01(s_rng);
         }
     }
 
@@ -1229,11 +1239,20 @@ void syncWeatherParticles(float dt) {
         const float bsh = (psH > 16) ? (float)psH : sh;   // pos域高
         const float bx = (s_boltFX - 0.5f) * bsw;
         const float by = (0.5f - s_boltFY) * bsh;
-        const float boltLen = 0.52f * bsh;
-        float yNeg = by;                     // 负极=闪点(FS在负极侧画贯通主线)
-        float yPos = by - boltLen;           // 正极(下方, 通道下端)
-        if (yPos < -0.46f * bsh) { yPos = -0.46f * bsh; yNeg = yPos + boltLen; }
-        if (yNeg > 0.46f * bsh) { yNeg = 0.46f * bsh; yPos = yNeg - boltLen; }
+        // (#14948风主令)通道按本事件随机倾角/长度展开的斜段(旧固定竖直 ⇒ 单一形态):
+        // pos域y向下为负, 倾角正值向右偏。两端整体平移保持间距不变(钳制不得缩短通道,
+        // 否则 fieldRangePx/画布扩幅与贯通判据失配)。
+        const float boltLen = 0.52f * bsh * s_boltLenK;
+        float xNeg = bx, yNeg = by;                     // 负极=闪点(FS在负极侧画贯通主线)
+        float xPos = bx + sinf(s_boltTilt) * boltLen;   // 正极(通道另一端)
+        float yPos = by - cosf(s_boltTilt) * boltLen;
+        const float mL = -0.46f * bsw, mR = 0.46f * bsw, mB = -0.46f * bsh, mT = 0.46f * bsh;
+        float minx = xNeg < xPos ? xNeg : xPos, maxx = xNeg > xPos ? xNeg : xPos;
+        float miny = yNeg < yPos ? yNeg : yPos, maxy = yNeg > yPos ? yNeg : yPos;
+        if (minx < mL) { float d = mL - minx; xNeg += d; xPos += d; }
+        else if (maxx > mR) { float d = maxx - mR; xNeg -= d; xPos -= d; }
+        if (miny < mB) { float d = mB - miny; yNeg += d; yPos += d; }
+        else if (maxy > mT) { float d = maxy - mT; yNeg -= d; yPos -= d; }
         // 强度保持过电压比 k≈1.3~2.3(击穿300): 双方强度和=800~1400 <8000 ⇒
         // FS贯通主线数=1条(#14904"只有一条主线"), 且画布按物理过电压比取尺度
         // (与面板量程±5000无关) → 长度与原设计一致。
@@ -1263,15 +1282,15 @@ void syncWeatherParticles(float dt) {
             return c;
         };
         if (!lightValid) {
-            s_lightPosId = ps->addEmitter(mkField(bx + bsw * 0.02f, yPos, strength));
-            s_lightNegId = ps->addEmitter(mkField(bx, yNeg, -strength));
+            s_lightPosId = ps->addEmitter(mkField(xPos, yPos, strength));
+            s_lightNegId = ps->addEmitter(mkField(xNeg, yNeg, -strength));
         } else {
             particles::EmitterConfig& cp = ps->getEmitter(s_lightPosId);
             particles::EmitterConfig& cn = ps->getEmitter(s_lightNegId);
             cp.emitRate = lRate; cn.emitRate = lRate;
             cp.vfxB = strength; cn.vfxB = -strength;   // 强度随闪电强度滑条实时
-            cp.posX = bx + bsw * 0.02f; cp.posY = yPos;
-            cn.posX = bx; cn.posY = yNeg;
+            cp.posX = xPos; cp.posY = yPos;            // (#14948)随机斜段两端
+            cn.posX = xNeg; cn.posY = yNeg;
         }
     }
 }

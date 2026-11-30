@@ -98,7 +98,9 @@ void ltBundle(float2 p, float2 a, float2 b, float disp, float thickUV, float see
     float2 dvT = p - pts[N];                              // 空气中末端余辉(淡)
     flareA += exp(-dot(dvT, dvT) / max(flareUv * flareUv, 1e-6)) * 0.4;
 
-    int nb = clamp((int)(branchAmt * 5.0 + 0.5), 0, maxBranch);
+    // (#14948风主令)分支数逐事件随机2~maxBranch(旧=branchAmt*5固定条数, 贯通侧还被
+    // 闪烁频率门控成0 ⇒ "没有分支"); 弱场按branchAmt比例收缩
+    int nb = clamp((int)(branchAmt * (2.0 + 8.0 * ltHashF(seedN + 311.0)) + 0.5), 0, maxBranch);
     float frB = flareUv * 0.7;
     for(int bi = 0; bi < maxBranch; bi++){
         if(bi >= nb) break;
@@ -300,10 +302,12 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
     }
 
 
-    // ---- 4) 正负电场贯通放电(#14853/#14861/#14956): 特斯拉式丛状细丝束 ----
-    //     对称剖面(两端等宽等亮, 无起终点区别); 只在负极(S<0)绘制防双侧双线。
-    //     (#14956风主令)一次放电=一条线显示0.2s后随粒子销毁, **没有回击**;
-    //     通道按主链加粗提亮(天气闪电须一眼可见, 旧~5px细丝被云闪洗白)。
+    // ---- 4) 正负电场贯通放电(#14853/#14861/#14956/#14948): 异性放电最大强度形态加强版 ----
+    //     = **1条主线 + 随机2~10分支**的树状通道(细核: 屏幕全宽≈7-12px); 只在负极(S<0)
+    //     绘制防双侧双线; 一次放电显示0.2s后随粒子销毁, 无回击。
+    //     (#14948风主令)①旧主链28-44px + 端部13px核 ⇒ "太粗/起点更粗" → 细化收紧;
+    //     ②旧形态每30Hz重播种 ⇒ 0.2s内换形读作"快速交替闪现几条不同的线" → 改按**放电
+    //     事件**播种一次(arc起点量化), 全程形态恒定; ③分支不再受闪烁频率门控。
     if(arcLife > 0.0 && S < 0.0){
         // 画布p空间↔屏幕: 屏幕偏移 = p*(Rpx/2)(quad角点qo=±0.5, p=vUV*2-1) ⇒ 伙伴位移
         // 必须 ×2 换算到p空间, 否则贯通线只画出真实间距的一半(#14956实测症状"太短")。
@@ -311,42 +315,48 @@ void renderFieldIonization(inout float3 rgb, inout float alpha){
         float len = length(endp);
         if(len > 0.02 && r < len + 0.30){
             float fade = clamp(arcLife / FIELD_ARC_DUR, 0.0, 1.0);
-            // (#14904风主令)双方连线**连续电离**: 通道形态每帧高频重随机(30Hz)+亮度
-            // 用 fade^0.5 缓衰减(全0.2s保持电离态), 而不是单次闪光后立刻熄灭
-            float fadeS = sqrt(fade);
-            float aseed = seedN + len * 7.3 + ltHashF(floor(uTime * 30.0) + seedN) * 31.0;
+            float fadeS = sqrt(fade);                     // 全0.2s保持电离态(缓衰减)
+            // 事件级恒定种子: (uTime - arcAge)=本次放电起点时刻, 量化成事件键 ⇒ 同一
+            // 次放电内分支布局/蜿蜒完全不变(旧floor(uTime*30)每33ms换一套形态)
+            float evK = floor((uTime - (FIELD_ARC_DUR - arcLife)) * 4.0 + 0.5);
+            float aseed = seedN + len * 7.3 + ltHashF(evK + seedN) * 31.0;
             float2 tang = endp / max(len, 1e-4);
             float2 perp = float2(-tang.y, tang.x);
-            // (#14904风主令)贯通主线数按**双方电场强度绝对值之和**: ≥8000才3条,
-            // 越弱越少(弱场=1条) —— 旧固定4~8条导致"连线过于夸张密集";
-            // 每条最多5个小分支(ltBundle maxBranch=5, branchAmt亦随强度收缩)
+            // (#14948风主令)闪烁频率=0(天气闪电) ⇒ **单一主线**且按最大强度形态加强版
+            // (bAmt≈1 ⇒ 分支数随机2~10); 有闪频的面板电场对仍按双方强度和定主线数
+            // (#14904: ≥8000才3条, 弱场=1条)
             float sumS = abs(S) + abs(vFieldC.w);
             float sf = saturate(sumS / 8000.0);
-            int ns = clamp(1 + (int)(2.0 * sf + 0.5), 1, 3);
-            // (#14948风主令)闪烁频率=0 ⇒ 只要**一条异性放电线**: 不派生小分支
-            float bAmt = clamp(0.35 + 0.65 * sf, 0.0, 1.0) * step(0.05, blinkHz);
-            float flareUv = max(13.0 / Rpx, 1e-4);   // 端部辉光核(×2: p空间→屏幕为半幅)
+            float pairMode = step(0.05, blinkHz);
+            int ns = (pairMode > 0.5) ? clamp(1 + (int)(2.0 * sf + 0.5), 1, 3) : 1;
+            int maxBr = (ns == 1) ? 10 : 6;               // 单主线时分支树拉满(2~10)
+            float bAmt = (pairMode > 0.5) ? clamp(0.35 + 0.65 * sf, 0.0, 1.0)
+                                          : clamp(0.75 + 0.25 * h, 0.0, 1.0);
+            float flareUv = max(5.0 / Rpx, 1e-4);         // 端部核收紧(旧13/7 → "起点更粗"+气泡)
             for(int j = 0; j < 3; j++){
                 if(j >= ns) break;
                 float js = aseed + float(j) * 23.71;
                 float off = (float(j) - float(ns - 1) * 0.5) * len * 0.030;
-                // 两端收敛(丛状喷流): 中段横向张开, 端部并拢
+                // 两端收敛: 中段横向张开, 端部并拢到电极
                 float2 aa = tang * ballR * 0.6 + perp * off * 0.35;
                 float2 bb2 = endp - tang * len * 0.05 - perp * off * 0.35;
                 float hotA = 0.0, coreA = 0.0, glowA = 0.0, flareA = 0.0, rootA = 0.0;
-                ltBundle(p, aa, bb2, len * (0.16 + 0.20 * h), max(28.0, 44.0 * ltHashF(js)) / Rpx,
-                         js, 1.0, 1.0, bAmt, 0.36, 5, flareUv, hotA, coreA, glowA, flareA, rootA);
-                // 亮度沿0.2s缓衰减(全时长保持电离态); 主链整体提亮(#14956: 天气闪电须可见)
+                // (#14948实测标定)旧 disp=14-32%通道长 ⇒ 主径自交成多边形环路(线框感);
+                // 真实云地闪横向摆幅≈5~12%长 → 细密锯齿不回头。线宽按截图量测定标:
+                // p空间值≡屏幕全宽px, 旧28-44"太粗", 7-12仅≈3px亮核(线框), 取9-16px
+                ltBundle(p, aa, bb2, len * (0.05 + 0.07 * h), max(9.0, 16.0 * ltHashF(js)) / Rpx,
+                         js, 1.0, 1.0, bAmt, 0.40, maxBr, flareUv, hotA, coreA, glowA, flareA, rootA);
                 float bri = fadeS * (1.00 + 0.45 * ltHashF(js + 7.0));
-                float cov = clamp(coreA * 0.9 + glowA * 0.6 + hotA * 1.4, 0.0, 1.8);
+                // 辉光加权抬高(旧glow*0.6 ⇒ 只见1-3px亮线"线框", 无电离光晕)
+                float cov = clamp(coreA * 0.9 + glowA * 1.6 + hotA * 1.4, 0.0, 2.2);
                 densG += cov * fadeS;
                 float3 fc = lerp(glowC, coreC, clamp(coreA / max(coreA + glowA, 1e-4), 0.0, 1.0));
-                fc = lerp(fc, hotW, hotA * 0.75);
-                accG += fc * cov * bri * 3.4;
+                fc = lerp(fc, hotW, hotA * 0.85);
+                accG += fc * cov * bri * 3.2;             // 提亮(须一眼可见, 与光晕协同)
                 // 两端电极辉光对称(#14853: 无起终点区别 → 本端电晕与对端余辉同权重合并)
-                float ecov = clamp(rootA + flareA * 2.4, 0.0, 1.8) * fadeS;
-                densG += ecov * 0.55;
-                accG += lerp(tipC, float3(1.0, 1.0, 1.0), 0.4) * ecov * bri * 2.2;
+                float ecov = clamp(rootA * 0.8 + flareA * 1.2, 0.0, 1.4) * fadeS;
+                densG += ecov * 0.4;
+                accG += lerp(tipC, float3(1.0, 1.0, 1.0), 0.5) * ecov * bri * 1.5;
             }
         }
     }
