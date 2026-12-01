@@ -2615,9 +2615,13 @@ void renderFrame() {
             snprintf(zoomStr, sizeof(zoomStr), "%d%%", (int)std::round(zoomPct));
 
         // 尺寸显示：只显示原始尺寸（不显示降采样/小分辨率提示）
+        // (#2957 #15079) 编辑器画布旋转90°/270°: 信息栏分辨率=显示尺寸宽高互换
+        // (数据画布不变, 渲染GPU侧旋转 — 与主画面所见一致)
         char dimStr[64];
-        snprintf(dimStr, sizeof(dimStr), "%dx%d",
-                 v.currentNaturalW, v.currentNaturalH);
+        int dnW = v.currentNaturalW, dnH = v.currentNaturalH;
+        if (editor::isEditorActive() && editor::editorCtx().edViewRotated90())
+            std::swap(dnW, dnH);
+        snprintf(dimStr, sizeof(dimStr), "%dx%d", dnW, dnH);
 
         // FPS 始终显示（可点击切换模式）
         // suffix = volStr + posStr（FPS 之后的部分）
@@ -2698,8 +2702,11 @@ void renderFrame() {
                 default: break;
             }
             char edInfo[256];
+            // (#2957 #15079) 画布分辨率显示: 旋转90°/270°宽高互换(显示口径)
+            int dispCW = ectx.canvasW, dispCH = ectx.canvasH;
+            if (ectx.edViewRotated90()) std::swap(dispCW, dispCH);
             snprintf(edInfo, sizeof(edInfo), _("  [编辑] %s | %s:%dx%d | %s:%zu"),
-                     tn, _("画布"), ectx.canvasW, ectx.canvasH, _("图层"), ectx.layers.size());
+                     tn, _("画布"), dispCW, dispCH, _("图层"), ectx.layers.size());
             strcat(info, edInfo);
         }
         // (#2581) 超大字体自适应：信息栏高度随主字体行高(文字y=3起+底部余量)，
