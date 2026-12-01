@@ -1013,19 +1013,19 @@ public:
     ID3D11ShaderResourceView* m_deformSRV = nullptr;
     int m_deformVertexCount = 0;
     ID3D11Buffer* m_deformCB = nullptr;
-    bool m_deformCBReady = false;
 
     void setDeformBuffer(void* srv, int vertexCount) override {
         m_deformSRV = (ID3D11ShaderResourceView*)srv;
         m_deformVertexCount = vertexCount;
-        if (srv && !m_deformCBReady) {
+        // (#2948) DeformCB 无条件建(与有无 deform 无关) — renderMesh 每趟都要绑
+        // b1 覆盖他趟遗留, 见 renderMesh 内说明。
+        if (!m_deformCB) {
             D3D11_BUFFER_DESC cbd = {};
             cbd.Usage = D3D11_USAGE_DYNAMIC;
             cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             cbd.ByteWidth = 16;
             g_dx11.device->CreateBuffer(&cbd, nullptr, &m_deformCB);
-            m_deformCBReady = true;
         }
     }
 
@@ -1074,28 +1074,39 @@ public:
         ctx->VSSetConstantBuffers(0, 1, &m_cbufVS);
         ctx->PSSetConstantBuffers(0, 1, &m_cbufPS);
 
-        // 绑定GPU变形缓冲到VS (compute shader输出)
-        if (m_deformSRV && m_deformCBReady && m_deformVertexCount > 0) {
-            struct DeformCBData { uint32_t enabled; uint32_t count; float pad[2]; } dcb;
-            dcb.enabled = 1; dcb.count = (uint32_t)m_deformVertexCount; dcb.pad[0] = dcb.pad[1] = 0;
+        // (#2948根修) vs.hlsl 无条件声明 b1=DeformCB(g_DeformEnabled/g_VertexCount) 与
+        // t0=DeformBuffer。旧版仅在"曾经设过 deform SRV"时才绑 b1 → 无布料图片(多数
+        // 场景)CB 从未创建, b1 保留上一帧他趟遗留 —— 粒子 Mesh VS 的
+        // ParticleMeshVSParams(5920B, 首字 float 0.7)落在 b1 时 g_DeformEnabled≠0 且
+        // g_VertexCount≫网格顶点数 → VS 走 deform 分支采样未绑的 t0 → 全部顶点 xy
+        // 崩掉 → 底图一个像素都不写 → sceneTex alpha 恒0 → DComp PREMULTIPLIED
+        // 加性透出桌面 = "天空渲染后全图变半透明"(特效档必现; 特效禁用档不跑粒子故无)。
+        // 本趟用到的每个槽位都显式绑定: b1=自建 DeformCB(建失败则解绑, 未绑CB读0),
+        // t0=deform SRV 或 null。
+        if (!m_deformCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = 16;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_deformCB);
+        }
+        const bool deformOn = (m_deformSRV && m_deformVertexCount > 0 && m_deformCB);
+        struct DeformCBData { uint32_t enabled; uint32_t count; float pad[2]; } dcb;
+        dcb.enabled = deformOn ? 1u : 0u;
+        dcb.count = deformOn ? (uint32_t)m_deformVertexCount : 0u;
+        dcb.pad[0] = dcb.pad[1] = 0.f;
+        if (m_deformCB) {
             if (SUCCEEDED(ctx->Map(m_deformCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
                 memcpy(mp.pData, &dcb, sizeof(dcb)); ctx->Unmap(m_deformCB, 0);
             }
             ctx->VSSetConstantBuffers(1, 1, &m_deformCB);
-            ID3D11ShaderResourceView* srvs[] = { m_deformSRV };
-            ctx->VSSetShaderResources(0, 1, srvs);
         } else {
-            struct DeformCBData { uint32_t enabled; uint32_t count; float pad[2]; } dcb;
-            dcb.enabled = 0; dcb.count = 0; dcb.pad[0] = dcb.pad[1] = 0;
-            if (m_deformCBReady) {
-                if (SUCCEEDED(ctx->Map(m_deformCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-                    memcpy(mp.pData, &dcb, sizeof(dcb)); ctx->Unmap(m_deformCB, 0);
-                }
-                ctx->VSSetConstantBuffers(1, 1, &m_deformCB);
-            }
-            ID3D11ShaderResourceView* nullSRV[] = { nullptr };
-            ctx->VSSetShaderResources(0, 1, nullSRV);
+            ID3D11Buffer* nullCb = nullptr;   // 解绑=读0(deform关)
+            ctx->VSSetConstantBuffers(1, 1, &nullCb);
         }
+        ID3D11ShaderResourceView* srvs[] = { deformOn ? m_deformSRV : nullptr };
+        ctx->VSSetShaderResources(0, 1, srvs);
 
         ctx->PSSetShaderResources(0, 1, &tit->second.srv);
         // 采样器选择: nearestFilter优先 > tileMode > 默认线性
@@ -1107,42 +1118,7 @@ public:
         ID3D11BlendState* bs = (m_blendMode == 1 && m_eraseBlendState) ? m_eraseBlendState : m_blendState;
         ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
         applyRasterState(ctx);
-        // (#2948 临时诊断) 绘制用纹理 alpha 抽样 + blend/PS 身份打印
-        if (scenesnap::dbgProbeEnabled()) {
-            scenesnap::dbgProbeRes(tit->second.tex, "meshTex");
-            if (bs) {
-                D3D11_BLEND_DESC bd = {};
-                bs->GetDesc(&bd);
-                dbgPrint("[blend2948] bs=%p mBlend=%p mErase=%p en=%d sb=%d db=%d sba=%d dba=%d opRGB=%d opA=%d wm=%X ps=%p meshBlend=%d alpha=%.3f idx=%d\n",
-                         (void*)bs, (void*)m_blendState, (void*)m_eraseBlendState,
-                         (int)bd.RenderTarget[0].BlendEnable,
-                         (int)bd.RenderTarget[0].SrcBlend, (int)bd.RenderTarget[0].DestBlend,
-                         (int)bd.RenderTarget[0].SrcBlendAlpha, (int)bd.RenderTarget[0].DestBlendAlpha,
-                         (int)bd.RenderTarget[0].BlendOp, (int)bd.RenderTarget[0].BlendOpAlpha,
-                         (unsigned)bd.RenderTarget[0].RenderTargetWriteMask, (void*)m_ps,
-                         (int)m_blendMode, alpha, m.indexCount);
-            }
-        }
         ctx->DrawIndexed(m.indexCount, 0, 0);
-        if (scenesnap::dbgProbeEnabled()) {   // (#2948 临时诊断) 绘制后目标RT/几何取证
-            ID3D11RenderTargetView* rtv = nullptr;
-            g_dx11.context->OMGetRenderTargets(1, &rtv, nullptr);
-            ID3D11Resource* res = nullptr;
-            if (rtv) { rtv->GetResource(&res); scenesnap::dbgProbeRes(res, "postMesh"); }
-            D3D11_VIEWPORT vp = {}; unsigned nv = 1;
-            g_dx11.context->RSGetViewports(&nv, &vp);
-            D3D11_RECT srct = {}; UINT ns = 0;
-            g_dx11.context->RSGetScissorRects(&ns, nullptr);
-            if (ns) g_dx11.context->RSGetScissorRects(&ns, &srct);
-            bool scOn = ns > 0;
-            dbgPrint("[geo2948] postMesh idx=%d vp=%.0fx%.0f@%.0f,%.0f scissor=%d[%d,%d,%d,%d]\n",
-                     m.indexCount, vp.Width, vp.Height, vp.TopLeftX, vp.TopLeftY,
-                     (int)scOn, srct.left, srct.top, srct.right, srct.bottom);
-            if (res) res->Release();
-            if (rtv) rtv->Release();
-        }
-
-
 
         // 清理VS SRV绑定
         ID3D11ShaderResourceView* nullSRV[] = { nullptr };

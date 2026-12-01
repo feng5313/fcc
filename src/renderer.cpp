@@ -47,7 +47,6 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "photo_editor/editor_paint.h"   // (#2749) 调色范围并集蒙版GPU构建(线框/蒙版图层)
 
 #include "dx11_context.h"
-#include "scene_snapshot.h"   // (#2948 临时诊断) dbgProbeEnabled/dbgProbeRes
 #include "dx11_sky.h"  // drawTrailDebugOverlay (#2663 云轨迹交互显示)
 #include "warp_boot.h"   // (#2345) WARP先行期交互渲染前对齐
 extern "C" uint32_t dx11CreateColorTexture(int w, int h);
@@ -1679,14 +1678,10 @@ bool renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     bool drawn = false;
     renderImageViewFrame(winX, winY, fboW, fboH, &viewFresh, &drawn);
     // (#2834风主令) 退出编辑→看图无缝切换: 先用编辑模式的场景FB 1:1覆盖看图画面
-    if (scenesnap::dbgProbeEnabled())   // (#2948 临时诊断) 看图帧后主RT alpha
-        scenesnap::dbgProbeRes(g_dx11.sceneTex, "viewDone");
     // (遮住尚未用编辑后数据重渲的旧内容), 看图侧重渲完成即释放交接。
     // (#2847) 释放还须本帧真画了内容 — 否则空帧释放=透明帧上屏露桌面
     if (editor::drawExitHandoverFB(winX, winY, fboW, fboH, viewFresh && drawn))
         drawn = true;
-    if (scenesnap::dbgProbeEnabled())   // (#2948 临时诊断) handover 后主RT alpha
-        scenesnap::dbgProbeRes(g_dx11.sceneTex, "handoverDone");
     return drawn;
 }
 
