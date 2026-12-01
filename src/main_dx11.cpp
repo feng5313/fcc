@@ -6843,11 +6843,28 @@ static int mainImpl(int argc, char** argv) {
                                         g_viewer.zoomAnimating ||
                                         g_viewer.rotAnimating ||
                                         g_viewer.offsetAnimating;
+                // (#2959风主令#15084) 动态特效在场守卫: 回放帧只跳 img3d(+天空链),
+                // 海洋/水波/摆动/挂饰/粒子等 pass 照常执行 — 其底图与场景快照取自
+                // 缓存冻结帧, 与相邻真实渲染帧不同源 → 特效输出逐帧交替上屏 = 频闪
+                // (实测黄昏图海洋水面 mask 内亮度 ±40 跳变, FCC_PFX_OFF=1 归零)。
+                // 特效在场=画面本就逐帧变化, 回放省下的 img3d 换来错帧合成,
+                // 语义不成立 → 缓存整体失效, 逐帧真实渲染。
+                // 不含 dx11sky: 天空链本就在前缀缓存内(#2795 设计目标, 回放帧
+                // 与之同步跳过, 冻结与新鲜同域), 实测闪烁期天空区 range=0.21
+                // = 非闪烁源; 把它纳入守卫会让所有白天+天空特效图失去省电。
+                const bool pfxFxDynamic =
+                    dx11ocean::shouldRun() || dx11ripples::shouldRun() ||
+                    dx11sway::shouldRun() || dx11orn::shouldRun() ||
+                    weather::params().lightning > 0.001f ||
+                    (particles::g_particleSystem &&
+                     particles::g_particleSystem->lastRenderHadContent()) ||
+                    (particles::g_particleSystemFS &&
+                     particles::g_particleSystemFS->lastRenderHadContent());
                 const bool pfxDynamicContent =
                     editor::isEditorActive() ||
                     g_viewer.isVideo || g_viewer.isAnimatedGif ||
                     g_viewer.isMusic || s_pfxClothEver || !pfxStaticScene ||
-                    pfxGesture;
+                    pfxGesture || pfxFxDynamic;
                 bool pfxViewSame = !pfxDynamicContent && g_viewer.dimsLoaded &&
                                    s_pfxValid &&
                                    s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&
