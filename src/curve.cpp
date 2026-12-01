@@ -340,10 +340,14 @@ static PhysicsParams *currentImageSwitchOverride() {
 void setRuntimeClothEnabled(bool v) {
   g_config.clothEnabled = v;
   PhysicsParams *pp = currentImageSwitchOverride();
+  dbgPrint("[cloth] setRuntime v=%d cur=%s swActive=%d\n", v ? 1 : 0,
+           g_overlay.currentImage.c_str(), (pp && pp->swActive) ? 1 : 0);
   if (pp && pp->swActive) {
     pp->swCloth = v;
     g_overlay.save(g_overlay.currentImage);
-  } else {
+  } else if (g_overlay.currentImage.find("#p") == std::string::npos) {
+    // (#2923) 多页虚拟条目(#pN): 右键/热键切换仅运行时, 不更新全局默认
+    // (文档页默认关全图动感, 临时开启切走即恢复; 持久化走图片参数面板)
     systemPhysics().swCloth = v;
   }
 }
@@ -714,7 +718,10 @@ void OverlayState::setCurrentImage(const std::string &path) {
       bool prevHasSwitches = (prevPit != imagePhysics.end() && prevPit->second.swActive);
       // 只有当当前图片既无物理参数覆盖也无声浪参数覆盖且无效果开关覆盖时，
       // g_config代表全局值→更新默认值快照
-      if (!prevHasPhysics && !prevHasAirwave && !prevHasSwitches) {
+      // (#2923) 多页虚拟条目(#pN)的 g_config 含文档默认(全图动感强制关/右键
+      // 临时开), 不代表全局值 → 不参与默认快照, 防止污染全局
+      if (!prevHasPhysics && !prevHasAirwave && !prevHasSwitches &&
+          currentImage.find("#p") == std::string::npos) {
         // idleMult=0可能是由线框/水波/粒子等图片自动设置的(非用户选择, 非
         // 音乐模式默认也是0), 快照用临时副本, 不污染g_config
         bool prevHadCurves = hasSoftbodyCurves(currentCurves());
@@ -758,8 +765,18 @@ void OverlayState::setCurrentImage(const std::string &path) {
     // 效果开关 (#10838): 本图swActive覆盖全局, 否则恢复全局值
     if (pit != imagePhysics.end() && pit->second.swActive)
       pit->second.applySwitchesToConfig(g_config);
-    else
+    else {
       s_physicsDefaults.applySwitchesToConfig(g_config);
+      // (#2923) 多页虚拟条目(文档类, source 含 #pN): 全图动感默认关闭
+      // (不持久化; 右键菜单/热键可临时开启, 图片参数面板可持久化开启)
+      if (normPath.find("#p") != std::string::npos) {
+        g_config.clothEnabled = false;
+        dbgPrint("[cloth] virtual page default off: %s\n", normPath.c_str());
+      } else {
+        dbgPrint("[cloth] switches from defaults: %s cloth=%d\n",
+                 normPath.c_str(), g_config.clothEnabled ? 1 : 0);
+      }
+    }
 
     // 全图气动(idleMult)自动默认逻辑:
     // 当前图片有柔体线框 或 水波特效 或 激活粒子效果 + 无持久化声浪设置 → idleMult=0

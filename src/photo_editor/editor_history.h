@@ -65,6 +65,9 @@ struct Snapshot {
         bool isTextMask=false;
         bool locked=false; // 锁定状态(随图层持久化, 原图不再默认锁定)
         bool isImported=false; // 导入文件图层("合并图层"豁免, 结构原样保留)
+        int page=-1;           // (#2944/#14960) 页面归宿(undo/redo保留, 与名称前缀一致)
+        bool isTextLayer=false;                        // (#2947) 文本层身份(undo/redo保留)
+        std::vector<fccedit::TextItem> textItems;      // (#2947) 可编辑项(undo/redo保留; pixels=烘焙缓存)
         EditorAdjustData adjust; // 每图层调色参数 (需求#2734-6, undo/redo保留)
         // 动画帧属性+帧级元数据(undo/redo保留)
         bool isAnimationFrame=false;

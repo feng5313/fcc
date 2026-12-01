@@ -714,6 +714,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.name = extractAttr(tag, "name");
         info.fccType = extractAttr(tag, "fcc_type");
         info.curves = extractAttr(tag, "fcc_curves");
+        info.textboxes = extractAttr(tag, "fcc_textboxes");   // (#2947) 文本层可编辑项串
         // (#2820/#13997) 矢量图模式属性
         info.vstyles = extractAttr(tag, "fcc_vstyle");
         info.vectorMode = extractAttr(tag, "fcc_vector") == "1";
@@ -742,11 +743,30 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         }
         if (tag.find("visibility=\"hidden\"") != std::string::npos) info.visible = false;
         if (hasAttr(tag, "fcc_locked") && extractAttr(tag, "fcc_locked") == "1") info.locked = true;
+        // (#2944) 页面归宿 fcc_page(0-based; 缺失=-1 未标注)
+        {
+            auto pg = extractAttr(tag, "fcc_page");
+            if (!pg.empty()) info.page = std::atoi(pg.c_str());
+        }
         {
             auto x = extractAttr(tag, "x");
             auto y = extractAttr(tag, "y");
             if (!x.empty()) info.offX = std::atoi(x.c_str());
             if (!y.empty()) info.offY = std::atoi(y.c_str());
+        }
+        // (#2944图像层) 摆放缩放/旋转 + 自有标记(透传, 编辑器桥接用)
+        {
+            info.image = extractAttr(tag, "fcc_img") == "1";
+            info.imgEdited = extractAttr(tag, "fcc_img_edit") == "1";
+            info.imgHash = extractAttr(tag, "fcc_img_h");
+            info.imgBbox = extractAttr(tag, "fcc_img_bbox");
+            info.imgMat = extractAttr(tag, "fcc_img_m");
+            auto sx = extractAttr(tag, "fcc_scale_x");
+            auto sy = extractAttr(tag, "fcc_scale_y");
+            auto rot = extractAttr(tag, "fcc_rotation");
+            if (!sx.empty()) info.scaleX = (float)std::atof(sx.c_str());
+            if (!sy.empty()) info.scaleY = (float)std::atof(sy.c_str());
+            if (!rot.empty()) info.rotation = (float)std::atof(rot.c_str());
         }
         // 动画帧图层属性
         if (hasAttr(tag, "fcc_anim_frame") && extractAttr(tag, "fcc_anim_frame") == "1") {
@@ -1348,6 +1368,9 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
                              && layer.rgba.size() >= (size_t)layer.w * layer.h * 4);
         if (!vecPix && (layer.fccType == "curve" || layer.fccType == "curve-text")) continue;
         if (layer.w <= 0 || layer.h <= 0) continue;
+        // (#2923) 惰性层(空rgba: 非显示页文本层/惰性背景)无像素产出, 跳过合成 —
+        // 数据源在 textboxes/页背景poll, 下方 src/effectChain 假定满尺寸缓冲, 空则越界
+        if (!vecPix && layer.rgba.size() < (size_t)layer.w * layer.h * 4) continue;
         if (layer.isAnimationFrame) {
             if (animFrameSeen) continue; // 只合成首个动画帧
             animFrameSeen = true;
@@ -1437,6 +1460,9 @@ bool buildFcpEntries(int canvasW, int canvasH,
         e.crc32_val = fcpCrc32(e.data.data(), e.data.size());
         append(std::move(e), userData);
     };
+    // (#2923) 惰性层共享blank条目: 空rgba文本层(数据源在fcc_textboxes)保留层
+    // 条目引用 data/blank.png(与插件saveFcpProject needBlank机制同构)
+    bool needBlank = false;
 
     // 1. mimetype（必须第一个）
     {
@@ -1536,6 +1562,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
     for (size_t i = 0; i < layers.size(); i++) {
         const auto& l = layers[i];
         if (l.w <= 0 || l.h <= 0) continue;
+        bool blankRef = false;   // (#2923) 本层走共享blank条目(空rgba惰性文本层)
 
         // 动画帧图层: 像素已在 data/anim.avif 序列中, 只写 stack.xml 引用
         // inSeq判定=打包循环记录的packedInSeq(尺寸判定对画布化
@@ -1554,7 +1581,9 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 std::string tag = buf;
                 if (!l.visible) tag += " visibility=\"hidden\"";
                 tag += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
+                if (l.page >= 0) tag += " fcc_page=\"" + std::to_string(l.page) + "\"";   // (#2944)
                 if (!l.curves.empty()) tag += " fcc_curves=\"" + l.curves + "\"";
+                if (!l.textboxes.empty()) tag += " fcc_textboxes=\"" + l.textboxes + "\"";   // (#2947)
         // (#2820/#13997) 矢量图模式: 标记 + 每线框样式串
         if (l.vectorMode) tag += " fcc_vector=\"1\"";
         if (!l.vstyles.empty()) tag += " fcc_vstyle=\"" + l.vstyles + "\"";
@@ -1597,9 +1626,19 @@ bool buildFcpEntries(int canvasW, int canvasH,
             pix = pixBuf.data();
         } else {
             pix = l.rgba.data();
-            if ((size_t)l.w * l.h * 4 > l.rgba.size()) continue;
+            if ((size_t)l.w * l.h * 4 > l.rgba.size()) {
+                // (#2923) 空rgba惰性层: 文本层数据源在textboxes, 保留条目共享blank
+                // (原continue会整层丢失=用户文本数据损失); 无数据源的空层丢弃(原语义)
+                if (l.fccType != "text" || l.textboxes.empty()) continue;
+                needBlank = true;
+                blankRef = true;
+                pix = nullptr;
+            }
         }
-
+        std::string layerFile;
+        if (blankRef) {
+            layerFile = "data/blank.png";
+        } else {
         // AVIF优先(>64x64 有损q95, ≤64x64 无损), WebP交叉回退
         std::vector<uint8_t> encoded = encodeLayerRGBA(pix, l.w, l.h, webpQuality);
         if (encoded.empty()) {
@@ -1609,12 +1648,13 @@ bool buildFcpEntries(int canvasW, int canvasH,
         // 扩展名按实际编码格式 (avif / webp)
         const char* ext = "webp";
         if (avifc::isAvifData(encoded.data(), encoded.size())) ext = "avif";
-        std::string layerFile = "data/layer" + std::to_string(i) + "." + ext;
+        layerFile = "data/layer" + std::to_string(i) + "." + ext;
         {
             FcpOutEntry e;
             e.name = layerFile;
             e.data = std::move(encoded);
             emit(std::move(e));
+        }
         }
 
         std::string fccType = l.fccType.empty() ? "normal" : l.fccType;
@@ -1623,7 +1663,9 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (!l.visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
         stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";   // (#2749)
+        if (l.page >= 0) stackXml += " fcc_page=\"" + std::to_string(l.page) + "\"";       // (#2944) 页面归宿
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
+        if (!l.textboxes.empty()) stackXml += " fcc_textboxes=\"" + l.textboxes + "\"";   // (#2947) 文本层
         // (#2820/#13997) 矢量图模式: 标记 + 每线框样式串
         if (l.vectorMode) stackXml += " fcc_vector=\"1\"";
         if (!l.vstyles.empty()) stackXml += " fcc_vstyle=\"" + l.vstyles + "\"";
@@ -1639,14 +1681,43 @@ bool buildFcpEntries(int canvasW, int canvasH,
             stackXml += fbuf;
         }
         char buf[128];
-        snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n",
+        snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
                  l.opacity, l.offX, l.offY);
         stackXml += buf;
+        // (#2944图像层) 摆放缩放/旋转 + 自有标记(与插件侧 stack.xml 约定一致)
+        if (l.image) {
+            stackXml += " fcc_img=\"1\"";
+            if (!l.imgHash.empty()) stackXml += " fcc_img_h=\"" + l.imgHash + "\"";
+            if (!l.imgBbox.empty()) stackXml += " fcc_img_bbox=\"" + l.imgBbox + "\"";
+            if (!l.imgMat.empty()) stackXml += " fcc_img_m=\"" + l.imgMat + "\"";
+            if (l.imgEdited) stackXml += " fcc_img_edit=\"1\"";
+        }
+        if (l.image || l.scaleX != 1.f || l.scaleY != 1.f || l.rotation != 0.f) {
+            // %.9g: float 十进制无损往返(#2944 — %.6f/%.4f 往返 1ULP 抖动会让
+            // PDF 写回侧页签名量化翻边界, 未编辑页被误重写)
+            snprintf(buf, sizeof(buf),
+                     " fcc_scale_x=\"%.9g\" fcc_scale_y=\"%.9g\" fcc_rotation=\"%.9g\"",
+                     l.scaleX, l.scaleY, l.rotation);
+            stackXml += buf;
+        }
+        stackXml += "/>\n";
+
 
         done++;
         if (progress) progress((float)done / total * 0.7f, progressUser);
     }
     stackXml += "  </stack>\n</image>\n";
+    // (#2923) 惰性文本层共享的blank条目(全0画布PNG, 一次编码多处引用)
+    if (needBlank) {
+        std::vector<uint8_t> zero((size_t)canvasW * canvasH * 4, 0);
+        std::vector<uint8_t> blankPng = encodeLayerRGBA(zero.data(), canvasW, canvasH, webpQuality);
+        if (!blankPng.empty()) {
+            FcpOutEntry e;
+            e.name = "data/blank.png";
+            e.data = std::move(blankPng);
+            emit(std::move(e));
+        }
+    }
     {
         FcpOutEntry e;
         e.name = "stack.xml";

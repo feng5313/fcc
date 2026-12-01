@@ -37,6 +37,7 @@
 #include "../input_events.h"   // cb_input_inject_key: glfw→vk反查+事件注入
 #include "../main_dispatch.h"  // cb_input_inject_*: 主线程路由
 #include "../particle/particle_ui.h"  // v35: markRpcCallerLuaWorker转发
+#include "../file_association.h"  // v48: cb_register_system_association 走主体关联链
 #ifdef _WIN32
 #include "../platform_win32.h"  // v36: gpuInitLockAcquire/Release 锁桥
 #include "../watchdog.h"       // v38: 看门狗心跳桥(cb_watchdog_register/beat)
@@ -340,6 +341,57 @@ static void  cb_viewer_set_offset(float x, float y) {
     g_viewer.targetOffsetX = x; g_viewer.targetOffsetY = y;
     g_viewer.offsetAnimating = false;
     g_viewer.needsUpdate = true;
+}
+// v50 (#2946 拖拽闪烁取证): 拖拽手势态程序化注入 — 渲染/region/呈现队列
+// 走真实 isDragging 路径(物理 GetAsyncKeyState 无法被自动化合成)
+// v51 (#2946二轮): 激活时同步刷新 mouseDownTime — 主循环看门狗对
+// "物理左键未按下+mouseDownTime>0.5s"的 isDragging 每帧复位(真实拖拽
+// WM_LBUTTONDOWN 会持续刷新按下时刻), 合成注入不刷新会被 0.5s 内秒杀
+// → 上轮所有合成测试 drag 恒 false, isDragging=true 路径从未被覆盖
+// (RgnDiag drag=0 铁证)。刷新后连续注入(<0.5s 间隔)期间手势态稳定。
+static void  cb_viewer_set_dragging(bool active) {
+    g_viewer.isDragging = active;
+    if (active) g_viewer.mouseDownTime = platformGetTime();
+    g_viewer.needsUpdate = true;
+}
+// v52 (#2946二轮): 合成拖拽光标注入 — 渲染段拖拽即时重算(#2703风主令块)
+// 读物理 GetCursorPos, 合成 offset 每帧被锚定回静止光标(42帧截图零差异
+// 铁证)。本钩子激活注入位置: 渲染段改读注入坐标, offset=dragOffX+(注入
+// 光标-dragStartX), 与真实拖拽同公式同数据源。开启沿(非激活→激活且
+// isDragging)同步初始化 dragStart/dragOff(等效真实按下沿), 注入位置
+// 序列即光标轨迹。用法: set_dragging(true) → inject(x,y,true) 开启 →
+// 高频 inject(x,y,true) 更新(每<0.5s 配合 set_dragging(true) 防看门狗)
+// → 结束 set_dragging(false) + inject(0,0,false)。
+static void cb_viewer_inject_cursor(float x, float y, bool active) {
+    extern void fccSetDragCursorInject(bool, float, float);
+    static bool s_wasActive = false;   // 仅主线程语义(取证通道)
+    const bool opening = active && !s_wasActive;
+    if (opening && g_viewer.isDragging) {
+        // 开启沿: 等效 WM_LBUTTONDOWN 的按下时刻状态初始化
+        g_viewer.dragStartX = x;
+        g_viewer.dragStartY = y;
+        g_viewer.dragOffX = g_viewer.offsetX;
+        g_viewer.dragOffY = g_viewer.offsetY;
+        g_viewer.hasDragged = false;
+    }
+    s_wasActive = active;
+    fccSetDragCursorInject(active, x, y);
+    g_viewer.needsUpdate = true;
+}
+// v53 (#2946二轮取证): RPC合成拖拽三段沿 — 排队由主线程 processWin32Input
+// 消费并执行与真实键鼠**同一实现**(fccDragBeginAt/fccDragMoveTo), 覆盖输入侧
+// (含首次拖动 breakDisplayMode)与渲染段重算(注入光标)。任意线程可调。
+static void cb_viewer_drag_press(double x, double y) {
+    extern void fccRequestSynthDrag(int phase, double x, double y);
+    fccRequestSynthDrag(1, x, y);
+}
+static void cb_viewer_drag_move(double x, double y) {
+    extern void fccRequestSynthDrag(int phase, double x, double y);
+    fccRequestSynthDrag(2, x, y);
+}
+static void cb_viewer_drag_release(void) {
+    extern void fccRequestSynthDrag(int phase, double x, double y);
+    fccRequestSynthDrag(3, 0.0, 0.0);
 }
 static int   cb_viewer_get_rotation() { return g_viewer.rotation; }
 static void  cb_viewer_set_rotation(int r) { g_viewer.rotation = r; g_viewer.needsUpdate = true; }
@@ -2356,6 +2408,13 @@ static bool cb_register_format(const char* ext, int category) {
     dbgPrint("[Plugin] Registered format: %s (cat=%d)\n", ext, category);
     return true;
 }
+// v48 (#2940): 插件格式系统默认关联声明 — 主体侧走勾选同链(含UserChoice+
+// Hash), 「自动」开关/用户意愿门控内聚在 registerPluginFormatSystemDefault;
+// ext 由插件传入, 主体零格式知识。返回值见 fcc_plugin_api.h v48 注释。
+static int cb_register_system_association(const char* ext) {
+    if (!ext || !ext[0]) return 0;
+    return registerPluginFormatSystemDefault(ext);
+}
 static int cb_get_registered_formats(char* outBuf, int bufSize) {
     if (!outBuf || bufSize <= 0) return 0;
     std::string result;
@@ -3001,6 +3060,27 @@ static const char* cb_engine_rpc(const char* op, const char* jsonArgs) {
     return engine::engineRpcDispatch(op, jsonArgs);
 }
 
+// ---- v49: 查看器条目快照 (#2923 多页格式预览条通用数据源) ----
+// mainThreadSync 路由主线程读列表(条目变更均发生在主线程) → JSON →
+// 调用线程 thread_local 缓冲(调用方立即拷贝)。
+static const char* cb_get_viewer_entries() {
+    std::string json = fcc::mainThreadSync<std::string>([] {
+        int cur = 0;
+        auto snap = g_viewer.images.snapshotEntries(&cur);
+        nlohmann::json j;
+        j["count"] = (int)snap.size();
+        j["current"] = cur;
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& e : snap)
+            arr.push_back({{"src", e.source}, {"page", e.page}});
+        j["entries"] = arr;
+        return j.dump();
+    }, std::string());
+    static thread_local std::string s_viewerEntriesBuf;
+    s_viewerEntriesBuf = std::move(json);
+    return s_viewerEntriesBuf.c_str();
+}
+
 static thread_local std::string s_envStrBuf;
 static const char* cb_env_get_json(const char* name) {
     if (!name) return nullptr;
@@ -3137,6 +3217,11 @@ void PluginHost::buildHostApi() {
     m_hostApi->viewer_get_offset_x = cb_viewer_get_offset_x;
     m_hostApi->viewer_get_offset_y = cb_viewer_get_offset_y;
     m_hostApi->viewer_set_offset = cb_viewer_set_offset;
+    m_hostApi->viewer_set_dragging = cb_viewer_set_dragging;   // v50 (#2946)
+    m_hostApi->viewer_inject_cursor = cb_viewer_inject_cursor; // v52 (#2946二轮取证)
+    m_hostApi->viewer_drag_press = cb_viewer_drag_press;      // v53 (#2946二轮取证)
+    m_hostApi->viewer_drag_move = cb_viewer_drag_move;        // v53 (#2946二轮取证)
+    m_hostApi->viewer_drag_release = cb_viewer_drag_release;  // v53 (#2946二轮取证)
     m_hostApi->viewer_get_rotation = cb_viewer_get_rotation;
     m_hostApi->viewer_set_rotation = cb_viewer_set_rotation;
     m_hostApi->viewer_get_screen_size = cb_viewer_get_screen_size;
@@ -3451,6 +3536,10 @@ void PluginHost::buildHostApi() {
     m_hostApi->get_main_hwnd = cb_get_main_hwnd;
     // v46 — Node/Entity 引擎通用 JSON RPC(refine-plan P0)
     m_hostApi->engine_rpc = cb_engine_rpc;
+    // v48 — 插件格式系统默认关联(#2940: 插件声明意图, 主体勾选同链设默认,
+    // 「自动」开关/用户意愿门控内聚主体侧)
+    m_hostApi->register_system_association = cb_register_system_association;
+    m_hostApi->get_viewer_entries = cb_get_viewer_entries;  // v49 #2923 预览条条目快照
 }
 
 // ============================================================================
@@ -4357,6 +4446,9 @@ char* PluginHost::makeEditProjectForPath(const char* path) {
     if (!dot) return nullptr;
     std::string e = dot;
     for (auto& c : e) c = (char)tolower(c);
+    // 剥离虚拟页后缀: 扩展名之后遇到的 "#" 起即 #pN 后缀
+    auto hash = e.find('#');
+    if (hash != std::string::npos) e.resize(hash);
     const FccFileFormatPluginFuncs* ff = nullptr;
     auto it = m_extToPluginIdx.find(e);
     if (it != m_extToPluginIdx.end()) {
@@ -4369,6 +4461,7 @@ char* PluginHost::makeEditProjectForPath(const char* path) {
     }
     if (!ff) ff = v47FileFormatFuncs(m_plugins);
     if (!ff || !ff->make_edit_project) return nullptr;
+    // 原始 path(含 #pN)传给插件 — 插件自行解析页号
     const char* proj = ff->make_edit_project(path);
     if (!proj || !*proj) return nullptr;
     dbgPrint("[Plugin] 编辑工程已生成: %s\n", proj);
@@ -4382,6 +4475,9 @@ bool PluginHost::saveBackToSource(const char* srcPath, const char* projPath) {
     if (!dot) return false;
     std::string e = dot;
     for (auto& c : e) c = (char)tolower(c);
+    // 剥离虚拟页后缀(同 makeEditProjectForPath)
+    auto hash = e.find('#');
+    if (hash != std::string::npos) e.resize(hash);
     const FccFileFormatPluginFuncs* ff = nullptr;
     auto it = m_extToPluginIdx.find(e);
     if (it != m_extToPluginIdx.end()) {
@@ -4397,6 +4493,67 @@ bool PluginHost::saveBackToSource(const char* srcPath, const char* projPath) {
     int ok = ff->save_back_to_source(srcPath, projPath);
     dbgPrint("[Plugin] 写回源文件 %s: %s\n", srcPath, ok ? "成功" : "失败");
     return ok != 0;
+}
+
+// 通用多页页数查询: 扩展名→文件格式插件→page_count。路径可带 #pN 页
+// 后缀(虚拟条目), 后缀在扩展名之前剥离。
+int PluginHost::getPageCountForPath(const char* path) {
+    if (!path || !*path) return 0;
+    const char* dot = strrchr(path, '.');
+    if (!dot) return 0;
+    std::string e = dot;
+    // 剥离虚拟页后缀: 扩展名起点之后遇到的 "#p" 即后缀起点
+    auto hash = e.find('#');
+    if (hash != std::string::npos) e.resize(hash);
+    for (auto& c : e) c = (char)tolower(c);
+    const FccFileFormatPluginFuncs* ff = nullptr;
+    auto it = m_extToPluginIdx.find(e);
+    if (it != m_extToPluginIdx.end()) {
+        int idx = it->second;
+        if (idx >= 0 && idx < (int)m_plugins.size()) {
+            const auto& p = m_plugins[idx];
+            if (p.api && p.category == FCC_CAT_FILE_FORMAT)
+                ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+        }
+    }
+    if (!ff) ff = v47FileFormatFuncs(m_plugins);
+    if (!ff || !ff->page_count) return 0;
+    // 传给插件的路径剥掉 #pN 后缀(物理文件路径, 含扩展名)
+    std::string realPath(path);
+    auto hashPos = realPath.find("#p");
+    if (hashPos != std::string::npos) realPath.resize(hashPos);
+    const int n = ff->page_count(realPath.c_str());
+    dbgPrint("[PluginHost][pg] getPageCountForPath: ext=[%s] real=%s → %d\n",
+             e.c_str(), realPath.c_str(), n);
+    return n;
+}
+
+// 通用指定页提取: 剥 #pN 后缀后调插件 extract_page(pageIndex)。
+bool PluginHost::extractPageForPath(const char* path, int pageIndex,
+                                    uint8_t** outPixels, int* outW, int* outH) {
+    if (!path || pageIndex < 0 || !outPixels) return false;
+    const char* dot = strrchr(path, '.');
+    if (!dot) return false;
+    std::string e = dot;
+    auto hash = e.find('#');
+    if (hash != std::string::npos) e.resize(hash);
+    for (auto& c : e) c = (char)tolower(c);
+    const FccFileFormatPluginFuncs* ff = nullptr;
+    auto it = m_extToPluginIdx.find(e);
+    if (it != m_extToPluginIdx.end()) {
+        int idx = it->second;
+        if (idx >= 0 && idx < (int)m_plugins.size()) {
+            const auto& p = m_plugins[idx];
+            if (p.api && p.category == FCC_CAT_FILE_FORMAT)
+                ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+        }
+    }
+    if (!ff) ff = v47FileFormatFuncs(m_plugins);
+    if (!ff || !ff->extract_page) return false;
+    std::string realPath(path);
+    auto hashPos = realPath.find("#p");
+    if (hashPos != std::string::npos) realPath.resize(hashPos);
+    return ff->extract_page(realPath.c_str(), pageIndex, outPixels, outW, outH);
 }
 
 bool PluginHost::isExtensionSupported(const std::string& ext) const {

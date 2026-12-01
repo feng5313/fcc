@@ -78,6 +78,12 @@ public:
     char* makeEditProjectForPath(const char* path);
     // 编辑保存后写回源文件(由宿主从工程 metadata fcc_edit_source 键取源路径)
     bool saveBackToSource(const char* srcPath, const char* projPath);
+    // 多页格式页数查询(通用, 零插件格式知识): 返回 page_count, <1=单文件/
+    // 无插件支持。列表层据此把多页文件展开为逐页虚拟条目。
+    int getPageCountForPath(const char* path);
+    // 提取多页文件指定页(0-based)像素(通用): 走插件 extract_page。
+    bool extractPageForPath(const char* path, int pageIndex,
+                            uint8_t** outPixels, int* outW, int* outH);
     // Check if any plugin supports a given file extension
     bool isExtensionSupported(const std::string& ext) const;
     // All plugin-registered extensions — 锁内拷贝快照: 登记发生在插件加载

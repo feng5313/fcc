@@ -6,12 +6,15 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <nlohmann/json.hpp>
 
 #include "cache_paths.h"  // fccEnsureHiddenDir: .fcc_cache 目录隐藏属性
+#include "plugins/plugin_host.h"  // 多页页数查询(插件格式通用)
 
 #ifdef _WIN32
 #include <windows.h>
@@ -123,6 +126,79 @@ static std::wstring normPathKey(const fs::path& p) {
     }
     while (s.size() > 3 && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
     return s;
+}
+
+// ---- 多页文件逐页虚拟条目 (#pN) ----
+// 多页插件格式文件在列表中展开为 N 个条目(path=物理路径, page=0..N-1),
+// 导航/预览条/信息栏全部按普通条目工作(零格式知识); 解码/缓存键由调用方
+// 以 "#pN" 后缀唯一化。页数查询结果按路径缓存(每文件只查一次插件)。
+static std::mutex s_pageCountMu;
+static std::unordered_map<std::string, int> s_pageCountCache;
+
+static int pageCountForFile(const fs::path& p) {
+    std::string key = pathToUtf8(p);
+    {
+        std::lock_guard<std::mutex> lk(s_pageCountMu);
+        auto it = s_pageCountCache.find(key);
+        if (it != s_pageCountCache.end()) return it->second;
+    }
+    int n = 0;
+    try {
+        n = plugins().getPageCountForPath(key.c_str());
+    } catch (...) {
+        n = 0;
+    }
+    dbgPrint("[ImageList][pg] pageCountForFile: %s → %d\n", key.c_str(), n);
+    // 仅缓存成功结果: 失败(0, 如启动早期插件未就绪)允许重试
+    if (n > 0) {
+        std::lock_guard<std::mutex> lk(s_pageCountMu);
+        s_pageCountCache[key] = n;
+    }
+    return n;
+}
+
+// 展开一个物理文件到条目容器: 多页→N条(page=0..N-1), 普通→1条(page=-1)
+static void appendEntriesForFile(std::vector<ImageEntry>& outEntries,
+                                  std::vector<std::string>& outSources,
+                                  const fs::path& file) {
+    std::error_code ec;
+    fs::path abs = file.is_relative() ? fs::absolute(file, ec) : file;
+    if (ec) abs = file;
+    int pages = 0;
+    {
+        extern bool isPluginImageFormat(const std::string& ext);
+        std::string ext;
+        {
+            std::string s = pathToUtf8(file.filename());
+            auto dot = s.find_last_of('.');
+            if (dot != std::string::npos) {
+                ext = s.substr(dot);
+                for (auto& c : ext) c = (char)tolower((unsigned char)c);
+            }
+        }
+        if (!ext.empty() && isPluginImageFormat(ext))
+            pages = pageCountForFile(file);
+        dbgPrint("[ImageList][pg] appendEntries: %s ext=[%s] isFmt=%d pages=%d\n",
+                 pathToUtf8(file.filename()).c_str(), ext.c_str(),
+                 (int)(!ext.empty() && isPluginImageFormat(ext)), pages);
+    }
+    if (pages >= 2) {
+        std::string base = pathToUtf8(abs);
+        for (int i = 0; i < pages; i++) {
+            ImageEntry e;
+            e.path = file;
+            e.page = i;
+            outEntries.push_back(std::move(e));
+            // source 串带 #pN 页键: v.currentSource/旋转/翻转/缓存/纹理键逐页唯一,
+            // 同文件翻页不被"同图幂等"吞掉; 解码层剥后缀路由插件按页解码
+            outSources.push_back(base + "#p" + std::to_string(i));
+        }
+    } else {
+        ImageEntry e;
+        e.path = file;
+        outEntries.push_back(std::move(e));
+        outSources.push_back(pathToUtf8(abs));
+    }
 }
 
 // 与资源管理器「名称」列相同：StrCmpLogicalW 自然序（img2 < img10）
@@ -382,6 +458,20 @@ void ImageList::buildSingle(const fs::path& inputPath) {
     loadDirSortSpec(m_dir);  // 同目录上次排序沿用（后续 addFile 也按此序插入）
 }
 
+// (#2923) 条目快照: 拷贝 (source 含 #pN 页键, 页号) + 当前索引。
+// 主线程调用(宿主 v49 get_viewer_entries 经 mainThreadSync 路由)。
+std::vector<ImageList::EntryInfo> ImageList::snapshotEntries(
+    int* outCurrentIdx) const {
+    std::vector<EntryInfo> out;
+    out.reserve(entries.size());
+    const size_t n = sources.size() < entries.size() ? sources.size()
+                                                     : entries.size();
+    for (size_t i = 0; i < n; ++i)
+        out.push_back({sources[i], entries[i].page});
+    if (outCurrentIdx) *outCurrentIdx = currentIdx;
+    return out;
+}
+
 void ImageList::build(const fs::path& inputPath) {
     cancelAsyncList();
     entries.clear();
@@ -416,10 +506,8 @@ void ImageList::build(const fs::path& inputPath) {
     m_dir = scanDir;
     loadDirSortSpec(m_dir);  // 目录持久化排序 → 后台扫描按此规格排序
 
-    ImageEntry e;
-    e.path = seed;
-    entries.push_back(e);
-    sources.push_back(pathToUtf8(fs::absolute(seed)));
+    // 多页插件格式 → 逐页虚拟条目(首图=第0页, 与后台扫描展开语义一致)
+    appendEntriesForFile(entries, sources, seed);
     currentIdx = 0;
 
     if (fs::is_directory(scanDir))
@@ -561,26 +649,27 @@ bool ImageList::applyPaths(const std::vector<fs::path>& paths) {
         std::string source;
     };
 
-#ifdef _WIN32
+    // 条目唯一键: 物理路径归一化 + 多页虚拟条目追加 "#pN" 页后缀 —
+    // 同文件不同页各自成条目(缓存/去重/锚点定位同键语义)。
+    auto entryKey = [](const ImageEntry& e) {
+        std::wstring key = normPathKey(e.path);
+        if (e.page >= 0) {
+            key += L"#p";
+            key += std::to_wstring(e.page);
+        }
+        return key;
+    };
+
     std::wstring curKey;
     if (currentIdx >= 0 && currentIdx < (int)entries.size())
-        curKey = normPathKey(entries[currentIdx].path);
-#else
-    std::wstring curKey;
-    if (currentIdx >= 0 && currentIdx < (int)entries.size())
-        curKey = entries[currentIdx].path.wstring();
-#endif
+        curKey = entryKey(entries[currentIdx]);
 
     std::vector<std::wstring> oldKeys;
     oldKeys.reserve(entries.size());
     std::unordered_map<std::wstring, Held> byKey;
     byKey.reserve(entries.size() * 2);
     for (int i = 0; i < (int)entries.size(); ++i) {
-#ifdef _WIN32
-        std::wstring key = normPathKey(entries[i].path);
-#else
-        std::wstring key = entries[i].path.wstring();
-#endif
+        std::wstring key = entryKey(entries[i]);
         oldKeys.push_back(key);
         Held h;
         h.entry = std::move(entries[i]);
@@ -596,13 +685,15 @@ bool ImageList::applyPaths(const std::vector<fs::path>& paths) {
     bool sawCurrent = false;
     std::vector<std::wstring> newKeys;
     newKeys.reserve(paths.size() + 1);
+    std::unordered_set<std::wstring> newKeySet;
 
-    auto appendPath = [&](const fs::path& p) {
-#ifdef _WIN32
+    auto appendOne = [&](const fs::path& p, int page) {
         std::wstring key = normPathKey(p);
-#else
-        std::wstring key = p.wstring();
-#endif
+        if (page >= 0) {
+            key += L"#p";
+            key += std::to_wstring(page);
+        }
+        if (!newKeySet.insert(key).second) return;  // (path,page) 去重
         auto it = byKey.find(key);
         if (it != byKey.end()) {
             newEntries.push_back(std::move(it->second.entry));
@@ -611,11 +702,15 @@ bool ImageList::applyPaths(const std::vector<fs::path>& paths) {
         } else {
             ImageEntry e;
             e.path = p;
+            e.page = page;
             newEntries.push_back(std::move(e));
-            // (#2678) 扫描枚举路径本已绝对 — 仅相对路径才 absolute(免无谓调用)
+            // (#2678) 扫描枚举路径本已绝对 — 仅相对路径才 absolute(免无谓调用);
+            // 虚拟页条目 source 带 #pN 页键(与 appendEntriesForFile 同语义)
             std::error_code aec;
-            newSources.push_back(pathToUtf8(
-                p.is_relative() ? fs::absolute(p, aec) : p));
+            fs::path abs = p.is_relative() ? fs::absolute(p, aec) : p;
+            std::string src = pathToUtf8(abs);
+            if (page >= 0) src += "#p" + std::to_string(page);
+            newSources.push_back(std::move(src));
         }
         if (!curKey.empty() && key == curKey) {
             newCurrent = (int)newEntries.size() - 1;
@@ -624,8 +719,29 @@ bool ImageList::applyPaths(const std::vector<fs::path>& paths) {
         newKeys.push_back(std::move(key));
     };
 
-    for (const auto& p : paths)
-        appendPath(p);
+    // 多页插件格式文件展开为逐页条目; 普通文件单条目(page=-1)
+    for (const auto& p : paths) {
+        int pages = 0;
+        {
+            extern bool isPluginImageFormat(const std::string& ext);
+            std::string s = pathToUtf8(p.filename());
+            auto dot = s.find_last_of('.');
+            if (dot != std::string::npos) {
+                std::string ext = s.substr(dot);
+                for (auto& c : ext) c = (char)tolower((unsigned char)c);
+                if (!ext.empty() && isPluginImageFormat(ext))
+                    pages = pageCountForFile(p);
+                dbgPrint("[ImageList][pg] applyPaths expand: %s ext=[%s] isFmt=%d pages=%d\n",
+                         pathToUtf8(p.filename()).c_str(), ext.c_str(),
+                         (int)(!ext.empty() && isPluginImageFormat(ext)), pages);
+            }
+        }
+        if (pages >= 2) {
+            for (int i = 0; i < pages; i++) appendOne(p, i);
+        } else {
+            appendOne(p, -1);
+        }
+    }
 
     // 当前文件若不在扫描结果中，插到开头以免丢锚点
     if (!curKey.empty() && !sawCurrent) {
@@ -839,10 +955,8 @@ int ImageList::addPluginFiles(const fs::path& inputDir,
         if (isInternalFccFile(entry.path())) continue;  // .fcc_cache 等内部文件
         if (contains(entry.path())) continue;  // deduplicate
 
-        ImageEntry e;
-        e.path = entry.path();
-        entries.push_back(e);
-        sources.push_back(pathToUtf8(fs::absolute(entry.path())));
+        // 多页插件格式 → 逐页虚拟条目
+        appendEntriesForFile(entries, sources, entry.path());
         added++;
     }
 
@@ -871,10 +985,8 @@ bool ImageList::addFile(const fs::path& p) {
     if (isInternalFccFile(p)) return false;  // .fcc_cache 等内部文件不入列表
     if (contains(p)) return false;           // 去重
 
-    ImageEntry e;
-    e.path = p;
-    entries.push_back(e);
-    sources.push_back(pathToUtf8(fs::absolute(p, ec)));
+    // 多页插件格式 → 逐页虚拟条目
+    appendEntriesForFile(entries, sources, p);
 
     // 快速按当前排序 spec 重排立即生效；后台异步精排同 spec 对齐。
     // 无条件触发（bump gen 打断在途扫描）：在途扫描的最终快照可能不含

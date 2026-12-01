@@ -18,9 +18,13 @@
 #include <functional>
 #include <cstdlib>   // rand (ensureVintageScratchSeed)
 #include <set>
+#include <map>       // (#14960) insertedAnchors: 插入页 id→锚点
+#include <atomic>    // (#2944) 惰性页背景: 线程产出标志
+#include <thread>    // (#2944) 惰性页背景: 后台渲染线程
 #include "../render_backend.h"
 #include "../fcp_format.h"   // FcpMetadataItem 元数据条目类型(轻量header)
 #include "../image_decoder.h" // (#2678F) PixelData: loadFromPixelData接管解码缓冲
+#include "editor_text.h"     // (#2947) TextItem 文本图层数据模型(fcc_textboxes 编解码同构)
 
 // 日志输出(log.h同款声明, header内轻量引用)
 void dbgPrint(const char* fmt, ...);
@@ -204,6 +208,31 @@ struct Layer {
     // "合并图层"(mergeSelectedLayers)豁免: 用户导入的图层结构必须原样保留,
     // 即使被选中也不参与同类合并。手动"向下合并"(RPC路径)不受影响。
     bool isImported = false;
+    // (#2944/#14960) 页面归宿: 0-based 页号。多页工程(PDF编辑等)每层归属一页;
+    // >=0 时持久化为 stack.xml fcc_page, 写回按此分发到对应页。
+    // >= 源文档页数 = 「插入的新页」(写回时在 PDF 中新建该页)。
+    // -1 = 无页归属(普通单图文档)。名称前缀 "P{n+1} " 与此同步维护。
+    int page = -1;
+    // (#2947文本图层) 文本层: items=可编辑文本框集合(坐标系归一化[0,1] y↓,
+    // 序列化 fcc_textboxes 与插件 pdf_text_format 逐字节兼容); pixels=烘焙
+    // 渲染缓存(bakeTextItem CPU 合成含阴影/加边特效, 编辑后重排+重烘焙)。
+    // 不参与像素合成路径外的蒙版/调色语义; PDF 编辑模式文字归宿=本类层(需求⑧)。
+    bool isTextLayer = false;
+    std::vector<fccedit::TextItem> textItems;
+    // (#2944图像层) PDF 页内 IMAGE 对象独立像素层: 像素=原生位图尺寸(不画布化),
+    // 摆放走 offsetX/Y + scaleX/Y + rotation; 自有标记序列化(stack.xml fcc_img*)
+    // 供插件写回配对(基线 hash/基线摆放/原页矩阵)与重建判定(像素编辑标记)。
+    bool pdfImage = false;
+    bool pdfImgEdited = false;    // 像素被改(markChangeRect 钩子置位) → 写回重建
+    std::string pdfImgHash;       // 基线 hash hex(像素⊕矩阵量化, 提取时记录)
+    double pdfImgBaseOffX = 0, pdfImgBaseOffY = 0;      // 基线摆放(画布 px)
+    double pdfImgBaseScaleX = 1, pdfImgBaseScaleY = 1;  // 基线缩放(显示/原生)
+    std::string pdfImgMat;        // "a,b,c,d,e,f" 原页矩阵(PDF pt 空间)
+
+    // (#2944) 惰性页背景层标记(瞬态, 不序列化): 全页工程非入口页的 "PDF 背景"
+    // 层由显示时异步渲染创建; 切走清 pixels(fcp 保存路径对空像素层自动跳过,
+    // 重存后 .fcc 不含派生背景 → 重载再惰性重建)
+    bool pageBgStratum = false;
     // 动画帧图层独立元数据条目(文本/二进制/音频)
     // 播放到该帧时: audio条目播放、text条目显示为歌词(直到下一帧文本代替)
     std::vector<fcp::FcpMetadataItem> frameMetadata;
@@ -323,6 +352,8 @@ struct Layer {
         x1 = std::max(0, std::min(x1, w-1));
         y1 = std::max(0, std::min(y1, h-1));
         if (x0 > x1 || y0 > y1) return;
+        // (#2944图像层) 像素被改(所有直接修改pixels的代码都经此) → 写回重建标记
+        if (pdfImage) pdfImgEdited = true;
         if (!changeRectValid) {
             changeMinX = x0; changeMinY = y0; changeMaxX = x1; changeMaxY = y1;
             changeRectValid = true;
@@ -494,7 +525,25 @@ struct EditorContext {
     } brush;
     struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={255,255,255,255}; int type=0; } gradient;   // (#2862) 背景色(c2)默认白
-    struct { std::string text; float fontSize=32.f; std::string fontFamily; } textParams;
+    // (#2947) 文本图层参数: 调节当前输入焦点编辑控件(focusLayer/focusItem 指向
+    // textItems 项); 无焦点时作为新建框默认参数。text=编辑中文本缓冲。
+    struct { std::string text; float fontSize=32.f; std::string fontFamily;
+             int italic=0, bold=0, weight=400;              // 字形/粗细
+             uint8_t color[4]={0,0,0,255};                  // 填充色
+             float shadowAngleDeg=0.f, shadowDistPx=0.f;    // 阴影(方向度/位移px)
+             uint8_t shadowColor[4]={0,0,0,128};
+             float outlineWidthPx=0.f;                      // 加边宽度(px, 0=无)
+             uint8_t outlineColor[4]={0,0,0,255};
+             int focusLayer=-1, focusItem=-1;               // 焦点控件(-1=无)
+    } textParams;
+    // (#2947) 当前焦点文本编辑项(越界/失配返回nullptr; 面板与交互共用)
+    fccedit::TextItem* focusTextItem() {
+        if (textParams.focusLayer < 0 || textParams.focusLayer >= (int)layers.size()) return nullptr;
+        Layer* l = layers[textParams.focusLayer].get();
+        if (!l || !l->isTextLayer) return nullptr;
+        if (textParams.focusItem < 0 || textParams.focusItem >= (int)l->textItems.size()) return nullptr;
+        return &l->textItems[textParams.focusItem];
+    }
 
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; float precision=2.0f; } magicWand;
@@ -540,6 +589,33 @@ struct EditorContext {
     // (写功能禁用, docs/data-compatibility-refine.md §8「未知更高版本→只读打开」)
     int fcpFileVersion = 0;
     bool fcpReadOnly = false;
+
+    // ---- (#2944/#14960) 多页归宿(页面归属, fcc 主体通用能力) ----
+    // 页归属文档(PDF 编辑工程等): pdfEditPage=进入编辑时的页(0-based, -1=普通文档);
+    // pdfSourcePages=源文档页数(「插入新页」id 分配下界, 防与真实页号冲突)。
+    // Layer.page=-1 的层在页归属文档中视为归属 pdfEditPage(载入时统一标注)。
+    int pdfEditPage = -1;
+    int pdfSourcePages = 0;
+    // 「插入的新页」锚点链: insertedId → 锚点页 id(新页在文档序中位于锚点页**之前**;
+    // anchor=-1 = 追加到文档末尾)。锚点可以是另一个插入 id(链式)。持久化到工程
+    // metadata 键 fcc_insert_pages("id:anchor,...") — 写回按此确定插入位置(#14960规则4)。
+    std::map<int, int> insertedAnchors;
+    bool pageMode() const { return pdfEditPage >= 0; }
+    // 当前归宿/显示页(#14960): 最上层(最大下标)选中图层的 page → 活动层 page → pdfEditPage
+    int currentEditPage() const;
+    // 「插入的新页」id 分配: max(pdfSourcePages, 现存最大 layer.page)+1 → 永不与真实页号重叠
+    int allocInsertedPageId() const;
+
+    // ---- (#2944) 惰性页背景(全页工程非入口页 bg 按需渲染) ----
+    // fcc_edit_source 原始 PDF 路径(载入识别段捕获; 空=非 PDF 工程不启用)。
+    // 显示页缺 "PDF 背景" 层 → 后台线程 makeEditProjectForPath(src+"#bg"+N) →
+    // 插件渲染该页透明底 bg → PNG 路径产出 → 主线程收割解码建层(见 editor.cpp)。
+    std::string pdfEditSource;
+    int pageBgReqPage = -1;              // 在飞请求页号(-1=无)
+    std::thread pageBgThread;            // 后台渲染线程(单飞, 短暂自退)
+    std::atomic<bool> pageBgDone{false}; // 线程产出标志(结果先写后置, 收割方 join)
+    std::string pageBgResult;            // 线程产出的 PNG 路径(空=渲染失败)
+    std::set<int> pageBgFailed;          // 失败页号备忘(防无限重试: 插件缺页/渲染失败)
 
 
     // 来源/备份
@@ -595,6 +671,9 @@ struct EditorContext {
     Layer* activeLayer();
     Layer* addLayer(const std::string& name, int w=0, int h=0);
     Layer* addLayerAt(int idx, const std::string& name, int w=0, int h=0);
+    // (#14960) Ctrl+新建图层: 在「当前归宿页」上方插入一个新页面 — 新层归属新分配
+    // 的插入页 id(>= pdfSourcePages), 栈位置紧邻该页图层组上方。非页归属文档=普通新建。
+    Layer* addLayerOnNewPage(const std::string& name, int w=0, int h=0);
     // (#2755/#13499) 图层命名: prefix+编号唯一名(新建/转换用), 重名去重 — 文档内禁止同名图层
     std::string uniqueLayerName(const std::string& prefix) const;
     std::string ensureUniqueName(const std::string& name, int selfIdx) const;
@@ -615,7 +694,7 @@ struct EditorContext {
     Layer* duplicateLayer(int idx);
     void mergeVisible();
     void mergeDown(int idx);
-    void moveLayer(int from, int to);
+    void moveLayer(int from, int to, bool crossPage = false);   // crossPage=Ctrl跨页重组(#2944)
 
     // (#2755/#13496) 合并选中的图层: 按类型(像素/蒙版/线框正选/线框反选)同类各合成一层,
     // 结果位于组内最底部位置; 未选中与豁免层(隐藏/锁定/导入/动画帧)独立保留.
@@ -938,6 +1017,26 @@ bool layerVectorData(const Layer& l, VectorCurveData& out);
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA,
                      const std::vector<Layer*>* subset = nullptr);
+
+// ---- (#2944/#14960) 图层页归宿辅助(通用, 不特化 pdf) ----
+// 页 id 前缀串 "P{n+1} "(page<0 → 空串); 与 Layer.page 同步的唯一口径
+std::string layerPagePrefix(int page);
+// name 是否已带指定页的前缀
+bool layerNameHasPage(const std::string& name, int page);
+// name 是否带任意 "P<数字> " 前缀(返回该页 id, 无则 -1)
+int layerPageFromName(const std::string& name);
+// 剥离名称的 "P<数字> " 页前缀(无前缀原样返回) — 标准名判定/编号扫描用
+std::string layerNameStripPage(const std::string& name);
+// 改归宿页 + 同步名称前缀(剥离旧前缀→加新前缀→文档内去重); page<0=剥离前缀
+void setLayerPage(EditorContext& ctx, Layer* l, int page);
+// 编辑显示过滤(#14960): 页归属文档只显示当前归宿页的图层; 非页归属文档恒 true。
+// visible 不受影响(可见性仍是用户写回语义), 故写回/序列化仍含全部页图层。
+bool layerOnDisplayPage(const EditorContext& ctx, const Layer* l);
+// (#14960 规则5·惰性资源) 释放图层的显示期资源: 像素/mask/矢量 GPU 纹理 +
+// mask CPU副本(eraseMask)。内容数据源不丢(pixels/curveAnchors/curveStyles),
+// GPU 纹理由消费方 uploadTexture/uploadMaskTexture/ensureLayer*VectorTexture
+// 按需幂等重建 → 全页工程只有当前显示页参与光栅化与上传。
+void layerReleaseDisplayResources(Layer* l);
 
 // GPU逐图层渲染: 编辑器模式下在GPU上按序渲染所有可见图层
 // winX/winY/fboW/fboH = 当前FBO视口

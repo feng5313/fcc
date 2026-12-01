@@ -6793,10 +6793,24 @@ static int mainImpl(int argc, char** argv) {
                     !s_pfxOff &&
                     weather::state().dayF >= 0.999f &&
                     platformGetTime() - s_pfxBootT >= 5.0;
+                // (#2946根修) 交互手势期禁用前缀缓存回放: 渲染段拖拽位置
+                // 即时重算(#2703)只在真实渲染帧执行 — 回放帧不重算=图片冻结
+                // 在缓存位置, 下一渲染帧跳到实时位置; 快速来回拖拽时光标位置
+                // 反复重访(90Hz采样vs渲染125fps+人手抖动) → 视图元组周期性
+                // 命中缓存(age<4) → 渲染帧(实时位置)与回放帧(缓存旧位置)
+                // 交替上屏(实测机主真实拖拽 presSrcDiag alt/s=55-64, pfx=28-38)
+                // = "疯狂闪烁原页面图片内容"(所有无布料活动图片均现, 与格式
+                // 无关)。手势期逐帧渲染 = 拖拽位置更新率恒等于渲染提交率
+                // (#2703设计原义); 松手静止后缓存自动重建, 静态省电语义不变。
+                const bool pfxGesture = g_viewer.isDragging ||
+                                        g_viewer.zoomAnimating ||
+                                        g_viewer.rotAnimating ||
+                                        g_viewer.offsetAnimating;
                 const bool pfxDynamicContent =
                     editor::isEditorActive() ||
                     g_viewer.isVideo || g_viewer.isAnimatedGif ||
-                    g_viewer.isMusic || s_pfxClothEver || !pfxStaticScene;
+                    g_viewer.isMusic || s_pfxClothEver || !pfxStaticScene ||
+                    pfxGesture;
                 bool pfxViewSame = !pfxDynamicContent && g_viewer.dimsLoaded &&
                                    s_pfxValid &&
                                    s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&

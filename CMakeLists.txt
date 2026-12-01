@@ -1000,6 +1000,7 @@ add_executable(fcc WIN32
     src/photo_editor/editor.cpp
     src/photo_editor/editor_paint.cpp
     src/photo_editor/editor_vector.cpp
+    src/photo_editor/editor_text.cpp   # (#2947) 文本图层实现(#2944注册入构建, 否则editor.obj链接缺符号)
     src/photo_editor/editor_history.cpp
     src/photo_editor/editor_save_dialog.cpp
     src/photo_editor/editor_ui.cpp

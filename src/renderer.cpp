@@ -151,7 +151,31 @@ InfoBarClickRect g_toastRect;
 InfoBarClickRect g_hoverTipRect;   // (#2876) hover 提示面板实测矩形(拖动命中/窗口可见区)
 // 图片右上角按钮淡入淡出状态（0=隐藏 1=完全显示）
 static float s_imgCornerAlpha = 0.0f;
-static double s_imgCornerLastT = 0.0;
+static double s_imgCornerLastT = 0.0f;
+
+// ============================================================================
+// (#2946 v52) 合成拖拽光标注入 — 调试/自动化取证通道
+// 物理光标无法程序化移动(键鼠操控禁令), 渲染段拖拽位置即时重算
+// (renderImage3D_Dynamic 内 "#2703风主令" 块)读物理 GetCursorPos —
+// 合成拖拽注入的 offset 每渲染帧被它锚定回静止光标位置(实证: 42帧
+// 截图零差异)。注入激活时该重算改用注入位置: offset = dragOffX +
+// (注入光标 - dragStartX), 与真实拖拽同公式同数据源, 全管线(渲染/
+// region/呈现/ImGui输入)等效真实路径。仅主线程读写(渲染线程=主线程)。
+// ============================================================================
+static bool s_dragCurInjActive = false;
+static float s_dragCurInjX = 0.0f, s_dragCurInjY = 0.0f;
+void fccSetDragCursorInject(bool active, float x, float y) {
+    s_dragCurInjActive = active;
+    s_dragCurInjX = x;
+    s_dragCurInjY = y;
+}
+// 渲染段消费: 注入未激活返回 false(走物理 GetCursorPos)
+bool fccDragCursorInject(POINT* pt) {
+    if (!s_dragCurInjActive) return false;
+    pt->x = (LONG)s_dragCurInjX;
+    pt->y = (LONG)s_dragCurInjY;
+    return true;
+}
 
 // 计算图片区域右上角按钮几何（旋转感知 AABB，钳制到屏幕内）
 // 按钮条 = 关闭(右)+最小化(左) 两个 btnSize 正方形，内缩 4px 贴图片右上角；
@@ -1504,9 +1528,18 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
     // (与 input_handler 拖动分支同公式同数据源, 松手零跳变), 图片位置更新
     // 率=渲染提交率, 25fps 渲染也即时跟随。水波/粒子 GPU 侧鼠标 uniform
     // 由 mousesample 每 90Hz 步进回写 lastMouseX/Y, 同样是最新位置。
+    // (#2946 v52) 合成拖拽光标注入: 物理光标无法程序化移动(键鼠禁令),
+    // 注入激活时本重算用注入位置 — 合成拖拽与真实拖拽同公式同数据源,
+    // 全管线(渲染/region/呈现)走真实路径, 取证等效。仅限 isDragging
+    // 手势内(#2703原语义): 非拖拽帧不得用陈旧 dragOff/dragStart 基准
+    // 重算 — 否则打开图片即被"光标-按下基准"位移推出屏幕(风主#14989
+    // 回归实锤, v52初版误删该条件)。
     if (v.isDragging) {
         POINT pt;
-        if (GetCursorPos(&pt)) {
+        extern bool fccDragCursorInject(POINT * pt);
+        bool hasPt = fccDragCursorInject(&pt);
+        if (!hasPt) hasPt = GetCursorPos(&pt) != FALSE;
+        if (hasPt) {
             float nx = v.dragOffX + (float)((double)pt.x - v.dragStartX);
             float ny = v.dragOffY + (float)((double)pt.y - v.dragStartY);
             if (nx != v.offsetX || ny != v.offsetY) {

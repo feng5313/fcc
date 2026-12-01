@@ -53,6 +53,7 @@
 #include "plugins/plugin_host.h"  // v47(#2938) enter 插件编辑工程桥
 #include "i18n.h"
 #include "viewer.h"
+#include "font_registry.h"   // (#2947) text_edit 字体名→文件路径查询
 #include "main_dispatch.h"
 #include "log.h"
 #include <cmath>        // cosf/sinf/std::fabs (curve_transform)
@@ -189,6 +190,8 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["inverted"] = l.inverted;
     j["locked"] = l.locked;
     j["histId"] = l.histId;   // (#2749) 图层身份(范围链接锚点)
+    j["page"] = l.page;       // (#2944/#14960) 页面归宿(-1=无归属, >=源页数=插入的新页)
+    j["onDisplayPage"] = editor::layerOnDisplayPage(editor::editorCtx(), &l);   // (#14960 规则5)
     if (!l.adjust.maskLinks.empty()) j["adjustMaskLinks"] = l.adjust.maskLinks;  // (#2749) 范围链接
     // 调色参数=图层数据(需求#2746): 仅非默认时输出, 便于RPC核对持久化/应用结果
     if (!l.adjust.isDefault()) {
@@ -367,6 +370,17 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     layers.push_back(layerToJson((int)i, *ctx.layers[i]));
                 j["layers"] = std::move(layers);
                 j["layerCount"] = (int)ctx.layers.size();
+                // (#2944/#14960) 页归属状态: 工程入口页/源页数/当前显示页(RPC核对用)
+                j["pdfEditPage"] = ctx.pdfEditPage;
+                j["pdfSourcePages"] = ctx.pdfSourcePages;
+                j["displayPage"] = ctx.pageMode() ? ctx.currentEditPage() : -1;
+                // (#14960) 「插入的新页」锚点链: [{"id":N,"anchor":M}] (anchor=-1=末尾)
+                if (!ctx.insertedAnchors.empty()) {
+                    json ins = json::array();
+                    for (auto& kv : ctx.insertedAnchors)
+                        ins.push_back({{"id", kv.first}, {"anchor", kv.second}});
+                    j["insertedPages"] = std::move(ins);
+                }
                 if (ctx.selection.hasSelection()) {
                     int minX = 1 << 30, minY = 1 << 30, maxX = -1, maxY = -1;
                     for (int y = 0; y < ctx.selection.h; y++)
@@ -410,7 +424,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 j["readOnly"] = ctx.fcpReadOnly;
                 return j;
             },
-            json());
+            json(),
+            60000);   // (#2944) 全页工程切页/保存占用主线程时info仍可等到结果(默认5s在忙帧误报busy)
         if (j.is_null()) { out["error"] = "info: main thread busy (timeout)"; return true; }
         out = std::move(j);
         return true;
@@ -633,6 +648,106 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; if (r.contains("code")) out["code"]=r["code"]; return true; }
         out = std::move(r);
         return true;
+    }
+
+    // ---- (#2947) text_list / text_edit / text_create: 文本图层可编辑项驱动 ----
+    // text_list: 列出文本层(page 页归属)+各文本框内容/字体/字号/特效/未编辑判定
+    // text_edit: layer+item, 可选 text/fontSize/fontFamily/italic/bold/weight/color[4]/
+    //            shadowAngleDeg/shadowDistPx/outlineWidthPx → 写回项+重烘焙+历史
+    // text_create: cx/cy(画布像素) → 新建文本框(无选中文本层时新建文本层并选中)
+    if (!strcmp(op, "text_list")) {
+        json r = mainThreadSync<json>([] {
+            if (!editor::isEditorActive()) return json{{"error", "text_list: editor not active"}};
+            auto& ctx = editor::editorCtx();
+            json arr = json::array();
+            for (int i = 0; i < (int)ctx.layers.size(); i++) {
+                editor::Layer* l = ctx.layers[i].get();
+                if (!l || !l->isTextLayer) continue;
+                json items = json::array();
+                for (int k = 0; k < (int)l->textItems.size(); k++) {
+                    const fccedit::TextItem& it = l->textItems[k];
+                    items.push_back(json{
+                        {"i", k}, {"text", it.text},
+                        {"x", it.x}, {"y", it.y}, {"w", it.w}, {"h", it.h},
+                        {"fontSizePx", it.fontSizePx},
+                        {"fontFamily", it.fontFamily}, {"fontPath", it.fontPath},
+                        {"italic", it.italic}, {"bold", it.bold}, {"weight", it.weight},
+                        {"color", json::array({(int)it.color[0], (int)it.color[1],
+                                               (int)it.color[2], (int)it.color[3]})},
+                        {"shadowAngleDeg", it.shadowAngleDeg},
+                        {"shadowDistPx", it.shadowDistPx},
+                        {"outlineWidthPx", it.outlineWidthPx},
+                        {"lines", (int)it.lines.size()},
+                        {"srcRuns", (int)it.srcRuns.size()},
+                        {"originHash", (unsigned long long)it.originHash},
+                        {"unedited", fccedit::textItemUnedited(it)}
+                    });
+                }
+                arr.push_back(json{{"layer", i}, {"name", l->name}, {"page", l->page},
+                                   {"visible", l->visible}, {"items", items}});
+            }
+            return json{{"ok", true}, {"textLayers", arr},
+                        {"focusLayer", ctx.textParams.focusLayer},
+                        {"focusItem", ctx.textParams.focusItem}};
+        }, json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r); return true;
+    }
+    if (!strcmp(op, "text_edit")) {
+        int layer = args.value("layer", -1), item = args.value("item", -1);
+        bool hasText = args.contains("text");
+        std::string text = hasText ? args["text"].get<std::string>() : std::string();
+        float fontSize = args.value("fontSize", -1.f);
+        bool hasFamily = args.contains("fontFamily");
+        std::string family = hasFamily ? args["fontFamily"].get<std::string>() : std::string();
+        std::vector<int> col = args.contains("color") ? args["color"].get<std::vector<int>>()
+                                                      : std::vector<int>();
+        int italic = args.value("italic", -1), bold = args.value("bold", -1);
+        int weight = args.value("weight", -1);
+        float shAng = args.value("shadowAngleDeg", -1.f);
+        float shDist = args.value("shadowDistPx", -1.f);
+        float olW = args.value("outlineWidthPx", -1.f);
+        json r = mainThreadSync<json>(
+            [layer, item, hasText, text, fontSize, hasFamily, family, col,
+             italic, bold, weight, shAng, shDist, olW] {
+                if (!editor::isEditorActive()) return json{{"error", "text_edit: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                if (!editor::editorTextFocusItem(layer, item))
+                    return json{{"error", "text_edit: bad layer/item or not text layer"}};
+                editor::Layer* l = ctx.layers[layer].get();
+                fccedit::TextItem& it = l->textItems[item];
+                if (hasText) it.text = text;
+                if (fontSize > 0.f) it.fontSizePx = fontSize;
+                if (hasFamily) {
+                    it.fontFamily = family; it.fontPath.clear();
+                    for (const auto& f : g_fontFamilies)
+                        if (f.name == family) { it.fontPath = f.filePath; break; }
+                }
+                if (italic >= 0) it.italic = italic ? 1 : 0;
+                if (bold >= 0) it.bold = bold ? 1 : 0;
+                if (weight >= 100) it.weight = weight;
+                if (col.size() == 4) for (int i = 0; i < 4; i++) it.color[i] = (uint8_t)(col[i] & 0xFF);
+                if (shAng >= 0.f) it.shadowAngleDeg = shAng;
+                if (shDist >= 0.f) it.shadowDistPx = shDist;
+                if (olW >= 0.f) it.outlineWidthPx = olW;
+                editor::editorTextRebakeLayer(l);
+                ctx.markDirty(); g_viewer.needsUpdate = true; editor::pushHistorySnapshot();
+                return json{{"ok", true}, {"layer", layer}, {"item", item},
+                            {"text", it.text}, {"fontSizePx", it.fontSizePx},
+                            {"unedited", fccedit::textItemUnedited(it)}};
+            }, json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r); return true;
+    }
+    if (!strcmp(op, "text_create")) {
+        float cx = args.value("cx", 0.f), cy = args.value("cy", 0.f);
+        json r = mainThreadSync<json>([cx, cy] {
+            int ol = -1, oi = -1;
+            if (!editor::editorTextCreateItem(cx, cy, ol, oi)) return json{{"error", "text_create: failed"}};
+            return json{{"ok", true}, {"layer", ol}, {"item", oi}};
+        }, json());
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r); return true;
     }
 
     // ---- curve_separate: 分离线框为独立线框图层并单独选中(右键菜单同链路) ----
@@ -1490,7 +1605,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (lop == "add") {
                     std::string name = args.value("name", _("图层"));
                     bool mask = args.value("mask", false);
-                    editor::Layer* el = ctx.addLayer(name);
+                    // (#14960) new_page=true ≡ UI 按住 Ctrl 新建: 在选中首页上方插入
+                    // 一个新页面, 新层归宿该新页(页归属文档才生效)
+                    editor::Layer* el = args.value("new_page", false)
+                        ? ctx.addLayerOnNewPage(name) : ctx.addLayer(name);
                     if (!el) return json{{"error", "layer.add failed"}};
                     if (mask) {
                         el->isMaskLayer = true;
@@ -1592,10 +1710,28 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         ctx.mergeDown(idx);
                     } else if (lop == "merge_selected") {
                         // (#2755/#13496) 「合并图层」: 同类合并选中的图层(UI与RPC同一语义)
+                        // (#2944 规则5) 跨页选中集拒绝(区分错误码供自动化断言)
+                        if (ctx.pageMode()) {
+                            int p0 = -1;
+                            bool cross = false;
+                            for (int i : ctx.getSelectedIndices()) {
+                                editor::Layer* ml =
+                                    (i >= 0 && i < (int)ctx.layers.size())
+                                        ? ctx.layers[i].get() : nullptr;
+                                if (!ml) continue;
+                                int p = ml->page >= 0 ? ml->page : ctx.pdfEditPage;
+                                if (p0 < 0) p0 = p;
+                                else if (p != p0) { cross = true; break; }
+                            }
+                            if (cross)
+                                return json{{"error", "cross_page_merge"}};
+                        }
                         if (!ctx.mergeSelectedLayers())
                             return json{{"error", "nothing to merge"}};
                     } else {
-                        ctx.moveLayer(from, to);
+                        // (#2944 规则2) cross_page=true ≡ UI按住Ctrl拖拽: 真跨页
+                        // 重组(归宿=目标图层页, 不产生新页)
+                        ctx.moveLayer(from, to, args.value("cross_page", false));
                     }
                     ctx.markDirty();
                     editor::pushHistorySnapshot();
@@ -1853,9 +1989,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     if (toVec != wasVec) {
                         if (toVec) {
                             if (editor::isStdLayerName(_("线框"), l->name))
-                                l->name = editor::nextVectorLayerName(ctx, true);
+                                l->name = ctx.ensureUniqueName(
+                                    editor::layerPagePrefix(l->page) +
+                                    editor::nextVectorLayerName(ctx, true), li);   // (#2944 保留页前缀)
                         } else if (editor::isStdLayerName(_("矢量图"), l->name)) {
-                            l->name = editor::nextVectorLayerName(ctx, false);
+                            l->name = ctx.ensureUniqueName(
+                                editor::layerPagePrefix(l->page) +
+                                editor::nextVectorLayerName(ctx, false), li);   // (#2944 保留页前缀)
                         }
                     }
                     l->isVectorLayer = toVec;
@@ -1970,7 +2110,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         // (#14078-5/#14083) 标准形式名改"矢量图<id>"(i18n;
                         // 手动改过名的非标准名不自动改; #2830共用UI导出函数)
                         if (editor::isStdLayerName(_("矢量图"), l->name))
-                            l->name = editor::nextVectorLayerName(ctx, true);
+                            l->name = ctx.ensureUniqueName(
+                                editor::layerPagePrefix(l->page) +
+                                editor::nextVectorLayerName(ctx, true), li);   // (#2944 保留页前缀
                     }
                     st.size = ctx.brush.size;
                     st.hardness = ctx.brush.hardness;
@@ -2289,7 +2431,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 editor::editorSaveToPathAsync(p);
                 return json{{"ok", true}, {"path", p}};
             },
-            json());
+            json(),
+            60000);   // (#2944) 忙帧(切页/大工程)时仍可等到投递(默认5s误报busy)
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         r["note"] = "async; poll editor.info {saving, saveProgress}";
         out = std::move(r);

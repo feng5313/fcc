@@ -191,6 +191,9 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.isTextMask=layer->isTextMask;
         ls.locked=layer->locked;
         ls.isImported=layer->isImported;
+        ls.page=layer->page;   // (#2944/#14960) 页面归宿随层快照
+        ls.isTextLayer=layer->isTextLayer;   // (#2947) 文本层身份+可编辑项随层快照
+        ls.textItems=layer->textItems;
         ls.adjust=layer->adjust;   // 调色参数随层快照 (需求#2734-6)
         // 动画帧属性+帧级元数据
         ls.isAnimationFrame=layer->isAnimationFrame;
@@ -295,6 +298,9 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->isTextMask=ls.isTextMask;
         l->locked=ls.locked;
         l->isImported=ls.isImported;
+        l->page=ls.page;   // (#2944/#14960) 页面归宿随层恢复
+        l->isTextLayer=ls.isTextLayer;   // (#2947) 文本层身份+可编辑项恢复(pixels 已含烘焙缓存)
+        l->textItems=ls.textItems;
         l->adjust=ls.adjust;   // 调色参数恢复 (需求#2734-6)
         // 动画帧属性+帧级元数据
         l->isAnimationFrame=ls.isAnimationFrame;

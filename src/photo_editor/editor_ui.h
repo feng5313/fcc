@@ -174,6 +174,14 @@ bool editorToggleBrushBoundEdge(int overlayCurveIdx);
 bool isStdLayerName(const char* prefix,const std::string& name);
 std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
 
+// (#2947) 文本图层 UI/RPC 共用入口:
+// editorTextRebakeLayer=重排+重烘焙像素缓存; editorTextFocusItem=聚焦文本框并把
+// 其参数同步到"文本"面板; editorTextCreateItem=画布位置新建文本框(无选中文本层
+// 时新建文本图层并选中)。均要求编辑器激活。
+void editorTextRebakeLayer(Layer* l);
+bool editorTextFocusItem(int layer, int item);
+bool editorTextCreateItem(float cx, float cy, int& outLayer, int& outItem);
+
 // (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量曲线, 向下合并到
 // 矢量线框图层(strokeLayer=已实时矢量渲染的笔迹层; pts=画布像素笔迹点,
 // pressures=对应控制点压力#14519 — 喷枪原始点锚点承载叠加/压感笔笔压)

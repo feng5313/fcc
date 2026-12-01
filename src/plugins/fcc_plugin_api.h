@@ -17,6 +17,9 @@
 //   v47: FccFileFormatPluginFuncs 尾部追加 make_edit_project/
 //   save_back_to_source(通用编辑提供者协议, 宿主侧按 version>=47 判空;
 //   结构体拷贝按版本截断防旧插件越界读)。
+//   v48: FccHostApi 尾部追加 register_system_association(插件格式系统
+//   默认关联声明: 主体走勾选同链设 UserChoice+Hash, 「自动」开关与用户
+//   意愿门控内聚在主体侧, 任何插件格式通用, 主体零格式知识)。
 //
 // Plugin lifecycle:
 //   1. Host LoadLibrary(plugin.dll)
@@ -143,7 +146,7 @@ extern "C" {
 // = FccHostApi 当前布局版本(下方尾部追加的 vN 历史标记最大值)。
 // host 拒绝 version > 本值的插件; v37 起中段 python_* 字段已删除 → 布局
 // 与 v4~v36 全部不兼容, MIN=37 拒绝旧布局插件(仅同版本布局可加载)。
-#define FCC_PLUGIN_API_VERSION 47
+#define FCC_PLUGIN_API_VERSION 53
 // host 接受的插件最低版本(v37: python_* 字段删除=中段布局变化, 旧版插件
 // 按旧偏移读字段必然错位 → 拒绝加载并日志提示更新插件)
 #define FCC_PLUGIN_API_VERSION_MIN 37
@@ -987,6 +990,57 @@ typedef struct FccHostApi {
     // (state=ready)条目低频查询, seq>0 → 释放旧纹理重新 request+poll
     // = 旋转/特效/封面更新后预览条实时刷新。任意线程可调(内部有锁)。
     uint64_t (*thumbnail_revision)(const char* path);
+
+    // ---- v48: 插件格式系统默认关联 (#2940, append-only) ----
+    // 插件声明「把 ext 设为系统默认打开程序」: 主体内部走设置页勾选完全
+    // 同链(ProgID键树→.ext默认值→UserChoice/UserChoiceLatest+Hash→
+    // OpenWithProgids→闭环权威复查), 与手动勾选效果一致。ext 带点/不带点
+    // 均可(如 ".heic")。门控内聚在主体侧(插件零配置知识):
+    //   1) 设置「文件关联→自动」总开关(association.auto_associate)关闭时跳过;
+    //   2) 用户在设置页显式取消过该扩展名关联后不再自动重关(尊重用户意愿);
+    //   3) 已是 fcc 默认时幂等跳过(不重写 UserChoice 避免无谓竞态)。
+    // 返回: 0=失败/参数空(非Windows恒0) 1=本次新设为默认
+    //       2=已是 fcc 默认(幂等) 3=跳过(「自动」关或用户已取消过)。
+    // 插件加载不应依赖本结果(失败仅日志不阻断)。任意线程可调(内部串行化)。
+    int (*register_system_association)(const char* ext);
+
+    // ---- v49: 查看器条目快照 (#2923 多页格式预览条, append-only) ----
+    // 返回当前查看器列表的 JSON 快照(静态 thread_local 缓冲, 立即拷贝):
+    //   {"count":N,"current":I,"entries":[{"src":"D:\\x\\a.pdf#p3","page":3},...]}
+    // 多页插件格式文件已展开为逐页虚拟条目(src 含 "#pN" 页键, page=页号,
+    // 普通条目 page=-1)。任意线程可调(内部经 mainThreadSync 主线程执行,
+    // 条目变更均发生在主线程)。
+    const char* (*get_viewer_entries)();
+
+    // ---- v50: 拖拽手势态程序化注入 (#2946 拖拽闪烁取证, append-only) ----
+    // 调试/自动化测试通道: 直接置 g_viewer.isDragging(渲染/region/呈现队列
+    // 走真实拖拽手势路径 — updateWindowHitRegion 手势期 region 全屏化/
+    // dx11SetInteractiveDrag 呈现队列收缩/速退豁免全链路)。真实拖拽由
+    // GetAsyncKeyState 物理电平驱动, 自动化测试无法合成物理按键, 本钩子
+    // 填补该缺口。任意线程可调(直写, 与 viewer_set_offset 同模式)。
+    void (*viewer_set_dragging)(bool active);
+
+    // ---- v52: 合成拖拽光标注入 (#2946二轮取证, append-only) ----
+    // 渲染段拖拽位置即时重算(#2703)读物理 GetCursorPos — 合成拖拽的
+    // offset 每帧被锚定回静止光标。激活注入位置后该重算改读注入坐标
+    // (offset = dragOffX + 注入光标 - dragStartX, 与真实拖拽同公式);
+    // 开启沿(激活且 isDragging)初始化 dragStart/dragOff(等效按下沿)。
+    // 用法: viewer_inject_cursor(x,y,true) 开启 → set_dragging(true) →
+    // 高频 viewer_inject_cursor(x,y,true) 更新轨迹(每<0.5s 配合
+    // set_dragging(true) 防看门狗) → 结束 set_dragging(false) +
+    // inject_cursor(0,0,false)。仅主线程语义(渲染线程消费)。
+    void (*viewer_inject_cursor)(float x, float y, bool active);
+
+    // ---- v53: RPC合成拖拽三段沿 (#2946二轮取证, append-only) ----
+    // 键鼠禁令下无法移动物理光标: v50/v52 只覆盖渲染段重算, 输入侧
+    // (input_handler processMouse 按下/移动沿 + breakDisplayMode)从未被执行。
+    // 本组钩子把请求排队, 主线程每帧消费并调用与真实输入**同一实现**
+    // (fccDragBeginAt/fccDragMoveTo), 全链路(渲染重算/region/呈现)等效真实拖拽。
+    // 用法: viewer_drag_press(x,y) → 高频 viewer_drag_move(x,y)(轨迹即光标)
+    //       → viewer_drag_release()。坐标=物理屏幕像素(与 GetCursorPos 同空间)。
+    void (*viewer_drag_press)(double x, double y);
+    void (*viewer_drag_move)(double x, double y);
+    void (*viewer_drag_release)(void);
 
 } FccHostApi;
 

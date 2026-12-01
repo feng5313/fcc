@@ -19,6 +19,7 @@
 // stack.xml 图层属性（与 ora 完全兼容，fcc 扩展属性原样保留）:
 //   <layer src="data/layer0.avif" name="..." fcc_type="normal|mask|curve|curve-text"
 //          visibility="hidden" fcc_locked="1" fcc_curves="..." opacity="1.0" x="0" y="0"
+//          fcc_page="N"(#2944 页面归宿 0-based, 缺失=无归属)
 //          fcc_anim_frame="1" fcc_anim_src="data/anim.avif" fcc_anim_idx="0"
 //          fcc_frame_dur="100" fcc_frame_interp="none"/>
 //
@@ -120,8 +121,9 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
 struct FcpLayerInfo {
     std::string src;          // data/layerN.avif|webp|png 或动画帧内部引用
     std::string name;
-    std::string fccType;      // normal|mask|curve|curve-text
+    std::string fccType;      // normal|mask|curve|curve-text|text(#2947)
     std::string curves;       // 序列化锚点（curve图层）
+    std::string textboxes;    // (#2947) fcc_textboxes 文本层可编辑项串(与插件 pdf_text_format 同构)
     // (#2820/#13997) 矢量图模式: fcc_vector标记 + fcc_vstyle每线框样式串
     std::string vstyles;
     bool vectorMode = false;
@@ -130,10 +132,19 @@ struct FcpLayerInfo {
     std::string adjustMaskStr;// (#2749) 序列化范围链接 "id,id"（线框/蒙版图层histId）
     std::vector<uint32_t> maskLinks; // (#2749) 解析后的范围链接（读路径填充）
     bool inverted = false;    // (#2749) mask/curve层反相(fcc_mask_invert)
+    int page = -1;            // (#2944) 页面归宿(fcc_page, 0-based; 缺失=-1 未标注)
     float opacity = 1.f;
     bool visible = true;
     bool locked = false;
     int offX = 0, offY = 0;
+    // (#2944图像层) PDF 图像对象独立像素层: 摆放缩放/旋转(fcc_scale_x/y +
+    // fcc_rotation) + 自有标记(fcc_img*/fcc_img_edit) — 读写原样透传
+    float scaleX = 1.f, scaleY = 1.f, rotation = 0.f;
+    bool image = false;             // fcc_img="1"
+    bool imgEdited = false;         // fcc_img_edit="1"(像素被改 → 写回重建)
+    std::string imgHash;            // fcc_img_h(基线 hash hex)
+    std::string imgBbox;            // fcc_img_bbox("offX,offY,scaleX,scaleY" 基线摆放)
+    std::string imgMat;             // fcc_img_m("a,b,c,d,e,f" 原页矩阵 pt)
     // Krita兼容: 图层尺寸≠画布尺寸时, stack.xml中的x/y是图层在画布上的
     // 放置坐标(像素已经位于图层缓冲区左上角), 不是渲染偏移; 重新编码时
     // 保持x/y与图层尺寸不变即可无损转码

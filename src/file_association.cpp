@@ -14,6 +14,7 @@
 // ============================================================================
 #include "file_association.h"
 #include "log.h"
+#include "config.h"  // g_config.autoAssociate — 「自动」总开关(#2940 插件格式门控)
 
 #ifdef _WIN32
 #include "ucl_hash/ucl_hash_api.h"  // vendored UserChoiceLatest hash (MIT, src/ucl_hash/VENDOR.md)
@@ -1615,6 +1616,88 @@ void unregisterOneExtension(const std::string& ext) {
 }
 
 // ============================================================================
+// (#2940) 插件格式自动系统默认关联 + 用户意愿标记
+// ============================================================================
+// 用户意愿标记: HKCU\Software\FlowSeeSee\AssocUserDeclined\<ext>=DWORD 1
+// (项目自有状态键族, 同 LegacyAssocCleanupVer 存放处)。值名=无点小写扩展名。
+// 静态格式不经此路径——启动「自动」补全语义不变; 标记仅约束插件自动关联路。
+static std::wstring declinedValueName(const std::string& ext) {
+    std::string e = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
+    for (char& c : e) c = (char)tolower((unsigned char)c);
+    return toWStr(e);
+}
+
+void markExtUserDeclined(const std::string& ext, bool declined) {
+    std::wstring name = declinedValueName(ext);
+    if (name.empty()) return;
+    const wchar_t* subkey = L"Software\\FlowSeeSee\\AssocUserDeclined";
+    if (declined) {
+        HKEY hKey;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey, 0, nullptr, 0,
+                            KEY_SET_VALUE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+            DWORD one = 1;
+            RegSetValueExW(hKey, name.c_str(), 0, REG_DWORD,
+                           reinterpret_cast<const BYTE*>(&one), sizeof(one));
+            RegCloseKey(hKey);
+        }
+    } else {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, subkey, name.c_str());
+    }
+}
+
+bool isExtUserDeclined(const std::string& ext) {
+    std::wstring name = declinedValueName(ext);
+    if (name.empty()) return false;
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FlowSeeSee\\AssocUserDeclined",
+                      0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return false;
+    DWORD v = 0, size = sizeof(v), type = 0;
+    LONG r = RegQueryValueExW(hKey, name.c_str(), nullptr, &type,
+                              reinterpret_cast<BYTE*>(&v), &size);
+    RegCloseKey(hKey);
+    return r == ERROR_SUCCESS && type == REG_DWORD && v != 0;
+}
+
+int registerPluginFormatSystemDefault(const std::string& ext) {
+    std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
+    std::string extLower = extNoDot;
+    for (char& c : extLower) c = (char)tolower((unsigned char)c);
+    if (extLower.empty()) return 0;
+    const std::string dotExt = "." + extLower;
+
+    // 门1: 「自动」总开关(association.auto_associate)。插件零配置知识——
+    // 开关判断内聚在主体侧, 未勾选时插件格式保持仅登记不抢默认(原行为)。
+    if (!g_config.autoAssociate) {
+        LOGI("[关联] 插件格式 %s 自动关联跳过: 「自动」开关未开启\n", dotExt.c_str());
+        return 3;
+    }
+    // 门2: 用户在设置页显式取消过该格式 — 尊重用户意愿, 不再自动重关
+    // (直至手动勾回清除标记; 标记跨「自动」开关翻转保留=per格式意愿优先)。
+    if (isExtUserDeclined(dotExt)) {
+        LOGI("[关联] 插件格式 %s 自动关联跳过: 用户已取消过(尊重意愿)\n", dotExt.c_str());
+        return 3;
+    }
+    // 幂等: 已生效默认(权威 COM 判定) → 不重写 UserChoice(避免无谓竞态)。
+    // 设置页勾选态同源查询——自动关联成功后 UI 勾选框自动显示已勾。
+    if (isExtAssociatedWithFcc(dotExt)) {
+        LOGI("[关联] 插件格式 %s 已是 fcc 默认(幂等跳过)\n", dotExt.c_str());
+        return 2;
+    }
+    std::string exePath = getFccExePath();
+    if (exePath.empty()) return 0;
+    // 设置页勾选完全同链(顺序铁律: ProgID键树→.ext默认→UC/UCL ProgId先
+    // Hash后 + 闭环权威复查重写); 后台自动路 interactive=false 不弹
+    // 「设置→默认应用」引导页(弹页属 GUI 显式操作语义)。
+    registerOneExtension(exePath, dotExt, /*interactive=*/false);
+    // registerOneExtension 内 notifyShell 已作废 COM 判定缓存 → 此查询为新值
+    bool ok = isExtAssociatedWithFcc(dotExt);
+    LOGI("[关联] 插件格式 %s 自动系统默认关联%s\n", dotExt.c_str(),
+         ok ? "成功" : "未生效(闭环残余, 下次加载重试)");
+    return ok ? 1 : 0;
+}
+
+// ============================================================================
 // getFccExePath
 // ============================================================================
 std::string getFccExePath() {
@@ -2005,6 +2088,9 @@ std::string getExtProgId(const std::string&) { return {}; }
 bool isExtAssociatedWithFcc(const std::string&) { return false; }
 void registerOneExtension(const std::string&, const std::string&, bool) {}
 void unregisterOneExtension(const std::string&) {}
+int registerPluginFormatSystemDefault(const std::string&) { return 0; }
+void markExtUserDeclined(const std::string&, bool) {}
+bool isExtUserDeclined(const std::string&) { return false; }
 int registerExtensionsForInstall(const std::string&, const std::vector<std::string>&) { return 0; }
 int guideDefaultAppsForPending(const std::vector<std::string>&) { return 0; }
 void cleanupLegacyAssociations() {}

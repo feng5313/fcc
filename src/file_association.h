@@ -40,6 +40,25 @@ void registerOneExtension(const std::string& exePath, const std::string& ext,
 // 取消单个扩展名关联
 void unregisterOneExtension(const std::string& ext);
 
+// ---- 插件格式自动系统默认关联 (#2940) ----
+// host API register_system_association 的主体侧实现（ext 由插件传入，主体零
+// 格式知识）：门控全部内聚于此——
+//   1) 「自动」总开关(association.auto_associate)关闭 → 跳过；
+//   2) 该扩展名被用户在设置页显式取消过(markExtUserDeclined) → 跳过；
+//   3) 已是 fcc 默认(isExtAssociatedWithFcc) → 幂等跳过不重写 UserChoice；
+//   通过则走 registerOneExtension 同链（含 UserChoice+Hash 正式设默认 +
+//   闭环权威复查，非交互不弹设置页）。与设置页勾选完全同链，勾选态自动一致。
+// 返回：0=失败/参数空 1=本次新设为默认 2=已是 fcc 默认(幂等)
+//       3=跳过(「自动」关或用户已取消过)。任意线程可调(内部串行化)。
+int registerPluginFormatSystemDefault(const std::string& ext);
+
+// 用户意愿标记(#2940)：设置页插件组格式勾选/取消时调用——取消=记录
+// (此后插件重载自动关联永久让路，直至手动勾回)；勾回=清除。ext 带点/
+// 不带点均可。存 HKCU\Software\FlowSeeSee\AssocUserDeclined（项目自有
+// 状态键族，同 LegacyAssocCleanupVer），静态格式不经此路径（行为不变）。
+void markExtUserDeclined(const std::string& ext, bool declined);
+bool isExtUserDeclined(const std::string& ext);
+
 // 安装程序/CLI 用：整批一次性写入 + 整批一次壳广播 + 闭环校验（权威 COM 复查发现的
 // 被系统自愈项自动重写重试）。返回闭环后仍未生效的项数；本函数不弹设置页。
 int registerExtensionsForInstall(const std::string& exePath,

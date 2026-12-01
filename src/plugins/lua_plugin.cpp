@@ -1295,6 +1295,13 @@ static int l_viewer_set_scale(lua_State* L) { g_host->viewer_set_scale((float)lu
 static int l_viewer_set_scale_direct(lua_State* L) { g_host->viewer_set_scale_direct((float)luaL_checknumber(L, 1)); return 0; }
 static int l_viewer_get_offset(lua_State* L) { lua_pushnumber(L, g_host->viewer_get_offset_x()); lua_pushnumber(L, g_host->viewer_get_offset_y()); return 2; }
 static int l_viewer_set_offset(lua_State* L) { g_host->viewer_set_offset((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2)); return 0; }
+static int l_viewer_set_dragging(lua_State* L) { g_host->viewer_set_dragging(lua_toboolean(L,1)); return 0; }   // v50 (#2946 取证)
+static int l_viewer_inject_cursor(lua_State* L) { g_host->viewer_inject_cursor((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2), lua_toboolean(L,3)); return 0; }   // v52 (#2946二轮取证)
+// (#2946取证) RPC合成拖拽三段沿 — input_handler主线程每帧消费队列执行真实
+// 按下/移动/松开实现(fccDragBeginAt/fccDragMoveTo), 与真实键鼠同公式同路径
+static int l_viewer_drag_press(lua_State* L) { g_host->viewer_drag_press(lua_tonumber(L,1), lua_tonumber(L,2)); return 0; }
+static int l_viewer_drag_move(lua_State* L) { g_host->viewer_drag_move(lua_tonumber(L,1), lua_tonumber(L,2)); return 0; }
+static int l_viewer_drag_release(lua_State* L) { g_host->viewer_drag_release(); return 0; }
 static int l_viewer_get_rotation(lua_State* L) { lua_pushinteger(L, g_host->viewer_get_rotation()); return 1; }
 static int l_viewer_set_rotation(lua_State* L) { g_host->viewer_set_rotation((int)luaL_checkinteger(L, 1)); return 0; }
 static int l_viewer_get_screen_size(lua_State* L) { int w,h; g_host->viewer_get_screen_size(&w,&h); lua_pushinteger(L,w); lua_pushinteger(L,h); return 2; }
@@ -1420,6 +1427,8 @@ static int l_navigate_file(lua_State* L) { g_host->navigate_file((int)luaL_check
 static int l_navigate_to(lua_State* L) { g_host->navigate_to((int)luaL_checkinteger(L,1)); return 0; }
 static int l_get_file_count(lua_State* L) { lua_pushinteger(L, g_host->get_file_count()); return 1; }
 static int l_get_current_file_index(lua_State* L) { lua_pushinteger(L, g_host->get_current_file_index()); return 1; }
+// v49 #2923: 查看器条目快照 JSON(多页格式已展开为 #pN 逐页条目) — 预览条数据源
+static int l_get_viewer_entries(lua_State* L) { const char* s=g_host->get_viewer_entries(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
 
 // ---- Clipboard ----
 static int l_clipboard_copy_image(lua_State* L) {
@@ -4362,6 +4371,11 @@ static const luaL_Reg fcc_funcs[] = {
     {"viewer_get_scale",l_viewer_get_scale},{"viewer_set_scale",l_viewer_set_scale},
     {"viewer_set_scale_direct",l_viewer_set_scale_direct},
     {"viewer_get_offset",l_viewer_get_offset},{"viewer_set_offset",l_viewer_set_offset},
+    {"viewer_set_dragging",l_viewer_set_dragging},
+    {"viewer_inject_cursor",l_viewer_inject_cursor},
+    {"viewer_drag_press",l_viewer_drag_press},
+    {"viewer_drag_move",l_viewer_drag_move},
+    {"viewer_drag_release",l_viewer_drag_release},
     {"viewer_get_rotation",l_viewer_get_rotation},{"viewer_set_rotation",l_viewer_set_rotation},
     {"viewer_get_screen_size",l_viewer_get_screen_size},{"viewer_get_image_size",l_viewer_get_image_size},
     {"viewer_get_current_source",l_viewer_get_current_source},{"viewer_navigate",l_viewer_navigate},
@@ -4404,7 +4418,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"get_render_fbo",l_get_render_fbo},{"get_fbo_size",l_get_fbo_size},
     {"file_save_dialog",l_file_save_dialog},{"file_open_dialog",l_file_open_dialog},
     {"get_current_file_path",l_get_current_file_path},{"navigate_file",l_navigate_file},{"navigate_to",l_navigate_to},
-    {"get_file_count",l_get_file_count},{"get_current_file_index",l_get_current_file_index},
+    {"get_file_count",l_get_file_count},{"get_current_file_index",l_get_current_file_index},{"get_viewer_entries",l_get_viewer_entries},
     {"clipboard_copy_image",l_clipboard_copy_image},{"clipboard_copy_text",l_clipboard_copy_text},
     {"clipboard_copy_file",l_clipboard_copy_file},
     {"clipboard_get_text",l_clipboard_get_text},

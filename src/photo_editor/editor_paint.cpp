@@ -1161,10 +1161,11 @@ render::TexHandle buildMaskUnionRT(EditorContext& ctx, const std::vector<Layer*>
     if (!B || ctx.canvasW <= 0 || ctx.canvasH <= 0) return render::INVALID_TEX;
     render::TexHandle clipRT = render::INVALID_TEX;
     for (Layer* l : layers) {
-        if (!l || !(l->isMaskLayer || l->isCurveLayer)) continue;
+        if (!l || !(l->isMaskLayer || l->isCurveLayer || l->isTextLayer)) continue;
         render::TexHandle srcTex = render::INVALID_TEX;
         bool invert = false;
-        if (l->isMaskLayer) {
+        if (l->isMaskLayer || l->isTextLayer) {
+            // (#2947) 文本层作模版: 烘焙像素 RGBA 的 A 通道即强度(同蒙版层口径)
             if (l->pixels.empty() || l->w <= 0 || l->h <= 0) continue;
             if (!l->texHandle || l->texDirty) l->uploadTexture();
             srcTex = (render::TexHandle)l->texHandle;   // RGBA采样取A=强度
@@ -1198,8 +1199,8 @@ render::TexHandle buildRangeMaskRT(EditorContext& ctx, bool curveOnly) {
         if (!l) continue;
         if (curveOnly) {
             if (!l->isCurveLayer) continue;   // 蒙版绘制模式: 仅线框限制范围
-        } else if (!(l->isMaskLayer || l->isCurveLayer)) {
-            continue;
+        } else if (!(l->isMaskLayer || l->isCurveLayer || l->isTextLayer)) {
+            continue;   // (#2947) 文本层可作模版(与像素/模版层同时选中起效, 可多选)
         }
         maskLayers.push_back(l);
     }

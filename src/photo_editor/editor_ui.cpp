@@ -263,7 +263,9 @@ static void rebuildCurveMasksFromAnchors();
 // overlay 曲线顺序 = 图层索引升序, 所有索引映射点共用此谓词。
 static bool curveLayerActive(const EditorContext&ctx,int i){
     const Layer* l=ctx.layers[i].get();
-    return l&&l->isCurveLayer&&l->visible;
+    // (#14960 规则5) 页归属文档只有当前归宿页(选中首页)的线框层参与 overlay 与
+    // 线框编辑 — 其他页图层数据照常持久化/写回(mask重建不受影响)
+    return l&&l->isCurveLayer&&l->visible&&layerOnDisplayPage(ctx,l);
 }
 
 // 前向声明(定义在后): 线框图层→overlay曲线重建
@@ -790,10 +792,11 @@ static bool editorAnchorLmbConsumedRead(){bool v=s_anchorLmbConsumed;s_anchorLmb
 // (#14083) 前缀经i18n翻译(层名以用户语言存储)
 // (#2830) 导出供editor_rpc vector_set/vector_bind共用(同一改名语义)
 bool isStdLayerName(const char* prefix,const std::string& name){
+    const std::string base=layerNameStripPage(name);   // (#14960) "P<n> "页前缀不参与标准名判定
     const size_t kLen=strlen(prefix);
-    if(name.size()<=kLen||name.compare(0,kLen,prefix,kLen)!=0)return false;
-    for(size_t i=kLen;i<name.size();i++)
-        if(name[i]<'0'||name[i]>'9')return false;
+    if(base.size()<=kLen||base.compare(0,kLen,prefix,kLen)!=0)return false;
+    for(size_t i=kLen;i<base.size();i++)
+        if(base[i]<'0'||base[i]>'9')return false;
     return true;
 }
 
@@ -807,7 +810,8 @@ std::string nextVectorLayerName(const EditorContext& ctx,bool toVector){
     for(const auto&lp:ctx.layers){
         const Layer*l=lp.get();
         if(!l||!isStdLayerName(prefix,l->name))continue;
-        int id=atoi(l->name.c_str()+kLen);
+        // (#14960) 编号扫描剥离 "P<n> " 页前缀(页归属层名带前缀, 编号仍全局唯一)
+        int id=atoi(layerNameStripPage(l->name).c_str()+kLen);
         if(id>maxId)maxId=id;
     }
     char buf[48];
@@ -844,7 +848,8 @@ bool editorToggleBrushBoundEdge(int overlayCurveIdx){
         // (#14078-4) 绑定非矢量图线框: 自动把线框和所在图层转为矢量图线框图层
         if(!l->isVectorLayer){
             l->isVectorLayer=true;
-            l->name=nextVectorLayerName(ctx,true);   // (#14078-5) 改名"矢量图<id>"
+            l->name=ctx.ensureUniqueName(layerPagePrefix(l->page)+
+                nextVectorLayerName(ctx,true),li);   // (#14078-5) 改名"矢量图<id>"(#2944 保留页前缀)
         }
         Layer::VectorStyle bs=vectorStyleFromBrush(ctx);
         // 覆盖边线参数, 保留渐变填充字段(非闭合曲线去除渐变)
@@ -1471,7 +1476,8 @@ void editorFinishVectorStroke(Layer* strokeLayer,
         // 已是标准矢量图名则不重命名(nextVectorLayerName扫描含自身会把
         // 矢量图N误改成矢量图N+1 — 名字翻倍bug); 非标准名(RPC临时名等)才命名
         if(!isStdLayerName(_("矢量图"),strokeLayer->name))
-            strokeLayer->name=nextVectorLayerName(ctx,true);   // 自立=矢量线框图层
+            strokeLayer->name=ctx.ensureUniqueName(layerPagePrefix(strokeLayer->page)+
+                nextVectorLayerName(ctx,true),strokeIdx);   // 自立=矢量线框图层(#2944 保留页前缀)
         if(bindBrush&&!strokeLayer->curveStyles.empty())
             strokeLayer->curveStyles[0].brushBound=true;   // (#14072-2) 仅RPC显式bind
     }
@@ -1612,11 +1618,14 @@ static void syncOverlayFromCurveLayers(){
 static void rebuildCurveMasksFromAnchors(){
     auto&ctx=editorCtx();
     auto*B=render::g_backend;
-    std::vector<Layer*> maskLayers;   // 参与内容重建的线框层(全部, 含隐藏)
+    std::vector<Layer*> maskLayers;   // 参与内容重建的线框层(含隐藏; 页归属文档=仅当前显示页)
     std::vector<Layer*> selLayers;    // 派生编辑选区的线框层(仅选中, 含隐藏)
     for(int li=0;li<(int)ctx.layers.size();li++){
         Layer*cl=ctx.layers[li].get();
         if(!cl||!cl->isCurveLayer)continue;
+        // (#14960 规则5·惰性资源) 只有当前显示页的线框层参与mask光栅化;
+        // 非显示层已释放副本, 成为显示页时按锚点幂等重建
+        if(!layerOnDisplayPage(ctx,cl))continue;
         maskLayers.push_back(cl);
         if(ctx.isLayerSelected(li))selLayers.push_back(cl);
     }
@@ -3764,7 +3773,7 @@ static const char* getToolName(Tool t){
     switch(t){
     case Tool::Brush:return "画笔";case Tool::Eraser:return "橡皮擦";
     case Tool::Fill:return "填充";case Tool::Gradient:return "渐变填充";   // (#2820/#14020)
-    case Tool::Text:return "文字";case Tool::Eyedropper:return "取色器";
+    case Tool::Text:return "文本";case Tool::Eyedropper:return "取色器";
     case Tool::SelectMagic:return "魔术棒";case Tool::Move:return "左键移动/滚轮缩放图层";
     case Tool::Hand:return "平移";case Tool::Curve:return "线框";
     default:return "无";
@@ -3805,6 +3814,176 @@ static bool comboRow(const char*id,int*v,const char* const* items,int count,
     o.labelW=s_sliderLabelW>0?s_sliderLabelW:-1.f;
     o.labelPad=8.f;
     return uisl::comboInt(id,v,items,count,o,res);
+}
+
+// ── (#2947) 文本图层 UI 辅助 ────────────────────────────────────────────────
+// 颜色行: 左弹出调色板色块 + 右侧标签(与 sliderRow 同列宽对齐); 回写 uint8 RGBA
+static bool uiColorRow(const char* id, const char* label, uint8_t col[4]) {
+    float f[4] = {col[0] / 255.f, col[1] / 255.f, col[2] / 255.f, col[3] / 255.f};
+    float lblW = s_sliderLabelW > 0 ? s_sliderLabelW
+                                    : (ImGui::CalcTextSize(label).x + ImGui::GetStyle().ItemSpacing.x + 8.f);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - lblW);
+    bool changed = ColorPopupButton4(id, f, label);
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+    if (changed) for (int i = 0; i < 4; i++) col[i] = (uint8_t)(f[i] * 255.f + 0.5f);
+    return changed;
+}
+
+// 整层重排 + 重烘焙像素缓存(画布尺寸 RGBA8; 阴影/加边 CPU 合成)
+static void rebakeTextLayer(Layer* l) {
+    auto& ctx = editorCtx();
+    if (!l || !l->isTextLayer || ctx.canvasW <= 0 || ctx.canvasH <= 0) return;
+    if (l->w != ctx.canvasW || l->h != ctx.canvasH) { l->w = ctx.canvasW; l->h = ctx.canvasH; }
+    l->pixels.resize((size_t)ctx.canvasW * ctx.canvasH * 4);
+    fccedit::bakeTextItems(l->textItems, l->pixels.data(), ctx.canvasW, ctx.canvasH);
+    l->texDirty = true;
+    l->markFullChange();
+}
+
+// 文本框画布像素矩形(命中/绘制用); 归一化 w/h 缺失时按字号与行数估算
+static void textItemRectPx(const EditorContext& ctx, const fccedit::TextItem& it,
+                           float& x, float& y, float& w, float& h) {
+    x = it.x * ctx.canvasW;
+    y = it.y * ctx.canvasH;
+    float fs = std::max(1.f, it.fontSizePx);
+    int lines = (int)std::count(it.text.begin(), it.text.end(), '\n') + 1;
+    if (!it.lines.empty()) lines = (int)it.lines.size();
+    w = (it.w > 0.f) ? it.w * ctx.canvasW : 0.f;
+    h = (it.h > 0.f) ? it.h * ctx.canvasH : lines * fs * 1.25f;
+    if (w <= 0.f) {   // UTF-8 码点 × 0.65em 估宽(ASCII≈0.5em, CJK≈1em)
+        int cp = 0;
+        for (size_t i = 0; i < it.text.size();) {
+            unsigned c = (unsigned char)it.text[i];
+            i += (c < 0x80) ? 1 : (c < 0xC0) ? 2 : (c < 0xE0) ? 3 : 4;
+            cp++;
+        }
+        w = std::max(fs, cp * fs * 0.65f);
+    }
+    if (h <= 0.f) h = fs * 1.25f;
+}
+
+// 命中结果: inside=落在框内, edges=贴边句柄位(L1|R2|T4|B8)
+struct TextHitInfo { bool inside = false; int edges = 0; float x = 0, y = 0, w = 0, h = 0; };
+static TextHitInfo textItemHitTest(const EditorContext& ctx, const fccedit::TextItem& it,
+                                   float cx, float cy, float tol) {
+    TextHitInfo r;
+    textItemRectPx(ctx, it, r.x, r.y, r.w, r.h);
+    if (cx < r.x - tol || cx > r.x + r.w + tol || cy < r.y - tol || cy > r.y + r.h + tol) {
+        r.inside = false; return r;
+    }
+    r.inside = true;
+    if (std::abs(cx - r.x) <= tol) r.edges |= 1;
+    if (std::abs(cx - (r.x + r.w)) <= tol) r.edges |= 2;
+    if (std::abs(cy - r.y) <= tol) r.edges |= 4;
+    if (std::abs(cy - (r.y + r.h)) <= tol) r.edges |= 8;
+    return r;
+}
+
+// 文本层/文本框命中(顶 z 优先): outLayer/outItem 为下标
+static bool textHitAny(const EditorContext& ctx, float cx, float cy, float tol,
+                       int& outLayer, int& outItem) {
+    outLayer = -1; outItem = -1;
+    for (int li = (int)ctx.layers.size() - 1; li >= 0; li--) {
+        const Layer* l = ctx.layers[li].get();
+        if (!l || !l->isTextLayer) continue;
+        for (int ii = (int)l->textItems.size() - 1; ii >= 0; ii--) {
+            if (textItemHitTest(ctx, l->textItems[ii], cx, cy, tol).inside) {
+                outLayer = li; outItem = ii; return true;
+            }
+        }
+    }
+    return false;
+}
+
+// 新建文本图层(画布尺寸透明像素; addLayer 已按当前归宿页命名/入栈)
+static Layer* newTextLayer(EditorContext& ctx) {
+    Layer* l = ctx.addLayer(ctx.uniqueLayerName(_("文本图层")), ctx.canvasW, ctx.canvasH);
+    if (!l) return nullptr;
+    l->isTextLayer = true;
+    l->pixels.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+    l->texDirty = true;
+    l->markFullChange();
+    return l;
+}
+
+// 按当前面板参数在画布位置新建文本框(未编辑判定不适用: 无 srcRuns)
+static int newTextItem(EditorContext& ctx, Layer* l, float cx, float cy) {
+    fccedit::TextItem it;
+    float fs = std::clamp(ctx.textParams.fontSize, 1.f, 2000.f);
+    it.fontSizePx = fs;
+    it.italic = ctx.textParams.italic; it.bold = ctx.textParams.bold;
+    it.weight = ctx.textParams.weight;
+    memcpy(it.color, ctx.textParams.color, 4);
+    memcpy(it.shadowColor, ctx.textParams.shadowColor, 4);
+    memcpy(it.outlineColor, ctx.textParams.outlineColor, 4);
+    it.shadowAngleDeg = ctx.textParams.shadowAngleDeg;
+    it.shadowDistPx = ctx.textParams.shadowDistPx;
+    it.outlineWidthPx = ctx.textParams.outlineWidthPx;
+    it.fontFamily = ctx.textParams.fontFamily;
+    it.fontPath.clear();
+    for (const auto& f : g_fontFamilies)
+        if (f.name == it.fontFamily) { it.fontPath = f.filePath; break; }
+    it.text = _("新文本");
+    // 初始框: 左上=鼠标, 宽=文本估算, 高=一行
+    float w = std::max(fs * 3.f, (float)it.text.size() * fs * 0.7f);
+    it.x = cx / ctx.canvasW; it.y = cy / ctx.canvasH;
+    it.w = w / ctx.canvasW;  it.h = (fs * 1.25f) / ctx.canvasH;
+    l->textItems.push_back(std::move(it));
+    return (int)l->textItems.size() - 1;
+}
+
+// 面板参数 ← 文本项(需求⑥: 点击已有文本框→参数同步到"文本"标签页; UI/RPC 共用)
+static void textParamsFromItem(EditorContext& ctx, const fccedit::TextItem& t) {
+    ctx.textParams.fontSize = t.fontSizePx;
+    ctx.textParams.fontFamily = t.fontFamily;
+    ctx.textParams.italic = t.italic; ctx.textParams.bold = t.bold;
+    ctx.textParams.weight = t.weight;
+    memcpy(ctx.textParams.color, t.color, 4);
+    ctx.textParams.shadowAngleDeg = t.shadowAngleDeg;
+    ctx.textParams.shadowDistPx = t.shadowDistPx;
+    memcpy(ctx.textParams.shadowColor, t.shadowColor, 4);
+    ctx.textParams.outlineWidthPx = t.outlineWidthPx;
+    memcpy(ctx.textParams.outlineColor, t.outlineColor, 4);
+}
+
+// ---- (#2947) UI/RPC 共用入口(editor_ui.h) ----
+void editorTextRebakeLayer(Layer* l) { rebakeTextLayer(l); }
+
+bool editorTextFocusItem(int layer, int item) {
+    auto& ctx = editorCtx();
+    if (!isEditorActive() || layer < 0 || layer >= (int)ctx.layers.size()) return false;
+    Layer* l = ctx.layers[layer].get();
+    if (!l || !l->isTextLayer || item < 0 || item >= (int)l->textItems.size()) return false;
+    textParamsFromItem(ctx, l->textItems[item]);
+    ctx.textParams.focusLayer = layer;
+    ctx.textParams.focusItem = item;
+    if (!l->locked) { ctx.activeLayerIdx = layer; ctx.multiSelectIndices.clear(); }
+    return true;
+}
+
+bool editorTextCreateItem(float cx, float cy, int& outLayer, int& outItem) {
+    auto& ctx = editorCtx();
+    outLayer = -1; outItem = -1;
+    if (!isEditorActive() || ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
+    Layer* tl = nullptr; int tli = -1;
+    for (int idx : ctx.getSelectedIndices()) {
+        if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
+        Layer* sl = ctx.layers[idx].get();
+        if (sl && sl->isTextLayer && !sl->locked) { tl = sl; tli = idx; break; }
+    }
+    if (!tl) {
+        tl = newTextLayer(ctx);
+        if (!tl) return false;
+        tli = (int)ctx.layers.size() - 1;
+        ctx.activeLayerIdx = tli; ctx.multiSelectIndices.clear();
+    }
+    outItem = newTextItem(ctx, tl, cx, cy);
+    outLayer = tli;
+    rebakeTextLayer(tl);
+    ctx.textParams.focusLayer = tli; ctx.textParams.focusItem = outItem;
+    ctx.markDirty(); g_viewer.needsUpdate = true; pushHistorySnapshot();
+    return true;
 }
 
 // ── 工具参数持久化 (#14297/#14298风主令): 前景/背景色 + 画笔/橡皮擦/渐变填充
@@ -5417,7 +5596,7 @@ static void renderLeftPanel(){
             {Tool::Brush,EDI_Brush,_("画笔"),"editor_tool_brush"},
             {Tool::Eraser,EDI_Eraser,_("橡皮擦"),"editor_tool_eraser"},
             {Tool::Gradient,EDI_Gradient,_("渐变填充"),"editor_tool_gradient"},   // (#2820/#14020) 改名
-            {Tool::Text,EDI_Text,_("文字"),nullptr},
+            {Tool::Text,EDI_Text,_("文本"),nullptr},
             {Tool::Eyedropper,EDI_Picker,_("取色器"),"editor_tool_eyedropper"},
             {Tool::Move,EDI_Move,_("图层编辑"),"editor_tool_move"},
             {Tool::SelectMagic,EDI_SelMagic,_("魔术棒"),"editor_tool_magic"},
@@ -5450,7 +5629,7 @@ static void renderLeftPanel(){
     {
         const char* rmbTools[]={
             _("线框"),_("画笔"),_("橡皮擦"),_("填充"),_("渐变"),
-            _("文字"),_("取色器"),_("魔术棒"),_("左键移动/滚轮缩放"),_("平移")
+            _("文本"),_("取色器"),_("魔术棒"),_("左键移动/滚轮缩放"),_("平移")
         };
         const Tool rmbEnums[]={
             Tool::Curve,Tool::Brush,Tool::Eraser,Tool::Fill,Tool::Gradient,
@@ -6100,31 +6279,63 @@ static void renderLeftPanel(){
         {const char*ty[]={_("线性"),_("径向"),_("角度")};comboRow("##gradType",&ctx.gradient.type,ty,3,_("类型"));}
         ImGui::Text("%s",_("起始色=前景色, 终止色=背景色"));
         break;
-    case Tool::Text:
-        ImGui::Text("%s",_("文字"));
+    case Tool::Text: {
+        // (#2947) 文本图层参数面板: 作用于当前输入焦点文本框(focusTextItem),
+        // 无焦点时作为新建文本框的默认参数; 改动即时写回并重烘焙像素缓存。
+        // ("输入文字"输入框已删除, 文字在画布文本框内直接编辑)
+        ImGui::Text("%s",_("文本"));
         ImGui::Separator();
-         {char buf[256];strncpy(buf,ctx.textParams.text.c_str(),255);buf[255]=0;
-          float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(_("输入文字")).x+ImGui::GetStyle().ItemSpacing.x+8.f);
-          ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW);
-          if(ImGui::InputText("##ti",buf,256))ctx.textParams.text=buf;
-          ImGui::SameLine();
-          ImGui::TextUnformatted(_("输入文字"));}
-        sliderRow("##fs",&ctx.textParams.fontSize,1,1000,_("字号"));
-         // 字体下拉框(带左右微调按钮, #14295): 项0="默认"(空family), 其余=系统字体;
-         // 标签在右, 与"字号"使用相同的label宽度对齐
-         {
-           std::vector<const char*> fonts;
-           fonts.reserve(g_fontFamilies.size()+1);
-           fonts.push_back(_("默认"));
-           for(const auto&f:g_fontFamilies) fonts.push_back(f.name.c_str());
-           int fidx=0;
-           for(int i=0;i<(int)g_fontFamilies.size();i++)
-               if(g_fontFamilies[i].name==ctx.textParams.fontFamily){fidx=i+1;break;}
-           if(comboRow("##textfont",&fidx,fonts.data(),(int)fonts.size(),_("字体"))){
-               ctx.textParams.fontFamily=(fidx<=0)?std::string():g_fontFamilies[fidx-1].name;
-           }
-         }
+        fccedit::TextItem* fi = ctx.focusTextItem();
+        Layer* fl = (fi && ctx.textParams.focusLayer >= 0 &&
+                     ctx.textParams.focusLayer < (int)ctx.layers.size())
+                    ? ctx.layers[ctx.textParams.focusLayer].get() : nullptr;
+        bool dirty=false, snap=false;
+        static double s_txSnapAt=0.0;
+        auto txSnap=[&]{ double t=ImGui::GetTime();
+                        if(t-s_txSnapAt>0.6){ s_txSnapAt=t; pushHistorySnapshot(); } };
+        float fs = fi ? fi->fontSizePx : ctx.textParams.fontSize;
+        if(sliderRow("##txFs",&fs,1.f,1000.f,_("字号"))){
+            if(fi)fi->fontSizePx=fs; ctx.textParams.fontSize=fs; dirty=true; snap=true;
+        }
+        {   // 字体下拉(#14295 样式, 项0=默认): 同步 fontFamily + fontPath(g_fontFamilies 查路径)
+            std::vector<const char*> fonts;
+            fonts.reserve(g_fontFamilies.size()+1);
+            fonts.push_back(_("默认"));
+            for(const auto&f:g_fontFamilies) fonts.push_back(f.name.c_str());
+            int fidx=0;
+            const std::string& fam = fi ? fi->fontFamily : ctx.textParams.fontFamily;
+            for(int i=0;i<(int)g_fontFamilies.size();i++)
+                if(g_fontFamilies[i].name==fam){fidx=i+1;break;}
+            if(comboRow("##txFont",&fidx,fonts.data(),(int)fonts.size(),_("字体"))){
+                std::string nm = fidx<=0?std::string():g_fontFamilies[fidx-1].name;
+                std::string fp = fidx<=0?std::string():g_fontFamilies[fidx-1].filePath;
+                if(fi){fi->fontFamily=nm;fi->fontPath=fp;}
+                ctx.textParams.fontFamily=nm; dirty=true; snap=true;
+            }
+        }
+        bool itl = fi ? (fi->italic!=0) : (ctx.textParams.italic!=0);
+        if(ImGui::Checkbox(_("斜体"),&itl)){ if(fi)fi->italic=itl?1:0; ctx.textParams.italic=itl?1:0; dirty=true; snap=true; }
+        bool bol = fi ? (fi->bold!=0) : (ctx.textParams.bold!=0);
+        if(ImGui::Checkbox(_("粗体"),&bol)){ if(fi)fi->bold=bol?1:0; ctx.textParams.bold=bol?1:0; dirty=true; snap=true; }
+        int wt = fi ? fi->weight : std::max(100,std::min(900,ctx.textParams.weight));
+        if(sliderIntRow("##txWeight",&wt,100,900,_("粗细"))){ if(fi)fi->weight=wt; ctx.textParams.weight=wt; dirty=true; snap=true; }
+        uint8_t* col = fi ? fi->color : ctx.textParams.color;
+        if(uiColorRow("##txCol",_("颜色"),col)){ memcpy(ctx.textParams.color,col,4); dirty=true; snap=true; }
+        ImGui::Separator();
+        float sa = fi ? fi->shadowAngleDeg : ctx.textParams.shadowAngleDeg;
+        if(sliderRow("##txShAng",&sa,0.f,360.f,_("阴影方向"))){ if(fi)fi->shadowAngleDeg=sa; ctx.textParams.shadowAngleDeg=sa; dirty=true; snap=true; }
+        float sd = fi ? fi->shadowDistPx : ctx.textParams.shadowDistPx;
+        if(sliderRow("##txShDist",&sd,0.f,64.f,_("阴影距离"))){ if(fi)fi->shadowDistPx=sd; ctx.textParams.shadowDistPx=sd; dirty=true; snap=true; }
+        uint8_t* scol = fi ? fi->shadowColor : ctx.textParams.shadowColor;
+        if(uiColorRow("##txShCol",_("阴影色"),scol)){ memcpy(ctx.textParams.shadowColor,scol,4); dirty=true; snap=true; }
+        float ow = fi ? fi->outlineWidthPx : ctx.textParams.outlineWidthPx;
+        if(sliderRow("##txOlW",&ow,0.f,32.f,_("加边宽度"))){ if(fi)fi->outlineWidthPx=ow; ctx.textParams.outlineWidthPx=ow; dirty=true; snap=true; }
+        uint8_t* ocol = fi ? fi->outlineColor : ctx.textParams.outlineColor;
+        if(uiColorRow("##txOlCol",_("加边色"),ocol)){ memcpy(ctx.textParams.outlineColor,ocol,4); dirty=true; snap=true; }
+        if(dirty){ if(fl)rebakeTextLayer(fl); ctx.markDirty(); g_viewer.needsUpdate=true; if(snap)txSnap(); }
+        if(!fi)ImGui::TextDisabled("%s",_("未选中文本框: 以上为新建文本框默认参数"));
         break;
+    }
     case Tool::SelectMagic:
         ImGui::Text("%s",_("魔术棒"));ImGui::Separator();
         sliderRow("##mt",&ctx.magicWand.tolerance,0,255,_("容差"));
@@ -6377,13 +6588,15 @@ static void renderLeftPanel(){
                         // 改回"线框<id>"; 手动改过名的图层(非标准形式)绝不自动改名(#14083 i18n)
                         if(!anyOn){
                             if(!cl->isVectorLayer&&isStdLayerName(_("线框"),cl->name))
-                                cl->name=nextVectorLayerName(ctx,true);
+                                cl->name=ctx.ensureUniqueName(layerPagePrefix(cl->page)+
+                                    nextVectorLayerName(ctx,true),-1);   // (#2944 保留页前缀)
                             // (#14072-7) 转矢量且线框无边线数据(size<=0.01=纯蒙版线框)
                             // → 用当前画笔参数初始化所有线框边线样式
                             for(auto&st:cl->curveStyles)
                                 if(st.size<=0.01f)st=vectorStyleFromBrush(ctx);
                         }else if(isStdLayerName(_("矢量图"),cl->name)){
-                            cl->name=nextVectorLayerName(ctx,false);
+                            cl->name=ctx.ensureUniqueName(layerPagePrefix(cl->page)+
+                                nextVectorLayerName(ctx,false),-1);   // (#2944 保留页前缀)
                         }
                         cl->isVectorLayer=!anyOn;
                     }
@@ -6704,7 +6917,20 @@ static void mergeSelectedLayersUI(EditorContext&ctx){
         syncOverlayFromCurveLayers();    // 线框层重排后overlay曲线与图层一致重建
         pushHistorySnapshot();
     } else {
-        g_viewer.showToast(_("选中的图层不足或无同类可合并"));
+        // (#2944 规则5) 跨页选中集拒绝合并 → 专门提示(区分"无同类可合并")
+        bool crossPage=false;
+        if(ctx.pageMode()){
+            int p0=-1;
+            for(int i:ctx.getSelectedIndices()){
+                Layer*l=(i>=0&&i<(int)ctx.layers.size())?ctx.layers[i].get():nullptr;
+                if(!l)continue;
+                int p=l->page>=0?l->page:ctx.pdfEditPage;
+                if(p0<0)p0=p;
+                else if(p!=p0){crossPage=true;break;}
+            }
+        }
+        g_viewer.showToast(crossPage?_("选中图层跨页面，请按页分别合并")
+                                    :_("选中的图层不足或无同类可合并"));
     }
 }
 
@@ -6752,8 +6978,11 @@ static bool layerMoveOK(EditorContext&ctx,int idx,int to){
 }
 
 // (#2755/#13498) 上移/下移顶部按钮入口: 不可移动则toast提示(不静默无反应)
+// (#2944 规则2) Ctrl按住=跨页重组(归宿=目标图层页, 不产生新页)
 static void moveLayerUI(EditorContext&ctx,int idx,int to){
-    if(layerMoveOK(ctx,idx,to)){ ctx.moveLayer(idx,to); pushHistorySnapshot(); }
+    if(layerMoveOK(ctx,idx,to)){
+        ctx.moveLayer(idx,to,ImGui::GetIO().KeyCtrl); pushHistorySnapshot();
+    }
     else g_viewer.showToast(_("该图层无法移动位置"));
 }
 
@@ -6871,7 +7100,12 @@ static void renderRightPanel(){
             int anchor = ctx.activeLayerIdx; // 无选中时插到活动层上方
             for (int i : ctx.getSelectedIndices()) anchor = std::max(anchor, i);
             if (anchor < 0 || anchor >= (int)ctx.layers.size()) anchor = (int)ctx.layers.size() - 1;
-            ctx.addLayerAt(anchor + 1, ctx.uniqueLayerName(_("图层")));
+            // (#14960 规则3/4) Ctrl+新建: 页归属文档在「选中第一个页面」上方插入新页
+            // (新层归宿该新页); 无 Ctrl=归宿当前选中首页(规则3, addLayerAt内统一处理)
+            if ((ImGui::GetIO().KeyMods & ImGuiMod_Ctrl) != 0 && ctx.pageMode())
+                ctx.addLayerOnNewPage(ctx.uniqueLayerName(_("图层")));
+            else
+                ctx.addLayerAt(anchor + 1, ctx.uniqueLayerName(_("图层")));
             pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
@@ -7113,7 +7347,8 @@ static void renderRightPanel(){
         if(ImGui::BeginDragDropTarget()){
             if(const ImGuiPayload*pl=ImGui::AcceptDragDropPayload("LAYER_REORDER")){
                 int fromIdx=*(const int*)pl->Data;
-                if(fromIdx!=i){ctx.moveLayer(fromIdx,i);pushHistorySnapshot();}
+                // (#2944 规则2) Ctrl按住=跨页重组(归宿=目标图层页, 不产生新页)
+                if(fromIdx!=i){ctx.moveLayer(fromIdx,i,ImGui::GetIO().KeyCtrl);pushHistorySnapshot();}
             }
             ImGui::EndDragDropTarget();
         }
@@ -7206,13 +7441,17 @@ static void renderRightPanel(){
             if(afHover)uiTip("%s",isAF?_("动画帧"):_("非动画帧"));
             // 动画帧点击已由延迟点击机制统一处理 (见 release 分发, kind=3)
         }
-        if(layer->texDirty)layer->uploadTexture();
+        // (#14960 规则5·惰性资源) 非当前显示页图层不为其上传像素/光栅化画布矢量RT:
+        // 逐行缩略图若全层 ensure → 页数×画布纹理常驻(实测145层=292张/592MB),
+        // 该页成为显示页时按需幂等重建
+        const bool offPage = ctx.pageMode() && !layerOnDisplayPage(ctx, layer.get());
+        if(layer->texDirty&&!offPage)layer->uploadTexture();
         // (#2750) 蒙版层缩略图=完整RGBA像素纹理; 仅线框图层用mask纹理
-        uint32_t thumbTex = layer->texHandle;
+        uint32_t thumbTex = offPage ? 0 : layer->texHandle;
         // (#14078-8) 矢量图线框图层缩略图按矢量图渲染
-        if(layer->isCurveLayer && layer->isVectorLayer)
+        if(!offPage && layer->isCurveLayer && layer->isVectorLayer)
             thumbTex = ensureLayerVectorTexture(*layer, ctx.canvasW, ctx.canvasH);
-        if(!thumbTex && layer->isCurveLayer)
+        if(!thumbTex && layer->isCurveLayer && !offPage)
             thumbTex = layer->maskTexHandle;
         ImTextureID tid=toImTex(thumbTex);
         bool isDark=false;
@@ -7242,7 +7481,14 @@ static void renderRightPanel(){
         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
         // 棋盘格透明背景 — (#2862) 与图片显示区同款标准棋盘格(共用helper)
         drawColorCheckerUnder(wdl,thumbTL,thumbBR);
-        wdl->AddImage(tid,thumbTL,thumbBR,ImVec2(0,0),ImVec2(1,1));
+        if(tid) wdl->AddImage(tid,thumbTL,thumbBR,ImVec2(0,0),ImVec2(1,1));
+        else if(offPage) {
+            // 非显示页占位: 无内容纹理(未光栅化), 标页 id
+            std::string ph = layerPagePrefix(layer->page);
+            wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(120,120,130,45),2.f);
+            wdl->AddText({thumbTL.x+4,thumbTL.y+thumbSize*0.5f-7},IM_COL32(205,205,215,190),
+                         ph.c_str());
+        }
         if(isDark){
             wdl->AddRect(thumbTL,thumbBR,IM_COL32(120,120,130,255),0,0,1.5f);
         }
@@ -7273,7 +7519,11 @@ static void renderRightPanel(){
             s_renameJustStarted=false;
             ImGui::SetCursorPos(cur);           // 恢复行布局光标
         }else{
-            std::string dispName=layerNameDisplay(layer->name);
+            // (#2944/#14960) 页归属显示: 层名未带页前缀时显示侧前置 "P{n+1} "
+            // (不改数据名 — 手动改名保持用户文本, 页 id 仍可见)
+            std::string showName = (layer->page >= 0 && !layerNameHasPage(layer->name, layer->page))
+                ? layerPagePrefix(layer->page) + layer->name : layer->name;
+            std::string dispName=layerNameDisplay(showName);
             const char* nameBuf=dispName.c_str();
             float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
             wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
@@ -7310,10 +7560,11 @@ static void renderRightPanel(){
             bool upOk=layerMoveOK(ctx,mi,mi+1);   // (#2755/#13498) 与顶部上移/下移按钮同一判定
             bool dnOk=layerMoveOK(ctx,mi,mi-1);
             if(ImGui::MenuItem(_("上移"),nullptr,false,upOk)){
-                ctx.moveLayer(mi,mi+1);pushHistorySnapshot();
+                // (#2944 规则2) Ctrl按住=跨页重组(归宿=目标图层页)
+                ctx.moveLayer(mi,mi+1,ImGui::GetIO().KeyCtrl);pushHistorySnapshot();
             }
             if(ImGui::MenuItem(_("下移"),nullptr,false,dnOk)){
-                ctx.moveLayer(mi,mi-1);pushHistorySnapshot();
+                ctx.moveLayer(mi,mi-1,ImGui::GetIO().KeyCtrl);pushHistorySnapshot();
             }
             ImGui::Separator();
             // 新建蒙版(#2777): 在右键图层上方新建全透明蒙版图层, 命名"蒙版<id>"禁止同名
@@ -8329,6 +8580,7 @@ static void handleCanvasInteraction(){
         if(!g_overlay.isDrawing){
             for(auto&lyr:ctx.layers){
                 if(!lyr||!lyr->isCurveLayer||!lyr->isVectorLayer||lyr->isTextMask)continue;
+                if(!layerOnDisplayPage(ctx,lyr.get()))continue;   // (#14960) 非显示层已释放, 不参与对账
                 uint64_t vsig=layerVectorSignature(*lyr);
                 uint64_t fsig=(uint64_t)(int)std::lround(ctx.selectionFeather*64.f);
                 if(lyr->maskVecSig!=(vsig^(fsig*0x9E3779B97F4A7C15ull))){
@@ -9031,24 +9283,151 @@ static void handleCanvasInteraction(){
             }
         }
         break;
-    case Tool::Text:
-        // 多图层直接绘制文字(需求#2734-4): 选中且未锁定的所有像素图层, 范围∩选区限制
-        // ("作为蒙版"模式已删除)
-        if(lClick&&inCanvas&&!ctx.textParams.text.empty()){
-            auto targets=ctx.collectPaintTargets();
-            if(!targets.empty()){
-                for(Layer*tl:targets)bakeAdjustForEdit(tl);   // 调色层先烘焙 (需求#2734-6)
-                Selection clipSel=buildClipSelection(ctx);   // (#2740) GPU范围蒙版
-                for(Layer*el:targets){
-                    // 文字位置: 画布→图层本地空间(变换图层正确)
-                    float tx,ty;canvasToLayerLocal(el,cx,cy,tx,ty);
-                    renderTextToLayer(el,tx,ty,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.fontFamily,ctx.brush.color,&clipSel,ctx.channelMask());
-                    el->texDirty=true;
+    case Tool::Text: {
+        // (#2947) 文本图层交互: 点击文本框→聚焦编辑并同步参数到面板; 空白处点击→
+        // 未选中文本图层则新建文本图层并选中, 已选中则在鼠标处新建文本框并获焦点;
+        // Alt+左键拖动整体移动, 拖边缩放宽/高, 拖角等比缩放(含字号)。
+        static bool s_txFocusReq=false;   // 下一帧把键盘焦点送进编辑输入框
+        static bool s_txEditing=false;    // 覆盖层输入框显示中
+        static int s_txSnapFrames=0;      // 文本编辑入 undo 防抖(帧)
+        struct TxDrag{int mode=0;int layer=-1,item=-1,edges=0;
+                      float sx=0,sy=0,bx=0,by=0,bw=0,bh=0,bfs=0;bool moved=false;};
+        static TxDrag s_txd;
+        const float tolC=std::max(2.f,8.f/std::max(0.05f,g_viewer.scale));
+
+        // ── 焦点文本框编辑覆盖层(悬浮于其屏幕位置; 内缩让出边/角句柄带) ──
+        fccedit::TextItem* fi=ctx.focusTextItem();
+        Layer* fl=(fi&&ctx.textParams.focusLayer>=0&&ctx.textParams.focusLayer<(int)ctx.layers.size())
+                  ?ctx.layers[ctx.textParams.focusLayer].get():nullptr;
+        bool editHover=false;
+        if(fi&&fl&&s_txEditing&&s_txd.mode==0){
+            float x,y,w,h;textItemRectPx(ctx,*fi,x,y,w,h);
+            float ax,ay,bx,by;ctx.canvasToScreen(x,y,ax,ay);ctx.canvasToScreen(x+w,y+h,bx,by);
+            ImGui::SetNextWindowPos({ax+6.f,ay+6.f},ImGuiCond_Always);
+            ImGui::SetNextWindowSize({std::max(40.f,bx-ax-12.f),std::max(20.f,by-ay-12.f)},ImGuiCond_Always);
+            ImGui::PushStyleColor(ImGuiCol_WindowBg,IM_COL32(0,0,0,0));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg,IM_COL32(25,25,35,140));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(2.f,2.f));
+            ImGui::Begin("##txEditBox",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoMove|
+                         ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoScrollbar|
+                         ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoBringToFrontOnFocus);
+            std::vector<char> buf(std::max<size_t>(1024,fi->text.size()*2+64),0);
+            memcpy(buf.data(),fi->text.c_str(),fi->text.size()+1);
+            if(s_txFocusReq){ImGui::SetKeyboardFocusHere();s_txFocusReq=false;}
+            if(ImGui::InputTextMultiline("##txEdit",buf.data(),buf.size(),
+                                         ImVec2(ImGui::GetContentRegionAvail().x,ImGui::GetContentRegionAvail().y))){
+                fi->text=buf.data();
+                fccedit::layoutTextItem(*fi,ctx.canvasW,ctx.canvasH);
+                rebakeTextLayer(fl);
+                ctx.markDirty();g_viewer.needsUpdate=true;s_txSnapFrames=40;
+            }
+            editHover=ImGui::IsItemHovered()||ImGui::IsItemActive();
+            ImGui::End();
+            ImGui::PopStyleVar();ImGui::PopStyleColor(2);
+        }
+        if(s_txSnapFrames>0&&--s_txSnapFrames==0)pushHistorySnapshot();
+        bool uiCap=editHover&&ImGui::GetIO().WantCaptureMouse;
+
+        // ── 按下: 命中已有文本框 / 空白新建 ──
+        if(lClick&&inCanvas&&!uiCap){
+            int hl=-1,hi=-1;
+            if(textHitAny(ctx,cx,cy,tolC,hl,hi)){
+                Layer* tl=ctx.layers[hl].get();
+                fccedit::TextItem& t=tl->textItems[hi];
+                TextHitInfo hit=textItemHitTest(ctx,t,cx,cy,tolC);
+                textParamsFromItem(ctx,t);
+                ctx.textParams.focusLayer=hl; ctx.textParams.focusItem=hi;
+                if(!tl->locked){ctx.activeLayerIdx=hl;ctx.multiSelectIndices.clear();}
+                bool corner=(hit.edges&3)&&(hit.edges&12);
+                if(ImGui::GetIO().KeyAlt) s_txd.mode=1;
+                else if(corner) s_txd.mode=3;
+                else if(hit.edges) s_txd.mode=2;
+                else s_txd.mode=0;
+                if(s_txd.mode){
+                    s_txEditing=false;
+                    s_txd.layer=hl;s_txd.item=hi;s_txd.edges=hit.edges;
+                    s_txd.sx=cx;s_txd.sy=cy;s_txd.bx=t.x;s_txd.by=t.y;
+                    s_txd.bw=t.w;s_txd.bh=t.h;s_txd.bfs=t.fontSizePx;s_txd.moved=false;
+                }else{ s_txEditing=true; s_txFocusReq=true; }
+            }else{
+                // 空白: 已选中文本层→鼠标处新建文本框; 否则新建文本图层并选中
+                Layer* tl=nullptr;int tli=-1;
+                for(int idx:ctx.getSelectedIndices()){
+                    if(idx<0||idx>=(int)ctx.layers.size())continue;
+                    Layer* sl=ctx.layers[idx].get();
+                    if(sl&&sl->isTextLayer&&!sl->locked){tl=sl;tli=idx;break;}
                 }
-                ctx.markDirty();pushHistorySnapshot();
+                if(!tl){
+                    tl=newTextLayer(ctx);if(!tl)break;
+                    tli=(int)ctx.layers.size()-1;
+                    ctx.activeLayerIdx=tli;ctx.multiSelectIndices.clear();
+                }
+                int ii=newTextItem(ctx,tl,cx,cy);
+                rebakeTextLayer(tl);
+                ctx.textParams.focusLayer=tli;ctx.textParams.focusItem=ii;
+                s_txEditing=true;s_txFocusReq=true;
+                ctx.markDirty();g_viewer.needsUpdate=true;pushHistorySnapshot();
+            }
+        }
+
+        // ── 拖动: Alt 整体移动 / 边缩放 / 角等比缩放(含字号) ──
+        if(s_txd.mode&&lDown&&!uiCap&&s_txd.layer>=0&&s_txd.layer<(int)ctx.layers.size()){
+            Layer* tl=ctx.layers[s_txd.layer].get();
+            if(tl&&tl->isTextLayer&&s_txd.item<(int)tl->textItems.size()){
+                fccedit::TextItem& t=tl->textItems[s_txd.item];
+                float dx=cx-s_txd.sx,dy=cy-s_txd.sy;
+                float cwF=(float)ctx.canvasW,chF=(float)ctx.canvasH;
+                if(s_txd.mode==1){ t.x=s_txd.bx+dx/cwF; t.y=s_txd.by+dy/chF; }
+                else if(s_txd.mode==2){
+                    float nx=s_txd.bx,ny=s_txd.by,nw=s_txd.bw,nh=s_txd.bh;
+                    const float minPx=8.f;
+                    if(s_txd.edges&1){ nx=s_txd.bx+dx/cwF; nw=s_txd.bw-dx/cwF; }
+                    if(s_txd.edges&2){ nw=s_txd.bw+dx/cwF; }
+                    if(s_txd.edges&4){ ny=s_txd.by+dy/chF; nh=s_txd.bh-dy/chF; }
+                    if(s_txd.edges&8){ nh=s_txd.bh+dy/chF; }
+                    if(nw*cwF<minPx){ if(s_txd.edges&1)nx=s_txd.bx+s_txd.bw-minPx/cwF; nw=minPx/cwF; }
+                    if(nh*chF<minPx){ if(s_txd.edges&4)ny=s_txd.by+s_txd.bh-minPx/chF; nh=minPx/chF; }
+                    t.x=nx;t.y=ny;t.w=nw;t.h=nh;
+                }else{
+                    float s=1.f+0.5f*((dx/cwF)/std::max(0.001f,s_txd.bw)+(dy/chF)/std::max(0.001f,s_txd.bh));
+                    s=std::clamp(s,0.05f,20.f);
+                    t.w=s_txd.bw*s;t.h=s_txd.bh*s;
+                    t.fontSizePx=std::clamp(s_txd.bfs*s,1.f,2000.f);
+                }
+                if(dx||dy)s_txd.moved=true;
+                fccedit::layoutTextItem(t,ctx.canvasW,ctx.canvasH);
+                rebakeTextLayer(tl);
+                ctx.markDirty();g_viewer.needsUpdate=true;
+            }
+        }
+        if(lRel&&s_txd.mode){ if(s_txd.moved)pushHistorySnapshot(); s_txd.mode=0; }
+
+        // ── 绘制文本框轮廓与句柄(文本工具激活时; 只显示当前归宿页) ──
+        for(int li=0;li<(int)ctx.layers.size();li++){
+            Layer* l=ctx.layers[li].get();
+            if(!l||!l->isTextLayer)continue;
+            if(ctx.pageMode()&&l->page!=ctx.currentEditPage())continue;
+            for(int ii=0;ii<(int)l->textItems.size();ii++){
+                float x,y,w,h;textItemRectPx(ctx,l->textItems[ii],x,y,w,h);
+                ImVec2 c4[4];float sx_,sy_;
+                ctx.canvasToScreen(x,y,sx_,sy_);c4[0]={sx_,sy_};
+                ctx.canvasToScreen(x+w,y,sx_,sy_);c4[1]={sx_,sy_};
+                ctx.canvasToScreen(x+w,y+h,sx_,sy_);c4[2]={sx_,sy_};
+                ctx.canvasToScreen(x,y+h,sx_,sy_);c4[3]={sx_,sy_};
+                bool focusItem=(li==ctx.textParams.focusLayer&&ii==ctx.textParams.focusItem);
+                dl->AddPolyline(c4,4,focusItem?IM_COL32(120,200,255,230):IM_COL32(150,170,190,110),true,1.f);
+                if(focusItem){
+                    const float hs=5.f;
+                    ImVec2 pts[7]={c4[0],c4[1],c4[2],c4[3],
+                                   {(c4[0].x+c4[1].x)*0.5f,(c4[0].y+c4[1].y)*0.5f},
+                                   {(c4[2].x+c4[3].x)*0.5f,(c4[2].y+c4[3].y)*0.5f},
+                                   {(c4[0].x+c4[3].x)*0.5f,(c4[0].y+c4[3].y)*0.5f}};
+                    for(const ImVec2&p:pts)dl->AddRectFilled({p.x-hs,p.y-hs},{p.x+hs,p.y+hs},IM_COL32(255,255,255,255),1.f);
+                }
             }
         }
         break;
+    }
     case Tool::Move:
         // 移动工具: 左键拖动移动选中图层, 滚轮缩放图层(在滚轮处理中)
         // 锁定图层禁止变换

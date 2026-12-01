@@ -22,6 +22,10 @@ struct ImageEntry {
     int naturalH = 0;
     bool loaded = false;       // 尺寸已知
     bool loadFailed = false;
+    // 多页文件(插件格式)的逐页虚拟条目: >=0=该文件第 page 页(0-based);
+    // -1=普通物理文件条目。path 恒为物理文件路径(不带页后缀), 解码/
+    // 纹理缓存键由调用方以 "#pN" 后缀唯一化(同文件不同页不共用缓存)。
+    int page = -1;
 };
 
 class ImageList {
@@ -75,6 +79,16 @@ public:
 
     int currentIndex() const { return currentIdx; }
     int setCurrentIndex(int idx);
+
+    // ── 条目快照 (#2923 多页格式预览条通用数据源) ──
+    // 拷贝当前全部条目的 (source 串, 页号) + 当前索引。source 含 "#pN"
+    // 页键(多页虚拟条目)或物理路径(普通条目, page=-1)。主线程同步执行
+    // (宿主 v49 get_viewer_entries 经 mainThreadSync 路由后调用本方法)。
+    struct EntryInfo {
+        std::string source;
+        int page = -1;
+    };
+    std::vector<EntryInfo> snapshotEntries(int* outCurrentIdx) const;
 
     // ── 文件列表排序模式（#12470 预览条右键「排序」菜单）──
     // 列表条目的物理顺序即胶片条/预读(图片 preloadOrder、视频

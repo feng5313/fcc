@@ -8246,8 +8246,12 @@ static const std::vector<std::string>& getPluginOnlyExts() {
 // 逐扩展名复选框流式布局(组内容区): 状态从注册表读取, 勾选/取消走通用单
 // 扩展链路(零格式知识); 先判换行再 SameLine, 避免末尾 SameLine 把后续
 // 区块拽到同一行重叠。静态组与动态插件组共用(高度模拟与此逐行同源)。
+// pluginGroup(#2940): 仅插件组经此标记用户意愿——取消=此后自动关联让路,
+// 勾回=清除(手动勾选走 registerOneExtension 同链天然覆盖); 静态组不传
+// (行为不变)。
 static void renderExtCheckboxFlow(const std::vector<std::string>& exts,
-                                  const std::string& exePath, bool* configDirty) {
+                                  const std::string& exePath, bool* configDirty,
+                                  bool pluginGroup = false) {
   ImGui::Indent(16);
   float availW = ImGui::GetContentRegionAvail().x * 0.9f;
   float lineW = 0;
@@ -8266,8 +8270,13 @@ static void renderExtCheckboxFlow(const std::vector<std::string>& exts,
     bool on = isExtAssociatedWithFcc(ext);
     ImGui::PushID(ext.c_str());
     if (ImGui::Checkbox(ext.c_str(), &on)) {
-      if (on) registerOneExtension(exePath, ext, true);
-      else unregisterOneExtension(ext);
+      if (on) {
+        registerOneExtension(exePath, ext, true);
+        if (pluginGroup) markExtUserDeclined(ext, false);  // 手动勾回=清除意愿标记
+      } else {
+        unregisterOneExtension(ext);
+        if (pluginGroup) markExtUserDeclined(ext, true);   // 显式取消=记录意愿
+      }
       if (configDirty) *configDirty = true;
     }
     ImGui::PopID();
@@ -8297,6 +8306,19 @@ void renderFileAssociationSection(bool* configDirty,
         if (plugins().mpvAvailable()) {
           registerVideoFileAssociationsAsync(s_exePath, true);
           registerMusicFileAssociationsAsync(s_exePath, true);
+        }
+      }
+      // 插件组格式同步立即补全(#2940): 主线程取快照拷贝后后台补全——内部
+      // 自带门控(用户已取消过的格式尊重意愿跳过); 非交互, GUI 引导语义由
+      // 下方逐项勾选路(interactive)承担。
+      {
+        std::vector<std::string> pluginExts = getPluginOnlyExts();
+        if (!pluginExts.empty()) {
+          std::thread([pluginExts]() {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            for (auto& e : pluginExts)
+              registerPluginFormatSystemDefault(e);
+          }).detach();
         }
       }
       g_config.associateImages = true;
@@ -8383,14 +8405,19 @@ void renderFileAssociationSection(bool* configDirty,
         if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
       if (ImGui::Checkbox(_("全部"), &allOn)) {
         for (auto& e : pluginExts) {
-          if (allOn) registerOneExtension(s_exePath, e, true);
-          else unregisterOneExtension(e);
+          if (allOn) {
+            registerOneExtension(s_exePath, e, true);
+            markExtUserDeclined(e, false);  // 手动勾回=清除意愿标记
+          } else {
+            unregisterOneExtension(e);
+            markExtUserDeclined(e, true);   // 显式取消=记录意愿
+          }
         }
         if (configDirty) *configDirty = true;
       }
       ImGui::PopID();
 
-      renderExtCheckboxFlow(pluginExts, s_exePath, configDirty);
+      renderExtCheckboxFlow(pluginExts, s_exePath, configDirty, /*pluginGroup=*/true);
     }
   }
 }
