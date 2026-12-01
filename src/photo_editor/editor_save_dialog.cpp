@@ -13,6 +13,7 @@
 //       取消=Cancelled / 扩展名不支持=UnsupportedExt(outPath=原始输入)
 // ============================================================================
 #include "editor.h"
+#include "../watchdog.h"  // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死")
 
 #ifdef _WIN32
 #include <windows.h>
@@ -152,6 +153,8 @@ SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt, // 默认
     s_activeSaveDlg = dlg;
     UINT_PTR timer = SetTimer(nullptr, 0, 150, saveDlgTimerProc);
 
+    // 模态期间帧循环暂停: 守卫代打主线程心跳(用户慢慢选路径不误报"卡死")
+    watchdog::ModalDialogGuard modalGuard;
     bool confirmed = SUCCEEDED(dlg->Show(nullptr));
 
     if (timer) KillTimer(nullptr, timer);

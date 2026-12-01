@@ -21,6 +21,7 @@
 #include "font_registry.h"
 #include "text_encoding.h"   // CUE/LRC 编码自动检测（系统ANSI+UTF-8）
 #include "plugins/plugin_host.h"
+#include "watchdog.h"  // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死")
 #include "ui_theme.h"   // 媒体面板主题色
 #include "ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 
@@ -2011,6 +2012,8 @@ bool renderMusicControlPanel() {
         ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
         ofn.nFilterIndex = 1;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死")
+        watchdog::ModalDialogGuard modalGuard;
         if(GetOpenFileNameW(&ofn)){
             // Convert wide result to UTF-8 for the plugin API
             std::wstring ws(szFile);

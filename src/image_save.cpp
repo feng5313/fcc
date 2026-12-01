@@ -1582,6 +1582,8 @@ bool showSaveAsDialog() {
     ofn.Flags          = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST |
                          OFN_NOREADONLYRETURN | OFN_EXPLORER;
 
+    // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死")
+    watchdog::ModalDialogGuard modalGuard;
     if (!GetSaveFileNameW(&ofn)) {
         return false;
     }

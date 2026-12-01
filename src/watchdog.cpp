@@ -925,4 +925,43 @@ void suspendMainThreadCheck() {
     g_slots[idx].reported.store(1, std::memory_order_relaxed);
 }
 
+// ── 主线程模态系统对话框心跳代理 ───────────────────────────────────────
+// IFileSaveDialog/GetOpenFileNameW/SHBrowseForFolderW 等模态对话框在主线程
+// 跑自己的消息泵: 帧循环暂停 → 主槽心跳停 → 用户选路径稍久即误报"卡死"
+// (模态空闲时 RIP 恒在消息等待 syscall, 3 轮采样判 Blocked)。
+// 代理机制: null-HWND SetTimer 回调由 DispatchMessage 分发 — 线程内任何
+// 消息泵(含所有系统模态循环)都会分派线程定时器(editor_save_dialog.cpp
+// 的扩展名轮询定时器同机制)。模态期间每 250ms 代打主槽心跳:
+//   * 对话框泵消息=活着(用户慢慢选路径不误报)
+//   * 模态循环真死锁(不泵消息)→定时器停发→心跳停→照常检出(不漏检)
+// 非主线程调用 no-op(其模态不阻塞主线程帧循环)。
+static std::atomic<int> g_modalDepth{0};
+static UINT_PTR s_modalTimerId = 0;  // 仅主线程读写(enter/exit都在主线程)
+
+static void CALLBACK modalBeatTimerProc(HWND, UINT, UINT_PTR, DWORD) {
+    int idx = g_mainSlotIdx.load(std::memory_order_acquire);
+    if (idx >= 0 && idx < kMaxThreads)
+        g_slots[idx].lastBeat.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+void modalDialogEnter() {
+    int idx = g_mainSlotIdx.load(std::memory_order_acquire);
+    if (idx < 0 || idx >= kMaxThreads) return;      // 主线程未注册(极早期)
+    if (g_slots[idx].tid.load(std::memory_order_relaxed) !=
+        GetCurrentThreadId())
+        return;  // 非主线程: no-op
+    if (g_modalDepth.fetch_add(1, std::memory_order_acq_rel) == 0 &&
+        !s_modalTimerId)
+        s_modalTimerId = SetTimer(nullptr, 0, 250, modalBeatTimerProc);
+}
+
+void modalDialogExit() {
+    if (g_modalDepth.load(std::memory_order_relaxed) <= 0) return;
+    if (g_modalDepth.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
+        s_modalTimerId) {
+        KillTimer(nullptr, s_modalTimerId);
+        s_modalTimerId = 0;
+    }
+}
+
 }  // namespace watchdog

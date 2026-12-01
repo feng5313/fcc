@@ -113,6 +113,24 @@ void setPopupAvoidRectHook(bool (*hook)(RECT& outScreen));  // 弹窗避让矩�
 /// 冻结主线程卡死检测(退出路径调用 — fccPreExitHook 排空/落盘可慢, 不误报)。
 void suspendMainThreadCheck();
 
+/// 主线程模态系统对话框进入/退出(与 ModalDialogGuard 配对; 亦可手动调用)。
+/// IFileSaveDialog/GetOpenFileNameW/SHBrowseForFolder 等模态对话框在主线程
+/// 跑自己的消息泵, 帧循环暂停 → 心跳停 → 误报"卡死"。enter 安装线程定时器
+/// (null-HWND, DispatchMessage 分发回调)代打主槽心跳: 对话框泵消息=活着
+/// (用户慢慢选路径不误报); 模态循环真死锁(不泵消息)心跳照停 → 仍能检出。
+/// 非主线程调用 no-op(模态不阻塞主线程帧循环)。嵌套安全(深度计数)。
+void modalDialogEnter();
+void modalDialogExit();
+
+/// 主线程模态系统对话框守卫(RAII) — 构造=enter, 析构=exit。
+class ModalDialogGuard {
+public:
+    ModalDialogGuard() { modalDialogEnter(); }
+    ~ModalDialogGuard() { modalDialogExit(); }
+    ModalDialogGuard(const ModalDialogGuard&) = delete;
+    ModalDialogGuard& operator=(const ModalDialogGuard&) = delete;
+};
+
 /// 主线程是否活着(最近心跳在超时内)。
 bool mainThreadAlive();
 

@@ -41,6 +41,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <shobjidl.h>  // IFileOpenDialog(FOS_PICKFOLDERS, 现代选目录方式)
+#include "watchdog.h"  // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死")
 
 namespace capture {
 namespace {
@@ -63,6 +64,8 @@ void checkRow(const char* label, bool* v, bool enabled) {
 
 // 目录浏览(IFileDialog FOS_PICKFOLDERS; 面板在主线程=已初始化 STA COM)
 bool browseFolder(std::string& outUtf8) {
+    // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死")
+    watchdog::ModalDialogGuard modalGuard;
     IFileOpenDialog* fd = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&fd))))

@@ -3301,6 +3301,8 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                 //      RPC_E_CHANGED_MODE=已按其他模式初始化 → 跳过Uninit
                 HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                 bool needUninit = SUCCEEDED(hrCo);
+                // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死")
+                watchdog::ModalDialogGuard modalGuard;
                 IFileOpenDialog* fd = nullptr;
                 if (SUCCEEDED(CoCreateInstance(
                         CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,

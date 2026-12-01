@@ -10,6 +10,7 @@
 #include <compressapi.h>  // Win32 Compression API (LZMS) — fcc.map 压缩进包
 #include <shellapi.h>  // ShellExecuteExW (FccThumb.dll 提升 regsvr32 注册)
 #include <shlobj.h>
+#include "watchdog.h"  // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死"; gui.inc用)
 
 #include <algorithm>
 #include <atomic>

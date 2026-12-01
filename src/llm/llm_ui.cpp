@@ -36,6 +36,7 @@ extern "C" void dx11DestroyTexture(uint32_t handle);
 #include "../viewer.h"
 #include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "../panel_snap.h"  // psnap 统一面板吸附管理器 (#2603)
+#include "../watchdog.h"    // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死")
 #include "llm_agent.h"
 
 using nlohmann::json;
@@ -1031,6 +1032,8 @@ void renderChatWindow() {
             return 0;
         };
         bi.lParam = (LPARAM)(wdW[0] ? wdW : nullptr);
+        // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死")
+        watchdog::ModalDialogGuard modalGuard;
         LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
         if (pidl) {
             wchar_t pathW[MAX_PATH];

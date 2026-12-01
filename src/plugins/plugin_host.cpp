@@ -2762,6 +2762,8 @@ static const char* cb_file_save_dialog(const char* filter, const char* defaultNa
     ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
     ofn.nFilterIndex   = 1;
     ofn.Flags          = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死"; 非主线程调用no-op)
+    watchdog::ModalDialogGuard modalGuard;
     if (GetSaveFileNameW(&ofn)) {
         s_fileDialogBuf = wideToUtf8(szFile);
         return s_fileDialogBuf.c_str();
@@ -2787,6 +2789,8 @@ static const char* cb_file_open_dialog(const char* filter) {
     ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
     ofn.nFilterIndex   = 1;
     ofn.Flags          = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死"; 非主线程调用no-op)
+    watchdog::ModalDialogGuard modalGuard;
     if (GetOpenFileNameW(&ofn)) {
         s_fileDialogBuf = wideToUtf8(szFile);
         return s_fileDialogBuf.c_str();

@@ -6598,6 +6598,8 @@ void renderSettingsWindow() {
             BROWSEINFOW bi = {};
             bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
             bi.lpszTitle = titleW.c_str();
+            // 模态期间帧循环暂停: 守卫代打主线程心跳(防误报"卡死")
+            watchdog::ModalDialogGuard modalGuard;
             LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
             std::wstring pick;
             wchar_t pathW[MAX_PATH] = {};
