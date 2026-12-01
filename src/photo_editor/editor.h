@@ -246,6 +246,10 @@ struct Layer {
     // 层由显示时异步渲染创建; 切走清 pixels(fcp 保存路径对空像素层自动跳过,
     // 重存后 .fcc 不含派生背景 → 重载再惰性重建)
     bool pageBgStratum = false;
+    // (#2955) 惰性像素源(瞬态, 不序列化): 源工程 ZIP 内条目名。非空且 pixels 空
+    // = 图层数据未载入(多页工程非显示页): 展开页面时 lazyLoadPagePixels 按需解压,
+    // 保存时 fillFcpLayerInfo 透传原始条目字节(不重编码不丢数据)。载入后清空。
+    std::string lazySrc;
     // 动画帧图层独立元数据条目(文本/二进制/音频)
     // 播放到该帧时: audio条目播放、text条目显示为歌词(直到下一帧文本代替)
     std::vector<fcp::FcpMetadataItem> frameMetadata;
@@ -635,19 +639,37 @@ struct EditorContext {
     // Layer.page=-1 的层在页归属文档中视为归属 pdfEditPage(载入时统一标注)。
     int pdfEditPage = -1;
     int pdfSourcePages = 0;
+    // (#15065/#15080) 待切换显示页: 页行点击无层页(PDF源未加载页)时发起惰性
+    // 背景渲染请求后记录目标页; 渲染帧检测该页层出现(收割建层)即切换显示页。
+    int pendingDisplayPage = -1;
+    // (#2960/#15078) 待补选页: 页行点击时该页图层数据尚未增量提取(懒加载),
+    // 收割并入后才递归全选该页全部图层。pendingSelectExclusive=true → 单选该页
+    // (非Ctrl点击已先清空选中集); false=Ctrl/Shift追加(与现有选中集并集)。
+    std::set<int> pendingSelectPages;
+    bool pendingSelectExclusive = false;
     // 「插入的新页」锚点链: insertedId → 锚点页 id(新页在文档序中位于锚点页**之前**;
     // anchor=-1 = 追加到文档末尾)。锚点可以是另一个插入 id(链式)。持久化到工程
     // metadata 键 fcc_insert_pages("id:anchor,...") — 写回按此确定插入位置(#14960规则4)。
     std::map<int, int> insertedAnchors;
     bool pageMode() const { return pdfEditPage >= 0; }
+    // (#15073) 页面结构生效: 页归属文档, 或普通文档已启用页面分层(存在 page>=0 层)。
+    // 页面图层 UI/页组规则对两种形态统一; 区别仅 pdfSourcePages(普通=0 无真实页)。
+    bool hasPageStructure() const;
     // 当前归宿/显示页(#14960): 最上层(最大下标)选中图层的 page → 活动层 page → pdfEditPage
     int currentEditPage() const;
+    // (#15073) 显示页切换联动: 目标页层全可见, 其他页层全隐藏(默认独显语义;
+    // 用户手动开多页 visible 保持到下一次显示页切换)
+    void setDisplayPageExclusive(int page);
     // 「插入的新页」id 分配: max(pdfSourcePages, 现存最大 layer.page)+1 → 永不与真实页号重叠
     int allocInsertedPageId() const;
     // (#15007-3) 全局页重编号: 移动/新增/删除图层(及 undo/redo 恢复)后按图层
     // 栈序把页组连续化 — 插入页 id 从 pdfSourcePages 起连续重编, 全部图层 page
     // 与名字 P 前缀重映射, insertedAnchors 锚点链按栈序重建(幂等)。
     void renumberPages();
+    // (#15080-2) 整页组块移动: 该页全部层(栈内连续段)与紧邻上/下方异页段整体
+    // 交换(页组作为块), 活动层/多选索引随段平移, renumberPages 自动重编页id+命名。
+    // 返回false=已在边界/相邻无其他页段(调用方toast)。
+    bool movePage(int page, bool up);
     // (#2952 D3/R4) 全页 want 轻量对账(结构钩子统一入口, renumberPages 各路径
     // 尾部调用): 每页 editorTextBgSync(页级 want) — want==applied 立即返回(幂等
     // 零开销), 有变化页发起 #bgrm(收割时该页文本层自动 rebake 对齐)。
@@ -672,6 +694,22 @@ struct EditorContext {
     std::string pageBgResult;            // 线程产出的 PNG 路径(空=渲染失败)
     std::set<int> pageBgFailed;          // 失败页号备忘(防无限重试: 插件缺页/渲染失败)
 
+    // ---- (#2960/#15065) 增量页图层提取(懒加载: 非入口页首次展开/显示才提取) ----
+    // 插件首次只提取入口页图层; 其余页无层数据(只有缩略图)。该页需要显示时向插件
+    // makeEditProjectForPath(src+"#pg"+N) 请求"该页图层片段 .fcc"(不含 bg), 后台线程
+    // 提取 → 主线程收割 parseFcp 建层并插入正确页段位置(见 editorMergePageFragment)。
+    int pageFragReqPage = -1;             // 在飞请求页号(-1=无, 单飞)
+    std::thread pageFragThread;           // 后台提取线程(join于收割/析构)
+    std::atomic<bool> pageFragDone{false};
+    std::string pageFragResult;           // 片段 .fcc 路径(空=提取失败)
+    std::set<int> pageFragPending;        // 排队待提取页(Ctrl+Shift连选多页; 单飞串行)
+    std::set<int> pageFragFailed;         // 失败页备忘(防重试风暴; 换文档清空)
+    // (#2960/#15065) 会话内被清空的真实页(用户删除该页全部非派生层): 懒加载不得
+    // 再从源 PDF 提取回原始内容。pagesPresentPrev=renumberPages 上次见到的有层页
+    // 集, 差分维护(层重新出现即撤销)。
+    std::set<int> pageFragEmptied;
+    std::set<int> pagesPresentPrev;
+
     // (#2952 R4 单一显示谓词状态机) page → 该页背景**已生效**删除的顶层 TEXT
     // objIndex(升序去重)。画面恒 = 背景(原文 − 删除集) ∪ 文本层烘焙项(被编辑/
     // 新建项 ∪ 删除集内尚未恢复的过渡项)。rebake 每帧对账: want≠applied → 单飞
@@ -692,6 +730,29 @@ struct EditorContext {
     // 单飞, bridge 侧 s_bridgeMutex 串行化互不冲突)
     std::thread pageBgPrefetchThread;
     std::atomic<bool> pageBgPrefetchDone{false};
+
+    // ---- (#2955) 多页工程惰性载入 + 页面缩略图 ----
+    // 源工程 ZIP 字节缓存(载入时保留): 非显示页层 pixels 留空+lazySrc, 展开页面
+    // (lazyLoadPagePixels)/保存透传(fillFcpLayerInfo)按需解压; 保存成功后由
+    // refreshLazySources 重读新工程字节并按 histId 重映射各层 lazySrc。
+    std::shared_ptr<const std::vector<uint8_t>> projZip;
+    // 页面缩略图(页行整体预览小图): 后台线程逐页 decodeFileDownsampled
+    // (pdfEditSource#pN, 256)提取, 主线程收割建纹理。tex=0=未就绪(占位)。
+    struct PageThumb {
+        uint32_t tex = 0;   // render::TexHandle, 0=未建/失败
+        int w = 0, h = 0;
+        bool requested = false;   // 已发起提取(防重复起线程)
+        bool failed = false;      // 提取失败(占位页号, 不再重试)
+    };
+    std::map<int, PageThumb> pageThumbs;
+    std::thread pageThumbThread;              // 逐页提取线程(串行, 一次队列)
+    std::atomic<bool> pageThumbDone{false};   // 队列完成标志(先写结果后置)
+    std::vector<std::pair<int, std::shared_ptr<const std::vector<uint8_t>>>>
+        pageThumbResults;                     // 提取结果(页号→RGBA) + 各自 w/h
+    std::vector<std::tuple<int, int, int>> pageThumbDims;  // (页号,w,h)
+    // 页图层惰性解压(展开页面时主线程同步): 解压该页 lazySrc 非空且 pixels 空
+    // 的全部层; page<0=当前显示页。返回解压层数。
+    int lazyLoadPagePixels(int page);
 
 
     // 来源/备份
@@ -1128,6 +1189,8 @@ bool layerNameHasPage(const std::string& name, int page);
 int layerPageFromName(const std::string& name);
 // 剥离名称的 "P<数字> " 页前缀(无前缀原样返回) — 标准名判定/编号扫描用
 std::string layerNameStripPage(const std::string& name);
+// (#15074) 剥全部连续页前缀(历史双前缀残留清底) — 重命名路径用
+std::string layerNameStripAllPages(const std::string& name);
 // 改归宿页 + 同步名称前缀(剥离旧前缀→加新前缀→文档内去重); page<0=剥离前缀
 void setLayerPage(EditorContext& ctx, Layer* l, int page);
 // 编辑显示过滤(#14960): 页归属文档只显示当前归宿页的图层; 非页归属文档恒 true。
@@ -1138,6 +1201,19 @@ bool layerOnDisplayPage(const EditorContext& ctx, const Layer* l);
 // GPU 纹理由消费方 uploadTexture/uploadMaskTexture/ensureLayer*VectorTexture
 // 按需幂等重建 → 全页工程只有当前显示页参与光栅化与上传。
 void layerReleaseDisplayResources(Layer* l);
+
+// ---- (#2955) 页面缩略图管线(editor.cpp) ----
+// 每帧轻量 poll(renderRightPanel 调用): 收割完成的提取结果建 GPU 纹理;
+// 页归属工程存在未提取页且无在飞队列 → 后台单飞发起(串行逐页
+// decodeFileDownsampled(pdfEditSource#pN, 256))。换文档/退出时
+// cleanupPageThumbs 取消在飞+销毁纹理。
+void pollPageThumbs(EditorContext& ctx);
+void cleanupPageThumbs(EditorContext& ctx);
+// 保存成功后(主线程): 重读新工程 ZIP 字节 + 解析 stack.xml 按 fcc_layer_id
+// 重映射各惰性层 lazySrc(新工程条目名) — 后续惰性解压/透传继续有效。
+void refreshLazySources(EditorContext& ctx, const std::string& savedPath);
+// (#2955) 异步保存完成后的惰性源重映射(主线程每帧poll, renderEditorPanels调用)
+void editorPollLazySourceRefresh();
 
 // (#2951 同源架构) PDF 对象层"未编辑跳过渲染"谓词: 工程载入态=完整整页 PDFium
 // 背景同源态; 未偏离基线(内容签名/摆放)的矢量层与图像层不参与显示/合成渲染
@@ -1165,6 +1241,18 @@ void editorPageBgResync(int page);
 // 插件缓存(结果丢弃; 首个键击 editorTextBgSync 发起的 #bgrm 命中缓存 → 收割
 // 即时, 瞬态双叠窗口≈0)。预取集=当前 applied ∪ 该项 objIndex。
 void editorTextBgPrefetch(int page, const std::vector<int>& addRm);
+// (#15065) 主动发起惰性页背景渲染请求(页行点击无层页: "需要显示时才加载")。
+// pollPageBackground 只自动请求当前显示页 — 无层页无法成为显示页(鸡生蛋),
+// 页行点击时主动请求; 收割建层后由 ctx.pendingDisplayPage 完成显示页切换。
+void editorRequestPageBackground(EditorContext& ctx, int page);
+// (#2960/#15065) 增量页图层提取: 该页无真实图层数据(插件首次只提取入口页)时请求
+// "#pg<page>" 片段并在 pollPageLayers 收割并入层栈。页行展开/显示页切换调用。
+void editorRequestPageLayers(EditorContext& ctx, int page);
+// 每帧收割增量页图层(显示页缺数据自动补请求 + 单飞队列续跑)。
+// 返回 true = 本帧并入新层(调用方须 syncOverlayFromCurveLayers 同步线框overlay)。
+bool pollPageLayers(EditorContext& ctx);
+// 换文档/退出编辑: 等在飞提取线程收尾并复位管线(旧结果丢弃不并入新文档)。
+void cancelPageFragRequest(EditorContext& ctx);
 
 // (#2952 R3/R5) 画布文本直编态: Text 工具激活 + 有焦点文本项 + imgui 未持键盘
 // (WantTextInput/WantCaptureKeyboard=false)。消费方: input_handler processKeyboard

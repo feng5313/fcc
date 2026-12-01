@@ -72,6 +72,7 @@ static void restoreCurves(const CurveSnap& snap) {
 static void inheritBase(Snapshot::LayerSnap& ls, const Snapshot::LayerSnap& base) {
     ls.pixels = base.pixels;
     ls.eraseMask = base.eraseMask;
+    ls.lazySrc = base.lazySrc;   // (#2955) 惰性源表示随基准继承(无变化层)
     if (!base.fullValid) {
         ls.fullValid = false;
         ls.prevIdx = base.prevIdx;
@@ -230,6 +231,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.pdfCurveBaseSig = layer->pdfCurveBaseSig;
         ls.pdfObjIdx = layer->pdfObjIdx;   // (#2952 D3/R4) 对象层锚点随快照
         ls.pageBgStratum = layer->pageBgStratum;
+        ls.lazySrc = layer->lazySrc;   // (#2955) 惰性像素源随快照(undo恢复不丢)
         snap.layers.push_back(std::move(ls));
     }
     snap.hasSelection=ctx.selection.hasSelection();
@@ -304,6 +306,10 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         auto l = std::make_unique<Layer>(ls.name, ls.w, ls.h);
         // 物化全量(补丁链递归replay; null=全零)
         auto px = materialize(snapIdx, (int)i, false);
+        // (#2955) 惰性层(数据未载入): 不落全零物化 — pixels 保持空+lazySrc 在
+        // (空pixels尺寸≠物化尺寸天然不覆盖; 显式保护防将来尺寸口径变化),
+        // 显示时 lazyLoadPagePixels 按需解压/保存走透传
+        if (!ls.lazySrc.empty()) px.reset();
         if (px && px->size() == l->pixels.size())
             l->pixels = *px;
         auto mk = materialize(snapIdx, (int)i, true);
@@ -357,6 +363,7 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->pdfObjLayer = ls.pdfObjLayer;
         l->pdfCurveBaseSig = ls.pdfCurveBaseSig;
         l->pdfObjIdx = ls.pdfObjIdx;   // (#2952 D3/R4) 锚点恢复(undo 后 resync 判定)
+        l->lazySrc = ls.lazySrc;   // (#2955) 惰性像素源恢复(空pixels+lazySrc=未载入态)
         // (#2952 R4) undo 把文本改回未编辑态时, 该 obj 仍在 pageBgRmApplied 删除集内
         // → bakeTextItems 过渡谓词继续烘焙(不消失); 下一次 rebake 对账 want<applied
         // 自动重发 #bgrm 恢复原文背景, 无需快照携带会话态。

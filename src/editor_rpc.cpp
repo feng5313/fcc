@@ -236,6 +236,7 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["histId"] = l.histId;   // (#2749) 图层身份(范围链接锚点)
     j["page"] = l.page;       // (#2944/#14960) 页面归宿(-1=无归属, >=源页数=插入的新页)
     j["onDisplayPage"] = editor::layerOnDisplayPage(editor::editorCtx(), &l);   // (#14960 规则5)
+    j["lazy"] = !l.lazySrc.empty() && l.pixels.empty();   // (#2955) 惰性态: 数据未解压(多页工程非显示页)
     if (!l.adjust.maskLinks.empty()) j["adjustMaskLinks"] = l.adjust.maskLinks;  // (#2749) 范围链接
     // 调色参数=图层数据(需求#2746): 仅非默认时输出, 便于RPC核对持久化/应用结果
     if (!l.adjust.isDefault()) {
@@ -2532,6 +2533,34 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             },
             json());
         if (r.is_null()) { out["error"] = "canvas_resize: main thread busy"; return true; }
+        out = std::move(r);
+        return true;
+    }
+
+    // (#2955/#2960 测试驱动) 页行点击等价: 未提取页 → 惰性背景 + 增量图层提取请求,
+    // 并登记待切显示页与待补选(收割后递归全选该页全部图层, #15078语义)。
+    // exclusive=false → 与现有选中集并集(Ctrl多页等价)。
+    if (!strcmp(op, "page")) {
+        int page = args.value("page", -1);
+        bool exclusive = args.value("exclusive", true);
+        json r = mainThreadSync<json>(
+            [&] {
+                auto& ctx = editor::editorCtx();
+                if (!editor::isEditorActive())
+                    return json{{"error", "page: editor not active"}};
+                if (!ctx.pageMode() || page < 0 || page >= ctx.pdfSourcePages)
+                    return json{{"error", "page: out of range"}};
+                ctx.pendingDisplayPage = page;
+                ctx.pendingSelectPages.insert(page);
+                if (exclusive) ctx.pendingSelectExclusive = true;
+                editor::editorRequestPageBackground(ctx, page);
+                editor::editorRequestPageLayers(ctx, page);
+                return json{{"ok", true}, {"page", page},
+                            {"layers", (int)ctx.layers.size()},
+                            {"displayPage", ctx.currentEditPage()}};
+            },
+            json());
+        if (r.is_null()) { out["error"] = "page: main thread busy"; return true; }
         out = std::move(r);
         return true;
     }

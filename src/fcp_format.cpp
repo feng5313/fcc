@@ -583,7 +583,8 @@ static bool hasAttr(const std::string& tag, const char* key) {
 // strictFcp=false : 接受 image/x-fcp 或 image/openraster（parseOraOrFcp, 转码用）
 // ============================================================================
 static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outDoc,
-                             bool strictFcp, bool onlyFirstAnimFrame = false) {
+                             bool strictFcp, bool onlyFirstAnimFrame = false,
+                             bool keepImageNative = false) {
     outDoc = FcpDocument{};
     if (!data || size < 22) return false;
 
@@ -915,7 +916,10 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         // offX/offY归零 (与 editor.cpp 加载Krita ORA 的处理一致)
         // 目的: 重新编码后所有图层尺寸==画布 → 读取方不会误判为Krita
         // top-down顺序而错误反转图层顺序 (bottom-up规范)
-        if ((lw != outDoc.canvasW || lh != outDoc.canvasH)) {
+        // (#2960) keepImageNative: PDF图像对象层(fcc_img)保持原生尺寸+偏移不画布化 —
+        // 编辑器合并增量页片段须与全量载入同口径(摆放经 offX/offY/scale/rotation)。
+        if ((lw != outDoc.canvasW || lh != outDoc.canvasH) &&
+            !(keepImageNative && info.image)) {
             int cw = outDoc.canvasW, ch = outDoc.canvasH;
             if (isCurveL) {
                 std::vector<uint8_t> full((size_t)cw * ch, 0);
@@ -1057,8 +1061,8 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
 }
 
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
-              bool onlyFirstAnimFrame) {
-    return parseLayeredImpl(data, size, outDoc, true, onlyFirstAnimFrame);
+              bool onlyFirstAnimFrame, bool keepImageNative) {
+    return parseLayeredImpl(data, size, outDoc, true, onlyFirstAnimFrame, keepImageNative);
 }
 
 bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
@@ -1088,10 +1092,10 @@ static bool readFileBytesImpl(const std::string& path, std::vector<uint8_t>& byt
 }
 
 bool loadFcp(const std::string& path, FcpDocument& outDoc,
-             bool onlyFirstAnimFrame) {
+             bool onlyFirstAnimFrame, bool keepImageNative) {
     std::vector<uint8_t> bytes;
     if (!readFileBytesImpl(path, bytes)) return false;
-    return parseFcp(bytes.data(), bytes.size(), outDoc, onlyFirstAnimFrame);
+    return parseFcp(bytes.data(), bytes.size(), outDoc, onlyFirstAnimFrame, keepImageNative);
 }
 
 bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc) {
@@ -1576,6 +1580,59 @@ bool buildFcpEntries(int canvasW, int canvasH,
     int animSeqIdx = 0; // 与上面序列打包顺序一致
     for (size_t i = 0; i < layers.size(); i++) {
         const auto& l = layers[i];
+        // (#2955) 惰性层透传: 图层数据未载入编辑器(多页工程非显示页) → 源工程
+        // 条目字节原样写入新工程(未编辑=字节级一致, 不重编码不丢数据); 属性仍
+        // 从当前层状态生成(用户可能改过 visible/locked/name 等元数据)。不走
+        // w/h 判定(惰性 pdfImage 层尺寸=占位值)与像素编码路径。
+        if (!l.rawEntry.empty()) {
+            const char* ext = "png";
+            if (avifc::isAvifData(l.rawEntry.data(), l.rawEntry.size())) ext = "avif";
+            else if (l.rawEntry.size() > 12 && !memcmp(l.rawEntry.data(), "RIFF", 4) &&
+                     !memcmp(l.rawEntry.data() + 8, "WEBP", 4)) ext = "webp";
+            std::string layerFile = "data/layer" + std::to_string(i) + "." + ext;
+            {
+                FcpOutEntry e;
+                e.name = layerFile;
+                e.data = l.rawEntry;
+                emit(std::move(e));
+            }
+            std::string fccType = l.fccType.empty() ? "normal" : l.fccType;
+            stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + l.name + "\"";
+            stackXml += " fcc_type=\"" + fccType + "\"";
+            if (!l.visible) stackXml += " visibility=\"hidden\"";
+            stackXml += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
+            stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";
+            if (l.page >= 0) stackXml += " fcc_page=\"" + std::to_string(l.page) + "\"";
+            if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
+            if (!l.textboxes.empty()) stackXml += " fcc_textboxes=\"" + l.textboxes + "\"";
+            if (!l.objIdx.empty()) stackXml += " fcc_objidx=\"" + l.objIdx + "\"";
+            if (l.vectorMode) stackXml += " fcc_vector=\"1\"";
+            if (!l.vstyles.empty()) stackXml += " fcc_vstyle=\"" + l.vstyles + "\"";
+            if (!l.adjustStr.empty()) stackXml += " fcc_adjust=\"" + l.adjustStr + "\"";
+            if (!l.adjustMaskStr.empty()) stackXml += " fcc_adjust_mask=\"" + l.adjustMaskStr + "\"";
+            if (l.inverted) stackXml += " fcc_mask_invert=\"1\"";
+            char buf[128];
+            snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
+                     l.opacity, l.offX, l.offY);
+            stackXml += buf;
+            if (l.image) {
+                stackXml += " fcc_img=\"1\"";
+                if (!l.imgHash.empty()) stackXml += " fcc_img_h=\"" + l.imgHash + "\"";
+                if (!l.imgBbox.empty()) stackXml += " fcc_img_bbox=\"" + l.imgBbox + "\"";
+                if (!l.imgMat.empty()) stackXml += " fcc_img_m=\"" + l.imgMat + "\"";
+                if (l.imgEdited) stackXml += " fcc_img_edit=\"1\"";
+            }
+            if (l.image || l.scaleX != 1.f || l.scaleY != 1.f || l.rotation != 0.f) {
+                snprintf(buf, sizeof(buf),
+                         " fcc_scale_x=\"%.9g\" fcc_scale_y=\"%.9g\" fcc_rotation=\"%.9g\"",
+                         l.scaleX, l.scaleY, l.rotation);
+                stackXml += buf;
+            }
+            stackXml += "/>\n";
+            done++;
+            if (progress) progress((float)done / total * 0.7f, progressUser);
+            continue;
+        }
         if (l.w <= 0 || l.h <= 0) continue;
         bool blankRef = false;   // (#2923) 本层走共享blank条目(空rgba惰性文本层)
 

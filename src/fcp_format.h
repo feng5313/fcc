@@ -162,6 +162,11 @@ struct FcpLayerInfo {
     int w = 0, h = 0;                 // 图层像素尺寸（从图像数据探测）
     std::vector<uint8_t> rgba;        // 图层RGBA（普通层）
     std::vector<uint8_t> eraseMask;   // 擦除mask（mask/curve层）
+    // (#2955) 惰性层透传字节: 非空=图层数据未载入编辑器(多页工程非显示页),
+    // 保存时直接把源工程条目字节原样写入新工程(不重编码不丢数据); 条目名
+    // 按字节头判别扩展名重新分配, stack.xml 属性仍从本结构生成。此时
+    // rgba/eraseMask 为空、w/h 可为占位值(不参与该路径判定)。
+    std::vector<uint8_t> rawEntry;
 };
 
 // ============================================================================
@@ -212,13 +217,15 @@ struct FcpDocument {
 
 // 从内存解析 FCP
 // onlyFirstAnimFrame: true = 动画序列只解码首帧(静态合成/缩略图秒开路径;
-//   播放器渐进解码路径传 false 全解)。默认 false = 全部帧
+//   播放器渐进解码路径传 false = 全部帧)。默认 false = 全部帧
+// keepImageNative: true = fcc_img(PDF图像对象)层保持原生尺寸+offX/offY 不画布化
+//   (#2960 增量页片段并入编辑器, 与 editor.cpp 全量载入同摆放口径)。默认 false
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
-              bool onlyFirstAnimFrame = false);
+              bool onlyFirstAnimFrame = false, bool keepImageNative = false);
 
-// 从文件解析 FCP (onlyFirstAnimFrame 语义同 parseFcp)
+// 从文件解析 FCP (onlyFirstAnimFrame/keepImageNative 语义同 parseFcp)
 bool loadFcp(const std::string& path, FcpDocument& outDoc,
-             bool onlyFirstAnimFrame = false);
+             bool onlyFirstAnimFrame = false, bool keepImageNative = false);
 
 // ============================================================================
 // 解析 ORA 或 FCP（图层保留转码用: ora→fcp 不压扁多层结构）
