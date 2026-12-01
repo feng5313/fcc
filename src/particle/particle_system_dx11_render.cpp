@@ -27,6 +27,7 @@
 
 
 #include "particle_textures.h"   // TEX_DYN_BASE(动态域槽位起点)
+#include "../dx11_slot_audit.h"  // (#2948) 槽位审计: 登记粒子shader期望 + draw前自检
 #include "particle_registry.h"   // behaviorOf/meshDepthModeOf/variantDomainCount/version
 #include "particle_scene_models.h"  // #2772: sceneModelOf(统一管线资产)
 #include "shader_manager.h"      // shaderMgr::getSourceCopy(rel,"particles",out)
@@ -157,6 +158,8 @@ static bool compileVSFrom(const char* relPath, ID3D11VertexShader** out) {
         ? g_dx11.device->CreateVertexShader(blob->GetBufferPointer(),
                                             blob->GetBufferSize(), nullptr, out)
         : E_FAIL;
+    if (SUCCEEDED(hr) && *out)
+        dx11slot::registerShader(*out, blob->GetBufferPointer(), blob->GetBufferSize());  // (#2948)
     blob->Release();
     return SUCCEEDED(hr) && *out;
 }
@@ -171,6 +174,8 @@ static bool compilePSFrom(const char* relPath, ID3D11PixelShader** out) {
         ? g_dx11.device->CreatePixelShader(blob->GetBufferPointer(),
                                            blob->GetBufferSize(), nullptr, out)
         : E_FAIL;
+    if (SUCCEEDED(hr) && *out)
+        dx11slot::registerShader(*out, blob->GetBufferPointer(), blob->GetBufferSize());  // (#2948)
     blob->Release();
     return SUCCEEDED(hr) && *out;
 }
@@ -687,14 +692,16 @@ void ParticleSystem::adoptRenderProgs(void* blobs[6]) {
             continue;
         }
         // 仅补空槽(已有程序=reload链管辖, 不覆盖撕裂在用对象)
-        if (!*pairs[i].vs)
-            g_dx11.device->CreateVertexShader(vsB->GetBufferPointer(),
-                                              vsB->GetBufferSize(), nullptr,
-                                              pairs[i].vs);
-        if (!*pairs[i].ps)
-            g_dx11.device->CreatePixelShader(psB->GetBufferPointer(),
-                                             psB->GetBufferSize(), nullptr,
-                                             pairs[i].ps);
+        if (!*pairs[i].vs &&
+            SUCCEEDED(g_dx11.device->CreateVertexShader(vsB->GetBufferPointer(),
+                                                        vsB->GetBufferSize(), nullptr,
+                                                        pairs[i].vs)))
+            dx11slot::registerShader(*pairs[i].vs, vsB->GetBufferPointer(), vsB->GetBufferSize());  // (#2948)
+        if (!*pairs[i].ps &&
+            SUCCEEDED(g_dx11.device->CreatePixelShader(psB->GetBufferPointer(),
+                                                       psB->GetBufferSize(), nullptr,
+                                                       pairs[i].ps)))
+            dx11slot::registerShader(*pairs[i].ps, psB->GetBufferPointer(), psB->GetBufferSize());  // (#2948)
     }
     if (allOk)
         renderProgFailCnt_ = 0;   // 自愈成功: 解除熔断, 懒编译恢复常规路径
@@ -950,7 +957,7 @@ bool ParticleSystem::drawFullscreenRain(bool testMode) {
     // GL myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1) ≡ Draw(3) — 全屏大三角z=0
     ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->Draw(3, 0);
+    dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
     return true;
 }
 
@@ -1035,7 +1042,7 @@ bool ParticleSystem::drawRainbow() {
         ctx->PSSetShaderResources(dxb::kTAtmosMask, 1, &srv34);
         ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->Draw(3, 0);   // 全屏大三角
+        dx11slot::audit("ps-fs"); ctx->Draw(3, 0);   // 全屏大三角
     }
     return true;
 }
@@ -1191,7 +1198,7 @@ void ParticleSystem::rippleDrop(float x, float y, float elW, float elH,
     ctx->PSSetConstantBuffers(1, 1, &gpu_->cbRippleDrop);
     ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->Draw(3, 0);
+    dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
     // swapBufferIndices
     std::swap(rippleWrite_, rippleRead_);
 
@@ -1237,7 +1244,7 @@ void ParticleSystem::rippleUpdateSim() {
     // ⚠父事务裁定: GL继承态(ONE,INV_SRC_ALPHA)等价态bsOverPremult
     ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
     ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);   // 无DVS draw(GL无深度附件≡恒通过)
-    ctx->Draw(3, 0);
+    dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
     std::swap(rippleWrite_, rippleRead_);
 
     ctx->OMSetRenderTargets(prevRtv[1] ? 2 : (prevRtv[0] ? 1 : 0), prevRtv, prevDsv);
@@ -1424,7 +1431,7 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
     ctx->PSSetSamplers(0, dxb::kSamplerCount, gpu_->samplers);
     ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);   // GL 5201-5202
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->Draw(3, 0);
+    dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
 
     // 恢复着色器+保存的引用(GL 5207-5211; OM已在上方重设)
     ctx->VSSetShader(prevVs, nullptr, 0);
@@ -2047,7 +2054,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                         memcpy(mp.uShadowVP, lvp, sizeof(lvp));
                         mp.uCurrentType = -4;                // caster模式(VS过滤beh17/18)
                         uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
-                        ctx->DrawInstanced(modelMaxVerts, drawMeshPad_, 0, 0);
+                        dx11slot::audit("ps-inst"); ctx->DrawInstanced(modelMaxVerts, drawMeshPad_, 0, 0);
                     }
                     // #2772: sceneModel类型 caster — drawInstances(uPass=3,
                     // 光空间VP=帧常量b0, 每实例=活粒子, VS过滤类型/变体)
@@ -2294,7 +2301,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                         uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));   // uScreenSize=主RT尺寸(数据域) — 映射不变
                         uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                         // #2485: 实例数=drawMeshPad_(哨兵范围) — 快照滞后帧不截断
-                        ctx->DrawInstanced(opqMax, drawMeshPad_, 0, 0);
+                        dx11slot::audit("ps-inst"); ctx->DrawInstanced(opqMax, drawMeshPad_, 0, 0);
                         mf.uPaperDepthPass = 0;
                         uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
                         // box resolve → 主RT(premult over; 离屏透明区dst直通)
@@ -2311,7 +2318,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                         ctx->PSSetConstantBuffers(1, 1, &gpu_->cbBox);
                         ID3D11ShaderResourceView* t0s = gpu_->ssSrv;
                         ctx->PSSetShaderResources(0, 1, &t0s);
-                        ctx->Draw(3, 0);
+                        dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
                         // 恢复主链路状态(mesh程序/cb/OM/viewport — 后续pass依赖)
                         ID3D11ShaderResourceView* nullSrv = nullptr;
                         ctx->PSSetShaderResources(0, 1, &nullSrv);
@@ -2394,7 +2401,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mp.uHailPassMode = 1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
-                ctx->DrawInstanced(6, drawFlakePad_, 0, 0);
+                dx11slot::audit("ps-inst"); ctx->DrawInstanced(6, drawFlakePad_, 0, 0);
                 mp.uHailPassMode = 0;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             }
@@ -2408,7 +2415,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mp.uHailPassMode = 2;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 ctx->OMSetDepthStencilState(gpu_->dsTestOffWrite, 0);
-                ctx->DrawInstanced(hailDV, drawHailPad_, 0, 0);
+                dx11slot::audit("ps-inst"); ctx->DrawInstanced(hailDV, drawHailPad_, 0, 0);
                 mp.uHailPassMode = 0;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
             }
@@ -2453,7 +2460,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
             // 绘制范围=各鱼类最大单变体展开顶点数 (VS按粒子type+texIdxF偏移+nv裁剪)
             // #2485: 实例数=drawFishPad_(哨兵范围) — 快照滞后帧不截断
-            ctx->DrawInstanced(fishDrawVerts, drawFishPad_, 0, 0);
+            dx11slot::audit("ps-inst"); ctx->DrawInstanced(fishDrawVerts, drawFishPad_, 0, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0); // 恢复透明pass默认(不测不写)
             ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
             meshHostRestore();   // #2597 B2: 归位uber
@@ -2501,7 +2508,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                                            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
                 ctx->OMSetDepthStencilState(gpu_->dsTestLequalWrite, 0);
                 // GPU-driven: 实例数=drawMeshPad_(#2485哨兵范围, 快照滞后帧不截断), VS按-3+alpha分流裁剪
-                ctx->DrawInstanced(opqDraw, drawMeshPad_, 0, 0);
+                dx11slot::audit("ps-inst"); ctx->DrawInstanced(opqDraw, drawMeshPad_, 0, 0);
                 ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
                 mp.uCurrentType = -1;
                 mf.uPaperDepthPass = 0;
@@ -2558,7 +2565,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 // =蒲公英/羽毛等非发光mesh白付, 现insect域专批天然只含虫)
                 // 正常pass (uHaloPass=0): 预乘over绘制
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
-                ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);
+                dx11slot::audit("ps-inst"); ctx->DrawInstanced(maxDraw, drawMeshPad_, 0, 0);
             }
         }
 
@@ -2583,7 +2590,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 // GPU-driven: 实例数=drawBirdPad_(哨兵范围), 顶点=鸟变体表宽
                 const int bd = (meshVarMaxVerts_[5] > 0) ? meshVarMaxVerts_[5]
                                                         : meshCounts_[5] / 10;
-                ctx->DrawInstanced(bd, drawBirdPad_, 0, 0);
+                dx11slot::audit("ps-inst"); ctx->DrawInstanced(bd, drawBirdPad_, 0, 0);
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
@@ -2607,14 +2614,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 mf.uHaloPass = 1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
-                ctx->DrawInstanced(idv, drawInsectPad_, 0, 0);
+                dx11slot::audit("ps-inst"); ctx->DrawInstanced(idv, drawInsectPad_, 0, 0);
                 // 正常遍 (uHaloPass=0): 恢复预乘over
                 mp.uHaloPass = 0;
                 mf.uHaloPass = 0;
                 ctx->OMSetBlendState(gpu_->bsOverPremult, nullptr, 0xFFFFFFFF);
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 uploadCb(gpu_->cbMeshFS, &mf, sizeof(mf));
-                ctx->DrawInstanced(idv, drawInsectPad_, 0, 0);
+                dx11slot::audit("ps-inst"); ctx->DrawInstanced(idv, drawInsectPad_, 0, 0);
                 mp.uCurrentType = -1;
                 uploadCb(gpu_->cbMeshVS, &mp, sizeof(mp));
                 ctx->VSSetShaderResources(dxb::kTMeshIdx, 1, &gpu_->meshIdx.srv);
@@ -2651,7 +2658,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             // GPU-driven: 实例数=drawPaperPad_(哨兵范围), VS按uCurrentType=3寻址
             // draw count: 变体表模式取max变体宽(未来set_mesh), 均匀模式=单quad全量
             const int pd = (meshVarMaxVerts_[3] > 0) ? meshVarMaxVerts_[3] : meshCounts_[3];
-            ctx->DrawInstanced(pd, drawPaperPad_, 0, 0);
+            dx11slot::audit("ps-inst"); ctx->DrawInstanced(pd, drawPaperPad_, 0, 0);
             ctx->OMSetDepthStencilState(gpu_->dsTestOffNoWrite, 0);
             mf.uPaperDepthPass = 0;
             mp.uCurrentType = -1;
@@ -2934,7 +2941,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->PSSetSamplers(0, 2, s3Smp);
         ctx->PSSetConstantBuffers(1, 1, &gpu_->cbSmokeCloud);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->Draw(3, 0);
+        dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
         ID3D11ShaderResourceView* nullSrv47[2] = {nullptr, nullptr};
         ctx->PSSetShaderResources(dxb::kTSmokeField, 2, nullSrv47);
         // ---- S3b: 上采样over回主粒子RT ----
@@ -2948,7 +2955,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->PSSetShaderResources(0, 1, s3bSrv);   // t0=volRT
         ID3D11SamplerState* s1Restore = gpu_->samplers[dxb::kSmpPointClamp];
         ctx->PSSetSamplers(1, 1, &s1Restore);   // 恢复表s1(S3污染成wrap)
-        ctx->Draw(3, 0);
+        dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
         ID3D11ShaderResourceView* nullSrv0[1] = {nullptr};
         ctx->PSSetShaderResources(0, 1, nullSrv0);
         rtContent = true;   // FXAA内容门控
@@ -3105,13 +3112,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // GL TRIANGLE_FAN 4顶点 → DX TRIANGLESTRIP(平行四边形+仿射varying逐像素等价)
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
-        ctx->DrawInstanced(4, drawBbPad_, 0, 0);
+        dx11slot::audit("ps-inst"); ctx->DrawInstanced(4, drawBbPad_, 0, 0);
         // 火焰细分网格pass — 单列×48行=288顶点 TRIANGLES, 弧线弯曲逐顶点求值
         // (单列禁中缝劈裂; 单quad对角线折角 → 多三角形平滑过渡)
         bv.uSkipMeshTypes = 3;
         uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->DrawInstanced(1 * 48 * 6, drawBbPad_, 0, 0);
+        dx11slot::audit("ps-inst"); ctx->DrawInstanced(1 * 48 * 6, drawBbPad_, 0, 0);
         bv.uSkipMeshTypes = 1;
         uploadCb(gpu_->cbBbVS, &bv, sizeof(bv));
 
@@ -3170,7 +3177,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 ctx->PSSetShader(gpu_->lightSpotPS, nullptr, 0);
                 ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
-                ctx->DrawInstanced(4, drawBbPad_, 0, 0);
+                dx11slot::audit("ps-inst"); ctx->DrawInstanced(4, drawBbPad_, 0, 0);
                 // 恢复粒子RT域+bb pass链路状态(2b additive继续)
                 ctx->OMSetRenderTargets(2, rtvs, gpu_->rtDsv);
                 D3D11_VIEWPORT vpP = {0, 0, (FLOAT)gpu_->rtW,
@@ -3193,7 +3200,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         ctx->OMSetBlendState(gpu_->bsAdditive, nullptr, 0xFFFFFFFF);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
-        ctx->DrawInstanced(4, drawBbPad_, 0, 0);
+        dx11slot::audit("ps-inst"); ctx->DrawInstanced(4, drawBbPad_, 0, 0);
     }
 
     rMark2(2);
@@ -3275,8 +3282,13 @@ void ParticleSystem::applyFxaaPass(int w, int h) {
                      vsB->GetBufferPointer(), vsB->GetBufferSize(), nullptr, &gpu_->fxaaVS))
                && SUCCEEDED(g_dx11.device->CreatePixelShader(
                      psB->GetBufferPointer(), psB->GetBufferSize(), nullptr, &gpu_->fxaaPS))
-               && SUCCEEDED(g_dx11.device->CreatePixelShader(
-                     csB->GetBufferPointer(), csB->GetBufferSize(), nullptr, &gpu_->fxaaCopyPS));
+                && SUCCEEDED(g_dx11.device->CreatePixelShader(
+                      csB->GetBufferPointer(), csB->GetBufferSize(), nullptr, &gpu_->fxaaCopyPS));
+         if (ok) {   // (#2948) FXAA 族槽位期望登记(须在 blob Release 前)
+             dx11slot::registerShader(gpu_->fxaaVS, vsB->GetBufferPointer(), vsB->GetBufferSize());
+             dx11slot::registerShader(gpu_->fxaaPS, psB->GetBufferPointer(), psB->GetBufferSize());
+             dx11slot::registerShader(gpu_->fxaaCopyPS, csB->GetBufferPointer(), csB->GetBufferSize());
+         }
         if (vsB) vsB->Release();
         if (psB) psB->Release();
         if (csB) csB->Release();
@@ -3342,7 +3354,7 @@ void ParticleSystem::applyFxaaPass(int w, int h) {
     ctx->PSSetConstantBuffers(1, 1, &gpu_->cbFxaa);
     uploadCb(gpu_->cbFxaa, &fp, sizeof(fp));
     ctx->PSSetShaderResources(0, 1, &gpu_->rtSrv);   // t0=粒子RT
-    ctx->Draw(3, 0);
+    dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
     // Pass2: scratch →(拷回)→ 粒子RT(带DSV挂接=GL原FBO有深度附件; 不写)
     ID3D11ShaderResourceView* nullSrv = nullptr;
     ctx->PSSetShaderResources(0, 1, &nullSrv);        // 先解绑RT的SRV(防与RTV同资源hazard)
@@ -3350,7 +3362,7 @@ void ParticleSystem::applyFxaaPass(int w, int h) {
     ctx->VSSetShader(gpu_->fxaaVS, nullptr, 0);
     ctx->PSSetShader(gpu_->fxaaCopyPS, nullptr, 0);
     ctx->PSSetShaderResources(0, 1, &gpu_->fxaaSrv);  // t0=scratch
-    ctx->Draw(3, 0);
+    dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
     // 混合/深度/viewport由render()收尾统一恢复(调用方OM还原)
 }
 
@@ -3623,7 +3635,7 @@ void ParticleSystem::resolveLightToSceneDX() {
     ctx->IASetInputLayout(nullptr);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     // 单draw: PS内完成 恢复×光色×(1+光色·cov)+光色加成(正亮度)/遮暗(负亮度)
-    ctx->Draw(3, 0);
+    dx11slot::audit("ps-fs"); ctx->Draw(3, 0);
     // 恢复主循环管线状态
     ID3D11ShaderResourceView* nullSrv[2] = {nullptr, nullptr};
     ctx->PSSetShaderResources(0, 2, nullSrv);

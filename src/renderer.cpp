@@ -47,6 +47,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "photo_editor/editor_paint.h"   // (#2749) 调色范围并集蒙版GPU构建(线框/蒙版图层)
 
 #include "dx11_context.h"
+#include "dx11_slot_audit.h"  // (#2948) 着色器槽位审计: CB违规 → 可见 toast
 #include "dx11_sky.h"  // drawTrailDebugOverlay (#2663 云轨迹交互显示)
 #include "warp_boot.h"   // (#2345) WARP先行期交互渲染前对齐
 extern "C" uint32_t dx11CreateColorTexture(int w, int h);
@@ -1693,6 +1694,15 @@ static double getTimeNow() { return platformGetTime(); }
 void updateViewerFrameLogic() {
     auto& v = g_viewer;
     v.currentTime = getTimeNow();
+
+    // (#2948) 渲染绑定泄漏审计告警上屏: 渲染线程在 draw 前查到"shader 声明的 CB
+    // 槽位未绑/尺寸不符(他趟遗留)"即投递摘要, 此处以橙条显示 — Release 下日志
+    // 默认关闭, toast 是用户唯一可见通道(不再"静默渲染错误")。
+    std::string slotWarn;
+    if (dx11slot::takePendingWarning(slotWarn)) {
+        v.showToast(slotWarn, 8.0, kToastColReloadFail, "slotcheck");
+        dbgPrint("[slotcheck] 告警已投递 UI(toast): %s\n", slotWarn.c_str());   // 链路留痕
+    }
 
     // 幻灯片模式 — 每间隔切下一张（图片/GIF/内置动画等看图内容）
     // 切到视频/音乐（showImage 同步置位 isVideo/isMusic）或进入编辑器时

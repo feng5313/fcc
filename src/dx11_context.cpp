@@ -2723,6 +2723,28 @@ void dx11BeginFrame() {
     vp.Height = (float)g_dx11.height;
     vp.MaxDepth = 1.0f;
     g_dx11.context->RSSetViewports(1, &vp);
+    // (#2948架构纪律) 帧起点绑定屏障 — D3D11 context 绑定是粘性的, 上一帧他趟
+    // 遗留的 CB/SRV 会被本帧"声明该槽位但未绑定"的 shader 读到(#2948: 粒子
+    // ParticleMeshVSParams 留在 VS b1 → vs.hlsl DeformCB 误判 enabled → 底图整张
+    // 不写 → sceneTex alpha 恒0 → 全窗半透明)。每帧把 VS/PS 的 b/t/s 全部置 null:
+    // "未绑=读0"成为可预期语义, 跨帧遗留类问题从架构上归零; 每个 pass 必须自绑
+    // 其 shader 用到的槽位(违规者由 dx11_slot_audit 检测报错)。6次批量调用µs级。
+    // 诊断开关: FCC_BIND_BARRIER=0 关闭屏障(二分定位"依赖跨帧继承"的 pass 用)。
+    static const bool s_barrierOn = [] {
+        const char* e = getenv("FCC_BIND_BARRIER");
+        return !(e && e[0] == '0');
+    }();
+    if (s_barrierOn) {
+    static ID3D11ShaderResourceView* s_barSrv[64] = {};
+    static ID3D11Buffer* s_barCb[16] = {};
+    static ID3D11SamplerState* s_barSamp[16] = {};
+    g_dx11.context->VSSetConstantBuffers(0, 16, s_barCb);
+    g_dx11.context->PSSetConstantBuffers(0, 16, s_barCb);
+    g_dx11.context->VSSetShaderResources(0, 64, s_barSrv);
+    g_dx11.context->PSSetShaderResources(0, 64, s_barSrv);
+    g_dx11.context->VSSetSamplers(0, 16, s_barSamp);
+    g_dx11.context->PSSetSamplers(0, 16, s_barSamp);
+    }
 }
 
 void dx11Clear(float r, float g, float b, float a) {

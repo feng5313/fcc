@@ -7,6 +7,7 @@
 
 #include "dx11_context.h"
 #include "scene_snapshot.h" // (#2563) 主RT矩形合成→共享快照区域失效
+#include "dx11_slot_audit.h" // (#2948) 着色器槽位审计(状态泄漏自动检测报错)
 #include "log.h"
 #include "shader_manager.h"  // shader 外部化+热重载
 #include "main_dispatch.h"   // #2228 fcc::mainThreadPost (bg编译→主线程换装)
@@ -296,6 +297,8 @@ public:
         g_texRetireNow.clear();
         for (auto& t : g_texRetirePrev) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
         g_texRetirePrev.clear();
+        dx11slot::unregisterShader(m_vs);   // (#2948) 设备/后端关闭: 清登记
+        dx11slot::unregisterShader(m_ps);
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
         SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
         SAFE_RELEASE(m_vsBlob);
@@ -1108,6 +1111,14 @@ public:
         ID3D11ShaderResourceView* srvs[] = { deformOn ? m_deformSRV : nullptr };
         ctx->VSSetShaderResources(0, 1, srvs);
 
+        // (#2948) 检测器自测开关: FCC_SLOT_SABOTAGE=1 时故意把本趟别的 CB 塞进 VS b1
+        // (模拟"他趟遗留"), 复现原缺陷形态 ⇒ dx11_slot_audit 必须当场点名并弹 toast。
+        static const bool s_slotSabotage = [] {
+            const char* e = getenv("FCC_SLOT_SABOTAGE");
+            return e && e[0] && e[0] != '0';
+        }();
+        if (s_slotSabotage) ctx->VSSetConstantBuffers(1, 1, &m_cbufVS);
+
         ctx->PSSetShaderResources(0, 1, &tit->second.srv);
         // 采样器选择: nearestFilter优先 > tileMode > 默认线性
         ID3D11SamplerState* samp = m_samplerState;
@@ -1118,6 +1129,7 @@ public:
         ID3D11BlendState* bs = (m_blendMode == 1 && m_eraseBlendState) ? m_eraseBlendState : m_blendState;
         ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
         applyRasterState(ctx);
+        dx11slot::audit("renderMesh");   // (#2948) 本趟声明槽位自检: 未绑/尺寸不符→[slotcheck]报错
         ctx->DrawIndexed(m.indexCount, 0, 0);
 
         // 清理VS SRV绑定
@@ -3636,6 +3648,10 @@ public:
         ID3DBlob* psBlob=nullptr;
         if (!dx11CompileShader(kPS(), "main", "ps_5_0", &psBlob)) return false;
         if (FAILED(g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps))) { psBlob->Release(); return false; }
+        // (#2948) 登记槽位期望(vs.hlsl: b0/b1/t0, ps.hlsl: b0/t0/s0) — renderMesh
+        // 的 dx11slot::audit 据此检测"声明未绑/他趟遗留"并报错。
+        dx11slot::registerShader(m_vs, m_vsBlob->GetBufferPointer(), m_vsBlob->GetBufferSize());
+        dx11slot::registerShader(m_ps, psBlob->GetBufferPointer(), psBlob->GetBufferSize());
         psBlob->Release();
 
         D3D11_INPUT_ELEMENT_DESC lay5f[] = {
@@ -3713,10 +3729,14 @@ public:
             b.release();
             return;
         }
+        dx11slot::unregisterShader(m_vs);   // (#2948) 防指针复用产生错误期望
+        dx11slot::unregisterShader(m_ps);
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
         SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
         SAFE_RELEASE(m_vsBlob);
         m_vs = newVS; m_ps = newPS;
+        dx11slot::registerShader(m_vs, b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize());
+        dx11slot::registerShader(m_ps, b.psBlob->GetBufferPointer(), b.psBlob->GetBufferSize());
         m_inputLayout = newIL5; m_inputLayoutDyn = newIL4;
         m_vsBlob = b.vsBlob;               // 所有权转移(mesh deform 复用)
         b.vsBlob = nullptr;
@@ -3733,9 +3753,15 @@ public:
                     b.ovVsFlipB->GetBufferPointer(), b.ovVsFlipB->GetBufferSize(), nullptr, &vsF)) && vsF &&
                 SUCCEEDED(g_dx11.device->CreatePixelShader(
                     b.ovPsB->GetBufferPointer(), b.ovPsB->GetBufferSize(), nullptr, &ps)) && ps) {
+                dx11slot::unregisterShader(s_overlayVS);      // (#2948) 清旧登记
+                dx11slot::unregisterShader(s_overlayVSFlip);
+                dx11slot::unregisterShader(s_overlayPS);
                 SAFE_RELEASE(s_overlayVS); SAFE_RELEASE(s_overlayVSFlip);
                 SAFE_RELEASE(s_overlayPS);
                 s_overlayVS = vs; s_overlayVSFlip = vsF; s_overlayPS = ps;
+                dx11slot::registerShader(vs, b.ovVsB->GetBufferPointer(), b.ovVsB->GetBufferSize());
+                dx11slot::registerShader(vsF, b.ovVsFlipB->GetBufferPointer(), b.ovVsFlipB->GetBufferSize());
+                dx11slot::registerShader(ps, b.ovPsB->GetBufferPointer(), b.ovPsB->GetBufferSize());
             } else {
                 if (vs) vs->Release();
                 if (vsF) vsF->Release();
@@ -4757,6 +4783,7 @@ static void drawTexturedRectMaskedInternal(ID3D11RenderTargetView *rtv,
         g_dx11.context->OMSetBlendState(s_overlayBlend, nullptr, 0xFFFFFFFF);
     }
 
+    dx11slot::audit("overlay");   // (#2948) overlay 趟(粒子/视频/FS合成共用)声明槽位自检
     g_dx11.context->Draw(4, 0);
 
     ID3D11ShaderResourceView* nullSrv[2] = {};
