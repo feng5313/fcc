@@ -5,6 +5,7 @@
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "music_control_panel.h"
+#include "video_control_panel.h"   // (#2945) mediaPanelLayerAgainstFilmstrip
 #include "viewer.h"
 #include "config.h"
 #include "file_write_guard.h"
@@ -725,6 +726,10 @@ bool renderMusicControlPanel() {
     if(invisible) panelFlags|=ImGuiWindowFlags_NoMouseInputs;
 
     ImGui::Begin("##mpanel", nullptr, panelFlags);
+
+    // (#2945) 全屏时控制面板由底部悬停唤出 → 显示在预览条缩略图上层;
+    // 其余情况排在预览条下层。
+    mediaPanelLayerAgainstFilmstrip(v.musicFullscreen && shouldShow);
 
     if(invisible){
         ImGui::End();

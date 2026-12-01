@@ -37,6 +37,7 @@
 #include "photo_editor/editor_ui.h"
 #include "plugins/plugin_host.h"
 #include "renderer.h" // 用于 g_window
+#include <atomic>     // (#2946) RPC合成拖拽请求队列
 #include "settings_ui.h"
 #include "softbody.h"
 #include "softbody_render.h"
@@ -3162,6 +3163,11 @@ static bool s_lmbDownConsumedFS = false;
 
 static void processMouse(double curTime, bool wasSettingsOpen,
                          const CursorTrackState &track);
+// (#2946) 拖拽沿统一实现 + RPC合成拖拽(定义在文件末 processWin32Input 之前,
+// lua_plugin.cpp 取证入口 extern 引用 fccRequestSynthDrag)
+void fccDragBeginAt(double x, double y);
+void fccDragMoveTo(double x, double y);
+void fccRequestSynthDrag(int phase, double x, double y);
 static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &s) {
   auto &v = g_viewer;
 
@@ -3976,24 +3982,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // 棋盘外起手扫入棋盘的场景同样冻结, 出矩形后恢复跟随
     if (!plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
                                         (int)cursorPos.y)) {
-      double dx = cursorPos.x - v.dragStartX;
-      double dy = cursorPos.y - v.dragStartY;
-      if (std::abs(dx) > g_config.dragThreshold ||
-          std::abs(dy) > g_config.dragThreshold) {
-        if (!v.hasDragged) {
-          // 首次拖动：如果在全屏/原始尺寸模式下，退出到"当前尺寸"
-          breakDisplayMode();
-        }
-        v.hasDragged = true;
-        v.needsUpdate = true;
-      }
-      v.offsetX = v.dragOffX + (float)dx;
-      v.offsetY = v.dragOffY + (float)dy;
-      v.targetOffsetX = v.offsetX;
-      v.targetOffsetY = v.offsetY;
-      // (#2354) 拖动延迟测量链①鼠标move: 鼠标位置→图片offset更新瞬间
-      extern double g_dragMouseT;
-      g_dragMouseT = platformGetTime();
+      fccDragMoveTo((double)cursorPos.x, (double)cursorPos.y);  // (#2946) 统一实现
     }
   }
 
@@ -5025,13 +5014,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         v.zoomAnimating = false;
         v.needsUpdate = true;
       }
-      v.isDragging = true;
-      v.hasDragged = false;
-      v.mouseDownTime = curTime;
-      v.dragStartX = v.lastMouseX;
-      v.dragStartY = v.lastMouseY;
-      v.dragOffX = v.offsetX;
-      v.dragOffY = v.offsetY;
+      fccDragBeginAt((double)v.lastMouseX, (double)v.lastMouseY);  // (#2946) 统一沿实现
     }
     // 编辑器模式: Shift+左键=矢量渐变填充(#14073-2 任意工具对选中矢量线框
     // 图层有效); Curve工具左键启动曲线绘制(Shift无矢量目标时也退回画线框)
@@ -5501,6 +5484,74 @@ void toggleResidentMode() {
   v.needsUpdate = true;
 }
 
+// ============================================================================
+// (#2946) 图片拖拽沿函数化 + RPC合成拖拽队列(取证通道)
+// processMouse真实路径与 debug-server lua 合成拖拽共用同一实现(统一流程,
+// 无格式特判)。键鼠禁令下物理光标无法程序化移动: 合成请求排队, 由主线程
+// 本帧消费 → 与真实输入同线程同时序; 同时把注入坐标喂给渲染段拖拽即时重算
+// (renderer.cpp #2703块), 两侧同公式同数据源。
+// ============================================================================
+static std::atomic<int> s_synthDrag{0};  // 0=无请求 1=按下沿 2=移动 3=松开沿
+static double s_synthX = 0.0, s_synthY = 0.0;
+
+void fccDragBeginAt(double x, double y) {
+  auto &v = g_viewer;
+  v.isDragging = true;
+  v.hasDragged = false;
+  v.mouseDownTime = platformGetTime();
+  v.dragStartX = x;
+  v.dragStartY = y;
+  v.dragOffX = v.offsetX;
+  v.dragOffY = v.offsetY;
+}
+
+void fccDragMoveTo(double x, double y) {
+  auto &v = g_viewer;
+  double dx = x - v.dragStartX;
+  double dy = y - v.dragStartY;
+  if (std::abs(dx) > g_config.dragThreshold ||
+      std::abs(dy) > g_config.dragThreshold) {
+    if (!v.hasDragged) breakDisplayMode();  // 首次拖动: 退出全屏/原始尺寸模式
+    v.hasDragged = true;
+    v.needsUpdate = true;
+  }
+  v.offsetX = v.dragOffX + (float)dx;
+  v.offsetY = v.dragOffY + (float)dy;
+  v.targetOffsetX = v.offsetX;
+  v.targetOffsetY = v.offsetY;
+  extern double g_dragMouseT;
+  g_dragMouseT = platformGetTime();
+}
+
+void fccRequestSynthDrag(int phase, double x, double y) {
+  s_synthX = x;
+  s_synthY = y;
+  s_synthDrag.store(phase, std::memory_order_release);
+}
+
+static void consumeSynthDrag() {
+  const int ph = s_synthDrag.exchange(0, std::memory_order_acq_rel);
+  if (ph == 0) return;
+  extern void fccSetDragCursorInject(bool active, float x, float y);
+  auto &v = g_viewer;
+  if (ph == 1) {
+    fccDragBeginAt(s_synthX, s_synthY);
+    fccSetDragCursorInject(true, (float)s_synthX, (float)s_synthY);
+  } else if (ph == 2) {
+    v.isDragging = true;              // (#2946) 手势持续断言(等效真实按住;
+                                       // 真实释放沿/看门狗被外部输入打断时不
+                                       // 中断合成轨迹, 取证会话稳定)
+    v.mouseDownTime = platformGetTime();  // 防看门狗复位(同真实按住期)
+    fccDragMoveTo(s_synthX, s_synthY);
+    fccSetDragCursorInject(true, (float)s_synthX, (float)s_synthY);
+    v.needsUpdate = true;
+  } else {
+    v.isDragging = false;
+    fccSetDragCursorInject(false, 0.0f, 0.0f);
+    v.needsUpdate = true;
+  }
+}
+
 void processWin32Input(double curTime, Win32InputBreakdown *out) {
   // 在processKeyboard之前记录设置窗口/物理参数窗口状态
   // 因为processKeyboard可能关闭设置窗口，processMouse不应该在同一帧因设置刚关闭而退出
@@ -5515,6 +5566,7 @@ void processWin32Input(double curTime, Win32InputBreakdown *out) {
 
   CursorTrackState track{};
   bool doButtons = trackCursor(curTime, wasSettingsOpen, track);
+  consumeSynthDrag();  // (#2946) RPC合成拖拽请求消费(与真实输入同线程同帧序)
   double t2 = platformGetTime();
 
   if (doButtons)

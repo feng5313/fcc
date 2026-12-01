@@ -93,6 +93,56 @@ local function thumbDrawSize(path, thumbSz, scale)
     return iw, ih
 end
 
+-- ── 多页虚拟条目折叠视图 (#2923 PDF逐页预览条) ──
+-- 宿主列表已把多页插件格式文件展开为 "#pN" 逐页条目。显示策略:
+-- 当前多页文件显示全部页, 非当前多页文件折叠为首页(#p0)单条目。
+-- 显示索引 di(0-based) 经 dispMap 映射到宿主 viewer 索引;
+-- 布局/可见范围/跟焦/渲染循环全部工作在显示域。
+local dispMap = nil      -- { [di+1] = viewerIdx }
+local dispKey = ""
+local dispCurIdx = -1    -- 当前项在显示域的位置
+local pageTotals = {}    -- base物理路径 → 页数(#2945 缩略图底部「页/总页」文字)
+
+local function parsePageKey(p)
+    -- 返回 base(物理路径), page(-1=普通条目, >=0=页条目)
+    local h = p and p:find("#p", 1, true)
+    if not h then return p, -1 end
+    return p:sub(1, h - 1), (tonumber(p:sub(h + 2)) or 0)
+end
+
+local function ensureDisplayMap(curIdx, fileCount)
+    local key = tostring(curIdx) .. "|" .. tostring(fileCount)
+    if dispKey == key then return dispMap, #dispMap, dispCurIdx end
+    dispKey = key
+    local m = {}
+    pageTotals = {}
+    local curBase = nil
+    if curIdx >= 0 and curIdx < fileCount then
+        curBase = parsePageKey(fcc.get_file_path(curIdx) or "")
+    end
+    for i = 0, fileCount - 1 do
+        local p = fcc.get_file_path(i) or ""
+        local base, page = parsePageKey(p)
+        if page >= 0 then pageTotals[base] = (pageTotals[base] or 0) + 1 end
+        -- 普通条目/页0/当前多页文件的任意页 → 显示;
+        -- 非当前多页文件的后续页(page>0)折叠
+        if page <= 0 or base == curBase then m[#m + 1] = i end
+    end
+    dispMap = m
+    dispCurIdx = -1
+    for di = 1, #m do
+        if m[di] == curIdx then dispCurIdx = di - 1; break end
+    end
+    return dispMap, #dispMap, dispCurIdx
+end
+
+-- 显示索引(0-based) → 条目 path(宿主 source 串, 含 #pN 页键)
+local function dispPath(di)
+    local vi = dispMap and dispMap[di + 1]
+    if not vi then return nil end
+    return fcc.get_file_path(vi)
+end
+
 -- Prefix layout: layoutX[i]=cell left, layoutW[i]=cell width, totalW=sum.
 -- Cache by (fileCount, thumbSz, aspectFingerprint) — avoid O(N) every frame.
 local layoutCache = { n = -1, sz = -1, fp = "", x = nil, w = nil, total = 0 }
@@ -101,7 +151,7 @@ local function layoutFingerprint(fileCount)
     local bits = {}
     local step = math.max(1, math.floor(fileCount / 64))
     for i = 0, fileCount - 1, step do
-        local path = fcc.get_file_path(i)
+        local path = dispPath(i)
         local a = thumbAspect(path)
         bits[#bits + 1] = string.format("%.2f", a)
     end
@@ -117,7 +167,7 @@ local function buildLayout(fileCount, thumbSz)
     local layoutX, layoutW = {}, {}
     local pos = 0
     for i = 0, fileCount - 1 do
-        local path = fcc.get_file_path(i)
+        local path = dispPath(i)
         local iw = select(1, thumbDrawSize(path, thumbSz, 1.0))
         local cw = iw + THUMB_GAP
         layoutX[i] = pos
@@ -405,6 +455,42 @@ local function isFbxPath(path)
     local ext = path:match("%.([^.]+)$")
     if not ext then return false end
     return MODEL_EXTS[ext:lower()] == true
+end
+
+-- 缩略图底部文字。多页文件(页条目 #pN)显示「文件名  页/总页」(#2945:
+-- 逐页条目的分辨率无意义, 页码才是定位信息); 普通条目: 文件名 +
+-- 音乐时长 / 3D模型(仅名, 宿主回填的是渲染尺寸) / 分辨率。
+local function thumbLabelFor(path)
+    local base, page = parsePageKey(path)
+    local fname = (M.thumbs[path] and M.thumbs[path].fname)
+        or base:match("[^/\\]+$") or base
+    if page >= 0 then
+        fname = base:match("[^/\\]+$") or base
+        local total = pageTotals[base] or (page + 1)
+        return string.format("%s  %d/%d", fname, page + 1, total)
+    end
+    local ht = M.thumbs[path]
+    if fcc.viewer_get_is_music and fcc.viewer_get_is_music() then
+        local dur = ht and ht.duration
+        if dur and dur > 0 then
+            local sec = math.floor(dur + 0.5)
+            local h = math.floor(sec / 3600)
+            local m = math.floor((sec % 3600) / 60)
+            local s = sec % 60
+            local durStr
+            if h > 0 then
+                durStr = string.format("%d:%02d:%02d", h, m, s)
+            else
+                durStr = string.format("%d:%02d", m, s)
+            end
+            return fname .. "  " .. durStr
+        end
+    elseif isFbxPath(base) then
+        -- FBX 缩略图 origW/origH 是宿主回填的渲染尺寸, 非真实分辨率 — 只显示名
+    elseif ht and ht.origW > 0 and ht.origH > 0 then
+        return fname .. "  " .. ht.origW .. "x" .. ht.origH
+    end
+    return fname
 end
 
 -- Get directory from a path (handles both / and \)
@@ -711,7 +797,7 @@ local function requestThumbsCenterFirst(i0, i1, fileCount, layoutX, layoutW, vie
     local items = {}
     local keepSet = {}
     for i = i0, i1 do
-        local path = fcc.get_file_path(i)
+        local path = dispPath(i)
         if path and path ~= "" then
             keepSet[path] = true
             local t = M.thumbs[path]
@@ -835,19 +921,22 @@ local function renderFilmstrip()
     local dt      = M.lastTime > 0 and math.min(0.05, now - M.lastTime) or 0.016
     M.lastTime = now
 
+    -- (#2923) 折叠视图: 显示条数/映射/当前显示位置(fileCount=宿主条目数)
+    local _, dispN, dispCur = ensureDisplayMap(curIdx, fileCount)
+
     -- 注意：不在 buildLayout 之前做预估 prefetch（每帧调两次
     -- requestThumbsCenterFirst 会产生 ~100 次 mutex+notify_all/帧，
     -- 严重拖慢视频播放）。统一在布局构建后精确请求一次。
-    local layoutX, layoutW, totalW, layoutFp = buildLayout(fileCount, thumbSz)
+    local layoutX, layoutW, totalW, layoutFp = buildLayout(dispN, thumbSz)
     contentW = winW - 2 * BAR_PAD
-    local minOff, maxOff = scrollRange(fileCount, layoutX, layoutW, contentW)
+    local minOff, maxOff = scrollRange(dispN, layoutX, layoutW, contentW)
 
     -- 跟焦：当前项变化，或跟焦中布局宽高比变了（缩略图陆续到位）都要重新居中并立刻对齐。
     -- 边缘滚动会在 centerOn 之后把 target 顶飞 → 「跳到奇怪位置」；跟焦后短暂禁用。
     -- 视频播放中：layoutChanged（缩略图陆续到位改变宽高比）不触发 re-center，
     -- 否则形成反馈循环：新缩略图→fingerprint变→re-center→scroll偏移→新项入可见区→更多请求→CPU更忙→更卡。
     local curPath = fcc.get_file_path(curIdx) or ""
-    local fileChanged = curIdx ~= lastFileIdx or curPath ~= lastFilePath or fileCount ~= lastFileCount
+    local fileChanged = curIdx ~= lastFileIdx or curPath ~= lastFilePath or dispN ~= lastFileCount
     local layoutChanged = layoutFp ~= lastLayoutFp
     -- 当前文件是视频且正在播放时，抑制 layoutChanged 触发的 re-center（仅 fileChanged 才跟焦）
     if layoutChanged and isVideoPath(curPath) and fcc.video_is_paused and not fcc.video_is_paused() then
@@ -857,12 +946,12 @@ local function renderFilmstrip()
         followCurrent = true
         lastFileIdx = curIdx
         lastFilePath = curPath
-        lastFileCount = fileCount
+        lastFileCount = dispN
     end
     lastLayoutFp = layoutFp
 
     if followCurrent and (fileChanged or layoutChanged) then
-        centerOn(curIdx, fileCount, layoutX, layoutW, totalW)
+        centerOn(dispCur, dispN, layoutX, layoutW, totalW)
         M.scrollOffset = M.scrollTarget
         M_contentOffset = M_contentOffsetTarget
         suppressEdgeUntil = now + 0.4
@@ -1077,13 +1166,13 @@ local function renderFilmstrip()
 
     -- 8. Visible range (variable cell widths)
     local firstVisible, lastVisible = findVisibleRange(
-        layoutX, layoutW, fileCount, M.scrollOffset, winW, thumbSz)
+        layoutX, layoutW, dispN, M.scrollOffset, winW, thumbSz)
 
     -- 9. Request / poll — AFTER scroll settle; center of strip = highest priority
     do
         local viewCenterX = M.scrollOffset - M_contentOffset + contentW * 0.5
         local pri = requestThumbsCenterFirst(
-            firstVisible - 3, lastVisible + 3, fileCount,
+            firstVisible - 3, lastVisible + 3, dispN,
             layoutX, layoutW, viewCenterX)
         pollThumbs(pri)
     end
@@ -1094,7 +1183,7 @@ local function renderFilmstrip()
     M.hoveredIdx = -1
 
     local function drawThumb(i, scale)
-        local path = fcc.get_file_path(i)
+        local path = dispPath(i)
         if not path or path == "" then return end
 
         local cellW = layoutW[i]
@@ -1119,11 +1208,13 @@ local function renderFilmstrip()
         end
 
         if fcc.ui_begin_popup_context_item("##ctx_" .. i) then
+            -- 页条目(#pN)右键操作按物理文件执行(复制/删除作用于源文件)
+            local physPath = parsePageKey(path)
             if fcc.ui_menu_item(tr("复制文件"), nil, false, true) then
-                M.ctxAction = {type="copy_file_clip", path=path}
+                M.ctxAction = {type="copy_file_clip", path=physPath}
             end
             if fcc.ui_menu_item(tr("移入回收站"), nil, false, true) then
-                M.ctxAction = {type="delete", path=path}
+                M.ctxAction = {type="delete", path=physPath}
             end
             -- (#12470) 排序子菜单：当前模式/逆序激活项右侧画矢量对勾
             -- (宿主 ui_draw_item_checkmark — RenderCheckMark 同款纯矢量
@@ -1175,7 +1266,8 @@ local function renderFilmstrip()
             -- A just-finished drag is not a click — eat the trailing click
             -- (mobile apps never activate items when a gesture ends on them)
             if not drag.justDragged then
-                M.pendingNav = { idx = i, fileCount = fileCount }
+                -- 存宿主 viewer 索引(折叠视图跨帧稳定), 消费端 navigate_to 直用
+                M.pendingNav = { idx = dispMap[i + 1], fileCount = dispN }
             end
         end
     end
@@ -1186,20 +1278,20 @@ local function renderFilmstrip()
 
     -- Pass 1: 普通项（不含当前、不含悬停）
     for i = firstVisible, lastVisible do
-        if i ~= curIdx and i ~= hoverIdx then
+        if i ~= dispCur and i ~= hoverIdx then
             drawThumb(i, 1.0)
         end
     end
     -- Pass 2: 当前项放大置顶（跟焦已居中）
-    if curIdx >= firstVisible and curIdx <= lastVisible then
+    if dispCur >= firstVisible and dispCur <= lastVisible then
         local sc = curScale
-        if hoverIdx == curIdx then
+        if hoverIdx == dispCur then
             sc = math.max(curScale, hoverScaleDraw)
         end
-        drawThumb(curIdx, sc)
+        drawThumb(dispCur, sc)
     end
     -- Pass 3: 悬停项置顶（若不是当前项）
-    if hoverIdx >= firstVisible and hoverIdx <= lastVisible and hoverIdx ~= curIdx then
+    if hoverIdx >= firstVisible and hoverIdx <= lastVisible and hoverIdx ~= dispCur then
         drawThumb(hoverIdx, hoverScaleDraw)
     end
     -- Drag-release frame is over: subsequent clicks are genuine again
@@ -1224,7 +1316,7 @@ local function renderFilmstrip()
 
     -- 10b. Hover label below thumbnail
     if M.hoveredIdx >= 0 then
-        local hoverPath = fcc.get_file_path(M.hoveredIdx)
+        local hoverPath = dispPath(M.hoveredIdx)   -- (#2923) 显示域→path 映射
         if hoverPath and hoverPath ~= "" then
             local hcw = layoutW[M.hoveredIdx] or thumbSz
             local hCenterX = (layoutX[M.hoveredIdx] or 0) + hcw * 0.5
@@ -1246,33 +1338,9 @@ local function renderFilmstrip()
 
             local displayText
             if isScrolling and atEdgeThumb then
-                displayText = string.format("%d/%d", M.hoveredIdx + 1, fileCount)
+                displayText = string.format("%d/%d", M.hoveredIdx + 1, dispN)
             else
-                local ht = M.thumbs[hoverPath]
-                local fname = (ht and ht.fname) or hoverPath:match("[^/\\]+$") or hoverPath
-                displayText = fname
-                local isMusic = fcc.viewer_get_is_music and fcc.viewer_get_is_music()
-                if isMusic then
-                    local dur = ht and ht.duration
-                    if dur and dur > 0 then
-                        local sec = math.floor(dur + 0.5)
-                        local h = math.floor(sec / 3600)
-                        local m = math.floor((sec % 3600) / 60)
-                        local s = sec % 60
-                        local durStr
-                        if h > 0 then
-                            durStr = string.format("%d:%02d:%02d", h, m, s)
-                        else
-                            durStr = string.format("%d:%02d", m, s)
-                        end
-                        displayText = fname .. "  " .. durStr
-                    end
-                elseif isFbxPath(hoverPath) then
-                    -- FBX 缩略图 origW/origH 是宿主回填的渲染尺寸, 非真实
-                    -- 分辨率 — 不显示, 悬停仅显示文件名
-                elseif ht and ht.origW > 0 and ht.origH > 0 then
-                    displayText = fname .. "  " .. ht.origW .. "x" .. ht.origH
-                end
+                displayText = thumbLabelFor(hoverPath)
             end
 
             local tw, th = fcc.ui_calc_text_size(displayText)
@@ -1287,6 +1355,24 @@ local function renderFilmstrip()
             end
             fcc.ui_set_cursor_pos(labelX, labelY)
             fcc.ui_text_colored(0.85, 0.85, 0.90, 1.0, displayText)
+        end
+    end
+
+    -- 10c. (#2945) 当前显示页面的底部文字常驻 — 多页文件的页码是持续有效
+    --      的定位信息，不随鼠标离开预览条而隐藏（悬停同一项时已绘制，跳过）。
+    if dispCur >= firstVisible and dispCur <= lastVisible and dispCur ~= M.hoveredIdx then
+        local cp = dispPath(dispCur)
+        if cp and cp ~= "" and select(2, parsePageKey(cp)) >= 0 then
+            local ccw = layoutW[dispCur] or thumbSz
+            local cCenterX = (layoutX[dispCur] or 0) + ccw * 0.5
+                - M.scrollOffset + orgX + M_contentOffset
+            local text = thumbLabelFor(cp)
+            local tw = fcc.ui_calc_text_size(text)
+            local lx = math.floor(cCenterX - tw * 0.5)
+            local minX, maxX = BAR_PAD, winW - BAR_PAD - tw
+            lx = (maxX < minX) and minX or math.max(minX, math.min(maxX, lx))
+            fcc.ui_set_cursor_pos(lx, math.floor(baseBottom + 2))
+            fcc.ui_text_colored(0.85, 0.85, 0.90, 1.0, text)
         end
     end
 
@@ -1640,6 +1726,9 @@ local function renderUI()
     fcc.ui_push_style_var_vec2(SVAR_WindowPadding, BAR_PAD, BAR_PAD)
     fcc.ui_push_style_var_vec2(SVAR_ItemSpacing, 0, 0)
 
+    -- 窗口标题 "Filmstrip##explorer" 经宿主 cb_ui_begin 转译为
+    -- "<显示名>###explorer"，该 ID 后缀是宿主媒体面板分层的定位键
+    -- (src/video_control_panel.cpp mediaPanelLayerAgainstFilmstrip)，改名需同步。
     local open = fcc.ui_begin("Filmstrip##explorer", 0, sh - bh, sw, bh, WIN_FLAGS)
     if not open then
         M.visible = false

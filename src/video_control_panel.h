@@ -17,6 +17,11 @@ void videoControlPanelRect(float& outX, float& outY, float& outW, float& outH);
 /// 检查鼠标是否在视频面板的弹出框上
 bool isMouseOnVideoPopup(float mx, float my);
 
+/// (#2945) 媒体面板(视频/音乐/动画)与预览条窗口的显示层级：
+/// panelAbove=true → 面板排在预览条之上(全屏底部悬停唤出时可见可点)，
+/// 否则排在预览条之下。须在 Begin/End 之间调用。
+void mediaPanelLayerAgainstFilmstrip(bool panelAbove);
+
 /// 强制隐藏视频控制面板（关闭所有弹出框、alpha 归零）
 void forceHideVideoControlPanel();
 

@@ -413,6 +413,47 @@ bool isMouseOnVideoPopup(float mx,float my){
            my>=s_popupY && my<=s_popupY+s_popupH;
 }
 
+// ── (#2945) 媒体控制面板与预览条的显示层级 ──
+// ImGui 绘制/鼠标优先级 = g.Windows 索引(靠后=上层)。预览条是插件顶层窗口
+// (explorer.lua Begin "Filmstrip##explorer"), 与面板底部区域重叠: 全屏时由
+// 底部悬停唤出的面板必须压过预览条, 否则被缩略图遮挡且夺不到鼠标点击。
+// panelAbove=true → 面板在上层; 否则排在预览条下层。每帧显式设定,
+// 退出全屏后不留「上层」残留。
+//
+// 窗口名查找: cb_ui_begin 把插件标题转译为「<译文>###explorer」(###后为
+// 稳定ID, 显示部分随语言变化), 因此按 ID 后缀匹配而非全名。
+static ImGuiWindow* findFilmstripWindow(){
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if(!g) return nullptr;
+    static const char kSuffix[] = "###explorer";
+    const size_t kSuffixLen = sizeof(kSuffix) - 1;
+    for(ImGuiWindow* w : g->Windows){
+        if(!w->Name) continue;
+        size_t len = strlen(w->Name);
+        if(len >= kSuffixLen && strcmp(w->Name + (len - kSuffixLen), kSuffix) == 0)
+            return w->RootWindow;
+    }
+    return nullptr;
+}
+
+void mediaPanelLayerAgainstFilmstrip(bool panelAbove){
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if(!g || !g->CurrentWindow) return;
+    ImGuiWindow* panel = g->CurrentWindow->RootWindow;
+    ImGuiWindow* strip = findFilmstripWindow();
+    if(!strip) return;   // 预览条窗口尚未创建(插件未跑) → 保持默认顺序
+    static int s_prevAbove = -1;   // -1=未设定, 0=预览条下, 1=预览条上
+    if((int)panelAbove != s_prevAbove){
+        s_prevAbove = (int)panelAbove;
+        dbgPrint("[层级] 媒体面板 %s (panel=%s idx=%d strip=%s idx=%d)\n",
+                 panelAbove ? "置于预览条之上" : "置于预览条之下",
+                 panel->Name, ImGui::FindWindowDisplayIndex(panel),
+                 strip->Name, ImGui::FindWindowDisplayIndex(strip));
+    }
+    if(panelAbove) ImGui::BringWindowToDisplayBehind(strip, panel);
+    else           ImGui::BringWindowToDisplayBehind(panel, strip);
+}
+
 void forceHideVideoControlPanel(){
     s_alpha=0;
     s_loopApplied=false;
@@ -618,6 +659,10 @@ bool renderVideoControlPanel() {
     if(invisible) panelFlags|=ImGuiWindowFlags_NoMouseInputs;
 
     ImGui::Begin("##vpanel", nullptr, panelFlags);
+
+    // (#2945) 全屏时控制面板由底部悬停唤出 → 显示在预览条缩略图上层;
+    // 其余情况(非全屏/常显面板)排在预览条下层。
+    mediaPanelLayerAgainstFilmstrip(v.videoFullscreen && shouldShow);
 
     if(invisible){
         ImGui::End();

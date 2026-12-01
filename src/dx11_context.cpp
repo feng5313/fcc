@@ -2730,6 +2730,12 @@ void dx11Clear(float r, float g, float b, float a) {
     ID3D11RenderTargetView* rtv = dx11FrameRTV();
     if (!rtv) return;
     g_dx11.context->ClearRenderTargetView(rtv, color);
+    if (scenesnap::dbgProbeEnabled()) {          // (#2948 临时诊断)
+        ID3D11Resource* res = nullptr;
+        rtv->GetResource(&res);
+        scenesnap::dbgProbeRes(res, "clear");
+        if (res) res->Release();
+    }
 }
 
 // ============================================================================
@@ -3278,6 +3284,12 @@ static void drawExitBlit(ID3D11RenderTargetView* rtv) {
     g_dx11.context->Draw(3, 0);
     ID3D11ShaderResourceView* nullSrv[2] = { nullptr, nullptr };
     g_dx11.context->PSSetShaderResources(0, 2, nullSrv);
+    if (scenesnap::dbgProbeEnabled()) {          // (#2948 临时诊断) 出口目标 alpha
+        ID3D11Resource* res = nullptr;
+        rtv->GetResource(&res);
+        scenesnap::dbgProbeRes(res, "exitBB");
+        if (res) res->Release();
+    }
 }
 
 // (#2571) GPU 反色光标的落点 RT — 与 dx11CompositeScene/dx11Present 的上屏
@@ -3369,6 +3381,10 @@ void dx11CompositeScene() {
             ID3D11RenderTargetView* bbRtv = getBackbufRtv(backBuf);
             // 视图须是 backBuf(buffer0) 的 — g_dx11.rtv 是 sceneTex 视图
             // (#2281 L1 事故复盘, 勿"优化"成绑 g_dx11.rtv)
+            if (scenesnap::dbgProbeEnabled()) {   // (#2948 临时诊断) 合成前两侧 alpha
+                scenesnap::dbgProbeRes(g_dx11.sceneTex, "preExitScene");
+                scenesnap::dbgProbeRes(backBuf, "preExitBB");
+            }
             if (bbRtv)
                 drawExitBlit(bbRtv);
         }

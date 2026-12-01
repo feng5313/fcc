@@ -95,22 +95,47 @@ static ID3D11Device* ensureUploadDevice() {
 // external条目不进retire(SRV生命周期归owner, 摘map即完事 — 指针仍有效)。
 static std::vector<DX11Tex> g_texRetireNow;   // 待释放(下一帧flush)
 static std::vector<DX11Tex> g_texRetirePrev;  // 上一代(本帧flush后清空)
+// 纹理实际字节(GetDesc 取真实格式/尺寸 — 统计取证用, 不依赖创建点记账)
+static size_t dx11TexBytes(ID3D11Texture2D* t) {
+    if (!t) return 0;
+    D3D11_TEXTURE2D_DESC d;
+    t->GetDesc(&d);
+    size_t bpp = 4;
+    switch (d.Format) {
+        case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8G8_UNORM: bpp = 1; break;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT: bpp = 8; break;
+        case DXGI_FORMAT_R32G32B32A32_FLOAT: bpp = 16; break;
+        default: break;   // RGBA8 等按4字节
+    }
+    return (size_t)d.Width * d.Height * bpp * d.ArraySize * d.MipLevels;
+}
+
 void dx11FlushRetiredTextures() {
-    // 两代轮换: 当前帧释放的是"上上帧"retire的对象 — 确保隔帧。
-    // (#2351) 限频释放: Intel 核显大纹理 Release=驱动调用, 批量爆发累积成
-    // 100-200ms spike(VRAM预算驱逐风暴); 每帧至多4条, 积压摊到后续帧
-    // (被释放的纹理已退出画面, 晚几帧 Release 无视觉影响)。
-    constexpr int kMaxReleasesPerFlush = 4;
-    int n = std::min((int)g_texRetirePrev.size(), kMaxReleasesPerFlush);
-    for (int i = 0; i < n; i++) {
+    // 字节预算排空: Release 是驱动调用, 成本与纹理字节成正比(#2351 Intel核显
+    // 批量爆发=100-200ms spike)。旧"每帧固定4条"在逐层光栅风暴下(编辑器全页
+    // 工程数百条/帧创建+销毁)积压无界 → RSS 线性暴涨(实测21GB/min, 193GB)。
+    // 改为每帧至多释放 kBytesPerFlush; 积压超 kHighWater 时按比例加速排空。
+    constexpr size_t kBytesPerFlush = 48u << 20;   // 每帧上限48MB
+    constexpr size_t kHighWater = 512u << 20;      // 积压>512MB → 排空提速
+    size_t backlog = 0;
+    for (auto& e : g_texRetirePrev) backlog += dx11TexBytes(e.tex);
+    size_t budget = backlog > kHighWater ? std::max(kBytesPerFlush, backlog / 8)
+                                         : kBytesPerFlush;
+    size_t n = 0, released = 0;
+    while (n < g_texRetirePrev.size() && released < budget) {
+        released += dx11TexBytes(g_texRetirePrev[n].tex);
+        n++;
+    }
+    for (size_t i = 0; i < n; i++) {
         SAFE_RELEASE(g_texRetirePrev[i].srv);
         SAFE_RELEASE(g_texRetirePrev[i].tex);
     }
-    if (n < (int)g_texRetirePrev.size())
-        g_texRetirePrev.erase(g_texRetirePrev.begin(), g_texRetirePrev.begin() + n);
+    if (n < g_texRetirePrev.size())
+        g_texRetirePrev.erase(g_texRetirePrev.begin(), g_texRetirePrev.begin() + (long)n);
     else
         g_texRetirePrev.clear();
     g_texRetirePrev.swap(g_texRetireNow);
+
 }
 
 // Krita-style dab brush shaders
@@ -1082,7 +1107,42 @@ public:
         ID3D11BlendState* bs = (m_blendMode == 1 && m_eraseBlendState) ? m_eraseBlendState : m_blendState;
         ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
         applyRasterState(ctx);
+        // (#2948 临时诊断) 绘制用纹理 alpha 抽样 + blend/PS 身份打印
+        if (scenesnap::dbgProbeEnabled()) {
+            scenesnap::dbgProbeRes(tit->second.tex, "meshTex");
+            if (bs) {
+                D3D11_BLEND_DESC bd = {};
+                bs->GetDesc(&bd);
+                dbgPrint("[blend2948] bs=%p mBlend=%p mErase=%p en=%d sb=%d db=%d sba=%d dba=%d opRGB=%d opA=%d wm=%X ps=%p meshBlend=%d alpha=%.3f idx=%d\n",
+                         (void*)bs, (void*)m_blendState, (void*)m_eraseBlendState,
+                         (int)bd.RenderTarget[0].BlendEnable,
+                         (int)bd.RenderTarget[0].SrcBlend, (int)bd.RenderTarget[0].DestBlend,
+                         (int)bd.RenderTarget[0].SrcBlendAlpha, (int)bd.RenderTarget[0].DestBlendAlpha,
+                         (int)bd.RenderTarget[0].BlendOp, (int)bd.RenderTarget[0].BlendOpAlpha,
+                         (unsigned)bd.RenderTarget[0].RenderTargetWriteMask, (void*)m_ps,
+                         (int)m_blendMode, alpha, m.indexCount);
+            }
+        }
         ctx->DrawIndexed(m.indexCount, 0, 0);
+        if (scenesnap::dbgProbeEnabled()) {   // (#2948 临时诊断) 绘制后目标RT/几何取证
+            ID3D11RenderTargetView* rtv = nullptr;
+            g_dx11.context->OMGetRenderTargets(1, &rtv, nullptr);
+            ID3D11Resource* res = nullptr;
+            if (rtv) { rtv->GetResource(&res); scenesnap::dbgProbeRes(res, "postMesh"); }
+            D3D11_VIEWPORT vp = {}; unsigned nv = 1;
+            g_dx11.context->RSGetViewports(&nv, &vp);
+            D3D11_RECT srct = {}; UINT ns = 0;
+            g_dx11.context->RSGetScissorRects(&ns, nullptr);
+            if (ns) g_dx11.context->RSGetScissorRects(&ns, &srct);
+            bool scOn = ns > 0;
+            dbgPrint("[geo2948] postMesh idx=%d vp=%.0fx%.0f@%.0f,%.0f scissor=%d[%d,%d,%d,%d]\n",
+                     m.indexCount, vp.Width, vp.Height, vp.TopLeftX, vp.TopLeftY,
+                     (int)scOn, srct.left, srct.top, srct.right, srct.bottom);
+            if (res) res->Release();
+            if (rtv) rtv->Release();
+        }
+
+
 
         // 清理VS SRV绑定
         ID3D11ShaderResourceView* nullSRV[] = { nullptr };

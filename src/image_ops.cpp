@@ -1569,12 +1569,31 @@ void showImageSkipSmall(int direction) {
 // 主循环死小图自动前进用 — 读取最近一次导航方向
 int imageOpsLastNavDir() { return s_lastNavDir; }
 
+// (#2945) 多页虚拟条目所属文件的页范围 — 同物理路径且 page>=0 的连续段
+// (列表展开逐页条目时保证连续)。非页条目返回 (idx, idx)。
+static void pageRangeOfEntry(int idx, int& firstOut, int& lastOut) {
+    auto& list = g_viewer.images;
+    const auto& e = list.entry(idx);
+    if (e.page < 0) { firstOut = idx; lastOut = idx; return; }
+    int first = idx, last = idx;
+    while (first - 1 >= 0 && list.entry(first - 1).page >= 0 &&
+           list.entry(first - 1).path == e.path) first--;
+    while (last + 1 < (int)list.size() && list.entry(last + 1).page >= 0 &&
+           list.entry(last + 1).path == e.path) last++;
+    firstOut = first; lastOut = last;
+}
+
 void showImageFirst() {
     // (#2933) 导航事件: 插件可接管(如跳到文档首页)
     if (plugins().broadcastInputEvent(FCC_EVENT_NAVIGATE, -3, 0, 0, 0))
         return;
     if (g_viewer.images.empty()) return;
-    if (g_viewer.images.currentIndex() == 0) return;
+    const int cur = g_viewer.images.currentIndex();
+    // (#2945) Home 两段式: 多页文件内先跳到该文件首页, 已在首页才跳列表首项
+    int first = cur, last = cur;
+    pageRangeOfEntry(cur, first, last);
+    if (cur > first) { s_lastNavDir = -1; showImage(first); return; }
+    if (cur == 0) return;
     s_lastNavDir = -1;
     showImage(0);
 }
@@ -1584,10 +1603,15 @@ void showImageLast() {
     if (plugins().broadcastInputEvent(FCC_EVENT_NAVIGATE, 3, 0, 0, 0))
         return;
     if (g_viewer.images.empty()) return;
-    const int last = (int)g_viewer.images.size() - 1;
-    if (g_viewer.images.currentIndex() == last) return;
+    const int cur = g_viewer.images.currentIndex();
+    // (#2945) End 两段式: 多页文件内先跳到该文件末页, 已在末页才跳列表末项
+    int first = cur, last = cur;
+    pageRangeOfEntry(cur, first, last);
+    if (cur < last) { s_lastNavDir = 1; showImage(last); return; }
+    const int lastIdx = (int)g_viewer.images.size() - 1;
+    if (cur == lastIdx) return;
     s_lastNavDir = 1;
-    showImage(last);
+    showImage(lastIdx);
 }
 
 void showImagePage(int direction) {

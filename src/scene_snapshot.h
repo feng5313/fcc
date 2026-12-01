@@ -48,6 +48,10 @@ void dirtyAll();
 // 由各自紧随的 dirty() 保障, 不需 note。
 void dbgNoteMainRtWrite(const char* tag);
 
+// (#2948 临时诊断) FCC_ALPHA_PROBE=1: 抽样纹理 alpha 统计打日志。
+bool dbgProbeEnabled();
+void dbgProbeRes(ID3D11Resource* res, const char* site);
+
 // (#2804) 取自上次调用以来的 dirty 声明域 (帧内特效污染域追踪, 供 img3d
 // pfx 回放帧按域恢复快照 — 替代整 imgBox 重拷)。返回矩形数; 每矩形
 // {x0,y0,x1,y1}; 出现过 dirtyAll 时返回 1 个全屏矩形 {0,0,-1,-1}。
