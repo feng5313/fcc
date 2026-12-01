@@ -3060,6 +3060,32 @@ void renderContextMenu() {
             ImGui::CloseCurrentPopup();
           }
         }
+        // (#2957) 画布旋转/翻转(文档级标记, 全页统一; 渲染GPU侧变换, 数据不动):
+        // R=顺时针90°(默认), Shift+H/V=水平/垂直翻转, Shift+R=复位 — 均可改绑
+        {
+          std::string scRot = keybinds().shortcutForAction("editor_canvas_rotate");
+          if (ImGui::MenuItem(_("旋转画布90°"), scRot.empty() ? nullptr : scRot.c_str())) {
+            editor::editorCanvasRotateCW();
+            v.needsUpdate = true;
+          }
+          std::string scFH = keybinds().shortcutForAction("editor_canvas_flip_h");
+          if (ImGui::MenuItem(_("水平翻转画布"), scFH.empty() ? nullptr : scFH.c_str())) {
+            editor::editorCanvasFlipH();
+            v.needsUpdate = true;
+          }
+          std::string scFV = keybinds().shortcutForAction("editor_canvas_flip_v");
+          if (ImGui::MenuItem(_("垂直翻转画布"), scFV.empty() ? nullptr : scFV.c_str())) {
+            editor::editorCanvasFlipV();
+            v.needsUpdate = true;
+          }
+          std::string scRst = keybinds().shortcutForAction("editor_canvas_orient_reset");
+          if (ImGui::MenuItem(_("画布旋转/翻转复位"),
+                              scRst.empty() ? nullptr : scRst.c_str(), false,
+                              !ectx.canvasOrientIsDefault())) {
+            editor::editorCanvasResetOrient();
+            v.needsUpdate = true;
+          }
+        }
         ImGui::Separator();
       }
 

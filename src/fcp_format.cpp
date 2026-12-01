@@ -639,6 +639,11 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             if (outDoc.anim.fps <= 0) outDoc.anim.fps = 12.0;
             auto interp = extractAttr(imgTag, "fcc_interp");
             if (!interp.empty()) outDoc.anim.interpolation = std::atoi(interp.c_str());
+            // (#2957) 画布旋转/翻转标记(缺失=默认0/无翻转, 旧档零兼容)
+            outDoc.canvas.rot = std::atoi(extractAttr(imgTag, "fcc_canvas_rot").c_str());
+            outDoc.canvas.rot = ((outDoc.canvas.rot % 360) + 360) % 360;
+            outDoc.canvas.flipH = hasAttr(imgTag, "fcc_canvas_flip_h");
+            outDoc.canvas.flipV = hasAttr(imgTag, "fcc_canvas_flip_v");
         }
     }
 
@@ -1186,10 +1191,12 @@ static uint64_t adjFingerprint(const FcpAdjustVals& a) {
 }
 
 void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
-                       std::vector<FcpLayerRaw> layers) {
+                       std::vector<FcpLayerRaw> layers,
+                       const FcpCanvasOrient* orient) {
     auto set = std::make_shared<FcpLayerSet>();
     set->canvasW = canvasW;
     set->canvasH = canvasH;
+    if (orient) set->canvas = *orient;   // (#2957) 画布旋转/翻转标记随缓存登记
     uint64_t fp = 0;
     uint64_t sig = 0;   // (#2834) 内容签名(像素/蒙版/曲线/样式/几何)
     size_t bytes = 0;
@@ -1278,7 +1285,7 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
         r.vectorMode = l.vectorMode;     // (#2820) 矢量图标记
         raws.push_back(std::move(r));
     }
-    cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws));
+    cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws), &doc.canvas);
 }
 
 // (#2778) parseFccCurvesAttr / (#2820) parseFccVStyleAttr / formatFccVStyle /
@@ -1454,7 +1461,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                       void* progressUser,
                       const FcpAnimSettings* anim,
                       const std::vector<FcpMetadataItem>& metaItems,
-                      float frameQuality) {
+                      float frameQuality,
+                      const FcpCanvasOrient* orient) {
     if (canvasW <= 0 || canvasH <= 0 || layers.empty()) return false;
 
     auto emit = [&](FcpOutEntry e) {
@@ -1549,6 +1557,12 @@ bool buildFcpEntries(int canvasW, int canvasH,
     std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     stackXml += "<image w=\"" + std::to_string(canvasW) + "\" h=\"" + std::to_string(canvasH) + "\"";
     stackXml += " fcc_version=\"" + std::to_string(compat::kFcpFormatVersion) + "\"";
+    // (#2957) 画布旋转/翻转标记(非默认才写; 读取端缺失=默认, 旧档零兼容)
+    if (orient && !orient->isDefault()) {
+        stackXml += " fcc_canvas_rot=\"" + std::to_string(orient->rot) + "\"";
+        if (orient->flipH) stackXml += " fcc_canvas_flip_h=\"1\"";
+        if (orient->flipV) stackXml += " fcc_canvas_flip_v=\"1\"";
+    }
     if (anim && anim->enabled) {
         char abuf[96];
         snprintf(abuf, sizeof(abuf), " fcc_anim=\"1\" fcc_fps=\"%.3f\" fcc_interp=\"%d\"",
@@ -1938,11 +1952,12 @@ static bool fcpWriteZipFile(const std::string& path, const std::vector<FcpOutEnt
 bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
                   const std::vector<FcpLayerInfo>& layers, const std::string& metaJson,
                   float webpQuality, const FcpAnimSettings* anim,
-                  const std::vector<FcpMetadataItem>& metaItems, float frameQuality) {
+                  const std::vector<FcpMetadataItem>& metaItems, float frameQuality,
+                  const FcpCanvasOrient* orient) {
     FcpSaveCtx ctx;
     if (!buildFcpEntries(canvasW, canvasH, layers, metaJson,
                           fcpCollectEntry, &ctx, webpQuality, nullptr, nullptr, anim,
-                          metaItems, frameQuality))
+                          metaItems, frameQuality, orient))
         return false;
     return fcpWriteZipFile(path, ctx.entries);
 }
@@ -1964,6 +1979,34 @@ std::string loadFcpMetadata(const std::string& path) {
     if (miIdx < 0) return "";
     auto mb = zipExtractFile(bytes.data(), bytes.size(), entries[miIdx]);
     return std::string(mb.begin(), mb.end());
+}
+
+// (#2957) 轻量读画布旋转/翻转标记(纯stack.xml文本, 零像素解码)
+bool loadFcpCanvasOrient(const std::string& path, FcpCanvasOrient& out) {
+    out = FcpCanvasOrient{};
+    std::vector<uint8_t> bytes;
+    if (!readFileBytesImpl(path, bytes) || bytes.empty()) return false;
+    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return false;
+    auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
+    std::string mt(mtb.begin(), mtb.end());
+    if (mt != kMimetype) return false;
+    int sIdx = zipFindFile(entries, "stack.xml");
+    if (sIdx < 0) return false;
+    auto xb = zipExtractFile(bytes.data(), bytes.size(), entries[sIdx]);
+    std::string stackXml(xb.begin(), xb.end());
+    auto imgPos = stackXml.find("<image");
+    if (imgPos == std::string::npos) return false;
+    auto imgEnd = stackXml.find('>', imgPos);
+    std::string imgTag = (imgEnd != std::string::npos)
+        ? stackXml.substr(imgPos, imgEnd - imgPos + 1) : std::string();
+    if (imgTag.empty()) return false;
+    out.rot = std::atoi(extractAttr(imgTag, "fcc_canvas_rot").c_str());
+    out.rot = ((out.rot % 360) + 360) % 360;
+    out.flipH = hasAttr(imgTag, "fcc_canvas_flip_h");
+    out.flipV = hasAttr(imgTag, "fcc_canvas_flip_v");
+    return true;
 }
 
 // 替换FCP内嵌metadata.json并重写文件 — 零像素解码, 其余条目原样保留

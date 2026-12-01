@@ -174,6 +174,18 @@ struct FcpAnimSettings {
 };
 
 // ============================================================================
+// (#2957) 画布旋转/翻转标记 (stack.xml <image> 根属性, 文档级=全部页面统一)
+// 渲染/导出时应用: 显示管线 GPU 侧变换(quad MVP 旋转+镜像), 数据本身
+// 像素/矢量锚点不旋转不翻转; 保存为不支持标记的格式时烘焙进像素。
+// rot 取值 0/90/180/270(顺时针); flipH/V 为画布内容镜像(绕画布中心)。
+// ============================================================================
+struct FcpCanvasOrient {
+    int rot = 0;
+    bool flipH = false, flipV = false;
+    bool isDefault() const { return rot == 0 && !flipH && !flipV; }
+};
+
+// ============================================================================
 // FCP 文件加载（主线程或后台线程皆可调用，纯CPU无GPU依赖）
 // 返回 false = 不是有效 FCP 文件
 // ============================================================================
@@ -183,6 +195,9 @@ struct FcpDocument {
     std::string metadataJson;              // metadata.json 内容（可空, .fcc.json sidecar）
     std::vector<FcpMetadataItem> metadataItems; // 用户元数据条目(文本/二进制/音频)
     FcpAnimSettings anim;                  // 动画全局设置
+    // (#2957) 画布旋转/翻转标记(fcc_canvas_rot/fcc_canvas_flip_h/fcc_canvas_flip_v;
+    // 缺失=默认0/无翻转, 旧档零兼容)
+    FcpCanvasOrient canvas;
     // P7: stack.xml 根元素 fcc_version（缺失=1 历史文件；> kFcpFormatVersion
     // = 未知更高版本 → 调用方只读打开，写功能禁用）
     int formatVersion = 1;
@@ -274,6 +289,8 @@ struct FcpLayerRaw {
 
 struct FcpLayerSet {
     int canvasW = 0, canvasH = 0;
+    // (#2957) 画布旋转/翻转标记(stack.xml 根属性透传; 看图渲染据此叠加显示几何)
+    FcpCanvasOrient canvas;
     uint64_t fp = 0;                        // 参数指纹(0=全默认, 无需GPU起效)
     // (#2834) 图层内容签名: 像素/蒙版/锚点串/样式串/几何属性全量哈希。
     // fp 只含调色参数与mask几何尺寸 — 编辑保存后像素与矢量曲线改变而参数不变时
@@ -291,8 +308,10 @@ uint64_t fcpCacheGeneration();
 // 登记解码结果 (解码线程调用; 图层像素移入缓存, doc此后像素字段不再可用)
 void cacheFcpLayers(const std::string& path, FcpDocument& doc);
 // 直接登记图层状态 (#2746: "应用"/保存后同步, 使看图起效与当前数据一致不重复叠加)
+// orient=(#2957)画布旋转/翻转标记(默认nullptr=默认0/无翻转)
 void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
-                       std::vector<FcpLayerRaw> layers);
+                       std::vector<FcpLayerRaw> layers,
+                       const FcpCanvasOrient* orient = nullptr);
 // 丢弃缓存条目 (文件被外部改写等: 下次解码重新登记)
 void invalidateFcpLayerCache(const std::string& path);
 // 读取缓存 (渲染主线程调用; shared_ptr零拷贝)
@@ -317,6 +336,7 @@ using FcpAppendEntryFn = void(*)(FcpOutEntry entry, void* userData);
 //   metadata/manifest.json + metadata/data/N (用户元数据) → Thumbnails/thumbnail.avif
 // 动画帧图层(isAnimationFrame=true)打包为单个 data/anim.avif 序列(跨帧压缩)
 // webpQuality=全局图层压缩质量; frameQuality=动画帧序列压缩质量(负值=跟随webpQuality)
+// orient=(#2957)画布旋转/翻转标记(写<image>根属性; nullptr/默认=不写, 旧档兼容)
 bool buildFcpEntries(int canvasW, int canvasH,
                       const std::vector<FcpLayerInfo>& layers,
                       const std::string& metaJson,
@@ -326,7 +346,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                       void* progressUser = nullptr,
                       const FcpAnimSettings* anim = nullptr,
                       const std::vector<FcpMetadataItem>& metaItems = {},
-                      float frameQuality = -1.f);
+                      float frameQuality = -1.f,
+                      const FcpCanvasOrient* orient = nullptr);
 
 // 单文件保存（异步保存线程内部使用；写文件由调用方完成也可以用这个便捷版）
 // webpQuality=全局图层压缩质量; frameQuality=动画帧序列压缩质量(负值=跟随webpQuality)
@@ -337,7 +358,8 @@ bool saveFcpFile(const std::string& path,
                   float webpQuality = kDefaultAvifQuality,
                   const FcpAnimSettings* anim = nullptr,
                   const std::vector<FcpMetadataItem>& metaItems = {},
-                  float frameQuality = -1.f);
+                  float frameQuality = -1.f,
+                  const FcpCanvasOrient* orient = nullptr);
 
 // ============================================================================
 // 元数据: {dir}/.fcc_cache/{name}.fcc.json 内容读取（内嵌到 metadata.json 用）
@@ -359,6 +381,11 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson);
 // 只读 metadata/manifest.json + metadata/data/N, 不解码任何图层像素
 // 返回 false=非fcp/无manifest; outItems填充文本/二进制/音频条目(含data字节)
 bool loadFcpMetadataItems(const std::string& path, std::vector<FcpMetadataItem>& outItems);
+
+// (#2957) 轻量读画布旋转/翻转标记: 纯stack.xml文本解析, 零像素解码(毫秒级)
+// 看图显示基线合并用(静态/动画.fcc通用, 不依赖图层缓存就绪)。
+// 返回 false=非fcp/读失败(out保持默认)
+bool loadFcpCanvasOrient(const std::string& path, FcpCanvasOrient& out);
 
 // ============================================================================
 // 动画帧元数据(纯stack.xml文本解析, 零像素解码) — 渐进播放管线用

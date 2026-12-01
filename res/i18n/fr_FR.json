@@ -1987,6 +1987,12 @@
     "切换矢量图": "Basculer vectoriel",
     "切换选中线框图层的矢量图渲染状态\n转矢量=纯GPU矢量渲染(边线, 渐变填充), 图层自动命名\"矢量图<id>\"; 无边线数据的线框用当前画笔参数\n切回=普通线框(蒙版语义不变)": "Bascule le rendu vectoriel des calques de tracés sélectionnés\nVers vectoriel : rendu vectoriel GPU pur (traits de contour, remplissage dégradé) ; calques renommés automatiquement \"Vectoriel<id>\" ; les tracés sans données de contour utilisent les paramètres du pinceau actuel\nRetour : tracé normal (sémantique de masque inchangée)",
     "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调": "Clic gauche : déplacer le point de contrôle | Molette : redimensionner | Clic droit : pivoter | %s : déplacer le contour | Tab : changer de niveau | Ctrl+molette : ajuster la pression, Maj pour pas fin",
-    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调": "Clic gauche : déplacer le point de contrôle | Molette : redimensionner | Clic droit : pivoter | %s : déplacer le contour | Ctrl : liaison pixel | Tab : changer de niveau | Ctrl+molette : ajuster la pression, Maj pour pas fin"
+    "鼠标左键移动控制点，滚轮缩放，右键旋转，%s移动线框，Ctrl像素联动，Tab切换层级，Ctrl+滚轮调节压力，按住Shift微调": "Clic gauche : déplacer le point de contrôle | Molette : redimensionner | Clic droit : pivoter | %s : déplacer le contour | Ctrl : liaison pixel | Tab : changer de niveau | Ctrl+molette : ajuster la pression, Maj pour pas fin",
+    "旋转画布90°": "Pivoter le canevas de 90°",
+    "水平翻转画布": "Miroir horizontal du canevas",
+    "垂直翻转画布": "Miroir vertical du canevas",
+    "画布旋转/翻转复位": "Réinitialiser rotation/miroir du canevas",
+    " 水平翻转": " miroir-H",
+    " 垂直翻转": " miroir-V"
   }
 }

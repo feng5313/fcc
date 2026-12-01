@@ -576,6 +576,27 @@ bool rpcApp(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         out["h"] = h;
         return true;
     }
+    if (!strcmp(op, "open_file")) {
+        // 打开指定图片文件(自动化/debug-server: 加入列表并显示; open_blank
+        // 的通用路径版 — 如看图模式验证 .fcc 文档画布标记合并)
+        std::string path = args.value("path", "");
+        if (path.empty()) { out["error"] = "open_file: missing 'path'"; return true; }
+        int idx = fcc::mainThreadSync<int>(
+            [&path] {
+                if (!g_viewer.images.contains(fcc::utf8ToPath(path)))
+                    g_viewer.images.addFile(fcc::utf8ToPath(path));
+                int i = g_viewer.images.indexOfPath(fcc::utf8ToPath(path));
+                if (i >= 0 && i != g_viewer.images.currentIndex())
+                    showImage(i);
+                return i;
+            },
+            -1);
+        if (idx < 0) { out["error"] = "open_file: add/navigate failed"; return true; }
+        out["ok"] = true;
+        out["path"] = path;
+        out["idx"] = idx;
+        return true;
+    }
     if (!strcmp(op, "help")) {
         // debug-server /help 同源帮助(LLM自发现全部API用)
         out = debugServerHelpJson();
@@ -774,6 +795,8 @@ bool rpcUi(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             e["desc"] = a.description;
             e["category"] = a.category;
             e["fixed"] = a.fixedBinding;
+            // 当前绑定键(空=无绑定, 可自定义): 自动测试/远程核对快捷键语义
+            e["shortcut"] = keybinds().shortcutForAction(a.name);
             arr.push_back(std::move(e));
         }
         out["actions"] = std::move(arr);

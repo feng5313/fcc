@@ -448,6 +448,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                              {"offsetX", ctx.viewOffsetX},
                              {"offsetY", ctx.viewOffsetY},
                              {"rotation", ctx.viewRotation}};
+                // (#2957) 画布旋转/翻转标记(文档级): 自动测试/远程监督观测
+                // (数据不旋转, 仅标记; 渲染GPU侧变换)
+                j["canvasOrient"] = {{"rot", ctx.canvasRot},
+                                     {"flipH", ctx.canvasFlipH},
+                                     {"flipV", ctx.canvasFlipV}};
                 // (#2951) 文本编辑焦点可观测(监督终验断言 focus 建立与否):
                 // textParams 焦点层/项; -1=无焦点。与编辑器画布点击聚焦同源。
                 j["textParams"] = {{"focusLayer", ctx.textParams.focusLayer},

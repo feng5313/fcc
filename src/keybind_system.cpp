@@ -196,6 +196,11 @@ void KeyBindSystem::initDefaults() {
       // (#2820/#14000风主令) 矢量线框层内遮盖次序调整(默认Tab/Shift+Tab, 可自定义)
       {"editor_curve_forward", "线框上移一层(编辑器)", "编辑", false},
       {"editor_curve_backward", "线框下移一层(编辑器)", "编辑", false},
+      // (#2957) 画布旋转/翻转(文档级标记, 渲染GPU侧变换, 数据不旋转)
+      {"editor_canvas_rotate", "旋转画布90°(编辑器)", "编辑", false},
+      {"editor_canvas_flip_h", "水平翻转画布(编辑器)", "编辑", false},
+      {"editor_canvas_flip_v", "垂直翻转画布(编辑器)", "编辑", false},
+      {"editor_canvas_orient_reset", "画布旋转/翻转复位(编辑器)", "编辑", false},
       {"editor_exit", "退出编辑器", "编辑", false},
 
       // 文件操作 (右键菜单"文件操作"二级菜单与快捷键共用)
@@ -417,6 +422,17 @@ void KeyBindSystem::initDefaults() {
         "Tab"},
        {BindInputType::Keyboard, GLFW_KEY_TAB, BIND_MOD_SHIFT, "editor_curve_backward",
         "Shift+Tab"},
+       // (#2957) 画布旋转(文档级标记): R键 — 看图旋转rotate_right编辑器内
+       // 已让位(isEditorActive时return), 编辑器内R=画布旋转, 看图内R=看图旋转
+       {BindInputType::Keyboard, GLFW_KEY_R, BIND_MOD_NONE, "editor_canvas_rotate",
+        "R"},
+       // 画布翻转/复位: Shift+H/V=水平/垂直翻转, Shift+R=复位(均可改绑)
+       {BindInputType::Keyboard, GLFW_KEY_H, BIND_MOD_SHIFT, "editor_canvas_flip_h",
+        "Shift+H"},
+       {BindInputType::Keyboard, GLFW_KEY_V, BIND_MOD_SHIFT, "editor_canvas_flip_v",
+        "Shift+V"},
+       {BindInputType::Keyboard, GLFW_KEY_R, BIND_MOD_SHIFT,
+        "editor_canvas_orient_reset", "Shift+R"},
 
 
       // 文件操作 (右键菜单"文件操作"二级菜单共用入口)

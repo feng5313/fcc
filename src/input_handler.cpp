@@ -555,8 +555,8 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
         float cy = v.screenH * 0.5f + v.offsetY;
         ImVec2 mouseNorm =
             screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
-                               cx, cy, dispW, dispH, (float)v.rotation,
-                               v.flipHRendered() && !editor::isEditorActive());
+                               cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
+                               editor::editorOverlayFlipH());
         if (g_overlay.pasteCurves(mouseNorm)) {
           v.showToast(_("已粘贴曲线"));
           v.needsUpdate = true;
@@ -933,8 +933,8 @@ static bool anchorScreenPos(std::vector<BezierCurve> &curves, int ci, int ai,
   float cx = v.screenW * 0.5f + v.offsetX;
   float cy = v.screenH * 0.5f + v.offsetY;
   ImVec2 s = normalizedToScreen(anchors[ai], cx, cy, v.baseW * v.scale,
-                                v.baseH * v.scale, (float)v.rotation,
-                                v.flipHRendered() && !editor::isEditorActive());
+                                v.baseH * v.scale, editor::editorOverlayRotDeg(),
+                                editor::editorOverlayFlipH());
   ox = s.x;
   oy = s.y;
   return true;
@@ -974,8 +974,8 @@ bool deleteCtrlPointWarpCursor(int curveIdx, int anchorIdx) {
   float cx = v.screenW * 0.5f + v.offsetX;
   float cy = v.screenH * 0.5f + v.offsetY;
   float dispW = v.baseW * v.scale, dispH = v.baseH * v.scale;
-  float rot = (float)v.rotation;
-  bool flip = v.flipHRendered() && !editor::isEditorActive();
+  float rot = editor::editorOverlayRotDeg();
+  bool flip = editor::editorOverlayFlipH();
   ImVec2 ds = normalizedToScreen(delN, cx, cy, dispW, dispH, rot, flip);
   int best = -1;
   float bestD = 1e30f;
@@ -1064,8 +1064,8 @@ static void wheelZoomDispatch(int delta, int mods) {
         float cy = v.screenH * 0.5f + v.offsetY;
         ImVec2 np = normalizedToScreen(
             curves[ci].anchors[ai], cx, cy, v.baseW * v.scale, v.baseH * v.scale,
-            (float)v.rotation,
-            v.flipHRendered() && !editor::isEditorActive());
+            editor::editorOverlayRotDeg(),
+            editor::editorOverlayFlipH());
         SetCursorPos((int)np.x, (int)np.y);
       }
       if (!editor::isEditorActive())
@@ -2005,8 +2005,8 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           float cy = v.screenH * 0.5f + v.offsetY;
           ImVec2 mouseNorm = screenToNormalized(
               ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx, cy, dispW,
-              dispH, (float)v.rotation,
-              v.flipHRendered() && !editor::isEditorActive());
+              dispH, editor::editorOverlayRotDeg(),
+              editor::editorOverlayFlipH());
           if (g_overlay.pasteCurves(mouseNorm)) {
             int n = (int)g_overlay.clipboard.size();
             char msg[64];
@@ -2096,6 +2096,19 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // Tab归ImGui导航(不调整层级)
         if (editor::isEditorActive() && editor::editorWantsTabKey()) {
           editor::editorMoveHoveredCurveZ(action == "editor_curve_forward");
+          g_viewer.needsUpdate = true;
+        }
+      } else if (action == "editor_canvas_rotate" ||
+                 action == "editor_canvas_flip_h" ||
+                 action == "editor_canvas_flip_v" ||
+                 action == "editor_canvas_orient_reset") {
+        // (#2957) 画布旋转/翻转(编辑器, 文档级标记): R=顺时针90°, 翻转/复位
+        // (Shift+H/V/R默认) — 渲染GPU侧变换, 数据像素/矢量不旋转; 多页统一
+        if (editor::isEditorActive()) {
+          if (action == "editor_canvas_rotate") editor::editorCanvasRotateCW();
+          else if (action == "editor_canvas_flip_h") editor::editorCanvasFlipH();
+          else if (action == "editor_canvas_flip_v") editor::editorCanvasFlipV();
+          else editor::editorCanvasResetOrient();
           g_viewer.needsUpdate = true;
         }
       } else if (action == "editor_tool_brush" ||
@@ -3046,7 +3059,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration,
     float cx = v.screenW * 0.5f + v.offsetX;
     float cy = v.screenH * 0.5f + v.offsetY;
     // 看图模式线框随图像镜像; 编辑器画布不镜像 → 不翻转
-    const bool flipH = v.flipHRendered() && !editor::isEditorActive();
+    const bool flipH = editor::editorOverlayFlipH();
 
     float maxDim = computeScreenBBoxMaxDim(g_overlay.drawPoints);
     if (maxDim >= g_config.sbRmbDrawMinDiameter) {
@@ -3059,16 +3072,16 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration,
         std::vector<ImVec2> rectAnchors;
         rectAnchors.reserve(4);
         rectAnchors.push_back(screenToNormalized(ImVec2(minX, minY), cx, cy,
-                                                 dispW, dispH, (float)v.rotation,
+                                                 dispW, dispH, editor::editorOverlayRotDeg(),
                                                  flipH));
         rectAnchors.push_back(screenToNormalized(ImVec2(maxX, minY), cx, cy,
-                                                 dispW, dispH, (float)v.rotation,
+                                                 dispW, dispH, editor::editorOverlayRotDeg(),
                                                  flipH));
         rectAnchors.push_back(screenToNormalized(ImVec2(maxX, maxY), cx, cy,
-                                                 dispW, dispH, (float)v.rotation,
+                                                 dispW, dispH, editor::editorOverlayRotDeg(),
                                                  flipH));
         rectAnchors.push_back(screenToNormalized(ImVec2(minX, maxY), cx, cy,
-                                                 dispW, dispH, (float)v.rotation,
+                                                 dispW, dispH, editor::editorOverlayRotDeg(),
                                                  flipH));
         g_overlay.currentCurves().push_back(makeRectCurve(std::move(rectAnchors)));
         g_overlay.save(g_overlay.currentImage);
@@ -3078,7 +3091,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration,
       normPoints.reserve(g_overlay.drawPoints.size());
       for (const auto& sp : g_overlay.drawPoints) {
         normPoints.push_back(
-            screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation,
+            screenToNormalized(sp, cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
                                flipH));
       }
 
@@ -3112,7 +3125,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration,
           g_overlay.drawPoints, normPoints, drawDuration, numAnchors, freehandAnchors,
           dispW, dispH, freehandPrecisionPx, g_overlay.drawOpenMode,
           [&](const ImVec2 &sp) {
-            return screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation, flipH);
+            return screenToNormalized(sp, cx, cy, dispW, dispH, editor::editorOverlayRotDeg(), flipH);
           });
       switch (fit.kind) {
       case WireframeFit::Circle:
@@ -3457,9 +3470,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         float cx = v.screenW * 0.5f + v.offsetX;
         float cy = v.screenH * 0.5f + v.offsetY;
         int ci = -1, ai = -1;
-        if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
+        if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
                               g_config.bezierHandleRadius, ci, ai,
-                              v.flipHRendered() && !editor::isEditorActive())) {
+                              editor::editorOverlayFlipH())) {
           g_overlay.hoverCurveIdx = ci;
           g_overlay.hoverAnchorIdx = ai;
         } else {
@@ -3504,9 +3517,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       float cx = v.screenW * 0.5f + v.offsetX;
       float cy = v.screenH * 0.5f + v.offsetY;
       int ci = -1, ai = -1;
-      if (findNearestAnchor(px, py, cx, cy, dispW, dispH, (float)v.rotation,
+      if (findNearestAnchor(px, py, cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
                             g_config.bezierHandleRadius, ci, ai,
-                            v.flipHRendered() && !editor::isEditorActive())) {
+                            editor::editorOverlayFlipH())) {
         g_overlay.hoverCurveIdx = ci;
         g_overlay.hoverAnchorIdx = ai;
       } else {
@@ -4059,10 +4072,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         g_overlay.visible && v.dimsLoaded) {
       float dispW_rot = v.baseW * v.scale, dispH_rot = v.baseH * v.scale;
       float cx_rot = v.screenW * 0.5f + v.offsetX, cy_rot = v.screenH * 0.5f + v.offsetY;
-      const bool flipRot = v.flipHRendered() && !editor::isEditorActive();
+      const bool flipRot = editor::editorOverlayFlipH();
       int ci_rot, ai_rot;
       if (findNearestAnchor((float)cursorPos.x, (float)cursorPos.y, cx_rot,
-                            cy_rot, dispW_rot, dispH_rot, (float)v.rotation,
+                            cy_rot, dispW_rot, dispH_rot, editor::editorOverlayRotDeg(),
                             g_config.bezierHandleRadius, ci_rot, ai_rot,
                             flipRot)) {
         auto &curvesRot = g_overlay.currentCurves();
@@ -4076,7 +4089,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           centroid.x /= curvesRot[ci_rot].anchors.size();
           centroid.y /= curvesRot[ci_rot].anchors.size();
           ImVec2 cS = normalizedToScreen(centroid, cx_rot, cy_rot, dispW_rot,
-                                         dispH_rot, (float)v.rotation, flipRot);
+                                         dispH_rot, editor::editorOverlayRotDeg(), flipRot);
           s_rmbRotCX = cS.x;
           s_rmbRotCY = cS.y;
           s_rmbRotAng =
@@ -4125,17 +4138,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       float dispW_rot = v.baseW * v.scale, dispH_rot = v.baseH * v.scale;
       float cx_rot = v.screenW * 0.5f + v.offsetX,
             cy_rot = v.screenH * 0.5f + v.offsetY;
-      const bool flipRot = v.flipHRendered() && !editor::isEditorActive();
+      const bool flipRot = editor::editorOverlayFlipH();
       auto &curvesRot = g_overlay.currentCurves();
       if (s_rmbRotIdx >= 0 && s_rmbRotIdx < (int)curvesRot.size()) {
         float rc = cosf(dAng), rs = sinf(dAng);
         for (auto &a : curvesRot[s_rmbRotIdx].anchors) {
           ImVec2 s = normalizedToScreen(a, cx_rot, cy_rot, dispW_rot, dispH_rot,
-                                        (float)v.rotation, flipRot);
+                                        editor::editorOverlayRotDeg(), flipRot);
           float dx = s.x - s_rmbRotCX, dy = s.y - s_rmbRotCY;
           ImVec2 s2(s_rmbRotCX + rc * dx - rs * dy, s_rmbRotCY + rs * dx + rc * dy);
           a = screenToNormalized(s2, cx_rot, cy_rot, dispW_rot, dispH_rot,
-                                 (float)v.rotation, flipRot);
+                                 editor::editorOverlayRotDeg(), flipRot);
         }
         // (#2879) 内部反相线框(挖孔)绕同轴心同步旋转
         for (int hi : s_holeFollowSet) {
@@ -4143,18 +4156,18 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             continue;
           for (auto &a : curvesRot[hi].anchors) {
             ImVec2 s = normalizedToScreen(a, cx_rot, cy_rot, dispW_rot,
-                                          dispH_rot, (float)v.rotation, flipRot);
+                                          dispH_rot, editor::editorOverlayRotDeg(), flipRot);
             float dx = s.x - s_rmbRotCX, dy = s.y - s_rmbRotCY;
             ImVec2 s2(s_rmbRotCX + rc * dx - rs * dy,
                       s_rmbRotCY + rs * dx + rc * dy);
             a = screenToNormalized(s2, cx_rot, cy_rot, dispW_rot, dispH_rot,
-                                   (float)v.rotation, flipRot);
+                                   editor::editorOverlayRotDeg(), flipRot);
           }
         }
         // (#2820/#14018) 矢量线框旋转: 渐变控制点绕固定轴心(按下时质心)同步旋转
         ImVec2 pivN = screenToNormalized(ImVec2(s_rmbRotCX, s_rmbRotCY),
                                          cx_rot, cy_rot, dispW_rot, dispH_rot,
-                                         (float)v.rotation, flipRot);
+                                         editor::editorOverlayRotDeg(), flipRot);
         editor::editorCurveGradRotateAround(s_rmbRotIdx, pivN.x, pivN.y, dAng);
         // (#2879) 挖孔渐变控制点绕同轴心同步旋转
         for (int hi : s_holeFollowSet)
@@ -4379,8 +4392,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float cx = v.screenW * 0.5f + v.offsetX;
     float cy = v.screenH * 0.5f + v.offsetY;
     return screenToNormalized(ImVec2((float)cp.x, (float)cp.y), cx, cy, dispW,
-                              dispH, (float)v.rotation,
-                              v.flipHRendered() && !editor::isEditorActive());
+                              dispH, editor::editorOverlayRotDeg(),
+                              editor::editorOverlayFlipH());
   };
 
   // #2762 天空右键拖动进行中 (DX11 分支维护; 供下方长按判定排除)
@@ -4489,9 +4502,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       float cy_cp = v.screenH * 0.5f + v.offsetY;
       int ci_cp, ai_cp;
       if (findNearestAnchor((float)cursorPos.x, (float)cursorPos.y, cx_cp,
-                            cy_cp, dispW_cp, dispH_cp, (float)v.rotation,
+                            cy_cp, dispW_cp, dispH_cp, editor::editorOverlayRotDeg(),
                             g_config.bezierHandleRadius, ci_cp, ai_cp,
-                            v.flipHRendered() && !editor::isEditorActive())) {
+                            editor::editorOverlayFlipH())) {
         s_rmbOnControlPoint = true;
         s_rmbControlPointCurveIdx = ci_cp;
         s_rmbControlPointAnchorIdx = ai_cp;
@@ -4818,8 +4831,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float cx = v.screenW * 0.5f + v.offsetX;
     float cy = v.screenH * 0.5f + v.offsetY;
     ImVec2 sa, sb;
-    if (!skyLineSegmentScreen(sa, sb, cx, cy, dispW, dispH, (float)v.rotation,
-                              v.flipHRendered() && !editor::isEditorActive()))
+    if (!skyLineSegmentScreen(sa, sb, cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
+                              editor::editorOverlayFlipH()))
       return 1e9f;
     if (segX1) { *segX1 = sa.x; *segY1 = sa.y; *segX2 = sb.x; *segY2 = sb.y; }
     // 点到线段最近距离 (旋转下线段可能任意方向, 用参数投影)
@@ -4946,9 +4959,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
       // 优先：控制点拖拽
       if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY, cx, cy,
-                            dispW, dispH, (float)v.rotation,
+                            dispW, dispH, editor::editorOverlayRotDeg(),
                             g_config.bezierHandleRadius, ci, ai,
-                            v.flipHRendered() && !editor::isEditorActive())) {
+                            editor::editorOverlayFlipH())) {
         // (#2759/#13506) 取消"仅选中图层的曲线可直接拖拽"门控:
         // 只要鼠标命中控制点即可直接拖拽编辑对应线框图层(未选中的线框层
         // 同样可编辑); 编辑器模式Ctrl+拖拽=线框范围内像素变形(#2735)。
@@ -4989,8 +5002,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_mergeHintShown = false;   // (#2855) 本次按住重置合并提示
         g_overlay.dragCurveLastNorm =
             screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
-                               cx, cy, dispW, dispH, (float)v.rotation,
-                               v.flipHRendered() && !editor::isEditorActive());
+                               cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
+                               editor::editorOverlayFlipH());
         v.needsUpdate = true;
         startedAnchorDrag = true;
         if (editor::isEditorActive())
@@ -5057,8 +5070,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float cy = v.screenH * 0.5f + v.offsetY;
     ImVec2 npos =
         screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx,
-                           cy, dispW, dispH, (float)v.rotation,
-                           v.flipHRendered() && !editor::isEditorActive());
+                           cy, dispW, dispH, editor::editorOverlayRotDeg(),
+                           editor::editorOverlayFlipH());
     auto &curves = g_overlay.currentCurves();
     if (s_dragCurveIdx < (int)curves.size()) {
       if (g_overlay.isDraggingCurve) {
@@ -5135,7 +5148,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         float dispH = v.baseH * v.scale;
         float cx = v.screenW * 0.5f + v.offsetX;
         float cy = v.screenH * 0.5f + v.offsetY;
-        bool flipH = v.flipHRendered() && !editor::isEditorActive();
+        bool flipH = editor::editorOverlayFlipH();
         for (size_t ci = 0; ci < curves.size(); ci++) {
           if (scope && (ci >= scope->size() || !(*scope)[ci]))
             continue;   // 目标层未选中/锁定: 不参与
@@ -5155,7 +5168,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                 continue;   // 开曲线: 目标点须首/尾端点
             }
             ImVec2 sp = normalizedToScreen(cand.anchors[ai], cx, cy, dispW,
-                                           dispH, (float)v.rotation, flipH);
+                                           dispH, editor::editorOverlayRotDeg(), flipH);
             float dx = sp.x - mx, dy = sp.y - my;
             float d2 = dx * dx + dy * dy;
             if (d2 < best) {
@@ -5247,7 +5260,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     float cy = v.screenH * 0.5f + v.offsetY;
     ImVec2 npos =
         screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY), cx,
-                           cy, dispW, dispH, (float)v.rotation, false);
+                           cy, dispW, dispH, editor::editorOverlayRotDeg(), false);
     weather::params().horizonV = std::clamp(npos.y, 0.0f, 1.0f);
     v.needsUpdate = true;
   }
@@ -5283,9 +5296,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       int ci = -1, ai = -1;
       int prevCi = g_overlay.hoverCurveIdx;
       int prevAi = g_overlay.hoverAnchorIdx;
-      if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, (float)v.rotation,
+      if (findNearestAnchor(mx, my, cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
                             g_config.bezierHandleRadius, ci, ai,
-                            v.flipHRendered() && !editor::isEditorActive())) {
+                            editor::editorOverlayFlipH())) {
         g_overlay.hoverCurveIdx = ci;
         g_overlay.hoverAnchorIdx = ai;
       } else {

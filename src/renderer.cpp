@@ -1691,9 +1691,78 @@ bool renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 // ============================================================================
 static double getTimeNow() { return platformGetTime(); }
 
+// (#2957) 看图模式 .fcc 画布旋转/翻转标记的评估状态(见 updateViewerFrameLogic):
+// 评估幂等=每次从用户态权威源(imageRotations/overlay flip 每图持久化)重算,
+// 不做账目式剥离 — enterEditor 清零 v.rotation 会打破账目(错减), 而权威源
+// 始终自洽。gen=0 强制下次重新评估(enterEditor 经 viewerResetCanvasOrientEval)。
+namespace {
+std::string g_orientEvalPath;   // 本会话评估过的图(变化=新图重评估)
+uint64_t g_orientEvalGen = 0;   // 评估时的缓存代数
+}
+void viewerResetCanvasOrientEval() { g_orientEvalGen = 0; }
+
 void updateViewerFrameLogic() {
     auto& v = g_viewer;
     v.currentTime = getTimeNow();
+
+    // (#2957) .fcc 文档画布旋转/翻转标记 → 看图显示基线(幂等):
+    // 编辑器保存的标记在打开时并入 v.rotation/v.flipH(渲染与全部交互立即
+    // 生效)。用户已动过旋转/翻转(每图持久化 imageRotations/flip 有记录)则
+    // 尊重用户偏好不并入(用户显式回正=覆盖文档标记)。评估无条件从权威源
+    // 重算用户态(v.rotation=持久化记录或0)再并入 — 幂等不叠加不残留,
+    // enterEditor 清零/编辑保存重存(gen变化)后自动重新评估。
+    // 触发: 切图(path变化)/图层缓存代数变化/编辑器进入(reset)。
+    // 折算(看图帧级镜像链 MirrorX·T·R(vrot)·S ↔ 文档模型链 T·R(φ)·S·F):
+    //   无翻转(φ,0,0)→(+φ,不翻); 双翻转F=R(180)→(φ+180,不翻);
+    //   仅FH→(-φ,翻); 仅FV→(-φ-180,翻)。
+    {
+        if (v.currentSource != g_orientEvalPath) {
+            g_orientEvalPath = v.currentSource;
+            g_orientEvalGen = 0;   // 触发新图重新评估
+        }
+        uint64_t gen = fcp::fcpCacheGeneration();
+        if (!editor::isEditorActive() && !v.currentSource.empty() &&
+            v.dimsLoaded && gen != g_orientEvalGen) {
+            g_orientEvalGen = gen;
+            // 用户态权威源: 每图持久化(showImage 导航时 setCurrentImage 载入,
+            // 用户按键旋转/翻转时同步写入) — 记录含并入量的绝对方向
+            // (用户离开时的画面), 无记录=默认 0/无翻转。
+            std::string normSrc = v.currentSource;
+            for (auto& c : normSrc) if (c == '\\') c = '/';
+            auto it = v.imageRotations.find(normSrc);
+            bool userRotated = it != v.imageRotations.end();
+            bool userFlipped = g_overlay.flipHFor(v.currentSource);
+            v.rotation = userRotated ? (float)it->second : 0.f;
+            v.flipH = userFlipped;
+            if (!userRotated && !userFlipped) {
+                // 纯用户态=默认 → .fcc 文档标记并入(文档方向=显示基线)
+                std::string ext = v.currentSource;
+                auto dot = ext.find_last_of('.');
+                if (dot != std::string::npos) {
+                    ext = ext.substr(dot);
+                    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+                }
+                fcp::FcpCanvasOrient co;
+                if (ext == ".fcc" && fcp::loadFcpCanvasOrient(v.currentSource, co) &&
+                    !co.isDefault()) {
+                    int phi = co.rot;
+                    int dRot; bool dFlip;
+                    if (!co.flipH && !co.flipV)      { dRot = phi; dFlip = false; }
+                    else if (co.flipH && co.flipV)   { dRot = phi + 180; dFlip = false; }
+                    else if (co.flipH)               { dRot = -phi; dFlip = true; }
+                    else                             { dRot = -phi - 180; dFlip = true; }
+                    v.rotation = (float)(((dRot % 360) + 360) % 360);
+                    v.flipH = dFlip;
+                    v.rotAnimTarget = v.rotation;
+                    v.rotAnimating = false;
+                    v.needsUpdate = true;
+                    dbgPrint("[viewer] .fcc画布标记并入: rot=%d flipH=%d(%s)\n",
+                             (int)std::lround(v.rotation), v.flipH ? 1 : 0,
+                             v.currentSource.c_str());
+                }
+            }
+        }
+    }
 
     // (#2948) 渲染绑定泄漏审计告警上屏: 渲染线程在 draw 前查到"shader 声明的 CB
     // 槽位未绑/尺寸不符(他趟遗留)"即投递摘要, 此处以橙条显示 — Release 下日志
@@ -2437,11 +2506,13 @@ void renderFrame() {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             float ocx = v.screenW * 0.5f + v.offsetX;
             float ocy = v.screenH * 0.5f + v.offsetY;
-            // 线框随图像镜像(编辑器画布不镜像 → 编辑器模式不翻转)
-            drawOverlay(dl, ocx, ocy, dispW, dispH, (float)v.rotation,
+            // 线框随图像镜像; (#2957) 编辑器画布旋转/翻转经折算口径
+            // (editorOverlayRotDeg/FlipH: 画布方向→curve系rot/flip)
+            drawOverlay(dl, ocx, ocy, dispW, dispH,
+                        editor::editorOverlayRotDeg(),
                         (float)v.lastMouseX, (float)v.lastMouseY,
                         g_config.bezierHandleRadius,
-                        v.flipHRendered() && !editor::isEditorActive());
+                        editor::editorOverlayFlipH());
         }
     }
 

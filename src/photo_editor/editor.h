@@ -520,6 +520,32 @@ struct EditorContext {
     // 视图变换
     float viewScale = 1.f, viewOffsetX = 0, viewOffsetY = 0, viewRotation = 0;
 
+    // ---- (#2957) 画布旋转/翻转标记(文档级, 所有页统一) ----
+    // 渲染/导出时应用: 显示管线 quad MVP 旋转+镜像(GPU侧变换), 数据本身
+    // 像素/矢量锚点不旋转不翻转; 保存 .fcc 写 stack.xml <image> 根属性
+    // (fcc_canvas_rot/fcc_canvas_flip_h/fcc_canvas_flip_v); 保存为不支持
+    // 标记的格式(PNG/JPEG等)时烘焙进像素。加载 .fcc 时从标记恢复。
+    // 用户操作语义(基于当前显示画面, 共轭化简回标准形):
+    //   rotateCW: rot=(rot+90)%360
+    //   flipH/V:  rot=(360-rot)%360 且对应 flip 位取反
+    int canvasRot = 0;         // 0/90/180/270 顺时针
+    bool canvasFlipH = false;  // 画布内容水平镜像(绕画布中心)
+    bool canvasFlipV = false;  // 画布内容垂直镜像(绕画布中心)
+    bool canvasOrientIsDefault() const {
+        return canvasRot == 0 && !canvasFlipH && !canvasFlipV;
+    }
+    // 编辑器显示链合成几何: D = T·R(viewerRot+canvasRot)·S·F(flip)。
+    // 唯一口径: 坐标三函数(screenToCanvas等)与渲染(renderEditorLayers各MVP)
+    // 都经此变换 — 画布quad与交互命中恒一致。
+    float edViewRotDeg() const { return viewRotation + (float)canvasRot; }
+    bool edViewFlipH() const { return canvasFlipH; }
+    bool edViewFlipV() const { return canvasFlipV; }
+    // 90°/270°旋转时画布显示宽高互换(getCanvasScreenRect/显示几何口径)
+    bool edViewRotated90() const {
+        int r = ((canvasRot % 360) + 360) % 360;
+        return r == 90 || r == 270;
+    }
+
     // 工具与模式
     Tool currentTool = Tool::Brush;
     InputMode inputMode = InputMode::MouseTouch;
@@ -705,6 +731,9 @@ struct EditorContext {
     bool sceneKeyChecker = true;
     float sceneKeyShadow = -1.f;
     uint64_t sceneKeyLayers = 0;      // 图层结构/属性签名
+    // (#2957) 画布旋转/翻转标记入场景键: 变化→全量重画
+    int sceneKeyCanvasRot = -1;
+    bool sceneKeyFlipH = false, sceneKeyFlipV = false;
 
     // (#2678) GPU画布合成纹理(画布尺寸, 自动备份用: GPU直接合成全画布+异步回读)
     uint32_t gpuCompositeTex = 0;     // render::TexHandle, 0=未创建
@@ -791,6 +820,27 @@ bool editorMoveHoveredCurveZ(bool forward);
 // 生命周期
 // ============================================================================
 bool enterEditor(const std::string& sourcePath);
+
+// ---- (#2957) 画布旋转/翻转(文档级标记, 全页统一) ----
+// 数据本身像素/矢量不动; 渲染显示管线应用变换(GPU quad MVP 旋转+镜像),
+// 保存.fcc写标记; 交互坐标(screenToCanvas等)逆变换。操作后场景全量重画
+// +markDirty(未保存变更)。实现于 editor.cpp。
+void editorCanvasRotateCW();     // R键默认: 顺时针旋转90°
+void editorCanvasFlipH();        // 水平翻转(当前显示画面左右镜像)
+void editorCanvasFlipV();        // 垂直翻转(当前显示画面上下镜像)
+void editorCanvasResetOrient();  // 旋转/翻转复位(0°无镜像)
+
+// ---- (#2957) 编辑器画布旋转/翻转 → overlay/交互几何参数 ----
+// curve系几何函数(normalizedToScreen/screenToNormalized/findNearestAnchor/
+// drawOverlay)的 rotationDeg/flipH 折算唯一口径:
+// · 编辑器激活: 画布显示链 T·R(φ)·F (φ=viewerRot+canvasRot, F=画布翻转);
+//   normalizedToScreen的flipH=外层屏幕镜像(MirrorX·T·R(θ)=T·R(-θ)·FH) →
+//   无翻转:(φ,false) / 双翻转: F=R(180)→(φ+180,false) / 恰一个: (-φ-180·b,true)
+// · 看图模式: v.rotation(含.fcc文档标记的幂等并入)/v.flipHRendered()。
+// input_handler/renderer/editor_ui 的 overlay 几何调用点统一经此两函数,
+// 保证画布旋转/翻转下锚点显示与命中跟内容逐位贴合。
+float editorOverlayRotDeg();
+bool editorOverlayFlipH();
 bool ensureEditorInitialized();
 /// (#2678风主令) 编辑器视口几何同步到 viewer 口径（viewScale=view显示尺寸/画布尺寸，
 /// 偏移/旋转同 viewer）；面板定位、命中映射与 GPU 绘制共用同一几何。
@@ -1005,13 +1055,14 @@ uint64_t regionMixKey(const VectorDisplayRegion& region);
 // uvRect=(scaleU,scaleV,offU,offV) WARP网格顶点UV仿射→同一张区域RT
 // (含阴影pad复合, nullptr=恒等) — 四模式命中同一张RT逐位一致
 void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
-                         const VectorDisplayRegion& region, bool regionQuad,
-                         int fboW, int fboH, float showScale,
-                         float viewRot, float viewOffX, float viewOffY,
-                         float layerW, float layerH, float layerOffX, float layerOffY,
-                         float layerRot, float layerSX, float layerSY,
-                         render::MeshHandle mesh, const render::Mat4* warpMvp,
-                         const float* uvRect, float opacity);
+                          const VectorDisplayRegion& region, bool regionQuad,
+                          int fboW, int fboH, float showScale,
+                          float viewRot, float viewOffX, float viewOffY,
+                          float layerW, float layerH, float layerOffX, float layerOffY,
+                          float layerRot, float layerSX, float layerSY,
+                          render::MeshHandle mesh, const render::Mat4* warpMvp,
+                          const float* uvRect, float opacity,
+                          bool flipH = false, bool flipV = false);
 // (#2847/#14550) 矢量光栅系数封顶(编辑/看图共用): min(目标ss, 实际显示比)
 // 精确值 ≥1 → 静定后RT texel 1:1对齐屏幕(所见即所得, 废除旧1/8量化拉伸)
 float vectorDisplayRasterScale(float ss, float showScale);

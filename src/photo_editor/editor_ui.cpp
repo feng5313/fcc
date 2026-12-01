@@ -5773,16 +5773,14 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
 
 // ============================================================================
 // 坐标转换: 屏幕→画布 (基于g_viewer图片变换)
+// (#2957) 转发 EditorContext::screenToCanvas — 含画布旋转/翻转逆变换
+// (与渲染MVP同一数学), 画笔/选区/套索等全部画布交互命中恒与显示一致。
+// 无旋转时与旧式(baseW*scale左上锚定换算)逐位一致(同构数学)。
 // ============================================================================
 static void screenToCanvas(float sx,float sy,float&cx,float&cy){
     auto&ctx=editorCtx();auto&v=g_viewer;
     if(!v.dimsLoaded||ctx.canvasW<=0){cx=sx;cy=sy;return;}
-    float imgCx=v.screenW*0.5f+v.offsetX, imgCy=v.screenH*0.5f+v.offsetY;
-    float hw=v.baseW*v.scale*0.5f, hh=v.baseH*v.scale*0.5f;
-    float lx=sx-(imgCx-hw), ly=sy-(imgCy-hh);
-    float scaleX=ctx.canvasW/(v.baseW*v.scale);
-    float scaleY=ctx.canvasH/(v.baseH*v.scale);
-    cx=lx*scaleX; cy=ly*scaleY;
+    ctx.screenToCanvas(sx,sy,cx,cy);
 }
 
 static bool isMouseOnImage(float sx,float sy){
@@ -5939,9 +5937,38 @@ static void drawColorCheckerUnder(ImDrawList* dl, const ImVec2& mn, const ImVec2
             float ex=std::min((float)(x+cell),mx.x), ey=std::min((float)(y+cell),mx.y);
             if(ex<=(float)x||ey<=(float)y)continue;
             dl->AddRectFilled(ImVec2((float)x,(float)y),ImVec2(ex,ey),
-                              ((((x-x0)/cell)+((y-y0)/cell))&1)?colB:colA);
+                              ((((x-x0)/cell)+((y-y0)/cell)&1))?colB:colA);
         }
     }
+}
+
+// (#2957) 画布旋转/翻转 → 面板缩略图(图层行/页面行)内容跟随显示链:
+// 主画面显示= R(canvasRot)·F(flip), 缩略图同一链 — quad归一化点(x,y)
+// → 内容uv为其逆变换 F·R⁻¹(与主画面逐位同口径, 数据本身不旋转)。
+static ImVec2 edOrientThumbUv(float x, float y, const EditorContext& ctx){
+    float u=x, v=y;
+    switch(((ctx.canvasRot%360)+360)%360){
+        case 90:  u=y;     v=1.f-x; break;   // R⁻¹(90CW)=R270
+        case 180: u=1.f-x; v=1.f-y; break;
+        case 270: u=1.f-y; v=x;     break;
+        default: break;                       // 0°: 恒等
+    }
+    if(ctx.canvasFlipH) u=1.f-u;
+    if(ctx.canvasFlipV) v=1.f-v;
+    return ImVec2(u,v);
+}
+// orient感知缩略图: 默认orient退化为普通AddImage; 非默认四角uv重映射
+static void edDrawThumbOrient(ImDrawList* dl, ImTextureID tid,
+                               const ImVec2& tl, const ImVec2& br,
+                               const EditorContext& ctx){
+    if(!tid) return;
+    if(ctx.canvasOrientIsDefault()){
+        dl->AddImage(tid, tl, br, ImVec2(0,0), ImVec2(1,1));
+        return;
+    }
+    dl->AddImageQuad(tid, tl, ImVec2(br.x,tl.y), br, ImVec2(tl.x,br.y),
+                     edOrientThumbUv(0,0,ctx), edOrientThumbUv(1,0,ctx),
+                     edOrientThumbUv(1,1,ctx), edOrientThumbUv(0,1,ctx));
 }
 
 // ============================================================================
@@ -7893,10 +7920,15 @@ static void renderRightPanel(){
         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
         // 棋盘格透明背景 — (#2862) 与图片显示区同款标准棋盘格(共用helper)
         drawColorCheckerUnder(wdl,thumbTL,thumbBR);
-        if(tid) wdl->AddImage(tid,thumbTL,thumbBR,ImVec2(0,0),ImVec2(1,1));
+        // (#2957) 缩略图跟随画布旋转/翻转(与主画面同显示链, 数据不动)
+        if(tid) edDrawThumbOrient(wdl, tid, thumbTL, thumbBR, ctx);
         else if(offPage) {
-            // 非显示页占位: 无内容纹理(未光栅化), 标页 id
-            std::string ph = layerPagePrefix(layer->page);
+            // 非显示页占位: 无内容纹理(未光栅化), 标页号
+            // (#15074) 层名前缀=ordinal 口径(显示序), 与内部 page id 错位 —
+            // 优先层名前缀(ordinal), 无前缀才兜底 id 口径
+            int fn = layerPageFromName(layer->name);
+            std::string ph = fn >= 0 ? ("P" + std::to_string(fn + 1))
+                                     : layerPagePrefix(layer->page);
             wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(120,120,130,45),2.f);
             wdl->AddText({thumbTL.x+4,thumbTL.y+thumbSize*0.5f-7},IM_COL32(205,205,215,190),
                          ph.c_str());
@@ -8450,8 +8482,10 @@ static void handleCanvasInteraction(){
         float dispW2=v.baseW*v.scale,dispH2=v.baseH*v.scale;
         float ccx2=v.screenW*0.5f+v.offsetX,ccy2=v.screenH*0.5f+v.offsetY;
         int ci2,ai2;
-        if(findNearestAnchor(mx,my,ccx2,ccy2,dispW2,dispH2,(float)v.rotation,
-                             g_config.bezierHandleRadius,ci2,ai2))
+        if(findNearestAnchor(mx,my,ccx2,ccy2,dispW2,dispH2,
+                             editor::editorOverlayRotDeg(),
+                             g_config.bezierHandleRadius,ci2,ai2,
+                             editor::editorOverlayFlipH()))
             onAnchorRmb=true;
     }
     if(rClick) s_rmbAnchorPress=onAnchorRmb;
@@ -9103,7 +9137,10 @@ static void handleCanvasInteraction(){
         float dispW=v.baseW*v.scale, dispH=v.baseH*v.scale;
         float ccx=v.screenW*0.5f+v.offsetX, ccy=v.screenH*0.5f+v.offsetY;
         int ci,ai;
-        if(findNearestAnchor(mx,my,ccx,ccy,dispW,dispH,(float)v.rotation,g_config.bezierHandleRadius,ci,ai))
+        if(findNearestAnchor(mx,my,ccx,ccy,dispW,dispH,
+                             editor::editorOverlayRotDeg(),
+                             g_config.bezierHandleRadius,ci,ai,
+                             editor::editorOverlayFlipH()))
             onBezierAnchor=true;
     }
     if(onBezierAnchor) {

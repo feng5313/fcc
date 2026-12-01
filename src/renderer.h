@@ -21,6 +21,11 @@ bool renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH);
 /// 每帧更新: 时间、缩放/旋转动画、FPS（不含 ImGui）
 void updateViewerFrameLogic();
 
+/// (#2957) 重置看图模式 .fcc 画布旋转/翻转标记评估状态(下次
+/// updateViewerFrameLogic 重新评估): 编辑器进入时清零 v.rotation 后调用 —
+/// 退出编辑器后文档标记重新并入(方向不丢), 账目剥离弃用改权威源重算。
+void viewerResetCanvasOrientEval();
+
 /// 渲染 ImGui 帧：图像交互区域、信息栏、提示文字、控制面板
 /// 高帧率下可由主循环降频调用（交互时仍应每帧调用）
 void renderFrame();

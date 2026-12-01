@@ -2741,24 +2741,58 @@ void EditorContext::loadFromPixelData(PixelData& pd, const std::string& path) {
     markDirty();
 }
 
+// (#2957) 画布旋转/翻转显示链: D = T·R(viewerRot+canvasRot)·S·F(flip)
+// 与渲染MVP(buildImageMVP_FBO右乘镜像矩阵)同一数学。
+// 逆变换: F⁻¹(=F)·S⁻¹·R⁻¹·T⁻¹ — 屏幕点先减显示中心, 逆旋转, 除缩放,
+// 逆翻转, 平移到画布左上原点。
+static void edOrientInverse(float& px, float& py, float rotDeg, bool flipH, bool flipV) {
+    if (std::abs(rotDeg) > 0.001f) {
+        float rad = rotDeg * 3.14159265358979f / 180.f;
+        float rc = std::cos(rad), rs = std::sin(rad);
+        // 正向(buildImageMVP_FBO, 屏幕Y向下): x'=x·c-y·s, y'=x·s+y·c → 逆=转置
+        float tx = px * rc + py * rs;
+        float ty = -px * rs + py * rc;
+        px = tx; py = ty;
+    }
+    if (flipH) px = -px;
+    if (flipV) py = -py;
+}
+static void edOrientForward(float& px, float& py, float rotDeg, bool flipH, bool flipV) {
+    if (flipH) px = -px;
+    if (flipV) py = -py;
+    if (std::abs(rotDeg) > 0.001f) {
+        float rad = rotDeg * 3.14159265358979f / 180.f;
+        float rc = std::cos(rad), rs = std::sin(rad);
+        float tx = px * rc - py * rs;
+        float ty = px * rs + py * rc;
+        px = tx; py = ty;
+    }
+}
+
 void EditorContext::screenToCanvas(float sx, float sy, float& cx, float& cy) const {
-    float dw = canvasW * viewScale, dh = canvasH * viewScale;
     float ox = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX;
     float oy = ImGui::GetIO().DisplaySize.y * 0.5f + viewOffsetY;
-    cx = (sx - ox + dw*0.5f) / viewScale;
-    cy = (sy - oy + dh*0.5f) / viewScale;
+    float px = sx - ox, py = sy - oy;
+    edOrientInverse(px, py, edViewRotDeg(), edViewFlipH(), edViewFlipV());
+    cx = px / viewScale + canvasW * 0.5f;
+    cy = py / viewScale + canvasH * 0.5f;
 }
 
 void EditorContext::canvasToScreen(float cx, float cy, float& sx, float& sy) const {
-    float dw = canvasW * viewScale, dh = canvasH * viewScale;
+    float px = (cx - canvasW * 0.5f) * viewScale;
+    float py = (cy - canvasH * 0.5f) * viewScale;
+    edOrientForward(px, py, edViewRotDeg(), edViewFlipH(), edViewFlipV());
     float ox = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX;
     float oy = ImGui::GetIO().DisplaySize.y * 0.5f + viewOffsetY;
-    sx = cx * viewScale + ox - dw*0.5f;
-    sy = cy * viewScale + oy - dh*0.5f;
+    sx = px + ox;
+    sy = py + oy;
 }
 
 void EditorContext::getCanvasScreenRect(float& x, float& y, float& w, float& h) const {
-    w = canvasW * viewScale; h = canvasH * viewScale;
+    // 90°/270°旋转: 画布显示宽高互换(翻转绕中心, 不影响AABB)
+    float dispW = canvasW * viewScale, dispH = canvasH * viewScale;
+    if (edViewRotated90()) std::swap(dispW, dispH);
+    w = dispW; h = dispH;
     x = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX - w*0.5f;
     y = ImGui::GetIO().DisplaySize.y * 0.5f + viewOffsetY - h*0.5f;
 }
@@ -2843,6 +2877,72 @@ uint32_t getCompositeTexture() {
 // ============================================================================
 // 生命周期
 // ============================================================================
+// ---- (#2957) 画布旋转/翻转操作(文档级标记, 全页统一) ----
+// 数据像素/矢量不动; 显示链(quad MVP)应用变换; 场景全量重画; markDirty
+// (标记随 .fcc 保存, 未保存退出即丢弃)。
+// 共轭化简: 用户看到 D=R(θ)·F, 新显示 = MirrorX/Y·D = R(-θ)·(Mirror·F)
+// → flip操作: θ→-θ 且对应flip位取反; rotate: θ→θ+90 (旋转与旋转交换)。
+static void editorCanvasOrientChanged() {
+    auto& ctx = g_ctx;
+    ctx.markSceneDirtyFull();   // 显示几何变化: 全量重画(场景键同步更新)
+    ctx.markDirty();            // 标记持久化在 .fcc: 未保存变更
+    g_viewer.needsUpdate = true;
+    // toast: "画布 90°" + 翻转标记
+    char buf[96];
+    snprintf(buf, sizeof(buf), "%s %d°%s%s", _("画布"), ctx.canvasRot,
+             ctx.canvasFlipH ? _(" 水平翻转") : "",
+             ctx.canvasFlipV ? _(" 垂直翻转") : "");
+    g_viewer.showToast(buf);
+}
+void editorCanvasRotateCW() {
+    auto& ctx = g_ctx;
+    if (!ctx.active) return;
+    ctx.canvasRot = (ctx.canvasRot + 90) % 360;
+    editorCanvasOrientChanged();
+}
+void editorCanvasFlipH() {
+    auto& ctx = g_ctx;
+    if (!ctx.active) return;
+    ctx.canvasRot = ((360 - ctx.canvasRot) % 360);
+    ctx.canvasFlipH = !ctx.canvasFlipH;
+    editorCanvasOrientChanged();
+}
+void editorCanvasFlipV() {
+    auto& ctx = g_ctx;
+    if (!ctx.active) return;
+    ctx.canvasRot = ((360 - ctx.canvasRot) % 360);
+    ctx.canvasFlipV = !ctx.canvasFlipV;
+    editorCanvasOrientChanged();
+}
+void editorCanvasResetOrient() {
+    auto& ctx = g_ctx;
+    if (!ctx.active) return;
+    if (ctx.canvasOrientIsDefault()) return;
+    ctx.canvasRot = 0;
+    ctx.canvasFlipH = ctx.canvasFlipV = false;
+    editorCanvasOrientChanged();
+}
+
+// (#2957) overlay几何折算(见editor.h注释): 编辑器画布方向→curve系参数
+float editorOverlayRotDeg() {
+    if (isEditorActive()) {
+        auto& ctx = g_ctx;
+        float phi = ctx.edViewRotDeg();
+        const bool a = ctx.canvasFlipH, b = ctx.canvasFlipV;
+        if (a && b) return phi + 180.f;             // F = diag(-1,-1) = R(180)
+        if (a || b) return -(phi + (b ? 180.f : 0.f));  // MirrorX·T·R(θ)=T·R(-θ)·FH
+        return phi;
+    }
+    return (float)g_viewer.rotation;
+}
+bool editorOverlayFlipH() {
+    if (isEditorActive()) {
+        auto& ctx = g_ctx;
+        return ctx.canvasFlipH != ctx.canvasFlipV;  // 恰一个翻转→镜像参数
+    }
+    return g_viewer.flipHRendered();
+}
+
 bool enterEditor(const std::string& sourcePath) {
     auto& ctx = g_ctx;
     if (sourcePath.empty() || sourcePath == "__embedded__") return false;
@@ -2880,6 +2980,12 @@ bool enterEditor(const std::string& sourcePath) {
         v.rotation = 0;
         v.rotAnimTarget = 0;
     }
+    // (#2957) 复位看图 .fcc 画布标记评估: 编辑器接管方向显示(退出后由
+    // updateViewerFrameLogic 重新并入文档标记 — 方向不丢)
+    viewerResetCanvasOrientEval();
+    // (#2957) 新文档进入: 画布旋转/翻转标记复位(各加载路径按需从.fcc恢复)
+    ctx.canvasRot = 0;
+    ctx.canvasFlipH = ctx.canvasFlipV = false;
     // 如果编辑器已激活(上次崩溃/异常退出), 先清理
     if (ctx.active) {
         for (auto& l : ctx.layers) l->releaseTexture();
@@ -3029,7 +3135,9 @@ bool ensureEditorInitialized() {
                     {
                         auto imgPos0 = stackXml.find("<image");
                         if (imgPos0 != std::string::npos) {
-                            std::string imgHead = stackXml.substr(imgPos0, 256);
+                            // (#2957) 画布旋转/翻转标记取512字节头(完整覆盖
+                            // w/h/fcc_version/orient/fcc_anim属性串)
+                            std::string imgHead = stackXml.substr(imgPos0, 512);
                             if (imgHead.find("fcc_anim=\"1\"") != std::string::npos) {
                                 ctx.animMode = true;
                                 auto fpsPos = imgHead.find("fcc_fps=\"");
@@ -3040,6 +3148,15 @@ bool ensureEditorInitialized() {
                                 auto interpPos0 = imgHead.find("fcc_interp=\"");
                                 if (interpPos0 != std::string::npos)
                                     ctx.animGlobalInterp = std::atoi(imgHead.c_str() + interpPos0 + 12);
+                            }
+                            // 画布旋转/翻转(缺失=默认0/无翻转; .ora无此属性零影响)
+                            if (ext == ".fcc") {
+                                auto rotPos = imgHead.find("fcc_canvas_rot=\"");
+                                if (rotPos != std::string::npos)
+                                    ctx.canvasRot = std::atoi(imgHead.c_str() + rotPos + 16);
+                                ctx.canvasRot = ((ctx.canvasRot % 360) + 360) % 360;
+                                ctx.canvasFlipH = imgHead.find("fcc_canvas_flip_h=\"1\"") != std::string::npos;
+                                ctx.canvasFlipV = imgHead.find("fcc_canvas_flip_v=\"1\"") != std::string::npos;
                             }
                         }
                     }
@@ -4839,7 +4956,12 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
         r.vectorMode = info.vectorMode;   // (#2820) 矢量图标记
         raws.push_back(std::move(r));
     }
-    fcp::cacheFcpLayersRaw(path, canvasW, canvasH, std::move(raws));
+    // (#2957) 画布旋转/翻转标记随缓存登记(看图显示基线)
+    fcp::FcpCanvasOrient co;
+    co.rot = g_ctx.canvasRot;
+    co.flipH = g_ctx.canvasFlipH;
+    co.flipV = g_ctx.canvasFlipV;
+    fcp::cacheFcpLayersRaw(path, canvasW, canvasH, std::move(raws), &co);
 }
 
 // 收集FCC元数据: .fcc.json sidecar 内容（若存在）
@@ -4988,10 +5110,16 @@ static bool editorSaveFcp(const std::string& path) {
     anim.fps = ctx.animFps > 0 ? ctx.animFps : 12.0;
     anim.interpolation = ctx.animGlobalInterp;
     std::vector<ZipEntry> entries;
+    // (#2957) 画布旋转/翻转标记(文档级, 全页统一)写stack.xml <image>根属性
+    fcp::FcpCanvasOrient canvasOrient;
+    canvasOrient.rot = ctx.canvasRot;
+    canvasOrient.flipH = ctx.canvasFlipH;
+    canvasOrient.flipV = ctx.canvasFlipV;
     if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries,
-                              ctx.globalQuality, nullptr, nullptr, &anim,
-                              ctx.metadataItems,   // 用户元数据条目(文本/二进制/音频)
-                              ctx.frameQuality))   // 动画帧序列质量
+                               ctx.globalQuality, nullptr, nullptr, &anim,
+                               ctx.metadataItems,   // 用户元数据条目(文本/二进制/音频)
+                               ctx.frameQuality,    // 动画帧序列质量
+                               &canvasOrient))      // 画布旋转/翻转标记
         return false;
     bool ok = writeZipFile(path, entries);
     // (#2746) 写入成功即同步看图侧图层起效数据(像素+参数数值), 防旧参数重复叠加
@@ -5001,10 +5129,39 @@ static bool editorSaveFcp(const std::string& path) {
     return ok;
 }
 
+// (#2957) 前向声明: 烘焙函数定义在下方(5651/5702), ORA/合并导出路径先引用
+static void editorBakeCanvasOrient(std::vector<uint8_t>& rgba, int& w, int& h,
+                                   int rot, bool flipH, bool flipV);
+static void editorBakeNormPoint(float& nx, float& ny, int rot, bool flipH, bool flipV);
+
 // 保存为OpenRaster(.ora)多层格式
 static bool editorSaveOpenRaster(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
+        for (int pg = 0; pg < ctx.pdfSourcePages + 64; pg++)
+    // (#2957) ORA标准不支持画布旋转/翻转标记 → 全层烘焙(像素+层位置重锚+
+    // 矢量锚点/文本框归一化坐标变换); 变换只作用于导出副本, 内存数据不动
+    const bool bakeO = !ctx.canvasOrientIsDefault();
+    const int oCW = bakeO ? (ctx.edViewRotated90() ? ctx.canvasH : ctx.canvasW)
+                          : ctx.canvasW;
+    const int oCH = bakeO ? (ctx.edViewRotated90() ? ctx.canvasW : ctx.canvasH)
+                          : ctx.canvasH;
+    // 层位置重锚: 画布坐标连续变换(out=R∘F, 画布w×h→oCW×oCH):
+    //   flipH: (x,y)→(w-x-w',y); flipV: (x,y)→(x,h-y-h'); 尺寸不变
+    //   90°: 层w'×h'=h×w, (x,y)→(-y,x);  180°: 尺寸不变, (x,y)→(-x,-y)
+    auto bakeLayerOrigin = [&](float x, float y, float w, float h,
+                               float& ox, float& oy, float& ow, float& oh) {
+        ox = x; oy = y; ow = w; oh = h;
+        if (!bakeO) return;
+        if (ctx.canvasFlipH) ox = (float)ctx.canvasW - ox - ow;
+        if (ctx.canvasFlipV) oy = (float)ctx.canvasH - oy - oh;
+        switch (ctx.canvasRot) {
+            case 90:  { float nx = -oy, ny = ox; ox = nx; oy = ny; std::swap(ow, oh); break; }
+            case 180: { ox = -ox; oy = -oy; break; }
+            case 270: { float nx = oy, ny = -ox; ox = nx; oy = ny; std::swap(ow, oh); break; }
+            default: break;
+        }
+    };
     // 设置最大PNG压缩级别
     stbi_write_png_compression_level = 9;
     std::vector<ZipEntry> entries;
@@ -5012,12 +5169,15 @@ static bool editorSaveOpenRaster(const std::string& path) {
     { std::string mt = "image/openraster"; ZipEntry e; e.name="mimetype"; e.data.assign(mt.begin(),mt.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
     // 各层PNG + stack.xml
     std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-    stackXml += "<image w=\"" + std::to_string(ctx.canvasW) + "\" h=\"" + std::to_string(ctx.canvasH) + "\">\n  <stack>\n";
+    stackXml += "<image w=\"" + std::to_string(oCW) + "\" h=\"" + std::to_string(oCH) + "\">\n  <stack>\n";
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         Layer* l = ctx.layers[i].get();
         if (!l) continue;
         int outLen = 0;
         unsigned char* pngData = nullptr;
+        // (#2957) 烘焙副本: 像素/蒙版变换到导出几何(层自身坐标系旋转/翻转)
+        std::vector<uint8_t> bakeBuf;
+        int bakeW = l->w, bakeH = l->h;
         // 线框图层: 将eraseMask转为RGBA (R=0,G=0,B=0,A=eraseMask值)
         // 用RGBA而非灰度: 解码时stbi_load(4通道)直接得到正确的alpha=擦除强度
         // (#2750) 蒙版图层=完整RGBA像素, 直接写pixels PNG
@@ -5030,14 +5190,47 @@ static bool editorSaveOpenRaster(const std::string& path) {
                 maskRGBA[mi*4+2] = 0;
                 maskRGBA[mi*4+3] = l->eraseMask[mi];
             }
-            pngData = stbi_write_png_to_mem(maskRGBA.data(), l->w*4, l->w, l->h, 4, &outLen);
+            bakeBuf = std::move(maskRGBA);
         } else {
-            pngData = stbi_write_png_to_mem(l->pixels.data(), l->w*4, l->w, l->h, 4, &outLen);
+            if (l->pixels.empty()) continue;
+            bakeBuf = l->pixels;
         }
+        if (bakeO) {
+            int bw = l->w, bh = l->h;
+            editorBakeCanvasOrient(bakeBuf, bw, bh, ctx.canvasRot,
+                                    ctx.canvasFlipH, ctx.canvasFlipV);
+            bakeW = bw; bakeH = bh;
+        }
+        pngData = stbi_write_png_to_mem(bakeBuf.data(), bakeW*4, bakeW, bakeH, 4, &outLen);
         if (!pngData) continue;
         std::string layerFile = "data/layer" + std::to_string(i) + ".png";
         { ZipEntry e; e.name=layerFile; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
         free(pngData);
+        // 层位置重锚(#2957): 导出坐标系(bake后的画布/层几何)
+        float loX, loY, lw, lh;
+        bakeLayerOrigin((float)l->offsetX, (float)l->offsetY, (float)bakeW, (float)bakeH,
+                        loX, loY, lw, lh);
+        // (#2957) 矢量锚点/文本框导出副本: 归一化坐标变换(内存数据不动)
+        std::vector<std::vector<Layer::CurvePt>> bakeAnchors;
+        if (bakeO && l->isCurveLayer && !l->curveAnchors.empty()) {
+            bakeAnchors = l->curveAnchors;
+            for (auto& c : bakeAnchors)
+                for (auto& pt : c)
+                    editorBakeNormPoint(pt.x, pt.y, ctx.canvasRot,
+                                        ctx.canvasFlipH, ctx.canvasFlipV);
+        }
+        std::vector<fccedit::TextItem> bakeTexts;
+        if (bakeO && l->isTextLayer && !l->textItems.empty()) {
+            bakeTexts = l->textItems;
+            for (auto& ti : bakeTexts) {
+                // 文本框(x,y,w,h归一化): 4角变换取AABB(字号=画布像素不变)
+                float x0 = ti.x, y0 = ti.y, x1 = ti.x + ti.w, y1 = ti.y + ti.h;
+                editorBakeNormPoint(x0, y0, ctx.canvasRot, ctx.canvasFlipH, ctx.canvasFlipV);
+                editorBakeNormPoint(x1, y1, ctx.canvasRot, ctx.canvasFlipH, ctx.canvasFlipV);
+                ti.x = std::min(x0, x1); ti.y = std::min(y0, y1);
+                ti.w = std::abs(x1 - x0);  ti.h = std::abs(y1 - y0);
+            }
+        }
         // 在stack.xml中标记图层类型
         std::string layerName = l->name;
         std::string layerType = "normal";
@@ -5048,7 +5241,8 @@ static bool editorSaveOpenRaster(const std::string& path) {
         stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + layerName + "\"";
         stackXml += " fcc_type=\"" + layerType + "\"";
         if (l->isTextLayer)                                // (#2947) 可编辑项串
-            stackXml += " fcc_textboxes=\"" + fccedit::encodeTextItemsAttr(l->textItems) + "\"";
+            stackXml += " fcc_textboxes=\"" + fccedit::encodeTextItemsAttr(
+                bakeTexts.empty() ? l->textItems : bakeTexts) + "\"";
         if (!l->visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l->locked ? "1" : "0") + "\"";
         // (#2749) 图层稳定身份(histId): 调色范围链接的锚点
@@ -5062,34 +5256,36 @@ static bool editorSaveOpenRaster(const std::string& path) {
             if (!maskStr.empty()) stackXml += " fcc_adjust_mask=\"" + maskStr + "\"";
         }
         // curve图层的锚点数据
-        if (l->isCurveLayer && !l->curveAnchors.empty()) {
+        const auto& outAnchors = bakeAnchors.empty() ? l->curveAnchors : bakeAnchors;
+        if (l->isCurveLayer && !outAnchors.empty()) {
             stackXml += " fcc_curves=\"";
-            for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+            for (size_t ci = 0; ci < outAnchors.size(); ci++) {
                 // 矩形线框曲线加 "R:" 前缀, 反相曲线加 "I:" 前缀
                 bool isRect = (ci < l->curveIsRect.size()) ? l->curveIsRect[ci] : false;
                 bool isInverted = (ci < l->curveInverted.size()) ? l->curveInverted[ci] : false;
                 if (isRect) stackXml += "R:";
                 if (isInverted) stackXml += "I:";
-                for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
+                for (size_t ai = 0; ai < outAnchors[ci].size(); ai++) {
                     char cb[80];
                     // (#14519) 压力≠1时写第3值(压感笔/喷枪叠加); 旧读器天然忽略
                     // (#2944) %.9g: float 十进制无损往返 — %.6f 对边界值(如 x=.895)
                     // 舍入改变还原方向 → PDF 写回页签名量化翻边界 → 未编辑页误重写
-                    float pr = l->curveAnchors[ci][ai].pressure;
+                    float pr = outAnchors[ci][ai].pressure;
                     if (std::abs(pr - 1.f) > 0.001f)
                         snprintf(cb,sizeof(cb),"%s%.9g,%.9g,%.9g", (ci>0||ai>0)?";":"",
-                                 l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y, pr);
+                                 outAnchors[ci][ai].x, outAnchors[ci][ai].y, pr);
                     else
                         snprintf(cb,sizeof(cb),"%s%.9g,%.9g", (ci>0||ai>0)?";":"",
-                                 l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
+                                 outAnchors[ci][ai].x, outAnchors[ci][ai].y);
                     stackXml += cb;
                 }
-                if (ci + 1 < l->curveAnchors.size()) stackXml += "|"; // 曲线间分隔
+                if (ci + 1 < outAnchors.size()) stackXml += "|"; // 曲线间分隔
             }
             stackXml += "\"";
         }
         char buf[128];
-        snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", l->opacity,(int)l->offsetX,(int)l->offsetY);
+        snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n",
+                 l->opacity, (int)std::lround(loX), (int)std::lround(loY));
         stackXml += buf;
     }
     stackXml += "  </stack>\n</image>\n";
@@ -5098,10 +5294,13 @@ static bool editorSaveOpenRaster(const std::string& path) {
     std::vector<uint8_t> merged((size_t)ctx.canvasW*ctx.canvasH*4, 0);
     compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, merged.data());
     releaseNonDisplayLayers(ctx);   // (#2944) 全层合成(缩略图复用)后释放非显示层RT
+    int mW = ctx.canvasW, mH = ctx.canvasH;
+    if (bakeO) editorBakeCanvasOrient(merged, mW, mH, ctx.canvasRot,
+                                       ctx.canvasFlipH, ctx.canvasFlipV);   // (#2957)
     // thumbnail (从merged缩放, 复用已合成数据)
-    { int tw=ctx.canvasW,th=ctx.canvasH; if(tw>256||th>256){float s=256.f/std::max(tw,th);tw=(int)(tw*s);th=(int)(th*s);}
+    { int tw=mW,th=mH; if(tw>256||th>256){float s=256.f/std::max(tw,th);tw=(int)(tw*s);th=(int)(th*s);}
       std::vector<uint8_t> thumb((size_t)tw*th*4,0);
-      for(int y=0;y<th;y++){int sy=y*ctx.canvasH/th;for(int x=0;x<tw;x++){int sx=x*ctx.canvasW/tw;memcpy(thumb.data()+(y*tw+x)*4,merged.data()+(sy*ctx.canvasW+sx)*4,4);}}
+      for(int y=0;y<th;y++){int sy=y*mH/th;for(int x=0;x<tw;x++){int sx=x*mW/tw;memcpy(thumb.data()+(y*tw+x)*4,merged.data()+(sy*mW+sx)*4,4);}}
       int outLen=0; unsigned char* pngData=stbi_write_png_to_mem(thumb.data(),tw*4,tw,th,4,&outLen);
       if(pngData){ ZipEntry e; e.name="Thumbnails/thumbnail.png"; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); free(pngData);} }
     return writeZipFile(path, entries);
@@ -5110,6 +5309,72 @@ static bool editorSaveOpenRaster(const std::string& path) {
 // ============================================================================
 // 动画/多帧格式保存: 将图层作为帧
 // ============================================================================
+
+// (#2957) 画布旋转/翻转烘焙: 目标格式不支持标记(PNG/JPEG/AVIF等)时把
+// 变换转换进像素(需求: 数据不动是.fcc标记语义; 导出像素格式=所见即所得)。
+// 输出=显示画面: out = R(rot)∘F(flip)(in) — 与显示链同序(先翻转后旋转)。
+// 像素映射(90°CW, src w×h → dst W=h,H=w): dst(h-1-y, x)=src(x,y);
+// 180°: dst(w-1-x, h-1-y); 270°: dst(y, w-1-x)。翻转先作用(尺寸不变)。
+static void editorBakeCanvasOrient(std::vector<uint8_t>& rgba, int& w, int& h,
+                                    int rot, bool flipH, bool flipV) {
+    if (rot == 0 && !flipH && !flipV) return;
+    if (w <= 0 || h <= 0 || rgba.size() < (size_t)w * h * 4) return;
+    rot = ((rot % 360) + 360) % 360;
+    // 归一化到4个正交态: (flipH,flipV,rot) → (0/1,0/1,0/90/180/270)
+    // 组合归约: 每步先应用当前像素索引变换, 直到全部清零
+    std::vector<uint8_t> src = std::move(rgba);
+    int sw = w, sh = h;
+    const uint8_t* sp = src.data();
+    std::vector<uint8_t> tmp;
+    // 步进归约(最多4步): 先翻转(尺寸不变)再旋转
+    auto applyFlip = [&](bool fh, bool fv) {
+        if (!fh && !fv) return;
+        tmp.assign((size_t)sw * sh * 4, 0);
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x++) {
+                int dx = fh ? sw - 1 - x : x;
+                int dy = fv ? sh - 1 - y : y;
+                memcpy(&tmp[(size_t)dy * sw * 4 + (size_t)dx * 4],
+                       sp + ((size_t)y * sw + (size_t)x) * 4, 4);
+            }
+        src = std::move(tmp);
+        sp = src.data();
+    };
+    auto applyRot = [&](int deg) {
+        if (deg == 0) return;
+        int dw = (deg == 180) ? sw : sh;
+        int dh = (deg == 180) ? sh : sw;
+        tmp.assign((size_t)dw * dh * 4, 0);
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x++) {
+                int dx, dy;
+                if (deg == 90)  { dx = sh - 1 - y; dy = x; }         // CW: 左上→右上
+                else if (deg == 270) { dx = y; dy = sw - 1 - x; }    // CCW: 左上→左下
+                else { dx = sw - 1 - x; dy = sh - 1 - y; }           // 180
+                memcpy(&tmp[(size_t)dy * dw * 4 + (size_t)dx * 4],
+                       sp + ((size_t)y * sw + (size_t)x) * 4, 4);
+            }
+        src = std::move(tmp);
+        sp = src.data();
+        sw = dw; sh = dh;
+    };
+    applyFlip(flipH, flipV);
+    applyRot(rot);
+    rgba = std::move(src);
+    w = sw; h = sh;
+}
+
+// (#2957) 归一化坐标点变换(画布旋转/翻转, ORA/文本框烘焙用):
+// (nx,ny)∈[0,1]², 画布w×h → 旋转后画布W×H; 显示链同序(先F后R)
+static void editorBakeNormPoint(float& nx, float& ny, int rot, bool flipH, bool flipV) {
+    rot = ((rot % 360) + 360) % 360;
+    if (flipH) nx = 1.f - nx;
+    if (flipV) ny = 1.f - ny;
+    // 旋转: 画布(w,h)归一化(nx,ny)→像素(nx*w,ny*h)→旋转→新画布归一化
+    if (rot == 90)       { float t = 1.f - ny; ny = nx;   nx = t; }   // (nx,ny)→(1-ny,nx)
+    else if (rot == 180) { nx = 1.f - nx; ny = 1.f - ny; }
+    else if (rot == 270) { float t = nx; nx = ny; ny = 1.f - t; }     // (nx,ny)→(ny,1-nx)
+}
 
 // 收集每个普通图层(非mask/curve)的RGBA数据作为动画帧
 // 返回每帧的合成RGBA + 帧延迟
@@ -5129,10 +5394,23 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
         std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
         compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
         releaseNonDisplayLayers(ctx);   // (#2944) 全层合成单帧后释放非显示层RT
+        int bw = ctx.canvasW, bh = ctx.canvasH;
+        editorBakeCanvasOrient(buf, bw, bh, ctx.canvasRot,
+                                ctx.canvasFlipH, ctx.canvasFlipV);   // (#2957)
         framePixels.push_back(std::move(buf));
-        frameW.push_back(ctx.canvasW);
-        frameH.push_back(ctx.canvasH);
+        frameW.push_back(bw);
+        frameH.push_back(bh);
         frameDelays.push_back(0.1f);
+        return;
+    }
+    // (#2957) 帧序列烘焙: 目标格式(动画webp/webm/ani/ico)不支持画布标记 →
+    // 每帧像素转换(各层独立尺寸帧同样旋转/翻转, 所见即所得)
+    for (size_t i = 0; i < framePixels.size(); i++) {
+        int fw = frameW[i], fh = frameH[i];
+        editorBakeCanvasOrient(framePixels[i], fw, fh, ctx.canvasRot,
+                                ctx.canvasFlipH, ctx.canvasFlipV);
+        frameW[i] = fw;
+        frameH[i] = fh;
     }
 }
 
@@ -5256,6 +5534,9 @@ static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::st
         p.composite.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
         compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, p.composite.data());
         releaseNonDisplayLayers(ctx);   // (#2944) 静态合成(缩略图/预览)后释放非显示层RT
+        // (#2957) 像素格式(png/jpg/avif/webp静态)不支持画布标记 → 烘焙
+        editorBakeCanvasOrient(p.composite, p.canvasW, p.canvasH, ctx.canvasRot,
+                                ctx.canvasFlipH, ctx.canvasFlipV);
     } else {
         collectLayersAsFrames(p.frames, p.frameW, p.frameH, p.frameDelays);
         if (p.kind == EditorSavePlan::WebM) {
@@ -5793,10 +6074,15 @@ void editorSaveToPathAsync(const std::string& path) {
         snapAnim.interpolation = ctx.animGlobalInterp;
         float snapGlobalQ = ctx.globalQuality;    // 全局/帧压缩质量
         float snapFrameQ = ctx.frameQuality;
+        // (#2957) 画布旋转/翻转标记随线程快照(工作线程只读)
+        fcp::FcpCanvasOrient snapOrient;
+        snapOrient.rot = ctx.canvasRot;
+        snapOrient.flipH = ctx.canvasFlipH;
+        snapOrient.flipV = ctx.canvasFlipV;
         std::vector<fcp::FcpMetadataItem> snapMetaItems = ctx.metadataItems; // 主线程快照(工作线程只读)
         g_asyncSave.thread = std::thread([threadPath, fl=std::move(fl), meta, snapW, snapH, snapAnim,
                                           snapMetaItems=std::move(snapMetaItems),
-                                          snapGlobalQ, snapFrameQ]() {
+                                          snapGlobalQ, snapFrameQ, snapOrient]() {
             std::vector<ZipEntry>& entries = g_asyncSave.entries;
             entries.clear();
             struct Ctx {
@@ -5808,7 +6094,8 @@ void editorSaveToPathAsync(const std::string& path) {
                                               [](float p, void* u) {
                                                   auto* cc = (Ctx*)u;
                                                   cc->progress->store(p);
-                                              }, &c, &snapAnim, snapMetaItems, snapFrameQ);
+                                              }, &c, &snapAnim, snapMetaItems, snapFrameQ,
+                                              &snapOrient);   // (#2957) 画布旋转/翻转标记
             bool ok = built && writeZipFile(threadPath, entries);
             if (ok) {
                 // (#2746) 同步看图侧图层起效数据(像素+参数数值) — 应用后像素已含效果、
@@ -5853,6 +6140,28 @@ void editorSaveToPathAsync(const std::string& path) {
         std::vector<fccedit::TextItem> textItems;                  // (#2947) 可编辑项(fcc_textboxes)
     };
     std::vector<LayerSnapshot> layerSnapshots;
+    // (#2957) ORA不支持画布标记 → 快照期全层烘焙(像素+层位置重锚+锚点/文本框
+    // 归一化坐标变换); 工作线程直接消费已烘焙快照。内存编辑数据不动。
+    const bool oraBake = !ctx.canvasOrientIsDefault();
+    // 层位置重锚(连续数学, 画布w×h→旋转后oCW×oCH): flip先(x,y)→(w-x-w',y)/(x,h-y-h');
+    // 90°: 层w'×h'=h×w, (x,y)→(-y,x); 180°: (x,y)→(-x,-y); 270°: (x,y)→(y,-x)
+    const int oraCW = oraBake ? (ctx.edViewRotated90() ? ctx.canvasH : ctx.canvasW)
+                              : ctx.canvasW;
+    const int oraCH = oraBake ? (ctx.edViewRotated90() ? ctx.canvasW : ctx.canvasH)
+                              : ctx.canvasH;
+    auto oraBakeOrigin = [&](float x, float y, float w, float h,
+                             float& ox, float& oy, float& ow, float& oh) {
+        ox = x; oy = y; ow = w; oh = h;
+        if (!oraBake) return;
+        if (ctx.canvasFlipH) ox = (float)ctx.canvasW - ox - ow;
+        if (ctx.canvasFlipV) oy = (float)ctx.canvasH - oy - oh;
+        switch (ctx.canvasRot) {
+            case 90:  { float nx = -oy, ny = ox; ox = nx; oy = ny; std::swap(ow, oh); break; }
+            case 180: { ox = -ox; oy = -oy; break; }
+            case 270: { float nx = oy, ny = -ox; ox = nx; oy = ny; std::swap(ow, oh); break; }
+            default: break;
+        }
+    };
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         Layer* l = ctx.layers[i].get();
         if (!l) continue;
@@ -5874,6 +6183,24 @@ void editorSaveToPathAsync(const std::string& path) {
         } else {
             ls.pixels = l->pixels; // 深拷贝
         }
+        // (#2957) 像素烘焙 + 层几何重锚
+        int pw = l->w, ph = l->h;
+        float boX = (float)l->offsetX, boY = (float)l->offsetY;
+        if (oraBake) {
+            editorBakeCanvasOrient(ls.pixels, pw, ph, ctx.canvasRot,
+                                    ctx.canvasFlipH, ctx.canvasFlipV);
+            float bw2, bh2;
+            oraBakeOrigin(boX, boY, (float)pw, (float)ph, boX, boY, bw2, bh2);
+            if (oraBake && ls.isTextLayer && !ls.textItems.empty()) {
+                for (auto& ti : ls.textItems) {
+                    float x0 = ti.x, y0 = ti.y, x1 = ti.x + ti.w, y1 = ti.y + ti.h;
+                    editorBakeNormPoint(x0, y0, ctx.canvasRot, ctx.canvasFlipH, ctx.canvasFlipV);
+                    editorBakeNormPoint(x1, y1, ctx.canvasRot, ctx.canvasFlipH, ctx.canvasFlipV);
+                    ti.x = std::min(x0, x1); ti.y = std::min(y0, y1);
+                    ti.w = std::abs(x1 - x0);  ti.h = std::abs(y1 - y0);
+                }
+            }
+        }
         ls.name = l->name;
         ls.visible = l->visible;
         ls.locked = l->locked;
@@ -5882,10 +6209,10 @@ void editorSaveToPathAsync(const std::string& path) {
         ls.adjustMaskStr = encodeMaskLinksAttr(l->adjust);   // (#2749) 范围链接
         ls.inverted = l->inverted;                    // (#2749) 线框/蒙版反相
         ls.opacity = l->opacity;
-        ls.offsetX = (int)l->offsetX; ls.offsetY = (int)l->offsetY;
-        ls.w = l->w; ls.h = l->h;
+        ls.offsetX = (int)std::lround(boX); ls.offsetY = (int)std::lround(boY);
+        ls.w = pw; ls.h = ph;
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
-            // 序列化曲线锚点 (矩形线框曲线加 "R:" 前缀)
+            // 序列化曲线锚点 (矩形线框曲线加 "R:" 前缀); (#2957)烘焙副本归一化变换
             std::string cd;
             for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
                 bool isRect = (ci < l->curveIsRect.size()) ? l->curveIsRect[ci] : false;
@@ -5895,13 +6222,17 @@ void editorSaveToPathAsync(const std::string& path) {
                 for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
                     char cb[80];
                     // (#14519) 压力≠1时写第3值(压感笔/喷枪叠加); 旧读器天然忽略
+                    float ax = l->curveAnchors[ci][ai].x;
+                    float ay = l->curveAnchors[ci][ai].y;
+                    if (oraBake) editorBakeNormPoint(ax, ay, ctx.canvasRot,
+                                                      ctx.canvasFlipH, ctx.canvasFlipV);
                     float pr = l->curveAnchors[ci][ai].pressure;
                     if (std::abs(pr - 1.f) > 0.001f)
                         snprintf(cb,sizeof(cb),"%s%.6f,%.6f,%.4f", (ci>0||ai>0)?";":"",
-                                 l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y, pr);
+                                 ax, ay, pr);
                     else
                         snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"",
-                                 l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
+                                 ax, ay);
                     cd += cb;
                 }
                 if (ci + 1 < l->curveAnchors.size()) cd += "|";
@@ -5910,7 +6241,8 @@ void editorSaveToPathAsync(const std::string& path) {
         }
         layerSnapshots.push_back(std::move(ls));
     }
-    int snapCanvasW = ctx.canvasW, snapCanvasH = ctx.canvasH;
+    int snapCanvasW = oraBake ? oraCW : ctx.canvasW;
+    int snapCanvasH = oraBake ? oraCH : ctx.canvasH;
 
     // 启动工作线程: PNG压缩 + 缩略图 + ZIP写入
     std::string threadPath = path;
@@ -6265,9 +6597,11 @@ FcpAnimPlayer* editorPreviewPlayer() {
 
 
 // (#2678保留模式) 画布区域脏标记(画布像素坐标→屏幕坐标并集)
-// 画笔dab/局部编辑用; 视图有旋转时canvasToScreen映射不成立→全量(保守正确)
+// 画笔dab/局部编辑用; 视图有旋转/翻转时canvasToScreen映射不成立→全量(保守正确)
 void EditorContext::markSceneDirtyCanvasRect(int cx0, int cy0, int cx1, int cy1) {
-    if (std::abs(viewRotation) > 0.01f) { markSceneDirtyFull(); return; }
+    if (std::abs(viewRotation) > 0.01f || canvasRot != 0 || canvasFlipH || canvasFlipV) {
+        markSceneDirtyFull(); return;
+    }
     float pad = 2.0f;   // 光栅化边缘余量
     float ax, ay, bx, by;
     canvasToScreen((float)cx0, (float)cy0, ax, ay);
@@ -6467,6 +6801,21 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     render::g_backend->setBlendMode(0);
     // 编辑器有效缩放: 与棋盘层共用 syncEditorViewFromViewer 的看图镜像口径
     float edScale = ctx.viewScale;
+    // (#2957) 画布旋转/翻转显示几何: 显示链 D=T·R(viewerRot+canvasRot)·S·F(flip)
+    // — 所有画布相关MVP(阴影/棋盘/图层/矢量/预览)统一经此口径, 与坐标三函数
+    // (screenToCanvas等)同一数学。翻转=MVP右乘镜像矩阵(模型空间绕画布中心)。
+    const float edViewRot = ctx.edViewRotDeg();
+    const bool edFlipH = ctx.edViewFlipH(), edFlipV = ctx.edViewFlipV();
+    auto edApplyFlip = [&edFlipH, &edFlipV](render::Mat4& mvp) {
+        if (!edFlipH && !edFlipV) return;
+        render::Mat4 F;
+        render::mat4Identity(F);
+        if (edFlipH) F[0] = -1.f;
+        if (edFlipV) F[5] = -1.f;
+        render::Mat4 tmp;
+        render::mat4Mul(tmp, mvp, F);
+        std::memcpy(mvp, tmp, sizeof(tmp));
+    };
     // (#2878七轮·矢量图大小模式间统一) 矢量显示比=**浮点同式**(v.scale×
     // baseW/canvasW, 与看图drawVecOverlay的showScale逐位同值) — 编辑器
     // 底图用取整edScale(防闪烁), 矢量RT/quad/区域用浮点: 风主实测"看图
@@ -6482,9 +6831,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         float dispH2 = ctx.canvasH * edScale * 0.5f;
         float left = fboW * 0.5f + ctx.viewOffsetX - dispW2;
         float top = fboH * 0.5f + ctx.viewOffsetY - dispH2;
+        // (#2957) 画布旋转/翻转下quad采样非轴对齐, 两种过滤不再同果 → 恒线性
         bool pointToPoint = std::abs(edScale - 1.0f) < 1e-4f &&
                             std::abs(left - std::round(left)) < 1e-3f &&
-                            std::abs(top - std::round(top)) < 1e-3f;
+                            std::abs(top - std::round(top)) < 1e-3f &&
+                            !ctx.edViewRotated90() &&
+                            !ctx.canvasFlipH && !ctx.canvasFlipV;
         render::g_backend->setNearestFilter(pointToPoint);
     }
 
@@ -6513,8 +6865,10 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     // false=画布完全移出视口(无可见矢量)
     auto vectorRegionFor = [&](const Layer& l, VectorDisplayRegion& reg) -> bool {
         if (vectorLayerCanvasAligned(l, ctx.canvasW, ctx.canvasH))
+            // (#2957) 区域逆变换含画布旋转(90°可见区域=画布旋转后覆盖); 翻转绕
+            // 画布中心对称, 不影响可见AABB(RT内容为画布坐标, 翻转只在显示MVP)
             return vectorDisplayRegion(ctx.canvasW, ctx.canvasH, vecRasterSS,
-                                       ctx.viewRotation, ctx.viewOffsetX, ctx.viewOffsetY,
+                                       ctx.edViewRotDeg(), ctx.viewOffsetX, ctx.viewOffsetY,
                                        fboW, fboH, reg, vecEdScale, vecGestureActive);
         const float sc = clampFullCanvasScale(vecRasterSS, ctx.canvasW, ctx.canvasH);
         reg.x0 = 0.f; reg.y0 = 0.f;
@@ -6596,8 +6950,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         if (!render::g_backend->beginPaintTarget(ctx.compositeTexHandle)) return false;
         render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
         render::Mat4 mvp;
-        buildImageMVP_FBO(mvp, (float)pw, (float)ph, edScale, (float)v.rotation,
+        buildImageMVP_FBO(mvp, (float)pw, (float)ph, edScale, edViewRot,
                           v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+        edApplyFlip(mvp);   // (#2957) 画布翻转镜像
         render::g_backend->renderMesh(mesh, (render::TexHandle)s_previewTex, mvp, 1.f, 0, 0, 0);
         render::g_backend->endPaintTarget();
         return true;
@@ -6631,6 +6986,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             ctx.sceneKeyScale != ctx.viewScale ||
             ctx.sceneKeyOffX != ctx.viewOffsetX || ctx.sceneKeyOffY != ctx.viewOffsetY ||
             ctx.sceneKeyRot != ctx.viewRotation ||
+            ctx.sceneKeyCanvasRot != ctx.canvasRot ||
+            ctx.sceneKeyFlipH != ctx.canvasFlipH || ctx.sceneKeyFlipV != ctx.canvasFlipV ||
             ctx.sceneKeyCanvasW != ctx.canvasW || ctx.sceneKeyCanvasH != ctx.canvasH ||
             ctx.sceneKeyFboW != fboW || ctx.sceneKeyFboH != fboH ||
             ctx.sceneKeyChecker != ctx.showCheckerBg ||
@@ -6640,6 +6997,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             ctx.sceneKeyScale = ctx.viewScale;
             ctx.sceneKeyOffX = ctx.viewOffsetX; ctx.sceneKeyOffY = ctx.viewOffsetY;
             ctx.sceneKeyRot = ctx.viewRotation;
+            ctx.sceneKeyCanvasRot = ctx.canvasRot;   // (#2957)
+            ctx.sceneKeyFlipH = ctx.canvasFlipH; ctx.sceneKeyFlipV = ctx.canvasFlipV;
             ctx.sceneKeyCanvasW = ctx.canvasW; ctx.sceneKeyCanvasH = ctx.canvasH;
             ctx.sceneKeyFboW = fboW; ctx.sceneKeyFboH = fboH;
             ctx.sceneKeyChecker = ctx.showCheckerBg;
@@ -6714,10 +7073,11 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             editor::drawVectorLayerQuad(
                 (render::TexHandle)vecTex, ctx.canvasW, ctx.canvasH,
                 vecReg, vecRegionQuad, fboW, fboH, vecEdScale,
-                (float)v.rotation, (float)v.offsetX, (float)v.offsetY,
+                edViewRot, (float)v.offsetX, (float)v.offsetY,
                 (float)l->w, (float)l->h, l->offsetX, l->offsetY,
                 l->rotation, l->scaleX, l->scaleY,
-                mesh, nullptr, nullptr, l->opacity);
+                mesh, nullptr, nullptr, l->opacity,
+                edFlipH, edFlipV);   // (#2957) 画布旋转+翻转
             continue;   // 矢量层无Ctrl变形浮动副本
         }
 
@@ -6731,7 +7091,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 此处仅像素图层(quad MVP=buildCanvasLayerShowMVP层变换数学)
         render::Mat4 mvp;
         buildEditorLayerShowMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH, fboW, fboH,
-                                edScale, v.rotation, v.offsetX, v.offsetY);
+                                edScale, edViewRot, v.offsetX, v.offsetY);
+        edApplyFlip(mvp);   // (#2957) 画布翻转镜像
 
         // 蒙版图层: 不参与像素合成(#2734风主14:53语义纠正): 蒙版层只是编辑
         // 范围限制器, 绝不擦除/影响下方图层 → 自身可见表示由下方"蒙版棋盘格"
@@ -6764,7 +7125,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         if (!l->texHandle) continue;
         render::Mat4 maskMvp;
         buildEditorLayerShowMVP(maskMvp, l.get(), ctx.canvasW, ctx.canvasH, fboW, fboH,
-                               edScale, v.rotation, v.offsetX, v.offsetY);
+                                edScale, edViewRot, v.offsetX, v.offsetY);
+        edApplyFlip(maskMvp);   // (#2957) 画布翻转镜像
         render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
                                       maskMvp, 0.3f * l->opacity, 0, 0, 0);
     }
@@ -6795,8 +7157,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             if (s_edShadowClearTex != render::INVALID_TEX) {
                 render::Mat4 shadowMvp;
                 buildImageMVP_FBO(shadowMvp, (float)ctx.canvasW, (float)ctx.canvasH, edScaleB,
-                                  (float)v.rotation, v.offsetX, v.offsetY,
+                                  edViewRot, v.offsetX, v.offsetY,
                                   (float)fboW, (float)fboH, shadowPx);
+                edApplyFlip(shadowMvp);   // (#2957) 画布翻转镜像
                 float padX = shadowPx / std::max(dispW2 + shadowPx * 2.0f, 1.0f);
                 float padY = shadowPx / std::max(dispH2 + shadowPx * 2.0f, 1.0f);
                 render::g_backend->setForceOpaque(false); // 内容区走纹理alpha=全透
@@ -6809,8 +7172,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         if (ctx.showCheckerBg) {
             render::Mat4 checkerMvp;
             buildImageMVP_FBO(checkerMvp, (float)ctx.canvasW, (float)ctx.canvasH, edScaleB,
-                              (float)v.rotation, v.offsetX, v.offsetY,
+                              edViewRot, v.offsetX, v.offsetY,
                               (float)fboW, (float)fboH, 0.0f);
+            edApplyFlip(checkerMvp);   // (#2957) 画布翻转镜像
             float checkerScaleX = (float)ctx.canvasW / 8.0f;
             float checkerScaleY = (float)ctx.canvasH / 8.0f;
             render::g_backend->setForceOpaque(true);

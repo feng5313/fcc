@@ -903,7 +903,8 @@ void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
                          float layerW, float layerH, float layerOffX, float layerOffY,
                          float layerRot, float layerSX, float layerSY,
                          render::MeshHandle mesh, const render::Mat4* warpMvp,
-                         const float* uvRect, float opacity) {
+                         const float* uvRect, float opacity,
+                         bool flipH, bool flipV) {
     auto* B = render::g_backend;
     if (!B || tex == render::INVALID_TEX || mesh == render::INVALID_MESH) return;
     render::Mat4 mvp;
@@ -923,6 +924,17 @@ void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
                                 layerRot, layerSX, layerSY,
                                 canvasW, canvasH, fboW, fboH, showScale,
                                 viewRot, viewOffX, viewOffY);
+    }
+    // (#2957) 画布翻转镜像: MVP右乘(模型空间绕画布中心) — 显示链最内层,
+    // 与编辑器坐标三函数同一数学
+    if (flipH || flipV) {
+        render::Mat4 F;
+        render::mat4Identity(F);
+        if (flipH) F[0] = -1.f;
+        if (flipV) F[5] = -1.f;
+        render::Mat4 tmp;
+        render::mat4Mul(tmp, mvp, F);
+        memcpy(mvp, tmp, sizeof(mvp));
     }
     // straight-alpha矢量RT必须premul域插值(所有模式同一采样口径);
     // uvRect=nullptr恒等(quad/编辑), =region映射(WARP变形网格采样同一RT)
