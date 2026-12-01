@@ -331,6 +331,36 @@ struct ViewerState {
         currentNaturalH = natH;
     }
 
+    // (#2957 #15079/#15082) 旋转后显示区域重fit: calcBaseSize按未旋转口径算
+    // base, 90°/270°显示宽高互换后可能溢出裁切 → 缩到 fitMargin 可视区内。
+    // 只缩不放(不打断用户放大态); 旋转绕画布中心, offset平移关系仍有效;
+    // targetScale同步防缩放动画拉回。施加的系数记入 orientFitApplied, 换图时
+    // clearOrientFit 还原 — 否则本图的溢出收缩会残留拖累后续图的显示尺寸。
+    float orientFitApplied = 1.0f;
+    void clearOrientFit() {
+        if (orientFitApplied > 0.f && orientFitApplied != 1.0f) {
+            scale /= orientFitApplied;
+            targetScale = scale;
+            needsUpdate = true;
+            orientFitApplied = 1.0f;
+        }
+    }
+    // rot90=显示是否为90°/270°(看图=v.isRotated90(); 编辑=viewer旋转+画布标记合成)
+    void refitScaleForOrient(bool rot90) {
+        if (baseW <= 0 || baseH <= 0) return;
+        float dispW = rot90 ? baseH : baseW;
+        float dispH = rot90 ? baseW : baseH;
+        float maxW = screenW * (1.0f - g_config.fitMargin * 2);
+        float maxH = screenH * (1.0f - g_config.fitMargin * 2);
+        float scaleMax = std::min(maxW / dispW, maxH / dispH);
+        if (scaleMax > 0.f && scale > scaleMax) {
+            orientFitApplied *= scaleMax / scale;
+            scale = scaleMax;
+            targetScale = scale;
+            needsUpdate = true;
+        }
+    }
+
     // 归一化旋转角度到 [0, 360)
     int normRotation() const { return ((rotation % 360) + 360) % 360; }
     // 翻转是否实际生效 — DX11走"翻转渲染完成的FB"(dx11FlipFrameH);

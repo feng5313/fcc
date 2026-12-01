@@ -5,6 +5,7 @@
 #include "panel_snap.h"
 #include "viewer.h"
 #include "cache_paths.h" // fccExeDir()
+#include "photo_editor/editor.h" // (#2957 #15079) 编辑器画布屏幕矩形(旋转/翻转口径)
 
 #include "imgui_internal.h" // GImGui / GetCurrentWindowRead (拖动检测)
 
@@ -100,6 +101,20 @@ void imageRect(float& l, float& t, float& r, float& b) {
     if (!v.dimsLoaded) { // 未加载: 回退全屏
         l = 0; t = 0; r = sw; b = sh;
         return;
+    }
+    // (#2957 #15079) 编辑器激活: 图片矩形=画布屏幕矩形(canvasToScreen含
+    // 画布旋转/翻转标记+编辑器视图变换, 与主画面渲染同口径) — 吸附面板/
+    // 窗口位置跟随实际显示区域(90°/270°宽高互换自动生效)
+    if (editor::isEditorActive()) {
+        auto& ctx = editor::editorCtx();
+        if (ctx.canvasW > 0 && ctx.canvasH > 0) {
+            float sx, sy, ex, ey;
+            ctx.canvasToScreen(0, 0, sx, sy);
+            ctx.canvasToScreen((float)ctx.canvasW, (float)ctx.canvasH, ex, ey);
+            l = std::min(sx, ex); t = std::min(sy, ey);
+            r = std::max(sx, ex); b = std::max(sy, ey);
+            return;
+        }
     }
     float cx = sw * 0.5f + v.offsetX;
     float cy = sh * 0.5f + v.offsetY;

@@ -1719,6 +1719,7 @@ void updateViewerFrameLogic() {
         if (v.currentSource != g_orientEvalPath) {
             g_orientEvalPath = v.currentSource;
             g_orientEvalGen = 0;   // 触发新图重新评估
+            v.clearOrientFit();    // (#2957) 换图撤销上一图旋转溢出的收缩系数
         }
         uint64_t gen = fcp::fcpCacheGeneration();
         if (!editor::isEditorActive() && !v.currentSource.empty() &&
@@ -1761,6 +1762,10 @@ void updateViewerFrameLogic() {
                              v.currentSource.c_str());
                 }
             }
+            // (#2957 #15079/#15082) 显示区域随旋转口径更新: 并入或用户记录得到的
+            // rotation 使显示宽高互换, calcBaseSize未旋转口径溢出 → 缩到fitMargin
+            // 可视区(只缩不放)。每次评估一次(非每帧), 幂等。
+            v.refitScaleForOrient(v.isRotated90());
         }
     }
 

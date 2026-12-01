@@ -2882,11 +2882,22 @@ uint32_t getCompositeTexture() {
 // (标记随 .fcc 保存, 未保存退出即丢弃)。
 // 共轭化简: 用户看到 D=R(θ)·F, 新显示 = MirrorX/Y·D = R(-θ)·(Mirror·F)
 // → flip操作: θ→-θ 且对应flip位取反; rotate: θ→θ+90 (旋转与旋转交换)。
+// (#2957 #15079/#15082) orient变化后fit重算: 90°/270°显示宽高互换 →
+// 溢出时缩到fitMargin内(与calcBaseSize同口径; 只缩不放=用户放大态不打断;
+// 旋转绕画布中心, offset平移关系保持有效)。viewer口径: 编辑器每帧
+// syncEditorViewFromViewer拉取v.scale — 改v.scale即改显示。
+static void editorRefitAfterOrient() {
+    // 统一口径(viewer.h refitScaleForOrient): rot90 按显示合成角(viewer旋转+画布
+    // 标记)判定, 溢出缩到 fitMargin 可视区(只缩不放)
+    int r = ((int)std::lround(g_ctx.edViewRotDeg()) % 360 + 360) % 360;
+    g_viewer.refitScaleForOrient(r == 90 || r == 270);
+}
 static void editorCanvasOrientChanged() {
     auto& ctx = g_ctx;
     ctx.markSceneDirtyFull();   // 显示几何变化: 全量重画(场景键同步更新)
     ctx.markDirty();            // 标记持久化在 .fcc: 未保存变更
     g_viewer.needsUpdate = true;
+    editorRefitAfterOrient();
     // toast: "画布 90°" + 翻转标记
     char buf[96];
     snprintf(buf, sizeof(buf), "%s %d°%s%s", _("画布"), ctx.canvasRot,
@@ -3157,6 +3168,9 @@ bool ensureEditorInitialized() {
                                 ctx.canvasRot = ((ctx.canvasRot % 360) + 360) % 360;
                                 ctx.canvasFlipH = imgHead.find("fcc_canvas_flip_h=\"1\"") != std::string::npos;
                                 ctx.canvasFlipV = imgHead.find("fcc_canvas_flip_v=\"1\"") != std::string::npos;
+                                // (#2957 #15082) 进入即带标记: fit重算(显示区域
+                                // 完整 — viewer fit按未旋转口径, 互换后溢出修正)
+                                editorRefitAfterOrient();
                             }
                         }
                     }

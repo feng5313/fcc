@@ -455,6 +455,24 @@ void Env::initBuiltins() {
     // 与 platform_win32.cpp 命中区域同源公式(旋转包围盒, 无阴影), clamp 屏内
     registerField("viewer.imgRect", "json", true, [](JsonRef& out) {
         if (!g_viewer.dimsLoaded) { out = nullptr; return true; }
+        // (#2957 #15079) 编辑器激活: 显示区域=画布屏幕矩形(含画布旋转/翻转标记与
+        // 编辑视图变换, 与主画面渲染/面板吸附同口径) — 看图口径 v.rotation 在编辑
+        // 态恒 0, 不含文档画布标记 → 旋转文档截图默认区会按未旋转裁切(残缺)
+        if (editor::isEditorActive()) {
+            auto& ec = editor::editorCtx();
+            if (ec.canvasW > 0 && ec.canvasH > 0) {
+                float rx, ry, rw, rh;
+                ec.getCanvasScreenRect(rx, ry, rw, rh);
+                float x1 = rx, y1 = ry, w = rw, h = rh;
+                if (x1 < 0.0f) { w += x1; x1 = 0.0f; }
+                if (y1 < 0.0f) { h += y1; y1 = 0.0f; }
+                if (x1 + w > g_viewer.screenW)  w = g_viewer.screenW - x1;
+                if (y1 + h > g_viewer.screenH) h = g_viewer.screenH - y1;
+                out = JsonRef::array({ (double)x1, (double)y1,
+                                       (double)(w > 0 ? w : 0), (double)(h > 0 ? h : 0) });
+                return true;
+            }
+        }
         float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
         float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
         float hw = g_viewer.baseW * g_viewer.scale * 0.5f;
