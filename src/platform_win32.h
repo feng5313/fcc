@@ -160,6 +160,17 @@ void cleanupPlatformWin32();
 /// 绑定 ImGui IME：仅 InputText 激活时启用，看图/快捷键时关闭（防中文输入法抢键）
 void setupFccImeHandling();
 
+/// (#2952 R5) 画布文本直编期 IME 驱动：编辑态每帧开启并把候选窗定位到画布光标
+/// (客户区坐标)；active=false 恢复"仅输入框启用"关闭态。
+void fccImeFollowTextEdit(bool active, float x, float y);
+
+/// (#2952 R5) WndProc 钩子：WM_IME_COMPOSITION 且 GCS_RESULTSTR 时显式取组合结果
+/// 串并转 WM_CHAR 入队（画布文本直编态）。true=已消费，false=透传原链。
+bool fccWndProcImeComposition(void* hwnd, unsigned int msg, long long lParam);
+
+/// (#2952 R5 验收) IME 上下文是否已关联主窗（编辑态 true / 退出 false）
+bool fccImeContextActive();
+
 /// 设置/取消速退关闭(驻留)模式
 void setResidentMode(bool enabled);
 

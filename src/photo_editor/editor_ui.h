@@ -181,6 +181,11 @@ std::string nextVectorLayerName(const EditorContext& ctx,bool toVector);
 void editorTextRebakeLayer(Layer* l);
 bool editorTextFocusItem(int layer, int item);
 bool editorTextCreateItem(float cx, float cy, int& outLayer, int& outItem);
+// (#2951) 键入直通编辑: 焦点文本框有效时消费 io.InputQueueCharacters +
+// 导航键(Backspace/Delete/Home/End/Left/Right/Enter)写入 TextItem.text 并
+// 重烘焙(零 imgui 窗口); txDrawCaret=画布光标闪烁竖线(唯一新增绘制)。
+void editorTextInputTick(EditorContext& ctx);
+void editorTextDrawCaret(EditorContext& ctx, ImDrawList* dl);
 
 // (#2830) 矢量图画笔笔迹收尾: 笔迹承载层转矢量曲线, 向下合并到
 // 矢量线框图层(strokeLayer=已实时矢量渲染的笔迹层; pts=画布像素笔迹点,

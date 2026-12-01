@@ -113,7 +113,7 @@ void drawStar(ImDrawList* dl, ImVec2 c, float r) {
     ImVec2 pts[10];
     starPts(pts, c, r);
     dl->AddConvexPolyFilled(pts, 10, fill);
-    dl->AddPolyline(pts, 10, edge, ImDrawFlags_Closed, dpi(1.2f));
+    dl->AddPolyline(pts, 10, edge, dpi(1.2f), ImDrawFlags_Closed);
 }
 
 // 愿望树灰字提亮色（风主令）：全树次要文字只比正文（"愿望树"标题同级 ImGuiCol_Text）

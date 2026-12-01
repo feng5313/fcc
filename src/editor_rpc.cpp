@@ -37,6 +37,8 @@
 //   curve_separate  — {curve} 分离线框为独立线框图层并单独选中(#2789菜单同链路)
 //   canvas_resize — {w,h,scale_original?,anchor_col?,anchor_row?} 画布应用
 //                   (GPU Lanczos3高质量缩放, pending=shader编译中需重试)
+//   input      — (#2951) WndProc 键鼠注入: events=[move/down/up/key/char/wheel..]
+//                或单 action; PostMessageW(主窗口) 与真实键鼠同链路(验收基础设施)
 //   save       — {path?} 异步保存(进度查info.saving)
 //
 // 线程: 任意线程入口 → fcc::mainThreadSync 主线程执行(编辑器上下文
@@ -54,8 +56,12 @@
 #include "i18n.h"
 #include "viewer.h"
 #include "font_registry.h"   // (#2947) text_edit 字体名→文件路径查询
+#include "photo_editor/editor_text.h"   // (#15007) get_pixels 文本层惰性bake
 #include "main_dispatch.h"
 #include "log.h"
+#ifdef _WIN32
+#include "platform_win32.h"   // (#2952 R5) fccImeContextActive(IME关联证据)
+#endif
 #include <cmath>        // cosf/sinf/std::fabs (curve_transform)
 #include "stb_image_write.h"
 
@@ -66,6 +72,7 @@
 #include <cstring>
 #include <filesystem>
 #include <unordered_map>
+#include <atomic>   // (#2951) RPC注入会话截止时刻(跨线程: RPC线程置, 渲染/WndProc读)
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -76,6 +83,43 @@
 
 using nlohmann::json;
 using fcc::mainThreadSync;
+
+#ifdef _WIN32
+extern HWND g_hwnd;   // platform_win32.cpp 全局主窗口(#2951 input op PostMessage 目标)
+#endif
+
+// (#2951) RPC 键鼠注入会话(抗物理鼠标覆盖) — 声明见 photo_editor/editor.h。
+// 监督终验实锤: 注入 move/down/up 与机主物理鼠标消息同队列混排, imgui事件队列
+// "后入者胜"且后端 focused+MouseTrackedArea==0 时逐帧 GetCursorPos 兜底写
+// MousePos → 注入点击命中判定失效(tool不切text/focus不建立/字符被丢)。
+// 会话期内 WndProc 丢弃未打标记的物理鼠标消息; 注入消息 lParam bit32 打标记
+// (GET_X_LPARAM/GET_Y_LPARAM 只用低32位 → 语义零影响)。
+namespace editor {
+static std::atomic<unsigned long long> g_rpcInjectUntilMs{0};
+
+void rpcInputSessionBegin(long long holdMs) {
+#ifdef _WIN32
+    if (holdMs < 1) holdMs = 1;
+    unsigned long long deadline = GetTickCount64() + (unsigned long long)holdMs;
+    unsigned long long cur = g_rpcInjectUntilMs.load();
+    while (deadline > cur &&
+           !g_rpcInjectUntilMs.compare_exchange_weak(cur, deadline)) {
+    }
+#else
+    (void)holdMs;
+#endif
+}
+bool rpcInputSessionActive() {
+#ifdef _WIN32
+    return g_rpcInjectUntilMs.load() > GetTickCount64();
+#else
+    return false;
+#endif
+}
+bool rpcInputMsgTagged(long long lParam) {
+    return (lParam & (1ll << 32)) != 0;
+}
+}  // namespace editor
 
 namespace fccrpc {
 namespace {
@@ -370,6 +414,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     layers.push_back(layerToJson((int)i, *ctx.layers[i]));
                 j["layers"] = std::move(layers);
                 j["layerCount"] = (int)ctx.layers.size();
+                // (#2952 T2 验收) 选中集快照(点击文本断言"图层选中不变")
+                j["selected"] = ctx.getSelectedIndices();
                 // (#2944/#14960) 页归属状态: 工程入口页/源页数/当前显示页(RPC核对用)
                 j["pdfEditPage"] = ctx.pdfEditPage;
                 j["pdfSourcePages"] = ctx.pdfSourcePages;
@@ -402,6 +448,26 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                              {"offsetX", ctx.viewOffsetX},
                              {"offsetY", ctx.viewOffsetY},
                              {"rotation", ctx.viewRotation}};
+                // (#2951) 文本编辑焦点可观测(监督终验断言 focus 建立与否):
+                // textParams 焦点层/项; -1=无焦点。与编辑器画布点击聚焦同源。
+                j["textParams"] = {{"focusLayer", ctx.textParams.focusLayer},
+                                   {"focusItem", ctx.textParams.focusItem}};
+                // (#2952 验收观测) 光标字节偏移/屏幕位/IME 态(R2/R5 断言面)
+                int cbp = -1; float csx = 0.f, csy = 0.f; bool imeOn = false;
+                editor::editorTextDebugState(cbp, csx, csy, imeOn);
+                j["textCaret"] = {{"bytePos", cbp}, {"sx", csx}, {"sy", csy}, {"ime", imeOn}};
+#ifdef _WIN32
+                j["textCaret"]["imeContext"] = fccImeContextActive();   // (#2952 R5) IME 上下文关联证据
+#endif
+                // (#2952 R8 验收) 历史构成: 像素快照数 vs 文本增量步数
+                j["hist"] = {{"snapshots", (int)editor::historySnapshotCount()},
+                             {"textOps", (int)editor::textHistoryCount()},
+                             {"textApplied", editor::textHistoryAppliedIdx()}};
+                // (#2952 R4 验收) 各页背景已生效删除集(画面 = 背景 ∪ 烘焙项)
+                json rm = json::array();
+                for (auto& kv : ctx.pageBgRmApplied)
+                    rm.push_back({{"page", kv.first}, {"rm", kv.second}});
+                j["pageBgRmApplied"] = std::move(rm);
                 float sx, sy, ex, ey;
                 ctx.canvasToScreen(0, 0, sx, sy);
                 ctx.canvasToScreen((float)ctx.canvasW, (float)ctx.canvasH, ex, ey);
@@ -716,6 +782,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     return json{{"error", "text_edit: bad layer/item or not text layer"}};
                 editor::Layer* l = ctx.layers[layer].get();
                 fccedit::TextItem& it = l->textItems[item];
+                const fccedit::TextItem before = it;   // (#2952 R8) 增量步基准
                 if (hasText) it.text = text;
                 if (fontSize > 0.f) it.fontSizePx = fontSize;
                 if (hasFamily) {
@@ -731,7 +798,16 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (shDist >= 0.f) it.shadowDistPx = shDist;
                 if (olW >= 0.f) it.outlineWidthPx = olW;
                 editor::editorTextRebakeLayer(l);
-                ctx.markDirty(); g_viewer.needsUpdate = true; editor::pushHistorySnapshot();
+                ctx.markDirty(); g_viewer.needsUpdate = true;
+                // (#2952 R8) 文字/参数改动 = 增量历史步(禁止全层像素快照)
+                if (l->histId) {
+                    editor::TextOpRec op;
+                    op.layerHistId = l->histId; op.item = item;
+                    op.oldState = before; op.newState = it;
+                    editor::pushTextHistory(op);
+                } else {
+                    editor::pushHistorySnapshot();   // 无 histId(异常态): 兜底快照
+                }
                 return json{{"ok", true}, {"layer", layer}, {"item", item},
                             {"text", it.text}, {"fontSizePx", it.fontSizePx},
                             {"unedited", fccedit::textItemUnedited(it)}};
@@ -1343,13 +1419,39 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 }
                 if (!el || el->w <= 0)
                     return json{{"error", "text: bad layer"}};
-                editor::renderTextToLayer(
-                    el, x, y, text, size, font, color,
-                    ctx.selection.hasSelection() ? &ctx.selection : nullptr,
-                    ctx.channelMask());
+                if (el->isTextLayer) {
+                    // (#15007) 文本层走 textItems 路径(数据源+烘焙), 与 UI 文本
+                    // 工具 newTextItem 同构 — GPU 直写会随后被 texDirty 的空 CPU
+                    // 像素(未编辑项不烘焙)覆盖; 新建项 originHash=0=视为已编辑
+                    fccedit::TextItem it;
+                    it.fontSizePx = std::clamp(size, 1.f, 2000.f);
+                    it.fontFamily = font;
+                    for (const auto& f : g_fontFamilies)
+                        if (f.name == font) { it.fontPath = f.filePath; break; }
+                    memcpy(it.color, color, 4);
+                    it.text = text;
+                    float wpx = std::max(it.fontSizePx * 3.f,
+                                         (float)text.size() * it.fontSizePx * 0.7f);
+                    it.x = x / (float)ctx.canvasW;
+                    it.y = y / (float)ctx.canvasH;
+                    it.w = wpx / (float)ctx.canvasW;
+                    it.h = (it.fontSizePx * 1.25f) / (float)ctx.canvasH;
+                    el->textItems.push_back(std::move(it));
+                    editor::editorTextRebakeLayer(el);
+                } else {
+                    editor::renderTextToLayer(
+                        el, x, y, text, size, font, color,
+                        ctx.selection.hasSelection() ? &ctx.selection : nullptr,
+                        ctx.channelMask());
+                }
                 el->texDirty = true;
                 el->markFullChange();
                 ctx.markDirty();
+                // (#15007) 主动失效合成场景+唤醒帧泵: 静止帧(#2678)在
+                // sceneDirtyValid=false时直接return零重画, 不补则新像素/
+                // 烘焙已入GPU纹理但compositeTex保持旧内容→屏上不更新
+                ctx.markSceneDirtyFull();
+                g_viewer.needsUpdate = true;
                 editor::pushHistorySnapshot();
                 json res;
                 res["ok"] = true;
@@ -1780,6 +1882,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     ctx.markDirty();
                     if (visToggled && l->isCurveLayer)
                         editor::notifyLayersChanged(); // (#2759) 线框层visible变化→overlay/蒙版/选区重建
+                    // (#2952 D3) 页归属层可见性 → 背景删除集重同步(真图层语义)
+                    if (visToggled && l->page >= 0)
+                        editor::editorPageBgResync(l->page);
                     return json{{"ok", true},
                                 {"layer", layerToJson(idx, *l)}};
                 }
@@ -2156,7 +2261,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 auto& ctx = editor::editorCtx();
                 // 裁剪到源范围(合成=画布; 图层=图层本地)
                 int maxW = ctx.canvasW, maxH = ctx.canvasH;
-                const editor::Layer* ly = nullptr;
+                editor::Layer* ly = nullptr;
                 if (layerIdx >= 0) {
                     if (layerIdx >= (int)ctx.layers.size() ||
                         !ctx.layers[layerIdx])
@@ -2167,6 +2272,21 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 }
                 if (maxW <= 0 || maxH <= 0)
                     return json{{"error", "get_pixels: empty source"}};
+                if (ly) {
+                    // (#15007) 文本层切页释放后 pixels 空: 先惰性 bake 重建
+                    // (textItems 为数据源, 与渲染循环同源逻辑), 否则 rowPtr
+                    // 读空 vector(data()=null) → memcpy 崩溃
+                    if (ly->isTextLayer && ly->pixels.empty() &&
+                        !ly->textItems.empty()) {
+                        ly->pixels.assign((size_t)ly->w * ly->h * 4, 0);
+                        fccedit::bakeTextItems(ly->textItems, ly->pixels.data(),
+                                               ly->w, ly->h,
+                                               editor::editorTextBgApplied(
+                                                   ly->page >= 0 ? ly->page : editor::editorCtx().pdfEditPage));
+                    }
+                    if (ly->pixels.empty())
+                        return json{{"error", "get_pixels: layer pixels empty"}};
+                }
                 int cx0 = std::max(0, x), cy0 = std::max(0, y);
                 int cx1 = std::min(maxW, x + w), cy1 = std::min(maxH, y + h);
                 if (cx1 <= cx0 || cy1 <= cy0)
@@ -2258,6 +2378,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 // 回读同步(GPU→CPU), 不上传则旧纹理覆盖刚写入的像素
                 // (=get_pixels读黑根因)。主线程内调用安全。
                 ly->uploadTexture();
+                // (#15007) uploadTexture已消费texDirty→渲染循环6181的
+                // markSceneDirtyFull不再触发; 静止帧(#2678)直接return不重画
+                // compositeTex → 必须在此主动失效场景+唤醒帧泵, 否则新像素
+                // 已入GPU纹理但合成缓存保持旧内容(=屏上不更新的根因)
+                ctx.markSceneDirtyFull();
+                g_viewer.needsUpdate = true;
                 json j;
                 j["ok"] = true;
                 j["layer"] = li;
@@ -2416,6 +2542,149 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         out["ok"] = ok;
         if (!ok) out["error"] = std::string(op) + ": nothing to do";
         return true;
+    }
+
+    // ---- (#2951) input: WndProc 键鼠注入(验收基础设施, 风主强制令) ----
+    // PostMessageW(g_hwnd, WM_*) — 消息进窗口队列走完整 WndProc 链(焦点逻辑/
+    // Toast 命中吞除/imgui 后端翻译→InputQueueCharacters/MousePos), 与真实键鼠
+    // 一字不差; 严禁直调 imgui io API。坐标=客户区像素(imgui 后端口径一致)。
+    // events=[{...},...] 单批连续投递(同批 move→down→up 先全入队, 下一帧前消费,
+    // 不被物理鼠标插队); 单 action 形态等价:
+    //   move { x, y }            — WM_MOUSEMOVE(wParam=按住按钮+修饰)
+    //   down|up { button }       — WM_(L|R|M)BUTTONDOWN/UP(button=left|right|middle)
+    //   key { key }              — WM_KEYDOWN+WM_KEYUP 成对(vk 名: backspace/delete/
+    //                              enter/esc/tab/left/right/up/down/home/end/space/
+    //                              f1-f12/a-z/0-9)
+    //   char { text }            — 逐 UTF-16 单元 WM_CHAR(IME 同链落 InputQueue)
+    //   wheel { delta }          — WM_MOUSEWHEEL(×WHEEL_DELTA, 光标位置可选 x/y)
+    //   modifiers: ctrl/shift/alt 布尔(down/up/move/wheel 的 wParam 状态位)
+    if (!strcmp(op, "input")) {
+#ifdef _WIN32
+        // g_hwnd: 文件顶部已 extern(platform_win32.cpp 全局主窗口)
+        if (!g_hwnd) { out["error"] = "input: no main window"; return true; }
+        // (#2951) 注入会话: 本次投递起 hold_ms(默认1200ms)内 WndProc 丢弃物理
+        // 鼠标消息 → 注入序列独占 io 状态; 每次 input 调用续期。
+        const long long kInjectTag = 1ll << 32;   // lParam bit32=注入标记
+        editor::rpcInputSessionBegin(args.value("hold_ms", 1200));
+        static const std::unordered_map<std::string, int> kVk = {
+            {"backspace", VK_BACK}, {"delete", VK_DELETE}, {"enter", VK_RETURN},
+            {"esc", VK_ESCAPE}, {"tab", VK_TAB}, {"left", VK_LEFT},
+            {"right", VK_RIGHT}, {"up", VK_UP}, {"down", VK_DOWN},
+            {"home", VK_HOME}, {"end", VK_END}, {"space", VK_SPACE},
+            {"shift", VK_SHIFT}, {"ctrl", VK_CONTROL}, {"alt", VK_MENU},
+        };
+        auto vkOf = [&](const std::string& k, int& vk) {
+            std::string s;
+            for (char c : k) s += (char)tolower((unsigned char)c);
+            auto it = kVk.find(s);
+            if (it != kVk.end()) { vk = it->second; return true; }
+            if (s.size() == 1) {
+                char c = s[0];
+                if (c >= 'a' && c <= 'z') { vk = 'A' + (c - 'a'); return true; }
+                if (c >= '0' && c <= '9') { vk = '0' + (c - '0'); return true; }
+            }
+            if (s.size() > 1 && s[0] == 'f') {
+                int n = atoi(s.c_str() + 1);
+                if (n >= 1 && n <= 12) { vk = VK_F1 + (n - 1); return true; }
+            }
+            return false;
+        };
+        // wParam: 按钮态(MK_*)+修饰键(MK_CONTROL/MK_SHIFT/MK_ALT=0x08 扩展位)
+        auto modW = [&](const json& e) -> WPARAM {
+            WPARAM w = 0;
+            if (e.value("ctrl", false)) w |= MK_CONTROL;
+            if (e.value("shift", false)) w |= MK_SHIFT;
+            if (e.value("alt", false)) w |= 0x08;   // VK_MENU 状态(文档口径)
+            return w;
+        };
+        std::vector<json> evs;
+        if (args.contains("events") && args["events"].is_array())
+            for (auto& e : args["events"]) evs.push_back(e);
+        else evs.push_back(args);
+        // (#2951) 批内强制前置move: 按下/抬起缺定位消息时 imgui 用上一次
+        // MousePos(可能是物理光标)判定命中 → 注入点击落空, 自动补同坐标move。
+        if (!evs.empty()) {
+            std::string first = evs[0].value("action", evs[0].value("type", ""));
+            if (first != "move") {
+                for (auto& e : evs) {
+                    std::string a = e.value("action", e.value("type", ""));
+                    if (a == "down" || a == "up" || a == "wheel") {
+                        json mv = {{"action", "move"},
+                                   {"x", e.value("x", 0)},
+                                   {"y", e.value("y", 0)}};
+                        for (const char* k : {"ctrl", "shift", "alt"})
+                            if (e.contains(k)) mv[k] = e[k];
+                        evs.insert(evs.begin(), mv);
+                        break;
+                    }
+                }
+            }
+        }
+        int posted = 0;
+        std::string err;
+        for (auto& e : evs) {
+            std::string t = e.value("action", e.value("type", ""));
+            if (t == "move") {
+                int x = e.value("x", 0), y = e.value("y", 0);
+                PostMessageW(g_hwnd, WM_MOUSEMOVE, modW(e), MAKELPARAM(x, y) | kInjectTag);
+            } else if (t == "down" || t == "up") {
+                std::string b = e.value("button", "left");
+                UINT m; WPARAM w = modW(e);
+                if (b == "left") { m = (t == "down") ? WM_LBUTTONDOWN : WM_LBUTTONUP; w |= MK_LBUTTON; }
+                else if (b == "right") { m = (t == "down") ? WM_RBUTTONDOWN : WM_RBUTTONUP; w |= MK_RBUTTON; }
+                else if (b == "middle") { m = (t == "down") ? WM_MBUTTONDOWN : WM_MBUTTONUP; w |= MK_MBUTTON; }
+                else { err = "bad button"; break; }
+                int x = e.value("x", 0), y = e.value("y", 0);
+                PostMessageW(g_hwnd, m, w, MAKELPARAM(x, y) | kInjectTag);
+            } else if (t == "key") {
+                int vk = 0;
+                if (!vkOf(e.value("key", ""), vk)) { err = "unknown key"; break; }
+                LPARAM lDown = 1 | (e.value("repeat", false) ? (1 << 30) : 0) |
+                               ((UINT)MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC) << 16);
+                PostMessageW(g_hwnd, WM_KEYDOWN, (WPARAM)vk, lDown);
+                if (e.value("release", true))
+                    PostMessageW(g_hwnd, WM_KEYUP, (WPARAM)vk, lDown | (1 << 31));
+            } else if (t == "char") {
+                // (#2952 验收) cps=[UTF-32码点数组] 可绕过 body 文本编码链路直投
+                // (debug-server body 经 ACP 解码时非 ASCII 会失真, 码点数组无损)
+                std::vector<uint32_t> cps;
+                if (e.contains("cps") && e["cps"].is_array())
+                    for (auto& c : e["cps"]) cps.push_back(c.get<uint32_t>());
+                std::string s = e.value("text", "");
+                for (size_t i = 0; i < s.size();) {
+                    unsigned c = (unsigned char)s[i];
+                    uint32_t cp = c; size_t adv = 1;
+                    if (c >= 0xF0 && i + 3 < s.size()) { cp = ((c & 7) << 18) | ((s[i+1] & 63) << 12) | ((s[i+2] & 63) << 6) | (s[i+3] & 63); adv = 4; }
+                    else if (c >= 0xE0 && i + 2 < s.size()) { cp = ((c & 15) << 12) | ((s[i+1] & 63) << 6) | (s[i+2] & 63); adv = 3; }
+                    else if (c >= 0xC0 && i + 1 < s.size()) { cp = ((c & 31) << 6) | (s[i+1] & 63); adv = 2; }
+                    i += adv;
+                    cps.push_back(cp);
+                }
+                for (uint32_t cp : cps) {
+                    if (cp >= 0x10000) {   // UTF-16 代理对(真实 IME 同口径逐单元)
+                        uint32_t v = cp - 0x10000;
+                        PostMessageW(g_hwnd, WM_CHAR, (WPARAM)(0xD800 + (v >> 10)), 0);
+                        PostMessageW(g_hwnd, WM_CHAR, (WPARAM)(0xDC00 + (v & 0x3FF)), 0);
+                    } else {
+                        PostMessageW(g_hwnd, WM_CHAR, (WPARAM)cp, 0);
+                    }
+                }
+            } else if (t == "wheel") {
+                int delta = e.value("delta", 0);   // 格数(×WHEEL_DELTA)
+                int x = e.value("x", 0), y = e.value("y", 0);
+                PostMessageW(g_hwnd, WM_MOUSEWHEEL,
+                             MAKEWPARAM(modW(e), (SHORT)(delta * WHEEL_DELTA)),
+                             MAKELPARAM(x, y) | kInjectTag);
+            } else { err = "action must be move|down|up|key|char|wheel"; break; }
+            posted++;
+        }
+        if (!err.empty()) { out["error"] = "input: " + err; return true; }
+        out["ok"] = true;
+        out["posted"] = posted;
+        return true;
+#else
+        out["error"] = "input: windows only"; return true;
+#endif
     }
 
     // ---- save: 异步保存 ----

@@ -899,7 +899,33 @@ static bool fccIsImGuiInputMsg(UINT m) {
            (m >= WM_XBUTTONDOWN && m <= WM_XBUTTONUP);
 }
 
+// (#2951) 物理鼠标消息族 = RPC注入会话期的丢弃对象: 客户区/非客户区移动与离开、
+// 按下/抬起/双击、滚轮 — 均写入 imgui io(MousePos/MouseButton)或影响其
+// TrackMouseEvent 跟踪态(MouseTrackedArea==0 时后端逐帧 GetCursorPos 兜底)。
+static bool fccIsPhysicalMouseMsg(UINT msg) {
+    switch (msg) {
+    case WM_MOUSEMOVE: case WM_NCMOUSEMOVE:
+    case WM_MOUSELEAVE: case WM_NCMOUSELEAVE:
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK:
+    case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+    case WM_NCLBUTTONDOWN: case WM_NCLBUTTONUP: case WM_NCLBUTTONDBLCLK:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // (#2951) RPC注入会话期丢弃物理鼠标消息(抗机主鼠标覆盖): 注入序列与物理
+    // 消息同队列混排时 imgui "后入者胜" → 注入点击命中/文本焦点被物理光标改写
+    // (监督终验 T2 tool未切text/focus=None、T3 字符不上屏 根因)。注入消息由
+    // editor_rpc 在 lParam bit32 打标记 → 放行。
+    if (editor::rpcInputSessionActive() && !editor::rpcInputMsgTagged((long long)lParam) &&
+        fccIsPhysicalMouseMsg(msg))
+        return 0;
     // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
     // consumes the message.
     switch (msg) {
@@ -1074,6 +1100,13 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         g_viewer.needsUpdate = true;
     }
 
+    // (#2952 D5diag) 注入鼠标消息到达WndProc观测(--debug 期诊断输出)
+    if (editor::rpcInputSessionActive() && editor::rpcInputMsgTagged((long long)lParam) &&
+        (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP))
+        dbgPrint("[D5diag] WndProc %s (%d,%d)\n",
+                 msg == WM_MOUSEMOVE ? "MOVE" : (msg == WM_LBUTTONDOWN ? "LDOWN" : "LUP"),
+                 (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam));
+
     // 图片隐藏模式恢复 — 任务栏 fcc 图标点击(激活/SC_MINIMIZE)
     // 置于 ImGui 处理之前，确保不依赖 ImGui 对这两个消息的透传
     if (fccHiddenImageRestoreMsg(msg, wParam)) return 0;
@@ -1083,6 +1116,10 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     // (看图/预览条/线框编辑/图片编辑全部现有鼠标路径零改动生效)
     if (ptrinput::wndProcFilter(hWnd, msg, wParam, lParam))
         return 0;
+
+    // (#2952 R5) 画布文本直编期 IME 组合结果显式取串(GCS_RESULTSTR→WM_CHAR);
+    // 消费后不再进 imgui/DefWindowProc, 防双写。非直编态透传(InputText 原链不变)
+    if (fccWndProcImeComposition(hWnd, msg, (long long)lParam)) return 0;
 
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
     switch (msg) {

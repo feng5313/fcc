@@ -953,7 +953,7 @@ static void drawAnnotation(ImDrawList* dl, const Annotation& a) {
         case AnnoType::Rect:
             dl->AddRect(ImVec2(std::min(a.x1,a.x2), std::min(a.y1,a.y2)),
                         ImVec2(std::max(a.x1,a.x2), std::max(a.y1,a.y2)),
-                        a.color, 0, 0, a.lineWidth);
+                        a.color, 0, a.lineWidth, 0);
             break;
         case AnnoType::Text: {
             // 按需加载字体（懒加载），fallback to default
@@ -988,7 +988,7 @@ static void drawAnnotation(ImDrawList* dl, const Annotation& a) {
                     float ang = (float)i / NUM_SEG * 2.0f * (float)M_PI;
                     dl->PathLineTo(ImVec2(cx + cosf(ang) * rx, cy + sinf(ang) * ry));
                 }
-                dl->PathStroke(a.color, ImDrawFlags_Closed, a.lineWidth);
+                dl->PathStroke(a.color, a.lineWidth, ImDrawFlags_Closed);
             }
             break;
         }
@@ -1072,11 +1072,11 @@ static void drawMagnifier(ImDrawList* dl, const ImVec2& mouse) {
     float halfPix = pixSize * 0.5f;
     dl->AddRect(ImVec2(cx - halfPix, cy - halfPix),
                 ImVec2(cx + halfPix + 1, cy + halfPix + 1),
-                MAG_CENTER_BOX, 0, 0, 2.0f);
+                MAG_CENTER_BOX, 0, 2.0f, 0);
 
     // Border
     dl->AddRect(pos, ImVec2(pos.x + magSize, pos.y + magSize),
-                MAG_BORDER, 6.0f, 0, 2.0f);
+                MAG_BORDER, 6.0f, 2.0f, 0);
 
     // Coordinate + RGB label
     const uint8_t* cpx = g_ctx.screenRGBA + ((size_t)my * g_ctx.screenW + mx) * 4;
@@ -1147,7 +1147,7 @@ static void drawHandles(ImDrawList* dl, const ImVec4& r) {
         dl->AddRectFilled(ImVec2(hr.x, hr.y), ImVec2(hr.x + hr.z, hr.y + hr.w),
                           HANDLE_COL);
         dl->AddRect(ImVec2(hr.x, hr.y), ImVec2(hr.x + hr.z, hr.y + hr.w),
-                    HANDLE_BORDER, 0, 0, 1.0f);
+                    HANDLE_BORDER, 0, 1.0f, 0);
     }
 }
 
@@ -1328,7 +1328,7 @@ static void renderScreenshotUI(double dt) {
             bgDL->AddRectFilled(ImVec2(helpX, helpY), ImVec2(helpX + winW, helpY + winH),
                                 IM_COL32(28, 28, 34, 200), 8.0f);
             bgDL->AddRect(ImVec2(helpX, helpY), ImVec2(helpX + winW, helpY + winH),
-                          IM_COL32(60, 60, 72, 220), 8.0f, 0, 1.0f);
+                          IM_COL32(60, 60, 72, 220), 8.0f, 1.0f, 0);
             for (int i = 0; i < numLines; i++) {
                 float ly = helpY + padY + i * lineH;
                 bgDL->AddText(ImVec2(helpX + padX, ly),
@@ -1385,9 +1385,9 @@ static void renderScreenshotUI(double dt) {
         if (g_ctx.isDragging) {
             ImVec4 r = normalizeSelection(g_ctx.selStart, g_ctx.selCur);
             bgDL->AddRect(ImVec2(r.x - 1, r.y - 1), ImVec2(r.x + r.z + 1, r.y + r.w + 1),
-                          IM_COL32(0, 0, 0, 160), 0, 0, 4.0f);
+                          IM_COL32(0, 0, 0, 160), 0, 4.0f, 0);
             bgDL->AddRect(ImVec2(r.x, r.y), ImVec2(r.x + r.z, r.y + r.w),
-                          frameCol, 0, 0, 2.0f);
+                          frameCol, 0, 2.0f, 0);
             if (r.z > 5 && r.w > 5) drawSizeLabel(bgDL, r);
         }
     }
@@ -1459,7 +1459,7 @@ static void renderScreenshotUI(double dt) {
         bgDL->AddRectFilled(ImVec2(barX + 2, barY + 4), ImVec2(barX + toolbarW + 2, barY + toolbarH + 4),
                             TOOLBAR_SHADOW, 8.0f);
         bgDL->AddRect(ImVec2(barX, barY), ImVec2(barX + toolbarW, barY + toolbarH),
-                      IM_COL32(120, 120, 130, 200), 8.0f, 0, 1.0f);
+                      IM_COL32(120, 120, 130, 200), 8.0f, 1.0f, 0);
         ImGui::SetNextWindowPos(ImVec2(barX, barY));
         ImGui::SetNextWindowSize(ImVec2(toolbarW, toolbarH));
         // Center buttons vertically within toolbar: WindowPadding.y = (toolbarH - btnSz) / 2

@@ -6,10 +6,13 @@
 //  - 基准本身可能是补丁 → undo/redo时递归物化(链深阈值kMaxChain中断)
 // ============================================================================
 #include "editor_history.h"
+#include "editor_ui.h"      // (#2952 R8) editorTextRebakeLayer: 文本步应用后重烘焙
+#include "../viewer.h"      // (#2952 R8) g_viewer.needsUpdate(文本步唤醒出帧)
 #include "../curve.h"
 
 #include <algorithm>
 #include <cstring>
+#include <set>            // (#2952 D3/R4) s_textRebakeAfterRestore
 
 namespace editor {
 
@@ -80,9 +83,16 @@ static void inheritBase(Snapshot::LayerSnap& ls, const Snapshot::LayerSnap& base
     }
 }
 
+// (#2952 D3/R4) 快照恢复期"文本项数据变化"的层集合(restoreLayers 检测填入,
+// undo/redo 收尾统一 rebake — 纹理/背景删除集对账; 未变化层零开销)
+static std::set<editor::Layer*> s_textRebakeAfterRestore;
+
 void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     if (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size()-1)
         m_snapshots.resize(m_currentIdx+1);
+    // (#2952 R8) 新步使 redo 失效: 文本栈尾部同样截断(两栈统一时间线)
+    if (m_textIdx >= 0 && m_textIdx < (int)m_textOps.size()-1)
+        m_textOps.resize(m_textIdx+1);
     // 上一快照(补丁基准): resize在先, 截断redo尾部后 m_currentIdx 即当前态
     const Snapshot* prev = (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size())
                                ? &m_snapshots[m_currentIdx] : nullptr;
@@ -210,6 +220,16 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.isVectorLayer = layer->isVectorLayer;   // (#2820) 矢量图模式随快照
         ls.curveStyles = layer->curveStyles;
         ls.curveOpen = layer->curveOpen;
+        // (#2951 同源架构) 瞬态基线/会话字段随快照(undo/redo恢复不丢)
+        ls.pdfImage = layer->pdfImage;
+        ls.pdfImgEdited = layer->pdfImgEdited;
+        ls.pdfImgBaseOffX = layer->pdfImgBaseOffX; ls.pdfImgBaseOffY = layer->pdfImgBaseOffY;
+        ls.pdfImgBaseScaleX = layer->pdfImgBaseScaleX; ls.pdfImgBaseScaleY = layer->pdfImgBaseScaleY;
+        ls.pdfImgBaseRot = layer->pdfImgBaseRot;
+        ls.pdfObjLayer = layer->pdfObjLayer;
+        ls.pdfCurveBaseSig = layer->pdfCurveBaseSig;
+        ls.pdfObjIdx = layer->pdfObjIdx;   // (#2952 D3/R4) 对象层锚点随快照
+        ls.pageBgStratum = layer->pageBgStratum;
         snap.layers.push_back(std::move(ls));
     }
     snap.hasSelection=ctx.selection.hasSelection();
@@ -226,6 +246,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     for (auto& l : ctx.layers)
         const_cast<Layer*>(l.get())->resetChangeRect();
 
+    snap.seq = ++m_seq;   // (#2952 R8) 全局序列号(与文本步比较决定回退时序)
     m_snapshots.push_back(std::move(snap));
     m_currentIdx=(int)m_snapshots.size()-1;
 }
@@ -300,6 +321,14 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->isImported=ls.isImported;
         l->page=ls.page;   // (#2944/#14960) 页面归宿随层恢复
         l->isTextLayer=ls.isTextLayer;   // (#2947) 文本层身份+可编辑项恢复(pixels 已含烘焙缓存)
+        // (#2952 D3/R4) 文本项数据变化检测: 快照步恢复后须重烘焙(纹理/背景
+        // 删除集对账), 未变化层跳过(全页工程72层 undo 只影响1-2层)。
+        // TextItem 无 operator== → 尺寸+量化签名比较(textItemsQuantHash)
+        if (l->isTextLayer &&
+            (l->textItems.size() != ls.textItems.size() ||
+             fccedit::textItemsQuantHash(l->textItems) !=
+                 fccedit::textItemsQuantHash(ls.textItems)))
+            s_textRebakeAfterRestore.insert(l.get());
         l->textItems=ls.textItems;
         l->adjust=ls.adjust;   // 调色参数恢复 (需求#2734-6)
         // 动画帧属性+帧级元数据
@@ -319,6 +348,18 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->isVectorLayer = ls.isVectorLayer;   // (#2820) 矢量图模式恢复
         l->curveStyles = ls.curveStyles;
         l->curveOpen = ls.curveOpen;
+        // (#2951 同源架构) 瞬态基线/会话字段恢复(防 undo 后跳过失效/文字消失)
+        l->pdfImage = ls.pdfImage;
+        l->pdfImgEdited = ls.pdfImgEdited;
+        l->pdfImgBaseOffX = ls.pdfImgBaseOffX; l->pdfImgBaseOffY = ls.pdfImgBaseOffY;
+        l->pdfImgBaseScaleX = ls.pdfImgBaseScaleX; l->pdfImgBaseScaleY = ls.pdfImgBaseScaleY;
+        l->pdfImgBaseRot = ls.pdfImgBaseRot;
+        l->pdfObjLayer = ls.pdfObjLayer;
+        l->pdfCurveBaseSig = ls.pdfCurveBaseSig;
+        l->pdfObjIdx = ls.pdfObjIdx;   // (#2952 D3/R4) 锚点恢复(undo 后 resync 判定)
+        // (#2952 R4) undo 把文本改回未编辑态时, 该 obj 仍在 pageBgRmApplied 删除集内
+        // → bakeTextItems 过渡谓词继续烘焙(不消失); 下一次 rebake 对账 want<applied
+        // 自动重发 #bgrm 恢复原文背景, 无需快照携带会话态。
         l->texDirty=true;
         // (#2750) 蒙版层pixels恢复走texDirty; eraseMask纹理仅线框层使用
         if(l->isCurveLayer && l->hasEraseMask()) l->maskTexDirty=true;
@@ -343,22 +384,156 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
     ctx.markDirty();
 }
 
+// (#2952 R8) 文本步应用: forward=重做(前态→后态), reverse=撤销(后态→前态)。
+// 层按 histId 定位(索引随栈序漂移); 结构步=新建项/删除项/新建文本层。应用后
+// 重烘焙 — rebake 同时对账 (#2952 R4) 背景删除集, undo 后画面自愈无残留。
+static bool applyTextOp(EditorContext& ctx, const TextOpRec& op, bool forward) {
+    int li = -1;
+    if (op.layerHistId)
+        for (int k = 0; k < (int)ctx.layers.size(); k++)
+            if (ctx.layers[k]->histId == op.layerHistId) { li = k; break; }
+
+    if (op.newLayer) {
+        if (forward) {
+            Layer* nl = ctx.addLayer(ctx.uniqueLayerName(op.layerName), ctx.canvasW, ctx.canvasH);
+            if (!nl) return false;
+            nl->isTextLayer = true;
+            nl->pixels.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+            nl->texDirty = true;
+            nl->markFullChange();
+            nl->textItems.push_back(op.newState);
+            if (op.layerPage >= 0) setLayerPage(ctx, nl, op.layerPage);
+        } else {
+            if (li < 0) return false;
+            ctx.layers.erase(ctx.layers.begin() + li);
+            ctx.fixupSelectionAfterRemoval(li);
+            if (ctx.textParams.focusLayer == li) { ctx.textParams.focusLayer = -1; ctx.textParams.focusItem = -1; }
+            else if (ctx.textParams.focusLayer > li) ctx.textParams.focusLayer--;
+            ctx.renumberPages();
+        }
+        ctx.markDirty(); ctx.markSceneDirtyFull(); g_viewer.needsUpdate = true;
+        return true;
+    }
+
+    if (li < 0) return false;
+    Layer* l = ctx.layers[li].get();
+    if (!l || !l->isTextLayer) return false;
+    const int ii = op.item;
+    auto focusDropAt = [&](int idx) {
+        if (ctx.textParams.focusLayer == li && ctx.textParams.focusItem == idx) {
+            ctx.textParams.focusLayer = -1; ctx.textParams.focusItem = -1;
+        } else if (ctx.textParams.focusLayer == li && ctx.textParams.focusItem > idx)
+            ctx.textParams.focusItem--;
+    };
+    if (op.isNew) {
+        if (forward) {
+            int at = std::clamp(ii, 0, (int)l->textItems.size());
+            l->textItems.insert(l->textItems.begin() + at, op.newState);
+        } else {
+            if (ii < 0 || ii >= (int)l->textItems.size()) return false;
+            l->textItems.erase(l->textItems.begin() + ii);
+            focusDropAt(ii);
+        }
+    } else if (op.isDelete) {
+        if (forward) {
+            if (ii < 0 || ii >= (int)l->textItems.size()) return false;
+            l->textItems.erase(l->textItems.begin() + ii);
+            focusDropAt(ii);
+        } else {
+            int at = std::clamp(ii, 0, (int)l->textItems.size());
+            l->textItems.insert(l->textItems.begin() + at, op.newState);
+        }
+    } else {
+        if (ii < 0 || ii >= (int)l->textItems.size()) return false;
+        l->textItems[ii] = forward ? op.newState : op.oldState;
+    }
+    editorTextRebakeLayer(l);
+    ctx.markDirty(); ctx.markSceneDirtyFull(); g_viewer.needsUpdate = true;
+    return true;
+}
+
+// (#2952 R8) 文本步入栈: coalesce 同项连续编辑(一次编辑=一步 undo); 新步截断
+// 两栈 redo 尾部(与 pushSnapshot 同语义)
+void HistoryManager::pushTextOp(const TextOpRec& opIn) {
+    TextOpRec op = opIn;
+    op.seq = ++m_seq;
+    if (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size()-1)
+        m_snapshots.resize(m_currentIdx+1);
+    if (m_textIdx >= 0 && m_textIdx < (int)m_textOps.size()-1)
+        m_textOps.resize(m_textIdx+1);
+    if (!op.isNew && !op.isDelete && !op.newLayer && m_textIdx >= 0 &&
+        m_textIdx < (int)m_textOps.size()) {
+        TextOpRec& cur = m_textOps[m_textIdx];
+        if (!cur.isNew && !cur.isDelete && !cur.newLayer &&
+            cur.layerHistId == op.layerHistId && cur.item == op.item) {
+            cur.newState = op.newState;   // 并入当前步(保 oldState=编辑前态)
+            cur.seq = op.seq;
+            return;
+        }
+    }
+    m_textOps.push_back(std::move(op));
+    m_textIdx = (int)m_textOps.size()-1;
+}
+
+// (#2952 R7) 弹出刚入栈的"新建项"步(Esc 删未修改新文本 = 历史不留痕)
+bool HistoryManager::popTextOp(uint32_t layerHistId, int item) {
+    if (m_textIdx < 0 || m_textIdx >= (int)m_textOps.size()) return false;
+    const TextOpRec& cur = m_textOps[m_textIdx];
+    if (!cur.isNew || cur.layerHistId != layerHistId || cur.item != item) return false;
+    m_textOps.pop_back();
+    m_textIdx = (int)m_textOps.size()-1;
+    return true;
+}
+
 bool HistoryManager::undo(EditorContext& ctx) {
     if (!canUndo()) return false;
+    // (#2952 R8) 两栈按全局序列号取"当前态的最后一步"回退(严格时间序)
+    const uint64_t snapSeq = (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size())
+                                 ? m_snapshots[m_currentIdx].seq : 0;
+    const uint64_t textSeq = (m_textIdx >= 0 && m_textIdx < (int)m_textOps.size())
+                                 ? m_textOps[m_textIdx].seq : 0;
+    if (textSeq > snapSeq) {
+        applyTextOp(ctx, m_textOps[m_textIdx], false);
+        m_textIdx--;
+        g_justRestored = true;
+        return true;
+    }
     m_currentIdx--;
     restoreLayers(ctx, m_currentIdx);
     auto& snap = m_snapshots[m_currentIdx];
     if(snap.hasOverlayCurves) restoreCurves(snap.overlayCurves);
+    ctx.renumberPages();   // (#15007-3) 锚点链不入快照: 恢复旧页布局后按栈序自愈重编号
+    // (#2952 D3/R4) 文本项数据变化的层重烘焙(rebake 内含页级 want 对账→背景 #bgrm
+    // 重发; 未变化层零开销)
+    for (editor::Layer* rl : s_textRebakeAfterRestore)
+        if (rl) editorTextRebakeLayer(rl);
+    s_textRebakeAfterRestore.clear();
     g_justRestored = true;
     return true;
 }
 
 bool HistoryManager::redo(EditorContext& ctx) {
     if (!canRedo()) return false;
+    // (#2952 R8) redo 同样按序列号选下一步
+    const uint64_t snapNext = (m_currentIdx + 1 < (int)m_snapshots.size())
+                                  ? m_snapshots[m_currentIdx + 1].seq : 0;
+    const uint64_t textNext = (m_textIdx + 1 < (int)m_textOps.size())
+                                  ? m_textOps[m_textIdx + 1].seq : 0;
+    if (textNext > snapNext) {
+        applyTextOp(ctx, m_textOps[m_textIdx + 1], true);
+        m_textIdx++;
+        g_justRestored = true;
+        return true;
+    }
     m_currentIdx++;
     restoreLayers(ctx, m_currentIdx);
     auto& snap = m_snapshots[m_currentIdx];
     if(snap.hasOverlayCurves) restoreCurves(snap.overlayCurves);
+    ctx.renumberPages();   // (#15007-3) 同 undo: 锚点链按恢复后栈序重建(幂等)
+    // (#2952 D3/R4) 同 undo: 文本项变化层重烘焙
+    for (editor::Layer* rl : s_textRebakeAfterRestore)
+        if (rl) editorTextRebakeLayer(rl);
+    s_textRebakeAfterRestore.clear();
     g_justRestored = true;
     return true;
 }
@@ -395,9 +570,22 @@ bool redoHistory() {
     editorFlushCurveMaskReadbacks();       // (#2849)
     return g_history && g_history->redo(editorCtx());
 }
-bool canUndo() { return g_history && g_history->canUndo(); }
-bool canRedo() { return g_history && g_history->canRedo(); }
+bool canUndo() { return g_history && g_history->canUndo(); }bool canRedo() { return g_history && g_history->canRedo(); }
 void clearHistory() { if(g_history) g_history->clear(); }
+
+// (#2952 R8) 文本增量历史步(文字+参数, 禁止像素快照)
+void pushTextHistory(const TextOpRec& op) {
+    if (!g_history) g_history = std::make_unique<HistoryManager>();
+    g_history->pushTextOp(op);
+}
+// (#2952 R7) 弹出刚入栈的"新建项"步(Esc 删除未修改新文本)
+bool popTextHistory(uint32_t layerHistId, int item) {
+    return g_history && g_history->popTextOp(layerHistId, item);
+}
+// (#2952 R8) 观测: 文本步数/已应用步号(验收断言用)
+size_t textHistoryCount() { return g_history ? g_history->textOpCount() : 0; }
+int textHistoryAppliedIdx() { return g_history ? g_history->textAppliedIdx() : -1; }
+size_t historySnapshotCount() { return g_history ? g_history->snapshotCount() : 0; }
 bool isHistoryJustRestored() { bool v=g_justRestored; g_justRestored=false; return v; }
 void clearHistoryRestoredFlag() { g_justRestored=false; }
 

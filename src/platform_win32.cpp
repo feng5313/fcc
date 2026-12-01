@@ -7,6 +7,7 @@
 
 #include "log.h"
 #include "viewer.h"
+#include "photo_editor/editor.h"   // (#2952 R5) editorTextEditingActive/CaretScreenPos(IME 门卫)
 #include "renderer.h" // g_toastRect 实测Toast矩形(命中区域并入,防长文本截断)
 #include "config.h"
 #include "adaptive_quality.h" // 阴影降级查询(命中区域同步)
@@ -1386,7 +1387,17 @@ static void Fcc_PlatformSetImeData(ImGuiContext *, ImGuiViewport *viewport,
     if (!hwnd)
         return;
 
-    const bool wantIme = data->WantVisible || data->WantTextInput;
+    bool wantIme = data->WantVisible || data->WantTextInput;
+    ImVec2 imePos = data->InputPos;
+    // (#2952 R5 风主令) 画布文本直编(Text工具+焦点文本项, imgui 无输入控件):
+    // 同样开启 IME 上下文, 候选窗跟随画布光标位置(与 InputText 同一条链)
+    if (!wantIme && editor::editorTextEditingActive()) {
+        float ex = 0.f, ey = 0.f;
+        if (editor::editorTextCaretScreenPos(ex, ey)) {
+            wantIme = true;
+            imePos = ImVec2(ex, ey);
+        }
+    }
     ImmAssociateContextEx(hwnd, nullptr, wantIme ? IACE_DEFAULT : 0);
     // OpenGL 路径：ImGui 视口可能是隐藏的 GLFW 窗，实际按键落在分层窗 g_hwnd
     if (g_hwnd && g_hwnd != hwnd)
@@ -1396,15 +1407,45 @@ static void Fcc_PlatformSetImeData(ImGuiContext *, ImGuiViewport *viewport,
 
     if (HIMC himc = ImmGetContext(hwnd)) {
         COMPOSITIONFORM composition_form = {};
-        composition_form.ptCurrentPos.x = (LONG)data->InputPos.x;
-        composition_form.ptCurrentPos.y = (LONG)data->InputPos.y;
+        composition_form.ptCurrentPos.x = (LONG)imePos.x;
+        composition_form.ptCurrentPos.y = (LONG)imePos.y;
         composition_form.dwStyle = CFS_FORCE_POSITION;
         ImmSetCompositionWindow(himc, &composition_form);
         CANDIDATEFORM candidate_form = {};
         candidate_form.dwStyle = CFS_CANDIDATEPOS;
-        candidate_form.ptCurrentPos.x = (LONG)data->InputPos.x;
-        candidate_form.ptCurrentPos.y = (LONG)data->InputPos.y;
+        candidate_form.ptCurrentPos.x = (LONG)imePos.x;
+        candidate_form.ptCurrentPos.y = (LONG)imePos.y;
         ImmSetCandidateWindow(himc, &candidate_form);
+        ImmReleaseContext(hwnd, himc);
+    }
+}
+
+// (#2952 R5) 画布文本直编期 IME 驱动: 编辑态每帧由 editor_ui 调用(候选窗跟随
+// 光标位置变化 — imgui 仅在自身 PlatformImeData 变化时才调 SetImeDataFn, 画布
+// 编辑没有 imgui 控件, 故须显式驱动); active=false → 恢复"仅输入框启用"关闭态。
+void fccImeFollowTextEdit(bool active, float x, float y) {
+    static float s_lastX = -1e9f, s_lastY = -1e9f;
+    HWND hwnd = g_hwnd;
+    if (!hwnd) return;
+    if (!active) {
+        ImmAssociateContextEx(hwnd, nullptr, 0);
+        s_lastX = s_lastY = -1e9f;
+        return;
+    }
+    ImmAssociateContextEx(hwnd, nullptr, IACE_DEFAULT);
+    if (std::abs(x - s_lastX) < 0.5f && std::abs(y - s_lastY) < 0.5f) return;   // 位置未变免抖动
+    s_lastX = x; s_lastY = y;
+    if (HIMC himc = ImmGetContext(hwnd)) {
+        COMPOSITIONFORM cf = {};
+        cf.dwStyle = CFS_FORCE_POSITION;
+        cf.ptCurrentPos.x = (LONG)x;
+        cf.ptCurrentPos.y = (LONG)y;
+        ImmSetCompositionWindow(himc, &cf);
+        CANDIDATEFORM cdf = {};
+        cdf.dwStyle = CFS_CANDIDATEPOS;
+        cdf.ptCurrentPos.x = (LONG)x;
+        cdf.ptCurrentPos.y = (LONG)y;
+        ImmSetCandidateWindow(himc, &cdf);
         ImmReleaseContext(hwnd, himc);
     }
 }
@@ -1413,6 +1454,41 @@ void setupFccImeHandling() {
     if (g_hwnd)
         ImmAssociateContextEx(g_hwnd, nullptr, 0);
     ImGui::GetPlatformIO().Platform_SetImeDataFn = Fcc_PlatformSetImeData;
+}
+
+// (#2952 R5 风主令) WM_IME_COMPOSITION 显式取结果串: 画布文本直编态下
+// ImmGetCompositionStringW(GCS_RESULTSTR) → 逐 UTF-16 单元转 WM_CHAR 入队
+// (imgui InputQueueCharacters → editorTextInputTick 消费 = 与真实键鼠同链)。
+// 返回 true=已消费(不再走 imgui/DefWindowProc, 防双写); false=透传
+// (imgui InputText 等仍走原 IME 链, 行为不变)。
+// (#2952 R5 验收) IME 上下文是否已关联到主窗: 画布直编态开启(IACE_DEFAULT)/
+// 退出时解除(0) → ImmGetContext 非空=IME 链路可用, 空=被禁用(直接证据)。
+bool fccImeContextActive() {
+    if (!g_hwnd) return false;
+    HIMC himc = ImmGetContext(g_hwnd);
+    if (!himc) return false;
+    ImmReleaseContext(g_hwnd, himc);
+    return true;
+}
+
+bool fccWndProcImeComposition(void* hwnd_, unsigned int msg, long long lParam) {    HWND hwnd = (HWND)hwnd_;   // 与 platform_win32.h 声明签名一致(void* 跨头通用)
+    if (msg != WM_IME_COMPOSITION || !(lParam & GCS_RESULTSTR)) return false;
+    if (!editor::editorTextEditingActive()) return false;
+    HIMC himc = ImmGetContext(hwnd);
+    if (!himc) return false;
+    int n = (int)ImmGetCompositionStringW(himc, GCS_RESULTSTR, nullptr, 0);
+    bool consumed = false;
+    if (n > 0) {
+        std::wstring w((size_t)(n / sizeof(wchar_t)), L'\0');
+        if (ImmGetCompositionStringW(himc, GCS_RESULTSTR, w.data(), (DWORD)n) >= 0) {
+            for (wchar_t wc : w)
+                PostMessageW(hwnd, WM_CHAR, (WPARAM)wc, 1);
+            g_viewer.needsUpdate = true;   // 结果上屏唤醒出帧
+            consumed = true;
+        }
+    }
+    ImmReleaseContext(hwnd, himc);
+    return consumed;
 }
 
 // ============================================================================

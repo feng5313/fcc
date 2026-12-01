@@ -227,7 +227,20 @@ struct Layer {
     std::string pdfImgHash;       // 基线 hash hex(像素⊕矩阵量化, 提取时记录)
     double pdfImgBaseOffX = 0, pdfImgBaseOffY = 0;      // 基线摆放(画布 px)
     double pdfImgBaseScaleX = 1, pdfImgBaseScaleY = 1;  // 基线缩放(显示/原生)
+    double pdfImgBaseRot = 0;                           // (#2951) 基线旋转(提取值)
     std::string pdfImgMat;        // "a,b,c,d,e,f" 原页矩阵(PDF pt 空间)
+
+    // (#2951 同源架构) PDF 对象层"未编辑跳过渲染"基线(瞬态, 不序列化):
+    // 工程载入态 = 完整整页 PDFium 背景同源态(与看图 decode 一致); 未偏离
+    // 基线的矢量/图像层跳过显示/合成渲染(剥离重建再渲染=与看图 viewdiff),
+    // 编辑过(内容/摆放基线偏离)才叠加。判定同 textItemUnedited 思路。
+    bool pdfObjLayer = false;             // 载入自工程的 PDF 对象层(矢量/图像)
+    uint64_t pdfCurveBaseSig = 0;         // 矢量层载入基线内容签名(layerVectorSignature)
+    // (#2952 D3/R4) 对象层锚点(序列化 fcc_objidx, 插件提取侧同源): 该层覆盖的
+    // 页内顶层对象序 — 可见性/删除/编辑 → 背景删除集(真图层语义)。
+    std::vector<int> pdfObjIdx;
+    // (#2952 R4) 文本编辑会话标志已删除(textFullBake): 会话谓词改为按页删除集
+    // EditorContext::pageBgRmApplied(背景=原文−被编辑项, 烘焙=被编辑/新建项)
 
     // (#2944) 惰性页背景层标记(瞬态, 不序列化): 全页工程非入口页的 "PDF 背景"
     // 层由显示时异步渲染创建; 切走清 pixels(fcp 保存路径对空像素层自动跳过,
@@ -605,6 +618,17 @@ struct EditorContext {
     int currentEditPage() const;
     // 「插入的新页」id 分配: max(pdfSourcePages, 现存最大 layer.page)+1 → 永不与真实页号重叠
     int allocInsertedPageId() const;
+    // (#15007-3) 全局页重编号: 移动/新增/删除图层(及 undo/redo 恢复)后按图层
+    // 栈序把页组连续化 — 插入页 id 从 pdfSourcePages 起连续重编, 全部图层 page
+    // 与名字 P 前缀重映射, insertedAnchors 锚点链按栈序重建(幂等)。
+    void renumberPages();
+    // (#2952 D3/R4) 全页 want 轻量对账(结构钩子统一入口, renumberPages 各路径
+    // 尾部调用): 每页 editorTextBgSync(页级 want) — want==applied 立即返回(幂等
+    // 零开销), 有变化页发起 #bgrm(收割时该页文本层自动 rebake 对齐)。
+    void bgSyncAllPages();
+    // (#15040/D6) 显示序号命名: 按栈序 ordinal 重写层名 P 前缀(内部 page id
+    // 不动 — 写回/惰性背景/锚链引用稳定); 幂等零写。renumberPages 各路径调用。
+    void renamePagesByOrdinal();
 
     // ---- (#2944) 惰性页背景(全页工程非入口页 bg 按需渲染) ----
     // fcc_edit_source 原始 PDF 路径(载入识别段捕获; 空=非 PDF 工程不启用)。
@@ -612,10 +636,36 @@ struct EditorContext {
     // 插件渲染该页透明底 bg → PNG 路径产出 → 主线程收割解码建层(见 editor.cpp)。
     std::string pdfEditSource;
     int pageBgReqPage = -1;              // 在飞请求页号(-1=无)
+    bool pageBgReqTextless = false;      // (#2951/#2952) 在飞请求为去文字版(#bgnt/
+                                          // #bgrm): 该页已有背景层时收割须替换其像素
+                                          // (旧逻辑"已建层即丢弃"=会话背景永不生效=重影)
+    std::vector<int> pageBgReqRm;        // (#2952 R4) 在飞去文字请求的删除集(objIndex,
+                                          // 升序去重; 空集+#bgnt 语义见 editorTextBgSync)
     std::thread pageBgThread;            // 后台渲染线程(单飞, 短暂自退)
     std::atomic<bool> pageBgDone{false}; // 线程产出标志(结果先写后置, 收割方 join)
     std::string pageBgResult;            // 线程产出的 PNG 路径(空=渲染失败)
     std::set<int> pageBgFailed;          // 失败页号备忘(防无限重试: 插件缺页/渲染失败)
+
+    // (#2952 R4 单一显示谓词状态机) page → 该页背景**已生效**删除的顶层 TEXT
+    // objIndex(升序去重)。画面恒 = 背景(原文 − 删除集) ∪ 文本层烘焙项(被编辑/
+    // 新建项 ∪ 删除集内尚未恢复的过渡项)。rebake 每帧对账: want≠applied → 单飞
+    // #bgrm 请求; 收割成功才改 applied(失败不置=下次 rebake 重试, 无空态)。
+    std::map<int, std::vector<int>> pageBgRmApplied;
+    // (#2952 R4) 该页上次失败的删除集签名(同集不再重试, want 变化即清 — 防拖拽
+    // 逐帧 rebake 反复起线程)
+    std::map<int, uint64_t> pageBgRmFailedSig;
+    // (#2952 D3/R4) 页级对象基线全集(载入时建): page → 该页全部可提取顶层对象序
+    // (文本项 srcRuns.objIndex ∪ 对象层 pdfObjIdx)。editorPageBgWant = 基线 −
+    // {当前存在且可见且未编辑} → 统一 want 源(多层 rebake 不互相 clobber;
+    // 对象层可见性/删除/编辑同走背景删除集=真图层语义)。
+    std::map<int, std::vector<int>> pageBgObjBaseline;
+    // (#2952 D1/R4) 聚焦预取备忘: page → 已预取删除集签名(防重复起线程; 实际
+    // 缓存 PNG 落在插件 .fcc_cache, rm 签名命名幂等)
+    std::map<int, uint64_t> pageBgPrefetchSig;
+    // (#2952 D1) 预取在飞线程(结果丢弃=只为插件缓存 PNG 落盘; 独立于 pageBgThread
+    // 单飞, bridge 侧 s_bridgeMutex 串行化互不冲突)
+    std::thread pageBgPrefetchThread;
+    std::atomic<bool> pageBgPrefetchDone{false};
 
 
     // 来源/备份
@@ -1037,6 +1087,55 @@ bool layerOnDisplayPage(const EditorContext& ctx, const Layer* l);
 // GPU 纹理由消费方 uploadTexture/uploadMaskTexture/ensureLayer*VectorTexture
 // 按需幂等重建 → 全页工程只有当前显示页参与光栅化与上传。
 void layerReleaseDisplayResources(Layer* l);
+
+// (#2951 同源架构) PDF 对象层"未编辑跳过渲染"谓词: 工程载入态=完整整页 PDFium
+// 背景同源态; 未偏离基线(内容签名/摆放)的矢量层与图像层不参与显示/合成渲染
+// (剥离重建再渲染与看图不一致=viewdiff 根因), 编辑过才叠加。实现在 editor.cpp。
+bool pdfObjSkipRender(const Layer* l);
+
+// (#2952 R4) 文本编辑会话背景同步: wantRm=该页被编辑提取项的顶层 TEXT objIndex
+// (升序去重)。与已生效集(pageBgRmApplied)不一致 → 单飞发起 #bgrm<page>:<csv>
+// 请求替换该页背景; 收割成功才置生效集(失败下次 rebake 重试)。消费方=rebakeTextLayer。
+void editorTextBgSync(int page, const std::vector<int>& wantRm);
+// (#2952 R4) 该页背景当前已删除的 objIndex(无记录返回 nullptr) — bakeTextItems
+// 过渡谓词用(undo 把文本改回原文而背景尚未恢复时继续烘焙, 防文字消失)。
+const std::vector<int>* editorTextBgApplied(int page);
+
+// (#2952 D3/R4 页级单一 want 源) 该页对象基线全集(载入时建: 文本项 srcRuns ∪
+// 对象层 pdfObjIdx) − {当前存在且 visible 且未编辑} → 背景删除集 want。
+// 文本项未编辑=textItemUnedited; 对象层未编辑=pdfObjSkipRender(基线未偏离)。
+// 消失(删除层/删项)/隐藏/被编辑 → 对象进删除集 = 真图层语义(可见性即时生效)。
+std::vector<int> editorPageBgWant(int page);
+// (#2952 D3/R4) 页级重同步: editorTextBgSync(page, editorPageBgWant(page)) +
+// 相关文本层 rebake + 场景失效 — 结构/可见性钩子统一入口(layer.set/remove/
+// add/duplicate/merge/undo/redo/眼睛toggle 后调用受影响页)。
+void editorPageBgResync(int page);
+// (#2952 D1 聚焦预取) 点击文本项聚焦时后台预渲染"该项被编辑后"的 rm PNG 到
+// 插件缓存(结果丢弃; 首个键击 editorTextBgSync 发起的 #bgrm 命中缓存 → 收割
+// 即时, 瞬态双叠窗口≈0)。预取集=当前 applied ∪ 该项 objIndex。
+void editorTextBgPrefetch(int page, const std::vector<int>& addRm);
+
+// (#2952 R3/R5) 画布文本直编态: Text 工具激活 + 有焦点文本项 + imgui 未持键盘
+// (WantTextInput/WantCaptureKeyboard=false)。消费方: input_handler processKeyboard
+// (字符类键与 Backspace/Delete 不透传全局 keybind, Esc 归编辑器 R7)、
+// platform_win32 IME 门卫(开启输入法上下文+候选窗跟光标)。
+bool editorTextEditingActive();
+
+// (#2952 R5) 焦点文本项光标屏幕坐标(imgui 坐标系; 无焦点返回 false)。
+bool editorTextCaretScreenPos(float& x, float& y);
+
+// (#2952 验收观测) 画布文本编辑调试态: 光标字节偏移/屏幕位 + IME 开启标志
+// (editor.info 断言面: R2 光标定位、R5 IME 激活)
+void editorTextDebugState(int& bytePos, float& sx, float& sy, bool& imeOn);
+
+// (#2951) RPC 键鼠注入会话: editor_rpc 'input' 投递时置期(默认1.2s, 每次续期),
+// 会话期内 WndProc 丢弃**物理**鼠标消息(imgui事件队列后入者胜 + 后端 focused
+// 时 GetCursorPos 兜底 → 机主鼠标一动就覆盖注入序列, 注入点击命中/焦点建立失效,
+// 监督终验 T2/T3 FAIL 根因)。注入消息在 lParam bit32 打标记放行,
+// GET_X/Y_LPARAM 只用低32位不受影响。实现=editor_rpc.cpp, 消费方=main_dx11 WndProc。
+void rpcInputSessionBegin(long long holdMs);
+bool rpcInputSessionActive();
+bool rpcInputMsgTagged(long long lParam);   // 注入消息标记(lParam bit32)识别
 
 // GPU逐图层渲染: 编辑器模式下在GPU上按序渲染所有可见图层
 // winX/winY/fboW/fboH = 当前FBO视口

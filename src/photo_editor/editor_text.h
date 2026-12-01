@@ -46,6 +46,10 @@ struct TextItem {
     std::vector<TextRunSrc> srcRuns;    // 空 = 用户新建
     std::vector<TextLine> lines;        // 排版结果(写回重建/渲染用)
     uint64_t originHash = 0;            // 提取时刻内容签名(未编辑判定)
+    std::string baseText;               // (#2952 R1) 提取基线文本: text==baseText
+                                        // 且无 \n ⇒ 单行不重排(GDI 量宽不得截断
+                                        // PDF 原文行=消灭莫名换行); 序列化 BT,
+                                        // 不参与量化签名/插件写回判定
 };
 
 // ---- fcc_textboxes 属性串编解码(与插件 pdf_text_format 兼容) ----
@@ -59,8 +63,18 @@ uint64_t textItemsQuantHash(const std::vector<TextItem>& items);
 bool textItemUnedited(const TextItem& it);
 
 // ---- 排版: 按框宽自动换行(\n 强制), 填 it.lines(画布像素坐标)
+// (#2952 R1) 提取项(srcRuns 非空)且 text==baseText 且无 \n → 单行不重排
+// (GDI 量宽不得截断 PDF 原文行); 编辑后按原框宽 w + 原字号重排
 // canvasW/H=画布像素尺寸; 返回行数
 int layoutTextItem(TextItem& it, int canvasW, int canvasH);
+
+// (#2952 R1) 首行基线(画布像素): 提取项按 PDF ink bbox(y=墨顶, h=墨高)×
+// 字体 ascent/(ascent+descent) 比例还原; 新建项 y + 0.8em(与排版同源)
+float textItemBaselinePx(const TextItem& it, int canvasH);
+
+// ---- (#2951) 行内前缀测宽: 同款 GDI 字体(makeItemFont)量 UTF-8 前缀宽
+// (光标定位用, 与排版/烘焙字形链路一致); it.fontSizePx=字号
+float textItemMeasureWidth(const TextItem& it, const std::string& utf8Prefix);
 
 // ---- 像素烘焙: 一个 item → RGBA8 直插画布(CPU 合成, 含阴影/加边特效)
 // rgba=画布缓冲(W*H*4, straight alpha); 复用 renderTextToLayer 的 GDI 字形思路
@@ -68,7 +82,12 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH);
 void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it);
 
 // ---- 整层文本: 缓冲清零后逐项排版+烘焙(W*H*4 RGBA8 straight alpha)
-void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H);
+// (#2952 R4 单一显示谓词状态机) 烘焙项 = 用户新建项(srcRuns 空) ∪ 已编辑提取项
+// (签名偏离基线) ∪ "背景已删但项回到未编辑态"的过渡项(bgApplied 含其 objIndex,
+// undo 期防文字消失)。未编辑提取项不烘焙: 原文由背景层 PDFium 同源渲染
+// (与看图逐像素一致, 不许重排)。写回不受影响(boxes 全量序列化)。
+void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H,
+                   const std::vector<int>* bgApplied = nullptr);
 
 // base64(编码兼容件)
 std::string b64Encode(const void* data, size_t len);

@@ -38,6 +38,7 @@
 #include "../music_control_panel.h"
 #include "../curve.h"
 #include "../adaptive_quality.h"   // (#2678) aq::shadowOff: 场景纹理阴影环
+#include "../font_registry.h"      // (#2951) startFontScan: 编辑器进入时保证字体注册表可用
 #include "../cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../thumb_gen_cli.h"      // (#13677) 保存后强制重建磁盘缩略图缓存
 #include "../plugins/plugin_host.h" // (#13677) 应用内预览条缩略图缓存失效+重排
@@ -622,6 +623,14 @@ void Layer::uploadTexture() {
     // (#2750) 蒙版层像素内容代数: 消费方(调色范围/显示)实时重渲信号
     if (isMaskLayer && didUpload) ++maskRev;
     texDirty = false;
+    // (#2951 根修) GPU纹理内容代数变化 ⇒ 场景必须重画: 图层面板缩略图行
+    // (editor_ui.cpp:7695)等 UI 侧上传会吃掉 texDirty 却不置场景脏区, 渲染循环
+    // 的 `if(!sceneDirtyValid) return` 于是恒跳过 → sceneTex 停在旧帧
+    // (风主实测"键入文字不上屏": CPU像素/纹理已是新内容, 屏幕不更新)
+    if (didUpload && g_ctx.active) {
+        g_ctx.markSceneDirtyFull();
+        g_ctx.compositeDirty = true;   // getCompositeTexture(导出/备份)缓存同步失效
+    }
 }
 
 void Layer::uploadMaskTexture() {
@@ -920,11 +929,286 @@ int EditorContext::allocInsertedPageId() const {
     return m;   // >= pdfSourcePages → 与真实页号永不重叠(写回据此新建页)
 }
 
+// (#15007-3) 全局页重编号: 页归属文档的移动/新增/删除图层后调用(undo/redo
+// 恢复后亦调, 自愈锚点链)。按图层栈序(=文档序)把页组连续化:
+//  - 真实页(0..pdfSourcePages-1) id/顺序不动(惰性背景/写回签名表引用稳定);
+//  - 插入页(>=pdfSourcePages)按栈序首次出现重新连续编号(pdfSourcePages,+1,...),
+//    消除删除产生的 id 空洞; 锚表中已无图层的插入页条目随之清除;
+//  - 全部图层 page 重映射, 名字 P 前缀按新 id 重建(剥离旧前缀防叠加);
+//  - insertedAnchors 整体重建: 每个插入页锚 = 栈序中其后首个真实页 id
+//    (无 → lastReal+1, 越界 → -1 末尾)。真实页原序 + 插入页按 id 升序插到
+//    锚前(写回布局算法) ⇒ 精确复现栈序文档序(锚=真实页 id, 升序处理时恒已就位);
+//  - 幂等: 新 id 全等旧 id 且锚点链一致 → 不写不动(防多余改名/锚重置)。
+// (#2952 D3/R4) 全页 want 轻量对账(结构钩子): 每页 sync — want==applied 立即
+// 返回(幂等零开销); 有变化页发起 #bgrm(收割时该页文本层自动 rebake)。
+// 消费方=renumberPages 各路径尾部(结构/undo/redo 全走该钩子)。
+void EditorContext::bgSyncAllPages() {
+    if (pdfSourcePages <= 0) return;
+    for (int pg = 0; pg < pdfSourcePages; pg++)
+        editorTextBgSync(pg, editorPageBgWant(pg));
+}
+
+// (#15040/D6) 显示序号命名: 按栈序给页组编 ordinal(首见次序 1..N), 层名前缀
+// P{ordinal} — 插入新页(当前编辑页组顶之后, 见 addLayerOnNewPage)后其栈序
+// 后方全部页组显示序号顺移+1(如当前页 P3 → 新页 P4、原 P4 组→P5…);
+// 内部 l->page(写回布局/惰性背景请求/锚点链引用)不动。幂等: 全部层
+// 前缀已=期望 ordinal → 零写。
+void EditorContext::renamePagesByOrdinal() {
+    std::map<int, int> ordinalOf;   // 页 id → 显示序号(栈序首见)
+    int ord = 0;
+    for (auto& l : layers) {
+        if (!l) continue;
+        int p = l->page >= 0 ? l->page : pdfEditPage;
+        if (p < 0 || ordinalOf.count(p)) continue;
+        ordinalOf[p] = ++ord;
+    }
+    bool need = false;
+    for (auto& l : layers) {
+        if (!l) continue;
+        int p = l->page >= 0 ? l->page : pdfEditPage;
+        auto o = ordinalOf.find(p);
+        if (o == ordinalOf.end()) continue;
+        const std::string want = "P" + std::to_string(o->second) + " ";
+        if (l->name.compare(0, want.size(), want) != 0) { need = true; break; }
+    }
+    if (!need) return;
+    for (auto& l : layers) {
+        if (!l) continue;
+        int p = l->page >= 0 ? l->page : pdfEditPage;
+        auto o = ordinalOf.find(p);
+        if (o == ordinalOf.end()) continue;
+        l->name = "P" + std::to_string(o->second) + " " + layerNameStripPage(l->name);
+    }
+    for (int i = 0; i < (int)layers.size(); i++)
+        if (layers[i]) layers[i]->name = ensureUniqueName(layers[i]->name, i);
+    dbgPrint("[editor] (#15040) 页显示序号重命名: %zu 页组\n", ordinalOf.size());
+}
+
+void EditorContext::renumberPages() {
+    if (!pageMode() || pdfSourcePages <= 0) return;
+    std::map<int, int> remap;            // 旧插入页 id → 新 id(栈序首见分配)
+    std::map<int, int> newAnchorOfOld;   // 旧插入页 id → 重建锚(真实页 id 或 -1)
+    std::vector<int> pending;            // 待定锚的插入页组(旧 id, 首见序)
+    int next = pdfSourcePages;
+    int lastReal = -1;                   // 栈序中最后见过的真实页
+    for (auto& l : layers) {
+        if (!l) continue;
+        int p = l->page >= 0 ? l->page : pdfEditPage;
+        if (p < 0) continue;
+        if (p < pdfSourcePages) {        // 真实页组: 结算 pending 组的锚
+            for (int old : pending) newAnchorOfOld[old] = p;
+            pending.clear();
+            lastReal = p;
+        } else if (!remap.count(p)) {    // 插入页组首见: 分配新 id
+            remap[p] = next++;
+            pending.push_back(p);
+        }
+    }
+    for (int old : pending)              // 尾部插入页组: 锚=下一真实页/末尾
+        newAnchorOfOld[old] = (lastReal + 1 < pdfSourcePages) ? lastReal + 1 : -1;
+    if (remap.empty()) {                 // 无插入页: 清残留锚表即可
+        if (!insertedAnchors.empty()) insertedAnchors.clear();
+        bgSyncAllPages();   // (#2952 D3/R4) 结构钩子: 全页 want 轻量对账(幂等)
+        renamePagesByOrdinal();   // (#15040/D6) 显示序号命名(页组顺序仍可能变)
+        return;
+    }
+    // 幂等检查: id 全等 + 锚点链(键为旧 id, 幂等时新旧 id 相同)一致 → 不动
+    bool idSame = true;
+    for (auto& kv : remap) if (kv.first != kv.second) { idSame = false; break; }
+    if (idSame && newAnchorOfOld.size() == insertedAnchors.size()) {
+        bool anchorSame = true;
+        for (auto& kv : newAnchorOfOld) {
+            auto it = insertedAnchors.find(kv.first);
+            if (it == insertedAnchors.end() || it->second != kv.second) {
+                anchorSame = false; break;
+            }
+        }
+        if (anchorSame) {
+            bgSyncAllPages();   // (#2952 D3/R4) 幂等跳过改名, 结构钩子仍对账
+            renamePagesByOrdinal();   // (#15040/D6) id未变但栈序可能变(页组移动)
+            return;
+        }
+    }
+    // 锚点重建: 键换新 id(锚=真实页 id/-1 无需映射)
+    std::map<int, int> rebuilt;
+    for (auto& kv : newAnchorOfOld) rebuilt[remap[kv.first]] = kv.second;
+    insertedAnchors = std::move(rebuilt);
+    // 图层 page/名字 P 前缀按新 id 重建
+    for (auto& l : layers) {
+        if (!l) continue;
+        int p = l->page >= 0 ? l->page : pdfEditPage;
+        auto r = remap.find(p);
+        if (r == remap.end()) continue;
+        l->page = r->second;
+        l->name = layerPagePrefix(r->second) + layerNameStripPage(l->name);
+    }
+    // 同页基名冲突兜底(P 前缀重排后唯一性)
+    for (int i = 0; i < (int)layers.size(); i++)
+        if (layers[i]) layers[i]->name = ensureUniqueName(layers[i]->name, i);
+    renamePagesByOrdinal();   // (#15040/D6) 显示序号命名(栈序 ordinal, 内部 id 不动)
+    bgSyncAllPages();   // (#2952 D3/R4) 结构钩子: 重编号后全页 want 对账
+    dbgPrint("[editor] (#15007) 页重编号: %zu 插入页连续化, 真实页 %d\n",
+             remap.size(), pdfSourcePages);
+}
+
 bool layerOnDisplayPage(const EditorContext& ctx, const Layer* l) {
     if (!l || !ctx.pageMode()) return true;
     int cur = ctx.currentEditPage();
     if (cur < 0) return true;
     return l->page >= 0 ? l->page == cur : ctx.pdfEditPage == cur;
+}
+// (#2951 同源架构) PDF 对象层"未编辑跳过渲染"(见 editor.h 声明): 工程载入态=
+// 完整整页 PDFium 背景同源态, 未偏离基线的对象层重复渲染=与看图 viewdiff。
+// 图像层: pdfImgEdited/摆放(off/scale/rot)偏离基线 = 已编辑;
+// 矢量层: layerVectorSignature(锚点+样式内容签名)偏离载入基线 = 已编辑。
+bool pdfObjSkipRender(const Layer* l) {
+    if (!l || !l->pdfObjLayer || l->pageBgStratum) return false;
+    if (l->pdfImage) {
+        if (l->pdfImgEdited) return false;
+        return std::abs(l->offsetX - l->pdfImgBaseOffX) < 0.5 &&
+               std::abs(l->offsetY - l->pdfImgBaseOffY) < 0.5 &&
+               std::abs(l->scaleX - l->pdfImgBaseScaleX) < 1e-4 &&
+               std::abs(l->scaleY - l->pdfImgBaseScaleY) < 1e-4 &&
+               std::abs(l->rotation - l->pdfImgBaseRot) < 1e-4;
+    }
+    if (l->isCurveLayer && l->isVectorLayer)
+        return layerVectorSignature(*l) == l->pdfCurveBaseSig;
+    return false;
+}
+
+// (#2952 R4 单一显示谓词状态机) 会话背景同步(见 editor.h 声明): wantRm=该页被
+// 编辑提取项的顶层 TEXT objIndex(升序去重)。与已生效集不同 → 单飞发起
+// "#bgrm<page>:<csv>" 请求替换背景(该页原文减去被编辑项); 收割成功才置生效集。
+// want==applied → 零请求(画面=背景∪烘焙, 稳定); 同一 want 失败一次即停重试
+// (防拖拽逐帧风暴), want 变化则清备忘重来。
+void editorTextBgSync(int page, const std::vector<int>& wantRmIn) {
+    auto& ctx = g_ctx;
+    if (page < 0 || page >= ctx.pdfSourcePages) return;
+    std::vector<int> want = wantRmIn;
+    std::sort(want.begin(), want.end());
+    want.erase(std::unique(want.begin(), want.end()), want.end());
+    auto itApplied = ctx.pageBgRmApplied.find(page);
+    const std::vector<int> applied =
+        itApplied != ctx.pageBgRmApplied.end() ? itApplied->second : std::vector<int>();
+    if (want == applied) return;                       // 已一致: 无需请求
+    uint64_t sig = 14695986419422450485ULL;
+    for (int v : want) { sig ^= (uint64_t)(unsigned)v; sig *= 1099511628211ULL; }
+    if (ctx.pageBgRmFailedSig[page] == sig) return;    // 同集已失败: 等 want 变化
+    if (ctx.pdfEditSource.empty() || ctx.canvasW <= 0 || ctx.canvasH <= 0) return;
+    if (ctx.pageBgReqPage >= 0) return;                // 单飞被占: 下次 rebake 重试
+    std::string csv;
+    for (size_t i = 0; i < want.size(); i++) { if (i) csv += ","; csv += std::to_string(want[i]); }
+    std::string req = ctx.pdfEditSource + "#bgrm" + std::to_string(page) + ":" + csv;
+    ctx.pageBgReqPage = page;
+    ctx.pageBgReqTextless = true;   // 去文字版: 收割须替换既有背景层
+    ctx.pageBgReqRm = std::move(want);
+    ctx.pageBgResult.clear();
+    ctx.pageBgDone.store(false);
+    ctx.pageBgThread = std::thread([req, page, &ctx]() {
+        char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+        std::string out;
+        if (res) { out = res; free(res); }
+        ctx.pageBgResult = out;                 // 先写
+        ctx.pageBgDone.store(true);             // 后置(收割方据此读)
+    });
+    ctx.pageBgFailed.erase(page);   // (#2952) 会话请求覆盖"无背景"失败备忘(页可恢复)
+    dbgPrint("[editor] (#2952) 会话背景删除集请求: P%d rm=%s\n", page + 1, csv.c_str());
+}
+
+// (#2952 R4) 该页已生效删除集(无记录/空集返回 nullptr)
+const std::vector<int>* editorTextBgApplied(int page) {
+    auto& ctx = g_ctx;
+    auto it = ctx.pageBgRmApplied.find(page);
+    return it != ctx.pageBgRmApplied.end() && !it->second.empty() ? &it->second : nullptr;
+}
+
+// (#2952 D3/R4 页级单一 want 源) 基线 − {当前存在且 visible 且未编辑}:
+//   文本项: 未编辑(textItemUnedited) → objIndex 留背景; 被编辑/项被删除/层
+//           不可见 → 进删除集(背景剥除原文=消除 D2 残留/层隐藏原文)
+//   对象层: 未偏离基线(pdfObjSkipRender) 且 visible → 留背景; 被编辑(偏离
+//           基线=层叠加渲染)/层被删除/不可见 → 进删除集(背景剥除=可见性
+//           即时生效, 真图层语义=D3)
+// rebake 每帧对账(editorTextBgSync), 单飞被占时下一帧自动重试。
+std::vector<int> editorPageBgWant(int page) {
+    auto& ctx = g_ctx;
+    auto itB = ctx.pageBgObjBaseline.find(page);
+    if (itB == ctx.pageBgObjBaseline.end() || itB->second.empty()) return {};
+    std::vector<int> alive;   // 留在背景(未编辑且可见)的对象
+    for (const auto& ly : ctx.layers) {
+        if (!ly || ly->page != page) continue;
+        if (ly->isTextLayer) {
+            if (!ly->visible) continue;   // 层不可见: 全部项原文进删除集
+            for (const auto& it : ly->textItems) {
+                if (!fccedit::textItemUnedited(it)) continue;   // 被编辑→进删除集
+                for (const auto& r : it.srcRuns)
+                    if (r.objIndex >= 0) alive.push_back(r.objIndex);
+            }
+        } else if (ly->pdfObjLayer) {
+            if (!ly->visible) continue;   // 不可见: 对象进删除集(可见性即时生效)
+            if (!pdfObjSkipRender(ly.get()))   // 基线偏离=已编辑叠加→背景剥除
+                continue;
+            for (int v : ly->pdfObjIdx)
+                if (v >= 0) alive.push_back(v);
+        }
+    }
+    std::sort(alive.begin(), alive.end());
+    alive.erase(std::unique(alive.begin(), alive.end()), alive.end());
+    std::vector<int> want;
+    std::set_difference(itB->second.begin(), itB->second.end(),
+                        alive.begin(), alive.end(), std::back_inserter(want));
+    return want;
+}
+
+// (#2952 D3/R4) 页级重同步: 统一 want 源 → editorTextBgSync + 该页全部文本层
+// rebake(烘焙集含 bgApplied 过渡谓词) + 场景失效。结构/可见性钩子入口
+// (layer.set/remove/add/duplicate/merge/undo/redo/眼睛 toggle 后调受影响页)。
+void editorPageBgResync(int page) {
+    auto& ctx = g_ctx;
+    if (page < 0 || page >= ctx.pdfSourcePages) return;
+    editorTextBgSync(page, editorPageBgWant(page));
+    for (const auto& ly : ctx.layers) {
+        if (!ly || !ly->isTextLayer || ly->page != page) continue;
+        if (ly->textItems.empty() && ly->pixels.empty()) continue;
+        editorTextRebakeLayer(ly.get());
+    }
+    ctx.markDirty();
+    ctx.compositeDirty = true;
+    ctx.markSceneDirtyFull();
+    g_viewer.needsUpdate = true;
+}
+
+// (#2952 D1 聚焦预取) 点击文本项聚焦 → 后台预渲染"该项被编辑后"的 #bgrm PNG
+// 到插件缓存(结果丢弃; 插件缓存按 rm 签名命名幂等)。首个键击 editorTextBgSync
+// 发起同集请求时命中缓存 → 收割即时, 瞬态双叠窗口≈0。
+void editorTextBgPrefetch(int page, const std::vector<int>& addRm) {
+    auto& ctx = g_ctx;
+    if (page < 0 || page >= ctx.pdfSourcePages || ctx.pdfEditSource.empty()) return;
+    std::vector<int> want = editorPageBgWant(page);
+    for (int v : addRm)
+        if (v >= 0) want.push_back(v);
+    std::sort(want.begin(), want.end());
+    want.erase(std::unique(want.begin(), want.end()), want.end());
+    uint64_t sig = 14695986419422450485ULL;
+    for (int v : want) { sig ^= (uint64_t)(unsigned)v; sig *= 1099511628211ULL; }
+    auto it = ctx.pageBgPrefetchSig.find(page);
+    if (it != ctx.pageBgPrefetchSig.end() && it->second == sig) return;   // 同集已预取
+    if (ctx.pageBgPrefetchThread.joinable()) {
+        if (!ctx.pageBgPrefetchDone.load()) return;   // 在飞: 不排队(防拖拽反复起)
+        ctx.pageBgPrefetchThread.join();
+    }
+    ctx.pageBgPrefetchSig[page] = sig;
+    ctx.pageBgPrefetchDone.store(false);
+    std::string csv;
+    for (size_t i = 0; i < want.size(); i++) {
+        if (i) csv += ",";
+        csv += std::to_string(want[i]);
+    }
+    std::string req = ctx.pdfEditSource + "#bgrm" + std::to_string(page) + ":" + csv;
+    ctx.pageBgPrefetchThread = std::thread([req, &ctx]() {
+        char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+        if (res) free(res);   // 结果丢弃: 只为插件缓存 PNG 落盘(签名命名幂等)
+        ctx.pageBgPrefetchDone.store(true);
+    });
 }
 
 // (#14960 规则5·惰性资源) 非显示页图层不保留显示期 GPU/CPU 资源: 全页工程
@@ -1017,13 +1301,13 @@ static void resizeRgbaBilinear(const std::vector<uint8_t>& src, int sw, int sh,
 // 该页是否已有背景层: 惰性层(pageBgStratum, 含工程带入打标)须像素在位才算
 // (空=pending, 触发惰性渲染补齐) — 仅名字匹配不算(bridge 提取的空壳槽层
 // 名字恒匹配, 若不看像素会短路惰性请求 → 背景永不补齐)
+// (#15040/D6) 名字匹配放宽为 name contains "PDF 背景"(页过滤 l->page==page
+// 已先行): 显示序号 ordinal 命名后 P 前缀不再等于 page+1
 static bool pageHasBackgroundLayer(const EditorContext& ctx, int page) {
-    std::string pfx = "P" + std::to_string(page + 1) + " ";
     for (const auto& l : ctx.layers) {
         if (!l || l->page != page) continue;
         if (l->pageBgStratum) return !l->pixels.empty();
-        if (l->name.compare(0, pfx.size(), pfx) == 0 &&
-            l->name.find("PDF 背景") != std::string::npos)
+        if (l->name.find("PDF 背景") != std::string::npos)
             return !l->pixels.empty();   // 工程带入层同样须像素在位
     }
     return false;
@@ -1031,9 +1315,15 @@ static bool pageHasBackgroundLayer(const EditorContext& ctx, int page) {
 
 // 文档切换/重载: 取消在飞请求(线程 join)+清失败备忘(新文档页号语义重置)
 static void cancelPageBgRequest(EditorContext& ctx) {
+    if (ctx.pageBgPrefetchThread.joinable()) {   // (#2952 D1) 预取线程收割
+        ctx.pageBgPrefetchThread.join();
+        ctx.pageBgPrefetchDone.store(false);
+    }
     if (ctx.pageBgReqPage >= 0) {
         if (ctx.pageBgThread.joinable()) ctx.pageBgThread.join();
         ctx.pageBgReqPage = -1;
+        ctx.pageBgReqTextless = false;   // (#2951) 在飞标记随请求作废
+        ctx.pageBgReqRm.clear();         // (#2952) 在飞删除集随请求作废
         ctx.pageBgResult.clear();
         ctx.pageBgDone.store(false);
     }
@@ -1051,11 +1341,19 @@ static void pollPageBackground(EditorContext& ctx) {
         ctx.pageBgResult.clear();
         ctx.pageBgReqPage = -1;
         ctx.pageBgDone.store(false);
+        bool textless = ctx.pageBgReqTextless;   // (#2951/#2952) 收割去文字版(#bgnt/#bgrm)
+        ctx.pageBgReqTextless = false;
+        std::vector<int> reqRm = std::move(ctx.pageBgReqRm);   // (#2952) 请求删除集
+        ctx.pageBgReqRm.clear();
+        uint64_t rmSig = 14695986419422450485ULL;
+        for (int v : reqRm) { rmSig ^= (uint64_t)(unsigned)v; rmSig *= 1099511628211ULL; }
         if (png.empty()) {
             ctx.pageBgFailed.insert(page);   // 插件渲染失败 → 备忘防重试风暴
+            if (textless) ctx.pageBgRmFailedSig[page] = rmSig;   // (#2952) 同集不再重试
             dbgPrint("[editor] (#2944) 惰性背景渲染失败: P%d\n", page + 1);
-        } else if (pageHasBackgroundLayer(ctx, page) || ctx.canvasW <= 0 || ctx.canvasH <= 0) {
-            // 收割期间该页已建层/画布失效 → 丢弃(缓存目录 PNG 幂等复用)
+        } else if (ctx.canvasW <= 0 || ctx.canvasH <= 0 ||
+                   (!textless && pageHasBackgroundLayer(ctx, page))) {
+            // 画布失效 / 常规请求且该页已建层 → 丢弃(缓存目录 PNG 幂等复用)
         } else {
             std::vector<uint8_t> fdata;
             int lw = 0, lh = 0;
@@ -1064,23 +1362,35 @@ static void pollPageBackground(EditorContext& ctx) {
                 fcp::decodeLayerRGBA(fdata.data(), fdata.size(), lw, lh, rgba) &&
                 lw > 0 && lh > 0) {
                 // 复用已清空的旧惰性层(切走释放 pixels 后切回), 否则新建
+                // (#15040/D6) 名字匹配放宽 contains(页过滤先行, ordinal 命名)
                 Layer* reuse = nullptr;
-                for (auto& l : ctx.layers)
-                    if (l && l->pageBgStratum && l->page == page && l->pixels.empty())
-                        { reuse = l.get(); break; }
+                for (auto& l : ctx.layers) {
+                    if (!l || l->page != page) continue;
+                    bool isBg = l->pageBgStratum ||
+                                (l->name.find("PDF 背景") != std::string::npos);
+                    // (#2951) 去文字版请求: 既有背景层(像素非空)整体替换;
+                    // 常规请求: 仅复用切走清空后的空惰性层
+                    if (isBg && (textless || l->pixels.empty())) { reuse = l.get(); break; }
+                }
                 if (reuse) {
                     reuse->w = ctx.canvasW;
                     reuse->h = ctx.canvasH;
                     if (lw == ctx.canvasW && lh == ctx.canvasH) {
-                        reuse->pixels.resize(rgba.size());   // 切走清空后需重分配
-                        std::memcpy(reuse->pixels.data(), rgba.data(), rgba.size());
+                        // 整体替换(assign: 覆盖既有内容并重分配, 去文字版生效的关键)
+                        reuse->pixels.assign(rgba.begin(), rgba.end());
                     } else {
                         resizeRgbaBilinear(rgba, lw, lh, reuse->pixels, ctx.canvasW, ctx.canvasH);
                     }
                     reuse->texDirty = true;
                     reuse->dirtyRectValid = false;
+                    reuse->markFullChange();
+                    ctx.compositeDirty = true;
                     ctx.markSceneDirtyFull();
-                    dbgPrint("[editor] (#2944) 惰性背景回填: P%d %dx%d\n", page + 1, lw, lh);
+                    g_viewer.needsUpdate = true;
+                    if (textless) ctx.pageBgRmApplied[page] = reqRm;   // (#2952) 删除集生效
+                    dbgPrint("[editor] (#%s) %s背景回填: P%d %dx%d\n",
+                             textless ? "2952" : "2944", textless ? "去文字" : "惰性",
+                             page + 1, lw, lh);
                 } else {
                     std::string nm = ctx.ensureUniqueName(
                         "P" + std::to_string(page + 1) + " PDF 背景", -1);
@@ -1126,8 +1436,17 @@ static void pollPageBackground(EditorContext& ctx) {
                     ctx.sceneValid = false;
                     ctx.markSceneDirtyFull();
                     g_viewer.needsUpdate = true;
+                    if (textless) ctx.pageBgRmApplied[page] = reqRm;   // (#2952) 删除集生效
                     dbgPrint("[editor] (#2944) 惰性背景建层: P%d %dx%d @%d\n",
                              page + 1, lw, lh, pos);
+                }
+                // (#2952 D3/R4) 去文字版收割成功: 该页文本层 rebake — 烘焙集与
+                // 新背景对齐(bgApplied 内过渡项停烘焙, 恒等式即时成立无残帧)
+                if (textless) {
+                    for (auto& ly : ctx.layers) {
+                        if (!ly || !ly->isTextLayer || ly->page != page) continue;
+                        if (!ly->textItems.empty()) editorTextRebakeLayer(ly.get());
+                    }
                 }
             } else {
                 ctx.pageBgFailed.insert(page);   // PNG 解码失败 → 备忘
@@ -1141,8 +1460,23 @@ static void pollPageBackground(EditorContext& ctx) {
         if (dp >= 0 && dp < ctx.pdfSourcePages &&
             ctx.pageBgFailed.find(dp) == ctx.pageBgFailed.end() &&
             !pageHasBackgroundLayer(ctx, dp)) {
-            std::string req = ctx.pdfEditSource + "#bg" + std::to_string(dp);
+            // (#2952 R4) 该页处于文本会话(已生效删除集非空) → 重建须用 #bgrm
+            // 同删除集(切页释放像素后重建若用 #bg 会把被编辑项原文带回=重影)
+            std::string req;
+            auto rmIt = ctx.pageBgRmApplied.find(dp);
+            if (rmIt != ctx.pageBgRmApplied.end() && !rmIt->second.empty()) {
+                std::string csv;
+                for (size_t i = 0; i < rmIt->second.size(); i++) {
+                    if (i) csv += ",";
+                    csv += std::to_string(rmIt->second[i]);
+                }
+                req = ctx.pdfEditSource + "#bgrm" + std::to_string(dp) + ":" + csv;
+                ctx.pageBgReqRm = rmIt->second;
+            } else {
+                req = ctx.pdfEditSource + "#bg" + std::to_string(dp);
+            }
             ctx.pageBgReqPage = dp;
+            ctx.pageBgReqTextless = (rmIt != ctx.pageBgRmApplied.end() && !rmIt->second.empty());
             ctx.pageBgResult.clear();
             ctx.pageBgDone.store(false);
             ctx.pageBgThread = std::thread([req, dp, &ctx]() {
@@ -1269,14 +1603,15 @@ Layer* EditorContext::addLayerAt(int idx, const std::string& name, int w, int h)
     activeLayerIdx = idx;
     multiSelectIndices.clear();   // 新建即单选新层
     sanitizeSelection();
+    renumberPages();   // (#15007-3) 新增后全局重编号(组内插入幂等, 自愈残留)
     markDirty();
     return ptr;
 }
 
-// (#14960 规则4·父#2923修订2) Ctrl+新建图层: 新页位于选中页**之前**(文档序,
-// 即风主"选中首页上方"的最终语义: 目标=新页插在选中首页之前, 原选中页后移);
-// 栈序=文档序升序 → 新层插到 cur 页图层组的**下方**(组底之前, 即cur组与前
-// 一页组之间); 锚点 insertedAnchors[newId]=cur(写回把新页插到 cur 页之前)。
+// (#14960规则4·#15013风主修订) Ctrl+新建图层: 新页位于选中页**上方**(图层栈
+// 上方/文档序之后, 即"插入选中第一个页面上方的新页面"); 栈序=文档序升序 →
+// 新层插到 cur 页图层组的**上方**(组顶之后, 即cur组与后一页组之间);
+// 初始锚=cur(renumberPages 按栈序立即重建为"其后首个真实页", 语义自洽)。
 // 非页归属文档退化为普通新建。
 Layer* EditorContext::addLayerOnNewPage(const std::string& name, int w, int h) {
     if (!pageMode()) return addLayerAt(activeLayerIdx + 1, name, w, h);
@@ -1285,23 +1620,24 @@ Layer* EditorContext::addLayerOnNewPage(const std::string& name, int w, int h) {
     int cur = currentEditPage();
     if (cur < 0) cur = pdfEditPage;
     int newId = allocInsertedPageId();
-    int groupBottom = -1;   // cur 页图层组的最底层(最小下标)=新层的插入位置(其下方)
+    int groupTop = -1;   // cur 页图层组的最顶层(最大下标) → 新层插其上方(组顶之后)
     for (int i = 0; i < (int)layers.size(); i++) {
         auto& l = layers[i];
         if (!l) continue;
         int p = l->page >= 0 ? l->page : pdfEditPage;
-        if (p == cur && groupBottom < 0) groupBottom = i;
+        if (p == cur) groupTop = i;
     }
-    int pos = groupBottom >= 0 ? groupBottom : std::min(activeLayerIdx + 1, (int)layers.size());
+    int pos = groupTop >= 0 ? groupTop + 1 : std::min(activeLayerIdx + 1, (int)layers.size());
     std::string nm = layerPagePrefix(newId) + layerNameStripPage(name);
     auto newLayer = std::make_unique<Layer>(ensureUniqueName(nm, -1), w, h);
     newLayer->page = newId;
     Layer* ptr = newLayer.get();
     layers.insert(layers.begin() + pos, std::move(newLayer));
-    insertedAnchors[newId] = cur;   // 锚点: 新页在文档中插到 cur 页之前(-1=末尾)
+    insertedAnchors[newId] = cur;   // 初始锚(renumber按栈序重建: 新页上方后首个真实页)
     activeLayerIdx = pos;
     multiSelectIndices.clear();
     sanitizeSelection();
+    renumberPages();   // (#15007-3) 新增插入页后全局重编号(幂等, id/锚/前缀统一)
     markDirty();
     dbgPrint("[editor] (#14960) Ctrl新建→插入新页 id=%d 锚点=%d 栈位置=%d\n", newId, cur, pos);
     return ptr;
@@ -1328,6 +1664,7 @@ bool EditorContext::deleteLayer(int idx) {
         if (!any && delPage >= pdfSourcePages)
             dbgPrint("[editor] (#14960) 插入页 id=%d 已无图层 → 可复用\n", delPage);
     }
+    renumberPages();   // (#15007-3) 删除后全局重编号(页组连续化/锚重建/名前缀)
     markDirty();
     return true;
 }
@@ -1469,6 +1806,7 @@ void EditorContext::mergeVisible() {
     }
     multiSelectIndices.clear();   // 图层重建: 多选全部失效
     sanitizeSelection();
+    renumberPages();   // (#15007-3) 合并可见删除当前页全部层后全局重编号(幂等)
     g_viewer.needsUpdate = true;  // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
@@ -1708,7 +2046,8 @@ bool EditorContext::mergeSelectedLayers() {
         ml->pixels.assign((size_t)canvasW * canvasH * 4, 0);
         for (auto& m : g)
             for (const auto& it : m.second->textItems) ml->textItems.push_back(it);
-        fccedit::bakeTextItems(ml->textItems, ml->pixels.data(), canvasW, canvasH);
+        fccedit::bakeTextItems(ml->textItems, ml->pixels.data(), canvasW, canvasH,
+                               editorTextBgApplied(g[0].second ? g[0].second->page : pdfEditPage));
         ml->texDirty = true;
         ml->histId = g[0].second->histId;                       // 继承首个源层身份
         ml->markChangeRect(0, 0, canvasW - 1, canvasH - 1);
@@ -1743,6 +2082,7 @@ bool EditorContext::mergeSelectedLayers() {
     if (newActiveIdx >= 0) activeLayerIdx = newActiveIdx;
     sanitizeSelection();   // (#2745) 结构重排后选中/活动层一致性自愈
     if (!merged) return false;   // 无同类产物=结构未变: 调用方不入历史
+    renumberPages();   // (#15007-3) 合并删除源层后全局重编号(幂等: 插入页组连续化/名前缀)
     g_viewer.needsUpdate = true; // (#2739) GPU合成后显示实时刷新
     markDirty();
     return true;
@@ -1796,7 +2136,8 @@ void EditorContext::mergeDown(int idx) {
             for (auto& it : top->textItems) botL->textItems.push_back(it);
             if (botL->w != canvasW || botL->h != canvasH) { botL->w = canvasW; botL->h = canvasH; }
             botL->pixels.assign((size_t)canvasW * canvasH * 4, 0);
-            fccedit::bakeTextItems(botL->textItems, botL->pixels.data(), canvasW, canvasH);
+            fccedit::bakeTextItems(botL->textItems, botL->pixels.data(), canvasW, canvasH,
+                                   editorTextBgApplied(tp));
             botL->texDirty = true;
             botL->markFullChange();
             layers.erase(layers.begin() + idx);
@@ -1807,6 +2148,7 @@ void EditorContext::mergeDown(int idx) {
             else if (activeLayerIdx > idx) activeLayerIdx--;
             fixupSelectionAfterRemoval(idx);
             sanitizeSelection();
+            renumberPages();   // (#15007-3) 合并删除文本层后全局重编号(幂等)
             markDirty();
             return;
         }
@@ -1890,6 +2232,7 @@ void EditorContext::mergeDown(int idx) {
     else if(activeLayerIdx>idx) activeLayerIdx--;
     fixupSelectionAfterRemoval(idx);   // 多选索引随删除同步
     sanitizeSelection();
+    renumberPages();   // (#15007-3) 合并删除层后全局重编号(幂等: 页组连续化/名前缀)
     g_viewer.needsUpdate = true;       // (#2739) GPU合成后显示实时刷新
     markDirty();
 }
@@ -1943,6 +2286,7 @@ void EditorContext::moveLayer(int from, int to, bool crossPage) {
             setLayerPage(*this, mv, p0);   // 隐式归属显式化(与邻居同页)
         }
     }
+    renumberPages();   // (#15007-3) 移动后全局重编号(页组连续化/锚重建/名前缀)
     sanitizeSelection();
     markDirty();
 }
@@ -2094,6 +2438,9 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
         if (!inSubset(layer.get())) continue;
         if (!subset && !layer->visible) continue;   // subset模式跳过visible检查(同旧CPU语义)
         if (layer->opacity <= 0.f || layer->w <= 0 || layer->h <= 0) continue;
+        // (#2951 同源架构) 全层合成跳过未编辑 PDF 对象层(背景已含原内容);
+        // subset=显式参与集(mergeDown 等), 不跳
+        if (!subset && pdfObjSkipRender(layer.get())) continue;
         // (#2820/#13999) 普通线框层不参与合成; 矢量图线框层以GPU矢量内容参与
         uint32_t vecTex = 0;
         if (layer->isCurveLayer) {
@@ -2199,6 +2546,8 @@ void editorAutoBackup() {
         // (#2923) PDF多页工程: 备份内容=画布当前显示页, 与渲染过滤(layerOnDisplayPage)一致。
         // 否则全页上千层逐层uploadTexture合成, 峰值内存可达20GB+(保存重量同根), 且备份为全页叠加(内容错误)。
         if (!layerOnDisplayPage(ctx, l.get())) continue;
+        // (#2951 同源架构) 备份合成跳过未编辑 PDF 对象层(与显示/导出一致)
+        if (pdfObjSkipRender(l.get())) continue;
         // (#2820/#13999) 矢量图线框层以GPU矢量内容参与备份合成
         uint32_t vecTex = 0;
         if (l->isCurveLayer) {
@@ -2322,23 +2671,18 @@ void syncEditorViewFromViewer() {
     auto& ctx = g_ctx;
     auto& v = g_viewer;
     if (ctx.canvasW <= 0 || ctx.canvasH <= 0) return;
-    float vs = (v.baseW > 0) ? v.scale * v.baseW / (float)ctx.canvasW
-                             : std::min(ImGui::GetIO().DisplaySize.x / ctx.canvasW,
-                                         ImGui::GetIO().DisplaySize.y / ctx.canvasH);
-    // 像素级对齐(根治画布底边1px透明条): D3D光栅化按"像素中心在quad内"覆盖 —
-    // quad边界落在像素中间时最底一行中心可能在边界外→透明条。对齐规则:
-    // 显示高度取整为偶数像素(半尺寸=整数) + 显示中心取整到整像素 → quad顶/底
-    // 边界恒为整数像素边界, 最底行中心=边界-0.5必被覆盖; 棋盘层与图层共用此
-    // 口径(同一viewScale/offset) → 两层像素级精确同覆盖。调整量≤1px不可察觉。
-    float dispH = ctx.canvasH * vs;
-    if (dispH > 0.f) {
-        float hPix = std::round(dispH);
-        if (std::fmod(hPix, 2.f) != 0.f) hPix += 1.f;   // 偶数 → 半尺寸为整数
-        vs *= hPix / dispH;                             // 等比微调 ≤~0.5px
-    }
-    ctx.viewScale = vs;
-    ctx.viewOffsetX = std::round(v.offsetX);
-    ctx.viewOffsetY = std::round(v.offsetY);            // 中心整数 → 边界整数
+    // (#2951) 逐字段镜像看图几何(不做任何取整/等比微调): 看图底图quad恒以
+    // (fbo/2+offset) 为中心、dispW×dispH 为宽高(边界可为半像素), 编辑器走同一
+    // buildImageMVP_FBO → 同纹理同几何 = 进/退编辑画面逐像素相同。
+    // 旧"显示高度取偶数+中心取整"对齐把 dispH 1125→1126(放大0.089%), 画布
+    // 相对看图整体放大且边界整数化 → 冷路径进编辑字形边缘逐像素跳变(viewdiff
+    // 实测0.045, 监督终验FAIL根因); quad覆盖问题由过滤口径(见renderEditorLayers)
+    // 与看图同解决, 不再靠改几何。
+    ctx.viewScale = (v.baseW > 0) ? v.scale * v.baseW / (float)ctx.canvasW
+                                  : std::min(ImGui::GetIO().DisplaySize.x / ctx.canvasW,
+                                             ImGui::GetIO().DisplaySize.y / ctx.canvasH);
+    ctx.viewOffsetX = v.offsetX;
+    ctx.viewOffsetY = v.offsetY;
     ctx.viewRotation = v.rotation;
 }
 
@@ -2555,6 +2899,7 @@ bool enterEditor(const std::string& sourcePath) {
     // 设置曲线override: 编辑器使用独立的曲线集, 与物体区域曲线分离
     editorEnterCurveMode();
     editorArmEnterDirtyClear();   // (#2830第九批风主令) 进入编辑模式清除dirty标记
+    startFontScan();   // (#2951) 字体注册表保证可用(幂等; 文本编辑fontPath解析源)
     dbgPrint("[editor] enterEditor(deferred): %s\n", sourcePath.c_str());
     return true;
 }
@@ -2802,6 +3147,26 @@ bool ensureEditorInitialized() {
                             if (rPos != std::string::npos)
                                 layerRotation = (float)std::atof(layerTag.c_str() + rPos + 14);
                         }
+                        // (#2952 D3/R4) 对象层锚点 fcc_objidx="csv"(顶层对象序;
+                        // 底层矢量/矢量/图像层 — 插件提取侧同源)
+                        std::vector<int> layerObjIdx;
+                        {
+                            auto oPos = layerTag.find("fcc_objidx=\"");
+                            if (oPos != std::string::npos) {
+                                auto oEnd = layerTag.find('"', oPos + 12);
+                                if (oEnd != std::string::npos) {
+                                    const std::string csv =
+                                        layerTag.substr(oPos + 12, oEnd - oPos - 12);
+                                    size_t q = 0;
+                                    while (q < csv.size()) {
+                                        size_t comma = csv.find(',', q);
+                                        layerObjIdx.push_back(std::atoi(csv.c_str() + q));
+                                        if (comma == std::string::npos) break;
+                                        q = comma + 1;
+                                    }
+                                }
+                            }
+                        }
                         // 提取fcc_adjust (调色参数, 需求#2746: 图层数据持久化)
                         std::string layerAdjustStr;
                         {
@@ -2978,7 +3343,8 @@ bool ensureEditorInitialized() {
                                             if (l->page < 0 || !ctx.pageMode() ||
                                                 ctx.currentEditPage() < 0 ||
                                                 l->page == ctx.currentEditPage())
-                                                fccedit::bakeTextItems(l->textItems, l->pixels.data(), canvasW, canvasH);
+                                                fccedit::bakeTextItems(l->textItems, l->pixels.data(), canvasW, canvasH,
+                                                                       editorTextBgApplied(l->page >= 0 ? l->page : ctx.pdfEditPage));
                                             l->texDirty = true;
                                         } else if (isCurveLayer) {
                                             // curve图层: eraseMask从PNG提取
@@ -3172,6 +3538,10 @@ bool ensureEditorInitialized() {
                                             l->offsetX = 0;
                                             l->offsetY = 0;
                                         }
+                                        // (#2952 D3/R4) 对象层锚点(矢量/图像层;
+                                        // 宿主保存/插件提取同源 fcc_objidx)
+                                        if (!layerObjIdx.empty())
+                                            l->pdfObjIdx = std::move(layerObjIdx);
                                         l->texDirty = true;
                                         ctx.layers.push_back(std::move(l));
                                     }
@@ -3200,6 +3570,8 @@ bool ensureEditorInitialized() {
                     ctx.pdfSourcePages = 0;
                     ctx.pdfEditSource.clear();
                     cancelPageBgRequest(ctx);   // (#2944) 新文档: 取消在飞请求+清失败备忘
+                    ctx.pageBgRmApplied.clear();   // (#2952 R4) 新文档: 会话删除集态复位
+                    ctx.pageBgRmFailedSig.clear();
                     {
                         std::string meta = fcp::loadFcpMetadata(path);   // 轻量: 只解ZIP条目
                         if (meta.find("\"fcc_edit_source\"") != std::string::npos) {
@@ -3231,6 +3603,46 @@ bool ensureEditorInitialized() {
                             editorDecodeInsertAnchors(meta, ctx.insertedAnchors);   // (#14960) 锚点链还原
                             for (auto& ly : ctx.layers)
                                 setLayerPage(ctx, ly.get(), ly->page >= 0 ? ly->page : ctx.pdfEditPage);
+                            // (#2951 同源架构) PDF 工程载入态 = 完整整页 PDFium
+                            // 背景同源态 → 矢量/图像对象层记基线(未编辑跳过渲染判定
+                            // pdfObjSkipRender 锚点); 用户新建层不经此路径=恒渲染
+                            for (auto& ly : ctx.layers) {
+                                if (!ly) continue;
+                                if (ly->pdfImage) {
+                                    ly->pdfObjLayer = true;
+                                    ly->pdfImgBaseRot = ly->rotation;   // 提取摆放基线(恢复段已置)
+                                } else if (ly->isCurveLayer && ly->isVectorLayer) {
+                                    ly->pdfObjLayer = true;
+                                    ly->pdfCurveBaseSig = layerVectorSignature(*ly);
+                                }
+                            }
+                            // (#2952 D3/R4) 页级对象基线全集: 文本项 srcRuns.objIndex
+                            // ∪ 对象层 pdfObjIdx 按页聚合(编辑页内可提取对象 = 背景
+                            // 同源渲染的全部候选)。editorPageBgWant = 基线 − {存在
+                            // 且可见且未编辑} → 统一 want 源(可见性/删除/编辑=背景
+                            // 删除集, 真图层语义)。
+                            ctx.pageBgObjBaseline.clear();
+                            ctx.pageBgPrefetchSig.clear();
+                            for (const auto& ly : ctx.layers) {
+                                if (!ly) continue;
+                                const int pg = ly->page;
+                                if (pg < 0) continue;
+                                auto& bl = ctx.pageBgObjBaseline[pg];
+                                if (ly->isTextLayer) {
+                                    for (const auto& it : ly->textItems)
+                                        for (const auto& r : it.srcRuns)
+                                            if (r.objIndex >= 0) bl.push_back(r.objIndex);
+                                } else if (ly->pdfObjLayer) {
+                                    for (int v : ly->pdfObjIdx)
+                                        if (v >= 0) bl.push_back(v);
+                                }
+                            }
+                            for (auto& kv : ctx.pageBgObjBaseline) {
+                                std::sort(kv.second.begin(), kv.second.end());
+                                kv.second.erase(std::unique(kv.second.begin(),
+                                                           kv.second.end()),
+                                                kv.second.end());
+                            }
                             // (#2944) 工程带入的 "P{n} PDF 背景" 槽层统一按惰性
                             // 背景层管理(切页释放/切回渲染补齐可复用该层, 见
                             // pageHasBackgroundLayer/pollPageBackground 的 reuse 路径)
@@ -3791,6 +4203,8 @@ void exitEditor() {
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
     ctx.clearLayersForDocument();   // (#2745) 退出编辑: 多选状态随图层一起复位
+    ctx.pageBgRmApplied.clear();   // (#2952 R4) 退出编辑: 会话删除集态复位
+    ctx.pageBgRmFailedSig.clear(); // (重新进入=完整同源背景, 未编辑项恢复同源显示)
     if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
     s_compositeTex = 0;
     // (#2834风主令) 场景FB不销毁: 移交给 renderer 逐帧覆盖看图画面(无缝切换),
@@ -3936,7 +4350,8 @@ bool editorImportLayers(const std::string& path) {
                     // textItems 为准, src 像素仅作无 textboxes 时的回退显示)
                     l->isTextLayer = true;
                     if (fccedit::parseTextItemsAttr(fl.textboxes, l->textItems)) {
-                        fccedit::bakeTextItems(l->textItems, l->pixels.data(), ctx.canvasW, ctx.canvasH);
+                        fccedit::bakeTextItems(l->textItems, l->pixels.data(), ctx.canvasW, ctx.canvasH,
+                                               editorTextBgApplied(l->page >= 0 ? l->page : ctx.pdfEditPage));
                         l->texDirty = true;
                     } else if (hasPix) {
                         for (int y = dY0; y < dY1; y++) {
@@ -4382,6 +4797,16 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
         out.imgBbox = bbuf;
     }
     out.imgMat = l->pdfImgMat;
+    // (#2952 D3/R4) 对象层锚点持久化 fcc_objidx="csv"(矢量/图像层 — 重载后
+    // 可见性/删除/编辑仍可翻译为背景删除集; 插件提取侧同源)
+    if (!l->pdfObjIdx.empty()) {
+        std::string csv;
+        for (size_t i = 0; i < l->pdfObjIdx.size(); i++) {
+            if (i) csv += ",";
+            csv += std::to_string(l->pdfObjIdx[i]);
+        }
+        out.objIdx = std::move(csv);
+    }
     // (#2947文本层) 可编辑项序列化(fcc_textboxes, 与插件 pdf_text_format 逐字节
     // 同构); pixels=烘焙缓存走常规 rgba 持久化(重载时仍以 textItems 重烘焙)
     if (l->isTextLayer)
@@ -6040,8 +6465,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     // 编辑器渲染的是平面2D图层, 不应有任何变形
     render::g_backend->setDeformBuffer(nullptr, 0);
     render::g_backend->setBlendMode(0);
-    // 编辑器有效缩放: 与棋盘层共用 syncEditorViewFromViewer 的像素对齐口径
-    // (viewScale = v.scale*baseW/canvasW 且显示高度取整到整像素, 消除底边1px透明条)
+    // 编辑器有效缩放: 与棋盘层共用 syncEditorViewFromViewer 的看图镜像口径
     float edScale = ctx.viewScale;
     // (#2878七轮·矢量图大小模式间统一) 矢量显示比=**浮点同式**(v.scale×
     // baseW/canvasW, 与看图drawVecOverlay的showScale逐位同值) — 编辑器
@@ -6049,11 +6473,19 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     // 矢量图被小幅放大vs编辑大小同WARP"=取整口径与浮点口径的模式间差
     float vecEdScale = (v.baseW > 0)
         ? v.scale * v.baseW / (float)std::max(1, ctx.canvasW) : edScale;
-    // 缩放为50%整数倍时像素点对点显示; >=100%也用最近邻
+    // (#2951) 位图图层过滤与看图底图同口径: 看图主图quad从不设最近邻(恒线性),
+    // 编辑器旧"≥100%或半整数倍=最近邻"使同一纹理在编辑态锐一档 → 进编辑整幅
+    // 字形/边缘逐像素跳变(冷路径viewdiff实测0.045)。仅当texel与屏幕像素严格
+    // 点对点(缩放=1且quad左上角落在整数像素界)时两种过滤同果, 才用最近邻。
     {
-        float nearestHalf = std::round(edScale * 2.f) * 0.5f;
-        bool isHalfMultiple = std::abs(edScale - nearestHalf) < 0.01f;
-        render::g_backend->setNearestFilter(edScale >= 1.0f || isHalfMultiple);
+        float dispW2 = ctx.canvasW * edScale * 0.5f;
+        float dispH2 = ctx.canvasH * edScale * 0.5f;
+        float left = fboW * 0.5f + ctx.viewOffsetX - dispW2;
+        float top = fboH * 0.5f + ctx.viewOffsetY - dispH2;
+        bool pointToPoint = std::abs(edScale - 1.0f) < 1e-4f &&
+                            std::abs(left - std::round(left)) < 1e-3f &&
+                            std::abs(top - std::round(top)) < 1e-3f;
+        render::g_backend->setNearestFilter(pointToPoint);
     }
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
@@ -6098,15 +6530,19 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 全页工程每帧对数百层 ensure 会让共享矢量RT缓存(LRU=6)逐帧抖动,
         // 造成 create/destroy 风暴(retire积压无界 → RSS线性暴涨)
         if (!layerOnDisplayPage(ctx, l.get())) continue;
+        // (#2951 同源架构) 未编辑 PDF 对象层不参与光栅化/上传(背景已含原内容)
+        if (pdfObjSkipRender(l.get())) continue;
         // (#2923) 文本层惰性bake: 切入新显示页时 pixels 为空(载入/切页释放只
         // 保留当前页烘焙缓存), 此时按需重建再上传(textItems 为数据源)
         if (l->isTextLayer && l->pixels.empty() && !l->textItems.empty()) {
             l->pixels.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-            fccedit::bakeTextItems(l->textItems, l->pixels.data(), ctx.canvasW, ctx.canvasH);
+            // (#2952 R4) 谓词=新建项∪已编辑项∪"背景已删但未恢复"过渡项;
+            // 未编辑项不烘焙(背景 PDFium 原文)
+            fccedit::bakeTextItems(l->textItems, l->pixels.data(), ctx.canvasW, ctx.canvasH,
+                                   editorTextBgApplied(l->page >= 0 ? l->page : ctx.pdfEditPage));
             l->texDirty = true;
         }
         if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
-        // 线框图层确保mask纹理上传(#2750: 蒙版层内容=pixels纹理, 走texDirty)
         if (l->isCurveLayer && l->maskTexDirty && l->hasEraseMask()) {
             l->uploadMaskTexture();
             ctx.markSceneDirtyFull();
@@ -6181,7 +6617,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             lsig ^= (l->visible ? 1ull : 0ull) | (l->isMaskLayer ? 2ull : 0ull) |
                     (l->isCurveLayer ? 4ull : 0ull) | (l->locked ? 8ull : 0ull) |
                     (!l->eraseMask.empty() ? 16ull : 0ull) |
-                    (l->isVectorLayer ? 32ull : 0ull);   // (#2820) 矢量图标记
+                    (l->isVectorLayer ? 32ull : 0ull) |   // (#2820) 矢量图标记
+                    (pdfObjSkipRender(l.get()) ? 64ull : 0ull);  // (#2951) 跳过态变化→场景重画
             lsig *= 1099511628211ull;
             lsig ^= (uint64_t)l->blendMode; lsig *= 1099511628211ull;
             lsig ^= l->vectorSig; lsig *= 1099511628211ull;  // (#2820) 矢量内容变化→场景重画
@@ -6244,6 +6681,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // (#14960 规则5) 页归属文档只显示当前归宿页(选中首页)的图层 — 运行时过滤,
         // 不改 visible(可见性仍是用户写回语义), 其他页图层照常持久化/写回
         if (!layerOnDisplayPage(ctx, l.get())) continue;
+        // (#2951 同源架构) 未编辑 PDF 对象层跳过显示渲染: 完整整页背景已含
+        // 原始内容(与看图同源), 剥离重建再叠加=重影/viewdiff(风主实测实锤)
+        if (pdfObjSkipRender(l.get())) continue;
 
         // curve图层: 普通线框层不参与显示渲染(eraseMask只用于限制范围),
         // 矢量图线框层(#2820/#13999风主令)以纯GPU矢量内容RT参与合成

@@ -2606,6 +2606,14 @@ static void processKeyboard(double curTime) {
     if (isRenameDialogOpen())
       continue;
 
+    // (#2952 R3 风主令) 画布文本直编焦点期(Text 工具 + 焦点文本项, imgui 无输入
+    // 控件持有键盘): 与 WantTextInput 同等让路 — 无 Ctrl/Alt 的按键(字符类、
+    // Backspace/Delete/方向键、Esc)全归文本编辑消费(esc 语义见 editorTextInputTick
+    // R7), 不再透传全局 keybind(旧漏: 打字误触 D=删除控制点/Del=删除图片, Esc
+    // 误触 editor_exit); 带 Ctrl/Alt 组合键仍放行(#2794 口径: Ctrl+Z/Ctrl+S 可用)
+    if (editor::isEditorActive() && editor::editorTextEditingActive() && !ctrl && !alt)
+      continue;
+
     // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键
     // 避免打字误触发单字母快捷键(如 D=删除控制点, A=添加控制点)
     // 非字符键(F1/Esc/方向键等)不受影响, 保留其原有行为

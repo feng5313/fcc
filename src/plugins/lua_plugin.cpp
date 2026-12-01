@@ -3916,6 +3916,60 @@ static int l_rpc(lua_State* L) {
 }
 
 // ============================================================================
+// (#2951) fcc.ui_mouse/ui_click/ui_key/ui_type — 编辑器键鼠注入(验收基础设施)
+// 经 editor RPC input op → PostMessageW(主窗口), 与真实键鼠完全同链路(WndProc→
+// imgui 后端→InputQueueCharacters/MousePos)。坐标=客户区像素; down/up 成对。
+// ============================================================================
+static const char* uiRpcCall(lua_State* L, const std::string& args) {
+    if (!g_host || g_host->version < 30 || !g_host->fcc_rpc) return nullptr;
+    if (g_host->version >= 35 && g_host->mark_rpc_caller_lua_worker)
+        g_host->mark_rpc_caller_lua_worker();
+    return g_host->fcc_rpc("editor", "input", args.c_str());
+}
+static void uiRpcPush(lua_State* L, const char* r) {
+    if (!r) { lua_pushnil(L); return; }
+    const char* p = r;
+    lua_push_json_value(L, p, p + strlen(r));
+}
+// fcc.ui_move(x,y) / fcc.ui_mouse(x,y)=move+同坐标(别名): 移动光标(客户区像素)
+static int l_ui_mouse(lua_State* L) {
+    int x = (int)luaL_checknumber(L, 1), y = (int)luaL_checknumber(L, 2);
+    char buf[64]; snprintf(buf, sizeof buf, "{\"action\":\"move\",\"x\":%d,\"y\":%d}", x, y);
+    uiRpcPush(L, uiRpcCall(L, buf)); return 1;
+}
+// fcc.ui_click(x,y[,button="left"]) — 同批 move→down→up(连续投递不被物理输入插队)
+static int l_ui_click(lua_State* L) {
+    int x = (int)luaL_checknumber(L, 1), y = (int)luaL_checknumber(L, 2);
+    const char* btn = lua_isnoneornil(L, 3) ? "left" : luaL_checkstring(L, 3);
+    std::string a = "{\"events\":[{\"action\":\"move\",\"x\":" + std::to_string(x) +
+                    ",\"y\":" + std::to_string(y) + "}," +
+                    "{\"action\":\"down\",\"button\":\"" + btn + "\",\"x\":" + std::to_string(x) +
+                    ",\"y\":" + std::to_string(y) + "}," +
+                    "{\"action\":\"up\",\"button\":\"" + btn + "\",\"x\":" + std::to_string(x) +
+                    ",\"y\":" + std::to_string(y) + "}]}";
+    uiRpcPush(L, uiRpcCall(L, a)); return 1;
+}
+// fcc.ui_key(name) — WM_KEYDOWN+WM_KEYUP 成对(backspace/enter/left/.../a-z/0-9)
+static int l_ui_key(lua_State* L) {
+    const char* k = luaL_checkstring(L, 1);
+    std::string a = std::string("{\"action\":\"key\",\"key\":\"") + k + "\"}";
+    uiRpcPush(L, uiRpcCall(L, a)); return 1;
+}
+// fcc.ui_type(str) — 逐 UTF-16 单元 WM_CHAR(IME 同链, 落 InputQueueCharacters)
+static int l_ui_type(lua_State* L) {
+    const char* s = luaL_checkstring(L, 1);
+    std::string esc;
+    for (const char* p = s; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '"' || c == '\\') { esc += '\\'; esc += (char)c; }
+        else if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); esc += b; }
+        else esc += (char)c;
+    }
+    std::string a = "{\"action\":\"char\",\"text\":\"" + esc + "\"}";
+    uiRpcPush(L, uiRpcCall(L, a)); return 1;
+}
+
+// ============================================================================
 // fcc.pay.* — 插件/扩展单独付费(经宿主 extpay RPC域; fcc 仅记录/查询本机
 // 付费状态, 支付与激活完全由插件作者自行管理)
 //   fcc.pay.info([id]) → {paid,trial_left,expired,trial_days,trial_start,...}
@@ -4508,6 +4562,8 @@ static const luaL_Reg fcc_funcs[] = {
     {"env_get",l_env_get},{"env_set",l_env_set},
     {"env_list",l_env_list},{"env_dump",l_env_dump},
     {"rpc",l_rpc},
+    {"ui_mouse",l_ui_mouse},{"ui_click",l_ui_click},   // (#2951) 编辑器键鼠注入
+    {"ui_key",l_ui_key},{"ui_type",l_ui_type},         // (WndProc 同链路, 验收基础设施)
     // 插件枚举/插件RPC域清单(#9647; 调用走fcc.rpc任意域)
     {"plugins",l_plugins},{"plugin_rpc_domains",l_plugin_rpc_domains},
     // 编程式UI动作 — 所有模式所有UI功能调用(overlay/particle/fbx/env

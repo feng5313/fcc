@@ -116,6 +116,10 @@ std::string encodeTextItemsAttr(const std::vector<TextItem>& boxes) {
         if (!s.empty()) s += "|";
         s += "X:" + f4(b.x) + ";Y:" + f4(b.y) + ";W:" + f4(b.w) + ";H:" + f4(b.h);
         s += ";T:" + b64Encode(b.text.data(), b.text.size());
+        // (#2952 R1) 基线文本(仅与当前 text 不同时写; 插件 pdf_text_format
+        // parser 按 ";KEY:" 取值, 未知键忽略=向后兼容, 写回判定不受影响)
+        if (!b.baseText.empty() && b.baseText != b.text)
+            s += ";BT:" + b64Encode(b.baseText.data(), b.baseText.size());
         if (!b.fontPath.empty()) s += ";FP:" + b64Encode(b.fontPath.data(), b.fontPath.size());
         if (!b.fontFamily.empty()) s += ";FN:" + b64Encode(b.fontFamily.data(), b.fontFamily.size());
         s += ";S:" + f4(b.fontSizePx);
@@ -195,6 +199,9 @@ bool parseTextItemsAttr(const std::string& attr, std::vector<TextItem>& out) {
             if (fieldVal(item, "W", v)) b.w = parseFloatSafe(v);
             if (fieldVal(item, "H", v)) b.h = parseFloatSafe(v);
             if (fieldVal(item, "T", v)) { std::string t; if (b64Decode(v, t)) b.text = std::move(t); }
+            // (#2952 R1) BT=提取基线文本; 缺失(插件提取件/旧档)⇒ 基线=当前文本
+            if (fieldVal(item, "BT", v)) { std::string t; if (b64Decode(v, t)) b.baseText = std::move(t); }
+            else b.baseText = b.text;
             if (fieldVal(item, "FP", v)) { std::string t; if (b64Decode(v, t)) b.fontPath = std::move(t); }
             if (fieldVal(item, "FN", v)) { std::string t; if (b64Decode(v, t)) b.fontFamily = std::move(t); }
             if (fieldVal(item, "S", v)) b.fontSizePx = parseFloatSafe(v, 20.f);
@@ -359,17 +366,69 @@ static bool glyphMask(HDC dc, wchar_t ch, GlyphMask& g) {
     return true;
 }
 
-int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
-    it.lines.clear();
-    if (canvasW <= 0 || canvasH <= 0 || it.fontSizePx < 1.f || it.text.empty()) return 0;
+// (#2951) 行内前缀测宽: 同款 GDI 字体(makeItemFont)量 UTF-8 前缀(光标定位)
+float textItemMeasureWidth(const TextItem& it, const std::string& utf8Prefix) {
+    if (utf8Prefix.empty()) return 0.f;
     HDC dc = GetDC(nullptr);
     HFONT f = makeItemFont(it);
     auto old = SelectObject(dc, f);
+    SIZE sz = {};
+    std::wstring w = u8toW(utf8Prefix);
+    if (!w.empty()) GetTextExtentPoint32W(dc, w.c_str(), (int)w.size(), &sz);
+    SelectObject(dc, old);
+    DeleteObject(f);
+    ReleaseDC(nullptr, dc);
+    return (float)sz.cx;
+}
+
+// (#2952 R1) 首行基线(画布像素): 提取项按 PDF ink bbox(y=墨顶, h=墨高)×字体
+// ascent/(ascent+descent) 比例还原(PDFium bbox=实际墨迹范围, 固定 0.8em 猜测
+// =纵向错位→"排版与看图不一致"); 新建项(无 srcRuns)= y + 0.8em
+static float baselineWithDC(HDC dc, const TextItem& it, int canvasH) {
+    if (!it.srcRuns.empty() && it.h > 0.f) {
+        TEXTMETRICW tm = {};
+        BOOL ok = GetTextMetricsW(dc, &tm);
+        float tot = (float)tm.tmAscent + (float)tm.tmDescent;
+        float ratio = (ok && tot > 0.f) ? (float)tm.tmAscent / tot : 0.8f;
+        return it.y * canvasH + it.h * canvasH * ratio;
+    }
+    return it.y * canvasH + it.fontSizePx * 0.8f;
+}
+
+float textItemBaselinePx(const TextItem& it, int canvasH) {
+    HDC dc = GetDC(nullptr);
+    HFONT f = makeItemFont(it);
+    auto old = SelectObject(dc, f);
+    float v = baselineWithDC(dc, it, canvasH);
+    SelectObject(dc, old);
+    DeleteObject(f);
+    ReleaseDC(nullptr, dc);
+    return v;
+}
+
+int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
+    it.lines.clear();
+    if (canvasW <= 0 || canvasH <= 0 || it.fontSizePx < 1.f || it.text.empty()) return 0;    HDC dc = GetDC(nullptr);
+    HFONT f = makeItemFont(it);
+    auto old = SelectObject(dc, f);
     const float bx = it.x * canvasW;
-    const float bw = (it.w > 0.f) ? it.w * canvasW : 1e9f;   // w=0 → 不换行
+    // (#2952 R1) 换行宽=原框宽×1.03: GDI 替换字体量宽与 PDF 推进宽度存在小差,
+    // 严格框宽会把本来放得下的编辑文本腰斩(伪换行)
+    const float bw = (it.w > 0.f) ? it.w * canvasW * 1.03f : 1e9f;   // w=0 → 不换行
     const float lineH = it.fontSizePx * 1.25f;
-    float baseline = it.y * canvasH + it.fontSizePx * 0.8f;
+    float baseline = baselineWithDC(dc, it, canvasH);
     std::wstring full = u8toW(it.text);
+    // (#2952 R1) 未改文本的提取项: 单行直出, 不参与重排(消灭莫名换行, 与看图
+    // PDFium 原文行结构一致)
+    if (!it.srcRuns.empty() && it.text == it.baseText &&
+        it.text.find('\n') == std::string::npos) {
+        TextLine ln; ln.x = bx; ln.y = baseline; ln.text = it.text;
+        it.lines.push_back(std::move(ln));
+        SelectObject(dc, old);
+        DeleteObject(f);
+        ReleaseDC(nullptr, dc);
+        return 1;
+    }
     size_t s = 0;
     while (s <= full.size()) {
         size_t nl = full.find(L'\n', s);
@@ -441,7 +500,9 @@ static void stampGlyph(uint8_t* rgba, int W, int H, const GlyphMask& g,
     if (g.w <= 0 || g.h <= 0 || col[3] == 0) return;
     const float gx = penX + g.ox + offX;
     const float gy = baseline - g.oy + offY;
-    const float aScale = (float)col[3] / (255.f * 64.f);
+    // GGO_GRAY8 灰度值域 0..64(64=满覆盖): alpha = gray/64 × col[3]
+    // (#15007) 旧式 /(255*64) 多除 255 → 满灰度 alpha≈1/255 字形全透明
+    const float aScale = (float)col[3] / 64.f;
     for (int iy = 0; iy < g.h; iy++) {
         for (int ix = 0; ix < g.w; ix++) {
             uint8_t gray = g.a[(size_t)iy * g.pitch + ix];
@@ -518,13 +579,32 @@ int layoutTextItem(TextItem& it, int, int) {
     return 1;
 }
 void bakeTextItem(uint8_t*, int, int, const TextItem&) {}
+float textItemBaselinePx(const TextItem& it, int canvasH) {
+    return it.y * canvasH + it.fontSizePx * 0.8f;
+}
 
 #endif
 
-void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H) {
+void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H,
+                   const std::vector<int>* bgApplied) {
     if (!rgba || W <= 0 || H <= 0) return;
     memset(rgba, 0, (size_t)W * H * 4);
     for (auto& it : items) {
+        // (#2952 R4 单一显示谓词状态机) 烘焙集 = 新建项(srcRuns 空) ∪ 已编辑
+        // 提取项(签名偏离基线) ∪ "背景已删该对象但项回到未编辑态"过渡项
+        // (bgApplied: undo 把文本改回原文时背景尚未恢复, 继续烘焙防文字消失)。
+        // 其余未编辑提取项不烘焙: 原文由背景层 PDFium 同源渲染(与看图一致,
+        // 不许 GDI 重排)。写回不受影响(boxes 全量序列化, 插件按 liveRuns 配对)。
+        bool bgHadIt = false;
+        if (bgApplied) {
+            for (const auto& r : it.srcRuns) {
+                if (r.objIndex < 0) continue;
+                for (int v : *bgApplied)
+                    if (v == r.objIndex) { bgHadIt = true; break; }
+                if (bgHadIt) break;
+            }
+        }
+        if (textItemUnedited(it) && !bgHadIt) continue;
         layoutTextItem(it, W, H);
         bakeTextItem(rgba, W, H, it);
         // (#2947红线) 排版结果是派生缓存: 烘焙后清空 lines — 否则量化签名含 LS,

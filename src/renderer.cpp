@@ -2370,7 +2370,11 @@ void renderFrame() {
     // (物理已释放而消息态仍按下 → 补发释放事件)。
     // uia注入期间跳过: 脚本自己管理按键生命周期, 防物理校正补发release
     // 打断注入的按住/拖动。
-    if (!uia::injectingMouse()) {
+    // (#2952 D5) RPC input注入会话期同享跳过: PostMessage注入的按住态
+    // 不对应物理按键(GetAsyncKeyState恒松开), 物理校正会把跨帧按住
+    // (拖动语义)当残留清除 — #2951会话期注入序列独占io, 与uia同语义。
+    // 会话超时后恢复校正 = 注入序列漏UP时残留按住态自愈(#2220原设计)。
+    if (!uia::injectingMouse() && !editor::rpcInputSessionActive()) {
         bool physL = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         bool physR = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
         bool physM = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;

@@ -761,6 +761,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             info.imgHash = extractAttr(tag, "fcc_img_h");
             info.imgBbox = extractAttr(tag, "fcc_img_bbox");
             info.imgMat = extractAttr(tag, "fcc_img_m");
+            info.objIdx = extractAttr(tag, "fcc_objidx");   // (#2952 D3/R4) 对象层锚点透传
             auto sx = extractAttr(tag, "fcc_scale_x");
             auto sy = extractAttr(tag, "fcc_scale_y");
             auto rot = extractAttr(tag, "fcc_rotation");
@@ -1584,6 +1585,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (l.page >= 0) tag += " fcc_page=\"" + std::to_string(l.page) + "\"";   // (#2944)
                 if (!l.curves.empty()) tag += " fcc_curves=\"" + l.curves + "\"";
                 if (!l.textboxes.empty()) tag += " fcc_textboxes=\"" + l.textboxes + "\"";   // (#2947)
+                if (!l.objIdx.empty()) tag += " fcc_objidx=\"" + l.objIdx + "\"";   // (#2952 D3/R4)
         // (#2820/#13997) 矢量图模式: 标记 + 每线框样式串
         if (l.vectorMode) tag += " fcc_vector=\"1\"";
         if (!l.vstyles.empty()) tag += " fcc_vstyle=\"" + l.vstyles + "\"";
@@ -1666,6 +1668,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (l.page >= 0) stackXml += " fcc_page=\"" + std::to_string(l.page) + "\"";       // (#2944) 页面归宿
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
         if (!l.textboxes.empty()) stackXml += " fcc_textboxes=\"" + l.textboxes + "\"";   // (#2947) 文本层
+        if (!l.objIdx.empty()) stackXml += " fcc_objidx=\"" + l.objIdx + "\"";   // (#2952 D3/R4) 对象层锚点
         // (#2820/#13997) 矢量图模式: 标记 + 每线框样式串
         if (l.vectorMode) stackXml += " fcc_vector=\"1\"";
         if (!l.vstyles.empty()) stackXml += " fcc_vstyle=\"" + l.vstyles + "\"";

@@ -261,7 +261,7 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         };
         float tk=s2*0.09f;
         // 外框
-        dl->AddRect(PC(5,4),PC(19,20),col,0.0f,0,tk);
+        dl->AddRect(PC(5,4),PC(19,20),col,0.0f,tk,0);
         // 太阳（右上小圆）
         dl->AddCircleFilled(PC(15,8),s2*0.10f,col,6);
         // 山峰（两个三角形）

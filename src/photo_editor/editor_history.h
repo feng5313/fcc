@@ -84,10 +84,24 @@ struct Snapshot {
         std::vector<Layer::VectorStyle> curveStyles;
         std::vector<char> curveOpen;
         bool isVectorLayer = false;
+        // (#2951/#2952 同源架构) 瞬态基线字段随快照恢复: undo/redo 重建 Layer 若
+        // 丢失 → PDF 对象层跳过失效(重影回退)、pageBgStratum 丢失(惰性背景断裂)。
+        // (#2952) textFullBake 已删除: 文本会话谓词=EditorContext::pageBgRmApplied
+        // (按页删除集, 不属图层态, 由 rebake 对账自愈)。
+        bool pdfImage=false;
+        bool pdfImgEdited=false;
+        double pdfImgBaseOffX=0, pdfImgBaseOffY=0;
+        double pdfImgBaseScaleX=1, pdfImgBaseScaleY=1;
+        double pdfImgBaseRot=0;
+        bool pdfObjLayer=false;
+        uint64_t pdfCurveBaseSig=0;
+        std::vector<int> pdfObjIdx;   // (#2952 D3/R4) 对象层锚点(恢复后 resync 依赖)
+        bool pageBgStratum=false;
 
     };
     std::vector<LayerSnap> layers;
     int activeLayerIdx=0, canvasW=0, canvasH=0;
+    uint64_t seq=0;   // (#2952 R8) 全局操作序列号(与文本步比较决定 undo/redo 时序)
     // 选中图层身份(undo/redo后按histId重映射恢复多选, 防索引错位残留)
     std::vector<uint32_t> selectedHistIds;
     bool hasSelection=false;
@@ -108,17 +122,41 @@ struct Snapshot {
     }
 };
 
+// (#2952 R8) 文本增量操作步(禁止像素快照): 目标项 + 前后全量项态(文字+参数+框
+// 几何), 含结构步(新建项/删除项/新建文本层)。层按 histId 定位(索引随栈序漂移)。
+struct TextOpRec {
+    uint32_t layerHistId = 0;
+    int item = -1;
+    bool isNew = false;      // 新建项(undo=删该项)
+    bool isDelete = false;   // 删除项(undo=按 newState 恢复到原位)
+    bool newLayer = false;   // 新建文本层+首项(undo=删层)
+    std::string layerName;   // newLayer: 层名
+    int layerPage = -1;      // newLayer: 页归宿
+    fccedit::TextItem oldState, newState;
+    uint64_t seq = 0;        // 全局序列号(与图层快照同步)
+};
+
 class HistoryManager {
 public:
     void pushSnapshot(const EditorContext& ctx);
+    // (#2952 R8) 文本步入栈: 同项连续编辑并入当前步(coalesce, 一次编辑=一次 undo);
+    // 新步截断两栈的 redo 尾部(与快照 push 同语义)
+    void pushTextOp(const TextOpRec& op);
+    // (#2952 R7) 撤销刚入栈的"新建项"步(Esc 删除未修改新文本 = 历史不留痕)
+    bool popTextOp(uint32_t layerHistId, int item);
     bool undo(EditorContext& ctx);
     bool redo(EditorContext& ctx);
-    bool canUndo() const { return m_currentIdx > 0; }
-    bool canRedo() const { return m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size()-1; }
-    void clear() { m_snapshots.clear(); m_currentIdx=-1; }
+    // (#2952 R8) 可回退/可重做 = 文本栈或快照栈任一有可用步
+    bool canUndo() const { return m_textIdx >= 0 || m_currentIdx > 0; }
+    bool canRedo() const { return (m_textIdx + 1 < (int)m_textOps.size()) ||
+                                   (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size() - 1); }
+    void clear() { m_snapshots.clear(); m_currentIdx = -1; m_textOps.clear(); m_textIdx = -1; }
     // 测试/调试接口
     size_t snapshotCount() const { return m_snapshots.size(); }
     size_t snapshotMemoryAt(int i) const { return m_snapshots[i].memorySize(); }
+    // (#2952 R8) 文本栈观测(验收断言: 文字编辑不入像素快照)
+    size_t textOpCount() const { return m_textOps.size(); }
+    int textAppliedIdx() const { return m_textIdx; }
     // 获取当前快照中的曲线 (供UI层恢复overlay曲线)
     const CurveSnap* currentCurveSnap() const;
     // 物化层全量数据(补丁→基准+replay)。mask=false→RGBA, true→单字节mask
@@ -129,9 +167,24 @@ private:
     void restoreLayers(EditorContext& ctx, int snapIdx);
     std::vector<Snapshot> m_snapshots;
     int m_currentIdx = -1;
+
+    // (#2952 R8) 文本增量操作栈: {item, oldText/newText, oldParams/newParams}
+    // (+新建/删除项、新建文本层的结构步)。与图层快照共用全局序列号 m_seq,
+    // undo/redo 取序列号更大的步 = 严格时间序; 文字编辑不再拍全层像素。
+    std::vector<TextOpRec> m_textOps;
+    int m_textIdx = -1;             // 已应用的最后文本步(-1=无)
+    uint64_t m_seq = 0;             // 全局操作序列号(快照与文本步同步递增)
 };
 
 void pushHistorySnapshot();
+// (#2952 R8) 文本增量历史步入栈(文字+参数, 禁止像素快照)
+void pushTextHistory(const TextOpRec& op);
+// (#2952 R7) 弹出刚入栈的"新建项"步(Esc 删除未修改新文本 = 历史不留痕)
+bool popTextHistory(uint32_t layerHistId, int item);
+// (#2952 R8) 文本步数(验收断言/诊断)
+size_t textHistoryCount();
+int textHistoryAppliedIdx();   // 已应用的最后文本步(-1=无)
+size_t historySnapshotCount(); // (#2952 R8 验收) 像素快照数(文字编辑不得增加)
 // (#2678) 无冲刷核心版: 异步笔画回读完成路径专用(公共版=先flush再core;
 // flush内部再调公共版会无限递归)
 void pushHistorySnapshotCore();
