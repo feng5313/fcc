@@ -2752,15 +2752,25 @@ void renderFrame() {
                     } else {
                         shownFps = (float)videoShownFps();  // 实测消费节奏(暂停=0, 诚实)
                     }
+                    snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
                 } else {
                     // (#2350令/#11091) 只显示真实上屏帧率 (Present 实际完成节奏),
                     // 永不回退主循环率 — win10 WARP楔死铁证: presFps=0 一帧未上屏
                     // 而回退显示 loop=174 = 撒谎。pf≤0.5 显示 0(静止画面上屏率
                     // 本来就是 0, 诚实); UPLW 路径此值=UPLW 真实执行率, 同义。
+                    // (#2955风主令) 静止省电态: 上屏率≈醒帧(<5fps)且主循环健康
+                    // (>60) → 显示"待机"(程序活着, 画面无变化不渲染);
+                    // 低上屏率但主循环也低 = 真卡顿, 仍显示真实上屏率(诚实口径)。
                     extern double dx11GetPresentedFps();
-                    shownFps = (float)dx11GetPresentedFps();
+                    extern double dx11GetLoopFps();
+                    double pf = dx11GetPresentedFps();
+                    if (pf < 5.0 && dx11GetLoopFps() > 60.0) {
+                        snprintf(s_fpsText, sizeof(s_fpsText), "%s", _("待机"));
+                    } else {
+                        shownFps = (float)pf;
+                        snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
+                    }
                 }
-                snprintf(s_fpsText, sizeof(s_fpsText), "%.0f FPS", shownFps);
             }
             snprintf(fpsStr, sizeof(fpsStr), "%s", s_fpsText);
         }

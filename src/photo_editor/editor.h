@@ -21,6 +21,7 @@
 #include <map>       // (#14960) insertedAnchors: 插入页 id→锚点
 #include <atomic>    // (#2944) 惰性页背景: 线程产出标志
 #include <thread>    // (#2944) 惰性页背景: 后台渲染线程
+#include <mutex>     // (#2955) stratum 结果互斥(弃用在飞 detach 并存期)
 #include "../render_backend.h"
 #include "../fcp_format.h"   // FcpMetadataItem 元数据条目类型(轻量header)
 #include "../image_decoder.h" // (#2678F) PixelData: loadFromPixelData接管解码缓冲
@@ -763,6 +764,11 @@ struct EditorContext {
     std::string stratumResult;         // PNG 路径(空=失败)
     std::set<uint64_t> stratumFailed;  // 失败 keepSig 备忘(同集不重试, 集变化重来)
     std::map<uint32_t, uint64_t> stratumApplied;  // histId → 已申请/已生效 keepSig
+    // (#2955) 请求代际+结果互斥: 退出/换文档弃用在飞(detach 不等待插件渲染,
+    // 旧版 join 等单请求=退出卡死数十秒根因)。worker 完成时锁内比对代际,
+    // 已弃用则丢弃结果不置 done; detach 后与新 worker 并存期防双写竞争。
+    std::atomic<uint64_t> stratumEpoch{0};
+    std::mutex stratumResultMtx;
 
     // ---- (#2955) 多页工程惰性载入 + 页面缩略图 ----
     // 源工程 ZIP 字节缓存(载入时保留): 非显示页层 pixels 留空+lazySrc, 展开页面

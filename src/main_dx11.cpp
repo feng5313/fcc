@@ -5207,17 +5207,29 @@ static int mainImpl(int argc, char** argv) {
                                               nullptr, nullptr);
                 narrow[len < 0 ? 0 : len] = 0;
                 if (gotLine)
-                    cliPrint("  #%d %p %s  %s:%d\n", i, (void*)sf.AddrPC.Offset, narrow,
+                    dbgPrint("  #%d %p %s  %s:%d\n", i, (void*)sf.AddrPC.Offset, narrow,
                              line.FileName, (int)line.LineNumber);
                 else
-                    cliPrint("  #%d %p %s rva=%llX\n", i, (void*)sf.AddrPC.Offset, narrow,
+                    dbgPrint("  #%d %p %s rva=%llX\n", i, (void*)sf.AddrPC.Offset, narrow,
                              (unsigned long long)rva);
             } else {
-                cliPrint("  #%d %p rva=%llX (no sym)\n", i, (void*)sf.AddrPC.Offset,
-                         (unsigned long long)rva);
+                // (#15136) 无符号帧打印模块名+基址偏移(no sym时dbgHelp拿不到模块名)
+                wchar_t modPath[MAX_PATH] = L"";
+                if (modBase && GetModuleFileNameW((HMODULE)modBase, modPath, MAX_PATH) > 0) {
+                    char mp[MAX_PATH];
+                    int ml = WideCharToMultiByte(CP_UTF8, 0, modPath, -1, mp, MAX_PATH, nullptr, nullptr);
+                    mp[ml < 0 ? 0 : ml] = 0;
+                    const char* base = mp + strlen(mp);
+                    while (base > mp && base[-1] != '\\' && base[-1] != '/') base--;
+                    dbgPrint("  #%d %p mod=%s rva=%llX\n", i, (void*)sf.AddrPC.Offset,
+                             base, (unsigned long long)rva);
+                } else {
+                    dbgPrint("  #%d %p rva=%llX (no sym)\n", i, (void*)sf.AddrPC.Offset,
+                             (unsigned long long)rva);
+                }
             }
         }
-        cliPrint("[fcc][SEH #%d STACK] ----\n", sehNum);
+        dbgPrint("[fcc][SEH #%d STACK] ----\n", sehNum);
     };
 
     _set_se_translator([](unsigned int code, _EXCEPTION_POINTERS* ep) {

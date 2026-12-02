@@ -1766,12 +1766,23 @@ void editorStratumSync() {
     }
 }
 
-// 换文档/退出编辑: 等在飞收尾并复位管线(旧结果丢弃不并入新文档)
+// 换文档/退出编辑: 弃用管线立即复位(不等待在飞插件渲染)。
+// (#2955) 旧版 join 等在飞单请求 — 插件 #bs 单次全文档解析+渲染可达数十秒,
+// 退出=卡死根因。现改代际弃用: 已完成的立即 join, 在飞的 detach(worker
+// 完成时比对代际, 已弃用则锁内丢弃结果不置 done; 结果互斥防 detach 后
+// 与新 worker 并存期双写)。
 void cancelStratumRequests() {
     auto& ctx = g_ctx;
-    if (ctx.stratumThread.joinable()) ctx.stratumThread.join();
+    ctx.stratumEpoch.fetch_add(1);   // 弃用当前代际(在飞结果作废)
+    if (ctx.stratumThread.joinable()) {
+        if (ctx.stratumDone.load()) ctx.stratumThread.join();
+        else ctx.stratumThread.detach();
+    }
+    {
+        std::lock_guard<std::mutex> lk(ctx.stratumResultMtx);
+        ctx.stratumResult.clear();
+    }
     ctx.stratumDone.store(false);
-    ctx.stratumResult.clear();
     ctx.stratumReqHist = 0;
     ctx.stratumReqKeep.clear();
     ctx.stratumQueue.clear();
@@ -1786,8 +1797,13 @@ bool pollStratumRequests() {
     if (ctx.stratumReqHist > 0 && ctx.stratumDone.load()) {
         if (ctx.stratumThread.joinable()) ctx.stratumThread.join();
         uint32_t hist = ctx.stratumReqHist;
-        std::string png = std::move(ctx.stratumResult);
-        ctx.stratumResult.clear();
+        // (#2955) 结果互斥(detached 旧 worker 与新 worker 并存期防竞争)
+        std::string png;
+        {
+            std::lock_guard<std::mutex> lk(ctx.stratumResultMtx);
+            png = std::move(ctx.stratumResult);
+            ctx.stratumResult.clear();
+        }
         ctx.stratumReqHist = 0;
         ctx.stratumDone.store(false);
         Layer* l = nullptr;
@@ -1840,12 +1856,21 @@ bool pollStratumRequests() {
             ctx.stratumReqHist = hist;
             ctx.stratumReqKeep = std::move(keep);
             ctx.stratumDone.store(false);
-            ctx.stratumThread = std::thread([req, &ctx]() {
+            // (#2955) 发起代际: worker 完成时锁内比对, 被 cancel 弃用则丢弃
+            // 结果不置 done(detach 不等待插件渲染的退出安全语义)。
+            uint64_t myEpoch = ctx.stratumEpoch.load();
+            ctx.stratumThread = std::thread([req, &ctx, myEpoch]() {
                 char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
                 std::string out;
                 if (res) { out = res; free(res); }
-                ctx.stratumResult = out;                 // 先写
-                ctx.stratumDone.store(true);             // 后置(收割方据此读)
+                {
+                    std::lock_guard<std::mutex> lk(ctx.stratumResultMtx);
+                    if (ctx.stratumEpoch.load() == myEpoch) {   // 未被弃用
+                        ctx.stratumResult = std::move(out);     // 先写
+                        ctx.stratumDone.store(true);            // 后置(收割方据此读)
+                    }
+                    // 已弃用(退出/换文档): 结果丢弃
+                }
             });
             dbgPrint("[editor] (#15112) stratum请求: P%d keep=%s\n", page + 1, csv.c_str());
         }
@@ -5371,8 +5396,8 @@ void exitEditor() {
             }
         }
     ctx.clearLayersForDocument();   // (#2745) 退出编辑: 多选状态随图层一起复位
-    ctx.pageBgRmApplied.clear();   // (#2952 R4) 退出编辑: 会话删除集态复位
     cancelStratumRequests();       // (#15112) 退出编辑: stratum 管线复位
+    ctx.pageBgRmApplied.clear();   // (#2952 R4) 退出编辑: 会话删除集态复位
     ctx.pageBgRmFailedSig.clear(); // (重新进入=完整同源背景, 未编辑项恢复同源显示)
     // (#2955) 页面缩略图纹理/线程与惰性工程ZIP缓存一并释放
     cleanupPageThumbs(ctx);
@@ -5413,9 +5438,15 @@ void exitEditor() {
     editorExitCurveMode();
     // 使当前图片的纹理缓存失效, 看图模式重新加载时应用最新的调光调色/滤镜参数
     if (!ctx.sourceImagePath.empty()) {
-        // 先同步重新加载图片到缓存 (此时isEditorActive()=false, 会应用最新调光调色/滤镜)
+        // 先使纹理缓存失效(看图模式重新加载时应用最新的调光调色/滤镜参数)
+        // (#15136②) 同步重解码改异步: ①退出链同步解码 25MB/129页 .fcc 秒级
+        // 主线程冻结=按Q"卡死"观感之一; ②fcp 解码路径存在 UAF 崩溃(退出清理
+        // 与解码竞态, 实测 SEH ACCESS_VIOLATION 栈=parseLayeredImpl), 移出
+        // 退出链后解码发生在编辑器状态完全复位之后, 竞态窗口消除; ③画面无
+        // 缝: 交接 FB(#2834) 逐帧覆盖看图画面直至新纹理就绪, 无黑屏间隙。
+        // showImage 走正常异步 quick 解码管线(enqueueQuickDecode), 参数应用
+        // 时序不变(isEditorActive()=false 在本函数已置)。
         invalidateTexture(ctx.sourceImagePath);
-        loadTextureSync(ctx.sourceImagePath);
         // 保存退出瞬间的viewer显示参数 (showImage/calcBaseSize会重算baseW/scale导致跳变)
         float exitScale = g_viewer.scale;
         float exitOffX = g_viewer.offsetX;
@@ -7902,9 +7933,15 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     }
     // (#2944) 惰性页背景: 收割完成请求/为缺背景的显示页发起(每帧轻检查)
     pollPageBackground(ctx);
-    // (#15106/#15112 stratum) 对象层分层渲染: 每帧对账入队 + 收割(填像素/置脏)
-    editorStratumSync();
-    pollStratumRequests();
+    // (#15106/#15112) stratum 管线: 每帧对账入队 + 收割(填像素/置脏)。
+    // (#2955) 保存确认框打开期间冻结管线: 用户正在决定退出, 继续每帧泵
+    // 队列=弹框渲染被插件管线拖慢(实测渲染帧 SLOW 508ms)+退出判定期
+    // stratum 风暴续跑。取消退出 → 管线无损恢复(队列/在飞原样); 确认
+    // 退出 → exitEditor 的 cancelStratumRequests 弃用在飞。
+    if (!s_showSaveDialog) {
+        editorStratumSync();
+        pollStratumRequests();
+    }
 
     // 0. (#2678保留模式) 创建/重建场景纹理与图层透明暂存 (均backbuffer尺寸)
     // compositeTex=持久场景(棋盘+阴影+图层全合成驻留GPU);
