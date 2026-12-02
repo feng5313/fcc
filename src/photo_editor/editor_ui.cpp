@@ -8869,10 +8869,23 @@ static void renderRightPanel(){
         for(int i=(int)ctx.layers.size()-1;i>=0;i--)renderLayerRow(i);
     }
 
-    // (#15094-6) 居中请求若目标行本帧未渲染(页折叠等) → 放弃, 不悬挂到将来
+    // (#15094-6/#15109) 居中请求: 目标层行本帧未渲染(页折叠/懒加载无行)→退化居中到
+    // 该层所在页行(页行恒渲染), 再无可定位则放弃(不悬挂到将来)
     if(s_centerSelIdx>=0&&
-       std::find(s_ldDisp.begin(),s_ldDisp.end(),s_centerSelIdx)==s_ldDisp.end())
+       std::find(s_ldDisp.begin(),s_ldDisp.end(),s_centerSelIdx)==s_ldDisp.end()){
+        const int tp=ldLayerPageOf(ctx,s_centerSelIdx);
+        int hit=-1;
+        if(tp>=0)for(int k=0;k<(int)s_ldKind.size();k++)
+            if(s_ldKind[k]==1&&s_ldRef[k]==tp){hit=k;break;}
+        if(hit>=0){
+            const float visH=std::max(1.f,lw->Size.y);
+            const float cY=s_ldTop[hit]-lw->Pos.y+lw->Scroll.y+(s_ldBot[hit]-s_ldTop[hit])*0.5f;
+            ImGui::SetScrollY(lw,std::clamp(cY-visH*0.5f,0.f,lw->ScrollMax.y));
+            dbgPrint("[editor#15094] 失焦居中退化到页行 pg=%d scroll=%.0f\n",tp,
+                     std::clamp(cY-visH*0.5f,0.f,lw->ScrollMax.y));
+        }
         s_centerSelIdx=-1;
+    }
 
     // ── 棋盘格背景伪图层行 (在最底部, 带可见性按钮) ──
     // 可见性按钮外区域鼠标透穿(用Dummy代替InvisibleButton)

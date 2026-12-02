@@ -1548,12 +1548,22 @@ static void pollPageBackground(EditorContext& ctx) {
                             const Layer* ly = ctx.layers[i].get();
                             if (ly && ly->page > page) { pos = i; break; }
                         }
+                    // (#15099-5/#15109) 该页原有层若已全部选中(整页/区间选中在先)→
+                    // 新建的派生背景层同样入选中集, 消除"页面选中但背景行未选中"遗漏
+                    bool pageAllSel = false, pageHad = false;
+                    for (int i = 0; i < (int)ctx.layers.size(); i++) {
+                        const Layer* ly = ctx.layers[i].get();
+                        if (!ly || ly->page != page) continue;
+                        if (!pageHad) { pageHad = true; pageAllSel = true; }
+                        if (!ctx.multiSelectIndices.count(i)) pageAllSel = false;
+                    }
                     ctx.layers.insert(ctx.layers.begin() + pos, std::move(l));
                     if (ctx.activeLayerIdx >= pos) ctx.activeLayerIdx++;
                     {   // set 元素不可变 → 重建映射(idx>=pos 整体 +1)
                         std::set<int> nsel;
                         for (int idx : ctx.multiSelectIndices)
                             nsel.insert(idx >= pos ? idx + 1 : idx);
+                        if (pageAllSel) nsel.insert(pos);   // 派生层继承整页选中
                         ctx.multiSelectIndices = std::move(nsel);
                     }
                     ctx.compositeDirty = true;

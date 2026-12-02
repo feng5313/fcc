@@ -1107,6 +1107,21 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
                  msg == WM_MOUSEMOVE ? "MOVE" : (msg == WM_LBUTTONDOWN ? "LDOWN" : "LUP"),
                  (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam));
 
+    // (#15109) RPC注入鼠标消息的修饰键同步: PostMessage 不更新 GetKeyState, 而
+    // imgui_impl_win32 按键处理以 GetKeyState 为准 → 注入的 Ctrl/Shift 点击永远拿不到
+    // io.KeyCtrl/KeyShift(自动化无法验证多选/区间语义)。注入期按 wParam MK_* 标志直接
+    // 喂给 ImGui; 真实输入消息无注入标记, 零影响。
+    if (editor::rpcInputSessionActive() && editor::rpcInputMsgTagged((long long)lParam) &&
+        (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+         msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_MBUTTONDOWN ||
+         msg == WM_MBUTTONUP || msg == WM_MOUSEWHEEL) &&
+        ImGui::GetCurrentContext()) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Ctrl, (wParam & MK_CONTROL) != 0);
+        io.AddKeyEvent(ImGuiMod_Shift, (wParam & MK_SHIFT) != 0);
+        io.AddKeyEvent(ImGuiMod_Alt, (wParam & 0x08) != 0);
+    }
+
     // 图片隐藏模式恢复 — 任务栏 fcc 图标点击(激活/SC_MINIMIZE)
     // 置于 ImGui 处理之前，确保不依赖 ImGui 对这两个消息的透传
     if (fccHiddenImageRestoreMsg(msg, wParam)) return 0;
