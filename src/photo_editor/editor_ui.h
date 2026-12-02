@@ -71,9 +71,16 @@ struct LayerPanelDbg {
     float gripTop=0, gripHitH=0;              // 底部高度调节条 hit 区顶边/高度(屏幕像素)
     float rowTop0=0, rowH=0, rowStep=0;    // 首个图层行顶边/行高/行顶间距(屏幕像素)
     std::vector<int> disp;                // 本帧显示的图层行栈索引(文档序 顶→底)
+    // (#15099) 统一行全量: 图层行(0,ref=栈索引)+页行(1,ref=页id)显示序混排
+    std::vector<int>   rowKind, rowRef;
+    std::vector<float> rowTop, rowBot;
+    float rowLeft=0, rowBtn=0, rowRight=0;  // 行起点X / 图标按钮尺寸 / 行右边界(链接按钮)
     bool  pressed=false, scrollActive=false;  // 按下锁存 / 跟手滚动手势进行中
     bool  dragMode=false, armed=false, userSized=false;
+    bool  pgDrag=false;                // (#15099-3) 整页拖动中
     int   slot=-1, to=-1, dragFrom=-1;
+    int   page=-1;                     // (#15099-2) 显式目标页(页行折算)
+    int   dragPg=-1, pgB=-2;           // (#15099-3) 被拖页 / 目标边界(插到该栈索引前, -1=底, -2=无)
     int   followCnt=0;              // 跟手滚动分支执行次数(诊断)
     float lastTarget=-1.f;          // 最近一次滚动目标值(诊断)
 };

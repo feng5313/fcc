@@ -436,6 +436,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         {"rowTop0", lp.rowTop0}, {"rowH", lp.rowH}, {"rowStep", lp.rowStep},
                         {"disp", lp.disp},
                         {"dragMode", lp.dragMode}, {"armed", lp.armed},
+                        {"pgDrag", lp.pgDrag}, {"dragPg", lp.dragPg},
+                        {"page", lp.page}, {"pgB", lp.pgB},
+                        {"rowKind", lp.rowKind}, {"rowRef", lp.rowRef},
+                        {"rowTop", lp.rowTop}, {"rowBot", lp.rowBot},
+                        {"rowLeft", lp.rowLeft}, {"rowBtn", lp.rowBtn},
+                        {"rowRight", lp.rowRight},
                         {"pressed", lp.pressed}, {"scrollActive", lp.scrollActive},
                         {"dragFrom", lp.dragFrom},
                         {"followCnt", lp.followCnt}, {"lastTarget", lp.lastTarget},
@@ -2580,7 +2586,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (!ctx.pageMode() || page < 0 || page >= ctx.pdfSourcePages)
                     return json{{"error", "page: out of range"}};
                 ctx.pendingDisplayPage = page;
-                ctx.pendingSelectPages.insert(page);
+                ctx.pendingSelectPages[page] = false;   // 全选该页(RPC exclusive语义)
                 if (exclusive) ctx.pendingSelectExclusive = true;
                 editor::editorRequestPageBackground(ctx, page);
                 editor::editorRequestPageLayers(ctx, page);

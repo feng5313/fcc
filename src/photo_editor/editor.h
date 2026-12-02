@@ -239,6 +239,14 @@ struct Layer {
     // (#2952 D3/R4) 对象层锚点(序列化 fcc_objidx, 插件提取侧同源): 该层覆盖的
     // 页内顶层对象序 — 可见性/删除/编辑 → 背景删除集(真图层语义)。
     std::vector<int> pdfObjIdx;
+    // (#15106/#15112 stratum) PDF 对象层的分层渲染像素(派生, 不序列化):
+    // = 该层未偏离基线对象集的插件 #bs 渲染(画布尺寸 RGBA 透明底)。显示/合成
+    // 未偏离时直铺本像素(与整页渲染逐像素一致), 偏离对象由数据渲染路径叠加。
+    // 生命周期同 pixels 派生资源: 切页释放(layerReleaseDisplayResources),
+    // 保存不写(fcp 跳过), 重载/切回由 stratum 管线重新请求。
+    std::vector<uint8_t> stratumRgba;
+    uint32_t stratumTex = 0;        // stratum GPU 纹理(0=未上传, stratumTexDirty 驱动)
+    bool stratumTexDirty = false;
     // (#2952 R4) 文本编辑会话标志已删除(textFullBake): 会话谓词改为按页删除集
     // EditorContext::pageBgRmApplied(背景=原文−被编辑项, 烘焙=被编辑/新建项)
 
@@ -647,9 +655,10 @@ struct EditorContext {
     // 背景渲染请求后记录目标页; 渲染帧检测该页层出现(收割建层)即切换显示页。
     int pendingDisplayPage = -1;
     // (#2960/#15078) 待补选页: 页行点击时该页图层数据尚未增量提取(懒加载),
-    // 收割并入后才递归全选该页全部图层。pendingSelectExclusive=true → 单选该页
-    // (非Ctrl点击已先清空选中集); false=Ctrl/Shift追加(与现有选中集并集)。
-    std::set<int> pendingSelectPages;
+    // 收割并入后才递归全选该页全部图层。value=点击语义(true=range 连续区间:
+    // 锚点→该页顶层, 同 Shift/Ctrl+Shift/长按链条; false=toggle/全选该页)。
+    // pendingSelectExclusive=true → 单选该页(非Ctrl点击已先清空选中集)。
+    std::map<int, bool> pendingSelectPages;
     bool pendingSelectExclusive = false;
     // 「插入的新页」锚点链: insertedId → 锚点页 id(新页在文档序中位于锚点页**之前**;
     // anchor=-1 = 追加到文档末尾)。锚点可以是另一个插入 id(链式)。持久化到工程
@@ -719,6 +728,9 @@ struct EditorContext {
     // 新建项 ∪ 删除集内尚未恢复的过渡项)。rebake 每帧对账: want≠applied → 单飞
     // #bgrm 请求; 收割成功才改 applied(失败不置=下次 rebake 重试, 无空态)。
     std::map<int, std::vector<int>> pageBgRmApplied;
+    // (#15106) 该页背景**残底删除集**(缓存): 背景恒=整页−全部已分层对象, 与是否已
+    // 收割无关。文本烘焙据此把被剥出背景的项全部自渲染(严格一一对应分层数据)。
+    std::map<int, std::vector<int>> pageBgResidual;
     // (#2952 R4) 该页上次失败的删除集签名(同集不再重试, want 变化即清 — 防拖拽
     // 逐帧 rebake 反复起线程)
     std::map<int, uint64_t> pageBgRmFailedSig;
@@ -734,6 +746,20 @@ struct EditorContext {
     // 单飞, bridge 侧 s_bridgeMutex 串行化互不冲突)
     std::thread pageBgPrefetchThread;
     std::atomic<bool> pageBgPrefetchDone{false};
+
+    // ---- (#15106/#15112 stratum) 对象层分层渲染请求管线 ----
+    // 每个 PDF 对象层的像素 = 插件 #bs<page>:<keepCsv> 渲染(该层未偏离基线对象集,
+    // 画布尺寸透明底 PNG)。触发=层的未偏离集变化(载入/切页/编辑/undo/结构钩子);
+    // 单飞串行队列(同 pageFrag 管线口径), 收割填 Layer.stratumRgba+stratumTexDirty。
+    // 请求键=层 histId + keep集签名; 失败备忘按键防重试风暴; 换文档/退出复位。
+    std::vector<std::pair<uint32_t, std::vector<int>>> stratumQueue;  // (histId, keep集)
+    uint32_t stratumReqHist = 0;       // 在飞请求层 histId(0=无, 单飞)
+    std::vector<int> stratumReqKeep;   // 在飞请求 keep 集(记录生效依据)
+    std::thread stratumThread;         // 后台请求线程(join于收割/复位)
+    std::atomic<bool> stratumDone{false};
+    std::string stratumResult;         // PNG 路径(空=失败)
+    std::set<uint64_t> stratumFailed;  // 失败 keepSig 备忘(同集不重试, 集变化重来)
+    std::map<uint32_t, uint64_t> stratumApplied;  // histId → 已申请/已生效 keepSig
 
     // ---- (#2955) 多页工程惰性载入 + 页面缩略图 ----
     // 源工程 ZIP 字节缓存(载入时保留): 非显示页层 pixels 留空+lazySrc, 展开页面
@@ -1221,23 +1247,25 @@ void refreshLazySources(EditorContext& ctx, const std::string& savedPath);
 // (#2955) 异步保存完成后的惰性源重映射(主线程每帧poll, renderEditorPanels调用)
 void editorPollLazySourceRefresh();
 
-// (#2951 同源架构) PDF 对象层"未编辑跳过渲染"谓词: 工程载入态=完整整页 PDFium
-// 背景同源态; 未偏离基线(内容签名/摆放)的矢量层与图像层不参与显示/合成渲染
-// (剥离重建再渲染与看图不一致=viewdiff 根因), 编辑过才叠加。实现在 editor.cpp。
+// (#15106 严格分层) 恒 false: PDF 对象层一律自渲染 — 背景层=残底(整页−全部已分层
+// 对象), 不再承载已分层原文, 层像素=stratum 分层渲染(未编辑)或数据渲染(编辑后)。
+// 函数保留供既有调用点, 基线字段仍服务写回未编辑判定。实现在 editor.cpp。
 bool pdfObjSkipRender(const Layer* l);
 
-// (#2952 R4) 文本编辑会话背景同步: wantRm=该页被编辑提取项的顶层 TEXT objIndex
-// (升序去重)。与已生效集(pageBgRmApplied)不一致 → 单飞发起 #bgrm<page>:<csv>
-// 请求替换该页背景; 收割成功才置生效集(失败下次 rebake 重试)。消费方=rebakeTextLayer。
+// (#2952 R4/#15106) 背景同步: wantRm=该页残底删除集(全部已分层对象顶层序, 升序去重)。
+// 与已生效集(pageBgRmApplied)不一致 → 单飞发起 #bgrm<page>:<csv> 替换该页背景;
+// 收割成功才置生效集(失败同集不再重试)。消费方=rebakeTextLayer/bgSyncAllPages。
 void editorTextBgSync(int page, const std::vector<int>& wantRm);
-// (#2952 R4) 该页背景当前已删除的 objIndex(无记录返回 nullptr) — bakeTextItems
-// 过渡谓词用(undo 把文本改回原文而背景尚未恢复时继续烘焙, 防文字消失)。
+// (#15106) 该页残底删除集缓存(=want; 空返回 nullptr) — bakeTextItems 据此把被剥出
+// 背景的对象项全部自渲染(背景未收割也照此烘焙, 不留文字空洞)。
 const std::vector<int>* editorTextBgApplied(int page);
+// (#15112 stratum) 文本层逐层烘焙谓词: 残底 − 该层 stratum keep(未编辑项由分层
+// 像素承载不烘焙防双叠); keep 集请求失败退全量自烘焙兜底。
+std::vector<int> editorTextBakeApplied(int page, const Layer& l);
 
-// (#2952 D3/R4 页级单一 want 源) 该页对象基线全集(载入时建: 文本项 srcRuns ∪
-// 对象层 pdfObjIdx) − {当前存在且 visible 且未编辑} → 背景删除集 want。
-// 文本项未编辑=textItemUnedited; 对象层未编辑=pdfObjSkipRender(基线未偏离)。
-// 消失(删除层/删项)/隐藏/被编辑 → 对象进删除集 = 真图层语义(可见性即时生效)。
+// (#15106 严格分层) 该页背景删除集 want = 载入基线(文本项 srcRuns.objIndex ∪ 对象层
+// pdfObjIdx) ∪ 现层携带对象序 — 与可见性/编辑态无关: 已分层内容一律不在背景里,
+// 由各图层自渲染(页面图层与文件内部该页分层数据一一对应)。结果缓存 pageBgResidual。
 std::vector<int> editorPageBgWant(int page);
 // (#2952 D3/R4) 页级重同步: editorTextBgSync(page, editorPageBgWant(page)) +
 // 相关文本层 rebake + 场景失效 — 结构/可见性钩子统一入口(layer.set/remove/
@@ -1259,6 +1287,15 @@ void editorRequestPageLayers(EditorContext& ctx, int page);
 bool pollPageLayers(EditorContext& ctx);
 // 换文档/退出编辑: 等在飞提取线程收尾并复位管线(旧结果丢弃不并入新文档)。
 void cancelPageFragRequest(EditorContext& ctx);
+
+// ---- (#15106/#15112 stratum) 对象层分层渲染(renderEditorLayers 每帧调用) ----
+// 每帧轻量对账: 显示页∪多页同显可见页的 PDF 对象层/文本层, keep集(未偏离基线
+// 对象)与已申请表不一致 → 入队 #bs<page>:<csv> 请求。
+void editorStratumSync();
+// 每帧收割单飞队列(填 Layer.stratumRgba + stratumTexDirty)。返回 true=有更新。
+bool pollStratumRequests();
+// 换文档/退出编辑: 等在飞收尾并复位管线。
+void cancelStratumRequests();
 
 // (#2952 R3/R5) 画布文本直编态: Text 工具激活 + 有焦点文本项 + imgui 未持键盘
 // (WantTextInput/WantCaptureKeyboard=false)。消费方: input_handler processKeyboard

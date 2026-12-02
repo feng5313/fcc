@@ -4504,6 +4504,8 @@ char* PluginHost::makeEditProjectForPath(const char* path) {
     if (!ff) ff = v47FileFormatFuncs(m_plugins);
     if (!ff || !ff->make_edit_project) return nullptr;
     // 原始 path(含 #pN)传给插件 — 插件自行解析页号
+    // 注意: 插件返回静态/线程局部缓冲, 本函数立即 strdup 拷贝(锁外无竞态窗口
+    // 的前提是插件缓冲 thread_local — pdf 插件 #2961 修复), 拷贝后再返回。
     const char* proj = ff->make_edit_project(path);
     if (!proj || !*proj) return nullptr;
     dbgPrint("[Plugin] 编辑工程已生成: %s\n", proj);
