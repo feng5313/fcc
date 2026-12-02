@@ -154,7 +154,8 @@ struct FcpLayerInfo {
     bool isGraySource = false;    // ORA灰度mask兼容标记
     // ---- 动画帧属性 (fcp动画模式) ----
     bool isAnimationFrame = false;  // 动画帧图层标记
-    int animFrameIdx = 0;           // 在动画序列中的帧序(0基)
+    int animFrameIdx = -1;          // (#15159-3) 帧归宿(fcc_anim_idx); -1=公共背景层/
+                                    // 未知; >=0=帧组归属(与动画标记独立, 标记=渲染开关)
     double frameDurationSec = 0.1;  // 帧时长(秒)
     int frameInterp = 0;            // 帧插值: 0=none 1=linear 2=fade
     // 帧专属元数据条目(编辑器动画帧图层携带; 保存时合入manifest frame字段)

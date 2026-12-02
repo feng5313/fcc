@@ -1757,8 +1757,14 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     bool mask = args.value("mask", false);
                     // (#14960) new_page=true ≡ UI 按住 Ctrl 新建: 在选中首页上方插入
                     // 一个新页面, 新层归宿该新页(页归属文档才生效)
-                    editor::Layer* el = args.value("new_page", false)
-                        ? ctx.addLayerOnNewPage(name) : ctx.addLayer(name);
+                    // (#2974) new_frame=true ≡ UI 动画模式 Ctrl 新建: 新建帧图层组
+                    // (新层归宿新帧, addLayerOnNewFrame)
+                    bool newFrame = args.value("new_frame", false);
+                    bool newPage = args.value("new_page", false);
+                    editor::Layer* el = nullptr;
+                    if (newFrame && ctx.animMode) el = ctx.addLayerOnNewFrame(name);
+                    else if (newPage) el = ctx.addLayerOnNewPage(name);
+                    else el = ctx.addLayer(name);
                     if (!el) return json{{"error", "layer.add failed"}};
                     if (mask) {
                         el->isMaskLayer = true;

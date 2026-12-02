@@ -355,10 +355,12 @@ bool EditorContext::sanitizeSelection() {
 }
 
 // (#2745) 文档级图层重建: 图层容器+选中状态一起重置
+// (#15184) 组级显示状态(groupHidden)随文档重置 — 组键空间(帧/页号)随文档变化
 void EditorContext::clearLayersForDocument() {
     layers.clear();
     multiSelectIndices.clear();
     activeLayerIdx = 0;
+    groupHidden.clear();
 }
 
 bool EditorContext::isLayerSelected(int idx) const {
@@ -940,15 +942,31 @@ bool EditorContext::hasPageStructure() const {
     return false;
 }
 
-// (#15073) 显示页切换联动: 目标页层全可见, 其他页层全隐藏(默认独显;
-// 用户手动开多页 visible 保持, 直到下一次显示页切换重新独显)
+// (#15073/#15184) 显示页切换联动(组级独显): 目标页组显示, 其他页组隐藏(默认
+// 独显; 用户手动点亮其他组眼睛=移出 groupHidden, 保持多组同显直到下一次
+// 显示页切换重新独显)。只改组级 groupHidden(组键=页号), 不写子层 visible。
 void EditorContext::setDisplayPageExclusive(int page) {
     if (page < 0) return;
-    bool changed = false;
+    std::set<int> all;   // 全部页组键(page>=0 或派生 pdfEditPage)
     for (auto& l : layers) {
-        if (!l || l->page < 0) continue;
-        bool nv = (l->page == page);
-        if (l->visible != nv) { l->visible = nv; changed = true; }
+        if (!l) continue;
+        const int g = l->page >= 0 ? l->page : pdfEditPage;
+        if (g >= 0) all.insert(g);
+    }
+    // (#15184风主令"页面图层默认不可见") 页归属工程: 全部源页(含懒加载未到
+    // 的 0 层页)都进入组键空间 — 面板页行眼睛默认只亮当前页, 其余灭(点击
+    // 才显示); 普通页面分层工程(无源页数)仍按层页归组
+    if (pageMode())
+        for (int g = 0; g < pdfSourcePages; g++) all.insert(g);
+    bool changed = false;
+    for (int g : all) {
+        const bool wantHidden = (g != page);
+        const bool wasHidden = groupHidden.count(g) > 0;
+        if (wantHidden != wasHidden) {
+            if (wantHidden) groupHidden.insert(g);
+            else groupHidden.erase(g);
+            changed = true;
+        }
     }
     if (changed) {
         compositeDirty = true;
@@ -1229,13 +1247,26 @@ int EditorContext::animFrameCount() const {
 void EditorContext::setDisplayFrameExclusive(int frame) {
     if (frame < 0) return;
     animFrameCur = frame;
-    for (const auto& l : layers) {
-        if (!l || l->frame < 0) continue;   // 公共背景层不动
-        l->visible = (l->frame == frame);
-        l->texDirty = true;
+    // (#15184风主令) 组级独显: 只改 groupHidden(组键=帧号), 不写子层 visible
+    // (帧组隐藏=编辑画布整组不渲染; 层visible/动画标记=用户独立状态)。
+    // 公共背景层(frame<0)不属任何帧组, 恒显示(同旧语义不动)。
+    std::set<int> all;   // 全部帧组键
+    for (const auto& l : layers)
+        if (l && l->frame >= 0) all.insert(l->frame);
+    bool changed = false;
+    for (int g : all) {
+        const bool wantHidden = (g != frame);
+        const bool wasHidden = groupHidden.count(g) > 0;
+        if (wantHidden != wasHidden) {
+            if (wantHidden) groupHidden.insert(g);
+            else groupHidden.erase(g);
+            changed = true;
+        }
     }
-    compositeDirty = true;
-    markSceneDirtyFull();
+    if (changed) {
+        compositeDirty = true;
+        markSceneDirtyFull();
+    }
 }
 
 void EditorContext::renumberFrames() {
@@ -1325,11 +1356,68 @@ bool EditorContext::moveFrame(int frame, bool up) {
     return true;
 }
 
+// (#2974风主令#15170/#15172) Ctrl+新建图层(动画模式)=新建帧图层组 — 与页面分层
+// addLayerOnNewPage 同构: 新层插入当前帧组上方(栈中组底之后), renumberFrames 按
+// 栈序归一为新帧号(当前帧+1, 原后续帧顺移); 独显联动切到新帧。不触碰 page 字段
+// (模式切换=改名语义, 两种归宿结构等价)。
+Layer* EditorContext::addLayerOnNewFrame(const std::string& name, int w, int h) {
+    if (w <= 0) w = canvasW;
+    if (h <= 0) h = canvasH;
+    const int cur = currentEditFrame();
+    // (#2974风主令#15159-2) 插入点上方帧段号整体+1: renumberFrames 按栈序连续化时
+    // 新帧(cur+1)与原上邻帧(原cur+1,已+1)段号不同 → 新层=独立新帧组。原版段号
+    // 碰撞(新层分得cur+1,原上邻帧同为cur+1)被段合并吞进上邻帧组="在下一帧添加了
+    // 子图层"实测铁证。栈序=帧序(每帧renumber归一)故 frame>cur 恒位于插入点上方。
+    for (auto& l : layers)
+        if (l && l->frame > cur) l->frame += 1;
+    int groupTop = -1;   // cur 帧组最顶层(最大下标) → 新层插其上方(页Ctrl新建同口径)
+    for (int i = 0; i < (int)layers.size(); i++) {
+        auto& l = layers[i];
+        if (l && cur >= 0 && l->frame == cur) groupTop = i;
+    }
+    int pos = groupTop >= 0 ? groupTop + 1
+                            : std::min(activeLayerIdx + 1, (int)layers.size());
+    auto newLayer = std::make_unique<Layer>(ensureUniqueName(name, -1), w, h);
+    newLayer->isAnimationFrame = true;
+    newLayer->frame = cur + 1;   // 新帧号(下方=cur帧, 上方帧已+1, renumber归一不变)
+    Layer* ptr = newLayer.get();
+    layers.insert(layers.begin() + pos, std::move(newLayer));
+    activeLayerIdx = pos;
+    multiSelectIndices.clear();   // 新建即单选新层
+    sanitizeSelection();
+    renumberFrames();
+    const int nfr = layers[pos] ? layers[pos]->frame : -1;
+    if (nfr >= 0) setDisplayFrameExclusive(nfr);   // 独显新帧(面板/画布同步切组)
+    markDirty();
+    dbgPrint("[editor] (#2974) Ctrl新建→插入新帧 frame=%d 栈位置=%d\n", nfr, pos);
+    return ptr;
+}
+
 bool layerOnDisplayPage(const EditorContext& ctx, const Layer* l) {
     if (!l || !ctx.pageMode()) return true;
     int cur = ctx.currentEditPage();
     if (cur < 0) return true;
     return l->page >= 0 ? l->page == cur : ctx.pdfEditPage == cur;
+}
+
+// (#15184风主令) 组级显示过滤: 该层所属组(动画模式=帧号, 页工程=页号, 同
+// grpKeyOf 口径)被 groupHidden 隐藏 → 整组不参与编辑画布渲染。公共背景层
+// (动画模式 frame<0)与普通工程(无页无帧)恒显示。组行点击/选中/独显/眼睛只
+// 改组级集合, 不递归改子层 visible — 层 visible 与组显示正交:
+// 渲染 = 层visible && 组显示。
+bool groupOnDisplay(const EditorContext& ctx, const Layer* l) {
+    if (!l) return false;
+    int g;
+    if (ctx.animMode) {
+        if (l->frame < 0) return true;   // 公共背景层(动画恒垫底, 跨帧共享)
+        g = l->frame;
+    } else if (ctx.pageMode()) {
+        g = l->page >= 0 ? l->page : ctx.pdfEditPage;
+    } else {
+        return true;                     // 普通工程无组概念
+    }
+    if (g < 0) return true;              // 页工程无派生页(防御)
+    return ctx.groupHidden.count(g) == 0;
 }
 // (#15106/#15112 严格分层) PDF 对象层**恒自渲染**: 背景层=残底(整页−全部已分层
 // 对象), 不再承载任何已分层内容; 层像素=该层对象的 PDFium 分层渲染(#bs stratum,
@@ -1509,18 +1597,24 @@ void layerReleaseDisplayResources(Layer* l) {
     if (l->stratumTex) { B->destroyTexture((render::TexHandle)l->stratumTex); l->stratumTex = 0; }
     if (!l->stratumRgba.empty()) std::vector<uint8_t>().swap(l->stratumRgba);
     l->stratumTexDirty = false;
+    // (#15112修) 像素不在位=内容签名失效 + 摘除已申请表条目 — 切回显示页时
+    // editorStratumSync 重新入队(插件磁盘缓存按 keep 签名命中, 快路径);
+    // 否则 applied==sig 恒跳过 → stratum 永不回填=该层未编辑文本消失。
+    l->stratumContentSig = 0;
+    g_ctx.stratumApplied.erase(l->histId);
 }
 
 // (#2944) 全层路径用完即弃: 备份/保存/预览合成等遍历全部图层的操作结束后,
 // 释放非当前显示页图层刚建立的画布矢量RT与mask副本 → 静止驻留量=当前页层数,
 // 与文档页数解耦(画布更大时同样成立); 重新成为显示页时按需幂等重建。
-// (#15073/#15106) 多页同显: 释放范围=无可见层的非显示页(可见层所在页正在
-// 渲染/合成, 释放会造成逐帧"上传→释放"抖动)。
+// (#15073/#15106/#15184) 多组同显: 释放范围=无显示意义(组隐藏或层不可见)的
+// 非显示页(组显示的可见层所在页正在渲染/合成, 释放会造成逐帧"上传→释放"抖动)。
 static void releaseNonDisplayLayers(EditorContext& ctx) {
     if (!ctx.pageMode()) return;
     int rel = 0;
     for (auto& l : ctx.layers) {
-        if (!l || layerOnDisplayPage(ctx, l.get()) || l->visible) continue;
+        if (!l || layerOnDisplayPage(ctx, l.get()) ||
+            (l->visible && groupOnDisplay(ctx, l.get()))) continue;
         layerReleaseDisplayResources(l.get());
         rel++;
     }
@@ -1826,24 +1920,34 @@ static bool layerIsStratumTarget(const Layer& l) {
     return (l.pdfObjLayer || l.isTextLayer) && !l.pageBgStratum;
 }
 
-// (#15112) 文本层逐层烘焙谓词(=bakeTextItems bgApplied 语义"须自渲染的对象"):
-// 残底全集 − 该层 stratum keep(未编辑项由 stratum 像素承载, 不烘焙防双叠);
-// keep 集请求失败 → 退全量自烘焙(内容存在优先于保真)。新建项(无 srcRuns)
-// bakeTextItems 内部恒烘焙, 不受本集影响。
+// (#15112修) stratum 像素新鲜度: stratumRgba 实际承载的 keep sig(stratumContentSig)
+// 与当前 keep sig 一致(收割后未被编辑偏离/未被释放) — 显示/烘焙谓词据此决定
+// "未编辑项由分层像素承载"是否成立。不新鲜(在途/已释放/失败/keep已变) → 数据
+// 路径兜底(文本=全量烘焙, 图像/矢量=数据渲染), 内容恒可见且无双叠。
+static bool layerStratumFresh(const Layer& l) {
+    if (l.stratumContentSig == 0 || l.stratumRgba.empty()) return false;
+    std::vector<int> keep;
+    layerStratumKeep(l, keep);
+    return l.stratumContentSig == stratumKeepSig(keep);
+}
+
+// (#15112修) 文本层逐层烘焙谓词(=bakeTextItems bgApplied 语义"须自渲染的对象"):
+// stratum 像素**新鲜**(实际承载当前 keep 集)时 = 残底 − keep(未编辑项由分层
+// 像素承载不烘焙防双叠); **不新鲜**(在途/已释放/失败/keep 已变) = 残底全集
+// (全量自烘焙 — 内容恒可见, 不留文字空洞; stratum 收割后 rebake 回到分层
+// 承载, 双叠窗口=0)。新建项(无 srcRuns) bakeTextItems 内部恒烘焙, 不受本集影响。
 std::vector<int> editorTextBakeApplied(int page, const Layer& l) {
     auto& ctx = g_ctx;
     auto itR = ctx.pageBgResidual.find(page);
     if (itR == ctx.pageBgResidual.end() || itR->second.empty()) return {};
+    if (!layerStratumFresh(l)) return itR->second;   // 不新鲜: 全量烘焙兜底
     std::vector<int> keep;
     layerStratumKeep(l, keep);
-    if (ctx.stratumFailed.find(stratumKeepSig(keep)) == ctx.stratumFailed.end()) {
-        std::set<int> ks(keep.begin(), keep.end());
-        std::vector<int> out;
-        for (int v : itR->second)
-            if (!ks.count(v)) out.push_back(v);
-        return out;   // 已编辑/删除过渡项
-    }
-    return itR->second;   // stratum 失败: 全部项自烘焙兜底
+    std::set<int> ks(keep.begin(), keep.end());
+    std::vector<int> out;
+    for (int v : itR->second)
+        if (!ks.count(v)) out.push_back(v);
+    return out;   // 已编辑/删除过渡项
 }
 
 // 图像/矢量层当前是否已整体偏离基线(→显示源切回数据渲染, stratum 不再绘制;
@@ -1870,8 +1974,9 @@ static void editorStratumSyncPage(EditorContext& ctx, int page) {
         if (!l || !layerIsStratumTarget(*l)) continue;
         const int lp = l->page >= 0 ? l->page : ctx.pdfEditPage;
         if (lp != page) continue;
-        if (!layerOnDisplayPage(ctx, l.get()) && !(ctx.hasPageStructure() && l->visible))
-            continue;   // 非显示页不可见层不请求(#14960 资源纪律)
+        if (!layerOnDisplayPage(ctx, l.get()) &&
+            !(ctx.hasPageStructure() && l->visible && groupOnDisplay(ctx, l.get())))
+            continue;   // 非显示页不可见/组隐藏层不请求(#14960 资源纪律)
         std::vector<int> keep;
         layerStratumKeep(*l, keep);
         uint64_t sig = stratumKeepSig(keep);
@@ -1957,11 +2062,18 @@ bool pollStratumRequests() {
                     l->stratumRgba.assign(rgba.begin(), rgba.end());
                 else
                     resizeRgbaBilinear(rgba, lw, lh, l->stratumRgba, ctx.canvasW, ctx.canvasH);
+                // (#15112修) 记录像素实际承载的 keep sig(新鲜度判定的数据源)
+                l->stratumContentSig = stratumKeepSig(ctx.stratumReqKeep);
                 l->stratumTexDirty = true;
                 ctx.compositeDirty = true;
                 ctx.markSceneDirtyFull();
                 g_viewer.needsUpdate = true;
                 changed = true;
+                // (#15112修) 文本层收割即 rebake: 不新鲜期烘焙的是全集(残底),
+                // 新鲜后须停烘未编辑项(转由分层像素承载) — 否则收割帧起
+                // stratum+全量烘焙双叠=文字变粗。rebake 谓词按新鲜度自动收敛。
+                if (l->isTextLayer && !l->textItems.empty())
+                    editorTextRebakeLayer(l);
                 dbgPrint("[editor] (#15112) stratum收割: %dx%d → hist=%u\n", lw, lh, hist);
             } else {
                 ctx.stratumFailed.insert(stratumKeepSig(ctx.stratumReqKeep));
@@ -2258,7 +2370,9 @@ void pollFrameThumbs(EditorContext& ctx) {
     std::map<int, std::vector<FrameSnap>> snaps;
     for (int fr : want) {
         for (auto& l : ctx.layers) {
+            // (#15159-3风主令) 帧缩略图=帧画面: 动画标记关闭层不参与(渲染开关语义)
             if (!l || l->frame != fr || l->isMaskLayer || l->isCurveLayer) continue;
+            if (!l->isAnimationFrame) continue;
             if (l->w <= 0 || l->h <= 0 || l->pixels.size() < (size_t)l->w * l->h * 4) continue;
             FrameSnap s;
             s.w = l->w; s.h = l->h;
@@ -3490,16 +3604,20 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
     for (Layer* layer : renderOrder) {
         if (!layer) continue;
         if (!inSubset(layer)) continue;
-        if (!subset && !layer->visible) continue;   // subset模式跳过visible检查(同旧CPU语义)
+        // (#15184) 组级显示过滤: 隐藏组不参与全层合成(subset=显式集不受限,
+        // 同旧 visible 语义; 导出/备份"所见即所得"与编辑画布同口径)
+        if (!subset && (!layer->visible || !groupOnDisplay(g_ctx, layer))) continue;
         if (layer->opacity <= 0.f || layer->w <= 0 || layer->h <= 0) continue;
         // (#2951 同源架构) 全层合成跳过未编辑 PDF 对象层(背景已含原内容);
         // subset=显式参与集(mergeDown 等), 不跳
         if (!subset && pdfObjSkipRender(layer)) continue;
-        // (#15112 stratum) 未偏离且分层像素就绪: 画布 1:1 PDFium 像素参与合成。
-        // 图像/矢量层=唯一显示源(continue); 文本层=stratum底, bake 纹理续叠。
+        // (#15112 stratum) 未偏离且分层像素就绪且新鲜: 画布 1:1 PDFium 像素参与
+        // 合成。图像/矢量层=唯一显示源(continue); 文本层=stratum底, bake 纹理续叠。
+        // 不新鲜(在途/释放/keep已变)走数据渲染过渡 — 旧像素含已编辑项原文,
+        // 继续绘制=与新烘焙文本双叠(视觉变粗), 不画=内容由数据路径承载。
         // subset(mergeDown 显式集)不介入(合并语义走数据渲染基线)。
         if (!subset && layerIsStratumTarget(*layer) &&
-            !layerStratumReplaced(*layer) &&
+            !layerStratumReplaced(*layer) && layerStratumFresh(*layer) &&
             layer->stratumTex && layer->stratumTex != render::INVALID_TEX) {
             render::Mat4 stMvp;
             buildImageMVP_FBO(stMvp, (float)g_ctx.canvasW, (float)g_ctx.canvasH, 1.0f, 0.0f,
@@ -3615,9 +3733,11 @@ void editorAutoBackup() {
         if (!layerOnDisplayPage(ctx, l.get())) continue;
         // (#2951 同源架构) 备份合成跳过未编辑 PDF 对象层(与显示/导出一致)
         if (pdfObjSkipRender(l.get())) continue;
-        // (#15112 stratum) 未偏离且分层像素就绪: 画布 1:1 PDFium 像素入备份合成
-        // (图像/矢量=唯一源; 文本=stratum底+bake续叠), 与显示路径一致。
+        // (#15112 stratum) 未偏离且分层像素就绪且新鲜: 画布 1:1 PDFium 像素入备份
+        // 合成(图像/矢量=唯一源; 文本=stratum底+bake续叠), 与显示路径一致。
+        // 不新鲜走数据渲染(与显示同口径, 防旧像素双叠/内容空洞)。
         if (layerIsStratumTarget(*l) && !layerStratumReplaced(*l) &&
+            layerStratumFresh(*l) &&
             l->stratumTex && l->stratumTex != render::INVALID_TEX) {
             render::Mat4 stMvp;
             buildImageMVP_FBO(stMvp, (float)ctx.canvasW, (float)ctx.canvasH, 1.0f, 0.0f,
@@ -3914,14 +4034,14 @@ uint32_t getCompositeTexture() {
 
     // 多图层: 检查是否需要重新合成
     bool anyDirty = ctx.compositeDirty;
-    // (#14960 规则5/#15073/#15106) 页归属文档: 合成集=visible 层(显示页∪用户点亮
-    // 的可见页=多页同显, 与 7679 渲染循环同口径)。未点亮的页层 visible=false →
-    // 不参与(矢量RT/合成仍与页数解耦)。
+    // (#14960 规则5/#15073/#15106) 页归属文档: 合成集=显示意义层(显示页∪组显示
+    // 层=多组同显, 与渲染循环同口径)。(#15184) 组隐藏层不参与(组级显示, 层
+    // visible 保留用户态); 未显示层不参与(矢量RT/合成仍与页数解耦)。
     std::vector<Layer*> subset;
     const bool pageDoc = ctx.pageMode();
     if (pageDoc) {
         for (auto& l : ctx.layers) {
-            if (!l || !l->visible) continue;
+            if (!l || !l->visible || !groupOnDisplay(ctx, l.get())) continue;
             if (l->texDirty) { l->uploadTexture(); anyDirty = true; ctx.markSceneDirtyFull(); }
             subset.push_back(l.get());
         }
@@ -4366,14 +4486,12 @@ static int editorMergePageFragment(EditorContext& ctx, int page, const std::stri
         l->pdfObjSegs = info.objSegs;   // (#2968) 合并curve层段表透传(插件写回段配对)
         idMap[info.layerId] = l->histId;
         if (isText) {
-            // (#2947) textItems=数据源, pixels=烘焙缓存(该页正被请求显示, 即时烘焙)
+            // (#2947) textItems=数据源, pixels=烘焙缓存。(#15112修) 烘焙推迟到
+            // 基线/残底 want 建立之后(循环内残底未建→谓词空集不烘焙=stratum
+            // 在途期文字空洞); 见下方并入完成后统一烘焙。
             l->isTextLayer = true;
             if (!fccedit::parseTextItemsAttr(info.textboxes, l->textItems))
                 l->textItems.clear();
-            // (#15112) 逐层谓词: 残底−stratum keep(未编辑项待分层像素, 不烘焙)
-            const std::vector<int> bs = editorTextBakeApplied(page, *l);
-            fccedit::bakeTextItems(l->textItems, l->pixels.data(), ctx.canvasW, ctx.canvasH,
-                                   bs.empty() ? nullptr : &bs);
         } else if (isCurve) {
             l->isCurveLayer = true;
             l->isTextMask = (info.fccType == "curve-text");
@@ -4447,6 +4565,20 @@ static int editorMergePageFragment(EditorContext& ctx, int page, const std::stri
             }
         }
         base.assign(s.begin(), s.end());
+    }
+    // (#15112修) 残底 want 就绪后统一烘焙并入的文本层: stratum 在途/未请求
+    // (不新鲜) → 谓词给全集=全量烘焙, 文字即时可见; stratum 收割后 rebake
+    // 自动收敛到分层承载。旧序(层创建循环内烘焙)时残底未建 → 谓词空集
+    // 不烘焙 → stratum 到达前整页文字不显示。
+    editorPageBgWant(page);
+    for (int i = insertAt0; i < insertAt; i++) {
+        Layer* l = ctx.layers[i].get();
+        if (!l || !l->isTextLayer || l->textItems.empty()) continue;
+        l->pixels.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+        const std::vector<int> bs = editorTextBakeApplied(page, *l);
+        fccedit::bakeTextItems(l->textItems, l->pixels.data(), ctx.canvasW, ctx.canvasH,
+                               bs.empty() ? nullptr : &bs);
+        l->texDirty = true;
     }
     ctx.renumberPages();   // (#15007/#15040) 页组连续化+P前缀按ordinal重建+bg want对账
     // (#15136②) 懒加载页片段并入是"数据加载"而非用户编辑 — 不走 markDirty 置
@@ -4814,6 +4946,13 @@ bool ensureEditorInitialized() {
                             auto interpPos = layerTag.find("fcc_frame_interp=\"");
                             if (interpPos != std::string::npos)
                                 layerFrameInterp = std::atoi(layerTag.c_str() + interpPos + 19);
+                        } else {
+                            // (#15159-3风主令) 动画标记关闭层: 帧归宿还原(帧图层分组
+                            // 保留, 播放不渲染); 无属性=-1(公共背景层)
+                            auto idxPos = layerTag.find("fcc_anim_idx=\"");
+                            layerAnimIdx = idxPos != std::string::npos
+                                               ? std::atoi(layerTag.c_str() + idxPos + 14)
+                                               : -1;
                         }
                         // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp, AVIF→libavif: FCC图层数据）
                         if (!src.empty()) {
@@ -5094,6 +5233,10 @@ bool ensureEditorInitialized() {
                                             // 记录帧序→图层(帧级元数据分发用)
                                             while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
                                             animIdxLayer[layerAnimIdx] = l.get();
+                                        } else if (layerAnimIdx >= 0) {
+                                            // (#15159-3风主令) 动画标记关闭层: 帧归宿
+                                            // 还原(帧图层分组保留, 播放不渲染)
+                                            l->frame = layerAnimIdx;
                                         }
                                         // 偏移处理(#2955 抽共用函数, 惰性层分支同款):
                                         // - fcc格式(layer尺寸==画布尺寸): offX/offY是渲染偏移
@@ -6106,8 +6249,9 @@ bool editorImportLayers(const std::string& path) {
                     setLayerPage(ctx, l.get(), ctx.currentEditPage());   // (#14960) 导入层归宿当前页(名前缀同步)
                 else
                     l->page = -1;
-                // 多帧动画导入: 首帧可见, 其余隐藏(编辑器叠加显示语义; 播放时全部参与)
-                if (i > 0) l->visible = false;
+                // (#2974/#15184) 多帧动画导入: 层 visible 全部保持默认可见(用户单层
+                // 状态), 编辑器"只显示首帧"由组级独显(setDisplayFrameExclusive→
+                // groupHidden 其他帧组)实现; 播放/导出按动画标记全部参与
                 ctx.layers.insert(ctx.layers.begin() + insertBase + (int)i, std::move(l));
             }
             // (#2745) 插入后选中态复位为"单选首个导入层"(同fcp导入), 防旧多选索引错位
@@ -6369,8 +6513,9 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     out.w = l->w;
     out.h = l->h;
     // 动画帧属性 (动画模式)
+    // (#15159-3风主令) 动画标记=渲染开关, 帧归宿独立持久化(标记关闭层保留分组归属)
     out.isAnimationFrame = l->isAnimationFrame;
-    if (animSeqIdx >= 0) out.animFrameIdx = animSeqIdx; // 序内序号=图层顺序中动画帧出现序
+    out.animFrameIdx = animSeqIdx;   // -1=公共背景层; >=0=帧组归属(与动画标记无关)
     out.frameDurationSec = l->frameDelay > 0 ? l->frameDelay : 0.1;
     out.frameInterp = l->frameInterp;
     // 帧级元数据条目(动画帧图层专属; buildFcpEntries按animFrameIdx写manifest frame字段)
@@ -6518,6 +6663,7 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
         r.offX = info.offX; r.offY = info.offY;
         r.opacity = info.opacity; r.visible = info.visible;
         r.fccType = info.fccType; r.isAnimationFrame = info.isAnimationFrame;
+        r.animFrameIdx = info.animFrameIdx;   // (#2974) 帧归宿(静态兜底显示=首帧组口径一致)
         if (info.rgba.size() >= (size_t)info.w * info.h * 4) r.rgba = info.rgba;
         r.adj = fcp::parseAdjustStr(info.adjustStr);
         // (#2749) 身份/范围链接/蒙版数据登记(看图侧范围合成一致起效)
@@ -6675,7 +6821,8 @@ static bool editorSaveFcp(const std::string& path, bool pluginWriteback = true) 
     if (ctx.animMode) ctx.renumberFrames();
     for (auto& l : ctx.layers) {
         fcp::FcpLayerInfo info;
-        fillFcpLayerInfo(info, l.get(), l && l->isAnimationFrame && l->frame >= 0 ? l->frame : -1);
+        // (#15159-3风主令) 帧归宿传递不设动画标记门槛: 标记关闭层保留分组归属(重载恢复)
+        fillFcpLayerInfo(info, l.get(), l && l->frame >= 0 ? l->frame : -1);
         fl.push_back(std::move(info));
     }
     releaseNonDisplayLayers(ctx);   // (#2944) 快照完成: 非显示层的矢量RT/mask副本即弃
@@ -8593,13 +8740,14 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             s_lastDisplayPage = dp;
             ctx.sceneValid = false;
             ctx.compositeDirty = true;   // (#14960) 显示集变化: getCompositeTexture 缓存须重建
-            // (#14960 规则5·惰性资源) 切页即释放非显示层显示期资源(全页工程的
+            // (#2944 规则5·惰性资源) 切页即释放非显示层显示期资源(全页工程的
             // GPU/mask 驻留量与页数解耦); maskVecSig=0 令每帧对账置脏 →
             // 新显示页图层的蒙版/矢量RT按需重建
-            // (#15073) 用户手动开多页 visible 的层不释放(多页同显)
+            // (#15073/#15184) 多组同显: 组显示的可见层不释放(用户点亮其他组
+            // 眼睛, 独显只改组级 groupHidden 不破坏层 visible)
             int rel = 0;
             for (auto& l : ctx.layers) {
-                if (!l || l->visible) continue;   // (#15073) visible=用户要求显示
+                if (!l || (l->visible && groupOnDisplay(ctx, l.get()))) continue;
                 if (layerOnDisplayPage(ctx, l.get())) continue;
                 layerReleaseDisplayResources(l.get());
                 // (#2944) 惰性背景层切走清 pixels(派生数据: fcp 保存自动跳过空
@@ -8693,10 +8841,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
     // (#2678保留模式) 上传覆盖整层GPU纹理 → 全量重画(上传本身低频)
+    // (#15184) 组级显示过滤: 隐藏组不触发矢量RT管线(组显示&&层visible)
     bool anyVecLayer = false;
     for (const auto& l : ctx.layers)
         if (l && l->visible && l->isCurveLayer && l->isVectorLayer &&
-            layerOnDisplayPage(ctx, l.get())) { anyVecLayer = true; break; }
+            layerOnDisplayPage(ctx, l.get()) && groupOnDisplay(ctx, l.get()))
+            { anyVecLayer = true; break; }
     // (#2847) 矢量显示系数与区域(与看图共用唯一口径, slot=1): 系数按**目标**缩放
     // (targetScale*baseW/canvasW), 动画期沿用旧RT并在premul域插值显示 → 尺寸错位
     // 不产生暗边; RT覆盖画布**可见区域×显示像素比** → 任意放大都清晰且内存有界
@@ -8732,20 +8882,22 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     // (#2955) 惰性层解压兜底: 显示页数据未载入(载入只解压入口页/undo快照恢复/
     // 任何切入路径) → 按需同步解压。幂等(lazySrc 清空后零开销; 页内层数有限,
     // 单帧一次解压)。UI 展开页面路径(renderRightPanel)同入口, 双保险。
-    // (#15073) visible 的非显示页层(用户手动开多页同显)同需解压
+    // (#15073/#15184) visible 的非显示页层(多组同显=组显示)同需解压
     for (const auto& l : ctx.layers)
         if (l && !l->lazySrc.empty() &&
-            (layerOnDisplayPage(ctx, l.get()) || l->visible)) {
+            (layerOnDisplayPage(ctx, l.get()) ||
+             (l->visible && groupOnDisplay(ctx, l.get())))) {
             ctx.lazyLoadPagePixels(l->page >= 0 ? l->page : ctx.pdfEditPage);
             break;   // 单次调用解压该页全部惰性层
         }
     for (auto& l : ctx.layers) {
-        if (!l || !l->visible) continue;
+        // (#15184) 组级显示过滤: 隐藏组不参与光栅化/GPU上传(资源纪律)
+        if (!l || !l->visible || !groupOnDisplay(ctx, l.get())) continue;
         // (#14960 规则5·惰性资源) 只有当前显示页图层参与光栅化/GPU上传 —
         // 全页工程每帧对数百层 ensure 会让共享矢量RT缓存(LRU=6)逐帧抖动,
         // 造成 create/destroy 风暴(retire积压无界 → RSS线性暴涨)
-        // (#15073) 页面结构工程: 用户手动开多页 visible 的层也参与(多页同显);
-        // 普通工程 layerOnDisplayPage 恒 true(行为不变)
+        // (#15073/#15184) 页面结构工程: 多组同显(组显示, groupHidden外)的层也
+        // 参与(用户点亮其他组眼睛); 普通工程 layerOnDisplayPage 恒 true(不变)
         if (!layerOnDisplayPage(ctx, l.get()) &&
             !(ctx.hasPageStructure() && l->visible)) continue;
         // (#2951 同源架构) 未编辑 PDF 对象层不参与光栅化/上传(背景已含原内容)
@@ -8915,6 +9067,10 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
         if (!l || !l->visible || l->opacity <= 0.f) continue;
+        // (#15184风主令) 组级显示过滤: 所属组(帧/页)被 groupHidden 隐藏 → 整组
+        // 不渲染。旧独显=写子层 visible(破坏用户单层状态), 现组级集合与层visible
+        // 正交: 渲染 = 层visible && 组显示; 多组同显=用户点亮其他组眼睛。
+        if (!groupOnDisplay(ctx, l.get())) continue;
         // (#14960 规则5/#15073/#15099-1) 显示集=visible: 独显(setDisplayPageExclusive)已把
         // 其他页层置 visible=false, 故页归属过滤只需看 visible — 用户点亮其他页"可见"即
         // 参与上屏(多页同显)。原 `!layerOnDisplayPage → continue` 把点亮页整个丢掉,
@@ -8931,9 +9087,11 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         bool vecRegionQuad = false;   // RT覆盖画布子区域 → quad取该区域
         if (l->isCurveLayer) {
             if (!l->isVectorLayer) continue;
-            // (#15112 stratum) 未偏离基线且分层像素已就绪: PDFium 像素按画布 1:1
-            // 上屏替代矢量 RT(与整页渲染同源); 笔迹进行中恒走 vectorTex 直通
+            // (#15112 stratum) 未偏离基线且分层像素就绪且新鲜: PDFium 像素按画布 1:1
+            // 上屏替代矢量 RT(与整页渲染同源); 笔迹进行中恒走 vectorTex 直通;
+            // 不新鲜(在途/释放/偏离后回退)走数据渲染过渡
             if (!l->vectorStrokeLive && !layerStratumReplaced(*l) &&
+                layerStratumFresh(*l) &&
                 l->stratumTex && l->stratumTex != render::INVALID_TEX) {
                 render::Mat4 stMvp;
                 buildImageMVP_FBO(stMvp, (float)ctx.canvasW, (float)ctx.canvasH, edScale,
@@ -8991,11 +9149,13 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 范围限制器, 绝不擦除/影响下方图层 → 自身可见表示由下方"蒙版棋盘格"
         // 循环统一绘制
         if (l->isMaskLayer) continue;
-        // (#15112 stratum) 图像/文本层: 未偏离基线且分层像素已就绪 → PDFium 像素
-        // 按画布 1:1 上屏。图像层=唯一显示源(跳过摆放数据渲染, 修#15107错位);
-        // 文本层=stratum底 + bake纹理叠加已编辑项(项级分层)。未就绪帧走数据
-        // 渲染过渡(stratum 收割后场景重画即切回同源像素)。
+        // (#15112 stratum) 图像/文本层: 未偏离基线且分层像素就绪且新鲜 → PDFium
+        // 像素按画布 1:1 上屏。图像层=唯一显示源(跳过摆放数据渲染, 修#15107错位);
+        // 文本层=stratum底 + bake纹理叠加已编辑项(项级分层)。不新鲜帧走数据
+        // 渲染过渡(stratum 收割后场景重画即切回同源像素): 文本=全量烘焙承载
+        // (旧stratum含已编辑项原文, 继续画=双叠变粗, 不画=内容恒可见)。
         if (layerIsStratumTarget(*l) && !layerStratumReplaced(*l) &&
+            layerStratumFresh(*l) &&
             l->stratumTex && l->stratumTex != render::INVALID_TEX) {
             render::Mat4 stMvp;
             buildImageMVP_FBO(stMvp, (float)ctx.canvasW, (float)ctx.canvasH, edScale,

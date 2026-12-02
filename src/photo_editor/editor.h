@@ -257,6 +257,11 @@ struct Layer {
     std::vector<uint8_t> stratumRgba;
     uint32_t stratumTex = 0;        // stratum GPU 纹理(0=未上传, stratumTexDirty 驱动)
     bool stratumTexDirty = false;
+    // (#15112修) stratumRgba 实际承载的 keep 集 sig(收割时置, 释放清0)。
+    // 显示/烘焙谓词据它与当前 keep sig 比对: 一致=新鲜(未编辑项由分层像素
+    // 承载); 不一致(在途/已释放/失败/编辑偏离)=数据路径兜底(文本=全量烘焙,
+    // 图像/矢量=数据渲染) — 消灭"申请过(applied)但像素不在位"的显示空洞。
+    uint64_t stratumContentSig = 0;
     // (#2952 R4) 文本编辑会话标志已删除(textFullBake): 会话谓词改为按页删除集
     // EditorContext::pageBgRmApplied(背景=原文−被编辑项, 烘焙=被编辑/新建项)
 
@@ -643,20 +648,30 @@ struct EditorContext {
     // animFrameCur=当前显示帧(编辑画面排他显示该帧组+公共背景层); 播放/导出按
     // 帧号时间轴序。帧级属性(delay/interp/metadata)挂组内每层(同值)。
     int animFrameCur = 0;           // 当前帧号(0-based; 无帧层工程=-1语义忽略)
+    // (#15184风主令) 组级显示状态: 帧/页组(面板组行)自身的"可见标记" — 只决定
+    // 编辑画布是否渲染该组(渲染过滤=组显示&&层visible)。组的点击/选中/独显/眼睛
+    // 只改组级集合, 不再递归改写子层 visible(层visible=用户对单层的独立状态,
+    // 不被组操作破坏)。组键空间: 动画模式=帧号, 页工程=页号(同 grpKeyOf 口径,
+    // 两模式互斥, 切换时清空)。空集=全部组显示; 含组键=该组隐藏(组眼睛off/
+    // 独显非当前组)。帧缩略图/动画合成/导出不受影响(按动画标记过滤)。
+    std::set<int> groupHidden;
     // 当前帧(#2974): 最上层选中图层的 frame → 活动层 frame → animFrameCur
     int currentEditFrame() const;
     // 帧组层集合(帧号frame的全部层索引, 栈序)
     std::vector<int> frameLayerIndices(int frame) const;
     // 总帧数(=不同 frame>=0 值个数, 帧号已连续化时=max+1)
     int animFrameCount() const;
-    // 当前帧切换联动: 目标帧组层全可见, 其他帧组层全隐藏(公共背景层 visible
-    // 保持不动) — 同 setDisplayPageExclusive 的帧版
+    // 当前帧切换联动(组级独显#15184): 目标帧组显示、其他帧组隐藏 — 只改
+    // groupHidden(组键=帧号), 不写子层 visible; 公共背景层(frame<0)恒显示
     void setDisplayFrameExclusive(int frame);
     // 帧号连续化: 按栈序(帧组段)重编 0..N-1(帧组内层继承同号); 插入/删除/移动
     // 图层后调用(同 renumberPages 帧版, 幂等)
     void renumberFrames();
     // 帧组整段移动(该帧全部层与紧邻上/下方异帧段交换); 返回false=已在边界
     bool moveFrame(int frame, bool up);
+    // (#2974风主令#15172) Ctrl+新建图层(动画模式): 新建帧图层组 — addLayerOnNewPage
+    // 的帧版(当前帧组上方插入新帧, renumber归一为cur+1, 独显切新帧; 结构改名语义)
+    Layer* addLayerOnNewFrame(const std::string& name, int w=0, int h=0);
 
     // ---- 用户元数据条目(文本/二进制/音频) ----
     // 编辑时增删改, 保存fcp时写入metadata/manifest.json+data文件; 打开fcp时导入
@@ -701,8 +716,9 @@ struct EditorContext {
     bool hasPageStructure() const;
     // 当前归宿/显示页(#14960): 最上层(最大下标)选中图层的 page → 活动层 page → pdfEditPage
     int currentEditPage() const;
-    // (#15073) 显示页切换联动: 目标页层全可见, 其他页层全隐藏(默认独显语义;
-    // 用户手动开多页 visible 保持到下一次显示页切换)
+    // (#15073/#15184) 显示页切换联动(组级独显): 目标页组显示、其他页组隐藏 —
+    // 只改 groupHidden(组键=页号), 不写子层 visible(多页同显=用户点亮其他组
+    // 眼睛移出 groupHidden, 保持到下一次显示页切换重新独显)
     void setDisplayPageExclusive(int page);
     // 「插入的新页」id 分配: max(pdfSourcePages, 现存最大 layer.page)+1 → 永不与真实页号重叠
     int allocInsertedPageId() const;
@@ -1301,6 +1317,10 @@ void setLayerPage(EditorContext& ctx, Layer* l, int page);
 // 编辑显示过滤(#14960): 页归属文档只显示当前归宿页的图层; 非页归属文档恒 true。
 // visible 不受影响(可见性仍是用户写回语义), 故写回/序列化仍含全部页图层。
 bool layerOnDisplayPage(const EditorContext& ctx, const Layer* l);
+// (#15184风主令) 组级显示过滤: 该层所属组(帧号/页号, 同 grpKeyOf 口径)被
+// groupHidden 隐藏 → 整组不参与编辑画布渲染; 公共背景层(组键<0)与普通工程
+// 恒 true。组行点击/选中/独显/眼睛只改组级状态, 不递归改子层 visible。
+bool groupOnDisplay(const EditorContext& ctx, const Layer* l);
 // (#14960 规则5·惰性资源) 释放图层的显示期资源: 像素/mask/矢量 GPU 纹理 +
 // mask CPU副本(eraseMask)。内容数据源不丢(pixels/curveAnchors/curveStyles),
 // GPU 纹理由消费方 uploadTexture/uploadMaskTexture/ensureLayer*VectorTexture

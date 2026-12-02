@@ -926,6 +926,8 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
     // (旧=仅首个动画帧层; 帧图层重构后帧画面=组内层集合)
     int animFirstFrame = -2;
     for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
+        // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(与compositeFcp同口径)
+        if (!l.isAnimationFrame && l.animFrameIdx >= 0) continue;
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         if (l.fccType == "mask") continue;
         // (#2847风主令) 线框层不参与合成像素: 矢量内容改由与图片编辑完全同构的
@@ -1107,6 +1109,8 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     // (#2974) 静态显示=首帧组(与像素合成循环同口径); 矢量帧层跟随首帧组
     int animFirstFrame = -2;
     for (const auto& l : ls.layers) {   // bottom-up(与编辑模式同一遮盖次序)
+        // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(与compositeFcp同口径)
+        if (!l.isAnimationFrame && l.animFrameIdx >= 0) continue;
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         if (l.isAnimationFrame) {
             if (animFirstFrame == -2) animFirstFrame = l.animFrameIdx;
@@ -1329,7 +1333,12 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
         static uint64_t s_fcpCompSig = 0;   // (#2834) 内容签名(编辑后像素/曲线变化检出的唯一依据)
         std::shared_ptr<const fcp::FcpLayerSet> fls;
         bool fcpCached = fcp::getCachedFcpLayers(imgPath, fls);
-        if (fcpCached) flsShared = fls;   // (#2847) 图片绘制后的矢量叠加取用
+        // (#2974风主令#15159) FCP动画播放器接管显示(纹理逐帧更新): 静态图层合成
+        // 不得替换渲染源 — 帧层保存态hidden=编辑独显语义, 静态合成非动画画面
+        // (卡首帧/黑屏实测铁证); 矢量叠加同跳过(帧画面已含矢量保存像素,叠加=双画)
+        const bool fcpAnimPlaying =
+            v.fcpPlayer.isLoaded() && v.fcpPlayer.isAnimated();
+        if (fcpCached && !fcpAnimPlaying) flsShared = fls;   // (#2847) 图片绘制后的矢量叠加取用
         // (#2834风主令) 退出编辑回到看图: 必须用编辑后的数据重新渲染 —
         // 缓存的合成纹理是编辑前的画面, 参数指纹可能完全相同, 无条件丢弃重建
         if (editorJustClosed && s_fcpCompTex != render::INVALID_TEX) {
@@ -1338,7 +1347,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
             s_fcpCompW = 0; s_fcpCompH = 0;
             s_fcpCompPath.clear(); s_fcpCompFp = 0; s_fcpCompSig = 0;
         }
-        if (fcpCached && fls->fp != 0 && texW > 0 && texH > 0) {
+        if (fcpCached && fls->fp != 0 && texW > 0 && texH > 0 && !fcpAnimPlaying) {
             // (#2847风主令) 合成RT恒=底图纹理尺寸: 缩放期零重建/零逐层CPU上传
             // (#2846把整条合成+调色链按显示比例超采样 → 每次缩放到位销毁/重建
             // 数十MB纹理, 是看图缩放卡顿与闪烁的来源)。矢量清晰度改由与图片
@@ -1367,7 +1376,9 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
 
         // (#2834) 交接就绪判定: 图层合成纹理须与本帧内容签名一致; .fcc 的图层缓存
         // 须为退出编辑器后重新解码登记的代数(旧条目=编辑前数据, 不能算就绪)
-        if (fcpCached && fls->fp != 0)
+        // (#2974) 动画播放器接管显示: 播放器纹理即新鲜内容(fcpOk保持true),
+        // 否则交接期等静态合成=永等非动画画面
+        if (fcpCached && fls->fp != 0 && !fcpAnimPlaying)
             fcpOk = (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
                      s_fcpCompSig == fls->sig);
         uint64_t reqGen = editor::exitHandoverFcpGen();

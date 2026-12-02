@@ -782,11 +782,17 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             info.isAnimationFrame = true;
             auto idx = extractAttr(tag, "fcc_anim_idx");
             if (!idx.empty()) info.animFrameIdx = std::atoi(idx.c_str());
+            else info.animFrameIdx = 0;   // legacy容错(缺idx=首帧)
             auto durMs = extractAttr(tag, "fcc_frame_dur");
             if (!durMs.empty()) info.frameDurationSec = std::atoi(durMs.c_str()) / 1000.0;
             if (info.frameDurationSec <= 0) info.frameDurationSec = 0.1;
             auto interp = extractAttr(tag, "fcc_frame_interp");
             if (!interp.empty()) info.frameInterp = std::atoi(interp.c_str());
+        } else {
+            // (#15159-3风主令) 动画标记关闭层: 帧归宿还原(编辑器分组保留;
+            // 播放/合成本层不参与)。缺省-1=公共背景层(legacy无属性)。
+            auto idx = extractAttr(tag, "fcc_anim_idx");
+            info.animFrameIdx = idx.empty() ? -1 : std::atoi(idx.c_str());
         }
         info.canvasW = outDoc.canvasW;
         info.canvasH = outDoc.canvasH;
@@ -1377,7 +1383,13 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
 
     for (size_t li = 0; li < doc.layers.size(); li++) {
         const auto& layer = doc.layers[li];
-        if (!layer.visible || layer.opacity <= 0.f) continue;
+        // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(播放/静态合成/缩略图)
+        if (!layer.isAnimationFrame && layer.animFrameIdx >= 0) continue;
+        // (#2974风主令) 动画帧图层不受 visible 过滤: 编辑态独显只让当前帧可见(保存
+        // 落盘 hidden), 但静态合成/首帧显示语义=首帧组画面(播放显隐由时间轴管)。
+        // 原按 visible 跳过导致含帧组的 fcc 初始打开无画面。
+        if (!layer.isAnimationFrame && !layer.visible) continue;
+        if (layer.opacity <= 0.f) continue;
         // (#2820/#13997) 矢量图线框层以保存的渲染像素参与合成(缩略图/无GPU路径);
         // 非矢量线框层仅限制编辑范围, 不产出像素
         const bool vecPix = ((layer.fccType == "curve" || layer.fccType == "curve-text")
@@ -1775,6 +1787,10 @@ bool buildFcpEntries(int canvasW, int canvasH,
                      " fcc_anim_frame=\"1\" fcc_anim_idx=\"%d\" fcc_frame_dur=\"%d\" fcc_frame_interp=\"%d\"",
                      l.animFrameIdx, (int)(l.frameDurationSec * 1000.0 + 0.5), l.frameInterp);
             stackXml += fbuf;
+        } else if (l.animFrameIdx >= 0) {
+            // (#15159-3风主令) 动画标记关闭的帧组层: 帧归宿持久化(无fcc_anim_frame=
+            // 播放/合成不渲染该层; 编辑器重载按idx恢复帧图层分组, 栈位置不变)
+            stackXml += " fcc_anim_idx=\"" + std::to_string(l.animFrameIdx) + "\"";
         }
         char buf[128];
         snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
@@ -2242,8 +2258,11 @@ bool loadFcpFrameMetas(const std::string& path,
         searchPos = layerEnd + 2;
         if (tag.find("fcc_anim_frame=\"1\"") == std::string::npos) continue;
         FcpFrameMeta fm;
+        // (#15188根修) 属性名边界精确匹配: 前置空格+key+=" — 朴素 find("x=\"")
+        // 会命中 fcc_anim_idx="N" 尾部的 x=", 返回帧号N → offX=N(层右移N像素,
+        // 左侧N像素露底=播放左侧动态残缺0~30px根因)
         auto getAttr = [&](const char* key) -> std::string {
-            std::string pat = std::string(key) + "=\"";
+            std::string pat = std::string(" ") + key + "=\"";
             auto p = tag.find(pat);
             if (p == std::string::npos) return "";
             auto e = tag.find('"', p + pat.size());

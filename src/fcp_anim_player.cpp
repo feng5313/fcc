@@ -612,12 +612,14 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     im.currentLyrics.clear();
 
     // 背景合成 (非动画帧可见图层)
+    // (#15159-3风主令) 动画标记关闭的帧组层(animFrameIdx>=0)不参与任何渲染
+    // (含背景) — 是否渲染到动画帧由动画标记决定
     std::vector<uint8_t> bg;
     bool hasBg = false;
     {
         std::vector<const fcp::FcpLayerInfo*> bgLayers;
         for (auto& l : firstDoc.layers)
-            if (!l.isAnimationFrame) bgLayers.push_back(&l);
+            if (!l.isAnimationFrame && l.animFrameIdx < 0) bgLayers.push_back(&l);
         fcp::FcpDocument bgDoc;
         bgDoc.loaded = true;
         bgDoc.canvasW = firstDoc.canvasW;
