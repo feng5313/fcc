@@ -1014,12 +1014,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                             b.vectorMode = args["vectorMode"].get<bool>();
                         if (args.contains("bindFrame"))
                             b.bindFrame = args["bindFrame"].get<bool>();
-                        // (#2963) 十字光标勾选
-                        if (args.contains("crossCursor"))
-                            b.crossCursor = args["crossCursor"].get<bool>();
                     }
                 };
                 apply(ctx.brush, true);
+                // (#2963) 十字光标勾选(全局光标选项ctx.cursor, 非brush参数
+                // 故在apply lambda外直接读写)
+                if (args.contains("crossCursor"))
+                    ctx.cursor.crossCursor = args["crossCursor"].get<bool>();
                 // (#14072-8) RPC一致性: 仅传color时其alpha同步到画笔透明度
                 // (双传color+opacity=显式opacity优先)
                 if (args.contains("color") && !args.contains("opacity"))
@@ -1047,9 +1048,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                               {"opacity", ctx.brush.opacity},
                               {"color", hex},
                               {"shape", (int)ctx.brush.shape},
-                              {"vectorMode", ctx.brush.vectorMode},
-                              {"bindFrame", ctx.brush.bindFrame},
-                              {"crossCursor", ctx.brush.crossCursor}}},
+                               {"vectorMode", ctx.brush.vectorMode},
+                               {"bindFrame", ctx.brush.bindFrame},
+                               {"crossCursor", ctx.cursor.crossCursor}}},
                             {"eraser",
                              {{"size", ctx.eraser.size},
                               {"hardness", ctx.eraser.hardness},

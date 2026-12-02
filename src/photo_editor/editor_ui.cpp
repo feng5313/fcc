@@ -4412,7 +4412,7 @@ static EditorToolPrefs tpFromCtx(EditorContext& ctx){
     p.brushSize=ctx.brush.size; p.brushHardness=ctx.brush.hardness;
     p.brushOpacity=ctx.brush.opacity; p.brushShape=(int)ctx.brush.shape;
     p.brushSmooth=ctx.brush.smooth; p.brushVector=ctx.brush.vectorMode;
-    p.brushCrossCursor=ctx.brush.crossCursor;
+    p.crossCursor=ctx.cursor.crossCursor; p.pixelZoom=ctx.cursor.pixelZoom;
     p.eraserSize=ctx.eraser.size; p.eraserHardness=ctx.eraser.hardness;
     p.eraserOpacity=ctx.eraser.opacity; p.eraserShape=(int)ctx.eraser.shape;
     p.gradientType=ctx.gradient.type;
@@ -4423,7 +4423,7 @@ static bool tpSame(const EditorToolPrefs&a,const EditorToolPrefs&b){
         && a.brushSize==b.brushSize && a.brushHardness==b.brushHardness
         && a.brushOpacity==b.brushOpacity && a.brushShape==b.brushShape
         && a.brushSmooth==b.brushSmooth && a.brushVector==b.brushVector
-        && a.brushCrossCursor==b.brushCrossCursor
+        && a.crossCursor==b.crossCursor && a.pixelZoom==b.pixelZoom
         && a.eraserSize==b.eraserSize && a.eraserHardness==b.eraserHardness
         && a.eraserOpacity==b.eraserOpacity && a.eraserShape==b.eraserShape
         && a.gradientType==b.gradientType;
@@ -4437,7 +4437,7 @@ static void editorToolPrefsTick(EditorContext& ctx){
             ctx.brush.size=p.brushSize; ctx.brush.hardness=p.brushHardness;
             ctx.brush.shape=(BrushShape)p.brushShape;
             ctx.brush.smooth=p.brushSmooth; ctx.brush.vectorMode=p.brushVector;
-            ctx.brush.crossCursor=p.brushCrossCursor;
+            ctx.cursor.crossCursor=p.crossCursor; ctx.cursor.pixelZoom=p.pixelZoom;
             ctx.eraser.size=p.eraserSize; ctx.eraser.hardness=p.eraserHardness;
             ctx.eraser.shape=(BrushShape)p.eraserShape;
             ctx.gradient.type=p.gradientType;
@@ -6200,6 +6200,23 @@ static void renderLeftPanel(){
     }
     ImGui::Separator();
 
+    // ── 全局光标选项 (#2963): 十字光标/像素放大, 不限工具全局生效 ──
+    // 像素放大=取色器同款鼠标右下5x5放大窗口(全局); 取色模式自动勾选
+    // (含右键临时取色—currentTool被临时映射, 行为与取色器原生放大镜一致)
+    {
+        if(ctx.currentTool==Tool::Eyedropper&&!ctx.cursor.pixelZoom)
+            ctx.cursor.pixelZoom=true;   // (#2963) 取色模式自动勾选
+        if(ImGui::Checkbox(_("十字光标"),&ctx.cursor.crossCursor))
+            g_viewer.needsUpdate=true;
+        if(ImGui::IsItemHovered())
+            uiTip("%s",_("勾选后显示贯穿全图的十字参考线，单像素宽，反色渲染"));
+        ImGui::SameLine();
+        if(ImGui::Checkbox(_("像素放大"),&ctx.cursor.pixelZoom))
+            g_viewer.needsUpdate=true;
+        if(ImGui::IsItemHovered())
+            uiTip("%s",_("勾选后鼠标右下显示取色器同款5x5像素放大窗口（全局生效，取色模式自动勾选）"));
+    }
+
     // ── 调色板 + 当前颜色 (调色板左, 重叠色块右, 等高) ──
     // 左键=选前景色, 右键=选背景色
     {
@@ -6452,14 +6469,6 @@ static void renderLeftPanel(){
                 // (#14072-8) 透明度参数与前景色alpha通道双向同步联动
                 ctx.brush.color[3]=(uint8_t)(*pOpacity*255.f+0.5f);
             }
-        }
-        // (#2963) 十字光标勾选框(画笔专属): 勾选后画布上显示贯穿全图的单像素
-        // 宽横竖参考线, 反色渲染(同非矢量图线框#14837机制, renderer.cpp绘制)
-        if(!er){
-            if(ImGui::Checkbox(_("十字光标"),&ctx.brush.crossCursor))
-                g_viewer.needsUpdate=true;
-            if(ImGui::IsItemHovered())
-                uiTip("%s",_("勾选后显示贯穿全图的十字参考线，单像素宽，反色渲染"));
         }
         // (#14524风主令) 压感勾选框已删除: 压感=大小+透明度同时控制, 比例由
         // 硬度线性插值(硬度0=毛笔只控大小, 硬度1=金刚石只控透明度); 喷枪
@@ -8862,6 +8871,79 @@ static bool s_rmbMoved=false;
 static bool s_dragActive=false;
 static Tool s_dragTool=Tool::None;
 
+// (#2963) 单像素合成采样: 从各可见图层直接计算单像素合成颜色(避免全量
+// compositeLayers), 矢量层走GPU异步采样(vecPickSample, 未就绪跳过该层)。
+// 取色器取色与像素放大镜共用(原Eyedropper case内lambda提取全局化)。
+static void editorSamplePixelComposite(EditorContext& ctx, int px, int py,
+                                       uint8_t out[4]){
+    out[0]=out[1]=out[2]=out[3]=0;
+    for(auto&lyr:ctx.layers){
+        if(!lyr||!lyr->visible||lyr->opacity<=0.f)continue;
+        // 蒙版图层: 只限编辑范围, 不参与合成(#2734语义纠正: 不擦除下方)
+        if(lyr->isMaskLayer)continue;
+        // (#2820/#13999) 普通线框层不参与取色; 矢量图线框层=单像素回读GPU矢量内容
+        if(lyr->isCurveLayer&&!lyr->isVectorLayer)continue;
+        int ox=(int)lyr->offsetX,oy=(int)lyr->offsetY;
+        int lx=px-ox,ly=py-oy;
+        if(lx<0||lx>=lyr->w||ly<0||ly>=lyr->h)continue;
+        uint8_t vecPx[4]={0,0,0,0};
+        bool vecSrc=false;
+        const uint8_t*src=lyr->rowPtr(ly)+lx*4;
+        if(lyr->isCurveLayer){
+            if(!vecPickSample(*lyr,px,py,vecPx))continue;  // 异步采样未就绪跳过(下帧起生效)
+            src=vecPx; vecSrc=true;                        // 矢量内容已是最终像素
+        }
+        float sa=(src[3]/255.f)*lyr->opacity;
+        if(!vecSrc&&lyr->hasEraseMask()){
+            uint8_t em=lyr->eraseMask[(size_t)ly*lyr->w+lx];
+            if(em>0)sa*=(1.f-em/255.f);
+        }
+        if(sa<=0.f)continue;
+        float da=out[3]/255.f;
+        float outA=sa+da*(1.f-sa);
+        if(outA<1e-6f)continue;
+        float invOutA=1.f/outA;
+        for(int c=0;c<3;c++){
+            float s=src[c]/255.f,d=out[c]/255.f;
+            out[c]=(uint8_t)std::clamp((s*sa+d*da*(1.f-sa))*invOutA*255.f,0.f,255.f);
+        }
+        out[3]=(uint8_t)std::clamp(outA*255.f,0.f,255.f);
+    }
+}
+
+// (#2963) 像素放大镜光标: 取色器同款鼠标右下5x5像素放大窗口(越屏翻到
+// 左/上), 中心像素反色边框(1px)。原Eyedropper工具专属, 像素放大勾选/
+// 取色模式全局显示。
+static void drawPixelZoomCursor(EditorContext& ctx, ImDrawList* dl,
+                                float mx, float my, int ix, int iy){
+    auto&v=g_viewer;
+    float zoomBoxSize=60.f;               // 放大窗口屏幕尺寸
+    float zoom=zoomBoxSize/5.f;           // 5x5像素放大到60px
+    ImVec2 boxTL={mx+16,my+16};           // 放大窗口在鼠标右下方
+    if(boxTL.x+zoomBoxSize>v.screenW)boxTL.x=mx-zoomBoxSize-16;
+    if(boxTL.y+zoomBoxSize>v.screenH)boxTL.y=my-zoomBoxSize-16;
+    dl->AddRectFilled(boxTL,{boxTL.x+zoomBoxSize,boxTL.y+zoomBoxSize},IM_COL32(20,20,30,230));
+    dl->AddRect(boxTL,{boxTL.x+zoomBoxSize,boxTL.y+zoomBoxSize},IM_COL32(200,200,210,255),0,2.f,0);
+    // 画5x5像素, 每格放大zoom倍(局部采样, 无需全量合成)
+    for(int dy=-2;dy<=2;dy++){
+        for(int dx=-2;dx<=2;dx++){
+            int px=ix+dx,py=iy+dy;
+            uint8_t rgba[4]={0,0,0,255};
+            if(px>=0&&px<ctx.canvasW&&py>=0&&py<ctx.canvasH)
+                editorSamplePixelComposite(ctx,px,py,rgba);
+            ImU32 pc=IM_COL32(rgba[0],rgba[1],rgba[2],255);
+            float cellX=boxTL.x+(dx+2)*zoom,cellY=boxTL.y+(dy+2)*zoom;
+            dl->AddRectFilled({cellX,cellY},{cellX+zoom,cellY+zoom},pc);
+        }
+    }
+    // 中心像素反色边框(1像素宽)
+    uint8_t cp[4]={0,0,0,255};
+    editorSamplePixelComposite(ctx,ix,iy,cp);
+    ImU32 invCol=IM_COL32(255-cp[0],255-cp[1],255-cp[2],255);
+    float cX=boxTL.x+2*zoom,cY=boxTL.y+2*zoom;
+    dl->AddRect({cX,cY},{cX+zoom,cY+zoom},invCol,0,1.f,0);
+}
+
 // 画布交互: 在图片显示区域处理鼠标
 // ============================================================================
 static void handleCanvasInteraction(){
@@ -10302,87 +10384,18 @@ static void handleCanvasInteraction(){
         // 鼠标位置发起新请求(滞后1帧, 点击时缓存已就绪)
         vecPickPollDone();
         if(onImage&&inCanvas) vecPickRequest(ctx, ix, iy);
-        // 局部像素采样: 从各图层直接计算单个像素的合成颜色, 避免全量compositeLayers
-        // 对鼠标周围5x5区域逐像素采样, 仅需 25 * numLayers 次像素查找
         bool rClickEd=ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&onImage;
-        // 辅助lambda: 从所有可见图层采样单个像素的合成结果
-        auto samplePixel=[&](int px,int py,uint8_t out[4]){
-            out[0]=out[1]=out[2]=out[3]=0;
-            for(auto&lyr:ctx.layers){
-                if(!lyr||!lyr->visible||lyr->opacity<=0.f)continue;
-                // 蒙版图层: 只限编辑范围, 不参与合成(#2734语义纠正: 不擦除下方)
-                if(lyr->isMaskLayer)continue;
-                // (#2820/#13999) 普通线框层不参与取色; 矢量图线框层=单像素回读GPU矢量内容
-                if(lyr->isCurveLayer&&!lyr->isVectorLayer)continue;
-                // 普通图层: alpha混合
-                int ox=(int)lyr->offsetX,oy=(int)lyr->offsetY;
-                int lx=px-ox,ly=py-oy;
-                if(lx<0||lx>=lyr->w||ly<0||ly>=lyr->h)continue;
-                uint8_t vecPx[4]={0,0,0,0};
-                bool vecSrc=false;
-                const uint8_t*src=lyr->rowPtr(ly)+lx*4;
-                if(lyr->isCurveLayer){
-                    // (#2847风主令·纯GPU) 矢量层取色=读异步GPU采样缓存(零同步回读、
-                    // 零CPU光栅重复实现); 采样未就绪的帧跳过该层(下一帧起生效)
-                    if(!vecPickSample(*lyr, px, py, vecPx))continue;
-                    src=vecPx; vecSrc=true;   // 矢量内容已是最终像素(不受eraseMask调制)
-                }
-                float sa=(src[3]/255.f)*lyr->opacity;
-                if(!vecSrc&&lyr->hasEraseMask()){
-                    uint8_t em=lyr->eraseMask[(size_t)ly*lyr->w+lx];
-                    if(em>0)sa*=(1.f-em/255.f);
-                }
-                if(sa<=0.f)continue;
-                float da=out[3]/255.f;
-                float outA=sa+da*(1.f-sa);
-                if(outA<1e-6f)continue;
-                float invOutA=1.f/outA;
-                for(int c=0;c<3;c++){
-                    float s=src[c]/255.f,d=out[c]/255.f;
-                    out[c]=(uint8_t)std::clamp((s*sa+d*da*(1.f-sa))*invOutA*255.f,0.f,255.f);
-                }
-                out[3]=(uint8_t)std::clamp(outA*255.f,0.f,255.f);
-            }
-        };
+        // (#2963) 单像素合成采样提取为公用editorSamplePixelComposite(取色与
+        // 像素放大镜共用); 放大镜渲染移至switch后统一处(全局化)
         if(lClick&&inCanvas){
-            uint8_t rgba[4]; samplePixel(ix,iy,rgba);
+            uint8_t rgba[4]; editorSamplePixelComposite(ctx,ix,iy,rgba);
             memcpy(ctx.brush.color,rgba,4); // 左键=前景色
             // (#14072-8) 前景色alpha→画笔透明度同步联动
             ctx.brush.opacity=ctx.brush.color[3]/255.f;
         }
         if(rClickEd&&inCanvas){
-            uint8_t rgba[4]; samplePixel(ix,iy,rgba);
+            uint8_t rgba[4]; editorSamplePixelComposite(ctx,ix,iy,rgba);
             memcpy(ctx.gradient.c2,rgba,4); // 右键=背景色
-        }
-        // 放大镜光标: 隐藏鼠标，在光标位置显示5x5像素放大窗口
-        if(onImage&&inCanvas){
-            float zoomBoxSize=60.f; // 放大窗口屏幕尺寸
-            float zoom=zoomBoxSize/5.f; // 5x5像素放大到60px
-            ImVec2 boxTL={mx+16,my+16}; // 放大窗口在鼠标右下方
-            // 如果超出屏幕右/下边，放到左/上方
-            if(boxTL.x+zoomBoxSize>v.screenW)boxTL.x=mx-zoomBoxSize-16;
-            if(boxTL.y+zoomBoxSize>v.screenH)boxTL.y=my-zoomBoxSize-16;
-            dl->AddRectFilled(boxTL,{boxTL.x+zoomBoxSize,boxTL.y+zoomBoxSize},IM_COL32(20,20,30,230));
-            dl->AddRect(boxTL,{boxTL.x+zoomBoxSize,boxTL.y+zoomBoxSize},IM_COL32(200,200,210,255),0,2.f,0);
-            // 画5x5像素，每个放大zoom倍 (局部采样, 无需全量合成)
-            for(int dy=-2;dy<=2;dy++){
-                for(int dx=-2;dx<=2;dx++){
-                    int px=ix+dx,py=iy+dy;
-                    uint8_t rgba[4]={0,0,0,255};
-                    if(px>=0&&px<ctx.canvasW&&py>=0&&py<ctx.canvasH){
-                        samplePixel(px,py,rgba);
-                    }
-                    ImU32 pc=IM_COL32(rgba[0],rgba[1],rgba[2],255);
-                    float cellX=boxTL.x+(dx+2)*zoom,cellY=boxTL.y+(dy+2)*zoom;
-                    dl->AddRectFilled({cellX,cellY},{cellX+zoom,cellY+zoom},pc);
-                }
-            }
-            // 中心像素反色边框 (1像素宽)
-            uint8_t cp[4]={0,0,0,255};
-            samplePixel(ix,iy,cp);
-            ImU32 invCol=IM_COL32(255-cp[0],255-cp[1],255-cp[2],255);
-            float cX=boxTL.x+2*zoom,cY=boxTL.y+2*zoom;
-            dl->AddRect({cX,cY},{cX+zoom,cY+zoom},invCol,0,1.f,0);
         }
         break;}
     case Tool::SelectRect:
@@ -10769,6 +10782,19 @@ static void handleCanvasInteraction(){
         }
         break;
     default:break;
+    }
+
+    // (#2963) 像素放大镜全局化: 勾选(pixelZoom)或取色模式(含右键临时映射,
+    // 此时currentTool仍为临时值)时, 任何工具显示取色器同款5x5放大窗口。
+    // 取色器case内已poll+request(保持取色原时序); 其他工具在此驱动矢量层
+    // GPU异步采样链(滞后1帧就绪)。
+    if(ctx.cursor.pixelZoom||ctx.currentTool==Tool::Eyedropper){
+        if(ctx.currentTool!=Tool::Eyedropper){
+            vecPickPollDone();
+            if(onImage&&inCanvas) vecPickRequest(ctx,ix,iy);
+        }
+        if(onImage&&inCanvas)
+            drawPixelZoomCursor(ctx,dl,mx,my,ix,iy);
     }
 
     // 右键操作完成: 恢复实际currentTool (switch已用临时值分发完毕)

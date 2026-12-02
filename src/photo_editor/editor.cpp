@@ -8477,7 +8477,8 @@ void editorSaveToolPrefs(const EditorToolPrefs& p) {
     j["brush_shape"] = p.brushShape;
     j["brush_smooth"] = p.brushSmooth;
     j["brush_vector"] = p.brushVector;
-    j["brush_cross_cursor"] = p.brushCrossCursor;
+    j["cross_cursor"] = p.crossCursor;      // (#2963) 全局十字光标
+    j["pixel_zoom"] = p.pixelZoom;          // (#2963) 全局像素放大
     j["eraser_size"] = p.eraserSize;
     j["eraser_hardness"] = p.eraserHardness;
     j["eraser_opacity"] = p.eraserOpacity;
@@ -8520,7 +8521,9 @@ bool editorLoadToolPrefs(EditorToolPrefs& p) {
     p.brushShape = getI("brush_shape", p.brushShape);
     p.brushSmooth = getB("brush_smooth", p.brushSmooth);
     p.brushVector = getB("brush_vector", p.brushVector);
-    p.brushCrossCursor = getB("brush_cross_cursor", p.brushCrossCursor);
+    // (#2963) 全局光标选项; 兼容已写盘的旧键 brush_cross_cursor(同事务旧版)
+    p.crossCursor = getB("cross_cursor", getB("brush_cross_cursor", p.crossCursor));
+    p.pixelZoom = getB("pixel_zoom", p.pixelZoom);
     p.eraserSize = getF("eraser_size", p.eraserSize);
     p.eraserHardness = getF("eraser_hardness", p.eraserHardness);
     p.eraserOpacity = getF("eraser_opacity", p.eraserOpacity);

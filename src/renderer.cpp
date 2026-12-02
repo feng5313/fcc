@@ -2521,14 +2521,14 @@ void renderFrame() {
         }
     }
 
-    // (#2963) 画笔十字光标: 勾选且画笔工具+鼠标在画布上时, 显示贯穿全图的
-    // 单像素宽横竖参考线; 反色渲染同非矢量图线框(#14837): 白色+关线AA+
+    // (#2963) 十字光标(全局): 勾选且鼠标在画布上时(不限工具), 显示贯穿全图
+    // 的单像素宽横竖参考线; 反色渲染同非矢量图线框(#14837): 白色+关线AA+
     // invertBlendOn/OffCb回调(result=1-dst)。画在##fcc层(后Begin的面板窗口
     // 自然遮挡, 与曲线overlay同层同语义); 环光标(drawInvertCursor GPU pass)
     // 与十字交叠处双重反转回原色(XOR语义)。绑定线框/预览模式抑制(同环)。
     if (editor::isEditorActive()) {
         auto& ectx = editor::editorCtx();
-        if (ectx.currentTool == editor::Tool::Brush && ectx.brush.crossCursor &&
+        if (ectx.cursor.crossCursor &&
             !ectx.brush.bindFrame && !ectx.previewMode) {
             float cbx, cby, cbw, cbh;
             ectx.getCanvasScreenRect(cbx, cby, cbw, cbh);
