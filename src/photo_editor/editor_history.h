@@ -96,6 +96,7 @@ struct Snapshot {
         bool pdfObjLayer=false;
         uint64_t pdfCurveBaseSig=0;
         std::vector<int> pdfObjIdx;   // (#2952 D3/R4) 对象层锚点(恢复后 resync 依赖)
+        std::string pdfObjSegs;       // (#2968) 合并curve层段表(快照恢复不丢→保存可透传)
         bool pageBgStratum=false;
         // (#2955) 惰性像素源(工程ZIP条目名, 瞬态): pixels 空+lazySrc 非空=数据未
         // 载入; undo/redo 恢复保持惰性态(物化全零不落 pixels, 保存走透传)。

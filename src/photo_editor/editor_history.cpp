@@ -230,6 +230,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.pdfObjLayer = layer->pdfObjLayer;
         ls.pdfCurveBaseSig = layer->pdfCurveBaseSig;
         ls.pdfObjIdx = layer->pdfObjIdx;   // (#2952 D3/R4) 对象层锚点随快照
+        ls.pdfObjSegs = layer->pdfObjSegs;   // (#2968) 合并curve层段表随快照
         ls.pageBgStratum = layer->pageBgStratum;
         ls.lazySrc = layer->lazySrc;   // (#2955) 惰性像素源随快照(undo恢复不丢)
         snap.layers.push_back(std::move(ls));
@@ -363,6 +364,7 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->pdfObjLayer = ls.pdfObjLayer;
         l->pdfCurveBaseSig = ls.pdfCurveBaseSig;
         l->pdfObjIdx = ls.pdfObjIdx;   // (#2952 D3/R4) 锚点恢复(undo 后 resync 判定)
+        l->pdfObjSegs = ls.pdfObjSegs;   // (#2968) 合并层段表恢复(保存透传不丢)
         l->lazySrc = ls.lazySrc;   // (#2955) 惰性像素源恢复(空pixels+lazySrc=未载入态)
         // (#2952 R4) undo 把文本改回未编辑态时, 该 obj 仍在 pageBgRmApplied 删除集内
         // → bakeTextItems 过渡谓词继续烘焙(不消失); 下一次 rebake 对账 want<applied

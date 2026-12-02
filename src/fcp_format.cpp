@@ -768,6 +768,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             info.imgBbox = extractAttr(tag, "fcc_img_bbox");
             info.imgMat = extractAttr(tag, "fcc_img_m");
             info.objIdx = extractAttr(tag, "fcc_objidx");   // (#2952 D3/R4) 对象层锚点透传
+            info.objSegs = extractAttr(tag, "fcc_objsegs"); // (#2968) 合并curve层分段表透传
             auto sx = extractAttr(tag, "fcc_scale_x");
             auto sy = extractAttr(tag, "fcc_scale_y");
             auto rot = extractAttr(tag, "fcc_rotation");
@@ -1606,6 +1607,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
             if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
             if (!l.textboxes.empty()) stackXml += " fcc_textboxes=\"" + l.textboxes + "\"";
             if (!l.objIdx.empty()) stackXml += " fcc_objidx=\"" + l.objIdx + "\"";
+            if (!l.objSegs.empty()) stackXml += " fcc_objsegs=\"" + l.objSegs + "\"";   // (#2968)
             if (l.vectorMode) stackXml += " fcc_vector=\"1\"";
             if (!l.vstyles.empty()) stackXml += " fcc_vstyle=\"" + l.vstyles + "\"";
             if (!l.adjustStr.empty()) stackXml += " fcc_adjust=\"" + l.adjustStr + "\"";
@@ -1657,6 +1659,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (!l.curves.empty()) tag += " fcc_curves=\"" + l.curves + "\"";
                 if (!l.textboxes.empty()) tag += " fcc_textboxes=\"" + l.textboxes + "\"";   // (#2947)
                 if (!l.objIdx.empty()) tag += " fcc_objidx=\"" + l.objIdx + "\"";   // (#2952 D3/R4)
+                if (!l.objSegs.empty()) tag += " fcc_objsegs=\"" + l.objSegs + "\"";   // (#2968)
         // (#2820/#13997) 矢量图模式: 标记 + 每线框样式串
         if (l.vectorMode) tag += " fcc_vector=\"1\"";
         if (!l.vstyles.empty()) tag += " fcc_vstyle=\"" + l.vstyles + "\"";
@@ -1740,6 +1743,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
         if (!l.textboxes.empty()) stackXml += " fcc_textboxes=\"" + l.textboxes + "\"";   // (#2947) 文本层
         if (!l.objIdx.empty()) stackXml += " fcc_objidx=\"" + l.objIdx + "\"";   // (#2952 D3/R4) 对象层锚点
+        if (!l.objSegs.empty()) stackXml += " fcc_objsegs=\"" + l.objSegs + "\"";   // (#2968) 合并层段表
         // (#2820/#13997) 矢量图模式: 标记 + 每线框样式串
         if (l.vectorMode) stackXml += " fcc_vector=\"1\"";
         if (!l.vstyles.empty()) stackXml += " fcc_vstyle=\"" + l.vstyles + "\"";

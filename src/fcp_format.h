@@ -146,6 +146,7 @@ struct FcpLayerInfo {
     std::string imgBbox;            // fcc_img_bbox("offX,offY,scaleX,scaleY" 基线摆放)
     std::string imgMat;             // fcc_img_m("a,b,c,d,e,f" 原页矩阵 pt)
     std::string objIdx;             // (#2952 D3/R4) fcc_objidx("csv" 对象层锚点, 透传)
+    std::string objSegs;            // (#2968) fcc_objsegs("objIdx:曲线数|..." 合并curve层分段表, 透传)
     // Krita兼容: 图层尺寸≠画布尺寸时, stack.xml中的x/y是图层在画布上的
     // 放置坐标(像素已经位于图层缓冲区左上角), 不是渲染偏移; 重新编码时
     // 保持x/y与图层尺寸不变即可无损转码
