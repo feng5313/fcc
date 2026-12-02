@@ -31,6 +31,51 @@
 // Plugin categories (set via api->category field after init):
 //   video, image_processing, ui, input, softbody, renderer,
 //   script, file_format, audio, physics, custom
+//
+// ============================================================================
+// Plugin Publishing & Market Distribution (插件发布/下载标准流程)
+// ----------------------------------------------------------------------------
+// 本节面向插件作者: 按 fcc 市场机制(src/plugin_market.cpp 实现为准)发布
+// 可被用户搜索、一键下载安装的插件。全流程零服务器 — 发布=push 到 GitHub,
+// 分发=用户直接下载仓库 zip。
+//
+// ---- 发布流程(插件作者) ----
+// 1. 建仓库名必须以 "fcc-plugin-" 前缀开头(如 fcc-plugin-pdf)。
+//    市场仅搜索/展示该前缀仓库("fcc-extension-" 前缀 = Lua 扩展, 走
+//    extensions/ 整包安装, 不适用本 C 插件 API)。GitHub 全局可见,
+//    任何账号均可发布。
+// 2. 按本头文件协议实现插件 DLL: 唯一导出 fcc_plugin_get_api(), 返回
+//    FccPluginApi 结构体; init() 里设置 name/category 等字段。
+// 3. 编译产物 DLL 必须**提交入仓**(任意目录深度均可, 建议仓库根级或
+//    固定发布目录)。安装器提取 zip 内**全部 *.dll** 并展平文件名落到
+//    宿主 plugins/ 目录 — 仅含源码不含 DLL 的仓库无法安装。
+// 4. 插件名以 "fcc_" 开头(如 fcc_pdf_plugin.dll): 宿主仅加载 plugins/
+//    下 fcc_*.dll(libmpv-2.dll 除外); 名称不含 fcc_ 前缀的 DLL 落盘
+//    后不会被扫描加载。
+// 5. 依赖 DLL(如 pdfium.dll)与插件 DLL 同仓库入仓 — 同样被提取展平,
+//    与插件 DLL 同居 plugins/ 目录, LoadLibrary 按搜索路径自然解析。
+// 6. (可选)仓库根 fcc_market.json = 付费声明:
+//    {"paid":true, "price":"¥12", "trial_days":30, "pay_url":"...",
+//    "id":"可选自定义记账id"} — 安装时落盘为 plugins/<dll主名>.
+//    market.json, 免费插件省略此文件。
+// 7. push 到默认分支(main/master)即发布完成。版本更新 = 新 commit
+//    push(插件暂无 pushed_at 更新提示 — 用户重新下载安装即更新;
+//    扩展包有 [更新] 提示, 插件后续版本跟进)。
+//
+// ---- 用户下载安装流程 ----
+// 1. fcc 设置 →「扩展」页: 搜索框列出 GitHub 全部 fcc-plugin-*/fcc-
+//    extension-* 仓库(按 star 排序); 或直接输入 "owner/repo"/仓库 URL。
+// 2. 点击下载: 自动尝试 [codeload 直连, gh-proxy 镜像]×[代理, 绕代理]
+//    多候选拉取仓库 zip → 内存解压 → 全部 *.dll 展平落盘 plugins/ →
+//    付费声明落盘。运行中被占用的 dll 走 *.dll.new 占位。
+// 3. 重启 fcc 生效: 启动扫描 plugins/fcc_*.dll 加载(*.dll.new 占位
+//    自动换名)。
+// 4. 禁用/启用: 「扩展」页插件行开关(= config plugins.switches[<dll
+//    文件名>]), 重启后生效(禁用=启动扫描跳过该 dll)。
+// 5. 删除: 插件行删除按钮 → dll 改名 *.dll.deleted(运行中加载时),
+//    重启后彻底移除。内置组件(fcc_mpv/webm/lua/videoenc_plugin.dll,
+//    libmpv-2.dll)拒删。
+// 6. 详情页 = 浏览器打开仓库主页(README 展示用法)。
 // ============================================================================
 
 // ============================================================================
