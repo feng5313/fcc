@@ -928,6 +928,13 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
                  float dispH, float rotationDeg, float mouseX, float mouseY,
                  float grabRadius, bool flipH = false);
 
+// (#14837/#2963) 反色混合回调: 经 dl->AddCallback 挂载, 白色图元渲染为
+// result=src*(1-dst)=1-dst(经典XOR反色), Off 复原后端标准alpha混合。
+// 非矢量图线框/画线预览(#14837)与编辑器画笔十字光标(#2963)共用。
+// 关闭本批图元线AA得到精确1px硬边(反色混合下AA渐隐区恒全强)。
+void invertBlendOnCb(const ImDrawList *dl, const ImDrawCmd *cmd);
+void invertBlendOffCb(const ImDrawList *dl, const ImDrawCmd *cmd);
+
 // (#2838) 线框控制点 hover 提示: 悬停控制点时经统一 uiTip 显示操作指引
 // (取代旧版进入控制点时的 toast 弹出)。状态驱动 — hover 状态由
 // input_handler 扫描维护; #2876 起 uiTip 走 toast 面板(位置固定可拖动,

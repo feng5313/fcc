@@ -5157,19 +5157,21 @@ static void invertBlendEnsure() {
   stdesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
   g_dx11.device->CreateBlendState(&stdesc, &s_imguiBS);
 }
-static void invertBlendOnCb(const ImDrawList *, const ImDrawCmd *) {
+// (#14837/#2963) 反色混合回调(导出供编辑器十字光标共用): ImDrawList::
+// AddCallback 挂载 → 后续白色图元 result=1-dst(反色) → OffCb 复原。
+void invertBlendOnCb(const ImDrawList *, const ImDrawCmd *) {
   invertBlendEnsure();
   if (s_invBS && s_imguiBS)
     g_dx11.context->OMSetBlendState(s_invBS, nullptr, 0xFFFFFFFF);
 }
-static void invertBlendOffCb(const ImDrawList *, const ImDrawCmd *) {
+void invertBlendOffCb(const ImDrawList *, const ImDrawCmd *) {
   if (s_invBS && s_imguiBS) // 复原后端标准alpha混合(后续UI命令不受影响)
     g_dx11.context->OMSetBlendState(s_imguiBS, nullptr, 0xFFFFFFFF);
 }
 #else
 // 非DX11构建: 无反色混合通道, 回调空实现保编译
-static void invertBlendOnCb(const ImDrawList *, const ImDrawCmd *) {}
-static void invertBlendOffCb(const ImDrawList *, const ImDrawCmd *) {}
+void invertBlendOnCb(const ImDrawList *, const ImDrawCmd *) {}
+void invertBlendOffCb(const ImDrawList *, const ImDrawCmd *) {}
 #endif
 
 void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,

@@ -1974,6 +1974,8 @@
     "选中的图层不足或无同类可合并": "Sélectionnez plus de calques de même type à fusionner",
     "该图层无法移动位置": "Ce calque ne peut pas être déplacé",
     "拖动改变高度": "Faites glisser pour modifier la hauteur",
+    "十字光标": "Réticule",
+    "勾选后显示贯穿全图的十字参考线，单像素宽，反色渲染": "Si coché, affiche des lignes de réticule sur toute l'image, largeur de 1px, rendu inversé",
     "隐藏其他": "Masquer les autres calques",
     "全部可见": "Afficher tous les calques",
     "转换为蒙版": "Convertir en masque",

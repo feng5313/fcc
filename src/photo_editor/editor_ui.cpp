@@ -4412,6 +4412,7 @@ static EditorToolPrefs tpFromCtx(EditorContext& ctx){
     p.brushSize=ctx.brush.size; p.brushHardness=ctx.brush.hardness;
     p.brushOpacity=ctx.brush.opacity; p.brushShape=(int)ctx.brush.shape;
     p.brushSmooth=ctx.brush.smooth; p.brushVector=ctx.brush.vectorMode;
+    p.brushCrossCursor=ctx.brush.crossCursor;
     p.eraserSize=ctx.eraser.size; p.eraserHardness=ctx.eraser.hardness;
     p.eraserOpacity=ctx.eraser.opacity; p.eraserShape=(int)ctx.eraser.shape;
     p.gradientType=ctx.gradient.type;
@@ -4422,6 +4423,7 @@ static bool tpSame(const EditorToolPrefs&a,const EditorToolPrefs&b){
         && a.brushSize==b.brushSize && a.brushHardness==b.brushHardness
         && a.brushOpacity==b.brushOpacity && a.brushShape==b.brushShape
         && a.brushSmooth==b.brushSmooth && a.brushVector==b.brushVector
+        && a.brushCrossCursor==b.brushCrossCursor
         && a.eraserSize==b.eraserSize && a.eraserHardness==b.eraserHardness
         && a.eraserOpacity==b.eraserOpacity && a.eraserShape==b.eraserShape
         && a.gradientType==b.gradientType;
@@ -4435,6 +4437,7 @@ static void editorToolPrefsTick(EditorContext& ctx){
             ctx.brush.size=p.brushSize; ctx.brush.hardness=p.brushHardness;
             ctx.brush.shape=(BrushShape)p.brushShape;
             ctx.brush.smooth=p.brushSmooth; ctx.brush.vectorMode=p.brushVector;
+            ctx.brush.crossCursor=p.brushCrossCursor;
             ctx.eraser.size=p.eraserSize; ctx.eraser.hardness=p.eraserHardness;
             ctx.eraser.shape=(BrushShape)p.eraserShape;
             ctx.gradient.type=p.gradientType;
@@ -6449,6 +6452,14 @@ static void renderLeftPanel(){
                 // (#14072-8) 透明度参数与前景色alpha通道双向同步联动
                 ctx.brush.color[3]=(uint8_t)(*pOpacity*255.f+0.5f);
             }
+        }
+        // (#2963) 十字光标勾选框(画笔专属): 勾选后画布上显示贯穿全图的单像素
+        // 宽横竖参考线, 反色渲染(同非矢量图线框#14837机制, renderer.cpp绘制)
+        if(!er){
+            if(ImGui::Checkbox(_("十字光标"),&ctx.brush.crossCursor))
+                g_viewer.needsUpdate=true;
+            if(ImGui::IsItemHovered())
+                uiTip("%s",_("勾选后显示贯穿全图的十字参考线，单像素宽，反色渲染"));
         }
         // (#14524风主令) 压感勾选框已删除: 压感=大小+透明度同时控制, 比例由
         // 硬度线性插值(硬度0=毛笔只控大小, 硬度1=金刚石只控透明度); 喷枪

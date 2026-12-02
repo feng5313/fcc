@@ -1974,6 +1974,8 @@
     "选中的图层不足或无同类可合并": "Selecciona más capas del mismo tipo para combinar",
     "该图层无法移动位置": "Esta capa no se puede mover",
     "拖动改变高度": "Arrastra para cambiar la altura",
+    "十字光标": "Retícula",
+    "勾选后显示贯穿全图的十字参考线，单像素宽，反色渲染": "Al activarlo, muestra líneas guía en cruz en toda la imagen, de 1px de ancho, con renderizado invertido",
     "隐藏其他": "Ocultar las demás capas",
     "全部可见": "Mostrar todas las capas",
     "转换为蒙版": "Convertir en máscara",

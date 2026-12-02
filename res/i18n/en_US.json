@@ -2023,6 +2023,8 @@
     "选中的图层不足或无同类可合并": "Select more layers of the same kind to merge",
     "该图层无法移动位置": "This layer cannot be moved",
     "拖动改变高度": "Drag to resize height",
+    "十字光标": "Crosshair",
+    "勾选后显示贯穿全图的十字参考线，单像素宽，反色渲染": "When checked, shows full-image crosshair guide lines, 1px wide, inverted rendering",
     "隐藏其他": "Hide Others",
     "全部可见": "Show All Layers",
     "转换为蒙版": "Convert to Mask",

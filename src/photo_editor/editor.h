@@ -565,6 +565,7 @@ struct EditorContext {
              BrushShape shape=BrushShape::Round;
              bool vectorMode=true;    // (#2830/#14072-7风主令) 矢量图默认勾选: 画笔生成矢量非闭合曲线并向下合并到矢量线框层
              bool bindFrame=false;    // (#2830) 绑定线框: 点击线框锚点绑定边线与画笔(不画不拖锚点)
+             bool crossCursor=false;  // (#2963) 十字光标: 全图单像素宽横竖参考线反色渲染
     } brush;
     struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={255,255,255,255}; int type=0; } gradient;   // (#2862) 背景色(c2)默认白
@@ -1031,6 +1032,7 @@ struct EditorToolPrefs {
     float brushSize = 20.f, brushHardness = 0.8f, brushOpacity = 1.f;
     int brushShape = 0;                  // 0圆 1斜条 2喷枪 3扁平 (BrushShape)
     bool brushSmooth = true, brushVector = true;
+    bool brushCrossCursor = false;        // (#2963) 画笔十字光标勾选
     float eraserSize = 20.f, eraserHardness = 0.8f, eraserOpacity = 1.f;
     int eraserShape = 0;
     int gradientType = 0;                // 0线性 1径向 2角度

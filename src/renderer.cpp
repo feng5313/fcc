@@ -2521,6 +2521,37 @@ void renderFrame() {
         }
     }
 
+    // (#2963) 画笔十字光标: 勾选且画笔工具+鼠标在画布上时, 显示贯穿全图的
+    // 单像素宽横竖参考线; 反色渲染同非矢量图线框(#14837): 白色+关线AA+
+    // invertBlendOn/OffCb回调(result=1-dst)。画在##fcc层(后Begin的面板窗口
+    // 自然遮挡, 与曲线overlay同层同语义); 环光标(drawInvertCursor GPU pass)
+    // 与十字交叠处双重反转回原色(XOR语义)。绑定线框/预览模式抑制(同环)。
+    if (editor::isEditorActive()) {
+        auto& ectx = editor::editorCtx();
+        if (ectx.currentTool == editor::Tool::Brush && ectx.brush.crossCursor &&
+            !ectx.brush.bindFrame && !ectx.previewMode) {
+            float cbx, cby, cbw, cbh;
+            ectx.getCanvasScreenRect(cbx, cby, cbw, cbh);
+            if (cbw > 0 && cbh > 0) {
+                const ImVec2& mp = ImGui::GetIO().MousePos;
+                if (mp.x >= cbx && mp.x < cbx + cbw && mp.y >= cby && mp.y < cby + cbh) {
+                    ImDrawList* cdl = ImGui::GetWindowDrawList();
+                    // 单像素对齐: 线中心=像素列/行中心(floor+0.5), 关AA=精确1px硬边
+                    const float lx = std::floor(mp.x) + 0.5f;
+                    const float ly = std::floor(mp.y) + 0.5f;
+                    cdl->AddCallback(invertBlendOnCb, nullptr);
+                    const ImDrawListFlags prevFlags = cdl->Flags;
+                    cdl->Flags &= ~(ImDrawListFlags_AntiAliasedLines |
+                                    ImDrawListFlags_AntiAliasedLinesUseTex);
+                    cdl->AddLine(ImVec2(lx, cby), ImVec2(lx, cby + cbh), IM_COL32_WHITE, 1.0f);
+                    cdl->AddLine(ImVec2(cbx, ly), ImVec2(cbx + cbw, ly), IM_COL32_WHITE, 1.0f);
+                    cdl->Flags = prevFlags;
+                    cdl->AddCallback(invertBlendOffCb, nullptr);
+                }
+            }
+        }
+    }
+
     // 信息栏（桌面壁纸模式不显示；音乐封面不显示）
     // (#风主令) 绘制走 ForegroundDrawList(前景层, 位于所有 ImGui 窗口/面板
     // 之上): 原画在 ##fcc 窗口层, 后 Begin 的面板窗口(设置/音乐·视频控制/

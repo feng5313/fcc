@@ -1014,6 +1014,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                             b.vectorMode = args["vectorMode"].get<bool>();
                         if (args.contains("bindFrame"))
                             b.bindFrame = args["bindFrame"].get<bool>();
+                        // (#2963) 十字光标勾选
+                        if (args.contains("crossCursor"))
+                            b.crossCursor = args["crossCursor"].get<bool>();
                     }
                 };
                 apply(ctx.brush, true);
@@ -1045,7 +1048,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                               {"color", hex},
                               {"shape", (int)ctx.brush.shape},
                               {"vectorMode", ctx.brush.vectorMode},
-                              {"bindFrame", ctx.brush.bindFrame}}},
+                              {"bindFrame", ctx.brush.bindFrame},
+                              {"crossCursor", ctx.brush.crossCursor}}},
                             {"eraser",
                              {{"size", ctx.eraser.size},
                               {"hardness", ctx.eraser.hardness},
