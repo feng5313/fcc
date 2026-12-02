@@ -78,6 +78,12 @@ public:
     char* makeEditProjectForPath(const char* path);
     // 编辑保存后写回源文件(由宿主从工程 metadata fcc_edit_source 键取源路径)
     bool saveBackToSource(const char* srcPath, const char* projPath);
+    // ---- 插件"可写回源格式"清单 ----
+    // save_back_to_source 非空的插件所登记的扩展名(小写带点): 编辑器保存对话框
+    // 据此追加文件类型(PDF 等) — 宿主零格式知识, 插件未加载/只读解码器不出现。
+    struct EditProviderFormat { std::string ext; std::string pluginName; };
+    std::vector<EditProviderFormat> editProviderFormats() const;
+    bool isEditProviderExt(const std::string& ext) const;  // ".pdf" / "pdf" 均可
     // 多页格式页数查询(通用, 零插件格式知识): 返回 page_count, <1=单文件/
     // 无插件支持。列表层据此把多页文件展开为逐页虚拟条目。
     int getPageCountForPath(const char* path);

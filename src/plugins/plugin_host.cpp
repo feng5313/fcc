@@ -4539,6 +4539,40 @@ bool PluginHost::saveBackToSource(const char* srcPath, const char* projPath) {
     return ok != 0;
 }
 
+// 插件"可写回源格式": 遍历登记扩展名 → 定位其插件(须 v47 且 save_back_to_source
+// 非空)。只读解码器(heic 类, 无写回)不进清单 → 保存对话框不出现该类型。
+std::vector<PluginHost::EditProviderFormat> PluginHost::editProviderFormats() const {
+    std::vector<EditProviderFormat> out;
+    for (const auto& ext : registeredExtensions()) {   // 锁内快照(已规范小写带点)
+        auto it = m_extToPluginIdx.find(ext);
+        if (it == m_extToPluginIdx.end()) continue;
+        int idx = it->second;
+        if (idx < 0 || idx >= (int)m_plugins.size()) continue;
+        const auto& p = m_plugins[idx];
+        if (!p.api || !p.api->funcs || p.category != FCC_CAT_FILE_FORMAT ||
+            p.api->version < 47) continue;
+        const auto* ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
+        if (!ff->save_back_to_source) continue;
+        EditProviderFormat f;
+        f.ext = ext;
+        f.pluginName = p.name;
+        out.push_back(std::move(f));
+    }
+    return out;
+}
+
+bool PluginHost::isEditProviderExt(const std::string& ext) const {
+    std::string e = ext;
+    if (e.empty()) return false;
+    if (e[0] != '.') e = "." + e;
+    for (auto& c : e) c = (char)tolower(c);
+    auto hash = e.find('#');   // 虚拟页后缀(同 saveBackToSource 口径)
+    if (hash != std::string::npos) e.resize(hash);
+    for (const auto& f : editProviderFormats())
+        if (f.ext == e) return true;
+    return false;
+}
+
 // 通用多页页数查询: 扩展名→文件格式插件→page_count。路径可带 #pN 页
 // 后缀(虚拟条目), 后缀在扩展名之前剥离。
 int PluginHost::getPageCountForPath(const char* path) {

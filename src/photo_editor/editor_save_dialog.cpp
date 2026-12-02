@@ -11,30 +11,41 @@
 // 返回: 用户确认=Ok (outPath=完整路径(带扩展名), outFilterIndex=1基类型索引,
 //       已按输入扩展名归一化 — 含WebP动画/合并模式判定)
 //       取消=Cancelled / 扩展名不支持=UnsupportedExt(outPath=原始输入)
+// preferredExt: 首选类型(文档自身格式, PDF 等插件可写回格式编辑工程时为 ".pdf"),
+//       未命中/为空 → 默认 FCC 多层(语义不变)
 // ============================================================================
 #include "editor.h"
 #include "../watchdog.h"  // ModalDialogGuard: 模态对话框期间代打主线程心跳(防误报"卡死")
+#include "../plugins/plugin_host.h"  // editProviderFormats(): 插件可写回源格式(PDF 等)
 
 #ifdef _WIN32
 #include <windows.h>
 #include <shobjidl.h>
 #include <shlwapi.h>
 #include <objbase.h>
+#include <algorithm>
+#include <cctype>
+#include <cwctype>
 #include <string>
+#include <vector>
 
 namespace editor {
 
 // ---------------------------------------------------------------------------
-// 文件类型表: 索引(1基)与保存分发/webp模式判定约定一致
+// 文件类型表: 原生类型索引(1基)与保存分发/webp模式判定约定恒定不变
 //  1=FCC多层  2=AVIF  3=ORA  4=WebP动画  5=WebP合并  6=WebM
-//  7=PNG  8=JPEG  9=BMP  10=TGA  11=ICO  12=ANI  13=All
+//  7=PNG  8=JPEG  9=BMP  10=TGA  11=ICO  12=ANI
+//  插件可写回源格式(PDF 等, PluginHost::editProviderFormats)接在其后, All 恒末尾
 // ---------------------------------------------------------------------------
 struct SaveFileType {
-    const wchar_t* label;   // 类型下拉显示名
-    const wchar_t* spec;    // 扩展名通配
-    const wchar_t* defExt;  // 该类型默认扩展名(带点, All=空)
+    std::wstring label;   // 类型下拉显示名
+    std::wstring spec;    // 扩展名通配
+    std::wstring defExt;  // 该类型默认扩展名(带点, All=空)
 };
-static const SaveFileType kSaveFileTypes[] = {
+
+// 原生表( wchar_t 字面量, 打开对话框时拷入 s_types )
+static const struct { const wchar_t* label; const wchar_t* spec; const wchar_t* defExt; }
+    kNativeTypes[] = {
     {L"FCC\u591a\u5c42(\u9ad8\u538b\u7f29)",  L"*.fcc",        L".fcc"},
     {L"AVIF(\u9ad8\u538b\u7f29)",             L"*.avif",       L".avif"},
     {L"OpenRaster(\u591a\u5c42)",             L"*.ora",        L".ora"},
@@ -47,10 +58,46 @@ static const SaveFileType kSaveFileTypes[] = {
     {L"TGA",                                   L"*.tga",        L".tga"},
     {L"ICO(\u591a\u5206\u8fa8\u7387)",        L"*.ico",        L".ico"},
     {L"ANI(\u52a8\u753b)",                     L"*.ani",        L".ani"},
-    {L"All",                                    L"*.*",          L""},
 };
-static constexpr int kNumSaveFileTypes =
-    sizeof(kSaveFileTypes) / sizeof(kSaveFileTypes[0]);
+static constexpr int kNumNativeTypes =
+    sizeof(kNativeTypes) / sizeof(kNativeTypes[0]);
+
+// 本次对话框的完整类型表(原生 + 插件可写回格式 + All): 模态期只读,
+// SetFileTypes 的 wchar_t* 与 timer/结果归一化查表共用同一存储
+static std::vector<SaveFileType> s_types;
+
+// 构建类型表: 插件登记且具备 save_back_to_source 的格式追加为可另存类型
+// (显示名=扩展名大写, 宿主零格式知识); preferredExt(带点,可空)→初始类型索引
+static int buildSaveTypes(const std::string& preferredExt) {
+    s_types.clear();
+    for (int i = 0; i < kNumNativeTypes; i++)
+        s_types.push_back({kNativeTypes[i].label, kNativeTypes[i].spec,
+                           kNativeTypes[i].defExt});
+    for (const auto& pf : PluginHost::instance().editProviderFormats()) {
+        if (pf.ext.size() < 2 || pf.ext[0] != '.') continue;   // ".pdf"
+        std::wstring ext(pf.ext.begin(), pf.ext.end());        // ascii 扩展名
+        std::wstring up = ext;
+        for (auto& c : up) c = std::towupper(c);
+        bool dup = false;
+        for (auto& t : s_types)
+            if (_wcsicmp(t.defExt.c_str(), ext.c_str()) == 0) { dup = true; break; }
+        if (dup) continue;   // 原生已覆盖(如插件重复登记 .png)
+        s_types.push_back({std::move(up), L"*." + ext.substr(1), std::move(ext)});
+    }
+    s_types.push_back({L"All", L"*.*", L""});
+    int prefIdx = -1;
+    if (!preferredExt.empty()) {
+        std::string e = preferredExt;
+        if (e[0] != '.') e = "." + e;
+        std::transform(e.begin(), e.end(), e.begin(), ::tolower);
+        std::wstring we(e.begin(), e.end());
+        for (size_t i = 0; i < s_types.size(); i++)
+            if (_wcsicmp(s_types[i].defExt.c_str(), we.c_str()) == 0) {
+                prefIdx = (int)i; break;
+            }
+    }
+    return prefIdx;
+}
 
 // 输入扩展名(带点) → 文件类型索引(0基), 未知返回-1
 // .jpeg 同归 JPEG; .webp 归动画类型(显式输入扩展名时多层意图按动画处理,
@@ -63,6 +110,8 @@ static int saveFileTypeFromExt(const wchar_t* ext) {
     };
     for (auto& m : kMap)
         if (_wcsicmp(ext, m.ext) == 0) return m.typeIdx;
+    for (size_t i = kNumNativeTypes; i < s_types.size(); i++)
+        if (_wcsicmp(ext, s_types[i].defExt.c_str()) == 0) return (int)i;
     return -1;
 }
 
@@ -111,7 +160,8 @@ static std::string wideToStr(const std::wstring& w) {
 SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt, // 默认文件名(不带扩展名)
                                   const std::string& initialDir,       // 初始目录(空=系统默认)
                                   std::string& outPath,                // [out] 完整路径(带扩展名)
-                                  int& outFilterIndex) {               // [out] 类型索引(1基,已归一化)
+                                  int& outFilterIndex,                 // [out] 类型索引(1基,已归一化)
+                                  const std::string& preferredExt) {   // 首选类型扩展名(空=FCC)
     // COM: S_FALSE=线程已初始化(同样需要配对Uninit); RPC_E_CHANGED_MODE=跳过Uninit
     HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool needUninit = SUCCEEDED(hrInit);
@@ -124,13 +174,17 @@ SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt, // 默认
         return SaveDialogResult::Cancelled;
     }
 
-    COMDLG_FILTERSPEC specs[kNumSaveFileTypes];
-    for (int i = 0; i < kNumSaveFileTypes; i++) {
-        specs[i].pszName = kSaveFileTypes[i].label;
-        specs[i].pszSpec = kSaveFileTypes[i].spec;
+    // 类型表每次打开重建: 插件登记/卸载即时反映(版本变化无需额外失效标记 —
+    // 对话框非模态常驻, 打开瞬间取快照即可)
+    int prefIdx = buildSaveTypes(preferredExt);
+    std::vector<COMDLG_FILTERSPEC> specs(s_types.size());
+    for (size_t i = 0; i < s_types.size(); i++) {
+        specs[i].pszName = s_types[i].label.c_str();
+        specs[i].pszSpec = s_types[i].spec.c_str();
     }
-    dlg->SetFileTypes(kNumSaveFileTypes, specs);
-    dlg->SetFileTypeIndex(1); // 默认FCC多层
+    dlg->SetFileTypes((UINT)s_types.size(), specs.data());
+    // 默认类型: 首选(文档自身格式, 如 PDF 编辑工程)未命中则 FCC 多层
+    dlg->SetFileTypeIndex(prefIdx >= 0 ? (UINT)(prefIdx + 1) : 1);
     // 默认文件名(无扩展名): 对话框按当前类型自动追加扩展名
     std::wstring defW = utf8ToWideStr(defaultNameNoExt.empty() ? "image" : defaultNameNoExt);
     dlg->SetFileName(defW.c_str());
@@ -176,9 +230,9 @@ SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt, // 默认
                               (slash == std::wstring::npos || dot > slash);
                 if (!hasExt) {
                     // 无扩展名: 按当前类型补默认扩展名(All类型无默认→视为不支持)
-                    if (idx >= 1 && idx <= (UINT)kNumSaveFileTypes &&
-                        kSaveFileTypes[idx - 1].defExt[0]) {
-                        w += kSaveFileTypes[idx - 1].defExt;
+                    if (idx >= 1 && idx <= (UINT)s_types.size() &&
+                        !s_types[idx - 1].defExt.empty()) {
+                        w += s_types[idx - 1].defExt;
                         outPath = wideToStr(w);
                         outFilterIndex = (int)idx;
                         result = SaveDialogResult::Ok;
