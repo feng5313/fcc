@@ -5862,13 +5862,26 @@ static ImVec2 edOrientThumbUv(float x, float y, const EditorContext& ctx){
 // orient感知缩略图: 默认orient退化为普通AddImage; 非默认四角uv重映射
 static void edDrawThumbOrient(ImDrawList* dl, ImTextureID tid,
                                const ImVec2& tl, const ImVec2& br,
-                               const EditorContext& ctx){
+                               const EditorContext& ctx,
+                               float imgW = 0.f, float imgH = 0.f){
     if(!tid) return;
+    // (#2974/风主令) 缩略图保原图纵横比(letterbox居中): 方形槽内适配,
+    // imgW/imgH=纹理源尺寸(0=不修正=旧行为)
+    ImVec2 c0 = tl, c1 = br;
+    if(imgW > 0.f && imgH > 0.f){
+        const float slotW = br.x - tl.x, slotH = br.y - tl.y;
+        if(slotW > 1.f && slotH > 1.f){
+            const float s = std::min(slotW / imgW, slotH / imgH);
+            const float dw = imgW * s, dh = imgH * s;
+            c0 = {tl.x + (slotW - dw) * 0.5f, tl.y + (slotH - dh) * 0.5f};
+            c1 = {c0.x + dw, c0.y + dh};
+        }
+    }
     if(ctx.canvasOrientIsDefault()){
-        dl->AddImage(tid, tl, br, ImVec2(0,0), ImVec2(1,1));
+        dl->AddImage(tid, c0, c1, ImVec2(0,0), ImVec2(1,1));
         return;
     }
-    dl->AddImageQuad(tid, tl, ImVec2(br.x,tl.y), br, ImVec2(tl.x,br.y),
+    dl->AddImageQuad(tid, c0, ImVec2(c1.x,c0.y), c1, ImVec2(c0.x,c1.y),
                      edOrientThumbUv(0,0,ctx), edOrientThumbUv(1,0,ctx),
                      edOrientThumbUv(1,1,ctx), edOrientThumbUv(0,1,ctx));
 }
@@ -8740,7 +8753,9 @@ static void renderRightPanel(){
         // 棋盘格透明背景 — (#2862) 与图片显示区同款标准棋盘格(共用helper)
         drawColorCheckerUnder(wdl,thumbTL,thumbBR);
         // (#2957) 缩略图跟随画布旋转/翻转(与主画面同显示链, 数据不动)
-        if(tid) edDrawThumbOrient(wdl, tid, thumbTL, thumbBR, ctx);
+        // (#2974) 保原图纵横比(风主令): 层纹理尺寸=层w/h
+        if(tid) edDrawThumbOrient(wdl, tid, thumbTL, thumbBR, ctx,
+                                   (float)layer->w, (float)layer->h);
         else if(offPage) {
             // 非显示页占位: 无内容纹理(未光栅化), 标页号
             // (#15074) 层名前缀=ordinal 口径(显示序), 与内部 page id 错位 —
@@ -8971,7 +8986,9 @@ static void renderRightPanel(){
                 uint32_t ptex=(it!=ctx.pageThumbs.end())?it->second.tex:0;
                 if(ptex){
                     // (#2957) 页缩略图跟随画布旋转/翻转(所有页统一, 同图层缩略图)
-                    edDrawThumbOrient(wdl, toImTex(ptex), thumbTL, thumbBR, ctx);
+                    // (#2974) 保原图纵横比(风主令): 页缩略图尺寸
+                    edDrawThumbOrient(wdl, toImTex(ptex), thumbTL, thumbBR, ctx,
+                                      (float)it->second.w, (float)it->second.h);
                 }else{
                     wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(120,120,130,45),2.f);
                     char pbuf[16];
@@ -9155,16 +9172,24 @@ static void renderRightPanel(){
                 auto it = ctx.frameThumbs.find(fr);
                 if (it != ctx.frameThumbs.end()) ftex = it->second.tex;
                 uint32_t ptex = ftex;
+                float tw = 0.f, thh = 0.f;   // (#2974) 缩略图源尺寸(保纵横比)
+                if (ftex && it != ctx.frameThumbs.end()) {
+                    tw = (float)it->second.w;
+                    thh = (float)it->second.h;
+                }
                 if (!ptex) {   // 当前帧组=组内可见层tex(实时兜底)
                     for (int k = (int)ctx.layers.size() - 1; k >= 0; k--) {
                         const Layer* pl = ctx.layers[k].get();
                         if (!pl || pl->frame != fr || !pl->visible || !pl->texHandle) continue;
                         ptex = pl->texHandle;
+                        tw = (float)pl->w;
+                        thh = (float)pl->h;
                         break;
                     }
                 }
                 if (ptex) {
-                    edDrawThumbOrient(wdl, toImTex(ptex), thumbTL, thumbBR, ctx);
+                    // (#2974) 保原图纵横比(风主令)
+                    edDrawThumbOrient(wdl, toImTex(ptex), thumbTL, thumbBR, ctx, tw, thh);
                 } else {
                     wdl->AddRectFilled(thumbTL, thumbBR, IM_COL32(120, 120, 130, 45), 2.f);
                     char fbuf[16];

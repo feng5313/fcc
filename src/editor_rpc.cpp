@@ -237,6 +237,9 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["locked"] = l.locked;
     j["histId"] = l.histId;   // (#2749) 图层身份(范围链接锚点)
     j["page"] = l.page;       // (#2944/#14960) 页面归宿(-1=无归属, >=源页数=插入的新页)
+    j["isAnimationFrame"] = l.isAnimationFrame;   // (#2974) 动画帧图层标记
+    j["frame"] = l.frame;     // (#2974) 帧归宿(帧图层组号, -1=公共背景层)
+    if (l.frameDelay > 0) j["frameDelay"] = l.frameDelay;   // 帧时长(秒)
     j["onDisplayPage"] = editor::layerOnDisplayPage(editor::editorCtx(), &l);   // (#14960 规则5)
     j["lazy"] = !l.lazySrc.empty() && l.pixels.empty();   // (#2955) 惰性态: 数据未解压(多页工程非显示页)
     if (!l.adjust.maskLinks.empty()) j["adjustMaskLinks"] = l.adjust.maskLinks;  // (#2749) 范围链接
