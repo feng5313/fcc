@@ -2205,14 +2205,23 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 换档补偿 — res 变化时保持屏幕波速一致 (升档×res/heuristic, 降档×cap/res)
     s_waveSpeed = (std::max)(0.01f, p.waveSpeed * speedComp);
 
-    // #9745(十四轮b) 海洋模式: 交互波传播速度与 Gerstner 主波对齐 (同屏等速)。
-    // 交互波波前速度 = s_waveSpeed(texel/步)×60(步/s)×maxSide/res (图px/s);
-    // 主波相速度 c0 = sqrt(g·L0/2π)·waveSpeed (xzW/s, L0=waveLength, ps_ocean
-    // gerstnerWaves 同式), 世界→图片换算 (xzW = 4.5·rd.xz/(-rd.y) 与 camH 无关):
+    // #9745(十四轮b) 海洋模式交互波速度基准; #2984(风主令#15190) 改为色散比例式:
+    //   c_interaction = c_main × sqrt(λ_interaction / λ_main)
+    // 深水色散 c=√(gλ/2π) ⟹ c∝√λ; 旧实现取 c_main (同屏等速) 让短波涟漪与
+    // 长浪同速违背色散 — 现交互波按自身波长相对主波自然变慢。
+    // c_main = c0: 有限水深色散 ω=√(g·k·tanh(k·D)), D=6m (#9743 十五轮与
+    // ps_ocean gerstnerWaves 同源), λ_main = op.waveLength (谱峰波长)。
+    // λ_interaction = 2π·σm: σm=注入扰动 e^-1 半径, 高斯扰动谱主波数 k≈1/σ
+    // ⟹ 特征波长 2πσ; σm 与 injectDrop #10283 世界恒定半径换算同式
+    // (σm = dropRadiusPx·0.65/20 — 海洋无发射器默认 dropRadiusPx=8 → σm=0.26m,
+    //  发射器路径 =6.8·vfxA), 扰动尺度滑条改半径即改交互波速。
+    // 世界→图片换算不变 (xzW = 4.5·rd.xz/(-rd.y) 与 camH 无关):
     //   水域中点俯角 P = (horizonV-1)/2·fovV → u 方向尺度
     //   Su = 4.5·cos(P)·fovH/(-sin(P))  [xzW/图u]  (skImageUVToRay 同投影)
-    // → 对齐 s_ws = c0·res/(60·Su) · 用户涟漪滑条相对倍率(默认 vfxF0.6×2.5=1.5)。
-    // 典型值(L0=26m, hzv≈0.35, res1024)≈5.4 — 子步通行费远低于 1:1 档。
+    // → ws = c_int·res/(60·Su) · 用户涟漪滑条相对倍率(默认 vfxF0.6×2.5=1.5)。
+    // 实测(#2984 debug-server, L0=8m/waveSpeed0.5/dropRadiusPx=8/hzv≈0.35/
+    // res1024): c0=1.77 m/s, λr=1.63m → c_int=0.80 m/s, ws=0.46 texel/步
+    // (旧同屏等速同参数 ws≈1.0) — 短波涟漪按色散显著慢于长浪。
     if (weather::params().oceanEnabled &&
         fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
         const float fovV = weather::params().fovVRad();  // #2412 相机视角(=dx11_ocean同源)
@@ -2229,14 +2238,21 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             // 有限水深色散 (#9743 十五轮与 ps_ocean gerstnerWaves 同源):
             // ω=√(g·k·tanh(k·D)), D=6m — 主波长≥13m 时 tanh≈1 与旧深水式
             // 差<1%, 长波档(L>25m)修正最多 (相位速度显著低于深水)
-            float kp = 6.28318f / (std::max)(op.waveLength, 1.0f);
+            float lamMain = (std::max)(op.waveLength, 1.0f);
+            float kp = 6.28318f / lamMain;
             float wp = sqrtf(9.81f * kp * tanhf(kp * 6.0f));
-            float c0 = wp / kp * (std::max)(op.waveSpeed, 0.05f);
+            float c0 = wp / kp * (std::max)(op.waveSpeed, 0.05f);   // 主波速 m/s
+            // #2984 交互波长 λr = 2π·σm (σm=注入扰动半径, 与 injectDrop #10283
+            // 世界恒定 σ 标定同式) → 交互波速 c_int = c0 × √(λr/λ_main)
+            // (低档海洋禁用时注入半径停留在图片域, σm 按此标定为近似 — 与旧对齐同精度)
+            float sigM = (std::max)(radiusPx, 1.0f) * (0.65f / 20.0f);
+            float lamR = 6.28318f * sigM;
+            float cInt = c0 * sqrtf(lamR / lamMain);
             // 涟漪滑条相对倍率: 基准=vfxF默认0.6→1.5; 无 emitter 时 Params
             // 默认 1.0 (非用户意图) → max(.,1.0) 保满速对齐, 显式调低仍生效
             float rel = (std::max)(p.waveSpeed, 1.0f) / 1.5f;
             if (rel > 3.0f) rel = 3.0f;
-            float wsAlign = c0 * (float)s_res / (60.0f * Su) * rel;
+            float wsAlign = cInt * (float)s_res / (60.0f * Su) * rel;
             if (wsAlign < 0.05f) wsAlign = 0.05f;
             // #2429续2: 低特效子步上限 12→3 — 1:1全分辨率档满池波union≈全屏,
             // psUpdate 12子步×60Hz 会到老版50%+; cap3 波前3s扩~540px 观感足解
@@ -2246,8 +2262,9 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             static float s_dbgWs = -1.0f;
             if (std::fabs(wsAlign - s_dbgWs) > 0.25f) {
                 s_dbgWs = wsAlign;
-                dbgPrint("[ripples] oceanSpeedAlign ws=%.2f (c0=%.2f Su=%.1f res=%d)\n",
-                         wsAlign, c0, Su, s_res);
+                dbgPrint("[ripples] oceanDispSpeed ws=%.2f (c0=%.2f lamR=%.2f/lamM=%.1f "
+                         "cInt=%.2f Su=%.1f res=%d)\n",
+                         wsAlign, c0, lamR, lamMain, cInt, Su, s_res);
             }
         }
     }
