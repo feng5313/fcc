@@ -7856,7 +7856,8 @@ bool editorShowAllLayers(){
 }
 
 // (#2757/#13503) 图层名显示串: 最多 kLayerNameMaxChars 个 UTF-8 码点, 超长截断补省略号…
-// 完整名仍保留(行tooltip/持久化); 面板宽度按此截断串的实际文字宽计算。
+// 完整名仍保留(持久化/行内改名输入框可见, #15194 起无行 tooltip);
+// 面板宽度按此截断串的实际文字宽计算。
 static const size_t kLayerNameMaxChars=12;
 static std::string layerNameDisplay(const std::string& name){
     size_t chars=0,i=0;
@@ -8795,7 +8796,7 @@ static void renderRightPanel(){
             wdl->AddRectFilled(thumbTL,thumbBR,IM_COL32(180,130,220,60));
         }
 
-        // 图层名称: (#2757/#13503) 最多显示12个字符(超长截断补省略号), 完整名见行tooltip
+        // 图层名称: (#2757/#13503) 最多显示12个字符(超长截断补省略号), 完整名见行内改名输入框(#15194删行tooltip)
         // (#2791/#13681) 行内改名: 编辑中本行的名字文本直接变输入框(菜单/F2触发)
         float textX=thumbBR.x+4;
         bool renamingRow = (s_renameLayerIdx==i&&layer);
@@ -8829,23 +8830,8 @@ static void renderRightPanel(){
             float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
             wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
         }
-        if(rowHover&&!visHover&&!(s_lst.pressed&&s_lst.active)&&!renamingRow){
-            // 检查是否在属性按钮上(反选/锁定/动画帧), 是则不显示行级tooltip
-            bool onPropBtn=false;
-            {
-                float propBtnGap=2.f;
-                ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
-                ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
-                onPropBtn=ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
-            }
-            if(ctx.animMode && ImGui::IsMouseHoveringRect(_afTL,_afBR)) onPropBtn=true;
-            if(ImGui::IsMouseHoveringRect(_lnkTL,_lnkBR)) onPropBtn=true;
-            if(!onPropBtn){
-                // (#15082风主令) 层名动态 → 稳定身份键(词表已有词条);
-                // hover提示只显示完整层名("点击设为编辑图层"文案已删)
-                uiTipKey("点击设为编辑图层", "%s", layer->name.c_str());
-            }
-        }
+        // (#15194风主令) 图层行主体不再显示行级 hover 提示(完整层名 tooltip 已删);
+        // 保留行内图标按钮(眼睛/锁定/动画帧/链接)各自的 hover 提示
 
         // 推进光标到下一行
         ImGui::Dummy(ImVec2(0,0)); // 已经被InvisibleButton推进了
@@ -9049,8 +9035,7 @@ static void renderRightPanel(){
                 {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
                 statusBtnSize*0.6f,lnkCol);
         }
-        if(rowHover&&!onVis&&!onProp&&!onLnk&&ctx.animMode)
-            uiTip("%s",_("帧图层: 点击选中整帧并切换当前帧"));
+        // (#15194风主令) 组行(页/帧)主体同样不再有行级 hover 提示(与图层行一致)
         ImGui::Dummy(ImVec2(0,0));   // 净效果: 组行后再追加一行间距(ItemSize)
         ImGui::PopID();
     };
