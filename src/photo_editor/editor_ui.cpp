@@ -12315,6 +12315,7 @@ void renderEditorPanels(){
         // (#15099-5/#15109) 两遍收割: 先处理整页(toggle/exclusive)条目并在此时清空选中集,
         // 再按 range 条目扩区间 — exclusive 不得吞掉 range 语义(否则沿途页面层全遗漏)
         std::set<int> ready;
+        const bool wasExclusive=ctx.pendingSelectExclusive;   // (#15099-4) 复位前取快照
         auto stateOf=[&](int p,int&top,int&bot)->bool{   // true=该页已到层(或提取失败)可收割
             top=-1; bot=-1; int cnt=0; bool real=false;
             for(int k=(int)ctx.layers.size()-1;k>=0;k--){
@@ -12363,9 +12364,11 @@ void renderEditorPanels(){
         }
         for(int p:ready)ctx.pendingSelectPages.erase(p);
         if(ctx.pendingSelectPages.empty()){ctx.pendingSelectExclusive=false;ctx.markDirty();}
-        // (#15106-5) 延迟补选的"多选语义"路径(Ctrl/链条点击, 非独占): 收割后随
-        // active 切显示页, 抑制一次独显 — 保持既有可见页(与即时路径同口径)
-        if(!ready.empty()&&!ctx.pendingSelectExclusive)s_suppressAutoExclusive=true;
+        // (#15099-4"点击未加载页面图层, 之前选中的页面没有折叠/隐藏/取消选中") 独显抑制
+        // 判定必须用复位前的 exclusive: 上面把 pendingSelectExclusive 复位后恒 false,
+        // 使独占整页路径(普通页行点击)也被置 suppress → 显示页切换时跳过
+        // setDisplayPageExclusive → 旧页层保持 visible(面板继续展开、画面继续叠加)。
+        if(!ready.empty()&&!wasExclusive)s_suppressAutoExclusive=true;
         syncOverlayFromCurveLayers();
         g_viewer.needsUpdate=true;
     }
