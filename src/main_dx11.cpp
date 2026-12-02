@@ -1798,6 +1798,30 @@ static void bootPrimaryPhysSize(int* outW, int* outH) {
     *outH = h;
 }
 
+// (#15140) 高精度短睡眠(百 us 级): std::this_thread::sleep_for(us<1000) 经
+// MSVC STL 上取整为 Sleep(1), 系统定时器粒度下实测睡 ~1.7ms — 编辑器静止
+// 跳帧/看图静态休眠的空转迭代率被压低(415fps, 风主要求 500+)。Win10 1803+
+// CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 精确到 ~百 us; 不支持(老系统)回退
+// sleep_for。仅主线程使用(两处休眠门), magic static 初始化线程安全。
+static void preciseSleepUs(int us) {
+    static HANDLE hTimer = [] {
+        return CreateWaitableTimerExW(nullptr, nullptr,
+                                      CREATE_WAITABLE_TIMER_MANUAL_RESET |
+                                          CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_ALL_ACCESS);
+    }();
+    if (hTimer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(LONGLONG)us * 10;   // 100ns 单位, 负数=相对时限
+        if (SetWaitableTimer(hTimer, &due, 0, nullptr, nullptr, FALSE))
+            WaitForSingleObject(hTimer, INFINITE);
+        else
+            std::this_thread::sleep_for(std::chrono::microseconds(us));
+    } else {
+        std::this_thread::sleep_for(std::chrono::microseconds(us));
+    }
+}
+
 // (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
 // (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
 static int mainImpl(int argc, char** argv) {
@@ -5273,6 +5297,9 @@ static int mainImpl(int argc, char** argv) {
     while (running) {
         double frameStart = platformGetTime();
         g_frameNo++;                   // 主循环帧号(文件级定义见上方)
+        // (#15140) 主循环迭代率喂入(每迭代, 含编辑器静止跳帧/看图休眠迭代)
+        // — loopFps 口径从"渲染帧率"改为"主循环吞吐"(信息栏/日志/诊断同源)
+        dx11LoopIterationTick();
         watchdog::beat(s_wdMainSlot);  // #9707 心跳(relaxed原子, 零成本)
         // (#2354) FCC_DBG_SKIP 调试跳段位掩码(仅诊断, 默认0=零行为变化; 120帧
         // 重读): 1=跳sky帧 2=跳ripples 4=跳sway 8=跳softbody step 16=跳ocean帧
@@ -6398,6 +6425,53 @@ static int mainImpl(int argc, char** argv) {
                 }
                 // 签名静态时 needsRefresh(信息栏常驻)不再强制渲染 — 屏幕已正确
                 const bool refreshGate = needsRefresh && !sceneSigStatic;
+                // (#15140) 编辑器静止跳帧: editorFrameNeeded(自主判定鼠标/在飞管线/
+                // 手势)=false 且无投递任务/截图/采集/待进入 → 跳过整帧(建帧/渲染/
+                // present), 迭代率=空转率, 对齐看图静态休眠语义(风主令: 无变化时
+                // 应 500+fps)。mainThreadPump 在循环顶先行, 同步rpc投递即醒不挂起;
+                // pump 内 Post 的新任务(如 enter 完成回调)下迭代 hasPending 唤醒。
+                // 每 0.5s 醒一帧走正常渲染: 刷新信息栏/perf 面板的 fps 数字显示
+                // (edIdle 路径已把空转迭代率喂进 updateFramePerfStats, 醒帧把
+                // ≈迭代率数字画上屏), 且 renderFrame 的 showInfoBar 刷新编辑器
+                // 信息栏"持续显示"语义(翻转才置needsUpdate, 不再自锁)。
+                const bool edIdle = editor::isEditorActive() && !editor::editorFrameNeeded();
+                static double s_edIdleNextWake = 0;
+                if (edIdle && curTime < s_edIdleNextWake &&
+                    !g_viewer.needsUpdate && !s_imguiInputPending &&
+                    !g_pendingEnterEditor && !s_shotReq.load(std::memory_order_acquire) &&
+                    !debugServerCapturePending() &&
+                    !capture::isThumbnailCapturePending()) {
+                    // (#15140) 静止空转: 渲染帧率口径统一由 dx11LoopIterationTick
+                    // (主循环每迭代计数)供给 loopFps → 渲染帧 v.fps=迭代率; 空转
+                    // 迭代间隔喂 perf 统计(perf 面板 frameMs 口径含空转=真实吞吐),
+                    // currentTime 推进使 fps bucket 闭合; mainThreadPump 在循环顶
+                    // 已消费投递, 跳帧不丢任务(同步 rpc 必达)。
+                    static double s_idleLastT = 0.0;
+                    double _itNow = platformGetTime();
+                    float _idleFrameMs = 0.f;
+                    if (s_idleLastT > 0.0) {
+                        double d = _itNow - s_idleLastT;
+                        if (d > 1e-4)
+                            _idleFrameMs = (float)d;   // perf 口径: 空转帧=迭代间隔
+                    }
+                    s_idleLastT = _itNow;
+                    // (#15140) 高精度短睡眠: std::this_thread::sleep_for(500us) 经
+                    // MSVC STL → Sleep(1) 实际睡 ~1.7ms(系统 tick 粒度, 实测跳帧
+                    // 迭代率被压 415fps), Win10 1803+ HIGH_RESOLUTION waitable
+                    // timer 精确百 us 级 — 静止空转达 500+fps(风主令)。
+                    preciseSleepUs(500);
+                    g_viewer.currentTime = platformGetTime();
+                    FramePerfTimings idlePerf = {};
+                    idlePerf.frameMs = _idleFrameMs;
+                    updateFramePerfStats(idlePerf);
+                    continue;
+                }
+                // (#15140) 到期醒帧(走正常渲染一帧)后 0.5s 内跳帧: 醒帧刷新
+                // 信息栏与 perf 面板的 fps 数字(≈空转迭代率)上屏。仅"到期"才
+                // 推进: needsUpdate 驱动帧不刷(收割完成后剩余跳帧窗口立即生效,
+                // 不空转渲染 0.5s)。
+                if (edIdle && curTime >= s_edIdleNextWake)
+                    s_edIdleNextWake = curTime + 0.5;
                 // (#2678) 待进入编辑器必须唤醒: 静态场景休眠期pending无人消费=Ctrl+E无响应
                 if (!g_viewer.needsUpdate && !animating && !overlayActive && !hasVisibleCurves &&
                     !refreshGate && !pendingLoad && !g_pendingEnterEditor &&
@@ -6415,7 +6489,7 @@ static int mainImpl(int argc, char** argv) {
                     !s_shotReq.load(std::memory_order_acquire) &&  // 截图请求须醒着消费
                     !capture::isThumbnailCapturePending() &&       // (#13683) 缩略图采集防抖期须醒着: 静态休眠会让 pending 无人消费(=特效落盘后缩略图不刷新)
                     !debugServerCapturePending()) {
-                    std::this_thread::sleep_for(std::chrono::microseconds(500));
+                    preciseSleepUs(500);   // (#15140) 高精度短睡眠(同 edIdle 门)
                     continue;
                 }
                 dirtyWasSet = g_viewer.needsUpdate;
@@ -6511,7 +6585,8 @@ static int mainImpl(int argc, char** argv) {
             static bool s_imguiEverBuilt = false;
             // 分段诊断标记
             g_curStageStr = "plugin.render";
-            // 编辑器激活时：仍然走正常renderFrame()（编辑器面板在renderFrame内渲染）
+            // 编辑器激活时：走正常renderFrame()（编辑器面板在renderFrame内渲染）;
+            // 静止降频由上方 edIdle 跳帧门统一承担(跳帧迭代不进本段)。
             if (editor::isEditorActive() || g_pendingEnterEditor || !s_imguiEverBuilt ||
                 s_imguiInputPending ||          // (#2665) 输入事件待消费: 绕过建帧
                                                 // 限速立即NewFrame(修点击半秒延迟)

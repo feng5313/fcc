@@ -44,4 +44,10 @@ void mainThreadPump() {
     }
 }
 
+// (#15140) 未消费投递查询(主循环静止跳帧门: 有投递必须醒着执行 pump)
+bool mainThreadHasPending() {
+    std::lock_guard<std::mutex> lk(s_mtx);
+    return !s_queue.empty();
+}
+
 } // namespace fcc

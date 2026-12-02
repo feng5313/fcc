@@ -1012,6 +1012,11 @@ SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt,
 
 // 请求退出编辑器: 有未保存变更时返回false (UI层应弹出保存确认), 无变更直接退出返回true
 bool requestExitEditor();
+// (#15140) 编辑器"活跃帧"判定: 交互/动画/在飞管线任一为真 → renderFrame 需
+// 每帧执行; 全假=静止(主循环跳过编辑器建帧, 降频至空转率, 对齐看图静止语义)。
+bool editorFrameNeeded();
+// (#15140) 列表手势活跃(按压/惯性滚动中, editor_ui.cpp 状态导出)
+bool editorGestureActive();
 // 强制退出 (不检查变更)
 void forceExitEditor();
 // 检查是否有未保存变更

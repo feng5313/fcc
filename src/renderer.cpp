@@ -32,6 +32,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "image_decoder.h"
 #include "fcp_format.h"   // (#2746) .fcc图层参数数值+解码侧图层缓存(看图侧GPU逐层起效)
 #include "image_ops.h"    // imageOpsStopFcpAudio (进编辑模式停止fcp音频)
+#include "main_dispatch.h"  // (#15117) fcc::mainThreadPost: enter提取worker完成回主线程
 #include "keybind_system.h" // shortcutForAction(#12484 信息栏隐藏开关tooltip键位)
 
 // 粒子系统
@@ -3831,19 +3832,40 @@ void renderFrame() {
     {
         extern bool g_pendingEnterEditor;
         extern std::string g_pendingEditorPath;
+        // (#15117) 插件格式转换(PDF 等大文档提取, 秒级)移 worker 线程: 渲染帧
+        // 不再同步等待(主线程冻结→帧率骤降/输入丢失), 完成后经 mainThreadPost
+        // 回主线程 enterEditor。在飞期新请求只保留最新(与原同步版"最后按下者
+        // 生效"语义一致), 完成回调置 busy=false 后由本帧循环捡起排队请求续跑。
+        static std::atomic<bool> s_enterProjBusy{false};
+        static std::string s_enterProjQueued;   // 仅主线程读写(渲染帧/完成回调)
+        auto kick = [](std::string path) {
+            s_enterProjBusy = true;
+            std::thread([path = std::move(path)] {
+                // v47 通用编辑提供者(#2938): 插件注册格式(PDF 等非原生格式)由
+                // 插件转换产出可编辑 .fcc 工程(矢量曲线+图层); 原生格式返回
+                // null 走原路径 — 宿主零插件格式知识。插件未就绪/不支持=直开。
+                std::string p = path;
+                if (char* proj = PluginHost::instance().makeEditProjectForPath(p.c_str())) {
+                    p = proj;
+                    free(proj);
+                }
+                fcc::mainThreadPost([p] {
+                    editor::enterEditor(p);
+                    s_enterProjBusy = false;
+                });
+            }).detach();
+        };
         if (g_pendingEnterEditor) {
             g_pendingEnterEditor = false;
             std::string path = g_pendingEditorPath;
             g_pendingEditorPath.clear();
             imageOpsStopFcpAudio();   // 进编辑模式停止fcp音频(看图模式音频不带入编辑)
-            // v47 通用编辑提供者(#2938): 插件注册格式(PDF 等非原生格式)由插件
-            // 转换产出可编辑 .fcc 工程(矢量曲线+图层); 原生格式返回 null 走
-            // 原路径 — 宿主零插件格式知识。插件未就绪/不支持=优雅降级直开。
-            if (char* proj = PluginHost::instance().makeEditProjectForPath(path.c_str())) {
-                path = proj;
-                free(proj);
-            }
-            editor::enterEditor(path);
+            if (s_enterProjBusy.load()) s_enterProjQueued = path;
+            else kick(std::move(path));
+        } else if (!s_enterProjQueued.empty() && !s_enterProjBusy.load()) {
+            std::string q = std::move(s_enterProjQueued);
+            s_enterProjQueued.clear();
+            kick(std::move(q));
         }
         if (editor::isEditorActive()) {
             editor::renderEditorPanels();

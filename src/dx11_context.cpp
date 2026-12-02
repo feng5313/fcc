@@ -3765,29 +3765,30 @@ static void dx11CountFrameFps(bool presented, bool swapchainPath = true) {
         // 垂直同步≈刷新率 / 自定义FPS上限≈customFpsCap / 无限制=真实提交率
         g_dx11.presentedFps = s_presentedFps;
     }
-    // #9656四改: 主循环渲染率 (1s 窗口, 显示稳定) — 信息栏 FPS 数据源
-    // (真实性能=渲染吞吐, 游戏口径; vsync/上限模式主循环被 Present+预睡
-    // 步进, 本值与呈现率一致, 口径无变化)
-    {
-        static double s_loopT = -1e9;
-        static unsigned s_loopN = 0;
-        s_loopN++;
-        double now = platformGetTime();
-        if (s_loopT < 0.0) s_loopT = now;
-        if (now - s_loopT >= 1.0) {
-            g_dx11.loopFps = (double)s_loopN / (now - s_loopT);
-            s_loopT = now;
-            s_loopN = 0;
-        }
+}
+
+// (#15140) 主循环迭代率统计: 计数点从 dx11CountFrameFps(仅渲染帧)搬至主循环
+// 顶每迭代 — 编辑器静止跳帧(edIdle 门 sleep+continue)与看图静态休眠迭代同样
+// 计入, loopFps=主循环真实吞吐(无变化静止期≈空转率, 风主令 500+fps 口径);
+// vsync/GPU 反压下迭代被 Present 步进, 本值=呈现率(#9656 口径不变)。
+void dx11LoopIterationTick() {
+    static double s_loopT = -1e9;
+    static unsigned s_loopN = 0;
+    s_loopN++;
+    double now = platformGetTime();
+    if (s_loopT < 0.0) s_loopT = now;
+    if (now - s_loopT >= 1.0) {
+        g_dx11.loopFps = (double)s_loopN / (now - s_loopT);
+        s_loopT = now;
+        s_loopN = 0;
     }
     // (#13767风主令) 信息栏 FPS 历史: 每 100ms 采样 loopFps 入 4096 环形
     // FIFO (≈410s), rpc perf/fps_hist 读取 — 性能分析用真实历史而非瞬时值
     {
         static double s_histT = -1e9;
-        double nowH = platformGetTime();
-        if (s_histT < 0.0) s_histT = nowH;
-        if (nowH - s_histT >= 0.1) {
-            s_histT = nowH;
+        if (s_histT < 0.0) s_histT = now;
+        if (now - s_histT >= 0.1) {
+            s_histT = now;
             s_fpsHist[s_fpsHistSeq.fetch_add(1, std::memory_order_relaxed) %
                       kFpsHistN] = (float)g_dx11.loopFps;
         }

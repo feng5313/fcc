@@ -405,8 +405,13 @@ bool dx11PresentIdle();
 /// 真实呈现帧率 (#9656三改: 只计 Present 成功帧, 0.5s 窗口 EMA)
 double dx11GetPresentedFps();
 
-/// 主循环渲染率 (#9656四改: 0.5s 窗口 EMA, 信息栏 FPS 数据源)
+/// 主循环渲染率 (#9656四改: 1s 窗口计数, 信息栏 FPS 数据源; #15140 计数点
+/// 搬至主循环顶每迭代 — 含编辑器静止跳帧/看图休眠迭代, 口径=主循环吞吐)
 double dx11GetLoopFps();
+
+/// (#15140) 主循环迭代率统计喂入: 主循环顶每迭代调用(渲染帧与跳帧迭代都计),
+/// 1s 窗口闭合写 loopFps + 100ms 采样入 fps 环形历史(#13767 语义保持)。
+void dx11LoopIterationTick();
 
 /// (#2354/#11089) 交互拖动/缩放/旋转标记 — 拖动开始: flip队列降深
 /// SetMaximumFrameLatency(1) + 拖动首帧 Present 带 DXGI_PRESENT_RESTART

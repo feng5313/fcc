@@ -1993,11 +1993,15 @@ void pollPageThumbs(EditorContext& ctx) {
         ctx.pageThumbDims.clear();
         g_viewer.needsUpdate = true;
     }
-    // ---- 发起: 存在未提取页且无在飞队列 → 单飞(串行逐页) ----
+    // ---- 发起: 视口内页行(UI 每帧登记的需求集)且无在飞队列 → 单飞(串行逐页) ----
+    // (#15136) 懒提取: 旧版对 0..pdfSourcePages 全量逐页提取(129 页文档×
+    // ~200ms/页=后台几十秒队列), 退出/换文档 cleanupPageThumbs join 等完
+    // = 按Q卡死几十秒根因; 需求集=面板绘制时 IsRectVisible(视口内)页行。
     if (ctx.pageThumbThread.joinable()) return;   // 在飞
     if (ctx.pdfEditSource.empty() || !ctx.projZip) return;
     std::vector<int> want;
-    for (int pg = 0; pg < ctx.pdfSourcePages; pg++) {
+    for (int pg : ctx.pageThumbWant) {
+        if (pg < 0 || pg >= ctx.pdfSourcePages) continue;
         auto it = ctx.pageThumbs.find(pg);
         if (it == ctx.pageThumbs.end()) { want.push_back(pg); ctx.pageThumbs[pg] = {}; continue; }
         if (it->second.tex || it->second.failed || it->second.requested) continue;
@@ -2011,6 +2015,7 @@ void pollPageThumbs(EditorContext& ctx) {
     ctx.pageThumbDone.store(false);
     ctx.pageThumbThread = std::thread([src, want, &ctx]() {
         for (int pg : want) {
+            if (ctx.pageThumbCancel.load()) break;   // (#15136) 页间协作取消(退出/换文档)
             PixelData pd = decodeFileDownsampled(src + "#p" + std::to_string(pg), 256);
             ctx.pageThumbResults.push_back({pg, std::move(pd.pixels)});
             ctx.pageThumbDims.push_back({pg, pd.w, pd.h});
@@ -2020,10 +2025,15 @@ void pollPageThumbs(EditorContext& ctx) {
 }
 
 void cleanupPageThumbs(EditorContext& ctx) {
+    // (#15136) 协作取消: 旧版 join 等完整队列(129 页文档几十秒)=按Q退出
+    // 卡死根因; cancel 后线程在当前页提取完(≤~1页耗时)即退, join 立即返回。
+    ctx.pageThumbCancel.store(true);
     if (ctx.pageThumbThread.joinable()) ctx.pageThumbThread.join();
+    ctx.pageThumbCancel.store(false);
     ctx.pageThumbDone.store(false);
     ctx.pageThumbResults.clear();
     ctx.pageThumbDims.clear();
+    ctx.pageThumbWant.clear();
     for (auto& kv : ctx.pageThumbs) {
         if (kv.second.tex && render::g_backend)
             render::g_backend->destroyTexture(kv.second.tex);
@@ -4024,7 +4034,10 @@ static int editorMergePageFragment(EditorContext& ctx, int page, const std::stri
         base.assign(s.begin(), s.end());
     }
     ctx.renumberPages();   // (#15007/#15040) 页组连续化+P前缀按ordinal重建+bg want对账
-    ctx.markDirty();
+    // (#15136②) 懒加载页片段并入是"数据加载"而非用户编辑 — 不走 markDirty 置
+    // backupDirty(同 #5252 全量底图并入先例): 切页即弹"未保存变更"确认框=风主
+    // 按Q退出"卡死几十秒"根因(框弹了没人点, RPC/自动化无人消费)。
+    // 保存判定仅认用户编辑(笔迹/调色/删除/移动等 markDirty 调用点)。
     ctx.compositeDirty = true;
     ctx.markSceneDirtyFull();
     g_viewer.needsUpdate = true;
@@ -5830,6 +5843,33 @@ bool requestExitEditor() {
 
 bool isEditorActive() { return g_ctx.active; }
 bool editorConsumesInput() { return g_ctx.active; }
+
+// (#15140) 编辑器"活跃帧"判定(主循环 6515 建帧门): 任一为真 → renderFrame 每帧;
+// 全假 = 静止 → 跳过建帧/渲染, 主循环降频到空转率(对齐看图静止语义)。
+// 覆盖: 拖动/缩放平移动画、stratum/页缩略图/背景/保存等在飞管线、列表手势
+// (按压/惯性)、笔迹进行中、鼠标移动(画笔光标环与面板 hover 需连续帧)。
+bool editorFrameNeeded() {
+    auto& ctx = g_ctx;
+    if (!ctx.active) return true;
+    bool bDrag = g_viewer.isDragging || g_viewer.zoomAnimating || g_viewer.offsetAnimating;
+    bool bPipeline = ctx.stratumReqHist != 0 || !ctx.stratumQueue.empty() ||
+        ctx.pageThumbThread.joinable() || ctx.pageBgReqPage >= 0 ||
+        editorIsSaving();
+    bool bGesture = editorGestureActive();
+    bool bLive = false;
+    for (auto& l : ctx.layers)
+        if (l && l->vectorStrokeLive) { bLive = true; break; }
+    bool bMouse = false;
+    POINT pt;
+    if (GetCursorPos(&pt)) {
+        static POINT s_lastPt = {LONG_MIN, LONG_MIN};
+        if (pt.x != s_lastPt.x || pt.y != s_lastPt.y) {
+            s_lastPt = pt;
+            bMouse = true;
+        }
+    }
+    return bDrag || bPipeline || bGesture || bLive || bMouse;
+}
 
 // 最近一次保存是否为fcc格式(按目标路径扩展名)
 bool editorLastSaveWasFcp() {

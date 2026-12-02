@@ -36,6 +36,8 @@ void mainThreadInit();               // main()早期一次, 标记主线程
 void mainThreadPost(std::function<void()> f);  // 任意线程投递
 void mainThreadPump();               // 主线程每帧调用
 bool onMainThread();                 // 当前线程是否主线程(init前恒false)
+// (#15140) 队列有未消费投递(主循环静止跳帧门引用: 有投递=必须醒着 pump)
+bool mainThreadHasPending();
 
 // 同步执行: 非主线程时投递并等待; 超时返回failVal。
 // 超时安全(取消式): 任务常按引用捕获调用方栈上对象(如 ui.trigger_sync 的

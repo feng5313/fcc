@@ -584,15 +584,19 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     return true;
                 // v47(#2938) 通用编辑提供者: 插件格式(PDF 等)由插件转换产出
                 // .fcc 工程; 原生格式/插件未就绪=null 走原路径(与 E 键入口一致)
-                if (char* proj = PluginHost::instance().makeEditProjectForPath(p.c_str())) {
-                    p = proj;
-                    free(proj);
-                }
-                return editor::enterEditor(p);
+                // (#15117) 插件提取改经渲染帧统一异步入口(worker 线程, 主线程
+                // 不再同步等待大文档转换): 本处仅登记 pending — 载入进度由
+                // info(active/canvas/layerCount)轮询观察(脚本既定语义不变)。
+                extern bool g_pendingEnterEditor;
+                extern std::string g_pendingEditorPath;
+                g_pendingEnterEditor = true;
+                g_pendingEditorPath = p;
+                return true;
             },
             false);
         if (!ok) { out["error"] = "enter: no image or editor busy"; return true; }
         out["ok"] = true;
+        out["note"] = "loading async; poll editor/info until active && canvas";
         return true;
     }
     if (!strcmp(op, "exit")) {

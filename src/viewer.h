@@ -554,9 +554,15 @@ struct ViewerState {
         extern bool dx11UplwBarChoked();
         if (dx11UplwBarChoked()) return;
         // 内嵌图片(embedded://fcc.jpg)虽然无EXIF，但信息栏应正常显示（图片模式）
-        infoBarVisible = true;
+        // (#15140) 仅状态翻转(隐藏→显示)才置needsUpdate: 已可见时本调用只
+        // 刷新隐藏定时器, 画面零变化 — 旧版无条件置位被编辑器模式每帧
+        // showInfoBar(renderer.cpp"信息栏持续显示")触发成 needsUpdate 恒
+        // true 渲染自锁(静置期 147fps 无法降频根因)。
+        if (!infoBarVisible) {
+            infoBarVisible = true;
+            needsUpdate = true;
+        }
         infoBarHideTime = currentTime + g_config.infoBarDurationMs / 1000.0;
-        needsUpdate = true;
     }
 };
 

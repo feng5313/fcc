@@ -36,9 +36,20 @@ static inline uint64_t hashBits(uint64_t h, uint32_t b) {
 static inline uint64_t hashF(uint64_t h, float f) {
     uint32_t b; std::memcpy(&b, &f, 4); return hashBits(h, b);
 }
+// (#15136) 字节流FNV: 大数据整块哈希(吞吐GB/s)。CurvePt=12B平凡布局无padding,
+// 锚点数组整块哈希替代逐点3×hashF(千点矢量层×每帧2处对账调用=62ms/帧→13fps根因)。
+// 位级敏感与原hashF一致(浮点memcpy位), 任意坐标/压力位变化即签名变化。
+static inline uint64_t hashBytes(uint64_t h, const void* data, size_t bytes) {
+    const uint8_t* p = (const uint8_t*)data;
+    for (size_t i = 0; i < bytes; i++) { h ^= (uint64_t)p[i]; h *= 1099511628211ull; }
+    return h;
+}
 
 uint64_t layerVectorSignature(const Layer& l) {
     if (!l.isVectorLayer) return 0;
+    // (#15136) 整块哈希前提: 平凡布局无padding(结构演化引入padding需改回逐字段)
+    static_assert(sizeof(Layer::CurvePt) == 3 * sizeof(float),
+                  "CurvePt layout changed: update vector signature hashing");
     uint64_t h = 1469598103934665603ull;
     for (size_t ci = 0; ci < l.curveAnchors.size(); ci++) {
         const auto& pts = l.curveAnchors[ci];
@@ -49,10 +60,8 @@ uint64_t layerVectorSignature(const Layer& l) {
         h = hashBits(h, open ? 1u : 0u);
         h = hashBits(h, rect ? 2u : 0u);
         h = hashBits(h, inv ? 8u : 0u);   // (#2852) 反相标志参与签名(变化→RT重渲)
-        for (const auto& p : pts) {
-            h = hashF(h, p.x); h = hashF(h, p.y);
-            h = hashF(h, p.pressure);   // (#14519) 压力参与签名(变化→RT重渲)
-        }
+        // (#15136) 锚点整块字节哈希(CurvePt平凡布局, 语义=逐点位敏感不变)
+        h = hashBytes(h, pts.data(), pts.size() * sizeof(pts[0]));
         if (ci < l.curveStyles.size()) {
             const auto& s = l.curveStyles[ci];
             // (#2830) 边线=画笔参数(size/hardness/opacity/color/shape)
@@ -992,7 +1001,10 @@ uint32_t ensureVectorDisplayRTShared(uint64_t contentSig, int canvasW, int canva
         B->destroyTexture(fresh);
         return 0;
     }
-    constexpr size_t kMax = 6;   // LRU上限(编辑显示中+看图当前+WARP, 每张≈视口级)
+    // (#15136) LRU上限 6→24: 当前页 11 矢量层>6 = 每帧 ensure 逐层驱逐重建
+    // (LRU抖动=每帧全部矢量RT重光栅化, test3.pdf 实测 63ms/帧/13fps 根因);
+    // 视口级 RT≈1.5-6MB, 24 张≈百MB 级可接受, 静止期 ensure 由渲染层门控跳过
+    constexpr size_t kMax = 24;   // LRU上限(编辑显示中多页同显+看图当前+WARP)
     if (s_sharedVecRT.size() >= kMax) {
         size_t victim = 0;
         for (size_t i = 1; i < s_sharedVecRT.size(); i++)
@@ -1027,9 +1039,10 @@ uint64_t vectorCurveDataSignature(const VectorCurveData& vd) {
     auto mixb = [&h](uint32_t b) { h ^= (uint64_t)b; h *= 1099511628211ull; };
     auto mixf = [&mixb](float f) { uint32_t b; memcpy(&b, &f, 4); mixb(b); };
     for (size_t ci = 0; ci < vd.anchors.size(); ci++) {
-        for (const auto& p : vd.anchors[ci]) {
-            mixf(p.x); mixf(p.y); mixf(p.pressure);
-        }
+        // (#15136) 锚点整块字节哈希(CurvePt平凡布局12B, 位敏感语义不变;
+        // 逐点3×mixf在千点层×每帧ensureLayerVectorDisplayTexture=62ms/帧)
+        h = hashBytes(h, vd.anchors[ci].data(),
+                      vd.anchors[ci].size() * sizeof(Layer::CurvePt));
         mixb((uint32_t)vd.anchors[ci].size());
         if (ci < vd.isRect.size()) mixb(vd.isRect[ci] ? 1u : 0u);
         if (ci < vd.isOpen.size()) mixb(vd.isOpen[ci] ? 1u : 0u);

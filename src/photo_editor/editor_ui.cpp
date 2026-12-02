@@ -7133,6 +7133,11 @@ static void lstResetGesture(){
     s_ldSlot=-1; s_ldLineY=-1e9f; s_ldTo=-1; s_ldPage=-1; s_ldPgB=-2;
 }
 
+// (#15140) 列表手势活跃导出(editorFrameNeeded 用): 按压/惯性滚动/拖动进行中
+bool editorGestureActive(){
+    return s_lst.pressed || s_lstFlingVel!=0.f || s_ldSlot>=0 || s_lstRowArmed;
+}
+
 // (#15099-1) 懒加载未到页的图标点击意图(会话级): 页id → 期望值;
 // 该页层并入(或提取失败仅剩背景层)后收割应用到该页全部层, 换文档复位。
 static std::map<int,int> s_pendingPgVis;
