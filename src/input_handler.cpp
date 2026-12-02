@@ -1941,7 +1941,18 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           extern bool g_pendingEnterEditor;
           extern std::string g_pendingEditorPath;
           std::string src = v.images.source(v.images.currentIndex());
-          if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
+          // (#2974需求变更) webm=动画视频, 同gif进图片编辑模式(帧图层组);
+          // 其余视频(mp4/avi等无帧解码器)仍不支持
+          bool webmEditable = false;
+          if (v.isVideo && !src.empty()) {
+            auto dot = src.find_last_of('.');
+            if (dot != std::string::npos) {
+              std::string lext = src.substr(dot);
+              for (auto& c : lext) c = (char)tolower(c);
+              webmEditable = (lext == ".webm");
+            }
+          }
+          if (!src.empty() && ((!v.isVideo && !v.isAnimatedGif && !v.isMusic) || webmEditable)) {
             g_pendingEnterEditor = true;
             g_pendingEditorPath = src;
           }

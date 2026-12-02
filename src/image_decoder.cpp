@@ -1972,6 +1972,28 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
         return !outFrames.empty();
     }
 
+    // --- WebM (视频动画, #2974需求变更: webm进编辑=帧图层组) ---
+    if (ext == ".webm") {
+        auto fdata = readFileBytes(path);
+        if (fdata.empty()) return false;
+        if (!webmc::pluginAvailable()) return false;   // webm解码插件不可用
+        std::vector<webmc::WebMFrame> wf;
+        std::string werr;
+        if (!webmc::decodeWebMFrames(fdata.data(), fdata.size(), wf, &werr) || wf.empty())
+            return false;
+        for (auto& f : wf) {
+            if (f.w <= 0 || f.h <= 0) continue;
+            AnimFrameData fd;
+            fd.w = f.w; fd.h = f.h;
+            fd.delay = f.durationSec > 0 ? f.durationSec : 0.1;
+            fd.rgba = std::move(f.rgba);
+            outFrames.push_back(std::move(fd));
+        }
+        if (!werr.empty())
+            dbgPrint("[decoder] webm帧解码: %s (%zu帧)\n", werr.c_str(), outFrames.size());
+        return !outFrames.empty();
+    }
+
     // --- Animated WebP ---
     if (ext == ".webp") {
         auto fdata = readFileBytes(path);

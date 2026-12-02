@@ -5343,7 +5343,7 @@ bool ensureEditorInitialized() {
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         }
         bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" ||
-                       ext == ".cur" || ext == ".fcc");
+                       ext == ".cur" || ext == ".fcc" || ext == ".webm");   // (#2974) webm同gif可进编辑
         if (isAnim) {
             std::vector<AnimFrameData> animFrames;
             if (decodeAnimatedFrames(path, animFrames) && !animFrames.empty()) {
