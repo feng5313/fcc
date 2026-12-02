@@ -34,6 +34,7 @@
 #include "../ui_theme.h"   // uiPx 面板自适应字号缩放
 #include "../ui_slider.h"  // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 #include "../avif_codec.h" // AV1扩展检测(hwAv1ExtMissing)
+#include "../plugins/plugin_host.h"  // (#15149) isEditProviderExt: 插件可写回源格式(PDF)默认类型
 #include "../log.h"        // dbgPrint
 #include "../platform_time.h"  // platformGetTime(光标绘制时刻诊断)
 #include "../compat.h"     // kFcpFormatVersion(只读提示 tooltip)
@@ -5686,6 +5687,18 @@ static const std::string& editorDocPath(){
     return !ctx.pdfEditSource.empty() ? ctx.pdfEditSource : ctx.sourceImagePath;
 }
 
+// 另存对话框首选文件类型(需求#15149): 文档自身格式为**插件可写回源格式**(PDF 等)
+// 时以其为默认类型 — 原生格式仍默认 FCC(保持既有"多层无损"语义不变)。
+static std::string editorSavePreferredExt(){
+    const std::string& doc = editorDocPath();
+    auto dot = doc.find_last_of('.');
+    auto slash = doc.find_last_of("/\\");
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return "";
+    std::string e = doc.substr(dot + 1);
+    std::transform(e.begin(), e.end(), e.begin(), ::tolower);
+    return PluginHost::instance().isEditProviderExt(e) ? e : std::string();
+}
+
 // 另存为逻辑: 有路径直接保存, 无路径先浏览
 #ifdef _WIN32
 // 另存对话框默认目录=原文件目录(无原文件则不指定, 系统默认)
@@ -5719,7 +5732,8 @@ static void handleSaveAs(){
         if(baseName.empty()) baseName = "image";
         std::string outPath;
         int filterIndex = 0;
-        auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath, filterIndex);
+        auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath,
+                                  filterIndex, editorSavePreferredExt());
         if (r == SaveDialogResult::UnsupportedExt) {
             // (#2893) 路径动态 → 稳定身份键
             g_viewer.showToast(_("不支持的扩展名: ") + outPath,
@@ -5751,7 +5765,8 @@ static void browseSaveAsPath(){
     // Vista+ IFileSaveDialog — 默认文件名不带扩展名, 输入扩展名自动切类型
     std::string outPath;
     int filterIndex = 0;
-    auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath, filterIndex);
+    auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath,
+                              filterIndex, editorSavePreferredExt());
     if (r == SaveDialogResult::UnsupportedExt) {
         // (#2893) 路径动态 → 稳定身份键
         g_viewer.showToast(_("不支持的扩展名: ") + outPath,
@@ -5996,12 +6011,23 @@ static void renderLeftPanel(){
                     s_saveDoneNotified = true;
                     if(editorSaveSucceeded()) {
                         g_viewer.showToast(_("保存完成"));
-                        // fcp保存成功后检测AV1扩展缺失提示
-                        if (editorLastSaveWasFcp())
+                        // fcp保存成功后检测AV1扩展缺失提示(#15149: 另存为插件格式
+                        // (PDF等)时工程只是中间载体, 压缩质量提示与用户意图无关 → 不弹)
+                        if (editorLastSaveWasFcp() && editorLastPluginWritebackTarget().empty())
                             checkAv1ExtPromptAfterFcpSave();
                         // 本会话保存成功→刷新目标文件基线(自保存的mtime变化不算"文件被改变")
                         std::string savedPath = editorLastSavePath();
                         refreshTargetBaseline(savedPath);
+                        // (#15149) 另存为插件可写回格式(PDF 等): savedPath=编辑工程
+                        // .fcc(继续编辑同一工程), 用户文档=插件写回目标 → 基线按目标
+                        // 刷新并把该文档纳入图片列表(工程路径不切换)
+                        std::string wbTarget = editorLastPluginWritebackTarget();
+                        if (!wbTarget.empty()) {
+                            refreshTargetBaseline(wbTarget);
+                            g_viewer.images.addFile(fs::u8path(wbTarget)); // 去重+排序
+                            dbgPrint("[editor] #15149 另存插件格式文档: %s\n",
+                                     wbTarget.c_str());
+                        }
                         // 另存为不同路径 → 当前文件以新路径为准:
                         // sourceImagePath切换 + 新文件加入图片列表(退出编辑看图模式显示新路径文件)
                         if (!savedPath.empty()) {
@@ -6974,20 +7000,26 @@ static void renderLeftPanel(){
                 if(ImGui::IsItemHovered())uiTip("%s",_("保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"));
             }
             ImGui::Separator();
-            // 选中(多选)动画帧图层设置
+            // 选中(多选)帧图层设置 — (#2974) 帧级属性=帧组级: 选中帧组**全部**层
+            // 同步(组内同值, 帧时长/插值/元数据整组统一)
             auto sel=ctx.getSelectedIndices();
-            std::vector<Layer*> selAF;
+            std::set<int> selFrames;
             for(int si:sel){
                 if(si>=0&&si<(int)ctx.layers.size()&&ctx.layers[si]&&ctx.layers[si]->isAnimationFrame)
-                    selAF.push_back(ctx.layers[si].get());
+                    selFrames.insert(ctx.layers[si]->frame);
+            }
+            std::vector<Layer*> selAF;
+            for(auto&l:ctx.layers){          // 栈序(组首层在前=底部)
+                if(!l||!l->isAnimationFrame||l->frame<0)continue;
+                if(selFrames.count(l->frame))selAF.push_back(l.get());
             }
             if(selAF.empty()){
-                ImGui::TextDisabled("%s",_("未选中动画帧图层"));
+                ImGui::TextDisabled("%s",_("未选中帧图层"));
             } else {
-                // 多选提示显示"已选n个动画帧"
+                // 多选提示显示"已选n个帧图层"
                 {
                     char selInfo[96];
-                    snprintf(selInfo, sizeof(selInfo), _("已选%zu个动画帧"), selAF.size());
+                    snprintf(selInfo, sizeof(selInfo), _("已选%zu个帧图层"), selFrames.size());
                     ImGui::TextUnformatted(selInfo);
                 }
                 // 插值(与下一帧): 多选统一为第一层的值并同步
@@ -7111,6 +7143,9 @@ static bool  s_panelWasFocused=false;
 // (#2955) 页面分组展开状态(会话期): 展开的页集合, 默认空(全折叠);
 // 当前显示页成为显示页时自动插入; 换文档复位(renderRightPanel 内检测)。
 static std::set<int> s_pageExpanded;
+// (#2974) 帧图层(动画帧组)展开集 — 帧行折叠/展开(同页面图层机制)
+static std::set<int> s_frameExpanded;
+static int s_lastAutoFrame = -1;   // 自动帧独显上次目标(防重复)
 // (#15076-4) Ctrl/Shift多页点击: 跳过一次切换独显(保持多页显示) —
 // (#15106) 提升到文件级: 页行统一选择/收割路径(poll内)也要置位
 static bool s_suppressAutoExclusive=false;
@@ -8098,11 +8133,21 @@ static void renderRightPanel(){
                     else cl->locked=newLocked;
                     ctx.markDirty();
                     break;}
-                case 3:{ // 动画帧
+                case 3:{ // 动画帧(#2974): 层进/出当前帧图层组 — 进=归当前帧
+                    //        (frame=animFrameCur, 排他可见), 出=公共背景层(frame=-1)
                     bool newAF=!cl->isAnimationFrame;
                     auto sel=ctx.getSelectedIndices();
-                    if(sel.size()>1){for(int si:sel)if(si>=0&&si<(int)ctx.layers.size())ctx.layers[si]->isAnimationFrame=newAF;}
-                    else cl->isAnimationFrame=newAF;
+                    if(sel.size()>1){for(int si:sel)if(si>=0&&si<(int)ctx.layers.size()){
+                        Layer*sl=ctx.layers[si].get();
+                        if(!sl)continue;
+                        sl->isAnimationFrame=newAF;
+                        sl->frame=newAF?(ctx.animFrameCur>=0?ctx.animFrameCur:0):-1;
+                        if(newAF&&sl->frame>=0)sl->visible=true;   // 当前帧组层可见
+                    }}
+                    else{cl->isAnimationFrame=newAF;
+                         cl->frame=newAF?(ctx.animFrameCur>=0?ctx.animFrameCur:0):-1;
+                         if(newAF&&cl->frame>=0)cl->visible=true;}
+                    ctx.renumberFrames();   // 帧号连续化(自愈)
                     ctx.markDirty();
                     pushHistorySnapshot();
                     break;}
@@ -8289,6 +8334,86 @@ static void renderRightPanel(){
         s_lst.clickCtrl=s_lst.clickShift=false;
         s_lst.suppressClick=false;
     }
+    // (#2974) 帧行点击释放执行(页面图层同款操作, 帧语义):
+    // 0主体=递归全选帧组+展开+切当前帧(排他显示); 1眼睛=整帧可见性; 2锁定=整帧锁;
+    // 4链接=帧集合toggle(批量多选)。
+    if(!s_lst.pressed&&s_lst.clickRow==-3){
+        const int fr=s_lst.clickPage;   // 复用页槽位字段=帧号
+        const int kind=s_lst.clickKind;
+        if(fr>=0&&ctx.animMode){
+            switch(kind){
+            case 0:{ // 帧主体: 递归选中整帧图层 + 展开 + 切换当前帧(排他显示)
+                bool any=false; int top=-1;
+                for(int k=(int)ctx.layers.size()-1;k>=0;k--){
+                    Layer*pl=ctx.layers[k]?ctx.layers[k].get():nullptr;
+                    if(!pl||pl->frame!=fr)continue;
+                    ctx.multiSelectIndices.insert(k);
+                    if(top<0)top=k;
+                    any=true;
+                }
+                if(any){
+                    ctx.activeLayerIdx=top;
+                    s_frameExpanded.insert(fr);
+                    ctx.setDisplayFrameExclusive(fr);   // 当前帧切换(编辑画面=该帧+背景)
+                    syncOverlayFromCurveLayers();
+                    g_viewer.needsUpdate=true;
+                    dbgPrint("[editor#2974] 帧行点击: frame=%d 递归选中%zu层+切当前帧\n",
+                             fr,ctx.multiSelectIndices.size());
+                }
+                break;}
+            case 1:{ // 帧眼睛: 整帧可见性toggle(编辑器叠加显示语义, 播放不受影响)
+                bool anyVis=false;
+                for(auto&l:ctx.layers){
+                    if(!l||l->frame!=fr)continue;
+                    if(l->visible){anyVis=true;break;}
+                }
+                for(auto&l:ctx.layers){
+                    if(!l||l->frame!=fr)continue;
+                    l->visible=!anyVis;
+                    l->texDirty=true;
+                }
+                ctx.markDirty();
+                g_viewer.needsUpdate=true;
+                break;}
+            case 2:{ // 帧锁定: 整帧锁定toggle(图层行同款)
+                bool anyLock=false;
+                for(auto&l:ctx.layers){
+                    if(!l||l->frame!=fr)continue;
+                    if(l->locked){anyLock=true;break;}
+                }
+                for(auto&l:ctx.layers){
+                    if(!l||l->frame!=fr)continue;
+                    l->locked=!anyLock;
+                }
+                g_viewer.needsUpdate=true;
+                break;}
+            case 4:{ // 帧链接: 帧集合toggle(同Ctrl点击, 全选/取消整帧)
+                int selCnt=0,nL=0;
+                for(int k=0;k<(int)ctx.layers.size();k++){
+                    const Layer*pl=ctx.layers[k].get();
+                    if(!pl||pl->frame!=fr)continue;
+                    nL++;
+                    if(ctx.isLayerSelected(k))selCnt++;
+                }
+                const bool allSel=(nL>0&&selCnt==nL);
+                for(int k=0;k<(int)ctx.layers.size();k++){
+                    Layer*pl=ctx.layers[k]?ctx.layers[k].get():nullptr;
+                    if(!pl||pl->frame!=fr)continue;
+                    if(allSel)ctx.multiSelectIndices.erase(k);
+                    else ctx.multiSelectIndices.insert(k);
+                }
+                ctx.sanitizeSelection();
+                syncOverlayFromCurveLayers();
+                g_viewer.needsUpdate=true;
+                break;}
+            }
+        }
+        s_lst.clickRow=-1;
+        s_lst.clickKind=0;
+        s_lst.clickPage=-1;
+        s_lst.clickCtrl=s_lst.clickShift=false;
+        s_lst.suppressClick=false;
+    }
     // (#15099-1) 页图标意图收割: 懒加载建层(或提取失败仅剩背景层)后应用到该页
     // 全部层 — 判定口径同 pendingSelectPages 收割(真实层>0 或 pageFragFailed)。
     if(!s_pendingPgVis.empty()||!s_pendingPgLock.empty()){
@@ -8380,6 +8505,16 @@ static void renderRightPanel(){
             s_lastAutoPage=newCur;
             if(s_suppressAutoExclusive)s_suppressAutoExclusive=false;
             else if(newCur>=0)ctx.setDisplayPageExclusive(newCur);
+        }
+    } else if(ctx.animMode && ctx.animFrameCount()>0){
+        // (#2974) 帧图层自动展开集: 当前帧 ∪ 有可见层的帧 ∪ 有选中层的帧
+        // (同页面图层机制帧版, 每帧重算)。其余帧折叠。
+        s_frameExpanded.clear();
+        if(ctx.animFrameCur>=0)s_frameExpanded.insert(ctx.animFrameCur);
+        for(int k=0;k<(int)ctx.layers.size();k++){
+            const Layer*pl=ctx.layers[k].get();
+            if(!pl||pl->frame<0)continue;
+            if(pl->visible||ctx.isLayerSelected(k))s_frameExpanded.insert(pl->frame);
         }
     }
     const float pageRowH=thumbSize+4;
@@ -8899,6 +9034,213 @@ static void renderRightPanel(){
                     }
                     ImGui::SetCursorPosX(ImGui::GetCursorPosX()+rowIndent);
                     renderLayerRow(i);
+                }
+            }
+        }
+    } else if(ctx.animMode && ctx.animFrameCount() > 0) {
+        // (#2974) 帧图层分组渲染: 栈序扫描(顶→底) — 帧组行在该组最顶层首次出现
+        // 位置输出; 公共背景层(frame<0)按栈序穿插独立行; 展开帧的组内层行缩进
+        // 20px跟随帧行(与页面图层机制完全同构)。
+        // 帧组聚合预计算(同pageAgg: O(1)查读)
+        struct FrameAgg { int nLayers = 0; int selCnt = 0; bool anyVis = false; bool anyLocked = false; };
+        std::map<int, FrameAgg> frameAgg;
+        for (int k = 0; k < (int)ctx.layers.size(); k++) {
+            const Layer* pl = ctx.layers[k].get();
+            if (!pl || pl->frame < 0) continue;
+            FrameAgg& a = frameAgg[pl->frame];
+            a.nLayers++;
+            if (ctx.isLayerSelected(k)) a.selCnt++;
+            if (pl->visible) a.anyVis = true;
+            if (pl->locked) a.anyLocked = true;
+        }
+        ctx.frameThumbWant.clear();   // (#2974) 帧缩略图需求集每帧重建(视口内帧行登记)
+        // 帧组行渲染体(页行同款机制: 眼睛/锁定/缩略图/帧名/链接+点击锁存)
+        auto renderFrameRow = [&](int fr) {
+            const float frameRowH = thumbSize + 4;
+            ImVec2 rowStart = ImGui::GetCursorScreenPos();
+            ImGui::PushID(fr * 7919 + 2000000);   // 帧行独立ID空间(不与图层/页行冲突)
+            float contentW = ImGui::GetContentRegionAvail().x;
+            ImGui::InvisibleButton("##frameRow", ImVec2(contentW, frameRowH));
+            bool rowHover = ImGui::IsItemHovered();
+            bool rowClicked = ImGui::IsItemClicked();
+            // 按钮区域(图层/页行同款公式): [眼睛][锁定] [缩略图] [帧名] ... [链接]
+            float visBtnOffset2 = (thumbSize - statusBtnSize) * 0.5f;
+            ImVec2 _visTL = {rowStart.x, rowStart.y + visBtnOffset2};
+            ImVec2 _visBR = {rowStart.x + statusBtnSize, rowStart.y + visBtnOffset2 + statusBtnSize};
+            ImVec2 _propTL = {_visBR.x + 2.f, _visTL.y};
+            ImVec2 _propBR = {_propTL.x + statusBtnSize, _visBR.y};
+            ImVec2 _lnkTL = {rowStart.x + contentW - statusBtnSize, rowStart.y + visBtnOffset2};
+            ImVec2 _lnkBR = {rowStart.x + contentW, rowStart.y + visBtnOffset2 + statusBtnSize};
+            const ImVec2& mp = ImGui::GetIO().MousePos;
+            bool onVis = mp.x >= _visTL.x && mp.x <= _visBR.x && mp.y >= _visTL.y && mp.y <= _visBR.y;
+            bool onProp = mp.x >= _propTL.x && mp.x <= _propBR.x && mp.y >= _propTL.y && mp.y <= _propBR.y;
+            bool onLnk = mp.x >= _lnkTL.x && mp.x <= _lnkBR.x && mp.y >= _lnkTL.y && mp.y <= _lnkBR.y;
+            // 触摸手势锁存(点击延迟到释放帧执行, 页行同款)
+            if (rowClicked && !s_lst.pressed) {
+                s_lst.pressed = true;
+                s_lst.active = false;
+                s_lst.pressX = mp.x; s_lst.pressY = mp.y;
+                s_lst.pressT = ImGui::GetTime();
+                s_lst.pressScroll = lw->Scroll.y;
+                s_lst.hist.clear();
+                s_lstRowArmed = false;
+                s_lst.dragFrom = -1;
+                s_lst.dragPg = -1;
+                s_lstFlingVel = 0.f;
+            }
+            if (rowClicked && s_lst.clickRow < 0) {
+                s_lst.clickRow = -3;   // 帧行专用标记(页行=-2)
+                s_lst.clickKind = onVis ? 1 : (onProp ? 2 : (onLnk ? 4 : 0));
+                s_lst.clickPage = fr;  // 复用页槽位字段=帧号
+                s_lst.clickCtrl = ImGui::GetIO().KeyCtrl;
+                s_lst.clickShift = ImGui::GetIO().KeyShift;
+                s_lst.dragPg = -1;     // 帧行整组拖动后续接入(帧段交换=moveFrame)
+            }
+            s_ldTop.push_back(rowStart.y);
+            s_ldBot.push_back(rowStart.y + frameRowH);
+            s_ldKind.push_back(2);    // 帧行(图层0/页行1/帧行2)
+            s_ldRef.push_back(fr);
+            if (s_ldTop.size() == 1) { s_panelDbg.rowLeft = rowStart.x;
+                                       s_panelDbg.rowRight = rowStart.x + contentW; }
+            ImDrawList* wdl = ImGui::GetWindowDrawList();
+            const auto aggIt = frameAgg.find(fr);
+            const bool anyVis = aggIt != frameAgg.end() && aggIt->second.anyVis;
+            const bool anyLocked = aggIt != frameAgg.end() && aggIt->second.anyLocked;
+            const int nFrameLayers = aggIt != frameAgg.end() ? aggIt->second.nLayers : 0;
+            const int selCnt = aggIt != frameAgg.end() ? aggIt->second.selCnt : 0;
+            // 帧选中态=整帧选中(全部内部层在选中集, 页面图层同款口径)
+            const bool frSel = (nFrameLayers > 0 && selCnt == nFrameLayers);
+            const bool isCur = (fr == ctx.animFrameCur);
+            // 帧行底色: 页行同款淡蓝(选中加强/当前帧微亮)
+            wdl->AddRectFilled(rowStart, {rowStart.x + contentW, rowStart.y + frameRowH},
+                               eInfoBlue(frSel ? 46 : (isCur ? 40 : 32)), 3.f);
+            if (frSel)
+                wdl->AddRect(rowStart - ImVec2(2, 1), {rowStart.x + contentW + 2, rowStart.y + frameRowH + 1},
+                    IM_COL32(80, 150, 255, 200), 3.f, 2.f, 0);
+            else if (isCur)
+                wdl->AddRect(rowStart - ImVec2(2, 1), {rowStart.x + contentW + 2, rowStart.y + frameRowH + 1},
+                    IM_COL32(120, 190, 255, 170), 3.f, 1.f, 0);
+            else if (rowHover)
+                wdl->AddRect(rowStart - ImVec2(2, 1), {rowStart.x + contentW + 2, rowStart.y + frameRowH + 1},
+                    IM_COL32(60, 60, 70, 120), 3.f, 1.f, 0);
+            // [眼睛] 图层/页行同款按钮 → 点击=整帧可见性切换
+            {
+                bool visHover = rowHover && onVis;
+                ImU32 visCol = visHover ? eIcHi(255) : eIc(255);
+                if (visHover) wdl->AddRectFilled(_visTL, _visBR, eHov(180), 3.f);
+                drawIcon(wdl, anyVis ? EDI_Visible : EDI_Hidden,
+                    {(_visTL.x + _visBR.x) * 0.5f, (_visTL.y + _visBR.y) * 0.5f}, statusBtnSize * 0.72f, visCol);
+            }
+            // [锁定] → 点击=整帧锁定切换
+            {
+                bool propHover = rowHover && onProp;
+                ImU32 propCol = anyLocked ? eLockYellow(255) : (propHover ? eIcHi(255) : eIc(255));
+                if (propHover) wdl->AddRectFilled(_propTL, _propBR, eHov(180), 3.f);
+                if (anyLocked) wdl->AddRectFilled(_propTL, _propBR, mpFrameBg(180), 3.f);
+                drawIcon(wdl, anyLocked ? EDI_Lock : EDI_Unlock,
+                    {(_propTL.x + _propBR.x) * 0.5f, (_propTL.y + _propBR.y) * 0.5f},
+                    statusBtnSize * 0.72f, propCol);
+            }
+            // [帧缩略图]: (#2974/#15159) 帧组画面合成预览(未展开也显示) —
+            // frameThumbs 后台合成256px(视口内帧行登记需求) > 当前帧组可见层tex
+            // (实时) > 帧号占位
+            {
+                float thumbStartX = rowStart.x + statusBtnSize + 2;
+                thumbStartX += statusBtnSize + 2;
+                ImVec2 thumbTL = {thumbStartX, rowStart.y};
+                ImVec2 thumbBR = {thumbTL.x + thumbSize, thumbTL.y + thumbSize};
+                drawColorCheckerUnder(wdl, thumbTL, thumbBR);
+                ctx.frameThumbWant.insert(fr);   // 视口内帧行登记需求(poll后台合成)
+                uint32_t ftex = 0;
+                auto it = ctx.frameThumbs.find(fr);
+                if (it != ctx.frameThumbs.end()) ftex = it->second.tex;
+                uint32_t ptex = ftex;
+                if (!ptex) {   // 当前帧组=组内可见层tex(实时兜底)
+                    for (int k = (int)ctx.layers.size() - 1; k >= 0; k--) {
+                        const Layer* pl = ctx.layers[k].get();
+                        if (!pl || pl->frame != fr || !pl->visible || !pl->texHandle) continue;
+                        ptex = pl->texHandle;
+                        break;
+                    }
+                }
+                if (ptex) {
+                    edDrawThumbOrient(wdl, toImTex(ptex), thumbTL, thumbBR, ctx);
+                } else {
+                    wdl->AddRectFilled(thumbTL, thumbBR, IM_COL32(120, 120, 130, 45), 2.f);
+                    char fbuf[16];
+                    snprintf(fbuf, sizeof fbuf, "%d", fr + 1);
+                    wdl->AddText({thumbTL.x + 4, thumbTL.y + thumbSize * 0.5f - 7},
+                                 IM_COL32(205, 205, 215, 190), fbuf);
+                }
+            }
+            // [帧名]: "帧 N"(N=帧号+1, i18n) — 当前帧高亮(页名isCur同款)
+            {
+                float textX = rowStart.x + statusBtnSize + 2 + statusBtnSize + 2 + thumbSize + 4;
+                std::string frameLabel = _("帧 ") + std::to_string(fr + 1);
+                if (nFrameLayers > 0) frameLabel += " (" + std::to_string(nFrameLayers) + ")";
+                float textY = rowStart.y + (thumbSize - ImGui::GetTextLineHeight()) * 0.5f;
+                wdl->AddText(nullptr, 0, {textX, textY},
+                             isCur ? mpTextHi(255) : mpText(255), frameLabel.c_str());
+            }
+            // [链接] → 点击=帧集合toggle(批量操作, 页行同款)
+            {
+                bool lnkHover = rowHover && onLnk;
+                bool lnkSel = nFrameLayers > 0 && selCnt == nFrameLayers;
+                ImU32 lnkCol = lnkSel ? eInfoBlue(255) : (lnkHover ? eIcHi(255) : eIc(255));
+                if (lnkHover) wdl->AddRectFilled(_lnkTL, _lnkBR, eHov(180), 3.f);
+                if (lnkSel) wdl->AddRectFilled(_lnkTL, _lnkBR, eSel(180), 3.f);
+                drawIcon(wdl, lnkSel ? EDI_LinkOn : EDI_LinkOff,
+                    {(_lnkTL.x + _lnkBR.x) * 0.5f, (_lnkTL.y + _lnkBR.y) * 0.5f},
+                    statusBtnSize * 0.6f, lnkCol);
+            }
+            if (rowHover && !onVis && !onProp && !onLnk)
+                uiTip("%s", _("帧图层: 点击选中整帧并切换当前帧"));
+            ImGui::Dummy(ImVec2(0, 0));
+            ImGui::PopID();
+        };
+        // 栈序扫描(顶→底): 帧组行+公共背景层行穿插
+        std::set<int> frameEmitted;
+        for (int i = (int)ctx.layers.size() - 1; i >= 0; i--) {
+            Layer* fl = ctx.layers[i] ? ctx.layers[i].get() : nullptr;
+            if (!fl) continue;
+            if (fl->frame < 0) {
+                renderLayerRow(i);   // 公共背景层行(无缩进)
+                continue;
+            }
+            if (frameEmitted.count(fl->frame)) continue;
+            frameEmitted.insert(fl->frame);
+            // 帧组行(视口内渲染/视口外快进 — 页行同款裁剪)
+            {
+                const float fRowH = thumbSize + 4;
+                ImVec2 c = ImGui::GetCursorScreenPos();
+                const bool rowVis = ImGui::IsRectVisible(c, {c.x + 8.f, c.y + fRowH});
+                if (!rowVis) {
+                    s_ldKind.push_back(2);
+                    s_ldRef.push_back(fl->frame);
+                    s_ldTop.push_back(c.y);
+                    s_ldBot.push_back(c.y + fRowH);
+                    ImGui::SetCursorScreenPos({c.x, c.y + fRowH + 2.f * ImGui::GetStyle().ItemSpacing.y});
+                } else {
+                    renderFrameRow(fl->frame);
+                }
+            }
+            // 展开帧: 组内层行(缩进20px, 逐行自裁剪 — 页行同款)
+            if (s_frameExpanded.count(fl->frame)) {
+                const float rowIndent = uiPx(20);
+                const float lrH = thumbSize + 4;
+                for (int j = i; j >= 0; j--) {
+                    const Layer* rl = ctx.layers[j] ? ctx.layers[j].get() : nullptr;
+                    if (!rl || rl->frame != fl->frame) continue;
+                    {
+                        ImVec2 c = ImGui::GetCursorScreenPos();
+                        if (!ImGui::IsRectVisible(c, {c.x + 8.f, c.y + lrH})) {
+                            ImGui::SetCursorScreenPos({c.x,
+                                c.y + lrH + ImGui::GetStyle().ItemSpacing.y});
+                            continue;
+                        }
+                    }
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + rowIndent);
+                    renderLayerRow(j);
                 }
             }
         }
@@ -12412,6 +12754,8 @@ void renderEditorPanels(){
     if(ctx.canvasW<=0||ctx.layers.empty())return;
     // (#2955) 页归属工程: 页面缩略图提取收割/发起 + 保存完成后的惰性源重映射
     pollPageThumbs(ctx);
+    // (#2974) 动画模式: 帧图层缩略图收割/发起(未展开帧组的画面预览)
+    pollFrameThumbs(ctx);
     // (#2960/#15065) 增量页图层收割: 片段并入后层=权威 → 同步线框overlay重建
     if(pollPageLayers(ctx)) syncOverlayFromCurveLayers();
     // (#2960/#15078) 待补选页收割: 页行点击时该页无层数据(懒加载), #pgN片段并入

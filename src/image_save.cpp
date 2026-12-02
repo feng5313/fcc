@@ -1195,12 +1195,14 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
             if (se == ".fcc") {
                 fcp::FcpDocument doc;
                 if (fcp::loadFcp(srcPath, doc) && doc.anim.enabled && !doc.layers.empty()) {
-                    // 动画帧层(按stack.xml顺序=播放顺序); 帧像素铺画布(左上对齐)
-                    std::vector<const fcp::FcpLayerInfo*> frames;
+                    // (#2974) 按帧图层组转换: 帧画面=组内层(fcc_anim_idx相同)栈序
+                    // alpha over合成(层offX/offY摆放+opacity), 帧时长=组首层;
+                    // 旧格式组恰1层=原行为。帧号升序=播放顺序
+                    std::map<int, std::vector<const fcp::FcpLayerInfo*>> frameGroups;
                     for (auto& l : doc.layers)
                         if (l.isAnimationFrame && l.w > 0 && l.h > 0)
-                            frames.push_back(&l);
-                    if (frames.empty()) {
+                            frameGroups[l.animFrameIdx].push_back(&l);
+                    if (frameGroups.empty()) {
                         cliPrint(_("错误: FCP动画无有效帧层: %s\n"), srcPath.c_str());
                         return false;
                     }
@@ -1208,43 +1210,57 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                     std::vector<std::vector<uint8_t>> staging; // 画布化staging帧
                     std::vector<const uint8_t*> fptrs;
                     std::vector<double> durs;
-                    fptrs.reserve(frames.size());
-                    durs.reserve(frames.size());
-                    for (auto* l : frames) {
-                        // 先铺画布(左上对齐)再变换
-                        std::vector<uint8_t> frameCanvas;
-                        const uint8_t* src = nullptr;
-                        int sw = 0, sh = 0;
-                        if (l->w == cw && l->h == ch) {
-                            src = l->rgba.data();
-                            sw = cw; sh = ch;
-                        } else {
-                            frameCanvas.assign((size_t)cw * ch * 4, 0);
-                            int copyW = std::min(l->w, cw), copyH = std::min(l->h, ch);
-                            for (int y = 0; y < copyH; y++)
-                                memcpy(frameCanvas.data() + (size_t)y * cw * 4,
-                                       l->rgba.data() + (size_t)y * l->w * 4,
-                                       (size_t)copyW * 4);
-                            src = frameCanvas.data();
-                            sw = cw; sh = ch;
+                    fptrs.reserve(frameGroups.size());
+                    durs.reserve(frameGroups.size());
+                    // 组内层贴入交区(offX/offY, alpha over带opacity)
+                    auto overLayerInto = [&](std::vector<uint8_t>& acc, const fcp::FcpLayerInfo* l) {
+                        const float opacity = l->opacity;
+                        if (opacity <= 0.f) return;
+                        const int sx0 = std::max(0, (int)l->offX), sy0 = std::max(0, (int)l->offY);
+                        const int sx1 = std::min(cw, l->offX + l->w), sy1 = std::min(ch, l->offY + l->h);
+                        for (int y = sy0; y < sy1; y++) {
+                            const uint8_t* srow = l->rgba.data() + (size_t)(y - l->offY) * l->w * 4 + (size_t)sx0 * 4;
+                            uint8_t* drow = acc.data() + (size_t)y * cw * 4 + (size_t)sx0 * 4;
+                            for (int x = 0; x < sx1 - sx0; x++) {
+                                const uint8_t* s = srow + x * 4;
+                                uint8_t* d = drow + x * 4;
+                                float sa = (s[3] / 255.f) * opacity;
+                                if (sa <= 0.f) continue;
+                                float da = d[3] / 255.f;
+                                float outA = sa + da * (1.f - sa);
+                                if (outA < 1e-6f) continue;
+                                float inv = 1.f / outA;
+                                for (int c = 0; c < 3; c++)
+                                    d[c] = (uint8_t)std::clamp((s[c] / 255.f * sa +
+                                         d[c] / 255.f * da * (1.f - sa)) * inv * 255.f, 0.f, 255.f);
+                                d[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+                            }
                         }
+                    };
+                    for (const auto& kv : frameGroups) {   // 帧号升序=时间轴序
+                        // 组合成: 透明画布 + 组内层级联over
+                        std::vector<uint8_t> frameCanvas((size_t)cw * ch * 4, 0);
+                        const fcp::FcpLayerInfo* firstLayer = nullptr;
+                        for (auto* l : kv.second) {
+                            if (!firstLayer) firstLayer = l;
+                            overLayerInto(frameCanvas, l);
+                        }
+                        // 整帧变换(统一画布尺寸口径)
                         std::vector<uint8_t> tf;
                         int ow = 0, oh = 0;
-                        if (!applyTransform(src, sw, sh, tf, ow, oh)) return false;
+                        if (!applyTransform(frameCanvas.data(), cw, ch, tf, ow, oh)) return false;
                         if (!tf.empty()) {
                             cw = ow; ch = oh;
                             staging.push_back(std::move(tf));
                             fptrs.push_back(staging.back().data());
-                        } else if (src == frameCanvas.data()) {
+                        } else {
                             staging.push_back(std::move(frameCanvas));
                             fptrs.push_back(staging.back().data());
-                        } else {
-                            fptrs.push_back(src);
                         }
-                        durs.push_back(l->frameDurationSec > 0 ? l->frameDurationSec : 0.1);
+                        durs.push_back(firstLayer && firstLayer->frameDurationSec > 0 ? firstLayer->frameDurationSec : 0.1);
                     }
                     cliPrint(_("  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n"),
-                             (int)frames.size(), cw, ch, doc.anim.fps);
+                             (int)frameGroups.size(), cw, ch, doc.anim.fps);
 
                     // 音频元数据 → Opus音轨
                     // 时长规则: 文件级条目名以'*'开头→以音轨时长为准循环动画;
@@ -1256,17 +1272,23 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                     {
                         std::vector<audioc::AudioTrig> trigs;
                         double acc = 0.0;
-                        for (auto* l : frames) {
-                            for (auto& fm : l->frameMetadata) {
-                                if (!fm.isAudio() || fm.data.empty()) continue;
-                                audioc::AudioTrig t;
-                                t.startSec = acc;
-                                t.data = fm.data;
-                                t.name = fm.name;
-                                t.frameLevel = true;
-                                trigs.push_back(std::move(t));
+                        // (#2974) 帧级音频=帧组(组首层元数据, 组内同值去重)+组时长累加
+                        for (const auto& kv : frameGroups) {
+                            const fcp::FcpLayerInfo* fl = kv.second.front();
+                            if (fl) {
+                                for (auto& fm : fl->frameMetadata) {
+                                    if (!fm.isAudio() || fm.data.empty()) continue;
+                                    audioc::AudioTrig t;
+                                    t.startSec = acc;
+                                    t.data = fm.data;
+                                    t.name = fm.name;
+                                    t.frameLevel = true;
+                                    trigs.push_back(std::move(t));
+                                }
+                                acc += fl->frameDurationSec > 0 ? fl->frameDurationSec : 0.1;
+                            } else {
+                                acc += 0.1;
                             }
-                            acc += l->frameDurationSec > 0 ? l->frameDurationSec : 0.1;
                         }
                         animEndSec = acc;
                         for (auto& mi : doc.metadataItems) {
@@ -1325,7 +1347,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                     fclose(f);
                     auto sz = fs::file_size(dstFs);
                     cliPrint(_("  编码完成: %s (%lld bytes, %d帧%s, %s)\n"), dstPath.c_str(),
-                             (long long)sz, (int)frames.size(),
+                             (long long)sz, (int)frameGroups.size(),
                              audioTrack.packets.empty() ? "" : _("+Opus音轨"),
                              webmc::lastEncoderName());
                     cliPrint("OK\n");

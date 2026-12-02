@@ -281,6 +281,7 @@ struct FcpLayerRaw {
     bool visible = true;
     std::string fccType;        // normal|mask|curve|curve-text
     bool isAnimationFrame = false;
+    int animFrameIdx = -1;      // (#2974) 帧归宿(fcc_anim_idx); 静态渲染=首帧组全层
     std::vector<uint8_t> rgba;  // 原始像素(未应用效果)
     FcpAdjustVals adj;          // 未应用的调色参数数值
     std::vector<uint32_t> maskLinks;   // (#2749) 调色范围链接(线框/蒙版图层histId)
@@ -405,7 +406,8 @@ struct FcpFrameMeta {
     double durSec = 0.1;
     int interp = 0;
     float opacity = 1.f;
-    int frameIdx = 0;      // fcc_anim_idx(序列内序号)
+    int frameIdx = 0;      // fcc_anim_idx(帧号; 同帧多层=同帧组, 帧画面=组内层合成)
+    int offX = 0, offY = 0; // (#2974) 帧内多层合成摆放(stack.xml x/y; 独立条目帧层)
 };
 // 返回false=非fcp/无动画帧; outSeqEntry=序列条目名(空=全独立文件)
 bool loadFcpFrameMetas(const std::string& path,

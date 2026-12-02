@@ -73,6 +73,7 @@ struct Snapshot {
         bool isAnimationFrame=false;
         float frameDelay=0.f;
         int frameInterp=0;
+        int frame=-1;         // (#2974) 帧归属(undo/redo保留, 帧组身份)
         std::vector<fcp::FcpMetadataItem> frameMetadata;
         // curve图层锚点: 每个子vector = 一条独立曲线
         std::vector<std::vector<CurveSnap::Anchor>> curveAnchors;

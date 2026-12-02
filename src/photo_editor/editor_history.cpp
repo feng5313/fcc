@@ -210,6 +210,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.isAnimationFrame=layer->isAnimationFrame;
         ls.frameDelay=layer->frameDelay;
         ls.frameInterp=layer->frameInterp;
+        ls.frame=layer->frame;   // (#2974) 帧归属随层快照(帧组身份)
         ls.frameMetadata=layer->frameMetadata;
         for(const auto&curve:layer->curveAnchors){
             std::vector<CurveSnap::Anchor> anchors;
@@ -342,6 +343,7 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->isAnimationFrame=ls.isAnimationFrame;
         l->frameDelay=ls.frameDelay;
         l->frameInterp=ls.frameInterp;
+        l->frame=ls.frame;   // (#2974) 帧归属恢复(帧组身份)
         l->frameMetadata=ls.frameMetadata;
         l->histId = ls.histId ? ls.histId : allocLayerHistId(); // 继承身份
         l->resetChangeRect(); // 恢复后的层: 相对该快照无未记录变化
@@ -568,16 +570,22 @@ void pushHistorySnapshot() {
     // undo/redo按histId恢复后即为"残留选中"(前轮复现根因之一)
     editorCtx().sanitizeSelection();
     pushHistorySnapshotCore();
+    // (#2974) 帧画面可能变化 → 帧缩略图失效(视口内帧行下一帧重渲)
+    invalidateFrameThumbs(editorCtx());
 }
 bool undoHistory() {
     editorFlushPendingStrokeReadbacks();   // 恢复前像素/顺序必须就绪
     editorFlushCurveMaskReadbacks();       // (#2849) 曲线蒙版副本同样落地(层即将换代)
-    return g_history && g_history->undo(editorCtx());
+    const bool ok = g_history && g_history->undo(editorCtx());
+    if (ok) invalidateFrameThumbs(editorCtx());   // (#2974) 帧画面恢复→缩略图失效
+    return ok;
 }
 bool redoHistory() {
     editorFlushPendingStrokeReadbacks();
     editorFlushCurveMaskReadbacks();       // (#2849)
-    return g_history && g_history->redo(editorCtx());
+    const bool ok = g_history && g_history->redo(editorCtx());
+    if (ok) invalidateFrameThumbs(editorCtx());   // (#2974)
+    return ok;
 }
 bool canUndo() { return g_history && g_history->canUndo(); }bool canRedo() { return g_history && g_history->canRedo(); }
 void clearHistory() { if(g_history) g_history->clear(); }

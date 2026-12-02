@@ -28,6 +28,7 @@
 #include <fstream>
 #include <mutex>
 #include <unordered_map>    // 图层缓存(#2746): path → 原始像素+参数数值
+#include <set>              // (#2974) 帧组表/帧元数据组首层去重
 #include <unordered_set>    // (#2790) 调色范围链接引用层id集合
 #include <memory>           // shared_ptr缓存句柄(渲染侧零拷贝读取)
 #include <filesystem>
@@ -712,7 +713,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         std::reverse(rawLayers.begin(), rawLayers.end());
 
     // 第二遍: 解码图层像素
-    int animFrameSeen = 0; // onlyFirstAnimFrame时独立文件动画帧计数
+    int firstAnimIdx = -1; // (#2974) onlyFirstAnimFrame首帧组号(-1=未见动画层)
     for (auto& rl : rawLayers) {
         const std::string& tag = rl.tag;
         FcpLayerInfo info;
@@ -866,12 +867,14 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             continue;
         }
 
-        // onlyFirstAnimFrame(阶段1秒开路径)时独立文件动画帧只解第1个,
-        // 其余跳过(层信息不完整但阶段1只需首帧合成显示; 阶段2全解)
+        // onlyFirstAnimFrame(阶段1秒开路径)时独立文件动画帧只解首帧组,
+        // 其余帧组跳过(层信息不完整但阶段1只需首帧合成显示; 阶段2全解)
         // — 修复28层1800x2400独立AVIF全量软解4.3s卡UI
-        if (onlyFirstAnimFrame && info.isAnimationFrame && animFrameSeen > 0)
-            continue;
-        if (info.isAnimationFrame) animFrameSeen++;
+        // (#2974) 首帧组=首个出现的动画帧组(帧号), 组内多层全部保留(帧画面=层集)
+        if (onlyFirstAnimFrame && info.isAnimationFrame) {
+            if (firstAnimIdx < 0) firstAnimIdx = info.animFrameIdx;
+            if (info.animFrameIdx != firstAnimIdx) continue;
+        }
 
         int fi = zipFindFile(entries, info.src);
         if (fi < 0) continue;
@@ -1277,6 +1280,7 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
         r.w = l.w; r.h = l.h; r.offX = l.offX; r.offY = l.offY;
         r.opacity = l.opacity; r.visible = l.visible;
         r.fccType = l.fccType; r.isAnimationFrame = l.isAnimationFrame;
+        r.animFrameIdx = l.animFrameIdx;   // (#2974) 帧归宿(看图静态渲染首帧组判定)
         r.rgba = std::move(l.rgba);   // 原始像素移入缓存(未应用效果)
         r.adj = parseAdjustStr(l.adjustStr);
         // (#2749) 调色范围链接 + mask/curve层蒙版数据(看图侧GPU范围合成用)
@@ -1369,7 +1373,7 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
     // 静态合成语义(看图/缩略图): 动画帧图层只合成第一个(首帧),
     // 后续帧跳过 — 否则所有帧叠加导致画面过曝/错乱。
     // 动画播放由 FcpAnimPlayer 按"背景+单帧"逐帧合成。
-    bool animFrameSeen = false;
+    int animFirstFrame = -1;   // (#2974) 静态合成=首个出现的动画帧组号
 
     for (size_t li = 0; li < doc.layers.size(); li++) {
         const auto& layer = doc.layers[li];
@@ -1385,8 +1389,9 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
         // 数据源在 textboxes/页背景poll, 下方 src/effectChain 假定满尺寸缓冲, 空则越界
         if (!vecPix && layer.rgba.size() < (size_t)layer.w * layer.h * 4) continue;
         if (layer.isAnimationFrame) {
-            if (animFrameSeen) continue; // 只合成首个动画帧
-            animFrameSeen = true;
+            // (#2974) 静态合成=首帧组全部层(帧画面=组内层集合); 旧=仅首个动画帧层
+            if (animFirstFrame < 0) animFirstFrame = layer.animFrameIdx;
+            if (layer.animFrameIdx != animFirstFrame) continue;
         }
 
         if (layer.fccType == "mask") {
@@ -1498,16 +1503,28 @@ bool buildFcpEntries(int canvasW, int canvasH,
     std::vector<bool> packedInSeq(layers.size(), false);
     std::string seqEntryUsed; // 实际序列条目名(anim.webp/anim.avif回退)
     if (anim && anim->enabled) {
+        // (#2974) 帧组打包: 帧画面=帧组(animFrameIdx相同的层集合)。序列条目=
+        // 帧号连续前缀中"恰1个纯像素层"的帧组(序列帧idx=帧号, 逐字节兼容旧格式
+        // 每帧1层); 首个多层帧组(用户帧内分层)终止序列, 其后帧组全独立编码
+        // (每层带fcc_anim_idx=帧号)。帧时长=帧组首层值(帧级属性组内同值)。
+        std::map<int, std::vector<size_t>> frameGroups;   // 帧号→层索引(栈序)
+        for (size_t pi = 0; pi < layers.size(); pi++) {
+            const auto& l = layers[pi];
+            if (!l.isAnimationFrame) continue;
+            frameGroups[l.animFrameIdx].push_back(pi);
+        }
         std::vector<const uint8_t*> fptrs;
         std::vector<double> durs;
         // 帧层尺寸≠画布(GIF多分辨率帧导入) → 画布化快照(透明填充,
         // offX/offY左上角放置), 序列帧统一为画布尺寸 — 与播放/预览语义一致
         std::vector<std::vector<uint8_t>> staging;
-        for (size_t pi = 0; pi < layers.size(); pi++) {
-            const auto& l = layers[pi];
-            if (!l.isAnimationFrame) continue;
-            if (l.w <= 0 || l.h <= 0) continue;
-            if ((size_t)l.w * l.h * 4 > l.rgba.size()) continue;
+        int nextSeqFrame = 0;   // 期望的下一连续帧号(序列前缀推进)
+        for (const auto& kv : frameGroups) {          // map有序=帧号升序
+            if (kv.first != nextSeqFrame) break;      // 帧号不连续=序列终止
+            if (kv.second.size() != 1) break;         // 多层帧组=序列终止
+            const auto& l = layers[kv.second[0]];
+            if (l.w <= 0 || l.h <= 0) break;
+            if ((size_t)l.w * l.h * 4 > l.rgba.size()) break;
             if (l.w == canvasW && l.h == canvasH && l.offX == 0 && l.offY == 0) {
                 fptrs.push_back(l.rgba.data()); // 常见快路径
             } else {
@@ -1525,7 +1542,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 staging.push_back(std::move(snap)); // 保持所有权到编码完成
             }
             durs.push_back(l.frameDurationSec > 0 ? l.frameDurationSec : 0.1);
-            packedInSeq[pi] = true; // 记录已打包(与stack.xml引用顺序一致)
+            packedInSeq[kv.second[0]] = true; // 记录已打包(与stack.xml引用顺序一致)
+            nextSeqFrame++;
         }
         if (!fptrs.empty()) {
             // 序列默认 WebP 动画(data/anim.webp, 有损q95 exact);
@@ -1578,7 +1596,6 @@ bool buildFcpEntries(int canvasW, int canvasH,
 
     int total = (int)layers.size() + 2;
     int done = 0;
-    int animSeqIdx = 0; // 与上面序列打包顺序一致
     for (size_t i = 0; i < layers.size(); i++) {
         const auto& l = layers[i];
         // (#2955) 惰性层透传: 图层数据未载入编辑器(多页工程非显示页) → 源工程
@@ -1641,6 +1658,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
         // 动画帧图层: 像素已在 data/anim.avif 序列中, 只写 stack.xml 引用
         // inSeq判定=打包循环记录的packedInSeq(尺寸判定对画布化
         // staging层必误判→重复独立编码); 不在序列中的帧单独编码
+        // (#2974) fcc_anim_idx=帧号(l.animFrameIdx, 帧组归属); 序列帧idx=帧号
+        // 连续前缀(序列打包段保证一致)
         if (l.isAnimationFrame && hasAnim) {
             bool inSeq = i < packedInSeq.size() && packedInSeq[i];
             if (inSeq) {
@@ -1650,7 +1669,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                          "    <layer src=\"%s\" name=\"%s\" fcc_type=\"%s\""
                          " fcc_anim_frame=\"1\" fcc_anim_idx=\"%d\" fcc_frame_dur=\"%d\""
                          " fcc_frame_interp=\"%d\"",
-                         seqEntryUsed.c_str(), l.name.c_str(), fccType.c_str(), animSeqIdx,
+                         seqEntryUsed.c_str(), l.name.c_str(), fccType.c_str(), l.animFrameIdx,
                          (int)(l.frameDurationSec * 1000.0 + 0.5), l.frameInterp);
                 std::string tag = buf;
                 if (!l.visible) tag += " visibility=\"hidden\"";
@@ -1673,7 +1692,6 @@ bool buildFcpEntries(int canvasW, int canvasH,
                          l.opacity, l.offX, l.offY);
                 tag += tbuf;
                 stackXml += tag;
-                animSeqIdx++;
                 done++;
                 if (progress) progress((float)done / total * 0.7f, progressUser);
                 continue;
@@ -1820,12 +1838,16 @@ bool buildFcpEntries(int canvasW, int canvasH,
     // 动画帧图层的frameMetadata合入(帧级条目: frame字段=animFrameIdx)
     {
         std::vector<FcpMetadataItem> allItems = metaItems;   // 文件级条目(frame=-1)
+        // (#2974) 帧级条目组首层去重: 同帧多层只合入首个遇到的层(帧级元数据组
+        // 内同值冗余, 多层合入=播放器重复触发); 旧格式组恰1层=原行为
+        std::set<int> frameMetaDone;
         for (const auto& l : layers) {
             if (!l.isAnimationFrame) continue;
+            if (!frameMetaDone.insert(l.animFrameIdx).second) continue;   // 组首层已合入
             for (const auto& fm : l.frameMetadata) {
                 if (fm.data.empty() && fm.type != "text") continue;
                 FcpMetadataItem copy = fm;
-                copy.frame = l.animFrameIdx;                 // 归属帧序(fcc_anim_idx)
+                copy.frame = l.animFrameIdx;                 // 帧号(帧组归属, fcc_anim_idx)
                 copy.frameLayer = l.layerId;                 // A3: 帧图层histId(插帧/重排不漂移)
                 allItems.push_back(std::move(copy));
             }
@@ -2238,6 +2260,10 @@ bool loadFcpFrameMetas(const std::string& path,
         if (!op.empty()) fm.opacity = (float)std::atof(op.c_str());
         auto idx = getAttr("fcc_anim_idx");
         if (!idx.empty()) fm.frameIdx = std::atoi(idx.c_str());
+        auto ox = getAttr("x");   // (#2974) 帧内多层合成摆放(独立条目帧层)
+        if (!ox.empty()) fm.offX = std::atoi(ox.c_str());
+        auto oy = getAttr("y");
+        if (!oy.empty()) fm.offY = std::atoi(oy.c_str());
         if ((fm.src == kAnimSeqEntry || fm.src == kAnimSeqEntryAvif) &&
             outSeqEntry.empty())
             outSeqEntry = fm.src;

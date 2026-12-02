@@ -18,6 +18,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #ifdef _WIN32
@@ -532,8 +533,25 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     // 严格按fcc_anim_idx时间轴序(stable保持同idx的文档序)
     std::stable_sort(metas.begin(), metas.end(),
                      [](const fcp::FcpFrameMeta& a, const fcp::FcpFrameMeta& b) {
-                         return a.frameIdx < b.frameIdx; });
-    const int N = (int)metas.size();
+                         return a.frameIdx < b.frameIdx;
+                     });
+    // (#2974) 帧图层组表: 时间轴每帧=帧组(fcc_anim_idx相同的层集合, 帧画面=组内
+    // 层栈序合成), 帧级属性(dur/interp)=组首层。旧格式每帧1层=组恰1层(行为一致);
+    // 稀疏/乱序帧号(手工文件)自动连续化为时间轴序。
+    std::vector<std::vector<int>> groups;   // 时间轴idx→组内层下标(栈序)
+    std::map<int, int> frameIdxToTl;        // 帧号→时间轴idx(帧级元数据分发)
+    {
+        int curFrame = INT_MIN;
+        for (int i = 0; i < (int)metas.size(); i++) {
+            if (metas[i].frameIdx != curFrame) {
+                curFrame = metas[i].frameIdx;
+                groups.push_back({});
+                frameIdxToTl[curFrame] = (int)groups.size() - 1;
+            }
+            groups.back().push_back(i);
+        }
+    }
+    const int N = (int)groups.size();
 
     // ── 阶段1b: 首帧像素(loadFcp onlyFirst=true) ──
     double t1 = platformGetTime();
@@ -558,8 +576,9 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     im.frames.assign(N, Impl::Frame());
     im.timelineProvisional = false;
     for (int i = 0; i < N; i++) {
-        im.frames[i].durationSec = metas[i].durSec;
-        im.frames[i].interp = metas[i].interp;
+        const fcp::FcpFrameMeta& gfm = metas[groups[i].front()];   // 组首层(属性权威)
+        im.frames[i].durationSec = gfm.durSec;
+        im.frames[i].interp = gfm.interp;
         if (im.frames[i].durationSec <= 0) {
             im.frames[i].durationSec = 1.0 / im.globalFps; // 占位
             im.timelineProvisional = true; // 待容器时长回填
@@ -569,18 +588,25 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     // 帧级元数据收集(loadFcpMetadataItems已分发: 首帧层→layers[].frameMetadata,
     // 其余帧层(onlyFirst模式被跳过)→metadataItems带frame标记) → 按时间轴序合并到im.frameMetas
     // 播放时: 帧audio条目换播, 帧text条目更新歌词(直到下一帧文本代替)
+    // (#2974) 组首层去重(帧级元数据组内同值冗余, 多层只取首个遇到)
     im.frameMetas.assign(N, {});
-    for (auto& l : firstDoc.layers) {
-        if (!l.isAnimationFrame) continue;
-        int tl = l.animFrameIdx;   // 时间轴序(与metas的frameIdx一致)
-        if (tl < 0 || tl >= N) continue;   // 坏数据容错: 越界丢弃
-        for (auto& fm : l.frameMetadata)
-            im.frameMetas[tl].push_back(std::move(fm));
+    {
+        std::set<int> frameMetaDone;
+        for (auto& l : firstDoc.layers) {
+            if (!l.isAnimationFrame) continue;
+            auto mi = frameIdxToTl.find(l.animFrameIdx);
+            if (mi == frameIdxToTl.end()) continue;          // 坏数据容错
+            if (!frameMetaDone.insert(l.animFrameIdx).second) continue;
+            int tl = mi->second;   // 时间轴序
+            for (auto& fm : l.frameMetadata)
+                im.frameMetas[tl].push_back(std::move(fm));
+        }
     }
     for (auto& it : firstDoc.metadataItems) {
         if (it.frame < 0) continue;                 // 文件级: 不参与帧触发
-        if (it.frame >= N) continue;                // 越界容错
-        im.frameMetas[it.frame].push_back(std::move(it));
+        auto mi = frameIdxToTl.find(it.frame);
+        if (mi == frameIdxToTl.end()) continue;     // 越界容错
+        im.frameMetas[mi->second].push_back(std::move(it));
     }
     im.lastAudioFramePlayed = -1;
     im.currentLyrics.clear();
@@ -601,18 +627,28 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         hasBg = fcp::compositeFcp(bgDoc, bg) && !bg.empty();
     }
 
-    // 首帧像素就绪(时间轴idx=0; onlyFirst模式下loadFcp给帧0)
+    // 首帧像素就绪(时间轴idx=0; onlyFirst模式下loadFcp给首帧组全部层)
     {
         bool firstFilled = false;
+        // (#2974) 首帧画面=首帧组(帧号=组表首组的层集合)全部层栈序合成:
+        // 首层以bg起底, 后续层以前次结果为底(级联over, 透明底首层由compositeFrame
+        // 处理bg=null)。旧格式组恰1层=原行为。
+        const int firstFrameIdx = metas[groups[0].front()].frameIdx;
         for (auto& l : firstDoc.layers) {
-            if (!l.isAnimationFrame) continue;
+            if (!l.isAnimationFrame || l.animFrameIdx != firstFrameIdx) continue;
             if (l.w <= 0 || l.h <= 0 || l.rgba.empty()) continue;
-            im.compositeFrame(im.frames[0].rgba, hasBg ? bg.data() : nullptr,
-                              im.canvasW, im.canvasH,
-                              l.rgba.data(), l.w, l.h, l.opacity);
+            if (!firstFilled) {
+                im.compositeFrame(im.frames[0].rgba, hasBg ? bg.data() : nullptr,
+                                  im.canvasW, im.canvasH,
+                                  l.rgba.data(), l.w, l.h, l.opacity);
+            } else {
+                std::vector<uint8_t> prev = std::move(im.frames[0].rgba);
+                im.compositeFrame(im.frames[0].rgba, prev.data(),
+                                  im.canvasW, im.canvasH,
+                                  l.rgba.data(), l.w, l.h, l.opacity);
+            }
             im.frames[0].ready = true;
             firstFilled = true;
-            break; // 只取首帧层(时间轴0)
         }
         if (!firstFilled) {
             dbgPrint("[FcpAnimPlayer] 无动画帧: %s\n", path.c_str());
@@ -641,17 +677,20 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     auto st = im.prog;
     // metas拷贝进lambda(线程生命周期独立于this)
     auto metasCopy = std::make_shared<std::vector<fcp::FcpFrameMeta>>(std::move(metas));
+    // (#2974) 帧组表同传(时间轴idx→组内层下标; 独立条目路径按组级联合成)
+    auto groupsCopy = std::make_shared<std::vector<std::vector<int>>>(std::move(groups));
     auto bgCopy = std::make_shared<std::vector<uint8_t>>(std::move(bg));
     bool hasBgCopy = hasBg;
     std::string seqEntryCopy = seqEntry;
     // 大文件内存映射(20G零拷贝) — 后台线程解码期间持有
     // 失败(占用/权限)则线程内回退readFileBytes
-    std::thread([st, metasCopy, bgCopy, hasBgCopy, seqEntryCopy]() {
+    std::thread([st, metasCopy, groupsCopy, bgCopy, hasBgCopy, seqEntryCopy]() {
         // 后台渐进解码降优先级 — 满核解码会饿死主线程驱动调用
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
         const auto& frameMetas = *metasCopy;
+        const auto& frameGroups = *groupsCopy;
         const int N = st->totalN > 0 ? st->totalN : (int)frameMetas.size();
         const std::vector<uint8_t>& bg = *bgCopy;
         const bool hasBg = hasBgCopy;
@@ -698,19 +737,35 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
             std::lock_guard<std::mutex> lk(st->durMtx);
             st->containerDurs = durs;
         };
+        // (#2974) 时间轴idx→帧组首层meta(帧级属性权威; 越界容错=默认meta)
+        static const fcp::FcpFrameMeta s_nilMeta{};
+        auto tlGm = [&](int tl) -> const fcp::FcpFrameMeta& {
+            if (tl >= 0 && tl < (int)frameGroups.size() && !frameGroups[tl].empty())
+                return frameMetas[frameGroups[tl].front()];
+            return s_nilMeta;
+        };
 
         // 帧合成: bg+帧层over → 画布快照
         // 行级多线程(2K帧alpha-over 421ms→~60ms, 16核/2=8线程)
+        // (#2974) bgOverride=级联合成底(帧内多层逐层递进: 前次结果为底), 空=闭包
+        // bg; offX/offY=层摆放(独立条目帧层, 与序列打包staging同语义)
         auto composeFrame = [&](const uint8_t* fr, int fw, int fh,
-                                float opacity) -> std::vector<uint8_t> {
+                                float opacity,
+                                const uint8_t* bgOverride = nullptr,
+                                int offX = 0, int offY = 0) -> std::vector<uint8_t> {
             size_t n = (size_t)st->canvasW * st->canvasH * 4;
             std::vector<uint8_t> snap(n);
-            if (hasBg) memcpy(snap.data(), bg.data(), n);
-            int ex = std::min(fw, st->canvasW), ey = std::min(fh, st->canvasH);
+            if (bgOverride) memcpy(snap.data(), bgOverride, n);
+            else if (hasBg) memcpy(snap.data(), bg.data(), n);
+            // 层与画布的有效交区(offX/offY偏移)
+            const int sx0 = std::max(0, offX), sy0 = std::max(0, offY);
+            const int sx1 = std::min(st->canvasW, offX + fw);
+            const int sy1 = std::min(st->canvasH, offY + fh);
+            const int ex = std::max(0, sx1 - sx0), ey = std::max(0, sy1 - sy0);
             auto blendRows = [&](int yBegin, int yEnd) {
-                for (int y = yBegin; y < yEnd; y++) {
-                    const uint8_t* srow = fr + (size_t)y * fw * 4;
-                    uint8_t* drow = snap.data() + (size_t)y * st->canvasW * 4;
+                for (int y = sy0 + yBegin; y < sy0 + yEnd; y++) {
+                    const uint8_t* srow = fr + (size_t)(y - offY) * fw * 4 + (size_t)sx0 * 4;
+                    uint8_t* drow = snap.data() + ((size_t)y * st->canvasW + (size_t)sx0) * 4;
                     for (int x = 0; x < ex; x++) {
                         const uint8_t* s = srow + (size_t)x * 4;
                         uint8_t* d = drow + (size_t)x * 4;
@@ -795,9 +850,9 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                     deliver((int)mi,
                                             composeFrame(wf[mi].rgba.data(),
                                                          wf[mi].w, wf[mi].h,
-                                                         mi < frameMetas.size() ? frameMetas[mi].opacity : 1.f),
+                                                         mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
                                             wf[mi].durationSec,
-                                            mi < frameMetas.size() ? frameMetas[mi].interp : 0);
+                                            mi < (int)frameMetas.size() ? tlGm(mi).interp : 0);
                                 }
                                 st->done.store(true);
                                 return;
@@ -814,9 +869,9 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                     deliver((int)mi,
                                             composeFrame(probe[mi].rgba.data(),
                                                          probe[mi].w, probe[mi].h,
-                                                         mi < frameMetas.size() ? frameMetas[mi].opacity : 1.f),
+                                                         mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
                                             probe[mi].durationSec,
-                                            mi < frameMetas.size() ? frameMetas[mi].interp : 0);
+                                            mi < (int)frameMetas.size() ? tlGm(mi).interp : 0);
                                 }
                                 st->done.store(true);
                                 return;
@@ -842,9 +897,9 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                 deliver((int)mi,
                                         composeFrame(cachedSeq[mi].rgba.data(),
                                                      cachedSeq[mi].w, cachedSeq[mi].h,
-                                                     mi < frameMetas.size() ? frameMetas[mi].opacity : 1.f),
+                                                     mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
                                         cachedSeq[mi].durationSec,
-                                        mi < frameMetas.size() ? frameMetas[mi].interp : 0);
+                                        mi < (int)frameMetas.size() ? tlGm(mi).interp : 0);
                             }
                             deliveredAny = true;
                         } // 路径A结束
@@ -864,9 +919,9 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                 if (idx >= N) return false;
                                 deliver(idx,
                                         composeFrame(af.rgba.data(), af.w, af.h,
-                                                     idx < (int)frameMetas.size() ? frameMetas[idx].opacity : 1.f),
+                                                     idx < (int)frameMetas.size() ? tlGm(idx).opacity : 1.f),
                                         af.durationSec,
-                                        idx < (int)frameMetas.size() ? frameMetas[idx].interp : 0);
+                                        idx < (int)frameMetas.size() ? tlGm(idx).interp : 0);
                                 return true;
                             };
                             // 静态桥(裸函数指针无法捕获 → void*转发)
@@ -902,9 +957,9 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                     if (mi >= N) break;
                                     deliver(mi,
                                             composeFrame(af.rgba.data(), af.w, af.h,
-                                                         mi < (int)frameMetas.size() ? frameMetas[mi].opacity : 1.f),
+                                                         mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
                                             af.durationSec,
-                                            mi < (int)frameMetas.size() ? frameMetas[mi].interp : 0);
+                                            mi < (int)frameMetas.size() ? tlGm(mi).interp : 0);
                                     durs.push_back(af.durationSec);
                                     mi++;
                                 }
@@ -933,9 +988,9 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                     deliver((int)bi,
                                             composeFrame(batchSeq[bi].rgba.data(),
                                                          batchSeq[bi].w, batchSeq[bi].h,
-                                                         bi < frameMetas.size() ? frameMetas[bi].opacity : 1.f),
+                                                         bi < frameMetas.size() ? tlGm(bi).opacity : 1.f),
                                             batchSeq[bi].durationSec,
-                                            bi < frameMetas.size() ? frameMetas[bi].interp : 0);
+                                            bi < frameMetas.size() ? tlGm(bi).interp : 0);
                                 }
                                 deliveredAny = true;
                             } else {
@@ -953,22 +1008,38 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
 
         // ── 独立文件动画帧层 / 序列路径失败回退 ──
         // 复用mmap数据源(zipData/zipSize)
+        // (#2974) 按帧组交付: 组内多层逐层解码栈序级联合成(层offX/offY摆放,
+        // 前层结果为底), 组rgba再叠bg交付。旧格式组恰1层=原行为(单层直贴)。
         if (!st->abort.load()) {
-            for (int mi = 0; mi < N && mi < (int)frameMetas.size(); mi++) {
+            for (int gi = 0; gi < N && gi < (int)frameGroups.size(); gi++) {
                 if (st->abort.load()) break;
-                const auto& fm = frameMetas[mi];
-                if (fm.src.empty() || fm.src == fcp::kAnimSeqEntry) continue;
-                int li = zipFindFile(entries, fm.src);
-                if (li < 0) continue;
-                auto lb = zipExtractFile(zipData, zipSize, entries[li]);
-                int lw = 0, lh = 0, lch = 0;
-                std::vector<uint8_t> lrgba;
-                if (!lb.empty() && fcp::decodeLayerRGBA(lb.data(), lb.size(), lw, lh, lrgba, &lch)) {
-                    deliver(mi, composeFrame(lrgba.data(), lw, lh, fm.opacity),
-                            -1.0 /*独立文件无容器时长*/, fm.interp);
-                } else {
-                    dbgPrint("[FcpAnimPlayer] 独立帧层解码失败: %s\n", fm.src.c_str());
+                const auto& grp = frameGroups[gi];
+                std::vector<uint8_t> acc;   // 帧组累积画布(透明底, 级联over)
+                double dur = -1.0;          // 独立文件无容器时长
+                int interp = 0;
+                bool any = false;
+                for (int mi : grp) {
+                    const auto& fm = frameMetas[mi];
+                    if (fm.src.empty() || fm.src == fcp::kAnimSeqEntry) continue;
+                    int li = zipFindFile(entries, fm.src);
+                    if (li < 0) continue;
+                    auto lb = zipExtractFile(zipData, zipSize, entries[li]);
+                    int lw = 0, lh = 0, lch = 0;
+                    std::vector<uint8_t> lrgba;
+                    if (lb.empty() || !fcp::decodeLayerRGBA(lb.data(), lb.size(), lw, lh, lrgba, &lch)) {
+                        dbgPrint("[FcpAnimPlayer] 独立帧层解码失败: %s\n", fm.src.c_str());
+                        continue;
+                    }
+                    acc = composeFrame(lrgba.data(), lw, lh, fm.opacity,
+                                       acc.empty() ? nullptr : acc.data(),
+                                       fm.offX, fm.offY);
+                    any = true;
+                    if (grp.front() == mi) {   // 组首层属性权威
+                        dur = -1.0;
+                        interp = fm.interp;
+                    }
                 }
+                if (any) deliver(gi, std::move(acc), dur, interp);
             }
         }
 

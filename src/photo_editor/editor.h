@@ -205,6 +205,12 @@ struct Layer {
     float frameDelay = 0.0f;       // 动画帧延迟(秒), >0表示此图层来自动画帧
     bool isAnimationFrame = false; // 动画帧图层: 标记来自动画文件, "合并图层"保持每帧独立
     int frameInterp = 0;           // 帧插值(动画模式): 0=none 1=linear 2=fade (与下一帧)
+    // (#2974) 动画帧归宿: 0-based 帧号(时间轴序)。>=0 = 该层属于"帧图层"(帧组):
+    // 帧组=frame相同的层集合, 同页面图层机制(可折叠/展开/整帧操作/整组拖动)。
+    // isAnimationFrame ⇔ frame>=0 两侧同步维护(帧级属性 delay/interp/frameMetadata
+    // 组内同值冗余, 读=组首层, 写=同步整组)。-1 = 无帧归属(动画模式的公共背景层)。
+    // 持久化=stack.xml fcc_anim_idx(帧号)。帧组在栈内保持连续段, 段序=帧号序。
+    int frame = -1;
     // 导入图层标记 — "打开为图层..."导入的文件图层(图片/fcc/动画帧),
     // "合并图层"(mergeSelectedLayers)豁免: 用户导入的图层结构必须原样保留,
     // 即使被选中也不参与同类合并。手动"向下合并"(RPC路径)不受影响。
@@ -631,6 +637,27 @@ struct EditorContext {
     float frameQuality = 95.f;      // 动画帧序列压缩质量(anim.avif, 动画设置滑条)
     bool previewMode = false;       // 预览模式: 看图模式渲染fcp动画(保留编辑状态/面板)
 
+    // ---- (#2974) 帧图层(动画帧组)管理 — 与页面图层机制同构 ----
+    // 帧组=frame相同的图层集合(栈内连续段, 段序=帧号序)。图层面板帧组行可折叠/
+    // 展开, 点击=递归全选+切当前帧; 眼睛/锁定/链接/拖动=整帧操作(同页面图层)。
+    // animFrameCur=当前显示帧(编辑画面排他显示该帧组+公共背景层); 播放/导出按
+    // 帧号时间轴序。帧级属性(delay/interp/metadata)挂组内每层(同值)。
+    int animFrameCur = 0;           // 当前帧号(0-based; 无帧层工程=-1语义忽略)
+    // 当前帧(#2974): 最上层选中图层的 frame → 活动层 frame → animFrameCur
+    int currentEditFrame() const;
+    // 帧组层集合(帧号frame的全部层索引, 栈序)
+    std::vector<int> frameLayerIndices(int frame) const;
+    // 总帧数(=不同 frame>=0 值个数, 帧号已连续化时=max+1)
+    int animFrameCount() const;
+    // 当前帧切换联动: 目标帧组层全可见, 其他帧组层全隐藏(公共背景层 visible
+    // 保持不动) — 同 setDisplayPageExclusive 的帧版
+    void setDisplayFrameExclusive(int frame);
+    // 帧号连续化: 按栈序(帧组段)重编 0..N-1(帧组内层继承同号); 插入/删除/移动
+    // 图层后调用(同 renumberPages 帧版, 幂等)
+    void renumberFrames();
+    // 帧组整段移动(该帧全部层与紧邻上/下方异帧段交换); 返回false=已在边界
+    bool moveFrame(int frame, bool up);
+
     // ---- 用户元数据条目(文本/二进制/音频) ----
     // 编辑时增删改, 保存fcp时写入metadata/manifest.json+data文件; 打开fcp时导入
     std::vector<fcp::FcpMetadataItem> metadataItems;
@@ -794,6 +821,23 @@ struct EditorContext {
     std::vector<std::pair<int, std::shared_ptr<const std::vector<uint8_t>>>>
         pageThumbResults;                     // 提取结果(页号→RGBA) + 各自 w/h
     std::vector<std::tuple<int, int, int>> pageThumbDims;  // (页号,w,h)
+    // (#2974) 帧图层缩略图(未展开帧组的画面预览): 后台线程 CPU 合成帧组画面
+    // (发起时主线程拷贝层像素快照 → 线程合成 256px), 主线程收割建纹理。
+    // 失效=换文档/保存后重渲; 当前帧组直接用组内层tex(实时)。
+    struct FrameThumb {
+        uint32_t tex = 0;   // render::TexHandle, 0=未建/失败
+        int w = 0, h = 0;
+        bool requested = false;   // 已发起合成(防重复起线程)
+        bool failed = false;      // 合成失败(占位帧号, 不再重试)
+    };
+    std::map<int, FrameThumb> frameThumbs;
+    std::thread frameThumbThread;              // 帧组画面合成线程(串行, 一次队列)
+    std::atomic<bool> frameThumbDone{false};   // 队列完成标志(先写结果后置)
+    std::set<int> frameThumbWant;              // 视口内帧行需求集(UI每帧重建)
+    std::atomic<bool> frameThumbCancel{false}; // 退出/换文档: 帧间协作取消
+    std::vector<std::pair<int, std::shared_ptr<const std::vector<uint8_t>>>>
+        frameThumbResults;                     // 合成结果(帧号→RGBA 256px)
+    std::vector<std::tuple<int, int, int>> frameThumbDims;  // (帧号,w,h)
     // 页图层惰性解压(展开页面时主线程同步): 解压该页 lazySrc 非空且 pixels 空
     // 的全部层; page<0=当前显示页。返回解压层数。
     int lazyLoadPagePixels(int page);
@@ -981,7 +1025,8 @@ bool editorSave(bool saveAs = false);
 // 保存到指定路径(不弹对话框)
 bool editorSaveToPath(const std::string& path);
 // 异步保存(ORA格式): 后台线程压缩+写文件
-void editorSaveToPathAsync(const std::string& path);
+void editorSaveToPathAsync(const std::string& path,
+                           const std::string& pluginTarget = std::string());
 // 获取异步保存进度 (0.0~1.0), 1.0=完成
 float editorGetSaveProgress();
 // 是否正在异步保存
@@ -1008,12 +1053,21 @@ void editorUnifiedSave(const std::string& path);
 // 编辑器保存对话框(Vista+ IFileSaveDialog, editor_save_dialog.cpp)
 // 默认文件名不带扩展名(按类型自动补); 用户输入扩展名时实时切换文件类型;
 // 未知扩展名/无扩展名(All类型) → UnsupportedExt(不支持未知扩展名, 由调用方提示)
+// preferredExt: 首选类型扩展名(文档自身格式, 如 PDF 编辑工程传 ".pdf");
+//               空或未命中 → 默认 FCC 多层
 enum class SaveDialogResult { Ok, Cancelled, UnsupportedExt };
 SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt,
                                   const std::string& initialDir,
-                                  std::string& outPath, int& outFilterIndex);
+                                  std::string& outPath, int& outFilterIndex,
+                                  const std::string& preferredExt = std::string());
 // 类型索引(1基): 1=FCC多层 2=AVIF 3=ORA 4=WebP动画 5=WebP合并 6=WebM
-//               7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI 13=All
+//               7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI
+//               13..(12+n)=插件可写回源格式(PDF 等, PluginHost::editProviderFormats)
+//               All = 末尾(索引随插件数变化, 判定一律按扩展名不按索引)
+
+// 最近一次异步保存的插件写回目标(需求#15149: 另存为 PDF 等插件格式时非空;
+// 工程 .fcc 仍为 savePath)。空=本次无插件写回。
+std::string editorLastPluginWritebackTarget();
 
 
 // 请求退出编辑器: 有未保存变更时返回false (UI层应弹出保存确认), 无变更直接退出返回true
@@ -1260,6 +1314,11 @@ void layerReleaseDisplayResources(Layer* l);
 // cleanupPageThumbs 取消在飞+销毁纹理。
 void pollPageThumbs(EditorContext& ctx);
 void cleanupPageThumbs(EditorContext& ctx);
+// (#2974) 帧图层缩略图轮询/清理(同页缩略图机制)
+void pollFrameThumbs(EditorContext& ctx);
+void cleanupFrameThumbs(EditorContext& ctx);
+// (#2974) 保存后失效全部帧缩略图(画面变化, 下一帧重建)
+void invalidateFrameThumbs(EditorContext& ctx);
 // 保存成功后(主线程): 重读新工程 ZIP 字节 + 解析 stack.xml 按 fcc_layer_id
 // 重映射各惰性层 lazySrc(新工程条目名) — 后续惰性解压/透传继续有效。
 void refreshLazySources(EditorContext& ctx, const std::string& savedPath);

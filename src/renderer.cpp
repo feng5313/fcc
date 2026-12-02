@@ -922,7 +922,9 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
             rangeMask = editor::buildMaskUnionRTFromData(ls.canvasW, ls.canvasH, refs);
         }
     }
-    bool animSeen = false;
+    // (#2974) 静态显示=首帧组: 第一个出现的动画帧组的全部层按栈序合成
+    // (旧=仅首个动画帧层; 帧图层重构后帧画面=组内层集合)
+    int animFirstFrame = -2;
     for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         if (l.fccType == "mask") continue;
@@ -932,7 +934,10 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         // 缩放期零重建零CPU上传(#2846整链超采样=每手势多次数十MB纹理churn根修);
         // 非矢量线框层仅作调色范围限制(rangeMask)
         if (l.fccType == "curve" || l.fccType == "curve-text") continue;
-        if (l.isAnimationFrame) { if (animSeen) continue; animSeen = true; }  // 静态显示=首帧
+        if (l.isAnimationFrame) {
+            if (animFirstFrame == -2) animFirstFrame = l.animFrameIdx;
+            if (l.animFrameIdx != animFirstFrame) continue;   // 其他帧组不显示
+        }
         if (l.rgba.size() < (size_t)l.w * l.h * 4) continue;
         const auto& a = l.adj;
         B->updateTextureSubData(s_tmpBase, l.rgba.data(), 0, 0, l.w, l.h);
@@ -1099,8 +1104,14 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     // 缩放到位/半整数倍=点对点最近邻(与编辑模式同一过滤判据)
     float halfStep = std::round(showScale * 2.f) * 0.5f;
     B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
+    // (#2974) 静态显示=首帧组(与像素合成循环同口径); 矢量帧层跟随首帧组
+    int animFirstFrame = -2;
     for (const auto& l : ls.layers) {   // bottom-up(与编辑模式同一遮盖次序)
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
+        if (l.isAnimationFrame) {
+            if (animFirstFrame == -2) animFirstFrame = l.animFrameIdx;
+            if (l.animFrameIdx != animFirstFrame) continue;   // 其他帧组不显示
+        }
         if ((l.fccType != "curve" && l.fccType != "curve-text") || !l.vectorMode) continue;
         editor::VectorCurveData vd;
         if (!viewerVectorData(l, vd)) continue;
