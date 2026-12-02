@@ -1640,7 +1640,13 @@ bool isFullClothDisplayReady() {
   // 悬垂纹理画不出内容 → 透明帧上屏闪桌面。悬垂=未就绪, 走hold铺底过渡
   // (hold帧=进入编辑器前画面, 内容一致视觉无缝)。位于bypass直通分支之前,
   // 旁路/无特效档位同样受保护。
-  if (!textureCacheAlive(g_viewer.textureId))
+  // (#2975) 动画播放器独占纹理豁免 — GIF/WebP/ANI/FCP 动画纹理由
+  // dx11CreateTexture 直接创建(不入 g_textureCache), 生命周期由 viewer
+  // 自管: destroyAnimOwnedTexture 销毁处同步清 textureId 引用(销毁者与
+  // 引用者同源), 无悬垂场景; 不豁免则 textureCacheAlive 恒 false →
+  // contentReady 恒 false → 场景绘制永远跳过 → 动画画面冻结黑屏+控制
+  // 面板不上屏(打开GIF即卡死根因, #2825引入回归)。
+  if (!g_viewer.textureIsAnimOwned && !textureCacheAlive(g_viewer.textureId))
     return false;
 
   // 布料关闭且非 always-clothes：允许平面图
