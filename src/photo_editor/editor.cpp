@@ -3938,6 +3938,7 @@ static int editorMergePageFragment(EditorContext& ctx, int page, const std::stri
                 q = comma + 1;
             }
         }
+        l->pdfObjSegs = info.objSegs;   // (#2968) 合并curve层段表透传(插件写回段配对)
         idMap[info.layerId] = l->histId;
         if (isText) {
             // (#2947) textItems=数据源, pixels=烘焙缓存(该页正被请求显示, 即时烘焙)
@@ -4312,8 +4313,9 @@ bool ensureEditorInitialized() {
                                 layerRotation = (float)std::atof(layerTag.c_str() + rPos + 14);
                         }
                         // (#2952 D3/R4) 对象层锚点 fcc_objidx="csv"(顶层对象序;
-                        // 底层矢量/矢量/图像层 — 插件提取侧同源)
+                        // (#2968) 合并层=组内全部对象序csv; fcc_objsegs=curve分段表)
                         std::vector<int> layerObjIdx;
+                        std::string layerObjSegs;
                         {
                             auto oPos = layerTag.find("fcc_objidx=\"");
                             if (oPos != std::string::npos) {
@@ -4329,6 +4331,14 @@ bool ensureEditorInitialized() {
                                         q = comma + 1;
                                     }
                                 }
+                            }
+                            // (#2968) fcc_objsegs="objIdx:曲线数|..."(仅数字/:/|, 原样透传)
+                            auto sPos = layerTag.find("fcc_objsegs=\"");
+                            if (sPos != std::string::npos) {
+                                auto sEnd = layerTag.find('"', sPos + 13);
+                                if (sEnd != std::string::npos)
+                                    layerObjSegs =
+                                        layerTag.substr(sPos + 13, sEnd - sPos - 13);
                             }
                         }
                         // 提取fcc_adjust (调色参数, 需求#2746: 图层数据持久化)
@@ -4514,6 +4524,7 @@ bool ensureEditorInitialized() {
                                                               canvasW, canvasH);
                                     if (!layerObjIdx.empty())
                                         l->pdfObjIdx = std::move(layerObjIdx);
+                                    l->pdfObjSegs = layerObjSegs;   // (#2968) 合并段表透传
                                     l->lazySrc = src;    // 惰性数据源(工程ZIP条目名)
                                     l->texDirty = false; // 无像素不上传
                                     std::vector<uint8_t>().swap(l->pixels);  // 惰性零像素驻留(解压时重建)
@@ -4665,6 +4676,7 @@ bool ensureEditorInitialized() {
                                         // 宿主保存/插件提取同源 fcc_objidx)
                                         if (!layerObjIdx.empty())
                                             l->pdfObjIdx = std::move(layerObjIdx);
+                                        l->pdfObjSegs = layerObjSegs;   // (#2968) 合并段表透传
                                         l->texDirty = true;
                                         ctx.layers.push_back(std::move(l));
                                     }
@@ -5985,6 +5997,7 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
         }
         out.objIdx = std::move(csv);
     }
+    out.objSegs = l->pdfObjSegs;   // (#2968) 合并curve层段表透传(丢失→写回降级整层重建)
     // (#2947文本层) 可编辑项序列化(fcc_textboxes, 与插件 pdf_text_format 逐字节
     // 同构); pixels=烘焙缓存走常规 rgba 持久化(重载时仍以 textItems 重烘焙)
     if (l->isTextLayer)
