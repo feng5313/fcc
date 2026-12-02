@@ -2022,6 +2022,7 @@
     "合并图层": "Merge Layers",
     "选中的图层不足或无同类可合并": "Select more layers of the same kind to merge",
     "该图层无法移动位置": "This layer cannot be moved",
+    "拖动改变高度": "Drag to resize height",
     "隐藏其他": "Hide Others",
     "全部可见": "Show All Layers",
     "转换为蒙版": "Convert to Mask",

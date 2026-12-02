@@ -2726,6 +2726,12 @@ struct PanelSnapState {
 };
 static PanelSnapState s_leftPanel, s_rightPanel;
 static struct RightPanelInit{RightPanelInit(){s_rightPanel.isLeftSide=false;}}s_rightInit;
+// (#15094-2) 图层面板高度: 用户 grip 拖拽改高后记忆(会话期, 不再跟随图片高度)
+static float s_panelUserH=-1.f;       // 用户设定的高度(-1=未设)
+static bool  s_panelUserSized=false;  // 已手动调高
+// (#15094) 每帧更新的自动化快照(供 editor.info RPC)
+static LayerPanelDbg s_panelDbg;
+LayerPanelDbg getLayerPanelDbg(){ return s_panelDbg; }
 
 // 公共接口: 获取面板状态
 PanelState getLeftPanelState(){PanelState p;p.valid=s_leftPanel.valid;p.pos_x=s_leftPanel.pos_x;p.pos_y=s_leftPanel.pos_y;p.w=s_leftPanel.w;p.h=s_leftPanel.h;p.isLeftSide=s_leftPanel.isLeftSide;return p;}
@@ -7160,12 +7166,12 @@ static void renderLeftPanel(){
 // 布局: [可见性图标] [编辑图标] [缩略图] [名称/编辑按钮(矢量图标)]
 // 选中图层: 加亮边框, 缩略图右侧显示编辑按钮(上移/下移/合并/删除 — 全矢量图标)
 // ============================================================================
-// ── 图层列表触摸式滚动手势 (同款移动平台体验) ──
-// 图层多到出滚动条时: 按住左键上下拖 = 跟手滚动(带惯性)。
-// 与行拖拽重排序的冲突用移动范式解决 —— 长按 300ms "armed"(行高亮)后才
-// 允许拖拽重排序; 列表不可滚动时立即可拖拽重排序。
-// 行点击(选中/可见性/锁定/动画帧)延迟到释放帧执行, 被滚动手势吞掉 ——
-// 滚动列表绝不误改 activeLayer/可见性。
+// ── 图层列表触摸式手势状态机 (#15094) ──
+// 短按拖动 = 滚动列表(跟手 + 惯性 fling, 移动平台体验); 长按(≥kLstArmDelay)
+// 进入 armed → 再移动即"图层拖动"(自绘 ghost + 橙色目标指示线, 不再用 ImGui
+// DragDrop: 行不再是拖放目标)。二者互斥: armed 后位移不再触发滚动手势。
+// 行点击(选中/可见性/锁定/动画帧)延迟到释放帧执行, 被滚动/拖动吞掉 ——
+// 手势绝不误改 activeLayer/可见性。
 struct LstSample { float y; double t; };
 struct LayerListGesture {
     bool    pressed=false;   // raw LMB down latched from a row
@@ -7180,14 +7186,29 @@ struct LayerListGesture {
     int     clickPage=-1;    // (#2955) 页行目标页号(clickKind 5/6/7 用)
     bool    clickCtrl=false, clickShift=false;
     std::vector<LstSample> hist; // velocity samples
+    // (#15094-4) 长按激活的图层拖动(移动位置)
+    bool    dragMode=false;  // armed + 位移>slop → 拖动中
+    int     dragFrom=-1;     // 被拖图层栈索引
+    bool    dragCommit=false;// 释放帧: 提交移动到上次算出的目标槽
 };
 static LayerListGesture s_lst;
 static float  s_lstFlingVel = 0.f;   // px/s while flinging (+ = down)
 static double s_lstLastTime = 0.0;   // dt base for fling integration
-static bool   s_lstRowArmed=false;   // long-press armed → row DnD allowed
+static bool   s_lstRowArmed=false;   // long-press armed → 图层拖动就绪
+// (#15094-4) 拖动指示线/槽位: 每帧由行循环采集(文档显示序 顶→底), 循环后绘制
+static std::vector<int>   s_ldDisp;   // 本帧图层行栈索引(顶→底)
+static std::vector<float> s_ldTop;    // 各行顶边屏幕Y
+static std::vector<float> s_ldBot;    // 各行底边屏幕Y
+static int   s_ldSlot=-1;             // 目标槽 = 指示线上方的行数(0=首前,n=尾后)
+static float s_ldLineY=-1e9f;         // 指示线屏幕Y
+static int   s_ldTo=-1;               // 槽位折算的 moveLayer 目标栈索引(-1=不动)
+// (#15094-6) 失焦自动居中首个选中图层: 待居中目标(栈索引, -1=无)
+static int   s_centerSelIdx=-1;
+static bool  s_panelWasFocused=false;
 // (#2955) 页面分组展开状态(会话期): 展开的页集合, 默认空(全折叠);
 // 当前显示页成为显示页时自动插入; 换文档复位(renderRightPanel 内检测)。
 static std::set<int> s_pageExpanded;
+
 // tunables (mirror explorer.lua)
 static constexpr float  kLstSlopPx   = 6.f;
 static constexpr float  kLstVelWin   = 0.09f;  // velocity sample window (s)
@@ -7195,16 +7216,38 @@ static constexpr float  kLstFlingMin = 40.f;   // px/s, below = no fling
 static constexpr float  kLstFlingRate= 2.6f;   // 1/s exp decay
 static constexpr float  kLstFlingEps = 6.f;    // px/s, considered stopped
 static constexpr float  kLstFlingMax = 9000.f;
-static constexpr double kLstArmDelay = 0.30;   // long-press to arm reordering
+static constexpr double kLstArmDelay = 0.30;   // long-press to arm layer drag
+// (#15094-5) 边缘渐进自动滚动(explorer.lua 预览条 EDGE_ZONE_FRAC=0.15,
+// 越靠近顶/底越快): 速度在 [min,max] 间线性爬坡
+static constexpr float  kEdgeZoneFrac = 0.15f;
+static constexpr float  kEdgeMinSpeed = 40.f;   // px/s @ zone 内侧起点
+static constexpr float  kEdgeMaxSpeed = 900.f;  // px/s @ 列表顶/底边缘
+static constexpr ImU32  kDropIndCol   = IM_COL32(255,152,0,255); // 目标位置指示线(橙)
 
 static void lstResetGesture(){
     s_lst=LayerListGesture{};
     s_lstRowArmed=false;
     s_lstFlingVel=0.f;
+    s_ldSlot=-1; s_ldLineY=-1e9f; s_ldTo=-1;
 }
 
+// (#15094-4) 显示序槽位(指示线上方的行数) → moveLayer 目标栈索引。
+// disp=文档显示序(顶→底)图层栈索引(普通工程=降序, 页组工程=展开页内降序);
+// moveLayer(from,to)=erase(from)+insert(to) → 被拖层落在 to, 原 to 及以上下移。
+// between/尾后: to=线上方邻行U(erase后索引); 首前: to=U+1(升到顶)。
+static int ldSlotToStackIdx(const std::vector<int>& disp,int slot,int from,int n){
+    if(disp.empty()||from<0||from>=n)return -1;
+    slot=std::clamp(slot,0,(int)disp.size());
+    const int u=disp[slot==0?0:slot-1];  // 线上方邻行(首前无上邻→取顶行参照)
+    if(u==from)return -1;                // 线紧贴自身 → 等价 no-op
+    int to=(slot==0)?u+1:u;
+    if(from<u)to--;                      // erase 先执行: 上方参照索引前移1
+    return (to<0||to>=n)?-1:to;
+}
+
+
 // Per-frame gesture pump. Runs once per list render, BEFORE the row loop.
-// Returns the scroll-gesture-active flag; rows use lstRowDndAllowed().
+// (#15094) 短按竖向位移=滚动跟手+惯性; 长按 armed 后再位移=图层拖动(dragMode)。
 static void lstGesturePump(ImGuiWindow* win, double now){
     ImGuiIO& io=ImGui::GetIO();
     const bool scrollable = win && win->ScrollMax.y > 0.5f;
@@ -7212,7 +7255,11 @@ static void lstGesturePump(ImGuiWindow* win, double now){
     // ── release ──
     if(s_lst.pressed && !io.MouseDown[0]){
         s_lst.pressed=false;
-        if(s_lst.active){
+        if(s_lst.dragMode){
+            // (#15094-4) 图层拖动收尾: 用上一帧算出的目标槽提交移动
+            s_lst.dragCommit=true;
+            s_lst.suppressClick=true;
+        } else if(s_lst.active){
             s_lst.suppressClick=true;  // eat the deferred click
             // velocity over trailing window (stiction: paused >window = no fling)
             // finger down (y↑) → content follows down → Scroll.y decreases → v<0
@@ -7227,50 +7274,54 @@ static void lstGesturePump(ImGuiWindow* win, double now){
             if(fabsf(s_lstFlingVel)<kLstFlingMin)s_lstFlingVel=0.f;
         }
         s_lst.active=false;
+        s_lst.dragMode=false;
         s_lst.hist.clear();
         s_lstRowArmed=false;
     }
 
-    if(s_lst.pressed && scrollable){
-        // Active ImGui drag-reorder owns the pointer — never fight it with scroll
-        if(ImGui::IsDragDropActive()){
-            s_lst.pressed=false;
-            s_lst.active=false;
-            s_lst.hist.clear();
-            s_lstRowArmed=false;
-            s_lst.clickRow=-1;
-        } else {
+    if(s_lst.pressed){
         float dx=io.MousePos.x-s_lst.pressX;
         float dy=io.MousePos.y-s_lst.pressY;
-        if(!s_lst.active){
-            if(fabsf(dy)>kLstSlopPx && fabsf(dy)>=fabsf(dx)){
-                // vertical dominant → scroll gesture wins (cancels arm)
-                s_lst.active=true;
+        if(!s_lst.dragMode){
+            if(s_lstRowArmed && s_lst.dragFrom>=0 && s_lst.clickKind==0 &&
+               (fabsf(dx)>kLstSlopPx || fabsf(dy)>kLstSlopPx)){
+                // (#15094-4) 长按 armed 后再位移 → 图层拖动(吞掉点击, 无惯性)
+                s_lst.dragMode=true;
+                s_lst.active=false;
                 s_lst.hist.clear();
-                s_lst.pressX=io.MousePos.x; s_lst.pressY=io.MousePos.y;
-                s_lst.pressScroll=win->Scroll.y;
-                s_lstRowArmed=false;
-            } else if(!s_lstRowArmed
+                s_lst.clickRow=-1;
+                s_lstFlingVel=0.f;
+            } else if(!s_lst.active && !s_lstRowArmed && fabsf(dy)>kLstSlopPx && fabsf(dy)>=fabsf(dx)){
+                // (#15094-3) 短按竖向位移 → 滚动跟手手势(列表可滚动时; 基准只在起始帧定一次)
+                if(scrollable){
+                    s_lst.active=true;
+                    s_lst.hist.clear();
+                    s_lst.pressX=io.MousePos.x; s_lst.pressY=io.MousePos.y;
+                    s_lst.pressScroll=win->Scroll.y;
+                }
+            } else if(!s_lst.active && !s_lstRowArmed
                       && fabsf(dx)<=kLstSlopPx && fabsf(dy)<=kLstSlopPx
                       && now-s_lst.pressT>=kLstArmDelay){
-                s_lstRowArmed=true; // long-press armed → DnD allowed
+                s_lstRowArmed=true; // long-press armed → 图层拖动就绪
             }
         }
         // ── gesture follow: content sticks to finger ──
-        if(s_lst.active){
+        if(s_lst.active && scrollable){
             float target=s_lst.pressScroll-(io.MousePos.y-s_lst.pressY);
             target=std::clamp(target,0.f,win->ScrollMax.y);
             ImGui::SetScrollY(win,target);
+            s_panelDbg.followCnt++;      // 诊断: 分支执行次数/目标值
+            s_panelDbg.lastTarget=target;
             s_lst.hist.push_back({io.MousePos.y,now});
             while(s_lst.hist.size()>2 && now-s_lst.hist.front().t>kLstVelWin)
                 s_lst.hist.erase(s_lst.hist.begin());
         }
-        }
     }
+
+    const double dt=s_lstLastTime>0.0?std::min(0.05,now-s_lstLastTime):0.016;
 
     // ── fling integration (frame-rate independent) ──
     if(!s_lst.pressed && s_lstFlingVel!=0.f && win){
-        double dt=s_lstLastTime>0.0?std::min(0.05,now-s_lstLastTime):0.016;
         float target=win->Scroll.y+s_lstFlingVel*(float)dt;
         if(target<=0.f){target=0.f;s_lstFlingVel=0.f;}          // hard stop
         else if(target>=win->ScrollMax.y){target=win->ScrollMax.y;s_lstFlingVel=0.f;}
@@ -7278,13 +7329,32 @@ static void lstGesturePump(ImGuiWindow* win, double now){
         if(fabsf(s_lstFlingVel)<kLstFlingEps)s_lstFlingVel=0.f;
         ImGui::SetScrollY(win,target);
     }
-    s_lstLastTime=now;
 
+    // ── (#15094-5) 边缘渐进自动滚动(explorer.lua 预览条同款): 鼠标靠近列表
+    //    顶/底自动滚动, 越近越快; 跟手滚动手势优先(手指赢), 弹窗打开时不滚 ──
+    if(win && scrollable && !s_lst.active &&
+       !ImGui::IsPopupOpen((ImGuiID)0,ImGuiPopupFlags_AnyPopup)){
+        const ImVec2& mp=io.MousePos;
+        if(mp.x>=win->Pos.x&&mp.x<=win->Pos.x+win->Size.x&&
+           mp.y>=win->Pos.y&&mp.y<=win->Pos.y+win->Size.y){
+            const float zone=std::max(uiPx(24.f),win->Size.y*kEdgeZoneFrac);
+            const float my=mp.y-win->Pos.y;
+            float v=0.f;
+            if(my<zone){
+                const float r=1.f-my/zone;
+                v=-(kEdgeMinSpeed+(kEdgeMaxSpeed-kEdgeMinSpeed)*r);
+            } else if(my>win->Size.y-zone){
+                const float r=(my-(win->Size.y-zone))/zone;
+                v=kEdgeMinSpeed+(kEdgeMaxSpeed-kEdgeMinSpeed)*r;
+            }
+            if(v!=0.f)
+                ImGui::SetScrollY(win,std::clamp(win->Scroll.y+v*(float)dt,
+                                                 0.f,win->ScrollMax.y));
+        }
+    }
+
+    s_lstLastTime=now;
     if(io.MouseWheel!=0.f)s_lstFlingVel=0.f; // wheel kills fling
-}
-// May the pressed row start drag-reorder now? (legacy: yes when not scrollable)
-static bool lstRowDndAllowed(bool scrollable){
-    return !scrollable || s_lstRowArmed;
 }
 
 // 复制当前选中的所有图层(无选中时复制活动层)
@@ -7512,19 +7582,49 @@ static void renderRightPanel(){
     pw=std::max(pw, rowCells+nameW+statusBtnSize+2.f
                   +ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
 
-    // 图层面板: 固定宽度(自适应字号), 高度自适应内容, 有标题栏可拖动
+    // (#15094-1/2) 高度策略: 默认对齐图片显示高度(不再按图层数量自适应);
+    // 用户用 grip/边缘拖拽改高后记忆(会话期保持, 不再跟随图片)。
+    // 宽度锁定 pw(按钮行+最长名实测, 随字号/语言变), 仅高度可拖。
+    float imgL,imgT,imgR,imgB; getImageRect(imgL,imgT,imgR,imgB);
+    const float minH=std::max(uiPx(80.f),ImGui::GetFontSize()*4.f);
+    const float maxH=std::max(minH,g_viewer.screenH*0.9f);
+    const float gripH=std::max(8.f,uiPx(10));   // (#15094-2) 底部高度调节条高
+    const float panelH=s_panelUserSized?std::clamp(s_panelUserH,minH,maxH)
+                                       :std::clamp(imgB-imgT,minH,maxH);
+    // 上一帧用户正在拖拽 resize → psnap 让位原生 resize(#2651), 本帧不得强设尺寸
+    const bool resizingPrev=s_rightPanel.snap.resizingLast;
     // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603); 默认吸附侧由isLeftSide记忆
     psnap::frame(s_rightPanel.snap, {/*snapX*/ s_rightPanel.isLeftSide?2:1, /*snapY*/ 3,
                                      /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                                     /*estW*/ pw, /*estH*/ uiPx(400.0f),
+                                     /*estW*/ pw, /*estH*/ panelH,
                                      /*name*/ "editor_right"});
-    ImGui::SetNextWindowSize(ImVec2(pw,uiPx(400)),ImGuiCond_FirstUseEver);
-    // 宽度下限pw, 上限屏宽: 按钮行/长文字纳入宽度计算(语言切换不截断)
-    // (#15076-6) 高度上限80%屏: 图层列表区独立滚动(顶部按钮行固定不滚)
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(g_viewer.screenW,g_viewer.screenH*0.8f));
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,minH),ImVec2(pw,maxH));
+    if(!resizingPrev)ImGui::SetNextWindowSize(ImVec2(pw,panelH),ImGuiCond_Always);
+    // AlwaysAutoResize 会让 imgui UpdateWindowManualResize 直接 return(不可拖拽
+    // 改尺寸), 故去除 — 尺寸改由本面板显式管理 + 原生 grip/边缘 resize (#15094-2)
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings;
     if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){finishPanelSnap(s_rightPanel);ImGui::End();return;}
     finishPanelSnap(s_rightPanel);
+    // 拖高收尾帧(resizingLast=真且已不在resize): 记录用户高度供后续帧保持
+    {
+        ImGuiWindow* rw=ImGui::GetCurrentWindowRead();
+        if(resizingPrev && !psnap::userResizingWindow(rw)){
+            s_panelUserSized=true;
+            s_panelUserH=rw->Size.y;
+        }
+        // (#15094) 自动化快照: 面板高度/用户调高标记(手势状态在列表泵后记录)
+        s_panelDbg.panelH=rw->Size.y;
+        s_panelDbg.userSized=s_panelUserSized;
+    }
+    // (#15094-6) 失焦一次性请求: 把显示序第一个(栈索引最大)选中图层滚动居中
+    {
+        const bool focused=ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        if(s_panelWasFocused&&!focused&&s_centerSelIdx<0){
+            for(int i=(int)ctx.layers.size()-1;i>=0;i--)
+                if(ctx.isLayerSelected(i)){ s_centerSelIdx=i; break; }
+        }
+        s_panelWasFocused=focused;
+    }
     // (#15007-3/#2951) 每帧幂等兜底重编号: 任何改变图层栈序/增删/页归属的入口
     // (含未被覆盖的边角路径)在面板显示前一帧自愈 — 插入页 id 连续化/锚链/名
     // 前缀与栈序一致; 幂等(无变化零写)。UI 行名每帧直读 layer->name。
@@ -7640,8 +7740,8 @@ static void renderRightPanel(){
                 }
             }
         }
-        // (#2755/#13502) 显式撑宽内容: Dummy占满按钮行总宽, AlwaysAutoResize必然纳入
-        //   → 最后一个按钮(删除图层)不再因宽度反馈缺失被ItemAdd裁掉
+        // (#2755/#13502) 显式撑宽内容: Dummy占满按钮行总宽 → 最后一个按钮
+        //   (删除图层)不因宽度反馈缺失被ItemAdd裁掉(#15094-1 后面板宽度由 pw 显式给定)
         ImGui::Dummy(ImVec2(kTopBtns*bw+(kTopBtns-1)*2.f,0));
         ImGui::PopID();
     }
@@ -7682,20 +7782,33 @@ static void renderRightPanel(){
         }
     }
 
-    // (#15076-6) 图层列表独立滚动区: 顶部按钮行固定, 仅列表滚动。
-    // child 高度自适应内容(AutoResizeY), 上限=窗口高度上限(屏80%)减已用高度;
-    // 封顶后内部出滚动条 — 手势泵/拖拽/点击分发作用于child(其Scroll)
-    {
-        float maxListH=g_viewer.screenH*0.8f-ImGui::GetCursorPosY()
-                      -ImGui::GetStyle().WindowPadding.y;
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0.f,0.f),
-            ImVec2(FLT_MAX,std::max(uiPx(60),maxListH)));
-        ImGui::BeginChild("##layerScroll",ImVec2(0.f,0.f),ImGuiChildFlags_AutoResizeY);
-    }
+    // (#15094-1/2) 面板高度固定(默认=图片显示高度, 可拖拽改高), 列表区填满
+    // 剩余高度减去底部手柄条并在内部滚动 — 顶部按钮行固定不滚(#15076-6 语义不变)
+    ImGui::BeginChild("##layerScroll",ImVec2(0.f,std::max(uiPx(40),ImGui::GetContentRegionAvail().y-gripH)));
     ImGuiWindow*lw=ImGui::GetCurrentWindow(); // thumbSize/statusBtnSize 已在面板宽度处定出(=列表child窗口)
-    // ── 触摸式滚动手势泵: 拖动跟手+惯性; 长按armed才可拖拽重排序 ──
+    // ── 手势泵: 短按竖向位移=滚动跟手+惯性; 长按 armed 后再位移=图层拖动 ──
     lstGesturePump(lw,ImGui::GetTime());
-    const bool lstScrollable=lw->ScrollMax.y>0.5f;
+    // (#15094) 自动化快照(本帧泵后即时值): 按下/跟手滚动/长按armed/拖动
+    s_panelDbg.pressed=s_lst.pressed;
+    s_panelDbg.scrollActive=s_lst.active;
+    s_panelDbg.dragMode=s_lst.dragMode;
+    s_panelDbg.armed=s_lstRowArmed;
+    s_panelDbg.dragFrom=s_lst.dragFrom;
+    // (#15094-4) 图层拖动收尾: 按上一帧算出的目标栈索引移动(锁定层拒绝=toast)
+    if(!s_lst.pressed&&s_lst.dragCommit){
+        s_lst.dragCommit=false;
+        const int from=s_lst.dragFrom,to=s_ldTo;
+        s_lst.dragFrom=-1; s_ldTo=-1;
+        if(from>=0&&to>=0&&from!=to){
+            if(layerMoveOK(ctx,from,to)){
+                ctx.moveLayer(from,to,ImGui::GetIO().KeyCtrl);
+                pushHistorySnapshot();
+                g_viewer.needsUpdate=true;
+            } else g_viewer.showToast(_("该图层无法移动位置"));
+        }
+    }
+    // 本帧图层行采集(拖动指示线槽位/失焦居中定位共用, 文档显示序 顶→底)
+    s_ldDisp.clear(); s_ldTop.clear(); s_ldBot.clear();
     // 手势释放帧: 执行延迟的行点击(选中/可见性/锁定/动画帧)
     if(!s_lst.pressed&&s_lst.clickRow>=0){
         if(s_lst.suppressClick){
@@ -7907,7 +8020,6 @@ static void renderRightPanel(){
         s_lst.clickCtrl=s_lst.clickShift=false;
         s_lst.suppressClick=false;
     }
-    static int s_dragLayerIdx=-1;
     static int s_ctxMenuLayerIdx=-1; // 右键菜单目标图层
     bool openLayerCtxMenu=false;     // 本帧右键请求(循环后窗口级OpenPopup)
     // (#15076-3) 自动展开集: 显示页 ∪ 有可见层的页 ∪ 有选中层的页(必须展开);
@@ -7994,7 +8106,7 @@ static void renderRightPanel(){
         bool _onAfBtn  = ctx.animMode&&mp.x>=_afTL.x&&mp.x<=_afBR.x&&mp.y>=_afTL.y&&mp.y<=_afBR.y;
         bool _onLnkBtn = mp.x>=_lnkTL.x&&mp.x<=_lnkBR.x&&mp.y>=_lnkTL.y&&mp.y<=_lnkBR.y;
 
-        // ── 触摸手势: 按下即锁存手势状态(拖动=滚动, 长按=可重排序) ──
+        // ── 触摸手势: 按下即锁存(短按拖动=滚动, 长按 armed 后位移=图层拖动) ──
         if(rowClicked && !s_lst.pressed){
             s_lst.pressed=true;
             s_lst.active=false;
@@ -8003,6 +8115,8 @@ static void renderRightPanel(){
             s_lst.pressScroll=lw->Scroll.y;
             s_lst.hist.clear();
             s_lstRowArmed=false;
+            s_lst.dragFrom=-1;
+            s_panelDbg.followCnt=0; s_panelDbg.lastTarget=-1.f;  // 诊断计数随新按下复位
             s_lstFlingVel=0.f; // new press kills fling
         }
         // 点击延迟到释放执行(滚动手势会吞掉) — 记录意图
@@ -8015,28 +8129,22 @@ static void renderRightPanel(){
             else if(_onLnkBtn)  s_lst.clickKind=4;
             s_lst.clickCtrl=ImGui::GetIO().KeyCtrl;
             s_lst.clickShift=ImGui::GetIO().KeyShift;
+            // (#15094-4) 拖动源: 仅行主体(非图标按钮)长按后可拖动重排序
+            s_lst.dragFrom=(s_lst.clickKind==0)?i:-1;
         }
         // release 判定: 按下时的行释放时仍悬停 → 释放帧由上方统一执行/吞掉
         (void)rowReleased;
-
-        // 拖拽重排序 — 列表可滚动时需长按 armed 才允许拖起(与滚动手势区分)
-        if(lstRowDndAllowed(lstScrollable) &&
-           ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
-            s_dragLayerIdx=i;
-            // 拖拽开始 → 取消延迟点击(否则松手后会误选旧行)
-            s_lst.clickRow=-1;
-            int payload=i;
-            ImGui::SetDragDropPayload("LAYER_REORDER",&payload,sizeof(int));
-            ImGui::Text("%s",layer->name.c_str());
-            ImGui::EndDragDropSource();
-        }
-        if(ImGui::BeginDragDropTarget()){
-            if(const ImGuiPayload*pl=ImGui::AcceptDragDropPayload("LAYER_REORDER")){
-                int fromIdx=*(const int*)pl->Data;
-                // (#2944 规则2) Ctrl按住=跨页重组(归宿=目标图层页, 不产生新页)
-                if(fromIdx!=i){ctx.moveLayer(fromIdx,i,ImGui::GetIO().KeyCtrl);pushHistorySnapshot();}
-            }
-            ImGui::EndDragDropTarget();
+        // (#15094-4) 不再把图层行作为 ImGui 拖放目标: 长按拖动由自绘指示线定位。
+        // 采集行矩形(文档显示序 顶→底)供槽位/指示线计算与失焦居中定位。
+        s_ldDisp.push_back(i);
+        s_ldTop.push_back(rowStart.y);
+        s_ldBot.push_back(rowStart.y+rowH);
+        // (#15094-6) 失焦居中: 把该行滚到列表可视区中央(一次性, 消费后清除)
+        if(s_centerSelIdx==i){
+            const float visH=std::max(1.f,lw->Size.y);
+            const float cY=rowStart.y-lw->Pos.y+lw->Scroll.y+rowH*0.5f;
+            ImGui::SetScrollY(lw,std::clamp(cY-visH*0.5f,0.f,lw->ScrollMax.y));
+            s_centerSelIdx=-1;
         }
         // 右键: 打开图层上下文菜单 (未选中则先选中该图层)
         // 注意: 循环内处于PushID(i)作用域, OpenPopup的ID会混入行ID导致
@@ -8058,12 +8166,19 @@ static void renderRightPanel(){
             wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
                 IM_COL32(60,60,70,120),3.f,1.f,0);
         }
-        // 长按armed的行(可拖拽重排序)蓝色呼吸高亮提示
-        if(s_lstRowArmed&&s_lst.pressed&&s_lst.pressX>=rowStart.x&&s_lst.pressX<=rowStart.x+contentW
+        // (#15094-4) 长按行高亮: armed=蓝色呼吸(提示可拖), 拖动中=橙色框+淡底
+        if(s_lst.pressed&&s_lst.pressX>=rowStart.x&&s_lst.pressX<=rowStart.x+contentW
            &&s_lst.pressY>=rowStart.y&&s_lst.pressY<=rowStart.y+rowH){
-            float pulse=0.5f+0.5f*sinf((float)ImGui::GetTime()*6.f);
-            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
-                IM_COL32(80,150,255,(int)(120+100*pulse)),3.f,2.f,0);
+            if(s_lst.dragMode&&s_lst.dragFrom==i){
+                wdl->AddRectFilled(rowStart,{rowStart.x+contentW,rowStart.y+rowH},
+                                   IM_COL32(255,152,0,70),3.f);
+                wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+                             kDropIndCol,3.f,2.5f,0);
+            } else if(s_lstRowArmed){
+                float pulse=0.5f+0.5f*sinf((float)ImGui::GetTime()*6.f);
+                wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+                    IM_COL32(80,150,255,(int)(120+100*pulse)),3.f,2.f,0);
+            }
         }
 
         // 可见性按钮 (检测鼠标是否在可见性按钮区域, 不触发选中)
@@ -8279,6 +8394,7 @@ static void renderRightPanel(){
                 s_lst.pressScroll=lw->Scroll.y;
                 s_lst.hist.clear();
                 s_lstRowArmed=false;
+                s_lst.dragFrom=-1;   // (#15094-4) 页行不可作为图层拖动源
                 s_lstFlingVel=0.f;
             }
             if(rowClicked&&s_lst.clickRow<0){
@@ -8399,6 +8515,11 @@ static void renderRightPanel(){
         for(int i=(int)ctx.layers.size()-1;i>=0;i--)renderLayerRow(i);
     }
 
+    // (#15094-6) 居中请求若目标行本帧未渲染(页折叠等) → 放弃, 不悬挂到将来
+    if(s_centerSelIdx>=0&&
+       std::find(s_ldDisp.begin(),s_ldDisp.end(),s_centerSelIdx)==s_ldDisp.end())
+        s_centerSelIdx=-1;
+
     // ── 棋盘格背景伪图层行 (在最底部, 带可见性按钮) ──
     // 可见性按钮外区域鼠标透穿(用Dummy代替InvisibleButton)
     {
@@ -8437,7 +8558,95 @@ static void renderRightPanel(){
         if(visHover)uiTip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
         ImGui::Dummy(ImVec2(0,0));
     }
+    // ── (#15094-4) 长按图层拖动的目标位置指示线(橙色高亮, 含首尾) ──
+    // 槽位=指示线上方的图层行数: 鼠标落在某行上半→该行顶边, 下半→该行底边;
+    // 列表首行上方/末行下方→首前/尾后。同时折算 moveLayer 目标栈索引。
+    if(s_lst.dragMode&&!s_ldDisp.empty()){
+        const ImVec2& mp=ImGui::GetIO().MousePos;
+        const int n=(int)s_ldDisp.size();
+        int slot=n; float lineY=s_ldBot[n-1];
+        if(mp.y<s_ldTop[0]){ slot=0; lineY=s_ldTop[0]; }
+        else{
+            for(int k=0;k<n;k++){
+                if(mp.y<s_ldTop[k]){ slot=k; lineY=s_ldTop[k]; break; }
+                if(mp.y<=s_ldBot[k]){
+                    if(mp.y<(s_ldTop[k]+s_ldBot[k])*0.5f){ slot=k; lineY=s_ldTop[k]; }
+                    else { slot=k+1; lineY=s_ldBot[k]; }
+                    break;
+                }
+            }
+        }
+        s_ldSlot=slot; s_ldLineY=lineY;
+        s_ldTo=ldSlotToStackIdx(s_ldDisp,slot,s_lst.dragFrom,(int)ctx.layers.size());
+        s_panelDbg.slot=s_ldSlot; s_panelDbg.to=s_ldTo;
+        const float pad=ImGui::GetStyle().WindowPadding.x;
+        const float x0=lw->Pos.x+pad, x1=lw->Pos.x+lw->Size.x-pad;
+        ImDrawList*dl=ImGui::GetWindowDrawList();
+        dl->AddLine({x0,lineY},{x1,lineY},IM_COL32(255,152,0,90),uiPx(9)); // 光晕
+        dl->AddLine({x0,lineY},{x1,lineY},kDropIndCol,uiPx(3));            // 主线
+        const float tri=uiPx(5);
+        dl->AddTriangleFilled({x0,lineY-tri},{x0,lineY+tri},{x0+tri*2,lineY},kDropIndCol);
+        dl->AddTriangleFilled({x1,lineY-tri},{x1,lineY+tri},{x1-tri*2,lineY},kDropIndCol);
+    } else if(!s_lst.pressed){ s_ldSlot=-1; s_ldLineY=-1e9f; s_ldTo=-1;
+                               s_panelDbg.slot=-1; s_panelDbg.to=-1; }
+    // (#15094) 自动化快照: 列表可视高度与滚动位置(供验收断言居中/手势滚动)
+    s_panelDbg.listH=lw->Size.y;
+    s_panelDbg.listTop=lw->Pos.y;
+    s_panelDbg.scrollY=lw->Scroll.y;
+    s_panelDbg.scrollMax=lw->ScrollMax.y;
+    // 行几何(顶行顶边/行高/行顶间距)与显示序 — 自动化按 k 精确定位鼠标坐标
+    if(s_ldDisp.size()>=2){
+        s_panelDbg.rowTop0=s_ldTop[0];
+        s_panelDbg.rowH=s_ldBot[0]-s_ldTop[0];
+        s_panelDbg.rowStep=s_ldTop[1]-s_ldTop[0];
+        s_panelDbg.disp=s_ldDisp;
+    } else {
+        s_panelDbg.rowTop0=s_ldDisp.empty()?0.f:s_ldTop[0];
+        s_panelDbg.rowH=s_ldDisp.empty()?0.f:s_ldBot[0]-s_ldTop[0];
+        s_panelDbg.rowStep=s_panelDbg.rowH;
+        s_panelDbg.disp=s_ldDisp;
+    }
     ImGui::EndChild();   // (#15076-6) 图层列表滚动区结束(顶部按钮行固定不滚)
+
+    // (#15094-4) 拖动 ghost: 被拖图层名跟随指针(前景层, 不受列表裁切)
+    if(s_lst.dragMode&&s_lst.dragFrom>=0&&s_lst.dragFrom<(int)ctx.layers.size()){
+        Layer*gl=ctx.layers[s_lst.dragFrom].get();
+        if(gl){
+            ImDrawList*fd=ImGui::GetForegroundDrawList();
+            const float gw=std::max(uiPx(120),ImGui::CalcTextSize(gl->name.c_str()).x+uiPx(20));
+            const float gh=ImGui::GetFrameHeight()+uiPx(6);
+            const ImVec2 gp={ImGui::GetIO().MousePos.x+uiPx(12),
+                             ImGui::GetIO().MousePos.y-gh*0.5f};
+            fd->AddRectFilled(gp,gp+ImVec2(gw,gh),IM_COL32(30,30,36,235),uiPx(4));
+            fd->AddRect(gp,gp+ImVec2(gw,gh),kDropIndCol,uiPx(4),1.5f);
+            fd->AddText({gp.x+uiPx(8),gp.y+(gh-ImGui::GetTextLineHeight())*0.5f},
+                        mpTextHi(255),gl->name.c_str());
+        }
+    }
+
+    // (#15094-2) 底部高度调节条: 按住上下拖改变面板高度(记忆为用户高度)。
+    // ImGui 原生四边 resize 的 hover 会被填满底边的列表 child 抢走
+    // (ItemHoverable 要求 HoveredWindow==本窗口), 故显式给出手柄;
+    // 顶边/标题栏边缘的原生 resize 仍然可用。
+    {
+        ImVec2 gp=ImGui::GetCursorScreenPos();
+        float gw=ImGui::GetContentRegionAvail().x;
+        ImGui::InvisibleButton("##layerResizeGrip",ImVec2(gw,gripH));
+        bool gHov=ImGui::IsItemHovered(), gAct=ImGui::IsItemActive();
+        bool gJust=ImGui::IsItemActivated();     // 起拖帧: 基准=当前高度(该帧MouseDelta是跳变, 不累加)
+        if(gHov||gAct) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        if(gJust) s_panelUserH=ImGui::GetWindowSize().y;
+        if(gAct&&!gJust){
+            s_panelUserSized=true;
+            s_panelUserH=std::clamp(s_panelUserH+ImGui::GetIO().MouseDelta.y,minH,maxH);
+        }
+        ImDrawList*rdl=ImGui::GetWindowDrawList();
+        const float cy=gp.y+gripH*0.5f, half=std::min(gw*0.3f,uiPx(34));
+        ImU32 rcol=gAct?kDropIndCol:(gHov?eIcHi(220):eIc(130));
+        for(int r=-1;r<=1;r++)
+            rdl->AddLine({gp.x+gw*0.5f-half,cy+r*uiPx(3)},{gp.x+gw*0.5f+half,cy+r*uiPx(3)},rcol,uiPx(1.6f));
+        if(gHov)uiTip("%s",_("拖动改变高度"));
+    }
 
     // ── 图层右键菜单 (需求#2734-7) ──
     // 窗口级OpenPopup(与BeginPopup同ID作用域), 在列表child外执行

@@ -57,6 +57,8 @@
 #include "viewer.h"
 #include "font_registry.h"   // (#2947) text_edit 字体名→文件路径查询
 #include "photo_editor/editor_text.h"   // (#15007) get_pixels 文本层惰性bake
+#include "photo_editor/editor_ui.h"     // (#15094) getRightPanelState/getLayerPanelDbg
+#include "panel_snap.h"                 // (#15094) imageRect(面板高度对齐验收)
 #include "main_dispatch.h"
 #include "log.h"
 #ifdef _WIN32
@@ -417,6 +419,25 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 j["layerCount"] = (int)ctx.layers.size();
                 // (#2952 T2 验收) 选中集快照(点击文本断言"图层选中不变")
                 j["selected"] = ctx.getSelectedIndices();
+                // (#15094) 图层面板验收快照: 面板矩形/高度与图片显示高度对照、
+                // 列表滚动位置、长按拖动模式与目标槽位(自动化断言用)
+                {
+                    auto ps = editor::getRightPanelState();
+                    auto lp = editor::getLayerPanelDbg();
+                    float il, it, ir, ib; psnap::imageRect(il, it, ir, ib);
+                    j["layerPanel"] = {
+                        {"x", ps.pos_x}, {"y", ps.pos_y}, {"w", ps.w}, {"h", ps.h},
+                        {"imgH", ib - it},
+                        {"scrollY", lp.scrollY}, {"scrollMax", lp.scrollMax},
+                        {"listTop", lp.listTop}, {"listH", lp.listH},
+                        {"rowTop0", lp.rowTop0}, {"rowH", lp.rowH}, {"rowStep", lp.rowStep},
+                        {"disp", lp.disp},
+                        {"dragMode", lp.dragMode}, {"armed", lp.armed},
+                        {"pressed", lp.pressed}, {"scrollActive", lp.scrollActive},
+                        {"dragFrom", lp.dragFrom},
+                        {"followCnt", lp.followCnt}, {"lastTarget", lp.lastTarget},
+                        {"slot", lp.slot}, {"to", lp.to}, {"userSized", lp.userSized}};
+                }
                 // (#2944/#14960) 页归属状态: 工程入口页/源页数/当前显示页(RPC核对用)
                 j["pdfEditPage"] = ctx.pdfEditPage;
                 j["pdfSourcePages"] = ctx.pdfSourcePages;

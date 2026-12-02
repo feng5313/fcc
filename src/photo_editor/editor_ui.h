@@ -61,6 +61,21 @@ struct PanelState {
 PanelState getLeftPanelState();
 PanelState getRightPanelState();
 
+// (#15094) 图层面板自动化状态快照(验收用): 面板/列表尺寸、滚动位置、
+// 长按拖动模式与目标槽位、用户拖高记忆标记。
+struct LayerPanelDbg {
+    float panelH=0, listH=0, scrollY=0, scrollMax=0;
+    float listTop=0;                          // 列表child窗口顶边(屏幕像素)
+    float rowTop0=0, rowH=0, rowStep=0;    // 首个图层行顶边/行高/行顶间距(屏幕像素)
+    std::vector<int> disp;                // 本帧显示的图层行栈索引(文档序 顶→底)
+    bool  pressed=false, scrollActive=false;  // 按下锁存 / 跟手滚动手势进行中
+    bool  dragMode=false, armed=false, userSized=false;
+    int   slot=-1, to=-1, dragFrom=-1;
+    int   followCnt=0;              // 跟手滚动分支执行次数(诊断)
+    float lastTarget=-1.f;          // 最近一次滚动目标值(诊断)
+};
+LayerPanelDbg getLayerPanelDbg();
+
 // 退出保存确认对话框标志 (settings_ui.cpp也需要访问)
 extern bool s_showSaveDialog;
 
