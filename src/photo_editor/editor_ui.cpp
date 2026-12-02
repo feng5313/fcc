@@ -7871,6 +7871,23 @@ static std::string layerNameDisplay(const std::string& name){
     return name.substr(0,i)+"\xE2\x80\xA6"; // "…"
 }
 
+// (#2989/#15200) 名区按可用宽二次截断: 逐 UTF-8 码点累量文字宽, 放不下则截断补
+// 省略号… — 保证图层名永不覆盖行右端链接(多选)图标(缩进子层/页前缀挤占时自适应)。
+static std::string layerNameFitWidth(const std::string& s, float maxW){
+    if(maxW<=0.f) return std::string();
+    if(ImGui::CalcTextSize(s.c_str()).x<=maxW) return s;
+    static const std::string ell="\xE2\x80\xA6"; // "…"
+    const float ellW=ImGui::CalcTextSize(ell.c_str()).x;
+    size_t i=0,cut=0;
+    while(i<s.size()){
+        uint8_t b=(uint8_t)s[i];
+        size_t step=(b<0x80)?1:(b>=0xF0)?4:(b>=0xE0)?3:(b>=0xC0)?2:1;
+        if(ImGui::CalcTextSize(s.substr(0,i+step).c_str()).x+ellW>maxW)break;
+        i+=step; cut=i;
+    }
+    return s.substr(0,cut)+ell;   // cut=0(极窄)=仅省略号
+}
+
 static void renderRightPanel(){
     auto&ctx=editorCtx();
     // (#2745) 图层面板每帧渲染前自愈选中状态: 剔除越界索引/以集合为准校准activeLayerIdx
@@ -7890,15 +7907,27 @@ static void renderRightPanel(){
     pw=std::max(pw, kTopBtns*bw+(kTopBtns-1)*2.f+ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
     // (#2757/#13503) 图层名称长度纳入宽度下限: 行宽=状态按钮(×2, 动画模式再+1)+缩略图
     //   +最长显示名文字(截断后实宽)+右端链接图标位; 同样留安全余量。
+    // (#2989/#15200) 口径修正: ①量"行实际显示串"— 层名无页前缀时行会前置 "P{n} "
+    //   (#14960/#15074), 旧口径只量 layer->name 使前缀宽漏计; ②组内子层行缩进
+    //   (renderGroupChildren uiPx(20))把文字起点右移而链接图标仍在面板右缘, 旧口径
+    //   未含缩进 → 长名/缩进子层覆盖链条图标(风主实测)。
     float nameW=0.f;
     for(auto&l:ctx.layers){
         if(!l)continue;
-        nameW=std::max(nameW,ImGui::CalcTextSize(layerNameDisplay(l->name).c_str()).x);
+        std::string show=(l->page>=0 && layerPageFromName(l->name)<0)
+                         ? layerPagePrefix(l->page)+l->name : l->name;
+        nameW=std::max(nameW,ImGui::CalcTextSize(layerNameDisplay(show).c_str()).x);
     }
     float rowCells=statusBtnSize+2+statusBtnSize+2+(ctx.animMode?statusBtnSize+2.f:0.f)
                   +thumbSize+4;
-    pw=std::max(pw, rowCells+nameW+statusBtnSize+2.f
+    const float childIndent=(ctx.hasPageStructure()||ctx.animMode)?uiPx(20):0.f;
+    pw=std::max(pw, rowCells+childIndent+nameW+statusBtnSize+uiPx(6)
                   +ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12));
+    // (#2989/#15200) 上限: 长名不再无限撑宽面板(字号放大时尤甚), 超上限的行名由
+    // layerNameFitWidth 按可用宽截断补省略号; 按钮行最小宽始终保留。
+    pw=std::min(pw, std::max(kTopBtns*bw+(kTopBtns-1)*2.f
+                             +ImGui::GetStyle().WindowPadding.x*2.f+uiPx(12),
+                             g_viewer.screenW*0.5f));
 
     // (#15094-1/2) 高度策略: 默认对齐图片显示高度(不再按图层数量自适应);
     // 用户用 grip/边缘拖拽改高后记忆(会话期保持, 不再跟随图片)。
@@ -8797,6 +8826,7 @@ static void renderRightPanel(){
         }
 
         // 图层名称: (#2757/#13503) 最多显示12个字符(超长截断补省略号), 完整名见行内改名输入框(#15194删行tooltip)
+        // (#2989/#15200) 在此之上再按名区可用宽二次截断 → 永不覆盖行右端链接(多选)图标
         // (#2791/#13681) 行内改名: 编辑中本行的名字文本直接变输入框(菜单/F2触发)
         float textX=thumbBR.x+4;
         bool renamingRow = (s_renameLayerIdx==i&&layer);
@@ -8804,7 +8834,10 @@ static void renderRightPanel(){
             ImVec2 cur=ImGui::GetCursorPos();   // 备份行布局光标(InputText手动定位)
             float ih=ImGui::GetFrameHeight();
             ImGui::SetCursorScreenPos({textX,rowStart.y+(thumbSize-ih)*0.5f});
-            ImGui::SetNextItemWidth(std::max(60.f,ImGui::GetContentRegionAvail().x-4.f));
+            // (#2989/#15200) 输入框宽=名区可用宽(链接图标左缘-文字起点-间隙):
+            // 旧口径 GetContentRegionAvail() 在整行 InvisibleButton 之后≈0 → 恒退化
+            // 到最小 60px，长名无法编辑；且不预留链接位时输入框同样盖住链条图标
+            ImGui::SetNextItemWidth(std::max(uiPx(60.f),_lnkTL.x-textX-uiPx(6)));
             if(s_renameJustStarted)ImGui::SetKeyboardFocusHere(0); // 首帧自动聚焦
             bool entered=ImGui::InputText("##layerRenameInline",s_renameBuf,
                 sizeof(s_renameBuf),
@@ -8826,6 +8859,10 @@ static void renderRightPanel(){
             std::string showName = (layer->page >= 0 && layerPageFromName(layer->name) < 0)
                 ? layerPagePrefix(layer->page) + layer->name : layer->name;
             std::string dispName=layerNameDisplay(showName);
+            // (#2989/#15200) 名区二次自适应截断: 可用宽=链接图标左缘-文字起点-间隙,
+            // 超宽按码点截断补省略号 → 长名(缩进子层/带页前缀/面板被上限压缩)不再
+            // 覆盖行右端链条(多选)图标
+            dispName=layerNameFitWidth(dispName,_lnkTL.x-textX-uiPx(6));
             const char* nameBuf=dispName.c_str();
             float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
             wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
@@ -9020,6 +9057,8 @@ static void renderRightPanel(){
                 // (#15109) 无层页兜底: PDF 真实页=真实页号; 其余(普通工程/插入页)=显示序
                 if(label.empty())label="P"+std::to_string((pg>=0&&pg<ctx.pdfSourcePages)?pg+1:ord);
             }
+            // (#2989/#15200) 组名同款名区自适应截断: 可用宽=链接图标左缘-文字起点-间隙
+            label=layerNameFitWidth(label,_lnkTL.x-textX-uiPx(6));
             float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
             wdl->AddText(nullptr,0,{textX,textY},
                          isCur?mpTextHi(255):mpText(255),label.c_str());
