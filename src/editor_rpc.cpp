@@ -2512,27 +2512,31 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         return true;
     }
 
-    // ---- transform: 全图旋转/翻转(画布设置面板同款功能) ----
+    // ---- transform: 画布旋转/翻转标记 (#2957 #15067/#15125; 与画布面板按钮/快捷键
+    // 同款入口) mode: rotate90 | flip_h | flip_v | reset。数据像素不变换,
+    // 翻转按当前显示画面折算(90°/270°下 flip_h 仍是左右镜像) ----
     if (!strcmp(op, "transform")) {
         std::string mode = args.value("mode", "");
-        if (mode != "rotate90" && mode != "flip_h") {
-            out["error"] = "transform: mode must be 'rotate90' or 'flip_h'";
+        if (mode != "rotate90" && mode != "flip_h" && mode != "flip_v" && mode != "reset") {
+            out["error"] = "transform: mode must be 'rotate90'/'flip_h'/'flip_v'/'reset'";
             return true;
         }
-        bool rot = (mode == "rotate90");
+        bool rot = mode == "rotate90", fh = mode == "flip_h", fv = mode == "flip_v";
         json r = mainThreadSync<json>(
-            [rot] {
+            [rot, fh, fv] {
                 if (!editor::isEditorActive())
                     return json{{"error", "transform: editor not active"}};
-                int w0 = editor::editorCtx().canvasW, h0 = editor::editorCtx().canvasH;
-                if (rot) editor::editorRotateCanvas90();
-                else     editor::editorFlipCanvasH();
                 auto& ctx = editor::editorCtx();
+                if (rot) editor::editorCanvasRotateCW();
+                else if (fh) editor::editorCanvasFlipH();
+                else if (fv) editor::editorCanvasFlipV();
+                else editor::editorCanvasResetOrient();
+                g_viewer.needsUpdate = true;
                 return json{{"ok", true},
-                            {"mode", rot ? "rotate90" : "flip_h"},
-                            {"canvasBefore", {w0, h0}},
-                            {"canvasAfter", {ctx.canvasW, ctx.canvasH}},
-                            {"layerCount", (int)ctx.layers.size()}};
+                            {"canvas", {ctx.canvasW, ctx.canvasH}},
+                            {"canvasOrient", {{"rot", ctx.canvasRot},
+                                              {"flipH", ctx.canvasFlipH},
+                                              {"flipV", ctx.canvasFlipV}}}};
             },
             json());
         out = std::move(r);

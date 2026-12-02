@@ -562,6 +562,15 @@ struct ViewerState {
 
 extern ViewerState g_viewer;
 
+// (#2957 #15089) 图片显示区域AABB — 单一权威口径(屏幕像素, 左上原点, 未clamp屏内)。
+// 编辑器激活: 画布屏幕rect(含文档画布旋转/翻转标记 + 编辑视图变换);
+// 看图态: viewer旋转包围盒。所有"显示区域"消费者共用 — F11截屏/录屏/缩略图裁切
+// (capture_recorder)、viewer.imgRect(env)、窗口区域与命中区(platform_win32)、
+// 面板吸附(panel_snap)。各处重复公式只读 v.rotation, 而编辑态标记在
+// ctx.canvasRot(v.rotation 恒0) → 旋转文档按未旋转矩形裁切 = 画面/截图残缺。
+// 定义在 renderer.cpp(需 editor.h)。false=无有效尺寸(未加载图片)。
+bool viewerImageAreaScreen(float& l, float& t, float& r, float& b);
+
 // 文件对话框初始目录 — 当前查看/编辑图片所在目录
 // 编辑模式优先编辑对象路径(editorCtx().sourceImagePath), 否则看图当前图片。
 // 返回UTF-8目录路径(带尾分隔符去除; 空=未知→对话框用系统默认)。

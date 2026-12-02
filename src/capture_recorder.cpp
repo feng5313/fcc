@@ -204,20 +204,15 @@ void swapBGRAtoRGBA(uint8_t* d, size_t n) {
     for (size_t i = 0; i < n; i++) std::swap(d[i * 4], d[i * 4 + 2]);
 }
 
-// 图片显示区域(屏幕像素, 左上原点) — env viewer.imgRect/platform_win32 命中区
-// 同源公式(旋转包围盒, clamp屏内); false=未加载图片。#2304: 截图/录屏抓此区域
+// 图片显示区域(屏幕像素, 左上原点, clamp屏内) — (#2957 #15089) 统一走
+// viewerImageAreaScreen(viewer.h): 编辑器态=画布屏幕rect(含文档画布旋转/翻转标记),
+// 看图态=viewer旋转包围盒。原自带公式只读 v.rotation(编辑态恒0, 标记在
+// ctx.canvasRot) → 旋转文档 F11截屏/录屏帧/缩略图按未旋转矩形裁切=残缺。
 bool imageArea(int& x, int& y, int& w, int& h) {
     auto& v = g_viewer;
-    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return false;
-    float cx = v.screenW * 0.5f + v.offsetX;
-    float cy = v.screenH * 0.5f + v.offsetY;
-    float hw = v.baseW * v.scale * 0.5f;
-    float hh = v.baseH * v.scale * 0.5f;
-    float rad = v.rotation * 3.14159265f / 180.0f;
-    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
-    float bw = hw * c + hh * s, bh = hw * s + hh * c;
-    float x1 = cx - bw, y1 = cy - bh;
-    float fw2 = bw * 2.0f, fh2 = bh * 2.0f;
+    float l, t, r, b;
+    if (!viewerImageAreaScreen(l, t, r, b)) return false;
+    float x1 = l, y1 = t, fw2 = r - l, fh2 = b - t;
     if (x1 < 0.0f) { fw2 += x1; x1 = 0.0f; }
     if (y1 < 0.0f) { fh2 += y1; y1 = 0.0f; }
     if (x1 + fw2 > v.screenW) fw2 = v.screenW - x1;

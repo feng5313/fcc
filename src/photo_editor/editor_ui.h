@@ -16,10 +16,6 @@ void editorSyncGpuPixels();
 // 编辑前烘焙: 图层有实时调色参数时把GPU调色结果固化到pixels并清除参数
 // (需求#2734-6, 编辑所见即所得; 剪切/粘贴/删除等像素修改前必须调用)
 void bakeAdjustForEdit(Layer* l);
-// 全图旋转/翻转(画布设置面板按钮与RPC共用): 以当前状态为基准变换
-// 所有图层像素/mask/curve锚点/图层offset·rotation·scale/选区, 并入undo历史
-void editorRotateCanvas90();   // 顺时针旋转90度(画布宽高互换)
-void editorFlipCanvasH();     // 水平翻转(左右镜像)
 // 画布设置"应用"(画布设置面板按钮与RPC共用): 全图层适配新画布尺寸
 // scaleOriginal=true → GPU Lanczos3重采样(editorGpuResizeRGBA/Mask);
 // false → 按九宫格锚点平移/裁剪。两阶段(先全部重采样成功再统一提交, 原子)

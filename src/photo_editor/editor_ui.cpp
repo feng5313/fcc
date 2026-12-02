@@ -4581,146 +4581,6 @@ static void layerWarpAffine(const Layer* l, float outL2C[6], float outC2L[6]){
     outC2L[3]=-s/sy;     outC2L[4]=c/sy;  outC2L[5]=lcy-(l->offsetX+lcx)*outC2L[3]-(l->offsetY+lcy)*outC2L[4];
 }
 
-// ============================================================================
-// 全图旋转/翻转 (画布设置面板按钮与RPC共用) — 以当前状态为基准:
-// GPU调色像素/图层offset/rotation/scale变换/curve锚点/选区 全部跟随变换,
-// undo入历史。旋转90度=顺时针, 画布宽高互换; 水平翻转=左右镜像。
-// 变换推导(屏幕坐标y向下, Q=顺时针90°, F=x镜像):
-//   Q·R(r)·S(sx,sy)·Q⁻¹ = R(r)·S(sy,sx);  F·R(r)·F⁻¹ = R(-r);  F·S·F⁻¹ = S
-//   图层中心: 旋转 C'=(H-Cy,Cx); 镜像 C'=(W-Cx,Cy)
-// ============================================================================
-void editorRotateCanvas90(){
-    auto&ctx=editorCtx();
-    editorSyncGpuPixels(); // 背景层像素可能在GPU调色纹理中(pixels脱节) — 旋转前同步
-    int oldW=ctx.canvasW,oldH=ctx.canvasH;
-    bool anyCurve=false;
-    for(auto&l:ctx.layers){
-        if(l->isCurveLayer){
-            anyCurve=true;
-            // curve锚点(0-1归一化)顺时针旋转90°: (u,v)->(1-v,u)
-            for(auto&ca:l->curveAnchors)for(auto&pt:ca){float u=pt.x;pt.x=1.f-pt.y;pt.y=u;}
-            editorGradPointsRotate90(*l);   // (#2820/#14018) 渐变控制点同步
-            l->w=oldH;l->h=oldW;
-            l->texDirty=true;l->maskTexDirty=true;
-            l->invalidateDirtyRect();l->invalidateMaskDirtyRect();
-            l->releaseTexture();l->assignNewHistId();
-            continue;
-        }
-        int lw=l->w,lh=l->h;
-        if(lw>0&&lh>0&&(size_t)lw*lh*4==l->pixels.size()){
-            std::vector<uint8_t> np((size_t)lw*lh*4);
-            // 顺时针90°: 源(x,y) -> 新(行=x, 列=lh-1-y); 新图宽=lh, 高=lw
-            for(int y=0;y<lh;y++)for(int x=0;x<lw;x++)
-                memcpy(np.data()+((size_t)x*lh+(lh-1-y))*4, l->rowPtr(y)+(size_t)x*4,4);
-            l->pixels=std::move(np);
-        }
-        if(l->hasEraseMask()&&(size_t)lw*lh==l->eraseMask.size()){
-            std::vector<uint8_t> nm((size_t)lw*lh);
-            for(int y=0;y<lh;y++)for(int x=0;x<lw;x++)
-                nm[(size_t)x*lh+(lh-1-y)]=l->eraseMask[(size_t)y*lw+x];
-            l->eraseMask=std::move(nm);
-            l->maskTexDirty=true;l->invalidateMaskDirtyRect();
-        }
-        // 图层变换跟随旋转: 中心绕画布中心转90°(offsetX'=H-offsetY-h, offsetY'=offsetX);
-        // rotation不变(像素已旋转), scaleX/scaleY轴互换
-        float nox=(float)oldH-l->offsetY-(float)lh;
-        l->offsetY=l->offsetX;
-        l->offsetX=nox;
-        std::swap(l->scaleX,l->scaleY);
-        l->w=lh;l->h=lw;
-        l->texDirty=true;
-        l->invalidateDirtyRect();l->markFullChange();
-        l->releaseTexture();
-        l->assignNewHistId(); // 尺寸变化: undo走全量路径
-    }
-    // 选区mask同规则旋转(尺寸不符则直接重置); 顺时针: 新(行=x, 列=oldH-1-y)
-    if(ctx.selection.w==oldW&&ctx.selection.h==oldH&&!ctx.selection.isEmpty
-       &&(size_t)oldW*oldH==ctx.selection.mask.size()){
-        std::vector<uint8_t> nm((size_t)oldW*oldH);
-        for(int y=0;y<oldH;y++)for(int x=0;x<oldW;x++)
-            nm[(size_t)x*oldH+(oldH-1-y)]=ctx.selection.mask[(size_t)y*oldW+x];
-        ctx.selection.reset(oldH,oldW);
-        ctx.selection.mask=std::move(nm);
-        ctx.selection.isEmpty=false;
-        ++ctx.selection.version;
-    } else {
-        ctx.selection.reset(oldH,oldW);
-    }
-    if(anyCurve) syncOverlayFromCurveLayers();
-    ctx.canvasW=oldH;ctx.canvasH=oldW;
-    // 显示区跟随: 编辑器画布显示尺寸=g_viewer.baseW/baseH*scale(与canvasW无关),
-    // 旋转后画布宽高互换, 显示区必须同步互换 — 否则画布被塞进旧比例显示区非均匀拉伸变形;
-    // scale与平移不动: 像素密度与画布中心屏幕位置均保持
-    std::swap(g_viewer.baseW, g_viewer.baseH);
-    g_viewer.needsUpdate=true;
-    // 画布尺寸变了: 强制重建GPU调色基线; 且基线快照内容已过时(全图已旋转),
-    // 必须清path+销毁基线纹理强制下帧用新pixels重建 — 否则editorPreRenderAdjust
-    // 用旧基线覆盖GPU纹理, compositeLayers内editorSyncGpuPixels回读会毁掉旋转结果
-    invalidateAdjustBaseline();
-    ctx.markDirty();
-    pushHistorySnapshot();
-    // (#2893) 尺寸动态 → 稳定身份键
-    g_viewer.showToast(std::string(_("已旋转90度: "))+std::to_string(oldW)+"x"+std::to_string(oldH)
-                       +" → "+std::to_string(oldH)+"x"+std::to_string(oldW),
-                       g_config.toastDuration, kToastColDefault, "已旋转90度");
-    dbgPrint("[editor#2274] 旋转90度: %dx%d → %dx%d layers=%zu\n",
-             oldW,oldH,oldH,oldW,ctx.layers.size());
-}
-
-void editorFlipCanvasH(){
-    auto&ctx=editorCtx();
-    editorSyncGpuPixels(); // 翻转前同步GPU调色像素到CPU
-    int cw=ctx.canvasW,ch=ctx.canvasH;
-    bool anyCurve=false;
-    for(auto&l:ctx.layers){
-        if(l->isCurveLayer){
-            anyCurve=true;
-            for(auto&ca:l->curveAnchors)for(auto&pt:ca)pt.x=1.f-pt.x;
-            editorGradPointsFlip(*l,true);   // (#2820/#14018) 渐变控制点同步
-            continue; // curve层mask经s_curveMaskDirty重建
-        }
-        int lw=l->w,lh=l->h;
-        if(lw>0&&lh>0&&(size_t)lw*lh*4==l->pixels.size()){
-            for(int y=0;y<lh;y++){
-                uint8_t*r=l->rowPtr(y);
-                for(int x=0;x<lw/2;x++)for(int c=0;c<4;c++)std::swap(r[x*4+c],r[(lw-1-x)*4+c]);
-            }
-        }
-        if(l->hasEraseMask()&&(size_t)lw*lh==l->eraseMask.size()){
-            for(int y=0;y<lh;y++){
-                uint8_t*r=l->eraseMask.data()+(size_t)y*lw;
-                for(int x=0;x<lw/2;x++)std::swap(r[x],r[lw-1-x]);
-            }
-            l->maskTexDirty=true;l->invalidateMaskDirtyRect();
-        }
-        // 图层变换跟随镜像: 中心x镜像(offsetX'=W-offsetX-w), 旋转角取反
-        l->offsetX=(float)cw-l->offsetX-(float)lw;
-        l->rotation=-l->rotation;
-        l->texDirty=true;
-        l->markFullChange(); // 尺寸不变: undo走全层增量
-        l->releaseTexture();
-    }
-    // 选区mask镜像(尺寸不符则直接重置)
-    if(ctx.selection.w==cw&&ctx.selection.h==ch&&!ctx.selection.isEmpty
-       &&(size_t)cw*ch==ctx.selection.mask.size()){
-        for(int y=0;y<ch;y++){
-            uint8_t*r=ctx.selection.mask.data()+(size_t)y*cw;
-            for(int x=0;x<cw/2;x++)std::swap(r[x],r[cw-1-x]);
-        }
-        ++ctx.selection.version;
-    } else {
-        ctx.selection.reset(cw,ch);
-    }
-    if(anyCurve) syncOverlayFromCurveLayers();
-    g_viewer.needsUpdate=true;
-    // 全图内容已变: 调色基线快照过时, 强制下帧用翻转后pixels重建
-    // (同旋转: 否则旧基线经GPU管线覆盖→回读毁掉翻转结果)
-    invalidateAdjustBaseline();
-    ctx.markDirty();
-    pushHistorySnapshot();
-    g_viewer.showToast(_("已水平翻转"));
-    dbgPrint("[editor#2274] 水平翻转: %dx%d layers=%zu\n",cw,ch,ctx.layers.size());
-}
 
 // ── 烘焙辅助 (需求#2734-6: 多图层) ──
 // 确保共用临时纹理尺寸匹配(不符时重建)
@@ -5610,15 +5470,16 @@ static void renderInlinePanels(){
                 g_viewer.showToast(_("画布应用失败: GPU资源不足或尺寸超限"));
             }
         }
-        // ── 全图旋转/翻转: 以当前状态为基准(含GPU调色/图层变换)修改所有图层+画布 ──
+        // ── 画布旋转/翻转 (#2957 #15067/#15125): 只写文档标记, 像素/矢量不变换,
+        // 渲染时 GPU 旋转/翻转。与快捷键同一入口(R / Shift+H) — 旧烘焙版在数据
+        // 空间镜像, 画布已旋转90°/270°时显示表现为上下镜像(=垂直翻转)故弃用 ──
         float rfW=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*0.5f;
         if(ImGui::Button(_("旋转90度"),ImVec2(rfW,0))){
-            editorRotateCanvas90();
-            std::swap(sw,sh); // 面板宽高输入框跟画布保持一致
+            editor::editorCanvasRotateCW();
         }
         ImGui::SameLine();
         if(ImGui::Button(_("水平翻转##EdFlipCanvas"),ImVec2(rfW,0))){
-            editorFlipCanvasH();
+            editor::editorCanvasFlipH();   // 当前显示画面左右镜像(共轭折算)
         }
     }
     // ── 元数据类别(文件级) — 添加/编辑/删除元数据条目(文本/二进制/音频) ──

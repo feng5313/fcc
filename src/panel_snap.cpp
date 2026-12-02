@@ -98,31 +98,10 @@ void imageRect(float& l, float& t, float& r, float& b) {
     const ViewerState& v = g_viewer;
     float sw = v.screenW > 0 ? v.screenW : 1920.0f;
     float sh = v.screenH > 0 ? v.screenH : 1080.0f;
-    if (!v.dimsLoaded) { // 未加载: 回退全屏
-        l = 0; t = 0; r = sw; b = sh;
-        return;
-    }
-    // (#2957 #15079) 编辑器激活: 图片矩形=画布屏幕矩形(canvasToScreen含
-    // 画布旋转/翻转标记+编辑器视图变换, 与主画面渲染同口径) — 吸附面板/
-    // 窗口位置跟随实际显示区域(90°/270°宽高互换自动生效)
-    if (editor::isEditorActive()) {
-        auto& ctx = editor::editorCtx();
-        if (ctx.canvasW > 0 && ctx.canvasH > 0) {
-            float sx, sy, ex, ey;
-            ctx.canvasToScreen(0, 0, sx, sy);
-            ctx.canvasToScreen((float)ctx.canvasW, (float)ctx.canvasH, ex, ey);
-            l = std::min(sx, ex); t = std::min(sy, ey);
-            r = std::max(sx, ex); b = std::max(sy, ey);
-            return;
-        }
-    }
-    float cx = sw * 0.5f + v.offsetX;
-    float cy = sh * 0.5f + v.offsetY;
-    float halfW = v.baseW * v.scale * 0.5f;
-    float halfH = v.baseH * v.scale * 0.5f;
-    if (v.isRotated90()) { float tmp = halfW; halfW = halfH; halfH = tmp; }
-    l = cx - halfW; t = cy - halfH;
-    r = cx + halfW; b = cy + halfH;
+    // (#2957 #15089) 统一口径 viewerImageAreaScreen(编辑器态=画布屏幕rect含文档
+    // 画布旋转/翻转标记, 看图态=viewer旋转包围盒); 未加载图片 → 回退全屏
+    if (viewerImageAreaScreen(l, t, r, b)) return;
+    l = 0; t = 0; r = sw; b = sh;
 }
 
 void clampToScreen(float& x, float& y, float w, float h) {

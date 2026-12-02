@@ -1701,6 +1701,34 @@ uint64_t g_orientEvalGen = 0;   // 评估时的缓存代数
 }
 void viewerResetCanvasOrientEval() { g_orientEvalGen = 0; }
 
+// (#2957 #15089) 图片显示区域AABB统一口径(声明见 viewer.h)。编辑器态必须走画布
+// 屏幕rect: 文档画布旋转/翻转标记在 ctx.canvasRot, 而 v.rotation 编辑态恒0 —
+// 各处自带公式(v.baseW/baseH×scale + v.rotation)在编辑态给出未旋转矩形,
+// F11截屏/窗口区域/缩略图按它裁切 → 旋转90°/270°文档画面残缺。
+bool viewerImageAreaScreen(float& l, float& t, float& r, float& b) {
+    const auto& v = g_viewer;
+    if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return false;
+    if (editor::isEditorActive()) {
+        const auto& ctx = editor::editorCtx();
+        if (ctx.canvasW > 0 && ctx.canvasH > 0) {
+            float x, y, w, h;
+            ctx.getCanvasScreenRect(x, y, w, h);   // 含画布旋转/翻转(90°/270°互换)
+            l = x; t = y; r = x + w; b = y + h;
+            return w > 0 && h > 0;
+        }
+    }
+    float cx = v.screenW * 0.5f + v.offsetX;
+    float cy = v.screenH * 0.5f + v.offsetY;
+    float halfW = v.baseW * v.scale * 0.5f;
+    float halfH = v.baseH * v.scale * 0.5f;
+    float rad = (float)v.rotation * 3.14159265f / 180.0f;
+    float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
+    float bbW = halfW * c + halfH * s;
+    float bbH = halfW * s + halfH * c;
+    l = cx - bbW; t = cy - bbH; r = cx + bbW; b = cy + bbH;
+    return bbW > 0 && bbH > 0;
+}
+
 void updateViewerFrameLogic() {
     auto& v = g_viewer;
     v.currentTime = getTimeNow();
@@ -1766,6 +1794,24 @@ void updateViewerFrameLogic() {
             // rotation 使显示宽高互换, calcBaseSize未旋转口径溢出 → 缩到fitMargin
             // 可视区(只缩不放)。每次评估一次(非每帧), 幂等。
             v.refitScaleForOrient(v.isRotated90());
+        }
+    }
+
+    // (#2957 #15089) 窗口尺寸变化 → 按当前显示方向重fit。calcBaseSize/收缩系数只在
+    // 评估时点算过, 放大窗口后 base 变大而 90°/270° 显示宽高互换溢出无人修正 →
+    // 画面被裁切(编辑器态合成角=viewer旋转+文档画布标记)。
+    {
+        static float s_orientFitW = 0.f, s_orientFitH = 0.f;
+        if (v.screenW > 0 && v.screenH > 0 &&
+            (v.screenW != s_orientFitW || v.screenH != s_orientFitH)) {
+            s_orientFitW = v.screenW; s_orientFitH = v.screenH;
+            bool rot90 = v.isRotated90();
+            if (editor::isEditorActive()) {
+                const auto& ctx = editor::editorCtx();
+                int r = ((int)std::lround(ctx.edViewRotDeg()) % 360 + 360) % 360;
+                rot90 = (r % 180) == 90;
+            }
+            v.refitScaleForOrient(rot90);
         }
     }
 

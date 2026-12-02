@@ -3430,12 +3430,16 @@ void EditorContext::canvasToScreen(float cx, float cy, float& sx, float& sy) con
 }
 
 void EditorContext::getCanvasScreenRect(float& x, float& y, float& w, float& h) const {
-    // 90°/270°旋转: 画布显示宽高互换(翻转绕中心, 不影响AABB)
-    float dispW = canvasW * viewScale, dispH = canvasH * viewScale;
-    if (edViewRotated90()) std::swap(dispW, dispH);
-    w = dispW; h = dispH;
-    x = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX - w*0.5f;
-    y = ImGui::GetIO().DisplaySize.y * 0.5f + viewOffsetY - h*0.5f;
+    // 显示AABB(绕画布中心): 任意角旋转取包围盒(90°/270°=宽高互换), 翻转对称不影响
+    float halfW = canvasW * viewScale * 0.5f;
+    float halfH = canvasH * viewScale * 0.5f;
+    float rad = edViewRotDeg() * 3.14159265358979f / 180.f;
+    float c = std::fabs(std::cos(rad)), s = std::fabs(std::sin(rad));
+    float bbW = halfW * c + halfH * s;
+    float bbH = halfW * s + halfH * c;
+    w = bbW * 2.0f; h = bbH * 2.0f;
+    x = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX - bbW;
+    y = ImGui::GetIO().DisplaySize.y * 0.5f + viewOffsetY - bbH;
 }
 
 // ============================================================================
@@ -3537,6 +3541,7 @@ static void editorCanvasOrientChanged() {
     auto& ctx = g_ctx;
     ctx.markSceneDirtyFull();   // 显示几何变化: 全量重画(场景键同步更新)
     ctx.markDirty();            // 标记持久化在 .fcc: 未保存变更
+    pushHistorySnapshot();      // orient 变化可 undo(与面板按钮历史语义一致)
     g_viewer.needsUpdate = true;
     editorRefitAfterOrient();
     // toast: "画布 90°" + 翻转标记

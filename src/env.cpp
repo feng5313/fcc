@@ -451,45 +451,21 @@ void Env::initBuiltins() {
         if (!ImGui::GetCurrentContext()) return -1.0;
         return (double)ImGui::GetIO().MousePos.y;
     }, nullptr, "ImGui已消费的鼠标坐标Y(编辑器光标坐标源, -1=无上下文)");
-    // 图片显示区域(屏幕像素, 左上原点) — 供 /screenshot 默认截取
-    // 与 platform_win32.cpp 命中区域同源公式(旋转包围盒, 无阴影), clamp 屏内
+    // 图片显示区域(屏幕像素, 左上原点) — 供 /screenshot 默认截取。
+    // (#2957 #15089) 统一口径 viewerImageAreaScreen(编辑态=画布屏幕rect含文档画布
+    // 旋转/翻转, 看图态=viewer旋转包围盒), clamp屏内
     registerField("viewer.imgRect", "json", true, [](JsonRef& out) {
-        if (!g_viewer.dimsLoaded) { out = nullptr; return true; }
-        // (#2957 #15079) 编辑器激活: 显示区域=画布屏幕矩形(含画布旋转/翻转标记与
-        // 编辑视图变换, 与主画面渲染/面板吸附同口径) — 看图口径 v.rotation 在编辑
-        // 态恒 0, 不含文档画布标记 → 旋转文档截图默认区会按未旋转裁切(残缺)
-        if (editor::isEditorActive()) {
-            auto& ec = editor::editorCtx();
-            if (ec.canvasW > 0 && ec.canvasH > 0) {
-                float rx, ry, rw, rh;
-                ec.getCanvasScreenRect(rx, ry, rw, rh);
-                float x1 = rx, y1 = ry, w = rw, h = rh;
-                if (x1 < 0.0f) { w += x1; x1 = 0.0f; }
-                if (y1 < 0.0f) { h += y1; y1 = 0.0f; }
-                if (x1 + w > g_viewer.screenW)  w = g_viewer.screenW - x1;
-                if (y1 + h > g_viewer.screenH) h = g_viewer.screenH - y1;
-                out = JsonRef::array({ (double)x1, (double)y1,
-                                       (double)(w > 0 ? w : 0), (double)(h > 0 ? h : 0) });
-                return true;
-            }
-        }
-        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-        float hw = g_viewer.baseW * g_viewer.scale * 0.5f;
-        float hh = g_viewer.baseH * g_viewer.scale * 0.5f;
-        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
-        float bw = hw * c + hh * s, bh = hw * s + hh * c;
-        float x1 = cx - bw, y1 = cy - bh;
-        float w = bw * 2.0f, h = bh * 2.0f;
+        float l, t, r, b;
+        if (!viewerImageAreaScreen(l, t, r, b)) { out = nullptr; return true; }
+        float x1 = l, y1 = t, w = r - l, h = b - t;
         if (x1 < 0.0f) { w += x1; x1 = 0.0f; }
         if (y1 < 0.0f) { h += y1; y1 = 0.0f; }
         if (x1 + w > g_viewer.screenW)  w = g_viewer.screenW - x1;
-        if (y1 + h > g_viewer.screenH) h = g_viewer.screenH - y1;
+        if (y1 + h > g_viewer.screenH)  h = g_viewer.screenH - y1;
         out = JsonRef::array({ (double)x1, (double)y1,
                                (double)(w > 0 ? w : 0), (double)(h > 0 ? h : 0) });
         return true;
-    }, nullptr, "图片显示区域[左,上,宽,高]像素(旋转包围盒, 截图用)");
+    }, nullptr, "图片显示区域[左,上,宽,高]像素(编辑态含画布旋转/翻转, 截图用)");
 
     // ---- dx11.* ----
     {

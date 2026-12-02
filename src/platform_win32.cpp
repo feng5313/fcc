@@ -654,8 +654,17 @@ void updateWindowHitRegion() {
     int envX1 = 0, envY1 = 0, envX2 = 0, envY2 = 0;
     bool envValid = false;
     if (g_viewer.dimsLoaded && !g_viewer.imageHidden) {
-        float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-        float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+        // (#2957 #15089) 显示区域统一口径 viewerImageAreaScreen — 编辑器态含文档
+        // 画布旋转/翻转标记(标记在 ctx.canvasRot, 编辑态 v.rotation 恒0); 原按
+        // v.rotation 的重复公式在编辑态给出未旋转矩形 → SetWindowRgn/命中区把
+        // 旋转后画布超出该矩形的部分裁掉(显示残缺)
+        float al = 0, at = 0, ar = 0, ab = 0;
+        bool areaOk = viewerImageAreaScreen(al, at, ar, ab);
+        float cx = (al + ar) * 0.5f;
+        float cy = (at + ab) * 0.5f;
+        float bbHalfW = (ar - al) * 0.5f;   // 显示AABB半宽高(含旋转)
+        float bbHalfH = (ab - at) * 0.5f;
+        // 未旋转显示半宽高 — 曲线锚点归一化→屏幕映射(normalizedToScreen)自行旋转
         float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
         float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
         // imageShadowEnabled()=本图"设置"覆盖优先(与渲染一致)
@@ -664,16 +673,12 @@ void updateWindowHitRegion() {
         if (g_fastRenderMode) shadowPx = 0.0f;
         // 自适应画质降级第1档阴影关闭 → 命中区域同步(与渲染一致)
         if (aq::shadowOff()) shadowPx = 0.0f;
-        float rad = g_viewer.rotation * 3.14159265f / 180.0f;
-        float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
-        float bbHalfW = halfW * c + halfH * s;
-        float bbHalfH = halfW * s + halfH * c;
         // 硬矩形: 图片AABB(交互区域)
         int hx1 = std::max(0, (int)(cx - bbHalfW));
         int hy1 = std::max(0, (int)(cy - bbHalfH));
         int hx2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW));
         int hy2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH));
-        if (hx2 > hx1 && hy2 > hy1) {
+        if (areaOk && hx2 > hx1 && hy2 > hy1) {
             HRGN imgRgn = CreateRectRgn(hx1, hy1, hx2, hy2);
             CombineRgn(hitRgn, hitRgn, imgRgn, RGN_OR);
             DeleteObject(imgRgn);
@@ -683,7 +688,7 @@ void updateWindowHitRegion() {
         softY1 = std::max(0, (int)(cy - bbHalfH - shadowPx));
         softX2 = std::min((int)g_viewer.screenW, (int)(cx + bbHalfW + shadowPx));
         softY2 = std::min((int)g_viewer.screenH, (int)(cy + bbHalfH + shadowPx));
-        softValid = (softX2 > softX1 && softY2 > softY1);
+        softValid = areaOk && (softX2 > softX1 && softY2 > softY1);
 
         // (#10573) 拖动区域滞后补偿: SetWindowRgn 由侧线程异步提交, 其 DWM
         // 同步等 GPU, 驱动积压时(Intel核显+特效)百ms级 → 应用区域落后本帧
