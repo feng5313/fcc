@@ -987,13 +987,25 @@ void EditorContext::bgSyncAllPages() {
 // 内部 l->page(写回布局/惰性背景请求/锚点链引用)不动。幂等: 全部层
 // 前缀已=期望 ordinal → 零写。
 void EditorContext::renamePagesByOrdinal() {
-    std::map<int, int> ordinalOf;   // 页 id → 显示序号(栈序首见)
-    int ord = 0;
-    for (auto& l : layers) {
-        if (!l) continue;
-        int p = l->page >= 0 ? l->page : pdfEditPage;
-        if (p < 0 || ordinalOf.count(p)) continue;
-        ordinalOf[p] = ++ord;
+    std::map<int, int> ordinalOf;   // 页 id → 显示序号(1-based)
+    if (pdfSourcePages > 0) {
+        // (#15109/#15040) PDF 文档: 前缀固定=页号(id+1, 真实页与插入页同一口径, 与
+        // setLayerPage/addLayerOnNewPage 一致, 永不随栈序/懒加载先后漂移)。原按栈序
+        // ordinal 编号与 id 口径互相振荡(跨页多选先访问 P70→追加到栈尾→全表改名)
+        // =风主#15099"跨页多选/拖动所有id彻底混乱"。
+        for (auto& l : layers) {
+            if (!l) continue;
+            const int p = l->page >= 0 ? l->page : pdfEditPage;
+            if (p >= 0 && !ordinalOf.count(p)) ordinalOf[p] = p + 1;
+        }
+    } else {
+        int ord = 0;
+        for (auto& l : layers) {
+            if (!l) continue;
+            int p = l->page >= 0 ? l->page : pdfEditPage;
+            if (p < 0 || ordinalOf.count(p)) continue;
+            ordinalOf[p] = ++ord;
+        }
     }
     bool need = false;
     for (auto& l : layers) {
@@ -8130,9 +8142,11 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
         if (!l || !l->visible || l->opacity <= 0.f) continue;
-        // (#14960 规则5) 页归属文档只显示当前归宿页(选中首页)的图层 — 运行时过滤,
-        // 不改 visible(可见性仍是用户写回语义), 其他页图层照常持久化/写回
-        if (!layerOnDisplayPage(ctx, l.get())) continue;
+        // (#14960 规则5/#15073/#15099-1) 显示集=visible: 独显(setDisplayPageExclusive)已把
+        // 其他页层置 visible=false, 故页归属过滤只需看 visible — 用户点亮其他页"可见"即
+        // 参与上屏(多页同显)。原 `!layerOnDisplayPage → continue` 把点亮页整个丢掉,
+        // 与资源循环(7989)/stratum同步(1740)/释放口径(1390)互相矛盾 = 眼睛点亮后
+        // "展开了子图层但画面没有任何像素变化, 必须再点选中(切显示页)才渲染"(风主实测#15099-1)。
         // (#2951 同源架构) 未编辑 PDF 对象层跳过显示渲染: 完整整页背景已含
         // 原始内容(与看图同源), 剥离重建再叠加=重影/viewdiff(风主实测实锤)
         if (pdfObjSkipRender(l.get())) continue;
