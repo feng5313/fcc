@@ -3338,14 +3338,14 @@ public:
         endPaintTarget();
     }
 
-    void drawInvertCursor(float sx, float sy, float radius, int shape) override {
-        if (radius < 1.0f) return;
-        if (!g_dx11.context) return;
+    bool drawInvertCursor(float sx, float sy, float radius, int shape) override {
+        if (radius < 1.0f) return false;
+        if (!g_dx11.context) return false;
         // #2228 主线程零编译: 缺对象→kick后台+跳过本帧(反色光标短暂缺席)
         if (!m_cursorVS || !m_cursorPS || !m_cursorVB || !m_cursorIL ||
             !m_cursorCB || !m_cursorInvertBlend) {
             dx11KickRenderShadersBg();
-            return;
+            return false;
         }
 
         auto* ctx = g_dx11.context;
@@ -3376,7 +3376,7 @@ public:
 
         // 绑定光标落点 RT (UPLW/WARP→sceneTex; HDR→uiTex; 其余→backbuffer)
         ID3D11RenderTargetView* rtv = dx11CursorTargetRtv();
-        if (!rtv) { if (prevRTV) prevRTV->Release(); if (prevDSV) prevDSV->Release(); return; }
+        if (!rtv) { if (prevRTV) prevRTV->Release(); if (prevDSV) prevDSV->Release(); return false; }
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
         D3D11_VIEWPORT vp = {};
         vp.Width = (float)fbW; vp.Height = (float)fbH; vp.MaxDepth = 1.f;
@@ -3428,6 +3428,7 @@ public:
             }
             scenesnap::dbgNoteMainRtWrite("cursor");
         }
+        return true;   // 已绘制到呈现目标(是否上屏由调用方按Present结果确认)
     }
 
 private:

@@ -7122,8 +7122,8 @@ static constexpr double kLstArmDelay = 0.30;   // long-press to arm layer drag
 // (#15094-5) 边缘渐进自动滚动(explorer.lua 预览条 EDGE_ZONE_FRAC=0.15,
 // 越靠近顶/底越快): 速度在 [min,max] 间线性爬坡
 static constexpr float  kEdgeZoneFrac = 0.15f;
-static constexpr float  kEdgeMinSpeed = 40.f;   // px/s @ zone 内侧起点
-static constexpr float  kEdgeMaxSpeed = 900.f;  // px/s @ 列表顶/底边缘
+static constexpr float  kEdgeMinSpeed = 80.f;   // px/s @ zone 内侧起点(#15132 倍速)
+static constexpr float  kEdgeMaxSpeed = 1800.f;  // px/s @ 列表顶/底边缘(#15132 倍速)
 static constexpr ImU32  kDropIndCol   = IM_COL32(255,152,0,255); // 目标位置指示线(橙)
 
 static void lstResetGesture(){
@@ -8666,15 +8666,66 @@ static void renderRightPanel(){
     };
     // (#15076-2) 渲染序列: 页面结构工程=页行+展开页层行穿插(页组从顶到底);
     // 普通工程=全层循环(从顶到底)。展开集=数据计算(2)每帧重算(可见/选中/显示页)
+    ctx.pageThumbWant.clear();   // (#15136) 页缩略图需求集每帧重建(视口内页行登记)
+    // (#15140) 页行整页聚合预计算: 旧版每页行内嵌全层扫描(129页×33层≈4千次
+    // /帧, 5ms级) → 一次遍历层聚合到页表, 页行O(1)查读
+    struct PageAgg{bool anyVis=false;bool anyLocked=false;int nLayers=0;int selCnt=0;};
+    std::map<int,PageAgg> pageAgg;
+    for(int k=0;k<(int)ctx.layers.size();k++){
+        Layer*pl=ctx.layers[k]?ctx.layers[k].get():nullptr;
+        if(!pl)continue;
+        const int lp=pl->page>=0?pl->page:ctx.pdfEditPage;
+        if(lp<0)continue;
+        PageAgg&a=pageAgg[lp];
+        a.nLayers++;
+        if(pl->visible)a.anyVis=true;
+        if(pl->locked)a.anyLocked=true;
+        if(ctx.isLayerSelected(k))a.selCnt++;
+    }
+    // (#15140) 页名预计算: 旧版每页行内嵌全层扫描找层名前缀(129页×33层)→
+    // 一次遍历建页→名映射(该页首个带前缀层, 语义同旧版)
+    std::map<int,std::string> pageLabelAgg;
+    for(int k=0;k<(int)ctx.layers.size();k++){
+        Layer*pl=ctx.layers[k]?ctx.layers[k].get():nullptr;
+        if(!pl)continue;
+        const int lp=pl->page>=0?pl->page:ctx.pdfEditPage;
+        if(lp<0||pageLabelAgg.count(lp))continue;
+        int np=layerPageFromName(pl->name);
+        if(np>=0)pageLabelAgg[lp]="P"+std::to_string(np+1);
+    }
     if(ctx.hasPageStructure()){
         for(int pg:pages){
             ++pageOrd;
             const bool expanded=s_pageExpanded.count(pg)>0;
             const bool isCur=(pg==curPage);
+            // ── (#15140) 视口外页行跳过构建/绘制(129行全量构建=5.8ms/帧):
+            // 槽位仍登记(拖动命中/失焦居中), 光标快进; 展开层行同跳 ──
+            ImVec2 rowStart=ImGui::GetCursorScreenPos();
+            if(!ImGui::IsRectVisible(rowStart,{rowStart.x+8.f,rowStart.y+pageRowH})){
+                s_ldKind.push_back(1);
+                s_ldRef.push_back(pg);
+                s_ldTop.push_back(rowStart.y);
+                s_ldBot.push_back(rowStart.y+pageRowH);
+                ImGui::SetCursorScreenPos({rowStart.x,rowStart.y+pageRowH});
+                if(expanded){
+                    const float lrH=thumbSize+4;
+                    for(int i=(int)ctx.layers.size()-1;i>=0;i--){
+                        const Layer*rl=ctx.layers[i].get();
+                        const int rp=rl?(rl->page>=0?rl->page:ctx.pdfEditPage):ctx.pdfEditPage;
+                        if(rp!=pg)continue;
+                        ImVec2 c=ImGui::GetCursorScreenPos();
+                        ImGui::SetCursorScreenPos({c.x,c.y+lrH});
+                    }
+                }
+                continue;
+            }
             // ── (#2955) 页面行: 淡蓝底页面分组行; 展开页内部层行紧随其后 ──
             ImGui::PushID(pg*7919+1000000);   // 页行独立ID空间(不与图层行冲突)
-            ImVec2 rowStart=ImGui::GetCursorScreenPos();
             float contentW=ImGui::GetContentRegionAvail().x;
+            // (#15136) 视口内页行才登记缩略图需求(懒提取: 全量提取129页×
+            // ~200ms=后台几十秒队列, 退出join=按Q卡死几十秒根因)
+            if(ImGui::IsRectVisible(rowStart,{rowStart.x+contentW,rowStart.y+pageRowH}))
+                ctx.pageThumbWant.insert(pg);
             ImGui::InvisibleButton("##pageRow",ImVec2(contentW,pageRowH));
             bool rowHover=ImGui::IsItemHovered();
             bool rowClicked=ImGui::IsItemClicked();
@@ -8722,18 +8773,12 @@ static void renderRightPanel(){
             if(s_ldTop.size()==1){s_panelDbg.rowLeft=rowStart.x;   // 行起点X(图标按钮命中用)
                                    s_panelDbg.rowRight=rowStart.x+contentW;}
             ImDrawList*wdl=ImGui::GetWindowDrawList();
-            // 整页聚合态(该页全部图层) — 先算(#15080-1 选中态入底色/边框)
-            bool anyVis=false,anyLocked=false;
-            int nPageLayers=0,selCnt=0;
-            for(int k=0;k<(int)ctx.layers.size();k++){
-                Layer*pl=ctx.layers[k]?ctx.layers[k].get():nullptr;
-                if(!pl)continue;
-                if((pl->page>=0?pl->page:ctx.pdfEditPage)!=pg)continue;
-                nPageLayers++;
-                if(pl->visible)anyVis=true;
-                if(pl->locked)anyLocked=true;
-                if(ctx.isLayerSelected(k))selCnt++;
-            }
+            // (#15140) 整页聚合态: 预计算表O(1)查读(旧版页行内嵌全层扫描)
+            const auto aggIt=pageAgg.find(pg);
+            const bool anyVis=aggIt!=pageAgg.end()&&aggIt->second.anyVis;
+            const bool anyLocked=aggIt!=pageAgg.end()&&aggIt->second.anyLocked;
+            const int nPageLayers=aggIt!=pageAgg.end()?aggIt->second.nLayers:0;
+            const int selCnt=aggIt!=pageAgg.end()?aggIt->second.selCnt:0;
             // (#15087风主令) 页面图层"选中态"=该页被整页选中(全部内部层都在选中集:
             // 点页行递归全选/#15078, Ctrl多选页各自整页选, 先选页不被后选页吞掉)。
             // 点击页内单个子图层→选中集只含该子层(selCnt<nPageLayers)→页面图层选中态
@@ -8791,13 +8836,10 @@ static void renderRightPanel(){
             // ordinal, 兜底=显示序)
             {
                 float textX=rowStart.x+statusBtnSize+2+statusBtnSize+2+thumbSize+4;
+                // (#15140) 页名=预计算表(旧版每页行内嵌全层扫描)
                 std::string pageLabel;
-                for(auto&l:ctx.layers){
-                    if(!l)continue;
-                    if((l->page>=0?l->page:ctx.pdfEditPage)!=pg)continue;
-                    int np=layerPageFromName(l->name);
-                    if(np>=0){pageLabel="P"+std::to_string(np+1);break;}
-                }
+                auto lblIt=pageLabelAgg.find(pg);
+                if(lblIt!=pageLabelAgg.end())pageLabel=lblIt->second;
                 // (#15109) 无层页兜底: PDF 真实页=真实页号; 其余(普通工程/插入页)=显示序
                 if(pageLabel.empty())pageLabel="P"+std::to_string(
                     (pg>=0&&pg<ctx.pdfSourcePages)?pg+1:pageOrd);
@@ -8821,10 +8863,20 @@ static void renderRightPanel(){
             // (#15076-2) 展开页: 该页层行紧跟页行下方(栈序从顶到底, 缩进20px)
             if(expanded){
                 const float rowIndent=uiPx(20);
+                const float lrH=thumbSize+4;
                 for(int i=(int)ctx.layers.size()-1;i>=0;i--){
                     const Layer*rl=ctx.layers[i].get();
                     const int rp=rl?(rl->page>=0?rl->page:ctx.pdfEditPage):ctx.pdfEditPage;
                     if(rp!=pg)continue;
+                    // (#15140) 视口外层行跳过构建/绘制(光标快进, 与
+                    // InvisibleButton净效果同=X不动Y+行高)
+                    {
+                        ImVec2 c=ImGui::GetCursorScreenPos();
+                        if(!ImGui::IsRectVisible(c,{c.x+8.f,c.y+lrH})){
+                            ImGui::SetCursorScreenPos({c.x,c.y+lrH});
+                            continue;
+                        }
+                    }
                     ImGui::SetCursorPosX(ImGui::GetCursorPosX()+rowIndent);
                     renderLayerRow(i);
                 }
@@ -9242,6 +9294,10 @@ static bool s_rmbMoved=false;
 static bool s_dragActive=false;
 static Tool s_dragTool=Tool::None;
 
+// (#14072-2) LMB命中锚点按住的锁存(编辑工具不起笔迹/不显环)。提到文件作用域:
+// 面板内/窗口拖动期的释放也要解锁 — 锁存残留会长期抑制画笔反色光标(#2972)。
+static bool s_lmbAnchorPress=false;
+
 // (#2963) 单像素合成采样: 从各可见图层直接计算单像素合成颜色(避免全量
 // compositeLayers), 矢量层走GPU异步采样(vecPickSample, 未就绪跳过该层)。
 // 取色器取色与像素放大镜共用(原Eyedropper case内lambda提取全局化)。
@@ -9322,6 +9378,7 @@ static void handleCanvasInteraction(){
     // 放在最前面确保所有提前return路径都隐藏光标
     g_cursorState.active=false;
     g_cursorState.arrowWanted=false;   // (#14072-5) 同理: 提前return路径不强制箭头
+    g_cursorState.canvasHover=false;   // (#2972) 画布悬停标记: 环未上屏处必须有系统箭头
     auto&ctx=editorCtx();auto&v=g_viewer;
     s_txToolAfterFrame=-1;   // (#2952 R7) 帧初清除覆盖请求(tick 在本帧内登记)
     if(!v.dimsLoaded||ctx.canvasW<=0)return;
@@ -9331,6 +9388,7 @@ static void handleCanvasInteraction(){
     if(ctx.previewMode){
         float mx0=ImGui::GetIO().MousePos.x,my0=ImGui::GetIO().MousePos.y;
         bool onImg0=isMouseOnImage(mx0,my0);
+        g_cursorState.canvasHover=onImg0;   // (#2972) 预览模式无环 → 画布区须有系统箭头
         if(onImg0&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
             editorPreviewHandleClick();
             return;
@@ -9341,6 +9399,7 @@ static void handleCanvasInteraction(){
 
     float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
     bool onImage=isMouseOnImage(mx,my);
+    g_cursorState.canvasHover=onImage;   // (#2972) 环未真正上屏的帧(提前return/门控/族缺席)据此强制箭头
     // (#2678风主令·进入即时) 底图全量补齐完成前，需要底图CPU像素的工具(填充/魔术棒/
     // 取色/渐变/选区/线框)先等待补齐；画笔/橡皮/图层移动/平移走GPU编辑图层，
     // 进入即时即可画（不受后台补齐影响）。
@@ -9371,8 +9430,10 @@ static void handleCanvasInteraction(){
             s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             s_sel.sel=false;
             s_grad.drag=false;
+            s_lmbAnchorPress=false;   // (#2972) 锁存须随释放解除: 否则环被长期抑制(光标不显示)
             editorVectorGradientCancel();   // (#2820/#14009-3) 面板拖动中断渐变填充
         }
+        if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)){ s_rmbDrag=false; s_rmbMoved=false; }
         return;
     }
 
@@ -9402,8 +9463,10 @@ static void handleCanvasInteraction(){
         s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
         s_sel.sel=false;
         s_grad.drag=false;
+        s_lmbAnchorPress=false;   // (#2972) 面板内释放同样解锁存: 残留会长期抑制画笔环
         editorVectorGradientCancel();   // (#2820/#14009-3) 面板内释放取消渐变填充
     }
+    if(ImGui::IsMouseReleased(ImGuiMouseButton_Right)&&inBlockedPanel){ s_rmbDrag=false; s_rmbMoved=false; }
 
     if(inBlockedPanel)return;
 
@@ -10252,7 +10315,6 @@ static void handleCanvasInteraction(){
     // (#14072-2) LMB按下命中锚点(input_handler消费: 绑定切换/锚点拖拽):
     // latch到释放 — 锚点按下的整个按住期间编辑工具不起笔迹(锚点外按下
     // 才进入画笔/橡皮流程)
-    static bool s_lmbAnchorPress=false;
     bool anchorConsumedNow=editorAnchorLmbConsumedRead();   // 读后即清(每帧)
     if(lClick) s_lmbAnchorPress=anchorConsumedNow;
     if(lRel) s_lmbAnchorPress=false;
@@ -11196,6 +11258,8 @@ static void handleCanvasInteraction(){
     // 不强制箭头则环(已抑制)与鼠标双双消失无法操作)
     bool bindCursor=(ctx.currentTool==Tool::Brush&&ctx.brush.bindFrame);
     g_cursorState.arrowWanted=bindCursor&&onImage;
+    // 环绘制意图在此求值(帧末 currentTool 已恢复为真实工具): 悬停画布 + 画笔/橡皮
+    // → active; 其他情况由 editorArrowForced() 交还系统箭头(#2972 可见性不变量)
     if(onImage&&!bindCursor&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
         bool er=ctx.currentTool==Tool::Eraser;
         float cursorR=(er?ctx.eraser.size:ctx.brush.size)*0.5f*g_viewer.scale;
@@ -11228,13 +11292,21 @@ static void handleCanvasInteraction(){
 // 换代销毁显示句柄方块/消失(#12893)、SM_CXCURSOR尺寸上限三重不可靠。
 // 画笔光标统一GPU反色环(backbuffer绘制, 任意尺寸, 最小1px); 箭头隐藏由
 // WM_SETCURSOR按editorGpuCursorHidesArrow处理, 单一显示无双光标。
-// GPU反色环绘制期隐藏系统箭头(环与箭头不共存)
+// GPU反色环绘制期隐藏系统箭头 — 仅在环"确实落在上屏目标"时才隐藏:
+// active 只表示意图, 环可能被渲染门控/冻结帧/shader族缺席/目标RT无效跳过,
+// 那时箭头也被隐藏 = 画布上无任何光标(#2972)
 bool editorGpuCursorHidesArrow() {
-    return g_cursorState.active;
+    return g_cursorState.active && g_cursorState.painted;
 }
-// (#14072-5) 绑定线框模式画布区: GPU环已抑制, 须强制系统箭头
+// (#14072-5) 绑定线框模式画布区: GPU环已抑制, 须强制系统箭头;
+// (#2972) 泛化: 悬停画布而环未上屏的任意帧(提前return/门控/绘制失败)同样强制
 bool editorArrowForced() {
-    return g_cursorState.arrowWanted;
+    if (g_cursorState.arrowWanted) return true;
+    if (!g_cursorState.canvasHover) return false;
+    if (g_cursorState.active && g_cursorState.painted) return false;
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if (g && g->IO.WantCaptureMouse) return false;   // 面板/输入框自管光标
+    return true;
 }
 // (#2880) 每帧无条件调用(renderFrame级, renderEditorPanels之后): GPU环期
 // 箭头被WM_SETCURSOR设NULL隐藏 — 环结束(离开画布/切工具/预览/退出编辑)
@@ -11250,32 +11322,34 @@ void editorUpdateBrushCursorFrame() {
             !ctx.pendingImagePath.empty()) {
             g_cursorState.active = false;
             g_cursorState.arrowWanted = false;
+            g_cursorState.painted = false;   // 本帧无环可画: 不得继续隐藏箭头
         }
     }
-    static bool s_gpuHide = false;
-    static bool s_arrowWas = false;
-    if (editorGpuCursorHidesArrow()) {
-        s_gpuHide = true;
-    } else if (s_gpuHide) {
-        s_gpuHide = false;
-        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+    // 单点决策(不依赖WM_SETCURSOR到达): 环在屏→NULL光标; 画布悬停而环未上屏→
+    // 系统箭头。二者互斥, 保证任意帧画布上都有且只有一个可见光标(#2972)。
+    static HCURSOR s_arrow = nullptr;
+    static HCURSOR s_applied = nullptr;
+    HCURSOR want = s_applied;
+    if (editorGpuCursorHidesArrow()) want = nullptr;
+    else if (editorArrowForced()) {
+        if (!s_arrow) s_arrow = LoadCursor(nullptr, IDC_ARROW);
+        want = s_arrow;
     }
-    bool arrowNow = editorArrowForced();
-    if (arrowNow && !s_arrowWas)
-        SetCursor(LoadCursor(nullptr, IDC_ARROW));   // 强制箭头转换帧
-    s_arrowWas = arrowNow;
+    if (want != s_applied) { SetCursor(want); s_applied = want; }
 #endif
 }
 
 // GPU反色光标: 在ImGui RenderDrawData之后调用, 直接在backbuffer上反色绘制
 void drawEditorCursorGPU(){
-    if(!g_cursorState.active) return;
-    if(g_cursorState.radius < 1.0f) return;
-    if(!render::g_backend) return;
-    g_cursorState.drawT = platformGetTime();   // env诊断: 光标最后一次上屏时刻
-    g_cursorState.drawCount++;                 // env诊断: 上屏率由计数/时间算得
-    render::g_backend->drawInvertCursor(g_cursorState.sx, g_cursorState.sy,
-                                        g_cursorState.radius, g_cursorState.shape);
+    if(!g_cursorState.active){ g_cursorState.painted=false; return; }
+    if(g_cursorState.radius < 1.0f){ g_cursorState.painted=false; return; }
+    if(!render::g_backend){ g_cursorState.painted=false; return; }
+    g_cursorState.painted = render::g_backend->drawInvertCursor(
+        g_cursorState.sx, g_cursorState.sy, g_cursorState.radius, g_cursorState.shape);
+    if (g_cursorState.painted) {
+        g_cursorState.drawT = platformGetTime();   // env诊断: 光标最后一次绘制时刻
+        g_cursorState.drawCount++;                 // env诊断: 上屏率由计数/时间算得
+    }
 }
 
 // 光标显示且250ms内有鼠标移动 — 主循环据此解除帧率上限(逐鼠标消息跟手),
@@ -12268,6 +12342,8 @@ void cleanupEditorUIResources(){
     // 时WM_SETCURSOR不来, 依赖帧钩子会晚一拍)
     g_cursorState.active = false;
     g_cursorState.arrowWanted = false;
+    g_cursorState.painted = false;
+    g_cursorState.canvasHover = false;
 #ifdef _WIN32
     SetCursor(LoadCursor(nullptr, IDC_ARROW));
 #endif

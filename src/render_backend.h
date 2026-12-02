@@ -229,7 +229,9 @@ public:
   // shape=0:圆形 1:斜条 2:喷枪 3:粉笔
   // blendState: dst = src * (1-dst) → src=白色时 dst=1-dst (反色)
   // shader内clip丢弃环以外的像素, 只反色轮廓带
-  virtual void drawInvertCursor(float sx, float sy, float radius, int shape) = 0;
+  // 返回true=本帧确实绘制(目标RT有效); false=被跳过(shader族缺席/目标RT无效等),
+  // 调用方据此决定是否让出系统箭头(#2972 光标可见性不变量)
+  virtual bool drawInvertCursor(float sx, float sy, float radius, int shape) = 0;
 
   // ---- 帧缓冲输出 ----
   virtual void readPixels(uint8_t *buffer, int w, int h) = 0;

@@ -780,6 +780,11 @@ struct EditorContext {
     std::map<int, PageThumb> pageThumbs;
     std::thread pageThumbThread;              // 逐页提取线程(串行, 一次队列)
     std::atomic<bool> pageThumbDone{false};   // 队列完成标志(先写结果后置)
+    // (#15136) 页缩略图懒提取需求集: UI 面板每帧重建(视口内页行登记),
+    // pollPageThumbs 只提取登记页 — 大页数文档全量提取(129页×~200ms=
+    // 后台几十秒队列)退出时 join 等完 = 按Q卡死几十秒根因。
+    std::set<int> pageThumbWant;
+    std::atomic<bool> pageThumbCancel{false}; // 退出/换文档: 线程页间协作取消
     std::vector<std::pair<int, std::shared_ptr<const std::vector<uint8_t>>>>
         pageThumbResults;                     // 提取结果(页号→RGBA) + 各自 w/h
     std::vector<std::tuple<int, int, int>> pageThumbDims;  // (页号,w,h)
@@ -1381,6 +1386,8 @@ struct EditorCursorState {
     double drawT = 0;          // 最后一次实际绘制时刻(platformGetTime), env诊断跟随滞后用
     double moveT = 0;          // 最后一次光标坐标被更新时刻(鼠标消息驱动)
     unsigned long long drawCount = 0;  // 累计绘制帧数(env算光标上屏率)
+    bool painted = false;      // 上一次绘制是否真正落到上屏目标(未上屏则须让出系统箭头)
+    bool canvasHover = false;  // 鼠标位于编辑画布区(无论工具): 无环时必须有可见光标
     // (#14072-5) 强制显示系统箭头: 绑定线框模式画布区无ImGui窗口, ImGui后端
     // 会把OS光标隐藏(None) — 不强制箭头则GPU环(已抑制)与鼠标箭头双双消失
     bool arrowWanted = false;

@@ -9267,6 +9267,10 @@ static int mainImpl(int argc, char** argv) {
             // 即"露出桌面"(看图缩放/退出编辑回看图偶发闪烁); 跳过=屏幕保持上一
             // 已上屏画面(该帧无新内容, 语义正确, 同#2361跳帧不Present原则)
             if (doRender && !presSkip && frameContentDrawn) dx11Present(syncInterval);
+            // (#2972) 环未随本帧上屏(跳Present/冻结帧不含环) → 撤销"环在屏"标记,
+            // 帧钩子据此交还系统箭头, 避免画布上无任何光标
+            else if (doRender) editor::g_cursorState.painted = false;
+            if (uplwDragFreeze) editor::g_cursorState.painted = false;
             // (#2899) 消费延迟的粒子帧: FS overlay Present(flush点)与主链Present
             // 合并到帧末 — 消除帧中部flush对CPU-GPU流水线的切断(双向空转)。
             // 无条件消费(粒子FS层内容不受presSkip/frameContentDrawn门控,

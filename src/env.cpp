@@ -436,6 +436,12 @@ void Env::initBuiltins() {
     registerFloat("editor.cursorDrawCount", [] {
         return (double)editor::g_cursorState.drawCount;
     }, nullptr, "光标累计绘制帧数(除以时间得上屏率)");
+    registerBool("editor.cursorPainted", [] {
+        return editor::g_cursorState.painted;
+    }, nullptr, "反色环上次是否真正绘制到呈现目标(false=系统箭头接管, #2972)");
+    registerBool("editor.canvasHover", [] {
+        return editor::g_cursorState.canvasHover;
+    }, nullptr, "鼠标是否悬停编辑画布区(无环时须有系统光标)");
     registerBool("editor.baseFullPending", [] {
         return editor::editorCtx().baseFullPending;
     }, nullptr, "底图全量像素是否仍在后台补齐");
