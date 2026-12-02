@@ -66,6 +66,9 @@ PanelState getRightPanelState();
 struct LayerPanelDbg {
     float panelH=0, listH=0, scrollY=0, scrollMax=0;
     float listTop=0;                          // 列表child窗口顶边(屏幕像素)
+    float outerScrollMax=0;                   // 面板外层窗口内容溢出量(应≈0)
+    bool  outerScrollBarY=false;              // 外层是否画竖直滚动条(应恒false, 只留列表一条)
+    float gripTop=0, gripHitH=0;              // 底部高度调节条 hit 区顶边/高度(屏幕像素)
     float rowTop0=0, rowH=0, rowStep=0;    // 首个图层行顶边/行高/行顶间距(屏幕像素)
     std::vector<int> disp;                // 本帧显示的图层行栈索引(文档序 顶→底)
     bool  pressed=false, scrollActive=false;  // 按下锁存 / 跟手滚动手势进行中

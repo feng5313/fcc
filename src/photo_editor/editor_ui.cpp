@@ -7589,6 +7589,9 @@ static void renderRightPanel(){
     const float minH=std::max(uiPx(80.f),ImGui::GetFontSize()*4.f);
     const float maxH=std::max(minH,g_viewer.screenH*0.9f);
     const float gripH=std::max(8.f,uiPx(10));   // (#15094-2) 底部高度调节条高
+    // ImGui 每个条目在其后追加 ItemSpacing.y: child→调节条之间的间距同样要预留,
+    // 否则内容比窗口高出一个间距 → 外层多出一条滚动条(#15094 风主实测双滚动条)
+    const float gripGap=ImGui::GetStyle().ItemSpacing.y;
     const float panelH=s_panelUserSized?std::clamp(s_panelUserH,minH,maxH)
                                        :std::clamp(imgB-imgT,minH,maxH);
     // 上一帧用户正在拖拽 resize → psnap 让位原生 resize(#2651), 本帧不得强设尺寸
@@ -7602,7 +7605,10 @@ static void renderRightPanel(){
     if(!resizingPrev)ImGui::SetNextWindowSize(ImVec2(pw,panelH),ImGuiCond_Always);
     // AlwaysAutoResize 会让 imgui UpdateWindowManualResize 直接 return(不可拖拽
     // 改尺寸), 故去除 — 尺寸改由本面板显式管理 + 原生 grip/边缘 resize (#15094-2)
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings;
+    // NoScrollbar/NoScrollWithMouse: 面板内容(按钮行+列表child+调节条)精确填满固定
+    // 高度, 外层不该有滚动条; 滚动只发生在 ##layerScroll 列表 child 内 (#15094)
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings
+                      |ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse;
     if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){finishPanelSnap(s_rightPanel);ImGui::End();return;}
     finishPanelSnap(s_rightPanel);
     // 拖高收尾帧(resizingLast=真且已不在resize): 记录用户高度供后续帧保持
@@ -7615,6 +7621,9 @@ static void renderRightPanel(){
         // (#15094) 自动化快照: 面板高度/用户调高标记(手势状态在列表泵后记录)
         s_panelDbg.panelH=rw->Size.y;
         s_panelDbg.userSized=s_panelUserSized;
+        // 外层滚动条核对: outerScrollMax=内容溢出量, outerScrollBarY=是否画外层条(应恒false)
+        s_panelDbg.outerScrollMax=rw->ScrollMax.y;
+        s_panelDbg.outerScrollBarY=rw->ScrollbarY;
     }
     // (#15094-6) 失焦一次性请求: 把显示序第一个(栈索引最大)选中图层滚动居中
     {
@@ -7783,8 +7792,8 @@ static void renderRightPanel(){
     }
 
     // (#15094-1/2) 面板高度固定(默认=图片显示高度, 可拖拽改高), 列表区填满
-    // 剩余高度减去底部手柄条并在内部滚动 — 顶部按钮行固定不滚(#15076-6 语义不变)
-    ImGui::BeginChild("##layerScroll",ImVec2(0.f,std::max(uiPx(40),ImGui::GetContentRegionAvail().y-gripH)));
+    // 剩余高度减去底部手柄条及其行间距并在内部滚动 — 顶部按钮行固定不滚(#15076-6)
+    ImGui::BeginChild("##layerScroll",ImVec2(0.f,std::max(uiPx(40),ImGui::GetContentRegionAvail().y-gripH-gripGap)));
     ImGuiWindow*lw=ImGui::GetCurrentWindow(); // thumbSize/statusBtnSize 已在面板宽度处定出(=列表child窗口)
     // ── 手势泵: 短按竖向位移=滚动跟手+惯性; 长按 armed 后再位移=图层拖动 ──
     lstGesturePump(lw,ImGui::GetTime());
@@ -8628,10 +8637,13 @@ static void renderRightPanel(){
     // ImGui 原生四边 resize 的 hover 会被填满底边的列表 child 抢走
     // (ItemHoverable 要求 HoveredWindow==本窗口), 故显式给出手柄;
     // 顶边/标题栏边缘的原生 resize 仍然可用。
+    // hit 区把窗口底部留白(WindowPadding.y)一并纳入 → 面板最下沿可直接抓起;
+    // 列表 child 高度已减 gripH+ItemSpacing, 外层内容不溢出(配合 NoScrollbar)。
     {
         ImVec2 gp=ImGui::GetCursorScreenPos();
         float gw=ImGui::GetContentRegionAvail().x;
-        ImGui::InvisibleButton("##layerResizeGrip",ImVec2(gw,gripH));
+        const float gripHitH=gripH+ImGui::GetStyle().WindowPadding.y;
+        ImGui::InvisibleButton("##layerResizeGrip",ImVec2(gw,gripHitH));
         bool gHov=ImGui::IsItemHovered(), gAct=ImGui::IsItemActive();
         bool gJust=ImGui::IsItemActivated();     // 起拖帧: 基准=当前高度(该帧MouseDelta是跳变, 不累加)
         if(gHov||gAct) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
@@ -8640,6 +8652,8 @@ static void renderRightPanel(){
             s_panelUserSized=true;
             s_panelUserH=std::clamp(s_panelUserH+ImGui::GetIO().MouseDelta.y,minH,maxH);
         }
+        s_panelDbg.gripTop=gp.y;      // 自动化: 手柄 hit 区顶边/高度(据此定位拖拽坐标)
+        s_panelDbg.gripHitH=gripHitH;
         ImDrawList*rdl=ImGui::GetWindowDrawList();
         const float cy=gp.y+gripH*0.5f, half=std::min(gw*0.3f,uiPx(34));
         ImU32 rcol=gAct?kDropIndCol:(gHov?eIcHi(220):eIc(130));
