@@ -400,11 +400,11 @@ struct FccConfig {
     int videoRecResPreset = 0;          // #10884: 分辨率预设高度(0=按比例用缩放条; 2160/1440/1080/720/480=锁定高度,宽按比例)
     int videoRecFps = 30;               // 帧率1~60(滑动条)
     int videoRecQuality = 88;           // 1-100(码率由质量推导), 默认88
-    int videoRecCodec = 0;              // 0=H.264 1=HEVC(均仅硬件编码器)
+    int videoRecCodec = 0;              // 0=H.264 1=HEVC 2=WEBM(AV1) (#2978; 均硬件编码器, H264无硬编时系统软编回退)
     bool captureIncludeUI = false;      // 截屏/录屏回读含UI(默认否=只录渲染FB)
     int videoRecMaxDuration = 30;       // #10865: 最大时长5-600秒(超时自动停止)
     bool videoRecAudio = true;          // 录制音频(本进程loopback, 不可用回退系统)
-    int videoRecAudioBitrate = 192;     // AAC kbps(128/192/256/320)
+    int videoRecAudioBitrate = 192;     // 音轨码率 kbps(128/192/256/320; MP4=AAC, WebM=Opus)
     // 文件关联
     bool associateImages = false;  // 图片文件关联开关（即时生效）
     bool associateVideos = false;  // 视频文件关联开关（即时生效，需MPV插件）

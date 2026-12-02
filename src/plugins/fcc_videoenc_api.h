@@ -4,9 +4,11 @@
 // 主体通过 VideoencFacade(见 src/capture_recorder.cpp) 懒加载本 DLL,
 // GetProcAddress("fcc_videoenc_get_api") 取得 FccVideoEncApi 函数表。
 //
-// 职责: 硬件视频编码(H.264/HEVC, Media Foundation 硬件 MFT) + 进程音频
-// 采集(WASAPI process loopback) + AAC 编码 + MP4 封装(IMFSinkWriter)。
-// 视频只走硬件编码器(MFT_ENUM_FLAG_HARDWARE), 无软件回退。
+// 职责: 硬件视频编码(H.264/HEVC/AV1, Media Foundation 硬件 MFT) + 进程音频
+// 采集(WASAPI process loopback) + 音频编码(AAC for MP4 / Opus for WebM) +
+// 封装(MP4: IMFSinkWriter; WebM: libwebm mkvmuxer, #2978)。
+// 视频只走硬件编码器(MFT_ENUM_FLAG_HARDWARE); H.264 无硬编时回退系统软编 MFT,
+// HEVC/AV1 仅硬件。
 //
 // 生命周期:
 //   session_create()   — 启动音频采集线程, 打开输出文件(sink writer)
@@ -28,9 +30,10 @@ extern "C" {
 
 #define FCC_VIDEOENC_API_VERSION 2
 
-// 视频编码器选择
+// 视频编码器选择(codec 值不变即 ABI 兼容; 旧插件对未知 codec 探测返回 0)
 #define FCC_VCODEC_H264 0
 #define FCC_VCODEC_HEVC 1
+#define FCC_VCODEC_AV1 2  // #2978: AV1 编码 + WebM 容器(V_AV1 + A_OPUS 音轨)
 
 // session_stats 查询项
 #define FCC_VSTAT_SUBMITTED 0  // 已提交视频帧数
@@ -40,18 +43,18 @@ extern "C" {
 
 struct FccVideoEncConfig {
     uint32_t structSize;        // = sizeof(FccVideoEncConfig)
-    int32_t codec;              // FCC_VCODEC_H264 / FCC_VCODEC_HEVC
+    int32_t codec;              // FCC_VCODEC_H264 / HEVC / AV1(WebM)
     int32_t srcW, srcH;         // 启动锁定尺寸(提交的更大/更小尺寸会被回缩放至此)
     int32_t outW, outH;         // 目标输出尺寸(偶数; 源按信箱式适配)
     int32_t fps;                // 名义帧率(媒体类型用; 实际按提交时间戳)
     int32_t quality;            // 1-100 (bitrateKbps=0 时按质量推码率)
     int32_t bitrateKbps;        // 视频码率; 0=由 quality 推导
     int32_t gopFrames;          // 0 = 2 秒 GOP
-    int32_t audioEnabled;       // 1 = 采集本进程音频并封装 AAC
-    int32_t audioSampleRate;    // 0 = 设备混音格式采样率(通常 48000)
+    int32_t audioEnabled;       // 1 = 采集本进程音频(MP4→AAC / WebM→Opus A_OPUS)
+    int32_t audioSampleRate;    // 0 = 设备混音格式采样率(通常 48000); AV1/WebM 固定 48000
     int32_t audioChannels;      // 2
-    int32_t audioBitrateKbps;   // AAC 码率
-    char outputPath[520];       // UTF-8 编码 .mp4 输出路径
+    int32_t audioBitrateKbps;   // AAC / Opus 码率
+    char outputPath[520];       // UTF-8 输出路径(.mp4 或 .webm, 按 codec)
 };
 
 struct FccVideoEncApi {

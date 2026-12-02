@@ -312,8 +312,9 @@ void renderPanel() {
                "%.2f", editable && g_config.videoRecResPreset == 0);
     sliderRowI(_("帧率"), &g_config.videoRecFps, 1, 60, 1, editable);
     sliderRowI(_("视频质量"), &g_config.videoRecQuality, 1, 100, 1, editable);
-    static const char* const kCodecKeys[] = {u8"H.264", u8"HEVC"};
-    comboRow(_("视频编码"), &g_config.videoRecCodec, kCodecKeys, 2, editable);
+    // #2978: WEBM = AV1 硬件编码 + WebM 容器(libwebm), 音轨 Opus(含音频)
+    static const char* const kCodecKeys[] = {u8"H.264", u8"HEVC", u8"WEBM"};
+    comboRow(_("视频编码"), &g_config.videoRecCodec, kCodecKeys, 3, editable);
     {
         std::string hw = hwEncoderName(g_config.videoRecCodec);
         if (!hw.empty()) {

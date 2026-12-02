@@ -17,30 +17,35 @@
 #include <mfidl.h>      // IMFMediaSource/IMFAttributes — mfreadwrite.h 依赖
 #include <mfreadwrite.h>
 
+#include "recorder_sink.h"
+
 namespace videoenc {
 
-class Mp4Sink {
+// MP4 封装(RecorderSink 实现之一; WebmSink 为 WEBM/AV1 路径)
+class Mp4Sink : public RecorderSink {
 public:
+    ~Mp4Sink() override { close(); }
+
     // path: UTF-8 .mp4 输出路径
     // vCodec: 0=H.264 1=HEVC; 视频流输入类型=编码后子类型(透传)
     // audioRate/audioBitrateKbps: 音频目标; audioRate<=0 表示无音频流
     bool init(const char* pathUtf8, int vCodec, int w, int h, int fps,
               int videoBitrateKbps, int audioRate, int audioCh,
-              int audioBitrateKbps, std::string* err);
-    void close();
+              int audioBitrateKbps, std::string* err) override;
+    void close() override;
 
     // 供宿主写入: 流索引(init 后有效; 无音频时 audioStream=-1)
     DWORD videoStream() const { return videoStream_; }
     DWORD audioStream() const { return audioStream_; }
     bool hasAudio() const { return audioStream_ != (DWORD)-1; }
-    const std::string& error() const { return err_; }
+    const std::string& error() const override { return err_; }
 
     // 编码样本(视频) / float32 交错 PCM(音频) 写入; 线程安全
-    bool writeVideoSample(struct IMFSample* s);
+    bool writeVideoSample(IMFSample* s) override;
     bool writeAudioPcm(const float* interleaved, size_t nFrames,
-                       int64_t ts100ns);
+                       int64_t ts100ns) override;
     // 收尾封装(写 moov 等)。阻塞。成功后文件完整。
-    bool finalize(std::string* err);
+    bool finalize(std::string* err) override;
 
 private:
     Microsoft::WRL::ComPtr<IMFSinkWriter> writer_;

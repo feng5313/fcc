@@ -33,11 +33,14 @@ const char* fcc_videoenc_last_error(void);
 namespace {
 
 // ── 编码器探测(缓存; 硬件 MFTEnumEx 仅 HW flag; H264 硬件为空时回退
-// 系统软件 MFT 探测 — 与实际编码路径 mf_video_encoder 一致) ──
+// 系统软件编码 MFT 探测 — 与实际编码路径 mf_video_encoder 一致;
+// HEVC/AV1 无系统软编, 仅硬件) ──
+constexpr int kCodecCount = 3;
+
 struct HwProbe {
-    bool done[2] = {false, false};
-    bool avail[2] = {false, false};
-    std::string name[2];
+    bool done[kCodecCount] = {};
+    bool avail[kCodecCount] = {};
+    std::string name[kCodecCount];
 };
 
 static HwProbe& hwProbe() {
@@ -55,7 +58,12 @@ static void probeOnce(int codec) {
     inInfo.guidSubtype = MFVideoFormat_NV12;
     MFT_REGISTER_TYPE_INFO outInfo = {};
     outInfo.guidMajorType = MFMediaType_Video;
-    outInfo.guidSubtype = codec == 1 ? MFVideoFormat_HEVC : MFVideoFormat_H264;
+    // AV1 子类型 MFVideoFormat_AV1 = FCC('AV01')(与 mf_video_encoder 一致)
+    static const GUID kAv1Subtype = {0x31305641, 0x0000, 0x0010,
+                                     {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+    outInfo.guidSubtype = codec == 1 ? MFVideoFormat_HEVC
+                                     : (codec == 2 ? kAv1Subtype
+                                                   : MFVideoFormat_H264);
     IMFActivate** acts = nullptr;
     UINT32 n = 0;
     constexpr UINT32 kHw = 0x0004;   // MFT_ENUM_FLAG_HARDWARE(不加 SORTANDFILTER,
@@ -97,27 +105,29 @@ static void probeOnce(int codec) {
     for (UINT32 i = 0; i < n; i++) acts[i]->Release();
     CoTaskMemFree(acts);
     dbgPrint("[videoenc] %s%s编码器: %s\n",
-             soft ? "软件" : "硬件", codec == 1 ? "HEVC" : "H264",
+             soft ? "软件" : "硬件",
+             codec == 1 ? "HEVC" : (codec == 2 ? "AV1" : "H264"),
              p.name[codec].empty() ? "(默认设备)" : p.name[codec].c_str());
 }
 
 static int32_t hwAvailable(int codec) {
-    if (codec != 0 && codec != 1) return 0;
+    if (codec < 0 || codec >= kCodecCount) return 0;
     probeOnce(codec);
     return hwProbe().avail[codec] ? 1 : 0;
 }
 
-static const char* g_encNameBuf[2] = {"", ""};
-static std::string g_encName[2];
+static const char* g_encNameBuf[kCodecCount] = {};
+static std::string g_encName[kCodecCount];
 static const char* hwEncoderName(int codec) {
-    if (codec != 0 && codec != 1) return "";
+    if (codec < 0 || codec >= kCodecCount) return "";
     probeOnce(codec);
     if (!hwProbe().avail[codec]) return "";
     if (g_encName[codec].empty()) {
         const std::string& n = hwProbe().name[codec];
-        g_encName[codec] = n.empty() ? (codec == 1 ? "HEVC HW Encoder"
-                                                  : "H264 HW Encoder")
-                                     : n;
+        const char* dflt = codec == 1 ? "HEVC HW Encoder"
+                                      : (codec == 2 ? "AV1 HW Encoder"
+                                                    : "H264 HW Encoder");
+        g_encName[codec] = n.empty() ? dflt : n;
     }
     return g_encName[codec].c_str();
 }
@@ -247,7 +257,7 @@ static const FccPluginApi kPluginApi = {
     FCC_PLUGIN_API_VERSION,
     FCC_CAT_FILE_FORMAT,
     "videoenc",
-    "H.264/HEVC hardware encoder + MP4 recorder",
+    "H.264/HEVC/AV1 hardware encoder + MP4/WebM recorder",
     vePluginInit,
     vePluginShutdown,
     nullptr /*update*/,

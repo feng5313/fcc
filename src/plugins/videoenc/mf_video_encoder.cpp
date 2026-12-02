@@ -27,6 +27,7 @@
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3d11.lib")  // #2978 AV1: D3D11CreateDevice(adapter 探测)
 
 #include "../../log.h"
 
@@ -72,14 +73,26 @@ static bool luidEq(const LUID& a, const LUID& b) {
 
 // codec 索引 → MF 输出子类型(用 SDK 权威 GUID; 手写表曾把 H264 写成
 // FCC('H263')/HEVC 写成非 FCC('HEVC'), 导致硬件枚举返回空)
+// codec 2 = AV1(MFVideoFormat_AV1 = FCC('AV01')) → WebM 容器(#2978)
 static const GUID& outSubtype(int codec) {
-    return codec == 1 ? MFVideoFormat_HEVC : MFVideoFormat_H264;
+    static const GUID kAv1 = {0x31305641, 0x0000, 0x0010,
+                              {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+    if (codec == 1) return MFVideoFormat_HEVC;
+    if (codec == 2) return kAv1;
+    return MFVideoFormat_H264;
+}
+
+static const char* codecLabel(int codec) {
+    return codec == 1 ? "HEVC" : (codec == 2 ? "AV1" : "H264");
 }
 
 bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
-                          int gopFrames, std::string* err) {
+                          int gopFrames, int quality, std::string* err) {
     w_ = w;
     h_ = h;
+    // AV1/WebM(#2978): 必须注入 AV1-capable adapter 的 DXGI manager, 协商时序
+    // 与 H.264/HEVC 不同 → 独立路径(见 initAv1)
+    if (codec == 2) return initAv1(w, h, fps, bitrateKbps, gopFrames, quality, err);
     auto fail = [&](const char* what, HRESULT hr) {
         char buf[160];
         snprintf(buf, sizeof(buf), "%s: 0x%08lX", what, (unsigned long)hr);
@@ -121,7 +134,8 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
     if (FAILED(hrEnum) || !acts || n == 0) {
         char buf[160];
         snprintf(buf, sizeof(buf), "no %s encoder (enum 0x%08lX n=%u)",
-                 codec == 1 ? "hardware HEVC" : "H264 hw/sw", (unsigned long)hrEnum, n);
+                 codec == 0 ? "H264 hw/sw" : codecLabel(codec),
+                 (unsigned long)hrEnum, n);
         err_ = buf;
         if (err) *err = err_;
         dbgPrint("[videoenc][enc] %s\n", buf);
@@ -208,13 +222,19 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
             VARIANT v;
             VariantInit(&v);
             v.vt = VT_UI4;
-            v.uintVal = eAVEncCommonRateControlMode_PeakConstrainedVBR;
-            if (FAILED(codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v)))
-                dbgPrint("[videoenc][enc] VBR模式设置失败(用默认)\n");
-            v.uintVal = (ULONG)bitrateKbps * 1000;
-            codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
-            v.uintVal = (ULONG)bitrateKbps * 2000;  // peak = 2x mean
-            codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+            if (codec == 2) {
+                // codec 2(AV1) 走 initAv1(独立 D3D manager/协商序), 此处不可达
+            } else {
+                // H264/HEVC: 峰值受限 VBR(峰值=2×均值)
+                v.uintVal = eAVEncCommonRateControlMode_PeakConstrainedVBR;
+                if (FAILED(codecApi->SetValue(
+                        &CODECAPI_AVEncCommonRateControlMode, &v)))
+                    dbgPrint("[videoenc][enc] VBR模式设置失败(用默认)\n");
+                v.uintVal = (ULONG)bitrateKbps * 1000;
+                codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+                v.uintVal = (ULONG)bitrateKbps * 2000;  // peak = 2x mean
+                codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+            }
             v.uintVal = (ULONG)gopFrames;
             if (FAILED(codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &v)))
                 dbgPrint("[videoenc][enc] GOP设置失败(用默认)\n");
@@ -327,9 +347,9 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
 
     mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-    dbgPrint("[videoenc][enc] %s%s编码器就绪 %dx%d@%d %dkbps VBR (async=%d)\n",
-             softEnc_ ? "系统软件" : "硬件", codec == 1 ? "HEVC" : "H264",
-             w, h, fps, bitrateKbps, async_ ? 1 : 0);
+    dbgPrint("[videoenc][enc] %s%s编码器就绪 %dx%d@%d %dkbps (async=%d)\n",
+             softEnc_ ? "系统软件" : "硬件", codecLabel(codec), w, h, fps,
+             bitrateKbps, async_ ? 1 : 0);
     return true;
 }
 
@@ -377,6 +397,256 @@ bool MfVideoEncoder::submitNV12(const uint8_t* nv12, size_t len,
 // RecorderSession::submitVideoTexture 在主线程 staging 回读为内存 NV12 后
 // 走 submitNV12(系统内存输入, 编码器GPU照常硬件加速)。
 
+// ============================================================================
+// AV1(WebM)初始化(#2978) — D:\temp\av1probe.cpp 实测结论:
+//   未注入 manager → SetOutputType(AV1)=MF_E_UNSUPPORTED_D3D_TYPE(0xC00D6D76);
+//   注入 AV1-capable adapter 的 device manager → 输入类型可枚举, NV12(枚举副本
+//   或裸类型)协商通过, 系统内存 NV12 样本喂入产出 AV1 OBU temporal unit。
+//   非 AV1 adapter(本机 adapter[0]/[2])注入后仍被拒 → 逐 adapter 试协商。
+// ============================================================================
+bool MfVideoEncoder::initAv1(int w, int h, int fps, int bitrateKbps,
+                             int gopFrames, int quality, std::string* err) {
+    auto fail = [&](const char* what, HRESULT hr) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "%s: 0x%08lX", what, (unsigned long)hr);
+        err_ = buf;
+        if (err) *err = err_;
+        dbgPrint("[videoenc][enc] %s\n", buf);
+        return false;
+    };
+
+    // ① AV1 输出子类型硬件实例(与 H264/HEVC 同: 仅 HARDWARE 旗标)
+    MFT_REGISTER_TYPE_INFO inInfo = {};
+    inInfo.guidMajorType = MFMediaType_Video;
+    inInfo.guidSubtype = MFVideoFormat_NV12;
+    MFT_REGISTER_TYPE_INFO outInfo = {};
+    outInfo.guidMajorType = MFMediaType_Video;
+    outInfo.guidSubtype = outSubtype(2);
+    IMFActivate** acts = nullptr;
+    UINT32 n = 0;
+    constexpr UINT32 kHw = 0x0004;
+    HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kHw, &inInfo, &outInfo, &acts, &n);
+    if (FAILED(hr) || !acts || n == 0) {
+        if (acts) { CoTaskMemFree(acts); acts = nullptr; }
+        hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kHw, nullptr, &outInfo, &acts, &n);
+    }
+    if (FAILED(hr) || !acts || n == 0) {
+        if (acts) CoTaskMemFree(acts);
+        return fail("no hardware AV1 encoder", hr);
+    }
+
+    // ② 逐 adapter 建 D3D11 device + DXGI device manager(AV1 编码能力按
+    //    adapter 而定; MFSTARTUP_FULL 由会话已完成)
+    Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> mgrs[8];
+    int nm = 0;
+    IDXGIFactory2* factory = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory2), (void**)&factory)) && factory) {
+        for (int i = 0; i < 8; i++) {
+            IDXGIAdapter1* ad = nullptr;
+            if (FAILED(factory->EnumAdapters1(i, &ad)) || !ad) break;
+            ID3D11Device* dev = nullptr;
+            ID3D11DeviceContext* ctx = nullptr;
+            if (SUCCEEDED(D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                                            nullptr, 0, D3D11_SDK_VERSION, &dev,
+                                            nullptr, &ctx)) && dev) {
+                UINT tok = 0;
+                IMFDXGIDeviceManager* m = nullptr;
+                if (SUCCEEDED(MFCreateDXGIDeviceManager(&tok, &m)) && m) {
+                    m->ResetDevice(dev, tok);
+                    mgrs[nm++] = m;  // ComPtr 接管
+                }
+                if (ctx) ctx->Release();
+                dev->Release();
+            }
+            ad->Release();
+        }
+        factory->Release();
+    }
+    if (nm == 0) {
+        for (UINT32 i = 0; i < n; i++) acts[i]->Release();
+        CoTaskMemFree(acts);
+        return fail("AV1: 无可用D3D11 adapter", DXGI_ERROR_NOT_FOUND);
+    }
+
+    // ③ 实例 × manager 试协商(首个全通过者即选)
+    bool ok = false;
+    int selAdapter = -1;
+    bool selQuality = false;
+    int selLevel = 0;
+    for (UINT32 a = 0; a < n && !ok; a++) {
+        for (int mi = 0; mi < nm && !ok; mi++) {
+            Microsoft::WRL::ComPtr<IMFTransform> cand;
+            if (FAILED(acts[a]->ActivateObject(IID_PPV_ARGS(&cand))) || !cand) continue;
+            IMFAttributes* at = nullptr;
+            if (SUCCEEDED(cand->GetAttributes(&at)) && at) {
+                UINT32 asy = 0;
+                if (SUCCEEDED(at->GetUINT32(MF_TRANSFORM_ASYNC, &asy)) && asy) {
+                    at->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
+                    async_ = true;
+                }
+                at->Release();
+            }
+            HRESULT hrMgr = cand->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+                                                 (ULONG_PTR)mgrs[mi].Get());
+            if (FAILED(hrMgr)) {
+                dbgPrint("[videoenc][enc] AV1 adapter[%d] SET_D3D_MANAGER=0x%08lX\n",
+                         mi, (unsigned long)hrMgr);
+                continue;
+            }
+
+            // 码控必须先于类型协商(codec 0/1 与 avif_hw_mf 已验证顺序):
+            // 协商后再设模式/码率不生效(实测质量滑块无效 → 画面模糊)。
+            // AV1 首选质量模式(Quality + CODECAPI_AVEncCommonQuality, avif_hw_mf
+            // 已验证: 等级越高越保真, 按内容分配比特) — 质量100=最高保真;
+            // 质量模式不被支持时退峰值受限 VBR(均值=分辨率×质量映射码率,
+            // 峰值=2×)。B帧=0: 输出与输入时间戳同序。
+            Microsoft::WRL::ComPtr<ICodecAPI> api;
+            bool qualityMode = false;
+            int qLevel = quality < 1 ? 1 : (quality > 100 ? 100 : quality);
+            if (SUCCEEDED(cand->QueryInterface(IID_PPV_ARGS(&api))) && api) {
+                VARIANT v;
+                VariantInit(&v);
+                v.vt = VT_UI4;
+                v.uintVal = eAVEncCommonRateControlMode_Quality;
+                if (SUCCEEDED(api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v))) {
+                    v.uintVal = (ULONG)qLevel;
+                    qualityMode = SUCCEEDED(api->SetValue(&CODECAPI_AVEncCommonQuality, &v));
+                }
+                if (!qualityMode) {
+                    v.uintVal = eAVEncCommonRateControlMode_PeakConstrainedVBR;
+                    api->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+                    v.uintVal = (ULONG)bitrateKbps * 1000;
+                    if (FAILED(api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v)))
+                        dbgPrint("[videoenc][enc] AV1均值码率设置失败(用默认)\n");
+                    v.uintVal = (ULONG)bitrateKbps * 2000;  // peak = 2x mean
+                    api->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+                }
+                if (gopFrames > 0) {
+                    v.uintVal = (ULONG)gopFrames;
+                    if (FAILED(api->SetValue(&CODECAPI_AVEncMPVGOPSize, &v)))
+                        dbgPrint("[videoenc][enc] AV1 GOP设置失败(用默认)\n");
+                }
+                v.uintVal = 0;
+                api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v);
+                VariantClear(&v);
+            }
+
+            // 输出类型: 以枚举到的 AV1 类型为基底(含驱动必需属性), 覆盖
+            // 尺寸/帧率/码率/逐行(avif_hw_mf 同法); 枚举不到则退裸类型。
+            Microsoft::WRL::ComPtr<IMFMediaType> outT;
+            for (DWORD ti = 0; ti < 8; ti++) {
+                Microsoft::WRL::ComPtr<IMFMediaType> t;
+                if (cand->GetOutputAvailableType(0, ti, &t) != S_OK || !t) break;
+                GUID sub = {};
+                if (SUCCEEDED(t->GetGUID(MF_MT_SUBTYPE, &sub)) &&
+                    sub == outSubtype(2)) {
+                    if (SUCCEEDED(MFCreateMediaType(&outT)) && outT &&
+                        FAILED(t->CopyAllItems(outT.Get())))
+                        outT.Reset();
+                }
+                if (outT) break;
+            }
+            bool enumBase = outT != nullptr;
+            if (!outT) {
+                if (FAILED(MFCreateMediaType(&outT)) || !outT) continue;
+                outT->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                outT->SetGUID(MF_MT_SUBTYPE, outSubtype(2));
+            }
+            MFSetAttributeSize(outT.Get(), MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
+            MFSetAttributeRatio(outT.Get(), MF_MT_FRAME_RATE, (UINT32)fps, 1);
+            outT->SetUINT32(MF_MT_AVG_BITRATE, (UINT32)bitrateKbps * 1000);
+            outT->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+            HRESULT hrOut = cand->SetOutputType(0, outT.Get(), 0);
+            if (FAILED(hrOut) && enumBase) {
+                // 枚举副本可能携带 DXGI surface 语义(内存 NV12 管线 →
+                // MF_E_UNSUPPORTED_D3D_TYPE): 退裸 AV1 类型重试
+                Microsoft::WRL::ComPtr<IMFMediaType> bare;
+                if (SUCCEEDED(MFCreateMediaType(&bare)) && bare) {
+                    bare->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                    bare->SetGUID(MF_MT_SUBTYPE, outSubtype(2));
+                    MFSetAttributeSize(bare.Get(), MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
+                    MFSetAttributeRatio(bare.Get(), MF_MT_FRAME_RATE, (UINT32)fps, 1);
+                    bare->SetUINT32(MF_MT_AVG_BITRATE, (UINT32)bitrateKbps * 1000);
+                    bare->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+                    hrOut = cand->SetOutputType(0, bare.Get(), 0);
+                    dbgPrint("[videoenc][enc] AV1裸类型 SetOutputType=0x%08lX\n",
+                             (unsigned long)hrOut);
+                }
+            }
+
+            // 输入须在输出之后协商: NVIDIA AV1 MFT 输出未定时一律
+            // MF_E_TRANSFORM_TYPE_NOT_SET; 优先枚举 NV12 副本(保留厂商私有属性),
+            // 否则裸 NV12
+            Microsoft::WRL::ComPtr<IMFMediaType> inT;
+            HRESULT hrEnum = MF_E_TRANSFORM_TYPE_NOT_SET;
+            for (DWORD ti = 0; ti < 8; ti++) {
+                Microsoft::WRL::ComPtr<IMFMediaType> t;
+                hrEnum = cand->GetInputAvailableType(0, ti, &t);
+                if (FAILED(hrEnum) || !t) break;
+                GUID sub = {};
+                if (SUCCEEDED(t->GetGUID(MF_MT_SUBTYPE, &sub)) &&
+                    sub == MFVideoFormat_NV12) {
+                    if (SUCCEEDED(MFCreateMediaType(&inT)) && inT &&
+                        FAILED(t->CopyAllItems(inT.Get())))
+                        inT.Reset();
+                }
+                if (inT) break;
+            }
+            if (!inT) {
+                if (FAILED(MFCreateMediaType(&inT)) || !inT) continue;
+                inT->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                inT->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+            }
+            MFSetAttributeSize(inT.Get(), MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
+            MFSetAttributeRatio(inT.Get(), MF_MT_FRAME_RATE, (UINT32)fps, 1);
+            // 颜色语义与 recorder_session bgraToNv12(BT.709 limited)一致;
+            // WebmSink Colour 标签同源, 缺省声明会被 MFT 重缩放致色域错配
+            inT->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+            inT->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+            inT->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+            inT->SetUINT32(MF_MT_DEFAULT_STRIDE, (UINT32)w);
+            inT->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
+            HRESULT hrIn = cand->SetInputType(0, inT.Get(), 0);
+
+            if (FAILED(hrIn) || FAILED(hrOut)) {
+                dbgPrint("[videoenc][enc] AV1 adapter[%d] inst[%u] 协商失败 out=0x%08lX "
+                         "inEnum=0x%08lX in=0x%08lX\n",
+                         mi, a, (unsigned long)hrOut, (unsigned long)hrEnum,
+                         (unsigned long)hrIn);
+                continue;
+            }
+
+            mft_ = cand.Get();
+            dxgiMgr_ = mgrs[mi].Get();  // 会话期持有(MFT 依赖)
+            selAdapter = mi;
+            selQuality = qualityMode;
+            selLevel = qLevel;
+            ok = true;
+        }
+    }
+    for (UINT32 i = 0; i < n; i++) acts[i]->Release();
+    CoTaskMemFree(acts);
+
+    if (!ok) {
+        dxgiMgr_.Reset();
+        err_ = "AV1 协商失败(无 AV1 编码能力 adapter)";
+        if (err) *err = err_;
+        dbgPrint("[videoenc][enc] %s (adapters=%d)\n", err_.c_str(), nm);
+        return false;
+    }
+
+    if (async_ && FAILED(mft_->QueryInterface(IID_PPV_ARGS(&events_))) ) {
+        return fail("QueryInterface(IMFMediaEventGenerator)", E_NOINTERFACE);
+    }
+    mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+    dbgPrint("[videoenc][enc] 硬件AV1编码器就绪 %dx%d@%d %s(等级%d) 映射%dkbps "
+             "adapter[%d] (async=%d)\n",
+             w, h, fps, selQuality ? "质量模式" : "峰值VBR", selLevel, bitrateKbps,
+             selAdapter, async_ ? 1 : 0);
+    return true;
+}
+
 void MfVideoEncoder::close() {
     if (mft_) {
         mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -384,6 +654,7 @@ void MfVideoEncoder::close() {
         mft_.Reset();
     }
     events_.Reset();
+    dxgiMgr_.Reset();  // AV1(#2978): MFT 释放后再放 manager
 }
 
 }  // namespace videoenc

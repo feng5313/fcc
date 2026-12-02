@@ -1,5 +1,8 @@
 // ============================================================================
-// mf_video_encoder.h — Media Foundation 视频编码器 (H.264/HEVC)
+// mf_video_encoder.h — Media Foundation 视频编码器 (H.264/HEVC/AV1)
+//
+// AV1(codec=2, #2978): MFVideoFormat_AV1 输出 = AV1 OBU temporal unit, 由
+// WebmSink 封装进 WebM(V_AV1); 无系统软编 MFT, 同 HEVC 仅硬件。
 //
 // 硬件 MFT(MFT_ENUM_FLAG_HARDWARE) 优先: NVIDIA NVENC / Intel QSV / AMD AMF。
 // H.264 硬件枚举为空时回退系统软件编码 MFT(SYNCMFT|LOCALMFT, 如
@@ -33,9 +36,10 @@ namespace videoenc {
 
 class MfVideoEncoder {
 public:
-    // codec: 0=H.264 1=HEVC; w/h 须为偶数; fps 名义帧率
+    // codec: 0=H.264 1=HEVC 2=AV1(WebM 容器, #2978); w/h 须为偶数; fps 名义帧率
+    // bitrateKbps: 分辨率×质量自动映射的码率; quality: 1..100(AV1 质量模式等级)
     bool init(int codec, int w, int h, int fps, int bitrateKbps, int gopFrames,
-              std::string* err);
+              int quality, std::string* err);
     void close();
 
     bool ok() const { return mft_ != nullptr; }
@@ -173,6 +177,16 @@ private:
         err_ = buf;
     }
 
+    // codec=2(AV1/WebM)专用初始化(#2978): 实测 NVIDIA AV1 Encoder MFT
+    // ①必须注入 DXGI device manager(MFSTARTUP_FULL 下未注入 →
+    //   SetOutputType=MF_E_UNSUPPORTED_D3D_TYPE 0xC00D6D76)
+    // ②仅 AV1 编码能力 adapter 的 device 可用(本机=adapter[1], 逐 adapter
+    //   试协商自动选定)
+    // ③注入后输入类型可协商, 系统内存 NV12 样本照常喂入出 AV1 OBU TU
+    //   (与 H.264/HEVC "注入致色度损坏"不同, AV1 必须注入)
+    bool initAv1(int w, int h, int fps, int bitrateKbps, int gopFrames,
+                 int quality, std::string* err);
+
     // #10886 多GPU: 选择块按activation属性LUID判定编码器归属adapter
     bool crossAdapter_ = false;
     bool softEnc_ = false;      // 系统软件编码 MFT 回退(硬件枚举为空时)
@@ -182,6 +196,9 @@ private:
 
     Microsoft::WRL::ComPtr<IMFTransform> mft_;
     Microsoft::WRL::ComPtr<IMFMediaEventGenerator> events_;
+    // AV1(#2978): 协商成功的 adapter 的 DXGI device manager(MFT 持有引用,
+    // 会话期内必须存活; close() 释放)
+    Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgiMgr_;
     bool async_ = false;
     bool inputReady_ = false;  // 异步 MFT 收到 NeedInput
     bool drainDone_ = false;

@@ -2,14 +2,16 @@
 // recorder_session.cpp — 录制会话编排实现
 //
 // 管线: [主线程] BGRA 帧入队 → [编码线程(MTA)] 信箱式缩放 → BGRA→NV12
-// (BT.709 limited) → 硬件编码(GPU MFT) → MP4 视频流 ; [音频线程]
-// WASAPI loopback 立体声 float → (可选线性重采样) → MP4 AAC 流。
+// (BT.709 limited) → 硬件编码(GPU MFT) → 封装器视频流(MP4: H.264/HEVC;
+// WebM: AV1, #2978) ; [音频线程] WASAPI loopback 立体声 float →
+// (可选线性重采样) → 封装器音频流(MP4: MF 内建 AAC / WebM: libopus A_OPUS)。
 //
 // MF/COM 约束: 宿主主线程是 STA, MFStartup/编码器/sink 创建放编码线程
 // (MTA); MF 对象皆 agile, 跨线程 WriteSample 安全。
 // ============================================================================
 #include "mf_video_encoder.h"   // 含 d3d11.h (#10886 GPU直通)
 #include "recorder_session.h"
+#include "webm_sink.h"          // #2978: WEBM(AV1+Opus)封装路径
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -35,7 +37,10 @@ static std::string g_lastCreateError;
 
 static bool mfAddRef() {
     if (g_mfRefs.fetch_add(1) == 0) {
-        HRESULT hr = MFStartup(MF_VERSION);
+        // MFSTARTUP_FULL: 异步硬件 MFT 需事件工作线程 + DXGI 支持
+        // (AV1/NVIDIA MFT 在 LITE 启动下 SetOutputType 报
+        //  MF_E_UNSUPPORTED_D3D_TYPE 0xC00D6D76 — avif_hw_mf 同源结论, #2978)
+        HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
         if (FAILED(hr)) {
             g_mfRefs.store(0);
             g_lastCreateError = "MFStartup failed";
@@ -198,6 +203,10 @@ void StereoResampler::process(const float* in, size_t nIn, double ratio,
 // ============================================================================
 namespace {
 bool validateCfg(const FccVideoEncConfig* cfg, std::string* err) {
+    if (cfg->codec < FCC_VCODEC_H264 || cfg->codec > FCC_VCODEC_AV1) {
+        *err = "unsupported codec";
+        return false;
+    }
     if ((cfg->outW & 1) || (cfg->outH & 1) || cfg->outW < 16 ||
         cfg->outH < 16 || cfg->outW > 7680 || cfg->outH > 4320) {
         *err = "output size must be even 16..7680x4320";
@@ -232,7 +241,9 @@ RecorderSession* RecorderSession::create(const FccVideoEncConfig* cfg) {
     }
     auto* s = new RecorderSession();
     // 配置拷贝(会话期固定)
-    s->codec_ = cfg->codec == FCC_VCODEC_HEVC ? 1 : 0;
+    s->codec_ = cfg->codec == FCC_VCODEC_HEVC
+                    ? 1
+                    : (cfg->codec == FCC_VCODEC_AV1 ? 2 : 0);
     s->srcW_ = cfg->srcW;
     s->srcH_ = cfg->srcH;
     s->outW_ = cfg->outW;
@@ -243,10 +254,12 @@ RecorderSession* RecorderSession::create(const FccVideoEncConfig* cfg) {
                       ? std::clamp(cfg->bitrateKbps, 300, 200000)
                       : bitrateFromQuality(cfg->quality, cfg->outW, cfg->outH,
                                            cfg->fps);
+    s->quality_ = std::clamp(cfg->quality, 1, 100);  // AV1 质量模式等级(#2978)
     s->gopFrames_ = cfg->gopFrames > 0 ? cfg->gopFrames : cfg->fps * 2;
     s->audioEnabled_ = cfg->audioEnabled != 0;
     s->audioSinkRate_ =
         cfg->audioSampleRate > 0 ? cfg->audioSampleRate : 48000;
+    if (s->codec_ == 2) s->audioSinkRate_ = 48000;  // Opus 固定采样率族(#2978)
     s->outPath_ = cfg->outputPath;
     // 信箱式缩放几何(偶数对齐)
     if (s->srcW_ != s->outW_ || s->srcH_ != s->outH_) {
@@ -271,9 +284,9 @@ RecorderSession* RecorderSession::create(const FccVideoEncConfig* cfg) {
         s->scaled_.assign((size_t)s->outW_ * s->outH_ * 4, 0);  // 黑底画布
     }
     s->nv12_.assign((size_t)s->outW_ * s->outH_ * 3 / 2, 0);
-    dbgPrint("[videoenc] 会话创建 %dx%d→%dx%d@%d %dkbps audio=%d(%d)\n",
-             s->srcW_, s->srcH_, s->outW_, s->outH_, s->fps_, s->bitrate_,
-             s->audioEnabled_ ? 1 : 0, s->audioSinkRate_);
+    dbgPrint("[videoenc] 会话创建 codec=%d %dx%d→%dx%d@%d %dkbps audio=%d(%d)\n",
+             s->codec_, s->srcW_, s->srcH_, s->outW_, s->outH_, s->fps_,
+             s->bitrate_, s->audioEnabled_ ? 1 : 0, s->audioSinkRate_);
 
     // 编码线程(MTA): MFStartup + 编码器 + sink 初始化, 完成置 initOk_
     // 握手不设超时: 硬件 MFT 首次激活可达数秒, 超时会删除线程仍在使用的对象
@@ -312,7 +325,7 @@ RecorderSession::~RecorderSession() {
     if (encThread_.joinable()) encThread_.join();
     audio_.stop();
     enc_.close();
-    sink_.close();
+    if (sink_) sink_->close();
     if (rdStaging_) {
         rdStaging_->Release();
         rdStaging_ = nullptr;
@@ -326,11 +339,16 @@ void RecorderSession::encoderThread() {
     if (ok) mfHeld_ = true;  // 引用归会话持有(析构末尾释放)
     std::string e;
     if (ok)
-        ok = enc_.init(codec_, outW_, outH_, fps_, bitrate_, gopFrames_, &e);
-    if (ok)
-        ok = sink_.init(outPath_.c_str(), codec_, outW_, outH_, fps_, bitrate_,
-                        audioEnabled_ ? audioSinkRate_ : 0, 2, audioBitrate_,
-                        &e);
+        ok = enc_.init(codec_, outW_, outH_, fps_, bitrate_, gopFrames_, quality_,
+                       &e);
+    // 封装器按 codec 选择(#2978): AV1 → WebM(V_AV1 + A_OPUS), 其余 MP4
+    if (ok) {
+        sink_ = codec_ == 2 ? std::unique_ptr<RecorderSink>(new WebmSink())
+                            : std::unique_ptr<RecorderSink>(new Mp4Sink());
+        ok = sink_->init(outPath_.c_str(), codec_, outW_, outH_, fps_, bitrate_,
+                         audioEnabled_ ? audioSinkRate_ : 0, 2, audioBitrate_,
+                         &e);
+    }
     {
         std::lock_guard<std::mutex> lk(initMtx_);
         initOk_ = ok;
@@ -526,8 +544,8 @@ bool RecorderSession::onEncodedSample(IMFSample* s) {
     s->SetSampleDuration(dur);
     lastOutTs_ = ts;
     encoded_++;
-    if (!sink_.writeVideoSample(s)) {
-        err_ = "write video: " + sink_.error();
+    if (!sink_ || !sink_->writeVideoSample(s)) {
+        err_ = "write video: " + (sink_ ? sink_->error() : std::string("no sink"));
         return false;
     }
     return true;
@@ -547,7 +565,7 @@ void RecorderSession::onAudioPcm(const float* stereo, size_t nFrames) {
     }
     int64_t ts =
         (int64_t)((double)audioFramesWritten_ * 10000000.0 / audioSinkRate_);
-    if (!sink_.writeAudioPcm(src, n, ts))
+    if (!sink_ || !sink_->writeAudioPcm(src, n, ts))
         dbgPrint("[videoenc] 音频样本写入失败\n");
     audioFramesWritten_ += n;
 }
@@ -667,7 +685,10 @@ bool RecorderSession::stop() {
     bool ok = initOk_.load() && !failed_.load() && err_.empty();
     std::string ferr;
     dbgPrint("[videoenc] stop: 开始封装 finalize...\n");
-    if (!sink_.finalize(&ferr)) {
+    if (!sink_) {
+        err_ = "finalize: no sink";
+        ok = false;
+    } else if (!sink_->finalize(&ferr)) {
         err_ = "finalize: " + ferr;
         ok = false;
     }

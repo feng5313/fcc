@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -21,6 +22,7 @@
 
 #include "mp4_sink.h"
 #include "mf_video_encoder.h"
+#include "recorder_sink.h"
 #include "wasapi_capture.h"
 #include "../fcc_videoenc_api.h"
 
@@ -89,6 +91,7 @@ private:
     // 配置(会话期固定)
     int codec_ = 0, srcW_ = 0, srcH_ = 0, outW_ = 0, outH_ = 0, fps_ = 30;
     int bitrate_ = 0, gopFrames_ = 0, audioBitrate_ = 192;
+    int quality_ = 88;  // 面板「视频质量」1..100(AV1 质量模式等级, #2978)
     bool scaleNeeded_ = false;
     int fitW_ = 0, fitH_ = 0, dx0_ = 0, dy0_ = 0;  // 信箱式活动区
     bool audioEnabled_ = false;
@@ -97,7 +100,8 @@ private:
 
     // 组件
     MfVideoEncoder enc_;
-    Mp4Sink sink_;
+    // 封装器按 codec 选择: H.264/HEVC→Mp4Sink, AV1→WebmSink(#2978 WEBM)
+    std::unique_ptr<RecorderSink> sink_;
     WasapiCapture audio_;
     ScaleTables scaleTx_;
     StereoResampler rs_;

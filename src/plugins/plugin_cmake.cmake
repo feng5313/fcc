@@ -196,31 +196,41 @@ set_target_properties(fcc_webm_plugin PROPERTIES
 
 # ============================================================================
 # fcc_videoenc_plugin.dll — 硬件视频编码/录屏插件 (#2304)
-# H.264/HEVC 硬件 MF MFT(仅硬件无软件回退) + WASAPI 进程音频 + AAC + MP4。
+# H.264/HEVC/AV1 硬件 MF MFT(H.264 无硬编回退系统软编; HEVC/AV1 仅硬件)
+# + WASAPI 进程音频 + MP4(IMFSinkWriter+AAC) / WebM(libwebm mkvmuxer+Opus, #2978)。
 # 主体经 capture_recorder 门面懒加载(fcc_videoenc_get_api), 缺插件安全降级。
 # ============================================================================
 set(VIDEOENC_PLUGIN_SOURCES
     src/plugins/videoenc/videoenc_plugin.cpp
     src/plugins/videoenc/mf_video_encoder.cpp
     src/plugins/videoenc/mp4_sink.cpp
+    src/plugins/videoenc/webm_sink.cpp
     src/plugins/videoenc/wasapi_capture.cpp
     src/plugins/videoenc/recorder_session.cpp
     src/log.cpp
 )
 add_library(fcc_videoenc_plugin SHARED ${VIDEOENC_PLUGIN_SOURCES})
 target_include_directories(fcc_videoenc_plugin PRIVATE
-    src src/plugins src/plugins/videoenc)
+    src src/plugins src/plugins/videoenc 3rd/libwebm 3rd/opus/include)
 if(MSVC)
     target_compile_options(fcc_videoenc_plugin PRIVATE /utf-8 /W1 /bigobj /EHa)
     # 与主体一致 /MT
     set_target_properties(fcc_videoenc_plugin PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
+# WebM 容器(#2978): libwebm muxer; 音轨编码 libopus(缺失时降级:
+# WebmSink init 显式失败, 不静默丢音轨)。主体不链二者(#1624), 仅本插件链。
+target_link_libraries(fcc_videoenc_plugin PRIVATE libwebm)
+if(TARGET opus)
+    target_link_libraries(fcc_videoenc_plugin PRIVATE opus)
+    target_compile_definitions(fcc_videoenc_plugin PRIVATE FCC_HAS_OPUS)
+endif()
 # MF 硬编/封装 + WASAPI(MF 库由源内 #pragma comment 兜底, 此处显式声明)
 # mmdevapi = ActivateAudioInterfaceAsync(进程 loopback 激活)
 if(WIN32)
+    # d3d11/dxgi = #2978 AV1 硬件编码器 DXGI manager(adapter 探测)
     target_link_libraries(fcc_videoenc_plugin PRIVATE mfplat mfuuid
-          mfreadwrite ole32 mmdevapi runtimeobject)
+          mfreadwrite ole32 mmdevapi runtimeobject d3d11 dxgi)
 endif()
 target_compile_definitions(fcc_videoenc_plugin PRIVATE FCC_VIDEOENC_PLUGIN_BUILD)
 set_target_properties(fcc_videoenc_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)

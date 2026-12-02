@@ -675,10 +675,13 @@ void startRecording() {
         toast(std::string(_("视频编码插件不可用")));
         return;
     }
-    int codec = (g_config.videoRecCodec == 1) ? FCC_VCODEC_HEVC : FCC_VCODEC_H264;
+    // 0=H.264 1=HEVC 2=AV1→WebM(#2978); 非法值归 H.264
+    int codec = g_config.videoRecCodec == 1 ? FCC_VCODEC_HEVC
+                : (g_config.videoRecCodec == 2 ? FCC_VCODEC_AV1
+                                               : FCC_VCODEC_H264);
     // 编码可用性 gate: 硬件 MFT 优先; H264 硬件为空时插件层已含系统软编回退
     // (2026-11-01 风主令·事务#2544 放宽 #2304 "仅硬件编码": 国产卡无 MFT 注册
-    // 机器录制仍可用, CPU 编码帧率受 CPU 限制; HEVC 无系统软编仍仅硬件)
+    // 机器录制仍可用, CPU 编码帧率受 CPU 限制; HEVC/AV1 无系统软编仍仅硬件)
     if (!a->hw_available(codec)) {
         dbgPrint("[capture] 录屏: 无可用编码器(codec=%d)\n", codec);
         toast(std::string(_("未检测到硬件编码器")));
@@ -702,7 +705,9 @@ void startRecording() {
     s_outW = ow;
     s_outH = oh;   // #10886 GPU直通输出尺寸(NV12纹理)
 
-    fs::path out = uniquePath(saveDir(), currentStem() + "_rec", ".mp4");
+    // 容器按 codec: AV1 → .webm(#2978), 其余 .mp4
+    fs::path out = uniquePath(saveDir(), currentStem() + "_rec",
+                              codec == FCC_VCODEC_AV1 ? ".webm" : ".mp4");
     s_outPathUtf8 = fcc::wideToUtf8(out.wstring());  // 供日志/toast(窄字符)
 
     FccVideoEncConfig cfg = {};
