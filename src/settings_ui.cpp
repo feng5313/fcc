@@ -6941,11 +6941,39 @@ void renderSettingsWindow() {
                  : std::string(".");
       }();
 
-      // 软件简介
+      // 软件简介（#2977: 每10秒从池中随机换句。池存中文键, 渲染时经 _()
+      // 查表, 语言切换即时生效; tab 不可见期间本段不执行=计时自然暂停,
+      // 切回时帧间隔>0.5s 重置计时窗, 避免一露面就立即跳句）
+      static const char *kIntroPool[] = {
+          "在你珍藏的风景照片中加一些风，让鲜活的记忆重新呈现。",
+          "清风徐来，把你的图库变成真正的宝藏。",
+          "疾风知劲草！",
+          "年华易老，岁月无痕，光影流年，来去如风。",
+          "大鹏一日同风起，扶摇直上九万里。",
+          "长风破浪会有时，直挂云帆济沧海。",
+          "忽如一夜春风来，千树万树梨花开。",
+          "清风晚照，皆是归途风景。",
+          "风起于青萍之末，浪成于微澜之间。",
+          "愿千里同风，四海升平。",
+      };
+      static int s_introIdx = -1;           // 当前句下标(-1=未选)
+      static double s_introDeadline = -1;   // 下次换句时刻(ImGui时钟)
+      static double s_introLastFrame = -1;  // 上帧时刻(tab 中断检测)
+      const double now = ImGui::GetTime();
+      const int n = (int)IM_ARRAYSIZE(kIntroPool);
+      if (s_introLastFrame < 0 || now - s_introLastFrame > 0.5)
+        s_introDeadline = now + 10.0;  // 首帧/tab 切回: 重新起算 10s
+      s_introLastFrame = now;
+      if (s_introIdx < 0) {
+        s_introIdx = rand() % n;  // 首次显示: 全池均匀随机
+      } else if (now >= s_introDeadline) {
+        // 均匀避开当前句: 偏移+1 取模
+        s_introIdx = (s_introIdx + 1 + rand() % (n - 1)) % n;
+        s_introDeadline = now + 10.0;
+      }
       ImGui::TextColored(getAccentColor(), _("软件简介"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-      ImGui::TextUnformatted(
-          _("在你珍藏的风景照片中加一些风，让鲜活的记忆重新呈现。"));
+      ImGui::TextUnformatted(_(kIntroPool[s_introIdx]));
       ImGui::PopTextWrapPos();
 
       // 官方网站: 点击访问(URL 附带单向散列设备标识令牌——仅为SHA256散列,
