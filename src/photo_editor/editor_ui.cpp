@@ -7088,6 +7088,10 @@ static LayerListGesture s_lst;
 static float  s_lstFlingVel = 0.f;   // px/s while flinging (+ = down)
 static double s_lstLastTime = 0.0;   // dt base for fling integration
 static bool   s_lstRowArmed=false;   // long-press armed → 图层拖动就绪
+// (#2973) 边缘渐进自动滚动活跃(鼠标悬停列表顶/底边缘区且列表可滚): 主循环
+// 跳帧门(editorFrameNeeded)必须视为活跃帧, 否则鼠标静止悬停被edIdle跳帧,
+// 泵只在0.5s醒帧跑一次(dt钳0.05s) → 自动滚动慢速爆发式前进=卡顿/异常
+static bool   s_lstEdgeScroll=false;
 // (#15094-4) 拖动指示线/槽位: 每帧由行循环采集(文档显示序 顶→底), 循环后绘制
 static std::vector<int>   s_ldDisp;   // 本帧图层行栈索引(顶→底, 居中/断言用)
 static std::vector<float> s_ldTop;    // 各行顶边屏幕Y(统一行: 图层行+页行)
@@ -7130,12 +7134,15 @@ static void lstResetGesture(){
     s_lst=LayerListGesture{};
     s_lstRowArmed=false;
     s_lstFlingVel=0.f;
+    s_lstEdgeScroll=false;
     s_ldSlot=-1; s_ldLineY=-1e9f; s_ldTo=-1; s_ldPage=-1; s_ldPgB=-2;
 }
 
 // (#15140) 列表手势活跃导出(editorFrameNeeded 用): 按压/惯性滚动/拖动进行中
+// (#2973) 加边缘渐进自动滚动悬停态: 否则鼠标静止时被跳帧, 自动滚动卡顿
 bool editorGestureActive(){
-    return s_lst.pressed || s_lstFlingVel!=0.f || s_ldSlot>=0 || s_lstRowArmed;
+    return s_lst.pressed || s_lstFlingVel!=0.f || s_ldSlot>=0 || s_lstRowArmed
+           || s_lstEdgeScroll;
 }
 
 // (#15099-1) 懒加载未到页的图标点击意图(会话级): 页id → 期望值;
@@ -7444,6 +7451,7 @@ static void ldEnsureVisiblePageBg(EditorContext&ctx){
 static void lstGesturePump(ImGuiWindow* win, double now){
     ImGuiIO& io=ImGui::GetIO();
     const bool scrollable = win && win->ScrollMax.y > 0.5f;
+    s_lstEdgeScroll=false;   // (#2973) 每渲染帧复位, 边缘滚动块内按需置位
 
     // ── release ──
     if(s_lst.pressed && !io.MouseDown[0]){
@@ -7555,9 +7563,13 @@ static void lstGesturePump(ImGuiWindow* win, double now){
                 const float r=(my-(win->Size.y-zone))/zone;
                 v=kEdgeMinSpeed+(kEdgeMaxSpeed-kEdgeMinSpeed)*r;
             }
-            if(v!=0.f)
-                ImGui::SetScrollY(win,std::clamp(win->Scroll.y+v*(float)dt,
-                                                 0.f,win->ScrollMax.y));
+            if(v!=0.f){
+                const float ty=std::clamp(win->Scroll.y+v*(float)dt,
+                                          0.f,win->ScrollMax.y);
+                // (#2973) 实际有位移才算活跃帧(滚到端点悬停不再拉起帧率)
+                s_lstEdgeScroll=(ty!=win->Scroll.y);
+                ImGui::SetScrollY(win,ty);
+            }
         }
     }
 
@@ -8704,26 +8716,24 @@ static void renderRightPanel(){
             const bool expanded=s_pageExpanded.count(pg)>0;
             const bool isCur=(pg==curPage);
             // ── (#15140) 视口外页行跳过构建/绘制(129行全量构建=5.8ms/帧):
-            // 槽位仍登记(拖动命中/失焦居中), 光标快进; 展开层行同跳 ──
+            // 槽位仍登记(拖动命中/失焦居中), 光标快进 ──
             ImVec2 rowStart=ImGui::GetCursorScreenPos();
-            if(!ImGui::IsRectVisible(rowStart,{rowStart.x+8.f,rowStart.y+pageRowH})){
+            // (#2973) 层行循环不再被页行裁剪整组跳过(改逐行自裁剪): 页行滚
+            // 出视口顶端时其展开层行常仍在视口内, 整组跳过=内部图层消失;
+            // 旧快进还漏加 ItemSpacing.y → 行位置/内容高随裁剪数抖动 →
+            // 滚动时内容跳变(卡顿)。快进量与可见分支净推进严格一致。
+            const bool pgRowVis=ImGui::IsRectVisible(rowStart,{rowStart.x+8.f,rowStart.y+pageRowH});
+            if(!pgRowVis){
                 s_ldKind.push_back(1);
                 s_ldRef.push_back(pg);
                 s_ldTop.push_back(rowStart.y);
                 s_ldBot.push_back(rowStart.y+pageRowH);
-                ImGui::SetCursorScreenPos({rowStart.x,rowStart.y+pageRowH});
-                if(expanded){
-                    const float lrH=thumbSize+4;
-                    for(int i=(int)ctx.layers.size()-1;i>=0;i--){
-                        const Layer*rl=ctx.layers[i].get();
-                        const int rp=rl?(rl->page>=0?rl->page:ctx.pdfEditPage):ctx.pdfEditPage;
-                        if(rp!=pg)continue;
-                        ImVec2 c=ImGui::GetCursorScreenPos();
-                        ImGui::SetCursorScreenPos({c.x,c.y+lrH});
-                    }
-                }
-                continue;
+                // 可见页行净推进: InvisibleButton(pageRowH)+Dummy(0,0) 各经
+                // ItemSize 追加一行间距 → pageRowH+2*ItemSpacing.y
+                ImGui::SetCursorScreenPos({rowStart.x,
+                    rowStart.y+pageRowH+2.f*ImGui::GetStyle().ItemSpacing.y});
             }
+            if(pgRowVis){
             // ── (#2955) 页面行: 淡蓝底页面分组行; 展开页内部层行紧随其后 ──
             ImGui::PushID(pg*7919+1000000);   // 页行独立ID空间(不与图层行冲突)
             float contentW=ImGui::GetContentRegionAvail().x;
@@ -8863,8 +8873,10 @@ static void renderRightPanel(){
                     {(_lnkTL.x+_lnkBR.x)*0.5f,(_lnkTL.y+_lnkBR.y)*0.5f},
                     statusBtnSize*0.6f,lnkCol);
             }
-            ImGui::Dummy(ImVec2(0,0));   // InvisibleButton已推进
+            ImGui::Dummy(ImVec2(0,0));   // 净效果: 页行后再追加一行间距(ItemSize)
             ImGui::PopID();
+            }   // (#2973) if(pgRowVis) 闭合; 展开层行循环两分支共用(页行
+                // 裁剪时层行仍逐行渲染, 位置=可见分支同源 → 不消失不抖动)
             // (#15076-2) 展开页: 该页层行紧跟页行下方(栈序从顶到底, 缩进20px)
             if(expanded){
                 const float rowIndent=uiPx(20);
@@ -8873,12 +8885,15 @@ static void renderRightPanel(){
                     const Layer*rl=ctx.layers[i].get();
                     const int rp=rl?(rl->page>=0?rl->page:ctx.pdfEditPage):ctx.pdfEditPage;
                     if(rp!=pg)continue;
-                    // (#15140) 视口外层行跳过构建/绘制(光标快进, 与
-                    // InvisibleButton净效果同=X不动Y+行高)
+                    // (#15140) 视口外层行跳过构建/绘制(光标快进)
+                    // (#2973) 快进量=renderLayerRow净推进: 行高+ItemSpacing.y
+                    // (InvisibleButton经ItemSize追加行间距; 旧版漏加致位置/
+                    //  内容高随裁剪数抖动=滚动卡顿)
                     {
                         ImVec2 c=ImGui::GetCursorScreenPos();
                         if(!ImGui::IsRectVisible(c,{c.x+8.f,c.y+lrH})){
-                            ImGui::SetCursorScreenPos({c.x,c.y+lrH});
+                            ImGui::SetCursorScreenPos({c.x,
+                                c.y+lrH+ImGui::GetStyle().ItemSpacing.y});
                             continue;
                         }
                     }
