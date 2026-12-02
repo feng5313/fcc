@@ -397,6 +397,62 @@ void setRm(RmSt st, RmKind kind, const std::string& name,
     g_rmMsg = msg;
 }
 
+// ---- 插件安装标记(plugins/.fcc_market.json) ----
+// 市场安装的插件 dll 记 {"<dll文件名>":{repo,branch,t}} — 更新检测据此
+// 与 GitHub pushed_at 比对(与扩展 extensions/<pkg>/.fcc_install.json 同
+// 机制; #2981)。dot 文件: plugin_host 扫描只认 fcc_*.dll, 不受影响。
+struct PluginMark {
+    std::string repo, branch;
+    long long t = 0;
+};
+std::map<std::string, PluginMark> loadPluginMarks() {
+    std::map<std::string, PluginMark> out;
+    std::error_code ec;
+    fs::path mf = exeDir() / "plugins" / L".fcc_market.json";
+    if (!fs::exists(mf, ec)) return out;
+    std::ifstream fin(mf);
+    std::string body((std::istreambuf_iterator<char>(fin)),
+                     std::istreambuf_iterator<char>());
+    fin.close();
+    json j = json::parse(body, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return out;
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        PluginMark m;
+        m.repo = jStr(*it, "repo");
+        m.branch = jStr(*it, "branch");
+        auto tt = it->find("t");
+        if (tt == it->end() || !tt->is_number_integer()) continue;
+        m.t = tt->get<long long>();
+        if (!m.repo.empty() && m.t > 0) out[it.key()] = std::move(m);
+    }
+    return out;
+}
+void savePluginMarks(const std::map<std::string, PluginMark>& marks) {
+    json j = json::object();
+    for (auto& kv : marks)
+        j[kv.first] = {{"repo", kv.second.repo},
+                       {"branch", kv.second.branch},
+                       {"t", kv.second.t}};
+    fs::path mf = exeDir() / "plugins" / L".fcc_market.json";
+    std::ofstream f(mf, std::ios::binary | std::ios::trunc);
+    if (f) f << j.dump();
+}
+// 安装/重装时写入(重装刷新 t → 下次检测从新时刻起算)
+void upsertPluginMark(const std::string& dll, const std::string& repo,
+                      const std::string& branch) {
+    if (dll.empty() || repo.empty()) return;
+    std::lock_guard<std::mutex> lk(g_dlMx);  // 与安装 worker 互斥(逐文件落盘)
+    auto marks = loadPluginMarks();
+    marks[dll] = {repo, branch, (long long)time(nullptr)};
+    savePluginMarks(marks);
+}
+// 删除插件时清理对应条目(标记残留=dll不存在, 检测侧也会跳过)
+void erasePluginMark(const std::string& dll) {
+    std::lock_guard<std::mutex> lk(g_dlMx);
+    auto marks = loadPluginMarks();
+    if (marks.erase(dll) > 0) savePluginMarks(marks);
+}
+
 // 内置组件黑名单(删除按钮仅对非内置展示; RPC 路径同样强制)
 bool builtinGuard(const std::string& dllName) {
     static const char* const kGuard[] = {
@@ -505,6 +561,8 @@ void removeWorker(RmKind kind, std::string name) {
                               "删除失败: " + ec.message());
                     } else {
                         removeManifestLines("plugins/" + name, false);
+                        erasePluginMark(name);  // #2981: 清安装标记(残留
+                                                // 也无害: 检测侧跳过缺失dll)
                         setRm(RmSt::Done, kind, name,
                               "已删除插件 " + name + "（重启程序后完全移除）");
                     }
@@ -540,7 +598,7 @@ void updateWorker() {
     try {
         fs::path extDir = exeDir() / "extensions";
         std::error_code ec;
-        if (!fs::is_directory(extDir, ec)) return;
+        if (fs::is_directory(extDir, ec)) {
         for (auto& pkg : fs::directory_iterator(extDir, ec)) {
             if (ec) break;
             if (!pkg.is_directory(ec)) continue;
@@ -581,6 +639,40 @@ void updateWorker() {
             if (pushed > t + 60) {
                 std::lock_guard<std::mutex> lk(g_updMx);
                 g_updPkgs[name] = {name, repo, branch};
+            }
+        }
+        }
+        // ---- 插件安装标记(#2981): plugins/.fcc_market.json 同机制比对 ----
+        // 多 dll 同 repo 时 API 查询去重(缓存); dll 已删除的残留标记跳过。
+        // 读标记持 g_dlMx(与安装/删除写互斥, 皆非持锁调用无死锁)。
+        std::map<std::string, PluginMark> pmarks;
+        {
+            std::lock_guard<std::mutex> lk(g_dlMx);
+            pmarks = loadPluginMarks();
+        }
+        std::map<std::string, time_t> pushedCache;
+        for (auto& kv : pmarks) {
+            const std::string& dll = kv.first;
+            const PluginMark& m = kv.second;
+            if (!fs::exists(exeDir() / "plugins" / fcc::utf8ToPath(dll), ec))
+                continue;  // dll 已删(标记残留), 跳过
+            time_t pushed;
+            auto cit = pushedCache.find(m.repo);
+            if (cit != pushedCache.end()) {
+                pushed = cit->second;
+            } else {
+                net::HttpResult r = apiGet("/repos/" + m.repo);
+                pushed = 0;
+                if (r.ok()) {
+                    json jj = json::parse(r.body, nullptr, false);
+                    if (!jj.is_discarded())
+                        pushed = parseGithubTime(jStr(jj, "pushed_at"));
+                }
+                pushedCache[m.repo] = pushed;
+            }
+            if (pushed > m.t + 60) {
+                std::lock_guard<std::mutex> lk(g_updMx);
+                g_updPkgs[dll] = {dll, m.repo, m.branch};
             }
         }
     } catch (...) {
@@ -717,6 +809,16 @@ std::string installFromZip(const std::vector<uint8_t>& zipBuf,
             }
         }
         if (nDll == 0) return "仓库中未找到 DLL(插件需含 *.dll)";
+        // 安装标记(#2981): 每个落盘 dll 记 repo/branch/安装时刻 — 更新
+        // 检测据 pushed_at 比对(与扩展 .fcc_install.json 同机制)。
+        // .new 占位文件名剥尾(最终生效名), dll 删除时按同名清理
+        if (!repoFull.empty())
+            for (auto& w : written) {
+                std::string fn = fcc::pathToUtf8(w.filename());
+                if (fn.size() > 4 && _stricmp(fn.c_str() + fn.size() - 4, ".new") == 0)
+                    fn.resize(fn.size() - 4);
+                upsertPluginMark(fn, repoFull, branch);
+            }
         msgOut = pendingOut
                      ? "已下载 " + std::to_string(nDll) +
                            " 个文件到 plugins/（dll被占用，重启程序后生效）"

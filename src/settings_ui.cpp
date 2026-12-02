@@ -5995,6 +5995,10 @@ void renderSettingsWindow() {
       }
 
       // ================= 插件列表 =================
+      // 更新检测(#9321轮): 扩展页可见时异步触发(内部10分钟限频+静默失败);
+      // 命中的扩展包/插件 dll 行尾亮[更新](插件标记 plugins/.fcc_market.json)
+      market::checkUpdatesAsync();
+      auto updPkgs = market::updatesSnap();
       ImGui::TextColored(getAccentColor(), _("插件"));
       {
         auto& dlls = plugins().discoveredPluginDLLs();
@@ -6125,6 +6129,24 @@ void renderSettingsWindow() {
                   extpay::requestDialog(payId);
               }
             }
+          }
+          // 有新版本: 行尾亮[更新](点击=重新下载安装, 运行中被占用 dll 走
+          // *.dll.new 占位重启生效; g_updPkgs 只有市场安装的插件 — 手放/
+          // 本地目录无标记不会命中)
+          for (auto& u : updPkgs) {
+            if (u.pkg != dllName) continue;
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  ImVec4(0.45f, 0.75f, 1.0f, 1));
+            if (ImGui::SmallButton(
+                    (std::string(_("更新")) + "##updplug_" + dllName)
+                        .c_str())) {
+              // 安装标记记录的分支随任务传入(旧标记无分支=空→worker查询)
+              market::downloadAsync(u.repo, u.branch);
+              market::clearUpdateFlag(dllName);
+            }
+            ImGui::PopStyleColor();
+            break;
           }
           // 非内置: 本地目录→[取消](移除注册, 本地文件不动); 普通安装→[删除]
           if (bOrder < 0) {
@@ -6280,10 +6302,6 @@ void renderSettingsWindow() {
                     // 同名双行: 磁盘/内置行在前, 本地注册行在后
                     return a.fromLocal < b.fromLocal;
                   });
-        // 更新检测(#9321轮): 扩展页可见时异步触发(内部10分钟限频+静默失败);
-        // 命中的包行尾亮[更新]
-        market::checkUpdatesAsync();
-        auto updPkgs = market::updatesSnap();
         // 付费声明缓存(pkg → [时刻, 是否收费] + 声明数据): 5s 刷新,
         // 免去每帧读磁盘清单; 数据源=内存声明表(搜索/安装登记) → 磁盘清单
         static std::map<std::string, std::pair<double, bool>> s_extPayCache;

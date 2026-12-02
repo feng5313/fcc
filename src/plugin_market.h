@@ -15,9 +15,12 @@
 //                   无前缀(URL输入)按内容嗅探(根级dll→插件, *.lua→扩展);
 //                   cancelDownload 请求取消(net层分块间+落盘逐文件检查,
 //                   半装产物清理), 状态经 dlSnap() 轮询(phase/task);
-//   * removeAsync: 删除已安装(扩展目录/插件dll, 占用回退见实现)
-//   * checkUpdates: 已安装扩展的安装标记(.fcc_install.json 的 t)与
-//                   GitHub pushed_at 比对, 有新 push → 列表行尾亮[更新]。
+//   * removeAsync: 删除已安装(扩展目录/插件dll, 占用回退见实现; 插件
+//                   同步清理安装标记条目)
+//   * checkUpdates: 已安装包的安装标记(扩展 extensions/<pkg>/
+//                   .fcc_install.json; 插件 plugins/.fcc_market.json,
+//                   键=dll文件名, #2981)的 t 与 GitHub pushed_at 比对,
+//                   有新 push → 列表行尾亮[更新](插件/扩展行同款)。
 //                   10 分钟限频 + 静默失败(匿名限额 core 60/h)。
 // 运行中被占用的 dll 走 *.dll.new 占位换名(重启生效, 与 libmpv 一键下载
 // 同机制, 启动期 applyPendingSwaps)。全部网络调用在 worker 线程,

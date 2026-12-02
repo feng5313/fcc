@@ -78,9 +78,13 @@
 //    "id":"optional custom bookkeeping id"} — installed as
 //    plugins/<dll base name>.market.json; free plugins simply omit it.
 // 7. Push to the default branch (main/master) and the release is live.
-//    Version update = a new commit push (plugins currently have no
-//    pushed_at update badge — users re-download to update; extension
-//    packages do have an [Update] badge, plugin support may follow).
+//    Version update = a new commit push: the pushed_at timestamp is
+//    compared against the install marker (plugins/.fcc_market.json,
+//    written per dll at install/update time), so the plugin row shows an
+//    [Update] badge in the "Extensions" page (same mechanism as extension
+//    packages). Clicking it re-downloads and reinstalls — a dll locked at
+//    runtime goes through the *.dll.new placeholder and takes effect on
+//    restart.
 //
 // ---- User install workflow ----
 // 1. fcc Settings -> "Extensions" page: the search box lists all GitHub
@@ -95,7 +99,10 @@
 //    loads them (*.dll.new placeholders are swapped in automatically).
 // 4. Disable/Enable: the toggle on the plugin row in the "Extensions"
 //    page (= config plugins.switches[<dll file name>]); takes effect
-//    after restart (disabled = startup scan skips that dll).
+//    after restart (disabled = startup scan skips that dll). Update: a
+//    new push to the repository lights an [Update] button on the row;
+//    clicking re-downloads and reinstalls (locked dlls swap in via
+//    *.dll.new on restart).
 // 5. Remove: the delete button on the plugin row -> the dll is renamed
 //    *.dll.deleted (when loaded at runtime), fully removed after
 //    restart. Built-in components (fcc_mpv/webm/lua/videoenc_plugin.dll,

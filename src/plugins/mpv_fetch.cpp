@@ -127,7 +127,9 @@ int applyPendingSwaps(const std::string& dirUtf8) {
         if (!entry.is_regular_file(ec)) continue;
         std::wstring fn = entry.path().filename().wstring();
         // 仅处理 *.dll.new 占位(libmpv-2.dll.new 与插件市场下载的同构产物)
-        if (fn.size() <= 9 || _wcsicmp(fn.c_str() + fn.size() - 9, L".dll.new") != 0)
+        // (#2981修复: ".dll.new"=8字符, 原偏移-9起点错位1字符致永假—
+        //  市场插件dll被占用下载的占位重启后从未换名, 版本更新失效)
+        if (fn.size() <= 8 || _wcsicmp(fn.c_str() + fn.size() - 8, L".dll.new") != 0)
             continue;
         uintmax_t sz = fs::file_size(entry.path(), ec);
         if (ec || sz == 0) {  // 空壳残留 — 清掉
