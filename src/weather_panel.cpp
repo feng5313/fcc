@@ -47,9 +47,43 @@ void weatherTogglePanel() {
 namespace weather {
 namespace ui {
 
+// ── 统一标签列宽 (#15193 风主令) ──────────────────────────────────────────
+// 右侧标签按各自文本实测宽预留 → 长标签行(「水流速度 (米/秒)」「更新周期
+// (分钟)」等)滑条被挤窄, 同面板滑条不等长。改按面板全部滑条 label 的最大
+// 文本宽统一预留 (同 photo_editor/editor_ui.cpp s_sliderLabelW 惯例):
+// 所有滑条等长对齐, 最长译文仍完整显示不裁切。
+static float s_labelColW = 0.0f;
+
+void syncLabelColW() {
+    const char* labels[] = {
+        _("时刻 (0-24时)"), _("循环速度 (分/秒)"), _("太阳方位 (度)"),
+        _("太阳高度 (度)"), _("月相"), _("大气浑浊度"), _("地平线雾"),
+        _("星空强度"), _("星空方位"), _("星空俯仰"), _("曝光"),
+        _("云覆盖率"), _("云密度"), _("云底高度 (米)"), _("云层厚度 (米)"),
+        _("云细节侵蚀"), _("云演化"), _("云风速 (米/秒)"), _("云风向 (度)"),
+        _("云交互"), _("降水强度"), _("闪电强度"), _("更新周期 (分钟)"),
+        _("天际线"), _("边缘融合"), _("场景光照影响"),
+        _("水面远近"), _("折射幅度"), _("涟漪强度"), _("衰减速度"),
+        _("透视效果"), _("波纹速度"), _("光照水平角度"), _("光照俯仰角度"),
+        _("光照强度"), _("环境光系数"), _("微风系数"), _("声浪系数"),
+        _("波高 (米)"), _("波长 (米)"), _("波峰陡度"), _("细节波"), _("波速"),
+        _("水流速度 (米/秒)"), _("水流方向 (度)"), _("相机视高 (米)"),
+        _("相机视角 (度)"), _("水色色相"), _("清澈度"), _("反射强度"),
+        _("折射强度"), _("泡沫量"), _("太阳耀斑"), _("云影强度"),
+        _("交互波强度"), _("岸边坡度")
+    };
+    float maxW = 0.0f;
+    for (const char* l : labels) {
+        float w = ImGui::CalcTextSize(l).x;
+        if (w > maxW) maxW = w;
+    }
+    s_labelColW = maxW;
+}
+
 // ── 带左右微调按钮的滑条 (控件本体在 ui_slider.cpp 统一实现, #2679) ──
 // [<按钮][滑条][>按钮][右侧标签]; 长按按 io.KeyRepeatRate 重复
-// 本面板差异: 滑条+按钮占可用宽度62%上限, 尾部标签按实测宽预留(#2581超大字体不裁切);
+// 本面板差异: 滑条+按钮占可用宽度62%上限, 尾部标签按统一列宽预留
+// (s_labelColW — #15193 等长对齐; 未同步时回退实测宽, #2581超大字体不裁切);
 // 步进下限由显示精度决定(整数显示→步进≥1), 保证每次微调可见变化;
 // step>0 = 显式期望步进(仍对齐10幂, 覆盖默认的 (hi-lo)/1000 推档)
 static bool sliderF(const char* label, float* v, float lo, float hi,
@@ -59,6 +93,7 @@ static bool sliderF(const char* label, float* v, float lo, float hi,
     o.step = step;
     o.useItemWidth = false;
     o.widthRatioCap = 0.62f;
+    o.labelW = s_labelColW > 0.0f ? s_labelColW : -1.0f;
     return uisl::sliderFloat(label, v, lo, hi, o);
 }
 
@@ -615,6 +650,9 @@ void drawWeatherPanel() {
         ImGui::End();
         return;
     }
+
+    // 滑条等长对齐基准 (#15193): 每帧按当前译文/字体同步统一标签列宽
+    ui::syncLabelColW();
 
     // 线框状态提示
     const bool hasSky = hasSkySurfaceCurves();
