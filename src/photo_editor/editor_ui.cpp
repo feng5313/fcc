@@ -5677,16 +5677,25 @@ static void panelLockWidthCb(ImGuiSizeCallbackData*data){
     if(data->DesiredSize.y>d->sh)data->DesiredSize.y=d->sh;
 }
 
+// (#15137) 用户文档路径 — 插件编辑源工程(PDF等, 工程 metadata 含 fcc_edit_source)的
+// ctx.sourceImagePath 只是转换产出的缓存 .fcc(如 D:\...\t\.fcc_cache\test.fcc), 保存经
+// 插件写回**原源文件**(v47/#2938) → UI 一切面向用户的路径(显示/默认目录/默认文件名)
+// 必须用 pdfEditSource; 保存动作的目标路径仍用 sourceImagePath(写回由该工程触发)。
+static const std::string& editorDocPath(){
+    auto& ctx = editorCtx();
+    return !ctx.pdfEditSource.empty() ? ctx.pdfEditSource : ctx.sourceImagePath;
+}
+
 // 另存为逻辑: 有路径直接保存, 无路径先浏览
 #ifdef _WIN32
 // 另存对话框默认目录=原文件目录(无原文件则不指定, 系统默认)
 // 无编辑对象(新建画布)时回退当前查看图片目录
 // 返回UTF-8路径(editorSaveDialog内部自行转宽字符)
 static std::string editorSaveInitialDirUtf8(){
-    auto& ctx = editorCtx();
-    if (!ctx.sourceImagePath.empty()) {
-        auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
-        std::string dir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
+    const std::string& doc = editorDocPath();
+    if (!doc.empty()) {
+        auto slashPos = doc.find_last_of("/\\");
+        std::string dir = (slashPos != std::string::npos) ? doc.substr(0, slashPos) : "";
         return dir;
     }
     // 新建画布无编辑对象: 回退当前查看图片目录
@@ -5700,10 +5709,10 @@ static void handleSaveAs(){
         // 无路径: 先浏览
         // Vista+ IFileSaveDialog — 默认文件名不带扩展名, 输入扩展名自动切类型
         std::string baseName;
-        auto& ctx = editorCtx();
-        if(!ctx.sourceImagePath.empty()){
-            auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
-            baseName = (slashPos!=std::string::npos)?ctx.sourceImagePath.substr(slashPos+1):ctx.sourceImagePath;
+        const std::string& doc = editorDocPath();   // (#15137) 默认名取自原源文件(PDF), 非缓存.fcc
+        if(!doc.empty()){
+            auto slashPos = doc.find_last_of("/\\");
+            baseName = (slashPos!=std::string::npos)?doc.substr(slashPos+1):doc;
             auto dotPos = baseName.find_last_of('.');
             if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
         }
@@ -5730,11 +5739,11 @@ static void handleSaveAs(){
 
 // 浏览另存为路径
 static void browseSaveAsPath(){
-    auto& ctx = editorCtx();
     std::string baseName;
-    if(!ctx.sourceImagePath.empty()){
-        auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
-        baseName = (slashPos!=std::string::npos)?ctx.sourceImagePath.substr(slashPos+1):ctx.sourceImagePath;
+    const std::string& doc = editorDocPath();   // (#15137) 默认名/目录取自原源文件(PDF)
+    if(!doc.empty()){
+        auto slashPos = doc.find_last_of("/\\");
+        baseName = (slashPos!=std::string::npos)?doc.substr(slashPos+1):doc;
         auto dotPos = baseName.find_last_of('.');
         if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
     }
@@ -12395,10 +12404,13 @@ void renderEditorPanels(){
     // 退出保存确认对话框 — 独立居中窗口, 不依赖ImGui popup机制
     if(s_showSaveDialog){
         auto& ctx=editorCtx();
-        // 保存目标路径以工具面板路径为准, 为空则默认原始文件路径
-        // (用户在工具面板输入/浏览过另存路径时, 退出保存应写到该路径)
+        // (#15137) 显示路径与实际写入目标分开的两个口径:
+        //  - 保存动作目标 = 工具面板路径(空→工程路径 ctx.sourceImagePath); PDF 等插件编辑源
+        //    工程经插件写回原源文件(v47/#2938), 实测确实写到 test.pdf。
+        //  - 对话框显示 = 用户文档路径 editorDocPath()(工程带 fcc_edit_source 时=原源文件),
+        //    否则显示的是转换产出的缓存 .fcc(D:\...\t\.fcc_cache\test.fcc)=风主实测路径错误。
         std::string exitSavePath = s_saveAsPath.empty() ? ctx.sourceImagePath : s_saveAsPath;
-        const std::string& srcPath=exitSavePath;
+        const std::string srcPath = s_saveAsPath.empty() ? editorDocPath() : s_saveAsPath;
         // 自适应宽度: 取 提示文本/原图路径/按钮行 中最宽, 限制不超过屏幕
         // 按钮行按文字实测宽度(语言切换长文字不截断)
         float padX=ImGui::GetStyle().WindowPadding.x*2.f;
