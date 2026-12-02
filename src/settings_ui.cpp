@@ -3612,7 +3612,20 @@ void renderContextMenu() {
     openFileMenuItem();
     // "编辑图片"仅在静态图片模式（非embedded/非视频/非音乐/非3D模型）显示
     // (#2636) 3D模型查看模式隐藏 — 照片编辑器不支持3D模型文件
-    if (!isVid && !isFbx && !g_viewer.isMusic && v.dimsLoaded &&
+    // (#2974需求变更) webm=动画视频同gif可进编辑(帧图层组); 其余视频仍隐藏
+    bool menuWebmEditable = false;
+    if (isVid) {
+      std::string msrc = v.images.source(v.images.currentIndex());
+      if (!msrc.empty()) {
+        auto mdot = msrc.find_last_of('.');
+        if (mdot != std::string::npos) {
+          std::string mlext = msrc.substr(mdot);
+          for (auto& c : mlext) c = (char)tolower(c);
+          menuWebmEditable = (mlext == ".webm");
+        }
+      }
+    }
+    if ((!isVid || menuWebmEditable) && !isFbx && !g_viewer.isMusic && v.dimsLoaded &&
         !g_viewer.embeddedDisplay) {
       if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
         extern bool g_pendingEnterEditor;

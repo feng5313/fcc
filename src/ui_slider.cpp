@@ -71,7 +71,11 @@ static bool rowImpl(const char *label, T *v, T mn, T mx, const Opts &o,
   float labelReserve = 0.0f;
   if (o.labelRight) {
     const char *hash = strstr(shown, "##");
-    float tw = o.labelW >= 0.0f ? o.labelW : ImGui::CalcTextSize(shown, hash).x;
+    // 预留必须覆盖实际渲染宽: 右侧标签按文本实测宽输出(无列裁剪), 长译文超过
+    // 统一列宽时行总宽超出内容区 → AlwaysAutoResize 面板被撑宽 → avail 增大 →
+    // 滑条又变宽, 每帧线性膨胀直到屏宽上限 (i18n 非 CJK 语言反馈环 bug)。
+    float tw = ImGui::CalcTextSize(shown, hash).x;
+    if (o.labelW >= 0.0f) tw = (std::max)(o.labelW, tw);
     labelReserve = tw + ImGui::GetStyle().ItemSpacing.x + o.labelPad;
   }
   const T prev = *v;
@@ -156,7 +160,11 @@ bool comboInt(const char *label, int *v, const char *const *items, int count,
   float labelReserve = 0.0f;
   if (o.labelRight) {
     const char *hash = strstr(shown, "##");
-    float tw = o.labelW >= 0.0f ? o.labelW : ImGui::CalcTextSize(shown, hash).x;
+    // 预留必须覆盖实际渲染宽: 右侧标签按文本实测宽输出(无列裁剪), 长译文超过
+    // 统一列宽时行总宽超出内容区 → AlwaysAutoResize 面板被撑宽 → avail 增大 →
+    // 滑条又变宽, 每帧线性膨胀直到屏宽上限 (i18n 非 CJK 语言反馈环 bug)。
+    float tw = ImGui::CalcTextSize(shown, hash).x;
+    if (o.labelW >= 0.0f) tw = (std::max)(o.labelW, tw);
     labelReserve = tw + ImGui::GetStyle().ItemSpacing.x + o.labelPad;
   }
   const int prev = *v;

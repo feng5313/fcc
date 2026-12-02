@@ -3839,8 +3839,11 @@ static bool comboRow(const char*id,int*v,const char* const* items,int count,
 // 颜色行: 左弹出调色板色块 + 右侧标签(与 sliderRow 同列宽对齐); 回写 uint8 RGBA
 static bool uiColorRow(const char* id, const char* label, uint8_t col[4]) {
     float f[4] = {col[0] / 255.f, col[1] / 255.f, col[2] / 255.f, col[3] / 255.f};
-    float lblW = s_sliderLabelW > 0 ? s_sliderLabelW
-                                    : (ImGui::CalcTextSize(label).x + ImGui::GetStyle().ItemSpacing.x + 8.f);
+    // 预留=max(统一列宽,实际文本宽)+SameLine间距: 长译文超过统一列宽时若不补足
+    // 预留, 行总宽超出内容区会撑宽 AlwaysAutoResize 面板形成每帧膨胀反馈环
+    float actual = ImGui::CalcTextSize(label).x;
+    float lblW = (s_sliderLabelW > 0 ? std::max(s_sliderLabelW, actual) : actual)
+                 + ImGui::GetStyle().ItemSpacing.x;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - lblW);
     bool changed = ColorPopupButton4(id, f, label);
     ImGui::SameLine();
@@ -5917,7 +5920,10 @@ static void renderLeftPanel(){
             _("缩放图层"),_("旋转图层"),
             _("曝光"),_("高光"),_("阴影"),_("亮度"),_("对比度"),_("色相"),_("饱和度"),
             _("明度"),_("黑场"),_("白场"),_("Gamma"),_("色温"),_("色调"),
-            _("半径"),_("锐化量"),_("噪点量"),_("强度"),_("大小"),_("连续")
+            _("半径"),_("锐化量"),_("噪点量"),_("强度"),_("大小"),_("连续"),
+            // 常驻但曾遗漏的 label(右列对齐基准须含全部实际行; uisl 另有
+            // max(列宽,实测宽)兜底防超长译文撑宽面板, 此处保证等长对齐)
+            _("压缩质量"),_("右键功能"),_("帧时长(秒)"),_("插值(下一帧)")
         };
         float maxW=0;
         for(const char* l:labels){float w=ImGui::CalcTextSize(l).x;if(w>maxW)maxW=w;}
