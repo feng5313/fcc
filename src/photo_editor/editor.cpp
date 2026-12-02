@@ -3969,6 +3969,19 @@ static int editorMergePageFragment(EditorContext& ctx, int page, const std::stri
             link = (it != idMap.end()) ? it->second : 0;
         }
     }
+    // (#15112) 片段并入层与全量载入同口径标记 PDF 对象层并记基线(矢量内容签名/
+    // 图像摆放旋转基线): 未标记则该页对象层不参与 stratum 分层渲染, 画面缺其像素。
+    for (int i = insertAt0; i < insertAt; i++) {
+        Layer* l = ctx.layers[i].get();
+        if (!l) continue;
+        if (l->pdfImage) {
+            l->pdfObjLayer = true;
+            l->pdfImgBaseRot = l->rotation;
+        } else if (l->isCurveLayer && l->isVectorLayer) {
+            l->pdfObjLayer = true;
+            l->pdfCurveBaseSig = layerVectorSignature(*l);
+        }
+    }
     // 索引平移(同背景建层口径): 活动层与多选集随插入点后移
     if (ctx.activeLayerIdx >= insertAt0) ctx.activeLayerIdx += added;
     std::set<int> nsel;
