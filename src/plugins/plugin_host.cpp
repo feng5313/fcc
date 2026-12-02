@@ -1972,6 +1972,44 @@ static void thumbWorker() {
                 pd.h = rh;
             }
         }
+        // (#2962) 插件格式(PDF 等)缩略图落盘: Explorer 无原生解码, .fcc_cache
+        // miss 即派生 fcc.exe --gen-thumb(独立进程装载插件宿主, 实测数百 ms/文件)。
+        // 应用内预览条已按 maxDim 出图 → 写同一份 .jpg 缓存, shell 侧直接命中。
+        // 只有物理条目/首页(#p0)能代表整个文件; 后续页属文档内部内容不得写入。
+        {
+            std::string base = item.path;
+            size_t dot = base.find_last_of('.');
+            size_t hp = (dot != std::string::npos) ? base.find("#p", dot) : std::string::npos;
+            int page = (hp != std::string::npos) ? atoi(base.c_str() + hp + 2) : -1;
+            if (page <= 0) {
+                std::string phys = (hp != std::string::npos) ? base.substr(0, hp) : base;
+                size_t sl = phys.find_last_of("/\\");
+                std::string pDir = (sl != std::string::npos) ? phys.substr(0, sl) : ".";
+                std::string fn = (sl != std::string::npos) ? phys.substr(sl + 1) : phys;
+                std::string ext;
+                size_t fd = fn.find_last_of('.');
+                if (fd != std::string::npos) {
+                    ext = fn.substr(fd);
+                    for (auto& c : ext) c = (char)tolower((unsigned char)c);
+                }
+                if (!ext.empty() && isPluginImageFormat(ext)) {
+                    for (auto& c : fn)
+                        if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' ||
+                            c == '>' || c == '|') c = '_';
+                    std::string cDir = pDir + "\\.fcc_cache";
+                    std::string cPath = cDir + "\\" + fn + ".jpg";
+                    namespace fsf = std::filesystem;
+                    std::error_code ec;
+                    auto srcP = utf8ToPath(phys);
+                    if (!thumbCacheFresh(utf8ToPath(cPath), srcP)) {
+                        fccEnsureHiddenDir(utf8ToPath(cDir));
+                        if (thumbCacheEncodeWrite(cPath, buf.data(), pd.w, pd.h))
+                            dbgPrint("[thumbWorker] plugin thumb disk cache wrote: %s (%dx%d)\n",
+                                     cPath.c_str(), pd.w, pd.h);
+                    }
+                }
+            }
+        }
         publishThumbReady(item.path, std::move(buf), pd.w, pd.h, pd.origW, pd.origH, -1.0);
     }
 }

@@ -1055,7 +1055,22 @@ PixelData decodeCursor(const std::string& path) {
 // ============================================================================
 // 多页虚拟条目路径约定: 物理路径 + "#pN"(N=0-based页号)。扩展名与路径均
 // 剥后缀后路由: 带 #pN 走插件 extract_page(指定页), 无后缀走 decode_image。
-PixelData decodeViaPlugin(const std::string& path, const std::string& extArg) {
+// maxDim∈(0, kPluginReducedMaxDim] = 缩略图/先行档 → 优先插件 create_thumbnail
+// (按目标尺寸直接光栅化, path 原样含 #pN 页键由插件自解析), 免去插件固定 DPI
+// 整页光栅化 + 宿主 box-filter 二次降采样。实测(PDFium 150DPI A3 页):
+// 预载每页先出 2917x4167(12M px, ~55ms)再降到 1209 — 逐页入队时整档翻页被
+// 插件互斥锁串行放大数倍, 是 PDF 目录浏览慢的根因。
+// 口径依据: --gen-thumb∈[32,512]、预览条 256、先行/预载 displayQuickDim
+// (屏幕短边×0.8, ≤~1500)、enqueueQuickDecode 2048; 最终高清升级档
+// uploadCapDim(=屏幕长边×2, ≥1024)与主链 g_maxTextureSize 恒 > 本阈值 →
+// 保真度路径仍走全 DPI decode_image, 画质不变(先行图随后被替换)。
+static constexpr int kPluginReducedMaxDim = 2048;
+// 纯缩略图档上限(--gen-thumb 钳制 512/预览条 256): 该档不做高清升级, 无需查
+// get_metadata 折算固有尺寸, 省一次文档结构解析。
+static constexpr int kPluginThumbOnlyMaxDim = 512;
+
+PixelData decodeViaPlugin(const std::string& path, const std::string& extArg,
+                          int maxDim = 0) {
     PixelData result;
     std::string ext = extArg;
     std::string realPath = path;
@@ -1076,6 +1091,52 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& extArg) {
 
     auto* ff = (const FccFileFormatPluginFuncs*)funcs;
     if (!ff->free_pixels) return result;
+
+    // ---- 低分辨率快路径: 插件自带缩略渲染器(仅 PDF 等实现) ----
+    // 输出必 ≤maxDim → 调用方 applyMaxDim 成为空操作。矢量格式无固有像素尺寸,
+    // 而高清升级链(main_dx11/image_ops: tex.downsampled && orig>w 才补解)依赖
+    // "真实等效原始尺寸" → 非缩略档(maxDim>512)时用 get_metadata 的矢量页面
+    // pt×dpi 折算 orig 并置 downsampled=true, 保证最终仍按 uploadCapDim/全 DPI
+    // 补一次保真解码; 纯缩略档不必查 metadata(预览条/Explorer 不做升级)。
+    if (maxDim > 0 && maxDim <= kPluginReducedMaxDim && ff->create_thumbnail) {
+        uint8_t* tpx = nullptr;
+        int tw = 0, th = 0;
+        if (ff->create_thumbnail(path.c_str(), &tpx, &tw, &th, maxDim) && tpx &&
+            tw > 0 && th > 0) {
+            result.pixels = std::make_shared<std::vector<uint8_t>>(
+                tpx, tpx + (size_t)tw * th * 4);
+            result.w = tw;
+            result.h = th;
+            result.origW = tw;
+            result.origH = th;
+            ff->free_pixels(tpx);
+            if (maxDim > kPluginThumbOnlyMaxDim && ff->get_metadata) {
+                char meta[512] = {};
+                if (ff->get_metadata(path.c_str(), meta, sizeof(meta))) {
+                    auto numAt = [&](const char* key) -> double {
+                        const char* p = strstr(meta, key);
+                        return p ? atof(p + strlen(key)) : 0.0;
+                    };
+                    double wPt = numAt("\"widthPt\":");
+                    double hPt = numAt("\"heightPt\":");
+                    double dpi = numAt("\"dpi\":");
+                    if (wPt > 0.0 && hPt > 0.0 && dpi > 0.0) {
+                        int iw = (int)(wPt * dpi / 72.0 + 0.5);
+                        int ih = (int)(hPt * dpi / 72.0 + 0.5);
+                        if (iw > tw || ih > th) {
+                            result.origW = iw;
+                            result.origH = ih;
+                            result.downsampled = true;
+                        }
+                    }
+                }
+            }
+            dbgPrint("[解码] Plugin thumb %dx%d (maxDim=%d, orig %dx%d%s) (%s)\n",
+                     tw, th, maxDim, result.origW, result.origH,
+                     result.downsampled ? ", 待高清升级" : "", realPath.c_str());
+            return result;
+        }
+    }
 
     uint8_t* pixels = nullptr;
     int w = 0, h = 0, origW = 0, origH = 0;
@@ -1599,7 +1660,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
 #endif
 
     // Try plugin-based decoder first (v4)
-    result = decodeViaPlugin(path, ext);
+    result = decodeViaPlugin(path, ext, maxDim);
     if (result.pixels)
         return applyMaxDim(std::move(result), maxDim);
 
