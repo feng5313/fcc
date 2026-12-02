@@ -42,7 +42,6 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "particle/particle_registry.h" // 预设动态类型名持久化(getTypeMeta)
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
-#include "plugins/mpv_fetch.h"  // libmpv-2.dll 一键下载
 #include "softbody_render.h"
 #include "curve.h" // imageShadowEnabled/applyImageBgmPlayback(g_overlay)
 #include "contour_fit_gpu.h" // #2272 contourGpu::resetGpu(会话fit预算)
@@ -6011,17 +6010,6 @@ void renderSettingsWindow() {
                     return _stricmp(a.c_str(), b.c_str()) < 0;
                   });
 
-        // libmpv 下载状态机(供 mpv 行尾按钮; 0=空闲 1=下载中 2=成功需重启 3=失败)
-        static std::atomic<int> s_mpvDl{0};
-        static std::string s_mpvDlErr;
-        static std::thread s_mpvDlTh;
-        std::string pluginsDir;
-        {  // exe 旁 plugins 目录(缓存)
-          static std::string s_pluginsDir = mpvfetch::exePluginsDirUtf8();
-          pluginsDir = s_pluginsDir;
-        }
-        const bool mpvPresent = mpvfetch::dllPresentIn(pluginsDir);
-
         // 待删除插件(确认弹窗在列表后统一绘制; ""=无)
         static std::string s_delPlugin;
         for (auto& dllName : sorted) {
@@ -6064,84 +6052,21 @@ void renderSettingsWindow() {
             s_pluginSettingsChanged = true;
           }
           if (builtinLocked) ImGui::EndDisabled();
-          // ---- mpv 行: [下载 libmpv]按钮 在 状态左侧; 状态优先提示libmpv ----
-          if (isMpv) {
-            const int dl = s_mpvDl.load();
-            ImGui::SameLine();
-            if (dl == 1) {
-              ImGui::BeginDisabled();
-              ImGui::Button(_("下载中..."));
-              ImGui::EndDisabled();
-            } else if (ImGui::Button(_("下载 libmpv"))) {
-              s_mpvDlErr.clear();
-              s_mpvDl.store(1);
-              if (s_mpvDlTh.joinable()) s_mpvDlTh.join();
-              s_mpvDlTh = std::thread([pluginsDir]() {
-                std::string err;
-                // Ok=落位成功; PendingRestart=dll被本进程占用, 已存.new,
-                // 重启后启动期换名生效 — 对用户均呈现"重启后生效"
-                mpvfetch::FetchResult r = mpvfetch::fetchTo(pluginsDir, &err);
-                if (r != mpvfetch::FetchResult::Fail) {
-                  // 下载产物不在卸载清单 — 补录(若清单存在; #2624 插入
-                  // 哨兵之前 — 包域文件, 卸载需删除)
-                  std::error_code ec;
-                  std::filesystem::path mf =
-                      fcc::utf8ToPath(pluginsDir).parent_path() /
-                      "uninstall_manifest.txt";
-                  if (std::filesystem::exists(mf, ec)) {
-                    selfinst::appendBeforeManifestSentinel(
-                        fcc::pathToUtf8(mf), "plugins/libmpv-2.dll");
-                  }
-                } else {
-                  s_mpvDlErr = err;
-                }
-                s_mpvDl.store(r == mpvfetch::FetchResult::Fail ? 3 : 2);
-              });
-              s_mpvDlTh.detach();
-            }
-            // 状态: libmpv 状态优先(未下载必须提示), 其次插件启停状态
-            ImGui::SameLine();
-            if (dl == 1) {
-              ImGui::PushStyleColor(ImGuiCol_Text,
-                                    ImVec4(1.0f, 0.8f, 0.3f, 1));
-              ImGui::TextUnformatted(_("下载中..."));
-              ImGui::PopStyleColor();
-            } else if (dl == 2) {
-              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-              ImGui::TextUnformatted(_("libmpv 已下载，重启程序后生效"));
-              ImGui::PopStyleColor();
-            } else if (dl == 3) {
-              ImGui::PushStyleColor(ImGuiCol_Text,
-                                    ImVec4(1.0f, 0.3f, 0.3f, 1));
-              ImGui::TextUnformatted(_("libmpv 下载失败"));
-              ImGui::PopStyleColor();
-            } else if (!mpvPresent) {
-              ImGui::PushStyleColor(ImGuiCol_Text,
-                                    ImVec4(1.0f, 0.8f, 0.3f, 1));
-              ImGui::TextUnformatted(_("未下载 libmpv"));
-              ImGui::PopStyleColor();
-            } else {
-              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-              ImGui::TextUnformatted(_("已启用"));
-              ImGui::PopStyleColor();
-            }
+          // 状态徽章(插件启停; #2583 libmpv-2.dll 已随安装包分发, 无需下载)
+          ImGui::SameLine();
+          if (isLoaded) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+            ImGui::TextUnformatted(_("已启用"));
+            ImGui::PopStyleColor();
+          } else if (enabled) {
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  ImVec4(1.0f, 0.8f, 0.3f, 1));
+            ImGui::TextUnformatted(_("重启后生效"));
+            ImGui::PopStyleColor();
           } else {
-            // 普通行状态徽章
-            ImGui::SameLine();
-            if (isLoaded) {
-              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-              ImGui::TextUnformatted(_("已启用"));
-              ImGui::PopStyleColor();
-            } else if (enabled) {
-              ImGui::PushStyleColor(ImGuiCol_Text,
-                                    ImVec4(1.0f, 0.8f, 0.3f, 1));
-              ImGui::TextUnformatted(_("重启后生效"));
-              ImGui::PopStyleColor();
-            } else {
-              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
-              ImGui::TextUnformatted(_("已禁用"));
-              ImGui::PopStyleColor();
-            }
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
+            ImGui::TextUnformatted(_("已禁用"));
+            ImGui::PopStyleColor();
           }
           // 文件名次要信息 + 内置徽章
           ImGui::SameLine();
@@ -6228,22 +6153,6 @@ void renderSettingsWindow() {
               }
             }
             ImGui::PopStyleColor();
-          }
-
-          // ---- mpv 瞬态子行(下载中/失败原因), 稳态无子行 ----
-          if (isMpv) {
-            const int dl = s_mpvDl.load();
-            if (dl == 1 || dl == 3) {
-              ImGui::Indent(dpi(16.0f));
-              if (dl == 1) {
-                ImGui::TextDisabled("%s",
-                                    _("正在下载视频组件 libmpv（约120MB）..."));
-              } else {
-                if (!s_mpvDlErr.empty())
-                  ImGui::TextDisabled("%s", _(s_mpvDlErr.c_str()));
-              }
-              ImGui::Unindent(dpi(16.0f));
-            }
           }
 
         }
