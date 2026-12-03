@@ -1220,7 +1220,126 @@ void enqueueHiResUpgrade(const std::string& path) {
     }).detach();
 }
 
+// (#2983-R11) 矢量格式(PDF/SVG)看图放大升档: 风主#15260 "pdf纯文字放大后应该
+// 保持清晰"。显示需求超当前纹理分辨率 → 按量化档 M 请求 "path#dM"(插件矢量
+// 重光栅化, 磁盘缓存含分辨率维度), 产物以原 path 键覆盖像素缓存(origW=M →
+// 默认高清升级链的 downsampled&&orig>w 判定不满足, 防默认 150DPI 档降档覆盖),
+// 纹理替换复用 pollHiResUpgrade 既有链(第1步上传+第2步切换)。
+// (#2983-R11) 失败档备忘(path → 最高无效档 M): 该档解码产物未超过当前纹理
+// (插件不识别/渲染失败等) → 不再对 ≤M 的档重复请求, 防放大检测每帧循环解码
+// 风暴; 用户继续放大(需求超 M)仍触发更高档尝试(失败则更新备忘)。
+namespace { std::mutex g_zoomFailMx; std::unordered_map<std::string, int> g_zoomFail; }
+void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
+    if (path.empty() || targetM <= 0) return;
+    if (path.substr(0, 10) == "embedded:/") return;
+    // 与默认高清升级共用在飞去重(同 path 单飞; 用户已切走时线程自查放弃)
+    {
+        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        if (g_hiResInFlight.count(path)) return;
+        g_hiResInFlight.insert(path);
+    }
+    const std::string reqPath = path + "#d" + std::to_string(targetM);
+    std::thread([path, reqPath, targetM]() {
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#endif
+        if (g_viewer.currentSource != path && g_viewer.pendingImagePath != path) {
+            std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+            g_hiResInFlight.erase(path);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            if (g_decoding.count(reqPath)) {
+                std::lock_guard<std::mutex> lk2(g_hiResInFlightMutex);
+                g_hiResInFlight.erase(path);
+                return;
+            }
+            g_decoding.insert(reqPath);
+        }
+        PixelData pd = decodeFileDownsampled(reqPath, targetM);
+        {
+            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            g_decoding.erase(reqPath);
+        }
+        if (pd.pixels && pd.w > 0 && pd.h > 0) {
+            // 矢量无固有尺寸: 本档即"当前已解析分辨率"(再放大需求>M 续升档)
+            pd.origW = pd.w;
+            pd.origH = pd.h;
+            pd.downsampled = false;
+            // (#2983-R11) 产物未超当前显示纹理 = 该档无效(插件不识别/渲染
+            // 失败等): 记失败档并终止 — 防放大检测每帧循环解码风暴。
+            if (pd.w <= g_viewer.currentTexW && pd.h <= g_viewer.currentTexH) {
+                {
+                    std::lock_guard<std::mutex> flk(g_zoomFailMx);
+                    int prev = g_zoomFail.count(path) ? g_zoomFail[path] : 0;
+                    g_zoomFail[path] = std::max(prev, targetM);
+                }
+                std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+                g_hiResInFlight.erase(path);
+                dbgPrint("[渐进加载] 矢量放大升档无提升(M=%d, 产物%dx%d≤纹理%dx%d, 记失败档): %s\n",
+                         targetM, pd.w, pd.h, g_viewer.currentTexW, g_viewer.currentTexH,
+                         path.c_str());
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lk(g_pixelMutex);
+                g_pixelCache[path] = pd;   // 原 path 键覆盖(替换链按此查找)
+            }
+            std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
+            g_pendingHiResUpgrade.insert(path);
+            dbgPrint("[渐进加载] 矢量放大升档完成(M=%d): %s %dx%d\n",
+                     targetM, path.c_str(), pd.w, pd.h);
+        } else {
+            // (#2983-R11) 解码失败(插件不识别#dM/文件不存在等)同样记失败档 —
+            // 否则放大检测每帧重试 = 解码风暴(实测3973条/30s, 还拖垮并行实例)。
+            {
+                std::lock_guard<std::mutex> flk(g_zoomFailMx);
+                int prev = g_zoomFail.count(path) ? g_zoomFail[path] : 0;
+                g_zoomFail[path] = std::max(prev, targetM);
+            }
+            dbgPrint("[渐进加载] 矢量放大升档解码失败(记失败档M=%d): %s\n",
+                     targetM, reqPath.c_str());
+        }
+        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        g_hiResInFlight.erase(path);
+    }).detach();
+}
+
 void pollHiResUpgrade() {
+    // (#2983-R11) 矢量格式放大检测: 显示需求(基准×缩放)超当前纹理 5% → 量化
+    // 档 M(256 步进, [2048, uploadCapDim]) 升档重光栅化。升档后 currentTexW=M,
+    // 需求再超 M×1.05 才续升(渐进); in-flight 单飞去重; 缩回 fit 不降档。
+    if (!g_viewer.textureIsAnimOwned && g_viewer.textureId != 0 &&
+        g_viewer.scale > 0.f && g_viewer.baseW > 0.f && g_viewer.currentTexW > 0 &&
+        !g_viewer.currentSource.empty() &&
+        g_viewer.currentSource.compare(0, 10, "embedded:/") != 0) {
+        const std::string& src = g_viewer.currentSource;
+        std::string low;
+        low.reserve(src.size());
+        for (char c : src) low.push_back((char)tolower((unsigned char)c));
+        const bool vectorFmt = low.find(".pdf") != std::string::npos;
+        // (注: SVG 不在此列 — 宿主 decodeSVG 全尺寸解码+origW 机制走既有 cap
+        // 高清升级链, 不支持 "#dM" 段(拼上反而解码失败), R11 档仅 PDF 插件实现)
+        if (vectorFmt) {
+            const float demand = std::max(g_viewer.baseW, g_viewer.baseH) * g_viewer.scale;
+            const int cur = std::max(g_viewer.currentTexW, g_viewer.currentTexH);
+            if (demand > (float)cur * 1.05f) {
+                int m = ((int)(demand / 256.f) + 1) * 256;
+                if (m < 2048) m = 2048;
+                const int cap = uploadCapDim();
+                if (m > cap) m = cap;
+                // (#2983-R11) 失败档过滤: ≤已失败档(该档产物无提升)不再请求
+                // — 防循环风暴; 更高档(用户继续放大)仍允许尝试。
+                {
+                    std::lock_guard<std::mutex> flk(g_zoomFailMx);
+                    auto it = g_zoomFail.find(src);
+                    if (it != g_zoomFail.end() && m <= it->second) m = 0;
+                }
+                if (m > cur) enqueueVectorZoomUpgrade(src, m);
+            }
+        }
+    }
     // ── 第 2 步：每帧检查分块上传是否已完成（texCache 有更大且完整的纹理）──
     // 分块完成帧 pollChunkedTextureUploads 已登记 g_textureCache，此处发现后
     // 执行 viewer 切换（旧逻辑的"同步上传+切换"拆成两段，切换帧零拷贝）。

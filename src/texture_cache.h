@@ -122,6 +122,12 @@ void enqueueHiResUpgrade(const std::string& path);
 /// 主循环每帧调用：检查升级是否就绪，替换当前 viewer 纹理
 /// 替换后调用 suppressTextureRebuildFrames 防止物理被拍平
 void pollHiResUpgrade();
+/// (#2983-R11) 矢量格式(PDF/SVG)看图放大升档: 显示需求(base×scale)超过当前
+/// 纹理分辨率 5% 时按量化档 M 请求 "path#dM" 高分辨率重光栅化(插件矢量重渲
+/// 染, 磁盘缓存含分辨率维度); 产物以原 path 为键覆盖像素缓存(origW=M 终止
+/// 默认高清升级链防降档覆盖), 纹理替换复用 pollHiResUpgrade 既有链。
+/// 检测内嵌于 pollHiResUpgrade(每帧), 防抖=in-flight 去重+档位比较。
+void enqueueVectorZoomUpgrade(const std::string& path, int targetM);
 /// quick 路径出图时记录时间戳（g_viewer.currentTime），
 /// 让 pollHiResUpgrade 据此判断 hi-res 升级是否紧随 quick
 void markQuickShowTime(double t);

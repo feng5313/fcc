@@ -1079,7 +1079,12 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& extArg,
         auto hashPos = path.find("#p");
         if (hashPos != std::string::npos) {
             page = atoi(path.c_str() + hashPos + 2);
-            realPath.resize(hashPos);
+            // (#2983-R11) 只剥 "#pN" 数字段, 保留后续 "#dM" 分辨率档段(插件
+            // decode_image/extract_page 自解析); 旧版 resize(hashPos) 会把
+            // #pN 之后的一切连带截掉 = 高清档请求退化为默认 150DPI 档。
+            size_t end = hashPos + 2;
+            while (end < path.size() && path[end] >= '0' && path[end] <= '9') end++;
+            realPath = path.substr(0, hashPos) + path.substr(end);
         }
         auto hashExt = ext.find('#');
         if (hashExt != std::string::npos) ext.resize(hashExt);
@@ -1098,7 +1103,11 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& extArg,
     // "真实等效原始尺寸" → 非缩略档(maxDim>512)时用 get_metadata 的矢量页面
     // pt×dpi 折算 orig 并置 downsampled=true, 保证最终仍按 uploadCapDim/全 DPI
     // 补一次保真解码; 纯缩略档不必查 metadata(预览条/Explorer 不做升级)。
-    if (maxDim > 0 && maxDim <= kPluginReducedMaxDim && ff->create_thumbnail) {
+    // (#2983-R11) 含 "#dM" 分辨率档段的请求不走缩略快路径(插件缩略渲染器
+    // 不解析该段会按自身默认档渲染, 忽略目标 M) — 落到 extract_page/
+    // decode_image(插件已支持 #dM 自解析按档光栅化)。
+    const bool hasResTag = path.find("#d") != std::string::npos;
+    if (!hasResTag && maxDim > 0 && maxDim <= kPluginReducedMaxDim && ff->create_thumbnail) {
         uint8_t* tpx = nullptr;
         int tw = 0, th = 0;
         if (ff->create_thumbnail(path.c_str(), &tpx, &tw, &th, maxDim) && tpx &&

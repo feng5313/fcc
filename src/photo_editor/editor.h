@@ -269,6 +269,11 @@ struct Layer {
     std::vector<uint8_t> stratumPristine;   // 首次挖洞前的原样像素快照(收割/释放清)
     std::vector<int> stratumKeepLoaded;     // 收割时随请求 keep 记录
     uint64_t stratumHoledSig = 0;           // 已按该 keep sig 挖洞重建(0=未挖)
+    // (#2983-R11) stratum 像素实际尺寸(渲染档): 0=画布档(默认); @M 档=视图缩放
+    // 放大时的矢量重光栅化尺寸(长边=M, 宽按页比例)。纹理按此尺寸创建, 渲染
+    // MVP 仍按画布几何(UV 0-1 全图) — 编辑模式无极放大保持清晰(风主#15260)。
+    int stratumW = 0;
+    int stratumH = 0;
     // (#2952 R4) 文本编辑会话标志已删除(textFullBake): 会话谓词改为按页删除集
     // EditorContext::pageBgRmApplied(背景=原文−被编辑项, 烘焙=被编辑/新建项)
 
@@ -826,6 +831,8 @@ struct EditorContext {
     std::vector<std::pair<uint32_t, std::vector<int>>> stratumQueue;  // (histId, keep集)
     uint32_t stratumReqHist = 0;       // 在飞请求层 histId(0=无, 单飞)
     std::vector<int> stratumReqKeep;   // 在飞请求 keep 集(记录生效依据)
+    int stratumReqM = 0;               // (#2983-R11) 在飞请求的 @M 渲染档(0=画布档)
+    int stratumCurM = 0;               // (#2983-R11) 当前视图需求档(每帧sync算, sig依据)
     std::thread stratumThread;         // 后台请求线程(join于收割/复位)
     std::atomic<bool> stratumDone{false};
     std::string stratumResult;         // PNG 路径(空=失败)
