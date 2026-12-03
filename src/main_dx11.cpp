@@ -8101,77 +8101,35 @@ static int mainImpl(int argc, char** argv) {
                 // 接管水面 = 2D水波替代。原条件(oceanEnabled)在海洋不跑的档位
                 // (低档/特效none)仍抑制 = 水面死图(ripples仿真相位但从不渲染)。
                 dx11ripples::setRenderSuppressed(dx11ocean::shouldRun());
-                // #9888 粒子触水事件注入DX水波场: 浮叶涟漪/雹水花/陨石爆波纹
-                // (GL owner线程render()回读入队 → 此处主线程消费, injectDropAt
-                // 非线程安全必须主线程; 海洋分层关闭时物理CS不产生事件)
-                if (s_oceanSplit && particles::g_particleSystem) {
-                    static std::vector<particles::ParticleSystem::WaterDrop> s_wdrops;
-                    s_wdrops.clear();
-                    particles::g_particleSystem->drainWaterDrops(s_wdrops);
-                    int leafInjected = 0;
-                    int artInjected = 0;   // #2990 提到循环外(旧在分支内声明恒=1→从未限流)
-                    for (const auto& wd : s_wdrops) {
-                        if (wd.kind == 1) {
-                            // #2530 叶族轻物(落叶/花瓣/蒲公英/纸片)只触发轻微水波,
-                            // 与降水强度0.2全屏雨同级: rad/str用雨滴同式
-                            // (rad=dropRadiusPx×0.3×clamp(0.2,0.4,1), str=0.14×
-                            //  scale×vfxC(0.2)=0.405, 见weather_system雨vfxC=0.2+1.3t);
-                            // 每帧≤2节流(风暴天不淹没高度场)+透视衰减+环境波准入
-                            if (++leafInjected > 2) continue;
-                            dx11ripples::injectDropAt(
-                                wd.u, wd.v,
-                                rp.dropRadiusPx * 0.3f * 0.4f,
-                                0.14f * rp.strengthScale * 0.405f,
-                                false, false);
-                        } else if (wd.kind == 2) {
-                            // #2990 器物入水/升沉波: **按真实物理量**注入 — CS侧算得
-                            // wd.radius=船体足迹半径σ换算ref px(σm·20/0.65),
-                            // wd.strength=crater振幅 a/标准波高0.14m 归一(见
-                            // c2_life_ground hull块)。旧版沿用 click/冰雹固定参数
-                            // (σ=dropRadiusPx×2≈0.52m, 与器物尺寸/落速无关) → 大瓶与
-                            // 小网球同级巨坑 = 水波形态混乱根因(#15218-2)。仍乘水面
-                            // 线框 vfxC(strengthScale) 尊重用户涟漪强度; 每帧≤4防
-                            // 碎片爆发淹没高度场。
-                            if (++artInjected > 4) continue;
-                            float radBase = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
-                            // #3012 物理σ直出: 删除旧×max(radBase/8,1)滑条放大 —
-                            // ①滑条vfxA实际范围[0,0.5]→dropRadiusPx≤3.4→
-                            // radBase/8恒<1→max恒=1 = 滑条对器物σ**全程零效果**
-                            // (风主"毫无效果"感: 调涟漪大小无任何反馈);
-                            // ②若参数异常放大(σ×5)→小网球与大船波环同尺巨坑=
-                            // 形态混乱。物理: 器物波环半径=器物足迹(几何量,
-                            // 不随用户滑条变); 用户可调项=强度(vfxC→strengthScale,
-                            // 下式生效)。CS侧已按HF可分辨下限(σ≥0.45m)定σ。
-                            float rad = (wd.radius > 0.05f ? wd.radius : radBase * 2.0f);
-                            float str = 0.14f * rp.strengthScale
-                                      * (wd.strength > 0.0f ? wd.strength : 1.0f);
-                            if (rad > 1.0f && str > 1e-5f) {
-                                // #2990 风主令(21:52): 导出器物落水点/水波参数供
-                                // 数据验证 — uv(图片UV域) + σ(ref域20px=0.65m) +
-                                // 物理强度比(ampM/0.14 开方) + CPU 最终注入量
-                                if (logDebugEnabled())
-                                    dbgPrint("[artDrop#2990] uv=(%.4f,%.4f) "
-                                             "sigmaM=%.3f ratio=%.3f -> "
-                                             "rad=%.2frefPx str=%.4f\n",
-                                             wd.u, wd.v, wd.radius * 0.0325f,
-                                             wd.strength, rad, str);
-                                dx11ripples::injectDropAt(wd.u, wd.v, rad, str);
-                            }
-                        } else {
-                            dx11ripples::injectDropAt(wd.u, wd.v, wd.radius,
-                                                      wd.strength);
-                        }
-                    }
-                    if (!s_wdrops.empty()) {
-                        static int s_weN = 0;
-                        s_weN += (int)s_wdrops.size();
-                        if (logDebugEnabled() && (s_weN % 32) < (int)s_wdrops.size()) {
-                            static int s_wePr = 0;
-                            dbgPrint("[waterEvents#9888] 累计注入%d (+%zu 本帧)\n", s_weN,
-                                     s_wdrops.size());
-                            (void)s_wePr;
-                        }
-                    }
+                // #3016 粒子链水面锚定单一权威: 海洋几何地平线 (与网格VS投影/
+                // 渲染rd/波面信息图同源, dx11_ocean cb.oceanHorizon); 海洋帧未
+                // 产出时回退天气天际线。旧锚=天气 horizonV 在无天空线框图比渲染
+                // 锚低 vMin-(vMin-0.07)=0.07·H(≈150px@2160) → 漂浮物水线整体偏低,
+                // 近场跌破屏底 → overWater=false → 地面链钉在图片底部(风主#15337)。
+                const float oceanAnchorV = (std::max)(0.0f, (std::min)(0.92f,
+                    dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
+                                                        : weather::state().horizonV));
+                dx11ripples::WaterEvtPolicy ep;
+                ep.dropRadiusPx = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
+                ep.strengthScale = rp.strengthScale;
+                ep.perspective = rp.perspective;
+                ep.oceanOn = weather::params().oceanEnabled;
+                ep.oceanWorld = dx11ripples::renderSuppressed();
+                ep.fovV = weather::params().fovVRad();
+                ep.horizonV = oceanAnchorV;
+                ep.camH = (std::max)(weather::params().camHeight,
+                                     weather::Params::kCamHeightMin);
+                // #9888/#3016 粒子触水事件纯GPU注入 (浮叶涟漪/器物升沉波/陨石爆):
+                // physics CS 写的 waterEvents SRV + kind策略交给 ripples, frame()
+                // 内 cs_drop_events GPU 展开 → 与 CPU 落点合并单次全幅批注入。
+                // 免 staging Copy+Query+Map/CPU队列/drain/逐落点全幅 pass
+                // (海洋档旧=每落点一次 RG32F 全屏 draw, 最多6/帧)。
+                if (s_oceanSplit && particles::g_particleSystem &&
+                    particles::g_particleSystem->hasRenderableParticles()) {
+                    dx11ripples::setParticleWaterEvents(
+                        particles::g_particleSystem->waterEventsSrv(), ep);
+                } else {
+                    dx11ripples::setParticleWaterEvents(nullptr, ep);
                 }
                 dx11ripples::frame(mx, my, inside, down, rp);
             }
@@ -8190,7 +8148,14 @@ static int mainImpl(int argc, char** argv) {
                     float vC = 0.75f;  // mask不可用兜底: 水域典型中带
                     if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Ripple, uMin, vMin, uMax, vMax))
                         vC = (vMin + vMax) * 0.5f;
-                    const float sinWm = sinf((wst.horizonV - vC) * fovV);
+                    // #3016 锚定单一权威: 海洋几何地平线 cb.oceanHorizon (渲染网格
+                    // VS/rd/波面信息图同源), 海洋帧未产出回退天气天际线 — 旧用
+                    // wst.horizonV 在无天空线框图比渲染锚低 0.07·H → 粒子水线偏低,
+                    // 近场跌破屏底钉在图片底部 (风主#15337)。k/sinWm 同锚自洽。
+                    const float anchorV = (std::max)(0.0f, (std::min)(0.92f,
+                        dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
+                                                           : wst.horizonV));
+                    const float sinWm = sinf((anchorV - vC) * fovV);
                     float aspect =
                         g_viewer.isRotated90()
                             ? (float)g_viewer.baseH / (std::max)((float)g_viewer.baseW, 1.0f)
@@ -8206,7 +8171,7 @@ static int mainImpl(int argc, char** argv) {
                         oa[1] = camH;
                         oa[2] = camH / (cPx * 0.86f * (-sinWm));  // k m/px
                         oa[3] = cPx;  // #9888 A.w=相机距离px(oceanSurfPx水面投影线消费)
-                        oa[4] = wst.horizonV;
+                        oa[4] = anchorV;   // #3016 粒子水线锚=海洋几何地平线(与渲染同源)
                         oa[5] = fovV;
                         oa[6] = aspect;
                         // B.w=波高软过渡带m单一语义 (#9888 VS vUnder 水下混合消费;

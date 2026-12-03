@@ -33,6 +33,8 @@ struct ShaderBuild {
     ID3DBlob* psDropBatch = nullptr;
     ID3DBlob* vsRing = nullptr;
     ID3DBlob* psRingAnalytic = nullptr;  // #2514 解析波形合成PS(细圈架构, 可选加速)
+    // #3016 粒子触水事件 GPU 展开 CS (免 GPU→CPU 回读链; 缺失=事件不注入)
+    ID3DBlob* csDropEvents = nullptr;
     void release();
 };
 /// 任意线程: 收集源码快照后**并行编译**产 blob(#2349; 源码经 getSourceCopy
@@ -108,6 +110,25 @@ int injectRandomDropsUV(int count, float radiusPx, float strength,
 /// #2530: 粒子触水轻物事件用(雨滴同级), 声场默认 true/true
 void injectDropAt(float u, float v, float radiusPx, float strength,
                   bool skipPerspFade = true, bool sound = true);
+
+// ── #3016 器物/3D模型浮力 → 水面交互波 纯GPU注入 ─────────────────────────
+// 旧链: cs_physics 写 waterEvents(1296B) → staging Copy+Query+Map 回读 →
+// CPU 队列/mutex → main drain(kind策略/半径换算) → injectDropAt 逐落点全幅
+// pass(海洋档每落点一次 RG32F 全屏 draw)。新链: 本模块直接绑粒子 waterEvents
+// SRV, frame() 内 cs_drop_events(64线程)展开成批落点槽 + CPU 落点合并进
+// ps_drop_batch 单次全幅 draw — CPU 零回读、逐事件零工作、注入 pass 数恒定1。
+struct WaterEvtPolicy {
+    float dropRadiusPx = 8.0f;   // rp.dropRadiusPx (叶族/器物兜底半径)
+    float strengthScale = 1.0f;  // rp.strengthScale (水面线框 vfxC 涟漪强度)
+    float perspective = 1.0f;    // rp.perspective (hCoef 高度衰减)
+    bool oceanOn = false;        // weather.oceanEnabled (地平线以上拒绝)
+    bool oceanWorld = false;     // 海洋3D真渲染消费 (世界半径换算+×3+adv补偿)
+    float fovV = 0.0f;           // 海洋相机俯仰 FOV rad
+    float horizonV = 0.0f;       // 海洋几何地平线 (图片v, 与渲染同源)
+    float camH = 10.0f;          // 相机离水面高 m
+};
+/// 每帧在 frame() 之前调用; eventsSrv=粒子 waterEvents SRV (nullptr=无事件)。
+void setParticleWaterEvents(void* eventsSrv, const WaterEvtPolicy& policy);
 
 /// 带风向延迟的排队落点: 从风入口到风出口依次触发 (最多 maxDelaySec)
 /// windDirU/windDirV: 风向在UV空间的单位向量 (右=+u, 下=+v)

@@ -283,8 +283,27 @@ struct CBDropBatch {
 };
 static_assert(sizeof(CBDropBatch) == 32 * 32, "CBDropBatch = 8float×32 (=1024)");
 static_assert(sizeof(CBDropBatch::Slot) == sizeof(CBDrop), "DropSlot=CBDrop 布局一致");
-struct CBFlags { int dropCount; float pad0[3]; };   // ps_drop_batch b1 (0=空批→纯原值写回)
+struct CBFlags { int dropCount; int evtFlag; float pad0[2]; };   // ps_drop_batch b1 (0=空批→纯原值写回; evtFlag=1→GPU事件槽有效)
 static_assert(sizeof(CBFlags) == 16, "CBFlags 16B");
+
+// #3016 粒子触水事件 GPU 展开 CB (镜像 hlsl/ripples/cs_drop_events.hlsl b0)
+struct CBEvtExpand {
+    float adv[2];        // HF 平流补偿
+    float imgAspect;     // dw/dh
+    float imgLenPx;      // max(dw,dh)
+    float imgDh;         // 图片显示高 px
+    float hfRes;         // 高度场分辨率
+    float dropRadiusPx;
+    float strengthScale;
+    float persp;
+    float fovV;
+    float horizonV;
+    float camH;
+    float oceanOn;
+    float oceanWorld;
+    float pad0[2];        // 补齐 16 float = 64B (DX11 cbuffer 16B倍数)
+};
+static_assert(sizeof(CBEvtExpand) == 64, "CBEvtExpand = 16×float = 64B");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_psDrop = nullptr;
@@ -512,6 +531,26 @@ bool s_batchResOk = false;               // 加速资源齐备 (adoptShaders 末
 // 叠加数学可交换, ps_drop_batch.hlsl 逐槽判定, 与 swap 链 ≤1 pass 差视觉无感)
 CBDropBatch s_batchDropsCpu;
 int s_batchDropN = 0;
+// ── #3016 粒子触水事件纯GPU注入 (器物/3D模型浮力 → 水面交互波, 免回读) ──
+ID3D11ComputeShader* s_csDropEvents = nullptr;
+ID3D11Buffer* s_cbEvtExpand = nullptr;              // cs b0 (Dynamic 64B)
+ID3D11Buffer* s_evtDropsBuf = nullptr;              // Structured float4[128] UAV+SRV
+ID3D11ShaderResourceView* s_evtDropsSrv = nullptr;
+ID3D11UnorderedAccessView* s_evtDropsUav = nullptr;
+ID3D11Buffer* s_evtCntBuf = nullptr;                // Structured int[4] UAV+SRV
+ID3D11ShaderResourceView* s_evtCntSrv = nullptr;
+ID3D11UnorderedAccessView* s_evtCntUav = nullptr;
+bool s_evtResOk = false;                            // 事件展开资源齐备
+ID3D11ShaderResourceView* s_evtInSrv = nullptr;     // 粒子 waterEvents SRV (main 每帧注入)
+WaterEvtPolicy s_evtPolicy;
+bool s_evtPending = false;                          // 本帧待展开 (清零于 flush)
+long s_evtFrames = 0;                               // 已展开帧数 (诊断: 纯GPU链活体自证)
+
+// #3016 注入批门 — 资源齐备即「CPU批 + GPU事件」单次全幅 draw。旧门
+// (batchGateCommon) 排除海洋档 ⇒ 海洋每落点一次全屏 RG32F pass(叶2+器4=6/帧)
+// = 器物浮力交互波性能低下主体; 批合并与逐 drop swap 链数学逐字等效
+// (ps_drop_batch.hlsl), 全幅单 quad 输出 ping-pong 协议不变。
+static bool batchInjectOk() { return s_batchResOk && s_heightTex[0] != nullptr; }
 // (#2514 风主令#11787) 渲染strip pass 状态 — s_anBatch=执行帧细圈批 (render段头填,
 // applyRender消费, pad0[0]=投影模式flag); s_lastRingBox=上执行帧细圈屏幕bbox
 // (跳帧blit铺回区域; 区域外=本帧干净画面)
@@ -591,6 +630,18 @@ void releaseShaders() {
     SAFE_RELEASE(s_cbDropBatch);
     SAFE_RELEASE(s_cbFlags);
     s_batchResOk = false;
+    // #3016 事件展开 CS/缓冲 (热重载后由 adoptShaders 重建)
+    SAFE_RELEASE(s_csDropEvents);
+    SAFE_RELEASE(s_cbEvtExpand);
+    SAFE_RELEASE(s_evtDropsSrv);
+    SAFE_RELEASE(s_evtDropsUav);
+    SAFE_RELEASE(s_evtDropsBuf);
+    SAFE_RELEASE(s_evtCntSrv);
+    SAFE_RELEASE(s_evtCntUav);
+    SAFE_RELEASE(s_evtCntBuf);
+    s_evtResOk = false;
+    s_evtInSrv = nullptr;
+    s_evtPending = false;
     SAFE_RELEASE(s_cb);
     SAFE_RELEASE(s_cbUpdMask);   // #2988 ps_update b1 (adoptShaders 重建)
     SAFE_RELEASE(s_sampMask);
@@ -622,6 +673,8 @@ int precompileShadersImpl() {
         {"hlsl/ripples/vs_ring.hlsl", "vs_5_0"},
         {"hlsl/ripples/ps_drop_batch.hlsl", "ps_5_0"},
         {"hlsl/ripples/ps_ring_analytic.hlsl", "ps_5_0"},
+        // (#3016) 粒子触水事件 GPU 展开 CS (器物/3D模型浮力→水面交互波纯GPU)
+        {"hlsl/ripples/cs_drop_events.hlsl", "cs_5_0"},
     };
     std::vector<Dx11ShTask> tasks;
     tasks.reserve(8);
@@ -1003,7 +1056,9 @@ static void mapCB(ID3D11Buffer* cb, const void* data, size_t n) {
 // quad 间覆盖、ping-pong 协议与全幅路径一致 (#2511 拼接伪影根因排除)。
 // cb0/cb1 = 批 CB (调用方先 mapCB)。ps = psDropBatch (单quad全幅)。
 void batchDrawQuad(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* srvRead,
-                   ID3D11PixelShader* ps, ID3D11Buffer* cb0, ID3D11Buffer* cb1) {
+                   ID3D11PixelShader* ps, ID3D11Buffer* cb0, ID3D11Buffer* cb1,
+                   ID3D11ShaderResourceView* evtCntSrv = nullptr,
+                   ID3D11ShaderResourceView* evtDropsSrv = nullptr) {
     if (!s_vs || !ps || !cb0 || !cb1) return;
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)s_res; vp.Height = (float)s_res; vp.MaxDepth = 1.0f;
@@ -1021,7 +1076,8 @@ void batchDrawQuad(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* srvRea
     g_dx11.context->PSSetSamplers(0, 1, &s_samp);   // CLAMP (门已排除海洋/WRAP)
     ID3D11Buffer* cbs[2] = { cb0, cb1 };
     g_dx11.context->PSSetConstantBuffers(0, 2, cbs);
-    g_dx11.context->PSSetShaderResources(0, 1, &srvRead);
+    ID3D11ShaderResourceView* srvs[3] = { srvRead, evtCntSrv, evtDropsSrv };
+    g_dx11.context->PSSetShaderResources(0, 3, srvs);   // t1/t2 = #3016 GPU事件 (evtFlag=0 不访问)
     g_dx11.context->Draw(4, 0);
     ID3D11ShaderResourceView* nullSrv[4] = {};
     g_dx11.context->PSSetShaderResources(0, 4, nullSrv);   // 解绑 (drawQuadTo 同款)
@@ -1167,19 +1223,88 @@ static void drawRingStripsRender(ID3D11RenderTargetView* rtv, int waveCount,
     ID3D11ShaderResourceView* nullSrv[4] = {};
     g_dx11.context->PSSetShaderResources(0, 4, nullSrv);   // 解绑 (drawQuadTo 同款)
 }
-// 批注入 flush — 单 quad 汇总本执行帧全部落点 (逐槽判定叠加数学可交换, 与
-// 逐注入 swap 链等价 ≤1 pass); 调用点 = 执行帧第一次 updateSim 之前 (保持
-// 注入→传播顺序 = 原语义). psDrop 批 CB = s_cbDropBatch(b0)+s_cbFlags(b1).
-static void flushBatchDrops() {
-    if (s_batchDropN <= 0) return;
-    if (!batchDropGate()) { s_batchDropN = 0; return; }   // 理论上队仅门内发生
-    CBFlags flags = { s_batchDropN, { 0, 0, 0 } };
+// #3016 粒子触水事件 GPU 展开 — cs_drop_events (64线程) 读 waterEvents SRV,
+// 在 GPU 上完成 kind策略/透视衰减/海洋世界半径换算/HF映射/限流, 输出批落点
+// 槽 + 计数。CPU 侧零回读、零逐事件工作 (旧链: staging Copy+Query+Map →
+// pendingWaterDrops_队列 → main drain → injectDropAt 逐落点全幅 pass)。
+static bool expandWaterEvents(const ImageXform& xf) {
+    auto* ctx = g_dx11.context;
+    CBEvtExpand cb = {};
+    cb.adv[0] = s_advAccum[0];
+    cb.adv[1] = s_advAccum[1];
+    cb.imgAspect = (std::max)(xf.dw, 1e-4f) / (std::max)(xf.dh, 1e-4f);
+    cb.imgLenPx = (std::max)(xf.dw, xf.dh);
+    cb.imgDh = (std::max)(xf.dh, 1.0f);
+    cb.hfRes = (float)s_res;
+    cb.dropRadiusPx = s_evtPolicy.dropRadiusPx;
+    cb.strengthScale = s_evtPolicy.strengthScale;
+    cb.persp = (std::max)(0.0f, (std::min)(1.0f, s_evtPolicy.perspective));
+    cb.fovV = s_evtPolicy.fovV;
+    cb.horizonV = s_evtPolicy.horizonV;
+    cb.camH = (std::max)(s_evtPolicy.camH, 0.5f);
+    cb.oceanOn = s_evtPolicy.oceanOn ? 1.0f : 0.0f;
+    cb.oceanWorld = (s_evtPolicy.oceanOn && s_renderSuppressed) ? 1.0f : 0.0f;
+    mapCB(s_cbEvtExpand, &cb, sizeof(cb));
+
+    // 粒子 physics CS 的 u6 UAV 绑定与本帧 t0 SRV 读同源资源 → 先解绑
+    // (physics 每次 dispatch 自行重绑, 无副作用)
+    ID3D11UnorderedAccessView* nullUav[4] = {};
+    ctx->CSSetUnorderedAccessViews(6, 1, nullUav, nullptr);
+    ctx->CSSetShader(s_csDropEvents, nullptr, 0);
+    ctx->CSSetConstantBuffers(0, 1, &s_cbEvtExpand);
+    ctx->CSSetShaderResources(0, 1, &s_evtInSrv);
+    ID3D11UnorderedAccessView* uavs[2] = { s_evtDropsUav, s_evtCntUav };
+    ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+    UINT zero[4] = { 0, 0, 0, 0 };
+    ctx->ClearUnorderedAccessViewUint(s_evtCntUav, zero);
+    ctx->Dispatch(2, 1, 1);   // 64 事件槽 / 32线程组
+    // UAV→SRV 交接: 解绑计算阶段 UAV (批 PS 随后以 SRV 读同资源)
+    ctx->CSSetUnorderedAccessViews(0, 2, nullUav, nullptr);
+    // t0(粒子 waterEvents SRV)必须解绑 — physics 下一帧在 u6 以 UAV 写同源资源,
+    // FL11 禁止同资源同时绑 SRV+UAV (CSSetShader(null) 不清绑定, 残留=冲突)
+    ID3D11ShaderResourceView* nullSrv[1] = {};
+    ctx->CSSetShaderResources(0, 1, nullSrv);
+    ctx->CSSetShader(nullptr, nullptr, 0);
+    return true;
+}
+
+// 批注入 flush — 单 quad 汇总本执行帧全部落点: CPU 落点 (CB 32槽) + GPU 粒子
+// 触水事件 (SRV ≤64槽) 合并一次全幅 draw。逐槽判定叠加数学可交换, 与逐注入
+// swap 链等价; 调用点 = 执行帧第一次 updateSim 之前 (保持注入→传播顺序)。
+static void flushBatchDrops(const ImageXform& xf) {
+    const bool wantEvt = s_evtPending && s_evtInSrv && s_evtResOk && s_csDropEvents;
+    if (s_evtPending && s_evtInSrv && !wantEvt) {
+        static bool s_warned = false;   // 一次性: CS/资源缺失 → 事件降级
+        if (!s_warned) { s_warned = true; dbgPrint("[ripples#3016] 事件展开资源未就绪(CS/SRV缺失), 粒子触水事件不注入\n"); }
+    }
+    const bool evt = wantEvt && expandWaterEvents(xf);
+    s_evtPending = false;
+    if (s_batchDropN <= 0 && !evt) return;
+    if (!batchInjectOk()) { s_batchDropN = 0; return; }
+    const int nCpu = s_batchDropN;
+    CBFlags flags = { nCpu, evt ? 1 : 0, { 0, 0 } };
     mapCB(s_cbFlags, &flags, sizeof(flags));
     mapCB(s_cbDropBatch, &s_batchDropsCpu, sizeof(s_batchDropsCpu));
     batchDrawQuad(s_heightRtv[s_write], s_heightSrv[s_read], s_psDropBatch,
-                  s_cbDropBatch, s_cbFlags);
+                  s_cbDropBatch, s_cbFlags,
+                  evt ? s_evtCntSrv : nullptr, evt ? s_evtDropsSrv : nullptr);
     std::swap(s_write, s_read);
     s_batchDropN = 0;
+    // (#3016 诊断 --debug/--log) 纯GPU事件链活体自证 + 高度场峰值取证
+    // (staging 回读仅调试帧发生, 付费/正式路径零成本)
+    if (evt && logDebugEnabled()) {
+        s_evtFrames++;
+        static double s_evtDbgT = 0.0;
+        double nw = platformGetTime();
+        if (nw - s_evtDbgT > 2.0) {
+            s_evtDbgT = nw;
+            dbgPrint("[ripples#3016] evtExpand frames=%ld res=%d ocean=%d world=%d "
+                     "anchor=%.3f cpuDrops=%d\n",
+                     s_evtFrames, s_res, (int)s_evtPolicy.oceanOn,
+                     (int)s_evtPolicy.oceanWorld, s_evtPolicy.horizonV, nCpu);
+            logGpuPeak(0.0f, 0.0f, 1.0f, 1.0f, 0.5f, 0.5f);
+        }
+    }
 }
 
 // 线段落点 — 鼠标轨迹「棍子划水」连续线状波源 (点到线段 SDF 负高斯)
@@ -1275,7 +1400,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // jump阈值/锁存修复无效的真因 — 它们修在错误层面)
     if (weather::params().oceanEnabled) {
         const float fovV = weather::params().fovVRad();  // #2412 相机视角(=dx11_ocean同源)
-        float hzv = weather::state().horizonV;
+        float hzv = s_evtPolicy.horizonV;   // #3016 锚=海洋几何地平线(main注入, 与渲染/粒子链同源)
         if (hzv < 0.0f) hzv = 0.0f;
         if (hzv > 0.92f) hzv = 0.92f;
         float sinP = sinf((hzv - iv) * fovV);   // <0=地平线下(水面)
@@ -1383,7 +1508,7 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     // 成本 ≈ 每帧 1 个 pass (性能大头 psUpdate 波区裁剪保留)。
     // #2514: 门内改为登记进执行帧批 (槽=32, 单 draw flush — PS 域外原值写回
     // = ping-pong 协议与全幅单 draw 一致); 容量/门不满足 → 立即画原路径
-    if (batchDropGate() && s_batchDropN < 32) {
+    if (batchInjectOk() && s_batchDropN < 32) {
         memcpy(&s_batchDropsCpu.drops[s_batchDropN++], &cb, sizeof(CBDrop));
     } else {
         drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psDrop,
@@ -1752,6 +1877,14 @@ WindParamsGL getWindParams() {
     return g_windGl;
 }
 
+// #3016 每帧注入粒子触水事件源 (physics CS 写的 waterEvents SRV) + kind策略;
+// srv=nullptr (无粒子/无海洋分层) → 本帧不展开, 批 draw 沿用 CPU 落点。
+void setParticleWaterEvents(void* eventsSrv, const WaterEvtPolicy& policy) {
+    s_evtInSrv = (ID3D11ShaderResourceView*)eventsSrv;
+    s_evtPolicy = policy;
+    s_evtPending = s_evtInSrv != nullptr;
+}
+
 int precompileShaders() {
     return precompileShadersImpl();
 }
@@ -1776,6 +1909,7 @@ void ShaderBuild::release() {
     if (psDropBatch) psDropBatch->Release();     // #2514
     if (vsRing) vsRing->Release(); // #2514
     if (psRingAnalytic) psRingAnalytic->Release();  // #2514 细圈解析PS
+    if (csDropEvents) csDropEvents->Release();      // #3016 事件展开CS
     *this = ShaderBuild{};
 }
 
@@ -1787,6 +1921,7 @@ bool compileShadersBg(ShaderBuild& b) {
     if (!g_dx11.device) return false;
     std::string vsSrc, dropSrc, updSrc, renSrc, copySrc, windSrc;
     std::string vsRingSrc, dropBatchSrc, ringAnalyticSrc;  // #2514 环形波带VS + 批注入PS + 解析合成PS
+    std::string evtCsSrc;      // #3016 粒子触水事件展开CS
     if (!shaderMgr::getSourceCopy("hlsl/ripples/vs_top_left.hlsl", "ripples", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_drop.hlsl", "ripples", dropSrc) ||
         !shaderMgr::getSourceCopy("hlsl/ripples/ps_update.hlsl", "ripples", updSrc) ||
@@ -1799,7 +1934,9 @@ bool compileShadersBg(ShaderBuild& b) {
         dbgPrint("[ripples] 热重载bg: shader 源文件缺失\n");
         return false;
     }
-    Dx11ShTask tasks[9];   // #2514 九件套 (+ps_ring_analytic — GS审计: 原[8]写tasks[8]越界)
+    Dx11ShTask tasks[10];   // #2514 九件套 + #3016 事件展开CS(可选) — GS审计: 越界防护
+    const bool hasEvtCs = shaderMgr::getSourceCopy(
+        "hlsl/ripples/cs_drop_events.hlsl", "ripples", evtCsSrc);
     tasks[0].src = std::move(vsSrc);
     tasks[0].entry = "main"; tasks[0].target = "vs_5_0";
     tasks[1].src = std::move(dropSrc);
@@ -1818,7 +1955,13 @@ bool compileShadersBg(ShaderBuild& b) {
     tasks[7].entry = "main"; tasks[7].target = "ps_5_0";
     tasks[8].src = std::move(ringAnalyticSrc);   // #2514 解析波形合成PS(细圈)
     tasks[8].entry = "main"; tasks[8].target = "ps_5_0";
-    std::vector<Dx11ShTask> tv(tasks, tasks + 9);
+    int nTasks = 9;
+    if (hasEvtCs) {                              // #3016 粒子触水事件展开CS
+        tasks[9].src = std::move(evtCsSrc);
+        tasks[9].entry = "main"; tasks[9].target = "cs_5_0";
+        nTasks = 10;
+    }
+    std::vector<Dx11ShTask> tv(tasks, tasks + nTasks);
     std::vector<ID3DBlob*> blobs;
     if (!dx11CompileShadersParallel(tv, blobs)) {
         for (auto* p : blobs) if (p) p->Release();
@@ -1836,6 +1979,7 @@ bool compileShadersBg(ShaderBuild& b) {
     b.vsRing = blobs[6];
     b.psDropBatch = blobs[7];
     b.psRingAnalytic = blobs[8];
+    b.csDropEvents = (blobs.size() > 9) ? blobs[9] : nullptr;   // #3016
     return true;
 }
 
@@ -1907,6 +2051,51 @@ void adoptShaders(ShaderBuild& b) {
     if (b.psRingAnalytic && !s_psRingAnalytic)   // #2514 细圈解析PS (可选, 缺失=降级批路径)
         g_dx11.device->CreatePixelShader(b.psRingAnalytic->GetBufferPointer(),
             b.psRingAnalytic->GetBufferSize(), nullptr, &s_psRingAnalytic);
+    // #3016 粒子触水事件展开 CS + typed 落点槽/计数缓冲 + 参数 CB
+    // (任一缺失 = s_evtResOk false → 事件不注入, CPU 落点批路径照常)
+    if (b.csDropEvents && !s_csDropEvents)
+        g_dx11.device->CreateComputeShader(b.csDropEvents->GetBufferPointer(),
+            b.csDropEvents->GetBufferSize(), nullptr, &s_csDropEvents);
+    if (!s_cbEvtExpand) {
+        D3D11_BUFFER_DESC d = {}; d.ByteWidth = sizeof(CBEvtExpand);
+        d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbEvtExpand);
+    }
+    if (!s_evtDropsBuf) {
+        D3D11_BUFFER_DESC d = {}; d.ByteWidth = 128 * 16; d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_evtDropsBuf);
+        if (s_evtDropsBuf) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC sr = {};
+            sr.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            sr.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            sr.Buffer.FirstElement = 0; sr.Buffer.NumElements = 128;
+            g_dx11.device->CreateShaderResourceView(s_evtDropsBuf, &sr, &s_evtDropsSrv);
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ur = {};
+            ur.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            ur.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            ur.Buffer.FirstElement = 0; ur.Buffer.NumElements = 128;
+            g_dx11.device->CreateUnorderedAccessView(s_evtDropsBuf, &ur, &s_evtDropsUav);
+        }
+    }
+    if (!s_evtCntBuf) {
+        D3D11_BUFFER_DESC d = {}; d.ByteWidth = 4 * 4; d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_evtCntBuf);
+        if (s_evtCntBuf) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC sr = {};
+            sr.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            sr.Format = DXGI_FORMAT_R32_UINT;
+            sr.Buffer.FirstElement = 0; sr.Buffer.NumElements = 4;
+            g_dx11.device->CreateShaderResourceView(s_evtCntBuf, &sr, &s_evtCntSrv);
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ur = {};
+            ur.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            ur.Format = DXGI_FORMAT_R32_UINT;
+            ur.Buffer.FirstElement = 0; ur.Buffer.NumElements = 4;
+            g_dx11.device->CreateUnorderedAccessView(s_evtCntBuf, &ur, &s_evtCntUav);
+        }
+    }
     if (!s_cbWaveBatch) {
         D3D11_BUFFER_DESC d = {}; d.ByteWidth = sizeof(CBWaveBatch);
         d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -1927,6 +2116,8 @@ void adoptShaders(ShaderBuild& b) {
     }
     s_batchResOk = s_vsRing && s_psDropBatch && s_cbWaveBatch &&
                    s_cbDropBatch && s_cbFlags;
+    s_evtResOk = s_csDropEvents && s_cbEvtExpand && s_evtDropsSrv &&
+                 s_evtDropsUav && s_evtCntSrv && s_evtCntUav;   // #3016
     b.release();   // blob 使命完成(对象已建), 全量释放
     s_shaderGen = (int)shaderMgr::version();
 
@@ -2277,7 +2468,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         const float fovV = weather::params().fovVRad();  // #2412 相机视角(=dx11_ocean同源)
         float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
         float fovH = 2.0f * atanf(tanf(fovV * 0.5f) * (std::max)(asp, 1e-4f));
-        float hzv = weather::state().horizonV;
+        float hzv = s_evtPolicy.horizonV;   // #3016 锚=海洋几何地平线(与渲染/粒子链同源)
         if (hzv < 0.0f) hzv = 0.0f;
         if (hzv > 0.92f) hzv = 0.92f;
         float pitch = (hzv - 1.0f) * 0.5f * fovV;         // 水域中点俯角(<0)
@@ -2520,7 +2711,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     const bool analyticSim = kRingAnalyticEnable && batchDropGate() && s_psRingAnalytic;
     // #2514 执行帧批注入 flush (单 draw 汇总本帧全部落点) — 置于第一次
     // updateSim 之前, 保持「注入→传播」顺序 = 原逐注入 draw+swap 语义
-    if (!analyticSim) flushBatchDrops();
+    if (!analyticSim) flushBatchDrops(xf);
 
     s_simAccum += frameDt;
     // #2209 水流平流: 涟漪场随水流输运 (方向语义同海洋 flowOff;

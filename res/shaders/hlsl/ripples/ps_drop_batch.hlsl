@@ -10,10 +10,15 @@ cbuffer CB : register(b0) {   // CBDropBatch (Dynamic, C++侧布局镜像)
     struct { float2 dropUV; float radiusX; float radiusY; float strength; float2 segEnd; float _pad; } drops[32];
 };
 cbuffer CBFlags : register(b1) {   // CBFlags (Dynamic)
-    int dropCount;   // 本批注入数 (0=空批)
-    float3 pad0;
+    int dropCount;   // 本批 CPU 注入数 (0=空批)
+    int evtFlag;     // #3016 1=本帧 evtCnt/evtDrops 已绑定且有效 (cs_drop_events 已展开)
+    float2 pad0;
 };
 Texture2D tex : register(t0);
+// #3016 粒子触水事件落点 (cs_drop_events 展开, CPU 零回读):
+//   evtCnt = int[4] ([0]=事件落点数); evtDrops = float4[128] (每落点2槽)
+Buffer<uint>     evtCnt   : register(t1);   // [0]=事件落点数 (cs_drop_events typed UAV 写)
+Buffer<float4>   evtDrops : register(t2);   // 每落点2元: (dropUV.xy,rX,rY)/(segEnd.xy,strength,_,_)
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
@@ -34,6 +39,19 @@ float4 main(PS_IN i) : SV_Target {
         if (nd > 3.0) continue;
         float drop = -exp(-1.0 * nd * nd);
         info.r += drop * drops[k].strength;
+    }
+    // #3016 GPU 粒子触水事件落点 (segEnd==dropUV → SDF 退化为单点, 数学同 ps_drop)
+    if (evtFlag > 0) {
+        int en = (int)min(evtCnt[0], 64u);
+        for (int j = 0; j < 64; j++) {
+            if (j >= en) break;
+            float4 a = evtDrops[j * 2];
+            float4 b = evtDrops[j * 2 + 1];
+            float2 r = max(a.zw, float2(1e-5, 1e-5));
+            float nd = length((i.uv - a.xy) / r);
+            if (nd > 3.0) continue;
+            info.r += -exp(-1.0 * nd * nd) * b.z;
+        }
     }
     return info;
 }

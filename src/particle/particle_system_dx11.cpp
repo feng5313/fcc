@@ -1116,14 +1116,15 @@ bool ParticleSystem::init(int maxParticles) {
     // 水面事件(structured WaterEventsBuf stride1296×1, 与decl_env_water的
     //   RWStructuredBuffer<WaterEventsBuf>声明一致: 头16B(count+pad)+64×vec4(iuv,rad,str)
     //   +64×float kind(#2530 1=叶族轻物 2=浮物 3=陨石)):
-    //   物理CS触水事件原子append; update()与compact计数同点回读→
-    //   主线程drainWaterDrops→dx11ripples::injectDropAt注入DX水波场
+    //   物理CS触水事件原子append; #3016 起由 dx11ripples::cs_drop_events 以 SRV
+    //   直读 GPU 展开为水波落点 (纯GPU, 无 CPU 回读/drain)
     {
         uint32_t initWE[4] = {};   // 16B头清零, 事件体无需初始化
-        gpu_->waterEvents.buf = createStructBuf(1296, 1, initWE, false, true);
+        gpu_->waterEvents.buf = createStructBuf(1296, 1, initWE, true, true);
         gpu_->waterEvents.uav = createStructUav(gpu_->waterEvents.buf, 1296);
-        if (!gpu_->waterEvents.uav) {
-            dbgPrint("[particles] init: waterEvents UAV创建失败\n");
+        gpu_->waterEvents.srv = createStructSrv(gpu_->waterEvents.buf, 1296);
+        if (!gpu_->waterEvents.uav || !gpu_->waterEvents.srv) {
+            dbgPrint("[particles] init: waterEvents UAV/SRV创建失败\n");
             shutdown(); return false;
         }
     }
@@ -1143,13 +1144,14 @@ bool ParticleSystem::init(int maxParticles) {
         qd.Query = D3D11_QUERY_EVENT;
         g_dx11.device->CreateQuery(&qd, &gpu_->frameQuery);
     }
-    // 异步回读ring(#2328): 3槽×1728B — 快照包布局(见submitAsyncReadbacks):
+    // 异步回读ring(#2328): 3槽×432B — 快照包布局(见submitAsyncReadbacks):
     // off0=counters[80..87](32B) off32=counters[0..87](352B)
-    // off384=aliveCounter(36B, 9分类活数#2597 B1) off420=waterEvents头+64事件+kind(1296B) → 1716B
+    // off384=aliveCounter(36B, 9分类活数#2597 B1)
+    // (#3016) waterEvents 不再回读 — 由 dx11ripples cs_drop_events GPU 直读
     {
         D3D11_BUFFER_DESC d = {};
         d.Usage = D3D11_USAGE_STAGING;
-        d.ByteWidth = 1728;
+        d.ByteWidth = 432;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         D3D11_QUERY_DESC qd = {};
         qd.Query = D3D11_QUERY_EVENT;
@@ -3195,27 +3197,9 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
             fireworkSfxConsumeEvents(mortar, lightB, heavyB, crackle, fx, fy);
         }
     }
-    // R4: 水面事件 → 水波落点队列 (延迟1~2帧, 涟漪视觉无感)
-    // #2990 根因修复: 旧偏移 ev=base+420 / kindArr=base+1444 比结构体真实
-    // 布局(头16B + weEv[64]@16 + weKind[64]@1040, 共1296B)整体左移16B —
-    // 每帧首事件读成头部(count,pad,pad,pad)→u=count>1被injectDropAt拒绝,
-    // 单事件帧(器物逐个入水的常态)**整帧事件被吃掉**; 批量帧丢末尾1条+
-    // kind错位4槽(同kind批掩盖)。实测60s仅1/20入水事件到达CPU
-    // = 风主"器物落水大部分看不出效果"的直接根因。
-    {
-        const uint32_t* weHdr = (const uint32_t*)(base + 420);
-        uint32_t nEv = weHdr[0];
-        if (nEv > 64) nEv = 64;
-        if (nEv > 0) {
-            const float* ev = (const float*)(base + 436);      // weEv[0]=区域+16
-            const float* kindArr = (const float*)(base + 1460); // weKind[0]=区域+16+64*16
-            std::lock_guard<std::mutex> lk(waterDropMtx_);
-            for (uint32_t e = 0; e < nEv; e++)
-                pendingWaterDrops_.push_back(
-                    {ev[e * 4], ev[e * 4 + 1], ev[e * 4 + 2], ev[e * 4 + 3],
-                     (int)kindArr[e]});
-        }
-    }
+    // (#3016) R4 水面事件不再回读: waterEvents 由 dx11ripples::cs_drop_events
+    // 在 GPU 上直读展开为水波落点槽 (免 staging/Map/CPU队列/drain, 器物浮力
+    // 交互波消耗降到单次批注入)
     ctx->Unmap(slot.staging, 0);
     slot.pending = false;
 }
@@ -3269,7 +3253,7 @@ void ParticleSystem::submitAsyncReadbacks() {
         copyRange(gpu_->counters.buf, 80 * 4, 0, 32);    // [80..87]
         copyRange(gpu_->counters.buf, 0, 32, 352);       // [0..87]全量
         copyRange(gpu_->aliveCounter.buf, 0, 384, 36);   // 9分类活数(mesh/bb/hail/fish/flake/bird/insect/paper/smoke #2597 B1)
-        copyRange(gpu_->waterEvents.buf, 0, 420, 1296);  // 头16B+64事件+64kind(#2530; #2597 B1随4新计数后移16B)
+        // (#3016) waterEvents 不再进回读包 — GPU 侧 cs_drop_events 直读展开
     }
     // fwSfx事件清零 — 紧随Copy(提交序: 快照捕获旧值后重置, 零丢失零重复)
     // 真GPU铁律: partial box写静默丢弃 → GPU侧range ClearUAV(命令流内同序)

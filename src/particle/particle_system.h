@@ -1175,21 +1175,13 @@ public:
     void rippleQueueDrop(float iu0, float iv0, float iu1, float iv1, float radiusPx,
                          float strength);
 
-    // #9888 水面事件队列 — 物理CS触水事件(浮叶涟漪/雹水花/陨石爆)经
-    // render()回读入队(GL owner线程), 主线程drain后injectDropAt注入DX水波场。
-    // WaterDrop = (图片u, 图片v(v=0顶), radiusPx, strength, kind)
-    // #2530 kind: 1=叶族轻物(落叶/花瓣/蒲公英/纸片, 主线程按雨滴基准轻微化)
-    //             2=浮力物体 3=陨石 0=未分类(兼容: 原注入路径)
-    // #2990 kind 4=浮体水线沫源(FFT沫场注入, 非涟漪)
-    struct WaterDrop {
-        float u, v, radius, strength;
-        int kind;
-    };
-    // 取走全部排队事件(交换清空); 任意线程可调(mutex保护)
-    void drainWaterDrops(std::vector<WaterDrop>& out) {
-        std::lock_guard<std::mutex> lk(waterDropMtx_);
-        out.swap(pendingWaterDrops_);
-        pendingWaterDrops_.clear();
+    // #9888/#3016 水面事件源 — 物理CS触水事件(浮叶涟漪/器物升沉/陨石爆)写入
+    // GPU structured buffer waterEvents(头count+64事件+64kind); 本 SRV 交给
+    // dx11ripples::setParticleWaterEvents, 由 cs_drop_events 在 GPU 展开为水波
+    // 落点槽 (纯GPU: 免 staging 回读/CPU队列/drain/injectDropAt 逐落点全幅pass)。
+    // kind: 1=叶族轻物(雨滴基准轻微化) 2=浮力器物(物理σ直出) 3=陨石
+    void* waterEventsSrv() {
+        return gpu_ ? (void*)gpu_->waterEvents.srv : nullptr;   // 未建=nullptr
     }
 
     // 全局环境光颜色(图片平均色) + 环境光系数
@@ -1520,8 +1512,8 @@ private:
     float oceanAlignD_[4] = {0, 0, 0, 0};  // #9964 (云风向xy单位, 峰波相速m/s, 0)
     float oceanHorizon_ = -1.0f;           // #10287 海洋地平线v(-1=无效)
     // #9888 水面事件队列 (GL owner线程render()写 / 主线程drain读)
-    std::mutex waterDropMtx_;
-    std::vector<WaterDrop> pendingWaterDrops_;
+    // (#3016) 水面事件CPU队列已删 (pendingWaterDrops_/waterDropMtx_) —
+    // waterEvents 由 GPU cs_drop_events 直读展开
 
     // === #2073/#9361: 鱼群取景与生物网格域 ===
     // 内置鱼群(type=Fish槽)且发射位置=全图(0)/全屏(5)在场 → 生物网格
