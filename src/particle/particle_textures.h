@@ -120,6 +120,17 @@ static inline int builtinAtlasVariants(int base) {
 // 分配的连续槽段)的槽=base+variant — 类型槽段完全由分配器数据驱动,
 // 零硬编码。消费方: set_pixels/slot_info/uploadEmitterData/cs_emit/
 // VS own-domain fvidx。
+// 旁路采样槽(常驻需求) — 着色器按 isv/CS 写入的 typeColor.y 直接采样这些固定槽,
+// 不经过发射器变体槽(collectAtlasSlots 只能推导变体槽)。按需上传门若把它们当
+// "本帧没用到"永久跳过 → GPU atlas 恒零 → 蝴蝶翅膀 alpha=0 discard(不可见)、
+// 余烬同理。槽量小(9×128²≈0.6MB), 常驻上传代价可忽略。
+// 域=[TEX_WORLEY_FLOW(158), TEX_FISH_EYE(166)] = worley流光 + 6张蝴蝶翅膀PNG +
+// 余烬 + 鱼眼。167(泡泡薄膜, #2439已并入轻飘物v9槽31)已废弃并被动态类型注册段
+// 占用(base=167), 不属常驻域。
+static inline bool isPinnedAuxSlot(int slot) {
+    return slot >= TEX_WORLEY_FLOW && slot <= TEX_FISH_EYE;
+}
+
 static inline int variantAtlasSlot(int base, int variant) {
     if (base >= TEX_DYN_BASE) return base + variant;
     if (variant < builtinAtlasVariants(base)) return base + variant;
@@ -319,6 +330,7 @@ private:
     bool slotNeeded(int slot) const {
         if (slot < 0 || slot >= TEX_SLOT_CAPACITY) return false;
         if (slotRequested_[slot]) return true;
+        if (isPinnedAuxSlot(slot)) return true;   // 旁路采样槽常驻(蝴蝶翅膀PNG等)
         return (slotNeedMask_[slot / 64] >> (slot % 64)) & 1ull;
     }
     int pendingUploadStart_ = TEX_SLOT_CAPACITY; // 待上传范围起始

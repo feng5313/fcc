@@ -990,21 +990,32 @@ void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
     if (!layoutReady_) computeLayout();
     if (!workerStarted_) startWorker();
     int end = std::min(baseSlot + count, TEX_SLOT_CAPACITY);
+    // 昆虫域请求连带蝴蝶翅膀PNG槽 — 蝶类(0/1/2/3/8)自身槽 dim=0 不入atlas,
+    // FS按isv旁路采样 TEX_WING_PNG_BASE..+6; cache缺失或relayout重建后若不
+    // 连带生成, 翅膀像素永不产生(蝴蝶翅膀渲染不可见)。
+    bool touchesInsect = (baseSlot < TEX_INSECT_BASE + TEX_INSECT_COUNT) &&
+                         (baseSlot + count > TEX_INSECT_BASE);
     int enqueued = 0;
     {
         std::lock_guard<std::mutex> lk(asyncMutex_);
-        for (int slot = std::max(0, baseSlot); slot < end; slot++) {
-            // 动态域槽(≥TEX_DYN_BASE)内容的
-            // 唯一来源=外部上传(set_pixels/set_texture_fbx)。程序化生成会与
-            // 异步上传形成"后到者胜"覆盖竞争(register_type/emitters.add/
-            // applyTypeDefaults都会调ensureSlots) — worker慢一拍会把lua刚传的
-            // 鱼贴图覆盖成程序生成图。动态域跳过生成, 槽rect由computeLayout
-            // 预排(上传前即有效)。
-            if (slot >= TEX_DYN_BASE) continue;
-            if (slotGenerated_[slot] || slotQueued_[slot]) continue;
-            pendingSlots_.push(slot);
-            slotQueued_[slot] = true;
-            enqueued++;
+        auto enqueueRange = [&](int from, int to) {
+            for (int slot = std::max(0, from); slot < to; slot++) {
+                // 动态域槽(≥TEX_DYN_BASE)内容的
+                // 唯一来源=外部上传(set_pixels/set_texture_fbx)。程序化生成会与
+                // 异步上传形成"后到者胜"覆盖竞争(register_type/emitters.add/
+                // applyTypeDefaults都会调ensureSlots) — worker慢一拍会把lua刚传的
+                // 鱼贴图覆盖成程序生成图。动态域跳过生成, 槽rect由computeLayout
+                // 预排(上传前即有效)。
+                if (slot >= TEX_DYN_BASE) continue;
+                if (slotGenerated_[slot] || slotQueued_[slot]) continue;
+                pendingSlots_.push(slot);
+                slotQueued_[slot] = true;
+                enqueued++;
+            }
+        };
+        enqueueRange(std::max(0, baseSlot), end);
+        if (touchesInsect) {
+            enqueueRange(TEX_WING_PNG_BASE, TEX_WING_PNG_BASE + TEX_WING_PNG_COUNT);
         }
     }
     if (enqueued > 0) {
@@ -1168,9 +1179,18 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots, size_t maxBytes) 
             remainingMax = std::max(remainingMax, slot + 1);
             continue;
         }
-        if (slot >= (int)atlas_.entries.size()) continue;   // 布局未就绪=无entry可传
+        // 无矩形可传的槽(dim=0未入atlas / 布局越界)直接记为"已上传":
+        // 否则常驻需求槽(pinned)会永远留在pending, hasPendingAtlasUploads()
+        // 恒真 → 启动收尾/预热等待永不收敛。
+        if (slot >= (int)atlas_.entries.size()) {
+            slotUploaded_[slot] = true;
+            continue;
+        }
         const auto& e = atlas_.entries[slot];
-        if (e.page < 0 || e.page >= atlas_.pageCount()) continue;
+        if (e.page < 0 || e.page >= atlas_.pageCount() || e.w <= 0 || e.h <= 0) {
+            slotUploaded_[slot] = true;
+            continue;
+        }
         const ptex::Texture& pageTex = atlas_.pages[e.page];
         // 页内越界钳制(声明变化窗口期防御)
         const int minX = std::max(0, std::min(e.x, pageTex.width - 1));
@@ -1178,7 +1198,10 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots, size_t maxBytes) 
         const int maxX = std::min(e.x + e.w, pageTex.width);
         const int maxY = std::min(e.y + e.h, pageTex.height);
         const int regionW = maxX - minX, regionH = maxY - minY;
-        if (regionW <= 0 || regionH <= 0) continue;
+        if (regionW <= 0 || regionH <= 0) {
+            slotUploaded_[slot] = true;
+            continue;
+        }
         const int row0 = std::max(0, std::min(slotUploadRow_[slot], regionH));
         const size_t rowBytes = (size_t)regionW * 4;
         int rows = regionH - row0;
