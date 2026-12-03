@@ -9,6 +9,7 @@
 #pragma once
 #include <stdint.h>
 #include <string>
+#include <vector>
 #include <wrl/client.h>
 
 #include <windows.h>
@@ -53,6 +54,10 @@ private:
     DWORD audioStream_ = (DWORD)-1;
     int audioRate_ = 48000;
     int audioCh_ = 2;
+    // 协商成功的音频输入子类型: true=float32, false=16bit PCM(sink writer 内建转换)
+    bool audioInputFloat_ = true;
+    // PCM16 输入时的转换暂存(仅音频线程使用)
+    std::vector<int16_t> pcm16Scratch_;
     bool finalized_ = false;
     std::string err_;
 };

@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define FCC_WEBM_API_VERSION 2
+#define FCC_WEBM_API_VERSION 3
 
 // ---- 探测 ----
 // WebM容器探测(EBML+DocType); 返回1=是
@@ -68,6 +68,12 @@ int  wv_mix_audio(const WvAudioTrig* trigs, uint32_t trigCount,
                   uint8_t*** outPkts, size_t** outLens, uint32_t* outCount,
                   uint8_t* outOpusHead19, double* outTotalSec,
                   char* err, int errBufSize);
+// 同一时间轴规则混音, 直出 48kHz/2ch/16bit 交织 PCM(不编码) — MP4(AAC)导出用。
+// *outPcm = 插件 malloc(outFrames*2) 缓冲(wv_free_buffer 释放);
+// outFrames = 立体声帧数。无有效音频 → 返回1且 *outFrames=0(主体降级纯视频)。
+int  wv_mix_audio_pcm(const WvAudioTrig* trigs, uint32_t trigCount,
+                      double animEndSec, uint8_t** outPcm, size_t* outFrames,
+                      double* outTotalSec, char* err, int errBufSize);
 
 // ---- 全帧解码(静态图/转换用) ----
 // WebM(AV1) → 帧序列。输出平铺: 每帧 w*h*4 RGBA。
@@ -243,6 +249,9 @@ typedef struct FccWebmApi {
     int  (*av_stream_next)(AvStream, uint8_t**, int*, int*, double*);
     int  (*av_stream_frame_count)(AvStream);
     void (*av_stream_close)(AvStream);
+    // ---- v3 追加 #3001: 混音直出 PCM(48k/2ch/16bit, MP4 AAC 音轨) ----
+    int  (*mix_audio_pcm)(const WvAudioTrig*, uint32_t, double,
+                          uint8_t**, size_t*, double*, char*, int);
 } FccWebmApi;
 
 // 插件DLL侧: 定义带 __declspec(dllexport); 主体侧仅声明消费。

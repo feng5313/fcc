@@ -72,6 +72,12 @@ bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
                          std::vector<uint8_t>& outOpusHead,
                          double& outTotalSec, std::string* err = nullptr);
 
+// 同一时间轴混音, 输出 48kHz/2ch/16bit 交织 PCM(不编码) — MP4(AAC)导出用,
+// 编码由封装器(MF sink writer)完成; 时长规则与 Opus 路径完全一致。
+bool mixAudioToPcmTrack(std::vector<AudioTrig>& trigs, double animEndSec,
+                        std::vector<int16_t>& outPcm48k, double& outTotalSec,
+                        std::string* err = nullptr);
+
 // Opus 包时长(秒) — 20ms 固定
 constexpr double kOpusPacketDurSec = 0.020;
 

@@ -648,9 +648,9 @@ struct EditorContext {
     bool animMode = false;          // 动画模式: 图层面板开关, 保存时写 fcc_anim
     double animFps = 12.0;          // 动画帧率
     int animGlobalInterp = 0;       // 全局帧插值: 0=none 1=linear 2=fade
-    // 压缩质量(0-100, 默认88): 有损格式(jpg/avif/webm/fcc图层)保存共用
+    // 压缩质量(0-100, 默认88): 有损格式(jpg/avif/webm/mp4/fcc图层)保存共用
     // (工具面板"文件保存路径"下方滑条驱动; 动画设置原"全局压缩质量"滑条已并入)
-    float globalQuality = 88.f;     // 压缩质量(jpg/avif/webm/fcc图层)
+    float globalQuality = 88.f;     // 压缩质量(jpg/avif/webm/mp4/fcc图层)
     float frameQuality = 95.f;      // 动画帧序列压缩质量(anim.avif, 动画设置滑条)
     bool previewMode = false;       // 预览模式: 看图模式渲染fcp动画(保留编辑状态/面板)
 

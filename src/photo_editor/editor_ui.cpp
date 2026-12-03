@@ -5850,7 +5850,7 @@ void editorUnifiedSave(const std::string& path){
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
         static const char* const kEnc[] = {
-            "fcc", "ora", "avif", "webp", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
+            "fcc", "ora", "avif", "webp", "webm", "mp4", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
         };
         bool enc = false;
         for (const char* e : kEnc) if (srcExt == e) { enc = true; break; }
@@ -6121,7 +6121,13 @@ static void renderLeftPanel(){
                             s_saveAsPath = savedPath;
                         }
                     }
-                    else g_viewer.showToast(_("保存失败"));
+                    else {
+                        // (#3001) 带失败原因(MP4/WebM 编码/封装诊断), 不再只报"保存失败"
+                        std::string serr = editorLastSaveError();
+                        g_viewer.showToast(serr.empty()
+                            ? _("保存失败")
+                            : std::string(_("保存失败: ")) + serr);
+                    }
                 }
             } else { s_saveDoneNotified = false; }
             // 统一用InvisibleButton做图标按钮(保存中/非保存中都显示图标)
@@ -6149,12 +6155,12 @@ static void renderLeftPanel(){
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saving && !ctx.fcpReadOnly) handleSaveAs();
             ImGui::PopID();
         }
-        // 压缩质量: 有损格式(jpg/avif/webm/fcc图层)保存共用 (0-100, 默认88)
+        // 压缩质量: 有损格式(jpg/avif/webm/mp4/fcc图层)保存共用 (0-100, 默认88)
         {
             float q = ctx.globalQuality;
             if(sliderRow("##edSaveQuality",&q,0.f,100.f,_("压缩质量")))
                 ctx.globalQuality = q;
-            if(ImGui::IsItemHovered())uiTip("%s",_("保存时压缩格式(jpg/avif/webm/fcc图层)压缩质量\n100=最高质量最大体积 0=体积最小"));
+            if(ImGui::IsItemHovered())uiTip("%s",_("保存时压缩格式(jpg/avif/webm/mp4/fcc图层)压缩质量\n100=最高质量最大体积 0=体积最小"));
         }
     }
     ImGui::Separator();

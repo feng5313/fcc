@@ -71,6 +71,12 @@ bool Mp4Sink::init(const char* pathUtf8, int vCodec, int w, int h, int fps,
     vType->SetUINT32(MF_MT_AVG_BITRATE, (UINT32)videoBitrateKbps * 1000);
     vType->SetUINT32(MF_MT_INTERLACE_MODE,
                      (UINT32)MFVideoInterlace_Progressive);
+    // 色彩语义显式声明(BT.709 limited, 与编码器输入类型声明同口径):
+    // 容器写 colr/VUI 后解码侧不再按分辨率猜测矩阵/传输函数 → 颜色可复现
+    vType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    vType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+    vType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    vType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
     hr = writer_->AddStream(vType.Get(), &videoStream_);
     if (FAILED(hr)) return fail("AddStream(video)", hr);
 
@@ -82,6 +88,10 @@ bool Mp4Sink::init(const char* pathUtf8, int vCodec, int w, int h, int fps,
     MFSetAttributeRatio(vIn.Get(), MF_MT_FRAME_RATE, (UINT32)fps, 1);
     vIn->SetUINT32(MF_MT_AVG_BITRATE, (UINT32)videoBitrateKbps * 1000);
     vIn->SetUINT32(MF_MT_INTERLACE_MODE, (UINT32)MFVideoInterlace_Progressive);
+    vIn->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    vIn->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+    vIn->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    vIn->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
     hr = writer_->SetInputMediaType(videoStream_, vIn.Get(), nullptr);
     if (FAILED(hr)) return fail("SetInputMediaType(video)", hr);
 
@@ -117,6 +127,7 @@ bool Mp4Sink::init(const char* pathUtf8, int vCodec, int w, int h, int fps,
         aIn->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
                        (UINT32)audioRate * audioCh * 4);
         hr = writer_->SetInputMediaType(audioStream_, aIn.Get(), nullptr);
+        audioInputFloat_ = SUCCEEDED(hr);
         if (FAILED(hr)) {
             // float 输入不被接受: 尝试 16bit PCM(sink writer 内建转换)
             Microsoft::WRL::ComPtr<IMFMediaType> aIn16;
@@ -133,6 +144,7 @@ bool Mp4Sink::init(const char* pathUtf8, int vCodec, int w, int h, int fps,
                              (UINT32)audioRate * audioCh * 2);
             hr = writer_->SetInputMediaType(audioStream_, aIn16.Get(),
                                             nullptr);
+            audioInputFloat_ = SUCCEEDED(hr);  // PCM16 输入: 写入前转 16bit
             if (FAILED(hr)) {
                 audioStream_ = (DWORD)-1;
                 dbgPrint("[videoenc][mp4] 音频输入类型协商失败(无音轨): "
@@ -168,8 +180,9 @@ bool Mp4Sink::writeAudioPcm(const float* interleaved, size_t nFrames,
                             int64_t ts100ns) {
     if (!writer_ || audioStream_ == (DWORD)-1) return false;
     if (!interleaved || nFrames == 0) return true;
+    const size_t samples = nFrames * (size_t)audioCh_;  // 交错声道样本数
     const DWORD bytes =
-        (DWORD)(nFrames * audioCh_ * sizeof(float));  // 交错声道帧
+        (DWORD)(samples * (audioInputFloat_ ? sizeof(float) : sizeof(int16_t)));
     IMFSample* s = nullptr;
     IMFMediaBuffer* b = nullptr;
     if (FAILED(MFCreateSample(&s)) || FAILED(MFCreateMemoryBuffer(bytes, &b))) {
@@ -183,7 +196,19 @@ bool Mp4Sink::writeAudioPcm(const float* interleaved, size_t nFrames,
         s->Release();
         return false;
     }
-    memcpy(p, interleaved, bytes);
+    if (audioInputFloat_) {
+        memcpy(p, interleaved, bytes);
+    } else {
+        // 协商结果是 16bit PCM 输入: float → int16(sink writer 再转 AAC)
+        if (pcm16Scratch_.size() < samples) pcm16Scratch_.resize(samples);
+        for (size_t i = 0; i < samples; i++) {
+            int v = (int)(interleaved[i] * 32767.0f);
+            if (v < -32768) v = -32768;
+            if (v > 32767) v = 32767;
+            pcm16Scratch_[i] = (int16_t)v;
+        }
+        memcpy(p, pcm16Scratch_.data(), bytes);
+    }
     b->Unlock();
     b->SetCurrentLength(bytes);
     s->AddBuffer(b);

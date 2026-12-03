@@ -7410,7 +7410,7 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
 
 // ============================================================================
 // 通用格式异步保存 — 主线程快照(EditorSavePlan) + 工作线程纯数据编码
-// 覆盖: avif/webp动画/webp静态/webm/ani/ico/png/jpg/jpeg/bmp/tga
+// 覆盖: avif/webp动画/webp静态/webm/mp4/ani/ico/png/jpg/jpeg/bmp/tga
 // (FCC/ORA分支在editorSaveToPathAsync内各自专用快照, 保持不变)
 // 所有执行器只访问Plan数据, 不触碰g_ctx/GPU/ImGui → 可在工作线程安全执行
 // ============================================================================
@@ -7433,7 +7433,7 @@ static bool editorWriteBytes(const std::string& path, const void* data, size_t s
     if (!f) return false;
     bool ok = fwrite(data, 1, size, f) == size;
     fclose(f);
-    // (#13677) avif/webp/webm/ani/ico 落盘后强制刷新缩略图缓存
+    // (#13677) avif/webp/webm/mp4/ani/ico 落盘后强制刷新缩略图缓存
     if (ok) editorRefreshThumbnail(path);
     return ok;
 }
@@ -7577,11 +7577,18 @@ static void stageFramesToCanvas(const EditorSavePlan& p,
     }
 }
 
-// 执行保存计划(纯数据, 可在任意线程调用; progress可选 0~1)
+// 执行保存计划(纯数据, 可在任意线程调用; progress可选 0~1; errOut可选失败诊断)
 static bool editorSaveExecPlan(EditorSavePlan plan,
                                void (*progress)(float, void*) = nullptr,
-                               void* progressUser = nullptr) {
+                               void* progressUser = nullptr,
+                               std::string* errOut = nullptr) {
     auto report = [&](float f) { if (progress) progress(f, progressUser); };
+    // 失败诊断(视频/编码类失败原因传回调用方, UI 提示具体错误)
+    auto fail = [&](const std::string& msg) {
+        dbgPrint("[editor] %s 保存失败: %s\n", plan.path.c_str(), msg.c_str());
+        if (errOut) *errOut = msg;
+        return false;
+    };
     report(0.02f);
     const std::string& path = plan.path;
     const int W = plan.canvasW, H = plan.canvasH;
@@ -7704,12 +7711,75 @@ static bool editorSaveExecPlan(EditorSavePlan plan,
                                            wantAudio ? &audioTrack : nullptr, loop,
                                            progress, progressUser)) {
             dbgPrint("[editor] WebM保存失败: %s\n", err.c_str());
-            return false;
+            return fail(err.empty() ? "WebM编码失败" : err);
         }
         report(0.97f);
         bool ok = editorWriteBytes(path, webmBytes.data(), webmBytes.size());
         report(0.99f);
         return ok;
+    }
+    case EditorSavePlan::MP4: {
+        // MP4(H.264): 图层作为帧 → MF 编码 + MP4 封装(AAC 音轨), videoenc 插件落盘
+        if (plan.frames.empty()) return fail(_("没有帧可导出(MP4需图层作为帧)"));
+        // NV12/H.264 要求偶数尺寸且 ≥16: 画布向上取偶(多余边补透明 → 编码为黑)
+        const int W2 = std::max(16, (W + 1) & ~1);
+        const int H2 = std::max(16, (H + 1) & ~1);
+        std::vector<const uint8_t*> fptrs;
+        std::vector<double> durs;
+        std::vector<std::vector<uint8_t>> staging;
+        stageFramesToCanvas(plan, fptrs, durs, staging, W2, H2);
+
+        double timelineEnd = 0.0;
+        for (double d : durs) timelineEnd += d;
+
+        // 音轨: 与 WebM 完全同一时间轴混音('*'文件级条目=循环定义总时长),
+        // 输出 48k stereo PCM16 → float(MP4 封装器内建 AAC 编码)
+        std::vector<float> pcmFloat;
+        double audioTotalSec = 0.0;
+        if (!plan.audioTrigs.empty()) {
+            std::string aerr;
+            std::vector<int16_t> pcm16;
+            report(0.06f);
+            if (!audioc::mixAudioToPcmTrack(plan.audioTrigs, timelineEnd, pcm16,
+                                            audioTotalSec, &aerr))
+                return fail(_("音轨混音失败: ") + aerr);
+            pcmFloat.resize(pcm16.size());
+            for (size_t i = 0; i < pcm16.size(); i++)
+                pcmFloat[i] = (float)pcm16[i] / 32768.0f;
+            if (!pcmFloat.empty())
+                dbgPrint("[editor] MP4音轨: %zu条音频 → %.2fs (%s)\n",
+                         plan.audioTrigs.size(), audioTotalSec,
+                         audioTotalSec > timelineEnd + 1e-9 ? "动画循环" : "音轨截断");
+        }
+        // 循环展开: 音轨长于动画周期 → 帧序列周期重复覆盖音轨(与 WebM muxer
+        // 周期复用同语义, H.264 逐样本重新编码)
+        if (audioTotalSec > timelineEnd + 1e-9) {
+            std::vector<const uint8_t*> ex;
+            std::vector<double> exd;
+            double acc = 0.0;
+            while (acc < audioTotalSec) {
+                for (size_t i = 0; i < fptrs.size() && acc < audioTotalSec; i++) {
+                    ex.push_back(fptrs[i]);
+                    exd.push_back(durs[i]);
+                    acc += durs[i];
+                }
+            }
+            dbgPrint("[editor] MP4循环: 动画%.2fs 展开 → %.2fs (%zu帧)\n",
+                     timelineEnd, acc, ex.size());
+            fptrs = std::move(ex);
+            durs = std::move(exd);
+        }
+        report(0.10f);
+        std::string err;
+        if (!venc::encodeAnimFrames(fptrs, durs, W2, H2,
+                                    std::clamp((int)std::lround(plan.globalQuality), 1, 100),
+                                    FCC_VCODEC_H264, pcmFloat, 48000, path, &err,
+                                    progress, progressUser))
+            return fail(err.empty() ? _("MP4编码失败") : err);
+        report(0.97f);
+        editorRefreshThumbnail(path);   // 插件直接落盘(不经 editorWriteBytes)
+        report(0.99f);
+        return true;
     }
     case EditorSavePlan::ANI: {
         if (plan.frames.empty()) return false;
@@ -7840,7 +7910,7 @@ bool editorSave(bool saveAs) {
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
         static const char* const kEncodable[] = {
-            "fcc", "ora", "avif", "webp", "webm", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
+            "fcc", "ora", "avif", "webp", "webm", "mp4", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
         };
         bool encodable = false;
         for (const char* e : kEncodable) if (srcExt == e) { encodable = true; break; }
@@ -7915,11 +7985,11 @@ bool editorSave(bool saveAs) {
         return ok;
     }
 
-    // AVIF/webp/webm/ani/ico/png/jpg/bmp/tga (avifc编码, 质量沿用jpegQuality映射)
+    // AVIF/webp/webm/mp4/ani/ico/png/jpg/bmp/tga (avifc编码, 质量沿用jpegQuality映射)
     // — 通用Plan执行器
-    if (ext == "avif" || ext == "webp" || ext == "webm" || ext == "ani" ||
-        ext == "ico" || ext == "png" || ext == "jpg" || ext == "jpeg" ||
-        ext == "bmp" || ext == "tga") {
+    if (ext == "avif" || ext == "webp" || ext == "webm" || ext == "mp4" ||
+        ext == "ani" || ext == "ico" || ext == "png" || ext == "jpg" ||
+        ext == "jpeg" || ext == "bmp" || ext == "tga") {
         // 与editorSaveToPath共享快照+执行单一代码路径
         EditorSavePlan plan = buildEditorSavePlan(outPath, ext);
         bool ok = editorSaveExecPlan(std::move(plan));
@@ -7973,9 +8043,9 @@ bool editorSaveToPath(const std::string& path) {
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
-    if (ext != "avif" && ext != "webp" && ext != "webm" && ext != "ani" &&
-        ext != "ico" && ext != "png" && ext != "jpg" && ext != "jpeg" &&
-        ext != "bmp" && ext != "tga") {
+    if (ext != "avif" && ext != "webp" && ext != "webm" && ext != "mp4" &&
+        ext != "ani" && ext != "ico" && ext != "png" && ext != "jpg" &&
+        ext != "jpeg" && ext != "bmp" && ext != "tga") {
         // 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
         std::string p2 = path + ".fcc";
         bool ok = editorSaveFcp(p2);
@@ -8031,9 +8101,9 @@ void editorSaveToPathAsync(const std::string& path,
         savePath = proj;
         ext = "fcc";
     } else if (ext != "ora" && ext != "fcc" &&
-        ext != "avif" && ext != "webp" && ext != "webm" && ext != "ani" &&
-        ext != "ico" && ext != "png" && ext != "jpg" && ext != "jpeg" &&
-        ext != "bmp" && ext != "tga") {
+        ext != "avif" && ext != "webp" && ext != "webm" && ext != "mp4" &&
+        ext != "ani" && ext != "ico" && ext != "png" && ext != "jpg" &&
+        ext != "jpeg" && ext != "bmp" && ext != "tga") {
         editorSaveToPathAsync(path + ".fcc"); // 重入: 保存未启动, 安全
         return;
     }
@@ -8051,9 +8121,10 @@ void editorSaveToPathAsync(const std::string& path,
         g_asyncSave.entries.clear();
         g_asyncSave.savePath = savePath;
         g_asyncSave.pluginTarget = wbTarget;   // (#15149) 空=无插件写回
+        g_asyncSave.lastError.clear();         // (#3001) 本次保存诊断复位
     }
 
-    // 通用格式(avif/webp/webm/ani/ico/png/jpg/jpeg/bmp/tga):
+    // 通用格式(avif/webp/webm/mp4/ani/ico/png/jpg/jpeg/bmp/tga):
     // 主线程快照Plan(GPU合成/像素深拷贝须主线程) → 工作线程纯数据编码
     if (ext != "ora" && ext != "fcc") {
         // 主线程构建快照(compositeLayers含GPU回读, 须主线程)
@@ -8065,11 +8136,17 @@ void editorSaveToPathAsync(const std::string& path,
             HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             bool comUninit = SUCCEEDED(hrCom);
 #endif
+            std::string serr;   // (#3001) 失败诊断(UI toast 用)
             bool ok = editorSaveExecPlan(std::move(plan),
-                [](float p, void*) { g_asyncSave.progress.store(p); }, nullptr);
+                [](float p, void*) { g_asyncSave.progress.store(p); }, nullptr,
+                &serr);
 #ifdef _WIN32
             if (comUninit) CoUninitialize();
 #endif
+            if (!ok) {
+                std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
+                g_asyncSave.lastError = serr;
+            }
             if (ok) {
                 g_ctx.backupDirty = false;
                 g_ctx.compositeDirty = true;   // done前置位: 主线程done检测时不再复位

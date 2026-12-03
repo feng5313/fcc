@@ -207,6 +207,7 @@ set(VIDEOENC_PLUGIN_SOURCES
     src/plugins/videoenc/webm_sink.cpp
     src/plugins/videoenc/wasapi_capture.cpp
     src/plugins/videoenc/recorder_session.cpp
+    src/plugins/videoenc/offline_encode.cpp  # #3001: 离线帧序列编码(动画导出MP4)
     src/log.cpp
 )
 add_library(fcc_videoenc_plugin SHARED ${VIDEOENC_PLUGIN_SOURCES})

@@ -149,15 +149,9 @@ static void wvFreeBuffer(uint8_t* buf) { free(buf); }
 static const char* wvLastEncoder() { return webmc::lastEncoderName(); }
 
 // ---- 混音 ----
-static int wvMixAudio(const WvAudioTrig* trigs, uint32_t trigCount,
-                      double animEndSec,
-                      uint8_t*** outPkts, size_t** outLens, uint32_t* outCount,
-                      uint8_t* outOpusHead19, double* outTotalSec,
-                      char* err, int errBufSize) {
-    *outPkts = nullptr;
-    *outLens = nullptr;
-    *outCount = 0;
-    if (err && errBufSize > 0) err[0] = 0;
+// WvAudioTrig → audioc::AudioTrig(数据拷贝; 两条混音导出路径共用)
+static std::vector<audioc::AudioTrig> buildTrigs(const WvAudioTrig* trigs,
+                                                 uint32_t trigCount) {
     std::vector<audioc::AudioTrig> ts;
     ts.reserve(trigCount);
     for (uint32_t i = 0; i < trigCount; i++) {
@@ -171,6 +165,19 @@ static int wvMixAudio(const WvAudioTrig* trigs, uint32_t trigCount,
         at.loopDefining = t.loopDefining != 0;
         ts.push_back(std::move(at));
     }
+    return ts;
+}
+
+static int wvMixAudio(const WvAudioTrig* trigs, uint32_t trigCount,
+                      double animEndSec,
+                      uint8_t*** outPkts, size_t** outLens, uint32_t* outCount,
+                      uint8_t* outOpusHead19, double* outTotalSec,
+                      char* err, int errBufSize) {
+    *outPkts = nullptr;
+    *outLens = nullptr;
+    *outCount = 0;
+    if (err && errBufSize > 0) err[0] = 0;
+    std::vector<audioc::AudioTrig> ts = buildTrigs(trigs, trigCount);
     std::vector<std::vector<uint8_t>> pkts;
     std::vector<uint8_t> head;
     double totalSec = 0;
@@ -204,6 +211,37 @@ static int wvMixAudio(const WvAudioTrig* trigs, uint32_t trigCount,
     *outCount = (uint32_t)pkts.size();
     if (outOpusHead19 && head.size() == 19)
         memcpy(outOpusHead19, head.data(), 19);
+    return 1;
+}
+
+// ---- 混音直出 PCM(48kHz/2ch/16bit 交织, 不编码) — MP4(AAC)导出路径 ----
+// outPcm=malloc(pcmFrames*2), wv_free_buffer释放; pcmFrames=立体声帧数
+static int wvMixAudioPcm(const WvAudioTrig* trigs, uint32_t trigCount,
+                         double animEndSec, uint8_t** outPcm,
+                         size_t* outFrames, double* outTotalSec,
+                         char* err, int errBufSize) {
+    *outPcm = nullptr;
+    *outFrames = 0;
+    *outTotalSec = 0;
+    if (err && errBufSize > 0) err[0] = 0;
+    std::vector<audioc::AudioTrig> ts = buildTrigs(trigs, trigCount);
+    std::vector<int16_t> pcm;
+    double totalSec = 0;
+    std::string merr;
+    if (!audioc::mixAudioToPcmTrack(ts, animEndSec, pcm, totalSec, &merr)) {
+        if (err) snprintf(err, errBufSize, "%s", merr.c_str());
+        return 0;
+    }
+    *outTotalSec = totalSec;
+    if (pcm.empty()) return 1;  // 无有效音频 → 主体降级纯视频
+    uint8_t* buf = (uint8_t*)malloc(pcm.size() * sizeof(int16_t));
+    if (!buf) {
+        if (err) snprintf(err, errBufSize, "内存分配失败");
+        return 0;
+    }
+    memcpy(buf, pcm.data(), pcm.size() * sizeof(int16_t));
+    *outPcm = buf;
+    *outFrames = pcm.size() / 2;  // 立体声帧数
     return 1;
 }
 
@@ -729,6 +767,8 @@ static const FccWebmApi kWebmApi = {
     avHwPrewarmAsync, avHwDetectRefresh, avHwDecodeAvail, avHwEncodeAvail,
     avHwAv1ExtMissing, avHwDetectorName,
     avStreamOpen, avStreamNext, avStreamFrameCount, avStreamClose,
+    // v3: 混音直出 PCM(MP4/AAC 导出)
+    wvMixAudioPcm,
 };
 
 // 导出(FCC_WEBM_PLUGIN_BUILD → fcc_webm_api.h 内声明带 dllexport)

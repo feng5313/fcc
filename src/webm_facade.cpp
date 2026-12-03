@@ -213,6 +213,26 @@ const char* lastEncoderName() {
 
 namespace audioc {
 
+// AudioTrig → WvAudioTrig(插件 C 投影); names 持有字符串生命周期
+static void buildWvTrigs(std::vector<AudioTrig>& trigs,
+                         std::vector<WvAudioTrig>& cs,
+                         std::vector<std::string>& names) {
+    cs.reserve(trigs.size());
+    names.reserve(trigs.size());
+    for (auto& t : trigs) {
+        if (t.data.empty() || t.startSec < 0.0) continue;
+        WvAudioTrig c = {};
+        c.startSec = t.startSec;
+        c.data = t.data.data();
+        c.dataSize = t.data.size();
+        names.push_back(t.name);
+        c.name = names.back().c_str();
+        c.frameLevel = t.frameLevel ? 1 : 0;
+        c.loopDefining = t.loopDefining ? 1 : 0;
+        cs.push_back(c);
+    }
+}
+
 bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
                          std::vector<std::vector<uint8_t>>& outPackets,
                          std::vector<uint8_t>& outOpusHead,
@@ -228,20 +248,7 @@ bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
     // 转 C 结构
     std::vector<WvAudioTrig> cs;
     std::vector<std::string> names; // 持有name内存
-    cs.reserve(trigs.size());
-    names.reserve(trigs.size());
-    for (auto& t : trigs) {
-        if (t.data.empty() || t.startSec < 0.0) continue;
-        WvAudioTrig c = {};
-        c.startSec = t.startSec;
-        c.data = t.data.data();
-        c.dataSize = t.data.size();
-        names.push_back(t.name);
-        c.name = names.back().c_str();
-        c.frameLevel = t.frameLevel ? 1 : 0;
-        c.loopDefining = t.loopDefining ? 1 : 0;
-        cs.push_back(c);
-    }
+    buildWvTrigs(trigs, cs, names);
     uint8_t** pkts = nullptr;
     size_t* lens = nullptr;
     uint32_t count = 0;
@@ -262,6 +269,35 @@ bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
         }
         a->free_buffer((uint8_t*)pkts); // lens 与 pkts 同块分配
         outOpusHead.assign(head, head + 19);
+    }
+    return true;
+}
+
+bool mixAudioToPcmTrack(std::vector<AudioTrig>& trigs, double animEndSec,
+                        std::vector<int16_t>& outPcm48k, double& outTotalSec,
+                        std::string* err) {
+    outPcm48k.clear();
+    outTotalSec = 0.0;
+    const FccWebmApi* a = webmc::pluginAvailable() ? api() : nullptr;
+    if (!a || !a->mix_audio_pcm) {
+        if (err) *err = "WebM插件不支持音频混音PCM(需 fcc_webm_plugin.dll v3)";
+        return false;
+    }
+    std::vector<WvAudioTrig> cs;
+    std::vector<std::string> names;
+    buildWvTrigs(trigs, cs, names);
+    uint8_t* buf = nullptr;
+    size_t frames = 0;
+    char ebuf[256] = {};
+    if (!a->mix_audio_pcm(cs.data(), (uint32_t)cs.size(), animEndSec, &buf,
+                          &frames, &outTotalSec, ebuf, sizeof(ebuf))) {
+        if (err) *err = ebuf[0] ? ebuf : "混音失败";
+        return false;
+    }
+    if (buf && frames > 0) {
+        outPcm48k.resize(frames * 2);
+        memcpy(outPcm48k.data(), buf, frames * sizeof(int16_t) * 2);
+        a->free_buffer(buf);
     }
     return true;
 }

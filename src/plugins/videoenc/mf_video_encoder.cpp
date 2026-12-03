@@ -19,6 +19,7 @@
 #include <mftransform.h>
 #include <mfobjects.h>
 #include <mferror.h>
+#include <algorithm>  // std::max/min(输出自备缓冲容量)
 #include <icodecapi.h>
 #include <codecapi.h>
 #include <dxgi1_2.h>  // #10886多GPU: LUID匹配(IDXGIDevice/IDXGIAdapter1/
@@ -87,9 +88,21 @@ static const char* codecLabel(int codec) {
 }
 
 bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
-                          int gopFrames, int quality, std::string* err) {
+                          int gopFrames, int quality, std::string* err,
+                          bool preferSoftware) {
     w_ = w;
     h_ = h;
+    // 会话状态复位(#3001): close()/失败重试复用同一对象时不得残留上一实例的
+    // 异步标志(硬件实例 async=1, 软编回退若无此复位会误走事件泵路径)
+    async_ = false;
+    inputReady_ = false;
+    drainDone_ = false;
+    events_.Reset();
+    outScratch_.Reset();
+    outNeedsClientSample_ = false;
+    outBufBytes_ = 0;
+    outBufAlign_ = 0;
+    err_.clear();
     // AV1/WebM(#2978): 必须注入 AV1-capable adapter 的 DXGI manager, 协商时序
     // 与 H.264/HEVC 不同 → 独立路径(见 initAv1)
     if (codec == 2) return initAv1(w, h, fps, bitrateKbps, gopFrames, quality, err);
@@ -112,17 +125,29 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
     UINT32 n = 0;
     // 仅 HARDWARE 旗标(与 avif_hw_mf.cpp 已验证路径一致) — SORTANDFILTER 在
     // MFStartup 后会按"可构建完整拓扑"过滤, 硬件编码器会被清空
-    constexpr UINT32 kHw = 0x0004;  // MFT_ENUM_FLAG_HARDWARE
-    HRESULT hrEnum = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kHw, &inInfo, &outInfo,
-                               &acts, &n);
+    constexpr UINT32 kHw = 0x0004;                 // MFT_ENUM_FLAG_HARDWARE
+    constexpr UINT32 kSoft = 0x0001 | 0x0010;      // SYNCMFT|LOCALMFT(系统软件编码 MFT)
     softEnc_ = false;
+    HRESULT hrEnum;
+    if (preferSoftware && codec == 0) {
+        // (#3001) 硬件编码器有最小分辨率下限(实测小画布 SetOutputType=
+        // MF_E_UNSUPPORTED_D3D_TYPE 0xC00D6D76) → 离线导出直接系统软编
+        hrEnum = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kSoft, &inInfo, &outInfo,
+                           &acts, &n);
+        softEnc_ = SUCCEEDED(hrEnum) && acts && n > 0;
+        if (softEnc_)
+            dbgPrint("[videoenc][enc] H264直接软件编码MFT(硬件不支持尺寸/指定软编)"
+                     " (n=%u, CPU编码)\n", n);
+    } else {
+        hrEnum = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kHw, &inInfo, &outInfo,
+                           &acts, &n);
+    }
     // H.264 硬件编码器为空(国产卡无 MFT 注册/纯虚拟机) → 系统软件编码 MFT
     // 回退(SYNCMFT|LOCALMFT, Win8+ 自带 "Microsoft H264 Video Encoder"):
     // 录制功能可用性优先, CPU 编码帧率受限于 CPU(日志注明)。HEVC 无系统软编。
     // (2026-11-01 风主令·事务#2544: 放宽 #2304 "仅硬件编码" 限制)
-    if ((FAILED(hrEnum) || !acts || n == 0) && codec == 0) {
+    if (!preferSoftware && (FAILED(hrEnum) || !acts || n == 0) && codec == 0) {
         if (acts) { CoTaskMemFree(acts); acts = nullptr; }
-        constexpr UINT32 kSoft = 0x0001 | 0x0010;  // SYNCMFT|LOCALMFT
         hrEnum = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, kSoft, &inInfo, &outInfo,
                            &acts, &n);
         if (SUCCEEDED(hrEnum) && acts && n > 0) {
@@ -207,10 +232,17 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
         }
     }
     if (async_) {
-        if (FAILED(mft_->QueryInterface(IID_PPV_ARGS(&events_))) || !events_) {
-            return fail("QueryInterface(IMFMediaEventGenerator)", E_NOINTERFACE);
+        Microsoft::WRL::ComPtr<IMFMediaEventGenerator> ev;
+        if (FAILED(mft_->QueryInterface(IID_PPV_ARGS(&ev))) || !ev) {
+            // 系统软件编码 MFT(SYNCMFT|LOCALMFT) 可能仍报 MF_TRANSFORM_ASYNC=1
+            // 却不实现 IMFMediaEventGenerator(E_NOINTERFACE, #3001 小画布软编回退
+            // 实测) → 按同步 MFT 直投/轮询(可Submit恒 true, drain 轮询 ProcessOutput)
+            dbgPrint("[videoenc][enc] 声明异步但无事件发生器 → 按同步MFT运行\n");
+            async_ = false;
+        } else {
+            events_ = ev;
+            // 事件统一由事件泵 GetEvent 轮询取, 不注册 BeginGetEvent 回调
         }
-        // 事件统一由事件泵 GetEvent 轮询取, 不注册 BeginGetEvent 回调
     }
 
     // ICodecAPI: 峰值受限VBR(码率映射自质量) + GOP
@@ -307,6 +339,21 @@ bool MfVideoEncoder::init(int codec, int w, int h, int fps, int bitrateKbps,
     hr = mft_->SetOutputType(0, outType.Get(), 0);
     if (FAILED(hr)) return fail("SetOutputType", hr);
 
+    // 输出样本所有权(#3001): PROVIDES_SAMPLES 未置位 → ProcessOutput 必须交
+    // 客户端自备缓冲(实测同步软编 pSample=NULL → E_INVALIDARG)
+    {
+        MFT_OUTPUT_STREAM_INFO osi = {};
+        if (SUCCEEDED(mft_->GetOutputStreamInfo(0, &osi))) {
+            outNeedsClientSample_ =
+                !(osi.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES);
+            outBufBytes_ = osi.cbSize ? (size_t)osi.cbSize : 0;
+            outBufAlign_ = osi.cbAlignment;
+            dbgPrint("[videoenc][enc] 输出样本=%s cbSize=%u align=%u flags=0x%X\n",
+                     outNeedsClientSample_ ? "客户端自备" : "MFT自分配", osi.cbSize,
+                     osi.cbAlignment, osi.dwFlags);
+        }
+    }
+
     bool inOk = false;
     Microsoft::WRL::ComPtr<IMFMediaType> inType;
     for (DWORD ti = 0;; ti++) {
@@ -391,6 +438,102 @@ bool MfVideoEncoder::submitNV12(const uint8_t* nv12, size_t len,
     if (async_) inputReady_ = false;  // 许可已消费, 等下一个 NeedInput
     return true;
 }
+
+// ============================================================================
+// 输出样本获取(#3001 实测铁证) — 系统 "H264 Encoder MFT"(SYNCMFT|LOCALMFT)为
+// 同步 MFT(MF_TRANSFORM_ASYNC 属性不存在, QI IMFMediaEventGenerator=E_NOINTERFACE),
+// GetOutputStreamInfo flags=0(PROVIDES_SAMPLES/CAN_PROVIDE 均未置位) → ProcessOutput
+// 必须由客户端提供样本缓冲: pSample=NULL 直接 E_INVALIDARG(0x80070057);
+// 缓冲不足返回 MF_E_BUFFERTOOSMALL(0xC00D36B1)。cbSize 随分辨率变化
+// (102x74→32768, 1920x1080@30→3916800)。硬件异步 MFT(NVIDIA)flags=0x103
+// 置位 PROVIDES_SAMPLES → 交 NULL 由 MFT 自分配。输出为 Annex-B AU(含 AUD)。
+// ============================================================================
+bool MfVideoEncoder::ensureOutScratch(size_t bytes) {
+    if (outScratch_ && outBufBytes_ >= bytes) {
+        IMFMediaBuffer* b = nullptr;
+        if (SUCCEEDED(outScratch_->GetBufferByIndex(0, &b)) && b) {
+            b->SetCurrentLength(0);  // 复用: 长度归零待 MFT 写入
+            b->Release();
+        }
+        return true;
+    }
+    size_t sz = std::max(bytes, outBufBytes_ ? outBufBytes_ * 2 : (size_t)0);
+    sz = std::min(std::max(sz, (size_t)4096), (size_t)64u << 20);
+    IMFMediaBuffer* buf = nullptr;
+    HRESULT hr = MFCreateAlignedMemoryBuffer((DWORD)sz, outBufAlign_ ? outBufAlign_ : 16,
+                                             &buf);
+    if (FAILED(hr) || !buf) hr = MFCreateMemoryBuffer((DWORD)sz, &buf);
+    if (FAILED(hr) || !buf) {
+        setErrHr("MFCreateMemoryBuffer(out)", hr);
+        return false;
+    }
+    IMFSample* s = nullptr;
+    hr = MFCreateSample(&s);
+    if (FAILED(hr) || !s) {
+        buf->Release();
+        setErrHr("MFCreateSample(out)", hr);
+        return false;
+    }
+    hr = s->AddBuffer(buf);
+    buf->Release();
+    if (FAILED(hr)) {
+        s->Release();
+        setErrHr("AddBuffer(out)", hr);
+        return false;
+    }
+    outScratch_ = s;  // ComPtr 接管
+    s->Release();
+    outBufBytes_ = sz;
+    return true;
+}
+
+MfVideoEncoder::OutResult MfVideoEncoder::processOutputOne(IMFSample** ppSample) {
+    if (!mft_ || !ppSample) return OutResult::Error;
+    size_t need = outBufBytes_ ? outBufBytes_ : ((size_t)w_ * h_ * 2 + 4096);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (outNeedsClientSample_ && !ensureOutScratch(need)) return OutResult::Error;
+        MFT_OUTPUT_DATA_BUFFER od = {};
+        od.dwStreamID = 0;
+        od.pSample = outNeedsClientSample_ ? outScratch_.Get() : nullptr;
+        DWORD status = 0;
+        HRESULT hr = mft_->ProcessOutput(0, 1, &od, &status);
+        if (od.pEvents) od.pEvents->Release();
+        IMFSample* s = od.pSample;  // 客户端自备时=同一对象
+        if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+            if (s && s != outScratch_.Get()) s->Release();
+            return OutResult::NeedMore;
+        }
+        if (hr == MF_E_BUFFERTOOSMALL && outNeedsClientSample_) {
+            dbgPrint("[videoenc][enc] 输出缓冲不足(%zu B) → 扩容重试\n", need);
+            need = std::min(need * 2, (size_t)64u << 20);
+            outScratch_.Reset();
+            outBufBytes_ = 0;
+            continue;
+        }
+        if (FAILED(hr)) {
+            if (s && s != outScratch_.Get()) s->Release();
+            setErrHr("ProcessOutput", hr);
+            return OutResult::Error;
+        }
+        if (!s) return OutResult::NeedMore;
+        ULONG len = 0;
+        IMFMediaBuffer* b = nullptr;
+        if (SUCCEEDED(s->GetBufferByIndex(0, &b)) && b) {
+            b->GetCurrentLength(&len);
+            b->Release();
+        }
+        if (len == 0) {  // 空样本不落容器
+            if (s != outScratch_.Get()) s->Release();
+            return OutResult::NeedMore;
+        }
+        s->AddRef();  // 交调用方持有(其负责 Release)
+        *ppSample = s;
+        return OutResult::GotSample;
+    }
+    setErrHr("ProcessOutput", MF_E_BUFFERTOOSMALL);
+    return OutResult::Error;
+}
+
 
 // (#2311修复) submitNV12Tex 已删除: SET_D3D_MANAGER 注入会使 NVIDIA MFT
 // 色度损坏(U==V, 纹理/内存输入皆损), 无 manager 则颜色正确。GPU 合成帧由
@@ -618,6 +761,15 @@ bool MfVideoEncoder::initAv1(int w, int h, int fps, int bitrateKbps,
 
             mft_ = cand.Get();
             dxgiMgr_ = mgrs[mi].Get();  // 会话期持有(MFT 依赖)
+            {  // 输出样本所有权(#3001): AV1 硬件实例置位 PROVIDES_SAMPLES
+                MFT_OUTPUT_STREAM_INFO osi = {};
+                if (SUCCEEDED(mft_->GetOutputStreamInfo(0, &osi))) {
+                    outNeedsClientSample_ =
+                        !(osi.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES);
+                    outBufBytes_ = osi.cbSize ? (size_t)osi.cbSize : 0;
+                    outBufAlign_ = osi.cbAlignment;
+                }
+            }
             selAdapter = mi;
             selQuality = qualityMode;
             selLevel = qLevel;
@@ -655,6 +807,13 @@ void MfVideoEncoder::close() {
     }
     events_.Reset();
     dxgiMgr_.Reset();  // AV1(#2978): MFT 释放后再放 manager
+    outScratch_.Reset();
+    outNeedsClientSample_ = false;
+    outBufBytes_ = 0;
+    outBufAlign_ = 0;
+    async_ = false;
+    inputReady_ = false;
+    drainDone_ = false;
 }
 
 }  // namespace videoenc

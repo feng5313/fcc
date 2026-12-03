@@ -28,6 +28,13 @@
 
 namespace videoenc {
 
+// MFStartup 进程级引用计数(录制会话与离线编码共用, 见 recorder_session.cpp)
+bool mfAddRef();
+void mfRelease();
+
+// 质量→码率映射(kbps; bpp 对数映射, 会话与离线编码共用同一口径)
+int bitrateFromQuality(int q, int w, int h, int fps);
+
 // 双线性缩放坐标表(会话期固定)
 struct ScaleTables {
     std::vector<int> x0, fx;  // 每目标列: 源列索引 + 权重(0-255)

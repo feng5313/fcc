@@ -425,14 +425,13 @@ std::vector<uint8_t> buildOpusHead(uint16_t preSkip) {
 }
 
 // ============================================================================
-// WebM 音轨时间轴混音器 — 循环动画('*'文件级音频) / 截断音轨(默认)
+// 音轨时间轴混音器 — 循环动画('*'文件级音频) / 截断音轨(默认)
+// 输出 48kHz/2ch/16bit 交织 PCM; WebM(Opus)与 MP4(AAC)导出共用同一时长语义
 // ============================================================================
-bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
-                         std::vector<std::vector<uint8_t>>& outPackets,
-                         std::vector<uint8_t>& outOpusHead,
-                         double& outTotalSec, std::string* err) {
-    outPackets.clear();
-    outOpusHead.clear();
+static bool mixTrigsToPcm16(std::vector<AudioTrig>& trigs, double animEndSec,
+                            std::vector<int16_t>& outPcm, double& outTotalSec,
+                            std::string* err) {
+    outPcm.clear();
     outTotalSec = 0.0;
     auto setError = [&](const std::string& msg) {
         if (err) *err = msg;
@@ -534,16 +533,38 @@ bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
         pcm16[i] = (int16_t)std::clamp(v, -32768, 32767);
     }
 
+    outPcm = std::move(pcm16);
+    outTotalSec = totalSec;
+    return true;
+}
+
+bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
+                         std::vector<std::vector<uint8_t>>& outPackets,
+                         std::vector<uint8_t>& outOpusHead,
+                         double& outTotalSec, std::string* err) {
+    outPackets.clear();
+    outOpusHead.clear();
+    outTotalSec = 0.0;
+    constexpr int kCh = 2;
+    std::vector<int16_t> pcm16;
+    if (!mixTrigsToPcm16(trigs, animEndSec, pcm16, outTotalSec, err)) return false;
+    if (pcm16.empty()) return true;  // 无有效音频 → 无音轨(调用方降级纯视频)
     // Opus 编码 (96kbps stereo; Opus有损但透明级)
     uint16_t preSkip = 0;
     std::string eerr;
-    if (!encodePcmToOpus(pcm16.data(), totalFrames, 96000, outPackets, &preSkip,
-                         &eerr)) {
-        return setError("Opus编码失败: " + eerr);
+    if (!encodePcmToOpus(pcm16.data(), pcm16.size() / kCh, 96000, outPackets,
+                         &preSkip, &eerr)) {
+        if (err) *err = "Opus编码失败: " + eerr;
+        return false;
     }
     outOpusHead = buildOpusHead(preSkip);
-    outTotalSec = totalSec;
     return true;
+}
+
+bool mixAudioToPcmTrack(std::vector<AudioTrig>& trigs, double animEndSec,
+                        std::vector<int16_t>& outPcm48k, double& outTotalSec,
+                        std::string* err) {
+    return mixTrigsToPcm16(trigs, animEndSec, outPcm48k, outTotalSec, err);
 }
 
 } // namespace audioc

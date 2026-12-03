@@ -28,12 +28,32 @@
 extern "C" {
 #endif
 
-#define FCC_VIDEOENC_API_VERSION 2
+#define FCC_VIDEOENC_API_VERSION 3
 
 // 视频编码器选择(codec 值不变即 ABI 兼容; 旧插件对未知 codec 探测返回 0)
 #define FCC_VCODEC_H264 0
 #define FCC_VCODEC_HEVC 1
 #define FCC_VCODEC_AV1 2  // #2978: AV1 编码 + WebM 容器(V_AV1 + A_OPUS 音轨)
+
+// (#3001) 离线帧序列编码配置 — 宿主动画导出(编辑模式图层作为帧 → MP4/WebM)。
+// 与录制会话的区别: 无实时队列(不丢帧)、无 WASAPI(音轨由宿主混音后传入)、
+// 阻塞一次性完成、逐帧时长可变(时间轴由 durationsSec 累计)。
+struct FccVideoEncOfflineCfg {
+    uint32_t structSize;        // = sizeof(FccVideoEncOfflineCfg)
+    int32_t codec;              // FCC_VCODEC_H264/HEVC(MP4) / AV1(WebM)
+    int32_t srcW, srcH;         // 帧像素尺寸(>0)
+    int32_t outW, outH;         // 0=按 srcW/srcH 取偶; 须偶数 16..7680x4320
+                                // (src≠out 时信箱式缩放, 区域外补黑)
+    int32_t fps;                // 名义帧率(码率/媒体类型); <=0=由帧序列时长推导
+    int32_t quality;            // 1-100(bitrateKbps=0 时按质量推码率)
+    int32_t bitrateKbps;        // 视频码率; 0=由 quality 推导
+    int32_t gopFrames;          // 0 = 2 秒 GOP
+    const float* pcmFloat;      // 音轨: float 立体声交织(NULL=无音轨)
+    size_t pcmFrames;           // 音轨帧数(每帧=2样本)
+    int32_t sampleRate;         // pcmFloat 采样率(pcmFloat==0 时忽略)
+    int32_t audioBitrateKbps;   // AAC 码率; 0=192
+    const char* outputPath;     // UTF-8 输出路径(.mp4 / .webm, 按 codec)
+};
 
 // session_stats 查询项
 #define FCC_VSTAT_SUBMITTED 0  // 已提交视频帧数
@@ -106,6 +126,16 @@ struct FccVideoEncApi {
     // 输入, 宿主走 submit_video_frame(BGRA CPU回读)路径;
     // 0 = 同GPU(零拷贝直投, submit_video_texture 路径)
     int32_t (*encoder_cross_adapter)(void* session);
+
+    // ── v3 追加 #3001: 离线帧序列编码(宿主动画导出, 无实时队列) ──
+    // frames: RGBA 紧凑帧(stride=w*4, 顶行序), durationsSec: 每帧时长。
+    // 阻塞直至封装完成; progress 逐帧回报(0~1)。内部自成 MTA 线程跑 MF。
+    // 返回 1=成功; 0=失败(err 填诊断, errBufSize≥256)。
+    int32_t (*encode_frames)(const struct FccVideoEncOfflineCfg* cfg,
+                             const uint8_t* const* frames, uint32_t frameCount,
+                             const double* durationsSec,
+                             void (*progress)(float, void*), void* progressUser,
+                             char* err, int errBufSize);
 };
 
 // 插件DLL侧: 定义带 __declspec(dllexport); 主体侧仅声明消费。

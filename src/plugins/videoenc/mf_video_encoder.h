@@ -38,8 +38,11 @@ class MfVideoEncoder {
 public:
     // codec: 0=H.264 1=HEVC 2=AV1(WebM 容器, #2978); w/h 须为偶数; fps 名义帧率
     // bitrateKbps: 分辨率×质量自动映射的码率; quality: 1..100(AV1 质量模式等级)
+    // preferSoftware(#3001): H.264 直接选系统软件编码 MFT — 硬件编码器有最小
+    // 分辨率下限(实测 NVENC/QSV 拒绝小画布 SetOutputType=MF_E_UNSUPPORTED_D3D_TYPE),
+    // 离线导出小尺寸画布须软编回退(HEVC/AV1 无系统软编, 该标志无效)
     bool init(int codec, int w, int h, int fps, int bitrateKbps, int gopFrames,
-              int quality, std::string* err);
+              int quality, std::string* err, bool preferSoftware = false);
     void close();
 
     bool ok() const { return mft_ != nullptr; }
@@ -48,6 +51,25 @@ public:
 
     // 异步 MFT: 是否已收到 NeedInput(可投帧); 同步 MFT 恒 true
     bool canSubmit() const { return !async_ || inputReady_; }
+    bool isAsync() const { return async_; }
+
+    // 取空当前可用输出样本(同步 MFT 轮询 ProcessOutput 至 NEED_MORE_INPUT;
+    // 异步实例=泵一轮事件)。同步 MFT 常在持有输出样本时拒绝 ProcessInput
+    // (MF_E_NOTACCEPTING), 投帧前先调本接口腾出输入槽。
+    template <typename F>
+    bool drainAvailable(F&& onSample) {
+        if (!mft_) return false;
+        if (async_) return pump(std::forward<F>(onSample));
+        for (;;) {
+            IMFSample* s = nullptr;
+            OutResult r = processOutputOne(&s);
+            if (r == OutResult::Error) return false;
+            if (r == OutResult::NeedMore) return true;
+            bool keep = onSample(s);
+            s->Release();
+            if (!keep) return false;
+        }
+    }
 
     // 紧凑 NV12 (stride=w): Y 平面 w*h + UV 交错 w*h/2
     // ts100ns: 相对录制开始的 100ns 单位时间戳
@@ -108,21 +130,13 @@ public:
                 continue;
             }
             if (type == METransformHaveOutput) {
-                MFT_OUTPUT_DATA_BUFFER od = {};
-                od.dwStreamID = 0;
-                DWORD status = 0;
-                HRESULT hr2 = mft_->ProcessOutput(0, 1, &od, &status);
-                if (hr2 == MF_E_TRANSFORM_NEED_MORE_INPUT) continue;
-                if (FAILED(hr2)) {
-                    setErrHr("ProcessOutput", hr2);
-                    return false;
-                }
-                IMFSample* s = od.pSample;  // 异步 MFT 自分配样本
-                if (s) {
-                    bool keep = onSample(s);
-                    s->Release();
-                    if (!keep) return false;
-                }
+                IMFSample* s = nullptr;
+                OutResult r = processOutputOne(&s);
+                if (r == OutResult::Error) return false;
+                if (r == OutResult::NeedMore) continue;
+                bool keep = onSample(s);
+                s->Release();
+                if (!keep) return false;
                 continue;
             }
             if (type == METransformDrainComplete) {
@@ -146,21 +160,13 @@ public:
                 if (!pump(onSample)) return false;
                 if (drainDone_) return true;
             } else {
-                MFT_OUTPUT_DATA_BUFFER od = {};
-                od.dwStreamID = 0;
-                DWORD status = 0;
-                HRESULT hr = mft_->ProcessOutput(0, 1, &od, &status);
-                if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return true;
-                if (FAILED(hr)) {
-                    setErrHr("ProcessOutput(drain)", hr);
-                    return false;
-                }
-                IMFSample* s = od.pSample;
-                if (s) {
-                    bool keep = onSample(s);
-                    s->Release();
-                    if (!keep) return false;
-                }
+                IMFSample* s = nullptr;
+                OutResult r = processOutputOne(&s);
+                if (r == OutResult::Error) return false;
+                if (r == OutResult::NeedMore) return true;
+                bool keep = onSample(s);
+                s->Release();
+                if (!keep) return false;
             }
             if (GetTickCount64() - t0 > 5000) {  // 硬件卡死保护
                 err_ = "drain timeout";
@@ -176,6 +182,14 @@ private:
         snprintf(buf, sizeof(buf), "%s: 0x%08lX", what, (unsigned long)hr);
         err_ = buf;
     }
+
+    // 取一个编码输出样本(实测 #3001: 系统 "H264 Encoder MFT" 为同步 MFT 且
+    // MFT_OUTPUT_STREAM_PROVIDES_SAMPLES 未置位 → 客户端必须自备样本缓冲,
+    // pSample=NULL 直接 E_INVALIDARG; 缓冲小于 MFT 要求返回 MF_E_BUFFERTOOSMALL)
+    enum class OutResult { NeedMore, GotSample, Error };
+    // GotSample 时 *ppSample 已 AddRef(调用方 Release); NeedMore/Error 时不写
+    OutResult processOutputOne(IMFSample** ppSample);
+    bool ensureOutScratch(size_t bytes);  // 自备样本缓冲(容量≥bytes, 复用)
 
     // codec=2(AV1/WebM)专用初始化(#2978): 实测 NVIDIA AV1 Encoder MFT
     // ①必须注入 DXGI device manager(MFSTARTUP_FULL 下未注入 →
@@ -199,6 +213,12 @@ private:
     // AV1(#2978): 协商成功的 adapter 的 DXGI device manager(MFT 持有引用,
     // 会话期内必须存活; close() 释放)
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgiMgr_;
+    // 同步软编 MFT 自备输出样本(#3001): MFT_OUTPUT_STREAM_PROVIDES_SAMPLES
+    // 未置位时 pSample 必须指向本缓冲(cbSize 由 GetOutputStreamInfo 取得)
+    bool outNeedsClientSample_ = false;
+    size_t outBufBytes_ = 0;
+    DWORD outBufAlign_ = 0;
+    Microsoft::WRL::ComPtr<IMFSample> outScratch_;
     bool async_ = false;
     bool inputReady_ = false;  // 异步 MFT 收到 NeedInput
     bool drainDone_ = false;

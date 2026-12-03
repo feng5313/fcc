@@ -10,9 +10,11 @@
 #include "../fcc_plugin_api.h"
 #include "../fcc_videoenc_api.h"
 #include "mf_video_encoder.h"
+#include "offline_encode.h"
 #include "recorder_session.h"
 
 #include <cstring>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 
@@ -199,6 +201,23 @@ static int32_t encoderCrossAdapter(void* sess) {
     return s && s->crossAdapter() ? 1 : 0;
 }
 
+// #3001 离线帧序列编码(宿主动画导出: MP4 H.264/HEVC, WebM AV1)
+static int32_t encodeFrames(const FccVideoEncOfflineCfg* cfg,
+                            const uint8_t* const* frames, uint32_t frameCount,
+                            const double* durationsSec,
+                            void (*progress)(float, void*), void* progressUser,
+                            char* err, int errBufSize) {
+    if (err && errBufSize > 0) err[0] = 0;
+    std::string e;
+    if (!videoenc::encodeOfflineFrames(cfg, frames, frameCount, durationsSec,
+                                       progress, progressUser, &e)) {
+        g_lastSessionError = e;
+        if (err) snprintf(err, errBufSize, "%s", e.c_str());
+        return 0;
+    }
+    return 1;
+}
+
 static const FccVideoEncApi kVideoEncApi = {
     FCC_VIDEOENC_API_VERSION,
     hwAvailable,
@@ -212,6 +231,7 @@ static const FccVideoEncApi kVideoEncApi = {
     setD3dDevice,
     submitVideoTexture,
     encoderCrossAdapter,
+    encodeFrames,  // #3001 v3: 离线帧序列编码
 };
 
 }  // namespace

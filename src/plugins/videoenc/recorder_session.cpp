@@ -31,11 +31,11 @@
 
 namespace videoenc {
 
-// ── MFStartup 进程级引用计数 ──
+// ── MFStartup 进程级引用计数(离线编码 offline_encode.cpp 共用) ──
 static std::atomic<int> g_mfRefs{0};
 static std::string g_lastCreateError;
 
-static bool mfAddRef() {
+bool mfAddRef() {
     if (g_mfRefs.fetch_add(1) == 0) {
         // MFSTARTUP_FULL: 异步硬件 MFT 需事件工作线程 + DXGI 支持
         // (AV1/NVIDIA MFT 在 LITE 启动下 SetOutputType 报
@@ -49,14 +49,15 @@ static bool mfAddRef() {
     }
     return true;
 }
-static void mfRelease() {
+void mfRelease() {
     if (g_mfRefs.fetch_sub(1) == 1) MFShutdown();
 }
 
 const char* fcc_videoenc_last_error(void) { return g_lastCreateError.c_str(); }
 
 // ── 质量→码率(bpp 对数映射): q50≈0.022bpp, q80≈0.063, q100≈0.13 ──
-static int bitrateFromQuality(int q, int w, int h, int fps) {
+// (离线编码 offline_encode.cpp 共用同一映射)
+int bitrateFromQuality(int q, int w, int h, int fps) {
     double bpp = 0.022 * std::pow(2.0, (std::clamp(q, 1, 100) - 50) / 25.0);
     double kbps = (double)w * h * fps * bpp / 1000.0;
     return (int)std::clamp(kbps, 300.0, 200000.0);
@@ -97,6 +98,10 @@ bool RecorderSession::rescaleToLock(const uint8_t* src, int sw, int sh) {
 }
 
 // ── BGRA → NV12 (BT.709 limited 16-235, 标量定点, 编码线程专用) ──
+// 系数 Y=(47R+157G+16B)/256+16, U=(-26R-87G+113B)/256+128,
+// V=(113R-103G-10B)/256+128 — 与编码器输入类型声明(MF_MT_YUV_MATRIX=BT709,
+// MFNominalRange_16_235)及 Mp4Sink 容器色彩声明一致(旧 66/129/25 是 BT.601
+// 系数, 与声明的 709 口径不符 → 中间调色偏; #3001 统一为 709)
 static void bgraToNv12(const uint8_t* bgra, int w, int h, uint8_t* nv12) {
     uint8_t* yPlane = nv12;
     uint8_t* uvPlane = nv12 + (size_t)w * h;
@@ -105,7 +110,7 @@ static void bgraToNv12(const uint8_t* bgra, int w, int h, uint8_t* nv12) {
         uint8_t* yRow = yPlane + (size_t)yy * w;
         for (int x = 0; x < w; x++) {
             int b = row[x * 4 + 0], g = row[x * 4 + 1], r = row[x * 4 + 2];
-            yRow[x] = (uint8_t)((66 * r + 129 * g + 25 * b + 4224) >> 8);
+            yRow[x] = (uint8_t)(((47 * r + 157 * g + 16 * b + 128) >> 8) + 16);
         }
     }
     for (int uy = 0; uy < h / 2; uy++) {
@@ -119,10 +124,10 @@ static void bgraToNv12(const uint8_t* bgra, int w, int h, uint8_t* nv12) {
                     r1[x * 4 + 5];
             int r = r0[x * 4 + 2] + r0[x * 4 + 6] + r1[x * 4 + 2] +
                     r1[x * 4 + 6];
-            uvRow[ux * 2] =
-                (uint8_t)(((-38 * r - 74 * g + 112 * b) >> 10) + 128);
-            uvRow[ux * 2 + 1] =
-                (uint8_t)(((112 * r - 94 * g - 18 * b) >> 10) + 128);
+            int u = ((-26 * r - 87 * g + 113 * b + 512) >> 10) + 128;
+            int v = ((113 * r - 103 * g - 10 * b + 512) >> 10) + 128;
+            uvRow[ux * 2] = (uint8_t)std::clamp(u, 0, 255);
+            uvRow[ux * 2 + 1] = (uint8_t)std::clamp(v, 0, 255);
         }
     }
 }
@@ -476,6 +481,13 @@ bool RecorderSession::encodeOne(const QueuedFrame& f) {    if (failed_.load() ||
         return false;
     }
     auto sampleCb = [this](IMFSample* s2) { return onEncodedSample(s2); };
+    // 同步 MFT(系统软件编码回退): 投帧前先取空可用输出, 否则 ProcessInput
+    // 返回 MF_E_NOTACCEPTING(#3001: 软编MFT声明异步却无事件发生器→按同步运行)
+    if (!enc_.isAsync() && !enc_.drainAvailable(sampleCb)) {
+        if (err_.empty() && !enc_.error().empty()) err_ = enc_.error();
+        failed_ = true;
+        return false;
+    }
     // (#2311) NV12直通帧: GPU合成已信箱缩放+BT.709编码, 直接投编码器
     if (f.nv12) {
         if (!enc_.waitInput(3000, sampleCb)) {

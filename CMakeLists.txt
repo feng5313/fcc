@@ -908,6 +908,8 @@ add_executable(fcc WIN32
     src/avif_codec.cpp
     # #1624: webm编解码剥离插件 — 主体保留门面(facade/player转发)
     src/webm_facade.cpp
+    # #3001: videoenc插件离线帧序列编码门面(编辑模式动画另存 MP4/H.264)
+    src/videoenc_facade.cpp
     src/image_save.cpp
     src/image_transform.cpp
     src/fcp_format.cpp

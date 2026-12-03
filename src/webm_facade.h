@@ -85,4 +85,10 @@ bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
                          std::vector<uint8_t>& outOpusHead,
                          double& outTotalSec, std::string* err = nullptr);
 
+// 同一时间轴规则混音, 直出 48kHz/2ch/16bit 交织 PCM(不编码) — MP4(AAC)导出用
+// (#3001; 需插件 v3 mix_audio_pcm)
+bool mixAudioToPcmTrack(std::vector<AudioTrig>& trigs, double animEndSec,
+                        std::vector<int16_t>& outPcm48k, double& outTotalSec,
+                        std::string* err = nullptr);
+
 } // namespace audioc
