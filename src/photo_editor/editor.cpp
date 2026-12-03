@@ -7284,10 +7284,11 @@ static bool editorSaveFcp(const std::string& path, bool pluginWriteback = true) 
 // ---------------------------------------------------------------------------
 // (#15149) 另存为插件可写回源格式(PDF 等, PluginHost::editProviderFormats)。
 // 工程本身是 .fcc(编辑数据的唯一载体), 插件格式只是"文档视图": 落盘顺序 =
-// ①工程 .fcc 保存(pluginWriteback=false, 不动原文档) → ②目标≠编辑源文档时先复制
-// 源文档到目标(未编辑页/原始对象原样保留) → ③插件按工程在目标上写回编辑页。
-// 宿主零格式知识: 写回参数全部由插件从工程读取, 基准路径取 metadata
-// fcc_edit_source(与 editorPluginWritebackIfEditSource 同口径)。
+// ①工程 .fcc 保存(pluginWriteback=false, 不动原文档) → ②插件派生工程且目标≠编辑
+// 源文档时先复制源文档到目标(未编辑页/原始对象原样保留) → ③插件按工程在目标上写回。
+// (#15332) 原生工程(非插件文档派生, 无 fcc_edit_source)同样可另存为插件格式:
+// 无底本可复制, 由插件按工程(图层页归宿 fcc_page + 画布尺寸)新建目标文档 —
+// 宿主零格式知识, 是否"新建"完全由插件从工程 metadata 判定。
 // ---------------------------------------------------------------------------
 
 // 工程对应的插件源文档路径(空=普通工程, 无插件格式可写回)
@@ -7305,13 +7306,29 @@ static std::string editorPluginSourceDoc(const std::string& projPath) {
     return meta.substr(q1 + 1, q2 - q1 - 1);
 }
 
-// 工程写回目标插件格式文件(复制基准 + save_back_to_source)。
+// 工程写回目标插件格式文件(有编辑源文档时复制底本 + save_back_to_source;
+// #15332 无源文档的原生工程 = 不复制, 插件按工程新建目标文档)。
 // 保存线程内调用安全(插件自带串行锁, PluginHost 容器只读)。
+// errOut: 失败诊断(#3001 口径, 供"保存失败: <原因>" toast)。
 static bool editorPluginWritebackToTarget(const std::string& targetPath,
-                                          const std::string& projPath) {
+                                          const std::string& projPath,
+                                          std::string* errOut = nullptr) {
     std::string base = editorPluginSourceDoc(projPath);
-    if (base.empty() || targetPath.empty() || projPath.empty()) return false;
-    if (_stricmp(base.c_str(), targetPath.c_str()) != 0) {
+    if (targetPath.empty() || projPath.empty()) return false;
+    // 路径同一化(#2983-R7 同口径): metadata/插件产出的 base 常为 '/' 且大小写不同,
+    // 原样比较必失配 → 目标被当成"另一路径"再把底本复制到自己(copy_file 同源同目标
+    // 报错) → 同一目标重复另存失败。
+    auto normPath = [](std::string s) {
+        for (auto& c : s) { c = (char)tolower((unsigned char)c); if (c == '\\') c = '/'; }
+        return s;
+    };
+    bool sameFile = false;
+    if (!base.empty() && normPath(base) == normPath(targetPath)) sameFile = true;
+    if (!sameFile && !base.empty()) {
+        std::error_code ecEq;
+        if (fs::equivalent(utf8ToPath(base), utf8ToPath(targetPath), ecEq)) sameFile = true;
+    }
+    if (!base.empty() && !sameFile) {
         // 另存为不同路径: 以原文档为底本(未编辑页字节级保留), 再写回编辑页
         std::error_code ec;
         fs::copy_file(utf8ToPath(base), utf8ToPath(targetPath),
@@ -7319,11 +7336,14 @@ static bool editorPluginWritebackToTarget(const std::string& targetPath,
         if (ec) {
             dbgPrint("[editor] #15149 底本复制失败 %s→%s: %s\n",
                      base.c_str(), targetPath.c_str(), ec.message().c_str());
+            if (errOut) *errOut = "copy base failed: " + ec.message();
             return false;
         }
     }
     bool ok = PluginHost::instance().saveBackToSource(targetPath.c_str(),
                                                       projPath.c_str());
+    if (!ok && errOut)
+        *errOut = "插件写回失败: " + targetPath;   // 详情见插件 [pdf-bridge] 日志
     if (ok) editorRefreshThumbnail(targetPath);   // 文件已被插件改写 → 重建缩略图
     return ok;
 }
@@ -7334,22 +7354,21 @@ static bool editorExtIsPluginProvider(const std::string& ext) {
 }
 
 // 同步"另存为插件格式"(editorSave/editorSaveToPath 分发用)
+// (#15332) 不再要求工程为插件文档派生: 原生工程由插件按工程新建目标文档。
 static bool editorSavePluginFormat(const std::string& targetPath) {
     // 工程路径: 编辑工程(.fcc)优先; 无工程(新建画布/非fcc源)→目标同名 .fcc
     std::string proj = g_ctx.sourceImagePath;
     if (proj.size() < 5 ||
         _stricmp(proj.c_str() + proj.size() - 4, ".fcc") != 0)
         proj = targetPath + ".fcc";
-    if (editorPluginSourceDoc(proj).empty()) {
-        auto dot = targetPath.find_last_of('.');
-        std::string ext = dot != std::string::npos ? targetPath.substr(dot) : "";
-        g_viewer.showToast(_("当前工程非插件文档派生，无法另存为 ") + ext,
-                           g_config.toastDuration, kToastColDefault,
-                           "另存为插件格式");
+    if (!editorSaveFcp(proj, /*pluginWriteback=*/false)) return false;
+    std::string err;
+    if (!editorPluginWritebackToTarget(targetPath, proj, &err)) {
+        dbgPrint("[editor] #15332 另存为插件格式失败 %s: %s\n",
+                 targetPath.c_str(), err.c_str());
         return false;
     }
-    if (!editorSaveFcp(proj, /*pluginWriteback=*/false)) return false;
-    return editorPluginWritebackToTarget(targetPath, proj);
+    return true;
 }
 
 // (#2957) 前向声明: 烘焙函数定义在下方(5651/5702), ORA/合并导出路径先引用
@@ -8599,7 +8618,8 @@ void editorSaveToPathAsync(const std::string& path,
     if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
     // (#15149) 另存为插件可写回源格式(PDF 等): 落盘对象=编辑工程 .fcc,
-    // 用户所选目标记入 wbTarget(工程写完后复制底本+插件写回)。
+    // 用户所选目标记入 wbTarget(工程写完后插件写回该目标; #15332 原生工程无
+    // 编辑源文档 = 插件按工程新建目标, 不再有"非插件文档派生"拒绝)。
     std::string savePath = path;
     std::string wbTarget = pluginTarget;
     if (wbTarget.empty() && editorExtIsPluginProvider(ext)) {
@@ -8607,13 +8627,6 @@ void editorSaveToPathAsync(const std::string& path,
         if (proj.size() < 5 ||
             _stricmp(proj.c_str() + proj.size() - 4, ".fcc") != 0)
             proj = path + ".fcc";   // 无 .fcc 工程(新建画布/非fcc源)→目标同名工程
-        if (editorPluginSourceDoc(proj).empty()) {
-            g_viewer.showToast(_("当前工程非插件文档派生，无法另存为 ") +
-                               path.substr(dot == std::string::npos ? path.size() : dot),
-                               g_config.toastDuration, kToastColDefault,
-                               "另存为插件格式");
-            return;
-        }
         wbTarget = path;
         savePath = proj;
         ext = "fcc";
@@ -8763,11 +8776,18 @@ void editorSaveToPathAsync(const std::string& path,
                 g_ctx.compositeDirty = true;
                 g_ctx.metadataDirty = false; // 元数据已随文件持久化
                 // v47(#2938) 插件编辑源工程 → 写回原源文件(PDF 等);
-                // (#15149) wbTargetCap 非空=另存为插件格式 → 复制底本+写回该目标
-                if (!wbTargetCap.empty())
-                    ok = editorPluginWritebackToTarget(wbTargetCap, threadPath);
-                else
+                // (#15149) wbTargetCap 非空=另存为插件格式 → (有源文档时复制底本)+
+                // 写回该目标; #15332 失败原因入 lastError(toast "保存失败: <原因>")
+                if (!wbTargetCap.empty()) {
+                    std::string werr;
+                    ok = editorPluginWritebackToTarget(wbTargetCap, threadPath, &werr);
+                    if (!ok) {
+                        std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
+                        g_asyncSave.lastError = werr;
+                    }
+                } else {
                     editorPluginWritebackIfEditSource(threadPath);
+                }
             }
             g_asyncSave.success.store(ok);
             if (ok) g_asyncSave.successCount.fetch_add(1);
