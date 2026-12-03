@@ -1285,7 +1285,12 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
             // 原值 (鼠标同级观感), 否则×3过冲+换算域错配 → 大白圈过曝
             if (s_renderSuppressed) {
                 const float Rm = radiusPx * (0.65f / 20.0f);  // 世界半径 m (σ)
-                const float t = 4.5f / -sinP;                 // 相机距离 m (camH=4.5)
+                // #3012 camH: 旧硬编码4.5 vs 相机高度可调(默认10m/min2m) —
+                // 海洋真实t=camH/-sinP, 硬编码低估t→半径换算错(camH=10时
+                // 波偏小~2.2×)。与 main_dx11 粒子对齐链/海洋CB同源取值。
+                const float camHc = (std::max)(weather::params().camHeight,
+                                               weather::Params::kCamHeightMin);
+                const float t = camHc / -sinP;          // 相机距离 m
                 const float vSpanM = 2.0f * t * tanf(fovV * 0.5f);
                 radiusPx = Rm / vSpanM * dh;        // 等效图片像素 (随后统一 /L→UV)
                 strength *= 3.0f;   // #2527风主令: 海洋水波实际强度×3

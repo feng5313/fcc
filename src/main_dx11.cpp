@@ -8130,16 +8130,19 @@ static int mainImpl(int argc, char** argv) {
                             // c2_life_ground hull块)。旧版沿用 click/冰雹固定参数
                             // (σ=dropRadiusPx×2≈0.52m, 与器物尺寸/落速无关) → 大瓶与
                             // 小网球同级巨坑 = 水波形态混乱根因(#15218-2)。仍乘水面
-                            // 线框 vfxA/vfxC 同链(rp.dropRadiusPx/8 尺度 + strengthScale)
-                            // 以尊重用户涟漪强度/大小; 每帧≤4防碎片爆发淹没高度场。
+                            // 线框 vfxC(strengthScale) 尊重用户涟漪强度; 每帧≤4防
+                            // 碎片爆发淹没高度场。
                             if (++artInjected > 4) continue;
                             float radBase = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
-                            // 涟漪大小滑条只允许放大物理σ: CS侧已按 HF 可分辨
-                            // 下限(σ≥0.45m)定σ, 若再乘 radBase/8<1(w3实测
-                            // dropRadiusPx=2.04 → ×0.25 → σ0.45→0.11m=2texel
-                            // 针尖注入)会退回数值噪声=混乱/不可见。
-                            float rad = (wd.radius > 0.05f ? wd.radius : radBase * 2.0f)
-                                      * (std::max)(radBase / 8.0f, 1.0f);
+                            // #3012 物理σ直出: 删除旧×max(radBase/8,1)滑条放大 —
+                            // ①滑条vfxA实际范围[0,0.5]→dropRadiusPx≤3.4→
+                            // radBase/8恒<1→max恒=1 = 滑条对器物σ**全程零效果**
+                            // (风主"毫无效果"感: 调涟漪大小无任何反馈);
+                            // ②若参数异常放大(σ×5)→小网球与大船波环同尺巨坑=
+                            // 形态混乱。物理: 器物波环半径=器物足迹(几何量,
+                            // 不随用户滑条变); 用户可调项=强度(vfxC→strengthScale,
+                            // 下式生效)。CS侧已按HF可分辨下限(σ≥0.45m)定σ。
+                            float rad = (wd.radius > 0.05f ? wd.radius : radBase * 2.0f);
                             float str = 0.14f * rp.strengthScale
                                       * (wd.strength > 0.0f ? wd.strength : 1.0f);
                             if (rad > 1.0f && str > 1e-5f) {
