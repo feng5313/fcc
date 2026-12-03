@@ -33,6 +33,11 @@ struct TextItem {
     float fontSizePx = 20.f;            // 字号(画布像素)
     int italic = 0, bold = 0;           // 字形(斜体)/粗细开关
     int weight = 400;                   // 100..900
+    // (#2983-R5) 排版参数(面板可调; 参与量化签名=参数改动即"已编辑")
+    float letterSpacingPx = 0.f;        // 字距: 每字符推进追加(px, 可负)
+    float lineHeightMul = 1.25f;        // 行距: 自动换行行高=字号×此值
+    int wrapMode = 0;                   // 换行: 0=按框宽自动换行 1=不换行(溢出延伸)
+    int textAlign = 0;                  // 对齐: 0=左 1=居中 2=右
     uint8_t color[4] = {0, 0, 0, 255};
 
     // 文字特效

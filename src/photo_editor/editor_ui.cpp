@@ -3966,6 +3966,10 @@ static int newTextItem(EditorContext& ctx, Layer* l, float cx, float cy) {
     it.shadowAngleDeg = ctx.textParams.shadowAngleDeg;
     it.shadowDistPx = ctx.textParams.shadowDistPx;
     it.outlineWidthPx = ctx.textParams.outlineWidthPx;
+    it.letterSpacingPx = ctx.textParams.letterSpacingPx;   // (#2983-R5) 排版参数继承
+    it.lineHeightMul = ctx.textParams.lineHeightMul;
+    it.wrapMode = ctx.textParams.wrapMode;
+    it.textAlign = ctx.textParams.textAlign;
     it.fontFamily = ctx.textParams.fontFamily;
     it.fontPath.clear();
     it.fontFace = 0;
@@ -3974,10 +3978,10 @@ static int newTextItem(EditorContext& ctx, Layer* l, float cx, float cy) {
         fccedit::ftResolveFontFace(it.fontFamily, it.bold ? 700 : it.weight, it.italic != 0);
     if (!r.path.empty()) { it.fontPath = r.path; it.fontFace = r.index; }
     it.text = _("新文本");
-    // 初始框: 左上=鼠标, 宽=文本估算, 高=一行
+    // 初始框: 左上=鼠标, 宽=文本估算, 高=一行(行距倍数口径)
     float w = std::max(fs * 3.f, (float)it.text.size() * fs * 0.7f);
     it.x = cx / ctx.canvasW; it.y = cy / ctx.canvasH;
-    it.w = w / ctx.canvasW;  it.h = (fs * 1.25f) / ctx.canvasH;
+    it.w = w / ctx.canvasW;  it.h = (fs * it.lineHeightMul) / ctx.canvasH;
     l->textItems.push_back(std::move(it));
     return (int)l->textItems.size() - 1;
 }
@@ -3994,6 +3998,10 @@ static void textParamsFromItem(EditorContext& ctx, const fccedit::TextItem& t) {
     memcpy(ctx.textParams.shadowColor, t.shadowColor, 4);
     ctx.textParams.outlineWidthPx = t.outlineWidthPx;
     memcpy(ctx.textParams.outlineColor, t.outlineColor, 4);
+    ctx.textParams.letterSpacingPx = t.letterSpacingPx;    // (#2983-R5) 排版参数同步
+    ctx.textParams.lineHeightMul = t.lineHeightMul;
+    ctx.textParams.wrapMode = t.wrapMode;
+    ctx.textParams.textAlign = t.textAlign;
 }
 
 // ---- (#2947) UI/RPC 共用入口(editor_ui.h) ----
@@ -6702,6 +6710,21 @@ static void renderLeftPanel(){
         if(ImGui::Checkbox(_("粗体"),&bol)){ if(fi)fi->bold=bol?1:0; ctx.textParams.bold=bol?1:0; dirty=true; snap=true; }
         int wt = fi ? fi->weight : std::max(100,std::min(900,ctx.textParams.weight));
         if(sliderIntRow("##txWeight",&wt,100,900,_("粗细"))){ if(fi)fi->weight=wt; ctx.textParams.weight=wt; dirty=true; snap=true; }
+        // (#2983-R5) 排版参数: 字距/行距/换行/对齐(作用于焦点项; 无焦点=新建默认)
+        float tls = fi ? fi->letterSpacingPx : ctx.textParams.letterSpacingPx;
+        if(sliderRow("##txLs",&tls,-20.f,100.f,_("字距"))){
+            if(fi)fi->letterSpacingPx=tls; ctx.textParams.letterSpacingPx=tls; dirty=true; snap=true; }
+        float tlh = fi ? fi->lineHeightMul : ctx.textParams.lineHeightMul;
+        if(sliderRow("##txLh",&tlh,0.8f,3.f,_("行距"))){
+            if(fi)fi->lineHeightMul=tlh; ctx.textParams.lineHeightMul=tlh; dirty=true; snap=true; }
+        {   const char* wms[]={_("自动换行"),_("不换行")};
+            int wm = fi ? fi->wrapMode : ctx.textParams.wrapMode;
+            if(comboRow("##txWrap",&wm,wms,2,_("换行"))){
+                if(fi)fi->wrapMode=wm; ctx.textParams.wrapMode=wm; dirty=true; snap=true; } }
+        {   const char* als[]={_("左对齐"),_("居中"),_("右对齐")};
+            int al = fi ? fi->textAlign : ctx.textParams.textAlign;
+            if(comboRow("##txAlign",&al,als,3,_("对齐"))){
+                if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; } }
         uint8_t* col = fi ? fi->color : ctx.textParams.color;
         if(uiColorRow("##txCol",_("颜色"),col)){ memcpy(ctx.textParams.color,col,4); dirty=true; snap=true; }
         ImGui::Separator();

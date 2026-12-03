@@ -602,9 +602,14 @@ struct EditorContext {
              uint8_t color[4]={0,0,0,255};                  // 填充色
              float shadowAngleDeg=0.f, shadowDistPx=0.f;    // 阴影(方向度/位移px)
              uint8_t shadowColor[4]={0,0,0,128};
-             float outlineWidthPx=0.f;                      // 加边宽度(px, 0=无)
-             uint8_t outlineColor[4]={0,0,0,255};
-             int focusLayer=-1, focusItem=-1;               // 焦点控件(-1=无)
+              float outlineWidthPx=0.f;                      // 加边宽度(px, 0=无)
+              uint8_t outlineColor[4]={0,0,0,255};
+              // (#2983-R5) 排版默认参数(新建文本框继承; 面板可改)
+              float letterSpacingPx=0.f;                    // 字距(px, 可负)
+              float lineHeightMul=1.25f;                    // 行距倍数
+              int wrapMode=0;                                // 0=自动换行 1=不换行
+              int textAlign=0;                               // 0=左 1=中 2=右
+              int focusLayer=-1, focusItem=-1;               // 焦点控件(-1=无)
     } textParams;
     // (#2947) 当前焦点文本编辑项(越界/失配返回nullptr; 面板与交互共用)
     fccedit::TextItem* focusTextItem() {

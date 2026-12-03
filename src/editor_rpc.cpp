@@ -816,9 +816,17 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         float shAng = args.value("shadowAngleDeg", -1.f);
         float shDist = args.value("shadowDistPx", -1.f);
         float olW = args.value("outlineWidthPx", -1.f);
+        // (#2983-R5) 排版参数(可选, 缺省不改): 字距px/行距倍数/换行0自动1不换/对齐0左1中2右
+        bool hasLs = args.contains("letterSpacingPx");
+        float lsV = hasLs ? args["letterSpacingPx"].get<float>() : 0.f;
+        bool hasLh = args.contains("lineHeightMul");
+        float lhV = hasLh ? args["lineHeightMul"].get<float>() : 0.f;
+        int wrapV = args.value("wrapMode", -1);
+        int alignV = args.value("textAlign", -1);
         json r = mainThreadSync<json>(
             [layer, item, hasText, text, fontSize, hasFamily, family, col,
-             italic, bold, weight, shAng, shDist, olW] {
+             italic, bold, weight, shAng, shDist, olW, hasLs, lsV, hasLh, lhV,
+             wrapV, alignV] {
                 if (!editor::isEditorActive()) return json{{"error", "text_edit: editor not active"}};
                 auto& ctx = editor::editorCtx();
                 if (!editor::editorTextFocusItem(layer, item))
@@ -844,6 +852,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (shAng >= 0.f) it.shadowAngleDeg = shAng;
                 if (shDist >= 0.f) it.shadowDistPx = shDist;
                 if (olW >= 0.f) it.outlineWidthPx = olW;
+                if (hasLs) it.letterSpacingPx = lsV;              // (#2983-R5) 可负
+                if (hasLh && lhV > 0.f) it.lineHeightMul = lhV;
+                if (wrapV >= 0) it.wrapMode = wrapV ? 1 : 0;
+                if (alignV >= 0) it.textAlign = std::max(0, std::min(2, alignV));
                 editor::editorTextRebakeLayer(l);
                 ctx.markDirty(); g_viewer.needsUpdate = true;
                 // (#2952 R8) 文字/参数改动 = 增量历史步(禁止全层像素快照)

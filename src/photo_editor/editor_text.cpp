@@ -80,6 +80,11 @@ uint64_t textItemQuantHash(const TextItem& b) {
     h = fnvStr(h, b.fontFamily);
     h = fnvI(h, q1e4(b.fontSizePx));
     h = fnvI(h, b.italic); h = fnvI(h, b.bold); h = fnvI(h, b.weight);
+    // (#2983-R5) 排版参数无条件混入: 与插件 pdf_text_format::textBoxQuantHash
+    // 同构契约(字段/顺序/量化一致, #2995 已按此实现) — 未编辑判定两侧必须相等;
+    // 旧缓存由插件 pdf_extract_rev=2 重提取失效, 不靠条件哈希兼容
+    h = fnvI(h, q1e4(b.letterSpacingPx)); h = fnvI(h, q1e4(b.lineHeightMul));
+    h = fnvI(h, b.wrapMode); h = fnvI(h, b.textAlign);
     h = fnv(h, b.color, 4);
     h = fnvI(h, q1e4(b.shadowAngleDeg)); h = fnvI(h, q1e4(b.shadowDistPx));
     h = fnv(h, b.shadowColor, 4);
@@ -134,6 +139,11 @@ std::string encodeTextItemsAttr(const std::vector<TextItem>& boxes) {
         s += ";S:" + f4(b.fontSizePx);
         s += ";IT:" + std::to_string(b.italic) + ";BL:" + std::to_string(b.bold);
         s += ";WT:" + std::to_string(b.weight);
+        // (#2983-R5) 排版参数(插件 parser 未知键忽略=兼容; 写回侧同步)
+        s += ";TP:" + f4(b.letterSpacingPx);
+        s += ";LH:" + f4(b.lineHeightMul);
+        s += ";WM:" + std::to_string(b.wrapMode);
+        s += ";AL:" + std::to_string(b.textAlign);
         s += ";C:" + rgba(b.color);
         s += ";SH:" + f4(b.shadowAngleDeg) + "," + f4(b.shadowDistPx) + "," + rgba(b.shadowColor);
         s += ";OL:" + f4(b.outlineWidthPx) + "," + rgba(b.outlineColor);
@@ -249,6 +259,14 @@ bool parseTextItemsAttr(const std::string& attr, std::vector<TextItem>& out) {
                 }
             }
             if (fieldVal(item, "MS", v)) b.materialSlot = atoi(v.c_str());
+            // (#2983-R5) 排版参数
+            if (fieldVal(item, "TP", v)) b.letterSpacingPx = parseFloatSafe(v);
+            if (fieldVal(item, "LH", v)) {
+                float m = parseFloatSafe(v, 1.25f);
+                b.lineHeightMul = (m >= 0.5f && m <= 10.f) ? m : 1.25f;
+            }
+            if (fieldVal(item, "WM", v)) b.wrapMode = std::max(0, atoi(v.c_str())) ? 1 : 0;
+            if (fieldVal(item, "AL", v)) b.textAlign = std::max(0, std::min(2, atoi(v.c_str())));
             // (#2983) OG=首字符 origin 锚(绝对归一化)→存为相对框左上偏移;
             // 缺失/锚在框左上之前(旧数据被拖动过)⇒ 丢弃, 排版回退比例推算
             if (fieldVal(item, "OG", v)) {
@@ -838,7 +856,7 @@ float textItemMeasureWidth(const TextItem& it, const std::string& utf8Prefix) {
     float w = 0.f;
     for (wchar_t ch : u8toW(utf8Prefix)) {
         GlyphMask g;
-        if (gsGlyph(gs, ch, g)) w += (float)g.adv;
+        if (gsGlyph(gs, ch, g)) w += (float)g.adv + it.letterSpacingPx;   // (#2983-R5)
     }
     gsDone(gs);
     return w;
@@ -884,16 +902,40 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
     const bool ogOk = !it.srcRuns.empty() && it.originDX >= 0.f && txIdentity(it);
     const float bx = ogOk ? (it.x + it.originDX) * canvasW : it.x * canvasW;
     // (#2952 R1) 换行宽=原框宽×1.03: 替换字面量宽与 PDF 推进宽度存在小差,
-    // 严格框宽会把本来放得下的编辑文本腰斩(伪换行)
-    const float bw = (it.w > 0.f) ? it.w * canvasW * 1.03f : 1e9f;   // w=0 → 不换行
-    const float lineH = it.fontSizePx * 1.25f;
+    // 严格框宽会把本来放得下的编辑文本腰斩(伪换行);
+    // (#2983-R5) 不换行(wrapMode=1)→1e9 溢出延伸; 行距=字号×行距倍数
+    const float bw = (it.wrapMode == 0 && it.w > 0.f) ? it.w * canvasW * 1.03f : 1e9f;
+    const float lineH = it.fontSizePx * it.lineHeightMul;
+    const float ls = it.letterSpacingPx;   // (#2983-R5) 字距: 每字符推进追加
+    const float boxL = it.x * canvasW;                      // (#2983-R5) 对齐参考框左
+    const float boxW = (it.w > 0.f) ? it.w * canvasW : 0.f; // (#2983-R5) 对齐参考宽
+    // (#2983-R5) 行可视宽: 去尾随空格(无墨迹不占对齐宽), 末字符推进含字距(末
+    // 字距不产生墨迹, 从行宽扣除; 与烘焙同一字形后端保证量宽=排版=出图)
+    auto visWidth = [&gs, ls](const std::wstring& s) -> float {
+        size_t e = s.size();
+        while (e > 0 && s[e - 1] == L' ') e--;
+        float w = 0.f;
+        for (size_t k = 0; k < e; k++) {
+            GlyphMask g;
+            if (gsGlyph(gs, s[k], g)) w += (float)g.adv + ls;
+        }
+        return (e > 0) ? w - ls : 0.f;
+    };
+    // (#2983-R5) 行 x: 左=OG锚/框左; 居中/右=按可视宽在框内重定位(超框退化左)
+    auto alignX = [&it, boxL, boxW, bx](float visW) -> float {
+        if (boxW > 0.f && visW < boxW && it.textAlign > 0)
+            return (it.textAlign == 1) ? boxL + (boxW - visW) * 0.5f
+                                       : boxL + boxW - visW;
+        return bx;
+    };
     float baseline = baselineWithDC(gs, it, canvasH);
     std::wstring full = u8toW(it.text);
     // (#2952 R1) 未改文本的提取项: 单行直出, 不参与重排(消灭莫名换行, 与看图
     // PDFium 原文行结构一致)
     if (!it.srcRuns.empty() && it.text == it.baseText &&
         it.text.find('\n') == std::string::npos) {
-        TextLine ln; ln.x = bx; ln.y = baseline; ln.text = it.text;
+        TextLine ln; ln.y = baseline; ln.text = it.text;
+        ln.x = (it.textAlign != 0) ? alignX(visWidth(full)) : bx;   // (#2983-R5) 对齐
         it.lines.push_back(std::move(ln));
         gsDone(gs);
         return 1;
@@ -912,8 +954,8 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
                 GlyphMask g;
                 if (!gsGlyph(gs, full[j], g)) { j++; lastFit = j; continue; }
                 if (full[j] == L' ') lastSpace = j;
-                if (curW + (float)g.adv > bw && j > i) break;
-                curW += (float)g.adv;
+                if (curW + (float)g.adv + ls > bw && j > i) break;   // (#2983-R5) 含字距
+                curW += (float)g.adv + ls;
                 lastFit = ++j;
             }
             size_t cut = lastFit;
@@ -921,9 +963,9 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
                 cut = lastSpace + 1;   // 空格优先断点
             if (cut == i) cut = i + 1; // 防死循环(超窄)
             TextLine ln;
-            ln.x = bx;
-            ln.y = baseline;
             std::wstring seg = full.substr(i, cut - i);
+            ln.x = (it.textAlign != 0) ? alignX(visWidth(seg)) : bx;   // (#2983-R5) 对齐
+            ln.y = baseline;
             std::string u8;
             for (wchar_t wc : seg) {
                 uint32_t cp = wc;
@@ -1013,7 +1055,7 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
             float pen = pen0[li];
             for (const auto& g : lineG[li]) {
                 stampGlyph(rgba, W, H, g, pen, work.lines[li].y, shadowDx, shadowDy, work.shadowColor);
-                pen += g.adv;
+                pen += (float)g.adv + work.letterSpacingPx;   // (#2983-R5) 字距
             }
         }
     // pass2 加边(8方向×1..r 环形盖章 = 实心描边)
@@ -1026,7 +1068,7 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
                     for (int r = 1; r <= outlineR; r++)
                         stampGlyph(rgba, W, H, g, pen, work.lines[li].y, dx * r, dy * r, work.outlineColor);
                 }
-                pen += g.adv;
+                pen += (float)g.adv + work.letterSpacingPx;   // (#2983-R5) 字距
             }
         }
     // pass3 填充
@@ -1034,7 +1076,7 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
         float pen = pen0[li];
         for (const auto& g : lineG[li]) {
             stampGlyph(rgba, W, H, g, pen, work.lines[li].y, 0, 0, work.color);
-            pen += g.adv;
+            pen += (float)g.adv + work.letterSpacingPx;   // (#2983-R5) 字距
         }
     }
     gsDone(src);
