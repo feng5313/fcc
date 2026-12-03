@@ -6192,22 +6192,35 @@ static void renderLeftPanel(){
         int nSwatch=(int)s_palette.size()/4;   // 色数=字节数/4 (30)
 
         float availW=ImGui::GetContentRegionAvail().x;
-        float ratio=0.604f;                    // 前景/背景块边长相对色板高度(原口径)
         const float swGap=uiPx(2.f);           // 色块间隙(紧密, 原口径)
         const float csCap=uiPx(26.f);          // 边长上限(超宽面板保底)
-        const float fgLeftShift=uiPx(13.3f);   // 前景块相对背景块基准左移(原20px×2/3)
+        float fgLeftShift=uiPx(13.3f);         // 前景块相对背景块基准左移(原20px×2/3口径)
         const float palGap=uiPx(3.f);          // 色板网格右缘↔前景块左缘间隔(维持原值)
         float csActual=csCap, paletteH=rows*csCap+(rows-1)*swGap;
         float cbSz=0.f, overlap=0.f, cbX=0.f, gridW=0.f;
-        // 背景块右下角右对齐容器右缘(availW-3px)+底边对齐色板底; 前景/交换箭头相对关系不变
-        for(int iter=0;iter<8;iter++){
-            cbSz=paletteH*ratio;
-            overlap=cbSz*0.25f;
-            cbX=availW-cbSz-overlap;
-            gridW=(cbX-fgLeftShift)-palGap;
-            csActual=(std::max)(uiPx(6.f),(std::min)(csCap,(gridW-(cols-1)*swGap)/(float)cols));
-            paletteH=rows*csActual+(rows-1)*swGap;
+        // 求解: 网格铺满色板区+方块组右对齐+间隔3px; ratio=方块边长相对色板高度
+        auto solve=[&](float r){
+            csActual=csCap; paletteH=rows*csCap+(rows-1)*swGap;
+            for(int iter=0;iter<8;iter++){
+                cbSz=paletteH*r;
+                overlap=cbSz*0.25f;
+                cbX=availW-cbSz-overlap;                 // 背景块右下角右对齐容器右缘(-3px)
+                gridW=(cbX-fgLeftShift)-palGap;
+                csActual=(std::max)(uiPx(6.f),(std::min)(csCap,(gridW-(cols-1)*swGap)/(float)cols));
+                paletteH=rows*csActual+(rows-1)*swGap;
+            }
+            return cbSz;
+        };
+        // 背景块底边对齐色板底; 前景/交换箭头相对关系不变
+        float cbRef=solve(0.604f);      // 参照: 原口径(左移13.3/ratio0.604)收敛边长
+        fgLeftShift*=0.9f;              // (#15222追加) 方块组再减10%: 左移量等比缩小
+        float r=0.604f*0.9f;            // 目标边长=参照的90%
+        for(int outer=0;outer<6&&cbRef>0.f;outer++){
+            float got=solve(r);
+            if(got<=0.f)break;
+            r*=(0.9f*cbRef)/got;                 // 乘法修正命中目标(耦合求解收敛)
         }
+        solve(r);
 
         ImDrawList*dl=ImGui::GetWindowDrawList();
         ImVec2 gridStart=ImGui::GetCursorScreenPos();
@@ -6438,7 +6451,8 @@ static void renderLeftPanel(){
             const char* shapeNames[]={_("圆形"),_("斜条"),_("喷枪"),_("粉笔")};
             int btnPerRow=4;
             float gap=2.f;
-            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow*0.5f;
+            // (#2996风主令: 边长减半; #15222追加: 减半后再加大33%)
+            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow*0.5f*1.33f;
             ImDrawList*dl=ImGui::GetWindowDrawList();
             s_hoveredShape=-1;
             for(int i=0;i<4;i++){
