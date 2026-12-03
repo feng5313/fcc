@@ -6496,12 +6496,14 @@ static int mainImpl(int argc, char** argv) {
                     updateFramePerfStats(idlePerf);
                     continue;
                 }
-                // (#15140) 到期醒帧(走正常渲染一帧)后 0.5s 内跳帧: 醒帧刷新
-                // 信息栏与 perf 面板的 fps 数字(≈空转迭代率)上屏。仅"到期"才
-                // 推进: needsUpdate 驱动帧不刷(收割完成后剩余跳帧窗口立即生效,
-                // 不空转渲染 0.5s)。
+                // (#15140) 到期醒帧(走正常渲染一帧)后跳帧: 醒帧刷新信息栏与 perf
+                // 面板的 fps 数字(≈空转迭代率)上屏。仅"到期"才推进: needsUpdate 驱动
+                // 帧不刷(收割完成后剩余跳帧窗口立即生效, 不空转渲染)。
+                // (#2983-R7风主令) 编辑器静止跳帧窗口 0.5s → **30ms**: 编辑模式严禁
+                // 超过 30ms 的无帧间隔(旧 0.5s 步进使待呈现内容[门控装配/底图补齐/
+                // 合成脏]靠醒帧推进=风主实锤"进入编辑延迟数秒、鼠标一动就变快")。
                 if (edIdle && curTime >= s_edIdleNextWake)
-                    s_edIdleNextWake = curTime + 0.5;
+                    s_edIdleNextWake = curTime + (editor::isEditorActive() ? 0.030 : 0.5);
                 // (#2678) 待进入编辑器必须唤醒: 静态场景休眠期pending无人消费=Ctrl+E无响应
                 if (!g_viewer.needsUpdate && !animating && !overlayActive && !hasVisibleCurves &&
                     !refreshGate && !pendingLoad && !g_pendingEnterEditor &&

@@ -221,6 +221,7 @@ bool parseTextItemsAttr(const std::string& attr, std::vector<TextItem>& out) {
             if (fieldVal(item, "Y", v)) b.y = parseFloatSafe(v);
             if (fieldVal(item, "W", v)) b.w = parseFloatSafe(v);
             if (fieldVal(item, "H", v)) b.h = parseFloatSafe(v);
+            b.srcX0 = b.x; b.srcY0 = b.y; b.srcW0 = b.w; b.srcH0 = b.h;  // (#2983-R6) 基线框快照
             if (fieldVal(item, "T", v)) { std::string t; if (b64Decode(v, t)) b.text = std::move(t); }
             // (#2952 R1) BT=提取基线文本; 缺失(插件提取件/旧档)⇒ 基线=当前文本
             if (fieldVal(item, "BT", v)) { std::string t; if (b64Decode(v, t)) b.baseText = std::move(t); }

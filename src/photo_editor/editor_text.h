@@ -66,6 +66,9 @@ struct TextItem {
     // (x+dx, y+dy), 与插件 pdf_text_format 口径一致。负值=无(旧工程/新建项)
     // →回退推算。不参与量化签名(同 BT 模式)。
     float originDX = -1.f, originDY = -1.f;
+    // (#2983-R6) 提取基线框(解析时快照 X/Y/W/H): 原文墨迹在 stratum 像素中的
+    // 位置, 已编辑项挖洞定位用(拖动后 x/y 已变而旧墨在原框)。不序列化不参与签名
+    float srcX0 = 0.f, srcY0 = 0.f, srcW0 = 0.f, srcH0 = 0.f;
 };
 
 // ---- fcc_textboxes 属性串编解码(与插件 pdf_text_format 兼容) ----

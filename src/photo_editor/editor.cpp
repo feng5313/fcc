@@ -59,6 +59,9 @@
 #include "webp/mux.h"
 // WebM(AV1) video encoding (插件门面: webmc/audioc)
 #include "../webm_facade.h"
+// MP4(H.264)/HEVC 离线帧序列编码(插件门面: venc, #3001)
+#include "../videoenc_facade.h"
+#include "../plugins/fcc_videoenc_api.h"   // FCC_VCODEC_H264
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -1595,6 +1598,10 @@ void layerReleaseDisplayResources(Layer* l) {
     // editorStratumSync 重新入队(插件磁盘缓存按 keep 签名命中, 快路径);
     // 否则 applied==sig 恒跳过 → stratum 永不回填=该层未编辑文本消失。
     l->stratumContentSig = 0;
+    // (#2983-R6) 派生集合同步复位(pristine/已载集/洞状态)
+    std::vector<uint8_t>().swap(l->stratumPristine);
+    std::vector<int>().swap(l->stratumKeepLoaded);
+    l->stratumHoledSig = 0;
     g_ctx.stratumApplied.erase(l->histId);
 }
 
@@ -1914,15 +1921,70 @@ static bool layerIsStratumTarget(const Layer& l) {
     return (l.pdfObjLayer || l.isTextLayer) && !l.pageBgStratum;
 }
 
-// (#15112修) stratum 像素新鲜度: stratumRgba 实际承载的 keep sig(stratumContentSig)
-// 与当前 keep sig 一致(收割后未被编辑偏离/未被释放) — 显示/烘焙谓词据此决定
-// "未编辑项由分层像素承载"是否成立。不新鲜(在途/已释放/失败/keep已变) → 数据
-// 路径兜底(文本=全量烘焙, 图像/矢量=数据渲染), 内容恒可见且无双叠。
+// (#15112修/#2983-R6) stratum 像素可用性: 原样在位(contentSig==当前keepSig且未挖洞),
+// 或已按当前 keep sig 从 pristine 挖洞重建(子集容差: keep 收缩=编辑项剔除, 其旧墨
+// 已挖除+新文本烘焙叠加, 其余未编辑项仍由逐位一致的分层像素承载)。不新鲜(在途/
+// 已释放/失败/keep增集超容差) → 数据路径兜底(文本=全量烘焙), 内容恒可见无双叠。
 static bool layerStratumFresh(const Layer& l) {
     if (l.stratumContentSig == 0 || l.stratumRgba.empty()) return false;
     std::vector<int> keep;
     layerStratumKeep(l, keep);
-    return l.stratumContentSig == stratumKeepSig(keep);
+    const uint64_t sig = stratumKeepSig(keep);
+    // holedSig==sig 优先: 已按当前 keep 从 pristine 重建(含撤销后 keep 回涨=还原无洞)
+    if (l.stratumHoledSig == sig) return true;
+    return sig == l.stratumContentSig;   // 原样在位(未挖洞)
+}
+
+// (#2983-R6) 从 pristine 快照重建挖洞 stratum: 本层已编辑且旧对象在已载集中的项,
+// 其原文框区域清零(旧墨消失), 编辑项新文本由 bakeTextItems 叠加承载。每次 keep
+// sig 变化全量重建 → 撤销项自动还原(不再被洞遮没), 无逐帧累积误差。
+static void stratumReholeFromPristine(Layer& l, EditorContext& ctx, uint64_t sig) {
+    if (l.stratumPristine.size() != l.stratumRgba.size())
+        l.stratumPristine = l.stratumRgba;
+    l.stratumRgba = l.stratumPristine;
+    for (const auto& it : l.textItems) {
+        if (it.srcRuns.empty() || fccedit::textItemUnedited(it)) continue;
+        bool inLoaded = false;
+        for (const auto& r : it.srcRuns)
+            if (std::find(l.stratumKeepLoaded.begin(), l.stratumKeepLoaded.end(),
+                          r.objIndex) != l.stratumKeepLoaded.end()) { inLoaded = true; break; }
+        if (!inLoaded) continue;   // 旧墨不在已载 stratum(本就不画): 无需洞
+        int x0 = (int)(it.srcX0 * ctx.canvasW);
+        int y0 = (int)(it.srcY0 * ctx.canvasH);
+        int x1 = (int)std::ceil((it.srcX0 + it.srcW0) * ctx.canvasW);
+        int y1 = (int)std::ceil((it.srcY0 + it.srcH0) * ctx.canvasH);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > ctx.canvasW) x1 = ctx.canvasW;
+        if (y1 > ctx.canvasH) y1 = ctx.canvasH;
+        if (x1 <= x0 || y1 <= y0) continue;
+        for (int y = y0; y < y1; y++)
+            memset(l.stratumRgba.data() + ((size_t)y * ctx.canvasW + x0) * 4,
+                   0, (size_t)(x1 - x0) * 4);
+    }
+    l.stratumHoledSig = sig;
+    l.stratumTexDirty = true;
+}
+
+// (#2983-R7) 子集容差挖洞(复用入口): 已载像素对象集 ⊇ 当前 keep → 从 pristine 重建
+// 洞使旧 stratum 立即可用(编辑项由 bake 叠加), 免整层翻回宿主全量烘焙的闪烁/字号跳变。
+// keep 增集超容差/无已载集/原样在位 → false(调用方走兜底)。成功即置脏并要求渲染帧。
+static bool stratumTrySubsetHole(Layer& l, EditorContext& ctx, uint64_t sig) {
+    if (!l.isTextLayer || l.stratumContentSig == 0 || l.stratumRgba.empty() ||
+        l.stratumHoledSig == sig || l.stratumKeepLoaded.empty()) return false;
+    if (sig == l.stratumContentSig && l.stratumHoledSig == 0) return false;
+    std::vector<int> keep;
+    layerStratumKeep(l, keep);
+    std::set<int> loaded(l.stratumKeepLoaded.begin(), l.stratumKeepLoaded.end());
+    for (int v : keep)
+        if (!loaded.count(v)) return false;   // 增集超容差: 须插件重渲染
+    stratumReholeFromPristine(l, ctx, sig);
+    dbgPrint("[editor] (#2983-R7) subset-hole %s keep=%zu loaded=%zu\n",
+             l.name.c_str(), keep.size(), loaded.size());
+    ctx.compositeDirty = true;
+    ctx.markSceneDirtyFull();
+    g_viewer.needsUpdate = true;
+    return true;
 }
 
 // (#15112修) 文本层逐层烘焙谓词(=bakeTextItems bgApplied 语义"须自渲染的对象"):
@@ -1930,11 +1992,19 @@ static bool layerStratumFresh(const Layer& l) {
 // 像素承载不烘焙防双叠); **不新鲜**(在途/已释放/失败/keep 已变) = 残底全集
 // (全量自烘焙 — 内容恒可见, 不留文字空洞; stratum 收割后 rebake 回到分层
 // 承载, 双叠窗口=0)。新建项(无 srcRuns) bakeTextItems 内部恒烘焙, 不受本集影响。
-std::vector<int> editorTextBakeApplied(int page, const Layer& l) {
+std::vector<int> editorTextBakeApplied(int page, Layer& l) {
     auto& ctx = g_ctx;
     auto itR = ctx.pageBgResidual.find(page);
     if (itR == ctx.pageBgResidual.end() || itR->second.empty()) return {};
-    if (!layerStratumFresh(l)) return itR->second;   // 不新鲜: 全量烘焙兜底
+    if (!layerStratumFresh(l)) {
+        // (#2983-R7) 键入即烘焙之前先试子集容差挖洞: 否则本次烘焙看到"不新鲜"→
+        // 全量自烘焙整层(未编辑项被宿主字体重排, 与 PDFium 有差)=风主#15187
+        // "全文本图层闪烁+文字大小异常变化"的瞬态帧来源。挖洞成功后仅烘焙已编辑项。
+        std::vector<int> keep0;
+        layerStratumKeep(l, keep0);
+        if (!stratumTrySubsetHole(l, ctx, stratumKeepSig(keep0)))
+            return itR->second;   // 真不可用(在途/失败/增集): 全量兜底
+    }
     std::vector<int> keep;
     layerStratumKeep(l, keep);
     std::set<int> ks(keep.begin(), keep.end());
@@ -1974,6 +2044,10 @@ static void editorStratumSyncPage(EditorContext& ctx, int page) {
         std::vector<int> keep;
         layerStratumKeep(*l, keep);
         uint64_t sig = stratumKeepSig(keep);
+        // (#2983-R6/#R7) 子集容差挖洞重建(在 applied 检查前!): 已载像素覆盖当前 keep
+        // → 从 pristine 重建洞, 旧 stratum 立即可用(编辑项烘焙叠加), 免整层翻回全量
+        // 烘焙的闪烁/字号跳变; 撤销使 keep 回涨同样还原。
+        stratumTrySubsetHole(*l, ctx, sig);
         auto it = ctx.stratumApplied.find(l->histId);
         if (it != ctx.stratumApplied.end() && it->second == sig) continue;
         if (ctx.stratumFailed.find(sig) != ctx.stratumFailed.end()) continue;
@@ -2058,6 +2132,11 @@ bool pollStratumRequests() {
                     resizeRgbaBilinear(rgba, lw, lh, l->stratumRgba, ctx.canvasW, ctx.canvasH);
                 // (#15112修) 记录像素实际承载的 keep sig(新鲜度判定的数据源)
                 l->stratumContentSig = stratumKeepSig(ctx.stratumReqKeep);
+                // (#2983-R6) 新像素=精确承载请求集: 洞与 pristine 作废(旧墨本就不含
+                // 编辑项), 记录已载对象集供子集容差判定
+                l->stratumKeepLoaded = ctx.stratumReqKeep;
+                l->stratumHoledSig = 0;
+                std::vector<uint8_t>().swap(l->stratumPristine);
                 l->stratumTexDirty = true;
                 ctx.compositeDirty = true;
                 ctx.markSceneDirtyFull();
@@ -6361,6 +6440,8 @@ struct AsyncSaveState {
     // (#15149) 另存为插件可写回格式(PDF 等)时的目标文件; savePath 仍=编辑工程
     // .fcc(数据载体)。空=本次保存无插件写回。
     std::string pluginTarget;
+    // (#3001) 最近一次保存失败的诊断串(编码/封装失败原因; 成功=空)
+    std::string lastError;
 };
 static AsyncSaveState g_asyncSave;
 
@@ -6378,6 +6459,11 @@ bool editorIsSaving() {
 }
 bool editorSaveSucceeded() {
     return g_asyncSave.done.load() && g_asyncSave.success.load();
+}
+// (#3001) 最近一次保存失败的诊断串(MP4/WebM 等编码/封装失败原因; 成功=空)
+std::string editorLastSaveError() {
+    std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
+    return g_asyncSave.lastError;
 }
 // 最近一次异步保存的目标路径(供保存完成后判定格式, 如fcp)
 std::string editorLastSavePath() {
@@ -6446,15 +6532,23 @@ bool editorConsumesInput() { return g_ctx.active; }
 
 // (#15140) 编辑器"活跃帧"判定(主循环 6515 建帧门): 任一为真 → renderFrame 每帧;
 // 全假 = 静止 → 跳过建帧/渲染, 主循环降频到空转率(对齐看图静止语义)。
-// 覆盖: 拖动/缩放平移动画、stratum/页缩略图/背景/保存等在飞管线、列表手势
-// (按压/惯性)、笔迹进行中、鼠标移动(画笔光标环与面板 hover 需连续帧)。
+// 覆盖: 拖动/缩放平移动画、stratum/页缩略图/背景/保存/底图补齐在飞管线、呈现门控
+// 未开(装配推进须帧)、待呈现的合成/纹理脏、列表手势(按压/惯性)、笔迹进行中、
+// 鼠标移动(画笔光标环与面板 hover 需连续帧)。
+// (#2983-R6) 缺项即"空闲休眠导致图片编辑区域不更新": 门控未开/底图补齐/合成脏时
+// 跳帧 = poll 泵无人驱动、脏内容不上屏(旧版仅靠 0.5s 到期醒帧, 表现为数秒延迟)。
+bool presentGateHolding();   // 定义在门控段(editorPresentGateReset 之后)
+
 bool editorFrameNeeded() {
     auto& ctx = g_ctx;
     if (!ctx.active) return true;
     bool bDrag = g_viewer.isDragging || g_viewer.zoomAnimating || g_viewer.offsetAnimating;
     bool bPipeline = ctx.stratumReqHist != 0 || !ctx.stratumQueue.empty() ||
         ctx.pageThumbThread.joinable() || ctx.pageBgReqPage >= 0 ||
-        editorIsSaving();
+        editorIsSaving() || ctx.baseFullPending;
+    bool bPending = presentGateHolding() || ctx.compositeDirty || !ctx.sceneValid;
+    for (auto& l : ctx.layers)
+        if (l && (l->texDirty || l->stratumTexDirty)) { bPending = true; break; }
     bool bGesture = editorGestureActive();
     bool bLive = false;
     for (auto& l : ctx.layers)
@@ -6468,7 +6562,7 @@ bool editorFrameNeeded() {
             bMouse = true;
         }
     }
-    return bDrag || bPipeline || bGesture || bLive || bMouse;
+    return bDrag || bPipeline || bPending || bGesture || bLive || bMouse;
 }
 
 // 最近一次保存是否为fcc格式(按目标路径扩展名)
@@ -7383,20 +7477,20 @@ static std::vector<audioc::AudioTrig> collectWebMAudioTrigs(
 
 // 保存计划快照: 主线程构建(深拷贝像素/收集设置), 之后主线程可自由编辑
 struct EditorSavePlan {
-    enum Kind { Static = 0, AVIF, AnimWebP, WebM, ANI, ICO, Stbi } kind = Stbi;
+    enum Kind { Static = 0, AVIF, AnimWebP, WebM, MP4, ANI, ICO, Stbi } kind = Stbi;
     std::string path;
     std::string ext;            // 小写扩展名(Stbi分发用)
     int canvasW = 0, canvasH = 0;
     // 静态合成(Static/AVIF/Stbi): 主线程compositeLayers(GPU回读须主线程)
     std::vector<uint8_t> composite;
-    // 帧序列(AnimWebP/WebM/ANI/ICO): 各层原始像素(未画布化, 深拷贝)
+    // 帧序列(AnimWebP/WebM/MP4/ANI/ICO): 各层原始像素(未画布化, 深拷贝)
     std::vector<std::vector<uint8_t>> frames;
     std::vector<int> frameW, frameH;
     std::vector<float> frameDelays;
     // 参数快照
     int jpegQuality = 88;
     float globalQuality = 88.f;
-    // WebM音轨触发点(主线程收集; 工作线程mixAudioToOpusTrack)
+    // 音轨触发点(主线程收集; WebM→Opus / MP4→PCM+AAC, 同一时间轴语义)
     std::vector<audioc::AudioTrig> audioTrigs;
 };
 
@@ -7425,6 +7519,7 @@ static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::st
         else p.kind = EditorSavePlan::Static;
     }
     else if (ext == "webm") p.kind = EditorSavePlan::WebM;
+    else if (ext == "mp4") p.kind = EditorSavePlan::MP4;
     else if (ext == "ani") p.kind = EditorSavePlan::ANI;
     else if (ext == "ico") p.kind = EditorSavePlan::ICO;
     else p.kind = EditorSavePlan::Stbi; // png/jpg/jpeg/bmp/tga
@@ -7439,7 +7534,7 @@ static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::st
                                 ctx.canvasFlipH, ctx.canvasFlipV);
     } else {
         collectLayersAsFrames(p.frames, p.frameW, p.frameH, p.frameDelays);
-        if (p.kind == EditorSavePlan::WebM) {
+        if (p.kind == EditorSavePlan::WebM || p.kind == EditorSavePlan::MP4) {
             // 帧起始时间轴(与帧收集顺序一致) → 音频触发点快照
             std::vector<double> frameStarts(p.frames.size(), 0.0);
             double acc = 0.0;
@@ -7453,23 +7548,27 @@ static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::st
     return p;
 }
 
-// 画布化staging(帧尺寸≠画布 → 左上角对齐透明填充) — webp/webm共用
+// 画布化staging(帧尺寸≠目标 → 左上角对齐透明填充) — webp/webm/mp4共用
 // (staging持有堆缓冲, vector扩容搬运vector对象但不动堆缓冲本体, fptrs保持有效)
+// targetW/H: 目标尺寸(MP4 需偶数/最小16), 0=画布尺寸
 static void stageFramesToCanvas(const EditorSavePlan& p,
                                 std::vector<const uint8_t*>& fptrs,
                                 std::vector<double>& durs,
-                                std::vector<std::vector<uint8_t>>& staging) {
+                                std::vector<std::vector<uint8_t>>& staging,
+                                int targetW = 0, int targetH = 0) {
+    const int TW = targetW > 0 ? targetW : p.canvasW;
+    const int TH = targetH > 0 ? targetH : p.canvasH;
     fptrs.reserve(p.frames.size());
     durs.reserve(p.frames.size());
     for (size_t i = 0; i < p.frames.size(); i++) {
-        if (p.frameW[i] == p.canvasW && p.frameH[i] == p.canvasH) {
+        if (p.frameW[i] == TW && p.frameH[i] == TH) {
             fptrs.push_back(p.frames[i].data());
         } else {
-            std::vector<uint8_t> snap((size_t)p.canvasW * p.canvasH * 4, 0);
-            for (int y = 0; y < std::min(p.frameH[i], p.canvasH); y++) {
-                memcpy(snap.data() + (size_t)y * p.canvasW * 4,
+            std::vector<uint8_t> snap((size_t)TW * TH * 4, 0);
+            for (int y = 0; y < std::min(p.frameH[i], TH); y++) {
+                memcpy(snap.data() + (size_t)y * TW * 4,
                        p.frames[i].data() + (size_t)y * p.frameW[i] * 4,
-                       (size_t)std::min(p.frameW[i], p.canvasW) * 4);
+                       (size_t)std::min(p.frameW[i], TW) * 4);
             }
             fptrs.push_back(snap.data());
             staging.push_back(std::move(snap));
@@ -8735,16 +8834,28 @@ void editorPresentGateReset() {
     g_gatePage = -2; g_gateOpen = false; g_gateEverOpen = false;
 }
 
+// (#2983-R6) 门控持有中: 页装配未完成且未开闸 → 必须逐帧驱动 renderEditorLayers
+// (poll 泵 + 就绪判定)。画布未就绪时 renderEditorLayers 早退, 不计入(避免空转)。
+bool presentGateHolding() {
+    return g_ctx.active && g_ctx.hasPageStructure() && !g_gateOpen &&
+           g_ctx.canvasW > 0 && g_ctx.canvasH > 0;
+}
+
 // 页装配完成判定: 背景层在位(或失败备忘=放行)且无在飞请求; 显示页各可见对象层
 // (stratum keep 非空)stratum 新鲜。keep 空=偏离层走数据路径=即就绪; 普通像素层
 // 无 stratum 亦就绪。
 static bool pageAssemblyReady(EditorContext& ctx, int dp) {
     if (ctx.baseFullPending) return false;                   // (#2983-R6) 底图全量
     // 补齐(#2678)逐帧上传中: 图层纹理仍在锐化=外观未定, 必须一并等待
-    if (ctx.pageBgReqPage == dp) return false;                 // 背景请求在飞
-    if (!pageHasBackgroundLayer(ctx, dp) &&
-        ctx.pageBgFailed.find(dp) == ctx.pageBgFailed.end())
-        return false;                                          // 缺背景未收割
+    // (#2983-R7) 残底背景只对**有 PDF 编辑源**的文档有意义: 普通页工程(.fcc/.ora
+    // 无 pdfEditSource)永不产生 #bgrm 背景层 → bgMissing 恒成立 → 门控白等 8s
+    // 超时(风主#15187 "打开 t.fcc 进入编辑页面渲染延迟几秒"根因)。
+    if (!ctx.pdfEditSource.empty()) {
+        if (ctx.pageBgReqPage == dp) return false;             // 背景请求在飞
+        if (!pageHasBackgroundLayer(ctx, dp) &&
+            ctx.pageBgFailed.find(dp) == ctx.pageBgFailed.end())
+            return false;                                      // 缺背景未收割
+    }
     for (auto& l : ctx.layers) {
         if (!l || !l->visible || !groupOnDisplay(ctx, l.get())) continue;
         if (!layerOnDisplayPage(ctx, l.get())) continue;
@@ -8752,9 +8863,35 @@ static bool pageAssemblyReady(EditorContext& ctx, int dp) {
         std::vector<int> keep;
         layerStratumKeep(*l, keep);
         if (keep.empty()) continue;                            // 数据路径层
+        // (#2983-R6) 失败备忘层: sync 不再重请求(同集不重试), 该层已按数据路径
+        // 兜底呈现=内容恒可见 → 视为就绪; 否则门控白等到 8s 超时(风主#15187
+        // "进入编辑后图片编辑区域几秒不更新"根因之一)
+        if (ctx.stratumFailed.count(stratumKeepSig(keep))) continue;
         if (!layerStratumFresh(*l)) return false;              // stratum 在途/未达
     }
     return true;
+}
+
+// (#2983-R7) 门控诊断: 首个未就绪项(定位装配耗时构成/卡点), 就绪返回 nullptr
+static const char* pageAssemblyBlockReason(EditorContext& ctx, int dp) {
+    if (ctx.baseFullPending) return "baseFullPending";
+    if (!ctx.pdfEditSource.empty()) {
+        if (ctx.pageBgReqPage == dp) return "bgReqInflight";
+        if (!pageHasBackgroundLayer(ctx, dp) &&
+            ctx.pageBgFailed.find(dp) == ctx.pageBgFailed.end())
+            return "bgMissing";
+    }
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible || !groupOnDisplay(ctx, l.get())) continue;
+        if (!layerOnDisplayPage(ctx, l.get())) continue;
+        if (l->pageBgStratum) continue;
+        std::vector<int> keep;
+        layerStratumKeep(*l, keep);
+        if (keep.empty()) continue;
+        if (ctx.stratumFailed.count(stratumKeepSig(keep))) continue;
+        if (!layerStratumFresh(*l)) return l->name.c_str();
+    }
+    return nullptr;
 }
 
 // 进场回落看图原图的身份校验: viewer 当前纹理确属编辑源同文件且与画布同页尺寸
@@ -8763,7 +8900,15 @@ static bool pageAssemblyReady(EditorContext& ctx, int dp) {
 static bool viewerFallbackValid(EditorContext& ctx) {
     auto& v = g_viewer;
     if (v.textureId == 0 || !v.dimsLoaded) return false;
-    if (v.currentSource.rfind(ctx.pdfEditSource, 0) != 0) return false;
+    // (#2983-R7) 路径同一化比较: pdfEditSource 来自工程元数据/插件产出常为 '/' 且
+    // 大小写不同, 直接 rfind 前缀判等必然失配 → 占位被判无效 → 门控立即开闸 =
+    // 装配期渐进变化可见(风主#15187 "渲染逐步变化/延迟")
+    auto norm = [](std::string s) {
+        for (auto& c : s) { c = (char)tolower((unsigned char)c); if (c == '\\') c = '/'; }
+        return s;
+    };
+    const std::string a = norm(v.currentSource), b = norm(ctx.pdfEditSource);
+    if (a.rfind(b, 0) != 0) return false;
     return v.currentNaturalW == ctx.canvasW && v.currentNaturalH == ctx.canvasH;
 }
 
@@ -8837,11 +8982,26 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
         }
         if (!g_gateOpen) {
             bool enterHold = !g_gateEverOpen;   // 会话首次呈现(进场) vs 翻页冻结
-            if (pageAssemblyReady(ctx, dp) ||
-                r6Now() - g_gateT0 > (enterHold ? 8.0 : 1.5)) {
+            const double waited = r6Now() - g_gateT0;
+            if (pageAssemblyReady(ctx, dp) || waited > (enterHold ? 8.0 : 1.5)) {
                 g_gateOpen = true;
                 g_gateEverOpen = true;
+                // (#2983-R7) 开闸诊断: 等待时长 + 触发原因(就绪/超时) + 超时时的卡点
+                dbgPrint("[editor] (#2983-R7) 门控开闸 P%d: %.0fms %s%s\n", dp,
+                         waited * 1000.0,
+                         (waited > (enterHold ? 8.0 : 1.5)) ? "超时兜底" : "装配完成",
+                         (waited > (enterHold ? 8.0 : 1.5))
+                             ? (std::string(" 卡点=") +
+                                (pageAssemblyBlockReason(ctx, dp) ? pageAssemblyBlockReason(ctx, dp) : "?")).c_str()
+                             : "");
             } else if (enterHold && viewerFallbackValid(ctx)) {
+                static double s_holdLogT = 0.0;   // (#2983-R7) 持有期节流诊断(0.5s)
+                if (r6Now() - s_holdLogT > 0.5) {
+                    s_holdLogT = r6Now();
+                    dbgPrint("[editor] (#2983-R7) 门控持有 P%d %.0fms 卡点=%s\n", dp,
+                             waited * 1000.0,
+                             pageAssemblyBlockReason(ctx, dp) ? pageAssemblyBlockReason(ctx, dp) : "?");
+                }
                 return false;   // 进场: 回落看图原图(=未编辑页最终外观占位)
             } else if (!enterHold && ctx.compositeTexHandle) {
                 return true;    // 翻页: 冻结上一帧合成纹理

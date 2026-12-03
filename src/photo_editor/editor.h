@@ -1070,6 +1070,8 @@ float editorGetSaveProgress();
 bool editorIsSaving();
 // 异步保存是否成功完成 (progress>=1.0且成功)
 bool editorSaveSucceeded();
+// 最近一次异步保存失败的诊断串(#3001: MP4/WebM 等编码失败原因; 成功=空)
+std::string editorLastSaveError();
 // 最近一次异步保存的目标路径/是否fcc格式(保存完成后UI判定用)
 std::string editorLastSavePath();
 bool editorLastSaveWasFcp();
@@ -1380,7 +1382,7 @@ void editorTextBgSync(int page, const std::vector<int>& wantRm);
 const std::vector<int>* editorTextBgApplied(int page);
 // (#15112 stratum) 文本层逐层烘焙谓词: 残底 − 该层 stratum keep(未编辑项由分层
 // 像素承载不烘焙防双叠); keep 集请求失败退全量自烘焙兜底。
-std::vector<int> editorTextBakeApplied(int page, const Layer& l);
+std::vector<int> editorTextBakeApplied(int page, Layer& l);
 
 // (#15106 严格分层) 该页背景删除集 want = 载入基线(文本项 srcRuns.objIndex ∪ 对象层
 // pdfObjIdx) ∪ 现层携带对象序 — 与可见性/编辑态无关: 已分层内容一律不在背景里,
