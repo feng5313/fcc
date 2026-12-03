@@ -132,12 +132,14 @@ float4 buoyHullSurf(float2 iuv, float2 offUv, float pxPerM) {
 // 阻力(浸没比加权线性+二次, #12359口径加倍防蹦床) + 附加质量。
 float4 buoyHullAccel(float uSub, float rho, float3 vRel_px, float3 nUp) {
     if (uSub <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    // 净浮力 g·u/ρ (重力由 b3 另加且未被附加质量缩放) ⇒ 平衡终态精确 u=ρ。
+    // 附加质量只作用于阻力: 若连浮力一起除 (1+0.6u), 平衡吃水被推到
+    // u=ρ/(1−0.6ρ) (ρ0.5→0.71 / ρ0.8→沉没) = 浅浮器物整体没入水下(#2990风主报)。
     float aB = kBuoyG * uSub / max(rho, 0.05);
     float vM = length(vRel_px);
-    float3 aDrag = -(vRel_px * (4.8 * uSub) + vRel_px * vM * (0.012 * uSub));
-    float3 a = nUp * aB + aDrag;
-    a /= (1.0 + 0.6 * uSub);   // 附加质量
-    return float4(a, uSub);
+    float3 aDrag = -(vRel_px * (4.8 * uSub) + vRel_px * vM * (0.012 * uSub))
+                   / (1.0 + 0.6 * uSub);
+    return float4(nUp * aB + aDrag, uSub);
 }
 
 #endif // FCC_BUOYANCY_HLSL
