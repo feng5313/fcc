@@ -89,6 +89,8 @@ extern bool s_showSaveDialog;
 // (s_exitSaveState=1: 显示进度+取消, 保存成功自动退出编辑器/失败留在编辑模式)
 // 幂等: 已在等待态则不重复触发; requestExitEditor在editorIsSaving()时调用
 void editorBeginExitWaitSave();
+// 保存确认框已弹出时, Esc等效"取消": 关闭对话框留在编辑模式(保存转后台)
+void editorCancelExitSaveDialog();
 
 // 右键功能是否为编辑工具(非Curve): 用于抑制input_handler的右键菜单
 // 返回true=右键在图片上执行编辑功能(不弹菜单), false=右键绘制曲线(可弹菜单)

@@ -402,10 +402,18 @@ static bool isIndependentPanelWindow(const ImGuiWindow *window) {
 // 面板打开期间用户在与 UI 交互, 鼠标不在图片上不应判定为离图退出。
 // 注: ImGui 窗口表 Active 为上一渲染帧状态(存在一帧滞后), 打开当帧由
 // 各面板的权威即时状态(isSettingsOpen/isPanelVisible…)补充覆盖。
-static bool anyPanelWindowOpen() {
+static bool anyPanelWindowOpen(bool excludeEditorUI = false) {
   if (!GImGui) return false;
-  for (ImGuiWindow *window : GImGui->Windows)
+  for (ImGuiWindow *window : GImGui->Windows) {
+    // 编辑器模式: 编辑器自身UI(工具##EdLeft/图层##EdRight/保存确认##EdSaveDlg
+    // 等 ##Ed* 顶层窗)是编辑器常驻界面而非"Esc可关面板"。excludeEditorUI 时
+    // 跳过(仅escCloseImGuiUI③使用) — 否则编辑模式下③恒"让位", editor_exit
+    // (Esc退出编辑器)被挡死。其余调用点(速退/休眠)不受影响。
+    if (excludeEditorUI && editor::isEditorActive() && window->Name &&
+        strstr(window->Name, "##Ed") != nullptr)
+      continue;
     if (isIndependentPanelWindow(window)) return true;
+  }
   return false;
 }
 
@@ -611,8 +619,10 @@ bool escCloseImGuiUI() {
   // 内置面板, 此前不在owner链 — 统一补齐(键盘Esc同其他owner面板关闭之)
   if (airwave::isPanelOpenUI()) { airwave::closePanelUI(); return true; }
   // ③ 其余独立面板(AI助手/3D查看器/截屏工具/插件面板…): 无统一关闭入口,
-  //    保持"打开期间Esc不退出"(与旧行为一致), 由各自交互关闭
-  if (anyPanelWindowOpen()) return true;
+  //    保持"打开期间Esc不退出"(与旧行为一致), 由各自交互关闭。
+  //    编辑器模式: 编辑器常驻UI(##Ed*)已排除(#3014), 不算"面板让位",
+  //    否则Esc永远退出不了编辑器(走editor_exit→requestExitEditor带保存确认)
+  if (anyPanelWindowOpen(true)) return true;
   return false;
 }
 
@@ -2222,7 +2232,11 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // 则不再退出编辑器; 同批已请求过退出(editor_exit/exit任一路径)则不重复。
         if (editor::isEditorActive() && !popupClosedThisKey &&
             !editorExitThisKey) {
-          editor::requestExitEditor();
+          // 保存确认框已弹出时, Esc=取消(关闭对话框留在编辑模式), 不重复请求
+          if (editor::s_showSaveDialog)
+            editor::editorCancelExitSaveDialog();
+          else
+            editor::requestExitEditor();
           editorExitThisKey = true;
         }
       } else if (action == "editor_preview") {

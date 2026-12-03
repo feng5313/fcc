@@ -2634,6 +2634,14 @@ void editorBeginExitWaitSave() {
     s_exitSaveState = 1;       // 进入"等待保存完成"状态
 }
 
+// 保存确认框已弹出时, Esc等效"取消"按钮: 关闭对话框留在编辑模式
+// (等待态同"取消": 取消退出, 异步保存转后台继续, 修改不丢失)
+void editorCancelExitSaveDialog() {
+    if (!s_showSaveDialog) return;
+    s_exitSaveState = 0;
+    s_showSaveDialog = false;
+}
+
 bool editorTargetFileChanged() {
     if (!s_targetBaseline.valid) return false;     // 无基线(未加载完成)=不拦截
     // 检测路径以工具面板路径为准, 为空则默认原始文件路径
