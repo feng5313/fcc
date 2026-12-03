@@ -33,6 +33,7 @@
 #include "../mouse_sampler.h"  // #2483 统一鼠标采样层轨迹环(mousesample::get)
 #include "../weather_system.h"     // #2210 水流源头出生: flowSpeed/flowDir
 #include "../dx11_context.h"     // g_dx11 / dx11CompileShader / dx11LastShaderError
+#include "../dx11_slot_audit.h"  // (#2948) 换装产物registerShader纳入槽位审计
 #include "../adaptive_quality.h" // #2529 aq::scaleParticleMax 档位缩放(上传侧)
 #include "../fpk.h"              // (#2661) collectPrecEnum fullSet 全集枚举
 #include "../plugins/plugin_host.h"
@@ -5368,6 +5369,15 @@ void ParticleSystem::adoptFinishPhase2() {
             LOGW("[particles] 热重载: %s 已编译但无换装槽位(渲染端未绑定), "
                  "产物丢弃\n",
                  rel.c_str());
+        } else if (adopt_.n.items[i].kind != ReloadProgs::kCs) {
+            // (#2948) 换装产物纳入槽位审计: 此前仅 compile*From 懒编译路径
+            // register, 热重载换装的 renderVS/renderPS 等全程"未登记"逃逸
+            // audit(防线覆盖缺口); 且 fs_particle 不登记 ⇒ 同名 CB 家族豁免
+            // 缺 12624 基准 → fs_light_spot 部分声明共享 cbBbFS 被误报
+            // "CB遗留"(#3019)。CS 不参与 VS/PS 审计, 与 compileCSFrom 一致不登记。
+            ID3DBlob* b = adopt_.n.items[i].blob;
+            if (b)
+                dx11slot::registerShader(o, b->GetBufferPointer(), b->GetBufferSize());
         }
     }
     std::string sigAdopt = std::move(adopt_.n.sig);   // 采纳签名(先取, 下方重置)

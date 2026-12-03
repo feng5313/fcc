@@ -27,12 +27,19 @@ struct Req {
     uint64_t maskT = 0;       // bit i = 声明了 t<i> (0..63, 粒子动态纹理域可达高位)
     unsigned maskS = 0;       // bit i = 声明了 s<i>
     UINT sizeB[16] = {};      // 各 CB 槽声明尺寸(字节, 16字节对齐后)
+    char nameB[16][32] = {};  // 各 CB 槽反射名(同名家族共享豁免判定用)
 };
 
 std::unordered_map<const void*, Req> s_req;
 std::unordered_map<std::string, unsigned> s_hits;   // 节流: shader+stage+kind+slot → 次数
 std::unordered_set<std::string> s_warned;           // 已投递过 toast 的 key
 std::unordered_set<std::string> s_siteChecked;      // 已打过"首次自检"日志的站点(覆盖证据)
+// 同名 cbuffer 家族尺寸表(名→全部登记过的声明尺寸): "CB遗留"豁免判定。
+// HLSL 约定同名 cbuffer 布局一致 → 某趟只声明头段(如 fs_light_spot 仅声明
+// ParticleBBFS 的 uTypeVfx)而绑定同名完整版 CB(cbBbFS 12624B)是合法共享,
+// 不是他趟遗留; 异名大 CB 遗留(#2948 DeformCB 槽上 ParticleMeshVSParams)
+// 不在家族表内, 仍照报。
+std::unordered_map<std::string, std::unordered_set<UINT>> s_cbFam;
 
 // UI 投递(渲染线程生产, 主线程 takePendingWarning 消费)
 std::mutex s_warnMtx;
@@ -109,8 +116,14 @@ void reflectInto(Req& r, ID3D11ShaderReflection* refl) {
                 for (UINT j = 0; j < count && rb.BindPoint + j < 16; j++) {
                     r.maskB |= 1u << (rb.BindPoint + j);
                     r.sizeB[rb.BindPoint + j] = sz;
+                    if (rb.Name)
+                        strncpy(r.nameB[rb.BindPoint + j], rb.Name,
+                                sizeof(r.nameB[0]) - 1);
                 }
-                if (rb.Name && !r.name[0]) strncpy(r.name, rb.Name, sizeof(r.name) - 1);
+                if (rb.Name) {
+                    if (sz) s_cbFam[rb.Name].insert(sz);   // 家族尺寸登记
+                    if (!r.name[0]) strncpy(r.name, rb.Name, sizeof(r.name) - 1);
+                }
                 break;
             }
             case D3D_SIT_TEXTURE:
@@ -168,11 +181,28 @@ void checkStage(const void* shp, bool pixel, const char* site) {
                 report(r.name, stage, "CB过小", s, msg, site, true);
                 unbindCB(pixel, s);   // 兜底: 解绑=读0(原本已是未定义读)
             } else if (need && bd.ByteWidth > need * 2u) {
-                char msg[120];
-                snprintf(msg, sizeof(msg), "绑定CB %p 尺寸%u ≫ 声明%u ⇒ 疑似他趟遗留",
-                         (void*)b, (unsigned)bd.ByteWidth, need);
-                report(r.name, stage, "CB遗留", s, msg, site, true);
-                // 只报不解: 大 CB 也可能是合法共享/偏移复用的 CB, 解绑会误伤
+                // 同名家族豁免: 绑定 CB 尺寸==同名 cbuffer 任一登记声明尺寸 ⇒
+                // 本趟部分声明头段共享完整版 CB(合法, 如 fs_light_spot 只声明
+                // ParticleBBFS 头段而绑定完整 cbBbFS) → 降 LOGI 不弹 toast;
+                // 异名大 CB(#2948 遗留形态)不在家族表内, 仍按遗留报错。
+                const char* cbn = r.nameB[s];
+                bool famShared = false;
+                if (cbn[0]) {
+                    auto fam = s_cbFam.find(cbn);
+                    if (fam != s_cbFam.end() && fam->second.count(bd.ByteWidth))
+                        famShared = true;
+                }
+                if (famShared) {
+                    report(r.name, stage, "CB共享", s,
+                           "同名家族部分声明读头段(合法共享)", site, false);
+                } else {
+                    char msg[120];
+                    snprintf(msg, sizeof(msg),
+                             "绑定CB %p 尺寸%u ≫ 声明%u ⇒ 疑似他趟遗留",
+                             (void*)b, (unsigned)bd.ByteWidth, need);
+                    report(r.name, stage, "CB遗留", s, msg, site, true);
+                    // 只报不解: 大 CB 也可能是合法共享/偏移复用的 CB, 解绑会误伤
+                }
             }
         }
     }

@@ -15,8 +15,10 @@
 //   1) 架构屏障(dx11BeginFrame): 每帧把 VS/PS 的 b/t/s 全部置 null —— "未绑=读0"
 //      成为可预期语义, 跨帧遗留从架构上归零; 每个 pass 必须自绑其用到的槽位。
 //   2) 本审计: D3DReflect 登记每个 shader 声明的 b/t/s 槽位与 CB 声明尺寸, draw
-//      前核对当前绑定 —— CB未绑/过小(越界读)/过大(疑似他趟遗留) → LOGW + UI可见
-//      toast; SRV/Sampler未绑 → LOGI(条件资源合法, 只提示一次)。
+//      前核对当前绑定 —— CB未绑/过小(越界读)/过大(疑似他趟遗留; 但绑定尺寸
+//      ==同名 cbuffer 任一登记声明尺寸时为合法"部分声明共享完整版CB", 豁免降
+//      LOGI 不弹 toast) → LOGW + UI可见 toast; SRV/Sampler未绑 → LOGI(条件
+//      资源合法, 只提示一次)。
 //
 // 用法: shader 创建成功后 registerShader(ptr, blob, len); draw 前 audit("tag")。
 //       每个站点首次核对会打一条 "站点 <tag> 首次核对 ..." 日志(覆盖证据)。
