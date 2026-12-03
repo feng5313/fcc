@@ -204,6 +204,7 @@ constexpr int kSurfMapRes = 512;
 static bool s_surfWanted = false;   // #2795 粒子浮力空载门控 (main 每帧注入)
 ID3D11Buffer* s_cb = nullptr;
 float s_oceanHorizonCur = -1.0f;   // #10287 本帧海洋几何地平线 (浮叶锚定)
+float s_oceanAspectCur = 1.0f;     // #2990 本帧图片纵横比 (沫源注入 ray 变换)
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
@@ -894,6 +895,9 @@ void frame() {
     static unsigned s_fftTick = 0;
     bool fftAdvance = (++s_fftTick % 3u) == 0u;
     dx11oceanfft::frameUpdate(fftAdvance);
+    // #2990 沫源注入派发: 每帧(不gate fftAdvance — 沫splat独立于FFT推进,
+    // unpack 下一次演化时消费注入值); staging=主线程drain的kind=4事件
+    dx11oceanfft::flushFoamInjections();
     gpuprof::mark("ocfft");   // #2281 细分: FFT级联compute
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
     auto fftNorm = (ID3D11ShaderResourceView*)dx11oceanfft::normalSrv();
@@ -908,6 +912,7 @@ void frame() {
     cb.horizonV = st.horizonV;
     cb.fovV = p.fovVRad();   // #2412 相机视角滑条(全链同源, 旧62°硬编码)
     cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
+    s_oceanAspectCur = cb.aspect;   // #2990 沫源注入 ray 变换导出
     cb.time = st.timeSec;
     // 视高下限2m: <2 近场水面距离<波长 → 波场采样走样
     cb.camHeight = (std::max)(p.camHeight, weather::Params::kCamHeightMin);
@@ -1489,6 +1494,10 @@ void* surfaceInfoSrv() {   // #10284 波面信息图
 
 float oceanHorizonV() {   // #10287 浮叶贴面锚 (与渲染水面同源)
     return s_oceanHorizonCur;
+}
+
+float oceanImageAspect() {   // #2990 沫源注入 ray 变换 (cb.aspect 同源)
+    return s_oceanAspectCur;
 }
 
 void* radLutSrv() {   // #2795 天空辐射LUT (ps_sky 大气基底查表)

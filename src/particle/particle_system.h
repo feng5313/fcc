@@ -1180,6 +1180,7 @@ public:
     // WaterDrop = (图片u, 图片v(v=0顶), radiusPx, strength, kind)
     // #2530 kind: 1=叶族轻物(落叶/花瓣/蒲公英/纸片, 主线程按雨滴基准轻微化)
     //             2=浮力物体 3=陨石 0=未分类(兼容: 原注入路径)
+    // #2990 kind 4=浮体水线沫源(FFT沫场注入, 非涟漪)
     struct WaterDrop {
         float u, v, radius, strength;
         int kind;

@@ -33,6 +33,7 @@ float4 oceanSurfAt(float2 iuv) {
 // #9888 水面事件队列 (GL binding=16 → UAV表u6): 粒子触水→(iuv.xy, radiusPx, strength, kind)
 // CPU帧首清零count, 物理CS原子append, render()回读→主线程injectDropAt
 // #2530 kind: 1=叶族轻物(落叶/花瓣/蒲公英/纸片, 仅轻微涟漪) 2=浮力物体 3=陨石
+// #2990 kind 4=浮体水线沫源 (CPU→FFT沫场注入, 非涟漪高度场)
 struct WaterEventsBuf {
     uint weCount; uint wePad[3]; float4 weEv[64]; float weKind[64];
 };

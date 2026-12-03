@@ -12,6 +12,7 @@
 //   PASS_FFT        行 IFFT (groupshared ping-pong)
 //   PASS_TRANSPOSE  32² tile 转置 (bank conflict free)
 //   PASS_UNPACK     拆包 → 位移图(hx,hy,hz) + 法线图(梯度,Jxx,泡沫演化)
+//   PASS_FOAM_INJECT #2990 浮体水线沫源高斯 splat 进 foamBuf (沫场注入)
 //
 // 来源: github.com/2Retr0/GodotOceanWaves (GLSL→HLSL cs_5_0)
 //   谱: Jerry Tessendorf "Simulating Ocean Water"
@@ -55,6 +56,11 @@ cbuffer CBT : register(b0) {
 cbuffer CBU : register(b0) {
     float4 u0;   // x=cascadeIndex, y=mapSize, z=whitecap, w=0
     float4 u1;   // x=foamGrowRate, y=foamDecayRate
+};
+#endif
+#ifdef PASS_FOAM_INJECT
+cbuffer CBI : register(b0) {
+    float4 i0;   // x=注入数, y=cascadeIndex, z=0, w=0
 };
 #endif
 
@@ -379,6 +385,42 @@ void main(uint3 gid : SV_DispatchThreadID) {
         // h+grad+foam (省每像素1次3D纹理采样×2级联); VS位移仍采dispU
         float hy = tile4[0][lid.y][lid.x].y * signShift;
         normU[id] = float4(grad, hy, foam);
+    }
+}
+
+#elif defined(PASS_FOAM_INJECT)
+// ============================================================================
+// PASS_FOAM_INJECT — #2990 浮体水线沫源注入 foamBuf (沫场物质化)
+//   事件经 CPU 变换到网格 uv 域 (与 ps_ocean 采样严格同源: 图片uv→ray→xz
+//   −flowOff→·uvScale); 注入后与白帽源同场演化 (unpack: 衰减/增长/钳制),
+//   沫属于水面 — 随场衰减原地散去, 不贴物体 (区别于逐帧几何叠加贴纸)。
+//   injB: xy=网格uv(任意实数, 周期wrap), z=σ(uv域), w=强度; 每1线程1源,
+//   2.5σ 邻域高斯 splat, 峰值=强度。多源同格非原子碰撞罕见, 丢失无害。
+// ============================================================================
+StructuredBuffer<float4> injB : register(t0);
+RWStructuredBuffer<float> foamBuf : register(u0);
+
+[numthreads(64, 1, 1)]
+void main(uint3 gid : SV_DispatchThreadID) {
+    if (gid.x >= (uint)i0.x) return;
+    const uint N = (uint)MAP_SIZE;               // 编译期 = 当前 bank 分辨率
+    const uint cascade = (uint)i0.y;
+    float4 inj = injB[gid.x];
+    float2 ctr = inj.xy * (float)N;              // uv→texel (可负/超界)
+    float sigma = max(inj.z * (float)N, 0.75);   // σ texel (≥0.75 防退化)
+    float str = inj.w;
+    int cx = (int)floor(ctr.x), cy = (int)floor(ctr.y);
+    int rad = (int)ceil(sigma * 2.5);
+    for (int dy = -rad; dy <= rad; dy++) {
+        for (int dx = -rad; dx <= rad; dx++) {
+            float2 d = ctr - float2(cx + dx, cy + dy);
+            float w = exp(-dot(d, d) / (2.0 * sigma * sigma));
+            if (w < 0.005) continue;
+            int wx = (cx + dx) % (int)N; if (wx < 0) wx += (int)N;
+            int wy = (cy + dy) % (int)N; if (wy < 0) wy += (int)N;
+            uint fidx = cascade * N * N + (uint)wy * N + (uint)wx;
+            foamBuf[fidx] = clamp(foamBuf[fidx] + w * str, 0.0, 1.0);
+        }
     }
 }
 

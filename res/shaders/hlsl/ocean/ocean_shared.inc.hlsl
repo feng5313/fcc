@@ -752,49 +752,9 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     } else {
         rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
     }
-    // #2990 风主#15228令: **泡沫与交互波解耦** — 交互波高度场(rippleTex)只供
-    // 水面**形变**(法线/坡度), 不得作为起沫判据: 旧 capI 用波高+坡度幅值判定,
-    // 器物/雨/点击的每圈涟漪都涂沫 → 沫圈随波漂离器物、逐周期通断闪、位置混乱
-    // (风主"把交互波和泡沫绑定了")。泡沫唯一来源=海洋既有涌现场(crest)+雨沫
-    // (rainFoam)+下方浮体水线接触沫(contactFoam, 与几何接触同源)。
-    // 既有斑块场(worley patchW / FFT演化 fftFoam)成形 → 海沫质感而非描边
-    float iPatch = saturate(0.55 + (r18.x > 0.5 ? fftFoam * 2.2 : patchW * 2.4));
-    // === #2990 浮体水线接触沫 (风主#15202-21:52: "要么不可识别要么3D模型边框") ===
-    // 前版根因(代码级定位): straddle 门采样沫像素自身/下方的 t5 占用, 而沫带在
-    // 剪影外 → t5 恒 0; 唯一非零处=剪影边缘的抗锯齿半透明像素(t14/t5 是同片元
-    // 按 vUnder 分权的双层) → 沫沿整个剪影边缘描白边。
-    // 根修=**水线行锚定**: MRT 逐片元剖分 — 水上段写 t14、吃水段写 t5(同屏
-    // 位置, 水线片元两层各≈½)。水线行 = "本像素吃水(t5) ∧ 上方紧邻水上(t14)"
-    // 的行; 沫画在**吃水带上缘 0~12px**(透过水看到的船体水线处, 贴水线),
-    // 斜上方两层共存=侧向水线角。水上边缘(t5=0)无沫、船底下方(上方仍吃水,
-    // t14=0)无沫 → 不描边; 飞鸟(只有t14)/鱼(只有t5)天然排除。
-    float contactFoam = 0.0;
-    if (aboveOn > 0.5) {
-        float2 ovSz = max(partSize, float2(1.0, 1.0));
-        float2 puvA = (imageUVToScreenUV(iuv) * screenSize - partOrig) / ovSz;
-        if (puvA.x > 0.0 && puvA.x < 1.0 && puvA.y > 0.0 && puvA.y < 1.0) {
-            float2 eN = float2(5.0, 5.0) / ovSz;    // 水线行近探(5px)
-            float2 eF = float2(12.0, 12.0) / ovSz;  // 水线带外缘(12px)
-            float sC  = partTex.Sample(samp, puvA).a;                      // 本像素吃水段
-            float aU5  = partAboveTex.Sample(samp, puvA - float2(0.0, eN.y)).a;
-            float aU12 = partAboveTex.Sample(samp, puvA - float2(0.0, eF.y)).a;
-            float sD1 = partTex.Sample(samp, puvA + float2(-eN.x, -eN.y)).a;
-            float aD1 = partAboveTex.Sample(samp, puvA + float2(-eN.x, -eN.y)).a;
-            float sD2 = partTex.Sample(samp, puvA + float2(eN.x, -eN.y)).a;
-            float aD2 = partAboveTex.Sample(samp, puvA + float2(eN.x, -eN.y)).a;
-            // 水线带: 吃水段上缘(上方5px=水上段强, 12px=水上段弱=带内衰减)
-            float wl = saturate(sC * 3.0) * saturate(max(aU5, 0.5 * aU12));
-            // 侧向水线角: 斜上方两层共存(侧缘水线, 弱于正面)
-            float diag = saturate(max(sD1 * aD1, sD2 * aD2) * 3.0) * 0.6;
-            contactFoam = saturate(wl + diag);
-        }
-    }
-    // 海沫成形: 既有 fbm 破碎场(随风漂移)+斑块场 → 离散沫斑, 不是连续白线;
-    // 0.15 保底: 水线带恒有沫(可识别), fbm 只调制斑块疏密与浓淡
-    float frothI = 0.15 + 0.85 * smoothstep(0.10, 0.55,
-                                            0.5 + foamEdgeN + 0.20 * iPatch);
-    float foam = saturate(crest + rainFoam
-                          + contactFoam * frothI * foamK * 3.2);
+    // #2990: 交互波高度场只供水面形变, 不作起沫判据(泡沫/交互波解耦);
+    // 浮体水线接触沫由 CPU 注入 FFT 沫场(foamBuf)演化, 渲染端零叠加。
+    float foam = saturate(crest + rainFoam);
     foam *= crestFade;
 
     // ── 合成 (线性) ──

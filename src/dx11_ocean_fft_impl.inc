@@ -37,10 +37,10 @@ const float kSpread = 0.2f;    // 方向扩展混合
 const float kPi = 3.14159265358979f;
 const float kG = 9.81f;
 
-// ── 着色器 (7 个 entry, PASS_* 宏选择; MAP_SIZE 编译期注入) ──
+// ── 着色器 (8 个 entry, PASS_* 宏选择; MAP_SIZE 编译期注入) ──
 struct CsProg { ID3D11ComputeShader* cs = nullptr; };
 CsProg s_spectrum, s_modulate, s_butterfly, s_fft, s_transpose, s_unpack,
-    s_evolve;
+    s_evolve, s_foamInject;
 int s_shaderGen = -1;
 
 ID3D11Buffer* s_cb = nullptr;
@@ -69,6 +69,10 @@ ID3D11UnorderedAccessView* s_normUav = nullptr;
 
 ID3D11Buffer* s_foamBuf = nullptr;
 ID3D11UnorderedAccessView* s_foamUav = nullptr;
+
+// #2990 沫源注入 staging SRV (DYNAMIC structured 64×float4, 主线程 Map)
+ID3D11Buffer* s_foamInjBuf = nullptr;
+ID3D11ShaderResourceView* s_foamInjSrv = nullptr;
 
 bool s_butterflyDone = false;   // 蝴蝶表初始化一次
 bool s_unpackedOnce = false;    // 至少一个完整帧场 (ready 判据)
@@ -241,6 +245,7 @@ void releaseResources() {
     SAFE_RELEASE(s_dispSrv); SAFE_RELEASE(s_dispUav); SAFE_RELEASE(s_dispTex);
     SAFE_RELEASE(s_normSrv); SAFE_RELEASE(s_normUav); SAFE_RELEASE(s_normTex);
     SAFE_RELEASE(s_foamUav); SAFE_RELEASE(s_foamBuf);
+    SAFE_RELEASE(s_foamInjSrv); SAFE_RELEASE(s_foamInjBuf);
 }
 
 bool ensureResources() {
@@ -666,6 +671,55 @@ CascadeInfo cascadeInfo(int i) {
     return ci;
 }
 
+// #2990 沫源注入派发 (主线程, ocean frame 每帧调; 数据=uv 域, bank 无关
+// — texel 换算由 shader 内 MAP_SIZE 承担, 切 bank 注入点不漂移)。
+// inj4=count×4 floats (u, v, σuv, str); count≤64 (staging 容量)。
+void flushFoamInjections(const float* inj4, int count) {
+    if (count <= 0) return;
+    if (!g_dx11.device || !g_dx11.context) return;
+    if (!s_foamInject.cs || !ensureResources()) return;
+    if (!s_foamInjBuf) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.ByteWidth = 64 * 16;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_foamInjBuf)))
+            return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC rv = {};
+        rv.Format = DXGI_FORMAT_UNKNOWN;
+        rv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        rv.Buffer.FirstElement = 0;
+        rv.Buffer.NumElements = 64;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(
+                s_foamInjBuf, &rv, &s_foamInjSrv))) {
+            SAFE_RELEASE(s_foamInjBuf);
+            return;
+        }
+    }
+    D3D11_MAPPED_SUBRESOURCE mr = {};
+    if (FAILED(g_dx11.context->Map(s_foamInjBuf, 0, D3D11_MAP_WRITE_DISCARD,
+                                   0, &mr)))
+        return;
+    memcpy(mr.pData, inj4, (size_t)count * 16);
+    if (count < 64)   // 清余量防上帧残留事件污染
+        memset((char*)mr.pData + (size_t)count * 16, 0,
+               (size_t)(64 - count) * 16);
+    g_dx11.context->Unmap(s_foamInjBuf, 0);
+    g_dx11.context->CSSetShader(s_foamInject.cs, nullptr, 0);
+    ID3D11ShaderResourceView* srv = s_foamInjSrv;
+    g_dx11.context->CSSetShaderResources(0, 1, &srv);
+    ID3D11UnorderedAccessView* uav = s_foamUav;
+    g_dx11.context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    FftCB cb = {};
+    cb.q[0] = F4((float)count, 0.0f, 0.0f, 0.0f);   // 级联0 (细节层)
+    setCB(&cb);
+    g_dx11.context->Dispatch((count + 63) / 64, 1, 1);
+    clearCsBindings();
+}
+
 // ---- #2218 调试导出 ----
 int debugMapSize() { return kMapSize; }
 int debugCascadeCount() { return kCascades; }
@@ -846,7 +900,7 @@ void shutdown() {
     SAFE_RELEASE(s_spectrum.cs); SAFE_RELEASE(s_modulate.cs);
     SAFE_RELEASE(s_butterfly.cs); SAFE_RELEASE(s_fft.cs);
     SAFE_RELEASE(s_transpose.cs); SAFE_RELEASE(s_unpack.cs);
-    SAFE_RELEASE(s_evolve.cs);
+    SAFE_RELEASE(s_evolve.cs); SAFE_RELEASE(s_foamInject.cs);
     s_shaderGen = -1;
     SAFE_RELEASE(s_cb);
     for (int i = 0; i < 2; ++i) {
@@ -861,6 +915,7 @@ void shutdown() {
     SAFE_RELEASE(s_dispSrv); SAFE_RELEASE(s_dispUav); SAFE_RELEASE(s_dispTex);
     SAFE_RELEASE(s_normSrv); SAFE_RELEASE(s_normUav); SAFE_RELEASE(s_normTex);
     SAFE_RELEASE(s_foamUav); SAFE_RELEASE(s_foamBuf);
+    SAFE_RELEASE(s_foamInjSrv); SAFE_RELEASE(s_foamInjBuf);
     s_butterflyDone = false;
     s_unpackedOnce = false;
     for (auto& c : s_c) {
@@ -905,12 +960,12 @@ bool compileShadersBg(ShaderBuild& b) {
         {"PASS_SPECTRUM", &b.spectrum}, {"PASS_MODULATE", &b.modulate},
         {"PASS_BUTTERFLY", &b.butterfly}, {"PASS_FFT", &b.fft},
         {"PASS_TRANSPOSE", &b.transpose}, {"PASS_UNPACK", &b.unpack},
-        {"PASS_EVOLVE", &b.evolve},
+        {"PASS_EVOLVE", &b.evolve}, {"PASS_FOAM_INJECT", &b.foamInject},
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<ID3DBlob**> dst;
-    tasks.reserve(7);
-    dst.reserve(7);
+    tasks.reserve(8);
+    dst.reserve(8);
     for (auto& e : ents) {
         Dx11ShTask t;
         t.src = prefixed(e.pass);
@@ -932,7 +987,7 @@ bool compileShadersBg(ShaderBuild& b) {
 // 主线程: blob → CS 对象 + 换装 (全部 Create 成功才替换; 失败自清保留旧)
 void adoptShaders(ShaderBuild& b) {
     if (!g_dx11.device || !b.spectrum || !b.modulate || !b.butterfly ||
-        !b.fft || !b.transpose || !b.unpack || !b.evolve) {
+        !b.fft || !b.transpose || !b.unpack || !b.evolve || !b.foamInject) {
         b.release();
         return;
     }
@@ -951,7 +1006,9 @@ void adoptShaders(ShaderBuild& b) {
     ID3D11ComputeShader* nTr = mkCs(b.transpose);
     ID3D11ComputeShader* nUn = mkCs(b.unpack);
     ID3D11ComputeShader* nEv = mkCs(b.evolve);
-    if (!nSpec || !nMod || !nBfy || !nFft || !nTr || !nUn || !nEv) {
+    ID3D11ComputeShader* nFoamInj = mkCs(b.foamInject);
+    if (!nSpec || !nMod || !nBfy || !nFft || !nTr || !nUn || !nEv
+        || !nFoamInj) {
         // 部分失败: 弃新留旧 (blob 已消费释放)
         if (nSpec) nSpec->Release();
         if (nMod) nMod->Release();
@@ -960,6 +1017,7 @@ void adoptShaders(ShaderBuild& b) {
         if (nTr) nTr->Release();
         if (nUn) nUn->Release();
         if (nEv) nEv->Release();
+        if (nFoamInj) nFoamInj->Release();
         b.release();
         dbgPrint("[oceanfft] 主线程 CS Create 失败, 保留旧shader\n");
         return;
@@ -971,6 +1029,7 @@ void adoptShaders(ShaderBuild& b) {
     s_spectrum.cs = nSpec; s_modulate.cs = nMod;
     s_butterfly.cs = nBfy; s_fft.cs = nFft;
     s_transpose.cs = nTr; s_unpack.cs = nUn; s_evolve.cs = nEv;
+    s_foamInject.cs = nFoamInj;
     b.release();
     s_shaderGen = (int)shaderMgr::version();
     s_butterflyDone = false;   // 着色器重建 → 蝴蝶表重算 (buffer 若还在也无害)
@@ -1007,12 +1066,12 @@ int precompileShaders() {
         return 0;
     static const char* const passes[] = {
         "PASS_SPECTRUM", "PASS_MODULATE", "PASS_BUTTERFLY", "PASS_FFT",
-        "PASS_TRANSPOSE", "PASS_UNPACK", "PASS_EVOLVE",
+        "PASS_TRANSPOSE", "PASS_UNPACK", "PASS_EVOLVE", "PASS_FOAM_INJECT",
     };
     std::vector<Dx11ShTask> tasks;
     std::vector<std::string> labelStore;   // (#2424) 标签随任务列表存活
-    tasks.reserve(7);
-    labelStore.reserve(7);
+    tasks.reserve(8);
+    labelStore.reserve(8);
     for (const char* p : passes) {
         char def[64];
         snprintf(def, sizeof(def), "#define %s\n#define MAP_SIZE %d\n", p,

@@ -73,6 +73,10 @@ void setSurfaceInfoWanted(bool wanted);
 /// 与渲染水面同源, 区别于天气天际线 horizonV)。海洋未运行返回 -1。
 float oceanHorizonV();
 
+/// #2990 本帧图片纵横比 (cb.aspect=xf.dw/xf.dh 同源; 沫源注入端
+/// 图片uv→ray 变换用, oceanHorizonV 同帧语义)。
+float oceanImageAspect();
+
 /// #2795 性能: 天空辐射 LUT SRV (257×129 RGBA16F, 每帧海洋帧重绘;
 /// ps_sky 大气基底查表用, A=0 未就绪由消费端回退解析链)。未建=nullptr。
 void* radLutSrv();

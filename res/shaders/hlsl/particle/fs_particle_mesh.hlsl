@@ -175,11 +175,20 @@ static float4 gl_FragCoord;   // = i.pos (像素中心 (x+0.5,y+0.5), 与GL一�
 static bool  gl_FrontFacing;  // = SV_IsFrontFace
 
 // ── 海洋分层输出 (#9888 MRT): 水上层(直绘) + 水下层(海洋折射源) ──
-// 预乘色按 vUnder 权重分写两附件 (各自 over 混合, 数学与单层严格一致);
+// 预乘色按水下权重分写两附件 (各自 over 混合, 数学与单层严格一致);
 // 非海洋模式 vUnder≡0 → 水下层恒0, 水上层=旧单层字节等效。
 // GLSL fragColor/fragUnder 局部输出变量 → inout 参数(早退return语义一致)
 // do-while(0)保证宏在 if(...) fragSet(a); else fragSet(b); 语法下为单条语句
-#define fragSet(c) do { float u_fs = clamp(vUnder, 0.0, 1.0); \
+// #2990 锐利水线剖分: 浮体(vFloat.w>0)用**片元级**有符号波面距离 vFloat.x
+// (vs 逐顶点线性插值的几何量, 视角正确) 做 ±1.5px smoothstep 阶梯 —
+// 旧版用 clamp(vUnder)(**逐顶点 smoothstep 后再插值**)在低面数竖长物体
+// (瓶子/木箱)上是跨整个船体高度的软渐变: t14/t5 双层占用带=全物体高
+// → 海洋接触沫判据(吃水段∧上方水上段)在整个渐变带上恒非零 → 沫涂满
+// 船体下半身 = "3D模型边框"形态(风主#15202-23:14)。锐化后水线±1.5px,
+// t14 剪影下缘=真水线, 接触沫带宽回到设计值(水线下0~12px)。
+#define fragSet(c) do { float u_fs; \
+    if (vFloat.w > 0.0) u_fs = 1.0 - smoothstep(-1.5, 1.5, vFloat.x); \
+    else u_fs = clamp(vUnder, 0.0, 1.0); \
     fragColor = float4((c).rgb * (1.0 - u_fs), (c).a * (1.0 - u_fs)); \
     fragUnder = float4((c).rgb * u_fs, (c).a * u_fs); } while(0)
 
