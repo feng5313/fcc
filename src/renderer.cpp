@@ -1310,6 +1310,14 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
         // 实时滤镜槽(图片参数面板拖动中): 命中当前图则优先于磁盘缓存
         editor::EditorAdjustData liveAdj;
         bool liveHit = editor::getLiveAdjust(realPath, liveAdj);
+        // (#3002风主令) 多页 .fcc 逐页条目: FCP 图层缓存键 = 完整 source(含 "#pN"
+        // 页键, 与解码侧 cacheFcpLayers 同键) — 逐页各持「该页+公共层」图层集;
+        // sidecar/adjust 仍按物理路径(文档级显示状态, 逐页共用)。
+        std::string fcpKey = realPath;
+        if (curIdx >= 0 && curIdx < (int)v.images.size()) {
+            const std::string& src = v.images.source(curIdx);
+            if (!src.empty()) fcpKey = src;
+        }
         // 槽刚被清空(面板关闭, 槽内数据已由面板落盘) → 强制重载磁盘
         bool liveCleared = s_adjLiveHitPrev && !liveHit;
         if (realPath != s_adjCachedPath || editorJustClosed || liveCleared ||
@@ -1333,7 +1341,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
         static uint64_t s_fcpCompFp = 0;
         static uint64_t s_fcpCompSig = 0;   // (#2834) 内容签名(编辑后像素/曲线变化检出的唯一依据)
         std::shared_ptr<const fcp::FcpLayerSet> fls;
-        bool fcpCached = fcp::getCachedFcpLayers(imgPath, fls);
+        bool fcpCached = fcp::getCachedFcpLayers(fcpKey, fls);
         // (#2974风主令#15159) FCP动画播放器接管显示(纹理逐帧更新): 静态图层合成
         // 不得替换渲染源 — 帧层保存态hidden=编辑独显语义, 静态合成非动画画面
         // (卡首帧/黑屏实测铁证); 矢量叠加同跳过(帧画面已含矢量保存像素,叠加=双画)
@@ -1355,17 +1363,17 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
             // 编辑同构的叠加RT(画布×ss)承担, 见 drawViewerVectorOverlay。
             const int crtW = texW, crtH = texH;
             if (s_fcpCompTex == render::INVALID_TEX || s_fcpCompW != crtW ||
-                s_fcpCompH != crtH || s_fcpCompPath != imgPath ||
+                s_fcpCompH != crtH || s_fcpCompPath != fcpKey ||
                 s_fcpCompFp != fls->fp || s_fcpCompSig != fls->sig) {
                 if (fcpGpuCompositeLayers(*fls, crtW, crtH, s_fcpCompTex)) {
                     s_fcpCompW = crtW; s_fcpCompH = crtH;
-                    s_fcpCompPath = imgPath; s_fcpCompFp = fls->fp; s_fcpCompSig = fls->sig;
+                    s_fcpCompPath = fcpKey; s_fcpCompFp = fls->fp; s_fcpCompSig = fls->sig;
                     dbgPrint("[fcp#2746] 图层调色参数GPU合成 %dx%d layers=%zu fp=%llu sig=%llu\n",
                              crtW, crtH, fls->layers.size(), (unsigned long long)fls->fp,
                              (unsigned long long)fls->sig);
                 }
             }
-            if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
+            if (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == fcpKey &&
                 s_fcpCompFp == fls->fp && s_fcpCompSig == fls->sig) renderTex = s_fcpCompTex;
         } else if (s_fcpCompTex != render::INVALID_TEX) {
             // 非.fcc/无未应用参数/切换或删除图片 → 残留合成纹理必须清除(否则效果串到下一图)
@@ -1380,7 +1388,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
         // (#2974) 动画播放器接管显示: 播放器纹理即新鲜内容(fcpOk保持true),
         // 否则交接期等静态合成=永等非动画画面
         if (fcpCached && fls->fp != 0 && !fcpAnimPlaying)
-            fcpOk = (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == imgPath &&
+            fcpOk = (s_fcpCompTex != render::INVALID_TEX && s_fcpCompPath == fcpKey &&
                      s_fcpCompSig == fls->sig);
         uint64_t reqGen = editor::exitHandoverFcpGen();
         genOk = reqGen == 0 || (fcpCached && fls->gen >= reqGen);
@@ -1789,14 +1797,18 @@ void updateViewerFrameLogic() {
             v.flipH = userFlipped;
             if (!userRotated && !userFlipped) {
                 // 纯用户态=默认 → .fcc 文档标记并入(文档方向=显示基线)
-                std::string ext = v.currentSource;
+                // (#3002) 逐页条目 source 含 "#pN": 画布标记是文档级属性, 按物理路径读
+                std::string orientPath;
+                int orientPage = -1;
+                splitSourcePageKey(v.currentSource, orientPath, orientPage);
+                std::string ext = orientPath;
                 auto dot = ext.find_last_of('.');
                 if (dot != std::string::npos) {
                     ext = ext.substr(dot);
                     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
                 }
                 fcp::FcpCanvasOrient co;
-                if (ext == ".fcc" && fcp::loadFcpCanvasOrient(v.currentSource, co) &&
+                if (ext == ".fcc" && fcp::loadFcpCanvasOrient(orientPath, co) &&
                     !co.isDefault()) {
                     int phi = co.rot;
                     int dRot; bool dFlip;

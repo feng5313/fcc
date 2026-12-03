@@ -15,6 +15,7 @@
 
 #include "cache_paths.h"  // fccEnsureHiddenDir: .fcc_cache 目录隐藏属性
 #include "plugins/plugin_host.h"  // 多页页数查询(插件格式通用)
+#include "fcp_format.h"   // (#3002) 原生多页 .fcc 轻量页号列表(viewerPageList)
 
 #ifdef _WIN32
 #include <windows.h>
@@ -108,6 +109,24 @@ void ImageList::entryOobDiag(int idx) const {
                  idx, entries.size(), currentIdx);
 }
 
+// source 串 → (物理路径, 页号): "#pN" 只在扩展名之后且其后为纯数字才算页键
+// (文件名含 '#' 的普通条目/内嵌封面 "song.mp3#Cover 1" 不误判)。
+// 凡拿 source 串做文件IO/扩展名分派/文档探测处必须先剥离(声明见 image_list.h)。
+bool splitSourcePageKey(const std::string& source, std::string& realPath, int& page) {
+    realPath = source;
+    page = -1;
+    auto dot = source.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    auto hp = source.find("#p", dot);
+    if (hp == std::string::npos) return false;
+    size_t i = hp + 2;
+    while (i < source.size() && source[i] >= '0' && source[i] <= '9') i++;
+    if (i == hp + 2 || i != source.size()) return false;
+    page = atoi(source.c_str() + hp + 2);
+    realPath.resize(hp);
+    return true;
+}
+
 #ifdef _WIN32
 // Normalize for path equality: absolute, lowercase, '\\', no trailing slash.
 // (#2678) 纯词法归一(零文件系统访问) — 旧版 fs::weakly_canonical 逐组件stat:
@@ -129,69 +148,73 @@ static std::wstring normPathKey(const fs::path& p) {
 }
 
 // ---- 多页文件逐页虚拟条目 (#pN) ----
-// 多页插件格式文件在列表中展开为 N 个条目(path=物理路径, page=0..N-1),
-// 导航/预览条/信息栏全部按普通条目工作(零格式知识); 解码/缓存键由调用方
-// 以 "#pN" 后缀唯一化。页数查询结果按路径缓存(每文件只查一次插件)。
-static std::mutex s_pageCountMu;
-static std::unordered_map<std::string, int> s_pageCountCache;
+// 多页文件在列表中展开为 N 个条目(path=物理路径, page=真实页号), 导航/预览条/
+// 信息栏全部按普通条目工作(零格式知识); 解码/缓存键由调用方以 "#pN" 后缀唯一化。
+// 页号来源: 插件多页格式(PDF/TIFF…) = page_count → 0..N-1; 原生 .fcc(FCP容器)
+// = 图层归属属性 fcc_page(#2944, #3002风主令逐页看图) — 页号可含空洞, 列表按
+// 升序去重的真实页号展开(空洞=该页无层, 不存在条目)。
+// 查询结果按物理路径缓存(每文件只问一次)。
 
-static int pageCountForFile(const fs::path& p) {
-    std::string key = pathToUtf8(p);
-    {
-        std::lock_guard<std::mutex> lk(s_pageCountMu);
-        auto it = s_pageCountCache.find(key);
-        if (it != s_pageCountCache.end()) return it->second;
-    }
-    int n = 0;
-    try {
-        n = plugins().getPageCountForPath(key.c_str());
-    } catch (...) {
-        n = 0;
-    }
-    dbgPrint("[ImageList][pg] pageCountForFile: %s → %d\n", key.c_str(), n);
-    // 仅缓存成功结果: 失败(0, 如启动早期插件未就绪)允许重试
-    if (n > 0) {
-        std::lock_guard<std::mutex> lk(s_pageCountMu);
-        s_pageCountCache[key] = n;
-    }
-    return n;
+static std::string extLowerOf(const fs::path& p) {
+    std::string s = pathToUtf8(p.extension());
+    for (auto& c : s) c = (char)tolower((unsigned char)c);
+    return s;
 }
 
-// 展开一个物理文件到条目容器: 多页→N条(page=0..N-1), 普通→1条(page=-1)
+static std::mutex s_pageListMu;
+static std::unordered_map<std::string, std::vector<int>> s_pageListCache;
+
+// 该文件的逐页页号列表(升序); 空 = 普通单条目(非多页/无页结构/查询失败)。
+// 仅缓存非空结果(失败如启动早期插件未就绪 → 允许重试)。
+static std::vector<int> pageListForFile(const fs::path& p) {
+    std::string key = pathToUtf8(p);
+    {
+        std::lock_guard<std::mutex> lk(s_pageListMu);
+        auto it = s_pageListCache.find(key);
+        if (it != s_pageListCache.end()) return it->second;
+    }
+    extern bool isPluginImageFormat(const std::string& ext);
+    std::string ext = extLowerOf(p);
+    std::vector<int> pages;
+    try {
+        if (ext == ".fcc") {
+            fcp::viewerPageList(key, pages);
+        } else if (!ext.empty() && isPluginImageFormat(ext)) {
+            int n = plugins().getPageCountForPath(key.c_str());
+            for (int i = 0; i < n; i++) pages.push_back(i);
+        }
+    } catch (...) {
+        pages.clear();
+    }
+    dbgPrint("[ImageList][pg] pageListForFile: %s ext=[%s] pages=%zu\n",
+             key.c_str(), ext.c_str(), pages.size());
+    if (!pages.empty()) {
+        std::lock_guard<std::mutex> lk(s_pageListMu);
+        s_pageListCache[key] = pages;
+    }
+    return pages;
+}
+
+// 展开一个物理文件到条目容器: 多页→N条(page=真实页号), 普通→1条(page=-1)
 static void appendEntriesForFile(std::vector<ImageEntry>& outEntries,
                                   std::vector<std::string>& outSources,
                                   const fs::path& file) {
     std::error_code ec;
     fs::path abs = file.is_relative() ? fs::absolute(file, ec) : file;
     if (ec) abs = file;
-    int pages = 0;
-    {
-        extern bool isPluginImageFormat(const std::string& ext);
-        std::string ext;
-        {
-            std::string s = pathToUtf8(file.filename());
-            auto dot = s.find_last_of('.');
-            if (dot != std::string::npos) {
-                ext = s.substr(dot);
-                for (auto& c : ext) c = (char)tolower((unsigned char)c);
-            }
-        }
-        if (!ext.empty() && isPluginImageFormat(ext))
-            pages = pageCountForFile(file);
-        dbgPrint("[ImageList][pg] appendEntries: %s ext=[%s] isFmt=%d pages=%d\n",
-                 pathToUtf8(file.filename()).c_str(), ext.c_str(),
-                 (int)(!ext.empty() && isPluginImageFormat(ext)), pages);
-    }
-    if (pages >= 2) {
+    std::vector<int> pages = pageListForFile(file);
+    dbgPrint("[ImageList][pg] appendEntries: %s ext=[%s] pages=%zu\n",
+             pathToUtf8(file.filename()).c_str(), extLowerOf(file).c_str(), pages.size());
+    if (pages.size() >= 2) {
         std::string base = pathToUtf8(abs);
-        for (int i = 0; i < pages; i++) {
+        for (int pg : pages) {
             ImageEntry e;
             e.path = file;
-            e.page = i;
+            e.page = pg;
             outEntries.push_back(std::move(e));
             // source 串带 #pN 页键: v.currentSource/旋转/翻转/缓存/纹理键逐页唯一,
-            // 同文件翻页不被"同图幂等"吞掉; 解码层剥后缀路由插件按页解码
-            outSources.push_back(base + "#p" + std::to_string(i));
+            // 同文件翻页不被"同图幂等"吞掉; 解码层剥后缀按页取内容
+            outSources.push_back(base + "#p" + std::to_string(pg));
         }
     } else {
         ImageEntry e;
@@ -719,25 +742,13 @@ bool ImageList::applyPaths(const std::vector<fs::path>& paths) {
         newKeys.push_back(std::move(key));
     };
 
-    // 多页插件格式文件展开为逐页条目; 普通文件单条目(page=-1)
+    // 多页文件(插件格式/原生.fcc)展开为逐页条目; 普通文件单条目(page=-1)
     for (const auto& p : paths) {
-        int pages = 0;
-        {
-            extern bool isPluginImageFormat(const std::string& ext);
-            std::string s = pathToUtf8(p.filename());
-            auto dot = s.find_last_of('.');
-            if (dot != std::string::npos) {
-                std::string ext = s.substr(dot);
-                for (auto& c : ext) c = (char)tolower((unsigned char)c);
-                if (!ext.empty() && isPluginImageFormat(ext))
-                    pages = pageCountForFile(p);
-                dbgPrint("[ImageList][pg] applyPaths expand: %s ext=[%s] isFmt=%d pages=%d\n",
-                         pathToUtf8(p.filename()).c_str(), ext.c_str(),
-                         (int)(!ext.empty() && isPluginImageFormat(ext)), pages);
-            }
-        }
-        if (pages >= 2) {
-            for (int i = 0; i < pages; i++) appendOne(p, i);
+        std::vector<int> pages = pageListForFile(p);
+        dbgPrint("[ImageList][pg] applyPaths expand: %s ext=[%s] pages=%zu\n",
+                 pathToUtf8(p.filename()).c_str(), extLowerOf(p).c_str(), pages.size());
+        if (pages.size() >= 2) {
+            for (int pg : pages) appendOne(p, pg);
         } else {
             appendOne(p, -1);
         }

@@ -585,7 +585,7 @@ static bool hasAttr(const std::string& tag, const char* key) {
 // ============================================================================
 static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outDoc,
                              bool strictFcp, bool onlyFirstAnimFrame = false,
-                             bool keepImageNative = false) {
+                             bool keepImageNative = false, int pageFilter = -1) {
     outDoc = FcpDocument{};
     if (!data || size < 22) return false;
 
@@ -673,6 +673,14 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             rl.tag = std::move(tag);
             rl.src = extractAttr(rl.tag, "src");
             if (rl.src.empty()) continue;
+            // (#3002风主令) 逐页解码: 归属其他页(fcc_page≠pageFilter)的层直接跳过 —
+            // 连尺寸探测要的整层字节解压也不做(公共层 page<0 恒保留)。多页文档
+            // 看图/预览条按页出图的成本 = 该页图层数, 不再是全档图层数。
+            if (pageFilter >= 0) {
+                auto pgAttr = extractAttr(rl.tag, "fcc_page");
+                int lp = pgAttr.empty() ? -1 : std::atoi(pgAttr.c_str());
+                if (lp >= 0 && lp != pageFilter) continue;
+            }
             int fi = zipFindFile(entries, rl.src);
             if (fi < 0) continue;
             auto imgBytes = zipExtractFile(data, size, entries[fi]);
@@ -1071,8 +1079,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
 }
 
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
-              bool onlyFirstAnimFrame, bool keepImageNative) {
-    return parseLayeredImpl(data, size, outDoc, true, onlyFirstAnimFrame, keepImageNative);
+              bool onlyFirstAnimFrame, bool keepImageNative, int pageFilter) {
+    return parseLayeredImpl(data, size, outDoc, true, onlyFirstAnimFrame,
+                            keepImageNative, pageFilter);
 }
 
 bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
@@ -1102,10 +1111,11 @@ static bool readFileBytesImpl(const std::string& path, std::vector<uint8_t>& byt
 }
 
 bool loadFcp(const std::string& path, FcpDocument& outDoc,
-             bool onlyFirstAnimFrame, bool keepImageNative) {
+             bool onlyFirstAnimFrame, bool keepImageNative, int pageFilter) {
     std::vector<uint8_t> bytes;
     if (!readFileBytesImpl(path, bytes)) return false;
-    return parseFcp(bytes.data(), bytes.size(), outDoc, onlyFirstAnimFrame, keepImageNative);
+    return parseFcp(bytes.data(), bytes.size(), outDoc, onlyFirstAnimFrame,
+                    keepImageNative, pageFilter);
 }
 
 bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc) {
@@ -2109,6 +2119,148 @@ bool loadFcpCanvasOrient(const std::string& path, FcpCanvasOrient& out) {
     out.flipH = hasAttr(imgTag, "fcc_canvas_flip_h");
     out.flipV = hasAttr(imgTag, "fcc_canvas_flip_v");
     return true;
+}
+
+// ============================================================================
+// (#3002风主令) 多页 .fcc 看图导航 — 轻量页结构查询(fcc_page 图层归属)
+// 整档读对数百MB PDF派生工程=数十ms~秒级, 而目录扫描逐文件都要问页数(主线程
+// applyPaths) → 只定点读尾部中央目录 + stack.xml, 零全档读取/零像素解码。
+// ============================================================================
+static FILE* openFileRbImpl(const std::string& path) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return nullptr;
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    return _wfopen(wpath.c_str(), L"rb");
+#else
+    return fopen(path.c_str(), "rb");
+#endif
+}
+
+static bool seekReadImpl(FILE* f, uint64_t off, size_t len, std::vector<uint8_t>& buf) {
+#ifdef _WIN32
+    if (_fseeki64(f, (__int64)off, SEEK_SET) != 0) return false;
+#else
+    if (fseeko(f, (off_t)off, SEEK_SET) != 0) return false;
+#endif
+    buf.resize(len);
+    return len == 0 || fread(buf.data(), 1, len, f) == len;
+}
+
+// ZIP 定点读单个条目: 中央目录项给的是文件内绝对偏移 → 读局部头+数据段后交
+// zipExtractFile(STORED直取/DEFLATE stb zlib)。localHeaderOffset 改写为0使其
+// 在局部缓冲上工作。
+static bool readZipEntryAt(FILE* f, const ZipFileEntry& e, std::vector<uint8_t>& out) {
+    std::vector<uint8_t> hdr;
+    if (!seekReadImpl(f, e.localHeaderOffset, 30, hdr) || hdr.size() < 30) return false;
+    if (hdr[0] != 0x50 || hdr[1] != 0x4b || hdr[2] != 0x03 || hdr[3] != 0x04) return false;
+    auto rd16h = [&](size_t p) -> uint16_t { return (uint16_t)(hdr[p] | (hdr[p + 1] << 8)); };
+    size_t total = 30 + rd16h(26) + rd16h(28) + e.compressedSize;
+    std::vector<uint8_t> chunk;
+    if (!seekReadImpl(f, e.localHeaderOffset, total, chunk)) return false;
+    ZipFileEntry local = e;
+    local.localHeaderOffset = 0;
+    out = zipExtractFile(chunk.data(), chunk.size(), local);
+    return !out.empty();
+}
+
+bool viewerPageList(const std::string& path, std::vector<int>& outPages) {
+    outPages.clear();
+    FILE* raw = openFileRbImpl(path);
+    if (!raw) return false;
+    std::unique_ptr<FILE, decltype(&fclose)> guard(raw, fclose);
+
+#ifdef _WIN32
+    if (_fseeki64(raw, 0, SEEK_END) != 0) return false;
+    long long sz = _ftelli64(raw);
+#else
+    if (fseeko(raw, 0, SEEK_END) != 0) return false;
+    off_t sz = ftello(raw);
+#endif
+    if (sz < 22) return false;
+    auto rd16 = [](const uint8_t* p) -> uint16_t { return (uint16_t)(p[0] | (p[1] << 8)); };
+    auto rd32 = [](const uint8_t* p) -> uint32_t {
+        return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24));
+    };
+
+    // 尾部窗口(128KB)覆盖数千条中央目录; EOCD起点落在窗口外时按真实范围重读一次
+    const size_t kTailCap = 128 * 1024;
+    uint64_t base = ((uint64_t)sz > kTailCap) ? (uint64_t)sz - kTailCap : 0;
+    std::vector<ZipFileEntry> entries;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        std::vector<uint8_t> buf;
+        if (!seekReadImpl(raw, base, (size_t)((uint64_t)sz - base), buf)) return false;
+        size_t eocd = (size_t)-1;
+        for (size_t i = buf.size() - 22 + 1; i-- > 0;) {
+            if (buf[i] == 0x50 && buf[i + 1] == 0x4b && buf[i + 2] == 0x05 &&
+                buf[i + 3] == 0x06) { eocd = i; break; }
+        }
+        if (eocd == (size_t)-1) return false;
+        uint32_t cdOff = rd32(buf.data() + eocd + 16);
+        if (cdOff < base) {
+            if ((uint64_t)sz - cdOff > 8u * 1024 * 1024) return false;  // 超大ZIP不展开逐页
+            base = cdOff;
+            continue;
+        }
+        uint16_t num = rd16(buf.data() + eocd + 10);
+        size_t pos = (size_t)(cdOff - base);
+        for (uint16_t i = 0; i < num && pos + 46 <= buf.size(); i++) {
+            if (buf[pos] != 0x50 || buf[pos + 1] != 0x4b || buf[pos + 2] != 0x01 ||
+                buf[pos + 3] != 0x02) break;
+            ZipFileEntry e;
+            e.compressionMethod = rd16(buf.data() + pos + 10);
+            e.crc32_val = rd32(buf.data() + pos + 16);
+            e.compressedSize = rd32(buf.data() + pos + 20);
+            e.uncompressedSize = rd32(buf.data() + pos + 24);
+            uint16_t nameLen = rd16(buf.data() + pos + 28);
+            uint16_t extraLen = rd16(buf.data() + pos + 30);
+            uint16_t commentLen = rd16(buf.data() + pos + 32);
+            e.localHeaderOffset = rd32(buf.data() + pos + 42);
+            if (pos + 46 + nameLen <= buf.size())
+                e.name.assign((const char*)(buf.data() + pos + 46), nameLen);
+            entries.push_back(std::move(e));
+            pos += 46 + nameLen + extraLen + commentLen;
+        }
+        break;
+    }
+    if (entries.empty()) return false;
+
+    // 只认 FCP 容器(ora 无页结构)
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return false;
+    std::vector<uint8_t> mtb;
+    if (!readZipEntryAt(raw, entries[mtIdx], mtb)) return false;
+    if (std::string(mtb.begin(), mtb.end()) != kMimetype) return false;
+
+    int sIdx = zipFindFile(entries, "stack.xml");
+    if (sIdx < 0) return false;
+    std::vector<uint8_t> xb;
+    if (!readZipEntryAt(raw, entries[sIdx], xb)) return false;
+    std::string stackXml(xb.begin(), xb.end());
+
+    // 动画文档不展开逐页: 帧≠页, 播放由 FcpAnimPlayer 接管(判据同 isAnimatedFile)
+    auto imgPos = stackXml.find("<image");
+    if (imgPos == std::string::npos) return false;
+    std::string imgHead = stackXml.substr(imgPos, std::min<size_t>(256, stackXml.size() - imgPos));
+    if (imgHead.find("fcc_anim=\"1\"") != std::string::npos) return false;
+
+    size_t searchPos = 0;
+    while (true) {
+        auto layerPos = stackXml.find("<layer", searchPos);
+        if (layerPos == std::string::npos) break;
+        auto layerEnd = stackXml.find("/>", layerPos);
+        if (layerEnd == std::string::npos) break;
+        std::string tag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
+        searchPos = layerEnd + 2;
+        auto pg = extractAttr(tag, "fcc_page");
+        if (pg.empty()) continue;
+        int p = std::atoi(pg.c_str());
+        if (p >= 0) outPages.push_back(p);
+    }
+    std::sort(outPages.begin(), outPages.end());
+    outPages.erase(std::unique(outPages.begin(), outPages.end()), outPages.end());
+    return !outPages.empty();
 }
 
 // 替换FCP内嵌metadata.json并重写文件 — 零像素解码, 其余条目原样保留

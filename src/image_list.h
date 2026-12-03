@@ -28,6 +28,12 @@ struct ImageEntry {
     int page = -1;
 };
 
+// (#3002风主令) source 串 → (物理路径, 页号): 多页虚拟条目的 source = 物理路径 +
+// "#pN"(N=0-based真实页号)。凡用 source 做文件IO/扩展名分派/文档探测(解码、动画
+// 探测、元数据读取、画布标记读取)必须先剥离页键, 否则路径打不开/扩展名误判。
+// 返回 true=含页键(page>=0); false=普通条目(realPath=source, page=-1)。
+bool splitSourcePageKey(const std::string& source, std::string& realPath, int& page);
+
 class ImageList {
 public:
     ImageList();

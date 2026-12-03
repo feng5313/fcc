@@ -1893,7 +1893,7 @@ static void layerStratumKeep(const Layer& l, std::vector<int>& keep) {
     if (l.pageBgStratum) return;
     if (l.isTextLayer) {
         for (const auto& it : l.textItems) {
-            if (!fccedit::textItemUnedited(it)) continue;
+            if (!fccedit::textItemInkUnedited(it)) continue;   // (#2983-R8) 渲染墨迹口径
             for (const auto& r : it.srcRuns)
                 if (r.objIndex >= 0) keep.push_back(r.objIndex);
         }
@@ -1935,32 +1935,62 @@ static bool layerStratumFresh(const Layer& l) {
     return sig == l.stratumContentSig;   // 原样在位(未挖洞)
 }
 
-// (#2983-R6) 从 pristine 快照重建挖洞 stratum: 本层已编辑且旧对象在已载集中的项,
-// 其原文框区域清零(旧墨消失), 编辑项新文本由 bakeTextItems 叠加承载。每次 keep
+// (#2983-R6/R8) 从 pristine 快照重建挖洞 stratum: 本层已编辑且旧对象在已载集中的项,
+// 其**自身墨迹**清零(旧墨消失), 编辑项新文本由 bakeTextItems 叠加承载。每次 keep
 // sig 变化全量重建 → 撤销项自动还原(不再被洞遮没), 无逐帧累积误差。
+// (#2983-R8) 挖洞口径 = 该项原文的宿主墨迹掩码(3x3邻域), 而非原矩形框: 提取项
+// bbox 在密集段落中相互交叠, 矩形挖洞会误伤相邻项笔画(半擦除=观感"文字大小异常
+// 变化/渲染重影", 收割跳回=全层闪烁) — 掩码只清该项自己的墨。
 static void stratumReholeFromPristine(Layer& l, EditorContext& ctx, uint64_t sig) {
     if (l.stratumPristine.size() != l.stratumRgba.size())
         l.stratumPristine = l.stratumRgba;
     l.stratumRgba = l.stratumPristine;
+    const int W = ctx.canvasW, H = ctx.canvasH;
+    if (W <= 0 || H <= 0) { l.stratumHoledSig = sig; l.stratumTexDirty = true; return; }
+    static std::vector<uint8_t> s_holeMask;   // 复用(bakeTextItems 内部先 memset 清零)
+    if (s_holeMask.size() != (size_t)W * H * 4)
+        s_holeMask.assign((size_t)W * H * 4, 0);
     for (const auto& it : l.textItems) {
-        if (it.srcRuns.empty() || fccedit::textItemUnedited(it)) continue;
+        if (it.srcRuns.empty() || fccedit::textItemInkUnedited(it)) continue;   // (#2983-R8) 墨迹口径
         bool inLoaded = false;
         for (const auto& r : it.srcRuns)
             if (std::find(l.stratumKeepLoaded.begin(), l.stratumKeepLoaded.end(),
                           r.objIndex) != l.stratumKeepLoaded.end()) { inLoaded = true; break; }
         if (!inLoaded) continue;   // 旧墨不在已载 stratum(本就不画): 无需洞
-        int x0 = (int)(it.srcX0 * ctx.canvasW);
-        int y0 = (int)(it.srcY0 * ctx.canvasH);
-        int x1 = (int)std::ceil((it.srcX0 + it.srcW0) * ctx.canvasW);
-        int y1 = (int)std::ceil((it.srcY0 + it.srcH0) * ctx.canvasH);
+        // 该项原文墨迹掩码: 提取基线(原框/原文/原字号/原锚)烘焙一次
+        {
+            std::vector<fccedit::TextItem> tmp(1, it);
+            tmp[0].x = it.srcX0; tmp[0].y = it.srcY0;
+            tmp[0].w = it.srcW0; tmp[0].h = it.srcH0;
+            tmp[0].text = it.baseText;        // 提取基线文本(=pristine 里的旧墨)
+            tmp[0].originHash = 0;            // 强制烘焙(未编辑态会被 bakeTextItems 跳过)
+            fccedit::bakeTextItems(tmp, s_holeMask.data(), W, H, nullptr);
+        }
+        const uint8_t* M = s_holeMask.data();
+        int x0 = (int)(it.srcX0 * W) - 3;
+        int y0 = (int)(it.srcY0 * H) - 3;
+        int x1 = (int)std::ceil((it.srcX0 + it.srcW0) * W) + 3;
+        int y1 = (int)std::ceil((it.srcY0 + it.srcH0) * H) + 3;
         if (x0 < 0) x0 = 0;
         if (y0 < 0) y0 = 0;
-        if (x1 > ctx.canvasW) x1 = ctx.canvasW;
-        if (y1 > ctx.canvasH) y1 = ctx.canvasH;
-        if (x1 <= x0 || y1 <= y0) continue;
-        for (int y = y0; y < y1; y++)
-            memset(l.stratumRgba.data() + ((size_t)y * ctx.canvasW + x0) * 4,
-                   0, (size_t)(x1 - x0) * 4);
+        if (x1 > W) x1 = W;
+        if (y1 > H) y1 = H;
+        for (int y = y0; y < y1; y++) {
+            uint8_t* row = l.stratumRgba.data() + (size_t)y * W * 4;
+            for (int x = x0; x < x1; x++) {
+                bool ink = false;
+                for (int dy = -1; dy <= 1 && !ink; dy++) {
+                    const int yy = y + dy;
+                    if (yy < 0 || yy >= H) continue;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        const int xx = x + dx;
+                        if (xx < 0 || xx >= W) continue;
+                        if (M[((size_t)yy * W + xx) * 4 + 3] > 8) { ink = true; break; }
+                    }
+                }
+                if (ink) std::memset(row + (size_t)x * 4, 0, 4);
+            }
+        }
     }
     l.stratumHoledSig = sig;
     l.stratumTexDirty = true;
@@ -2060,6 +2090,7 @@ static void editorStratumSyncPage(EditorContext& ctx, int page) {
 }
 
 // 每帧轻量对账: 显示页 + 多页同显(visible 非显示页)
+static void editorStratumFocusPrefetch(EditorContext& ctx);   // (#2983-R8) 定义在后
 void editorStratumSync() {
     auto& ctx = g_ctx;
     if (!ctx.pageMode()) return;
@@ -2070,6 +2101,55 @@ void editorStratumSync() {
         const int lp = l->page >= 0 ? l->page : ctx.pdfEditPage;
         if (lp != dp && lp >= 0) editorStratumSyncPage(ctx, lp);
     }
+    editorStratumFocusPrefetch(ctx);
+}
+
+// (#2983-R8) 聚焦预取: 焦点项尚未编辑时, 后台预渲染"该项被剔除后的层 stratum"
+// (与真实键击后的请求同 URL → 同插件磁盘缓存键, 结果丢弃只暖缓存)。首键击 keep
+// 收缩 → sync 发同集请求即磁盘命中 → 收割毫秒级到达, 冷渲染 200~800ms 的
+// 近似帧窗口(挖洞帧)缩到 1~2 帧。风主#15187 "全文本图层闪烁/重影"的冷收割根治。
+namespace {
+std::atomic<bool> s_pfBusy{false};
+uint32_t s_pfHist = 0;
+int s_pfItem = -1;
+uint64_t s_pfSig = 0;
+}
+static void editorStratumFocusPrefetch(EditorContext& ctx) {
+    const int fl = ctx.textParams.focusLayer, fi = ctx.textParams.focusItem;
+    if (fl < 0 || fl >= (int)ctx.layers.size() || fi < 0) { s_pfSig = 0; return; }
+    Layer* l = ctx.layers[fl].get();
+    if (!l || !l->isTextLayer || fi >= (int)l->textItems.size() ||
+        ctx.pdfEditSource.empty() || !l->visible) { s_pfSig = 0; return; }
+    if (!layerOnDisplayPage(ctx, l)) return;   // 非显示页不预取(#14960 资源纪律)
+    const fccedit::TextItem& it = l->textItems[fi];
+    if (it.srcRuns.empty() || !fccedit::textItemInkUnedited(it)) return;  // 已编辑: 管线自会请求
+    std::vector<int> keep;
+    layerStratumKeep(*l, keep);
+    std::set<int> rm;
+    for (const auto& r : it.srcRuns)
+        if (r.objIndex >= 0) rm.insert(r.objIndex);
+    std::vector<int> kp;
+    for (int v : keep)
+        if (!rm.count(v)) kp.push_back(v);
+    const uint64_t sig = stratumKeepSig(kp);
+    if (s_pfHist == l->histId && s_pfItem == fi && s_pfSig == sig) return;   // 该状态已预取
+    if (s_pfBusy.load()) return;   // 预取在飞: 下帧重试
+    const int page = l->page >= 0 ? l->page : ctx.pdfEditPage;
+    if (page < 0) return;
+    std::string csv;
+    for (size_t i = 0; i < kp.size(); i++) {
+        if (i) csv += ",";
+        csv += std::to_string(kp[i]);
+    }
+    std::string req = ctx.pdfEditSource + "#bs" + std::to_string(page) + ":" + csv;
+    s_pfHist = l->histId; s_pfItem = fi; s_pfSig = sig;
+    s_pfBusy.store(true);
+    std::thread([req = std::move(req)]() {
+        char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
+        if (res) free(res);
+        s_pfBusy.store(false);
+    }).detach();
+    dbgPrint("[editor] (#2983-R8) 聚焦预取 stratum: %s\n", csv.c_str());
 }
 
 // 换文档/退出编辑: 弃用管线立即复位(不等待在飞插件渲染)。
@@ -2118,6 +2198,8 @@ bool pollStratumRequests() {
         if (!l || !layerIsStratumTarget(*l)) {
             // 层已删除/结构变化: 丢弃(下次 sync 按新 keepSig 对账)
         } else if (png.empty()) {
+            dbgPrint("[editor] (#2983-R8诊断) stratum请求空结果: hist=%u keepN=%zu\n",
+                     hist, ctx.stratumReqKeep.size());
             ctx.stratumFailed.insert(stratumKeepSig(ctx.stratumReqKeep));  // 同集不重试
         } else {
             std::vector<uint8_t> fdata;
@@ -2132,11 +2214,22 @@ bool pollStratumRequests() {
                     resizeRgbaBilinear(rgba, lw, lh, l->stratumRgba, ctx.canvasW, ctx.canvasH);
                 // (#15112修) 记录像素实际承载的 keep sig(新鲜度判定的数据源)
                 l->stratumContentSig = stratumKeepSig(ctx.stratumReqKeep);
-                // (#2983-R6) 新像素=精确承载请求集: 洞与 pristine 作废(旧墨本就不含
-                // 编辑项), 记录已载对象集供子集容差判定
-                l->stratumKeepLoaded = ctx.stratumReqKeep;
-                l->stratumHoledSig = 0;
-                std::vector<uint8_t>().swap(l->stratumPristine);
+                // (#2983-R8) pristine 保留策略: pristine=该层覆盖更全的原样渲染快照,
+                // 供 keep 回涨(撤销/删尾部空白)时从快照逐位即时还原(免全量烘焙
+                // 闪烁)。本次收割集 ⊇ 已载集 → 升级基准(pristine 作废, 下次挖洞
+                // 从当前更全的精确渲染重取); 收割集为子集(键入收缩) → 保留旧快照。
+                {
+                    std::set<int> nw(ctx.stratumReqKeep.begin(), ctx.stratumReqKeep.end());
+                    std::set<int> od(l->stratumKeepLoaded.begin(), l->stratumKeepLoaded.end());
+                    bool nwCoversOd = true;
+                    for (int v : od)
+                        if (!nw.count(v)) { nwCoversOd = false; break; }
+                    l->stratumHoledSig = 0;
+                    if (l->stratumPristine.empty() || nwCoversOd) {
+                        l->stratumKeepLoaded = ctx.stratumReqKeep;
+                        std::vector<uint8_t>().swap(l->stratumPristine);
+                    }
+                }
                 l->stratumTexDirty = true;
                 ctx.compositeDirty = true;
                 ctx.markSceneDirtyFull();
@@ -4234,6 +4327,14 @@ bool enterEditor(const std::string& sourcePath) {
     auto& ctx = g_ctx;
     if (sourcePath.empty() || sourcePath == "__embedded__") return false;
 
+    // (#3002风主令) 看图多页 .fcc 逐页条目(source = 物理路径 + "#pN")进编辑:
+    // 工程是同一个物理文件 → 剥页键后再载入(否则 loadFcp 打不开带后缀路径),
+    // 页号记为入口页(载入完成独显该页, PDF派生工程覆盖存档 pdf_page 走惰性提取)。
+    std::string cleanPath;
+    int entryPage = -1;
+    splitSourcePageKey(sourcePath, cleanPath, entryPage);
+    ctx.viewerEntryPage = entryPage;
+
     // 关闭所有其他弹出框/面板，避免与编辑器UI冲突
     closeSettings();
     closePhysicsParams();
@@ -4280,14 +4381,14 @@ bool enterEditor(const std::string& sourcePath) {
         if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
         s_compositeTex = 0;
     }
-    ctx.sourceImagePath = sourcePath;
+    ctx.sourceImagePath = cleanPath;
     // (#2944) 新文档进入编辑: 页归属状态复位(fcp 载入分支按工程 metadata 重设)
     ctx.pdfEditPage = -1;
     ctx.pdfSourcePages = 0;
     ctx.insertedAnchors.clear();
     ctx.active = true;
     ctx.inputMode = InputMode::MouseTouch;
-    ctx.pendingImagePath = sourcePath;
+    ctx.pendingImagePath = cleanPath;
     ctx.baseFullPending = false;   // (#2678风主令·进入即时) 新图重置底图全量补齐状态
     // 设置曲线override: 编辑器使用独立的曲线集, 与物体区域曲线分离
     editorEnterCurveMode();
@@ -4776,6 +4877,9 @@ bool ensureEditorInitialized() {
                                     for (size_t i = lb; i < rb; i++) if (meta[i] == '{') np++;
                             }
                             ctx.pdfEditPage = ep >= 0 ? ep : 0;
+                            // (#3002风主令) 从看图逐页条目进入: 入口页=所看页(覆盖存档
+                            // pdf_page — 惰性背景提取/独显页/新建归宿统一跟随入口页)
+                            if (ctx.viewerEntryPage >= 0) ctx.pdfEditPage = ctx.viewerEntryPage;
                             ctx.pdfSourcePages = std::max(np, ctx.pdfEditPage + 1);
                             {
                                 auto es = meta.find("\"fcc_edit_source\"");
@@ -5482,6 +5586,18 @@ bool ensureEditorInitialized() {
                         // 其余页折叠仅显缩略图), 与"默认只加载显示当前页"语义一致;
                         // 用户之后手动开多页 visible 保持不变(直到下次显示页切换)。
                         ctx.setDisplayPageExclusive(ctx.pdfEditPage);
+                    } else if (ctx.viewerEntryPage >= 0 && ctx.hasPageStructure()) {
+                        // (#3002风主令) 普通多页工程(无PDF源)从看图逐页条目进入:
+                        // 与页归属工程同语义 —— 改选入口页图层组最上层 + 独显该页
+                        // (否则进编辑画面=栈序首个页组, 与看图所见页不一致)
+                        for (int i = (int)ctx.layers.size() - 1; i >= 0; i--) {
+                            if (ctx.layers[i] && ctx.layers[i]->page == ctx.viewerEntryPage) {
+                                ctx.activeLayerIdx = i;
+                                ctx.multiSelectIndices = {i};
+                                break;
+                            }
+                        }
+                        ctx.setDisplayPageExclusive(ctx.viewerEntryPage);
                     }
                     ctx.compositeDirty = true;
                     dbgPrint("[editor] loaded ora: %s %dx%d %zu layers (krita=%d)\n", path.c_str(), canvasW, canvasH, ctx.layers.size(), isKritaFormat ? 1 : 0);
@@ -6067,6 +6183,21 @@ void exitEditor() {
         // showImage 走正常异步 quick 解码管线(enqueueQuickDecode), 参数应用
         // 时序不变(isEditorActive()=false 在本函数已置)。
         invalidateTexture(ctx.sourceImagePath);
+        // (#3002风主令) 多页 .fcc 逐页条目: 纹理缓存与FCP图层缓存按完整 source
+        // (含 "#pN" 页键)键入 → 同文档全部页条目都要失效, 否则退出编辑后看图
+        // 沿用编辑前纹理, #2834 交接代数检查永不满足(画面被交接FB长期覆盖)。
+        {
+            auto& vimg = g_viewer.images;
+            const std::string& base = ctx.sourceImagePath;
+            for (int i = 0, n = (int)vimg.size(); i < n; i++) {
+                const std::string& s = vimg.source(i);
+                if (s.size() > base.size() && s.compare(0, base.size(), base) == 0 &&
+                    s[base.size()] == '#') {
+                    invalidateTexture(s);
+                    fcp::invalidateFcpLayerCache(s);
+                }
+            }
+        }
         // 保存退出瞬间的viewer显示参数 (showImage/calcBaseSize会重算baseW/scale导致跳变)
         float exitScale = g_viewer.scale;
         float exitOffX = g_viewer.offsetX;
@@ -9482,6 +9613,28 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->stratumTex,
                                           stMvp, l->opacity, 0, 0, 0, false);
             if (!l->isTextLayer) continue;   // 图像层: stratum=唯一显示源
+        } else if (l->isTextLayer) {
+            // (#2983-R8诊断) 文本层走非stratum帧(只画bake=已编辑项): 状态翻转时记录
+            // (供定位"全文本图层闪烁"类问题; 稳定重复态不刷屏)
+            static std::unordered_map<uint32_t, uint64_t> s_lastNf;
+            std::vector<int> keep;
+            layerStratumKeep(*l, keep);
+            const uint64_t st = stratumKeepSig(keep) ^ (l->stratumContentSig * 0x9E3779B97F4A7C15ULL) ^
+                                (l->stratumHoledSig * 0xC2B2AE3D27D4EB4FULL) ^
+                                ((uint64_t)l->stratumRgba.size() << 20) ^
+                                ((uint64_t)l->stratumKeepLoaded.size() << 40) ^
+                                ((uint64_t)(l->stratumTex ? 1 : 0) << 62);
+            uint64_t& last = s_lastNf[l->histId];
+            if (last != st) {
+                last = st;
+                dbgPrint("[editor] (#2983-R8) 非stratum帧: %s sig=%llx content=%llx holed=%llx "
+                         "rgbaEmpty=%d loadedEmpty=%d tex=%d\n",
+                         l->name.c_str(), (unsigned long long)stratumKeepSig(keep),
+                         (unsigned long long)l->stratumContentSig,
+                         (unsigned long long)l->stratumHoledSig,
+                         (int)l->stratumRgba.empty(), (int)l->stratumKeepLoaded.empty(),
+                         l->stratumTex ? 1 : 0);
+            }
         }
         render::TexHandle showTex = (render::TexHandle)l->texHandle;
         if (!showTex || showTex == render::INVALID_TEX) continue;

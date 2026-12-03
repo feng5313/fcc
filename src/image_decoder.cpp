@@ -1346,7 +1346,14 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
     if (path.substr(0, 10) == "embedded:/")
         return result;
 
-    fs::path fp = utf8ToPath(path);
+    // (#3002风主令) 多页虚拟条目: source = 物理路径 + "#pN"。文件IO/扩展名分派一律
+    // 用剥离后的物理路径; 页号交 FCP 逐页解码(归属其他页的层连像素都不解压),
+    // 图层缓存仍以完整 source 为键(逐页独立条目, 与 renderer 侧取用同键)。
+    std::string physPath;
+    int page = -1;
+    splitSourcePageKey(path, physPath, page);
+
+    fs::path fp = utf8ToPath(physPath);
     // 音视频不是可解码图: 禁止整文件读入。
     // 视频缩略图由 thumbWorker → libmpv vp_video_thumbnail，不经过此函数。
     if (ImageList::isMusicFile(fp) || ImageList::isVideoFile(fp))
@@ -1398,7 +1405,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
     }
     // AVIF: libavif+libaom 解码（不依赖 WIC/系统 AV1 扩展）
     if (ext == ".avif") {
-        auto fdata_avif = readFileBytes(path);
+        auto fdata_avif = readFileBytes(physPath);
         PixelData r = decodeAVIFFromMemory(fdata_avif.data(), fdata_avif.size());
         if (r.pixels) {
             dbgPrint("[解码] AVIF: %dx%d (%s)\n", r.w, r.h, path.c_str());
@@ -1435,13 +1442,14 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
     // OpenRaster (.ora): ZIP包, 提取 mergedimage.png 解码
     // fcc自身保存的ora不含mergedimage.png(省空间), 需从stack.xml合成图层
     if (ext == ".ora" || ext == ".fcc") {
-        auto fdata_ora = readFileBytes(path);
+        auto fdata_ora = readFileBytes(physPath);
         if (fdata_ora.empty()) return result;
         // FCP 格式: mimetype=image/x-fcp, 图层为webp/png, 走专用合成器
         // (静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
         if (ext == ".fcc") {
             fcp::FcpDocument doc;
-            if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true)) {
+            // (#3002) page>=0 = 逐页条目 → 只解析该页+公共层
+            if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true, false, page)) {
                 std::vector<uint8_t> composited;
                 // fcpEffects: 缩略图/封面等无GPU产出需CPU效果链起效(#2790);
                 // 看图侧=false(原始像素, GPU逐层起效 #2746)
@@ -1785,7 +1793,12 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
 // ============================================================================
 PixelData decodeFile(const std::string& path) {
     PixelData result;
-    fs::path fp = utf8ToPath(path);
+    // (#3002) 多页虚拟条目 source 带 "#pN" 页键: 扩展名分派/文件IO一律用物理路径,
+    // 逐页合成经 decodeFileDownsampled(原 source, 内部按页过滤)。
+    std::string physPath;
+    int page = -1;
+    splitSourcePageKey(path, physPath, page);
+    fs::path fp = utf8ToPath(physPath);
     std::string ext = fp.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 

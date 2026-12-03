@@ -222,12 +222,25 @@ struct FcpDocument {
 //   播放器渐进解码路径传 false = 全部帧)。默认 false = 全部帧
 // keepImageNative: true = fcc_img(PDF图像对象)层保持原生尺寸+offX/offY 不画布化
 //   (#2960 增量页片段并入编辑器, 与 editor.cpp 全量载入同摆放口径)。默认 false
+// pageFilter: >=0 = (#3002 看图逐页)只解析归属该页(fcc_page==pageFilter)与公共
+//   (无页归属)图层, 其他页连像素都不解压; -1 = 全部层(原行为)。
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
-              bool onlyFirstAnimFrame = false, bool keepImageNative = false);
+              bool onlyFirstAnimFrame = false, bool keepImageNative = false,
+              int pageFilter = -1);
 
-// 从文件解析 FCP (onlyFirstAnimFrame/keepImageNative 语义同 parseFcp)
+// 从文件解析 FCP (onlyFirstAnimFrame/keepImageNative/pageFilter 语义同 parseFcp)
 bool loadFcp(const std::string& path, FcpDocument& outDoc,
-             bool onlyFirstAnimFrame = false, bool keepImageNative = false);
+             bool onlyFirstAnimFrame = false, bool keepImageNative = false,
+             int pageFilter = -1);
+
+// ============================================================================
+// (#3002风主令) 多页 .fcc 看图导航 — 轻量页结构查询(与插件多页格式同机制)
+// 页号来自图层归属属性 fcc_page(#2944)。只读 ZIP 中央目录 + stack.xml,
+// 零全档读取/零像素解码 → 目录扫描期逐文件统计必须毫秒级(大档数百MB)。
+// outPages=升序去重页号。返回 false/空 = 非FCP、无页结构、动画文档(帧≠页,
+// 由FcpAnimPlayer接管, 不做逐页展开)。
+// ============================================================================
+bool viewerPageList(const std::string& path, std::vector<int>& outPages);
 
 // ============================================================================
 // 解析 ORA 或 FCP（图层保留转码用: ora→fcp 不压扁多层结构）

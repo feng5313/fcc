@@ -714,6 +714,9 @@ struct EditorContext {
     // Layer.page=-1 的层在页归属文档中视为归属 pdfEditPage(载入时统一标注)。
     int pdfEditPage = -1;
     int pdfSourcePages = 0;
+    // (#3002风主令) 看图逐页条目(source 含 "#pN")进编辑的入口页(0-based, -1=普通
+    // 条目)。工程文件本身按物理路径载入, 此页号驱动载入完成后独显/归宿该页。
+    int viewerEntryPage = -1;
     // (#15065/#15080) 待切换显示页: 页行点击无层页(PDF源未加载页)时发起惰性
     // 背景渲染请求后记录目标页; 渲染帧检测该页层出现(收割建层)即切换显示页。
     int pendingDisplayPage = -1;

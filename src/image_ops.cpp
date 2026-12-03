@@ -175,7 +175,11 @@ bool imageOpsToggleFcpAudioPause() {
 // 按fcp动画状态置fcpAudioAnimMode — 动画→视频面板控制, 非动画→音乐面板控制
 static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     if (fcpPath.empty()) return false;
-    std::string ext = fcpPath;
+    // (#3002) 逐页条目 source 含 "#pN": 音频元数据是文档级条目, 按物理路径读取
+    std::string docPath;
+    int page = -1;
+    splitSourcePageKey(fcpPath, docPath, page);
+    std::string ext = docPath;
     auto dot = ext.find_last_of('.');
     if (dot == std::string::npos) return false;
     ext = ext.substr(dot);
@@ -184,13 +188,13 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     // 判定fcp动画模式 — 必须与isAnimatedFile一致(检查<image fcc_anim="1">)
     // 仅检查layer级fcc_anim_frame不够: 单帧静态图也可能带该属性(如bf.fcc),
     // 导致fcpAudioAnimMode误置true→文件级audio被跳过且帧音频永不触发(播放器未启动)
-    g_viewer.fcpAudioAnimMode = FcpAnimPlayer::isAnimatedFile(fcpPath);
+    g_viewer.fcpAudioAnimMode = FcpAnimPlayer::isAnimatedFile(docPath);
     // 零像素解码读取元数据条目(先查有无audio, mpv未就绪也可先判定)
     // 动画fcp不自动播文件级audio — 帧级audio由播放器帧切换触发
     // (imageOpsPlayFrameAudio), 文件级也播会和帧音频双轨冲突; 但fcpAudioAnimMode
     // 已置位(面板分发依赖), 视频面板对帧音频管线照常可控
     std::vector<fcp::FcpMetadataItem> items;
-    if (!fcp::loadFcpMetadataItems(fcpPath, items)) return false;
+    if (!fcp::loadFcpMetadataItems(docPath, items)) return false;
     const fcp::FcpMetadataItem* audio = nullptr;
     for (auto& it : items) if (it.isAudio()) { audio = &it; break; }
     if (!audio || audio->data.empty()) return false;
