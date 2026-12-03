@@ -2869,8 +2869,8 @@ static HoverPresetParams s_hoverPresetParams;
 static int s_hoveredShape = -1;
 static HoverPresetParams s_hoverShapeParams;
 
-// (#2996风主令#15220/#15222) 画笔/橡皮"大小"参数域: 最小100, 最大=画布较长边的30%
-// (向下取整到整像素, 严格不超过该比例; 极小画布保底100)
+// (#2996风主令#15220/#15233) 画笔/橡皮"大小"上限: =画布较长边的30%向下取整到整像素
+// (严格不超过该比例), 该上限本身最小为100(极小画布保底); 参数范围下限恒为0
 static float editorBrushSizeMax(const EditorContext& ctx){
     float dim=(float)(std::max)(1,(std::max)(ctx.canvasW,ctx.canvasH));
     return (std::max)(100.f,(float)std::floor(dim*0.3f));
@@ -6195,48 +6195,48 @@ static void renderLeftPanel(){
         const float swGap=uiPx(2.f);           // 色块间隙(紧密, 原口径)
         const float csCap=uiPx(26.f);          // 边长上限(超宽面板保底)
         float fgLeftShift=uiPx(13.3f);         // 前景块相对背景块基准左移(原20px×2/3口径)
-        const float palGap=uiPx(3.f);          // 色板网格右缘↔前景块左缘间隔(维持原值)
+        const float palGap=uiPx(6.f);          // (#15222追加) 色板网格右缘↔前景块左缘间隔=原3px+3px
         float csActual=csCap, paletteH=rows*csCap+(rows-1)*swGap;
         float cbSz=0.f, overlap=0.f, cbX=0.f, gridW=0.f;
-        // 求解: 网格铺满色板区+方块组右对齐+间隔3px; ratio=方块边长相对色板高度
+        // 求解: 网格铺满色板区+方块组右对齐+与色板间隔palGap; r=方块边长/色板高度。
+        // (#15222追加) r=0.604 ⇒ 前景块顶边与3行色板顶、背景块底边与色板底上下精确对齐
+        // (组总高=cbSz+垂直错位=palH), 同时保持上午形态错位比例(水平0.603/垂直0.655边长,
+        // 小幅重叠1/4); 左移量=水平错位-重叠=0.352边长, 随边长收敛
         auto solve=[&](float r){
             csActual=csCap; paletteH=rows*csCap+(rows-1)*swGap;
             for(int iter=0;iter<8;iter++){
                 cbSz=paletteH*r;
                 overlap=cbSz*0.25f;
-                cbX=availW-cbSz-overlap;                 // 背景块右下角右对齐容器右缘(-3px)
+                cbX=availW-cbSz-overlap;                 // 背景块右缘右对齐容器(-3px)
                 gridW=(cbX-fgLeftShift)-palGap;
                 csActual=(std::max)(uiPx(6.f),(std::min)(csCap,(gridW-(cols-1)*swGap)/(float)cols));
                 paletteH=rows*csActual+(rows-1)*swGap;
             }
             return cbSz;
         };
-        // 背景块底边对齐色板底; 前景/交换箭头相对关系不变
-        float cbRef=solve(0.604f);      // 参照: 原口径(左移13.3/ratio0.604)收敛边长
-        fgLeftShift*=0.9f;              // (#15222追加) 方块组再减10%: 左移量等比缩小
-        float r=0.604f*0.9f;            // 目标边长=参照的90%
-        for(int outer=0;outer<6&&cbRef>0.f;outer++){
-            float got=solve(r);
-            if(got<=0.f)break;
-            r*=(0.9f*cbRef)/got;                 // 乘法修正命中目标(耦合求解收敛)
+        for(int outer=0;outer<4;outer++){
+            fgLeftShift=(std::max)(uiPx(2.f),solve(0.604f)*0.352f);
         }
-        solve(r);
+        solve(0.604f);
 
         ImDrawList*dl=ImGui::GetWindowDrawList();
         ImVec2 gridStart=ImGui::GetCursorScreenPos();
 
-        // 调色板绘制
+        // 调色板绘制 (#15222: 布局求解值为非整像素, 逐块取整对齐像素——半像素边缘会被
+        // ImGui抗锯齿糊化, 原版边长恰为整数22故清晰; 此处保持网格整体位置不变)
         for(int i=0;i<nSwatch;i++){
             int col=i%cols,row=i/cols;
             float x=gridStart.x+col*(csActual+swGap),y=gridStart.y+row*(csActual+swGap);
+            ImVec2 mn{(float)std::floorf(x+0.5f),(float)std::floorf(y+0.5f)};
+            ImVec2 mx{(float)std::floorf(x+csActual+0.5f),(float)std::floorf(y+csActual+0.5f)};
             const uint8_t* sw=&s_palette[i*4];
             ImU32 pc=IM_COL32(sw[0],sw[1],sw[2],sw[3]);
-            dl->AddRectFilled({x,y},{x+csActual,y+csActual},pc,2.f);
-            dl->AddRect({x,y},{x+csActual,y+csActual},IM_COL32(60,60,70,200),2.f,1.f,0);
+            dl->AddRectFilled(mn,mx,pc,2.f);
+            dl->AddRect(mn,mx,IM_COL32(60,60,70,200),2.f,1.f,0);
             // InvisibleButton per swatch
-            ImGui::SetCursorScreenPos({x,y});
+            ImGui::SetCursorScreenPos(mn);
             ImGui::PushID(i);
-            ImGui::InvisibleButton("##sw",ImVec2(csActual,csActual));
+            ImGui::InvisibleButton("##sw",ImVec2(mx.x-mn.x,mx.y-mn.y));
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){
                 memcpy(ctx.brush.color,sw,4);
             }
@@ -6247,15 +6247,17 @@ static void renderLeftPanel(){
             ImGui::PopID();
         }
 
-        // 右侧重叠色块: 前景(左上) 背景(右下), 重叠1/4 (#2996: 整体×2/3等比缩小,
-        // 相对位置/重叠幅度/右对齐不变) — 背景方块右下角对齐容器底边与右缘
+        // 右侧重叠色块: 前景(左上) 背景(右下) 小幅重叠1/4 (#15222追加: 前景顶边/背景底边
+        // 与3行预定义色板区上下对齐; 错位比例同上午形态), 背景块右缘对齐容器右缘(availW-3px)
         float cbXa=gridStart.x+cbX;
         float cbY=gridStart.y;
-        float containerBottom=gridStart.y+paletteH;
-        ImVec2 fgMin={cbXa-fgLeftShift,cbY};
-        ImVec2 fgMax={cbXa-fgLeftShift+cbSz,cbY+cbSz};
-        ImVec2 bgMax={cbXa+cbSz+overlap-uiPx(3.f), containerBottom};
-        ImVec2 bgMin={bgMax.x-cbSz, bgMax.y-cbSz};
+        float containerBottom=gridStart.y+paletteH;   // 色板区底边(#15222: 背景块与之对齐)
+        // 整像素对齐(同上, 防半像素AA发虚)
+        auto pxf=[](float v){return (float)std::floorf(v+0.5f);};
+        ImVec2 fgMin={pxf(cbXa-fgLeftShift),pxf(cbY)};
+        ImVec2 fgMax={pxf(cbXa-fgLeftShift+cbSz),pxf(cbY+cbSz)};
+        ImVec2 bgMax={pxf(cbXa+cbSz+overlap-uiPx(3.f)), pxf(containerBottom)};
+        ImVec2 bgMin={pxf(bgMax.x-cbSz), pxf(bgMax.y-cbSz)};
         ImU32 grayFrameCol=IM_COL32(120,120,130,200);
         ImU32 fgCol=IM_COL32(ctx.brush.color[0],ctx.brush.color[1],ctx.brush.color[2],ctx.brush.color[3]);
         ImU32 bgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
@@ -6272,14 +6274,14 @@ static void renderLeftPanel(){
         // 前景色可点区域(不与背景色重叠的部分)
         ImGui::SetCursorScreenPos(fgMin);
         ImGui::PushID("##fgColorBlock");
-        ImGui::InvisibleButton("##fgcb",ImVec2(cbSz,cbSz));
+        ImGui::InvisibleButton("##fgcb",ImVec2(fgMax.x-fgMin.x,fgMax.y-fgMin.y));
         if(ImGui::IsItemHovered())uiTip("%s",_("前景色"));
         bool fgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
         ImGui::PopID();
         // 背景色可点区域
         ImGui::SetCursorScreenPos(bgMin);
         ImGui::PushID("##bgColorBlock");
-        ImGui::InvisibleButton("##bgcb",ImVec2(cbSz,cbSz));
+        ImGui::InvisibleButton("##bgcb",ImVec2(bgMax.x-bgMin.x,bgMax.y-bgMin.y));
         if(ImGui::IsItemHovered())uiTip("%s",_("背景色"));
         bool bgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
         ImGui::PopID();
@@ -6406,17 +6408,18 @@ static void renderLeftPanel(){
             ImGui::EndDisabled();
         }
         ImGui::Separator();
-        // (#2996风主令) "大小"参数域随画布分辨率自动设定: 最小100, 最大=画布较长边的
-        // 30%(取整为100的整数倍); 画笔与橡皮共用同一动态域, 越界值(旧持久化/预设)归整
+        // (#2996风主令#15220/#15233) "大小"参数域: 下限0; 上限随画布分辨率自动设定=
+        // 画布较长边的30%(向下取整到像素, 严格不超出), 且该上限最小为100(极小画布保底)。
+        // 画笔与橡皮共用同一动态域, 越界值(旧持久化/RPC/预设)每帧归整入域。
         float szMax=editorBrushSizeMax(ctx);
-        *pSize=std::clamp(*pSize,100.f,szMax);
+        *pSize=std::clamp(*pSize,0.f,szMax);
         if(er){
-            sliderRow("##es",pSize,100.f,szMax,_("大小"));
+            sliderRow("##es",pSize,0.f,szMax,_("大小"));
             sliderRow("##eh",pHardness,0,1,_("硬度"));
             sliderRow("##eop",pOpacity,0.01f,1,_("透明度"));
         }else{
-            // (#2830/#2996) 画笔大小100~画布动态上限(两位小数显示, 微调步进按量程自动
-            // 对齐10幂); 透明度0~1.0
+            // (#2830/#2996) 画笔大小0~画布动态上限(两位小数显示, 微调步进按量程自动对齐10幂);
+            // 透明度0~1.0
             auto brushSlider=[](const char*id,float*v,float mn,float mx,
                                 const char* label,float step){
                 uisl::Opts o;
@@ -6430,8 +6433,8 @@ static void renderLeftPanel(){
                 if(res.dragDone)s_bindSnapPending=true;
                 return changed;
             };
-            if(brushSlider("##bs",pSize,100.f,szMax,_("大小"),0.f))
-                *pSize=std::clamp(*pSize,100.f,szMax);
+            if(brushSlider("##bs",pSize,0.f,szMax,_("大小"),0.f))
+                *pSize=std::clamp(*pSize,0.f,szMax);
             if(brushSlider("##bh",pHardness,0.f,1.f,_("硬度"),0.f))
                 *pHardness=std::clamp(*pHardness,0.f,1.f);
             if(brushSlider("##bop",pOpacity,0.f,1.f,_("透明度"),0.f)){
@@ -6490,21 +6493,21 @@ static void renderLeftPanel(){
             // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
             // 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
             // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
-            // (#2996) 大小参数域改为[100,画布较长边30%], 默认尺寸同步放大为≥100的可分辨梯度
-            // 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
+            // (#2996: 大小范围下限为0, 上限随画布分辨率; 预设尺寸保持细→粗原梯度,
+            // 超出当前上限时应用时归整) 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
             static const Preset defaultPresets[12]={
-                {100,0.98f, 1.0f, 0},  // 铅笔: 极细极硬(域下限)
-                {150,0.95f, 1.0f, 0},  // 硬笔: 细硬
-                {250,0.8f, 1.0f, 0},   // 钢笔: 中硬
-                {400,0.5f, 1.0f, 0},   // 马克笔: 中粗中柔
-                {600,0.3f, 0.9f, 0},   // 水彩: 粗柔半透
-                {900,0.2f, 0.7f, 0},   // 大刷: 超粗超柔
-                {300,0.6f, 0.8f, 1},   // 斜条: 中等斜
-                {550,0.9f, 1.0f, 1},   // 扁刷: 粗斜硬
-                {350,0.3f, 0.3f, 2},   // 喷枪: 中等喷洒
-                {800,0.15f,0.2f, 2},   // 大喷: 粗喷低密度
-                {260,0.5f, 0.6f, 3},   // 粉笔: 中等颗粒
-                {700,0.85f,0.9f, 3},   // 油画: 粗颗粒高密度
+                {2, 0.98f, 1.0f, 0},   // 铅笔: 极细极硬
+                {5, 0.95f, 1.0f, 0},   // 硬笔: 细硬
+                {12,0.8f, 1.0f, 0},    // 钢笔: 中硬
+                {25,0.5f, 1.0f, 0},    // 马克笔: 中粗中柔
+                {40,0.3f, 0.9f, 0},    // 水彩: 粗柔半透
+                {60,0.2f, 0.7f, 0},    // 大刷: 超粗超柔
+                {15,0.6f, 0.8f, 1},    // 斜条: 中等斜
+                {30,0.9f, 1.0f, 1},    // 扁刷: 粗斜硬
+                {25,0.3f, 0.3f, 2},    // 喷枪: 中等喷洒
+                {50,0.15f,0.2f, 2},    // 大喷: 粗喷低密度
+                {18,0.5f, 0.6f, 3},    // 粉笔: 中等颗粒
+                {35,0.85f,0.9f, 3},    // 油画: 粗颗粒高密度
             };
             // 可变预设(从持久化加载或使用默认)
             static Preset presets[12];
@@ -6567,9 +6570,9 @@ static void renderLeftPanel(){
                 }
                 // 边框
                 dl->AddRect(mn,mx,IM_COL32(100,100,110,180),4.f,1.f,0);
-                // 左键: 应用预设到当前画笔 (#2996: 大小归整入当前画布动态域)
+                // 左键: 应用预设到当前画笔 (#2996: 大小归整入当前画布动态域[0,上限])
                 if(plclk){
-                    ctx.brush.size=std::clamp(presets[i].sz,100.f,szMax);
+                    ctx.brush.size=std::clamp(presets[i].sz,0.f,szMax);
                     ctx.brush.hardness=presets[i].hd;
                     ctx.brush.opacity=presets[i].op;
                     // (#14072-5) 同步前景色alpha=预设透明度(维持#14072-8
