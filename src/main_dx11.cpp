@@ -8249,7 +8249,11 @@ static int mainImpl(int argc, char** argv) {
                 }
                 dx11ocean::setParticleOverlay(
                     (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr, false,
-                    partOX, partOY, partOW, partOH);
+                    partOX, partOY, partOW, partOH,
+                    // #2990 直绘层(水上粒子)一并传入 → 海洋PS按occupancy梯度
+                    // 在浮体轮廓周画接触泡沫环 (Godot depth-difference 等价)
+                    (s_particleTex && !s_noPart) ? dx11GetTextureSRV(s_particleTex)
+                                                 : nullptr);
             }
 
             // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:

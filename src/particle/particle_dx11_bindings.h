@@ -66,6 +66,9 @@ enum SrvSlot {
                            //   =vbBase|-1/位图/数/wMin; B行[64+type]=4偏移)
     kTSlotNormal   = 22,  // StructuredBuffer<int> [512] #2662 槽→器物法线槽
                            //   (-1=无; fs_particle_mesh uSlotNormal, render/E)
+    kTHullParams   = 23,  // StructuredBuffer<float4> [64*256] #2990 变体浮力船体
+                           //   hull=(rx,yMin,yMax,rz) 局部单位包围盒(setMeshData
+                           //   展平时按变体区间计算; cs_physics c2 块体浮力消费)
     // ---- 纹理: t = 32 + 原GL纹理单元 ----
     kTexFirst      = 32,
     kTAtlas        = 32,  // Texture2DArray 图集 (GL u0, render/E)

@@ -52,6 +52,7 @@ cbuffer CB : register(b0) {
 #define partFlip    r14.w
 #define partOrig    r15.xy
 #define partSize    r15.zw
+#define aboveOn     r25.w   // #2990 粒子直绘层overlay在场(接触沫环)
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
@@ -129,6 +130,7 @@ Texture2D rippleTex : register(t2);   // 交互波高度场 (RG32F: R=height, �
 Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景遮挡水面)
 Texture2D histTex   : register(t4);   // 历史帧 (#9642-5: 上一帧全特效画面, SSR反射源)
 Texture2D partTex   : register(t5);   // 粒子overlay (#9657: 折射底部水下粒子/鱼群)
+Texture2D partAboveTex : register(t14);  // #2990 粒子直绘层(水上) — 物体接触沫环 occupancy
 Texture2D worleyTex : register(t6);   // worley图集 (#9656二轮: 泡沫形态/演化)
 Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (#2100: 级联0/1)
 Texture2DArray fftNormTex : register(t8);  // FFT 法线图 xy=梯度 z=Jxx w=泡沫场 (#2100)
@@ -752,6 +754,38 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     }
     float foam = saturate(crest + rainFoam);
     foam *= crestFade;
+
+    // ── #2990 物体接触泡沫环 (Godot-Foam-Water 深度差泡沫等价) ──
+    // 漂浮器物轮廓同时占直绘层(水上部分)与折射overlay(水下部分) → 轮廓横跨
+    // 水线; 海洋像素上取两层 occupancy 的邻域 spread = 接触边环, ×近水面
+    // 衰减 ×泡沫噪声破碎 → 物体四周水面起沫 (旧版只在物体自身像素内有水线
+    // 带, 水面上无沫环 = "贴纸浮在水上"观感根因)。
+    if (aboveOn > 0.5) {
+        float nearS = saturate(1.0 - dpt * screenSize.y / 26.0);
+        if (nearS > 0.001) {
+            float2 spc = imageUVToScreenUV(iuv) * screenSize;
+            float2 puvC = (spc - partOrig) / max(partSize, float2(1.0, 1.0));
+            if (puvC.x > -0.06 && puvC.x < 1.06 && puvC.y > -0.06 && puvC.y < 1.06) {
+                if (partFlip > 0.5) puvC.y = 1.0 - puvC.y;
+                float2 exU = float2(4.0 / max(partSize.x, 1.0),
+                                    4.0 / max(partSize.y, 1.0));
+                float oL = partAboveTex.Sample(samp, saturate(puvC - float2(exU.x, 0))).a
+                         + partTex.Sample(samp, saturate(puvC - float2(exU.x, 0))).a;
+                float oR = partAboveTex.Sample(samp, saturate(puvC + float2(exU.x, 0))).a
+                         + partTex.Sample(samp, saturate(puvC + float2(exU.x, 0))).a;
+                float oT = partAboveTex.Sample(samp, saturate(puvC + float2(0, exU.y))).a
+                         + partTex.Sample(samp, saturate(puvC + float2(0, exU.y))).a;
+                float oB = partAboveTex.Sample(samp, saturate(puvC - float2(0, exU.y))).a
+                         + partTex.Sample(samp, saturate(puvC - float2(0, exU.y))).a;
+                float spread = max(max(oL, oR), max(oT, oB))
+                             - min(min(oL, oR), min(oT, oB));
+                float ring = saturate(spread * 1.8);
+                float edgeN = smoothstep(0.34, 0.76, skFbm2(
+                    xzW * 7.0 - windXZ * time * 0.06 + puvC * 0.15, 2, 2.4, 0.55));
+                foam = saturate(foam + ring * nearS * (0.40 + 0.60 * edgeN) * foamK);
+            }
+        }
+    }
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F);

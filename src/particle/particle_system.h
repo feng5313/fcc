@@ -1021,6 +1021,9 @@ public:
     void killEmitterParticles(const std::vector<int>& ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
+    // #2990 变体浮力船体包围盒 (t23) — 创建/上传 (数据源 hullParams_)
+    void ensureHullBuffer();
+    void uploadHullParamsDX();
     // (#2654风主令·按需) 本帧活跃发射器实际采样的atlas槽集 — 指定变体=单槽,
     // 随机模式=该类型变体域全部槽。供纹理管理器上传门过滤(未用到的槽不上传)。
     void collectAtlasSlots(std::vector<int>& out) const;
@@ -1653,6 +1656,7 @@ private:
         bool csSkinTried = false;
         Buf atlasPages;  // int[512] t14 (槽→页号; render消费, 子任务E)
         Buf slotNormal;  // int[512] t22 #2662 (槽→器物法线槽; render消费)
+        Buf hullParams;  // float4[64*256] t23 #2990 (变体浮力船体包围盒; cs_physics消费)
 
         // ---- 常量缓冲 (b0=Env; b1=各shader Params, 结构见 bindings 2C) ----
         ID3D11Buffer* cbEnv = nullptr;           // b0 (EnvParams, 832B)
@@ -2143,6 +2147,11 @@ private:
     float variantParams_[kMaxParticleTypes * kMaxVariantsPerType * 4 * 4] =
         {};  // 4×vec4/变体(+user通道); 64类型×256变体
     std::atomic<bool> variantDirty_{false};
+    // === #2990 per-variant 浮力船体包围盒 (t23 SRV, float4[type*256+variant]) ===
+    // hull=(rx,yMin,yMax,rz) — 局部单位域(mesh顶点×size×screenScale=px);
+    // setMeshData展平时按变体区间计算, 块体浮力按真实几何排水/吃水。
+    float hullParams_[kMaxParticleTypes * kMaxVariantsPerType * 4] = {};
+    std::atomic<bool> hullDirty_{true};
     std::atomic<bool> lastReloadOk_{true};  // shader热重载(含Lua注入)编译状态
     mutable std::mutex reloadErrMu_;        // 编译错误串互斥(GL线程写/HTTP线程读)
     std::string lastReloadError_;           // 最近编译失败infoLog(空=无错)

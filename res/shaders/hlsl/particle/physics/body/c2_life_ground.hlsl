@@ -115,6 +115,13 @@
             // 浮力版让它们落水漂浮+涟漪=高频波纹乱闪, 需回归老版直死)
             bool flBeach = (type <= 3u && p.extra2.x > 0.5
                             && spC.x > groundY - 150.0);
+            // #2990 漂浮器物远场: 与叶族同款豁免 — 已入水物体漂到远场水线
+            // 跌破屏底时不按陆地落地(否则mid-water突然坠屏底=跳变), 钳屏底
+            // 继续随波; 深跌(>150px)=真岸带走陆地链。
+            if(!flBeach && p.extra2.x > 0.5
+               && uTypeDensityAt(min(uint(p.typeColor.x), 63u)) > 0.0
+               && spC.x > groundY - 150.0)
+                flBeach = true;
             if(spC.x > groundY || flBeach){   // 水线在屏底上方才成为地板
                 overWater = true;
                 floorYW = max(spC.x, groundY);
@@ -155,6 +162,22 @@
             if(rhoBV > 0.05) buoyRhoT = rhoBV;
         }
     }
+    // === #2990 船体几何(t23变体包围盒, 局部单位域 = rx,yMin,yMax,rz) ===
+    // 吃水/排水按真实mesh尺寸(瓶子/木箱/球各不相同); 无表(导入模型等)回退
+    // 单位盒等效(≈旧球近似, 零回归)。竖直投影含pitch/roll, 与VS旋转链同源。
+    float hullScalePx = max(size * screenScale, 1.0);
+    float4 hullB = float4(0.5, -0.5, 0.5, 0.5);
+    if(buoyRhoT > 0.0){
+        uint tyHB = min(uint(p.typeColor.x), 63u);
+        int tbHB = uTexBaseAt((int)tyHB);
+        if(tbHB >= 0){
+            uint vvHB = uint(clamp(p.typeColor.y - float(tbHB), 0.0, 255.0));
+            float4 hT = hullOf(tyHB, vvHB);
+            if(hT.z > hT.y) hullB = hT;
+        }
+    }
+    float3 hullVB = hullVertBox(hullB, hullScalePx, p.extra2.y, roll);
+    float hullBottom = posScr.y + hullVB.x - hullVB.y;   // 物体最低点(屏幕px)
     // === #2605 器物碎裂(#12304重做/#12349修复): 破损滑条(vfxB)≥0.999 →
     // 母体分裂为真实切割碎片(per-variant mesh自动切割, CPU splitArtifactMesh) ===
     // #12349风主三则修复:
@@ -301,7 +324,8 @@
     } else if(pos.y < floorY
               || (type <= 3u && p.extra2.x > 0.5 && overWater)
               || (buoyRhoT > 0.0 && overWater
-                  && posScr.y < floorYW + size * 2.5)) {
+                  && hullBottom < floorYW
+                     + max(hullVB.y * 1.5, size * screenScale))) {
         // 雪雹家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
         uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
         // 陨石爆裂(陆地/水面同链): 水面在波线上爆+大波纹, 陆地在屏底爆
@@ -604,77 +628,73 @@
                 vel.xz *= max(0.0, 1.0 - 4.0*dt);
                 vel = float3(0.0, 0.0, 0.0);
             } else if(buoyRhoT > 0.0){
-                // === #2412 3D物体块体浮力 (register_type{density=ρ}声明) ===
-                // 球近似排水 V_sub=πh²(3r-h)/3 → a=g·(V_sub/V_full)/ρ 沿波面
-                // 法线(浮力方向=贴浪倾斜); 水阻力(线性+二次·浸没比)+随流
-                // 拖拽+附加质量; ρ<1上浮(木0.6) /=1悬浮 />1沉没(石2.7)。
-                // 沉没物水下地板=groundY(屏幕底): 沉底停驻。空中段(sFrac=0)
-                // 自然回落通用物理(重力/风/气动)。状态=vel/pos 槽(零新增)。
+                // === #2990 船体浮力 (真实mesh包围盒排水 + 足迹平均波面 + 姿态随波) ===
+                // 取代 #2412 球近似: 浸没比=物体实际底部/顶部↔局部波面占比,
+                // 平衡终态 u=ρ ⇒ 吃水=ρ×船高(木半浸/瓷全沉, 各器物各不相同);
+                // 足迹5点平均波面=空间低通(滤除短于船体的FFT细节波/涟漪 — 旧版
+                // 大物体忠实跟随毛细波乱跳根因); 姿态向平均波面坡度扶正(大物
+                // 迟钝)+风致微摇, roll经rotation.x由VS beh17/18消费。
+                // 水阻力(线性+二次·浸没比, #12359口径)/随流拖拽/附加质量同库。
                 float pxPerM_B = uCollision2.x
                                / max(cos(surfPitchC) * surfDM
                                      * uOceanAlignB.y, 1e-3);
                 float2 iuvB = posScr * uOceanAlignC.xy + uOceanAlignC.zw;
-                float4 bs = buoySurfState(iuvB, pxPerM_B);
-                float waterYB = floorYW + bs.x;   // 波面真实高度(无效=平面水线)
-                float2 nB = (bs.w > 0.5) ? float2(bs.y, bs.z) : float2(0.0, 0.0);
+                float halfVH = max(hullVB.y, 1.0);
+                float tapPx = max(hullB.x * hullScalePx, halfVH * 0.6);
+                float4 hsB = buoyHullSurf(iuvB, tapPx * uOceanAlignC.xy, pxPerM_B);
+                float waterYB = floorYW + (hsB.w > 0.5 ? hsB.x : 0.0);
+                float2 nB = (hsB.w > 0.5) ? float2(hsB.g, hsB.b) : float2(0.0, 0.0);
                 // #11328 远场法线防护: 512²图远行量化+岸坡截断 → 法线可病态
-                // 近水平(nUpY<0.3浮力被侧倾困水底); 钮水平幅度≤0.6(nUpY≥0.8)
+                // 近水平(nUpY<0.3浮力被侧倾困水底); 水平幅度钳≤0.6(nUpY≥0.8)
                 float nBL = length(nB);
                 if(nBL > 0.6) nB = nB * (0.6 / nBL);
-                float rPx = max(size * 0.5, 1.0);
-                float rM = rPx / pxPerM_B;
-                float subM = (waterYB - posScr.y) / pxPerM_B;  // 中心水下深度m
-                // 相对水速: 流速(流向屏幕x px/s + 深度z px/s; 随波模式=波速
-                // ×0.5同叶族driftMul语义; 深度分量÷A.z m/px — 与叶族vel.z同
-                // 式**不乘pxPerM**, 多乘=量纲爆炸漂出水面域) + 波面垂直速度
-                // #11328 风主令: 不自建FFT计算流程 — vFlow垂直分量0
-                // (浮力/扶正/阻力已完整, 波面起伏由waterYB直接驱动)
-                float vWY = 0.0;
+                // 浸没比: 船体竖直跨度被局部波面覆盖的比例(底部↔顶部)
+                float uSub = clamp((waterYB - hullBottom) / max(hullVB.z, 1e-3),
+                                   0.0, 1.0);
+                // 相对水速: 流向屏幕x px/s + RT深度z px/s (随波模式×0.5同叶族
+                // driftMul语义; z分量÷A.z m/px不乘pxPerM — 量纲同叶族vel.z;
+                // #11328: RT深度z大=近, 世界+z=图顶=远 → 取负顺流)
                 float cFl = max(uOceanAlignD.z, 0.0)
                           * ((uOceanAlignD.w > 0.5) ? 1.0 : 0.5);
-                // #11328 远场漂移衰减: z分量用全局A.z换算恒定px/s, 远场RT深度
-                // px的物理米距巨大=漂移速度失真(物被推出水域); 局部pxPerM<3
-                // (远场)线性衰减到0 — 近场全速随流, 远场温和驻留
                 float driftFar = saturate((pxPerM_B - 1.0) * 0.5);
-                // #11328 顺流方向同叶族裁定: RT深度z大=近, 世界+z=图顶=远
-                // → z分量取负(与鱼系flowPx3.y=+D.y·图顶=远处同向)
-                float3 vFlow = float3(uOceanAlignD.x * cFl * pxPerM_B, vWY,
+                float3 vFlow = float3(uOceanAlignD.x * cFl * pxPerM_B, 0.0,
                                       -uOceanAlignD.y * cFl * driftFar
                                       / max(uOceanAlignA.z, 1e-6));
                 float nUpY = sqrt(max(1.0 - dot(nB, nB), 0.0));
-                float4 bf = buoyBodyForce(subM, rM, buoyRhoT, vel - vFlow,
+                float4 bf = buoyHullAccel(uSub, buoyRhoT, vel - vFlow,
                                           float3(nB.x, nUpY, nB.y));
                 if(bf.w > 0.0){
                     vel += bf.xyz * dt;
-                    // #11328 准静态扶正: 球冠浮力细节力可被气动阻力/波致
-                    // drag锁在全浸位(木块卡水下=风主实测沉底根因) — 浸没比
-                    // 偏差直接驱动垂直速度保证终态: 过浸(sFrac>ρ)持续上浮
-                    // 到半浸平衡, 浸没不足(重物)持续下沉到底; 与瞬时浮力
-                    // 方向一致不打架。
-                    vel.y += (bf.w - min(buoyRhoT, 1.0)) * 600.0 * dt;
-                    // 首次入水: 撞击衰减+涟漪事件(半径∝物体)
+                    // 平衡收敛保障(温和): 浸没比残差直驱垂直速度, 与浮力同向 —
+                    // 阻力+附加质量下残差收敛慢(低密度物卡深水/重物卡浅水)。
+                    vel.y += (min(buoyRhoT, 1.0) - uSub) * 200.0 * dt;
+                    // 首次入水: slamming衰减 + 随机朝向 + 涟漪(复用click/冰雹链)
                     if(p.extra2.x < 0.5){
-                        // #12359 入水slamming衰减(风主令: 碎片落水弹跳过高
-                        // 不符合现实): 水面冲击阶段水花飞溅+附加质量耗散
-                        // 大部分垂直动量(实心体入水速度保留~25%), 消除
-                        // "浮力弹簧场"下低密度物(木0.2全浸a=g/ρ=4900px/s²)
-                        // 近弹塑性回弹(出水速度≈入水速度)的蹦床观感。
+                        // #12359: 实心体入水速度保留~25%, 消低密度物蹦床回弹
                         vel.y *= 0.25;
-                        // #2605: mesh域(beh17/18)extra2.x/y兼任轨道yaw/pitch
-                        // — 原恒写1.0rad=全部物体同角硬跳变; 改写随机朝向
-                        // (值≥1保持"已入水"哨兵语义<c2块内<0.5判定),
-                        // 浮物入水倾倒姿态各异(瓶横躺/箱歪斜更真实)
+                        // #2605: extra2.x/y=轨道yaw/pitch (≥1保持已入水哨兵)
                         if(type == 17u || type == 18u){
                             p.extra2.x = 1.0 + frac(seed * 0.7331) * 6.2832;
                             p.extra2.y = (frac(seed * 0.3719) - 0.5) * 0.8;
                         } else {
                             p.extra2.x = 1.0;
                         }
-                        // #2605风主令: 落水激发水波完全复用鼠标click/冰雹
-                        // 参数链, radius/strength由CPU消费端(main_dx11
-                        // kind==2)镜像rp滑条覆写, GPU只传位置
                         waterEvent(iuvB, 0.0, 0.0, 2.0);
                     }
+                    // === #2990 姿态随波: 向平均波面坡度扶正 + 风致微摇 ===
+                    // roll(屏幕面侧倾)=波面法线x分量, pitch=法线深度分量;
+                    // 松弛速率∝1/船体尺度(大木箱迟钝/小碎片灵敏) — 浮体恢复
+                    // 力矩与惯性矩之比的准静态等价。
+                    float tiltK = clamp(9.0 / (1.0 + halfVH * 0.03), 0.8, 6.0);
+                    float swayR = sin(time * (0.7 + seedB * 0.5) + seed * 6.2832)
+                                * (0.012 + 0.05 * saturate(uOceanAlignB.w));
+                    float tgtR = -atan2(nB.x, max(nUpY, 0.25)) * 0.7 + swayR;
+                    float tgtP = atan2(nB.y, max(nUpY, 0.25)) * 0.7;
+                    roll += (tgtR - roll) * min(1.0, tiltK * dt);
+                    p.extra2.y += (tgtP - p.extra2.y) * min(1.0, tiltK * dt);
+                    rollVel = 0.0; pitchVel = 0.0;
+                    p.extra2.x += yawVel * dt;      // 残余转向惯性缓慢衰减
+                    yawVel *= max(0.0, 1.0 - 2.5 * dt);
                 }
                 // === #11328 风主令: 3D浮力物体真实边缘碰撞(不淡出) ===
                 // 物体随流漂到水面mask岸带(w<0.6): 取最近水点(BFS场一次
@@ -709,6 +729,9 @@
                     if(vel.y < 0.0) vel.y = 0.0;
                     vel.x *= max(0.0, 1.0 - 4.0 * dt);
                     vel.z *= max(0.0, 1.0 - 4.0 * dt);
+                    // #2990 沉底/离水: 姿态向水平收敛(躺底不再随波倾斜)
+                    roll += (0.0 - roll) * min(1.0, 3.0 * dt);
+                    p.extra2.y += (0.0 - p.extra2.y) * min(1.0, 3.0 * dt);
                 }
             } else if(type == 12u){
                 // #2713 风主令: 烟雾接触/低于海洋FFT 3D水面(烟雾空间域下界)

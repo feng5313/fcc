@@ -307,6 +307,8 @@ ID3D11ShaderResourceView* s_histSrv = nullptr;
 // 粒子overlay (#9657 折射底部水下粒子) — 主循环每帧注入, 不持有引用
 ID3D11ShaderResourceView* s_partSrv = nullptr;
 bool s_partFlip = false;
+// #2990 直绘层(水上粒子)overlay — 海洋PS按 occupancy 梯度画物体接触泡沫环
+ID3D11ShaderResourceView* s_partAboveSrv = nullptr;
 int s_partOX = 0, s_partOY = 0, s_partOW = 0, s_partOH = 0;
 int s_histW = 0, s_histH = 0;
 
@@ -1096,8 +1098,8 @@ void frame() {
                                           deformSrv,   // t11 布料变形场 (#2191)
                                           nullptr,     // t12 保留 (ps_ocean_up 专用槽)
                                            dx11sky::cloudTrailSrv(),   // t13 云轨迹交互场 (#2663)
-                                           nullptr,     // t14 (#2851 笔迹半径记录场已删; 槽占位保索引)
-                                            s_waterLutSrv,   // t15 水线LUT (#2795)
+                                            s_partAboveSrv,   // t14 #2990 粒子直绘层(物体接触沫环; null=默认黑不起沫)
+                                             s_waterLutSrv,   // t15 水线LUT (#2795)
                                             s_cloudShadSrv,   // t16 云影LUT (#2795)
                                             s_radLutSrv };    // t17 天空辐射LUT (#2795)
     cb.partFlip = s_partFlip ? 1.0f : 0.0f;   // r14.w: interop纹理翻转标记
@@ -1112,6 +1114,9 @@ void frame() {
         cb.partOrig[0] = cb.partOrig[1] = 0.0f;
         cb.partSize[0] = cb.partSize[1] = 0.0f;
     }
+    // #2990 r25.w: 粒子直绘层overlay在场 → 海洋PS按 occupancy 梯度画物体
+    // 接触泡沫环 (t14)。null/空矩形=0, shader端整段跳过。
+    cb.hgPad[1] = (s_partAboveSrv && s_partOW > 0 && s_partOH > 0) ? 1.0f : 0.0f;
     // r16~r18: FFT 级联 (#2100)
     cb.casc0[0] = ci0.uvScaleX; cb.casc0[1] = ci0.uvScaleY;
     cb.casc0[2] = ci0.dispScale; cb.casc0[3] = ci0.normScale;
@@ -1466,9 +1471,11 @@ void frame() {
 }
 
 void setParticleOverlay(void* srv, bool flipY,
-                        int ox, int oy, int ow, int oh) {   // #9657
+                        int ox, int oy, int ow, int oh,
+                        void* aboveSrv) {   // #9657; #2990 aboveSrv=直绘层(接触沫环)
     s_partSrv = (ID3D11ShaderResourceView*)srv;
     s_partFlip = flipY;
+    s_partAboveSrv = (ID3D11ShaderResourceView*)aboveSrv;
     s_partOX = ox; s_partOY = oy; s_partOW = ow; s_partOH = oh;
 }
 

@@ -89,4 +89,55 @@ float4 buoyBodyForce(float sub_m, float r_m, float rho,
     return float4(a, sFrac);
 }
 
+// ── #2990 船体几何浮力 (3D物体按真实mesh包围盒排水/吃水) ──
+// hull=(rx,yMin,yMax,rz) 局部单位域; scalePx = 粒子size×screenScale (mesh→屏幕px)。
+// 旋转链与VS beh17/18同源: Rx(pitch) → Ry(yaw)(不改竖直) → Rz(roll屏幕面)。
+// 出参: (竖直中心偏移px, 竖直半高px, 全高px) — 吃水线由物体实际底部/顶部决定。
+float3 hullVertBox(float4 hull, float scalePx, float pitR, float rollR) {
+    float hy = 0.5 * (hull.z - hull.y);
+    float yc = 0.5 * (hull.z + hull.y);
+    float ca = abs(cos(pitR)), sa = abs(sin(pitR));
+    float cr = abs(cos(rollR)), sr = abs(sin(rollR));
+    // VS序: v·Rx(pitch) → Ry(yaw,不改y) → Rz(roll屏幕面)
+    //   |y| ≤ (hy·|cp| + rz·|sp|)·|cr| + rx·|sr|
+    float halfV = (hy * ca + hull.w * sa) * cr + hull.x * sr;
+    // 盒中心像: Rx/Rz后的y = cp·cr·yc (带符号, 与VS mx/mz逐位同构; yaw不改y)
+    return float3(cos(pitR) * cos(rollR) * yc * scalePx,
+                  halfV * scalePx, 2.0 * halfV * scalePx);
+}
+
+// 跨船体足迹平均波面 (px域; 5 tap: 中心+四向±offUv)。
+// 物理: 浮体响应足迹上的平均水面 — 波长小于船体的毛细波/涟漪被空间低通滤除
+// (单点采样让大木箱忠实跟随FFT细节级联 = 漂浮乱跳根因)。
+// 出参: (波高px, 法线x, 法线z, valid)
+float4 buoyHullSurf(float2 iuv, float2 offUv, float pxPerM) {
+    float4 s0 = oceanSurfAt(iuv);
+    float4 s1 = oceanSurfAt(iuv + float2(offUv.x, 0.0));
+    float4 s2 = oceanSurfAt(iuv - float2(offUv.x, 0.0));
+    float4 s3 = oceanSurfAt(iuv + float2(0.0, offUv.y));
+    float4 s4 = oceanSurfAt(iuv - float2(0.0, offUv.y));
+    float h = 0.0, nx = 0.0, nz = 0.0, n = 0.0;
+    if (s0.w >= 0.0) { h += s0.r; nx += s0.g; nz += s0.b; n += 1.0; }
+    if (s1.w >= 0.0) { h += s1.r * 0.75; nx += s1.g * 0.75; nz += s1.b * 0.75; n += 0.75; }
+    if (s2.w >= 0.0) { h += s2.r * 0.75; nx += s2.g * 0.75; nz += s2.b * 0.75; n += 0.75; }
+    if (s3.w >= 0.0) { h += s3.r * 0.6; nx += s3.g * 0.6; nz += s3.b * 0.6; n += 0.6; }
+    if (s4.w >= 0.0) { h += s4.r * 0.6; nx += s4.g * 0.6; nz += s4.b * 0.6; n += 0.6; }
+    if (n <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    return float4(h / n * pxPerM, nx / n, nz / n, 1.0);
+}
+
+// 船体浮力加速度 (px/s²) + 浸没比 u。
+// u=水下体积分数(棱柱近似 V=u·V_full; 器物以箱/桶形态为主, 收尖体ρ>1自沉),
+// 平衡: a_buoy = g·u/ρ 沿波面法线 ⇒ 终态 u=ρ ⇒ 吃水 = ρ×船高(木半浸/瓷全沉)。
+// 阻力(浸没比加权线性+二次, #12359口径加倍防蹦床) + 附加质量。
+float4 buoyHullAccel(float uSub, float rho, float3 vRel_px, float3 nUp) {
+    if (uSub <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float aB = kBuoyG * uSub / max(rho, 0.05);
+    float vM = length(vRel_px);
+    float3 aDrag = -(vRel_px * (4.8 * uSub) + vRel_px * vM * (0.012 * uSub));
+    float3 a = nUp * aB + aDrag;
+    a /= (1.0 + 0.6 * uSub);   // 附加质量
+    return float4(a, uSub);
+}
+
 #endif // FCC_BUOYANCY_HLSL

@@ -839,6 +839,7 @@ void ParticleSystem::GPUResources::releaseAll() {
     meshVerts.release();
     meshInfo.release();
     meshVarOff.release();
+    hullParams.release();   // #2990 变体船体包围盒 t23
     for (int i = 0; i < kMaxParticleTypes; ++i) {
         skinGpu[i].nodes.release();
         skinGpu[i].meshes.release();
@@ -1197,6 +1198,9 @@ bool ParticleSystem::init(int maxParticles) {
     // buffer刚以initData=最新快照创建, 无需再上传(且init线程禁碰context
     // — uploadVariantParamsDX走updSub, 仅owner主线程可用); 直接清脏标。
     variantDirty_.exchange(false);
+    // ---- #2990 变体船体包围盒buffer(t23; mesh展平时填充, 此处只建空表) ----
+    ensureHullBuffer();
+    hullDirty_.exchange(false);
     // ---- 渲染目标(RGBA8+D24+鱼MRT; 子任务E消费) — 全分辨率(#10813 风主令
     // 恢复; P3半分已否决, 与render()处同规则, 详见该处注释) ----
     gpu_->ensureRenderTarget(std::max(screenW_, 1), std::max(screenH_, 1));
@@ -1523,6 +1527,21 @@ void ParticleSystem::uploadVariantParamsDX() {
     updSub(gpu_->varParams.buf, 0, variantParams_, sizeof(variantParams_));
 }
 
+// #2990 变体浮力船体包围盒 (t23; float4[type*256+variant]=(rx,yMin,yMax,rz)
+// 局部单位域) — setMeshData展平时按变体区间计算, 块体浮力按真实几何吃水/排水。
+void ParticleSystem::ensureHullBuffer() {
+    if (gpu_->hullParams.buf || !g_dx11.device) return;
+    gpu_->hullParams.buf = createStructBuf(16,
+        (size_t)kMaxParticleTypes * kMaxVariantsPerType, hullParams_, true, false);
+    if (gpu_->hullParams.buf)
+        gpu_->hullParams.srv = createStructSrv(gpu_->hullParams.buf, 16);
+}
+
+void ParticleSystem::uploadHullParamsDX() {
+    if (!gpu_->hullParams.buf) return;
+    updSub(gpu_->hullParams.buf, 0, hullParams_, sizeof(hullParams_));
+}
+
 // GPU缓冲回读诊断 — 实现于 particle_system_dx11_render.cpp (readRangeDX
 // staging基建旁, GL 1027-1043逐行对应: meshVarOff窗口72B/meshVerts窗口32B)
 
@@ -1664,6 +1683,50 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
             meshVarMaxVerts_[i] = 0;                          // 均匀模式
         }
     }
+    // #2990 变体船体包围盒 (t23): 声明水中密度的类型按真实mesh几何计算
+    // hull=(rx,yMin,yMax,rz) 局部单位域 — 块体浮力据此定吃水线/排水量,
+    // 取代 size/2 球近似(瓶子/木箱/球同浮态=漂浮观感根因)。展开流每顶点
+    // 8float=[x,y,z,u][v,nx,ny,nz]; 变体区间=偏移表(动态类型)或均匀步长。
+    for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
+        const auto& hm = meshes[i];
+        int cnt = meshCounts_[i];
+        int base = meshOffsets_[i];
+        if (cnt <= 0) continue;
+        if (ParticleRegistry::instance().densityOf(i) <= 0.0f) continue;
+        bool offMode = hm.variantOffsets.size() >= 2;
+        int nVar = offMode ? (int)hm.variantOffsets.size() - 1
+                           : ParticleRegistry::instance().variantDomainCount(i);
+        if (nVar <= 0) nVar = 1;
+        if (nVar > kMaxVariantsPerType) nVar = kMaxVariantsPerType;
+        int span = offMode ? 0 : (cnt + nVar - 1) / nVar;
+        for (int v = 0; v < nVar; v++) {
+            int s = offMode ? hm.variantOffsets[v] : v * span;
+            int e = offMode ? hm.variantOffsets[v + 1]
+                            : (std::min)(cnt, (v + 1) * span);
+            if (e <= s) continue;
+            float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
+            float mnz = 1e9f, mxz = -1e9f;
+            for (int k = s; k < e; k++) {
+                size_t o = ((size_t)base + (size_t)k) * 8;
+                if (o + 2 >= flatData.size()) break;
+                float x = flatData[o], y = flatData[o + 1], z = flatData[o + 2];
+                if (x < mnx) mnx = x;
+                if (x > mxx) mxx = x;
+                if (y < mny) mny = y;
+                if (y > mxy) mxy = y;
+                if (z < mnz) mnz = z;
+                if (z > mxz) mxz = z;
+            }
+            if (mxy <= mny) continue;
+            float* h = &hullParams_[(i * kMaxVariantsPerType + v) * 4];
+            h[0] = (std::max)(std::abs(mnx), std::abs(mxx));
+            h[1] = mny;
+            h[2] = mxy;
+            h[3] = (std::max)(std::abs(mnz), std::abs(mxz));
+        }
+    }
+    hullDirty_.store(true);
+
     gpu_->meshVarOff.release();
     gpu_->meshVarOff.buf = createStructBuf(4, kMaxParticleTypes * 258,
                                            vOff, true, false);
@@ -3428,6 +3491,11 @@ void ParticleSystem::update(float dt) {
     if (gpu_->varParams.buf && variantDirty_.exchange(false))
         uploadVariantParamsDX();
 
+    // ---- #2990 变体船体包围盒(t23) 懒创建+脏标上传 (cs_physics浮力消费) ----
+    ensureHullBuffer();
+    if (gpu_->hullParams.buf && hullDirty_.exchange(false))
+        uploadHullParamsDX();
+
     // ---- emit常量(EmitUniform并入cbEmit r0) ----
     // GL版提前到所有dispatch之前上传是为规避GL驱动deferred验证(纯GL优化);
     // D3D11无此账 — 整块在emit dispatch前单次上传, 值同源等价。
@@ -4225,6 +4293,9 @@ void ParticleSystem::update(float dt) {
         // #10284 波面信息图 (uOceanAlignD.w>0.5 门控采样; null=回退解析bob)
         ID3D11ShaderResourceView* srv40 = gpu_->extOceanSurfSrv;
         ctx->CSSetShaderResources(dxb::kTOceanSurf, 1, &srv40);
+        // #2990 变体船体包围盒 (t23; 密度类型块体浮力按真实几何吃水/排水)
+        ID3D11ShaderResourceView* srv23 = gpu_->hullParams.srv;
+        ctx->CSSetShaderResources(dxb::kTHullParams, 1, &srv23);
     }
     // physDeferred(收尾job首帧先出窗口) — 跳过phys dispatch,
     // 常量/绑定照常(零成本); 仅启动收尾几秒内使用

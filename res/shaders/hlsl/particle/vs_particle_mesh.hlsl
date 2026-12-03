@@ -268,6 +268,9 @@ struct PsoOut {
     nointerpolation float2 vWindDir : TEXCOORD29;// 合成风向(单位向量, 世界X右Y上; 含微风+声浪)
     float3 vMeshPos : TEXCOORD30;                // 模型绑定空间位置(roll/pitch/世界朝向前) — FS红锦鲤3D球矢量眼绘制用
     float vUnder : TEXCOORD31;                   // 海洋水下权重 (#9888): 0=水上(直绘层) 1=水下(折射层), 按粒子3D位置判定
+    float4 vFloat : TEXCOORD32;                  // #2990 浮体水线: x=顶点到局部波面有符号px距离(+水上/−吃水),
+                                                //   yz=水域UV(泡沫噪声域), w=泡沫带宽px (w=0→无水面交互)
+    float4 vFloatX : TEXCOORD33;                 // #2990 泡沫平流偏移.xy(uv域, 随水流+时间) + z=泡沫强度(波高联动)
 };
 
 PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID)
@@ -303,6 +306,9 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     // 模型绑定空间位置(roll/pitch/世界朝向前) — FS红锦鲤3D球矢量眼绘制用
     // 海洋水下权重 (#9888): 0=水上(直绘层) 1=水下(折射层), 按粒子3D位置判定
     float vUnder;
+    // #2990 浮体水线接触(x=有符号px距离/yz=水域UV/w=带宽) + 泡沫平流与强度
+    float4 vFloat = float4(0.0, 0.0, 0.0, 0.0);
+    float4 vFloatX = float4(0.0, 0.0, 0.0, 0.0);
 
 {
     // per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
@@ -1018,11 +1024,13 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         float cp17=cos(pit17), sp17=sin(pit17);
         float3x3 mx17=float3x3(1,0,0, 0,cp17,-sp17, 0,sp17,cp17);  // Rx(pitch) ≡GLSL
         float3x3 my17=float3x3(cy17,0,sy17, 0,1,0, -sy17,0,cy17);  // Ry(yaw) ≡GLSL
-        rp=mul(mul(mpos,mx17),my17); rn=mul(mul(mnor,mx17),my17);
-        rnr=mul(mul(mnorTrue,mx17),my17);
+        // #2990 roll(=rotation.x)末位屏幕面旋转: 浮体随波侧倾/坠落打转可见
+        // (旧链只吃yaw/pitch, roll积分空转=物体永不侧倾, 漂浮观感根因之一)
+        rp=mul(mul(mul(mpos,mx17),my17),mz); rn=mul(mul(mul(mnor,mx17),my17),mz);
+        rnr=mul(mul(mul(mnorTrue,mx17),my17),mz);
         // #2662: 数值UV切线基(退化回退X/Y=原行为) — 结构化法线对齐
-        rtan = mul(mul(lTan,mx17),my17);
-        rbit = mul(mul(lBit,mx17),my17);
+        rtan = mul(mul(mul(lTan,mx17),my17),mz);
+        rbit = mul(mul(mul(lBit,mx17),my17),mz);
     } else {
         rp=mul(mul(mpos,mx),mz); rn=mul(mul(mnor,mx),mz); rnr=mul(mul(mnorTrue,mx),mz);  // GL: M*v (column-major)
         rtan=mul(mul(float3(1,0,0),mx),mz);  // GL: M*v (column-major)
@@ -1333,6 +1341,15 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                 float angBv = max(3.0 / dMV, 1e-4);   // 3px软边
                 vUnder = 1.0 - smoothstep(-angBv, angBv,
                                           pitchP - pitchC - angLoc);
+                // #2990 水线接触: 顶点↔局部波面有符号px距离(+水上/−吃水; 角差×
+                // RT高/fovV, 与 oceanSurfPx 的 v↔yPx 换算同源) + 泡沫噪声域
+                // (水域UV)/带宽/强度 (静水少沫, 浪高增强)。
+                float pxPerRad = uScreenSize.y / max(uOceanAlignB.y, 1e-4);
+                vFloat = float4((pitchP - pitchC - angLoc) * pxPerRad,
+                                iuvV.x, iuvV.y,
+                                clamp(size * screenScale * 0.20, 2.5, 36.0));
+                vFloatX = float4(uRippleC.xy * uTime * 0.03,
+                                 saturate(uOceanAlignB.w * 3.5 + 0.25), 0.0);
             }
         } else {
             vUnder = 0.0;
@@ -1348,7 +1365,10 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
             int emIdUV = (int)pdF(base + 21);
             if (emIdUV >= 0 && emIdUV < uEmitterWindCount
                 && (type <= 3u || type >= 18u)
-                && emitters[emIdUV].emitShift.z > 0.5) vUnder = 0.0;
+                && emitters[emIdUV].emitShift.z > 0.5) {
+                vUnder = 0.0;
+                vFloat.w = 0.0;   // #2990 静物摆放不参与水线泡沫
+            }
         }
         // ── 鱼群水波折射 (GL自有水波sim直采) ──
         // dx11ripples 以 perturbance*∇h 偏移采样位置(内容随波位移);
@@ -1587,6 +1607,7 @@ vRim=pow(1.0-max(0.0,dot(rn,float3(0,0,1))),2.0);
     o.vEmLight=vEmLight; o.vCamPitch=vCamPitch; o.vEmAniso=vEmAniso;
     o.vEmNormal=vEmNormal; o.vWindDrv=vWindDrv; o.vWindDir=vWindDir;
     o.vMeshPos=vMeshPos; o.vUnder=vUnder;
+    o.vFloat=vFloat; o.vFloatX=vFloatX;   // #2990 浮体水线接触
     return o;
 }
 

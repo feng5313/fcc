@@ -57,7 +57,8 @@ void updateHistory();
 /// frame() 前传入 (srv=nullptr 关闭; flip=interop纹理上下翻转标记;
 /// ox/oy/ow/oh=overlay绘制矩形(窗口像素) — 纹理按该矩形映射, 图片非满
 /// 窗时 screenUV≠纹理UV, 必须用矩形换算)
-void setParticleOverlay(void* srv, bool flipY, int ox, int oy, int ow, int oh);
+void setParticleOverlay(void* srv, bool flipY, int ox, int oy, int ow, int oh,
+                        void* aboveSrv = nullptr);   // #2990 aboveSrv=水上直绘层(接触沫环)
 
 /// #10284 波面信息图 SRV (RGBA16F 512², 图片UV域): R=叠加波面高度m(grid面
 /// +FFT主/细节+交互波, 岸坡截断), G/B=浮力方向(法线)xz, A=水流速度m/s

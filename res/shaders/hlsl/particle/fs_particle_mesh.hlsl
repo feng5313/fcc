@@ -135,6 +135,8 @@ struct PsoIn {
     nointerpolation float2 vWindDir : TEXCOORD29;// 合成风向单位向量(X右 Y上)
     float3 vMeshPos : TEXCOORD30;                // 模型绑定空间位置(roll/pitch前) — 红锦鲤3D眼绘制用
     float vUnder : TEXCOORD31;
+    float4 vFloat : TEXCOORD32;   // #2990 水线: x=有符号px距离(+水上/−吃水) yz=水域UV w=泡沫带宽px
+    float4 vFloatX : TEXCOORD33;  // #2990 泡沫平流.xy + z=强度(波高联动)
 };
 
 // varying 以 static 全局展开 (等价 GLSL 全局 in; 每线程私有, PSMain 入口赋值)
@@ -167,6 +169,8 @@ static float4 vEmNormal;
 static float vWindDrv;   // 本粒子emitter的drive(0~1)
 static float2 vWindDir;   // 合成风向单位向量(X右 Y上)
 static float vUnder;
+static float4 vFloat;    // #2990 浮体水线: x=像素↔局部波面有符号px(+水上/−吃水) yz=水域UV w=带宽px
+static float4 vFloatX;   // #2990 泡沫平流偏移.xy(uv域) + z=强度(波高联动)
 static float4 gl_FragCoord;   // = i.pos (像素中心 (x+0.5,y+0.5), 与GL一致)
 static bool  gl_FrontFacing;  // = SV_IsFrontFace
 
@@ -1427,6 +1431,31 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
        // 贴图像素 alpha=0 仍带 RGB（毛片蒙版）。丢掉它们会在壳体上挖洞，内腔露出。
        a=1.0;
    }
+   // === #2990 浮体水线接触泡沫/湿润带 (Godot-Foam-Water 深度差泡沫等价) ===
+   // vFloat.x=像素↔局部波面有符号px距离(+水上/−吃水), yz=水域UV(泡沫噪声域),
+   // w=带宽∝物体尺寸; vFloatX.xy=泡沫平流偏移, z=强度(波高联动)。泡沫偏写直绘
+   // 层(海洋pass后masked blit→水面白沫环); 水线上方浸水变暗, 吃水段向深水色
+   // 过渡 (与海洋折射吸收叠加=半浸没观感, 物体不再"贴在水面上")。
+   if(vFloat.w > 0.0 && vFloatX.z > 0.001){
+       float bwF = vFloat.w;
+       float dWF = vFloat.x;
+       float leadF = saturate(1.0 - abs(dWF)/(bwF*1.7));   // 前缘带: 贴水线最强
+       float2 fuF = vFloat.yz*26.0 + vFloatX.xy;
+       float wmF = smoothstep(0.42, 0.80, worleyFBM(fuF, 1.15, 3));
+       wmF *= 0.6 + 0.4*smoothstep(0.30, 0.70, perlin3D(float3(fuF*4.2, 0.13)));
+       float foamF = leadF*leadF*wmF*vFloatX.z;
+       if(foamF > 0.003){
+           float litF = clamp(vLight*1.6, 0.18, 1.0);
+           col.rgb = lerp(col.rgb, float3(0.90, 0.94, 0.97)*litF, saturate(foamF));
+           a = max(a, saturate(foamF*0.9));
+           vUnder = min(vUnder, 1.0 - saturate(foamF)*0.8);   // 泡沫偏直绘层
+       }
+       if(dWF > 0.0)
+           col.rgb *= 1.0 - 0.28*saturate(1.0 - dWF/(bwF*0.55));   // 湿润带
+       else
+           col.rgb = lerp(col.rgb, float3(0.06, 0.16, 0.20),
+                          0.34*saturate(-dWF/(bwF*3.5)));          // 吃水深色
+   }
    if(a<0.005)discard;
    fragSet(float4(col*a,a));
   }
@@ -1454,6 +1483,7 @@ void PSMain(PsoIn i, bool front : SV_IsFrontFace,
     vEmLight=i.vEmLight; vEmAniso=i.vEmAniso; vCamPitch=i.vCamPitch;
     vEmNormal=i.vEmNormal; vWindDrv=i.vWindDrv; vWindDir=i.vWindDir;
     vUnder=i.vUnder;
+    vFloat=i.vFloat; vFloatX=i.vFloatX;   // #2990 浮体水线接触
     // GL gl_FragCoord.y=底起 vs DX SV_Position.y=顶起 — y翻转成GL等价:
     // fragToImageUv/atmos mask查表(L348-352)/uImgRect底起域(L1520)/鱼折射
     // sUV底起域(L2492)全部与GL逐位一致(#10108云雾mask镜像→错位团块根因)

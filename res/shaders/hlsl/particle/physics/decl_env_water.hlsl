@@ -23,6 +23,10 @@ Texture2D uRippleHFPhy : register(t37);
 //   xz A=水流速度m/s(A<0=非水面无效)。流向单位向量=全局水流方向
 //   (uOceanAlignD.w>0.5 模式: D.xy)。浮叶贴波面起伏/随流漂移消费。
 Texture2D uOceanSurfTex : register(t40);
+// #2990 变体浮力船体包围盒 (t23; float4[type*256+variant]=(rx,yMin,yMax,rz)
+// 局部单位域, setMeshData按变体区间展平计算) — 块体浮力按真实几何吃水/排水。
+StructuredBuffer<float4> uHullParams : register(t23);
+float4 hullOf(uint ty, uint vv) { return uHullParams[ty * 256u + vv]; }
 float4 oceanSurfAt(float2 iuv) {
     return uOceanSurfTex.SampleLevel(s0, saturate(iuv), 0.0);
 }
