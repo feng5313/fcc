@@ -2854,17 +2854,51 @@ struct BrushPreviewCache {
     int w = 0, h = 0;
     // 参数指纹: 检测参数是否变化
     float sz=0, hd=0, op=0, fl=0;
+    float ref=0;   // (#2996) 大小归一参照(画布动态上限), 画布变化需重渲染
     int sh=-1;
     uint8_t col[4]={0,0,0,0};
     bool valid=false;
 };
-static BrushPreviewCache s_brushPreviewCache;
 static BrushPreviewCache s_presetPreviewCache[12]; // 预设画笔图标缓存
 // 预设画笔悬浮预览 (文件作用域, 供renderEditorPanels独立窗口使用)
 static int s_hoveredPreset = -1;
 static bool s_hoveredPresetValid = false;
 struct HoverPresetParams{ float sz=0,hd=0,op=0; int sh=0; };
 static HoverPresetParams s_hoverPresetParams;
+// (#2996风主令) 笔刷形状悬浮: 当前参数只改形状的笔迹预览(与预设画笔同机制)
+static int s_hoveredShape = -1;
+static HoverPresetParams s_hoverShapeParams;
+
+// (#2996风主令#15220/#15222) 画笔/橡皮"大小"参数域: 最小100, 最大=画布较长边的30%
+// (向下取整到整像素, 严格不超过该比例; 极小画布保底100)
+static float editorBrushSizeMax(const EditorContext& ctx){
+    float dim=(float)(std::max)(1,(std::max)(ctx.canvasW,ctx.canvasH));
+    return (std::max)(100.f,(float)std::floor(dim*0.3f));
+}
+
+// (#2996风主令) 预定义色板: 每行10个, 3行共30色(全部重新定义)-行0灰阶(黑→白),
+// 行1鲜色/行2深色按同列同色相对应; HSV生成
+static const int kPalCols=10, kPalRows=3;
+static void hsvRgb(float h,float s,float v,uint8_t out[4]){
+    float c=v*s, x=c*(1.f-std::fabs(std::fmod(h/60.f,2.f)-1.f)), m=v-c;
+    float r=0,g=0,b=0;
+    if(h<60){r=c;g=x;} else if(h<120){r=x;g=c;} else if(h<180){g=c;b=x;}
+    else if(h<240){g=x;b=c;} else if(h<300){r=x;b=c;} else {r=c;b=x;}
+    out[0]=(uint8_t)((r+m)*255.f+0.5f); out[1]=(uint8_t)((g+m)*255.f+0.5f);
+    out[2]=(uint8_t)((b+m)*255.f+0.5f); out[3]=255;
+}
+static void buildEditorPalette(std::vector<uint8_t>& pal){
+    pal.assign(kPalCols*kPalRows*4,0);
+    for(int c=0;c<kPalCols;c++){
+        uint8_t rgba[4];
+        uint8_t gr=(uint8_t)std::lround(255.f*c/(float)(kPalCols-1));   // 黑→白灰阶
+        rgba[0]=rgba[1]=rgba[2]=gr; rgba[3]=255;
+        memcpy(&pal[(0*kPalCols+c)*4],rgba,4);
+        float hue=360.f*c/(float)kPalCols;
+        hsvRgb(hue,1.0f,1.0f,rgba);   memcpy(&pal[(1*kPalCols+c)*4],rgba,4);   // 鲜色
+        hsvRgb(hue,0.85f,0.62f,rgba); memcpy(&pal[(2*kPalCols+c)*4],rgba,4);   // 深色
+    }
+}
 // 喷枪CPU预览用全局seed (已废弃, 预览改用GPU)
 uint32_t g_airbrushSeed = 0;
 
@@ -2931,6 +2965,7 @@ void editorBrushHistoryTick(){
     // (#2862) 历史按钮悬浮状态每帧重置(画笔面板悬停时设置, 独立预览窗消费;
     // 放tick保证面板未渲染/工具切走时不残留悬浮预览框)
     s_hoveredHist = -1;
+    s_hoveredShape = -1;   // (#2996) 笔刷形状悬浮同口径每帧重置
     if(!s_brushHistPending.armed)return;
     BrushHistEntry cur = brushHistFromCtx(editorCtx());
     if(!brushHistSame(cur,s_brushHistPending.snap)){  // 参数已修改→取消
@@ -2950,17 +2985,22 @@ void editorBrushHistoryRecordSave(){
 static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize, float hardness,
                                        float opacity, float flow, int shape, const uint8_t color[4],
                                        int texW, int texH, bool horizontal=true) {
+    // (#2996) 大小按画布动态上限归一: 预览笔迹厚度∝"该大小占画布可用上限的比例",
+    // 上限大小=预览高度60%(直径), 最小100呈细线; 旧固定尺度(×0.4)在大小100~千级
+    // 新参数域下全部饱和成同粗, 无法分辨
+    float refMax = editorBrushSizeMax(editorCtx());
     // 检查是否需要重新渲染
     bool needRerender = !cache.valid || cache.w != texW || cache.h != texH ||
         cache.sz != brushSize || cache.hd != hardness || cache.op != opacity ||
-        cache.fl != flow || cache.sh != shape ||
+        cache.fl != flow || cache.sh != shape || cache.ref != refMax ||
         cache.col[0]!=color[0] || cache.col[1]!=color[1] || cache.col[2]!=color[2] || cache.col[3]!=color[3];
     if(!needRerender && cache.tex != render::INVALID_TEX) return;
     if(!render::g_backend) return;
 
     // 完全GPU渲染: 用GPU paintDabs在临时纹理上画笔迹, 与实际画笔效果完全一致
     float maxR = texH * 0.3f;
-    float renderRadius = std::clamp(brushSize * 0.5f * 0.4f, 2.0f, maxR);
+    float renderRadius = std::clamp(brushSize * 0.5f * (texH * 0.6f) / (std::max)(1.f, refMax),
+                                    1.0f, maxR);
     // (#14072-5) opacity=有效笔迹透明度(经#14072-8双向同步≡前景色alpha通道,
     // 调用方传入; 单次施加 — 不再乘color[3]避免alpha²暗淡, 同#14072-1语义)
     float dabOpacity = opacity * flow;
@@ -3014,17 +3054,13 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     cache.w = texW;
     cache.h = texH;
     cache.sz = brushSize; cache.hd = hardness; cache.op = opacity;
-    cache.fl = flow; cache.sh = shape;
+    cache.fl = flow; cache.sh = shape; cache.ref = refMax;
     cache.col[0]=color[0]; cache.col[1]=color[1]; cache.col[2]=color[2]; cache.col[3]=color[3];
     cache.valid = true;
 }
 
 static void cleanupBrushPreviewCache() {
     if(render::g_backend) {
-        if(s_brushPreviewCache.tex != render::INVALID_TEX) {
-            render::g_backend->destroyTexture(s_brushPreviewCache.tex);
-            s_brushPreviewCache.tex = render::INVALID_TEX;
-        }
         for(int i=0;i<12;i++) {
             if(s_presetPreviewCache[i].tex != render::INVALID_TEX) {
                 render::g_backend->destroyTexture(s_presetPreviewCache[i].tex);
@@ -3038,7 +3074,6 @@ static void cleanupBrushPreviewCache() {
             }
         }
     }
-    s_brushPreviewCache.valid = false;
     for(int i=0;i<12;i++) s_presetPreviewCache[i].valid = false;
     for(int i=0;i<60;i++) s_histPreviewCache[i].valid = false;   // (#2862)
 }
@@ -6148,41 +6183,31 @@ static void renderLeftPanel(){
     // ── 调色板 + 当前颜色 (调色板左, 重叠色块右, 等高) ──
     // 左键=选前景色, 右键=选背景色
     {
-        // 常用色板 (HSV色环内圈+黑白灰)
-        static const uint8_t palette[][4]={
-            {0,0,0,255},{80,80,80,255},{160,160,160,255},{255,255,255,255},
-            {255,0,0,255},{255,128,0,255},{255,255,0,255},{128,255,0,255},
-            {0,255,0,255},{0,255,128,255},{0,255,255,255},{0,128,255,255},
-            {0,0,255,255},{128,0,255,255},{255,0,255,255},{255,0,128,255},
-            {128,64,0,255},{64,128,0,255},{0,128,64,255},{0,64,128,255},
-            {64,0,128,255},{128,0,64,255},{200,100,50,255},{50,100,200,255},
-        };
+        // (#2996风主令) 预定义色板: 每行10个×3行=30色(HSV全部重新定义), 间隙紧密排列(原2px
+        // 口径); 网格铺满色板区 ⇒ 选色区域高度较原版-31%且色板右缘↔前景色块间隔维持不变
+        static std::vector<uint8_t> s_palette;
+        if(s_palette.empty()) buildEditorPalette(s_palette);
+        int cols=kPalCols;
+        int rows=kPalRows;
+        int nSwatch=(int)s_palette.size()/4;   // 色数=字节数/4 (30)
 
-        // 右侧重叠色块尺寸
-        int cols=8;
-        int nSwatch=(int)(sizeof(palette)/sizeof(palette[0]));
-        int rows=(nSwatch+cols-1)/cols;
-        float swGap=2.f;
-        float colorBlockGap=6.f;
-        float overlap=0.f; // 将在知道cbSz后计算
-
-        // 整体缩小调色板让前景背景色方块完整显示
-        // 先确定右侧色块区域所需宽度: 背景方块右下角对齐容器底边, 右移overlap
-        // 前景色背景色方块: 边长放大15% (0.525→0.604)
         float availW=ImGui::GetContentRegionAvail().x;
-        float ratio=0.604f;
-        // 先估一个paletteW
-        float paletteW=availW*0.7f;
-        float csActual, paletteH, cbSz, colorAreaW, overlap2;
-        for(int iter=0;iter<5;iter++){
-            csActual=std::clamp((paletteW-(cols-1)*swGap)/cols, 10.f, 22.f);
-            paletteH=rows*csActual+(rows-1)*swGap;
+        float ratio=0.604f;                    // 前景/背景块边长相对色板高度(原口径)
+        const float swGap=uiPx(2.f);           // 色块间隙(紧密, 原口径)
+        const float csCap=uiPx(26.f);          // 边长上限(超宽面板保底)
+        const float fgLeftShift=uiPx(13.3f);   // 前景块相对背景块基准左移(原20px×2/3)
+        const float palGap=uiPx(3.f);          // 色板网格右缘↔前景块左缘间隔(维持原值)
+        float csActual=csCap, paletteH=rows*csCap+(rows-1)*swGap;
+        float cbSz=0.f, overlap=0.f, cbX=0.f, gridW=0.f;
+        // 背景块右下角右对齐容器右缘(availW-3px)+底边对齐色板底; 前景/交换箭头相对关系不变
+        for(int iter=0;iter<8;iter++){
             cbSz=paletteH*ratio;
-            overlap2=cbSz*0.25f;
-            colorAreaW=cbSz+overlap2+colorBlockGap;
-            paletteW=availW-colorAreaW;
+            overlap=cbSz*0.25f;
+            cbX=availW-cbSz-overlap;
+            gridW=(cbX-fgLeftShift)-palGap;
+            csActual=(std::max)(uiPx(6.f),(std::min)(csCap,(gridW-(cols-1)*swGap)/(float)cols));
+            paletteH=rows*csActual+(rows-1)*swGap;
         }
-        overlap=overlap2;
 
         ImDrawList*dl=ImGui::GetWindowDrawList();
         ImVec2 gridStart=ImGui::GetCursorScreenPos();
@@ -6191,7 +6216,8 @@ static void renderLeftPanel(){
         for(int i=0;i<nSwatch;i++){
             int col=i%cols,row=i/cols;
             float x=gridStart.x+col*(csActual+swGap),y=gridStart.y+row*(csActual+swGap);
-            ImU32 pc=IM_COL32(palette[i][0],palette[i][1],palette[i][2],palette[i][3]);
+            const uint8_t* sw=&s_palette[i*4];
+            ImU32 pc=IM_COL32(sw[0],sw[1],sw[2],sw[3]);
             dl->AddRectFilled({x,y},{x+csActual,y+csActual},pc,2.f);
             dl->AddRect({x,y},{x+csActual,y+csActual},IM_COL32(60,60,70,200),2.f,1.f,0);
             // InvisibleButton per swatch
@@ -6199,26 +6225,23 @@ static void renderLeftPanel(){
             ImGui::PushID(i);
             ImGui::InvisibleButton("##sw",ImVec2(csActual,csActual));
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){
-                memcpy(ctx.brush.color,palette[i],4);
+                memcpy(ctx.brush.color,sw,4);
             }
             if(ImGui::IsItemClicked(ImGuiMouseButton_Right)){
-                memcpy(ctx.gradient.c2,palette[i],4);
+                memcpy(ctx.gradient.c2,sw,4);
             }
             if(ImGui::IsItemHovered())uiTip("%s",_("左键=前景色 右键=背景色"));
             ImGui::PopID();
         }
 
-        // 右侧重叠色块: 前景(左上) 背景(右下), 重叠1/4
-        // 背景方块向右下45度移动到容器底边
-        float cbX=gridStart.x+paletteW+colorBlockGap;
-        // 前景方块: 在容器顶部, 左移30px
+        // 右侧重叠色块: 前景(左上) 背景(右下), 重叠1/4 (#2996: 整体×2/3等比缩小,
+        // 相对位置/重叠幅度/右对齐不变) — 背景方块右下角对齐容器底边与右缘
+        float cbXa=gridStart.x+cbX;
         float cbY=gridStart.y;
-        // 背景方块: 右下角对齐容器底边
         float containerBottom=gridStart.y+paletteH;
-        float fgLeftShift=20.f;
-        ImVec2 fgMin={cbX-fgLeftShift,cbY};
-        ImVec2 fgMax={cbX-fgLeftShift+cbSz,cbY+cbSz};
-        ImVec2 bgMax={cbX+cbSz+overlap-3.f, containerBottom};
+        ImVec2 fgMin={cbXa-fgLeftShift,cbY};
+        ImVec2 fgMax={cbXa-fgLeftShift+cbSz,cbY+cbSz};
+        ImVec2 bgMax={cbXa+cbSz+overlap-uiPx(3.f), containerBottom};
         ImVec2 bgMin={bgMax.x-cbSz, bgMax.y-cbSz};
         ImU32 grayFrameCol=IM_COL32(120,120,130,200);
         ImU32 fgCol=IM_COL32(ctx.brush.color[0],ctx.brush.color[1],ctx.brush.color[2],ctx.brush.color[3]);
@@ -6253,8 +6276,9 @@ static void renderLeftPanel(){
         // 右方, 上端箭头朝西北、下端箭头朝正下 — 与示意图朝向/箭头方向一致。
         // 无按钮底/边框(纯图标), 点击交换两色。
         {
-            float availX=(bgMax.x-(fgMax.x+4.f)), availY=(bgMin.y-gridStart.y-2.f);
-            float icSz=(std::min)((std::max)(16.f,(std::min)(availX,availY)),cbSz*0.8f);
+            // (#2996) 图标区尺寸常量随色块等比×2/3(相对位置=右上角锚定不变)
+            float availX=(bgMax.x-(fgMax.x+uiPx(2.67f))), availY=(bgMin.y-gridStart.y-uiPx(1.33f));
+            float icSz=(std::min)((std::max)(uiPx(10.67f),(std::min)(availX,availY)),cbSz*0.8f);
             ImVec2 icMin={bgMax.x-icSz,gridStart.y};
 
             ImGui::SetCursorScreenPos(icMin);
@@ -6369,12 +6393,17 @@ static void renderLeftPanel(){
             ImGui::EndDisabled();
         }
         ImGui::Separator();
+        // (#2996风主令) "大小"参数域随画布分辨率自动设定: 最小100, 最大=画布较长边的
+        // 30%(取整为100的整数倍); 画笔与橡皮共用同一动态域, 越界值(旧持久化/预设)归整
+        float szMax=editorBrushSizeMax(ctx);
+        *pSize=std::clamp(*pSize,100.f,szMax);
         if(er){
-            sliderRow("##es",pSize,1,200,_("大小"));
+            sliderRow("##es",pSize,100.f,szMax,_("大小"));
             sliderRow("##eh",pHardness,0,1,_("硬度"));
             sliderRow("##eop",pOpacity,0.01f,1,_("透明度"));
         }else{
-            // (#2830) 画笔大小0~100.0(两位小数, 微调步进0.01); 透明度0~1.0
+            // (#2830/#2996) 画笔大小100~画布动态上限(两位小数显示, 微调步进按量程自动
+            // 对齐10幂); 透明度0~1.0
             auto brushSlider=[](const char*id,float*v,float mn,float mx,
                                 const char* label,float step){
                 uisl::Opts o;
@@ -6388,8 +6417,8 @@ static void renderLeftPanel(){
                 if(res.dragDone)s_bindSnapPending=true;
                 return changed;
             };
-            if(brushSlider("##bs",pSize,0.f,100.f,_("大小"),0.01f))
-                *pSize=std::clamp(*pSize,0.f,100.f);
+            if(brushSlider("##bs",pSize,100.f,szMax,_("大小"),0.f))
+                *pSize=std::clamp(*pSize,100.f,szMax);
             if(brushSlider("##bh",pHardness,0.f,1.f,_("硬度"),0.f))
                 *pHardness=std::clamp(*pHardness,0.f,1.f);
             if(brushSlider("##bop",pOpacity,0.f,1.f,_("透明度"),0.f)){
@@ -6401,15 +6430,17 @@ static void renderLeftPanel(){
         // (#14524风主令) 压感勾选框已删除: 压感=大小+透明度同时控制, 比例由
         // 硬度线性插值(硬度0=毛笔只控大小, 硬度1=金刚石只控透明度); 喷枪
         // 完全不受压感控制(叠加纯由时间决定)。见editorRenderLiveGrp渲染链。
-        // 4种笔刷形状 - 与工具按钮风格一致的自定义图标按钮
+        // 4种笔刷形状 - 与工具按钮风格一致的自定义矢量图标按钮
+        // (#2996风主令: 方块边长减半; 悬浮时弹独立笔迹预览框=当前参数只改形状)
         ImGui::Separator();
         ImGui::Text("%s",_("笔刷形状"));
         {
             const char* shapeNames[]={_("圆形"),_("斜条"),_("喷枪"),_("粉笔")};
             int btnPerRow=4;
             float gap=2.f;
-            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
+            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow*0.5f;
             ImDrawList*dl=ImGui::GetWindowDrawList();
+            s_hoveredShape=-1;
             for(int i=0;i<4;i++){
                 if(i%btnPerRow>0)ImGui::SameLine(0,gap);
                 bool sel=((int)(*pShape)==i);
@@ -6422,7 +6453,13 @@ static void renderLeftPanel(){
                 else if(hov)dl->AddRectFilled(mn,mx,eHov(200),4.f);
                 ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
                 drawBrushShapeIcon(dl,center,btnSz*0.7f,i,sel?eIcHi(255):eIc(255));
-                if(hov)uiTip("%s",shapeNames[i]);
+                if(hov){
+                    // 悬浮: 独立笔迹预览框(renderEditorPanels悬浮预览区消费)
+                    s_hoveredShape=i;
+                    s_hoverShapeParams.sz=*pSize; s_hoverShapeParams.hd=*pHardness;
+                    s_hoverShapeParams.op=*pOpacity; s_hoverShapeParams.sh=i;
+                    uiTip("%s",shapeNames[i]);
+                }
                 if(ImGui::IsItemClicked())*pShape=(BrushShape)i;
                 ImGui::PopID();
             }
@@ -6438,19 +6475,22 @@ static void renderLeftPanel(){
             struct Preset{float sz,hd,op; int sh;};
             // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
             // 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
+            // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
+            // (#2996) 大小参数域改为[100,画布较长边30%], 默认尺寸同步放大为≥100的可分辨梯度
+            // 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
             static const Preset defaultPresets[12]={
-                {2, 0.98f, 1.0f, 0},   // 铅笔: 极细极硬
-                {5, 0.95f, 1.0f, 0},   // 硬笔: 细硬
-                {12,0.8f, 1.0f, 0},    // 钢笔: 中硬
-                {25,0.5f, 1.0f, 0},    // 马克笔: 中粗中柔
-                {40,0.3f, 0.9f, 0},    // 水彩: 粗柔半透
-                {60,0.2f, 0.7f, 0},    // 大刷: 超粗超柔
-                {15,0.6f, 0.8f, 1},    // 斜条: 中等斜
-                {30,0.9f, 1.0f, 1},    // 扁刷: 粗斜硬
-                {25,0.3f, 0.3f, 2},    // 喷枪: 中等喷洒
-                {50,0.15f,0.2f, 2},    // 大喷: 粗喷低密度
-                {18,0.5f, 0.6f, 3},    // 粉笔: 中等颗粒
-                {35,0.85f,0.9f, 3},    // 油画: 粗颗粒高密度
+                {100,0.98f, 1.0f, 0},  // 铅笔: 极细极硬(域下限)
+                {150,0.95f, 1.0f, 0},  // 硬笔: 细硬
+                {250,0.8f, 1.0f, 0},   // 钢笔: 中硬
+                {400,0.5f, 1.0f, 0},   // 马克笔: 中粗中柔
+                {600,0.3f, 0.9f, 0},   // 水彩: 粗柔半透
+                {900,0.2f, 0.7f, 0},   // 大刷: 超粗超柔
+                {300,0.6f, 0.8f, 1},   // 斜条: 中等斜
+                {550,0.9f, 1.0f, 1},   // 扁刷: 粗斜硬
+                {350,0.3f, 0.3f, 2},   // 喷枪: 中等喷洒
+                {800,0.15f,0.2f, 2},   // 大喷: 粗喷低密度
+                {260,0.5f, 0.6f, 3},   // 粉笔: 中等颗粒
+                {700,0.85f,0.9f, 3},   // 油画: 粗颗粒高密度
             };
             // 可变预设(从持久化加载或使用默认)
             static Preset presets[12];
@@ -6513,9 +6553,9 @@ static void renderLeftPanel(){
                 }
                 // 边框
                 dl->AddRect(mn,mx,IM_COL32(100,100,110,180),4.f,1.f,0);
-                // 左键: 应用预设到当前画笔
+                // 左键: 应用预设到当前画笔 (#2996: 大小归整入当前画布动态域)
                 if(plclk){
-                    ctx.brush.size=presets[i].sz;
+                    ctx.brush.size=std::clamp(presets[i].sz,100.f,szMax);
                     ctx.brush.hardness=presets[i].hd;
                     ctx.brush.opacity=presets[i].op;
                     // (#14072-5) 同步前景色alpha=预设透明度(维持#14072-8
@@ -6556,29 +6596,7 @@ static void renderLeftPanel(){
                 s_hoverPresetParams.sh = presets[s_hoveredPreset].sh;
             }
         }
-        // 笔迹预览: 仅显示当前画笔效果(悬浮预设时弹出独立预览框)
-        ImGui::Separator();
-        ImGui::Text("%s",_("笔迹"));
-        {
-            float previewH=100.f;
-            float previewW=ImGui::GetContentRegionAvail().x;
-            ImVec2 pos=ImGui::GetCursorScreenPos();
-            ImDrawList*dl=ImGui::GetWindowDrawList();
-            // 背景: (#14332) 统一=全透明+标准棋盘格(不再用当前背景色)
-            drawColorCheckerUnder(dl,pos,{pos.x+previewW,pos.y+previewH});
-            // 用真实渲染的笔迹纹理(仅显示当前画笔, 不受悬浮预设影响), 前景色自动使用当前前景色
-            int texW=(int)previewW, texH=(int)previewH;
-            renderBrushPreviewTexture(s_brushPreviewCache,
-                ctx.brush.size, ctx.brush.hardness, ctx.brush.opacity, 1.f,
-                (int)ctx.brush.shape, ctx.brush.color, texW, texH, true);
-            if(s_brushPreviewCache.tex != render::INVALID_TEX) {
-                ImTextureID tid=toImTex(s_brushPreviewCache.tex);
-                if(tid) dl->AddImage(tid, pos, {pos.x+previewW, pos.y+previewH}, ImVec2(0,0), ImVec2(1,1));
-            }
-            // 占位推进布局光标, 避免与下方内容重叠
-            ImGui::Dummy(ImVec2(previewW, previewH));
-        }
-        // (#2862) 历史画笔: 笔迹下方可折叠类别(默认折叠)
+        // (#2862) 历史画笔: 预设画笔下方可折叠类别(默认折叠) (#2996: 原"笔迹"区已删除)
         // 显示60格(自动去重): [0]当前画笔(实时) → 当前图片所有矢量线框/曲线
         // 所用画笔(实时自动更新, #14332) → FIFO记录(实际绘画保持20秒未修改
         // 参数/保存时入队, 新的靠前)
@@ -12935,22 +12953,26 @@ void renderEditorPanels(){
         }
     }
 
-    // 预设/历史画笔悬浮独立预览框 — 使用ForegroundDrawList保证始终在最上层
-    if(s_hoveredHist >= 0 || s_hoveredPreset >= 0){
+    // 预设/历史/笔刷形状悬浮独立预览框 — 使用ForegroundDrawList保证始终在最上层
+    if(s_hoveredHist >= 0 || s_hoveredPreset >= 0 || s_hoveredShape >= 0){
         static BrushPreviewCache s_hoverPreviewCache;
         float pvW=200.f, pvH=80.f;
         // (#2862) 历史按钮悬浮: 用该项自己的画笔参数与颜色;
         // 预设悬浮: 前景色自动使用当前前景色
+        // (#2996风主令) 形状悬浮: 当前参数只改形状(透明度≡前景色alpha, 单次施加)
         // (#14072-4) 前景色透明通道参与(预设op×前景色alpha)
         float hSz=0, hHd=0, hOp=0; int hSh=0; const uint8_t* hCol=ctx.brush.color;
         if(s_hoveredHist >= 0){
             hSz=s_hoverHistEntry.sz; hHd=s_hoverHistEntry.hd;
             hOp=s_hoverHistEntry.op; hSh=s_hoverHistEntry.sh;
             hCol=s_hoverHistEntry.col;
-        }else{
+        }else if(s_hoveredPreset >= 0){
             hSz=s_hoverPresetParams.sz; hHd=s_hoverPresetParams.hd;
             hOp=s_hoverPresetParams.op*ctx.brush.color[3]/255.f;
             hSh=s_hoverPresetParams.sh;
+        }else{
+            hSz=s_hoverShapeParams.sz; hHd=s_hoverShapeParams.hd;
+            hOp=s_hoverShapeParams.op; hSh=s_hoverShapeParams.sh;
         }
         renderBrushPreviewTexture(s_hoverPreviewCache,
             hSz, hHd, hOp, 1.f, hSh, hCol, (int)pvW, (int)pvH, true);
