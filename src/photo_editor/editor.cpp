@@ -942,6 +942,26 @@ bool EditorContext::hasPageStructure() const {
     return false;
 }
 
+// (#15235风主令) 组级显示状态变更唯一入口: 只改组级集合(不写子层 visible),
+// 变化即失效场景纹理与合成缓存 — 旧版组眼睛只改集合不置脏, 场景键检不出
+// (图层内容签名不含组态) → "切换组可见性毫无效果"。
+void EditorContext::setGroupShown(int key, bool shown) {
+    if (key < 0) return;
+    const bool wantHidden = !shown;
+    if ((groupHidden.count(key) > 0) == wantHidden) return;
+    if (wantHidden) groupHidden.insert(key);
+    else            groupHidden.erase(key);
+    compositeDirty = true;
+    markSceneDirtyFull();
+    g_viewer.needsUpdate = true;
+}
+
+bool EditorContext::toggleGroupShown(int key) {
+    const bool shown = groupHidden.count(key) > 0;   // 隐藏态 → 切为显示
+    setGroupShown(key, shown);
+    return shown;
+}
+
 // (#15073/#15184) 显示页切换联动(组级独显): 目标页组显示, 其他页组隐藏(默认
 // 独显; 用户手动点亮其他组眼睛=移出 groupHidden, 保持多组同显直到下一次
 // 显示页切换重新独显)。只改组级 groupHidden(组键=页号), 不写子层 visible。
@@ -958,20 +978,7 @@ void EditorContext::setDisplayPageExclusive(int page) {
     // 才显示); 普通页面分层工程(无源页数)仍按层页归组
     if (pageMode())
         for (int g = 0; g < pdfSourcePages; g++) all.insert(g);
-    bool changed = false;
-    for (int g : all) {
-        const bool wantHidden = (g != page);
-        const bool wasHidden = groupHidden.count(g) > 0;
-        if (wantHidden != wasHidden) {
-            if (wantHidden) groupHidden.insert(g);
-            else groupHidden.erase(g);
-            changed = true;
-        }
-    }
-    if (changed) {
-        compositeDirty = true;
-        g_viewer.needsUpdate = true;
-    }
+    for (int g : all) setGroupShown(g, g == page);
 }
 
 int EditorContext::allocInsertedPageId() const {
@@ -1253,20 +1260,7 @@ void EditorContext::setDisplayFrameExclusive(int frame) {
     std::set<int> all;   // 全部帧组键
     for (const auto& l : layers)
         if (l && l->frame >= 0) all.insert(l->frame);
-    bool changed = false;
-    for (int g : all) {
-        const bool wantHidden = (g != frame);
-        const bool wasHidden = groupHidden.count(g) > 0;
-        if (wantHidden != wasHidden) {
-            if (wantHidden) groupHidden.insert(g);
-            else groupHidden.erase(g);
-            changed = true;
-        }
-    }
-    if (changed) {
-        compositeDirty = true;
-        markSceneDirtyFull();
-    }
+    for (int g : all) setGroupShown(g, g == frame);
 }
 
 void EditorContext::renumberFrames() {
@@ -9088,7 +9082,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
                     (l->isCurveLayer ? 4ull : 0ull) | (l->locked ? 8ull : 0ull) |
                     (!l->eraseMask.empty() ? 16ull : 0ull) |
                     (l->isVectorLayer ? 32ull : 0ull) |   // (#2820) 矢量图标记
-                    (pdfObjSkipRender(l.get()) ? 64ull : 0ull);  // (#2951) 跳过态变化→场景重画
+                    (pdfObjSkipRender(l.get()) ? 64ull : 0ull) |   // (#2951) 跳过态变化→场景重画
+                    (groupOnDisplay(ctx, l.get()) ? 128ull : 0ull); // (#15235) 组显示态
             lsig *= 1099511628211ull;
             lsig ^= (uint64_t)l->blendMode; lsig *= 1099511628211ull;
             lsig ^= l->vectorSig; lsig *= 1099511628211ull;  // (#2820) 矢量内容变化→场景重画

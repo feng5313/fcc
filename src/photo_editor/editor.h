@@ -262,6 +262,13 @@ struct Layer {
     // 承载); 不一致(在途/已释放/失败/编辑偏离)=数据路径兜底(文本=全量烘焙,
     // 图像/矢量=数据渲染) — 消灭"申请过(applied)但像素不在位"的显示空洞。
     uint64_t stratumContentSig = 0;
+    // (#2983-R6) 子集容差闪烁根治: stratumKeepLoaded=已载像素实际承载的对象集;
+    // keep 收缩(文本编辑偏离)且当前 keep ⊆ 已载集时, 旧 stratum 继续承载未编辑
+    // 项(像素与整页渲染逐位一致), 已编辑项旧墨从 pristine 快照挖洞重建(新文本由
+    // 烘焙叠加) — 消灭"整层翻回全量宿主烘焙→收割翻回 PDFium 渲染"的全文本闪烁。
+    std::vector<uint8_t> stratumPristine;   // 首次挖洞前的原样像素快照(收割/释放清)
+    std::vector<int> stratumKeepLoaded;     // 收割时随请求 keep 记录
+    uint64_t stratumHoledSig = 0;           // 已按该 keep sig 挖洞重建(0=未挖)
     // (#2952 R4) 文本编辑会话标志已删除(textFullBake): 会话谓词改为按页删除集
     // EditorContext::pageBgRmApplied(背景=原文−被编辑项, 烘焙=被编辑/新建项)
 
@@ -660,6 +667,11 @@ struct EditorContext {
     // 两模式互斥, 切换时清空)。空集=全部组显示; 含组键=该组隐藏(组眼睛off/
     // 独显非当前组)。帧缩略图/动画合成/导出不受影响(按动画标记过滤)。
     std::set<int> groupHidden;
+    // (#15235风主令) 组级显示状态变更唯一入口: 只改 groupHidden(绝不写子层
+    // visible), 并失效编辑画布场景纹理与合成缓存 — 组显示是集合态, 图层内容
+    // 签名变化才重画的机制检不出(旧版组眼睛"切换毫无效果"根因)。
+    void setGroupShown(int key, bool shown);
+    bool toggleGroupShown(int key);   // 返回切换后的显示态
     // 当前帧(#2974): 最上层选中图层的 frame → 活动层 frame → animFrameCur
     int currentEditFrame() const;
     // 帧组层集合(帧号frame的全部层索引, 栈序)

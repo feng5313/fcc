@@ -8289,8 +8289,7 @@ static void renderRightPanel(){
                     // → 同步点亮所在组(组行眼睛/组显示), 用户单层意图不被组级拦截;
                     // 熄灭层不动组(组显示继续, 层级隐藏=单层独立状态)
                     if(cl->visible){
-                        const int g=grpKeyOf(ctx,*cl);
-                        if(g>=0&&ctx.groupHidden.count(g))ctx.groupHidden.erase(g);
+                        ctx.setGroupShown(grpKeyOf(ctx,*cl), true);   // (#15235) 统一入口
                     }
                     ctx.markDirty();
                     // (#2952 D3) 页归属工程的层可见性 → 背景删除集重同步
@@ -8456,9 +8455,9 @@ static void renderRightPanel(){
             case 1:{ // 组眼睛(#15184风主令): 组(帧/页)自身的可见标记 — 只切该组
                 // 组键在 groupHidden 的隐藏态, 不递归改子层 visible; 组显示与层
                 // visible 正交(渲染=组显示&&层visible), 用户单层独立状态不被破坏。
-                const bool nowHidden = ctx.groupHidden.count(pg) == 0;   // 显示→隐藏
-                if(nowHidden) ctx.groupHidden.insert(pg);
-                else           ctx.groupHidden.erase(pg);
+                // (#15235风主令) 统一入口 setGroupShown/toggleGroupShown: 改集合的
+                // 同时失效场景纹理与合成缓存(旧版只改集合 → 画面毫无变化)
+                const bool nowHidden = !ctx.toggleGroupShown(pg);   // 显示→隐藏
                 // (#15099-1/#15106-1) 懒加载未到页(0层): 点亮时发起背景+图层提取
                 // (组标记已即时生效, 层到达即显示); 隐藏无需加载。帧组无懒加载。
                 bool anyLayer=false;
