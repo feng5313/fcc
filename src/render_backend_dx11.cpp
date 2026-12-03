@@ -1039,7 +1039,7 @@ public:
 
     void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4& mvp, float alpha,
                     float shadowPadX, float shadowPadY, float shadowOpacity,
-                    bool premulSample = false, const float* uvRect = nullptr) override {
+                    int premulSample = 0, const float* uvRect = nullptr) override {
         auto mit = m_meshes.find(mesh); if (mit == m_meshes.end()) return;
         auto tit = g_dx11Textures.find(tex); if (tit == g_dx11Textures.end()) return;
         auto& m = mit->second; auto* ctx = g_dx11.context;
@@ -1065,7 +1065,7 @@ public:
             psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque, m_checkerMode, m_checkerScaleX, m_checkerScaleY,
                        (float)m_vrProjMode, m_vrYaw, m_vrPitch, m_vrTanHalf, m_vrEyeHalf, m_vrAspect, m_vrOutProj,
                        dx11HdrOut() ? 1.f : 0.f,
-                       premulSample ? 1.f : 0.f };
+                        (float)premulSample };
         if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
 
         ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);

@@ -207,8 +207,11 @@ public:
   }
   // 使用纹理、MVP 矩阵、alpha 渲染网格。
   // 阴影 uniform 控制 UV [0,1] 外部的柔和阴影渲染。
-  // premulSample=true: straight纹理在premul域插值采样(逐texel rgb*a再加权),
+  // premulSample=1: straight纹理在premul域插值采样(逐texel rgb*a再加权),
   // 任意缩放时透明邻域不再把半透明边缘压暗 — 矢量图线框显示暗边根治(#2847)
+  // premulSample=2: 纹理本身已是premul(矢量显示RT由vectorShadePass的SRC_ALPHA
+  // 混合写入=premul域), 硬件插值直接输出不再乘alpha — 二次乘a使AA带cov²暗化
+  // =透明底上每条填充边界出现灰/黑线框(#3003风主令#15276/#15290)
   // uvRect=(scaleU,scaleV,offU,offV) (#2878风主令·所有模式共用渲染代码):
   // 顶点UV仿射变换 — 同一张画布子区域矢量RT可贴到整图UV域的物理变形网格
   // (WARP/mesh路径), 使四模式命中同一张RT逐位一致; nullptr=恒等(原语义)
@@ -216,7 +219,7 @@ public:
                           float alpha = 1.0f, float shadowSpreadUvX = 0.0f,
                           float shadowSpreadUvY = 0.0f,
                           float shadowOpacity = 0.0f,
-                          bool premulSample = false,
+                          int premulSample = 0,
                           const float* uvRect = nullptr) = 0;
 
   // 渲染动态网格（布料专用）：简单纹理映射，无阴影逻辑

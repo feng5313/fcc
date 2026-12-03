@@ -39,9 +39,12 @@ struct SvgVecCurve {
     uint8_t fillCol1[4] = {0,0,0,255};
     float gx0 = 0.f, gy0 = 0.f, gx1 = 1.f, gy1 = 1.f;   // 渐变控制点（px；径向=g0心/g1半径端）
     bool hasStroke = false;
-    float strokeWidth = 1.f;                        // px（已含 transform 缩放）
+    // 描边三要素默认=「无描边」(#15276/#15301 根修): 仅填充形状沿用此默认,
+    // 任何消费方(看图矢量档登记/编辑矢量层)据此得到 size/opacity=0 → 不画边线。
+    // 旧默认 strokeWidth=1/strokeOpacity=1 使每个填充轮廓被描 1px 黑边 = 黑色线框。
+    float strokeWidth = 0.f;                        // px（已含 transform 缩放）
     uint8_t strokeCol[4] = {0,0,0,255};             // rgb（描边 alpha 并入 strokeOpacity）
-    float strokeOpacity = 1.f;                      // stroke-opacity×shape opacity
+    float strokeOpacity = 0.f;                      // stroke-opacity×shape opacity
 };
 struct SvgVectorDoc {
     int width = 0, height = 0;                      // 画布 px（与decodeSVG同口径，含4096上限）

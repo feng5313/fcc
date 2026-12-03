@@ -145,8 +145,7 @@ constexpr double kSvgFlatTolPx = 0.25;    // 细分容差: 控制点到弦的垂
 constexpr int    kSvgFlatDepth = 12;      // 细分递归上限
 constexpr size_t kSvgMaxPts    = 8192;    // 单曲线锚点预算(防病态超长路径)
 constexpr double kSvgCornerCos = 0.866;   // 尖角判定阈值(两切线夹角>30°)
-// 闭合填充曲线外扩(px): 补偿矢量显示链覆盖内缩(实测≈1px, 见svgExtractVectors注释)
-constexpr float kSvgFillDilatePx = 0.5f;
+
 
 // nanosvg color 打包: byte0=r,1=g,2=b,3=a(该 paint 自身 opacity); shape opacity 另乘
 void svgUnpackColor(unsigned int c, float shapeOpacity, uint8_t out[4]) {
@@ -381,48 +380,13 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
             // (thunder.svg 全是无 Z 的填充路径 — 当作开放曲线会整片不渲染)。
             // 填充与描边拆为两条曲线: 填充曲线恒闭合; 描边曲线按真实闭合态
             // (SVG 描边不画闭合弦)，次序=先填充后描边(与SVG绘制次序一致)。
-            //
-            // 补偿(#15264): 矢量叠加链对**每条闭合填充多边形**实测内缩≈1画布px
-            // (thunder.svg/形状测试: 真值边界x=100..300 → 渲染101..298; 编辑合成
-            // CPU侧回读精确, 差异出在矢量显示RT覆盖侧)。后果: ①轮廓欠描1px
-            // ②相邻不透明填充交界露出≈1px背景=放大按比例变宽的深灰锯齿线。
-            // 外扩 kSvgFillDilatePx 使覆盖边界与SVG真值对齐并让相邻填充相互搭接。
-            if (kSvgFillDilatePx > 0.0f) {
-                std::vector<SvgVecPt> dil;
-                dil.reserve(pts.size());
-                // 绕向(CW/CCV符号) → 外法线方向统一
-                float area = 0.f;
-                for (size_t i = 0; i < pts.size(); i++) {
-                    const SvgVecPt& a = pts[i];
-                    const SvgVecPt& b = pts[(i + 1) % pts.size()];
-                    area += a.x * b.y - b.x * a.y;
-                }
-                const float sgn = (area >= 0.f) ? 1.f : -1.f;
-                const float d = kSvgFillDilatePx;
-                for (size_t i = 0; i < pts.size(); i++) {
-                    const SvgVecPt& p = pts[i];
-                    const SvgVecPt& pv = pts[(i + pts.size() - 1) % pts.size()];
-                    const SvgVecPt& nx = pts[(i + 1) % pts.size()];
-                    float e1x = p.x - pv.x, e1y = p.y - pv.y;
-                    float e2x = nx.x - p.x, e2y = nx.y - p.y;
-                    float l1 = sqrtf(e1x * e1x + e1y * e1y), l2 = sqrtf(e2x * e2x + e2y * e2y);
-                    if (l1 < 1e-6f && l2 < 1e-6f) { dil.push_back(p); continue; }
-                    if (l1 < 1e-6f) { l1 = l2; e1x = e2x; e1y = e2y; }
-                    if (l2 < 1e-6f) { l2 = l1; e2x = e1x; e2y = e1y; }
-                    // 两边外法线(绕向符号定方向)平均 → 角平分线外推
-                    float n1x = sgn * e1y / l1, n1y = -sgn * e1x / l1;
-                    float n2x = sgn * e2y / l2, n2y = -sgn * e2x / l2;
-                    float mx = n1x + n2x, my = n1y + n2y;
-                    float ml = sqrtf(mx * mx + my * my);
-                    if (ml < 1e-6f) { dil.push_back({p.x + d * n2x, p.y + d * n2y}); continue; }
-                    mx /= ml; my /= ml;
-                    // miter长度限制(尖角不外甩成刺): cos(半角)=dot(n1,m)
-                    float cosHalf = std::max(0.15f, n1x * mx + n1y * my);
-                    float off = std::min(d / cosHalf, 3.f * d);
-                    dil.push_back({p.x + off * mx, p.y + off * my});
-                }
-                pts.swap(dil);
-            }
+
+            // 几何 = SVG 真值, 不做任何外扩补丁。旧 #15264"相邻填充交界深灰锯齿/
+            // #15276/#15291 黑色线框"的真实根因是渲染侧两处缺陷, 与几何无关:
+            // ① 无描边形状沿用 strokeWidth=1 → 沿每个填充轮廓描 1px 黑边(#15276);
+            // ② 矢量RT按 straight 约定二次乘 alpha → AA 带 cov² 暗化(#15290)。
+            // 二者修后"内缩≈1px"观感消失; 外扩补丁会让轮廓随放大按比例变肥, 废除。
+
             if (hasFill) {
                 SvgVecCurve c{};
                 c.pts = pts;                       // 描边曲线另需一份
@@ -501,12 +465,20 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
             curvesStr += buf;
         }
         fcp::FcpVectorStyle st;
-        st.size = c.strokeWidth;
-        st.hardness = 1.f;
-        st.opacity = c.strokeOpacity;
+        // 边线只在 SVG 确有描边时存在(#15276/#15301 根修): 无描边形状 size/opacity=0
+        // → 渲染链跳过边线(否则沿每个填充轮廓打 1px 黑 dab = 黑色线框)。
+        // hardness/line 留默认值, 与 editorLoadSvgVector(#3003) 逐字段同口径 →
+        // 看图/编辑样式同 sig → 命中同一张矢量显示RT(两模式观感必须相同 #15291)。
         st.shape = 0;
+        if (c.hasStroke) {
+            st.size = c.strokeWidth;              // SVG 描边线宽(px, 已含 transform)
+            st.hardness = 1.f;                    // 描边=硬边
+            st.opacity = c.strokeOpacity;         // stroke-opacity×shape opacity
+            memcpy(st.line, c.strokeCol, 4);
+        } else {
+            st.size = 0.f; st.opacity = 0.f;      // 无边线(仅填充)
+        }
         st.fill = c.hasFill ? 1 : 0;
-        memcpy(st.line, c.strokeCol, 4);
         memcpy(st.c1, c.fillCol0, 4);
         memcpy(st.c2, c.fillCol1, 4);
         st.p[0] = (float)(c.gx0 / iw); st.p[1] = (float)(c.gy0 / ih);

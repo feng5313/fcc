@@ -945,9 +945,11 @@ void drawVectorLayerQuad(render::TexHandle tex, int canvasW, int canvasH,
         render::mat4Mul(tmp, mvp, F);
         memcpy(mvp, tmp, sizeof(mvp));
     }
-    // straight-alpha矢量RT必须premul域插值(所有模式同一采样口径);
+    // 矢量RT=premul域(vectorShadePass SRC_ALPHA混合写入), 显示按premul直出采样
+    // (premulSample=2, #3003): 旧true按straight逐texel rgb*a二次乘alpha →
+    // AA带cov²暗化 = 透明底上填充边界显出灰/黑线框(风主令#15276/#15290);
     // uvRect=nullptr恒等(quad/编辑), =region映射(WARP变形网格采样同一RT)
-    B->renderMesh(mesh, tex, mvp, opacity, 0, 0, 0, true, uvRect);
+    B->renderMesh(mesh, tex, mvp, opacity, 0, 0, 0, 2, uvRect);
 }
 
 // (#2878风主令·四模式渲染统一) 矢量显示RT**进程级唯一缓存**: 所有模式

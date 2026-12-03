@@ -3885,9 +3885,12 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
             if (layer->texDirty) { layer->uploadTexture(); g_ctx.markSceneDirtyFull(); }
             if (!layer->texHandle) continue;
         }
+        // 矢量内容RT=premul域(vectorShadePass SRC_ALPHA累加写入), 必须按 premul 直出
+        // 采样(premulSample=2, #3003): 旧 straight 约定再乘一次 a → 合成/导出的 AA 带
+        // cov² 暗化, 与显示链(drawVectorLayerQuad 同改)不一致
         B->renderMesh(mesh, vecTex ? (render::TexHandle)vecTex
                                    : (render::TexHandle)layer->texHandle,
-                      mvp, layer->opacity, 0, 0, 0);
+                      mvp, layer->opacity, 0, 0, 0, vecTex ? 2 : 0);
     }
     B->setNearestFilter(false);
     B->endPaintTarget();
@@ -4004,10 +4007,12 @@ void editorAutoBackup() {
             if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
             if (!l->texHandle) continue;
         }
+        // 矢量内容RT=premul域(#3003, 与显示链同口径): straight 再乘a会使备份合成的
+        // AA 带 cov² 暗化 → premulSample=2 直出
         render::g_backend->renderMesh(mesh,
                                       vecTex ? (render::TexHandle)vecTex
                                              : (render::TexHandle)l->texHandle,
-                                      mvp, l->opacity, 0, 0, 0);
+                                      mvp, l->opacity, 0, 0, 0, vecTex ? 2 : 0);
     }
     render::g_backend->setNearestFilter(false);
     render::g_backend->endPaintTarget();

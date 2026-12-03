@@ -82,6 +82,13 @@ float4 main(PS_IN i) : SV_Target {
             float2 uv = vrProject(tu);
             if (uv.x < 0.0) return float4(0, 0, 0, uAlpha);  // VR180 视野外
             c = uTex.Sample(uSamp, uv);
+        } else if (uPremulSample > 1.5) {
+            // (#3003风主令#15276/#15290) 纹理本身已是premul(矢量显示RT由
+            // vectorShadePass的SRC_ALPHA混合写入, 部分覆盖像素rgb=cov*色=premul):
+            // 直出不再乘alpha — 旧路径再乘一次使AA带按cov²暗化, 透明底上每条
+            // 填充边界都显出灰/黑线框(边线size=0仍有"灰边线")
+            c = uTex.Sample(uSamp, tu);
+            premulEd = true;
         } else if (uPremulSample > 0.5) {
             // (#2847) premul域双线性: 逐texel先乘自身alpha再加权求和 —
             // straight纹理(透明区RGB=0)缩小/放大插值不再压暗半透明边缘
