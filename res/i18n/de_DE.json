@@ -55,6 +55,7 @@
     "绑定": "Binden",
     "点击线框控制点切换绑定": "Wireframe-Steuerpunkt anklicken, um die Bindung umzuschalten",
     "已绑定边线到画笔": "Kante an Pinsel gebunden",
+    "已取边线参数为画笔参数": "Kantenparameter auf Pinsel uebernommen",
     "已取消边线绑定": "Kantenbindung aufgehoben",
     "已取消所有绑定": "Alle Bindungen aufgehoben",
     "未选中线框图层": "Keine Wireframe-Ebene ausgewaehlt",

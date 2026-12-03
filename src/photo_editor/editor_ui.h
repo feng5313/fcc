@@ -190,6 +190,12 @@ void editorVectorGradientCancel();
 // 当前画笔的绑定(绑定=边线参数实时跟随画笔; overlayCurveIdx=overlay展开序,
 // 由input_handler锚点命中时调用)。返回false=目标无效未处理
 bool editorToggleBrushBoundEdge(int overlayCurveIdx);
+// (#3006/#15281风主令 msg#15283改述) 画笔标签页激活时**点击**(左键按下→未移动
+// →抬起, 位移≤dragThreshold)矢量图线框/曲线控制点: 把该线框边线参数设为当前
+// 画笔参数(与历史画笔应用同口径; 绑定模式不拾取, 保持#2830切换绑定语义)。
+// overlayCurveIdx=overlay展开序, input_handler抬起帧调用(按下沿仅登记待拾)。
+// 返回false=目标非矢量层/无边线数据/参数无变化(不影响锚点拖拽)
+bool editorPickBrushFromEdge(int overlayCurveIdx);
 // (#2830) 标准形式层名判定(前缀+纯数字)与矢量图/线框自动命名(i18n前缀)
 // — UI切换按钮与editor_rpc(vector_set/vector_bind)共用同一改名语义
 bool isStdLayerName(const char* prefix,const std::string& name);

@@ -4964,6 +4964,29 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static double s_mergeHoldStart = 0.0;
   static bool s_mergeHintShown = false;
 
+  // (#3006/#15283风主令) 矢量图线框/曲线控制点**点击**拾取状态机:
+  // 按下命中曲线(画笔标签页激活, 非绑定模式)→记待拾; 按住期间累计位移超过
+  // g_config.dragThreshold=拖拽(作废, 不拾取); 抬起时未移动→把该线框边线
+  // 参数设为当前画笔参数。置于各早退分支之前, 保证抬起帧必达。
+  static int s_edgePickCurve = -1;      // 待拾取的overlay曲线序(-1=无)
+  static long s_edgePickX = 0, s_edgePickY = 0;   // 按下点(屏幕像素)
+  static bool s_edgePickMoved = false;  // 按住期间已移动(=拖拽, 非点击)
+  if (s_edgePickCurve >= 0) {
+    if (lmbDown) {
+      if (!s_edgePickMoved &&
+          std::abs(cursorPos.x - s_edgePickX) + std::abs(cursorPos.y - s_edgePickY) >
+              g_config.dragThreshold)
+        s_edgePickMoved = true;
+    } else {
+      if (!s_edgePickMoved && editor::isEditorActive() &&
+          editor::editorCtx().currentTool == editor::Tool::Brush &&
+          !editor::editorCtx().brush.bindFrame)
+        editor::editorPickBrushFromEdge(s_edgePickCurve);
+      s_edgePickCurve = -1;
+      s_edgePickMoved = false;
+    }
+  }
+
   // #10830: LMB按下沿的插件capture消费判定(位置相关 — 带rect的capture
   // 只在矩形内消费, 如block-ai棋盘矩形) → 按下点被消费=本轮按下归插件:
   // 不启动图片拖拽/锚点/天际线等左键交互(棋盘内禁用拖图), 释放沿据此
@@ -5118,6 +5141,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         // (#2759/#13506) 取消"仅选中图层的曲线可直接拖拽"门控:
         // 只要鼠标命中控制点即可直接拖拽编辑对应线框图层(未选中的线框层
         // 同样可编辑); 编辑器模式Ctrl+拖拽=线框范围内像素变形(#2735)。
+        // (#3006/#15283风主令) 画笔标签页激活: 按下命中矢量图线框/曲线控制点
+        // →记入待拾(抬起且未移动才把边线参数设为当前画笔, 见上方状态机);
+        // 按下沿不被消费, 锚点拖拽照常开始。绑定模式(#2830)保持切换绑定语义。
+        if (editor::isEditorActive() &&
+            editor::editorCtx().currentTool == editor::Tool::Brush &&
+            !editor::editorCtx().brush.bindFrame) {
+          s_edgePickCurve = ci;
+          s_edgePickX = cursorPos.x;
+          s_edgePickY = cursorPos.y;
+          s_edgePickMoved = false;
+        }
         // (#2830) 绑定线框模式: 画笔工具左键点击锚点=切换该线框边线与画笔的
         // 绑定; 此模式下左键不得拖动锚点(防误拖动), 也不做任何绘制
         // (#14072-2) 消费标志: 锚点按下的整个按住期间编辑工具不起笔迹

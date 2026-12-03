@@ -871,6 +871,36 @@ bool editorToggleBrushBoundEdge(int overlayCurveIdx){
     return true;
 }
 
+// (#3006/#15281风主令 msg#15283改述) 画笔标签页激活时**点击**(左键按下→未移动→
+// 抬起, 判定在input_handler抬起帧)矢量图线框/曲线控制点:
+// 把该线框**边线参数**(结构同画笔#2830)设为当前画笔参数 — 与历史画笔
+// "应用"同一口径(size/hardness/opacity/color/shape)。仅矢量图线框层生效
+// (非矢量线框=蒙版语义, 边线参数无渲染含义); 纯工具参数变更(不动文档,
+// 不置dirty/不入undo)。无变化返回false(不打扰拖拽同一按下沿的后续流程)
+bool editorPickBrushFromEdge(int overlayCurveIdx){
+    auto&ctx=editorCtx();
+    if(!isEditorActive())return false;
+    int li=-1,ci=-1;
+    if(!hoveredCurveTarget(overlayCurveIdx,li,ci))return false;
+    Layer*l=ctx.layers[li].get();
+    if(!l||!l->isVectorLayer||ci>=(int)l->curveStyles.size())return false;
+    const Layer::VectorStyle& st=l->curveStyles[ci];
+    // 无边线(仅填充: size/硬度/透明度≈0, 与矢量渲染边线可见谓词同口径
+    // editor_vector.cpp renderEdge)→无可拾取参数, 不破坏当前画笔
+    if(st.size<=0.01f||st.hardness<=0.01f||st.opacity<=0.01f)return false;
+    if(ctx.brush.size==st.size&&ctx.brush.hardness==st.hardness&&
+       ctx.brush.opacity==st.opacity&&ctx.brush.shape==(BrushShape)st.shape&&
+       !memcmp(ctx.brush.color,st.color,4))return false;
+    ctx.brush.size=st.size;
+    ctx.brush.hardness=st.hardness;
+    ctx.brush.opacity=st.opacity;   // (#14072-8口径: 与col[3]各自承载)
+    memcpy(ctx.brush.color,st.color,4);
+    ctx.brush.shape=(BrushShape)st.shape;
+    g_viewer.showToast(_("已取边线参数为画笔参数"));
+    g_viewer.needsUpdate=true;
+    return true;
+}
+
 // (#2830) 取消勾选"绑定": 取消所有绑定(保留参数)
 static void editorCancelAllBrushBinds(){
     auto&ctx=editorCtx();

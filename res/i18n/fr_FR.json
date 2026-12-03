@@ -55,6 +55,7 @@
     "绑定": "Lier",
     "点击线框控制点切换绑定": "Cliquez sur un point de contrale de bordure pour basculer la liaison",
     "已绑定边线到画笔": "Contour lie au pinceau",
+    "已取边线参数为画笔参数": "Parametres du contour appliques au pinceau",
     "已取消边线绑定": "Liaison du contour annulee",
     "已取消所有绑定": "Toutes les liaisons annulees",
     "未选中线框图层": "Aucun calque de trace selectionne",

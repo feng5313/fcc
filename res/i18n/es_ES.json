@@ -55,6 +55,7 @@
     "绑定": "Vincular",
     "点击线框控制点切换绑定": "Haga clic en un punto de control del marco para alternar el vinculo",
     "已绑定边线到画笔": "Borde vinculado al pincel",
+    "已取边线参数为画笔参数": "Parametros del borde aplicados al pincel",
     "已取消边线绑定": "Vinculo del borde cancelado",
     "已取消所有绑定": "Todos los vinculos cancelados",
     "未选中线框图层": "Ninguna capa de trazo seleccionada",

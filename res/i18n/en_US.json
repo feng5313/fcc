@@ -116,6 +116,7 @@
     "绑定": "Bind",
     "点击线框控制点切换绑定": "Click a wireframe control point to toggle binding",
     "已绑定边线到画笔": "Edge bound to brush",
+    "已取边线参数为画笔参数": "Edge parameters applied to brush",
     "已取消边线绑定": "Edge unbound",
     "已取消所有绑定": "All bindings removed",
     "未选中线框图层": "No wireframe layer selected",
