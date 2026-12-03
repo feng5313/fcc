@@ -113,6 +113,14 @@ bool textItemUnedited(const TextItem& b) {
 
 // (#2983-R8) 渲染墨迹未变: 尾部空白差异不产生墨迹(尾部空格/换行等), 渲染管线
 // (keep/bake/挖洞)据此保持 stratum 原样 → 像素逐位不变。写回仍按原文口径。
+// (#2983-R13) 墨迹口径补全: 墨迹=渲染输出 = 文本内容 × 几何(x/y/w/h) × 样式
+// (字号/字体/颜色/排版参数)。尾部空白不改墨迹 ✓, 但拖动文本框(x/y 变)改墨迹
+// 位置、缩放改墨迹大小 — 旧实现只比 trimTail(text) → 拖动后仍判"未编辑" →
+// stratum 保留原位旧墨 + bake 新位置 = 双份文字(双重渲染, 风主#15187 实锤)。
+// 修正: 尾部空白豁免之外, 其余字段(几何/样式)必须与提取基线一致 — 用
+// baseText 代换 text 后的 quantHash 与 originHash 全等判定(空格场景: 几何
+// 未变 → 相等 → stratum 原样逐位不变; 拖动/缩放场景: 几何变 → 不等 → keep
+// 剔除 → stratum 挖旧墨, 仅 bake 新位置)。
 bool textItemInkUnedited(const TextItem& b) {
     if (textItemUnedited(b)) return true;
     if (b.originHash == 0 || !b.lines.empty()) return false;
@@ -121,7 +129,11 @@ bool textItemInkUnedited(const TextItem& b) {
         while (e > 0 && (unsigned char)s[e - 1] <= ' ') e--;
         return s.substr(0, e);
     };
-    return trimTail(b.text) == trimTail(b.baseText);
+    if (trimTail(b.text) != trimTail(b.baseText)) return false;
+    TextItem c = b;               // text 归位(豁免尾部空白)后全字段比基线
+    c.text = b.baseText;
+    c.lines.clear();              // 派生缓存不参与签名
+    return textItemQuantHash(c) == b.originHash;
 }
 
 // ---------------------------------------------------------------- 属性串编码

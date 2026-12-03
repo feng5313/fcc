@@ -1948,7 +1948,12 @@ static bool layerStratumFresh(const Layer& l) {
     if (l.stratumContentSig == 0 || l.stratumRgba.empty()) return false;
     std::vector<int> keep;
     layerStratumKeep(l, keep);
-    const uint64_t sig = stratumKeepSigM(keep, g_ctx.stratumCurM);   // (#2983-R11) M档并入
+    // (#2983-R13) 新鲜度=内容口径(keep 集 sig), M 档不参与: M 只是像素画质档,
+    // 档变化(视图缩放/UI 布局稳定期/截屏渲染帧的 viewScale 跳变)期间旧档 stratum
+    // 继续显示(放大采样略糊/缩小更清), 后台档升级收割后替换。旧实现把 M 并入
+    // sig → 档抖动=不新鲜=全量 GDI 烘焙整层 → 文字字形在 PDFium↔GDI 间反复跳变
+    // = 风主#15187 "编辑/拖动重影(双重渲染)"回归根因。
+    const uint64_t sig = stratumKeepSig(keep);
     // holedSig==sig 优先: 已按当前 keep 从 pristine 重建(含撤销后 keep 回涨=还原无洞)
     if (l.stratumHoledSig == sig) return true;
     return sig == l.stratumContentSig;   // 原样在位(未挖洞)
@@ -2021,6 +2026,8 @@ static void stratumReholeFromPristine(Layer& l, EditorContext& ctx, uint64_t sig
 // (#2983-R7) 子集容差挖洞(复用入口): 已载像素对象集 ⊇ 当前 keep → 从 pristine 重建
 // 洞使旧 stratum 立即可用(编辑项由 bake 叠加), 免整层翻回宿主全量烘焙的闪烁/字号跳变。
 // keep 增集超容差/无已载集/原样在位 → false(调用方走兜底)。成功即置脏并要求渲染帧。
+// (#2983-R13) sig 参数=内容口径(stratumKeepSig, 无 M): 挖洞在当前档像素上进行
+// (坐标 W/H=层 stratumW/H), 档变化不使挖洞失效。
 static bool stratumTrySubsetHole(Layer& l, EditorContext& ctx, uint64_t sig) {
     if (!l.isTextLayer || l.stratumContentSig == 0 || l.stratumRgba.empty() ||
         l.stratumHoledSig == sig || l.stratumKeepLoaded.empty()) return false;
@@ -2054,7 +2061,7 @@ std::vector<int> editorTextBakeApplied(int page, Layer& l) {
         // "全文本图层闪烁+文字大小异常变化"的瞬态帧来源。挖洞成功后仅烘焙已编辑项。
         std::vector<int> keep0;
         layerStratumKeep(l, keep0);
-        if (!stratumTrySubsetHole(l, ctx, stratumKeepSigM(keep0, ctx.stratumCurM)))  // (#2983-R11)
+        if (!stratumTrySubsetHole(l, ctx, stratumKeepSig(keep0)))   // (#2983-R13) 内容口径
             return itR->second;   // 真不可用(在途/失败/增集): 全量兜底
     }
     std::vector<int> keep;
@@ -2097,12 +2104,14 @@ static void editorStratumSyncPage(EditorContext& ctx, int page) {
         layerStratumKeep(*l, keep);
         // (#2983-R11) 当前视图需求档(M=0=画布档): sig 并入 M → 放大档变化即触发
         // 重请求(@M 矢量重光栅化), 编辑模式无极放大保持清晰
+        // (#2983-R13) sigM 只用于 applied/failed 请求对账(含档); 新鲜度与挖洞
+        // 均为内容口径 → 档变化不触发全量烘焙。
         const int M = ctx.stratumCurM;
         uint64_t sig = stratumKeepSigM(keep, M);
         // (#2983-R6/#R7) 子集容差挖洞重建(在 applied 检查前!): 已载像素覆盖当前 keep
         // → 从 pristine 重建洞, 旧 stratum 立即可用(编辑项烘焙叠加), 免整层翻回全量
         // 烘焙的闪烁/字号跳变; 撤销使 keep 回涨同样还原。
-        stratumTrySubsetHole(*l, ctx, sig);
+        stratumTrySubsetHole(*l, ctx, stratumKeepSig(keep));   // (#2983-R13) 内容口径
         auto it = ctx.stratumApplied.find(l->histId);
         if (it != ctx.stratumApplied.end() && it->second == sig) continue;
         if (ctx.stratumFailed.find(sig) != ctx.stratumFailed.end()) continue;
@@ -2119,7 +2128,17 @@ static void editorStratumFocusPrefetch(EditorContext& ctx);   // (#2983-R8) 定�
 void editorStratumSync() {
     auto& ctx = g_ctx;
     if (!ctx.pageMode()) return;
-    ctx.stratumCurM = editorStratumZoomM(ctx);   // (#2983-R11) 视图缩放档(每帧)
+    // (#2983-R13) 档位迟滞: 升档立即(更清晰), 降档需 target 显著低于当前档
+    // (≤0.85×cur)才降 — 吸收相邻档抖动(布局稳定期/截屏渲染帧的 viewScale 跳变
+    // 实测 1792↔2048↔画布 1.5s 内 8 次请求/收割风暴); M 已不参与新鲜度, 迟滞
+    // 仅为省插件渲染与纹理重建。
+    {
+        const int target = editorStratumZoomM(ctx);
+        const int cur = ctx.stratumCurM;
+        if (target > cur) ctx.stratumCurM = target;
+        else if (!(cur > 0 && target > (int)((float)cur * 0.85f)))
+            ctx.stratumCurM = target;
+    }
     int dp = ctx.currentEditPage();
     if (dp >= 0) editorStratumSyncPage(ctx, dp);
     for (auto& l : ctx.layers) {   // 多页同显: visible 的非显示页层所在页
@@ -2157,7 +2176,10 @@ static void editorStratumFocusPrefetch(EditorContext& ctx) {
     std::vector<int> kp;
     for (int v : keep)
         if (!rm.count(v)) kp.push_back(v);
-    const uint64_t sig = stratumKeepSig(kp);
+    // (#2983-R13) 预取键与真实请求同构(含 @M 档): 旧预取恒画布档 — 放大视图下
+    // 真实键击请求(@M) miss 预取缓存 → 冷渲染 200~800ms 窗口 = 挖洞瞬态重影暴露。
+    const int pfM = ctx.stratumCurM;
+    const uint64_t sig = stratumKeepSigM(kp, pfM);
     if (s_pfHist == l->histId && s_pfItem == fi && s_pfSig == sig) return;   // 该状态已预取
     if (s_pfBusy.load()) return;   // 预取在飞: 下帧重试
     const int page = l->page >= 0 ? l->page : ctx.pdfEditPage;
@@ -2168,6 +2190,7 @@ static void editorStratumFocusPrefetch(EditorContext& ctx) {
         csv += std::to_string(kp[i]);
     }
     std::string req = ctx.pdfEditSource + "#bs" + std::to_string(page) + ":" + csv;
+    if (pfM > 0) req += "@" + std::to_string(pfM);
     s_pfHist = l->histId; s_pfItem = fi; s_pfSig = sig;
     s_pfBusy.store(true);
     std::thread([req = std::move(req)]() {
@@ -2247,11 +2270,19 @@ bool pollStratumRequests() {
                     l->stratumRgba.assign(rgba.begin(), rgba.end());
                     l->stratumW = l->stratumH = 0;
                 } else {
+                    // (#2983-R13) 画布档尺寸失配=插件渲染基准与画布不一致(如历史
+                    // 缓存键不含基准命中旧口径), 重采样只是内容可见性兜底 — 变形
+                    // 会静默错位, 必须留诊断痕迹(插件侧缓存键已并入渲染基准根治)。
+                    dbgPrint("[editor] (#2983-R13) stratum尺寸失配: %dx%d → 画布%dx%d "
+                             "(keep=%zu) 变形重采样兜底\n", lw, lh, ctx.canvasW,
+                             ctx.canvasH, ctx.stratumReqKeep.size());
                     resizeRgbaBilinear(rgba, lw, lh, l->stratumRgba, ctx.canvasW, ctx.canvasH);
                     l->stratumW = l->stratumH = 0;
                 }
                 // (#15112修) 记录像素实际承载的 keep sig(新鲜度判定的数据源)
-                l->stratumContentSig = stratumKeepSigM(ctx.stratumReqKeep, ctx.stratumReqM);
+                // (#2983-R13) 内容口径(无 M): 像素档(stratumW/H)是画质属性, 收割
+                // @M 档与画布档像素承载同一内容 → 新鲜度一致, 档升级静默替换。
+                l->stratumContentSig = stratumKeepSig(ctx.stratumReqKeep);
                 // (#2983-R8) pristine 保留策略: pristine=该层覆盖更全的原样渲染快照,
                 // 供 keep 回涨(撤销/删尾部空白)时从快照逐位即时还原(免全量烘焙
                 // 闪烁)。本次收割集 ⊇ 已载集 → 升级基准(pristine 作废, 下次挖洞

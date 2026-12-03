@@ -823,10 +823,18 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         float lhV = hasLh ? args["lineHeightMul"].get<float>() : 0.f;
         int wrapV = args.value("wrapMode", -1);
         int alignV = args.value("textAlign", -1);
+        // (#2983-R13) 几何参数(可选, 缺省不改): 框位置/尺寸(归一化) — 拖动文本框的
+        // RPC 验证路径(与 UI s_txd 拖动同改 TextItem.x/y, 触发墨迹口径的 keep 剔除)
+        bool hasX = args.contains("x"), hasY = args.contains("y");
+        bool hasW = args.contains("w"), hasH = args.contains("h");
+        float gx = hasX ? args["x"].get<float>() : 0.f;
+        float gy = hasY ? args["y"].get<float>() : 0.f;
+        float gw = hasW ? args["w"].get<float>() : 0.f;
+        float gh = hasH ? args["h"].get<float>() : 0.f;
         json r = mainThreadSync<json>(
             [layer, item, hasText, text, fontSize, hasFamily, family, col,
              italic, bold, weight, shAng, shDist, olW, hasLs, lsV, hasLh, lhV,
-             wrapV, alignV] {
+             wrapV, alignV, hasX, hasY, hasW, hasH, gx, gy, gw, gh] {
                 if (!editor::isEditorActive()) return json{{"error", "text_edit: editor not active"}};
                 auto& ctx = editor::editorCtx();
                 if (!editor::editorTextFocusItem(layer, item))
@@ -856,6 +864,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (hasLh && lhV > 0.f) it.lineHeightMul = lhV;
                 if (wrapV >= 0) it.wrapMode = wrapV ? 1 : 0;
                 if (alignV >= 0) it.textAlign = std::max(0, std::min(2, alignV));
+                if (hasX) it.x = gx;                               // (#2983-R13) 几何
+                if (hasY) it.y = gy;
+                if (hasW && gw > 0.f) it.w = gw;
+                if (hasH && gh > 0.f) it.h = gh;
                 editor::editorTextRebakeLayer(l);
                 ctx.markDirty(); g_viewer.needsUpdate = true;
                 // (#2952 R8) 文字/参数改动 = 增量历史步(禁止全层像素快照)
