@@ -187,7 +187,9 @@
             if(hT.z > hT.y) hullB = hT;
         }
     }
-    float3 hullVB = hullVertBox(hullB, hullScalePx, p.extra2.y, roll);
+    // 排水/吃水按**未倾侧**船体: 小倾角下排水体积近不变, 而姿态(pitch/roll)每帧
+    // 随波扶正会改变竖直投影高 → 与垂荡形成正反馈 = 乒乓式持续快速震荡(风主#15218-2)。
+    float3 hullVB = hullVertBox(hullB, hullScalePx, 0.0, 0.0);
     float hullBottom = posScr.y + hullVB.x - hullVB.y;   // 物体最低点(屏幕px)
     // === #2605 器物碎裂(#12304重做/#12349修复): 破损滑条(vfxB)≥0.999 →
     // 母体分裂为真实切割碎片(per-variant mesh自动切割, CPU splitArtifactMesh) ===
@@ -651,7 +653,9 @@
                                      * uOceanAlignB.y, 1e-3);
                 float2 iuvB = posScr * uOceanAlignC.xy + uOceanAlignC.zw;
                 float halfVH = max(hullVB.y, 1.0);
-                float tapPx = max(hullB.x * hullScalePx, halfVH * 0.6);
+                // 足迹低通下限18px: 小器物(屏幕高25~50px)若只按自身尺度取样,
+                // 会忠实追逐FFT毛细波/涟漪 → 逐帧高频升沉(乒乓观感的一部分)。
+                float tapPx = max(hullB.x * hullScalePx, max(halfVH, 18.0) * 0.8);
                 float4 hsB = buoyHullSurf(iuvB, tapPx * uOceanAlignC.xy, pxPerM_B);
                 float waterYB = floorYW + (hsB.w > 0.5 ? hsB.x : 0.0);
                 float2 nB = (hsB.w > 0.5) ? float2(hsB.g, hsB.b) : float2(0.0, 0.0);
@@ -673,18 +677,14 @@
                                       / max(uOceanAlignA.z, 1e-6));
                 float nUpY = sqrt(max(1.0 - dot(nB, nB), 0.0));
                 float4 bf = buoyHullAccel(uSub, buoyRhoT, vel - vFlow,
-                                          float3(nB.x, nUpY, nB.y), kBuoyG * worldK);
+                                          float3(nB.x, nUpY, nB.y), kBuoyG * worldK,
+                                          hullVB.z, dt);
                 if(bf.w > 0.0){
                     vel += bf.xyz * dt;
-                    // 准静态扶正(#11328语义, 与净浮力同向): 过浸(uSub>ρ)持续上浮,
-                    // 浸没不足(uSub<ρ)持续下沉 — 残差直驱垂直速度保证终态吃水=ρ×船高
-                    // (低密度物卡深水/重物卡浅水的阻力锁死保障)。符号曾写反(#2990初版
-                    // (ρ−u)) = 反 equilibrating → 器物全部没入水下(风主#15215);
-                    // ×worldK与重力同尺度, 吃水与图片缩放无关(风主#15218)。
-                    vel.y += (uSub - min(buoyRhoT, 1.0)) * 600.0 * worldK * dt;
-                    // 首次入水: slamming衰减 + 随机朝向 + 涟漪(复用click/冰雹链)
+                    // 首次入水: slamming强吸收 + 随机朝向 + 涟漪(复用click/冰雹链)
                     if(p.extra2.x < 0.5){
-                        // #12359: 实心体入水速度保留~25%, 消低密度物蹦床回弹
+                        // 入水冲击动量强吸收(#12359口径): 曾放宽到0.85 → 反弹更
+                        // 夸张(风主#15218-2实测), 恢复0.25。
                         vel.y *= 0.25;
                         // #2605: extra2.x/y=轨道yaw/pitch (≥1保持已入水哨兵)
                         if(type == 17u || type == 18u){
@@ -695,11 +695,42 @@
                         }
                         waterEvent(iuvB, 0.0, 0.0, 2.0);
                     }
+                    // === #2990 垂荡=临界阻尼伺服(一阶跟踪, 零过冲=无反弹) ===
+                    // 目标吃水 u=ρ ⇒ vTgt=(uSub−ρ)·船高·2.2 px/s(限幅±420·worldK,
+                    // ×worldK与重力同尺度使吃水与图片缩放无关); vy 以 rate=min(6,1.2/dt)
+                    // 指数逼近 vTgt。旧"残差直驱加速度"((u−ρ)*600*worldK*dt)是弹簧式
+                    // 激励, 与欠阻尼阻力叠加成蹦床弹跳(风主#15218-2"不符合物理");
+                    // 一阶伺服无惯性积分, 不会越过平衡点: 扑通入水→升至吃水→贴浪。
+                    // ρ>1且全浸时不拉平, 让净浮力<0继续沉底(物理自洽)。
+                    if(!(buoyRhoT > 1.0 && uSub >= 0.999)){
+                        float vTgt = clamp((uSub - min(buoyRhoT, 1.0))
+                                           * max(hullVB.z, 8.0) * 2.2,
+                                           -420.0, 420.0) * worldK;
+                        vel.y += (vTgt - vel.y) * min(1.0,
+                                     min(6.0, 1.2 / max(dt, 1e-4)) * dt);
+                    }
+                    // 已入水浮体垂荡限速: |vy| ≤ 260·worldK px/s(真实漂浮物升沉
+                    // <1m/s) — FFT残波逐帧翻转驱动的小器物乒乓式快速震荡被钳住
+                    // (风主#15218-2), 波浪缓升沉仍保留。
+                    if(p.extra2.x >= 0.5)
+                        vel.y = clamp(vel.y, -260.0 * worldK, 260.0 * worldK);
+                    // === #2990 浮体持续扰动水体(复用海洋交互波→既有泡沫通道) ===
+                    // 按垂直速度注入涟漪: 相位错峰≈1.2次/s/物体(frac门), 半径=船体
+                    // 足迹(交互波场px), kind=3走CPU直传半径/强度分支(不吃click参数)。
+                    // 海洋侧 disturbFoam←-rip.z 据此在物体周围起破碎白沫 — 弃自造
+                    // 贴图占用梯度判据(小器物整圈描白, 风主#15218-1)。
+                    float dK = saturate(abs(vel.y) / (200.0 * worldK))
+                             * (0.45 + 0.55 * saturate(uOceanAlignB.w));
+                    if(dK > 0.12 && frac(time * 1.2 + seed) < dt * 1.2)
+                        waterEvent(iuvB, clamp(hullB.x * hullScalePx * 0.8 + 6.0, 8.0, 34.0),
+                                   0.05 + 0.13 * dK, 3.0);
                     // === #2990 姿态随波: 向平均波面坡度扶正 + 风致微摇 ===
                     // roll(屏幕面侧倾)=波面法线x分量, pitch=法线深度分量;
                     // 松弛速率∝1/船体尺度(大木箱迟钝/小碎片灵敏) — 浮体恢复
                     // 力矩与惯性矩之比的准静态等价。
-                    float tiltK = clamp(9.0 / (1.0 + halfVH * 0.03), 0.8, 6.0);
+                    // 松弛速率∝1/船体尺度且上限2.2/s: 扶正若过快, 姿态与波浪同频
+                    // 摆动 = 快速摇动观感(风主#15218-2); 浮体力矩响应本就迟钝。
+                    float tiltK = clamp(4.5 / (1.0 + halfVH * 0.04), 0.5, 2.2);
                     float swayR = sin(time * (0.7 + seedB * 0.5) + seed * 6.2832)
                                 * (0.012 + 0.05 * saturate(uOceanAlignB.w));
                     float tgtR = -atan2(nB.x, max(nUpY, 0.25)) * 0.7 + swayR;

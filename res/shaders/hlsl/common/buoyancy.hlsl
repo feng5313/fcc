@@ -131,16 +131,23 @@ float4 buoyHullSurf(float2 iuv, float2 offUv, float pxPerM) {
 // 平衡: a_buoy = gPx·u/ρ 沿波面法线 ⇒ 终态 u=ρ ⇒ 吃水 = ρ×船高(木半浸/瓷全沉)。
 // gPx **必须与 b3 施加的重力同源** (#2720: gravity=980×worldK, worldK=图片渲染高/1000)
 // — 用固定 kBuoyG 会让平衡吃水 u=ρ×worldK, 放大图片沉水/缩小图片上浮(#2990风主#15218)。
-// 阻力(浸没比加权线性+二次, #12359口径加倍防蹦床; 附加质量只缩阻力=不偏吃水)。
-float4 buoyHullAccel(float uSub, float rho, float3 vRel_px, float3 nUp, float gPx) {
+// hullHpx=船体竖直全高px, dt=帧步长。垂荡线性化 da/ddraft=-gPx/(ρ·H) ⇒
+// ω=√(gPx/(ρ·H·am))。**阻尼只作用于竖直分量**(2ζω, ζ=0.9 近临界): 旧固定
+// 4.8u(ρ=0.2时≈1/s ⇒ ζ≈0.07)欠阻尼=落水反复弹跳(风主#15218-2); 而把强阻尼
+// 加到全分量会砍掉水平随流漂移。二次项保留=高速入水冲击(slamming)耗散。
+float4 buoyHullAccel(float uSub, float rho, float3 vRel_px, float3 nUp,
+                     float gPx, float hullHpx, float dt) {
     if (uSub <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float am = 1.0 + 0.6 * uSub;   // 附加质量 (m+m_a)a = F_buoy − W + drag
     float aB = gPx * uSub / max(rho, 0.05);
     float vM = length(vRel_px);
-    float3 aDrag = -(vRel_px * (4.8 * uSub) + vRel_px * vM * (0.012 * uSub));
-    // 附加质量 (m+m_a)a = F_buoy − W + drag: 水力项与"重力补偿项"(gPx·0.6u,
-    // 补回 b3 未经附加质量缩放的重力)同除 am ⇒ u=ρ 时竖直合力恒为0(吃水精确),
-    // 且恢复力被 am 抑制(低密度物不会猛地弹出水面)。
-    float am = 1.0 + 0.6 * uSub;
+    float omega = sqrt(gPx / max(max(rho, 0.05) * max(hullHpx, 4.0) * am, 1e-3));
+    float dY = min(2.0 * 0.9 * omega, 1.2 / max(dt, 1e-4)) * am;
+    float dXZ = 2.4 * uSub;        // 水平: 温和拖拽(保留随流漂移)
+    // "重力补偿项"(gPx·0.6u)与阻力同除 am ⇒ u=ρ 时竖直合力恒为0(吃水精确),
+    // 恢复力被 am 抑制(低密度物不会猛地弹出水面)。
+    float3 aDrag = -float3(vRel_px.xz * dXZ, vRel_px.y * dY)
+                   - vRel_px * vM * (0.012 * uSub * am);
     float3 a = (nUp * aB + float3(0.0, gPx * (am - 1.0), 0.0) + aDrag) / am;
     return float4(a, uSub);
 }

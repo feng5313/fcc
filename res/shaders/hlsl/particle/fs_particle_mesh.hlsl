@@ -1431,31 +1431,24 @@ void mainBody(inout float4 fragColor, inout float4 fragUnder)
        // 贴图像素 alpha=0 仍带 RGB（毛片蒙版）。丢掉它们会在壳体上挖洞，内腔露出。
        a=1.0;
    }
-   // === #2990 浮体水线接触泡沫/湿润带 (Godot-Foam-Water 深度差泡沫等价) ===
-   // vFloat.x=像素↔局部波面有符号px距离(+水上/−吃水), yz=水域UV(泡沫噪声域),
-   // w=带宽∝物体尺寸; vFloatX.xy=泡沫平流偏移, z=强度(波高联动)。泡沫偏写直绘
-   // 层(海洋pass后masked blit→水面白沫环); 水线上方浸水变暗, 吃水段向深水色
-   // 过渡 (与海洋折射吸收叠加=半浸没观感, 物体不再"贴在水面上")。
-   if(vFloat.w > 0.0 && vFloatX.z > 0.001){
-       float bwF = vFloat.w;
-       float dWF = vFloat.x;
-       float leadF = saturate(1.0 - abs(dWF)/(bwF*1.7));   // 前缘带: 贴水线最强
-       float2 fuF = vFloat.yz*26.0 + vFloatX.xy;
-       float wmF = smoothstep(0.42, 0.80, worleyFBM(fuF, 1.15, 3));
-       wmF *= 0.6 + 0.4*smoothstep(0.30, 0.70, perlin3D(float3(fuF*4.2, 0.13)));
-       float foamF = leadF*leadF*wmF*vFloatX.z;
-       if(foamF > 0.003){
-           float litF = clamp(vLight*1.6, 0.18, 1.0);
-           col.rgb = lerp(col.rgb, float3(0.90, 0.94, 0.97)*litF, saturate(foamF));
-           a = max(a, saturate(foamF*0.9));
-           vUnder = min(vUnder, 1.0 - saturate(foamF)*0.8);   // 泡沫偏直绘层
-       }
-       if(dWF > 0.0)
-           col.rgb *= 1.0 - 0.28*saturate(1.0 - dWF/(bwF*0.55));   // 湿润带
-       else
-           col.rgb = lerp(col.rgb, float3(0.06, 0.16, 0.20),
-                          0.34*saturate(-dWF/(bwF*3.5)));          // 吃水深色
-   }
+    // === #2990 浮体水线: 湿润带 + 吃水清澈度遮挡 ===
+    // vFloat.x=像素↔局部波面有符号px距离(+水上/−吃水), w=带宽∝物体尺寸。
+    // **沫只画在水面**(见 ocean_shared #2990 接触沫), 模型自身不再叠白沫:
+    // 旧版在模型上 `a=max(a,foam)` + 宽带(±79px)+基础沫0.42 → 整个3D模型描出
+    // 白色边框(风主截图 w3_15-28-04, #15218)。水线上下改为: 上方湿润变暗、
+    // 下方吃水深水色并按清澈度衰减(0=浊水全遮挡吃水段)。
+    if(vFloat.w > 0.0 && vFloatX.z > 0.001){
+        float bwF = vFloat.w;
+        float dWF = vFloat.x;
+        float clarF = saturate(vFloatX.w);   // 海洋清澈度(0=浊) — 吃水段被水遮挡
+        if(dWF > 0.0)
+            col.rgb *= 1.0 - 0.26*saturate(1.0 - dWF/(bwF*0.5));   // 湿润带(贴水线)
+        else {
+            col.rgb = lerp(col.rgb, float3(0.06, 0.16, 0.20),
+                           0.34 + 0.45*(1.0 - clarF));
+            a *= lerp(0.06, 1.0, clarF);
+        }
+    }
    if(a<0.005)discard;
    fragSet(float4(col*a,a));
   }

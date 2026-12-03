@@ -752,40 +752,15 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     } else {
         rainFoam = smoothstep(0.16, 0.45, -rip.z) * patchW;
     }
-    float foam = saturate(crest + rainFoam);
+    // #2990 浮体扰动起沫: **复用海洋既有泡沫管线** — 交互波场扰动强度(-rip.z,
+    // 浮体按垂直速度持续注入涟漪, 见 c2 hull 块)经既有 foamK 总闸与 foamEdgeN
+    // fbm 破碎进入同一 foam 通道(后续 crestFade/泡沫混合光照不变)。旧门槛
+    // (rainFoam smoothstep 0.28~0.52)只有大雨才够 → 静水浮体无沫; 且旧版自造
+    // 贴图占用梯度判据把小器物(屏幕25~50px)整圈描白 = 风主#15218-1"狗屎代码"。
+    float disturbFoam = smoothstep(0.07, 0.26, -rip.z) * foamK
+                      * saturate(0.45 + foamEdgeN * 2.2) * 0.9;
+    float foam = saturate(crest + rainFoam + disturbFoam);
     foam *= crestFade;
-
-    // ── #2990 物体接触泡沫环 (Godot-Foam-Water 深度差泡沫等价) ──
-    // 漂浮器物轮廓同时占直绘层(水上部分)与折射overlay(水下部分) → 轮廓横跨
-    // 水线; 海洋像素上取两层 occupancy 的邻域 spread = 接触边环, ×近水面
-    // 衰减 ×泡沫噪声破碎 → 物体四周水面起沫 (旧版只在物体自身像素内有水线
-    // 带, 水面上无沫环 = "贴纸浮在水上"观感根因)。
-    if (aboveOn > 0.5) {
-        float nearS = saturate(1.0 - dpt * screenSize.y / 26.0);
-        if (nearS > 0.001) {
-            float2 spc = imageUVToScreenUV(iuv) * screenSize;
-            float2 puvC = (spc - partOrig) / max(partSize, float2(1.0, 1.0));
-            if (puvC.x > -0.06 && puvC.x < 1.06 && puvC.y > -0.06 && puvC.y < 1.06) {
-                if (partFlip > 0.5) puvC.y = 1.0 - puvC.y;
-                float2 exU = float2(4.0 / max(partSize.x, 1.0),
-                                    4.0 / max(partSize.y, 1.0));
-                float oL = partAboveTex.Sample(samp, saturate(puvC - float2(exU.x, 0))).a
-                         + partTex.Sample(samp, saturate(puvC - float2(exU.x, 0))).a;
-                float oR = partAboveTex.Sample(samp, saturate(puvC + float2(exU.x, 0))).a
-                         + partTex.Sample(samp, saturate(puvC + float2(exU.x, 0))).a;
-                float oT = partAboveTex.Sample(samp, saturate(puvC + float2(0, exU.y))).a
-                         + partTex.Sample(samp, saturate(puvC + float2(0, exU.y))).a;
-                float oB = partAboveTex.Sample(samp, saturate(puvC - float2(0, exU.y))).a
-                         + partTex.Sample(samp, saturate(puvC - float2(0, exU.y))).a;
-                float spread = max(max(oL, oR), max(oT, oB))
-                             - min(min(oL, oR), min(oT, oB));
-                float ring = saturate(spread * 1.8);
-                float edgeN = smoothstep(0.34, 0.76, skFbm2(
-                    xzW * 7.0 - windXZ * time * 0.06 + puvC * 0.15, 2, 2.4, 0.55));
-                foam = saturate(foam + ring * nearS * (0.40 + 0.60 * edgeN) * foamK);
-            }
-        }
-    }
 
     // ── 合成 (线性) ──
     float3 col = lerp(refrCol, reflCol, F);

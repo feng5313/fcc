@@ -1348,8 +1348,10 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
                 vFloat = float4((pitchP - pitchC - angLoc) * pxPerRad,
                                 iuvV.x, iuvV.y,
                                 clamp(size * screenScale * 0.20, 2.5, 36.0));
+                // .xy=泡沫平流偏移(uv域) .z=强度(波高联动) .w=清澈度(CPU复用B.z槽)。
                 vFloatX = float4(uRippleC.xy * uTime * 0.03,
-                                 saturate(uOceanAlignB.w * 3.5 + 0.25), 0.0);
+                                 saturate(uOceanAlignB.w * 3.5 + 0.25),
+                                 uOceanAlignB.z);
             }
         } else {
             vUnder = 0.0;

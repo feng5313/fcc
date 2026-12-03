@@ -3705,8 +3705,15 @@ static int mainImpl(int argc, char** argv) {
         if (particles::g_particleSystem) {
             float c[4] = {1.0f / (std::max)(particleW, 1), -1.0f / (std::max)(particleH, 1), 0.5f,
                           0.5f};
+            // #2990 复用 B.z(粒子shader未消费aspect槽)携带海洋清澈度 → mesh FS
+            // 吃水段按 clarity 衰减直绘/折射alpha: 清澈度0时漂浮物水面下部分
+            // 应被水完全遮挡(风主#15218)。非海洋帧=1(无水面, 不参与)。
+            float b[4];
+            memcpy(b, &s_oceanAlignParams[4], sizeof(b));
+            b[2] = s_oceanSplit ? (std::max)(0.0f, (std::min)(1.0f, weather::params().clarity))
+                                : 1.0f;
             particles::g_particleSystem->setOceanAlign(
-                &s_oceanAlignParams[0], &s_oceanAlignParams[4], c, &s_oceanAlignParams[8]);
+                &s_oceanAlignParams[0], b, c, &s_oceanAlignParams[8]);
             // #10284 波面信息图 (真实波高/浮力方向/流速 — 浮叶贴波面随流漂移;
             // 海洋帧由 dx11ocean::frame 生成, 非海洋帧 null → 粒子端 D.w 门控)
             // #2795 性能: 无存活粒子时注入 false → ocean 帧跳过 surfmap 绘制
