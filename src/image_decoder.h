@@ -25,6 +25,32 @@ bool isAnimatedGif(const std::string& path);
 /// 通过 nanosvg 解码 SVG
 PixelData decodeSVG(const std::string& path);
 
+/// SVG 矢量几何导出（#3003风主令 msg#15259）：nanosvg 解析结果转为可编辑矢量曲线，
+/// 编辑模式据此建矢量图层，而不是编辑 nsvgRasterize 后的像素。
+struct SvgVecPt { float x = 0.f, y = 0.f; };        // SVG px 坐标（与decodeSVG同口径 @96dpi）
+struct SvgVecCurve {
+    std::vector<SvgVecPt> pts;                      // 锚点：纯折线=原顶点；含曲线=贝塞尔自适应细分
+    bool closed = true;                             // false=开放（仅描边）
+    bool polyline = false;                          // 全直线段 → 直角采样（isRect口径，尖角零偏差）
+    bool hole = false;                              // 同 shape 后续子路径且被前序包住 → 反相挖孔
+    bool hasFill = false;                           // 填充（gradFill口径；纯色=col0==col1）
+    int fillMode = 0;                               // 0=线性 1=径向（纯色时模式无差别）
+    uint8_t fillCol0[4] = {0,0,0,255};              // straight RGBA（已含 fill-opacity×shape opacity）
+    uint8_t fillCol1[4] = {0,0,0,255};
+    float gx0 = 0.f, gy0 = 0.f, gx1 = 1.f, gy1 = 1.f;   // 渐变控制点（px；径向=g0心/g1半径端）
+    bool hasStroke = false;
+    float strokeWidth = 1.f;                        // px（已含 transform 缩放）
+    uint8_t strokeCol[4] = {0,0,0,255};             // rgb（描边 alpha 并入 strokeOpacity）
+    float strokeOpacity = 1.f;                      // stroke-opacity×shape opacity
+};
+struct SvgVectorDoc {
+    int width = 0, height = 0;                      // 画布 px（与decodeSVG同口径，含4096上限）
+    std::vector<SvgVecCurve> curves;                // 文档绘制序（后者在上）
+};
+
+/// 解析 SVG 为矢量曲线集；失败（解析失败/无可见形状）返回 false
+bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out);
+
 /// 通过 Win32 解码 ICO（仅 Windows）
 #ifdef _WIN32
 PixelData decodeICO(const std::string& path);

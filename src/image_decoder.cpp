@@ -79,19 +79,27 @@ bool isAnimatedGif(const std::string& path) {
 // ============================================================================
 // SVG 解码（nanosvg）
 // ============================================================================
-PixelData decodeSVG(const std::string& path) {
-    PixelData result;
+static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out);   // 定义在矢量导出节
+static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& doc);
+
+// 解析源（文件优先，失败回退 vfs/内存字节）— decodeSVG 与 decodeSvgVectors 共用
+static NSVGimage* nsvgParseSvgSource(const std::string& path) {
     NSVGimage* image = nsvgParseFromFile(path.c_str(), "px", 96.0f);
-    std::vector<char> svgMem;
     if (!image) {
         std::vector<uint8_t> bytes;
         if (fpk::vfsRead(path, bytes) && !bytes.empty()) {
-            svgMem.resize(bytes.size() + 1);
+            std::vector<char> svgMem(bytes.size() + 1);
             memcpy(svgMem.data(), bytes.data(), bytes.size());
             svgMem.back() = 0;
             image = nsvgParse(svgMem.data(), "px", 96.0f);
         }
     }
+    return image;
+}
+
+PixelData decodeSVG(const std::string& path) {
+    PixelData result;
+    NSVGimage* image = nsvgParseSvgSource(path);
     if (!image) {
         dbgPrint("[解码] SVG 解析失败: %s\n", path.c_str());
         return result;
@@ -109,6 +117,13 @@ PixelData decodeSVG(const std::string& path) {
     auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4, 0);
     nsvgRasterize(rast, image, 0, 0, 1.0f, pixels->data(), w, h, w * 4);
 
+    // (#15263风主令) 看图模式 SVG=矢量渲染(无极放大): 同一次解析顺带导出矢量几何并
+    // 登记虚拟FCP图层集(单一矢量曲线层)，看图侧据此走与 .fcc 矢量层完全相同的
+    // GPU 叠加链(按显示比例重光栅化)。像素档保留: 缩略图/回退/合成底图仍需要。
+    SvgVectorDoc vdoc;
+    svgExtractVectors(image, vdoc);
+    svgCacheViewerLayers(path, vdoc);
+
     nsvgDeleteRasterizer(rast);
     nsvgDelete(image);
 
@@ -117,6 +132,395 @@ PixelData decodeSVG(const std::string& path) {
     result.h = h;
     dbgPrint("[解码] SVG: %dx%d\n", w, h);
     return result;
+}
+
+// ============================================================================
+// SVG 矢量几何导出（#3003风主令 msg#15259）
+// nanosvg 几何（三次贝塞尔 + fill/stroke paint）→ 可编辑矢量曲线集：编辑模式据此
+// 建矢量图层（锚点/样式），而不是编辑 nsvgRasterize 后的像素。坐标系与 decodeSVG
+// 一致（SVG px @96dpi，path->pts 解析时已套用 transform）。
+// ============================================================================
+namespace {
+constexpr double kSvgFlatTolPx = 0.25;    // 细分容差: 控制点到弦的垂距(px)
+constexpr int    kSvgFlatDepth = 12;      // 细分递归上限
+constexpr size_t kSvgMaxPts    = 8192;    // 单曲线锚点预算(防病态超长路径)
+constexpr double kSvgCornerCos = 0.866;   // 尖角判定阈值(两切线夹角>30°)
+// 闭合填充曲线外扩(px): 补偿矢量显示链覆盖内缩(实测≈1px, 见svgExtractVectors注释)
+constexpr float kSvgFillDilatePx = 0.5f;
+
+// nanosvg color 打包: byte0=r,1=g,2=b,3=a(该 paint 自身 opacity); shape opacity 另乘
+void svgUnpackColor(unsigned int c, float shapeOpacity, uint8_t out[4]) {
+    out[0] = (uint8_t)(c & 0xff);
+    out[1] = (uint8_t)((c >> 8) & 0xff);
+    out[2] = (uint8_t)((c >> 16) & 0xff);
+    float a = (float)((c >> 24) & 0xff) / 255.0f * shapeOpacity;
+    out[3] = (uint8_t)(a * 255.0f + 0.5f);
+}
+
+// 三次贝塞尔 → 折线(out 末元素须为起点; 追加中间点与终点)。de Casteljau t=0.5 分裂，
+// 直到两控制点到弦垂距 ≤ 容差或达预算/深度上限。
+void svgFlattenBezier(float x0, float y0, float x1, float y1,
+                      float x2, float y2, float x3, float y3,
+                      int depth, std::vector<SvgVecPt>& out) {
+    double dx = (double)x3 - x0, dy = (double)y3 - y0;
+    double len = sqrt(dx * dx + dy * dy);
+    double dev1, dev2;
+    if (len > 1e-9) {
+        dev1 = fabs(((double)x1 - x0) * dy - ((double)y1 - y0) * dx) / len;
+        dev2 = fabs(((double)x2 - x0) * dy - ((double)y2 - y0) * dx) / len;
+    } else {
+        dev1 = sqrt(((double)x1 - x0) * (x1 - x0) + ((double)y1 - y0) * (y1 - y0));
+        dev2 = sqrt(((double)x2 - x0) * (x2 - x0) + ((double)y2 - y0) * (y2 - y0));
+    }
+    if (depth <= 0 || out.size() >= kSvgMaxPts || (dev1 <= kSvgFlatTolPx && dev2 <= kSvgFlatTolPx)) {
+        out.push_back({x3, y3});
+        return;
+    }
+    double ax = (x0 + x1) * 0.5, ay = (y0 + y1) * 0.5;
+    double bx = (x1 + x2) * 0.5, by = (y1 + y2) * 0.5;
+    double cx = (x2 + x3) * 0.5, cy = (y2 + y3) * 0.5;
+    double mx1 = (ax + bx) * 0.5, my1 = (ay + by) * 0.5;
+    double mx2 = (bx + cx) * 0.5, my2 = (by + cy) * 0.5;
+    double midx = (mx1 + mx2) * 0.5, midy = (my1 + my2) * 0.5;
+    svgFlattenBezier(x0, y0, (float)ax, (float)ay, (float)mx1, (float)my1,
+                     (float)midx, (float)midy, depth - 1, out);
+    svgFlattenBezier((float)midx, (float)midy, (float)mx2, (float)my2, (float)cx, (float)cy,
+                     x3, y3, depth - 1, out);
+}
+
+// 直线段精确判定: nanosvg 把 L/H/V/Q 之外的折线转成控制点落在弦 1/3、2/3 处的贝塞尔
+bool svgIsStraightSeg(float x0, float y0, float x1, float y1,
+                      float x2, float y2, float x3, float y3) {
+    double dx = (double)x3 - x0, dy = (double)y3 - y0;
+    double len2 = dx * dx + dy * dy;
+    if (len2 <= 1e-12) {
+        return ((double)x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) <= 1e-12 &&
+               ((double)x2 - x0) * (x2 - x0) + (y2 - y0) * (y2 - y0) <= 1e-12;
+    }
+    double len = sqrt(len2);
+    double tolPx = 1e-6 + len * 1e-7;   // 变换缩放后的浮点舍入容差
+    if (fabs(((double)x1 - x0) * dy - ((double)y1 - y0) * dx) / len > tolPx) return false;
+    if (fabs(((double)x2 - x0) * dy - ((double)y2 - y0) * dx) / len > tolPx) return false;
+    double t1 = (((double)x1 - x0) * dx + (y1 - y0) * dy) / len2;
+    double t2 = (((double)x2 - x0) * dx + (y2 - y0) * dy) / len2;
+    return t1 >= -1e-6 && t1 <= 1.000001 && t2 >= -1e-6 && t2 <= 1.000001;
+}
+
+// 段端切线方向(退化时向更远的控制点回退)
+void svgSegTangent(float x0, float y0, float x1, float y1, float x2, float y2,
+                   float x3, float y3, bool atEnd, float& tx, float& ty) {
+    if (!atEnd) {
+        tx = x1 - x0; ty = y1 - y0;
+        if (tx * tx + ty * ty < 1e-18f) { tx = x2 - x0; ty = y2 - y0; }
+        if (tx * tx + ty * ty < 1e-18f) { tx = x3 - x0; ty = y3 - y0; }
+    } else {
+        tx = x3 - x2; ty = y3 - y2;
+        if (tx * tx + ty * ty < 1e-18f) { tx = x3 - x1; ty = y3 - y1; }
+        if (tx * tx + ty * ty < 1e-18f) { tx = x3 - x0; ty = y3 - y0; }
+    }
+}
+
+// 两方向构成尖角(夹角>30°): 需重复锚点让 Catmull-Rom 产生精确尖角
+bool svgIsCorner(float ax, float ay, float bx, float by) {
+    double la = sqrt((double)ax * ax + ay * ay), lb = sqrt((double)bx * bx + by * by);
+    if (la < 1e-9 || lb < 1e-9) return false;
+    return ((double)ax * bx + ay * by) / (la * lb) < kSvgCornerCos;
+}
+} // namespace
+
+// 从已解析的 NSVGimage 提取可编辑矢量曲线（锚点 px + fill/stroke 样式）；不改几何。
+static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
+    out.width = out.height = 0;
+    out.curves.clear();
+    if (!image) return;
+
+    int w = (int)image->width;
+    int h = (int)image->height;
+    if (w <= 0 || h <= 0) { w = 1024; h = 1024; }
+    if (w > 4096) w = 4096;
+    if (h > 4096) h = 4096;
+    out.width = w;
+    out.height = h;
+
+    for (NSVGshape* sh = image->shapes; sh != NULL; sh = sh->next) {
+        if (!(sh->flags & NSVG_FLAGS_VISIBLE)) continue;
+        float op = nsvg__clampf(sh->opacity, 0.0f, 1.0f);
+        if (op <= 0.0f) continue;
+
+        // ── 填充(矢量层填充=gradFill 双端色; 纯色=两端同色) ──
+        bool hasFill = false;
+        uint8_t fc0[4] = {0,0,0,255}, fc1[4] = {0,0,0,255};
+        int fillMode = 0;
+        float gx0 = 0.f, gy0 = 0.f, gx1 = (float)w, gy1 = (float)h;
+        if (sh->fill.type == NSVG_PAINT_COLOR) {
+            svgUnpackColor(sh->fill.color, op, fc0);
+            if (fc0[3] > 0) { hasFill = true; memcpy(fc1, fc0, 4); }
+        } else if (sh->fill.type == NSVG_PAINT_LINEAR_GRADIENT ||
+                   sh->fill.type == NSVG_PAINT_RADIAL_GRADIENT) {
+            NSVGgradient* g = sh->fill.gradient;
+            if (g && g->nstops > 0) {
+                svgUnpackColor(g->stops[0].color, op, fc0);
+                svgUnpackColor(g->stops[g->nstops - 1].color, op, fc1);
+                if (g->nstops == 1) memcpy(fc1, fc0, 4);
+                if (fc0[3] > 0 || fc1[3] > 0) {
+                    hasFill = true;
+                    // grad->xform 解析收尾已求逆(nsvg__updateShapes)=用户px→渐变参数空间;
+                    // 线性按 v 轴取色(v=0→col0/v=1→col1)，径向按 |(u,v)| 半径
+                    float inv[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+                    nsvg__xformInverse(inv, g->xform);
+                    if (sh->fill.type == NSVG_PAINT_RADIAL_GRADIENT) {
+                        fillMode = 1;
+                        nsvg__xformPoint(&gx0, &gy0, 0.f, 0.f, inv);   // 圆心
+                        nsvg__xformPoint(&gx1, &gy1, 1.f, 0.f, inv);   // 半径端点
+                    } else {
+                        fillMode = 0;
+                        nsvg__xformPoint(&gx0, &gy0, 0.f, 0.f, inv);   // t=0 端
+                        nsvg__xformPoint(&gx1, &gy1, 0.f, 1.f, inv);   // t=1 端
+                    }
+                    dbgPrint("[svgvec] 渐变填充 mode=%d g0=(%.2f,%.2f) g1=(%.2f,%.2f) "
+                             "c0=%02X%02X%02X c1=%02X%02X%02X stops=%d\n",
+                             fillMode, gx0, gy0, gx1, gy1,
+                             fc0[0], fc0[1], fc0[2], fc1[0], fc1[1], fc1[2],
+                             g ? g->nstops : 0);
+                }
+            }
+        }
+
+        // ── 描边(矢量层边线=画笔: size=线宽, hardness=1, 单色+透明度) ──
+        bool hasStroke = false;
+        uint8_t sc[4] = {0,0,0,255};
+        float sOp = 1.f;
+        float sW = sh->strokeWidth;
+        if (sh->stroke.type == NSVG_PAINT_COLOR) {
+            svgUnpackColor(sh->stroke.color, op, sc);
+            sOp = sc[3] / 255.f;
+            hasStroke = sOp > 0.01f && sW > 0.01f;
+        } else if (sh->stroke.type == NSVG_PAINT_LINEAR_GRADIENT ||
+                   sh->stroke.type == NSVG_PAINT_RADIAL_GRADIENT) {
+            NSVGgradient* g = sh->stroke.gradient;
+            if (g && g->nstops > 0) {
+                uint8_t c0[4], c1[4];
+                svgUnpackColor(g->stops[0].color, op, c0);
+                svgUnpackColor(g->stops[g->nstops - 1].color, op, c1);
+                // 边线画笔不支持渐变 → 两端色均值 + 较大 alpha(近似)
+                sc[0] = (uint8_t)((c0[0] + c1[0]) / 2);
+                sc[1] = (uint8_t)((c0[1] + c1[1]) / 2);
+                sc[2] = (uint8_t)((c0[2] + c1[2]) / 2);
+                sOp = (float)std::max(c0[3], c1[3]) / 255.f;
+                hasStroke = sOp > 0.01f && sW > 0.01f;
+            }
+        }
+        sc[3] = 255;   // 边线不透明度走 st.opacity(dab alpha)，色通道不带 alpha
+        if (!hasFill && !hasStroke) continue;
+
+        float accBox[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+        bool haveAcc = false;
+        for (NSVGpath* pa = sh->paths; pa != NULL; pa = pa->next) {
+            // nanosvg: pts 点数 = 1 + N*3 (N=三次贝塞尔段数，每段 c1/c2/end 三点)，
+            // 浮点步长 6；旧式 (npts-2)/6 只处理了约一半段 → 几何大面积丢失。
+            int nseg = (pa->npts - 1) / 3;
+            if (nseg < 1) continue;
+
+            // 段表: 直线判定 + 相邻段切线尖角判定(细分前一次算清)
+            struct Seg { float p[8]; bool straight; bool corner; };
+            std::vector<Seg> segs;
+            segs.reserve((size_t)nseg);
+            float px = pa->pts[0], py = pa->pts[1];
+            float etx = 0.f, ety = 0.f;   // 上一段终点切线
+            for (int i = 0; i < nseg; i++) {
+                const float* q = pa->pts + 2 + i * 6;
+                float c1x = q[0], c1y = q[1], c2x = q[2], c2y = q[3], ex = q[4], ey = q[5];
+                double ddx = (double)ex - px, ddy = (double)ey - py;
+                if (ddx * ddx + ddy * ddy <= 1e-12) { px = ex; py = ey; continue; }
+                Seg s;
+                s.p[0] = px; s.p[1] = py; s.p[2] = c1x; s.p[3] = c1y;
+                s.p[4] = c2x; s.p[5] = c2y; s.p[6] = ex; s.p[7] = ey;
+                s.straight = svgIsStraightSeg(px, py, c1x, c1y, c2x, c2y, ex, ey);
+                float stx = 0.f, sty = 0.f;
+                svgSegTangent(px, py, c1x, c1y, c2x, c2y, ex, ey, false, stx, sty);
+                s.corner = !segs.empty() && svgIsCorner(etx, ety, stx, sty);
+                svgSegTangent(px, py, c1x, c1y, c2x, c2y, ex, ey, true, etx, ety);
+                px = ex; py = ey;
+                segs.push_back(s);
+            }
+            if (segs.empty()) continue;
+
+            std::vector<SvgVecPt> pts;
+            pts.reserve(segs.size() * 2 + 2);
+            pts.push_back({segs[0].p[0], segs[0].p[1]});
+            // (#15264) 统一走 Catmull-Rom: 尖角处重复锚点即精确尖角，共线锚点即精确
+            // 直边(curve.cpp crCornerStructureAnchors 同口径)。不再置 isRect/polyline —
+            // 直角采样分支对 SVG 多边形不可靠(实测纯色矩形/三角填充不显示)。
+            for (const Seg& s : segs) {
+                if (s.corner) pts.push_back(pts.back());
+                if (s.straight) {
+                    pts.push_back({s.p[6], s.p[7]});
+                } else {
+                    svgFlattenBezier(s.p[0], s.p[1], s.p[2], s.p[3], s.p[4], s.p[5],
+                                     s.p[6], s.p[7], kSvgFlatDepth, pts);
+                }
+            }
+            const Seg& f = segs[0];
+            float ft = 0.f, fy = 0.f;
+            svgSegTangent(f.p[0], f.p[1], f.p[2], f.p[3], f.p[4], f.p[5], f.p[6], f.p[7],
+                          false, ft, fy);
+            if (pa->closed && svgIsCorner(etx, ety, ft, fy)) pts.push_back(pts.front());
+
+            // 同 shape 后续子路径且包围盒落入前序并集 → 挖孔(嵌套洞/even-odd)
+            const bool hole = haveAcc && pa->bounds[0] >= accBox[0] - 0.5f &&
+                              pa->bounds[1] >= accBox[1] - 0.5f &&
+                              pa->bounds[2] <= accBox[2] + 0.5f &&
+                              pa->bounds[3] <= accBox[3] + 0.5f;
+            if (pa->bounds[0] < accBox[0]) accBox[0] = pa->bounds[0];
+            if (pa->bounds[1] < accBox[1]) accBox[1] = pa->bounds[1];
+            if (pa->bounds[2] > accBox[2]) accBox[2] = pa->bounds[2];
+            if (pa->bounds[3] > accBox[3]) accBox[3] = pa->bounds[3];
+            haveAcc = true;
+
+            // SVG 语义(#15263 与原图完全一致): 未 'Z' 的子路径**填充时隐式闭合**
+            // (thunder.svg 全是无 Z 的填充路径 — 当作开放曲线会整片不渲染)。
+            // 填充与描边拆为两条曲线: 填充曲线恒闭合; 描边曲线按真实闭合态
+            // (SVG 描边不画闭合弦)，次序=先填充后描边(与SVG绘制次序一致)。
+            //
+            // 补偿(#15264): 矢量叠加链对**每条闭合填充多边形**实测内缩≈1画布px
+            // (thunder.svg/形状测试: 真值边界x=100..300 → 渲染101..298; 编辑合成
+            // CPU侧回读精确, 差异出在矢量显示RT覆盖侧)。后果: ①轮廓欠描1px
+            // ②相邻不透明填充交界露出≈1px背景=放大按比例变宽的深灰锯齿线。
+            // 外扩 kSvgFillDilatePx 使覆盖边界与SVG真值对齐并让相邻填充相互搭接。
+            if (kSvgFillDilatePx > 0.0f) {
+                std::vector<SvgVecPt> dil;
+                dil.reserve(pts.size());
+                // 绕向(CW/CCV符号) → 外法线方向统一
+                float area = 0.f;
+                for (size_t i = 0; i < pts.size(); i++) {
+                    const SvgVecPt& a = pts[i];
+                    const SvgVecPt& b = pts[(i + 1) % pts.size()];
+                    area += a.x * b.y - b.x * a.y;
+                }
+                const float sgn = (area >= 0.f) ? 1.f : -1.f;
+                const float d = kSvgFillDilatePx;
+                for (size_t i = 0; i < pts.size(); i++) {
+                    const SvgVecPt& p = pts[i];
+                    const SvgVecPt& pv = pts[(i + pts.size() - 1) % pts.size()];
+                    const SvgVecPt& nx = pts[(i + 1) % pts.size()];
+                    float e1x = p.x - pv.x, e1y = p.y - pv.y;
+                    float e2x = nx.x - p.x, e2y = nx.y - p.y;
+                    float l1 = sqrtf(e1x * e1x + e1y * e1y), l2 = sqrtf(e2x * e2x + e2y * e2y);
+                    if (l1 < 1e-6f && l2 < 1e-6f) { dil.push_back(p); continue; }
+                    if (l1 < 1e-6f) { l1 = l2; e1x = e2x; e1y = e2y; }
+                    if (l2 < 1e-6f) { l2 = l1; e2x = e1x; e2y = e1y; }
+                    // 两边外法线(绕向符号定方向)平均 → 角平分线外推
+                    float n1x = sgn * e1y / l1, n1y = -sgn * e1x / l1;
+                    float n2x = sgn * e2y / l2, n2y = -sgn * e2x / l2;
+                    float mx = n1x + n2x, my = n1y + n2y;
+                    float ml = sqrtf(mx * mx + my * my);
+                    if (ml < 1e-6f) { dil.push_back({p.x + d * n2x, p.y + d * n2y}); continue; }
+                    mx /= ml; my /= ml;
+                    // miter长度限制(尖角不外甩成刺): cos(半角)=dot(n1,m)
+                    float cosHalf = std::max(0.15f, n1x * mx + n1y * my);
+                    float off = std::min(d / cosHalf, 3.f * d);
+                    dil.push_back({p.x + off * mx, p.y + off * my});
+                }
+                pts.swap(dil);
+            }
+            if (hasFill) {
+                SvgVecCurve c{};
+                c.pts = pts;                       // 描边曲线另需一份
+                c.closed = true;
+                c.polyline = false;
+                c.hole = hole;
+                c.hasFill = true;
+                c.fillMode = fillMode;
+                memcpy(c.fillCol0, fc0, 4);
+                memcpy(c.fillCol1, fc1, 4);
+                c.gx0 = gx0; c.gy0 = gy0; c.gx1 = gx1; c.gy1 = gy1;
+                out.curves.push_back(std::move(c));
+            }
+            if (hasStroke) {
+                SvgVecCurve c{};
+                c.pts = std::move(pts);
+                c.closed = pa->closed != 0;
+                c.polyline = false;
+                c.hole = false;                    // 描边不参与挖孔差集
+                c.hasStroke = true;
+                c.strokeWidth = sW;
+                memcpy(c.strokeCol, sc, 4);
+                c.strokeOpacity = sOp;
+                out.curves.push_back(std::move(c));
+            }
+        }
+    }
+}
+
+bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
+    NSVGimage* image = nsvgParseSvgSource(path);
+    if (!image) {
+        dbgPrint("[解码] SVG 矢量解析失败: %s\n", path.c_str());
+        out.width = out.height = 0;
+        out.curves.clear();
+        return false;
+    }
+    svgExtractVectors(image, out);
+    nsvgDelete(image);
+    if (out.curves.empty()) {
+        dbgPrint("[解码] SVG 无可见矢量形状: %s\n", path.c_str());
+        return false;
+    }
+    dbgPrint("[解码] SVG 矢量: %dx%d curves=%zu (%s)\n", out.width, out.height,
+             out.curves.size(), path.c_str());
+    return true;
+}
+
+// (#15263风主令) 看图模式 SVG=矢量渲染(无极放大): 矢量几何登记为虚拟FCP图层集
+// (单一矢量曲线层: canvas=SVG px、锚点归一化、fcc_vstyle样式串+A2逐曲线token)。
+// renderer 据此走与 .fcc 矢量层完全相同的链路 — 曲线层不参与像素合成(底图透明)，
+// 内容经 vectorDisplaySuperSample/ensureVectorDisplayRTShared 按显示比例纯GPU重
+// 光栅化叠加 → 任意放大清晰。像素档保留(缩略图/导出/GPU未就绪回退)。
+static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& doc) {
+    if (doc.width <= 0 || doc.height <= 0 || doc.curves.empty()) return;
+    const float iw = (float)doc.width, ih = (float)doc.height;
+    fcp::FcpLayerRaw raw;
+    raw.w = doc.width;
+    raw.h = doc.height;
+    raw.offX = raw.offY = 0;
+    raw.opacity = 1.f;
+    raw.visible = true;
+    raw.fccType = "curve";
+    raw.vectorMode = true;
+    raw.layerId = 1;   // 曲线层几何/身份进指纹 → fp≠0 → 看图走GPU合成+矢量叠加链
+    std::string curvesStr, vstyleStr;
+    char buf[48];
+    for (const SvgVecCurve& c : doc.curves) {
+        if (!curvesStr.empty()) curvesStr += "|";
+        if (c.polyline) curvesStr += "R:";   // 全直线 → 直角采样(尖角零偏差)
+        if (c.hole)     curvesStr += "I:";   // 嵌套子路径 → 反相挖孔
+        if (!c.closed)  curvesStr += "O:";   // 开放曲线(仅描边)
+        for (size_t k = 0; k < c.pts.size(); k++) {
+            snprintf(buf, sizeof buf, "%s%.9g,%.9g", k ? ";" : "",
+                     (double)(c.pts[k].x / iw), (double)(c.pts[k].y / ih));
+            curvesStr += buf;
+        }
+        fcp::FcpVectorStyle st;
+        st.size = c.strokeWidth;
+        st.hardness = 1.f;
+        st.opacity = c.strokeOpacity;
+        st.shape = 0;
+        st.fill = c.hasFill ? 1 : 0;
+        memcpy(st.line, c.strokeCol, 4);
+        memcpy(st.c1, c.fillCol0, 4);
+        memcpy(st.c2, c.fillCol1, 4);
+        st.p[0] = (float)(c.gx0 / iw); st.p[1] = (float)(c.gy0 / ih);
+        st.p[2] = (float)(c.gx1 / iw); st.p[3] = (float)(c.gy1 / ih);
+        st.mode = c.fillMode;
+        if (!vstyleStr.empty()) vstyleStr += "|";
+        vstyleStr += fcp::formatFccVStyle(st);
+        curvesStr += ";" + fcp::encodeVStyleToken(st);   // A2(#2859): 逐曲线自携样式
+    }
+    raw.curves = std::move(curvesStr);
+    raw.vstyles = std::move(vstyleStr);
+    std::vector<fcp::FcpLayerRaw> layers;
+    layers.push_back(std::move(raw));
+    fcp::cacheFcpLayersRaw(path, doc.width, doc.height, std::move(layers));
 }
 
 // ============================================================================

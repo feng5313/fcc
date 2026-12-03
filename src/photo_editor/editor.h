@@ -520,8 +520,12 @@ struct EditorContext {
     // 有界分块上传补齐进同一纹理；"编辑保存不允许改变分辨率"由保存路径等待补齐保证。
     bool baseFullPending = false;
     // 底图仅有GPU纹理、无CPU像素(补齐在飞期)：CPU工具/回读须先等补齐
+    // (#3003风主令 msg#15259) 矢量/线框底图(SVG进入=锚点曲线，无像素语义)天然
+    // 就绪: 不参与全量补齐等待，否则保存前 waitForEditorFullBase 空转16s
     bool basePixelsMissing() const {
-        return !layers.empty() && layers[0] && layers[0]->pixels.empty();
+        if (layers.empty() || !layers[0]) return false;
+        if (layers[0]->isCurveLayer || layers[0]->isVectorLayer) return false;
+        return layers[0]->pixels.empty();
     }
     // 图层多选 (参考Windows文件浏览器: Ctrl=切换, Shift=范围)
     std::set<int> multiSelectIndices;

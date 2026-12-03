@@ -4834,6 +4834,100 @@ bool pollPageLayers(EditorContext& ctx) {
     return added > 0;
 }
 
+// ============================================================================
+// (#3003风主令 msg#15259) SVG 进入编辑 = 矢量图编辑(不是编辑渲染后的像素)
+// decodeSvgVectors(nanosvg几何) → 单一矢量图层: 文档绘制序=图层内曲线遮盖序(后者
+// 在上)，锚点归一化到画布，填充/描边按 SvgVecCurve 样式映射。不建像素底图、不走
+// 显示档 blit 与全量像素补齐。overlay/蒙版经 notifyLayersChanged 以层=权威重建。
+// ============================================================================
+static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
+                                const SvgVectorDoc& doc) {
+    if (doc.width <= 0 || doc.height <= 0 || doc.curves.empty()) return false;
+
+    const float iw = (float)doc.width, ih = (float)doc.height;
+    std::vector<std::vector<Layer::CurvePt>> anchors;
+    std::vector<char> isRect, inverted, open;
+    std::vector<Layer::VectorStyle> styles;
+    for (const SvgVecCurve& c : doc.curves) {
+        std::vector<Layer::CurvePt> pts;
+        pts.reserve(c.pts.size());
+        for (const SvgVecPt& p : c.pts)
+            pts.push_back({(float)(p.x / iw), (float)(p.y / ih), 1.f});
+        if (pts.size() < (c.closed ? 3u : 2u)) continue;   // 有效性(layerCurveValid口径)
+        anchors.push_back(std::move(pts));
+        isRect.push_back(c.polyline ? 1 : 0);   // 全直线→直角采样(尖角零偏差)
+        inverted.push_back(c.hole ? 1 : 0);     // 嵌套子路径→反相挖孔
+        open.push_back(c.closed ? 0 : 1);
+        Layer::VectorStyle st{};
+        st.shape = 0;                           // 圆头画笔(边线沿曲线打 dab)
+        if (c.hasStroke) {
+            st.size = c.strokeWidth;            // SVG 描边线宽(px, 已含 transform)
+            st.hardness = 1.f;                  // 描边=硬边
+            st.opacity = c.strokeOpacity;       // stroke-opacity×shape opacity
+            memcpy(st.color, c.strokeCol, 4);
+        } else {
+            st.size = 0.f; st.opacity = 0.f;    // 无边线(仅填充)
+        }
+        st.gradFill = c.hasFill;                // 填充=双端色(纯色=两端同色)
+        memcpy(st.gc1, c.fillCol0, 4);
+        memcpy(st.gc2, c.fillCol1, 4);
+        st.gradMode = c.fillMode;               // 0=线性 1=径向
+        st.gx1 = (float)(c.gx0 / iw); st.gy1 = (float)(c.gy0 / ih);
+        st.gx2 = (float)(c.gx1 / iw); st.gy2 = (float)(c.gy1 / ih);
+        styles.push_back(st);
+    }
+    if (anchors.empty()) return false;
+
+    // 文档态复位(与 ora/fcc 分支同口径: 上一文档可能是 PDF/多页工程)
+    ctx.pdfEditPage = -1;
+    ctx.pdfSourcePages = 0;
+    ctx.pdfEditSource.clear();
+    ctx.projZip.reset();
+    cleanupPageThumbs(ctx);
+    cleanupFrameThumbs(ctx);
+    cancelPageBgRequest(ctx);
+    cancelPageFragRequest(ctx);
+    cancelStratumRequests();
+    ctx.pageBgRmApplied.clear();
+    ctx.pageBgRmFailedSig.clear();
+    ctx.pendingDisplayPage = -1;
+    ctx.pendingSelectPages.clear();
+    ctx.pendingSelectExclusive = false;
+
+    ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
+    ctx.sourceImagePath = path;
+    ctx.initCanvas(doc.width, doc.height);
+
+    // 层名 = 文件名去扩展名(与像素进入路径一致)
+    std::string layerName = _("背景");
+    const size_t npos = std::string::npos;
+    auto slash = path.find_last_of("\\/");
+    std::string fn = (slash != npos) ? path.substr(slash + 1) : path;
+    auto dot = fn.find_last_of('.');
+    if (dot != npos) fn = fn.substr(0, dot);
+    if (!fn.empty()) layerName = fn;
+
+    auto l = std::make_unique<Layer>(layerName, doc.width, doc.height);
+    l->isCurveLayer = true;
+    l->isVectorLayer = true;                         // (#2820) GPU矢量渲染参与合成
+    l->pixels.clear(); l->pixels.shrink_to_fit();    // 矢量层无像素语义(省内存)
+    l->initEraseMask();
+    l->curveAnchors = std::move(anchors);
+    l->curveIsRect.assign(isRect.begin(), isRect.end());
+    l->curveInverted.assign(inverted.begin(), inverted.end());
+    l->curveOpen = std::move(open);
+    l->curveStyles = std::move(styles);
+
+    ctx.layers.push_back(std::move(l));
+    ctx.activeLayerIdx = 0;
+    ctx.baseFullPending = false;   // 矢量文档无像素底图可补齐
+    ctx.compositeDirty = true;
+    notifyLayersChanged();         // 层=权威: overlay锚点可编辑 + 蒙版重建
+    dbgPrint("[editor] SVG矢量进入编辑: %dx%d curves=%zu (%s)\n",
+             doc.width, doc.height, doc.curves.size(), path.c_str());
+    return true;
+}
+
 
 bool ensureEditorInitialized() {
     auto& ctx = g_ctx;
@@ -5845,6 +5939,33 @@ bool ensureEditorInitialized() {
                 return true;
             }
             // 图层解析失败(扁平PSD/不支持色彩模式) → 落到下方单层解码
+        }
+    }
+
+    // (#3003风主令 msg#15259) SVG=矢量文档: 进入编辑必须转为**矢量图编辑**
+    // (锚点曲线+填充/描边样式)，而不是编辑 nanosvg 光栅化后的像素。解析失败/
+    // 无可见形状 → 落到下方像素路径兜底。
+    {
+        std::string extSvg = path;
+        auto dotS = extSvg.find_last_of('.');
+        if (dotS != std::string::npos) {
+            extSvg = extSvg.substr(dotS);
+            std::transform(extSvg.begin(), extSvg.end(), extSvg.begin(), ::tolower);
+            if (extSvg == ".svg") {
+                SvgVectorDoc vd;
+                if (decodeSvgVectors(path, vd) && editorLoadSvgVector(ctx, path, vd)) {
+                    loadFileMetaIntoEditor(path);   // (#2778) svg无标准元数据=空操作
+                    ctx.previewMode = false;
+                    ctx.animMode = false;
+                    ctx.animFps = 12.0;
+                    ctx.animGlobalInterp = 0;
+                    clearHistory();          // 矢量基线快照(undo回到载入态)
+                    pushHistorySnapshot();
+                    ctx.backupDirty = false;
+                    finishInit();
+                    return true;
+                }
+            }
         }
     }
 
@@ -8067,6 +8188,179 @@ static bool editorSaveStaticWebP(const std::string& path,
     return wroteOk;
 }
 
+// ============================================================================
+// SVG 导出 (#15267风主令: 矢量图必须支持保存为 svg 格式)
+// 画布图层→SVG(画家序=图层序, 与合成同一遮盖次序): 矢量曲线层→<path>(闭合=填充,
+// 纯色/线性/径向渐变; 反相曲线并入上一条填充作奇偶挖孔子路径; 画笔样式→stroke
+// 线宽=st.size/透明度=st.opacity), 像素层→data URI PNG内联(保真)。锚点归一化×画布
+// =SVG px(#3003 SVG导入链细分为折线锚点, 容差0.25px → 导出偏差≤该容差)。
+// ============================================================================
+namespace {
+std::string svgNum(float v) {
+    if (std::abs(v) < 0.005f) v = 0.f;
+    char buf[32];
+    snprintf(buf, sizeof buf, "%.2f", (double)v);
+    std::string s(buf);
+    if (s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+    }
+    if (s == "-0") s = "0";
+    return s;
+}
+std::string svgHex(const uint8_t c[4]) {
+    char buf[8];
+    snprintf(buf, sizeof buf, "#%02X%02X%02X", c[0], c[1], c[2]);
+    return std::string(buf);
+}
+const char kB64ch[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+std::string svgBase64(const std::vector<uint8_t>& in) {
+    std::string out;
+    out.reserve(((in.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < in.size(); i += 3) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < in.size()) v |= (unsigned)in[i+1] << 8;
+        if (i + 2 < in.size()) v |= (unsigned)in[i+2];
+        out.push_back(kB64ch[(v >> 18) & 63]);
+        out.push_back(kB64ch[(v >> 12) & 63]);
+        out.push_back(i + 1 < in.size() ? kB64ch[(v >> 6) & 63] : '=');
+        out.push_back(i + 2 < in.size() ? kB64ch[v & 63] : '=');
+    }
+    return out;
+}
+void svgPathBody(std::string& out, const std::vector<Layer::CurvePt>& a,
+                 float cw, float ch, bool close) {
+    for (size_t i = 0; i < a.size(); i++) {
+        out += (i == 0 ? "M" : "L");
+        out += svgNum(a[i].x * cw); out += ","; out += svgNum(a[i].y * ch);
+    }
+    if (close) out += "Z";
+}
+struct SvgPathItem { std::string attrs, d; };
+} // namespace
+
+// 主线程构建当前文档SVG文本(只读图层数据; 异步保存由工作线程落盘)
+static std::string editorBuildSvgDocument() {
+    auto& ctx = g_ctx;
+    const float cw = (float)ctx.canvasW, ch = (float)ctx.canvasH;
+    std::string defs, body;
+    int gid = 0;
+
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible || l->opacity <= 0.f) continue;
+
+        if (l->isCurveLayer && !l->curveAnchors.empty()) {
+            std::vector<SvgPathItem> items;
+            int lastFill = -1;
+            for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+                const auto& a = l->curveAnchors[ci];
+                if (a.size() < 2) continue;
+                bool open = ci < l->curveOpen.size() && l->curveOpen[ci];
+                bool inv  = ci < l->curveInverted.size() && l->curveInverted[ci];
+                const Layer::VectorStyle st = (ci < l->curveStyles.size())
+                        ? l->curveStyles[ci] : Layer::VectorStyle{};
+                const bool stroke = st.size > 0.01f && st.opacity > 0.01f;
+                const bool fill = !open && st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
+
+                if (inv) {   // 反相闭合线框=挖孔 → 并入上一条填充路径(奇偶规则)
+                    std::string hole;
+                    svgPathBody(hole, a, cw, ch, true);
+                    if (lastFill >= 0) {
+                        items[lastFill].d += " " + hole;
+                        if (items[lastFill].attrs.find("fill-rule") == std::string::npos)
+                            items[lastFill].attrs += " fill-rule=\"evenodd\"";
+                    } else {
+                        items.push_back({" fill=\"none\"", hole});
+                    }
+                    continue;
+                }
+
+                std::string d, attrs;
+                svgPathBody(d, a, cw, ch, !open);
+                if (fill) {
+                    const bool same = st.gc1[0]==st.gc2[0] && st.gc1[1]==st.gc2[1] &&
+                                     st.gc1[2]==st.gc2[2] && st.gc1[3]==st.gc2[3];
+                    if (same) {
+                        attrs += " fill=\"" + svgHex(st.gc1) + "\"";
+                        if (st.gc1[3] < 255) attrs += " fill-opacity=\"" + svgNum(st.gc1[3]/255.f) + "\"";
+                    } else {
+                        float ax = st.gx1*cw, ay = st.gy1*ch, bx = st.gx2*cw, by = st.gy2*ch;
+                        std::string id = "g" + std::to_string(++gid);
+                        char stop0[96], stop1[96];
+                        snprintf(stop0, sizeof stop0, "<stop offset=\"0\" stop-color=\"%s\" stop-opacity=\"%.3f\"/>",
+                                 svgHex(st.gc1).c_str(), st.gc1[3]/255.0);
+                        snprintf(stop1, sizeof stop1, "<stop offset=\"1\" stop-color=\"%s\" stop-opacity=\"%.3f\"/>",
+                                 svgHex(st.gc2).c_str(), st.gc2[3]/255.0);
+                        if (st.gradMode == 1) {
+                            float r = std::sqrt((bx-ax)*(bx-ax) + (by-ay)*(by-ay));
+                            defs += "    <radialGradient id=\"" + id + "\" gradientUnits=\"userSpaceOnUse\" cx="
+                                  + svgNum(ax) + " cy=" + svgNum(ay) + " r=" + svgNum(r > 0.01f ? r : 1.f) + ">"
+                                  + stop0 + stop1 + "</radialGradient>\n";
+                        } else {   // 角度渐变无SVG对应 → 线性端点近似
+                            defs += "    <linearGradient id=\"" + id + "\" gradientUnits=\"userSpaceOnUse\" x1="
+                                  + svgNum(ax) + " y1=" + svgNum(ay) + " x2=" + svgNum(bx) + " y2=" + svgNum(by) + ">"
+                                  + stop0 + stop1 + "</linearGradient>\n";
+                        }
+                        attrs += " fill=\"url(#" + id + ")\"";
+                    }
+                    lastFill = (int)items.size();
+                } else {
+                    attrs += " fill=\"none\"";
+                }
+                if (stroke) {
+                    attrs += " stroke=\"" + svgHex(st.color) + "\" stroke-width=\"" + svgNum(st.size) + "\"";
+                    if (st.opacity < 1.f) attrs += " stroke-opacity=\"" + svgNum(st.opacity) + "\"";
+                    attrs += " stroke-linecap=\"round\" stroke-linejoin=\"round\"";
+                }
+                items.push_back({attrs, d});
+            }
+            std::string gattr;
+            if (l->opacity < 1.f) gattr += " opacity=\"" + svgNum(l->opacity) + "\"";
+            if (std::abs(l->offsetX) > 0.01f || std::abs(l->offsetY) > 0.01f)
+                gattr += " transform=\"translate(" + svgNum(l->offsetX) + "," + svgNum(l->offsetY) + ")\"";
+            if (!items.empty()) {
+                if (gattr.empty()) {
+                    for (auto& it : items) body += "  <path" + it.attrs + " d=\"" + it.d + "\"/>\n";
+                } else {
+                    body += "  <g" + gattr + ">\n";
+                    for (auto& it : items) body += "    <path" + it.attrs + " d=\"" + it.d + "\"/>\n";
+                    body += "  </g>\n";
+                }
+            }
+            continue;
+        }
+
+        if (!l->pixels.empty() && l->w > 0 && l->h > 0) {   // 像素层: PNG data URI内联
+            std::vector<uint8_t> png;
+            stbi_write_png_to_func([](void* c, void* data, int size) {
+                auto* v = static_cast<std::vector<uint8_t>*>(c);
+                v->insert(v->end(), (const uint8_t*)data, (const uint8_t*)data + size);
+            }, &png, l->w, l->h, 4, l->pixels.data(), l->w * 4);
+            if (!png.empty()) {
+                body += "  <image x=\"" + svgNum(l->offsetX) + "\" y=\"" + svgNum(l->offsetY) +
+                        "\" width=\"" + svgNum((float)l->w * std::abs(l->scaleX)) + "\" height=\"" +
+                        svgNum((float)l->h * std::abs(l->scaleY)) + "\" opacity=\"" + svgNum(l->opacity) +
+                        "\" href=\"data:image/png;base64," + svgBase64(png) + "\"/>\n";
+            }
+        }
+    }
+
+    std::string out;
+    out += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    out += "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + svgNum(cw) + "\" height=\"" +
+           svgNum(ch) + "\" viewBox=\"0 0 " + svgNum(cw) + " " + svgNum(ch) + "\">\n";
+    if (!defs.empty()) out += "  <defs>\n" + defs + "  </defs>\n";
+    out += body;
+    out += "</svg>\n";
+    return out;
+}
+
+static bool editorSaveSvg(const std::string& path) {
+    std::string svg = editorBuildSvgDocument();
+    if (svg.empty()) return false;
+    return editorWriteBytes(path, svg.data(), svg.size());
+}
+
 bool editorSave(bool saveAs) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
@@ -8085,7 +8379,7 @@ bool editorSave(bool saveAs) {
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
         static const char* const kEncodable[] = {
-            "fcc", "ora", "avif", "webp", "webm", "mp4", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
+            "fcc", "ora", "avif", "webp", "webm", "mp4", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani", "svg"
         };
         bool encodable = false;
         for (const char* e : kEncodable) if (srcExt == e) { encodable = true; break; }
@@ -8159,6 +8453,12 @@ bool editorSave(bool saveAs) {
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
+    // (#15267风主令) SVG矢量格式(矢量层→path, 像素层→data URI)
+    if (ext == "svg") {
+        bool ok = editorSaveSvg(outPath);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
 
     // AVIF/webp/webm/mp4/ani/ico/png/jpg/bmp/tga (avifc编码, 质量沿用jpegQuality映射)
     // — 通用Plan执行器
@@ -8209,6 +8509,12 @@ bool editorSaveToPath(const std::string& path) {
     }
     if (ext == "ora") {
         bool ok = editorSaveOpenRaster(path);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+    // (#15267风主令) SVG矢量格式
+    if (ext == "svg") {
+        bool ok = editorSaveSvg(path);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
@@ -8275,7 +8581,7 @@ void editorSaveToPathAsync(const std::string& path,
         wbTarget = path;
         savePath = proj;
         ext = "fcc";
-    } else if (ext != "ora" && ext != "fcc" &&
+    } else if (ext != "ora" && ext != "fcc" && ext != "svg" &&
         ext != "avif" && ext != "webp" && ext != "webm" && ext != "mp4" &&
         ext != "ani" && ext != "ico" && ext != "png" && ext != "jpg" &&
         ext != "jpeg" && ext != "bmp" && ext != "tga") {
@@ -8299,7 +8605,32 @@ void editorSaveToPathAsync(const std::string& path,
         g_asyncSave.lastError.clear();         // (#3001) 本次保存诊断复位
     }
 
-    // 通用格式(avif/webp/webm/mp4/ani/ico/png/jpg/jpeg/bmp/tga):
+    // (#15267风主令) SVG: 主线程快照图层数据构建文本, 工作线程只写文件
+    // (无GPU合成/像素编码, 不进通用Plan链)
+    if (ext == "svg") {
+        std::string svgText = editorBuildSvgDocument();
+        std::string threadPath = savePath;
+        g_asyncSave.thread = std::thread([threadPath, svgText = std::move(svgText)]() {
+            bool ok = !svgText.empty() &&
+                      editorWriteBytes(threadPath, svgText.data(), svgText.size());
+            if (!ok) {
+                std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
+                g_asyncSave.lastError = "svg: empty document or write failed";
+            }
+            if (ok) {
+                g_ctx.backupDirty = false;
+                g_ctx.compositeDirty = true;
+            }
+            g_asyncSave.success.store(ok);
+            if (ok) g_asyncSave.successCount.fetch_add(1);
+            g_asyncSave.progress.store(1.f);
+            g_asyncSave.done.store(true);
+            g_asyncSave.active.store(false);
+        });
+        return;
+    }
+
+    // 通用格式(avif/webp/webm/mp4/ico/png/jpg/jpeg/bmp/tga):
     // 主线程快照Plan(GPU合成/像素深拷贝须主线程) → 工作线程纯数据编码
     if (ext != "ora" && ext != "fcc") {
         // 主线程构建快照(compositeLayers含GPU回读, 须主线程)
@@ -9118,7 +9449,7 @@ static bool pageAssemblyReady(EditorContext& ctx, int dp) {
         // (#2983-R6) 失败备忘层: sync 不再重请求(同集不重试), 该层已按数据路径
         // 兜底呈现=内容恒可见 → 视为就绪; 否则门控白等到 8s 超时(风主#15187
         // "进入编辑后图片编辑区域几秒不更新"根因之一)
-        if (ctx.stratumFailed.count(stratumKeepSig(keep))) continue;
+        if (ctx.stratumFailed.count(stratumKeepSigM(keep, ctx.stratumCurM))) continue;  // (#2983-R11)
         if (!layerStratumFresh(*l)) return false;              // stratum 在途/未达
     }
     return true;
@@ -9140,7 +9471,7 @@ static const char* pageAssemblyBlockReason(EditorContext& ctx, int dp) {
         std::vector<int> keep;
         layerStratumKeep(*l, keep);
         if (keep.empty()) continue;
-        if (ctx.stratumFailed.count(stratumKeepSig(keep))) continue;
+        if (ctx.stratumFailed.count(stratumKeepSigM(keep, ctx.stratumCurM))) continue;  // (#2983-R11)
         if (!layerStratumFresh(*l)) return l->name.c_str();
     }
     return nullptr;

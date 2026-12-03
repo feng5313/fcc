@@ -60,6 +60,7 @@ static const struct { const wchar_t* label; const wchar_t* spec; const wchar_t* 
     {L"TGA",                                   L"*.tga",        L".tga"},
     {L"ICO(\u591a\u5206\u8fa8\u7387)",        L"*.ico",        L".ico"},
     {L"ANI(\u52a8\u753b)",                     L"*.ani",        L".ani"},
+    {L"SVG(\u77e2\u91cf)",                     L"*.svg",        L".svg"},
 };
 static constexpr int kNumNativeTypes =
     sizeof(kNativeTypes) / sizeof(kNativeTypes[0]);
@@ -109,7 +110,7 @@ static int saveFileTypeFromExt(const wchar_t* ext) {
         {L".fcc",  0}, {L".avif", 1}, {L".ora",  2}, {L".webp", 3},
         {L".webm", 5}, {L".mp4",  6}, {L".png",  7}, {L".jpg",  8},
         {L".jpeg", 8}, {L".bmp",  9}, {L".tga", 10}, {L".ico", 11},
-        {L".ani", 12},
+        {L".ani", 12}, {L".svg", 13},
     };
     for (auto& m : kMap)
         if (_wcsicmp(ext, m.ext) == 0) return m.typeIdx;
