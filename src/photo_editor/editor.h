@@ -615,7 +615,7 @@ struct EditorContext {
     // textItems 项); 无焦点时作为新建框默认参数。text=编辑中文本缓冲。
     struct { std::string text; float fontSize=32.f; std::string fontFamily;
              int italic=0, bold=0, weight=400;              // 字形/粗细
-             uint8_t color[4]={0,0,0,255};                  // 填充色
+             // (#3011) 填充色字段已删除: 新建文本用前景色(brush.color)
              float shadowAngleDeg=0.f, shadowDistPx=0.f;    // 阴影(方向度/位移px)
              uint8_t shadowColor[4]={0,0,0,128};
               float outlineWidthPx=0.f;                      // 加边宽度(px, 0=无)

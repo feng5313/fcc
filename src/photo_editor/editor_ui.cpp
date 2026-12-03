@@ -4021,7 +4021,7 @@ static int newTextItem(EditorContext& ctx, Layer* l, float cx, float cy) {
     it.fontSizePx = fs;
     it.italic = ctx.textParams.italic; it.bold = ctx.textParams.bold;
     it.weight = ctx.textParams.weight;
-    memcpy(it.color, ctx.textParams.color, 4);
+    memcpy(it.color, ctx.brush.color, 4);   // (#3011) 填充色=前景色(颜色按钮已删除)
     memcpy(it.shadowColor, ctx.textParams.shadowColor, 4);
     memcpy(it.outlineColor, ctx.textParams.outlineColor, 4);
     it.shadowAngleDeg = ctx.textParams.shadowAngleDeg;
@@ -4053,7 +4053,6 @@ static void textParamsFromItem(EditorContext& ctx, const fccedit::TextItem& t) {
     ctx.textParams.fontFamily = t.fontFamily;
     ctx.textParams.italic = t.italic; ctx.textParams.bold = t.bold;
     ctx.textParams.weight = t.weight;
-    memcpy(ctx.textParams.color, t.color, 4);
     ctx.textParams.shadowAngleDeg = t.shadowAngleDeg;
     ctx.textParams.shadowDistPx = t.shadowDistPx;
     memcpy(ctx.textParams.shadowColor, t.shadowColor, 4);
@@ -6784,16 +6783,21 @@ static void renderLeftPanel(){
         float tlh = fi ? fi->lineHeightMul : ctx.textParams.lineHeightMul;
         if(sliderRow("##txLh",&tlh,0.8f,3.f,_("行距"))){
             if(fi)fi->lineHeightMul=tlh; ctx.textParams.lineHeightMul=tlh; dirty=true; snap=true; }
-        {   const char* wms[]={_("自动换行"),_("不换行")};
-            int wm = fi ? fi->wrapMode : ctx.textParams.wrapMode;
-            if(comboRow("##txWrap",&wm,wms,2,_("换行"))){
+        // (#3011) 换行: "自动换行"勾选框(替代原下拉; wrapMode 0=自动换行 1=不换行)
+        {   bool wrap = fi ? (fi->wrapMode==0) : (ctx.textParams.wrapMode==0);
+            if(ImGui::Checkbox(_("自动换行"),&wrap)){
+                int wm = wrap?0:1;
                 if(fi)fi->wrapMode=wm; ctx.textParams.wrapMode=wm; dirty=true; snap=true; } }
-        {   const char* als[]={_("左对齐"),_("居中"),_("右对齐")};
-            int al = fi ? fi->textAlign : ctx.textParams.textAlign;
-            if(comboRow("##txAlign",&al,als,3,_("对齐"))){
+        // (#3011) 对齐: 3个圆圈单选项(替代原下拉; 0=左 1=中 2=右)
+        {   int al = fi ? fi->textAlign : ctx.textParams.textAlign;
+            if(ImGui::RadioButton(_("左对齐"),&al,0)){
+                if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; }
+            ImGui::SameLine();
+            if(ImGui::RadioButton(_("居中"),&al,1)){
+                if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; }
+            ImGui::SameLine();
+            if(ImGui::RadioButton(_("右对齐"),&al,2)){
                 if(fi)fi->textAlign=al; ctx.textParams.textAlign=al; dirty=true; snap=true; } }
-        uint8_t* col = fi ? fi->color : ctx.textParams.color;
-        if(uiColorRow("##txCol",_("颜色"),col)){ memcpy(ctx.textParams.color,col,4); dirty=true; snap=true; }
         ImGui::Separator();
         float sa = fi ? fi->shadowAngleDeg : ctx.textParams.shadowAngleDeg;
         if(sliderRow("##txShAng",&sa,0.f,360.f,_("阴影方向"))){ if(fi)fi->shadowAngleDeg=sa; ctx.textParams.shadowAngleDeg=sa; dirty=true; snap=true; }
@@ -6806,7 +6810,6 @@ static void renderLeftPanel(){
         uint8_t* ocol = fi ? fi->outlineColor : ctx.textParams.outlineColor;
         if(uiColorRow("##txOlCol",_("加边色"),ocol)){ memcpy(ctx.textParams.outlineColor,ocol,4); dirty=true; snap=true; }
         if(dirty){ if(fl)rebakeTextLayer(fl); ctx.markDirty(); g_viewer.needsUpdate=true; if(snap)txSnap(); }
-        if(!fi)ImGui::TextDisabled("%s",_("未选中文本框: 以上为新建文本框默认参数"));
         break;
     }
     case Tool::SelectMagic:
@@ -12785,6 +12788,29 @@ void renderEditorPanels(){
     }
     auto&ctx=editorCtx();
     if(ctx.canvasW<=0||ctx.layers.empty())return;
+    // (#3011) 前景色→焦点文本项颜色实时跟随(风主令): 任意途径修改前景色(调色板/
+    // 拾色器/交换/预设/RPC等)时, 正在输入的文本框(focusTextItem)文字颜色同步改
+    // 变并重烘焙。帧首轮询=全路径覆盖(4字节memcmp开销可忽略); 连续拖动由
+    // pushTextOp 同项 coalesce 并为一步 undo。
+    {
+        static uint8_t s_lastFg[4]={0,0,0,0}; static bool s_fgInit=false;
+        if(!s_fgInit){ memcpy(s_lastFg,ctx.brush.color,4); s_fgInit=true; }
+        if(memcmp(s_lastFg,ctx.brush.color,4)!=0){
+            memcpy(s_lastFg,ctx.brush.color,4);
+            fccedit::TextItem* fi=ctx.focusTextItem();
+            if(fi&&memcmp(fi->color,ctx.brush.color,4)!=0){
+                Layer* fl=(ctx.textParams.focusLayer>=0&&
+                           ctx.textParams.focusLayer<(int)ctx.layers.size())
+                          ?ctx.layers[ctx.textParams.focusLayer].get():nullptr;
+                fccedit::TextItem before=*fi;
+                memcpy(fi->color,ctx.brush.color,4);
+                txPushEditOp(ctx.textParams.focusLayer,ctx.textParams.focusItem,
+                             before,*fi);
+                if(fl)rebakeTextLayer(fl);
+                ctx.markDirty(); g_viewer.needsUpdate=true;
+            }
+        }
+    }
     // (#2955) 页归属工程: 页面缩略图提取收割/发起 + 保存完成后的惰性源重映射
     pollPageThumbs(ctx);
     // (#2974) 动画模式: 帧图层缩略图收割/发起(未展开帧组的画面预览)
