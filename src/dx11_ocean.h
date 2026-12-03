@@ -57,8 +57,7 @@ void updateHistory();
 /// frame() 前传入 (srv=nullptr 关闭; flip=interop纹理上下翻转标记;
 /// ox/oy/ow/oh=overlay绘制矩形(窗口像素) — 纹理按该矩形映射, 图片非满
 /// 窗时 screenUV≠纹理UV, 必须用矩形换算)
-void setParticleOverlay(void* srv, bool flipY, int ox, int oy, int ow, int oh,
-                        void* aboveSrv = nullptr);   // #2990 aboveSrv=水上直绘层(接触沫环)
+void setParticleOverlay(void* srv, bool flipY, int ox, int oy, int ow, int oh);
 
 /// #10284 波面信息图 SRV (RGBA16F 512², 图片UV域): R=叠加波面高度m(grid面
 /// +FFT主/细节+交互波, 岸坡截断), G/B=浮力方向(法线)xz, A=水流速度m/s
@@ -72,10 +71,6 @@ void setSurfaceInfoWanted(bool wanted);
 /// #10287 本帧海洋几何地平线 (图片v; cb.oceanHorizon — 浮叶贴面锚定用,
 /// 与渲染水面同源, 区别于天气天际线 horizonV)。海洋未运行返回 -1。
 float oceanHorizonV();
-
-/// #2990 本帧图片纵横比 (cb.aspect=xf.dw/xf.dh 同源; 沫源注入端
-/// 图片uv→ray 变换用, oceanHorizonV 同帧语义)。
-float oceanImageAspect();
 
 /// #2795 性能: 天空辐射 LUT SRV (257×129 RGBA16F, 每帧海洋帧重绘;
 /// ps_sky 大气基底查表用, A=0 未就绪由消费端回退解析链)。未建=nullptr。

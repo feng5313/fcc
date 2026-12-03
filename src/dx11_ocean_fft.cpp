@@ -57,7 +57,6 @@ void ShaderBuild::release() {
     if (transpose) transpose->Release();
     if (unpack) unpack->Release();
     if (evolve) evolve->Release();
-    if (foamInject) foamInject->Release();
     *this = ShaderBuild{};
 }
 
@@ -121,29 +120,6 @@ bool ready() {
 CascadeInfo cascadeInfo(int i) {
     return s_curBank == kBankMid ? fccfft256::cascadeInfo(i)
                                  : fccfft512::cascadeInfo(i);
-}
-
-// #2990 沫源注入 (uv 域 staging, bank 无关): 主线程 drain 消费 kind=4
-// 浮体水线接触事件后调用 (图片uv→ray→xz−flowOff→·uvScale 已在调用端完成);
-// flushFoamInjections 由 ocean frame 派发到当前 bank 的 foamBuf (级联0)。
-namespace {
-std::vector<float> s_foamInjStaging;   // 每事件 4 floats (u,v,σuv,str)
-}
-void injectFoamGrid(float u, float v, float sigmaUV, float strength) {
-    if (s_foamInjStaging.size() / 4 >= 64) return;   // 容量=单帧派发批
-    s_foamInjStaging.push_back(u);
-    s_foamInjStaging.push_back(v);
-    s_foamInjStaging.push_back(sigmaUV);
-    s_foamInjStaging.push_back(strength);
-}
-void flushFoamInjections() {
-    if (s_foamInjStaging.empty()) return;
-    int count = (int)(s_foamInjStaging.size() / 4);
-    if (s_curBank == kBankMid)
-        fccfft256::flushFoamInjections(s_foamInjStaging.data(), count);
-    else
-        fccfft512::flushFoamInjections(s_foamInjStaging.data(), count);
-    s_foamInjStaging.clear();
 }
 
 // ── 热重载链 (hot_reload dispatchFxGroup): 两 bank 一轮全编全换 ──

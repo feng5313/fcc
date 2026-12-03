@@ -27,7 +27,6 @@ struct ShaderBuild {
     ID3DBlob* transpose = nullptr;
     ID3DBlob* unpack = nullptr;
     ID3DBlob* evolve = nullptr;
-    ID3DBlob* foamInject = nullptr;   // #2990 PASS_FOAM_INJECT (沫场注入)
     void release();
 };
 /// 任意线程: 编译 8 个 PASS_* CS 变体 (源码经 getSourceCopy 锁内拷贝);
@@ -58,15 +57,6 @@ struct CascadeInfo {
     float dispScale = 0, normScale = 0;
 };
 CascadeInfo cascadeInfo(int i);
-
-// #2990 沫源注入: 浮体水线接触沫 → FFT 泡沫场 (foamBuf, 级联0)。
-// injectFoamGrid: 主线程 (main_dx11 drain kind=4) — 参数=网格uv域
-// (调用端完成 图片uv→ray→xz−flowOff→·uvScale 变换, 与 ps_ocean 采样
-// 严格同源); sigmaUV=σ米×uvScale; staging≤64, bank 无关。
-// flushFoamInjections: ocean frame 每帧调 (frameUpdate 后) — 派发
-// PASS_FOAM_INJECT 高斯 splat, 沫此后与白帽源同场演化(衰减/消散)。
-void injectFoamGrid(float u, float v, float sigmaUV, float strength);
-void flushFoamInjections();
 
 // 安装期(--gen-shader-cache)预编译 7 个 CS 变体(宏前缀与运行期同构)。
 // 返回成功编译数(全 7)。仅 D3DCompile+磁盘缓存, 不需要 D3D 设备。

@@ -204,7 +204,7 @@ constexpr int kSurfMapRes = 512;
 static bool s_surfWanted = false;   // #2795 粒子浮力空载门控 (main 每帧注入)
 ID3D11Buffer* s_cb = nullptr;
 float s_oceanHorizonCur = -1.0f;   // #10287 本帧海洋几何地平线 (浮叶锚定)
-float s_oceanAspectCur = 1.0f;     // #2990 本帧图片纵横比 (沫源注入 ray 变换)
+float s_oceanAspectCur = 1.0f;     // (保留变量: oceanHorizon 同帧语义导出备用)
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
@@ -308,8 +308,6 @@ ID3D11ShaderResourceView* s_histSrv = nullptr;
 // 粒子overlay (#9657 折射底部水下粒子) — 主循环每帧注入, 不持有引用
 ID3D11ShaderResourceView* s_partSrv = nullptr;
 bool s_partFlip = false;
-// #2990 直绘层(水上粒子)overlay — 海洋PS按 occupancy 梯度画物体接触泡沫环
-ID3D11ShaderResourceView* s_partAboveSrv = nullptr;
 int s_partOX = 0, s_partOY = 0, s_partOW = 0, s_partOH = 0;
 int s_histW = 0, s_histH = 0;
 
@@ -895,9 +893,6 @@ void frame() {
     static unsigned s_fftTick = 0;
     bool fftAdvance = (++s_fftTick % 3u) == 0u;
     dx11oceanfft::frameUpdate(fftAdvance);
-    // #2990 沫源注入派发: 每帧(不gate fftAdvance — 沫splat独立于FFT推进,
-    // unpack 下一次演化时消费注入值); staging=主线程drain的kind=4事件
-    dx11oceanfft::flushFoamInjections();
     gpuprof::mark("ocfft");   // #2281 细分: FFT级联compute
     auto fftDisp = (ID3D11ShaderResourceView*)dx11oceanfft::displacementSrv();
     auto fftNorm = (ID3D11ShaderResourceView*)dx11oceanfft::normalSrv();
@@ -912,7 +907,7 @@ void frame() {
     cb.horizonV = st.horizonV;
     cb.fovV = p.fovVRad();   // #2412 相机视角滑条(全链同源, 旧62°硬编码)
     cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
-    s_oceanAspectCur = cb.aspect;   // #2990 沫源注入 ray 变换导出
+    s_oceanAspectCur = cb.aspect;   // 同帧快照导出(诊断/下游备用)
     cb.time = st.timeSec;
     // 视高下限2m: <2 近场水面距离<波长 → 波场采样走样
     cb.camHeight = (std::max)(p.camHeight, weather::Params::kCamHeightMin);
@@ -1103,7 +1098,7 @@ void frame() {
                                           deformSrv,   // t11 布料变形场 (#2191)
                                           nullptr,     // t12 保留 (ps_ocean_up 专用槽)
                                            dx11sky::cloudTrailSrv(),   // t13 云轨迹交互场 (#2663)
-                                            s_partAboveSrv,   // t14 #2990 粒子直绘层(物体接触沫环; null=默认黑不起沫)
+                                           nullptr,     // t14 保留 (原#2990接触沫环已删)
                                              s_waterLutSrv,   // t15 水线LUT (#2795)
                                             s_cloudShadSrv,   // t16 云影LUT (#2795)
                                             s_radLutSrv };    // t17 天空辐射LUT (#2795)
@@ -1119,9 +1114,6 @@ void frame() {
         cb.partOrig[0] = cb.partOrig[1] = 0.0f;
         cb.partSize[0] = cb.partSize[1] = 0.0f;
     }
-    // #2990 r25.w: 粒子直绘层overlay在场 → 海洋PS按 occupancy 梯度画物体
-    // 接触泡沫环 (t14)。null/空矩形=0, shader端整段跳过。
-    cb.hgPad[1] = (s_partAboveSrv && s_partOW > 0 && s_partOH > 0) ? 1.0f : 0.0f;
     // r16~r18: FFT 级联 (#2100)
     cb.casc0[0] = ci0.uvScaleX; cb.casc0[1] = ci0.uvScaleY;
     cb.casc0[2] = ci0.dispScale; cb.casc0[3] = ci0.normScale;
@@ -1476,11 +1468,9 @@ void frame() {
 }
 
 void setParticleOverlay(void* srv, bool flipY,
-                        int ox, int oy, int ow, int oh,
-                        void* aboveSrv) {   // #9657; #2990 aboveSrv=直绘层(接触沫环)
+                        int ox, int oy, int ow, int oh) {   // #9657
     s_partSrv = (ID3D11ShaderResourceView*)srv;
     s_partFlip = flipY;
-    s_partAboveSrv = (ID3D11ShaderResourceView*)aboveSrv;
     s_partOX = ox; s_partOY = oy; s_partOW = ow; s_partOH = oh;
 }
 
@@ -1494,10 +1484,6 @@ void* surfaceInfoSrv() {   // #10284 波面信息图
 
 float oceanHorizonV() {   // #10287 浮叶贴面锚 (与渲染水面同源)
     return s_oceanHorizonCur;
-}
-
-float oceanImageAspect() {   // #2990 沫源注入 ray 变换 (cb.aspect 同源)
-    return s_oceanAspectCur;
 }
 
 void* radLutSrv() {   // #2795 天空辐射LUT (ps_sky 大气基底查表)

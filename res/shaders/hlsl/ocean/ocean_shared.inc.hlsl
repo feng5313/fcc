@@ -52,7 +52,6 @@ cbuffer CB : register(b0) {
 #define partFlip    r14.w
 #define partOrig    r15.xy
 #define partSize    r15.zw
-#define aboveOn     r25.w   // #2990 粒子直绘层overlay在场(接触沫环)
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
 #define cosSin       r1.xy
@@ -130,7 +129,6 @@ Texture2D rippleTex : register(t2);   // 交互波高度场 (RG32F: R=height, �
 Texture2D obstTex   : register(t3);   // 障碍线框 mask (#9634: 船桥/岸景遮挡水面)
 Texture2D histTex   : register(t4);   // 历史帧 (#9642-5: 上一帧全特效画面, SSR反射源)
 Texture2D partTex   : register(t5);   // 粒子overlay (#9657: 折射底部水下粒子/鱼群)
-Texture2D partAboveTex : register(t14);  // #2990 粒子直绘层(水上) — 物体接触沫环 occupancy
 Texture2D worleyTex : register(t6);   // worley图集 (#9656二轮: 泡沫形态/演化)
 Texture2DArray fftDispTex : register(t7);  // FFT 位移图 xyz (#2100: 级联0/1)
 Texture2DArray fftNormTex : register(t8);  // FFT 法线图 xy=梯度 z=Jxx w=泡沫场 (#2100)

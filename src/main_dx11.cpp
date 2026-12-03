@@ -8110,7 +8110,6 @@ static int mainImpl(int argc, char** argv) {
                     particles::g_particleSystem->drainWaterDrops(s_wdrops);
                     int leafInjected = 0;
                     int artInjected = 0;   // #2990 提到循环外(旧在分支内声明恒=1→从未限流)
-                    int foamInjected = 0;  // #2990 kind=4 沫源限流
                     for (const auto& wd : s_wdrops) {
                         if (wd.kind == 1) {
                             // #2530 叶族轻物(落叶/花瓣/蒲公英/纸片)只触发轻微水波,
@@ -8154,60 +8153,6 @@ static int mainImpl(int argc, char** argv) {
                                              wd.u, wd.v, wd.radius * 0.0325f,
                                              wd.strength, rad, str);
                                 dx11ripples::injectDropAt(wd.u, wd.v, rad, str);
-                            }
-                        } else if (wd.kind == 4) {
-                            // #2990 浮体水线沫源 → FFT 沫场注入 (沫=水面
-                            // 持续演化物质: 注入后随场衰减原地散去、不贴
-                            // 器物 — 与逐帧几何叠加(贴纸)的本质区别)。
-                            // 变换与 ps_ocean 渲染采样严格同源:
-                            //   rd = skImageUVToRay 同式(yaw/pitch/fovH, v=0
-                            //   顶域) → xz = rd.xz·t → xz −= flowOff
-                            //   (OceanBSDFCore 采样域平流补偿同式) →
-                            //   gridUV = xz·cascade0.uvScale;
-                            //   σm = 足迹σ(wd.radius·0.0325 refpx→m)。
-                            if (++foamInjected > 16) continue;
-                            const auto& wp = weather::params();
-                            float aspect = dx11ocean::oceanImageAspect();
-                            float horizonV = dx11ocean::oceanHorizonV();
-                            if (aspect > 1e-4f && horizonV >= 0.0f) {
-                                float camH = (std::max)(
-                                    wp.camHeight,
-                                    weather::Params::kCamHeightMin);
-                                float fovH = 2.0f * atanf(
-                                    tanf(wp.fovVRad() * 0.5f) * aspect);
-                                float yaw = (wd.u - 0.5f) * fovH;
-                                float pitch = (horizonV - wd.v) * wp.fovVRad();
-                                float cp = cosf(pitch);
-                                float rdx = sinf(yaw) * cp;
-                                float rdy = sinf(pitch);
-                                float rdz = cosf(yaw) * cp;
-                                if (rdy > -0.0015f) rdy = -0.0015f;
-                                float inv = 1.0f / sqrtf(rdx * rdx + rdy * rdy
-                                                       + rdz * rdz);
-                                rdx *= inv; rdy *= inv; rdz *= inv;
-                                float t = camH / -rdy;
-                                if (t > 1600.0f) t = 1600.0f;   // 同 ps_ocean 钳
-                                float x = rdx * t, z = rdz * t;
-                                float fox, foz;
-                                dx11ocean::flowOffset(fox, foz);
-                                x -= fox; z -= foz;
-                                auto ci0 = dx11oceanfft::cascadeInfo(0);
-                                float gu = x * ci0.uvScaleX;
-                                float gv = z * ci0.uvScaleY;
-                                float sigmaM = wd.radius * 0.0325f;
-                                float sigmaUV = sigmaM * ci0.uvScaleX;
-                                float str = wd.strength * wp.foamAmount;
-                                if (sigmaUV > 1e-6f && str > 1e-4f) {
-                                    if (logDebugEnabled())
-                                        dbgPrint("[foamDrop#2990] iuv=(%.4f,"
-                                                 "%.4f) grid=(%.3f,%.3f) "
-                                                 "sigmaM=%.3f sigmaUV=%.5f "
-                                                 "str=%.3f\n",
-                                                 wd.u, wd.v, gu, gv, sigmaM,
-                                                 sigmaUV, str);
-                                    dx11oceanfft::injectFoamGrid(gu, gv,
-                                                                 sigmaUV, str);
-                                }
                             }
                         } else {
                             dx11ripples::injectDropAt(wd.u, wd.v, wd.radius,
@@ -8342,11 +8287,7 @@ static int mainImpl(int argc, char** argv) {
                 }
                 dx11ocean::setParticleOverlay(
                     (s_fishTex && !s_noPart) ? dx11GetTextureSRV(s_fishTex) : nullptr, false,
-                    partOX, partOY, partOW, partOH,
-                    // #2990 直绘层(水上粒子)一并传入 → 海洋PS按occupancy梯度
-                    // 在浮体轮廓周画接触泡沫环 (Godot depth-difference 等价)
-                    (s_particleTex && !s_noPart) ? dx11GetTextureSRV(s_particleTex)
-                                                 : nullptr);
+                    partOX, partOY, partOW, partOH);
             }
 
             // 海洋/湖泊水体 (水波特效进阶版) — 水面 mask 内以 3A 海洋渲染替换:
