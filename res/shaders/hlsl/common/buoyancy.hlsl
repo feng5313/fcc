@@ -128,18 +128,21 @@ float4 buoyHullSurf(float2 iuv, float2 offUv, float pxPerM) {
 
 // 船体浮力加速度 (px/s²) + 浸没比 u。
 // u=水下体积分数(棱柱近似 V=u·V_full; 器物以箱/桶形态为主, 收尖体ρ>1自沉),
-// 平衡: a_buoy = g·u/ρ 沿波面法线 ⇒ 终态 u=ρ ⇒ 吃水 = ρ×船高(木半浸/瓷全沉)。
-// 阻力(浸没比加权线性+二次, #12359口径加倍防蹦床) + 附加质量。
-float4 buoyHullAccel(float uSub, float rho, float3 vRel_px, float3 nUp) {
+// 平衡: a_buoy = gPx·u/ρ 沿波面法线 ⇒ 终态 u=ρ ⇒ 吃水 = ρ×船高(木半浸/瓷全沉)。
+// gPx **必须与 b3 施加的重力同源** (#2720: gravity=980×worldK, worldK=图片渲染高/1000)
+// — 用固定 kBuoyG 会让平衡吃水 u=ρ×worldK, 放大图片沉水/缩小图片上浮(#2990风主#15218)。
+// 阻力(浸没比加权线性+二次, #12359口径加倍防蹦床; 附加质量只缩阻力=不偏吃水)。
+float4 buoyHullAccel(float uSub, float rho, float3 vRel_px, float3 nUp, float gPx) {
     if (uSub <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
-    // 净浮力 g·u/ρ (重力由 b3 另加且未被附加质量缩放) ⇒ 平衡终态精确 u=ρ。
-    // 附加质量只作用于阻力: 若连浮力一起除 (1+0.6u), 平衡吃水被推到
-    // u=ρ/(1−0.6ρ) (ρ0.5→0.71 / ρ0.8→沉没) = 浅浮器物整体没入水下(#2990风主报)。
-    float aB = kBuoyG * uSub / max(rho, 0.05);
+    float aB = gPx * uSub / max(rho, 0.05);
     float vM = length(vRel_px);
-    float3 aDrag = -(vRel_px * (4.8 * uSub) + vRel_px * vM * (0.012 * uSub))
-                   / (1.0 + 0.6 * uSub);
-    return float4(nUp * aB + aDrag, uSub);
+    float3 aDrag = -(vRel_px * (4.8 * uSub) + vRel_px * vM * (0.012 * uSub));
+    // 附加质量 (m+m_a)a = F_buoy − W + drag: 水力项与"重力补偿项"(gPx·0.6u,
+    // 补回 b3 未经附加质量缩放的重力)同除 am ⇒ u=ρ 时竖直合力恒为0(吃水精确),
+    // 且恢复力被 am 抑制(低密度物不会猛地弹出水面)。
+    float am = 1.0 + 0.6 * uSub;
+    float3 a = (nUp * aB + float3(0.0, gPx * (am - 1.0), 0.0) + aDrag) / am;
+    return float4(a, uSub);
 }
 
 #endif // FCC_BUOYANCY_HLSL

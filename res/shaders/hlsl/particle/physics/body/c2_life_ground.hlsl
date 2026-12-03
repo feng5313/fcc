@@ -159,13 +159,24 @@
         if(tbBV >= 0){
             uint vvBV = uint(clamp(p.typeColor.y - float(tbBV), 0.0, 255.0));
             float rhoBV = varParams[tyBV * 1024u + vvBV * 4u + 3u].x;
-            if(rhoBV > 0.05) buoyRhoT = rhoBV;
+            // 边界修复(#2990): setDensity合法域含0.05(器物油桶/足球/网球声明
+            // 0.05"高浮"), 旧 `> 0.05` 把这批变体踢回类型级密度(0.5)=高浮物
+            // 半浸没; 改 >= 与CPU域一致(user通道默认0仍被排除, 零回归)。
+            if(rhoBV >= 0.05) buoyRhoT = rhoBV;
         }
     }
     // === #2990 船体几何(t23变体包围盒, 局部单位域 = rx,yMin,yMax,rz) ===
     // 吃水/排水按真实mesh尺寸(瓶子/木箱/球各不相同); 无表(导入模型等)回退
     // 单位盒等效(≈旧球近似, 零回归)。竖直投影含pitch/roll, 与VS旋转链同源。
-    float hullScalePx = max(size * screenScale, 1.0);
+    // 世界尺度k与CPU/b2同源(#2720: 重力=980×k, k=图片渲染高/1000) — 浮力与
+    // 扶正驱动必须同×k, 否则平衡吃水 u=ρ×k = 放大图片沉水/缩小图片上浮(#15218)。
+    float worldK = (uWorldScale.x > 0.0) ? uWorldScale.x
+                 : (uImgContent.w > 1.0) ? (uImgContent.w / 1000.0)
+                 : (max(uCollision.w, uCollision2.x) / 1000.0);
+    // 尺度须与VS绘制同源: worldPos = pos + rp*size*(RT高/1080) (beh17/18 persp=1)。
+    // 物理域 screenScale=max(w,h)/1080 在横幅图下比VS大 w/h 倍(≈1.5) → 船体被放大
+    // = 吃水恒偏深(放大图片沉水/缩小上浮的另一半根因, #2990风主#15218)。
+    float hullScalePx = max(size * (uCollision2.x / 1080.0), 1.0);
     float4 hullB = float4(0.5, -0.5, 0.5, 0.5);
     if(buoyRhoT > 0.0){
         uint tyHB = min(uint(p.typeColor.x), 63u);
@@ -662,14 +673,15 @@
                                       / max(uOceanAlignA.z, 1e-6));
                 float nUpY = sqrt(max(1.0 - dot(nB, nB), 0.0));
                 float4 bf = buoyHullAccel(uSub, buoyRhoT, vel - vFlow,
-                                          float3(nB.x, nUpY, nB.y));
+                                          float3(nB.x, nUpY, nB.y), kBuoyG * worldK);
                 if(bf.w > 0.0){
                     vel += bf.xyz * dt;
                     // 准静态扶正(#11328语义, 与净浮力同向): 过浸(uSub>ρ)持续上浮,
                     // 浸没不足(uSub<ρ)持续下沉 — 残差直驱垂直速度保证终态吃水=ρ×船高
                     // (低密度物卡深水/重物卡浅水的阻力锁死保障)。符号曾写反(#2990初版
-                    // (ρ−u)) = 反 equilibrating → 器物全部没入水下(风主#15215)。
-                    vel.y += (uSub - min(buoyRhoT, 1.0)) * 600.0 * dt;
+                    // (ρ−u)) = 反 equilibrating → 器物全部没入水下(风主#15215);
+                    // ×worldK与重力同尺度, 吃水与图片缩放无关(风主#15218)。
+                    vel.y += (uSub - min(buoyRhoT, 1.0)) * 600.0 * worldK * dt;
                     // 首次入水: slamming衰减 + 随机朝向 + 涟漪(复用click/冰雹链)
                     if(p.extra2.x < 0.5){
                         // #12359: 实心体入水速度保留~25%, 消低密度物蹦床回弹
