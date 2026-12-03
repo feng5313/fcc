@@ -827,7 +827,6 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
       // (#2880) 删除后鼠标吸附到该线框临近控制点
       if (deleteCtrlPointWarpCursor(g_overlay.hoverCurveIdx,
                                     g_overlay.hoverAnchorIdx)) {
-        v.showToast(_("控制点已删除"));
         v.needsUpdate = true;
       }
     }
@@ -838,7 +837,6 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
         g_overlay.hoverCurveIdx >= 0 && g_overlay.hoverAnchorIdx >= 0) {
       if (g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
                                           g_overlay.hoverAnchorIdx)) {
-        v.showToast(_("控制点已添加"));
         v.needsUpdate = true;
       }
     }
@@ -1893,7 +1891,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
       } else if (action == "delete_ctrl_point") {
         // 删除悬停的控制点(锚点), 默认D键(键鼠设置可自定义)
         if (editor::isEditorActive()) {
-          // 编辑器模式: 统一入口(含toast+历史快照)
+          // 编辑器模式: 统一入口(含历史快照)
           editor::editorDeleteHoverCtrlPoint();
           return;   // 单动作粒度=函数返回
         }
@@ -1902,14 +1900,13 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           // (#2880) 删除后鼠标吸附到该线框临近控制点
           if (deleteCtrlPointWarpCursor(g_overlay.hoverCurveIdx,
                                         g_overlay.hoverAnchorIdx)) {
-            v.showToast(_("控制点已删除"));
             v.needsUpdate = true;
           }
         }
       } else if (action == "duplicate_ctrl_point") {
         // 添加控制点(复制悬停的锚点), 默认A键(键鼠设置可自定义)
         if (editor::isEditorActive()) {
-          // 编辑器模式: 统一入口(含toast+历史快照)
+          // 编辑器模式: 统一入口(含历史快照)
           editor::editorDuplicateHoverCtrlPoint();
           return;   // 单动作粒度=函数返回
         }
@@ -1917,7 +1914,6 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
             g_overlay.hoverAnchorIdx >= 0) {
           if (g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
                                               g_overlay.hoverAnchorIdx)) {
-            v.showToast(_("控制点已添加"));
             v.needsUpdate = true;
           }
         }

@@ -3189,7 +3189,7 @@ void renderContextMenu() {
           std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
           if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
             if (deleteCtrlPointWarpCursor(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已删除")); v.needsUpdate = true;
+              v.needsUpdate = true;
               // 编辑器模式: pending由per-frame curve-layer sync消费(统一历史)
               editor::editorNotifyCurveModifiedForHistory();
             }
@@ -3197,7 +3197,7 @@ void renderContextMenu() {
           }
           if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已添加")); v.needsUpdate = true;
+              v.needsUpdate = true;
               editor::editorNotifyCurveModifiedForHistory();
             }
             ImGui::CloseCurrentPopup();
@@ -3449,7 +3449,6 @@ void renderContextMenu() {
             scDelPt = "D";
           if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
             if (deleteCtrlPointWarpCursor(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已删除"));
               v.needsUpdate = true;
             }
             ImGui::CloseCurrentPopup();
@@ -3461,7 +3460,6 @@ void renderContextMenu() {
             scDupPt = "A";
           if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已添加"));
               v.needsUpdate = true;
             }
             ImGui::CloseCurrentPopup();

@@ -11792,7 +11792,6 @@ bool editorDeleteHoverCtrlPoint(){
     // (#2880) 删除后鼠标吸附到该线框临近控制点(线框整条删除则不动)
     if(deleteCtrlPointWarpCursor(g_overlay.hoverCurveIdx,
                                  g_overlay.hoverAnchorIdx)){
-        g_viewer.showToast(_("控制点已删除"));
         g_viewer.needsUpdate=true;
         // 置pending: 由per-frame curve-layer sync回写图层锚点后push统一历史
         // (锚点数减少→sync检测changed→mask重建→push, undo一步回到删除前)
@@ -11806,7 +11805,6 @@ bool editorDuplicateHoverCtrlPoint(){
     if(!editorHoverCtrlPtValid())return false;
     if(g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
                                        g_overlay.hoverAnchorIdx)){
-        g_viewer.showToast(_("控制点已添加"));
         g_viewer.needsUpdate=true;
         // 置pending: sync回写新增锚点后push统一历史
         s_pendingCurveHistory=true;
