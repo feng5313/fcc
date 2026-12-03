@@ -213,6 +213,22 @@ struct CBUpdate {
     float heightDamp; // 高度耗散 0.999~0.99 (占原 _pad 槽, cbuffer 布局不变)
     float absorb[2];  // (#2514#11780) 边缘吸收层(带宽HFUV,每步深度) — 原advUV槽退役#10288
 };
+// #2988 仿真域 mask = ps_update.hlsl 独立 b1 (未绑定即全零=整幅原语义,
+// 与 b0 布局解耦 — 热重载/旧宿主组合零垃圾值风险)
+struct CBUpdateMask {
+    float useMask;     // 1 = mask外高度场恒零 + 岸内渐隐吸收
+    float maskAspect;  // 图片 dw/dh — HF→图片UV 逆映射 (imageUVToHf 同族)
+    float maskMip;     // 岸吸收带模糊级 (mask texel 域, frame()按带宽换算)
+    float _padUpd;     // 补齐 16B (DX11 cbuffer 硬性16B倍数)
+};
+static_assert(sizeof(CBUpdateMask) == 16, "CBUpdateMask=16B");
+
+// #2988 水波仿真域描述 (frame() 算一次, updateSim 各子步复用)
+struct SimMask {
+    ID3D11ShaderResourceView* srv = nullptr;   // null = 整幅原语义 (无mask/海洋)
+    float aspect = 1.0f;
+    float mip = 0.0f;
+};
 struct CBRender {
     float delta[2];
     float containerRatio[2];
@@ -276,6 +292,7 @@ ID3D11PixelShader* s_psUpdate = nullptr;
 ID3D11PixelShader* s_psRender = nullptr;
 ID3D11PixelShader* s_psWind = nullptr;   // #2419 风微波烘焙 pass
 ID3D11Buffer* s_cb = nullptr;
+ID3D11Buffer* s_cbUpdMask = nullptr;   // #2988 ps_update b1 (仿真域mask, 16B)
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11SamplerState* s_sampWrap = nullptr;   // #10288 海洋模式模拟域环绕 (与消费域WRAP统一)
@@ -575,6 +592,7 @@ void releaseShaders() {
     SAFE_RELEASE(s_cbFlags);
     s_batchResOk = false;
     SAFE_RELEASE(s_cb);
+    SAFE_RELEASE(s_cbUpdMask);   // #2988 ps_update b1 (adoptShaders 重建)
     SAFE_RELEASE(s_sampMask);
     SAFE_RELEASE(s_sampWrap);
     SAFE_RELEASE(s_samp);
@@ -1457,7 +1475,9 @@ static bool lowWaveUnion(D3D11_RECT* out) {
 
 // scissor: 低特效区域化仿真矩形 (只更新波区, stencil 邻域由 union 边距覆盖);
 // nullptr = 全幅 (非低特效原语义)
-void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
+// msk: #2988 仿真域 mask (null/srv=null → 整幅原语义: 无mask 或海洋模式)
+void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor,
+               const SimMask* msk = nullptr) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
     float speedScale = (std::min)(s_waveSpeed, 1.0f);
@@ -1514,9 +1534,26 @@ void updateSim(float damp, float heightDamp, const D3D11_RECT* scissor) {
     }
     // #10288 海洋模式: 传播 stencil 用环绕采样 (与消费域 WRAP 统一, 见
     // s_sampWrap 注释); 非海洋保持 CLAMP 边界反射 (原版 2D 语义)
+    // #2988: mask 仿真域 = b1 + t1; 未启用不绑定 (HLSL 未绑定 cbuffer 恒零 →
+    // useMask=0 → 整幅原语义; s_cbUpdMask 缺失同降级)
+    ID3D11ShaderResourceView* updMaskSrv = nullptr;
+    if (msk && msk->srv && s_cbUpdMask) {
+        CBUpdateMask cm = {};
+        cm.useMask = 1.0f;
+        cm.maskAspect = msk->aspect;
+        cm.maskMip = msk->mip;
+        D3D11_MAPPED_SUBRESOURCE mp;
+        if (SUCCEEDED(g_dx11.context->Map(s_cbUpdMask, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &cm, sizeof(cm));
+            g_dx11.context->Unmap(s_cbUpdMask, 0);
+            updMaskSrv = msk->srv;
+            g_dx11.context->PSSetConstantBuffers(1, 1, &s_cbUpdMask);
+        }
+    }
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
-               s_heightSrv[s_read], nullptr, nullptr, nullptr, &cb, sizeof(cb),
+               s_heightSrv[s_read], updMaskSrv, nullptr, nullptr, &cb, sizeof(cb),
                weather::params().oceanEnabled ? s_sampWrap : nullptr, scissor);
+    g_dx11.context->PSSetConstantBuffers(1, 0, nullptr);
     std::swap(s_write, s_read);
 }
 
@@ -1895,6 +1932,14 @@ void adoptShaders(ShaderBuild& b) {
         cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb);
+    }
+    if (!s_cbUpdMask) {   // #2988 ps_update b1 (仿真域mask)
+        D3D11_BUFFER_DESC d = {};
+        d.ByteWidth = sizeof(CBUpdateMask);
+        d.Usage = D3D11_USAGE_DYNAMIC;
+        d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dx11.device->CreateBuffer(&d, nullptr, &s_cbUpdMask);
     }
     if (!s_samp) {
         D3D11_SAMPLER_DESC sd = {};
@@ -2434,6 +2479,31 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     s_prevDown = buttonDown;
 
+    // #2988 (风主令 msg#15198): 非海洋 2D 水波仿真域 = 水面优先/地面 mask。
+    // mask外高度场恒零 + 岸内宽带渐隐吸收 (ps_update) — 波能量不再越过岸线
+    // 到陆地/天空区并在图片边界反射回流成幻影波; 渲染层另有硬门控
+    // (ps_render #2988)。吸收带宽按 mask 分辨率换算 mip (与 ps_render #10112
+    // 融合带同族语义), 具体标定见下方 0.4% 图片宽注释。
+    // 海洋模式禁用: HF 供 ps_ocean interactionRipple 采样, WRAP环面语义不变。
+    SimMask simMask;
+    if (!weather::params().oceanEnabled) {
+        const fxcurvemask::Slot mslot =
+            fxcurvemask::active(fxcurvemask::Slot::Ripple)
+                ? fxcurvemask::Slot::Ripple
+                : fxcurvemask::Slot::Ground;
+        const int mw = fxcurvemask::resolution(mslot);
+        if (fxcurvemask::active(mslot) && mw >= 8)
+            simMask.srv = fxcurvemask::srv(mslot);
+        if (simMask.srv) {
+            simMask.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
+            // 吸收带宽 = 0.4% 图片宽 (mip按mask分辨率换算 → 尺度不变)。
+            // 不宜更宽: mask是实心多边形, 模糊覆盖窄于带宽时整条水域都被
+            // 逐步衰减 (细河/窄湖水波被抹平), 0.4% (res1024≈4texel≈8px)
+            // 已覆盖波前数步 → 吸收非反射, 且宽水域内 cov=1 零影响。
+            simMask.mip = log2f((std::max)(0.004f * (float)mw, 1.0f));
+        }
+    }
+
     // (#2514) GPU段计时: 2D水波模拟段 (drop批flush + updateSim 子步循环)
     static bool s_rplSimReg = (gpuDbgRegister(kGpuDbgRplSim, "rplSim"), true);
     (void)s_rplSimReg;
@@ -2515,13 +2585,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         // (#2514) 解析场 = 池参数的纯函数 (波形查表合成, 无传播步进):
         // 每执行帧画一次即可, 子步循环只会重复重画同一内容 (幂等但倍数
         // 浪费); 时间由解析钟(age/墙钟)管理, 清空累加器
-        updateSim(damp, -1.0f, nullptr);
+        updateSim(damp, -1.0f, nullptr, &simMask);
         s_simAccum = 0.0;
     } else {
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
             // waveSpeed ≤ 1: delta < 1 texel, CFL 安全, 直接步进
-            updateSim(damp, -1.0f, lowUpdP);
+            updateSim(damp, -1.0f, lowUpdP, &simMask);
         } else {
             // waveSpeed > 1: delta 已钳为 1 texel (CFL 安全), 用子步加速
             // 分数累加器保证非整数 waveSpeed (如 1.5) 时间平均精确
@@ -2535,7 +2605,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             // 高度耗散同样按子步数补偿 (subHd^n = hd)
             float subHd = std::pow(dampToHeightDamp(damp), 1.0f / (float)subSteps);
             for (int i = 0; i < subSteps; i++)
-                updateSim(subDamp, subHd, lowUpdP);
+                updateSim(subDamp, subHd, lowUpdP, &simMask);
         }
         // #10288 平流=采样域偏移: 累计偏移随模拟钟推进 (HF UV, [0,1)回卷);
         // 消费端(ps_ocean/vs_grid/ps_render)以 -s_advAccum 采样, 注入端

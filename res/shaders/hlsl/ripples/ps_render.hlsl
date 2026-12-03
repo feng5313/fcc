@@ -87,6 +87,10 @@ float4 main(PS_IN i) : SV_Target {
         float mip = log2(max(blurR * (float)mw, 1.0));
         m = maskTex.SampleLevel(sampMask, iuv, mip).r;
         m = smoothstep(lerp(0.30, 0.0, ef), lerp(0.70, 0.88, ef), m);
+        // #2988: mask 是二值实心多边形 (CPU 栅格化无模糊), mip 融合带会把水波
+        // 画到岸线外 = "水波超出水面mask范围"; 用 mip0 硬覆盖 (双线性自带
+        // 1-texel AA) 封顶 → 融合带只向内, mask 外恒等输出。
+        m = min(m, maskTex.SampleLevel(sampMask, iuv, 0.0).r);
         if (m <= 0.0) return plain;
     }
 

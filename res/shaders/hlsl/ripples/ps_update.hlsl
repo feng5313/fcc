@@ -7,9 +7,26 @@ cbuffer CB : register(b0) {
                         // CLAMP边界=Neumann反射→真实水面辐射边界, 低中高全去除;
                         // (0,0)=禁用回退原语义. 对齐32B (原advUV槽退役#10288)
 };
+// #2988 仿真域 mask — 独立 b1 (未绑定 = 全零 = useMask 0 整幅原语义,
+// 与 b0 布局解耦: 旧宿主/热重载组合不会读到未初始化垃圾)
+cbuffer CBMask : register(b1) {
+    float useMask;      // 1=仿真域收缩到水面/地面 mask (非海洋)
+    float maskAspect;   // 图片 dw/dh — HF各向异性逆映射 (imageToHf 同族)
+    float maskMip;      // 岸吸收带模糊级 (mask texel 域, CPU按带宽换算)
+    float _pad;         // 补齐 16B
+};
 Texture2D tex : register(t0);
+Texture2D maskTex : register(t1);   // #2988 水面/地面 mask (二值实心 R8)
 SamplerState samp : register(s0);
+SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+// #2988 HF texel UV → 图片UV (imageToHf 逆链): 竖图 asp<1 → iu=hu/asp;
+// 横图 asp>1 → iv=hv*asp。出图片域 = 无mask = 全吸收。
+float2 hfToImageUV(float2 hu, float asp) {
+    if (asp < 1.0) return float2(hu.x / max(asp, 1e-4), hu.y);
+    return float2(hu.x, hu.y * asp);
+}
 float4 main(PS_IN i) : SV_Target {
     // 传播(纯): 9点stencil+中心; #2209 水流平流已移至消费端采样域偏移
     // (半拉格朗日逐步重采样 = 沿流向累积低通 → 环沿流向抹平"波纹残缺"
@@ -55,5 +72,19 @@ float4 main(PS_IN i) : SV_Target {
     float kAbs = 1.0 - absorb.y * tAbs * tAbs;
     info.r *= kAbs;
     info.g *= kAbs;
+    // #2988: 仿真域 = 水面/地面 mask (风主令: 水波不得超出水面mask范围)。
+    // 旧版高度场整幅传播 — 波越过岸线进入陆地/天空区 (渲染层虽有门控, 场内容
+    // 仍在外侧存活并在图片边界反射回流 = 二次进入水面的幻影波), 故按 mask
+    // 逐像素吸收: mask外恒零, 岸内按融合带渐隐 (宽带上逐步衰减 = 吸收而非反射)。
+    // 海洋模式 useMask=0 (HF 供 ps_ocean 采样, WRAP环面语义不变)。
+    if (useMask > 0.5) {
+        float2 muv = hfToImageUV(i.uv, maskAspect);
+        bool inImg = all(muv >= 0.0) && all(muv <= 1.0);
+        float cov = inImg ? maskTex.SampleLevel(sampMask, muv, maskMip).r : 0.0;
+        float covHard = inImg ? maskTex.SampleLevel(sampMask, muv, 0.0).r : 0.0;
+        float kShore = smoothstep(0.0, 1.0, cov) * covHard;
+        info.r *= kShore;
+        info.g *= kShore;
+    }
     return info;
 }
