@@ -8134,12 +8134,26 @@ static int mainImpl(int argc, char** argv) {
                             // 以尊重用户涟漪强度/大小; 每帧≤4防碎片爆发淹没高度场。
                             if (++artInjected > 4) continue;
                             float radBase = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
+                            // 涟漪大小滑条只允许放大物理σ: CS侧已按 HF 可分辨
+                            // 下限(σ≥0.45m)定σ, 若再乘 radBase/8<1(w3实测
+                            // dropRadiusPx=2.04 → ×0.25 → σ0.45→0.11m=2texel
+                            // 针尖注入)会退回数值噪声=混乱/不可见。
                             float rad = (wd.radius > 0.05f ? wd.radius : radBase * 2.0f)
-                                      * (radBase / 8.0f);
+                                      * (std::max)(radBase / 8.0f, 1.0f);
                             float str = 0.14f * rp.strengthScale
                                       * (wd.strength > 0.0f ? wd.strength : 1.0f);
-                            if (rad > 1.0f && str > 1e-5f)
+                            if (rad > 1.0f && str > 1e-5f) {
+                                // #2990 风主令(21:52): 导出器物落水点/水波参数供
+                                // 数据验证 — uv(图片UV域) + σ(ref域20px=0.65m) +
+                                // 物理强度比(ampM/0.14 开方) + CPU 最终注入量
+                                if (logDebugEnabled())
+                                    dbgPrint("[artDrop#2990] uv=(%.4f,%.4f) "
+                                             "sigmaM=%.3f ratio=%.3f -> "
+                                             "rad=%.2frefPx str=%.4f\n",
+                                             wd.u, wd.v, wd.radius * 0.0325f,
+                                             wd.strength, rad, str);
                                 dx11ripples::injectDropAt(wd.u, wd.v, rad, str);
+                            }
                         } else {
                             dx11ripples::injectDropAt(wd.u, wd.v, wd.radius,
                                                       wd.strength);

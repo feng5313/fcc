@@ -3195,13 +3195,19 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
         }
     }
     // R4: 水面事件 → 水波落点队列 (延迟1~2帧, 涟漪视觉无感)
+    // #2990 根因修复: 旧偏移 ev=base+420 / kindArr=base+1444 比结构体真实
+    // 布局(头16B + weEv[64]@16 + weKind[64]@1040, 共1296B)整体左移16B —
+    // 每帧首事件读成头部(count,pad,pad,pad)→u=count>1被injectDropAt拒绝,
+    // 单事件帧(器物逐个入水的常态)**整帧事件被吃掉**; 批量帧丢末尾1条+
+    // kind错位4槽(同kind批掩盖)。实测60s仅1/20入水事件到达CPU
+    // = 风主"器物落水大部分看不出效果"的直接根因。
     {
         const uint32_t* weHdr = (const uint32_t*)(base + 420);
         uint32_t nEv = weHdr[0];
         if (nEv > 64) nEv = 64;
         if (nEv > 0) {
-            const float* ev = (const float*)(base + 420);
-            const float* kindArr = (const float*)(base + 1444);  // weEv[64]后(#2530)
+            const float* ev = (const float*)(base + 436);      // weEv[0]=区域+16
+            const float* kindArr = (const float*)(base + 1460); // weKind[0]=区域+16+64*16
             std::lock_guard<std::mutex> lk(waterDropMtx_);
             for (uint32_t e = 0; e < nEv; e++)
                 pendingWaterDrops_.push_back(

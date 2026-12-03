@@ -759,41 +759,34 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     // (rainFoam)+下方浮体水线接触沫(contactFoam, 与几何接触同源)。
     // 既有斑块场(worley patchW / FFT演化 fftFoam)成形 → 海沫质感而非描边
     float iPatch = saturate(0.55 + (r18.x > 0.5 ? fftFoam * 2.2 : patchW * 2.4));
-    // === #2990 浮体水线接触沫 (风主#15218-1: 泡沫"基本不可识别") ===
-    // 判据=**物体真实贯穿水面**: t14(粒子直绘/水上层)在本像素上方紧邻有占用,
-    // 而同一位置 t5(折射/吃水层)有占用。浮体按逐顶点 vUnder 剖分(吃水段进 t5),
-    // 故 t14 剪影下缘=真实水线; 与参考 Godot-Foam-Water antz_foam_water.gdshader
-    // 的 depth-difference("离水面深度≈0 的物体面元邻域起沫")同构。
-    // 飞鸟只有 t14 → 无沫; 鱼只有 t5 → 无沫; 雨丝上下皆占用连续 → ring归零。
-    // 形态由海洋既有斑块场 iPatch + fbm破碎 foamEdgeN 成形(不是模型白描边),
-    // 经 foamK 总闸进同一 foam 通道(crestFade/泡沫光照/岸线淡出全复用)。
+    // === #2990 浮体水线接触沫 (风主#15202-21:52: "要么不可识别要么3D模型边框") ===
+    // 前版根因(代码级定位): straddle 门采样沫像素自身/下方的 t5 占用, 而沫带在
+    // 剪影外 → t5 恒 0; 唯一非零处=剪影边缘的抗锯齿半透明像素(t14/t5 是同片元
+    // 按 vUnder 分权的双层) → 沫沿整个剪影边缘描白边。
+    // 根修=**水线行锚定**: MRT 逐片元剖分 — 水上段写 t14、吃水段写 t5(同屏
+    // 位置, 水线片元两层各≈½)。水线行 = "本像素吃水(t5) ∧ 上方紧邻水上(t14)"
+    // 的行; 沫画在**吃水带上缘 0~12px**(透过水看到的船体水线处, 贴水线),
+    // 斜上方两层共存=侧向水线角。水上边缘(t5=0)无沫、船底下方(上方仍吃水,
+    // t14=0)无沫 → 不描边; 飞鸟(只有t14)/鱼(只有t5)天然排除。
     float contactFoam = 0.0;
     if (aboveOn > 0.5) {
-        static const float2 DIRS[4] = { float2(1, 0), float2(-1, 0),
-                                        float2(0, 1), float2(0, -1) };
         float2 ovSz = max(partSize, float2(1.0, 1.0));
         float2 puvA = (imageUVToScreenUV(iuv) * screenSize - partOrig) / ovSz;
         if (puvA.x > 0.0 && puvA.x < 1.0 && puvA.y > 0.0 && puvA.y < 1.0) {
-            float2 eN = float2(5.0, 5.0) / ovSz;    // 紧贴水线(5px)
-            float2 eF = float2(18.0, 18.0) / ovSz;  // 外围沫晕(18px)
-            float aC = partAboveTex.Sample(samp, puvA).a;
-            float occN = 0.0, occF = 0.0, upN = 0.0, dnN = 0.0;
-            for (int di = 0; di < 4; di++) {
-                float2 d = DIRS[di];
-                float an = partAboveTex.Sample(samp, puvA + d * eN).a;
-                occN = max(occN, an);
-                occF = max(occF, partAboveTex.Sample(samp, puvA + d * eF).a);
-                if (d.y < 0.0) upN = an; else if (d.y > 0.0) dnN = an;
-            }
-            // 环带: 本像素是水面(未被物体覆盖), 紧邻占用强 / 外围沫晕衰减
-            float band = max(saturate(occN - aC), 0.7 * saturate(occF - aC));
-            // 厚度门: 水线上方占用向上延续(船体高出水面); 竖直雨丝下方亦占用→归零
-            float thick = saturate(0.55 * upN + 0.75 * max(upN, occF));
-            // 贯穿门: 同位置折射层有吃水段 → 物体确实穿过水面(飞鸟无沫/鱼无沫)
-            float straddle = saturate(partTex.Sample(samp, puvA).a * 3.0
-                                      + partTex.Sample(samp, puvA + float2(0.0, eN.y)).a * 2.0);
-            contactFoam = band * thick * straddle
-                        * saturate(1.0 - 0.85 * dnN) * (1.0 - aC);
+            float2 eN = float2(5.0, 5.0) / ovSz;    // 水线行近探(5px)
+            float2 eF = float2(12.0, 12.0) / ovSz;  // 水线带外缘(12px)
+            float sC  = partTex.Sample(samp, puvA).a;                      // 本像素吃水段
+            float aU5  = partAboveTex.Sample(samp, puvA - float2(0.0, eN.y)).a;
+            float aU12 = partAboveTex.Sample(samp, puvA - float2(0.0, eF.y)).a;
+            float sD1 = partTex.Sample(samp, puvA + float2(-eN.x, -eN.y)).a;
+            float aD1 = partAboveTex.Sample(samp, puvA + float2(-eN.x, -eN.y)).a;
+            float sD2 = partTex.Sample(samp, puvA + float2(eN.x, -eN.y)).a;
+            float aD2 = partAboveTex.Sample(samp, puvA + float2(eN.x, -eN.y)).a;
+            // 水线带: 吃水段上缘(上方5px=水上段强, 12px=水上段弱=带内衰减)
+            float wl = saturate(sC * 3.0) * saturate(max(aU5, 0.5 * aU12));
+            // 侧向水线角: 斜上方两层共存(侧缘水线, 弱于正面)
+            float diag = saturate(max(sD1 * aD1, sD2 * aD2) * 3.0) * 0.6;
+            contactFoam = saturate(wl + diag);
         }
     }
     // 海沫成形: 既有 fbm 破碎场(随风漂移)+斑块场 → 离散沫斑, 不是连续白线;
