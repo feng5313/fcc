@@ -282,7 +282,8 @@ struct FcpLayerRaw {
     bool visible = true;
     std::string fccType;        // normal|mask|curve|curve-text
     bool isAnimationFrame = false;
-    int animFrameIdx = -1;      // (#2974) 帧归宿(fcc_anim_idx); 静态渲染=首帧组全层
+    int animFrameIdx = -1;      // (#2974) 帧归宿(fcc_anim_idx); 静态渲染=当前帧组
+    int page = -1;              // (#15235) 页面归宿(fcc_page): 看图静态渲染按当前页组过滤
     std::vector<uint8_t> rgba;  // 原始像素(未应用效果)
     FcpAdjustVals adj;          // 未应用的调色参数数值
     std::vector<uint32_t> maskLinks;   // (#2749) 调色范围链接(线框/蒙版图层histId)
@@ -296,6 +297,38 @@ struct FcpLayerRaw {
     bool vectorMode = false;
     std::string vstyles;
 };
+
+// ============================================================================
+// (#15235风主令) 看图静态显示「当前组」口径 — 帧图层/页面图层是**组**: 静态渲染
+// (看图画面/内嵌缩略图/无GPU合成)= 把当前组(栈序中首个出现的帧组 + 首个出现的
+// 页组)视为可见后渲染, 其他帧/页面一律不处理(不参与合成、不占用画面)。
+// 公共背景层(组键<0: 动画模式无帧归属层 / 无页归属层)恒参与。
+// 子图层 visible = 用户对单层的独立状态, 照常生效(与编辑画布正交语义一致:
+// 显示 = 组显示 && 层visible)。模板对 FcpLayerInfo / FcpLayerRaw 通用。
+// ============================================================================
+struct FcpCurGroups {
+    int frame = -1;   // 当前帧组(栈序首个带动画标记层的帧号; -1=无帧组)
+    int page = -1;    // 当前页组(栈序首个页归宿页号; -1=无页组)
+};
+
+template <typename Layers>
+inline FcpCurGroups fcpStaticCurGroups(const Layers& ls) {
+    FcpCurGroups g;
+    for (const auto& l : ls) {
+        if (g.frame < 0 && l.isAnimationFrame && l.animFrameIdx >= 0)
+            g.frame = l.animFrameIdx;
+        if (g.page < 0 && l.page >= 0) g.page = l.page;
+    }
+    return g;
+}
+
+// 该层归属「非当前」帧组/页组 → 静态显示不处理。
+template <typename L>
+inline bool fcpStaticOtherGroup(const L& l, const FcpCurGroups& g) {
+    if (g.frame >= 0 && l.animFrameIdx >= 0 && l.animFrameIdx != g.frame) return true;
+    if (g.page >= 0 && l.page >= 0 && l.page != g.page) return true;
+    return false;
+}
 
 struct FcpLayerSet {
     int canvasW = 0, canvasH = 0;

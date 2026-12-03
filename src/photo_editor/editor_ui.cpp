@@ -7272,7 +7272,7 @@ static std::map<int,int> s_pendingPgLock;
 // 页号; "帧图层与页面图层同等处理" — 渲染/点击分发/选择/展开/独显共用同一代码路径,
 // 仅组键来源不同。普通工程(无页无帧)不参与分组, 调用方以 grpMode 判定。
 static int grpKeyOf(const EditorContext&ctx,const Layer& l){
-    return ctx.animMode ? l.frame : (l.page>=0? l.page : ctx.pdfEditPage);
+    return ctx.groupKeyOf(l);   // (#15235) 单一口径: EditorContext::groupKeyOf
 }
 
 // (#15099-2/#2974风主令) 组归属/组段几何(页/帧共用 grpKeyOf): 组顶层/底层栈索引(-1=无层)

@@ -681,7 +681,23 @@
                                           hullVB.z, dt);
                 if(bf.w > 0.0){
                     vel += bf.xyz * dt;
-                    // 首次入水: slamming强吸收 + 随机朝向 + 涟漪(复用click/冰雹链)
+                    // === #2990 扰动注入的真实物理量(风主#15218-2"按真实物理设置参数") ===
+                    // pxPerM_B=该深度px/m → 足迹半径/全高/体积(m); 质量 m=ρ·1000·V;
+                    // 竖直速度 v=|vel.y|/pxPerM_B。入水 crater 振幅 a=½mv²/(ρw·g·πRw²)
+                    // (动能→重力波), σ=足迹半径(波环与船体同尺; 旧沿用click固定
+                    // σ=0.52m 全场等大 = 水波形态混乱根因)。
+                    float pxM = max(pxPerM_B, 1e-3);
+                    float hullRwM = hullB.x * hullScalePx / pxM;
+                    float hullHyM = (hullB.z - hullB.y) * hullScalePx / pxM;
+                    float hullRzM = hullB.w * hullScalePx / pxM;
+                    float volM3 = max(2.0 * hullRwM * hullHyM * 2.0 * hullRzM, 1e-5);
+                    float vImpMs = abs(vel.y) / pxM;
+                    float ampM = 0.5 * (buoyRhoT * 1000.0 * volM3) * vImpMs * vImpMs
+                               / (1000.0 * 9.81 * 3.14159265
+                                  * max(hullRwM * hullRwM, 1e-4));
+                    float evStr = 0.14 * clamp(ampM / 0.14, 0.10, 1.3);  // 绝对强度(click同级基准0.14)
+                    float evRad = clamp(hullRwM * (20.0 / 0.65), 2.0, 30.0);  // σ ref px
+                    // 首次入水: slamming强吸收 + 随机朝向 + 涟漪(物理参数)
                     if(p.extra2.x < 0.5){
                         // 入水冲击动量强吸收(#12359口径): 曾放宽到0.85 → 反弹更
                         // 夸张(风主#15218-2实测), 恢复0.25。
@@ -693,7 +709,7 @@
                         } else {
                             p.extra2.x = 1.0;
                         }
-                        waterEvent(iuvB, 0.0, 0.0, 2.0);
+                        waterEvent(iuvB, evRad, evStr, 3.0);
                     }
                     // === #2990 垂荡=临界阻尼伺服(一阶跟踪, 零过冲=无反弹) ===
                     // 目标吃水 u=ρ ⇒ vTgt=(uSub−ρ)·船高·2.2 px/s(限幅±420·worldK,
@@ -714,16 +730,14 @@
                     // (风主#15218-2), 波浪缓升沉仍保留。
                     if(p.extra2.x >= 0.5)
                         vel.y = clamp(vel.y, -260.0 * worldK, 260.0 * worldK);
-                    // === #2990 浮体持续扰动水体(复用海洋交互波→既有泡沫通道) ===
-                    // 按垂直速度注入涟漪: 相位错峰≈1.2次/s/物体(frac门), 半径=船体
-                    // 足迹(交互波场px), kind=3走CPU直传半径/强度分支(不吃click参数)。
-                    // 海洋侧 disturbFoam←-rip.z 据此在物体周围起破碎白沫 — 弃自造
-                    // 贴图占用梯度判据(小器物整圈描白, 风主#15218-1)。
-                    float dK = saturate(abs(vel.y) / (200.0 * worldK))
-                             * (0.45 + 0.55 * saturate(uOceanAlignB.w));
-                    if(dK > 0.12 && frac(time * 1.2 + seed) < dt * 1.2)
-                        waterEvent(iuvB, clamp(hullB.x * hullScalePx * 0.8 + 6.0, 8.0, 34.0),
-                                   0.05 + 0.13 * dK, 3.0);
+                    // === #2990 浮体升沉持续扰动(复用海洋交互波→既有泡沫通道) ===
+                    // 只在真实升沉(v>0.2m/s)时注入, 相位错峰≈1次/s/物体(frac门);
+                    // σ=船体足迹半径, 强度=该速度crater振幅归一×0.6(升沉弱于入水冲击)。
+                    // kind=3 = CPU else 分支原样转发(radius/strength已是绝对量),
+                    // 物理σ与强度即时生效, 不依赖重链(入水同协议)。
+                    if(p.extra2.x >= 0.5 && vImpMs > 0.2
+                       && frac(time * 1.0 + seed) < dt * 1.0)
+                        waterEvent(iuvB, evRad, evStr * 0.6, 3.0);
                     // === #2990 姿态随波: 向平均波面坡度扶正 + 风致微摇 ===
                     // roll(屏幕面侧倾)=波面法线x分量, pitch=法线深度分量;
                     // 松弛速率∝1/船体尺度(大木箱迟钝/小碎片灵敏) — 浮体恢复

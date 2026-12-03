@@ -1232,7 +1232,11 @@ void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
              ^ (r.visible ? 0x9e3779b97f4a7c15ull : 0)
              ^ (r.inverted ? 0xc2b2ae3d27d4eb4full : 0)
              ^ (r.vectorMode ? 0x16091dedb1ec8e6dull : 0)
-             ^ (r.isAnimationFrame ? 0x25403b77f055c619ull : 0);
+             ^ (r.isAnimationFrame ? 0x25403b77f055c619ull : 0)
+             // (#15235) 组归宿入签名: 帧/页分组变化(独显口径/移动换组)须让看图
+             // 静态合成重建, 否则沿用旧组的画面
+             ^ (uint64_t)(r.animFrameIdx + 1) * 322122547ull
+             ^ (uint64_t)(r.page + 1) * 805306457ull;
         sig *= 109951162777ull;
         if (r.adj.any()) {
             uint64_t linkFp = 0;
@@ -1286,7 +1290,8 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
         r.w = l.w; r.h = l.h; r.offX = l.offX; r.offY = l.offY;
         r.opacity = l.opacity; r.visible = l.visible;
         r.fccType = l.fccType; r.isAnimationFrame = l.isAnimationFrame;
-        r.animFrameIdx = l.animFrameIdx;   // (#2974) 帧归宿(看图静态渲染首帧组判定)
+        r.animFrameIdx = l.animFrameIdx;   // (#2974) 帧归宿(看图静态渲染当前帧组判定)
+        r.page = l.page;                   // (#15235) 页归宿(看图静态渲染当前页组过滤)
         r.rgba = std::move(l.rgba);   // 原始像素移入缓存(未应用效果)
         r.adj = parseAdjustStr(l.adjustStr);
         // (#2749) 调色范围链接 + mask/curve层蒙版数据(看图侧GPU范围合成用)
@@ -1342,6 +1347,12 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
     uint8_t* dst = outRGBA.data();
     int cw = doc.canvasW, chh = doc.canvasH;
 
+    // (#15235风主令) 静态合成(看图/缩略图)=「当前组」画面: 把栈序首个帧组与首个
+    // 页组视为可见后合成, 其他帧/页面一律不处理(旧=仅过滤帧组, 页组全部叠加 =
+    // 多页工程看图重影/错乱)。公共背景层恒参与; 子层 visible 照常生效。
+    // 动画播放由 FcpAnimPlayer 按"背景+单帧"逐帧合成(不受本过滤影响)。
+    const FcpCurGroups curG = fcpStaticCurGroups(doc.layers);
+
     // 无GPU合成: 图层调色参数解析一次复用 + 收集被引用的范围来源层(线框/蒙版)
     std::vector<fcp::FcpAdjustVals> adjVals;
     std::vector<uint8_t> rangeMask;   // 画布空间覆盖字节(空=不限制范围)
@@ -1352,7 +1363,7 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
         for (const auto& l : doc.layers) {
             fcp::FcpAdjustVals v = fcp::parseAdjustStr(l.adjustStr);
             adjVals.push_back(v);
-            if (v.any() && !l.maskLinks.empty()) {
+            if (v.any() && !l.maskLinks.empty() && !fcpStaticOtherGroup(l, curG)) {
                 needMask = true;
                 for (uint32_t id : l.maskLinks) usedIds.insert(id);
             }
@@ -1362,6 +1373,7 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
             for (const auto& l : doc.layers) {   // (#2759/#13506) 隐藏层照常参与并集
                 if (l.layerId == 0 || usedIds.find(l.layerId) == usedIds.end()) continue;
                 if (l.fccType != "mask" && l.fccType != "curve" && l.fccType != "curve-text") continue;
+                if (fcpStaticOtherGroup(l, curG)) continue;   // (#15235) 其他组范围源不参与
                 fxcpu::RangeSource rs;
                 rs.fccType = l.fccType;
                 rs.w = l.w; rs.h = l.h; rs.offX = l.offX; rs.offY = l.offY;
@@ -1376,19 +1388,15 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
         }
     }
 
-    // 静态合成语义(看图/缩略图): 动画帧图层只合成第一个(首帧),
-    // 后续帧跳过 — 否则所有帧叠加导致画面过曝/错乱。
-    // 动画播放由 FcpAnimPlayer 按"背景+单帧"逐帧合成。
-    int animFirstFrame = -1;   // (#2974) 静态合成=首个出现的动画帧组号
-
     for (size_t li = 0; li < doc.layers.size(); li++) {
         const auto& layer = doc.layers[li];
         // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(播放/静态合成/缩略图)
         if (!layer.isAnimationFrame && layer.animFrameIdx >= 0) continue;
-        // (#2974风主令) 动画帧图层不受 visible 过滤: 编辑态独显只让当前帧可见(保存
-        // 落盘 hidden), 但静态合成/首帧显示语义=首帧组画面(播放显隐由时间轴管)。
-        // 原按 visible 跳过导致含帧组的 fcc 初始打开无画面。
-        if (!layer.isAnimationFrame && !layer.visible) continue;
+        // (#15235风主令) 非当前帧组/页组 = 整组不处理(当前组视为可见)
+        if (fcpStaticOtherGroup(layer, curG)) continue;
+        // (#15235) 子层 visible 统一生效: #15184起组显示只改组级集合不再写子层
+        // visible, 旧"帧层不受visible过滤"(独显落盘hidden的补丁)废除
+        if (!layer.visible) continue;
         if (layer.opacity <= 0.f) continue;
         // (#2820/#13997) 矢量图线框层以保存的渲染像素参与合成(缩略图/无GPU路径);
         // 非矢量线框层仅限制编辑范围, 不产出像素
@@ -1400,11 +1408,6 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
         // (#2923) 惰性层(空rgba: 非显示页文本层/惰性背景)无像素产出, 跳过合成 —
         // 数据源在 textboxes/页背景poll, 下方 src/effectChain 假定满尺寸缓冲, 空则越界
         if (!vecPix && layer.rgba.size() < (size_t)layer.w * layer.h * 4) continue;
-        if (layer.isAnimationFrame) {
-            // (#2974) 静态合成=首帧组全部层(帧画面=组内层集合); 旧=仅首个动画帧层
-            if (animFirstFrame < 0) animFirstFrame = layer.animFrameIdx;
-            if (layer.animFrameIdx != animFirstFrame) continue;
-        }
 
         if (layer.fccType == "mask") {
             // 蒙版层只限编辑范围, 不参与输出像素(#2734语义纠正)

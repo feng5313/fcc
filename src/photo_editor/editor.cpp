@@ -1400,23 +1400,23 @@ bool layerOnDisplayPage(const EditorContext& ctx, const Layer* l) {
     return l->page >= 0 ? l->page == cur : ctx.pdfEditPage == cur;
 }
 
-// (#15184风主令) 组级显示过滤: 该层所属组(动画模式=帧号, 页工程=页号, 同
-// grpKeyOf 口径)被 groupHidden 隐藏 → 整组不参与编辑画布渲染。公共背景层
-// (动画模式 frame<0)与普通工程(无页无帧)恒显示。组行点击/选中/独显/眼睛只
+// (#15235) 组键唯一口径 — 面板分组与画布显示过滤必须同源(旧版两处各自推导:
+// 面板 grpKeyOf 按 hasPageStructure, 本谓词按 pageMode, 普通页面分层工程组眼睛
+// 写了 groupHidden 却恒 return true = 整组隐藏不生效)。
+int EditorContext::groupKeyOf(const Layer& l) const {
+    if (animMode) return l.frame;
+    return l.page >= 0 ? l.page : pdfEditPage;
+}
+
+// (#15184/#15235风主令) 组级显示过滤: 该层所属组(帧号/页号, groupKeyOf 口径)被
+// groupHidden 隐藏 → **整组**不参与编辑画布渲染(子图层一律不上屏)。公共背景层
+// (组键<0: 动画模式 frame<0 / 无页归属普通层)恒显示。组的点击/选中/独显/眼睛只
 // 改组级集合, 不递归改子层 visible — 层 visible 与组显示正交:
 // 渲染 = 层visible && 组显示。
 bool groupOnDisplay(const EditorContext& ctx, const Layer* l) {
     if (!l) return false;
-    int g;
-    if (ctx.animMode) {
-        if (l->frame < 0) return true;   // 公共背景层(动画恒垫底, 跨帧共享)
-        g = l->frame;
-    } else if (ctx.pageMode()) {
-        g = l->page >= 0 ? l->page : ctx.pdfEditPage;
-    } else {
-        return true;                     // 普通工程无组概念
-    }
-    if (g < 0) return true;              // 页工程无派生页(防御)
+    const int g = ctx.groupKeyOf(*l);
+    if (g < 0) return true;              // 无组归属(公共背景/普通工程层)
     return ctx.groupHidden.count(g) == 0;
 }
 // (#15106/#15112 严格分层) PDF 对象层**恒自渲染**: 背景层=残底(整页−全部已分层
@@ -4219,6 +4219,7 @@ bool enterEditor(const std::string& sourcePath) {
     // 设置曲线override: 编辑器使用独立的曲线集, 与物体区域曲线分离
     editorEnterCurveMode();
     editorArmEnterDirtyClear();   // (#2830第九批风主令) 进入编辑模式清除dirty标记
+    editorPresentGateReset();     // (#2983-R6) 新会话: 一步到位门控复位(进场回落占位)
     startFontScan();   // (#2951) 字体注册表保证可用(幂等; 文本编辑fontPath解析源)
     dbgPrint("[editor] enterEditor(deferred): %s\n", sourcePath.c_str());
     return true;
@@ -5914,7 +5915,7 @@ void exitEditor() {
     // 否则覆盖上屏的是最后一次渲染帧(可能缺最新笔画/线框改动)
     if (ctx.compositeTexHandle && ctx.canvasW > 0 && ctx.canvasH > 0) {
         ctx.markSceneDirtyFull();
-        renderEditorLayers(0, 0, ctx.compositeTexW, ctx.compositeTexH);
+        renderEditorLayers(0, 0, ctx.compositeTexW, ctx.compositeTexH, false);
     }
     s_editorDecode.reset();  // (#2678F) 在飞解码丢弃(退出后不再落地; worker持副本自灭)
     setPreloadPaused(false); // (#2678F) 丢弃后worker的post判等失败不再恢复, 退出时无条件恢复
@@ -6663,7 +6664,8 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
         r.offX = info.offX; r.offY = info.offY;
         r.opacity = info.opacity; r.visible = info.visible;
         r.fccType = info.fccType; r.isAnimationFrame = info.isAnimationFrame;
-        r.animFrameIdx = info.animFrameIdx;   // (#2974) 帧归宿(静态兜底显示=首帧组口径一致)
+        r.animFrameIdx = info.animFrameIdx;   // (#2974) 帧归宿(静态兜底显示=当前帧组口径一致)
+        r.page = info.page;                   // (#15235) 页归宿(看图静态显示按当前页组过滤)
         if (info.rgba.size() >= (size_t)info.w * info.h * 4) r.rgba = info.rgba;
         r.adj = fcp::parseAdjustStr(info.adjustStr);
         // (#2749) 身份/范围链接/蒙版数据登记(看图侧范围合成一致起效)
@@ -8715,7 +8717,63 @@ static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
                             viewOffX, viewOffY);
 }
 
-bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
+// ---- (#2983-R6) 一步到位呈现门控 ----
+// 问题: 编辑模式进入/翻页时分层资源(背景#bgrm + 各层stratum)异步逐个到达, 合成
+// 帧逐步变化; 到达瞬态存在"stratum + 全量烘焙兜底"并存的重影窗口。门控=显示页
+// 装配完成前不产出编辑合成帧: 进场期(false)回落看图原图(=未编辑页最终外观,
+// viewer 正在显示该页 → 天然完美占位), 翻页期(true 冻结)保留上一帧合成纹理;
+// 装配完成的那一帧才首次呈现编辑合成 → 一步到位且无中间态可见。
+// 超时兜底: 进场 8s / 翻页 1.5s(插件失败或首访慢时退化为原渐进路径, 永不无限等)。
+// 前提: 每帧上方 poll 泵(背景/stratum 管线)先于门控运行 — 门控只挡"绘制呈现",
+// 不挡装配推进(无死锁)。
+namespace {
+int    g_gatePage = -2;          // 门控作用页(-2=未初始化)
+double g_gateT0 = 0.0;           // 本页门控起始时刻
+bool   g_gateOpen = false;       // 本页已开闸(首次呈现完成, 本页后续帧恒直通)
+bool   g_gateEverOpen = false;   // 会话内曾开闸(区分进场回落 vs 翻页冻结)
+double r6Now() {
+    return std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}
+
+void editorPresentGateReset() {
+    g_gatePage = -2; g_gateOpen = false; g_gateEverOpen = false;
+}
+
+// 页装配完成判定: 背景层在位(或失败备忘=放行)且无在飞请求; 显示页各可见对象层
+// (stratum keep 非空)stratum 新鲜。keep 空=偏离层走数据路径=即就绪; 普通像素层
+// 无 stratum 亦就绪。
+static bool pageAssemblyReady(EditorContext& ctx, int dp) {
+    if (ctx.baseFullPending) return false;                   // (#2983-R6) 底图全量
+    // 补齐(#2678)逐帧上传中: 图层纹理仍在锐化=外观未定, 必须一并等待
+    if (ctx.pageBgReqPage == dp) return false;                 // 背景请求在飞
+    if (!pageHasBackgroundLayer(ctx, dp) &&
+        ctx.pageBgFailed.find(dp) == ctx.pageBgFailed.end())
+        return false;                                          // 缺背景未收割
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible || !groupOnDisplay(ctx, l.get())) continue;
+        if (!layerOnDisplayPage(ctx, l.get())) continue;
+        if (l->pageBgStratum) continue;                        // 惰性背景层
+        std::vector<int> keep;
+        layerStratumKeep(*l, keep);
+        if (keep.empty()) continue;                            // 数据路径层
+        if (!layerStratumFresh(*l)) return false;              // stratum 在途/未达
+    }
+    return true;
+}
+
+// 进场回落看图原图的身份校验: viewer 当前纹理确属编辑源同文件且与画布同页尺寸
+// (常规流程=看图页直接进编辑, 恒成立; RPC 换文件进入等场景不成立 → 立即开闸走
+// 渐进, 避免错误占位画面)
+static bool viewerFallbackValid(EditorContext& ctx) {
+    auto& v = g_viewer;
+    if (v.textureId == 0 || !v.dimsLoaded) return false;
+    if (v.currentSource.rfind(ctx.pdfEditSource, 0) != 0) return false;
+    return v.currentNaturalW == ctx.canvasW && v.currentNaturalH == ctx.canvasH;
+}
+
+bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) {
     auto& ctx = g_ctx;
     if (!render::g_backend) return false;
     // 使用编辑器专用简单四边形网格(4顶点), 替代512x512物理变形网格(26万顶点)
@@ -8772,6 +8830,33 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     if (!s_showSaveDialog) {
         editorStratumSync();
         pollStratumRequests();
+    }
+
+    // (#2983-R6) 一步到位门控: 上方 poll 泵照常推进装配; 显示页未就绪时本帧不
+    // 产出编辑合成(renderer 据返回值回落看图原图/冻结上一帧), 就绪帧才首次呈现
+    if (allowHold && ctx.hasPageStructure()) {
+        int dp = ctx.currentEditPage();
+        if (dp != g_gatePage) {
+            g_gatePage = dp;
+            g_gateT0 = r6Now();
+            g_gateOpen = false;
+        }
+        if (!g_gateOpen) {
+            bool enterHold = !g_gateEverOpen;   // 会话首次呈现(进场) vs 翻页冻结
+            if (pageAssemblyReady(ctx, dp) ||
+                r6Now() - g_gateT0 > (enterHold ? 8.0 : 1.5)) {
+                g_gateOpen = true;
+                g_gateEverOpen = true;
+            } else if (enterHold && viewerFallbackValid(ctx)) {
+                return false;   // 进场: 回落看图原图(=未编辑页最终外观占位)
+            } else if (!enterHold && ctx.compositeTexHandle) {
+                return true;    // 翻页: 冻结上一帧合成纹理
+            } else if (enterHold) {
+                g_gateOpen = true; g_gateEverOpen = true;  // 占位源无效(换文件进入): 立即开闸渐进
+            } else {
+                g_gateOpen = true; g_gateEverOpen = true;  // 无合成纹理可冻结: 开闸渐进
+            }
+        }
     }
 
     // 0. (#2678保留模式) 创建/重建场景纹理与图层透明暂存 (均backbuffer尺寸)

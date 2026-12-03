@@ -719,6 +719,10 @@ struct EditorContext {
     // (#15073) 页面结构生效: 页归属文档, 或普通文档已启用页面分层(存在 page>=0 层)。
     // 页面图层 UI/页组规则对两种形态统一; 区别仅 pdfSourcePages(普通=0 无真实页)。
     bool hasPageStructure() const;
+    // (#15235) 组键唯一口径(面板 grpKeyOf ↔ 渲染 groupOnDisplay 共用):
+    // 动画模式=帧归宿 frame, 否则页归宿(page>=0 → 页号; page<0 → pdfEditPage
+    // 派生页)。返回 <0 = 无组归属(公共背景层/普通工程层)不参与分组。
+    int groupKeyOf(const Layer& l) const;
     // 当前归宿/显示页(#14960): 最上层(最大下标)选中图层的 page → 活动层 page → pdfEditPage
     int currentEditPage() const;
     // (#15073/#15184) 显示页切换联动(组级独显): 目标页组显示、其他页组隐藏 —
@@ -1426,7 +1430,10 @@ bool rpcInputMsgTagged(long long lParam);   // 注入消息标记(lParam bit32)�
 // winX/winY/fboW/fboH = 当前FBO视口
 // 由renderer.cpp调用, 替代CPU合成+单次renderMesh
 // 返回true=已渲染; 蒙版/线框图层不参与像素合成(只限编辑范围), 全程GPU
-bool renderEditorLayers(int winX, int winY, int fboW, int fboH);
+// allowHold=false: 导出/交接帧等必须本帧立即产出合成的路径(跳过一步到位门控)
+bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold = true);
+// (#2983-R6) 重置一步到位呈现门控(enterEditor 会话入口调用)
+void editorPresentGateReset();
 
 // GPU调光调色: 在renderEditorLayers之前调用, 确保bg层GPU纹理已应用调色
 void editorAutoBackup();

@@ -795,8 +795,14 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         outTex = s_out;
     }
     if (s_out == render::INVALID_TEX) { outTex = render::INVALID_TEX; return false; }
+    // (#15235风主令) 看图静态合成=「当前组」画面: 栈序首个帧组 + 首个页组视为
+    // 可见后合成, 其他帧/页面一律不处理(不参与像素合成、不参与调色范围)。
+    const fcp::FcpCurGroups curG = fcp::fcpStaticCurGroups(ls.layers);
     int maxW = 0, maxH = 0;
-    for (const auto& l : ls.layers) { if (l.w > maxW) maxW = l.w; if (l.h > maxH) maxH = l.h; }
+    for (const auto& l : ls.layers) {
+        if (fcp::fcpStaticOtherGroup(l, curG)) continue;
+        if (l.w > maxW) maxW = l.w; if (l.h > maxH) maxH = l.h;
+    }
     if (maxW <= 0 || maxH <= 0) { outTex = s_out; return true; }
     if (s_tmpA == render::INVALID_TEX || s_tmpB == render::INVALID_TEX ||
         s_tmpBase == render::INVALID_TEX || s_tmpBlend == render::INVALID_TEX ||
@@ -835,17 +841,20 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
     {
         bool anyLinks = false;
         for (const auto& l : ls.layers)
-            if (l.adj.any() && !l.maskLinks.empty()) { anyLinks = true; break; }
+            if (l.adj.any() && !l.maskLinks.empty() &&
+                !fcp::fcpStaticOtherGroup(l, curG)) { anyLinks = true; break; }
         if (anyLinks) {
             std::vector<editor::MaskRefData> refs;
             for (const auto& ml : ls.layers) {
                 if (ml.fccType != "mask" && ml.fccType != "curve" && ml.fccType != "curve-text") continue;
+                if (fcp::fcpStaticOtherGroup(ml, curG)) continue;   // (#15235) 其他组范围源不参与
                 // (#2750) 蒙版层=完整RGBA像素(直通alpha=强度); 线框层=锚点光栅化/eraseMask
                 const bool isMaskL = (ml.fccType == "mask");
                 if (ml.layerId == 0) continue;
                 bool used = false;
                 for (const auto& l : ls.layers) {
                     if (!l.adj.any() || l.maskLinks.empty()) continue;
+                    if (fcp::fcpStaticOtherGroup(l, curG)) continue;  // (#15235) 非当前组图层不需要范围
                     if (std::find(l.maskLinks.begin(), l.maskLinks.end(), ml.layerId)
                         != l.maskLinks.end()) { used = true; break; }
                 }
@@ -922,12 +931,11 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
             rangeMask = editor::buildMaskUnionRTFromData(ls.canvasW, ls.canvasH, refs);
         }
     }
-    // (#2974) 静态显示=首帧组: 第一个出现的动画帧组的全部层按栈序合成
-    // (旧=仅首个动画帧层; 帧图层重构后帧画面=组内层集合)
-    int animFirstFrame = -2;
     for (const auto& l : ls.layers) {   // bottom-up(同compositeFcp)
         // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(与compositeFcp同口径)
         if (!l.isAnimationFrame && l.animFrameIdx >= 0) continue;
+        // (#15235风主令) 非当前帧组/页组 = 整组不处理(当前组视为可见)
+        if (fcp::fcpStaticOtherGroup(l, curG)) continue;
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         if (l.fccType == "mask") continue;
         // (#2847风主令) 线框层不参与合成像素: 矢量内容改由与图片编辑完全同构的
@@ -936,10 +944,6 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
         // 缩放期零重建零CPU上传(#2846整链超采样=每手势多次数十MB纹理churn根修);
         // 非矢量线框层仅作调色范围限制(rangeMask)
         if (l.fccType == "curve" || l.fccType == "curve-text") continue;
-        if (l.isAnimationFrame) {
-            if (animFirstFrame == -2) animFirstFrame = l.animFrameIdx;
-            if (l.animFrameIdx != animFirstFrame) continue;   // 其他帧组不显示
-        }
         if (l.rgba.size() < (size_t)l.w * l.h * 4) continue;
         const auto& a = l.adj;
         B->updateTextureSubData(s_tmpBase, l.rgba.data(), 0, 0, l.w, l.h);
@@ -1106,16 +1110,13 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     // 缩放到位/半整数倍=点对点最近邻(与编辑模式同一过滤判据)
     float halfStep = std::round(showScale * 2.f) * 0.5f;
     B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
-    // (#2974) 静态显示=首帧组(与像素合成循环同口径); 矢量帧层跟随首帧组
-    int animFirstFrame = -2;
+    // (#15235风主令) 静态显示=当前组(与像素合成循环同口径): 矢量层跟随当前帧/页组
+    const fcp::FcpCurGroups curG = fcp::fcpStaticCurGroups(ls.layers);
     for (const auto& l : ls.layers) {   // bottom-up(与编辑模式同一遮盖次序)
         // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(与compositeFcp同口径)
         if (!l.isAnimationFrame && l.animFrameIdx >= 0) continue;
+        if (fcp::fcpStaticOtherGroup(l, curG)) continue;   // (#15235) 其他帧/页面不处理
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
-        if (l.isAnimationFrame) {
-            if (animFirstFrame == -2) animFirstFrame = l.animFrameIdx;
-            if (l.animFrameIdx != animFirstFrame) continue;   // 其他帧组不显示
-        }
         if ((l.fccType != "curve" && l.fccType != "curve-text") || !l.vectorMode) continue;
         editor::VectorCurveData vd;
         if (!viewerVectorData(l, vd)) continue;

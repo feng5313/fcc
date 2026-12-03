@@ -8107,6 +8107,7 @@ static int mainImpl(int argc, char** argv) {
                     s_wdrops.clear();
                     particles::g_particleSystem->drainWaterDrops(s_wdrops);
                     int leafInjected = 0;
+                    int artInjected = 0;   // #2990 提到循环外(旧在分支内声明恒=1→从未限流)
                     for (const auto& wd : s_wdrops) {
                         if (wd.kind == 1) {
                             // #2530 叶族轻物(落叶/花瓣/蒲公英/纸片)只触发轻微水波,
@@ -8121,19 +8122,22 @@ static int mainImpl(int argc, char** argv) {
                                 0.14f * rp.strengthScale * 0.405f,
                                 false, false);
                         } else if (wd.kind == 2) {
-                            // #2605 风主令: 器物落水/碎裂波完全复用鼠标click/
-                            // 冰雹参数链(#2527逐参数镜像): rad=dropRadiusPx×2.0
-                            // (同鼠标/雹), str=0.14×strengthScale(kClickStrength
-                            // /kHailStr同源) — 弃器物自创max(10,size·k)·
-                            // screenScale(4K下90px→海洋Rm=2.9m巨坑持续注入
-                            // =竖条纹乱纹根因); 每帧≤4对齐雨雹每帧≤3治理
-                            // (碎片爆发同帧入水防高度场淹没)
-                            int artInjected = 0;
+                            // #2990 器物入水/升沉波: **按真实物理量**注入 — CS侧算得
+                            // wd.radius=船体足迹半径σ换算ref px(σm·20/0.65),
+                            // wd.strength=crater振幅 a/标准波高0.14m 归一(见
+                            // c2_life_ground hull块)。旧版沿用 click/冰雹固定参数
+                            // (σ=dropRadiusPx×2≈0.52m, 与器物尺寸/落速无关) → 大瓶与
+                            // 小网球同级巨坑 = 水波形态混乱根因(#15218-2)。仍乘水面
+                            // 线框 vfxA/vfxC 同链(rp.dropRadiusPx/8 尺度 + strengthScale)
+                            // 以尊重用户涟漪强度/大小; 每帧≤4防碎片爆发淹没高度场。
                             if (++artInjected > 4) continue;
-                            dx11ripples::injectDropAt(
-                                wd.u, wd.v,
-                                rp.dropRadiusPx * 2.0f,
-                                0.14f * rp.strengthScale);
+                            float radBase = rp.dropRadiusPx > 0.0f ? rp.dropRadiusPx : 8.0f;
+                            float rad = (wd.radius > 0.05f ? wd.radius : radBase * 2.0f)
+                                      * (radBase / 8.0f);
+                            float str = 0.14f * rp.strengthScale
+                                      * (wd.strength > 0.0f ? wd.strength : 1.0f);
+                            if (rad > 1.0f && str > 1e-5f)
+                                dx11ripples::injectDropAt(wd.u, wd.v, rad, str);
                         } else {
                             dx11ripples::injectDropAt(wd.u, wd.v, wd.radius,
                                                       wd.strength);
