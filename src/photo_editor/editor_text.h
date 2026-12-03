@@ -77,6 +77,12 @@ bool parseTextItemsAttr(const std::string& attr, std::vector<TextItem>& out);
 
 // ---- 量化签名(坐标×1e4 取整; 与插件同构) ----
 uint64_t textItemQuantHash(const TextItem& it);
+
+// (#2983-R8) 渲染墨迹未变(渲染侧专用, 写回/序列化仍用 textItemUnedited):
+// 未编辑, 或与基线文本仅"尾部空白"差异(尾部空格/制表/换行不产生墨迹 — 风主
+// #15251 验收口径: 文本框尾部加空格渲染必须完全不变)。layerStratumKeep/
+// bakeTextItems/挖洞三处共用, 保证 keep 集不变→stratum不重请求→像素逐位不动。
+bool textItemInkUnedited(const TextItem& b);
 uint64_t textItemsQuantHash(const std::vector<TextItem>& items);
 // 未编辑判定: 提取基线签名未变且无排版产物
 bool textItemUnedited(const TextItem& it);

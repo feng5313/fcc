@@ -111,6 +111,19 @@ bool textItemUnedited(const TextItem& b) {
     return b.originHash == textItemQuantHash(b);
 }
 
+// (#2983-R8) 渲染墨迹未变: 尾部空白差异不产生墨迹(尾部空格/换行等), 渲染管线
+// (keep/bake/挖洞)据此保持 stratum 原样 → 像素逐位不变。写回仍按原文口径。
+bool textItemInkUnedited(const TextItem& b) {
+    if (textItemUnedited(b)) return true;
+    if (b.originHash == 0 || !b.lines.empty()) return false;
+    auto trimTail = [](const std::string& s) {
+        size_t e = s.size();
+        while (e > 0 && (unsigned char)s[e - 1] <= ' ') e--;
+        return s.substr(0, e);
+    };
+    return trimTail(b.text) == trimTail(b.baseText);
+}
+
 // ---------------------------------------------------------------- 属性串编码
 static std::string f4(float v) {
     // %.9g = float 精确往返(与插件 pdf_text_format 同构), 免疫 q1e4 量化边界抖动
@@ -1121,7 +1134,7 @@ void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H,
                 if (bgHadIt) break;
             }
         }
-        if (textItemUnedited(it) && !bgHadIt) continue;
+        if (textItemInkUnedited(it) && !bgHadIt) continue;   // (#2983-R8) 墨迹口径: 尾部空白不烘焙
         layoutTextItem(it, W, H);
         bakeTextItem(rgba, W, H, it);
         // (#2947红线) 排版结果是派生缓存: 烘焙后清空 lines — 否则量化签名含 LS,
