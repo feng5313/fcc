@@ -2854,7 +2854,6 @@ struct BrushPreviewCache {
     int w = 0, h = 0;
     // 参数指纹: 检测参数是否变化
     float sz=0, hd=0, op=0, fl=0;
-    float ref=0;   // (#2996) 大小归一参照(画布动态上限), 画布变化需重渲染
     int sh=-1;
     uint8_t col[4]={0,0,0,0};
     bool valid=false;
@@ -2985,22 +2984,19 @@ void editorBrushHistoryRecordSave(){
 static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize, float hardness,
                                        float opacity, float flow, int shape, const uint8_t color[4],
                                        int texW, int texH, bool horizontal=true) {
-    // (#2996) 大小按画布动态上限归一: 预览笔迹厚度∝"该大小占画布可用上限的比例",
-    // 上限大小=预览高度60%(直径), 最小100呈细线; 旧固定尺度(×0.4)在大小100~千级
-    // 新参数域下全部饱和成同粗, 无法分辨
-    float refMax = editorBrushSizeMax(editorCtx());
     // 检查是否需要重新渲染
     bool needRerender = !cache.valid || cache.w != texW || cache.h != texH ||
         cache.sz != brushSize || cache.hd != hardness || cache.op != opacity ||
-        cache.fl != flow || cache.sh != shape || cache.ref != refMax ||
+        cache.fl != flow || cache.sh != shape ||
         cache.col[0]!=color[0] || cache.col[1]!=color[1] || cache.col[2]!=color[2] || cache.col[3]!=color[3];
     if(!needRerender && cache.tex != render::INVALID_TEX) return;
     if(!render::g_backend) return;
 
     // 完全GPU渲染: 用GPU paintDabs在临时纹理上画笔迹, 与实际画笔效果完全一致
+    // (#15233回归: 半径尺度保持原口径 size*0.2 — 预设2~60等小尺寸仍能分辨粗细; 曾按画布
+    // 动态上限归一, 使全部预设缩略图饱和成同一粗细, "复原/换画笔"看似失效)
     float maxR = texH * 0.3f;
-    float renderRadius = std::clamp(brushSize * 0.5f * (texH * 0.6f) / (std::max)(1.f, refMax),
-                                    1.0f, maxR);
+    float renderRadius = std::clamp(brushSize * 0.5f * 0.4f, 2.0f, maxR);
     // (#14072-5) opacity=有效笔迹透明度(经#14072-8双向同步≡前景色alpha通道,
     // 调用方传入; 单次施加 — 不再乘color[3]避免alpha²暗淡, 同#14072-1语义)
     float dabOpacity = opacity * flow;
@@ -3054,7 +3050,7 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     cache.w = texW;
     cache.h = texH;
     cache.sz = brushSize; cache.hd = hardness; cache.op = opacity;
-    cache.fl = flow; cache.sh = shape; cache.ref = refMax;
+    cache.fl = flow; cache.sh = shape;
     cache.col[0]=color[0]; cache.col[1]=color[1]; cache.col[2]=color[2]; cache.col[3]=color[3];
     cache.valid = true;
 }
