@@ -25,7 +25,10 @@ struct TextLine {
 struct TextItem {
     float x = 0, y = 0, w = 0, h = 0;   // 归一化 [0,1](y 向下, 画布坐标系)
     std::string text;                   // UTF-8(可含 \n 强制换行)
-    std::string fontPath;               // 字体文件路径(纯 .ttf 优先; 空=默认)
+    std::string fontPath;               // 字体文件路径(.ttf/.ttc; 空=解析兜底)
+    int fontFace = 0;                   // (#2983) TTC 内字面序号(fontPath 的伴生,
+                                        // 纯 .ttf 恒 0)。fontPath/fontFace 均为
+                                        // fontFamily 的派生解析产物, 不参与量化签名
     std::string fontFamily;             // 家族名(显示/选择用)
     float fontSizePx = 20.f;            // 字号(画布像素)
     int italic = 0, bold = 0;           // 字形(斜体)/粗细开关
@@ -50,6 +53,14 @@ struct TextItem {
                                         // 且无 \n ⇒ 单行不重排(GDI 量宽不得截断
                                         // PDF 原文行=消灭莫名换行); 序列化 BT,
                                         // 不参与量化签名/插件写回判定
+    // (#2983) 提取项首字符 origin 锚(PDF 文本矩阵原点: x=起笔, y=首行基线):
+    // **相对提取框左上的偏移**(归一化): originDX=起笔x−框左, originDY=首行
+    // 基线−框顶。排版按 (x+dx)*W / (y+dy)*H 定位: 未拖动时与 PDFium 原文逐
+    // 像素对位(消灭 ascent 比例推算漂移), 拖动文本框时文字随框同步移动
+    // (绝对锚会把文字钉死在 PDF 原点=拖动无变化)。序列化 ";OG:" 仍写绝对值
+    // (x+dx, y+dy), 与插件 pdf_text_format 口径一致。负值=无(旧工程/新建项)
+    // →回退推算。不参与量化签名(同 BT 模式)。
+    float originDX = -1.f, originDY = -1.f;
 };
 
 // ---- fcc_textboxes 属性串编解码(与插件 pdf_text_format 兼容) ----
@@ -92,5 +103,25 @@ void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H,
 // base64(编码兼容件)
 std::string b64Encode(const void* data, size_t len);
 bool b64Decode(const std::string& s, std::string& out);
+
+// (#2983) FT 权威字面解析结果: (字体文件路径, TTC 字面序号; 纯 ttf 恒 0)
+struct FontFaceRef { std::string path; int index = 0; };
+
+// (#2983) 家族名 → 字体文件+字面(FT 权威校验): 数据源=字体注册表(HKLM/HKCU
+// Fonts 键, 文件路径权威, 不经 GDI 家族匹配), 候选名=基名(剥 PDF 子集前缀/样式
+// 词)+中英别名+粗/斜变体名; 每个候选 (文件, face) 用 FreeType 校验: family_name
+// 匹配 + 字面粗体位(style_name/BOLD 旗标)与请求一致 — msyh 与 msyhbd 的
+// family_name 同为 "Microsoft YaHei", 只能靠字面粗体位区分。
+// 根因背景: 本机 GDI CreateFontW("Microsoft YaHei", FW_NORMAL) 实际配到
+// msyhbd.ttc 的 Bold 字面且 GetFontData 返回剥 TTC 头的错位数据(FT 加载必败)
+// → 旧 resolveBakedFontFile 落盘毒数据 → 烘焙静默回退 GDI 光栅 Bold 字形
+// = "编辑后非粗体变粗体"。一切 GDI 选面路径因此废除。
+// 失败返回 path 为空(调用方走 gsInit 兜底链)。结果缓存。
+FontFaceRef ftResolveFontFace(const std::string& family, int wantWeight, bool italic);
+
+// (#2983) fontPath 可用性校验(FT 可加载 + family 匹配 + 粗体位一致): 清洗
+// 历史工程属性串里携带的 GDI 毒数据(剥头错位/字面错配), 不可用由调用方重解析。
+bool fontPathUsable(const std::string& path, int faceIndex,
+                    const std::string& family, int wantWeight, bool italic);
 
 } // namespace fccedit

@@ -6,10 +6,15 @@
 #include <cctype>
 #include <cmath>
 #include <algorithm>
+#include <map>
+#include <mutex>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_SYNTHESIS_H
 #endif
 
 namespace fccedit {
@@ -69,7 +74,9 @@ uint64_t textItemQuantHash(const TextItem& b) {
     h = fnvI(h, q1e4(b.x)); h = fnvI(h, q1e4(b.y));
     h = fnvI(h, q1e4(b.w)); h = fnvI(h, q1e4(b.h));
     h = fnvStr(h, b.text);
-    h = fnvStr(h, b.fontPath);
+    // (#2983) fontPath 不参与内容签名: 它是 fontFamily 的派生解析产物(惰性补齐),
+    // 计入会让未编辑提取项在补齐路径后被误判已编辑(GDI 替换字面+写回重写=整页
+    // 文字变粗/漂移); 插件 pdf_text_format::textBoxQuantHash 同步剔除。
     h = fnvStr(h, b.fontFamily);
     h = fnvI(h, q1e4(b.fontSizePx));
     h = fnvI(h, b.italic); h = fnvI(h, b.bold); h = fnvI(h, b.weight);
@@ -121,6 +128,8 @@ std::string encodeTextItemsAttr(const std::vector<TextItem>& boxes) {
         if (!b.baseText.empty() && b.baseText != b.text)
             s += ";BT:" + b64Encode(b.baseText.data(), b.baseText.size());
         if (!b.fontPath.empty()) s += ";FP:" + b64Encode(b.fontPath.data(), b.fontPath.size());
+        // (#2983) TTC 字面序号(纯 ttf 恒 0 不写; 插件 parser 未知键忽略=兼容)
+        if (!b.fontPath.empty() && b.fontFace > 0) s += ";FI:" + std::to_string(b.fontFace);
         if (!b.fontFamily.empty()) s += ";FN:" + b64Encode(b.fontFamily.data(), b.fontFamily.size());
         s += ";S:" + f4(b.fontSizePx);
         s += ";IT:" + std::to_string(b.italic) + ";BL:" + std::to_string(b.bold);
@@ -131,6 +140,10 @@ std::string encodeTextItemsAttr(const std::vector<TextItem>& boxes) {
         s += ";TF:";
         for (int i = 0; i < 16; i++) { if (i) s += ","; s += f4(b.transform[i]); }
         s += ";MS:" + std::to_string(b.materialSlot);
+        // (#2983) OG 绝对值写出(x+dx, y+dy): 插件写回按绝对锚定位; 拖动后随框更新
+        if (b.originDX >= 0.f && b.originDY >= 0.f &&
+            b.x + b.originDX >= 0.f && b.y + b.originDY >= 0.f)
+            s += ";OG:" + f4(b.x + b.originDX) + "," + f4(b.y + b.originDY);
         if (!b.lines.empty()) {
             std::string blob;
             for (const auto& ln : b.lines) {
@@ -203,6 +216,7 @@ bool parseTextItemsAttr(const std::string& attr, std::vector<TextItem>& out) {
             if (fieldVal(item, "BT", v)) { std::string t; if (b64Decode(v, t)) b.baseText = std::move(t); }
             else b.baseText = b.text;
             if (fieldVal(item, "FP", v)) { std::string t; if (b64Decode(v, t)) b.fontPath = std::move(t); }
+            if (fieldVal(item, "FI", v)) b.fontFace = std::max(0, atoi(v.c_str()));
             if (fieldVal(item, "FN", v)) { std::string t; if (b64Decode(v, t)) b.fontFamily = std::move(t); }
             if (fieldVal(item, "S", v)) b.fontSizePx = parseFloatSafe(v, 20.f);
             if (fieldVal(item, "IT", v)) b.italic = atoi(v.c_str());
@@ -235,6 +249,19 @@ bool parseTextItemsAttr(const std::string& attr, std::vector<TextItem>& out) {
                 }
             }
             if (fieldVal(item, "MS", v)) b.materialSlot = atoi(v.c_str());
+            // (#2983) OG=首字符 origin 锚(绝对归一化)→存为相对框左上偏移;
+            // 缺失/锚在框左上之前(旧数据被拖动过)⇒ 丢弃, 排版回退比例推算
+            if (fieldVal(item, "OG", v)) {
+                size_t c1 = v.find(',');
+                if (c1 != std::string::npos) {
+                    float ox = parseFloatSafe(v.substr(0, c1), -1.f);
+                    float oy = parseFloatSafe(v.substr(c1 + 1), -1.f);
+                    if (ox >= 0.f && oy >= 0.f) {
+                        b.originDX = std::max(0.f, ox - b.x);
+                        b.originDY = std::max(0.f, oy - b.y);
+                    }
+                }
+            }
             if (fieldVal(item, "LS", v)) {
                 std::string blob;
                 if (b64Decode(v, blob)) {
@@ -329,8 +356,74 @@ static std::string resolveFaceName(const TextItem& it) {
     return fam;
 }
 
+// (#2983) 已安装 GDI 家族名解析: PDF 基名常为连写形式("MicrosoftYaHei"/
+// "SegoeUI"/"CambriaMath"), Windows 家族名带空格("Microsoft YaHei"/
+// "Segoe UI"/"Cambria Math") — CreateFontW 直接用连写名=映射失败回退默认
+// 字体(字形外观变化/合成粗体=编辑后文本"变粗"根因)。枚举已装 TrueType
+// 家族一次缓存, 按"去空格+忽略大小写"键匹配; 未命中原样返回(交 GDI 回退)。
+static std::wstring resolveGdiFamily(const std::string& famRaw) {
+    static std::mutex s_mtx;
+    static std::map<std::string, std::wstring> s_cache;      // 原名→解析结果
+    static std::map<std::string, std::wstring> s_normMap;    // 规范键→家族名
+    static bool s_enumDone = false;
+    std::lock_guard<std::mutex> lk(s_mtx);
+    auto it = s_cache.find(famRaw);
+    if (it != s_cache.end()) return it->second;
+    if (!s_enumDone) {
+        struct EnumCtx { std::vector<std::wstring>* out; };
+        std::vector<std::wstring> installed;
+        EnumCtx ec{&installed};
+        HDC dc = GetDC(nullptr);
+        if (dc) {
+            LOGFONTW lf = {};
+            lf.lfCharSet = DEFAULT_CHARSET;
+            EnumFontFamiliesExW(dc, &lf,
+                [](const LOGFONTW* lf, const TEXTMETRICW*, DWORD type, LPARAM lp) -> int {
+                    auto* ctx = (EnumCtx*)lp;
+                    // 只收 TrueType 家族(光栅/矢量设备字体不参与匹配)
+                    if (type & TRUETYPE_FONTTYPE) ctx->out->push_back(lf->lfFaceName);
+                    return TRUE;
+                }, (LPARAM)&ec, 0);
+            ReleaseDC(nullptr, dc);
+        }
+        auto normKey = [](const std::string& s) {
+            std::string t;
+            for (char c : s) {
+                if (c == ' ' || c == '\t') continue;
+                t += (char)tolower((unsigned char)c);
+            }
+            return t;
+        };
+        auto wToU8 = [](const std::wstring& s) -> std::string {
+            if (s.empty()) return {};
+            int nb = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(),
+                                         nullptr, 0, nullptr, nullptr);
+            if (nb <= 0) return {};
+            std::string out((size_t)nb, 0);
+            WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &out[0], nb,
+                                nullptr, nullptr);
+            return out;
+        };
+        for (const auto& n : installed) {
+            std::string u8 = wToU8(n);
+            s_normMap[normKey(u8)] = n;
+        }
+        s_enumDone = true;
+    }
+    std::wstring best = u8toW(famRaw);
+    std::string wantKey;
+    for (char c : famRaw) {
+        if (c == ' ' || c == '\t') continue;
+        wantKey += (char)tolower((unsigned char)c);
+    }
+    auto f = s_normMap.find(wantKey);
+    if (f != s_normMap.end()) best = f->second;
+    s_cache[famRaw] = best;
+    return best;
+}
+
 static HFONT makeItemFont(const TextItem& it) {
-    std::wstring fam = u8toW(resolveFaceName(it));
+    std::wstring fam = resolveGdiFamily(resolveFaceName(it));
     LONG w = it.bold ? FW_BOLD : (it.weight >= 500 ? it.weight : FW_NORMAL);
     return CreateFontW(-std::max(1, (int)it.fontSizePx), 0, 0, 0, w,
                        it.italic ? TRUE : FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -338,11 +431,12 @@ static HFONT makeItemFont(const TextItem& it) {
                        VARIABLE_PITCH, fam.c_str());
 }
 
-// 灰度字形掩码(GGO_GRAY8: 0..64)
+// 字形覆盖掩码(FreeType: 0..255; GDI GGO_GRAY8 兜底: 0..64)
 struct GlyphMask {
     int w = 0, h = 0, pitch = 0;
     int ox = 0, oy = 0;          // 字形盒左上相对基线原点(oy 向上为正)
     int adv = 0;                 // 推进
+    int scale = 255;             // 掩码满覆盖值
     std::vector<uint8_t> a;
 };
 
@@ -363,60 +457,437 @@ static bool glyphMask(HDC dc, wchar_t ch, GlyphMask& g) {
     g.w = gm.gmBlackBoxX; g.h = gm.gmBlackBoxY;
     g.pitch = (g.w + 3) & ~3;
     g.ox = gm.gmptGlyphOrigin.x; g.oy = gm.gmptGlyphOrigin.y;
+    g.scale = 64;
     return true;
 }
 
-// (#2951) 行内前缀测宽: 同款 GDI 字体(makeItemFont)量 UTF-8 前缀(光标定位)
-float textItemMeasureWidth(const TextItem& it, const std::string& utf8Prefix) {
-    if (utf8Prefix.empty()) return 0.f;
-    HDC dc = GetDC(nullptr);
-    HFONT f = makeItemFont(it);
-    auto old = SelectObject(dc, f);
-    SIZE sz = {};
-    std::wstring w = u8toW(utf8Prefix);
-    if (!w.empty()) GetTextExtentPoint32W(dc, w.c_str(), (int)w.size(), &sz);
-    SelectObject(dc, old);
-    DeleteObject(f);
-    ReleaseDC(nullptr, dc);
-    return (float)sz.cx;
+// ---------------------------------------------------------------- 字形后端 (#2983)
+// PDFium 就是 FreeType 光栅。旧编辑烘焙走 GDI GetGlyphOutline(GGO_GRAY8,
+// ANTIALIASED_QUALITY): 无 gamma 校正 + hinting 口径不同, 同字号下笔画系统性
+// 偏肥 ⇒ "原先非粗体的文本, 编辑后变成粗体"。改为按 fontPath(含粗体/斜体变体
+// 文件)用 FreeType 取同一字面, 覆盖值直进 alpha ⇒ 与原文逐像素同肥瘦。
+static std::recursive_mutex s_ftMtx;   // face 尺寸/变换是共享状态: 烘焙串行
+
+struct GlyphSource {
+    std::lock_guard<std::recursive_mutex> lk;
+    FT_Face face = nullptr;   // 非空 = FreeType 后端
+    HDC dc = nullptr;         // GDI 兜底(fontPath 缺失/加载失败)
+    HFONT font = nullptr, prev = nullptr;
+    bool boldSynth = false, italicSynth = false;
+    GlyphSource() : lk(s_ftMtx) {}
+};
+
+static FT_Library ftLib() {
+    static FT_Library lib = nullptr;
+    static std::once_flag of;
+    std::call_once(of, [] { FT_Init_FreeType(&lib); });
+    return lib;
 }
 
-// (#2952 R1) 首行基线(画布像素): 提取项按 PDF ink bbox(y=墨顶, h=墨高)×字体
-// ascent/(ascent+descent) 比例还原(PDFium bbox=实际墨迹范围, 固定 0.8em 猜测
-// =纵向错位→"排版与看图不一致"); 新建项(无 srcRuns)= y + 0.8em
-static float baselineWithDC(HDC dc, const TextItem& it, int canvasH) {
-    if (!it.srcRuns.empty() && it.h > 0.f) {
-        TEXTMETRICW tm = {};
-        BOOL ok = GetTextMetricsW(dc, &tm);
-        float tot = (float)tm.tmAscent + (float)tm.tmDescent;
-        float ratio = (ok && tot > 0.f) ? (float)tm.tmAscent / tot : 0.8f;
-        return it.y * canvasH + it.h * canvasH * ratio;
+// fontPath+faceIndex → FT_Face(缓存; 失败缓存 nullptr 免反复试)
+static FT_Face ftFaceCached(const std::string& path, int index) {
+    static std::map<std::pair<std::string, int>, FT_Face> cache;
+    static std::mutex mtx;
+    std::lock_guard<std::mutex> lk(mtx);
+    const auto key = std::make_pair(path, index);
+    auto f = cache.find(key);
+    if (f != cache.end()) return f->second;
+    FT_Face face = nullptr;
+    FT_Library lib = ftLib();
+    if (lib) FT_New_Face(lib, path.c_str(), index, &face);
+    cache[key] = face;
+    return face;
+}
+
+// (#2983) 规范键: 去空格/制表/连字符/下划线/点 + 小写 — PDF 连写名
+// ("MicrosoftYaHei") 与系统两词名("Microsoft YaHei") 归一为同键
+static std::string normFaceKey(const std::string& s) {
+    std::string t;
+    for (char c : s) {
+        if (c == ' ' || c == '\t' || c == '-' || c == '_' || c == '.') continue;
+        t += (char)tolower((unsigned char)c);
+    }
+    return t;
+}
+
+// 字面粗体位: BOLD 旗标或 style_name 含 "bold"(msyh/msyhbd 的 family_name 同为
+// "Microsoft YaHei", 粗体区分只能靠这里)
+static bool ftFaceBold(FT_Face f) {
+    if (!f) return false;
+    if (f->style_flags & FT_STYLE_FLAG_BOLD) return true;
+    const std::string sn = f->style_name ? f->style_name : "";
+    for (size_t i = 0; i + 4 <= sn.size(); i++)
+        if (_strnicmp(sn.c_str() + i, "bold", 4) == 0) return true;
+    return false;
+}
+
+// FT face 校验: family_name 命中键集之一 + 粗体位与请求一致
+static bool ftFaceOk(FT_Face f, const std::vector<std::string>& famKeys, bool wantBold) {
+    if (!f) return false;
+    const std::string fk = normFaceKey(f->family_name ? f->family_name : "");
+    if (fk.empty()) return false;
+    for (const auto& k : famKeys)
+        if (fk == k) return ftFaceBold(f) == wantBold;
+    return false;
+}
+
+// 字体注册表条目(值名规范键 → 文件路径), 一次性枚举缓存 — 文件路径权威,
+// 完全不经 GDI 家族匹配(本机实测 GDI 对 "Microsoft YaHei"+FW_NORMAL 错配
+// msyhbd.ttc Bold 字面且 GetFontData 返回剥 TTC 头的错位数据)
+struct RegFontEntry { std::string nameKey; std::string path; };
+static const std::vector<RegFontEntry>& regFontList() {
+    static std::vector<RegFontEntry> list;
+    static std::once_flag of;
+    std::call_once(of, [] {
+        const HKEY roots[] = { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER };
+        for (HKEY root : roots) {
+            HKEY hKey = nullptr;
+            if (RegOpenKeyExW(root, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts",
+                              0, KEY_READ, &hKey) != ERROR_SUCCESS)
+                continue;
+            for (DWORD idx = 0;; idx++) {
+                wchar_t name[512]; DWORD nameLen = 512;
+                BYTE data[1024]; DWORD dataLen = sizeof data; DWORD type = 0;
+                if (RegEnumValueW(hKey, idx, name, &nameLen, nullptr, &type,
+                                  data, &dataLen) != ERROR_SUCCESS || type != REG_SZ)
+                    break;
+                // 值名复合形("Family & Family UI (TrueType)" 一个文件注册多家族) →
+                // 按 & 拆分, 每段独立条目(缺这段: "Microsoft YaHei & Microsoft
+                // YaHei UI" 整串成键, 基名匹配永远失败)
+                wchar_t clean[512];
+                wcscpy_s(clean, name);
+                if (wchar_t* p = wcschr(clean, L'(')) *p = 0;
+                wchar_t* seg = clean;
+                while (seg && *seg) {
+                    wchar_t* amp = wcschr(seg, L'&');
+                    if (amp) *amp = 0;
+                    int cl = (int)wcslen(seg);
+                    while (cl > 0 && seg[cl - 1] == L' ') seg[--cl] = 0;
+                    while (*seg == L' ') seg++;
+                    if (*seg) {
+                        char nb[512], pb[512];
+                        int nn = WideCharToMultiByte(CP_UTF8, 0, seg, -1, nb, sizeof nb, nullptr, nullptr);
+                        int pn = WideCharToMultiByte(CP_UTF8, 0, (wchar_t*)data, -1, pb, sizeof pb, nullptr, nullptr);
+                        if (nn > 1 && pn > 1) {
+                            std::string nk = normFaceKey(std::string(nb, nn - 1));
+                            std::string up(pb, pn - 1);
+                            if (!nk.empty() && !up.empty()) {
+                                if (up.find(":\\") == std::string::npos &&
+                                    up.find(":/") == std::string::npos) {
+                                    wchar_t wd[MAX_PATH];
+                                    GetWindowsDirectoryW(wd, MAX_PATH);
+                                    char wb[MAX_PATH * 2];
+                                    int wn = WideCharToMultiByte(CP_UTF8, 0, wd, -1, wb, sizeof wb, nullptr, nullptr);
+                                    up = (wn > 1 ? std::string(wb, wn - 1) : std::string("C:\\Windows")) +
+                                         "\\Fonts\\" + up;
+                                }
+                                list.push_back({nk, up});
+                            }
+                        }
+                    }
+                    seg = amp ? amp + 1 : nullptr;
+                }
+            }
+            RegCloseKey(hKey);
+        }
+    });
+    return list;
+}
+
+// (#2983) 家族名 → 键集: 剥 PDF 子集前缀/样式词的基名 + 中英别名(注册表键名
+// 中文 Windows 为本地化名"微软雅黑", PDF 里是英文名 — 双向别名缺一不可)
+static std::vector<std::string> fontFamilyKeys(std::string fam) {
+    if (!fam.empty() && fam[0] == '/') fam.erase(0, 1);
+    if (fam.size() > 7 && fam[6] == '+') {   // PDF 子集标记 ABCDEF+Face
+        bool allUp = true;
+        for (int i = 0; i < 6; i++)
+            if (fam[i] < 'A' || fam[i] > 'Z') { allUp = false; break; }
+        if (allUp) fam = fam.substr(7);
+    }
+    static const char* suffix[] = {"-BoldItalic", "-BoldOblique", "-Italic", "-Oblique",
+                                   "-Bold", "-Black", "-Heavy", "-Regular", "-Medium"};
+    for (int pass = 0; pass < 2; pass++)
+        for (const char* s : suffix) {
+            size_t p = fam.rfind(s);
+            if (p != std::string::npos && p + strlen(s) == fam.size()) { fam.erase(p); break; }
+        }
+    std::string low = fam;
+    for (char& c : low) c = (char)tolower((unsigned char)c);
+    if (low == "helvetica" || low == "arialmt" || low == "liberation sans") fam = "Arial";
+    else if (low == "times-roman" || low == "timesnewroman" || low == "timesnewromanps" ||
+             low == "liberation serif") fam = "Times New Roman";
+    else if (low == "courier" || low == "couriernew" || low == "couriernewps" ||
+             low == "liberation mono") fam = "Courier New";
+    static const struct { const char* zh; const char* en; } kAlias[] = {
+        {"宋体", "SimSun"}, {"新宋体", "NSimSun"}, {"黑体", "SimHei"},
+        {"仿宋", "FangSong"}, {"仿宋_GB2312", "FangSong_GB2312"}, {"楷体", "KaiTi"},
+        {"隶书", "LiSu"}, {"微软雅黑", "Microsoft YaHei"},
+        {"微软雅黑 Light", "Microsoft YaHei Light"}, {"微软正黑", "Microsoft JhengHei"},
+        {"等线", "DengXian"}, {"等线 Light", "DengXian Light"}, {"华文宋体", "STSong"},
+        {"华文黑体", "STHeiti"}, {"华文楷体", "STKaiti"}, {"华文仿宋", "STFangsong"},
+        {"幼圆", "YouYuan"}, {nullptr, nullptr}
+    };
+    std::vector<std::string> keys;
+    keys.push_back(normFaceKey(fam));
+    for (int i = 0; kAlias[i].zh; i++) {
+        const std::string zk = normFaceKey(kAlias[i].zh), ek = normFaceKey(kAlias[i].en);
+        if (zk == keys[0]) keys.push_back(ek);
+        else if (ek == keys[0]) keys.push_back(zk);
+    }
+    return keys;
+}
+
+// (#2983) Fonts 目录字体文件直扫(一次性缓存): 注册表值名可被第三方字体安装器
+// 劫持(实测本机 "Microsoft YaHei & Microsoft YaHei UI (TrueType)" 键被改指
+// ZyfunHuge_v1.15.ttf), 但真字体文件(msyh.ttc 等)仍在磁盘 — 文件系统才是
+// 真源, 注册表候选 FT 校验全败后逐文件按 face family+粗体位匹配兜底
+static const std::vector<std::string>& fontDirFiles() {
+    static std::vector<std::string> files;
+    static std::once_flag of;
+    std::call_once(of, [] {
+        auto addDir = [](const std::wstring& dir) {
+            for (const wchar_t* pat : {L"*.ttf", L"*.ttc", L"*.otf"}) {
+                WIN32_FIND_DATAW fd;
+                HANDLE h = FindFirstFileW((dir + L"\\" + pat).c_str(), &fd);
+                if (h == INVALID_HANDLE_VALUE) continue;
+                do {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    const std::wstring p = dir + L"\\" + fd.cFileName;
+                    char u8[MAX_PATH * 3];
+                    if (WideCharToMultiByte(CP_UTF8, 0, p.c_str(), -1, u8, sizeof u8,
+                                            nullptr, nullptr) > 1)
+                        files.push_back(u8);
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+        };
+        wchar_t wd[MAX_PATH];
+        GetWindowsDirectoryW(wd, MAX_PATH);
+        addDir(std::wstring(wd) + L"\\Fonts");
+        if (const wchar_t* ld = _wgetenv(L"LOCALAPPDATA"))   // 用户安装字体目录
+            addDir(std::wstring(ld) + L"\\Microsoft\\Windows\\Fonts");
+    });
+    return files;
+}
+
+// (#2983) FT 权威字面解析(注册表候选 + FT face 校验): 见 editor_text.h 注释
+FontFaceRef ftResolveFontFace(const std::string& family, int wantWeight, bool italic) {
+    static std::map<std::string, FontFaceRef> cache;
+    static std::mutex mtx;
+    (void)italic;   // 斜体字面不做强校验(多数中文字体无斜体面, gsGlyph 合成兜底)
+    const bool wantBold = wantWeight >= 600;
+    const std::string ckey = family + "|" + std::to_string(wantWeight) + "|" + (italic ? "1" : "0");
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        auto f = cache.find(ckey);
+        if (f != cache.end()) return f->second;
+    }
+    FontFaceRef out;
+    const std::vector<std::string> keys = fontFamilyKeys(family);
+    if (!keys.empty() && !keys[0].empty()) {
+        // 候选注册表键: 粗体项先试 "基名+bold" 变体键(注册表 "微软雅黑 Bold" →
+        // msyhbd.ttc), 都不行再试基名键(face 粗体位校验会拒掉错字重文件)
+        std::vector<std::string> tryKeys;
+        if (wantBold)
+            for (const auto& k : keys) tryKeys.push_back(k + "bold");
+        for (const auto& k : keys) tryKeys.push_back(k);
+        std::vector<std::string> files;
+        for (const auto& e : regFontList()) {
+            for (const auto& k : tryKeys)
+                if (e.nameKey == k) { files.push_back(e.path); break; }
+        }
+        for (const auto& path : files) {
+            FT_Face probe = ftFaceCached(path, 0);
+            if (!probe) continue;
+            const int faces = std::max(1, (int)probe->num_faces);
+            for (int i = 0; i < faces; i++) {
+                FT_Face f = i == 0 ? probe : ftFaceCached(path, i);
+                if (ftFaceOk(f, keys, wantBold)) {
+                    out.path = path;
+                    out.index = i;
+                    break;
+                }
+            }
+            if (!out.path.empty()) break;
+        }
+        // 注册表候选全败(键名被第三方字体劫持/无键) → Fonts 目录直扫兜底
+        if (out.path.empty()) {
+            for (const auto& path : fontDirFiles()) {
+                FT_Face probe = ftFaceCached(path, 0);
+                if (!probe) continue;
+                const int faces = std::max(1, (int)probe->num_faces);
+                for (int i = 0; i < faces; i++) {
+                    FT_Face f = i == 0 ? probe : ftFaceCached(path, i);
+                    if (ftFaceOk(f, keys, wantBold)) {
+                        out.path = path;
+                        out.index = i;
+                        break;
+                    }
+                }
+                if (!out.path.empty()) break;
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lk(mtx);
+    cache[ckey] = out;
+    return out;
+}
+
+// (#2983) fontPath 可用性校验(FT 可加载 + family + 粗体位一致):
+// 清洗历史工程属性串携带的 GDI 毒数据(剥头错位/字面错配)
+bool fontPathUsable(const std::string& path, int faceIndex,
+                    const std::string& family, int wantWeight, bool italic) {
+    if (path.empty()) return false;
+    const std::vector<std::string> keys = fontFamilyKeys(family);
+    if (keys.empty() || keys[0].empty()) return false;
+    FT_Face f = ftFaceCached(path, faceIndex);
+    return ftFaceOk(f, keys, wantWeight >= 600 || (family.find("bold") != std::string::npos));
+}
+
+static void gsInit(GlyphSource& gs, const TextItem& it) {
+    // (#2983) 字面解析链(全 FT 权威, 零 GDI 家族匹配):
+    // ① fontPath+fontFace(UI 解析/序列化产物, 已过校验)
+    // ② ftResolveFontFace(注册表键名 → 文件, face family+粗体位校验)
+    // ③ 全部失败 → GDI 光栅兜底(tmWeight 校验, 错配换 simsun 常规 face 保底)
+    FT_Face face = it.fontPath.empty() ? nullptr : ftFaceCached(it.fontPath, it.fontFace);
+    if (!face) {
+        const FontFaceRef r = ftResolveFontFace(it.fontFamily,
+                                                it.bold ? 700 : it.weight, it.italic != 0);
+        if (!r.path.empty()) face = ftFaceCached(r.path, r.index);
+    }
+    if (face && FT_Set_Char_Size(face, 0, (FT_Fixed)(it.fontSizePx * 64.0), 72, 72) == 0) {
+        gs.face = face;
+        gs.boldSynth = (it.bold != 0 || it.weight >= 700) &&
+                       (face->style_flags & FT_STYLE_FLAG_BOLD) == 0;
+        gs.italicSynth = it.italic != 0 && (face->style_flags & FT_STYLE_FLAG_ITALIC) == 0;
+        return;
+    }
+    gs.dc = GetDC(nullptr);
+    gs.font = makeItemFont(it);
+    gs.prev = (HFONT)SelectObject(gs.dc, gs.font);
+    // (#2983) GDI 兜底防御: GDI 家族匹配可错配字重(实测 FW_NORMAL 请求被配
+    // Bold face) — tmWeight 与请求严重不符时弃 GDI 字面, FT 直开宋体常规
+    // face 保底(内容可见优先); 宋体不可用则维持 GDI(可见性底线)
+    TEXTMETRICW tm = {};
+    if (GetTextMetricsW(gs.dc, &tm) &&
+        std::abs((int)tm.tmWeight - (it.bold ? 700 : std::max(400, it.weight))) > 250) {
+        FT_Face fb = ftFaceCached("C:\\Windows\\Fonts\\simsun.ttc", 0);
+        if (fb && FT_Set_Char_Size(fb, 0, (FT_Fixed)(it.fontSizePx * 64.0), 72, 72) == 0) {
+            SelectObject(gs.dc, gs.prev);
+            DeleteObject(gs.font);
+            ReleaseDC(nullptr, gs.dc);
+            gs.dc = nullptr; gs.font = nullptr; gs.prev = nullptr;
+            gs.face = fb;
+            gs.boldSynth = (it.bold != 0 || it.weight >= 700) &&
+                           (fb->style_flags & FT_STYLE_FLAG_BOLD) == 0;
+            gs.italicSynth = it.italic != 0 && (fb->style_flags & FT_STYLE_FLAG_ITALIC) == 0;
+            return;
+        }
+    }
+}
+
+static void gsDone(GlyphSource& gs) {
+    if (gs.dc) {
+        if (gs.prev) SelectObject(gs.dc, gs.prev);
+        if (gs.font) DeleteObject(gs.font);
+        ReleaseDC(nullptr, gs.dc);
+    }
+    gs.dc = nullptr; gs.font = nullptr; gs.prev = nullptr; gs.face = nullptr;
+}
+
+static bool gsGlyph(GlyphSource& gs, wchar_t ch, GlyphMask& g) {
+    if (!gs.face) return glyphMask(gs.dc, ch, g);
+    FT_Matrix m;
+    m.xx = 0x10000; m.xy = 0;
+    m.yx = gs.italicSynth ? (FT_Fixed)(0.22 * 65536) : 0;   // 无斜体字面 → 合成斜切
+    m.yy = 0x10000;
+    FT_Set_Transform(gs.face, gs.italicSynth ? &m : nullptr, nullptr);
+    // 默认 hinting 光栅(实测与 PDFium 覆盖一致 ±7%; FT_LOAD_NO_HINTING 会把笔画
+    // 加肥 ~50% = "编辑后变粗")
+    if (FT_Load_Char(gs.face, (FT_ULong)ch, FT_LOAD_RENDER) != 0) return false;
+    FT_GlyphSlot sl = gs.face->glyph;
+    if (gs.boldSynth) FT_GlyphSlot_Embolden(sl);   // 无粗体字面 → 合成加粗(含推进)
+    g.adv = (int)(sl->advance.x >> 6);
+    const FT_Bitmap& bm = sl->bitmap;
+    g.scale = 255;
+    g.w = (int)bm.width; g.h = (int)bm.rows; g.pitch = (int)bm.pitch;
+    g.ox = (int)sl->bitmap_left; g.oy = (int)sl->bitmap_top;
+    const size_t bytes = (size_t)std::max(0, (int)bm.pitch) * (size_t)std::max(0, (int)bm.rows);
+    g.a.assign(bm.buffer, bm.buffer + bytes);
+    return true;
+}
+
+// 基线比例兜底(无 OG 锚时): FreeType 面度量 / GDI TEXTMETRIC
+static float gsAscentRatio(GlyphSource& gs) {
+    if (gs.face) {
+        float tot = (float)gs.face->ascender + std::abs((float)gs.face->descender);
+        return tot > 0.f ? (float)gs.face->ascender / tot : 0.8f;
+    }
+    TEXTMETRICW tm = {};
+    BOOL ok = GetTextMetricsW(gs.dc, &tm);
+    float tot = (float)tm.tmAscent + (float)tm.tmDescent;
+    return (ok && tot > 0.f) ? (float)tm.tmAscent / tot : 0.8f;
+}
+
+// (#2951/#2983) 行内前缀测宽: 与排版/烘焙同一字形后端累加推进(光标定位与出图
+// 字距严格一致; GDI GetTextExtent 含 kerning 会与 FreeType 推进口径偏离)
+float textItemMeasureWidth(const TextItem& it, const std::string& utf8Prefix) {
+    if (utf8Prefix.empty()) return 0.f;
+    GlyphSource gs;
+    gsInit(gs, it);
+    float w = 0.f;
+    for (wchar_t ch : u8toW(utf8Prefix)) {
+        GlyphMask g;
+        if (gsGlyph(gs, ch, g)) w += (float)g.adv;
+    }
+    gsDone(gs);
+    return w;
+}
+
+// (#2983) transform 是否恒等(无旋转): OG 锚只在轴向文本有效
+static bool txIdentity(const TextItem& it) {
+    static const float kId[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    for (int i = 0; i < 16; i++)
+        if (std::abs(it.transform[i] - kId[i]) > 1e-6f) return false;
+    return true;
+}
+
+// (#2952 R1/#2983) 首行基线(画布像素): 提取项优先用插件序列化的 PDF 首字符
+// origin 锚(";OG:"→相对框顶偏移)= 精确基线且随框拖动; 缺失(旧工程)回退
+// ink bbox×字体 ascent/(ascent+descent) 比例推算(近似, 有纵向漂移);
+// 新建项(无 srcRuns)= y + 0.8em
+static float baselineWithDC(GlyphSource& gs, const TextItem& it, int canvasH) {
+    if (!it.srcRuns.empty()) {
+        if (it.originDY >= 0.f && txIdentity(it))
+            return (it.y + it.originDY) * canvasH;   // (#2983) 锚随框移动(精确对位)
+        if (it.h > 0.f)
+            return it.y * canvasH + it.h * canvasH * gsAscentRatio(gs);
     }
     return it.y * canvasH + it.fontSizePx * 0.8f;
 }
 
 float textItemBaselinePx(const TextItem& it, int canvasH) {
-    HDC dc = GetDC(nullptr);
-    HFONT f = makeItemFont(it);
-    auto old = SelectObject(dc, f);
-    float v = baselineWithDC(dc, it, canvasH);
-    SelectObject(dc, old);
-    DeleteObject(f);
-    ReleaseDC(nullptr, dc);
+    GlyphSource gs;
+    gsInit(gs, it);
+    float v = baselineWithDC(gs, it, canvasH);
+    gsDone(gs);
     return v;
 }
 
 int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
     it.lines.clear();
-    if (canvasW <= 0 || canvasH <= 0 || it.fontSizePx < 1.f || it.text.empty()) return 0;    HDC dc = GetDC(nullptr);
-    HFONT f = makeItemFont(it);
-    auto old = SelectObject(dc, f);
-    const float bx = it.x * canvasW;
-    // (#2952 R1) 换行宽=原框宽×1.03: GDI 替换字体量宽与 PDF 推进宽度存在小差,
+    if (canvasW <= 0 || canvasH <= 0 || it.fontSizePx < 1.f || it.text.empty()) return 0;
+    GlyphSource gs;
+    gsInit(gs, it);
+    // (#2983) 行首起笔 x: 提取项优先 框左+origin 偏移(精确消灭 ink-left 与原点
+    // left-bearing 差, 且随框拖动); 缺失/旋转回退框左(ink bbox left)
+    const bool ogOk = !it.srcRuns.empty() && it.originDX >= 0.f && txIdentity(it);
+    const float bx = ogOk ? (it.x + it.originDX) * canvasW : it.x * canvasW;
+    // (#2952 R1) 换行宽=原框宽×1.03: 替换字面量宽与 PDF 推进宽度存在小差,
     // 严格框宽会把本来放得下的编辑文本腰斩(伪换行)
     const float bw = (it.w > 0.f) ? it.w * canvasW * 1.03f : 1e9f;   // w=0 → 不换行
     const float lineH = it.fontSizePx * 1.25f;
-    float baseline = baselineWithDC(dc, it, canvasH);
+    float baseline = baselineWithDC(gs, it, canvasH);
     std::wstring full = u8toW(it.text);
     // (#2952 R1) 未改文本的提取项: 单行直出, 不参与重排(消灭莫名换行, 与看图
     // PDFium 原文行结构一致)
@@ -424,9 +895,7 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
         it.text.find('\n') == std::string::npos) {
         TextLine ln; ln.x = bx; ln.y = baseline; ln.text = it.text;
         it.lines.push_back(std::move(ln));
-        SelectObject(dc, old);
-        DeleteObject(f);
-        ReleaseDC(nullptr, dc);
+        gsDone(gs);
         return 1;
     }
     size_t s = 0;
@@ -435,14 +904,17 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
         size_t segEnd = (nl == std::wstring::npos) ? full.size() : nl;
         size_t i = s;
         while (i < segEnd) {
+            // 逐字累加推进(与烘焙同一字形/字距口径; 旧 GetTextExtent 前缀量宽
+            // 含 kerning, 会把行腰斩或溢出)
             size_t j = i, lastFit = i, lastSpace = std::wstring::npos;
+            float curW = 0.f;
             while (j < segEnd) {
+                GlyphMask g;
+                if (!gsGlyph(gs, full[j], g)) { j++; lastFit = j; continue; }
                 if (full[j] == L' ') lastSpace = j;
-                SIZE sz = {};
-                GetTextExtentPoint32W(dc, full.c_str() + i, (int)(j - i + 1), &sz);
-                if (sz.cx > bw && j > i) break;
-                lastFit = j + 1;
-                j++;
+                if (curW + (float)g.adv > bw && j > i) break;
+                curW += (float)g.adv;
+                lastFit = ++j;
             }
             size_t cut = lastFit;
             if (cut < segEnd && lastSpace != std::wstring::npos && lastSpace + 1 > i && lastSpace + 1 <= cut)
@@ -469,9 +941,7 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
         s = nl + 1;
         if (s == full.size()) { TextLine empty; empty.x = bx; empty.y = baseline; it.lines.push_back(std::move(empty)); }
     }
-    SelectObject(dc, old);
-    DeleteObject(f);
-    ReleaseDC(nullptr, dc);
+    gsDone(gs);
     return (int)it.lines.size();
 }
 
@@ -500,9 +970,9 @@ static void stampGlyph(uint8_t* rgba, int W, int H, const GlyphMask& g,
     if (g.w <= 0 || g.h <= 0 || col[3] == 0) return;
     const float gx = penX + g.ox + offX;
     const float gy = baseline - g.oy + offY;
-    // GGO_GRAY8 灰度值域 0..64(64=满覆盖): alpha = gray/64 × col[3]
+    // 掩码满覆盖值(g.scale): FreeType 255 / GDI GGO_GRAY8 64 → alpha = 覆盖 × col[3]
     // (#15007) 旧式 /(255*64) 多除 255 → 满灰度 alpha≈1/255 字形全透明
-    const float aScale = (float)col[3] / 64.f;
+    const float aScale = (float)col[3] / (float)std::max(1, g.scale);
     for (int iy = 0; iy < g.h; iy++) {
         for (int ix = 0; ix < g.w; ix++) {
             uint8_t gray = g.a[(size_t)iy * g.pitch + ix];
@@ -519,9 +989,8 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
     TextItem work = it;   // 无排版先排版(画布=W×H 像素)
     if (work.lines.empty()) layoutTextItem(work, W, H);
     if (work.lines.empty()) return;
-    HDC dc = GetDC(nullptr);
-    HFONT f = makeItemFont(work);
-    auto old = SelectObject(dc, f);
+    GlyphSource src;
+    gsInit(src, work);
     const float PI = 3.14159265f;
     const float shadowDx = std::cos(work.shadowAngleDeg * PI / 180.f) * work.shadowDistPx;
     const float shadowDy = std::sin(work.shadowAngleDeg * PI / 180.f) * work.shadowDistPx;
@@ -529,9 +998,13 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
     std::vector<std::vector<GlyphMask>> lineG;
     std::vector<float> pen0;
     for (const auto& ln : work.lines) {
-        std::vector<GlyphMask> gs;
-        for (wchar_t c : u8toW(ln.text)) { GlyphMask g; glyphMask(dc, c, g); gs.push_back(std::move(g)); }
-        lineG.push_back(std::move(gs));
+        std::vector<GlyphMask> masks;
+        for (wchar_t c : u8toW(ln.text)) {
+            GlyphMask g;
+            if (!gsGlyph(src, c, g)) continue;   // 字形缺失: 不占位(与 PDFium 兜底同口径)
+            masks.push_back(std::move(g));
+        }
+        lineG.push_back(std::move(masks));
         pen0.push_back(ln.x);
     }
     // pass1 阴影(方向/距离/颜色自定义; 硬阴影)
@@ -564,9 +1037,7 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it) {
             pen += g.adv;
         }
     }
-    SelectObject(dc, old);
-    DeleteObject(f);
-    ReleaseDC(nullptr, dc);
+    gsDone(src);
 }
 
 #else // !_WIN32
@@ -582,6 +1053,9 @@ void bakeTextItem(uint8_t*, int, int, const TextItem&) {}
 float textItemBaselinePx(const TextItem& it, int canvasH) {
     return it.y * canvasH + it.fontSizePx * 0.8f;
 }
+float textItemMeasureWidth(const TextItem&, const std::string&) { return 0.f; }
+FontFaceRef ftResolveFontFace(const std::string&, int, bool) { return FontFaceRef(); }
+bool fontPathUsable(const std::string&, int, const std::string&, int, bool) { return false; }
 
 #endif
 

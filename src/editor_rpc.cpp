@@ -829,9 +829,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 if (hasText) it.text = text;
                 if (fontSize > 0.f) it.fontSizePx = fontSize;
                 if (hasFamily) {
-                    it.fontFamily = family; it.fontPath.clear();
-                    for (const auto& f : g_fontFamilies)
-                        if (f.name == family) { it.fontPath = f.filePath; break; }
+                    it.fontFamily = family;
+                    it.fontPath.clear(); it.fontFace = 0;
+                    // (#2983) FT 权威解析(注册表+face 校验), 不直取 g_fontFamilies
+                    const fccedit::FontFaceRef r =
+                        fccedit::ftResolveFontFace(family, it.bold ? 700 : it.weight,
+                                                   it.italic != 0);
+                    if (!r.path.empty()) { it.fontPath = r.path; it.fontFace = r.index; }
                 }
                 if (italic >= 0) it.italic = italic ? 1 : 0;
                 if (bold >= 0) it.bold = bold ? 1 : 0;

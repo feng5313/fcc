@@ -3968,8 +3968,11 @@ static int newTextItem(EditorContext& ctx, Layer* l, float cx, float cy) {
     it.outlineWidthPx = ctx.textParams.outlineWidthPx;
     it.fontFamily = ctx.textParams.fontFamily;
     it.fontPath.clear();
-    for (const auto& f : g_fontFamilies)
-        if (f.name == it.fontFamily) { it.fontPath = f.filePath; break; }
+    it.fontFace = 0;
+    // (#2983) FT 权威解析(注册表键名+face 校验), 不直取 g_fontFamilies 条目
+    const fccedit::FontFaceRef r =
+        fccedit::ftResolveFontFace(it.fontFamily, it.bold ? 700 : it.weight, it.italic != 0);
+    if (!r.path.empty()) { it.fontPath = r.path; it.fontFace = r.index; }
     it.text = _("新文本");
     // 初始框: 左上=鼠标, 宽=文本估算, 高=一行
     float w = std::max(fs * 3.f, (float)it.text.size() * fs * 0.7f);
@@ -4123,52 +4126,29 @@ static void utf32ToUtf8(unsigned cp, std::string& out) {
     } else out += (char)cp;
 }
 
-// (#2951) TextItem.fontPath 解析(编辑链路调用): fontFamily → g_fontFamilies
-// 文件路径。匹配次序: 精确名(工具面板字体下拉/newTextItem 同款逻辑) →
-// 规范化名(去 PDF 子集前缀 ABCDEF+ /样式后缀/base14 别名, 与 GDI 渲染链路
-// resolveFaceName 同思路) → 大小写不敏感 → 失败留空(GDI 家族名兜底渲染,
-// 写回侧系统字体回退)。仅对已编辑项调用(未编辑项不动=同源架构不破坏)。
+// (#2951/#2983) TextItem.fontPath/fontFace 解析(编辑链路调用):
+// ① 已有 fontPath 先过 FT 校验(洗掉历史工程携带的 GDI 毒数据: 剥头错位/
+//   字面错配), 可用直接保留
+// ② ftResolveFontFace: 注册表键名 → 字体文件 + TTC 字面序号, FT 权威校验
+//   (family_name + 粗体位) — GDI 家族匹配路径全面废除(实测 GDI 把
+//   "Microsoft YaHei"+FW_NORMAL 错配到 msyhbd.ttc Bold 字面, 其 GetFontData
+//   还是剥 TTC 头的错位数据 → FT 加载必败 → 烘焙静默回退 GDI 光栅 Bold
+//   字形 = "编辑后非粗体变粗体"根因)
+// ③ 失败留空(gsInit 的 FT 解析/GDI 兜底链接管)。fontPath/fontFace 不参与
+// 量化签名(#2983), 故可对全部项惰性补齐。
 static void resolveItemFontPath(fccedit::TextItem& it) {
-    if (!it.fontPath.empty() || it.fontFamily.empty()) return;
-    for (const auto& f : g_fontFamilies)
-        if (f.name == it.fontFamily) { it.fontPath = f.filePath; return; }
-    std::string fam = it.fontFamily;
-    if (fam.size() > 7 && fam[6] == '+') {   // PDF 子集标记 ABCDEF+Face
-        bool allUp = true;
-        for (int i = 0; i < 6; i++)
-            if (fam[i] < 'A' || fam[i] > 'Z') { allUp = false; break; }
-        if (allUp) fam = fam.substr(7);
-    }
-    static const char* suffix[] = {"-BoldItalic", "-BoldOblique", "-Italic",
-                                   "-Oblique", "-Bold", "-Regular", "-Medium"};
-    for (const char* s : suffix) {
-        size_t p = fam.rfind(s);
-        if (p != std::string::npos && p + strlen(s) == fam.size()) { fam.erase(p); break; }
-    }
-    std::string low = fam;
-    for (char& c : low) c = (char)tolower((unsigned char)c);
-    if (low == "helvetica" || low == "arialmt" || low == "liberation sans") fam = "Arial";
-    else if (low == "times-roman" || low == "timesnewroman" || low == "liberation serif") fam = "Times New Roman";
-    else if (low == "courier" || low == "couriernew" || low == "liberation mono") fam = "Courier New";
-    for (const auto& f : g_fontFamilies)
-        if (f.name == fam || _stricmp(f.name.c_str(), fam.c_str()) == 0) {
-            it.fontPath = f.filePath; return;
-        }
-    // (#2983) 去空格+忽略大小写兜底: PDF 基名连写("MicrosoftYaHei"/"SegoeUI")
-    // 与系统家族名带空格("Microsoft YaHei"/"Segoe UI")互不命中 → fontPath 空
-    // = 插件写回回退 simhei(黑体笔画粗=保存后文本"变粗"根因)。
-    {
-        auto normKey = [](const std::string& s) {
-            std::string t;
-            for (char c : s) {
-                if (c == ' ' || c == '\t') continue;
-                t += (char)tolower((unsigned char)c);
-            }
-            return t;
-        };
-        const std::string wantKey = normKey(fam);
-        for (const auto& f : g_fontFamilies)
-            if (normKey(f.name) == wantKey) { it.fontPath = f.filePath; return; }
+    if (!it.fontPath.empty() &&
+        fccedit::fontPathUsable(it.fontPath, it.fontFace, it.fontFamily,
+                                it.bold ? 700 : it.weight, it.italic != 0))
+        return;   // 既有路径有效(FT 加载+family+粗体位一致)
+    it.fontPath.clear();
+    it.fontFace = 0;
+    if (it.fontFamily.empty()) return;   // 无家族名: 交 gsInit 兜底链
+    const fccedit::FontFaceRef r =
+        fccedit::ftResolveFontFace(it.fontFamily, it.bold ? 700 : it.weight, it.italic != 0);
+    if (!r.path.empty()) {
+        it.fontPath = r.path;
+        it.fontFace = r.index;
     }
 }
 
@@ -6708,8 +6688,11 @@ static void renderLeftPanel(){
                 if(g_fontFamilies[i].name==fam){fidx=i+1;break;}
             if(comboRow("##txFont",&fidx,fonts.data(),(int)fonts.size(),_("字体"))){
                 std::string nm = fidx<=0?std::string():g_fontFamilies[fidx-1].name;
-                std::string fp = fidx<=0?std::string():g_fontFamilies[fidx-1].filePath;
-                if(fi){fi->fontFamily=nm;fi->fontPath=fp;}
+                if(fi){
+                    fi->fontFamily=nm;
+                    fi->fontPath.clear(); fi->fontFace=0;
+                    resolveItemFontPath(*fi);   // (#2983) FT 权威解析(注册表+face 校验)
+                }
                 ctx.textParams.fontFamily=nm; dirty=true; snap=true;
             }
         }
@@ -11147,7 +11130,7 @@ static void handleCanvasInteraction(){
                    (!ctx.pageMode()||fL->page==ctx.currentEditPage())){
                     float x,y,w,h;textItemRectPx(ctx,fL->textItems[fi],x,y,w,h);
                     float sx_=0,sy_=0;ctx.canvasToScreen(x+w,y,sx_,sy_);
-                    const float bx=sx_+10.f,by=sy_-10.f,br=9.f;   // 与绘制口径一致
+                    const float bx=sx_+uiPx(10.f),by=sy_-uiPx(10.f),br=uiPx(9.f);   // 与绘制口径一致(#15195 uiPx化)
                     if(std::abs(mx-bx)<=br&&std::abs(my-by)<=br){
                         TextOpRec op; op.layerHistId=fL->histId; op.item=fi;
                         op.isDelete=true; op.newState=fL->textItems[fi];
@@ -11351,7 +11334,45 @@ static void handleCanvasInteraction(){
             s_txd.mode=0;
         }
 
-        // ── 绘制文本框轮廓与句柄(文本工具激活时; 只显示当前归宿页) ──
+        // ── (#15195风主令) 文本框边框+操作指示重做(文本工具激活; 只显示当前
+        // 归宿页)。三重操作指示, 尺寸全部 uiPx(DPI/字号自适应):
+        // ① 边框: 非聚焦=灰框(悬停提亮=可点击编辑); 聚焦=高亮蓝粗框+外发光;
+        // ② 句柄形状语义: 角=等比缩放(含字号)方块, 边中=单向缩放短杠(杠方向=
+        //    缩放轴), 右上角让位红叉删除按钮; 句柄悬停高亮;
+        // ③ 光标: 悬停/拖动按操作域切换(ResizeEW/NS/NESW/NWSE/ResizeAll/
+        //    TextInput) — 拖动语义与 D5 按下判定(edges/Alt/体内)逐一同构。 ──
+        int hovL=-1,hovI=-1,hovE=0;
+        if(!s_txd.mode&&inCanvas){
+            if(textHitAny(ctx,cx,cy,tolC,hovL,hovI)){
+                Layer* hovLl=ctx.layers[hovL].get();
+                if(hovLl&&hovI>=0&&hovI<(int)hovLl->textItems.size())
+                    hovE=textItemHitTest(ctx,hovLl->textItems[hovI],cx,cy,tolC).edges;
+            }
+        }
+        // ③ 光标指示(每帧: 拖动会话 > 悬停项)
+        if(s_txd.mode==1)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);      // 移动会话(体内/Alt)
+        else if(s_txd.mode){
+            const int e=s_txd.edges;
+            if((e&3)&&(e&12)){
+                const bool tlBr=(e&1&&e&4)||(e&2&&e&8);             // 左上↔右下角
+                ImGui::SetMouseCursor(tlBr?ImGuiMouseCursor_ResizeNWSE
+                                         :ImGuiMouseCursor_ResizeNESW);
+            } else if(e&3) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            else           ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        } else if(hovL>=0){
+            if(ImGui::GetIO().KeyAlt)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);  // Alt 悬停=整体移动
+            else if(hovE){
+                if((hovE&3)&&(hovE&12)){
+                    const bool tlBr=(hovE&1&&hovE&4)||(hovE&2&&hovE&8);
+                    ImGui::SetMouseCursor(tlBr?ImGuiMouseCursor_ResizeNWSE
+                                             :ImGuiMouseCursor_ResizeNESW);
+                } else if(hovE&3) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                else              ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+            } else ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput); // 框体=点击编辑
+        }
+        // ①② 边框+句柄绘制
         for(int li=0;li<(int)ctx.layers.size();li++){
             Layer* l=ctx.layers[li].get();
             if(!l||!l->isTextLayer)continue;
@@ -11359,24 +11380,57 @@ static void handleCanvasInteraction(){
             for(int ii=0;ii<(int)l->textItems.size();ii++){
                 float x,y,w,h;textItemRectPx(ctx,l->textItems[ii],x,y,w,h);
                 ImVec2 c4[4];float sx_,sy_;
-                ctx.canvasToScreen(x,y,sx_,sy_);c4[0]={sx_,sy_};
-                ctx.canvasToScreen(x+w,y,sx_,sy_);c4[1]={sx_,sy_};
-                ctx.canvasToScreen(x+w,y+h,sx_,sy_);c4[2]={sx_,sy_};
-                ctx.canvasToScreen(x,y+h,sx_,sy_);c4[3]={sx_,sy_};
-                bool focusItem=(li==ctx.textParams.focusLayer&&ii==ctx.textParams.focusItem);
-                dl->AddPolyline(c4,4,focusItem?IM_COL32(120,200,255,230):IM_COL32(150,170,190,110),1.f,ImDrawFlags_Closed);
+                ctx.canvasToScreen(x,y,sx_,sy_);         c4[0]={sx_,sy_};   // 左上(L|T=5)
+                ctx.canvasToScreen(x+w,y,sx_,sy_);       c4[1]={sx_,sy_};   // 右上(R|T=6, 让位红叉)
+                ctx.canvasToScreen(x+w,y+h,sx_,sy_);     c4[2]={sx_,sy_};   // 右下(R|B=10)
+                ctx.canvasToScreen(x,y+h,sx_,sy_);       c4[3]={sx_,sy_};   // 左下(L|B=9)
+                const bool focusItem=(li==ctx.textParams.focusLayer&&ii==ctx.textParams.focusItem);
+                const bool hovItem=(li==hovL&&ii==hovI&&!focusItem);
                 if(focusItem){
-                    const float hs=5.f;
-                    ImVec2 pts[6]={c4[0],c4[2],c4[3],
-                                   {(c4[0].x+c4[1].x)*0.5f,(c4[0].y+c4[1].y)*0.5f},
-                                   {(c4[2].x+c4[3].x)*0.5f,(c4[2].y+c4[3].y)*0.5f},
-                                   {(c4[0].x+c4[3].x)*0.5f,(c4[0].y+c4[3].y)*0.5f}};   // (#2952 R6) 顶右角让位红叉
-                    for(const ImVec2&p:pts)dl->AddRectFilled({p.x-hs,p.y-hs},{p.x+hs,p.y+hs},IM_COL32(255,255,255,255),1.f);
-                    // (#2952 R6 风主令) 右上角红叉删除按钮(框外偏移, 矢量两线+底板)
-                    const float bx=c4[1].x+10.f,by=c4[1].y-10.f,br=9.f;
-                    dl->AddRectFilled({bx-br,by-br},{bx+br,by+br},IM_COL32(46,46,54,235),3.f);
-                    dl->AddLine({bx-4.5f,by-4.5f},{bx+4.5f,by+4.5f},IM_COL32(235,72,72,255),2.f);
-                    dl->AddLine({bx-4.5f,by+4.5f},{bx+4.5f,by-4.5f},IM_COL32(235,72,72,255),2.f);
+                    dl->AddPolyline(c4,4,IM_COL32(120,200,255,60),uiPx(5.5f),ImDrawFlags_Closed);  // 外发光
+                    dl->AddPolyline(c4,4,IM_COL32(120,200,255,235),uiPx(2.4f),ImDrawFlags_Closed); // 主框
+                } else {
+                    dl->AddPolyline(c4,4,hovItem?IM_COL32(200,216,238,215):IM_COL32(160,175,195,115),
+                                    hovItem?uiPx(2.f):uiPx(1.5f),ImDrawFlags_Closed);
+                }
+                if(!focusItem&&!hovItem)continue;   // 句柄只画聚焦/悬停项
+                // ② 角句柄(等比缩放): TL(c4[0])/BR(c4[2])/BL(c4[3]); TR(c4[1])让位红叉
+                const float hs=uiPx(6.5f);
+                const ImVec2* cpos[3]={&c4[0],&c4[2],&c4[3]};
+                const int cedge[3]={5,10,9};
+                for(int k=0;k<3;k++){
+                    const bool hovH=hovE==cedge[k];
+                    dl->AddRectFilled(*cpos[k]-ImVec2(hs,hs),*cpos[k]+ImVec2(hs,hs),
+                                      hovH?IM_COL32(105,190,255,255):IM_COL32(255,255,255,235),
+                                      uiPx(2.f));
+                    dl->AddRect(*cpos[k]-ImVec2(hs,hs),*cpos[k]+ImVec2(hs,hs),
+                                IM_COL32(25,60,95,230),uiPx(2.f),uiPx(1.4f));
+                }
+                // ② 边中短杠(单向缩放): 顶/底=横杠(高), 左/右=竖杠(宽)
+                const float barHalf=uiPx(9.f),barThick=uiPx(2.3f);
+                const int ebit[4]={4,8,1,2};
+                const ImVec2 emid[4]={
+                    {(c4[0].x+c4[1].x)*0.5f,(c4[0].y+c4[1].y)*0.5f},   // 顶中
+                    {(c4[2].x+c4[3].x)*0.5f,(c4[2].y+c4[3].y)*0.5f},   // 底中
+                    {(c4[0].x+c4[3].x)*0.5f,(c4[0].y+c4[3].y)*0.5f},   // 左中
+                    {(c4[1].x+c4[2].x)*0.5f,(c4[1].y+c4[2].y)*0.5f}};  // 右中
+                for(int k=0;k<4;k++){
+                    const bool horiz=(k<2);   // 顶/底=横杠; 左/右=竖杠
+                    const ImVec2 ext=horiz?ImVec2(barHalf,barThick):ImVec2(barThick,barHalf);
+                    const bool hovH=hovE==ebit[k];
+                    dl->AddRectFilled(emid[k]-ext,emid[k]+ext,
+                                      hovH?IM_COL32(105,190,255,255):IM_COL32(255,255,255,225),
+                                      uiPx(1.6f));
+                    dl->AddRect(emid[k]-ext,emid[k]+ext,
+                                IM_COL32(25,60,95,230),uiPx(1.6f),uiPx(1.2f));
+                }
+                if(focusItem){
+                    // 红叉删除按钮(框外右上; 尺寸与 R6 命中口径共用 uiPx)
+                    const float bx=c4[1].x+uiPx(10.f),by=c4[1].y-uiPx(10.f);
+                    const float br=uiPx(9.f),xw=uiPx(4.5f);
+                    dl->AddRectFilled({bx-br,by-br},{bx+br,by+br},IM_COL32(46,46,54,235),uiPx(3.f));
+                    dl->AddLine({bx-xw,by-xw},{bx+xw,by+xw},IM_COL32(235,72,72,255),uiPx(2.f));
+                    dl->AddLine({bx-xw,by+xw},{bx+xw,by-xw},IM_COL32(235,72,72,255),uiPx(2.f));
                 }
             }
         }
