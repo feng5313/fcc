@@ -174,6 +174,20 @@
             velDes = lerp(velDes, sdir16 * maxSpeed * spdMul16, fishSteerW * 0.85);
             alignK = alignK * (1.0 + 5.0 * fishSteerW);
         }
+
+        // === 刚性稳定钳(显式欧拉) ===
+        // seek/hover均为∝速度力, 收敛速率 rate=(alignK+hoverTend*2)*massInv;
+        // 显式积分稳定域 rate·dt≤1, 超出则逐帧过冲=速度方向隔帧左右翻转,
+        // 朝向随之来回跳变。steer把alignK×(1+5w): 蜻蜓/豆娘(alignK=4,
+        // hoverTend=0.7, massInv=5)满舵rate=127/s, dt=16.7ms→λ=2.1失稳
+        // (其余物种alignK≤3.2/hover≈0不触发)。按dt折算上限留0.85余量。
+        float hoverK = hoverTend * 2.0 * massInv;
+        float stiffRate = alignK * massInv + hoverK;
+        if(dt > 1e-5 && stiffRate * dt > 0.85){
+            float kScale = 0.85 / (stiffRate * dt);
+            alignK *= kScale;
+            hoverK *= kScale;
+        }
         accel += (velDes - vel) * alignK * massInv;
 
         // === 翅膀拍动升力 ===
@@ -190,9 +204,9 @@
         accel.y += flapLift;
 
         // === 悬停倾向 (蜻蜓/豆娘) ===
-        if(hoverTend > 0.01){
-            // 把速度拉回零 → 定点悬停效果
-            accel -= vel * hoverTend * 2.0 * massInv;
+        if(hoverK > 0.01){
+            // 把速度拉回零 → 定点悬停效果(系数=稳定钳后的hoverK)
+            accel -= vel * hoverK;
         }
 
         // === 有机微扰 (低频蜿蜒, 只增加自然感不改变大方向) ===
@@ -250,7 +264,8 @@
         // 悬停稳态速度谱(#10887修复后): wander悬停衰减×0.25 + b3漂移仅低频
         //   阵风×0.18 → 稳态<15px/s(4K湍流满档<40) → trust≡0 → 朝向完全冻结;
         //   巡航(>90px/s) trust=1 全速追踪; 50~90 起飞/减速平滑过渡。
-        //   方向先经EMA滤波(τ=0.12s)再最短弧追踪(12rad/s) → 急转无跳变(90°/s绕圈滞后<0.8rad)。
+        //   方向先经EMA滤波(τ=0.13s, 权重×trust²)再最短弧追踪(26rad/s,
+        //   大角差高信任立即贴合) → VS直取本持久化朝向, 不再叠瞬时速度偏置。
         // 存储: yawCur=持久化朝向(angVel.w); EMA分量复用昆虫恒0的槽位:
         //   emaC=pitchVel(angVel.x, 昆虫pitch恒0), emaS=rollVel(rotation.w, 昆虫rollVel恒0)。
         {
@@ -263,13 +278,18 @@
             float trust = smoothstep(50.0, 90.0, spdH);
             if(trust > 0.001){
                 float yawRaw = atan2(-vel.x, -vel.z); // 与VS同基准: 头(-Z)对齐vel
-                float k = 1.0 - exp(-dt / 0.12);
+                // EMA权重×trust²(鸟同构): 近门限yawRaw噪声翻转把分量EMA塌缩到
+                // 对顶方向, 归一化放大残差=朝向随机跳变; 临界区强抑制更新。
+                float k = (1.0 - exp(-dt / 0.13)) * trust * trust;
                 emaC += (cos(yawRaw) - emaC) * k;
                 emaS += (sin(yawRaw) - emaS) * k;
                 float yawTgt = atan2(emaS, emaC);
                 float d = yawTgt - yawCur;
                 d = glslMod(d + 3.14159265, 6.2831853) - 3.14159265;  // 最短弧
-                yawCur += d * min(1.0, 12.0 * dt) * trust;
+                // 大角差(>45°)且高信任=立即贴合(头必跟速度); 小角差快速平滑
+                float kA = (abs(d) > 0.7853 && trust > 0.5) ? 1.0
+                                                            : min(1.0, 26.0 * dt);
+                yawCur += d * kA * trust;
                 yawCur = glslMod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
                 // 归一化EMA防长期漂移
                 float emaN = max(length(float2(emaC, emaS)), 1e-4);
@@ -281,28 +301,58 @@
             rollVel = emaS;
         }
 
-        // === Banking roll: 转弯倾斜 ===
-        // 原理: 向心力方向倾斜 = 转弯内侧
-        // 数据来源: vel.xy当前速度方向 vs 上一帧(近似用toTarget方向)
+        // === 俯仰EMA状态机(鸟同构) — pitch获得时间常数 ===
+        // VS原直取瞬时atan2(vy,|vxz|)×trust: 边界反弹vy翻号/wander垂直噪声/
+        // trust临界带通断全部1:1映射为俯仰跳变(违反飞行惯性)。EMA(τ≈0.33s,
+        // 大角差不对称快充τ≈0.1s)滤除高频噪声, 行为级俯冲拉起渐变跟随。
+        // 低速信任门与yaw状态机同参: 悬停俯仰目标锁零(身体水平)。
+        // 状态槽: base+26(extra2.z)编码=pitchEMA-4.0∈[-5.05,-2.95]恒<0;
+        // 出生清零(域外)→初值0平飞。槽位昆虫独占: 鱼/bird/器物/浮态写入均按
+        // 类型守卫, VS RGB8材质分支仅17/18。
         {
-            float bankFactor = 0.0;
+            float spdHP = length(vel.xz);
+            float pitTrust = smoothstep(50.0, 90.0, spdHP);
+            float rawP = p.extra2.z;
+            float pitchPrev = (rawP > -5.05 && rawP < -2.95) ? rawP + 4.0 : 0.0;
+            float pitchTgt = atan2(vel.y, max(spdHP, 1.0)) * pitTrust;
+            float kPit = (abs(pitchTgt - pitchPrev) > 0.12) ? 10.0 : 3.0;
+            pitchPrev += (pitchTgt - pitchPrev) * min(1.0, dt * kPit);
+            pitchPrev = clamp(pitchPrev, -1.05, 1.05);
+            // 软死区(0.57°~2.3°)灭EMA后残余微抖(平飞俯仰归零)
+            pitchPrev *= smoothstep(0.01, 0.04, abs(pitchPrev));
+            p.extra2.z = pitchPrev - 4.0;
+        }
+
+        // === Banking roll: 转弯倾斜 ===
+        // 原理: 向心力方向倾斜 = 转弯内侧; 源=vel.xy与toTarget.xy叉积。
+        // 旧硬门(spdXY>5 && dist>10)+瞬时叉积在临界区逐帧通断/翻号 =
+        // 机身±20°倾斜隔帧跳变, 故改软门(smoothstep)并EMA平滑(τ≈0.125s):
+        // 状态槽base+25(extra2.y)编码=bank+2.0∈[1.65,2.35], 出生清零=域外初值0。
+        {
+            float bankTgt = 0.0;
             float spdXY2 = length(vel.xy);
-            if(spdXY2 > 5.0 && distToTarget > 10.0){
-                // 幅度乘trust(与朝向状态机同参 smoothstep(50,90)) —
-                // 悬停时roll严格归0, 消除低速toTarget随机方向导致的banking噪声抖动
-                float2 vDir = vel.xy / spdXY2;
+            float gate = smoothstep(5.0, 25.0, spdXY2)
+                       * smoothstep(10.0, 30.0, distToTarget);
+            if(gate > 0.001){
+                float2 vDir = vel.xy / max(spdXY2, 1e-4);
                 float2 tDir = toTarget.xy / max(distToTarget, 1.0);
                 float crossV = vDir.x * tDir.y - vDir.y * tDir.x;  // >0左转, <0右转
-                float trust = smoothstep(50.0, 90.0, spdXY2);
-                bankFactor = clamp(crossV * 2.0, -0.35, 0.35) * trust;
+                // 幅度乘trust(与朝向状态机同参 smoothstep(50,90)) —
+                // 悬停时roll严格归0, 消除低速toTarget随机方向导致的banking噪声抖动
+                bankTgt = clamp(crossV * 2.0, -0.35, 0.35)
+                        * smoothstep(50.0, 90.0, spdXY2) * gate;
             }
-            // 蝶类叠加翅膀拍动摇摆 (甲虫isv==5除外: 鞘翅不振动, 笨重直线飞行)
-            // 同样乘trust — 悬停时无摇摆(真实悬停昆虫翅膀高频但身体平稳)
+            float rawB = p.extra2.y;
+            float bankPrev = (rawB > 1.65 && rawB < 2.35) ? rawB - 2.0 : 0.0;
+            bankPrev += (bankTgt - bankPrev) * min(1.0, dt * 8.0);
+            p.extra2.y = bankPrev + 2.0;
+            // 蝶类叠加翅膀拍动摇摆(高频动画分量, 不参与EMA平滑;
+            // 甲虫isv==5除外: 鞘翅不振动, 笨重直线飞行) — 同乘trust门
             if(isv <= 3 || isv == 4 || isv >= 8){
-                float spdF2 = smoothstep(50.0, 90.0, length(vel.xy));
-                bankFactor += sin(time * wingFreq * 0.5 + flapPhase) * 0.06 * spdF2;
+                bankPrev += sin(time * wingFreq * 0.5 + flapPhase) * 0.06
+                          * smoothstep(50.0, 90.0, spdXY2);
             }
-            roll = bankFactor;
+            roll = clamp(bankPrev, -0.6, 0.6);
         }
         // pitch=0! heading的pitch由VS从vel计算
         // CS的pitch变量必须清零, 否则发射初始值导致随机翻转!
