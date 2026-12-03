@@ -177,3 +177,26 @@ bool tipToastLinkClickHit(float mx, float my) {
     tipDismiss(h);
     return true;
 }
+
+// ---- (#2998) toast/hover 提示面板右上角红叉关闭按钮(单槽, 同链接范式) ----
+static TipCloseRect s_toastClose;    // 当前帧提示面板红叉矩形
+
+void tipToastCloseRectSet(const TipCloseRect& r) {
+    std::lock_guard<std::mutex> lk(s_mtx);
+    s_toastClose = r;
+}
+
+bool tipToastCloseHovered() {
+    std::lock_guard<std::mutex> lk(s_mtx);
+    return s_toastClose.valid && s_toastClose.hovered;
+}
+
+bool tipToastCloseClickHit(float mx, float my) {
+    std::lock_guard<std::mutex> lk(s_mtx);
+    if (!s_toastClose.valid) return false;
+    if (mx < s_toastClose.x1 || mx > s_toastClose.x2 ||
+        my < s_toastClose.y1 || my > s_toastClose.y2)
+        return false;
+    s_toastClose.valid = false;   // 即刻失效，防同一点击重复命中
+    return true;
+}

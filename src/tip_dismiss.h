@@ -85,3 +85,21 @@ bool tipToastLinkHovered();
 // WndProc WM_LBUTTONDOWN 调用：命中当前链接 → 屏蔽 + 清矩形 + 返回 true
 // （调用方吞掉消息，不落入 ImGui/底层 UI；调用方负责隐藏当前 toast）
 bool tipToastLinkClickHit(float mx, float my);
+
+// ---- (#2998) toast/hover 提示面板右上角红叉关闭按钮 ----
+// 单槽登记范式同 TipLinkRect（同一时刻仅当前显示的面板登记）：
+// renderer 每帧登记实测矩形 → WndProc WM_LBUTTONDOWN 命中 → 隐藏当前
+// 提示（调用方负责，未显示侧为无操作）+ 吞掉消息。
+struct TipCloseRect {
+    float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    bool valid = false;
+    bool hovered = false;   // 本帧鼠标是否悬停红叉（WM_SETCURSOR 手型用）
+};
+void tipToastCloseRectSet(const TipCloseRect& r);
+
+// 当前红叉是否被鼠标悬停（renderer 每帧写入的缓存，线程安全）
+bool tipToastCloseHovered();
+
+// WndProc WM_LBUTTONDOWN 调用：命中红叉 → 清矩形 + 返回 true
+// （调用方吞掉消息并隐藏当前提示面板）
+bool tipToastCloseClickHit(float mx, float my);

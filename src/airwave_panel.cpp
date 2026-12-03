@@ -10,6 +10,7 @@
 #include "config.h"
 #include "curve.h"
 #include "viewer.h"
+#include "settings_ui.h"   // settingsSave(#2998 closePanelUI配置置脏)
 #include "plugins/plugin_host.h"
 #include "plugins/fcc_plugin_api.h"
 #include "keybind_system.h"
@@ -27,6 +28,15 @@ namespace airwave {
 
 // J键刚打开面板标记 (重置跟随位置)
 bool g_airwavePanelJustOpened = false;
+
+// (#2998) 统一面板关闭入口 — Esc/退出热键(q)悬停关闭链接入(与其他owner面板
+// 同语义)。声浪面板经宿主ui_begin绘制(插件API回调表, 非直接ImGui::Begin),
+// 窗口名=译文+"###airwave"; 此前无owner关闭入口 → 悬停按键只拦截不关闭。
+bool isPanelOpenUI() { return g_config.airwavePanelOpen; }
+void closePanelUI() {
+    g_config.airwavePanelOpen = false;
+    settingsSave();   // 配置置脏(settingsTick节流落盘)
+}
 
 // ============================================================================
 // J键绑定: 切换声浪监控面板

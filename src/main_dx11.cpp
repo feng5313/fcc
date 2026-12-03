@@ -937,7 +937,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // 会隐藏OS光标(None) — 不强制则环(已抑制)与鼠标双双消失
         if (LOWORD(lParam) == HTCLIENT) {
             // (#2836) toast「不再提示」链接悬停手型（链接形式视觉反馈）
-            if (tipToastLinkHovered()) {
+            // (#2998) 右上角红叉关闭按钮悬停同为手型(可点击形式视觉反馈)
+            if (tipToastLinkHovered() || tipToastCloseHovered()) {
                 SetCursor(LoadCursor(nullptr, IDC_HAND));
                 return TRUE;
             }
@@ -985,6 +986,16 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // dismiss 对应文本；两种面板一并清理(未显示侧为无操作)。
         if (tipToastLinkClickHit((float)(short)LOWORD(lParam),
                                  (float)(short)HIWORD(lParam))) {
+            g_viewer.hideToast();
+            g_viewer.hideHoverTip();
+            g_viewer.needsUpdate = true;
+            return 0;
+        }
+        // (#2998) toast/hover提示面板右上角红叉命中: 隐藏当前提示(两通道
+        // 一并清理, 未显示侧为无操作 — 同链接命中范式), 消息就地吞掉
+        // (红叉在提示盒内, 必须前置于下方盒内拖动判定)。
+        if (tipToastCloseClickHit((float)(short)LOWORD(lParam),
+                                  (float)(short)HIWORD(lParam))) {
             g_viewer.hideToast();
             g_viewer.hideHoverTip();
             g_viewer.needsUpdate = true;

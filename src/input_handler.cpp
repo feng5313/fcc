@@ -9,6 +9,7 @@
 #include "hot_reload.h"      // requestForceScan (Ctrl+L强制扫描)
 #include "curve.h"
 #include "weather_system.h" // 天际线拖动 → weather 天际线参数 (#2131)
+#include "airwave.h"       // (#2998) 声浪面板统一关闭入口(悬停关闭链接入)
 #include "capture_recorder.h"  // #2304 截屏(FB)/录屏/面板
 #include "share_program.h"    // #2410 制作分享程序(Alt+S/远程action)
 #ifdef _WIN32
@@ -462,6 +463,126 @@ void consumeCloseImGuiPopupsRequest() {
   ImGui::ClosePopupsOverWindow(nullptr, true);
 }
 
+// ============================================================================
+// (#2998) 鼠标悬停 ImGui 面板/窗口 — Esc/退出热键(默认q) 优先关闭之
+// ============================================================================
+// 风主令: 鼠标位于某个 imgui 面板/窗口上时, 按Esc键/退出热键要优先关闭
+// 该面板, 而非直接退出 fcc。按悬停对象精准定位关闭(与 escCloseImGuiUI
+// 的键盘Esc关闭链互补, 后者不看鼠标):
+//   ① toast/hover提示面板(前景drawlist, 浮于所有窗口之上)在鼠标下→隐藏;
+//   ② 有专属关闭入口的面板(设置/物理参数/线框/天气/特效编辑/AI助手/
+//     截屏录屏…)→调其关闭函数, 只关悬停者;
+//   ③ 无关闭入口的面板(3D查看器调节面板/模型自选/截图工具条/插件面板/
+//     视频音乐控制条…)→悬停=用户正与UI交互, 仅拦截(不退出不关闭),
+//     面板由各自交互关闭(同escCloseImGuiUI③语义)。
+// 编辑器模式不参与: 编辑器骨架面板(工具/图层)常驻全屏, Esc/q的编辑器
+// 语义(#2906/#14777互斥链: requestExitEditor)不掺入悬停劫持。
+// 注: 窗口表为上一渲染帧状态(一帧滞后, 同anyPanelWindowOpen范式);
+// io.MousePos 由 WndProc 即时更新; 窗口名匹配走###稳定ID段或_()运行时
+// 译文(与各面板Begin标题同源同值, 语言切换自动一致)。
+static bool closeHoveredImGuiPanel() {
+  if (!GImGui || editor::isEditorActive())
+    return false;
+  // 弹窗族(右键菜单/下拉框)打开: 先关弹窗(分层关闭, 同Esc①语义;
+  // requestCloseImGuiPopups幂等, 帧内统一消费)
+  if (GImGui->OpenPopupStack.Size > 0) {
+    requestCloseImGuiPopups();
+    return true;
+  }
+  const ImVec2 mp = ImGui::GetIO().MousePos;
+  // ① toast/hover提示面板在鼠标下 → 关闭之(自带矩形为实测显示矩形)
+  if (g_toastRect.valid && !g_viewer.toastText.empty() &&
+      mp.x >= g_toastRect.x1 && mp.x <= g_toastRect.x2 &&
+      mp.y >= g_toastRect.y1 && mp.y <= g_toastRect.y2) {
+    g_viewer.hideToast();
+    return true;
+  }
+  if (g_hoverTipRect.valid && !g_viewer.hoverTipText.empty() &&
+      mp.x >= g_hoverTipRect.x1 && mp.x <= g_hoverTipRect.x2 &&
+      mp.y >= g_hoverTipRect.y1 && mp.y <= g_hoverTipRect.y2) {
+    g_viewer.hideHoverTip();
+    return true;
+  }
+  // ② 鼠标下最上层UI窗口(窗口表=提交序, 后者盖前者; 含vpanel/mpanel
+  // 控制条——悬停=与UI交互, 排除口径同 mouseOnAnyUiWindow)
+  const ImGuiWindow *hover = nullptr;
+  for (ImGuiWindow *w : GImGui->Windows) {
+    if (!w || !w->Active || w->Hidden)
+      continue;
+    if (w->Flags & ImGuiWindowFlags_ChildWindow)
+      continue;   // 子区域: 所属父窗口矩形已覆盖
+    if (w->Flags & ImGuiWindowFlags_Tooltip)
+      continue;   // hover瞬态提示, 不构成面板
+    const char *name = w->Name;
+    if (!name)
+      continue;
+    if (strcmp(name, "##fcc") == 0)
+      continue;   // 全屏主窗口 = 图片本体(退出判定的对象)
+    if (strcmp(name, "###PayBadgeWin") == 0)
+      continue;   // 右下角常驻徽章隐形热区(非交互面板)
+    if (strstr(name, "Raw GLFW events") != nullptr)
+      continue;   // 后端调试日志窗口
+    if (mp.x < w->Pos.x || mp.x > w->Pos.x + w->Size.x ||
+        mp.y < w->Pos.y || mp.y > w->Pos.y + w->Size.y)
+      continue;
+    hover = w;     // 保留最后命中(绘制序=顶层)
+  }
+  if (!hover)
+    return false;
+  const char *n = hover->Name;
+  // ③ 专属关闭入口: 精准关闭悬停者(owner状态守卫防一帧滞后误开)
+  if (strstr(n, "###SettingsWin")) {
+    if (isSettingsOpen()) closeSettings();
+    return true;
+  }
+  if (strstr(n, "###PhysicsParamsWin")) {
+    if (isPhysicsParamsOpen()) closePhysicsParams();
+    return true;
+  }
+  if (strstr(n, "###CurvePhysicsWin")) {
+    if (isCurvePhysicsOpen()) closeCurvePhysicsParams();
+    return true;
+  }
+  if (strstr(n, "###AssocPrompt")) {
+    if (isAssocPromptOpen()) closeAssocPrompt();
+    return true;
+  }
+  if (strstr(n, "###CrashReportWin")) {
+    if (crashrep::isCrashReportWindowOpen()) crashrep::closeCrashReportWindow();
+    return true;
+  }
+  if (strstr(n, "##weather")) {   // i18n六语言均保留##weather稳定ID段
+    if (weather::isPanelVisible()) weatherTogglePanel();
+    return true;
+  }
+  if (strcmp(n, "Performance") == 0) {   // 未翻译, 恒定名
+    if (isPerfPanelVisible()) setPerfPanelVisible(false);
+    return true;
+  }
+  if (strstr(n, _(u8"特效编辑"))) {
+    if (particles::g_particleUI && particles::g_particleUI->isPanelOpen())
+      particles::g_particleUI->toggleUI();
+    return true;
+  }
+  if (strstr(n, _("AI助手"))) {
+    llm::setChatWindowOpen(false);
+    return true;
+  }
+  if (strstr(n, _(u8"截屏录屏设置"))) {
+    if (capture::isPanelOpen()) capture::togglePanel();
+    return true;
+  }
+  // (#2998) 声浪/声场设置面板: 宿主ui_begin路径 → 窗口名=译文+"###airwave"
+  // (ui_begin把"##airwave"转成"###airwave"稳定ID段, 跨语言恒定匹配)
+  if (strstr(n, "###airwave")) {
+    if (airwave::isPanelOpenUI()) airwave::closePanelUI();
+    return true;
+  }
+  // ④ 无关闭入口(3D查看器调节面板/模型自选/截图工具条/插件面板/热重载
+  // 报错/退出确认/视频音乐控制条…): 悬停=用户在与UI交互 → 仅拦截退出
+  return true;
+}
+
 bool escCloseImGuiUI() {
   // ① ImGui弹窗族(含右键菜单): 输入线程仅读弹窗栈深度置请求, 帧内统一关闭;
   //    一次Esc清整个弹窗栈(菜单+子菜单/面板+其下拉框逐层关闭体验)
@@ -469,6 +590,10 @@ bool escCloseImGuiUI() {
     requestCloseImGuiPopups();
     return true;
   }
+  // ①.5 (#2998) 鼠标悬停的独立面板/提示框: Esc优先关闭悬停者(风主令);
+  //      鼠标不在面板上时仍走②owner链(键盘Esc不看鼠标的既有语义)
+  if (closeHoveredImGuiPanel())
+    return true;
   // ② owner面板: 各自专属关闭函数, 即时生效(同旧名单, 新面板补充于此)
   if (isCurvePhysicsOpen()) { closeCurvePhysicsParams(); return true; }
   if (isPhysicsParamsOpen()) { closePhysicsParams(); return true; }
@@ -482,6 +607,9 @@ bool escCloseImGuiUI() {
   if (weather::isPanelVisible()) { weatherTogglePanel(); return true; }
   if (isPerfPanelVisible()) { setPerfPanelVisible(false); return true; }
   if (capture::isPanelOpen()) { capture::togglePanel(); return true; }  // #10879
+  // (#2998) 声浪/声场设置面板: 宿主ui_begin路径(非直接ImGui::Begin)的
+  // 内置面板, 此前不在owner链 — 统一补齐(键盘Esc同其他owner面板关闭之)
+  if (airwave::isPanelOpenUI()) { airwave::closePanelUI(); return true; }
   // ③ 其余独立面板(AI助手/3D查看器/截屏工具/插件面板…): 无统一关闭入口,
   //    保持"打开期间Esc不退出"(与旧行为一致), 由各自交互关闭
   if (anyPanelWindowOpen()) return true;
@@ -653,6 +781,9 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     break;
   }
   case GLFW_KEY_Q:
+    // (#2998) 鼠标悬停ImGui面板/窗口 → 优先关闭之(而非直接退出)
+    if (closeHoveredImGuiPanel())
+      break;
     if (!g_noExit && requestAppExitConfirm())
       v.shouldExit = true;
     break;
@@ -1485,6 +1616,13 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
         // Q 等其它 exit 绑定仍应直接退出程序。
         if (v.pluginFullscreenUI && glfwKey == GLFW_KEY_ESCAPE) {
           popupClosedThisKey = true;
+          return;   // 单动作粒度=函数返回
+        }
+        // (#2998) 鼠标悬停 ImGui 面板/窗口/提示框上 → 优先关闭之(而非退出
+        // 程序)。退出热键(默认q)无close_popup前置(Esc走escCloseImGuiUI
+        // 悬停关闭链, popupClosedThisKey=true已挡住本分支), 在此统一拦截。
+        if (closeHoveredImGuiPanel()) {
+          popupClosedThisKey = true;   // 同键其余退出动作让位(#2220口径)
           return;   // 单动作粒度=函数返回
         }
         if (!g_noExit) {
@@ -2471,6 +2609,10 @@ static void processKeyboard(double curTime) {
           escCloseImGuiUI();   // #2220统一关闭链(此处必然命中owner面板分支)
           break;
         }
+        // (#2998) 退出热键: 鼠标悬停ImGui面板/窗口 → 优先关闭之 — 弹窗
+        // 打开期q本被吞(无响应), 悬停面板时升级为关闭该面板
+        if (has("exit") && closeHoveredImGuiPanel())
+          break;
         // 设置 / 键鼠设置：只开关设置窗，不误关物理参数窗
         if (has("toggle_settings")) {
           if (isSettingsOpen())

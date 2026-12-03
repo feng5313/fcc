@@ -2489,6 +2489,39 @@ static void drawTipPanel(const std::string& text, float anchorX, float anchorY,
     tlr.hovered = linkHov;
     tlr.hash = tipHash;   // (#2893) 身份=showToast时计算(稳定tipKey/全文), 与过滤/登记一致
     tipToastLinkRectSet(tlr);
+    // (#2998) 右上角红叉关闭按钮 — 点击隐藏当前提示面板(WndProc命中→
+    // hideToast/hideHoverTip+吞消息, 两通道一并清理)。样式同图片右上角
+    // 关闭钮(renderer图片角按钮): 红✕悬停加亮+半透明白底。按钮置于右上角
+    // 内边距区(水平padX=24), 边长随字号16~20(4K屏可见), 不压正文(正文
+    // 右缘=boxW-24, 按钮右缘=boxW-2)。
+    {
+        const float bs = std::min(std::max(16.0f, toastFs * 1.25f), 20.0f);
+        const float bxm = 2.0f;
+        const float x1 = tp.x + boxW - bs - bxm, y1 = tp.y + bxm;
+        const float x2 = x1 + bs, y2 = y1 + bs;
+        const ImVec2 xmp = ImGui::GetIO().MousePos;
+        const bool xHov = (xmp.x >= x1 && xmp.x <= x2 &&
+                           xmp.y >= y1 && xmp.y <= y2);
+        if (xHov) {
+            fgdl->AddRectFilled(ImVec2(x1, y1), ImVec2(x2, y2),
+                                IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
+        }
+        ImU32 xCol = xHov ? IM_COL32(255, 110, 110, (int)(255 * alpha))
+                          : IM_COL32(220, 90, 90, (int)(230 * alpha));
+        const float inset = bs * 0.28f;
+        const float tk = std::max(1.5f, bs * 0.09f);
+        fgdl->AddLine(ImVec2(x1 + inset, y1 + inset),
+                      ImVec2(x2 - inset, y2 - inset), xCol, tk);
+        fgdl->AddLine(ImVec2(x2 - inset, y1 + inset),
+                      ImVec2(x1 + inset, y2 - inset), xCol, tk);
+        // 登记红叉矩形 — WndProc WM_LBUTTONDOWN 命中→隐藏提示(吞消息)
+        TipCloseRect tcr;
+        tcr.x1 = x1; tcr.y1 = y1;
+        tcr.x2 = x2; tcr.y2 = y2;
+        tcr.valid = true;
+        tcr.hovered = xHov;
+        tipToastCloseRectSet(tcr);
+    }
 }
 
 void renderFrame() {
@@ -3669,6 +3702,7 @@ void renderFrame() {
         // (#2836) 同步失效「不再提示」链接命中区
         TipLinkRect inv;             // 默认 valid=false
         tipToastLinkRectSet(inv);
+        tipToastCloseRectSet(TipCloseRect());   // (#2998) 红叉命中区同步失效
     }
 
     // (#2876) hover 提示过期清理 — 同 toast 语义(定时到+无挽留→消失)。
@@ -3686,6 +3720,7 @@ void renderFrame() {
         if (!toastVisible) {
             TipLinkRect inv;          // 默认 valid=false
             tipToastLinkRectSet(inv);
+            tipToastCloseRectSet(TipCloseRect());   // (#2998) 红叉命中区同步失效
         }
     }
 

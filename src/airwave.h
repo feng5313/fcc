@@ -245,6 +245,13 @@ extern AirWaveSystem g_airwave;
 // J键刚打开面板标记 (airwave_panel.cpp 定义; frameUpdateAirwave 检测面板打开边沿)
 extern bool g_airwavePanelJustOpened;
 
+// (#2998) 统一面板关闭入口 — Esc/退出热键(q)悬停关闭链与其他owner面板同语义。
+// 面板走宿主ui_begin路径(插件API回调表, 非直接ImGui::Begin), 此前无owner关闭
+// 入口(#2220关闭链/悬停白名单均缺) → 按键悬停其上只拦截不关闭。状态权威=
+// g_config.airwavePanelOpen; closePanelUI置脏落盘(settingsTick节流)。
+bool isPanelOpenUI();
+void closePanelUI();
+
 // ---- 主体接入接口 (main_dx11 / renderer 调用) ----
 
 // 每帧更新声浪系统 (参数同步 + 固定步进 update + 声场冲击分发)

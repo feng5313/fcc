@@ -531,6 +531,7 @@ struct ViewerState {
         // (#2836) 同步失效「不再提示」链接命中区
         TipLinkRect inv;             // 默认 valid=false
         tipToastLinkRectSet(inv);
+        tipToastCloseRectSet(TipCloseRect());   // (#2998) 红叉命中区同步失效
     }
 
     // 立即隐藏当前toast(如控制点悬浮提示被实际操作取代时, #2632)
@@ -542,6 +543,7 @@ struct ViewerState {
         // (#2836) 同步失效「不再提示」链接命中区（toast已隐藏，防幽灵命中）
         TipLinkRect inv;             // 默认 valid=false
         tipToastLinkRectSet(inv);
+        tipToastCloseRectSet(TipCloseRect());   // (#2998) 红叉命中区同步失效
     }
 
     void showInfoBar() {
