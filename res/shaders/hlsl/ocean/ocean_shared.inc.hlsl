@@ -774,8 +774,8 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
         float2 ovSz = max(partSize, float2(1.0, 1.0));
         float2 puvA = (imageUVToScreenUV(iuv) * screenSize - partOrig) / ovSz;
         if (puvA.x > 0.0 && puvA.x < 1.0 && puvA.y > 0.0 && puvA.y < 1.0) {
-            float2 eN = float2(4.0, 4.0) / ovSz;    // 紧贴水线(4px)
-            float2 eF = float2(13.0, 13.0) / ovSz;  // 外围沫晕(13px)
+            float2 eN = float2(5.0, 5.0) / ovSz;    // 紧贴水线(5px)
+            float2 eF = float2(18.0, 18.0) / ovSz;  // 外围沫晕(18px)
             float aC = partAboveTex.Sample(samp, puvA).a;
             float occN = 0.0, occF = 0.0, upN = 0.0, dnN = 0.0;
             for (int di = 0; di < 4; di++) {
@@ -785,8 +785,8 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                 occF = max(occF, partAboveTex.Sample(samp, puvA + d * eF).a);
                 if (d.y < 0.0) upN = an; else if (d.y > 0.0) dnN = an;
             }
-            // 环带: 本像素是水面(未被物体覆盖), 紧邻占用强 / 远占用弱
-            float band = max(saturate(occN - aC), 0.5 * saturate(occF - aC));
+            // 环带: 本像素是水面(未被物体覆盖), 紧邻占用强 / 外围沫晕衰减
+            float band = max(saturate(occN - aC), 0.7 * saturate(occF - aC));
             // 厚度门: 水线上方占用向上延续(船体高出水面); 竖直雨丝下方亦占用→归零
             float thick = saturate(0.55 * upN + 0.75 * max(upN, occF));
             // 贯穿门: 同位置折射层有吃水段 → 物体确实穿过水面(飞鸟无沫/鱼无沫)
@@ -796,10 +796,12 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                         * saturate(1.0 - 0.85 * dnN) * (1.0 - aC);
         }
     }
-    // 海沫成形: 既有 fbm 破碎场(随风漂移)+斑块场 → 离散沫斑, 不是连续白线
-    float frothI = smoothstep(0.12, 0.60, 0.5 + foamEdgeN + 0.20 * iPatch);
+    // 海沫成形: 既有 fbm 破碎场(随风漂移)+斑块场 → 离散沫斑, 不是连续白线;
+    // 0.15 保底: 水线带恒有沫(可识别), fbm 只调制斑块疏密与浓淡
+    float frothI = 0.15 + 0.85 * smoothstep(0.10, 0.55,
+                                            0.5 + foamEdgeN + 0.20 * iPatch);
     float foam = saturate(crest + rainFoam
-                          + contactFoam * frothI * foamK * 2.4);
+                          + contactFoam * frothI * foamK * 3.2);
     foam *= crestFade;
 
     // ── 合成 (线性) ──

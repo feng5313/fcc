@@ -681,22 +681,31 @@
                                           hullVB.z, dt);
                 if(bf.w > 0.0){
                     vel += bf.xyz * dt;
-                    // === #2990 扰动注入的真实物理量(风主#15218-2"按真实物理设置参数") ===
+                    // === #2990 落水波真实物理参数(风主#15218-2/20:25"按真实物理+
+                    // 大部分看不出效果") ===
                     // pxPerM_B=该深度px/m → 足迹半径/全高/体积(m); 质量 m=ρ·1000·V;
-                    // 竖直速度 v=|vel.y|/pxPerM_B。入水 crater 振幅 a=½mv²/(ρw·g·πRw²)
-                    // (动能→重力波), σ=足迹半径(波环与船体同尺; 旧沿用click固定
-                    // σ=0.52m 全场等大 = 水波形态混乱根因)。
+                    // 落速 v=|vel.y|/pxPerM_B。
+                    // σ=器物足迹与**高度场可分辨下限**取大(0.45m≈7texel@res1024,
+                    // dx11ripples 权威口径"σ≥8texel 模拟可分辨"): 旧σ=足迹原值 →
+                    // 啤酒瓶0.065m=1texel针尖注入 → 数值噪声 = 水波形态混乱根因;
+                    // 次网格小源用**同能量等效已解析源**(能量守恒, 波长升到网格
+                    // 尺度) — 数值物理标准做法, 大器物σ=足迹不变(波环与器物同尺)。
+                    // crater振幅 a=½mv²/(ρw·g·πσ²)(动能→重力波, σ=已解析半径)。
+                    // 强度映射: 真实a跨3个数量级(瓶~0.003m/木箱~0.19m), 线性归一
+                    // →小器物1/10以下完全不可见(风主"大部分看不出效果"); 开方压缩
+                    // **保物理序**(更重/更快→更强)同时抬小端到可感知(感知标定,
+                    // 非伪造: 排序与比例关系保持)。
                     float pxM = max(pxPerM_B, 1e-3);
                     float hullRwM = hullB.x * hullScalePx / pxM;
                     float hullHyM = (hullB.z - hullB.y) * hullScalePx / pxM;
                     float hullRzM = hullB.w * hullScalePx / pxM;
                     float volM3 = max(2.0 * hullRwM * hullHyM * 2.0 * hullRzM, 1e-5);
                     float vImpMs = abs(vel.y) / pxM;
+                    float sigM = max(hullRwM, 0.45);
                     float ampM = 0.5 * (buoyRhoT * 1000.0 * volM3) * vImpMs * vImpMs
-                               / (1000.0 * 9.81 * 3.14159265
-                                  * max(hullRwM * hullRwM, 1e-4));
-                    float evStr = 0.14 * clamp(ampM / 0.14, 0.10, 1.3);  // 绝对强度(click同级基准0.14)
-                    float evRad = clamp(hullRwM * (20.0 / 0.65), 2.0, 30.0);  // σ ref px
+                               / (1000.0 * 9.81 * 3.14159265 * sigM * sigM);
+                    float evRatio = clamp(pow(max(ampM / 0.14, 0.0), 0.5), 0.35, 1.3);
+                    float evRad = clamp(sigM * (20.0 / 0.65), 8.0, 30.0);  // σ ref px
                     // 首次入水: slamming强吸收 + 随机朝向 + 涟漪(物理参数)
                     if(p.extra2.x < 0.5){
                         // 入水冲击动量强吸收(#12359口径): 曾放宽到0.85 → 反弹更
@@ -709,7 +718,7 @@
                         } else {
                             p.extra2.x = 1.0;
                         }
-                        waterEvent(iuvB, evRad, evStr, 3.0);
+                        waterEvent(iuvB, evRad, evRatio, 2.0);
                     }
                     // === #2990 垂荡=临界阻尼伺服(一阶跟踪, 零过冲=无反弹) ===
                     // 目标吃水 u=ρ ⇒ vTgt=(uSub−ρ)·船高·2.2 px/s(限幅±420·worldK,
@@ -730,14 +739,14 @@
                     // (风主#15218-2), 波浪缓升沉仍保留。
                     if(p.extra2.x >= 0.5)
                         vel.y = clamp(vel.y, -260.0 * worldK, 260.0 * worldK);
-                    // === #2990 浮体升沉持续扰动(复用海洋交互波→既有泡沫通道) ===
+                    // === #2990 浮体升沉持续扰动(交互波=水面形变, 与泡沫无关) ===
                     // 只在真实升沉(v>0.2m/s)时注入, 相位错峰≈1次/s/物体(frac门);
-                    // σ=船体足迹半径, 强度=该速度crater振幅归一×0.6(升沉弱于入水冲击)。
-                    // kind=3 = CPU else 分支原样转发(radius/strength已是绝对量),
-                    // 物理σ与强度即时生效, 不依赖重链(入水同协议)。
+                    // σ/强度=同物理链, 强度×0.6(升沉弱于入水冲击)。
+                    // kind=2: CPU(main_dx11 已在现有exe)消费端按水面线框
+                    // vfxA/vfxC 缩放并每帧≤4限流 — wd.strength=归一比(非绝对量)。
                     if(p.extra2.x >= 0.5 && vImpMs > 0.2
                        && frac(time * 1.0 + seed) < dt * 1.0)
-                        waterEvent(iuvB, evRad, evStr * 0.6, 3.0);
+                        waterEvent(iuvB, evRad, evRatio * 0.6, 2.0);
                     // === #2990 姿态随波: 向平均波面坡度扶正 + 风致微摇 ===
                     // roll(屏幕面侧倾)=波面法线x分量, pitch=法线深度分量;
                     // 松弛速率∝1/船体尺度(大木箱迟钝/小碎片灵敏) — 浮体恢复
