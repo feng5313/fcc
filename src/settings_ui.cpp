@@ -5203,6 +5203,13 @@ void renderSettingsWindow() {
           g_config.themeBgA = 255;
           g_config.themeTextR = g_config.themeTextG = g_config.themeTextB = 255;
           g_config.themeTextA = 255;
+          // (#3007 msg#15289) 强调色一并归位默认亮蓝：特色主题按钮会改强调色,
+          // 切回黑/白主题时必须一并复原, 否则残留特色强调色。
+          FccConfig d{};
+          g_config.themeAccentR = d.themeAccentR;
+          g_config.themeAccentG = d.themeAccentG;
+          g_config.themeAccentB = d.themeAccentB;
+          g_config.themeAccentA = d.themeAccentA;
           s_configDirty = true;
         }
         ImGui::PopStyleVar();
@@ -5219,10 +5226,67 @@ void renderSettingsWindow() {
           g_config.themeBgA = 255;
           g_config.themeTextR = g_config.themeTextG = g_config.themeTextB = 0;
           g_config.themeTextA = 255;
+          // (#3007 msg#15289) 强调色一并归位默认亮蓝（同上黑色主题按钮）
+          FccConfig d{};
+          g_config.themeAccentR = d.themeAccentR;
+          g_config.themeAccentG = d.themeAccentG;
+          g_config.themeAccentB = d.themeAccentB;
+          g_config.themeAccentA = d.themeAccentA;
           s_configDirty = true;
         }
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(5);
+
+        // (#3007) 特色主题预设（白色主题右侧）：底色/文字/强调三色一并写入。
+        // 按钮同样是主题预览(底色=主题底色, 文字=主题文字色)，悬停/按下按底色
+        // 明暗微调(浅底压暗、深底提亮，与上方黑/白钮同公式)。ImGui 不自动换行，
+        // 故按剩余宽度流式排布：放不下则换行，避免窄面板下按钮被裁掉。
+        // 底色取极端明暗档(msg#15286 两轮「浅色不够浅/深色不够深」)，秘境底色按
+        // 风主指定 #3A0D3F(msg#15290: 须深紫而非深蓝)；浅绿/浅黄亮度≈0.97。
+        struct FeatureTheme {
+          const char* name;          // i18n key
+          int bgR, bgG, bgB;         // 背景色
+          int txR, txG, txB;         // 文字色
+          int acR, acG, acB;         // 强调色
+        };
+        const FeatureTheme kFeatures[] = {
+            {_("秘境主题"), 0x3A, 0x0D, 0x3F, 0xD3, 0xF6, 0xB6, 0x4A, 0x9D, 0xF5},
+            {_("清新主题"), 0xF4, 0xFB, 0xE8, 0x00, 0x00, 0x00, 0x33, 0x92, 0x41},
+            {_("暮色主题"), 0xFF, 0xFB, 0xEC, 0x00, 0x00, 0x00, 0xE8, 0x7D, 0x28},
+        };
+        auto mixC = [](const ImVec4& a, const ImVec4& b, float t) {
+          return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, 1.0f);
+        };
+        for (const FeatureTheme& t : kFeatures) {
+          const char* label = _(t.name);
+          const ImVec4 bg(t.bgR / 255.0f, t.bgG / 255.0f, t.bgB / 255.0f, 1.0f);
+          const float lum = 0.299f * bg.x + 0.587f * bg.y + 0.114f * bg.z;
+          const ImVec4 tint = (lum > 0.5f) ? ImVec4(0, 0, 0, 1) : ImVec4(1, 1, 1, 1);
+          const float kHov = (lum > 0.5f) ? 0.14f : 0.25f;
+          const float kAct = (lum > 0.5f) ? 0.28f : 0.38f;
+          float btnW = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f + 2.0f;
+          if (ImGui::GetContentRegionAvail().x < btnW + 20.0f)
+            ImGui::NewLine();
+          else
+            ImGui::SameLine(0, 20.0f);
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(t.txR / 255.0f, t.txG / 255.0f, t.txB / 255.0f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_Button, bg);
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mixC(bg, tint, kHov));
+          ImGui::PushStyleColor(ImGuiCol_ButtonActive, mixC(bg, tint, kAct));
+          ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.5f, 0.5f, 0.5f, 1.0f));
+          ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+          if (ImGui::Button(label)) {
+            g_config.themeBgR = t.bgR; g_config.themeBgG = t.bgG; g_config.themeBgB = t.bgB;
+            g_config.themeBgA = 255;
+            g_config.themeTextR = t.txR; g_config.themeTextG = t.txG; g_config.themeTextB = t.txB;
+            g_config.themeTextA = 255;
+            g_config.themeAccentR = t.acR; g_config.themeAccentG = t.acG; g_config.themeAccentB = t.acB;
+            g_config.themeAccentA = 255;
+            s_configDirty = true;
+          }
+          ImGui::PopStyleVar();
+          ImGui::PopStyleColor(5);
+        }
       }
       {
         // 统一使用 ColorPopupButton4 (与粒子面板完全一致的 HSV色轮+AlphaBar)
