@@ -18,6 +18,7 @@
 #include "i18n.h"
 #include "keybind_system.h"
 #include "fcc_version.h"
+#include "settings_ui.h"    // openSettingsToAbout: 面板应用名+版本点击入口
 #include "font_registry.h"
 #include "text_encoding.h"   // CUE/LRC 编码自动检测（系统ANSI+UTF-8）
 #include "plugins/plugin_host.h"
@@ -937,9 +938,21 @@ bool renderMusicControlPanel() {
     bool showList    = elems[11].show;
     bool showPlay    = elems[13].show;
 
-    // ── 绘制应用名+版本号 ──
+    // ── 应用名+版本号（点击→设置「关于」页，与信息栏 #10882 同源）──
     if(showAppName) {
         float appY = btnY + btnS * 0.5f;
+        float appHitW = appNameW + appGap + appVerW; // 命中宽=实际文本宽(不含尾部留白)
+        ImVec2 curSave = ImGui::GetCursorPos();
+        ImRect abb({appX,btnY},{appX+appHitW,btnY+btnS});
+        ImGui::ItemSize({appHitW,btnS},0);
+        ImGuiID aboutId = ImGui::GetID("##mapp_about");
+        if(ImGui::ItemAdd(abb,aboutId)){
+            bool ahov,aheld;
+            bool aclick=ImGui::ButtonBehavior(abb,aboutId,&ahov,&aheld);
+            if(ahov) dl->AddRectFilled(abb.Min,abb.Max,IM_COL32(255,255,255,(int)(40*alpha)),3.0f);
+            if(aclick){ openSettingsToAbout(); v.needsUpdate=true; setPanelResident(v); }
+        }
+        ImGui::SetCursorPos(curSave);
         ImGui::PushFont(nullptr, fontApp);
         float appNameH = ImGui::CalcTextSize(appName).y;
         dl->AddText(ImGui::GetFont(), fontApp, {appX, appY - appNameH * 0.5f}, IM_COL32(60, 165, 60, a), appName);

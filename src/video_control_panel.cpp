@@ -22,6 +22,7 @@
 #include "webm_player.h"           // WebM(AV1)动画播放控制
 #include "fbx_player.h"           // FBX 骨骼动画播放控制
 #include "ui_theme.h"             // 媒体面板主题色
+#include "settings_ui.h"          // openSettingsToAbout: 面板应用名+版本点击入口
 #include "ui_slider.h"            // 统一滑条控件(#2679): 微调步进=10幂 + 数值归整到步进倍数
 
 #include "imgui.h"
@@ -904,9 +905,21 @@ bool renderVideoControlPanel() {
     bool showSub=elems[9].show, showAud=elems[10].show, showCh=elems[11].show;
     bool showPlay=elems[13].show;
 
-    // ── 绘制应用名+版本号 ──
+    // ── 应用名+版本号（点击→设置「关于」页，与信息栏 #10882 同源）──
     if(showAppName) {
         float appY = btnY + btnS * 0.5f;
+        float appHitW = appNameW + appGap + appVerW; // 命中宽=实际文本宽(不含尾部留白)
+        ImVec2 curSave = ImGui::GetCursorPos();
+        ImRect abb({appX,btnY},{appX+appHitW,btnY+btnS});
+        ImGui::ItemSize({appHitW,btnS},0);
+        ImGuiID aboutId = ImGui::GetID("##vapp_about");
+        if(ImGui::ItemAdd(abb,aboutId)){
+            bool ahov,aheld;
+            bool aclick=ImGui::ButtonBehavior(abb,aboutId,&ahov,&aheld);
+            if(ahov) dl->AddRectFilled(abb.Min,abb.Max,IM_COL32(255,255,255,(int)(40*alpha)),3.0f);
+            if(aclick){ openSettingsToAbout(); v.needsUpdate=true; setPanelResident(v); }
+        }
+        ImGui::SetCursorPos(curSave);
         ImGui::PushFont(nullptr, fontApp);
         float appNameH = ImGui::CalcTextSize(appName).y;
         dl->AddText(ImGui::GetFont(), fontApp, {appX, appY-appNameH*0.5f}, IM_COL32(60,165,60,a), appName);
