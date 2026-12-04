@@ -23,6 +23,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "settings_ui.h"
 #include "self_installer.h"  // g_installerMode: 安装程序版特效文字不可点(#10892)
 #include "input_handler.h"     // consumeCloseImGuiPopupsRequest (#2220 Esc关闭链)
+#include "input_core.h"        // (#3049) 统一事件系统: 鼠标键电平单一真值
 #include "llm/llm_ui.h"       // AI助手窗口(L键)
 #include "cursor_cross.h"    // 十字定位光标渲染(#2299)
 #include "i18n.h"
@@ -82,7 +83,10 @@ using namespace fcc;
 
 #include "pay/pay_stub.h" // 付费角标/对话框每帧挂载点（实现位于密文模块）
 #include "ext_pay.h"      // 插件/扩展付费对话框每帧渲染（插件单独收费）
-#include "fcp_password_ui.h"   // (#3038) fcc加密密码模态框每帧渲染(任意模式)
+#include "fcp_password_ui.h"   // (#3038) fcc加密密码框每帧渲染(任意模式)
+#include "fcp_crypto.h"       // (#3036) needsPassword — 弹框取消后锁定档提示层
+#include "image_list.h"       // (#3036) splitSourcePageKey — 提示层档路径拆分
+#include "ui_theme.h"         // (#3036) mp系色+uiPx — 提示层fcc面板风格
 #include "updater.h"      // 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
 #include "crash_report.h"  // 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
 #include "hot_reload_error.h"  // 热重载报错独立窗口渲染
@@ -2694,9 +2698,9 @@ void renderFrame() {
     // (拖动语义)当残留清除 — #2951会话期注入序列独占io, 与uia同语义。
     // 会话超时后恢复校正 = 注入序列漏UP时残留按住态自愈(#2220原设计)。
     if (!uia::injectingMouse() && !editor::rpcInputSessionActive()) {
-        bool physL = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        bool physR = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-        bool physM = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+        bool physL = inputcore::mouseDown(VK_LBUTTON);   // (#3049) 统一核心电平
+        bool physR = inputcore::mouseDown(VK_RBUTTON);
+        bool physM = inputcore::mouseDown(VK_MBUTTON);
         if (io.MouseDown[0] && !physL) io.AddMouseButtonEvent(0, false);
         if (io.MouseDown[1] && !physR) io.AddMouseButtonEvent(1, false);
         if (io.MouseDown[2] && !physM) io.AddMouseButtonEvent(2, false);
@@ -4025,6 +4029,53 @@ void renderFrame() {
     if (fcpui::renderPwdDialog() && !editor::isEditorActive()) {
         int curIdx = g_viewer.images.currentIndex();
         showImage(curIdx);
+    }
+
+    // (#3036风主令) 弹框关闭(Esc/取消)后: 列表当前项仍锁定 → 常驻可交互提示层
+    // (替代旧黑屏挂起吞输入): 有内容帧=窗口正常呈现不卡死; 点击重开密码框
+    // (不自动重弹防死循环); 导航键切其他图时索引变化提示层自动跟新/消退。
+    if (!fcpui::pwdDialogActive() && !editor::isEditorActive()) {
+        int ci = g_viewer.images.currentIndex();
+        if (ci >= 0 && ci < (int)g_viewer.images.size()) {
+            std::string src = g_viewer.images.source(ci);
+            std::string docPath; int pgKey = -1;
+            splitSourcePageKey(src, docPath, pgKey);
+            if (!docPath.empty() && fcp::crypto::needsPassword(docPath)) {
+                const char* p = docPath.c_str();
+                const char* base = p;
+                for (const char* q = p; *q; ++q)
+                    if (*q == '/' || *q == '\\') base = q + 1;
+                const float hw = std::clamp(ImGui::GetIO().DisplaySize.x * 0.22f,
+                                            uiPx(260.0f), uiPx(420.0f));
+                ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+                ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+                ImGui::SetNextWindowSize(ImVec2(hw, 0.0f), ImGuiCond_Appearing);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, uiPx(9.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(uiPx(16.0f), uiPx(14.0f)));
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(mpPopupBg(226)));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(mpPopupBorder(215)));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(mpText(232)));
+                ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImGui::ColorConvertU32ToFloat4(mpTextDim2(228)));
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(mpBtn(232)));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(mpBtnHovered(232)));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(mpBtnActive(232)));
+                ImGuiWindowFlags hf = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoFocusOnAppearing;
+                ImGui::Begin("##fcc_pwd_hint", nullptr, hf);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(mpTextHi(255)), "%s", _("已加密"));
+                if (*base) ImGui::TextDisabled("%s", base);
+                if (ImGui::Button(_("输入密码"), ImVec2(-1.0f, uiPx(34.0f)))) {
+                    fcpui::openPwdDialog(docPath, _("打开加密的fcc文件"), 0,
+                                         fcpui::PwdMode::Unlock);
+                }
+                ImGui::TextDisabled("%s", _("点击输入密码解锁，方向键可切换其他图片"));
+                ImGui::End();
+                ImGui::PopStyleColor(7);
+                ImGui::PopStyleVar(3);
+            }
+        }
     }
 
     g_rfStage = "rf.tick";

@@ -1314,9 +1314,9 @@
     "选择按键:": "Sélectionner touche:",
     "选择颜色": "Sélectionner couleur",
     "透明度": "Opacité",
-  "压感控制大小": "Pression → taille",
-  "压感控制不透明度": "Pression → opacité",
-  "仅压感笔生效(触摸/鼠标为满压)": "Stylet uniquement (tactile/souris = pleine pression)",
+    "压感控制大小": "Pression → taille",
+    "压感控制不透明度": "Pression → opacité",
+    "仅压感笔生效(触摸/鼠标为满压)": "Stylet uniquement (tactile/souris = pleine pression)",
     "锁定": "Verrouillé",
     "锐化": "Netteté",
     "锐化量": "Quantité de netteté",
@@ -2064,7 +2064,6 @@
     "拖动调节天际线": "Faites glisser pour ajuster l'horizon",
     "白云": "Nuage blanc",
     "乌云": "Nuage sombre",
-    "蒸汽": "Vapeur",
     "雾气": "Brume",
     "毒气": "Gaz toxique",
     "热汽": "Vapeur chaude",
@@ -2107,6 +2106,9 @@
     " 垂直翻转": " miroir-V",
     "偏移 X": "Décalage X",
     "偏移 Y": "Décalage Y",
-    "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Décalage : translation supplémentaire du calque dans un espace de composition plus grand (pixels)\nDes calques à décalages différents peuvent composer une image plus grande ; sélectionner une ligne de groupe déplace tous ses calques enfants"
+    "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Décalage : translation supplémentaire du calque dans un espace de composition plus grand (pixels)\nDes calques à décalages différents peuvent composer une image plus grande ; sélectionner une ligne de groupe déplace tous ses calques enfants",
+    "已加密": "Chiffré",
+    "输入密码": "Saisir le mot de passe",
+    "点击输入密码解锁，方向键可切换其他图片": "Cliquez pour saisir le mot de passe ; les flèches naviguent entre les images"
   }
 }

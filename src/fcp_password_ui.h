@@ -27,4 +27,8 @@ bool pwdDialogActive();
 // (okPending 消费; 调用方重试 showImage/编辑器载入/UI刷新)。
 bool renderPwdDialog();
 
+// (#3036) 一次性读取"用户取消了弹框(Esc/取消按钮)"标志 — renderer 据此
+// 进入锁定档提示层(不重弹弹框防死循环, 点击提示层重开)。
+bool pwdDialogJustCancelled();
+
 }  // namespace fcpui

@@ -1306,9 +1306,9 @@
     "选择": "Select",
     "选择按键:": "Select Key:",
     "透明度": "Opacity",
-  "压感控制大小": "Pressure → Size",
-  "压感控制不透明度": "Pressure → Opacity",
-  "仅压感笔生效(触摸/鼠标为满压)": "Pen only (touch/mouse = full pressure)",
+    "压感控制大小": "Pressure → Size",
+    "压感控制不透明度": "Pressure → Opacity",
+    "仅压感笔生效(触摸/鼠标为满压)": "Pen only (touch/mouse = full pressure)",
     "锁定": "Locked",
     "锐化": "Sharpen",
     "锐化量": "Sharpen Amount",
@@ -2107,7 +2107,6 @@
     "拖动调节天际线": "Drag to adjust the skyline",
     "白云": "White Cloud",
     "乌云": "Dark Cloud",
-    "蒸汽": "Steam",
     "雾气": "Mist",
     "毒气": "Toxic Gas",
     "热汽": "Hot Vapor",
@@ -2201,6 +2200,9 @@
     " 垂直翻转": " flipped-V",
     "偏移 X": "Offset X",
     "偏移 Y": "Offset Y",
-    "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Offset: additional layer translation in a larger canvas compositing space (pixels)\nLayers with different offsets can be combined into a larger image; selecting a group row translates all its child layers"
+    "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Offset: additional layer translation in a larger canvas compositing space (pixels)\nLayers with different offsets can be combined into a larger image; selecting a group row translates all its child layers",
+    "已加密": "Encrypted",
+    "输入密码": "Enter password",
+    "点击输入密码解锁，方向键可切换其他图片": "Click to enter the password; arrow keys switch to other images"
   }
 }

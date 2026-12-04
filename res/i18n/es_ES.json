@@ -1313,9 +1313,9 @@
     "选择按键:": "Seleccionar tecla:",
     "选择颜色": "Seleccionar color",
     "透明度": "Opacidad",
-  "压感控制大小": "Presión → tamaño",
-  "压感控制不透明度": "Presión → opacidad",
-  "仅压感笔生效(触摸/鼠标为满压)": "Solo lápiz (táctil/ratón = presión total)",
+    "压感控制大小": "Presión → tamaño",
+    "压感控制不透明度": "Presión → opacidad",
+    "仅压感笔生效(触摸/鼠标为满压)": "Solo lápiz (táctil/ratón = presión total)",
     "锁定": "Bloqueado",
     "锐化": "Enfocar",
     "锐化量": "Cantidad de enfoque",
@@ -2064,7 +2064,6 @@
     "拖动调节天际线": "Arrastra para ajustar el horizonte",
     "白云": "Nube blanca",
     "乌云": "Nube oscura",
-    "蒸汽": "Vapor",
     "雾气": "Neblina",
     "毒气": "Gas tóxico",
     "热汽": "Vapor caliente",
@@ -2107,6 +2106,9 @@
     " 垂直翻转": " volteado-V",
     "偏移 X": "Desplazamiento X",
     "偏移 Y": "Desplazamiento Y",
-    "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Desplazamiento: traslación adicional de la capa en un espacio de composición más grande (píxeles)\nCapas con distintos desplazamientos pueden componer una imagen más grande; al seleccionar una fila de grupo se trasladan todas sus capas hijas"
+    "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Desplazamiento: traslación adicional de la capa en un espacio de composición más grande (píxeles)\nCapas con distintos desplazamientos pueden componer una imagen más grande; al seleccionar una fila de grupo se trasladan todas sus capas hijas",
+    "已加密": "Encriptado",
+    "输入密码": "Introducir contraseña",
+    "点击输入密码解锁，方向键可切换其他图片": "Haga clic para introducir la contraseña; las flechas cambian a otras imágenes"
   }
 }

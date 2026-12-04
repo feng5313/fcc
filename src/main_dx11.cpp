@@ -5547,7 +5547,8 @@ static int mainImpl(int argc, char** argv) {
         // 每步直接GetCursorPos=真采样率)帧率无关推进。必须在 processWin32Input
         // (trackCursor) 之前: trackCursor 消费统一采样点(不再独立GetCursorPos),
         // 拖动offset/区域判定/水波轨迹/粒子交互/lastMouseX 全部同源同时刻。
-        inputcore::pollCursor(curTime);  // (#3049) 光标真值入核心(pointer_move)
+        // (#3049) 光标真值由 mousesample 每个固定步喂入 input_core(同频同源),
+        // 此处不再 pollCursor 重复采样。
         mousesample::update(curTime);
 
         // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
@@ -6910,7 +6911,7 @@ static int mainImpl(int argc, char** argv) {
             // 源: 按住期恒 0x8000 不误伤; 仅物理已松且按下超 0.5s(点按竞态
             // 豁免)才复位 — UP 正常到达时本行先执行也无害(消息路径 no-op)。
             if (g_viewer.isDragging &&
-                (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0 &&
+                !inputcore::mouseDown(VK_LBUTTON) &&  // (#3049) 统一核心左键电平
                 platformGetTime() - g_viewer.mouseDownTime > 0.5) {
                 dbgPrint("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
                 g_viewer.isDragging = false;
@@ -7243,13 +7244,25 @@ static int mainImpl(int argc, char** argv) {
 #endif
                     {
                         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                        // (#3036加密弹框卡死根修) 密码弹框激活中=本帧有必须上屏的
-                        // UI内容(透明底承载弹框): 旧逻辑 frameContentDrawn=false
-                        // 跳过Present(#2847) → 弹框渲染了却永不上屏 = 全屏黑窗挂起
-                        // +吞鼠标键盘输入("打开加密fcc卡死无法操作电脑")。
-                        // 透明底+弹框上屏语义正确; 加密档 warpboot 已 dead 无先行图
-                        // 覆盖风险。s_gateContentValid=true 同时放行 UPLW 上屏门(#2560)。
-                        if (fcpui::pwdDialogActive()) {
+                        // (#3036加密弹框卡死根修) 密码交互态(弹框或锁定提示层)
+                        // =本帧有必须上屏的UI内容(透明底承载): 旧逻辑
+                        // frameContentDrawn=false 跳过Present(#2847) → 弹框/提示
+                        // 渲染了却永不上屏 = 全屏黑窗挂起+吞鼠标键盘输入
+                        // ("打开加密fcc卡死无法操作电脑")。提示层态=列表当前项
+                        // 仍锁定(弹框被Esc取消后 renderer 画提示层); 取消后
+                        // currentSource 滞后旧图, 用列表索引源判定。
+                        // s_gateContentValid=true 同时放行 UPLW 上屏门(#2560)。
+                        bool pwdUi = fcpui::pwdDialogActive();
+                        if (!pwdUi) {
+                            int ci = g_viewer.images.currentIndex();
+                            if (ci >= 0 && ci < (int)g_viewer.images.size()) {
+                                std::string src = g_viewer.images.source(ci);
+                                std::string doc; int pgk = -1;
+                                splitSourcePageKey(src, doc, pgk);
+                                pwdUi = !doc.empty() && fcp::crypto::needsPassword(doc);
+                            }
+                        }
+                        if (pwdUi) {
                             s_gateContentValid = true;
                             frameContentDrawn = true;
                         } else {
