@@ -911,15 +911,11 @@ float3 starField(float3 rd, float intensity, float2 iuv) {
 // sunDisk(高挡)/sunDiskSoft(中低挡) 共用 = 档位切换无观感跳变。
 // ----------------------------------------------------------------------------
 float3 duskSunDisc(float3 trans, float sunY) {
-    float duskAmt = 1.0 - smoothstep(0.06, 0.45, sunY);
-    // (#2873 风主令#14506②) 只换**色相**, 亮度随物理透射标定 — 旧式把盘色整个
-    // 替换为写死目标色 (4.2,0.58,0.04), 丢掉 trans·60 亮度链: 正午 trans·60≈48
-    // HDR vs 低日 4.2 HDR = 辐射差 11×(3.5档), 真实低日直射仅低 1~2 档 →
-    // 「太阳本身过于暗淡」。现按同一亮度 lum(trans)·60 缩放橙红色相。
-    float3 hue = float3(4.2, 0.58, 0.04);
-    float hueLum = dot(hue, float3(0.299, 0.587, 0.114));       // ≈1.60
-    float lumIn = dot(trans, float3(0.299, 0.587, 0.114)) * 60.0;
-    return lerp(trans * 60.0, hue * (lumIn / max(hueLum, 1e-3)), duskAmt);
+    // 色相/晨昏 ramp/亮度权重 = sky_common 同源常量 (#3028 上迁, 与海面耀斑共链)
+    float3 hue = skDuskSunHue;
+    float hueLum = skSunLum(hue);                              // ≈1.60
+    float lumIn = skSunLum(trans) * 60.0;
+    return lerp(trans * 60.0, hue * (lumIn / max(hueLum, 1e-3)), skDuskAmt(sunY));
 }
 
 // #13708-1 世界方向 → 图片uv (skImageUVToRay 精确逆; 星点/连线/行星同式)
