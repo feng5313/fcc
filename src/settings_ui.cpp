@@ -1068,6 +1068,9 @@ static json configToJson() {
   j["cloth"]["rmb_impulse_radius"] = g_config.sbClothRmbImpulseRadius;
   // Wind (PhysicsParams管理的字段用gp, 开关用g_config)
   j["wind"]["enabled"] = g_config.windEnabled;
+  //   v1: 出厂预设变更 (恒定风0.6→1.5 / 间歇风0.2→0.5, #3027) — v0 json 中恰为
+  //   旧默认(用户未调优)的值在加载时升级到新默认, 真实调优值保留
+  j["wind"]["version"] = 1;
   j["wind"]["interval_min"] = gp.windIntervalMin;
   j["wind"]["interval_max"] = gp.windIntervalMax;
   j["wind"]["force_min"] = gp.windForceMin;
@@ -1515,6 +1518,15 @@ static void jsonToConfig(const json &j) {
   g_config.windStrength = get("wind", "strength", g_config.windStrength);
   g_config.windTurbulence =
       get("wind", "turbulence", g_config.windTurbulence);
+  // wind v0→v1 预设升级 (#3027): 旧档 json 写死的出厂值(恒定风0.6/间歇风0.2)
+  // 会遮蔽 config.h 新默认(1.5/0.5) — 恰好等于旧默认(用户未调优)时升级到新默认，
+  // 真实调优值保留；升级后保存即带 version=1，不再重复升级。
+  if (get("wind", "version", 0) < 1) {
+    if (g_config.windConstant == FccConfig::kWindConstantLegacyDefault)
+      g_config.windConstant = FccConfig::kWindConstantDefault;
+    if (g_config.windStrength == FccConfig::kWindStrengthLegacyDefault)
+      g_config.windStrength = FccConfig::kWindStrengthDefault;
+  }
   // 树林/草地随风摆动 — sway 版本迁移:
   //   v0/v1 = recog* 旧格语义 (mask 格, minDepth=4 等) — 与 v13 的 UV 语义
   //   完全不同, 旧值必须全部忽略 (否则 minDepth=4.0 UV 毒杀全部凸起)

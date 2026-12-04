@@ -248,6 +248,11 @@ struct FccConfig {
     // 风速(米/秒)→风力(N)换算基准: 力 = 风速 × kWindForcePerMps × forceFactor
     // (满档36米/秒 ≈ 旧"风力"满档 3×力度最大1N×forceFactor, 量级衔接无缝)
     static constexpr float kWindForcePerMps = 0.1f;
+    // 出厂预设 (#3027: 恒定风0.6→1.5 / 间歇风0.2→0.5; Legacy* 供旧 json 预设升级判定)
+    static constexpr float kWindConstantDefault = 1.5f;
+    static constexpr float kWindStrengthDefault = 0.5f;
+    static constexpr float kWindConstantLegacyDefault = 0.6f;
+    static constexpr float kWindStrengthLegacyDefault = 0.2f;
     bool windEnabled = true;       // 微风开关(默认开), 运行时键鼠设置可绑定切换(默认无键)
     float windIntervalMin = 0.0f;  // 间歇风: 随机间隔最小值(秒)
     float windIntervalMax = 0.1f;  // 间歇风: 随机间隔最大值(秒)
@@ -259,9 +264,9 @@ struct FccConfig {
                 // 0=北(+Z画面深处), 90=东(右), 顺时针; 默认270(西); -1=随机
     float windWavelength = 0.4f;  // 间歇风: 波纹波长(米), 正弦波空间周期, 值越大波纹越宽
     float windFrequency = 0.8f;   // 间歇风: 波纹频率(Hz), 波纹随时间移动的速度
-    float windConstant = 0.6f;    // 恒定风0~36米/秒: 稳定持续风力(无包络/无间隔,
+    float windConstant = kWindConstantDefault;  // 恒定风0~36米/秒: 稳定持续风力(无包络/无间隔,
                                   // 方向=windDirection), 与间歇风叠加为微风 (#2486)
-    float windStrength = 0.2f;    // 间歇风0~36米/秒: 阵风档位, 乘在力度min/max
+    float windStrength = kWindStrengthDefault;  // 间歇风0~36米/秒: 阵风档位, 乘在力度min/max
                                   // 随机域上 (#2486: 原"风力"0~3默认1, 改米/秒语义)
     float windTurbulence = 0.2f;  // 全局湍流强度0~2: 微风面板滑条, 粒子风场
                                   // 噪声调制的统一全局参数 (默认0.2)

@@ -3,6 +3,7 @@
 #include "imgui.h"
 #include "object_kind.h"
 #include "particle/particle_ui.h"
+#include "config.h"  // FccConfig 出厂预设常量 (微风默认值单一权威源)
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <cstdint>    // uint8_t (线框合并/去重作用域掩码)
@@ -273,8 +274,10 @@ struct PhysicsParams {
   float windDirection = 270.0f;  // 微风方向(恒定/间歇共用): 0~360°(0=上,90=右,顺时针); -1=随机
   float windWavelength = 0.4f;    // 间歇风: 波纹波长(米)
   float windFrequency = 0.8f;     // 间歇风: 波纹频率(Hz)
-  float windConstant = 0.6f;      // 恒定风0~36米/秒: 稳定持续风力 (#2486)
-  float windStrength = 0.2f;      // 间歇风0~36米/秒: 阵风档位(×力度min/max随机域) (#2486)
+  float windConstant = FccConfig::kWindConstantDefault;  // 恒定风0~36米/秒: 稳定持续风力 (#2486;
+                                                         // 预设源=config.h, #3027 默认1.5)
+  float windStrength = FccConfig::kWindStrengthDefault;  // 间歇风0~36米/秒: 阵风档位(×力度min/max随机域)
+                                                         // (#2486; 预设源=config.h, #3027 默认0.5)
   float windTurbulence = 0.2f;    // 全局湍流强度0~2 (粒子风场噪声调制的全局参数)
 
   /// 从 FccConfig 快照当前值
