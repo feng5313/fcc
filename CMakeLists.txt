@@ -619,6 +619,21 @@ if(MSVC)
     set_target_properties(ufbx PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- argon2 (#3038: Argon2id 密钥派生, CC0/Apache-2.0, phc-winner 参考实现) ----
+# vendor 子集(参考版 fill_segment, 免 AVX intrinsics 依赖): 单线程宏去线程代码。
+add_library(argon2 STATIC
+    3rd/argon2/src/argon2.c
+    3rd/argon2/src/core.c
+    3rd/argon2/src/ref.c
+    3rd/argon2/src/encoding.c
+    3rd/argon2/src/blake2/blake2b.c)
+target_include_directories(argon2 PUBLIC 3rd/argon2 3rd/argon2/src)
+target_compile_definitions(argon2 PRIVATE ARGON2_NO_THREADS)
+if(MSVC)
+    target_compile_options(argon2 PRIVATE /utf-8 /W1)
+    set_target_properties(argon2 PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- fastgltf (#1951: glb/glTF 解析, MIT, C++17) ----
 # submodule 3rd/fastgltf (pin f89e438 = v0.9.0+patch); simdjson v4.6.2 单头由
 # build.bat 下载到 3rd/fastgltf/deps/simdjson (缺失时降级: 不定义
@@ -913,6 +928,8 @@ add_executable(fcc WIN32
     src/image_save.cpp
     src/image_transform.cpp
     src/fcp_format.cpp
+    src/fcp_crypto.cpp   # (#3038) 加密体系: AES-256-GCM(CNG)+Argon2id+security.bin+会话
+    src/fcp_password_ui.cpp   # (#3038) 共享密码模态框(看图gate/编辑器解锁设定共用)
     src/psd_codec.cpp      # PSD/PSB 解码(psd_sdk: 图层/蒙版/16-32位, fcc图层转换)
     src/texture_cache.cpp
     src/gif_player.cpp
@@ -1321,6 +1338,8 @@ target_link_libraries(fcc PRIVATE libraw)
 target_link_libraries(fcc PRIVATE psd_sdk)
 # ufbx: FBX 解析（网格/蒙皮/骨骼动画, #1773）
 target_link_libraries(fcc PRIVATE ufbx)
+# (#3038) Argon2id 密钥派生 (#3038加密体系)
+target_link_libraries(fcc PRIVATE argon2)
 # fastgltf: glb/glTF 解析（#1951）; 缺失时降级（gltf_model.cpp 编译 stub）
 if(TARGET fastgltf)
     target_link_libraries(fcc PRIVATE fastgltf)

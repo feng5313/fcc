@@ -38,6 +38,8 @@
 #include "../log.h"        // dbgPrint
 #include "../platform_time.h"  // platformGetTime(光标绘制时刻诊断)
 #include "../compat.h"     // kFcpFormatVersion(只读提示 tooltip)
+#include "../fcp_crypto.h"      // (#3038) 加密体系: 面板设定密码/只读开关/图层密钥槽
+#include "../fcp_password_ui.h" // (#3038) 密码对话框(解锁/设定密码)
 #include "../str_convert.h" // (#3036/#15374) fcc::utf8ToPath: 内部条目区mtime缓存
 #include "../clipboard_util.h" // 系统剪贴板(跨fcc进程图像复制/粘贴)
 #include "../platform_win32.h" // (#2952 R5) fccImeFollowTextEdit(画布文本直编 IME 驱动)
@@ -5668,6 +5670,7 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     // 添加行 = [添加文本] [导入文件] 两按钮(无类型下拉/名称输入)
     // 添加文本: 自动名"文本N", 名称自动复制到文本内容
     // 导入文件: 扩展名自动识别音频(audio)/其他(binary), 名称=文件名
+    ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 元数据条目不可增删改
     {
         float btnW2 = (ImGui::GetContentRegionAvail().x - 4) * 0.5f;
         if(ImGui::Button(_("添加文本"), ImVec2(btnW2, 0))){
@@ -5689,6 +5692,7 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
             browseAndImportMetadataFile(ctx, "", ownerLayer);
         }
     }
+    ImGui::EndDisabled();
     ImGui::Spacing();
 
     // 布局: 文本条目 = 名称+删除同行 + 常显文本输入框; 文件条目 = 名称+删除同行
@@ -5704,12 +5708,14 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     }
     if (ui.textOpen) {
         ImGui::Indent(6.f);
+        ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读: 条目名/内容不可改
         bool anyText = false;
         for(size_t mi = 0; mi < items.size(); mi++){
             if(!items[mi].isText()) continue;
             anyText = true;
             if(!renderMetaItem(ctx, items, ui, mi)) break;
         }
+        ImGui::EndDisabled();
         if(!anyText) ImGui::TextDisabled("%s",_("无文本条目"));
         ImGui::Unindent(6.f);
     }
@@ -5723,12 +5729,14 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     }
     if (ui.fileOpen) {
         ImGui::Indent(6.f);
+        ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读: 条目名/删除不可用
         bool anyFile = false;
         for(size_t mi = 0; mi < items.size(); mi++){
             if(items[mi].isText()) continue;
             anyFile = true;
             if(!renderMetaItem(ctx, items, ui, mi)) break;
         }
+        ImGui::EndDisabled();
         if(!anyFile) ImGui::TextDisabled("%s",_("无文件条目"));
         ImGui::Unindent(6.f);
     }
@@ -6937,8 +6945,71 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("选择"));ImGui::Separator();
         sliderRow("##sf",&ctx.selectionFeather,0,50,_("羽化"));break;
     case Tool::Move:{
+        // ── (#3038) 图层加密(#15382): 选中图层(含组/帧/页面图层)独立密码; 可折叠类别默认折叠, 渲染在水平翻转下方(风主令) ──
+        auto renderLayerCryptoCategory = [&ctx]() {
+            const std::string& fpath = ctx.sourceImagePath;
+            const int cst = editorCryptoSelectionState();
+            std::string layHead = _("图层加密");   // 折叠标题带选中加密状态
+            if (cst == 2) layHead += _("（选中图层已锁定）");
+            else if (cst == 3) layHead += _("（选中含未加密与已锁定图层）");
+            else if (cst == 1) layHead += _("（选中图层未加密）");
+            if (ImGui::CollapsingHeader((layHead + "##layenc").c_str())) {
+            static char s_lpwd[256] = {};
+            static char s_lpwd2[256] = {};
+            static std::string s_lpwdPath;
+            if (s_lpwdPath != fpath) { s_lpwdPath = fpath; s_lpwd[0] = 0; s_lpwd2[0] = 0; }
+            if (cst == 0) {
+                ImGui::TextDisabled("%s",_("选中图层后可加密(独立密钥, 打开需密码查看)"));
+            } else {
+                ImGui::InputTextWithHint("##laypwd", _("密码"), s_lpwd, sizeof(s_lpwd),
+                                         ImGuiInputTextFlags_Password);
+                if (cst == 1 || cst == 3) {
+                    ImGui::InputTextWithHint("##laypwd2", _("确认密码"), s_lpwd2, sizeof(s_lpwd2),
+                                             ImGuiInputTextFlags_Password);
+                    if (ImGui::IsItemHovered()) uiTip("%s",_("两次输入须一致"));
+                }
+                ImGui::BeginDisabled(fpath.empty());
+                ImGui::BeginDisabled(editorReadOnlyActive());   // 只读: 加密设定禁用(解锁可看)
+                if (cst == 1 || cst == 3) {
+                    if (ImGui::Button(_("加密选中"))) {
+                        std::string err;
+                        if (s_lpwd[0] == '\0') err = "请输入密码";
+                        else if (std::strcmp(s_lpwd, s_lpwd2) != 0) err = "两次输入的密码不一致";
+                        if (err.empty()) {
+                            if (editorCryptoEncryptSelected(s_lpwd, err) >= 0) {
+                                s_lpwd[0] = 0; s_lpwd2[0] = 0;
+                                g_viewer.showToast(_("图层加密已设定，保存后生效"));
+                            } else g_viewer.showToast(_(err.c_str()));
+                        } else g_viewer.showToast(_(err.c_str()));
+                    }
+                    if (ImGui::IsItemHovered()) uiTip("%s",_("为选中图层新建密钥槽并加密其像素条目\n动画帧图层的序列条目整条加密(所有帧同步锁定)\n保存后生效"));
+                    ImGui::SameLine();
+                }
+                if (ImGui::Button(_("移除图层加密"))) {
+                    std::string err;
+                    if (editorCryptoRemoveSelected(err)) g_viewer.showToast(_("已移除图层加密，保存后生效"));
+                    else g_viewer.showToast(_(err.c_str()));
+                }
+                if (ImGui::IsItemHovered()) uiTip("%s",_("取消选中图层的密钥槽(锁定层需先解锁)\n不再使用的槽一并回收"));
+                ImGui::EndDisabled();   // 只读门控
+                if (cst == 2 || cst == 3) {   // 解锁=查看性操作, 只读模式同样允许
+                    if (ImGui::Button(_("解锁选中"))) {
+                        std::string err;
+                        if (s_lpwd[0] == '\0') err = "请输入密码";
+                        else if (editorCryptoUnlockSelected(s_lpwd, err)) { s_lpwd[0] = 0; g_viewer.showToast(_("已解锁选中图层")); }
+                        else g_viewer.showToast(_(err.c_str()));
+                    }
+                    if (ImGui::IsItemHovered()) uiTip("%s",_("输入该图层组的密码解出像素(数据仍受密码保护)"));
+                }
+                ImGui::EndDisabled();
+            }
+            ImGui::Separator();
+            }
+        };
+
         if(ctx.anySelectedLocked()){
             ImGui::Text("%s",_("图层已锁定"));
+            renderLayerCryptoCategory();   // 加密未解锁层仍需可达解锁入口(位置调整后保功能)
             break;
         }
         ImGui::Text("%s",_("左键移动/滚轮缩放/滑动条旋转"));
@@ -7139,6 +7210,7 @@ static void renderLeftPanel(){
                 }
             }
         }
+        renderLayerCryptoCategory();   // (#3038风主令) 渲染于水平/垂直翻转按钮下方, 默认折叠
         break;}
     case Tool::Curve:{
         ImGui::Text("%s",_("线框"));
@@ -7200,6 +7272,110 @@ static void renderLeftPanel(){
             }
         }
         break;}
+    case Tool::Hand:{
+        ImGui::Text("%s",_("平移"));
+        if(ImGui::IsItemHovered())uiTip("%s",_("左键拖动平移画布\n滚轮缩放画布"));
+        ImGui::Separator();
+        // ── (#3038) 文件加密(#15379 原生全加密) + 只读模式(#15380): 可折叠类别, 默认折叠(风主令) ──
+        const std::string& fpath = ctx.sourceImagePath;
+        fcp::crypto::DocSecurity sec;
+        if (!fpath.empty()) fcp::crypto::loadDocSecurity(fpath, &sec);
+        const bool hasSec = !fpath.empty() && fcp::crypto::getDocSecurity(fpath, sec);
+        const bool unlocked = !fpath.empty() && fcp::crypto::isSlotUnlocked(fpath, 0);
+        std::string encHead = _("文件加密");   // 折叠标题带加密状态(收起时仍可见概况)
+        if (sec.fullEnc) encHead += sec.hasMaster() ? _("（全加密：已设定）") : _("（全加密：待保存）");
+        else if (sec.hasMaster()) encHead += _("（已设密码）");
+        else if (hasSec) encHead += _("（有图层密钥）");
+        if (ImGui::CollapsingHeader((encHead + "##encsec").c_str())) {
+            static char s_encPwd[256] = {};
+            static char s_encPwd2[256] = {};
+            static std::string s_encPwdPath;
+            if (s_encPwdPath != fpath) {
+                s_encPwdPath = fpath; s_encPwd[0] = 0; s_encPwd2[0] = 0;
+            }
+            ImGui::InputTextWithHint("##encpwd", _("密码"), s_encPwd, sizeof(s_encPwd),
+                                     ImGuiInputTextFlags_Password);
+            if (!sec.hasMaster()) {
+                ImGui::InputTextWithHint("##encpwd2", _("确认密码"), s_encPwd2, sizeof(s_encPwd2),
+                                         ImGuiInputTextFlags_Password);
+                if (ImGui::IsItemHovered()) uiTip("%s", _("两次输入须一致"));
+            }
+            const bool ro = editorReadOnlyActive();
+            ImGui::BeginDisabled(ro || fpath.empty());
+            if (ImGui::Button(sec.hasMaster() ? _("修改密码") : _("设定加密"))) {
+                std::string err;
+                if (!sec.hasMaster() && std::strcmp(s_encPwd, s_encPwd2) != 0) err = "两次输入的密码不一致";
+                if (err.empty() && s_encPwd[0] == '\0') err = "请输入密码";
+                if (err.empty() && fcp::crypto::setSlotPassword(fpath, 0, s_encPwd, err)) {
+                    fcp::crypto::getDocSecurity(fpath, sec);
+                    sec.fullEnc = true;                       // 原生全加密: 保存时全部条目入slot0
+                    fcp::crypto::setDocSecurity(fpath, sec);
+                    ctx.backupDirty = true;                   // 加密设定不受只读门控(此处已禁只读)
+                    s_encPwd[0] = 0; s_encPwd2[0] = 0;
+                    g_viewer.showToast(_("加密已设定，保存后生效"));
+                } else g_viewer.showToast(_(err.c_str()));
+            }
+            if (ImGui::IsItemHovered()) uiTip("%s", _("全部内容条目加密(AES-256-GCM, Argon2id派生主密钥)\n打开需密码; 保存后生效"));
+            ImGui::SameLine();
+            if (ImGui::Button(_("解锁"))) {
+                std::string err;
+                if (s_encPwd[0] == '\0') err = "请输入密码";
+                if (!sec.hasMaster()) err = "此文件没有加密信息";
+                if (err.empty() && fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err)) {
+                    s_encPwd[0] = 0;
+                    g_viewer.showToast(_("已解锁"));
+                } else g_viewer.showToast(_(err.c_str()));
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(_("移除加密"))) {
+                std::string err;
+                if (!sec.hasMaster()) err = "此文件没有加密信息";
+                if (err.empty() && !unlocked) {
+                    if (s_encPwd[0] == '\0') err = "请输入密码";
+                    else if (!fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err)) g_viewer.showToast(_(err.c_str()));
+                }
+                if (err.empty() && (unlocked || fcp::crypto::isSlotUnlocked(fpath, 0))) {
+                    fcp::crypto::removeSlotPassword(fpath, 0);   // 主槽清除(fullEnc一并复位)
+                    fcp::crypto::getDocSecurity(fpath, sec);
+                    sec.fullEnc = false; sec.readOnly = false;
+                    fcp::crypto::setDocSecurity(fpath, sec);
+                    ctx.backupDirty = true;
+                    s_encPwd[0] = 0;
+                    g_viewer.showToast(_("加密已移除，保存后生效"));
+                } else if (!err.empty()) g_viewer.showToast(_(err.c_str()));
+            }
+            if (ImGui::IsItemHovered()) uiTip("%s", _("移除主密码与全加密标记(需当前密码)\n图层密钥槽须先全部移除"));
+            ImGui::EndDisabled();
+            // ── 只读模式(#15380): 勾选/取消都需主密码 ──
+            {
+                bool roChk = sec.readOnly;
+                ImGui::BeginDisabled(!sec.hasMaster());
+                if (ImGui::Checkbox(_("只读"), &roChk)) {
+                    std::string err;
+                    bool okKey = unlocked || (s_encPwd[0] != '\0' && fcp::crypto::unlockPassword(fpath, s_encPwd, 0, err));
+                    if (!okKey) {
+                        if (err.empty()) err = "请输入密码";
+                        g_viewer.showToast(_(err.c_str()));
+                    } else {
+                        sec.readOnly = roChk;
+                        fcp::crypto::setDocSecurity(fpath, sec);
+                        std::vector<uint8_t> sb;
+                        fcp::crypto::buildSecurity(sec, sb);
+                        if (fcp::writeFcpSecurityEntry(fpath, sb)) {
+                            ctx.readOnlyMode = roChk;          // 只读只改安全头: 即时落盘免整档重写
+                            s_encPwd[0] = 0;
+                            g_viewer.showToast(roChk ? _("只读模式已开启") : _("只读模式已取消"));
+                        } else {
+                            g_viewer.showToast(_("写入失败"));
+                        }
+                    }
+                }
+                if (ImGui::IsItemHovered()) uiTip("%s", _("禁止一切修改(画布编辑/图层/元数据/保存)\n勾选与取消都需要输入密码"));
+                ImGui::EndDisabled();
+            }
+        }
+        break;}
+
     default:ImGui::Text("%s",_("无属性"));break;
     }
     ImGui::Separator();
@@ -8186,6 +8362,7 @@ static void renderRightPanel(){
     // 顶部: 添加/复制/合并/删除按钮行 + 棋盘格背景开关
     {
         ImGui::PushID("topOps"); // bw(按钮尺寸)与面板宽度下限统一由上方计算决定(#13501)
+        ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 图层结构操作禁用
         // 新建图层(#2755/#13499): 在第一个(最上层)选中图层上方新建全透明像素图层, 自动命名"图层<id>"禁止同名
         if(iconBtn(EDI_AddLayer,_("新建图层"),bw)){
             int anchor = ctx.activeLayerIdx; // 无选中时插到活动层上方
@@ -8330,6 +8507,7 @@ static void renderRightPanel(){
         // (#2755/#13502) 显式撑宽内容: Dummy占满按钮行总宽 → 最后一个按钮
         //   (删除图层)不因宽度反馈缺失被ItemAdd裁掉(#15094-1 后面板宽度由 pw 显式给定)
         ImGui::Dummy(ImVec2(kTopBtns*bw+(kTopBtns-1)*2.f,0));
+        ImGui::EndDisabled();   // (#3038) 只读门控(topOps)
         ImGui::PopID();
     }
     ImGui::Separator();
@@ -9051,10 +9229,17 @@ static void renderRightPanel(){
             // (#2989/#15200) 名区二次自适应截断: 可用宽=链接图标左缘-文字起点-间隙,
             // 超宽按码点截断补省略号 → 长名(缩进子层/带页前缀/面板被上限压缩)不再
             // 覆盖行右端链条(多选)图标
-            dispName=layerNameFitWidth(dispName,_lnkTL.x-textX-uiPx(6));
-            const char* nameBuf=dispName.c_str();
+            // (#3038) 加密锁定层(🔒无像素)前置"密"标记, 名字起点后移
             float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
-            wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
+            float nameX=textX;
+            if (layer->cryptoLocked) {
+                const char* mark=_("密");
+                wdl->AddText(nullptr,0,{textX,textY},IM_COL32(240,190,110,255),mark);
+                nameX=textX+ImGui::CalcTextSize(mark).x+uiPx(4);
+            }
+            dispName=layerNameFitWidth(dispName,_lnkTL.x-nameX-uiPx(6));
+            const char* nameBuf=dispName.c_str();
+            wdl->AddText(nullptr,0,{nameX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
         }
         // (#15194风主令) 图层行主体不再显示行级 hover 提示(完整层名 tooltip 已删);
         // 保留行内图标按钮(眼睛/锁定/动画帧/链接)各自的 hover 提示
@@ -9558,6 +9743,7 @@ static void renderRightPanel(){
             // 普通工程: 单层移动(原判定)
             const int mp=ml?((ml->page>=0?ml->page:ctx.pdfEditPage)):-1;
             const bool pageStruct=ctx.hasPageStructure()&&mp>=0;
+            ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 图层菜单修改项禁用
             if(ImGui::MenuItem(_("上移"),nullptr,false,pageStruct||upOk)){
                 if(pageStruct){ if(!ctx.movePage(mp,true))g_viewer.showToast(_("页面已在最上层")); }
                 else ctx.moveLayer(mi,mi+1,ImGui::GetIO().KeyCtrl);
@@ -9641,6 +9827,7 @@ static void renderRightPanel(){
                     pushHistorySnapshot();
                 }
             }
+            ImGui::EndDisabled();   // (#3038) 只读门控(图层菜单)
         }
         ImGui::EndPopup();
     }
@@ -9840,6 +10027,10 @@ static void handleCanvasInteraction(){
     float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
     bool onImage=isMouseOnImage(mx,my);
     g_cursorState.canvasHover=onImage;   // (#2972) 环未真正上屏的帧(提前return/门控/族缺席)据此强制箭头
+    // (#3038) 只读模式(#15380): 画布修改性输入(笔迹/橡皮/填充/渐变/选区/线框/图层
+    // 移动与缩放)全部拦截并提示; 平移(Hand)、取色(Eyedropper)、滚轮看图缩放不受限。
+    const bool roEdit = ctx.readOnlyMode && ctx.currentTool != Tool::Hand &&
+                        ctx.currentTool != Tool::Eyedropper;
     // (#2678风主令·进入即时) 底图全量补齐完成前，需要底图CPU像素的工具(填充/魔术棒/
     // 取色/渐变/选区/线框)先等待补齐；画笔/橡皮/图层移动/平移走GPU编辑图层，
     // 进入即时即可画（不受后台补齐影响）。
@@ -9919,7 +10110,7 @@ static void handleCanvasInteraction(){
     bool hoverAnchorZoom = g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
                            g_overlay.hoverAnchorIdx >= 0;
     if(onImage&&std::abs(wheel)>0.01f&&!g_overlay.isDraggingCurve&&!hoverAnchorZoom){
-        if(ctx.currentTool==Tool::Move){
+        if(ctx.currentTool==Tool::Move&&!roEdit){   // (#3038) 只读模式: 图层缩放禁用
             // Move工具: 滚轮缩放所有选中图层, 以鼠标位置为缩放中心
             // 步进单位=屏幕显示像素(Shift按下=1像素), 参考边=图层当前显示长边
             int stepPx=ImGui::GetIO().KeyShift?1:(int)s_layerScaleSpeed;
@@ -10031,7 +10222,7 @@ static void handleCanvasInteraction(){
         // s_dragActive/s_dragTool 已移到文件作用域, 在inPanel检查前也能重置
         bool mouseLDown=ImGui::IsMouseDown(ImGuiMouseButton_Left);
         bool mouseLClick=ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        if(mouseLClick&&onImage&&!s_dragActive&&!inBlockedPanel){s_dragActive=true;s_dragTool=ctx.currentTool;}
+        if(mouseLClick&&onImage&&!s_dragActive&&!inBlockedPanel&&!roEdit){s_dragActive=true;s_dragTool=ctx.currentTool;}
         // mouseLRel0已在函数开头处理过s_dragActive=false
         bool dragTrack=s_dragActive&&!inBlockedPanel;
         // (#2952 D5diag) imgio鼠标消费观测(--debug): 按住态翻转/点击/释放沿
@@ -10054,6 +10245,9 @@ static void handleCanvasInteraction(){
     bool rDown=ImGui::IsMouseDown(ImGuiMouseButton_Right)&&onImage;
     bool rClick=ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&onImage;
     bool rRel=ImGui::IsMouseReleased(ImGuiMouseButton_Right);
+    // (#3038) 只读模式: 编辑类按下/点击一律作废(释放沿保留以清残留拖拽态), 点击给提示
+    if (roEdit && (lClick || rClick)) editorReadOnlyBlocked();
+    if (roEdit) { lDown=false; lClick=false; rDown=false; rClick=false; }
     bool ctrl=ImGui::GetIO().KeyCtrl;
 
     // 右键功能: 当右键在图片上按下且s_rightClickTool!=Curve时,

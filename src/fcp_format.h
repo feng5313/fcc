@@ -34,6 +34,9 @@
 #include <string>
 #include <vector>
 
+// (#3038) 加密体系类型: buildFcpEntries 加密策略(DocSecurity)与解密会话
+#include "fcp_crypto.h"
+
 // (#2820/#13997) 每线框矢量样式与 fcc_curves/fcc_vstyle 纯字符串编解码
 // → 已拆至 fcp_str.h（#2859 P5: 实现在 compat.cpp 供单测直测；此处重导出,
 //   必须位于 namespace fcp 之外——fcp_str.h 自带 namespace fcp 包裹）
@@ -142,6 +145,10 @@ struct FcpLayerInfo {
     float opacity = 1.f;
     bool visible = true;
     bool locked = false;
+    // (#3038) 图层加密: encSlot=fcc_enc密钥槽id(0=未加密); encLocked=条目FCE
+    // 加密且槽密钥缺失(像素未解码, 编辑器显示🔒, 保存透传密文条目)
+    int encSlot = 0;
+    bool encLocked = false;
     int offX = 0, offY = 0;
     // (#2944图像层) PDF 图像对象独立像素层: 摆放缩放/旋转(fcc_scale_x/y +
     // fcc_rotation) + 自有标记(fcc_img*/fcc_img_edit) — 读写原样透传
@@ -231,9 +238,11 @@ struct FcpDocument {
 //   (#2960 增量页片段并入编辑器, 与 editor.cpp 全量载入同摆放口径)。默认 false
 // pageFilter: >=0 = (#3002 看图逐页)只解析归属该页(fcc_page==pageFilter)与公共
 //   (无页归属)图层, 其他页连像素都不解压; -1 = 全部层(原行为)。
+// keyPath: (#3038) 加密会话索引(通常=文件真实路径; 空=无法解密加密条目,
+//   FCE条目按锁定处理)。全加密文件无密钥→整体解析失败(调用方据此弹密码)。
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
               bool onlyFirstAnimFrame = false, bool keepImageNative = false,
-              int pageFilter = -1);
+              int pageFilter = -1, const std::string& keyPath = std::string());
 
 // 从文件解析 FCP (onlyFirstAnimFrame/keepImageNative/pageFilter 语义同 parseFcp)
 bool loadFcp(const std::string& path, FcpDocument& outDoc,
@@ -256,7 +265,8 @@ bool viewerPageList(const std::string& path, std::vector<int>& outPages);
 //   图层尺寸≠画布 → top-down 顺序, 自动反转为 bottom-up）
 // 返回 false = 不是有效 ORA/FCP 文件
 // ============================================================================
-bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc);
+bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
+                   const std::string& keyPath = std::string());   // (#3038)
 bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc);
 
 // ============================================================================
@@ -411,7 +421,12 @@ bool buildFcpEntries(int canvasW, int canvasH,
                       const std::vector<FcpMetadataItem>& metaItems = {},
                       float frameQuality = -1.f,
                       const FcpCanvasOrient* orient = nullptr,
-                      const std::string& historyJson = std::string());
+                      const std::string& historyJson = std::string(),
+                      // (#3038) 加密: sec=会话安全头(nullptr/无特性=明文v1格式);
+                      // keyPath=取槽密钥的会话路径。启用时写security.bin+fcc_version=2,
+                      // fullEnc→全部内容条目(slot0), l.encSlot>0→对应图层条目(slot)。
+                      const crypto::DocSecurity* sec = nullptr,
+                      const std::string& keyPath = std::string());
 
 // 单文件保存（异步保存线程内部使用；写文件由调用方完成也可以用这个便捷版）
 // webpQuality=全局图层压缩质量; frameQuality=动画帧序列压缩质量(负值=跟随webpQuality)
@@ -460,6 +475,11 @@ std::string loadFcpHistory(const std::string& path);
 // 替换/删除FCP容器撤销/重做历史条目并重写文件(零像素解码, 其余条目原样保留);
 // historyJson为空=删除条目(无历史)。返回 false = 非fcp/读失败/写失败
 bool writeFcpHistory(const std::string& path, const std::string& historyJson);
+
+// (#3038) 只替换/删除容器安全头条目 security.bin 并重写文件(其余条目原样透传,
+// 零像素解码、不做版本判定): 加密设定(只读开关/全加密开关)即时落盘用。
+// secBytes 空 = 删除该条目。成功后会话按磁盘对齐(markSaved)。
+bool writeFcpSecurityEntry(const std::string& path, const std::vector<uint8_t>& secBytes);
 
 // 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
 // 只读 metadata/manifest.json + metadata/data/N, 不解码任何图层像素

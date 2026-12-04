@@ -82,6 +82,7 @@ using namespace fcc;
 
 #include "pay/pay_stub.h" // 付费角标/对话框每帧挂载点（实现位于密文模块）
 #include "ext_pay.h"      // 插件/扩展付费对话框每帧渲染（插件单独收费）
+#include "fcp_password_ui.h"   // (#3038) fcc加密密码模态框每帧渲染(任意模式)
 #include "updater.h"      // 自动更新每帧 tick（Toast 派发/清理/更新后退出编排）
 #include "crash_report.h"  // 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
 #include "hot_reload_error.h"  // 热重载报错独立窗口渲染
@@ -3905,6 +3906,14 @@ void renderFrame() {
     }
     // 插件/扩展付费对话框(插件单独收费; 独立于主体通道; 任意模式照常弹出)
     extpay::renderDialog();
+
+    // (#3038) fcc加密体系密码模态框(任意模式每帧; 看图gate与编辑器共用单例)。
+    // 收割成功解锁 → 看图模式重调 showImage 走完整解码路径(会话已缓存密钥;
+    // 编辑器载入在 ensureEditorInitialized 逐帧重试, pendingImagePath未清即自愈)。
+    if (fcpui::renderPwdDialog() && !editor::isEditorActive()) {
+        int curIdx = g_viewer.images.currentIndex();
+        showImage(curIdx);
+    }
 
     g_rfStage = "rf.tick";
     // 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
