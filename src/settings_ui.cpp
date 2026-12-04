@@ -2939,7 +2939,7 @@ void openFileDialogPicker() {
 }
 
 // ---- "新建..."空白图片: 系统保存对话框(编辑器可保存格式集, 默认.fcc)
-// 指定路径→创建0字节图片文件→本实例进编辑模式(0字节→1080x1920白画布) ----
+// 指定路径→创建0字节图片文件→本实例进编辑模式(0字节→1920x1080白画布) ----
 // 主线程模态调用(与编辑器"另存为"同款: ModalDialogGuard代打心跳)
 static void newBlankImagePicker() {
 #ifdef _WIN32

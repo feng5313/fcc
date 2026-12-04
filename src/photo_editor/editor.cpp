@@ -5278,12 +5278,12 @@ bool ensureEditorInitialized() {
     ctx.readOnlyMode = false;   // (#3038) 密码只读模式随文件重新判定
 
     // (#3044) 0字节图片文件(右键"新建..."创建的占位文件): 无像素可解码 →
-    // 新建空白文档: 1080x1920 画布 + 单个纯白像素图层(置于各格式分支之前,
+    // 新建空白文档: 1920x1080 画布 + 单个纯白像素图层(置于各格式分支之前,
     // 任何扩展名的0字节文件都走此路径)
     {
         std::error_code szEc;
         if (fs::file_size(utf8ToPath(path), szEc) == 0 && !szEc) {
-            constexpr int kW = 1080, kH = 1920;
+            constexpr int kW = 1920, kH = 1080;
             // 文档态复位(与.fcc载入分支同口径: 崩溃恢复残档不串页/不串ZIP)
             ctx.pdfEditPage = -1;
             ctx.pdfSourcePages = 0;
@@ -5321,7 +5321,7 @@ bool ensureEditorInitialized() {
             clearHistory();
             pushHistorySnapshot();
             ctx.backupDirty = false;
-            dbgPrint("[editor] 空白文档: %s 1080x1920 纯白图层\n", path.c_str());
+            dbgPrint("[editor] 空白文档: %s 1920x1080 纯白图层\n", path.c_str());
             finishInit();
             return true;
         }

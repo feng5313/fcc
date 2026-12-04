@@ -3545,7 +3545,7 @@ static int mainImpl(int argc, char** argv) {
              (tDirEnd - tDirStart) * 1000, g_viewer.images.size());
 
     // ---- (#3044) 打开的图片文件为0字节(如"新建..."未保存产物/外部空文件)
-    // → 直接进入编辑模式(ensureEditorInitialized 新建 1080x1920 白画布);
+    // → 直接进入编辑模式(ensureEditorInitialized 新建 1920x1080 白画布);
     // 视频/音乐(即使0字节)非图片编辑对象, 不拦截 ----
     if (!g_viewer.embeddedDisplay && !g_viewer.images.empty()) {
         std::string src0 = g_viewer.images.source(g_viewer.images.currentIndex());
