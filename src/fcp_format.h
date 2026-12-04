@@ -91,6 +91,10 @@ struct FcpMetadataItem {
 
     std::string text() const { return std::string((const char*)data.data(), data.size()); }
 
+    // (#15387) 内嵌启动脚本条目判定: 文件级 text 条目且 name=="startup.lua"
+    // (不分大小写)。打开文档(进编辑器)时宿主经 lua 插件执行其内容。
+    bool isStartupScript() const;
+
     // manifest.json 序列化 (name/type/file/size[/frame][/id/frame_layer])
     // — file=data/<id>(自包含引用, 旧版读者按file字段定位不受影响)
     static void serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson);
