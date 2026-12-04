@@ -3532,10 +3532,8 @@ void frame() {
             static float s_lastCov = -9e9f, s_lastDen = -9e9f, s_lastDet = -9e9f;
             static float s_lastAlt = -9e9f, s_lastThk = -9e9f;
             static float s_lastWind[2] = {-9e9f, -9e9f};
-            // (#2844/#14233) 硬编辑(用户滑条/拖太阳)标记 + 光照类 params 基准
+            // (#2844/#14233) 硬编辑(用户滑条/拖太阳)标记
             static bool s_domeFast = false;
-            static float s_lastTod = -9e9f, s_lastAz = -9e9f, s_lastElev = -9e9f;
-            static float s_lastTurb = -9e9f, s_lastMoonPh = -9e9f;
             // (#2872) dome 重建 (画质档变/首次创建) → 整周期原子复位。新纹理已
             // 清零, 而旧实现让块进度/时基续跑: 重建落在周期中途时剩下的尾部块写完
             // 即"周期完成"→ s_domeReady=true, show 只有那几块有云、其余=空 →
@@ -3553,8 +3551,6 @@ void frame() {
                 s_lastCov = s_lastDen = s_lastDet = -9e9f;
                 s_lastAlt = s_lastThk = -9e9f;
                 s_lastWind[0] = s_lastWind[1] = -9e9f;
-                s_lastTod = s_lastAz = s_lastElev = -9e9f;
-                s_lastTurb = s_lastMoonPh = -9e9f;
                 s_cycleStartT = -1.0;
                 s_swapT = -1.0;
                 s_blendDur = 0.53;
@@ -3616,18 +3612,12 @@ void frame() {
                 if (s_swapT > 0.0)
                     s_blendDur = (std::max)(now - s_swapT, 1e-3);
             };
-            const bool lightEdit = p.timeOfDay != s_lastTod ||
-                                   p.sunAzimuth != s_lastAz ||
-                                   p.sunMaxElev != s_lastElev ||
-                                   p.turbidity != s_lastTurb ||
-                                   p.moonPhase != s_lastMoonPh;
-            s_lastTod = p.timeOfDay; s_lastAz = p.sunAzimuth;
-            s_lastElev = p.sunMaxElev; s_lastTurb = p.turbidity;
-            s_lastMoonPh = p.moonPhase;
             // (#2873) 光照类编辑不再走 markDomeFast 即刻揭示: 云色/相位/强度由合成端
             // 实时重光照承担, 向光自阴影基由 show live 重 march 承担 (见下方 staleness
             // — (#2873①) 爆刷为单帧整幅降质, 故编辑不再无条件置满位图: 连续拖滑条
-            // 每帧置满 = 每帧 ≈22ms GPU; 改由 staleness 阈值+间隔封顶统一驱动)
+            // 每帧置满 = 每帧 ≈22ms GPU; 改由 staleness 阈值+间隔封顶统一驱动)。
+            // (#3033) 旧 lightEdit/s_lastTod… params 逐帧基准跟踪已删 — staleness
+            // 一律以「已烘焙 s_showSnap vs live」度量, 与 params 写法无关。
             if (p.cloudCoverage != s_lastCov || p.cloudDensity != s_lastDen ||
                 p.cloudDetail != s_lastDet || p.cloudAltitude != s_lastAlt ||
                 p.cloudThickness != s_lastThk ||
@@ -3658,29 +3648,33 @@ void frame() {
             //      marchBlock(dstIdx==show) 强制取 live 光照, 形态/时基取该纹理
             //      自己的冻结快照 → 只改明暗基、逐位其余一致, 不经轮换不经 crossfade
             //   ③ write 端仍在周期内冻结光照 (#2100 块间一致性), 轮换后若与 live
-            //      差超阈立即整幅刷回
+            //      差超阈立即整幅刷回 (#3033: 连续漂移下不刷, 见下)
             // ⚠️ 刷新只影响向光 od 自阴影**分布**(色/相位/强度/银边已由合成端逐像素
             //    当帧实时给出), 故阈值取柔和级别 (方向6°/dayF 0.15/色 0.15) + 刷新
-            //    间隔封顶 (手设编辑 0.4s / 循环漂移 1.0s) + march GPU 时间预算份额
+            //    间隔封顶 (离散编辑 0.2s) + march GPU 时间预算份额
             //    (High ≈1块/帧, 整幅 ≈64 帧刷完) — 实测单块 High≈1.8ms, 旧「0.3ms/块」
             //    假设下昼夜循环整幅重烘可达数百块/s → autoCycle 200fps→35fps (风主#14450)。
+            // (#3033 风主令#15363) 连续漂移 = 昼夜循环 / 天空拖动 (tod 持续变化)。
+            // 此期间**禁止**整幅 live 重 march (#2873 爆刷): 爆刷单帧重烘 dome
+            // 全部 64 块 ≈300ms GPU, 而漂移下 lightDiffers 恒真 + 快照周期
+            // (cycleBase≈0.9~1.0s) → 每 ~1s 一次爆刷, dx11Present GPU 栅栏等待
+            // 上一帧命令完成 → waitMax≈300ms = 「每秒停顿一次」(风主实测,
+            // FenceDiag/blocksThisFrame=65 取证)。新鲜光照本就由每周期轮换把
+            // live 光照冻结进新纹理并 crossfade 揭示 (#2100 单一冻结 = 零块缝),
+            // 与旧爆刷的 1.0s 节拍同语义, 开销归零; 云色/相位/强度仍由合成端
+            // 逐像素实时施加 (#2873①)。循环关闭/松手后本判定转 false →
+            // staleness 门自动补一次爆刷收敛到 live。
+            const bool driftContinuous = p.autoCycle || weather::skyDragActive(now);
             {
                 const bool showStale =
                     s_domeReady && s_domeShow >= 0 && !s_cloudIdle &&
-                    lightDiffers(s_showSnap, p, st);
-                // 已在刷的不重置位图 (否则低位块反复刷、高位块饿死); 手设编辑
-                // (拖太阳/时刻滑条) 0.2s 内跟上 od 分布, autoCycle 连续漂移 1.0s
+                    !driftContinuous && lightDiffers(s_showSnap, p, st);
+                // 已在刷的不重置位图 (否则低位块反复刷、高位块饿死); 用户离散
+                // 编辑 (拖太阳/时刻滑条) 0.2s 间隔封顶跟上 od 自阴影分布
                 static double s_lightNextT = 0.0;
                 if (showStale && !s_lightMask && now >= s_lightNextT) {
                     s_lightMask = ~0ull;
-                    // #3029 天空拖动中 tod 快漂移 (24h 时间轮回, 太阳 15°/h×拖速
-                    // ≫ 方向 6° 阈值) → 每 0.2s 整幅重 march = GPU 风暴, 拖动帧率
-                    // 暴降 (风主实测)。拖动=连续手势语义同 autoCycle 连续漂移
-                    // (#2100): 间隔放宽 1.0s — 云色/相位/强度由合成端逐像素实时
-                    // (#2873① 零滞后), 仅向光 od 自阴影分布 1s 跟上; 松手 1.5s 后
-                    // skyDragActive=false 恢复 0.2s 快速收敛
-                    s_lightNextT = now + (lightEdit && !weather::skyDragActive(now)
-                                              ? 0.2 : 1.0);
+                    s_lightNextT = now + 0.2;
                 }
             }
             // 快照周期块预算制 (#2589 时间驱动进度 + #2873 GPU 时间份额):
@@ -4050,8 +4044,13 @@ void frame() {
                     s_showSnap = s_snap;
                     s_showQ = 1.0f;   // (#2873①) 新 show 全块满质烘焙 (降质归一)
                     // (#2873) 本周期冻结光照与 live 差超阈 → 新 show 立即整幅刷回
-                    // live (形态不变, 只改向光自阴影基; 间隔由 staleness 处统一封顶)
-                    if (s_domeReady && !s_cloudIdle && lightDiffers(s_showSnap, p, st))
+                    // live (形态不变, 只改向光自阴影基)。#3033: 连续漂移下不刷 —
+                    // 本纹理刚按周期起始冻结的 live 光照烘出, 再整幅重烘只抹平
+                    // ≤1 周期的漂移差, 代价是单帧 64 块 ≈300ms GPU (每周期一次
+                    // = 「每秒停顿一次」); 离散编辑时 driftContinuous=false,
+                    // 由 staleness 门照常刷回
+                    if (!driftContinuous && s_domeReady && !s_cloudIdle &&
+                        lightDiffers(s_showSnap, p, st))
                         s_lightMask = ~0ull;
                     // (#2865) 「烘焙为空」内容镜像随 3 纹理环滚动 (裁剪/门控依据,
                     // 不再用实时滑条阈值)
