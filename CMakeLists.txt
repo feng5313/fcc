@@ -955,6 +955,8 @@ add_executable(fcc WIN32
     src/hot_reload_error.cpp
     src/input_handler.cpp
     src/input_events.cpp
+    src/input_core.cpp     # (#3049) 统一事件系统核心: 设备/原子事件/手势状态机/查询/注入
+    src/input_win32.cpp    # (#3049) Win32消息→input_core接线(WndProc/原始滚轮/笔触摸上报)
     src/pointer_input.cpp    # WM_POINTER统一触摸/压感笔输入(手势+鼠标合成+压感)
     src/mouse_sampler.cpp
     src/curve.cpp

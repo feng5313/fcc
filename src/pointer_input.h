@@ -13,7 +13,13 @@
 
 #include <windows.h>
 
+#include "input_core.h"  // (#3049) Device枚举 + reportPointer + 合成消息tag
+
 namespace ptrinput {
+
+/// (#3049) 当前合成鼠标输入的归属设备(笔接触=Pen; 有触点=Touch; 否则Mouse)。
+/// input_core 据 dwExtraInfo tag 把合成消息归因到真实手势设备。
+inputcore::Device gestureDevice();
 
 /// WndProc 过滤器: 处理 WM_POINTER 族消息。返回 true=已消费(勿传 DefWindowProc,
 /// 否则系统做 legacy 鼠标提升与我们注入的合成输入重复)。仅主线程。

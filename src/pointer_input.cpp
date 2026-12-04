@@ -97,6 +97,8 @@ static void sendButton(bool right, bool down) {
   in.type = INPUT_MOUSE;
   in.mi.dwFlags = right ? (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP)
                         : (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP);
+  // (#3049) tag: input_core据此把合成消息归因到手势设备(Pen/Touch)而非鼠标
+  in.mi.dwExtraInfo = inputcore::kPtrSynthExtraInfo;
   SendInput(1, &in, sizeof(INPUT));
 }
 
@@ -443,6 +445,17 @@ bool wndProcFilter(HWND, UINT msg, WPARAM wParam, LPARAM) {
           onPenLeave();
           break;
         }
+        // (#3049) 原生笔事件上报核心: 位置+压感+倾斜(POINTER_PEN_INFO无悬停高度,
+        // 距感应面距离需GetPointerInfo→Promximity域, 此处置0)
+        inputcore::reportPointer(inputcore::Device::Pen, s_penContact, pid, x, y,
+                                 s_penContact ? s_pressure : 0.f,
+                                 (float)pen.tiltX, (float)pen.tiltY, 0.f,
+                                 platformGetTime());
+        inputcore::internal::notePenFlags(s_penContact, s_penRange, s_penInverted,
+                                          s_pressure, platformGetTime());
+      } else if (msg == WM_POINTERLEAVE || msg == WM_POINTERUP) {
+        inputcore::reportPointer(inputcore::Device::Pen, false, pid, x, y, 0.f,
+                                 0.f, 0.f, 0.f, platformGetTime());
       }
       return true; // 笔: 全消费, 自行合成鼠标
     }
@@ -462,6 +475,13 @@ bool wndProcFilter(HWND, UINT msg, WPARAM wParam, LPARAM) {
       case WM_POINTERLEAVE:
         onTouchUp(pid, x, y, false);
         break;
+      }
+      // (#3049) 原生触点上报核心(多点位置; 触摸无压感→接触=1, 抬起=0)
+      {
+        bool active = (msg == WM_POINTERDOWN || msg == WM_POINTERUPDATE);
+        inputcore::reportPointer(inputcore::Device::Touch, active, pid, x, y,
+                                 active ? 1.f : 0.f, 0.f, 0.f, 0.f,
+                                 platformGetTime());
       }
       return true; // 触摸: 全消费, 手势状态机合成鼠标
     }
@@ -491,7 +511,14 @@ bool wndProcFilter(HWND, UINT msg, WPARAM wParam, LPARAM) {
       in.mi.dwFlags =
           (msg == WM_POINTERWHEEL) ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
       in.mi.mouseData = (DWORD)(short)delta;
+      // (#3049) tag + 直接入核心: 合成滚轮不经过 raw-input, 必须显式上报,
+      // 否则 input_core 的滚轮流与帧内 wheelV 查询对触摸板手势失明。
+      in.mi.dwExtraInfo = inputcore::kPtrSynthExtraInfo;
       SendInput(1, &in, sizeof(INPUT));
+      inputcore::onRawMouseWheel(
+          (msg == WM_POINTERWHEEL) ? (float)delta / (float)WHEEL_DELTA : 0.0f,
+          (msg == WM_POINTERHWHEEL) ? (float)delta / (float)WHEEL_DELTA : 0.0f,
+          platformGetTime());
       return true;
     }
     return false;
@@ -527,6 +554,14 @@ bool penInverted() { return s_penContact && s_penInverted; }
 bool penInRange() { return s_penRange; }
 
 int activeTouchCount() { return s_touchN; }
+
+inputcore::Device gestureDevice() {
+  if (s_penContact)
+    return inputcore::Device::Pen;
+  if (s_touchN > 0)
+    return inputcore::Device::Touch;
+  return inputcore::Device::Mouse;
+}
 
 } // namespace ptrinput
 

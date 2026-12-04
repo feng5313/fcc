@@ -22,6 +22,8 @@
 #include "image_save.h"
 #include "keybind_system.h"
 #include "zoom_step.h" // 滚轮缩放像素步进(Shift=1显示像素)
+#include "input_core.h"     // (#3049) 统一事件系统: 原始滚轮入核心 + 帧手势查询
+#include "platform_time.h"  // (#3049) platformGetTime(事件时刻基准)
 #include "log.h"
 #include "adaptive_quality.h" // 特效级别切换
 #include "debug_server.h"     // toggle_debug_server 动作
@@ -1388,6 +1390,10 @@ static void processRawInputImpl() {
         if (ri->header.dwType == RIM_TYPEMOUSE &&
             (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
           short delta = (short)ri->data.mouse.usButtonData;
+          // (#3049) 统一事件系统: 原始滚轮入核心(帧内 wheelV/wheelH 查询、
+          // 订阅分发、事件流真值源)。是否消费由下方既有链决定, 核心只记录。
+          inputcore::onRawMouseWheel((float)delta / (float)WHEEL_DELTA, 0.0f,
+                                     platformGetTime());
 
           // 鼠标不在交互区域内，或有其他窗口遮挡时，滚轮不处理
           // RIDEV_INPUTSINK使fcc即使非前台也收到全部鼠标滚轮，必须检查遮挡
