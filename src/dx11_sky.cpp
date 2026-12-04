@@ -2672,18 +2672,19 @@ static float skyHash12(float px, float py) {
 //   时 hover 自然失活 (云遮蔽 occ 属逐像素局部量, CPU 不复刻)
 bool skyAstroHitTest(float mx, float my, std::string& textOut, int* conOut) {
     if (!s_hit.valid || s_hit.starInt <= 0.05f) return false;
-    // 点尺寸σpx (ps_sky.hlsl 同式); 恒星: #13725 min 封顶 (缩放100%为
-    // 基准, 放大不变大); 行星: #2887 风主令跟随图片缩放 (放大也变大,
+    // 点尺寸σpx (ps_sky.hlsl 同式, σ 单位=显示像素); 恒星: #3032 跟随
+    // 图片缩放 — saturate(dh/2160) 4K 满尺寸封顶 (大图=原最大像素数);
+    // 下限 σ=0.25px = 星点最小 1 个显示像素 (能量集中单像素, 邻域
+    // exp(-8)≈0.3%); 行星: #2887 风主令跟随图片缩放 (放大也变大,
     // 与月亮盘 rPx∝dh 同语义) — 两域分离
-    const float sigScale = (std::min)(1.0f, s_hit.xf.dh / 512.0f)
-                         * (0.25f + 0.375f * s_hit.starInt);   // 恒星
-    const float sigScaleP = (s_hit.xf.dh / 512.0f)
-                          * (0.25f + 0.375f * s_hit.starInt);  // 行星
-    auto sigPxOf = [sigScale](float mag) -> float {
+    const float sigImgK = (std::min)(1.0f, s_hit.xf.dh / 2160.0f);
+    const float sigIntK = 0.25f + 0.375f * s_hit.starInt;
+    const float sigScaleP = (s_hit.xf.dh / 512.0f) * sigIntK;   // 行星
+    auto sigPxOf = [sigImgK, sigIntK](float mag) -> float {
         float s = (mag < 2.5f)
             ? 1.30f + (0.95f - 1.30f) * (std::max)(0.0f, (std::min)(1.0f, (mag + 1.5f) / 4.0f))
             : 0.95f + (0.55f - 0.95f) * (std::max)(0.0f, (std::min)(1.0f, (mag - 2.5f) / 3.5f));
-        return s * sigScale;
+        return (std::max)(s * sigImgK, 0.25f) * sigIntK;
     };
     // #2795 性能: 鼠标逆投影→天空方向 m; 每星仅 dot(sd, R·m)>cos(angR)
     // 预筛 (~5 flop), 命中锥内星才走 disp(exp+2pow)+投影(4×三角)完整链。
