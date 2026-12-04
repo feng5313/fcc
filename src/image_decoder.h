@@ -28,6 +28,7 @@ PixelData decodeSVG(const std::string& path);
 /// SVG 矢量几何导出（#3003风主令 msg#15259）：nanosvg 解析结果转为可编辑矢量曲线，
 /// 编辑模式据此建矢量图层，而不是编辑 nsvgRasterize 后的像素。
 struct SvgVecPt { float x = 0.f, y = 0.f; };        // SVG px 坐标（与decodeSVG同口径 @96dpi）
+struct SvgStop { float off = 0.f; uint8_t col[4] = {0,0,0,255}; };  // 渐变stop(offset + straight RGBA含opacity)
 struct SvgVecCurve {
     std::vector<SvgVecPt> pts;                      // 锚点：纯折线=原顶点；含曲线=贝塞尔自适应细分
     bool closed = true;                             // false=开放（仅描边）
@@ -45,10 +46,30 @@ struct SvgVecCurve {
     float strokeWidth = 0.f;                        // px（已含 transform 缩放）
     uint8_t strokeCol[4] = {0,0,0,255};             // rgb（描边 alpha 并入 strokeOpacity）
     float strokeOpacity = 0.f;                      // stroke-opacity×shape opacity
+
+    // ── SVG 原生语义旁路(#3037 #15372): nanosvg 解析保留但主模型未表达的属性 ──
+    // 主模型字段为渲染降级口径, 本组字段供 fcc 持久化 + 导出无损还原。
+    int fillRule = 0;                               // 0=nonzero 1=evenodd(nanosvg NSVGfillRule)
+    int cap = 0;                                    // stroke-linecap: 0=butt 1=round 2=square
+    int join = 0;                                   // stroke-linejoin: 0=miter 1=round 2=bevel
+    float miter = 4.f;                              // stroke-miterlimit
+    int paintOrder = 0;                             // nanosvg NSVGpaintOrder 位域(0=fill→stroke)
+    int spread = 0;                                 // gradient spreadMethod: 0=pad 1=reflect 2=repeat
+    float fx = -1e30f, fy = -1e30f;                 // 径向渐变焦点(px; 哨兵=无=圆心)
+    std::vector<SvgStop> fillStops;                 // 填充渐变全stop表(>2才含双端之外信息)
+    std::vector<SvgStop> strokeStops;               // 描边渐变全stop表(非空=描边为渐变)
+    float sgx[4] = {0.f,0.f,1.f,1.f};               // 描边渐变端点(px; 径向=g0心/g1半径端)
+    int smode = 0;                                  // 描边渐变模式: 0=线性 1=径向
+    std::vector<float> dash;                        // stroke-dasharray(≤8段, px已含transform缩放)
+    float dashOff = 0.f;                            // stroke-dashoffset(按周期归一化非负)
+    std::string srcXml;                             // 源元素原文(<path d="..."/>/<rect ...>等; 空=预扫描未匹配)
+    bool siblingOfPrev = false;                     // 与前一条曲线同源(shape级填充+描边拆分): srcXml只在首条承载,
+                                                    // 导出按原文还原首条时本条跳过(原文已含描边语义)
 };
 struct SvgVectorDoc {
     int width = 0, height = 0;                      // 画布 px（与decodeSVG同口径，含4096上限）
     std::vector<SvgVecCurve> curves;                // 文档绘制序（后者在上）
+    std::string sourceXml;                          // (#3037) SVG文档原文(未编辑时导出逐字节对等还原)
 };
 
 /// 解析 SVG 为矢量曲线集；失败（解析失败/无可见形状）返回 false

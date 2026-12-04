@@ -322,6 +322,78 @@ static void parseRGBA(const std::string& s, unsigned char out4[4]) {
     }
     for (int i = 0; i < 4; i++) out4[i] = (unsigned char)std::clamp(v[i], 0, 255);
 }
+
+// (#3037 #15372) SVG语义旁路段解析 — svg=1时固定段12..25(开发阶段无旧档兼容):
+//   12:svg 13:fillRule 14:cap 15:join 16:paintOrder 17:spread
+//   18:miter 19:dashOff 20:dashCount 21:dash×8(未用=0)
+//   22:nstops,pos×n,r,g,b,a×n    (填充渐变全stop表, n≤16)
+//   23:snstops,pos×n,rgba×n      (描边渐变全stop表)
+//   24:hasFx,fx+8,fy+8            (+8偏移保非负 → token转义(';'→'_',','→'-')无歧义)
+//   25:smode,sgx0,sgy0,sgx1,sgy1  (描边渐变端点归一化)
+static void parseFloats(const std::string& s, float* out, int maxN) {
+    int n = 0; size_t pos = 0;
+    while (n < maxN && pos <= s.size()) {
+        auto p = s.find(',', pos);
+        std::string tok = (p == std::string::npos) ? s.substr(pos) : s.substr(pos, p - pos);
+        out[n++] = (float)std::atof(tok.c_str());
+        if (p == std::string::npos) break;
+        pos = p + 1;
+    }
+}
+static void parseSvgStops(const std::string& s, FcpVectorStyle& st, bool stroke) {
+    float v[1 + 3 * FcpVectorStyle::kMaxStops];   // n + (pos×n + rgba×4×n) ≤ 1+16+64=81
+    int got = 0; size_t pos = 0;
+    while (got < (int)(sizeof v / sizeof v[0]) && pos <= s.size()) {
+        auto p = s.find(',', pos);
+        std::string tok = (p == std::string::npos) ? s.substr(pos) : s.substr(pos, p - pos);
+        v[got++] = (float)std::atof(tok.c_str());
+        if (p == std::string::npos) break;
+        pos = p + 1;
+    }
+    int n = got > 0 ? std::clamp((int)v[0], 0, FcpVectorStyle::kMaxStops) : 0;
+    if (stroke) {
+        st.snstops = n;
+        for (int i = 0; i < n && 1 + i < got; i++) st.sstopPos[i] = std::clamp(v[1 + i], 0.f, 1.f);
+        for (int i = 0; i < n && 1 + n + i * 4 + 3 < got; i++)
+            for (int k = 0; k < 4; k++)
+                st.sstopCol[i * 4 + k] = (unsigned char)std::clamp((int)v[1 + n + i * 4 + k], 0, 255);
+    } else {
+        st.nstops = n;
+        for (int i = 0; i < n && 1 + i < got; i++) st.stopPos[i] = std::clamp(v[1 + i], 0.f, 1.f);
+        for (int i = 0; i < n && 1 + n + i * 4 + 3 < got; i++)
+            for (int k = 0; k < 4; k++)
+                st.stopCol[i * 4 + k] = (unsigned char)std::clamp((int)v[1 + n + i * 4 + k], 0, 255);
+    }
+}
+static void parseSvgBypass(const std::vector<std::string>& f, FcpVectorStyle& st) {
+    if (f.size() <= 12) return;
+    int svgFlags = std::atoi(f[12].c_str());
+    st.svg = (svgFlags & 1) ? 1 : 0;
+    st.sibling = (svgFlags & 2) ? 1 : 0;   // (#3037) bit1=同源曲线标记
+    if (!st.svg || f.size() <= 20) return;
+    st.fillRule = std::clamp(std::atoi(f[13].c_str()), 0, 1);
+    st.cap = std::clamp(std::atoi(f[14].c_str()), 0, 2);
+    st.join = std::clamp(std::atoi(f[15].c_str()), 0, 2);
+    st.paintOrder = std::atoi(f[16].c_str());
+    st.spread = std::clamp(std::atoi(f[17].c_str()), 0, 2);
+    st.miter = (float)std::atof(f[18].c_str());
+    st.dashOff = (float)std::atof(f[19].c_str());
+    st.dashCount = std::clamp(std::atoi(f[20].c_str()), 0, 8);
+    if (f.size() > 21) parseFloats(f[21], st.dash, 8);
+    if (f.size() > 22) parseSvgStops(f[22], st, false);
+    if (f.size() > 23) parseSvgStops(f[23], st, true);
+    if (f.size() > 24) {
+        float v[3] = {0.f, -8.f, -8.f};
+        parseFloats(f[24], v, 3);
+        if (v[0] != 0.f) { st.fx = v[1] - 8.f; st.fy = v[2] - 8.f; }
+    }
+    if (f.size() > 25) {
+        float v[5] = {0.f, 0.f, 0.f, 1.f, 1.f};
+        parseFloats(f[25], v, 5);
+        st.smode = std::clamp((int)v[0], 0, 1);
+        for (int i = 0; i < 4; i++) st.sgx[i] = v[1 + i];
+    }
+}
 void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) {
     out.clear();
     if (s.empty()) return;
@@ -353,6 +425,7 @@ void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) 
         if (f.size() > 9) st.mode = std::clamp(std::atoi(f[9].c_str()), 0, 2);   // (#2858) 渐变模式
         if (f.size() > 10) st.prSz = std::atoi(f[10].c_str()) != 0 ? 1 : 0;      // (#14519) 压感半径
         if (f.size() > 11) st.prOp = std::atoi(f[11].c_str()) != 0 ? 1 : 0;      // (#14519) 压感不透明度
+        parseSvgBypass(f, st);   // (#3037 #15372) SVG语义旁路(段12+, 缺段=svg=0无旁路)
         out.push_back(st);
         if (pipe == std::string::npos) break;
         pos = pipe + 1;
@@ -368,7 +441,41 @@ std::string formatFccVStyle(const FcpVectorStyle& st) {
              st.c2[0], st.c2[1], st.c2[2], st.c2[3],
              st.p[0], st.p[1], st.p[2], st.p[3],
              st.mode, st.prSz, st.prOp);
-    return std::string(buf);
+    std::string s(buf);
+    if (!st.svg) return s;   // 段0-11 = 主模型(fcc自绘曲线语义不变)
+    // SVG旁路固定段12-25(#3037): 全字段无条件dump(未用=默认), 解析侧免边界试探
+    char seg[512];
+    snprintf(seg, sizeof seg, ";%d;%d;%d;%d;%d;%d;%.4f;%.4f;%d;",
+             1 | (st.sibling ? 2 : 0), st.fillRule, st.cap, st.join, st.paintOrder, st.spread,
+             st.miter, st.dashOff < 0.f ? 0.f : st.dashOff, st.dashCount);
+    s += seg;
+    for (int i = 0; i < 8; i++) { snprintf(seg, sizeof seg, i ? ",%.4f" : "%.4f", st.dash[i]); s += seg; }
+    s += ";";
+    snprintf(seg, sizeof seg, "%d", st.nstops); s += seg;
+    for (int i = 0; i < st.nstops && i < FcpVectorStyle::kMaxStops; i++) {
+        snprintf(seg, sizeof seg, ",%.4f", st.stopPos[i]); s += seg;
+    }
+    for (int i = 0; i < st.nstops && i < FcpVectorStyle::kMaxStops; i++) {
+        snprintf(seg, sizeof seg, ",%d,%d,%d,%d", st.stopCol[i*4], st.stopCol[i*4+1],
+                 st.stopCol[i*4+2], st.stopCol[i*4+3]); s += seg;
+    }
+    s += ";";
+    snprintf(seg, sizeof seg, "%d", st.snstops); s += seg;
+    for (int i = 0; i < st.snstops && i < FcpVectorStyle::kMaxStops; i++) {
+        snprintf(seg, sizeof seg, ",%.4f", st.sstopPos[i]); s += seg;
+    }
+    for (int i = 0; i < st.snstops && i < FcpVectorStyle::kMaxStops; i++) {
+        snprintf(seg, sizeof seg, ",%d,%d,%d,%d", st.sstopCol[i*4], st.sstopCol[i*4+1],
+                 st.sstopCol[i*4+2], st.sstopCol[i*4+3]); s += seg;
+    }
+    bool hasFx = st.fx > -1e29f;
+    snprintf(seg, sizeof seg, ";%d,%.4f,%.4f", hasFx ? 1 : 0,
+             hasFx ? st.fx + 8.f : 0.f, hasFx ? st.fy + 8.f : 0.f);
+    s += seg;
+    snprintf(seg, sizeof seg, ";%d,%.4f,%.4f,%.4f,%.4f", st.smode,
+             st.sgx[0], st.sgx[1], st.sgx[2], st.sgx[3]);
+    s += seg;
+    return s;
 }
 
 // A2(#2859): 样式token — formatFccVStyle转义(';'→'_'、','→'-'，字段均为
@@ -396,6 +503,45 @@ bool decodeVStyleToken(const std::string& tok, FcpVectorStyle& out) {
     return true;
 }
 
+// (#3037 #15372) SVG原始元素旁路token — 'D'前缀+百分号编码(仅保留/空白字符:
+// ';'→%3B '|'→%7C '%'→%25 CR→%0D LF→%0A)。无逗号 → 与S token同口径,
+// 本解析器与旧版一致视作非点跳过。存<path d>/<rect>等元素原文,
+// 导出(未编辑)无损还原=SVG对等转换的往返保真通道。
+std::string encodeSvgSrcToken(const std::string& xml) {
+    std::string out = "D";
+    for (char c : xml) {
+        switch (c) {
+        case ';': out += "%3B"; break;
+        case '|': out += "%7C"; break;
+        case '%': out += "%25"; break;
+        case '\r': out += "%0D"; break;
+        case '\n': out += "%0A"; break;
+        default:  out += c;     break;
+        }
+    }
+    return out;
+}
+static int hexVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+bool decodeSvgSrcToken(const std::string& tok, std::string& outXml) {
+    if (tok.size() < 2 || tok[0] != 'D') return false;
+    std::string s;
+    s.reserve(tok.size());
+    for (size_t i = 1; i < tok.size(); i++) {
+        if (tok[i] == '%' && i + 2 < tok.size()) {
+            int hi = hexVal(tok[i + 1]), lo = hexVal(tok[i + 2]);
+            if (hi >= 0 && lo >= 0) { s += (char)(hi * 16 + lo); i += 2; continue; }
+        }
+        s += tok[i];
+    }
+    outXml = std::move(s);
+    return true;
+}
+
 // (#2778) 解析fcc_curves锚点串 — 编辑器加载与看图侧渲染共用的统一解析器
 // (原editor.cpp加载路径内联解析提取为公共实现, 保证两模式口径一致)
 void parseFccCurvesAttr(const std::string& curvesStr,
@@ -404,11 +550,13 @@ void parseFccCurvesAttr(const std::string& curvesStr,
                         std::vector<char>& outIsInverted,
                         std::vector<char>* outIsOpen,
                         std::vector<std::string>* outStyleToks,
-                        std::vector<std::vector<float>>* outPressure) {
+                        std::vector<std::vector<float>>* outPressure,
+                        std::vector<std::string>* outSvgSrc) {
     outAnchors.clear(); outIsRect.clear(); outIsInverted.clear();
     if (outIsOpen) outIsOpen->clear();
     if (outStyleToks) outStyleToks->clear();
     if (outPressure) outPressure->clear();
+    if (outSvgSrc) outSvgSrc->clear();
     // 格式: [R:][I:][O:]x1,y1;x2,y2;...|x3,y3;... (R=矩形, I=反相, O=非闭合#2820)
     // A2(#2859): 每条曲线可尾随样式token ";S..."(无逗号→本解析器与旧版
     // 一致地视作非点token跳过, 不影响锚点提取; 命中S前缀则捕获供调用方解码)
@@ -432,6 +580,7 @@ void parseFccCurvesAttr(const std::string& curvesStr,
         std::vector<std::pair<float,float>> pts;
         std::vector<float> press;   // (#14519) 每锚点压力(缺省1)
         std::string styleTok;   // A2: 该曲线的尾随样式token(""=无)
+        std::string svgSrcTok;  // (#3037) D: SVG原始元素旁路token(""=无)
         size_t ppos = 0;
         while (ppos < oneCurve.size()) {
             auto semiPos = oneCurve.find(';', ppos);
@@ -449,6 +598,8 @@ void parseFccCurvesAttr(const std::string& curvesStr,
                 press.push_back(p);
             } else if (!ptStr.empty() && ptStr[0] == 'S' && styleTok.empty()) {
                 styleTok = ptStr;   // A2: 无逗号+S前缀=样式token(首个)
+            } else if (!ptStr.empty() && ptStr[0] == 'D' && svgSrcTok.empty()) {
+                svgSrcTok = ptStr;  // (#3037) 无逗号+D前缀=SVG原始元素旁路(首个)
             }
             if (semiPos == std::string::npos) break;
             ppos = semiPos + 1;
@@ -461,6 +612,7 @@ void parseFccCurvesAttr(const std::string& curvesStr,
             if (outIsOpen) outIsOpen->push_back(isOpenCurve ? 1 : 0);
             if (outStyleToks) outStyleToks->push_back(std::move(styleTok));
             if (outPressure) outPressure->push_back(std::move(press));
+            if (outSvgSrc) outSvgSrc->push_back(std::move(svgSrcTok));
         }
         if (pipePos == std::string::npos) break;
         cpos = pipePos + 1;

@@ -27,6 +27,32 @@ struct FcpVectorStyle {
     int mode = 0;                                       // 渐变模式(#2858): 0=线性 1=径向 2=角度
     int prSz = 1;                                       // (#14519) 压感调制半径开关(1=开, 缺省兼容旧档)
     int prOp = 0;                                       // (#14519) 压感调制不透明度开关
+
+    // SVG 语义旁路(#3037 #15372): SVG 原生 paint 属性完整保真。
+    // fcc 主模型(Catmull-Rom+画笔+双端渐变)为可编辑降级口径; 本组字段保存
+    // SVG 导入原值, 渲染近似显示、导出 SVG 时无损还原。svg=0 = 非 SVG 来源
+    // (fcc 自绘曲线, 导出沿用 round cap/join 固定口径)。开发阶段无需旧档兼容。
+    int   svg = 0;                                      // 1=SVG来源(以下旁路字段有效); A4段12按位编码: bit1=sibling
+    int   sibling = 0;                                  // (#3037) 与前一条曲线同源(shape填充+描边拆分, srcXml在首条)
+    int   fillRule = 0;                                 // 0=nonzero 1=evenodd(nanosvg NSVGfillRule)
+    int   cap = 0;                                      // stroke-linecap: 0=butt 1=round 2=square
+    int   join = 0;                                     // stroke-linejoin: 0=miter 1=round 2=bevel
+    float miter = 4.f;                                  // stroke-miterlimit(SVG默认4)
+    int   paintOrder = 0;                               // nanosvg NSVGpaintOrder 位域(0=fill->stroke)
+    int   spread = 0;                                   // gradient spreadMethod: 0=pad 1=reflect 2=repeat
+    float fx = -1e30f, fy = -1e30f;                     // 径向渐变焦点(画布归一化坐标; 哨兵=无=圆心)
+    static const int kMaxStops = 16;                    // 旁路stop上限(超出等距采样保留首尾)
+    int   nstops = 0;                                   // 填充渐变stop数(>2才含c1/c2双端之外的信息)
+    float stopPos[kMaxStops] = {};                      // stop offset升序
+    unsigned char stopCol[4 * kMaxStops] = {};          // RGBA straight(已含shape opacity), 每stop4字节
+    int   snstops = 0;                                  // 描边渐变stop数(>0=描边为渐变,渲染降级均值色)
+    float sstopPos[kMaxStops] = {};                     // 描边渐变stop offset升序
+    unsigned char sstopCol[4 * kMaxStops] = {};         // 描边渐变RGBA straight
+    float sgx[4] = {0.f,0.f,1.f,1.f};                   // 描边渐变端点(归一化 x0,y0,x1,y1)
+    int   smode = 0;                                    // 描边渐变模式: 0=线性 1=径向
+    int   dashCount = 0;                                // stroke-dasharray段数(0=实线, <=8同nanosvg)
+    float dashOff = 0.f;                                // stroke-dashoffset(按周期归一化非负)
+    float dash[8] = {};                                 // dash段长(画布px, 已含transform缩放)
 };
 
 // 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)
@@ -41,18 +67,26 @@ std::string formatFccVStyle(const FcpVectorStyle& st);
 //   · 新读者token优先逐曲线携带(配对依赖消除)，缺token回退位置配对(旧档)
 std::string encodeVStyleToken(const FcpVectorStyle& st);
 bool decodeVStyleToken(const std::string& tok, FcpVectorStyle& out);
+
+// SVG原始元素旁路token('D'前缀+百分编码) — 曲线段尾随, 存(#3037 #15372)
+// <path d>/<rect>/<circle>等元素原文; 未编辑时导出逐字节还原(SVG对等转换)。
+std::string encodeSvgSrcToken(const std::string& xml);
+bool decodeSvgSrcToken(const std::string& tok, std::string& outXml);
+
 // (#2778) 解析fcc_curves锚点串 → 锚点集(归一化坐标)+isRect/inverted标志
 // 格式: [R:][I:][O:]x1,y1;x2,y2;...|x3,y3;... (R=矩形线框, I=反相,
 // O=非闭合曲线 #2820)
 // 编辑器加载与看图侧渲染共用(同一解析口径); outIsOpen 可空(#2820前调用点)
 // A2(#2859): outStyleToks 可空 — 每条有效曲线的尾随样式token(无token="",
 // 无效曲线被丢弃时其token同步丢弃保持对齐)
+// (#3037): outSvgSrc 可空 — 每条曲线的D旁路token(SVG原始元素串, 无token="")
 void parseFccCurvesAttr(const std::string& curvesStr,
                         std::vector<std::vector<std::pair<float,float>>>& outAnchors,
                         std::vector<char>& outIsRect,
                         std::vector<char>& outIsInverted,
                         std::vector<char>* outIsOpen = nullptr,
                         std::vector<std::string>* outStyleToks = nullptr,
-                        std::vector<std::vector<float>>* outPressure = nullptr);
+                        std::vector<std::vector<float>>* outPressure = nullptr,
+                        std::vector<std::string>* outSvgSrc = nullptr);
 
 } // namespace fcp

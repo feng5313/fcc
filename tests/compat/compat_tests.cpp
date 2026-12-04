@@ -645,6 +645,78 @@ static void testFcpStrCodecs() {
     {
         CHECK_EQ_I(compat::kFcpManifestVersion, 1);
     }
+
+    // T34a: (#3037 #15372) SVG语义旁路 roundtrip — 多stop渐变/焦点/dash/cap/join
+    //       /spread/paintOrder/sibling 无损往返; token转义契约(全非负无','';')
+    {
+        fcps::FcpVectorStyle st;
+        st.size = 3.f; st.svg = 1; st.sibling = 1;
+        st.fillRule = 1; st.cap = 2; st.join = 0; st.miter = 7.5f;
+        st.paintOrder = 5; st.spread = 2;
+        st.fx = -3.25f; st.fy = 1.5f;
+        st.nstops = 3;
+        st.stopPos[0] = 0.f; st.stopPos[1] = 0.45f; st.stopPos[2] = 1.f;
+        st.stopCol[0] = 0x10; st.stopCol[1] = 0x20; st.stopCol[2] = 0x30; st.stopCol[3] = 0xFF;
+        st.stopCol[4] = 0x11; st.stopCol[5] = 0x22; st.stopCol[6] = 0x33; st.stopCol[7] = 0x80;
+        st.stopCol[8] = 0x44; st.stopCol[9] = 0x55; st.stopCol[10] = 0x66; st.stopCol[11] = 0xFF;
+        st.snstops = 2;
+        st.sstopPos[0] = 0.2f; st.sstopPos[1] = 0.8f;
+        st.sstopCol[0] = 0xAA; st.sstopCol[1] = 0xBB; st.sstopCol[2] = 0xCC; st.sstopCol[3] = 0xDD;
+        st.sstopCol[4] = 0xEE; st.sstopCol[5] = 0x01; st.sstopCol[6] = 0x02; st.sstopCol[7] = 0x03;
+        st.sgx[0] = 0.1f; st.sgx[1] = 0.2f; st.sgx[2] = 0.8f; st.sgx[3] = 0.9f; st.smode = 1;
+        st.dashCount = 3; st.dash[0] = 5.f; st.dash[1] = 2.f; st.dash[2] = 1.f; st.dashOff = 0.75f;
+        std::string tok = fcps::encodeVStyleToken(st);
+        CHECK(tok.find(',') == std::string::npos);
+        CHECK(tok.find(';') == std::string::npos);
+        fcps::FcpVectorStyle back;
+        CHECK(fcps::decodeVStyleToken(tok, back));
+        CHECK(back.svg == 1 && back.sibling == 1);
+        CHECK(back.fillRule == 1 && back.cap == 2 && back.join == 0);
+        CHECK(back.miter == 7.5f && back.paintOrder == 5 && back.spread == 2);
+        CHECK(back.fx == st.fx && back.fy == st.fy);
+        CHECK_EQ_I(back.nstops, 3);
+        CHECK(back.stopPos[1] == 0.45f);
+        CHECK(back.stopCol[0] == 0x10 && back.stopCol[3] == 0xFF &&
+              back.stopCol[7] == 0x80 && back.stopCol[11] == 0xFF);
+        CHECK_EQ_I(back.snstops, 2);
+        CHECK(back.sstopPos[0] == 0.2f && back.sstopCol[0] == 0xAA && back.sstopCol[7] == 0x03);
+        CHECK(back.smode == 1 && back.sgx[0] == 0.1f && back.sgx[3] == 0.9f);
+        CHECK_EQ_I(back.dashCount, 3);
+        CHECK(back.dash[0] == 5.f && back.dash[1] == 2.f && back.dashOff == 0.75f);
+        // 非SVG样式默认态: svg段不输出 → 解码回全默认(svg=0)
+        fcps::FcpVectorStyle plain; plain.size = 9.f;
+        std::string ptok = fcps::encodeVStyleToken(plain);
+        fcps::FcpVectorStyle pback;
+        CHECK(fcps::decodeVStyleToken(ptok, pback));
+        CHECK(pback.svg == 0 && pback.nstops == 0 && pback.dashCount == 0);
+        CHECK(pback.fx <= -1e29f);   // 无焦点哨兵保持
+    }
+
+    // T34b: (#3037) D token(SVG元素原文) 百分编码往返 + curves串集成(锚点对齐)
+    {
+        std::string xml = "<path d=\"M0 0L1 1Z\" fill=\"#f00;|%\" style=\"a\r\nb\"/>";
+        std::string tok = fcps::encodeSvgSrcToken(xml);
+        CHECK(tok.size() > 1 && tok[0] == 'D');
+        CHECK(tok.find(';') == std::string::npos && tok.find('|') == std::string::npos);
+        std::string back;
+        CHECK(fcps::decodeSvgSrcToken(tok, back));
+        CHECK(back == xml);
+        CHECK(!fcps::decodeSvgSrcToken("", back));
+        CHECK(!fcps::decodeSvgSrcToken("S123", back));   // 前缀必须是D
+        // curves串: 曲线1带 S+D token → 锚点提取不受影响, 两token按位捕获
+        std::string curves = "0.1,0.2;0.3,0.4;0.5,0.6;" + tok + "|0.7,0.8;0.9,1.0;1.1,1.2";
+        std::vector<std::vector<std::pair<float,float>>> a;
+        std::vector<char> r, i, o;
+        std::vector<std::string> ts, ds;
+        fcps::parseFccCurvesAttr(curves, a, r, i, &o, &ts, nullptr, &ds);
+        CHECK_EQ_I((int)a.size(), 2);
+        CHECK_EQ_I((int)a[0].size(), 3);   // D token不产生锚点
+        if (ds.size() == 2) {
+            std::string dec;
+            CHECK(!ds[0].empty() && fcps::decodeSvgSrcToken(ds[0], dec) && dec == xml);
+            CHECK(ds[1].empty());
+        }
+    }
 }
 
 // =====================================================================================

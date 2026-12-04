@@ -79,27 +79,139 @@ bool isAnimatedGif(const std::string& path) {
 // ============================================================================
 // SVG 解码（nanosvg）
 // ============================================================================
-static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out);   // 定义在矢量导出节
+static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::string& srcText);   // 定义在矢量导出节
 static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& doc);
 
 // 解析源（文件优先，失败回退 vfs/内存字节）— decodeSVG 与 decodeSvgVectors 共用
-static NSVGimage* nsvgParseSvgSource(const std::string& path) {
+// (#3037 #15372) outText: 输出 SVG 源文本(矢量旁路/D token/文档级原文需要; 已去BOM)
+static NSVGimage* nsvgParseSvgSource(const std::string& path, std::string* outText = nullptr) {
+    std::vector<uint8_t> bytes;
+    if (fpk::vfsRead(path, bytes)) {
+        size_t b = 0;
+        if (bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) b = 3;
+        if (outText) outText->assign((const char*)bytes.data() + b, bytes.size() - b);
+    }
     NSVGimage* image = nsvgParseFromFile(path.c_str(), "px", 96.0f);
-    if (!image) {
-        std::vector<uint8_t> bytes;
-        if (fpk::vfsRead(path, bytes) && !bytes.empty()) {
-            std::vector<char> svgMem(bytes.size() + 1);
-            memcpy(svgMem.data(), bytes.data(), bytes.size());
-            svgMem.back() = 0;
-            image = nsvgParse(svgMem.data(), "px", 96.0f);
-        }
+    if (!image && !bytes.empty()) {
+        std::vector<char> svgMem(bytes.size() + 1);
+        memcpy(svgMem.data(), bytes.data(), bytes.size());
+        svgMem.back() = 0;
+        image = nsvgParse(svgMem.data(), "px", 96.0f);
     }
     return image;
 }
 
+// ============================================================================
+// SVG 元素原文预扫描(#3037 #15372) — 轻量XML扫描器按文档序提取可绘制形状元素
+// (path/rect/circle/ellipse/line/polyline/polygon, 跳过 defs 内容与注释/PI)
+// 的原始片段, 供与 nanosvg shapes 配对(id 优先/顺序兜底)。未编辑时导出逐字节
+// 还原原文 = SVG 对等转换的无损往返通道。近似: 仅过滤 inline display="none";
+// CSS类规则/继承导致与 shape 序失配时容忍(导出侧回退模型重生成)。
+// ============================================================================
+namespace {
+struct SvgSrcElem { std::string id; std::string raw; };
+
+static bool svgIsShapeTag(const std::string& n) {
+    return n == "path" || n == "rect" || n == "circle" || n == "ellipse" ||
+           n == "line" || n == "polyline" || n == "polygon";
+}
+static void svgExtractAttr(const std::string& body, const char* key, std::string& out) {
+    size_t kl = strlen(key), p = 0;
+    while ((p = body.find(key, p)) != std::string::npos) {
+        if (p > 0 && body[p - 1] != ' ' && body[p - 1] != '\t' &&
+            body[p - 1] != '\n' && body[p - 1] != '\r') { p += kl; continue; }
+        size_t q = p + kl;
+        while (q < body.size() && (body[q] == ' ' || body[q] == '\t')) q++;
+        if (q < body.size() && body[q] == '=') {
+            q++;
+            char quote = q < body.size() ? body[q] : 0;
+            if (quote == '"' || quote == '\'') {
+                size_t e = body.find(quote, q + 1);
+                out = body.substr(q + 1, e == std::string::npos ? std::string::npos : e - q - 1);
+                return;
+            }
+        }
+        p += kl;
+    }
+}
+static std::vector<SvgSrcElem> svgPreScanShapes(const std::string& text) {
+    std::vector<SvgSrcElem> out;
+    size_t pos = 0, defsDepth = 0;
+    while (pos < text.size()) {
+        size_t lt = text.find('<', pos);
+        if (lt == std::string::npos) break;
+        if (text.compare(lt, 4, "<!--") == 0) {
+            size_t e = text.find("-->", lt + 4);
+            pos = (e == std::string::npos) ? text.size() : e + 3;
+            continue;
+        }
+        if (lt + 1 < text.size() && (text[lt + 1] == '?' || text[lt + 1] == '!')) {
+            size_t e = text.find('>', lt + 2);
+            pos = (e == std::string::npos) ? text.size() : e + 1;
+            continue;
+        }
+        if (lt + 1 < text.size() && text[lt + 1] == '/') {          // 闭合标签
+            size_t gt = text.find('>', lt);
+            if (gt == std::string::npos) break;
+            std::string nm = text.substr(lt + 2, gt - lt - 2);
+            size_t e = nm.find_first_of(" \t\r\n");
+            if (e != std::string::npos) nm.resize(e);
+            if (nm == "defs" && defsDepth > 0) defsDepth--;
+            pos = gt + 1;
+            continue;
+        }
+        size_t gt = lt + 1; bool inQ = false; char q = 0;           // 引号感知找 '>'
+        while (gt < text.size()) {
+            char c = text[gt];
+            if (inQ) { if (c == q) inQ = false; }
+            else if (c == '"' || c == '\'') { inQ = true; q = c; }
+            else if (c == '>') break;
+            gt++;
+        }
+        if (gt >= text.size()) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        if (selfClose) body.pop_back();
+        std::string nm = body;
+        size_t e = nm.find_first_of(" \t\r\n");
+        if (e != std::string::npos) nm.resize(e);
+        size_t endPos = gt + 1;                                     // 非自闭合 → 找闭合尾
+        if (!selfClose) {
+            size_t c = text.find("</" + nm, gt + 1);
+            endPos = (c == std::string::npos) ? gt + 1 : text.find('>', c) + 1;
+            if (endPos == 0) endPos = gt + 1;
+        }
+        if (nm == "defs") { defsDepth++; pos = gt + 1; continue; }
+        if (defsDepth > 0) { pos = endPos; continue; }
+        if (svgIsShapeTag(nm)) {
+            std::string idv, disp;
+            svgExtractAttr(body, "id", idv);
+            svgExtractAttr(body, "display", disp);
+            if (disp != "none") out.push_back({idv, text.substr(lt, endPos - lt)});
+        }
+        pos = endPos;
+    }
+    return out;
+}
+
+// (#3037) shape级提取中间量: gradient级字段按 paint 分列(fillSpread/strokeSpread),
+// fx为渐变单位圆坐标(hasFx=非圆心), fxPx/fyPx=inv变换后的画布px。
+struct SvgBypassInfo {
+    int fillRule = 0, cap = 0, join = 0, paintOrder = 0;
+    float miter = 4.f;
+    int dashCount = 0; float dashOff = 0.f; float dash[8] = {};
+    std::vector<SvgStop> fillStops, strokeStops;
+    int fillSpread = 0, strokeSpread = 0, smode = 0;
+    float sgx[4] = {0.f, 0.f, 1.f, 1.f};
+    bool hasFx = false; float fxPx = 0.f, fyPx = 0.f;
+    std::string srcXml;
+};
+} // namespace
+
 PixelData decodeSVG(const std::string& path) {
     PixelData result;
-    NSVGimage* image = nsvgParseSvgSource(path);
+    std::string srcText;   // (#3037) 源文本: 矢量旁路元素原文配对需要
+    NSVGimage* image = nsvgParseSvgSource(path, &srcText);
     if (!image) {
         dbgPrint("[解码] SVG 解析失败: %s\n", path.c_str());
         return result;
@@ -121,7 +233,7 @@ PixelData decodeSVG(const std::string& path) {
     // 登记虚拟FCP图层集(单一矢量曲线层)，看图侧据此走与 .fcc 矢量层完全相同的
     // GPU 叠加链(按显示比例重光栅化)。像素档保留: 缩略图/回退/合成底图仍需要。
     SvgVectorDoc vdoc;
-    svgExtractVectors(image, vdoc);
+    svgExtractVectors(image, vdoc, srcText);
     svgCacheViewerLayers(path, vdoc);
 
     nsvgDeleteRasterizer(rast);
@@ -228,7 +340,10 @@ bool svgIsCorner(float ax, float ay, float bx, float by) {
 } // namespace
 
 // 从已解析的 NSVGimage 提取可编辑矢量曲线（锚点 px + fill/stroke 样式）；不改几何。
-static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
+// (#3037 #15372) srcText: SVG 源文本 — 预扫描形状元素原文与 shapes 配对(id优先/
+// 顺序兜底), 填充 SVG 原生语义旁路字段(多stop渐变/焦点/spread/fillRule/cap/join/
+// miter/paintOrder/dash/元素原文), 供 fcc 持久化与导出无损还原。
+static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::string& srcText) {
     out.width = out.height = 0;
     out.curves.clear();
     if (!image) return;
@@ -241,10 +356,78 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
     out.width = w;
     out.height = h;
 
+    // (#3037) 元素原文配对: 可见 shape 序与预扫描列表匹配(主循环跳过条件同步)
+    std::vector<SvgSrcElem> srcElems = svgPreScanShapes(srcText);
+    std::vector<NSVGshape*> visShapes;
+    for (NSVGshape* s = image->shapes; s != NULL; s = s->next) {
+        if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
+        if (nsvg__clampf(s->opacity, 0.0f, 1.0f) <= 0.0f) continue;
+        visShapes.push_back(s);
+    }
+    std::vector<std::string> srcForShape(visShapes.size());
+    std::vector<char> used(srcElems.size(), 0);
+    for (size_t i = 0; i < visShapes.size(); i++) {           // pass1: id 精确配对
+        const char* sid = visShapes[i]->id;
+        if (!sid[0]) continue;
+        for (size_t j = 0; j < srcElems.size(); j++) {
+            if (!used[j] && srcElems[j].id == sid) { srcForShape[i] = srcElems[j].raw; used[j] = 1; break; }
+        }
+    }
+    size_t scanCursor = 0;                                    // pass2: 文档序兜底
+    for (size_t i = 0; i < visShapes.size(); i++) {
+        if (!srcForShape[i].empty()) continue;
+        while (scanCursor < srcElems.size() && used[scanCursor]) scanCursor++;
+        if (scanCursor < srcElems.size()) { srcForShape[i] = srcElems[scanCursor].raw; used[scanCursor] = 1; scanCursor++; }
+    }
+
+    int visIdx = -1;
     for (NSVGshape* sh = image->shapes; sh != NULL; sh = sh->next) {
         if (!(sh->flags & NSVG_FLAGS_VISIBLE)) continue;
         float op = nsvg__clampf(sh->opacity, 0.0f, 1.0f);
         if (op <= 0.0f) continue;
+        visIdx++;
+
+        // (#3037) shape级 SVG 原生属性旁路(nanosvg 已解析; 两条曲线共享同一份)
+        SvgBypassInfo bp;
+        bp.fillRule   = sh->fillRule;
+        bp.cap        = sh->strokeLineCap;
+        bp.join       = sh->strokeLineJoin;
+        bp.miter      = sh->miterLimit;
+        bp.paintOrder = sh->paintOrder;
+        bp.dashCount  = sh->strokeDashCount > 8 ? 8 : sh->strokeDashCount;
+        for (int i = 0; i < bp.dashCount; i++) bp.dash[i] = sh->strokeDashArray[i];
+        bp.dashOff = sh->strokeDashOffset;
+        if (bp.dashOff < 0.f && bp.dashCount > 0) {           // 负offset按周期归一化(等价语义)
+            float sum = 0.f;
+            for (int i = 0; i < bp.dashCount; i++) sum += bp.dash[i];
+            if (sum > 1e-6f) { bp.dashOff = std::fmod(bp.dashOff, sum); if (bp.dashOff < 0.f) bp.dashOff += sum; }
+            else bp.dashOff = 0.f;
+        }
+        if (visIdx >= 0 && visIdx < (int)srcForShape.size()) bp.srcXml = srcForShape[visIdx];
+
+        // 旁路写入曲线(填充/描边共享同一份shape级数据; srcXml仅首条承载,
+        // 导出侧据相同串识别同源并去重还原)
+        bool firstCurve = true;
+        auto assignBypass = [&](SvgVecCurve& c) {
+            c.fillRule   = bp.fillRule;
+            c.cap        = bp.cap;
+            c.join       = bp.join;
+            c.miter      = bp.miter;
+            c.paintOrder = bp.paintOrder;
+            c.spread     = bp.fillSpread;
+            c.fx         = bp.hasFx ? bp.fxPx : -1e30f;
+            c.fy         = bp.hasFx ? bp.fyPx : -1e30f;
+            c.fillStops  = bp.fillStops;
+            c.strokeStops = bp.strokeStops;
+            c.sgx[0] = bp.sgx[0]; c.sgx[1] = bp.sgx[1];
+            c.sgx[2] = bp.sgx[2]; c.sgx[3] = bp.sgx[3];
+            c.smode    = bp.smode;
+            c.dash     = (bp.dashCount > 0)
+                ? std::vector<float>(bp.dash, bp.dash + bp.dashCount) : std::vector<float>();
+            c.dashOff  = bp.dashOff;
+            if (firstCurve) { c.srcXml = bp.srcXml; firstCurve = false; }
+            else { c.siblingOfPrev = true; }   // 同源第二曲线(导出还原去重标记)
+        };
 
         // ── 填充(矢量层填充=gradFill 双端色; 纯色=两端同色) ──
         bool hasFill = false;
@@ -271,10 +454,33 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
                         fillMode = 1;
                         nsvg__xformPoint(&gx0, &gy0, 0.f, 0.f, inv);   // 圆心
                         nsvg__xformPoint(&gx1, &gy1, 1.f, 0.f, inv);   // 半径端点
+                        // (#3037) 焦点旁路: nanosvg fx/fy=单位圆相对圆心坐标, 非零=显式焦点
+                        if (std::abs(g->fx) > 1e-4f || std::abs(g->fy) > 1e-4f) {
+                            bp.hasFx = true;
+                            nsvg__xformPoint(&bp.fxPx, &bp.fyPx, g->fx, g->fy, inv);
+                        }
                     } else {
                         fillMode = 0;
                         nsvg__xformPoint(&gx0, &gy0, 0.f, 0.f, inv);   // t=0 端
                         nsvg__xformPoint(&gx1, &gy1, 0.f, 1.f, inv);   // t=1 端
+                    }
+                    bp.fillSpread = g->spread;
+                    // (#3037) 全stop表旁路(>2才含双端之外信息; >16等距采样保首尾)
+                    bp.fillStops.clear();
+                    int nst = g->nstops;
+                    if (nst <= 16) {
+                        for (int i = 0; i < nst; i++) {
+                            SvgStop s; s.off = g->stops[i].offset;
+                            svgUnpackColor(g->stops[i].color, op, s.col);
+                            bp.fillStops.push_back(s);
+                        }
+                    } else {
+                        for (int i = 0; i < 16; i++) {
+                            int k = (i == 15) ? nst - 1 : (int)((long long)i * (nst - 1) / 15);
+                            SvgStop s; s.off = g->stops[k].offset;
+                            svgUnpackColor(g->stops[k].color, op, s.col);
+                            bp.fillStops.push_back(s);
+                        }
                     }
                     dbgPrint("[svgvec] 渐变填充 mode=%d g0=(%.2f,%.2f) g1=(%.2f,%.2f) "
                              "c0=%02X%02X%02X c1=%02X%02X%02X stops=%d\n",
@@ -307,6 +513,34 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
                 sc[2] = (uint8_t)((c0[2] + c1[2]) / 2);
                 sOp = (float)std::max(c0[3], c1[3]) / 255.f;
                 hasStroke = sOp > 0.01f && sW > 0.01f;
+                // (#3037) 描边渐变全语义旁路(渲染降级, 导出还原用): stop表+端点
+                bp.strokeSpread = g->spread;
+                bp.smode = (sh->stroke.type == NSVG_PAINT_RADIAL_GRADIENT) ? 1 : 0;
+                float invs[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+                nsvg__xformInverse(invs, g->xform);
+                if (bp.smode == 1) {
+                    nsvg__xformPoint(&bp.sgx[0], &bp.sgx[1], 0.f, 0.f, invs);   // 圆心
+                    nsvg__xformPoint(&bp.sgx[2], &bp.sgx[3], 1.f, 0.f, invs);   // 半径端点
+                } else {
+                    nsvg__xformPoint(&bp.sgx[0], &bp.sgx[1], 0.f, 0.f, invs);   // t=0 端
+                    nsvg__xformPoint(&bp.sgx[2], &bp.sgx[3], 0.f, 1.f, invs);   // t=1 端
+                }
+                bp.strokeStops.clear();
+                int nst = g->nstops;
+                if (nst <= 16) {
+                    for (int i = 0; i < nst; i++) {
+                        SvgStop s; s.off = g->stops[i].offset;
+                        svgUnpackColor(g->stops[i].color, op, s.col);
+                        bp.strokeStops.push_back(s);
+                    }
+                } else {
+                    for (int i = 0; i < 16; i++) {
+                        int k = (i == 15) ? nst - 1 : (int)((long long)i * (nst - 1) / 15);
+                        SvgStop s; s.off = g->stops[k].offset;
+                        svgUnpackColor(g->stops[k].color, op, s.col);
+                        bp.strokeStops.push_back(s);
+                    }
+                }
             }
         }
         sc[3] = 255;   // 边线不透明度走 st.opacity(dab alpha)，色通道不带 alpha
@@ -398,6 +632,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
                 memcpy(c.fillCol0, fc0, 4);
                 memcpy(c.fillCol1, fc1, 4);
                 c.gx0 = gx0; c.gy0 = gy0; c.gx1 = gx1; c.gy1 = gy1;
+                assignBypass(c);
                 out.curves.push_back(std::move(c));
             }
             if (hasStroke) {
@@ -410,6 +645,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
                 c.strokeWidth = sW;
                 memcpy(c.strokeCol, sc, 4);
                 c.strokeOpacity = sOp;
+                assignBypass(c);
                 out.curves.push_back(std::move(c));
             }
         }
@@ -417,14 +653,16 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out) {
 }
 
 bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
-    NSVGimage* image = nsvgParseSvgSource(path);
+    std::string srcText;   // (#3037) 源文本: 元素原文旁路 + 文档级原文(未编辑导出逐字节还原)
+    NSVGimage* image = nsvgParseSvgSource(path, &srcText);
     if (!image) {
         dbgPrint("[解码] SVG 矢量解析失败: %s\n", path.c_str());
         out.width = out.height = 0;
         out.curves.clear();
         return false;
     }
-    svgExtractVectors(image, out);
+    svgExtractVectors(image, out, srcText);
+    out.sourceXml = std::move(srcText);
     nsvgDelete(image);
     if (out.curves.empty()) {
         dbgPrint("[解码] SVG 无可见矢量形状: %s\n", path.c_str());
@@ -484,9 +722,40 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
         st.p[0] = (float)(c.gx0 / iw); st.p[1] = (float)(c.gy0 / ih);
         st.p[2] = (float)(c.gx1 / iw); st.p[3] = (float)(c.gy1 / ih);
         st.mode = c.fillMode;
+        // (#3037 #15372) SVG语义旁路序列化: 原生paint属性+渐变stop表+元素原文。
+        // 渲染近似(主模型口径), 编辑器/导出侧据本数据无损还原SVG。
+        st.svg = 1;
+        st.sibling = c.siblingOfPrev ? 1 : 0;
+        st.fillRule = c.fillRule;
+        st.cap = c.cap; st.join = c.join; st.miter = c.miter;
+        st.paintOrder = c.paintOrder; st.spread = c.spread;
+        st.fx = (c.fx <= -1e29f) ? -1e30f : c.fx / iw;   // 哨兵保持哨兵(归一化不破坏判定)
+        st.fy = (c.fy <= -1e29f) ? -1e30f : c.fy / ih;
+        int nst = (int)c.fillStops.size();
+        if (nst > fcp::FcpVectorStyle::kMaxStops) nst = fcp::FcpVectorStyle::kMaxStops;
+        st.nstops = nst;
+        for (int i = 0; i < nst; i++) {
+            st.stopPos[i] = c.fillStops[i].off;
+            memcpy(st.stopCol + i * 4, c.fillStops[i].col, 4);
+        }
+        int snst = (int)c.strokeStops.size();
+        if (snst > fcp::FcpVectorStyle::kMaxStops) snst = fcp::FcpVectorStyle::kMaxStops;
+        st.snstops = snst;
+        for (int i = 0; i < snst; i++) {
+            st.sstopPos[i] = c.strokeStops[i].off;
+            memcpy(st.sstopCol + i * 4, c.strokeStops[i].col, 4);
+        }
+        st.sgx[0] = (float)(c.sgx[0] / iw); st.sgx[1] = (float)(c.sgx[1] / ih);
+        st.sgx[2] = (float)(c.sgx[2] / iw); st.sgx[3] = (float)(c.sgx[3] / ih);
+        st.smode = c.smode;
+        st.dashCount = (int)c.dash.size() > 8 ? 8 : (int)c.dash.size();
+        for (int i = 0; i < st.dashCount; i++) st.dash[i] = c.dash[i];
+        st.dashOff = c.dashOff;
         if (!vstyleStr.empty()) vstyleStr += "|";
         vstyleStr += fcp::formatFccVStyle(st);
         curvesStr += ";" + fcp::encodeVStyleToken(st);   // A2(#2859): 逐曲线自携样式
+        if (!c.srcXml.empty())
+            curvesStr += ";" + fcp::encodeSvgSrcToken(c.srcXml);   // (#3037) D: SVG源元素原文
     }
     raw.curves = std::move(curvesStr);
     raw.vstyles = std::move(vstyleStr);
