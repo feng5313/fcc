@@ -4969,6 +4969,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           g_contextMenuTriggered = true;
           g_contextMenuX = (float)cursorPos.x;
           g_contextMenuY = (float)cursorPos.y;
+          LOGI("[输入] 右键菜单触发 (%.0f,%.0f) press=%.0fms move=%.1fpx\n",
+               (float)cursorPos.x, (float)cursorPos.y, pressDur * 1000.0,
+               moveDist);
+        } else {
+          LOGD("[输入] 右键菜单抑制 (%.0f,%.0f) impulse=%d eyedropper=%d "
+               "panel=%d rmbTool=%d plugin=%d warp=%d press=%.0fms move=%.1fpx\n",
+               (float)cursorPos.x, (float)cursorPos.y, (int)didSoftbodyImpulse,
+               (int)(editor::isEditorActive() &&
+                     editor::editorCtx().currentTool == editor::Tool::Eyedropper),
+               (int)rmbOnEditorPanel,
+               (int)(editor::isEditorActive() && editor::editorRightClickIsEditTool()),
+               (int)rmbCapturedByPlugin, (int)warpboot::interactionActive(),
+               pressDur * 1000.0, moveDist);
         }
         } // end block
       }

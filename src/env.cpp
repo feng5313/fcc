@@ -14,7 +14,8 @@
 #include <nlohmann/json.hpp>
 #include "config.h"
 #include "viewer.h"
-#include "settings_ui.h"  // settingsSave(节流持久化)
+#include "settings_ui.h"  // settingsSave(节流持久化) / isContextMenuOpen(ui.contextMenuOpen #3049)
+#include "input_handler.h" // anyPanelOrPopupOpen(ui.anyPanelOrPopup #3049)
 #include "image_ops.h"    // setImageHidden (#12484 图片隐藏统一内核)
 #include "fcc_version.h"
 #include "compat.h"       // P7: kLuaApiVersion / lastConfigVersion(只读注册)
@@ -472,6 +473,13 @@ void Env::initBuiltins() {
                                (double)(w > 0 ? w : 0), (double)(h > 0 ? h : 0) });
         return true;
     }, nullptr, "图片显示区域[左,上,宽,高]像素(编辑态含画布旋转/翻转, 截图用)");
+    // ---- ui.* 弹窗/面板打开态(只读) — 右键菜单等UI响应自动化验收判据 ----
+    // 旧验收只能靠截图肉眼判"菜单是否弹出", 无确定性通道; 此键直接取
+    // settings_ui 的 popup 打开标志, debug-server/RPC 可断言。(#3049)
+    registerBool("ui.contextMenuOpen", [] { return isContextMenuOpen(); },
+                 nullptr, "看图右键菜单(##ContextMenu)是否打开");
+    registerBool("ui.anyPanelOrPopup", [] { return anyPanelOrPopupOpen(); },
+                 nullptr, "任一ImGui独立面板/弹窗是否打开(休眠判定同源)");
 
     // ---- dx11.* ----
     {
