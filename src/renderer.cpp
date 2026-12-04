@@ -3393,6 +3393,10 @@ void renderFrame() {
                 ImGui::GetForegroundDrawList()->AddRectFilled(
                     ImVec2(wx1, wy1), ImVec2(wx2, wy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+                // (#3030 风主令) hover 提示: 当前滚轮模式 + 按住 Alt 临时交换
+                infoBarTooltip(v.wheelMode == WheelMode::Zoom
+                                   ? _("滚轮缩放，Alt+滚轮切换")
+                                   : _("滚轮切换，Alt+滚轮缩放"));
             }
             ImGui::GetForegroundDrawList()->AddText(
                 ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 4.0f),

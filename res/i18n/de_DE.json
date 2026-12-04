@@ -2,6 +2,8 @@
   "code": "de_DE",
   "name": "Deutsch",
   "translations": {
+    "滚轮缩放，Alt+滚轮切换": "Mausrad zoomt, Alt+Mausrad wechselt",
+    "滚轮切换，Alt+滚轮缩放": "Mausrad wechselt, Alt+Mausrad zoomt",
     "访问网站": "Website besuchen",
     "相机视角 (度)": "Kamerablickfeld (°)",
     "已保存": "Gespeichert",
