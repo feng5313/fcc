@@ -9,7 +9,7 @@
 | 环节 | 位置 | 说明 |
 |---|---|---|
 | SVG 解析 | `src/image_decoder.cpp`（nanosvg `3rd/nanosvg.h`） | `nsvgParseSvgSource`→`NSVGimage`；栅格化像素档 + `svgExtractVectors` 矢量档 |
-| 矢量提取 | `svgExtractVectors`（image_decoder.cpp） | 三次贝塞尔自适应细分（容差 0.25px）→ Catmull-Rom 锚点（尖角=重复锚点）；渐变取**首尾 stop**；嵌套子路径→`hole` 反相；填充/描边拆两条曲线 |
+| 矢量提取 | `svgExtractVectors`（image_decoder.cpp） | 三次贝塞尔自适应细分（容差 0.25px）→ Catmull-Rom 锚点（尖角=重复锚点）；渐变**stops 全表**（A4 旁路，S1）；嵌套子路径→`hole` 反相；填充/描边拆两条曲线；SMIL/CSS 动画→svg_anim Track 表（S3） |
 | 看图登记 | `svgCacheViewerLayers`（image_decoder.cpp） | SVG→虚拟 FCP 单一矢量层（`fcc_curves` A2 token 自携样式），走与 .fcc 矢量层相同的 GPU 叠加链 |
 | 编辑加载 | `editorLoadSvgVector`（editor.cpp） | SvgVectorDoc→单一矢量 Layer（文档绘制序=曲线遮盖序） |
 | fcc 序列化 | `src/fcp_str.h` + `src/compat.cpp` | `FcpVectorStyle` ⇄ `fcc_vstyle` 串 / A2 token（`S` 前缀转义内嵌 `fcc_curves`）；锚点串 `[R:][I:][O:]x,y[,p];...|...` |
@@ -17,7 +17,8 @@
 | SVG 导出 | `editorBuildSvgDocument`/`editorSaveSvg`（editor.cpp） | 矢量层→`<path>` M/L/Z；纯色/2-stop 渐变；像素层→PNG data URI |
 
 nanosvg 解析边界（决定导入上限）：支持 `svg/g/path/rect/circle/ellipse/line/polyline/polygon`、
-`defs` 内 `linearGradient/radialGradient/stop/style`（简单 CSS 类选择器）、paint/opacity/dash/cap/join/
+`defs` 内 `linearGradient/radialGradient/stop/style`（简单 CSS 类选择器；@keyframes 动画由
+svg_anim 子解析器消费，S3）、paint/opacity/dash/cap/join/
 miterlimit/fill-rule/paint-order/transform 属性。**不解析** `text/image/use/symbol/clipPath/mask/pattern/
 filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fillRule/paintOrder，NSVGgradient
 已保留全部 stops/spread/fx-fy —— 但 fcc 提取层未消费（丢弃）。
@@ -62,19 +63,19 @@ filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fill
 | `currentColor`/`color` 属性 | ❌(解析失败→无填充) | ❌ | ❌ | ❌ | ❌ | T-P2，P1：解析 color 继承链替换 currentColor |
 | `fill=none`/`stroke=none` | ✅ | ✅(size=0/fill=0) | ✅ | ✅ | ✅ | 对等（#15276 根修后默认无描边） |
 | linearGradient 端点/units/gradientTransform | ✅(inv(xform) 还原参数→px; **bbox 型裸小数已修**: nanosvg 收尾归一 PERCENT, da9e0d23e) | ⚠️双端 p[] | ✅渐变轴拖拽 | ✅userSpaceOnUse 还原(旋转与锚点同口径保距实测) | ✅ | 对等部分(bbox 型像素档渲染同受益) |
-| linearGradient **多 stop** | ❌取首尾(中间丢) | ❌→**A4 stops 旁路(本事务)** | ❌编辑 UI 缺 | ❌→导出还原待做 | ⚠️双端近似 | **T-P3，P0**：§3.1 核心项；stop>2 色相转折丢失 |
+| linearGradient **多 stop** | ✅stops 全表(≤16, 超出等距采样保首尾) | ✅A4 stops 旁路 | ⚠️渐变面板仅双端(中间 stop 不可编辑) | ✅全表重生成(3 段 stop 逐位还原) | ✅#3040 stop 表插值(VectorStopsCB≤16) | **T-P3 已落地**(#3039+#3040) |
 | radialGradient cx/cy/r/units/transform | ✅圆心+半径端点(bbox 型裸小数同已修, 实测 cx175/cy55/r38 精确) | ⚠️双端 p[] | ✅ | ✅(r=|g1-g0|) | ✅ | 对等部分 |
-| radialGradient **焦点 fx/fy** | ❌焦点→圆心 | ❌→旁路 | ❌ | ❌→旁路还原待做 | ⚠️无焦点偏移视觉差 | T-P4，P0 随旁路；渲染焦点=shader 改造(P1) |
-| gradient **spreadMethod**(pad/reflect/repeat) | ❌丢弃(nanosvg 已解析) | ❌→旁路 | ❌ | ❌→旁路还原待做 | ⚠️恒 pad 近似 | T-P3b，P0 旁路；reflect/repeat 渲染=P2 shader |
-| stroke 渐变(线性/径向) | ⚠️两端色均值单色+max alpha | ❌渐变语义丢 | ❌边线渐变编辑缺 | ❌还原待做 | ⚠️单色近似 | T-P5，P1：dab 沿弧取色渲染；旁路先保无损往返 |
+| radialGradient **焦点 fx/fy** | ✅(绝对 px 旁路, #3037 权威口径=原文定义) | ✅ | ❌ | ✅(fx,fy 精确还原) | ✅#3040 焦点射线交点规约(SVG1.1, 出圆钳 0.95r) | **T-P4 已落地**；fx,sgx 绝对px旁路不随编辑变换旋转(verbatim 设计, §5) |
+| gradient **spreadMethod**(pad/reflect/repeat) | ✅ | ✅ | ❌ | ✅(reflect 还原) | ✅#3040 foldSpread 折叠(pad/reflect/repeat) | **T-P3b 已落地**；描边 spread 共用填充字段(提取侧无独立字段, §5) |
+| stroke 渐变(线性/径向) | ✅A4 strokeStops 全表+sgx 端点+smode | ✅ | ❌边线渐变编辑缺 | ✅stops 表+端点还原(url#引用, 实测 stops=5) | ✅#3040 描边带上色 stop 表(smode 线性/径向) | **T-P5 已落地**(#3039+#3040)；描边 spread 共用填充字段(§5) |
 | `pattern` 平铺填充(patternTransform/嵌套内容/tile) | ⚠️引用形状无填充(重写剥离不误渲染; 原文旁路往返保真 #3041) | ✅旁路 | ❌ | ✅(未编辑逐字节) | ❌该形状缺填充 | T-P6，P2：子内容离屏渲染成 tile→fcc pattern 层；旁路先保往返 |
-| fill-rule nonzero/evenodd | ✅evenodd 嵌套: 文档序+严格 bbox 深度奇偶(外→孔→岛正确, Phase B 修复 nanosvg addPath 头插逆序判定); nonzero 缠绕数未区分 | ⚠️inverted 标志→**旁路补 fillRule** | ❌切换 UI 缺 | ✅同 d 串 subpath+fill-rule="evenodd"(实测合并) | ⚠️覆盖光栅化=even-odd(自交 nonzero 区域观感差) | T-P7，P1：nonzero↔evenodd 区分与缠绕数渲染=P2; bbox 近似错位孔风险见 §5 |
-| paint-order(fill;stroke / stroke;fill) | ❌固定先填后描(nanosvg 已解析) | ❌→旁路 | ❌ | ❌→旁路还原待做 | ⚠️次序固定视觉差(粗描边盖填充) | T-P8，P0 旁路；渲染次序=P1(曲线 pass 内交换 shade/dab 顺序) |
+| fill-rule nonzero/evenodd | ✅evenodd 嵌套: 文档序+严格 bbox 深度奇偶(外→孔→岛正确, Phase B 修复 nanosvg addPath 头插逆序判定); nonzero 缠绕数未区分 | ✅inverted 标志+A4 fillRule 旁路 | ❌切换 UI 缺 | ✅同 d 串 subpath+fill-rule 还原(实测合并) | ✅#3040 fillRule 透传(0=nonzero\|winding\|三角波 / 1=evenodd mod2 奇偶) | **T-P7 渲染已落地**(#3040); bbox 近似错位孔风险见 §5 |
+| paint-order(fill;stroke / stroke;fill) | ✅(SVG 规范任意 token 子集) | ✅ | ❌ | ✅(paint-order 还原) | ✅#3040 3 槽×2bit 绘制次序调度 | **T-P8 已落地**(#3039+#3040) |
 | stroke-width(含 transform 缩放) | ✅ | ✅st.size | ✅线宽编辑 | ✅ | ✅ | 对等（上限 size≤100 是 fcc 画笔约束，T-X5b） |
 | `vector-effect: non-scaling-stroke` | ❌(随 transform 缩放) | ❌ | ❌ | ❌ | ⚠️缩放观感差 | P3：旁路标记+显示口径 |
-| stroke-dasharray/dashoffset(奇数镜像语义) | ❌丢弃(nanosvg 已解析≤8 段) | ❌→旁路 | ❌编辑 UI 缺 | ❌→旁路还原待做 | ⚠️实线渲染(虚线丢失) | **T-P10，P1**：旁路已含；渲染=dab 弧长参数化按 dash 周期跳段(可精确,见 §3.3) |
-| stroke-linecap butt/round/square | ❌固定 round(nanosvg 已解析) | ❌→旁路 | ❌选择 UI 缺 | ❌→旁路还原待做 | ⚠️round 观感(butt/square 端头差半圆/方延) | T-P11，P1：端点 dab 补形(方延=沿切线方 dab) |
-| stroke-linejoin miter/bevel + miterlimit | ❌固定 round(nanosvg 已解析) | ❌→旁路 | ❌ | ❌→旁路还原待做 | ⚠️round 观感(尖角外延差) | T-P12，P1：miter=交点方 dab/bevel=扇形跳过 |
+| stroke-dasharray/dashoffset(奇数镜像语义) | ✅(≤8 段+负值周期归一) | ✅ | ⚠️(dashoffset 可经动画轨道改) | ✅(dasharray+dashoffset 逐位还原) | ✅#3040 描边带 dash 通断+端点补形 | **T-P10 已落地**(#3039+#3040)；dash 属性编辑面板缺；烧录侧不保(§5) |
+| stroke-linecap butt/round/square | ✅ | ✅ | ❌选择 UI 缺 | ✅(butt/square/round 还原) | ✅#3040 butt 平端/square 外延 r/round 扇形 | **T-P11 已落地**(#3039+#3040)；烧录侧不保(§5) |
+| stroke-linejoin miter/bevel + miterlimit | ✅ | ✅ | ❌ | ✅(bevel/miter+miterlimit 还原, 默认 4 智能省略) | ✅#3040 miter 交点/bevel 弦/miterlimit 截断 | **T-P12 已落地**(#3039+#3040)；烧录侧不保(§5) |
 | opacity(元素/组，继承合并) | ✅shape×g 合并 | ✅st.opacity/层 opacity | ✅ | ✅g opacity+fill/stroke-opacity | ✅ | 对等 |
 | mix-blend-mode(SVG2)/isolation | ❌不解析(恒 normal) | ❌→旁路 | ❌ | ❌→旁路待做 | ⚠️normal 近似 | P2：fcc 图层混合模式映射 multiply/screen 等 |
 
@@ -86,18 +87,18 @@ filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fill
 | `filter`(feGaussianBlur/feDropShadow/feOffset/feBlend/feColorMatrix/feComponentTransfer/feComposite/feFlood/feMerge/feMorphology…) | ✅原文旁路无损往返(文档级sourceXml; 重写剥离) | ✅旁路 | ❌面板未映射(fcc adjust≈colorMatrix 子集) | ✅(未编辑逐字节) | ⚠️无滤镜观感 | T-C3，P2：常见模糊/阴影映射 fcc_adjust/GPU 滤镜链；其余旁路无损往返兜底；`filter=none`/引用无效当前恰好不受影响 |
 | `clip-path`/`mask`/`filter` 引用无效 id | ⚠️按 none 处理(SVG 规范如此)✅ | — | — | — | ✅ | 对等 |
 
-### 2.5 动画 / 交互（SVG 动态特性）— **风主#15385：必须支持**（P3→P1）
+### 2.5 动画 / 交互（SVG 动态特性）— **风主#15385：必须支持**（P3→P1）— **S3 已落地(#3042)**
 | 特性 | 导入 | 存储 | 编辑 | 导出 | 显示 | 备注 |
 |---|---|---|---|---|---|---|
-| SMIL `animate`（属性动画: d/颜色/宽窄/渐变等, begin/dur/repeatCount/repeatDur/keyTimes/keySplines/calcMode） | ⚠️静态基础值; 动画结构旁路待做 | ❌→待做动画表 | ❌时间轴UI缺 | ⚠️sourceXml未编辑逐字节还原已覆盖 | ❌静态 | **T-A1，P1**：独立 SMIL 解析器(nanosvg 不支持)→`SvgAnimTrack`表, 见 §3.5 |
-| SMIL `animateTransform`（translate/scale/rotate/skewX/skewY additive/accumulate） | ⚠️同上 | ❌→待做 | ❌ | ⚠️同 sourceXml | ❌静态 | P1 随 A1：曲线级 transform 动画=显示链逐帧变换叠加(编辑器 offset/缩放已有通道) |
-| SMIL `set`（离散值切换） | ⚠️同上 | ❌→待做 | ❌ | ⚠️同上 | ❌静态 | P1 随 A1（calcMode=discrete 特例） |
-| SMIL `animateMotion`（沿 path 运动） | ❌ | ❌→待做 | ❌ | ⚠️同上 | ❌ | P2 |
-| CSS animation/transition（@keyframes + animation-*） | ❌style 只提取 paint 类属性 | ❌→待做(@keyframes 解析) | ❌ | ⚠️同上 | ❌静态 | P2：nanosvg style 通道扩展或独立 CSS 子解析器 |
+| SMIL `animate`（fill/stroke 色/opacity 系/stroke-width/dashoffset; begin/dur/end/repeatCount/repeatDur/keyTimes/keySplines/calcMode/additive/accumulate/fill=freeze/to-only） | ✅svganim 解析 | ✅T token fcc 载体 | ✅时间轴 UI(svgAnimPanel) | ✅未编辑 rawXml 逐字节/编辑后 synthSmilElement 全字段重生成 | ✅docTime 逐帧求值(看图/编辑双链) | **T-A1 已落地**(#3042)；d/points 属性动画未支持(§5) |
+| SMIL `animateTransform`（translate/scale/rotate(cx,cy)/skewX/skewY additive/accumulate） | ✅ | ✅ | ✅ | ✅(type 全字段还原) | ✅(xform 仿射累积, 实测 t=2.5≈translate(40,20)) | **已落地**(#3042) |
+| SMIL `set`（离散值切换） | ✅(单值离散轨道) | ✅ | ✅ | ✅ | ✅(实测 begin=1s 离散切换) | **已落地**(#3042) |
+| SMIL `animateMotion`（沿 path 运动） | ❌ | ❌ | ❌ | ⚠同 sourceXml | ❌ | P2（真剩余项） |
+| CSS animation（@keyframes + animation/direction/fill-mode） | ✅@keyframes 展开 Track+选择器绑定 | ✅(isCss 轨道) | ✅ | ✅(CSS 轨道=合成 animate 串) | ✅(cssDir/backwards 对齐, 实测逐帧) | **已落地**(#3042 parseCssAnimations)；CSS transition 未支持 |
 | `cursor`/导航元数据 | ❌ | — | — | — | — | P4 不计划 |
 
-动画无损往返现状：文档级 `sourceXml`（#3037 已实现旁路通道）保证"导入未编辑→导出逐字节还原"，
-动画原文不丢；**动态显示与动画编辑**为剩余缺口（§3.5）。
+动画现状：**解析/求值/显示/编辑/导出五链已闭环**（`src/svg_anim.h/cpp`，仿 svg_geom
+纯 std 零依赖供四链共用）；真剩余项见 §5.3（d/points 动画、animateMotion、text/image 动画显示降级）。
 
 ### 2.6 fcc 侧 → SVG 导出方向缺口（编辑→导出对等）
 | fcc 特性 | 导出现状 | 缺口与方案 | 优先级 |
@@ -114,7 +115,7 @@ filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fill
 | X10 像素层 scale 翻转(scaleX<0)/旋转 | ✅翻转→translate(offset+镜像轴 w/h)+scale(-1,1) image x=0(Phase B); 旋转仍待 | rotate(...)补全；preserveAspectRatio 由内嵌 URI 恒拉伸(图像已烘焙) ✅ | ⚠️翻转完成/旋转待做 |
 | X11 fcc 元数据条目(音频/文本/binary) | ❌不导出 | `<metadata>`/`<desc>` fcc 命名空间旁路（容器通道现成）；音频无 SVG 等价→旁路属性 data URI | P3 |
 | X12 粒子特效/warp 等扩展层 | ❌丢 | PNG 内联合成近似(所见即所得) | P2 |
-| X13 编辑过(旁路失效)曲线的往返保真 | — | 旁路 d 带脏标记：锚点被编辑→丢弃旁路、走 CR→C 生成；未编辑→原文还原(逐字节对等) | P0 随旁路 |
+| X13 编辑过(旁路失效)曲线的往返保真 | ✅(S1 #3039 落地) | 锚点编辑 5 钩子置 svgBypassDirty→丢弃 D token 旁路、走 CR→C 生成+全字段重生成；未编辑→原文还原(逐字节对等) | ✅完成 |
 
 ## 3. 核心实现方案（本事务起动的架构）
 
@@ -153,7 +154,7 @@ filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fill
 - paint-order：曲线 pass 内 shade/dab 次序交换。
 - nonzero：覆盖光栅化累加带方向缠绕数（当前 even-odd 口径）。
 
-### 3.5 SMIL/CSS 动画支持与对等转换（P1，风主#15385）
+### 3.5 SMIL/CSS 动画支持与对等转换（P1，风主#15385）— **已落地 #3042（S3）**
 nanosvg 完全不解析动画元素，需**独立轻量解析器**（image_decoder.cpp，与 svgPreScanShapes
 同源技术）：
 
@@ -210,17 +211,71 @@ nanosvg 完全不解析动画元素，需**独立轻量解析器**（image_decod
   上一条 fill d 串+fill-rule="evenodd"; 三层孔中岛实测(外+孔合并、岛独立实体)。
 - **text/tspan 导出(X9)**、**像素层翻转(X10)**、`svgXmlEsc` 转义。
 - **nanosvg bbox 渐变坐标归一**(3rd/nanosvg.h): 端点换算/旋转保距实测通过。
-- **Phase B 剩余**（§4 B 行）：编辑层 VectorStyle A4 透传、D token 脏标记→旁路重生成(X13)、
-  stops/dash/cap/join/miter/paintOrder/fx/spread **导出还原**（实测重生成导出 dash 丢失、cap 固定
-  round）、.fcc 持久化载体定稿、像素层旋转导出。
+- **Phase B 剩余**（原 §4 B 行）：编辑层 VectorStyle A4 透传、D token 脏标记→旁路重生成(X13)、
+  stops/dash/cap/join/miter/paintOrder/fx/spread **导出还原**、.fcc 持久化载体定稿、像素层旋转导出
+  —— **已全部落地 #3039（S1），见 §3.9**。
+
+### 3.9 S1（#3039 已落地，提交 7e145bc86）实现清单
+- **编辑层 A4 透传**：`Layer::VectorStyle` 扩展 SVG 旁路字段（fillStops/strokeStops/fx,fy/spread/
+  fillRule/cap/join/miter/paintOrder/dash+dashOff/srcXml，与 `FcpVectorStyle` A4 段对齐）+
+  `svgBypassDirty`；`editorLoadSvgVector` 消费 `SvgVecCurve` 全量旁路。
+- **D token 脏标记**：锚点编辑 5 钩子置脏（回写/sever/merge/布尔并集/curve_transform）→
+  D token 原文失效→导出 CR→C 重生成；`svgStackSignature` 混入旁路哈希（编辑/未编辑精确判别）。
+- **.fcc 载体定稿**：保存=encodeSvgSrcToken（D token）+加载=decodeSvgSrcToken（与看图链
+  svgCacheViewerLayers 同格式）；T token（#fccanim 动画载荷，#3042）同机制扩展。
+- **导出全字段还原**：`editorBuildSvgDocument` 重生成通道——多 stop 渐变全表/径向焦点 fx,fy/
+  spreadMethod/描边渐变 url 引用+stops 表/dasharray+dashoffset/linecap/linejoin/miterlimit（默认
+  4 智能省略）/paint-order/fill-rule，替换旧固定 round+双端近似；像素层旋转导出 rotate()
+  （T(off+c)·R·S·T(-c) 与 canvasToLayerLocal 同数学）。
+- **焦点换算修正**：nsvg fx=绝对 px/r 未减 cx，参数=g->fx+xform[4] 平移校正；
+  nanosvg paintOrder 支持 SVG 规范任意 token 子集；默认编码 24 不冗余输出。
+
+### 3.10 S2a（#3040 已落地，提交 d1d77fe08）实现清单
+- **多 stop 渐变显示**：`vector_shade_ps.hlsl` VectorStopsCB（≤16 stop 表+段内 lerp+表域外端色），
+  线性投影 t/径向半径 t；nstops≤1 回退双端 lerp（fcc 自绘曲线逐位旧口径零回归）。
+- **spreadMethod 折叠**：`foldSpread`（pad=saturate / reflect=周期 2 偶对称 / repeat=frac， SVG1.1 §11.2.2）。
+- **径向焦点**：焦点射线与渐变圆交点规约 t=|p-f|/|交点-f|（SVG1.1 口径，出圆钳 0.95r）。
+- **paint-order**：3 槽×2bit（槽 i=第 i 位绘制的 paint 类型）绘制次序调度。
+- **fill-rule 渲染**：`poly_coverage_ps.hlsl` fillRule 透传（0=nonzero |winding| 三角波 / 1=evenodd
+  mod2 奇偶）。
+- **dash/cap/join 描边带**：`editor_vector.cpp` SVG 描边带多边形构造（butt 平端/square 外延 r/
+  round 扇形 cap；miter 交点/bevel 弦/miterlimit 截断 join；dash 弧长通断+端点补形）——
+  曲线级描边由 dab 链升级为**解析多边形带**（描边渐变上色经 strokeShade stop 表）。
+- **旁路入签名**：`hashSvgBypass`（fillRule/cap/join/miter/paintOrder/spread/焦点/stops 表）→
+  RT 缓存键变化即重渲。
+
+### 3.11 S3（#3042 已落地，提交 486edab6a）实现清单
+- **解析**（`src/svg_anim.h/cpp` 纯 std 零依赖）：`parseSmilTrack`（SMIL 元素→Track：begin/end/
+  dur/repeatCount(N/-1=indefinite)/repeatDur/fill=freeze/values/from+to+by/keyTimes/keySplines/
+  calcMode(linear/discrete/spline/paced)/additive/accumulate/to-only；href=#id 或父 id 取一为
+  target）+`extractEmbeddedTracks`（shape 内嵌动画）+`parseCssAnimations`（@keyframes 规则+
+  animation 绑定→Track，cssDir/cssBackwards/isCss 置位，选择器 .class/tag/内联 style）。
+- **求值**：`evalTrack`（t<begin 未激活/freeze 末值/end 截止/循环内 keyTimes+calcMode 插值/
+  paced 等速/to-only base→value）+`trackToMatrix`（transform 参数表→2D 仿射）+`applyTarget`
+  （属性分派后者覆盖/transform 逐轨乘入）+`applyOverridesToStyle`（颜色/opacity 链除权/宽度/
+  dashoffset→显示样式最小面）。
+- **显示**：看图/编辑双链共用唯一实现（docTime 文档时钟+advanceClock 主循环推进）——
+  覆盖光栅化/描边带/上色参数随 t 逐帧刷新（renderer.cpp 看图侧+editor_vector.cpp 编辑侧）。
+- **编辑**：时间轴 UI（svgAnimPanel：轨道列表/属性/时长/重复/插值曲线字段， editor_ui.cpp
+  339 行）+`edited` 置位（载体/导出重生成切换）。
+- **导出**：未编辑=rawXml 逐字节（sourceXml 通道）；编辑过=`synthSmilElement` 全字段重生成
+  （animateTransform 还原 type，additive/accumulate/freeze/end/repeatDur/repeatCount/keyTimes/
+  keySplines/calcMode 保真；CSS 轨道=合成 animate 串）。
+- **fcc 载体**：T token "#fccanim" 文档级动画载荷（encodeAnimPayload/decodeAnimPayload，
+  各轨道 raw 逐行+targetCurves 映射注释；parseFccCurvesAttr 对 T 透明）。
 
 ## 4. 实施路线与冲突协调
 
 | 阶段 | 内容 | 文件 | 状态 |
 |---|---|---|---|
-| **A**（本事务，#3036 冲突区外） | todo 文档；`SvgVecCurve/SvgVectorDoc` 扩展完整语义提取（stops/fx fy/spread/fillRule/dash/cap/join/miter/paintOrder/stroke 渐变/元素原文）；`FcpVectorStyle` A4+`D` token 编解码；`svgCacheViewerLayers` 透传；原始元素 XML 预扫描器 | `docs/svg-todo.md`、`src/image_decoder.h/cpp`、`src/fcp_str.h`、`src/compat.cpp`、tests/compat | ✅ 完成(单测234/0) |
-| **B**（✅部分落地 9c18fe9b8 + da9e0d23e） | 已落地：sourceXml 未编辑逐字节往返(raw+栈签名通道)、CR→C 导出(X1, T34c<1e-12)、挖孔改**文档序嵌套深度奇偶**(修复 nanosvg addPath 头插逆序致 evenodd 判定失效; 支持孔中岛; X3)、text/tspan 导出(X9)、像素层翻转(X10)、rect 角贝塞尔、**nanosvg objectBoundingBox 裸小数坐标归一 PERCENT**(渐变端点按 bbox 精确换算+旋转保距实测)。剩余：`Layer::VectorStyle` A4 扩展经编辑层透传(现仅看图链)、编辑脏标记→旁路重生成(X13)、stops/dash/cap/join/paint-order/fx 导出还原、.fcc 持久化载体定稿 | `src/photo_editor/editor.h/cpp`、`src/image_decoder.cpp`、`3rd/nanosvg.h` | ⌛剩余 |
-| **C**（后续事务） | **SMIL/CSS 动画解析+显示+编辑UI(§3.5, 风主#15385)**；渲染链多 stop/spread/paint-order/nonzero；虚线 dab 通断；cap/join 端点补形；pattern/mask/use/image/filter；图层页/帧导出分组 | image_decoder.cpp、editor_vector.cpp、shader、editor_text.cpp、editor_ui.cpp | ⌛ |
+| **A**（#3037，Phase A） | todo 文档；`SvgVecCurve/SvgVectorDoc` 扩展完整语义提取（stops/fx fy/spread/fillRule/dash/cap/join/miter/paintOrder/stroke 渐变/元素原文）；`FcpVectorStyle` A4+`D` token 编解码；`svgCacheViewerLayers` 透传；原始元素 XML 预扫描器 | `docs/svg-todo.md`、`src/image_decoder.h/cpp`、`src/fcp_str.h`、`src/compat.cpp`、tests/compat | ✅ 完成(单测234/0) |
+| **B**（#3037，Phase B，9c18fe9b8+da9e0d23e） | sourceXml 未编辑逐字节往返(raw+栈签名通道)、CR→C 导出(X1)、挖孔改文档序嵌套深度奇偶(X3, 孔中岛)、text/tspan 导出(X9)、像素层翻转(X10)、rect 角贝塞尔、nanosvg objectBoundingBox 裸小数坐标归一 PERCENT | `src/photo_editor/editor.h/cpp`、`src/image_decoder.cpp`、`3rd/nanosvg.h` | ✅ 完成 |
+| **S1**（#3039） | 编辑层 `Layer::VectorStyle` A4 旁路透传、D token 脏标记→旁路重生成(X13)、stops/dash/cap/join/miter/paint-order/fx/spread/描边渐变**导出还原**、.fcc 持久化载体定稿、像素层旋转导出（§3.9） | `src/photo_editor/editor.h/cpp`、`src/compat.cpp`、`src/fcp_str.h` | ✅ 完成(验收 install.bat exit0+rpc 实测) |
+| **S2a**（#3040） | 渲染链多 stop 渐变/SpreadMethod 折叠/径向焦点/paint-order/fill-rule(nonzero)/dash/cap/join 描边带解析多边形（§3.10） | `src/photo_editor/editor_vector.cpp`、`res/shaders/hlsl/render/vector_shade_ps.hlsl`、`poly_coverage_ps.hlsl`、`src/render_backend*.cpp/h`、`src/renderer.cpp` | ✅ 完成 |
+| **S2b**（#3041） | 导入方向扩展：text/use+symbol/image/clipPath + curve-mask 链与既有缺陷根修（§3.7/§5.1/§5.2） | `src/image_decoder.cpp/h`、`src/photo_editor/editor.cpp` | ✅ 完成(compat 241/0+rpc 实测) |
+| **S3**（#3042） | SMIL/CSS 动画解析+求值+看图/编辑双链逐帧显示+时间轴编辑 UI+导出重生成（§3.5/§3.11，风主#15385 必须项） | `src/svg_anim.h/cpp`、`src/image_decoder.cpp/h`、`src/photo_editor/editor*.cpp/h`、`src/renderer.cpp`、`src/editor_rpc.cpp` | ✅ 完成 |
+| **S4**（#3043 收口） | 全特性对等转换验收：A roundtrip/B props/C mixed/D 动画/E .fcc 持久化五大项 rpc 逐项实证+3 缺陷根修（nanosvg xformInverse 尺度阈值、D/T token XML 转义+逗号歧义）+本文档矩阵收口 | `3rd/nanosvg.h`、`src/compat.cpp`、`docs/svg-todo.md` | ✅ 完成(验收 report 见事务#3043) |
+| **C**（后续事务） | pattern/mask/filter **显示**求值(离屏/混合/滤镜)、看图侧 text 通道、text-anchor middle/end 显示居中、逐曲线 maskLinks 精确绑定、use 引用 image、animateMotion、图层页/帧导出分组 | image_decoder.cpp、editor_vector.cpp、shader、editor_text.cpp | ⌛（真剩余项见 §5.3） |
 
 ## 5. 已知近似与限制备忘
 - nanosvg viewBox/单位换算固定 dpi=96 px（与 decodeSVG 同口径）；`em/ex` 单位依赖字体度量未实现。
@@ -274,3 +329,31 @@ nanosvg 完全不解析动画元素，需**独立轻量解析器**（image_decod
 - 遗留(待 Phase C): pattern/mask/filter **显示**求值(离屏/混合/滤镜)、看图侧 text 通道、
   text-anchor middle/end 显示居中近似、逐曲线 maskLinks 精确绑定、use 引用 image、
   `em/ex` 长度单位、CSS 类与继承(display:inline-block 等)未参与可见性判定。
+
+### 5.3 S4(#3043) 收口记录与真剩余项
+验收实证（debug-server rpc，temp/ 证据脚本 s4_test_a2/b/c/d+d2/e.py）：
+- **A roundtrip**: 未编辑 fc /b 逐字节对等；脏化全属性精确还原（fx=170 fy=120/旋转保距 360px/
+  stroke url#g3 stops=5）；evenodd 三层孔中岛（外+孔 2 subpath 合并/岛独立实体）。
+- **B props**: 未编辑逐字节；脏化 17/0（3 段多 stop/#9933FF/reflect/fx=2820 fy=10910 bbox 规范语义/
+  dash+offset=7/butt+square/bevel/miterlimit 智能省略/paint-order stroke;fill/nonzero 双实体/
+  r=3200 旋转保距/渐变轴反旋转=源语义(4820,12110)）。
+- **C mixed**: text×2 属性精确/use×2 symbol 展开/clipPath→裁剪层/image dataURI 40×30 像素层/
+  mask 文档化降级（§5.1）。
+- **D 动画**: SMIL/CSS 逐帧显示（动区变/静区 MD5 同）+未编辑逐字节+6 轨道编辑重生成+
+  svg_anim 直测 11/0（t=1.5 中点(128,0,128)/t=6.0 回绕/set 离散 begin=1s/spline/transform
+  t=2.5≈translate(40,20)）。
+- **E .fcc 持久化**: 矢量层/6 曲线/A4 全字段/T token 还原；.fcc 重开脏化导出 vs 直接导出仅
+  6 字节末位舍入=模型级无损。
+- 验收根修 3 缺陷（提交 f77af58fe+0b930922f）：①nanosvg xformInverse 尺度阈值 1e-6→1e-20
+  （大半径渐变 r>1000px 导入退化）；②D/T token XML 属性转义 %22%26%3C%3E%2C；③
+  parseFccCurvesAttr 前缀 S/D/T 判定前移（.fcc 往返 XML 属性截断+path d 逗号误锚点）。
+
+**真剩余项**（全部文档化，非回归缺陷）：
+- 烧录侧（导出 PNG/WebP 像素档）dash/cap/join 不保——解析多边形带为显示链范围。
+- 描边 spread 共用填充字段（提取侧无独立 stroke spread 字段，SVG 本也罕见组合）。
+- fx/sgx 绝对 px 旁路不随编辑变换旋转（verbatim 原文设计；复合 transform 时近似）。
+- .fcc→SVG 未编辑=CR→C 重生成（逐曲线 D token 消费留 Phase C；几何正确、长度差异属预期，
+  模型级无损 6 字节舍入）。
+- text/image 动画显示降级（动画求值面向曲线样式/transform 面，TextItem/像素层未逐帧刷新）。
+- d/points 动画属性未支持（Overrides 属性域=颜色/opacity 系/宽度/dashoffset/transform）。
+- animateMotion（P2）、pattern/mask/filter 显示求值（Phase C，见 §5.2 遗留）。
