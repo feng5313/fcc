@@ -6912,6 +6912,13 @@ static int mainImpl(int argc, char** argv) {
             static double s_pfxM[2] = {-1e9, -1e9};       // 鼠标 (视差+悬停, 与lastMouse同型)
             static std::string s_pfxImg;
             static bool s_pfxSkyOn = false;                // 捕获帧天空链是否执行
+            // (#3024二轮) 上一帧图片 AABB — 快照声明并集用: 缩放/平移/旋转
+            // 变化帧, 旧图片范围像素已被本帧清屏改写(旧图→letterbox), 只声明
+            // 当前 imgBox 会把它们留在 SYNCED 快照里=陈旧带; ps_render/ps_sky
+            // 全屏不透明写回消费 → 滚轮缩放图片外围嵌套残留(风主 msg#15346
+            // 截图实证)。并集覆盖旧+新范围; 静止帧两框重合=#2795 增量语义不变
+            static int s_prevImgBox[4] = {0, 0, 0, 0};
+            static bool s_prevImgBoxValid = false;
             constexpr unsigned kPfxRefresh = 4;
             if (doRender && contentReady && !g_viewer.imageHidden &&
                 !uplwDragFreeze) {
@@ -7065,6 +7072,18 @@ static int mainImpl(int argc, char** argv) {
                     s_gateContentValid = true;
                     s_pfxAge++;
                     pfxReplayThisFrame = true;
+                    // (#3024二轮) 回放帧=视图静止(前置条件), 回放域=imgBox:
+                    // 本帧屏幕内容=回放域内缓存帧+域外上帧内容 — 与上帧同视图
+                    // 同底图 → 快照按域声明已覆盖变化; 记录回放域为"上帧 AABB"
+                    if (imgBoxValid) {
+                        s_prevImgBox[0] = (int)imgBox.left;
+                        s_prevImgBox[1] = (int)imgBox.top;
+                        s_prevImgBox[2] = (int)imgBox.right;
+                        s_prevImgBox[3] = (int)imgBox.bottom;
+                        s_prevImgBoxValid = true;
+                    } else {
+                        s_prevImgBoxValid = false;
+                    }
                 } else {
 #ifdef _WIN32
                     if (desktopWallpaperIsActive())
@@ -7080,15 +7099,35 @@ static int mainImpl(int argc, char** argv) {
                     // 必须声明 dirty: 帧首 dirtyAll 已免除 (增量协议), 快照
                     // SYNCED 时 ps_light 的 scenesnap::srv() 零拷贝 → 读到上
                     // 帧[光照后]内容 → sceneLight 在已光照图像上迭代叠加
-                    // (dusk tint 滚雪球) = 山体鲜红/色乱/闪烁。letterbox 恒=
-                    // 清屏色陈旧不可观测; STALE 时 dirty 无操作 (下次 srv()
-                    // 全屏刷新自然覆盖)。
+                    // (dusk tint 滚雪球) = 山体鲜红/色乱/闪烁。
+                    // (#3024二轮) "letterbox 恒=清屏色陈旧不可观测"假设只在
+                    // 视图静止帧成立 — 缩放/平移/旋转帧旧图片范围(上帧 AABB)
+                    // 被清屏改写为 letterbox, 只声明当前 imgBox=漏标陈旧带;
+                    // 全屏消费 pass (ps_render/ps_sky 不透明写回) 把陈旧带整
+                    // 屏写回 = 图片外围嵌套残留。声明 上一帧∪当前帧 imgBox
+                    // 并集(全屏写已发生, 并集内全部可能改变; 静止帧=同框,
+                    // #2795 增量优化保持)。
                     if (imgBoxValid) {
                         int rect[4] = {(int)imgBox.left, (int)imgBox.top,
                                        (int)imgBox.right, (int)imgBox.bottom};
-                        scenesnap::dirty(rect);
+                        if (s_prevImgBoxValid) {
+                            int uni[4] = {
+                                (std::min)(rect[0], s_prevImgBox[0]),
+                                (std::min)(rect[1], s_prevImgBox[1]),
+                                (std::max)(rect[2], s_prevImgBox[2]),
+                                (std::max)(rect[3], s_prevImgBox[3])};
+                            scenesnap::dirty(uni);
+                        } else {
+                            scenesnap::dirty(rect);
+                        }
+                        s_prevImgBox[0] = rect[0];
+                        s_prevImgBox[1] = rect[1];
+                        s_prevImgBox[2] = rect[2];
+                        s_prevImgBox[3] = rect[3];
+                        s_prevImgBoxValid = true;
                     } else {
                         scenesnap::dirtyAll();
+                        s_prevImgBoxValid = false;
                     }
                     // 动态内容帧不捕获, 并持续失效 (防动态源停止后回放旧帧)
                     // (#2847) 空帧(未绘制图片)不得入前缀缓存 — 否则空白被反复
@@ -7101,6 +7140,11 @@ static int mainImpl(int argc, char** argv) {
                 // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
                 // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
                 dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+                // (#3024二轮) 整屏清空=全屏写, 必须声明快照全量失效 — 原漏标:
+                // SYNCED 快照留旧图 → 档位恢复后 ps_render/ps_sky 全屏写回
+                // = 隐藏后仍残留旧图
+                scenesnap::dirtyAll();
+                s_prevImgBoxValid = false;
                 s_gateContentValid = true;   // 隐藏=语义正确, 透明帧应上屏
                 frameContentDrawn = true;    // (#2847) 语义透明帧可Present
             } else if (!uplwDragFreeze) {
@@ -7110,18 +7154,27 @@ static int mainImpl(int argc, char** argv) {
                     dx11HoldFrameBlit();
                     s_gateContentValid = true;   // hold=上一有效画面
                     frameContentDrawn = true;    // (#2847) hold铺底=有效画面
+                    // (#3024二轮) hold=整幅旧帧铺底(全屏写, 内部已 dirtyAll) —
+                    // 上一帧 AABB 语义失效, 下帧重渲染按无历史并集声明
+                    s_prevImgBoxValid = false;
                 } else {
 #ifdef _WIN32
                     if (desktopWallpaperIsActive()) {
                         dx11Clear(0.0f, 0.0f, 0.0f, 1.0f);
                         s_gateContentValid = true;   // 壁纸黑底=有效满屏
                         frameContentDrawn = true;    // (#2847)
+                        // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
+                        scenesnap::dirtyAll();
+                        s_prevImgBoxValid = false;
                     } else
 #endif
                     {
                         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
                         s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
                         frameContentDrawn = false;   // (#2847) 无画面可上屏→跳过Present
+                        // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
+                        scenesnap::dirtyAll();
+                        s_prevImgBoxValid = false;
                     }
                 }
                 static int s_holdGateLog = 0;
