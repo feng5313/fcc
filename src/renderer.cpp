@@ -1064,6 +1064,23 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         st.gradMode = fv.mode;   // (#2858) 渐变模式
         st.prSz = fv.prSz != 0;  // (#14519) 压感调制(与编辑器加载同口径)
         st.prOp = fv.prOp != 0;
+        // (#3040) SVG旁路字段透传(与editorLoadSvgVector逐字段同口径): 此前看图
+        // 显示链丢失旁路 → 多stop/spread/焦点/paint-order/fill-rule/dash/cap/join
+        // 全部退化为双端实线旧观感。
+        st.svg = fv.svg; st.sibling = fv.sibling;
+        st.fillRule = fv.fillRule; st.cap = fv.cap; st.join = fv.join;
+        st.miter = fv.miter; st.paintOrder = fv.paintOrder; st.spread = fv.spread;
+        st.fx = fv.fx; st.fy = fv.fy;
+        st.nstops = fv.nstops;
+        memcpy(st.stopPos, fv.stopPos, sizeof(st.stopPos));
+        memcpy(st.stopCol, fv.stopCol, sizeof(st.stopCol));
+        st.snstops = fv.snstops;
+        memcpy(st.sstopPos, fv.sstopPos, sizeof(st.sstopPos));
+        memcpy(st.sstopCol, fv.sstopCol, sizeof(st.sstopCol));
+        memcpy(st.sgx, fv.sgx, sizeof(st.sgx));
+        st.smode = fv.smode;
+        st.dashCount = fv.dashCount; st.dashOff = fv.dashOff;
+        memcpy(st.dash, fv.dash, sizeof(st.dash));
         vd.styles.push_back(st);
     }
     return !vd.anchors.empty();

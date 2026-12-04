@@ -6,8 +6,12 @@
 // 输出: dstRT(RGBA8)的R通道=coverage(0~1), 直写无混合; CPU侧回读R→选区mask。
 // 边数据走StructuredBuffer(t0) — 常量缓冲64KB上限仅容4095边, 复杂线框
 // (一笔画字形曲线CR采样后轻易数千边)曾因此被拒=eraseMask全0=绘制无效果。
+// (#3040) ③fill-rule: pCtrl.w=fillRule(0=nonzero绕组数 / 1=evenodd奇偶)。
+// nonzero=|winding|钳位(旧口径); evenodd=缠绕数mod2奇偶(三角波
+// min(fmod(a,2),2-fmod(a,2)): 整数绕组域=奇内偶外, AA边缘=连续过渡,
+// 双绕组叠区(奇+奇=偶)与SVG1.1 §11.3 even-odd逐位一致)。
 cbuffer PolyCB : register(b0) {
-    float4 pCtrl;         // x=canvasW, y=canvasH, z=edgeCount, w=pad
+    float4 pCtrl;         // x=canvasW, y=canvasH, z=edgeCount, w=fillRule(0nonzero/1evenodd)
 };
 StructuredBuffer<float4> pEdges : register(t0);  // 每边: (px, py, qx, qy)
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -48,6 +52,16 @@ float4 main(PS_IN i) : SV_Target {
     }
     // 绕组累积: 内部|winding|=1(任意绕向), 外部=0; abs使逆时针多边形
     // (用户反向绘制/图层镜像翻转)与顺时针同语义 — saturate(负)=空mask bug。
+    // (#3040) fillRule=1(even-odd): 缠绕数奇偶, 三角波连续化(AA边缘平滑,
+    // 绕组2叠区=偶=外=0)。fillRule=0(nonzero)=|winding|(旧口径逐位不变)。
+    float cover;
+    if (pCtrl.w > 0.5) {
+        float a = abs(cov);
+        float m = fmod(a, 2.0);
+        cover = min(m, 2.0 - m);
+    } else {
+        cover = abs(cov);
+    }
     // 数值噪声防护(与CPU版u8量化+clamp等价)
-    return float4(saturate(abs(cov)), 0.0, 0.0, 1.0);
+    return float4(saturate(cover), 0.0, 0.0, 1.0);
 }

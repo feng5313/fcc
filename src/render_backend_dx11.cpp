@@ -352,6 +352,7 @@ public:
         SAFE_RELEASE(m_textCB); SAFE_RELEASE(m_textVB); m_textVBCap = 0;
         SAFE_RELEASE(m_polyCB);
         SAFE_RELEASE(m_vectorPS); SAFE_RELEASE(m_vectorCB);   // (#2820) 矢量上色pass
+        SAFE_RELEASE(m_vectorStopsCB);   // (#3040①) SVG多stop表CB
         SAFE_RELEASE(m_vectorShadeBlend);   // (#2878) straight over
         SAFE_RELEASE(m_polyEdgeBuf); SAFE_RELEASE(m_polyEdgeSRV); m_polyEdgeCap = 0;
         for (int i = 0; i < 4; i++) {
@@ -3229,9 +3230,10 @@ public:
     // (#2741④) 多边形解析覆盖光栅化: 每像素全边闭式积分(数学上恒等于CPU
     // 差分前缀+穿越列积分), 边数据经StructuredBuffer(t0)上传(无边数上限),
     // scissor=bbox限制光栅。
+    // (#3040③) fillRule: 0=nonzero(|winding|, 旧口径) 1=evenodd(mod2奇偶)。
     bool polygonCoveragePass(TexHandle dstRT, int w, int h,
                              const float* edges, int edgeCount,
-                             const int bbox[4]) override {
+                             const int bbox[4], int fillRule = 0) override {
         if (edgeCount <= 0 || w <= 0 || h <= 0) return false;
         if (!m_polyPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -3240,7 +3242,7 @@ public:
         auto dit = g_dx11Textures.find(dstRT);
         if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
         // CB: control(4B×4)
-        float ctrl[4] = { (float)w, (float)h, (float)edgeCount, 0.f };
+        float ctrl[4] = { (float)w, (float)h, (float)edgeCount, (float)fillRule };
         if (!writeCB(&m_polyCB, sizeof(ctrl), ctrl)) return false;
         // 边数组 → DYNAMIC StructuredBuffer(t0), 无边数上限 — 绕组填充须
         // 单pass全边求和, 旧CB路径容量上限曾静默拒绝数千边复杂线框=eraseMask全0。
@@ -3273,13 +3275,24 @@ public:
         if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
         auto cit = g_dx11Textures.find(covTex);
         if (cit == g_dx11Textures.end() || !cit->second.srv) return false;
-        // CB布局与vector_shade_ps.hlsl一致: col0/col1/geom/ctrl 各float4
-        float cb[16];
+        // CB布局与vector_shade_ps.hlsl一致: col0/col1/geom/ctrl/focus 各float4
+        // (#3040①) ctrl.w=spread; focus=(fx,fy,hasFocus,nstops)
+        float cb[20];
         cb[0] = p.col0[0]; cb[1] = p.col0[1]; cb[2] = p.col0[2]; cb[3] = p.col0[3];
         cb[4] = p.col1[0]; cb[5] = p.col1[1]; cb[6] = p.col1[2]; cb[7] = p.col1[3];
         cb[8] = p.gx0; cb[9] = p.gy0; cb[10] = p.gx1; cb[11] = p.gy1;
-        cb[12] = p.mode; cb[13] = p.hasGrad; cb[14] = p.opacity; cb[15] = 0.f;
+        cb[12] = p.mode; cb[13] = p.hasGrad; cb[14] = p.opacity; cb[15] = (float)p.spread;
+        cb[16] = p.fx; cb[17] = p.fy; cb[18] = (float)p.hasFocus; cb[19] = (float)p.nstops;
         if (!writeCB(&m_vectorCB, sizeof(cb), cb)) return false;
+        // (#3040①) stop表cbuffer(b1): pos[16](.x)+col[16](rgba), 表域外=端stop色
+        if (p.nstops >= 2) {
+            float stops[32 * 4] = {};
+            for (int s = 0; s < p.nstops && s < 16; ++s) {
+                stops[s * 4 + 0] = p.stopPos[s];
+                for (int k = 0; k < 4; ++k) stops[16 * 4 + s * 4 + k] = p.stopCol[s * 4 + k];
+            }
+            if (!writeCB(&m_vectorStopsCB, sizeof(stops), stops)) return false;
+        }
         if (!beginPaintTarget(dstRT)) return false;
         setScissorRect(bbox[0], bbox[1], bbox[2] - bbox[0] + 1,
                        bbox[3] - bbox[1] + 1);
@@ -3298,6 +3311,14 @@ public:
             bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
             bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
             g_dx11.device->CreateBlendState(&bd, &m_vectorShadeBlend);
+        }
+        // b1=stop表(仅nstops>=2时写入; drawEditorPassQuad只绑b0, b1需手动绑)
+        if (p.nstops >= 2 && m_vectorStopsCB) {
+            ID3D11Buffer* stopBuf = m_vectorStopsCB;
+            g_dx11.context->PSSetConstantBuffers(1, 1, &stopBuf);
+        } else {
+            ID3D11Buffer* nullBuf = nullptr;
+            g_dx11.context->PSSetConstantBuffers(1, 1, &nullBuf);
         }
         drawEditorPassQuad(m_vectorPS, m_vectorCB, cit->second.srv, nullptr,
                            m_vectorShadeBlend);
@@ -3565,6 +3586,7 @@ private:
     ID3D11Buffer* m_polyCB = nullptr;       // (#2741④) 多边形覆盖 PS CB(ctrl)
     ID3D11PixelShader* m_vectorPS = nullptr;  // (#2820) 矢量线框上色pass
     ID3D11Buffer* m_vectorCB = nullptr;       // (#2820) 矢量上色 PS CB
+    ID3D11Buffer* m_vectorStopsCB = nullptr; // (#3040①) SVG多stop表 PS CB(b1)
     ID3D11BlendState* m_vectorShadeBlend = nullptr;   // (#2878) straight over
     ID3D11Buffer* m_polyEdgeBuf = nullptr;  // 边数组StructuredBuffer(t0)
     ID3D11ShaderResourceView* m_polyEdgeSRV = nullptr;
