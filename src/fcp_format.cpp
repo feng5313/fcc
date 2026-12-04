@@ -798,6 +798,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             auto y = extractAttr(tag, "y");
             if (!x.empty()) info.offX = std::atoi(x.c_str());
             if (!y.empty()) info.offY = std::atoi(y.c_str());
+            // (#3046) 图层 offset 偏移(fcc_offX/fcc_offY; 双缺失=默认0/0,
+            // 兼容codec唯一口径 — 边界安全+%.9g无损往返)
+            compat::parseFccOffAttrs(tag, info.fccOffX, info.fccOffY);
         }
         // (#2944图像层) 摆放缩放/旋转 + 自有标记(透传, 编辑器桥接用)
         {
@@ -1361,7 +1364,10 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
     raws.reserve(doc.layers.size());
     for (auto& l : doc.layers) {
         FcpLayerRaw r;
-        r.w = l.w; r.h = l.h; r.offX = l.offX; r.offY = l.offY;
+        r.w = l.w; r.h = l.h;
+        // (#3046) 有效摆放=x/y摆放+fcc_off偏移(四舍五入); 看图渲染链单偏移口径零改动
+        r.offX = l.offX + (int)std::lroundf(l.fccOffX);
+        r.offY = l.offY + (int)std::lroundf(l.fccOffY);
         r.opacity = l.opacity; r.visible = l.visible;
         r.fccType = l.fccType; r.isAnimationFrame = l.isAnimationFrame;
         r.animFrameIdx = l.animFrameIdx;   // (#2974) 帧归宿(看图静态渲染当前帧组判定)
@@ -1450,7 +1456,9 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
                 if (fcpStaticOtherGroup(l, curG)) continue;   // (#15235) 其他组范围源不参与
                 fxcpu::RangeSource rs;
                 rs.fccType = l.fccType;
-                rs.w = l.w; rs.h = l.h; rs.offX = l.offX; rs.offY = l.offY;
+                rs.w = l.w; rs.h = l.h;
+                rs.offX = l.offX + (int)std::lroundf(l.fccOffX);   // (#3046) 有效摆放含offset
+                rs.offY = l.offY + (int)std::lroundf(l.fccOffY);
                 rs.inverted = (l.fccType != "mask") && l.inverted;  // 蒙版层不反相(同GPU口径)
                 rs.curves = l.curves;
                 rs.eraseMask = &l.eraseMask;
@@ -1500,7 +1508,8 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
             if (!layer.maskLinks.empty() && !rangeMask.empty()) {
                 // (#2749/#2790) 调色范围: dst = lerp(基线, 效果, 覆盖强度) — adjustMaskBlendPass语义
                 // 范围外必须回退基线像素(旧实现只在m>0时写→范围外残留效果=全图被压暗)
-                int ox = layer.offX, oy = layer.offY;
+                int ox = layer.offX + (int)std::lroundf(layer.fccOffX),   // (#3046) 有效摆放含offset
+            oy = layer.offY + (int)std::lroundf(layer.fccOffY);
                 uint8_t* e = eff.data();
                 const uint8_t* b = layer.rgba.data();
                 for (int y = 0; y < layer.h; y++) {
@@ -1520,7 +1529,8 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
             }
             src = eff.data();
         }
-        int ox = layer.offX, oy = layer.offY;
+        int ox = layer.offX + (int)std::lroundf(layer.fccOffX),   // (#3046) 有效摆放含offset
+            oy = layer.offY + (int)std::lroundf(layer.fccOffY);
         int sx = std::max(0, -ox), ex = std::min(layer.w, cw - ox);
         int sy = std::max(0, -oy), ey = std::min(layer.h, chh - oy);
         for (int y = sy; y < ey; y++) {
@@ -1802,6 +1812,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
             snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
                      l.opacity, l.offX, l.offY);
             stackXml += buf;
+            stackXml += compat::formatFccOffAttrs(l.fccOffX, l.fccOffY);   // (#3046)
             if (l.image) {
                 stackXml += " fcc_img=\"1\"";
                 if (!l.imgHash.empty()) stackXml += " fcc_img_h=\"" + l.imgHash + "\"";
@@ -1858,9 +1869,11 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (!l.adjustMaskStr.empty()) tag += " fcc_adjust_mask=\"" + l.adjustMaskStr + "\"";
                 if (l.inverted) tag += " fcc_mask_invert=\"1\"";
                 char tbuf[96];
-                snprintf(tbuf, sizeof(tbuf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n",
+                snprintf(tbuf, sizeof(tbuf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
                          l.opacity, l.offX, l.offY);
                 tag += tbuf;
+                tag += compat::formatFccOffAttrs(l.fccOffX, l.fccOffY);   // (#3046) 帧层offset
+                tag += "/>\n";
                 stackXml += tag;
                 done++;
                 if (progress) progress((float)done / total * 0.7f, progressUser);
@@ -1959,6 +1972,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
         snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
                  l.opacity, l.offX, l.offY);
         stackXml += buf;
+        stackXml += compat::formatFccOffAttrs(l.fccOffX, l.fccOffY);   // (#3046) 图层offset偏移
         // (#2944图像层) 摆放缩放/旋转 + 自有标记(与插件侧 stack.xml 约定一致)
         if (l.image) {
             stackXml += " fcc_img=\"1\"";
@@ -2760,6 +2774,12 @@ bool loadFcpFrameMetas(const std::string& path,
         if (!ox.empty()) fm.offX = std::atoi(ox.c_str());
         auto oy = getAttr("y");
         if (!oy.empty()) fm.offY = std::atoi(oy.c_str());
+        // (#3046) 帧层offset偏移折算进有效摆放(播放合成=编辑器同口径)
+        float fxo = 0.f, fyo = 0.f;
+        if (compat::parseFccOffAttrs(tag, fxo, fyo)) {
+            fm.offX += (int)std::lroundf(fxo);
+            fm.offY += (int)std::lroundf(fyo);
+        }
         if ((fm.src == kAnimSeqEntry || fm.src == kAnimSeqEntryAvif) &&
             outSeqEntry.empty())
             outSeqEntry = fm.src;

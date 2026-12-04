@@ -776,6 +776,69 @@ static void testMigrateJsonString() {
     }
 }
 
+// =====================================================================================
+// H. (#3046) fcc_offX/fcc_offY 图层offset偏移属性编解码 — 往返/边界/层组合
+// 数据载体=stack.xml图层属性(像素,默认0/0); 写读共用compat实现(全链路零分歧)。
+// =====================================================================================
+static void testFccOffAttrs() {
+    banner("fcc offset attrs (#3046)");
+
+    // T37: 基础往返 — 双0=空串(未偏移工程字节兼容); 非零/负值; %.9g小数无损
+    {
+        CHECK(compat::formatFccOffAttrs(0.f, 0.f).empty());
+        std::string s1 = compat::formatFccOffAttrs(100.f, -50.f);
+        float x = 0, y = 0;
+        CHECK(compat::parseFccOffAttrs(s1, x, y));
+        CHECK(x == 100.f && y == -50.f);
+        std::string s2 = compat::formatFccOffAttrs(0.5f, 0.f);
+        float x2 = -1, y2 = -2;
+        CHECK(compat::parseFccOffAttrs(s2, x2, y2));
+        CHECK(x2 == 0.5f && y2 == 0.f);
+        std::string s3 = compat::formatFccOffAttrs(123.456789f, 2048.25f);
+        float x3 = 0, y3 = 0;
+        CHECK(compat::parseFccOffAttrs(s3, x3, y3));
+        CHECK(x3 == 123.456789f && y3 == 2048.25f);
+    }
+
+    // T38: 完整layer标签往返 — 普通层/页面图层/帧图层/嵌套组(页+帧双归属)/摆放并存
+    // (组offset=组行递归全选成员上delta累积; 属性层面=每层独立fcc_off, 往返一致)
+    {
+        auto roundtrip = [](const std::string& tag, float ox, float oy) {
+            std::string full = tag + compat::formatFccOffAttrs(ox, oy) + "/>";
+            float x = 0, y = 0;
+            CHECK(compat::parseFccOffAttrs(full, x, y));
+            CHECK(x == ox && y == oy);
+        };
+        roundtrip("<layer src=\"data/layer0.avif\" name=\"tile\" fcc_type=\"normal\" opacity=\"1.00\" x=\"0\" y=\"0\"",
+                  100.f, 200.f);
+        roundtrip("<layer src=\"data/layer1.avif\" name=\"P1 bg\" fcc_type=\"normal\" fcc_page=\"0\" x=\"0\" y=\"0\"",
+                  512.f, 0.f);
+        roundtrip("<layer src=\"data/anim.webp\" name=\"frame\" fcc_type=\"normal\" fcc_anim_frame=\"1\" fcc_anim_idx=\"2\" fcc_frame_dur=\"100\" x=\"0\" y=\"0\"",
+                  -64.f, 38.f);
+        roundtrip("<layer src=\"data/layer2.avif\" name=\"P1 f0\" fcc_page=\"0\" fcc_anim_idx=\"0\" x=\"10\" y=\"10\"",
+                  0.5f, -0.5f);
+        roundtrip("<layer src=\"data/layer3.avif\" name=\"placed\" opacity=\"0.50\" x=\"-30\" y=\"77\"",
+                  1000.f, 2000.f);
+    }
+
+    // T39: 边界安全 — 前缀名不误命中; 双缺失=入参不动+false; 损坏值容错(atof口径)
+    {
+        float x = 5.f, y = 6.f;
+        CHECK(!compat::parseFccOffAttrs("<layer xffcc_offX=\"9\" name=\"t\"/>", x, y));
+        CHECK(x == 5.f && y == 6.f);
+        CHECK(!compat::parseFccOffAttrs("<layer name=\"plain\" x=\"0\" y=\"0\"/>", x, y));
+        CHECK(x == 5.f && y == 6.f);
+        CHECK(compat::parseFccOffAttrs("<layer fcc_offX=\"abc\" fcc_offY=\"12.5\"/>", x, y));
+        CHECK(x == 0.f && y == 12.5f);
+    }
+
+    // T40: 属性串规范 — 名称/引号/成对写; %.9g无多余尾零
+    {
+        CHECK(compat::formatFccOffAttrs(100.f, -50.f) == " fcc_offX=\"100\" fcc_offY=\"-50\"");
+        CHECK(compat::formatFccOffAttrs(0.5f, 0.f) == " fcc_offX=\"0.5\" fcc_offY=\"0\"");
+    }
+}
+
 int main() {
     // 定位 fixtures：可执行文件位于 build_pay_tests\，仓库根 = 上两级
     fs::path repoRoot = fs::path(__FILE__).parent_path().parent_path().parent_path();
@@ -795,6 +858,7 @@ int main() {
     testLastConfigVersion();
     testFcpStrCodecs();
     testMigrateJsonString();
+    testFccOffAttrs();
 
     printf("\ncompat tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

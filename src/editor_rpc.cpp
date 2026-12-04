@@ -226,6 +226,8 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["blendMode"] = l.blendMode;
     j["offsetX"] = l.offsetX;
     j["offsetY"] = l.offsetY;
+    j["fccOffX"] = l.fccOffX;   // (#3046) offset偏移(合成空间附加平移, fcc_offX/Y)
+    j["fccOffY"] = l.fccOffY;
     j["rotation"] = l.rotation;
     j["scaleX"] = l.scaleX;
     j["scaleY"] = l.scaleY;
@@ -1959,6 +1961,16 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         l->offsetX = args["offsetX"].get<float>();
                     if (args.contains("offsetY"))
                         l->offsetY = args["offsetY"].get<float>();
+                    // (#3046) offset偏移(fcc_offX/Y持久化): 支持单值/delta模式 —
+                    // {"fccOffX":N}绝对设定; {"fccOffDX":D}相对平移(组=逐层累积)
+                    if (args.contains("fccOffX"))
+                        l->fccOffX = args["fccOffX"].get<float>();
+                    if (args.contains("fccOffY"))
+                        l->fccOffY = args["fccOffY"].get<float>();
+                    if (args.contains("fccOffDX"))
+                        l->fccOffX += args["fccOffDX"].get<float>();
+                    if (args.contains("fccOffDY"))
+                        l->fccOffY += args["fccOffDY"].get<float>();
                     if (args.contains("rotation"))
                         l->rotation = args["rotation"].get<float>();
                     if (args.contains("scaleX"))

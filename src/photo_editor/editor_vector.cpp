@@ -893,8 +893,8 @@ bool vectorDisplayRegion(int canvasW, int canvasH, float rs,
 
 // 矢量层是否与画布1:1对齐(可安全按画布子区域光栅化); 否则回退整幅画布RT
 bool vectorLayerCanvasAligned(const Layer& l, int canvasW, int canvasH) {
-    return l.w == canvasW && l.h == canvasH && std::abs(l.offsetX) < 0.01f &&
-           std::abs(l.offsetY) < 0.01f && std::abs(l.rotation) < 0.01f &&
+    return l.w == canvasW && l.h == canvasH && std::abs(l.effOffX()) < 0.01f &&   // (#3046) 有效偏移
+           std::abs(l.effOffY()) < 0.01f && std::abs(l.rotation) < 0.01f &&
            std::abs(l.scaleX - 1.f) < 0.001f && std::abs(l.scaleY - 1.f) < 0.001f;
 }
 

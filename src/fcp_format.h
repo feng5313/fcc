@@ -150,6 +150,11 @@ struct FcpLayerInfo {
     int encSlot = 0;
     bool encLocked = false;
     int offX = 0, offY = 0;
+    // (#3046) 图层 offset 偏移(stack.xml fcc_offX/fcc_offY, 像素, 默认0/0):
+    // 与 offX/offY(x/y 摆放)区分 — 更大画布合成空间附加平移, 多图层拼大图。
+    // 编辑器链保留分离(Layer.fccOffX 供UI独立编辑); 看图链(FcpLayerRaw/
+    // compositeFcp/帧元数据)在登记/消费时折算为有效摆放。
+    float fccOffX = 0.f, fccOffY = 0.f;
     // (#2944图像层) PDF 图像对象独立像素层: 摆放缩放/旋转(fcc_scale_x/y +
     // fcc_rotation) + 自有标记(fcc_img*/fcc_img_edit) — 读写原样透传
     float scaleX = 1.f, scaleY = 1.f, rotation = 0.f;
@@ -307,6 +312,7 @@ FcpAdjustVals parseAdjustStr(const std::string& s);
 // ============================================================================
 struct FcpLayerRaw {
     int w = 0, h = 0;
+    // (#3046) 有效摆放 = x/y + fcc_offX/Y(cacheFcpLayers登记时折算) — 看图渲染统一单偏移
     int offX = 0, offY = 0;
     float opacity = 1.f;
     bool visible = true;
@@ -502,6 +508,7 @@ struct FcpFrameMeta {
     int interp = 0;
     float opacity = 1.f;
     int frameIdx = 0;      // fcc_anim_idx(帧号; 同帧多层=同帧组, 帧画面=组内层合成)
+    // (#3046) 有效摆放 = x/y + fcc_offX/Y(loadFcpFrameMetas解析时折算)
     int offX = 0, offY = 0; // (#2974) 帧内多层合成摆放(stack.xml x/y; 独立条目帧层)
 };
 // 返回false=非fcp/无动画帧; outSeqEntry=序列条目名(空=全独立文件)
