@@ -702,7 +702,12 @@ static void testFcpStrCodecs() {
         CHECK(fcps::decodeSvgSrcToken(tok, back));
         CHECK(back == xml);
         CHECK(!fcps::decodeSvgSrcToken("", back));
-        CHECK(!fcps::decodeSvgSrcToken("S123", back));   // 前缀必须是D
+        CHECK(!fcps::decodeSvgSrcToken("S123", back));   // 前缀必须是D/T
+        // (#3037 #15385) 'T' 文档级前token(独立SMIL动画载荷): 编码/解码往返
+        std::string animRaw = "<animate attributeName=\"fill\" values=\"#f00;#0f0\" dur=\"2s\"/>";
+        std::string ttok = fcps::encodeSvgSrcToken(animRaw, 'T');
+        CHECK(ttok.size() > 2 && ttok[0] == 'T');
+        CHECK(fcps::decodeSvgSrcToken(ttok, back) && back == animRaw);
         // curves串: 曲线1带 S+D token → 锚点提取不受影响, 两token按位捕获
         std::string curves = "0.1,0.2;0.3,0.4;0.5,0.6;" + tok + "|0.7,0.8;0.9,1.0;1.1,1.2";
         std::vector<std::vector<std::pair<float,float>>> a;

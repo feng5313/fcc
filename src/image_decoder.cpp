@@ -110,12 +110,16 @@ static NSVGimage* nsvgParseSvgSource(const std::string& path, std::string* outTe
 // ============================================================================
 namespace {
 struct SvgSrcElem { std::string id; std::string raw; };
+struct SvgAnimRaw { std::string href, parentId, raw; };
 
 static bool svgIsShapeTag(const std::string& n) {
     return n == "path" || n == "rect" || n == "circle" || n == "ellipse" ||
            n == "line" || n == "polyline" || n == "polygon";
 }
-static void svgExtractAttr(const std::string& body, const char* key, std::string& out) {
+static bool svgIsAnimTag(const std::string& n) {
+    return n == "animate" || n == "animateTransform" || n == "set" || n == "animateMotion";
+}
+static bool svgExtractAttr(const std::string& body, const char* key, std::string& out) {
     size_t kl = strlen(key), p = 0;
     while ((p = body.find(key, p)) != std::string::npos) {
         if (p > 0 && body[p - 1] != ' ' && body[p - 1] != '\t' &&
@@ -128,15 +132,20 @@ static void svgExtractAttr(const std::string& body, const char* key, std::string
             if (quote == '"' || quote == '\'') {
                 size_t e = body.find(quote, q + 1);
                 out = body.substr(q + 1, e == std::string::npos ? std::string::npos : e - q - 1);
-                return;
+                return true;
             }
         }
         p += kl;
     }
+    return false;
 }
-static std::vector<SvgSrcElem> svgPreScanShapes(const std::string& text) {
-    std::vector<SvgSrcElem> out;
+static void svgPreScanShapes(const std::string& text,
+                             std::vector<SvgSrcElem>& shapes,
+                             std::vector<SvgAnimRaw>* anims) {
+    shapes.clear();
+    if (anims) anims->clear();
     size_t pos = 0, defsDepth = 0;
+    std::vector<std::string> parentIds;             // 容器(svg/g/defs…) id栈: 动画缺省target=父元素
     while (pos < text.size()) {
         size_t lt = text.find('<', pos);
         if (lt == std::string::npos) break;
@@ -157,6 +166,7 @@ static std::vector<SvgSrcElem> svgPreScanShapes(const std::string& text) {
             size_t e = nm.find_first_of(" \t\r\n");
             if (e != std::string::npos) nm.resize(e);
             if (nm == "defs" && defsDepth > 0) defsDepth--;
+            if (!parentIds.empty()) parentIds.pop_back();
             pos = gt + 1;
             continue;
         }
@@ -181,17 +191,22 @@ static std::vector<SvgSrcElem> svgPreScanShapes(const std::string& text) {
             endPos = (c == std::string::npos) ? gt + 1 : text.find('>', c) + 1;
             if (endPos == 0) endPos = gt + 1;
         }
-        if (nm == "defs") { defsDepth++; pos = gt + 1; continue; }
-        if (defsDepth > 0) { pos = endPos; continue; }
+        if (nm == "defs") { defsDepth++; pos = gt + 1; if (!selfClose) parentIds.push_back(""); continue; }
+        if (defsDepth > 0 && !svgIsAnimTag(nm)) { pos = endPos; continue; }
+        std::string idv, disp, hrefv;
+        svgExtractAttr(body, "id", idv);
+        svgExtractAttr(body, "display", disp);
+        svgExtractAttr(body, "xlink:href", hrefv);
+        if (hrefv.empty()) svgExtractAttr(body, "href", hrefv);
+        if (!selfClose) parentIds.push_back(idv);                  // 容器/元素开标签入栈(闭合时pop)
         if (svgIsShapeTag(nm)) {
-            std::string idv, disp;
-            svgExtractAttr(body, "id", idv);
-            svgExtractAttr(body, "display", disp);
-            if (disp != "none") out.push_back({idv, text.substr(lt, endPos - lt)});
+            if (disp != "none") shapes.push_back({idv, text.substr(lt, endPos - lt)});
+        } else if (svgIsAnimTag(nm) && anims) {
+            anims->push_back({hrefv, parentIds.size() > 1 ? parentIds[parentIds.size() - 2] : std::string(),
+                              text.substr(lt, endPos - lt)});
         }
         pos = endPos;
     }
-    return out;
 }
 
 // (#3037) shape级提取中间量: gradient级字段按 paint 分列(fillSpread/strokeSpread),
@@ -206,6 +221,110 @@ struct SvgBypassInfo {
     bool hasFx = false; float fxPx = 0.f, fyPx = 0.f;
     std::string srcXml;
 };
+
+// (#3037 #15385) SMIL 时间值解析: "1.5s"/"1500ms"/"1.5"/时钟"MM:SS.mmm"→秒;
+// event 引用("x.click")/sync 基值不支持(返回 false, 显示侧按静态基础值)。
+static bool svgParseTimeVal(const std::string& s, float& outSec) {
+    if (s.empty()) return false;
+    size_t e = 0;
+    while (e < s.size() && (isdigit((unsigned char)s[e]) || s[e] == '.' || s[e] == '-')) e++;
+    std::string num = s.substr(0, e), unit = s.substr(e);
+    if (!num.empty() && num.find(':') != std::string::npos) {   // 时钟格式 MM:SS.mmm
+        float acc = 0.f, scale = 60.f;
+        size_t p = 0;
+        while (p <= num.size()) {
+            auto c = num.find(':', p);
+            std::string tok = (c == std::string::npos) ? num.substr(p) : num.substr(p, c - p);
+            acc += (float)atof(tok.c_str()) * scale;
+            scale /= 60.f;
+            if (c == std::string::npos) break;
+            p = c + 1;
+        }
+        outSec = acc; return true;
+    }
+    if (num.empty()) return false;
+    float v = (float)atof(num.c_str());
+    if (unit == "ms") v /= 1000.f;
+    else if (!unit.empty() && unit != "s") return false;
+    outSec = v;
+    return true;
+}
+
+// SMIL 动画元素原文 → 结构化 AnimTrack(raw 保留, 导出以原文为准)。
+// values/from+to(+by)/keyTimes/keySplines/calcMode/dur/begin/repeatCount/additive
+// 解析口径; discrete/spline 的 spline 组不足时补线性默认。
+static SvgVectorDoc::AnimTrack svgParseAnimTrack(const std::string& raw,
+                                                 const std::string& href,
+                                                 const std::string& parentId) {
+    SvgVectorDoc::AnimTrack tr;
+    tr.rawXml = raw;
+    auto h = href; if (h.size() && h[0] == '#') h.erase(0, 1);
+    tr.targetId = !h.empty() ? h : parentId;
+    svgExtractAttr(raw, "attributeName", tr.attribute);
+    std::string s;
+    if (svgExtractAttr(raw, "dur", s)) svgParseTimeVal(s, tr.dur);
+    if (svgExtractAttr(raw, "begin", s)) { if (!svgParseTimeVal(s, tr.begin)) tr.begin = 0.f; }
+    if (svgExtractAttr(raw, "repeatCount", s)) {
+        if (s == "indefinite") tr.repeatCount = -1;
+        else tr.repeatCount = std::max(1, atoi(s.c_str()));
+    }
+    if (svgExtractAttr(raw, "repeatDur", s) && svgParseTimeVal(s, tr.repeatDur)) {}
+    if (svgExtractAttr(raw, "additive", s)) tr.additive = (s == "sum") ? 1 : (s == "base" ? 2 : 0);
+    int calcMode = 0;
+    if (svgExtractAttr(raw, "calcMode", s)) {
+        calcMode = (s == "discrete") ? 1 : (s == "spline") ? 2 : (s == "paced") ? 3 : 0;
+    }
+    std::vector<std::string> vals;
+    if (svgExtractAttr(raw, "values", s)) {
+        size_t p = 0;
+        while (p <= s.size()) {
+            auto q = s.find(';', p);
+            std::string tok = (q == std::string::npos) ? s.substr(p) : s.substr(p, q - p);
+            if (!tok.empty()) vals.push_back(tok);
+            if (q == std::string::npos) break;
+            p = q + 1;
+        }
+    } else if (svgExtractAttr(raw, "to", s)) {
+        std::string from; svgExtractAttr(raw, "from", from);
+        if (!from.empty()) { vals.push_back(from); vals.push_back(s); }
+        else vals.push_back(s);                       // 相对基础值(to/set语义)
+    }
+    std::vector<float> keyTimes;
+    if (svgExtractAttr(raw, "keyTimes", s)) {
+        size_t p = 0;
+        while (p <= s.size()) {
+            auto q = s.find(';', p);
+            std::string tok = (q == std::string::npos) ? s.substr(p) : s.substr(p, q - p);
+            if (!tok.empty()) keyTimes.push_back((float)atof(tok.c_str()));
+            if (q == std::string::npos) break;
+            p = q + 1;
+        }
+    }
+    std::vector<float> splines;                       // keySplines: 每组4值(分隔符空格/逗号/分号混排容错)
+    if (svgExtractAttr(raw, "keySplines", s)) {
+        for (size_t p = 0; p < s.size(); ) {
+            while (p < s.size() && (s[p] == ' ' || s[p] == ',' || s[p] == ';')) p++;
+            size_t q = p;
+            while (q < s.size() && s[q] != ' ' && s[q] != ',' && s[q] != ';') q++;
+            if (q > p) splines.push_back((float)atof(s.substr(p, q - p).c_str()));
+            p = q;
+        }
+    }
+    int n = (int)vals.size();
+    for (int i = 0; i < n; i++) {
+        SvgVectorDoc::AnimKey k;
+        k.value = vals[i];
+        k.t = (i < (int)keyTimes.size()) ? std::clamp(keyTimes[i], 0.f, 1.f)
+                                         : (n > 1 ? (float)i / (float)(n - 1) : 0.f);
+        k.calcMode = calcMode;
+        if (calcMode == 2 && i < n - 1 && i * 4 + 3 < (int)splines.size()) {
+            k.spline[0] = splines[i*4]; k.spline[1] = splines[i*4+1];
+            k.spline[2] = splines[i*4+2]; k.spline[3] = splines[i*4+3];
+        }
+        tr.keys.push_back(std::move(k));
+    }
+    return tr;
+}
 } // namespace
 
 PixelData decodeSVG(const std::string& path) {
@@ -357,7 +476,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     out.height = h;
 
     // (#3037) 元素原文配对: 可见 shape 序与预扫描列表匹配(主循环跳过条件同步)
-    std::vector<SvgSrcElem> srcElems = svgPreScanShapes(srcText);
+    std::vector<SvgSrcElem> srcElems;
+    std::vector<SvgAnimRaw> animRaw;
+    svgPreScanShapes(srcText, srcElems, &animRaw);
     std::vector<NSVGshape*> visShapes;
     for (NSVGshape* s = image->shapes; s != NULL; s = s->next) {
         if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
@@ -378,6 +499,13 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         if (!srcForShape[i].empty()) continue;
         while (scanCursor < srcElems.size() && used[scanCursor]) scanCursor++;
         if (scanCursor < srcElems.size()) { srcForShape[i] = srcElems[scanCursor].raw; used[scanCursor] = 1; scanCursor++; }
+    }
+
+    // (#3037 #15385) SMIL 动画结构化提取: shape 内嵌动画随该元素原文(srcXml)
+    // 保真, 独立元素经 href/父 id 关联目标; 原文入 rawXml(导出还原权威来源)。
+    out.anims.clear();
+    for (const auto& a : animRaw) {
+        out.anims.push_back(svgParseAnimTrack(a.raw, a.href, a.parentId));
     }
 
     int visIdx = -1;
@@ -756,6 +884,21 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
         curvesStr += ";" + fcp::encodeVStyleToken(st);   // A2(#2859): 逐曲线自携样式
         if (!c.srcXml.empty())
             curvesStr += ";" + fcp::encodeSvgSrcToken(c.srcXml);   // (#3037) D: SVG源元素原文
+    }
+    // (#3037 #15385) 独立 SMIL 动画(shape 外, href/g 父级关联)文档级承载:
+    // curvesStr 尾 'T' token(百分编码, 多元素以换行拼接)。shape 内嵌动画原文
+    // 已随该曲线 srcXml 携带(sub串包含判定), 不重复。解析器按前缀分派, T 对
+    // 曲线/样式捕获透明(无逗号=非点token跳过), 看图渲染不受影响。
+    {
+        std::string animsTok;
+        for (const auto& a : doc.anims) {
+            bool covered = false;
+            for (const auto& c : doc.curves) {
+                if (!c.srcXml.empty() && c.srcXml.find(a.rawXml) != std::string::npos) { covered = true; break; }
+            }
+            if (!covered) { if (!animsTok.empty()) animsTok += "\n"; animsTok += a.rawXml; }
+        }
+        if (!animsTok.empty()) curvesStr += ";" + fcp::encodeSvgSrcToken(animsTok, 'T');
     }
     raw.curves = std::move(curvesStr);
     raw.vstyles = std::move(vstyleStr);

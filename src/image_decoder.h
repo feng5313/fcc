@@ -70,6 +70,28 @@ struct SvgVectorDoc {
     int width = 0, height = 0;                      // 画布 px（与decodeSVG同口径，含4096上限）
     std::vector<SvgVecCurve> curves;                // 文档绘制序（后者在上）
     std::string sourceXml;                          // (#3037) SVG文档原文(未编辑时导出逐字节对等还原)
+
+    // (#3037 #15385风主令) SMIL 动画 — nanosvg 不解析, 独立扫描提取。
+    // rawXml 保原文(导出无损还原; shape 内嵌动画已随该曲线 srcXml 携带),
+    // 结构化字段供显示侧时间求值与后续编辑UI。
+    struct AnimKey {
+        float t = 0.f;                              // keyTimes 归一化位置[0,1](无keyTimes=等距)
+        std::string value;                          // 该关键帧属性值原文(色/d数值串/transform参数)
+        float spline[4] = {0.f, 0.f, 1.f, 1.f};     // calcMode=spline 的 keySplines 控制点
+        int calcMode = 0;                           // 0=linear 1=discrete 2=spline 3=paced
+    };
+    struct AnimTrack {
+        std::string targetId;                       // 目标元素id(href优先, 缺省=父元素id)
+        std::string attribute;                      // attributeName; animateTransform=类型(translate/scale/rotate/skewX/skewY)
+        float dur = 0.f;                            // 秒(<=0=未声明/fill冻结语义由显示侧处理)
+        float begin = 0.f;                          // 开始时间(秒, 支持偏移; event值(begin="x.click")不支持=0)
+        int repeatCount = 1;                        // -1=indefinite
+        float repeatDur = -1.f;                     // 秒(-1=未用)
+        int additive = 0;                           // 0=replace 1=sum 2=base(叠加基础值)
+        std::vector<AnimKey> keys;                  // values/from+to/by 归一化关键帧表
+        std::string rawXml;                         // <animate>/<animateTransform>/<set>元素原文
+    };
+    std::vector<AnimTrack> anims;                   // 文档序(独立动画元素; shape内嵌动画也解析入此表)
 };
 
 /// 解析 SVG 为矢量曲线集；失败（解析失败/无可见形状）返回 false

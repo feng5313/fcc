@@ -507,8 +507,8 @@ bool decodeVStyleToken(const std::string& tok, FcpVectorStyle& out) {
 // ';'→%3B '|'→%7C '%'→%25 CR→%0D LF→%0A)。无逗号 → 与S token同口径,
 // 本解析器与旧版一致视作非点跳过。存<path d>/<rect>等元素原文,
 // 导出(未编辑)无损还原=SVG对等转换的往返保真通道。
-std::string encodeSvgSrcToken(const std::string& xml) {
-    std::string out = "D";
+std::string encodeSvgSrcToken(const std::string& xml, char prefix) {
+    std::string out; out += prefix;
     for (char c : xml) {
         switch (c) {
         case ';': out += "%3B"; break;
@@ -528,7 +528,7 @@ static int hexVal(char c) {
     return -1;
 }
 bool decodeSvgSrcToken(const std::string& tok, std::string& outXml) {
-    if (tok.size() < 2 || tok[0] != 'D') return false;
+    if (tok.size() < 2 || (tok[0] != 'D' && tok[0] != 'T')) return false;   // D=元素原文 T=文档级动画
     std::string s;
     s.reserve(tok.size());
     for (size_t i = 1; i < tok.size(); i++) {

@@ -70,7 +70,8 @@ bool decodeVStyleToken(const std::string& tok, FcpVectorStyle& out);
 
 // SVG原始元素旁路token('D'前缀+百分编码) — 曲线段尾随, 存(#3037 #15372)
 // <path d>/<rect>/<circle>等元素原文; 未编辑时导出逐字节还原(SVG对等转换)。
-std::string encodeSvgSrcToken(const std::string& xml);
+// prefix='T' = 文档级载荷(如独立SMIL动画原文串), 解析器按前缀分派捕获。
+std::string encodeSvgSrcToken(const std::string& xml, char prefix = 'D');
 bool decodeSvgSrcToken(const std::string& tok, std::string& outXml);
 
 // (#2778) 解析fcc_curves锚点串 → 锚点集(归一化坐标)+isRect/inverted标志
