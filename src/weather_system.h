@@ -198,11 +198,17 @@ void setTimeOfDay(float t);
 
 // ── #2762 右键拖动交互 (input_handler 调用; 灵敏度基准=图片显示宽度:
 // 水平拖动一图宽 dispW = 转整轮 360°, 风主令) ──
-// 白天拖太阳: 水平 dx=方位角 (sunAzimuth), 垂直 dy=高度 (反解 timeOfDay 同步
-// 补偿 sunAzimuth 冻结方位 → 纯高度变化; 天空颜色/光照随时刻自然联动)
-void dragSun(float dxPx, float dyPx, float dispW);
-// 夜晚拖星空: starYaw/starPitch 增量 (天球矩阵叠加用户偏转, 星空整体跟手)
+// 白天拖太阳: 水平 dx=方位角 (sunAzimuth); 垂直已移交 dragSkyTime
+// (#3029: 旧高度反解拖到地平线卡死, 由时间轮回取代)
+void dragSun(float dxPx, float dispW);
+// 夜晚拖星空: starYaw/starPitch 增量 (天球矩阵叠加用户偏转, 星空整体
+// 跟手); 垂直分量与 dragSkyTime 叠加 — 跟手转星空同时改变时间 (风主令)
 void dragStars(float dxPx, float dyPx, float dispW);
+// #3029 垂直拖动=24小时轮回: 拖下=时间前进, 一屏高 dispH=整轮回 24h。
+// 走 setTimeOfDay (autoCycle/面板/落盘全联动), 太阳方位冻结补偿
+// (拖动中太阳只沿垂直弧线移动不水平漂, 同旧 dragSun 式);
+// 白天↔星空随时刻连续渐变 (天色/星亮/光照全周期函数, 平滑无跳)
+void dragSkyTime(float dyPx, float dispH);
 // #2793 天球旋转矩阵唯一实现 (星场/行星/月亮/连线共球同源):
 //   R = Ru(starYaw/starPitch)·A(theta(tod))·M0(纬35°基变换)
 //   R0Out 可空, 非空时返回拖转前基矩阵 R0=A·M0 (月亮共轭挂球用)

@@ -4562,11 +4562,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // #2762 天空右键拖动进行中 (DX11 分支维护; 供下方长按判定排除)
   static bool s_rmbSkyDrag = false;
 
-  // ── #2762 天空右键拖动: 白天=转太阳(水平方位/垂直高度), 夜晚=整体转星空 ──
+  // ── #2762 天空右键拖动: 白天=转太阳(水平方位), 夜晚=整体转星空 ──
   // 仿 #2620 三态模式: 线框隐藏 (天空特效典型态; 线框可见时右键=绘制曲线
   // 优先不接管) + 天空在渲 + 按下在图片内地平线以上 → 拖动接管; 拖动过
   // 松开不弹菜单, 纯单击保留主链右键菜单。拖动模式按下时按太阳高度锁定
   // (白天太阳/夜晚星空, 防拖动中太阳被拖到地平线瞬间切换)。
+  // #3029 垂直轴统一=24h时间轮回 (dragSkyTime): 拖下=时间前进, 太阳沿弧
+  // 线连续沉升跨昼夜 → 白天↔星空随时刻平滑切换 (不再地平线卡死); 夜晚
+  // 模式与 dragStars 叠加 = 星空跟手转同时时间变化 (风主令)。
   static bool s_rmbSkyMoved = false;      // 已发生拖动位移
   static bool s_rmbSkyModeStars = false;  // 按下时锁定: 夜晚星空模式
   static float s_rmbSkyLastX = 0, s_rmbSkyLastY = 0;
@@ -4599,10 +4602,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (s_rmbSkyMoved || std::abs(dxS) + std::abs(dyS) > g_config.dragThreshold) {
         s_rmbSkyMoved = true;
         float dispW = (float)(v.baseW * v.scale);   // 灵敏度基准=图片显示宽
+        float dispH = (float)(v.baseH * v.scale);   // 垂直轮回基准=图片显示高
         if (s_rmbSkyModeStars)
-          weather::dragStars(dxS, dyS, dispW);
+          weather::dragStars(dxS, dyS, dispW);   // 夜: 星空跟手(水平+垂直)
         else
-          weather::dragSun(dxS, dyS, dispW);
+          weather::dragSun(dxS, dispW);          // 昼: 水平=太阳方位
+        // #3029: 垂直=24h轮回(所有模式), 拖下=时间前进 — 昼↔星平滑切换;
+        // 夜晚与 dragStars 叠加=跟手转星空同时改变时间
+        weather::dragSkyTime(dyS, dispH);
         v.needsUpdate = true;
         s_rmbSkyLastX = (float)cursorPos.x;
         s_rmbSkyLastY = (float)cursorPos.y;

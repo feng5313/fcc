@@ -116,44 +116,49 @@ void setTimeOfDay(float t) {
     g_cycleT = t;   // autoCycle 关闭时帧循环会复位本钟, 无副作用
 }
 
-// #2762 白天右键拖动太阳 (input_handler 调用)。灵敏度基准 (风主令):
-// **水平拖动一图宽 (dispW) = 太阳方位转整轮 360°**; 垂直同比率 (px→度
-// 通用 360/dispW)。水平 dx=方位角 (sunAzimuth); 垂直 dy=高度角 — 高度由
-// 时刻派生 (elev=elevNorm(t)·amp), 沿当前升/降弧段反解 timeOfDay, 并
-// 同步补偿 sunAzimuth 冻结方位 (sunYaw=(t-12)/12·180+az-180 随 t 漂移 →
-// az 反向抵消 = 纯高度变化); 时刻连动 → 天空颜色/光照自然过渡 (拖低=黄昏红)。
-void dragSun(float dxPx, float dyPx, float dispW) {
-    Params& p = g_params;
+// #13708-3 (风主令: 拖动期间不应该更新系统缩略图): 拖动天球期间参数持续
+// 变化, 若照常落盘 → saveToJson 每次强制缩略图重生成 = 卡死风暴。
+// 拖动时刻标记, autoSaveIfChanged 静默期跳过, 静止后统一落盘一次。
+static double g_lastSkyDragT = -1e9;
+
+// #2762 白天右键拖动太阳 (input_handler 调用): 水平 dx=方位角增量。
+// 灵敏度基准 (风主令): 水平拖动一图宽 (dispW) = 太阳方位转整轮 360°。
+// #3029: 垂直分量已移交 dragSkyTime (24h 时间轮回) — 旧高度反解在日出/
+// 日落线卡死无法跨昼夜, 时间轮回下太阳沿弧线连续沉升, 昼夜平滑切换。
+void dragSun(float dxPx, float dispW) {
     if (dispW < 1.0f) return;
+    Params& p = g_params;
+    p.sunAzimuth += dxPx * (360.0f / dispW);   // 拖右=太阳右移 (yaw+)
+    p.sunAzimuth -= 360.0f * floorf(p.sunAzimuth / 360.0f);   // wrap [0,360)
+    g_lastSkyDragT = platformGetTime();
+}
+
+// #3029 (风主令) 垂直拖动=24小时轮回: 右键上下拖动平滑切换白天和星空。
+// 拖下=时间前进, 一屏高 (dispH) = 整轮回 24h。走 setTimeOfDay →
+// autoCycle/面板滑条/天色/星亮/光照全随时刻连续渐变 (渲染量均为 tod
+// 周期函数, wrap 无跳变)。太阳方位冻结补偿 (同旧 dragSun 反解式):
+// az 反向抵消 t 漂移引起的 yaw 变化 = 拖动中太阳只沿垂直弧线移动。
+// 夜晚与 dragStars 叠加: 星空跟手转动 + 时间同步变化 (风主令)。
+void dragSkyTime(float dyPx, float dispH) {
+    if (dispH < 1.0f) return;
+    Params& p = g_params;
     const float t = g_state.timeOfDay;   // 生效时刻 (autoCycle=运行钟)
-    const float degPerPx = 360.0f / dispW;   // 一图宽=整轮 (风主令)
-    // 垂直: 当前高度 (与 frameUpdate 派生同式; 白天 elevNorm>0 幅值=sunMaxElev)
-    const float amp = (std::max)(p.sunMaxElev, 1.0f);
-    const float elevNorm = sinf(2.0f * 3.14159265f * (t - 6.0f) / 24.0f);
-    const float elev = elevNorm > 0.0f ? elevNorm * amp : 0.0f;
-    // 拖上 (dy<0) 高度增; 域 [0, amp] — 拖到底=日出/日落线上
-    float elevNew = (std::min)((std::max)(elev - dyPx * degPerPx, 0.0f), amp * 0.999f);
-    float a = asinf(elevNew / amp) * 24.0f / (2.0f * 3.14159265f);   // 0~6h (自日出偏移)
-    // 弧段: t≥12 (下午及黄昏线下微沉段, #2886 星空模式阈值放宽后可达)
-    // 沿降弧 18-a — 黄昏拖高=太阳沿傍晚弧回升, 不跳到清晨升弧; 其余沿
-    // 升弧 6+a
-    float tNew = (t >= 12.0f) ? (18.0f - a) : (6.0f + a);
-    // 冻结当前太阳方位: az 补偿 t 变化引起的 yaw 漂移
+    float tNew = t + dyPx * (24.0f / dispH);   // 拖下=时间前进
+    while (tNew >= 24.0f) tNew -= 24.0f;
+    while (tNew < 0.0f) tNew += 24.0f;
     const float yawOld = (t - 12.0f) / 12.0f * 180.0f + (p.sunAzimuth - 180.0f);
     float az = yawOld - (tNew - 12.0f) / 12.0f * 180.0f + 180.0f;
-    az += dxPx * degPerPx;   // 水平: 拖右=太阳右移 (yaw+)
     az -= 360.0f * floorf(az / 360.0f);   // wrap [0,360)
     setTimeOfDay(tNew);
     p.sunAzimuth = az;
+    g_lastSkyDragT = platformGetTime();
 }
 
 // #2762 夜晚右键拖动星空: starYaw/starPitch 增量 — dx11_sky 天球旋转矩阵
 // 左乘 Ru=RotX(pitch)·RotY(yaw), 星空/银河整体随指针转动。灵敏度同太阳:
-// 水平拖一图宽 = 星空转整轮 360°。
-// #13708-3: 拖动期间持续落盘→每次 saveToJson 强制缩略图重生成(4K回读+
-// Explorer系统缩略图重建风暴) = 拖动卡死十几秒根源 — 拖动时刻标记,
-// autoSaveIfChanged 静默期跳过, 静止后统一落盘一次。
-static double g_lastSkyDragT = -1e9;
+// 水平拖一图宽 = 星空转整轮 360°。垂直分量与 dragSkyTime 叠加 (#3029):
+// 星空跟手转动同时时间轮回 (昼夜切换)。g_lastSkyDragT 静默 (前述
+// #13708-3 缩略图风暴)。
 void dragStars(float dxPx, float dyPx, float dispW) {
     if (dispW < 1.0f) return;
     Params& p = g_params;
