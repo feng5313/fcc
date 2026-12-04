@@ -5929,6 +5929,21 @@ static void drawColorCheckerUnder(ImDrawList* dl, const ImVec2& mn, const ImVec2
     }
 }
 
+// (#3021) 画笔预览类底色(笔迹预览/预设画笔图标/历史画笔图标):
+// 画布内容面积占比最大颜色(主色, editor.cpp异步提取链, 每次编辑操作后更新);
+// 主色半透明(alpha<250含全透明)→先铺标准棋盘格为底再alpha混合主色; 主色近不
+// 透明→纯色; 无有效主色(提取中/失败)→纯棋盘格(旧行为)。
+// (250阈值: ≥250的不透明度视觉不可分辨, 纯色可避免棋盘纹理噪感)
+static void drawDomColorBgUnder(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx){
+    uint8_t c[4];
+    if(!editorDominantColor(c)){                 // 提取中/失败 → 棋盘格
+        drawColorCheckerUnder(dl,mn,mx);
+        return;
+    }
+    if(c[3]<250)drawColorCheckerUnder(dl,mn,mx); // 半透明主色 → 棋盘格为底
+    dl->AddRectFilled(mn,mx,IM_COL32(c[0],c[1],c[2],c[3]));
+}
+
 // (#2957) 画布旋转/翻转 → 面板缩略图(图层行/页面行)内容跟随显示链:
 // 主画面显示= R(canvasRot)·F(flip), 缩略图同一链 — quad归一化点(x,y)
 // → 内容uv为其逆变换 F·R⁻¹(与主画面逐位同口径, 数据本身不旋转)。
@@ -6599,8 +6614,8 @@ static void renderLeftPanel(){
                     presets[i].sz, presets[i].hd,
                     presets[i].op*ctx.brush.color[3]/255.f, 1.f,
                     presets[i].sh, ctx.brush.color, iconSize, iconSize, false);
-                // 背景: (#14332) 统一=全透明+标准棋盘格(不再用当前背景色)
-                drawColorCheckerUnder(dl,mn,mx);
+                // 背景: (#3021) 画布主色(半透明=棋盘格为底混合; 提取中=棋盘格)
+                drawDomColorBgUnder(dl,mn,mx);
                 if(hov)dl->AddRectFilled(mn,mx,IM_COL32(255,255,255,38),4.f);
                 // 用clip rect限制笔迹在按钮范围内
                 if(s_presetPreviewCache[i].tex != render::INVALID_TEX) {
@@ -6698,8 +6713,8 @@ static void renderLeftPanel(){
                     int iconSize=(int)btnSz;
                     renderBrushPreviewTexture(s_histPreviewCache[i],
                         e->sz, e->hd, e->op, 1.f, e->sh, e->col, iconSize, iconSize, false);
-                    // 背景: (#14332) 统一=全透明+标准棋盘格(不再用当前背景色)
-                    drawColorCheckerUnder(dl,mn,mx);
+                    // 背景: (#3021) 画布主色(半透明=棋盘格为底混合; 提取中=棋盘格)
+                    drawDomColorBgUnder(dl,mn,mx);
                     if(hov)dl->AddRectFilled(mn,mx,IM_COL32(255,255,255,38),4.f);
                     if(s_histPreviewCache[i].tex != render::INVALID_TEX) {
                         ImTextureID tid=toImTex(s_histPreviewCache[i].tex);
@@ -13064,8 +13079,8 @@ void renderEditorPanels(){
         // 用ForegroundDrawList绘制, 绕过窗口系统, 保证最上层显示
         ImDrawList*fg=ImGui::GetForegroundDrawList();
         ImVec2 pmin(px,py), pmax(px+pvW,py+pvH);
-        // 背景: (#14332) 统一=全透明+标准棋盘格(不再用当前背景色)
-        drawColorCheckerUnder(fg,pmin,pmax);
+        // 背景: (#3021) 画布主色(半透明=棋盘格为底混合; 提取中=棋盘格)
+        drawDomColorBgUnder(fg,pmin,pmax);
         if(s_hoverPreviewCache.tex != render::INVALID_TEX) {
             ImTextureID tid=toImTex(s_hoverPreviewCache.tex);
             if(tid) fg->AddImage(tid, pmin, pmax, ImVec2(0,0),ImVec2(1,1));

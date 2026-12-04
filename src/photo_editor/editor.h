@@ -1227,6 +1227,13 @@ bool getLiveAdjust(const std::string& imagePath, EditorAdjustData& out);
 // 图层合成 (editor_gpu.cpp 或 editor_paint.cpp 实现)
 uint32_t getCompositeTexture();
 
+// (#3021) 画布主色(面积占比最大颜色): 画笔标签页笔迹预览/预设/历史画笔图标
+// 底色用。GPU全层下采样合成+异步回读+CPU直方图(editor.cpp实现, 每次编辑操作
+// 后自动更新)。false=尚无有效结果(提取中/失败)→调用方回退棋盘格; out=straight RGBA。
+bool editorDominantColor(uint8_t out[4]);
+// (#3021) 会话重置(enterEditor调用): 换画布旧主色作废, 在飞提取按代数丢弃
+void editorDominantColorReset();
+
 // ── (#2820/#13997) 矢量图线框 — 纯GPU渲染 (editor_vector.cpp) ──
 // 一组矢量曲线(归一化锚点+样式), 图层内顺序=遮盖顺序(后者在上)
 struct VectorCurveData {

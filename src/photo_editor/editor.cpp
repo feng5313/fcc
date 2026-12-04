@@ -3901,10 +3901,224 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
     return true;
 }
 
-// canvas空间图层MVP(无viewer变换, edScale=1): 备份GPU合成用 — buildLayerRelMVP的画布空间包装
-static void buildLayerCanvasMVP(render::Mat4& mvp, Layer* l, int canvasW, int canvasH) {
-    buildLayerRelMVP(mvp, l, l->offsetX, l->offsetY, canvasW, canvasH);
+// 层MVP(无viewer变换, edScale=1) + 画布→RT全局缩放gsx/gy:
+// 备份GPU合成(1:1)与主色提取小RT下采样共用 — gsx=gy=1时与buildLayerRelMVP
+// 数学等价(quad尺寸/锚点/正交矩阵逐项一致)。
+static void buildLayerScaledMVP(render::Mat4& mvp, const Layer* l,
+                                float dx, float dy, float gsx, float gy,
+                                int rtW, int rtH) {
+    float lw = (float)l->w * gsx, lh = (float)l->h * gy;   // 缩放后层quad尺寸
+    float anchorX = (dx + l->w * 0.5f) * gsx - rtW * 0.5f; // 层中心相对RT中心
+    float anchorY = (dy + l->h * 0.5f) * gy - rtH * 0.5f;
+    bool hasRot = std::abs(l->rotation) > 0.01f;
+    bool hasScale = std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f;
+    if (!hasRot && !hasScale) {
+        buildImageMVP_FBO(mvp, lw, lh, 1.0f, 0.0f, anchorX, anchorY, (float)rtW, (float)rtH, 0.0f);
+        return;
+    }
+    // 组合变换(与buildLayerRelMVP同数学, 尺寸/锚点已乘全局缩放)
+    render::Mat4 ortho;
+    for (int j = 0; j < 16; ++j) ortho[j] = 0.0f;
+    ortho[0] = 2.0f / rtW;
+    ortho[5] = -2.0f / rtH;
+    ortho[10] = 1.0f;
+    ortho[12] = -1.0f; ortho[13] = 1.0f; ortho[15] = 1.0f;
+    render::Mat4 Tview;
+    render::mat4Identity(Tview);
+    Tview[12] = rtW * 0.5f + anchorX;
+    Tview[13] = rtH * 0.5f + anchorY;
+    render::Mat4 Slayer;
+    for (int j = 0; j < 16; ++j) Slayer[j] = 0.0f;
+    Slayer[0] = std::max(l->scaleX, 0.001f);
+    Slayer[5] = std::max(l->scaleY, 0.001f);
+    Slayer[10] = 1.0f; Slayer[15] = 1.0f;
+    float lrad = l->rotation * 3.14159265358979f / 180.0f;
+    float lrc = cosf(lrad), lrs = sinf(lrad);
+    render::Mat4 Rlayer;
+    for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
+    Rlayer[0] = lrc; Rlayer[1] = lrs;
+    Rlayer[4] = -lrs; Rlayer[5] = lrc;
+    Rlayer[10] = 1.0f; Rlayer[15] = 1.0f;
+    render::Mat4 Sview;
+    for (int j = 0; j < 16; ++j) Sview[j] = 0.0f;
+    Sview[0] = lw * 0.5f;
+    Sview[5] = lh * 0.5f;
+    Sview[10] = 1.0f; Sview[15] = 1.0f;
+    render::Mat4 tmp1, tmp2, tmp3;
+    render::mat4Mul(tmp1, Sview, Slayer);
+    render::mat4Mul(tmp2, Rlayer, tmp1);
+    render::mat4Mul(tmp3, Tview, tmp2);
+    render::mat4Mul(mvp, ortho, tmp3);
 }
+
+// (#3021) 全层合成渲染到指定RT — 画布内容快照(无棋盘, 视图无关)。
+// 备份链(画布1:1, nearest)与主色提取(小RT下采样, bilinear)共用:
+// visible/显示页/PDF对象层/stratum/矢量(premulSample=2)/mask层口径与显示、
+// 导出一致。前置: rt有效; mesh取g_editorMesh(缺则回退g_mesh, 同显示路径)。
+// 返回false=mesh缺失/beginPaintTarget失败(调用方下帧重试)。
+static bool editorRenderLayersToRT(render::TexHandle rt, int rtW, int rtH,
+                                   float gsx, float gy, bool bilinear) {
+    auto* B = render::g_backend;
+    auto& ctx = g_ctx;
+    if (!B || !rt) return false;
+    render::MeshHandle mesh = g_editorMesh;
+    if (mesh == render::INVALID_MESH) mesh = g_mesh;   // 安全回退(与显示路径同款)
+    if (mesh == render::INVALID_MESH) return false;
+    if (!B->beginPaintTarget(rt)) return false;
+    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    B->setDeformBuffer(nullptr, 0);
+    B->setBlendMode(0);
+    B->setNearestFilter(!bilinear);
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible || l->opacity <= 0.f) continue;
+        // (#2923) PDF多页工程: 合成内容=画布当前显示页, 与渲染过滤(layerOnDisplayPage)一致。
+        if (!layerOnDisplayPage(ctx, l.get())) continue;
+        // (#2951 同源架构) 跳过未编辑 PDF 对象层(与显示/导出一致)
+        if (pdfObjSkipRender(l.get())) continue;
+        // (#15112 stratum) 未偏离且分层像素就绪且新鲜: 画布1:1 PDFium 像素入合成
+        // (图像/矢量=唯一源; 文本=stratum底+bake续叠); 不新鲜走数据渲染(防旧像素双叠)。
+        if (layerIsStratumTarget(*l) && !layerStratumReplaced(*l) &&
+            layerStratumFresh(*l) &&
+            l->stratumTex && l->stratumTex != render::INVALID_TEX) {
+            render::Mat4 stMvp;
+            buildImageMVP_FBO(stMvp, (float)ctx.canvasW * gsx, (float)ctx.canvasH * gy, 1.0f,
+                              0.0f, 0.0f, 0.0f, (float)rtW, (float)rtH, 0.0f);
+            B->renderMesh(mesh, (render::TexHandle)l->stratumTex,
+                          stMvp, l->opacity, 0, 0, 0);
+            if (!l->isTextLayer) continue;
+        }
+        // (#2820/#13999) 矢量图线框层以GPU矢量内容参与合成; 普通线框层不参与
+        uint32_t vecTex = 0;
+        if (l->isCurveLayer) {
+            if (!l->isVectorLayer) continue;
+            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
+            vecTex = l->vectorTexHandle;
+            if (!vecTex) continue;
+        } else if (l->isMaskLayer) continue;   // mask层不参与输出像素
+        render::Mat4 mvp;
+        buildLayerScaledMVP(mvp, l.get(), (float)l->offsetX, (float)l->offsetY, gsx, gy, rtW, rtH);
+        // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏, 否则场景永不重建
+        if (!vecTex) {
+            if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
+            if (!l->texHandle) continue;
+        }
+        // 矢量内容RT=premul域(#3003, 与显示链同口径): premulSample=2 直出
+        B->renderMesh(mesh,
+                      vecTex ? (render::TexHandle)vecTex : (render::TexHandle)l->texHandle,
+                      mvp, l->opacity, 0, 0, 0, vecTex ? 2 : 0);
+    }
+    B->setNearestFilter(false);
+    B->endPaintTarget();
+    releaseNonDisplayLayers(ctx);   // (#2944) 遍历全层后释放非显示层矢量RT(用完即弃)
+    return true;
+}
+
+// ============================================================================
+// (#3021) 画布主色(面积占比最大颜色)异步提取链
+// 画笔标签页笔迹预览/预设/历史画笔图标底色: 棋盘格→画布主色(半透明主色=
+// 棋盘格为底alpha混合, 见editor_ui.cpp drawDomColorBgUnder)。每次编辑操作后
+// 更新: compositeDirty是全编辑器内容变更统一信号(markDirty+加载/保存/调色
+// bake等约30处置位), 原唯一读者getCompositeTexture当前无调用方 → 本链自消费
+// (读后置false); 若复活该函数须改为内容版本计数。
+// 链路: 全层下采样合成(备份链同口径, 256²staging RT, bilinear, 无棋盘, 视图
+// 无关) → beginAsyncReadback零阻塞 → poll完成CPU直方图: RGBA各4bit量化
+// 65536桶, 最大计数桶内count平均RGBA=主色(straight)。
+// 开销: GPU每层1 quad+64KB staging回读; CPU两遍65536样本+256KB直方图清零
+// (<0.1ms); 每次编辑操作一次, 交互无感。
+// ============================================================================
+static const int kDomRTW = 256, kDomRTH = 256;
+static struct {
+    render::TexHandle rt = render::INVALID_TEX;    // 256²合成RT(持久, 跨会话复用)
+    render::Backend::AsyncReadback* rb = nullptr;  // 在飞回读
+    uint32_t rbGen = 0;                            // 回读发起时的会话号
+    uint8_t col[4] = {0, 0, 0, 0};                 // 主色结果(straight RGBA)
+    bool valid = false;                            // 结果可用
+    int lastCanvasW = 0, lastCanvasH = 0;          // 已采样画布尺寸(变化→重采样)
+} s_dom;
+static uint32_t s_domGen = 0;   // 会话号(enterEditor++: 换画布旧结果作废)
+
+// 直方图主色: 量化桶key含alpha(半透明色自身成桶可胜出); 最大桶内count平均
+static void editorDomColorCompute(const uint8_t* ptr, int pitch) {
+    static uint32_t cnt[1 << 16];
+    memset(cnt, 0, sizeof(cnt));
+    uint32_t best = 0, bestIdx = 0;
+    for (int y = 0; y < kDomRTH; y++) {
+        const uint8_t* row = ptr + (size_t)y * pitch;
+        for (int x = 0; x < kDomRTW; x++) {
+            const uint8_t* p = row + x * 4;
+            uint32_t idx = ((uint32_t)(p[0] >> 4) << 12) | ((uint32_t)(p[1] >> 4) << 8) |
+                           ((uint32_t)(p[2] >> 4) << 4) | (uint32_t)(p[3] >> 4);
+            uint32_t c = ++cnt[idx];
+            if (c > best) { best = c; bestIdx = idx; }
+        }
+    }
+    if (!best) return;
+    uint64_t sr = 0, sg = 0, sb = 0, sa = 0;   // 胜出桶内平均(straight RGBA)
+    for (int y = 0; y < kDomRTH; y++) {
+        const uint8_t* row = ptr + (size_t)y * pitch;
+        for (int x = 0; x < kDomRTW; x++) {
+            const uint8_t* p = row + x * 4;
+            uint32_t idx = ((uint32_t)(p[0] >> 4) << 12) | ((uint32_t)(p[1] >> 4) << 8) |
+                           ((uint32_t)(p[2] >> 4) << 4) | (uint32_t)(p[3] >> 4);
+            if (idx != bestIdx) continue;
+            sr += p[0]; sg += p[1]; sb += p[2]; sa += p[3];
+        }
+    }
+    s_dom.col[0] = (uint8_t)(sr / best);
+    s_dom.col[1] = (uint8_t)(sg / best);
+    s_dom.col[2] = (uint8_t)(sb / best);
+    s_dom.col[3] = (uint8_t)(sa / best);
+    s_dom.valid = true;
+}
+
+// 每帧推进(editorPollAsyncOps调用): ①在飞回读完成→直方图落结果 ②内容变更
+// (compositeDirty自消费)/画布换代/尚无结果(自愈兜底)→发起GPU合成+异步回读
+static void editorPollDominantColor() {
+    auto& ctx = g_ctx;
+    auto* B = render::g_backend;
+    if (!B) return;
+    if (s_dom.rb) {   // ① 在飞回读(完成才推进; 未完成零开销)
+        const uint8_t* ptr = nullptr; int pitch = 0;
+        render::Backend::AsyncReadback* rb = s_dom.rb;
+        if (!B->pollAsyncReadback(rb, ptr, pitch)) return;
+        s_dom.rb = nullptr;
+        if (ptr && s_dom.rbGen == s_domGen)   // 换会话后旧数据按代数丢弃
+            editorDomColorCompute(ptr, pitch);
+        B->endAsyncReadback(rb);
+    }
+    // ② 发起: 编辑器激活且有内容变更信号/画布尺寸变化/尚无结果
+    if (s_dom.rb || !isEditorActive() || ctx.canvasW <= 0 || ctx.canvasH <= 0) return;
+    if (!ctx.compositeDirty && ctx.canvasW == s_dom.lastCanvasW &&
+        ctx.canvasH == s_dom.lastCanvasH && s_dom.valid)
+        return;
+    if (s_dom.rt == render::INVALID_TEX) {   // 256²RT一次创建, 跨会话复用
+        s_dom.rt = B->createStagingTexture(kDomRTW, kDomRTH);
+        if (s_dom.rt == render::INVALID_TEX) return;
+    }
+    // 全层下采样合成(bilinear: 下采样平均代表性优于nearest点采样)
+    float gsx = (float)kDomRTW / (float)ctx.canvasW;
+    float gy = (float)kDomRTH / (float)ctx.canvasH;
+    if (!editorRenderLayersToRT(s_dom.rt, kDomRTW, kDomRTH, gsx, gy, true)) return;
+    auto* rb = B->beginAsyncReadback(s_dom.rt, 0, 0, kDomRTW, kDomRTH);
+    if (!rb) return;   // 失败→发起条件仍成立, 下帧重试
+    s_dom.rb = rb;
+    s_dom.rbGen = s_domGen;
+    s_dom.lastCanvasW = ctx.canvasW;
+    s_dom.lastCanvasH = ctx.canvasH;
+    ctx.compositeDirty = false;   // 自消费(见本链头部注释)
+}
+
+bool editorDominantColor(uint8_t out[4]) {
+    if (!s_dom.valid) return false;
+    memcpy(out, s_dom.col, 4);
+    return true;
+}
+
+void editorDominantColorReset() {
+    ++s_domGen;
+    s_dom.valid = false;
+}
+
 static void editorBackupWritePng(const char* ptr, int pitch, int w, int h,
                                  const std::string& pathUtf8);
 void editorAutoBackup() {
@@ -3965,58 +4179,10 @@ void editorAutoBackup() {
     }
     render::MeshHandle mesh = g_editorMesh;
     if (!ctx.gpuCompositeTex || mesh == render::INVALID_MESH) return;
-    if (!render::g_backend->beginPaintTarget(ctx.gpuCompositeTex)) return;
-    render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
-    render::g_backend->setDeformBuffer(nullptr, 0);
-    render::g_backend->setBlendMode(0);
-    render::g_backend->setNearestFilter(true);
-    for (auto& l : ctx.layers) {
-        if (!l || !l->visible || l->opacity <= 0.f) continue;
-        // (#2923) PDF多页工程: 备份内容=画布当前显示页, 与渲染过滤(layerOnDisplayPage)一致。
-        // 否则全页上千层逐层uploadTexture合成, 峰值内存可达20GB+(保存重量同根), 且备份为全页叠加(内容错误)。
-        if (!layerOnDisplayPage(ctx, l.get())) continue;
-        // (#2951 同源架构) 备份合成跳过未编辑 PDF 对象层(与显示/导出一致)
-        if (pdfObjSkipRender(l.get())) continue;
-        // (#15112 stratum) 未偏离且分层像素就绪且新鲜: 画布 1:1 PDFium 像素入备份
-        // 合成(图像/矢量=唯一源; 文本=stratum底+bake续叠), 与显示路径一致。
-        // 不新鲜走数据渲染(与显示同口径, 防旧像素双叠/内容空洞)。
-        if (layerIsStratumTarget(*l) && !layerStratumReplaced(*l) &&
-            layerStratumFresh(*l) &&
-            l->stratumTex && l->stratumTex != render::INVALID_TEX) {
-            render::Mat4 stMvp;
-            buildImageMVP_FBO(stMvp, (float)ctx.canvasW, (float)ctx.canvasH, 1.0f, 0.0f,
-                              0.0f, 0.0f, (float)ctx.canvasW, (float)ctx.canvasH, 0.0f);
-            render::g_backend->renderMesh(mesh, (render::TexHandle)l->stratumTex,
-                                          stMvp, l->opacity, 0, 0, 0);
-            if (!l->isTextLayer) continue;
-        }
-        // (#2820/#13999) 矢量图线框层以GPU矢量内容参与备份合成
-        uint32_t vecTex = 0;
-        if (l->isCurveLayer) {
-            if (!l->isVectorLayer) continue;
-            ensureLayerVectorTexture(*l, ctx.canvasW, ctx.canvasH);
-            vecTex = l->vectorTexHandle;
-            if (!vecTex) continue;
-        } else if (l->isMaskLayer) continue;   // mask层不参与输出像素
-        render::Mat4 mvp;
-        buildLayerCanvasMVP(mvp, l.get(), ctx.canvasW, ctx.canvasH);
-        // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏, 否则
-        // renderEditorLayers的texDirty路径被抢先消费→场景永不重建→
-        // 该层新内容(渐变等)不上屏
-        if (!vecTex) {
-            if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
-            if (!l->texHandle) continue;
-        }
-        // 矢量内容RT=premul域(#3003, 与显示链同口径): straight 再乘a会使备份合成的
-        // AA 带 cov² 暗化 → premulSample=2 直出
-        render::g_backend->renderMesh(mesh,
-                                      vecTex ? (render::TexHandle)vecTex
-                                             : (render::TexHandle)l->texHandle,
-                                      mvp, l->opacity, 0, 0, 0, vecTex ? 2 : 0);
-    }
-    render::g_backend->setNearestFilter(false);
-    render::g_backend->endPaintTarget();
-    releaseNonDisplayLayers(ctx);   // (#2944) 备份遍历全层后释放非显示层矢量RT(用完即弃)
+    // (#3021) 全层合成提取为共用函数(与画布主色提取链共享; 备份=画布1:1+nearest,
+    // 过滤/口径/状态恢复全部保持原样)
+    if (!editorRenderLayersToRT(ctx.gpuCompositeTex, ctx.canvasW, ctx.canvasH, 1.f, 1.f, false))
+        return;
     // ② 异步回读(主线程零阻塞)
     auto* rb = render::g_backend->beginAsyncReadback(ctx.gpuCompositeTex, 0, 0,
                                                      ctx.canvasW, ctx.canvasH);
@@ -4105,6 +4271,8 @@ void editorPollAsyncOps() {
     editorPollPendingStrokes();
     // (#2849) 曲线蒙版回读链(editor_paint.cpp实现): eraseMask/选区CPU副本落地
     editorPollCurveMaskReadbacks();
+    // (#3021) 画布主色提取链: 在飞回读推进 + 编辑操作后发起重提取
+    editorPollDominantColor();
 }
 
 // (#2678风主令) 编辑器视口几何 = viewer 唯一口径：画布显示尺寸 = baseW*scale，
@@ -4470,6 +4638,7 @@ bool enterEditor(const std::string& sourcePath) {
     ctx.inputMode = InputMode::MouseTouch;
     ctx.pendingImagePath = cleanPath;
     ctx.baseFullPending = false;   // (#2678风主令·进入即时) 新图重置底图全量补齐状态
+    editorDominantColorReset();    // (#3021) 新会话: 旧画布主色作废(在飞提取按代数丢弃)
     // 设置曲线override: 编辑器使用独立的曲线集, 与物体区域曲线分离
     editorEnterCurveMode();
     editorArmEnterDirtyClear();   // (#2830第九批风主令) 进入编辑模式清除dirty标记

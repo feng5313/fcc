@@ -420,6 +420,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     layers.push_back(layerToJson((int)i, *ctx.layers[i]));
                 j["layers"] = std::move(layers);
                 j["layerCount"] = (int)ctx.layers.size();
+                // (#3021) 画布主色(面积占比最大颜色, 每次编辑操作后异步更新):
+                // 画笔预览类底色用; 缺字段=尚在提取中。自动化验收/调试观测通道。
+                {
+                    uint8_t dc[4];
+                    if (editor::editorDominantColor(dc))
+                        j["dominantColor"] = {dc[0], dc[1], dc[2], dc[3]};
+                }
                 // (#2952 T2 验收) 选中集快照(点击文本断言"图层选中不变")
                 j["selected"] = ctx.getSelectedIndices();
                 // (#15094) 图层面板验收快照: 面板矩形/高度与图片显示高度对照、
