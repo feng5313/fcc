@@ -798,7 +798,9 @@ void showImage(int idx) {
 
     // (#3038) 加密.fcc查看gate: 全加密档主槽未解锁 → 弹共享密码模态框,
     // 跳过本次显示(保留旧画面); 解锁成功后由 renderPwdDialog 收割方
-    // (renderer.cpp) 重调 showImage(idx) 走完整显示路径。取消=留在旧画面。
+    // (renderer.cpp) 重调 showImage(idx) 走完整显示路径。
+    // (#3036风主令#15427) 密码框不独占: 方向键切到普通图=直接显示并关掉
+    // 旧弹框(切图不受密码框阻挡, 弹框目标跟随当前图)。
     {
         std::string docPath; int pgKey = -1;
         splitSourcePageKey(newSource, docPath, pgKey);
@@ -806,6 +808,8 @@ void showImage(int idx) {
             fcpui::openPwdDialog(docPath, _("打开加密的fcc文件"), 0, fcpui::PwdMode::Unlock);
             return;
         }
+        if (fcpui::pwdDialogActive())
+            fcpui::closePwdDialog();
     }
 
     g_overlay.setCurrentImage(newSource);  // 先加载元数据(旋转+曲线)到imageRotations

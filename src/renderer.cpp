@@ -4031,51 +4031,14 @@ void renderFrame() {
         showImage(curIdx);
     }
 
-    // (#3036风主令) 弹框关闭(Esc/取消)后: 列表当前项仍锁定 → 常驻可交互提示层
-    // (替代旧黑屏挂起吞输入): 有内容帧=窗口正常呈现不卡死; 点击重开密码框
-    // (不自动重弹防死循环); 导航键切其他图时索引变化提示层自动跟新/消退。
-    if (!fcpui::pwdDialogActive() && !editor::isEditorActive()) {
-        int ci = g_viewer.images.currentIndex();
-        if (ci >= 0 && ci < (int)g_viewer.images.size()) {
-            std::string src = g_viewer.images.source(ci);
-            std::string docPath; int pgKey = -1;
-            splitSourcePageKey(src, docPath, pgKey);
-            if (!docPath.empty() && fcp::crypto::needsPassword(docPath)) {
-                const char* p = docPath.c_str();
-                const char* base = p;
-                for (const char* q = p; *q; ++q)
-                    if (*q == '/' || *q == '\\') base = q + 1;
-                const float hw = std::clamp(ImGui::GetIO().DisplaySize.x * 0.22f,
-                                            uiPx(260.0f), uiPx(420.0f));
-                ImVec2 center = ImGui::GetMainViewport()->GetCenter();
-                ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-                ImGui::SetNextWindowSize(ImVec2(hw, 0.0f), ImGuiCond_Appearing);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, uiPx(9.0f));
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(uiPx(16.0f), uiPx(14.0f)));
-                ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(mpPopupBg(226)));
-                ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(mpPopupBorder(215)));
-                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(mpText(232)));
-                ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImGui::ColorConvertU32ToFloat4(mpTextDim2(228)));
-                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(mpBtn(232)));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(mpBtnHovered(232)));
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(mpBtnActive(232)));
-                ImGuiWindowFlags hf = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
-                                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoFocusOnAppearing;
-                ImGui::Begin("##fcc_pwd_hint", nullptr, hf);
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(mpTextHi(255)), "%s", _("已加密"));
-                if (*base) ImGui::TextDisabled("%s", base);
-                if (ImGui::Button(_("输入密码"), ImVec2(-1.0f, uiPx(34.0f)))) {
-                    fcpui::openPwdDialog(docPath, _("打开加密的fcc文件"), 0,
-                                         fcpui::PwdMode::Unlock);
-                }
-                ImGui::TextDisabled("%s", _("点击输入密码解锁，方向键可切换其他图片"));
-                ImGui::End();
-                ImGui::PopStyleColor(7);
-                ImGui::PopStyleVar(3);
-            }
-        }
+    // (#3036风主令#15427) 密码框取消(Esc/取消按钮)=程序直接退出:
+    // 无内容可显示的锁定态不再驻留任何窗口(旧提示层方案已按风主令废除)。
+    // 编辑器保存校验弹框取消≠退出(仅放弃本次保存保住工作), 载入 gate 型
+    // (ensureEditorInitialized 逐帧重试会在取消后重弹=死循环)同样退出根除。
+    if (fcpui::pwdDialogJustCancelled() &&
+        (!editor::isEditorActive() || editor::editorLoadPending())) {
+        extern HWND g_hwnd;   // platform_win32.cpp
+        if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
     }
 
     g_rfStage = "rf.tick";

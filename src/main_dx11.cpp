@@ -978,9 +978,36 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         fccForceExitNow(0, 200);
         return 0;
     case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
+    case WM_SYSKEYDOWN: {
+        // (#3036风主令#15431) 密码框不独占: 弹框显示中 ←/→/PgUp/PgDn =
+        // 切图导航(无修饰键; Ctrl+←→=旋转/Alt=微调等组合键语义不变)。
+        // 键不喂 ImGui(InputText 光标编辑让位给导航), 入 fcc 队列后直接
+        // 切换 — showImage 内 gate 自动跟随: 新图加密→弹框重置到新目标,
+        // 普通图→关弹框直接显示(编辑模式不豁免, 编辑器键语义不受影响)。
+        if (msg == WM_KEYDOWN && fcpui::pwdDialogActive() &&
+            !editor::isEditorActive() &&
+            (wParam == VK_LEFT || wParam == VK_RIGHT ||
+             wParam == VK_PRIOR || wParam == VK_NEXT) &&
+            !(GetKeyState(VK_CONTROL) & 0x8000) &&
+            !(GetKeyState(VK_MENU) & 0x8000)) {
+            // 直切, 不入 fcc 队列(防主帧 edge 分发重复再切一张), 不喂 ImGui
+            extern void showImageSkipSmall(int direction);
+            extern void showImagePage(int direction);
+            if (wParam == VK_LEFT)
+                showImageSkipSmall(-1);
+            else if (wParam == VK_RIGHT)
+                showImageSkipSmall(1);
+            else if (wParam == VK_PRIOR)
+                showImagePage(-1);
+            else
+                showImagePage(1);
+            s_imguiInputPending = true;   // 唤醒帧泵(弹框跟随新图重绘)
+            g_viewer.needsUpdate = true;
+            return 0;
+        }
         inputOnKeyMessage((int)wParam, true, (lParam & (1 << 30)) != 0);
         break;
+    }
     case WM_KEYUP:
     case WM_SYSKEYUP:
         inputOnKeyMessage((int)wParam, false, false);
@@ -7244,25 +7271,14 @@ static int mainImpl(int argc, char** argv) {
 #endif
                     {
                         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                        // (#3036加密弹框卡死根修) 密码交互态(弹框或锁定提示层)
-                        // =本帧有必须上屏的UI内容(透明底承载): 旧逻辑
-                        // frameContentDrawn=false 跳过Present(#2847) → 弹框/提示
-                        // 渲染了却永不上屏 = 全屏黑窗挂起+吞鼠标键盘输入
-                        // ("打开加密fcc卡死无法操作电脑")。提示层态=列表当前项
-                        // 仍锁定(弹框被Esc取消后 renderer 画提示层); 取消后
-                        // currentSource 滞后旧图, 用列表索引源判定。
+                        // (#3036加密弹框卡死根修) 密码框显示中=本帧有必须上屏
+                        // 的UI内容(透明底承载): 旧逻辑 frameContentDrawn=false
+                        // 跳过Present(#2847) → 弹框渲染了却永不上屏 = 全屏黑窗
+                        // 挂起+吞鼠标键盘("打开加密fcc卡死无法操作电脑")。
+                        // (#15427) 取消密码框=直接退出程序(renderer 收割 WM_CLOSE),
+                        // 锁定态无弹框的驻留帧已不存在, 仅判 pwdDialogActive。
                         // s_gateContentValid=true 同时放行 UPLW 上屏门(#2560)。
-                        bool pwdUi = fcpui::pwdDialogActive();
-                        if (!pwdUi) {
-                            int ci = g_viewer.images.currentIndex();
-                            if (ci >= 0 && ci < (int)g_viewer.images.size()) {
-                                std::string src = g_viewer.images.source(ci);
-                                std::string doc; int pgk = -1;
-                                splitSourcePageKey(src, doc, pgk);
-                                pwdUi = !doc.empty() && fcp::crypto::needsPassword(doc);
-                            }
-                        }
-                        if (pwdUi) {
+                        if (fcpui::pwdDialogActive()) {
                             s_gateContentValid = true;
                             frameContentDrawn = true;
                         } else {

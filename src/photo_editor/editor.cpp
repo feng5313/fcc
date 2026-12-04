@@ -7473,6 +7473,9 @@ bool requestExitEditor() {
 }
 
 bool isEditorActive() { return g_ctx.active; }
+bool editorLoadPending() {   // (#3036) 载入型密码框取消语义区分(renderer 收割)
+    return g_ctx.active && !g_ctx.pendingImagePath.empty();
+}
 bool editorConsumesInput() { return g_ctx.active; }
 
 // (#15140) 编辑器"活跃帧"判定(主循环 6515 建帧门): 任一为真 → renderFrame 每帧;

@@ -1123,6 +1123,10 @@ bool editorBaseFullyReady();
 void waitForEditorFullBase();
 void exitEditor();
 bool isEditorActive();
+/// (#3036) 编辑器载入中(pendingImagePath 非空=ensureEditorInitialized 逐帧
+/// 重试链在飞, 加密工程 gate 弹框属载入型)。密码框取消语义区分用:
+/// 载入型取消=退出程序, 保存校验型取消=仅放弃本次保存(保工作)。
+bool editorLoadPending();
 
 // (#2834风主令) 退出编辑→看图无缝切换交接: exitEditor 把编辑器场景FB(棋盘+阴影+
 // 图层最终合成纹理)移交持有, renderer 每帧 1:1 覆盖上屏遮住尚未重渲的看图画面,

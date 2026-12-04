@@ -221,7 +221,6 @@ bool renderPwdDialog() {
             }
         }
     }
-    ImGui::TextDisabled("%s", _("取消 (ESC)"));
 
     ImGui::End();
     ImGui::PopStyleColor(11);
