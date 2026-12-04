@@ -193,6 +193,14 @@ struct Layer {
     float opacity = 1.0f;
     int blendMode = BlendNormal;
     float offsetX = 0, offsetY = 0;
+    // (#3046) offset 偏移: stack.xml fcc_offX/fcc_offY — 图层在更大画布合成空间中的
+    // 附加平移(像素, 默认0), 与 offsetX/Y(画布内摆放)区分; 多不同 offset 图层拼大图。
+    // 有效位置 = offsetX+fccOffX(渲染/命中/导出全链路统一经 effOff*):
+    //   摆放(offsetX/Y) = move工具拖动等画布内定位
+    //   offset(fccOff*)  = 合成空间平移(图层标签页输入; 组行选中=整组delta累积)
+    float fccOffX = 0.f, fccOffY = 0.f;
+    float effOffX() const { return offsetX + fccOffX; }
+    float effOffY() const { return offsetY + fccOffY; }
     float rotation = 0;  // 旋转角度(度), 顺时针
     float scaleX = 1.0f, scaleY = 1.0f;  // 图层缩放
     bool isMaskLayer = false;      // (#2750) 蒙版图层: 完整RGBA像素图层+本标记,
@@ -512,9 +520,10 @@ inline void blendOver(uint8_t* dst, const uint8_t* src, float strength, int chan
 // ============================================================================
 // 画布坐标 → 图层本地坐标 (与compositeLayers/GPU MVP变换数学一致)
 // 变换图层(导入/移动过)直接绘制时必须做此转换; 画布对齐图层(offset=0恒等变换)时=直接平移
+// (#3046) 位置一律取有效偏移 effOff* = offsetX+fccOffX(摆放+合成空间offset)
 inline void canvasToLayerLocal(const Layer* l, float cx, float cy, float& lx, float& ly) {
     float lcx = l->w * 0.5f, lcy = l->h * 0.5f;
-    float dx = cx - l->offsetX - lcx, dy = cy - l->offsetY - lcy;
+    float dx = cx - l->effOffX() - lcx, dy = cy - l->effOffY() - lcy;
     float sx = l->scaleX, sy = l->scaleY;
     if (std::abs(sx) < 0.001f) sx = sx < 0.f ? -0.001f : 0.001f;
     if (std::abs(sy) < 0.001f) sy = sy < 0.f ? -0.001f : 0.001f;
@@ -541,11 +550,11 @@ inline void layerLocalToCanvas(const Layer* l, float lx, float ly, float& cx, fl
     if (std::abs(l->rotation) > 0.01f || sx != 1.f || sy != 1.f) {
         float rotRad = l->rotation * 3.14159265358979f / 180.f;
         float cosR = std::cos(rotRad), sinR = std::sin(rotRad);
-        cx = ux * cosR - uy * sinR + l->offsetX + lcx;
-        cy = ux * sinR + uy * cosR + l->offsetY + lcy;
+        cx = ux * cosR - uy * sinR + l->effOffX() + lcx;
+        cy = ux * sinR + uy * cosR + l->effOffY() + lcy;
     } else {
-        cx = ux + l->offsetX + lcx;
-        cy = uy + l->offsetY + lcy;
+        cx = ux + l->effOffX() + lcx;
+        cy = uy + l->effOffY() + lcy;
     }
 }
 

@@ -58,6 +58,7 @@ struct Snapshot {
         int chainDepth = 0;     // 补丁链深度(基准链长度, ≤kMaxChain)
         bool visible=true; float opacity=1.f; int blendMode=0;
         float offsetX=0,offsetY=0;
+        float fccOffX=0,fccOffY=0;   // (#3046) offset偏移(undo/redo保留)
         float rotation=0;
         float scaleX=1.f,scaleY=1.f;
         bool isMaskLayer=false;

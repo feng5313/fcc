@@ -1284,13 +1284,13 @@ static void layerCanvasAffine(const Layer* l, float l2c[6], float c2l[6]) {
     float rot = l->rotation * 3.14159265358979f / 180.f;
     float c = std::cos(rot), s = std::sin(rot);
     l2c[0] = sx * c;  l2c[1] = -sy * s;
-    l2c[2] = l->offsetX + lcx - lcx * l2c[0] - lcy * l2c[1];
+    l2c[2] = l->effOffX() + lcx - lcx * l2c[0] - lcy * l2c[1];   // (#3046) 有效偏移
     l2c[3] = sx * s;  l2c[4] = sy * c;
-    l2c[5] = l->offsetY + lcy - lcx * l2c[3] - lcy * l2c[4];
+    l2c[5] = l->effOffY() + lcy - lcx * l2c[3] - lcy * l2c[4];
     c2l[0] = c / sx;  c2l[1] = s / sx;
-    c2l[2] = lcx - (l->offsetX + lcx) * c2l[0] - (l->offsetY + lcy) * c2l[1];
+    c2l[2] = lcx - (l->effOffX() + lcx) * c2l[0] - (l->effOffY() + lcy) * c2l[1];
     c2l[3] = -s / sy; c2l[4] = c / sy;
-    c2l[5] = lcy - (l->offsetX + lcx) * c2l[3] - (l->offsetY + lcy) * c2l[4];
+    c2l[5] = lcy - (l->effOffX() + lcx) * c2l[3] - (l->effOffY() + lcy) * c2l[4];
 }
 
 // (#2737①)applyEraseClipPass的mvp: 层像素uv(行0=ly0)→l2c→画布→clip采样uv。
@@ -1408,8 +1408,8 @@ render::TexHandle buildMaskUnionRTFromData(int canvasW, int canvasH,
 // canvas空间图层MVP(editor.cpp buildLayerCanvasMVP同数学): copy合成GPU管线用
 static void buildLayerCanvasMvpLocal(render::Mat4& mvp, Layer* l,
                                      int canvasW, int canvasH) {
-    float canvasAnchorX = (l->offsetX + l->w * 0.5f - canvasW * 0.5f);
-    float canvasAnchorY = (l->offsetY + l->h * 0.5f - canvasH * 0.5f);
+    float canvasAnchorX = (l->effOffX() + l->w * 0.5f - canvasW * 0.5f);   // (#3046) 有效偏移
+    float canvasAnchorY = (l->effOffY() + l->h * 0.5f - canvasH * 0.5f);
     bool hasRot = std::abs(l->rotation) > 0.01f;
     bool hasScale = std::abs(l->scaleX - 1.f) > 0.01f ||
                     std::abs(l->scaleY - 1.f) > 0.01f;

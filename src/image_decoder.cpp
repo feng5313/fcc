@@ -7,6 +7,7 @@
 #include "plugins/fcc_plugin_api.h"
 #include "texture_cache.h"  // getAvailableImageBudget / clampMaxDimByBudget
 #include "fcp_format.h"
+#include "compat.h"    // (#3046) parseFccOffAttrs: ORA/fcc单遍合成折叠offset偏移
 #include "fcp_anim_player.h"  // fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
 #include "raw_codec.h"   // RAW 数码底片解码(LibRaw)
@@ -2411,6 +2412,12 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                         auto yPos = layerTag.find(" y=\"");
                         if (yPos == std::string::npos) yPos = layerTag.find("<y=\"");
                         if (yPos != std::string::npos) info.offY = std::atoi(layerTag.c_str() + yPos + 4);
+                        // (#3046) offset偏移折算进有效摆放(单遍合成=编辑器同口径)
+                        float fox = 0.f, foy = 0.f;
+                        if (compat::parseFccOffAttrs(layerTag, fox, foy)) {
+                            info.offX += (int)std::lroundf(fox);
+                            info.offY += (int)std::lroundf(foy);
+                        }
                     }
                     // 读取PNG尺寸(不解码像素)
                     if (!info.src.empty()) {

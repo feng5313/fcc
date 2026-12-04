@@ -195,6 +195,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.visible=layer->visible; ls.opacity=layer->opacity;
         ls.blendMode=layer->blendMode;
         ls.offsetX=layer->offsetX; ls.offsetY=layer->offsetY;
+        ls.fccOffX=layer->fccOffX; ls.fccOffY=layer->fccOffY;   // (#3046) offset偏移随快照
         ls.rotation=layer->rotation;
         ls.scaleX=layer->scaleX; ls.scaleY=layer->scaleY;
         ls.isMaskLayer=layer->isMaskLayer;
@@ -320,6 +321,7 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->visible=ls.visible; l->opacity=ls.opacity;
         l->blendMode=ls.blendMode;
         l->offsetX=ls.offsetX; l->offsetY=ls.offsetY;
+        l->fccOffX=ls.fccOffX; l->fccOffY=ls.fccOffY;   // (#3046) offset偏移随快照恢复
         l->rotation=ls.rotation;
         l->scaleX=ls.scaleX; l->scaleY=ls.scaleY;
         l->isMaskLayer=ls.isMaskLayer;

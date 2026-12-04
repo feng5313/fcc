@@ -2377,7 +2377,7 @@ static void editorFinishPixelStroke(){
     for(Layer* tl:s_paint.origTargets){
         if(!tl)continue;
         bool aligned=tl->w==ctx.canvasW&&tl->h==ctx.canvasH&&
-                     std::abs(tl->offsetX)<0.01f&&std::abs(tl->offsetY)<0.01f&&
+                     std::abs(tl->effOffX())<0.01f&&std::abs(tl->effOffY())<0.01f&&   // (#3046) 有效偏移
                      std::abs(tl->rotation)<0.01f&&
                      std::abs(tl->scaleX-1.f)<0.001f&&std::abs(tl->scaleY-1.f)<0.001f;
         render::TexHandle dst=tl->isCurveLayer?(render::TexHandle)tl->maskTexHandle
@@ -2846,8 +2846,8 @@ static void vecPickRequest(EditorContext& ctx, int ix, int iy) {
         if (s->layer == l.get() && s->ix == ix && s->iy == iy &&
             s->dispSig == l->vectorDispSig && s->valid) continue;   // 无变化=不重复采样
         if (s->rb) { B->endAsyncReadback(s->rb); s->rb = nullptr; }
-        int ox = std::max(0, (int)std::floor(((float)ix - 2.f - l->offsetX) * stepX));
-        int oy = std::max(0, (int)std::floor(((float)iy - 2.f - l->offsetY) * stepY));
+        int ox = std::max(0, (int)std::floor(((float)ix - 2.f - l->effOffX()) * stepX));   // (#3046) 有效偏移
+        int oy = std::max(0, (int)std::floor(((float)iy - 2.f - l->effOffY()) * stepY));
         int bw = std::min((int)std::ceil(5.f * stepX) + 1, l->vectorDispTexW - ox);
         int bh = std::min((int)std::ceil(5.f * stepY) + 1, l->vectorDispTexH - oy);
         if (bw <= 0 || bh <= 0) { s->valid = false; continue; }
@@ -2863,8 +2863,8 @@ static void vecPickRequest(EditorContext& ctx, int ix, int iy) {
 static bool vecPickSample(const Layer& l, int px, int py, uint8_t out[4]) {
     for (const auto& s : s_vecPick) {
         if (s.layer != &l || !s.valid || s.buf.empty()) continue;
-        const int sx = (int)std::lround(((float)px - l.offsetX) * s.stepX - (float)s.ox);
-        const int sy = (int)std::lround(((float)py - l.offsetY) * s.stepY - (float)s.oy);
+        const int sx = (int)std::lround(((float)px - l.effOffX()) * s.stepX - (float)s.ox);   // (#3046) 有效偏移
+        const int sy = (int)std::lround(((float)py - l.effOffY()) * s.stepY - (float)s.oy);
         if (sx < 0 || sx >= s.bw || sy < 0 || sy >= s.bh) return false;
         memcpy(out, s.buf.data() + ((size_t)sy * s.bw + sx) * 4, 4);
         return true;
@@ -3910,6 +3910,19 @@ static bool comboRow(const char*id,int*v,const char* const* items,int count,
     o.labelPad=8.f;
     return uisl::comboInt(id,v,items,count,o,res);
 }
+// (#3046) 数字输入行: 数字框 + 右侧标签(与sliderRow/comboRow标签列宽对齐);
+// offset偏移X/Y等可直输参数用(步进1, Shift快进10)。
+static bool uiNumInputRow(const char* id, const char* label, float* v, const char* fmt) {
+    float actual = ImGui::CalcTextSize(label).x;
+    float lblW = (s_sliderLabelW > 0 ? std::max(s_sliderLabelW, actual) : actual)
+                 + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - lblW);
+    bool changed = ImGui::InputFloat(id, v, 1.0f, 10.0f, fmt,
+                                     ImGuiInputTextFlags_CharsNoBlank);
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+    return changed;
+}
 
 // ── (#2947) 文本图层 UI 辅助 ────────────────────────────────────────────────
 // 颜色行: 左弹出调色板色块 + 右侧标签(与 sliderRow 同列宽对齐); 回写 uint8 RGBA
@@ -4664,10 +4677,10 @@ static void layerWarpAffine(const Layer* l, float outL2C[6], float outC2L[6]){
     if(std::abs(sy)<0.001f) sy=sy<0.f?-0.001f:0.001f;
     float rot=l->rotation*3.14159265358979f/180.f;
     float c=std::cos(rot), s=std::sin(rot);
-    outL2C[0]=sx*c;      outL2C[1]=-sy*s; outL2C[2]=l->offsetX+lcx-lcx*outL2C[0]-lcy*outL2C[1];
-    outL2C[3]=sx*s;      outL2C[4]=sy*c;  outL2C[5]=l->offsetY+lcy-lcx*outL2C[3]-lcy*outL2C[4];
-    outC2L[0]=c/sx;      outC2L[1]=s/sx;  outC2L[2]=lcx-(l->offsetX+lcx)*outC2L[0]-(l->offsetY+lcy)*outC2L[1];
-    outC2L[3]=-s/sy;     outC2L[4]=c/sy;  outC2L[5]=lcy-(l->offsetX+lcx)*outC2L[3]-(l->offsetY+lcy)*outC2L[4];
+    outL2C[0]=sx*c;      outL2C[1]=-sy*s; outL2C[2]=l->effOffX()+lcx-lcx*outL2C[0]-lcy*outL2C[1];   // (#3046) 有效偏移
+    outL2C[3]=sx*s;      outL2C[4]=sy*c;  outL2C[5]=l->effOffY()+lcy-lcx*outL2C[3]-lcy*outL2C[4];
+    outC2L[0]=c/sx;      outC2L[1]=s/sx;  outC2L[2]=lcx-(l->effOffX()+lcx)*outC2L[0]-(l->effOffY()+lcy)*outC2L[1];
+    outC2L[3]=-s/sy;     outC2L[4]=c/sy;  outC2L[5]=lcy-(l->effOffX()+lcx)*outC2L[3]-(l->effOffY()+lcy)*outC2L[4];
 }
 
 
@@ -7072,11 +7085,12 @@ static void renderLeftPanel(){
                             // 绕(0.5,0.5)同轴, 多图层缩放保持对齐)
                             // 图层中心(offset+wh/2)绕画布中心缩放, scale=内容绕
                             // 图层中心缩放, 合成效果=整图层绕画布中心等比缩放
+                            // (#3046) 中心取有效偏移(视觉位置); 摆放吸收变换, offset不变
                             float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
-                            float px=sl->offsetX+sl->w*0.5f-pcx;
-                            float py=sl->offsetY+sl->h*0.5f-pcy;
-                            sl->offsetX=pcx+px*factor-sl->w*0.5f;
-                            sl->offsetY=pcy+py*factor-sl->h*0.5f;
+                            float px=sl->effOffX()+sl->w*0.5f-pcx;
+                            float py=sl->effOffY()+sl->h*0.5f-pcy;
+                            sl->offsetX=pcx+px*factor-sl->w*0.5f-sl->fccOffX;
+                            sl->offsetY=pcy+py*factor-sl->h*0.5f-sl->fccOffY;
                             // 2. 缩放图层尺寸
                             sl->scaleX*=factor;sl->scaleY*=factor;
                             sl->scaleX=std::max(sl->scaleX,0.01f);
@@ -7130,11 +7144,12 @@ static void renderLeftPanel(){
                             // 普通图层: 以画布中心为中心旋转 (#2735: 与curve锚点旋转
                             // 绕(0.5,0.5)同轴, 多图层旋转保持对齐)
                             // 1. 图层中心(offset+wh/2)绕画布中心旋转后写回offset
+                            // (#3046) 中心取有效偏移(视觉位置); 摆放吸收变换, offset不变
                             float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
-                            float px=sl->offsetX+sl->w*0.5f-pcx;
-                            float py=sl->offsetY+sl->h*0.5f-pcy;
-                            sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f;
-                            sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f;
+                            float px=sl->effOffX()+sl->w*0.5f-pcx;
+                            float py=sl->effOffY()+sl->h*0.5f-pcy;
+                            sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f-sl->fccOffX;
+                            sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f-sl->fccOffY;
                             // 2. 累加旋转角度(相对旋转, 不覆盖各图层原有角度)
                             // rotation=内容绕图层中心自转, 与offset公转合成=绕画布中心
                             sl->rotation += (rotDeg - prevRot);
@@ -7142,6 +7157,39 @@ static void renderLeftPanel(){
                     }
                     if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();
+                }
+                // ── (#3046) offset偏移 X/Y 数字输入: 图层在更大画布合成空间的附加平移 ──
+                // 选中图层(含组行=递归全选成员): 显示=组首层(sel[0])代表值(同帧时长模式),
+                // 编辑=DELTA同步全部选中层(组offset累积作用于各子层, 相对布局保持;
+                // 页面图层/帧图层同口径)。与move工具摆放(offsetX/Y)独立持久化(fcc_offX/Y)。
+                {
+                    Layer* rep = nullptr;
+                    for (int idx : selIndices) {
+                        if (idx >= 0 && idx < (int)ctx.layers.size() && ctx.layers[idx]) {
+                            rep = ctx.layers[idx].get();   // 组首层=最低栈索引(栈序首现)
+                            break;
+                        }
+                    }
+                    if (rep) {
+                        float offX = rep->fccOffX, offY = rep->fccOffY;
+                        bool chX = uiNumInputRow("##EdLayerOffX", _("偏移 X"), &offX, "%.1f");
+                        bool chY = uiNumInputRow("##EdLayerOffY", _("偏移 Y"), &offY, "%.1f");
+                        if ((chX || chY) && (std::abs(offX - rep->fccOffX) > 1e-4f ||
+                                             std::abs(offY - rep->fccOffY) > 1e-4f)) {
+                            float dX = offX - rep->fccOffX, dY = offY - rep->fccOffY;
+                            for (int idx : selIndices) {
+                                if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
+                                Layer* sl = ctx.layers[idx].get();
+                                if (!sl || sl->cryptoLocked) continue;
+                                sl->fccOffX += dX;
+                                sl->fccOffY += dY;
+                            }
+                            ctx.markDirty();
+                            g_viewer.needsUpdate = true;   // 实时生效(下一帧重绘)
+                        }
+                        if (ImGui::IsItemHovered())
+                            uiTip("%s", _("offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层"));
+                    }
                 }
                 // 水平/垂直翻转
                 float flipW=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*0.5f;
@@ -9937,7 +9985,7 @@ static void editorSamplePixelComposite(EditorContext& ctx, int px, int py,
         if(lyr->isMaskLayer)continue;
         // (#2820/#13999) 普通线框层不参与取色; 矢量图线框层=单像素回读GPU矢量内容
         if(lyr->isCurveLayer&&!lyr->isVectorLayer)continue;
-        int ox=(int)lyr->offsetX,oy=(int)lyr->offsetY;
+        int ox=(int)lyr->effOffX(),oy=(int)lyr->effOffY();   // (#3046) 取色命中=有效偏移位置
         int lx=px-ox,ly=py-oy;
         if(lx<0||lx>=lyr->w||ly<0||ly>=lyr->h)continue;
         uint8_t vecPx[4]={0,0,0,0};
@@ -10156,8 +10204,11 @@ static void handleCanvasInteraction(){
                         float refCanvasPx=std::max(sl->w*sl->scaleX, sl->h*sl->scaleY);
                         float fb=(refCanvasPx>2.f)?(refCanvasPx+stepPx)/refCanvasPx:1.f;
                         float factor=wheelPixelStepFactor(refDispPx,dir,(float)stepPx,fb);
-                        sl->offsetX = (mouseCXL-ccx)*(1.f-factor) + sl->offsetX*factor;
-                        sl->offsetY = (mouseCYL-ccy)*(1.f-factor) + sl->offsetY*factor;
+                        // (#3046) 缩放朝鼠标作用在有效偏移(视觉位置), 摆放吸收变换(offset不变)
+                        float exN=(mouseCXL-ccx)*(1.f-factor) + sl->effOffX()*factor;
+                        float eyN=(mouseCYL-ccy)*(1.f-factor) + sl->effOffY()*factor;
+                        sl->offsetX = exN - sl->fccOffX;
+                        sl->offsetY = eyN - sl->fccOffY;
                         sl->scaleX *= factor;
                         sl->scaleY *= factor;
                         sl->scaleX = std::max(sl->scaleX, 0.01f);
