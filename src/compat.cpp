@@ -534,6 +534,13 @@ bool decodeVStyleToken(const std::string& tok, FcpVectorStyle& out) {
 // ';'→%3B '|'→%7C '%'→%25 CR→%0D LF→%0A)。无逗号 → 与S token同口径,
 // 本解析器与旧版一致视作非点跳过。存<path d>/<rect>等元素原文,
 // 导出(未编辑)无损还原=SVG对等转换的往返保真通道。
+// (#3043) 补XML属性安全转义: '"'→%22 '&'→%26 '<'→%3C '>'→%3E — D/T token
+// 内嵌原文含引号/尖括号, 直接进stack.xml的fcc_curves="..."属性违反XML属性
+// 语法(属性值在首个内嵌引号处截断; 朴素层标签扫描亦被'>'提前终止), .fcc
+// 保存→重开仅还原首曲线(A4/动画T载荷同损)。decode侧通用%XX解码已兼容对称。
+// (#3043) 补逗号转义 ','→%2C: parseFccCurvesAttr对';'分段先判逗号→当锚点,
+// D token含path d="M20,220"类逗号被误析为垃圾锚(0,px)+srcXml丢失; T token
+// 的extractAnimToken亦要求无逗号。token无逗号化与S token(','→'-')同设计。
 std::string encodeSvgSrcToken(const std::string& xml, char prefix) {
     std::string out; out += prefix;
     for (char c : xml) {
@@ -543,6 +550,11 @@ std::string encodeSvgSrcToken(const std::string& xml, char prefix) {
         case '%': out += "%25"; break;
         case '\r': out += "%0D"; break;
         case '\n': out += "%0A"; break;
+        case '"': out += "%22"; break;   // XML属性定界符
+        case '&': out += "%26"; break;   // XML实体起始
+        case '<': out += "%3C"; break;   // 标签起始(防层标签朴素扫描提前终止)
+        case '>': out += "%3E"; break;   // 同上
+        case ',': out += "%2C"; break;   // 锚点解析歧义(path d="x,y"逗号)
         default:  out += c;     break;
         }
     }
@@ -613,20 +625,28 @@ void parseFccCurvesAttr(const std::string& curvesStr,
             auto semiPos = oneCurve.find(';', ppos);
             std::string ptStr = (semiPos == std::string::npos) ?
                 oneCurve.substr(ppos) : oneCurve.substr(ppos, semiPos - ppos);
-            auto commaPos = ptStr.find(',');
-            if (commaPos != std::string::npos) {
-                float px = (float)std::atof(ptStr.c_str());
-                float py = (float)std::atof(ptStr.c_str() + commaPos + 1);
-                pts.push_back({px, py});
-                float p = 1.f;
-                auto comma2 = ptStr.find(',', commaPos + 1);
-                if (comma2 != std::string::npos)
-                    p = (float)std::atof(ptStr.c_str() + comma2 + 1);
-                press.push_back(p);
-            } else if (!ptStr.empty() && ptStr[0] == 'S' && styleTok.empty()) {
+            // (#3043) token前缀判定先于逗号/锚点分支: D/T token内path d="x,y"
+            // 类逗号曾被误析为锚点(垃圾值0,px且srcXml丢失)。锚点串恒以数字/
+            // 符号起始, 不与S/D/T前缀冲突; T=文档级动画载荷(extractAnimToken
+            // 单独提取), 此处透明跳过不进锚点也不进svgSrc。
+            if (!ptStr.empty() && ptStr[0] == 'S' && styleTok.empty()) {
                 styleTok = ptStr;   // A2: 无逗号+S前缀=样式token(首个)
             } else if (!ptStr.empty() && ptStr[0] == 'D' && svgSrcTok.empty()) {
-                svgSrcTok = ptStr;  // (#3037) 无逗号+D前缀=SVG原始元素旁路(首个)
+                svgSrcTok = ptStr;  // (#3037) D前缀=SVG原始元素旁路(首个)
+            } else if (!ptStr.empty() && ptStr[0] == 'T') {
+                // 文档级动画token: 跳过(防逗号误锚点)
+            } else {
+                auto commaPos = ptStr.find(',');
+                if (commaPos != std::string::npos) {
+                    float px = (float)std::atof(ptStr.c_str());
+                    float py = (float)std::atof(ptStr.c_str() + commaPos + 1);
+                    pts.push_back({px, py});
+                    float p = 1.f;
+                    auto comma2 = ptStr.find(',', commaPos + 1);
+                    if (comma2 != std::string::npos)
+                        p = (float)std::atof(ptStr.c_str() + comma2 + 1);
+                    press.push_back(p);
+                }
             }
             if (semiPos == std::string::npos) break;
             ppos = semiPos + 1;
