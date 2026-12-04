@@ -59,6 +59,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "svg_anim.h"   // (#3042 S3) SVG SMIL/CSS 动画看图时钟推进
 #include "photo_editor/editor_ui.h"
 #include "fcp_format.h"
+#include "fcp_crypto.h"      // (#3036) needsPassword — 加密档gate前移
 #include "fcp_password_ui.h"   // (#3038) 加密档待密码输入: 启动期保窗判定
 #include "screenshot_tool.h"
 #include "self_installer.h"  // 自安装单文件(--installer/安装GUI)
@@ -4984,6 +4985,25 @@ static int mainImpl(int argc, char** argv) {
     // ---- 输入回调 ----
     registerInputCallbacks();
 
+    // ---- (#3036加密体验) gate前移: 首图为全加密档 → 此刻置密码弹框状态 ----
+    // (主循环首帧即渲染弹框, 不再等 Shader/解码全链走完才由 showImage gate
+    // 触发); 并跳过物理Shader等待 — 无图可显示的等待无意义, shader后台继续
+    // 编译, 解锁收割重调 showImage 时照常就绪。与 showImage 内 gate 幂等共存
+    // (openPwdDialog 同目标重复调用不清空用户输入)。
+    bool firstImageLocked = false;
+    {
+        std::string docPath;
+        int pgKey = -1;
+        splitSourcePageKey(g_viewer.images.source(g_viewer.images.currentIndex()),
+                           docPath, pgKey);
+        if (fcp::crypto::needsPassword(docPath)) {
+            firstImageLocked = true;
+            fcpui::openPwdDialog(docPath, _("打开加密的fcc文件"), 0,
+                                 fcpui::PwdMode::Unlock);
+            dbgPrint("[启动] 首图为加密fcc: 前移弹密码框, 跳过Shader等待\n");
+        }
+    }
+
     // ---- 加载第一张图片（预加载器可能已解码完成） ----
     double tLoadStart = platformGetTime();
 
@@ -4996,7 +5016,7 @@ static int mainImpl(int argc, char** argv) {
     // --always-clothes: 禁止超时后“继续显示首图”(那是平面图掩盖)
     {
         double tWaitStart = platformGetTime();
-        const double kGpuWait = alwaysClothes() ? 5.0 : 0.5;
+        const double kGpuWait = firstImageLocked ? 0.0 : (alwaysClothes() ? 5.0 : 0.5);
         while (!isSoftBodyGPUReady()) {
             fcc::mainThreadPump();  // 泵投递任务: precompile 后的 initGPU 由此执行
             MSG msg;

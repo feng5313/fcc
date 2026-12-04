@@ -7,6 +7,7 @@
 #include "plugins/fcc_plugin_api.h"
 #include "texture_cache.h"  // getAvailableImageBudget / clampMaxDimByBudget
 #include "fcp_format.h"
+#include "fcp_crypto.h"  // (#3036) needsPassword — 全加密档未解锁旁路快速解码
 #include "compat.h"    // (#3046) parseFccOffAttrs: ORA/fcc单遍合成折叠offset偏移
 #include "fcp_anim_player.h"  // fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
@@ -3930,6 +3931,11 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
     std::string extReal = utf8ToPath(physPathFcc).extension().string();
     std::transform(extReal.begin(), extReal.end(), extReal.begin(), ::tolower);
     if (extReal == ".fcc") {
+        // (#3036加密体验) 全加密档主槽未解锁: 统一旁路全部快速解码调用方
+        // (warpboot首图/WARP期换图、texture_cache quick线程、preloader) —
+        // 缩略图条目同样加密锁定, 免无谓尝试与"fcp文件损坏"误导日志;
+        // 密码弹框由 showImage gate / main_dx11 启动前移 gate 驱动, 解锁后照常解码。
+        if (fcp::crypto::needsPassword(physPathFcc)) return empty;
         std::vector<uint8_t> rgba;
         int w = 0, h = 0, cw = 0, chh = 0;
         auto t0 = std::chrono::steady_clock::now();

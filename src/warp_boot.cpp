@@ -21,6 +21,7 @@
 #include "keybind_system.h" // keybinds().findActions — 用户键位表(与主路径同一张)
 #include "image_decoder.h"  // decodeFileQuick(#2567 统一解码器: jpg DCT/webp/avif/fcc/tiff/gif)
 #include "fcp_format.h"     // (#3036) isFccPath/readEffectiveFccJson — .fcc容器元数据旋转
+#include "fcp_crypto.h"     // (#3036) needsPassword — 加密档旁路先行图解码
 #include "str_convert.h"    // fcc::utf8ToPath/pathToUtf8 — warpPathKey路径归一
 #include "texture_cache.h"  // pixelCacheGet/Put + g_decoding(#2567 跨子系统解码去重)
 #include "zoom_step.h"      // 滚轮缩放像素步进(Shift=1显示像素)
@@ -59,6 +60,15 @@ std::string warpPathKey(const std::string& path) {
     } catch (...) {
     }
     return path;
+}
+
+// (#3036) 全加密档待密码判定 — 解码失败日志区分用(加密=非错误, 主链
+// showImage gate 弹密码框; needsPassword 带会话戳缓存, 明文档零开销)。
+bool fccAwaitingPassword(const std::string& path) {
+    std::string doc;
+    int pg = -1;
+    splitSourcePageKey(path, doc, pg);
+    return fcp::crypto::needsPassword(doc);
 }
 
 struct State {
@@ -622,7 +632,13 @@ void prepareAsyncKick(const char* imgPathUtf8, int fbW, int fbH,
             }
         }
         if (iw <= 0 || ih <= 0) {
-            dbgPrint("[warpboot] 首图解码失败: %s\n", path.c_str());
+            // (#3036) 加密档待密码非错误: 静默跳过先行图(decodeFileQuick已旁路),
+            // 主链 showImage gate 弹密码框, 解锁后收割重调走完整解码。
+            if (fccAwaitingPassword(path)) {
+                dbgPrint("[warpboot] 加密fcc待密码, 跳过先行图: %s\n", path.c_str());
+            } else {
+                dbgPrint("[warpboot] 首图解码失败: %s\n", path.c_str());
+            }
             freePx();
             s.dead = true;
             return;
@@ -1338,7 +1354,9 @@ void switchImage(const char* pathUtf8) {
         }
         auto freePx = [&]() { wicHold.reset(); };
         if (iw <= 0 || ih <= 0) {
-            dbgPrint("[warpboot] WARP期换图解码失败: %s\n", path.c_str());
+            // (#3036) 加密档待密码: 保持当前图静默(非错误), 接管后 gate 弹密码框
+            if (!fccAwaitingPassword(path))
+                dbgPrint("[warpboot] WARP期换图解码失败: %s\n", path.c_str());
             return;   // 失败保持当前图
         }
         // 大图挂起场景: 阶段1(首图解码)未就绪时等待 — switch交换依赖

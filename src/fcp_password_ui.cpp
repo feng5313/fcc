@@ -19,6 +19,7 @@
 #include "ui_tooltip.h"   // uiTip悬浮提示
 
 #include <cstring>
+#include <algorithm>   // std::clamp — 弹框尺寸按显示比例夹取
 
 namespace fcpui {
 namespace {
@@ -46,6 +47,9 @@ State& st() {
 void openPwdDialog(const std::string& path, const std::string& titleKey,
                    int slot, PwdMode mode) {
     auto& s = st();
+    // (#3036) 幂等: 同目标(path+slot+mode)弹框已开 → 跳过, 保住用户输入途中
+    // 的内容不被清空(showImage gate 与启动前移 gate 会重复触发同一目标)。
+    if (s.active && s.path == path && s.slot == slot && s.mode == mode) return;
     LOGD("[crypto] 弹密码框: %s slot=%d mode=%s\n", path.c_str(), slot,
          mode == PwdMode::SetPassword ? "set" : "unlock");
     s.active = true;
@@ -82,14 +86,33 @@ bool renderPwdDialog() {
     bool harvested = false;
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    // (#3036) 大尺寸醒目弹框: 旧 AlwaysAutoResize≈340x90 在4K屏几乎不可见
+    // (风主"没弹框/卡死"观感主因之一)。宽=显示宽32%夹[480,720], 高=显示高
+    // 22%夹[240,340]; Appearing一次性生效(错误重试不重设尺寸)。
+    {
+        const ImVec2 disp = ImGui::GetIO().DisplaySize;
+        const float winW = std::clamp(disp.x * 0.32f, 480.0f, 720.0f);
+        const float winH = std::clamp(disp.y * 0.22f, 240.0f, 340.0f);
+        ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
+    }
     ImGui::SetNextWindowBgAlpha(0.95f);
-    if (ImGui::BeginPopupModal("##fcc_pwd_dlg", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
+    if (ImGui::BeginPopupModal("##fcc_pwd_dlg", nullptr, 0)) {
         // 标题(加密类型语义由调用方titleKey决定)
         ImGui::Text("%s", _(s.titleKey.c_str()));
+        // 目标文件名: 用户确认在解哪个文件的密(全路径太长, 只显basename)
+        {
+            const char* p = s.path.c_str();
+            const char* base = p;
+            for (const char* q = p; *q; ++q)
+                if (*q == '/' || *q == '\\') base = q + 1;
+            if (*base) ImGui::TextDisabled("%s", base);
+        }
         ImGui::Separator();
 
     bool enterSubmit = false;
     if (s.wantFocus) { ImGui::SetKeyboardFocusHere(0); s.wantFocus = false; }  // 弹框即聚焦密码位
+    ImGui::PushItemWidth(-1.0f);   // (#3036) 输入框撑满内容区
     if (s.mode == PwdMode::SetPassword) {
             // EnterReturnsTrue: 任一输入框按Enter都提交(本imgui版本无bool*出参重载)
             bool e1 = ImGui::InputText(_("密码"), s.input, sizeof(s.input),
@@ -103,6 +126,7 @@ bool renderPwdDialog() {
                              ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
             if (ImGui::IsItemHovered()) uiTip("%s", _("输入此文件的打开密码"));
         }
+    ImGui::PopItemWidth();
 
         if (!s.errText.empty()) {
             ImGui::TextColored(ImVec4(1.f, 0.45f, 0.40f, 1.f), "%s", _(s.errText.c_str()));
@@ -143,6 +167,7 @@ bool renderPwdDialog() {
         }
         ImGui::EndPopup();
     }
+    ImGui::PopStyleVar();   // WindowPadding(与Push配对; Begin失败也须Pop)
     return harvested;
 }
 
