@@ -423,6 +423,11 @@ ID3D11ShaderResourceView* s_dispSrv = nullptr;
 ID3D11PixelShader* s_psCopy = nullptr;   // ripples/ps_copy.hlsl 纯拷贝
 int s_dispW = 0, s_dispH = 0;
 bool s_dispValid = false;
+// (#3024) disp 缓存对应视图 {cx,cy,dw,dh,cosR,sinR}: 跳帧 blitDispFrame 铺回的
+// 画面属于该视图 — 视图(缩放/平移/旋转动画)已变化时铺回=旧视图整屏盖回本帧
+// 新画面(滚轮缩放图片外围残留根因), frame() 节流段比对变化即强制执行帧
+float s_dispView[6] = {0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+bool s_dispViewValid = false;
 
 // ── 风生微波烘焙纹理 (#2419) ──────────────────────────────────────────
 // 风微波(28~343 周期/UV)无法进高度场(Nyquist 256~512), 旧版在 ps_render 每
@@ -709,9 +714,32 @@ void destroyHeight() {
     SAFE_RELEASE(s_heightStaging);
 }
 
+// (#3024) 前置声明(定义于下方, 默认参数在彼处): ensureHeight 换档重采样复用
+void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
+                ID3D11PixelShader* ps,
+                ID3D11ShaderResourceView* srv0,
+                ID3D11ShaderResourceView* srv1,
+                ID3D11ShaderResourceView* srv2,
+                ID3D11ShaderResourceView* srv3,
+                const void* cbData, size_t cbSize,
+                ID3D11SamplerState* samp0Override,
+                const D3D11_RECT* scissor);
+
 bool ensureHeight(int res) {
-    if (s_heightTex[0] && s_res == res) return true;
-    destroyHeight();
+    if (s_heightTex[0] && s_heightTex[1] && s_res == res) return true;
+    // (#3024) 换分辨率重采样保留高度场: 滚轮缩放连续改变 L → pickRes 换档
+    // (1:1 档每跨 64 边界; 迟滞 6.25% 不抵典型缩放步长) → 旧版 destroyHeight
+    // 重建 = 高度场清零, 每个缩放步长把全部波纹抹掉 = "涟漪特效失效"根因。
+    // 高度场是图片 UV 域的连续场 (texel→UV 映射与 res 无关), ping-pong 双缓冲
+    // 按角色 (read=最新态/write=上一步态) 逐个 bilinear 重采样到新分辨率,
+    // 波形/相位全保留; 预热路径(shader 未换装)无波纹可保, 回退清零原语义。
+    ID3D11Texture2D* keepTex[2] = {s_heightTex[0], s_heightTex[1]};
+    ID3D11ShaderResourceView* keepSrv[2] = {s_heightSrv[0], s_heightSrv[1]};
+    ID3D11RenderTargetView* keepRtv[2] = {s_heightRtv[0], s_heightRtv[1]};
+    const int oldWrite = s_write, oldRead = s_read;
+    s_heightTex[0] = s_heightTex[1] = nullptr;
+    s_heightSrv[0] = s_heightSrv[1] = nullptr;
+    s_heightRtv[0] = s_heightRtv[1] = nullptr;
     s_res = res;
     for (int i = 0; i < 2; i++) {
         D3D11_TEXTURE2D_DESC td = {};
@@ -722,7 +750,7 @@ bool ensureHeight(int res) {
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_heightTex[i]))) return false;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_heightTex[i]))) break;
         g_dx11.device->CreateRenderTargetView(s_heightTex[i], nullptr, &s_heightRtv[i]);
         g_dx11.device->CreateShaderResourceView(s_heightTex[i], nullptr, &s_heightSrv[i]);
         float clear[4] = {0, 0, 0, 0};
@@ -737,11 +765,25 @@ bool ensureHeight(int res) {
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_STAGING;
         td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        SAFE_RELEASE(s_heightStaging);
         g_dx11.device->CreateTexture2D(&td, nullptr, &s_heightStaging);
     }
     s_write = 0;
     s_read = 1;
-    return s_heightRtv[0] && s_heightSrv[0];
+    // 旧场重采样进新纹理 (角色保持: 新 read←旧 read, 新 write←旧 write)
+    if (keepTex[0] && keepTex[1] && s_heightTex[0] && s_heightTex[1] &&
+        s_vs && s_psCopy && s_inited) {
+        drawQuadTo(s_heightRtv[1], res, res, s_psCopy, keepSrv[oldRead],
+                   nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr);
+        drawQuadTo(s_heightRtv[0], res, res, s_psCopy, keepSrv[oldWrite],
+                   nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr);
+    }
+    for (int i = 0; i < 2; i++) {
+        SAFE_RELEASE(keepSrv[i]);
+        SAFE_RELEASE(keepRtv[i]);
+        SAFE_RELEASE(keepTex[i]);
+    }
+    return s_heightRtv[0] && s_heightSrv[0] && s_heightRtv[1] && s_heightSrv[1];
 }
 
 // 回读高度场峰值 → 屏幕像素, 验证 GPU 落点是否跟鼠标一致
@@ -927,6 +969,14 @@ static void captureDisp(const int* box = nullptr) {
         backBuf->Release();
     }
     s_dispValid = true;
+    // (#3024) 记录缓存对应视图: frame() 节流跳帧铺回前比对, 变化=强制执行帧
+    ImageXform vxf = makeImageXform();
+    if (vxf.ok) {
+        s_dispView[0] = vxf.cx;   s_dispView[1] = vxf.cy;
+        s_dispView[2] = vxf.dw;   s_dispView[3] = vxf.dh;
+        s_dispView[4] = vxf.cosR; s_dispView[5] = vxf.sinR;
+        s_dispViewValid = true;
+    }
 }
 
 // 跳帧: 上次扭曲画面原样铺回 RT (不透明全屏)。画面时点=当前帧 image+sway 之前
@@ -2363,8 +2413,23 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     const double execMinDt = s_lowMode
         ? (std::max)(1.0 / (double)s_maxHz, 1.0 / kLowExecHz)
         : 1.0 / (double)s_maxHz;
-    if (s_frameLastT >= 0.0 && (tNow - s_frameLastT) < execMinDt) {
-        blitDispFrame();   // 铺回上次扭曲画面, 消除闪烁
+    // (#3024) 视图变化(缩放/平移/旋转动画)强制执行帧: 跳帧 blitDispFrame 铺回的
+    // disp 缓存是上次执行帧的旧视图(旧图片范围) — 滚轮缩放期间整屏盖回本帧新
+    // 画面 = 图片外围严重残留。视图静止时铺回与执行帧画面视觉恒等(原节流语义
+    // 不变); 视图变化帧跳过节流直接完整执行(缓存随执行帧刷新)。
+    bool viewChanged = false;
+    if (s_dispViewValid) {
+        ImageXform xfNow = makeImageXform();
+        viewChanged = xfNow.ok &&
+            (std::fabs(xfNow.cx - s_dispView[0]) > 0.05f ||
+             std::fabs(xfNow.cy - s_dispView[1]) > 0.05f ||
+             std::fabs(xfNow.dw - s_dispView[2]) > 0.05f ||
+             std::fabs(xfNow.dh - s_dispView[3]) > 0.05f ||
+             std::fabs(xfNow.cosR - s_dispView[4]) > 1e-4f ||
+             std::fabs(xfNow.sinR - s_dispView[5]) > 1e-4f);
+    }
+    if (!viewChanged && s_frameLastT >= 0.0 && (tNow - s_frameLastT) < execMinDt) {
+        blitDispFrame();   // 铺回上次扭曲画面, 消除闪烁 (视图静止=视觉恒等)
         return;
     }
     s_frameLastT = tNow;
