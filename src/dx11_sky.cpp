@@ -3672,7 +3672,14 @@ void frame() {
                 static double s_lightNextT = 0.0;
                 if (showStale && !s_lightMask && now >= s_lightNextT) {
                     s_lightMask = ~0ull;
-                    s_lightNextT = now + (lightEdit ? 0.2 : 1.0);
+                    // #3029 天空拖动中 tod 快漂移 (24h 时间轮回, 太阳 15°/h×拖速
+                    // ≫ 方向 6° 阈值) → 每 0.2s 整幅重 march = GPU 风暴, 拖动帧率
+                    // 暴降 (风主实测)。拖动=连续手势语义同 autoCycle 连续漂移
+                    // (#2100): 间隔放宽 1.0s — 云色/相位/强度由合成端逐像素实时
+                    // (#2873① 零滞后), 仅向光 od 自阴影分布 1s 跟上; 松手 1.5s 后
+                    // skyDragActive=false 恢复 0.2s 快速收敛
+                    s_lightNextT = now + (lightEdit && !weather::skyDragActive(now)
+                                              ? 0.2 : 1.0);
                 }
             }
             // 快照周期块预算制 (#2589 时间驱动进度 + #2873 GPU 时间份额):

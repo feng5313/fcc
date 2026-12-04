@@ -209,6 +209,10 @@ void dragStars(float dxPx, float dyPx, float dispW);
 // (拖动中太阳只沿垂直弧线移动不水平漂, 同旧 dragSun 式);
 // 白天↔星空随时刻连续渐变 (天色/星亮/光照全周期函数, 平滑无跳)
 void dragSkyTime(float dyPx, float dispH);
+// #3029 天空拖动系统活跃 (dragSun/dragStars/dragSkyTime 更新时刻 1.5s 内):
+// 拖动=连续手势 (tod 快漂移, 语义同 autoCycle 连续漂移而非离散手设编辑),
+// dx11_sky show live 重 march 间隔据此放宽 1.0s — 消除拖动帧率暴降
+bool skyDragActive(double now);
 // #2793 天球旋转矩阵唯一实现 (星场/行星/月亮/连线共球同源):
 //   R = Ru(starYaw/starPitch)·A(theta(tod))·M0(纬35°基变换)
 //   R0Out 可空, 非空时返回拖转前基矩阵 R0=A·M0 (月亮共轭挂球用)

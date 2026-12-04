@@ -121,6 +121,12 @@ void setTimeOfDay(float t) {
 // 拖动时刻标记, autoSaveIfChanged 静默期跳过, 静止后统一落盘一次。
 static double g_lastSkyDragT = -1e9;
 
+// #3029 天空拖动系统活跃 (最近 1.5s 内有 dragSun/dragStars/dragSkyTime 调用;
+// 与 autoSaveIfChanged 静默窗同阈同源) — dx11_sky 据此区分连续拖动/离散编辑
+bool skyDragActive(double now) {
+    return now - g_lastSkyDragT < 1.5;
+}
+
 // #2762 白天右键拖动太阳 (input_handler 调用): 水平 dx=方位角增量。
 // 灵敏度基准 (风主令): 水平拖动一图宽 (dispW) = 太阳方位转整轮 360°。
 // #3029: 垂直分量已移交 dragSkyTime (24h 时间轮回) — 旧高度反解在日出/
