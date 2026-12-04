@@ -1033,6 +1033,8 @@ add_executable(fcc WIN32
     src/ext_pay.cpp
     # #1954: --gen-thumb 无头缩略图生成（资源管理器 Shell 扩展后端）
     src/thumb_gen_cli.cpp
+    # (#15378) 加密 .fcc 缩略图保护(占位图/加密层排除, 预览条与系统缩略图共用)
+    src/thumb_guard.cpp
     src/tip_dismiss.cpp    # #2836: toast「不再提示」链接(屏蔽持久化/点击命中)
 )
 

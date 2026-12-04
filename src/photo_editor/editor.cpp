@@ -46,6 +46,7 @@
 #include "../font_registry.h"      // (#2951) startFontScan: 编辑器进入时保证字体注册表可用
 #include "../cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../thumb_gen_cli.h"      // (#13677) 保存后强制重建磁盘缩略图缓存
+#include "../thumb_guard.h"        // (#15378) 加密fcc缩略图占位/加密层排除(保存钩子)
 #include "../plugins/plugin_host.h" // (#13677) 应用内预览条缩略图缓存失效+重排
 #include "../image_list.h"          // (#13677) 视频/音乐判定(其缩略图交预览线程异步重建)
 #include "../capture_recorder.h"    // (#13677) 特效持久化后按 GPU 合成帧采集缩略图
@@ -237,6 +238,15 @@ static void editorRefreshThumbnail(const std::string& pathUtf8) {
     // 应用内预览线程异步重建（资源管理器缓存 miss 时自行派生 --gen-thumb）
     if (ImageList::isVideoFile(p) || ImageList::isMusicFile(p)) {
         editorInvalidateThumbnailCache(pathUtf8);
+        return;
+    }
+    // (#15378/#15441风主令) 加密fcc: 保存后立刻同步重建缩略图 — GPU采集被
+    // 加密guard拒绝(帧含解密内容), CPU链产出「图标+锁占位图」或「排除加密层
+    // 的合成」(毫秒~秒级, 保存线程内), regen含 touch+stamp → Explorer 立即
+    // 失效重取; 预览条重入队即时反映
+    if (thumbguard::fccEncKind(pathUtf8) != 0) {
+        thumbgen::regenThumbFile(pathUtf8);
+        pluginsDropThumbnailCache(pathUtf8);
         return;
     }
     capture::requestThumbnailUpdate(pathUtf8, true);

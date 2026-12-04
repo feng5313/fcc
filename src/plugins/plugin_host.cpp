@@ -32,6 +32,7 @@
 #include "../self_installer.h"  // 安装程序版插件目录钩子
 #include "../str_convert.h"
 #include "../thumb_gen_cli.h"  // recordPathIndexUtf8 路径索引
+#include "../thumb_guard.h"   // (#15378) 加密fcc缩略图占位/加密层排除(落盘判定)
 #include "../fx_cpu.h"         // (#13677) sidecar 未烘焙调色参数的 CPU 效果链
 #include "../cache_paths.h"    // fccEnsureHiddenDir: .fcc_cache 目录隐藏
 #include "../fpk.h"
@@ -1957,11 +1958,14 @@ static void thumbWorker() {
         }
         size_t sz = (size_t)pd.w * pd.h * 4;
         std::vector<uint8_t> buf(pd.pixels->data(), pd.pixels->data() + sz);
+        // (#15378) 加密fcc探测(缩略图口径: 1=占位图/2=排除加密层) — 与落盘判定共用
+        const int encFcc = thumbguard::fccEncKind(item.path);
         // (#13677/#13686) sidecar(.fcc_cache/{文件名}.fcc.json)里未起效的显示状态必须在
         // 预览条缩略图起效 — adjust(全图作用域，模糊按缩略比例折算) + rotation(顺时针)
         // + flipH，与 --gen-thumb/看图侧同语义
+        // (#15378) 整档加密占位图(图标+锁)不适用视觉状态: 免调色/旋转扭曲占位画面
         fxcpu::SidecarVisual vis;
-        if (fxcpu::sidecarVisualState(item.path, vis)) {
+        if (encFcc != 1 && fxcpu::sidecarVisualState(item.path, vis)) {
             int origW = pd.origW > 0 ? pd.origW : pd.w;
             float sc = (origW > 0 && pd.w < origW) ? (float)pd.w / (float)origW : 1.f;
             if (sc > 0.f && sc < 1.f) vis.adj.br *= sc;
@@ -1987,6 +1991,18 @@ static void thumbWorker() {
             int page = (hp != std::string::npos) ? atoi(base.c_str() + hp + 2) : -1;
             if (page <= 0) {
                 std::string phys = (hp != std::string::npos) ? base.substr(0, hp) : base;
+                // (#15378风主令) 加密fcc缩略图落盘: GPU采集链被加密guard拒绝,
+                // .fcc_cache 只能由本线程/--gen-thumb 产出; 恒重建+touch失效
+                // 重取(旧版缓存可能含解密内容, 自愈), Explorer(app存活3s等待
+                // 窗)与系统缩略图共用。多页仅首页代表整个文件(同上规则)。
+                if (encFcc != 0) {
+                    if (!thumbgen::writeThumbCache(phys, buf.data(), pd.w, pd.h))
+                        dbgPrint("[thumbWorker] (#15378) 加密fcc缩略图落盘失败: %s\n",
+                                 phys.c_str());
+                    else
+                        dbgPrint("[thumbWorker] (#15378) 加密fcc缩略图落盘: %s (%dx%d)\n",
+                                 phys.c_str(), pd.w, pd.h);
+                }
                 size_t sl = phys.find_last_of("/\\");
                 std::string pDir = (sl != std::string::npos) ? phys.substr(0, sl) : ".";
                 std::string fn = (sl != std::string::npos) ? phys.substr(sl + 1) : phys;

@@ -2139,6 +2139,17 @@ bool buildFcpEntries(int canvasW, int canvasH,
         tmp.canvasW = canvasW;
         tmp.canvasH = canvasH;
         tmp.layers = layers;
+        // (#15378风主令) 图层加密: 容器内缩略图条目在非fullEnc档为明文 → 不得
+        // 包含加密图层像素(解锁与否, 会话已解锁时编辑器持有解密像素尤其要剔除);
+        // fullEnc档条目随主槽加密(解锁后秒开=主画面口径)不过滤
+        if (!(cryptoOn && sec->fullEnc)) {
+            tmp.layers.erase(std::remove_if(
+                                 tmp.layers.begin(), tmp.layers.end(),
+                                 [](const FcpLayerInfo& l) {
+                                     return l.encSlot > 0 || l.encLocked;
+                                 }),
+                             tmp.layers.end());
+        }
         std::vector<uint8_t> merged;
         // (#2790) 内嵌缩略图=最终画面: 图层调色/滤镜/美颜按 CPU 效果链起效,
         // 与看图侧 GPU 合成一致(旧版只铺原始像素 → 缩略图缺效果)

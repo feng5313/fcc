@@ -46,6 +46,7 @@
 #include "plugins/plugin_host.h"
 #include "settings_ui.h"
 #include "str_convert.h"
+#include "thumb_guard.h"  // (#15378) 加密fcc缩略图占位/加密层排除
 
 #include "stb_image_write.h"
 
@@ -306,8 +307,13 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
     std::string cacheDir, jpgPath;
     cachePathsFor(pathUtf8, cacheDir, jpgPath);
 
+    // (#15378) 加密档探测(缓存命中判定与插件装载分支共用):
+    // 1=整档加密(占位图) 2=图层加密(合成排除加密层)
+    const int encKind = thumbguard::fccEncKind(pathUtf8);
+
     // ---- 快路径: .jpg 缓存已有效 → 退出 0 (资源管理器直接读) ----
-    if (!force && cacheFileValid(jpgPath, pathUtf8)) {
+    // (#15378) 加密档缓存不可信(旧版可能含解密内容) → 跳过命中快路径强制重建
+    if (!force && encKind == 0 && cacheFileValid(jpgPath, pathUtf8)) {
         fccEnsureHiddenDir(fcc::utf8ToPath(cacheDir));  // 老目录幂等补隐藏
         dbgPrint("[gen-thumb] cache hit (jpg): %s\n", jpgPath.c_str());
         if (rc) *rc = 0;
@@ -362,13 +368,17 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
         // CLI 进程自行装载插件宿主(与视频/音乐分支同模式): 插件注册的解码器
         // 在宿主扫描线程装载, 不装载则 decodeViaPlugin 查表必空; 应用内已由
         // 主程序装载, 只等扫描完成。存命令行供插件 DLL has_arg 查询(#2438)。
-        if (cliMode) {
-            plugins().setCommandLine(argc, argv);
-            plugins().load(false);
-            if (!waitPluginScanDone(8000))
-                dbgPrint("[gen-thumb] plugin scan not ready, image thumb may fail\n");
-        } else if (!waitPluginScanDone(3000)) {
-            dbgPrint("[gen-thumb] plugin scan not ready (app), image thumb may fail\n");
+        // (#15378) 整档加密fcc: 占位图(图标+锁)零解码零插件 → 跳过插件装载
+        // 等待立刻出图(#15441); decodeFileDownsampled 内部同口径 guard
+        if (encKind != 1) {
+            if (cliMode) {
+                plugins().setCommandLine(argc, argv);
+                plugins().load(false);
+                if (!waitPluginScanDone(8000))
+                    dbgPrint("[gen-thumb] plugin scan not ready, image thumb may fail\n");
+            } else if (!waitPluginScanDone(3000)) {
+                dbgPrint("[gen-thumb] plugin scan not ready (app), image thumb may fail\n");
+            }
         }
         // (#2790) .fcc/.ora 图层调光调色/滤镜/美颜必须在缩略图里起效:
         // 无 GPU 路径走 CPU 效果链 + 调色范围链接混合(fcpEffects=true)
@@ -389,7 +399,8 @@ static bool genThumbImpl(const std::string& pathUtf8, int maxDim, int timeoutMs,
     // (#13677/#13686) sidecar(.fcc_cache/{名}.fcc.json)里未起效的显示状态必须在缩略图里
     // 起效：adjust(调色/滤镜/美颜，与看图侧 renderer 整图 pass 同语义，全图作用域) +
     // rotation(看图旋转，正值顺时针) + flipH(左右翻转)。范围链接属 fcc 图层数据已在上处理
-    {
+    // (#15378) 整档加密占位图(图标+锁)不适用视觉状态: 免调色/旋转扭曲占位画面
+    if (encKind != 1) {
         fxcpu::SidecarVisual vis;
         if (fxcpu::sidecarVisualState(pathUtf8, vis)) {
             float s = (origW > 0 && w < origW) ? (float)w / (float)origW : 1.f;

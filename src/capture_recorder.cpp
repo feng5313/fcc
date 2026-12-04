@@ -16,6 +16,7 @@
 #include "stb_image_write.h"
 #include "str_convert.h"  // fcc::utf8ToWide / wideToUtf8
 #include "thumb_gen_cli.h"  // (#13677) writeThumbCache/invalidateThumbFile 磁盘缓存规则
+#include "thumb_guard.h"    // (#15378) 加密fcc禁止GPU采集(缩略图恒占位/排除加密层)
 #include "viewer.h"
 
 namespace editor { bool isEditorActive(); }  // 编辑器模式判定(photo_editor/editor.cpp)
@@ -525,6 +526,17 @@ static void issueThumbnailCapture() {  // 主线程, Present 前完整帧时点
         s_thumbPath.clear();
     }
     if (path.empty()) return;
+
+    // (#15378风主令) 加密fcc: GPU帧含解锁后解密内容, 禁止采集写缩略图缓存
+    // (预览图/系统缩略图恒=占位图或排除加密层的CPU合成); 删缓存+touch →
+    // Explorer失效重取, 预览条重入队 → thumbWorker CPU链重建并落盘
+    if (thumbguard::fccEncKind(path) != 0) {
+        dbgPrint("[capture] (#15378) 加密fcc跳过GPU采集, CPU链重建缩略图: %s\n",
+                 path.c_str());
+        thumbFallback(path);
+        pluginsDropThumbnailCache(path);
+        return;
+    }
 
     auto& v = g_viewer;
     std::string cur = v.currentSource, want = path;

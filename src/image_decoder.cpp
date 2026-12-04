@@ -35,6 +35,7 @@
 #include "zip_reader.h"
 #include "mmap_file.h"  // (#3045) .fcc mmap零拷贝读取
 #include <chrono>       // (#3045) 缩略图秒开路径计时
+#include "thumb_guard.h"  // (#15378) 加密fcc缩略图占位/加密层排除
 
 namespace fs = std::filesystem;
 
@@ -3401,18 +3402,52 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
         // FCP 格式: mimetype=image/x-fcp, 图层为webp/png, 走专用合成器
         // (静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
         if (ext == ".fcc") {
+            // (#15378风主令) 缩略图口径(fcpEffects=true: 预览条/--gen-thumb/保存
+            // 后重建)加密保护: 整档加密 → 恒为「fcc应用图标+左下角黄色小锁」占位
+            // 图(未解锁/解锁后均如此); 图层加密 → 下方合成排除加密图层。
+            // 看图主画面链(fcpEffects=false)不受影响。
+            if (fcpEffects && thumbguard::fccEncKind(physPath) == 1) {
+                std::vector<uint8_t> prgba;
+                int pw = 0, ph = 0;
+                if (thumbguard::makeLockedPlaceholder(maxDim > 0 ? maxDim : 256,
+                                                       prgba, pw, ph)) {
+                    result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(prgba));
+                    result.w = pw; result.h = ph;
+                    result.origW = pw; result.origH = ph;
+                    dbgPrint("[解码] (#15378) 加密fcc占位缩略图: %dx%d (%s)\n",
+                             pw, ph, path.c_str());
+                    return result;   // 已按 maxDim 产出, 不再走 applyMaxDim
+                }
+                // 占位失败(图标缺失) → 回退常规解码(整档未解锁时解析失败=空)
+            }
             fcp::FcpDocument doc;
             // (#3002) page>=0 = 逐页条目 → 只解析该页+公共层
             if (fcp::parseFcp(fdata_ptr, fdata_size, doc, true, false, page,
                                 physPath,      // (#3038) 加密条目按会话路径解密
                                 fcpGen)) {     // (#3045④) 落代中止(视图切换)
+                // (#15378风主令) 图层加密: 缩略图口径不得包含加密图层(槽解锁与
+                // 否均排除 — 像素与CPU效果链一并剔除); 过滤档不入图层缓存(主
+                // 画面全量解码自行登记完整集, 预览条不得覆盖)
+                bool encFiltered = false;
+                if (fcpEffects) {
+                    for (const auto& l : doc.layers)
+                        if (l.encSlot > 0 || l.encLocked) { encFiltered = true; break; }
+                    if (encFiltered) {
+                        doc.layers.erase(std::remove_if(
+                                             doc.layers.begin(), doc.layers.end(),
+                                             [](const fcp::FcpLayerInfo& l) {
+                                                 return l.encSlot > 0 || l.encLocked;
+                                             }),
+                                         doc.layers.end());
+                    }
+                }
                 std::vector<uint8_t> composited;
                 // fcpEffects: 缩略图/封面等无GPU产出需CPU效果链起效(#2790);
                 // 看图侧=false(原始像素, GPU逐层起效 #2746)
                 if (fcp::compositeFcp(doc, composited, fcpEffects)) {
                     // 图层原始像素+未应用调色参数数值登记(#2746):
                     // 看图侧渲染主线程用它们走GPU shader逐层起效(合成不做效果计算)
-                    fcp::cacheFcpLayers(path, doc);
+                    if (!encFiltered) fcp::cacheFcpLayers(path, doc);
                     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
                     result.w = doc.canvasW; result.h = doc.canvasH;
                     result.origW = doc.canvasW; result.origH = doc.canvasH;
