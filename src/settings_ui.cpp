@@ -2733,6 +2733,8 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   // 必须用 TerminateProcess：ExitProcess 会跑 DLL_PROCESS_DETACH（mpv 等常卡数秒）。
   capture::shutdownIfRecording();  // #2304: 录制中退出=同步收尾(排空+封装MP4), TerminateProcess前最后机会
   try { settingsFlushPending(); } catch (...) { LOGW("[退出] settingsFlushPending异常(配置可能未落盘, 强制退出路径)\n"); }
+  // (#3058) .fcc容器元数据内存overlay兜底: 终止进程前同步落盘(防丢旋转/调色等)
+  try { fcp::flushFcpMetaWrites(5000); } catch (...) { LOGW("[退出] flushFcpMetaWrites异常(fcc元数据可能未落盘)\n"); }
   if (fileWriteInFlight().load(std::memory_order_acquire) > 0)
     waitFileWritesIdle(waitMs > 0 ? waitMs : 0);
   dbgPrint("[退出] TerminateProcess\n");
@@ -2756,6 +2758,8 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   }
   capture::shutdownIfRecording();  // #2304: 录制中退出同步收尾(同force路径)
   try { settingsFlushPending(); } catch (...) { LOGW("[退出] settingsFlushPending异常(配置可能未落盘, 优雅退出路径)\n"); }
+  // (#3058) .fcc容器元数据内存overlay兜底: ExitProcess前同步落盘(防丢旋转/调色等)
+  try { fcp::flushFcpMetaWrites(5000); } catch (...) { LOGW("[退出] flushFcpMetaWrites异常(fcc元数据可能未落盘)\n"); }
   fflush(stdout);
   fflush(stderr);
 #ifdef _WIN32
@@ -4386,7 +4390,7 @@ void renderContextMenu() {
           if (sc.empty())
             sc = "Ctrl+F";
           if (ImGui::MenuItem(_("打开文件位置"), sc.c_str(), false, !menuLocked)) {
-            openCurrentFileLocation();
+            openCurrentFileLocation(/*force=*/true);   // 菜单点击=明确意图, 不受文本面板持焦抑制(#15445)
             ImGui::CloseCurrentPopup();
           }
         }

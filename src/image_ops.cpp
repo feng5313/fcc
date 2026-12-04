@@ -19,6 +19,7 @@
 #include "plugins/plugin_host.h"
 #include "i18n.h"
 #include "photo_editor/editor.h"
+#include "photo_editor/editor_ui.h"  // (#15445) editorMetaPanelFocused: Ctrl+F 让路判定
 #include "fcp_format.h"   // loadFcpMetadataItems 音频元数据自动播放
 #include "fcp_crypto.h"       // (#3038) 加密.fcc查看gate(needsPassword)
 #include "fcp_password_ui.h"  // (#3038) 打开加密文件弹共享密码模态框
@@ -541,8 +542,11 @@ void copyCurrentFilePathToClipboard() {
 #endif
 }
 
-void openCurrentFileLocation() {
+void openCurrentFileLocation(bool force) {
 #ifdef _WIN32
+    // (#15445) Ctrl+F 热键在元数据文本编辑面板内归"查找": 面板持焦时抑制本动作
+    // (菜单点击 force=true 不受抑制)。
+    if (!force && editor::editorMetaPanelFocused()) return;
     std::string path = currentFileOpPath();
     if (path.empty()) return;
     std::wstring wpath = utf8ToPath(path).wstring();

@@ -97,6 +97,16 @@ struct SvgAnimPanelDbg {
 };
 SvgAnimPanelDbg getSvgAnimPanelDbg();
 
+// (#3053 S2) 动画设置面板自动化快照(验收用): 帧播放控制(播放/归零/时钟)控件
+// 中心坐标(ui_click 注入用) — animMode 且节渲染时每帧重填。
+struct AnimSetPanelDbg {
+    bool valid=false;                    // 本帧动画设置节已渲染(animMode)
+    float playX=0,playY=0;               // 播放/暂停按钮中心
+    float zeroX=0,zeroY=0;               // 归零按钮中心
+    float clockX=0,clockY=0,clockW=0;    // 时钟slider rect(中心+宽)
+};
+AnimSetPanelDbg getAnimSetPanelDbg();
+
 // 退出保存确认对话框标志 (settings_ui.cpp也需要访问)
 extern bool s_showSaveDialog;
 
@@ -192,6 +202,20 @@ void editorBeginLayerRename(int layerIdx = -1);
 // 文件级文本元数据条目(如 startup.lua)。找到→置 ui.textEditIdx 并在
 // 元数据面板渲染循环中弹窗; 找不到→false。rpc meta.edit 转发至此。
 bool editorOpenMetaTextEditor(const std::string& name);
+
+// (#15445) 元数据文本编辑面板本帧是否持有键盘焦点 — Ctrl+F 归面板查找,
+// 全局"打开文件位置"热键须让路(image_ops.cpp 判定)。
+bool editorMetaPanelFocused();
+
+// (#15445) 文件级元数据文本编辑面板状态快照(rpc meta.panel 自动化验收):
+// open=面板打开, focused=本帧持焦, findOpen=查找区展开, matches=命中数(-1=未查),
+// langSel=高亮语言档(codeedit::Lang 枚举值), editIdx=打开条目下标(-1=无)。
+void editorMetaPanelState(bool& open, bool& focused, bool& findOpen,
+                          int& matches, int& langSel, int& editIdx);
+
+// (#15445) 写入文件级编辑面板状态(rpc meta.panel 驱动自动化验收: 无键鼠也能展开
+// 查找/替换区并验证布局)。find=查找串(置空=清除), lang=高亮语言档(-1=不改)。
+void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find, int lang);
 
 // (#2820/#14009-1) overlay曲线(展开序)是否属于矢量图线框图层(隐藏原线框折线用)
 bool editorCurveOverlayIsVector(int overlayCurveIdx);

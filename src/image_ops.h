@@ -35,7 +35,9 @@ void cutCurrentFileToClipboard();
 /// 复制当前文件路径文本到剪贴板 — copy_file_path
 void copyCurrentFilePathToClipboard();
 /// 资源管理器中打开并选中当前文件 — open_file_location
-void openCurrentFileLocation();
+/// force=false(热键路径)时若元数据文本编辑面板持有键盘焦点则让路(#15445:
+/// Ctrl+F 归面板查找); 右键菜单点击传 force=true(明确意图)。
+void openCurrentFileLocation(bool force = false);
 /// 消费 pendingRenamePath/Stem(重命名对话框确认后排队):
 /// releasePath → 磁盘改名 → .fcc_cache sidecar迁移 → 列表/缓存键更新 → 重载
 void processPendingRename();
