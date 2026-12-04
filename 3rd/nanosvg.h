@@ -1768,20 +1768,37 @@ static char nsvg__parseFillRule(const char* str)
 
 static unsigned char nsvg__parsePaintOrder(const char* str)
 {
-	if (strcmp(str, "normal") == 0 || strcmp(str, "fill stroke markers") == 0)
+	// (#3039) SVG 规范通用解析: 任意 token 子集按出现序=绘制顺序, 未列项按
+	// 默认序(fill→stroke→markers)追加; "normal"=默认。旧版仅匹配 6 种全排列
+	// +normal, 单 token 如 "stroke"(合法, stroke 先画)被误判为默认序。
+	if (strcmp(str, "normal") == 0)
 		return nsvg__encodePaintOrder(NSVG_PAINT_FILL, NSVG_PAINT_STROKE, NSVG_PAINT_MARKERS);
-	else if (strcmp(str, "fill markers stroke") == 0)
-		return nsvg__encodePaintOrder(NSVG_PAINT_FILL, NSVG_PAINT_MARKERS, NSVG_PAINT_STROKE);
-	else if (strcmp(str, "markers fill stroke") == 0)
-		return nsvg__encodePaintOrder(NSVG_PAINT_MARKERS, NSVG_PAINT_FILL, NSVG_PAINT_STROKE);
-	else if (strcmp(str, "markers stroke fill") == 0)
-		return nsvg__encodePaintOrder(NSVG_PAINT_MARKERS, NSVG_PAINT_STROKE, NSVG_PAINT_FILL);
-	else if (strcmp(str, "stroke fill markers") == 0)
-		return nsvg__encodePaintOrder(NSVG_PAINT_STROKE, NSVG_PAINT_FILL, NSVG_PAINT_MARKERS);
-	else if (strcmp(str, "stroke markers fill") == 0)
-		return nsvg__encodePaintOrder(NSVG_PAINT_STROKE, NSVG_PAINT_MARKERS, NSVG_PAINT_FILL);
-	// TODO: handle inherit.
-	return nsvg__encodePaintOrder(NSVG_PAINT_FILL, NSVG_PAINT_STROKE, NSVG_PAINT_MARKERS);
+	enum NSVGpaintOrder order[3];
+	int n = 0;
+	const char* s = str;
+	while (*s) {
+		while (*s && (nsvg__isspace(*s) || *s == ',')) s++;
+		if (!*s) break;
+		const char* tok = s;
+		int len = 0;
+		while (*s && !nsvg__isspace(*s) && *s != ',') { s++; len++; }
+		int kind = -1;
+		if (len == 4 && strncmp(tok, "fill", 4) == 0) kind = NSVG_PAINT_FILL;
+		else if (len == 6 && strncmp(tok, "stroke", 6) == 0) kind = NSVG_PAINT_STROKE;
+		else if (len == 7 && strncmp(tok, "markers", 7) == 0) kind = NSVG_PAINT_MARKERS;
+		if (kind >= 0) {
+			int dup = 0;
+			for (int i = 0; i < n; i++) if (order[i] == (enum NSVGpaintOrder)kind) dup = 1;
+			if (!dup && n < 3) order[n++] = (enum NSVGpaintOrder)kind;
+		}
+	}
+	static const enum NSVGpaintOrder defOrder[3] = { NSVG_PAINT_FILL, NSVG_PAINT_STROKE, NSVG_PAINT_MARKERS };
+	for (int i = 0; i < 3; i++) {
+		int listed = 0;
+		for (int j = 0; j < n; j++) if (order[j] == defOrder[i]) listed = 1;
+		if (!listed && n < 3) order[n++] = defOrder[i];
+	}
+	return nsvg__encodePaintOrder(order[0], order[1], order[2]);
 }
 
 static const char* nsvg__getNextDashItem(const char* s, char* it)

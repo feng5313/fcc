@@ -1002,8 +1002,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
                     editor::Layer* l = ctx.layers[idx].get();
                     if (!l->isCurveLayer) continue;
-                    for (auto& curvePts : l->curveAnchors)
-                        for (auto& pt : curvePts) {
+                    for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+                        for (auto& pt : l->curveAnchors[ci]) {
                             if (flipH) pt.x = 1.f - pt.x;
                             if (flipV) pt.y = 1.f - pt.y;
                             if (std::fabs(rotate) >= 1e-4f) {
@@ -1013,6 +1013,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                 pt.y = 0.5f + dx * sa + dy * ca;
                             }
                         }
+                        l->svgBypassDirty((int)ci);   // (#3039) 锚点变换=编辑 → 旁路置_dirty
+                    }
                     // (#2820/#14018) 矢量线框渐变控制点随flip/rotate同步(与锚点同公式同顺序)
                     if (flipH) editor::editorGradPointsFlip(*l, true);
                     if (flipV) editor::editorGradPointsFlip(*l, false);

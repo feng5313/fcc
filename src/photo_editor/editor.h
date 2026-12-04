@@ -325,8 +325,45 @@ struct Layer {
         // (#14524) 压感调制已改为硬度线性插值(渲染端统一, 见bucketEdgeDabs/
         // paintEdgeDabs): prSz/prOp字段**废弃保留**仅为旧档序列化兼容, 渲染不读
         bool prSz = true, prOp = false;
+
+        // ── (#3039 #3037 #15372) SVG 语义旁路: SVG 导入原值透传进编辑层,
+        // .fcc 持久化 = FcpVectorStyle A4 段(12-25) + D token(源元素原文,
+        // 与看图链 svgCacheViewerLayers 同格式); fcc 自绘曲线 svg=0(旁路无效)。
+        // 渲染近似(主模型口径不变), 导出重生成通道无损还原; 锚点编辑置脏
+        // (svgBypassDirty 清 srcXml, X13)。字段与 fcp::FcpVectorStyle 逐一对应。 ──
+        int   svg = 0;                    // 1=SVG来源(旁路字段有效)
+        int   sibling = 0;                // 与前一条同源(shape填充+描边拆分, srcXml在首条)
+        int   fillRule = 0;               // 0=nonzero 1=evenodd
+        int   cap = 0;                    // stroke-linecap: 0=butt 1=round 2=square
+        int   join = 0;                   // stroke-linejoin: 0=miter 1=round 2=bevel
+        float miter = 4.f;                // stroke-miterlimit
+        int   paintOrder = 0;             // nanosvg 3×2bit编码(0=fill,1=markers,2=stroke)
+        int   spread = 0;                 // gradient spreadMethod: 0=pad 1=reflect 2=repeat
+        float fx = -1e30f, fy = -1e30f;   // 径向焦点(画布归一化; 哨兵=无=圆心)
+        static const int kMaxStops = 16;  // 同 fcp::FcpVectorStyle::kMaxStops
+        int   nstops = 0;                 // 填充渐变stop数(首尾=gc1/gc2)
+        float stopPos[kMaxStops] = {};
+        uint8_t stopCol[4 * kMaxStops] = {};
+        int   snstops = 0;                // 描边渐变stop数(0=描边非渐变)
+        float sstopPos[kMaxStops] = {};
+        uint8_t sstopCol[4 * kMaxStops] = {};
+        float sgx[4] = {0.f,0.f,1.f,1.f}; // 描边渐变端点(归一化 x0,y0,x1,y1)
+        int   smode = 0;                  // 描边渐变模式: 0=线性 1=径向
+        int   dashCount = 0;              // stroke-dasharray段数(0=实线, ≤8)
+        float dashOff = 0.f;              // stroke-dashoffset(非负, 负值已周期归一)
+        float dash[8] = {};
+        std::string srcXml;               // D token源元素原文(空=无/已置脏)
     };
     std::vector<VectorStyle> curveStyles;     // 与curveAnchors一一对应
+    // (#3039 X13) SVG旁路置脏: 该曲线锚点被编辑 → D token原文失效(清空),
+    // .fcc 不再持久化过期原文(重载后原文与锚点不符), 导出重生成走 CR→C;
+    // 未编辑曲线保留原文(旁路逐字节还原通道的载体)。幂等(已空无操作)。
+    void svgBypassDirty(int ci) {
+        if (ci >= 0 && ci < (int)curveStyles.size()) {
+            auto& st = curveStyles[ci];
+            if (st.svg && !st.srcXml.empty()) st.srcXml.clear();
+        }
+    }
     // 每条曲线是否非闭合(与curveAnchors一一对应, Alt画线): 只描边不填充,
     // 且不参与限制范围(不进eraseMask) — 风主令#13998
     std::vector<char> curveOpen;

@@ -4725,8 +4725,9 @@ static void editorRestoreLayerCurveAnchors(Layer* l, const std::string& layerTag
         std::vector<char> parsedRect, parsedInv, parsedOpen;
         std::vector<std::vector<float>> parsedPress;   // (#14519) 锚点压力
         std::vector<std::string> parsedToks;   // A2: 内嵌样式token
+        std::vector<std::string> parsedSvgSrc;   // (#3039) D: SVG源元素旁路token
         fcp::parseFccCurvesAttr(curvesStr, parsedAnchors, parsedRect, parsedInv,
-                                &parsedOpen, &parsedToks, &parsedPress);
+                                &parsedOpen, &parsedToks, &parsedPress, &parsedSvgSrc);
         for (size_t pi = 0; pi < parsedAnchors.size(); pi++) {
             std::vector<Layer::CurvePt> pts;
             pts.reserve(parsedAnchors[pi].size());
@@ -4761,6 +4762,25 @@ static void editorRestoreLayerCurveAnchors(Layer* l, const std::string& layerTag
             st.gradMode = fv.mode;   // (#2858) 渐变模式
             st.prSz = fv.prSz != 0;   // (#14519) 压感调制
             st.prOp = fv.prOp != 0;
+            // (#3039) SVG旁路A4段还原(.fcc持久化载体, 与保存侧/看图链同构):
+            // fv.svg=0(非SVG来源)时以下字段为默认值, 透传无害
+            st.svg = fv.svg;
+            st.sibling = fv.sibling;
+            st.fillRule = fv.fillRule; st.cap = fv.cap; st.join = fv.join;
+            st.paintOrder = fv.paintOrder; st.spread = fv.spread; st.miter = fv.miter;
+            st.fx = fv.fx; st.fy = fv.fy;
+            st.nstops = fv.nstops;
+            memcpy(st.stopPos, fv.stopPos, sizeof st.stopPos);
+            memcpy(st.stopCol, fv.stopCol, sizeof st.stopCol);
+            st.snstops = fv.snstops;
+            memcpy(st.sstopPos, fv.sstopPos, sizeof st.sstopPos);
+            memcpy(st.sstopCol, fv.sstopCol, sizeof st.sstopCol);
+            memcpy(st.sgx, fv.sgx, sizeof st.sgx);
+            st.smode = fv.smode;
+            st.dashCount = fv.dashCount; st.dashOff = fv.dashOff;
+            memcpy(st.dash, fv.dash, sizeof st.dash);
+            if (pi < parsedSvgSrc.size() && !parsedSvgSrc[pi].empty())
+                fcp::decodeSvgSrcToken(parsedSvgSrc[pi], st.srcXml);
             l->curveStyles.push_back(st);
         }
     }
@@ -5052,7 +5072,33 @@ static uint64_t svgStackSignature(EditorContext& ctx) {
     mix((uint64_t)ctx.canvasW << 32 | (uint64_t)ctx.canvasH);
     for (auto& l : ctx.layers) {
         if (!l) { mix(0); continue; }
-        if (l->isVectorLayer || l->isCurveLayer) mix(layerVectorSignature(*l));
+        if (l->isVectorLayer || l->isCurveLayer) {
+            mix(layerVectorSignature(*l));
+            // (#3039) SVG旁路字段入签名: A4字段/D token原文(srcXml)变更
+            // (含锚点编辑置_dirty清空、渐变面板/旁路参数修改) → 签名变化
+            // → 不再走"未编辑原文直出"通道(逐字节对等仅限真正未编辑)
+            for (size_t ci = 0; ci < l->curveStyles.size(); ci++) {
+                const auto& s = l->curveStyles[ci];
+                if (!s.svg) continue;
+                mix((uint64_t)0x3039);
+                mix((uint64_t)s.sibling); mix((uint64_t)s.fillRule);
+                mix((uint64_t)s.cap); mix((uint64_t)s.join);
+                mix((uint64_t)s.paintOrder); mix((uint64_t)s.spread);
+                mixF(s.miter); mixF(s.dashOff); mix((uint64_t)s.dashCount);
+                for (int i = 0; i < s.dashCount; i++) mixF(s.dash[i]);
+                mix((uint64_t)s.nstops); mix((uint64_t)s.snstops);
+                for (int i = 0; i < s.nstops; i++) mixF(s.stopPos[i]);
+                for (int i = 0; i < s.nstops * 4; i++) mix(s.stopCol[i]);
+                for (int i = 0; i < s.snstops; i++) mixF(s.sstopPos[i]);
+                for (int i = 0; i < s.snstops * 4; i++) mix(s.sstopCol[i]);
+                mixF(s.fx); mixF(s.fy);
+                for (int i = 0; i < 4; i++) mixF(s.sgx[i]);
+                mix((uint64_t)s.smode);
+                mix((uint64_t)s.srcXml.size());
+                for (size_t k = 0; k < s.srcXml.size(); k++)
+                    mix((uint64_t)(unsigned char)s.srcXml[k]);
+            }
+        }
         if (!l->pixels.empty()) {
             mix((uint64_t)l->pixels.size());
             for (size_t i = 0; i + 8 <= l->pixels.size(); i += 8) {
@@ -5116,6 +5162,35 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
         st.gradMode = c.fillMode;               // 0=线性 1=径向
         st.gx1 = (float)(c.gx0 / iw); st.gy1 = (float)(c.gy0 / ih);
         st.gx2 = (float)(c.gx1 / iw); st.gy2 = (float)(c.gy1 / ih);
+        // (#3039) SVG语义旁路全量透传(A4段+D token): 与看图链 svgCacheViewerLayers
+        // 同口径 → .fcc 持久化与导出重生成还原共用; 焦点/描边渐变端点归一化同锚点
+        st.svg = 1;
+        st.sibling = c.siblingOfPrev ? 1 : 0;
+        st.fillRule = c.fillRule; st.cap = c.cap; st.join = c.join;
+        st.miter = c.miter; st.paintOrder = c.paintOrder; st.spread = c.spread;
+        st.fx = (c.fx <= -1e29f) ? -1e30f : c.fx / iw;   // 哨兵保持哨兵(归一化不破坏判定)
+        st.fy = (c.fy <= -1e29f) ? -1e30f : c.fy / ih;
+        int nst = (int)c.fillStops.size();
+        if (nst > Layer::VectorStyle::kMaxStops) nst = Layer::VectorStyle::kMaxStops;
+        st.nstops = nst;
+        for (int i = 0; i < nst; i++) {
+            st.stopPos[i] = c.fillStops[i].off;
+            memcpy(st.stopCol + i * 4, c.fillStops[i].col, 4);
+        }
+        int snst = (int)c.strokeStops.size();
+        if (snst > Layer::VectorStyle::kMaxStops) snst = Layer::VectorStyle::kMaxStops;
+        st.snstops = snst;
+        for (int i = 0; i < snst; i++) {
+            st.sstopPos[i] = c.strokeStops[i].off;
+            memcpy(st.sstopCol + i * 4, c.strokeStops[i].col, 4);
+        }
+        st.sgx[0] = (float)(c.sgx[0] / iw); st.sgx[1] = (float)(c.sgx[1] / ih);
+        st.sgx[2] = (float)(c.sgx[2] / iw); st.sgx[3] = (float)(c.sgx[3] / ih);
+        st.smode = c.smode;
+        st.dashCount = (int)c.dash.size() > 8 ? 8 : (int)c.dash.size();
+        for (int i = 0; i < st.dashCount; i++) st.dash[i] = c.dash[i];
+        st.dashOff = c.dashOff;
+        st.srcXml = c.srcXml;
         styles.push_back(st);
     }
     if (anchors.empty()) return false;
@@ -7240,11 +7315,36 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
                 fv.mode = st.gradMode;   // (#2858) 渐变模式
                 fv.prSz = st.prSz ? 1 : 0;   // (#14519) 压感调制
                 fv.prOp = st.prOp ? 1 : 0;
+                // (#3039) SVG旁路A4段对齐(FcpVectorStyle 12-25): 编辑层→.fcc
+                // 持久化载体定稿, 与看图链 svgCacheViewerLayers 同格式
+                fv.svg = st.svg;
+                fv.sibling = st.sibling;
+                fv.fillRule = st.fillRule; fv.cap = st.cap; fv.join = st.join;
+                fv.paintOrder = st.paintOrder; fv.spread = st.spread; fv.miter = st.miter;
+                fv.fx = st.fx; fv.fy = st.fy;
+                fv.nstops = st.nstops < fcp::FcpVectorStyle::kMaxStops ? st.nstops
+                                                                       : fcp::FcpVectorStyle::kMaxStops;
+                memcpy(fv.stopPos, st.stopPos, sizeof fv.stopPos);
+                memcpy(fv.stopCol, st.stopCol, sizeof fv.stopCol);
+                fv.snstops = st.snstops < fcp::FcpVectorStyle::kMaxStops ? st.snstops
+                                                                         : fcp::FcpVectorStyle::kMaxStops;
+                memcpy(fv.sstopPos, st.sstopPos, sizeof fv.sstopPos);
+                memcpy(fv.sstopCol, st.sstopCol, sizeof fv.sstopCol);
+                memcpy(fv.sgx, st.sgx, sizeof fv.sgx);
+                fv.smode = st.smode;
+                fv.dashCount = st.dashCount; fv.dashOff = st.dashOff;
+                memcpy(fv.dash, st.dash, sizeof fv.dash);
             }
             // fcc_vstyle位置配对漂移); token无逗号→旧版解析器静默跳过零破坏;
             // vstyle属性继续双写(旧版位置配对保持正确, 旧版重存亦不丢样式)
-            if (!l->curveAnchors[ci].empty())
+            if (!l->curveAnchors[ci].empty()) {
                 cd += ";" + fcp::encodeVStyleToken(fv);
+                // (#3039) D token: SVG源元素原文持久化(未编辑旁路; 锚点编辑
+                // 置_dirty即清空, 见 Layer::svgBypassDirty) — 与看图链同格式
+                if (ci < l->curveStyles.size() && l->curveStyles[ci].svg &&
+                    !l->curveStyles[ci].srcXml.empty())
+                    cd += ";" + fcp::encodeSvgSrcToken(l->curveStyles[ci].srcXml);
+            }
             if (ci + 1 < l->curveAnchors.size()) cd += "|";
             if (ci > 0) vs += "|";
             vs += fcp::formatFccVStyle(fv);
@@ -8601,6 +8701,36 @@ static std::string editorBuildSvgDocument() {
                     if (same) {
                         attrs += " fill=\"" + svgHex(st.gc1) + "\"";
                         if (st.gc1[3] < 255) attrs += " fill-opacity=\"" + svgNum(st.gc1[3]/255.f) + "\"";
+                    } else if (st.svg && st.nstops >= 2) {
+                        // (#3039) SVG来源: A4旁路stop表全量还原(>2 stop色相转折
+                        // 保真, =2与gc1/gc2等价); 径向焦点/spreadMethod一并还原
+                        float ax = st.gx1*cw, ay = st.gy1*ch, bx = st.gx2*cw, by = st.gy2*ch;
+                        std::string id = "g" + std::to_string(++gid);
+                        std::string stops;
+                        for (int i = 0; i < st.nstops && i < Layer::VectorStyle::kMaxStops; i++) {
+                            char sb[112];
+                            snprintf(sb, sizeof sb,
+                                     "<stop offset=\"%.4g\" stop-color=\"#%02X%02X%02X\" stop-opacity=\"%.3f\"/>",
+                                     st.stopPos[i], st.stopCol[i*4], st.stopCol[i*4+1],
+                                     st.stopCol[i*4+2], st.stopCol[i*4+3] / 255.0);
+                            stops += sb;
+                        }
+                        std::string spreadAttr;
+                        if (st.spread == 1) spreadAttr = " spreadMethod=\"reflect\"";
+                        else if (st.spread == 2) spreadAttr = " spreadMethod=\"repeat\"";
+                        if (st.gradMode == 1) {
+                            float r = std::sqrt((bx-ax)*(bx-ax) + (by-ay)*(by-ay));
+                            defs += "    <radialGradient id=\"" + id + "\" gradientUnits=\"userSpaceOnUse\" cx="
+                                  + svgNum(ax) + " cy=" + svgNum(ay) + " r=" + svgNum(r > 0.01f ? r : 1.f);
+                            if (st.fx > -1e29f)   // (#3039) 径向焦点旁路还原(哨兵=无)
+                                defs += " fx=" + svgNum(st.fx*cw) + " fy=" + svgNum(st.fy*ch);
+                            defs += spreadAttr + ">" + stops + "</radialGradient>\n";
+                        } else {   // 角度渐变无SVG对应 → 线性端点近似(stop表仍全量)
+                            defs += "    <linearGradient id=\"" + id + "\" gradientUnits=\"userSpaceOnUse\" x1="
+                                  + svgNum(ax) + " y1=" + svgNum(ay) + " x2=" + svgNum(bx) + " y2=" + svgNum(by)
+                                  + spreadAttr + ">" + stops + "</linearGradient>\n";
+                        }
+                        attrs += " fill=\"url(#" + id + ")\"";
                     } else {
                         float ax = st.gx1*cw, ay = st.gy1*ch, bx = st.gx2*cw, by = st.gy2*ch;
                         std::string id = "g" + std::to_string(++gid);
@@ -8626,9 +8756,77 @@ static std::string editorBuildSvgDocument() {
                     attrs += " fill=\"none\"";
                 }
                 if (stroke) {
-                    attrs += " stroke=\"" + svgHex(st.color) + "\" stroke-width=\"" + svgNum(st.size) + "\"";
+                    // (#3039) SVG来源且描边渐变(snstops>0): stops表+端点(sgx)还原,
+                    // 替换单色近似; fcc自绘曲线保持单色
+                    if (st.svg && st.snstops > 0) {
+                        float sAx = st.sgx[0]*cw, sAy = st.sgx[1]*ch;
+                        float sBx = st.sgx[2]*cw, sBy = st.sgx[3]*ch;
+                        std::string sid = "g" + std::to_string(++gid);
+                        std::string sstops;
+                        for (int i = 0; i < st.snstops && i < Layer::VectorStyle::kMaxStops; i++) {
+                            char sb[112];
+                            snprintf(sb, sizeof sb,
+                                     "<stop offset=\"%.4g\" stop-color=\"#%02X%02X%02X\" stop-opacity=\"%.3f\"/>",
+                                     st.sstopPos[i], st.sstopCol[i*4], st.sstopCol[i*4+1],
+                                     st.sstopCol[i*4+2], st.sstopCol[i*4+3] / 255.0);
+                            sstops += sb;
+                        }
+                        if (st.smode == 1) {
+                            float r = std::sqrt((sBx-sAx)*(sBx-sAx) + (sBy-sAy)*(sBy-sAy));
+                            defs += "    <radialGradient id=\"" + sid + "\" gradientUnits=\"userSpaceOnUse\" cx="
+                                  + svgNum(sAx) + " cy=" + svgNum(sAy) + " r=" + svgNum(r > 0.01f ? r : 1.f)
+                                  + ">" + sstops + "</radialGradient>\n";
+                        } else {
+                            defs += "    <linearGradient id=\"" + sid + "\" gradientUnits=\"userSpaceOnUse\" x1="
+                                  + svgNum(sAx) + " y1=" + svgNum(sAy) + " x2=" + svgNum(sBx) + " y2=" + svgNum(sBy)
+                                  + ">" + sstops + "</linearGradient>\n";
+                        }
+                        attrs += " stroke=\"url(#" + sid + ")\"";
+                    } else {
+                        attrs += " stroke=\"" + svgHex(st.color) + "\"";
+                    }
+                    attrs += " stroke-width=\"" + svgNum(st.size) + "\"";
                     if (st.opacity < 1.f) attrs += " stroke-opacity=\"" + svgNum(st.opacity) + "\"";
-                    attrs += " stroke-linecap=\"round\" stroke-linejoin=\"round\"";
+                    if (st.svg) {
+                        // (#3039) cap/join/miter/dash 原值还原(SVG来源); fcc自绘
+                        // 曲线保持 round 固定口径(边线=dab画笔模型)
+                        static const char* kCapName[3] = {"butt", "round", "square"};
+                        static const char* kJoinName[3] = {"miter", "round", "bevel"};
+                        int capI = st.cap < 0 || st.cap > 2 ? 1 : st.cap;
+                        int joinI = st.join < 0 || st.join > 2 ? 1 : st.join;
+                        attrs += std::string(" stroke-linecap=\"") + kCapName[capI] + "\"";
+                        attrs += std::string(" stroke-linejoin=\"") + kJoinName[joinI] + "\"";
+                        if (joinI == 0 && std::abs(st.miter - 4.f) > 0.001f)
+                            attrs += " stroke-miterlimit=\"" + svgNum(st.miter) + "\"";
+                        if (st.dashCount > 0) {
+                            std::string da;
+                            for (int i = 0; i < st.dashCount && i < 8; i++)
+                                da += (i ? " " : "") + svgNum(st.dash[i]);
+                            attrs += " stroke-dasharray=\"" + da + "\"";
+                            if (st.dashOff > 0.001f)
+                                attrs += " stroke-dashoffset=\"" + svgNum(st.dashOff) + "\"";
+                        }
+                    } else {
+                        attrs += " stroke-linecap=\"round\" stroke-linejoin=\"round\"";
+                    }
+                }
+                // (#3039) SVG来源: fill-rule/paint-order 旁路还原
+                if (st.svg && st.fillRule == 1 && fill)
+                    attrs += " fill-rule=\"evenodd\"";
+                // nanosvg默认paint-order编码(F,S,M)=0|2<<2|1<<4=24, 非默认才输出
+                if (st.svg && st.paintOrder != 24 && (fill || stroke)) {
+                    // nanosvg 3×2bit: 低位字段最先画; SVG paint-order=先列先画。
+                    // fill+stroke拆分对(sibling)的次序=fill条在先(近似默认序),
+                    // 属性值仍无损还原在首条上
+                    static const char* kPoName[3] = {"fill", "markers", "stroke"};
+                    std::string po;
+                    for (int shift = 0; shift <= 4; shift += 2) {
+                        int f = (st.paintOrder >> shift) & 3;
+                        if (f > 2) f = 0;
+                        if (!po.empty()) po += " ";
+                        po += kPoName[f];
+                    }
+                    attrs += " paint-order=\"" + po + "\"";
                 }
                 items.push_back({attrs, d});
             }
@@ -8691,22 +8889,31 @@ static std::string editorBuildSvgDocument() {
                 v->insert(v->end(), (const uint8_t*)data, (const uint8_t*)data + size);
             }, &png, l->w, l->h, 4, l->pixels.data(), l->w * 4);
             if (!png.empty()) {
-                // (#3037 X10) 翻转保真: scaleX/scaleY 负值=镜像(旧版 abs() 丢失)。
-                // flip → g transform(平移到镜像轴+scale(-1)), image 置于局部原点。
+                // (#3037 X10) 翻转保真 + (#3039) 旋转保真: 旋转/翻转 → g transform
+                // 变换链 T(off+c)·R·S·T(-c)(与 canvasToLayerLocal/渲染 MVP 同数学,
+                // 绕图层中心旋转, 翻转并入 scale), image 置于局部原点原生尺寸;
+                // 无变换(仅正缩放)保持 x/y=offset + width/height=缩放后尺寸(旧口径)
                 bool fx = l->scaleX < 0.f, fy = l->scaleY < 0.f;
+                bool rot = std::abs(l->rotation) > 0.01f;
                 float wpx = (float)l->w * std::abs(l->scaleX), hpx = (float)l->h * std::abs(l->scaleY);
                 std::string imgAttrs;
-                if (fx || fy) {
-                    imgAttrs += " transform=\"translate(" + svgNum(l->offsetX + (fx ? wpx : 0.f)) + "," +
-                                svgNum(l->offsetY + (fy ? hpx : 0.f)) + ") scale(" +
-                                (fx ? "-1" : "1") + "," + (fy ? "-1" : "1") + ")\"";
-                    imgAttrs += " x=\"0\" y=\"0\"";
+                if (rot || fx || fy) {
+                    float cX = l->w * 0.5f, cY = l->h * 0.5f;
+                    imgAttrs += " transform=\"translate(" + svgNum(l->offsetX + cX) + "," +
+                                svgNum(l->offsetY + cY) + ")";
+                    if (rot) imgAttrs += " rotate(" + svgNum(l->rotation) + ")";
+                    if (fx || fy)
+                        imgAttrs += " scale(" + std::string(fx ? "-1" : "1") + "," +
+                                    std::string(fy ? "-1" : "1") + ")";
+                    imgAttrs += " translate(" + svgNum(-cX) + "," + svgNum(-cY) + ")\"";
+                    imgAttrs += " x=\"0\" y=\"0\" width=\"" + svgNum((float)l->w) +
+                                "\" height=\"" + svgNum((float)l->h) + "\"";
                 } else {
                     imgAttrs += " x=\"" + svgNum(l->offsetX) + "\" y=\"" + svgNum(l->offsetY) + "\"";
+                    imgAttrs += " width=\"" + svgNum(wpx) + "\" height=\"" + svgNum(hpx) + "\"";
                 }
                 body += "  <image" + imgAttrs +
-                        " width=\"" + svgNum(wpx) + "\" height=\"" + svgNum(hpx) +
-                        "\" opacity=\"" + svgNum(l->opacity) +
+                        " opacity=\"" + svgNum(l->opacity) +
                         "\" href=\"data:image/png;base64," + svgBase64(png) + "\"/>\n";
             }
         }

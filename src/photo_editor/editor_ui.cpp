@@ -10437,6 +10437,9 @@ static void handleCanvasInteraction(){
                         }
                     }
                     if(changed){
+                        // (#3039 X13) SVG旁路置_dirty: 锚点被编辑(拖拽/变形/
+                        // D删点/A加点经overlay回写) → D token原文失效
+                        cl->svgBypassDirty(ci);
                         // (#2735任务4) Ctrl按下: 锚点变形纯GPU同步变换所有选中
                         // 非锁定像素图层的线框范围内像素内容(拖控制点=逐像素MLS,
                         // 线框移动/旋转/缩放=全锚点相似快路径; 单pass shader)
@@ -11971,6 +11974,7 @@ int editorSeverCurveAtAnchor(int curveIdx, int anchorIdx){
         for(int k=0;k<=n;k++)rotated.push_back(pts[(size_t)((anchorIdx+k)%n)]);
         pts=std::move(rotated);
         host->curveOpen[hostCi]=1;
+        host->svgBypassDirty(hostCi);   // (#3039) 锚点重排=编辑 → 旁路置_dirty
         host->texDirty=true;
         host->maskTexDirty=true;
         host->invalidateMaskDirtyRect();
@@ -11995,6 +11999,8 @@ int editorSeverCurveAtAnchor(int curveIdx, int anchorIdx){
     host->curveInverted.insert(host->curveInverted.begin()+hostCi+1,invert);
     host->curveOpen.insert(host->curveOpen.begin()+hostCi+1,1);
     host->curveStyles.insert(host->curveStyles.begin()+hostCi+1,vst);
+    host->svgBypassDirty(hostCi);   // (#3039) 拆段=编辑 → 两段旁路均置_dirty
+    host->svgBypassDirty(hostCi+1);
     host->texDirty=true;
     host->maskTexDirty=true;
     host->invalidateMaskDirtyRect();
@@ -12204,7 +12210,7 @@ int editorMergeControlPoints(int srcCurve, int srcAnchor, int dstCurve,
         l->invalidateMaskDirtyRect();
         l->markFullChange();
     };
-    if (!srcDeleted) touchLayer(srcL);
+    if (!srcDeleted) { touchLayer(srcL); srcL->svgBypassDirty(srcCi); }   // (#3039) 锚点重排=编辑
     if (cross && !dstDeleted && dstL != srcL) touchLayer(dstL);
     ctx.markDirty();
     // (#2778风主令) 线框变化完全更新关联像素图层的调光调色/滤镜/美颜
@@ -12344,6 +12350,7 @@ bool editorApplyCurveMergeResult(const std::vector<BezierCurve>& before,
             lc.push_back({a.x,a.y,pressOf(a.x,a.y)});
         if(hostCi<(int)host->curveIsRect.size())host->curveIsRect[hostCi]=hostNew->isRect;
         if(hostCi<(int)host->curveInverted.size())host->curveInverted[hostCi]=hostNew->inverted;
+        host->svgBypassDirty(hostCi);   // (#3039) 布尔并集=锚点编辑 → 旁路置_dirty
     }
     // 2. absorbed匹配的层/曲线删除(单有效曲线层删层+调色关联转移宿主=继承关联;
     //    多曲线层删对应曲线)。宿主层曲线不在absorbed(登记排除)不受影响。
