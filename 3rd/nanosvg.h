@@ -534,7 +534,12 @@ static void nsvg__xformMultiply(float* t, float* s)
 static void nsvg__xformInverse(float* inv, float* t)
 {
 	double invdet, det = (double)t[0] * t[3] - (double)t[2] * t[1];
-	if (det > -1e-6 && det < 1e-6) {
+	// (#3043) 原 |det|<1e-6 固定阈值是尺度相关误判: 渐变 xform 两次求逆后
+	// user→param 矩阵缩放=1/r, 半径/轴长>1000px 时 det=(1/r)^2<1e-6 被当奇异
+	// → inv 不写(调用方初始化值)且源被改写单位阵 → 导入退化 g0=(0,0)g1=(1,0)
+	// (bbox 超规范值 r=3200 / 4096 画布全宽渐变均实测触发)。改 1e-20 只拒
+	// 真奇异(零/近零缩放), 覆盖至 1e-10 逐轴缩放; 奇异分支保持上游源复位行为。
+	if (det > -1e-20 && det < 1e-20) {
 		nsvg__xformIdentity(t);
 		return;
 	}
