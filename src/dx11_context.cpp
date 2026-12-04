@@ -1637,32 +1637,58 @@ static void nvDxCacheSweepBeforeDevice() {
     double t0 = platformGetTime();
     static const DWORD kMaxSmall = 256 * 1024;   // ≤此值=per-app设备创建blob
     static const ULONGLONG kMaxOwnContainer = 512ull * 1024 * 1024;  // (#2819)
-    int del = 0, skip = 0, kept = 0, pruned = 0;
-    ULONGLONG prunedBytes = 0;
+
+    // (#3048) 容器族聚合: 新驱动把同一大容器的数据拆成多卷存储(文件名=
+    // 15hex容器ID+末1hex卷号, 各卷≤512MB; 实测408da9cd+b615c83族的
+    // a/b/c/d/e共5卷) — 旧"单文件>512MB才删"被拆卷绕过 → 容器族随
+    // shader版本演进无限追加膨胀(实测4卷=1.5GB), D3D11CreateDevice在
+    // 驱动内加载全部容器 → 设备创建430ms→~1s, WARP→DX11→特效→天空
+    // 出图链全延迟(同#2819根因形态)。修: 族=前15hex相同的容器卷集合,
+    // 族总量超限(或未拆卷单文件超限) → 整族进入删除候选。内容确认
+    // 放宽为"族内任一卷含本映像名" — 拆卷后通常仅首卷头部含映像名,
+    // 逐卷各自确认会漏删残卷。
+    struct SweepEntry { std::wstring path; ULONGLONG sz; };
+    std::vector<SweepEntry> smalls, bigs;          // bigs下标即族成员引用
+    std::map<std::string, std::vector<size_t>> fam;  // 族键(前16hex)→卷索引
     do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { ++skip; continue; }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         const ULONGLONG sz = ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-        const bool big = sz > kMaxSmall;  // >256KB = 驱动 shader/PSO 容器
-        if (big && sz <= kMaxOwnContainer) { ++kept; continue; }  // 热缓存: 不读不删
         std::wstring p = dir + L"\\" + fd.cFileName;
-        // 内容须含本映像名(只动本应用条目), 大小写不敏感; 大容器只读头部
+        if (sz <= kMaxSmall) {   // per-app设备创建blob: 保持逐文件处理
+            smalls.push_back(SweepEntry{ std::move(p), sz });
+            continue;
+        }
+        std::string key;         // 容器卷: 族键=文件名前15字符(小写, 容器ID)
+        for (int i = 0; fd.cFileName[i] && i < 15; ++i)
+            key.push_back((char)tolower((unsigned char)fd.cFileName[i]));
+        fam[key].push_back(bigs.size());
+        bigs.push_back(SweepEntry{ std::move(p), sz });
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+
+    int del = 0, skip = 0, kept = 0, pruned = 0, prunedFam = 0;
+    ULONGLONG prunedBytes = 0;
+
+    // 头部256KB内容含本映像名(大小写不敏感) — 大容器只读头部
+    auto contentHasImgName = [&](const std::wstring& p) -> bool {
         HANDLE fh = CreateFileW(p.c_str(), GENERIC_READ,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (fh == INVALID_HANDLE_VALUE) { ++skip; continue; }
+        if (fh == INVALID_HANDLE_VALUE) return false;
         char buf[256 * 1024];
         DWORD got = 0;
         BOOL rd = ReadFile(fh, buf, sizeof(buf), &got, nullptr);
         CloseHandle(fh);
-        bool hit = false;
-        if (rd && got >= (DWORD)mlen) {
-            for (DWORD i = 0; i + mlen <= got && !hit; ++i) {
-                hit = true;
-                for (int k = 0; k < mlen; ++k)
-                    if (tolower((unsigned char)buf[i + k]) != imgName[k]) { hit = false; break; }
-            }
+        if (!rd || got < (DWORD)mlen) return false;
+        for (DWORD i = 0; i + mlen <= got; ++i) {
+            bool hit = true;
+            for (int k = 0; k < mlen; ++k)
+                if (tolower((unsigned char)buf[i + k]) != imgName[k]) { hit = false; break; }
+            if (hit) return true;
         }
-        if (!hit) { ++kept; continue; }                     // 他应用条目: 不动
+        return false;
+    };
+    auto tryDelete = [&](const std::wstring& p, ULONGLONG sz, bool big) {
         DWORD attr = GetFileAttributesW(p.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES &&
             (attr & FILE_ATTRIBUTE_READONLY))
@@ -1671,11 +1697,40 @@ static void nvDxCacheSweepBeforeDevice() {
             if (big) { ++pruned; prunedBytes += sz; }
             else ++del;
         } else ++skip;  // 他进程持有(在用) → 跳过
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    dbgPrint("[DX11] 启动清扫DXCache: per-app blob删=%d 超%dMB容器删=%d(%.1fMB) "
+    };
+
+    // per-app blob(≤256KB): 原逻辑 — 内容确认含本映像名才删
+    for (const auto& e : smalls) {
+        if (!contentHasImgName(e.path)) { ++kept; continue; }
+        tryDelete(e.path, e.sz, false);
+    }
+    // 容器族: 未超限=热缓存不读不删; 超限(族总量或单卷) → 族内任一卷
+    // 内容确认为本应用容器 → 整族删
+    for (const auto& kv : fam) {
+        ULONGLONG total = 0;
+        bool singleOver = false;
+        for (size_t i : kv.second) {
+            total += bigs[i].sz;
+            if (bigs[i].sz > kMaxOwnContainer) singleOver = true;
+        }
+        if (total <= kMaxOwnContainer && !singleOver) {
+            kept += (int)kv.second.size();
+            continue;
+        }
+        bool confirmed = false;
+        for (size_t i : kv.second) {
+            if (contentHasImgName(bigs[i].path)) { confirmed = true; break; }
+        }
+        if (!confirmed) {   // 他应用容器族: 不动
+            kept += (int)kv.second.size();
+            continue;
+        }
+        ++prunedFam;
+        for (size_t i : kv.second) tryDelete(bigs[i].path, bigs[i].sz, true);
+    }
+    dbgPrint("[DX11] 启动清扫DXCache: per-app blob删=%d 超%dMB容器删=%d族/%d卷(%.1fMB) "
              "skip=%d kept=%d %.1fms\n", del,
-             (int)(kMaxOwnContainer / (1024 * 1024)), pruned,
+             (int)(kMaxOwnContainer / (1024 * 1024)), prunedFam, pruned,
              (double)prunedBytes / (1024.0 * 1024.0), skip, kept,
              (platformGetTime() - t0) * 1000.0);
 }
