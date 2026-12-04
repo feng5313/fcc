@@ -4618,6 +4618,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                               weather::params().starIntensity > 0.05f;
           s_rmbSkyLastX = (float)cursorPos.x;
           s_rmbSkyLastY = (float)cursorPos.y;
+          // 接管必须同时登记按下时刻/按下点并复位主链释放分支的单击判定输入
+          // (同FBX orbit/VR pan/摆放旋转块): 旧行为只消费按下沿不登记 →
+          // 释放帧 pressDur=curTime-陈旧值(启动以来恒>0.3s)、moveDist=相对
+          // 陈旧按下点(可>阈值) → 天空区纯右键单击永不弹右键菜单(#3049)。
+          s_rmbDownTime = curTime;
+          s_rmbDownX = (float)cursorPos.x;
+          s_rmbDownY = (float)cursorPos.y;
+          s_rmbDraggingParticle = false;
+          s_rmbLongPressed = false;
+          s_dragInCurve = false;
+          s_rmbOnControlPoint = false;
+          s_rmbControlPointCurveIdx = -1;
+          s_rmbControlPointAnchorIdx = -1;
           // 消费按下沿: 主链不走控制点/柔体拖拽/曲线绘制启动分支
           s_rmbWasDown = true;
         }
