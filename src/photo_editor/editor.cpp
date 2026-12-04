@@ -5305,6 +5305,10 @@ bool ensureEditorInitialized() {
             ctx.animMode = false;   // 新文档非动画(防崩溃恢复残档串态)
             ctx.animFps = 12.0;
             ctx.animGlobalInterp = 0;
+            // (#3044) 信息栏分辨率=画布尺寸: 0字节文件无解码, viewer 的
+            // currentNatural 保持上一张图(如 embedded 出厂图4K)会误显旧值
+            g_viewer.currentNaturalW = kW;
+            g_viewer.currentNaturalH = kH;
             auto l = std::make_unique<Layer>(ctx.ensureUniqueName(_("背景"), -1),
                                              kW, kH);
             std::fill(l->pixels.begin(), l->pixels.end(), 0xFF);  // 纯白 RGBA
