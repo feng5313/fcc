@@ -979,11 +979,22 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         outDoc.layers.push_back(std::move(info));
     }
 
-    // metadata.json（可选）
-    int mIdx = zipFindFile(entries, "metadata.json");
-    if (mIdx >= 0) {
-        auto mb = zipExtractFile(data, size, entries[mIdx]);
-        outDoc.metadataJson.assign(mb.begin(), mb.end());
+    // 容器元数据条目(可选): ".fcc.json"(#15375 不兼容老数据, 无旧档回退)
+    {
+        int mIdx = zipFindFile(entries, kFcpMetaEntry);
+        if (mIdx >= 0) {
+            auto mb = zipExtractFile(data, size, entries[mIdx]);
+            outDoc.metadataJson.assign(mb.begin(), mb.end());
+        }
+    }
+
+    // (#3036) 撤销/重做历史条目(可选): ".fcc.history.json"
+    {
+        int hIdx = zipFindFile(entries, kFcpHistoryEntry);
+        if (hIdx >= 0) {
+            auto hb = zipExtractFile(data, size, entries[hIdx]);
+            outDoc.historyJson.assign(hb.begin(), hb.end());
+        }
     }
 
     // 用户元数据条目(可选, 零像素解码): metadata/manifest.json + metadata/data/N
@@ -1497,7 +1508,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                       const FcpAnimSettings* anim,
                       const std::vector<FcpMetadataItem>& metaItems,
                       float frameQuality,
-                      const FcpCanvasOrient* orient) {
+                      const FcpCanvasOrient* orient,
+                      const std::string& historyJson) {
     if (canvasW <= 0 || canvasH <= 0 || layers.empty()) return false;
 
     auto emit = [&](FcpOutEntry e) {
@@ -1851,14 +1863,22 @@ bool buildFcpEntries(int canvasW, int canvasH,
     }
     done++;
 
-    // 3. metadata.json（.fcc.json sidecar 内容；P7 恒含 format_version=
-    // 当前 FCP 容器版本，其余键含 meta_version/未知键原样保留）
+    // 3. 容器元数据条目 ".fcc.json"(sidecar 内容; P7 恒含 format_version=
+    // 当前 FCP 容器版本，其余键含 meta_version/未知键原样保留)
     if (!metaJson.empty()) {
         std::string stamped;
         compat::stampFcpMetadataFormatVersion(metaJson, stamped); // 失败原样透传
         FcpOutEntry e;
-        e.name = "metadata.json";
+        e.name = kFcpMetaEntry;
         e.data.assign(stamped.begin(), stamped.end());
+        emit(std::move(e));
+    }
+
+    // 3.1 (#3036) 撤销/重做历史条目 ".fcc.history.json"({ts,undo,redo}紧凑格式)
+    if (!historyJson.empty()) {
+        FcpOutEntry e;
+        e.name = kFcpHistoryEntry;
+        e.data.assign(historyJson.begin(), historyJson.end());
         emit(std::move(e));
     }
 
@@ -2065,17 +2085,17 @@ bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
                   const std::vector<FcpLayerInfo>& layers, const std::string& metaJson,
                   float webpQuality, const FcpAnimSettings* anim,
                   const std::vector<FcpMetadataItem>& metaItems, float frameQuality,
-                  const FcpCanvasOrient* orient) {
+                  const FcpCanvasOrient* orient, const std::string& historyJson) {
     FcpSaveCtx ctx;
     if (!buildFcpEntries(canvasW, canvasH, layers, metaJson,
                           fcpCollectEntry, &ctx, webpQuality, nullptr, nullptr, anim,
-                          metaItems, frameQuality, orient))
+                          metaItems, frameQuality, orient, historyJson))
         return false;
     return fcpWriteZipFile(path, ctx.entries);
 }
 
 // ============================================================================
-// 轻量读FCP内嵌metadata.json — 只读ZIP条目, 不解码任何图层像素
+// 轻量读FCP容器元数据条目(".fcc.json") — 只读ZIP条目, 不解码任何图层像素
 // (loadFcp全文档解码28层AVIF需秒级, 轻量场景不能承受)
 // ============================================================================
 std::string loadFcpMetadata(const std::string& path) {
@@ -2087,7 +2107,7 @@ std::string loadFcpMetadata(const std::string& path) {
     auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
     std::string mt(mtb.begin(), mtb.end());
     if (mt != kMimetype) return "";
-    int miIdx = zipFindFile(entries, "metadata.json");
+    int miIdx = zipFindFile(entries, kFcpMetaEntry);
     if (miIdx < 0) return "";
     auto mb = zipExtractFile(bytes.data(), bytes.size(), entries[miIdx]);
     return std::string(mb.begin(), mb.end());
@@ -2263,12 +2283,14 @@ bool viewerPageList(const std::string& path, std::vector<int>& outPages) {
     return !outPages.empty();
 }
 
-// 替换FCP内嵌metadata.json并重写文件 — 零像素解码, 其余条目原样保留
-// (看图模式"保存到文件元数据": 曲线/物理参数烘焙进fcp; STORED重写全部条目)
+// (#3036) 容器条目替换通用实现 — 零像素解码, 其余条目原样保留(STORED重写全部)
+// setEntries: 名→新文本(替换/插入); removeNames: 待删除条目名
 // P7 红线: 文件格式版本高于本版(stack.xml fcc_version > kFcpFormatVersion)
 // → 拒绝写入(只读保护 — 防止降级写丢未来版本数据), 返回 false。
-bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
-    if (metaJson.empty()) return false;
+static bool writeFcpZipEntries(
+    const std::string& path,
+    const std::vector<std::pair<std::string, std::string>>& setEntries,
+    const std::vector<std::string>& removeNames) {
     // 读原文件全部条目(mmap大文件零拷贝)
     MappedFile mapped;
     std::vector<uint8_t> fileBytes;
@@ -2286,8 +2308,8 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
     auto mtb = zipExtractFile(data, size, entries[mtIdx]);
     std::string mt(mtb.begin(), mtb.end());
     if (mt != kMimetype) return false;
-    // P7: 只读保护 — 未知更高版本文件禁止任何写路径（本函数是看图模式
-    // 元数据烘焙的唯一写入口；版本判定纯函数由 tests/compat 覆盖）
+    // P7: 只读保护 — 未知更高版本文件禁止任何写路径（本函数族是看图模式
+    // 元数据/历史烘焙的唯一写入口；版本判定纯函数由 tests/compat 覆盖）
     {
         int sIdx = zipFindFile(entries, "stack.xml");
         if (sIdx >= 0) {
@@ -2302,23 +2324,28 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
             }
         }
     }
-    // P7: metadata.json 恒含 format_version（其余键含 meta_version 原样保留）
-    std::string stamped;
-    compat::stampFcpMetadataFormatVersion(metaJson, stamped); // 失败原样透传
 
-    // 收集全部条目(解压后的原始字节), 替换/插入 metadata.json
+    // 收集全部条目(解压后的原始字节), 替换/插入/删除目标条目
     FcpSaveCtx ctx;
-    bool metaWritten = false;
     for (auto& e : entries) {
-        if (e.name == "metadata.json") {
-            FcpOutEntry ne;
-            ne.name = e.name;
-            ne.data.assign(stamped.begin(), stamped.end());
-            ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
-            ctx.entries.push_back(std::move(ne));
-            metaWritten = true;
-            continue;
+        bool replaced = false;
+        for (auto& kv : setEntries) {
+            if (e.name == kv.first) {
+                FcpOutEntry ne;
+                ne.name = e.name;
+                ne.data.assign(kv.second.begin(), kv.second.end());
+                ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
+                ctx.entries.push_back(std::move(ne));
+                replaced = true;
+                break;
+            }
         }
+        if (replaced) continue;
+        bool removed = false;
+        for (auto& rn : removeNames) {
+            if (e.name == rn) { removed = true; break; }
+        }
+        if (removed) continue;
         auto eb = zipExtractFile(data, size, e);
         if (eb.empty() && e.uncompressedSize > 0) return false;   // 条目损坏: 不破坏原文件
         FcpOutEntry ne;
@@ -2327,12 +2354,15 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
         ne.crc32_val = e.crc32_val;
         ctx.entries.push_back(std::move(ne));
     }
-    if (!metaWritten) {
-        FcpOutEntry ne;
-        ne.name = "metadata.json";
-        ne.data.assign(stamped.begin(), stamped.end());
-        ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
-        ctx.entries.push_back(std::move(ne));
+    // 尾部追加容器中不存在的待插入条目
+    for (auto& kv : setEntries) {
+        if (zipFindFile(entries, kv.first) < 0) {
+            FcpOutEntry ne;
+            ne.name = kv.first;
+            ne.data.assign(kv.second.begin(), kv.second.end());
+            ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
+            ctx.entries.push_back(std::move(ne));
+        }
     }
     // 先写临时文件再原子替换(防写失败破坏原文件)
     std::string tmpPath = path + ".tmpmeta";
@@ -2350,6 +2380,56 @@ bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
         }
     }
     return true;
+}
+
+// (#3036) 路径是否.fcc工程(大小写不敏感扩展名判定)
+bool isFccPath(const std::string& path) {
+    const char* kExt = ".fcc";
+    const size_t el = 4;
+    if (path.size() < el) return false;
+    const char* tail = path.c_str() + (path.size() - el);
+    return _stricmp(tail, kExt) == 0;
+}
+
+// 替换FCP容器元数据条目并重写文件 — 零像素解码, 其余条目原样保留
+// (看图模式"保存到文件元数据": 曲线/物理参数烘焙进fcp; STORED重写全部条目)
+// 写".fcc.json"条目并移除旧"metadata.json"条目; metaJson为空=删除元数据条目。
+bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
+    if (metaJson.empty()) {
+        // 空=删除条目(元数据全空; 旧档条目一并移除)
+        return writeFcpZipEntries(path, {},
+                                   {kFcpMetaEntry, kFcpMetaEntryLegacy});
+    }
+    // P7: 元数据条目恒含 format_version（其余键含 meta_version 原样保留）
+    std::string stamped;
+    compat::stampFcpMetadataFormatVersion(metaJson, stamped); // 失败原样透传
+    return writeFcpZipEntries(path,
+                              {{kFcpMetaEntry, stamped}},
+                              {kFcpMetaEntryLegacy});
+}
+
+// 轻量读FCP容器撤销/重做历史条目(".fcc.history.json")文本; 空串=无
+std::string loadFcpHistory(const std::string& path) {
+    std::vector<uint8_t> bytes;
+    if (!readFileBytesImpl(path, bytes) || bytes.empty()) return "";
+    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return "";
+    auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
+    std::string mt(mtb.begin(), mtb.end());
+    if (mt != kMimetype) return "";
+    int hIdx = zipFindFile(entries, kFcpHistoryEntry);
+    if (hIdx < 0) return "";
+    auto hb = zipExtractFile(bytes.data(), bytes.size(), entries[hIdx]);
+    return std::string(hb.begin(), hb.end());
+}
+
+// 替换/删除FCP容器撤销/重做历史条目并重写文件 — 零像素解码, 其余条目原样保留;
+// historyJson为空=删除条目(栈全空, 无历史)
+bool writeFcpHistory(const std::string& path, const std::string& historyJson) {
+    if (historyJson.empty())
+        return writeFcpZipEntries(path, {}, {kFcpHistoryEntry});
+    return writeFcpZipEntries(path, {{kFcpHistoryEntry, historyJson}}, {});
 }
 
 // ============================================================================
@@ -2447,9 +2527,12 @@ bool loadFcpFrameMetas(const std::string& path,
 }
 
 // ============================================================================
-// 元数据 sidecar 读取: {dir}/.fcc_cache/{name}.fcc.json
+// (#3036) 图片有效元数据JSON文本(元数据统一读入口)
+// 普通图片→{dir}/.fcc_cache/{name}.fcc.json sidecar;
+// .fcc文件→容器".fcc.json"条目(#15375 不兼容老数据: 不读遗留sidecar)。
+// 返回空串 = 无
 // ============================================================================
-std::string readSidecarFccJson(const std::string& imagePath) {
+static std::string readSidecarTextFile(const std::string& imagePath) {
     if (imagePath.empty()) return "";
     size_t pos = imagePath.find_last_of("\\/");
     std::string dir = (pos != std::string::npos) ? imagePath.substr(0, pos) : "";
@@ -2471,6 +2554,12 @@ std::string readSidecarFccJson(const std::string& imagePath) {
     if (!jf) return "";
     std::string content((std::istreambuf_iterator<char>(jf)), std::istreambuf_iterator<char>());
     return content;
+}
+
+std::string readEffectiveFccJson(const std::string& imagePath) {
+    if (imagePath.empty()) return "";
+    if (isFccPath(imagePath)) return loadFcpMetadata(imagePath);
+    return readSidecarTextFile(imagePath);
 }
 
 } // namespace fcp

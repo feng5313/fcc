@@ -38,6 +38,7 @@
 #include "../log.h"        // dbgPrint
 #include "../platform_time.h"  // platformGetTime(光标绘制时刻诊断)
 #include "../compat.h"     // kFcpFormatVersion(只读提示 tooltip)
+#include "../str_convert.h" // (#3036/#15374) fcc::utf8ToPath: 内部条目区mtime缓存
 #include "../clipboard_util.h" // 系统剪贴板(跨fcc进程图像复制/粘贴)
 #include "../platform_win32.h" // (#2952 R5) fccImeFollowTextEdit(画布文本直编 IME 驱动)
 
@@ -4890,6 +4891,8 @@ struct MetaListUiState {
     // "文本"/"文件"两个可折叠分类的展开态(添加时自动展开相应类别)
     bool textOpen = true;
     bool fileOpen = true;
+    // (#3036/#15374) .fcc内部元数据条目(".fcc.json"/".fcc.history.json")只读区展开态
+    bool internalOpen = false;
     int nextAutoName = 1;                   // 自动名计数(文本N)
 };
 static MetaListUiState s_fileMetaUi;    // 文件级"元数据"类别(renderInlinePanels)
@@ -5728,6 +5731,83 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
         }
         if(!anyFile) ImGui::TextDisabled("%s",_("无文件条目"));
         ImGui::Unindent(6.f);
+    }
+
+    // ── (#3036/#15374) .fcc内部元数据条目只读区 ──
+    // 容器内 ".fcc.json"(图片参数/线框/粒子特效等) 与 ".fcc.history.json"
+    // (撤销/重做历史)。只读可见(系统条目, 非用户元数据; 随编辑自动更新),
+    // 右键名称导出到文件。内容按工程文件 mtime 缓存刷新。
+    static constexpr size_t kIntPreviewCap = 65536;   // 预览上限(超出显示截断标记)
+    if (!ownerLayer && fcp::isFccPath(ctx.sourceImagePath)) {
+        static std::string s_intPath;              // 缓存所属工程路径
+        static long long s_intMtime = -1;          // 缓存刷新键(mtime)
+        static std::string s_intMeta, s_intHist;   // 条目文本(截断存)
+
+        long long mtimeNow = 0;
+        {
+            std::error_code ec;
+            auto t = std::filesystem::last_write_time(
+                fcc::utf8ToPath(ctx.sourceImagePath), ec);
+            if (!ec) mtimeNow = (long long)t.time_since_epoch().count();
+        }
+        if (ui.internalOpen && (ctx.sourceImagePath != s_intPath || mtimeNow != s_intMtime)) {
+            s_intPath = ctx.sourceImagePath;
+            s_intMtime = mtimeNow;
+            std::string m = fcp::loadFcpMetadata(ctx.sourceImagePath);
+            std::string h = fcp::loadFcpHistory(ctx.sourceImagePath);
+            s_intMeta.assign(m, 0, std::min<size_t>(m.size(), kIntPreviewCap));
+            s_intHist.assign(h, 0, std::min<size_t>(h.size(), kIntPreviewCap));
+        }
+
+        {
+            ImGuiTreeNodeFlags tf = ui.internalOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+            ui.internalOpen = ImGui::CollapsingHeader(_("内部条目 (.fcc.json/.fcc.history.json)"), tf);
+        }
+        if (ui.internalOpen) {
+            ImGui::Indent(6.f);
+            auto renderInternalEntry = [&](const char* entryName, const std::string& text,
+                                           bool isMetaEntry) {
+                ImGui::PushID(entryName);
+                char head[96];
+                snprintf(head, sizeof(head), "%s (%zu B)", entryName, text.size());
+                bool open = ImGui::CollapsingHeader(head, ImGuiTreeNodeFlags_DefaultOpen);
+                // 右键条目名导出到文件(构造临时条目复用导出通道; 完整文本重读)
+                if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                    fcp::FcpMetadataItem it;
+                    it.name = entryName;
+                    it.type = "text";
+                    std::string full = isMetaEntry ? fcp::loadFcpMetadata(ctx.sourceImagePath)
+                                                   : fcp::loadFcpHistory(ctx.sourceImagePath);
+                    it.data.assign(full.begin(), full.end());
+                    exportMetadataItemToFile(it);
+                }
+                if (ImGui::IsItemHovered())
+                    uiTip("%s", _("右键导出到文件(只读; 内部条目随编辑自动更新)"));
+                if (open) {
+                    ImGui::Indent(4.f);
+                    if (text.empty()) {
+                        ImGui::TextDisabled("%s", _("(无内容)"));
+                    } else {
+                        static char s_intBuf[kIntPreviewCap + 64];
+                        size_t n = std::min<size_t>(text.size(), kIntPreviewCap);
+                        memcpy(s_intBuf, text.data(), n);
+                        if (text.size() > kIntPreviewCap)
+                            snprintf(s_intBuf + n, 64, "\n...(共%zu B, 预览截断)", text.size());
+                        else
+                            s_intBuf[n] = 0;
+                        ImGui::InputTextMultiline("##intText", s_intBuf,
+                                                  sizeof(s_intBuf),
+                                                  ImVec2(-1, ImGui::GetTextLineHeight() * 6),
+                                                  ImGuiInputTextFlags_ReadOnly);
+                        ImGui::Unindent(4.f);
+                    }
+                }
+                ImGui::PopID();
+            };
+            renderInternalEntry(fcp::kFcpMetaEntry, s_intMeta, true);    // 图片参数/线框/粒子特效等
+            renderInternalEntry(fcp::kFcpHistoryEntry, s_intHist, false); // 撤销/重做历史
+            ImGui::Unindent(6.f);
+        }
     }
     ImGui::PopID();
 }

@@ -423,9 +423,11 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                              doc.formatVersion, compat::kFcpFormatVersion,
                              srcPathUtf8.c_str());
                 std::string outUtf8 = pathToUtf8(fs::path(outPathW));
-                // 元数据条目(文本/二进制/音频)随图层一并保留转码
+                // 元数据条目(文本/二进制/音频)随图层一并保留转码;
+                // (#3036) 撤销/重做历史条目随转码保留(容器内.fcc.history.json)
                 if (fcp::saveFcpFile(outUtf8, doc.canvasW, doc.canvasH, doc.layers,
-                                     doc.metadataJson, 95.f, nullptr, doc.metadataItems)) {
+                                     doc.metadataJson, 95.f, nullptr, doc.metadataItems,
+                                     -1.f, nullptr, doc.historyJson)) {
                     dbgPrint("[FCP转码] 图层保留转码成功: %zu层\n", doc.layers.size());
                     return true;
                 }
@@ -441,8 +443,8 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         layers[0].w = w;
         layers[0].h = h;
         layers[0].rgba.assign(rgba, rgba + (size_t)w * h * 4);
-        // 嵌入源图sidecar元数据(若存在)
-        std::string meta = fcp::readSidecarFccJson(srcPathUtf8);
+        // 嵌入源图sidecar元数据(若存在); (#3036) .fcc源→容器内部元数据
+        std::string meta = fcp::readEffectiveFccJson(srcPathUtf8);
         if (!fcp::saveFcpFile(pathToUtf8(fs::path(outPathW)), w, h, layers, meta)) {
             errMsg = "FCP 编码失败";
             return false;
@@ -1455,7 +1457,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
 
             cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)layers.size(), outW, outH);
 
-            std::string meta = fcp::readSidecarFccJson(srcPath);
+            std::string meta = fcp::readEffectiveFccJson(srcPath);   // (#3036) .fcc源→容器内部元数据
             std::string dstUtf8 = pathToUtf8(dstFs);
             if (!fcp::saveFcpFile(dstUtf8, outW, outH, layers, meta, 95.f, &anim)) {
                 cliPrint(_("错误: FCP动画编码失败\n"));

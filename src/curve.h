@@ -566,10 +566,16 @@ struct OverlayState {
   void load(const std::string &imagePath);
   void save(const std::string &imagePath) const;
   // 将当前图片的 curves/physics/rotation 写入图片文件元数据
+  // (.fcc→容器内部条目; jpg/png→内嵌元数据段)
   // 返回 true=成功, false=格式不支持或写入失败
   bool saveToMetadata(const std::string &imagePath) const;
-  // 内部方法: .fcc_cache/<filename>.fcc.json 持久化
+  // 内部方法: 普通图片 → .fcc_cache/<filename>.fcc.json sidecar;
+  // .fcc工程 → (#3036)容器内部条目".fcc.json"(图片参数/线框/粒子特效等),
+  // 历史随 historyDirty 写".fcc.history.json"条目
   void saveToJson(const std::string &imagePath) const;
+  // (#3036) .fcc工程持久化: 元数据→容器".fcc.json"条目(+历史条目按需)。
+  // 返回写入是否成功(save()尽力写忽略; saveToMetadata透传)
+  bool saveToJsonFccContainer(const std::string &imagePath) const;
   void loadFromJson(const std::string &imagePath);
   // (#2345) 全目录扫描异步化: 主线程每帧泵, 应用后台线程解析好的sidecar条目
   // (maps仍主线程独占=零竞态; 当前显示图数据在load()内同步, 其余图后到即落地)

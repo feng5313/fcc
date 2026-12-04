@@ -1795,9 +1795,11 @@ static std::string getFccCacheHistoryPath(const std::string &imagePath) {
   return cacheDir + "/" + fname + ".fcc.history.json";
 }
 
-// (#2558) history 文件是否存在于磁盘(用户编辑过的证据之一;
-// 出厂包不含 history → 无需 vfs 回退, 磁盘直查即可)
+// (#2558) history 是否存在(用户编辑过的证据之一; 出厂包不含 history → 无需 vfs 回退)
+// (#3036) .fcc工程: 容器".fcc.history.json"条目(#15375 不兼容老数据, 不查遗留文件)
 static bool historyFileExists(const std::string &imagePath) {
+  if (fcp::isFccPath(imagePath))
+    return !fcp::loadFcpHistory(imagePath).empty();
   std::error_code ec;
   return fs::exists(fs::u8path(getFccCacheHistoryPath(imagePath)), ec);
 }
@@ -1942,6 +1944,51 @@ void sidecarInvalidate(const std::string &path) {
   s_asnQueued.erase(sidecarKey(path));
 }
 
+// (#3036) .fcc容器元数据(".fcc.json"条目)解析缓存: key=规范化.fcc路径(与sidecar
+// 条目键空间不相交 — sidecar键总以".fcc.json"结尾), 失效=.fcc文件mtime/size变化
+// (vfsStat)或写入方显式失效(overlayInvalidateSidecarCache/.fcc路径)。
+// 返回nullptr=容器无元数据条目/解析失败(语义同旧"无sidecar")
+static std::shared_ptr<const json> fccContainerMetaAt(const std::string &fccPath) {
+  if (fccPath.empty()) return nullptr;
+  std::lock_guard<std::mutex> lk(g_sidecarMtx);
+  std::string key = sidecarKey(fccPath);
+  int64_t mt = 0, sz = 0;
+  bool st = fpk::vfsStat(fccPath, mt, sz);
+  auto it = g_sidecarCache.find(key);
+  if (it != g_sidecarCache.end()) {
+    if (st && it->second.mtime == mt && it->second.size == sz) {
+      it->second.tick = ++g_sidecarTick;
+      return it->second.obj;
+    }
+    g_sidecarBytes -= it->second.bytes;
+    g_sidecarCache.erase(it);
+  }
+  std::string text = fcp::loadFcpMetadata(fccPath);
+  if (text.empty()) return nullptr;
+  SidecarEnt e;
+  std::vector<uint8_t> bytes(text.begin(), text.end());
+  e.obj = std::make_shared<const json>(loadJsonBytes(bytes, true));
+  if (st) {   // 可校验才驻留缓存(同sidecarJsonAt口径)
+    e.mtime = mt; e.size = sz; e.bytes = bytes.size(); e.tick = ++g_sidecarTick;
+    g_sidecarBytes += e.bytes;
+    auto res = e.obj;
+    g_sidecarCache.emplace(std::move(key), std::move(e));
+    sidecarEvictLocked();
+    return res;
+  }
+  return e.obj;
+}
+
+// (#3036) .fcc容器的元数据缓存失效(写入方落盘后调用, 不依赖mtime精度)
+static void fccMetaCacheInvalidate(const std::string &fccPath) {
+  if (fccPath.empty()) return;
+  std::lock_guard<std::mutex> lk(g_sidecarMtx);
+  auto it = g_sidecarCache.find(sidecarKey(fccPath));
+  if (it == g_sidecarCache.end()) return;
+  g_sidecarBytes -= it->second.bytes;
+  g_sidecarCache.erase(it);
+}
+
 // 写入方落盘后同步缓存(省一次读盘解析)
 void sidecarPut(const std::string &path, const json &obj) {
   int64_t mt = 0, sz = 0;
@@ -1977,7 +2024,11 @@ std::shared_ptr<const json> sidecarCachedPeek(const std::string &path) {
 // 本地化到 %TEMP%(#11317)后, 运行期自写的临时编辑层不得遮蔽更新后的出厂参数(与 #2067
 // "升级即刷新出厂参数" 同原则); 且安装/分享程序的出厂数据源只认包内(fpk), 不得被开发树
 // 磁盘层劫持。
+// (#3036) .fcc工程: 元数据从容器".fcc.json"条目读取(缓存); #15375 不兼容老数据
+// (遗留sidecar不读)。加载即"从元数据(容器)加载"。
 std::shared_ptr<const json> sidecarJsonForImage(const std::string &imagePath) {
+  if (fcp::isFccPath(imagePath))
+    return fccContainerMetaAt(imagePath);
   auto derived = sidecarJsonAt(getFccCacheJsonPath(imagePath));
   if (!isFactoryFccImage(imagePath))
     return derived;
@@ -2644,6 +2695,12 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
     return;
   FileWriteGuard writeGuard;
 
+  // (#3036) .fcc工程: 元数据/历史持久化到容器内部条目, 不落 .fcc_cache sidecar
+  if (fcp::isFccPath(imagePath)) {
+    saveToJsonFccContainer(imagePath);
+    return;
+  }
+
   std::string cachePath = getFccCacheJsonPath(imagePath);
   std::string cacheDir = getFccCacheDir(imagePath);
 
@@ -2678,12 +2735,64 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
     saveHistoryJson(imagePath);
 }
 
+// (#3036) .fcc工程持久化: 图片参数/线框/粒子特效等元数据→容器".fcc.json"条目;
+// 撤销/重做历史→容器".fcc.history.json"条目。不落 .fcc_cache sidecar。
+// 基底=容器条目现有内容 — buildImageJsonObj在其上覆盖本模块拥有的节并剥离
+// undo/redo(由历史条目承载)。返回容器元数据写入结果(尽力写, save()忽略)。
+bool OverlayState::saveToJsonFccContainer(const std::string &imagePath) const {
+  FileWriteGuard writeGuard;
+
+  int64_t nowTs = getCurrentTimestamp();
+  json imgObj = buildImageJsonObj(this, imagePath, nowTs);
+
+  if (!fcp::writeFcpMetadata(imagePath, imgObj.dump(2))) {
+    dbgPrint("[Overlay] saveToJsonFcc: FAILED write container %s\n",
+             imagePath.c_str());
+    return false;   // 写失败: 保留容器原状, 下次再试
+  }
+  fccMetaCacheInvalidate(imagePath);   // 写后失效容器元数据缓存(不依赖mtime精度)
+  dbgPrint("[Overlay] saveToJsonFcc: wrote container metadata %s\n", imagePath.c_str());
+
+  // 历史条目: 仅栈变化时写(#2558高频save不重复dump大体积历史)
+  if (historyDirty)
+    saveHistoryJson(imagePath);   // .fcc分支→写/删容器历史条目
+
+  // (#13677) 特效持久化 = 画面变化 → 缩略图按当前渲染帧更新
+  capture::requestThumbnailUpdate(imagePath);
+  return true;
+}
+
 // (#2558) 持久化 undo/redo 到 .fcc.history.json (紧凑格式减小体积);
 // 栈全空时删除文件(无历史可恢复)。由 saveToJson 在 historyDirty 时调用。
+// (#3036) .fcc工程: 历史→容器".fcc.history.json"条目(空栈=删除条目);
+// 普通图片: 仍落 .fcc_cache/<filename>.fcc.history.json。
 void OverlayState::saveHistoryJson(const std::string &imagePath) const {
   historyDirty = false;
   if (imagePath.empty())
     return;
+
+  if (fcp::isFccPath(imagePath)) {
+    if (undoStack.empty() && redoStack.empty()) {
+      // 无历史 → 删除容器历史条目(保持干净; 无条目则零重写)
+      if (!fcp::loadFcpHistory(imagePath).empty() &&
+          fcp::writeFcpHistory(imagePath, ""))
+        dbgPrint("[Overlay] saveHistoryJson: removed empty history entry %s\n",
+                 imagePath.c_str());
+      return;
+    }
+    json hist = json::object();
+    hist["ts"] = getCurrentTimestamp();
+    hist["undo"] = historyToJsonObj(undoStack);
+    hist["redo"] = historyToJsonObj(redoStack);
+    if (fcp::writeFcpHistory(imagePath, hist.dump()))   // 紧凑格式(大数组体积/IO减半)
+      dbgPrint("[Overlay] saveHistoryJson: wrote container entry %s (undo=%zu redo=%zu)\n",
+               imagePath.c_str(), undoStack.size(), redoStack.size());
+    else
+      dbgPrint("[Overlay] saveHistoryJson: FAILED write container %s\n",
+               imagePath.c_str());
+    return;
+  }
+
   std::string histPath = getFccCacheHistoryPath(imagePath);
 
   if (undoStack.empty() && redoStack.empty()) {
@@ -2722,8 +2831,11 @@ void OverlayState::saveHistoryJson(const std::string &imagePath) const {
 // imgObj 为解析产物(常驻sidecar缓存, 不可改动) — undo/redo 节点写 history
 // 文件后, 拷贝 erase 重写 .fcc.json 并同步解析缓存。一次性成本, 之后出图
 // 解析恢复轻量。history 文件已存在时不覆盖(磁盘现有历史优先)。
+// (#3036/#15375) .fcc工程不兼容老数据: 内嵌undo/redo直接忽略(不迁移不落sidecar)。
 static void migrateUndoRedoToHistoryFile(const std::string &imagePath,
                                          const json &imgObj) {
+  if (fcp::isFccPath(imagePath))
+    return;
   bool hasUndo = imgObj.contains("undo") && imgObj["undo"].is_array();
   bool hasRedo = imgObj.contains("redo") && imgObj["redo"].is_array();
   if (!hasUndo && !hasRedo)
@@ -3022,6 +3134,11 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     std::string origFname = fname.substr(0, fname.size() - SUFFIX.size());
     if (loadedCur && origFname == curFname)
       continue;
+    // (#3036/#15375) .fcc工程元数据只在容器".fcc.json"条目 —
+    // 遗留.fcc sidecar(X.fcc.fcc.json)不再读取
+    if (origFname.size() >= 4 &&
+        _stricmp(origFname.c_str() + origFname.size() - 4, ".fcc") == 0)
+      continue;
 
     // (#2345) 原需求=异步扫描: 未解析条目投递后台线程(IO+parse), 结果由主线程每帧
     // pump应用; 已解析/已应用的走缓存(µs级)且幂等跳过重复应用
@@ -3053,18 +3170,53 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
              nScanned, nQueued);
 }
 
-// (#2558) 从独立 history 文件加载当前图片的 undo/redo;
-// 缺文件时回退旧 .fcc.json 内嵌 undo/redo(loadFromJson 迁移漏网兜底)。
+// (#2558) 从独立 history 加载当前图片的 undo/redo;
 // 调用方: ensureHistoryLoaded (懒加载, 出图路径不触发)
+// (#3036) .fcc工程: 容器".fcc.history.json"条目(#15375 不兼容老数据)。
 void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
   if (imagePath.empty())
     return;
   std::string fname = getFilename(imagePath);
 
-  // 读独立 history 文件 {ts, undo, redo} — 不走 sidecar 解析缓存
-  // (低频读+大数组, 进缓存反而挤占预算)
   const json *undoArr = nullptr, *redoArr = nullptr;
   json histRoot;
+  if (fcp::isFccPath(imagePath)) {
+    // (#3036) .fcc: 容器历史条目(低频读+大数组, 不进解析缓存)
+    std::string histText = fcp::loadFcpHistory(imagePath);
+    if (!histText.empty()) {
+      try {
+        histRoot = json::parse(histText);
+      } catch (...) {
+        LOGW("[元数据] 容器history条目解析失败(undo/redo按缺失处理)\n");
+      }
+    }
+    if (histRoot.is_object()) {
+      if (histRoot.contains("undo") && histRoot["undo"].is_array())
+        undoArr = &histRoot["undo"];
+      if (histRoot.contains("redo") && histRoot["redo"].is_array())
+        redoArr = &histRoot["redo"];
+    }
+    auto loadArr = [this](const json *arr, std::vector<OverlaySnapshot> &stack,
+                          const char *what) {
+      if (!arr)
+        return;
+      size_t start =
+          arr->size() > MAX_PERSIST_UNDO ? arr->size() - MAX_PERSIST_UNDO : 0;
+      if (start > 0)
+        dbgPrint("[Undo#1818] 载入%s截断 %zu→%zu 条\n", what, arr->size(),
+                 arr->size() - start);
+      for (size_t i = start; i < arr->size(); ++i)
+        stack.push_back(snapshotFromJson((*arr)[i]));
+    };
+    loadArr(undoArr, undoStack, "undo");
+    loadArr(redoArr, redoStack, "redo");
+    dbgPrint("[Overlay] loadUndoRedoFromJson: undo=%zu redo=%zu for %s\n",
+             undoStack.size(), redoStack.size(), fname.c_str());
+    return;
+  }
+
+  // 读独立 history 文件 {ts, undo, redo} — 不走 sidecar 解析缓存
+  // (低频读+大数组, 进缓存反而挤占预算)
   {
     std::string histPath = getFccCacheHistoryPath(imagePath);
     std::ifstream hf = openUtf8Ifstream(histPath);
@@ -3502,26 +3654,10 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
   if (isEmbeddedKey)
     return false;
 
-  // .fcc文件 → 写内嵌metadata.json(编辑器保存时同源; 曲线/物理热替换fcc)
-  {
-    std::string ext = imagePath;
-    auto dotPos = ext.find_last_of('.');
-    if (dotPos != std::string::npos) {
-      ext = ext.substr(dotPos);
-      for (auto &c : ext) c = (char)tolower((unsigned char)c);
-      if (ext == ".fcc") {
-        saveToJson(imagePath);   // 先落sidecar确保数据最新
-        json imgObj = loadImageJsonObj(imagePath);
-        if (imgObj.empty()) return false;
-        imgObj.erase("undo");
-        imgObj.erase("redo");
-        bool ok = fcp::writeFcpMetadata(imagePath, imgObj.dump());
-        dbgPrint("[元数据] saveToMetadata(fcp) %s: %s (JSON长度=%zu)\n",
-                 ok ? "成功" : "失败", imagePath.c_str(), imgObj.dump().size());
-        return ok;
-      }
-    }
-  }
+  // .fcc文件 → (#3036) 元数据/历史持久化到容器内部条目(saveToJsonFccContainer:
+  // ".fcc.json"图片参数/线框/粒子特效等 + ".fcc.history.json"撤销/重做历史)
+  if (fcp::isFccPath(imagePath))
+    return saveToJsonFccContainer(imagePath);
 
   // 检查格式是否支?
   if (!image_meta::supportsMetadata(imagePath))

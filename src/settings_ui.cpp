@@ -17,6 +17,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "file_write_guard.h"
 #include "i18n.h"
 #include "image_meta.h"
+#include "fcp_format.h"   // (#3036) isFccPath — .fcc容器元数据写入放行
 #include "image_bgm.h" // 图片背景音乐(图片参数面板设置类别)
 #include "fcc_version.h"
 #include "image_ops.h"
@@ -2879,7 +2880,8 @@ bool saveCurrentToFileMetadata() {
     return false;
   bool isEmbedded = imgPath.find('#') != std::string::npos ||
                     imgPath.find("embedded://") == 0;
-  if (!isEmbedded && !image_meta::supportsMetadata(imgPath))
+  if (!isEmbedded && !image_meta::supportsMetadata(imgPath) &&
+      !fcp::isFccPath(imgPath))   // (#3036) .fcc工程元数据可写容器条目
     return false;
   if (isEmbedded) {
     g_overlay.saveToJson(imgPath);
@@ -3625,7 +3627,8 @@ void renderContextMenu() {
                           imgPath.find("embedded://") == 0;
         bool canSaveMeta = !imgPath.empty();
         if (!isEmbedded)
-          canSaveMeta = canSaveMeta && image_meta::supportsMetadata(imgPath);
+          canSaveMeta = canSaveMeta && (image_meta::supportsMetadata(imgPath) ||
+                                        fcp::isFccPath(imgPath));   // (#3036) .fcc可写容器元数据
         std::string metaSc = keybinds().shortcutForAction("save_to_metadata");
         if (metaSc.empty())
           metaSc = "Ctrl+Shift+S";

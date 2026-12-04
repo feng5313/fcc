@@ -20,6 +20,7 @@
 #include "input_handler.h"  // inputEnsureVkMap — VK映射表注册(查表前必须调)
 #include "keybind_system.h" // keybinds().findActions — 用户键位表(与主路径同一张)
 #include "image_decoder.h"  // decodeFileQuick(#2567 统一解码器: jpg DCT/webp/avif/fcc/tiff/gif)
+#include "fcp_format.h"     // (#3036) isFccPath/readEffectiveFccJson — .fcc容器元数据旋转
 #include "str_convert.h"    // fcc::utf8ToPath/pathToUtf8 — warpPathKey路径归一
 #include "texture_cache.h"  // pixelCacheGet/Put + g_decoding(#2567 跨子系统解码去重)
 #include "zoom_step.h"      // 滚轮缩放像素步进(Shift=1显示像素)
@@ -186,24 +187,29 @@ static void navFitDisplaySize(int natW, int natH, int screenW, int screenH,
 // (#2557) 读图片sidecar的基础旋转 — {图片目录}/.fcc_cache/{文件名}.fcc.json
 // 的 "rotation" (度, 与showImage/imageRotations同源)。WARP首图与viewer接管帧
 // 几何一致(零跳变)的必要条件。轻量文本扫描(dump(2)写的固定格式, 无需JSON库)。
+// (#3036) .fcc文件→容器内部元数据条目文本(readEffectiveFccJson)。
 static int readSidecarRotation(const std::string& imgPathUtf8) {
     if (imgPathUtf8.empty()) return 0;
-    std::string dir, fname;
-    size_t sep = imgPathUtf8.find_last_of("/\\");
-    if (sep == std::string::npos) { dir = "."; fname = imgPathUtf8; }
-    else { dir = imgPathUtf8.substr(0, sep); fname = imgPathUtf8.substr(sep + 1); }
-    std::string jsonPath = dir + "/.fcc_cache/" + fname + ".fcc.json";
-    int n = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-    if (n <= 0) return 0;
-    std::wstring wpath(n - 1, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), n);
-    FILE* fp = _wfopen(wpath.c_str(), L"rb");
-    if (!fp) return 0;
     std::string buf;
-    char tmp[4096];
-    size_t r;
-    while ((r = fread(tmp, 1, sizeof(tmp), fp)) > 0) buf.append(tmp, r);
-    fclose(fp);
+    if (fcp::isFccPath(imgPathUtf8)) {
+        buf = fcp::readEffectiveFccJson(imgPathUtf8);
+    } else {
+        std::string dir, fname;
+        size_t sep = imgPathUtf8.find_last_of("/\\");
+        if (sep == std::string::npos) { dir = "."; fname = imgPathUtf8; }
+        else { dir = imgPathUtf8.substr(0, sep); fname = imgPathUtf8.substr(sep + 1); }
+        std::string jsonPath = dir + "/.fcc_cache/" + fname + ".fcc.json";
+        int n = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+        if (n <= 0) return 0;
+        std::wstring wpath(n - 1, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), n);
+        FILE* fp = _wfopen(wpath.c_str(), L"rb");
+        if (!fp) return 0;
+        char tmp[4096];
+        size_t r;
+        while ((r = fread(tmp, 1, sizeof(tmp), fp)) > 0) buf.append(tmp, r);
+        fclose(fp);
+    }
     // 扫描 "rotation": <int>
     size_t p = buf.find("\"rotation\"");
     if (p == std::string::npos) return 0;

@@ -50,6 +50,12 @@ constexpr int kWebpMinDim = 64;
 constexpr int kAvifMinDim = 64;
 // FCP mimetype
 constexpr const char* kMimetype = "image/x-fcp";
+// (#3036) 容器内部元数据条目: ".fcc.json"=每图元数据(图片参数/线框/粒子特效
+// 等, 原sidecar内容); ".fcc.history.json"=撤销/重做历史({ts,undo,redo})。
+// 旧档条目名"metadata.json"读取时回退兼容, 写入时移除。
+constexpr const char* kFcpMetaEntry = ".fcc.json";
+constexpr const char* kFcpHistoryEntry = ".fcc.history.json";
+constexpr const char* kFcpMetaEntryLegacy = "metadata.json";
 // 动画帧共享序列条目名 (stack.xml src 指向它 = 序列帧引用;
 // 单独编码的动画帧 src 为 data/layerN.webp/avif, 走普通图层解码)
 // 默认 WebP 动画序列(出图速度); AVIF序列为回退(跨帧压缩体积更小)
@@ -199,7 +205,8 @@ struct FcpCanvasOrient {
 struct FcpDocument {
     int canvasW = 0, canvasH = 0;
     std::vector<FcpLayerInfo> layers;      // bottom-up 顺序（与fcc保存的ora一致）
-    std::string metadataJson;              // metadata.json 内容（可空, .fcc.json sidecar）
+    std::string metadataJson;              // ".fcc.json"条目内容(可空; 旧档=metadata.json)
+    std::string historyJson;               // ".fcc.history.json"条目内容(可空; 撤销/重做历史)
     std::vector<FcpMetadataItem> metadataItems; // 用户元数据条目(文本/二进制/音频)
     FcpAnimSettings anim;                  // 动画全局设置
     // (#2957) 画布旋转/翻转标记(fcc_canvas_rot/fcc_canvas_flip_h/fcc_canvas_flip_v;
@@ -403,10 +410,12 @@ bool buildFcpEntries(int canvasW, int canvasH,
                       const FcpAnimSettings* anim = nullptr,
                       const std::vector<FcpMetadataItem>& metaItems = {},
                       float frameQuality = -1.f,
-                      const FcpCanvasOrient* orient = nullptr);
+                      const FcpCanvasOrient* orient = nullptr,
+                      const std::string& historyJson = std::string());
 
 // 单文件保存（异步保存线程内部使用；写文件由调用方完成也可以用这个便捷版）
 // webpQuality=全局图层压缩质量; frameQuality=动画帧序列压缩质量(负值=跟随webpQuality)
+// historyJson=(#3036)撤销/重做历史容器条目".fcc.history.json"(空=不写)
 bool saveFcpFile(const std::string& path,
                   int canvasW, int canvasH,
                   const std::vector<FcpLayerInfo>& layers,
@@ -415,23 +424,42 @@ bool saveFcpFile(const std::string& path,
                   const FcpAnimSettings* anim = nullptr,
                   const std::vector<FcpMetadataItem>& metaItems = {},
                   float frameQuality = -1.f,
-                  const FcpCanvasOrient* orient = nullptr);
+                  const FcpCanvasOrient* orient = nullptr,
+                  const std::string& historyJson = std::string());
 
 // ============================================================================
-// 元数据: {dir}/.fcc_cache/{name}.fcc.json 内容读取（内嵌到 metadata.json 用）
+// (#3036) .fcc 容器内部元数据条目
+// 元数据=".fcc.json"条目(图片参数/线框/粒子特效等, 原sidecar内容);
+// 撤销/重做历史=".fcc.history.json"条目({ts,undo,redo}紧凑格式)。
+// 旧档条目名"metadata.json"读取时回退兼容, 写入时移除。
+// ============================================================================
+// 路径是否.fcc工程(大小写不敏感扩展名判定)
+bool isFccPath(const std::string& path);
+
+// 图片有效元数据JSON文本(元数据统一读入口):
+// 普通图片→{dir}/.fcc_cache/{name}.fcc.json sidecar(原readSidecarFccJson语义);
+// .fcc文件→容器".fcc.json"条目(#15375 不兼容老数据: 不读遗留sidecar/旧条目)。
 // 返回空串 = 无
-// ============================================================================
-std::string readSidecarFccJson(const std::string& imagePath);
+std::string readEffectiveFccJson(const std::string& imagePath);
 
-// 轻量读FCP内嵌metadata.json — 只解ZIP条目, 不解码图层像素
+// 轻量读FCP容器元数据条目(.fcc.json优先, 旧档回退metadata.json) —
+// 只解ZIP条目, 不解码图层像素
 // (loadFcp会全量解码28层AVIF秒级; 调色JSON恢复等元数据场景专用)
 // 返回空串 = 无metadata或非fcp
 std::string loadFcpMetadata(const std::string& path);
 
-// 替换FCP内嵌metadata.json并重写文件(零像素解码, 其余条目原样保留)
+// 替换FCP容器元数据条目并重写文件(零像素解码, 其余条目原样保留):
+// 写".fcc.json"条目并移除旧"metadata.json"条目; metaJson为空=删除元数据条目。
 // 用于看图模式"保存到文件元数据"(曲线/物理参数烘焙进fcp)
 // 返回 false = 非fcp/读失败/写失败
 bool writeFcpMetadata(const std::string& path, const std::string& metaJson);
+
+// 轻量读FCP容器撤销/重做历史条目(".fcc.history.json")文本; 空串=无
+std::string loadFcpHistory(const std::string& path);
+
+// 替换/删除FCP容器撤销/重做历史条目并重写文件(零像素解码, 其余条目原样保留);
+// historyJson为空=删除条目(无历史)。返回 false = 非fcp/读失败/写失败
+bool writeFcpHistory(const std::string& path, const std::string& historyJson);
 
 // 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
 // 只读 metadata/manifest.json + metadata/data/N, 不解码任何图层像素

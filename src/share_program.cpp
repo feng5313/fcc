@@ -596,7 +596,7 @@ void makeAsync() {
         g_make.fresh = true;
         return;  // 防御(菜单判定本应拦截)
     }
-    in.mediaJson = fcp::readSidecarFccJson(in.mediaPath);
+    in.mediaJson = fcp::readEffectiveFccJson(in.mediaPath);   // (#3036) .fcc→容器内部元数据
     if (in.type == "image") {
         if (!in.mediaJson.empty()) {
             try {

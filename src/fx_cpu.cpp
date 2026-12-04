@@ -661,40 +661,19 @@ bool buildRangeMask(const std::vector<RangeSource>& refs, int canvasW, int canva
     return any;
 }
 
-// sidecar 根 JSON: {dir}/.fcc_cache/{文件名}.fcc.json；.fcc 无 sidecar → 内嵌 metadata.json
+// sidecar 根 JSON: 普通图={dir}/.fcc_cache/{文件名}.fcc.json;
+// .fcc=(#3036)容器内部元数据".fcc.json"条目(遗留sidecar更新时胜出) — readEffectiveFccJson统一口径
 // P7: 两个读路径都过 migrateImageMeta(与 curve.cpp sidecarJsonAt 同口径)
 static nlohmann::json loadSidecarRoot(const std::string& imagePath) {
-    size_t slash = imagePath.find_last_of("/\\");
-    std::string dir = (slash != std::string::npos) ? imagePath.substr(0, slash) : "";
-    std::string fn = (slash != std::string::npos) ? imagePath.substr(slash + 1) : imagePath;
-    std::string cachePath = (dir.empty() ? ".fcc_cache" : dir + "/.fcc_cache") + "/" + fn + ".fcc.json";
-    {
-        std::ifstream jf(fcc::utf8ToPath(cachePath));
-        if (jf) {
-            try {
-                nlohmann::json j;
-                jf >> j;
-                if (j.is_object()) {
-                    compat::migrateImageMeta(j);
-                    return j;
-                }
-            } catch (...) {}
-        }
-    }
-    size_t dotPos = fn.find_last_of('.');
-    std::string ext = (dotPos != std::string::npos) ? fn.substr(dotPos + 1) : "";
-    for (auto& c : ext) c = (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-    if (ext == "fcc") {
-        std::string meta = fcp::loadFcpMetadata(imagePath);
-        if (!meta.empty()) {
-            try {
-                nlohmann::json j = nlohmann::json::parse(meta);
-                if (j.is_object()) {
-                    compat::migrateImageMeta(j);
-                    return j;
-                }
-            } catch (...) {}
-        }
+    std::string text = fcp::readEffectiveFccJson(imagePath);
+    if (!text.empty()) {
+        try {
+            nlohmann::json j = nlohmann::json::parse(text);
+            if (j.is_object()) {
+                compat::migrateImageMeta(j);
+                return j;
+            }
+        } catch (...) {}
     }
     return nlohmann::json();
 }

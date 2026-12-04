@@ -7283,13 +7283,13 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
     fcp::cacheFcpLayersRaw(path, canvasW, canvasH, std::move(raws), &co);
 }
 
-// 收集FCC元数据: .fcc.json sidecar 内容（若存在）
-// fcp保存时.fcc.json数据自动嵌入文件元数据(metadata.json条目) —
-// 先刷新sidecar(含最新adjustData等)再读取, 保证嵌入的是当前会话最新数据
+// 收集FCC元数据: 图片有效元数据(普通图=sidecar; #3036 .fcc源=容器".fcc.json"条目)
+// fcp保存时嵌入容器元数据条目(.fcc.json) — 先刷新(含最新adjustData等)再读取,
+// 保证嵌入的是当前会话最新数据
 static std::string collectFcpMetadata() {
     auto& ctx = g_ctx;
     if (ctx.sourceImagePath.empty()) return "";
-    return fcp::readSidecarFccJson(ctx.sourceImagePath);
+    return fcp::readEffectiveFccJson(ctx.sourceImagePath);
 }
 
 // ---- (#14960) 「插入的新页」锚点链: 工程 metadata 键 fcc_insert_pages ----
@@ -7429,6 +7429,11 @@ static bool editorSaveFcp(const std::string& path, bool pluginWriteback = true) 
     if (ctx.pageMode() && !ctx.insertedAnchors.empty())
         meta = editorSetMetaStrKey(meta, "fcc_insert_pages",
                                    editorEncodeInsertAnchors(ctx.insertedAnchors));
+    // (#3036) 撤销/重做历史条目随工程重建携带 — 工程zip全量重建, 容器内
+    // ".fcc.history.json"条目不带上即丢失
+    std::string hist;
+    if (fcp::isFccPath(path))
+        hist = fcp::loadFcpHistory(path);
     fcp::FcpAnimSettings anim;
     anim.enabled = ctx.animMode;
     anim.fps = ctx.animFps > 0 ? ctx.animFps : 12.0;
@@ -7440,10 +7445,11 @@ static bool editorSaveFcp(const std::string& path, bool pluginWriteback = true) 
     canvasOrient.flipH = ctx.canvasFlipH;
     canvasOrient.flipV = ctx.canvasFlipV;
     if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries,
-                               ctx.globalQuality, nullptr, nullptr, &anim,
-                               ctx.metadataItems,   // 用户元数据条目(文本/二进制/音频)
-                               ctx.frameQuality,    // 动画帧序列质量
-                               &canvasOrient))      // 画布旋转/翻转标记
+                                ctx.globalQuality, nullptr, nullptr, &anim,
+                                ctx.metadataItems,   // 用户元数据条目(文本/二进制/音频)
+                                ctx.frameQuality,    // 动画帧序列质量
+                                &canvasOrient,       // 画布旋转/翻转标记
+                                hist))               // (#3036) 历史条目携带
         return false;
     bool ok = writeZipFile(path, entries);
     // (#2746) 写入成功即同步看图侧图层起效数据(像素+参数数值), 防旧参数重复叠加
@@ -8910,6 +8916,10 @@ void editorSaveToPathAsync(const std::string& path,
         if (ctx.pageMode() && !ctx.insertedAnchors.empty())
             meta = editorSetMetaStrKey(meta, "fcc_insert_pages",
                                        editorEncodeInsertAnchors(ctx.insertedAnchors));
+        // (#3036) 撤销/重做历史条目随工程重建携带(容器现有条目)
+        std::string hist;
+        if (fcp::isFccPath(savePath))
+            hist = fcp::loadFcpHistory(savePath);
         int snapW = ctx.canvasW, snapH = ctx.canvasH;
         std::string threadPath = savePath;
         std::string wbTargetCap = wbTarget;   // (#15149) 非空=工程写完后另存为插件格式
@@ -8926,6 +8936,7 @@ void editorSaveToPathAsync(const std::string& path,
         snapOrient.flipV = ctx.canvasFlipV;
         std::vector<fcp::FcpMetadataItem> snapMetaItems = ctx.metadataItems; // 主线程快照(工作线程只读)
         g_asyncSave.thread = std::thread([threadPath, wbTargetCap, fl=std::move(fl), meta,
+                                          hist=std::move(hist),
                                           snapW, snapH, snapAnim,
                                           snapMetaItems=std::move(snapMetaItems),
                                           snapGlobalQ, snapFrameQ, snapOrient]() {
@@ -8941,7 +8952,8 @@ void editorSaveToPathAsync(const std::string& path,
                                                   auto* cc = (Ctx*)u;
                                                   cc->progress->store(p);
                                               }, &c, &snapAnim, snapMetaItems, snapFrameQ,
-                                              &snapOrient);   // (#2957) 画布旋转/翻转标记
+                                              &snapOrient,   // (#2957) 画布旋转/翻转标记
+                                              hist);         // (#3036) 历史条目携带
             bool ok = built && writeZipFile(threadPath, entries);
             if (ok) {
                 // (#2746) 同步看图侧图层起效数据(像素+参数数值) — 应用后像素已含效果、
@@ -10509,6 +10521,38 @@ uint64_t adjustDiskGeneration() {
 bool saveAdjustDataForPath(const std::string& imagePath, const EditorAdjustData& d) {
     if (imagePath.empty()) return false;
 
+    // (#3036) .fcc工程: adjust节读改写容器内部".fcc.json"条目(不落.fcc_cache sidecar)
+    if (fcp::isFccPath(imagePath)) {
+        json imgObj;
+        {
+            std::string base = fcp::readEffectiveFccJson(imagePath);
+            if (!base.empty()) {
+                try { imgObj = json::parse(base); } catch (...) { imgObj = json::object(); }
+            }
+        }
+        if (!imgObj.is_object()) imgObj = json::object();
+        compat::migrateImageMeta(imgObj);   // P7读端升级(与容器读口径一致)
+
+        if (d.isDefault()) {
+            if (imgObj.contains("adjust"))
+                imgObj.erase("adjust");
+        } else {
+            imgObj["adjust"] = adjustDataToJson(d);
+        }
+        // 全空对象(所有字段都删除) → 删除容器元数据条目; 否则整体写回
+        bool ok = fcp::writeFcpMetadata(imagePath, imgObj.empty() ? std::string() : imgObj.dump(2));
+        if (ok) {
+            overlayInvalidateSidecarCache(imagePath);   // curve侧容器元数据缓存失效
+            s_adjustDiskGen.fetch_add(1, std::memory_order_relaxed);
+            capture::requestThumbnailUpdate(imagePath);
+            dbgPrint("[editor] saveAdjustData: fcc container %s%s\n", imagePath.c_str(),
+                     imgObj.empty() ? " (cleared)" : "");
+        } else {
+            dbgPrint("[editor] saveAdjustData: FAILED fcc container %s\n", imagePath.c_str());
+        }
+        return ok;
+    }
+
     std::string cachePath = getFccCacheJsonPath(imagePath);
     std::string cacheDir = getFccCacheDir(imagePath);
 
@@ -10607,31 +10651,23 @@ bool getLiveAdjust(const std::string& imagePath, EditorAdjustData& out) {
 
 // 辅助: 从拆分文件读取单张图片的 adjust 字段
 static json loadImageAdjustJson(const std::string& imagePath) {
-    std::string cachePath = getFccCacheJsonPath(imagePath);
-    std::ifstream jf = openUtf8Ifstream_ed(cachePath);
-    if (!jf) {
-        // FCC文件: sidecar不存在时从文件内嵌metadata.json恢复
-        std::string pext = imagePath;
-        auto pdot = pext.find_last_of('.');
-        if (pdot != std::string::npos) {
-            pext = pext.substr(pdot);
-            std::transform(pext.begin(), pext.end(), pext.begin(), ::tolower);
-        }
-        if (pext == ".fcc") {
-            // 轻量读内嵌metadata.json — loadFcp会全量解码28层AVIF
-            // 秒级阻塞主线程渲染(00010.fcc首帧卡4s根因)
-            std::string meta = fcp::loadFcpMetadata(imagePath);
-            if (!meta.empty()) {
-                try {
-                    json j = json::parse(meta);
-                    if (j.is_object() && j.contains("adjust"))
-                        return j["adjust"];
-                } catch (...) {}
-            }
-            return json::object();
+    // (#3036) .fcc工程: 从容器内部".fcc.json"元数据条目读adjust(遗留sidecar
+    // 更新时胜出; 轻量读ZIP条目, loadFcp全量解码28层AVIF秒级不可承受)
+    if (fcp::isFccPath(imagePath)) {
+        std::string meta = fcp::readEffectiveFccJson(imagePath);
+        if (!meta.empty()) {
+            try {
+                json j = json::parse(meta);
+                if (j.is_object() && j.contains("adjust"))
+                    return j["adjust"];
+            } catch (...) {}
         }
         return json::object();
     }
+    std::string cachePath = getFccCacheJsonPath(imagePath);
+    std::ifstream jf = openUtf8Ifstream_ed(cachePath);
+    if (!jf)
+        return json::object();
     try {
         json j;
         jf >> j;
