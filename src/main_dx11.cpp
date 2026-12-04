@@ -32,6 +32,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "input_handler.h"
 #include "input_events.h"
 #include "pointer_input.h"  // WM_POINTER统一触摸/压感笔输入
+#include "input_core.h"     // (#3049) 统一事件系统: WndProc事件入队+帧手势判定+查询
 #include "mouse_sampler.h"  // 统一鼠标位置采样/平滑（固定频率, 帧率无关）
 #include "keybind_system.h"
 #include "log.h"
@@ -929,6 +930,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (editor::rpcInputSessionActive() && !editor::rpcInputMsgTagged((long long)lParam) &&
         fccIsPhysicalMouseMsg(msg))
         return 0;
+    // (#3049) 统一事件系统: 键盘/鼠标键消息归一化为原子事件入队(带精确时刻与
+    // 屏幕坐标)。不消费消息 — ImGui与既有链路照旧收到。pointer_input合成的
+    // 鼠标消息(dwExtraInfo=kPtrSynthExtraInfo)在核心内跳过, 触摸/笔手势真值
+    // 由 reportPointer 上报(带压感), 防同一手势计两次。
+    inputcore::onWinMessage(hWnd, msg, wParam, lParam);
+
     // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
     // consumes the message.
     switch (msg) {
@@ -1084,12 +1091,14 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
                  GetCurrentProcessId());
         g_fccKeyboardFocusLost = false;
         inputOnFocusChanged(true);
+        inputcore::onFocusChanged(true);  // (#3049) 焦点事件入核心(分发+电平清理)
         break;
     case WM_KILLFOCUS:
         dbgPrint("[焦点] WM_KILLFOCUS 失去键盘焦点 pid=%lu\n",
                  GetCurrentProcessId());
         g_fccKeyboardFocusLost = true;
         inputOnFocusChanged(false);
+        inputcore::onFocusChanged(false);  // (#3049) 失焦: 电平归零防幽灵按住
         break;
     default:
         break;
@@ -4984,6 +4993,7 @@ static int mainImpl(int argc, char** argv) {
 
     // ---- 输入回调 ----
     registerInputCallbacks();
+    inputcore::init();  // (#3049) 统一事件系统: 注册env桥(input.state/inject)+设备标记
 
     // ---- (#3036加密体验) gate前移: 首图为全加密档 → 此刻置密码弹框状态 ----
     // (主循环首帧即渲染弹框, 不再等 Shader/解码全链走完才由 showImage gate
@@ -5524,6 +5534,12 @@ static int mainImpl(int argc, char** argv) {
 
         double curTime = platformGetTime();
 
+        // (#3049) 统一事件系统帧驱动: 电平对账(消息丢失兜底, 单向补抬起沿) →
+        // frameBegin(待处理边沿转入本帧快照 + 点击/双击/长按/拖动/键敲击等手势
+        // 判定 + 订阅分发)。之后整帧内 inputcore:: 查询恒一致。
+        inputcore::reconcileMouseLevels(curTime);
+        inputcore::frameBegin(curTime);
+
         // WM_POINTER手势帧驱动: 延迟按钮释放(tap点击边沿)/长按计时
         ptrinput::frameTick(curTime);
 
@@ -5531,6 +5547,7 @@ static int mainImpl(int argc, char** argv) {
         // 每步直接GetCursorPos=真采样率)帧率无关推进。必须在 processWin32Input
         // (trackCursor) 之前: trackCursor 消费统一采样点(不再独立GetCursorPos),
         // 拖动offset/区域判定/水波轨迹/粒子交互/lastMouseX 全部同源同时刻。
+        inputcore::pollCursor(curTime);  // (#3049) 光标真值入核心(pointer_move)
         mousesample::update(curTime);
 
         // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
@@ -7226,8 +7243,19 @@ static int mainImpl(int argc, char** argv) {
 #endif
                     {
                         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-                        s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
-                        frameContentDrawn = false;   // (#2847) 无画面可上屏→跳过Present
+                        // (#3036加密弹框卡死根修) 密码弹框激活中=本帧有必须上屏的
+                        // UI内容(透明底承载弹框): 旧逻辑 frameContentDrawn=false
+                        // 跳过Present(#2847) → 弹框渲染了却永不上屏 = 全屏黑窗挂起
+                        // +吞鼠标键盘输入("打开加密fcc卡死无法操作电脑")。
+                        // 透明底+弹框上屏语义正确; 加密档 warpboot 已 dead 无先行图
+                        // 覆盖风险。s_gateContentValid=true 同时放行 UPLW 上屏门(#2560)。
+                        if (fcpui::pwdDialogActive()) {
+                            s_gateContentValid = true;
+                            frameContentDrawn = true;
+                        } else {
+                            s_gateContentValid = false;  // 无hold透明底=无效(勿覆盖先行图)
+                            frameContentDrawn = false;   // (#2847) 无画面可上屏→跳过Present
+                        }
                         // (#3024二轮) 整屏清写 — 快照全量失效(同上漏标修复)
                         scenesnap::dirtyAll();
                         s_prevImgBoxValid = false;
