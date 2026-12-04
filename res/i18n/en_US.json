@@ -1142,6 +1142,8 @@
     "图层##EdRight": "Layers##EdRight",
     "图层已锁定": "Layer Locked",
     "圆形": "Round",
+    "不继承": "Don't Inherit",
+    "继承": "Inherit",
     "垂直翻转": "Flip Vertical",
     "填充": "Fill",
     "复制图层": "Duplicate Layer",

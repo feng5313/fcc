@@ -142,6 +142,7 @@ struct FcpLayerInfo {
     bool vectorMode = false;
     std::string adjustStr;    // 序列化调色参数（调光调色/滤镜/美颜, 需求#2746: 图层数据持久化）
     uint32_t layerId = 0;     // (#2749) 图层稳定身份(histId) — 调色范围链接锚点
+    uint32_t inheritId = 0;   // (#3052) 继承目标histId(stack.xml fcc_inherit; 0=不继承)
     std::string adjustMaskStr;// (#2749) 序列化范围链接 "id,id"（线框/蒙版图层histId）
     std::vector<uint32_t> maskLinks; // (#2749) 解析后的范围链接（读路径填充）
     bool inverted = false;    // (#2749) mask/curve层反相(fcc_mask_invert)

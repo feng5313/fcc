@@ -1379,10 +1379,52 @@ bool EditorContext::moveFrame(int frame, bool up) {
 // addLayerOnNewPage 同构: 新层插入当前帧组上方(栈中组底之后), renumberFrames 按
 // 栈序归一为新帧号(当前帧+1, 原后续帧顺移); 独显联动切到新帧。不触碰 page 字段
 // (模式切换=改名语义, 两种归宿结构等价)。
+// (#3052 S1-继承核心) 有上一帧(cur>=0)时: 新帧组=上一帧组每层按栈序物化副本
+// (clone源层数据+新histId+inheritId=源层histId+frame=新帧号+isAnimationFrame+
+// 名称ensureUniqueName) — 新帧=完整帧副本且逐层继承上帧(改上帧素材→未修改层
+// 跟随; 逐层独立对账故链式天然支持); 无帧(cur<0)保持单层行为。
 Layer* EditorContext::addLayerOnNewFrame(const std::string& name, int w, int h) {
     if (w <= 0) w = canvasW;
     if (h <= 0) h = canvasH;
     const int cur = currentEditFrame();
+    if (cur >= 0) {
+        std::vector<int> grp = frameLayerIndices(cur);   // 栈序(升序)
+        if (!grp.empty()) {
+            // (#2974风主令#15159-2) 插入点上方帧段号整体+1: renumberFrames 按栈序
+            // 连续化时新帧(cur+1)与原上邻帧(原cur+1,已+1)段号不同 → 新层=独立新帧组。
+            for (auto& l : layers)
+                if (l && l->frame > cur) l->frame += 1;
+            const int groupTop = grp.back();   // cur帧组最顶层(最大下标) → 副本插其上方
+            int pos = groupTop + 1;
+            Layer* first = nullptr;
+            for (int si : grp) {
+                Layer* src = (si >= 0 && si < (int)layers.size()) ? layers[si].get() : nullptr;
+                if (!src) continue;
+                auto nl = src->clone();         // 物化副本(内容全量+新histId, 不带frame/继承态)
+                nl->inheritId = src->histId;    // 继承源层(快照对0=首sync初始化不拷贝)
+                nl->frame = cur + 1;            // 新帧号(下方=cur帧, 上方帧已+1, renumber归一不变)
+                nl->isAnimationFrame = true;
+                nl->name = ensureUniqueName(src->name, -1);
+                if (!first) first = nl.get();
+                layers.insert(layers.begin() + pos, std::move(nl));
+                pos++;
+            }
+            if (first) {
+                activeLayerIdx = pos - 1;   // 新帧组顶层
+                multiSelectIndices.clear();   // 新建即单选新层
+                sanitizeSelection();
+                renumberFrames();
+                const int nfr = layers[activeLayerIdx] ? layers[activeLayerIdx]->frame : -1;
+                if (nfr >= 0) setDisplayFrameExclusive(nfr);   // 独显新帧(面板/画布同步切组)
+                markDirty();
+                compositeDirty = true;
+                markSceneDirtyFull();
+                dbgPrint("[editor] (#3052) Ctrl新建→继承帧组: 源帧=%d 层数=%zu 新帧=%d 栈位=%d\n",
+                         cur, grp.size(), nfr, activeLayerIdx);
+                return first;
+            }
+        }
+    }
     // (#2974风主令#15159-2) 插入点上方帧段号整体+1: renumberFrames 按栈序连续化时
     // 新帧(cur+1)与原上邻帧(原cur+1,已+1)段号不同 → 新层=独立新帧组。原版段号
     // 碰撞(新层分得cur+1,原上邻帧同为cur+1)被段合并吞进上邻帧组="在下一帧添加了
@@ -3116,6 +3158,226 @@ Layer* EditorContext::findLayerByHistId(uint32_t histId) {
     if (!histId) return nullptr;
     for (auto& l : layers) if (l && l->histId == histId) return l.get();
     return nullptr;
+}
+
+// ============================================================================
+// (#3052) 图层继承 — S1-继承核心(数据结构与每帧对账)
+// 物化语义: 继承层持有上游内容副本; 每帧对账(参考#2921 maskVecSig幂等模式):
+//   上游变(≠inheritSrcSig)且自身未变(==inheritOwnSig) → 跟随拷贝;
+//   自身变 → 保留(修改后记录差异, 快照对不动=差异持续记录);
+//   双方相等 → 恢复跟随(快照对刷新)。
+// 摆放/外观组同语义独立对账(直接字段比较)。快照对0=未初始化(载入/新建/
+// 物化只初始化不拷贝 — 数据已在层里)。链式继承(A→B→C)逐层独立对账。
+// ============================================================================
+
+// 内容签名: 文本层=textItems量化哈希; 矢量curve层=layerVectorSignature;
+// 非矢量curve层=同源字段哈希(锚点/标志/样式); 其余(普通/蒙版/image)=
+// 像素块哈希(svgStackSignature写法: w/h+pixels+eraseMask, 8字节步进FNV)
+static uint64_t inheritLayerContentSig(const Layer& l) {
+    if (l.isTextLayer) return textItemsQuantHash(l.textItems);
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t v) { h ^= v; h *= 1099511628211ull; };
+    auto mixF = [&mix](float f) { uint32_t b; memcpy(&b, &f, 4); mix(b); };
+    if (l.isCurveLayer) {
+        if (l.isVectorLayer) return layerVectorSignature(l);
+        mix(l.curveAnchors.size());
+        for (size_t ci = 0; ci < l.curveAnchors.size(); ci++) {
+            const auto& pts = l.curveAnchors[ci];
+            mix(pts.size());
+            mix((ci < l.curveOpen.size()) && l.curveOpen[ci] ? 1u : 0u);
+            mix((ci < l.curveIsRect.size()) && l.curveIsRect[ci] ? 2u : 0u);
+            mix((ci < l.curveInverted.size()) && l.curveInverted[ci] ? 8u : 0u);
+            for (const auto& p : pts) { mixF(p.x); mixF(p.y); mixF(p.pressure); }
+            if (ci < l.curveStyles.size()) {
+                const auto& s = l.curveStyles[ci];
+                mixF(s.size); mixF(s.hardness); mixF(s.opacity);
+                mix((uint32_t)s.shape);
+                for (int k = 0; k < 4; k++) {
+                    mix(s.color[k]); mix(s.gc1[k]); mix(s.gc2[k]);
+                }
+                mix(s.gradFill ? 4u : 0u);
+                mix((uint32_t)s.gradMode);
+                mixF(s.gx1); mixF(s.gy1); mixF(s.gx2); mixF(s.gy2);
+                mix(s.prSz ? 1u : 0u); mix(s.prOp ? 1u : 0u);
+            }
+        }
+        return h;
+    }
+    mix((uint64_t)l.w << 32 | (uint64_t)l.h);
+    if (!l.pixels.empty()) {
+        mix(l.pixels.size());
+        for (size_t i = 0; i + 8 <= l.pixels.size(); i += 8) {
+            uint64_t v; memcpy(&v, l.pixels.data() + i, 8); mix(v);
+        }
+    }
+    if (!l.eraseMask.empty()) {
+        mix(0x1DEA5ull);   // eraseMask段标记(与pixels区分)
+        mix(l.eraseMask.size());
+        for (size_t i = 0; i + 8 <= l.eraseMask.size(); i += 8) {
+            uint64_t v; memcpy(&v, l.eraseMask.data() + i, 8); mix(v);
+        }
+    }
+    return h;
+}
+
+// 摆放快照: [offsetX,offsetY,fccOffX,fccOffY,rotation,scaleX,scaleY]
+static void inheritSnapXf(float dst[7], const Layer& l) {
+    dst[0] = l.offsetX; dst[1] = l.offsetY;
+    dst[2] = l.fccOffX; dst[3] = l.fccOffY;
+    dst[4] = l.rotation; dst[5] = l.scaleX; dst[6] = l.scaleY;
+}
+// 外观位打包: (visible?1:0)<<16 | (int)(opacity*255)
+static uint32_t inheritLookOf(const Layer& l) {
+    int op = (int)(l.opacity * 255.f);
+    if (op < 0) op = 0;
+    if (op > 255) op = 255;
+    return (l.visible ? 1u : 0u) << 16 | (uint32_t)op;
+}
+
+// 内容物化: 上游内容深拷贝进继承层(按层类型字段互斥, 统一拷贝语义等价;
+// 保留自身归宿字段 frame/page/name/isAnimationFrame 等), 全量置脏
+static void inheritCopyContent(Layer& dst, const Layer& src) {
+    dst.w = src.w; dst.h = src.h;
+    dst.pixels = src.pixels;
+    dst.eraseMask = src.eraseMask;
+    dst.textItems = src.textItems;
+    dst.curveAnchors = src.curveAnchors;
+    dst.curveStyles = src.curveStyles;
+    dst.curveIsRect = src.curveIsRect;
+    dst.curveInverted = src.curveInverted;
+    dst.curveOpen = src.curveOpen;
+    dst.texDirty = true;
+    dst.maskTexDirty = dst.hasEraseMask();
+    if (dst.isCurveLayer) {
+        dst.maskVecSig = 0;      // 强制maskVecSig对账重建(锚点已换)
+        dst.vectorSig = 0;       // 矢量RT内容重渲
+        dst.vectorDispSig = 0;
+    }
+    dst.markFullChange();        // 全内容变化(历史保守矩形+强制全量上传)
+}
+
+bool editorLayerSetInherit(EditorContext& ctx, int layerIdx, uint32_t targetHistId) {
+    if (layerIdx < 0 || layerIdx >= (int)ctx.layers.size()) return false;
+    Layer* l = ctx.layers[layerIdx].get();
+    if (!l || targetHistId == 0) return false;
+    Layer* src = ctx.findLayerByHistId(targetHistId);
+    if (!src || src == l) return false;   // 目标失联/自指
+    inheritCopyContent(*l, *src);
+    l->inheritId = targetHistId;
+    // 快照对初始化=当前双方状态(内容已物化; 摆放/外观保留自身=差异态)
+    l->inheritSrcSig = inheritLayerContentSig(*src);
+    l->inheritOwnSig = inheritLayerContentSig(*l);
+    inheritSnapXf(l->inheritSrcXf, *src);
+    inheritSnapXf(l->inheritOwnXf, *l);
+    l->inheritSrcLook = inheritLookOf(*src);
+    l->inheritOwnLook = inheritLookOf(*l);
+    return true;
+}
+
+void editorInheritSync(EditorContext& ctx) {
+    bool any = false;
+    for (auto& ul : ctx.layers)
+        if (ul && ul->inheritId) { any = true; break; }
+    if (!any) return;   // 无继承层零开销
+
+    for (auto& ul : ctx.layers) {
+        Layer* l = ul.get();
+        if (!l || l->inheritId == 0) continue;
+        Layer* src = ctx.findLayerByHistId(l->inheritId);
+        if (!src) {
+            // 目标失联(上游被删/被合并): 清继承(数据保留=已塌实化), 快照对置0
+            dbgPrint("[editor] (#3052) 继承失联→清除: 层\"%s\" 目标histId=%u\n",
+                     l->name.c_str(), l->inheritId);
+            l->inheritId = 0;
+            l->inheritSrcSig = l->inheritOwnSig = 0;
+            l->inheritSrcLook = l->inheritOwnLook = 0;
+            memset(l->inheritSrcXf, 0, sizeof(l->inheritSrcXf));
+            memset(l->inheritOwnXf, 0, sizeof(l->inheritOwnXf));
+            continue;
+        }
+        // 环防护: 沿链向上(链式A→B→C), 回到自身=环 / 深度>64 → 跳过本层本轮
+        bool skip = false;
+        {
+            Layer* up = src;
+            int depth = 0;
+            while (up->inheritId != 0) {
+                if (++depth > 64) { skip = true; break; }
+                Layer* next = ctx.findLayerByHistId(up->inheritId);
+                if (!next) break;
+                if (next == l) { skip = true; break; }
+                up = next;
+            }
+        }
+        if (skip) continue;
+
+        // ── 内容组 ──
+        const uint64_t srcSig = inheritLayerContentSig(*src);
+        const uint64_t ownSig = inheritLayerContentSig(*l);
+        if (l->inheritSrcSig == 0 && l->inheritOwnSig == 0) {
+            // 首次对账(载入/新建): 只初始化快照对不拷贝(数据已在层里)
+            l->inheritSrcSig = srcSig;
+            l->inheritOwnSig = ownSig;
+            inheritSnapXf(l->inheritSrcXf, *src);
+            inheritSnapXf(l->inheritOwnXf, *l);
+            l->inheritSrcLook = inheritLookOf(*src);
+            l->inheritOwnLook = inheritLookOf(*l);
+            continue;
+        }
+        if (srcSig == ownSig) {
+            // 双方相等 → 恢复跟随(快照对刷新)
+            l->inheritSrcSig = srcSig;
+            l->inheritOwnSig = ownSig;
+        } else if (srcSig != l->inheritSrcSig && ownSig == l->inheritOwnSig) {
+            // 上游变且自身未变 → 跟随拷贝
+            inheritCopyContent(*l, *src);
+            l->inheritSrcSig = l->inheritOwnSig = srcSig;
+            dbgPrint("[editor] (#3052) 继承跟随: 层\"%s\"←上游histId=%u\n",
+                     l->name.c_str(), l->inheritId);
+            ctx.markSceneDirtyFull();
+            ctx.markDirty();
+            g_viewer.needsUpdate = true;
+        }
+        // else: 自身变 → 保留(快照对不动, 差异持续记录)
+
+        // ── 摆放组(直接字段比较, 同语义) ──
+        {
+            float srcXf[7], ownXf[7];
+            inheritSnapXf(srcXf, *src);
+            inheritSnapXf(ownXf, *l);
+            if (memcmp(srcXf, ownXf, sizeof(srcXf)) == 0) {
+                memcpy(l->inheritSrcXf, srcXf, sizeof(srcXf));
+                memcpy(l->inheritOwnXf, ownXf, sizeof(ownXf));
+            } else if (memcmp(srcXf, l->inheritSrcXf, sizeof(srcXf)) != 0 &&
+                       memcmp(ownXf, l->inheritOwnXf, sizeof(ownXf)) == 0) {
+                l->offsetX = src->offsetX; l->offsetY = src->offsetY;
+                l->fccOffX = src->fccOffX; l->fccOffY = src->fccOffY;
+                l->rotation = src->rotation;
+                l->scaleX = src->scaleX; l->scaleY = src->scaleY;
+                memcpy(l->inheritSrcXf, srcXf, sizeof(srcXf));
+                memcpy(l->inheritOwnXf, srcXf, sizeof(srcXf));
+                ctx.markSceneDirtyFull();
+                ctx.markDirty();
+                g_viewer.needsUpdate = true;
+            }
+        }
+        // ── 外观组(直接字段比较, 同语义) ──
+        {
+            const uint32_t srcLook = inheritLookOf(*src);
+            const uint32_t ownLook = inheritLookOf(*l);
+            if (srcLook == ownLook) {
+                l->inheritSrcLook = srcLook;
+                l->inheritOwnLook = ownLook;
+            } else if (srcLook != l->inheritSrcLook &&
+                       ownLook == l->inheritOwnLook) {
+                l->visible = src->visible;
+                l->opacity = src->opacity;
+                l->inheritSrcLook = l->inheritOwnLook = srcLook;
+                ctx.markSceneDirtyFull();
+                ctx.markDirty();
+                g_viewer.needsUpdate = true;
+            }
+        }
+    }
 }
 
 Layer* EditorContext::duplicateLayer(int idx) {
@@ -5803,6 +6065,14 @@ bool ensureEditorInitialized() {
                             }
                             layerMaskInvert = layerTag.find("fcc_mask_invert=\"1\"") != std::string::npos;
                         }
+                        // (#3052) 图层继承目标: fcc_inherit(上游层histId; 0/缺失=不继承)
+                        uint32_t layerInheritId = 0;
+                        {
+                            auto inhPos = layerTag.find("fcc_inherit=\"");
+                            if (inhPos != std::string::npos)
+                                layerInheritId = (uint32_t)strtoul(
+                                    layerTag.c_str() + inhPos + 13, nullptr, 10);
+                        }
                         // 动画帧图层属性 (fcp动画模式)
                         bool layerIsAnimFrame = layerTag.find("fcc_anim_frame=\"1\"") != std::string::npos;
                         int layerAnimIdx = 0;
@@ -5942,6 +6212,7 @@ bool ensureEditorInitialized() {
                                         restoredIds.insert(layerId);
                                         bumpLayerHistIdBase(layerId);
                                     } else restoredIds.insert(l->histId);                                    l->texDirty = true;
+                                    l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
                                     // 记录帧序→图层(帧级元数据分发用)
                                     while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
                                     animIdxLayer[layerAnimIdx] = l.get();
@@ -5986,6 +6257,7 @@ bool ensureEditorInitialized() {
                                         restoredIds.insert(layerId);
                                         bumpLayerHistIdBase(layerId);
                                     } else restoredIds.insert(l->histId);
+                                    l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
                                     // 惰性占位尺寸=画布(层规范); pdfImage 层真实尺寸
                                     // 在 lazyLoadPagePixels 解压时修正
                                     editorApplyLayerPlacement(l.get(), layerIsPdfImage, offX, offY,
@@ -6146,6 +6418,7 @@ bool ensureEditorInitialized() {
                                             restoredIds.insert(layerId);
                                             bumpLayerHistIdBase(layerId);
                                         } else restoredIds.insert(l->histId);
+                                        l->inheritId = layerInheritId;   // (#3052) 继承还原(快照对0=首sync初始化不拷贝)
                                         // 动画帧属性(单独编码回退路径)
                                         if (layerIsAnimFrame) {
                                             l->isAnimationFrame = true;
@@ -7205,6 +7478,9 @@ bool editorImportLayers(const std::string& path) {
                 } else {
                     restoredIds.insert(l->histId);
                 }
+                // (#3052) 继承关系还原(histId同步还原故目标可解析; 快照对0=首sync
+                // 重新初始化, 上游不在宿主文档→失联自动清继承)
+                l->inheritId = fl.inheritId;
                 if (fl.isAnimationFrame) {
                     l->isAnimationFrame = true;
                     l->frame = fl.animFrameIdx;   // (#2974) 帧归宿(导入后统一连续化)
@@ -7619,6 +7895,7 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     out.adjustStr = encodeAdjustAttr(l->adjust);
     // (#2749) 图层身份 + 调色范围链接 + 线框/蒙版反相随图层数据持久化
     out.layerId = l->histId;
+    out.inheritId = l->inheritId;   // (#3052) 继承目标(fcc_inherit; 0=不继承)
     out.adjustMaskStr = encodeMaskLinksAttr(l->adjust);
     out.inverted = l->inverted;
     // 曲线锚点序列化 (与ORA相同格式)

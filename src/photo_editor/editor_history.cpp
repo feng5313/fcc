@@ -112,6 +112,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         Snapshot::LayerSnap ls;
         ls.name=layer->name; ls.w=layer->w; ls.h=layer->h;
         ls.histId = layer->histId;
+        ls.inheritId = layer->inheritId;   // (#3052) 继承目标(undo/redo保留)
         ls.fullValid = true; // 默认全量锚, 下方补丁判定可能改写
 
         // 基准层: 同位置+同histId+同尺寸(名字改变不影响对齐)
@@ -348,6 +349,7 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->frame=ls.frame;   // (#2974) 帧归属恢复(帧组身份)
         l->frameMetadata=ls.frameMetadata;
         l->histId = ls.histId ? ls.histId : allocLayerHistId(); // 继承身份
+        l->inheritId = ls.inheritId;   // (#3052) 继承关系恢复(快照对=0下次sync重新初始化)
         l->resetChangeRect(); // 恢复后的层: 相对该快照无未记录变化
         for(const auto&curve:ls.curveAnchors){
             std::vector<Layer::CurvePt> anchors;

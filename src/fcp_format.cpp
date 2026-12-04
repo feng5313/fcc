@@ -799,6 +799,12 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             auto idAttr = extractAttr(tag, "fcc_layer_id");
             if (!idAttr.empty())
                 info.layerId = (uint32_t)std::strtoul(idAttr.c_str(), nullptr, 10);
+            // (#3052) 图层继承目标(fcc_inherit=上游层histId; 0/缺失=不继承)
+            {
+                auto inhAttr = extractAttr(tag, "fcc_inherit");
+                if (!inhAttr.empty())
+                    info.inheritId = (uint32_t)std::strtoul(inhAttr.c_str(), nullptr, 10);
+            }
             info.adjustMaskStr = extractAttr(tag, "fcc_adjust_mask");
             size_t pos = 0;
             while (pos < info.adjustMaskStr.size()) {
@@ -1848,6 +1854,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (slotW > 0) stackXml += " fcc_enc=\"" + std::to_string(slotW) + "\"";
             }
             stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";
+            if (l.inheritId > 0)   // (#3052) 继承目标(仅>0写, 旧档无属性零兼容)
+                stackXml += " fcc_inherit=\"" + std::to_string(l.inheritId) + "\"";
             if (l.page >= 0) stackXml += " fcc_page=\"" + std::to_string(l.page) + "\"";
             if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
             if (!l.textboxes.empty()) stackXml += " fcc_textboxes=\"" + l.textboxes + "\"";
@@ -1916,6 +1924,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (!l.adjustStr.empty()) tag += " fcc_adjust=\"" + l.adjustStr + "\"";
                 // (#2749) 图层身份 + 调色范围链接 + 层反相(线框/蒙版)
                 tag += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";
+                if (l.inheritId > 0)   // (#3052) 继承目标(仅>0写)
+                    tag += " fcc_inherit=\"" + std::to_string(l.inheritId) + "\"";
                 if (!l.adjustMaskStr.empty()) tag += " fcc_adjust_mask=\"" + l.adjustMaskStr + "\"";
                 if (l.inverted) tag += " fcc_mask_invert=\"1\"";
                 char tbuf[96];
@@ -1995,6 +2005,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
             if (slotW > 0 && !(cryptoOn && sec->fullEnc)) stackXml += " fcc_enc=\"" + std::to_string(slotW) + "\"";
         }
         stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";   // (#2749)
+        if (l.inheritId > 0)   // (#3052) 继承目标(仅>0写, 旧档无属性零兼容)
+            stackXml += " fcc_inherit=\"" + std::to_string(l.inheritId) + "\"";
         if (l.page >= 0) stackXml += " fcc_page=\"" + std::to_string(l.page) + "\"";       // (#2944) 页面归宿
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
         if (!l.textboxes.empty()) stackXml += " fcc_textboxes=\"" + l.textboxes + "\"";   // (#2947) 文本层

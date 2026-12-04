@@ -7650,6 +7650,80 @@ static void renderLeftPanel(){
                     ctx.markDirty();pushHistorySnapshot();
                 }
             }
+            // (#3052 S1-继承核心) 继承下拉框: 单选图层时显示 — 物化继承同类型图层
+            // 内容(候选排除自身+继承链上游防环), 每帧对账跟随上游变化; 自身修改→
+            // 差异保留。选"不继承"=数据保留(塌实化)。
+            if (selIndices.size() == 1) {
+                const int li = selIndices[0];
+                Layer* il = (li >= 0 && li < (int)ctx.layers.size()) ? ctx.layers[li].get() : nullptr;
+                if (il) {
+                    // 类型键: normal=0 mask=1 curve(含矢量)=2 text=4 image=5(同类才候选)
+                    auto layerTypeKeyOf = [](const Layer* l) -> int {
+                        if (l->isTextLayer) return 4;
+                        if (l->isCurveLayer) return 2;
+                        if (l->isMaskLayer) return 1;
+                        if (l->pdfImage) return 5;
+                        return 0;
+                    };
+                    const int myType = layerTypeKeyOf(il);
+                    std::vector<std::string> items;
+                    std::vector<uint32_t> ids;
+                    items.push_back(_("不继承"));
+                    ids.push_back(0);
+                    {
+                        // 继承链上游histId集(防环: 不允许选回自己的上游)
+                        std::vector<uint32_t> upstream;
+                        for (uint32_t up = il->inheritId; up != 0 && upstream.size() < 64;) {
+                            upstream.push_back(up);
+                            Layer* ul = ctx.findLayerByHistId(up);
+                            if (!ul) break;
+                            up = ul->inheritId;
+                        }
+                        for (int k = 0; k < (int)ctx.layers.size(); k++) {
+                            Layer* cl = ctx.layers[k] ? ctx.layers[k].get() : nullptr;
+                            if (!cl || k == li) continue;
+                            if (layerTypeKeyOf(cl) != myType) continue;
+                            if (std::find(upstream.begin(), upstream.end(), cl->histId) != upstream.end())
+                                continue;
+                            if (cl->cryptoLocked) continue;   // 锁定态无内容可继承
+                            if (!cl->isTextLayer && !cl->isCurveLayer && cl->pixels.empty())
+                                continue;                     // 像素未载入(惰性层)
+                            items.push_back(cl->name);
+                            ids.push_back(cl->histId);
+                        }
+                        // 当前继承目标可解析但非候选(如类型变化) → 追加显示其名
+                        if (il->inheritId) {
+                            Layer* cur = ctx.findLayerByHistId(il->inheritId);
+                            if (cur && std::find(ids.begin(), ids.end(), il->inheritId) == ids.end()) {
+                                items.push_back(cur->name);
+                                ids.push_back(cur->histId);
+                            }
+                        }
+                    }
+                    int cur = 0;
+                    for (size_t k = 0; k < ids.size(); k++)
+                        if (ids[k] == il->inheritId) { cur = (int)k; break; }
+                    std::vector<const char*> itemPtrs;
+                    itemPtrs.reserve(items.size());
+                    for (auto& s : items) itemPtrs.push_back(s.c_str());
+                    int sel = cur;
+                    if (comboRow("##EdInherit", &sel, itemPtrs.data(), (int)itemPtrs.size(), _("继承"))) {
+                        if (sel <= 0 || (size_t)sel >= ids.size()) {
+                            // 不继承: 数据保留(塌实化), 快照对置0
+                            il->inheritId = 0;
+                            il->inheritSrcSig = il->inheritOwnSig = 0;
+                            il->inheritSrcLook = il->inheritOwnLook = 0;
+                            memset(il->inheritSrcXf, 0, sizeof(il->inheritSrcXf));
+                            memset(il->inheritOwnXf, 0, sizeof(il->inheritOwnXf));
+                            ctx.markDirty();
+                            pushHistorySnapshot();
+                        } else if (editorLayerSetInherit(ctx, li, ids[sel])) {
+                            ctx.markDirty();
+                            pushHistorySnapshot();
+                        }
+                    }
+                }
+            }
         }
         renderLayerCryptoCategory();   // (#3038风主令) 渲染于水平/垂直翻转按钮下方, 默认折叠
         break;}
@@ -13577,6 +13651,9 @@ void renderEditorPanels(){
     pollPageThumbs(ctx);
     // (#2974) 动画模式: 帧图层缩略图收割/发起(未展开帧组的画面预览)
     pollFrameThumbs(ctx);
+    // (#3052) 图层继承每帧对账(#2921 maskVecSig幂等模式): 上游变且自身未变→跟随
+    // 拷贝; 自身变→保留差异; 双方相等→恢复跟随; 目标失联→清继承(数据保留)
+    editorInheritSync(ctx);
     // (#2960/#15065) 增量页图层收割: 片段并入后层=权威 → 同步线框overlay重建
     if(pollPageLayers(ctx)) syncOverlayFromCurveLayers();
     // (#2960/#15078) 待补选页收割: 页行点击时该页无层数据(懒加载), #pgN片段并入

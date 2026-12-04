@@ -306,6 +306,24 @@ struct Layer {
         for (auto& m : frameMetadata) if (m.isAudio()) return true;
         return false;
     }
+
+    // ── (#3052) 图层继承(S1-继承核心) ──
+    // inheritId: 被继承图层(上游)的 histId, 0=不继承。物化语义=本层持有上游
+    // 内容副本; editorInheritSync 每帧对账: 上游变且自身未变→跟随拷贝; 自身变
+    // →保留(修改后记录差异); 双方相等→恢复跟随。摆放/外观组同语义独立对账。
+    uint32_t inheritId = 0;
+    // 同步快照对(差异检测基线, 参考undo/redo差异思想), 0=未初始化:
+    // 载入/新建/物化只初始化不拷贝(数据已在层里)。自身变→保留快照不动
+    // (差异持续记录); 失联→清inheritId+快照对置0(数据保留=已塌实化)。
+    uint64_t inheritSrcSig = 0;       // 上游内容签名
+    uint64_t inheritOwnSig = 0;       // 自身内容签名
+    // 摆放快照: [offsetX,offsetY,fccOffX,fccOffY,rotation,scaleX,scaleY]
+    float inheritSrcXf[7] = {};
+    float inheritOwnXf[7] = {};
+    // 外观位打包: (visible?1:0)<<16 | (int)(opacity*255)
+    uint32_t inheritSrcLook = 0;
+    uint32_t inheritOwnLook = 0;
+
     // curve图层自有锚点(0-1归一化坐标), 不依赖overlay系统
     // (#14519风主令) pressure=控制点压力(0~1): 压感笔笔压/喷枪叠加单元强度,
     // 调制笔迹渲染dab强度(见editor_vector.cpp pressure分桶); 鼠标/触摸=满压1
@@ -1071,6 +1089,15 @@ EditorContext& editorCtx();
 uint32_t allocLayerHistId();
 // (#2749) 加载恢复持久化histId后抬高分配基线: 后续新层id不与已恢复id冲突
 void bumpLayerHistIdBase(uint32_t id);
+
+// (#3052) 设置图层继承: 把上游(histId=targetHistId)内容物化深拷贝进继承层
+// (保留自身frame/page/name等归宿字段), 置texDirty/maskTexDirty, 初始化快照对
+// =当前双方状态。目标失联/自指返回false。
+bool editorLayerSetInherit(EditorContext& ctx, int layerIdx, uint32_t targetHistId);
+// (#3052) 继承每帧对账(挂renderEditorPanels poll链): 上游变且自身未变→跟随
+// 拷贝; 自身变→保留差异; 双方相等→恢复跟随; 目标失联→清inheritId(数据保留)。
+// 链式继承(A→B→C)逐层独立对账; 环防护=沿链向上回到自身或深>64跳过。
+void editorInheritSync(EditorContext& ctx);
 
 // (#2757/#13502,#13505) 图层可见性批量操作 (editor_ui.cpp 实现, 右键菜单与
 // RPC editor.layer.hide_others/show_all 共用): editorHideOtherLayers=隐藏未选中

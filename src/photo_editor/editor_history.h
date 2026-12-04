@@ -42,6 +42,9 @@ struct Snapshot {
         std::string name; int w=0,h=0;
         // 图层稳定身份(跨快照对齐; 0=未跟踪, 视为不可对齐)
         uint32_t histId = 0;
+        // (#3052) 继承目标histId(undo/redo保留); 快照对=派生态不持久化,
+        // 恢复后保持0=下次sync重新初始化不拷贝(数据已在层里)
+        uint32_t inheritId = 0;
         // 数据表示:
         //  fullValid=true  → 全量锚: pixels/eraseMask为整层数据(null=全零)
         //  fullValid=false → 补丁: px0..py1区域数据 + prevIdx基准

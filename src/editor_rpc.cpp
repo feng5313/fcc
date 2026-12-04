@@ -238,6 +238,7 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["inverted"] = l.inverted;
     j["locked"] = l.locked;
     j["histId"] = l.histId;   // (#2749) 图层身份(范围链接锚点)
+    j["inheritId"] = l.inheritId;   // (#3052) 继承目标histId(0=不继承)
     j["page"] = l.page;       // (#2944/#14960) 页面归宿(-1=无归属, >=源页数=插入的新页)
     j["isAnimationFrame"] = l.isAnimationFrame;   // (#2974) 动画帧图层标记
     j["frame"] = l.frame;     // (#2974) 帧归宿(帧图层组号, -1=公共背景层)
@@ -1886,10 +1887,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                 {"count", (int)ctx.layers.size()}};
                 }
                 if (lop == "remove" || lop == "duplicate" || lop == "activate" ||
-                    lop == "merge_down" || lop == "move" || lop == "merge_selected") {
+                    lop == "merge_down" || lop == "move" || lop == "merge_selected" ||
+                    lop == "inherit") {
                     int idx = args.value("idx", -1);
                     int from = args.value("from", -1), to = args.value("to", -1);
                     if (lop == "duplicate" || lop == "activate" || lop == "merge_down" ||
+                        lop == "inherit" ||
                         (lop == "remove" && args.contains("idx"))) {
                         // (#14072-3) remove不传idx=删除所有选中图层(与UI删除按钮同语义)
                         if (idx < 0 || idx >= (int)ctx.layers.size())
@@ -1943,6 +1946,29 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         ctx.activeLayerIdx = idx;
                         ctx.multiSelectIndices.clear();
                         return json{{"ok", true}, {"layer", idx}};
+                    } else if (lop == "inherit") {
+                        // (#3052) 设置/清除图层继承(与UI继承下拉框同一语义):
+                        // {idx, target_histId=上游层histId} — 0=清除(数据保留=塌实化);
+                        // 设置=物化拷贝上游内容(保留自身归宿字段)+快照对初始化
+                        uint32_t target = (uint32_t)args.value("target_histId", 0u);
+                        if (target == 0) {
+                            editor::Layer* cl = ctx.layers[idx].get();
+                            if (cl && cl->inheritId) {
+                                cl->inheritId = 0;
+                                cl->inheritSrcSig = cl->inheritOwnSig = 0;
+                                cl->inheritSrcLook = cl->inheritOwnLook = 0;
+                                memset(cl->inheritSrcXf, 0, sizeof(cl->inheritSrcXf));
+                                memset(cl->inheritOwnXf, 0, sizeof(cl->inheritOwnXf));
+                                ctx.markDirty();
+                                editor::pushHistorySnapshot();
+                            }
+                            return json{{"ok", true}, {"inheritId", 0u}};
+                        }
+                        if (!editor::editorLayerSetInherit(ctx, idx, target))
+                            return json{{"error", "inherit: target not found"}};
+                        ctx.markDirty();
+                        editor::pushHistorySnapshot();
+                        return json{{"ok", true}, {"inheritId", target}};
                     } else if (lop == "merge_down") {
                         if (idx <= 0)
                             return json{{"error", "merge_down: idx>0"}};
