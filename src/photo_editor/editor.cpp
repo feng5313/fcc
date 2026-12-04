@@ -39,6 +39,7 @@
 #include "../video_control_panel.h"
 #include "../music_control_panel.h"
 #include "../curve.h"
+#include "../svg_geom.h"   // (#3037 #15372) CR→SVG贝塞尔精确转换(对等导出链)
 #include "../adaptive_quality.h"   // (#2678) aq::shadowOff: 场景纹理阴影环
 #include "../font_registry.h"      // (#2951) startFontScan: 编辑器进入时保证字体注册表可用
 #include "../cache_paths.h" // fccEnsureHiddenDir: .fcc_cache 目录隐藏
@@ -5040,6 +5041,41 @@ bool pollPageLayers(EditorContext& ctx) {
     return added > 0;
 }
 
+// (#3037 #15372) 文档栈内容签名 — SVG 源旁路"未编辑"判定: 与导入时快照一致
+// → 保存输出逐字节原文。覆盖全部可观测变更: 层数/画布/每层(矢量=
+// layerVectorSignature, 像素=全字节块哈希)/opacity/offset/visible/文本项字段。
+static uint64_t svgStackSignature(EditorContext& ctx) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t v) { h ^= v; h *= 1099511628211ull; };
+    auto mixF = [&mix](float f) { uint32_t b; memcpy(&b, &f, 4); mix(b); };
+    mix((uint64_t)ctx.layers.size());
+    mix((uint64_t)ctx.canvasW << 32 | (uint64_t)ctx.canvasH);
+    for (auto& l : ctx.layers) {
+        if (!l) { mix(0); continue; }
+        if (l->isVectorLayer || l->isCurveLayer) mix(layerVectorSignature(*l));
+        if (!l->pixels.empty()) {
+            mix((uint64_t)l->pixels.size());
+            for (size_t i = 0; i + 8 <= l->pixels.size(); i += 8) {
+                uint64_t v; memcpy(&v, l->pixels.data() + i, 8); mix(v);
+            }
+        }
+        if (l->isTextLayer) {
+            mix((uint64_t)l->textItems.size());
+            for (auto& it : l->textItems) {
+                mixF(it.x); mixF(it.y); mixF(it.w); mixF(it.h);
+                mixF((float)it.fontSizePx); mix((uint64_t)it.text.size());
+                for (size_t k = 0; k < it.text.size(); k++) mix((uint64_t)(unsigned char)it.text[k]);
+                for (int k = 0; k < 4; k++) mix(it.color[k]);
+            }
+        }
+        mixF(l->opacity); mixF(l->offsetX); mixF(l->offsetY);
+        mix(l->visible ? 1 : 2);
+        mix((uint64_t)l->name.size());
+        for (size_t k = 0; k < l->name.size(); k++) mix((uint64_t)(unsigned char)l->name[k]);
+    }
+    return h;
+}
+
 // ============================================================================
 // (#3003风主令 msg#15259) SVG 进入编辑 = 矢量图编辑(不是编辑渲染后的像素)
 // decodeSvgVectors(nanosvg几何) → 单一矢量图层: 文档绘制序=图层内曲线遮盖序(后者
@@ -5129,6 +5165,9 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
     ctx.baseFullPending = false;   // 矢量文档无像素底图可补齐
     ctx.compositeDirty = true;
     notifyLayersChanged();         // 层=权威: overlay锚点可编辑 + 蒙版重建
+    // (#3037 #15372) 记录源文档原文+栈签名快照: 未编辑保存 SVG=逐字节对等输出
+    ctx.svgSourceRaw = doc.sourceXml;
+    ctx.svgSourceSig = svgStackSignature(ctx);
     dbgPrint("[editor] SVG矢量进入编辑: %dx%d curves=%zu (%s)\n",
              doc.width, doc.height, doc.curves.size(), path.c_str());
     return true;
@@ -8466,20 +8505,61 @@ std::string svgBase64(const std::vector<uint8_t>& in) {
     return out;
 }
 void svgPathBody(std::string& out, const std::vector<Layer::CurvePt>& a,
-                 float cw, float ch, bool close) {
-    for (size_t i = 0; i < a.size(); i++) {
-        out += (i == 0 ? "M" : "L");
-        out += svgNum(a[i].x * cw); out += ","; out += svgNum(a[i].y * ch);
+                 float cw, float ch, bool close, bool isRect) {
+    // (#3037 X1风主令) 线框→path: centripetal CR→三次贝塞尔精确转换(svg_geom,
+    // 与 GPU 渲染采样逐位同几何; 旧版 M/L 折线化=放大失真根修)。isRect 4角
+    // = rectCornerBezierAnchors 升级(直角贝塞尔角, 直边零偏差); isRect 非4角
+    // = 直线段+中点结构(collinear C 控制点=直线, 与 sampleClosedCurve 同口径)。
+    std::vector<svggeom::DPt> pts;
+    pts.reserve(a.size() * (isRect ? 2 : 1));
+    if (isRect && a.size() == 4) {
+        std::vector<ImVec2> r4;
+        for (const auto& p : a) r4.push_back({p.x, p.y});
+        std::vector<ImVec2> up = rectCornerBezierAnchors(r4);
+        for (const auto& p : up) pts.push_back({(double)p.x * cw, (double)p.y * ch});
+    } else if (isRect && a.size() >= 2) {
+        int n = (int)a.size();
+        for (int i = 0; i < n; i++) {
+            const auto& p = a[i];
+            const auto& q = a[close ? (i + 1) % n : (i + 1 < n ? i + 1 : i)];
+            pts.push_back({(double)p.x * cw, (double)p.y * ch});
+            if (!close && i + 1 >= n) break;
+            pts.push_back({(double)(p.x + q.x) * 0.5 * cw, (double)(p.y + q.y) * 0.5 * ch});
+        }
+    } else {
+        for (const auto& p : a) pts.push_back({(double)p.x * cw, (double)p.y * ch});
     }
-    if (close) out += "Z";
+    out += svggeom::crAnchorsToSvgPath(pts, close, 1.0, 2);
 }
 struct SvgPathItem { std::string attrs, d; };
+
+// XML 文本转义(&<>") — <text>/<tspan> 内容输出
+static std::string svgXmlEsc(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        default:  out += c; break;
+        }
+    }
+    return out;
+}
 } // namespace
 
 // 主线程构建当前文档SVG文本(只读图层数据; 异步保存由工作线程落盘)
 static std::string editorBuildSvgDocument() {
     auto& ctx = g_ctx;
     const float cw = (float)ctx.canvasW, ch = (float)ctx.canvasH;
+
+    // (#3037 #15372风主令) SVG 对等转换: 打开的 SVG 未经编辑(栈签名=导入快照)
+    // → 逐字节输出源文档(含注释/原文顺序/动画等全部保真)。
+    if (!ctx.svgSourceRaw.empty() && svgStackSignature(ctx) == ctx.svgSourceSig)
+        return ctx.svgSourceRaw;
+
     std::string defs, body;
     int gid = 0;
 
@@ -8494,6 +8574,7 @@ static std::string editorBuildSvgDocument() {
                 if (a.size() < 2) continue;
                 bool open = ci < l->curveOpen.size() && l->curveOpen[ci];
                 bool inv  = ci < l->curveInverted.size() && l->curveInverted[ci];
+                bool rect = ci < l->curveIsRect.size() && l->curveIsRect[ci];
                 const Layer::VectorStyle st = (ci < l->curveStyles.size())
                         ? l->curveStyles[ci] : Layer::VectorStyle{};
                 const bool stroke = st.size > 0.01f && st.opacity > 0.01f;
@@ -8501,7 +8582,7 @@ static std::string editorBuildSvgDocument() {
 
                 if (inv) {   // 反相闭合线框=挖孔 → 并入上一条填充路径(奇偶规则)
                     std::string hole;
-                    svgPathBody(hole, a, cw, ch, true);
+                    svgPathBody(hole, a, cw, ch, true, rect);
                     if (lastFill >= 0) {
                         items[lastFill].d += " " + hole;
                         if (items[lastFill].attrs.find("fill-rule") == std::string::npos)
@@ -8513,7 +8594,7 @@ static std::string editorBuildSvgDocument() {
                 }
 
                 std::string d, attrs;
-                svgPathBody(d, a, cw, ch, !open);
+                svgPathBody(d, a, cw, ch, !open, rect);
                 if (fill) {
                     const bool same = st.gc1[0]==st.gc2[0] && st.gc1[1]==st.gc2[1] &&
                                      st.gc1[2]==st.gc2[2] && st.gc1[3]==st.gc2[3];
@@ -8567,6 +8648,42 @@ static std::string editorBuildSvgDocument() {
             continue;
         }
 
+        if (l->isTextLayer && !l->textItems.empty()) {
+            // (#3037 X9风主令) 文本层→<text>: 排版行(it.lines=画布px定位)逐行
+            // tspan, 字体/字号/粗细/斜体/字距/颜色+透明度映射; 阴影/加边为
+            // fcc 特有(SVG 无对等属性, svg-todo X5 系)。图层 opacity/offset→g。
+            std::string gattr;
+            if (l->opacity < 1.f) gattr += " opacity=\"" + svgNum(l->opacity) + "\"";
+            if (std::abs(l->offsetX) > 0.01f || std::abs(l->offsetY) > 0.01f)
+                gattr += " transform=\"translate(" + svgNum(l->offsetX) + "," + svgNum(l->offsetY) + ")\"";
+            body += gattr.empty() ? "" : ("  <g" + gattr + ">\n");
+            std::string ind = gattr.empty() ? "  " : "    ";
+            for (const auto& it : l->textItems) {
+                std::string attrs = " font-family=\"" + svgXmlEsc(it.fontFamily.empty() ? "sans-serif" : it.fontFamily) +
+                                    "\" font-size=\"" + svgNum(it.fontSizePx) + "\"";
+                if (it.italic) attrs += " font-style=\"italic\"";
+                int fw = it.bold ? std::max(700, it.weight) : it.weight;
+                if (fw != 400) attrs += " font-weight=\"" + std::to_string(fw) + "\"";
+                if (std::abs(it.letterSpacingPx) > 0.005f) attrs += " letter-spacing=\"" + svgNum(it.letterSpacingPx) + "\"";
+                attrs += " fill=\"" + svgHex(it.color) + "\"";
+                if (it.color[3] < 255) attrs += " fill-opacity=\"" + svgNum(it.color[3] / 255.f) + "\"";
+                body += ind + "<text" + attrs + ">\n";
+                if (!it.lines.empty()) {
+                    for (const auto& ln : it.lines)
+                        body += ind + "  <tspan x=\"" + svgNum(ln.x) + "\" y=\"" + svgNum(ln.y) + "\">"
+                              + svgXmlEsc(ln.text) + "</tspan>\n";
+                } else {
+                    const char* anchor = it.textAlign == 1 ? "middle" : (it.textAlign == 2 ? "end" : "start");
+                    body += ind + "  <tspan x=\"" + svgNum(it.x * cw) + "\" y=\"" +
+                            svgNum(fccedit::textItemBaselinePx(it, ctx.canvasH)) + "\" text-anchor=\"" + anchor + "\">"
+                            + svgXmlEsc(it.text) + "</tspan>\n";
+                }
+                body += ind + "</text>\n";
+            }
+            if (!gattr.empty()) body += "  </g>\n";
+            continue;
+        }
+
         if (!l->pixels.empty() && l->w > 0 && l->h > 0) {   // 像素层: PNG data URI内联
             std::vector<uint8_t> png;
             stbi_write_png_to_func([](void* c, void* data, int size) {
@@ -8574,9 +8691,22 @@ static std::string editorBuildSvgDocument() {
                 v->insert(v->end(), (const uint8_t*)data, (const uint8_t*)data + size);
             }, &png, l->w, l->h, 4, l->pixels.data(), l->w * 4);
             if (!png.empty()) {
-                body += "  <image x=\"" + svgNum(l->offsetX) + "\" y=\"" + svgNum(l->offsetY) +
-                        "\" width=\"" + svgNum((float)l->w * std::abs(l->scaleX)) + "\" height=\"" +
-                        svgNum((float)l->h * std::abs(l->scaleY)) + "\" opacity=\"" + svgNum(l->opacity) +
+                // (#3037 X10) 翻转保真: scaleX/scaleY 负值=镜像(旧版 abs() 丢失)。
+                // flip → g transform(平移到镜像轴+scale(-1)), image 置于局部原点。
+                bool fx = l->scaleX < 0.f, fy = l->scaleY < 0.f;
+                float wpx = (float)l->w * std::abs(l->scaleX), hpx = (float)l->h * std::abs(l->scaleY);
+                std::string imgAttrs;
+                if (fx || fy) {
+                    imgAttrs += " transform=\"translate(" + svgNum(l->offsetX + (fx ? wpx : 0.f)) + "," +
+                                svgNum(l->offsetY + (fy ? hpx : 0.f)) + ") scale(" +
+                                (fx ? "-1" : "1") + "," + (fy ? "-1" : "1") + ")\"";
+                    imgAttrs += " x=\"0\" y=\"0\"";
+                } else {
+                    imgAttrs += " x=\"" + svgNum(l->offsetX) + "\" y=\"" + svgNum(l->offsetY) + "\"";
+                }
+                body += "  <image" + imgAttrs +
+                        " width=\"" + svgNum(wpx) + "\" height=\"" + svgNum(hpx) +
+                        "\" opacity=\"" + svgNum(l->opacity) +
                         "\" href=\"data:image/png;base64," + svgBase64(png) + "\"/>\n";
             }
         }

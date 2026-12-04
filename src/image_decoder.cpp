@@ -674,9 +674,31 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         sc[3] = 255;   // 边线不透明度走 st.opacity(dab alpha)，色通道不带 alpha
         if (!hasFill && !hasStroke) continue;
 
-        float accBox[4] = {1e30f, 1e30f, -1e30f, -1e30f};
-        bool haveAcc = false;
-        for (NSVGpath* pa = sh->paths; pa != NULL; pa = pa->next) {
+        // (#3037) nanosvg addPath 为头插法 → 链表序 = d 串文档序的**逆序**。
+        // 挖孔判定必须按文档序: 求每个子路径的"包含深度"(被其余子路径 bbox
+        // 严格包含的层数)。奇数 = 孔(even-odd 嵌套洞), 偶数 = 实体
+        // (0 = 主形状 / 2 = 孔中岛…); 旧"落入前序并集"在链序逆序时失效
+        // (内孔先遍历 → 两 path 均判实体, 挖孔语义丢失)。
+        std::vector<NSVGpath*> docOrder;
+        for (NSVGpath* pa = sh->paths; pa != NULL; pa = pa->next) docOrder.push_back(pa);
+        std::reverse(docOrder.begin(), docOrder.end());
+        const size_t nPath = docOrder.size();
+        std::vector<char> depth(nPath, 0);
+        for (size_t i = 0; i < nPath; i++) {
+            for (size_t j = 0; j < nPath; j++) {
+                if (i == j) continue;
+                const float* bi = docOrder[i]->bounds;
+                const float* bj = docOrder[j]->bounds;
+                const bool encloses = bi[0] <= bj[0] + 0.5f && bi[1] <= bj[1] + 0.5f &&
+                                      bi[2] >= bj[2] - 0.5f && bi[3] >= bj[3] - 0.5f &&
+                                      (bi[0] < bj[0] - 0.5f || bi[1] < bj[1] - 0.5f ||
+                                       bi[2] > bj[2] + 0.5f || bi[3] > bj[3] + 0.5f);
+                if (encloses) depth[j]++;
+            }
+        }
+        for (size_t paIdx = 0; paIdx < nPath; paIdx++) {
+            NSVGpath* pa = docOrder[paIdx];
+            const bool hole = (depth[paIdx] & 1) != 0;
             // nanosvg: pts 点数 = 1 + N*3 (N=三次贝塞尔段数，每段 c1/c2/end 三点)，
             // 浮点步长 6；旧式 (npts-2)/6 只处理了约一半段 → 几何大面积丢失。
             int nseg = (pa->npts - 1) / 3;
@@ -727,16 +749,6 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                           false, ft, fy);
             if (pa->closed && svgIsCorner(etx, ety, ft, fy)) pts.push_back(pts.front());
 
-            // 同 shape 后续子路径且包围盒落入前序并集 → 挖孔(嵌套洞/even-odd)
-            const bool hole = haveAcc && pa->bounds[0] >= accBox[0] - 0.5f &&
-                              pa->bounds[1] >= accBox[1] - 0.5f &&
-                              pa->bounds[2] <= accBox[2] + 0.5f &&
-                              pa->bounds[3] <= accBox[3] + 0.5f;
-            if (pa->bounds[0] < accBox[0]) accBox[0] = pa->bounds[0];
-            if (pa->bounds[1] < accBox[1]) accBox[1] = pa->bounds[1];
-            if (pa->bounds[2] > accBox[2]) accBox[2] = pa->bounds[2];
-            if (pa->bounds[3] > accBox[3]) accBox[3] = pa->bounds[3];
-            haveAcc = true;
 
             // SVG 语义(#15263 与原图完全一致): 未 'Z' 的子路径**填充时隐式闭合**
             // (thunder.svg 全是无 Z 的填充路径 — 当作开放曲线会整片不渲染)。

@@ -901,6 +901,11 @@ struct EditorContext {
     bool backupDirty = false;
     double lastBackupTime = 0;
 
+    // (#3037 #15372) SVG 源文档旁路 — 打开 SVG 进编辑记录原文+栈签名快照;
+    // 保存为 SVG 时若当前栈签名与快照一致(未编辑) → 逐字节原文输出=对等转换。
+    std::string svgSourceRaw;
+    uint64_t svgSourceSig = 0;
+
     // 棋盘格背景底色 (非图层, 画布最底层)
     bool showCheckerBg = true;
 
