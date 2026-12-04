@@ -2787,6 +2787,28 @@ static void nsvg__parseGradient(NSVGparser* p, const char** attr, signed char ty
 		}
 	}
 
+	// (#3037) objectBoundingBox 坐标系按 SVG 规范以 0..1 比例书写(裸数无单位), 而
+	// nsvg__convertToPixels 只对 PERCENT 做 bbox 换算, USER 单位裸数被当 px 直用
+	// → x1="0" x2="1" 塌缩为 (0,0)-(1px)。收尾把 USER 裸数归一为百分比。
+	if (grad->units == NSVG_OBJECT_SPACE) {
+		NSVGcoordinate* co[5];
+		int nc = 0, k;
+		if (grad->type == NSVG_PAINT_LINEAR_GRADIENT) {
+			co[0] = &grad->linear.x1; co[1] = &grad->linear.y1;
+			co[2] = &grad->linear.x2; co[3] = &grad->linear.y2; nc = 4;
+		} else if (grad->type == NSVG_PAINT_RADIAL_GRADIENT) {
+			co[0] = &grad->radial.cx; co[1] = &grad->radial.cy;
+			co[2] = &grad->radial.r;  co[3] = &grad->radial.fx;
+			co[4] = &grad->radial.fy; nc = 5;
+		}
+		for (k = 0; k < nc; k++) {
+			if (co[k]->units == NSVG_UNITS_USER) {
+				co[k]->value *= 100.0f;
+				co[k]->units = NSVG_UNITS_PERCENT;
+			}
+		}
+	}
+
 	grad->next = p->gradients;
 	p->gradients = grad;
 }
