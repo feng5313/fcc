@@ -2,6 +2,13 @@
   "code": "en_US",
   "name": "English",
   "translations": {
+    "编辑内容": "Edit content",
+    "元数据文本编辑器": "Metadata Text Editor",
+    "(编辑中)": "(editing)",
+    "语法错误": "Syntax error",
+    "此条目为内嵌启动脚本，打开文档时自动执行（可在设置中禁用）。": "This entry is an embedded startup script, executed automatically when the document opens (can be disabled in settings).",
+    "内嵌启动脚本（打开.fcc时执行startup.lua）": "Embedded startup script (run startup.lua when opening .fcc)",
+    "打开.fcc文档时自动执行其元数据条目 startup.lua，权限与lua插件脚本同级（文件IO/网络可达）。关闭后不再自动执行，条目仍可编辑。": "Automatically runs the metadata entry startup.lua when opening a .fcc document, with the same privileges as lua plugin scripts (file I/O / network reachable). When off, it no longer runs automatically; the entry remains editable.",
     "请输入密码以保存加密内容": "Enter the password to save encrypted content",
     "解锁图层加密": "Unlock layer encryption",
     "请输入图层密码以保存": "Enter the layer password to save",
@@ -2191,6 +2198,9 @@
     "垂直翻转画布": "Flip canvas vertically",
     "画布旋转/翻转复位": "Reset canvas rotation/flip",
     " 水平翻转": " flipped-H",
-    " 垂直翻转": " flipped-V"
+    " 垂直翻转": " flipped-V",
+    "偏移 X": "Offset X",
+    "偏移 Y": "Offset Y",
+    "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Offset: additional layer translation in a larger canvas compositing space (pixels)\nLayers with different offsets can be combined into a larger image; selecting a group row translates all its child layers"
   }
 }

@@ -2,6 +2,13 @@
   "code": "de_DE",
   "name": "Deutsch",
   "translations": {
+    "编辑内容": "Inhalt bearbeiten",
+    "元数据文本编辑器": "Metadaten-Texteditor",
+    "(编辑中)": "(in Bearbeitung)",
+    "语法错误": "Syntaxfehler",
+    "此条目为内嵌启动脚本，打开文档时自动执行（可在设置中禁用）。": "Dieser Eintrag ist ein eingebettetes Startskript, das beim Öffnen des Dokuments automatisch ausgeführt wird (in den Einstellungen deaktivierbar).",
+    "内嵌启动脚本（打开.fcc时执行startup.lua）": "Eingebettetes Startskript (startup.lua beim Öffnen von .fcc ausführen)",
+    "打开.fcc文档时自动执行其元数据条目 startup.lua，权限与lua插件脚本同级（文件IO/网络可达）。关闭后不再自动执行，条目仍可编辑。": "Führt beim Öffnen einer .fcc-Datei automatisch den Metadaten-Eintrag startup.lua aus, mit denselben Rechten wie Lua-Plugin-Skripte (Datei-I/O / Netzwerk erreichbar). Wenn deaktiviert, wird er nicht mehr automatisch ausgeführt; der Eintrag bleibt bearbeitbar.",
     "请输入密码以保存加密内容": "Passwort eingeben, um verschlüsselte Inhalte zu speichern",
     "解锁图层加密": "Ebenen-Verschlüsselung entsperren",
     "请输入图层密码以保存": "Ebenen-Passwort eingeben, um zu speichern",
@@ -2097,6 +2104,9 @@
     "垂直翻转画布": "Canvas vertikal spiegeln",
     "画布旋转/翻转复位": "Canvas-Drehung/Spiegelung zurücksetzen",
     " 水平翻转": " gespiegelt-H",
-    " 垂直翻转": " gespiegelt-V"
+    " 垂直翻转": " gespiegelt-V",
+    "偏移 X": "Versatz X",
+    "偏移 Y": "Versatz Y",
+    "offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层": "Versatz: zusätzliche Ebenenverschiebung im größeren Compositing-Raum (Pixel)\nEbenen mit unterschiedlichen Versätzen können zu einem größeren Bild kombiniert werden; bei ausgewählter Gruppenzeile werden alle Unterebenen verschoben"
   }
 }

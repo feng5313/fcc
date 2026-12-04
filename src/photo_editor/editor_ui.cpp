@@ -15,6 +15,7 @@
 #include "editor.h"
 #include "editor_paint.h"
 #include "editor_history.h"
+#include "code_editor.h"      // (#15387) 元数据文本条目语法高亮编辑器(lua/json)
 #include "../color_popup.h"   // ColorPopupExternal4
 #include "../viewer.h"
 #include "../config.h"
@@ -2377,7 +2378,7 @@ static void editorFinishPixelStroke(){
     for(Layer* tl:s_paint.origTargets){
         if(!tl)continue;
         bool aligned=tl->w==ctx.canvasW&&tl->h==ctx.canvasH&&
-                     std::abs(tl->offsetX)<0.01f&&std::abs(tl->offsetY)<0.01f&&
+                     std::abs(tl->effOffX())<0.01f&&std::abs(tl->effOffY())<0.01f&&   // (#3046) 有效偏移
                      std::abs(tl->rotation)<0.01f&&
                      std::abs(tl->scaleX-1.f)<0.001f&&std::abs(tl->scaleY-1.f)<0.001f;
         render::TexHandle dst=tl->isCurveLayer?(render::TexHandle)tl->maskTexHandle
@@ -2846,8 +2847,8 @@ static void vecPickRequest(EditorContext& ctx, int ix, int iy) {
         if (s->layer == l.get() && s->ix == ix && s->iy == iy &&
             s->dispSig == l->vectorDispSig && s->valid) continue;   // 无变化=不重复采样
         if (s->rb) { B->endAsyncReadback(s->rb); s->rb = nullptr; }
-        int ox = std::max(0, (int)std::floor(((float)ix - 2.f - l->offsetX) * stepX));
-        int oy = std::max(0, (int)std::floor(((float)iy - 2.f - l->offsetY) * stepY));
+        int ox = std::max(0, (int)std::floor(((float)ix - 2.f - l->effOffX()) * stepX));   // (#3046) 有效偏移
+        int oy = std::max(0, (int)std::floor(((float)iy - 2.f - l->effOffY()) * stepY));
         int bw = std::min((int)std::ceil(5.f * stepX) + 1, l->vectorDispTexW - ox);
         int bh = std::min((int)std::ceil(5.f * stepY) + 1, l->vectorDispTexH - oy);
         if (bw <= 0 || bh <= 0) { s->valid = false; continue; }
@@ -2863,8 +2864,8 @@ static void vecPickRequest(EditorContext& ctx, int ix, int iy) {
 static bool vecPickSample(const Layer& l, int px, int py, uint8_t out[4]) {
     for (const auto& s : s_vecPick) {
         if (s.layer != &l || !s.valid || s.buf.empty()) continue;
-        const int sx = (int)std::lround(((float)px - l.offsetX) * s.stepX - (float)s.ox);
-        const int sy = (int)std::lround(((float)py - l.offsetY) * s.stepY - (float)s.oy);
+        const int sx = (int)std::lround(((float)px - l.effOffX()) * s.stepX - (float)s.ox);   // (#3046) 有效偏移
+        const int sy = (int)std::lround(((float)py - l.effOffY()) * s.stepY - (float)s.oy);
         if (sx < 0 || sx >= s.bw || sy < 0 || sy >= s.bh) return false;
         memcpy(out, s.buf.data() + ((size_t)sy * s.bw + sx) * 4, 4);
         return true;
@@ -3910,6 +3911,19 @@ static bool comboRow(const char*id,int*v,const char* const* items,int count,
     o.labelPad=8.f;
     return uisl::comboInt(id,v,items,count,o,res);
 }
+// (#3046) 数字输入行: 数字框 + 右侧标签(与sliderRow/comboRow标签列宽对齐);
+// offset偏移X/Y等可直输参数用(步进1, Shift快进10)。
+static bool uiNumInputRow(const char* id, const char* label, float* v, const char* fmt) {
+    float actual = ImGui::CalcTextSize(label).x;
+    float lblW = (s_sliderLabelW > 0 ? std::max(s_sliderLabelW, actual) : actual)
+                 + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - lblW);
+    bool changed = ImGui::InputFloat(id, v, 1.0f, 10.0f, fmt,
+                                     ImGuiInputTextFlags_CharsNoBlank);
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label);
+    return changed;
+}
 
 // ── (#2947) 文本图层 UI 辅助 ────────────────────────────────────────────────
 // 颜色行: 左弹出调色板色块 + 右侧标签(与 sliderRow 同列宽对齐); 回写 uint8 RGBA
@@ -4664,10 +4678,10 @@ static void layerWarpAffine(const Layer* l, float outL2C[6], float outC2L[6]){
     if(std::abs(sy)<0.001f) sy=sy<0.f?-0.001f:0.001f;
     float rot=l->rotation*3.14159265358979f/180.f;
     float c=std::cos(rot), s=std::sin(rot);
-    outL2C[0]=sx*c;      outL2C[1]=-sy*s; outL2C[2]=l->offsetX+lcx-lcx*outL2C[0]-lcy*outL2C[1];
-    outL2C[3]=sx*s;      outL2C[4]=sy*c;  outL2C[5]=l->offsetY+lcy-lcx*outL2C[3]-lcy*outL2C[4];
-    outC2L[0]=c/sx;      outC2L[1]=s/sx;  outC2L[2]=lcx-(l->offsetX+lcx)*outC2L[0]-(l->offsetY+lcy)*outC2L[1];
-    outC2L[3]=-s/sy;     outC2L[4]=c/sy;  outC2L[5]=lcy-(l->offsetX+lcx)*outC2L[3]-(l->offsetY+lcy)*outC2L[4];
+    outL2C[0]=sx*c;      outL2C[1]=-sy*s; outL2C[2]=l->effOffX()+lcx-lcx*outL2C[0]-lcy*outL2C[1];   // (#3046) 有效偏移
+    outL2C[3]=sx*s;      outL2C[4]=sy*c;  outL2C[5]=l->effOffY()+lcy-lcx*outL2C[3]-lcy*outL2C[4];
+    outC2L[0]=c/sx;      outC2L[1]=s/sx;  outC2L[2]=lcx-(l->effOffX()+lcx)*outC2L[0]-(l->effOffY()+lcy)*outC2L[1];
+    outC2L[3]=-s/sy;     outC2L[4]=c/sy;  outC2L[5]=lcy-(l->effOffX()+lcx)*outC2L[3]-(l->effOffY()+lcy)*outC2L[4];
 }
 
 
@@ -4879,35 +4893,41 @@ void editorBakeBeauty(){
 
 
 // ============================================================================
-// 元数据条目编辑辅助 (导入/导出/编辑缓冲)
+// 元数据条目编辑辅助 (导入/导出/独立编辑窗口状态)
 // ============================================================================
-struct MetaEditState {
-    bool open = false;        // 条目展开编辑中
-    std::string textBuf;      // 文本编辑缓冲(应用前与item.data分离)
-    bool textLoaded = false;  // textBuf已从item载入
-};
-// 元数据列表UI状态(文件级/帧级各一份): 条目编辑态+分类折叠态
+// 元数据列表UI状态(文件级/帧级各一份): 分类折叠态 + (#15387)独立文本编辑窗
 struct MetaListUiState {
-    std::vector<MetaEditState> editStates;  // 条目展开编辑状态(按条目下标)
-    Layer* ownerLayer = nullptr;            // 帧级面板: 当前编辑图层(切换时重置编辑态)
+    Layer* ownerLayer = nullptr;            // 帧级面板: 当前编辑图层(切换时重置窗口)
     // "文本"/"文件"两个可折叠分类的展开态(添加时自动展开相应类别)
     bool textOpen = true;
     bool fileOpen = true;
     // (#3036/#15374) .fcc内部元数据条目(".fcc.json"/".fcc.history.json")只读区展开态
     bool internalOpen = false;
     int nextAutoName = 1;                   // 自动名计数(文本N)
+    // (#15387 风主令) 独立文本编辑窗口: 打开的条目下标(-1=无) + 编辑缓冲
+    int textEditIdx = -1;
+    std::vector<char> winBuf;
 };
 static MetaListUiState s_fileMetaUi;    // 文件级"元数据"类别(renderInlinePanels)
 static MetaListUiState s_frameMetaUi;   // 帧级"元数据项目"(动画设置类别内)
+
+// (#15387) 打开元数据文本条目独立编辑窗口(按条目名, 文件级列表)。
+// UI 按钮与 rpc meta.edit 共用入口; 返回 false=无同名 text 条目。
+bool editorOpenMetaTextEditor(const std::string& name) {
+    auto& ctx = editorCtx();
+    for (size_t i = 0; i < ctx.metadataItems.size(); i++) {
+        if (ctx.metadataItems[i].isText() && ctx.metadataItems[i].name == name) {
+            s_fileMetaUi.textEditIdx = (int)i;
+            return true;
+        }
+    }
+    return false;
+}
 // 前向声明: 元数据列表通用渲染+单条目渲染(定义在renderInlinePanels之后, 两面板共用)
 static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
                                     MetaListUiState& ui, Layer* ownerLayer);
 static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
                            MetaListUiState& ui, size_t mi);
-static MetaEditState& getMetaEditStateIn(std::vector<MetaEditState>& st, size_t idx) {
-    if (st.size() < idx + 1) st.resize(idx + 1);
-    return st[idx];
-}
 
 // 浏览文件并导入为元数据条目; 自动识别音频格式(扩展名)标记为audio,否则binary
 // nameHint: 新条目名称提示(空则用文件名)
@@ -5574,6 +5594,10 @@ static void renderInlinePanels(){
         }
     }
     // ── 元数据类别(文件级) — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
+    // (#15387) textEditIdx>=0(编辑按钮/rpc meta.edit)时强制展开本折叠头:
+    // CollapsingHeader状态存window storage, 折叠时列表不渲染→独立编辑窗不渲染
+    if(s_fileMetaUi.textEditIdx >= 0)
+        ImGui::GetStateStorage()->SetBool(ImGui::GetID(_("元数据")), true);
     if(ImGui::CollapsingHeader(_("元数据"))){
         // 说明文字
         renderMetadataItemsList(ctx, ctx.metadataItems, s_fileMetaUi, nullptr);
@@ -5604,7 +5628,8 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
         float delBtnW = ImGui::CalcTextSize(_("删除")).x + ImGui::GetStyle().FramePadding.x * 2 + 6;
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - delBtnW - 4);
         char nameBuf[256];
-        strncpy(nameBuf, item.name.c_str(), 255); nameBuf[255] = 0;
+        size_t nbLen = item.name.size() < 255 ? item.name.size() : 255;
+        memcpy(nameBuf, item.name.c_str(), nbLen); nameBuf[nbLen] = 0;
         if(ImGui::InputTextWithHint("##mname", _("名称"), nameBuf, sizeof(nameBuf))){
             item.name = nameBuf;
             ctx.metadataDirty = true;
@@ -5627,30 +5652,70 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
             uiTip("%s", _("右键名称导出到文件"));
     }
 
-    // ── 文本条目: 内容输入框(常显, 自动应用) ──
+    // ── 文本条目: 独立窗口编辑(#15387 风主令) ──
+    // [编辑内容]打开独立高亮编辑器窗口(codeedit::Editor: lua/json分色+行号+
+    // 语法错误提示, 见 code_editor.h); 面板内仅显示内容大小。
     if(item.isText()){
-        // 文本输入自动应用 — 编辑即写回条目
-        MetaEditState& mes = getMetaEditStateIn(ui.editStates, mi);
-        if(!mes.textLoaded){
-            size_t n = std::min<size_t>(item.data.size(), 65536);
-            mes.textBuf.assign((const char*)item.data.data(), n);
-            mes.textLoaded = true;
+        float btnW = ImGui::CalcTextSize(_("编辑内容")).x + ImGui::GetStyle().FramePadding.x * 2 + 8;
+        if(ImGui::Button(_("编辑内容"), ImVec2(btnW, 0))){
+            ui.textEditIdx = (int)mi;
         }
-        static char s_textEdit[65536 + 1]; // 单条目编辑缓冲(顺序渲染互不冲突)
-        {
-            size_t n = std::min<size_t>(mes.textBuf.size(), 65536);
-            memcpy(s_textEdit, mes.textBuf.data(), n);
-            s_textEdit[n] = 0;
-        }
-        if(ImGui::InputTextMultiline("##mtext", s_textEdit, sizeof(s_textEdit),
-                                      ImVec2(-1, ImGui::GetTextLineHeight() * 4))){
-            mes.textBuf = s_textEdit;          // 回写编辑态
-            item.data.assign(mes.textBuf.begin(), mes.textBuf.end()); // 自动应用
-            ctx.metadataDirty = true;
+        ImGui::SameLine();
+        ImGui::TextDisabled("%zu B", item.data.size());
+        if(ui.textEditIdx == (int)mi)
+            ImGui::SameLine(), ImGui::TextColored(ImVec4(0.45f, 0.75f, 1.f, 1.f), "%s", _("(编辑中)"));
+        // (#15387) startup.lua=内嵌启动脚本提示
+        if(item.isStartupScript()){
+            ImGui::TextWrapped("%s", _("此条目为内嵌启动脚本，打开文档时自动执行（可在设置中禁用）。"));
         }
     }
     ImGui::PopID();
     return true;
+}
+
+// ============================================================================
+// (#15387 风主令) 元数据文本条目独立编辑窗口 — 语法高亮+行号+语法错误提示。
+// renderMetadataItemsList 内调用(处于该列表 PushID 作用域, 文件级/帧级窗互不
+// 串ID)。编辑即写回 item.data + metadataDirty(保存链路同源)。
+// ============================================================================
+static void renderMetaTextEditWindow(EditorContext& ctx,
+                                     std::vector<fcp::FcpMetadataItem>& items,
+                                     MetaListUiState& ui) {
+    if (ui.textEditIdx < 0 || ui.textEditIdx >= (int)items.size()) { ui.textEditIdx = -1; return; }
+    auto& item = items[ui.textEditIdx];
+    if (!item.isText()) { ui.textEditIdx = -1; return; }   // 条目类型变化/被删→关窗
+
+    // 缓冲每帧从 item.data 同步(编辑结果即时回写 item.data, 无覆盖风险;
+    // lua 脚本 meta.set 改内容时窗口随之刷新)
+    ui.winBuf.assign(item.data.begin(), item.data.end());
+    ui.winBuf.push_back(0);
+
+    ImGui::SetNextWindowSize(ImVec2(760, 560), ImGuiCond_FirstUseEver);
+    std::string title = std::string(_("元数据文本编辑器")) + " — " + item.name + "##metaTextEditWin";
+    bool open = true;
+    if (ImGui::Begin(title.c_str(), &open)) {
+        codeedit::Lang lang = codeedit::LangFromName(item.name.c_str());
+        float lineH = ImGui::GetTextLineHeight();
+        bool needErr = (lang != codeedit::Lang::Plain);
+        bool needHint = item.isStartupScript();
+        float reserve = (needErr || needHint) ? lineH * 2 + ImGui::GetStyle().ItemSpacing.y * 2 : 0.f;
+        ImVec2 avail = ImGui::GetContentRegionAvail();
+        if (codeedit::Editor("##mtextWin", ui.winBuf.data(), ui.winBuf.size(),
+                             ImVec2(-1, avail.y - reserve), lang, false)) {
+            std::string nb(ui.winBuf.data());
+            item.data.assign(nb.begin(), nb.end());       // 自动应用
+            ctx.metadataDirty = true;
+        }
+        if (needErr) {
+            std::string err;
+            if (codeedit::CheckSyntax(ui.winBuf.data(), lang, err))
+                ImGui::TextColored(ImVec4(1.f, 0.45f, 0.40f, 1.f), "%s: %s", _("语法错误"), err.c_str());
+        }
+        if (needHint)
+            ImGui::TextWrapped("%s", _("此条目为内嵌启动脚本，打开文档时自动执行（可在设置中禁用）。"));
+    }
+    ImGui::End();
+    if (!open) ui.textEditIdx = -1;
 }
 
 // ============================================================================
@@ -5660,10 +5725,10 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
 // ============================================================================
 static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
                                     MetaListUiState& ui, Layer* ownerLayer) {
-    // 帧级: 切换目标图层时重置编辑态(同名下标错位防脏写文本)
+    // 帧级: 切换目标图层时重置(同名下标错位防脏写文本)
     if (ui.ownerLayer != ownerLayer) {
         ui.ownerLayer = ownerLayer;
-        ui.editStates.clear();
+        ui.textEditIdx = -1;   // (#15387) 独立编辑窗随图层切换关闭
     }
     ImGui::PushID(ownerLayer ? "frameMeta" : "fileMeta"); // 面板内控件ID隔离
 
@@ -5741,6 +5806,10 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
         ImGui::Unindent(6.f);
     }
 
+    // (#15387 风主令) 文本条目独立编辑窗口(语法高亮+行号+语法错误提示),
+    // 每列表一个; 处于本列表 PushID 作用域 → 文件级/帧级窗 ID 隔离。
+    renderMetaTextEditWindow(ctx, items, ui);
+
     // ── (#3036/#15374) .fcc内部元数据条目只读区 ──
     // 容器内 ".fcc.json"(图片参数/线框/粒子特效等) 与 ".fcc.history.json"
     // (撤销/重做历史)。只读可见(系统条目, 非用户元数据; 随编辑自动更新),
@@ -5803,10 +5872,10 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
                             snprintf(s_intBuf + n, 64, "\n...(共%zu B, 预览截断)", text.size());
                         else
                             s_intBuf[n] = 0;
-                        ImGui::InputTextMultiline("##intText", s_intBuf,
-                                                  sizeof(s_intBuf),
-                                                  ImVec2(-1, ImGui::GetTextLineHeight() * 6),
-                                                  ImGuiInputTextFlags_ReadOnly);
+                        // (#15387) 内部条目=JSON → 只读语法高亮+行号(编辑能力不需要)
+                        codeedit::Editor("##intText", s_intBuf, sizeof(s_intBuf),
+                                         ImVec2(-1, ImGui::GetTextLineHeight() * 8),
+                                         codeedit::Lang::Json, true);
                         ImGui::Unindent(4.f);
                     }
                 }
@@ -7409,11 +7478,12 @@ static void renderLeftPanel(){
                             // 绕(0.5,0.5)同轴, 多图层缩放保持对齐)
                             // 图层中心(offset+wh/2)绕画布中心缩放, scale=内容绕
                             // 图层中心缩放, 合成效果=整图层绕画布中心等比缩放
+                            // (#3046) 中心取有效偏移(视觉位置); 摆放吸收变换, offset不变
                             float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
-                            float px=sl->offsetX+sl->w*0.5f-pcx;
-                            float py=sl->offsetY+sl->h*0.5f-pcy;
-                            sl->offsetX=pcx+px*factor-sl->w*0.5f;
-                            sl->offsetY=pcy+py*factor-sl->h*0.5f;
+                            float px=sl->effOffX()+sl->w*0.5f-pcx;
+                            float py=sl->effOffY()+sl->h*0.5f-pcy;
+                            sl->offsetX=pcx+px*factor-sl->w*0.5f-sl->fccOffX;
+                            sl->offsetY=pcy+py*factor-sl->h*0.5f-sl->fccOffY;
                             // 2. 缩放图层尺寸
                             sl->scaleX*=factor;sl->scaleY*=factor;
                             sl->scaleX=std::max(sl->scaleX,0.01f);
@@ -7467,11 +7537,12 @@ static void renderLeftPanel(){
                             // 普通图层: 以画布中心为中心旋转 (#2735: 与curve锚点旋转
                             // 绕(0.5,0.5)同轴, 多图层旋转保持对齐)
                             // 1. 图层中心(offset+wh/2)绕画布中心旋转后写回offset
+                            // (#3046) 中心取有效偏移(视觉位置); 摆放吸收变换, offset不变
                             float pcx=ctx.canvasW*0.5f, pcy=ctx.canvasH*0.5f;
-                            float px=sl->offsetX+sl->w*0.5f-pcx;
-                            float py=sl->offsetY+sl->h*0.5f-pcy;
-                            sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f;
-                            sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f;
+                            float px=sl->effOffX()+sl->w*0.5f-pcx;
+                            float py=sl->effOffY()+sl->h*0.5f-pcy;
+                            sl->offsetX=pcx+px*cosA-py*sinA-sl->w*0.5f-sl->fccOffX;
+                            sl->offsetY=pcy+px*sinA+py*cosA-sl->h*0.5f-sl->fccOffY;
                             // 2. 累加旋转角度(相对旋转, 不覆盖各图层原有角度)
                             // rotation=内容绕图层中心自转, 与offset公转合成=绕画布中心
                             sl->rotation += (rotDeg - prevRot);
@@ -7479,6 +7550,39 @@ static void renderLeftPanel(){
                     }
                     if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();
+                }
+                // ── (#3046) offset偏移 X/Y 数字输入: 图层在更大画布合成空间的附加平移 ──
+                // 选中图层(含组行=递归全选成员): 显示=组首层(sel[0])代表值(同帧时长模式),
+                // 编辑=DELTA同步全部选中层(组offset累积作用于各子层, 相对布局保持;
+                // 页面图层/帧图层同口径)。与move工具摆放(offsetX/Y)独立持久化(fcc_offX/Y)。
+                {
+                    Layer* rep = nullptr;
+                    for (int idx : selIndices) {
+                        if (idx >= 0 && idx < (int)ctx.layers.size() && ctx.layers[idx]) {
+                            rep = ctx.layers[idx].get();   // 组首层=最低栈索引(栈序首现)
+                            break;
+                        }
+                    }
+                    if (rep) {
+                        float offX = rep->fccOffX, offY = rep->fccOffY;
+                        bool chX = uiNumInputRow("##EdLayerOffX", _("偏移 X"), &offX, "%.1f");
+                        bool chY = uiNumInputRow("##EdLayerOffY", _("偏移 Y"), &offY, "%.1f");
+                        if ((chX || chY) && (std::abs(offX - rep->fccOffX) > 1e-4f ||
+                                             std::abs(offY - rep->fccOffY) > 1e-4f)) {
+                            float dX = offX - rep->fccOffX, dY = offY - rep->fccOffY;
+                            for (int idx : selIndices) {
+                                if (idx < 0 || idx >= (int)ctx.layers.size()) continue;
+                                Layer* sl = ctx.layers[idx].get();
+                                if (!sl || sl->cryptoLocked) continue;
+                                sl->fccOffX += dX;
+                                sl->fccOffY += dY;
+                            }
+                            ctx.markDirty();
+                            g_viewer.needsUpdate = true;   // 实时生效(下一帧重绘)
+                        }
+                        if (ImGui::IsItemHovered())
+                            uiTip("%s", _("offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层"));
+                    }
                 }
                 // 水平/垂直翻转
                 float flipW=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*0.5f;
@@ -7795,6 +7899,9 @@ static void renderLeftPanel(){
                 // PushID隔离: 与renderInlinePanels全局"元数据"头同窗口, 防ImGui ID冲突
                 ImGui::Separator();
                 ImGui::PushID("frameMetaHeader");
+                // (#15387) 同文件级: 开窗标志置位时强制展开帧级"元数据"头
+                if(s_frameMetaUi.textEditIdx >= 0)
+                    ImGui::GetStateStorage()->SetBool(ImGui::GetID(_("元数据")), true);
                 if(ImGui::CollapsingHeader(_("元数据"))){
                     renderMetadataItemsList(ctx, selAF[0]->frameMetadata, s_frameMetaUi, selAF[0]);
                 }
@@ -10276,7 +10383,7 @@ static void editorSamplePixelComposite(EditorContext& ctx, int px, int py,
         if(lyr->isMaskLayer)continue;
         // (#2820/#13999) 普通线框层不参与取色; 矢量图线框层=单像素回读GPU矢量内容
         if(lyr->isCurveLayer&&!lyr->isVectorLayer)continue;
-        int ox=(int)lyr->offsetX,oy=(int)lyr->offsetY;
+        int ox=(int)lyr->effOffX(),oy=(int)lyr->effOffY();   // (#3046) 取色命中=有效偏移位置
         int lx=px-ox,ly=py-oy;
         if(lx<0||lx>=lyr->w||ly<0||ly>=lyr->h)continue;
         uint8_t vecPx[4]={0,0,0,0};
@@ -10495,8 +10602,11 @@ static void handleCanvasInteraction(){
                         float refCanvasPx=std::max(sl->w*sl->scaleX, sl->h*sl->scaleY);
                         float fb=(refCanvasPx>2.f)?(refCanvasPx+stepPx)/refCanvasPx:1.f;
                         float factor=wheelPixelStepFactor(refDispPx,dir,(float)stepPx,fb);
-                        sl->offsetX = (mouseCXL-ccx)*(1.f-factor) + sl->offsetX*factor;
-                        sl->offsetY = (mouseCYL-ccy)*(1.f-factor) + sl->offsetY*factor;
+                        // (#3046) 缩放朝鼠标作用在有效偏移(视觉位置), 摆放吸收变换(offset不变)
+                        float exN=(mouseCXL-ccx)*(1.f-factor) + sl->effOffX()*factor;
+                        float eyN=(mouseCYL-ccy)*(1.f-factor) + sl->effOffY()*factor;
+                        sl->offsetX = exN - sl->fccOffX;
+                        sl->offsetY = eyN - sl->fccOffY;
                         sl->scaleX *= factor;
                         sl->scaleY *= factor;
                         sl->scaleX = std::max(sl->scaleX, 0.01f);

@@ -24,6 +24,7 @@
 #include "webp/mux.h"     // anim.webp 序列编码(WebPAnimEncoder)
 
 #include <algorithm>
+#include <atomic>   // (#3045) 解析代数令牌 s_fcpParseGen
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -116,6 +117,19 @@ void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& item
     }
     root["items"] = std::move(arr);
     outJson = root.dump();
+}
+
+// (#15387) 内嵌启动脚本条目判定(声明见 fcp_format.h)。
+// 精确名匹配"startup.lua"(不分大小写): 避免任意 .lua 附件被隐式执行。
+bool FcpMetadataItem::isStartupScript() const {
+    if (!isText() || frame >= 0) return false;
+    if (name.size() != 11) return false;
+    for (size_t i = 0; i < 11; i++) {
+        char a = name[i], b = "startup.lua"[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (a != b) return false;
+    }
+    return true;
 }
 
 // 从ZIP条目解析元数据条目(零像素解码): 读manifest + 各data文件 → items
@@ -598,14 +612,28 @@ static bool hasAttr(const std::string& tag, const char* key) {
 }
 
 // ============================================================================
+// (#3045④) 渐进解码中断令牌 — 全局解析代数: 视图切换时 bump,
+// 携带旧代数的在途 parseFcp 逐层检查落代后中止(避免大档解码空转占核)
+// ============================================================================
+static std::atomic<uint64_t> s_fcpParseGen{1};
+uint64_t fcpParseGenBump() {
+    return s_fcpParseGen.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+uint64_t fcpParseGenCurrent() {
+    return s_fcpParseGen.load(std::memory_order_relaxed);
+}
+
+// ============================================================================
 // FCP/ORA 加载（公共实现）
 // strictFcp=true  : 仅接受 mimetype=image/x-fcp（parseFcp）
 // strictFcp=false : 接受 image/x-fcp 或 image/openraster（parseOraOrFcp, 转码用）
+// gen: (#3045④) >0 时逐层检查代数, 落后即中止(0=不检查, 默认)
 // ============================================================================
 static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outDoc,
                              bool strictFcp, bool onlyFirstAnimFrame = false,
                              bool keepImageNative = false, int pageFilter = -1,
-                             const std::string& keyPath = std::string()) {   // (#3038)
+                             const std::string& keyPath = std::string(),   // (#3038)
+                             uint64_t gen = 0) {
     outDoc = FcpDocument{};
     if (!data || size < 22) return false;
 
@@ -748,6 +776,13 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
     // 第二遍: 解码图层像素
     int firstAnimIdx = -1; // (#2974) onlyFirstAnimFrame首帧组号(-1=未见动画层)
     for (auto& rl : rawLayers) {
+        // (#3045④) 中断检查: 落后代数=视图已切换, 中止本次解析(半档不可用,
+        // 调用方按需重启; 逐层粒度足够 — 单层AVIF/WebP解码即为慢路径主体)
+        if (gen != 0 && gen < fcpParseGenCurrent()) {
+            dbgPrint("[fcp] (#3045) 解析中止: gen=%llu 落后于当前代数(视图切换)\n",
+                     (unsigned long long)gen);
+            return false;
+        }
         const std::string& tag = rl.tag;
         FcpLayerInfo info;
         info.src = rl.src;
@@ -798,6 +833,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             auto y = extractAttr(tag, "y");
             if (!x.empty()) info.offX = std::atoi(x.c_str());
             if (!y.empty()) info.offY = std::atoi(y.c_str());
+            // (#3046) 图层 offset 偏移(fcc_offX/fcc_offY; 双缺失=默认0/0,
+            // 兼容codec唯一口径 — 边界安全+%.9g无损往返)
+            compat::parseFccOffAttrs(tag, info.fccOffX, info.fccOffY);
         }
         // (#2944图像层) 摆放缩放/旋转 + 自有标记(透传, 编辑器桥接用)
         {
@@ -1026,6 +1064,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         outDoc.layers.push_back(std::move(info));
     }
 
+    // (#3045④) 元数据条目前中断检查(用户元数据可含大音频条目)
+    if (gen != 0 && gen < fcpParseGenCurrent()) return false;
+
     // 容器元数据条目(可选): ".fcc.json"(#15375 不兼容老数据, 无旧档回退)
     {
         int mIdx = zipFindFile(entries, kFcpMetaEntry);
@@ -1141,9 +1182,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
 
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
               bool onlyFirstAnimFrame, bool keepImageNative, int pageFilter,
-              const std::string& keyPath) {
+              const std::string& keyPath, uint64_t gen) {
     return parseLayeredImpl(data, size, outDoc, true, onlyFirstAnimFrame,
-                            keepImageNative, pageFilter, keyPath);
+                            keepImageNative, pageFilter, keyPath, gen);
 }
 
 bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
@@ -1175,10 +1216,22 @@ static bool readFileBytesImpl(const std::string& path, std::vector<uint8_t>& byt
 
 bool loadFcp(const std::string& path, FcpDocument& outDoc,
              bool onlyFirstAnimFrame, bool keepImageNative, int pageFilter) {
+    // (#3045④) mmap零拷贝优先: 大档条目按需换页(部分条目I/O, pageFilter跳页
+    // 不触盘), 回退 readFileBytes 全量读入
+    MappedFile mapped;
     std::vector<uint8_t> bytes;
-    if (!readFileBytesImpl(path, bytes)) return false;
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    if (mapped.open(path) && mapped.ok() && mapped.size() > 0) {
+        data = mapped.data();
+        size = mapped.size();
+    } else {
+        if (!readFileBytesImpl(path, bytes)) return false;
+        data = bytes.data();
+        size = bytes.size();
+    }
     // (#3038) path即加密会话索引(已解锁槽→解密成功)
-    return parseFcp(bytes.data(), bytes.size(), outDoc, onlyFirstAnimFrame,
+    return parseFcp(data, size, outDoc, onlyFirstAnimFrame,
                     keepImageNative, pageFilter, path);
 }
 
@@ -1361,7 +1414,10 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
     raws.reserve(doc.layers.size());
     for (auto& l : doc.layers) {
         FcpLayerRaw r;
-        r.w = l.w; r.h = l.h; r.offX = l.offX; r.offY = l.offY;
+        r.w = l.w; r.h = l.h;
+        // (#3046) 有效摆放=x/y摆放+fcc_off偏移(四舍五入); 看图渲染链单偏移口径零改动
+        r.offX = l.offX + (int)std::lroundf(l.fccOffX);
+        r.offY = l.offY + (int)std::lroundf(l.fccOffY);
         r.opacity = l.opacity; r.visible = l.visible;
         r.fccType = l.fccType; r.isAnimationFrame = l.isAnimationFrame;
         r.animFrameIdx = l.animFrameIdx;   // (#2974) 帧归宿(看图静态渲染当前帧组判定)
@@ -1450,7 +1506,9 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
                 if (fcpStaticOtherGroup(l, curG)) continue;   // (#15235) 其他组范围源不参与
                 fxcpu::RangeSource rs;
                 rs.fccType = l.fccType;
-                rs.w = l.w; rs.h = l.h; rs.offX = l.offX; rs.offY = l.offY;
+                rs.w = l.w; rs.h = l.h;
+                rs.offX = l.offX + (int)std::lroundf(l.fccOffX);   // (#3046) 有效摆放含offset
+                rs.offY = l.offY + (int)std::lroundf(l.fccOffY);
                 rs.inverted = (l.fccType != "mask") && l.inverted;  // 蒙版层不反相(同GPU口径)
                 rs.curves = l.curves;
                 rs.eraseMask = &l.eraseMask;
@@ -1500,7 +1558,8 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
             if (!layer.maskLinks.empty() && !rangeMask.empty()) {
                 // (#2749/#2790) 调色范围: dst = lerp(基线, 效果, 覆盖强度) — adjustMaskBlendPass语义
                 // 范围外必须回退基线像素(旧实现只在m>0时写→范围外残留效果=全图被压暗)
-                int ox = layer.offX, oy = layer.offY;
+                int ox = layer.offX + (int)std::lroundf(layer.fccOffX),   // (#3046) 有效摆放含offset
+            oy = layer.offY + (int)std::lroundf(layer.fccOffY);
                 uint8_t* e = eff.data();
                 const uint8_t* b = layer.rgba.data();
                 for (int y = 0; y < layer.h; y++) {
@@ -1520,7 +1579,8 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
             }
             src = eff.data();
         }
-        int ox = layer.offX, oy = layer.offY;
+        int ox = layer.offX + (int)std::lroundf(layer.fccOffX),   // (#3046) 有效摆放含offset
+            oy = layer.offY + (int)std::lroundf(layer.fccOffY);
         int sx = std::max(0, -ox), ex = std::min(layer.w, cw - ox);
         int sy = std::max(0, -oy), ey = std::min(layer.h, chh - oy);
         for (int y = sy; y < ey; y++) {
@@ -1802,6 +1862,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
             snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
                      l.opacity, l.offX, l.offY);
             stackXml += buf;
+            stackXml += compat::formatFccOffAttrs(l.fccOffX, l.fccOffY);   // (#3046)
             if (l.image) {
                 stackXml += " fcc_img=\"1\"";
                 if (!l.imgHash.empty()) stackXml += " fcc_img_h=\"" + l.imgHash + "\"";
@@ -1858,9 +1919,11 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 if (!l.adjustMaskStr.empty()) tag += " fcc_adjust_mask=\"" + l.adjustMaskStr + "\"";
                 if (l.inverted) tag += " fcc_mask_invert=\"1\"";
                 char tbuf[96];
-                snprintf(tbuf, sizeof(tbuf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n",
+                snprintf(tbuf, sizeof(tbuf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
                          l.opacity, l.offX, l.offY);
                 tag += tbuf;
+                tag += compat::formatFccOffAttrs(l.fccOffX, l.fccOffY);   // (#3046) 帧层offset
+                tag += "/>\n";
                 stackXml += tag;
                 done++;
                 if (progress) progress((float)done / total * 0.7f, progressUser);
@@ -1959,6 +2022,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
         snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"",
                  l.opacity, l.offX, l.offY);
         stackXml += buf;
+        stackXml += compat::formatFccOffAttrs(l.fccOffX, l.fccOffY);   // (#3046) 图层offset偏移
         // (#2944图像层) 摆放缩放/旋转 + 自有标记(与插件侧 stack.xml 约定一致)
         if (l.image) {
             stackXml += " fcc_img=\"1\"";
@@ -2333,29 +2397,15 @@ static bool readZipEntryAt(FILE* f, const ZipFileEntry& e, std::vector<uint8_t>&
     return !out.empty();
 }
 
-bool viewerPageList(const std::string& path, std::vector<int>& outPages) {
-    outPages.clear();
-    FILE* raw = openFileRbImpl(path);
-    if (!raw) return false;
-    std::unique_ptr<FILE, decltype(&fclose)> guard(raw, fclose);
-
-#ifdef _WIN32
-    if (_fseeki64(raw, 0, SEEK_END) != 0) return false;
-    long long sz = _ftelli64(raw);
-#else
-    if (fseeko(raw, 0, SEEK_END) != 0) return false;
-    off_t sz = ftello(raw);
-#endif
-    if (sz < 22) return false;
+// (#3045) 文件级ZIP中央目录读取 — viewerPageList 原尾窗逻辑提炼:
+// 尾部窗口(128KB)找EOCD → CD条目解析; EOCD起点在窗外时按真实范围重读一次
+// (中央目录>8MB的超大ZIP拒绝)。零全档读入, 供缩略图定点读/页查询复用。
+static bool readZipCdEntriesFile(FILE* raw, long long sz, std::vector<ZipFileEntry>& entries) {
     auto rd16 = [](const uint8_t* p) -> uint16_t { return (uint16_t)(p[0] | (p[1] << 8)); };
     auto rd32 = [](const uint8_t* p) -> uint32_t {
         return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24));
     };
-
-    // 尾部窗口(128KB)覆盖数千条中央目录; EOCD起点落在窗口外时按真实范围重读一次
-    const size_t kTailCap = 128 * 1024;
-    uint64_t base = ((uint64_t)sz > kTailCap) ? (uint64_t)sz - kTailCap : 0;
-    std::vector<ZipFileEntry> entries;
+    uint64_t base = ((uint64_t)sz > 128 * 1024ull) ? (uint64_t)sz - 128 * 1024ull : 0;
     for (int attempt = 0; attempt < 2; attempt++) {
         std::vector<uint8_t> buf;
         if (!seekReadImpl(raw, base, (size_t)((uint64_t)sz - base), buf)) return false;
@@ -2367,7 +2417,7 @@ bool viewerPageList(const std::string& path, std::vector<int>& outPages) {
         if (eocd == (size_t)-1) return false;
         uint32_t cdOff = rd32(buf.data() + eocd + 16);
         if (cdOff < base) {
-            if ((uint64_t)sz - cdOff > 8u * 1024 * 1024) return false;  // 超大ZIP不展开逐页
+            if ((uint64_t)sz - cdOff > 8u * 1024 * 1024) return false;  // 超大ZIP不展开
             base = cdOff;
             continue;
         }
@@ -2392,7 +2442,110 @@ bool viewerPageList(const std::string& path, std::vector<int>& outPages) {
         }
         break;
     }
-    if (entries.empty()) return false;
+    return !entries.empty();
+}
+
+// (#3045①大图秒开) 渐进首屏: 容器缩略图条目文件级定点直读 — 详见
+// fcp_format.h 声明处注释。失败一律 false, 调用方回退全量解码路径。
+bool loadFcpThumbnailQuick(const std::string& path,
+                           std::vector<uint8_t>& outRGBA,
+                           int& outW, int& outH,
+                           int& outCanvasW, int& outCanvasH,
+                           int pageFilter, const std::string& keyPath) {
+    outRGBA.clear();
+    outW = outH = outCanvasW = outCanvasH = 0;
+    FILE* raw = openFileRbImpl(path);
+    if (!raw) return false;
+    std::unique_ptr<FILE, decltype(&fclose)> guard(raw, fclose);
+#ifdef _WIN32
+    if (_fseeki64(raw, 0, SEEK_END) != 0) return false;
+    long long sz = _ftelli64(raw);
+#else
+    if (fseeko(raw, 0, SEEK_END) != 0) return false;
+    off_t sz = ftello(raw);
+#endif
+    if (sz < 22) return false;
+    std::vector<ZipFileEntry> entries;
+    if (!readZipCdEntriesFile(raw, sz, entries)) return false;
+
+    // 只认 FCP 容器
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return false;
+    std::vector<uint8_t> mtb;
+    if (!readZipEntryAt(raw, entries[mtIdx], mtb)) return false;
+    if (std::string(mtb.begin(), mtb.end()) != kMimetype) return false;
+
+    // stack.xml: 画布尺寸 + 页组结构(⑤FCE条目经plainEntryBytes, 无密钥→回退全量)
+    int sIdx = zipFindFile(entries, "stack.xml");
+    if (sIdx < 0) return false;
+    std::vector<uint8_t> xb;
+    if (!readZipEntryAt(raw, entries[sIdx], xb)) return false;
+    std::vector<uint8_t> xPlain;
+    if (!crypto::plainEntryBytes(keyPath, xb.data(), xb.size(), xPlain)) return false;
+    std::string stackXml(xPlain.begin(), xPlain.end());
+    auto imgPos = stackXml.find("<image");
+    if (imgPos == std::string::npos) return false;
+    auto imgEnd = stackXml.find('>', imgPos);
+    if (imgEnd == std::string::npos) return false;
+    std::string imgTag = stackXml.substr(imgPos, imgEnd - imgPos);
+    outCanvasW = std::atoi(extractAttr(imgTag, "w").c_str());
+    outCanvasH = std::atoi(extractAttr(imgTag, "h").c_str());
+    if (outCanvasW <= 0 || outCanvasH <= 0) return false;
+
+    // 缩略图画面=stack序首个页组(fcpStaticCurGroups口径); 请求页≠该页→回退
+    // 全量(pageFilter链路按页解码), 避免错误页面闪现
+    int firstPage = -1;
+    bool anyPage = false;
+    size_t searchPos = 0;
+    while (true) {
+        auto layerPos = stackXml.find("<layer", searchPos);
+        if (layerPos == std::string::npos) break;
+        auto layerEnd = stackXml.find("/>", layerPos);
+        if (layerEnd == std::string::npos) break;
+        std::string tag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
+        searchPos = layerEnd + 2;
+        auto pg = extractAttr(tag, "fcc_page");
+        if (pg.empty()) continue;
+        int p = std::atoi(pg.c_str());
+        if (p >= 0) { anyPage = true; if (firstPage < 0) firstPage = p; }
+    }
+    if (pageFilter >= 0 && (!anyPage || pageFilter != firstPage)) return false;
+
+    // 缩略图条目: webp(优先) → avif(回退) → png(旧ora兼容), 单次命中
+    const char* thumbNames[3] = {
+        "Thumbnails/thumbnail.webp", "Thumbnails/thumbnail.avif",
+        "Thumbnails/thumbnail.png"};
+    int tIdx = -1;
+    for (const char* n : thumbNames) {
+        tIdx = zipFindFile(entries, n);
+        if (tIdx >= 0) break;
+    }
+    if (tIdx < 0) return false;
+    std::vector<uint8_t> tb;
+    if (!readZipEntryAt(raw, entries[tIdx], tb)) return false;
+    std::vector<uint8_t> tPlain;
+    if (!crypto::plainEntryBytes(keyPath, tb.data(), tb.size(), tPlain)) return false;
+    if (!decodeLayerRGBA(tPlain.data(), tPlain.size(), outW, outH, outRGBA)) return false;
+    return outW > 0 && outH > 0 && !outRGBA.empty();
+}
+
+// (#3002风主令) 多页 .fcc 看图导航 — 轻量页结构查询(与插件多页格式同机制)
+bool viewerPageList(const std::string& path, std::vector<int>& outPages) {
+    outPages.clear();
+    FILE* raw = openFileRbImpl(path);
+    if (!raw) return false;
+    std::unique_ptr<FILE, decltype(&fclose)> guard(raw, fclose);
+
+#ifdef _WIN32
+    if (_fseeki64(raw, 0, SEEK_END) != 0) return false;
+    long long sz = _ftelli64(raw);
+#else
+    if (fseeko(raw, 0, SEEK_END) != 0) return false;
+    off_t sz = ftello(raw);
+#endif
+    if (sz < 22) return false;
+    std::vector<ZipFileEntry> entries;
+    if (!readZipCdEntriesFile(raw, sz, entries)) return false;
 
     // 只认 FCP 容器(ora 无页结构)
     int mtIdx = zipFindFile(entries, "mimetype");
@@ -2760,6 +2913,12 @@ bool loadFcpFrameMetas(const std::string& path,
         if (!ox.empty()) fm.offX = std::atoi(ox.c_str());
         auto oy = getAttr("y");
         if (!oy.empty()) fm.offY = std::atoi(oy.c_str());
+        // (#3046) 帧层offset偏移折算进有效摆放(播放合成=编辑器同口径)
+        float fxo = 0.f, fyo = 0.f;
+        if (compat::parseFccOffAttrs(tag, fxo, fyo)) {
+            fm.offX += (int)std::lroundf(fxo);
+            fm.offY += (int)std::lroundf(fyo);
+        }
         if ((fm.src == kAnimSeqEntry || fm.src == kAnimSeqEntryAvif) &&
             outSeqEntry.empty())
             outSeqEntry = fm.src;

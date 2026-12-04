@@ -444,6 +444,10 @@ public:
     int64_t luaExec(const char* code);
     int64_t luaPoll(char* buf, int bufSize);
 
+    // (#15387) lua 语法检查(编译不执行, 插件内 scratch state)。返回:
+    // 0=语法OK, 1=有错(errBuf="行N: 消息"), -1=插件缺席/不可用。UI线程调用。
+    int luaCheckSyntax(const char* code, char* errBuf, int errSize);
+
     // ---- v34: 扩展自注册RPC域桥 ----
     // Lua插件注册桥函数; fccRpcDispatch未知域时调用(结果为JSON字符串或
     // nullptr=未注册)。静态原子指针(插件加载线程写一次, RPC线程读)。

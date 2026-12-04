@@ -398,6 +398,13 @@ struct FccConfig {
     std::vector<std::string> localExtensionDirs;
     std::vector<std::string> localPluginDirs;
 
+    // (#15387) .fcc 内嵌启动脚本开关: 打开文档(进编辑器)时自动执行文件级 text
+    // 元数据条目 name=="startup.lua"(经 lua 插件 worker, 错误降级为日志)。
+    // 能力边界: 内嵌脚本与 <exe>/lua/*.lua 插件脚本同级权限 — LuaJIT 标准库
+    // 全开(io/os)、fcc.* 含宿主文件IO(VFS无白名单)/http; 关闭后不执行(条目
+    // 仍可编辑/语法检查)。lua 侧可查 fcc.config_get_bool("luaEmbeddedScript")。
+    bool luaEmbeddedScript = true;
+
     // ── 截屏录屏(#2304) ──
     std::string captureSaveDir;         // 保存目录（空=用户图片目录; 视频截帧同用此目录 #10893）
     bool captureFullscreen = false;     // 截屏录屏FB=全屏(true)或图片区域(false)

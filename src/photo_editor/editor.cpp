@@ -824,6 +824,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->eraseMask = eraseMask;
     c->visible = visible; c->opacity = opacity;
     c->blendMode = blendMode; c->offsetX = offsetX; c->offsetY = offsetY;
+    c->fccOffX = fccOffX; c->fccOffY = fccOffY;   // (#3046) offset偏移随复制保留
     c->rotation = rotation; c->scaleX = scaleX; c->scaleY = scaleY;
     c->isMaskLayer = isMaskLayer; c->isCurveLayer = isCurveLayer;
     c->isTextMask = isTextMask;
@@ -2628,7 +2629,7 @@ void pollFrameThumbs(EditorContext& ctx) {
             FrameSnap s;
             s.w = l->w; s.h = l->h;
             s.opacity = l->opacity;
-            s.offX = (int)l->offsetX; s.offY = (int)l->offsetY;
+            s.offX = (int)l->effOffX(); s.offY = (int)l->effOffY();   // (#3046) 缩略图含offset平移
             s.px = l->pixels;   // 拷贝(合成源)
             snaps[fr].push_back(std::move(s));
         }
@@ -3182,7 +3183,8 @@ static void mergeMaskLayers(Layer* dst, const Layer* src){
     if(!dst||!src)return;
     if(!dst->hasEraseMask())dst->initEraseMask();
     if(!src->hasEraseMask())return;
-    int ox=(int)src->offsetX-(int)dst->offsetX, oy=(int)src->offsetY-(int)dst->offsetY;
+    // (#3046) 有效偏移差(effOff含offset平移): mask合并按实际显示位置对齐
+    int ox=(int)src->effOffX()-(int)dst->effOffX(), oy=(int)src->effOffY()-(int)dst->effOffY();
     int sx=std::max(0,-ox), ex=std::min(src->w, dst->w-ox);
     int sy=std::max(0,-oy), ey=std::min(src->h, dst->h-oy);
     // 精确变化区域 = 两个图层有效重叠区(src偏移映射到dst坐标)
@@ -3573,7 +3575,8 @@ void EditorContext::mergeDown(int idx) {
     // (#2944 规则5) 合并不得跨页面: 上下层页归宿不同 → 拒绝
     if (pageMode() && (top->page >= 0 ? top->page : pdfEditPage) !=
                       (bot->page >= 0 ? bot->page : pdfEditPage)) return;
-    int ox = (int)top->offsetX, oy = (int)top->offsetY;
+    // (#3046) 相对有效偏移(effOff含offset平移; 与GPU合并路径orgX折算同口径)
+    int ox = (int)(top->effOffX() - bot->effOffX()), oy = (int)(top->effOffY() - bot->effOffY());
     int sx = std::max(0,-ox), ex = std::min(top->w, bot->w-ox);
     int sy = std::max(0,-oy), ey = std::min(top->h, bot->h-oy);
     if (top->isCurveLayer && bot->isCurveLayer) {
@@ -3610,14 +3613,14 @@ void EditorContext::mergeDown(int idx) {
         }
         std::vector<Layer*> tops{top};
         if (!editorGpuCompositeCore(layers, &tops, (render::TexHandle)bot->texHandle,
-                                    bot->w, bot->h, bot->offsetX, bot->offsetY,
+                                    bot->w, bot->h, bot->effOffX(), bot->effOffY(),   // (#3046) RT原点=bot有效摆放
                                     bot->pixels.data(), bot->isMaskLayer)) {
             dbgPrint("[editor] mergeDown: GPU合成失败, 中止合并(无CPU逐像素回退 #2739红线)\n");
             return;   // 破坏性操作: 失败宁可不做, 不删层
         }
         // undo增量+上传区域: 无变换=平移矩形(同旧CPU精确口径); 变换层=保守bbox
         int bx0, by0, bx1, by1;
-        layerCoverBBox(top, top->offsetX - bot->offsetX, top->offsetY - bot->offsetY,
+        layerCoverBBox(top, top->effOffX() - bot->effOffX(), top->effOffY() - bot->effOffY(),
                        bot->w, bot->h, bx0, by0, bx1, by1);
         if (bx0 <= bx1 && by0 <= by1) {
             bot->markChangeRect(bx0, by0, bx1, by1);
@@ -3889,7 +3892,7 @@ static bool editorGpuCompositeCore(const std::vector<std::unique_ptr<Layer>>& la
         // (#2750) 蒙版层不参与像素合成(只限编辑范围); 蒙版合并时includeMasks=true
         if (layer->isMaskLayer && !includeMasks) continue;
         render::Mat4 mvp;
-        buildLayerRelMVP(mvp, layer, layer->offsetX - orgX, layer->offsetY - orgY,
+        buildLayerRelMVP(mvp, layer, layer->effOffX() - orgX, layer->effOffY() - orgY,   // (#3046) 有效偏移
                          rtW, rtH);
         // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏
         if (!vecTex) {
@@ -4007,7 +4010,7 @@ static bool editorRenderLayersToRT(render::TexHandle rt, int rtW, int rtH,
             if (!vecTex) continue;
         } else if (l->isMaskLayer) continue;   // mask层不参与输出像素
         render::Mat4 mvp;
-        buildLayerScaledMVP(mvp, l.get(), (float)l->offsetX, (float)l->offsetY, gsx, gy, rtW, rtH);
+        buildLayerScaledMVP(mvp, l.get(), (float)l->effOffX(), (float)l->effOffY(), gsx, gy, rtW, rtH);   // (#3046) 有效偏移
         // (#2678) 上传即内容变化: 消费texDirty必须同时置场景脏, 否则场景永不重建
         if (!vecTex) {
             if (l->texDirty) { l->uploadTexture(); ctx.markSceneDirtyFull(); }
@@ -4439,7 +4442,8 @@ uint32_t getCompositeTexture() {
 
     // 单图层优化: 直接用图层自身纹理, 零合成开销
     // 但如果图层不可见, 返回一个透明纹理 (1x1)
-    if (ctx.layers.size() == 1 && ctx.layers[0]->offsetX == 0 && ctx.layers[0]->offsetY == 0) {
+    // (#3046) 判定改有效偏移: offset≠0时单层纹理不可直用(须走合成平移)
+    if (ctx.layers.size() == 1 && ctx.layers[0]->effOffX() == 0 && ctx.layers[0]->effOffY() == 0) {
         Layer* l = ctx.layers[0].get();
         if(!l->visible){
             // 图层不可见: 返回透明纹理
@@ -4811,11 +4815,16 @@ static void editorRestoreLayerCurveAnchors(Layer* l, const std::string& layerTag
 
 // (#2955) 工程载入共用段2: 偏移/图像层属性赋值。
 // lw/lh=源PNG尺寸(惰性分支=画布占位尺寸); 正常路径与惰性层分支共用。
+// (#3046) fccOffX/fccOffY=stack.xml fcc_offX/fcc_offY(合成空间附加平移,
+// 独立于摆放offX/offY画布化逻辑, 原样进Layer供渲染链折算)
 static void editorApplyLayerPlacement(Layer* l, bool isPdfImage, int offX, int offY,
+                                      float fccOffX, float fccOffY,
                                       float sx, float sy, float rot,
                                       const std::string& hash, const std::string& bbox,
                                       const std::string& mat, bool edited,
                                       int lw, int lh, int canvasW, int canvasH) {
+    l->fccOffX = fccOffX;
+    l->fccOffY = fccOffY;
     // 偏移处理:
     // - fcc格式(layer尺寸==画布尺寸): 像素直接memcpy, offX/offY是渲染偏移
     // - Krita格式(layer尺寸<画布尺寸): 像素已放置到(offX,offY), 渲染偏移应为0
@@ -4982,6 +4991,7 @@ static int editorMergePageFragment(EditorContext& ctx, int page, const std::stri
             memcpy(l->pixels.data(), info.rgba.data(),
                    std::min(l->pixels.size(), info.rgba.size()));
             editorApplyLayerPlacement(l.get(), info.image, info.offX, info.offY,
+                                      info.fccOffX, info.fccOffY,   // (#3046)
                                       info.scaleX, info.scaleY, info.rotation,
                                       info.imgHash, info.imgBbox, info.imgMat,
                                       info.imgEdited, info.w, info.h,
@@ -5140,6 +5150,7 @@ static uint64_t svgStackSignature(EditorContext& ctx) {
             }
         }
         mixF(l->opacity); mixF(l->offsetX); mixF(l->offsetY);
+        mixF(l->fccOffX); mixF(l->fccOffY);   // (#3046) offset变化=栈变化(SVG未编辑判定)
         mix(l->visible ? 1 : 2);
         mix((uint64_t)l->name.size());
         for (size_t k = 0; k < l->name.size(); k++) mix((uint64_t)(unsigned char)l->name[k]);
@@ -5653,6 +5664,10 @@ bool ensureEditorInitialized() {
                             if (yPos == std::string::npos) yPos = layerTag.find("<y=\"");
                             if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 4);
                         }
+                        // (#3046) 图层 offset 偏移(fcc_offX/fcc_offY; 共用codec边界安全,
+                        // 双缺失=默认0/0) — 合成空间附加平移, 与摆放offX/offY独立
+                        float layerFccOffX = 0.f, layerFccOffY = 0.f;
+                        compat::parseFccOffAttrs(layerTag, layerFccOffX, layerFccOffY);
                         // 提取fcc_type (mask/curve/curve-text/text/normal)
                         bool isMaskLayer = false, isCurveLayer = false;
                         bool isTextMask = false, isTextLayerAttr = false;
@@ -5963,6 +5978,7 @@ bool ensureEditorInitialized() {
                                     // 惰性占位尺寸=画布(层规范); pdfImage 层真实尺寸
                                     // 在 lazyLoadPagePixels 解压时修正
                                     editorApplyLayerPlacement(l.get(), layerIsPdfImage, offX, offY,
+                                                              layerFccOffX, layerFccOffY,   // (#3046)
                                                               layerScaleX, layerScaleY, layerRotation,
                                                               layerImgHash, layerImgBbox, layerImgMat,
                                                               layerImgEdited, canvasW, canvasH,
@@ -5995,6 +6011,7 @@ bool ensureEditorInitialized() {
                                     l->locked = layerLocked;
                                     if (layerPageAttr >= 0) l->page = layerPageAttr;
                                     l->offsetX = offX; l->offsetY = offY;
+                                    l->fccOffX = layerFccOffX; l->fccOffY = layerFccOffY;   // (#3046) 锁定占位层保留offset(解锁后不丢)
                                     ctx.layers.push_back(std::move(l));
                                     continue;
                                 }
@@ -6136,7 +6153,9 @@ bool ensureEditorInitialized() {
                                         // - fcc格式(layer尺寸==画布尺寸): offX/offY是渲染偏移
                                         // - Krita格式(layer尺寸<画布尺寸): 像素已放置, 渲染偏移0
                                         // - (#2944图像层) 原生尺寸: offX/offY=画布px摆放 + scale/rotation
+                                        // - (#3046) fcc_offX/Y: 合成空间附加平移, 恒原样进Layer(不画布化)
                                         editorApplyLayerPlacement(l.get(), layerIsPdfImage, offX, offY,
+                                                                  layerFccOffX, layerFccOffY,
                                                                   layerScaleX, layerScaleY, layerRotation,
                                                                   layerImgHash, layerImgBbox, layerImgMat,
                                                                   layerImgEdited, lw, lh, canvasW, canvasH);
@@ -6373,6 +6392,29 @@ bool ensureEditorInitialized() {
                     if (ctx.animMode && ctx.animFrameCount() > 0) {
                         ctx.renumberFrames();
                         ctx.setDisplayFrameExclusive(0);
+                    }
+
+                    // (#15387) .fcc 内嵌启动脚本钩子: 打开文档(进编辑器)时执行文件级
+                    // text 元数据条目 name=="startup.lua"(可多个, 按 manifest 序)。
+                    // 经 lua 插件 worker 异步执行(plugins().luaExec), 宿主不等待;
+                    // 脚本错误由 worker 双路降级(日志+结果队列), 不阻塞打开。
+                    // 能力边界声明(#15387⑤): 内嵌脚本与 <exe>/lua/*.lua 插件脚本同级
+                    // 权限 — LuaJIT 标准库全开(io/os 任意文件)、fcc.* 含宿主文件IO
+                    // (VFS无路径白名单)与http; 付费体系仅经公共 rpc(extpay=购买流程,
+                    // 不触密钥/凭证内部)。FCE加密条目无密钥不载入→不执行(锁定不跑)。
+                    // 全局开关 g_config.luaEmbeddedScript(默认开; lua侧可查
+                    // fcc.config_get_bool("luaEmbeddedScript"))。脚本可经
+                    // fcc.rpc("editor",...) 操作文档(info/layer/meta/canvas等)。
+                    if (fcp::isFccPath(path) && g_config.luaEmbeddedScript && !ctx.metadataItems.empty()) {
+                        int scriptsRun = 0;
+                        for (const auto& it : ctx.metadataItems) {
+                            if (!it.isStartupScript()) continue;
+                            std::string code = it.text();
+                            if (code.empty()) continue;
+                            if (plugins().luaExec(code.c_str()) > 0) scriptsRun++;
+                        }
+                        if (scriptsRun)
+                            LOGI("[editor] startup.lua x%d executed on open: %s", scriptsRun, path.c_str());
                     }
 
                     finishInit();           // (#2678F) 初始化完成→清空pending
@@ -7053,10 +7095,13 @@ bool editorImportLayers(const std::string& path) {
                     ctx.canvasW, ctx.canvasH);
                 bool isMaskOrCurve = (fl.fccType == "mask" || fl.fccType == "curve" ||
                                       fl.fccType == "curve-text");
+                // (#3046) 导入=画布化语义: 有效摆放(x/y摆放 + fcc_off平移)烘焙进像素位置
+                const int imOffX = fl.offX + (int)std::lroundf(fl.fccOffX);
+                const int imOffY = fl.offY + (int)std::lroundf(fl.fccOffY);
                 // 图层像素铺到当前画布坐标(offX,offY), 出界裁剪(画布化语义)
-                int dX0 = std::max(0, fl.offX), dY0 = std::max(0, fl.offY);
-                int dX1 = std::min(ctx.canvasW, fl.offX + fl.w);
-                int dY1 = std::min(ctx.canvasH, fl.offY + fl.h);
+                int dX0 = std::max(0, imOffX), dY0 = std::max(0, imOffY);
+                int dX1 = std::min(ctx.canvasW, imOffX + fl.w);
+                int dY1 = std::min(ctx.canvasH, imOffY + fl.h);
                 if (fl.fccType == "text") {
                     // (#2947文本层) 导入/重载: textItems 恢复+重烘焙(像素缓存以
                     // textItems 为准, src 像素仅作无 textboxes 时的回退显示)
@@ -7071,7 +7116,7 @@ bool editorImportLayers(const std::string& path) {
                     } else if (hasPix) {
                         for (int y = dY0; y < dY1; y++) {
                             memcpy(l->pixels.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4,
-                                   fl.rgba.data() + ((size_t)(y - fl.offY) * fl.w + (size_t)dX0) * 4,
+                                   fl.rgba.data() + ((size_t)(y - imOffY) * fl.w + (size_t)dX0) * 4,
                                    (size_t)(dX1 - dX0) * 4);
                         }
                         l->texDirty = true;
@@ -7094,14 +7139,14 @@ bool editorImportLayers(const std::string& path) {
                     if (hasPix) {
                         for (int y = dY0; y < dY1; y++) {
                             memcpy(l->pixels.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4,
-                                   fl.rgba.data() + ((size_t)(y - fl.offY) * fl.w + (size_t)dX0) * 4,
+                                   fl.rgba.data() + ((size_t)(y - imOffY) * fl.w + (size_t)dX0) * 4,
                                    (size_t)(dX1 - dX0) * 4);
                         }
                         l->texDirty = true;
                     } else if (hasMask) {
                         for (int y = dY0; y < dY1; y++)
                             for (int x = dX0; x < dX1; x++) {
-                                int sIdx = (y - fl.offY) * fl.w + (x - fl.offX);
+                                int sIdx = (y - imOffY) * fl.w + (x - imOffX);
                                 int dIdx = y * ctx.canvasW + x;
                                 uint8_t m = fl.eraseMask[sIdx];
                                 uint8_t* d = &l->pixels[(size_t)dIdx * 4];
@@ -7124,7 +7169,7 @@ bool editorImportLayers(const std::string& path) {
                 } else if (hasPix) {
                     for (int y = dY0; y < dY1; y++) {
                         memcpy(l->pixels.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4,
-                               fl.rgba.data() + ((size_t)(y - fl.offY) * fl.w + (size_t)dX0) * 4,
+                               fl.rgba.data() + ((size_t)(y - imOffY) * fl.w + (size_t)dX0) * 4,
                                (size_t)(dX1 - dX0) * 4);
                     }
                     l->texDirty = true;
@@ -7499,6 +7544,8 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     out.locked = l->locked;
     out.offX = (int)l->offsetX;
     out.offY = (int)l->offsetY;
+    out.fccOffX = l->fccOffX;   // (#3046) offset偏移随层持久化(fcc_offX/fcc_offY)
+    out.fccOffY = l->fccOffY;
     out.w = l->w;
     out.h = l->h;
     // (#3038) 图层加密槽/锁定态透传: 保存按槽加密该层条目; 锁定层经 lazySrc
@@ -7686,7 +7733,9 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
     for (const auto& info : infos) {
         fcp::FcpLayerRaw r;
         r.w = info.w; r.h = info.h;
-        r.offX = info.offX; r.offY = info.offY;
+        // (#3046) 有效摆放=x/y+fcc_off(与cacheFcpLayers同折算口径; 看图侧单偏移渲染)
+        r.offX = info.offX + (int)std::lroundf(info.fccOffX);
+        r.offY = info.offY + (int)std::lroundf(info.fccOffY);
         r.opacity = info.opacity; r.visible = info.visible;
         r.fccType = info.fccType; r.isAnimationFrame = info.isAnimationFrame;
         r.animFrameIdx = info.animFrameIdx;   // (#2974) 帧归宿(静态兜底显示=当前帧组口径一致)
@@ -8288,8 +8337,10 @@ static bool editorSaveOpenRaster(const std::string& path) {
         { ZipEntry e; e.name=layerFile; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
         free(pngData);
         // 层位置重锚(#2957): 导出坐标系(bake后的画布/层几何)
+        // (#3046) ORA互操格式不识别fcc_off属性 → 有效偏移(effOff含平移)烘焙进x/y,
+        // 与各层PNG像素/合成图所见一致(第三方工具直读正确摆放)
         float loX, loY, lw, lh;
-        bakeLayerOrigin((float)l->offsetX, (float)l->offsetY, (float)bakeW, (float)bakeH,
+        bakeLayerOrigin((float)l->effOffX(), (float)l->effOffY(), (float)bakeW, (float)bakeH,
                         loX, loY, lw, lh);
         // (#2957) 矢量锚点/文本框导出副本: 归一化坐标变换(内存数据不动)
         std::vector<std::vector<Layer::CurvePt>> bakeAnchors;
@@ -8494,16 +8545,16 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
                 bool hasRot = std::abs(l->rotation) > 0.01f;
                 if (std::abs(l->scaleY - l->scaleX) > 0.01f) sc = (l->scaleX + l->scaleY) * 0.5f;
                 if (!hasRot && std::abs(sc - 1.0f) < 0.01f) {
-                    int dX0 = std::max(0, (int)l->offsetX), dY0 = std::max(0, (int)l->offsetY);
-                    int dX1 = std::min(ctx.canvasW, (int)l->offsetX + l->w);
-                    int dY1 = std::min(ctx.canvasH, (int)l->offsetY + l->h);
+                    int dX0 = std::max(0, (int)l->effOffX()), dY0 = std::max(0, (int)l->effOffY());   // (#3046) 有效偏移
+                    int dX1 = std::min(ctx.canvasW, (int)l->effOffX() + l->w);
+                    int dY1 = std::min(ctx.canvasH, (int)l->effOffY() + l->h);
                     for (int y = dY0; y < dY1; y++) {
-                        const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->offsetY) * l->w * 4 + (size_t)dX0 * 4;
+                        const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->effOffY()) * l->w * 4 + (size_t)dX0 * 4;
                         uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4;
                         memcpy(d, s, (size_t)(dX1 - dX0) * 4);
                     }
                 } else {
-                    float cxL = l->offsetX + l->w * 0.5f, cyL = l->offsetY + l->h * 0.5f;
+                    float cxL = l->effOffX() + l->w * 0.5f, cyL = l->effOffY() + l->h * 0.5f;   // (#3046) 有效偏移
                     float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
                     float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
                     float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
@@ -9466,8 +9517,9 @@ static std::string editorBuildSvgDocument() {
             }
             std::string gattr;
             if (l->opacity < 1.f) gattr += " opacity=\"" + svgNum(l->opacity) + "\"";
-            if (std::abs(l->offsetX) > 0.01f || std::abs(l->offsetY) > 0.01f)
-                gattr += " transform=\"translate(" + svgNum(l->offsetX) + "," + svgNum(l->offsetY) + ")\"";
+            // (#3046) 导出位置=有效偏移(effOff含offset平移, 所见即所得)
+            if (std::abs(l->effOffX()) > 0.01f || std::abs(l->effOffY()) > 0.01f)
+                gattr += " transform=\"translate(" + svgNum(l->effOffX()) + "," + svgNum(l->effOffY()) + ")\"";
             if (!items.empty()) {
                 // (#3042 S3) SVG来源层动画轨道全量重生成(全重生成路径已丢弃
                 // svgSourceRaw → ctx.svgAnims 为权威表): 目标本层曲线的轨道=
@@ -9526,8 +9578,9 @@ static std::string editorBuildSvgDocument() {
             // fcc 特有(SVG 无对等属性, svg-todo X5 系)。图层 opacity/offset→g。
             std::string gattr;
             if (l->opacity < 1.f) gattr += " opacity=\"" + svgNum(l->opacity) + "\"";
-            if (std::abs(l->offsetX) > 0.01f || std::abs(l->offsetY) > 0.01f)
-                gattr += " transform=\"translate(" + svgNum(l->offsetX) + "," + svgNum(l->offsetY) + ")\"";
+            // (#3046) 导出位置=有效偏移(effOff含offset平移, 所见即所得)
+            if (std::abs(l->effOffX()) > 0.01f || std::abs(l->effOffY()) > 0.01f)
+                gattr += " transform=\"translate(" + svgNum(l->effOffX()) + "," + svgNum(l->effOffY()) + ")\"";
             body += gattr.empty() ? "" : ("  <g" + gattr + ">\n");
             std::string ind = gattr.empty() ? "  " : "    ";
             for (const auto& it : l->textItems) {
@@ -9573,8 +9626,8 @@ static std::string editorBuildSvgDocument() {
                 std::string imgAttrs;
                 if (rot || fx || fy) {
                     float cX = l->w * 0.5f, cY = l->h * 0.5f;
-                    imgAttrs += " transform=\"translate(" + svgNum(l->offsetX + cX) + "," +
-                                svgNum(l->offsetY + cY) + ")";
+                    imgAttrs += " transform=\"translate(" + svgNum(l->effOffX() + cX) + "," +
+                                svgNum(l->effOffY() + cY) + ")";
                     if (rot) imgAttrs += " rotate(" + svgNum(l->rotation) + ")";
                     if (fx || fy)
                         imgAttrs += " scale(" + std::string(fx ? "-1" : "1") + "," +
@@ -9583,7 +9636,8 @@ static std::string editorBuildSvgDocument() {
                     imgAttrs += " x=\"0\" y=\"0\" width=\"" + svgNum((float)l->w) +
                                 "\" height=\"" + svgNum((float)l->h) + "\"";
                 } else {
-                    imgAttrs += " x=\"" + svgNum(l->offsetX) + "\" y=\"" + svgNum(l->offsetY) + "\"";
+                    // (#3046) 无变换分支: x/y=有效偏移(所见即所得)
+                    imgAttrs += " x=\"" + svgNum(l->effOffX()) + "\" y=\"" + svgNum(l->effOffY()) + "\"";
                     imgAttrs += " width=\"" + svgNum(wpx) + "\" height=\"" + svgNum(hpx) + "\"";
                 }
                 body += "  <image" + imgAttrs +
@@ -10099,8 +10153,9 @@ void editorSaveToPathAsync(const std::string& path,
             ls.pixels = l->pixels; // 深拷贝
         }
         // (#2957) 像素烘焙 + 层几何重锚
+        // (#3046) ORA互操格式无fcc_off属性 → 有效偏移烘焙进层摆放(与显示一致)
         int pw = l->w, ph = l->h;
-        float boX = (float)l->offsetX, boY = (float)l->offsetY;
+        float boX = (float)l->effOffX(), boY = (float)l->effOffY();
         if (oraBake) {
             editorBakeCanvasOrient(ls.pixels, pw, ph, ctx.canvasRot,
                                     ctx.canvasFlipH, ctx.canvasFlipV);
@@ -10385,18 +10440,18 @@ void editorEnterPreviewMode() {
                     bool hasRot = std::abs(l->rotation) > 0.01f;
                     if (std::abs(l->scaleY - l->scaleX) > 0.01f) sc = (l->scaleX + l->scaleY) * 0.5f;
                     if (!hasRot && std::abs(sc - 1.0f) < 0.01f) {
-                        // 常见快路径: 无变换 → offX/offY 左上角放置
-                        int dX0 = std::max(0, (int)l->offsetX), dY0 = std::max(0, (int)l->offsetY);
-                        int dX1 = std::min(ctx.canvasW, (int)l->offsetX + l->w);
-                        int dY1 = std::min(ctx.canvasH, (int)l->offsetY + l->h);
+                        // 常见快路径: 无变换 → 有效偏移左上角放置
+                        int dX0 = std::max(0, (int)l->effOffX()), dY0 = std::max(0, (int)l->effOffY());   // (#3046)
+                        int dX1 = std::min(ctx.canvasW, (int)l->effOffX() + l->w);
+                        int dY1 = std::min(ctx.canvasH, (int)l->effOffY() + l->h);
                         for (int y = dY0; y < dY1; y++) {
-                            const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->offsetY) * l->w * 4 + (size_t)dX0 * 4;
+                            const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->effOffY()) * l->w * 4 + (size_t)dX0 * 4;
                             uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4;
                             memcpy(d, s, (size_t)(dX1 - dX0) * 4);
                         }
                     } else {
                         // 变换帧: 逆映射采样(最近邻, 中心锚点)
-                        float cxL = l->offsetX + l->w * 0.5f, cyL = l->offsetY + l->h * 0.5f;
+                        float cxL = l->effOffX() + l->w * 0.5f, cyL = l->effOffY() + l->h * 0.5f;   // (#3046)
                         float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
                         float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
                         float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
@@ -10698,7 +10753,7 @@ static void buildEditorLayerShowMVP(render::Mat4& mvp, const Layer* l,
                                     int canvasW, int canvasH, int fboW, int fboH,
                                     float edScale, float viewRot,
                                     float viewOffX, float viewOffY) {
-    buildCanvasLayerShowMVP(mvp, (float)l->w, (float)l->h, l->offsetX, l->offsetY,
+    buildCanvasLayerShowMVP(mvp, (float)l->w, (float)l->h, l->effOffX(), l->effOffY(),   // (#3046) 有效偏移
                             l->rotation, l->scaleX, l->scaleY,
                             canvasW, canvasH, fboW, fboH, edScale, viewRot,
                             viewOffX, viewOffY);
@@ -11154,6 +11209,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
             lsig ^= (uint64_t)l->blendMode; lsig *= 1099511628211ull;
             lsig ^= l->vectorSig; lsig *= 1099511628211ull;  // (#2820) 矢量内容变化→场景重画
             mixf(l->opacity); mixf(l->offsetX); mixf(l->offsetY);
+            mixf(l->fccOffX); mixf(l->fccOffY);   // (#3046) offset变化→场景重画
             mixf(l->rotation); mixf(l->scaleX); mixf(l->scaleY);
         }
         float shadowPx = (imageShadowEnabled() && !aq::shadowOff())
@@ -11271,7 +11327,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
                 (render::TexHandle)vecTex, ctx.canvasW, ctx.canvasH,
                 vecReg, vecRegionQuad, fboW, fboH, vecEdScale,
                 edViewRot, (float)v.offsetX, (float)v.offsetY,
-                (float)l->w, (float)l->h, l->offsetX, l->offsetY,
+                (float)l->w, (float)l->h, l->effOffX(), l->effOffY(),   // (#3046) 有效偏移
                 l->rotation, l->scaleX, l->scaleY,
                 mesh, nullptr, nullptr, l->opacity,
                 edFlipH, edFlipV);   // (#2957) 画布旋转+翻转

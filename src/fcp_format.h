@@ -91,6 +91,10 @@ struct FcpMetadataItem {
 
     std::string text() const { return std::string((const char*)data.data(), data.size()); }
 
+    // (#15387) 内嵌启动脚本条目判定: 文件级 text 条目且 name=="startup.lua"
+    // (不分大小写)。打开文档(进编辑器)时宿主经 lua 插件执行其内容。
+    bool isStartupScript() const;
+
     // manifest.json 序列化 (name/type/file/size[/frame][/id/frame_layer])
     // — file=data/<id>(自包含引用, 旧版读者按file字段定位不受影响)
     static void serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson);
@@ -150,6 +154,11 @@ struct FcpLayerInfo {
     int encSlot = 0;
     bool encLocked = false;
     int offX = 0, offY = 0;
+    // (#3046) 图层 offset 偏移(stack.xml fcc_offX/fcc_offY, 像素, 默认0/0):
+    // 与 offX/offY(x/y 摆放)区分 — 更大画布合成空间附加平移, 多图层拼大图。
+    // 编辑器链保留分离(Layer.fccOffX 供UI独立编辑); 看图链(FcpLayerRaw/
+    // compositeFcp/帧元数据)在登记/消费时折算为有效摆放。
+    float fccOffX = 0.f, fccOffY = 0.f;
     // (#2944图像层) PDF 图像对象独立像素层: 摆放缩放/旋转(fcc_scale_x/y +
     // fcc_rotation) + 自有标记(fcc_img*/fcc_img_edit) — 读写原样透传
     float scaleX = 1.f, scaleY = 1.f, rotation = 0.f;
@@ -242,12 +251,39 @@ struct FcpDocument {
 //   FCE条目按锁定处理)。全加密文件无密钥→整体解析失败(调用方据此弹密码)。
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
               bool onlyFirstAnimFrame = false, bool keepImageNative = false,
-              int pageFilter = -1, const std::string& keyPath = std::string());
+              int pageFilter = -1, const std::string& keyPath = std::string(),
+              uint64_t gen = 0);  // (#3045④) 解析代数: >0时逐层检查, 落代中止
 
 // 从文件解析 FCP (onlyFirstAnimFrame/keepImageNative/pageFilter 语义同 parseFcp)
+// (#3045④) mmap 零拷贝优先(条目按需换页=部分条目I/O), 回退 readFileBytes
 bool loadFcp(const std::string& path, FcpDocument& outDoc,
              bool onlyFirstAnimFrame = false, bool keepImageNative = false,
              int pageFilter = -1);
+
+// ============================================================================
+// (#3045) 渐进式读取 — 大图/动画/多页面数据渐进读取最大化出图速度
+// 首帧链路: 容器缩略图条目定点直读(毫秒级) → 后台全量解码无缝替换;
+// 缩略图画面 = compositeFcp 静态口径(首帧组+stack序首个页组+公共层)。
+// ============================================================================
+// ①大图秒开: 文件级定点读(EOCD+中央目录+条目偏移直读), 零全档读入+零图层
+// 解码。pageFilter<0=无页键(单页/动画档=缩略图整幅画面); pageFilter>=0 仅当
+// =stack序首个页组页号才命中, 否则 false(回退全量路径, 避免显示错页)。
+// ⑤加密档: 条目经 crypto::plainEntryBytes(keyPath) 解密, 无会话密钥→false
+// 回退(锁定态显示语义不变, 不绕过保护)。
+// ⑥.fcc_cache/{name}.jpg 为 shellext/缩略图盘缓存(viewer显示不读),
+// 本接口零交集零冲突。
+// outCanvasW/H=stack.xml画布尺寸(看图quick路径设origW/H→触发后台升级替换)
+bool loadFcpThumbnailQuick(const std::string& path,
+                           std::vector<uint8_t>& outRGBA,
+                           int& outW, int& outH,
+                           int& outCanvasW, int& outCanvasH,
+                           int pageFilter = -1,
+                           const std::string& keyPath = std::string());
+
+// ④中断恢复: 视图切换时 bump 解析代数; parseFcp 携带 gen(0=不检查, 默认),
+// 逐层解码前检查落代 → 提前中止返回 false(不产生半档), 需要时调用方重启解析
+uint64_t fcpParseGenBump();
+uint64_t fcpParseGenCurrent();
 
 // ============================================================================
 // (#3002风主令) 多页 .fcc 看图导航 — 轻量页结构查询(与插件多页格式同机制)
@@ -307,6 +343,7 @@ FcpAdjustVals parseAdjustStr(const std::string& s);
 // ============================================================================
 struct FcpLayerRaw {
     int w = 0, h = 0;
+    // (#3046) 有效摆放 = x/y + fcc_offX/Y(cacheFcpLayers登记时折算) — 看图渲染统一单偏移
     int offX = 0, offY = 0;
     float opacity = 1.f;
     bool visible = true;
@@ -502,6 +539,7 @@ struct FcpFrameMeta {
     int interp = 0;
     float opacity = 1.f;
     int frameIdx = 0;      // fcc_anim_idx(帧号; 同帧多层=同帧组, 帧画面=组内层合成)
+    // (#3046) 有效摆放 = x/y + fcc_offX/Y(loadFcpFrameMetas解析时折算)
     int offX = 0, offY = 0; // (#2974) 帧内多层合成摆放(stack.xml x/y; 独立条目帧层)
 };
 // 返回false=非fcp/无动画帧; outSeqEntry=序列条目名(空=全独立文件)

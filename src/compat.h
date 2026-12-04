@@ -96,6 +96,18 @@ inline bool fcpReadOnly(int fileVersion) { return fileVersion > kFcpFormatVersio
 // （其余键原样保留），返回 true；非 object（空串/损坏）→ out=原样，返回 false。
 bool stampFcpMetadataFormatVersion(const std::string& metaJson, std::string& out);
 
+// ---- (#3046) 图层 offset 偏移 stack.xml 属性编解码 ----------------------------
+// fcc_offX/fcc_offY（像素单位，默认 0/0；与 x/y 摆放参数区分 — offset 是图层在
+// 更大画布合成空间中的附加平移，用于多个不同 offset 图层拼接更大图）。
+// 写读共用唯一实现（fcp_format.cpp 写路径 / parseFcp / 编辑器工程载入 /
+// 帧元数据解析全部经此 → 属性名/格式/边界规则零分歧，单测直测往返）。
+// 序列化 %.9g（float 十进制无损往返，同 fcc_scale_x 口径）；双 0 → 空串
+// （属性省略 = 旧档字节级兼容）。
+// 解析边界安全：前置空格 + key=" 精确匹配（防 "xffcc_offX" 子串误命中）。
+std::string formatFccOffAttrs(float offX, float offY);
+// 返回 true = 任一属性存在（缺失分量保持入参原值不动）；false = 双缺失。
+bool parseFccOffAttrs(const std::string& layerTag, float& outX, float& outY);
+
 // ---- Lua 脚本 API 版本声明 --------------------------------------------------
 // 解析脚本头部注释 `-- fcc-api: >=N` 或 `-- fcc-api: >=N <=M`。
 // 仅扫描脚本前 4KB 内、首个非注释非空行之前的行（头部注释区）。

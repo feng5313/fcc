@@ -198,6 +198,33 @@ bool stampFcpMetadataFormatVersion(const std::string& metaJson, std::string& out
     return true;
 }
 
+// ---- (#3046) 图层 offset 偏移属性编解码 --------------------------------------
+std::string formatFccOffAttrs(float offX, float offY) {
+    // 双 0 → 空串：属性整体省略（默认值），旧档/未偏移工程字节级不变
+    if (offX == 0.f && offY == 0.f) return std::string();
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), " fcc_offX=\"%.9g\" fcc_offY=\"%.9g\"", offX, offY);
+    return std::string(buf);
+}
+
+bool parseFccOffAttrs(const std::string& layerTag, float& outX, float& outY) {
+    bool any = false;
+    auto getAttr = [&](const char* key, float& outVal) {
+        // 边界精确匹配（同 loadFcpFrameMetas #15188 口径）: 前置空格 + key="
+        const std::string pat = std::string(" ") + key + "=\"";
+        auto p = layerTag.find(pat);
+        if (p == std::string::npos) return;
+        auto e = layerTag.find('"', p + pat.size());
+        if (e == std::string::npos) return;
+        std::string val = layerTag.substr(p + pat.size(), e - p - pat.size());
+        outVal = (float)std::atof(val.c_str());   // 损坏值容错: atof 前缀解析(0=无效)
+        any = true;
+    };
+    getAttr("fcc_offX", outX);
+    getAttr("fcc_offY", outY);
+    return any;
+}
+
 // ============================================================================
 // Lua 脚本头 `-- fcc-api: >=N [<=M]` 声明解析
 // ============================================================================

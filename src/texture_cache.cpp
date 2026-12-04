@@ -11,6 +11,7 @@
 #include "softbody_render.h"  // suppressTextureRebuildFrames
 #include "photo_editor/editor.h"
 #include "watchdog.h"  // selfBudget(同步解码不可分片, 预算窗口防误报)
+#include "fcp_format.h"  // (#3045④) fcpParseGenBump/fcpParseGenCurrent
 
 #include <atomic>   // getMemoryBudget 节流缓存
 #include <chrono>
@@ -1114,6 +1115,8 @@ bool quickDecodeStale(const std::string& path, double maxAgeSec) {
 // 指向的图：其余路径的分块上传 job 就地取消(state6 已建纹理销毁)，后台高清
 // 升级请求丢弃。quick 解码线程自行按 pending/current 判定放弃(见 enqueue)。
 void abortStaleInteractiveLoads(const std::string& targetPath) {
+    // (#3045④) 视图切换 → bump fcp解析代数: 在途大档 parseFcp 逐层检查落代即中止
+    fcp::fcpParseGenBump();
     {
         std::lock_guard<std::mutex> lk(s_chunkMu);
         for (auto& j : s_chunkJobs) {
@@ -1196,7 +1199,8 @@ void enqueueHiResUpgrade(const std::string& path) {
         }
         // 后台升级前再次检查内存预算——如果系统空闲内存不足以容纳全分辨率版本，
         // 跳过本次升级（decodeFileDownsampled 内部也会按预算钳制 maxDim）。
-        PixelData pd = decodeFileDownsampled(path, cap);
+        // (#3045④) 携带解析代数: decode期间再切图(bump)则fcp逐层中止, 大档空转不再占核
+        PixelData pd = decodeFileDownsampled(path, cap, false, fcp::fcpParseGenCurrent());
         {
             std::lock_guard<std::mutex> lk(g_decodingMutex);
             g_decoding.erase(path);

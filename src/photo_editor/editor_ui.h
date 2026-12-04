@@ -188,6 +188,11 @@ int editorMergeControlPoints(int srcCurve, int srcAnchor, int dstCurve,
 // Esc=取消; 重名自动追加数字后缀)。layerIdx=-1 → 当前活动层; 目标无效则忽略
 void editorBeginLayerRename(int layerIdx = -1);
 
+// (#15387) 打开"元数据文本编辑器"独立窗口(语法高亮+行号)编辑指定名字的
+// 文件级文本元数据条目(如 startup.lua)。找到→置 ui.textEditIdx 并在
+// 元数据面板渲染循环中弹窗; 找不到→false。rpc meta.edit 转发至此。
+bool editorOpenMetaTextEditor(const std::string& name);
+
 // (#2820/#14009-1) overlay曲线(展开序)是否属于矢量图线框图层(隐藏原线框折线用)
 bool editorCurveOverlayIsVector(int overlayCurveIdx);
 // (#2820/#14009-6) Tab/Shift+Tab归编辑器判定: 编辑器激活+overlay可见+悬停线框
