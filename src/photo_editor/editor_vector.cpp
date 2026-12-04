@@ -45,9 +45,39 @@ static inline uint64_t hashBytes(uint64_t h, const void* data, size_t bytes) {
     return h;
 }
 
+// (#3040) SVG旁路显示字段混入签名(fillRule/cap/join/miter/paintOrder/spread/焦点/
+// stops表/sgx/smode/dash/sibling): 旁路变更→矢量RT重渲(此前未入签名=改这些属性
+// 显示缓存不刷新)。svg=0自绘曲线不混入(旧哈希逐位不变)。FNV-1a与既有签名同式。
+static void hashSvgBypass(uint64_t& h, const Layer::VectorStyle& s) {
+    auto mixb = [&h](uint32_t b) { h ^= (uint64_t)b; h *= 1099511628211ull; };
+    auto mixf = [&mixb](float f) { uint32_t b; memcpy(&b, &f, 4); mixb(b); };
+    if (!s.svg) return;
+    mixb(0x535647u);                        // 'SVG'块标记
+    mixb((uint32_t)s.sibling); mixb((uint32_t)s.fillRule);
+    mixb((uint32_t)s.cap); mixb((uint32_t)s.join); mixf(s.miter);
+    mixb((uint32_t)s.paintOrder); mixb((uint32_t)s.spread);
+    mixf(s.fx); mixf(s.fy);
+    mixb((uint32_t)s.smode);
+    for (int i = 0; i < 4; i++) mixf(s.sgx[i]);
+    int ns = s.nstops > Layer::VectorStyle::kMaxStops ? Layer::VectorStyle::kMaxStops : s.nstops;
+    mixb((uint32_t)ns);
+    for (int i = 0; i < ns; i++) {
+        mixf(s.stopPos[i]);
+        for (int k = 0; k < 4; k++) mixb(s.stopCol[i * 4 + k]);
+    }
+    int sn = s.snstops > Layer::VectorStyle::kMaxStops ? Layer::VectorStyle::kMaxStops : s.snstops;
+    mixb((uint32_t)sn);
+    for (int i = 0; i < sn; i++) {
+        mixf(s.sstopPos[i]);
+        for (int k = 0; k < 4; k++) mixb(s.sstopCol[i * 4 + k]);
+    }
+    int dc = s.dashCount > 8 ? 8 : s.dashCount;
+    mixb((uint32_t)dc); mixf(s.dashOff);
+    for (int i = 0; i < dc; i++) mixf(s.dash[i]);
+}
+
 uint64_t layerVectorSignature(const Layer& l) {
-    if (!l.isVectorLayer) return 0;
-    // (#15136) 整块哈希前提: 平凡布局无padding(结构演化引入padding需改回逐字段)
+    if (!l.isVectorLayer) return 0;    // (#15136) 整块哈希前提: 平凡布局无padding(结构演化引入padding需改回逐字段)
     static_assert(sizeof(Layer::CurvePt) == 3 * sizeof(float),
                   "CurvePt layout changed: update vector signature hashing");
     uint64_t h = 1469598103934665603ull;
@@ -75,6 +105,7 @@ uint64_t layerVectorSignature(const Layer& l) {
             h = hashBits(h, s.gradFill ? 4u : 0u);
             h = hashBits(h, (uint32_t)s.gradMode);   // (#2858) 渐变模式参与签名(变化→RT重渲)
             h = hashF(h, s.gx1); h = hashF(h, s.gy1); h = hashF(h, s.gx2); h = hashF(h, s.gy2);
+            hashSvgBypass(h, s);                     // (#3040) SVG旁路字段入签名(变化→RT重渲)
         }
     }
     return h;
@@ -467,6 +498,251 @@ static bool paintEdgeDabs(render::TexHandle dstRT, int W, int H,
     return true;
 }
 
+// ── (#3040④⑤ S2a) SVG描边带多边形构造 ────────────────────────────────
+// SVG stroke=恒宽折线偏移带(段矩形+外角join补形+端cap), dash=弧长参数化通断
+// 状态机(SVG1.1 §11.4: 图案位置u=(s+dashOff) mod P, 偶数索引段=on)。带多边形
+// 喂polygonCoveragePass(同向并集|winding|≥1解析AA)+vectorShadePass按像素t上色
+// → butt平端/square外延r/round扇形/miter尖/bevel弦/miterlimit截断/dash端点
+// 全部解析精确(替代dab链圆头双端近似)。仅SVG曲线(st.svg=1)走本链;
+// fcc自绘曲线保持dab链压感语义零回归。
+static const float kBandPi = 3.14159265358979f;
+
+static inline ImVec2 bandPerp(const ImVec2& d) { return ImVec2(-d.y, d.x); }
+static inline ImVec2 bandDir(const ImVec2& a, const ImVec2& b) {
+    float dx = b.x - a.x, dy = b.y - a.y;
+    float l = std::sqrt(dx * dx + dy * dy);
+    return (l > 1e-6f) ? ImVec2{ dx / l, dy / l } : ImVec2{ 0.f, 0.f };
+}
+
+// 顶点i的前向(backward=true)/后向入射方向: 跳过重合采样点(Catmull-Rom尖角
+// 重复锚点产生零长段, 直接取相邻点会误判无转角而跳过join补形), cyclic=闭合环绕。
+static bool bandDirScan(const std::vector<ImVec2>& q, int i, bool backward, bool cyclic, ImVec2& d) {
+    const int n = (int)q.size();
+    for (int step = 1; step < n; step++) {
+        int k = backward ? i - step : i + step;
+        if (cyclic) k = ((k % n) + n) % n;
+        else if (k < 0 || k >= n) return false;
+        d = backward ? bandDir(q[(size_t)k], q[(size_t)i]) : bandDir(q[(size_t)i], q[(size_t)k]);
+        if (d.x != 0.f || d.y != 0.f) return true;
+    }
+    return false;
+}
+
+// 多边形追加(统一CCW绕向: shoelace<0反转顶点序 — 带并集要求同向, 异向重叠区
+// 绕组相消=空洞)。逐边输出(px,py,qx,qy)。
+static void bandAppendPoly(std::vector<float>& edges, const ImVec2* pts, int cnt) {
+    if (cnt < 3) return;
+    double area = 0.0;
+    for (int i = 0; i < cnt; i++) {
+        const ImVec2& a = pts[i], &b = pts[(i + 1) % cnt];
+        area += (double)a.x * b.y - (double)b.x * a.y;
+    }
+    auto putEdge = [&](const ImVec2& p, const ImVec2& q) {
+        edges.insert(edges.end(), { p.x, p.y, q.x, q.y });
+    };
+    if (area >= 0.0) {
+        for (int i = 0; i < cnt; i++) putEdge(pts[i], pts[(i + 1) % cnt]);
+    } else {
+        for (int i = cnt - 1; i >= 0; i--) putEdge(pts[i], pts[(i - 1 + cnt) % cnt]);
+    }
+}
+
+// 转角外侧补形: d1入向/d2出向单位向量, r=半宽。cross(d1,d2)>0=左转, 外侧=右
+// (法线取负)。P1/P2=两外缘端点。miter点M=外缘射线交点(P1+t·d1=P2+u·d2)。
+// join: 0=miter(|M-V|≤r·miterLimit→四边形(V,P1,M,P2), 超限→bevel)
+//       1=round(V圆心r扇形短弧P1→P2=外角) 2=bevel(三角形(V,P1,P2)弦截断)
+static void bandJoinWedge(std::vector<float>& edges, const ImVec2& V,
+                          const ImVec2& d1, const ImVec2& d2, float r,
+                          int join, float miterLimit) {
+    float cr = d1.x * d2.y - d1.y * d2.x;
+    float dt = d1.x * d2.x + d1.y * d2.y;
+    if (cr > -1e-4f && cr < 1e-4f) return;   // 共线/反折: 无外角缺口
+    if (dt > 0.9998f) return;                // 几乎同向: 缺口可忽略
+    float sgn = (cr > 0) ? -1.f : 1.f;
+    ImVec2 n1 = bandPerp(d1), n2 = bandPerp(d2);
+    ImVec2 P1{ V.x + sgn * n1.x * r, V.y + sgn * n1.y * r };
+    ImVec2 P2{ V.x + sgn * n2.x * r, V.y + sgn * n2.y * r };
+    if (join == 1) {                         // round: 短弧扇形(两外法线夹角=转角≤π, 短弧即外角)
+        float a1 = std::atan2(P1.y - V.y, P1.x - V.x);
+        float a2 = std::atan2(P2.y - V.y, P2.x - V.x);
+        float sweep = a2 - a1;
+        while (sweep > kBandPi) sweep -= 2.f * kBandPi;
+        while (sweep < -kBandPi) sweep += 2.f * kBandPi;
+        int steps = std::min(48, std::max(3, (int)std::ceil(std::fabs(sweep) / 0.25f)));
+        std::vector<ImVec2> fan; fan.reserve((size_t)steps + 2);
+        fan.push_back(V);
+        for (int i = 0; i <= steps; i++) {
+            float a = a1 + sweep * (float)i / (float)steps;
+            fan.push_back(ImVec2{ V.x + cosf(a) * r, V.y + sinf(a) * r });
+        }
+        bandAppendPoly(edges, fan.data(), (int)fan.size());
+        return;
+    }
+    // miter交点: t = cross(P2-P1, d2)/cross(d1, d2)
+    ImVec2 w{ P2.x - P1.x, P2.y - P1.y };
+    float t = (w.x * d2.y - w.y * d2.x) / cr;
+    ImVec2 M{ P1.x + d1.x * t, P1.y + d1.y * t };
+    float miterLen = std::sqrt((M.x - V.x) * (M.x - V.x) + (M.y - V.y) * (M.y - V.y));
+    if (join == 0 && miterLen <= r * miterLimit) {
+        ImVec2 quad[4] = { V, P1, M, P2 };
+        bandAppendPoly(edges, quad, 4);
+    } else {                                 // bevel(含miter超限截断)
+        ImVec2 tri[3] = { V, P1, P2 };
+        bandAppendPoly(edges, tri, 3);
+    }
+}
+
+// 端cap: dirOut=外侧单位向量(离开路径)。butt=平端(段矩形端边自带), square=
+// 沿dirOut外延r方形(SVG: 延伸长度=半宽), round=圆心E半径r经dirOut的π半圆扇形。
+static void bandCap(std::vector<float>& edges, const ImVec2& E, const ImVec2& dirOut,
+                    float r, int cap) {
+    if (cap == 0) return;
+    ImVec2 n = bandPerp(dirOut);
+    if (cap == 2) {
+        ImVec2 quad[4] = {
+            ImVec2{ E.x + n.x * r, E.y + n.y * r },
+            ImVec2{ E.x + n.x * r + dirOut.x * r, E.y + n.y * r + dirOut.y * r },
+            ImVec2{ E.x - n.x * r + dirOut.x * r, E.y - n.y * r + dirOut.y * r },
+            ImVec2{ E.x - n.x * r, E.y - n.y * r }
+        };
+        bandAppendPoly(edges, quad, 4);
+        return;
+    }
+    float a0 = std::atan2(n.y, n.x);
+    // 外半圆恒从+n沿CW经dirOut到-n(perp=+90° ⇒ a0-π=a(-n), 途中过dirOut) —
+    // 与atan2环绕无关, 无需归一。
+    float sweep = -kBandPi;
+    int steps = std::min(32, std::max(4, (int)std::ceil(sweep / -0.25f)));
+    std::vector<ImVec2> fan; fan.reserve((size_t)steps + 2);
+    fan.push_back(E);
+    for (int i = 0; i <= steps; i++) {
+        float a = a0 + sweep * (float)i / (float)steps;
+        fan.push_back(ImVec2{ E.x + cosf(a) * r, E.y + sinf(a) * r });
+    }
+    bandAppendPoly(edges, fan.data(), (int)fan.size());
+}
+
+// dash通断区间(弧长参数化状态机): on段列表∩[0,total]升序。全零/无dash=整条。
+static void svgDashOnRanges(float total, const float* dash, int cnt, float off,
+                            std::vector<std::pair<float, float>>& ons) {
+    ons.clear();
+    if (cnt <= 0 || total <= 0.f) { ons.push_back({ 0.f, total }); return; }
+    float pat[16]; int m = cnt > 16 ? 16 : cnt;
+    float P = 0.f;
+    for (int i = 0; i < m; i++) { pat[i] = dash[i] > 0.f ? dash[i] : 0.f; P += pat[i]; }
+    if (P <= 1e-6f) { ons.push_back({ 0.f, total }); return; }   // 全零=实线兜底
+    if (m & 1) { for (int i = 0; i < m; i++) pat[m + i] = pat[i]; m *= 2; P *= 2.f; }  // 奇数翻倍
+    float acc = 0.f;
+    for (int k = 0; k < m && (int)ons.size() <= 4096; k += 2) {
+        float onA = acc, onB = acc + pat[k];
+        acc += pat[k]; if (k + 1 < m) acc += pat[k + 1];
+        if (onB - onA <= 1e-6f) continue;                        // 零长on段跳过
+        float base = onA - off;                                  // u=(s+off) mod P ⇔ s=onA-off+jP
+        for (float j = std::floor((0.f - base) / P); ; j += 1.f) {
+            float a = base + j * P, b = onB - off + j * P;
+            if (a >= total) break;
+            if (b > 0.f) ons.push_back({ std::max(a, 0.f), std::min(b, total) });
+            if ((int)ons.size() > 4096) break;                   // 病态微dash护栏(退化为已生成区间)
+        }
+    }
+    std::sort(ons.begin(), ons.end());
+}
+
+// 主构造: 采样折线→描边带边集。px=RT像素, closed含尾→首闭合段(sampleClosedCurve
+// 不含末点重复, 环走模n)。dash值须已×ss(RT像素)。
+static void svgStrokeBandEdges(const std::vector<ImVec2>& px, bool closed, float r,
+                               int cap, int join, float miterLimit,
+                               const float* dash, int dashCount, float dashOff,
+                               std::vector<float>& edges) {
+    const int n = (int)px.size();
+    if (n < 2 || r <= 0.01f) return;
+    const int segs = closed ? n : n - 1;
+    std::vector<float> segLen((size_t)segs), cum((size_t)segs + 1, 0.f);
+    for (int i = 0; i < segs; i++) {
+        const ImVec2& a = px[(size_t)i % (size_t)n], &b = px[(size_t)(i + 1) % (size_t)n];
+        segLen[(size_t)i] = std::hypotf(b.x - a.x, b.y - a.y);
+        cum[(size_t)i + 1] = cum[(size_t)i] + segLen[(size_t)i];
+    }
+    float total = cum[(size_t)segs];
+    if (total <= 1e-6f) return;
+
+    // 段矩形+端件生成器(子折线q, interiorJoins=内部顶点转角补形, capEnds=两端cap)
+    auto emitRun = [&](const std::vector<ImVec2>& q, bool capEnds) {
+        const int m = (int)q.size();
+        if (m < 2) return;
+        for (int i = 0; i < m - 1; i++) {
+            ImVec2 d = bandDir(q[(size_t)i], q[(size_t)i + 1]);
+            if (d.x == 0.f && d.y == 0.f) continue;
+            ImVec2 nn = bandPerp(d);
+            ImVec2 quad[4] = {
+                ImVec2{ q[(size_t)i].x + nn.x * r, q[(size_t)i].y + nn.y * r },
+                ImVec2{ q[(size_t)i + 1].x + nn.x * r, q[(size_t)i + 1].y + nn.y * r },
+                ImVec2{ q[(size_t)i + 1].x - nn.x * r, q[(size_t)i + 1].y - nn.y * r },
+                ImVec2{ q[(size_t)i].x - nn.x * r, q[(size_t)i].y - nn.y * r }
+            };
+            bandAppendPoly(edges, quad, 4);
+        }
+        for (int i = 1; i < m - 1; i++) {                       // 内部顶点join补形
+            ImVec2 din, dout;                                    // (方向扫描跳过重复锚点零长段)
+            if (!bandDirScan(q, i, true, false, din)) continue;
+            if (!bandDirScan(q, i, false, false, dout)) continue;
+            bandJoinWedge(edges, q[(size_t)i], din, dout, r, join, miterLimit);
+        }
+        if (capEnds) {
+            ImVec2 d0, dL;
+            if (bandDirScan(q, 0, false, false, d0)) bandCap(edges, q[0], ImVec2{ -d0.x, -d0.y }, r, cap);
+            if (bandDirScan(q, m - 1, true, false, dL)) bandCap(edges, q[(size_t)m - 1], dL, r, cap);
+        }
+    };
+
+    if (dashCount <= 0) {
+        if (closed) {                                           // 闭合环: 无端cap, 全顶点join(含首顶点环闭合角)
+            std::vector<ImVec2> loop = px;
+            loop.push_back(px[0]);                              // 尾→首闭合段矩形
+            emitRun(loop, false);
+            ImVec2 din, dout;                                   // 首顶点环接合角(cyclic扫描抗重复锚点)
+            if (bandDirScan(loop, 0, true, true, din) && bandDirScan(loop, 0, false, true, dout))
+                bandJoinWedge(edges, px[0], din, dout, r, join, miterLimit);
+        } else {
+            emitRun(px, true);
+        }
+        return;
+    }
+
+    std::vector<std::pair<float, float>> ons;
+    svgDashOnRanges(total, dash, dashCount, dashOff, ons);
+    auto pointAt = [&](float s) -> ImVec2 {
+        int i = 0; while (i < segs - 1 && cum[(size_t)i + 1] <= s) i++;
+        float t = (s - cum[(size_t)i]) / std::max(segLen[(size_t)i], 1e-6f);
+        const ImVec2& a = px[(size_t)i % (size_t)n], &b = px[(size_t)(i + 1) % (size_t)n];
+        return ImVec2{ a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t };
+    };
+    for (const auto& rg : ons) {
+        if (rg.second - rg.first <= 1e-4f) continue;
+        int i0 = 0; while (i0 < segs - 1 && cum[(size_t)i0 + 1] <= rg.first) i0++;
+        std::vector<ImVec2> q; q.push_back(pointAt(rg.first));
+        for (int k = i0 + 1; k <= segs - 1 && cum[(size_t)k] < rg.second; k++)
+            q.push_back(px[(size_t)k % (size_t)n]);
+        q.push_back(pointAt(rg.second));
+        emitRun(q, true);                                       // dash端点按linecap通断补形
+    }
+}
+
+// (#3040②) nanosvg paintOrder(3槽×2bit: 槽i(bits 2i..2i+1)=第i位绘制的paint类型,
+// 0=fill/1=markers/2=stroke; 默认encode(fill,stroke,markers)): stroke槽位在fill
+// 槽位之前 ⇒ 描边先画被填充盖住内半(paint-order="stroke"观感修复)。markers未渲染
+// 跳过; 异常编码→默认fill先。
+static bool svgStrokePaintFirst(int paintOrder) {
+    int fillSlot = -1, strokeSlot = -1;
+    for (int s = 0; s < 3; s++) {
+        int v = (paintOrder >> (2 * s)) & 3;
+        if (v == 0 && fillSlot < 0) fillSlot = s;
+        else if (v == 2 && strokeSlot < 0) strokeSlot = s;
+    }
+    if (fillSlot < 0 || strokeSlot < 0) return false;
+    return strokeSlot < fillSlot;
+}
+
 // 曲线集→矢量RT(逐曲线: 填充覆盖→上色, 描边覆盖→上色; alpha-over累加)
 // 编辑器与看图模式共用的唯一GPU矢量光栅化入口。(#2847风主令) scale=显示像素/
 // 画布像素(可<1), originX/Y=光栅区域画布左上角, rtW/rtH=RT实际像素(0=整画布×scale)
@@ -515,7 +791,136 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         p.mode = (float)std::clamp(st.gradMode, 0, 2);   // 线性/径向/角度(需求#2858, shader同枚举)
         p.hasGrad = 1.f;
         p.opacity = opacity;
+        // (#3040①) SVG旁路: spreadMethod折叠+多stop表+径向焦点(归一化→RT像素;
+        // SVG1.1焦点须在圆内, 出圆钳制到0.95r沿f-c方向)。自绘曲线(st.svg=0)不
+        // 触碰 → nstops=0/spread=0/shader回退双端lerp逐位旧口径零回归。
+        if (st.svg) {
+            p.spread = std::clamp(st.spread, 0, 2);
+            if (st.nstops >= 2 && st.nstops <= Layer::VectorStyle::kMaxStops) {
+                p.nstops = st.nstops;
+                for (int i = 0; i < st.nstops; i++) {
+                    p.stopPos[i] = st.stopPos[i];
+                    for (int k = 0; k < 4; k++) p.stopCol[i * 4 + k] = st.stopCol[i * 4 + k] / 255.f;
+                }
+            }
+            if ((int)p.mode == 1 && st.fx > -1e29f && st.fy > -1e29f) {
+                float rx = p.gx1 - p.gx0, ry = p.gy1 - p.gy0;
+                float rad = std::sqrt(rx * rx + ry * ry);
+                float fxr = cx(st.fx), fyr = cy(st.fy);
+                float ddx = fxr - p.gx0, ddy = fyr - p.gy0;
+                float fl = std::sqrt(ddx * ddx + ddy * ddy);
+                if (rad > 1e-6f && fl > rad * 0.95f) {
+                    float kk = rad * 0.95f / std::max(fl, 1e-6f);
+                    fxr = p.gx0 + ddx * kk; fyr = p.gy0 + ddy * kk;
+                }
+                p.hasFocus = 1; p.fx = fxr; p.fy = fyr;
+            }
+        }
         return p;
+    };
+
+    // (#3040①) SVG描边上色参数: 纯色=st.color(hasGrad=0); snstops≥2=描边渐变
+    // (sgx端点归一化→RT像素+smode 0线性/1径向+stop表, spread共用填充口径——
+    // 提取侧无独立描边spread字段, report注明)。透明度口径与dab链旧一致。
+    auto strokeShade = [&](const Layer::VectorStyle& st) {
+        render::Backend::VectorShadeParams p = {};
+        for (int k = 0; k < 4; k++) {
+            p.col0[k] = st.color[k] / 255.f; p.col1[k] = st.color[k] / 255.f;
+        }
+        p.opacity = st.opacity;
+        if (st.svg && st.snstops >= 2 && st.snstops <= Layer::VectorStyle::kMaxStops) {
+            p.gx0 = cx(st.sgx[0]); p.gy0 = cy(st.sgx[1]);
+            p.gx1 = cx(st.sgx[2]); p.gy1 = cy(st.sgx[3]);
+            p.mode = (float)std::clamp(st.smode, 0, 1);
+            p.hasGrad = 1.f;
+            p.nstops = st.snstops;
+            p.spread = std::clamp(st.spread, 0, 2);
+            for (int i = 0; i < st.snstops; i++) {
+                p.stopPos[i] = st.sstopPos[i];
+                for (int k = 0; k < 4; k++) p.stopCol[i * 4 + k] = st.sstopCol[i * 4 + k] / 255.f;
+            }
+            for (int k = 0; k < 4; k++) {
+                p.col0[k] = st.sstopCol[k] / 255.f;
+                p.col1[k] = st.sstopCol[(st.snstops - 1) * 4 + k] / 255.f;
+            }
+        } else {
+            p.hasGrad = 0.f;
+        }
+        return p;
+    };
+
+    // 覆盖pass(covRT清零→polygonCoveragePass→挖孔erase 或 vectorShadePass上色)。
+    // (#3040③) fillRule透传: 0=nonzero(|winding|旧口径)/1=evenodd(mod2奇偶)。
+    auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp,
+                       bool eraseMode, int fillRule = 0) {
+        if (e.empty()) return;
+        if (!B->beginPaintTarget(cov)) return;
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+        float ex0 = 1e9f, ey0 = 1e9f, ex1 = -1e9f, ey1 = -1e9f;
+        for (size_t i = 0; i + 3 < e.size(); i += 4) {
+            ex0 = std::min({ex0, e[i], e[i + 2]});   ex1 = std::max({ex1, e[i], e[i + 2]});
+            ey0 = std::min({ey0, e[i + 1], e[i + 3]}); ey1 = std::max({ey1, e[i + 1], e[i + 3]});
+        }
+        if (ex1 < ex0 || ey1 < ey0) return;
+        int bbox[4] = { std::max(0, (int)std::floor(ex0) - 1),
+                        std::max(0, (int)std::floor(ey0) - 1),
+                        std::min(W - 1, (int)std::ceil(ex1) + 1),
+                        std::min(H - 1, (int)std::ceil(ey1) + 1) };
+        if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) return;
+        if (!B->polygonCoveragePass(cov, W, H, e.data(), (int)(e.size() / 4), bbox, fillRule)) return;
+        if (eraseMode) { B->eraseCovTexPass(dstRT, cov); return; }   // (#2852) 挖孔: dst×(1-cov.r)
+        if (!B->vectorShadePass(dstRT, cov, W, H, sp, bbox)) return;
+    };
+
+    // (#3040②③④⑤) SVG同shape曲线组(siblingOfPrev链=同一<path>元素全部子路径的
+    // 填充+描边拆分曲线)按SVG语义整组渲染:
+    //  · fill=全部填充子路径边集合并单pass — 锚点序保留nsvg子路径绕向,
+    //    nonzero=绕组abs / evenodd=奇偶(poly_coverage_ps fillRule)数学自然处理
+    //    挖孔(SVG提取的inverted=嵌套深度奇偶仅导出参考, 显示不再走擦除链 →
+    //    修复nonzero同向嵌套误挖孔/evenodd同向不挖孔两类观感错);
+    //  · stroke=全部描边子路径带多边形合并单pass(dash通断+cap/join精确+多stop
+    //    渐变按像素t, 替代dab链圆头双端近似);
+    //  · fill/stroke先后按paint-order(默认fill先; stroke槽在前→stroke先被盖内半)。
+    auto renderSvgGroup = [&](size_t a, size_t b) {
+        const Layer::VectorStyle& gp = data.styles[a];   // shape级旁路组内一致(提取共享)
+        std::vector<float> fillEdges, bandEdges;
+        const Layer::VectorStyle* fst = nullptr;
+        const Layer::VectorStyle* sst = nullptr;
+        static std::vector<float> pxPg;                  // SVG无压感, 采样接口占位
+        for (size_t ci = a; ci < b; ci++) {
+            const Layer::VectorStyle& st = data.styles[ci];
+            bool rect = ci < data.isRect.size() && data.isRect[ci];
+            bool open = ci < data.isOpen.size() && data.isOpen[ci];
+            sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
+                                 originX, originY, fastNearestPress, st.shape, px, pxPg);
+            if (px.empty()) continue;
+            bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
+            if (!open && gradOn) {                       // 填充子路径(提取侧恒closed含隐式闭合)
+                polyEdges(px, edges);
+                fillEdges.insert(fillEdges.end(), edges.begin(), edges.end());
+                if (!fst) fst = &st;
+            }
+            if (st.size > 0.01f && st.opacity > 0.01f) { // 描边子路径→偏移带多边形
+                float dashRT[8]; int dc = st.dashCount > 8 ? 8 : st.dashCount;
+                for (int i = 0; i < dc; i++) dashRT[i] = st.dash[i] * ss;   // 画布px→RT px
+                svgStrokeBandEdges(px, !open, std::max(st.size, 0.f) * 0.5f * ss,
+                                   std::clamp(st.cap, 0, 2), std::clamp(st.join, 0, 2),
+                                   st.miter >= 1.f ? st.miter : 4.f,
+                                   dc > 0 ? dashRT : nullptr, dc, st.dashOff * ss, bandEdges);
+                if (!sst) sst = &st;
+            }
+        }
+        auto doFill = [&]() {
+            if (!fst || fillEdges.empty()) return;
+            runPass(fillEdges, shade(*fst, 1.f), false, gp.fillRule ? 1 : 0);
+        };
+        auto doStroke = [&]() {
+            if (!sst || bandEdges.empty()) return;
+            runPass(bandEdges, strokeShade(*sst), false, 0);   // 带并集=同向nonzero口径
+        };
+        if (svgStrokePaintFirst(gp.paintOrder)) { doStroke(); doFill(); }
+        else { doFill(); doStroke(); }
     };
 
     // (#2852) 单条曲线渲染(填充/挖孔+边线), 两遍调用: 正相曲线按图层序(遮盖
@@ -541,29 +946,6 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
                              originX, originY, fastNearestPress, st.shape, px, pxP);
         if (px.empty()) return;
-
-        auto runPass = [&](std::vector<float>& e, const render::Backend::VectorShadeParams& sp,
-                           bool eraseMode) {
-            if (e.empty()) return;
-            if (!B->beginPaintTarget(cov)) return;
-            B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
-            B->endPaintTarget();
-            float ex0 = 1e9f, ey0 = 1e9f, ex1 = -1e9f, ey1 = -1e9f;
-            for (size_t i = 0; i + 3 < e.size(); i += 4) {
-                ex0 = std::min({ex0, e[i], e[i + 2]});   ex1 = std::max({ex1, e[i], e[i + 2]});
-                ey0 = std::min({ey0, e[i + 1], e[i + 3]}); ey1 = std::max({ey1, e[i + 1], e[i + 3]});
-            }
-            if (ex1 < ex0 || ey1 < ey0) return;
-            int bbox[4] = { std::max(0, (int)std::floor(ex0) - 1),
-                            std::max(0, (int)std::floor(ey0) - 1),
-                            std::min(W - 1, (int)std::ceil(ex1) + 1),
-                            std::min(H - 1, (int)std::ceil(ey1) + 1) };
-            if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) return;
-            if (!B->polygonCoveragePass(cov, W, H, e.data(),
-                                        (int)(e.size() / 4), bbox)) return;
-            if (eraseMode) { B->eraseCovTexPass(dstRT, cov); return; }   // (#2852) 挖孔: dst×(1-cov.r)
-            if (!B->vectorShadePass(dstRT, cov, W, H, sp, bbox)) return;
-        };
 
         // 1) 填充(闭合曲线且启用渐变填充)
         // (#14080) 渐变双色透明度都为0=清除渐变(跳过渲染, 无需任何提示)
@@ -696,12 +1078,31 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             }
         }
     };   // processCurve
-    // (#2852) 两遍: 正相曲线先按图层序渲染(遮盖次序, 与旧版完全一致), 反相
-    // 曲线后挖孔 — 挖孔作用于全部已渲染填充, 效果与绘制先后无关(位图模式口径)
-    for (size_t ci = 0; ci < data.anchors.size(); ci++)
-        if (!(ci < data.isInverted.size() && data.isInverted[ci])) processCurve(ci);
-    for (size_t ci = 0; ci < data.anchors.size(); ci++)
+    // (#3040/#2852) 渲染遍历: SVG同shape连续曲线(sibling链)按组SVG语义渲染
+    // (fill绕组合并/stroke带/paint-order), 其余按图层序逐曲线; 反相挖孔遍仅
+    // fcc自绘曲线(SVG挖孔已由绕组/奇偶数学在组内处理, 不再擦除)。
+    const size_t total = data.anchors.size();
+    {
+        size_t ci = 0;
+        while (ci < total) {
+            bool svgCi = ci < data.styles.size() && data.styles[ci].svg;
+            if (svgCi && data.styles[ci].sibling == 0) {          // shape组起点(首曲线带srcXml)
+                size_t j = ci + 1;
+                while (j < total && j < data.styles.size() && data.styles[j].svg &&
+                       data.styles[j].sibling == 1) j++;
+                renderSvgGroup(ci, j);
+                ci = j;
+            } else {
+                if (svgCi) renderSvgGroup(ci, ci + 1);   // 孤立SVG曲线(组断链兜底): 仍按SVG语义单曲线组渲染
+                else if (!(ci < data.isInverted.size() && data.isInverted[ci])) processCurve(ci);
+                ci++;
+            }
+        }
+    }
+    for (size_t ci = 0; ci < total; ci++) {
+        if (ci < data.styles.size() && data.styles[ci].svg) continue;   // SVG组已渲染
         if (ci < data.isInverted.size() && data.isInverted[ci]) processCurve(ci);
+    }
     // (#2847风主令) 成功语义=目标已按该区域清空并绘制; 区域内无曲线=合法空内容
     // (旧口径 anyDrawn=false 被调用方当作失败→保留旧区域内容按新区域quad绘制
     //  →矢量错位/闪烁, 且每帧重复重渲)
@@ -1059,6 +1460,7 @@ uint64_t vectorCurveDataSignature(const VectorCurveData& vd) {
             for (int k = 0; k < 4; k++) mixb(st.gc2[k]);
             mixf(st.gx1); mixf(st.gy1); mixf(st.gx2); mixf(st.gy2);
             mixb((uint32_t)st.gradMode);
+            hashSvgBypass(h, st);                   // (#3040) SVG旁路字段入显示缓存键
         }
     }
     return h ? h : 1ull;

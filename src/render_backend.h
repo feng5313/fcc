@@ -557,11 +557,14 @@ public:
   // #2531高质量alpha抗锯齿), 直写dstRT(RGBA8, R通道=coverage 0~1)。
   // edges=(px,py,qx,qy)×edgeCount, 经StructuredBuffer上传, 无边数上限;
   // bbox=多边形包围盒(RT像素坐标, scissor限制光栅区域)。
+  // (#3040③) fillRule: 0=nonzero绕组数(默认, |winding|口径, 旧调用零变化),
+  // 1=evenodd奇偶(缠绕数mod2, SVG子路径方向无关挖孔)。
   // 返回false=shader未就绪(已kick后台); dstRT内容未定义需调用方清零。
   virtual bool polygonCoveragePass(TexHandle dstRT, int w, int h,
                                    const float* edges, int edgeCount,
-                                   const int bbox[4]) {
+                                   const int bbox[4], int fillRule = 0) {
     (void)dstRT; (void)w; (void)h; (void)edges; (void)edgeCount; (void)bbox;
+    (void)fillRule;
     return false;
   }
 
@@ -569,6 +572,9 @@ public:
   // covTex=polygonCoveragePass产物(R=覆盖率, 解析AA), 按样式(纯色/线性/径向/
   // 角度渐变, 两端色各带alpha)premul over 累加写dstRT — 每条曲线一次调用,
   // 调用次序=遮盖次序。bbox=scissor限制区域(RT像素坐标, 含端点)。
+  // (#3040①) SVG多stop扩展: nstops>=2时线性/径向走stop表插值(stopPos/
+  // stopCol, spread折叠pad/reflect/repeat, 径向焦点fx,fy), 角度模式与
+  // nstops<=1保持双端lerp旧口径(fcc自绘零回归)。
   // 返回false=shader未就绪(已kick后台编译)。
   struct VectorShadeParams {
     float col0[4];                      // 起始色 straight rgba 0~1
@@ -577,6 +583,12 @@ public:
     float mode = 0;                     // 0=线性 1=径向 2=角度
     float hasGrad = 0;                  // 0=单色(col0) 1=渐变
     float opacity = 1;                  // 整体不透明度(图层opacity)
+    int   spread = 0;                   // (#3040①) 0=pad 1=reflect 2=repeat(线性/径向)
+    int   nstops = 0;                   // (#3040①) stop表长度(0/1=双端, 2..16)
+    int   hasFocus = 0;                 // (#3040①) 径向焦点有效(fx,fy≠圆心)
+    float fx = 0, fy = 0;               // (#3040①) 径向焦点(RT像素坐标)
+    float stopPos[16] = {};             // (#3040①) stop偏移(升序)
+    float stopCol[64] = {};             // (#3040①) stop色 straight rgba×16
   };
   virtual bool vectorShadePass(TexHandle dstRT, TexHandle covTex, int w, int h,
                                const VectorShadeParams& p, const int bbox[4]) {
