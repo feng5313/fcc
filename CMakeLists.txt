@@ -996,6 +996,7 @@ add_executable(fcc WIN32
     # P7 版本兼容管理（docs/pay.md §4.7）：fcc.json/.fcc.json/FCP/Lua 版本迁移链
     # （明文白名单纯迁移框架，无金额语义；纯逻辑仅依赖 nlohmann/json）
     src/compat.cpp
+    src/svg_geom.cpp   # (#3037 #15372) centripetal CR→SVG贝塞尔精确转换(SVG对等导出链, 纯数学零依赖)
     src/keybind_system.cpp
     src/file_association.cpp
     src/font_registry.cpp

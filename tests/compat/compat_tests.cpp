@@ -33,6 +33,7 @@
 #include "../../src/compat.h"
 #include "../../src/fcp_str.h"    // P5(#2859): FCP纯字符串编解码(实现在compat.cpp)
 #include "../../src/image_meta.h" // P7读收口: migrateJsonString(实现在compat.cpp)
+#include "../../src/svg_geom.h"   // (#3037) CR→SVG贝塞尔精确转换(独立纯数学TU, 同批编译直测)
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -721,6 +722,21 @@ static void testFcpStrCodecs() {
             CHECK(!ds[0].empty() && fcps::decodeSvgSrcToken(ds[0], dec) && dec == xml);
             CHECK(ds[1].empty());
         }
+    }
+
+    // T34c: (#3037) svg_geom — centripetal CR→三次贝塞尔精确转换(与curve.cpp
+    //       采样口径逐位等价): 闭合/开放/尖角重复锚点偏差=0(float容差); path生成。
+    {
+        std::vector<svggeom::DPt> closedPts = { {0,0}, {1,0.3}, {2,0}, {2.5,1}, {1.2,2}, {-0.4,1} };
+        CHECK(svggeom::selfTestMaxDeviation(closedPts, true) < 1e-12);
+        std::vector<svggeom::DPt> openPts = { {0,0}, {0.5,1}, {1.5,0.2}, {3,1.5} };
+        CHECK(svggeom::selfTestMaxDeviation(openPts, false) < 1e-12);
+        std::vector<svggeom::DPt> corner = { {0,0}, {1,0}, {1,0}, {2,1} };   // 尖角重复锚点结构
+        CHECK(svggeom::selfTestMaxDeviation(corner, false) < 1e-12);
+        std::string d = svggeom::crAnchorsToSvgPath(openPts, false, 100.0, 2);
+        CHECK(!d.empty() && d[0] == 'M' && d.find('C') != std::string::npos);
+        std::string dc = svggeom::crAnchorsToSvgPath(closedPts, true, 100.0, 2);
+        CHECK(dc.size() > 2 && dc.back() == 'Z');
     }
 }
 

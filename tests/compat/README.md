@@ -12,7 +12,7 @@ rem 需要 MSVC 环境（VS 开发人员命令提示符，或先 call vcvarsall.
 mkdir build_pay_tests\compat 2>nul
 cl /nologo /std:c++17 /utf-8 /W3 /EHsc /O2 /MT /D_CRT_SECURE_NO_WARNINGS ^
    /Isrc /I3rd\json\single_include ^
-   tests\compat\compat_tests.cpp src\compat.cpp ^
+   tests\compat\compat_tests.cpp src\compat.cpp src\svg_geom.cpp ^
    /Fe:build_pay_tests\compat_tests.exe /Fo:build_pay_tests\compat\
 
 build_pay_tests\compat_tests.exe
