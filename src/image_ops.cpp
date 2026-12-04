@@ -20,6 +20,8 @@
 #include "i18n.h"
 #include "photo_editor/editor.h"
 #include "fcp_format.h"   // loadFcpMetadataItems 音频元数据自动播放
+#include "fcp_crypto.h"       // (#3038) 加密.fcc查看gate(needsPassword)
+#include "fcp_password_ui.h"  // (#3038) 打开加密文件弹共享密码模态框
 #include "fcp_anim_player.h"  // fcp动画播放控制(空格同步暂停动画+音频)
 #include "webm_player.h"      // (#2567) AV1无音轨webm启动先行预热
 #include "desktop_wallpaper.h" // desktopWallpaperIsActive(隐藏互斥场景)
@@ -793,6 +795,18 @@ void showImage(int idx) {
 
     if (!v.currentSource.empty()) g_prevSource = v.currentSource;
     std::string newSource = v.images.source(idx);
+
+    // (#3038) 加密.fcc查看gate: 全加密档主槽未解锁 → 弹共享密码模态框,
+    // 跳过本次显示(保留旧画面); 解锁成功后由 renderPwdDialog 收割方
+    // (renderer.cpp) 重调 showImage(idx) 走完整显示路径。取消=留在旧画面。
+    {
+        std::string docPath; int pgKey = -1;
+        splitSourcePageKey(newSource, docPath, pgKey);
+        if (fcp::crypto::needsPassword(docPath)) {
+            fcpui::openPwdDialog(docPath, _("打开加密的fcc文件"), 0, fcpui::PwdMode::Unlock);
+            return;
+        }
+    }
 
     g_overlay.setCurrentImage(newSource);  // 先加载元数据(旋转+曲线)到imageRotations
 

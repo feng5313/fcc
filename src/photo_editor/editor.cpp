@@ -28,6 +28,8 @@
 #include "stb_image_write.h"
 #include "zip_reader.h"
 #include "../fcp_format.h"
+#include "../fcp_crypto.h"       // (#3038) 条目解密/会话/安全头(载入保存联动)
+#include "../fcp_password_ui.h"  // (#3038) 打开加密工程弹密码框
 #include "../compat.h"     // kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
 #include "../avif_codec.h"
 #include "../psd_codec.h"   // PSD/PSB 图层级加载(psd_sdk)
@@ -2782,6 +2784,7 @@ void refreshLazySources(EditorContext& ctx, const std::string& savedPath) {
 // markDirty统一入口(宏展开自动携带调用方file:function)
 void EditorContext::markDirtyFrom(const char* site) {
     compositeDirty = true;
+    if (readOnlyMode) return;   // (#3038) 只读模式: 不置未保存标志(编辑输入入口已拦截并提示)
     if (!backupDirty) {
         backupDirty = true;
         ++dirtyCount;
@@ -5272,6 +5275,7 @@ bool ensureEditorInitialized() {
     // 重置上一文件的 FCP 只读保护状态（各加载路径按需重新判定）
     ctx.fcpFileVersion = 0;
     ctx.fcpReadOnly = false;
+    ctx.readOnlyMode = false;   // (#3038) 密码只读模式随文件重新判定
 
     // (#3044) 0字节图片文件(右键"新建..."创建的占位文件): 无像素可解码 →
     // 新建空白文档: 1080x1920 画布 + 单个纯白像素图层(置于各格式分支之前,
@@ -5335,8 +5339,16 @@ bool ensureEditorInitialized() {
                 int sIdx = zipFindFile(entries, "stack.xml");
                 std::string stackXml;
                 if (sIdx >= 0) {
-                    auto xmlData = zipExtractFile(fdata.data(), fdata.size(), entries[sIdx]);
-                    stackXml.assign(xmlData.begin(), xmlData.end());
+                    // (#3038) FCE加密stack.xml经会话解密; 主槽无密钥 → 弹密码框并
+                    // 本帧失败返回(pendingImagePath保留, ensureEditorInitialized逐帧
+                    // 重试 → 解锁成功后自动完成载入)。
+                    auto xmlRaw = zipExtractFile(fdata.data(), fdata.size(), entries[sIdx]);
+                    std::vector<uint8_t> xmlPlain;
+                    if (!fcp::crypto::plainEntryBytes(path, xmlRaw.data(), xmlRaw.size(), xmlPlain)) {
+                        fcpui::openPwdDialog(path, _("打开加密的fcc工程"), 0, fcpui::PwdMode::Unlock);
+                        return false;
+                    }
+                    stackXml.assign(xmlPlain.begin(), xmlPlain.end());
                 }
                 // 解析画布尺寸
                 int canvasW = 0, canvasH = 0;
@@ -5417,6 +5429,15 @@ bool ensureEditorInitialized() {
                                      path.c_str(), ctx.fcpFileVersion,
                                      compat::kFcpFormatVersion);
                             g_viewer.showToast(_("editor.fcp_newer_readonly"));
+                        }
+                        // (#3038) 只读模式标志(security.bin bit0, 明文头免密码读取):
+                        // true=禁止一切修改与保存; 取消需主密码验证(平移标签页)。
+                        {
+                            fcp::crypto::DocSecurity sec;
+                            if (fcp::crypto::loadDocSecurity(path, &sec) && sec.readOnly) {
+                                ctx.readOnlyMode = true;
+                                g_viewer.showToast(_("此文件处于只读模式（修改需先取消只读）"));
+                            }
                         }
                     }
                     {
@@ -5515,6 +5536,13 @@ bool ensureEditorInitialized() {
                         bool layerLocked = false;
                         bool hasLockAttr = layerTag.find("fcc_locked=") != std::string::npos;
                         if (hasLockAttr && layerTag.find("fcc_locked=\"1\"") != std::string::npos) layerLocked = true;
+                        // (#3038) 提取 fcc_enc 图层加密密钥槽(缺省=0未加密)
+                        int layerEncSlot = 0;
+                        {
+                            auto ep = layerTag.find("fcc_enc=\"");
+                            if (ep != std::string::npos)
+                                layerEncSlot = std::atoi(layerTag.c_str() + ep + 9);
+                        }
                         // (#2944) 提取 fcc_page (页面归宿 0-based; 属性缺失=-1 未标注)
                         int layerPageAttr = -1;
                         {
@@ -5642,14 +5670,24 @@ bool ensureEditorInitialized() {
                             static thread_local std::vector<avifc::AnimFrame> tl_editorAnimFrames;
                             static thread_local std::string tl_editorAnimSrc;
                             static thread_local const uint8_t* tl_editorAnimZip = nullptr;
+                            static thread_local bool tl_editorAnimSeqLocked = false;  // (#3038) 序列条目FCE未解锁
                             if (layerIsAnimFrame) {
                                 if (tl_editorAnimSrc != src || tl_editorAnimZip != fdata.data()) {
                                     int ai = zipFindFile(entries, src);
                                     tl_editorAnimFrames.clear();
                                     tl_editorAnimSrc.clear();
                                     tl_editorAnimZip = nullptr;
+                                    tl_editorAnimSeqLocked = false;
                                     if (ai >= 0) {
-                                        auto ab = zipExtractFile(fdata.data(), fdata.size(), entries[ai]);
+                                        // (#3038) 序列条目解密: FCE且槽未解锁 → 置锁定标志
+                                        // (整条序列引用层按锁定占位, 保存透传密文条目一次)
+                                        auto abRaw = zipExtractFile(fdata.data(), fdata.size(), entries[ai]);
+                                        std::vector<uint8_t> ab;
+                                        std::vector<uint8_t> abPlain;
+                                        if (fcp::crypto::plainEntryBytes(path, abRaw.data(), abRaw.size(), abPlain))
+                                            ab = std::move(abPlain);
+                                        else
+                                            tl_editorAnimSeqLocked = true;
                                         std::string aerr;
                                         if (!ab.empty()) {
                                             // 序列解码缓存: 编辑/看图切换秒开(同一条目只软解一次)
@@ -5692,6 +5730,25 @@ bool ensureEditorInitialized() {
                                             }
                                         }
                                     }
+                                }
+                                // (#3038) 序列条目加密未解锁 → 锁定占位层(🔒无像素,
+                                // lazySrc=序列条目名→保存透传密文一次; 图层标签页输入
+                                // 密码解锁后就地补像素)。帧组属性保留(分组显示/页归属)。
+                                if (tl_editorAnimSeqLocked) {
+                                    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
+                                    l->cryptoLocked = true;
+                                    l->encSlot = layerEncSlot;
+                                    l->lazySrc = src;
+                                    l->isAnimationFrame = true;
+                                    l->frame = layerAnimIdx;
+                                    l->frameDelay = (float)layerFrameDur;
+                                    l->frameInterp = layerFrameInterp;
+                                    l->opacity = opacity;
+                                    l->visible = visible;
+                                    l->locked = layerLocked;
+                                    l->page = layerPageAttr;   // (#2944) 页面归宿还原
+                                    ctx.layers.push_back(std::move(l));
+                                    continue;
                                 }
                                 if (!tl_editorAnimFrames.empty() &&
                                     layerAnimIdx >= 0 &&
@@ -5785,7 +5842,25 @@ bool ensureEditorInitialized() {
                             }
                             int fi = zipFindFile(entries, src);
                             if (fi >= 0) {
-                                auto pngData = zipExtractFile(fdata.data(), fdata.size(), entries[fi]);
+                                auto pngRaw = zipExtractFile(fdata.data(), fdata.size(), entries[fi]);
+                                // (#3038) FCE加密条目经会话解密; 槽未解锁 → 锁定层占位
+                                // (🔒无像素, lazySrc=密文条目名→保存透传不丢数据;
+                                // 图层标签页输入密码解锁后就地补像素)
+                                std::vector<uint8_t> pngPlain;
+                                if (!fcp::crypto::plainEntryBytes(path, pngRaw.data(), pngRaw.size(), pngPlain)) {
+                                    auto l = std::make_unique<Layer>(ctx.ensureUniqueName(lname, -1), canvasW, canvasH);
+                                    l->cryptoLocked = true;
+                                    l->encSlot = layerEncSlot;
+                                    l->lazySrc = src;
+                                    l->visible = visible;
+                                    l->opacity = opacity;
+                                    l->locked = layerLocked;
+                                    if (layerPageAttr >= 0) l->page = layerPageAttr;
+                                    l->offsetX = offX; l->offsetY = offY;
+                                    ctx.layers.push_back(std::move(l));
+                                    continue;
+                                }
+                                auto& pngData = pngPlain;
                                 if (!pngData.empty()) {
                                     int lw = 0, lh = 0;
                                     std::vector<uint8_t> rgbaVec;
@@ -7276,6 +7351,11 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     out.offY = (int)l->offsetY;
     out.w = l->w;
     out.h = l->h;
+    // (#3038) 图层加密槽/锁定态透传: 保存按槽加密该层条目; 锁定层经 lazySrc
+    // 密文条目原样透传(序列引用层的 src 须保留条目名供 buildFcpEntries 识别)。
+    out.encSlot = l->encSlot;
+    out.encLocked = l->cryptoLocked;
+    if (l->cryptoLocked && !l->lazySrc.empty()) out.src = l->lazySrc;
     // 动画帧属性 (动画模式)
     // (#15159-3风主令) 动画标记=渲染开关, 帧归宿独立持久化(标记关闭层保留分组归属)
     out.isAnimationFrame = l->isAnimationFrame;
@@ -7593,6 +7673,196 @@ static bool editorWriteBlockedByFcpVersion() {
     return true;
 }
 
+// ============================================================================
+// (#3038) 图层加密(#15382)面板动作 — 操作对象 = 当前选中图层集合
+// 加密: 新建密钥槽(共享一条动画序列时整条序列条目一并加密); 解锁: 该槽密码
+// 校验通过后解密补像素(数据仍受该槽保护, 保存重新按槽加密); 移除: 清槽标记。
+// ============================================================================
+namespace {
+struct CryptoSeqCache {          // 序列条目一次解码多帧取用(避免逐层重解)
+    std::vector<avifc::AnimFrame> frames;
+    std::string name;
+};
+
+std::vector<Layer*> cryptoSelectedLayers(bool lockedOnly, bool unlockedOnly) {
+    auto& ctx = g_ctx;
+    std::vector<Layer*> out;
+    for (int i : ctx.getSelectedIndices()) {
+        if (i < 0 || i >= (int)ctx.layers.size() || !ctx.layers[i]) continue;
+        Layer* l = ctx.layers[i].get();
+        if (lockedOnly && !l->cryptoLocked) continue;
+        if (unlockedOnly && (l->cryptoLocked || l->encSlot != 0)) continue;
+        out.push_back(l);
+    }
+    return out;
+}
+
+// 锁定层解密补像素(fdata=工程字节, cache=序列缓存); false=解码/解密失败
+bool cryptoFillOneLayer(const std::string& path, const std::vector<uint8_t>& fdata,
+                        Layer* l, CryptoSeqCache& cache, std::string& err) {
+    auto& ctx = g_ctx;
+    if (!l || l->lazySrc.empty()) return false;
+    auto entries = zipReadEntries(fdata.data(), fdata.size());
+    int fi = zipFindFile(entries, l->lazySrc);
+    if (fi < 0) { err = "工程条目不存在"; return false; }
+    auto raw = zipExtractFile(fdata.data(), fdata.size(), entries[fi]);
+    std::vector<uint8_t> plain;
+    if (!fcp::crypto::plainEntryBytes(path, raw.data(), raw.size(), plain)) {
+        err = "解密失败（需要密码）";
+        return false;
+    }
+    const int cw = ctx.canvasW, ch = ctx.canvasH;
+    if (l->isAnimationFrame) {
+        if (cache.name != l->lazySrc) {
+            cache.frames.clear();
+            cache.name = l->lazySrc;
+            if (!avifc::seqDecodeCached(plain.data(), plain.size(), cache.frames)) {
+                std::vector<fcp::WebpAnimFrameLocal> wf;
+                if (l->lazySrc == fcp::kAnimSeqEntry &&
+                    fcp::decodeWebpAnimSequenceLocal(plain.data(), plain.size(), wf, 0)) {
+                    cache.frames.resize(wf.size());
+                    for (size_t wi = 0; wi < wf.size(); wi++) {
+                        cache.frames[wi].rgba = std::move(wf[wi].rgba);
+                        cache.frames[wi].w = wf[wi].w;
+                        cache.frames[wi].h = wf[wi].h;
+                        cache.frames[wi].durationSec = wf[wi].durationSec;
+                    }
+                } else {
+                    std::string aerr;
+                    if (avifc::decodeAnimFrames(plain.data(), plain.size(), cache.frames, &aerr))
+                        avifc::seqCachePut(plain.data(), plain.size(), cache.frames);
+                }
+            }
+        }
+        int idx = l->frame;
+        if (idx < 0 || idx >= (int)cache.frames.size()) { err = "动画帧解码失败"; return false; }
+        auto& af = cache.frames[idx];
+        std::fill(l->pixels.begin(), l->pixels.end(), 0);
+        int copyW = std::min(af.w, cw), copyH = std::min(af.h, ch);
+        for (int y = 0; y < copyH; y++)
+            memcpy(l->pixels.data() + (size_t)y * cw * 4,
+                   af.rgba.data() + (size_t)y * af.w * 4, (size_t)copyW * 4);
+    } else {
+        int lw = 0, lh = 0;
+        std::vector<uint8_t> rgbaVec;
+        int srcComp = 0;
+        if (!fcp::decodeLayerRGBA(plain.data(), plain.size(), lw, lh, rgbaVec, &srcComp) ||
+            lw <= 0 || lh <= 0) { err = "图层像素解码失败"; return false; }
+        const uint8_t* rgba = rgbaVec.data();
+        if (lw == cw && lh == ch) {
+            memcpy(l->pixels.data(), rgba, (size_t)lw * lh * 4);
+        } else {   // 条目尺寸≠画布: 按 offset 铺放(与载入口径一致)
+            l->pixels.assign((size_t)cw * ch * 4, 0);
+            const int ox = (int)l->offsetX, oy = (int)l->offsetY;
+            int dstX0 = std::max(0, ox), dstY0 = std::max(0, oy);
+            int dstX1 = std::min(cw, ox + lw), dstY1 = std::min(ch, oy + lh);
+            int srcX0 = std::max(0, -ox), srcY0 = std::max(0, -oy);
+            int cpW = dstX1 - dstX0, cpH = dstY1 - dstY0;
+            for (int y = 0; y < cpH; y++)
+                memcpy(l->pixels.data() + (size_t)(dstY0 + y) * cw * 4 + (size_t)dstX0 * 4,
+                       rgba + (size_t)(srcY0 + y) * lw * 4 + (size_t)srcX0 * 4, (size_t)cpW * 4);
+        }
+    }
+    l->cryptoLocked = false;
+    l->lazySrc.clear();      // 像素已入内存: 保存按像素重建(再按槽加密)
+    l->texDirty = true;
+    return true;
+}
+
+// 未被任何图层引用的槽随移除动作清理(security.bin 槽表不残留)
+void cryptoPruneUnusedSlots(const std::string& path) {
+    fcp::crypto::DocSecurity sec;
+    if (!fcp::crypto::getDocSecurity(path, sec)) return;
+    std::set<int> used;
+    for (auto& l : g_ctx.layers) if (l && l->encSlot > 0) used.insert(l->encSlot);
+    std::vector<int> drop;
+    for (auto& s : sec.slots) if (!used.count(s.id)) drop.push_back(s.id);
+    for (int id : drop) fcp::crypto::removeSlotPassword(path, id);
+}
+}  // namespace
+
+int editorCryptoEncryptSelected(const std::string& password, std::string& err) {
+    auto& ctx = g_ctx;
+    const std::string path = ctx.sourceImagePath;
+    if (path.empty()) { err = "无工程文件"; return -1; }
+    auto targets = cryptoSelectedLayers(false, true);
+    if (targets.empty()) { err = "没有可加密的选中图层"; return -1; }
+    int slot = -1;
+    if (!fcp::crypto::setSlotPassword(path, -1, password, err, &slot)) return -1;
+    bool animSeq = false;
+    for (Layer* l : targets) { l->encSlot = slot; if (l->isAnimationFrame) animSeq = true; }
+    ctx.backupDirty = true;   // 加密设定: 忽略只读门控直接置脏(保存按槽加密条目)
+    dbgPrint("[editor] (#3038) 图层加密: slot=%d layers=%zu animSeq=%d\n",
+             slot, targets.size(), (int)animSeq);
+    return slot;
+}
+
+bool editorCryptoUnlockSelected(const std::string& password, std::string& err) {
+    auto& ctx = g_ctx;
+    const std::string path = ctx.sourceImagePath;
+    if (path.empty()) { err = "无工程文件"; return false; }
+    auto targets = cryptoSelectedLayers(true, false);
+    if (targets.empty()) { err = "选中的图层未加密"; return false; }
+    int slot = targets.front()->encSlot;
+    if (!fcp::crypto::unlockPassword(path, password, slot, err)) return false;  // 同步派生≈0.3s
+    auto fdata = readFileBytes(path);
+    if (fdata.empty()) { err = "读取工程文件失败"; return false; }
+    CryptoSeqCache cache;
+    int done = 0;
+    for (Layer* l : targets) {
+        if (l->encSlot != slot) continue;      // 本次只处理该槽的层
+        if (cryptoFillOneLayer(path, fdata, l, cache, err)) done++;
+    }
+    if (!done) { if (err.empty()) err = "解锁失败（像素解密未成功）"; return false; }
+    ctx.compositeDirty = true;
+    notifyLayersChanged();
+    dbgPrint("[editor] (#3038) 图层解锁: slot=%d layers=%d\n", slot, done);
+    return true;
+}
+
+bool editorCryptoRemoveSelected(std::string& err) {
+    auto& ctx = g_ctx;
+    const std::string path = ctx.sourceImagePath;
+    if (path.empty()) { err = "无工程文件"; return false; }
+    auto targets = cryptoSelectedLayers(false, false);
+    if (targets.empty()) { err = "没有选中图层"; return false; }
+    std::vector<uint8_t> fdata;
+    CryptoSeqCache cache;
+    for (Layer* l : targets) {
+        if (l->cryptoLocked) {   // 锁定层先解出像素(该槽密钥须已在会话)
+            if (!fcp::crypto::isSlotUnlocked(path, l->encSlot)) {
+                err = "需要先解锁（输入密码）";
+                return false;
+            }
+            if (fdata.empty()) fdata = readFileBytes(path);
+            if (fdata.empty()) { err = "读取工程文件失败"; return false; }
+            if (!cryptoFillOneLayer(path, fdata, l, cache, err)) return false;
+        }
+        l->encSlot = 0;
+    }
+    cryptoPruneUnusedSlots(path);
+    ctx.backupDirty = true;      // 槽表变更须落盘(security.bin随保存重写)
+    ctx.compositeDirty = true;
+    dbgPrint("[editor] (#3038) 移除图层加密: layers=%zu\n", targets.size());
+    return true;
+}
+
+// 选中集合的加密状态摘要(面板显示/按钮可用性): 
+// 0=无选中/全未加密, 1=有未加密层, 2=有锁定层, 3=两者都有
+int editorCryptoSelectionState() {
+    auto targets = cryptoSelectedLayers(false, false);
+    bool anyPlain = false, anyLocked = false;
+    for (Layer* l : targets) {
+        if (l->cryptoLocked) anyLocked = true;
+        else if (l->encSlot > 0) {}   // 已加密且已解锁
+        else anyPlain = true;
+    }
+    if (anyLocked && anyPlain) return 3;
+    if (anyLocked) return 2;
+    if (anyPlain) return 1;
+    return 0;
+}
+
 // 保存为FCC格式（同步版本, 与editorSaveOpenRaster对应）
 // pluginWriteback=false: 跳过"工程→原源文件"自动写回(#15149 另存为插件格式时由
 // 调用方指定写回目标, 避免改动原文档)
@@ -7602,6 +7872,11 @@ static bool editorSaveFcp(const std::string& path, bool pluginWriteback = true) 
     if (ctx.fcpReadOnly) { // 深度防御：入口守卫之外的兜底（新调用方不可绕过）
         dbgPrint("[editor] P7 只读保护: editorSaveFcp 拒绝 %s (fcc_version=%d)\n",
                  path.c_str(), ctx.fcpFileVersion);
+        return false;
+    }
+    if (ctx.readOnlyMode) {   // (#3038) 密码只读模式: 一切保存拒绝(取消只读需主密码)
+        dbgPrint("[editor] (#3038) 只读模式: editorSaveFcp 拒绝 %s\n", path.c_str());
+        g_viewer.showToast(_("此文件处于只读模式（修改需先取消只读）"));
         return false;
     }
     std::vector<fcp::FcpLayerInfo> fl;
@@ -7636,14 +7911,43 @@ static bool editorSaveFcp(const std::string& path, bool pluginWriteback = true) 
     canvasOrient.rot = ctx.canvasRot;
     canvasOrient.flipH = ctx.canvasFlipH;
     canvasOrient.flipV = ctx.canvasFlipV;
+    // (#3038) 加密: 会话安全头按工程路径取(另存为时目标路径可能无会话),
+    // 无主密钥的 fullEnc 档 buildFcpEntries 会拒绝(保存前必须先解锁)。
+    std::string keyPath = ctx.sourceImagePath.empty() ? path : ctx.sourceImagePath;
+    fcp::crypto::DocSecurity sec;
+    const fcp::crypto::DocSecurity* secPtr = nullptr;
+    if (fcp::crypto::getDocSecurity(keyPath, sec)) secPtr = &sec;
+    // (#3038) 保存前置校验: 加密已启用但对应槽密钥缺失 → 弹密码框并放弃本次保存
+    // (解锁后由保存按钮/退出保存流程重试, 绝不静默写出明文)
+    if (secPtr) {
+        uint8_t ck[fcp::crypto::kKeyLen];
+        if (secPtr->fullEnc && !fcp::crypto::sessionKeyFor(keyPath, 0, ck)) {
+            fcpui::openPwdDialog(keyPath, _("打开加密的fcc工程"), 0, fcpui::PwdMode::Unlock);
+            g_viewer.showToast(_("请输入密码以保存加密内容"));
+            return false;
+        }
+        for (auto& l : ctx.layers) {
+            if (l && l->encSlot > 0 && !fcp::crypto::sessionKeyFor(keyPath, l->encSlot, ck)) {
+                fcpui::openPwdDialog(keyPath, _("解锁图层加密"), l->encSlot, fcpui::PwdMode::Unlock);
+                g_viewer.showToast(_("请输入图层密码以保存"));
+                return false;
+            }
+        }
+    }
     if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries,
                                 ctx.globalQuality, nullptr, nullptr, &anim,
                                 ctx.metadataItems,   // 用户元数据条目(文本/二进制/音频)
                                 ctx.frameQuality,    // 动画帧序列质量
                                 &canvasOrient,       // 画布旋转/翻转标记
-                                hist))               // (#3036) 历史条目携带
+                                hist,                // (#3036) 历史条目携带
+                                secPtr, keyPath))    // (#3038) 加密策略+槽密钥会话
         return false;
     bool ok = writeZipFile(path, entries);
+    // (#3038) 保存成功: 磁盘安全头与会话对齐(pending清); 另存为转移密钥
+    if (ok) {
+        fcp::crypto::markSaved(keyPath);   // 磁盘安全头与会话对齐(pending清)
+        if (path != keyPath) fcp::crypto::transferSession(keyPath, path);   // 另存为免重输密码
+    }
     // (#2746) 写入成功即同步看图侧图层起效数据(像素+参数数值), 防旧参数重复叠加
     if (ok) editorSyncFcpLayerCacheFromInfos(path, ctx.canvasW, ctx.canvasH, fl);
     // v47(#2938) 插件编辑源工程 → 写回原源文件
@@ -9325,11 +9629,35 @@ void editorSaveToPathAsync(const std::string& path,
         snapOrient.flipH = ctx.canvasFlipH;
         snapOrient.flipV = ctx.canvasFlipV;
         std::vector<fcp::FcpMetadataItem> snapMetaItems = ctx.metadataItems; // 主线程快照(工作线程只读)
+        // (#3038) 加密: 会话安全头按工程路径取(另存为时目标路径可能无会话)。
+        // 保存前置校验(密钥缺失→弹密码框放弃本次保存, 绝不静默写出明文),
+        // 安全头与keyPath随快照入工作线程(buildFcpEntries按槽加密条目)。
+        std::string keyPath = ctx.sourceImagePath.empty() ? savePath : ctx.sourceImagePath;
+        fcp::crypto::DocSecurity secSnap;
+        const bool hasSec = fcp::crypto::getDocSecurity(keyPath, secSnap);
+        if (hasSec) {
+            uint8_t ck[fcp::crypto::kKeyLen];
+            if (secSnap.fullEnc && !fcp::crypto::sessionKeyFor(keyPath, 0, ck)) {
+                g_asyncSave.active.store(false);   // 保存未启动: 复位占用态
+                fcpui::openPwdDialog(keyPath, _("打开加密的fcc工程"), 0, fcpui::PwdMode::Unlock);
+                g_viewer.showToast(_("请输入密码以保存加密内容"));
+                return;
+            }
+            for (auto& l : ctx.layers) {
+                if (l && l->encSlot > 0 && !fcp::crypto::sessionKeyFor(keyPath, l->encSlot, ck)) {
+                    g_asyncSave.active.store(false);   // 保存未启动: 复位占用态
+                    fcpui::openPwdDialog(keyPath, _("解锁图层加密"), l->encSlot, fcpui::PwdMode::Unlock);
+                    g_viewer.showToast(_("请输入图层密码以保存"));
+                    return;
+                }
+            }
+        }
         g_asyncSave.thread = std::thread([threadPath, wbTargetCap, fl=std::move(fl), meta,
                                           hist=std::move(hist),
                                           snapW, snapH, snapAnim,
                                           snapMetaItems=std::move(snapMetaItems),
-                                          snapGlobalQ, snapFrameQ, snapOrient]() {
+                                          snapGlobalQ, snapFrameQ, snapOrient,
+                                          secSnap, hasSec, keyPath]() {
             std::vector<ZipEntry>& entries = g_asyncSave.entries;
             entries.clear();
             struct Ctx {
@@ -9343,8 +9671,15 @@ void editorSaveToPathAsync(const std::string& path,
                                                   cc->progress->store(p);
                                               }, &c, &snapAnim, snapMetaItems, snapFrameQ,
                                               &snapOrient,   // (#2957) 画布旋转/翻转标记
-                                              hist);         // (#3036) 历史条目携带
+                                              hist,          // (#3036) 历史条目携带
+                                              hasSec ? &secSnap : nullptr,   // (#3038) 加密策略
+                                              keyPath);                      // (#3038) 槽密钥会话
             bool ok = built && writeZipFile(threadPath, entries);
+            if (ok) {
+                // (#3038) 保存成功: 磁盘安全头与会话对齐(pending清); 另存为转移密钥
+                fcp::crypto::markSaved(keyPath);
+                if (threadPath != keyPath) fcp::crypto::transferSession(keyPath, threadPath);
+            }
             if (ok) {
                 // (#2746) 同步看图侧图层起效数据(像素+参数数值) — 应用后像素已含效果、
                 // 参数已清, 看图不再按旧参数重复叠加一次效果
@@ -9851,6 +10186,20 @@ void editorExitPreviewMode() {
 }
 
 bool editorIsPreviewMode() { return g_ctx.previewMode; }
+
+// (#3038) 只读模式(#15380)统一拦截: 提示节流(按住/连点不刷屏), 调用方放弃本次修改。
+bool editorReadOnlyActive() { return g_ctx.active && g_ctx.readOnlyMode; }
+
+bool editorReadOnlyBlocked() {
+    if (!editorReadOnlyActive()) return false;
+    static double s_lastToast = -1e9;
+    double now = ImGui::GetTime();
+    if (now - s_lastToast > 1.5) {
+        s_lastToast = now;
+        g_viewer.showToast(_("此文件处于只读模式（修改需先取消只读）"));
+    }
+    return true;
+}
 
 bool editorPreviewUpdate(double dtSeconds) {
     auto& ctx = g_ctx;

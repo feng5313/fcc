@@ -5169,7 +5169,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // (旧实现按下点在控制点上时被锚点拖拽抢走 → 渐变"经常失效")
     if (v.dimsLoaded && g_overlay.visible &&
         !(editor::isEditorActive() &&
-          (getCurrentMods() & BIND_MOD_SHIFT) != 0)) {
+          (getCurrentMods() & BIND_MOD_SHIFT) != 0) &&
+        !editor::editorReadOnlyBlocked()) {   // (#3038) 只读模式: 线框控制点拖拽禁用
       float dispW = v.baseW * v.scale;
       float dispH = v.baseH * v.scale;
       float cx = v.screenW * 0.5f + v.offsetX;

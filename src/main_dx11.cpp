@@ -58,6 +58,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "photo_editor/editor.h"
 #include "photo_editor/editor_ui.h"
 #include "fcp_format.h"
+#include "fcp_password_ui.h"   // (#3038) 加密档待密码输入: 启动期保窗判定
 #include "screenshot_tool.h"
 #include "self_installer.h"  // 自安装单文件(--installer/安装GUI)
 #ifdef FCC_SELF_SEAL
@@ -5092,7 +5093,8 @@ static int mainImpl(int argc, char** argv) {
     if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() && !g_viewer.isVideo &&
         !g_viewer.isAnimatedGif && !g_viewer.isMusic && !g_viewer.pendingGifLoad &&
         !g_viewer.pendingWebpLoad && !g_viewer.pendingCursorLoad && !g_viewer.pendingFcpLoad &&
-        !g_viewer.pendingWebmLoad && !g_viewer.pendingFbxLoad) {  // FBX 异步加载中不误杀
+        !g_viewer.pendingWebmLoad && !g_viewer.pendingFbxLoad &&
+        !fcpui::pwdDialogActive()) {  // (#3038) 加密档待密码输入: 弹框中不得退出(解锁后自愈)
         dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
         stopPreloader();
         fccForceExitNow(1);

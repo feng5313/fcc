@@ -285,6 +285,11 @@ struct Layer {
     // = 图层数据未载入(多页工程非显示页): 展开页面时 lazyLoadPagePixels 按需解压,
     // 保存时 fillFcpLayerInfo 透传原始条目字节(不重编码不丢数据)。载入后清空。
     std::string lazySrc;
+    // (#3038) 图层加密(瞬态标记, 随载入/保存联动): cryptoLocked=像素条目FCE
+    // 加密且密钥槽未解锁(pixels空, lazySrc=密文条目名, 保存经透传保数据不重编);
+    // encSlot=fcc_enc槽id(0=未加密; 解锁成功后保留=保存仍按该槽再加密)。
+    bool cryptoLocked = false;
+    int encSlot = 0;
     // 动画帧图层独立元数据条目(文本/二进制/音频)
     // 播放到该帧时: audio条目播放、text条目显示为歌词(直到下一帧文本代替)
     std::vector<fcp::FcpMetadataItem> frameMetadata;
@@ -753,6 +758,9 @@ struct EditorContext {
     // (写功能禁用, docs/data-compatibility-refine.md §8「未知更高版本→只读打开」)
     int fcpFileVersion = 0;
     bool fcpReadOnly = false;
+    // (#3038) 只读模式(security.bin bit0, 密码体系): true=禁止一切修改与保存;
+    // 勾选/取消需主密码验证(fcp::crypto::unlockPassword slot0)。与版本只读独立。
+    bool readOnlyMode = false;
 
     // ---- (#2944/#14960) 多页归宿(页面归属, fcc 主体通用能力) ----
     // 页归属文档(PDF 编辑工程等): pdfEditPage=进入编辑时的页(0-based, -1=普通文档);
@@ -1189,6 +1197,22 @@ void editorEnterPreviewMode();
 // 预览模式: 退出(恢复编辑渲染)
 void editorExitPreviewMode();
 bool editorIsPreviewMode();
+
+// (#3038) 密码只读模式(#15380): 编辑器激活且处于只读 → toast提示并返回true,
+// 调用方据此放弃本次修改性交互(画布编辑/线框拖拽/图层操作/元数据写入)。
+bool editorReadOnlyBlocked();
+// 只读模式标志(不提示; 供UI置灰/禁用判定)
+bool editorReadOnlyActive();
+
+// (#3038) 图层加密(#15382)面板动作 — 操作对象=当前选中图层集合。
+// 加密选中: 新建密钥槽并标记各选中层(返回新槽id, 失败-1); 动画帧选中→整条序列条目一并加密。
+// 解锁选中: 密码校验该槽后解密补像素(数据仍受槽保护); 移除: 清槽标记并回收无用槽。
+int editorCryptoEncryptSelected(const std::string& password, std::string& err);
+bool editorCryptoUnlockSelected(const std::string& password, std::string& err);
+bool editorCryptoRemoveSelected(std::string& err);
+// 选中集合加密状态: 0=无选中/全未加密 1=有未加密层 2=有锁定层(🔒) 3=两者都有
+int editorCryptoSelectionState();
+
 // 预览动画状态推进(主循环每帧调用; 返回true=帧变化需重绘)
 bool editorPreviewUpdate(double dt);
 // 预览模式点击图片(v键/点击退出)

@@ -2264,7 +2264,8 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
         if (ext == ".fcc") {
             fcp::FcpDocument doc;
             // (#3002) page>=0 = 逐页条目 → 只解析该页+公共层
-            if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true, false, page)) {
+            if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true, false, page,
+                               physPath)) {   // (#3038) 加密条目按会话路径解密
                 std::vector<uint8_t> composited;
                 // fcpEffects: 缩略图/封面等无GPU产出需CPU效果链起效(#2790);
                 // 看图侧=false(原始像素, GPU逐层起效 #2746)
@@ -2313,7 +2314,8 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
         // 手工合成器不读这些属性 → 缩略图缺调光调色/滤镜/美颜(与.fcc同缺陷)
         if (fcpEffects) {
             fcp::FcpDocument oraDoc;
-            if (fcp::parseOraOrFcp(fdata_ora.data(), fdata_ora.size(), oraDoc)) {
+            if (fcp::parseOraOrFcp(fdata_ora.data(), fdata_ora.size(), oraDoc,
+                                    physPath)) {   // (#3038) 加密条目按会话路径解密
                 std::vector<uint8_t> oraComp;
                 if (fcp::compositeFcp(oraDoc, oraComp, true)) {
                     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(oraComp));

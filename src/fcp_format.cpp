@@ -7,6 +7,7 @@
 // libavif失败自动回退WebP; 动画帧图层打包单个AVIF序列(跨帧压缩)
 // ============================================================================
 #include "fcp_format.h"
+#include "fcp_crypto.h"   // (#3038) 条目级解密/加密(会话+security.bin)
 #include "zip_reader.h"
 #include "stb_image.h"
 #include "avif_codec.h"
@@ -48,6 +49,18 @@
 namespace fs = std::filesystem;
 
 namespace fcp {
+
+// ============================================================================
+// (#3038) ZIP条目明文提取: FCE加密负载经会话解密; 明文条目原样透传。
+// 无密钥/认证失败 → false(调用方按"锁定条目"处理或整体失败)。
+// ============================================================================
+static bool extractPlainEntry(const uint8_t* data, size_t size,
+                              const std::vector<ZipFileEntry>& entries, int idx,
+                              const std::string& keyPath,
+                              std::vector<uint8_t>& outPlain) {
+    auto raw = zipExtractFile(data, size, entries[idx]);
+    return fcp::crypto::plainEntryBytes(keyPath, raw.data(), raw.size(), outPlain);
+}
 
 // ============================================================================
 // CRC32 (与 editor.cpp computeCRC32 一致)
@@ -109,11 +122,15 @@ void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& item
 // 返回true=成功解析(可能0条目), false=非fcp/无manifest/解析失败
 static bool parseMetadataItemsFromZip(const uint8_t* data, size_t size,
                                        const std::vector<ZipFileEntry>& entries,
-                                       std::vector<FcpMetadataItem>& outItems) {
+                                       std::vector<FcpMetadataItem>& outItems,
+                                       const std::string& keyPath = std::string()) {
     outItems.clear();
     int miIdx = zipFindFile(entries, "metadata/manifest.json");
     if (miIdx < 0) return false;                       // 无manifest = 无用户元数据(旧fcp兼容)
-    auto mb = zipExtractFile(data, size, entries[miIdx]);
+    // (#3038) manifest本身可能FCE加密(全加密档): 解密失败=无法解析(数据保留)
+    std::vector<uint8_t> mbPlain;
+    if (!extractPlainEntry(data, size, entries, miIdx, keyPath, mbPlain)) return false;
+    const std::vector<uint8_t>& mb = mbPlain;
     if (mb.empty()) return false;                      // manifest为空视为无(容错)
     nlohmann::json root;
     try { root = nlohmann::json::parse(mb.begin(), mb.end()); } catch (...) { return false; }
@@ -141,8 +158,10 @@ static bool parseMetadataItemsFromZip(const uint8_t* data, size_t size,
         std::string zipName = "metadata/" + file;     // 完整ZIP条目名(metadata/data/N)
         int di = zipFindFile(entries, zipName);       // 精确匹配数据文件条目名(zipFindFile==比较)
         if (di < 0) continue;                          // data文件缺失跳过该条目(容错不整体失败)
-        auto db = zipExtractFile(data, size, entries[di]); // STORED/DEFLATE均可(zipExtractFile统一处理)
-        it.data = std::move(db);                       // 不限长度(受ZIP单条目4GB上限约束)
+        // (#3038) 条目数据FCE加密时经会话解密; 无密钥跳过该条目(数据保留文件内)
+        std::vector<uint8_t> dbPlain;
+        if (!extractPlainEntry(data, size, entries, di, keyPath, dbPlain)) continue;
+        it.data = std::move(dbPlain);                  // 不限长度(受ZIP单条目4GB上限约束)
         it.frame = e.value("frame", -1);               // 帧级归属(缺省-1=文件级)
         it.id = e.value("id", -1);                     // A1: 稳定条目id(旧档缺失)
         it.frameLayer = e.value("frame_layer", 0);     // A3: 帧图层histId(缺省0=未声明)
@@ -585,7 +604,8 @@ static bool hasAttr(const std::string& tag, const char* key) {
 // ============================================================================
 static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outDoc,
                              bool strictFcp, bool onlyFirstAnimFrame = false,
-                             bool keepImageNative = false, int pageFilter = -1) {
+                             bool keepImageNative = false, int pageFilter = -1,
+                             const std::string& keyPath = std::string()) {   // (#3038)
     outDoc = FcpDocument{};
     if (!data || size < 22) return false;
 
@@ -609,7 +629,10 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
     // stack.xml
     int sIdx = zipFindFile(entries, "stack.xml");
     if (sIdx < 0) return false;
-    auto xmlBytes = zipExtractFile(data, size, entries[sIdx]);
+    // (#3038) 全加密档: stack.xml为FCE负载, 会话无主密钥→整体解析失败
+    // (调用方据此判定需密码; 看图gate先弹密码后再解码)
+    std::vector<uint8_t> xmlBytes;
+    if (!extractPlainEntry(data, size, entries, sIdx, keyPath, xmlBytes)) return false;
     std::string stackXml(xmlBytes.begin(), xmlBytes.end());
 
     // 画布尺寸（边界限定: 防止 y=" 误匹配 opacity="..." 尾部）
@@ -687,7 +710,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             if (imgBytes.empty()) continue;
             // 探测尺寸（不解码像素）: AVIF→avifc::probeSize, WebP→WebPGetInfo, PNG→stbi_info
             int pw = 0, ph = 0;
-            if (avifc::isAvifData(imgBytes.data(), imgBytes.size())) {
+            if (fcp::crypto::isEncryptedPayload(imgBytes.data(), imgBytes.size())) {
+                // (#3038) FCE加密负载: 不可探测尺寸(留0), Krita反转判定仅ORA生效
+            } else if (avifc::isAvifData(imgBytes.data(), imgBytes.size())) {
                 avifc::probeSize(imgBytes.data(), imgBytes.size(), pw, ph);
             } else if (imgBytes.size() >= 12 && memcmp(imgBytes.data(), "RIFF", 4) == 0 &&
                 memcmp(imgBytes.data() + 8, "WEBP", 4) == 0) {
@@ -758,6 +783,11 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         }
         if (tag.find("visibility=\"hidden\"") != std::string::npos) info.visible = false;
         if (hasAttr(tag, "fcc_locked") && extractAttr(tag, "fcc_locked") == "1") info.locked = true;
+        // (#3038) 图层加密槽(fcc_enc; 缺失=0未加密)
+        {
+            auto enc = extractAttr(tag, "fcc_enc");
+            if (!enc.empty()) info.encSlot = std::atoi(enc.c_str());
+        }
         // (#2944) 页面归宿 fcc_page(0-based; 缺失=-1 未标注)
         {
             auto pg = extractAttr(tag, "fcc_page");
@@ -817,7 +847,15 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             if (tl_animSrc != info.src || tl_zipData != data) {
                 int ai = zipFindFile(entries, info.src);
                 if (ai < 0) { tl_animSrc.clear(); continue; }
-                auto ab = zipExtractFile(data, size, entries[ai]);
+                // (#3038) 序列条目FCE加密(整帧组共享条目随首层加密): 解密失败=
+                // 引用该条目的全部帧层锁定
+                std::vector<uint8_t> ab;
+                if (!extractPlainEntry(data, size, entries, ai, keyPath, ab)) {
+                    info.encLocked = true;
+                    tl_animSrc.clear();
+                    outDoc.layers.push_back(std::move(info));
+                    continue;
+                }
                 if (ab.empty()) continue;
                 if (avifc::seqDecodeCached(ab.data(), ab.size(), tl_animFrames)) {
                     tl_animSrc = info.src;
@@ -892,12 +930,21 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
 
         int fi = zipFindFile(entries, info.src);
         if (fi < 0) continue;
-        auto imgBytes = zipExtractFile(data, size, entries[fi]);
-        if (imgBytes.empty()) continue;
+        // (#3038) 图层条目解密: FCE且槽未解锁→锁定层(无像素入档, 编辑器🔒显示,
+        // rawEntry=密文字节供保存透传不丢数据); 认证失败同样锁定(保守不显示)
+        auto imgRaw = zipExtractFile(data, size, entries[fi]);
+        std::vector<uint8_t> imgPlain;
+        if (!fcp::crypto::plainEntryBytes(keyPath, imgRaw.data(), imgRaw.size(), imgPlain)) {
+            info.encLocked = true;
+            info.rawEntry = std::move(imgRaw);   // 密文透传保数据(#2955机制复用)
+            outDoc.layers.push_back(std::move(info));
+            continue;
+        }
+        if (imgPlain.empty()) continue;
 
         int lw = 0, lh = 0, srcCh = 0;
         std::vector<uint8_t> rgba;
-        if (!decodeLayerRGBA(imgBytes.data(), imgBytes.size(), lw, lh, rgba, &srcCh)) continue;
+        if (!decodeLayerRGBA(imgPlain.data(), imgPlain.size(), lw, lh, rgba, &srcCh)) continue;
         info.w = lw; info.h = lh;
         info.isGraySource = (srcCh > 0 && srcCh <= 2);
 
@@ -983,8 +1030,10 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
     {
         int mIdx = zipFindFile(entries, kFcpMetaEntry);
         if (mIdx >= 0) {
-            auto mb = zipExtractFile(data, size, entries[mIdx]);
-            outDoc.metadataJson.assign(mb.begin(), mb.end());
+            // (#3038) FCE加密条目解密(无密钥=元数据不可见, 其余解析结果保留)
+            std::vector<uint8_t> mb;
+            if (extractPlainEntry(data, size, entries, mIdx, keyPath, mb))
+                outDoc.metadataJson.assign(mb.begin(), mb.end());
         }
     }
 
@@ -992,14 +1041,15 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
     {
         int hIdx = zipFindFile(entries, kFcpHistoryEntry);
         if (hIdx >= 0) {
-            auto hb = zipExtractFile(data, size, entries[hIdx]);
-            outDoc.historyJson.assign(hb.begin(), hb.end());
+            std::vector<uint8_t> hb;   // (#3038) 同解密口径
+            if (extractPlainEntry(data, size, entries, hIdx, keyPath, hb))
+                outDoc.historyJson.assign(hb.begin(), hb.end());
         }
     }
 
     // 用户元数据条目(可选, 零像素解码): metadata/manifest.json + metadata/data/N
     // 支持不限个数不限长度的文本/二进制/音频条目; 旧fcp无manifest时保持空(向后兼容)
-    parseMetadataItemsFromZip(data, size, entries, outDoc.metadataItems);
+    parseMetadataItemsFromZip(data, size, entries, outDoc.metadataItems, keyPath);
     // 帧级条目(frame>=0)分发到对应动画帧图层(播放时audio播/text歌词)
     // 分发按stack.xml的fcc_anim_idx建帧序→图层映射 — 与像素是否解码无关
     // (onlyFirstAnimFrame模式下非首帧层被跳过,但其元数据仍要可到达:
@@ -1090,13 +1140,15 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
 }
 
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
-              bool onlyFirstAnimFrame, bool keepImageNative, int pageFilter) {
+              bool onlyFirstAnimFrame, bool keepImageNative, int pageFilter,
+              const std::string& keyPath) {
     return parseLayeredImpl(data, size, outDoc, true, onlyFirstAnimFrame,
-                            keepImageNative, pageFilter);
+                            keepImageNative, pageFilter, keyPath);
 }
 
-bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
-    return parseLayeredImpl(data, size, outDoc, false);
+bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
+                   const std::string& keyPath) {
+    return parseLayeredImpl(data, size, outDoc, false, false, false, -1, keyPath);
 }
 
 // 公共: 读文件字节 (Windows宽字符路径 + UTF-8路径)
@@ -1125,14 +1177,15 @@ bool loadFcp(const std::string& path, FcpDocument& outDoc,
              bool onlyFirstAnimFrame, bool keepImageNative, int pageFilter) {
     std::vector<uint8_t> bytes;
     if (!readFileBytesImpl(path, bytes)) return false;
+    // (#3038) path即加密会话索引(已解锁槽→解密成功)
     return parseFcp(bytes.data(), bytes.size(), outDoc, onlyFirstAnimFrame,
-                    keepImageNative, pageFilter);
+                    keepImageNative, pageFilter, path);
 }
 
 bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc) {
     std::vector<uint8_t> bytes;
     if (!readFileBytesImpl(path, bytes)) return false;
-    return parseOraOrFcp(bytes.data(), bytes.size(), outDoc);
+    return parseOraOrFcp(bytes.data(), bytes.size(), outDoc, path);   // (#3038)
 }
 
 // fcc_adjust "k=v,k=v" → 参数数值 (键表与editor::encodeAdjustAttr一致)
@@ -1509,10 +1562,38 @@ bool buildFcpEntries(int canvasW, int canvasH,
                       const std::vector<FcpMetadataItem>& metaItems,
                       float frameQuality,
                       const FcpCanvasOrient* orient,
-                      const std::string& historyJson) {
+                      const std::string& historyJson,
+                      const crypto::DocSecurity* sec,
+                      const std::string& keyPath) {
     if (canvasW <= 0 || canvasH <= 0 || layers.empty()) return false;
 
-    auto emit = [&](FcpOutEntry e) {
+    // (#3038) 加密策略准备: cryptoOn=安全头有效且含加密/只读特性(写security.bin
+    // + fcc_version=2)。fullEnc要求会话已解锁主槽(编辑器设密码时必缓存)。
+    const bool cryptoOn = sec && (sec->fullEnc || sec->readOnly || !sec->slots.empty());
+    uint8_t masterKey[crypto::kKeyLen] = {};
+    if (cryptoOn && sec->fullEnc && !crypto::sessionKeyFor(keyPath, 0, masterKey)) {
+        dbgPrint("[fcp] 保存拒绝: 全加密但会话无主密钥: %s\n", keyPath.c_str());
+        return false;
+    }
+    bool encFailed = false;
+    // 发射前按槽加密负载(已FCE透传不重复加密; slot<0=明文)
+    auto encryptPayload = [&](std::vector<uint8_t>& payload, int slot) {
+        if (slot < 0 || crypto::isEncryptedPayload(payload.data(), payload.size())) return;
+        uint8_t key[crypto::kKeyLen];
+        if (slot == 0) memcpy(key, masterKey, crypto::kKeyLen);
+        else if (!crypto::sessionKeyFor(keyPath, slot, key)) { encFailed = true; return; }
+        payload = crypto::encryptEntryPayload(key, slot, payload.data(), payload.size());
+        if (payload.empty()) encFailed = true;
+    };
+    // 图层条目槽: 全加密统辖=主槽; 否则按层fcc_enc槽(>0)
+    auto layerSlotOf = [&](const FcpLayerInfo& l) -> int {
+        if (!cryptoOn) return -1;
+        if (sec->fullEnc) return 0;
+        return l.encSlot > 0 ? l.encSlot : -1;
+    };
+
+    auto emit = [&](FcpOutEntry e, int slot = -1) {
+        encryptPayload(e.data, slot);
         e.crc32_val = fcpCrc32(e.data.data(), e.data.size());
         append(std::move(e), userData);
     };
@@ -1525,7 +1606,37 @@ bool buildFcpEntries(int canvasW, int canvasH,
         FcpOutEntry e;
         e.name = "mimetype";
         e.data.assign(kMimetype, kMimetype + strlen(kMimetype));
+        emit(std::move(e));   // 明文(#3038: mimetype恒明文供格式识别)
+    }
+
+    // 1.5 (#3038) 文档安全头 security.bin(明文条目: 无密码也能探测加密体系/版本)
+    if (cryptoOn) {
+        FcpOutEntry e;
+        e.name = crypto::kSecurityEntry;
+        crypto::buildSecurity(*sec, e.data);
         emit(std::move(e));
+    }
+
+    // (#3038) 加密动画序列锁定透传预扫描: 引用anim序列条目且encLocked的层存在 →
+    // 序列条目密文原样透传一次(不解包重组), 全部帧层引用原条目名+fcc_enc。
+    bool lockedSeqPass = false;
+    std::string lockedSeqName;
+    std::vector<uint8_t> lockedSeqCipher;
+    int lockedSeqSlot = -1;
+    for (const auto& l : layers) {
+        if (!l.encLocked || l.rawEntry.empty() || !crypto::isEncryptedPayload(l.rawEntry.data(), l.rawEntry.size())) continue;
+        if (l.src != kAnimSeqEntry && l.src != kAnimSeqEntryAvif) continue;
+        lockedSeqPass = true;
+        lockedSeqName = l.src;
+        lockedSeqCipher = l.rawEntry;
+        lockedSeqSlot = cryptoOn && sec->fullEnc ? 0 : l.encSlot;
+        break;
+    }
+    if (lockedSeqPass) {
+        FcpOutEntry e;
+        e.name = lockedSeqName;
+        e.data = lockedSeqCipher;   // FCE密文透传(emit内不重复加密)
+        emit(std::move(e), lockedSeqSlot);
     }
 
     // 2. 动画帧图层 → 单个 AVIF 序列 (data/anim.avif, AV1跨帧压缩)
@@ -1539,7 +1650,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
     //  独立编码: 体积翻倍+跨帧压缩失效)
     std::vector<bool> packedInSeq(layers.size(), false);
     std::string seqEntryUsed; // 实际序列条目名(anim.webp/anim.avif回退)
-    if (anim && anim->enabled) {
+    int seqSlot = -1;         // (#3038) 明文序列打包采用的加密槽
+    if (anim && anim->enabled && !lockedSeqPass) {   // (#3038) 序列密文透传时不重组
         // (#2974) 帧组打包: 帧画面=帧组(animFrameIdx相同的层集合)。序列条目=
         // 帧号连续前缀中"恰1个纯像素层"的帧组(序列帧idx=帧号, 逐字节兼容旧格式
         // 每帧1层); 首个多层帧组(用户帧内分层)终止序列, 其后帧组全独立编码
@@ -1580,6 +1692,9 @@ bool buildFcpEntries(int canvasW, int canvasH,
             }
             durs.push_back(l.frameDurationSec > 0 ? l.frameDurationSec : 0.1);
             packedInSeq[kv.second[0]] = true; // 记录已打包(与stack.xml引用顺序一致)
+            // (#3038) 序列条目加密槽: fullEnc统辖=主槽; 否则首个带fcc_enc的打包层槽
+            if (cryptoOn && seqSlot < 0)
+                seqSlot = sec->fullEnc ? 0 : (l.encSlot > 0 ? l.encSlot : -1);
             nextSeqFrame++;
         }
         if (!fptrs.empty()) {
@@ -1600,7 +1715,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 FcpOutEntry e;
                 e.name = seqName;
                 e.data = std::move(seq);
-                emit(std::move(e));
+                emit(std::move(e), seqSlot);   // (#3038) 序列按槽加密(fullEnc=0/首层槽)
                 hasAnim = true;
                 seqEntryUsed = seqName; // stack.xml引用按实际条目名
                 seqW = canvasW;
@@ -1612,11 +1727,13 @@ bool buildFcpEntries(int canvasW, int canvasH,
     }
 
     // 3. 图层编码 + stack.xml
-    // P7: 根元素恒写 fcc_version=当前格式版本（读端缺失按 v1，未知更高
-    // 版本只读降级；单一定义点 src/compat.h kFcpFormatVersion）
+    // P7: 根元素恒写 fcc_version（读端缺失按 v1，未知更高版本只读降级；
+    // 单一定义点 src/compat.h）。(#3038) 加密特性启用 → 写v2(kFcpFormatVersionEnc):
+    // security.bin/FCE条目/fcc_enc属v2格式, 旧版宿主(上限1)据此只读防破坏性重写。
     std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     stackXml += "<image w=\"" + std::to_string(canvasW) + "\" h=\"" + std::to_string(canvasH) + "\"";
-    stackXml += " fcc_version=\"" + std::to_string(compat::kFcpFormatVersion) + "\"";
+    stackXml += " fcc_version=\"" + std::to_string(cryptoOn ? compat::kFcpFormatVersionEnc
+                                                            : compat::kFcpFormatVersion) + "\"";
     // (#2957) 画布旋转/翻转标记(非默认才写; 读取端缺失=默认, 旧档零兼容)
     if (orient && !orient->isDefault()) {
         stackXml += " fcc_canvas_rot=\"" + std::to_string(orient->rot) + "\"";
@@ -1640,22 +1757,36 @@ bool buildFcpEntries(int canvasW, int canvasH,
         // 从当前层状态生成(用户可能改过 visible/locked/name 等元数据)。不走
         // w/h 判定(惰性 pdfImage 层尺寸=占位值)与像素编码路径。
         if (!l.rawEntry.empty()) {
+            // (#3038) 锁定加密序列层: 条目已透传(lockedSeqPass), 只写引用标签,
+            // 不重复发射密文副本; src保持原序列条目名。
+            const bool seqRefPass = l.encLocked && !lockedSeqCipher.empty() &&
+                                    crypto::isEncryptedPayload(l.rawEntry.data(), l.rawEntry.size()) &&
+                                    !lockedSeqName.empty();
             const char* ext = "png";
             if (avifc::isAvifData(l.rawEntry.data(), l.rawEntry.size())) ext = "avif";
             else if (l.rawEntry.size() > 12 && !memcmp(l.rawEntry.data(), "RIFF", 4) &&
                      !memcmp(l.rawEntry.data() + 8, "WEBP", 4)) ext = "webp";
-            std::string layerFile = "data/layer" + std::to_string(i) + "." + ext;
+            else if (crypto::isEncryptedPayload(l.rawEntry.data(), l.rawEntry.size())) ext = "enc";   // (#3038)
+            std::string layerFile = seqRefPass ? lockedSeqName
+                                               : "data/layer" + std::to_string(i) + "." + ext;
             {
                 FcpOutEntry e;
                 e.name = layerFile;
                 e.data = l.rawEntry;
-                emit(std::move(e));
+                // 序列引用层密文已发射一次(首层), 其余引用层只写标签
+                if (!seqRefPass || layerFile != lockedSeqName)
+                    emit(std::move(e), seqRefPass ? lockedSeqSlot : layerSlotOf(l));
             }
             std::string fccType = l.fccType.empty() ? "normal" : l.fccType;
             stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + l.name + "\"";
             stackXml += " fcc_type=\"" + fccType + "\"";
             if (!l.visible) stackXml += " visibility=\"hidden\"";
             stackXml += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
+            // (#3038) 加密槽属性(读取侧按槽解锁; fullEnc档条目经主槽统辖仍写槽0)
+            {
+                int slotW = seqRefPass ? lockedSeqSlot : layerSlotOf(l);
+                if (slotW > 0) stackXml += " fcc_enc=\"" + std::to_string(slotW) + "\"";
+            }
             stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";
             if (l.page >= 0) stackXml += " fcc_page=\"" + std::to_string(l.page) + "\"";
             if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
@@ -1711,6 +1842,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 std::string tag = buf;
                 if (!l.visible) tag += " visibility=\"hidden\"";
                 tag += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
+                // (#3038) 序列引用层加密槽属性(与序列条目实际加密槽一致)
+                if (seqSlot > 0) tag += " fcc_enc=\"" + std::to_string(seqSlot) + "\"";
                 if (l.page >= 0) tag += " fcc_page=\"" + std::to_string(l.page) + "\"";   // (#2944)
                 if (!l.curves.empty()) tag += " fcc_curves=\"" + l.curves + "\"";
                 if (!l.textboxes.empty()) tag += " fcc_textboxes=\"" + l.textboxes + "\"";   // (#2947)
@@ -1784,7 +1917,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
             FcpOutEntry e;
             e.name = layerFile;
             e.data = std::move(encoded);
-            emit(std::move(e));
+            emit(std::move(e), layerSlotOf(l));   // (#3038) 图层条目按槽加密
         }
         }
 
@@ -1793,6 +1926,11 @@ bool buildFcpEntries(int canvasW, int canvasH,
         stackXml += " fcc_type=\"" + fccType + "\"";
         if (!l.visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
+        // (#3038) 图层加密槽属性(非主槽才写; fullEnc档整档由security.bin判定)
+        {
+            int slotW = layerSlotOf(l);
+            if (slotW > 0 && !(cryptoOn && sec->fullEnc)) stackXml += " fcc_enc=\"" + std::to_string(slotW) + "\"";
+        }
         stackXml += std::string(" fcc_layer_id=\"") + std::to_string(l.layerId) + "\"";   // (#2749)
         if (l.page >= 0) stackXml += " fcc_page=\"" + std::to_string(l.page) + "\"";       // (#2944) 页面归宿
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
@@ -1845,6 +1983,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
     }
     stackXml += "  </stack>\n</image>\n";
     // (#2923) 惰性文本层共享的blank条目(全0画布PNG, 一次编码多处引用)
+    // (#3038) 文档级内容条目槽: 全加密→主槽0, 否则明文(-1)
+    const int docSlot = (cryptoOn && sec->fullEnc) ? 0 : -1;
     if (needBlank) {
         std::vector<uint8_t> zero((size_t)canvasW * canvasH * 4, 0);
         std::vector<uint8_t> blankPng = encodeLayerRGBA(zero.data(), canvasW, canvasH, webpQuality);
@@ -1852,14 +1992,14 @@ bool buildFcpEntries(int canvasW, int canvasH,
             FcpOutEntry e;
             e.name = "data/blank.png";
             e.data = std::move(blankPng);
-            emit(std::move(e));
+            emit(std::move(e), docSlot);
         }
     }
     {
         FcpOutEntry e;
         e.name = "stack.xml";
         e.data.assign(stackXml.begin(), stackXml.end());
-        emit(std::move(e));
+        emit(std::move(e), docSlot);   // (#3038) 全加密: stack.xml密文(渐进读需密码)
     }
     done++;
 
@@ -1871,7 +2011,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
         FcpOutEntry e;
         e.name = kFcpMetaEntry;
         e.data.assign(stamped.begin(), stamped.end());
-        emit(std::move(e));
+        emit(std::move(e), docSlot);   // (#3038)
     }
 
     // 3.1 (#3036) 撤销/重做历史条目 ".fcc.history.json"({ts,undo,redo}紧凑格式)
@@ -1879,7 +2019,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
         FcpOutEntry e;
         e.name = kFcpHistoryEntry;
         e.data.assign(historyJson.begin(), historyJson.end());
-        emit(std::move(e));
+        emit(std::move(e), docSlot);   // (#3038)
     }
 
     // 3.5 用户元数据条目 (metadata/manifest.json + metadata/data/<id>)
@@ -1915,14 +2055,14 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 FcpOutEntry e;
                 e.name = "metadata/manifest.json";   // 清单: name/type/file/size[/frame][/id/frame_layer]
                 e.data.assign(manifestJson.begin(), manifestJson.end());
-                emit(std::move(e));
+                emit(std::move(e), docSlot);   // (#3038)
             }
             for (size_t mi = 0; mi < allItems.size(); mi++) {
                 FcpOutEntry e;
                 // 与manifest的file字段(data/<id>)对应 — 序号仅作迭代变量
                 e.name = "metadata/data/" + std::to_string(allItems[mi].id);
                 e.data = allItems[mi].data;                      // 深拷贝原始字节(不限长度, STORED不压缩)
-                emit(std::move(e));
+                emit(std::move(e), docSlot);                     // (#3038)
             }
         }
     }
@@ -1960,20 +2100,25 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 FcpOutEntry e;
                 e.name = "Thumbnails/thumbnail.webp";
                 e.data = std::move(thumbWebp);
-                emit(std::move(e));
+                emit(std::move(e), docSlot);   // (#3038) 全加密: 缩略图不泄露画面
             } else {
                 auto thumbAvif = avifc::encodeRGBA(thumb.data(), tw, th, 100, true, 8);
                 if (!thumbAvif.empty()) {
                     FcpOutEntry e;
                     e.name = "Thumbnails/thumbnail.avif";
                     e.data = std::move(thumbAvif);
-                    emit(std::move(e));
+                    emit(std::move(e), docSlot);   // (#3038)
                 }
             }
         }
         tmp.layers.clear();
     }
     if (progress) progress(0.8f, progressUser);
+    // (#3038) 槽密钥缺失等加密失败 → 整体失败(调用方拒绝落盘, 防明文误存)
+    if (encFailed) {
+        dbgPrint("[fcp] 保存失败: 加密条目密钥缺失/加密失败 %s\n", keyPath.c_str());
+        return false;
+    }
     return true;
 }
 
@@ -2109,7 +2254,9 @@ std::string loadFcpMetadata(const std::string& path) {
     if (mt != kMimetype) return "";
     int miIdx = zipFindFile(entries, kFcpMetaEntry);
     if (miIdx < 0) return "";
-    auto mb = zipExtractFile(bytes.data(), bytes.size(), entries[miIdx]);
+    // (#3038) FCE加密元数据条目经会话解密(无密钥→空, 调用方按无元数据处理)
+    std::vector<uint8_t> mb;
+    if (!extractPlainEntry(bytes.data(), bytes.size(), entries, miIdx, path, mb)) return "";
     return std::string(mb.begin(), mb.end());
 }
 
@@ -2126,7 +2273,8 @@ bool loadFcpCanvasOrient(const std::string& path, FcpCanvasOrient& out) {
     if (mt != kMimetype) return false;
     int sIdx = zipFindFile(entries, "stack.xml");
     if (sIdx < 0) return false;
-    auto xb = zipExtractFile(bytes.data(), bytes.size(), entries[sIdx]);
+    std::vector<uint8_t> xb;   // (#3038) stack.xml可能FCE加密(全加密档无密钥→false)
+    if (!extractPlainEntry(bytes.data(), bytes.size(), entries, sIdx, path, xb)) return false;
     std::string stackXml(xb.begin(), xb.end());
     auto imgPos = stackXml.find("<image");
     if (imgPos == std::string::npos) return false;
@@ -2257,7 +2405,10 @@ bool viewerPageList(const std::string& path, std::vector<int>& outPages) {
     if (sIdx < 0) return false;
     std::vector<uint8_t> xb;
     if (!readZipEntryAt(raw, entries[sIdx], xb)) return false;
-    std::string stackXml(xb.begin(), xb.end());
+    // (#3038) 全加密档: stack.xml为FCE负载, 会话无主密钥→按无页结构降级
+    std::vector<uint8_t> xPlain;
+    if (!fcp::crypto::plainEntryBytes(path, xb.data(), xb.size(), xPlain)) return false;
+    std::string stackXml(xPlain.begin(), xPlain.end());
 
     // 动画文档不展开逐页: 帧≠页, 播放由 FcpAnimPlayer 接管(判据同 isAnimatedFile)
     auto imgPos = stackXml.find("<image");
@@ -2310,10 +2461,29 @@ static bool writeFcpZipEntries(
     if (mt != kMimetype) return false;
     // P7: 只读保护 — 未知更高版本文件禁止任何写路径（本函数族是看图模式
     // 元数据/历史烘焙的唯一写入口；版本判定纯函数由 tests/compat 覆盖）
+    // (#3038) 加密档策略: stack.xml为FCE时须会话主密钥解密做版本判定, 无密钥
+    // →拒绝写入(不可盲改加密容器); fullEnc时新写入条目负载以slot0加密。
+    fcp::crypto::DocSecurity sec;
+    bool secActive = fcp::crypto::loadDocSecurity(path, &sec);
+    if (secActive && sec.readOnly) {   // (#3038) 只读模式(#15380): 看图侧元数据/历史写入同样禁止
+        dbgPrint("[fcp] 拒绝写入: %s 处于只读模式\n", path.c_str());
+        return false;
+    }
+    uint8_t masterKey[fcp::crypto::kKeyLen] = {};
+    if (secActive && sec.fullEnc) {
+        if (!fcp::crypto::sessionKeyFor(path, 0, masterKey)) {
+            dbgPrint("[fcp] 拒绝写入元数据: %s 全加密但会话无主密钥\n", path.c_str());
+            return false;
+        }
+    }
     {
         int sIdx = zipFindFile(entries, "stack.xml");
         if (sIdx >= 0) {
-            auto xb = zipExtractFile(data, size, entries[sIdx]);
+            std::vector<uint8_t> xb;
+            if (!extractPlainEntry(data, size, entries, sIdx, path, xb)) {
+                dbgPrint("[fcp] 拒绝写入元数据: %s stack.xml加密未解锁\n", path.c_str());
+                return false;
+            }
             std::string stackXml(xb.begin(), xb.end());
             int fv = compat::stackXmlFccVersion(stackXml);
             if (compat::fcpReadOnly(fv)) {
@@ -2325,6 +2495,16 @@ static bool writeFcpZipEntries(
         }
     }
 
+    // (#3038) 新写条目负载按会话策略加密(fullEnc→slot0; 否则明文)
+    auto encNewPayload = [&](const std::string& text) -> std::vector<uint8_t> {
+        if (secActive && sec.fullEnc) {
+            auto enc = fcp::crypto::encryptEntryPayload(masterKey, 0,
+                                                        (const uint8_t*)text.data(), text.size());
+            if (!enc.empty()) return enc;   // 加密失败(理论不发生)回退明文
+        }
+        return std::vector<uint8_t>(text.begin(), text.end());
+    };
+
     // 收集全部条目(解压后的原始字节), 替换/插入/删除目标条目
     FcpSaveCtx ctx;
     for (auto& e : entries) {
@@ -2333,7 +2513,7 @@ static bool writeFcpZipEntries(
             if (e.name == kv.first) {
                 FcpOutEntry ne;
                 ne.name = e.name;
-                ne.data.assign(kv.second.begin(), kv.second.end());
+                ne.data = encNewPayload(kv.second);
                 ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
                 ctx.entries.push_back(std::move(ne));
                 replaced = true;
@@ -2350,7 +2530,7 @@ static bool writeFcpZipEntries(
         if (eb.empty() && e.uncompressedSize > 0) return false;   // 条目损坏: 不破坏原文件
         FcpOutEntry ne;
         ne.name = e.name;
-        ne.data = std::move(eb);
+        ne.data = std::move(eb);   // (#3038) FCE密文条目原样透传(不解不重加密)
         ne.crc32_val = e.crc32_val;
         ctx.entries.push_back(std::move(ne));
     }
@@ -2359,7 +2539,7 @@ static bool writeFcpZipEntries(
         if (zipFindFile(entries, kv.first) < 0) {
             FcpOutEntry ne;
             ne.name = kv.first;
-            ne.data.assign(kv.second.begin(), kv.second.end());
+            ne.data = encNewPayload(kv.second);
             ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
             ctx.entries.push_back(std::move(ne));
         }
@@ -2420,7 +2600,8 @@ std::string loadFcpHistory(const std::string& path) {
     if (mt != kMimetype) return "";
     int hIdx = zipFindFile(entries, kFcpHistoryEntry);
     if (hIdx < 0) return "";
-    auto hb = zipExtractFile(bytes.data(), bytes.size(), entries[hIdx]);
+    std::vector<uint8_t> hb;   // (#3038) FCE历史条目解密(无密钥→空)
+    if (!extractPlainEntry(bytes.data(), bytes.size(), entries, hIdx, path, hb)) return "";
     return std::string(hb.begin(), hb.end());
 }
 
@@ -2431,6 +2612,66 @@ bool writeFcpHistory(const std::string& path, const std::string& historyJson) {
         return writeFcpZipEntries(path, {}, {kFcpHistoryEntry});
     return writeFcpZipEntries(path, {{kFcpHistoryEntry, historyJson}}, {});
 }
+
+// (#3038) security.bin 独立落盘 — 只替换该条目(明文安全头), 其余条目字节级透传。
+// 不做 stack.xml 版本/加密解锁判定: 安全头恒明文可读, 加密档的只读/加密开关
+// 必须能在"未解全档"状态下改动(fullEnc档其余条目原样透传, 不受影响)。
+// secBytes 空 = 删除安全头条目(加密设定全部移除)。
+bool writeFcpSecurityEntry(const std::string& path, const std::vector<uint8_t>& secBytes) {
+    MappedFile mapped;
+    std::vector<uint8_t> fileBytes;
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    if (mapped.open(path) && mapped.ok() && mapped.size() > 0) {
+        data = mapped.data(); size = mapped.size();
+    } else {
+        if (!readFileBytesImpl(path, fileBytes) || fileBytes.empty()) return false;
+        data = fileBytes.data(); size = fileBytes.size();
+    }
+    auto entries = zipReadEntries(data, size);
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return false;
+    auto mtb = zipExtractFile(data, size, entries[mtIdx]);
+    std::string mt(mtb.begin(), mtb.end());
+    if (mt != kMimetype) return false;
+
+    FcpSaveCtx ctx;
+    for (size_t i = 0; i < entries.size(); i++) {
+        const auto& e = entries[i];
+        if (e.name == crypto::kSecurityEntry) continue;   // 旧头丢弃(新头紧跟mimetype)
+        auto eb = zipExtractFile(data, size, e);
+        if (eb.empty() && e.uncompressedSize > 0) return false;   // 条目损坏: 不破坏原文件
+        FcpOutEntry ne;
+        ne.name = e.name;
+        ne.data = std::move(eb);   // FCE密文条目原样透传
+        ne.crc32_val = e.crc32_val;
+        ctx.entries.push_back(std::move(ne));
+        if ((int)i == mtIdx && !secBytes.empty()) {
+            FcpOutEntry se;
+            se.name = crypto::kSecurityEntry;
+            se.data = secBytes;
+            se.crc32_val = fcpCrc32(se.data.data(), se.data.size());
+            ctx.entries.push_back(std::move(se));
+        }
+    }
+
+    std::string tmpPath = path + ".tmpsec";
+    if (!fcpWriteZipFile(tmpPath, ctx.entries)) return false;
+    std::error_code ec;
+    fs::rename(fs::u8path(tmpPath), fs::u8path(path), ec);
+    if (ec) {
+        fs::remove(fs::u8path(path), ec);
+        ec.clear();
+        fs::rename(fs::u8path(tmpPath), fs::u8path(path), ec);
+        if (ec) {
+            fs::remove(fs::u8path(tmpPath), ec);
+            return false;
+        }
+    }
+    fcp::crypto::markSaved(path);   // 磁盘与会话安全头对齐(密钥按salt保留)
+    return true;
+}
+
 
 // ============================================================================
 // 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
@@ -2446,7 +2687,7 @@ bool loadFcpMetadataItems(const std::string& path, std::vector<FcpMetadataItem>&
     auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
     std::string mt(mtb.begin(), mtb.end());
     if (mt != kMimetype) return false;                             // 非fcp容器(image/x-fcp)
-    return parseMetadataItemsFromZip(bytes.data(), bytes.size(), entries, outItems); // true=解析成功(可能0条目)
+    return parseMetadataItemsFromZip(bytes.data(), bytes.size(), entries, outItems, path); // true=解析成功(可能0条目) (#3038 keyPath=path)
 }
 
 
@@ -2479,7 +2720,8 @@ bool loadFcpFrameMetas(const std::string& path,
     if (mt != kMimetype) return false;
     int sIdx = zipFindFile(entries, "stack.xml");
     if (sIdx < 0) return false;
-    auto xb = zipExtractFile(data, size, entries[sIdx]);
+    std::vector<uint8_t> xb;   // (#3038) FCE stack.xml解密(全加密未解锁→false)
+    if (!extractPlainEntry(data, size, entries, sIdx, path, xb)) return false;
     std::string stackXml(xb.begin(), xb.end());
 
     // 逐<layer .../>标签解析动画帧属性(与parseLayeredImpl相同的文本扫描)

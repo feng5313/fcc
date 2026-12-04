@@ -364,8 +364,9 @@ static void testFcpVersion() {
     // T18: 只读判定
     {
         CHECK(!compat::fcpReadOnly(0));
-        CHECK(!compat::fcpReadOnly(1));   // 当前版本可写
-        CHECK(compat::fcpReadOnly(2));    // 更高版本只读
+        CHECK(!compat::fcpReadOnly(1));   // 当前明文版本可写
+        CHECK(!compat::fcpReadOnly(2));   // (#3038) v2=加密档, 本版可读写
+        CHECK(compat::fcpReadOnly(3));    // 更高版本只读
         CHECK(compat::fcpReadOnly(99));
     }
 

@@ -28,7 +28,10 @@ namespace compat {
 // ---- 版本常量 -------------------------------------------------------------
 inline constexpr int kConfigVersion = 1;
 inline constexpr int kImageMetaVersion = 1;
+// FCP 容器格式版本: v1=基线; v2(#3038)=加密体系特性(security.bin 安全头 +
+// FCE1 加密条目负载 + <layer fcc_enc> 属性)。写入端按是否启用加密取有效值。
 inline constexpr int kFcpFormatVersion = 1;
+inline constexpr int kFcpFormatVersionEnc = 2;
 // FCP 用户元数据清单 metadata/manifest.json 的 "version" 字段
 // (条目结构变化时递增; 读端高于此值→告警跳过条目解析, 数据原样留在ZIP内)
 inline constexpr int kFcpManifestVersion = 1;
@@ -83,8 +86,10 @@ int migrateImageMeta(nlohmann::json& j);
 int stackXmlFccVersion(const std::string& stackXml);
 
 // 只读判定：文件版本高于当前宿主支持版本（未知更高版本 → 只读打开，
-// 编辑器写功能禁用；docs/data-compatibility-refine.md §8）
-inline bool fcpReadOnly(int fileVersion) { return fileVersion > kFcpFormatVersion; }
+// 编辑器写功能禁用；docs/data-compatibility-refine.md §8）。
+// 宿主支持上限 = kFcpFormatVersionEnc(#3038): v2加密文件本版可读写,
+// 旧版宿主(上限1)对v2只读 → 防旧版把加密层当普通层破坏性重写。
+inline bool fcpReadOnly(int fileVersion) { return fileVersion > kFcpFormatVersionEnc; }
 
 // metadata.json 落章 format_version（FCP 容器格式版本，区别于 meta_version）：
 // metaJson 为合法 JSON object → 增改 format_version=kFcpFormatVersion 输出到 out
