@@ -3,7 +3,7 @@
 // ocean_shared_vs.hlsl — 网格 VS 专用公共声明 (#2180)
 //
 // VS 不能用 ocean_shared.inc.hlsl (其 Core 含 ddx/ddy 导数指令 = PS-only)。
-// cbuffer 布局与 dx11_ocean.cpp CBOcean 严格一致 (23×float4=368B)。
+// cbuffer 布局与 dx11_ocean.cpp CBOcean 严格一致 (27×float4=432B)。
 // 采样器: sampWWrap = CPU PSSetSamplers 风格槽位; VS 端 CPU VSSetSamplers(0)
 // 绑 WRAP。纹理 t7 = FFT 位移图 (CPU VSSetShaderResources)。
 // ============================================================================
@@ -37,6 +37,7 @@ cbuffer CB : register(b0) {
     float4 r24;  // #2209 水流平流: xy=流速向量(m/s 世界xz); zw=#10288 涟漪HF累计平流
     float4 r25;  // x=级联0水平位移增益(choppy), y=级联1(×0.35),
                  // z=ring0 网格 cell 米 (含画质倍率, VS 位移 mip 低通用), w=保留
+    float4 r26;  // #3028 x=太阳视直径(度), y=月亮视直径(度), zw=保留 (VS不用)
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw

@@ -263,6 +263,30 @@ float3 skSunTransmit(float sunDirY, float turbidity) {
     return trans;
 }
 
+// ---- 太阳视色同源链 (#3028) — 天空日盘与海面耀斑共用同一色相 ----
+static const float3 skLumW = float3(0.299, 0.587, 0.114);
+float skSunLum(float3 c) { return dot(c, skLumW); }
+// #2524 落日目标色相 (原 ps_sky.hlsl duskSunDisc 内联常量, 上迁公共头防漂移)
+static const float3 skDuskSunHue = float3(4.2, 0.58, 0.04);
+// 晨昏强度 ramp (盘/耀斑同式): 仰角 27°→3° 缓变, 高仰角零变化
+float skDuskAmt(float sunY) { return 1.0 - smoothstep(0.06, 0.45, sunY); }
+// 太阳视色相 (单位亮度方向): 物理透射色 → 晨昏橙红盘色; 亮度另由消费端按
+// skSunLum(trans) 标定 (透射只部分计入亮度, 金色时刻耀斑不过暗 — #2873②)。
+float3 skSunViewHue(float sunY, float turbidity) {
+    float3 trans = skSunTransmit(sunY, turbidity);
+    return lerp(trans / max(skSunLum(trans), 1e-4),
+                skDuskSunHue / max(skSunLum(skDuskSunHue), 1e-4),
+                skDuskAmt(sunY));
+}
+// 太阳视色 (含强度): sunColor(灰度直射强度) × 视色相 × 透射亮度弱幂
+float3 skSunViewRGB(float3 sunIntensity, float sunY, float turbidity) {
+    float3 trans = skSunTransmit(sunY, turbidity);
+    // pow(lum,0.35): 消光只弱度影响亮度 (晨昏 lum≈0.23→0.77 / 浓浊 0.12→0.47),
+    // 色相仍全量跟随 — 耀斑变橙红而不塌暗
+    return sunIntensity * skSunViewHue(sunY, turbidity)
+         * pow(max(skSunLum(trans), 1e-4), 0.35);
+}
+
 // 天空基底辐射 (单散射场): rd 视线 / sunDir 太阳方向 / turbidity 浑浊度 / moon* 夜间月光
 // 垂直梯度由视线气团自然产生 (天顶薄柱→饱和湛蓝, 地平线厚柱→亮淡蓝雾白)
 float3 skSkyRadiance(float3 rd, float3 sunDir, float turbidity,

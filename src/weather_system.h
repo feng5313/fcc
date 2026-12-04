@@ -88,7 +88,7 @@ struct Params {
     float waveChoppy = 1.0f;       // Gerstner 陡度 0~2
     float waveDetail = 1.0f;       // 细节毛细波 0~2 (#10263 默认1.0)
     float waveSpeed = 0.5f;        // 波速倍率 0~3 (#2668 风主令: 默认0.5;
-                                   // 0=波形冻结, 输运链保留)
+                                   // 0=最缓, 地板0.05仍缓慢动态不完全静止 #3028)
     // 相机视高域 [2,60]m: <2 近场水面距离<波长 → 波场采样走样(图底乱模)
     static constexpr float kCamHeightMin = 2.0f;
     float camHeight = 10.0f;       // 相机离水面高 (米)

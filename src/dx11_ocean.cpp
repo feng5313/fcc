@@ -82,7 +82,7 @@ const char* kPSOcean() { return shaderMgr::getSource("hlsl/ocean/ps_ocean.hlsl",
 const char* kPSOceanSurface() { return shaderMgr::getSource("hlsl/ocean/ps_ocean_surface.hlsl", "ocean"); }
 const char* kPSOceanUp() { return shaderMgr::getSource("hlsl/ocean/ps_ocean_up.hlsl", "ocean"); }
 
-// ── cbuffer 布局 (与 ps_ocean.hlsl 严格一致, 14×float4=224B) ──
+// ── cbuffer 布局 (与 ps_ocean.hlsl 严格一致, 27×float4=432B) ──
 struct CBOcean {
     float imageCenter[2], imageDisp[2];                  // r0
     float cosSin[2], horizonV, fovV;                     // r1
@@ -115,8 +115,11 @@ struct CBOcean {
     float horizGain[2], hgPad[2];             // r25 #2218 v5: x=级联0水平位移增益
                                               // (作用于物理场, choppy滑条), y=级联1
                                               // (×0.35 #2215细节比例)
+    float sunDiskDeg, moonDiskDeg, pad26[2];  // r26 #3028: 太阳/月亮视直径(度) —
+                                              // 耀斑瓣宽与天体盘角尺寸卷积
 };
-static_assert(sizeof(CBOcean) == 416, "CBOcean must be 416 bytes (r0~r25)");
+static_assert(sizeof(CBOcean) == kCBOceanBytes,
+              "CBOcean size must match dx11ocean::kCBOceanBytes (r0~r26)");
 
 // #2218 r23.zw 水流平流累计偏移 (CPU 每帧积分; frame() 更新,
 // grid_export 诊断链同源消费 — 匿名 ns 内部链接, 访问器见 ns 外)
@@ -126,7 +129,7 @@ static float s_flowOffX = 0.0f, s_flowOffZ = 0.0f;
 struct BurstRec {
     double tWall = 0;
     float fftTime = 0;
-    float cb[104] = {};
+    float cb[108] = {};
     std::vector<float> mips;   // [cascade][mip][y][x][RGBA] float
 };
 static std::mutex s_burstMu;
@@ -137,9 +140,9 @@ static bool s_burstRun = false;      // 主线程采集进行中
 static int s_burstCap = 0, s_burstTarget = 0, s_burstM0 = 2;
 static std::string s_burstDir, s_burstErr;
 static std::vector<BurstRec> s_burstRecs;
-static float s_cbSnap[104] = {};     // 每帧 CB 快照 (cbSnapshot 访问器)
+static float s_cbSnap[108] = {};     // 每帧 CB 快照 (cbSnapshot 访问器)
 
-// #2218 burst 落盘: bNNN_cb.f32(416B) + bNNN_mips.f32 + burst.json (布局/参数)
+// #2218 burst 落盘: bNNN_cb.f32(432B) + bNNN_mips.f32 + burst.json (布局/参数)
 static void burstWriteFiles() {
     if (s_burstDir.empty()) return;
     CreateDirectoryA(s_burstDir.c_str(), nullptr);
@@ -417,7 +420,7 @@ BurstStatus burstStatus() {   // #2218
     return st;
 }
 
-void cbSnapshot(float out[104]) {   // #2218 最近一帧 CB 真实字节
+void cbSnapshot(float out[108]) {   // #2218 最近一帧 CB 真实字节 (r0~r26)
     memcpy(out, s_cbSnap, sizeof(s_cbSnap));
 }
 
@@ -1000,6 +1003,10 @@ void frame() {
     memcpy(cb.sunColor, st.sunColor, sizeof(cb.sunColor));
     cb.turbidity = p.turbidity;
     memcpy(cb.moonColor, st.moonColor, sizeof(cb.moonColor));
+    // #3028 天体盘视直径 (度, 面板滑条/滚轮悬停缩放): 耀斑 GGX 主瓣与天体角
+    // 尺寸卷积 — 拖动日盘大小/浑浊度/时刻时海面耀斑实时同步变化
+    cb.sunDiskDeg = p.sunDiskSize;
+    cb.moonDiskDeg = p.moonDiskSize;
     cb.edgeFade = p.edgeFadeWater;   // #10112: 水面线框独立边缘融合
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;

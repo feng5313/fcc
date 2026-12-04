@@ -482,7 +482,7 @@ void waterSection() {
     clampWaveCoupling();
     sliderF(_("波峰陡度"), &p.waveChoppy, 0.0f, 2.0f);
     sliderF(_("细节波"), &p.waveDetail, 0.0f, 2.0f);
-    sliderF(_("波速"), &p.waveSpeed, 0.0f, 3.0f);   // 0=波形冻结(输运保留)
+    sliderF(_("波速"), &p.waveSpeed, 0.0f, 3.0f);   // 0=最缓(地板0.05, 仍缓慢动态 #3028)
     // #2209 风主令: 水流平流叠加 — 波场/泡沫/细节波整体沿流向输运
     // (0=无流, 观感与既有海洋完全一致)
     // #2293 风主令: 主波涌向同水流方向 (FFT谱主向/Gerstner回退/浮叶漂移)

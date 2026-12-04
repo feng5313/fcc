@@ -44,6 +44,8 @@ cbuffer CB : register(b0) {
     float4 r24;  // #2209: xy=流速向量(m/s 世界xz); zw=#10288 涟漪HF累计平流
                  // 偏移(HF UV — 消费端 -offset 采样/注入端 +offset 回写=零扩散)
     float4 r25;  // #2218 v5: x=级联0水平位移增益, y=级联1 (choppy滑条物理场)
+    float4 r26;  // #3028 x=太阳视直径(度 sunDiskSize), y=月亮视直径(度 moonDiskSize),
+                 // zw=保留 — 耀斑瓣宽与天体盘角尺寸卷积
 };
 #define cloudCover  r13.w
 #define flashI      r14.x
@@ -114,6 +116,8 @@ cbuffer CB : register(b0) {
 // (水体质量输运与波动画钟解耦: waveSpeed 只缩放谱相速传播, 不缩放输运,
 // 与涟漪HF平流/浮叶漂移三方同速一致)。
 #define flowOff      (r23.zw)
+#define sunDiskDeg   r26.x   // #3028 太阳视直径 (度; 面板/滚轮缩放, 默认1.35)
+#define moonDiskDeg  r26.y   // #3028 月亮视直径 (度, 默认1.24)
 
 // #2564: 主RT场景采样解码 — LDR: 存储值=显示域 → pow2.2 (现行为原样);
 // HDR: 已线性光 → 原样直出 (粒子纹理 pov 仍为 8bit 显示域, 解码保留)
@@ -188,7 +192,7 @@ WaveSum gerstnerWaves(float2 xz, float dist) {
     int n = (int)clamp(waveLayers, 2.0, 10.0);
     float windAng = atan2(windXZ.y, windXZ.x);
     float L0 = max(waveLength, 1.0);
-    float t = time * waveSpeed;
+    float t = time * max(waveSpeed, 0.05);   // 波速地板: 0 仍缓慢动态 (与 FFT 端同口径)
     const float DEPTH = 6.0;                          // 水深 m (dx11_ripples 同值)
     float kp = 2.0 * SKY_PI / L0;
     float wp = sqrt(G_ACC * kp * tanh(kp * DEPTH));   // 峰频率 (谱峰固定在 L0)
@@ -443,6 +447,30 @@ float ggxSpec(float3 n, float3 v, float3 l, float rough) {
     return d * gv * gl * saturate(ndl);
 }
 
+// #3028 有限角光源瓣宽展宽: 天体盘视半径 θ 与波面法线分布卷积 — 镜面反射中
+// L 偏移 δ 使半程向量偏移 ≈δ/2, 故等效粗糙展宽 = tan(θ/2)/2 (与 rough 同域)。
+// 默认日盘 1.35° → 0.0059 (对 rough≥0.15 无感, 零回归); 30° → 0.134 (斑面大幅
+// 扩散、峰值随 GGX 归一化自动降低 = 能量守恒)。
+float bodySpread(float diskDeg) {
+    float rHalf = radians(max(diskDeg, 0.0)) * 0.5;         // 视半径
+    return tan(min(rHalf, radians(30.0))) * 0.5;
+}
+// 气溶胶前向散射 aureole 附加展宽: τM_eff(0→0.645) → 0→tan4°≈0.07
+// (浑浊度↑ → 耀斑扩散成柔光带而非锐利碎点)
+float hazeSpread() {
+    return tan(radians(4.0) * saturate(skTauAerosolEff(turbidity) / 0.645));
+}
+
+// 直射太阳可见度闸 (#3028 风主令#15358): 高浑浊或密云完全遮蔽太阳 → 耀斑归零。
+// 气溶胶直射消光 exp(-τM·6·am) (τM=0.030·turb^1.3; turb0=纯瑞利 → 恒1 零回归) ×
+// 云层遮蔽 (覆盖率×密度: cov1/dens1→0, 默认 cov0.16/dens0.8→0.82 微减)。
+float sunBeamVis() {
+    float am = min(skAirMass(max(sunDir.y, 0.02)), 6.5);
+    float haze = exp(-skTauAerosol(turbidity) * 6.0 * am);
+    float cv = saturate(cloudCover * (0.30 + 0.70 * cloudDens));
+    return haze * saturate(1.0 - pow(cv, 1.5) * 1.4);
+}
+
 // 世界点 → 图片UV (虚拟相机逆投影: skImageUVToRay 的反向, SSR 用)
 // #10150二轮: v 锚点= oceanHorizon (水面mask顶缘) 与射线构建一致 —
 // 不受天气天际线限制 (天池/人工水面 mask 可位于天际线上方)。
@@ -668,6 +696,14 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     refrCol *= lerp(1.0, lerp(1.0, cloudOcc, 0.55), saturate(cloudShadow))
              * lerp(1.0, saturate(depthAbs) * 0.75 + 0.25, saturate(cloudShadow));
 
+    // ── 直射太阳视色 (#3028) ── sunColor 是 CPU 端灰度强度 (weather_system:
+    // 「各 shader 按需自行乘 skSunTransmit」), 旧式海洋直乘灰度 → 晨昏橙色太阳
+    // 下耀斑/波峰透光仍白色。现与天空日盘同链: 透射色相 + 晨昏橙红 ramp +
+    // 浑浊消光 (方位/高度/浊度/盘径全实时, CB 每帧上传); beamVis = 遮蔽闸,
+    // 高浑浊或密云完全遮住太阳时直射项整体归零 (#15358)。
+    float beamVis = sunBeamVis();
+    float3 sunRGB = skSunViewRGB(sunColor, sunDir.y, turbidity) * beamVis;
+
     // ── Atlas SSS 透光 ──
     {
         float occlS = cloudOcc;
@@ -676,7 +712,7 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
                    * pow(0.5 - 0.5 * dot(sunDir, n), 3.0);
         float sssNear = 0.5 * cosV * cosV;
         refrCol += lerp(shallowCol, shallowCol * float3(0.90, 1.15, 0.85), 0.60)
-                 * (sssH + sssNear * 0.30) * sunColor * occlS * clarity
+                 * (sssH + sssNear * 0.30) * sunRGB * occlS * clarity
                  * smoothstep(-0.04, 0.03, sunDir.y) * 0.90;
     }
 
@@ -684,18 +720,25 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     float F = 0.05 + 0.45 * pow(1.0 - cosV, 5.0);
     F = saturate(F * reflStr * 0.95);
 
-    // ── GGX 太阳/月亮耀斑 ──
+    // ── GGX 太阳/月亮耀斑 (#3028: 色相/亮度/瓣宽实时跟随日面) ──
     float occl = cloudOcc;
     float3 nSpec = normalize(float3(n.x - rip.x * 0.35, 1.0,
                                     n.z - rip.y * 0.35));
     float rough = lerp(0.15, 0.33, 1.0 - distFade);
-    float3 spec = sunColor * ggxSpec(nSpec, V, sunDir, rough) * sunGlitter * 0.3
-                * smoothstep(-0.04, 0.03, sunDir.y) * occl;
+    // 瓣宽 = 波面粗糙 + 日盘视半径卷积 + 气溶胶 aureole (日盘越大/雾越浓 →
+    // 斑面越宽、峰值越低; GGX 归一化自带能量守恒)
+    float spread = bodySpread(sunDiskDeg) + hazeSpread();
+    float3 spec = sunRGB * ggxSpec(nSpec, V, sunDir,
+                                   sqrt(rough * rough + spread * spread))
+                * sunGlitter * 0.3 * smoothstep(-0.04, 0.03, sunDir.y) * occl;
     // (#2804) uniform分支: moonI近零(白天)时GGX整链跳过 — 乘积≤0.00066×
     // moonColor 在8bit输出不可见, 跳过数学等价; CB uniform全warp一致零发散
-    if (moonI > 0.003)
-        spec += moonColor * moonI * ggxSpec(nSpec, V, moonDir, rough + 0.05)
+    if (moonI > 0.003) {
+        float rm = rough + 0.05;
+        spec += moonColor * moonI * ggxSpec(nSpec, V, moonDir,
+              sqrt(rm * rm + bodySpread(moonDiskDeg) * bodySpread(moonDiskDeg)))
               * sunGlitter * 0.22 * occl;
+    }
     spec = min(spec, float3(5.5, 5.5, 5.5));
 
     // ── 泡沫 (worley Gerstner回退 / FFT Jacobian 场 + fbm边缘破碎) ──

@@ -16,6 +16,12 @@ struct ID3D11PixelShader;
 
 namespace dx11ocean {
 
+// CBOcean 字节数唯一权威 (dx11_ocean.cpp CBOcean 定义 + static_assert 校验;
+// dx11_ocean_grid 独立 CB 与布局门控消费) — CB 扩容必须三处同步,
+// 否则 grid pass 布局门控早退 = 海洋整块不绘制 (#3028 r26 432B)。
+constexpr size_t kCBOceanBytes = 432;
+constexpr int kCBOceanFloats = kCBOceanBytes / 4;
+
 // #2180 崩溃根修推广: bg 线程只产 blob (零设备调用), Create 收归主线程
 struct ShaderBuild {
     ID3DBlob* vs = nullptr;
@@ -96,8 +102,8 @@ struct BurstStatus {
 };
 BurstStatus burstStatus();
 
-/// #2218 最近一帧 CBOcean 真实字节快照 (104 floats; 海洋未跑全零)
-void cbSnapshot(float out[104]);
+/// #2218 最近一帧 CBOcean 真实字节快照 (108 floats / 432B; 海洋未跑全零)
+void cbSnapshot(float out[108]);
 
 void shutdown();
 

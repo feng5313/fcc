@@ -637,7 +637,10 @@ void frameUpdate(bool enabled) {
     for (int c = 0; c < kCascades; ++c) {
         float step = (std::min)(s_c[c].acc, 0.1f);
         if (step <= 0.0f) continue;
-        s_c[c].time += step * p.waveSpeed;
+        // 波速地板 0.05 (风主令#15352轮): waveSpeed=0 不再完全冻结波形 —
+        // 与 2D水波链同源口径 (dx11_ripples s_waveSpeed=max(0.01,..)/交互波
+        // c0=max(waveSpeed,0.05)), 海洋保持缓慢动态而非死水。
+        s_c[c].time += step * (std::max)(p.waveSpeed, 0.05f);
         updateCascade(c, step);
         s_c[c].acc = 0.0f;
     }

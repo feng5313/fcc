@@ -1754,8 +1754,8 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
                            st.cloudWindZ * st.cloudWindZ);
         float foX = 0.0f, foZ = 0.0f;
         dx11ocean::flowOffset(foX, foZ);   // #2218 r23.zw 积分偏移
-        float cb104[104];
-        dx11ocean::cbSnapshot(cb104);      // #2218 CB 真实字节直读
+        float cb108[108];
+        dx11ocean::cbSnapshot(cb108);      // #2218 CB 真实字节直读
         out["ok"] = true;
         out["oceanEnabled"] = p.oceanEnabled;
         out["oceanWireframe"] = p.oceanWireframe;
@@ -1763,8 +1763,8 @@ static bool rpcOcean(const char* op, const nlohmann::json& args,
         out["oceanHorizon"] = dx11ocean::oceanHorizonV();
         {
             nlohmann::json cb = nlohmann::json::array();
-            for (int i = 0; i < 104; ++i) cb.push_back(cb104[i]);
-            out["cb104"] = std::move(cb);   // r0~r25 (416B, 行主序×4)
+            for (int i = 0; i < 108; ++i) cb.push_back(cb108[i]);
+            out["cb108"] = std::move(cb);   // r0~r26 (432B, 行主序×4)
         }
         out["params"] = nlohmann::json::parse(
             weather::paramsToJsonString(p), nullptr, false);

@@ -9,6 +9,7 @@
 // ============================================================================
 
 #include "dx11_ocean_grid.h"
+#include "dx11_ocean.h"        // kCBOceanBytes/kCBOceanFloats (CB 布局同源权威)
 #include "dx11_context.h"
 #include "adaptive_quality.h"   // #10186 aq::Mode 特效分级
 #include "shader_manager.h"
@@ -223,7 +224,7 @@ bool ensureStates() {
         d.Usage = D3D11_USAGE_DYNAMIC;
         d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        d.ByteWidth = 416;    // CBOcean r0~r25 (dx11_ocean static_assert; #2218 +r25水平增益)
+        d.ByteWidth = (UINT)dx11ocean::kCBOceanBytes;   // CBOcean r0~r26 (dx11_ocean static_assert 同源)
         if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &s_cb)))
             return false;
     }
@@ -645,7 +646,7 @@ void draw(const DrawCtx& ctx) {
     if (!ready() || !g_dx11.context) return;
     if (s_noDraw) return;   // #2180 二分诊断: 编译/状态照常, 仅跳过 draw
     if (ctx.w < 1 || ctx.h < 1 || !ctx.dispSrv) return;
-    if (!ctx.cbData || ctx.cbSize != 416) return;   // CBOcean 布局一致性 (r0~r25, #2218 +r25)
+    if (!ctx.cbData || ctx.cbSize != dx11ocean::kCBOceanBytes) return;   // CBOcean 布局一致性
     if (!ensureDepth(ctx.w, ctx.h)) return;
 
     // PS t0~t13 + s0~s2 进入时保存, 退出恢复 (#9656十六轮纪律: pass 不得
@@ -695,7 +696,7 @@ void draw(const DrawCtx& ctx) {
     // FCC_GRID_DEBUG: r21.y=1 正交取证 / =2 scrUV 取证
     // (r21.y=ohPad[0]真保留位恒0; 勿用 r22.w=gridRadius / r20.w=morphPhase
     // — 两者运行期恒>0.5 会劫持正常渲染, 均已踩坑实锤)
-    float cbLocal[104];  // 416B = 26×float4 (CBOcean r0~r25, #2218 +r25)
+    float cbLocal[dx11ocean::kCBOceanFloats];   // CBOcean 字节域 (r0~r26)
     const void* cbSrc = ctx.cbData;
     if (s_debugProj > 0.5f && ctx.cbSize == sizeof(cbLocal)) {
         memcpy(cbLocal, ctx.cbData, sizeof(cbLocal));
@@ -773,7 +774,7 @@ void draw(const DrawCtx& ctx) {
         // wireOn(r18.w)=1 → PS 线框分支 (青色+远距淡出); RS=WIREFRAME
         // 只画三角边; 深度只读 (实体pass深度上遮挡测试, 不污染)
         if (ctx.wireframe && !s_noDepth) {
-            float wireCb[104];  // 416B = 26×float4 (CBOcean r0~r25, #2218 +r25)
+            float wireCb[dx11ocean::kCBOceanFloats];   // CBOcean 字节域 (r0~r26)
             memcpy(wireCb, cbSrc, ctx.cbSize);
             wireCb[18 * 4 + 3] = 1.0f;   // r18.w = wireOn
             static bool s_wireLogged = false;
