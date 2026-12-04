@@ -2605,8 +2605,11 @@ static void keybindCCallback(const char* actionId, void* /*userdata*/) {
     g_taskQueueCV.notify_one();
 }
 
-// register_keybind(action_id, label, category, default_key, default_mods, display, handler_fn)
+// register_keybind(action_id, label, category, default_key, default_mods, display, handler_fn [, input_type])
 // Registers a keybind action with default binding. When triggered, handler_fn() is called on worker thread.
+// input_type (#3049 序3 通用输入方式): 0=键盘(默认) 1=鼠标键 2=滚轮 3=鼠标手势
+// 4=手写笔 5=触摸 6=手柄; key 语义随类型(键盘=GLFW码/鼠标键=索引/滚轮=±1/
+// 手势=(手势码<<3)|鼠标键索引)。
 static int l_register_keybind(lua_State* L) {
     if (!g_host || !g_host->keybind_register_action) {
         luaLog("[Lua] keybind_register_action not available");
@@ -2620,6 +2623,10 @@ static int l_register_keybind(lua_State* L) {
     int default_mods = (int)luaL_optinteger(L, 5, 0);
     const char* display = luaL_optstring(L, 6, "");
     luaL_checktype(L, 7, LUA_TFUNCTION);
+    int input_type = (int)luaL_optinteger(L, 8, 0);
+    // luaL_ref 弹出栈顶元素: 必须显式把 handler(参数7)压栈再 ref,
+    // 否则传入 input_type(参数8)时 ref 到的是数字 → "attempt to call a number value"
+    lua_pushvalue(L, 7);
     int handlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
     // Store handler ref
@@ -2629,12 +2636,12 @@ static int l_register_keybind(lua_State* L) {
     // Register with host
     g_host->keybind_register_action(action_id, label, category, keybindCCallback, nullptr);
 
-    // Register default binding (keyboard=0, key, mods, display)
+    // Register default binding (type, key, mods, display)
     if (default_key > 0 && g_host->keybind_register_binding) {
-        g_host->keybind_register_binding(action_id, 0 /*keyboard*/, default_key, default_mods, display);
+        g_host->keybind_register_binding(action_id, input_type, default_key, default_mods, display);
     }
 
-    luaLog("[Lua] Registered keybind: %s (key=%d mods=%d)", action_id, default_key, default_mods);
+    luaLog("[Lua] Registered keybind: %s (type=%d key=%d mods=%d)", action_id, input_type, default_key, default_mods);
     lua_pushboolean(L, 1);
     return 1;
 }

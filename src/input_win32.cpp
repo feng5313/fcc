@@ -103,7 +103,10 @@ void onFocusChanged(bool focused) {
     // 失焦: 全部电平归零(不造边沿语义事件以外的残留), 防跨窗口幽灵按住态
     for (int vk : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2})
       if (mouseDown(vk)) internal::noteMouseButton(vk, false, cursorX(), cursorY(), now, false);
+    internal::clearKeyLevels();  // 键盘同样归零(WM_KEYUP失焦后可能不到达)
+    return;
   }
+  internal::syncKeyboardLevels(now);  // 获焦: 同步系统电平(不造边沿)
 }
 
 void reportPointer(Device dev, bool down, uint32_t id, float x, float y,

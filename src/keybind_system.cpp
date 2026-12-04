@@ -876,12 +876,30 @@ std::string KeyBindSystem::formatBinding(const KeyBinding &b) {
     s += "Shift+";
   if (b.modifiers & BIND_MOD_ALT)
     s += "Alt+";
+  // 拉丁语系各成分之间要空格, 中文直接连读("左键双击")
+  const char *sep =
+      I18n::instance().currentLanguageCode().compare(0, 2, "zh") == 0 ? "" : " ";
   if (b.inputType == BindInputType::Keyboard) {
     s += keyName(b.key);
   } else if (b.inputType == BindInputType::Mouse) {
     s += mouseButtonName(b.key);
   } else if (b.inputType == BindInputType::Wheel) {
     s += (b.key == FCC_WHEEL_UP) ? _("滚轮上") : _("滚轮下");
+  } else if (b.inputType == BindInputType::Gesture) {
+    s += mouseButtonName(FCC_GESTURE_BTN(b.key));
+    s += sep;
+    s += gestureName(FCC_GESTURE_OF(b.key));
+  } else if (b.inputType == BindInputType::Pen ||
+             b.inputType == BindInputType::Touch) {
+    s += inputTypeName(b.inputType);
+    s += sep;
+    s += gestureName(FCC_GESTURE_OF(b.key));
+  } else if (b.inputType == BindInputType::Gamepad) {
+    s += inputTypeName(b.inputType);
+    s += sep;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", b.key);
+    s += buf;
   }
   return s;
 }
@@ -998,6 +1016,10 @@ const char *KeyBindSystem::mouseButtonName(int button) {
     return _("右键");
   case 2:
     return _("中键");
+  case 3:
+    return _("侧键1");
+  case 4:
+    return _("侧键2");
   default:
     return "?";
   }
@@ -1010,7 +1032,47 @@ int KeyBindSystem::parseMouseButton(const std::string &name) {
     return 1;
   if (name == "中键" || name == "MMB" || name == "Middle")
     return 2;
+  if (name == "X1" || name == "Side1")
+    return 3;
+  if (name == "X2" || name == "Side2")
+    return 4;
   return -1;
+}
+
+const char *KeyBindSystem::gestureName(int gestureCode) {
+  switch (gestureCode) {
+  case FCC_GESTURE_CLICK:
+    return _("点击");
+  case FCC_GESTURE_DOUBLECLICK:
+    return _("双击");
+  case FCC_GESTURE_LONGPRESS:
+    return _("长按");
+  case FCC_GESTURE_DRAG:
+    return _("拖动");
+  default:
+    return "?";
+  }
+}
+
+const char *KeyBindSystem::inputTypeName(BindInputType t) {
+  switch (t) {
+  case BindInputType::Keyboard:
+    return _("键盘");
+  case BindInputType::Mouse:
+    return _("鼠标键");
+  case BindInputType::Wheel:
+    return _("滚轮");
+  case BindInputType::Gesture:
+    return _("鼠标手势");
+  case BindInputType::Pen:
+    return _("手写笔");
+  case BindInputType::Touch:
+    return _("触摸");
+  case BindInputType::Gamepad:
+    return _("手柄");
+  default:
+    return "?";
+  }
 }
 
 std::string KeyBindSystem::modifierString(int mods) {
@@ -1095,6 +1157,13 @@ void KeyBindSystem::onCaptureInput(BindInputType type, int key, int modifiers) {
 void KeyBindSystem::renderTab() {
   // 内层滚动区域（内容超出时自动显示滚动条）
   ImGui::BeginChild("##keybind_scroll", ImVec2(0, 0), false);
+
+  // (#3049 序3, #15416) 通用输入方式：捕获接受键盘/鼠标键/滚轮/鼠标手势/
+  // 手写笔/触摸(手柄与传感器为预留接口)。点「添加」后按下或做出手势即绑定；
+  // UI面板上的点击不参与捕获(那是操作控件本身)。
+  ImGui::TextWrapped("%s", _("捕获输入方式：键盘按键 / 鼠标键 / 滚轮 / "
+                             "点击·双击·长按·拖动等手势（面板上的点击不计）"));
+  ImGui::Spacing();
 
   float contentW = ImGui::GetWindowContentRegionMax().x -
                    ImGui::GetWindowContentRegionMin().x;

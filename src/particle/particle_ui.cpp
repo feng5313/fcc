@@ -2,6 +2,7 @@
 // particle_ui.cpp — 粒子系统演示场景实现
 // ============================================================================
 #include "particle_ui.h"
+#include "../input_core.h"  // (#3049) 统一事件系统: 左键电平单一真值(替代异步按键兜底)
 #include "adaptive_quality.h" // (#2361) particlePoolCap: 池容量按特效档位
 #include "color_popup.h"   // ColorPopupButton4
 #include "config.h"        // g_config
@@ -2821,7 +2822,7 @@ void ParticleUI::updateAndRender(float dt) {
     // #10885: msmp.leftDown=图片域语义(物理按下+光标处顶层=本窗口+非UI面板hover) —
     // UI面板上长按滑条/其它程序按住左键不再误触发驱散模式长按转吸引(夺食)
     bool lmbDown = env.mouseInside && (msmp.valid ? msmp.leftDown
-                                                  : ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0));
+                                                  : inputcore::mouseDown(VK_LBUTTON));
     // cooldown计时器(左键散开后10秒内不被吸引)
     static float attractCooldown_ = 0.0f;
     static float lmbHoldTime_ = 0.0f;
@@ -7536,7 +7537,7 @@ bool ParticleUI::renderFsToPixels(unsigned char *pixelBuffer, int w, int h,
     bool lmbDown =
         env.mouseInside &&
         (msmp.valid ? msmp.leftDown
-                    : ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0));
+                    : inputcore::mouseDown(VK_LBUTTON));
     // 左键按下点(raw屏幕像素) — 长按规则要求按下抬起期间鼠标未移动
     // (与input_handler右键长按/主系统同规则)
     if (lmbDown && !fsMouse_.lmbWasDown) {

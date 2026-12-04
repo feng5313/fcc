@@ -5,6 +5,7 @@
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "music_control_panel.h"
+#include "input_core.h"  // (#3049) 统一事件系统: 鼠标键电平单一真值
 #include "video_control_panel.h"   // (#2945) mediaPanelLayerAgainstFilmstrip
 #include "viewer.h"
 #include "config.h"
@@ -696,7 +697,7 @@ bool renderMusicControlPanel() {
     // 全屏模式下始终自动隐藏，忽略配置
     bool shouldShow;
     if (v.musicFullscreen || g_config.musicPanelAutoHide) {
-        bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        bool lmbDown = inputcore::mouseDown(VK_LBUTTON);  // (#3049) 统一核心电平
         shouldShow = mouseInTrig && !lmbDown;
     } else {
         shouldShow = true; // 默认始终显示

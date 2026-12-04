@@ -36,7 +36,8 @@
 #include "../platform_time.h"    // platformGetTime (#2655 FAILED日志节流)
 #include "../adaptive_quality.h"  // #2669 aq::effectiveMode(烟雾体积云分辨率/步数分级)
 #include "../dx11_sky.h"          // #2669 noise3DSrvLazy/noise3DSampler(云噪声3D桥接)
-#include <windows.h>             // #12635-2 GetAsyncKeyState(烟雾交互Shift反转, 云交互#2663同源)
+#include <windows.h>             // VK_SHIFT(烟雾交互Shift反转, 云交互#2663同源)
+#include "particle/../input_core.h"  // (#3049) 统一事件系统: Shift电平单一真值
 #include "../scene_snapshot.h"   // (#2563) lightScene 快照改共享场景快照服务 /*[S1#2563]*/
 #include "../main_dispatch.h"    // fcc::mainThreadPost(#2343 kick后台编译换装)
 #include "../softbody_render.h" // getDeformFieldForPostFX (#2191 光心布料跟随)
@@ -2762,7 +2763,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 风: xy=全局风吹场平流(风主#12708令: 必须计算风力效果; v系y向上与
         // env_.globalWind同系) z=升腾(vfxC烟组0~10→0~80px/s)
         float bk = std::clamp(smokeBrushK_, -1.0f, 1.0f);
-        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) bk = -bk * 2.0f;   // Shift=驱散加倍(云交互#2663二十三轮同款)
+        if (inputcore::keyDown(VK_SHIFT)) bk = -bk * 2.0f;   // (#3049) Shift=驱散加倍(统一核心Shift态)
         // (#12902七⑥风主令)烟雾场平流=**恒定风only**(间歇风脉动=烟体拉扯
         // 漂移+边界堆积根因; 声浪同不进 — 涟漪#2518R3同语义先例):
         // getBreezeSteadyForce*=纯恒定分量(s_steady, 不含阵风sine包络),

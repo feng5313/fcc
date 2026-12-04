@@ -350,17 +350,24 @@ static int glfwToVkKey(int glfwKey) {
   return glfwKey;
 }
 
+// (#3049) 统一输入模块读取封装 — 全部键鼠状态改取自 input_core(消息驱动真值+
+// 电平对账兜底)。各处不再直接 GetAsyncKeyState/GetCursorPos: 旧逐帧轮询在
+// 同帧内 DOWN+UP 或休眠期丢边沿(点击丢失类bug根因), 且各源时刻不一致。
+static bool inBtn(int vk) { return inputcore::mouseDown(vk); }
+static bool inKey(int vk) { return inputcore::keyDown(vk); }
+static bool inCursor(POINT *p) {
+  if (!p) return false;
+  inputcore::cursor(p);
+  return true;
+}
+
 // Get current modifier flags (event-driven state)
 static int getCurrentMods() {
-  int mods = 0;
-  if (inputKeyDown(VK_CONTROL))
-    mods |= BIND_MOD_CTRL;
-  if (inputKeyDown(VK_SHIFT))
-    mods |= BIND_MOD_SHIFT;
-  if (inputKeyDown(VK_MENU))
-    mods |= BIND_MOD_ALT;
-  return mods;
+  return (int)inputcore::mods();  // (#3049) 修饰键单一真值(核心消息态∪异步电平)
 }
+
+// (#3049 序3) 通用输入方式绑定注册(定义在 mouseOnAnyUiWindow 之后, 需其判定)
+static void inputRegisterGeneralBind();
 
 void inputEnsureVkMap() {
   static bool once = false;
@@ -369,6 +376,7 @@ void inputEnsureVkMap() {
   once = true;
   for (int i = 0; i < g_vkToGlfwCount; i++)
     inputRegisterVkGlfw(g_vkToGlfw[i].vk, g_vkToGlfw[i].glfw);
+  inputRegisterGeneralBind();  // (#3049 序3) 通用输入方式绑定(手势/笔/触摸/手柄)
 }
 
 // ============================================================================
@@ -456,6 +464,73 @@ static bool mouseOnAnyUiWindow(const POINT &p) {
 bool anyPanelOrPopupOpen() {
   if (g_contextMenuTriggered) return true;
   return anyPanelWindowOpen();
+}
+
+// ============================================================================
+// (#3049 序3, 风主令#15416) 通用输入方式自定义 — input_core 语义手势事件驱动
+// ============================================================================
+// keybind 新增 Gesture/Pen/Touch/Gamepad 输入类型(#15416「扩展为通用输入方式」):
+// 点击/双击/长按/拖动按事件归属设备(物理鼠标→Gesture; pointer_input 触摸/笔合成
+// 消息按 dwExtraInfo tag 归因→Touch/Pen; 注入→Gesture; 手柄 provider→Gamepad)
+// 映射到绑定并投递动作。原有键盘(processKeyboard)/鼠标键/滚轮分发路径零改动,
+// 已存 fcc.json 绑定(type 0/1/2)行为完全不变 → 可用性保持。
+static BindInputType bindTypeForDevice(inputcore::Device d) {
+  switch (d) {
+    case inputcore::Device::Pen:
+      return BindInputType::Pen;
+    case inputcore::Device::Touch:
+    case inputcore::Device::Touchpad:
+      return BindInputType::Touch;
+    case inputcore::Device::Gamepad:
+      return BindInputType::Gamepad;
+    default:
+      return BindInputType::Gesture;  // Mouse / Virtual(程序化注入)
+  }
+}
+
+static bool generalBindSubscriber(const inputcore::Event &ev) {
+  BindInputType type = bindTypeForDevice(ev.device);
+  int code = -1;
+  switch (ev.type) {
+    case inputcore::EvType::Click:
+      code = FCC_GESTURE_KEY(FCC_GESTURE_CLICK, inputcore::buttonIndex(ev.code));
+      break;
+    case inputcore::EvType::DoubleClick:
+      code = FCC_GESTURE_KEY(FCC_GESTURE_DOUBLECLICK, inputcore::buttonIndex(ev.code));
+      break;
+    case inputcore::EvType::LongPressBegin:
+      code = FCC_GESTURE_KEY(FCC_GESTURE_LONGPRESS, inputcore::buttonIndex(ev.code));
+      break;
+    case inputcore::EvType::DragBegin:
+      code = FCC_GESTURE_KEY(FCC_GESTURE_DRAG, inputcore::buttonIndex(ev.code));
+      break;
+    case inputcore::EvType::KeyDown:  // 手柄: provider 上报的按键按下(预留接口)
+      if (ev.device != inputcore::Device::Gamepad) return false;
+      code = ev.code;
+      break;
+    default:
+      return false;  // 原子/时序事件不参与绑定
+  }
+  if (code < 0) return false;
+
+  const int mods = (int)ev.mods;
+  if (keybinds().isCapturing()) {
+    // UI 面板/弹窗上的手势属于操作控件(点「添加」「取消」), 不参与捕获
+    POINT p;
+    inCursor(&p);
+    if (type != BindInputType::Gamepad && mouseOnAnyUiWindow(p)) return false;
+    keybinds().onCaptureInput(type, code, mods);  // 内部含 settingsSave
+    return true;
+  }
+
+  auto actions = keybinds().findActions(type, code, mods);
+  for (const auto &act : actions)
+    queueUIAction(act);
+  return !actions.empty();
+}
+
+static void inputRegisterGeneralBind() {
+  inputcore::subscribe("keybind_general", generalBindSubscriber);
 }
 
 // ============================================================================
@@ -1405,7 +1480,7 @@ static void processRawInputImpl() {
           {
             int wheelMods = getCurrentMods();
             POINT wp;
-            GetCursorPos(&wp);
+            inCursor(&wp);
             if (plugins().broadcastInputEvent(5, delta, (int)wp.x, (int)wp.y,
                                               wheelMods))
               continue;
@@ -1416,9 +1491,9 @@ static void processRawInputImpl() {
           if (particles::g_particleUI &&
               particles::g_particleUI->isEmitIconDragging()) {
             bool panelOpen4Wheel = particles::g_particleUI->isPanelOpen();
-            bool lmbDown4Wheel = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            bool lmbDown4Wheel = inBtn(VK_LBUTTON);
             if (panelOpen4Wheel && lmbDown4Wheel && delta != 0) {
-              bool shiftDrag = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+              bool shiftDrag = inKey(VK_SHIFT);
               particles::g_particleUI->emitIconScroll(delta > 0 ? 1 : -1,
                                                       shiftDrag);
               continue;
@@ -1434,13 +1509,13 @@ static void processRawInputImpl() {
             float plW, ptW, prW, pbW;
             particles::g_particleUI->getPanelRect(plW, ptW, prW, pbW);
             POINT wpW;
-            if (GetCursorPos(&wpW) &&
+            if (inCursor(&wpW) &&
                 particles::g_particleUI->isPanelRectValid() && prW > plW &&
                 pbW > ptW && wpW.x >= (long)plW && wpW.x <= (long)prW &&
                 wpW.y >= (long)ptW && wpW.y <= (long)pbW)
               overPanelW = true;
-            if (!overPanelW && GetCursorPos(&wpW)) {
-              bool shiftW = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (!overPanelW && inCursor(&wpW)) {
+              bool shiftW = inKey(VK_SHIFT);
               if (particles::g_particleUI->emitIconHoverWheel(
                       delta > 0 ? 1 : -1, shiftW, (float)wpW.x, (float)wpW.y))
                 continue; // 消费: 不缩放图片/切图
@@ -1458,7 +1533,7 @@ static void processRawInputImpl() {
             continue;
           {
             POINT cp;
-            if (GetCursorPos(&cp)) {
+            if (inCursor(&cp)) {
               if (!fccIsPointInteractive(cp.x, cp.y))
                 continue;
               // 桌面壁纸模式：窗口 reparent 到 WorkerW，WindowFromPoint 返回桌面图标窗口
@@ -1479,7 +1554,7 @@ static void processRawInputImpl() {
           // 速退关闭(驻留)：鼠标不在图片区域内时，滚轮不处理
           if (g_viewer.residentMode) {
             POINT cp;
-            GetCursorPos(&cp);
+            inCursor(&cp);
             if (!g_viewer.isPointOnImage((float)cp.x, (float)cp.y))
               continue;
           }
@@ -1487,7 +1562,7 @@ static void processRawInputImpl() {
           // 鼠标在视频/音乐面板的弹出框上时，滚轮不处理（避免误触发缩放）
           {
             POINT cp;
-            GetCursorPos(&cp);
+            inCursor(&cp);
             if ((g_viewer.isVideo || g_viewer.isAnimatedGif)
                     ? isMouseOnVideoPopup((float)cp.x, (float)cp.y)
                 : g_viewer.isMusic
@@ -3477,7 +3552,7 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   // 释放当帧同步清 lmbWasDown/mouseWasOnImage: 防释放沿落入单击/移出图片
   // 速退判定(拖 toast 离开图片属正常操作, 不应切图/退出)。
   if (v.toastDragging) {
-    const bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const bool lmb = inBtn(VK_LBUTTON);
     // 挂起态(计时到但悬停/拖动中)同alive — 拖动可从挂起toast继续
     const bool alive = !v.toastText.empty() &&
                        (v.currentTime < v.toastHideTime || v.toastHoverHold);
@@ -3508,7 +3583,7 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   // 位置取统一采样器, 不依赖消息路由)。与 toast 不同: 释放不持久化锚点
   // (新 hover 提示重弹鼠标旁)。面板消失(hoverTipText 空)即中止拖动。
   if (v.hoverTipDragging) {
-    const bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const bool lmb = inBtn(VK_LBUTTON);
     const bool alive = !v.hoverTipText.empty() &&
                        (v.currentTime < v.hoverTipHideTime ||
                         v.hoverTipHoverHold);
@@ -3568,7 +3643,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       cursorPos.x >= (long)g_hoverTipRect.x1 && cursorPos.x <= (long)g_hoverTipRect.x2 &&
       cursorPos.y >= (long)g_hoverTipRect.y1 && cursorPos.y <= (long)g_hoverTipRect.y2;
   {
-    const bool lmbNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const bool lmbNow = inBtn(VK_LBUTTON);
     if (lmbNow && !v.lmbWasDown && onToastBox) {
       if (!v.toastDragging) {
         v.toastGrabDX = v.toastX - (float)cursorPos.x;
@@ -3606,7 +3681,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 实时更新发射位置(双向同步面板滑条+emitter), 按住期间抑制其他左键逻辑
   // (置于所有早退路径之前, 保证拖拽更新/释放沿任何路径都执行)
   if (particles::g_particleUI && particles::g_particleUI->isEmitIconDragging()) {
-    bool lmbDownNow0 = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool lmbDownNow0 = inBtn(VK_LBUTTON);
     if (lmbDownNow0 && particlePanelOpen) {
       particles::g_particleUI->emitIconDragTo((float)cursorPos.x,
                                               (float)cursorPos.y);
@@ -3682,10 +3757,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // 点击外部关闭设置窗口的逻辑已移至 renderSettingsWindow（ImGui渲染阶段）
     // 因为渲染阶段才有准确的设置窗口rect
     // 更新按键状态防止状态残留
-    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool lmbDownNow = inBtn(VK_LBUTTON);
     static bool s_settingsLmbWasDown = false;
     s_settingsLmbWasDown = lmbDownNow;
-    bool rmbDownNow = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    bool rmbDownNow = inBtn(VK_RBUTTON);
     static bool s_settingsRmbWasDown = false;
     s_settingsRmbWasDown = rmbDownNow;
     return;
@@ -3698,7 +3773,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                      isPointInCurvePhysicsWindow(px, py);
     if (overPanel) {
       v.isDragging = false; // 按住扫入窗口：终止冻结(出矩形重新按下不启动)
-      v.lmbWasDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      v.lmbWasDown = inBtn(VK_LBUTTON);
       v.mouseOnImage = false;
       return;
     }
@@ -3749,7 +3824,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
     if (mouseOverPopup) {
       // 同步LMB状态：松开时清除拖拽防止幽灵状态
-      bool lmbDownNow2 = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      bool lmbDownNow2 = inBtn(VK_LBUTTON);
       if (!lmbDownNow2) {
         v.isDragging = false;
         v.lmbWasDown = false;
@@ -3766,7 +3841,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // (文本框选/按钮/标题栏拖拽, 右键不触发图片右键菜单),
   // 窗口打开不再整体拦截: 窗口外的图片仍可正常拖拽/缩放/切图。
   if (hotreload::isPointOnWindow((float)cursorPos.x, (float)cursorPos.y)) {
-    bool lmbDownErr = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool lmbDownErr = inBtn(VK_LBUTTON);
     if (!lmbDownErr)
       v.isDragging = false;      // 松开时终止拖拽(按住期间冻结)
     v.lmbWasDown = lmbDownErr;   // 同步边沿: 窗口内按下→移出不得启动图片拖拽
@@ -3832,7 +3907,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   if (!mouseOnOurWindow && !v.isDragging) {
     // 同步鼠标按键状态，防止其他窗口遮挡期间积累幽灵状态
     // (不更新会导致回到fcc区域时误触发释放事件→单击/双击/全屏切换)
-    if (!((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0))
+    if (!(inBtn(VK_LBUTTON)))
       v.lmbWasDown = false;
     v.mouseOnImage = false;
     return;
@@ -3853,7 +3928,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                         cursorPos.y <= (long)g_infoBarHideBtn.y2;
     if (!onHideSwitch) {
       static bool s_lmbPressedOnBar = false;
-      bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      bool lmbDownNow = inBtn(VK_LBUTTON);
       if (lmbDownNow && !v.lmbWasDown)
         s_lmbPressedOnBar = true;
       if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnBar) {
@@ -3871,7 +3946,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 信息栏右上角"退出"按钮：左键点击退出程序
   // 拦截此区域的点击，不进入图片拖拽/单击逻辑
   {
-    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool lmbDownNow = inBtn(VK_LBUTTON);
     bool onCloseBtn = g_infoBarCloseBtn.valid &&
                       cursorPos.x >= (long)g_infoBarCloseBtn.x1 &&
                       cursorPos.x <= (long)g_infoBarCloseBtn.x2 &&
@@ -3918,7 +3993,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 与信息栏按钮同样的按下→释放同区域判定；矩形仅按钮实际显示时有效
   // （g_imgCornerXxxBtn.valid 由 renderFrame 按 s_imgCornerAlpha 更新）
   {
-    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool lmbDownNow = inBtn(VK_LBUTTON);
     bool onCloseBtn = g_imgCornerCloseBtn.valid &&
                       cursorPos.x >= (long)g_imgCornerCloseBtn.x1 &&
                       cursorPos.x <= (long)g_imgCornerCloseBtn.x2 &&
@@ -3966,7 +4041,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   // 信息栏可点击文字区域：滚轮模式 / 速退模式 / FPS模式
   // 检测点击（按下→释放在同一区域内），切换相应模式
   {
-    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    bool lmbDownNow = inBtn(VK_LBUTTON);
 
     auto checkClickRect = [&](const InfoBarClickRect& rect) -> bool {
       return rect.valid &&
@@ -4204,7 +4279,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
   // --- 右键交互: 线框可见→绘制曲线, 线框隐藏→戳刺+拖拽质点 ---
   // 编辑器模式: 面板区域内的右键不触发画布右键菜单/曲线绘制等
-  bool rmbDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+  bool rmbDown = inBtn(VK_RBUTTON);
   static bool s_rmbWasDown = false;
   static double s_rmbDownTime = 0;
   static double s_lastRmbClickTime = 0;
@@ -4566,7 +4641,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (s_rmbPlaceRotMoved ||
           std::abs(dxR) + std::abs(dyR) > g_config.dragThreshold) {
         s_rmbPlaceRotMoved = true;
-        bool fineR = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        bool fineR = inKey(VK_SHIFT);
         particles::g_particleUI->emitIconRotateBy(dxR, dyR, fineR);
         s_rmbPlaceRotLastX = (float)cursorPos.x;
         s_rmbPlaceRotLastY = (float)cursorPos.y;
@@ -5030,7 +5105,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     mouseOnPanel = true;
 
   // --- 贝塞尔曲线：左键拖拽控制点 ---
-  bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+  bool lmbDown = inBtn(VK_LBUTTON);
   static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
   static bool s_dragWholeCurve = false;
   // (#2855) 拖拽合并状态: 拖动锚点吸附到合并目标上持续停留
@@ -5661,7 +5736,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     static bool s_lastRmb = false;
     static float s_lastBcastX = -1e9f, s_lastBcastY = -1e9f;
     int mods = getCurrentMods();
-    bool mmbDown = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+    bool mmbDown = inBtn(VK_MBUTTON);
     if (lmbDown != s_lastLmb) {
       if (lmbDown) {
         s_lmbDownConsumedFS = plugins().broadcastInputEvent(

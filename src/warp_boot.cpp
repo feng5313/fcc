@@ -2,6 +2,7 @@
 // (#2345) WARP 首图先行呈现 — 实现见 warp_boot.h 头注释。
 // ============================================================================
 #include "warp_boot.h"
+#include "input_core.h"  // (#3049) 统一事件系统: Shift电平单一真值
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -1059,7 +1060,7 @@ bool pumpMessage(const MSG* msg) {
         // 消费(不dispatch): 滞留到主循环会被ImGui二次缩放(双倍)
         float d = (float)(short)HIWORD(msg->wParam);
         const bool shift = (LOWORD(msg->wParam) & MK_SHIFT) != 0 ||
-                           (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                           inputcore::keyDown(VK_SHIFT);  // (#3049) 统一核心Shift态
         const float baseFactor = powf(1.1f, d / 120.0f);
         {
             std::lock_guard<std::mutex> lk(s.pxMutex);

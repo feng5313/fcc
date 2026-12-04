@@ -9,6 +9,7 @@
 // ============================================================================
 
 #include "dx11_sky.h"
+#include "input_core.h"  // (#3049) 统一事件系统: Shift电平单一真值
 #include "dx11_context.h"
 #include "dx11_ocean.h"     // radLutSrv (#2795 ps_sky 天空辐射LUT查表)
 #include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex 双缓冲
@@ -2164,7 +2165,7 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // ×(-1.0) 仅反相 (生成↔驱散), 半径/幅度维持滑条原值 (旧 ×-2 的加倍撤销);
     // 松开恢复 — 只改生效值, 滑条/UI 显示不动; brush=0 时 Shift 仍为 0
     // (关闭语义不被修饰键翻转)
-    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) brush *= -1.0f;
+    if (inputcore::keyDown(VK_SHIFT)) brush *= -1.0f;  // (#3049) 统一核心Shift态
     // (#2873 风主令#14446⑤) 星空在显时云交互只允许**驱散**: 生成的云带会遮住
     // 星空不符现实。判据与 ps_sky starDayK 同源 (太阳仰角 <0.02rad≈1.1° 且
     // starIntensity>0 = 星空显示); 生成值置 0 = 笔刷不激活, 驱散 (brush<0) 保留。

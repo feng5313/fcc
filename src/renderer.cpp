@@ -1705,7 +1705,10 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
         POINT pt;
         extern bool fccDragCursorInject(POINT * pt);
         bool hasPt = fccDragCursorInject(&pt);
-        if (!hasPt) hasPt = GetCursorPos(&pt) != FALSE;
+        if (!hasPt) {
+          inputcore::cursor(&pt);  // (#3049) 统一光标真值(采样器同源)
+          hasPt = inputcore::cursorValid();
+        }
         if (hasPt) {
             float nx = v.dragOffX + (float)((double)pt.x - v.dragStartX);
             float ny = v.dragOffY + (float)((double)pt.y - v.dragStartY);

@@ -9,6 +9,8 @@
 
 #include "config.h"  // g_config.mouseFps
 #include "viewer.h"  // g_viewer.lastMouseX/Y（trackCursor 每渲染帧写入的单一原始源）
+#include "input_core.h"      // (#3049) 光标真值按采样步喂入统一事件核心
+#include "platform_time.h"   // (#3049) platformGetTime(事件时刻)
 
 #include <cmath>
 #ifdef _WIN32
@@ -64,6 +66,9 @@ void stepOnce(float dtStep) {
             // 间读 lastMouseX/Y 也能拿到本步最新位置(而非上一渲染帧的旧值)
             g_viewer.lastMouseX = rawX;
             g_viewer.lastMouseY = rawY;
+            // (#3049) 统一事件核心光标真值同源同频(鼠标键按住期间的位移/拖动
+            // 判定也按本采样步推进, 不再受渲染帧率钳制)
+            inputcore::internal::notePointerMove(rawX, rawY, platformGetTime(), false);
         } else
 #endif
         {
@@ -109,7 +114,7 @@ void init() {
 void update(double curTime) {
     // 统一按钮状态读取（替代水波/粒子各自 GetAsyncKeyState(VK_LBUTTON)）
 #ifdef _WIN32
-    g_state.leftDownRaw = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+    g_state.leftDownRaw = inputcore::mouseDown(VK_LBUTTON);  // (#3049) 统一核心电平(消息驱动)
     // 图片域语义(#10885): 物理按下 && 光标处顶层=本窗口 && 非UI面板hover —
     // 排除「UI面板上长按滑条」「其它程序按住左键(光标在本窗口图片显示域)」
     // 误触发驱散模式长按转吸引(夺食)。壁纸模式 trackCursor 喂 topIsClient=true

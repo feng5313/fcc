@@ -114,13 +114,7 @@ std::vector<AuxEntry> g_aux;
 
 std::vector<Event> g_ring;  // 最近事件环形(追加序, 尾部最新)
 
-uint32_t currentMods() {
-  uint32_t m = 0;
-  if (GetAsyncKeyState(VK_CONTROL) & 0x8000) m |= BIND_MOD_CTRL;
-  if (GetAsyncKeyState(VK_SHIFT) & 0x8000) m |= BIND_MOD_SHIFT;
-  if (GetAsyncKeyState(VK_MENU) & 0x8000) m |= BIND_MOD_ALT;
-  return m;
-}
+uint32_t currentMods() { return mods(); }  // 单一真值(消息态∪异步电平并集)
 
 int btnIndex(int vk) {
   for (size_t i = 0; i < kNumMouseBtn; i++)
@@ -322,7 +316,7 @@ void noteMouseButton(int vk, bool down, float x, float y, double now, bool injec
     b.downX = x; b.downY = y;
     b.x = x; b.y = y; b.lastX = x; b.lastY = y;
     b.maxDist = 0; b.longFired = false; b.inDrag = false;
-    g_devPresent[static_cast<size_t>(Device::Mouse)] = true;
+    g_devPresent[static_cast<size_t>(dev)] = true;
   } else {
     b.upT = now;
   }
@@ -354,6 +348,25 @@ void noteKeyPress(int vk, bool down, bool repeat, double now, bool injected) {
       ev.code = vk; ev.time = now; ev.mods = currentMods();
       dispatch(ev);
     }
+  }
+  // 左右修饰键折叠到通用VK(keybind/修饰判定只用 VK_CONTROL/SHIFT/MENU):
+  // 任一变体按下=通用按下; 全部变体松开=通用抬起。
+  int gen = 0, other1 = 0, other2 = 0;
+  if (vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_CONTROL) {
+    gen = VK_CONTROL; other1 = VK_LCONTROL; other2 = VK_RCONTROL;
+  } else if (vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_SHIFT) {
+    gen = VK_SHIFT; other1 = VK_LSHIFT; other2 = VK_RSHIFT;
+  } else if (vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU) {
+    gen = VK_MENU; other1 = VK_LMENU; other2 = VK_RMENU;
+  } else {
+    return;
+  }
+  KeyState &g = g_key[gen];
+  bool anyVariant = g_key[other1].down || g_key[other2].down || g_key[gen].down;
+  if (anyVariant && !g.down) {
+    g.down = true; g.downT = k.downT; g.holdFired = false; g.pendDown = true;
+  } else if (!anyVariant && g.down) {
+    g.down = false; g.upT = now; g.holdFired = false; g.pendUp = true;
   }
 }
 
@@ -428,6 +441,45 @@ bool isButtonInjected(int vk) {
   return i >= 0 && g_btn[i].injected;
 }
 
+void clearKeyLevels() {
+  // 失焦: 全部键电平归零(WM_KEYUP 在失焦/IME转译下可能永不到达, 残留会卡住
+  // keybind 分发与按住时长统计)
+  for (int vk = 0; vk < 256; vk++) {
+    KeyState &k = g_key[vk];
+    if (!k.down) continue;
+    k.down = false; k.holdFired = false; k.sawRepeat = false; k.pendUp = true;
+  }
+}
+
+void syncKeyboardLevels(double now) {
+  // 获焦: 用系统键盘状态校正电平, 不造边沿(别的窗口按住的键不该在本窗口
+  // 产生按下事件; 本窗口随后的真实 WM_KEYDOWN 照常造边沿)。修"跨窗按住→
+  // 失焦清零→获焦后 WM_KEYUP 到达时按下点缺失/残留卡键"。
+  BYTE st[256];
+  if (!GetKeyboardState(st)) return;
+  for (int vk = 0; vk < 256; vk++) {
+    bool down = (st[vk] & 0x80) != 0;
+    KeyState &k = g_key[vk];
+    if (down && !k.down) {
+      k.down = true; k.downT = now; k.sawRepeat = false; k.holdFired = false;
+    } else if (!down && k.down) {
+      k.down = false; k.upT = now; k.holdFired = false;
+    }
+    k.injected = false;  // 物理真值覆盖注入残留
+  }
+  // 通用修饰键按变体重算(GetKeyboardState 对 VK_SHIFT/CONTROL/MENU 只给切换态,
+  // 不可靠 — 折叠规则与 noteKeyPress 同源)
+  auto fold = [&](int gen, int lft, int rgt) {
+    KeyState &g = g_key[gen];
+    bool any = g_key[lft].down || g_key[rgt].down || g.down;
+    if (any && !g.down) { g.down = true; g.downT = now; g.holdFired = false; }
+    else if (!any && g.down) { g.down = false; g.upT = now; g.holdFired = false; }
+  };
+  fold(VK_CONTROL, VK_LCONTROL, VK_RCONTROL);
+  fold(VK_SHIFT, VK_LSHIFT, VK_RSHIFT);
+  fold(VK_MENU, VK_LMENU, VK_RMENU);
+}
+
 }  // namespace internal
 
 // ---- 帧驱动 ---------------------------------------------------------------
@@ -472,22 +524,24 @@ void frameBegin(double now) {
     b.dragBegan = b.dragUpdated = b.dragEnded = false;
     b.totalDx = 0; b.totalDy = 0;
 
+    // 手势事件统一带归属设备(触摸/笔合成消息按 tag 归因)与修饰键(keybind 匹配用)
     if (!b.down && b.fUp) {
       double hold = b.upT - b.downT;
       bool moved = b.maxDist > thr;
       if (b.longFired) {
         b.lpEnded = true;
-        Event ev; ev.type = EvType::LongPressEnd; ev.code = b.vk;
-        ev.x = b.x; ev.y = b.y; ev.time = b.upT; dispatch(ev);
+        Event ev; ev.type = EvType::LongPressEnd; ev.device = b.dev; ev.code = b.vk;
+        ev.x = b.x; ev.y = b.y; ev.time = b.upT; ev.mods = currentMods(); dispatch(ev);
       } else if (!moved && hold <= g_clickWindowSec) {
         b.click = true;
-        Event ev; ev.type = EvType::Click; ev.code = b.vk; ev.x = b.x; ev.y = b.y;
+        Event ev; ev.type = EvType::Click; ev.device = b.dev; ev.code = b.vk;
+        ev.x = b.x; ev.y = b.y;
         ev.time = b.upT; ev.mods = currentMods(); dispatch(ev);
         if (b.upT - b.lastClickT <= dblInterval()) {
           b.clickSeq++;
           b.dblClick = true;
-          Event d2; d2.type = EvType::DoubleClick; d2.code = b.vk; d2.x = b.x;
-          d2.y = b.y; d2.time = b.upT; d2.mods = currentMods(); dispatch(d2);
+          Event d2; d2.type = EvType::DoubleClick; d2.device = b.dev; d2.code = b.vk;
+          d2.x = b.x; d2.y = b.y; d2.time = b.upT; d2.mods = currentMods(); dispatch(d2);
         } else {
           b.clickSeq = 1;
         }
@@ -495,8 +549,10 @@ void frameBegin(double now) {
       } else if (moved && b.inDrag) {
         b.dragEnded = true;
         b.totalDx = b.x - b.downX; b.totalDy = b.y - b.downY;
-        Event ev; ev.type = EvType::DragEnd; ev.code = b.vk; ev.x = b.x; ev.y = b.y;
-        ev.dx = b.totalDx; ev.dy = b.totalDy; ev.time = b.upT; dispatch(ev);
+        Event ev; ev.type = EvType::DragEnd; ev.device = b.dev; ev.code = b.vk;
+        ev.x = b.x; ev.y = b.y;
+        ev.dx = b.totalDx; ev.dy = b.totalDy; ev.time = b.upT; ev.mods = currentMods();
+        dispatch(ev);
       }
       b.longFired = false; b.inDrag = false;
     } else if (b.down) {
@@ -506,14 +562,17 @@ void frameBegin(double now) {
         if (!b.inDrag) {
           b.inDrag = true; b.dragBegan = true;
           b.totalDx = b.x - b.downX; b.totalDy = b.y - b.downY;
-          Event ev; ev.type = EvType::DragBegin; ev.code = b.vk; ev.x = b.downX;
+          Event ev; ev.type = EvType::DragBegin; ev.device = b.dev; ev.code = b.vk;
+          ev.x = b.downX;
           ev.y = b.downY; ev.dx = b.totalDx; ev.dy = b.totalDy; ev.time = now;
-          dispatch(ev);
+          ev.mods = currentMods(); dispatch(ev);
         } else if (b.lastDx != 0.f || b.lastDy != 0.f) {
           b.dragUpdated = true;
           b.totalDx = b.x - b.downX; b.totalDy = b.y - b.downY;
-          Event ev; ev.type = EvType::DragUpdate; ev.code = b.vk; ev.x = b.x; ev.y = b.y;
-          ev.dx = b.lastDx; ev.dy = b.lastDy; ev.time = now; dispatch(ev);
+          Event ev; ev.type = EvType::DragUpdate; ev.device = b.dev; ev.code = b.vk;
+          ev.x = b.x; ev.y = b.y;
+          ev.dx = b.lastDx; ev.dy = b.lastDy; ev.time = now; ev.mods = currentMods();
+          dispatch(ev);
         }
       } else {
         // 未位移: 长按判定(时长取config: 右键用rmbHoldDuration, 其余同值域)
@@ -522,11 +581,12 @@ void frameBegin(double now) {
           b.lpActive = true;
           if (!b.longFired) {
             b.longFired = true; b.lpBegan = true;
-            Event ev; ev.type = EvType::LongPressBegin; ev.code = b.vk;
-            ev.x = b.downX; ev.y = b.downY; ev.time = now; dispatch(ev);
+            Event ev; ev.type = EvType::LongPressBegin; ev.device = b.dev; ev.code = b.vk;
+            ev.x = b.downX; ev.y = b.downY; ev.time = now; ev.mods = currentMods();
+            dispatch(ev);
           } else {
-            Event ev; ev.type = EvType::LongPressHold; ev.code = b.vk;
-            ev.x = b.x; ev.y = b.y; ev.time = now; dispatch(ev);
+            Event ev; ev.type = EvType::LongPressHold; ev.device = b.dev; ev.code = b.vk;
+            ev.x = b.x; ev.y = b.y; ev.time = now; ev.mods = currentMods(); dispatch(ev);
           }
         } else if (hold > g_config.longPressMaxDuration && b.longFired) {
           b.longFired = false; b.lpEnded = true;
@@ -547,7 +607,7 @@ void frameBegin(double now) {
       if (k.holdFired) {
         k.holdEnded = true;
         Event ev; ev.type = EvType::KeyHoldEnd; ev.code = vk; ev.time = k.upT;
-        dispatch(ev);
+        ev.mods = currentMods(); dispatch(ev);
       } else if (!k.sawRepeat && hold <= g_clickWindowSec) {
         k.tap = true;
         Event ev; ev.type = EvType::Tap; ev.code = vk; ev.time = k.upT;
@@ -606,6 +666,7 @@ void frameEnd() {
 
 // ---- 查询 -----------------------------------------------------------------
 bool mouseDown(int vk) { int i = btnIndex(vk); return i >= 0 && g_btn[i].down; }
+int buttonIndex(int vk) { return btnIndex(vk); }
 bool mousePressed(int vk) { int i = btnIndex(vk); return i >= 0 && g_btn[i].fDown; }
 bool mouseReleased(int vk) { int i = btnIndex(vk); return i >= 0 && g_btn[i].fUp; }
 bool mouseClicked(int vk) { int i = btnIndex(vk); return i >= 0 && g_btn[i].click; }
@@ -643,6 +704,7 @@ float holdSeconds(int vk) {
 float cursorX() { return g_curX; }
 float cursorY() { return g_curY; }
 void cursor(POINT *out) { if (out) { out->x = (LONG)g_curX; out->y = (LONG)g_curY; } }
+bool cursorValid() { return g_curValid; }
 bool cursorMoved() { return g_curMoved; }
 float wheelV() { return g_wheelV; }
 float wheelH() { return g_wheelH; }
@@ -667,6 +729,19 @@ std::vector<PointerInfo> pointers() {
   for (auto &p : g_ptr)
     if (p.used && p.info.active) v.push_back(p.info);
   return v;
+}
+
+uint32_t mods() {
+  // 消息态与异步电平取并集: WM_KEYUP在失焦/TSF(VK_PROCESSKEY)转译下可能缺失,
+  // 并集保证修饰键不会卡在假按下态或漏掉真实按住(与旧 getCurrentMods 语义一致)。
+  auto held = [](int vk) {
+    return g_key[vk].down || (GetAsyncKeyState(vk) & 0x8000) != 0;
+  };
+  uint32_t m = 0;
+  if (held(VK_CONTROL)) m |= BIND_MOD_CTRL;
+  if (held(VK_SHIFT)) m |= BIND_MOD_SHIFT;
+  if (held(VK_MENU)) m |= BIND_MOD_ALT;
+  return m;
 }
 
 bool devicePresent(Device d) {

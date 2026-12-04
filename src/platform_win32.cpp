@@ -1181,7 +1181,8 @@ void updateWindowHitRegion() {
     if (IsIconic(g_hwnd)) return;  // 最小化时窗口本就不可命中, 保持现状
     bool wantOn = s_passthroughOn;
     POINT cp, lc;
-    if (GetCursorPos(&cp)) {
+    inputcore::cursor(&cp);  // (#3049) 统一输入模块光标真值(与采样器同源)
+    if (inputcore::cursorValid()) {
         lc = cp;
         ScreenToClient(g_hwnd, &lc);
         wantOn = !(s_interactiveRgn && PtInRegion(s_interactiveRgn, lc.x, lc.y));

@@ -123,6 +123,7 @@ bool longPressActive(int vk);      // 该键长按判定中(按住且未位移, 
 bool longPressBegan(int vk);       // 本帧长按开始边沿
 bool longPressEnded(int vk);       // 本帧长按结束(抬起时仍处于长按)
 DragInfo drag(int vk);             // 该键拖动状态(累计/增量位移)
+int buttonIndex(int vk);           // VK→鼠标键索引(0左/1右/2中/3侧1/4侧2), -1=非鼠标键
 
 // ---- 查询: 键盘 -----------------------------------------------------------
 bool keyDown(int vk);              // 电平
@@ -134,10 +135,14 @@ bool keyHoldActive(int vk);        // 键长按判定中
 bool keyHoldBegan(int vk);         // 本帧长按开始
 float holdSeconds(int vk);         // 该键已按住秒数(0=未按)
 
+// ---- 查询: 修饰键(单一真值; 与keybind BIND_MOD_*同源) --------------------
+uint32_t mods();                     // BIND_MOD_CTRL/SHIFT/ALT 组合
+
 // ---- 查询: 指针/滚轮 ------------------------------------------------------
 float cursorX();
 float cursorY();
 void cursor(POINT *out);           // 统一真值(供现用 POINT 的代码)
+bool cursorValid();                // 核心光标已采样过(false=尚未有真值)
 bool cursorMoved();                // 本帧光标有位移
 float wheelV();                    // 本帧垂直滚轮步数(上正下负, 0=无)
 float wheelH();                    // 本帧水平滚轮步数
@@ -184,6 +189,8 @@ void notePenFlags(bool contact, bool inRange, bool inverted, float pressure, dou
 void noteFocus(bool focused, double now);
 void dispatchEvent(const Event &ev);  // 接线层派发原生事件(触摸/笔/自定义设备)
 bool isButtonInjected(int vk);        // 该键当前电平来自程序化注入(对账须跳过)
+void clearKeyLevels();                // 失焦清理残留按键电平(WM_KEYUP可能永不到达)
+void syncKeyboardLevels(double now);  // 获焦同步系统键盘电平(不造边沿, 修跨窗按住残留)
 }  // namespace internal
 
 // pointer_input 合成鼠标输入的 dwExtraInfo 标记: 核心据此跳过合成消息(手势

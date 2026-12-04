@@ -2,6 +2,7 @@
 // fcc Plugin Host — Standard plugin loading + legacy compatibility
 // ============================================================================
 #include "plugin_host.h"
+#include "input_core.h"  // (#3049) 统一事件系统: 键鼠状态查询单一真值
 #include "../log.h"
 #include "../panel_snap.h" // userResizingWindow: resize让位检测(#2651)
 #include "../platform_time.h"
@@ -680,26 +681,26 @@ static void cb_input_inject_mouse(int x, int y, int button, bool down) {
 static void cb_input_inject_wheel(int delta) {
     fcc::mainThreadPost([delta] {
         POINT p;
-        GetCursorPos(&p);
+        inputcore::cursor(&p);  // (#3049) 统一光标真值
         PluginHost::instance().broadcastInputEvent(5, delta,
                                                    (int)p.x, (int)p.y, 0);
     });
 }
 
 // v40: 输入状态查询(#10830) — 键盘单键(GLFW键码)/鼠标单键(0=L,1=M,2=R,
-// 与events鼠标事件button编码一致)。键盘=input_events权威状态(WndProc驱动,
-// 失焦清零; 静态数组仅主线程写, 此处worker只读bool, 容忍一帧陈旧)。
-// 鼠标=GetAsyncKeyState系统电平, 与宿主拖拽判定(processMouse)同源。
+// 与events鼠标事件button编码一致)。(#3049) 统一走 input_core: 键盘=核心消息
+// 态(WndProc驱动, 失焦清零), 鼠标=核心电平(消息驱动+电平对账) — 与宿主拖拽
+// 判定同源, 且 RPC/自动化注入的电平对插件同样可见。worker只读bool, 容忍一帧陈旧。
 static bool cb_key_down(int glfwKey) {
     int vk = inputGlfwToVk(glfwKey);
     if (vk <= 0) return false;
-    return inputKeyDown(vk);
+    return inputcore::keyDown(vk);
 }
 static bool cb_mouse_down(int button) {
     int vk = button == 0 ? VK_LBUTTON : button == 1 ? VK_MBUTTON
                         : button == 2 ? VK_RBUTTON : 0;
     if (!vk) return false;
-    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    return inputcore::mouseDown(vk);
 }
 
 // Logging
@@ -4677,6 +4678,11 @@ void PluginHost::registerPluginKeybindBinding(const char* actionId, int inputTyp
     BindInputType bit = BindInputType::Keyboard;
     if (inputType == 1) bit = BindInputType::Mouse;
     else if (inputType == 2) bit = BindInputType::Wheel;
+    // (#3049 序3) 通用输入方式: 3=鼠标手势/4=手写笔/5=触摸/6=手柄(key=手势码或按钮索引)
+    else if (inputType == 3) bit = BindInputType::Gesture;
+    else if (inputType == 4) bit = BindInputType::Pen;
+    else if (inputType == 5) bit = BindInputType::Touch;
+    else if (inputType == 6) bit = BindInputType::Gamepad;
     keybinds().registerPluginBinding(actionId, bit, key, mods, display);
 }
 

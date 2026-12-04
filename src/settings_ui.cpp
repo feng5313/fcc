@@ -23,6 +23,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h" // saveVideoFrame
+#include "input_core.h"    // (#3049) 统一事件系统: 鼠标键电平单一真值
 #include "adaptive_quality.h" // aq::setMode/mode/fastRenderBypass(特效级别 #10893)
 #include "capture_recorder.h"  // #2304 截屏录屏: 菜单状态/动作
 #include "dx11_context.h" // g_fastRenderMode(快速渲染模式禁用物理/特效菜单)
@@ -4850,12 +4851,13 @@ void renderSettingsWindow() {
   }
 
   // 检测点击设置窗口外部 → 关闭设置窗口
-  // 使用 GetCursorPos (屏幕坐标) 与记录的设置窗口rect比较
+  // 用统一输入模块光标真值(屏幕坐标)与记录的设置窗口rect比较
   // 这种方式不依赖 ImGui 的 WantCaptureMouse (因为 ##fcc 全屏窗口总是捕获)
   {
     POINT cp;
-    if (GetCursorPos(&cp)) {
-      bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    inputcore::cursor(&cp);
+    if (inputcore::cursorValid()) {
+      bool lmbDown = inputcore::mouseDown(VK_LBUTTON);
       static bool s_lmbWasDown = false;
       if (lmbDown && !s_lmbWasDown && s_settingsWinValid) {
         float mx = (float)cp.x, my = (float)cp.y;
@@ -7984,8 +7986,9 @@ void renderCurvePhysicsWindow() {
   // 点击窗口外部：点到其他线框控制点 → 切换编辑目标；点图片空白 → 关闭
   {
     POINT cp;
-    if (GetCursorPos(&cp)) {
-      bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    inputcore::cursor(&cp);
+    if (inputcore::cursorValid()) {
+      bool lmbDown = inputcore::mouseDown(VK_LBUTTON);
       static bool s_cpLmbWasDown = false;
       if (lmbDown && !s_cpLmbWasDown && s_curvePhysicsWinValid) {
         float mx = (float)cp.x, my = (float)cp.y;

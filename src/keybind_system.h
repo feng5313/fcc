@@ -12,12 +12,29 @@
 #include <functional>
 #include <unordered_map>
 
-// Input types
+// Input types (#3049 序3: 扩展为通用输入方式 — 原有 Keyboard/Mouse/Wheel 数值
+// 不变, 已持久化的 fcc.json 绑定零迁移)
 enum class BindInputType {
     Keyboard,  // 键盘按键
-    Mouse,     // 鼠标按键
+    Mouse,     // 鼠标按键(按下语义)
     Wheel,     // 滚轮
+    Gesture,   // 鼠标手势: 点击/双击/长按/拖动(input_core 状态机判定)
+    Pen,       // 手写笔手势(带压感设备, 同手势码)
+    Touch,     // 触摸手势(多点触控, 同手势码)
+    Gamepad,   // 手柄按键(预留: key=按钮索引)
 };
+
+// 手势码 — BindInputType::Gesture/Pen/Touch 的 key 高3位; 与 input_core
+// EvType{Click,DoubleClick,LongPressBegin,DragBegin} 语义一一对应。
+#define FCC_GESTURE_CLICK       1   // 按下→无位移→抬起(短按)
+#define FCC_GESTURE_DOUBLECLICK 2   // 系统双击时限内两次点击
+#define FCC_GESTURE_LONGPRESS   3   // 按住不动超时(不位移, 与拖动互斥)
+#define FCC_GESTURE_DRAG        4   // 按下→位移超过阈值
+
+// key = (手势码 << 3) | 鼠标键索引(0左/1右/2中; 笔与触摸恒0)
+#define FCC_GESTURE_KEY(g, btn) (((g) << 3) | ((btn) & 7))
+#define FCC_GESTURE_OF(code)    ((code) >> 3)
+#define FCC_GESTURE_BTN(code)   ((code) & 7)
 
 // Modifier flags
 enum BindModifier : int {
@@ -117,6 +134,10 @@ public:
     // Mouse button names
     static const char* mouseButtonName(int button);
     static int parseMouseButton(const std::string& name);
+
+    // 通用输入方式名称(#3049: 手势/设备标签, UI显示与i18n)
+    static const char* gestureName(int gestureCode);   // Click/DoubleClick/... → 显示名
+    static const char* inputTypeName(BindInputType t); // Keyboard/Pen/... → 显示名
 
     // Modifier helpers
     static std::string modifierString(int mods);

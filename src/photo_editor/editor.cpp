@@ -50,6 +50,7 @@
 #include "../image_list.h"          // (#13677) 视频/音乐判定(其缩略图交预览线程异步重建)
 #include "../capture_recorder.h"    // (#13677) 特效持久化后按 GPU 合成帧采集缩略图
 #include "../keybind_system.h"
+#include "../input_core.h"   // (#3049) 统一输入模块: 光标真值查询
 #include "../particle/particle_ui.h"
 #include <deque>
 #include <mutex>
@@ -7503,7 +7504,8 @@ bool editorFrameNeeded() {
         if (l && l->vectorStrokeLive) { bLive = true; break; }
     bool bMouse = false;
     POINT pt;
-    if (GetCursorPos(&pt)) {
+    inputcore::cursor(&pt);  // (#3049) 统一光标真值(采样器同源)
+    if (inputcore::cursorValid()) {
         static POINT s_lastPt = {LONG_MIN, LONG_MIN};
         if (pt.x != s_lastPt.x || pt.y != s_lastPt.y) {
             s_lastPt = pt;
