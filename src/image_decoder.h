@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "svg_anim.h"   // (#3042 S3) SMIL/CSS 动画轨道(解析/求值共用核心)
+
 /// 解码后的像素数据（通过 shared_ptr 实现线程安全的驱逐）
 struct PixelData {
     std::shared_ptr<std::vector<uint8_t>> pixels;
@@ -66,6 +68,8 @@ struct SvgVecCurve {
     bool siblingOfPrev = false;                     // 与前一条曲线同源(shape级填充+描边拆分): srcXml只在首条承载,
                                                     // 导出按原文还原首条时本条跳过(原文已含描边语义)
     int clipRefIdx = -1;                            // (#3041) 元素引用 clipPath 的展开实例序(=SvgVectorDoc.clipRefs 下标; -1=无)
+    std::string groups;                             // (#3042) 祖先容器id链(空格分隔, 根→叶; SMIL/CSS组级目标解析)
+    int docShapeIdx = -1;                           // (#3042) 预扫描文档序(CSS无id元素 "@shapeN" 目标解析)
 };
 
 // (#3041 S2b) <text>/<tspan> 独立扫描条目 — nanosvg 不解析文本, 由 svgScanTextItems
@@ -115,25 +119,12 @@ struct SvgVectorDoc {
     std::string sourceXml;                          // (#3037) SVG文档原文(未编辑时导出逐字节对等还原)
 
     // (#3037 #15385风主令) SMIL 动画 — nanosvg 不解析, 独立扫描提取。
-    // rawXml 保原文(导出无损还原; shape 内嵌动画已随该曲线 srcXml 携带),
-    // 结构化字段供显示侧时间求值与后续编辑UI。
-    struct AnimKey {
-        float t = 0.f;                              // keyTimes 归一化位置[0,1](无keyTimes=等距)
-        std::string value;                          // 该关键帧属性值原文(色/d数值串/transform参数)
-        float spline[4] = {0.f, 0.f, 1.f, 1.f};     // calcMode=spline 的 keySplines 控制点
-        int calcMode = 0;                           // 0=linear 1=discrete 2=spline 3=paced
-    };
-    struct AnimTrack {
-        std::string targetId;                       // 目标元素id(href优先, 缺省=父元素id)
-        std::string attribute;                      // attributeName; animateTransform=类型(translate/scale/rotate/skewX/skewY)
-        float dur = 0.f;                            // 秒(<=0=未声明/fill冻结语义由显示侧处理)
-        float begin = 0.f;                          // 开始时间(秒, 支持偏移; event值(begin="x.click")不支持=0)
-        int repeatCount = 1;                        // -1=indefinite
-        float repeatDur = -1.f;                     // 秒(-1=未用)
-        int additive = 0;                           // 0=replace 1=sum 2=base(叠加基础值)
-        std::vector<AnimKey> keys;                  // values/from+to/by 归一化关键帧表
-        std::string rawXml;                         // <animate>/<animateTransform>/<set>元素原文
-    };
+    // rawXml 保原文(导出无损还原; shape 内嵌动画已随该曲线 srcXml 携带)。
+    // (#3042 S3) 结构迁移至 svg_anim.h(svganim::Track/Key, 求值共用):
+    // 新增 end/freeze/accumulate/toAnim/CSS 扩展字段 + targetCurves
+    // (解码期按 包含→id→祖先组 解析的目标曲线索引)。
+    using AnimKey = svganim::Key;
+    using AnimTrack = svganim::Track;
     std::vector<AnimTrack> anims;                       // 文档序(独立动画元素; shape内嵌动画也解析入此表)
 
     // (#3041 S2b) text/image/clipPath 导入方向扩展(文档序)

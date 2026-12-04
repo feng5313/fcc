@@ -951,6 +951,15 @@ struct EditorContext {
     std::string svgSourceRaw;
     uint64_t svgSourceSig = 0;
 
+    // (#3042 S3) SMIL/CSS 动画轨道表(svganim::Track: targetId/keys/timing/
+    // rawXml, targetCurves 已按编辑层曲线序重映射) + 快照签名(编辑检测) +
+    // 播放时钟(编辑器独立于看图 svganim::docTime) + 选中轨道索引(UI)。
+    std::vector<svganim::Track> svgAnims;
+    uint64_t svgAnimsSig = 0;
+    double svgAnimTime = 0;
+    bool svgAnimPlaying = false;
+    int svgAnimSel = -1;
+
     // 棋盘格背景底色 (非图层, 画布最底层)
     bool showCheckerBg = true;
 
@@ -1215,6 +1224,11 @@ int editorCryptoSelectionState();
 
 // 预览动画状态推进(主循环每帧调用; 返回true=帧变化需重绘)
 bool editorPreviewUpdate(double dt);
+
+// (#3042 S3) SVG SMIL/CSS 动画播放时钟(编辑器独立时钟, 非看图 svganim::docTime):
+// playing 且 ctx.svgAnims 非空 → svgAnimTime 前进返回 true(调用方置 needsUpdate
+// 逐帧重渲矢量层)。实现于 editor.cpp, main_dx11 主循环调用。
+bool editorSvgAnimTick(double dt);
 // 预览模式点击图片(v键/点击退出)
 void editorPreviewHandleClick();
 // 预览模式当前帧歌词(帧text元数据; 空=无) — renderer渲染用
@@ -1325,6 +1339,20 @@ uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH);
 // (#2878) 内部挂进程级共享缓存: Layer字段=弱引用
 uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
                                          const VectorDisplayRegion& region);
+// (#3042 S3) SVG 动画轨道按文档时间 t 求值并覆盖 VectorCurveData(样式覆盖/
+// opacity 链除权还原/边线宽缩放/transform 锚点画布px域仿射): 看图侧
+// applyViewerSvgAnims 与编辑侧 ensureSvgAnimVectorDisplay 共用唯一实现;
+// perCurve(逐曲线轨道指针表)/base(逐曲线基础值)由调用方按其数据源构建。
+void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track*>>& perCurve,
+                              const std::vector<svganim::Base>& base, double t,
+                              VectorCurveData& vd, int canvasW, int canvasH);
+// (#3042 S3) 动画驱动的编辑显示RT: layerVectorData → svgAnimApplyToVectorData
+// (t) → 内容签名(动画值逐帧变=sig变=RT重建) → ensureVectorDisplayRTShared →
+// Layer 弱引用(与 ensureLayerVectorDisplayTexture 同机制)。tracks=ctx.svgAnims
+// (targetCurves 已按编辑层曲线序); 轨道对层无目标=数据不变=缓存命中零重建。
+uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
+                                    const VectorDisplayRegion& region,
+                                    const std::vector<svganim::Track>& tracks, double t);
 // (#2878风主令·四模式渲染统一) 进程级矢量显示RT**唯一共享缓存**: 编辑/看图/
 // WARP/退出交接全部模式共用 — 键=内容签名(区域已混入), 同内容同区域=同一张
 // RT → 跨模式命中(进编辑复用看图RT/退出编辑看图复用编辑RT=逐位一致零跳变);

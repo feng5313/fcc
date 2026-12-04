@@ -429,6 +429,50 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                 }
                 // (#2952 T2 验收) 选中集快照(点击文本断言"图层选中不变")
                 j["selected"] = ctx.getSelectedIndices();
+                // (#3042 S3) SVG 动画轨道状态(自动化验收/调试观测通道):
+                // 轨道全字段摘要 + 播放时钟 + 编辑态(导出重生成判定) + 面板
+                // 控件坐标快照(ui_click 注入用)。
+                {
+                    json anims = json::array();
+                    for (size_t t = 0; t < ctx.svgAnims.size(); t++) {
+                        const auto& tr = ctx.svgAnims[t];
+                        json targets = json::array();
+                        for (int ci : tr.targetCurves) targets.push_back(ci);
+                        anims.push_back({
+                            {"i", (int)t}, {"attr", tr.attribute},
+                            {"targetId", tr.targetId}, {"isCss", tr.isCss},
+                            {"edited", tr.edited}, {"dur", tr.dur},
+                            {"begin", tr.begin}, {"repeat", tr.repeatCount},
+                            {"additive", tr.additive}, {"freeze", tr.freeze},
+                            {"accumulate", tr.accumulate},
+                            {"keys", (int)tr.keys.size()},
+                            {"targets", std::move(targets)},
+                        });
+                    }
+                    j["svgAnims"] = std::move(anims);
+                    j["svgAnimCount"] = (int)ctx.svgAnims.size();
+                    j["svgAnimPlaying"] = ctx.svgAnimPlaying;
+                    j["svgAnimTime"] = ctx.svgAnimTime;
+                    j["svgAnimSel"] = ctx.svgAnimSel;
+                    j["svgAnimEdited"] =
+                        !ctx.svgAnims.empty() &&
+                        svganim::tracksSignature(ctx.svgAnims) != ctx.svgAnimsSig;
+                    auto sa = editor::getSvgAnimPanelDbg();
+                    json rowsX = json::array(), rowsY = json::array();
+                    for (float v : sa.rowX) rowsX.push_back(v);
+                    for (float v : sa.rowY) rowsY.push_back(v);
+                    j["svgAnimPanel"] = {
+                        {"valid", sa.valid},
+                        {"hd", {sa.hdX, sa.hdY, sa.hdW, sa.hdH}},
+                        {"play", {sa.playX, sa.playY}},
+                        {"zero", {sa.zeroX, sa.zeroY}},
+                        {"add", {sa.addX, sa.addY}},
+                        {"attr", {sa.attrX, sa.attrY, sa.attrW}},
+                        {"dur", {sa.durX, sa.durY, sa.durW}},
+                        {"rowsX", std::move(rowsX)},
+                        {"rowsY", std::move(rowsY)},
+                        {"tracks", sa.tracks}};
+                }
                 // (#15094) 图层面板验收快照: 面板矩形/高度与图片显示高度对照、
                 // 列表滚动位置、长按拖动模式与目标槽位(自动化断言用)
                 {

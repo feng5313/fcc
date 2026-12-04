@@ -56,6 +56,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "particle/mesh_cut_gpu.h"  // #2605风主#12343: GPU mesh任意切割模块自测钩子
 #include "stb_image_write.h"
 #include "photo_editor/editor.h"
+#include "svg_anim.h"   // (#3042 S3) SVG SMIL/CSS 动画看图时钟推进
 #include "photo_editor/editor_ui.h"
 #include "fcp_format.h"
 #include "fcp_password_ui.h"   // (#3038) 加密档待密码输入: 启动期保窗判定
@@ -5981,6 +5982,16 @@ static int mainImpl(int argc, char** argv) {
                 }
             }
 
+            // (#3042 S3) SVG SMIL/CSS 动画看图播放: 文档时钟推进(dt 同 GIF 口径)。
+            // active=矢量 overlay 解析发现轨道(drawViewerVectorOverlay 置位);
+            // needsUpdate 逐帧=连续渲染(矢量RT按内容签名逐帧重建=动画显示)。
+            // 编辑模式有独立播放时钟(editorSvgAnimTick), 看图时钟不推进。
+            if (!editor::isEditorActive() && svganim::active()) {
+                double dtSvg = curTime - g_viewer.currentTime;
+                svganim::advanceClock(dtSvg);
+                g_viewer.needsUpdate = true;
+            }
+
             // Animated WebP 帧更新 (同GIF, 需anim-owned保护)
             // 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
             if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated() &&
@@ -6328,6 +6339,13 @@ static int mainImpl(int argc, char** argv) {
                 // 预览模式帧音频消费(帧切换换曲)
                 editor::editorPreviewPollFrameAudio();
             }
+
+            // (#3042 S3) SVG SMIL/CSS 动画播放时钟(编辑器独立时钟, 与预览
+            // 同 dt 口径): svgAnimTime 前进 → needsUpdate → renderEditorLayers 的
+            // ensureSvgAnimVectorDisplay 按新时间求值(动画值变=sig变=RT逐帧
+            // 重建)。播放中 needsUpdate 恒真 → 不进编辑空转分支(连续渲染)。
+            if (editor::isEditorActive() && editor::editorSvgAnimTick(curTime - g_viewer.currentTime))
+                g_viewer.needsUpdate = true;
 
             // 将后台扫描到的系统字体注册到选择列表（懒加载模式，不加载字形）
             // 前10帧跳过：让首图+物理先稳定

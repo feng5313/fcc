@@ -1494,6 +1494,111 @@ uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
     return tex;
 }
 
+// (#3042 S3) SVG 动画轨道按文档时间 t 求值并覆盖 vd — 编辑/看图共用唯一实现
+// (原 renderer applyViewerSvgAnims 主体迁移): 样式覆盖经 svganim 共享
+// applyOverridesToStyle(alpha 链除权还原/paint 覆盖/stroke 系/宽度/dashoffset),
+// transform → 锚点画布px域仿射 + 边线宽随缩放(additive/accumulate 在 svganim
+// 仿射域累积)。base 参数只消费 op 系(fillOp/strokeOp/op), 其余从 vd 当前样式取。
+void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track*>>& perCurve,
+                              const std::vector<svganim::Base>& base, double t,
+                              VectorCurveData& vd, int canvasW, int canvasH) {
+    for (size_t i = 0; i < vd.styles.size() && i < perCurve.size(); i++) {
+        if (perCurve[i].empty()) continue;
+        auto& st = vd.styles[i];
+        svganim::Base bs;
+        memcpy(bs.fill, st.gc1, 4);
+        memcpy(bs.stroke, st.color, 4);
+        bs.width = st.size; bs.dashOff = st.dashOff;
+        if (i < base.size()) {
+            bs.fillOp = base[i].fillOp;
+            bs.strokeOp = base[i].strokeOp;
+            bs.op = base[i].op;
+        }
+        svganim::Overrides ovr;
+        svganim::applyTarget(perCurve[i], t, bs, ovr);
+        // StyleIO 双向映射(共享 applyOverridesToStyle: alpha链除权/paint覆盖/stroke系/宽度)
+        svganim::StyleIO io;
+        memcpy(io.gc1, st.gc1, 4); memcpy(io.gc2, st.gc2, 4);
+        io.lineRGB[0] = st.color[0]; io.lineRGB[1] = st.color[1]; io.lineRGB[2] = st.color[2];
+        io.strokeOp = st.opacity; io.size = st.size; io.dashOff = st.dashOff;
+        io.nstops = st.nstops; io.snstops = st.snstops; io.gradFill = st.gradFill;
+        memcpy(io.stopCol, st.stopCol, sizeof(io.stopCol));
+        svganim::applyOverridesToStyle(ovr, bs, io);
+        memcpy(st.gc1, io.gc1, 4); memcpy(st.gc2, io.gc2, 4);
+        st.color[0] = io.lineRGB[0]; st.color[1] = io.lineRGB[1]; st.color[2] = io.lineRGB[2];
+        st.opacity = io.strokeOp; st.size = io.size; st.dashOff = io.dashOff;
+        st.nstops = io.nstops; st.snstops = io.snstops; st.gradFill = io.gradFill;
+        memcpy(st.stopCol, io.stopCol, sizeof(st.stopCol));
+        if (ovr.xformSet && i < vd.anchors.size()) {   // transform→锚点仿射(画布px域)+线宽随缩放
+            const float* m = ovr.xform;
+            for (auto& pt : vd.anchors[i]) {
+                float px = pt.x * canvasW, py = pt.y * canvasH;
+                pt.x = (m[0]*px + m[2]*py + m[4]) / canvasW;
+                pt.y = (m[1]*px + m[3]*py + m[5]) / canvasH;
+            }
+            float sx = std::sqrt(m[0]*m[0] + m[1]*m[1]);
+            float sy = std::sqrt(m[2]*m[2] + m[3]*m[3]);
+            st.size = std::clamp(st.size * (sx + sy) * 0.5f, 0.f, 100.f);
+        }
+    }
+}
+
+// (#3042 S3) 动画驱动的编辑显示RT: layerVectorData → vd序↔Layer曲线序映射
+// (layerVectorData skip 无效曲线, targetCurves=Layer曲线序) → perCurve/base
+// 构建(base op 系自 srcXml, 同源拆分对回溯同看图链) → svgAnimApplyToVectorData
+// (t) → 内容签名(动画值逐帧变=sig变=RT重建) → ensureVectorDisplayRTShared。
+// 轨道对本层无目标=数据不变=sig同=缓存命中零重建(静止期零开销)。
+uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
+                                    const VectorDisplayRegion& region,
+                                    const std::vector<svganim::Track>& tracks, double t) {
+    if (!l.isVectorLayer || canvasW <= 0 || canvasH <= 0 || tracks.empty()) return 0;
+    // 仅 SVG 来源层应用(旁路曲线带 srcXml): 手绘矢量层 targetCurves 索引
+    // 误碰防护(文档级轨道索引只对 SVG 导入层有效) — 代理回普通显示链。
+    bool svgOrigin = false;
+    for (const auto& st : l.curveStyles) if (st.svg) { svgOrigin = true; break; }
+    if (!svgOrigin) return ensureLayerVectorDisplayTexture(l, canvasW, canvasH, region);
+    uint64_t lsig = layerVectorSignature(l);
+    if (lsig == 0) return 0;
+    VectorCurveData data;
+    layerVectorData(l, data);
+    std::vector<int> vdSrc;   // vd序 → Layer.curveAnchors 序(skip 同 layerVectorData)
+    for (size_t ci = 0; ci < l.curveAnchors.size(); ci++) {
+        bool open = (ci < l.curveOpen.size()) && (l.curveOpen[ci] != 0);
+        if (l.curveAnchors[ci].size() < (open ? 2u : 3u)) continue;
+        vdSrc.push_back((int)ci);
+    }
+    size_t n = data.styles.size();
+    std::vector<std::vector<const svganim::Track*>> perCurve(n);
+    std::vector<svganim::Base> base(n);
+    for (size_t i = 0; i < n; i++) {
+        int lc = (i < vdSrc.size()) ? vdSrc[i] : -1;
+        if (lc < 0 || lc >= (int)l.curveStyles.size()) continue;
+        for (const auto& tr : tracks)
+            if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), lc)
+                != tr.targetCurves.end())
+                perCurve[i].push_back(&tr);
+        // srcXml 原生 opacity 系基础值(同源拆分对: 回溯最近 svg 且非空 srcXml)
+        std::string sx = l.curveStyles[lc].srcXml;
+        if (sx.empty()) {
+            for (int k = lc - 1; k >= 0; k--)
+                if (l.curveStyles[k].svg && !l.curveStyles[k].srcXml.empty()) {
+                    sx = l.curveStyles[k].srcXml; break;
+                }
+        }
+        svganim::baseFromXml(sx, base[i]);
+    }
+    svgAnimApplyToVectorData(perCurve, base, t, data, canvasW, canvasH);
+    uint64_t sig = vectorCurveDataSignature(data);
+    sig ^= regionMixKey(region);   // 区域/系数入键(与看图侧同式)
+    if (sig == 0) sig = 1;
+    uint32_t tex = ensureVectorDisplayRTShared(sig, canvasW, canvasH, data, region);
+    l.vectorDispTexHandle = tex;
+    l.vectorDispTexW = tex ? region.W : 0;
+    l.vectorDispTexH = tex ? region.H : 0;
+    l.vectorDispSig = tex ? sig : 0;
+    return tex;
+}
+
 uint32_t ensureLayerVectorTexture(Layer& l, int canvasW, int canvasH) {
     auto* B = render::g_backend;
     if (!B || !l.isVectorLayer || canvasW <= 0 || canvasH <= 0) return 0;

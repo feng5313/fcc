@@ -1,0 +1,170 @@
+#pragma once
+// ============================================================================
+// svg_anim.h — SMIL/CSS 动画解析与求值核心 (#3042 #15385 SVG动画S3)
+//
+// 纯 std 零重依赖(仿 svg_geom 口径), 供解码(image_decoder)/看图(renderer)/
+// 编辑(editor)/导出(editorBuildSvgDocument)四链共用。数据模型:
+//   Track = 一条 animate/animateTransform/set 轨道 或 一条 CSS animation 绑定
+//   (@keyframes 展开为同一张 values/keyTimes 表); 求值按文档时间 t 驱动。
+// 时间语义(SMIL 1.0/SMIL Animation, CSS animation 对齐):
+//   begin/end/dur/repeatCount(N/-1=indefinite)/repeatDur/fill(freeze)/
+//   calcMode(linear/discrete/spline/paced)/keyTimes/keySplines/
+//   additive(replace/sum)/accumulate; CSS: direction(normal/alternate/
+//   reverse/alternate-reverse)/fill-mode(backwards/both)。
+// 目标解析: targetId(href/父id) + targetCurves(解码时按 包含→id→祖先组
+// 解析出的曲线索引表, 经 T token "#fccanim" 注释行随 fcc 载体往返)。
+// ============================================================================
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace svganim {
+
+// 关键帧(归一化 t∈[0,1] + 原文值 + 段插值参数)
+struct Key {
+    float t = 0.f;                            // keyTime 归一化
+    std::string value;                        // 原文值(颜色/数字/transform参数表)
+    float spline[4] = {0.f, 0.f, 1.f, 1.f};   // keySplines(本段→下一段的缓动)
+    int calcMode = 0;                         // 0=linear 1=discrete 2=spline 3=paced
+};
+
+// 动画轨道(与 image_decoder.h Phase A AnimTrack 同构, S3 扩展求值字段)
+struct Track {
+    std::string targetId;         // href 目标 id(空=内嵌/父级/文档序合成)
+    std::string attribute;        // attributeName; animateTransform=类型名
+    float dur = 0.f;              // 简单持续秒(0=无效轨道)
+    float begin = 0.f;            // 起始偏移秒
+    float end = -1.f;             // 结束秒(-1=未设)
+    int repeatCount = 1;          // 1=默认 N=次数 -1=indefinite
+    float repeatDur = 0.f;        // 重复总时长(0=未设)
+    int additive = 0;             // 0=replace 1=sum 2=base
+    bool freeze = false;          // fill="freeze"
+    bool accumulate = false;      // accumulate="sum"
+    bool toAnim = false;          // to-only 动画(相对基础值插值, applyTarget 按 base+进度)
+    int cssDir = 0;               // CSS direction: 0=normal 1=alternate 2=reverse 3=alternate-reverse
+    bool cssBackwards = false;    // CSS fill-mode backwards/both(t<begin 显示首帧)
+    bool isCss = false;           // CSS @keyframes 来源(导出重生成用 CSS 语法)
+    bool edited = false;          // (#3042) UI 编辑过(载体/导出重生成SMIL, rawXml 失效)
+    std::vector<Key> keys;        // values/from+to(+by) 归一化关键帧表
+    std::string rawXml;           // SMIL元素原文 / CSS轨道=合成SMIL串(fcc载体往返)
+    std::string cssName;          // CSS @keyframes 名(isCss 轨道; 导出重生成定位)
+    std::vector<int> targetCurves;// (#3042) 解码期解析的目标曲线索引(空=未解析/无目标)
+};
+
+// ── SMIL 解析 ──
+// XML 元素属性提取(引号/空白容错, 与 image_decoder svgExtractAttr 同口径)
+bool extractAttr(const std::string& body, const char* key, std::string& out);
+// 时间值: "1.5s"/"1500ms"/"1.5"/"MM:SS.mmm"; event/sync 基值不支持返回 false
+bool parseTimeVal(const std::string& s, float& outSec);
+// SMIL 元素原文 → Track(rawXml/targetId/attributeName/dur/begin/end/repeatCount/
+// repeatDur/additive/accumulate/fill/values/from+to/keyTimes/keySplines/calcMode)。
+// href=#id 或 parentId(父容器/宿主元素 id)取一为 target; set=单值离散轨道。
+Track parseSmilTrack(const std::string& raw, const std::string& href,
+                     const std::string& parentId);
+// 从一段元素原文中提取子级 animate/animateTransform/set 轨道(shape 内嵌动画)。
+// parentId 传入宿主元素 id(轨道 targetId 缺省=父)。
+void extractEmbeddedTracks(const std::string& elemRaw, const std::string& parentId,
+                           std::vector<Track>& out);
+
+// ── CSS animation 子解析器 ──
+// SVG 文本内 <style> 体 → @keyframes 规则 + animation 绑定 → Track 表
+// (attribute=动画属性名; cssDir/cssBackwards/isCss 置位; rawXml=@keyframes 原文)。
+// 选择器支持: .class / tag / 内联 style 属性 animation 简写与长属性。
+// targetId=匹配元素 id(无 id 则空, 目标由 targetCurves 解析期补齐)。
+void parseCssAnimations(const std::string& svgText, std::vector<Track>& out);
+
+// ── 求值 ──
+// 值类型域: 颜色(straight RGBA)/数字/数字表(transform 参数)
+struct Value {
+    enum Kind { None = 0, Color, Num, NumList } kind = None;
+    uint8_t col[4] = {0, 0, 0, 255};
+    float num = 0.f;
+    std::vector<float> nums;
+};
+bool parseColor(const std::string& s, uint8_t out[4]);          // #rgb/#rgba/#rrggbb(aa)/rgb()/rgba()/常见命名色
+bool parseNums(const std::string& s, std::vector<float>& out); // "1,2,3" / "1 2" 容错
+bool lerpValue(const Value& a, const Value& b, float u, Value& out);
+
+// 轨道在文档时间 t 的活动值: false=非活跃(应用基础值)。SMIL 口径:
+// t<begin 未激活(cssBackwards 例外) / 循环内 keyTimes+calcMode 插值 /
+// paced=等速(段时长∝值距离) / 激活期外 freeze?末值:非活跃 / end 截止。
+// outU=循环内进度(方向处理后, to-only 动画由调用方 base→value 插值用);
+// outIter=已完成的重复轮数(accumulate 偏移用)。
+bool evalTrack(const Track& tr, double t, Value& out, float* outU = nullptr,
+               int* outIter = nullptr);
+
+// transform 轨道值→2D仿射(translate/scale/rotate(cx,cy)/skewX/skewY)
+// values 每关键帧可为 "tx,ty" 等参数表; additive/accumulate 由调用方按矩阵合成。
+bool trackToMatrix(const Track& tr, const Value& v, float out[6]);
+
+// 单目标(曲线)的动画合成结果: 逐轨道求值→属性分派(后者覆盖/transform累积)
+struct Overrides {
+    bool fillSet = false;    uint8_t fill[4] = {0, 0, 0, 255};
+    bool strokeSet = false;  uint8_t stroke[4] = {255, 255, 255, 255};
+    bool fillOpSet = false;  float fillOp = 1.f;
+    bool strokeOpSet = false; float strokeOp = 1.f;
+    bool opSet = false;      float op = 1.f;
+    bool widthSet = false;   float width = 1.f;
+    bool dashOffSet = false; float dashOff = 0.f;
+    bool xformSet = false;   float xform[6] = {1, 0, 0, 1, 0, 0};  // 仿射累积(additive)
+};
+// 基础值(调用方从曲线当前样式+原文属性提取; to-only/additive/accumulate 相对基准)
+struct Base {
+    uint8_t fill[4] = {0, 0, 0, 0};      // 填充色 RGBA(alpha=fill-opacity×opacity 链)
+    uint8_t stroke[4] = {255, 255, 255, 255};   // 边线 RGB(alpha=stroke-opacity)
+    float fillOp = 1.f;                  // 原文 fill-opacity(1=未设)
+    float strokeOp = 1.f;                // 原文 stroke-opacity(1=未设)
+    float op = 1.f;                      // 原文元素 opacity(1=未设)
+    float width = 0.f;                   // 当前描边宽(画布px)
+    float dashOff = 0.f;                 // 当前 dashoffset
+    float xform[6] = {1, 0, 0, 1, 0, 0}; // 当前(基础)仿射
+};
+// 按轨道文档序求值合成(只消费 displayable 属性, transform 逐轨乘入 xform;
+// to-only=base→值按进度插值; additive/accumulate transform 矩阵合成)
+void applyTarget(const std::vector<const Track*>& tracks, double t,
+                 const Base& base, Overrides& ovr);
+
+// ── 显示应用(看图/编辑共用唯一实现) ──
+// 曲线显示样式最小面(调用方与自身 VectorStyle 双向映射; alpha 链语义:
+// fillA=fill-opacity×shape-opacity, strokeOp=stroke-opacity×shape-opacity)
+struct StyleIO {
+    uint8_t gc1[4] = {0, 0, 0, 255};      // 填充起色
+    uint8_t gc2[4] = {0, 0, 0, 255};      // 填充止色
+    uint8_t lineRGB[3] = {255, 255, 255}; // 边线色(dab alpha=opacity)
+    float strokeOp = 1.f;                 // 边线不透明度(含 shape opacity)
+    float size = 0.f;                     // dab 宽(画布px)
+    float dashOff = 0.f;
+    uint8_t stopCol[64] = {};             // 填充stop RGBA(≤16, alpha同步乘子应用)
+    int nstops = 0, snstops = 0;
+    bool gradFill = false;
+};
+// srcXml 原生 opacity 系基础值(fill-opacity/stroke-opacity/opacity, 未设=1)
+void baseFromXml(const std::string& srcXml, Base& b);
+// overrides → 样式覆盖(颜色替换/opacity链除权乘算/宽度/dashoffset; transform
+// 由调用方按 ovr.xform 处理锚点与线宽缩放)。返回 true=样式有变化。
+bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st);
+
+// ── fcc 载体 T token ──
+// 轨道 → SMIL 元素串重生成(编辑后 rawXml 失效时的权威载体/导出注入; animateTransform
+// 还原 type, additive/accumulate/freeze/end/repeatDur/repeatCount/keyTimes/keySplines/
+// calcMode 全字段保真)。CSS 轨道=合成 animate 串。
+std::string synthSmilElement(const Track& tr);
+// 文档级动画载荷(各轨道原文/重生成串逐行 + "#fccanim" 映射注释)编解码。
+std::string encodeAnimPayload(const std::vector<Track>& tracks);
+// 解析载荷(轨道 raw 逐条 + 映射回填 targetCurves); 返回轨道表
+std::vector<Track> decodeAnimPayload(const std::string& payload);
+// 从 fcc_curves 串中提取 T token 载荷(parseFccCurvesAttr 对 T 透明)
+std::string extractAnimToken(const std::string& curvesStr);
+
+// 轨道表规范哈希(编辑检测: 与导入快照比对)
+uint64_t tracksSignature(const std::vector<Track>& tracks);
+
+// ── 看图侧 SVG 动画文档时钟(渲染线程 set, 主循环推进) ──
+double docTime();                    // 当前文档时间(秒)
+void advanceClock(double dt);        // 主循环推进(激活时)
+void resetClock();                   // 换文档/重播归零
+void setActive(uint64_t docKey, bool hasTracks);  // overlay 解析后置位(键=内容签名)
+bool active();                       // 当前文档含可显示轨道(键一致才有效)
+uint64_t activeKey();
+
+} // namespace svganim

@@ -1,0 +1,1287 @@
+// ============================================================================
+// svg_anim.cpp — SMIL/CSS 动画解析与求值核心实现 (#3042 #15385 SVG动画S3)
+// 详见 svg_anim.h 头注释。纯 std 实现, 无编辑器/渲染依赖。
+// ============================================================================
+#include "svg_anim.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace svganim {
+
+// ── 基础 XML 属性提取(与 image_decoder svgExtractAttr 同口径的独立实现) ──
+static bool xattr(const std::string& body, const char* key, std::string& out) {
+    size_t kl = strlen(key), p = 0;
+    while ((p = body.find(key, p)) != std::string::npos) {
+        if (p > 0 && body[p-1] != ' ' && body[p-1] != '\t' &&
+            body[p-1] != '\n' && body[p-1] != '\r' && body[p-1] != '/') { p += kl; continue; }
+        size_t q = p + kl;
+        while (q < body.size() && (body[q] == ' ' || body[q] == '\t')) q++;
+        if (q < body.size() && body[q] == '=') {
+            q++;
+            char quote = q < body.size() ? body[q] : 0;
+            if (quote == '"' || quote == '\'') {
+                size_t e = body.find(quote, q + 1);
+                out = body.substr(q + 1, e == std::string::npos ? std::string::npos : e - q - 1);
+                return true;
+            }
+        }
+        p += kl;
+    }
+    return false;
+}
+static std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return std::string();
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+static std::vector<std::string> split(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    size_t p = 0;
+    while (p <= s.size()) {
+        auto q = s.find(sep, p);
+        std::string tok = (q == std::string::npos) ? s.substr(p) : s.substr(p, q - p);
+        if (!tok.empty()) out.push_back(tok);
+        if (q == std::string::npos) break;
+        p = q + 1;
+    }
+    return out;
+}
+
+bool extractAttr(const std::string& body, const char* key, std::string& out) {
+    return xattr(body, key, out);
+}
+bool parseTimeVal(const std::string& s, float& outSec) {
+    if (s.empty()) return false;
+    size_t e = 0;
+    while (e < s.size() && (isdigit((unsigned char)s[e]) || s[e] == '.' || s[e] == '-')) e++;
+    std::string num = s.substr(0, e), unit = s.substr(e);
+    if (!num.empty() && num.find(':') != std::string::npos) {   // 时钟 MM:SS.mmm
+        float acc = 0.f, scale = 60.f;
+        size_t p = 0;
+        while (p <= num.size()) {
+            auto c = num.find(':', p);
+            std::string tok = (c == std::string::npos) ? num.substr(p) : num.substr(p, c - p);
+            acc += (float)atof(tok.c_str()) * scale;
+            scale /= 60.f;
+            if (c == std::string::npos) break;
+            p = c + 1;
+        }
+        outSec = acc; return true;
+    }
+    if (num.empty()) return false;
+    float v = (float)atof(num.c_str());
+    if (unit == "ms") v /= 1000.f;
+    else if (!unit.empty() && unit != "s") return false;
+    outSec = v;
+    return true;
+}
+
+// ── SMIL 轨道解析 ──
+static bool isAnimTag(const std::string& n) {
+    return n == "animate" || n == "animateTransform" || n == "set" || n == "animateMotion";
+}
+
+Track parseSmilTrack(const std::string& raw, const std::string& href,
+                     const std::string& parentId) {
+    Track tr;
+    tr.rawXml = raw;
+    auto h = href; if (h.size() && h[0] == '#') h.erase(0, 1);
+    tr.targetId = !h.empty() ? h : parentId;
+    // 标签名(set=离散; animateTransform=attribute 取 type)
+    size_t sp = raw.find_first_of(" \t\r\n");
+    std::string tag = trim(raw.substr(1, sp == std::string::npos ? std::string::npos : sp - 1));
+    std::string s;
+    if (tag == "set") {
+        // set = 单值离散切换: to 即目标值
+        std::string to;
+        if (xattr(raw, "to", to) && !to.empty()) {
+            Key k; k.value = to; k.t = 0.f; k.calcMode = 1;
+            tr.keys.push_back(k);
+        }
+        tr.attribute.clear();
+        xattr(raw, "attributeName", tr.attribute);
+        std::string bgn;
+        if (xattr(raw, "begin", bgn)) { if (!parseTimeVal(bgn, tr.begin)) tr.begin = 0.f; }
+        if (xattr(raw, "dur", s)) parseTimeVal(s, tr.dur);
+        if (tr.dur <= 0.f) tr.dur = 0.001f;          // set 即时生效
+        if (xattr(raw, "end", s)) parseTimeVal(s, tr.end);
+        if (xattr(raw, "repeatCount", s)) {
+            if (s == "indefinite") tr.repeatCount = -1;
+            else tr.repeatCount = std::max(1, atoi(s.c_str()));
+        }
+        if (xattr(raw, "fill", s)) tr.freeze = (s == "freeze");
+        return tr;
+    }
+    xattr(raw, "attributeName", tr.attribute);
+    if (tag == "animateTransform") {
+        std::string type;
+        if (xattr(raw, "type", type) && !type.empty()) tr.attribute = type;   // translate/scale/rotate/skewX/skewY
+    }
+    if (xattr(raw, "dur", s)) parseTimeVal(s, tr.dur);
+    if (xattr(raw, "begin", s)) { if (!parseTimeVal(s, tr.begin)) tr.begin = 0.f; }
+    if (xattr(raw, "end", s) && !parseTimeVal(s, tr.end)) tr.end = -1.f;
+    if (xattr(raw, "repeatCount", s)) {
+        if (s == "indefinite") tr.repeatCount = -1;
+        else tr.repeatCount = std::max(1, atoi(s.c_str()));
+    }
+    if (xattr(raw, "repeatDur", s)) parseTimeVal(s, tr.repeatDur);
+    if (xattr(raw, "additive", s)) tr.additive = (s == "sum") ? 1 : (s == "base" ? 2 : 0);
+    if (xattr(raw, "accumulate", s)) tr.accumulate = (s == "sum");
+    if (xattr(raw, "fill", s)) tr.freeze = (s == "freeze");
+    int calcMode = 0;
+    if (xattr(raw, "calcMode", s)) {
+        calcMode = (s == "discrete") ? 1 : (s == "spline") ? 2 : (s == "paced") ? 3 : 0;
+    }
+    // values / from+to / from+by / to(相对基础值)
+    std::vector<std::string> vals;
+    bool toAnim = false;
+    if (xattr(raw, "values", s)) {
+        vals = split(s, ';');
+    } else if (xattr(raw, "to", s) && !s.empty()) {
+        std::string from;
+        xattr(raw, "from", from);
+        std::string by;
+        bool hasBy = xattr(raw, "by", by) && !by.empty();
+        if (!from.empty()) { vals.push_back(from); vals.push_back(s); }
+        else if (hasBy) { vals.push_back("0"); vals.push_back(by); }   // by 动画≈0→by(数值域)
+        else { vals.push_back(s); toAnim = true; }
+    } else if (xattr(raw, "by", s) && !s.empty()) {
+        vals.push_back("0"); vals.push_back(s);
+    }
+    std::vector<float> keyTimes;
+    if (xattr(raw, "keyTimes", s))
+        for (auto& tok : split(s, ';')) keyTimes.push_back((float)atof(tok.c_str()));
+    std::vector<float> splines;                       // keySplines(分隔符容错)
+    if (xattr(raw, "keySplines", s)) {
+        for (size_t p = 0; p < s.size(); ) {
+            while (p < s.size() && (s[p] == ' ' || s[p] == ',' || s[p] == ';')) p++;
+            size_t q = p;
+            while (q < s.size() && s[q] != ' ' && s[q] != ',' && s[q] != ';') q++;
+            if (q > p) splines.push_back((float)atof(s.substr(p, q - p).c_str()));
+            p = q;
+        }
+    }
+    int n = (int)vals.size();
+    for (int i = 0; i < n; i++) {
+        Key k;
+        k.value = trim(vals[i]);
+        k.t = (i < (int)keyTimes.size()) ? std::clamp(keyTimes[i], 0.f, 1.f)
+                                         : (n > 1 ? (float)i / (float)(n - 1) : 0.f);
+        k.calcMode = calcMode;
+        if (calcMode == 2 && i < n - 1 && i * 4 + 3 < (int)splines.size()) {
+            k.spline[0] = splines[i*4]; k.spline[1] = splines[i*4+1];
+            k.spline[2] = splines[i*4+2]; k.spline[3] = splines[i*4+3];
+        }
+        tr.keys.push_back(std::move(k));
+    }
+    (void)toAnim;   // to 相对动画: 单关键帧轨道由 applyTarget 按 base+进度处理
+    return tr;
+}
+
+// 引号感知的开标签尾 '>' 位置
+static size_t tagEndPos(const std::string& text, size_t lt) {
+    bool inQ = false; char q = 0;
+    for (size_t i = lt + 1; i < text.size(); i++) {
+        char c = text[i];
+        if (inQ) { if (c == q) inQ = false; }
+        else if (c == '"' || c == '\'') { inQ = true; q = c; }
+        else if (c == '>') return i;
+    }
+    return std::string::npos;
+}
+static std::string firstTag(const std::string& raw) {
+    size_t sp = raw.find_first_of(" \t\r\n>");
+    return trim(raw.substr(1, sp == std::string::npos ? std::string::npos : sp - 1));
+}
+
+// 提取元素内部的子级动画元素(shape 内嵌 animate)
+void extractEmbeddedTracks(const std::string& elemRaw, const std::string& parentId,
+                           std::vector<Track>& out) {
+    // 定位宿主开标签尾(跳过宿主自身)再向内扫描
+    size_t start = 0;
+    {
+        size_t lt = elemRaw.find('<');
+        if (lt == std::string::npos) return;
+        size_t gt = tagEndPos(elemRaw, lt);
+        if (gt == std::string::npos) return;
+        start = gt + 1;
+    }
+    size_t pos = start;
+    while (pos < elemRaw.size()) {
+        size_t lt = elemRaw.find('<', pos);
+        if (lt == std::string::npos) break;
+        if (elemRaw.compare(lt, 4, "<!--") == 0) {
+            size_t e = elemRaw.find("-->", lt + 4);
+            pos = (e == std::string::npos) ? elemRaw.size() : e + 3;
+            continue;
+        }
+        if (lt + 1 < elemRaw.size() && (elemRaw[lt+1] == '?' || elemRaw[lt+1] == '!')) {
+            size_t e = elemRaw.find('>', lt + 2);
+            pos = (e == std::string::npos) ? elemRaw.size() : e + 1;
+            continue;
+        }
+        size_t gt = tagEndPos(elemRaw, lt);
+        if (gt == std::string::npos) break;
+        std::string body = elemRaw.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        if (selfClose) body.pop_back();
+        std::string nm = body;
+        size_t e = nm.find_first_of(" \t\r\n");
+        if (e != std::string::npos) nm.resize(e);
+        size_t endPos = gt + 1;
+        if (!selfClose && isAnimTag(nm)) {   // 动画元素可有子内容(罕见), 深度配平
+            size_t depth = 1, p2 = gt + 1;
+            while (p2 < elemRaw.size() && depth > 0) {
+                size_t l2 = elemRaw.find('<', p2);
+                if (l2 == std::string::npos) break;
+                if (elemRaw.compare(l2, 2, "</") == 0) {
+                    if (elemRaw.compare(l2 + 2, nm.size(), nm) == 0) {
+                        char nx = l2 + 2 + nm.size() < elemRaw.size() ? elemRaw[l2 + 2 + nm.size()] : '>';
+                        if (nx == '>' || nx == ' ' || nx == '\t' || nx == '\r' || nx == '\n') depth--;
+                    }
+                } else {
+                    std::string b2 = elemRaw.substr(l2 + 1);
+                    std::string n2 = firstTag("<" + b2);
+                    if (n2 == nm) depth++;
+                }
+                size_t g2 = tagEndPos(elemRaw, l2);
+                if (g2 == std::string::npos) break;
+                p2 = g2 + 1;
+            }
+            if (depth == 0) {
+                size_t c = elemRaw.find('>', p2 > 0 ? p2 - 1 : 0);
+                endPos = (c == std::string::npos) ? elemRaw.size() : c + 1;
+            }
+        }
+        if (isAnimTag(nm)) {
+            std::string href;
+            if (!xattr(body, "xlink:href", href)) xattr(body, "href", href);
+            out.push_back(parseSmilTrack(elemRaw.substr(lt, endPos - lt), href, parentId));
+        }
+        pos = endPos;
+    }
+}
+
+// ── 颜色解析 ──
+struct NamedColor { const char* n; uint8_t r, g, b; };
+static const NamedColor kNamed[] = {
+    {"black",0,0,0},{"white",255,255,255},{"red",255,0,0},{"green",0,128,0},
+    {"blue",0,0,255},{"yellow",255,255,0},{"orange",255,165,0},{"purple",128,0,128},
+    {"gray",128,128,128},{"grey",128,128,128},{"silver",192,192,192},{"maroon",128,0,0},
+    {"navy",0,0,128},{"teal",0,128,128},{"aqua",0,255,255},{"cyan",0,255,255},
+    {"fuchsia",255,0,255},{"magenta",255,0,255},{"lime",0,255,0},{"olive",128,128,0},
+    {"pink",255,192,203},{"brown",165,42,42},{"gold",255,215,0},
+};
+static int hexV(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+bool parseColor(const std::string& str, uint8_t out[4]) {
+    std::string s = trim(str);
+    if (s.empty()) return false;
+    auto clampB = [](float v) { return (uint8_t)std::clamp((int)(v + 0.5f), 0, 255); };
+    if (s[0] == '#') {
+        s.erase(0, 1);
+        for (auto& c : s) { int v = hexV(c); if (v < 0) return false; }
+        if (s.size() == 3 || s.size() == 4) {
+            for (int i = 0; i < 3; i++) out[i] = (uint8_t)(hexV(s[i]) * 17);
+            out[3] = s.size() == 4 ? (uint8_t)(hexV(s[3]) * 17) : 255;
+            return true;
+        }
+        if (s.size() == 6 || s.size() == 8) {
+            for (int i = 0; i < 3; i++) out[i] = (uint8_t)(hexV(s[i*2]) * 16 + hexV(s[i*2+1]));
+            out[3] = s.size() == 8 ? (uint8_t)(hexV(s[6]) * 16 + hexV(s[7])) : 255;
+            return true;
+        }
+        return false;
+    }
+    if (s.compare(0, 4, "rgb(") == 0 || s.compare(0, 5, "rgba(") == 0) {
+        bool rgba = s[3] == 'a';
+        size_t open = s.find('('), close = s.rfind(')');
+        if (open == std::string::npos || close == std::string::npos) return false;
+        std::vector<float> nums;
+        bool pct = false;
+        for (auto& tok : split(s.substr(open + 1, close - open - 1), ',')) {
+            std::string t = trim(tok);
+            if (!t.empty() && t.back() == '%') { pct = true; t.pop_back(); }
+            nums.push_back((float)atof(t.c_str()));
+        }
+        if (nums.size() < 3) return false;
+        for (int i = 0; i < 3; i++) out[i] = clampB(pct ? nums[i] * 2.55f : nums[i]);
+        out[3] = rgba && nums.size() > 3 ? clampB(nums[3] * 255.f) : 255;
+        return true;
+    }
+    for (auto& c : s) c = (char)tolower((unsigned char)c);   // 命名色大小写不敏感
+    for (const auto& nc : kNamed) {
+        if (s == nc.n) { out[0] = nc.r; out[1] = nc.g; out[2] = nc.b; out[3] = 255; return true; }
+    }
+    return false;
+}
+
+// ── 数字表解析("1,2,3" / "1 2" / "1, 2") ──
+bool parseNums(const std::string& s, std::vector<float>& out) {
+    out.clear();
+    std::string t = trim(s);
+    if (t.empty()) return false;
+    size_t p = 0;
+    while (p < t.size()) {
+        size_t q = p;
+        while (q < t.size() && (isdigit((unsigned char)t[q]) || t[q] == '.' ||
+                                t[q] == '-' || t[q] == '+' || t[q] == 'e' || t[q] == 'E')) q++;
+        if (q > p) out.push_back((float)atof(t.substr(p, q - p).c_str()));
+        else return false;
+        while (q < t.size() && (t[q] == ',' || t[q] == ' ' || t[q] == '\t')) q++;
+        p = q;
+    }
+    return !out.empty();
+}
+
+// ── CSS animation/@keyframes 子解析器 ──
+// CSS 文本片段级扫描: @keyframes 规则表 + animation 绑定规则。选择器口径:
+// .class / tag(元素名); 内联 style="animation:..." 直取。时间函数:
+// linear→线性 / ease*/cubic-bezier→spline(同缓动全段) / steps(n[,j])→discrete。
+struct KeyframeDef { float off = 0.f; std::string prop, value; };
+struct AnimBinding {          // animation-* 简写/长属性归一结果
+    std::string name;
+    float dur = 0.f, delay = 0.f;
+    int repeat = 1;           // -1=infinite
+    int dir = 0;              // 0=normal 1=alternate 2=reverse 3=alternate-reverse
+    bool forwards = false, backwards = false;
+    int calcMode = 0;         // timing-function → 0/1/2
+    float spline[4] = {0.25f, 0.1f, 0.25f, 1.f};   // ease 默认
+};
+
+static void cssParseTimingFn(const std::string& tf, AnimBinding& b) {
+    std::string s = trim(tf);
+    for (auto& c : s) c = (char)tolower((unsigned char)c);
+    if (s == "linear") { b.calcMode = 0; }
+    else if (s.compare(0, 5, "steps") == 0) { b.calcMode = 1; }
+    else if (s == "ease") { b.calcMode = 2; b.spline[0]=0.25f; b.spline[1]=0.1f; b.spline[2]=0.25f; b.spline[3]=1.f; }
+    else if (s == "ease-in") { b.calcMode = 2; b.spline[0]=0.42f; b.spline[1]=0.f; b.spline[2]=1.f; b.spline[3]=1.f; }
+    else if (s == "ease-out") { b.calcMode = 2; b.spline[0]=0.f; b.spline[1]=0.f; b.spline[2]=0.58f; b.spline[3]=1.f; }
+    else if (s == "ease-in-out") { b.calcMode = 2; b.spline[0]=0.42f; b.spline[1]=0.f; b.spline[2]=0.58f; b.spline[3]=1.f; }
+    else if (s.compare(0, 13, "cubic-bezier(") == 0) {
+        std::vector<float> ns;
+        if (parseNums(s.substr(13), ns) && ns.size() >= 4) {
+            b.calcMode = 2;
+            b.spline[0] = ns[0]; b.spline[1] = ns[1]; b.spline[2] = ns[2]; b.spline[3] = ns[3];
+        }
+    }
+}
+
+// animation 声明文本(简写或长属性) → 绑定; 返回是否有 name。统一按 ';' 分条:
+// key=="animation"=简写 rhs; key∈{animation-name/-duration/-delay/...}=长属性。
+static bool cssParseAnimDecl(const std::string& decl, AnimBinding& b) {
+    std::string s = trim(decl);
+    std::string nm, durS, delayS, iterS, dirS, fillS, tfS;
+    bool shorthandRhs = false;
+    for (auto& tok : split(s, ';')) {
+        std::string d = trim(tok);
+        size_t c = d.find(':');
+        if (c == std::string::npos) continue;
+        std::string k = trim(d.substr(0, c));
+        std::string v = trim(d.substr(c + 1));
+        for (auto& ch : k) ch = (char)tolower((unsigned char)ch);
+        if (k == "animation") { shorthandRhs = true; }
+        else if (k == "animation-name") nm = v;
+        else if (k == "animation-duration") durS = v;
+        else if (k == "animation-delay") delayS = v;
+        else if (k == "animation-iteration-count") iterS = v;
+        else if (k == "animation-direction") dirS = v;
+        else if (k == "animation-fill-mode") fillS = v;
+        else if (k == "animation-timing-function") tfS = v;
+    }
+    if (shorthandRhs) {
+        // 简写 rhs(空格分词; cubic-bezier()/steps() 带括号整体取): 时间值首个=dur
+        // 次个=delay; 无单位纯整数=迭代数; 函数/关键字各自识别; 剩余=动画名
+        std::string rhs;
+        {   // 取 "animation:" 之后的 rhs
+            size_t cp = s.find(':');
+            size_t cs = s.find(';', cp);
+            rhs = trim(s.substr(cp + 1, cs == std::string::npos ? std::string::npos : cs - cp - 1));
+        }
+        std::vector<std::string> toks;
+        size_t q = 0;
+        while (q < rhs.size()) {
+            while (q < rhs.size() && (rhs[q] == ' ' || rhs[q] == '\t')) q++;
+            size_t r = q;
+            if (r < rhs.size() && rhs[r] == 'c' && rhs.compare(r, 13, "cubic-bezier(") == 0) {
+                r = rhs.find(')', r); r = (r == std::string::npos) ? rhs.size() : r + 1;
+            } else if (r < rhs.size() && rhs[r] == 's' && rhs.compare(r, 5, "steps") == 0) {
+                r = rhs.find(')', r); r = (r == std::string::npos) ? rhs.size() : r + 1;
+            } else {
+                while (r < rhs.size() && rhs[r] != ' ' && rhs[r] != '\t') r++;
+            }
+            if (r > q) toks.push_back(rhs.substr(q, r - q));
+            q = r;
+        }
+        std::string leftover;
+        bool timeSeen = false;
+        for (auto& tk : toks) {
+            std::string low = tk; for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
+            if (low == "infinite") iterS = "infinite";
+            else if (low == "alternate" || low == "reverse" || low == "alternate-reverse") dirS = low;
+            else if (low == "forwards" || low == "backwards" || low == "both" || low == "none") fillS = low;
+            else if (low == "normal" || low == "running" || low == "paused") { /* 缺省 */ }
+            else if (low == "linear" || low.compare(0, 4, "ease") == 0 ||
+                     low.compare(0, 13, "cubic-bezier(") == 0 || low.compare(0, 5, "steps") == 0) tfS = low;
+            else {
+                float v;
+                bool isTime = !low.empty() && (isdigit((unsigned char)low[0]) || low[0] == '.') && parseTimeVal(low, v);
+                bool bareInt = isTime && low.find('s') == std::string::npos &&
+                               low.find('.') == std::string::npos;
+                if (isTime && !bareInt) { if (!timeSeen) { durS = low; timeSeen = true; } else delayS = low; }
+                else if (bareInt) iterS = low;
+                else leftover = tk;
+            }
+        }
+        if (nm.empty()) nm = leftover;
+    }
+    if (nm.empty() || nm == "none") return false;
+    b.name = nm;
+    if (!durS.empty()) parseTimeVal(durS, b.dur);
+    if (!delayS.empty()) parseTimeVal(delayS, b.delay); else b.delay = 0.f;
+    if (!iterS.empty()) b.repeat = (iterS == "infinite") ? -1 : std::max(1, atoi(iterS.c_str()));
+    if (!dirS.empty()) {
+        std::string d = dirS; for (auto& ch : d) ch = (char)tolower((unsigned char)ch);
+        b.dir = (d == "alternate") ? 1 : (d == "reverse") ? 2 : (d == "alternate-reverse") ? 3 : 0;
+    }
+    if (!fillS.empty()) {
+        std::string f = fillS; for (auto& ch : f) ch = (char)tolower((unsigned char)ch);
+        b.forwards = (f == "forwards" || f == "both");
+        b.backwards = (f == "backwards" || f == "both");
+    }
+    if (!tfS.empty()) cssParseTimingFn(tfS, b); else b.calcMode = 2;   // CSS 默认 ease
+    return true;
+}
+
+// 轨道 → SMIL 元素串(编辑后载体/导出注入权威; CSS=合成 animate)。attributeName
+// 含 transform 类型时输出 animateTransform type="…"(translate/scale/rotate/…)。
+std::string synthSmilElement(const Track& tr) {
+    bool isXform = tr.attribute == "translate" || tr.attribute == "scale" ||
+                   tr.attribute == "rotate" || tr.attribute == "skewX" ||
+                   tr.attribute == "skewY";
+    std::string tag = isXform ? "animateTransform" : "animate";
+    std::string s = "<" + tag;
+    if (isXform) s += " attributeName=\"transform\" type=\"" + tr.attribute + "\"";
+    else if (!tr.attribute.empty()) s += " attributeName=\"" + tr.attribute + "\"";
+    s += " values=\"";
+    for (size_t i = 0; i < tr.keys.size(); i++) s += (i ? ";" : "") + tr.keys[i].value;
+    s += "\" keyTimes=\"";
+    for (size_t i = 0; i < tr.keys.size(); i++) { char bf[32]; snprintf(bf, sizeof bf, "%s%g", i ? ";" : "", tr.keys[i].t); s += bf; }
+    s += "\" dur=\""; { char bf[32]; snprintf(bf, sizeof bf, "%gs", (double)tr.dur); s += bf; }
+    s += "\"";
+    if (tr.repeatCount < 0) s += " repeatCount=\"indefinite\"";
+    else if (tr.repeatCount > 1) { char bf[32]; snprintf(bf, sizeof bf, " repeatCount=\"%d\"", tr.repeatCount); s += bf; }
+    if (tr.begin > 0.f) { char bf[32]; snprintf(bf, sizeof bf, " begin=\"%gs\"", (double)tr.begin); s += bf; }
+    if (tr.end >= 0.f) { char bf[32]; snprintf(bf, sizeof bf, " end=\"%gs\"", (double)tr.end); s += bf; }
+    if (tr.repeatDur > 0.f) { char bf[32]; snprintf(bf, sizeof bf, " repeatDur=\"%gs\"", (double)tr.repeatDur); s += bf; }
+    if (tr.additive == 1) s += " additive=\"sum\"";
+    else if (tr.additive == 2) s += " additive=\"base\"";
+    if (tr.accumulate) s += " accumulate=\"sum\"";
+    if (tr.freeze) s += " fill=\"freeze\"";
+    if (!tr.keys.empty() && tr.keys[0].calcMode == 1) s += " calcMode=\"discrete\"";
+    else if (!tr.keys.empty() && tr.keys[0].calcMode == 3) s += " calcMode=\"paced\"";
+    else if (!tr.keys.empty() && tr.keys[0].calcMode == 2) {
+        s += " calcMode=\"spline\" keySplines=\"";
+        for (size_t i = 0; i + 1 < tr.keys.size(); i++)
+            { char bf[64]; snprintf(bf, sizeof bf, "%s%g %g %g %g", i ? "; " : "", tr.keys[i].spline[0], tr.keys[i].spline[1], tr.keys[i].spline[2], tr.keys[i].spline[3]); s += bf; }
+        s += "\"";
+    }
+    if (!tr.targetId.empty() && tr.targetId[0] != '@') s += " href=\"#" + tr.targetId + "\"";
+    s += "/>";
+    return s;
+}
+
+// CSS 轨道 → 合成 SMIL 元素串(fcc T token 载体; 导出重生成按 isCss/cssName 走 CSS)
+static std::string cssSynthSmil(const Track& tr) {
+    return synthSmilElement(tr);
+}
+
+void parseCssAnimations(const std::string& svgText, std::vector<Track>& out) {
+    // 元素扫描辅助: 逐元素 (tag,id,class,style)。@keyframes 展开 + animation
+    // 绑定匹配(.class/tag/内联) → 逐属性独立轨道(时间参数归一)。CSS 特有语义
+    // (direction/fill-mode/backwards)存扩展字段; rawXml=合成 SMIL 元素串
+    // (fcc 载体往返用, 导出重生成按 isCss/扩展字段另走 CSS 语法)。
+    // 1) <style> 体收集( defs 内外均可能)
+    std::string css;
+    {
+        size_t pos = 0;
+        while ((pos = svgText.find("<style", pos)) != std::string::npos) {
+            size_t gt = tagEndPos(svgText, pos);
+            if (gt == std::string::npos) break;
+            size_t close = svgText.find("</style", gt);
+            if (close == std::string::npos) break;
+            css += svgText.substr(gt + 1, close - gt - 1) + "\n";
+            pos = close + 1;
+        }
+    }
+    if (css.empty()) return;
+    // 去注释
+    {
+        std::string clean; size_t p = 0;
+        while (p < css.size()) {
+            size_t c = css.find("/*", p);
+            if (c == std::string::npos) { clean += css.substr(p); break; }
+            clean += css.substr(p, c - p);
+            size_t e = css.find("*/", c + 2);
+            p = (e == std::string::npos) ? css.size() : e + 2;
+        }
+        css.swap(clean);
+    }
+    // 2) @keyframes 展开: name → (off,prop,value) 表
+    struct KfRule { std::string name; std::vector<KeyframeDef> kf; };
+    std::vector<KfRule> kfRules;
+    {
+        size_t pos = 0;
+        while ((pos = css.find("@keyframes", pos)) != std::string::npos) {
+            size_t p = pos + 10;
+            while (p < css.size() && (css[p] == ' ' || css[p] == '\t' || css[p] == '\n')) p++;
+            size_t q = p;
+            while (q < css.size() && css[q] != '{' && css[q] != ' ' && css[q] != '\t' && css[q] != '\n') q++;
+            std::string name = css.substr(p, q - p);
+            size_t block = css.find('{', q);
+            if (block == std::string::npos) break;
+            int depth = 1; size_t e = block + 1;
+            while (e < css.size() && depth > 0) {
+                if (css[e] == '{') depth++;
+                else if (css[e] == '}') depth--;
+                e++;
+            }
+            std::string inner = css.substr(block + 1, e - block - 2);
+            KfRule rule; rule.name = name;
+            // 帧选择器: 0%/from / 50% / 100%/to → { decls }
+            size_t r = 0;
+            while (r < inner.size()) {
+                size_t rb = inner.find('{', r);
+                if (rb == std::string::npos) break;
+                std::string sel = trim(inner.substr(r, rb - r));
+                size_t re = inner.find('}', rb);
+                if (re == std::string::npos) break;
+                std::string decls = inner.substr(rb + 1, re - rb - 1);
+                for (auto& stok : split(sel, ',')) {
+                    std::string s = trim(stok);
+                    float off = 0.f;
+                    if (s == "from") off = 0.f;
+                    else if (s == "to") off = 1.f;
+                    else if (!s.empty() && s.back() == '%') off = std::clamp((float)atof(s.c_str()) / 100.f, 0.f, 1.f);
+                    else { continue; }   // 非百分比选择器忽略
+                    for (auto& dtok : split(decls, ';')) {
+                        std::string d = trim(dtok);
+                        size_t c = d.find(':');
+                        if (c == std::string::npos) continue;
+                        std::string prop = trim(d.substr(0, c));
+                        std::string val = trim(d.substr(c + 1));
+                        for (auto& ch : prop) ch = (char)tolower((unsigned char)ch);
+                        if (prop == "animation-timing-function") continue;   // 逐段缓动下方处理
+                        KeyframeDef kd; kd.off = off; kd.prop = prop; kd.value = val;
+                        rule.kf.push_back(kd);
+                    }
+                }
+                r = re + 1;
+            }
+            if (!rule.kf.empty()) kfRules.push_back(std::move(rule));
+            pos = e;
+        }
+    }
+    if (kfRules.empty()) return;
+    // 3) 绑定规则: selector { ... animation ... } — 逐规则扫描(声明块级)
+    struct SelBinding { std::string sel; AnimBinding b; };
+    std::vector<SelBinding> bindings;
+    {
+        size_t pos = 0;
+        while (pos < css.size()) {
+            size_t rb = css.find('{', pos);
+            if (rb == std::string::npos) break;
+            if (css.compare(pos, 10, "@keyframes") == 0 || css.compare(pos, 12, "@media") == 0) {
+                // @块整体跳过(平衡)
+                int depth = 1; size_t e = rb + 1;
+                while (e < css.size() && depth > 0) { if (css[e] == '{') depth++; else if (css[e] == '}') depth--; e++; }
+                pos = e; continue;
+            }
+            size_t re = css.find('}', rb);
+            if (re == std::string::npos) break;
+            std::string sel = trim(css.substr(pos, rb - pos));
+            std::string body = css.substr(rb + 1, re - rb - 1);
+            // animation(简写)或 animation-* 长属性
+            size_t ap = body.find("animation");
+            if (ap != std::string::npos) {
+                // 从声明起始到 ';' 取完整声明段
+                size_t ds = body.rfind(';', ap); ds = (ds == std::string::npos) ? 0 : ds + 1;
+                size_t de = body.find(';', ap + 9); de = (de == std::string::npos) ? body.size() : de;
+                AnimBinding b;
+                if (cssParseAnimDecl(body.substr(ds, de - ds), b)) {
+                    for (auto& stok : split(sel, ',')) {
+                        std::string s = trim(stok);
+                        if (!s.empty()) bindings.push_back({s, b});
+                    }
+                }
+            }
+            pos = re + 1;
+        }
+    }
+    // 4) 元素扫描: id/class/style/tag → 匹配绑定 → @keyframes 展开轨道。
+    //    defsDepth/display:none/shape 计数与 image_decoder svgPreScanShapes 同口径
+    //    (无 id 元素合成 "@shapeN" 目标 = 预扫描 docShapeIdx)。
+    size_t pos = 0;
+    int defsDepth = 0, shapeCount = 0;
+    auto isShapeTag = [](const std::string& n) {
+        return n == "path" || n == "rect" || n == "circle" || n == "ellipse" ||
+               n == "line" || n == "polyline" || n == "polygon";
+    };
+    while (pos < svgText.size()) {
+        size_t lt = svgText.find('<', pos);
+        if (lt == std::string::npos) break;
+        if (svgText.compare(lt, 4, "<!--") == 0) {
+            size_t e = svgText.find("-->", lt + 4);
+            pos = (e == std::string::npos) ? svgText.size() : e + 3;
+            continue;
+        }
+        if (lt + 1 < svgText.size() && (svgText[lt+1] == '?' || svgText[lt+1] == '!')) {
+            size_t e = svgText.find('>', lt + 2);
+            pos = (e == std::string::npos) ? svgText.size() : e + 1;
+            continue;
+        }
+        size_t gt = tagEndPos(svgText, lt);
+        if (gt == std::string::npos) break;
+        std::string body = svgText.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        std::string nm = body;
+        size_t e0 = nm.find_first_of(" \t\r\n");
+        if (e0 != std::string::npos) nm.resize(e0);
+        if (nm == "defs") { if (!selfClose) defsDepth++; pos = gt + 1; continue; }
+        if (!nm.empty() && nm[0] == '/' && defsDepth > 0) { defsDepth--; pos = gt + 1; continue; }
+        pos = gt + 1;
+        if (nm.empty()) continue;
+        if (defsDepth > 0) continue;                      // defs 内容不参与(同预扫描口径)
+        if (isShapeTag(nm)) {
+            std::string disp;
+            xattr(body, "display", disp);
+            if (disp != "none") shapeCount++;
+        }
+        int myShapeIdx = isShapeTag(nm) ? shapeCount - 1 : -1;
+        std::string idv, cls, stylev;
+        xattr(body, "id", idv);
+        xattr(body, "class", cls);
+        xattr(body, "style", stylev);
+        {   // display:none 元素不参与绑定(预扫描同口径: 该 shape 不入序)
+            std::string disp;
+            if (xattr(body, "display", disp) && disp == "none") continue;
+        }
+        // 候选绑定: 选择器 .class / tag / 内联 style
+        std::vector<AnimBinding> cands;
+        if (!stylev.empty()) {
+            AnimBinding b;
+            if (cssParseAnimDecl("animation:" + stylev, b)) cands.push_back(b);
+        }
+        for (const auto& sb : bindings) {
+            bool hit = false;
+            if (!sb.sel.empty() && sb.sel[0] == '.') {
+                std::string want = sb.sel.substr(1);
+                for (auto& cl : split(cls, ' '))
+                    if (trim(cl) == want) { hit = true; break; }
+            } else if (sb.sel == nm) hit = true;
+            if (hit) cands.push_back(sb.b);
+        }
+        if (cands.empty()) continue;
+        for (const auto& b : cands) {
+            // 匹配 name 的 @keyframes → 逐属性分组展开
+            const KfRule* rule = nullptr;
+            for (const auto& r : kfRules) if (r.name == b.name) { rule = &r; break; }
+            if (!rule) continue;
+            // 按属性分组(同属性多帧=一条轨道; 不同属性=独立轨道)
+            std::vector<std::string> props;
+            for (const auto& kd : rule->kf)
+                if (std::find(props.begin(), props.end(), kd.prop) == props.end()) props.push_back(kd.prop);
+            for (const auto& prop : props) {
+                Track tr;
+                tr.isCss = true;
+                tr.cssDir = b.dir;
+                tr.cssBackwards = b.backwards;
+                tr.freeze = b.forwards;
+                tr.dur = b.dur;
+                tr.begin = b.delay > 0.f ? b.delay : 0.f;
+                tr.repeatCount = b.repeat;
+                // 目标: 元素 id 优先; shape 元素无 id → "@shapeN"(解码期按 docShapeIdx 解析)
+                if (!idv.empty()) tr.targetId = idv;
+                else if (myShapeIdx >= 0) tr.targetId = "@shape" + std::to_string(myShapeIdx);
+                std::string tfx;   // transform 合成: transform 属性动画走类型化轨道
+                for (const auto& kd : rule->kf) if (kd.prop == prop) {
+                    Key k; k.t = kd.off; k.value = kd.value; k.calcMode = b.calcMode;
+                    for (int i = 0; i < 4; i++) k.spline[i] = b.spline[i];
+                    tr.keys.push_back(std::move(k));
+                    if (prop == "transform") tfx += kd.value + ";";
+                }
+                std::sort(tr.keys.begin(), tr.keys.end(), [](const Key& a, const Key& b2) { return a.t < b2.t; });
+                if (tr.keys.size() < 1) continue;
+                if (prop == "transform") {
+                    // transform 关键帧 → 首帧类型作为 attribute 口径(CSS 全矩阵近似:
+                    // 取 translate/rotate/scale 分量, 与 SMIL animateTransform 同域)
+                    tr.attribute = "css-transform";
+                } else {
+                    tr.attribute = prop;   // opacity/fill/stroke/stroke-width/... 
+                }
+                tr.rawXml = cssSynthSmil(tr);   // 合成 SMIL 串(fcc T token 载体)
+                tr.cssName = rule->name;        // @keyframes 名(导出 CSS 重生成定位)
+                out.push_back(std::move(tr));
+            }
+        }
+    }
+}
+
+// ── 求值 ──
+static bool valueFromKey(const std::string& v, Value& out) {
+    if (v.empty()) return false;
+    uint8_t col[4];
+    if (parseColor(v, col)) { out.kind = Value::Color; memcpy(out.col, col, 4); return true; }
+    std::vector<float> ns;
+    if (parseNums(v, ns)) {
+        if (ns.size() == 1) { out.kind = Value::Num; out.num = ns[0]; }
+        else { out.kind = Value::NumList; out.nums = std::move(ns); }
+        return true;
+    }
+    return false;
+}
+
+// cubic-bezier(x1,y1,x2,y2) 缓动: 输入 u(时间比) → 输出进度比。牛顿+二分兜底。
+static float bezierEase(const float sp[4], float u) {
+    if (u <= 0.f) return 0.f;
+    if (u >= 1.f) return 1.f;
+    float x1 = std::clamp(sp[0], 0.f, 1.f), y1 = sp[1], x2 = std::clamp(sp[2], 0.f, 1.f), y2 = sp[3];
+    auto bez = [](float a, float b, float t) {
+        float mt = 1.f - t;
+        return 3.f * mt * mt * t * a + 3.f * mt * t * t * b + t * t * t;
+    };
+    float lo = 0.f, hi = 1.f, t = u;
+    for (int i = 0; i < 24; i++) {
+        float x = bez(x1, x2, t);
+        if (std::fabs(x - u) < 1e-4f) break;
+        if (x < u) lo = t; else hi = t;
+        // 牛顿步(导数)与二分混合: 导数退化时纯二分
+        float d = 3.f * (1.f - t) * (1.f - t) * x1 + 6.f * (1.f - t) * t * (x2 - x1) + 3.f * t * t * (1.f - x2);
+        t = (d > 1e-6f) ? std::clamp(t - (x - u) / d, lo, hi) : (lo + hi) * 0.5f;
+    }
+    return bez(y1, y2, std::clamp(t, 0.f, 1.f));
+}
+
+// 值距离(paced 等速分段权重)
+static float valueDistance(const Value& a, const Value& b) {
+    auto distOf = [](const Value& x, const Value& y) -> double {
+        double acc = 0;
+        if (x.kind == Value::Color && y.kind == Value::Color) {
+            for (int i = 0; i < 4; i++) { double d = (int)x.col[i] - (int)y.col[i]; acc += d * d; }
+        } else if (x.kind == Value::Num && y.kind == Value::Num) {
+            acc = (double)(x.num - y.num) * (x.num - y.num);
+        } else if (x.kind == Value::NumList && y.kind == Value::NumList) {
+            size_t n = std::min(x.nums.size(), y.nums.size());
+            for (size_t i = 0; i < n; i++) acc += (double)(x.nums[i] - y.nums[i]) * (x.nums[i] - y.nums[i]);
+        } else return -1.0;
+        return (float)std::sqrt(acc);
+    };
+    float d = distOf(a, b);
+    return (d < 0.f || d < 1e-6f) ? 1.f : d;   // 不可测/零距离=等权1(退化均分)
+}
+
+bool lerpValue(const Value& a, const Value& b, float u, Value& out) {
+    if (a.kind != b.kind) return false;
+    u = std::clamp(u, 0.f, 1.f);
+    if (a.kind == Value::Color) {
+        for (int i = 0; i < 4; i++) out.col[i] = (uint8_t)(a.col[i] + (b.col[i] - a.col[i]) * u + 0.5f);
+        out.kind = Value::Color; return true;
+    }
+    if (a.kind == Value::Num) { out.kind = Value::Num; out.num = a.num + (b.num - a.num) * u; return true; }
+    if (a.kind == Value::NumList && a.nums.size() == b.nums.size()) {
+        out.kind = Value::NumList; out.nums.resize(a.nums.size());
+        for (size_t i = 0; i < a.nums.size(); i++) out.nums[i] = a.nums[i] + (b.nums[i] - a.nums[i]) * u;
+        return true;
+    }
+    return false;
+}
+
+// 轨道表关键帧值缓存(解析一次/轨道; paced 距离与末值需要)
+struct EvalCache { std::vector<Value> vals; bool ok = false; };
+
+static bool buildVals(const Track& tr, EvalCache& c) {
+    c.vals.clear();
+    for (const auto& k : tr.keys) {
+        Value v;
+        if (!valueFromKey(k.value, v)) return false;
+        c.vals.push_back(v);
+    }
+    return !c.vals.empty();
+}
+
+// 段内插值(u∈[0,1] 全局归一化时间) — calcMode 分派 + paced 距离映射
+static void interpAt(const Track& tr, double u, Value& out) {
+    int n = (int)tr.keys.size();
+    if (n == 1) { out.kind = Value::None; valueFromKey(tr.keys[0].value, out); return; }
+    const Key& k0 = tr.keys[0];
+    if (k0.calcMode == 1) {           // discrete: u 达到第 j+1 帧 keyTime 即切换该帧值
+        int i = 0;
+        for (int j = 0; j < n - 1; j++) if (u >= tr.keys[j+1].t) i = j + 1;
+        out.kind = Value::None; valueFromKey(tr.keys[i].value, out);
+        return;
+    }
+    EvalCache c;
+    if (!buildVals(tr, c)) return;
+    if (k0.calcMode == 3) {           // paced: 等速 — 段时长∝距离
+        float dists[64]; float total = 0.f; int segs = n - 1;
+        for (int i = 0; i < segs && i < 64; i++) { dists[i] = valueDistance(c.vals[i], c.vals[i+1]); total += dists[i]; }
+        float want = (float)u * total, acc = 0.f;
+        for (int i = 0; i < segs; i++) {
+            if (want <= acc + dists[i] || i == segs - 1) {
+                float su = dists[i] > 0.f ? (want - acc) / dists[i] : 1.f;
+                lerpValue(c.vals[i], c.vals[i+1], su, out);
+                return;
+            }
+            acc += dists[i];
+        }
+        out = c.vals.back(); return;
+    }
+    int i = 0;
+    for (int j = 0; j < n - 1; j++) if (u >= tr.keys[j].t) i = j;
+    float span = tr.keys[i+1].t - tr.keys[i].t;
+    float su = span > 1e-6f ? (float)((u - tr.keys[i].t) / span) : 1.f;
+    if (tr.keys[i].calcMode == 2) su = bezierEase(tr.keys[i].spline, su);
+    lerpValue(c.vals[i], c.vals[i+1], std::clamp(su, 0.f, 1.f), out);
+}
+
+// 时间轴求值(与值域无关): 激活状态 + 循环内进度 u(方向处理后) + 已完成轮数 iter。
+// SMIL: begin/dur/repeatCount/repeatDur/end/freeze; CSS: direction/fill-mode。
+static bool trackTiming(const Track& tr, double t, float& u, int& iter) {
+    if (tr.keys.empty() || tr.dur <= 0.f) return false;
+    double rel = t - tr.begin;
+    double activeDur;
+    if (tr.repeatDur > 0.f) activeDur = tr.repeatDur;
+    else if (tr.repeatCount < 0) activeDur = 1e18;
+    else activeDur = (double)tr.dur * tr.repeatCount;
+    if (tr.end >= 0.f && activeDur > tr.end - tr.begin) activeDur = tr.end - tr.begin;
+    if (activeDur <= 0.f) return false;
+    if (rel < 0.0) {
+        if (!tr.cssBackwards) return false;
+        u = 0.f; iter = 0; return true;
+    }
+    if (rel >= activeDur) {
+        if (!tr.freeze) return false;
+        u = 1.f; iter = tr.repeatCount > 0 ? tr.repeatCount - 1 : 0;
+        return true;
+    }
+    double uu = rel / (double)tr.dur;
+    iter = (int)std::floor(uu);
+    float cu = (float)(uu - iter);
+    if (tr.cssDir) {
+        bool rev = (tr.cssDir == 2) || ((tr.cssDir == 1 && (iter & 1)) || (tr.cssDir == 3 && !(iter & 1)));
+        if (rev) cu = 1.f - cu;
+    }
+    u = cu;
+    return true;
+}
+
+bool evalTrack(const Track& tr, double t, Value& out, float* outU, int* outIter) {
+    out.kind = Value::None;
+    float u = 0.f; int iter = 0;
+    if (!trackTiming(tr, t, u, iter)) return false;
+    if (outU) *outU = u;
+    if (outIter) *outIter = iter;
+    interpAt(tr, u, out);
+    return out.kind != Value::None;
+}
+
+// ── transform 轨道 → 仿射 ──
+static void xfIdentity(float m[6]) { m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 1; m[4] = 0; m[5] = 0; }
+static void xfMul(const float a[6], const float b[6], float out[6]) {   // out = a·b(nsvg 行向量约定同 nsvg__xformMultiply)
+    out[0] = a[0]*b[0] + a[2]*b[1];
+    out[1] = a[1]*b[0] + a[3]*b[1];
+    out[2] = a[0]*b[2] + a[2]*b[3];
+    out[3] = a[1]*b[2] + a[3]*b[3];
+    out[4] = a[0]*b[4] + a[2]*b[5] + a[4];
+    out[5] = a[1]*b[4] + a[3]*b[5] + a[5];
+}
+
+// 单条 transform 函数串(translate(a[,b])/scale(a[,b])/rotate(a[,cx,cy])/skewX(a)/skewY(a)/matrix(...)) → 仿射
+static bool parseXformFn(const std::string& s, float m[6]) {
+    std::string t = trim(s);
+    xfIdentity(m);
+    size_t open = t.find('(');
+    if (open == std::string::npos) return false;
+    std::string fn = trim(t.substr(0, open));
+    std::vector<float> ns;
+    parseNums(t.substr(open + 1), ns);
+    const float PI = 3.14159265358979323846f;
+    if (fn == "translate") {
+        m[4] = ns.size() > 0 ? ns[0] : 0.f;
+        m[5] = ns.size() > 1 ? ns[1] : 0.f;
+    } else if (fn == "scale") {
+        m[0] = ns.size() > 0 ? ns[0] : 1.f;
+        m[3] = (ns.size() > 1) ? ns[1] : (ns.size() > 0 ? ns[0] : 1.f);
+    } else if (fn == "rotate") {
+        float a = (ns.size() > 0 ? ns[0] : 0.f) * PI / 180.f;
+        float c = std::cos(a), s2 = std::sin(a);
+        m[0] = c; m[1] = s2; m[2] = -s2; m[3] = c;
+        if (ns.size() >= 3) {   // rotate(a,cx,cy)=T·R·T⁻¹
+            float cx = ns[1], cy = ns[2];
+            m[4] = cx - c * cx + s2 * cy;
+            m[5] = cy - s2 * cx - c * cy;
+        }
+    } else if (fn == "skewX") {
+        float a = (ns.size() > 0 ? ns[0] : 0.f) * PI / 180.f;
+        m[2] = std::tan(a);
+    } else if (fn == "skewY") {
+        float a = (ns.size() > 0 ? ns[0] : 0.f) * PI / 180.f;
+        m[1] = std::tan(a);
+    } else if (fn == "matrix") {
+        if (ns.size() >= 6) { m[0]=ns[0]; m[1]=ns[1]; m[2]=ns[2]; m[3]=ns[3]; m[4]=ns[4]; m[5]=ns[5]; }
+        else return false;
+    } else return false;
+    return true;
+}
+
+bool trackToMatrix(const Track& tr, const Value& v, float out[6]) {
+    xfIdentity(out);
+    if (tr.attribute == "css-transform") {
+        // CSS transform 关键帧=函数列表串; 数值插值不可行 → 按当前帧原文再解析
+        return false;
+    }
+    if (tr.attribute == "transform") {
+        // animate attributeName="transform" values="translate(...);scale(...)" 逐值=完整列表
+        return false;   // 由 css-transform 同口径处理(调用方按 keys value 串解析)
+    }
+    if (v.kind == Value::Num) {
+        std::string fn = tr.attribute + "(" + std::to_string(v.num) + ")";
+        return parseXformFn(fn, out);
+    }
+    if (v.kind == Value::NumList) {
+        std::string fn = tr.attribute + "(";
+        for (size_t i = 0; i < v.nums.size(); i++) fn += (i ? "," : "") + std::to_string(v.nums[i]);
+        fn += ")";
+        return parseXformFn(fn, out);
+    }
+    return false;
+}
+
+// 完整 transform 列表串(函数序列左乘合成) → 仿射; 失败=false
+static bool parseXformList(const std::string& s, float m[6]) {
+    xfIdentity(m);
+    size_t p = 0;
+    bool any = false;
+    while (p < s.size()) {
+        while (p < s.size() && (s[p] == ' ' || s[p] == '\t' || s[p] == ',')) p++;
+        if (p >= s.size()) break;
+        size_t open = s.find('(', p);
+        if (open == std::string::npos) break;
+        size_t close = s.find(')', open);
+        if (close == std::string::npos) break;
+        float fn[6];
+        if (!parseXformFn(s.substr(p, close - p + 1), fn)) { p = close + 1; continue; }
+        float acc[6]; xfMul(m, fn, acc); memcpy(m, acc, 24);
+        any = true;
+        p = close + 1;
+    }
+    return any;
+}
+
+// ── 目标合成 ──
+void applyTarget(const std::vector<const Track*>& tracks, double t,
+                 const Base& base, Overrides& ovr) {
+    xfIdentity(ovr.xform);
+    for (const Track* tp : tracks) {
+        const Track& tr = *tp;
+        Value v; float u = 0.f; int iter = 0;
+        // transform 类: attribute∈{translate,scale,rotate,skewX,skewY} 或列表串型
+        bool isXform = tr.attribute == "translate" || tr.attribute == "scale" ||
+                       tr.attribute == "rotate" || tr.attribute == "skewX" ||
+                       tr.attribute == "skewY" || tr.attribute == "transform" ||
+                       tr.attribute == "css-transform";
+        if (isXform) {
+            float m0[6];
+            bool ok = false;
+            xfIdentity(m0);
+            if (tr.attribute == "css-transform" || tr.attribute == "transform") {
+                // 函数列表关键帧: trackTiming 取进度 → 段内矩阵线性混合(同类函数=分量插值精确)
+                if (!trackTiming(tr, t, u, iter)) continue;
+                int n = (int)tr.keys.size();
+                if (n >= 2) {
+                    int i = 0; for (int j = 0; j < n - 1; j++) if (u >= tr.keys[j].t) i = j;
+                    float mA[6], mB[6];
+                    bool okA = parseXformList(tr.keys[i].value, mA);
+                    bool okB = parseXformList(tr.keys[i+1].value, mB);
+                    if (okA && okB) {
+                        float span = tr.keys[i+1].t - tr.keys[i].t;
+                        float su = span > 1e-6f ? (float)((u - tr.keys[i].t) / span) : 1.f;
+                        if (tr.keys[i].calcMode == 2) su = bezierEase(tr.keys[i].spline, std::clamp(su, 0.f, 1.f));
+                        for (int k2 = 0; k2 < 6; k2++) m0[k2] = mA[k2] + (mB[k2] - mA[k2]) * su;
+                        ok = true;
+                    } else if (okA) { memcpy(m0, mA, 24); ok = true; }
+                } else if (n == 1) {
+                    ok = parseXformList(tr.keys[0].value, m0);
+                }
+                if (!ok) continue;
+            } else {
+                if (!evalTrack(tr, t, v, &u, &iter)) continue;
+                if (!trackToMatrix(tr, v, m0)) continue;
+                ok = true;
+            }
+            if (iter > 0 && tr.accumulate) {   // 每轮累加末-首增量(矩阵幂近似)
+                Value vf; valueFromKey(tr.keys.back().value, vf);
+                Value v0; valueFromKey(tr.keys[0].value, v0);
+                float mEnd[6], mBeg[6];
+                if (trackToMatrix(tr, vf, mEnd) && trackToMatrix(tr, v0, mBeg)) {
+                    // Δ = mEnd·mBeg⁻¹; 累加 = Δ^iter(平移类精确; 旋转/缩放近似复合)
+                    float inv[6];
+                    float det = mBeg[0]*mBeg[3] - mBeg[1]*mBeg[2];
+                    if (std::fabs(det) > 1e-9f) {
+                        inv[0] = mBeg[3]/det; inv[1] = -mBeg[1]/det;
+                        inv[2] = -mBeg[2]/det; inv[3] = mBeg[0]/det;
+                        inv[4] = (mBeg[2]*mBeg[5] - mBeg[3]*mBeg[4])/det;
+                        inv[5] = (mBeg[1]*mBeg[4] - mBeg[0]*mBeg[5])/det;
+                        float dlt[6]; xfMul(mEnd, inv, dlt);
+                        for (int i2 = 0; i2 < iter && i2 < 64; i2++) xfMul(m0, dlt, m0);
+                    } else if (v.kind == Value::Num) {
+                        m0[4] += (vf.num - v0.num) * iter;   // translate 数值累加兜底
+                    }
+                }
+            }
+            float acc[6]; xfMul(ovr.xform, m0, acc); memcpy(ovr.xform, acc, 24);
+            ovr.xformSet = true;
+            continue;
+        }
+        // 数值/颜色属性轨道
+        if (!evalTrack(tr, t, v, &u, &iter)) continue;
+        const std::string& a = tr.attribute;
+        if (a == "fill" && v.kind == Value::Color) {
+            if (tr.toAnim) for (int i = 0; i < 4; i++) ovr.fill[i] = (uint8_t)(base.fill[i] + (v.col[i] - base.fill[i]) * u + 0.5f);
+            else memcpy(ovr.fill, v.col, 4);
+            ovr.fillSet = true;
+        } else if (a == "stroke" && v.kind == Value::Color) {
+            if (tr.toAnim) for (int i = 0; i < 4; i++) ovr.stroke[i] = (uint8_t)(base.stroke[i] + (v.col[i] - base.stroke[i]) * u + 0.5f);
+            else memcpy(ovr.stroke, v.col, 4);
+            ovr.strokeSet = true;
+        } else if (a == "fill-opacity" && v.kind == Value::Num) {
+            ovr.fillOp = tr.toAnim ? base.fillOp + (v.num - base.fillOp) * u : v.num;
+            ovr.fillOpSet = true;
+        } else if (a == "stroke-opacity" && v.kind == Value::Num) {
+            ovr.strokeOp = tr.toAnim ? base.strokeOp + (v.num - base.strokeOp) * u : v.num;
+            ovr.strokeOpSet = true;
+        } else if (a == "opacity" && v.kind == Value::Num) {
+            ovr.op = tr.toAnim ? base.op + (v.num - base.op) * u : v.num;
+            ovr.opSet = true;
+        } else if (a == "stroke-width" && v.kind == Value::Num) {
+            ovr.width = tr.toAnim ? base.width + (v.num - base.width) * u : v.num;
+            ovr.widthSet = true;
+        } else if (a == "stroke-dashoffset" && v.kind == Value::Num) {
+            ovr.dashOff = tr.toAnim ? base.dashOff + (v.num - base.dashOff) * u : v.num;
+            ovr.dashOffSet = true;
+        } else if (tr.attribute.empty() && tr.keys.size() == 1 && tr.isCss == false) {
+            // set(无 attributeName): 单值离散, 由调用方忽略
+        }
+    }
+}
+// ── 显示应用(看图/编辑共用唯一实现) ──
+void baseFromXml(const std::string& srcXml, Base& b) {
+    auto opAttr = [&srcXml](const char* key, float dflt) {
+        std::string v;
+        if (!srcXml.empty() && xattr(srcXml, key, v))
+            return std::clamp((float)atof(v.c_str()), 0.f, 1.f);
+        return dflt;
+    };
+    b.fillOp = opAttr("fill-opacity", 1.f);
+    b.strokeOp = opAttr("stroke-opacity", 1.f);
+    b.op = opAttr("opacity", 1.f);
+}
+
+bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st) {
+    auto mulA = [](float a, float m) { return (uint8_t)std::clamp(a * m, 0.f, 255.f); };
+    bool chg = false;
+    float opMult = (ovr.opSet && base.op > 1e-6f) ? std::clamp(ovr.op / base.op, 0.f, 8.f) : 1.f;
+    float foMult = (ovr.fillOpSet && base.fillOp > 1e-6f) ? std::clamp(ovr.fillOp / base.fillOp, 0.f, 8.f) : 1.f;
+    if (ovr.fillSet) {
+        // 动画 paint=纯色覆盖(渐变旁路失效); alpha=基础链×opacity系乘子,
+        // rgba() 动画值自带 paint alpha 时按基础 fill-opacity 除权替换
+        float a = (float)st.gc1[3] * foMult * opMult;
+        if (ovr.fill[3] < 255 && base.fillOp > 1e-6f)
+            a = (float)st.gc1[3] / base.fillOp * (ovr.fill[3] / 255.f) * opMult;
+        st.gc1[0] = ovr.fill[0]; st.gc1[1] = ovr.fill[1]; st.gc1[2] = ovr.fill[2];
+        st.gc1[3] = mulA(a, 1.f);
+        memcpy(st.gc2, st.gc1, 4);
+        st.nstops = 0;
+        st.gradFill = true;
+        chg = true;
+    } else if (foMult != 1.f || opMult != 1.f) {
+        st.gc1[3] = mulA(st.gc1[3], foMult * opMult);
+        st.gc2[3] = mulA(st.gc2[3], foMult * opMult);
+        int ns = std::min(st.nstops, 16);
+        for (int k = 0; k < ns; k++) st.stopCol[k*4+3] = mulA(st.stopCol[k*4+3], foMult * opMult);
+        chg = true;
+    }
+    float soMult = (ovr.strokeOpSet && base.strokeOp > 1e-6f) ? std::clamp(ovr.strokeOp / base.strokeOp, 0.f, 8.f) : 1.f;
+    if (ovr.strokeSet) {
+        st.lineRGB[0] = ovr.stroke[0]; st.lineRGB[1] = ovr.stroke[1]; st.lineRGB[2] = ovr.stroke[2];
+        st.snstops = 0;
+        chg = true;
+    }
+    if (ovr.strokeSet || soMult != 1.f || opMult != 1.f) {
+        st.strokeOp = std::clamp(st.strokeOp * soMult * opMult, 0.f, 1.f);
+        chg = true;
+    }
+    if (ovr.widthSet) { st.size = std::clamp(ovr.width, 0.f, 100.f); chg = true; }
+    if (ovr.dashOffSet) { st.dashOff = std::max(0.f, ovr.dashOff); chg = true; }
+    return chg;
+}
+
+
+
+// ── fcc 载体 T token ──
+// payload = 各独立轨道 rawXml 逐行 + 尾注释行
+//   "#fccanim <i>|<targetId>|<c,c,...>|<flags>|<cssName>"(;分隔)
+// flags 位: bit0=isCss bit1-2=cssDir bit3=cssBackwards(解析扩展语义, SMIL 原文
+// 不携带 CSS 特有属性; cssName=@keyframes 名, 导出重生成定位)。
+std::string encodeAnimPayload(const std::vector<Track>& tracks) {
+    std::string out;
+    for (const auto& tr : tracks) {
+        if (tr.rawXml.empty() && !tr.edited) continue;
+        if (!out.empty()) out += "\n";
+        // 编辑过的轨道 rawXml 失效 → 重生成 SMIL 串(载体权威)
+        out += tr.edited ? synthSmilElement(tr) : tr.rawXml;
+    }
+    std::string map;
+    for (size_t i = 0; i < tracks.size(); i++) {
+        const Track& tr = tracks[i];
+        if (tr.rawXml.empty()) continue;
+        if (tr.targetId.empty() && tr.targetCurves.empty() && !tr.isCss) continue;
+        if (!map.empty()) map += ";";
+        int flags = (tr.isCss ? 1 : 0) | ((tr.cssDir & 3) << 1) | (tr.cssBackwards ? 8 : 0);
+        map += std::to_string(i) + "|" + tr.targetId + "|";
+        for (size_t k = 0; k < tr.targetCurves.size(); k++)
+            map += (k ? "," : "") + std::to_string(tr.targetCurves[k]);
+        map += "|" + std::to_string(flags) + "|" + tr.cssName;
+    }
+    if (!map.empty()) { if (!out.empty()) out += "\n"; out += "#fccanim " + map; }
+    return out;
+}
+
+std::vector<Track> decodeAnimPayload(const std::string& payload) {
+    std::vector<Track> out;
+    if (payload.empty()) return out;
+    // 逐行: '<' 开头=SMIL 元素原文; "#fccanim" 开头=映射注释(回填 targetCurves/targetId/扩展)
+    size_t p = 0;
+    while (p <= payload.size()) {
+        size_t q = payload.find('\n', p);
+        std::string line = (q == std::string::npos) ? payload.substr(p) : payload.substr(p, q - p);
+        if (!line.empty() && line[0] == '<') {
+            out.push_back(parseSmilTrack(line, "", ""));
+        } else if (line.compare(0, 8, "#fccanim") == 0) {
+            std::string map = trim(line.substr(8));
+            for (auto& ent : split(map, ';')) {
+                std::vector<std::string> parts;
+                size_t rp = 0;
+                while (rp <= ent.size()) {
+                    auto c = ent.find('|', rp);
+                    parts.push_back((c == std::string::npos) ? ent.substr(rp) : ent.substr(rp, c - rp));
+                    if (c == std::string::npos) break;
+                    rp = c + 1;
+                }
+                if (parts.size() < 3) continue;
+                int idx = atoi(parts[0].c_str());
+                if (idx < 0 || idx >= (int)out.size()) continue;
+                out[idx].targetId = parts[1];
+                for (auto& cs : split(parts[2], ',')) {
+                    int ci = atoi(cs.c_str());
+                    if (ci >= 0) out[idx].targetCurves.push_back(ci);
+                }
+                if (parts.size() >= 4) {
+                    int flags = atoi(parts[3].c_str());
+                    out[idx].isCss = (flags & 1) != 0;
+                    out[idx].cssDir = (flags >> 1) & 3;
+                    out[idx].cssBackwards = (flags & 8) != 0;
+                }
+                if (parts.size() >= 5) out[idx].cssName = parts[4];
+            }
+        }
+        if (q == std::string::npos) break;
+        p = q + 1;
+    }
+    return out;
+}
+
+
+// 从 fcc_curves 串提取 T token(parseFccCurvesAttr 按 ';'/'|' 分段, 'T' 前缀
+// 无逗号 token 被其静默跳过; D token 同族)。百分解码同 decodeSvgSrcToken。
+static int hexVal2(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+std::string extractAnimToken(const std::string& curvesStr) {
+    size_t p = 0;
+    while (p < curvesStr.size()) {
+        auto semi = curvesStr.find(';', p);
+        std::string tok = (semi == std::string::npos) ? curvesStr.substr(p)
+                                                      : curvesStr.substr(p, semi - p);
+        if (!tok.empty() && tok[0] == 'T' && tok.find(',') == std::string::npos) {
+            std::string s;
+            for (size_t i = 1; i < tok.size(); i++) {
+                if (tok[i] == '%' && i + 2 < tok.size()) {
+                    int hi = hexVal2(tok[i+1]), lo = hexVal2(tok[i+2]);
+                    if (hi >= 0 && lo >= 0) { s += (char)(hi * 16 + lo); i += 2; continue; }
+                }
+                s += tok[i];
+            }
+            return s;
+        }
+        if (semi == std::string::npos) break;
+        p = semi + 1;
+    }
+    return std::string();
+}
+
+// ── 轨道表规范哈希(编辑检测) ──
+uint64_t tracksSignature(const std::vector<Track>& tracks) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t v) { h ^= v; h *= 1099511628211ull; };
+    auto mixF = [&mix](float f) { uint32_t b; memcpy(&b, &f, 4); mix(b); };
+    for (const auto& tr : tracks) {
+        mix((uint64_t)tr.targetId.size());
+        for (char c : tr.targetId) mix((uint64_t)(unsigned char)c);
+        mix((uint64_t)tr.attribute.size());
+        for (char c : tr.attribute) mix((uint64_t)(unsigned char)c);
+        mixF(tr.dur); mixF(tr.begin); mixF(tr.end); mixF(tr.repeatDur);
+        mix((uint64_t)tr.repeatCount); mix((uint64_t)tr.additive);
+        mix(tr.freeze ? 1 : 2); mix(tr.accumulate ? 3 : 4); mix(tr.toAnim ? 5 : 6);
+        mix((uint64_t)tr.cssDir); mix(tr.cssBackwards ? 7 : 8); mix(tr.isCss ? 9 : 10);
+        for (const auto& k : tr.keys) {
+            mixF(k.t); mix((uint64_t)k.calcMode);
+            mix((uint64_t)k.value.size());
+            for (char c : k.value) mix((uint64_t)(unsigned char)c);
+            for (int i = 0; i < 4; i++) mixF(k.spline[i]);
+        }
+        mix((uint64_t)tr.rawXml.size());
+        for (char c : tr.rawXml) mix((uint64_t)(unsigned char)c);
+        for (int ci : tr.targetCurves) mix((uint64_t)ci + 1);
+    }
+    return h ? h : 1ull;
+}
+
+// ── 看图侧 SVG 动画文档时钟 ──
+namespace {
+double s_docTime = 0.0;          // 文档时间(秒)
+uint64_t s_activeKey = 0;        // overlay 内容签名(键变=换文档, 归零)
+bool s_active = false;           // 当前文档含可显示轨道
+}
+
+double docTime() { return s_docTime; }
+void advanceClock(double dt) {
+    if (s_active && dt > 0.0 && dt < 1.0) s_docTime += dt;
+}
+void resetClock() { s_docTime = 0.0; }
+void setActive(uint64_t docKey, bool hasTracks) {
+    if (docKey != s_activeKey) { s_activeKey = docKey; s_docTime = 0.0; }   // 换文档归零
+    s_active = hasTracks;
+}
+bool active() { return s_active; }
+uint64_t activeKey() { return s_activeKey; }
+} // namespace svganim

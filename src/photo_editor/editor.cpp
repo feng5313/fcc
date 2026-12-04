@@ -368,6 +368,12 @@ void EditorContext::clearLayersForDocument() {
     multiSelectIndices.clear();
     activeLayerIdx = 0;
     groupHidden.clear();
+    // (#3042 S3) SVG 动画轨道表随文档重置(防跨文档污染: T token/显示求值/导出)
+    svgAnims.clear();
+    svgAnimsSig = 0;
+    svgAnimTime = 0;
+    svgAnimPlaying = false;
+    svgAnimSel = -1;
 }
 
 bool EditorContext::isLayerSelected(int idx) const {
@@ -4786,6 +4792,20 @@ static void editorRestoreLayerCurveAnchors(Layer* l, const std::string& layerTag
                 fcp::decodeSvgSrcToken(parsedSvgSrc[pi], st.srcXml);
             l->curveStyles.push_back(st);
         }
+        // (#3042 S3) T token 动画轨道表还原(.fcc 载体, 保存侧 fillFcpLayerInfo
+        // 写入矢量层 curves 尾): 文档级单表首个命中层装载(仅空时装载——
+        // 惰性片段延后恢复不覆盖会话内已编辑表); 曲线序 .fcc 往返 1:1 无
+        // skip, targetCurves 直用。解码后的表与 SVG 导入路径同构(editorLoadSvgVector)。
+        if (l->isVectorLayer) {
+            EditorContext& actx = editorCtx();
+            if (actx.svgAnims.empty()) {
+                std::string tok = svganim::extractAnimToken(curvesStr);
+                if (!tok.empty()) {
+                    actx.svgAnims = svganim::decodeAnimPayload(tok);
+                    actx.svgAnimsSig = svganim::tracksSignature(actx.svgAnims);
+                }
+            }
+        }
     }
 }
 
@@ -5146,12 +5166,13 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
     std::vector<std::vector<Layer::CurvePt>> anchors;
     std::vector<char> isRect, inverted, open;
     std::vector<Layer::VectorStyle> styles;
+    std::vector<int> edCurveIdx;                 // (#3042) doc.curves序→编辑曲线层序(-1=skip)
     for (const SvgVecCurve& c : doc.curves) {
         std::vector<Layer::CurvePt> pts;
         pts.reserve(c.pts.size());
         for (const SvgVecPt& p : c.pts)
             pts.push_back({(float)(p.x / iw), (float)(p.y / ih), 1.f});
-        if (pts.size() < (c.closed ? 3u : 2u)) continue;   // 有效性(layerCurveValid口径)
+        if (pts.size() < (c.closed ? 3u : 2u)) { edCurveIdx.push_back(-1); continue; }   // 有效性(layerCurveValid口径)
         anchors.push_back(std::move(pts));
         isRect.push_back(c.polyline ? 1 : 0);   // 全直线→直角采样(尖角零偏差)
         inverted.push_back(c.hole ? 1 : 0);     // 嵌套子路径→反相挖孔
@@ -5202,6 +5223,7 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
         st.dashOff = c.dashOff;
         st.srcXml = c.srcXml;
         styles.push_back(st);
+        edCurveIdx.push_back((int)styles.size() - 1);
     }
     if (anchors.empty() && doc.textItems.empty() && doc.imageItems.empty()) return false;   // (#3041) 纯text/image文档可载入
 
@@ -5340,9 +5362,26 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
     // (#3037 #15372) 记录源文档原文+栈签名快照: 未编辑保存 SVG=逐字节对等输出
     ctx.svgSourceRaw = doc.sourceXml;
     ctx.svgSourceSig = svgStackSignature(ctx);
-    dbgPrint("[editor] SVG矢量进入编辑: %dx%d curves=%zu text=%zu img=%zu clip=%zu (%s)\n",
+    // (#3042 S3) 动画轨道表装载: targetCurves doc.curves序 → 编辑曲线层序
+    // 重映射(skip/无效曲线丢弃); 签名快照=编辑检测基准(导出重生成判定)。
+    // 轨道 targetCurves 全空(无编辑层目标)仍保留(导出往返/编辑可重选目标)。
+    ctx.svgAnims.clear();
+    for (const auto& a : doc.anims) {
+        svganim::Track tr = a;                     // 保留 rawXml/keys/timing 全字段
+        tr.targetCurves.clear();
+        for (int ci : a.targetCurves) {
+            int ec = (ci >= 0 && ci < (int)edCurveIdx.size()) ? edCurveIdx[ci] : -1;
+            if (ec >= 0) tr.targetCurves.push_back(ec);
+        }
+        ctx.svgAnims.push_back(std::move(tr));
+    }
+    ctx.svgAnimsSig = svganim::tracksSignature(ctx.svgAnims);
+    ctx.svgAnimTime = 0;
+    ctx.svgAnimPlaying = false;
+    ctx.svgAnimSel = -1;
+    dbgPrint("[editor] SVG矢量进入编辑: %dx%d curves=%zu text=%zu img=%zu clip=%zu anims=%zu (%s)\n",
              doc.width, doc.height, doc.curves.size(), doc.textItems.size(),
-             doc.imageItems.size(), doc.clipRefs.size(), path.c_str());
+             doc.imageItems.size(), doc.clipRefs.size(), ctx.svgAnims.size(), path.c_str());
     return true;
 }
 
@@ -7594,6 +7633,13 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
             vs += fcp::formatFccVStyle(fv);
         }
         out.curves = cd;
+        // (#3042 S3) 文档级 SVG SMIL/CSS 动画表 T token 尾随(唯一矢量曲线层承载):
+        // 全轨道含 shape 内嵌("#fccanim" 映射=本层曲线索引), 编辑过轨道输出
+        // 重生成 SMIL — .fcc 往返与看图叠加共用同一权威动画表。
+        if (!g_ctx.svgAnims.empty() && l->isVectorLayer) {
+            std::string at = svganim::encodeAnimPayload(g_ctx.svgAnims);
+            if (!at.empty()) out.curves += ";" + fcp::encodeSvgSrcToken(at, 'T');
+        }
         out.vstyles = vs;
     }
     out.vectorMode = l->isVectorLayer;   // (#2820) 矢量图标记随图层数据持久化
@@ -9116,6 +9162,115 @@ static std::string svgXmlEsc(const std::string& s) {
     }
     return out;
 }
+
+// ============================================================================
+// (#3042 S3) 动画编辑导出(曲线未编辑=栈签名一致, 轨道被编辑) — svgSourceRaw
+// 原位重生成: 编辑轨道 ①有目标曲线(srcXml⊂源文)→删旧原文+注入目标元素子级
+// (嵌入形式; href 缺省=父元素, 多目标组动画=</svg>前 href 引用一次) ②无目标
+// 但 rawXml 命中→原位替换(保文档位置) ③兜底→</svg>前注入 ④CSS 轨道→尽力
+// 从 <style> 剥离原 @keyframes 块(花括号配平; 剥离后元素 animation 属性引用
+// 不存在的名字=惰性无害)+SMIL 注入同①③。未编辑轨道零触碰(原文保真)。
+// ============================================================================
+static std::string svgAnimRegenInSource(const EditorContext& ctx) {
+    std::string src = ctx.svgSourceRaw;
+    if (src.empty()) return src;
+    const Layer* vl = nullptr;   // 轨道曲线宿主(SVG来源矢量层)
+    for (auto& lay : ctx.layers) {
+        if (!lay || !lay->isVectorLayer || lay->curveStyles.empty()) continue;
+        bool anySvg = false;
+        for (auto& st : lay->curveStyles) if (st.svg) { anySvg = true; break; }
+        if (anySvg) { vl = lay.get(); break; }
+    }
+    // 合成串去 href(嵌入子级形式: 目标=父元素, href 反而重定向)
+    auto synthNoHref = [](const svganim::Track& tr) {
+        std::string s = svganim::synthSmilElement(tr);
+        if (!tr.targetId.empty()) {
+            std::string h = " href=\"#" + tr.targetId + "\"";
+            size_t p = s.find(h);
+            if (p != std::string::npos) s.erase(p, h.size());
+        }
+        return s;
+    };
+    // ④ 剥离 <style> 的 @keyframes <name> {…}(花括号配平, 容忍未命中)
+    auto stripKeyframes = [&src](const std::string& name) {
+        if (name.empty()) return;
+        size_t pos = 0;
+        while ((pos = src.find("@keyframes", pos)) != std::string::npos) {
+            size_t q = pos + 10;
+            while (q < src.size() && (src[q] == ' ' || src[q] == '\t' || src[q] == '\n' || src[q] == '\r')) q++;
+            if (src.compare(q, name.size(), name) != 0) { pos = q; continue; }
+            size_t br = src.find('{', q);
+            if (br == std::string::npos) return;
+            int depth = 0;
+            size_t e = br;
+            for (; e < src.size(); e++) {
+                if (src[e] == '{') depth++;
+                else if (src[e] == '}') { depth--; if (!depth) break; }
+            }
+            if (e >= src.size()) return;
+            src.erase(pos, e - pos + 1);   // 剥离后元素 animation 引用惰性化
+        }
+    };
+    std::vector<std::string> tail;   // ③兜底/组动画 href 引用(</svg>前)
+    for (const auto& tr : ctx.svgAnims) {
+        if (!tr.edited || tr.keys.empty()) continue;   // 未编辑=原文保真
+        std::string synth = svganim::synthSmilElement(tr);
+        if (synth.empty()) continue;
+        if (tr.isCss) stripKeyframes(tr.cssName);      // ④ CSS: 剥 @keyframes
+        // ① 目标曲线(新目标): 删旧原文 + 嵌入注入
+        if (vl && !tr.targetCurves.empty()) {
+            int ci = tr.targetCurves[0];
+            if (ci >= 0 && ci < (int)vl->curveStyles.size() &&
+                !vl->curveStyles[ci].srcXml.empty()) {
+                if (!tr.rawXml.empty() && !tr.isCss) {   // 旧原文删除(位置已失效)
+                    size_t old = src.find(tr.rawXml);
+                    if (old != std::string::npos) src.erase(old, tr.rawXml.size());
+                }
+                const std::string& sx = vl->curveStyles[ci].srcXml;
+                size_t p = src.find(sx);
+                if (p != std::string::npos) {
+                    size_t gt = src.find('>', p);
+                    if (gt != std::string::npos) {
+                        std::string el = (tr.targetCurves.size() > 1)
+                                             ? synth : synthNoHref(tr);   // 组动画保href
+                        if (gt > 0 && src[gt - 1] == '/') {   // 自闭合 → 展开容器
+                            size_t t0 = p + 1, te = t0;
+                            while (te < src.size() && src[te] != ' ' && src[te] != '\t' &&
+                                   src[te] != '\r' && src[te] != '\n' && src[te] != '/')
+                                te++;
+                            std::string tag = src.substr(t0, te - t0);
+                            src.replace(gt - 1, 2, ">\n    " + el + "\n  </" + tag + ">");
+                        } else {                             // 已是容器 → 头插
+                            src.insert(gt + 1, "\n    " + el);
+                        }
+                        continue;   // 已放置
+                    }
+                }
+            }
+        }
+        // ② 无目标但原文命中 → 原位替换(文档位置保真, href 自带重定向)
+        if (!tr.rawXml.empty() && !tr.isCss) {
+            size_t p = src.find(tr.rawXml);
+            if (p != std::string::npos) {
+                src.replace(p, tr.rawXml.size(), synth);
+                continue;
+            }
+        }
+        // ③ 兜底: </svg> 前(href 引用; 无 href=惰性轨道, 数据保真待重选目标)
+        tail.push_back(synth);
+    }
+    if (!tail.empty()) {
+        size_t e = src.rfind("</svg>");
+        if (e == std::string::npos) {   // 无标准闭合: 追加在文末
+            for (auto& s : tail) src += "\n" + s;
+        } else {
+            std::string ins;
+            for (auto& s : tail) ins += "  " + s + "\n";
+            src.insert(e, ins);
+        }
+    }
+    return src;
+}
 } // namespace
 
 // 主线程构建当前文档SVG文本(只读图层数据; 异步保存由工作线程落盘)
@@ -9125,8 +9280,16 @@ static std::string editorBuildSvgDocument() {
 
     // (#3037 #15372风主令) SVG 对等转换: 打开的 SVG 未经编辑(栈签名=导入快照)
     // → 逐字节输出源文档(含注释/原文顺序/动画等全部保真)。
-    if (!ctx.svgSourceRaw.empty() && svgStackSignature(ctx) == ctx.svgSourceSig)
-        return ctx.svgSourceRaw;
+    // (#3042 S3) 动画编辑解耦: 曲线未编辑但轨道被编辑(轨道表签名≠导入快照)
+    // → svgSourceRaw 原位重生成动画元素(其余原文保真)。
+    {
+        bool animsEdited = !ctx.svgAnims.empty() &&
+                           svganim::tracksSignature(ctx.svgAnims) != ctx.svgAnimsSig;
+        if (!ctx.svgSourceRaw.empty() && svgStackSignature(ctx) == ctx.svgSourceSig) {
+            if (!animsEdited) return ctx.svgSourceRaw;
+            return svgAnimRegenInSource(ctx);
+        }
+    }
 
     std::string defs, body;
     int gid = 0;
@@ -9136,6 +9299,7 @@ static std::string editorBuildSvgDocument() {
 
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
             std::vector<SvgPathItem> items;
+            std::vector<int> itemCi;   // (#3042) item序→曲线ci(动画轨道目标映射)
             int lastFill = -1;
             for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
                 const auto& a = l->curveAnchors[ci];
@@ -9157,6 +9321,7 @@ static std::string editorBuildSvgDocument() {
                             items[lastFill].attrs += " fill-rule=\"evenodd\"";
                     } else {
                         items.push_back({" fill=\"none\"", hole});
+                        itemCi.push_back((int)ci);
                     }
                     continue;
                 }
@@ -9297,18 +9462,59 @@ static std::string editorBuildSvgDocument() {
                     attrs += " paint-order=\"" + po + "\"";
                 }
                 items.push_back({attrs, d});
+                itemCi.push_back((int)ci);
             }
             std::string gattr;
             if (l->opacity < 1.f) gattr += " opacity=\"" + svgNum(l->opacity) + "\"";
             if (std::abs(l->offsetX) > 0.01f || std::abs(l->offsetY) > 0.01f)
                 gattr += " transform=\"translate(" + svgNum(l->offsetX) + "," + svgNum(l->offsetY) + ")\"";
             if (!items.empty()) {
+                // (#3042 S3) SVG来源层动画轨道全量重生成(全重生成路径已丢弃
+                // svgSourceRaw → ctx.svgAnims 为权威表): 目标本层曲线的轨道=
+                // 子元素嵌入(SMIL 嵌入语义=父元素目标, 剥 href); 无曲线目标
+                // 的轨道(组/文本元素动画)=文档级 href 引用。手绘层零掺入。
+                bool svgOrigin = false;
+                for (const auto& st : l->curveStyles) if (st.svg) { svgOrigin = true; break; }
+                const std::string ind = gattr.empty() ? "  " : "    ";
+                auto animChildrenFor = [&](int ci) -> std::string {
+                    if (!svgOrigin || ctx.svgAnims.empty() || ci < 0) return {};
+                    std::string s;
+                    for (const auto& tr : ctx.svgAnims) {
+                        if (tr.keys.empty()) continue;
+                        if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), ci)
+                            == tr.targetCurves.end()) continue;
+                        std::string el = svganim::synthSmilElement(tr);
+                        if (!tr.targetId.empty()) {   // 嵌入=父目标, 剥 href 重定向
+                            std::string h = " href=\"#" + tr.targetId + "\"";
+                            size_t hp = el.find(h);
+                            if (hp != std::string::npos) el.erase(hp, h.size());
+                        }
+                        s += ind + "  " + el + "\n";
+                    }
+                    return s;
+                };
+                auto emitPath = [&](size_t ii, const char* ind2) {
+                    std::string ch = (ii < itemCi.size()) ? animChildrenFor(itemCi[ii]) : std::string();
+                    if (ch.empty()) {
+                        body += std::string(ind2) + "<path" + items[ii].attrs + " d=\"" + items[ii].d + "\"/>\n";
+                    } else {
+                        body += std::string(ind2) + "<path" + items[ii].attrs + " d=\"" + items[ii].d + "\">\n";
+                        body += ch;
+                        body += std::string(ind2) + "</path>\n";
+                    }
+                };
                 if (gattr.empty()) {
-                    for (auto& it : items) body += "  <path" + it.attrs + " d=\"" + it.d + "\"/>\n";
+                    for (size_t ii = 0; ii < items.size(); ii++) emitPath(ii, "  ");
                 } else {
                     body += "  <g" + gattr + ">\n";
-                    for (auto& it : items) body += "    <path" + it.attrs + " d=\"" + it.d + "\"/>\n";
+                    for (size_t ii = 0; ii < items.size(); ii++) emitPath(ii, "    ");
                     body += "  </g>\n";
+                }
+                if (svgOrigin && !ctx.svgAnims.empty()) {
+                    for (const auto& tr : ctx.svgAnims) {
+                        if (tr.keys.empty() || !tr.targetCurves.empty()) continue;
+                        body += "  " + svganim::synthSmilElement(tr) + "\n";   // href 引用
+                    }
                 }
             }
             continue;
@@ -10330,6 +10536,17 @@ bool editorPreviewUpdate(double dtSeconds) {
     return changed;
 }
 
+// (#3042 S3) SVG SMIL/CSS 动画播放时钟(编辑器独立时钟): playing 且轨道表
+// 非空 → ctx.svgAnimTime 前进返回 true(调用方置 needsUpdate → renderEditorLayers
+// 的 ensureSvgAnimVectorDisplay 按新时间求值, 动画值变=sig变=RT逐帧重建)。
+// 时间单调递增(求值侧按 begin/dur/repeat/end/freeze 语义自然截停)。
+bool editorSvgAnimTick(double dt) {
+    auto& ctx = g_ctx;
+    if (!ctx.svgAnimPlaying || ctx.svgAnims.empty() || dt <= 0) return false;
+    ctx.svgAnimTime += dt;
+    return true;
+}
+
 void editorPreviewHandleClick() {
     editorExitPreviewMode();
 }
@@ -10864,7 +11081,11 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
             VectorDisplayRegion reg;
             if (!vectorRegionFor(*l, reg)) continue;
             uint64_t before = l->vectorDispSig;
-            ensureLayerVectorDisplayTexture(*l, ctx.canvasW, ctx.canvasH, reg);
+            if (!ctx.svgAnims.empty())   // (#3042 S3) 动画层: 按时间轴位置求值显示
+                ensureSvgAnimVectorDisplay(*l, ctx.canvasW, ctx.canvasH, reg,
+                                           ctx.svgAnims, ctx.svgAnimTime);
+            else
+                ensureLayerVectorDisplayTexture(*l, ctx.canvasW, ctx.canvasH, reg);
             if (before != l->vectorDispSig) ctx.markSceneDirtyFull();
         }
     }

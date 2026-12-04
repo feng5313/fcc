@@ -1023,6 +1023,88 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
 // 纯GPU光栅化, 无CPU像素中转; 合成/调色链尺寸与缩放无关(不再整链超采样)。
 // ============================================================================
 
+// ============================================================================
+// (#3042 S3) 看图侧 SVG SMIL/CSS 动画求值 — drawViewerVectorOverlay 按文档时间
+// svganim::docTime() 驱动目标属性逐帧变化。轨道来源: curves 串尾 T token
+// (svganim 全轨道表含内嵌 + "#fccanim" targetCurves 映射, 解码期一次解析);
+// 按 curves 内容哈希单槽缓存(一次解析, 逐帧仅数值插值)。显示应用 = vd 副本
+// 样式覆盖(颜色/opacity链除权还原/dab宽度/dashoffset) + transform 锚点仿射
+// (编辑态锚点不污染; additive/accumulate 在 svganim 仿射域累积)。
+// ============================================================================
+struct ViewerSvgAnimCache {
+    uint64_t key = 0;                                   // curves 串内容哈希
+    std::vector<svganim::Track> tracks;                 // T token 全轨道表(含内嵌)
+    std::vector<std::vector<const svganim::Track*>> perCurve;   // 逐曲线轨道指针
+    std::vector<svganim::Base> base;                    // 逐曲线基础值(srcXml opacity系)
+    bool anyAnim = false;
+};
+static ViewerSvgAnimCache s_vsaCache;
+
+static uint64_t svgHashStr(const std::string& s) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < s.size(); i++) { h ^= (uint64_t)(unsigned char)s[i]; h *= 1099511628211ull; }
+    return h ? h : 1ull;
+}
+// srcXml 原生 opacity 系基础值(未设=1; 显示侧除权还原用)
+static float svgBaseOp(const std::string& xml, const char* key) {
+    std::string v;
+    if (!xml.empty() && svganim::extractAttr(xml, key, v))
+        return std::clamp((float)atof(v.c_str()), 0.f, 1.f);
+    return 1.f;
+}
+
+// curves 内容 → 轨道表+逐曲线映射+基础值(内容键命中=复用, 零重解析)
+static void buildViewerSvgAnim(const fcp::FcpLayerRaw& l, editor::VectorCurveData& vd) {
+    uint64_t key = svgHashStr(l.curves);
+    if (s_vsaCache.key == key) return;                 // 内容未变=复用
+    s_vsaCache = ViewerSvgAnimCache{};
+    s_vsaCache.key = key;
+    std::string tok = svganim::extractAnimToken(l.curves);
+    if (!tok.empty()) {
+        auto tks = svganim::decodeAnimPayload(tok);
+        for (auto& tr : tks) s_vsaCache.tracks.push_back(std::move(tr));
+    }
+    size_t n = vd.styles.size();
+    s_vsaCache.perCurve.resize(n);
+    s_vsaCache.base.resize(n);
+    for (size_t i = 0; i < n; i++) {
+        // 同源拆分对(fill/stroke): srcXml 在首条 → 回溯最近 SVG 非空原文(同 shape)
+        std::string sx = vd.styles[i].srcXml;
+        if (sx.empty()) {
+            for (size_t k = i; k-- > 0; ) {
+                const auto& prev = vd.styles[k];
+                if (prev.svg && !prev.srcXml.empty()) { sx = prev.srcXml; break; }
+            }
+        }
+        if (!sx.empty()) {
+            // T token 已含全轨道(内嵌含targetCurves), srcXml 只取基础值
+        }
+        s_vsaCache.base[i].fillOp = svgBaseOp(sx, "fill-opacity");
+        s_vsaCache.base[i].strokeOp = svgBaseOp(sx, "stroke-opacity");
+        s_vsaCache.base[i].op = svgBaseOp(sx, "opacity");
+    }
+    for (auto& tr : s_vsaCache.tracks) {
+        std::vector<int> tg = tr.targetCurves;
+        if (tg.empty() && !tr.targetId.empty()) {   // 旧档无映射: id 兜底解析
+            for (size_t i = 0; i < n; i++) {
+                std::string idv;
+                if (!vd.styles[i].srcXml.empty() &&
+                    svganim::extractAttr(vd.styles[i].srcXml, "id", idv) && idv == tr.targetId)
+                    tg.push_back((int)i);
+            }
+        }
+        for (int ci : tg) if (ci >= 0 && ci < (int)n) s_vsaCache.perCurve[ci].push_back(&tr);
+    }
+    s_vsaCache.anyAnim = !s_vsaCache.tracks.empty();
+}
+
+// 按文档时间求值并应用到 vd — 共享唯一实现 editor::svgAnimApplyToVectorData
+// (#3042 S3 主体已迁 editor_vector.cpp: 编辑/看图两链显示结果逐位一致)
+static void applyViewerSvgAnims(ViewerSvgAnimCache& vsa, editor::VectorCurveData& vd,
+                                double t, int canvasW, int canvasH) {
+    editor::svgAnimApplyToVectorData(vsa.perCurve, vsa.base, t, vd, canvasW, canvasH);
+}
+
 // .fcc矢量线框层条目 → VectorCurveData(锚点串+样式串; 有效性判据与编辑器统一)
 // (#14519) 锚点压力第3值与prSz/prOp与编辑器加载链同口径(看图模式压感笔画
 // 渲染与编辑模式一致 — 断链=看图恒满压/压感开关失效)
@@ -1031,7 +1113,8 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
     std::vector<char> pr, pi, po;
     std::vector<std::string> ptoks;   // A2(#2859): 内嵌样式token
     std::vector<std::vector<float>> ppress;   // (#14519) 锚点压力
-    fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po, &ptoks, &ppress);
+    std::vector<std::string> psrc;            // (#3042) D token SVG原文(动画内嵌解析/基础值)
+    fcp::parseFccCurvesAttr(l.curves, pa, pr, pi, &po, &ptoks, &ppress, &psrc);
     if (pa.empty()) return false;
     std::vector<fcp::FcpVectorStyle> vs;
     fcp::parseFccVStyleAttr(l.vstyles, vs);
@@ -1081,6 +1164,12 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         st.smode = fv.smode;
         st.dashCount = fv.dashCount; st.dashOff = fv.dashOff;
         memcpy(st.dash, fv.dash, sizeof(st.dash));
+        // (#3042) SVG 原文透传(与 editorLoadSvgVector 同口径): 内嵌动画自解析、
+        // opacity 系基础值除权、id 目标匹配的唯一来源
+        if (ci < psrc.size() && !psrc[ci].empty()) {
+            std::string sx;
+            if (fcp::decodeSvgSrcToken(psrc[ci], sx)) st.srcXml = std::move(sx);
+        }
         vd.styles.push_back(st);
     }
     return !vd.anchors.empty();
@@ -1138,6 +1227,12 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         if ((l.fccType != "curve" && l.fccType != "curve-text") || !l.vectorMode) continue;
         editor::VectorCurveData vd;
         if (!viewerVectorData(l, vd)) continue;
+        // (#3042 S3) SVG SMIL/CSS 动画: 轨道表(内容缓存)+按文档时间求值应用;
+        // 时钟激活标志随内容键(setActive 键变=换文档自动归零)
+        buildViewerSvgAnim(l, vd);
+        svganim::setActive(s_vsaCache.key, s_vsaCache.anyAnim);
+        if (s_vsaCache.anyAnim)
+            applyViewerSvgAnims(s_vsaCache, vd, svganim::docTime(), ls.canvasW, ls.canvasH);
         // (#2847风主令) 光栅区域与编辑模式同口径: 画布对齐层=可见子区域×显示像素比
         // → 任意放大都清晰且内存由视口有界(旧"画布×ss≤16.7M像素"护栏=放大到一定
         // 比例矢量不再变清晰的根因); 非对齐层回退整幅画布+护栏系数

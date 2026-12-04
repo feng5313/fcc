@@ -6088,6 +6088,343 @@ static void edDrawThumbOrient(ImDrawList* dl, ImTextureID tid,
 // ============================================================================
 // 左面板: 编辑工具+属性 (吸附图片左/右边缘, isLeftSide记忆默认侧)
 // ============================================================================
+// ============================================================================
+// (#3042 S3) SVG SMIL/CSS 动画时间轴编辑 — 工具面板尾节(活动层=SVG来源矢量层
+// 时显示): 播放控制(编辑独立时钟 svgAnimTime) + 轨道列表(选择/删除/新增) +
+// 选中轨道全字段编辑(目标/属性/时序/叠加/插值模式) + 关键帧 t/值 增删
+// (颜色=ColorEdit4, 数字=InputFloat, transform=参数表)。
+// 编辑置 tr.edited → 导出按 synthSmilElement 重生成 SMIL; 显示链
+// (ensureSvgAnimVectorDisplay) 每帧按 ctx.svgAnimTime 实时求值=编辑即预览。
+// ============================================================================
+static bool svgAnimAttrIsColor(const std::string& a) {
+    return a == "fill" || a == "stroke";
+}
+static bool svgAnimAttrIsXform(const std::string& a) {
+    return a == "translate" || a == "scale" || a == "rotate" ||
+           a == "skewX" || a == "skewY";
+}
+// 关键帧值编辑(按属性类型分派): 返回 true=值被修改
+static bool svgAnimEditKeyValue(svganim::Track& tr, svganim::Key& k, const char* id) {
+    bool changed = false;
+    if (svgAnimAttrIsColor(tr.attribute)) {
+        uint8_t c[4] = {0, 0, 0, 255};
+        svganim::parseColor(k.value, c);
+        ImVec4 col(c[0] / 255.f, c[1] / 255.f, c[2] / 255.f, c[3] / 255.f);
+        if (ImGui::ColorEdit4(id, (float*)&col,
+                              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar)) {
+            char v[16];
+            snprintf(v, sizeof v, "#%02X%02X%02X%02X",
+                     (int)(col.x * 255 + 0.5f), (int)(col.y * 255 + 0.5f),
+                     (int)(col.z * 255 + 0.5f), (int)(col.w * 255 + 0.5f));
+            k.value = v;
+            changed = true;
+        }
+    } else if (svgAnimAttrIsXform(tr.attribute)) {
+        std::vector<float> ns;
+        svganim::parseNums(k.value, ns);
+        ns.resize(std::max<size_t>(ns.size(), 2), 0.f);
+        float a = ns[0], b = ns[1];
+        ImGui::PushID(id);
+        ImGui::SetNextItemWidth(uiPx(70));
+        if (ImGui::InputFloat("##a", &a, 0, 0, "%.4g")) changed = true;
+        if (tr.attribute == "translate" || tr.attribute == "scale") {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(uiPx(70));
+            if (ImGui::InputFloat("##b", &b, 0, 0, "%.4g")) changed = true;
+        }
+        ImGui::PopID();
+        if (changed) {
+            char v[64];
+            if (tr.attribute == "translate" || tr.attribute == "scale")
+                snprintf(v, sizeof v, "%.4g,%.4g", a, b);
+            else
+                snprintf(v, sizeof v, "%.4g", a);
+            k.value = v;
+        }
+    } else {
+        float f = (float)atof(k.value.c_str());
+        ImGui::SetNextItemWidth(uiPx(70));
+        if (ImGui::InputFloat(id, &f, 0, 0, "%.4g")) {
+            char v[48];
+            snprintf(v, sizeof v, "%.4g", f);
+            k.value = v;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+static SvgAnimPanelDbg s_svgAnimDbg;   // (#3042) 面板自动化快照(每帧重填)
+SvgAnimPanelDbg getSvgAnimPanelDbg(){ return s_svgAnimDbg; }
+
+static void renderSvgAnimTimeline(EditorContext& ctx) {
+    s_svgAnimDbg = SvgAnimPanelDbg{};   // 每帧重置(未渲染=零值)
+    Layer* l = ctx.activeLayer();
+    bool svgLayer = l && l->isVectorLayer && !l->curveStyles.empty();
+    if (svgLayer) {
+        bool anySvg = false;
+        for (const auto& st : l->curveStyles) if (st.svg) { anySvg = true; break; }
+        svgLayer = anySvg;
+    }
+    if (!svgLayer) return;
+
+    ImGui::Separator();
+    ImGui::PushID("svgAnim");
+    bool open = ImGui::CollapsingHeader(_("SVG动画"));
+    {   // (#3042) 自动化快照: 折叠头 rect(展开/收起点击目标)
+        ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        s_svgAnimDbg.valid = true;
+        s_svgAnimDbg.hdX = (mn.x + mx.x) * 0.5f;
+        s_svgAnimDbg.hdY = (mn.y + mx.y) * 0.5f;
+        s_svgAnimDbg.hdW = mx.x - mn.x;
+        s_svgAnimDbg.hdH = mx.y - mn.y;
+        s_svgAnimDbg.tracks = (int)ctx.svgAnims.size();
+    }
+    if (open) {
+        // ── 播放控制(编辑独立时钟; 显示链 ensureSvgAnimVectorDisplay 消费) ──
+        {
+            if (ImGui::Button(ctx.svgAnimPlaying ? _("暂停") : _("播放"))) {
+                ctx.svgAnimPlaying = !ctx.svgAnimPlaying;
+                if (ctx.svgAnimPlaying && ctx.svgAnims.empty()) ctx.svgAnimPlaying = false;
+            }
+            {   // (#3042) 自动化快照
+                ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+                s_svgAnimDbg.playX = (mn.x + mx.x) * 0.5f;
+                s_svgAnimDbg.playY = (mn.y + mx.y) * 0.5f;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(_("归零"))) ctx.svgAnimTime = 0;
+            {
+                ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+                s_svgAnimDbg.zeroX = (mn.x + mx.x) * 0.5f;
+                s_svgAnimDbg.zeroY = (mn.y + mx.y) * 0.5f;
+            }
+            // 浏览窗: 最长轨道 begin+dur×repeat(indefinite 限 30s)
+            double total = 1.0;
+            for (const auto& tr : ctx.svgAnims) {
+                double rep = tr.repeatCount < 0 ? 30.0 : (double)tr.repeatCount;
+                double t2 = (double)tr.begin + (double)tr.dur * rep;
+                if (t2 > total) total = t2;
+            }
+            float tF = (float)ctx.svgAnimTime;
+            if (ImGui::SliderFloat(_("时钟"), &tF, 0.f, (float)total, "%.2fs"))
+                ctx.svgAnimTime = tF;
+        }
+        if (ctx.svgAnims.empty()) {
+            ImGui::TextUnformatted(_("(无动画轨道)"));
+        } else {
+            // ── 轨道列表 ──
+            for (int i = 0; i < (int)ctx.svgAnims.size(); i++) {
+                auto& tr = ctx.svgAnims[i];
+                char label[160];
+                snprintf(label, sizeof label, "%s%s@%s%s",
+                         tr.isCss ? "[CSS] " : "", tr.attribute.c_str(),
+                         tr.targetId.empty() ? "-" : tr.targetId.c_str(),
+                         tr.edited ? " *" : "");
+                bool sel = (ctx.svgAnimSel == i);
+                if (ImGui::Selectable(label, sel))
+                    ctx.svgAnimSel = i;
+                {   // (#3042) 自动化快照: 行中心(选择点击目标)
+                    ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+                    s_svgAnimDbg.rowX.push_back((mn.x + mx.x) * 0.5f);
+                    s_svgAnimDbg.rowY.push_back((mn.y + mx.y) * 0.5f);
+                }
+                ImGui::SameLine();
+                ImGui::PushID(i + 1000);
+                if (ImGui::SmallButton(_("删"))) {
+                    ctx.svgAnims.erase(ctx.svgAnims.begin() + i);
+                    if (ctx.svgAnimSel >= (int)ctx.svgAnims.size())
+                        ctx.svgAnimSel = -1;
+                    ctx.markDirty();
+                    ImGui::PopID();
+                    break;
+                }
+                ImGui::PopID();
+            }
+        }
+        if (ImGui::Button(_("新增轨道"))) {
+            svganim::Track tr;
+            tr.attribute = "fill";
+            tr.dur = 2.f;
+            svganim::Key k0; k0.t = 0.f; k0.value = "#FF0000";
+            svganim::Key k1; k1.t = 1.f; k1.value = "#0000FF";
+            tr.keys = {k0, k1};
+            tr.edited = true;
+            ctx.svgAnims.push_back(std::move(tr));
+            ctx.svgAnimSel = (int)ctx.svgAnims.size() - 1;
+            ctx.markDirty();
+        }
+        {   // (#3042) 自动化快照: 新增轨道按钮中心
+            ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+            s_svgAnimDbg.addX = (mn.x + mx.x) * 0.5f;
+            s_svgAnimDbg.addY = (mn.y + mx.y) * 0.5f;
+        }
+
+        // ── 选中轨道编辑 ──
+        if (ctx.svgAnimSel >= 0 && ctx.svgAnimSel < (int)ctx.svgAnims.size()) {
+            auto& tr = ctx.svgAnims[ctx.svgAnimSel];
+            ImGui::PushID("trk");
+            bool ch = false;
+            // 目标(曲线)选择: targetCurves 取首索引; id 同步(导出 href)
+            {
+                int ci = tr.targetCurves.empty() ? -1 : tr.targetCurves[0];
+                if (ci < 0 || ci >= (int)l->curveStyles.size()) ci = -1;
+                char buf[48] = "";
+                const char* cur = _("(无目标)");
+                if (ci >= 0) {
+                    snprintf(buf, sizeof buf, "%s %d", _("曲线"), ci + 1);
+                    cur = buf;
+                }
+                if (ImGui::BeginCombo(_("目标"), cur)) {
+                    if (ImGui::Selectable(_("(无目标)"), ci < 0)) {
+                        tr.targetCurves.clear();
+                        tr.targetId.clear();
+                        tr.edited = true; ch = true;
+                    }
+                    for (int c = 0; c < (int)l->curveStyles.size(); c++) {
+                        char buf[64];
+                        snprintf(buf, sizeof buf, "%s %d", _("曲线"), c + 1);
+                        ImGui::PushID(c);
+                        if (ImGui::Selectable(buf, ci == c)) {
+                            tr.targetCurves = {c};
+                            std::string idv;
+                            if (svganim::extractAttr(l->curveStyles[c].srcXml, "id", idv))
+                                tr.targetId = idv;
+                            tr.edited = true; ch = true;
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+            }
+            // 属性名(paint/opacity/边线/transform 类型)
+            {
+                static const char* kAttrs[] = {
+                    "fill", "stroke", "fill-opacity", "stroke-opacity", "opacity",
+                    "stroke-width", "stroke-dashoffset",
+                    "translate", "scale", "rotate", "skewX", "skewY"
+                };
+                int ai = 0;
+                for (int j = 0; j < 12; j++)
+                    if (tr.attribute == kAttrs[j]) { ai = j; break; }
+                if (comboRow("##animAttr", &ai, kAttrs, 12, _("属性"))) {
+                    tr.attribute = kAttrs[ai];
+                    tr.edited = true; ch = true;
+                }
+                {   // (#3042) 自动化快照: 属性combo rect(编辑注入目标)
+                    ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+                    s_svgAnimDbg.attrX = (mn.x + mx.x) * 0.5f;
+                    s_svgAnimDbg.attrY = (mn.y + mx.y) * 0.5f;
+                    s_svgAnimDbg.attrW = mx.x - mn.x;
+                }
+            }
+            // 时序: dur / begin / repeat
+            {
+                float v = tr.dur > 0.f ? tr.dur : 2.f;
+                if (sliderRow("##animDur", &v, 0.05f, 30.f, _("时长(秒)"))) {
+                    tr.dur = v; tr.edited = true; ch = true;
+                }
+                {   // (#3042) 自动化快照: 时长slider rect(拖动注入目标)
+                    ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+                    s_svgAnimDbg.durX = (mn.x + mx.x) * 0.5f;
+                    s_svgAnimDbg.durY = (mn.y + mx.y) * 0.5f;
+                    s_svgAnimDbg.durW = mx.x - mn.x;
+                }
+                v = tr.begin;
+                if (sliderRow("##animBegin", &v, 0.f, 30.f, _("开始(秒)"))) {
+                    tr.begin = v; tr.edited = true; ch = true;
+                }
+                bool indef = tr.repeatCount < 0;
+                if (ImGui::Checkbox(_("无限循环"), &indef)) {
+                    tr.repeatCount = indef ? -1 : 1;
+                    tr.edited = true; ch = true;
+                }
+                if (!indef) {
+                    ImGui::SameLine();
+                    int rc = std::max(1, tr.repeatCount);
+                    ImGui::SetNextItemWidth(uiPx(80));
+                    if (ImGui::InputInt(_("次数"), &rc, 1, 0)) {
+                        tr.repeatCount = std::clamp(rc, 1, 999);
+                        tr.edited = true; ch = true;
+                    }
+                }
+            }
+            // 叠加语义
+            {
+                const char* adds[] = {_("替换"), _("叠加(sum)")};
+                int ai = tr.additive == 1 ? 1 : 0;
+                if (comboRow("##animAdd", &ai, adds, 2, _("叠加"))) {
+                    tr.additive = ai;
+                    tr.edited = true; ch = true;
+                }
+                bool acc = tr.accumulate;
+                if (ImGui::Checkbox(_("逐轮累加"), &acc)) { tr.accumulate = acc; tr.edited = true; ch = true; }
+                ImGui::SameLine();
+                bool fz = tr.freeze;
+                if (ImGui::Checkbox(_("结束冻结"), &fz)) { tr.freeze = fz; tr.edited = true; ch = true; }
+            }
+            // 插值模式(统一写全 keys; spline 段=各关键帧 keySplines)
+            {
+                static const char* kModes[] = {_("线性"), _("离散"), _("样条"), _("等速")};
+                int mi = tr.keys.empty() ? 0 : tr.keys[0].calcMode;
+                mi = std::clamp(mi, 0, 3);
+                if (comboRow("##animCalc", &mi, kModes, 4, _("插值"))) {
+                    for (auto& k : tr.keys) k.calcMode = mi;
+                    tr.edited = true; ch = true;
+                }
+                if (mi == 2) {
+                    for (size_t ki = 0; ki < tr.keys.size(); ki++) {
+                        ImGui::PushID((int)ki);
+                        char lab[48];
+                        snprintf(lab, sizeof lab, "%s%zu", _("段"), ki + 1);
+                        ImGui::SetNextItemWidth(uiPx(240));
+                        if (ImGui::InputFloat4(lab, tr.keys[ki].spline, "%.2f")) {
+                            tr.edited = true; ch = true;
+                        }
+                        ImGui::PopID();
+                    }
+                }
+            }
+            // ── 关键帧列表(t/value 增删) ──
+            ImGui::SeparatorText(_("关键帧"));
+            for (size_t ki = 0; ki < tr.keys.size(); ki++) {
+                auto& k = tr.keys[ki];
+                ImGui::PushID((int)ki);
+                float t = k.t;
+                ImGui::SetNextItemWidth(uiPx(60));
+                if (ImGui::InputFloat("##t", &t, 0, 0, "%.3f")) {
+                    k.t = std::clamp(t, 0.f, 1.f);
+                    tr.edited = true; ch = true;
+                }
+                ImGui::SameLine();
+                if (svgAnimEditKeyValue(tr, k, "##v")) { tr.edited = true; ch = true; }
+                ImGui::SameLine();
+                if (ImGui::SmallButton(_("删"))) {
+                    if (tr.keys.size() > 2) {   // 至少保留首末帧
+                        tr.keys.erase(tr.keys.begin() + (long)ki);
+                        tr.edited = true; ch = true;
+                    }
+                    ImGui::PopID();
+                    break;
+                }
+                ImGui::PopID();
+            }
+            if (ImGui::Button(_("加关键帧"))) {
+                svganim::Key k;
+                k.t = 1.f;
+                k.value = tr.keys.empty() ? "0" : tr.keys.back().value;
+                k.spline[0] = 0.f; k.spline[1] = 0.f; k.spline[2] = 1.f; k.spline[3] = 1.f;
+                k.calcMode = tr.keys.empty() ? 0 : tr.keys[0].calcMode;
+                tr.keys.push_back(k);
+                tr.edited = true; ch = true;
+            }
+            if (ch) ctx.markDirty();
+            ImGui::PopID();
+        }
+    }
+    ImGui::PopID();
+}
+
 static void renderLeftPanel(){
     auto&ctx=editorCtx();
     float pw=uiPx(300); // 宽度自适应字号: 基准300px × uiPanelScale (字体放大等比放大防裁切)
@@ -7490,6 +7827,8 @@ static void renderLeftPanel(){
 
     // 内联面板 (调光调色/滤镜/画布/AI) — 默认显示且折叠，嵌入工具面板
     renderInlinePanels();
+    // (#3042 S3) SVG 动画时间轴编辑(SVG矢量层激活时显示, 折叠节)
+    renderSvgAnimTimeline(ctx);
     ImGui::End();
 }
 

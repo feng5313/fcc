@@ -1014,6 +1014,7 @@ add_executable(fcc WIN32
     # （明文白名单纯迁移框架，无金额语义；纯逻辑仅依赖 nlohmann/json）
     src/compat.cpp
     src/svg_geom.cpp   # (#3037 #15372) centripetal CR→SVG贝塞尔精确转换(SVG对等导出链, 纯数学零依赖)
+    src/svg_anim.cpp   # (#3042 #15385) SMIL/CSS动画解析与求值核心(解码/看图/编辑/导出共用, 纯std零重依赖)
     src/keybind_system.cpp
     src/file_association.cpp
     src/font_registry.cpp
