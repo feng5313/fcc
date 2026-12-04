@@ -2822,6 +2822,87 @@ bool rpcEditor(const char* op, const json& args, json& out) {
 #endif
     }
 
+    // ---- meta.*: (#15387) 文件级用户元数据条目读写(内嵌脚本 API 最小集) ----
+    // op=meta.list|get|set|add|remove(点号子op, 同 layer.* 惯例);
+    // get/set/add/remove 带 name(+data/type)。操作 ctx.metadataItems(与保存
+    // 链路同源, 改动置 metadataDirty — 编辑器退出检测/保存均生效)。
+    if (!strncmp(op, "meta.", 5)) {
+        std::string lop = op + 5;
+        std::string name = args.value("name", "");
+        json r = mainThreadSync<json>(
+            [&] {
+                if (!editor::isEditorActive())
+                    return json{{"error", "meta: editor not active"}};
+                auto& ctx = editor::editorCtx();
+                auto& items = ctx.metadataItems;
+                if (lop == "list") {
+                    json arr = json::array();
+                    for (const auto& it : items)
+                        arr.push_back({ {"name", it.name}, {"type", it.type},
+                                        {"size", it.data.size()}, {"frame", it.frame},
+                                        {"startup", it.isStartupScript()} });
+                    return json{{"ok", true}, {"items", std::move(arr)}};
+                }
+                if (lop == "get") {
+                    for (const auto& it : items)
+                        if (it.name == name && it.isText())
+                            return json{{"ok", true}, {"name", name}, {"data", it.text()}};
+                    return json{{"error", "meta get: no text entry '" + name + "'"}};
+                }
+                if (lop == "set") {
+                    std::string data = args.value("data", "");
+                    for (auto& it : items)
+                        if (it.name == name && it.isText()) {
+                            it.data.assign(data.begin(), data.end());
+                            ctx.metadataDirty = true;
+                            return json{{"ok", true}, {"name", name}};
+                        }
+                    fcp::FcpMetadataItem nit;
+                    nit.name = name; nit.type = "text";
+                    nit.data.assign(data.begin(), data.end());
+                    items.push_back(std::move(nit));
+                    ctx.metadataDirty = true;
+                    return json{{"ok", true}, {"name", name}, {"added", true}};
+                }
+                if (lop == "add") {
+                    std::string type = args.value("type", "text");
+                    std::string data = args.value("data", "");
+                    for (const auto& it : items)
+                        if (it.name == name)
+                            return json{{"error", "meta add: name exists '" + name + "'"}};
+                    fcp::FcpMetadataItem nit;
+                    nit.name = name; nit.type = type;
+                    nit.data.assign(data.begin(), data.end());
+                    items.push_back(std::move(nit));
+                    ctx.metadataDirty = true;
+                    return json{{"ok", true}, {"name", name}};
+                }
+                if (lop == "remove") {
+                    for (size_t i = 0; i < items.size(); i++)
+                        if (items[i].name == name) {
+                            items.erase(items.begin() + i);
+                            ctx.metadataDirty = true;
+                            return json{{"ok", true}, {"name", name}};
+                        }
+                    return json{{"error", "meta remove: no entry '" + name + "'"}};
+                }
+                if (lop == "edit") {
+                    // (#15387) 打开元数据文本编辑器独立窗口(高亮+行号)。
+                    // 用途: UI按钮坐标难命中, rpc 提供确定性开窗+自动化验证。
+                    if (name.empty())
+                        return json{{"error", "meta edit: need 'name'"}};
+                    if (!editor::editorOpenMetaTextEditor(name))
+                        return json{{"error", "meta edit: no text entry '" + name + "'"}};
+                    return json{{"ok", true}, {"name", name}};
+                }
+                return json{{"error", "meta: unknown sub-op '" + lop + "'"}};
+            },
+            json(), 60000);
+        if (r.contains("error")) { out["error"] = r["error"]; return true; }
+        out = std::move(r);
+        return true;
+    }
+
     // ---- save: 异步保存 ----
     if (!strcmp(op, "save")) {
         std::string path = args.value("path", "");

@@ -119,6 +119,19 @@ void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& item
     outJson = root.dump();
 }
 
+// (#15387) 内嵌启动脚本条目判定(声明见 fcp_format.h)。
+// 精确名匹配"startup.lua"(不分大小写): 避免任意 .lua 附件被隐式执行。
+bool FcpMetadataItem::isStartupScript() const {
+    if (!isText() || frame >= 0) return false;
+    if (name.size() != 11) return false;
+    for (size_t i = 0; i < 11; i++) {
+        char a = name[i], b = "startup.lua"[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (a != b) return false;
+    }
+    return true;
+}
+
 // 从ZIP条目解析元数据条目(零像素解码): 读manifest + 各data文件 → items
 // 返回true=成功解析(可能0条目), false=非fcp/无manifest/解析失败
 static bool parseMetadataItemsFromZip(const uint8_t* data, size_t size,

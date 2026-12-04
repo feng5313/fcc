@@ -225,6 +225,7 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "clothEnabled") == 0) return g_config.clothEnabled;
     if (strcmp(key, "windEnabled") == 0) return g_config.windEnabled;
     if (strcmp(key, "mpvPluginEnabled") == 0) return g_config.mpvPluginEnabled;
+    if (strcmp(key, "luaEmbeddedScript") == 0) return g_config.luaEmbeddedScript;   // (#15387) 内嵌startup.lua开关
     if (strcmp(key, "musicCoverForceNone") == 0) return g_config.musicCoverForceNone;
     if (strcmp(key, "airwaveEnabled") == 0) return g_config.airwaveEnabled;
     if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
@@ -312,6 +313,8 @@ static void cb_config_set_bool(const char* key, bool val) {
         changed = true;
     } else if (strcmp(key, "__plugin_fullscreen_ui") == 0) {
         g_viewer.pluginFullscreenUI = val; persist = false;
+    } else if (strcmp(key, "luaEmbeddedScript") == 0) {   // (#15387) lua侧可关内嵌脚本自动执行
+        g_config.luaEmbeddedScript = val; changed = true;
     }
     if (changed && persist) settingsSave();  // 同步到fcc.json
 }
@@ -5032,6 +5035,21 @@ int64_t PluginHost::luaPoll(char* buf, int bufSize) {
         }
     }
     return 0;
+}
+
+// (#15387) lua 语法检查转发: fcc_lua_check_syntax(插件内 scratch lua_State
+// 仅编译)。-1=插件缺席/老 dll 无导出(调用方按不可判定处理, 不报错误)。
+int PluginHost::luaCheckSyntax(const char* code, char* errBuf, int errSize) {
+    if (!code || !errBuf || errSize <= 0) return -1;
+    for (auto& p : m_plugins) {
+        if (p.dllHandle && p.name == "lua_bridge") {
+            typedef int64_t(WINAPI* LUA_CHECK_FN)(const char*, char*, int);
+            auto fn = (LUA_CHECK_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_check_syntax");
+            if (fn) return (int)fn(code, errBuf, errSize);
+            break;
+        }
+    }
+    return -1;
 }
 
 int PluginHost::luaBusy() const {

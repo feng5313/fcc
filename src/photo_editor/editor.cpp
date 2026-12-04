@@ -6260,6 +6260,29 @@ bool ensureEditorInitialized() {
                         ctx.setDisplayFrameExclusive(0);
                     }
 
+                    // (#15387) .fcc 内嵌启动脚本钩子: 打开文档(进编辑器)时执行文件级
+                    // text 元数据条目 name=="startup.lua"(可多个, 按 manifest 序)。
+                    // 经 lua 插件 worker 异步执行(plugins().luaExec), 宿主不等待;
+                    // 脚本错误由 worker 双路降级(日志+结果队列), 不阻塞打开。
+                    // 能力边界声明(#15387⑤): 内嵌脚本与 <exe>/lua/*.lua 插件脚本同级
+                    // 权限 — LuaJIT 标准库全开(io/os 任意文件)、fcc.* 含宿主文件IO
+                    // (VFS无路径白名单)与http; 付费体系仅经公共 rpc(extpay=购买流程,
+                    // 不触密钥/凭证内部)。FCE加密条目无密钥不载入→不执行(锁定不跑)。
+                    // 全局开关 g_config.luaEmbeddedScript(默认开; lua侧可查
+                    // fcc.config_get_bool("luaEmbeddedScript"))。脚本可经
+                    // fcc.rpc("editor",...) 操作文档(info/layer/meta/canvas等)。
+                    if (fcp::isFccPath(path) && g_config.luaEmbeddedScript && !ctx.metadataItems.empty()) {
+                        int scriptsRun = 0;
+                        for (const auto& it : ctx.metadataItems) {
+                            if (!it.isStartupScript()) continue;
+                            std::string code = it.text();
+                            if (code.empty()) continue;
+                            if (plugins().luaExec(code.c_str()) > 0) scriptsRun++;
+                        }
+                        if (scriptsRun)
+                            LOGI("[editor] startup.lua x%d executed on open: %s", scriptsRun, path.c_str());
+                    }
+
                     finishInit();           // (#2678F) 初始化完成→清空pending
                     return true;
                 }

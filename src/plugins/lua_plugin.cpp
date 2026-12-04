@@ -5591,3 +5591,35 @@ extern "C" __declspec(dllexport) int64_t fcc_lua_boot_done(void) {
     if (!g_workThreadRunning.load(std::memory_order_acquire)) return 1;
     return g_bootScriptsDone.load(std::memory_order_acquire) ? 1 : 0;
 }
+
+// ============================================================================
+// (#15387) 语法检查导出 — .fcc 内嵌 lua 脚本编辑 UI(编辑器元数据面板)调用。
+// 独立 scratch lua_State 仅编译不执行(luaL_loadstring, 零副作用), 不碰
+// worker 的 g_L(LuaJIT state 线程独立, 仅调用方线程使用)。UI 线程串行调用。
+// 返回: 0=语法 OK, 1=有错(errBuf="行N: 消息"), -1=不可用。
+// ============================================================================
+extern "C" __declspec(dllexport) int64_t fcc_lua_check_syntax(const char* code, char* errBuf, int errSize) {
+    if (!code || !errBuf || errSize <= 0) return -1;
+    errBuf[0] = 0;
+    static std::mutex s_chkMutex;
+    static lua_State* s_chkL = nullptr;      // 进程生命周期持有(几 KB, 无泄漏顾虑)
+    std::lock_guard<std::mutex> lk(s_chkMutex);
+    if (!s_chkL) {
+        s_chkL = luaL_newstate();            // loadstring 无需 openlibs
+        if (!s_chkL) return -1;
+    }
+    if (luaL_loadstring(s_chkL, code) == 0) { lua_pop(s_chkL, 1); return 0; }
+    const char* msg = lua_tostring(s_chkL, -1);
+    lua_pop(s_chkL, 1);
+    std::string m = msg ? msg : "syntax error";
+    // LuaJIT 格式 "[string \"chunk\"]:LINE: 消息" → 提取 "LINE: 消息"
+    size_t p = m.find("]:");
+    if (p != std::string::npos) {
+        size_t q = p + 2, r = q;
+        while (r < m.size() && m[r] >= '0' && m[r] <= '9') r++;
+        if (r > q) m = m.substr(q, r - q) + ": " + m.substr(r);
+    }
+    strncpy(errBuf, m.c_str(), errSize - 1);
+    errBuf[errSize - 1] = 0;
+    return 1;
+}

@@ -2,6 +2,13 @@
   "code": "es_ES",
   "name": "Español",
   "translations": {
+    "编辑内容": "Editar contenido",
+    "元数据文本编辑器": "Editor de texto de metadatos",
+    "(编辑中)": "(editando)",
+    "语法错误": "Error de sintaxis",
+    "此条目为内嵌启动脚本，打开文档时自动执行（可在设置中禁用）。": "Esta entrada es un script de inicio embebido que se ejecuta automáticamente al abrir el documento (se puede desactivar en la configuración).",
+    "内嵌启动脚本（打开.fcc时执行startup.lua）": "Script de inicio embebido (ejecutar startup.lua al abrir .fcc)",
+    "打开.fcc文档时自动执行其元数据条目 startup.lua，权限与lua插件脚本同级（文件IO/网络可达）。关闭后不再自动执行，条目仍可编辑。": "Ejecuta automáticamente la entrada de metadatos startup.lua al abrir un documento .fcc, con los mismos privilegios que los scripts de plugins Lua (IO de archivos / red accesibles). Al desactivarlo deja de ejecutarse automáticamente; la entrada sigue siendo editable.",
     "请输入密码以保存加密内容": "Introduzca la contraseña para guardar el contenido cifrado",
     "解锁图层加密": "Desbloquear cifrado de capa",
     "请输入图层密码以保存": "Introduzca la contraseña de la capa para guardar",

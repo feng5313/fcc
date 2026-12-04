@@ -1146,6 +1146,7 @@ static json configToJson() {
   // Plugins
   j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
   j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
+  j["plugins"]["lua_embedded_script"] = g_config.luaEmbeddedScript;   // (#15387) .fcc内嵌startup.lua自动执行开关
   // Generic plugin switches (key=DLL filename, value=enabled)
   for (auto& [k, v] : g_config.pluginSwitches)
       j["plugins"]["switches"][k] = v;
@@ -1621,6 +1622,8 @@ static void jsonToConfig(const json &j) {
       get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
   g_config.mpvPluginEnabled =
       get("plugins", "mpv_enabled", g_config.mpvPluginEnabled);
+  g_config.luaEmbeddedScript =   // (#15387) .fcc内嵌startup.lua自动执行开关
+      get("plugins", "lua_embedded_script", g_config.luaEmbeddedScript);
   // Generic plugin switches
   if (j.contains("plugins") && j["plugins"].contains("switches")) {
       for (auto& [k, v] : j["plugins"]["switches"].items())
@@ -6383,9 +6386,14 @@ void renderSettingsWindow() {
           }
           ImGui::EndPopup();
         }
-      }
 
-      // ================= 扩展列表 =================
+        // (#15387) 内嵌启动脚本全局安全开关: .fcc 打开(进编辑器)时自动执行
+        // 文件级元数据条目 startup.lua(lua 插件 worker)。关闭=不再执行。
+        configCheckbox(_("内嵌启动脚本（打开.fcc时执行startup.lua）"),
+                       &g_config.luaEmbeddedScript);
+        if (ImGui::IsItemHovered())
+          uiTip("%s", _("打开.fcc文档时自动执行其元数据条目 startup.lua，权限与lua插件脚本同级（文件IO/网络可达）。关闭后不再自动执行，条目仍可编辑。"));
+      }
       ImGui::Dummy(ImVec2(0, 4));
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 4));
