@@ -1133,6 +1133,19 @@ bool deleteCtrlPointWarpCursor(int curveIdx, int anchorIdx) {
   return true;
 }
 
+// (#3030 风主令) Alt+滚轮 是否可用作"临时交换滚轮模式"。出厂绑定里
+// Alt+滚轮=视频进度(video_seek_back/fwd)，用户若把 Alt+滚轮改绑到别的动作，
+// 自定义绑定优先(返回 false → 交回 keybind 分发)。空绑定也视为可交换。
+static bool altWheelFreeForModeSwap(int wheelDir) {
+  const auto acts =
+      keybinds().findActions(BindInputType::Wheel, wheelDir, BIND_MOD_ALT);
+  for (const auto &a : acts) {
+    if (a != "video_seek_back" && a != "video_seek_fwd")
+      return false;
+  }
+  return true;
+}
+
 // ============================================================================
 // 滚轮缩放分发（原始输入门卫通过后的核心处理）
 // Shift按下 → 缩放步进=1**显示像素**（精确±1屏幕像素，与 wheelZoomFactor/
@@ -1252,18 +1265,31 @@ static void wheelZoomDispatch(int delta, int mods) {
     }
   }
 
-  // 滚轮模式切换：无修饰键时，Switch模式下滚轮切图而非缩放
-  if (v.wheelMode == WheelMode::Switch && mods == BIND_MOD_NONE) {
+  // 滚轮模式：无修饰键时 Switch=切图；(#3030 风主令) 纯 Alt(无 Ctrl/Shift
+  // 叠加)按下 = 临时交换模式 Zoom↔Switch — Zoom→切图，Switch→缩放(按无修饰
+  // 键绑定分发，绕开 Alt+滚轮的出厂视频进度绑定)。列表≤1项时切图不可行，
+  // 不交换(交回 keybind)，保住 Alt+滚轮=视频进度等既有语义。
+  int bindMods = mods;
+  if (mods == BIND_MOD_ALT && altWheelFreeForModeSwap(wheelDir)) {
+    if (v.wheelMode == WheelMode::Zoom) {
+      if (v.images.size() > 1) {
+        showImageSkipSmall(wheelDir > 0 ? -1 : 1);
+        return;
+      }
+    } else {
+      bindMods = BIND_MOD_NONE;
+    }
+  } else if (v.wheelMode == WheelMode::Switch && mods == BIND_MOD_NONE) {
     showImageSkipSmall(wheelDir > 0 ? -1 : 1);
     return;
   }
 
   // 通过keybind系统分发滚轮操作（支持多action）
   auto wheelActions =
-      keybinds().findActions(BindInputType::Wheel, wheelDir, mods);
+      keybinds().findActions(BindInputType::Wheel, wheelDir, bindMods);
   if (wheelActions.empty()) {
     // 无修饰键fallback：尝试NONE
-    if (mods != BIND_MOD_NONE)
+    if (bindMods != BIND_MOD_NONE)
       wheelActions = keybinds().findActions(BindInputType::Wheel, wheelDir,
                                             BIND_MOD_NONE);
   }
