@@ -4911,7 +4911,8 @@ static int editorMergePageFragment(EditorContext& ctx, int page, const std::stri
     int added = 0;
     for (auto& info : doc.layers) {   // bottom-up(与全量载入同序)
         if ((info.page >= 0 ? info.page : page) != page) continue;   // 防御: 只取该页
-        const bool isCurve = (info.fccType == "curve" || info.fccType == "curve-text");
+        const bool isCurve = (info.fccType == "curve" || info.fccType == "curve-text" ||
+                              (info.fccType == "mask" && !info.curves.empty()));   // (#3041) curve-mask 链(修复既有缺口: 曲线蒙版 .fcc 往返丢锚点)
         const bool isText = (info.fccType == "text");
         auto l = std::make_unique<Layer>(ctx.ensureUniqueName(info.name, -1),
                                          info.image ? info.w : ctx.canvasW,
@@ -4944,6 +4945,7 @@ static int editorMergePageFragment(EditorContext& ctx, int page, const std::stri
         } else if (isCurve) {
             l->isCurveLayer = true;
             l->isTextMask = (info.fccType == "curve-text");
+            if (info.fccType == "mask") l->isMaskLayer = true;   // (#3041) curve-mask 链: 片段合并路径也要置蒙版标志(与载入/导入路径同口径)
             l->initEraseMask();
             // 片段 eraseMask 已画布化(parseFcp), 尺寸不符时按小者铺放
             memcpy(l->eraseMask.data(), info.eraseMask.data(),
@@ -5127,13 +5129,18 @@ static uint64_t svgStackSignature(EditorContext& ctx) {
 
 // ============================================================================
 // (#3003风主令 msg#15259) SVG 进入编辑 = 矢量图编辑(不是编辑渲染后的像素)
-// decodeSvgVectors(nanosvg几何) → 单一矢量图层: 文档绘制序=图层内曲线遮盖序(后者
-// 在上)，锚点归一化到画布，填充/描边按 SvgVecCurve 样式映射。不建像素底图、不走
-// 显示档 blit 与全量像素补齐。overlay/蒙版经 notifyLayersChanged 以层=权威重建。
+// decodeSvgVectors(nanosvg几何 + #3041 text/image/clip 独立扫描) → 图层集:
+// 单一矢量曲线层(文档绘制序=图层内曲线遮盖序, 锚点归一化画布, fill/stroke 样式
+// 映射) + imageItems→像素层(解码已内嵌化, offset摆放 scale=1) + textItems→文本层
+// (复用 fcc_textboxes/editor_text, bakeTextItems 烘焙显示; 导出 X9 已对等往返)。
+// clipPath 引用→curve-mask 链(isMaskLayer 曲线层; fcc 蒙版=编辑范围语义, 渲染裁剪
+// 显示降级 svg-todo §5)。不建像素底图、不走显示档 blit 与全量像素补齐。
+// overlay/蒙版经 notifyLayersChanged 以层=权威重建。
 // ============================================================================
 static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
                                 const SvgVectorDoc& doc) {
-    if (doc.width <= 0 || doc.height <= 0 || doc.curves.empty()) return false;
+    if (doc.width <= 0 || doc.height <= 0) return false;
+    if (doc.curves.empty() && doc.textItems.empty() && doc.imageItems.empty()) return false;   // (#3041) 纯text/image可编辑
 
     const float iw = (float)doc.width, ih = (float)doc.height;
     std::vector<std::vector<Layer::CurvePt>> anchors;
@@ -5196,7 +5203,7 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
         st.srcXml = c.srcXml;
         styles.push_back(st);
     }
-    if (anchors.empty()) return false;
+    if (anchors.empty() && doc.textItems.empty() && doc.imageItems.empty()) return false;   // (#3041) 纯text/image文档可载入
 
     // 文档态复位(与 ora/fcc 分支同口径: 上一文档可能是 PDF/多页工程)
     ctx.pdfEditPage = -1;
@@ -5227,6 +5234,23 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
     if (dot != npos) fn = fn.substr(0, dot);
     if (!fn.empty()) layerName = fn;
 
+    // (#3041) 层序: image(文档序先于首曲线)置底 → 曲线层+clip-mask链 → image(其余)
+    // → 文本层(全在曲线前=置底, 否则置顶; 混合记近似 svg-todo §5)
+    bool curveBelowText = true;
+    if (doc.firstShapeIdx >= 0)
+        for (const auto& t : doc.textItems)
+            if (t.docShapeIdx >= doc.firstShapeIdx) { curveBelowText = false; break; }
+    for (const SvgImageItem& im : doc.imageItems) {          // 背景 image 像素层(先于首曲线)
+        if (im.rgba.empty()) continue;
+        if (doc.firstShapeIdx >= 0 && im.docShapeIdx >= doc.firstShapeIdx) continue;
+        auto il = std::make_unique<Layer>(layerName, im.pw, im.ph);
+        if (il->pixels.size() >= im.rgba.size()) memcpy(il->pixels.data(), im.rgba.data(), im.rgba.size());
+        il->offsetX = im.x; il->offsetY = im.y;              // 解码已按目标矩形重采样(scale=1 直摆)
+        il->opacity = im.opacity;
+        il->texDirty = true;
+        ctx.layers.push_back(std::move(il));
+    }
+    if (!anchors.empty()) {   // (#3041) 纯 text/image 文档无曲线层
     auto l = std::make_unique<Layer>(layerName, doc.width, doc.height);
     l->isCurveLayer = true;
     l->isVectorLayer = true;                         // (#2820) GPU矢量渲染参与合成
@@ -5239,6 +5263,76 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
     l->curveStyles = std::move(styles);
 
     ctx.layers.push_back(std::move(l));
+
+    // (#3041 ④) clipPath → fcc curve-mask 链: 引用元素坐标链实例化后的蒙版曲线层,
+    // 紧随被裁曲线层(栈序在上)。fcc 蒙版=编辑范围语义(渲染不裁剪显示=降级, svg-todo
+    // §5); 未编辑往返由曲线 srcXml(clip-path 属性原文)+文档级 sourceXml 保真。
+    for (const SvgClipRef& cr : doc.clipRefs) {
+        if (cr.curves.empty()) continue;
+        auto ml = std::make_unique<Layer>(_("裁剪") + std::string(":") + cr.clipId,
+                                          doc.width, doc.height);
+        ml->isCurveLayer = true;
+        ml->isMaskLayer = true;                              // curve-mask 链标记(fcc_type="mask")
+        ml->pixels.clear(); ml->pixels.shrink_to_fit();
+        ml->initEraseMask();
+        for (const SvgVecCurve& c : cr.curves) {
+            std::vector<Layer::CurvePt> pts;
+            pts.reserve(c.pts.size());
+            for (const SvgVecPt& p : c.pts)
+                pts.push_back({(float)(p.x / iw), (float)(p.y / ih), 1.f});
+            if (pts.size() < 3) continue;                    // 有效性(闭合蒙版曲线)
+            ml->curveAnchors.push_back(std::move(pts));
+            ml->curveIsRect.push_back(0);
+            ml->curveInverted.push_back(0);
+            ml->curveOpen.push_back(0);
+            Layer::VectorStyle st{};
+            st.gradFill = true;                              // 蒙版覆盖范围=白填充
+            st.gc1[0] = st.gc1[1] = st.gc1[2] = st.gc1[3] = 255;
+            memcpy(st.gc2, st.gc1, 4);
+            ml->curveStyles.push_back(st);
+        }
+        if (!ml->curveAnchors.empty()) ctx.layers.push_back(std::move(ml));
+    }
+    }   // 曲线层/蒙版链 endif
+
+    for (const SvgImageItem& im : doc.imageItems) {          // 顶层 image 像素层(其余文档序)
+        if (im.rgba.empty()) continue;
+        if (doc.firstShapeIdx >= 0 && im.docShapeIdx < doc.firstShapeIdx) continue;
+        if (doc.firstShapeIdx < 0) continue;                 // 无曲线: 全部已在背景批入栈
+        auto il = std::make_unique<Layer>(layerName, im.pw, im.ph);
+        if (il->pixels.size() >= im.rgba.size()) memcpy(il->pixels.data(), im.rgba.data(), im.rgba.size());
+        il->offsetX = im.x; il->offsetY = im.y;
+        il->opacity = im.opacity;
+        il->texDirty = true;
+        ctx.layers.push_back(std::move(il));
+    }
+
+    if (!doc.textItems.empty()) {                            // (#3041 ①) 文本层(复用 fcc_textboxes)
+        auto tl = std::make_unique<Layer>(_("文本"), ctx.canvasW, ctx.canvasH);
+        tl->isTextLayer = true;
+        for (const SvgTextItem& t : doc.textItems) {
+            fccedit::TextItem ti;
+            ti.x = t.x / iw;                                 // 锚点归一(text-anchor 语义位)
+            ti.y = (t.y - 0.8f * t.fontSizePx) / ih;         // 框顶=基线−0.8em(textItemBaselinePx 新建项口径)
+            ti.w = 0.f; ti.h = 1.25f * t.fontSizePx / ih;
+            ti.text = t.text;
+            ti.fontFamily = t.fontFamily;
+            ti.fontSizePx = t.fontSizePx;
+            ti.italic = t.italic;
+            ti.bold = t.weight >= 600 ? 1 : 0;
+            ti.weight = t.weight;
+            ti.letterSpacingPx = t.letterSpacingPx;
+            ti.textAlign = t.textAlign;                      // text-anchor↔textAlign(start/middle/end)
+            ti.wrapMode = 1;                                 // SVG 绝对定位=不换行(溢出延伸)
+            memcpy(ti.color, t.color, 4);
+            tl->textItems.push_back(std::move(ti));
+        }
+        fccedit::bakeTextItems(tl->textItems, tl->pixels.data(), ctx.canvasW, ctx.canvasH, nullptr);
+        tl->texDirty = true;
+        if (curveBelowText) ctx.layers.insert(ctx.layers.begin(), std::move(tl));   // 全部先于曲线→底
+        else ctx.layers.push_back(std::move(tl));                                   // 混合/后置→顶(近似)
+    }
+
     ctx.activeLayerIdx = 0;
     ctx.baseFullPending = false;   // 矢量文档无像素底图可补齐
     ctx.compositeDirty = true;
@@ -5246,8 +5340,9 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
     // (#3037 #15372) 记录源文档原文+栈签名快照: 未编辑保存 SVG=逐字节对等输出
     ctx.svgSourceRaw = doc.sourceXml;
     ctx.svgSourceSig = svgStackSignature(ctx);
-    dbgPrint("[editor] SVG矢量进入编辑: %dx%d curves=%zu (%s)\n",
-             doc.width, doc.height, doc.curves.size(), path.c_str());
+    dbgPrint("[editor] SVG矢量进入编辑: %dx%d curves=%zu text=%zu img=%zu clip=%zu (%s)\n",
+             doc.width, doc.height, doc.curves.size(), doc.textItems.size(),
+             doc.imageItems.size(), doc.clipRefs.size(), path.c_str());
     return true;
 }
 
@@ -6912,7 +7007,8 @@ bool editorImportLayers(const std::string& path) {
                                fl.rgba.size() >= (size_t)fl.w * fl.h * 4);
                 bool hasMask = (fl.w > 0 && fl.h > 0 &&
                                 fl.eraseMask.size() >= (size_t)fl.w * fl.h);
-                if (!hasPix && !hasMask) continue;
+                bool isCurveMask = (fl.fccType == "mask" && !fl.curves.empty());   // (#3041) curve-mask 链
+                if (!hasPix && !hasMask && !isCurveMask) continue;
                 auto l = std::make_unique<Layer>(
                     ctx.ensureUniqueName(fl.name.empty() ? layerName : fl.name, -1),
                     ctx.canvasW, ctx.canvasH);
@@ -6941,6 +7037,17 @@ bool editorImportLayers(const std::string& path) {
                         }
                         l->texDirty = true;
                     }
+                } else if (isCurveMask) {
+                    // (#3041) clipPath 映射的曲线蒙版链: 锚点/样式走载入同款还原
+                    l->isCurveLayer = true;
+                    l->isMaskLayer = true;
+                    l->initEraseMask();
+                    std::string tag = "fcc_curves=\"" + fl.curves + "\" fcc_vstyle=\"" +
+                                      fl.vstyles + "\"" +
+                                      (fl.vectorMode ? " fcc_vector=\"1\"" : "");
+                    editorRestoreLayerCurveAnchors(l.get(), tag);
+                    l->maskTexDirty = true;
+                    l->invalidateMaskDirtyRect();
                 } else if (fl.fccType == "mask") {
                     // (#2750) 蒙版层=完整RGBA像素: 新版直接铺像素;
                     // 旧版文件只有eraseMask → 展开为RGB=0,A=强度

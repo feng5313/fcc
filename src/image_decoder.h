@@ -65,6 +65,49 @@ struct SvgVecCurve {
     std::string srcXml;                             // 源元素原文(<path d="..."/>/<rect ...>等; 空=预扫描未匹配)
     bool siblingOfPrev = false;                     // 与前一条曲线同源(shape级填充+描边拆分): srcXml只在首条承载,
                                                     // 导出按原文还原首条时本条跳过(原文已含描边语义)
+    int clipRefIdx = -1;                            // (#3041) 元素引用 clipPath 的展开实例序(=SvgVectorDoc.clipRefs 下标; -1=无)
+};
+
+// (#3041 S2b) <text>/<tspan> 独立扫描条目 — nanosvg 不解析文本, 由 svgScanTextItems
+// 按文档序提取(与 svgPreScanShapes 同源扫描技术)。坐标已含 viewBox 换算与祖先
+// transform, y=首行基线; 字号/字距已换算画布px。
+struct SvgTextItem {
+    float x = 0.f, y = 0.f;             // 锚点画布px(y=基线; text-anchor 语义: start=左端/middle=中心/end=右端)
+    std::string text;                   // UTF-8(XML 实体已解码; 多行以 \n 分隔)
+    std::string fontFamily;             // font-family 首候选(空=默认)
+    float fontSizePx = 16.f;            // 画布px
+    int weight = 400;                   // 100..900("bold"=700)
+    int italic = 0;                     // font-style italic/oblique
+    int textAlign = 0;                  // text-anchor: 0=start 1=middle 2=end
+    std::string decoration;             // text-decoration 原文(underline 等; 旁路, 显示/导出降级)
+    float letterSpacingPx = 0.f;        // 画布px
+    uint8_t color[4] = {0, 0, 0, 255};  // 填充(含 fill-opacity×opacity 继承累积; 渐变=stop均值近似)
+    std::string fillRef;                // fill="url(#id)" 渐变引用(旁路保真; 主模型降级均值色)
+    std::string srcXml;                 // 元素原文(<text>整段; 供签名/溯源)
+    int docShapeIdx = 0;                // 文档序定位(此前已见的可见shape数; 编辑层据此与曲线层排序)
+};
+
+// (#3041 S2b) <image> 引用解码条目 — data URI / 相对路径 → 像素内嵌化
+struct SvgImageItem {
+    float x = 0.f, y = 0.f, w = 0.f, h = 0.f;   // 目标矩形(画布px; 已含 transform 作用于四角的包围盒)
+    std::vector<uint8_t> rgba;                  // 解码像素(straight RGBA; 失败=空)
+    int pw = 0, ph = 0;                         // 像素原始尺寸
+    float opacity = 1.f;                        // 元素/组继承 opacity
+    std::string href;                           // 原始 href(旁路)
+    std::string srcXml;                         // 元素原文
+    int docShapeIdx = 0;                        // 文档序定位(同 SvgTextItem)
+};
+
+// (#3041 S2b) clipPath 引用展开实例 — clip 定义内容按引用元素坐标链实例化后的曲线
+struct SvgClipRef {
+    std::string clipId;                 // clipPath id
+    std::string rawDef;                 // <clipPath> 原文(往返旁路)
+    std::vector<SvgVecCurve> curves;    // clip 形状曲线(画布px; 仅几何+填充语义)
+};
+
+// (#3041 S2b) clipPath 定义(扫描收集, 展开消费)
+struct SvgClipDefLite {
+    std::string id, inner, units, xform, raw;   // id/内容原文/clipPathUnits/自身transform/整支原文
 };
 struct SvgVectorDoc {
     int width = 0, height = 0;                      // 画布 px（与decodeSVG同口径，含4096上限）
@@ -91,10 +134,18 @@ struct SvgVectorDoc {
         std::vector<AnimKey> keys;                  // values/from+to/by 归一化关键帧表
         std::string rawXml;                         // <animate>/<animateTransform>/<set>元素原文
     };
-    std::vector<AnimTrack> anims;                   // 文档序(独立动画元素; shape内嵌动画也解析入此表)
+    std::vector<AnimTrack> anims;                       // 文档序(独立动画元素; shape内嵌动画也解析入此表)
+
+    // (#3041 S2b) text/image/clipPath 导入方向扩展(文档序)
+    std::vector<SvgTextItem> textItems;                 // <text>/<tspan> 独立扫描(nanosvg 不解析文本)
+    std::vector<SvgImageItem> imageItems;               // <image> href 解码→像素内嵌化
+    std::vector<SvgClipRef> clipRefs;                   // 被引用的 clipPath 展开实例(曲线级 clipRefIdx 指向此表)
+    std::vector<SvgClipDefLite> clipDefs;               // clipPath 定义(扫描收集, svgExtractVectors 展开消费)
+    int firstShapeIdx = -1;                             // 首个配对成功的 shape 预扫描序(-1=无曲线; text/image 层排序用)
 };
 
-/// 解析 SVG 为矢量曲线集；失败（解析失败/无可见形状）返回 false
+/// 解析 SVG 为矢量文档(曲线/text/image/clip)；失败（解析失败/无可见内容）返回 false。
+/// (#3041) 有 textItems/imageItems 也算有效文档(纯文本/纯位图 SVG 可进编辑)。
 bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out);
 
 /// 通过 Win32 解码 ICO（仅 Windows）

@@ -26,6 +26,8 @@
 #include <filesystem>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
+#include <map>
 
 // zip_reader — 最小ZIP读取 (OpenRaster .ora 格式)
 #include "zip_reader.h"
@@ -109,7 +111,16 @@ static NSVGimage* nsvgParseSvgSource(const std::string& path, std::string* outTe
 // CSS类规则/继承导致与 shape 序失配时容忍(导出侧回退模型重生成)。
 // ============================================================================
 namespace {
-struct SvgSrcElem { std::string id; std::string raw; };
+struct SvgSrcElem {
+    std::string id;
+    std::string raw;                    // 元素原文(重写文本中的实际片段)
+    // (#3041 S2b) use 展开组耦合 + clipPath 引用
+    std::string useRaw;                 // 非空=use 展开副本(曲线 srcXml 指向原 use 元素)
+    bool useFirst = false;              // use 组首个 shape(承载 srcXml=useRaw; 其余 siblingOfPrev 耦合)
+    std::string clipId;                 // 引用 clipPath id(容器继承链取最近; 空=无)
+    float clipChain[6] = {1, 0, 0, 1, 0, 0};   // 引用元素累积变换(user space, 含自身 transform)
+    int docShapeIdx = 0;                // 收集序(=shapes.size() at push)
+};
 struct SvgAnimRaw { std::string href, parentId, raw; };
 
 static bool svgIsShapeTag(const std::string& n) {
@@ -139,6 +150,17 @@ static bool svgExtractAttr(const std::string& body, const char* key, std::string
     }
     return false;
 }
+
+// (#3041) 前向声明(定义在本节之后) — 预扫描下降遍历/clip 旁路解码需要
+static size_t svgTagEnd(const std::string& text, size_t lt);
+static size_t svgMatchClose(const std::string& text, size_t from, const std::string& nm);
+static std::string svgPctDec(const std::string& s);
+static std::string svgUrlId(const std::string& v);
+
+// (#3041) 下降遍历重写: 原版本(pos=endPos 整支跳过)不进入 g/svg/a → 组内 shape
+// 漏采 + naive find("</g") 无深度匹配 → pass2 文档序配对错位。现按容器下降并以
+// svgMatchClose 深度配对, 同步维护 transform/clip-path/fcc-use(use 展开组)栈,
+// shape 记录引用 clipPath id + 累积坐标链(user space, 含自身 transform)。
 static void svgPreScanShapes(const std::string& text,
                              std::vector<SvgSrcElem>& shapes,
                              std::vector<SvgAnimRaw>* anims) {
@@ -146,6 +168,30 @@ static void svgPreScanShapes(const std::string& text,
     if (anims) anims->clear();
     size_t pos = 0, defsDepth = 0;
     std::vector<std::string> parentIds;             // 容器(svg/g/defs…) id栈: 动画缺省target=父元素
+    std::vector<float> xfStack(6);                  // 容器累积矩阵(user space)
+    nsvg__xformIdentity(xfStack.data());
+    std::vector<std::string> clipStack(1);          // 容器 clip-path id 栈(空=该层无引用)
+    struct UseFrame { std::string raw; bool taken; };
+    std::vector<UseFrame> useStack(1);              // fcc-use 标记载体栈(use 展开组耦合)
+
+    auto topClip = [&]() -> const std::string& {
+        for (size_t i = clipStack.size(); i-- > 0; )
+            if (!clipStack[i].empty()) return clipStack[i];
+        return clipStack[0];
+    };
+    auto topUse = [&]() -> UseFrame* {          // 最近的 use 展开标记载体(嵌套 g 内仍耦合到该 use)
+        for (size_t i = useStack.size(); i-- > 0; )
+            if (!useStack[i].raw.empty()) return &useStack[i];
+        return nullptr;
+    };
+    auto pushFrame = [&](const std::string& pid, const float* child,
+                         const std::string& clip, const std::string& useRaw) {
+        parentIds.push_back(pid);
+        xfStack.insert(xfStack.end(), child, child + 6);
+        clipStack.push_back(clip);
+        useStack.push_back({useRaw, false});
+    };
+
     while (pos < text.size()) {
         size_t lt = text.find('<', pos);
         if (lt == std::string::npos) break;
@@ -159,53 +205,972 @@ static void svgPreScanShapes(const std::string& text,
             pos = (e == std::string::npos) ? text.size() : e + 1;
             continue;
         }
-        if (lt + 1 < text.size() && text[lt + 1] == '/') {          // 闭合标签
+        if (lt + 1 < text.size() && text[lt + 1] == '/') {          // 闭合标签(仅下降过的容器会到达)
             size_t gt = text.find('>', lt);
             if (gt == std::string::npos) break;
             std::string nm = text.substr(lt + 2, gt - lt - 2);
             size_t e = nm.find_first_of(" \t\r\n");
             if (e != std::string::npos) nm.resize(e);
             if (nm == "defs" && defsDepth > 0) defsDepth--;
-            if (!parentIds.empty()) parentIds.pop_back();
+            if (parentIds.size() > 1) {                 // 根帧恒保留
+                parentIds.pop_back();
+                xfStack.resize(xfStack.size() - 6);
+                clipStack.pop_back();
+                useStack.pop_back();
+            }
             pos = gt + 1;
             continue;
         }
-        size_t gt = lt + 1; bool inQ = false; char q = 0;           // 引号感知找 '>'
-        while (gt < text.size()) {
-            char c = text[gt];
-            if (inQ) { if (c == q) inQ = false; }
-            else if (c == '"' || c == '\'') { inQ = true; q = c; }
-            else if (c == '>') break;
-            gt++;
-        }
-        if (gt >= text.size()) break;
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
         std::string body = text.substr(lt + 1, gt - lt - 1);
         bool selfClose = !body.empty() && body.back() == '/';
         if (selfClose) body.pop_back();
         std::string nm = body;
         size_t e = nm.find_first_of(" \t\r\n");
         if (e != std::string::npos) nm.resize(e);
-        size_t endPos = gt + 1;                                     // 非自闭合 → 找闭合尾
+        size_t endPos = gt + 1;
         if (!selfClose) {
-            size_t c = text.find("</" + nm, gt + 1);
-            endPos = (c == std::string::npos) ? gt + 1 : text.find('>', c) + 1;
-            if (endPos == 0) endPos = gt + 1;
+            size_t c = svgMatchClose(text, gt + 1, nm);
+            if (c != std::string::npos) endPos = text.find('>', c) + 1;
         }
-        if (nm == "defs") { defsDepth++; pos = gt + 1; if (!selfClose) parentIds.push_back(""); continue; }
+        if (nm == "defs") {
+            defsDepth++;
+            if (!selfClose) pushFrame("", xfStack.data(), "", "");
+            pos = gt + 1; continue;
+        }
         if (defsDepth > 0 && !svgIsAnimTag(nm)) { pos = endPos; continue; }
-        std::string idv, disp, hrefv;
+
+        std::string idv, disp, hrefv, clipv, xfstr, useMark;
         svgExtractAttr(body, "id", idv);
         svgExtractAttr(body, "display", disp);
         svgExtractAttr(body, "xlink:href", hrefv);
         if (hrefv.empty()) svgExtractAttr(body, "href", hrefv);
-        if (!selfClose) parentIds.push_back(idv);                  // 容器/元素开标签入栈(闭合时pop)
+        svgExtractAttr(body, "clip-path", clipv);
+        svgExtractAttr(body, "transform", xfstr);
+        svgExtractAttr(body, "fcc-use", useMark);       // (#3041) 重写器展开标记(百分编码原 use 元素)
+
+        float child[6]; memcpy(child, xfStack.data(), 24);
+        if (!xfstr.empty()) { float M[6]; nsvg__parseTransform(M, xfstr.c_str()); nsvg__xformMultiply(child, M); }
+        std::string ownClip = svgUrlId(clipv);
+
         if (svgIsShapeTag(nm)) {
-            if (disp != "none") shapes.push_back({idv, text.substr(lt, endPos - lt)});
-        } else if (svgIsAnimTag(nm) && anims) {
-            anims->push_back({hrefv, parentIds.size() > 1 ? parentIds[parentIds.size() - 2] : std::string(),
+            if (disp != "none") {
+                SvgSrcElem se;
+                se.id = idv;
+                se.raw = text.substr(lt, endPos - lt);
+                se.clipId = ownClip.empty() ? topClip() : ownClip;
+                memcpy(se.clipChain, child, 24);
+                se.docShapeIdx = (int)shapes.size();
+                UseFrame* uf = topUse();
+                if (uf) { se.useRaw = uf->raw; se.useFirst = !uf->taken; uf->taken = true; }
+                shapes.push_back(std::move(se));
+            }
+            pos = endPos; continue;
+        }
+        if (svgIsAnimTag(nm) && anims) {
+            anims->push_back({hrefv, !parentIds.empty() ? parentIds.back() : std::string(),
                               text.substr(lt, endPos - lt)});
+            pos = endPos; continue;
+        }
+        // 容器下降(g/svg/a…): transform/clip/use 链入栈, 闭合出栈配平
+        if (!selfClose && (nm == "g" || nm == "svg" || nm == "a")) {
+            pushFrame(idv, child, ownClip, useMark.empty() ? "" : svgPctDec(useMark));
+            pos = gt + 1; continue;
         }
         pos = endPos;
+    }
+}
+
+// ============================================================================
+// (#3041 S2b) SVG 导入方向扩展 — text/image/use+symbol/clipPath 独立扫描。
+// nanosvg 不解析这些元素(clipPath/mask/pattern/filter/marker 内容会被当作普通
+// shape 渲染)。本节在送入 nanosvg 前对源文本做**渲染模型重写**:
+//   · <use> 解引用展开为副本 <g transform=…>(含 symbol viewBox 缩放; 递归嵌套、
+//     环检测; 原文以 fcc-use 百分编码旁路在包装 g 上, 预扫描据此把展开曲线的
+//     srcXml 指向原 use → 未编辑逐字节往返, 编辑后降级副本)
+//   · clipPath/mask/pattern/filter/marker/symbol(非defs)/title/desc/metadata/script
+//     整支剥离(不参与渲染; clipPath 内容另行解析映射 fcc curve-mask 链)。
+// 文档级原文(svgSourceRaw)不受影响 = 无损往返通道保持。
+// ============================================================================
+
+// 自闭合/容器统一: 从 '<' 起引号感知找开标签尾 '>'
+static size_t svgTagEnd(const std::string& text, size_t lt) {
+    bool inQ = false; char q = 0;
+    for (size_t i = lt + 1; i < text.size(); i++) {
+        char c = text[i];
+        if (inQ) { if (c == q) inQ = false; }
+        else if (c == '"' || c == '\'') { inQ = true; q = c; }
+        else if (c == '>') return i;
+    }
+    return std::string::npos;
+}
+
+// 同名嵌套深度匹配的闭合标签位置('<' 处); 跳过注释/PI。from=开标签尾后。
+static size_t svgMatchClose(const std::string& text, size_t from, const std::string& nm) {
+    size_t depth = 1, pos = from;
+    while (pos < text.size()) {
+        size_t lt = text.find('<', pos);
+        if (lt == std::string::npos) return std::string::npos;
+        if (text.compare(lt, 4, "<!--") == 0) {
+            size_t e = text.find("-->", lt + 4);
+            if (e == std::string::npos) return std::string::npos;
+            pos = e + 3; continue;
+        }
+        if (lt + 1 < text.size() && (text[lt + 1] == '?' || text[lt + 1] == '!')) {
+            size_t e = text.find('>', lt + 2);
+            if (e == std::string::npos) return std::string::npos;
+            pos = e + 1; continue;
+        }
+        if (text.compare(lt, 2, "</") == 0) {
+            size_t a = lt + 2;
+            if (text.compare(a, nm.size(), nm) == 0) {
+                char nxt = a + nm.size() < text.size() ? text[a + nm.size()] : '>';
+                if (nxt == '>' || nxt == ' ' || nxt == '\t' || nxt == '\n' || nxt == '\r') {
+                    depth--;
+                    if (depth == 0) return lt;
+                }
+            }
+            pos = text.find('>', lt);
+            if (pos == std::string::npos) return std::string::npos;
+            pos++; continue;
+        }
+        // 开标签 <nm(边界校验), 自闭合不入深度
+        if (text.compare(lt + 1, nm.size(), nm) == 0) {
+            size_t a = lt + 1 + nm.size();
+            char nxt = a < text.size() ? text[a] : '>';
+            if (nxt == '>' || nxt == '/' || nxt == ' ' || nxt == '\t' || nxt == '\n' || nxt == '\r') {
+                size_t gt = svgTagEnd(text, lt);
+                if (gt == std::string::npos) return std::string::npos;
+                if (text[gt - 1] != '/') depth++;
+                pos = gt + 1; continue;
+            }
+        }
+        size_t e = svgTagEnd(text, lt);
+        if (e == std::string::npos) return std::string::npos;
+        pos = e + 1;
+    }
+    return std::string::npos;
+}
+
+// SVG 长度单位 → px(96dpi, 与 nanosvg 同口径); '%' 无容器参照不解析(返回 false)。
+static bool svgParseLenPx(const std::string& s, float& out) {
+    size_t e = 0;
+    while (e < s.size() && (isdigit((unsigned char)s[e]) || s[e] == '.' || s[e] == '-' || s[e] == '+')) e++;
+    if (e == 0) return false;
+    float v = (float)atof(s.substr(0, e).c_str());
+    std::string unit = s.substr(e);
+    size_t sp = unit.find_first_not_of(" \t");
+    if (sp != std::string::npos) unit = unit.substr(sp);
+    const float dpi = 96.f;
+    if (unit.empty() || unit == "px") out = v;
+    else if (unit == "pt") out = v * dpi / 72.f;
+    else if (unit == "pc") out = v * dpi / 6.f;
+    else if (unit == "mm") out = v * dpi / 25.4f;
+    else if (unit == "cm") out = v * dpi / 2.54f;
+    else if (unit == "in") out = v * dpi;
+    else return false;   // em/ex/% 等降级不解析
+    return true;
+}
+
+// 取坐标列表(x="10 20"多值)首值; 空=失败
+static bool svgFirstNum(const std::string& s, float& out) {
+    size_t e = 0;
+    while (e < s.size() && (isdigit((unsigned char)s[e]) || s[e] == '.' || s[e] == '-' || s[e] == '+')) e++;
+    if (e == 0) return false;
+    out = (float)atof(s.substr(0, e).c_str());
+    return true;
+}
+
+// 矩阵平均缩放(列范数均值; 平移/旋转不影响, 斜切取近似)
+static float svgXformScale(const float m[6]) {
+    float kx = sqrtf(m[0] * m[0] + m[1] * m[1]);
+    float ky = sqrtf(m[2] * m[2] + m[3] * m[3]);
+    return (kx + ky) * 0.5f;
+}
+
+static std::string svgMatrixStr(const float m[6]) {
+    char buf[128];
+    snprintf(buf, sizeof buf, "matrix(%g,%g,%g,%g,%g,%g)", m[0], m[1], m[2], m[3], m[4], m[5]);
+    return buf;
+}
+
+// XML 实体解码(&amp;/&lt;/&gt;/&quot;/&apos;/&#NN;/&#xHH;) — 文本内容用
+static std::string svgDecodeEntities(const std::string& s) {
+    std::string out; out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] != '&') { out += s[i]; continue; }
+        size_t e = s.find(';', i);
+        if (e == std::string::npos || e - i > 10) { out += '&'; continue; }
+        std::string ent = s.substr(i + 1, e - i - 1);
+        if (ent == "amp") out += '&';
+        else if (ent == "lt") out += '<';
+        else if (ent == "gt") out += '>';
+        else if (ent == "quot") out += '"';
+        else if (ent == "apos") out += '\'';
+        else if (ent.size() > 1 && ent[0] == '#') {
+            unsigned cp = (ent[1] == 'x' || ent[1] == 'X')
+                ? (unsigned)strtoul(ent.c_str() + 2, nullptr, 16)
+                : (unsigned)strtoul(ent.c_str() + 1, nullptr, 10);
+            if (cp >= 0x80 && cp <= 0x7FFFFF) {          // UTF-8 编码
+                if (cp < 0x800) { out += (char)(0xC0 | (cp >> 6)); out += (char)(0x80 | (cp & 0x3F)); }
+                else if (cp < 0x10000) { out += (char)(0xE0 | (cp >> 12)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
+                else { out += (char)(0xF0 | (cp >> 18)); out += (char)(0x80 | ((cp >> 12) & 0x3F)); out += (char)(0x80 | ((cp >> 6) & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
+            } else if (cp > 0 && cp < 0x80) out += (char)cp;
+            else out += "&" + ent + ";";                  // 无法解码保留原文
+        } else out += "&" + ent + ";";
+        i = e;
+    }
+    return out;
+}
+
+// 百分编码(非字母数字全转义) — fcc-use 旁路标记载体
+static std::string svgPctEnc(const std::string& s) {
+    std::string out; char buf[8];
+    for (unsigned char c : s) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.') out += (char)c;
+        else { snprintf(buf, sizeof buf, "%%%02X", c); out += buf; }
+    }
+    return out;
+}
+static std::string svgPctDec(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '%' && i + 2 < s.size()) {
+            char hex[3] = { s[i + 1], s[i + 2], 0 };
+            out += (char)strtol(hex, nullptr, 16);
+            i += 2;
+        } else out += s[i];
+    }
+    return out;
+}
+
+// 非渲染容器(整支剥离/跳过) — nanosvg 会把它们内部 shape 当普通图形渲染(缺口),
+// 重写侧剥离后由本事务的 clipPath 映射与旁路通道接管语义。
+static bool svgIsNoRenderTag(const std::string& n) {
+    return n == "clipPath" || n == "mask" || n == "pattern" || n == "filter" ||
+           n == "marker" || n == "symbol" || n == "title" || n == "desc" ||
+           n == "metadata" || n == "script";
+}
+
+// id → 元素信息(含 defs; 解引用展开用)
+struct SvgElemInfo { std::string tag, full, inner; };
+static void svgCollectIdElems(const std::string& text, std::map<std::string, SvgElemInfo>& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t lt = text.find('<', pos);
+        if (lt == std::string::npos) break;
+        if (text.compare(lt, 4, "<!--") == 0) {
+            size_t e = text.find("-->", lt + 4);
+            pos = (e == std::string::npos) ? text.size() : e + 3;
+            continue;
+        }
+        if (lt + 1 < text.size() && (text[lt + 1] == '?' || text[lt + 1] == '!')) {
+            size_t e = text.find('>', lt + 2);
+            pos = (e == std::string::npos) ? text.size() : e + 1;
+            continue;
+        }
+        if (text.compare(lt, 2, "</") == 0) { pos = text.find('>', lt) + 1; continue; }
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        if (selfClose) body.pop_back();
+        std::string nm = body;
+        size_t e = nm.find_first_of(" \t\r\n");
+        if (e != std::string::npos) nm.resize(e);
+        size_t endPos = gt + 1;
+        SvgElemInfo ei; ei.tag = nm;
+        if (!selfClose) {
+            size_t c = svgMatchClose(text, gt + 1, nm);
+            if (c != std::string::npos) { endPos = text.find('>', c) + 1; ei.inner = text.substr(gt + 1, c - (gt + 1)); }
+            else { endPos = gt + 1; ei.inner = text.substr(gt + 1); }
+        }
+        ei.full = text.substr(lt, endPos - lt);
+        std::string idv;
+        svgExtractAttr(body, "id", idv);
+        if (!idv.empty()) out[idv] = std::move(ei);
+        pos = gt + 1;    // 下降遍历: 嵌套容器内元素 id 也要收集(defs 内 g 包裹的 use 目标)
+    }
+}
+
+// use 展开 + 非渲染容器剥离的递归重写(active=引用链环检测)
+static std::string svgRewriteRenderBody(const std::string& text, int depth,
+                                        std::vector<std::string>& active,
+                                        const std::map<std::string, SvgElemInfo>& idMap) {
+    if (depth > 8) return text;      // 展开深度上限(嵌套 use 链)
+    std::string out; out.reserve(text.size());
+    size_t pos = 0, defsDepth = 0;
+    while (pos < text.size()) {
+        size_t lt = text.find('<', pos);
+        if (lt == std::string::npos) { out += text.substr(pos); break; }
+        out += text.substr(pos, lt - pos);
+        if (text.compare(lt, 4, "<!--") == 0) {
+            size_t e = text.find("-->", lt + 4);
+            if (e == std::string::npos) break;
+            out += text.substr(lt, e + 3 - lt); pos = e + 3; continue;
+        }
+        if (lt + 1 < text.size() && (text[lt + 1] == '?' || text[lt + 1] == '!')) {
+            size_t e = text.find('>', lt + 2);
+            if (e == std::string::npos) break;
+            out += text.substr(lt, e + 1 - lt); pos = e + 1; continue;
+        }
+        if (text.compare(lt, 2, "</") == 0) {
+            size_t e = text.find('>', lt);
+            if (e == std::string::npos) break;
+            std::string cnm = text.substr(lt + 2, e - lt - 2);
+            size_t ce = cnm.find_first_of(" \t\r\n");
+            if (ce != std::string::npos) cnm.resize(ce);
+            if (cnm == "defs" && defsDepth > 0) defsDepth--;
+            out += text.substr(lt, e + 1 - lt); pos = e + 1; continue;
+        }
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        if (selfClose) body.pop_back();
+        std::string nm = body;
+        size_t e = nm.find_first_of(" \t\r\n");
+        if (e != std::string::npos) nm.resize(e);
+        size_t endPos = gt + 1;
+        if (!selfClose) {
+            size_t c = svgMatchClose(text, gt + 1, nm);
+            endPos = (c == std::string::npos) ? gt + 1 : text.find('>', c) + 1;
+        }
+        if (nm == "defs") { defsDepth++; out += text.substr(lt, gt + 1 - lt); pos = gt + 1; continue; }   // 走进 defs(内容逐元素原样保留)
+        if (defsDepth > 0) { out += text.substr(lt, endPos - lt); pos = endPos; continue; }
+        std::string disp;
+        svgExtractAttr(body, "display", disp);
+        if (svgIsNoRenderTag(nm)) {          // 整支剥离(渲染无关; clipPath 另行映射)
+            pos = endPos; continue;
+        }
+        if (nm == "use" && disp != "none") {
+            std::string hrefv;
+            svgExtractAttr(body, "xlink:href", hrefv);
+            if (hrefv.empty()) svgExtractAttr(body, "href", hrefv);
+            if (!hrefv.empty() && hrefv[0] == '#') hrefv.erase(0, 1);
+            auto it = idMap.find(hrefv);
+            // symbol/svg 是合法 use 模板(svgIsNoRenderTag 意为"不直接渲染的容器",
+            // 模板恰需展开; mask/clipPath/marker 等作目标才不可渲染)
+            if (it != idMap.end() && (!svgIsNoRenderTag(it->second.tag) ||
+                it->second.tag == "symbol" || it->second.tag == "svg") &&
+                it->second.tag != "linearGradient" && it->second.tag != "radialGradient" &&
+                it->second.tag != "stop" &&
+                std::find(active.begin(), active.end(), hrefv) == active.end()) {
+                // 展开链: useXform · translate(ux,uy) [· scale(uw/vbw,uh/vbh) · translate(-vbx,-vby)]
+                float M[6]; nsvg__xformIdentity(M);
+                std::string tstr;
+                svgExtractAttr(body, "transform", tstr);
+                if (!tstr.empty()) nsvg__parseTransform(M, tstr.c_str());
+                float ux = 0.f, uy = 0.f;
+                std::string v;
+                if (svgExtractAttr(body, "x", v)) svgFirstNum(v, ux);
+                if (svgExtractAttr(body, "y", v)) svgFirstNum(v, uy);
+                const SvgElemInfo& tgt = it->second;
+                bool isTpl = tgt.tag == "symbol" || tgt.tag == "svg";
+                if (isTpl) {
+                    float vb[4] = { 0.f, 0.f, -1.f, -1.f };
+                    if (svgExtractAttr(tgt.full, "viewBox", v)) {
+                        size_t p = 0; int k = 0;
+                        while (k < 4) {
+                            while (p < v.size() && (v[p] == ' ' || v[p] == ',' || v[p] == '\t' || v[p] == '\n' || v[p] == '\r')) p++;
+                            if (p >= v.size()) break;
+                            float f; size_t q = p;
+                            while (q < v.size() && (isdigit((unsigned char)v[q]) || v[q] == '.' || v[q] == '-' || v[q] == '+')) q++;
+                            if (q == p) break;
+                            f = (float)atof(v.substr(p, q - p).c_str());
+                            vb[k++] = f; p = q;
+                        }
+                    }
+                    float uw = -1.f, uh = -1.f;
+                    if (svgExtractAttr(body, "width", v)) svgFirstNum(v, uw);
+                    if (svgExtractAttr(body, "height", v)) svgFirstNum(v, uh);
+                    float T[6];
+                    nsvg__xformSetTranslation(T, ux, uy); nsvg__xformMultiply(M, T);
+                    if (vb[2] > 0 && vb[3] > 0) {
+                        float sw = (uw > 0 ? uw : vb[2]) / vb[2], sh = (uh > 0 ? uh : vb[3]) / vb[3];
+                        nsvg__xformSetScale(T, sw, sh); nsvg__xformMultiply(M, T);
+                        nsvg__xformSetTranslation(T, -vb[0], -vb[1]); nsvg__xformMultiply(M, T);
+                    }
+                } else {
+                    float T[6];
+                    nsvg__xformSetTranslation(T, ux, uy); nsvg__xformMultiply(M, T);
+                }
+                // use 的呈现属性继承到副本(排除 use 专有属性)
+                std::string gattr;
+                {   // 属性对扫描(key="value" / key='value')
+                    size_t p = nm.size();
+                    while (p < body.size()) {
+                        while (p < body.size() && isspace((unsigned char)body[p])) p++;
+                        size_t k0 = p;
+                        while (p < body.size() && body[p] != '=' && !isspace((unsigned char)body[p])) p++;
+                        std::string key = body.substr(k0, p - k0);
+                        while (p < body.size() && isspace((unsigned char)body[p])) p++;
+                        if (p < body.size() && body[p] == '=') {
+                            p++;
+                            while (p < body.size() && isspace((unsigned char)body[p])) p++;
+                            char qq = p < body.size() ? body[p] : 0;
+                            size_t v0 = p + 1, v1 = v0;
+                            if (qq == '"' || qq == '\'') { v1 = body.find(qq, v0); if (v1 == std::string::npos) v1 = body.size(); }
+                            else { while (v1 < body.size() && !isspace((unsigned char)body[v1])) v1++; }
+                            std::string val = body.substr(v0, v1 - v0);
+                            if (key != "x" && key != "y" && key != "width" && key != "height" &&
+                                key != "transform" && key != "xlink:href" && key != "href" &&
+                                key != "style")     // style 内 transform 亦不适用副本; 呈现属性照抄
+                                gattr += " " + key + "=\"" + val + "\"";
+                            p = (v1 < body.size() && body[v1] == qq) ? v1 + 1 : v1;
+                        } else p++;
+                    }
+                }
+                std::string content;
+                active.push_back(hrefv);
+                content = svgRewriteRenderBody(svgIsShapeTag(tgt.tag) ? tgt.full : tgt.inner,
+                                               depth + 1, active, idMap);
+                active.pop_back();
+                out += "<g" + gattr + " transform=\"" + svgMatrixStr(M) + "\"" +
+                       " fcc-use=\"" + svgPctEnc(text.substr(lt, endPos - lt)) + "\">" +
+                       content + "</g>";
+            } else if (disp == "none") {
+                // display=none: 直接丢弃
+            } else {
+                out += text.substr(lt, endPos - lt);   // 引用无效/环/渐变目标: 保留(nanosvg 忽略不渲染)
+            }
+            pos = endPos; continue;
+        }
+        if (!selfClose && (nm == "svg" || nm == "g" || nm == "a")) {   // 容器下降: 子内容继续重写
+            out += text.substr(lt, gt + 1 - lt);
+            pos = gt + 1; continue;
+        }
+        out += text.substr(lt, endPos - lt);   // 叶子/未知元素原样保留(整支)
+        pos = endPos;
+    }
+    return out;
+}
+
+static std::string svgRewriteRender(const std::string& text) {
+    std::map<std::string, SvgElemInfo> idMap;
+    svgCollectIdElems(text, idMap);
+    std::vector<std::string> active;
+    return svgRewriteRenderBody(text, 0, active, idMap);
+}
+
+// viewBox → 画布px 视口变换(与 nanosvg nsvg__scaleToViewbox 同口径: meet/slice
+// 均匀缩放 + preserveAspectRatio 对齐)。无 viewBox = 恒等。imgW/imgH=已解析画布。
+static void svgViewXform(const std::string& text, float imgW, float imgH, float out[6]) {
+    nsvg__xformIdentity(out);
+    size_t lt = text.find("<svg");
+    if (lt == std::string::npos) return;
+    size_t gt = svgTagEnd(text, lt);
+    if (gt == std::string::npos) return;
+    std::string body = text.substr(lt + 1, gt - lt - 1), v;
+    if (!svgExtractAttr(body, "viewBox", v)) return;
+    float vb[4] = { 0.f, 0.f, -1.f, -1.f };
+    size_t p = 0; int k = 0;
+    while (k < 4) {
+        while (p < v.size() && (v[p] == ' ' || v[p] == ',' || v[p] == '\t' || v[p] == '\n' || v[p] == '\r')) p++;
+        if (p >= v.size()) break;
+        size_t q = p;
+        while (q < v.size() && (isdigit((unsigned char)v[q]) || v[q] == '.' || v[q] == '-' || v[q] == '+')) q++;
+        if (q == p) break;
+        vb[k++] = (float)atof(v.substr(p, q - p).c_str());
+        p = q;
+    }
+    if (vb[2] <= 0 || vb[3] <= 0) return;
+    float sx = imgW > 0 ? imgW / vb[2] : 1.f, sy = imgH > 0 ? imgH / vb[3] : 1.f;
+    int alignX = 1, alignY = 1;                     // xMidYMid meet (SVG 默认)
+    bool stretch = false;
+    if (svgExtractAttr(body, "preserveAspectRatio", v)) {
+        if (v == "none") stretch = true;
+        else {
+            if (v.find("xMin") != std::string::npos) alignX = 0;
+            else if (v.find("xMax") != std::string::npos) alignX = 2;
+            if (v.find("YMin") != std::string::npos) alignY = 0;
+            else if (v.find("YMax") != std::string::npos) alignY = 2;
+            if (v.find("slice") != std::string::npos) { sx = sy = nsvg__maxf(sx, sy); }
+            else if (v.find("meet") != std::string::npos) { sx = sy = nsvg__minf(sx, sy); }
+        }
+    } else {
+        sx = sy = nsvg__minf(sx, sy);               // 默认 meet
+    }
+    float tx = -vb[0], ty = -vb[1];
+    if (!stretch) {
+        tx += nsvg__viewAlign(vb[2] * sx, imgW, alignX) / sx;
+        ty += nsvg__viewAlign(vb[3] * sy, imgH, alignY) / sy;
+    }
+    out[0] = sx; out[1] = 0.f; out[2] = 0.f; out[3] = sy;
+    out[4] = tx * sx; out[5] = ty * sy;
+}
+
+// ---- (#3041) text/image/clipPath 独立扫描 ----
+
+// base64(data URI 载体)
+static bool svgB64Decode(const std::string& s, std::vector<uint8_t>& out) {
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    out.clear();
+    unsigned acc = 0; int bits = 0;
+    for (char c : s) {
+        int v = val(c);
+        if (v < 0) continue;                      // 忽略空白/填充
+        acc = (acc << 6) | (unsigned)v; bits += 6;
+        if (bits >= 8) { bits -= 8; out.push_back((uint8_t)((acc >> bits) & 0xFF)); }
+    }
+    return !out.empty();
+}
+
+// "url(#id)" → "id"
+static std::string svgUrlId(const std::string& v) {
+    size_t a = v.find("url(");
+    if (a == std::string::npos) return "";
+    size_t b = v.find('#', a);
+    if (b == std::string::npos) return "";
+    size_t c = v.find(')', b);
+    return v.substr(b + 1, c == std::string::npos ? std::string::npos : c - b - 1);
+}
+
+// font-family 候选串 → 首选(去引号/空白); 通用族保留原样(渲染兜底链)
+static std::string svgFirstFamily(const std::string& v) {
+    size_t a = 0, b = v.find(',');
+    std::string f = v.substr(a, b == std::string::npos ? std::string::npos : b - a);
+    size_t s = f.find_first_not_of(" \t\"'");
+    size_t e = f.find_last_not_of(" \t\"'");
+    if (s == std::string::npos) return "";
+    return f.substr(s, e - s + 1);
+}
+
+// xml:space=default 空白折叠: 连续空白→单空格(词间保留)
+static std::string svgCollapseWs(const std::string& s) {
+    std::string out; bool ws = false;
+    for (char c : s) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { ws = true; continue; }
+        if (ws && !out.empty()) out += ' ';
+        ws = false;
+        out += c;
+    }
+    if (ws && !out.empty()) out += ' ';
+    return out;
+}
+
+// 双线性重采样(straight RGBA): src sw×sh → dst dw×dh
+static void svgResampleRGBA(const uint8_t* src, int sw, int sh,
+                            std::vector<uint8_t>& dst, int dw, int dh) {
+    dst.assign((size_t)dw * dh * 4, 0);
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    for (int y = 0; y < dh; y++) {
+        float fy = ((float)y + 0.5f) * (float)sh / (float)dh - 0.5f;
+        int y0 = (int)floorf(fy); if (y0 < 0) y0 = 0; if (y0 > sh - 1) y0 = sh - 1;
+        int y1 = y0 + 1 < sh ? y0 + 1 : sh - 1;
+        float wy = fy - (float)((int)floorf(fy)); if (wy < 0) wy = 0; if (wy > 1) wy = 1;
+        for (int x = 0; x < dw; x++) {
+            float fx = ((float)x + 0.5f) * (float)sw / (float)dw - 0.5f;
+            int x0 = (int)floorf(fx); if (x0 < 0) x0 = 0; if (x0 > sw - 1) x0 = sw - 1;
+            int x1 = x0 + 1 < sw ? x0 + 1 : sw - 1;
+            float wx = fx - (float)((int)floorf(fx)); if (wx < 0) wx = 0; if (wx > 1) wx = 1;
+            const uint8_t* p00 = src + ((size_t)y0 * sw + x0) * 4;
+            const uint8_t* p01 = src + ((size_t)y0 * sw + x1) * 4;
+            const uint8_t* p10 = src + ((size_t)y1 * sw + x0) * 4;
+            const uint8_t* p11 = src + ((size_t)y1 * sw + x1) * 4;
+            uint8_t* d = dst.data() + ((size_t)y * dw + x) * 4;
+            for (int k = 0; k < 4; k++) {
+                float a = p00[k] + (p01[k] - p00[k]) * wx;
+                float b = p10[k] + (p11[k] - p10[k]) * wx;
+                d[k] = (uint8_t)(a + (b - a) * wy + 0.5f);
+            }
+        }
+    }
+}
+
+// <text>/<tspan> + <image> + defs 内 gradient/clipPath 独立扫描(文档序)。
+// text: nanosvg 不解析文本 → 本扫描器按继承栈(font/fill/opacity…) + 容器 transform
+// 链 + viewBox 视口换算(与曲线档同坐标口径)产出 SvgTextItem。多值坐标列表取首值;
+// 无定位续段并入前项(无字体度量不可推排, svg-todo §5)。渐变填充降级 stop 均值色,
+// 引用串入 fillRef 旁路。image: href(data URI/相对路径)解码→双线性重采样内嵌化,
+// preserveAspectRatio meet(默认居中)/slice/stretch 落位; transform 作用四角取包围盒
+// (旋转/翻转显示近似, svg-todo §5)。clipPath 定义收集入 out.clipDefs(展开消费)。
+static void svgScanTextImages(const std::string& text, const std::string& baseDir,
+                              const float viewT[6], SvgVectorDoc& out) {
+    out.textItems.clear(); out.imageItems.clear(); out.clipDefs.clear();
+    std::map<std::string, std::vector<SvgStop>> grads;
+
+    size_t pos = 0, defsDepth = 0, shapeCount = 0;
+    std::vector<std::map<std::string, std::string>> inh;   // 呈现属性继承栈
+    std::vector<float> opAcc;                              // opacity 累积链
+    std::vector<float> xfStack;                            // 容器复合矩阵(6/帧)
+    inh.push_back(std::map<std::string, std::string>());
+    opAcc.push_back(1.f);
+    float identity[6] = { 1.f, 0.f, 0.f, 1.f, 0.f, 0.f };
+    xfStack.assign(identity, identity + 6);
+    {   // root svg 呈现属性入栈
+        size_t lt = text.find("<svg");
+        if (lt != std::string::npos) {
+            size_t gt = svgTagEnd(text, lt);
+            if (gt != std::string::npos) {
+                std::string body = text.substr(lt + 1, gt - lt - 1), v;
+                const char* keys[] = { "font-family", "font-size", "font-weight", "font-style",
+                                       "text-anchor", "text-decoration", "letter-spacing",
+                                       "fill", "fill-opacity", "color" };
+                for (const char* k : keys)
+                    if (svgExtractAttr(body, k, v)) inh[0][k] = v;
+            }
+        }
+    }
+
+    auto resolve = [&](const char* key) -> std::string {
+        for (int i = (int)inh.size() - 1; i >= 0; i--) {
+            auto it = inh[i].find(key);
+            if (it != inh[i].end() && !it->second.empty()) return it->second;
+        }
+        return "";
+    };
+    auto ownOpacity = [](const std::string& body) -> float {
+        std::string v; float f = 1.f;
+        if (svgExtractAttr(body, "opacity", v) && svgFirstNum(v, f)) return f;
+        return 1.f;
+    };
+    auto parsePaint = [&](const std::string& fillStr, float fillOp, float op,
+                          uint8_t outCol[4], std::string& refOut) -> bool {
+        // 返回 false=不可见(none/透明)
+        refOut.clear();
+        std::string gid = svgUrlId(fillStr);
+        if (!gid.empty()) {
+            auto it = grads.find(gid);
+            if (it != grads.end() && !it->second.empty()) {
+                int r = 0, g = 0, b = 0, a = 0;
+                for (const auto& s : it->second) { r += s.col[0]; g += s.col[1]; b += s.col[2]; a += s.col[3]; }
+                int n = (int)it->second.size();
+                outCol[0] = (uint8_t)(r / n); outCol[1] = (uint8_t)(g / n);
+                outCol[2] = (uint8_t)(b / n);
+                outCol[3] = (uint8_t)((float)(a / n) / 255.f * fillOp * op * 255.f + 0.5f);
+                refOut = fillStr;
+                return outCol[3] > 0;
+            }
+            outCol[0] = outCol[1] = outCol[2] = 0; outCol[3] = (uint8_t)(fillOp * op * 255.f + 0.5f);   // 引用无效→黑(SVG 兜底)
+            refOut = fillStr;
+            return true;
+        }
+        if (fillStr == "none" || fillStr.empty()) {
+            if (fillStr.empty()) { outCol[0] = outCol[1] = outCol[2] = 0; outCol[3] = (uint8_t)(fillOp * op * 255.f + 0.5f); return outCol[3] > 0; }
+            return false;                                   // fill=none 文本不可见
+        }
+        unsigned c = nsvg__parseColor(fillStr.c_str());
+        // nsvg__parseColor 只打包 RGB(byte0=r, NSVG_RGB), alpha 由 fill-opacity/opacity
+        // 决定(nanosvg 侧在 shape->fill.color 才 |= opacity<<24) → 此处透明度取合成链
+        outCol[0] = (uint8_t)(c & 0xff); outCol[1] = (uint8_t)((c >> 8) & 0xff);
+        outCol[2] = (uint8_t)((c >> 16) & 0xff);
+        outCol[3] = (uint8_t)(fillOp * op * 255.f + 0.5f);
+        return outCol[3] > 0;
+    };
+
+    // ---- <text> 内容递归游标(tspan 嵌套/续段并入/实体解码) ----
+    int penDocShape = 0;   // 当前 text 元素入文档时的 shape 计数(闭包捕获快照)
+    std::string curTextRaw; // 当前 text 元素原文(签名/溯源旁路)
+    struct PenState { float x = 0.f, y = 0.f; int openItem = -1; };
+    std::function<void(const std::string&, const float*, const std::map<std::string, std::string>&,
+                       float, PenState&)> walkText =
+        [&](const std::string& inner, const float chain[6],
+            const std::map<std::string, std::string>& merged, float op, PenState& pen) {
+            size_t p = 0;
+            std::string preserve;
+            auto mit = merged.find("xml:space");
+            if (mit != merged.end()) preserve = mit->second;
+            auto flushSeg = [&](std::string seg) {
+                if (seg.empty()) return;
+                if (pen.openItem >= 0) { out.textItems[pen.openItem].text += seg; return; }
+                SvgTextItem it;
+                float F[6]; memcpy(F, viewT, 24);
+                float C[6]; memcpy(C, chain, 24);   // nsvg__xformMultiply(dst,src) 第二参非const, 做可变副本
+                nsvg__xformMultiply(F, C);
+                nsvg__xformPoint(&it.x, &it.y, pen.x, pen.y, F);
+                float sc = svgXformScale(F);
+                std::string v;
+                auto get = [&](const char* k) -> std::string {
+                    auto i2 = merged.find(k);
+                    if (i2 != merged.end() && !i2->second.empty()) return i2->second;
+                    return resolve(k);   // 容器/根继承链兜底(g 上的 font-*/fill 声明)
+                };
+                it.text = seg;
+                it.fontFamily = svgFirstFamily(get("font-family"));
+                float fs = 16.f; if (!svgParseLenPx(get("font-size"), fs)) fs = 16.f;
+                it.fontSizePx = fs * sc;
+                std::string wv = get("font-weight");
+                if (wv == "bold") it.weight = 700;
+                else if (wv == "bolder") it.weight = 900;
+                else if (wv == "lighter") it.weight = 300;
+                else if (!wv.empty()) it.weight = atoi(wv.c_str());
+                std::string st = get("font-style");
+                it.italic = (st == "italic" || st == "oblique") ? 1 : 0;
+                std::string an = get("text-anchor");
+                it.textAlign = an == "middle" ? 1 : (an == "end" ? 2 : 0);
+                it.decoration = get("text-decoration");
+                float ls = 0.f; if (svgParseLenPx(get("letter-spacing"), ls)) it.letterSpacingPx = ls * sc;
+                std::string fillStr = get("fill");
+                if (fillStr.empty()) fillStr = resolve("fill");
+                float fillOp = 1.f;
+                { std::string fo = get("fill-opacity"); if (fo.empty()) fo = resolve("fill-opacity"); if (!fo.empty()) svgFirstNum(fo, fillOp); }
+                if (fillStr == "currentColor" || fillStr.empty()) {
+                    std::string col = get("color"); if (col.empty()) col = resolve("color");
+                    fillStr = col.empty() ? "black" : col;
+                }
+                if (!parsePaint(fillStr, fillOp, op, it.color, it.fillRef)) return;   // none/透明=不可见
+                it.docShapeIdx = penDocShape;
+                it.srcXml = curTextRaw;
+                out.textItems.push_back(std::move(it));
+                pen.openItem = (int)out.textItems.size() - 1;
+            };
+            while (p < inner.size()) {
+                size_t lt = inner.find('<', p);
+                std::string raw = inner.substr(p, (lt == std::string::npos ? inner.size() : lt) - p);
+                if (!raw.empty()) {
+                    std::string dec = svgDecodeEntities(raw);
+                    if (preserve != "preserve") dec = svgCollapseWs(dec);
+                    if (!dec.empty()) flushSeg(dec);
+                }
+                if (lt == std::string::npos) break;
+                if (inner.compare(lt, 4, "<!--") == 0) {
+                    size_t e = inner.find("-->", lt + 4);
+                    p = (e == std::string::npos) ? inner.size() : e + 3; continue;
+                }
+                size_t gt = svgTagEnd(inner, lt);
+                if (gt == std::string::npos) break;
+                std::string body = inner.substr(lt + 1, gt - lt - 1);
+                bool selfClose = !body.empty() && body.back() == '/';
+                if (selfClose) body.pop_back();
+                std::string nm = body;
+                size_t e = nm.find_first_of(" \t\r\n");
+                if (e != std::string::npos) nm.resize(e);
+                size_t endPos = gt + 1, closeAt = std::string::npos;
+                if (!selfClose) {
+                    closeAt = svgMatchClose(inner, gt + 1, nm);
+                    endPos = (closeAt == std::string::npos) ? gt + 1 : inner.find('>', closeAt) + 1;
+                }
+                if (nm == "tspan") {
+                    std::map<std::string, std::string> m2 = merged;
+                    std::string v;
+                    const char* keys[] = { "font-family", "font-size", "font-weight", "font-style",
+                                           "text-anchor", "text-decoration", "letter-spacing",
+                                           "fill", "fill-opacity", "color", "xml:space" };
+                    for (const char* k : keys)
+                        if (svgExtractAttr(body, k, v)) m2[k] = v;
+                    bool positioned = false;
+                    if (svgExtractAttr(body, "x", v)) { float f; if (svgFirstNum(v, f)) { pen.x = f; positioned = true; } }
+                    if (svgExtractAttr(body, "dx", v)) { float f; if (svgFirstNum(v, f)) { pen.x += f; positioned = true; } }
+                    if (svgExtractAttr(body, "y", v)) { float f; if (svgFirstNum(v, f)) { pen.y = f; positioned = true; } }
+                    if (svgExtractAttr(body, "dy", v)) { float f; if (svgFirstNum(v, f)) { pen.y += f; positioned = true; } }
+                    if (positioned) pen.openItem = -1;     // 新定位起新项(逐 tspan 独立项=绝对定位保真)
+                    float op2 = op;
+                    { std::string o; float f = 1.f; if (svgExtractAttr(body, "opacity", v) && svgFirstNum(v, f)) op2 = op * f; }
+                    walkText(closeAt != std::string::npos ? inner.substr(gt + 1, closeAt - (gt + 1)) : std::string(),
+                             chain, m2, op2, pen);   // 形参序: (inner, chain, mergedAttrs, opacityAcc, pen)
+                } else if (nm == "tbreak") {
+                    if (pen.openItem >= 0) out.textItems[pen.openItem].text += "\n";
+                }   // 其余子元素(textPath/a/…)降级跳过(svg-todo §5)
+                p = endPos;
+            }
+        };
+
+    while (pos < text.size()) {
+        size_t lt = text.find('<', pos);
+        if (lt == std::string::npos) break;
+        if (text.compare(lt, 4, "<!--") == 0) {
+            size_t e = text.find("-->", lt + 4);
+            pos = (e == std::string::npos) ? text.size() : e + 3; continue;
+        }
+        if (lt + 1 < text.size() && (text[lt + 1] == '?' || text[lt + 1] == '!')) {
+            size_t e = text.find('>', lt + 2);
+            pos = (e == std::string::npos) ? text.size() : e + 1; continue;
+        }
+        if (text.compare(lt, 2, "</") == 0) {
+            size_t e = text.find('>', lt);
+            if (e == std::string::npos) break;
+            if (defsDepth > 0) defsDepth--;
+            if (inh.size() > 1) { inh.pop_back(); opAcc.pop_back(); xfStack.resize(xfStack.size() - 6); }
+            pos = e + 1; continue;
+        }
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        if (selfClose) body.pop_back();
+        std::string nm = body;
+        size_t e = nm.find_first_of(" \t\r\n");
+        if (e != std::string::npos) nm.resize(e);
+        size_t endPos = gt + 1, closeAt = std::string::npos;
+        if (!selfClose) {
+            closeAt = svgMatchClose(text, gt + 1, nm);
+            if (closeAt != std::string::npos) endPos = text.find('>', closeAt) + 1;
+        }
+        std::string idv, disp, v;
+        svgExtractAttr(body, "id", idv);
+        svgExtractAttr(body, "display", disp);
+
+        if (nm == "defs") {                      // 走进 defs(gradient/clipPath 在内提取; </defs> 出栈配平)
+            defsDepth++;
+            if (!selfClose) {
+                inh.push_back(std::map<std::string, std::string>());
+                opAcc.push_back(opAcc.back());
+                for (int i = 0; i < 6; i++) xfStack.push_back(xfStack[xfStack.size() - 6 + i]);
+            }
+            pos = gt + 1; continue;
+        }
+
+        if (nm == "linearGradient" || nm == "radialGradient") {
+            // stop 表(文本渐变填充引用解析用); 整支消费(stop 子元素就地解析)
+            if (!idv.empty()) {
+                std::string inner = closeAt != std::string::npos ? text.substr(gt + 1, closeAt - (gt + 1)) : std::string();
+                std::vector<SvgStop> stops;
+                size_t q = 0;
+                while (q < inner.size()) {
+                    size_t s0 = inner.find("<stop", q);
+                    if (s0 == std::string::npos) break;
+                    size_t s1 = svgTagEnd(inner, s0);
+                    if (s1 == std::string::npos) break;
+                    std::string sb = inner.substr(s0 + 5, s1 - s0 - 5);
+                    SvgStop st; float off = 0.f;
+                    if (svgExtractAttr(sb, "offset", v)) {
+                        if (v.find('%') != std::string::npos) off = (float)(atof(v.c_str()) / 100.0);
+                        else svgFirstNum(v, off);
+                    }
+                    st.off = off;
+                    std::string scol;
+                    if (svgExtractAttr(sb, "stop-color", v)) scol = v; else scol = "black";
+                    unsigned cc = nsvg__parseColor(scol.c_str());
+                    st.col[0] = (uint8_t)(cc & 0xff); st.col[1] = (uint8_t)((cc >> 8) & 0xff);
+                    st.col[2] = (uint8_t)((cc >> 16) & 0xff);
+                    float so = 1.f; if (svgExtractAttr(sb, "stop-opacity", v)) svgFirstNum(v, so);
+                    st.col[3] = (uint8_t)(so * 255.f + 0.5f);
+                    stops.push_back(st);
+                    q = s1 + 1;
+                }
+                grads[idv] = std::move(stops);
+            }
+            pos = endPos; continue;
+        }
+        if (nm == "clipPath") {
+            if (!idv.empty()) {
+                SvgClipDefLite cd;
+                cd.id = idv;
+                cd.inner = closeAt != std::string::npos ? text.substr(gt + 1, closeAt - (gt + 1)) : std::string();
+                svgExtractAttr(body, "clipPathUnits", cd.units);
+                svgExtractAttr(body, "transform", cd.xform);
+                cd.raw = text.substr(lt, endPos - lt);
+                out.clipDefs.push_back(std::move(cd));
+            }
+            pos = endPos; continue;
+        }
+
+        if (defsDepth > 0) { pos = endPos; continue; }     // defs 其余内容不渲染
+
+        if (nm == "text" && disp != "none" && resolve("display") != "none") {
+            std::map<std::string, std::string> merged;
+            const char* keys[] = { "font-family", "font-size", "font-weight", "font-style",
+                                   "text-anchor", "text-decoration", "letter-spacing",
+                                   "fill", "fill-opacity", "color", "xml:space" };
+            for (const char* k : keys)
+                if (svgExtractAttr(body, k, v)) merged[k] = v;
+            float chain[6]; memcpy(chain, xfStack.data(), 24);
+            std::string ownT;
+            if (svgExtractAttr(body, "transform", ownT)) { float M[6]; nsvg__parseTransform(M, ownT.c_str()); nsvg__xformMultiply(chain, M); }
+            float op = opAcc.back() * ownOpacity(body);
+            PenState pen;
+            if (svgExtractAttr(body, "x", v)) svgFirstNum(v, pen.x);
+            if (svgExtractAttr(body, "y", v)) svgFirstNum(v, pen.y);
+            penDocShape = (int)shapeCount;
+            curTextRaw = text.substr(lt, endPos - lt);
+            walkText(closeAt != std::string::npos ? text.substr(gt + 1, closeAt - (gt + 1)) : std::string(),
+                     chain, merged, op, pen);
+            pos = endPos; continue;
+        }
+
+        if (nm == "image" && disp != "none" && resolve("display") != "none") {
+            SvgImageItem im;
+            im.srcXml = text.substr(lt, endPos - lt);
+            im.docShapeIdx = (int)shapeCount;
+            std::string hrefv;
+            svgExtractAttr(body, "xlink:href", hrefv);
+            if (hrefv.empty()) svgExtractAttr(body, "href", hrefv);
+            im.href = hrefv;
+            float ux = 0.f, uy = 0.f, uw = -1.f, uh = -1.f;
+            if (svgExtractAttr(body, "x", v)) svgFirstNum(v, ux);
+            if (svgExtractAttr(body, "y", v)) svgFirstNum(v, uy);
+            if (svgExtractAttr(body, "width", v)) svgFirstNum(v, uw);
+            if (svgExtractAttr(body, "height", v)) svgFirstNum(v, uh);
+            std::vector<uint8_t> bytes;
+            bool dec = false;
+            if (hrefv.compare(0, 5, "data:") == 0) {
+                size_t comma = hrefv.find(',');
+                if (comma != std::string::npos) {
+                    std::string meta = hrefv.substr(0, comma), data = hrefv.substr(comma + 1);
+                    if (meta.find("base64") != std::string::npos) dec = svgB64Decode(data, bytes);
+                    else { std::string u = svgPctDec(data); bytes.assign(u.begin(), u.end()); dec = !bytes.empty(); }
+                }
+            } else if (!hrefv.empty()) {
+                std::string path = svgPctDec(hrefv);
+                if (!baseDir.empty() && path.find("://") == std::string::npos && path[0] != '/')
+                    path = baseDir + "/" + path;
+                bytes = readFileBytes(path);
+                dec = !bytes.empty();
+            }
+            PixelData pd = dec ? decodeMemory(bytes.data(), bytes.size(), 0) : PixelData{};
+            if (pd.pixels && pd.w > 0 && pd.h > 0) {
+                if (uw <= 0) uw = (float)pd.w;
+                if (uh <= 0) uh = (float)pd.h;
+                float chain[6]; memcpy(chain, xfStack.data(), 24);
+                std::string ownT;
+                if (svgExtractAttr(body, "transform", ownT)) { float M[6]; nsvg__parseTransform(M, ownT.c_str()); nsvg__xformMultiply(chain, M); }
+                float F[6]; memcpy(F, viewT, 24); nsvg__xformMultiply(F, chain);
+                // 四角变换取包围盒(旋转近似)
+                float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
+                float cx[2] = { ux, ux + uw }, cy[2] = { uy, uy + uh };
+                for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) {
+                    float px, py; nsvg__xformPoint(&px, &py, cx[i], cy[j], F);
+                    minX = nsvg__minf(minX, px); maxX = nsvg__maxf(maxX, px);
+                    minY = nsvg__minf(minY, py); maxY = nsvg__maxf(maxY, py);
+                }
+                float W = maxX - minX, H = maxY - minY;
+                std::string par; svgExtractAttr(body, "preserveAspectRatio", par);
+                float dw = W, dh = H, dx = minX, dy = minY;
+                if (!par.empty() && par != "none") {
+                    float s = par.find("slice") != std::string::npos
+                        ? nsvg__maxf(W / (float)pd.w, H / (float)pd.h)
+                        : nsvg__minf(W / (float)pd.w, H / (float)pd.h);
+                    dw = (float)pd.w * s; dh = (float)pd.h * s;
+                    dx = minX + (W - dw) * 0.5f; dy = minY + (H - dh) * 0.5f;   // xMidYMid
+                }
+                if (dw >= 1 && dh >= 1 && dw <= 4096 && dh <= 4096) {
+                    svgResampleRGBA(pd.pixels->data(), pd.w, pd.h, im.rgba, (int)(dw + 0.5f), (int)(dh + 0.5f));
+                    im.pw = (int)(dw + 0.5f); im.ph = (int)(dh + 0.5f);
+                    im.x = dx; im.y = dy; im.w = dw; im.h = dh;
+                    im.opacity = opAcc.back() * ownOpacity(body);
+                    out.imageItems.push_back(std::move(im));
+                }
+            }
+            pos = endPos; continue;
+        }
+
+        if (svgIsShapeTag(nm)) { if (disp != "none") shapeCount++; pos = endPos; continue; }
+
+        // 其余容器(g/svg/a/use…): 入栈(闭合出栈), transform/opacity 累积
+        if (!selfClose) {
+            float child[6]; memcpy(child, xfStack.data(), 24);
+            std::string ts;
+            if (svgExtractAttr(body, "transform", ts)) { float M[6]; nsvg__parseTransform(M, ts.c_str()); nsvg__xformMultiply(child, M); }
+            std::map<std::string, std::string> frame;
+            const char* keys[] = { "font-family", "font-size", "font-weight", "font-style",
+                                   "text-anchor", "text-decoration", "letter-spacing",
+                                   "fill", "fill-opacity", "color", "display" };
+            for (const char* k : keys)
+                if (svgExtractAttr(body, k, v)) frame[k] = v;
+            inh.push_back(std::move(frame));
+            opAcc.push_back(opAcc.back() * ownOpacity(body));
+            xfStack.insert(xfStack.end(), child, child + 6);
+        }
+        pos = selfClose ? endPos : gt + 1;     // 容器走进子内容(闭合标签出栈配平)
     }
 }
 
@@ -220,6 +1185,8 @@ struct SvgBypassInfo {
     float sgx[4] = {0.f, 0.f, 1.f, 1.f};
     bool hasFx = false; float fxPx = 0.f, fyPx = 0.f;
     std::string srcXml;
+    bool forceSibling = false;      // (#3041) use 展开组非首条: 首曲线也标 sibling(组耦合)
+    int clipRefIdx = -1;            // (#3041) 引用 clipPath 展开实例序
 };
 
 // (#3037 #15385) SMIL 时间值解析: "1.5s"/"1500ms"/"1.5"/时钟"MM:SS.mmm"→秒;
@@ -327,10 +1294,29 @@ static SvgVectorDoc::AnimTrack svgParseAnimTrack(const std::string& raw,
 }
 } // namespace
 
+// (#3041) 渲染模型重写 + 内存解析: use 解引用展开/非渲染容器剥离后的文本喂 nanosvg
+// (rewText==srcText 时沿原图零代价; 重写解析失败保守保留原图)
+static NSVGimage* nsvgParseSvgRewritten(const std::string& path, std::string& srcText,
+                                        std::string& rewText, bool& rewritten) {
+    NSVGimage* image = nsvgParseSvgSource(path, &srcText);
+    if (!image) return nullptr;
+    rewText = svgRewriteRender(srcText);
+    rewritten = (rewText != srcText);
+    if (rewritten) {
+        std::vector<char> buf(rewText.size() + 1);
+        memcpy(buf.data(), rewText.c_str(), rewText.size() + 1);
+        NSVGimage* rew = nsvgParse(buf.data(), "px", 96.0f);
+        if (rew) { nsvgDelete(image); image = rew; }
+        else rewritten = false;
+    }
+    return image;
+}
+
 PixelData decodeSVG(const std::string& path) {
     PixelData result;
-    std::string srcText;   // (#3037) 源文本: 矢量旁路元素原文配对需要
-    NSVGimage* image = nsvgParseSvgSource(path, &srcText);
+    std::string srcText, rewText;   // (#3037) 源文本(旁路载体); (#3041) 重写渲染文本(喂 nanosvg/预扫描)
+    bool rewritten = false;
+    NSVGimage* image = nsvgParseSvgRewritten(path, srcText, rewText, rewritten);
     if (!image) {
         dbgPrint("[解码] SVG 解析失败: %s\n", path.c_str());
         return result;
@@ -352,7 +1338,17 @@ PixelData decodeSVG(const std::string& path) {
     // 登记虚拟FCP图层集(单一矢量曲线层)，看图侧据此走与 .fcc 矢量层完全相同的
     // GPU 叠加链(按显示比例重光栅化)。像素档保留: 缩略图/回退/合成底图仍需要。
     SvgVectorDoc vdoc;
-    svgExtractVectors(image, vdoc, srcText);
+    {   // (#3041) 先扫描(clipDefs/text/image), 提取阶段据 clipDefs 展开引用曲线。
+        // 看图侧: image 入像素图层(svgCacheViewerLayers); text 无 FCP 文本通道=
+        // 显示降级(svg-todo §5); clip 曲线映射蒙版语义看图不裁剪(同编辑侧降级记 todo)
+        float viewT[6];
+        svgViewXform(rewText, image->width, image->height, viewT);
+        std::string baseDir;
+        fs::path pp(path);
+        if (pp.has_parent_path()) baseDir = pp.parent_path().string();
+        svgScanTextImages(rewText, baseDir, viewT, vdoc);
+    }
+    svgExtractVectors(image, vdoc, rewText);
     svgCacheViewerLayers(path, vdoc);
 
     nsvgDeleteRasterizer(rast);
@@ -361,7 +1357,7 @@ PixelData decodeSVG(const std::string& path) {
     result.pixels = pixels;
     result.w = w;
     result.h = h;
-    dbgPrint("[解码] SVG: %dx%d\n", w, h);
+    dbgPrint("[解码] SVG: %dx%d text=%zu img=%zu\n", w, h, vdoc.textItems.size(), vdoc.imageItems.size());
     return result;
 }
 
@@ -458,6 +1454,69 @@ bool svgIsCorner(float ax, float ay, float bx, float by) {
 }
 } // namespace
 
+// (#3041) clipPath 引用展开: mini-svg 解析(沿用主文档 root svg 视口属性 → 与曲线档
+// 同坐标口径), 引用元素累积坐标链(user space)外包 clipPath 自身 transform。
+// clipPathUnits=objectBoundingBox: 以引用 shape 画布包围盒为基准(近似: NSVG bounds
+// 已含全部变换, 与规范"元素自身用户空间 bbox"在带 transform 时略偏, svg-todo §5)。
+static void svgClipGeom(const SvgClipDefLite& cd, const float chain[6],
+                        const float shapeBounds[4], int iw, int ih,
+                        const std::string& srcText, std::vector<SvgVecCurve>& curves) {
+    std::string mini;
+    if (cd.units == "objectBoundingBox") {
+        mini = "<svg width=\"" + std::to_string(iw) + "\" height=\"" + std::to_string(ih) +
+               "\" viewBox=\"0 0 " + std::to_string(iw) + " " + std::to_string(ih) + "\">";
+        char tb[128];
+        snprintf(tb, sizeof tb, "<g transform=\"translate(%g,%g) scale(%g,%g)\">",
+                 shapeBounds[0], shapeBounds[1],
+                 shapeBounds[2] - shapeBounds[0], shapeBounds[3] - shapeBounds[1]);
+        mini += tb;
+    } else {
+        std::string rootAttrs;
+        size_t lt = srcText.find("<svg");
+        if (lt != std::string::npos) {
+            size_t gt = svgTagEnd(srcText, lt);
+            if (gt != std::string::npos) rootAttrs = srcText.substr(lt + 4, gt - lt - 4);
+        }
+        mini = "<svg" + rootAttrs + "><g transform=\"" + svgMatrixStr(chain) + "\">";
+    }
+    if (!cd.xform.empty()) mini += "<g transform=\"" + cd.xform + "\">";
+    mini += cd.inner;
+    if (!cd.xform.empty()) mini += "</g>";
+    mini += "</g></svg>";
+    std::vector<char> buf(mini.size() + 1);
+    memcpy(buf.data(), mini.c_str(), mini.size() + 1);
+    NSVGimage* img = nsvgParse(buf.data(), "px", 96.0f);
+    if (!img) return;
+    for (NSVGshape* s = img->shapes; s != NULL; s = s->next) {
+        if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
+        for (NSVGpath* p = s->paths; p != NULL; p = p->next) {
+            int nseg = (p->npts - 1) / 3;              // nanosvg: pts=点数(1+3N), 段步长6浮点
+            if (nseg < 1) continue;
+            std::vector<SvgVecPt> pts;
+            pts.push_back({p->pts[0], p->pts[1]});
+            float px = p->pts[0], py = p->pts[1];
+            for (int i = 0; i < nseg; i++) {
+                const float* q = p->pts + 2 + i * 6;   // c1,c2,end(与 svgExtractVectors 同布局)
+                float ex = q[4], ey = q[5];
+                if (q[0] == px && q[1] == py && q[2] == ex && q[3] == ey)
+                    pts.push_back({ex, ey});           // 直线段
+                else
+                    svgFlattenBezier(px, py, q[0], q[1], q[2], q[3], ex, ey, kSvgFlatDepth, pts);
+                px = ex; py = ey;
+            }
+            if (pts.size() < 3) continue;
+            SvgVecCurve c{};
+            c.pts = std::move(pts);
+            c.closed = p->closed != 0;
+            c.hasFill = true;                                   // 蒙版覆盖范围=填充语义
+            c.fillCol0[0] = c.fillCol0[1] = c.fillCol0[2] = c.fillCol0[3] = 255;
+            memcpy(c.fillCol1, c.fillCol0, 4);
+            curves.push_back(std::move(c));
+        }
+    }
+    nsvgDelete(img);
+}
+
 // 从已解析的 NSVGimage 提取可编辑矢量曲线（锚点 px + fill/stroke 样式）；不改几何。
 // (#3037 #15372) srcText: SVG 源文本 — 预扫描形状元素原文与 shapes 配对(id优先/
 // 顺序兜底), 填充 SVG 原生语义旁路字段(多stop渐变/焦点/spread/fillRule/cap/join/
@@ -465,6 +1524,8 @@ bool svgIsCorner(float ax, float ay, float bx, float by) {
 static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::string& srcText) {
     out.width = out.height = 0;
     out.curves.clear();
+    out.clipRefs.clear();     // (#3041) clipPath 引用展开实例(clipDefs 由扫描器先行收集)
+    std::map<std::string, int> clipInst;   // (#3041) clipId+坐标链[+oBB bounds] → 共享蒙版实例序
     if (!image) return;
 
     int w = (int)image->width;
@@ -485,20 +1546,38 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         if (nsvg__clampf(s->opacity, 0.0f, 1.0f) <= 0.0f) continue;
         visShapes.push_back(s);
     }
-    std::vector<std::string> srcForShape(visShapes.size());
+    // (#3041) 配对携带扩展信息(use 组耦合/clip 引用/文档序); firstShapeIdx=最早配对序
+    struct SvgShapePair {
+        std::string raw, useRaw;
+        bool useFirst = false;
+        std::string clipId;
+        float clipChain[6] = {1, 0, 0, 1, 0, 0};
+    };
+    std::vector<SvgShapePair> pairForShape(visShapes.size());
     std::vector<char> used(srcElems.size(), 0);
+    out.firstShapeIdx = -1;
+    auto takePair = [&](size_t i, size_t j) {
+        pairForShape[i].raw = srcElems[j].raw;
+        pairForShape[i].useRaw = srcElems[j].useRaw;
+        pairForShape[i].useFirst = srcElems[j].useFirst;
+        pairForShape[i].clipId = srcElems[j].clipId;
+        memcpy(pairForShape[i].clipChain, srcElems[j].clipChain, 24);
+        used[j] = 1;
+        if (out.firstShapeIdx < 0 || srcElems[j].docShapeIdx < out.firstShapeIdx)
+            out.firstShapeIdx = srcElems[j].docShapeIdx;
+    };
     for (size_t i = 0; i < visShapes.size(); i++) {           // pass1: id 精确配对
         const char* sid = visShapes[i]->id;
         if (!sid[0]) continue;
         for (size_t j = 0; j < srcElems.size(); j++) {
-            if (!used[j] && srcElems[j].id == sid) { srcForShape[i] = srcElems[j].raw; used[j] = 1; break; }
+            if (!used[j] && srcElems[j].id == sid) { takePair(i, j); break; }
         }
     }
     size_t scanCursor = 0;                                    // pass2: 文档序兜底
     for (size_t i = 0; i < visShapes.size(); i++) {
-        if (!srcForShape[i].empty()) continue;
+        if (!pairForShape[i].raw.empty()) continue;
         while (scanCursor < srcElems.size() && used[scanCursor]) scanCursor++;
-        if (scanCursor < srcElems.size()) { srcForShape[i] = srcElems[scanCursor].raw; used[scanCursor] = 1; scanCursor++; }
+        if (scanCursor < srcElems.size()) { takePair(i, scanCursor); scanCursor++; }
     }
 
     // (#3037 #15385) SMIL 动画结构化提取: shape 内嵌动画随该元素原文(srcXml)
@@ -531,7 +1610,37 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             if (sum > 1e-6f) { bp.dashOff = std::fmod(bp.dashOff, sum); if (bp.dashOff < 0.f) bp.dashOff += sum; }
             else bp.dashOff = 0.f;
         }
-        if (visIdx >= 0 && visIdx < (int)srcForShape.size()) bp.srcXml = srcForShape[visIdx];
+        if (visIdx >= 0 && visIdx < (int)pairForShape.size()) {
+            const SvgShapePair& pr = pairForShape[visIdx];
+            if (!pr.useRaw.empty()) {                   // (#3041) use 展开副本: srcXml 指向原 use 元素
+                bp.srcXml = pr.useFirst ? pr.useRaw : "";
+                bp.forceSibling = !pr.useFirst;         // 组内非首曲线与前序同源(导出按原文还原耦合去重)
+            } else {
+                bp.srcXml = pr.raw;
+            }
+            if (!pr.clipId.empty()) {                   // (#3041) clipPath 引用展开(curve-mask 链映射数据)
+                for (const auto& cd : out.clipDefs) {
+                    if (cd.id == pr.clipId) {
+                        // 同一 clipPath + 同一引用坐标链 = 同一蒙版实例(共享, 不再每条曲线
+                        // 复制一层); objectBoundingBox 几何随引用元素 bounds → 按 bounds 区分
+                        std::string key = pr.clipId + "|";
+                        for (int i = 0; i < 6; i++) key += std::to_string(pr.clipChain[i]) + ",";
+                        if (cd.units == "objectBoundingBox")
+                            for (int i = 0; i < 4; i++) key += std::to_string(sh->bounds[i]) + ",";
+                        auto found = clipInst.find(key);
+                        if (found != clipInst.end()) { bp.clipRefIdx = found->second; break; }
+                        SvgClipRef cr;
+                        cr.clipId = pr.clipId;
+                        cr.rawDef = cd.raw;
+                        svgClipGeom(cd, pr.clipChain, sh->bounds, w, h, srcText, cr.curves);
+                        bp.clipRefIdx = (int)out.clipRefs.size();
+                        clipInst[key] = bp.clipRefIdx;
+                        out.clipRefs.push_back(std::move(cr));
+                        break;
+                    }
+                }
+            }
+        }
 
         // 旁路写入曲线(填充/描边共享同一份shape级数据; srcXml仅首条承载,
         // 导出侧据相同串识别同源并去重还原)
@@ -553,8 +1662,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             c.dash     = (bp.dashCount > 0)
                 ? std::vector<float>(bp.dash, bp.dash + bp.dashCount) : std::vector<float>();
             c.dashOff  = bp.dashOff;
-            if (firstCurve) { c.srcXml = bp.srcXml; firstCurve = false; }
+            if (firstCurve) { c.srcXml = bp.srcXml; c.siblingOfPrev = bp.forceSibling; firstCurve = false; }
             else { c.siblingOfPrev = true; }   // 同源第二曲线(导出还原去重标记)
+            c.clipRefIdx = bp.clipRefIdx;      // (#3041) 引用 clipPath 展开实例
         };
 
         // ── 填充(矢量层填充=gradFill 双端色; 纯色=两端同色) ──
@@ -799,23 +1909,34 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
 }
 
 bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
-    std::string srcText;   // (#3037) 源文本: 元素原文旁路 + 文档级原文(未编辑导出逐字节还原)
-    NSVGimage* image = nsvgParseSvgSource(path, &srcText);
+    std::string srcText, rewText;   // (#3037) 源文本=文档级原文(未编辑逐字节还原); (#3041) 重写文本喂解析/配对/扫描
+    bool rewritten = false;
+    NSVGimage* image = nsvgParseSvgRewritten(path, srcText, rewText, rewritten);
     if (!image) {
         dbgPrint("[解码] SVG 矢量解析失败: %s\n", path.c_str());
         out.width = out.height = 0;
-        out.curves.clear();
+        out.curves.clear(); out.textItems.clear(); out.imageItems.clear();
+        out.clipDefs.clear(); out.clipRefs.clear();
         return false;
     }
-    svgExtractVectors(image, out, srcText);
+    {   // (#3041) 先扫描(clipDefs/text/image), 提取阶段据 clipDefs 展开引用曲线
+        float viewT[6];
+        svgViewXform(rewText, image->width, image->height, viewT);
+        std::string baseDir;
+        fs::path pp(path);
+        if (pp.has_parent_path()) baseDir = pp.parent_path().string();
+        svgScanTextImages(rewText, baseDir, viewT, out);
+    }
+    svgExtractVectors(image, out, rewText);
     out.sourceXml = std::move(srcText);
     nsvgDelete(image);
-    if (out.curves.empty()) {
-        dbgPrint("[解码] SVG 无可见矢量形状: %s\n", path.c_str());
+    if (out.curves.empty() && out.textItems.empty() && out.imageItems.empty()) {
+        dbgPrint("[解码] SVG 无可见内容: %s\n", path.c_str());
         return false;
     }
-    dbgPrint("[解码] SVG 矢量: %dx%d curves=%zu (%s)\n", out.width, out.height,
-             out.curves.size(), path.c_str());
+    dbgPrint("[解码] SVG 矢量: %dx%d curves=%zu text=%zu img=%zu clip=%zu (%s)\n",
+             out.width, out.height, out.curves.size(), out.textItems.size(),
+             out.imageItems.size(), out.clipRefs.size(), path.c_str());
     return true;
 }
 
@@ -825,7 +1946,8 @@ bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
 // 内容经 vectorDisplaySuperSample/ensureVectorDisplayRTShared 按显示比例纯GPU重
 // 光栅化叠加 → 任意放大清晰。像素档保留(缩略图/导出/GPU未就绪回退)。
 static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& doc) {
-    if (doc.width <= 0 || doc.height <= 0 || doc.curves.empty()) return;
+    if (doc.width <= 0 || doc.height <= 0) return;
+    if (doc.curves.empty() && doc.imageItems.empty()) return;   // (#3041) 纯位图 SVG 也登记
     const float iw = (float)doc.width, ih = (float)doc.height;
     fcp::FcpLayerRaw raw;
     raw.w = doc.width;
@@ -921,7 +2043,28 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
     raw.curves = std::move(curvesStr);
     raw.vstyles = std::move(vstyleStr);
     std::vector<fcp::FcpLayerRaw> layers;
-    layers.push_back(std::move(raw));
+    // (#3041 S2b) image 像素层登记(GPU 合成链直出, 解码已内嵌化)。文档序先于首个
+    // shape 的=背景置底, 其余盖在曲线层之上; clip mask 曲线层看图不参与(降级 todo)
+    auto mkImgLayer = [](const SvgImageItem& im) {
+        fcp::FcpLayerRaw il;
+        il.w = im.pw; il.h = im.ph;
+        il.offX = (int)(im.x + 0.5f); il.offY = (int)(im.y + 0.5f);
+        il.opacity = im.opacity; il.visible = true;
+        il.fccType = "normal";
+        il.rgba = im.rgba;
+        return il;
+    };
+    for (const SvgImageItem& im : doc.imageItems) {
+        if (im.rgba.empty()) continue;
+        if (doc.firstShapeIdx < 0 || im.docShapeIdx < doc.firstShapeIdx)
+            layers.push_back(mkImgLayer(im));
+    }
+    if (!raw.curves.empty()) layers.push_back(std::move(raw));
+    for (const SvgImageItem& im : doc.imageItems) {
+        if (im.rgba.empty()) continue;
+        if (doc.firstShapeIdx >= 0 && im.docShapeIdx >= doc.firstShapeIdx)
+            layers.push_back(mkImgLayer(im));
+    }
     fcp::cacheFcpLayersRaw(path, doc.width, doc.height, std::move(layers));
 }
 

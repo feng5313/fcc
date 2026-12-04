@@ -49,10 +49,10 @@ filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fill
 | `rect`(rx/ry 圆角) | ✅→path | ✅ | ✅ | ⚠️(圆角已展平为 path，非 rect 标签) | ✅ | T-E2，P2：旁路还原 rect 原形 |
 | `circle`/`ellipse` | ✅→path(4 段贝塞尔细分) | ✅ | ✅锚点编辑 | ⚠️折线 | ✅ | 同上旁路可还原圆/椭圆精确标签（编辑变形后自动降级 path） |
 | `line`/`polyline`/`polygon` | ✅ | ✅ | ✅ | ✅直线段(直边判定→精确) | ✅ | 对等 |
-| `text`/`tspan`(字体全家) | ❌**导入文本消失**(nanosvg 不解析) | ✅fcc 文本层结构 | ⚠️已有文本层可编辑 | ✅`<text>`/多行`<tspan>`(画布px定位/text-anchor/字体族 size weight italic letter-spacing/fill+opacity/转义, Phase B) | ❌导入侧无 | X9 导出侧**已落地**; T-G5 导入方向(text→文本层独立扫描器)仍待做 §3.2 |
+| `text`/`tspan`(字体全家) | ✅独立XML扫描器→文本层(#3041 S2b: 属性映射+继承栈/viewBox+transform换算/实体解码/渐变引用fillRef旁路) | ✅fcc 文本层结构 | ✅(文本层可编辑) | ✅`<text>`/多行`<tspan>`(画布px定位/text-anchor/字体族 size weight italic letter-spacing/fill+opacity/转义, Phase B) | ⚠️编辑=烘焙近似(middle/end锚行起点=锚点); 看图无文本通道 | X9+G5 **双向对等已落地**(#3041); 近似见 §5 |
 | `textPath`(路径排版) | ❌ | ❌ | ❌ | ❌ | ❌ | P2（依赖 text 基础，曲化降级方案） |
-| `image`(href/preserveAspectRatio) | ❌忽略(看图无位图引用) | ❌ | ❌ | ✅像素层→PNG URI 内嵌(导出方向已对等) | ❌导入方向 | **T-G6，P1**：引用解码→像素层（内嵌化） |
-| `use`+`symbol`(模板展开/局部 viewBox) | ❌ | ❌ | ❌ | ❌ | ❌ | T-G7，P2：解引用展开为副本曲线（无引用语义），旁路保留原文 |
+| `image`(href/preserveAspectRatio) | ✅href解码→像素层内嵌化(#3041: data URI base64/相对路径+decodeMemory, 双线性重采样+pAR meet/slice/stretch落位; 看图=像素图层) | ✅像素层 | ✅ | ✅像素层→PNG URI 内嵌(导出方向已对等) | ✅ | **T-G6 已落地**(#3041); transform旋转/翻转四角bbox近似 §5 |
+| `use`+`symbol`(模板展开/局部 viewBox) | ✅解引用展开为副本曲线(渲染模型重写+递归嵌套/环检测/symbol viewBox缩放; fcc-use旁路→srcXml=原use元素, 编辑后降级副本) | ✅副本曲线(+sibling组耦合) | ✅锚点(组级耦合) | ✅(未编辑=原文逐字节; 编辑=副本path重生成) | ✅ | **T-G7 已落地**(#3041); use组多曲线同源耦合见 §5 |
 | `marker`(marker-start/mid/end) | ❌描边无箭头 | ❌ | ❌ | ❌ | ⚠️缺箭头视觉 | P2：defs marker 展开为独立曲线（transform 对齐端点/切线） |
 
 ### 2.3 Paint：填充与描边
@@ -67,7 +67,7 @@ filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fill
 | radialGradient **焦点 fx/fy** | ❌焦点→圆心 | ❌→旁路 | ❌ | ❌→旁路还原待做 | ⚠️无焦点偏移视觉差 | T-P4，P0 随旁路；渲染焦点=shader 改造(P1) |
 | gradient **spreadMethod**(pad/reflect/repeat) | ❌丢弃(nanosvg 已解析) | ❌→旁路 | ❌ | ❌→旁路还原待做 | ⚠️恒 pad 近似 | T-P3b，P0 旁路；reflect/repeat 渲染=P2 shader |
 | stroke 渐变(线性/径向) | ⚠️两端色均值单色+max alpha | ❌渐变语义丢 | ❌边线渐变编辑缺 | ❌还原待做 | ⚠️单色近似 | T-P5，P1：dab 沿弧取色渲染；旁路先保无损往返 |
-| `pattern` 平铺填充(patternTransform/嵌套内容/tile) | ❌(fill 引用无效→无填充) | ❌ | ❌ | ❌ | ❌该形状缺填充 | T-P6，P2：子内容离屏渲染成 tile→fcc pattern 层；旁路先保往返 |
+| `pattern` 平铺填充(patternTransform/嵌套内容/tile) | ⚠️引用形状无填充(重写剥离不误渲染; 原文旁路往返保真 #3041) | ✅旁路 | ❌ | ✅(未编辑逐字节) | ❌该形状缺填充 | T-P6，P2：子内容离屏渲染成 tile→fcc pattern 层；旁路先保往返 |
 | fill-rule nonzero/evenodd | ✅evenodd 嵌套: 文档序+严格 bbox 深度奇偶(外→孔→岛正确, Phase B 修复 nanosvg addPath 头插逆序判定); nonzero 缠绕数未区分 | ⚠️inverted 标志→**旁路补 fillRule** | ❌切换 UI 缺 | ✅同 d 串 subpath+fill-rule="evenodd"(实测合并) | ⚠️覆盖光栅化=even-odd(自交 nonzero 区域观感差) | T-P7，P1：nonzero↔evenodd 区分与缠绕数渲染=P2; bbox 近似错位孔风险见 §5 |
 | paint-order(fill;stroke / stroke;fill) | ❌固定先填后描(nanosvg 已解析) | ❌→旁路 | ❌ | ❌→旁路还原待做 | ⚠️次序固定视觉差(粗描边盖填充) | T-P8，P0 旁路；渲染次序=P1(曲线 pass 内交换 shade/dab 顺序) |
 | stroke-width(含 transform 缩放) | ✅ | ✅st.size | ✅线宽编辑 | ✅ | ✅ | 对等（上限 size≤100 是 fcc 画笔约束，T-X5b） |
@@ -81,9 +81,9 @@ filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fill
 ### 2.4 裁剪 / 蒙版 / 滤镜 / 合成
 | 特性 | 导入 | 存储 | 编辑 | 导出 | 显示 | 备注 |
 |---|---|---|---|---|---|---|
-| `clipPath`(路径集/clip-rule/units/transform) | ❌引用无效=不裁剪(内容照常渲染) | ❌→旁路(P0) | ❌编辑缺 | ❌→旁路还原待做 | ⚠️缺裁剪 | **T-C1，P1**：映射 fcc curve-mask 链；旁路先保往返 |
-| `mask`(luminance/alpha+子内容) | ❌同上 | ❌→旁路(P0) | ❌ | ❌→待做 | ⚠️缺蒙版 | T-C2，P2：子内容离屏渲染→fcc alpha mask 层；luminance↔alpha 语义换算 |
-| `filter`(feGaussianBlur/feDropShadow/feOffset/feBlend/feColorMatrix/feComponentTransfer/feComposite/feFlood/feMerge/feMorphology…) | ❌丢弃(形状无滤镜渲染) | ❌→旁路(P0) | ❌面板未映射(fcc adjust≈colorMatrix 子集) | ❌→旁路还原待做 | ⚠️无滤镜观感 | T-C3，P2：常见模糊/阴影映射 fcc_adjust/GPU 滤镜链；其余旁路无损往返兜底；`filter=none`/引用无效当前恰好不受影响 |
+| `clipPath`(路径集/clip-rule/units/transform) | ✅→fcc curve-mask 链(#3041: clip形状按引用元素坐标链/clipPathUnits实例化→isMaskLayer曲线层; 渲染重写剥离=不再误渲染clip内容) | ✅曲线蒙版链+srcXml旁路 | ⚠️(蒙版曲线可编辑) | ✅(曲线srcXml含clip-path属性原文+文档级旁路) | ⚠️渲染不裁剪(fcc蒙版=编辑范围语义, 降级) | **T-C1 已落地(映射+往返)**; 渲染硬裁剪=P2 todo |
+| `mask`(luminance/alpha+子内容) | ✅原文旁路无损往返(文档级sourceXml; 重写剥离不误渲染) | ✅旁路 | ❌ | ✅(未编辑逐字节) | ⚠️缺蒙版 | T-C2，P2：子内容离屏渲染→fcc alpha mask 层；luminance↔alpha 语义换算 |
+| `filter`(feGaussianBlur/feDropShadow/feOffset/feBlend/feColorMatrix/feComponentTransfer/feComposite/feFlood/feMerge/feMorphology…) | ✅原文旁路无损往返(文档级sourceXml; 重写剥离) | ✅旁路 | ❌面板未映射(fcc adjust≈colorMatrix 子集) | ✅(未编辑逐字节) | ⚠️无滤镜观感 | T-C3，P2：常见模糊/阴影映射 fcc_adjust/GPU 滤镜链；其余旁路无损往返兜底；`filter=none`/引用无效当前恰好不受影响 |
 | `clip-path`/`mask`/`filter` 引用无效 id | ⚠️按 none 处理(SVG 规范如此)✅ | — | — | — | ✅ | 对等 |
 
 ### 2.5 动画 / 交互（SVG 动态特性）— **风主#15385：必须支持**（P3→P1）
@@ -136,10 +136,12 @@ filter/marker/switch/SMIL 动画`。NSVGshape 已保留 dash/cap/join/miter/fill
 - 导出还原顺序：旁路原文 →（脏）主模型重生成；fill/stroke/opacity/transform/g 分组语义合成。
 
 ### 3.2 SVG text ↔ fcc 文本层（P0，G5/X9）
-- 导入：独立 XML 扫描器提取 `<text>/<tspan>`（nanosvg 不支持文本），按文档序生成 `isTextLayer`
-  （复用 `fcc_textboxes` 结构 editor_text），映射属性：x/y→box、font-size/family/weight/style/
-  anchor/decoration/letter-spacing/填充 paint(纯色/渐变)→文本样式；复杂属性(tPath/direction)降级。
-- 导出：文本层→`<text>`+属性回写；字体缺失风险选项=曲化（依赖 freetype glyph→path，已内置）。
+- **导入(✅ #3041 S2b)**: 独立 XML 扫描器(svgScanTextImages)提取 `<text>/<tspan>`(nanosvg 不支持文本),
+  按文档序生成文本层(复用 `fcc_textboxes` 结构 editor_text),映射属性: x/y→锚点、font-size/family/weight/
+  style/anchor↔textAlign/letter-spacing/填充 paint(纯色; 渐变引用入 fillRef 旁路+主模型降级 stop 均值色)。
+  继承栈(font/fill/opacity 沿 g 链)+容器 transform 链+viewBox 视口换算(与曲线档同口径); tspan 多值坐标
+  取首值, 无定位续段并入前项; text-decoration 旁路。复杂属性(tPath/direction)降级跳过。
+- **导出**: 文本层→`<text>`+属性回写(X9 Phase B); 字体缺失风险选项=曲化（依赖 freetype glyph→path，已内置）。
 
 ### 3.3 虚线渲染（P1，T-P10）
 边线 dab 链已弧长参数化（`strokeComputeDabsCore` 间距状态机）——按 dash pattern 累计弧长做
@@ -179,7 +181,26 @@ nanosvg 完全不解析动画元素，需**独立轻量解析器**（image_decod
 - `svgCacheViewerLayers`：看图虚拟 FCP 层透传全部旁路（A2 token + D token）。
 - 渲染显示仍为主模型近似（双端渐变/实线/round cap）——新特性显示在 Phase C（§3.4）。
 
-### 3.7 Phase B（#3037 已落地, 提交 9c18fe9b8 + da9e0d23e）实现清单
+### 3.7 S2b（#3041）导入方向实现清单
+- **渲染模型重写**（`svgRewriteRender`，image_decoder.cpp）：`<use>` 解引用展开为副本
+  `<g transform>`（useXform·translate·scale·translate(-vb)，symbol viewBox 缩放；递归/环检测/深度 8），
+  原文以 `fcc-use` 百分编码旁路于包装 g；clipPath/mask/pattern/filter/marker/symbol(非defs)/title/desc/
+  metadata/script 整支剥离（nanosvg 误渲染缺口根修）。重写解析失败保守回退原图。
+- **text 导入**（`svgScanTextImages`）：独立 XML 扫描器（继承栈/transform 链/viewBox 视口换算与 nanosvg
+  同口径/实体解码/多值取首/续段并入）；`SvgVectorDoc.textItems` → editorLoadSvgVector 消费生成文本层
+  （`fcc_textboxes` 同构， bakeTextItems 烘焙；it.x=锚点/it.y=基线−0.8em/w=0+wrapMode=1）。
+- **use 展开配对**：svgPreScanShapes 下降遍历重写（根修 #3037 预扫描不进 g/无深度匹配的序错位缺陷）；
+  use 组曲线 srcXml=原 use 元素（首条承载+组内 sibling 耦合）；firstShapeIdx 供 text/image 层序。
+- **image 导入**：href（data URI base64/urldecode、相对路径按文件目录）→ decodeMemory → 双线性重采样
+  按目标矩形内嵌化（pAR meet/slice/stretch；transform 四角 bbox）→ 编辑=像素层（offset 直摆 scale=1）、
+  看图=FcpLayerRaw 像素图层（文档序底/顶落位）。
+- **clipPath 映射**：clip 定义扫描入 `clipDefs`；配对 shape 引用 → `svgClipGeom` mini-svg 展开（引用元素
+  坐标链/userSpaceOnUse 沿 root 视口；objectBoundingBox 以 NSVG bounds 为基准）→ `clipRefs` 曲线 →
+  editor 建 `isMaskLayer` 曲线层链（curve-mask 语义；渲染不硬裁剪=降级 §5.1）；.fcc 往返载入侧
+  isCurve 判定纳入 mask+curves（同时根修既有曲线蒙版往返丢锚点缺口）。
+- **mask/filter/pattern**：文档级 sourceXml 旁路往返保真 + 重写剥离（不误渲染）；显示降级待 Phase C。
+
+### 3.8 Phase B（#3037 已落地, 提交 9c18fe9b8 + da9e0d23e）实现清单
 - **未编辑逐字节往返**：`EditorContext.svgSourceRaw/svgSourceSig`（editor.h）+ `svgStackSignature`
   （图层矢量=layerVectorSignature/像素=8字节步块哈希/文本项/opacity/offset/visible/name, FNV 混合）;
   `editorBuildSvgDocument` 头部签名一致→直出 sourceRaw(含注释/顺序/动画原文)。实测 fc /b 无差异。
@@ -209,3 +230,47 @@ nanosvg 完全不解析动画元素，需**独立轻量解析器**（image_decod
 - 描边宽度 fcc 画笔上限 100px；SVG 超宽描边 clamp（X5b）。
 - `stroke-dashoffset` 负值按周期归一化非负存储（dash 周期 mod 语义等价）。
 - A2/A4 token 转义约定：串内非负数、`;`→`_`、`,`→`-`；旁路 d/XML 串须防呆替换 `|`/`;`（SVG d 语法字符集不含二者）。
+
+### 5.1 S2b(#3041) 已知近似与限制备忘
+- **text 显示近似**: text-anchor=middle/end 的编辑器显示=行起点置于锚点(layoutTextItem w=0 无宽度
+  量测); 导出按 it.x+text-anchor 正确回写。逐字坐标列表(x="10 20 30")取首值; 无定位 tspan 续段并入
+  前项(无字体度量不可推排); xml:space 空白折叠近似; text 内样式切换(tspan 续段)忽略。
+- **text 渐变填充**: 主模型=stop 均值色降级(TextItem 无渐变); fillRef 引用串旁路, 未编辑往返无损。
+- **看图侧 text**: FcpLayerRaw 无 textboxes 通道 → 看图渲染不含文本(仅编辑模式显示); 缩略图同理。
+- **image**: transform 旋转/翻转按四角包围盒落位(无旋转烘焙); href 相对路径=按 SVG 文件目录解析
+  (无 base 语义); 重采样=双线性; 目标矩形>4096 跳过。use 引用 image 尚未展开(罕见组合)。
+- **use+symbol**: 副本曲线与源 symbol 引用解耦(编辑后=独立 path 组); fcc-use 旁路=组内曲线 sibling
+  耦合(任一锚点编辑→导出整组重生成); use 无 width/height 时取 symbol viewBox 原尺寸(规范 100% 语义
+  需视口参照, 罕见); 嵌套展开深度上限 8。
+- **clipPath**: fcc 蒙版=编辑范围语义, 渲染不硬裁剪(显示降级); clipPathUnits=objectBoundingBox 以
+  NSVGshape 画布包围盒为基准(元素自带 transform 时与规范用户空间 bbox 略偏); clip-rule=nonzero 显示
+  按覆盖光栅化 even-odd 口径; 编辑过(签名失效)导出=clip 语义丢失(蒙版层跳过导出), 未编辑=srcXml+
+  文档级原文逐字节保真。
+- **mask/filter/pattern**: 重写剥离(不误渲染) + 文档级 sourceXml 旁路无损往返; 显示降级待 Phase C。
+- **层序近似**: text/image 层相对曲线层仅二分(全前=底/否则顶), 与曲线交错的精确文档序需逐元素建层。
+- **clip 实例共享**: 同一 clipPath + 同一引用坐标链(objectBoundingBox 另按元素 bounds 区分)去重为
+  **单个**蒙版层, 由全部被裁曲线共享(`clipRefs` 实例序 = `SvgVecCurve.clipRefIdx`)。逐曲线→蒙版层的
+  `maskLinks` 精确绑定(同层内部分曲线受裁)待 Phase C; 当前=蒙版层独立存在(不参与像素合成, 显示不裁剪)。
+- **颜色 alpha 口径**: `nsvg__parseColor` 只打包 RGB(NSVG_RGB r低字节), **不含 alpha**(高位 0);
+  nanosvg 侧在 `shape->fill.color |= fillOpacity*255 << 24` 才写入。文本/蒙版侧透明度一律取
+  fill-opacity×opacity 累积链, 不得从 parseColor 高位读(否则实心色被误判全透明)。
+
+### 5.2 S2b(#3041) 验收与遗留风险(收口记录)
+- 编译: `build.bat` BUILD OK(Release, 我改动零新增警告)。compat 单测 **241 passed / 0 failed**(不回归)。
+- rpc 实测(debug-server 8629, `temp/s2b_verify.py`, 自造 5 图):
+  · `s2b_text.svg` → curves=1 + 文本层 **8 项**(bold/italic/渐变/middle/end/多行 tspan/entity+fill-opacity),
+    烘焙墨迹 5026px, 未编辑导出**逐字节一致**。
+  · `s2b_use.svg` → use+symbol(xlink:href/href、viewBox 缩放、嵌套 g transform、opacity)展开 **8 条曲线**,
+    symbol 内 text →文本层墨迹 114px, 未编辑导出逐字节一致; 脏化导出 `<use>=0 / <path>=8 / <text>=1`(降级副本)。
+  · `s2b_image.svg` → data URI(base64)×2 + 相对路径 png×1 → **3 个像素层**(尺寸/offset/opacity 对等),
+    未编辑导出逐字节一致; mixed 的 `xMidYMid slice` 覆盖裁剪落位正确(540×540@30,-60)。
+  · `s2b_clip.svg` → userSpaceOnUse 与 objectBoundingBox clipPath → **2 个 curve-mask 层**(`裁剪:<id>`),
+    mask/filter 引用元素剥离不误渲染, 未编辑导出逐字节一致。
+  · `s2b_mixed.svg` → curves=9(含 symbol 副本)+clip 共享蒙版层×1+image×2+文本层(6 项), 未编辑导出逐字节一致;
+    脏化导出 `<use>=0 <text>=6 <tspan>=6 <image>=2(data:image URI) clip-path=0 <path>=16`。
+- 本事务修复的既有缺陷: svgPreScanShapes 不进容器+无深度匹配致序错位(#3037)、`.fcc` 曲线蒙版层往返丢
+  `isMaskLayer`(载入/片段合并/导入三路径)、use→symbol 目标被 `svgIsNoRenderTag` 误挡致展开失效、
+  parsePaint alpha 误读 parseColor 高位致文本项全丢弃、clipRefs 逐曲线重复建层。
+- 遗留(待 Phase C): pattern/mask/filter **显示**求值(离屏/混合/滤镜)、看图侧 text 通道、
+  text-anchor middle/end 显示居中近似、逐曲线 maskLinks 精确绑定、use 引用 image、
+  `em/ex` 长度单位、CSS 类与继承(display:inline-block 等)未参与可见性判定。
