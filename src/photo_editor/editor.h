@@ -756,6 +756,9 @@ struct EditorContext {
     std::vector<int> frameLayerIndices(int frame) const;
     // 总帧数(=不同 frame>=0 值个数, 帧号已连续化时=max+1)
     int animFrameCount() const;
+    // (#3053 S2) 各帧时长(秒, 按帧号序): 帧组首层 frameDelay(>0), 缺省 1/animFps
+    // — 帧模式播放时钟(tick 累计映射帧号)与动画设置面板时钟 slider 总时长共用
+    std::vector<float> animFrameDurations() const;
     // 当前帧切换联动(组级独显#15184): 目标帧组显示、其他帧组隐藏 — 只改
     // groupHidden(组键=帧号), 不写子层 visible; 公共背景层(frame<0)恒显示
     void setDisplayFrameExclusive(int frame);

@@ -1276,6 +1276,21 @@ int EditorContext::animFrameCount() const {
     return mx + 1;   // 帧号连续化后 = 0..mx
 }
 
+std::vector<float> EditorContext::animFrameDurations() const {
+    // 帧时长=帧组首层(栈序最早)的frameDelay(>0), 缺省1/animFps — 与帧序列
+    // 烘焙/导出口径一致(collectLayersAsFrames"帧时长=组首层")
+    const int n = animFrameCount();
+    const float defDur = 1.f / (animFps > 0 ? (float)animFps : 12.f);
+    std::vector<float> d((size_t)std::max(n, 0), defDur);
+    std::vector<char> seen((size_t)std::max(n, 0), 0);
+    for (const auto& l : layers) {   // 栈序: 每帧组首层先到
+        if (!l || l->frame < 0 || l->frame >= n || seen[l->frame]) continue;
+        seen[l->frame] = 1;
+        if (l->frameDelay > 0.f) d[l->frame] = l->frameDelay;
+    }
+    return d;
+}
+
 void EditorContext::setDisplayFrameExclusive(int frame) {
     if (frame < 0) return;
     animFrameCur = frame;
@@ -10887,8 +10902,32 @@ bool editorPreviewUpdate(double dtSeconds) {
 // 非空 → ctx.svgAnimTime 前进返回 true(调用方置 needsUpdate → renderEditorLayers
 // 的 ensureSvgAnimVectorDisplay 按新时间求值, 动画值变=sig变=RT逐帧重建)。
 // 时间单调递增(求值侧按 begin/dur/repeat/end/freeze 语义自然截停)。
+// (#3053 S2) 帧模式分支优先: animMode 且有帧组时 svgAnimTime 按各帧时长
+// 累计映射当前帧号(帧k区间[T_k,T_k+1)), 帧号变化→setDisplayFrameExclusive
+// (组级独显切帧=编辑画布播放); 超总时长模回=循环播放。暂停态面板 seek 改
+// 时间同样映射(帧号变化触发一次重绘)。svgAnims 非空(legacy轨道模式)仍走
+// 下方轨道求值分支。
 bool editorSvgAnimTick(double dt) {
     auto& ctx = g_ctx;
+    if (ctx.animMode && ctx.animFrameCount() > 0) {
+        if (ctx.svgAnimPlaying && dt > 0) ctx.svgAnimTime += dt;
+        std::vector<float> dur = ctx.animFrameDurations();
+        double total = 0;
+        for (float v : dur) total += v;
+        if (total <= 0) return false;
+        if (ctx.svgAnimTime >= total) ctx.svgAnimTime = std::fmod(ctx.svgAnimTime, total);
+        int fr = (int)dur.size() - 1;   // 兜底=尾帧(浮点容差)
+        double acc = 0;
+        for (int k = 0; k < (int)dur.size(); k++) {
+            acc += dur[k];
+            if (ctx.svgAnimTime < acc) { fr = k; break; }
+        }
+        const bool frChanged = (fr != ctx.animFrameCur);
+        if (frChanged) ctx.setDisplayFrameExclusive(fr);
+        // 播放中恒true: needsUpdate 恒真→不进编辑空转跳帧(连续渲染=时钟真实
+        // 速率, 同SVG轨道分支口径); 暂停态仅帧号变化(含seek)才重绘
+        return ctx.svgAnimPlaying || frChanged;
+    }
     if (!ctx.svgAnimPlaying || ctx.svgAnims.empty() || dt <= 0) return false;
     ctx.svgAnimTime += dt;
     return true;
