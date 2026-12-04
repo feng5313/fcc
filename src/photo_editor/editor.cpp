@@ -5273,6 +5273,51 @@ bool ensureEditorInitialized() {
     ctx.fcpFileVersion = 0;
     ctx.fcpReadOnly = false;
 
+    // (#3044) 0字节图片文件(右键"新建..."创建的占位文件): 无像素可解码 →
+    // 新建空白文档: 1080x1920 画布 + 单个纯白像素图层(置于各格式分支之前,
+    // 任何扩展名的0字节文件都走此路径)
+    {
+        std::error_code szEc;
+        if (fs::file_size(utf8ToPath(path), szEc) == 0 && !szEc) {
+            constexpr int kW = 1080, kH = 1920;
+            // 文档态复位(与.fcc载入分支同口径: 崩溃恢复残档不串页/不串ZIP)
+            ctx.pdfEditPage = -1;
+            ctx.pdfSourcePages = 0;
+            ctx.pdfEditSource.clear();
+            ctx.projZip.reset();
+            cleanupPageThumbs(ctx);
+            cleanupFrameThumbs(ctx);   // (#2974) 帧缩略图随文档切换清理
+            cancelPageBgRequest(ctx);   // (#2944) 新文档: 取消在飞请求+清失败备忘
+            cancelPageFragRequest(ctx); // (#2960) 新文档: 增量页图层提取管线复位
+            cancelStratumRequests();    // (#15112) 新文档: stratum 管线复位
+            ctx.pageBgRmApplied.clear();   // (#2952 R4) 新文档: 会话删除集态复位
+            ctx.pageBgRmFailedSig.clear();
+            ctx.pendingDisplayPage = -1;      // (#15065) 待切页复位
+            ctx.pendingSelectPages.clear();   // (#2960/#15078) 待补选页复位
+            ctx.pendingSelectExclusive = false;
+            ctx.clearLayersForDocument();   // (#2745) 换文档: 多选状态一并重置
+            ctx.sourceImagePath = path;
+            ctx.initCanvas(kW, kH);
+            ctx.animMode = false;   // 新文档非动画(防崩溃恢复残档串态)
+            ctx.animFps = 12.0;
+            ctx.animGlobalInterp = 0;
+            auto l = std::make_unique<Layer>(ctx.ensureUniqueName(_("背景"), -1),
+                                             kW, kH);
+            std::fill(l->pixels.begin(), l->pixels.end(), 0xFF);  // 纯白 RGBA
+            l->texDirty = true;
+            ctx.layers.push_back(std::move(l));
+            ctx.activeLayerIdx = 0;
+            ctx.compositeDirty = true;
+            notifyLayersChanged();
+            ctx.previewMode = false;   // 新文档重置预览模式
+            clearHistory();
+            pushHistorySnapshot();
+            ctx.backupDirty = false;
+            dbgPrint("[editor] 空白文档: %s 1080x1920 纯白图层\n", path.c_str());
+            finishInit();
+            return true;
+        }
+    }
 
     // 检测.ora格式: 从ZIP中解析stack.xml + 各层PNG
     {
@@ -6576,6 +6621,14 @@ bool drawExitHandoverFB(int winX, int winY, int fboW, int fboH, bool viewFresh) 
 
 void exitEditor() {
     auto& ctx = g_ctx;
+    // (#3044) 未保存退出且源文件仍是0字节("新建..."占位文件, 无内容可回看)
+    // → 退出fcc; 保存成功后源文件已写入内容(非0字节), 条件自然不成立
+    {
+        std::error_code szEc;
+        if (!ctx.sourceImagePath.empty() &&
+            fs::file_size(utf8ToPath(ctx.sourceImagePath), szEc) == 0 && !szEc)
+            g_viewer.shouldExit = true;
+    }
     editorToolPrefsFlush();   // 工具参数(前景/背景色+画笔/橡皮/渐变)防抖期内退出 → 立即落盘 (#14297/#14298)
     waitForAsyncSave(); // 等待异步保存完成
     // (#2678) 在飞笔画异步回读必须先落地(pending持Layer*, 下方layers.clear()悬垂)

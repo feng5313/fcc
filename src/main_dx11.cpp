@@ -3543,6 +3543,22 @@ static int mainImpl(int argc, char** argv) {
     dbgPrint("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
              (tDirEnd - tDirStart) * 1000, g_viewer.images.size());
 
+    // ---- (#3044) 打开的图片文件为0字节(如"新建..."未保存产物/外部空文件)
+    // → 直接进入编辑模式(ensureEditorInitialized 新建 1080x1920 白画布);
+    // 视频/音乐(即使0字节)非图片编辑对象, 不拦截 ----
+    if (!g_viewer.embeddedDisplay && !g_viewer.images.empty()) {
+        std::string src0 = g_viewer.images.source(g_viewer.images.currentIndex());
+        std::error_code szEc;
+        if (!src0.empty() && fs::is_regular_file(utf8ToPath(src0), szEc) && !szEc &&
+            fs::file_size(utf8ToPath(src0), szEc) == 0 && !szEc &&
+            !ImageList::isVideoFile(utf8ToPath(src0)) &&
+            !ImageList::isMusicFile(utf8ToPath(src0))) {
+            g_pendingEnterEditor = true;
+            g_pendingEditorPath = src0;
+            dbgPrint("[fcc] 0字节图片文件, 进入编辑模式: %s\n", src0.c_str());
+        }
+    }
+
     // ---- (#12500 风主令) 用户打开文件 → 异步触发更新检查 ----
     // 仅真实用户文件打开（双击关联/打开对话框新实例/带参启动；无参数启动的
     // 内嵌图 embeddedDisplay 不算）；后台进程（--desktop-wallpaper 登录自启

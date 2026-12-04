@@ -2938,6 +2938,37 @@ void openFileDialogPicker() {
 #endif
 }
 
+// ---- "新建..."空白图片: 系统保存对话框(编辑器可保存格式集, 默认.fcc)
+// 指定路径→创建0字节图片文件→本实例进编辑模式(0字节→1080x1920白画布) ----
+// 主线程模态调用(与编辑器"另存为"同款: ModalDialogGuard代打心跳)
+static void newBlankImagePicker() {
+#ifdef _WIN32
+  std::string outPath;
+  int filterIndex = 0;
+  // preferredExt=".fcc" → 默认类型FCC多层; 类型表=编辑器可保存格式集
+  auto r = editor::editorSaveDialog("image", fileDialogInitialDir(), outPath,
+                                    filterIndex, ".fcc");
+  if (r == editor::SaveDialogResult::UnsupportedExt) {
+    g_viewer.showToast(std::string(_("不支持的扩展名: ")) + outPath);
+    return;
+  }
+  if (r != editor::SaveDialogResult::Ok) return;
+  // 创建0字节文件(对话框OVERWRITEPROMPT已确认覆盖; CREATE_ALWAYS截断为0)
+  HANDLE h = CreateFileW(fcc::utf8ToWide(outPath).c_str(), GENERIC_WRITE, 0,
+                         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    g_viewer.showToast(std::string(_("保存失败")) + ": " + outPath);
+    return;
+  }
+  CloseHandle(h);
+  // 打开之: 排队进编辑模式(与"编辑图片"菜单同机制, 渲染帧捡起)
+  extern bool g_pendingEnterEditor;
+  extern std::string g_pendingEditorPath;
+  g_pendingEnterEditor = true;
+  g_pendingEditorPath = outPath;
+#endif
+}
+
 // ---- "打开为图层..."图片选择对话框: 编辑器右键菜单项与快捷键
 // open_as_layer(默认Shift+O)共用入口; 工作线程只入队, 主线程drain导入 ----
 void openAsLayerPickerDialog() {
@@ -3661,6 +3692,14 @@ void renderContextMenu() {
     // ---- 打开文件 + 编辑图片（菜单顶部，所有模式） ----
     // "打开..."始终显示
     openFileMenuItem();
+    // (#3044) "新建..."仅无参数启动(内嵌出厂图)时显示, 位于"打开..."下方:
+    // 系统保存对话框指定路径→创建0字节图片文件(默认.fcc)→进编辑模式白画布
+    if (g_viewer.embeddedDisplay) {
+      if (ImGui::MenuItem(_("新建..."), nullptr, false, !menuLocked)) {
+        newBlankImagePicker();
+        ImGui::CloseCurrentPopup();
+      }
+    }
     // "编辑图片"仅在静态图片模式（非embedded/非视频/非音乐/非3D模型）显示
     // (#2636) 3D模型查看模式隐藏 — 照片编辑器不支持3D模型文件
     // (#2974需求变更) webm=动画视频同gif可进编辑(帧图层组); 其余视频仍隐藏
