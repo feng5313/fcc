@@ -988,6 +988,10 @@ static void blitDispFrame() {
 
     // 低特效: 只铺回水波影响区 (mask bbox); mask 外无波纹 = 区域外本帧
     // 干净画面即正确。高帧率下全屏 blit 是低特效水波的成本大头
+    // (#3024三轮·架构) 铺回域=效果域推广全档: 整屏 CopyResource 铺回是
+    // 「全屏不透明写回」— 陈旧 disp 缓存(任何失效路径漏检)会把旧图片范围
+    // 整屏盖回新画面=嵌套残留根; 区域化后域外恒为本帧底图, 域内陈旧≤1执行
+    // 帧自愈(与 captureDisp 的 capBox 同域, 帧内视图静止时两域恒重合)。
     int reg[4];
     bool useRegion;
     if (analyticRenderGate()) {
@@ -998,7 +1002,7 @@ static void blitDispFrame() {
         reg[2] = s_lastRingBox[2]; reg[3] = s_lastRingBox[3];
         useRegion = true;
     } else {
-        useRegion = s_lowMode && lowFxRegion(reg);
+        useRegion = lowFxRegion(reg);
     }
     D3D11_BOX box = {};
     if (useRegion) {
@@ -2484,9 +2488,19 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // (#2514 风主令#11787) 低档解析渲染模式 — capture/渲染/缓存三pass区域化收紧到细圈bbox;
     // 与 updateSim 解析分支同门 (frame内门控单调: 宽限只进不出, 批路径优先不会倒挂)
     const bool analyticRender = analyticRenderGate();
-    // 低特效: 波区 (mask bbox) — capture/渲染/缓存三 pass 区域化
+    // (#3024三轮·架构) 效果域区域化推广全档 — 旧中高档 applyRender(ps_render
+    // 全屏 quad 不透明替换写回: 域外像素写 plain=快照恒等拷贝) + blitDispFrame
+    // (跳帧整屏 CopyResource 铺回) 都是「全屏不透明写回」: 输出正确性完全依赖
+    // 快照/disp 缓存新鲜度, 任何失效路径漏检(视图/内容/档位切换/早退帧)都把
+    // 陈旧画面整屏写回 = 滚轮缩放图片外围嵌套残留(风主三轮复现实证)。架构
+    // 原则: 写域=效果域 — 水波只允许写水面/地面 mask bbox(∩屏), 域外像素
+    // 永不触碰(底图本帧内容恒正确; 域外 plain 写回本就是恒等操作, 区域化视觉
+    // 零差异), 域内最坏陈旧 ≤1 执行帧(8ms)自愈 — 陈旧写回破坏半径从整屏收敛
+    // 到水域 bbox, 与快照协议/缓存失效彻底解耦。
+    // lowFxRegion=水面优先/地面 mask bbox→屏(无 mask 返回 false=整幅回退,
+    // 仅 shouldRun 门控瞬时翻转的过渡帧可达)。
     int lowReg[4];
-    const bool lowRegOk = s_lowMode && lowFxRegion(lowReg);
+    const bool lowRegOk = lowFxRegion(lowReg);
     const int* capBox = nullptr;
     D3D11_RECT lowSc;
     const D3D11_RECT* scPtr = nullptr;
