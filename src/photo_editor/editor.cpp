@@ -34,6 +34,7 @@
 #include "../platform_time.h"
 #include "../settings_ui.h"
 #include "../texture_cache.h"
+#include "../dx11_context.h"   // (#3025) dx11HoldFrameInvalidate: 退出编辑失效旧hold帧
 #include "../softbody_render.h"
 #include "../video_control_panel.h"
 #include "../music_control_panel.h"
@@ -6552,6 +6553,12 @@ void exitEditor() {
         // 缝: 交接 FB(#2834) 逐帧覆盖看图画面直至新纹理就绪, 无黑屏间隙。
         // showImage 走正常异步 quick 解码管线(enqueueQuickDecode), 参数应用
         // 时序不变(isEditorActive()=false 在本函数已置)。
+        // (#3025) 失效 hold 铺底帧: 编辑期不抓 hold(主循环门控 !isEditorActive),
+        // 现存 hold=进入编辑前的旧看图画面。退出后交接FB放弃(超6帧/尺寸不符/
+        // 无场景FB)时走 hold 铺底会把屏幕跳回"编辑前画面"再跳新画面(闪旧图)。
+        // 失效后未就绪帧跳 Present=屏幕保持编辑器最后画面, 新纹理就绪后首帧
+        // 直接上屏 = 无缝; hold 在新画面首帧渲染后按主循环门控自动重建。
+        dx11HoldFrameInvalidate();
         invalidateTexture(ctx.sourceImagePath);
         // (#3002风主令) 多页 .fcc 逐页条目: 纹理缓存与FCP图层缓存按完整 source
         // (含 "#pN" 页键)键入 → 同文档全部页条目都要失效, 否则退出编辑后看图

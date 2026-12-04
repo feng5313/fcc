@@ -1216,6 +1216,23 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
     editor::editorPollAsyncOps();
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) { blankDiag("几何未就绪"); return; }
     if (!v.textureId) { blankDiag("底图纹理缺失"); return; }
+    // (#3025) 悬垂纹理门禁 — 退出编辑链 invalidateTexture 已销毁缓存纹理,
+    // showImage cache-miss 分支保留旧句柄+旧几何(解码期间延续画面口径);
+    // 旧口径对"缓存仍存活"的普通切图成立, 对已销毁句柄=GPU采样未定义行为
+    // (DComp 透明合成下透明/垃圾帧)且 outDrawn=true → Present=露桌面闪烁。
+    // softbody mesh 侧 (#2825) 同款门禁早已有, 本主渲染路径漏网。早退→
+    // 本帧无内容: 交接期 drawExitHandoverFB 仍覆盖上屏; 交接失效后未就绪
+    // 帧跳 Present=屏幕保持上一画面(编辑器最后帧), 解码完成新帧直接上屏。
+    // 豁免同 #2825 口径 + displayOverride: 视频/GIF/音乐流式纹理与播放器
+    // 独占纹理(textureIsAnimOwned, 不入 g_textureCache 自管生命周期)不在
+    // 缓存; 插件显示覆盖(音乐封面/PDF页等)纹理由 syncDisplayOverrideToViewer
+    // 推送(dx11CreateTexture 直建不入缓存), 同主循环 skipVideoRender 豁免条件。
+    if (!v.isVideo && !v.isAnimatedGif && !v.isMusic && !v.textureIsAnimOwned &&
+        !plugins().isDisplayOverridden() &&
+        !textureCacheAlive((unsigned int)(intptr_t)v.textureId)) {
+        blankDiag("底图纹理悬垂(缓存已销毁,解码中)");
+        return;
+    }
     // 图片隐藏模式 — 跳过图片/阴影/编辑器图层绘制（覆盖 DX11 与 GL 路径）。
     // 帧缓冲已清为全透明（主循环 dx11Clear(0,0,0,0) / glClear 透明色），
     // ImGui 信息栏等 UI 照常绘制；全屏粒子在独立 overlay 窗口不受影响。
