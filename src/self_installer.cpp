@@ -574,10 +574,9 @@ std::string makeInstaller(const std::string& targetPath,
     if (!s.installerMode) {
         std::vector<std::pair<std::string, fs::path>> disk;
         std::error_code ec;
-        // #2583: libmpv-2.dll 打包进安装程序(不再按需下载) — 已安装布局/
-        // 开发树重打包时收集本机副本; 仅分享程序(extraFiles 非空)保持轻量
-        // 不收集(音乐分享由 share_program 按需 extra 注入, 图片分享不带)。
-        const bool shareMode = extraFiles != nullptr;
+        // #2583: libmpv-2.dll 打包进安装程序(不再按需下载)。(#3023 风主令
+        // #15343) 分享程序一律同带 — 图片分享也可挂背景音乐, 接收方运行/
+        // 安装后都要有解码能力, 不再按 extraFiles(分享模式)排除。
         // 已安装布局判定: 卸载器或安装清单任一存在
         bool installed = fs::exists(exeDir / "uninstall.exe", ec) ||
                          fs::exists(exeDir / "uninstall_manifest.txt", ec);
@@ -593,11 +592,10 @@ std::string makeInstaller(const std::string& targetPath,
             //    既有配置受控合并(用户配置优先, 见 gui.inc extractFccJson)
             fs::path selfExe(wexe);
             fs::path targetP = fcc::utf8ToPath(targetPath);
-            auto isExcludedName = [shareMode](const std::string& name) {
+            auto isExcludedName = [](const std::string& name) {
                 return name == "language.json" ||
                        name == "uninstall_manifest.txt" ||
                        name == ".fcc.json" || name == ".icc.json" ||
-                       (name == "libmpv-2.dll" && shareMode) ||
                        name == "libmpv-2.dll.new" ||     // 下载临时/中断
                        name == "libmpv-2.dll.new.part";  // 残留分块(42MB 级)
             };
@@ -688,14 +686,12 @@ std::string makeInstaller(const std::string& targetPath,
                 }
             }
             // plugins/*.dll (含 libmpv-2.dll — #2583 打包进安装程序;
-            // 分享程序(shareMode)排除, 音乐分享由 extra 注入同条目)
+            // #3023 起分享程序同带, 不再排除)
             fs::path pluginsDir = exeDir / "plugins";
             if (fs::exists(pluginsDir, ec) && fs::is_directory(pluginsDir, ec)) {
                 for (auto& entry : fs::directory_iterator(pluginsDir, ec)) {
                     if (ec) break;
                     if (!entry.is_regular_file(ec)) continue;
-                    std::string fname2 = entry.path().filename().generic_string();
-                    if (fname2 == "libmpv-2.dll" && shareMode) continue;
                     std::string ext = entry.path().extension().string();
                     for (auto& c : ext) c = (char)tolower((unsigned char)c);
                     if (ext != ".dll") continue;
@@ -999,6 +995,43 @@ std::string makeInstaller(const std::string& targetPath,
         for (auto& [name, path] : disk) {
             if (name.empty()) continue;
             items.push_back({name, false, path, 0, 0});
+        }
+    }
+
+    // 2l. (#3023 风主令#15343) plugins/libmpv-2.dll 必带兜底: 上方磁盘收集只在
+    //     "已安装布局 sweep / 开发树白名单"路径命中该 dll; 安装程序版
+    //     (installerMode: 仅透传自身尾部, 不扫磁盘)重打包时若旧包未含 libmpv
+    //     (分享程序等), 产出即整体缺失 → 接收方无视频/音乐解码能力。按
+    //     exe目录plugins → 已安装 %LOCALAPPDATA%\fcc\plugins →
+    //     %TEMP%\fcc_self\plugins 顺序探测本机合法副本补注(下载残留
+    //     .new/.part 由 dllPresentIn 的大小判据天然排除)。
+    {
+        bool has = false;
+        for (const auto& it : items)
+            if (it.name == "plugins/libmpv-2.dll") { has = true; break; }
+        if (!has) {
+            std::vector<fs::path> probes;
+            probes.push_back(exeDir / "plugins");
+            wchar_t appdata[MAX_PATH];
+            DWORD na = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
+            if (na > 0 && na < MAX_PATH)
+                probes.push_back(fs::path(appdata) / L"fcc" / L"plugins");
+            wchar_t wtL[MAX_PATH];
+            DWORD nt = GetTempPathW(MAX_PATH, wtL);
+            if (nt > 0 && nt < MAX_PATH)
+                probes.push_back(fs::path(wtL) / L"fcc_self" / L"plugins");
+            for (const auto& dir : probes) {
+                std::string u = fcc::pathToUtf8(dir);
+                if (!mpvfetch::dllPresentIn(u)) continue;
+                items.push_back(
+                    {"plugins/libmpv-2.dll", false, dir / L"libmpv-2.dll", 0, 0});
+                std::error_code ecL;
+                dbgPrint("[selfinst] 打包补注 libmpv-2.dll: %s (%.1fMB)\n",
+                         u.c_str(),
+                         (double)fs::file_size(dir / L"libmpv-2.dll", ecL) /
+                             1048576.0);
+                break;
+            }
         }
     }
 

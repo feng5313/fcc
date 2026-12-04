@@ -486,42 +486,11 @@ static void makeWorker(ShareInputs in) {
                      in.coverPath.c_str());
         }
     }
-    // (#风主令) 音乐分享: 本机必已有 libmpv-2.dll(能播放音乐) — 打进
-    // 分享程序尾部(条目名 plugins/libmpv-2.dll: 运行期 hookPluginsDir
-    // 提取即用, 点"安装"亦直接装好, 接收方零下载)。
-    if (in.type == "music") {
-        std::string libmpvPath;
-        auto probeDir = [&libmpvPath](const fs::path& dir) {
-            if (!libmpvPath.empty()) return;
-            std::string u = fcc::pathToUtf8(dir);
-            if (mpvfetch::dllPresentIn(u)) libmpvPath = u + "/libmpv-2.dll";
-        };
-        {
-            wchar_t wt[MAX_PATH];
-            DWORD tn = GetTempPathW(MAX_PATH, wt);
-            if (tn > 0 && tn < MAX_PATH)
-                probeDir(fs::path(wt) / L"fcc_self" / L"plugins");
-        }
-        {
-            wchar_t wexe[MAX_PATH * 4] = {};
-            DWORD en = GetModuleFileNameW(nullptr, wexe, MAX_PATH * 4);
-            if (en > 0 && en < MAX_PATH * 4)
-                probeDir(fs::path(wexe).parent_path() / L"plugins");
-        }
-        if (!libmpvPath.empty()) {
-            std::vector<uint8_t> libmpv;
-            if (readAllBytes(libmpvPath, libmpv)) {
-                dbgPrint("[share] 打包本机 libmpv: %s (%.1fMB)\n",
-                         libmpvPath.c_str(), libmpv.size() / 1048576.0);
-                extra.emplace_back("plugins/libmpv-2.dll", std::move(libmpv));
-            } else {
-                dbgPrint("[share] libmpv 读取失败, 接收方将按需下载\n");
-            }
-        } else {
-            // 异常态(非播放中制作等): 接收方运行时按需下载(自动重启恢复)
-            dbgPrint("[share] 本机 libmpv 未找到, 接收方将按需下载\n");
-        }
-    }
+    // (#3023 风主令#15343) libmpv-2.dll 由 makeInstaller 统一打包进尾部条目
+    // plugins/libmpv-2.dll(安装程序版/分享程序一律携带, 本机副本: exe目录
+    // plugins → 已安装目录 → %TEMP%\fcc_self\plugins)。音乐分享与挂 bgm 的
+    // 图片分享接收方都零下载; 本机确无副本时仍由运行期 startupDetect→
+    // startLibmpvFetch 按需下载兜底。
     // (#11331风主令) 音乐封面特效 sidecar 全打包: 音乐模式特效按 overlay
     // key 独立落盘 {dir}/.fcc_cache/{fname}.fcc.json — 内嵌封面(音乐名#标签,
     // 多封面逐个)、目录封面(封面文件名)、默认图(#fcc.jpg)。条目名
