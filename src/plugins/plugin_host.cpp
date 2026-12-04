@@ -4470,18 +4470,6 @@ const FccFileFormatPluginFuncs* PluginHost::findFileFormatPlugin(const char* ext
     return m_fileFormatFuncs.get();
 }
 
-// ---- v47: 通用编辑提供者协议 ----
-// 版本安全的 v47 字段访问: 精确插件(p.api->funcs, version>=47 判定);
-// 不回退到拷贝缓存(旧版截断拷贝后新字段恒 null)
-static const FccFileFormatPluginFuncs* v47FileFormatFuncs(
-    const std::vector<LoadedPlugin>& plugins) {
-    for (const auto& p : plugins) {
-        if (p.api && p.category == FCC_CAT_FILE_FORMAT && p.api->version >= 47)
-            return static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
-    }
-    return nullptr;
-}
-
 char* PluginHost::makeEditProjectForPath(const char* path) {
     if (!path || !*path) return nullptr;
     const char* dot = strrchr(path, '.');
@@ -4501,7 +4489,10 @@ char* PluginHost::makeEditProjectForPath(const char* path) {
                 ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
         }
     }
-    if (!ff) ff = v47FileFormatFuncs(m_plugins);
+    // (#3026) 未登记扩展名(宿主原生 .fcc/.ora 等)不兜底调插件: 首个 v47 文件
+    // 格式插件会按 stem 撞名命中自己的 .fcc_cache 派生缓存, 把用户打开的原生
+    // 工程顶替成旧缓存(其编辑源 PDF 可能已删 → 保存写回必失败)。契约: 插件
+    // 注册格式经登记表分发, 未登记 = 原生格式 → null 走宿主原路径。
     if (!ff || !ff->make_edit_project) return nullptr;
     // 原始 path(含 #pN)传给插件 — 插件自行解析页号
     // 注意: 插件返回静态/线程局部缓冲, 本函数立即 strdup 拷贝(锁外无竞态窗口
@@ -4532,7 +4523,7 @@ bool PluginHost::saveBackToSource(const char* srcPath, const char* projPath) {
                 ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
         }
     }
-    if (!ff) ff = v47FileFormatFuncs(m_plugins);
+    // (#3026) 同 makeEditProjectForPath: 未登记扩展名不兜底(找不到=不支持)
     if (!ff || !ff->save_back_to_source) return false;
     int ok = ff->save_back_to_source(srcPath, projPath);
     dbgPrint("[Plugin] 写回源文件 %s: %s\n", srcPath, ok ? "成功" : "失败");
@@ -4594,7 +4585,7 @@ int PluginHost::getPageCountForPath(const char* path) {
                 ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
         }
     }
-    if (!ff) ff = v47FileFormatFuncs(m_plugins);
+    // (#3026) 未登记扩展名不兜底(找不到=不支持)
     if (!ff || !ff->page_count) return 0;
     // 传给插件的路径剥掉 #pN 后缀(物理文件路径, 含扩展名)
     std::string realPath(path);
@@ -4626,7 +4617,7 @@ bool PluginHost::extractPageForPath(const char* path, int pageIndex,
                 ff = static_cast<const FccFileFormatPluginFuncs*>(p.api->funcs);
         }
     }
-    if (!ff) ff = v47FileFormatFuncs(m_plugins);
+    // (#3026) 未登记扩展名不兜底(找不到=不支持)
     if (!ff || !ff->extract_page) return false;
     std::string realPath(path);
     auto hashPos = realPath.find("#p");

@@ -5772,9 +5772,20 @@ static const std::string& editorDocPath(){
     return !ctx.pdfEditSource.empty() ? ctx.pdfEditSource : ctx.sourceImagePath;
 }
 
-// 另存对话框首选文件类型(需求#15149): 文档自身格式为**插件可写回源格式**(PDF 等)
-// 时以其为默认类型 — 原生格式仍默认 FCC(保持既有"多层无损"语义不变)。
+// 另存对话框首选文件类型(需求#15149): ①(#15353)用户打开的 .fcc 工程文件(非
+// 插件 .fcc_cache 会话缓存) → 默认 FCC(工程即用户工作对象, 写回插件源格式需
+// 在对话框显式另选); ②纯插件源编辑会话(PDF 转换产出的 .fcc_cache 工程) →
+// 以编辑源格式(PDF 等)为默认 — 保存即写回原源文档。原生格式仍默认 FCC
+// (保持既有"多层无损"语义不变)。
 static std::string editorSavePreferredExt(){
+    auto& ctx = editorCtx();
+    // ①工程文件本身在用户路径(非插件缓存目录) → 工程即保存对象
+    const std::string& proj = ctx.sourceImagePath;
+    if (proj.size() >= 5 &&
+        _stricmp(proj.c_str() + proj.size() - 4, ".fcc") == 0 &&
+        proj.find("/.fcc_cache/") == std::string::npos &&
+        proj.find("\\.fcc_cache\\") == std::string::npos)
+        return "fcc";
     const std::string& doc = editorDocPath();
     auto dot = doc.find_last_of('.');
     auto slash = doc.find_last_of("/\\");
