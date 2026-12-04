@@ -2,6 +2,7 @@
 // fcc — Windows 平台层实现
 // ============================================================================
 #include "platform_win32.h"
+#include "input_core.h"  // (#3049) 统一事件系统: 鼠标键电平单一真值(忙碌判定同源)
 
 #ifdef _WIN32
 
@@ -22,6 +23,7 @@ namespace editor { bool isEditorActive(); }
 #include "music_control_panel.h"
 #include "video_control_panel.h"
 #include "warp_boot.h"   // (#2345) WARP先行期Rgn保持(大图挂pending防裁条闪烁)
+#include "fcp_password_ui.h"  // (#3036) pwdDialogActive: 锁定态密码框期窗口区域提交
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -622,16 +624,22 @@ void updateWindowHitRegion() {
     // 无WARP先行, #2345 的 warpboot 守卫不覆盖 → 曾裸奔。未就绪期窗口尚无
     // 可见内容, 区域裁剪无视觉意义; dimsLoaded=true 后首个含图区域一次性
     // 应用, 无缝。
-    if (!g_viewer.dimsLoaded)
+    // (#3036风主令#15432) 密码框显示中必须继续提交: 锁定态(加密档未解锁,
+    // 无图 dimsLoaded=false)早退 → 窗口区域恒为初始全屏 = 整屏截获鼠标,
+    // 用户无法点击其他应用("密码框独占被困")。密码框rect经下方"所有可见
+    // ImGui窗口并入hitRgn"自动收集, 区域外穿透桌面/下层窗口。图片区域段
+    // 自带 dimsLoaded 守卫, 无图时安全跳过。
+    if (!g_viewer.dimsLoaded && !fcpui::pwdDialogActive())
         return;
 
     // 鼠标手势进行中(任一键按住): 阴影带保持交互语义(曲线点拖拽/绘制可跨带),
     // 并冻结穿透开关 — 见函数末尾"阴影带鼠标穿透开关"
-    bool btnHeld = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
-                   (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0 ||
-                   (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0 ||
-                   (GetAsyncKeyState(VK_XBUTTON1) & 0x8000) != 0 ||
-                   (GetAsyncKeyState(VK_XBUTTON2) & 0x8000) != 0;
+    // (#3049) 统一事件系统电平(消息驱动真值+对账兜底), 与宿主拖拽判定同源
+    bool btnHeld = inputcore::mouseDown(VK_LBUTTON) ||
+                   inputcore::mouseDown(VK_RBUTTON) ||
+                   inputcore::mouseDown(VK_MBUTTON) ||
+                   inputcore::mouseDown(VK_XBUTTON1) ||
+                   inputcore::mouseDown(VK_XBUTTON2);
 
     HRGN hitRgn = CreateRectRgn(0, 0, 0, 0);
 

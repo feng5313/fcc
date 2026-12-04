@@ -1,9 +1,10 @@
 // ============================================================================
 // fcp_password_ui.cpp — (#3038) 共享密码框实现
-// (#3036风主令) 正常模式弹出: 独立浮动窗替代 BeginPopupModal 全屏模态Dim
-// (看图窗口全屏覆盖, 模态Dim="整屏变灰独占"体验恶劣; Esc 关后无内容帧
-// 挂起吞输入)。独立窗+fcc媒体面板风格(mp系色); 取消(Esc/按钮)置一次性
-// cancelled 标志, renderer 据此进入锁定档提示层(点击重开, 不自动重弹)。
+// (#3036风主令#15432/#15434) 项目窗口惯例: 标准标题栏(可拖动+X关闭),
+// 同 settings/hotreload_error 等既有窗口。X/Esc/取消按钮 = cancelled
+// (一次性标志, renderer 收割: 看图与编辑载入 gate 型=退出程序, 保存
+// 校验型=仅弃本次保存)。锁定态窗口区域(platform_win32 updateWindowHitRegion)
+// 裁剪到密码框矩形, 区域外鼠标穿透桌面 — 不独占。
 // OK点击=同步派生校验(Argon2id ~0.2-0.5s一次UI顿, 与打开大文件同量级);
 // 失败保留显示错误供重试。
 // ============================================================================
@@ -94,7 +95,10 @@ bool renderPwdDialog() {
     bool harvested = false;
     bool cancelled = false;
 
-    // ---- 正常模式弹出(#3036风主令): 独立浮动窗, 无全屏Dim ----
+    // ---- 正常模式弹出(#3036风主令#15432/#15434): 项目窗口惯例 ----
+    // 标准标题栏(可拖动移动 + X关闭按钮, 同 settings/hotreload_error 等
+    // 全部既有窗口; 旧版自作主张 NoTitleBar+NoMove = 不可拖不可关"独占")。
+    // X = 取消(Esc/取消按钮同语义)。宽度固定/高度自适应内容。
     const float winW = std::clamp(ImGui::GetIO().DisplaySize.x * 0.26f,
                                   uiPx(340.0f), uiPx(520.0f));
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
@@ -103,6 +107,7 @@ bool renderPwdDialog() {
     if (s.wantFocus) ImGui::SetNextWindowFocus();                        // 打开即焦点(密码输入)
 
     // fcc媒体面板风格(mp系色): 深底/圆角/细边/按钮配色与全程序一致
+    // (标题栏同色融入面板, 无异色标题条)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, uiPx(9.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(uiPx(18.0f), uiPx(15.0f)));
@@ -110,6 +115,9 @@ bool renderPwdDialog() {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(uiPx(10.0f), uiPx(8.0f)));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(uiPx(8.0f), uiPx(8.0f)));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(mpPopupBg(244)));
+    ImGui::PushStyleColor(ImGuiCol_TitleBg, ImGui::ColorConvertU32ToFloat4(mpPopupBg(244)));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImGui::ColorConvertU32ToFloat4(mpPopupBg(244)));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, ImGui::ColorConvertU32ToFloat4(mpPopupBg(244)));
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(mpPopupBorder(230)));
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(mpText(242)));
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImGui::ColorConvertU32ToFloat4(mpTextDim2(238)));
@@ -121,14 +129,17 @@ bool renderPwdDialog() {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertU32ToFloat4(mpBtnHovered(238)));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(mpBtnActive(238)));
 
-    ImGuiWindowFlags wf = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
-                          ImGuiWindowFlags_NoMove;
-    ImGui::Begin("##fcc_pwd_win", nullptr, wf);
+    bool open = true;   // 标题栏X按钮(点X=open=false=取消)
+    ImGuiWindowFlags wf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                          ImGuiWindowFlags_NoSavedSettings;
+    if (!ImGui::Begin(_(s.titleKey.c_str()), &open, wf)) {
+        ImGui::End();
+        ImGui::PopStyleColor(14);
+        ImGui::PopStyleVar(6);
+        return false;
+    }
 
-    // 标题(强调色) + 目标文件名
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(mpTextHi(255)), "%s",
-                       _(s.titleKey.c_str()));
+    // 目标文件名(标题栏=动作名, 体内=目标文件上下文)
     {
         const char* p = s.path.c_str();
         const char* base = p;
@@ -191,10 +202,11 @@ bool renderPwdDialog() {
                                   ImVec2(bw, uiPx(34.0f)));
         if (cancelClicked) cancelled = true;
 
-        // Esc = 取消(正常窗口语义; 窗口持有焦点时。InputText 消费 Esc 亦关 —
+        // Esc = 取消(全局, #15432根修: 旧版要求本窗持有焦点, 用户点弹框外
+        // 后焦点转移 Esc 即失效="无法关闭"。密码框为本程序锁定期唯一
+        // 活动输入, Esc 归它, 无焦点依赖。InputText 消费 Esc 亦关 —
         // 还原值无意义, 用户意图即退出)
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
-            ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             cancelled = true;
 
         if (okClicked || enterSubmit) {
@@ -223,12 +235,12 @@ bool renderPwdDialog() {
     }
 
     ImGui::End();
-    ImGui::PopStyleColor(11);
+    ImGui::PopStyleColor(14);
     ImGui::PopStyleVar(6);
 
     if (harvested) closePwdDialog();
-    if (cancelled) {
-        s.cancelled = true;   // renderer 提示层消费(一次性)
+    if (cancelled || !open) {   // open=false: 标题栏X(同取消语义)
+        s.cancelled = true;     // renderer 收割(一次性): 退出程序/弃保存
         closePwdDialog();
     }
     return harvested;
