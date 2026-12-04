@@ -63,7 +63,12 @@
 //    directory depth works; repository root or a fixed release folder is
 //    recommended). The installer extracts ALL *.dll inside the zip and
 //    flattens file names into the host plugins/ directory — a
-//    source-only repository without a DLL cannot be installed.
+//    source-only repository without a DLL cannot be installed. NOTE: the
+//    build output directory (e.g. build/plugins/, git-ignored) is NOT
+//    what users download — rebuilding alone does not update the
+//    distributable! The build script must copy the fresh DLL over the
+//    committed release copy, then commit + push to publish (see
+//    fcc-plugin-pdf build.bat, which auto-copies to the repository root).
 // 4. Name the plugin starting with "fcc_" (e.g. fcc_pdf_plugin.dll):
 //    the host only loads fcc_*.dll under plugins/ (libmpv-2.dll
 //    excluded); a DLL without the fcc_ prefix lands on disk but is
