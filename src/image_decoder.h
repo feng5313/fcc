@@ -122,7 +122,9 @@ PixelData decodeFile(const std::string& path);
 /// 带可选最大尺寸限制的解码（对大图进行降采样）
 /// fcpEffects: .fcc/.ora 图层调光调色/滤镜/美颜(fcc_adjust)是否在CPU合成时起效 —
 /// 看图侧走 GPU 逐层起效(#2746)故传 false；缩略图/封面等无GPU产出最终画面传 true(#2790)
-PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEffects = false);
+/// fcpGen: (#3045④) >0时fcp解析逐层检查代数, 落代即中止(调用方丢弃结果)
+PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEffects = false,
+                                uint64_t fcpGen = 0);
 
 /// 从内存字节解码图像（线程安全，无 GL 调用）
 /// 优先级: FCP 容器 → libwebp → stb_image → WIC(系统编解码器) → RAW(LibRaw)

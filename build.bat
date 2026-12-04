@@ -213,6 +213,9 @@ for /f "usebackq delims=" %%i in (`where git 2^>nul`) do (
 )
 if defined PERL_BIN (
     echo === Adding Git perl to PATH: %PERL_BIN% ===
+    rem (#3045) 快照摘perl前PATH: usr\bin含GNU coreutils link.exe, 会遮蔽MSVC link
+    rem (LuaJIT msvcbuild必用link, 见下方LuaJIT构建段)
+    set "PATH_NO_PERL=%PATH%"
     set "PATH=%PERL_BIN%;%PATH%"
 ) else (
     where perl >nul 2>nul
@@ -242,24 +245,39 @@ if errorlevel 1 exit /b 1
 
 
 rem === Build LuaJIT static library (if not already built) ===
-if not exist "3rd\luajit\src\lua51.lib" (
-    echo === Building LuaJIT static library ===
-    if not exist "3rd\luajit\src\msvcbuild.bat" (
-        echo ERROR: LuaJIT submodule not initialized
-        exit /b 1
-    )
-    pushd 3rd\luajit\src
-    call msvcbuild.bat static
-    if errorlevel 1 (
-        echo ERROR: LuaJIT build failed
-        popd
-        exit /b 1
-    )
-    popd
-    echo OK: LuaJIT built
-) else (
+if exist "3rd\luajit\src\lua51.lib" (
     echo OK: LuaJIT already built
+    goto :luajit_done
 )
+echo === Building LuaJIT static library ===
+if not exist "3rd\luajit\src\msvcbuild.bat" (
+    echo ERROR: LuaJIT submodule not initialized
+    exit /b 1
+)
+rem (#3045) 修复: 前面Git-perl把usr\bin前置PATH, 其中GNU coreutils link.exe
+rem 遮蔽MSVC link → LuaJIT msvcbuild的"link /out:..."解析到GNU link报extra
+rem operand → 首次构建必败(主工作区lua51.lib已存在跳过本段故未暴露)。
+rem 构建期间临时摘除perl目录(恢复PATH_NO_PERL快照), 结束(含失败路径)后原样恢复。
+rem 注意: 本段用goto标签流不用括号块 — 块内set的同名变量按parse期展开会拿到空值。
+if defined PATH_NO_PERL (
+    set "PATH_SAVED_LJ=%PATH%"
+    set "PATH=%PATH_NO_PERL%"
+)
+pushd 3rd\luajit\src
+call msvcbuild.bat static
+if errorlevel 1 goto :luajit_fail
+popd
+if defined PATH_SAVED_LJ set "PATH=%PATH_SAVED_LJ%"
+set "PATH_SAVED_LJ="
+echo OK: LuaJIT built
+goto :luajit_done
+:luajit_fail
+echo ERROR: LuaJIT build failed
+popd
+if defined PATH_SAVED_LJ set "PATH=%PATH_SAVED_LJ%"
+set "PATH_SAVED_LJ="
+exit /b 1
+:luajit_done
 
 rem === #2133: DLSS plugin opt-in (default OFF: not built, not packaged) ===
 rem Set FCC_DLSS=1 before running build.bat to build fcc_dlss_plugin.dll.

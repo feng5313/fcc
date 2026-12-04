@@ -29,6 +29,8 @@
 
 // zip_reader — 最小ZIP读取 (OpenRaster .ora 格式)
 #include "zip_reader.h"
+#include "mmap_file.h"  // (#3045) .fcc mmap零拷贝读取
+#include <chrono>       // (#3045) 缩略图秒开路径计时
 
 namespace fs = std::filesystem;
 
@@ -2153,8 +2155,10 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
 
 // ============================================================================
 // decodeFileDownsampled — 带尺寸上限的解码
+// fcpGen: (#3045④) >0时fcp解析逐层检查代数, 落代即中止(调用方丢弃结果)
 // ============================================================================
-PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEffects) {
+PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEffects,
+                                uint64_t fcpGen) {
     PixelData result;
 
     // 内嵌图片由 loadTextureSync 直接从内存处理，不走文件解码
@@ -2257,15 +2261,29 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
     // OpenRaster (.ora): ZIP包, 提取 mergedimage.png 解码
     // fcc自身保存的ora不含mergedimage.png(省空间), 需从stack.xml合成图层
     if (ext == ".ora" || ext == ".fcc") {
-        auto fdata_ora = readFileBytes(physPath);
-        if (fdata_ora.empty()) return result;
+        // (#3045④) mmap零拷贝优先: 数百MB大档条目按需换页(部分条目I/O,
+        // pageFilter跳页不触盘), 失败回退 readFileBytes 全量读入
+        MappedFile fdataMap;
+        std::vector<uint8_t> fdata_fallback;
+        const uint8_t* fdata_ptr = nullptr;
+        size_t fdata_size = 0;
+        if (fdataMap.open(physPath) && fdataMap.ok() && fdataMap.size() > 0) {
+            fdata_ptr = fdataMap.data();
+            fdata_size = fdataMap.size();
+        } else {
+            fdata_fallback = readFileBytes(physPath);
+            if (fdata_fallback.empty()) return result;
+            fdata_ptr = fdata_fallback.data();
+            fdata_size = fdata_fallback.size();
+        }
         // FCP 格式: mimetype=image/x-fcp, 图层为webp/png, 走专用合成器
         // (静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
         if (ext == ".fcc") {
             fcp::FcpDocument doc;
             // (#3002) page>=0 = 逐页条目 → 只解析该页+公共层
-            if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true, false, page,
-                               physPath)) {   // (#3038) 加密条目按会话路径解密
+            if (fcp::parseFcp(fdata_ptr, fdata_size, doc, true, false, page,
+                                physPath,      // (#3038) 加密条目按会话路径解密
+                                fcpGen)) {     // (#3045④) 落代中止(视图切换)
                 std::vector<uint8_t> composited;
                 // fcpEffects: 缩略图/封面等无GPU产出需CPU效果链起效(#2790);
                 // 看图侧=false(原始像素, GPU逐层起效 #2746)
@@ -2280,12 +2298,17 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                 }
             }
             // fcp是fcc自有格式, 专用解析失败=文件损坏(如层数据无效),
-            // 直接失败(loadFailed跳过) — 不走下方ora兼容容错:
+            // (#3045④) 落代中止(视图切换)≠损坏: 静默退出, 不刷损坏日志
+            if (fcpGen != 0 && fcpGen < fcp::fcpParseGenCurrent()) {
+                dbgPrint("[解码] (#3045) fcp解析中止(已切走): %s\n", path.c_str());
+                return result;
+            }
+            // .fcc 损坏 = 格式错误: 直接失败(loadFailed跳过), 不走下方ora容错 —
             // 宽松ora合成器会产出1x1空画布"成功"→用户看到"切换不显示"
             dbgPrint("[解码] fcp文件损坏, 解码失败: %s\n", path.c_str());
             return result;
         }
-        auto entries = zipReadEntries(fdata_ora.data(), fdata_ora.size());
+        auto entries = zipReadEntries(fdata_ptr, fdata_size);
         // 注: FCP 走上方专用解析器, 不会到这; ora 无 mergedimage.png 时合成图层
         int idx = zipFindFile(entries, "mergedimage.png");
         if (idx < 0) { // 尝试带路径前缀
@@ -2295,7 +2318,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
         }
         if (idx >= 0) {
             // 有mergedimage.png, 直接解码
-            auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[idx]);
+            auto pngBuf = zipExtractFile(fdata_ptr, fdata_size, entries[idx]);
             if (!pngBuf.empty()) {
                 int w2 = 0, h2 = 0, ch2 = 0;
                 unsigned char* rgba = stbi_load_from_memory(pngBuf.data(), (int)pngBuf.size(), &w2, &h2, &ch2, 4);
@@ -2314,7 +2337,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
         // 手工合成器不读这些属性 → 缩略图缺调光调色/滤镜/美颜(与.fcc同缺陷)
         if (fcpEffects) {
             fcp::FcpDocument oraDoc;
-            if (fcp::parseOraOrFcp(fdata_ora.data(), fdata_ora.size(), oraDoc,
+            if (fcp::parseOraOrFcp(fdata_ptr, fdata_size, oraDoc,
                                     physPath)) {   // (#3038) 加密条目按会话路径解密
                 std::vector<uint8_t> oraComp;
                 if (fcp::compositeFcp(oraDoc, oraComp, true)) {
@@ -2330,7 +2353,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
         // 没有mergedimage.png, 从stack.xml解析图层并合成
         int sIdx = zipFindFile(entries, "stack.xml");
         if (sIdx >= 0) {
-            auto xmlData = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[sIdx]);
+            auto xmlData = zipExtractFile(fdata_ptr, fdata_size, entries[sIdx]);
             std::string stackXml(xmlData.begin(), xmlData.end());
             // 解析画布尺寸
             int canvasW = 0, canvasH = 0;
@@ -2393,7 +2416,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                     if (!info.src.empty()) {
                         int fi2 = zipFindFile(entries, info.src);
                         if (fi2 >= 0) {
-                            auto pngBuf2 = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[fi2]);
+                            auto pngBuf2 = zipExtractFile(fdata_ptr, fdata_size, entries[fi2]);
                             if (!pngBuf2.empty())
                                 stbi_info_from_memory(pngBuf2.data(), (int)pngBuf2.size(), &info.lw, &info.lh, nullptr);
                         }
@@ -2422,7 +2445,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                     if (info.isMask) continue;   // (#2734语义纠正) 蒙版层不参与输出像素
                     int fi = zipFindFile(entries, info.src);
                     if (fi < 0) continue;
-                    auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[fi]);
+                    auto pngBuf = zipExtractFile(fdata_ptr, fdata_size, entries[fi]);
                     if (pngBuf.empty()) continue;
                     int lw = 0, lh = 0;
                     std::vector<uint8_t> rgbaVec;
@@ -2765,6 +2788,37 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
         dbgPrint("[解码] WIC DCT失败, 回退stb box-filter maxDim=%d (%s)\n", maxDim, path.c_str());
     }
 #endif
+
+    // (#3045①大图秒开) .fcc: 容器缩略图条目文件级定点直读(尾窗EOCD+中央目录+
+    // STORED偏移直读, 零全档读入/零图层解码=毫秒级)。origW/H=画布尺寸 →
+    // 主循环据 downsampled 排队后台全量解码无缝替换(enqueueHiResUpgrade,
+    // 现有渐进框架)。失败(无缩略图/加密锁定/请求页≠stack序首个页组)回退
+    // 下方全量路径。⑥与.fcc_cache/{name}.jpg盘缓存(shellext/thumb_gen专用,
+    // 看图显示不读)零交集无冲突。
+    // 页键#pN先拆分: "x.fcc#p0"整体extension=".fcc#p0"不判为fcc, 须按真实路径判;
+    // 首页(=stack序首个页组)命中缩略图, 其余页回退pageFilter全量解码。
+    std::string physPathFcc;
+    int pageFcc = -1;
+    splitSourcePageKey(path, physPathFcc, pageFcc);
+    std::string extReal = utf8ToPath(physPathFcc).extension().string();
+    std::transform(extReal.begin(), extReal.end(), extReal.begin(), ::tolower);
+    if (extReal == ".fcc") {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0, cw = 0, chh = 0;
+        auto t0 = std::chrono::steady_clock::now();
+        if (fcp::loadFcpThumbnailQuick(physPathFcc, rgba, w, h, cw, chh, pageFcc, physPathFcc)) {
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            dbgPrint("[解码] (#3045) fcp缩略图秒开: %s (%dx%d←画布%dx%d) 耗时%lldms\n",
+                     path.c_str(), w, h, cw, chh, (long long)ms);
+            PixelData r;
+            r.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
+            r.w = w; r.h = h;
+            r.origW = cw; r.origH = chh;
+            r.downsampled = true;  // 容器缩略图恒为降采样预览, 全量替换待后台
+            return r;
+        }
+    }
 
     // 其它格式 (PNG/WebP/TIFF/BMP/SVG/ICO/PCX/GIF): stb_image 完整解码 → box-filter
     return decodeFileDownsampled(path, maxDim);

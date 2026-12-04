@@ -242,12 +242,39 @@ struct FcpDocument {
 //   FCE条目按锁定处理)。全加密文件无密钥→整体解析失败(调用方据此弹密码)。
 bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
               bool onlyFirstAnimFrame = false, bool keepImageNative = false,
-              int pageFilter = -1, const std::string& keyPath = std::string());
+              int pageFilter = -1, const std::string& keyPath = std::string(),
+              uint64_t gen = 0);  // (#3045④) 解析代数: >0时逐层检查, 落代中止
 
 // 从文件解析 FCP (onlyFirstAnimFrame/keepImageNative/pageFilter 语义同 parseFcp)
+// (#3045④) mmap 零拷贝优先(条目按需换页=部分条目I/O), 回退 readFileBytes
 bool loadFcp(const std::string& path, FcpDocument& outDoc,
              bool onlyFirstAnimFrame = false, bool keepImageNative = false,
              int pageFilter = -1);
+
+// ============================================================================
+// (#3045) 渐进式读取 — 大图/动画/多页面数据渐进读取最大化出图速度
+// 首帧链路: 容器缩略图条目定点直读(毫秒级) → 后台全量解码无缝替换;
+// 缩略图画面 = compositeFcp 静态口径(首帧组+stack序首个页组+公共层)。
+// ============================================================================
+// ①大图秒开: 文件级定点读(EOCD+中央目录+条目偏移直读), 零全档读入+零图层
+// 解码。pageFilter<0=无页键(单页/动画档=缩略图整幅画面); pageFilter>=0 仅当
+// =stack序首个页组页号才命中, 否则 false(回退全量路径, 避免显示错页)。
+// ⑤加密档: 条目经 crypto::plainEntryBytes(keyPath) 解密, 无会话密钥→false
+// 回退(锁定态显示语义不变, 不绕过保护)。
+// ⑥.fcc_cache/{name}.jpg 为 shellext/缩略图盘缓存(viewer显示不读),
+// 本接口零交集零冲突。
+// outCanvasW/H=stack.xml画布尺寸(看图quick路径设origW/H→触发后台升级替换)
+bool loadFcpThumbnailQuick(const std::string& path,
+                           std::vector<uint8_t>& outRGBA,
+                           int& outW, int& outH,
+                           int& outCanvasW, int& outCanvasH,
+                           int pageFilter = -1,
+                           const std::string& keyPath = std::string());
+
+// ④中断恢复: 视图切换时 bump 解析代数; parseFcp 携带 gen(0=不检查, 默认),
+// 逐层解码前检查落代 → 提前中止返回 false(不产生半档), 需要时调用方重启解析
+uint64_t fcpParseGenBump();
+uint64_t fcpParseGenCurrent();
 
 // ============================================================================
 // (#3002风主令) 多页 .fcc 看图导航 — 轻量页结构查询(与插件多页格式同机制)
