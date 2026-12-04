@@ -6311,6 +6311,7 @@ AnimSetPanelDbg getAnimSetPanelDbg(){ return s_animSetDbg; }
 
 static void renderSvgAnimTimeline(EditorContext& ctx) {
     s_svgAnimDbg = SvgAnimPanelDbg{};   // 每帧重置(未渲染=零值)
+    if (ctx.svgAnimFrames) return;      // (#3054 S3) 轨道已物化为帧图层→面板不再出现
     Layer* l = ctx.activeLayer();
     bool svgLayer = l && l->isVectorLayer && !l->curveStyles.empty();
     if (svgLayer) {

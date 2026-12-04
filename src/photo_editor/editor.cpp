@@ -385,6 +385,7 @@ void EditorContext::clearLayersForDocument() {
     svgAnimTime = 0;
     svgAnimPlaying = false;
     svgAnimSel = -1;
+    svgAnimFrames = false;   // (#3054 S3) 帧物化标志随文档复位
 }
 
 bool EditorContext::isLayerSelected(int idx) const {
@@ -5447,6 +5448,166 @@ static uint64_t svgStackSignature(EditorContext& ctx) {
 }
 
 // ============================================================================
+// (#3054 S3) SVG SMIL/CSS 动画轨道 → 帧图层转换(导入时一次性物化) —
+// "编辑SVG时, 自动创建帧图层, 子图层包含SVG所有矢量图和文本图层。一个帧图层
+// 对应一个关键帧"(#3051 第3步):
+//   a. 采样时刻 = 各有效轨道 keyTimes→绝对秒(begin+t*dur 单周期)并集+0, 去重;
+//      ≥2 时刻才转换, 否则保持 legacy 轨道模式(动态求值显示)。
+//   b. 逐时刻物化: svgAnimApplyToVectorData(编辑/看图唯一实现, 样式覆盖经
+//      applyOverridesToStyle alpha 链除权乘算 + transform 锚点画布px域仿射 +
+//      边线宽随缩放) — 求值输入 perCurve/base 与 ensureSvgAnimVectorDisplay
+//      逐行同口径(含 srcXml 同源拆分对回溯), 每帧从原始基态求值(不叠加)。
+//   c. 帧组: 帧0=原矢量层(就地物化 t_0, 层身份保持); 帧k≥1=深拷贝+新histId+
+//      inheritId=帧k-1层histId(S1 继承链: 改继承子图层→未修改层跟随=关键帧联动
+//      自动变化); frameDelay=时刻差(末帧=1/animFps 缺省)。文本/image/裁剪蒙版层
+//      保持公共层(frame=-1)不动。
+//   d~f. animMode 接管+帧0独显; svgAnims 清空(legacy 求值分支失效, S2 帧模式
+//      时钟接管播放); svgSourceSig 按转换后新栈重算(未编辑基线: 保存 SVG 仍走
+//      svgSourceRaw 字节级直出旁路, 未编辑往返原文自带 SMIL→重载再转换)。
+// 失败(无矢量层/无有效时刻/无轨道命中曲线)→保留 legacy 轨道模式不转换。
+// ============================================================================
+static bool svgAnimToFrameLayers(EditorContext& ctx) {
+    if (ctx.svgSourceRaw.empty() || ctx.svgAnims.empty()) return false;
+    // SVG 来源矢量曲线层(导入=单一矢量层; 保守取首个 svg 旁路层)
+    int vIdx = -1;
+    for (int i = 0; i < (int)ctx.layers.size() && vIdx < 0; i++) {
+        Layer* l = ctx.layers[i].get();
+        if (!l || !l->isCurveLayer || !l->isVectorLayer || l->frame >= 0) continue;
+        for (const auto& st : l->curveStyles)
+            if (st.svg) { vIdx = i; break; }
+    }
+    if (vIdx < 0) return false;
+    Layer* base = ctx.layers[vIdx].get();
+
+    // a. 采样时刻: 有效轨道 keys.keyTimes → 绝对秒, 并集排序去重(近重合合并,
+    // 防零时长帧)+并入 0
+    std::vector<double> times{0.0};
+    for (const auto& tr : ctx.svgAnims) {
+        if (tr.keys.empty() || tr.dur <= 0.f) continue;
+        for (const auto& k : tr.keys)
+            times.push_back((double)tr.begin + (double)k.t * (double)tr.dur);
+    }
+    std::sort(times.begin(), times.end());
+    {
+        std::vector<double> uni;
+        for (double t : times) {
+            if (!uni.empty() && t - uni.back() < 1e-4) continue;
+            uni.push_back(t);
+        }
+        times = std::move(uni);
+    }
+    if (times.size() < 2) return false;   // 单一时刻无可分帧 → legacy 轨道模式
+
+    // b. 求值结构(与 ensureSvgAnimVectorDisplay 同口径): vd序↔Layer曲线序映射
+    // (layerVectorData skip 口径) + perCurve(targetCurves 命中; 未命中轨道不参与
+    // 物化) + base op 系(srcXml 回溯最近 svg 且非空)
+    std::vector<int> vdSrc;
+    for (size_t ci = 0; ci < base->curveAnchors.size(); ci++) {
+        bool open = (ci < base->curveOpen.size()) && (base->curveOpen[ci] != 0);
+        if (base->curveAnchors[ci].size() < (open ? 2u : 3u)) continue;
+        vdSrc.push_back((int)ci);
+    }
+    const size_t n = vdSrc.size();
+    std::vector<std::vector<const svganim::Track*>> perCurve(n);
+    std::vector<svganim::Base> baseArr(n);
+    bool anyHit = false;
+    for (size_t i = 0; i < n; i++) {
+        const int lc = vdSrc[i];
+        if (lc < 0 || lc >= (int)base->curveStyles.size()) continue;
+        for (const auto& tr : ctx.svgAnims)
+            if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), lc)
+                != tr.targetCurves.end())
+                perCurve[i].push_back(&tr);
+        if (!perCurve[i].empty()) anyHit = true;
+        std::string sx = base->curveStyles[lc].srcXml;
+        if (sx.empty()) {
+            for (int k = lc - 1; k >= 0; k--)
+                if (base->curveStyles[k].svg && !base->curveStyles[k].srcXml.empty()) {
+                    sx = base->curveStyles[k].srcXml; break;
+                }
+        }
+        svganim::baseFromXml(sx, baseArr[i]);
+    }
+    if (!anyHit) return false;   // 无轨道命中本层曲线(无可物化值) → legacy
+
+    // c. 帧组: 帧0=原矢量层; 帧k≥1 先从原始基态克隆(逐帧求值输入恒为原始态,
+    // 与 legacy 显示链从当前层状态求值在导入时点同源)
+    const int nF = (int)times.size();
+    const float defDur = 1.f / (ctx.animFps > 0 ? (float)ctx.animFps : 12.f);
+    std::vector<Layer*> frameLayer(nF, nullptr);
+    frameLayer[0] = base;
+    base->frame = 0;
+    base->isAnimationFrame = true;
+    base->frameDelay = (float)(times[1] - times[0]);
+    int pos = vIdx + 1;   // 帧1..n-1 顺序插在帧0上方(帧段连续, clip/文本层上移)
+    for (int k = 1; k < nF; k++) {
+        auto nl = base->clone();                        // 深拷贝+新histId(clone内置)
+        nl->pixels.clear();
+        nl->pixels.shrink_to_fit();                     // 矢量层无像素语义(与导入同口径)
+        nl->frame = k;
+        nl->isAnimationFrame = true;
+        nl->frameDelay = (k + 1 < nF) ? (float)(times[k + 1] - times[k]) : defDur;
+        nl->name = ctx.ensureUniqueName(base->name + " F" + std::to_string(k), -1);
+        ctx.layers.insert(ctx.layers.begin() + pos, std::move(nl));
+        frameLayer[k] = ctx.layers[pos].get();
+        pos++;
+    }
+    for (int k = 1; k < nF; k++)   // 继承链: 帧←k-1帧(快照对0=首sync初始化不拷贝)
+        frameLayer[k]->inheritId = frameLayer[k - 1]->histId;
+
+    // b'. 逐时刻物化(每帧从自身原始基态求值 → 锚点/样式写回; 代码级断言:
+    // 回读帧数据签名==求值签名, 写回映射零偏差)
+    int verifyFail = 0;
+    for (int k = 0; k < nF; k++) {
+        Layer* l = frameLayer[k];
+        VectorCurveData data;
+        layerVectorData(*l, data);                      // 此刻各帧层=原始基态克隆
+        svgAnimApplyToVectorData(perCurve, baseArr, times[k], data,
+                                 ctx.canvasW, ctx.canvasH);
+        const uint64_t want = vectorCurveDataSignature(data);
+        for (size_t i = 0; i < data.anchors.size() && i < vdSrc.size(); i++)
+            l->curveAnchors[vdSrc[i]] = data.anchors[i];
+        for (size_t i = 0; i < data.styles.size() && i < vdSrc.size(); i++)
+            l->curveStyles[vdSrc[i]] = data.styles[i];
+        l->vectorSig = 0; l->vectorDispSig = 0; l->maskVecSig = 0;   // RT/mask 缓存失效
+        l->markFullChange();
+        VectorCurveData rd;                             // 回读断言(帧k画面==SMIL t_k)
+        layerVectorData(*l, rd);
+        if (rd.anchors.size() != data.anchors.size() ||
+            vectorCurveDataSignature(rd) != want)
+            verifyFail++;
+    }
+
+    // d. 动画模式接管: 帧段连续化(幂等)+帧0独显+当前帧0+选帧0组顶
+    ctx.animMode = true;
+    ctx.svgAnimFrames = true;
+    ctx.renumberFrames();
+    ctx.animFrameCur = 0;
+    ctx.setDisplayFrameExclusive(0);
+    ctx.activeLayerIdx = vIdx;                          // 帧0组顶(单层组=原矢量层)
+    ctx.multiSelectIndices.clear();
+    ctx.sanitizeSelection();
+    // e. 轨道已物化: 清空轨道表(渲染链 11472 legacy 分支自然失效; SVG动画面板隐藏)
+    ctx.svgAnims.clear();
+    ctx.svgAnimsSig = svganim::tracksSignature(ctx.svgAnims);
+    ctx.svgAnimTime = 0;
+    ctx.svgAnimPlaying = false;
+    ctx.svgAnimSel = -1;
+    // f. 转换后新栈 = 未编辑基线(svgSourceRaw 字节级直出旁路保持)
+    ctx.svgSourceSig = svgStackSignature(ctx);
+    ctx.compositeDirty = true;
+    ctx.markSceneDirtyFull();
+    notifyLayersChanged();
+    g_viewer.needsUpdate = true;
+    dbgPrint("[editor] (#3054 S3) SVG动画→帧图层: 层\"%s\" 帧数=%d 时刻数=%zu "
+             "帧时长=%.3fs~%.3fs %s\n",
+             base->name.c_str(), nF, times.size(),
+             (float)(times[1] - times[0]), frameLayer[nF - 1]->frameDelay,
+             verifyFail ? "物化校验FAIL(回读签名≠求值签名)" : "物化校验PASS");
+    return true;
+}
+
+// ============================================================================
 // (#3003风主令 msg#15259) SVG 进入编辑 = 矢量图编辑(不是编辑渲染后的像素)
 // decodeSvgVectors(nanosvg几何 + #3041 text/image/clip 独立扫描) → 图层集:
 // 单一矢量曲线层(文档绘制序=图层内曲线遮盖序, 锚点归一化画布, fill/stroke 样式
@@ -5681,6 +5842,9 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
     dbgPrint("[editor] SVG矢量进入编辑: %dx%d curves=%zu text=%zu img=%zu clip=%zu anims=%zu (%s)\n",
              doc.width, doc.height, doc.curves.size(), doc.textItems.size(),
              doc.imageItems.size(), doc.clipRefs.size(), ctx.svgAnims.size(), path.c_str());
+    // (#3054 S3) SMIL/CSS 动画轨道 → 帧图层物化转换(轨道装载完成后): 至少一轨
+    // 道有有效 keys 且 ≥2 采样时刻才转换; 失败保持 legacy 轨道模式(动态求值)
+    svgAnimToFrameLayers(ctx);
     return true;
 }
 
@@ -6871,13 +7035,16 @@ bool ensureEditorInitialized() {
             extSvg = extSvg.substr(dotS);
             std::transform(extSvg.begin(), extSvg.end(), extSvg.begin(), ::tolower);
             if (extSvg == ".svg") {
+                // 动画态先复位再载入(#3054 S3): SVG载入可转换出帧图层(动画轨道
+                // 物化), 转换按新文档缺省fps取末帧时长并置animMode — 复位必须在
+                // editorLoadSvgVector之前, 载入后复位会清掉转换结果
+                ctx.previewMode = false;
+                ctx.animMode = false;
+                ctx.animFps = 12.0;
+                ctx.animGlobalInterp = 0;
                 SvgVectorDoc vd;
                 if (decodeSvgVectors(path, vd) && editorLoadSvgVector(ctx, path, vd)) {
                     loadFileMetaIntoEditor(path);   // (#2778) svg无标准元数据=空操作
-                    ctx.previewMode = false;
-                    ctx.animMode = false;
-                    ctx.animFps = 12.0;
-                    ctx.animGlobalInterp = 0;
                     clearHistory();          // 矢量基线快照(undo回到载入态)
                     pushHistorySnapshot();
                     ctx.backupDirty = false;

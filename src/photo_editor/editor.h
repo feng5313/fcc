@@ -989,6 +989,10 @@ struct EditorContext {
     double svgAnimTime = 0;
     bool svgAnimPlaying = false;
     int svgAnimSel = -1;
+    // (#3054 S3) SVG 动画已物化为帧图层(导入时转换): svgAnims 轨道已采样进
+    // 帧组副本 → SVG 动画轨道面板不再出现(编辑对象=帧层), 播放走 S2 帧模式
+    // 时钟(editorSvgAnimTick 帧分支); 换文档随 clearLayersForDocument 复位。
+    bool svgAnimFrames = false;
 
     // 棋盘格背景底色 (非图层, 画布最底层)
     bool showCheckerBg = true;
