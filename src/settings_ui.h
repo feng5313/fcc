@@ -245,6 +245,12 @@ bool tryShowHintToast(const std::string& hintKey, const std::string& text,
                       int maxCount = 5, double cooldownSec = 300.0,
                       double durationSec = -1.0);
 
+// (#3022 风主令#15341) 「按鼠标右键查看功能菜单。」引导 toast —
+// renderer 每帧调用(前台图就绪后): 安装/分享程序每次运行弹一次(顶部居中,
+// 不占已安装配额), 已安装 fcc 前三次打开各弹一次(次数落 fcc.json hintCounts)。
+// 「不再提示」(#2836)/「禁用」(#14327)经 showToast 统一生效; 每进程至多一次。
+void onboardMenuHintTick();
+
 // ---- toast「不再提示」屏蔽集合 (#2836) ----
 // 用户点击 toast 尾部链接后，以提示文本哈希为身份记入 fcc.json
 // dismissedTips（16 进制字符串数组，规避 JS 系生态 2^53 精度丢失）。

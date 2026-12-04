@@ -1319,6 +1319,7 @@
     "取消文件类型关联...\n": "Removing file type associations...\n",
     "AV1扩展安装完成, 重启软件后硬解生效": "AV1 extension installed. Restart the app to enable hardware decoding",
     "不再提示": "Don't show again",
+    "按鼠标右键查看功能菜单。": "Right-click to open the feature menu.",
     "提示引导": "Toast tips",
     "勾选的提示正常弹出；取消勾选后不再弹出（同提示上的「不再提示」）": "Checked tips pop up normally; uncheck to stop them (same as \"Don't show again\" on a tip)",
     "暂无已登记提示": "No tips registered yet",

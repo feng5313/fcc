@@ -3641,6 +3641,12 @@ void renderFrame() {
         }
     }
 
+    // (#3022 风主令#15341) 「按鼠标右键查看功能菜单。」引导 toast —
+    // WARP 先行期 DX 帧不在前台(弹了看不见), 接管后才弹; 次数配额/每进程去重
+    // 见 onboardMenuHintTick(settings_ui.cpp)。
+    if (!warpboot::interactionActive())
+        onboardMenuHintTick();
+
     // 提示文字（Toast）— 显示在鼠标光标上方
     // 用ForegroundDrawList绘制(最上层), 避免被编辑器工具面板等后绘制的窗口遮挡
     g_rfStage = "rf.toast";

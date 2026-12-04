@@ -2657,6 +2657,45 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
   return true;
 }
 
+// ============================================================================
+// (#3022 风主令#15341) 「按鼠标右键查看功能菜单。」引导 toast
+// 安装/分享程序: 每次运行弹一次(顶部居中 — 向导窗口占屏幕中心, 提示盒内
+// 按下会吞掉按钮点击 #2868), 不占已安装配额; 已安装 fcc: 前三次打开各弹
+// 一次(次数落 fcc.json hintCounts, 升级沿用旧计数=已引导过不再弹)。
+// 身份键=中文源串(#2893 跨语言稳定)，「不再提示」(#2836)/「禁用」(#14327)
+// 由 showToast 统一过滤。
+// ============================================================================
+static const char* const kMenuHintText = "按鼠标右键查看功能菜单。";
+
+void onboardMenuHintTick() {
+  static bool s_fired = false;   // 每进程至多一次(本函数每帧调用)
+  if (s_fired) return;
+  // gen 预热进程(--gen-shader-cache 安装期跑)不占配额、不落盘，直接跳过。
+  if (s_settingsReadOnly) return;
+  // 启动风暴期不弹: 0.8s 前首图/UI字体尚未就绪(豆腐字), WARP 先行图期
+  // DX 帧不在前台(renderer 已按 interactionActive 门卫)。
+  if (g_viewer.currentTime < 0.8 || !ImGui::GetFont()) return;
+  s_fired = true;
+  const double dur = std::max(3.0, (double)g_config.toastDuration);
+#ifdef _WIN32
+  if (selfinst::g_installerMode || selfinst::g_shareMode) {
+    const bool shown = tryShowHintToast("menu_hint_installer", kMenuHintText,
+                                        1 << 30, 0.0, dur);
+    if (shown) {
+      g_viewer.toastX = g_viewer.screenW * 0.5f;   // 覆盖默认弹出位(鼠标旁)
+      g_viewer.toastY = (std::max)(60.0f, g_viewer.screenH * 0.16f);
+    }
+    dbgPrint("[onboard] 右键菜单引导 mode=installer shown=%d pos=(%.0f,%.0f)\n",
+             (int)shown, g_viewer.toastX, g_viewer.toastY);
+    return;
+  }
+#endif
+  const bool shown = tryShowHintToast("menu_hint_launch", kMenuHintText, 3, 0.0, dur);
+  auto it = s_hintCountCache.find("menu_hint_launch");
+  dbgPrint("[onboard] 右键菜单引导 mode=app shown=%d shownCount=%d dur=%.1fs\n",
+           (int)shown, it != s_hintCountCache.end() ? it->second : 0, dur);
+}
+
 // 退出前置钩子(main_dx11 注册 --lua 结果排水; 见 settings_ui.h)
 FccPreExitFn g_fccPreExitHook = nullptr;
 
