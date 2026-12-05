@@ -5424,13 +5424,40 @@ void VideoPlayer::setPaused(bool paused) {
                 !vpAv1HwdecUsable((ID3D11Device*)probeDev);
             mpv_free(cs);
             bool expected = true;
-            if (av1NoHw) {
+            // (#3064) 中小帧(<8Mpx)起播保持软解，与渲染线程 #2608 策略统一:
+            // 此处切 hwdec=auto-copy + seek 冲洗会让 mpv 重建解码器(实测首帧前
+            // 682ms / 二次装载 443ms 零新帧)，用户看到「卡在首帧数百 ms 才开播」。
+            // 1080p60 软解实测满帧率，重建纯属无谓代价；大帧(≥8Mpx)软解跟不上
+            // 帧率才切硬解(一次重建换流畅)。换文件时前置切回硬解(既有规则)。
+            // m_frameW/H 由 video-params/width 事件维护，起播可能早于事件 →
+            // 同步查 mpv；仍未知则不切不扣(立即起播)，交渲染线程按真实尺寸裁定。
+            long long px = (long long)m_frameW * m_frameH;
+            if (px <= 0) {
+                int64_t pw = 0, ph = 0;
+                if (mpv_get_property(m_mpv, "video-params/w", MPV_FORMAT_INT64, &pw) >= 0 &&
+                    mpv_get_property(m_mpv, "video-params/h", MPV_FORMAT_INT64, &ph) >= 0)
+                    px = (long long)pw * ph;
+                if (px <= 0) {
+                    char* sw = mpv_get_property_string(m_mpv, "current-tracks/video/w");
+                    char* sh = mpv_get_property_string(m_mpv, "current-tracks/video/h");
+                    if (sw && sh) px = (long long)atoll(sw) * atoll(sh);
+                    mpv_free(sw);
+                    mpv_free(sh);
+                }
+            }
+            if (av1NoHw || px < 8000000LL) {
                 if (m_warmupHwdecPending.compare_exchange_strong(expected,
                                                                  false)) {
                     m_hwdecWarmupSoft.store(false,
                                             std::memory_order_release);
-                    videoGpuLog("[视频] #2635 起播保持软解: AV1无硬解能力\n");
+                    m_hwdecSwitchArmMs.store(0, std::memory_order_relaxed);
+                    videoGpuLog("[视频] #3064 起播保持软解免解码器重建(%s, "
+                                "%lldpx): 立即起播, 换文件时前置切回硬解\n",
+                                av1NoHw ? "AV1无硬解能力" : "中小帧", px);
                 }
+            } else if (px <= 0) {
+                videoGpuLog("[视频] #3064 起播尺寸未知: 本处不切硬解, "
+                            "交渲染线程#2608按真实尺寸裁定(立即起播不扣留)\n");
             } else if (m_warmupHwdecPending.compare_exchange_strong(expected,
                                                                     false)) {
                 m_hwdecSwitchArmMs.store(0, std::memory_order_relaxed);
