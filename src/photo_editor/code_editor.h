@@ -30,8 +30,10 @@ const char* LangLabel(Lang lang);
 
 // 高亮多行编辑器。返回 true=文本被修改(语义同 InputTextMultiline)。
 // size.x<0 → 用可用宽度(含行号列)。readOnly=只读(仍可滚动/选择复制)。
+// grow=可扩容缓冲: 启用 ImGuiInputTextFlags_CallbackResize。InputText 激活期要求
+// buf_size > 文本长度, 按内容精确分配(size=内容+1)的缓冲会静默吞掉键入字符(#15477)。
 bool Editor(const char* label, char* buf, size_t bufSize, const ImVec2& size,
-            Lang lang, bool readOnly);
+            Lang lang, bool readOnly, std::vector<char>* grow = nullptr);
 
 // 语法检查。有错返回 true 并填 err("行N: 消息", 可能无行号)。
 // lang=Plain/Auto → false。插件缺席(lua) → false(无法判定, 不报错误)。
@@ -48,7 +50,15 @@ struct Caret { bool valid = false; int line = 0; int col = 0; int selBytes = 0; 
 Caret caretInfo(const char* label);
 
 // 设置选区(字节偏移)并让滚动跟随光标 — 查找定位用。
+// (#15478风主令) 本 imgui fork 只保留一个全局 InputTextState(imgui_internal.h:3800
+// GetInputTextState 仅在本控件持有激活时非空), 查找框取焦后编辑器态即被夺走, 且 imgui
+// 非激活期不画选区(imgui_widgets.cpp:4718 RENDER_SELECTION_WHEN_INACTIVE=false)。
+// ⇒ 选区改由本模块自维护(态在手时同步 imgui), 未激活时由 Editor() 自绘高亮/滚动到可见。
 void selectRange(const char* label, int start, int end);
+// 读自维护选区(字节)。无选区/切换条目后 → false。
+bool selectionRange(const char* label, int* start, int* end);
+// 清空自维护选区(面板重开/切换条目)。
+void clearSelection();
 
 // ── 查找/替换(UTF-8 字节偏移语义) ──
 struct FindOpt { bool matchCase = false; bool wholeWord = false; bool regex = false; };
@@ -81,16 +91,34 @@ struct PanelState {
     std::string findErr;                   // 正则非法提示
     bool focused = false;                  // 本帧是否持有键盘焦点
     bool fresh = true;                     // 首帧(抢焦点)
-    bool edited = false;                   // 本帧文本被修改(调用方回写条目)
+    bool edited = false;                   // 本帧文本被修改(面板内命令/键入)
+    bool modified = false;                 // 缓冲与打开时基准不同(未保存)
     // (#15459) 跳转行(Ctrl+G, 模态输入): gotoOpen=弹窗请求/显示, gotoLine=目标行(1-based)
     bool gotoOpen = false;
     int  gotoLine = 1;
     // (#15459) 查找条刚打开 → 下一帧把键盘焦点交给查找输入框(专业编辑器行为)
     bool findFocusReq = false;
+    // (#15478风主令) 语法检查改手动(状态栏超链接按钮触发): 结果显示在状态栏,
+    // 内容相对 checkedText 变化即失效。
+    bool syntaxChecked = false;
+    bool syntaxBad = false;
+    std::string syntaxErr;
+    std::string checkedText;
+    // (#15478风主令) 待执行动作(编辑器渲染之后统一执行): 菜单/查找条先于编辑器控件渲染,
+    // 此时 imgui 编辑态与缓冲属于上一帧 ⇒ 直接执行会「查找/替换无效」。0=无。
+    int pending = 0;
+    int curMatch = 0;                      // 当前命中序号(1-based, 0=未定位)
+    int selStart = -1, selEnd = -1;        // 自维护选区快照(状态栏/rpc 验收)
+    int caretLine = 0, caretCol = 0;       // 光标行/列快照(未激活时取选区起点)
 };
 
+// 面板待执行动作(与 PanelState::pending 取值对应)。
+enum class Pend : uint8_t { None = 0, FindNext, FindPrev, ReplaceOne, ReplaceAll, FormatJson };
+
 struct PanelCallbacks {
-    std::function<void()> onExport;        // "导出到文件"(空=不显示按钮)
+    std::function<void()> onExport;        // 「文件→导出」: 把内容写到外部文件
+    std::function<void()> onImport;        // 「文件→导入」: 外部文件内容载入缓冲(空=不显示)
+    std::function<void()> onSave;          // 底部「保存」: 写回宿主(条目/容器)并关闭面板(空=不显示)
 };
 
 // 渲染面板(每帧调用)。buf=编辑缓冲(末尾含 '\0'), 编辑结果原地写回。

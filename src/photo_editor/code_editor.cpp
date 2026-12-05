@@ -37,6 +37,41 @@ struct CacheEntry {
     std::vector<std::vector<Seg>> segs;      // 与 lineStart 对齐(覆盖全部字符)
 };
 
+// (#15478风主令) 自维护选区/光标: 本 imgui fork 只有一个全局 InputTextState
+// (imgui_internal.h:3800), 查找框取焦即夺走编辑器态, 且非激活期 imgui 不画选区
+// (imgui_widgets.cpp:4718 RENDER_SELECTION_WHEN_INACTIVE=false) ⇒ 查找定位的选区由本
+// 模块持有, 未激活时由 Editor() 按同一几何自绘高亮并把命中行滚进可视区。
+struct SelfSel {
+    ImGuiID id = 0;                 // 归属编辑器控件 ID(与控件同 PushID 作用域求得)
+    int start = 0, end = 0;         // 字节选区(start <= end)
+    bool valid = false;
+    bool scrollReq = false;         // 需要把选区滚动到可视区
+    int line = 1, col = 1;          // 光标行/列(1-based, 未激活时状态栏仍可用)
+};
+SelfSel s_self;
+
+// 字节偏移 → 逻辑行下标(二分 lineStart)。
+int lineIndexOf(const CacheEntry& c, int off) {
+    int lo = 0, hi = (int)c.lineStart.size() - 1;
+    while (lo < hi) {
+        const int mid = (lo + hi + 1) / 2;
+        if (c.lineStart[mid] <= off) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+}
+
+// 字节偏移 → 列(行首起 UTF-8 字符计数, 1-based)。
+int colOfLine(const char* buf, int lineOff, int off) {
+    int col = 1;
+    for (int i = lineOff; i < off; ) {
+        unsigned int ch = 0;
+        const int adv = ImTextCharFromUtf8(&ch, buf + i, buf + off);
+        if (adv <= 0) break;
+        i += adv; col++;
+    }
+    return col;
+}
+
 uint64_t hashText(const char* s) {
     uint64_t h = 14695981255409228386ull;    // FNV-1a 64
     for (; *s; ++s) { h ^= (uint8_t)*s; h *= 1099511628211ull; }
@@ -484,7 +519,20 @@ const char* LangLabel(Lang lang) {
     return _("纯文本");
 }
 
-bool Editor(const char* label, char* buf, size_t bufSize, const ImVec2& size, Lang lang, bool readOnly) {
+// (#15477风主令) 缓冲扩容回调: InputText 激活期按 buf_size 截断键入(缓冲容量==文本
+// 长度时字符一律丢失), CallbackResize 让宿主 vector 随需增长。
+static int InputTextResizeCb(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        auto* v = static_cast<std::vector<char>*>(data->UserData);
+        v->resize(data->BufSize);
+        (*v)[data->BufSize - 1] = 0;
+        data->Buf = v->data();
+    }
+    return 0;
+}
+
+bool Editor(const char* label, char* buf, size_t bufSize, const ImVec2& size,
+            Lang lang, bool readOnly, std::vector<char>* grow) {
     if (lang == Lang::Auto) lang = Lang::Plain;   // Auto 由调用方解析(此处兜底不高亮)
     ImGuiStyle& style = ImGui::GetStyle();
     const float fs = ImGui::GetFontSize();
@@ -501,9 +549,13 @@ bool Editor(const char* label, char* buf, size_t bufSize, const ImVec2& size, La
     // 透明文字: InputTextEx 见 text_col A_MASK==0 跳过正文绘制(光标/选区仍画)
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0, 0, 0, 0));
+    const ImGuiInputTextFlags flags = readOnly
+        ? ImGuiInputTextFlags_ReadOnly
+        : (grow ? ImGuiInputTextFlags_CallbackResize : 0);
     bool edited = ImGui::InputTextMultiline(label, buf, bufSize, ImVec2(widgetW, size.y),
-                                            readOnly ? ImGuiInputTextFlags_ReadOnly : 0);
+                                            flags, grow ? InputTextResizeCb : nullptr, grow);
     ImGui::PopStyleColor(2);
+    if (grow) buf = grow->data();   // 扩容回调可能 realloc → 后续自绘取新指针
 
     const ImGuiID id = ImGui::GetID(label);
     // InputTextMultiline 的内部 child 窗口: 其 window->ID 是名称哈希
@@ -517,11 +569,7 @@ bool Editor(const char* label, char* buf, size_t bufSize, const ImVec2& size, La
     const ImVec2 itemMin = ImGui::GetItemRectMin();
     const ImVec2 itemMax = ImGui::GetItemRectMax();
     ImGuiInputTextState* ts = ImGui::GetInputTextState(id);   // 紧随本控件=本帧状态(无其他输入件插入)
-    const float sx = child->Scroll.x + (ts ? ts->Scroll.x : 0.f);
-    const float sy = child->Scroll.y;
-    // 复刻 imgui draw_pos(文本原点): frame.Min + DecoOuter + FramePadding - Scroll
-    const ImVec2 origin(itemMin.x + child->DecoOuterSizeX1 + style.FramePadding.x - sx,
-                        itemMin.y + child->DecoOuterSizeY1 + style.FramePadding.y - sy);
+    const bool active = ImGui::IsItemActive();                // g.ActiveId==id(编辑态在手)
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const Palette pal = makePalette();
@@ -529,23 +577,58 @@ bool Editor(const char* label, char* buf, size_t bufSize, const ImVec2& size, La
     const int nLines = (int)c.lineStart.size();
     const int textLen = (int)strlen(buf);
 
+    // 选区镜像: 激活期以 imgui(点击/拖选)为准, 未激活期沿用自维护值(查找命中)。
+    if (ts && ts->Stb) {
+        s_self.id = id;
+        if (active) { s_self.start = ts->GetSelectionStart(); s_self.end = ts->GetSelectionEnd(); }
+        s_self.valid = true;
+    } else if (s_self.valid && s_self.id == id) {
+        s_self.start = ImClamp(s_self.start, 0, textLen);
+        s_self.end = ImClamp(s_self.end, 0, textLen);
+    } else {
+        s_self.valid = false;
+    }
+
     const float clipTop = itemMin.y + child->DecoOuterSizeY1;
     const float clipBot = itemMax.y - child->DecoOuterSizeY2;
+    float sx = child->Scroll.x + (ts ? ts->Scroll.x : 0.f);
+    float sy = child->Scroll.y;
+
+    // 未激活(imgui 无光标, 不会跟随)时把选区滚进可视区 — 查找命中标点后可见。
+    if (s_self.scrollReq && s_self.id == id) {
+        s_self.scrollReq = false;
+        if (!active && nLines > 0) {
+            const int selLine = lineIndexOf(c, ImMin(s_self.start, textLen));
+            const float viewH = clipBot - clipTop;
+            const float yAbs = style.FramePadding.y + selLine * fs;   // 不含 Scroll 的文本坐标
+            if (yAbs < sy + fs) child->Scroll.y = ImMax(0.f, yAbs - viewH * 0.35f);
+            else if (yAbs + fs > sy + viewH) child->Scroll.y = yAbs + fs - viewH * 0.75f;
+            const float xSel = ImGui::CalcTextSize(buf + c.lineStart[selLine],
+                                                   buf + ImMin(s_self.start, textLen)).x;
+            if (xSel < sx) child->Scroll.x = ImMax(0.f, xSel - widgetW * 0.25f);
+            else if (xSel > sx + widgetW - fs * 4.f) child->Scroll.x = xSel - widgetW * 0.6f;
+            sx = child->Scroll.x + (ts ? ts->Scroll.x : 0.f);
+            sy = child->Scroll.y;
+        }
+    }
+
+    // 复刻 imgui draw_pos(文本原点): frame.Min + DecoOuter + FramePadding - Scroll
+    const ImVec2 origin(itemMin.x + child->DecoOuterSizeX1 + style.FramePadding.x - sx,
+                        itemMin.y + child->DecoOuterSizeY1 + style.FramePadding.y - sy);
+
     int n0 = 0;
     if (sy > style.FramePadding.y) n0 = (int)((sy - style.FramePadding.y) / fs);
     int n1 = n0 + (int)((clipBot - clipTop) / fs) + 2;
     if (n1 > nLines) n1 = nLines;
 
-    // 当前行(选区起点所在行): 二分到 lineStart ≤ 偏移 的最后一行 — 高亮 + 行号强调
+    // 光标(激活=imgui 光标, 未激活=自维护选区起点)所在行: 二分 lineStart — 高亮+行号强调
     int caretLine = -1;
-    if (ts && ts->HasSelection() && nLines > 0) {
-        const int off = ImMax(0, ImMin(ts->GetSelectionStart(), textLen));
-        int lo = 0, hi = nLines - 1;
-        while (lo < hi) {
-            const int mid = (lo + hi + 1) / 2;
-            if (c.lineStart[mid] <= off) lo = mid; else hi = mid - 1;
-        }
-        caretLine = lo;
+    const int caretOff = (ts && ts->Stb) ? ImClamp(ts->GetCursorPos(), 0, textLen)
+        : (s_self.valid && s_self.id == id ? ImMin(s_self.start, textLen) : -1);
+    if (caretOff >= 0 && nLines > 0) {
+        caretLine = lineIndexOf(c, caretOff);
+        s_self.line = caretLine + 1;
+        s_self.col = colOfLine(buf, c.lineStart[caretLine], caretOff);
     }
 
     const float gutR = itemMin.x - 2.f;              // 行号槽范围(Dummy 列, 编辑器左缘外)
@@ -561,6 +644,22 @@ bool Editor(const char* label, char* buf, size_t bufSize, const ImVec2& size, La
 
     dl->PushClipRect(ImVec2(itemMin.x + child->DecoOuterSizeX1, clipTop),
                      ImVec2(itemMax.x - child->DecoOuterSizeX2, clipBot), true);
+    // 查找命中高亮: imgui 仅在激活时画选区 ⇒ 未激活时按同一几何(行×CalcTextSize)自绘。
+    if (!active && s_self.valid && s_self.id == id && s_self.end > s_self.start && nLines > 0) {
+        const ImU32 selCol = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
+        for (int ln = n0; ln < n1; ++ln) {
+            const int ls = c.lineStart[ln];
+            const int le = (ln + 1 < nLines) ? c.lineStart[ln + 1] : textLen;
+            if (le <= s_self.start || ls >= s_self.end) continue;
+            const int a = ImMax(s_self.start, ls);
+            const int b = ImMin(s_self.end, le);
+            const float y = origin.y + ln * fs;
+            const float x0 = (a > ls) ? origin.x + ImGui::CalcTextSize(buf + ls, buf + a).x : origin.x;
+            float x1 = origin.x + ImGui::CalcTextSize(buf + ls, buf + b).x;
+            if (b == le && le > 0 && buf[le - 1] == '\n') x1 += 3.f;   // 跨行选区延伸到行尾
+            dl->AddRectFilled(ImVec2(x0, y), ImVec2(ImMax(x1, x0 + 2.f), y + fs), selCol);
+        }
+    }
     for (int ln = n0; ln < n1; ++ln) {
         const float y = origin.y + ln * fs;
         const int ls = c.lineStart[ln];
@@ -815,32 +914,57 @@ bool RunCmd(const char* label, Cmd cmd) {
 Caret caretInfo(const char* label) {
     Caret c;
     ImGuiInputTextState* st = stateFor(label);
-    if (!st || !st->Stb) return c;
-    const char* txt = st->GetText();
-    const int len = st->TextLen;
-    const int pos = ImClamp(st->GetCursorPos(), 0, len);
-    c.line = 1; c.col = 1;
-    int lastNl = -1;
-    for (int i = 0; i < pos; ++i) if (txt[i] == '\n') { c.line++; lastNl = i; }
-    for (int i = lastNl + 1; i < pos; ) {
-        unsigned int ch = 0;
-        int adv = ImTextCharFromUtf8(&ch, txt + i, txt + len);
-        if (adv <= 0) break;
-        i += adv; c.col++;
+    if (st && st->Stb) {
+        const char* txt = st->GetText();
+        const int len = st->TextLen;
+        const int pos = ImClamp(st->GetCursorPos(), 0, len);
+        c.line = 1; c.col = 1;
+        int lastNl = -1;
+        for (int i = 0; i < pos; ++i) if (txt[i] == '\n') { c.line++; lastNl = i; }
+        for (int i = lastNl + 1; i < pos; ) {
+            unsigned int ch = 0;
+            int adv = ImTextCharFromUtf8(&ch, txt + i, txt + len);
+            if (adv <= 0) break;
+            i += adv; c.col++;
+        }
+        const int a = st->GetSelectionStart(), b = st->GetSelectionEnd();
+        c.selBytes = ImMax(0, b - a);
+        c.valid = true;
+        return c;
     }
-    const int a = st->GetSelectionStart(), b = st->GetSelectionEnd();
-    c.selBytes = ImMax(0, b - a);
-    c.valid = true;
+    // 态被查找框夺走(#15478) → 回落自维护光标/选区(Editor() 每帧更新)。
+    if (s_self.valid && s_self.id == ImGui::GetID(label)) {
+        c.valid = true; c.line = s_self.line; c.col = s_self.col;
+        c.selBytes = ImMax(0, s_self.end - s_self.start);
+    }
     return c;
 }
 
 void selectRange(const char* label, int start, int end) {
+    if (end < start) { const int t = start; start = end; end = t; }
+    s_self.id = ImGui::GetID(label);
+    s_self.start = start; s_self.end = end;
+    s_self.valid = true; s_self.scrollReq = true;
     ImGuiInputTextState* st = stateFor(label);
-    if (!st || !st->Stb) return;
-    st->SetSelection(ImClamp(start, 0, st->TextLen), ImClamp(end, 0, st->TextLen));
-    st->CursorAnimReset();
-    st->CursorFollow = true;      // 滚动跟随(查找定位可见)
+    if (st && st->Stb) {                   // 编辑态在手: 同步 imgui(光标/选区/滚动跟随)
+        const int a = ImClamp(start, 0, st->TextLen), b = ImClamp(end, 0, st->TextLen);
+        st->SetSelection(a, b);
+        st->CursorAnimReset();
+        st->CursorFollow = true;
+        // 本帧已请求重载缓冲(#15478): 重载会写回 ReloadSelection ⇒ 必须同步为本次选区,
+        // 否则下一帧重载把选区拉回旧的光标位置(替换后定位失效)。
+        if (st->WantReloadUserBuf) { st->ReloadSelectionStart = a; st->ReloadSelectionEnd = b; }
+    }
 }
+
+bool selectionRange(const char* label, int* start, int* end) {
+    if (!s_self.valid || s_self.id != ImGui::GetID(label)) return false;
+    if (start) *start = s_self.start;
+    if (end) *end = s_self.end;
+    return true;
+}
+
+void clearSelection() { s_self = SelfSel{}; }
 
 // ── (#15445) 查找/替换(UTF-8 字节偏移; 大小写折叠仅 ASCII, 非 ASCII 逐字节) ──
 static bool isWordByte(unsigned char c) {
@@ -925,6 +1049,11 @@ static void reloadBuf(std::vector<char>& buf, const char* label, const std::stri
         st->ReloadSelectionStart = ImClamp(selStart, 0, (int)text.size());
         st->ReloadSelectionEnd = ImClamp(selEnd, 0, (int)text.size());
     }
+    // 自维护选区同步(态不在手时也要有正确的光标位置供后续查找定位)。
+    s_self.id = ImGui::GetID(label);
+    s_self.start = ImClamp(selStart, 0, (int)text.size());
+    s_self.end = ImClamp(selEnd, 0, (int)text.size());
+    s_self.valid = true;
 }
 
 bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
@@ -933,16 +1062,19 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
     ImGuiStyle& style = ImGui::GetStyle();
     ImGuiIO& io = ImGui::GetIO();
 
-    // 条目切换 = 重新开窗(状态复位 + 记录原始内容供"已修改"/放弃修改)
+    // 条目切换 = 重新开窗(状态复位 + 记录原始内容供"已修改"判定)
     if (st.boundName != entryName) {
         st.boundName = entryName;
-        st.orig.assign(buf.data() ? buf.data() : "", buf.empty() ? 0 : buf.size() - 1);
+        const char* t0 = buf.empty() ? "" : buf.data();
+        st.orig.assign(t0, t0 ? strlen(t0) : 0);   // 基准=实际内容(排除键入预留尾部)
         st.findOpen = false; st.replaceOpen = false;
         st.find[0] = 0; st.repl[0] = 0;
         st.opt = FindOpt{};
         st.langSel = (int)Lang::Auto; st.zoom = 1.0f;
         st.matches = -1; st.findErr.clear();
         st.gotoOpen = false; st.gotoLine = 1; st.findFocusReq = false;
+        st.pending = 0; st.curMatch = 0; st.selStart = st.selEnd = -1;
+        clearSelection();                    // 换条目 → 旧的自维护选区失效
         st.fresh = true;
     }
 
@@ -984,57 +1116,96 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
         st.findErr.clear();
         st.matches = countMatches(std::string(bufText), needle, st.opt, &st.findErr);
     };
+    // 命中序号(1-based): 统计 pos 之前的匹配数 → 查找条显示「i/N」。
+    auto matchIndexAt = [&](const std::string& text, const std::string& needle, int pos) {
+        int idx = 0, p = 0, len = 0;
+        while (idx < 100000 && (p = findMatch(text, needle, p, st.opt, &len)) >= 0 && p < pos) {
+            idx++; p += ImMax(1, len);
+        }
+        return idx + 1;
+    };
     auto doFind = [&](bool next) {
         std::string needle(st.find);
-        if (needle.empty()) { st.matches = -1; ensureMatches(); return; }
+        if (needle.empty()) { st.matches = 0; st.curMatch = 0; return; }
         std::string text(bufText);
-        ImGuiInputTextState* s = stateFor(edLabel);
-        int from = 0;
-        if (s) {
-            const int a = s->GetSelectionStart(), b = s->GetSelectionEnd();
-            from = next ? ImMax(a, b) : ImMin(a, b) - 1;      // 上一个: 选区起点前一位
-            if (from < 0) from = 0;
-        }
+        // 定位起点=自维护选区(#15478: imgui 单全局态被查找框夺走时同样有效)
+        int sa = 0, sb = 0;
+        const bool hasSel = selectionRange(edLabel, &sa, &sb);
+        const int lo = hasSel ? ImMin(sa, sb) : 0;
+        const int hi = hasSel ? ImMax(sa, sb) : 0;
+        // 全文最后一个匹配(上一个方向环绕用)
+        auto lastMatch = [&](int from, int* lenOut) {
+            int q = from, len = 0, tail = -1, tlen = 0;
+            while ((q = findMatch(text, needle, q, st.opt, &len)) >= 0) {
+                tail = q; tlen = len; q += ImMax(1, len);
+            }
+            if (lenOut) *lenOut = tlen;
+            return tail;
+        };
         st.findErr.clear();
-        int len = 0;
-        int pos = findMatch(text, needle, from, st.opt, &len, &st.findErr);
-        if (pos < 0 && from > 0)                              // 环绕查找
-            pos = findMatch(text, needle, 0, st.opt, &len, &st.findErr);
-        if (pos >= 0) selectRange(edLabel, pos, pos + len);
+        int len = 0, pos = -1;
+        if (next) {                                  // 下一个: 选区末端向后(到文末则环绕)
+            pos = findMatch(text, needle, hi, st.opt, &len, &st.findErr);
+            if (pos < 0) pos = findMatch(text, needle, 0, st.opt, &len, &st.findErr);
+        } else {                                     // 上一个: 严格在选区起点之前的最后匹配
+            int q = 0, l2 = 0;
+            while ((q = findMatch(text, needle, q, st.opt, &l2, &st.findErr)) >= 0 && q < lo) {
+                pos = q; len = l2; q += ImMax(1, l2);
+            }
+            if (pos < 0) pos = lastMatch(0, &len);   // 无(含起点=0) → 环绕到全文最后一处
+        }
+        if (pos < 0) { st.curMatch = 0; return; }
+        selectRange(edLabel, pos, pos + len);
+        st.curMatch = matchIndexAt(text, needle, pos);
     };
     auto replaceOne = [&]() {
         std::string needle(st.find), with(st.repl);
-        if (needle.empty()) return;
+        if (needle.empty() || readOnly) return;
         std::string text(bufText);
-        ImGuiInputTextState* s = stateFor(edLabel);
-        const int a = s ? ImMin(s->GetSelectionStart(), s->GetSelectionEnd()) : -1;
-        const int b = s ? ImMax(s->GetSelectionStart(), s->GetSelectionEnd()) : -1;
+        int sa = 0, sb = 0;
+        const bool hasSel = selectionRange(edLabel, &sa, &sb);
+        const int a = hasSel ? ImMin(sa, sb) : -1;
+        const int b = hasSel ? ImMax(sa, sb) : -1;
         int len = 0;
         if (a >= 0 && b > a && findMatch(text, needle, a, st.opt, &len) == a && len == b - a) {
             std::string nt = text.substr(0, (size_t)a) + with + text.substr((size_t)b);
-            reloadBuf(buf, edLabel, nt, (int)(a + (int)with.size()), (int)(a + (int)with.size()));
+            const int caret = (int)(a + (int)with.size());
+            // 先在替换后的文本里定位下一处, 再一次性写入缓冲+选区: 缓冲重载与选区同帧
+            // 生效(#15478, 避免「写缓冲→定位」两次更新被下一帧重载拉回旧光标)。
+            st.findErr.clear();
+            int nl = 0, pos = findMatch(nt, needle, caret, st.opt, &nl);
+            if (pos < 0) pos = findMatch(nt, needle, 0, st.opt, &nl);
+            reloadBuf(buf, edLabel, nt, pos >= 0 ? pos : caret, pos >= 0 ? pos + nl : caret);
             bufText = buf.data();
-            st.edited = true; st.matches = -1;
-            doFind(true);                                     // 定位下一个匹配
+            st.edited = true; st.matches = -1; st.curMatch = 0;
+            if (pos >= 0) {
+                selectRange(edLabel, pos, pos + nl);
+                st.curMatch = matchIndexAt(nt, needle, pos);
+            }
         } else {
             doFind(true);                                     // 选区不是匹配 → 先定位
         }
     };
     auto replaceAllHere = [&]() {
         std::string needle(st.find);
-        if (needle.empty()) return;
+        if (needle.empty() || readOnly) return;
         std::string text(bufText);
         const int cnt = replaceAll(text, needle, std::string(st.repl), st.opt);
-        if (cnt <= 0) { st.matches = 0; return; }
+        if (cnt <= 0) { st.matches = 0; st.curMatch = 0; return; }
         reloadBuf(buf, edLabel, text, 0, 0);
         bufText = buf.data();
-        st.edited = true; st.matches = -1;
+        st.edited = true; st.matches = 0; st.curMatch = 0;
     };
 
     bool wantClose = false;
 
     const Lang resolved = LangResolve((Lang)st.langSel, entryName.c_str(), bufText);
     const bool alive = stateAlive(edLabel);   // 菜单先于编辑器渲染 → 开窗首帧置灰
+    // (#15478风主令) 查找/替换按钮可用性取决于查找串与表达式合法性, 不取决于 imgui 编辑
+    // 态(本 fork 单全局态被查找框夺走 → 按钮置灰即风主所见「查找/替换无效」)。
+    ensureMatches();
+    const bool canFind = st.find[0] != 0 && st.findErr.empty();
+    const bool canRepl = canFind && !readOnly;
     static const Lang kLangs[] = { Lang::Auto, Lang::Plain, Lang::Lua, Lang::Json,
                                    Lang::Yaml, Lang::Xml };
 
@@ -1056,12 +1227,16 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
     //    Ctrl+G 跳转行 / Ctrl+W 关闭 / F3·Shift+F3 上下一个匹配 / Ctrl++·-·0 字号 ──
     if (st.focused) {
         if (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
-            if (resolved == Lang::Json && !readOnly) fmtJson();
+            if (resolved == Lang::Json && !readOnly) st.pending = (int)Pend::FormatJson;
         } else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) { st.findOpen = true; st.findFocusReq = true; }
         else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false)) { st.findOpen = true; st.replaceOpen = true; st.findFocusReq = true; }
         else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_G, false)) st.gotoOpen = true;
         else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_W, false)) wantClose = true;
-        else if (ImGui::IsKeyPressed(ImGuiKey_F3, false)) { st.findOpen = true; ensureMatches(); doFind(!io.KeyShift); }
+        // F3/Shift+F3 → 待执行(编辑器渲染后定位, #15478)
+        else if (ImGui::IsKeyPressed(ImGuiKey_F3, false)) {
+            st.findOpen = true;
+            st.pending = (int)(io.KeyShift ? Pend::FindPrev : Pend::FindNext);
+        }
         if (io.KeyCtrl && !io.KeyShift && !io.KeyAlt) {
             if (ImGui::IsKeyPressed(ImGuiKey_Equal, false)) st.zoom = ImMin(2.5f, st.zoom + 0.1f);
             else if (ImGui::IsKeyPressed(ImGuiKey_Minus, false)) st.zoom = ImMax(0.6f, st.zoom - 0.1f);
@@ -1076,8 +1251,9 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
     };
     if (ImGui::BeginMenuBar()) {
         if (ImGui::BeginMenu(_("文件"))) {
-            if (cb.onExport) mItem(_("导出到文件"), nullptr, true, [&]{ cb.onExport(); });
-            mItem(_("关闭"), "Ctrl+W", true, [&]{ wantClose = true; });
+            // (#15478风主令) 文件菜单项 = 导入/导出(关闭走窗口 X 或 Ctrl+W)
+            mItem(_("导入"), nullptr, cb.onImport != nullptr, [&]{ if (cb.onImport) cb.onImport(); });
+            mItem(_("导出"), nullptr, cb.onExport != nullptr, [&]{ if (cb.onExport) cb.onExport(); });
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu(_("编辑"))) {
@@ -1090,7 +1266,7 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
             mItem(_("全选"), "Ctrl+A", alive, [&]{ RunCmd(edLabel, Cmd::SelectAll); });
             if (resolved == Lang::Json && !readOnly) {
                 ImGui::Separator();
-                mItem(_("格式化"), "Ctrl+Shift+F", true, fmtJson);
+                mItem(_("格式化"), "Ctrl+Shift+F", true, [&]{ st.pending = (int)Pend::FormatJson; });
             }
             ImGui::EndMenu();
         }
@@ -1098,11 +1274,11 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
             mItem(_("查找…"), "Ctrl+F", true, [&]{ st.findOpen = true; st.findFocusReq = true; st.matches = -1; });
             mItem(_("替换…"), "Ctrl+H", true, [&]{ st.findOpen = true; st.replaceOpen = true; st.findFocusReq = true; st.matches = -1; });
             ImGui::Separator();
-            mItem(_("查找下一个"), "F3", st.matches > 0, [&]{ ensureMatches(); doFind(true); });
-            mItem(_("查找上一个"), "Shift+F3", st.matches > 0, [&]{ ensureMatches(); doFind(false); });
+            mItem(_("查找下一个"), "F3", canFind, [&]{ st.pending = (int)Pend::FindNext; });
+            mItem(_("查找上一个"), "Shift+F3", canFind, [&]{ st.pending = (int)Pend::FindPrev; });
             ImGui::Separator();
-            mItem(_("替换当前"), nullptr, alive && !readOnly && st.matches > 0, replaceOne);
-            mItem(_("全部替换"), nullptr, alive && !readOnly && st.matches > 0, replaceAllHere);
+            mItem(_("替换当前"), nullptr, canRepl, [&]{ st.pending = (int)Pend::ReplaceOne; });
+            mItem(_("全部替换"), nullptr, canRepl, [&]{ st.pending = (int)Pend::ReplaceAll; });
             ImGui::Separator();
             mItem(_("跳转行…"), "Ctrl+G", true, [&]{ st.gotoOpen = true; });
             ImGui::EndMenu();
@@ -1125,16 +1301,20 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
     if (st.findOpen) {
         const float fs = ImGui::GetFontSize();
         const ImVec2 pad(uiPx(8), uiPx(6));
-        const float rowH = fs + style.FramePadding.y * 2;
+        const float rowH = ImGui::GetFrameHeight();          // 输入框/按钮行实际高(含 FramePadding)
         float boxH = pad.y * 2 + rowH + style.ItemSpacing.y + rowH;   // 查找行 + 选项行
-        if (st.replaceOpen) boxH += style.ItemSpacing.y + rowH;       // 替换行
-        if (!st.findErr.empty()) boxH += style.ItemSpacing.y + fs;    // 正则错误行
+        if (st.replaceOpen) boxH += style.ItemSpacing.y + rowH;      // 替换行
+        if (!st.findErr.empty()) boxH += style.ItemSpacing.y + fs;   // 正则错误行
+        // 余量: 复选框/小按钮实际占位与右侧命中统计可能换行, 不足会裁掉替换行(#15478)
+        boxH += rowH * 0.6f;
         const float availW = ImGui::GetContentRegionAvail().x;
         const float boxW = ImMin(uiPx(580), availW);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + availW - boxW);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, pad);
-        if (ImGui::BeginChild("##edFindBox", ImVec2(boxW, boxH), true)) {
+        // 无滚动条: 高度已按实际占位预留, 溢出直接裁剪比出现滚动条更干净
+        if (ImGui::BeginChild("##edFindBox", ImVec2(boxW, boxH), true,
+                              ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar)) {
             const float wPrev = ImGui::CalcTextSize(_("上一个")).x + style.FramePadding.x * 2;
             const float wNext = ImGui::CalcTextSize(_("下一个")).x + style.FramePadding.x * 2;
             const float wX = ImGui::CalcTextSize("×").x + style.FramePadding.x * 2;
@@ -1143,11 +1323,15 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
             if (st.findFocusReq) { ImGui::SetKeyboardFocusHere(-1); st.findFocusReq = false; }
             if (ImGui::InputTextWithHint("##edFind", _("查找内容"), st.find, sizeof(st.find)))
                 st.matches = -1;
+            if (ImGui::IsItemHovered()) uiTip("%s", _("Enter=下一个匹配 · Shift+Enter=上一个"));
+            // 查找框持焦时 Enter/Shift+Enter = 定位下/上一个匹配(焦点留在查找框)
+            if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter, false))
+                st.pending = (int)(io.KeyShift ? Pend::FindPrev : Pend::FindNext);
             ImGui::PopItemWidth();
             ImGui::SameLine();
-            toolBtn(_("上一个"), _("上一个匹配 (Shift+F3)"), st.matches > 0, [&]{ ensureMatches(); doFind(false); });
+            toolBtn(_("上一个"), _("上一个匹配 (Shift+F3)"), canFind, [&]{ st.pending = (int)Pend::FindPrev; });
             ImGui::SameLine();
-            toolBtn(_("下一个"), _("下一个匹配 (F3)"), st.matches > 0, [&]{ ensureMatches(); doFind(true); });
+            toolBtn(_("下一个"), _("下一个匹配 (F3)"), canFind, [&]{ st.pending = (int)Pend::FindNext; });
             ImGui::SameLine();
             if (ImGui::SmallButton("×")) { st.findOpen = false; st.replaceOpen = false; }
             if (ImGui::IsItemHovered()) uiTip("%s", _("关闭查找条"));
@@ -1171,6 +1355,7 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
             ImVec4 statCol(0.55f, 0.85f, 0.55f, 1.f);
             if (st.find[0] == 0) { statTxt = _("输入查找内容"); statCol = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled); }
             else if (st.matches == 0) { statTxt = _("无匹配"); statCol = ImVec4(1.f, 0.45f, 0.40f, 1.f); }
+            else if (st.curMatch > 0) { snprintf(m, sizeof(m), "%d/%d", st.curMatch, st.matches); statTxt = m; }
             else { snprintf(m, sizeof(m), _("命中 %d 处"), st.matches); statTxt = m; }
             {
                 const float w = ImGui::CalcTextSize(statTxt).x;
@@ -1190,11 +1375,11 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
                 ImGui::InputTextWithHint("##edRepl", _("替换为"), st.repl, sizeof(st.repl));
                 ImGui::PopItemWidth();
                 ImGui::SameLine();
-                toolBtn(_("替换"), _("替换当前匹配并定位下一个(Ctrl+Z 可撤销)"),
-                        alive && !readOnly && st.matches > 0, [&]{ replaceOne(); });
+                toolBtn(_("替换"), _("替换当前匹配并定位下一个"), canRepl,
+                        [&]{ st.pending = (int)Pend::ReplaceOne; });
                 ImGui::SameLine();
-                toolBtn(_("全部替换"), _("替换全部匹配(Ctrl+Z 可撤销)"),
-                        alive && !readOnly && st.matches > 0, [&]{ replaceAllHere(); });
+                toolBtn(_("全部替换"), _("替换全部匹配"), canRepl,
+                        [&]{ st.pending = (int)Pend::ReplaceAll; });
             }
         }
         ImGui::EndChild();
@@ -1202,33 +1387,65 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
         ImGui::PopStyleColor();
     }
 
-    // ── 语法状态预先求值(按内容哈希缓存): 供编辑区高度预留 + 状态栏显示 ──
+    // ── 语法检查(#15478风主令): 不再每帧自动求值, 由状态栏「语法检查」按钮触发;
+    //    结果显示在状态栏(有错误时按可用宽预留换行行数, 避免底部被裁) ──
     const float lineH = ImGui::GetTextLineHeight();
-    std::string serr;
-    const bool syntaxBad = (resolved != Lang::Plain && resolved != Lang::Auto) &&
-                           CheckSyntax(bufText, resolved, serr);
     float errH = 0;
-    if (syntaxBad) {                       // 错误消息按可用宽换行行数估算(预留避免底部被裁)
-        const std::string full = std::string(_("语法错误")) + ": " + serr;
+    if (st.syntaxChecked && st.syntaxBad) {
+        const std::string full = std::string(_("语法错误")) + ": " + st.syntaxErr;
         const float availW = ImMax(1.f, ImGui::GetContentRegionAvail().x);
         const int lines = 1 + (int)(ImGui::CalcTextSize(full.c_str()).x / availW);
         errH = lineH * lines + style.ItemSpacing.y;
     }
 
-    // ── 高亮编辑区(字号可调, 行号列由 Editor 自绘) ──
-    ImGui::Spacing();
-    float reserve = lineH + style.ItemSpacing.y;                        // 状态栏
-    if (syntaxBad) reserve += errH;                                     // 语法错误行
-    if (cb.onExport || !readOnly) reserve += lineH + style.ItemSpacing.y * 3;   // 分隔线+底部按钮行
-    if (hint) reserve += lineH * 2;                                     // 条目提示
+    // ── 底部固定区几何(#15478/#15480风主令): 以窗口可视底缘为锚自底向上定位每个元素,
+    //    编辑区高度预留与区块顶同公式 → 按钮贴底完整可见且与编辑区之间不留空隙。 ──
+    const float sp = style.ItemSpacing.y;
+    const float clipBot = ImGui::GetWindowDrawList()->GetClipRectMax().y;
+    const float contentMinX = ImGui::GetWindowContentRegionMin().x;
+    const float btnRowH = ImGui::GetFrameHeight();
+    const float yButtons = clipBot - style.WindowPadding.y - btnRowH;
+    const float ySepBtns = yButtons - sp - 1.f;
+    const float yStatus = ySepBtns - sp - lineH - errH - (hint ? lineH * 2 : 0.f);
+    const float ySepTop = yStatus - sp - 1.f;
+    const float reserve = clipBot - ySepTop;
     ImVec2 avail = ImGui::GetContentRegionAvail();
     const float edH = ImMax(lineH * 4, avail.y - reserve);
     if (st.zoom != 1.0f) ImGui::PushFont(nullptr, style.FontSizeBase * st.zoom);
-    if (Editor(edLabel, buf.data(), buf.size(), ImVec2(-1, edH), resolved, readOnly)) {
+    if (Editor(edLabel, buf.data(), buf.size(), ImVec2(-1, edH), resolved, readOnly, &buf)) {
         bufText = buf.data();
         st.edited = true; st.matches = -1;
     }
     if (st.zoom != 1.0f) ImGui::PopFont();
+    bufText = buf.data();   // 扩容回调可能换掉缓冲指针(#15477)
+
+    // (#15478风主令) 待执行动作统一在编辑器渲染之后运行: 缓冲/选区/imgui 态均为本帧最新
+    // ⇒ 查找定位与替换确定生效(菜单与查找条渲染在编辑器之前, 直接执行用的是上一帧态)。
+    if (st.pending) {
+        const int act = st.pending;
+        st.pending = 0;
+        switch ((Pend)act) {
+            case Pend::FindNext:   doFind(true); break;
+            case Pend::FindPrev:   doFind(false); break;
+            case Pend::ReplaceOne: replaceOne(); break;
+            case Pend::ReplaceAll: replaceAllHere(); break;
+            case Pend::FormatJson: fmtJson(); break;
+            default: break;
+        }
+        bufText = buf.data();
+    }
+    // 选区/光标快照(rpc/状态栏验收)
+    {
+        int sa = 0, sb = 0;
+        if (selectionRange(edLabel, &sa, &sb)) { st.selStart = sa; st.selEnd = sb; }
+        else { st.selStart = st.selEnd = -1; }
+        const Caret ct = caretInfo(edLabel);
+        st.caretLine = ct.valid ? ct.line : 0;
+        st.caretCol = ct.valid ? ct.col : 0;
+    }
+
+    // 底部区块起笔: 贴底固定(不随内容滚动)
+    ImGui::SetCursorScreenPos(ImVec2(contentMinX, ySepTop));
 
     // ── 状态栏(贴底一行): 行列/选区 · 统计 · 语言 · 修改 · 语法 ──
     ImGui::Separator();
@@ -1246,41 +1463,56 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
         (curLen != st.orig.size() || (curLen > 0 && memcmp(bufText, st.orig.data(), curLen) != 0));
     if (modified) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.45f, 0.75f, 1.f, 1.f), "%s", _("已修改")); }
     if (readOnly) { ImGui::SameLine(); ImGui::TextDisabled("%s", _("只读")); }
-    if (resolved != Lang::Plain && resolved != Lang::Auto) {
-        if (syntaxBad) {
+    if (st.syntaxChecked && st.checkedText != bufText) st.syntaxChecked = false;  // 内容改动→结果失效
+    // 「语法检查」: 无边框超链接形式文字按钮, 紧随「已修改/只读」右侧(#15478风主令)
+    {
+        const char* lbl = _("语法检查");
+        ImGui::SameLine(0, style.ItemSpacing.x * 2);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.45f, 0.75f, 1.f, 0.20f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.45f, 0.75f, 1.f, 0.34f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.75f, 1.f, 1.f));   // 链接色
+        if (ImGui::SmallButton(lbl)) {
+            st.syntaxErr.clear();
+            st.syntaxBad = (resolved != Lang::Plain && resolved != Lang::Auto) &&
+                           CheckSyntax(bufText, resolved, st.syntaxErr);
+            st.checkedText = bufText;
+            st.syntaxChecked = true;
+        }
+        ImGui::PopStyleColor(4);   // 风主令: 不加 hover 提示(按钮自明)
+    }
+    if (st.syntaxChecked) {                     // 结果显示在状态栏(同一行, 长错误自动换行)
+        ImGui::SameLine(0, style.ItemSpacing.x * 2);
+        if (st.syntaxBad) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.45f, 0.40f, 1.f));
-            ImGui::TextWrapped("%s: %s", _("语法错误"), serr.c_str());
+            ImGui::TextWrapped("%s: %s", _("语法错误"), st.syntaxErr.c_str());
             ImGui::PopStyleColor();
         } else {
-            const char* ok = _("语法通过");
-            float w = ImGui::CalcTextSize(ok).x;
-            float remainW = ImGui::GetContentRegionAvail().x;
-            if (remainW > w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remainW - w);
-            ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.55f, 1.f), "%s", ok);
+            ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.55f, 1.f), "%s", _("语法通过"));
         }
     }
 
-    // ── 底部: 导出 / 放弃修改 / 关闭 ──
+    // ── 底部按钮(#15478风主令): 仅「保存」「取消」, 居中, 贴窗底固定 ──
     if (hint) ImGui::TextWrapped("%s", hint);
+    ImGui::SetCursorScreenPos(ImVec2(contentMinX, ySepBtns));
     ImGui::Separator();
-    if (cb.onExport) {
-        if (ImGui::Button(_("导出到文件"))) cb.onExport();
-        if (ImGui::IsItemHovered()) uiTip("%s", _("把本条目内容导出为外部文件"));
-    }
-    if (modified) {
-        ImGui::SameLine();
-        toolBtn(_("放弃修改"), _("恢复到打开面板时的内容"), true, [&]{
-            reloadBuf(buf, edLabel, st.orig, 0, 0);
-            bufText = buf.data();
-            st.edited = true; st.matches = -1;
-        });
-    }
-    ImGui::SameLine();          // 与导出/放弃修改同行, 贴右缘(否则换行被裁)
+    st.modified = modified;
     {
-        const float wClose = ImGui::CalcTextSize(_("关闭")).x + style.FramePadding.x * 2;
-        const float remainW = ImGui::GetContentRegionAvail().x;
-        if (remainW > wClose) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remainW - wClose);
-        if (ImGui::Button(_("关闭"))) wantClose = true;
+        const float wSave = ImGui::CalcTextSize(_("保存")).x + style.FramePadding.x * 2;
+        const float wCancel = ImGui::CalcTextSize(_("取消")).x + style.FramePadding.x * 2;
+        const float gap = uiPx(50);   // (#15480风主令) 「保存」「取消」间隔 50px
+        const float total = (cb.onSave ? wSave + gap : 0.f) + wCancel;
+        const float availW = ImGui::GetContentRegionAvail().x;
+        if (availW > total) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (availW - total) * 0.5f);
+        if (cb.onSave) {
+            ImGui::BeginDisabled(readOnly);
+            if (ImGui::Button(_("保存"))) { cb.onSave(); wantClose = true; }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered()) uiTip("%s", _("写回内容并关闭面板"));
+            ImGui::SameLine(0, gap);   // (#15480风主令) 显式间隔 50px
+        }
+        if (ImGui::Button(_("取消"))) wantClose = true;
+        if (ImGui::IsItemHovered()) uiTip("%s", _("放弃本次改动并关闭面板"));
     }
     // ── 跳转行(Ctrl+G): 模态输入, Enter/「跳转」定位光标(滚动跟随) ──
     if (st.gotoOpen) ImGui::OpenPopup(_("跳转行"));

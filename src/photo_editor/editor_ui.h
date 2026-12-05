@@ -218,22 +218,46 @@ void editorMetaPanelState(bool& open, bool& focused, bool& findOpen,
 
 // (#15445) 写入文件级编辑面板状态(rpc meta.panel 驱动自动化验收: 无键鼠也能展开
 // 查找/替换区并验证布局)。find=查找串(置空=清除), lang=高亮语言档(-1=不改),
-// internalOpen=内部条目区展开态(-1=不改), metaHeader=「元数据」折叠头展开态(-1=不改)。
+// textOpen=「文本」类别展开态(-1=不改; #15458 内部条目行在该类别内),
+// metaHeader=「元数据」折叠头展开态(-1=不改)。
 void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find, int lang,
-                        int internalOpen = -1, int metaHeader = -1);
+                        int textOpen = -1, int metaHeader = -1);
 
 // (#15457) 打开 .fcc 内部条目(".fcc.json"/".fcc.history.json")编辑面板并载入全文
 // (可编辑, 改动即时写回容器)。rpc meta.panel openInternal 自动化验收用; 无效→false。
 bool editorMetaInternalOpen(const std::string& entryName);
 
-// (#15457) 内部条目编辑面板状态快照(rpc meta.panel): headerOpen=条目区展开,
-// panelOpen=编辑面板打开, entry=打开的条目名, size=缓冲字节数, dirty=有未写回改动。
-void editorMetaInternalState(bool& headerOpen, bool& panelOpen, std::string& entry,
+// (#15458) 清空 .fcc 内部条目(writeFcp*("")=从容器移除该条目), 与「删除」按钮同路径。
+// rpc meta.panel deleteInternal 自动化验收用; 无效→false。
+bool editorMetaInternalDelete(const std::string& entryName);
+
+// (#15457) 内部条目编辑面板状态快照(rpc meta.panel): textCategoryOpen=「文本」类别展开
+// (内部条目行可见), panelOpen=编辑面板打开, entry=打开的条目名, size=缓冲字节数,
+// dirty=有未写回改动。
+void editorMetaInternalState(bool& textCategoryOpen, bool& panelOpen, std::string& entry,
                              int& size, bool& dirty);
 
 // (#15457) 模拟内部条目编辑(rpc meta.panel simIntEdit): 面板打开时把 text 写入缓冲并
 // 走与真实编辑完全相同的写回路径(writeFcpMetadata/writeFcpHistory)。未打开→false。
 bool editorMetaSimulateIntEdit(const std::string& text);
+
+// (#15478风主令) 触发底部「保存」按钮语义: 打开的文本条目面板/内部条目面板写回宿主
+// (条目内容或 .fcc 容器)并关闭。rpc meta.panel save=1 自动化验收用; 无面板→false。
+bool editorMetaSavePanel();
+
+// (#15478风主令) 触发面板查找/替换动作(rpc meta.panel action=findNext/findPrev/
+// replaceOne/replaceAll/format): 与「上一个/下一个/替换/全部替换」按钮同路径(在编辑器
+// 渲染之后执行)。无打开面板或无效动作 → false。
+bool editorMetaRunAction(const std::string& action);
+
+// (#15478风主令) 写入替换串(rpc meta.panel repl=…): 与查找框同语义(自动化无需键鼠验收
+// 替换)。无打开面板 → false。
+bool editorMetaSetRepl(const std::string& repl);
+
+// (#15478风主令) 查找/替换结果快照(rpc meta.panel): matches=命中数(-1=未查), curMatch=
+// 当前命中序号(0=未定位), selStart/selEnd=选区字节偏移(-1=无), caretLine/caretCol=光标。
+void editorMetaFindState(int& matches, int& curMatch, int& selStart, int& selEnd,
+                         int& caretLine, int& caretCol);
 
 // (#2820/#14009-1) overlay曲线(展开序)是否属于矢量图线框图层(隐藏原线框折线用)
 bool editorCurveOverlayIsVector(int overlayCurveIdx);

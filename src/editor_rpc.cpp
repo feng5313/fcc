@@ -3004,22 +3004,36 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     return json{{"ok", true}, {"name", name}};
                 }
                 if (lop == "panel") {
-                    // (#15445/#15457) 弹出编辑面板状态快照; 带 findOpen/replaceOpen/find/
-                    // lang/internalOpen 时先写入(无键鼠也能展开查找/替换区与内部条目区验证
-                    // 布局), openInternal=条目名时直接打开该内部条目的编辑面板。
+                    // (#15445/#15457/#15458) 弹出编辑面板状态快照; 带 findOpen/replaceOpen/
+                    // find/lang/textOpen 时先写入(无键鼠也能展开查找/替换区与「文本」类别
+                    // 验证布局), openInternal=条目名时直接打开该内部条目的编辑面板。
                     if (args.contains("findOpen") || args.contains("replaceOpen") ||
                         args.contains("find") || args.contains("lang") ||
-                        args.contains("internalOpen") || args.contains("metaHeader")) {
+                        args.contains("textOpen") || args.contains("metaHeader")) {
                         editor::editorMetaPanelSet(args.value("findOpen", true),
                                                    args.value("replaceOpen", false),
                                                    args.value("find", std::string()),
                                                    args.value("lang", -1),
-                                                   args.value("internalOpen", -1),
+                                                   args.value("textOpen", -1),
                                                    args.value("metaHeader", -1));
                     }
                     bool intOpened = false;
                     std::string openInt = args.value("openInternal", std::string());
                     if (!openInt.empty()) intOpened = editor::editorMetaInternalOpen(openInt);
+                    // (#15458) deleteInternal=条目名: 清空该内部条目(与行内「删除」按钮同路径)
+                    bool intDeleted = false;
+                    std::string delInt = args.value("deleteInternal", std::string());
+                    if (!delInt.empty()) intDeleted = editor::editorMetaInternalDelete(delInt);
+                    // (#15478) save=1: 触发底部「保存」按钮语义(写回宿主并关闭面板)
+                    bool saved = false;
+                    if (args.value("save", false)) saved = editor::editorMetaSavePanel();
+                    // (#15478风主令) action=findNext/findPrev/replaceOne/replaceAll/format:
+                    // 触发查找/替换(与按钮同路径 → 编辑器渲染后执行, 结果下一帧可见)
+                    bool actOk = false;
+                    std::string act = args.value("action", std::string());
+                    if (!act.empty()) actOk = editor::editorMetaRunAction(act);
+                    // (#15478风主令) repl=…: 写入替换串(查找框同语义, 无需键鼠即可验收替换)
+                    if (args.contains("repl")) editor::editorMetaSetRepl(args.value("repl", std::string()));
                     // simIntEdit: 无键鼠模拟编辑内部条目(与真实编辑同写回路径), 写回结果
                     // 用 meta.intread 复核
                     bool simOk = false;
@@ -3031,13 +3045,21 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     bool intHeader = false, intPanel = false, intDirty = false;
                     std::string intEntry; int intSize = 0;
                     editor::editorMetaInternalState(intHeader, intPanel, intEntry, intSize, intDirty);
+                    // (#15478风主令) 查找/替换快照: 当前命中序号/选区字节/光标行列 —
+                    // 自动化断言「查找定位到匹配并把它滚进可视区」「替换确实改写缓冲」。
+                    int curMatch = 0, selStart = -1, selEnd = -1, caretLine = 0, caretCol = 0;
+                    editor::editorMetaFindState(matches, curMatch, selStart, selEnd, caretLine, caretCol);
                     return json{{"ok", true}, {"open", open}, {"focused", focused},
                                 {"findOpen", findOpen}, {"matches", matches},
+                                {"curMatch", curMatch}, {"selStart", selStart}, {"selEnd", selEnd},
+                                {"caretLine", caretLine}, {"caretCol", caretCol},
                                 {"lang", langSel}, {"editIdx", editIdx},
-                                {"internalHeader", intHeader}, {"intPanelOpen", intPanel},
+                                {"textHeader", intHeader}, {"intPanelOpen", intPanel},
                                 {"intEntry", intEntry}, {"intSize", intSize},
                                 {"intDirty", intDirty},
-                                {"openInternalResult", intOpened}, {"simIntEditResult", simOk}};
+                                {"openInternalResult", intOpened}, {"simIntEditResult", simOk},
+                                {"deleteInternalResult", intDeleted}, {"saveResult", saved},
+                                {"actionResult", actOk}};
                 }
                 if (lop == "flush") {
                     // (#15457) 同步 flush 内存 overlay(内部条目编辑写回落盘兜底/显式烘焙)

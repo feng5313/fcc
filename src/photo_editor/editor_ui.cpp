@@ -4899,15 +4899,19 @@ void editorBakeBeauty(){
 struct MetaListUiState {
     Layer* ownerLayer = nullptr;            // 帧级面板: 当前编辑图层(切换时重置窗口)
     // "文本"/"文件"两个可折叠分类的展开态(添加时自动展开相应类别)
+    // (#15458风主令) .fcc 内部条目不再有独立折叠类别: 作为「文本」类别内
+    // 名称只读的统一行条目渲染。
     bool textOpen = true;
     bool fileOpen = true;
-    // (#3036/#15374) .fcc内部元数据条目区(".fcc.json"/".fcc.history.json")展开态
-    bool internalOpen = false;
     int nextAutoName = 1;                   // 自动名计数(文本N)
     // (#15445 风主令) 弹出文本编辑面板: 打开的条目下标(-1=无) + 编辑缓冲 + 面板状态
     int textEditIdx = -1;
     std::vector<char> winBuf;
     codeedit::PanelState textPanel;
+    // (#15478风主令) 显式保存语义: winNeedFill=开窗需装载缓冲, winSynced=上次与条目
+    // 同步的内容(条目被 lua meta.set/撤销等外部改动时重载缓冲, 编辑中不覆盖)
+    bool winNeedFill = false;
+    std::string winSynced;
     // (#15445/#15457) 内部条目编辑面板(可编辑, 改动写回容器): 打开的条目名(空=无)
     // + 缓冲 + 面板状态; intDirty=改动尚未成功写回(此时禁止按 mtime 重读覆盖)
     std::string intWinName;
@@ -4927,6 +4931,7 @@ bool editorOpenMetaTextEditor(const std::string& name) {
     for (size_t i = 0; i < ctx.metadataItems.size(); i++) {
         if (ctx.metadataItems[i].isText() && ctx.metadataItems[i].name == name) {
             s_fileMetaUi.textEditIdx = (int)i;
+            s_fileMetaUi.winNeedFill = true;   // 开窗装载缓冲(显式保存语义)
             return true;
         }
     }
@@ -4947,9 +4952,9 @@ void editorMetaPanelState(bool& open, bool& focused, bool& findOpen,
     editIdx = s_fileMetaUi.textEditIdx;
 }
 
-// (#15445) 写入文件级编辑面板状态(rpc 驱动验收: 无键鼠也可展开查找/替换区与内部条目区)。
+// (#15445) 写入文件级编辑面板状态(rpc 驱动验收: 无键鼠也可展开查找/替换区与文本类别)。
 void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find, int lang,
-                        int internalOpen, int metaHeader) {
+                        int textOpen, int metaHeader) {
     auto& st = s_fileMetaUi;
     auto& ps = st.textPanel;
     ps.findOpen = findOpen;
@@ -4958,7 +4963,7 @@ void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find
     memcpy(ps.find, find.c_str(), n); ps.find[n] = 0;
     if (lang >= 0 && lang <= (int)codeedit::Lang::Xml) ps.langSel = lang;
     ps.matches = -1;                 // 重算命中(面板下一帧 ensureMatches)
-    if (internalOpen >= 0) st.internalOpen = internalOpen != 0;
+    if (textOpen >= 0) st.textOpen = textOpen != 0;
     if (metaHeader >= 0) st.headerForce = metaHeader != 0 ? 1 : 0;
 }
 
@@ -4973,6 +4978,21 @@ bool editorMetaSimulateIntEdit(const std::string& text) {
     return true;
 }
 
+// 前向声明: .fcc 内部条目全文读取(定义在元数据列表渲染区)
+static std::string intEntryText(const std::string& path, const char* entryName);
+// 前向声明: 「文件→导入」把外部文件内容载入编辑缓冲(#15478)
+static void importTextFileIntoBuf(std::vector<char>& buf, codeedit::PanelState& st);
+
+// (#15477风主令) 编辑缓冲 = 内容 + '\0' + 键入预留。InputText 激活期按 buf_size
+// 截断: 容量恰等于内容长度时键入字符一律丢失(面板另有 CallbackResize 兜底)。
+template <typename T>
+static void fillEditBuf(std::vector<char>& b, const T* text, size_t len) {
+    b.assign(text, text + len);
+    b.push_back(0);
+    constexpr size_t kSlack = 4096;
+    if (b.size() < len + 1 + kSlack) b.resize(len + 1 + kSlack, 0);
+}
+
 // (#15457) 打开 .fcc 内部条目编辑面板(可编辑并写回容器) — rpc meta.panel
 // openInternal 用: 无键鼠也能确定性验证「编辑」弹窗与写回链路。
 bool editorMetaInternalOpen(const std::string& entryName) {
@@ -4980,30 +5000,21 @@ bool editorMetaInternalOpen(const std::string& entryName) {
     if (!fcp::isFccPath(ctx.sourceImagePath)) return false;
     if (entryName != fcp::kFcpMetaEntry && entryName != fcp::kFcpHistoryEntry) return false;
     auto& st = s_fileMetaUi;
-    std::string full = (entryName == fcp::kFcpMetaEntry)
-        ? fcp::loadFcpMetadata(ctx.sourceImagePath)
-        : fcp::loadFcpHistory(ctx.sourceImagePath);
-    constexpr size_t kEditCap = 8u << 20;          // 编辑上限 8MB(与面板载入一致)
-    if (full.size() > kEditCap) full.resize(kEditCap);
-    while (!full.empty()) {                        // 剔除槽位尾部填充(空格/NUL)
-        const char c = full.back();
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0') full.pop_back();
-        else break;
-    }
-    st.intWinBuf.assign(full.begin(), full.end());
-    st.intWinBuf.push_back(0);
+    const std::string full = intEntryText(ctx.sourceImagePath, entryName.c_str());
+    fillEditBuf(st.intWinBuf, full.data(), full.size());
     st.intWinName = entryName;
     st.intPanel.boundName.clear();   // 强制按新条目复位面板状态(记录 orig=全文)
     st.intDirty = false;
-    st.internalOpen = true;          // 展开内部条目区(按钮可见, 便于截图验收)
+    st.textOpen = true;              // 展开「文本」类别(内部条目行在其中, 便于截图验收)
     return true;
 }
 
 // (#15457) 内部条目编辑面板状态快照(rpc meta.panel 验收)。
-void editorMetaInternalState(bool& headerOpen, bool& panelOpen, std::string& entry,
+// textCategoryOpen=「文本」类别展开态(内部条目行可见性)。
+void editorMetaInternalState(bool& textCategoryOpen, bool& panelOpen, std::string& entry,
                              int& size, bool& dirty) {
     auto& st = s_fileMetaUi;
-    headerOpen = st.internalOpen;
+    textCategoryOpen = st.textOpen;
     panelOpen = !st.intWinName.empty();
     entry = st.intWinName;
     size = st.intWinBuf.empty() ? 0 : (int)st.intWinBuf.size() - 1;
@@ -5701,9 +5712,73 @@ static void renderInlinePanels(){
 // ui: 该面板的UI状态(添加行输入+条目编辑态, 文件级/帧级各一份)
 // ownerLayer: 帧级目标图层(nullptr=文件级); 所有修改置ctx.metadataDirty
 // ============================================================================
-// 元数据单条目渲染 — renderMetadataItemsList的两个分类内调用
-// (#15458 风主令) 条目行只放按钮: 文件=[名称][导出][删除]; 文本=[名称][编辑][导出][删除]
-// (内容只在弹出面板 codeedit::EditorPanel 里改, 面板内不放编辑框)
+// (#15458/#15462 风主令) 统一元数据条目行 UI — 用户条目与 .fcc 内部条目同一形式:
+//   非文本 = [名称输入框][导出][删除]；文本 = [名称输入框][编辑][导出][删除]
+//   nameReadOnly=内部条目(名称不可改)。内容只在弹出面板里改, 行内不放编辑框。
+// 返回 false=该条目已被删除(调用方退出本轮)。
+// ============================================================================
+struct MetaRowView {
+    std::string name;
+    size_t size = 0;              // 内容字节数(tooltip)
+    bool isText = false;          // 文本类 → 显示「编辑」
+    bool nameReadOnly = false;    // 内部条目: 名称输入框只读
+    bool editing = false;         // 该条目编辑面板已打开(tooltip 标记)
+    const char* editTip = nullptr;    // 「编辑」tooltip(空=默认文案)
+    const char* deleteTip = nullptr;  // 「删除」tooltip(空=默认文案)
+};
+
+static bool renderMetaRow(const MetaRowView& rv,
+                          const std::function<void(const char*)>& onRename,
+                          const std::function<void()>& onEdit,
+                          const std::function<void()>& onExport,
+                          const std::function<void()>& onDelete) {
+    ImGuiStyle& st = ImGui::GetStyle();
+    const float pad = st.FramePadding.x * 2;
+    const float gap = st.ItemSpacing.x;
+    float delBtnW = ImGui::CalcTextSize(_("删除")).x + pad;
+    float expBtnW = ImGui::CalcTextSize(_("导出")).x + pad;
+    float edBtnW  = rv.isText ? ImGui::CalcTextSize(_("编辑")).x + pad : 0.f;
+    // 按钮组总宽(含间距) → 名称输入框占剩余宽度, 按钮组贴容器右缘同一行
+    const float btnsW = expBtnW + delBtnW + (rv.isText ? edBtnW + gap * 2 : gap);
+    ImGui::SetNextItemWidth(ImMax(uiPx(120), ImGui::GetContentRegionAvail().x - btnsW - gap));
+    char nameBuf[256];
+    size_t nbLen = rv.name.size() < 255 ? rv.name.size() : 255;
+    memcpy(nameBuf, rv.name.c_str(), nbLen); nameBuf[nbLen] = 0;
+    if (rv.nameReadOnly) {
+        // 内部条目名称只读: 压暗底色 + 禁用文字色, 视觉上与可编辑名称区分
+        const ImVec4& fb = ImGui::GetStyle().Colors[ImGuiCol_FrameBg];
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(fb.x, fb.y, fb.z, fb.w * 0.55f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+        ImGui::InputText("##mname", nameBuf, sizeof(nameBuf), ImGuiInputTextFlags_ReadOnly);
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered()) uiTip("%s", _("内部条目名称不可修改"));
+    } else if (ImGui::InputTextWithHint("##mname", _("名称"), nameBuf, sizeof(nameBuf))) {
+        onRename(nameBuf);
+    }
+    // 非文本条目: 右键名称区导出(与显式「导出」按钮同入口)
+    if (!rv.isText && ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) onExport();
+    if (!rv.isText && ImGui::IsItemHovered()) uiTip("%s", _("右键名称导出到文件"));
+    ImGui::SameLine(0, gap);
+    float remainW = ImGui::GetContentRegionAvail().x;
+    if (remainW > btnsW) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remainW - btnsW);
+    if (rv.isText) {
+        if (ImGui::SmallButton(_("编辑"))) onEdit();
+        if (ImGui::IsItemHovered())
+            uiTip("%s · %zu B", rv.editing ? _("(编辑中)")
+                                           : (rv.editTip ? rv.editTip : _("弹出文本编辑面板(语法高亮/查找替换)")),
+                  rv.size);
+        ImGui::SameLine(0, gap);
+    }
+    if (ImGui::SmallButton(_("导出"))) onExport();
+    if (ImGui::IsItemHovered()) uiTip("%s", _("导出为外部文件"));
+    ImGui::SameLine(0, gap);
+    if (ImGui::SmallButton(_("删除"))) { onDelete(); return false; }
+    if (ImGui::IsItemHovered()) uiTip("%s", rv.deleteTip ? rv.deleteTip : _("删除该元数据条目"));
+    return true;
+}
+
+// ============================================================================
+// 元数据单条目渲染 — renderMetadataItemsList的两个分类内调用(统一行 UI)
 // 返回false=条目已删除(调用方break, 下帧重绘)
 // ============================================================================
 static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
@@ -5711,66 +5786,308 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
     auto& item = items[mi];
     ImGui::PushID((int)mi);
 
-    // ── 名称行(#15458 风主令): 条目只放按钮, 不放任何编辑框 ──
-    // 文件条目 = [名称输入框][导出][删除]；文本条目 = [名称输入框][编辑][导出][删除]。
-    // 「编辑」紧挨名称输入框右侧 → 弹出专业文本编辑面板(codeedit::EditorPanel)。
-    {
-        ImGuiStyle& st = ImGui::GetStyle();
-        const float pad = st.FramePadding.x * 2;
-        const float gap = st.ItemSpacing.x;
-        float delBtnW = ImGui::CalcTextSize(_("删除")).x + pad;
-        float expBtnW = ImGui::CalcTextSize(_("导出")).x + pad;
-        float edBtnW  = item.isText() ? ImGui::CalcTextSize(_("编辑")).x + pad : 0.f;
-        // 按钮组总宽(含按钮间距) → 名称输入框占剩余宽度, 按钮组贴容器右缘同一行
-        const float btnsW = expBtnW + delBtnW + (item.isText() ? edBtnW + gap * 2 : gap);
-        ImGui::SetNextItemWidth(ImMax(uiPx(120), ImGui::GetContentRegionAvail().x - btnsW - gap));
-        char nameBuf[256];
-        size_t nbLen = item.name.size() < 255 ? item.name.size() : 255;
-        memcpy(nameBuf, item.name.c_str(), nbLen); nameBuf[nbLen] = 0;
-        if(ImGui::InputTextWithHint("##mname", _("名称"), nameBuf, sizeof(nameBuf))){
-            item.name = nameBuf;
-            ctx.metadataDirty = true;
-        }
-        // 文件条目: 右键名称区导出到文件(#15445 另有显式"导出"按钮)
-        if(!item.isText() && ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
-            exportMetadataItemToFile(item);
-        if(!item.isText() && ImGui::IsItemHovered())
-            uiTip("%s", _("右键名称导出到文件"));
-        ImGui::SameLine(0, gap);
-        float remainW = ImGui::GetContentRegionAvail().x;
-        if (remainW > btnsW)
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remainW - btnsW);
-        if(item.isText()){
-            if(ImGui::SmallButton(_("编辑"))){
-                ui.textEditIdx = (int)mi;
-            }
-            if(ImGui::IsItemHovered())
-                uiTip("%s · %zu B", ui.textEditIdx == (int)mi ? _("(编辑中)") : _("弹出文本编辑面板(语法高亮/查找替换)"),
-                      item.data.size());
-            ImGui::SameLine(0, gap);
-        }
-        if(ImGui::SmallButton(_("导出"))){
-            exportMetadataItemToFile(item);
-        }
-        if(ImGui::IsItemHovered()) uiTip("%s", _("导出为外部文件"));
-        ImGui::SameLine(0, gap);
-        if(ImGui::SmallButton(_("删除"))){
+    MetaRowView rv;
+    rv.name = item.name;
+    rv.size = item.data.size();
+    rv.isText = item.isText();
+    rv.editing = ui.textEditIdx == (int)mi;
+    const bool keep = renderMetaRow(
+        rv,
+        [&](const char* nb) { item.name = nb; ctx.metadataDirty = true; },
+        [&] { ui.textEditIdx = (int)mi; ui.winNeedFill = true; },   // 「编辑」→ 弹出专业面板(装载缓冲)
+        [&] { exportMetadataItemToFile(item); },
+        [&] {
             // 弹出编辑面板按条目下标打开: 删当前条目=关面板, 删其前条目=下标前移
             if (ui.textEditIdx == (int)mi) ui.textEditIdx = -1;
             else if (ui.textEditIdx > (int)mi) ui.textEditIdx--;
             items.erase(items.begin() + mi);
             ctx.metadataDirty = true;
-            ImGui::PopID();
-            return false; // vector已变, 调用方退出本轮(下一帧重绘)
-        }
-    }
+        });
 
-    // (#15387) startup.lua=内嵌启动脚本提示(说明文字, 非编辑控件)
-    if(item.isStartupScript()){
+    // (#15387) startup.lua=内嵌启动脚本提示(说明文字, 非编辑控件; 条目已删则不引用)
+    if (keep && item.isStartupScript()) {
         ImGui::TextWrapped("%s", _("此条目为内嵌启动脚本，打开文档时自动执行（可在设置中禁用）。"));
     }
     ImGui::PopID();
+    return keep;
+}
+
+// ============================================================================
+// (#15458 风主令) .fcc 内部元数据条目(".fcc.json"=图片参数/线框/粒子特效等,
+// ".fcc.history.json"=撤销/重做历史) — 不再有独立折叠类别, 作为「文本」类别内
+// 名称只读的统一行条目([名称只读][编辑][导出][删除]), 与用户文本条目同形式。
+// 「编辑」弹出专业文本面板并即时写回容器; 「删除」=清空该条目(writeFcp*("")
+// =从容器移除条目)。全文按工程文件 mtime 刷新, 但面板持焦/有未落定改动时不重读
+// (防覆盖用户编辑)。
+// ============================================================================
+static std::string s_intPath;              // 缓存所属工程路径
+static long long s_intMtime = -1;          // 尺寸刷新键(工程 mtime)
+static size_t s_intMetaSize = 0, s_intHistSize = 0;   // 条目内容字节数(行 tooltip)
+static long long s_intViewMtime = -1;      // 编辑缓冲对应的 mtime(变化即重读)
+
+// 内部条目全文: 上限 8MB(超出截断), 尾部填充字节(#3058 原位槽位更新按旧尺寸
+// 补空格/NUL)不参与编辑/显示。
+static std::string intEntryText(const std::string& path, const char* entryName) {
+    std::string s = (strcmp(entryName, fcp::kFcpMetaEntry) == 0)
+        ? fcp::loadFcpMetadata(path) : fcp::loadFcpHistory(path);
+    constexpr size_t kEditCap = 8u << 20;
+    if (s.size() > kEditCap) s.resize(kEditCap);
+    while (!s.empty()) {
+        const char c = s.back();
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0') s.pop_back();
+        else break;
+    }
+    return s;
+}
+
+// 「删除」内部条目 = 清空该条目(writeFcp*("")=从容器移除条目, #3058 overlay+去抖落盘)。
+// UI 按钮与 rpc meta.panel deleteInternal 共用入口。
+static void deleteInternalEntry(EditorContext& ctx, MetaListUiState& ui, const char* entryName) {
+    const bool isMeta = strcmp(entryName, fcp::kFcpMetaEntry) == 0;
+    if (ui.intWinName == entryName) {   // 面板正编辑该条目 → 关闭并丢弃缓冲
+        ui.intWinName.clear();
+        ui.intPanel.boundName.clear();
+        ui.intDirty = false;
+    }
+    const bool okd = isMeta ? fcp::writeFcpMetadata(ctx.sourceImagePath, "")
+                            : fcp::writeFcpHistory(ctx.sourceImagePath, "");
+    if (okd) {
+        if (isMeta) s_intMetaSize = 0; else s_intHistSize = 0;
+        g_viewer.showToast(_("内部条目已删除"), 2.5);
+    } else {
+        g_viewer.showToast(_("内部条目删除失败"), 2.5);
+    }
+}
+
+// (#15458) rpc meta.panel deleteInternal: 与「删除」按钮同路径清空内部条目。
+bool editorMetaInternalDelete(const std::string& entryName) {
+    auto& ctx = editorCtx();
+    if (!fcp::isFccPath(ctx.sourceImagePath)) return false;
+    if (entryName != fcp::kFcpMetaEntry && entryName != fcp::kFcpHistoryEntry) return false;
+    deleteInternalEntry(ctx, s_fileMetaUi, entryName.c_str());
     return true;
+}
+
+// 内部条目统一行(在「文本」类别内、BeginDisabled(只读) 作用域下调用)。
+static void renderInternalMetaRow(EditorContext& ctx, MetaListUiState& ui,
+                                  const char* entryName, size_t size, long long mtimeNow) {
+    ImGui::PushID(entryName);
+    MetaRowView rv;
+    rv.name = entryName;
+    rv.size = size;
+    rv.isText = true;              // 内部条目按文本处理(可弹出编辑面板)
+    rv.nameReadOnly = true;        // 唯一区别: 名称只读
+    rv.editing = ui.intWinName == entryName;
+    rv.editTip = _("在文本编辑面板中编辑并即时写回容器");
+    rv.deleteTip = _("清空该内部条目(从容器删除)");
+    renderMetaRow(
+        rv,
+        [](const char*) {},        // 名称只读, 不会触发改名
+        [&] {
+            const std::string full = intEntryText(ctx.sourceImagePath, entryName);
+            fillEditBuf(ui.intWinBuf, full.data(), full.size());
+            ui.intWinName = entryName;
+            ui.intPanel.boundName.clear();   // 强制按新条目复位面板状态
+            s_intViewMtime = mtimeNow;
+            ui.intDirty = false;
+        },
+        [&] {                      // 导出=重读全文落盘为外部文件
+            fcp::FcpMetadataItem it;
+            it.name = entryName;
+            it.type = "text";
+            const std::string full = intEntryText(ctx.sourceImagePath, entryName);
+            it.data.assign(full.begin(), full.end());
+            exportMetadataItemToFile(it);
+        },
+        [&] { deleteInternalEntry(ctx, ui, entryName); });
+    ImGui::PopID();
+}
+
+// ============================================================================
+// (#15457/#15458) 内部条目编辑面板(不随类别折叠消失; 本列表 PushID 作用域内)。
+// 改动即时写回容器: writeFcpMetadata/writeFcpHistory(#3058 内存overlay+后台去抖落盘)。
+// ============================================================================
+static void renderInternalMetaPanel(EditorContext& ctx, MetaListUiState& ui, long long mtimeNow) {
+    if (ui.intWinName.empty()) return;
+    const bool isMetaEntry = strcmp(ui.intWinName.c_str(), fcp::kFcpMetaEntry) == 0;
+    // 刷新: mtime 变化, 或未持焦/无脏位时每 0.5s 从 overlay 重读一次
+    // (系统自动更新即时可见); 编辑中(持焦/有未落定改动)不重读, 防覆盖用户内容。
+    static double s_intPollT = 0.0;
+    const double nowT = ImGui::GetTime();
+    if (!ui.intPanel.modified && !ui.intDirty &&
+        (mtimeNow != s_intViewMtime || nowT - s_intPollT > 0.5)) {
+        s_intPollT = nowT;
+        const std::string full = intEntryText(ctx.sourceImagePath, ui.intWinName.c_str());
+        fillEditBuf(ui.intWinBuf, full.data(), full.size());
+        s_intViewMtime = mtimeNow;
+        ui.intDirty = false;      // 缓冲与磁盘一致 → 无待写回改动
+    }
+    // 「保存」(#15478风主令): 写回容器(#3058 内存overlay+后台去抖落盘)并同步基准,
+    // 状态栏"已修改"随之清零; 失败保留脏位(不自动重读覆盖用户内容)。
+    auto saveNow = [&]() -> bool {
+        const std::string text(ui.intWinBuf.empty() ? "" : ui.intWinBuf.data());
+        const bool okw = isMetaEntry ? fcp::writeFcpMetadata(ctx.sourceImagePath, text)
+                                     : fcp::writeFcpHistory(ctx.sourceImagePath, text);
+        if (okw) {
+            ui.intPanel.orig = text;
+            if (isMetaEntry) s_intMetaSize = text.size();
+            else s_intHistSize = text.size();
+        }
+        ui.intDirty = !okw;
+        return okw;
+    };
+    codeedit::PanelCallbacks cb;
+    cb.onExport = [&]() {      // 导出缓冲所见即所得(含尚未保存的改动)
+        fcp::FcpMetadataItem it;
+        it.name = ui.intWinName;
+        it.type = "text";
+        std::string text(ui.intWinBuf.empty() ? "" : ui.intWinBuf.data());
+        it.data.assign(text.begin(), text.end());
+        exportMetadataItemToFile(it);
+    };
+    cb.onImport = [&]() { importTextFileIntoBuf(ui.intWinBuf, ui.intPanel); };
+    cb.onSave = [&]() {
+        if (saveNow()) g_viewer.showToast(_("内部条目已保存"), 2.0);
+        else g_viewer.showToast(_("保存失败: 容器写入排队失败"), 3.0);
+    };
+    ui.intPanel.edited = false;
+    const bool keep = codeedit::EditorPanel("intEd", ui.intPanel, ui.intWinName,
+                                            /*readOnly=*/false, ui.intWinBuf, cb);
+    if (s_intSimPending) {   // rpc 模拟编辑(无键鼠验收): 写入缓冲并立即走同一条保存路径
+        s_intSimPending = false;
+        fillEditBuf(ui.intWinBuf, s_intSimText.data(), s_intSimText.size());
+        ui.intPanel.edited = true;
+        saveNow();
+    }
+    if (!keep) {
+        ui.intWinName.clear();
+        ui.intDirty = false;
+        // 关闭面板(保存后或取消): 短促 flush 尽力落盘(后台去抖+退出兜底仍在);
+        // waitMs 取小值避免系统持续排队元数据写入时卡主线程。
+        fcp::flushFcpMetaWrites(250, ctx.sourceImagePath);
+    }
+}
+
+// (#15478风主令) 「保存」自动化入口(rpc meta.panel save=1): 文本条目面板或内部条目面板
+// 打开时写回宿主并关闭面板 — 与底部「保存」按钮同语义(无键鼠验收)。无面板打开→false。
+bool editorMetaSavePanel() {
+    auto& ctx = editorCtx();
+    auto& st = s_fileMetaUi;
+    if (st.textEditIdx >= 0 && st.textEditIdx < (int)ctx.metadataItems.size()) {
+        auto& item = ctx.metadataItems[st.textEditIdx];
+        const std::string nb(st.winBuf.empty() ? "" : st.winBuf.data());
+        item.data.assign(nb.begin(), nb.end());
+        st.winSynced = nb;
+        ctx.metadataDirty = true;
+        st.textEditIdx = -1;
+        g_viewer.showToast(_("元数据条目已保存"), 2.0);
+        return true;
+    }
+    if (!st.intWinName.empty()) {
+        const bool isMeta = st.intWinName == fcp::kFcpMetaEntry;
+        const std::string text(st.intWinBuf.empty() ? "" : st.intWinBuf.data());
+        const bool okw = isMeta ? fcp::writeFcpMetadata(ctx.sourceImagePath, text)
+                                : fcp::writeFcpHistory(ctx.sourceImagePath, text);
+        if (okw) {
+            st.intPanel.orig = text;
+            if (isMeta) s_intMetaSize = text.size(); else s_intHistSize = text.size();
+        }
+        st.intWinName.clear();
+        st.intDirty = false;
+        fcp::flushFcpMetaWrites(250, ctx.sourceImagePath);
+        g_viewer.showToast(okw ? _("内部条目已保存") : _("保存失败: 容器写入排队失败"), 2.5);
+        return okw;
+    }
+    return false;
+}
+
+// (#15478风主令) rpc 驱动查找/替换(rpc meta.panel action=…): 打开的面板置 pending, 由
+// EditorPanel 在编辑器渲染之后执行 — 与「上一个/下一个/替换/全部替换」按钮同路径。
+static codeedit::PanelState* activeMetaPanel() {
+    auto& st = s_fileMetaUi;
+    if (st.textEditIdx >= 0) return &st.textPanel;
+    if (!st.intWinName.empty()) return &st.intPanel;
+    return nullptr;
+}
+
+bool editorMetaSetRepl(const std::string& repl) {
+    codeedit::PanelState* ps = activeMetaPanel();
+    if (!ps) return false;
+    size_t n = repl.size() < 255 ? repl.size() : 255;
+    memcpy(ps->repl, repl.c_str(), n); ps->repl[n] = 0;
+    return true;
+}
+
+bool editorMetaRunAction(const std::string& action) {
+    codeedit::PanelState* ps = activeMetaPanel();
+    if (!ps) return false;
+    int p = 0;
+    if (action == "findNext") p = (int)codeedit::Pend::FindNext;
+    else if (action == "findPrev") p = (int)codeedit::Pend::FindPrev;
+    else if (action == "replaceOne") p = (int)codeedit::Pend::ReplaceOne;
+    else if (action == "replaceAll") p = (int)codeedit::Pend::ReplaceAll;
+    else if (action == "format") p = (int)codeedit::Pend::FormatJson;
+    else return false;
+    ps->pending = p;
+    return true;
+}
+
+// (#15478风主令) 查找/替换快照(rpc meta.panel 断言用): 命中数/当前命中序号/选区字节/
+// 光标行列。无打开面板 → matches=-1、其余为 0/-1。
+void editorMetaFindState(int& matches, int& curMatch, int& selStart, int& selEnd,
+                         int& caretLine, int& caretCol) {
+    const codeedit::PanelState* ps = activeMetaPanel();
+    matches = ps ? ps->matches : -1;
+    curMatch = ps ? ps->curMatch : 0;
+    selStart = ps ? ps->selStart : -1;
+    selEnd = ps ? ps->selEnd : -1;
+    caretLine = ps ? ps->caretLine : 0;
+    caretCol = ps ? ps->caretCol : 0;
+}
+
+// (#15478风主令) 「文件→导入」: 选外部文件, 其内容载入编辑缓冲(不直接写回, 由「保存」提交)。
+static void importTextFileIntoBuf(std::vector<char>& buf, codeedit::PanelState& st) {
+#ifdef _WIN32
+    std::string initDir = fileDialogInitialDir();
+    wchar_t szFile[MAX_PATH] = L"";
+    std::wstring initDirW;
+    if (!initDir.empty()) {
+        int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+        if (wl > 1) {
+            initDirW.resize(wl - 1);
+            MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl);
+        }
+    }
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFile = szFile;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
+    ofn.lpstrFilter = L"所有文件\0*.*\0";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (!GetOpenFileNameW(&ofn)) return;                  // 用户取消
+    int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
+    std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+    if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
+    std::ifstream f(fs::u8path(utf8Path), std::ios::binary);
+    if (!f) { g_viewer.showToast(_("导入失败: 无法读取文件"), 3.0); return; }
+    f.seekg(0, std::ios::end);
+    size_t sz = (size_t)f.tellg();
+    f.seekg(0);
+    constexpr size_t kImportCap = 32u << 20;              // 导入上限 32MB
+    if (sz > kImportCap) sz = kImportCap;
+    std::vector<char> bytes(sz ? sz : 1);
+    if (sz) f.read(bytes.data(), (std::streamsize)sz);
+    if (!(f.good() || f.eof())) { g_viewer.showToast(_("导入失败: 读取中断"), 3.0); return; }
+    fillEditBuf(buf, bytes.data(), sz);
+    st.boundName.clear();                                 // 面板按新内容复位基准
+    std::string fn = utf8Path;
+    auto slash = fn.find_last_of("\\/");
+    if (slash != std::string::npos) fn = fn.substr(slash + 1);
+    g_viewer.showToast(std::string(_("已导入")) + ": " + fn, 3.0);
+#else
+    (void)buf; (void)st;
+#endif
 }
 
 // ============================================================================
@@ -5785,13 +6102,26 @@ static void renderMetaTextEditWindow(EditorContext& ctx,
     auto& item = items[ui.textEditIdx];
     if (!item.isText()) { ui.textEditIdx = -1; return; }   // 条目类型变化/被删→关面板
 
-    // 缓冲每帧从 item.data 同步(lua meta.set/撤销重做改内容时面板随之刷新;
-    // imgui 激活期间持有自身副本 TextA, 重写用户缓冲不影响进行中的编辑)
-    ui.winBuf.assign(item.data.begin(), item.data.end());
-    ui.winBuf.push_back(0);
+    // (#15478风主令) 显式保存语义: 缓冲仅在开窗或条目被外部改动(lua meta.set/撤销
+    // 重做/文件导入)时装载; 编辑中的内容不被覆盖, 点「保存」才写回条目。
+    const std::string cur(item.data.begin(), item.data.end());
+    if (ui.winNeedFill || ui.winSynced != cur) {
+        fillEditBuf(ui.winBuf, item.data.data(), item.data.size());
+        ui.winSynced = cur;
+        ui.textPanel.boundName.clear();   // 面板按新内容复位(基准 orig/焦点/查找态)
+        ui.winNeedFill = false;
+    }
 
     codeedit::PanelCallbacks cb;
     cb.onExport = [&item]() { exportMetadataItemToFile(item); };
+    cb.onImport = [&]() { importTextFileIntoBuf(ui.winBuf, ui.textPanel); };
+    cb.onSave = [&]() {
+        const std::string nb(ui.winBuf.empty() ? "" : ui.winBuf.data());
+        item.data.assign(nb.begin(), nb.end());
+        ui.winSynced = nb;
+        ctx.metadataDirty = true;
+        g_viewer.showToast(_("元数据条目已保存"), 2.0);
+    };
     const char* hint = item.isStartupScript()
         ? _("此条目为内嵌启动脚本，打开文档时自动执行（可在设置中禁用）。") : nullptr;
 
@@ -5799,12 +6129,7 @@ static void renderMetaTextEditWindow(EditorContext& ctx,
     const bool keep = codeedit::EditorPanel(ui.ownerLayer ? "frameEd" : "fileEd",
                                             ui.textPanel, item.name, /*readOnly=*/false,
                                             ui.winBuf, cb, hint);
-    if (ui.textPanel.edited) {              // 面板内编辑/替换/格式化/放弃修改 → 回写条目
-        std::string nb(ui.winBuf.data());
-        item.data.assign(nb.begin(), nb.end());
-        ctx.metadataDirty = true;
-    }
-    if (!keep) ui.textEditIdx = -1;
+    if (!keep) { ui.textEditIdx = -1; ui.winSynced.clear(); }   // 「取消」/X = 放弃改动
 }
 
 // ============================================================================
@@ -5849,9 +6174,27 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     ImGui::EndDisabled();
     ImGui::Spacing();
 
-    // 布局: 文本条目 = 名称+删除同行 + 常显文本输入框; 文件条目 = 名称+删除同行
+    // (#15458 风主令) .fcc 内部条目并入「文本」类别(统一行 UI, 名称只读):
+    // 内容字节数按工程文件 mtime 刷新(面板持焦/脏位时另有防覆盖逻辑)。
+    const bool hasInternal = !ownerLayer && fcp::isFccPath(ctx.sourceImagePath);
+    long long mtimeNow = 0;
+    if (hasInternal) {
+        std::error_code ec;
+        auto t = std::filesystem::last_write_time(
+            fcc::utf8ToPath(ctx.sourceImagePath), ec);
+        if (!ec) mtimeNow = (long long)t.time_since_epoch().count();
+        if (ctx.sourceImagePath != s_intPath || mtimeNow != s_intMtime) {
+            s_intPath = ctx.sourceImagePath;
+            s_intMtime = mtimeNow;
+            s_intMetaSize = intEntryText(ctx.sourceImagePath, fcp::kFcpMetaEntry).size();
+            s_intHistSize = intEntryText(ctx.sourceImagePath, fcp::kFcpHistoryEntry).size();
+        }
+    }
+
+    // 布局: 每个条目一行 = 名称输入框 + [编辑](文本) + [导出] + [删除]
     int nText = 0, nFile = 0;
     for (auto& it : items) { if (it.isText()) nText++; else nFile++; }
+    if (hasInternal) nText += 2;   // .fcc.json + .fcc.history.json
 
     // ── 文本分类头(与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文本(N)) ──
     {
@@ -5863,11 +6206,16 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     if (ui.textOpen) {
         ImGui::Indent(6.f);
         ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读: 条目名/内容不可改
-        bool anyText = false;
+        bool anyText = hasInternal;   // (#15458) .fcc 工程恒有两个内部条目
         for(size_t mi = 0; mi < items.size(); mi++){
             if(!items[mi].isText()) continue;
             anyText = true;
             if(!renderMetaItem(ctx, items, ui, mi)) break;
+        }
+        // (#15458) 内部条目: 与用户文本条目同一行形式, 唯一区别是名称输入框只读
+        if (hasInternal) {
+            renderInternalMetaRow(ctx, ui, fcp::kFcpMetaEntry, s_intMetaSize, mtimeNow);
+            renderInternalMetaRow(ctx, ui, fcp::kFcpHistoryEntry, s_intHistSize, mtimeNow);
         }
         ImGui::EndDisabled();
         if(!anyText) ImGui::TextDisabled("%s",_("无文本条目"));
@@ -5899,155 +6247,9 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     // 每列表一个; 处于本列表 PushID 作用域 → 文件级/帧级窗 ID 隔离。
     renderMetaTextEditWindow(ctx, items, ui);
 
-    // ── (#3036/#15374/#15445/#15452/#15453) .fcc内部元数据条目区 ──
-    // 容器内 ".fcc.json"(图片参数/线框/粒子特效等) 与 ".fcc.history.json"(撤销/重做历史)。
-    // 面板内不放编辑框(#15452/#15453): 「编辑」弹出专业文本编辑面板可编辑并即时写回
-    // 容器(#15457: 只读「查看」是狗屎), 「导出」落盘为外部文件。折叠头只显示字节数;
-    // 全文按工程文件 mtime 刷新, 但面板持焦/有未落定改动时不重读(防覆盖用户编辑)。
-    if (!ownerLayer && fcp::isFccPath(ctx.sourceImagePath)) {
-        static std::string s_intPath;              // 缓存所属工程路径
-        static long long s_intMtime = -1;          // 缓存刷新键(mtime)
-        static size_t s_intMetaSize = 0, s_intHistSize = 0;   // 全文字节数(折叠头显示)
-
-        long long mtimeNow = 0;
-        {
-            std::error_code ec;
-            auto t = std::filesystem::last_write_time(
-                fcc::utf8ToPath(ctx.sourceImagePath), ec);
-            if (!ec) mtimeNow = (long long)t.time_since_epoch().count();
-        }
-        if (ui.internalOpen && (ctx.sourceImagePath != s_intPath || mtimeNow != s_intMtime)) {
-            s_intPath = ctx.sourceImagePath;
-            s_intMtime = mtimeNow;
-            s_intMetaSize = fcp::loadFcpMetadata(ctx.sourceImagePath).size();
-            s_intHistSize = fcp::loadFcpHistory(ctx.sourceImagePath).size();
-        }
-
-        // 编辑面板缓冲: 打开时/工程 mtime 变化时重读全文(上限 8MB, 超出截断)。
-        // 尾部填充字节(#3058 原位槽位更新按旧尺寸补空格/NUL)不参与编辑/显示。
-        static long long s_intViewMtime = -1;
-        auto stripTailPad = [](std::string& s) {
-            while (!s.empty()) {
-                const char c = s.back();
-                if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0') s.pop_back();
-                else break;
-            }
-        };
-        auto loadIntFull = [&](const char* entryName, long long stamp) {
-            std::string full = (strcmp(entryName, fcp::kFcpMetaEntry) == 0)
-                ? fcp::loadFcpMetadata(ctx.sourceImagePath)
-                : fcp::loadFcpHistory(ctx.sourceImagePath);
-            constexpr size_t kEditCap = 8u << 20;
-            if (full.size() > kEditCap) full.resize(kEditCap);
-            stripTailPad(full);
-            ui.intWinBuf.assign(full.begin(), full.end());
-            ui.intWinBuf.push_back(0);
-            s_intViewMtime = stamp;
-            ui.intDirty = false;      // 缓冲与磁盘一致 → 无待写回改动
-        };
-
-        {
-            ImGuiTreeNodeFlags tf = ui.internalOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
-            ui.internalOpen = ImGui::CollapsingHeader(_("内部条目 (.fcc.json/.fcc.history.json)"), tf);
-        }
-        if (ui.internalOpen) {
-            ImGui::Indent(6.f);
-            auto renderInternalEntry = [&](const char* entryName, size_t fullSize,
-                                           bool isMetaEntry) {
-                ImGui::PushID(entryName);
-                // 完整内容导出(重读全文) — 显式按钮与旧右键共用入口。
-                auto exportFull = [&]() {
-                    fcp::FcpMetadataItem it;
-                    it.name = entryName;
-                    it.type = "text";
-                    std::string full = isMetaEntry ? fcp::loadFcpMetadata(ctx.sourceImagePath)
-                                                   : fcp::loadFcpHistory(ctx.sourceImagePath);
-                    it.data.assign(full.begin(), full.end());
-                    exportMetadataItemToFile(it);
-                };
-                char head[96];
-                snprintf(head, sizeof(head), "%s (%zu B)", entryName, fullSize);
-                bool open = ImGui::CollapsingHeader(head, ImGuiTreeNodeFlags_DefaultOpen);
-                // 右键条目名导出到文件(保留旧交互)
-                if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
-                    exportFull();
-                if (ImGui::IsItemHovered()) uiTip("%s", _("右键导出到文件"));
-                if (open) {
-                    ImGui::Indent(4.f);
-                    ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读工程: 不可改写内部条目
-                    if (ImGui::Button(_("编辑"))) {
-                        ui.intWinName = entryName;
-                        ui.intPanel.boundName.clear();   // 强制按新条目复位面板状态
-                        loadIntFull(entryName, mtimeNow);
-                    }
-                    ImGui::EndDisabled();
-                    if (ImGui::IsItemHovered())
-                        uiTip("%s", _("在文本编辑面板中编辑并即时写回容器"));
-                    ImGui::SameLine();
-                    if (ImGui::Button(_("导出"))) exportFull();
-                    if (ImGui::IsItemHovered()) uiTip("%s", _("导出为外部文件"));
-                    if (ui.intWinName == entryName)
-                        ImGui::SameLine(), ImGui::TextColored(ImVec4(0.45f, 0.75f, 1.f, 1.f), "%s", _("(编辑中)"));
-                    if (fullSize == 0) { ImGui::Spacing(); ImGui::TextDisabled("%s", _("(无内容)")); }
-                    ImGui::Unindent(4.f);
-                }
-                ImGui::PopID();
-            };
-            renderInternalEntry(fcp::kFcpMetaEntry, s_intMetaSize, true);    // 图片参数/线框/粒子特效等
-            renderInternalEntry(fcp::kFcpHistoryEntry, s_intHistSize, false); // 撤销/重做历史
-            ImGui::Unindent(6.f);
-        }
-
-        // (#15457) 内部条目编辑面板(不随折叠头收起而消失; 本列表 PushID 作用域内)。
-        // 改动即时写回容器: writeFcpMetadata/writeFcpHistory(#3058 内存overlay+后台去抖落盘)。
-        if (!ui.intWinName.empty()) {
-            const bool isMetaEntry = strcmp(ui.intWinName.c_str(), fcp::kFcpMetaEntry) == 0;
-            // 刷新: mtime 变化, 或未持焦/无脏位时每 0.5s 从 overlay 重读一次
-            // (系统自动更新即时可见); 编辑中(持焦/有未落定改动)不重读, 防覆盖用户内容。
-            static double s_intPollT = 0.0;
-            const double nowT = ImGui::GetTime();
-            if (!ui.intPanel.focused && !ui.intDirty &&
-                (mtimeNow != s_intViewMtime || nowT - s_intPollT > 0.5)) {
-                s_intPollT = nowT;
-                loadIntFull(ui.intWinName.c_str(), mtimeNow);
-            }
-            codeedit::PanelCallbacks cb;
-            cb.onExport = [&]() {      // 导出缓冲所见即所得(含尚未写回的改动)
-                fcp::FcpMetadataItem it;
-                it.name = ui.intWinName;
-                it.type = "text";
-                std::string text(ui.intWinBuf.empty() ? "" : ui.intWinBuf.data());
-                it.data.assign(text.begin(), text.end());
-                exportMetadataItemToFile(it);
-            };
-            ui.intPanel.edited = false;
-            const bool keep = codeedit::EditorPanel("intEd", ui.intPanel, ui.intWinName,
-                                                    /*readOnly=*/false, ui.intWinBuf, cb,
-                                                    _("内部条目由系统自动维护：改动即时写回容器，系统后续更新可能覆盖"));
-            if (s_intSimPending) {   // rpc 模拟编辑(无键鼠验收): 与真实编辑同写回路径
-                s_intSimPending = false;
-                ui.intWinBuf.assign(s_intSimText.begin(), s_intSimText.end());
-                ui.intWinBuf.push_back(0);
-                ui.intPanel.edited = true;
-            }
-            if (ui.intPanel.edited) {
-                std::string text(ui.intWinBuf.empty() ? "" : ui.intWinBuf.data());
-                const bool okw = isMetaEntry ? fcp::writeFcpMetadata(ctx.sourceImagePath, text)
-                                             : fcp::writeFcpHistory(ctx.sourceImagePath, text);
-                ui.intDirty = !okw;          // 写回失败保留脏位(不自动重读覆盖用户内容)
-                ui.intPanel.orig = text;     // 已写回 → 基准同步(状态栏"已修改"清零)
-                if (isMetaEntry) s_intMetaSize = text.size();
-                else s_intHistSize = text.size();
-            }
-            if (!keep) {
-                ui.intWinName.clear();
-                ui.intDirty = false;
-                // 关闭面板 = 编辑结束: 短促 flush 尽力落盘(后台去抖+退出兜底仍在);
-                // waitMs 取小值避免系统持续排队元数据写入时卡主线程。
-                fcp::flushFcpMetaWrites(250, ctx.sourceImagePath);
-            }
-        }
-    }
+    // (#15458风主令) 内部条目不再有独立折叠区(行 UI 已并入「文本」类别),
+    // 编辑面板仍独立浮动且不随类别折叠消失, 改动即时写回容器。
+    if (hasInternal) renderInternalMetaPanel(ctx, ui, mtimeNow);
     ImGui::PopID();
 }
 
