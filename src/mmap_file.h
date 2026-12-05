@@ -41,7 +41,10 @@ public:
         if (wlen <= 1) return false;
         std::wstring wpath(wlen - 1, 0);
         MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-        HANDLE f = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ,
+        // (#3058) FILE_SHARE_WRITE: 允许元数据原位更新写者与只读映射共存
+        // (Windows保证映射视图与WriteFile一致性; 旧仅SHARE_READ导致写者打开失败)
+        HANDLE f = CreateFileW(wpath.c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE,
                                nullptr, OPEN_EXISTING,
                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
                                nullptr);

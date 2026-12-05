@@ -12,6 +12,7 @@
 #include "stb_image.h"
 #include "avif_codec.h"
 #include "fx_cpu.h"     // (#2790) 无GPU合成: CPU效果链 + 调色范围并集光栅化
+#include "file_write_guard.h"  // (#3058) 后台元数据落盘纳入退出写守卫(FileWriteGuard)
 #include "log.h"
 #include "mmap_file.h"  // MappedFile 20G大文件零拷贝
 #include "compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
@@ -26,10 +27,13 @@
 
 #include <algorithm>
 #include <atomic>   // (#3045) 解析代数令牌 s_fcpParseGen
+#include <chrono>            // (#3058) 元数据overlay后台落盘去抖/退避计时
+#include <condition_variable>// (#3058) overlay写请求唤醒flush线程
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <thread>            // (#3058) 元数据后台落盘线程
 #include <unordered_map>    // 图层缓存(#2746): path → 原始像素+参数数值
 #include <set>              // (#2974) 帧组表/帧元数据组首层去重
 #include <unordered_set>    // (#2790) 调色范围链接引用层id集合
@@ -63,6 +67,35 @@ static bool extractPlainEntry(const uint8_t* data, size_t size,
     auto raw = zipExtractFile(data, size, entries[idx]);
     return fcp::crypto::plainEntryBytes(keyPath, raw.data(), raw.size(), outPlain);
 }
+
+// ============================================================================
+// (#3058) .fcc容器元数据「内存overlay + 后台异步落盘」状态(落盘实现见后文
+// writeFcpZipEntries之后; 架构说明同那里)。声明置前供loadFcpMetadata/
+// saveFcpFile等先序路径使用。
+// ============================================================================
+
+// .fcc路径级写互斥注册表: 本文件写路径 + 编辑器整文件重写(editor.cpp
+// writeZipFile)共用, 防后台原位/追加写与整文件重写交错撕裂文件。
+// (故意泄漏不析构: 落盘线程detach, 静态析构序不可靠)
+static std::mutex& s_fcpWmRegMtx = *new std::mutex();
+static std::unordered_map<std::string, std::shared_ptr<std::mutex>>& s_fcpWriteMtxs =
+    *new std::unordered_map<std::string, std::shared_ptr<std::mutex>>();
+
+// 待落盘元数据(内存权威副本; gen防flush成功清场吞掉并发新写入)
+struct FcpPendingMeta {
+    std::string meta;      // ".fcc.json"待写文本(""=删除条目)
+    std::string history;   // ".fcc.history.json"待写文本(""=删除条目)
+    bool hasMeta = false;
+    bool hasHistory = false;
+    uint64_t metaGen = 0;
+    uint64_t histGen = 0;
+    int failCount = 0;     // 连续失败(退避基准)
+    std::chrono::steady_clock::time_point nextTry{};
+};
+static std::mutex& s_metaOvMtx = *new std::mutex();
+static std::condition_variable& s_metaOvCv = *new std::condition_variable();
+static std::unordered_map<std::string, FcpPendingMeta>& s_metaOverlay =
+    *new std::unordered_map<std::string, FcpPendingMeta>();
 
 // ============================================================================
 // CRC32 (与 editor.cpp computeCRC32 一致)
@@ -2358,10 +2391,13 @@ static bool fcpWriteZipFile(const std::string& path, const std::vector<FcpOutEnt
 }
 
 bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
-                  const std::vector<FcpLayerInfo>& layers, const std::string& metaJson,
-                  float webpQuality, const FcpAnimSettings* anim,
-                  const std::vector<FcpMetadataItem>& metaItems, float frameQuality,
-                  const FcpCanvasOrient* orient, const std::string& historyJson) {
+                   const std::vector<FcpLayerInfo>& layers, const std::string& metaJson,
+                   float webpQuality, const FcpAnimSettings* anim,
+                   const std::vector<FcpMetadataItem>& metaItems, float frameQuality,
+                   const FcpCanvasOrient* orient, const std::string& historyJson) {
+    // (#3058) 路径写互斥: 整文件重写与后台元数据落盘串行
+    std::shared_ptr<std::mutex> wm = fcpWriteMutexFor(path);
+    std::lock_guard<std::mutex> wl(*wm);
     FcpSaveCtx ctx;
     if (!buildFcpEntries(canvasW, canvasH, layers, metaJson,
                           fcpCollectEntry, &ctx, webpQuality, nullptr, nullptr, anim,
@@ -2375,19 +2411,36 @@ bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
 // (loadFcp全文档解码28层AVIF需秒级, 轻量场景不能承受)
 // ============================================================================
 std::string loadFcpMetadata(const std::string& path) {
-    std::vector<uint8_t> bytes;
-    if (!readFileBytesImpl(path, bytes) || bytes.empty()) return "";
-    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    // (#3058) 内存overlay优先: 待落盘的最新元数据即时可见(""=删除已排队)
+    {
+        std::lock_guard<std::mutex> lk(s_metaOvMtx);
+        auto it = s_metaOverlay.find(path);
+        if (it != s_metaOverlay.end() && it->second.hasMeta)
+            return it->second.meta;
+    }
+    // (#3058) 映射零拷贝读: 旧实现整文件读入RAM(数百MB的.fcc每次元数据读取
+    // 全量IO, 打开首帧/调色恢复/旋转基线等场景明显拖速)
+    MappedFile mapped;
+    std::vector<uint8_t> fileBytes;
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    if (mapped.open(path) && mapped.ok() && mapped.size() > 0) {
+        data = mapped.data(); size = mapped.size();
+    } else {
+        if (!readFileBytesImpl(path, fileBytes) || fileBytes.empty()) return "";
+        data = fileBytes.data(); size = fileBytes.size();
+    }
+    auto entries = zipReadEntries(data, size);
     int mtIdx = zipFindFile(entries, "mimetype");
     if (mtIdx < 0) return "";
-    auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
+    auto mtb = zipExtractFile(data, size, entries[mtIdx]);
     std::string mt(mtb.begin(), mtb.end());
     if (mt != kMimetype) return "";
     int miIdx = zipFindFile(entries, kFcpMetaEntry);
     if (miIdx < 0) return "";
     // (#3038) FCE加密元数据条目经会话解密(无密钥→空, 调用方按无元数据处理)
     std::vector<uint8_t> mb;
-    if (!extractPlainEntry(bytes.data(), bytes.size(), entries, miIdx, path, mb)) return "";
+    if (!extractPlainEntry(data, size, entries, miIdx, path, mb)) return "";
     return std::string(mb.begin(), mb.end());
 }
 
@@ -2654,6 +2707,144 @@ bool viewerPageList(const std::string& path, std::vector<int>& outPages) {
     return !outPages.empty();
 }
 
+// ============================================================================
+// (#3058) .fcc容器元数据「内存overlay + 后台异步落盘」基础设施
+// 看图交互(R键旋转/调色面板防抖等)高频小改旧实现=主线程整包重写
+// (path+".tmpmeta"→rename): 大.fcc秒级卡顿+临时文件可见, 且播放器长期
+// 只读映射使rename必然失败(元数据静默丢失)。新架构:
+//   写 = 内存overlay立即返回; loadFcpMetadata/loadFcpHistory overlay优先
+//        → 进程内所有读路径即时看到最新值
+//   后台worker去抖落盘, 两种方式均零临时文件、不动其余条目字节:
+//   A. 原位槽位更新: 目标条目STORED且新负载(尾随空格填充至同长)恰装下槽位
+//      → 覆写条目数据+CRC(本地头/中央目录), µs级, 文件长度不变。
+//      JSON尾随空格=合法空白(RFC8259), nlohmann/文本扫描器/壳扩展均兼容;
+//      fullEnc档明文先填充再加密(FCE1负载长=明文长+34, 恰补齐槽位)。
+//   B. 尾部追加更新: 增长/插入/删除/原槽DEFLATE → 文件尾追加新本地条目
+//      (8K对齐预留容量, 后续走原位) + 重建中央目录(保留记录字节级透传,
+//      剔除被替换/删除/drop条目) + 追加新EOCD。旧EOCD在落位前始终有效
+//      → 崩溃安全; 无需rename → 与进行中的只读映射共存。
+//   失败(被占用/只读属性等)按退避重试, 数据滞留内存不丢; flushFcpMetaWrites
+//   同步兜底(显式烘焙/退出)。写互斥见fcpWriteMutexFor。
+// ============================================================================
+
+// 注册表状态见文件头(#3058声明置前); 此处为取锁实现。
+std::shared_ptr<std::mutex> fcpWriteMutexFor(const std::string& path) {
+    std::lock_guard<std::mutex> lk(s_fcpWmRegMtx);
+    auto& p = s_fcpWriteMtxs[path];
+    if (!p) p = std::make_shared<std::mutex>();
+    return p;
+}
+
+// ---- 原位写入句柄/pwrite ----
+#ifdef _WIN32
+using FcpFileHandle = HANDLE;
+static const FcpFileHandle kFcpFileInvalid = INVALID_HANDLE_VALUE;   // (INVALID_HANDLE_VALUE非常量表达式)
+static FcpFileHandle fcpOpenWriteHandle(const std::string& path) {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return kFcpFileInvalid;
+    std::wstring wpath(wlen - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    // FILE_SHARE_READ: 与进行中的只读映射/读取器共存(MappedFile侧需允许SHARE_WRITE)
+    return CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+static bool fcpPwriteAt(FcpFileHandle h, uint64_t off, const void* p, size_t n) {
+    LARGE_INTEGER li;
+    li.QuadPart = (LONGLONG)off;
+    if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) return false;
+    DWORD done = 0;
+    if (!WriteFile(h, p, (DWORD)n, &done, nullptr) || done != n) return false;
+    return true;
+}
+static void fcpFlushHandle(FcpFileHandle h) { FlushFileBuffers(h); }
+static void fcpCloseHandle(FcpFileHandle h) { CloseHandle(h); }
+#else
+#include <unistd.h>
+using FcpFileHandle = int;
+constexpr FcpFileHandle kFcpFileInvalid = -1;
+static FcpFileHandle fcpOpenWriteHandle(const std::string& path) {
+    return ::open(path.c_str(), O_WRONLY);
+}
+static bool fcpPwriteAt(FcpFileHandle h, uint64_t off, const void* p, size_t n) {
+    ssize_t done = ::pwrite(h, p, n, (off_t)off);
+    return done == (ssize_t)n;
+}
+static void fcpFlushHandle(FcpFileHandle h) { fsync(h); }
+static void fcpCloseHandle(FcpFileHandle h) { ::close(h); }
+#endif
+
+// ---- 中央目录解析(带每条记录字节区间, 供追加式更新原样透传) ----
+struct FcpCdRecord {
+    ZipFileEntry e;
+    uint64_t cdPos = 0;   // 记录头(46字节)起始
+    uint64_t recEnd = 0;  // 记录结束(含name/extra/comment)
+};
+static bool fcpParseCentralDir(const uint8_t* data, size_t size,
+                               std::vector<FcpCdRecord>& out, uint64_t& outEocd) {
+    out.clear();
+    outEocd = 0;
+    if (size < 22) return false;
+    auto rd16 = [](const uint8_t* p) -> uint16_t {
+        return (uint16_t)(p[0] | (p[1] << 8)); };
+    auto rd32 = [](const uint8_t* p) -> uint32_t {
+        return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24)); };
+    size_t scanStart = (size >= 65558) ? size - 65558 : 0;
+    size_t eocd = (size_t)-1;
+    for (size_t i = size - 22 + 1; i-- > scanStart; ) {
+        if (data[i]==0x50 && data[i+1]==0x4b && data[i+2]==0x05 && data[i+3]==0x06) {
+            eocd = i; break; }
+    }
+    if (eocd == (size_t)-1) return false;
+    uint16_t numEntries = rd16(data + eocd + 10);
+    uint32_t cdOffset = rd32(data + eocd + 16);
+    if (cdOffset >= size) return false;
+    uint64_t pos = cdOffset;
+    for (uint16_t i = 0; i < numEntries && pos + 46 <= size; i++) {
+        if (data[pos]!=0x50 || data[pos+1]!=0x4b || data[pos+2]!=0x01 || data[pos+3]!=0x02) break;
+        FcpCdRecord r;
+        r.cdPos = pos;
+        r.e.compressionMethod = rd16(data + pos + 10);
+        r.e.crc32_val = rd32(data + pos + 16);
+        r.e.compressedSize = rd32(data + pos + 20);
+        r.e.uncompressedSize = rd32(data + pos + 24);
+        uint16_t nameLen = rd16(data + pos + 28);
+        uint16_t extraLen = rd16(data + pos + 30);
+        uint16_t commentLen = rd16(data + pos + 32);
+        r.e.localHeaderOffset = rd32(data + pos + 42);
+        if (pos + 46 + nameLen > size) break;
+        r.e.name.assign((const char*)(data + pos + 46), nameLen);
+        r.recEnd = pos + 46 + nameLen + extraLen + commentLen;
+        if (r.recEnd > size) break;
+        out.push_back(std::move(r));
+        pos = r.recEnd;
+    }
+    if (out.empty()) return false;
+    outEocd = eocd;
+    return true;
+}
+
+// FCE1加密负载固定开销: magic4+ver1+slot1+nonce12+tag16 (密文与明文等长)
+static constexpr size_t kFceOverhead = 34;
+
+// 元数据条目负载构造: 明文=空格填充至finalCap; fullEnc=明文填充至finalCap-34
+// 后加密(负载恰finalCap)。text须≤对应明文容量(调用方判定)。
+static std::vector<uint8_t> fcpBuildPaddedPayload(const std::string& text, size_t finalCap,
+                                                  bool encNow,
+                                                  const uint8_t masterKey[fcp::crypto::kKeyLen]) {
+    if (!encNow) {
+        std::vector<uint8_t> v(text.begin(), text.end());
+        v.resize(finalCap, ' ');
+        return v;
+    }
+    if (finalCap < kFceOverhead) return {};
+    std::string padded = text;
+    padded.resize(finalCap - kFceOverhead, ' ');
+    auto enc = fcp::crypto::encryptEntryPayload(masterKey, 0,
+                                                (const uint8_t*)padded.data(), padded.size());
+    if (enc.size() != finalCap) return {};   // 理论不发生(长度确定性)
+    return enc;
+}
+
 // (#3036) 容器条目替换通用实现 — 零像素解码, 其余条目原样保留(STORED重写全部)
 // setEntries: 名→新文本(替换/插入); removeNames: 待删除条目名
 // P7 红线: 文件格式版本高于本版(stack.xml fcc_version > kFcpFormatVersion)
@@ -2662,6 +2853,9 @@ static bool writeFcpZipEntries(
     const std::string& path,
     const std::vector<std::pair<std::string, std::string>>& setEntries,
     const std::vector<std::string>& removeNames) {
+    // (#3058) 路径写互斥: 与后台元数据落盘/编辑器整文件重写串行(防交错撕裂)
+    std::shared_ptr<std::mutex> wm = fcpWriteMutexFor(path);
+    std::lock_guard<std::mutex> wl(*wm);
     // 读原文件全部条目(mmap大文件零拷贝)
     MappedFile mapped;
     std::vector<uint8_t> fileBytes;
@@ -2782,6 +2976,363 @@ static bool writeFcpZipEntries(
     return true;
 }
 
+// ============================================================================
+// (#3058) overlay落盘实现 — 原位槽位更新 / 尾部追加更新 / 后台worker
+// ============================================================================
+
+// 原位槽位更新: 覆写条目数据 + 本地头CRC(lho+14) + 中央目录CRC(cdPos+16)。
+// 条目长度不变(负载已填充至槽位原长), 其余字段无需改动。
+static bool fcpPatchSlot(FcpFileHandle h, uint64_t dataOff, uint64_t lho,
+                         uint64_t cdPos, const std::vector<uint8_t>& payload,
+                         uint32_t newCrc) {
+    if (!fcpPwriteAt(h, dataOff, payload.data(), payload.size())) return false;
+    uint8_t crc4[4] = { (uint8_t)(newCrc & 0xFF), (uint8_t)((newCrc >> 8) & 0xFF),
+                        (uint8_t)((newCrc >> 16) & 0xFF), (uint8_t)((newCrc >> 24) & 0xFF) };
+    if (!fcpPwriteAt(h, lho + 14, crc4, 4)) return false;
+    if (!fcpPwriteAt(h, cdPos + 16, crc4, 4)) return false;
+    return true;
+}
+
+struct FcpAppendOp {
+    std::string name;                 // 目标条目名
+    std::vector<uint8_t> payload;     // insert新负载(已填充/加密); delete时忽略
+    bool insert = true;               // false=从目录移除(本地字节留作死空间)
+};
+
+// 尾部追加更新: ①追加insert条目本地记录 ②重建中央目录(保留记录从映射原样
+// 透传, 剔除ops目标+dropNames; patched记录CRC随写修正 — 与本次in-place补丁
+// 一致) ③追加新EOCD。起点=旧文件末尾(旧EOCD在新EOCD落位前保持有效→崩溃安全)。
+static bool fcpAppendZipUpdate(FcpFileHandle h, const uint8_t* data, size_t size,
+                               const std::vector<FcpCdRecord>& cd,
+                               const std::vector<FcpAppendOp>& ops,
+                               const std::vector<std::string>& dropNames,
+                               const std::map<std::string, uint32_t>& patched) {
+    uint64_t endOff = size;
+    struct Appended { std::string name; uint64_t localOff; uint32_t crc; uint32_t len; };
+    std::vector<Appended> appended;
+    for (const auto& op : ops) {
+        if (!op.insert) continue;
+        Appended a;
+        a.name = op.name;
+        a.localOff = endOff;
+        a.len = (uint32_t)op.payload.size();
+        a.crc = fcpCrc32(op.payload.data(), op.payload.size());
+        std::vector<uint8_t> hdr;
+        writeU32(hdr, 0x04034b50);
+        writeU16(hdr, 20); writeU16(hdr, 0); writeU16(hdr, 0);   // STORED
+        writeU16(hdr, 0); writeU16(hdr, 0);
+        writeU32(hdr, a.crc);
+        writeU32(hdr, a.len); writeU32(hdr, a.len);
+        writeU16(hdr, (uint16_t)op.name.size()); writeU16(hdr, 0);
+        if (!fcpPwriteAt(h, endOff, hdr.data(), hdr.size())) return false;
+        endOff += hdr.size();
+        if (!fcpPwriteAt(h, endOff, op.name.data(), op.name.size())) return false;
+        endOff += op.name.size();
+        if (!fcpPwriteAt(h, endOff, op.payload.data(), op.payload.size())) return false;
+        endOff += op.payload.size();
+        appended.push_back(std::move(a));
+    }
+    uint64_t cdStart = endOff;
+    uint32_t nRecords = 0;
+    for (const auto& r : cd) {
+        bool skip = false;
+        for (const auto& op : ops)
+            if (op.name == r.e.name) { skip = true; break; }
+        if (!skip)
+            for (const auto& dn : dropNames)
+                if (dn == r.e.name) { skip = true; break; }
+        if (skip) continue;
+        size_t len = (size_t)(r.recEnd - r.cdPos);
+        auto it = patched.find(r.e.name);
+        if (it != patched.end()) {   // 本次已原位更新: 复制并修正记录CRC
+            std::vector<uint8_t> rec(data + r.cdPos, data + r.recEnd);
+            uint32_t c = it->second;
+            rec[16] = (uint8_t)(c & 0xFF); rec[17] = (uint8_t)((c >> 8) & 0xFF);
+            rec[18] = (uint8_t)((c >> 16) & 0xFF); rec[19] = (uint8_t)((c >> 24) & 0xFF);
+            if (!fcpPwriteAt(h, endOff, rec.data(), rec.size())) return false;
+            endOff += rec.size();
+        } else {
+            if (!fcpPwriteAt(h, endOff, data + r.cdPos, len)) return false;
+            endOff += len;
+        }
+        nRecords++;
+    }
+    for (const auto& a : appended) {
+        std::vector<uint8_t> rec;
+        writeU32(rec, 0x02014b50);
+        writeU16(rec, 20); writeU16(rec, 20);
+        writeU16(rec, 0); writeU16(rec, 0); writeU16(rec, 0); writeU16(rec, 0);
+        writeU32(rec, a.crc);
+        writeU32(rec, a.len); writeU32(rec, a.len);
+        writeU16(rec, (uint16_t)a.name.size());
+        writeU16(rec, 0); writeU16(rec, 0); writeU16(rec, 0); writeU16(rec, 0);
+        writeU32(rec, 0);
+        writeU32(rec, (uint32_t)a.localOff);
+        if (!fcpPwriteAt(h, endOff, rec.data(), rec.size())) return false;
+        endOff += rec.size();
+        // 记录名必须紧随46字节头(与fcpWriteZipFile同构; 漏写会让后续解析错位)
+        if (!fcpPwriteAt(h, endOff, a.name.data(), a.name.size())) return false;
+        endOff += a.name.size();
+        nRecords++;
+    }
+    if (nRecords > 0xFFFF || endOff > 0xFFFFFFFFULL) return false;   // u32/u16越界(现存约束)
+    uint64_t cdEnd = endOff;
+    std::vector<uint8_t> eocd;
+    writeU32(eocd, 0x06054b50);
+    writeU16(eocd, 0); writeU16(eocd, 0);
+    writeU16(eocd, (uint16_t)nRecords);
+    writeU16(eocd, (uint16_t)nRecords);
+    writeU32(eocd, (uint32_t)(cdEnd - cdStart));
+    writeU32(eocd, (uint32_t)cdStart);
+    writeU16(eocd, 0);
+    if (!fcpPwriteAt(h, cdEnd, eocd.data(), eocd.size())) return false;
+    return true;
+}
+
+// 落盘失败(可重试): 记退避(0.5s起步指数递增, 上限32s), 首败打日志防刷屏
+static bool fcpMetaFail(const std::string& path, const char* why) {
+    std::lock_guard<std::mutex> lk(s_metaOvMtx);
+    auto it = s_metaOverlay.find(path);
+    if (it == s_metaOverlay.end()) return false;
+    it->second.failCount++;
+    int shift = it->second.failCount < 1 ? 0 : (it->second.failCount > 6 ? 6 : it->second.failCount);
+    it->second.nextTry = std::chrono::steady_clock::now() +
+                         std::chrono::milliseconds(500 << shift);
+    if (it->second.failCount == 1)
+        dbgPrint("[fcp] (#3058) 元数据落盘失败(退避重试): %s — %s\n", path.c_str(), why);
+    return false;
+}
+
+// 永久拒绝(只读模式/版本保护/非fcp): 丢弃pending(语义同旧同步写失败)
+static bool fcpMetaDrop(const std::string& path, const char* why) {
+    std::lock_guard<std::mutex> lk(s_metaOvMtx);
+    s_metaOverlay.erase(path);
+    dbgPrint("[fcp] (#3058) 元数据写入被拒绝(丢弃内存副本): %s — %s\n", path.c_str(), why);
+    return false;
+}
+
+// 单路径落盘: 校验(与writeFcpZipEntries同口径) → 逐槽原位/追加 → 成功后
+// 按gen清场(gen变化=并发有新写入, 保留待下轮)。返回true=本轮无遗留待写。
+static bool fcpMetaFlushOne(const std::string& path) {
+    FcpPendingMeta pm;
+    {
+        std::lock_guard<std::mutex> lk(s_metaOvMtx);
+        auto it = s_metaOverlay.find(path);
+        if (it == s_metaOverlay.end()) return true;
+        if (std::chrono::steady_clock::now() < it->second.nextTry) return false;
+        pm = it->second;
+    }
+    FileWriteGuard wg;   // 退出守卫覆盖实际写盘窗口(file_write_guard)
+    std::shared_ptr<std::mutex> wm = fcpWriteMutexFor(path);
+    std::lock_guard<std::mutex> wl(*wm);
+
+    MappedFile mapped;
+    if (!mapped.open(path) || !mapped.ok() || mapped.size() == 0)
+        return fcpMetaFail(path, "映射打开失败");
+    const uint8_t* data = mapped.data();
+    size_t size = mapped.size();
+
+    auto entries = zipReadEntries(data, size);
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return fcpMetaDrop(path, "无mimetype(非fcp?)");
+    auto mtb = zipExtractFile(data, size, entries[mtIdx]);
+    if (std::string(mtb.begin(), mtb.end()) != kMimetype)
+        return fcpMetaDrop(path, "mimetype不符");
+
+    // (#3038) 安全策略 + P7 版本保护(同writeFcpZipEntries红线)
+    fcp::crypto::DocSecurity sec;
+    bool secActive = fcp::crypto::loadDocSecurity(path, &sec);
+    if (secActive && sec.readOnly) return fcpMetaDrop(path, "只读模式(#15380)");
+    bool encNow = secActive && sec.fullEnc;
+    uint8_t masterKey[fcp::crypto::kKeyLen] = {};
+    if (encNow && !fcp::crypto::sessionKeyFor(path, 0, masterKey))
+        return fcpMetaFail(path, "fullEnc无会话主密钥");
+    {
+        int sIdx = zipFindFile(entries, "stack.xml");
+        if (sIdx >= 0) {
+            std::vector<uint8_t> xb;
+            if (!extractPlainEntry(data, size, entries, sIdx, path, xb))
+                return fcpMetaFail(path, "stack.xml加密未解锁");
+            int fv = compat::stackXmlFccVersion(std::string(xb.begin(), xb.end()));
+            if (compat::fcpReadOnly(fv))
+                return fcpMetaDrop(path, "格式版本较新只读保护(P7)");
+        }
+    }
+
+    std::vector<FcpCdRecord> cd;
+    uint64_t eocdPos = 0;
+    if (!fcpParseCentralDir(data, size, cd, eocdPos))
+        return fcpMetaFail(path, "中央目录解析失败");
+    (void)eocdPos;
+    auto findRec = [&](const char* nm) -> const FcpCdRecord* {
+        for (const auto& r : cd) if (r.e.name == nm) return &r;
+        return nullptr;
+    };
+
+    FcpFileHandle h = fcpOpenWriteHandle(path);
+    if (h == kFcpFileInvalid) return fcpMetaFail(path, "写打开失败(文件占用/只读属性)");
+
+    bool metaDone = false, histDone = false;
+    std::vector<FcpAppendOp> ops;
+    std::vector<std::string> drops;
+    std::map<std::string, uint32_t> patched;
+
+    // 单槽规划: 空文本=删除; 装得下=原位; 否则=追加(8K对齐预留容量)
+    auto planSlot = [&](const char* entryName, const std::string& text, bool& done) {
+        if (done) return;
+        const FcpCdRecord* rec = findRec(entryName);
+        if (text.empty()) {
+            if (!rec) { done = true; return; }   // 本无条目=目标已满足
+            ops.push_back({entryName, {}, false});
+            return;
+        }
+        if (rec && rec->e.compressionMethod == 0) {
+            uint32_t slot = rec->e.compressedSize;
+            size_t plainCap = encNow ? (slot >= kFceOverhead ? slot - kFceOverhead : 0) : slot;
+            if (text.size() <= plainCap) {
+                auto payload = fcpBuildPaddedPayload(text, slot, encNow, masterKey);
+                uint64_t lho = rec->e.localHeaderOffset;
+                if (!payload.empty() && lho + 30 <= size &&
+                    data[lho]==0x50 && data[lho+1]==0x4b && data[lho+2]==0x03 && data[lho+3]==0x04) {
+                    uint16_t nl = (uint16_t)(data[lho+26] | (data[lho+27] << 8));
+                    uint16_t el = (uint16_t)(data[lho+28] | (data[lho+29] << 8));
+                    uint64_t dOff = lho + 30 + nl + el;
+                    if (dOff + slot <= size) {
+                        uint32_t crc = fcpCrc32(payload.data(), payload.size());
+                        if (fcpPatchSlot(h, dOff, lho, rec->cdPos, payload, crc)) {
+                            patched[entryName] = crc;
+                            done = true;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        size_t plainCap2 = ((text.size() + 1 + 8191) / 8192) * 8192;   // 8K对齐(增长余量)
+        size_t finalCap = encNow ? plainCap2 + kFceOverhead : plainCap2;
+        auto payload = fcpBuildPaddedPayload(text, finalCap, encNow, masterKey);
+        if (payload.empty()) return;   // 加密失败(理论不发生): 留pending重试
+        ops.push_back({entryName, std::move(payload), true});
+    };
+
+    if (pm.hasMeta) {
+        planSlot(kFcpMetaEntry, pm.meta, metaDone);
+        // 旧档遗留"metadata.json"条目: 写元数据即移除(语义同旧整包重写)。
+        // 存在则记删除op → 强制走追加路径重建目录(仅此一次, 之后走原位)。
+        if (findRec(kFcpMetaEntryLegacy))
+            ops.push_back({kFcpMetaEntryLegacy, {}, false});
+    }
+    if (pm.hasHistory) planSlot(kFcpHistoryEntry, pm.history, histDone);
+
+    bool ok = metaDone && histDone;
+    if (!ops.empty()) {
+        if (fcpAppendZipUpdate(h, data, size, cd, ops, drops, patched)) {
+            for (const auto& op : ops) {
+                if (op.name == kFcpMetaEntry) metaDone = true;
+                else if (op.name == kFcpHistoryEntry) histDone = true;
+            }
+            ok = metaDone && histDone;
+        } else {
+            ok = false;
+        }
+    }
+    if (ok) fcpFlushHandle(h);
+    fcpCloseHandle(h);
+
+    if (!ok) return fcpMetaFail(path, "条目写入失败");
+
+    {
+        std::lock_guard<std::mutex> lk(s_metaOvMtx);
+        auto it = s_metaOverlay.find(path);
+        if (it != s_metaOverlay.end()) {
+            if (metaDone && it->second.metaGen == pm.metaGen) {
+                it->second.hasMeta = false; it->second.meta.clear();
+            }
+            if (histDone && it->second.histGen == pm.histGen) {
+                it->second.hasHistory = false; it->second.history.clear();
+            }
+            it->second.failCount = 0;
+            if (!it->second.hasMeta && !it->second.hasHistory) s_metaOverlay.erase(it);
+        }
+    }
+    dbgPrint("[fcp] (#3058) 元数据落盘: %s (meta=%s hist=%s)\n", path.c_str(),
+             metaDone ? (pm.meta.empty() ? "删除" : "已写") : "-",
+             histDone ? (pm.history.empty() ? "删除" : "已写") : "-");
+    return true;
+}
+
+// 后台落盘线程(惰性启动, detach: 退出由flushFcpMetaWrites兜底后进程终止)
+static void fcpMetaWorkerLoop() {
+    for (;;) {
+        std::unique_lock<std::mutex> lk(s_metaOvMtx);
+        s_metaOvCv.wait_for(lk, std::chrono::milliseconds(500),
+                            [] { return !s_metaOverlay.empty(); });
+        if (s_metaOverlay.empty()) continue;
+        lk.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));  // 去抖合并连击(R键连按等)
+        std::vector<std::string> paths;
+        {
+            std::lock_guard<std::mutex> lk2(s_metaOvMtx);
+            auto now = std::chrono::steady_clock::now();
+            for (auto& kv : s_metaOverlay)
+                if (now >= kv.second.nextTry) paths.push_back(kv.first);
+        }
+        for (const auto& p : paths) fcpMetaFlushOne(p);
+    }
+}
+static void fcpMetaWorkerEnsure() {
+    static std::once_flag once;
+    std::call_once(once, [] { std::thread(fcpMetaWorkerLoop).detach(); });
+}
+
+static void fcpMetaQueue(const std::string& path, bool isMeta, std::string text) {
+    {
+        std::lock_guard<std::mutex> lk(s_metaOvMtx);
+        auto& pm = s_metaOverlay[path];
+        if (isMeta) { pm.meta = std::move(text); pm.hasMeta = true; pm.metaGen++; }
+        else { pm.history = std::move(text); pm.hasHistory = true; pm.histGen++; }
+        pm.failCount = 0;
+        pm.nextTry = {};   // 新写入立即重试(退避复位)
+    }
+    fcpMetaWorkerEnsure();
+    s_metaOvCv.notify_all();
+}
+
+bool flushFcpMetaWrites(int waitMs, const std::string& onlyPath) {
+    {
+        std::lock_guard<std::mutex> lk(s_metaOvMtx);
+        for (auto& kv : s_metaOverlay)
+            if (onlyPath.empty() || kv.first == onlyPath) {
+                kv.second.nextTry = {};
+                kv.second.failCount = 0;
+            }
+    }
+    s_metaOvCv.notify_all();
+    auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(waitMs > 0 ? waitMs : 10000);
+    for (;;) {
+        // 本线程直接参与落盘(与worker经路径互斥协同, 重复flush幂等)
+        std::vector<std::string> paths;
+        {
+            std::lock_guard<std::mutex> lk(s_metaOvMtx);
+            auto now = std::chrono::steady_clock::now();
+            for (auto& kv : s_metaOverlay)
+                if ((onlyPath.empty() || kv.first == onlyPath) && now >= kv.second.nextTry)
+                    paths.push_back(kv.first);
+        }
+        for (const auto& p : paths) fcpMetaFlushOne(p);
+        bool pendingLeft = false;
+        {
+            std::lock_guard<std::mutex> lk(s_metaOvMtx);
+            for (auto& kv : s_metaOverlay)
+                if (onlyPath.empty() || kv.first == onlyPath) { pendingLeft = true; break; }
+        }
+        if (!pendingLeft) return true;
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
 // (#3036) 路径是否.fcc工程(大小写不敏感扩展名判定)
 bool isFccPath(const std::string& path) {
     const char* kExt = ".fcc";
@@ -2791,46 +3342,57 @@ bool isFccPath(const std::string& path) {
     return _stricmp(tail, kExt) == 0;
 }
 
-// 替换FCP容器元数据条目并重写文件 — 零像素解码, 其余条目原样保留
-// (看图模式"保存到文件元数据": 曲线/物理参数烘焙进fcp; STORED重写全部条目)
-// 写".fcc.json"条目并移除旧"metadata.json"条目; metaJson为空=删除元数据条目。
+// (#3058) 更新FCP容器元数据: 只写内存overlay立即返回(µs级), 后台线程去抖
+// 落盘(原位槽位/尾部追加, 零临时文件)。写".fcc.json"条目并移除旧
+// "metadata.json"条目; metaJson为空=删除元数据条目。
+// P7盖章(format_version)在入队前完成, 落盘负载=盖章后文本。
 bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
-    if (metaJson.empty()) {
-        // 空=删除条目(元数据全空; 旧档条目一并移除)
-        return writeFcpZipEntries(path, {},
-                                   {kFcpMetaEntry, kFcpMetaEntryLegacy});
-    }
-    // P7: 元数据条目恒含 format_version（其余键含 meta_version 原样保留）
+    if (path.empty()) return false;
     std::string stamped;
-    compat::stampFcpMetadataFormatVersion(metaJson, stamped); // 失败原样透传
-    return writeFcpZipEntries(path,
-                              {{kFcpMetaEntry, stamped}},
-                              {kFcpMetaEntryLegacy});
+    compat::stampFcpMetadataFormatVersion(metaJson, stamped); // 失败原样透传(含空)
+    fcpMetaQueue(path, true, std::move(stamped));
+    return true;
 }
 
 // 轻量读FCP容器撤销/重做历史条目(".fcc.history.json")文本; 空串=无
 std::string loadFcpHistory(const std::string& path) {
-    std::vector<uint8_t> bytes;
-    if (!readFileBytesImpl(path, bytes) || bytes.empty()) return "";
-    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    // (#3058) 内存overlay优先(""=删除已排队)
+    {
+        std::lock_guard<std::mutex> lk(s_metaOvMtx);
+        auto it = s_metaOverlay.find(path);
+        if (it != s_metaOverlay.end() && it->second.hasHistory)
+            return it->second.history;
+    }
+    MappedFile mapped;   // (#3058) 映射零拷贝(同loadFcpMetadata, 免整文件RAM读)
+    std::vector<uint8_t> fileBytes;
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    if (mapped.open(path) && mapped.ok() && mapped.size() > 0) {
+        data = mapped.data(); size = mapped.size();
+    } else {
+        if (!readFileBytesImpl(path, fileBytes) || fileBytes.empty()) return "";
+        data = fileBytes.data(); size = fileBytes.size();
+    }
+    auto entries = zipReadEntries(data, size);
     int mtIdx = zipFindFile(entries, "mimetype");
     if (mtIdx < 0) return "";
-    auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
+    auto mtb = zipExtractFile(data, size, entries[mtIdx]);
     std::string mt(mtb.begin(), mtb.end());
     if (mt != kMimetype) return "";
     int hIdx = zipFindFile(entries, kFcpHistoryEntry);
     if (hIdx < 0) return "";
     std::vector<uint8_t> hb;   // (#3038) FCE历史条目解密(无密钥→空)
-    if (!extractPlainEntry(bytes.data(), bytes.size(), entries, hIdx, path, hb)) return "";
+    if (!extractPlainEntry(data, size, entries, hIdx, path, hb)) return "";
     return std::string(hb.begin(), hb.end());
 }
 
-// 替换/删除FCP容器撤销/重做历史条目并重写文件 — 零像素解码, 其余条目原样保留;
-// historyJson为空=删除条目(栈全空, 无历史)
+// (#3058) 替换/删除FCP容器撤销/重做历史条目: 只写内存overlay立即返回(µs级),
+// 后台线程去抖落盘。historyJson为空=删除条目(栈全空, 无历史)。
+// 磁盘失败由worker退避重试(滞留内存不丢), 不影响返回值。
 bool writeFcpHistory(const std::string& path, const std::string& historyJson) {
-    if (historyJson.empty())
-        return writeFcpZipEntries(path, {}, {kFcpHistoryEntry});
-    return writeFcpZipEntries(path, {{kFcpHistoryEntry, historyJson}}, {});
+    if (path.empty()) return false;
+    fcpMetaQueue(path, false, historyJson);
+    return true;
 }
 
 // (#3038) security.bin 独立落盘 — 只替换该条目(明文安全头), 其余条目字节级透传。
@@ -2838,6 +3400,9 @@ bool writeFcpHistory(const std::string& path, const std::string& historyJson) {
 // 必须能在"未解全档"状态下改动(fullEnc档其余条目原样透传, 不受影响)。
 // secBytes 空 = 删除安全头条目(加密设定全部移除)。
 bool writeFcpSecurityEntry(const std::string& path, const std::vector<uint8_t>& secBytes) {
+    // (#3058) 路径写互斥: 与后台元数据落盘/其他整文件重写串行
+    std::shared_ptr<std::mutex> wm = fcpWriteMutexFor(path);
+    std::lock_guard<std::mutex> wl(*wm);
     MappedFile mapped;
     std::vector<uint8_t> fileBytes;
     const uint8_t* data = nullptr;

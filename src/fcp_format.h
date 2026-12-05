@@ -31,6 +31,7 @@
 // ============================================================================
 #include <cstdint>
 #include <memory>   // shared_ptr: 图层缓存句柄(#2746, 渲染侧零拷贝读取)
+#include <mutex>    // (#3058) fcpWriteMutexFor路径写互斥
 #include <string>
 #include <vector>
 
@@ -506,18 +507,30 @@ std::string readEffectiveFccJson(const std::string& imagePath);
 // 返回空串 = 无metadata或非fcp
 std::string loadFcpMetadata(const std::string& path);
 
-// 替换FCP容器元数据条目并重写文件(零像素解码, 其余条目原样保留):
+// (#3058) 异步更新FCP容器元数据: 只写内存overlay立即返回(µs级, 看图旋转/调色
+// 等交互路径零卡顿), 由后台线程去抖落盘 — 落盘优先"原位槽位更新"(零临时文件
+// 零整包重写), 不满足时"尾部追加+重建中央目录"(同样无临时文件)。
 // 写".fcc.json"条目并移除旧"metadata.json"条目; metaJson为空=删除元数据条目。
-// 用于看图模式"保存到文件元数据"(曲线/物理参数烘焙进fcp)
-// 返回 false = 非fcp/读失败/写失败
+// loadFcpMetadata优先读overlay → 进程内所有读路径立即看到最新元数据。
+// 返回 false = 参数无效; 磁盘写失败由后台重试(日志), 不影响返回值
 bool writeFcpMetadata(const std::string& path, const std::string& metaJson);
 
 // 轻量读FCP容器撤销/重做历史条目(".fcc.history.json")文本; 空串=无
 std::string loadFcpHistory(const std::string& path);
 
-// 替换/删除FCP容器撤销/重做历史条目并重写文件(零像素解码, 其余条目原样保留);
-// historyJson为空=删除条目(无历史)。返回 false = 非fcp/读失败/写失败
+// (#3058) 异步更新撤销/重做历史条目(内存overlay+后台落盘, 语义同上)
+// historyJson为空=删除条目(无历史)
 bool writeFcpHistory(const std::string& path, const std::string& historyJson);
+
+// (#3058) 同步flush内存overlay中待落盘的容器元数据/历史:
+// onlyPath空=全部; waitMs最长等待。返回true=全部落盘完成。
+// 用于"保存到文件元数据"显式烘焙与退出前兜底(防止进程终止丢内存改动)。
+bool flushFcpMetaWrites(int waitMs = 10000,
+                        const std::string& onlyPath = std::string());
+
+// (#3058) .fcc路径级写互斥: 编辑器整文件重写(editor.cpp writeZipFile)与
+// 后台元数据落盘/条目重写共用同一把锁, 防交错写撕裂文件。
+std::shared_ptr<std::mutex> fcpWriteMutexFor(const std::string& path);
 
 // (#3038) 只替换/删除容器安全头条目 security.bin 并重写文件(其余条目原样透传,
 // 零像素解码、不做版本判定): 加密设定(只读开关/全加密开关)即时落盘用。

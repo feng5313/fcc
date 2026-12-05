@@ -2751,7 +2751,8 @@ bool OverlayState::saveToJsonFccContainer(const std::string &imagePath) const {
     return false;   // 写失败: 保留容器原状, 下次再试
   }
   fccMetaCacheInvalidate(imagePath);   // 写后失效容器元数据缓存(不依赖mtime精度)
-  dbgPrint("[Overlay] saveToJsonFcc: wrote container metadata %s\n", imagePath.c_str());
+  dbgPrint("[Overlay] saveToJsonFcc: 元数据入队内存overlay(后台异步落盘) %s\n",
+           imagePath.c_str());
 
   // 历史条目: 仅栈变化时写(#2558高频save不重复dump大体积历史)
   if (historyDirty)
@@ -3656,8 +3657,12 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
 
   // .fcc文件 → (#3036) 元数据/历史持久化到容器内部条目(saveToJsonFccContainer:
   // ".fcc.json"图片参数/线框/粒子特效等 + ".fcc.history.json"撤销/重做历史)
-  if (fcp::isFccPath(imagePath))
-    return saveToJsonFccContainer(imagePath);
+  // (#3058) 显式烘焙: 内存overlay入队后同步等待落盘完成, 返回真实结果
+  if (fcp::isFccPath(imagePath)) {
+    if (!saveToJsonFccContainer(imagePath))
+      return false;
+    return fcp::flushFcpMetaWrites(5000, imagePath);
+  }
 
   // 检查格式是否支?
   if (!image_meta::supportsMetadata(imagePath))
