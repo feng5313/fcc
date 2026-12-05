@@ -239,12 +239,14 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["isTextMask"] = l.isTextMask;
     j["inverted"] = l.inverted;
     j["locked"] = l.locked;
+    j["curveCount"] = (int)l.curveAnchors.size();   // (#3063 F2) 曲线数(往返结构比对)
     j["histId"] = l.histId;   // (#2749) 图层身份(范围链接锚点)
     j["inheritId"] = l.inheritId;   // (#3052) 继承目标histId(0=不继承)
     j["page"] = l.page;       // (#2944/#14960) 页面归宿(-1=无归属, >=源页数=插入的新页)
     j["isAnimationFrame"] = l.isAnimationFrame;   // (#2974) 动画帧图层标记
     j["frame"] = l.frame;     // (#2974) 帧归宿(帧图层组号, -1=公共背景层)
     if (l.frameDelay > 0) j["frameDelay"] = l.frameDelay;   // 帧时长(秒)
+    if (l.frameInterp != 0) j["frameInterp"] = l.frameInterp;   // (#3063 F2) 帧级插值(0=none 1=linear 2=fade)
     j["onDisplayPage"] = editor::layerOnDisplayPage(editor::editorCtx(), &l);   // (#14960 规则5)
     j["lazy"] = !l.lazySrc.empty() && l.pixels.empty();   // (#2955) 惰性态: 数据未解压(多页工程非显示页)
     if (!l.adjust.maskLinks.empty()) j["adjustMaskLinks"] = l.adjust.maskLinks;  // (#2749) 范围链接
@@ -459,6 +461,20 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     j["svgAnimPlaying"] = ctx.svgAnimPlaying;
                     j["svgAnimTime"] = ctx.svgAnimTime;
                     j["svgAnimSel"] = ctx.svgAnimSel;
+                    // (#3063 F2) 播放装载态观测: 宿主层数/每宿主轨道数(非空=
+                    // 帧差异轨道连续插值装载中)
+                    {
+                        json ph = json::array();
+                        int hosts = 0;
+                        for (const auto& kv : ctx.svgAnimPlayTracks) {
+                            hosts++;
+                            json tk = json::array();
+                            for (const auto& tr : kv.second) tk.push_back(tr.attribute);
+                            ph.push_back({{"hostTracks", std::move(tk)}});
+                        }
+                        j["svgAnimPlayHosts"] = hosts;
+                        j["svgAnimPlayAttrs"] = std::move(ph);
+                    }
                     j["previewMode"] = ctx.previewMode;   // (#3062 F1问题4) 预览兜底路径断言
                     // (#3053 S2) 帧动画状态(自动化验收/调试观测): animMode/当前
                     // 帧/帧数/各帧时长 + 动画设置面板播放控件坐标(ui_click注入用);

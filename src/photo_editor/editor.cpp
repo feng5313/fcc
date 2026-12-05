@@ -389,6 +389,7 @@ void EditorContext::clearLayersForDocument() {
     svgAnimPlaying = false;
     svgAnimSel = -1;
     svgAnimFrames = false;   // (#3054 S3) 帧物化标志随文档复位
+    svgAnimPlayTracks.clear();   // (#3063 F2) 播放装载态随文档复位
 }
 
 bool EditorContext::isLayerSelected(int idx) const {
@@ -5483,12 +5484,25 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
     Layer* base = ctx.layers[vIdx].get();
 
     // a. 采样时刻: 有效轨道 keys.keyTimes → 绝对秒, 并集排序去重(近重合合并,
-    // 防零时长帧)+并入 0
+    // 防零时长帧)+并入 0。
+    // (#3063 F2b) 帧轨道(#3055 S4 合成)末键=纯 hold(t≈1, 值=前键值; linear
+    // keyTimes 须首 0 末 1 的末段保持约束), 不代表新帧→排除该采样时刻;
+    // 真 SMIL 末键值变化仍采样。trackSpan=贡献时刻轨道的 begin+dur 最大值
+    // (F2c 末帧时长=总时长−末采样时刻)。
     std::vector<double> times{0.0};
+    double trackSpan = 0.0;
     for (const auto& tr : ctx.svgAnims) {
         if (tr.keys.empty() || tr.dur <= 0.f) continue;
-        for (const auto& k : tr.keys)
+        const double span = (double)tr.begin + (double)tr.dur;
+        for (size_t ki = 0; ki < tr.keys.size(); ++ki) {
+            const auto& k = tr.keys[ki];
+            if (ki > 0 && ki + 1 == tr.keys.size() &&
+                std::abs((double)k.t - 1.0) < 1e-6 &&
+                k.value == tr.keys[ki - 1].value)
+                continue;   // 纯 hold 尾键=末帧值保持, 非 distinct 帧
             times.push_back((double)tr.begin + (double)k.t * (double)tr.dur);
+            trackSpan = std::max(trackSpan, span);
+        }
     }
     std::sort(times.begin(), times.end());
     {
@@ -5537,6 +5551,11 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
     // 与 legacy 显示链从当前层状态求值在导入时点同源)
     const int nF = (int)times.size();
     const float defDur = 1.f / (ctx.animFps > 0 ? (float)ctx.animFps : 12.f);
+    // (#3063 F2c) 末帧时长: 采纳时刻轨道总时长−末采样时刻(S4 帧轨道
+    // begin=0/dur=帧总时长 D → 精确还原末帧 frameDelay); 差值过小或无
+    // 依据→1/animFps 缺省(legacy 语义)
+    float lastDur = defDur;
+    if (trackSpan - times[nF - 1] > 0.01) lastDur = (float)(trackSpan - times[nF - 1]);
     std::vector<Layer*> frameLayer(nF, nullptr);
     frameLayer[0] = base;
     base->frame = 0;
@@ -5549,7 +5568,7 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
         nl->pixels.shrink_to_fit();                     // 矢量层无像素语义(与导入同口径)
         nl->frame = k;
         nl->isAnimationFrame = true;
-        nl->frameDelay = (k + 1 < nF) ? (float)(times[k + 1] - times[k]) : defDur;
+        nl->frameDelay = (k + 1 < nF) ? (float)(times[k + 1] - times[k]) : lastDur;
         nl->name = ctx.ensureUniqueName(base->name + " F" + std::to_string(k), -1);
         ctx.layers.insert(ctx.layers.begin() + pos, std::move(nl));
         frameLayer[k] = ctx.layers[pos].get();
@@ -6270,7 +6289,9 @@ bool ensureEditorInitialized() {
                             if (layerFrameDur <= 0) layerFrameDur = 0.1;
                             auto interpPos = layerTag.find("fcc_frame_interp=\"");
                             if (interpPos != std::string::npos)
-                                layerFrameInterp = std::atoi(layerTag.c_str() + interpPos + 19);
+                                // (#3063 F2) 属性串长18(含引号), 旧偏移+19越过首字符
+                                // → interp≥1 被读成0(帧级插值加载从未生效)
+                                layerFrameInterp = std::atoi(layerTag.c_str() + interpPos + 18);
                         } else {
                             // (#15159-3风主令) 动画标记关闭层: 帧归宿还原(帧图层分组
                             // 保留, 播放不渲染); 无属性=-1(公共背景层)
@@ -9920,8 +9941,11 @@ static void svgMkFrameTrack(std::vector<svganim::Track>& out, const char* attr,
 // frameHosts=各素材宿主层(首个可见帧层, 唯一 body 发射者); hostAnimChild=
 // 文本/图像素材宿主层的轨道子级串(注入其 <g>/<image>); 返回曲线素材轨道
 // (含 targetCurves, 由 animChildrenFor 嵌入宿主层 <path> 子级)。
+// perHostTracks(#3063 F2 可选)=曲线素材轨道按宿主层分表副本(播放装载态
+// 按宿主层求值, 避免跨宿主 targetCurves 序号误碰); nullptr=仅导出用。
 static std::vector<svganim::Track> svgFrameDiffTracks(
-    std::set<Layer*>& frameHosts, std::map<Layer*, std::string>& hostAnimChild) {
+    std::set<Layer*>& frameHosts, std::map<Layer*, std::string>& hostAnimChild,
+    std::map<Layer*, std::vector<svganim::Track>>* perHostTracks = nullptr) {
     auto& ctx = g_ctx;
     std::vector<svganim::Track> tracks;
     int N = (int)ctx.animFrameCount();
@@ -9965,6 +9989,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
         bool anyHidden = false;
         for (int k = 0; k < N; ++k)
             if (!layerVisible(m.frames[k])) { dv[k] = "none"; anyHidden = true; }
+        const size_t trBase = tracks.size();   // 素材轨道起点(F2a 恒值兜底用)
 
         if (hb->isCurveLayer && !hb->curveAnchors.empty()) {
             // ── 曲线素材: 逐曲线(宿主层曲线序为轴)属性+几何轨道 ──
@@ -10151,6 +10176,29 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                 if (anyHidden)
                     svgMkFrameTrack(tracks, "display", D, Tk, dv, true, false, { ci });
             }
+            // (#3063 F2a) 无差异素材兜底: 全帧同值素材(含单帧素材组)无任何
+            // 轨道→重载侧采样时刻并集缺帧时刻/无命中→帧结构丢失。选宿主层
+            // 首条有效曲线的主属性生成恒值轨道(values 全同, keyTimes=帧时刻
+            // 全覆盖; 求值=宿主帧原值零视觉变化)。
+            if (tracks.size() == trBase) {
+                for (int ci = 0; ci < nc && tracks.size() == trBase; ++ci) {
+                    if (hb->curveAnchors[ci].size() < 2) continue;
+                    if (ci < (int)hb->curveInverted.size() && hb->curveInverted[ci])
+                        continue;
+                    const auto& st0 = hb->curveStyles[ci];
+                    const bool open0 = ci < (int)hb->curveOpen.size() && hb->curveOpen[ci];
+                    if (st0.gradFill && st0.gc1[0] == st0.gc2[0] && st0.gc1[1] == st0.gc2[1]
+                        && st0.gc1[2] == st0.gc2[2] && !open0) {
+                        std::vector<std::string> vf(N, svgHex(st0.gc1));
+                        svgMkFrameTrack(tracks, "fill", D, Tk, std::move(vf),
+                                        false, false, { ci });
+                    } else {
+                        std::vector<std::string> vo(N, svgNum(st0.opacity));
+                        svgMkFrameTrack(tracks, "stroke-opacity", D, Tk, std::move(vo),
+                                        false, false, { ci });
+                    }
+                }
+            }
         } else if (hb->isTextLayer || !hb->pixels.empty()) {
             // ── 文本/图像素材: opacity/translate 轨道(其余属性差异=兼容口径
             // 只取宿主帧值); opacity=replace 绝对值, translate=additive 相对
@@ -10193,6 +10241,10 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
             for (const auto& tr : own) animCh += "    " + svganim::synthSmilElement(tr) + "\n";
             if (!animCh.empty()) hostAnimChild[hb] = std::move(animCh);
         }
+        // (#3063 F2) per-host 分表: 本素材循环内新增的曲线轨道(文本/图像走
+        // own 不入 tracks)=该素材宿主层专属轨道副本(播放装载按宿主层求值)
+        if (perHostTracks && tracks.size() > trBase)
+            (*perHostTracks)[hb].assign(tracks.begin() + (long)trBase, tracks.end());
     }
     return tracks;
 }
@@ -11470,13 +11522,83 @@ void editorExitPreviewMode() {
 
 bool editorIsPreviewMode() { return g_ctx.previewMode; }
 
+// (#3063 F2问题3) 卸载装载态: 清轨道表+按当前时间恢复帧组独显(帧层数据=
+// 权威, 求值链只改显示未改层数据); svgAnimTime 保留(恢复播放续时/seek)。
+static void editorSvgAnimUnloadPlayTracks() {
+    auto& ctx = g_ctx;
+    if (ctx.svgAnimPlayTracks.empty()) return;
+    ctx.svgAnimPlayTracks.clear();
+    if (ctx.animMode && ctx.animFrameCount() > 0) {
+        std::vector<float> dur = ctx.animFrameDurations();
+        double total = 0;
+        for (float v : dur) total += v;
+        if (total > 0 && ctx.svgAnimTime >= total)
+            ctx.svgAnimTime = std::fmod(ctx.svgAnimTime, total);
+        int fr = (int)dur.size() - 1;   // 兜底=尾帧(浮点容差)
+        double acc = 0;
+        for (int k = 0; k < (int)dur.size(); k++) {
+            acc += dur[k];
+            if (ctx.svgAnimTime < acc) { fr = k; break; }
+        }
+        ctx.setDisplayFrameExclusive(fr);
+    }
+    ctx.compositeDirty = true;
+    ctx.markSceneDirtyFull();
+}
+
+// (#3063 F2问题3) 播放装载: 合成帧差异轨道(#3055 S4 同一数学, F2a 帧时刻
+// 全覆盖=插值时刻完备)按宿主层分表装入 svgAnimPlayTracks → 渲染链对宿主层
+// 连续求值(linear=颜色/transform/线宽线性插值, 帧时刻处逐位=帧k 画面);
+// display 离散轨道映射为 opacity 0/1(求值链消费 opacity 不消费 display,
+// discrete 保持=帧切换语义)。显示组=帧0组独显(宿主层=素材首可见帧层,
+// 帧0可见时在帧0组; 素材帧0缺失→宿主层不在帧0组→播放中不可见[近似]);
+// 文本/图像素材不装载求值(恒显, 近似)。每次起播重新合成(编辑/继承对账
+// 后轨道数据即失效, 合成成本=轨道差分小开销)。
+static void editorSvgAnimLoadPlayTracks() {
+    auto& ctx = g_ctx;
+    editorSvgAnimUnloadPlayTracks();          // 清旧装载(幂等)
+    std::set<Layer*> hosts;
+    std::map<Layer*, std::string> hostAnimChild;
+    std::map<Layer*, std::vector<svganim::Track>> perHost;
+    svgFrameDiffTracks(hosts, hostAnimChild, &perHost);
+    if (perHost.empty()) return;              // 无矢量宿主(纯像素帧)=帧组轮转
+    for (auto& kv : perHost) {
+        for (auto& tr : kv.second) {
+            if (tr.attribute != "display") continue;
+            tr.attribute = "opacity";
+            for (auto& k : tr.keys)
+                k.value = (k.value == "none") ? "0" : "1";
+        }
+    }
+    ctx.svgAnimPlayTracks = std::move(perHost);
+    ctx.setDisplayFrameExclusive(0);          // 显示=帧0组(宿主层大多在帧0组)
+    ctx.compositeDirty = true;
+    ctx.markSceneDirtyFull();
+}
+
 // (#3062 F1问题4) 播放/暂停统一入口: 帧动画文档=编辑画布帧轮转播放
 // (svgAnimPlaying 切换, editorSvgAnimTick 帧分支按各帧时长推进);
 // 非帧动画文档=看图模式预览兜底(原预览按钮语义)。
+// (#3063 F2) 起播装载: 帧级插值 linear/fade→装载帧差异轨道连续求值;
+// none→不装载走现有帧组轮转; 暂停→卸载恢复帧组显示。
 void editorTogglePlayback() {
     auto& ctx = g_ctx;
     if (ctx.animMode && ctx.animFrameCount() > 0) {
+        const bool starting = !ctx.svgAnimPlaying;
         ctx.svgAnimPlaying = !ctx.svgAnimPlaying;
+        if (ctx.svgAnimPlaying) {
+            // 帧级插值判定=起始帧矢量素材层 frameInterp(组内同值, 取最大)
+            int interp = 0;
+            for (auto& l : ctx.layers) {
+                Layer* p = l.get();
+                if (!p || p->frame < 0 || p->frame != ctx.animFrameCur) continue;
+                if (!p->isCurveLayer || !p->isVectorLayer) continue;
+                interp = std::max(interp, p->frameInterp);
+            }
+            if (interp != 0) editorSvgAnimLoadPlayTracks();
+        } else {
+            editorSvgAnimUnloadPlayTracks();  // 暂停/停止→恢复帧组显示
+        }
         g_viewer.needsUpdate = true;
         return;
     }
@@ -11529,6 +11651,17 @@ bool editorSvgAnimTick(double dt) {
     auto& ctx = g_ctx;
     if (ctx.animMode && ctx.animFrameCount() > 0) {
         if (ctx.svgAnimPlaying && dt > 0) ctx.svgAnimTime += dt;
+        // (#3063 F2) 播放装载态: 轨道求值链驱动画面(渲染链 svgAnimPlayTracks
+        // 分支连续插值), 只推进时间+循环模回, 不改显示组(帧0组独显保持);
+        // 暂停态装载表已被卸载清空→走下方帧号映射(帧组独显恢复)
+        if (ctx.svgAnimPlaying && !ctx.svgAnimPlayTracks.empty()) {
+            std::vector<float> ldur = ctx.animFrameDurations();
+            double ltotal = 0;
+            for (float v : ldur) ltotal += v;
+            if (ltotal > 0 && ctx.svgAnimTime >= ltotal)
+                ctx.svgAnimTime = std::fmod(ctx.svgAnimTime, ltotal);
+            return true;   // 连续渲染=时钟真实速率(同轨道分支口径)
+        }
         std::vector<float> dur = ctx.animFrameDurations();
         double total = 0;
         for (float v : dur) total += v;
@@ -12088,6 +12221,17 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
             if (!ctx.svgAnims.empty())   // (#3042 S3) 动画层: 按时间轴位置求值显示
                 ensureSvgAnimVectorDisplay(*l, ctx.canvasW, ctx.canvasH, reg,
                                            ctx.svgAnims, ctx.svgAnimTime);
+            else if (!ctx.svgAnimPlayTracks.empty()) {
+                // (#3063 F2) 播放装载态: 帧差异轨道按宿主层分表连续求值
+                // (linear 插值=帧时刻间平滑过渡; 宿主层外帧层走普通显示=
+                // 帧组独显下其余帧层已隐藏, 宿主层无轨道时同普通显示)
+                auto it = ctx.svgAnimPlayTracks.find(l.get());
+                if (it != ctx.svgAnimPlayTracks.end())
+                    ensureSvgAnimVectorDisplay(*l, ctx.canvasW, ctx.canvasH, reg,
+                                               it->second, ctx.svgAnimTime, true);
+                else
+                    ensureLayerVectorDisplayTexture(*l, ctx.canvasW, ctx.canvasH, reg);
+            }
             else
                 ensureLayerVectorDisplayTexture(*l, ctx.canvasW, ctx.canvasH, reg);
             if (before != l->vectorDispSig) ctx.markSceneDirtyFull();

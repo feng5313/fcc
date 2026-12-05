@@ -1550,13 +1550,18 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
 // 轨道对本层无目标=数据不变=sig同=缓存命中零重建(静止期零开销)。
 uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
                                     const VectorDisplayRegion& region,
-                                    const std::vector<svganim::Track>& tracks, double t) {
+                                    const std::vector<svganim::Track>& tracks, double t,
+                                    bool allowHand) {
     if (!l.isVectorLayer || canvasW <= 0 || canvasH <= 0 || tracks.empty()) return 0;
     // 仅 SVG 来源层应用(旁路曲线带 srcXml): 手绘矢量层 targetCurves 索引
     // 误碰防护(文档级轨道索引只对 SVG 导入层有效) — 代理回普通显示链。
-    bool svgOrigin = false;
-    for (const auto& st : l.curveStyles) if (st.svg) { svgOrigin = true; break; }
-    if (!svgOrigin) return ensureLayerVectorDisplayTexture(l, canvasW, canvasH, region);
+    // allowHand(#3063 F2)=播放装载态: 轨道表=编辑器合成的帧差异轨道按宿主
+    // 层分表(宿主层可为手绘帧层), 调用方已保证 tracks 与宿主层绑定。
+    if (!allowHand) {
+        bool svgOrigin = false;
+        for (const auto& st : l.curveStyles) if (st.svg) { svgOrigin = true; break; }
+        if (!svgOrigin) return ensureLayerVectorDisplayTexture(l, canvasW, canvasH, region);
+    }
     uint64_t lsig = layerVectorSignature(l);
     if (lsig == 0) return 0;
     VectorCurveData data;

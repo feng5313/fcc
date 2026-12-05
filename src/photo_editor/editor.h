@@ -993,6 +993,12 @@ struct EditorContext {
     // 帧组副本 → SVG 动画轨道面板不再出现(编辑对象=帧层), 播放走 S2 帧模式
     // 时钟(editorSvgAnimTick 帧分支); 换文档随 clearLayersForDocument 复位。
     bool svgAnimFrames = false;
+    // (#3063 F2) 播放装载态: 帧级插值(linear/fade)起播时合成帧差异轨道
+    // (svgFrameDiffTracks)按宿主层分表装入, 渲染链对宿主层连续求值(颜色/
+    // 变换线性插值=帧时刻间平滑过渡); 暂停/退出播放清空→恢复帧组独显
+    // (帧层数据=权威, 求值仅显示态不改层)。宿主层=素材首可见帧层指针
+    // (unique_ptr 稳定); 素材帧0缺失→宿主层不在帧0组→播放中不可见(近似)。
+    std::map<Layer*, std::vector<svganim::Track>> svgAnimPlayTracks;
 
     // 棋盘格背景底色 (非图层, 画布最底层)
     bool showCheckerBg = true;
@@ -1403,7 +1409,8 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
 // (targetCurves 已按编辑层曲线序); 轨道对层无目标=数据不变=缓存命中零重建。
 uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
                                     const VectorDisplayRegion& region,
-                                    const std::vector<svganim::Track>& tracks, double t);
+                                    const std::vector<svganim::Track>& tracks, double t,
+                                    bool allowHand = false);
 // (#2878风主令·四模式渲染统一) 进程级矢量显示RT**唯一共享缓存**: 编辑/看图/
 // WARP/退出交接全部模式共用 — 键=内容签名(区域已混入), 同内容同区域=同一张
 // RT → 跨模式命中(进编辑复用看图RT/退出编辑看图复用编辑RT=逐位一致零跳变);
