@@ -694,17 +694,25 @@ bool renderMusicControlPanel() {
     s_lastMX=mx; s_lastMY=my;
 
     // 音乐面板默认不自动隐藏（可配置），拖动图片时也不隐藏
-    // 全屏模式下始终自动隐藏，忽略配置
+    // 全屏模式、或图片区域底部抵达屏幕底部/下方（面板钳制到屏幕底遮挡画面）时
+    // 始终自动隐藏，忽略配置；鼠标移到屏幕底部触发区唤出
+    bool imgBottomAtScreen = (aabbY + aabbH) >= v.screenH - 0.5f;
     bool shouldShow;
-    if (v.musicFullscreen || g_config.musicPanelAutoHide) {
+    if (v.musicFullscreen || imgBottomAtScreen || g_config.musicPanelAutoHide) {
         bool lmbDown = inputcore::mouseDown(VK_LBUTTON);  // (#3049) 统一核心电平
         shouldShow = mouseInTrig && !lmbDown;
     } else {
         shouldShow = true; // 默认始终显示
     }
-    float tgt=shouldShow?1.0f:0.0f, spd=shouldShow?8.0f:4.0f;
-    s_alpha+=(tgt-s_alpha)*std::min(1.0f,spd*ImGui::GetIO().DeltaTime);
-    if(s_alpha<0.001f)s_alpha=0; if(s_alpha>0.999f)s_alpha=1;
+    // #15447(风主): 淡出太慢 → 隐藏改线性500ms完全消失(原指数spd=4→0.001需~1.7s)
+    // 淡入保持指数趋近(τ=125ms快速浮出)
+    if(shouldShow){
+        s_alpha+=(1.0f-s_alpha)*std::min(1.0f,8.0f*ImGui::GetIO().DeltaTime);
+        if(s_alpha>0.999f)s_alpha=1;
+    }else{
+        s_alpha-=ImGui::GetIO().DeltaTime/0.5f;
+        if(s_alpha<0.001f)s_alpha=0;
+    }
 
     static bool s_listPopupPrev=false;
 
@@ -730,9 +738,9 @@ bool renderMusicControlPanel() {
 
     ImGui::Begin("##mpanel", nullptr, panelFlags);
 
-    // (#2945) 全屏时控制面板由底部悬停唤出 → 显示在预览条缩略图上层;
-    // 其余情况排在预览条下层。
-    mediaPanelLayerAgainstFilmstrip(v.musicFullscreen && shouldShow);
+    // (#2945) 全屏或图片区域贴屏幕底部时，控制面板由底部悬停唤出 →
+    // 显示在预览条缩略图上层; 其余情况(常显面板)排在预览条下层。
+    mediaPanelLayerAgainstFilmstrip((v.musicFullscreen || imgBottomAtScreen) && shouldShow);
 
     if(invisible){
         ImGui::End();

@@ -620,16 +620,24 @@ bool renderVideoControlPanel() {
     s_lastMX=mx; s_lastMY=my;
 
     // 视频面板自动隐藏（可配置）：开启时鼠标悬停才显示，关闭时始终显示
-    // 全屏模式下始终自动隐藏，忽略配置
+    // 全屏模式、或图片区域底部抵达屏幕底部/下方（面板钳制到屏幕底遮挡画面）时
+    // 始终自动隐藏，忽略配置；鼠标移到屏幕底部触发区唤出
+    bool imgBottomAtScreen = (aabbY + aabbH) >= v.screenH - 0.5f;
     bool shouldShow;
-    if (v.videoFullscreen || g_config.videoPanelAutoHide) {
+    if (v.videoFullscreen || imgBottomAtScreen || g_config.videoPanelAutoHide) {
         shouldShow = mouseInTrig;
     } else {
         shouldShow = true; // 始终显示
     }
-    float tgt=shouldShow?1.0f:0.0f, spd=shouldShow?8.0f:4.0f;
-    s_alpha+=(tgt-s_alpha)*std::min(1.0f,spd*ImGui::GetIO().DeltaTime);
-    if(s_alpha<0.001f)s_alpha=0; if(s_alpha>0.999f)s_alpha=1;
+    // #15447(风主): 淡出太慢 → 隐藏改线性500ms完全消失(原指数spd=4→0.001需~1.7s)
+    // 淡入保持指数趋近(τ=125ms快速浮出)
+    if(shouldShow){
+        s_alpha+=(1.0f-s_alpha)*std::min(1.0f,8.0f*ImGui::GetIO().DeltaTime);
+        if(s_alpha>0.999f)s_alpha=1;
+    }else{
+        s_alpha-=ImGui::GetIO().DeltaTime/0.5f;
+        if(s_alpha<0.001f)s_alpha=0;
+    }
     // 弹出框状态：跟踪上一帧所有弹出框（速度/字幕/音轨），用于Begin前决定窗口是否需要交互
     static bool s_anyPopupPrev=false;
 
@@ -661,9 +669,9 @@ bool renderVideoControlPanel() {
 
     ImGui::Begin("##vpanel", nullptr, panelFlags);
 
-    // (#2945) 全屏时控制面板由底部悬停唤出 → 显示在预览条缩略图上层;
-    // 其余情况(非全屏/常显面板)排在预览条下层。
-    mediaPanelLayerAgainstFilmstrip(v.videoFullscreen && shouldShow);
+    // (#2945) 全屏或图片区域贴屏幕底部时，控制面板由底部悬停唤出 →
+    // 显示在预览条缩略图上层; 其余情况(非全屏/常显面板)排在预览条下层。
+    mediaPanelLayerAgainstFilmstrip((v.videoFullscreen || imgBottomAtScreen) && shouldShow);
 
     if(invisible){
         ImGui::End();
