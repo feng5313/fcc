@@ -3486,7 +3486,13 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                 if (fcp::compositeFcp(doc, composited, fcpEffects)) {
                     // 图层原始像素+未应用调色参数数值登记(#2746):
                     // 看图侧渲染主线程用它们走GPU shader逐层起效(合成不做效果计算)
-                    if (!encFiltered) fcp::cacheFcpLayers(path, doc);
+                    // (#3075 问题1) 矢量帧动画轨道附加(素材帧差异→SMIL轨道→T token
+                    // 拼宿主层curves尾, 仅缓存态): 看图 overlay 据此矢量求值渲染,
+                    // 位图帧动画(kind==1)仍走 FcpAnimPlayer 像素路径(轨道不消费)
+                    if (!encFiltered) {
+                        fcp::attachVectorFrameAnimTracks(doc);
+                        fcp::cacheFcpLayers(path, doc);
+                    }
                     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
                     result.w = doc.canvasW; result.h = doc.canvasH;
                     result.origW = doc.canvasW; result.origH = doc.canvasH;

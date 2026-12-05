@@ -39,6 +39,12 @@ public:
 
     /// 快速检查: fcp文件且为动画模式 (读stack.xml, 不解码像素)
     static bool isAnimatedFile(const std::string& path);
+    /// (#3075 问题1) 动画类型: 0=非动画 1=位图帧动画(本播放器像素 lerp 路径)
+    /// 2=矢量帧动画(全部动画帧层=SVG旁路矢量曲线; 看图走 overlay 矢量求值
+    /// 渲染=attachVectorFrameAnimTracks 轨道, 不经本播放器)
+    static int animKindFile(const std::string& path);
+    /// 位图帧动画判定(#3075): 走本播放器的充要条件(kind==1)
+    static bool isBitmapFrameAnimFile(const std::string& path);
 
     bool isLoaded() const;
     bool isAnimated() const;

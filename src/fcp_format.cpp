@@ -26,12 +26,15 @@
 #include "webp/mux.h"     // anim.webp 序列编码(WebPAnimEncoder)
 
 #include <algorithm>
+#include <array>              // (#3075) attachVectorFrameAnimTracks 仿射帧表
 #include <atomic>   // (#3045) 解析代数令牌 s_fcpParseGen
 #include <chrono>            // (#3058) 元数据overlay后台落盘去抖/退避计时
+#include <cmath>             // (#3075) attach 仿射/角度数学
 #include <condition_variable>// (#3058) overlay写请求唤醒flush线程
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>               // (#3075) attach 素材分组(继承链→帧层表)
 #include <mutex>
 #include <thread>            // (#3058) 元数据后台落盘线程
 #include <unordered_map>    // 图层缓存(#2746): path → 原始像素+参数数值
@@ -994,6 +997,18 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             }
             if (info.animFrameIdx < 0 ||
                 info.animFrameIdx >= (int)tl_animFrames.size()) {
+                // (#3075 问题1) 矢量帧层保留: 越界(onlyFirstAnimFrame 时序列只解
+                // 1 帧)不丢弃——曲线数据与像素解帧无关, 后续
+                // attachVectorFrameAnimTracks 需要全部帧层矢量数据构建看图
+                // 矢量求值轨道; 无像素(画布占位), 看图渲染由 overlay 矢量链承担
+                bool vecFrameL = (info.fccType == "curve" || info.fccType == "curve-text") &&
+                                 info.vectorMode && !info.curves.empty();
+                if (vecFrameL) {
+                    info.w = outDoc.canvasW;
+                    info.h = outDoc.canvasH;
+                    outDoc.layers.push_back(std::move(info));
+                    continue;
+                }
                 // onlyFirstAnimFrame模式: 首帧之外的图层跳过是预期行为(不刷日志)
                 if (!onlyFirstAnimFrame)
                     dbgPrint("[fcp] 警告: 动画帧索引越界 %d/%zu\n",
@@ -1462,6 +1477,406 @@ void cacheFcpLayersRaw(const std::string& path, int canvasW, int canvasH,
         s_fcpCache.erase(oldest);
     }
 }
+
+// ============================================================================
+// (#3075 问题1) 矢量帧动画轨道附加 — 看图矢量求值渲染
+// ============================================================================
+namespace {
+
+// 帧插值(0离散/1线性/2淡入/3样条/4等速)→SMIL calcMode(0linear/1discrete/2spline/
+// 3paced); 与 editor.cpp frameInterpToCalcMode 同口径(淡入=像素路径专用, 矢量按线性)
+inline int vaInterpToCalcMode(int interp) {
+    switch (interp) {
+        case 0: return 1;
+        case 3: return 2;
+        case 4: return 3;
+        default: return 0;
+    }
+}
+
+inline std::string vaSvgHex(const uint8_t c[4]) {
+    char b[16];
+    snprintf(b, sizeof b, "#%02X%02X%02X", c[0], c[1], c[2]);
+    return std::string(b);
+}
+
+inline std::string vaSvgNum(double v) {
+    char b[32];
+    snprintf(b, sizeof b, "%.6g", v);
+    return std::string(b);
+}
+
+inline std::string vaSvgGpos(const float p[4]) {
+    char b[96];
+    snprintf(b, sizeof b, "%.4g,%.4g,%.4g,%.4g", p[0], p[1], p[2], p[3]);
+    return std::string(b);
+}
+
+inline bool vaNear(double a, double b) { return std::abs(a - b) < 1e-3; }
+
+constexpr double vaPi = 3.14159265358979323846;
+
+// 锚点(归一化)帧间 2x3 仿射最小二乘(像素域): pk ≈ M·p0, 与 editor.cpp
+// svgSolveAffine 同数学。返回 RMS 残差(px); 点数<3/法方程退化=极大值。
+double vaSolveAffine(const std::vector<std::pair<float, float>>& a0,
+                     const std::vector<std::pair<float, float>>& ak,
+                     double cw, double ch, double out[6]) {
+    const size_t n = std::min(a0.size(), ak.size());
+    if (n < 3) return 1e30;
+    double A[3][3] = {{0}}, bx[3] = {0}, by[3] = {0};
+    for (size_t i = 0; i < n; ++i) {
+        const double x = a0[i].first * cw, y = a0[i].second * ch;
+        const double X = ak[i].first * cw, Y = ak[i].second * ch;
+        A[0][0] += x * x; A[0][1] += x * y; A[0][2] += x;
+        A[1][1] += y * y; A[1][2] += y;
+        bx[0] += x * X; bx[1] += y * X; bx[2] += X;
+        by[0] += x * Y; by[1] += y * Y; by[2] += Y;
+    }
+    A[1][0] = A[0][1]; A[2][0] = A[0][2]; A[2][1] = A[1][2]; A[2][2] = (double)n;
+    auto solveRhs = [&](const double b[3], double outX[3]) -> bool {
+        double m[3][4];
+        for (int r = 0; r < 3; ++r) {
+            m[r][0] = A[r][0]; m[r][1] = A[r][1]; m[r][2] = A[r][2]; m[r][3] = b[r];
+        }
+        for (int col = 0; col < 3; ++col) {
+            int piv = col;
+            for (int r = col + 1; r < 3; ++r)
+                if (std::abs(m[r][col]) > std::abs(m[piv][col])) piv = r;
+            if (std::abs(m[piv][col]) < 1e-12) return false;
+            if (piv != col) for (int c = 0; c < 4; ++c) std::swap(m[col][c], m[piv][c]);
+            for (int r = 0; r < 3; ++r) {
+                if (r == col) continue;
+                const double f = m[r][col] / m[col][col];
+                for (int c = col; c < 4; ++c) m[r][c] -= f * m[col][c];
+            }
+        }
+        for (int r = 0; r < 3; ++r) outX[r] = m[r][3] / m[r][r];
+        return true;
+    };
+    double sx[3], sy[3];
+    if (!solveRhs(bx, sx) || !solveRhs(by, sy)) return 1e30;
+    out[0] = sx[0]; out[1] = sx[1]; out[2] = sx[2];
+    out[3] = sy[0]; out[4] = sy[1]; out[5] = sy[2];
+    double err = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const double x = a0[i].first * cw, y = a0[i].second * ch;
+        const double X = ak[i].first * cw, Y = ak[i].second * ch;
+        const double dx = out[0] * x + out[1] * y + out[2] - X;
+        const double dy = out[3] * x + out[4] * y + out[5] - Y;
+        err += dx * dx + dy * dy;
+    }
+    return std::sqrt(err / (double)n);
+}
+
+} // namespace
+
+void attachVectorFrameAnimTracks(FcpDocument& doc) {
+    if (!doc.anim.enabled) return;
+    // 矢量帧层清单(动画标记+SVG旁路矢量曲线); 任一矢量层已带 T token(SMIL 载体)
+    // →跳过(幂等/不覆盖文档级轨道)
+    std::vector<FcpLayerInfo*> animL;
+    for (auto& l : doc.layers) {
+        if (!l.curves.empty() && !svganim::extractAnimToken(l.curves).empty()) return;
+        if (!l.isAnimationFrame) continue;
+        if ((l.fccType == "curve" || l.fccType == "curve-text") &&
+            l.vectorMode && !l.curves.empty())
+            animL.push_back(&l);
+    }
+    if (animL.size() < 2) return;
+
+    const float cw = (float)std::max(1, doc.canvasW), ch = (float)std::max(1, doc.canvasH);
+    // 素材分组: inheritId 链上行到头(与编辑器 svgMaterialKeyOf 同口径; fcc 载体
+    // 内 layerId=层身份, inheritId=上游层 layerId)
+    std::map<uint32_t, std::vector<FcpLayerInfo*>> mats;
+    int maxFrame = 0;
+    for (auto* l : animL) {
+        maxFrame = std::max(maxFrame, l->animFrameIdx);
+        const FcpLayerInfo* cur = l;
+        uint32_t key = 0;
+        for (int guard = 0; cur && guard < 4096; ++guard) {
+            if (cur->inheritId == 0) { key = cur->layerId; break; }
+            const FcpLayerInfo* p = nullptr;
+            for (auto& q : doc.layers)
+                if (q.layerId != 0 && q.layerId == cur->inheritId) { p = &q; break; }
+            if (!p) { key = cur->inheritId; break; }
+            cur = p;
+        }
+        if (!key) continue;
+        mats[key].push_back(l);
+    }
+    const int N = maxFrame + 1;
+    if (N < 2) return;
+    // 全局帧时长(帧号首遇层; 缺省 1/anim.fps)
+    std::vector<double> frameDur(N, 0.0);
+    for (auto& l : doc.layers) {
+        if (!l.isAnimationFrame) continue;
+        const int k = l.animFrameIdx;
+        if (k >= 0 && k < N && frameDur[k] <= 0 && l.frameDurationSec > 0.f)
+            frameDur[k] = l.frameDurationSec;
+    }
+    const double defDur = 1.0 / std::max(1.0, (double)doc.anim.fps);
+    for (auto& d : frameDur) if (d <= 0) d = defDur;
+    std::vector<double> Tk(N + 1, 0.0);
+    for (int k = 0; k < N; ++k) Tk[k + 1] = Tk[k] + frameDur[k];
+    const double D = Tk[N];
+    if (D < 1e-6) return;
+
+    int attached = 0;
+    for (auto& kv : mats) {
+        auto& grp = kv.second;
+        std::sort(grp.begin(), grp.end(),
+                  [](const FcpLayerInfo* a, const FcpLayerInfo* b) {
+                      return a->animFrameIdx < b->animFrameIdx;
+                  });
+        // 帧 k→层(帧号首见); 宿主=首可见帧; 缺失/隐藏→显隐轨 0
+        std::vector<FcpLayerInfo*> frames(N, nullptr);
+        for (auto* l : grp)
+            if (l->animFrameIdx >= 0 && l->animFrameIdx < N && !frames[l->animFrameIdx])
+                frames[l->animFrameIdx] = l;
+        int host = -1;
+        for (int k = 0; k < N; ++k)
+            if (frames[k] && frames[k]->visible && frames[k]->opacity > 0.f) { host = k; break; }
+        if (host < 0) continue;
+        FcpLayerInfo* hb = frames[host];
+
+        // 解析宿主与各帧曲线/样式; 曲线数不一致→跳过素材(形状编辑分歧)
+        std::vector<std::vector<std::pair<float, float>>> hAnc;
+        std::vector<char> hRect, hInv, hOpen;
+        fcp::parseFccCurvesAttr(hb->curves, hAnc, hRect, hInv, &hOpen);
+        std::vector<fcp::FcpVectorStyle> hSty;
+        fcp::parseFccVStyleAttr(hb->vstyles, hSty);
+        const int nc = (int)hAnc.size();
+        bool shapeOk = nc > 0 && (int)hSty.size() == nc;
+        std::vector<std::vector<std::vector<std::pair<float, float>>>> fAnc(N);
+        std::vector<std::vector<fcp::FcpVectorStyle>> fSty(N);
+        for (int k = 0; k < N && shapeOk; ++k) {
+            if (!frames[k] || k == host) continue;
+            std::vector<char> ir, iv, io;
+            fcp::parseFccCurvesAttr(frames[k]->curves, fAnc[k], ir, iv, &io);
+            fcp::parseFccVStyleAttr(frames[k]->vstyles, fSty[k]);
+            if ((int)fAnc[k].size() != nc || (int)fSty[k].size() != nc) shapeOk = false;
+        }
+        if (!shapeOk) continue;
+
+        // 组插值/循环参数(帧级取最大; 循环=组内首遇层口径)
+        int interp = 0, repeat = -1;
+        for (auto* l : grp) interp = std::max(interp, l->frameInterp);
+        if (!grp.empty()) repeat = grp.front()->frameRepeat;
+        const int calcMode = vaInterpToCalcMode(interp);
+
+        std::vector<svganim::Track> tracks;
+        auto mkTrack = [&](const char* attr) -> svganim::Track& {
+            tracks.emplace_back();
+            svganim::Track& tr = tracks.back();
+            tr.attribute = attr;
+            tr.dur = (float)D;
+            tr.repeatCount = repeat;
+            tr.additive = 0;  // (#3075 问题2口径) 值轨=绝对帧状态, 恒 replace
+            tr.keys.reserve((size_t)N + 1);
+            return tr;
+        };
+        auto fillKeys = [&](svganim::Track& tr, const std::vector<std::string>& vals, int cm) {
+            for (int k = 0; k < N; ++k) {
+                svganim::Key key;
+                key.t = (float)(Tk[k] / D);
+                key.value = vals[k];
+                key.calcMode = cm;
+                const FcpLayerInfo* fl = frames[k];
+                if (fl) {
+                    memcpy(key.spline, fl->frameSpline, 4 * sizeof(float));
+                } else {
+                    key.spline[0] = 0; key.spline[1] = 0; key.spline[2] = 1; key.spline[3] = 1;
+                }
+                tr.keys.push_back(key);
+            }
+            svganim::Key last = tr.keys.back();
+            last.t = 1.f;
+            tr.keys.push_back(last);
+        };
+
+        // 显隐轨: 帧 k 缺失/隐藏→opacity 0(#3063 编辑装载 display→opacity 映射
+        // 同款语义, 求值链只消费 opacity)。恒离散, 覆盖素材全部曲线。
+        bool anyHidden = false;
+        std::vector<std::string> ov(N, "1");
+        for (int k = 0; k < N; ++k) {
+            auto* l = frames[k];
+            if (!l || !l->visible || l->opacity <= 0.f) { ov[k] = "0"; anyHidden = true; }
+        }
+        if (anyHidden) {
+            svganim::Track& tr = mkTrack("opacity");
+            fillKeys(tr, ov, 1);
+            for (int ci = 0; ci < nc; ++ci) tr.targetCurves.push_back(ci);
+        }
+
+        // 帧 k 有效样式(缺失帧沿用最近有效; host 前向基准)
+        auto effStyle = [&](int k, int ci) -> const fcp::FcpVectorStyle& {
+            if (k <= host) return hSty[ci];
+            for (int j = k; j > host; --j)
+                if (frames[j]) return fSty[j][ci];
+            return hSty[ci];
+        };
+
+        for (int ci = 0; ci < nc; ++ci) {
+            if (hInv[ci] || hAnc[ci].size() < 2) continue;
+            // 填充系: 渐变(任一有效帧 fill 且 c1≠c2)→双轨+端点; 否则纯色
+            bool anyGrad = false;
+            for (int k = 0; k < N && !anyGrad; ++k) {
+                const auto& st = effStyle(k, ci);
+                if (st.fill && (st.c1[0] != st.c2[0] || st.c1[1] != st.c2[1] ||
+                                st.c1[2] != st.c2[2]))
+                    anyGrad = true;
+            }
+            std::vector<std::string> c1v(N), c2v(N), fov(N), gpv(N);
+            bool anyFillDiff = false, anyGposDiff = false;
+            for (int k = 0; k < N; ++k) {
+                const auto& st = effStyle(k, ci);
+                c1v[k] = vaSvgHex(st.c1);
+                c2v[k] = vaSvgHex(st.c2);
+                fov[k] = vaSvgNum(st.c1[3] / 255.0);
+                gpv[k] = vaSvgGpos(st.p);
+                if (k > 0 && (c1v[k] != c1v[0] || c2v[k] != c2v[0] || fov[k] != fov[0]))
+                    anyFillDiff = true;
+                if (k > 0 && gpv[k] != gpv[0]) anyGposDiff = true;
+            }
+            if (anyGrad) {
+                svganim::Track& t1 = mkTrack("fill-g1");
+                fillKeys(t1, c1v, calcMode);
+                t1.targetCurves = { ci };
+                svganim::Track& t2 = mkTrack("fill-g2");
+                fillKeys(t2, c2v, calcMode);
+                t2.targetCurves = { ci };
+                svganim::Track& tf = mkTrack("fill-opacity");
+                fillKeys(tf, fov, calcMode);
+                tf.targetCurves = { ci };
+                if (anyGposDiff) {
+                    svganim::Track& tg = mkTrack("fill-gpos");
+                    fillKeys(tg, gpv, calcMode);
+                    tg.targetCurves = { ci };
+                }
+            } else if (anyFillDiff) {
+                svganim::Track& tfs = mkTrack("fill");
+                fillKeys(tfs, c1v, calcMode);
+                tfs.targetCurves = { ci };
+                svganim::Track& tfo = mkTrack("fill-opacity");
+                fillKeys(tfo, fov, calcMode);
+                tfo.targetCurves = { ci };
+            }
+            // 描边系(SVG stop 边线跳过——编辑器同口径; 帧间有差异才生成)
+            if (hSty[ci].snstops <= 0) {
+                std::vector<std::string> sv(N), sov(N), scv(N);
+                bool anyStrokeDiff = false;
+                for (int k = 0; k < N; ++k) {
+                    const auto& st = effStyle(k, ci);
+                    sv[k] = vaSvgHex(st.line);
+                    sov[k] = vaSvgNum(st.opacity);
+                    scv[k] = vaSvgNum(st.size);
+                    if (k > 0 && (sv[k] != sv[0] || sov[k] != sov[0] || scv[k] != scv[0]))
+                        anyStrokeDiff = true;
+                }
+                if (anyStrokeDiff) {
+                    svganim::Track& tsk = mkTrack("stroke");
+                    fillKeys(tsk, sv, calcMode);
+                    tsk.targetCurves = { ci };
+                    svganim::Track& tso = mkTrack("stroke-opacity");
+                    fillKeys(tso, sov, calcMode);
+                    tso.targetCurves = { ci };
+                    svganim::Track& tsc = mkTrack("stroke-width");
+                    fillKeys(tsc, scv, calcMode);
+                    tsc.targetCurves = { ci };
+                }
+            }
+            // 几何: host=identity, 帧 k(有层)相对宿主锚点仿射; 缺失帧沿用最近
+            bool affOk = true;
+            std::vector<std::array<double, 6>> aff((size_t)N);
+            aff[host] = {1, 0, 0, 0, 1, 0};
+            for (int k = 0; k < N; ++k) {
+                if (k == host) continue;
+                if (!frames[k]) {
+                    aff[k] = (k > 0) ? aff[k - 1] : aff[host];
+                    continue;
+                }
+                double a[6];
+                const double res = vaSolveAffine(hAnc[ci], fAnc[k][ci], cw, ch, a);
+                if (res > 0.5) { affOk = false; break; }
+                for (int j = 0; j < 6; ++j) aff[k][j] = a[j];
+            }
+            if (affOk) {
+                bool anyXform = false;
+                for (int k = 0; k < N; ++k)
+                    if (k != host && !(vaNear(aff[k][0], 1) && vaNear(aff[k][1], 0) &&
+                                       vaNear(aff[k][2], 0) && vaNear(aff[k][3], 0) &&
+                                       vaNear(aff[k][4], 1) && vaNear(aff[k][5], 0)))
+                        anyXform = true;
+                if (anyXform) {
+                    bool allTrans = true, allRot = true, allUni = true;
+                    for (int k = 0; k < N; ++k) {
+                        const auto& a = aff[k];
+                        if (!vaNear(a[1], 0) || !vaNear(a[3], 0) ||
+                            !vaNear(a[0], 1) || !vaNear(a[4], 1)) allTrans = false;
+                        if (!vaNear(a[1], -a[3]) || !vaNear(a[0], a[4]) ||
+                            !vaNear(a[0] * a[0] + a[3] * a[3], 1) ||
+                            !vaNear(a[2], 0) || !vaNear(a[5], 0)) allRot = false;
+                        if (!vaNear(a[1], 0) || !vaNear(a[3], 0) ||
+                            !vaNear(a[2], 0) || !vaNear(a[5], 0) ||
+                            !vaNear(a[0], a[4])) allUni = false;
+                    }
+                    std::vector<std::string> vals(N);
+                    if (allTrans) {
+                        for (int k = 0; k < N; ++k)
+                            vals[k] = vaSvgNum(aff[k][2]) + "," + vaSvgNum(aff[k][5]);
+                        svganim::Track& tr = mkTrack("translate");
+                        fillKeys(tr, vals, calcMode);
+                        tr.targetCurves = { ci };
+                    } else if (allUni) {
+                        for (int k = 0; k < N; ++k) vals[k] = vaSvgNum(aff[k][0]);
+                        svganim::Track& tr = mkTrack("scale");
+                        fillKeys(tr, vals, calcMode);
+                        tr.targetCurves = { ci };
+                    } else if (allRot) {
+                        for (int k = 0; k < N; ++k)
+                            vals[k] = vaSvgNum(std::atan2(aff[k][3], aff[k][0]) * 180.0 / vaPi);
+                        svganim::Track& tr = mkTrack("rotate");
+                        fillKeys(tr, vals, calcMode);
+                        tr.targetCurves = { ci };
+                    } else {
+                        // 复合: translate→rotate→scale 三条 additive sum 轨(SMIL
+                        // 应用序 T·R·S 后乘, 与编辑器导出同构)
+                        std::vector<std::string> vt(N), vr(N), vs(N);
+                        for (int k = 0; k < N; ++k) {
+                            const auto& a = aff[k];
+                            const double theta = std::atan2(a[3], a[0]);
+                            const double sxk = std::hypot(a[0], a[3]);
+                            const double syk = a[4] * std::cos(theta) - a[1] * std::sin(theta);
+                            vt[k] = vaSvgNum(a[2]) + "," + vaSvgNum(a[5]);
+                            vr[k] = vaSvgNum(theta * 180.0 / vaPi);
+                            vs[k] = vaSvgNum(sxk) + "," + vaSvgNum(syk);
+                        }
+                        svganim::Track& tt = mkTrack("translate");
+                        fillKeys(tt, vt, calcMode);
+                        tt.targetCurves = { ci };
+                        tt.additive = 1;
+                        svganim::Track& trt = mkTrack("rotate");
+                        fillKeys(trt, vr, calcMode);
+                        trt.targetCurves = { ci };
+                        trt.additive = 1;
+                        svganim::Track& tsc = mkTrack("scale");
+                        fillKeys(tsc, vs, calcMode);
+                        tsc.targetCurves = { ci };
+                        tsc.additive = 1;
+                    }
+                }
+            }
+        }
+        if (tracks.empty()) continue;
+        // T token 载荷拼宿主层 curves 尾(仅内存缓存态, 不落盘)
+        const std::string payload = svganim::encodeAnimPayload(tracks);
+        hb->curves += fcp::encodeSvgSrcToken(payload, 'T');
+        attached++;
+    }
+    if (attached > 0)
+        dbgPrint("[fcp] 矢量帧动画轨道附加: %d 素材组(看图矢量求值渲染)\n", attached);
+}
+
 
 void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
     std::vector<FcpLayerRaw> raws;

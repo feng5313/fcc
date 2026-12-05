@@ -5592,6 +5592,38 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
     for (int k = 1; k < nF; k++)   // 继承链: 帧←k-1帧(快照对0=首sync初始化不拷贝)
         frameLayer[k]->inheritId = frameLayer[k - 1]->histId;
 
+    // (#3075 问题3a) SMIL 播放参数物化: 帧层此前不带 frameInterp/Spline/Repeat
+    // (重载默认离散/线性=与原 spline/paced/repeat 播放"完全不同", 再存还把损失
+    // 烤进导出)。calcMode→帧插值反映射(0→1,1→0,2→3,3→4)取最大; 样条段k→帧k层
+    // frameSpline; repeatCount>0 取最大。
+    int interpAgg = 0, repeatAgg = 0;
+    bool anySpline = false;
+    std::vector<float> segSpl((size_t)nF * 4, 0.f);
+    for (int i = 2; i < nF * 4; i += 4) { segSpl[i] = 1.f; segSpl[i + 1] = 1.f; }
+    for (const auto& tr : ctx.svgAnims) {
+        int ipi = 0;
+        switch (tr.keys.empty() ? 0 : tr.keys[0].calcMode) {
+            case 0: ipi = 1; break;   // linear
+            case 1: ipi = 0; break;   // discrete
+            case 2: ipi = 3; break;   // spline
+            case 3: ipi = 4; break;   // paced
+        }
+        interpAgg = std::max(interpAgg, ipi);
+        if (tr.keys.size() >= (size_t)nF && tr.keys[0].calcMode == 2) {
+            anySpline = true;
+            for (int k = 0; k < nF && k < (int)tr.keys.size(); ++k)
+                memcpy(&segSpl[(size_t)k * 4], tr.keys[k].spline, 4 * sizeof(float));
+        }
+        if (tr.repeatCount > 0) repeatAgg = std::max(repeatAgg, tr.repeatCount);
+        else if (tr.repeatCount < 0) { repeatAgg = -1; break; }   // indefinite 优先
+    }
+    for (int k = 0; k < nF; k++) {
+        frameLayer[k]->frameInterp = interpAgg;
+        if (anySpline) memcpy(frameLayer[k]->frameSpline, &segSpl[(size_t)k * 4],
+                              4 * sizeof(float));
+        frameLayer[k]->frameRepeat = repeatAgg ? repeatAgg : -1;
+    }
+
     // b'. 逐时刻物化(每帧从自身原始基态求值 → 锚点/样式写回; 代码级断言:
     // 回读帧数据签名==求值签名, 写回映射零偏差)
     int verifyFail = 0;
@@ -5613,6 +5645,22 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
         if (rd.anchors.size() != data.anchors.size() ||
             vectorCurveDataSignature(rd) != want)
             verifyFail++;
+        // (#3075 问题3b) display 轨道物化: 帧时刻素材隐藏(段值"none")→层不可见。
+        // display 非值轨(applyTarget 不消费), 转 opacity 0/1 后 evalTrack 求值
+        // (编辑播放装载 #3063 同款映射); 不物化=帧0该隐藏的素材残留显示,
+        // 保存重写的导出也丢显隐语义
+        for (const auto& tr : ctx.svgAnims) {
+            if (tr.attribute != "display") continue;
+            svganim::Track oTr = tr;
+            oTr.attribute = "opacity";
+            for (auto& dk : oTr.keys) dk.value = (dk.value == "none") ? "0" : "1";
+            svganim::Value dv;
+            if (svganim::evalTrack(oTr, times[k], dv) && dv.kind == dv.Num &&
+                dv.num <= 0.5f) {
+                l->visible = false;
+                break;
+            }
+        }
     }
 
     // d. 动画模式接管: 帧段连续化(幂等)+帧0独显+当前帧0+选帧0组顶
@@ -7584,6 +7632,10 @@ void exitEditor() {
         g_viewer.offsetAnimating = false;
         g_viewer.needsUpdate = true;
     }
+    // (#3075 问题3) 看图 SVG 动画时钟归零: 全局 svganim 时钟在编辑器期间冻结
+    // (主循环门控 !isEditorActive), 退出不归零则看图动画从退出前相位继续
+    // (repeat 结束后素材停基础态="效果完全不同+第一帧残留"); 归零=从头重播
+    svganim::resetClock();
     dbgPrint("[editor] exited\n");
 }
 
@@ -8289,9 +8341,20 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
 // 看图侧GPU起效以此重算 — "应用"后像素已含效果且参数已清, 不再按旧参数重复叠加一次
 static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvasW, int canvasH,
                                              const std::vector<fcp::FcpLayerInfo>& infos) {
+    // (#3075 问题1) 矢量帧动画轨道附加(保存/应用后立即看图=矢量求值渲染, 与解码
+    // 侧 quickDecode 同构): 临时文档承载(attach 只改宿主层 curves 拼尾, 不回写
+    // 编辑器状态); anim.enabled=编辑器动画模式(帧层物化后接管标志)
+    fcp::FcpDocument tdoc;
+    tdoc.canvasW = canvasW;
+    tdoc.canvasH = canvasH;
+    tdoc.anim.enabled = g_ctx.animMode;
+    tdoc.layers = infos;
+    fcp::attachVectorFrameAnimTracks(tdoc);
+    const std::vector<fcp::FcpLayerInfo>& src = tdoc.layers;
+
     std::vector<fcp::FcpLayerRaw> raws;
-    raws.reserve(infos.size());
-    for (const auto& info : infos) {
+    raws.reserve(src.size());
+    for (const auto& info : src) {
         fcp::FcpLayerRaw r;
         r.w = info.w; r.h = info.h;
         // (#3046) 有效摆放=x/y+fcc_off(与cacheFcpLayers同折算口径; 看图侧单偏移渲染)
@@ -10003,11 +10066,11 @@ static void svgMkFrameTrack(std::vector<svganim::Track>& out, const char* attr,
     tr.dur = (float)D;
     tr.repeatCount = st.repeat;            // (#3067 F5) 帧组循环(默认-1=现状无限)
     tr.edited = true;
-    // 帧级叠加仅作用于可求和值轨(Base有基值, 求值器/浏览器SMIL同口径)
-    bool sumOk = attr == std::string("fill") || attr == std::string("stroke") ||
-                 attr == std::string("fill-opacity") || attr == std::string("stroke-opacity") ||
-                 attr == std::string("opacity") || attr == std::string("stroke-width");
-    tr.additive = (additive || (st.addValue && sumOk)) ? 1 : 0;
+    // (#3075 问题2) 值轨 values=绝对帧状态(帧层快照的完整样式/几何值), additive
+    // =sum 求值时 base+value 双计(如 fill-opacity 1+0.71→钳1=改色/透明度往返
+    // 丢失, S3 重载即触发)——帧差异值轨恒 replace; 叠加语义只保留给几何复合轨
+    // (translate/rotate/scale 的 SMIL 合成序, additive 参数显式传入)。
+    tr.additive = additive ? 1 : 0;
     tr.targetCurves = std::move(targetCurves);
     const size_t nseg = st.spl.size() / 4;   // 样条段表(段k=帧k→k+1)
     for (size_t k = 0; k < vals.size(); ++k) {

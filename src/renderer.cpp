@@ -1067,7 +1067,17 @@ static void buildViewerSvgAnim(const fcp::FcpLayerRaw& l, editor::VectorCurveDat
     std::string tok = svganim::extractAnimToken(l.curves);
     if (!tok.empty()) {
         auto tks = svganim::decodeAnimPayload(tok);
-        for (auto& tr : tks) s_vsaCache.tracks.push_back(std::move(tr));
+        for (auto& tr : tks) {
+            // (#3075 问题3) display 轨道映射 opacity 0/1: 求值链(applyTarget/
+            // applyOverridesToStyle)只消费 opacity 不消费 display, none 时段
+            // 素材需隐藏(编辑器动画装载 #3063 同款映射语义)——不转换则
+            // display 动画素材恒显=帧残留
+            if (tr.attribute == "display") {
+                tr.attribute = "opacity";
+                for (auto& kk : tr.keys) kk.value = (kk.value == "none") ? "0" : "1";
+            }
+            s_vsaCache.tracks.push_back(std::move(tr));
+        }
     }
     size_t n = vd.styles.size();
     s_vsaCache.perCurve.resize(n);
@@ -1227,7 +1237,10 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     for (const auto& l : ls.layers) {   // bottom-up(与编辑模式同一遮盖次序)
         // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(与compositeFcp同口径)
         if (!l.isAnimationFrame && l.animFrameIdx >= 0) continue;
-        if (fcp::fcpStaticOtherGroup(l, curG)) continue;   // (#15235) 其他帧/页面不处理
+        // (#15235) 其他帧/页面不处理; (#3075 问题1) 带 T token 的载体层(矢量
+        // 帧动画宿主)例外——素材首可见帧可能不在当前组, 轨道驱动的宿主须渲染
+        if (fcp::fcpStaticOtherGroup(l, curG) &&
+            svganim::extractAnimToken(l.curves).empty()) continue;
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         if ((l.fccType != "curve" && l.fccType != "curve-text") || !l.vectorMode) continue;
         editor::VectorCurveData vd;

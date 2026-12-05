@@ -434,6 +434,15 @@ void invalidateFcpLayerCache(const std::string& path);
 // 读取缓存 (渲染主线程调用; shared_ptr零拷贝)
 bool getCachedFcpLayers(const std::string& path, std::shared_ptr<const FcpLayerSet>& out);
 
+// (#3075 问题1) 矢量帧动画轨道附加(看图矢量求值渲染前置): 素材分组(继承链)将
+// 矢量帧层(全部动画帧层=SVG旁路矢量曲线)的帧间差异物化为 SMIL 轨道(填充/渐变/
+// 几何仿射/显隐), T token 拼宿主层 curves 尾——看图 drawViewerVectorOverlay 据此
+// 按文档时钟连续求值(与编辑器动画播放同构), 替代 FcpAnimPlayer 帧末 30% 像素
+// lerp 交叉淡化(大位移=双影)。仅内存缓存态, 不落盘(fcc 文件格式零改动);
+// 幂等: 文档任一矢量层已带 T token(SMIL 载体)则跳过。调用点=解码侧缓存登记前
+// 与编辑器保存侧缓存同步(image_ops 依 animKindFile 区分位图/矢量帧动画)。
+void attachVectorFrameAnimTracks(FcpDocument& doc);
+
 // ============================================================================
 // FCP 保存
 // ZipEntry 由调用方提供（复用 editor.cpp 的 STORED ZIP 写入器），

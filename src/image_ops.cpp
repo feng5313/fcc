@@ -759,7 +759,9 @@ void showImage(int idx) {
                 v.pendingWebpPath = v.currentSource;
                 v.webpPlayer.loadAsync(v.currentSource);
             } else if (ext == ".fcc" && !v.pendingFcpLoad &&
-                       FcpAnimPlayer::isAnimatedFile(v.currentSource)) {
+                       // (#3075 问题1) 仅位图帧动画走本播放器(矢量帧动画看图
+                       // 走 overlay 矢量求值渲染, 像素 lerp 交叉淡化=大位移双影)
+                       FcpAnimPlayer::isBitmapFrameAnimFile(v.currentSource)) {
                 v.pendingFcpLoad = true;
                 v.pendingFcpPath = v.currentSource;
                 v.fcpPlayer.loadAsync(v.currentSource);
@@ -889,7 +891,10 @@ void showImage(int idx) {
     //   3) textureId 若是动画 handler 创建的独占纹理，销毁之（防泄漏 +
     //      防旧动画纹理继续显示在新内容之下）
     // 各目标分支随后按需重设自己的 pending。
-    bool newIsFcpAnim = isFcp && FcpAnimPlayer::isAnimatedFile(newSource);
+    // (#3075 问题1) 仅位图帧动画接管显示: 矢量帧动画(kind==2)走静态路径+
+    // overlay 矢量动画(attachVectorFrameAnimTracks 轨道), 953 行 !newIsFcpAnim
+    // 分支自动卸载播放器
+    bool newIsFcpAnim = isFcp && FcpAnimPlayer::isBitmapFrameAnimFile(newSource);
     bool newIsWebpAnim = isWebp && WebpPlayer::isAnimatedFile(newSource);
     bool newIsCursorAnim = false;
     if (isCursor) {
