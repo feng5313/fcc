@@ -2390,6 +2390,7 @@ static void invalidateBackbufRtvCache(void) {
         kv.second->Release();
     s_bbRtvCache.clear();
 }
+
 // v39 插件上采样/抗锯齿器(#2100 DLSS插件) — 注册后优先于直拷
 // (插件回调在渲染线程同步执行; 返回 false 逐帧回退内置路径)
 static FccUpscaleFn s_upscalerFn = nullptr;
@@ -2737,6 +2738,9 @@ static bool dx11UseDirectBackbuf() {
     if (s_upscalerFn) return false;           // DLSS 插件链需 sceneTex 源
     return g_dx11.swapChain != nullptr && g_dx11.rtv != nullptr;
 }
+
+// (#3072②) 本帧直渲标志 (dx11BeginFrame 按 dx11UseDirectBackbuf 更新)
+bool dx11FrameDirectBackbuf() { return s_directBB; }
 
 // 本帧渲染目标视图: 直渲=backbuffer0(按指针缓存RTV), 否则 sceneTex
 static ID3D11RenderTargetView* dx11FrameRTV() {

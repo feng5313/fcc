@@ -1201,6 +1201,56 @@ void destroyCloudRT() {
     s_domeCycleResetPending = true;
 }
 
+// (#3072③) 天空画质 A/B 运行时覆盖 (env, 0=按档位默认): dome 边长 / march 步进 —
+// 低中档天空发糊候选项, 不重编译即可逐档实测归属
+static float s_abDome = 0.0f;
+static float s_abSteps = 0.0f;
+// (#3072③) scissor A/B: 外扩倍数(0=1.0) / >0.5=关闭天空 bbox 裁切(全屏执行) —
+// 用于区分"外扩不足"与"bbox 内外内容本身不连续(#2341/#10974 同族)"
+static float s_abMarginK = 0.0f;
+static float s_abNoScissor = 0.0f;
+static void registerSkyAbEnv() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    Env::instance().registerFloat(
+        "sky.abDome", [] { return s_abDome; },
+        [](double v) { s_abDome = (float)v; },
+        "#3072 dome RT边长A/B覆盖(0=按档位: 低512/中768/高1536)");
+    Env::instance().registerFloat(
+        "sky.abSteps", [] { return s_abSteps; },
+        [](double v) { s_abSteps = (float)v; },
+        "#3072 天空march步进A/B覆盖(0=按档位: 低12/中12/高72, 向光步同比折算)");
+    Env::instance().registerFloat(
+        "sky.abMarginK", [] { return s_abMarginK; },
+        [](double v) { s_abMarginK = (float)v; },
+        "#3072 天空scissor外扩倍数A/B(0=1.0; 2/4...=倍增, 看暗线是否随外扩消退)");
+    Env::instance().registerFloat(
+        "sky.abNoScissor", [] { return s_abNoScissor; },
+        [](double v) { s_abNoScissor = (float)v; },
+        "#3072 >0.5=关闭天空bbox scissor(全屏执行)A/B: 暗线消失⇒属bbox内外内容不连续");
+}
+
+// (#3072③) 天空合成 bbox scissor + 场景光照 env 只读诊断: 暗线屏幕行若等于
+// sky.scY+sky.scH (合成 bbox 底边) → 归属 scissor 边缘内容不连续(#2341/#10974 同族)
+static int s_diagSc[4] = {0, 0, 0, 0};
+static float s_diagLightInfl = 0.0f;
+static void registerSkyDiagEnv() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    Env::instance().registerFloat("sky.scX", [] { return (float)s_diagSc[0]; }, nullptr,
+                                  "#3072 天空合成scissor X(px; -1=全屏/未裁)");
+    Env::instance().registerFloat("sky.scY", [] { return (float)s_diagSc[1]; }, nullptr,
+                                  "#3072 天空合成scissor Y(px)");
+    Env::instance().registerFloat("sky.scW", [] { return (float)s_diagSc[2]; }, nullptr,
+                                  "#3072 天空合成scissor 宽(px)");
+    Env::instance().registerFloat("sky.scH", [] { return (float)s_diagSc[3]; }, nullptr,
+                                  "#3072 天空合成scissor 高(px) — scY+scH=合成bbox底边行");
+    Env::instance().registerFloat("sky.lightInfl", [] { return s_diagLightInfl; }, nullptr,
+                                  "#3072 场景光照影响当前值(ps_light 门控 >0.001 才跑)");
+}
+
 bool ensureCloudRT(int w, int h, int scalePct) {
     // #2100 dome 架构 (参考 cloud_sky.gd): 固定八面体半球全景纹理 ×3,
     // 不随窗口/scalePct 变化 (屏幕合成只读 = 零 march)
@@ -1227,8 +1277,9 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     // →march ~720ms/s (~57fps, #2873 预算制保证占比有界不螺旋, 延时摄影
     // 模式专属); 稳态默认档 (e≤0.05, 周期 0.9s 封顶) 仅 ~128ms/s, 帧
     // 率影响 <5%。
-    const int kDome = (m == (int)aq::Mode::Low) ? 512
-                     : (m == (int)aq::Mode::Mid) ? 768 : 1536;
+    const int kDome = (s_abDome > 0.f)  ? (int)s_abDome        // (#3072③) env A/B
+                      : (m == (int)aq::Mode::Low) ? 512
+                      : (m == (int)aq::Mode::Mid) ? 768 : 1536;
     if (s_dome[0].tex && s_cloudW == kDome && s_cloudH == kDome)
         return true;
     destroyCloudRT();
@@ -1642,6 +1693,12 @@ void qualityFor(int /*quality*/, int& scalePct, float& steps, float& lightSteps)
         // 块噪声主源 (B-spline 软化后渣感仍存); 75% 上采样 1.33× 颗粒物理
         // 减半 — 3d 预算 0.55ms/帧 (900fps=1.1ms/帧) 内
         default:                  scalePct = 75; steps = 56; lightSteps = 5; break;
+    }
+    // (#3072③) env A/B: march 步进覆盖 (向光步同比折算, 保持档位比例)
+    registerSkyAbEnv();
+    if (s_abSteps > 0.f && steps > 0.f) {
+        lightSteps = (std::max)(1.0f, lightSteps * s_abSteps / steps);
+        steps = s_abSteps;
     }
 }
 
@@ -4541,7 +4598,14 @@ void frame() {
                 minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
                 minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
             }
-            minX -= 8.0f; minY -= 8.0f; maxX += 8.0f; maxY += 8.0f;
+            // (#3072③) 外扩量必须覆盖 mask 羽化带全宽: scissor 底边落在羽化中段时该行
+            // blend≈0.5 混入天空色而带外是纯场景 → 横贯全宽的硬线。ps_sky 羽化半径
+            // skBlurR = lerp(1.5/1024, 0.014, edgeFade) 为 UV 单位 → 按显示尺寸折算像素。
+            const float efFade = (std::min)(1.0f, (std::max)(0.0f, cb.edgeFade));
+            const float blurUv = 1.5f / 1024.0f + (0.014f - 1.5f / 1024.0f) * efFade;
+            const float marg =
+                (8.0f + blurUv * (std::max)(xf.dw, xf.dh)) * (s_abMarginK > 0.f ? s_abMarginK : 1.0f);
+            minX -= marg; minY -= marg; maxX += marg; maxY += marg;
             int cx0 = (std::max)(0, (int)floorf(minX));
             int cy0 = (std::max)(0, (int)floorf(minY));
             int cx1 = (std::min)(g_dx11.width, (int)ceilf(maxX));
@@ -4552,6 +4616,17 @@ void frame() {
             }
         }
     }
+    // (#3072③) **光照生效(昼夜/闪电打光)时不做 bbox scissor**: scissor 底边处 ps_sky 输出
+    // (lerp(sceneG,skyOut,blend))与带外 ps_light 写的内容不连续 → 横贯全宽的暗线; 单纯
+    // 加大外扩只是把缝搬走。光照≈0(白天等效直通)时保留 #2316 scissor 优化。
+    if (cb.lightInfluence > 0.001f) { skyScX = -1; skyScY = -1; skyScW = -1; skyScH = -1; }
+    // (#3072③) scissor/光照诊断快照 (env 只读, 定位硬横线归属)
+    registerSkyAbEnv();
+    if (s_abNoScissor > 0.5f) { skyScX = -1; skyScY = -1; skyScW = -1; skyScH = -1; }
+    s_diagSc[0] = skyScX; s_diagSc[1] = skyScY;
+    s_diagSc[2] = skyScW; s_diagSc[3] = skyScH;
+    s_diagLightInfl = cb.lightInfluence;
+    registerSkyDiagEnv();
     {
         const bool wantLight = cb.lightInfluence > 0.001f && s_psLight != nullptr;
         if (wantLight) {

@@ -300,8 +300,21 @@ struct ViewerState {
         imageDownsampled = false;
     }
 
+    // (#3072①) 上次确定 base 时的屏幕尺寸 — 同图重复装载幂等判据之一
+    float baseScreenW = 0, baseScreenH = 0;
+
     void calcBaseSize(int natW, int natH) {
+        // (#3072①) 同图同屏重复装载幂等: quick→hi-res 升级二次收割时 firstFit 已消费,
+        // 若再算会落到 fitMargin 分支 → DX 正式图比 WARP 先行图小一圈。displayMode!=0
+        // (用户显式几何切换)与屏幕尺寸变化仍需重算。
+        if (!firstFit && baseW > 0 && displayMode == 0 &&
+            natW == currentNaturalW && natH == currentNaturalH &&
+            (int)screenW == (int)baseScreenW && (int)screenH == (int)baseScreenH)
+            return;
         if (firstFit) {
+            // (#3072①) 原图尺寸未就绪(origW=0)不得消费 firstFit — 否则口径被空尺寸吃掉,
+            // 真尺寸到货后只能走 fitMargin, 正式图小于 WARP 先行图
+            if (natW <= 0 || natH <= 0) return;
             if (embeddedDisplay && g_config.embeddedDisplayWidth > 0) {
                 // 无参数启动：按配置宽度等比缩放
                 float ratio = (float)g_config.embeddedDisplayWidth / natW;
@@ -320,6 +333,8 @@ struct ViewerState {
             firstFit = false;
             currentNaturalW = natW;
             currentNaturalH = natH;
+            baseScreenW = screenW;
+            baseScreenH = screenH;
             return;
         }
         float maxW = screenW * (1.0f - g_config.fitMargin * 2);
@@ -329,6 +344,8 @@ struct ViewerState {
         baseH = static_cast<float>(natH) * ratio;
         currentNaturalW = natW;
         currentNaturalH = natH;
+        baseScreenW = screenW;
+        baseScreenH = screenH;
     }
 
     // (#2957 #15079/#15082) 旋转后显示区域重fit: calcBaseSize按未旋转口径算
@@ -350,8 +367,11 @@ struct ViewerState {
         if (baseW <= 0 || baseH <= 0) return;
         float dispW = rot90 ? baseH : baseW;
         float dispH = rot90 ? baseW : baseH;
-        float maxW = screenW * (1.0f - g_config.fitMargin * 2);
-        float maxH = screenH * (1.0f - g_config.fitMargin * 2);
+        // (#3072①) 上限=屏幕(只裁真溢出): firstFit 口径本就是"全屏适应(无 margin)",
+        // 这里再按 fitMargin 盒收缩会把 scale 压低 → DX 正式图小于 WARP 先行图;
+        // fitMargin 只是换图 fit 的意图, 不是显示硬边界
+        float maxW = screenW;
+        float maxH = screenH;
         float scaleMax = std::min(maxW / dispW, maxH / dispH);
         if (scaleMax > 0.f && scale > scaleMax) {
             orientFitApplied *= scaleMax / scale;

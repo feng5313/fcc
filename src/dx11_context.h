@@ -355,6 +355,9 @@ void dx11Shutdown();
 /// 开始一帧：设置 RTV + viewport
 void dx11BeginFrame();
 
+/// (#3072②) 本帧是否走 #2316 直渲后备缓冲路径（dx11BeginFrame 更新，渲染线程内读）
+bool dx11FrameDirectBackbuf();
+
 /// 清屏（预乘 Alpha：颜色 * alpha）
 void dx11Clear(float r, float g, float b, float a);
 

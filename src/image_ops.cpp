@@ -1534,7 +1534,10 @@ void showImage(int idx) {
         v.targetScale = 1.0f;
         v.offsetX = 0;
         v.offsetY = 0;
-        v.firstFit = false;
+        // (#3072①) 仅在原图尺寸已就绪时才判定"首帧口径已建立", 否则真尺寸到货后会
+        // 改套 fitMargin, DX 正式图小于 WARP 先行图
+        if (v.currentNaturalW > 0 && v.currentNaturalH > 0)
+            v.firstFit = false;
     } else if (v.displayMode == 1) {
         // 全屏模式切换图片：按旋转后尺寸算ratio，baseW/baseH保持未旋转
         float fbw, fbh;

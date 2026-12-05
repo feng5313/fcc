@@ -7056,9 +7056,20 @@ static int mainImpl(int argc, char** argv) {
                         const char* e = getenv("FCC_PFX_OFF");
                         return e && *e && *e != '0';
                     }();
+                // (#3072② 风主#15520) 直渲(#2316 特效=无)帧禁用前缀缓存: 捕获源与回放目标
+                // 都是 sceneTex, 而直渲帧内容在 backbuffer — 回放只写 sceneTex(不上屏),
+                // backbuffer 仅剩清屏/DISCARD 未定义内容 → Present 即露出桌面; age 到期
+                // (1真渲染+数次回放)交替 = 启动5秒后开始疯狂闪烁。直渲本就只剩清屏+图片
+                // quad, 回放的全幅拷贝不比直画省, 停用零代价。
+                // FCC_PFX_ALLOW_DIRECT=1: A/B 回退开关(直渲也启用回放, 复现闪烁)
+                static const bool s_pfxAllowDirect = [] {
+                    const char* e = getenv("FCC_PFX_ALLOW_DIRECT");
+                    return e && *e && *e != '0';
+                }();
                 const bool pfxStaticScene =
                     !s_pfxOff &&
                     weather::state().dayF >= 0.999f &&
+                    (!dx11FrameDirectBackbuf() || s_pfxAllowDirect) &&
                     platformGetTime() - s_pfxBootT >= 5.0;
                 // (#2946根修) 交互手势期禁用前缀缓存回放: 渲染段拖拽位置
                 // 即时重算(#2703)只在真实渲染帧执行 — 回放帧不重算=图片冻结
