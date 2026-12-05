@@ -1338,7 +1338,7 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
             if (ImGui::SmallButton("×")) { st.findOpen = false; st.replaceOpen = false; }
             if (ImGui::IsItemHovered()) uiTip("%s", _("关闭查找条"));
 
-            // 选项行: 图标式开关(Aa=区分大小写 / W=全词 / .*=正则 / 文字=替换), 命中统计贴右缘
+            // 选项行: 图标式开关(Aa=区分大小写 / W=全词 / .*=正则 / 替换=显示替换行), 命中统计贴右缘
             bool optChanged = false;
             if (ImGui::Checkbox("Aa", &st.opt.matchCase)) optChanged = true;
             if (ImGui::IsItemHovered()) uiTip("%s", _("区分大小写"));
@@ -1349,7 +1349,11 @@ bool EditorPanel(const char* id, PanelState& st, const std::string& entryName,
             if (ImGui::Checkbox(".*", &st.opt.regex)) optChanged = true;
             if (ImGui::IsItemHovered()) uiTip("%s", _("正则表达式"));
             ImGui::SameLine();
+            // 「替换」模式开关与下方「替换」按钮同标签 ⇒ 同一 child 作用域内 ID 冲突
+            // (风主报 imgui「Replace id 重复」)。开关自带独立 ID, 文案不变。
+            ImGui::PushID("##replModeToggle");
             if (ImGui::Checkbox(_("替换"), &st.replaceOpen)) optChanged = true;
+            ImGui::PopID();
             if (optChanged) st.matches = -1;
             ensureMatches();
             char m[48];
