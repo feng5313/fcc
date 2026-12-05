@@ -3757,11 +3757,11 @@ void frame() {
             float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
                           ((std::max)(s_marchSteps, 8.0f) / 72.0f);
             blkMs = std::clamp(blkMs, 0.08f, 3.0f);
-            // (#2873 风主令#14506①根修) 预算按真实间隔折算 (上限 48ms/调用):
+            // (#2873 风主令#14506①根修/#3074) 预算按真实间隔折算 (上限 16ms/调用,
             // 每秒 GPU 占比仍 ≈4ms×60 = 有界, 但空闲节流 (1fps) 下不再被摊薄成
             // 2块/s → 整幅重建从 ≈30s 降到 ≤2 次调用 (~1s), sky/scene 不再长时不一致。
             const float marchMs = std::clamp(kMarchBudgetMs * (float)std::max(1.0, cloudElapsed * 60.0),
-                                             kMarchBudgetMs, 48.0f);
+                                             kMarchBudgetMs, 16.0f);
             const int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
             const bool lightPend = s_lightMask != 0;
             const bool dirtPend = s_domeDirtyMask != 0 &&
@@ -4757,7 +4757,10 @@ void frame() {
     ensureSkyLoRT(g_dx11.width, g_dx11.height);
     gpuDbgRegister(kGpuDbgSkySky, "sky_sky");
     GPU_DBG_SCOPE(kGpuDbgSkySky);   // (#2727诊断) ps_sky+上采样子段
-    const bool skyLo = (s_skyLoRtv && s_psSkyUp);
+    const bool skyLo = (s_skyLoRtv && s_psSkyUp && skyScX >= 0);
+    // (#3074) skyScX<0 (#3072③ 光照生效全屏形态) 禁用 skyLo 降分: ps_sky 域外
+    // discard (图片域外不写) 在 skyLo RT 上保留旧帧内容, 全屏上采样 blit 把
+    // skyLo 陈旧值铺回主 RT = 残留经 skyLo 复发; 全屏形态直连主 RT 全分辨率。
     const float loK = skyLo ? 0.5f : 1.0f;
     if (skyLo) {
         // 像素单位 CB 字段换算到低 RT 坐标域 (SV_Position=RT 像素):

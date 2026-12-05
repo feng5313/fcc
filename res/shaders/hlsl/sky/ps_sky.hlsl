@@ -1210,7 +1210,15 @@ float3 sunGlow(float3 rd, float3 sd, float3 trans) {
 float4 main(PS_IN i) : SV_Target {
     float4 scene = sceneTex.Sample(samp, i.uv);
     float2 iuv = pixelToImageUV(i.pos.xy);
-    if (any(iuv < 0.0) || any(iuv > 1.0)) return scene;
+    // (#3074) 图片域外像素 discard (不写 RT): #3072③ 光照生效时 ps_sky 全屏
+    // 执行, 域外像素旧版 return scene = 读快照(可能陈旧的 letterbox 值)不透明
+    // 写回主 RT — 快照/缓存任何失效路径漏检都会把旧画面整屏写回 = 滚轮缩放
+    // 图片外围灰色残留反复复发的直接载体 (#3024三轮"写域=效果域"架构: 域外
+    // 像素永不触碰, 主 RT 保持本帧清屏/ps_light 内容恒正确, 与快照协议解耦);
+    // 同时省 4K letterbox 像素的采样+写回。skyLo 降分路径同步门控(全屏形态
+    // 禁用, 见 dx11_sky.cpp) — discard 在 skyLo RT 上会保留旧帧内容, 上采样
+    // blit 全屏铺回=残留经 skyLo 复发。
+    if (any(iuv < 0.0) || any(iuv > 1.0)) discard;
 
     // #2191 布料变形场校正: 刚性反查 UV → 布料上真实 UV (mask/遮挡/rd
     // 全部用校正后 UV → 天空内容随全图布料晃动扭动; deformOn=0 布料
