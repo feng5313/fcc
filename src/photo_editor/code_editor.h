@@ -63,6 +63,9 @@ int countMatches(const std::string& text, const std::string& needle, const FindO
 int replaceAll(std::string& text, const std::string& needle, const std::string& repl,
                const FindOpt& opt);
 
+// 行号(1-based)→字节偏移(空文本/越界钳到末尾)。跳转行与自测用。
+int byteOffsetOfLine(const char* text, int line);
+
 // ── (#15445) 专业文本编辑面板(独立浮动窗口, 工具条+查找替换+高亮编辑+状态栏) ──
 struct PanelState {
     std::string boundName;                 // 绑定条目名(变化=重新开窗并复位状态)
@@ -79,6 +82,11 @@ struct PanelState {
     bool focused = false;                  // 本帧是否持有键盘焦点
     bool fresh = true;                     // 首帧(抢焦点)
     bool edited = false;                   // 本帧文本被修改(调用方回写条目)
+    // (#15459) 跳转行(Ctrl+G, 模态输入): gotoOpen=弹窗请求/显示, gotoLine=目标行(1-based)
+    bool gotoOpen = false;
+    int  gotoLine = 1;
+    // (#15459) 查找条刚打开 → 下一帧把键盘焦点交给查找输入框(专业编辑器行为)
+    bool findFocusReq = false;
 };
 
 struct PanelCallbacks {

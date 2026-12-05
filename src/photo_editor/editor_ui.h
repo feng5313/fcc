@@ -98,13 +98,15 @@ struct SvgAnimPanelDbg {
 };
 SvgAnimPanelDbg getSvgAnimPanelDbg();
 
-// (#3053 S2) 动画设置面板自动化快照(验收用): 帧播放控制(播放/归零/时钟)控件
-// 中心坐标(ui_click 注入用) — animMode 且节渲染时每帧重填。
+// (#3053 S2) 动画设置面板自动化快照(验收用): 播放按钮/时间slider控件中心
+// 坐标(ui_click 注入用) — animMode 且节渲染时每帧重填。
+// (#3062 F1问题4) 播放/归零按钮已并入"播放"按钮(zero字段删除);
+// (#3062 F1问题1) selFrames=面板"已选N个帧图层"数字(帧选中显示断言)。
 struct AnimSetPanelDbg {
     bool valid=false;                    // 本帧动画设置节已渲染(animMode)
     float playX=0,playY=0;               // 播放/暂停按钮中心
-    float zeroX=0,zeroY=0;               // 归零按钮中心
-    float clockX=0,clockY=0,clockW=0;    // 时钟slider rect(中心+宽)
+    float clockX=0,clockY=0,clockW=0;    // 时间slider rect(中心+宽)
+    int   selFrames=0;                   // 已选帧图层数(0=未选中帧图层)
 };
 AnimSetPanelDbg getAnimSetPanelDbg();
 
@@ -215,8 +217,23 @@ void editorMetaPanelState(bool& open, bool& focused, bool& findOpen,
                           int& matches, int& langSel, int& editIdx);
 
 // (#15445) 写入文件级编辑面板状态(rpc meta.panel 驱动自动化验收: 无键鼠也能展开
-// 查找/替换区并验证布局)。find=查找串(置空=清除), lang=高亮语言档(-1=不改)。
-void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find, int lang);
+// 查找/替换区并验证布局)。find=查找串(置空=清除), lang=高亮语言档(-1=不改),
+// internalOpen=内部条目区展开态(-1=不改), metaHeader=「元数据」折叠头展开态(-1=不改)。
+void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find, int lang,
+                        int internalOpen = -1, int metaHeader = -1);
+
+// (#15457) 打开 .fcc 内部条目(".fcc.json"/".fcc.history.json")编辑面板并载入全文
+// (可编辑, 改动即时写回容器)。rpc meta.panel openInternal 自动化验收用; 无效→false。
+bool editorMetaInternalOpen(const std::string& entryName);
+
+// (#15457) 内部条目编辑面板状态快照(rpc meta.panel): headerOpen=条目区展开,
+// panelOpen=编辑面板打开, entry=打开的条目名, size=缓冲字节数, dirty=有未写回改动。
+void editorMetaInternalState(bool& headerOpen, bool& panelOpen, std::string& entry,
+                             int& size, bool& dirty);
+
+// (#15457) 模拟内部条目编辑(rpc meta.panel simIntEdit): 面板打开时把 text 写入缓冲并
+// 走与真实编辑完全相同的写回路径(writeFcpMetadata/writeFcpHistory)。未打开→false。
+bool editorMetaSimulateIntEdit(const std::string& text);
 
 // (#2820/#14009-1) overlay曲线(展开序)是否属于矢量图线框图层(隐藏原线框折线用)
 bool editorCurveOverlayIsVector(int overlayCurveIdx);

@@ -51,6 +51,7 @@
 #include "photo_editor/editor_history.h"
 #include "photo_editor/editor_ui.h"
 #include "photo_editor/code_editor.h"   // (#15445) codeedit::selfTest — rpc meta.selftest
+#include "fcp_format.h"                 // (#15457) meta.intread — .fcc内部条目全文读取
 #include "curve.h"       // g_overlay (curve_anchors直接驱动线框编辑链路)
 #include "input_handler.h"   // (#2920) inputSimRmbDraw (sim_rmb_draw真实链模拟)
 #include "plugins/plugin_host.h"  // v47(#2938) enter 插件编辑工程桥
@@ -458,8 +459,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     j["svgAnimPlaying"] = ctx.svgAnimPlaying;
                     j["svgAnimTime"] = ctx.svgAnimTime;
                     j["svgAnimSel"] = ctx.svgAnimSel;
+                    j["previewMode"] = ctx.previewMode;   // (#3062 F1问题4) 预览兜底路径断言
                     // (#3053 S2) 帧动画状态(自动化验收/调试观测): animMode/当前
-                    // 帧/帧数/各帧时长 + 动画设置面板播放控件坐标(ui_click注入用)
+                    // 帧/帧数/各帧时长 + 动画设置面板播放控件坐标(ui_click注入用);
+                    // (#3062 F1) 播放按钮(合并预览)/时间slider + selFrames(问题1断言)
                     j["animMode"] = ctx.animMode;
                     j["animFrameCur"] = ctx.animFrameCur;
                     j["animFrameCount"] = ctx.animFrameCount();
@@ -471,8 +474,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         j["animSetPanel"] = {
                             {"valid", ap.valid},
                             {"play", {ap.playX, ap.playY}},
-                            {"zero", {ap.zeroX, ap.zeroY}},
                             {"clock", {ap.clockX, ap.clockY, ap.clockW}},
+                            {"selFrames", ap.selFrames},
                         };
                     }
                     j["svgAnimEdited"] =
@@ -2985,21 +2988,58 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     return json{{"ok", true}, {"name", name}};
                 }
                 if (lop == "panel") {
-                    // (#15445) 弹出编辑面板状态快照; 带 findOpen/replaceOpen/find/lang
-                    // 时先写入(自动化验收可在无键鼠条件下展开查找/替换区验证布局)。
+                    // (#15445/#15457) 弹出编辑面板状态快照; 带 findOpen/replaceOpen/find/
+                    // lang/internalOpen 时先写入(无键鼠也能展开查找/替换区与内部条目区验证
+                    // 布局), openInternal=条目名时直接打开该内部条目的编辑面板。
                     if (args.contains("findOpen") || args.contains("replaceOpen") ||
-                        args.contains("find") || args.contains("lang")) {
+                        args.contains("find") || args.contains("lang") ||
+                        args.contains("internalOpen") || args.contains("metaHeader")) {
                         editor::editorMetaPanelSet(args.value("findOpen", true),
                                                    args.value("replaceOpen", false),
                                                    args.value("find", std::string()),
-                                                   args.value("lang", -1));
+                                                   args.value("lang", -1),
+                                                   args.value("internalOpen", -1),
+                                                   args.value("metaHeader", -1));
                     }
+                    bool intOpened = false;
+                    std::string openInt = args.value("openInternal", std::string());
+                    if (!openInt.empty()) intOpened = editor::editorMetaInternalOpen(openInt);
+                    // simIntEdit: 无键鼠模拟编辑内部条目(与真实编辑同写回路径), 写回结果
+                    // 用 meta.intread 复核
+                    bool simOk = false;
+                    if (args.contains("simIntEdit"))
+                        simOk = editor::editorMetaSimulateIntEdit(args.value("simIntEdit", std::string()));
                     bool open = false, focused = false, findOpen = false;
                     int matches = -1, langSel = 0, editIdx = -1;
                     editor::editorMetaPanelState(open, focused, findOpen, matches, langSel, editIdx);
+                    bool intHeader = false, intPanel = false, intDirty = false;
+                    std::string intEntry; int intSize = 0;
+                    editor::editorMetaInternalState(intHeader, intPanel, intEntry, intSize, intDirty);
                     return json{{"ok", true}, {"open", open}, {"focused", focused},
                                 {"findOpen", findOpen}, {"matches", matches},
-                                {"lang", langSel}, {"editIdx", editIdx}};
+                                {"lang", langSel}, {"editIdx", editIdx},
+                                {"internalHeader", intHeader}, {"intPanelOpen", intPanel},
+                                {"intEntry", intEntry}, {"intSize", intSize},
+                                {"intDirty", intDirty},
+                                {"openInternalResult", intOpened}, {"simIntEditResult", simOk}};
+                }
+                if (lop == "flush") {
+                    // (#15457) 同步 flush 内存 overlay(内部条目编辑写回落盘兜底/显式烘焙)
+                    auto& ctx = editor::editorCtx();
+                    const bool okf = fcp::flushFcpMetaWrites(5000, ctx.sourceImagePath);
+                    return json{{"ok", okf}, {"path", ctx.sourceImagePath}};
+                }
+                if (lop == "intread") {
+                    // (#15457) 读 .fcc 容器内部条目全文(内存overlay优先) — 验收编辑写回结果
+                    auto& ctx = editor::editorCtx();
+                    if (!fcp::isFccPath(ctx.sourceImagePath))
+                        return json{{"error", "meta intread: not a .fcc file"}};
+                    if (name != fcp::kFcpMetaEntry && name != fcp::kFcpHistoryEntry)
+                        return json{{"error", "meta intread: name must be .fcc.json/.fcc.history.json"}};
+                    std::string data = (name == fcp::kFcpMetaEntry)
+                        ? fcp::loadFcpMetadata(ctx.sourceImagePath)
+                        : fcp::loadFcpHistory(ctx.sourceImagePath);
+                    return json{{"ok", true}, {"name", name}, {"data", data}};
                 }
                 if (lop == "selftest") {
                     // (#15445) 查找/替换/语言判定/语法校验纯逻辑自测(不依赖 UI)
