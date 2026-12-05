@@ -1567,6 +1567,8 @@
     "帧属性如何作用: 替换=直接取帧值\n叠加=帧值加到基础值上(SMIL additive=sum)": "Cómo se aplican los valores: Reemplazar = valor del fotograma directo\nAditivo = valor añadido a la base (SMIL additive=sum)",
     "无文件条目": "Sin entradas de archivo",
     "无文本条目": "Sin entradas de texto",
+    "文本文件": "Archivo de texto",
+    "无文本文件条目": "Sin archivos de texto",
     "暂不安装": "Ahora no",
     "未知曲目": "Pista desconocida",
     "未选中动画帧图层": "No hay capa de fotograma animado seleccionada",

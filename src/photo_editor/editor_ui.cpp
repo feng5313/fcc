@@ -4898,10 +4898,11 @@ void editorBakeBeauty(){
 // 元数据列表UI状态(文件级/帧级各一份): 分类折叠态 + (#15387/#15445)文本编辑面板
 struct MetaListUiState {
     Layer* ownerLayer = nullptr;            // 帧级面板: 当前编辑图层(切换时重置窗口)
-    // "文本"/"文件"两个可折叠分类的展开态(添加时自动展开相应类别)
-    // (#15458风主令) .fcc 内部条目不再有独立折叠类别: 作为「文本」类别内
-    // 名称只读的统一行条目渲染。
+    // 「文本」/「文本文件」/「文件」三个可折叠分类的展开态(添加时自动展开相应类别)
+    // (#15524/#15525风主令) 「文本文件」是一种**文件**(名称带 json/lua/txt 等文本扩展名),
+    // .fcc 容器内部条目 .fcc.json/.fcc.history.json 属此类(名称只读), 不再混入「文本」。
     bool textOpen = true;
+    bool textFileOpen = true;
     bool fileOpen = true;
     int nextAutoName = 1;                   // 自动名计数(文本N)
     // (#15445 风主令) 弹出文本编辑面板: 打开的条目下标(-1=无) + 编辑缓冲 + 面板状态
@@ -4924,14 +4925,36 @@ struct MetaListUiState {
 static MetaListUiState s_fileMetaUi;    // 文件级"元数据"类别(renderInlinePanels)
 static MetaListUiState s_frameMetaUi;   // 帧级"元数据项目"(动画设置类别内)
 
-// (#15387) 打开元数据文本条目编辑面板(按条目名, 文件级列表)。
-// UI 按钮与 rpc meta.edit 共用入口; 返回 false=无同名 text 条目。
+// (#15524/#15525风主令) 条目是否属「文本文件」类: 名称带文本类扩展名(json/lua/txt/…)。
+// 与存储 type 无关 — 导入的 .json/.lua type=binary, 但内容是文本; .fcc 内部条目
+// (.fcc.json/.fcc.history.json)同样是文本文件。判定只看名称扩展名, 旧档一致适用。
+// 返回分类: 0=文本(纯文本条目) 1=文本文件 2=文件(音频/其它二进制)
+int editorMetaCategoryOf(const std::string& name, const std::string& type) {
+    static const char* const kTextExts[] = {
+        "json", "lua", "txt", "md", "markdown", "xml", "yaml", "yml", "ini",
+        "cfg", "conf", "csv", "tsv", "log", "js", "ts", "py", "sh", "bat",
+        "ps1", "c", "h", "cpp", "hpp", "toml", "css", "html", "htm"
+    };
+    const size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos && dot + 1 < name.size()) {
+        std::string e = name.substr(dot + 1);
+        for (auto& c : e) c = (char)tolower((unsigned char)c);
+        for (const char* t : kTextExts) if (e == t) return 1;
+    }
+    return type == "text" ? 0 : 2;
+}
+
+// (#15387) 打开元数据文本/文本文件条目编辑面板(按条目名, 文件级列表)。
+// UI 按钮与 rpc meta.edit 共用入口; 返回 false=无同名文本/文本文件条目。
 bool editorOpenMetaTextEditor(const std::string& name) {
     auto& ctx = editorCtx();
     for (size_t i = 0; i < ctx.metadataItems.size(); i++) {
-        if (ctx.metadataItems[i].isText() && ctx.metadataItems[i].name == name) {
+        const auto& it = ctx.metadataItems[i];
+        if (it.name == name && editorMetaCategoryOf(it.name, it.type) != 2) {
             s_fileMetaUi.textEditIdx = (int)i;
             s_fileMetaUi.winNeedFill = true;   // 开窗装载缓冲(显式保存语义)
+            s_fileMetaUi.textOpen = true;
+            s_fileMetaUi.textFileOpen = true;  // 条目所在类别可见(截图验收)
             return true;
         }
     }
@@ -4942,19 +4965,21 @@ bool editorOpenMetaTextEditor(const std::string& name) {
 bool editorMetaPanelFocused() { return codeedit::panelFocused(); }
 
 // (#15445) 文件级元数据文本编辑面板状态快照(rpc meta.panel)。
+// textFileCatOpen=「文本文件」类别展开态(#15524风主令: 内部条目/ json/lua 条目属该类)。
 void editorMetaPanelState(bool& open, bool& focused, bool& findOpen,
-                          int& matches, int& langSel, int& editIdx) {
+                          int& matches, int& langSel, int& editIdx, bool& textFileCatOpen) {
     open = s_fileMetaUi.textEditIdx >= 0;
     focused = s_fileMetaUi.textPanel.focused;
     findOpen = s_fileMetaUi.textPanel.findOpen;
     matches = s_fileMetaUi.textPanel.matches;
     langSel = s_fileMetaUi.textPanel.langSel;
     editIdx = s_fileMetaUi.textEditIdx;
+    textFileCatOpen = s_fileMetaUi.textFileOpen;
 }
 
 // (#15445) 写入文件级编辑面板状态(rpc 驱动验收: 无键鼠也可展开查找/替换区与文本类别)。
 void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find, int lang,
-                        int textOpen, int metaHeader) {
+                        int textOpen, int metaHeader, int textFileOpen) {
     auto& st = s_fileMetaUi;
     auto& ps = st.textPanel;
     ps.findOpen = findOpen;
@@ -4964,6 +4989,7 @@ void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find
     if (lang >= 0 && lang <= (int)codeedit::Lang::Xml) ps.langSel = lang;
     ps.matches = -1;                 // 重算命中(面板下一帧 ensureMatches)
     if (textOpen >= 0) st.textOpen = textOpen != 0;
+    if (textFileOpen >= 0) st.textFileOpen = textFileOpen != 0;
     if (metaHeader >= 0) st.headerForce = metaHeader != 0 ? 1 : 0;
 }
 
@@ -5005,16 +5031,16 @@ bool editorMetaInternalOpen(const std::string& entryName) {
     st.intWinName = entryName;
     st.intPanel.boundName.clear();   // 强制按新条目复位面板状态(记录 orig=全文)
     st.intDirty = false;
-    st.textOpen = true;              // 展开「文本」类别(内部条目行在其中, 便于截图验收)
+    st.textFileOpen = true;          // 展开「文本文件」类别(内部条目行在其中, 便于截图验收)
     return true;
 }
 
 // (#15457) 内部条目编辑面板状态快照(rpc meta.panel 验收)。
-// textCategoryOpen=「文本」类别展开态(内部条目行可见性)。
+// textCategoryOpen=内部条目所在「文本文件」类别展开态(#15524风主令: 内部条目是文本文件)。
 void editorMetaInternalState(bool& textCategoryOpen, bool& panelOpen, std::string& entry,
                              int& size, bool& dirty) {
     auto& st = s_fileMetaUi;
-    textCategoryOpen = st.textOpen;
+    textCategoryOpen = st.textFileOpen;
     panelOpen = !st.intWinName.empty();
     entry = st.intWinName;
     size = st.intWinBuf.empty() ? 0 : (int)st.intWinBuf.size() - 1;
@@ -5137,8 +5163,10 @@ static void drainMetadataImportQueue() {
             if (alive) {
                 j.target->frameMetadata.push_back(std::move(it));
                 ctx.metadataDirty = true;
-                s_fileMetaUi.fileOpen = true;    // 展开文件类别(文件/帧级面板共用倾向)
+                s_fileMetaUi.fileOpen = true;    // 展开目标类别(文件/文本文件按扩展名归类)
+                s_fileMetaUi.textFileOpen = true;
                 s_frameMetaUi.fileOpen = true;
+                s_frameMetaUi.textFileOpen = true;
                 g_viewer.showToast(_("帧元数据已导入"));
             } else {
                 g_viewer.showToast(_("帧元数据导入失败: 图层已删除"));
@@ -5147,7 +5175,8 @@ static void drainMetadataImportQueue() {
         }
         ctx.metadataItems.push_back(std::move(it));
         ctx.metadataDirty = true;
-        s_fileMetaUi.fileOpen = true;            // 添加时展开文件类别
+        s_fileMetaUi.fileOpen = true;            // 添加时展开目标类别(文件/文本文件)
+        s_fileMetaUi.textFileOpen = true;
         g_viewer.showToast(_("元数据已导入"));
     }
 }
@@ -5711,9 +5740,10 @@ static void renderInlinePanels(){
 // ui: 该面板的UI状态(添加行输入+条目编辑态, 文件级/帧级各一份)
 // ownerLayer: 帧级目标图层(nullptr=文件级); 所有修改置ctx.metadataDirty
 // ============================================================================
-// (#15458/#15462 风主令) 统一元数据条目行 UI — 用户条目与 .fcc 内部条目同一形式:
-//   非文本 = [名称输入框][导出][删除]；文本 = [名称输入框][编辑][导出][删除]
-//   nameReadOnly=内部条目(名称不可改)。内容只在弹出面板里改, 行内不放编辑框。
+// (#15445/#15524风主令) 统一元数据条目行 UI — 用户条目与 .fcc 内部文本文件同一形式:
+//   文件(音频/二进制) = [名称输入框][导出][删除]
+//   文本 / 文本文件   = [名称输入框][编辑][导出][删除]
+//   nameReadOnly=内部条目(名称不可改)。内容只在弹出文本编辑面板里改, 行内不放编辑框。
 // 返回 false=该条目已被删除(调用方退出本轮)。
 // ============================================================================
 struct MetaRowView {
@@ -5788,7 +5818,8 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
     MetaRowView rv;
     rv.name = item.name;
     rv.size = item.data.size();
-    rv.isText = item.isText();
+    // 「编辑」适用于「文本」与「文本文件」两类(#15445/#15524: json/lua 等文件内容即文本)
+    rv.isText = editorMetaCategoryOf(item.name, item.type) != 2;
     rv.editing = ui.textEditIdx == (int)mi;
     const bool keep = renderMetaRow(
         rv,
@@ -5812,9 +5843,9 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
 }
 
 // ============================================================================
-// (#15458 风主令) .fcc 内部元数据条目(".fcc.json"=图片参数/线框/粒子特效等,
-// ".fcc.history.json"=撤销/重做历史) — 不再有独立折叠类别, 作为「文本」类别内
-// 名称只读的统一行条目([名称只读][编辑][导出][删除]), 与用户文本条目同形式。
+// (#15458/#15524风主令) .fcc 内部条目(".fcc.json"=图片参数/线框/粒子特效等,
+// ".fcc.history.json"=撤销/重做历史) 是一种**文本文件**(容器内 json 文件), 因此归
+// 「文本文件」类别: 名称只读的统一行条目([名称只读][编辑][导出][删除]), 与用户条目同形式。
 // 「编辑」弹出专业文本面板并即时写回容器; 「删除」=清空该条目(writeFcp*("")
 // =从容器移除条目)。全文按工程文件 mtime 刷新, 但面板持焦/有未落定改动时不重读
 // (防覆盖用户编辑)。
@@ -6099,7 +6130,9 @@ static void renderMetaTextEditWindow(EditorContext& ctx,
                                      MetaListUiState& ui) {
     if (ui.textEditIdx < 0 || ui.textEditIdx >= (int)items.size()) { ui.textEditIdx = -1; return; }
     auto& item = items[ui.textEditIdx];
-    if (!item.isText()) { ui.textEditIdx = -1; return; }   // 条目类型变化/被删→关面板
+    if (!item.isText() && editorMetaCategoryOf(item.name, item.type) != 1) {
+        ui.textEditIdx = -1; return;   // 音频/二进制条目(或被删)→关面板
+    }
 
     // (#15478风主令) 显式保存语义: 缓冲仅在开窗或条目被外部改动(lua meta.set/撤销
     // 重做/文件导入)时装载; 编辑中的内容不被覆盖, 点「保存」才写回条目。
@@ -6177,8 +6210,9 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     ImGui::EndDisabled();
     ImGui::Spacing();
 
-    // (#15458 风主令) .fcc 内部条目并入「文本」类别(统一行 UI, 名称只读):
-    // 内容字节数按工程文件 mtime 刷新(面板持焦/脏位时另有防覆盖逻辑)。
+    // (#15524/#15525风主令) .fcc 内部条目(.fcc.json/.fcc.history.json)是一种**文本文件**,
+    // 归入「文本文件」类别(统一行 UI, 名称只读); 内容字节数按工程文件 mtime 刷新
+    // (面板持焦/有未落定改动时另有防覆盖逻辑)。
     const bool hasInternal = !ownerLayer && fcp::isFccPath(ctx.sourceImagePath);
     long long mtimeNow = 0;
     if (hasInternal) {
@@ -6194,12 +6228,16 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
         }
     }
 
-    // 布局: 每个条目一行 = 名称输入框 + [编辑](文本) + [导出] + [删除]
-    int nText = 0, nFile = 0;
-    for (auto& it : items) { if (it.isText()) nText++; else nFile++; }
-    if (hasInternal) nText += 2;   // .fcc.json + .fcc.history.json
+    // 布局: 每个条目一行 = [名称输入框] + [编辑](文本/文本文件) + [导出] + [删除];
+    // 行内一律不放内容编辑框 —— 内容只在弹出的文本编辑面板里改(#15445风主令)。
+    int nText = 0, nTextFile = 0, nFile = 0;
+    for (auto& it : items) {
+        const int cat = editorMetaCategoryOf(it.name, it.type);
+        if (cat == 0) nText++; else if (cat == 1) nTextFile++; else nFile++;
+    }
+    if (hasInternal) nTextFile += 2;   // .fcc.json + .fcc.history.json
 
-    // ── 文本分类头(与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文本(N)) ──
+    // ── 文本分类头(纯文本条目: type=text 且名称无文本扩展名, 如"文本01") ──
     {
         ImGuiTreeNodeFlags tf = ui.textOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
         char head[64];
@@ -6209,23 +6247,45 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     if (ui.textOpen) {
         ImGui::Indent(6.f);
         ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读: 条目名/内容不可改
-        bool anyText = hasInternal;   // (#15458) .fcc 工程恒有两个内部条目
+        bool anyText = false;
         for(size_t mi = 0; mi < items.size(); mi++){
-            if(!items[mi].isText()) continue;
+            if(editorMetaCategoryOf(items[mi].name, items[mi].type) != 0) continue;
             anyText = true;
             if(!renderMetaItem(ctx, items, ui, mi)) break;
-        }
-        // (#15458) 内部条目: 与用户文本条目同一行形式, 唯一区别是名称输入框只读
-        if (hasInternal) {
-            renderInternalMetaRow(ctx, ui, fcp::kFcpMetaEntry, s_intMetaSize, mtimeNow);
-            renderInternalMetaRow(ctx, ui, fcp::kFcpHistoryEntry, s_intHistSize, mtimeNow);
         }
         ImGui::EndDisabled();
         if(!anyText) ImGui::TextDisabled("%s",_("无文本条目"));
         ImGui::Unindent(6.f);
     }
 
-    // ── 文件分类头(与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文件(N)) ──
+    // ── 文本文件分类头(#15445/#15524风主令: json/lua 等文本文件行内不放编辑框,
+    //     「编辑」弹出专业文本编辑面板=语法高亮/行号/查找替换; 「导出」导出为外部文件) ──
+    {
+        ImGuiTreeNodeFlags tf = ui.textFileOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+        char head[80];
+        snprintf(head, sizeof(head), "%s (%d)", _("文本文件"), nTextFile);
+        ui.textFileOpen = ImGui::CollapsingHeader(head, tf);
+    }
+    if (ui.textFileOpen) {
+        ImGui::Indent(6.f);
+        ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读: 条目名/删除不可用
+        bool anyTf = hasInternal;                       // .fcc 工程恒有两个内部文本文件
+        for(size_t mi = 0; mi < items.size(); mi++){
+            if(editorMetaCategoryOf(items[mi].name, items[mi].type) != 1) continue;
+            anyTf = true;
+            if(!renderMetaItem(ctx, items, ui, mi)) break;
+        }
+        // 内部文本文件条目: 与用户条目同一行形式, 唯一区别是名称输入框只读
+        if (hasInternal) {
+            renderInternalMetaRow(ctx, ui, fcp::kFcpMetaEntry, s_intMetaSize, mtimeNow);
+            renderInternalMetaRow(ctx, ui, fcp::kFcpHistoryEntry, s_intHistSize, mtimeNow);
+        }
+        ImGui::EndDisabled();
+        if(!anyTf) ImGui::TextDisabled("%s",_("无文本文件条目"));
+        ImGui::Unindent(6.f);
+    }
+
+    // ── 文件分类头(音频与其它二进制文件条目) ──
     {
         ImGuiTreeNodeFlags tf = ui.fileOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
         char head[64];
@@ -6237,7 +6297,7 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
         ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读: 条目名/删除不可用
         bool anyFile = false;
         for(size_t mi = 0; mi < items.size(); mi++){
-            if(items[mi].isText()) continue;
+            if(editorMetaCategoryOf(items[mi].name, items[mi].type) != 2) continue;
             anyFile = true;
             if(!renderMetaItem(ctx, items, ui, mi)) break;
         }
@@ -6250,7 +6310,7 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     // 每列表一个; 处于本列表 PushID 作用域 → 文件级/帧级窗 ID 隔离。
     renderMetaTextEditWindow(ctx, items, ui);
 
-    // (#15458风主令) 内部条目不再有独立折叠区(行 UI 已并入「文本」类别),
+    // (#15524风主令) 内部条目是「文本文件」(容器内 json 文件), 行 UI 在「文本文件」类别内;
     // 编辑面板仍独立浮动且不随类别折叠消失, 改动即时写回容器。
     if (hasInternal) renderInternalMetaPanel(ctx, ui, mtimeNow);
     ImGui::PopID();

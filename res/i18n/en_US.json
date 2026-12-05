@@ -1570,6 +1570,8 @@
     "帧属性如何作用: 替换=直接取帧值\n叠加=帧值加到基础值上(SMIL additive=sum)": "How frame values apply: Replace = frame value directly\nAdditive = frame value added to the base (SMIL additive=sum)",
     "无文件条目": "No file entries",
     "无文本条目": "No text entries",
+    "文本文件": "Text file",
+    "无文本文件条目": "No text-file entries",
     "暂不安装": "Not now",
     "未知曲目": "Unknown track",
     "未选中动画帧图层": "No animation frame layer selected",

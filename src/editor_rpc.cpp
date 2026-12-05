@@ -2976,16 +2976,35 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                         {"startup", it.isStartupScript()} });
                     return json{{"ok", true}, {"items", std::move(arr)}};
                 }
+                if (lop == "cats") {
+                    // (#15524/#15525风主令) 分类归属快照: 「文本」/「文本文件」/「文件」
+                    // (文本文件=名称带 json/lua/txt 等文本扩展名, .fcc 内部条目亦属该类)
+                    json t = json::array(), tf = json::array(), f = json::array();
+                    for (const auto& it : items) {
+                        const int cat = editor::editorMetaCategoryOf(it.name, it.type);
+                        (cat == 0 ? t : cat == 1 ? tf : f).push_back(it.name);
+                    }
+                    const bool internal = fcp::isFccPath(ctx.sourceImagePath);
+                    if (internal) {   // 内部条目行在 UI 的「文本文件」类别内
+                        tf.push_back(fcp::kFcpMetaEntry);
+                        tf.push_back(fcp::kFcpHistoryEntry);
+                    }
+                    return json{{"ok", true}, {"text", std::move(t)},
+                                {"textFile", std::move(tf)}, {"file", std::move(f)},
+                                {"internal", internal}};
+                }
                 if (lop == "get") {
                     for (const auto& it : items)
-                        if (it.name == name && it.isText())
+                        if (it.name == name &&
+                            editor::editorMetaCategoryOf(it.name, it.type) != 2)
                             return json{{"ok", true}, {"name", name}, {"data", it.text()}};
-                    return json{{"error", "meta get: no text entry '" + name + "'"}};
+                    return json{{"error", "meta get: no text/text-file entry '" + name + "'"}};
                 }
                 if (lop == "set") {
                     std::string data = args.value("data", "");
                     for (auto& it : items)
-                        if (it.name == name && it.isText()) {
+                        if (it.name == name &&
+                            editor::editorMetaCategoryOf(it.name, it.type) != 2) {
                             it.data.assign(data.begin(), data.end());
                             ctx.metadataDirty = true;
                             return json{{"ok", true}, {"name", name}};
@@ -3020,12 +3039,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     return json{{"error", "meta remove: no entry '" + name + "'"}};
                 }
                 if (lop == "edit") {
-                    // (#15387/#15445) 打开元数据文本编辑面板(高亮+行号+查找替换)。
+                    // (#15387/#15445/#15524) 打开文本编辑面板(高亮+行号+查找替换),
+                    // 「文本」与「文本文件」(json/lua等)条目均可打开。
                     // 用途: UI按钮坐标难命中, rpc 提供确定性开窗+自动化验证。
                     if (name.empty())
                         return json{{"error", "meta edit: need 'name'"}};
                     if (!editor::editorOpenMetaTextEditor(name))
-                        return json{{"error", "meta edit: no text entry '" + name + "'"}};
+                        return json{{"error", "meta edit: no text/text-file entry '" + name + "'"}};
                     return json{{"ok", true}, {"name", name}};
                 }
                 if (lop == "panel") {
@@ -3034,13 +3054,15 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     // 验证布局), openInternal=条目名时直接打开该内部条目的编辑面板。
                     if (args.contains("findOpen") || args.contains("replaceOpen") ||
                         args.contains("find") || args.contains("lang") ||
-                        args.contains("textOpen") || args.contains("metaHeader")) {
+                        args.contains("textOpen") || args.contains("metaHeader") ||
+                        args.contains("textFileOpen")) {
                         editor::editorMetaPanelSet(args.value("findOpen", true),
                                                    args.value("replaceOpen", false),
                                                    args.value("find", std::string()),
                                                    args.value("lang", -1),
                                                    args.value("textOpen", -1),
-                                                   args.value("metaHeader", -1));
+                                                   args.value("metaHeader", -1),
+                                                   args.value("textFileOpen", -1));
                     }
                     bool intOpened = false;
                     std::string openInt = args.value("openInternal", std::string());
@@ -3064,9 +3086,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     bool simOk = false;
                     if (args.contains("simIntEdit"))
                         simOk = editor::editorMetaSimulateIntEdit(args.value("simIntEdit", std::string()));
-                    bool open = false, focused = false, findOpen = false;
+                    bool open = false, focused = false, findOpen = false, tfOpen = false;
                     int matches = -1, langSel = 0, editIdx = -1;
-                    editor::editorMetaPanelState(open, focused, findOpen, matches, langSel, editIdx);
+                    editor::editorMetaPanelState(open, focused, findOpen, matches, langSel,
+                                                 editIdx, tfOpen);
                     bool intHeader = false, intPanel = false, intDirty = false;
                     std::string intEntry; int intSize = 0;
                     editor::editorMetaInternalState(intHeader, intPanel, intEntry, intSize, intDirty);
@@ -3079,7 +3102,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                                 {"curMatch", curMatch}, {"selStart", selStart}, {"selEnd", selEnd},
                                 {"caretLine", caretLine}, {"caretCol", caretCol},
                                 {"lang", langSel}, {"editIdx", editIdx},
-                                {"textHeader", intHeader}, {"intPanelOpen", intPanel},
+                                {"textFileOpen", tfOpen},   // 「文本文件」类别展开态(#15524)
+                                {"textHeader", intHeader},  // 内部条目所在「文本文件」类别(#15457)
+                                {"intPanelOpen", intPanel},
                                 {"intEntry", intEntry}, {"intSize", intSize},
                                 {"intDirty", intDirty},
                                 {"openInternalResult", intOpened}, {"simIntEditResult", simOk},

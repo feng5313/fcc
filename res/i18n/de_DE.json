@@ -1566,6 +1566,8 @@
     "帧属性如何作用: 替换=直接取帧值\n叠加=帧值加到基础值上(SMIL additive=sum)": "Wie Frame-Werte wirken: Ersetzen = Frame-Wert direkt\nAdditiv = Frame-Wert wird zur Basis addiert (SMIL additive=sum)",
     "无文件条目": "Keine Dateieinträge",
     "无文本条目": "Keine Texteinträge",
+    "文本文件": "Textdatei",
+    "无文本文件条目": "Keine Textdatei-Einträge",
     "暂不安装": "Später",
     "未知曲目": "Unbekannter Titel",
     "未选中动画帧图层": "Keine Animationsbildebene ausgewählt",

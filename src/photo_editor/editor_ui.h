@@ -201,10 +201,15 @@ int editorMergeControlPoints(int srcCurve, int srcAnchor, int dstCurve,
 // Esc=取消; 重名自动追加数字后缀)。layerIdx=-1 → 当前活动层; 目标无效则忽略
 void editorBeginLayerRename(int layerIdx = -1);
 
-// (#15387) 打开"元数据文本编辑器"独立窗口(语法高亮+行号)编辑指定名字的
-// 文件级文本元数据条目(如 startup.lua)。找到→置 ui.textEditIdx 并在
+// (#15387/#15524) 打开"文本编辑面板"独立窗口(语法高亮+行号)编辑指定名字的文件级
+// 「文本」或「文本文件」条目(如 startup.lua / a.json)。找到→置 ui.textEditIdx 并在
 // 元数据面板渲染循环中弹窗; 找不到→false。rpc meta.edit 转发至此。
 bool editorOpenMetaTextEditor(const std::string& name);
+
+// (#15524/#15525风主令) 元数据条目分类: 「文本文件」是一种文件(名称带 json/lua/txt 等
+// 文本扩展名, 含 .fcc 内部条目), 不是「文本」。返回 0=文本 / 1=文本文件 / 2=文件(音频、
+// 其它二进制)。UI 三分门别类与 rpc meta.cats 共用此判定。
+int editorMetaCategoryOf(const std::string& name, const std::string& type);
 
 // (#15445) 元数据文本编辑面板本帧是否持有键盘焦点 — Ctrl+F 归面板查找,
 // 全局"打开文件位置"热键须让路(image_ops.cpp 判定)。
@@ -212,16 +217,17 @@ bool editorMetaPanelFocused();
 
 // (#15445) 文件级元数据文本编辑面板状态快照(rpc meta.panel 自动化验收):
 // open=面板打开, focused=本帧持焦, findOpen=查找区展开, matches=命中数(-1=未查),
-// langSel=高亮语言档(codeedit::Lang 枚举值), editIdx=打开条目下标(-1=无)。
+// langSel=高亮语言档(codeedit::Lang 枚举值), editIdx=打开条目下标(-1=无),
+// textFileCatOpen=「文本文件」类别展开态。
 void editorMetaPanelState(bool& open, bool& focused, bool& findOpen,
-                          int& matches, int& langSel, int& editIdx);
+                          int& matches, int& langSel, int& editIdx, bool& textFileCatOpen);
 
 // (#15445) 写入文件级编辑面板状态(rpc meta.panel 驱动自动化验收: 无键鼠也能展开
 // 查找/替换区并验证布局)。find=查找串(置空=清除), lang=高亮语言档(-1=不改),
-// textOpen=「文本」类别展开态(-1=不改; #15458 内部条目行在该类别内),
-// metaHeader=「元数据」折叠头展开态(-1=不改)。
+// textOpen=「文本」类别展开态(-1=不改), textFileOpen=「文本文件」类别展开态(-1=不改;
+// 内部条目与 json/lua 条目都在该类别内), metaHeader=「元数据」折叠头展开态(-1=不改)。
 void editorMetaPanelSet(bool findOpen, bool replaceOpen, const std::string& find, int lang,
-                        int textOpen = -1, int metaHeader = -1);
+                        int textOpen = -1, int metaHeader = -1, int textFileOpen = -1);
 
 // (#15457) 打开 .fcc 内部条目(".fcc.json"/".fcc.history.json")编辑面板并载入全文
 // (可编辑, 改动即时写回容器)。rpc meta.panel openInternal 自动化验收用; 无效→false。
@@ -231,9 +237,9 @@ bool editorMetaInternalOpen(const std::string& entryName);
 // rpc meta.panel deleteInternal 自动化验收用; 无效→false。
 bool editorMetaInternalDelete(const std::string& entryName);
 
-// (#15457) 内部条目编辑面板状态快照(rpc meta.panel): textCategoryOpen=「文本」类别展开
-// (内部条目行可见), panelOpen=编辑面板打开, entry=打开的条目名, size=缓冲字节数,
-// dirty=有未写回改动。
+// (#15457/#15524) 内部条目编辑面板状态快照(rpc meta.panel): textCategoryOpen=内部条目所在
+// 「文本文件」类别展开(条目行可见), panelOpen=编辑面板打开, entry=打开的条目名,
+// size=缓冲字节数, dirty=有未写回改动。
 void editorMetaInternalState(bool& textCategoryOpen, bool& panelOpen, std::string& entry,
                              int& size, bool& dirty);
 
