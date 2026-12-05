@@ -13,6 +13,8 @@ editing photos. So if you have a high-performance graphics card, you can make
 full use of it. If not, just turn off the effects and enjoy a simple, fast image
 viewer.
 
+📖 使用说明 / User Instruction：**[中文](./docs/user-instruction.md)** · **[English](./docs/user-instruction-en.md)**
+
 ---
 
 ## 🛠️ 快速开始 / Quick Start
