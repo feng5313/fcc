@@ -349,7 +349,7 @@ nlohmann::json buildHelpJson() {
         "grass; points=归一化坐标[[x,y]...]左上原点, rect=true→4角点矩形; "
         "修改自动触发布料rebuild; 响应含曲线快照+bbox_norm+screen_rect坐标)",
         {"kinds", "list", "add", "remove", "clear", "set_kind", "set_inverted",
-         "set_points", "set_physics", "undo", "redo"});
+         "set_points", "set_physics", "undo", "redo", "curve_physics"});
     dom("physics",
         "本图物理参数(PhysicsParams全字段: 布料/全图布料/微风/声浪/设置覆盖) "
         "get=当前有效+覆盖快照 / set={字段:值}(apply+持久化) / reset=清除本图"
@@ -373,7 +373,8 @@ nlohmann::json buildHelpJson() {
                      "get_pixels", "set_pixels", "undo", "redo", "save"}));
     dom("particle",
         "粒子系统查询/控制/发射器/贴图/网格(粒子owner线程路由已内置)",
-        json::array({"info", "select_type", "select_variant", "emitters.add",
+        json::array({"info", "select_type", "select_variant", "variant_pick",
+                     "emitters.add",
                      "emitters.remove", "emitters.update", "emitters.clear",
                      "set_mouse_attract", "set_params", "get_params",
                      "set_panel_params", "set_pixels", "set_mesh",

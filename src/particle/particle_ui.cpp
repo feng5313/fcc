@@ -5588,6 +5588,10 @@ void ParticleUI::applyVariantCounts(const int *counts, int n) {
     apply();
 }
 
+// (#3071 F8) 程序化打开"模型自选"窗口(rpc variant_pick, 测试入口):
+// 只置请求标志, 由renderVariantPicker帧首消费 — 同"自选"按钮状态语义。
+void ParticleUI::requestOpenVariantPick() { variantPickReq_ = true; }
+
 // 模型自选窗口 — "分类"=随机时"自选"按钮弹出的独立小窗口。
 // 每分类一行数量滑条(0~类型上限, 带左右微调按钮); ≤12行窗口自适应高度,
 // >12行列表区固定12行高+滚动条; 底部居中"取消"(恢复全0=回随机模式)与
@@ -5596,6 +5600,23 @@ void ParticleUI::applyVariantCounts(const int *counts, int n) {
 // 列表数据源=fillVariantNames(内置名+lua register_variant动态域合并,
 // 运行期注册/改名/注销每帧即时刷新 — 零硬编码, 支持扩展)。
 void ParticleUI::renderVariantPicker() {
+  // (#3071 F8) rpc variant_pick 请求 → 与"自选"按钮同状态语义打开窗口。
+  // 消费须先于下方开窗判定(窗口关闭时请求仍要生效); 当前类型无多分类
+  // (≤1变体, 按钮本不该可见)时丢弃请求, 同按钮可见性防御。
+  if (variantPickReq_) {
+    variantPickReq_ = false;
+    const char *names[kMaxVariantsPerType];
+    int n = fillVariantNames(selectedType_, names);
+    if (n > 1) {
+      // 窗口初值=持久化自选数据(无则全0), 同"自选"按钮
+      variantPickBufN_ = n;
+      for (int i = 0; i < n; i++)
+        variantPickBuf_[i] =
+            (i < variantCountN_) ? (std::max)(variantCounts_[i], 0) : 0;
+      variantPickOpen_ = true;
+      variantPickPlaced_ = false;
+    }
+  }
   if (!variantPickOpen_)
     return;
   // 数据源: 与"分类"下拉框同款(内置+registry动态域, 每帧刷新支持lua扩展)

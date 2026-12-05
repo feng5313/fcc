@@ -605,6 +605,7 @@ private:
   // 自选窗口状态 (renderUI主线程独占)
   bool variantPickOpen_ = false;  // 窗口打开
   bool variantPickPlaced_ = false; // 窗口首次定位完成(ImGuiCond_Once手动控制)
+  bool variantPickReq_ = false;   // (#3071 F8) rpc variant_pick 打开请求(帧首消费)
   int variantPickBuf_[kMaxVariantsPerType] = {}; // 编辑缓冲(打开时=持久化数据)
   int variantPickBufN_ = 0;       // 缓冲有效长度(=当前类型变体数)
   float variantPickX_ = 0, variantPickY_ = 0; // 首次定位坐标(主面板右侧)
@@ -763,6 +764,10 @@ public:
   // emitters.clear消费。否则syncAllEmitterTransforms每帧按slot组重建面板
   // 默认参数发射器, 顶替lua RPC管理的发射器(主系统被默认鱼污染)
   void clearPanelSlotGroups();
+  // (#3071 F8) 程序化打开"模型自选"窗口(rpc variant_pick, 测试入口) —
+  // 请求标志在renderVariantPicker帧首消费(与"自选"按钮同状态语义), 避免UI
+  // 线程窗口状态被rpc线程直写。
+  void requestOpenVariantPick();
 
 private:
 

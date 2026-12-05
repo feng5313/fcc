@@ -4122,6 +4122,20 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["variant"] = variant;
         return true;
     }
+    if (!strcmp(op, "variant_pick")) {
+        // (#3071 F8) 程序化打开"模型自选"窗口(测试入口) — 与"自选"按钮同一
+        // 状态语义(请求标志renderVariantPicker帧首消费), 需面板打开且当前
+        // 类型分类域>1变体, 否则静默忽略(renderVariantPicker同判防御)。
+        if (!g_particleUI) {
+            out["error"] = "variant_pick: particle UI not ready";
+            return true;
+        }
+        g_particleUI->requestOpenVariantPick();
+        out["ok"] = true;
+        out["panelOpen"] = g_particleUI->isUIVisible();
+        out["note"] = "applied on next panel frame (requires panel open + type with >1 variants)";
+        return true;
+    }
     // === #1815: 发射器管理(Lua远程添加/删除/查询粒子发射器) ===
     // === #1873: FS 双系统路由 — 与 particle_ui.cpp 的
     // kFsIdBase 高位标记约定一致: emitPositionMode==5 或 args.system=="fs"

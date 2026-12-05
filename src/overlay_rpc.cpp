@@ -38,6 +38,8 @@
 //   autofit_set    — {tolerance?/feather?/precision?/mode?/semantic?} 调节窗口
 //                  参数写入(与拖滑条同路径: 防抖→后台refit→主线程写回)
 //   autofit_state  — 调节窗口当前参数+拟合状态(busy/ok/控制点数)读回
+//   curve_physics  — {idx}/{close:true} 程序化打开/关闭"线框设置"窗口(F8
+//                  #3071 测试入口; 正常路径=悬停控制点+E键/右键菜单)
 //
 // 线程: 任意线程入口 → fcc::mainThreadSync 主线程执行(g_overlay 非线程安全;
 // 与 fbx_rpc.cpp 同款模式, 主循环卡顿时超时报错不挂死HTTP连接)。
@@ -719,6 +721,27 @@ bool rpcOverlay(const char* op, const json& args, json& out) {
             return true;
         }
         out["ok"] = true;
+        return true;
+    }
+    // ---- curve_physics: "线框设置"窗口程序化打开/关闭 (F8 #3071 测试入口) ----
+    // 正常交互路径=鼠标悬停控制点+E键/右键菜单(依赖OS光标hover, 自动化注入
+    // 只改ImGui io满足不了); {idx}打开 / {close:true}关闭, 返回当前开窗索引。
+    if (!strcmp(op, "curve_physics")) {
+        bool close = args.value("close", false);
+        int idx = args.value("idx", -1);
+        int r = mainThreadSync<int>([close, idx] {
+            if (close)
+                closeCurvePhysicsParams();
+            else if (idx >= 0)
+                openCurvePhysicsParams(idx);
+            return isCurvePhysicsOpen() ? curvePhysicsCurveIdx() : -1;
+        }, -2);
+        if (r == -2) {
+            out["error"] = "curve_physics: main thread busy";
+            return true;
+        }
+        out["ok"] = true;
+        out["idx"] = r;
         return true;
     }
     // ---- autofit_set: 调节窗口参数写入 (#2272 RPC, 与拖滑条同路径refit) ----
