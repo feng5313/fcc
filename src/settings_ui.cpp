@@ -6022,11 +6022,59 @@ void renderSettingsWindow() {
           if (norm.find(seg) != std::string::npos ||
               norm == pkg ||
               (norm.size() > pkg.size() + 1 &&
-               norm.compare(norm.size() - pkg.size() - 1,
-                            pkg.size() + 1, "/" + pkg) == 0))
+                norm.compare(norm.size() - pkg.size() - 1,
+                             pkg.size() + 1, "/" + pkg) == 0))
             return true;
         }
         return false;
+      };
+
+      // #3068: 扩展资源管线就绪态(注册表+atlas真值) — 与特效面板动态类型
+      // 按钮同判据: 非hidden类型变体域=0 ⇒ 管线未收敛(面板按钮禁用hover
+      // "安装中..."), 扩展列表必须显示"安装中"+真实进度而非"已启用"
+      // (安装版鱼扩展实测状态分裂)。进度=atlas槽已上传x/容量y+变体已登记。
+      struct ExtPipelineState {
+        bool pending = false;   // 有非hidden类型变体域=0(出生门未开)
+        int types = 0;          // 本包注册的动态类型数
+        int variants = 0;       // 变体已登记总数
+        int slotsUploaded = 0;  // 槽域已上传GPU数
+        int slotsCap = 0;       // 槽域容量
+      };
+      auto extPipelineState = [&](const std::string& pkg) {
+        ExtPipelineState r;
+        auto& reg = particles::ParticleRegistry::instance();
+        std::string seg = "/" + pkg + "/";
+        for (int t : reg.dynamicTypes()) {
+          const particles::TypeMeta* tm = reg.getTypeMeta(t);
+          if (!tm) continue;
+          // 包归属: 注册者脚本路径(_caller)归一化后含 "/pkg/" 段或以
+          // "/pkg" 结尾 — 与extShaderCompiling同匹配法
+          std::string norm;
+          norm.reserve(tm->src.size());
+          for (char c : tm->src) norm.push_back(c == '\\' ? '/' : c);
+          bool mine = norm.find(seg) != std::string::npos ||
+                      norm == pkg ||
+                      (norm.size() > pkg.size() + 1 &&
+                       norm.compare(norm.size() - pkg.size() - 1,
+                                    pkg.size() + 1, "/" + pkg) == 0);
+          if (!mine) continue;
+          r.types++;
+          int dom = reg.variantDomainCount(t);
+          if (!tm->hidden && dom == 0) r.pending = true;
+          r.variants += dom;
+          if (tm->texBase >= 0) {
+            for (int sl = tm->texBase;
+                 sl < tm->texBase + tm->varCapacity &&
+                     sl < particles::TEX_SLOT_CAPACITY;
+                 sl++) {
+              r.slotsCap++;
+              if (particles::g_particleTextures &&
+                  particles::g_particleTextures->slotUploaded(sl))
+                r.slotsUploaded++;
+            }
+          }
+        }
+        return r;
       };
 
       // ---- 内置插件定义(顶置排序 + 友好名) ----
@@ -6534,9 +6582,34 @@ void renderSettingsWindow() {
             ImGui::TextUnformatted(_("正在编译着色器..."));
             ImGui::PopStyleColor();
           } else if (s_loadedExts.count(pkg)) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
-            ImGui::TextUnformatted(_("已启用"));
-            ImGui::PopStyleColor();
+            // #3068: 脚本已装载但资源管线未收敛(非hidden类型变体域=0,
+            // 与面板按钮"安装中"同判据) → 真实状态"安装中"+进度(贴图槽
+            // 上传/变体登记); 收敛完成自动翻绿"已启用"。#2654按需门下
+            // 法线等惰性槽永不上传, 分母=槽域容量(到绿即完成, 非满额)。
+            ExtPipelineState eps = extPipelineState(pkg);
+            if (eps.pending) {
+              ImGui::PushStyleColor(ImGuiCol_Text,
+                                    ImVec4(1.0f, 0.8f, 0.3f, 1));
+              if (eps.slotsCap > 0)
+                ImGui::Text(_("安装中(贴图 %d/%d)"), eps.slotsUploaded,
+                            eps.slotsCap);
+              else
+                ImGui::TextUnformatted(_("安装中"));
+              ImGui::PopStyleColor();
+              if (ImGui::IsItemHovered()) {
+                char tip[192];
+                snprintf(tip, sizeof tip,
+                         _("资源管线推进中: 类型 %d · 变体已登记 %d · 贴图槽 "
+                           "%d/%d 已上传"),
+                         eps.types, eps.variants, eps.slotsUploaded,
+                         eps.slotsCap);
+                ImGui::SetTooltip("%s", tip);
+              }
+            } else {
+              ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 1.0f, 0.3f, 1));
+              ImGui::TextUnformatted(_("已启用"));
+              ImGui::PopStyleColor();
+            }
           } else if (pkg == s_extInstalling && !row.fromLocal &&
                      !row.isBuiltinLua &&
                      ImGui::GetTime() - s_extInstallingAt < 20.0) {

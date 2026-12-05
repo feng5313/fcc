@@ -64,7 +64,7 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 | `POST /reload_info[?label=&toast=1]` body=JSON | #2027 直发热重载成功报告: 仅报错窗口已打开时追加(关闭时静默丢弃) |
 | `GET\|POST /restart` | **#1873 重启进程**: 默认按原命令行重启; `?args=`或body `{"args":...}` 换新参数。2s延迟后start新实例+旧进程正常清理退出(workdir保留; 响应`{ok,restarting,delay_s,workdir,launch}`) |
 | `GET /screenshot?x=&y=&w=&h=[&layer=all\|imgui][&fmt=bmp]` | 渲染帧区域抓取PNG/BMP。**默认源=sceneTex(不含ImGui UI层!)**; `?layer=all`=swapchain后备缓冲全帧(**含全部ImGui UI层**, 验证overlay/toast/面板必用, #2219)。详见下方"截图端点详解" |
-| `GET\|POST /fs_screenshot?x=&y=&w=&h=[&fmt=bmp]` | 全屏粒子(FS)层区域抓取(#1873) |
+| `GET\|POST /fs_screenshot?x=&y=&w=&h=[&fmt=bmp]` | 全屏粒子(FS)层区域抓取(#1873)。⚠️FS层DComp独立合成不进swapchain, **`/screenshot`(含layer=all)抓不到** — 验证全屏粒子唯一正确端点, 详见下方"关键陷阱#3068" |
 | `GET\|POST /model_render?src=...` | **#1877 单模型渲染PNG直出**(GET query或POST JSON body; 参数同`model.render`, 见下) |
 
 ## 截图端点详解 (⚠️三个数据源, 验证UI层必看)
@@ -77,12 +77,26 @@ fcc 画面由**三个独立合成层**组成, 对应三个截图端点, 用错=�
 | `/screenshot?layer=all` (或`imgui`) | swapchain后备缓冲 | ✅ **含全部UI层**(#2219) | 窗口客户区像素 |
 | `/fs_screenshot` | FS全屏粒子层回读缓冲(#1873) | ❌(粒子层自身) | FS层渲染分辨率 |
 
-**关键陷阱 (#2663实测教训)**:
+**关键陷阱 (#2663实测教训 + #3068追记)**:
 - 验证 ImGui 绘制内容 (前景overlay/Toast/面板/自定义标记) **必须加 `?layer=all`** —
   默认 sceneTex 源静默丢掉全部 ImGui 层, 画面"看起来正常"但 UI 元素永远不出现,
   极易误判为代码 bug (实际是截图参数错)。
+- **验证全屏粒子(FS发射器内容: 鱼缸/全屏鱼群/雨雪等发射位置=全屏的粒子)
+  必须 `/fs_screenshot` — `/screenshot` 连 `?layer=all` 都永远看不到 FS 层!**
+  (#3068实测: FS层经 DComp 独立合成呈现, 不进 swapchain 后备缓冲;
+  用 layer=all 对比开/关发射器两帧恒无差异, 极易误判"粒子没渲染"。
+  用户肉眼/F11截屏(勾选全屏, 走captureRequestFsFrame合成)看到的内容
+  ≠ /screenshot 能抓到的内容。)
+- `/fs_screenshot` 回读语义: 每次请求驱动下一帧 staging 回读(seqlock桥,
+  ≤150ms); FS pass 未激活(无FS发射器/视频播放期阻塞)时超时回退最近一帧 —
+  判定"FS层无内容"前先 `POST /rpc/particle/fs_list` 确认FS发射器在场。
+- FS层存在性验证法(#3068): 开发射器抓一张 `/fs_screenshot`, 关发射器
+  (或 kill_type)再抓一张, 两图做亮像素/分网格 diff 统计(如python PIL
+  统计 r+g+b 阈值计数与 320px 网格差异) — 有内容=diff显著且网格分布广;
+  逐像素/肉眼判图不可靠(小目标+大面积透明背景)。
 - **x/y/w/h 显式传参即覆盖默认区域**; `?x=0&y=0&w=0&h=0` 是显式空矩形 → 503
-  "capture failed"。要默认图像区裁剪就**完全省略**这四个参数 (缺省=viewer.imgRect)。
+  "capture failed"。要默认图像区裁剪就**完全省略**这四个参数 (缺省=viewer.imgRect;
+  `/fs_screenshot` 缺省=FS层全幅)。
 - `?layer=all` 缺省同样裁剪图像显示区 (含其上UI层); 要全屏加显式 x=0&y=0&w=<客户区宽>&h=<客户区高>。
 - 响应头 `X-Capture-W`/`X-Capture-H` = 实际输出像素, 可核对区域是否被钳制。
 - 坐标域可能不同口径: sceneTex 渲染分辨率 ≠ 客户区像素 (缩放渲染时); layer=all 恒为客户区像素。
@@ -94,6 +108,8 @@ curl "http://127.0.0.1:8621/screenshot?layer=all" -o ui.png
 curl "http://127.0.0.1:8621/screenshot?layer=all&x=0&y=0&w=3840&h=2160" -o full.png
 :: 例: 仅场景内容(无UI)的图像区 — 与 layer=all 对比定位UI层问题
 curl "http://127.0.0.1:8621/screenshot" -o scene.png
+:: 例: 验证全屏粒子层(FS鱼缸等) — 唯一正确端点 (#3068)
+curl "http://127.0.0.1:8621/fs_screenshot" -o fs.png
 ```
 
 ## RPC 域

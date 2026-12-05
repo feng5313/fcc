@@ -1874,6 +1874,8 @@
     "[本地] ": "[Local] ",
     "下载中": "Downloading",
     "安装中": "Installing",
+    "安装中(贴图 %d/%d)": "Installing (textures %d/%d)",
+    "资源管线推进中: 类型 %d · 变体已登记 %d · 贴图槽 %d/%d 已上传": "Resource pipeline: %d types · %d variants registered · %d/%d texture slots uploaded",
     "取消中...": "Cancelling...",
     "已取消": "Cancelled",
     "下载指定URL:": "Download URL:",

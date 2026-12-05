@@ -802,6 +802,8 @@
     "  未发现插件": "  Keine Plugins gefunden",
     "下载中": "Wird heruntergeladen",
     "安装中": "Wird installiert",
+    "安装中(贴图 %d/%d)": "Wird installiert (Texturen %d/%d)",
+    "资源管线推进中: 类型 %d · 变体已登记 %d · 贴图槽 %d/%d 已上传": "Ressourcen-Pipeline: %d Typen · %d Varianten registriert · %d/%d Textur-Slots hochgeladen",
     "安装中...": "Wird installiert...",
     "取消中...": "Wird abgebrochen...",
     "已取消": "Abgebrochen",

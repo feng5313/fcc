@@ -803,6 +803,8 @@
     "  未发现插件": "  Aucun plugin trouvé",
     "下载中": "Téléchargement en cours",
     "安装中": "Installation en cours",
+    "安装中(贴图 %d/%d)": "Installation en cours (textures %d/%d)",
+    "资源管线推进中: 类型 %d · 变体已登记 %d · 贴图槽 %d/%d 已上传": "Pipeline de ressources : %d types · %d variantes enregistrées · %d/%d emplacements de texture téléversés",
     "安装中...": "Installation en cours...",
     "取消中...": "Annulation...",
     "已取消": "Annulé",

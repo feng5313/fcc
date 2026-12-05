@@ -802,6 +802,8 @@
     "  未发现插件": "  No se encontraron plugins",
     "下载中": "Descargando",
     "安装中": "Instalando",
+    "安装中(贴图 %d/%d)": "Instalando (texturas %d/%d)",
+    "资源管线推进中: 类型 %d · 变体已登记 %d · 贴图槽 %d/%d 已上传": "Proceso de recursos: %d tipos · %d variantes registradas · %d/%d ranuras de textura subidas",
     "安装中...": "Instalando...",
     "取消中...": "Cancelando...",
     "已取消": "Cancelado",
