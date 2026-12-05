@@ -497,21 +497,6 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                     j["svgAnimEdited"] =
                         !ctx.svgAnims.empty() &&
                         svganim::tracksSignature(ctx.svgAnims) != ctx.svgAnimsSig;
-                    auto sa = editor::getSvgAnimPanelDbg();
-                    json rowsX = json::array(), rowsY = json::array();
-                    for (float v : sa.rowX) rowsX.push_back(v);
-                    for (float v : sa.rowY) rowsY.push_back(v);
-                    j["svgAnimPanel"] = {
-                        {"valid", sa.valid},
-                        {"hd", {sa.hdX, sa.hdY, sa.hdW, sa.hdH}},
-                        {"play", {sa.playX, sa.playY}},
-                        {"zero", {sa.zeroX, sa.zeroY}},
-                        {"add", {sa.addX, sa.addY}},
-                        {"attr", {sa.attrX, sa.attrY, sa.attrW}},
-                        {"dur", {sa.durX, sa.durY, sa.durW}},
-                        {"rowsX", std::move(rowsX)},
-                        {"rowsY", std::move(rowsY)},
-                        {"tracks", sa.tracks}};
                 }
                 // (#15094) 图层面板验收快照: 面板矩形/高度与图片显示高度对照、
                 // 列表滚动位置、长按拖动模式与目标槽位(自动化断言用)

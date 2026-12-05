@@ -49,6 +49,8 @@ struct Track {
     std::string rawXml;           // SMIL元素原文 / CSS轨道=合成SMIL串(fcc载体往返)
     std::string cssName;          // CSS @keyframes 名(isCss 轨道; 导出重生成定位)
     std::vector<int> targetCurves;// (#3042) 解码期解析的目标曲线索引(空=未解析/无目标)
+    std::string hostElem;         // (#3065) 内嵌轨道的宿主元素原文(精确配对用,
+                                  // 同值多轨道子串匹配歧义→全曲线命中→物化倍增)
 };
 
 // ── SMIL 解析 ──
@@ -107,6 +109,11 @@ struct Overrides {
     bool widthSet = false;   float width = 1.f;
     bool dashOffSet = false; float dashOff = 0.f;
     bool xformSet = false;   float xform[6] = {1, 0, 0, 1, 0, 0};  // 仿射累积(additive)
+    // (#3065 F4) 渐变填充双轨(帧差异 fill-g1/fill-g2)与端点轨(fill-gpos):
+    // 渐变素材( gc1≠gc2)的帧间填充色变化逐端插值, 不经 fill 单值纯色覆盖
+    bool fillG1Set = false;  uint8_t fillG1[4] = {0, 0, 0, 255};
+    bool fillG2Set = false;  uint8_t fillG2[4] = {0, 0, 0, 255};
+    bool fillGposSet = false; float fillGpos[4] = {0, 0, 1, 1};    // gx1,gy1,gx2,gy2
 };
 // 基础值(调用方从曲线当前样式+原文属性提取; to-only/additive/accumulate 相对基准)
 struct Base {
@@ -135,8 +142,10 @@ struct StyleIO {
     float size = 0.f;                     // dab 宽(画布px)
     float dashOff = 0.f;
     uint8_t stopCol[64] = {};             // 填充stop RGBA(≤16, alpha同步乘子应用)
+    float stopPos[16] = {};               // (#3065) 填充stop offset(渐变双轨中间插值用)
     int nstops = 0, snstops = 0;
     bool gradFill = false;
+    float gpos[4] = {0.f, 0.f, 1.f, 1.f}; // (#3065) 渐变端点 gx1,gy1,gx2,gy2(归一)
 };
 // srcXml 原生 opacity 系基础值(fill-opacity/stroke-opacity/opacity, 未设=1)
 void baseFromXml(const std::string& srcXml, Base& b);

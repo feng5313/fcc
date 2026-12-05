@@ -83,21 +83,6 @@ struct LayerPanelDbg {
 };
 LayerPanelDbg getLayerPanelDbg();
 
-// (#3042) SVG 动画面板自动化状态快照(验收用): 折叠头/控件中心与轨道行
-// (ui_click 坐标断言), 选中轨道属性/时长字段 rect(编辑操作注入)。
-struct SvgAnimPanelDbg {
-    bool valid=false;                    // 本帧节已渲染(活动层=SVG矢量层)
-    float hdX=0,hdY=0,hdW=0,hdH=0;      // 折叠头矩形
-    float playX=0,playY=0;               // 播放/暂停按钮中心
-    float zeroX=0,zeroY=0;               // 归零按钮中心
-    float addX=0,addY=0;                 // 新增轨道按钮中心
-    std::vector<float> rowX,rowY;        // 轨道行中心(选择)
-    float attrX=0,attrY=0,attrW=0;      // 属性combo rect(中心+宽)
-    float durX=0,durY=0,durW=0;         // 时长slider rect(中心+宽)
-    int   tracks=0;                      // 轨道计数
-};
-SvgAnimPanelDbg getSvgAnimPanelDbg();
-
 // (#3053 S2) 动画设置面板自动化快照(验收用): 播放按钮/时间slider控件中心
 // 坐标(ui_click 注入用) — animMode 且节渲染时每帧重填。
 // (#3062 F1问题4) 播放/归零按钮已并入"播放"按钮(zero字段删除);

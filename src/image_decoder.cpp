@@ -245,7 +245,8 @@ static void svgPreScanShapes(const std::string& text,
             if (!selfClose) pushFrame("", xfStack.data(), "", "");
             pos = gt + 1; continue;
         }
-        if (defsDepth > 0 && !svgIsAnimTag(nm)) { pos = endPos; continue; }
+        if (defsDepth > 0 && !svgIsAnimTag(nm) && nm != "linearGradient"
+            && nm != "radialGradient" && nm != "stop") { pos = endPos; continue; }
 
         std::string idv, disp, hrefv, clipv, xfstr, useMark;
         svgExtractAttr(body, "id", idv);
@@ -259,6 +260,17 @@ static void svgPreScanShapes(const std::string& text,
         float child[6]; memcpy(child, xfStack.data(), 24);
         if (!xfstr.empty()) { float M[6]; nsvg__parseTransform(M, xfstr.c_str()); nsvg__xformMultiply(child, M); }
         std::string ownClip = svgUrlId(clipv);
+
+        // (#3065 F4) defs 内渐变容器: 进入扫描(stop 的 fcc-stop 动画轨道→
+        // animRaw, parentId=gradient id→⑤ fill=url(#gid) 曲线映射)
+        if (defsDepth > 0 && (nm == "linearGradient" || nm == "radialGradient")) {
+            if (!selfClose) pushFrame(idv, child, "", "");
+            pos = gt + 1; continue;
+        }
+        // (#3065 F4) defs 内 stop: 进内容扫描子级 animate(非容器, 不入栈)
+        if (defsDepth > 0 && nm == "stop" && !selfClose) {
+            pos = gt + 1; continue;
+        }
 
         if (svgIsShapeTag(nm)) {
             if (disp != "none") {
@@ -1849,20 +1861,47 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             }
             return false;
         };
-        for (auto& tr : out.anims) {
-            tr.targetCurves.clear();
-            // ① 内嵌动画: 轨道原文为该曲线 srcXml 子串(元素自身)
-            for (size_t i = 0; i < out.curves.size(); i++) {
-                const auto& c = out.curves[i];
-                if (!c.srcXml.empty() && !tr.rawXml.empty() &&
-                    c.srcXml.find(tr.rawXml) != std::string::npos)
-                    tr.targetCurves.push_back((int)i);
-            }
-            // ② id 精确(href/父id/CSS元素id)
-            if (tr.targetCurves.empty() && !tr.targetId.empty()) {
-                for (size_t i = 0; i < out.curves.size(); i++)
-                    if (xmlHasId(out.curves[i].srcXml, tr.targetId)) tr.targetCurves.push_back((int)i);
-            }
+         for (auto& tr : out.anims) {
+             tr.targetCurves.clear();
+             // ① 内嵌动画: (#3065) 宿主元素原文精确配对(同值多轨道子串匹配
+             // 歧义→全曲线命中→物化倍增, t2.svg 4轨道同值=4倍位移实测);
+             // hostElem 空或精确未命中(use 展开副本等)→子串兜底(原①语义)
+             if (!tr.hostElem.empty()) {
+                 for (size_t i = 0; i < out.curves.size(); i++)
+                     if (out.curves[i].srcXml == tr.hostElem)
+                         tr.targetCurves.push_back((int)i);
+             }
+             if (tr.targetCurves.empty() && !tr.hostElem.empty()) {
+                 for (size_t i = 0; i < out.curves.size(); i++) {
+                     const auto& c = out.curves[i];
+                     if (!c.srcXml.empty() && !tr.rawXml.empty() &&
+                         c.srcXml.find(tr.rawXml) != std::string::npos)
+                         tr.targetCurves.push_back((int)i);
+                 }
+             }
+             if (tr.targetCurves.empty() && tr.hostElem.empty()) {
+                 for (size_t i = 0; i < out.curves.size(); i++) {
+                     const auto& c = out.curves[i];
+                     if (!c.srcXml.empty() && !tr.rawXml.empty() &&
+                         c.srcXml.find(tr.rawXml) != std::string::npos)
+                         tr.targetCurves.push_back((int)i);
+                 }
+             }
+             // ② id 精确(href/父id/CSS元素id)
+             if (tr.targetCurves.empty() && !tr.targetId.empty()) {
+                 for (size_t i = 0; i < out.curves.size(); i++)
+                     if (xmlHasId(out.curves[i].srcXml, tr.targetId)) tr.targetCurves.push_back((int)i);
+             }
+             // ②' (#3065 F4) 渐变 stop 轨道: targetId=gradient id →
+             // 引用该渐变的 path(fill="url(#gid)")=宿主曲线
+             if (tr.targetCurves.empty() && !tr.targetId.empty() &&
+                 (tr.attribute == "fill-g1" || tr.attribute == "fill-g2"
+                  || tr.attribute == "fill-gpos")) {
+                 const std::string url = "fill=\"url(#" + tr.targetId + ")\"";
+                 for (size_t i = 0; i < out.curves.size(); i++)
+                     if (out.curves[i].srcXml.find(url) != std::string::npos)
+                         tr.targetCurves.push_back((int)i);
+             }
             // ③ "@shapeN"(CSS 扫描对无 id 元素的文档序合成目标)
             if (tr.targetCurves.empty() && tr.targetId.size() >= 7 &&
                 tr.targetId.compare(0, 6, "@shape") == 0) {
@@ -1888,10 +1927,10 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                     if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), e) == tr.targetCurves.end())
                         tr.targetCurves.push_back(e);
                 std::sort(tr.targetCurves.begin(), tr.targetCurves.end());
-            }
-        }
-    }
-}
+             }
+         }
+     }
+ }
 
 bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
     std::string srcText, rewText;   // (#3037) 源文本=文档级原文(未编辑逐字节还原); (#3041) 重写文本喂解析/配对/扫描

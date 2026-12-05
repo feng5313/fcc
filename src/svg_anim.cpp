@@ -119,6 +119,17 @@ Track parseSmilTrack(const std::string& raw, const std::string& href,
         std::string type;
         if (xattr(raw, "type", type) && !type.empty()) tr.attribute = type;   // translate/scale/rotate/skewX/skewY
     }
+    // (#3065 F4) S4 渐变帧轨道标记: fcc-stop=0/1(渐变双 stop 的 stop-color 轨道
+    // → fill-g1/fill-g2 内部 attr); fcc-gpos(渐变端点轨道→fill-gpos)。
+    // 浏览器忽略未知属性(合法 SMIL), fcc 重载/装载/物化按内部 attr 求值。
+    {
+        std::string fs;
+        if (xattr(raw, "fcc-stop", fs) && (fs == "0" || fs == "1")
+            && tr.attribute == "stop-color")
+            tr.attribute = (fs == "0") ? "fill-g1" : "fill-g2";
+        else if (tr.attribute == "fcc-gpos")
+            tr.attribute = "fill-gpos";
+    }
     if (xattr(raw, "dur", s)) parseTimeVal(s, tr.dur);
     if (xattr(raw, "begin", s)) { if (!parseTimeVal(s, tr.begin)) tr.begin = 0.f; }
     if (xattr(raw, "end", s) && !parseTimeVal(s, tr.end)) tr.end = -1.f;
@@ -259,6 +270,7 @@ void extractEmbeddedTracks(const std::string& elemRaw, const std::string& parent
             std::string href;
             if (!xattr(body, "xlink:href", href)) xattr(body, "href", href);
             out.push_back(parseSmilTrack(elemRaw.substr(lt, endPos - lt), href, parentId));
+            out.back().hostElem = elemRaw;   // (#3065) 宿主元素原文(曲线精确配对)
         }
         pos = endPos;
     }
@@ -1075,6 +1087,17 @@ void applyTarget(const std::vector<const Track*>& tracks, double t,
         } else if (a == "stroke-dashoffset" && v.kind == Value::Num) {
             ovr.dashOff = tr.toAnim ? base.dashOff + (v.num - base.dashOff) * u : v.num;
             ovr.dashOffSet = true;
+        } else if (a == "fill-g1" && v.kind == Value::Color) {
+            // (#3065 F4) 帧差异渐变双轨: 值=帧层 gc1 原值(evalTrack 已插值)
+            memcpy(ovr.fillG1, v.col, 4);
+            ovr.fillG1Set = true;
+        } else if (a == "fill-g2" && v.kind == Value::Color) {
+            memcpy(ovr.fillG2, v.col, 4);
+            ovr.fillG2Set = true;
+        } else if (a == "fill-gpos" && v.kind == Value::NumList) {
+            for (int i = 0; i < 4 && i < (int)v.nums.size(); i++)
+                ovr.fillGpos[i] = v.nums[i];
+            ovr.fillGposSet = true;
         } else if (tr.attribute.empty() && tr.keys.size() == 1 && tr.isCss == false) {
             // set(无 attributeName): 单值离散, 由调用方忽略
         }
@@ -1110,7 +1133,44 @@ bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st) 
         st.nstops = 0;
         st.gradFill = true;
         chg = true;
-    } else if (foMult != 1.f || opMult != 1.f) {
+    }
+    // (#3065 F4) 渐变双轨: 逐端覆盖 gc1/gc2(保留渐变性, 纯色帧=双端同值退化),
+    // alpha=帧层原值×opacity系乘子; gpos 端点直接覆盖(归一坐标)
+    if (ovr.fillG1Set) {
+        st.gc1[0] = ovr.fillG1[0]; st.gc1[1] = ovr.fillG1[1]; st.gc1[2] = ovr.fillG1[2];
+        st.gc1[3] = mulA((float)ovr.fillG1[3], foMult * opMult);
+        chg = true;
+    }
+    if (ovr.fillG2Set) {
+        st.gc2[0] = ovr.fillG2[0]; st.gc2[1] = ovr.fillG2[1]; st.gc2[2] = ovr.fillG2[2];
+        st.gc2[3] = mulA((float)ovr.fillG2[3], foMult * opMult);
+        chg = true;
+    }
+    if (ovr.fillG1Set || ovr.fillG2Set) {
+        // (#3065 F4) 渲染侧 SVG 曲线 nstops>=2 读 stopCol 表(gc1/gc2 只是首尾
+        // 镜像) → 双端新色须同步进表: 首尾=新 gc1/gc2, 中间 stop 按 offset 在新
+        // 端色线上插值(帧间平滑, 对齐看图帧像素 lerp 观感); 无表时建双 stop 表
+        if (st.nstops < 2) {
+            st.stopPos[0] = 0.f; st.stopPos[1] = 1.f;
+            memcpy(st.stopCol, st.gc1, 4);
+            memcpy(st.stopCol + 4, st.gc2, 4);
+            st.nstops = 2;
+        } else {
+            int ns = std::min(st.nstops, 16);
+            for (int k = 0; k < ns; k++) {
+                float u = std::clamp(st.stopPos[k], 0.f, 1.f);
+                uint8_t* c = st.stopCol + k * 4;
+                for (int q = 0; q < 4; q++)
+                    c[q] = (uint8_t)std::lround(st.gc1[q] + (st.gc2[q] - st.gc1[q]) * u);
+            }
+        }
+        chg = true;
+    }
+    if (ovr.fillGposSet) {
+        for (int i = 0; i < 4; i++) st.gpos[i] = ovr.fillGpos[i];
+        chg = true;
+    }
+    if (!ovr.fillSet && (foMult != 1.f || opMult != 1.f)) {
         st.gc1[3] = mulA(st.gc1[3], foMult * opMult);
         st.gc2[3] = mulA(st.gc2[3], foMult * opMult);
         int ns = std::min(st.nstops, 16);

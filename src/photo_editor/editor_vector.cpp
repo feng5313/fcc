@@ -1523,12 +1523,16 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
         io.strokeOp = st.opacity; io.size = st.size; io.dashOff = st.dashOff;
         io.nstops = st.nstops; io.snstops = st.snstops; io.gradFill = st.gradFill;
         memcpy(io.stopCol, st.stopCol, sizeof(io.stopCol));
+        for (int k = 0; k < st.nstops && k < 16; k++) io.stopPos[k] = st.stopPos[k];
+        io.gpos[0] = st.gx1; io.gpos[1] = st.gy1; io.gpos[2] = st.gx2; io.gpos[3] = st.gy2;
         svganim::applyOverridesToStyle(ovr, bs, io);
         memcpy(st.gc1, io.gc1, 4); memcpy(st.gc2, io.gc2, 4);
         st.color[0] = io.lineRGB[0]; st.color[1] = io.lineRGB[1]; st.color[2] = io.lineRGB[2];
         st.opacity = io.strokeOp; st.size = io.size; st.dashOff = io.dashOff;
         st.nstops = io.nstops; st.snstops = io.snstops; st.gradFill = io.gradFill;
         memcpy(st.stopCol, io.stopCol, sizeof(st.stopCol));
+        for (int k = 0; k < st.nstops && k < 16; k++) st.stopPos[k] = io.stopPos[k];
+        st.gx1 = io.gpos[0]; st.gy1 = io.gpos[1]; st.gx2 = io.gpos[2]; st.gy2 = io.gpos[3];
         if (ovr.xformSet && i < vd.anchors.size()) {   // transform→锚点仿射(画布px域)+线宽随缩放
             const float* m = ovr.xform;
             for (auto& pt : vd.anchors[i]) {

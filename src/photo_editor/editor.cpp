@@ -8653,6 +8653,9 @@ static bool editorSaveFcp(const std::string& path, bool pluginWriteback = true) 
                                 hist,                // (#3036) 历史条目携带
                                 secPtr, keyPath))    // (#3038) 加密策略+槽密钥会话
         return false;
+    // (#3058) 与后台.fcc元数据落盘串行(路径写互斥)
+    std::shared_ptr<std::mutex> fcpWm = fcp::fcpWriteMutexFor(path);
+    std::lock_guard<std::mutex> fcpWl(*fcpWm);
     bool ok = writeZipFile(path, entries);
     // (#3038) 保存成功: 磁盘安全头与会话对齐(pending清); 另存为转移密钥
     if (ok) {
@@ -9963,6 +9966,8 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
     struct FrameMat {
         std::vector<Layer*> frames;                  // [k]=帧 k 层(空=缺失)
         int host = -1;                               // 宿主=首个可见帧
+        int interp = 0;                              // (#3065 F4) 组内帧层插值(取最大,
+                                                       // 装载判定同口径); 0=none→轨道 discrete
     };
     std::map<uint32_t, FrameMat> mats;
     for (auto& l : ctx.layers) {
@@ -9973,6 +9978,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
         auto& m = mats[key];
         if (m.frames.empty()) m.frames.assign(N, nullptr);
         if (!m.frames[fk]) m.frames[fk] = l.get();
+        m.interp = std::max(m.interp, l->frameInterp);
     }
     auto layerVisible = [](Layer* l) { return l && l->visible && l->opacity > 0.f; };
 
@@ -9990,6 +9996,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
         for (int k = 0; k < N; ++k)
             if (!layerVisible(m.frames[k])) { dv[k] = "none"; anyHidden = true; }
         const size_t trBase = tracks.size();   // 素材轨道起点(F2a 恒值兜底用)
+        const bool disc = (m.interp == 0);     // (#3065 F4) 组帧层插值=none→discrete
 
         if (hb->isCurveLayer && !hb->curveAnchors.empty()) {
             // ── 曲线素材: 逐曲线(宿主层曲线序为轴)属性+几何轨道 ──
@@ -10030,22 +10037,71 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                     return false;
                 };
 
-                // fill 纯色 / fill-opacity(仅纯色填充素材; 渐变=兼容口径只取宿主帧)
-                if (!open0 && solidFillOf(st0)) {
-                    const std::string hf = svgHex(st0.gc1);
-                    auto vf = collectVals([&](Layer& lk) -> std::string {
-                        const auto& st = lk.curveStyles[ci];
-                        return solidFillOf(st) ? svgHex(st.gc1) : std::string();
-                    }, hf);
-                    if (anyDiff(vf, m.host))
-                        svgMkFrameTrack(tracks, "fill", D, Tk, std::move(vf), false, false, { ci });
-                    const std::string hfo = svgNum(st0.gc1[3] / 255.f);
-                    auto vfo = collectVals([&](Layer& lk) -> std::string {
-                        const auto& st = lk.curveStyles[ci];
-                        return solidFillOf(st) ? svgNum(st.gc1[3] / 255.f) : std::string();
-                    }, hfo);
-                    if (anyDiff(vfo, m.host))
-                        svgMkFrameTrack(tracks, "fill-opacity", D, Tk, std::move(vfo), false, false, { ci });
+                // (#3065 F4) 填充轨道: 纯色素材(组内全帧 gc1==gc2)=fill 单值轨(现状);
+                // 渐变素材(组内任一帧 gc1≠gc2)=fill-g1/fill-g2 双轨+fill-gpos 端点轨
+                // ——逐端插值=装载渐变(与看图帧插值对齐)+导出 stop 轨道; 混合帧
+                // (纯↔渐)统一双轨(纯色帧=双端同值退化)。
+                if (!open0 && st0.gradFill) {
+                    bool anyGrad = !solidFillOf(st0);   // 组内渐变判定(宿主或任一帧)
+                    for (int k = 0; k < N && !anyGrad; ++k) {
+                        Layer* lk = frameLayer(k);
+                        if (lk && !solidFillOf(lk->curveStyles[ci])) anyGrad = true;
+                    }
+                    if (anyGrad) {
+                        auto vg1 = collectVals([&](Layer& lk) -> std::string {
+                            const auto& st = lk.curveStyles[ci];
+                            return st.gradFill ? svgHex(st.gc1) : std::string();
+                        }, svgHex(st0.gc1));
+                        auto vg2 = collectVals([&](Layer& lk) -> std::string {
+                            const auto& st = lk.curveStyles[ci];
+                            return st.gradFill ? svgHex(st.gc2) : std::string();
+                        }, svgHex(st0.gc2));
+                        if (anyDiff(vg1, m.host) || anyDiff(vg2, m.host)) {
+                            svgMkFrameTrack(tracks, "fill-g1", D, Tk, std::move(vg1),
+                                            disc, false, { ci });
+                            svgMkFrameTrack(tracks, "fill-g2", D, Tk, std::move(vg2),
+                                            disc, false, { ci });
+                        }
+                        const std::string hfo = svgNum(st0.gc1[3] / 255.f);
+                        auto vfo = collectVals([&](Layer& lk) -> std::string {
+                            const auto& st = lk.curveStyles[ci];
+                            return st.gradFill ? svgNum(st.gc1[3] / 255.f) : std::string();
+                        }, hfo);
+                        if (anyDiff(vfo, m.host))
+                            svgMkFrameTrack(tracks, "fill-opacity", D, Tk, std::move(vfo),
+                                            disc, false, { ci });
+                        // 渐变端点(帧间 gpos 差; 纯色帧沿用最近有效值, 渲染无 gpos 语义)
+                        auto gposOf = [](const Layer::VectorStyle& st) -> std::string {
+                            char b[64];
+                            snprintf(b, sizeof b, "%.4g,%.4g,%.4g,%.4g",
+                                     st.gx1, st.gy1, st.gx2, st.gy2);
+                            return b;
+                        };
+                        auto vgp = collectVals([&](Layer& lk) -> std::string {
+                            const auto& st = lk.curveStyles[ci];
+                            return st.gradFill ? gposOf(st) : std::string();
+                        }, gposOf(st0));
+                        if (anyDiff(vgp, m.host))
+                            svgMkFrameTrack(tracks, "fill-gpos", D, Tk, std::move(vgp),
+                                            disc, false, { ci });
+                    } else {
+                        const std::string hf = svgHex(st0.gc1);
+                        auto vf = collectVals([&](Layer& lk) -> std::string {
+                            const auto& st = lk.curveStyles[ci];
+                            return solidFillOf(st) ? svgHex(st.gc1) : std::string();
+                        }, hf);
+                        if (anyDiff(vf, m.host))
+                            svgMkFrameTrack(tracks, "fill", D, Tk, std::move(vf),
+                                            disc, false, { ci });
+                        const std::string hfo = svgNum(st0.gc1[3] / 255.f);
+                        auto vfo = collectVals([&](Layer& lk) -> std::string {
+                            const auto& st = lk.curveStyles[ci];
+                            return solidFillOf(st) ? svgNum(st.gc1[3] / 255.f) : std::string();
+                        }, hfo);
+                        if (anyDiff(vfo, m.host))
+                            svgMkFrameTrack(tracks, "fill-opacity", D, Tk, std::move(vfo),
+                                            disc, false, { ci });
+                    }
                 }
                 // stroke 纯色(渐变描边素材=兼容口径只取宿主帧)
                 if (st0.snstops <= 0) {
@@ -10055,7 +10111,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         return st.snstops > 0 ? std::string() : svgHex(st.color);
                     }, hs);
                     if (anyDiff(vst, m.host))
-                        svgMkFrameTrack(tracks, "stroke", D, Tk, std::move(vst), false, false, { ci });
+                        svgMkFrameTrack(tracks, "stroke", D, Tk, std::move(vst), disc, false, { ci });
                 }
                 // stroke-opacity / stroke-width(与描边渐变兼容)
                 {
@@ -10064,13 +10120,13 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         return svgNum(lk.curveStyles[ci].opacity);
                     }, ho);
                     if (anyDiff(vo, m.host))
-                        svgMkFrameTrack(tracks, "stroke-opacity", D, Tk, std::move(vo), false, false, { ci });
+                        svgMkFrameTrack(tracks, "stroke-opacity", D, Tk, std::move(vo), disc, false, { ci });
                     const std::string hw = svgNum(st0.size);
                     auto vw = collectVals([&](Layer& lk) -> std::string {
                         return svgNum(lk.curveStyles[ci].size);
                     }, hw);
                     if (anyDiff(vw, m.host))
-                        svgMkFrameTrack(tracks, "stroke-width", D, Tk, std::move(vw), false, false, { ci });
+                        svgMkFrameTrack(tracks, "stroke-width", D, Tk, std::move(vw), disc, false, { ci });
                 }
 
                 // 锚点几何: 优先仿射(残差<0.5px)→animateTransform(纯平移/缩放/
@@ -10140,38 +10196,38 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                                       && nearEq(mk[2], 0.f) && nearEq(mk[5], 0.f);
                         }
                         std::vector<std::string> vals(N);
-                        if (allTrans) {
-                            for (int k = 0; k < N; ++k)
-                                vals[k] = svgNum(aff[k * 6 + 2]) + "," + svgNum(aff[k * 6 + 5]);
-                            svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vals), false, false, { ci });
-                        } else if (allRot) {
-                            for (int k = 0; k < N; ++k)
-                                vals[k] = svgNum(std::atan2(aff[k * 6 + 3], aff[k * 6 + 0])
-                                                 * (float)(180.0 / 3.14159265358979323846));
-                            svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vals), false, false, { ci });
-                        } else if (allUni) {
-                            for (int k = 0; k < N; ++k) vals[k] = svgNum(aff[k * 6 + 0]);
-                            svgMkFrameTrack(tracks, "scale", D, Tk, std::move(vals), false, false, { ci });
-                        } else {
-                            // 复合: M=T(tx,ty)·R(θ)·S(sx,sy), 三条 additive(sum)
-                            // 轨道(SMIL 文档序 post-multiplied: base×T×R×S)
-                            std::vector<std::string> vt(N), vr(N), vs(N);
-                            for (int k = 0; k < N; ++k) {
-                                const float* mk = &aff[k * 6];
-                                float theta = std::atan2(mk[3], mk[0]);
-                                float sx = std::hypot(mk[0], mk[3]);
-                                float sy = mk[4] * std::cos(theta) - mk[1] * std::sin(theta);
-                                vt[k] = svgNum(mk[2]) + "," + svgNum(mk[5]);
-                                vr[k] = svgNum(theta * (float)(180.0 / 3.14159265358979323846));
-                                vs[k] = svgNum(sx) + "," + svgNum(sy);
+                            if (allTrans) {
+                                for (int k = 0; k < N; ++k)
+                                    vals[k] = svgNum(aff[k * 6 + 2]) + "," + svgNum(aff[k * 6 + 5]);
+                                svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vals), disc, false, { ci });
+                            } else if (allRot) {
+                                for (int k = 0; k < N; ++k)
+                                    vals[k] = svgNum(std::atan2(aff[k * 6 + 3], aff[k * 6 + 0])
+                                                     * (float)(180.0 / 3.14159265358979323846));
+                                svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vals), disc, false, { ci });
+                            } else if (allUni) {
+                                for (int k = 0; k < N; ++k) vals[k] = svgNum(aff[k * 6 + 0]);
+                                svgMkFrameTrack(tracks, "scale", D, Tk, std::move(vals), disc, false, { ci });
+                            } else {
+                                // 复合: M=T(tx,ty)·R(θ)·S(sx,sy), 三条 additive(sum)
+                                // 轨道(SMIL 文档序 post-multiplied: base×T×R×S)
+                                std::vector<std::string> vt(N), vr(N), vs(N);
+                                for (int k = 0; k < N; ++k) {
+                                    const float* mk = &aff[k * 6];
+                                    float theta = std::atan2(mk[3], mk[0]);
+                                    float sx = std::hypot(mk[0], mk[3]);
+                                    float sy = mk[4] * std::cos(theta) - mk[1] * std::sin(theta);
+                                    vt[k] = svgNum(mk[2]) + "," + svgNum(mk[5]);
+                                    vr[k] = svgNum(theta * (float)(180.0 / 3.14159265358979323846));
+                                    vs[k] = svgNum(sx) + "," + svgNum(sy);
+                                }
+                                svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vt), disc, true, { ci });
+                                svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vr), disc, true, { ci });
+                                svgMkFrameTrack(tracks, "scale", D, Tk, std::move(vs), disc, true, { ci });
                             }
-                            svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vt), false, true, { ci });
-                            svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vr), false, true, { ci });
-                            svgMkFrameTrack(tracks, "scale", D, Tk, std::move(vs), false, true, { ci });
                         }
-                    }
                 } else if (dOk && anyDiff(dvals, m.host)) {
-                    svgMkFrameTrack(tracks, "d", D, Tk, std::move(dvals), false, false, { ci });
+                    svgMkFrameTrack(tracks, "d", D, Tk, std::move(dvals), disc, false, { ci });
                 }
                 if (anyHidden)
                     svgMkFrameTrack(tracks, "display", D, Tk, dv, true, false, { ci });
@@ -10191,11 +10247,11 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         && st0.gc1[2] == st0.gc2[2] && !open0) {
                         std::vector<std::string> vf(N, svgHex(st0.gc1));
                         svgMkFrameTrack(tracks, "fill", D, Tk, std::move(vf),
-                                        false, false, { ci });
+                                        disc, false, { ci });
                     } else {
                         std::vector<std::string> vo(N, svgNum(st0.opacity));
                         svgMkFrameTrack(tracks, "stroke-opacity", D, Tk, std::move(vo),
-                                        false, false, { ci });
+                                        disc, false, { ci });
                     }
                 }
             }
@@ -10214,7 +10270,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                 }
                 for (int k = 0; k < (int)vo.size(); ++k)
                     if (k != m.host && vo[k] != vo[m.host]) {
-                        svgMkFrameTrack(own, "opacity", D, Tk, std::move(vo), false, false, {});
+                        svgMkFrameTrack(own, "opacity", D, Tk, std::move(vo), disc, false, {});
                         break;
                     }
             }
@@ -10233,7 +10289,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                     vt[k] = svgNum(pdx) + "," + svgNum(pdy);
                 }
                 if (chTr)
-                    svgMkFrameTrack(own, "translate", D, Tk, std::move(vt), false, true, {});
+                    svgMkFrameTrack(own, "translate", D, Tk, std::move(vt), disc, true, {});
             }
             if (anyHidden)
                 svgMkFrameTrack(own, "display", D, Tk, dv, true, false, {});
@@ -10319,7 +10375,61 @@ static std::string editorBuildSvgDocument() {
 
                 std::string d, attrs;
                 svgPathBody(d, a, cw, ch, !open, rect);
+                // (#3065 F4) 帧差异渐变发射: 素材组渐变轨道(fill-g1/g2/fill-gpos)
+                // 存在→path 填充=渐变结构(宿主帧参数; 纯色宿主=双stop同色退化),
+                // fill-g1/g2→stop 的 stop-color 轨道(fcc-stop 标记=重载映射回
+                // fill-g1/g2), fill-gpos→fcc-gpos 端点轨道(浏览器忽略, fcc往返)。
+                auto animFromGradTrack = [](const svganim::Track& tr, const char* attrName,
+                                            const char* extra) {
+                    std::string vals, kts;
+                    for (const auto& k : tr.keys) {
+                        vals += (vals.empty() ? "" : ";") + k.value;
+                        char kt[24];
+                        snprintf(kt, sizeof kt, "%.6g", k.t);
+                        kts += (kts.empty() ? "" : ";") + std::string(kt);
+                    }
+                    return std::string("<animate attributeName=\"") + attrName
+                         + "\" values=\"" + vals + "\" keyTimes=\"" + kts + "\" dur=\""
+                         + svgNum(tr.dur) + "s\" calcMode=\""
+                         + (tr.keys.empty() || tr.keys[0].calcMode == 1 ? "discrete" : "linear")
+                         + "\" repeatCount=\"indefinite\"" + extra + "/>";
+                };
+                auto emitGradFrameTracks = [&](const Layer::VectorStyle& st,
+                                               std::string& fillAttr) -> bool {
+                    const svganim::Track* tg1 = nullptr;
+                    const svganim::Track* tg2 = nullptr;
+                    const svganim::Track* tgp = nullptr;
+                    for (const auto& tr : frameTracks) {
+                        if (tr.keys.empty()) continue;
+                        if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), (int)ci)
+                            == tr.targetCurves.end()) continue;
+                        if (tr.attribute == "fill-g1") tg1 = &tr;
+                        else if (tr.attribute == "fill-g2") tg2 = &tr;
+                        else if (tr.attribute == "fill-gpos") tgp = &tr;
+                    }
+                    if (!tg1 && !tg2 && !tgp) return false;
+                    const float ax = st.gx1 * cw, ay = st.gy1 * ch;
+                    const float bx = st.gx2 * cw, by = st.gy2 * ch;
+                    const std::string id = "g" + std::to_string(++gid);
+                    std::string s0 = "<stop offset=\"0\" stop-color=\"" + svgHex(st.gc1) + "\"";
+                    if (st.gc1[3] < 255) s0 += " stop-opacity=\"" + svgNum(st.gc1[3] / 255.f) + "\"";
+                    std::string s1 = "<stop offset=\"1\" stop-color=\"" + svgHex(st.gc2) + "\"";
+                    if (st.gc2[3] < 255) s1 += " stop-opacity=\"" + svgNum(st.gc2[3] / 255.f) + "\"";
+                    s0 += tg1 ? ">" + animFromGradTrack(*tg1, "stop-color", " fcc-stop=\"0\"") + "</stop>" : "/>";
+                    s1 += tg2 ? ">" + animFromGradTrack(*tg2, "stop-color", " fcc-stop=\"1\"") + "</stop>" : "/>";
+                    defs += "    <linearGradient id=\"" + id + "\" gradientUnits=\"userSpaceOnUse\" x1="
+                          + svgNum(ax) + " y1=" + svgNum(ay) + " x2=" + svgNum(bx)
+                          + " y2=" + svgNum(by) + ">" + s0 + s1;
+                    if (tgp) defs += animFromGradTrack(*tgp, "fcc-gpos", "");
+                    defs += "</linearGradient>\n";
+                    fillAttr = " fill=\"url(#" + id + ")\"";
+                    return true;
+                };
                 if (fill) {
+                    std::string gfill;
+                    if (emitGradFrameTracks(st, gfill)) {
+                        attrs += gfill;
+                    } else {
                     const bool same = st.gc1[0]==st.gc2[0] && st.gc1[1]==st.gc2[1] &&
                                      st.gc1[2]==st.gc2[2] && st.gc1[3]==st.gc2[3];
                     if (same) {
@@ -10374,6 +10484,7 @@ static std::string editorBuildSvgDocument() {
                                   + stop0 + stop1 + "</linearGradient>\n";
                         }
                         attrs += " fill=\"url(#" + id + ")\"";
+                    }
                     }
                     lastFill = (int)items.size();
                 } else {
@@ -10484,8 +10595,12 @@ static std::string editorBuildSvgDocument() {
                     };
                     if (svgOrigin && !ctx.svgAnims.empty())
                         for (const auto& tr : ctx.svgAnims) emitTr(tr);
-                    // S4 (#3055): 帧差异轨道(不限 SVG 来源, 纯 fcc 帧动画同样注入)
-                    for (const auto& tr : frameTracks) emitTr(tr);
+                    // S4 (#3055): 帧差异轨道(不限 SVG 来源, 纯 fcc 帧动画同样注入);
+                    // (#3065 F4) fill-g* 渐变轨道已嵌宿主渐变结构 stop/gradient, 不进 path 子级
+                    for (const auto& tr : frameTracks) {
+                        if (tr.attribute.rfind("fill-g", 0) == 0) continue;
+                        emitTr(tr);
+                    }
                     return s;
                 };
                 auto emitPath = [&](size_t ii, const char* ind2) {
@@ -11008,6 +11123,9 @@ void editorSaveToPathAsync(const std::string& path,
                                               hist,          // (#3036) 历史条目携带
                                               hasSec ? &secSnap : nullptr,   // (#3038) 加密策略
                                               keyPath);                      // (#3038) 槽密钥会话
+            // (#3058) 与后台.fcc元数据落盘串行(路径写互斥; threadPath工作线程写)
+            std::shared_ptr<std::mutex> fcpWm = fcp::fcpWriteMutexFor(threadPath);
+            std::lock_guard<std::mutex> fcpWl(*fcpWm);
             bool ok = built && writeZipFile(threadPath, entries);
             if (ok) {
                 // (#3038) 保存成功: 磁盘安全头与会话对齐(pending清); 另存为转移密钥
