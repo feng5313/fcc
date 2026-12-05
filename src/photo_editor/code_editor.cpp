@@ -971,8 +971,10 @@ static bool isWordByte(unsigned char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
            c == '_' || c >= 0x80;
 }
+// 大小写不敏感比较(#15478): 两侧都要折叠, 只折叠文本侧会让大写查找串永远匹配不到。
 static bool foldEq(char a, char b) {
     if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+    if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
     return a == b;
 }
 
@@ -1589,6 +1591,11 @@ bool selfTest(std::string& report) {
     check(findMatch(t1, "hello", 0, plain, &len) == 0 && len == 5, "case-insensitive first match");
     check(findMatch(t1, "hello", 1, caseSens, &len) == 12 && len == 5, "case-sensitive match at tail");
     check(findMatch(t1, "xyz", 0, plain, &len) == -1, "miss returns -1");
+    // #15478: 折叠必须两侧对称 — 大写/混合大小写查找串也要命中
+    check(findMatch(t1, "HELLO", 0, plain, &len) == 0 && len == 5, "uppercase needle case-insensitive");
+    check(findMatch(t1, "HeLlO", 1, plain, &len) == 12 && len == 5, "mixed-case needle case-insensitive");
+    check(findMatch(t1, "WORLD", 0, plain, &len) == 6 && len == 5, "uppercase needle mid-text");
+    check(findMatch(t1, "HELLO", 0, caseSens, &len) == -1, "case-sensitive uppercase misses lowercase");
 
     std::string t2 = "cat catalog";
     check(findMatch(t2, "cat", 0, plain, &len) == 0, "substring hit without word opt");
