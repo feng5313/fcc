@@ -75,7 +75,8 @@ struct LayerPanelDbg {
     bool  dragMode=false, armed=false, userSized=false;
     bool  pgDrag=false;                // (#15099-3) 整页拖动中
     int   slot=-1, to=-1, dragFrom=-1;
-    int   page=-1;                     // (#15099-2) 显式目标页(页行折算)
+    int   page=-1;                     // (#15099-2/#15442 S6) 显式目标组键(页id/帧号, 组行或邻层折算)
+    bool  grpFrame=false;              // (#15442 S6) 目标组键=帧号(提交端改写frame, 否则改写page)
     int   dragPg=-1, pgB=-2;           // (#15099-3) 被拖页 / 目标边界(插到该栈索引前, -1=底, -2=无)
     int   followCnt=0;              // 跟手滚动分支执行次数(诊断)
     float lastTarget=-1.f;          // 最近一次滚动目标值(诊断)

@@ -513,6 +513,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         {"dragMode", lp.dragMode}, {"armed", lp.armed},
                         {"pgDrag", lp.pgDrag}, {"dragPg", lp.dragPg},
                         {"page", lp.page}, {"pgB", lp.pgB},
+                        {"grpFrame", lp.grpFrame},
                         {"rowKind", lp.rowKind}, {"rowRef", lp.rowRef},
                         {"rowTop", lp.rowTop}, {"rowBot", lp.rowBot},
                         {"rowLeft", lp.rowLeft}, {"rowBtn", lp.rowBtn},

@@ -8292,7 +8292,9 @@ static std::vector<int>   s_ldRef;
 static int   s_ldSlot=-1;             // 目标槽 = 指示线上方的行数(0=首前,n=尾后)
 static float s_ldLineY=-1e9f;         // 指示线屏幕Y
 static int   s_ldTo=-1;               // 槽位折算的 moveLayer 目标栈索引(-1=不动)
-static int   s_ldPage=-1;             // (#15099-2) 显式目标页 id(页行折算, -1=按邻层推导)
+static int   s_ldPage=-1;             // (#15099-2/#15442 S6) 显式目标组键: 页工程=页id /
+                                       // 动画模式=帧号(组行/邻层折算, -1=保持被拖层归宿)
+static bool  s_ldGrpFrame=false;      // (#15442 S6) 目标组键=帧号(提交端改写frame字段)
 static int   s_ldPgB=-1;              // (#15099-3) 页拖动目标边界(插入到该栈索引前, -1=末尾, -2=无)
 // (#15094-6) 失焦自动居中首个选中图层: 待居中目标(栈索引, -1=无)
 static int   s_centerSelIdx=-1;
@@ -8328,7 +8330,7 @@ static void lstResetGesture(){
     s_lstRowArmed=false;
     s_lstFlingVel=0.f;
     s_lstEdgeScroll=false;
-    s_ldSlot=-1; s_ldLineY=-1e9f; s_ldTo=-1; s_ldPage=-1; s_ldPgB=-2;
+    s_ldSlot=-1; s_ldLineY=-1e9f; s_ldTo=-1; s_ldPage=-1; s_ldGrpFrame=false; s_ldPgB=-2;
 }
 
 // (#15140) 列表手势活跃导出(editorFrameNeeded 用): 按压/惯性滚动/拖动进行中
@@ -8382,66 +8384,83 @@ static int ldBoundaryBelowErased(const EditorContext&ctx,int fromRow,int from){
     if(b<0)return (int)ctx.layers.size()-1;   // 末尾: erase 后仍为最高索引
     return std::max(b-(from<b?1:0),0);
 }
-// (#15099-2) 统一行槽位(指示线上方的行数) → moveLayer 目标栈索引 to + 显式目标页。
-// 统一行=图层行(kind0,ref=栈索引)+页行(kind1,ref=页id)显示序混排(顶→底):
-//  - 线上方邻行=图层行U → 被拖层落U之下, 目标页=U页(页组工程; 普通工程-1)。
-//  - 线上方邻行=页行P(线在P行下沿): P展开→入P作顶层内部层(to=P顶+1);
-//    P折叠/无层→边界(P页组之下), 均显式入P(#15099: 拖到页面内部/页面之间)。
-//  - 首前(线在首行上方): 首行=页行→入该页顶; 首行=图层行→升到顶(旧公式)。
+// (#15099-2/#15442 S6) 层的组键(栈索引→grpKeyOf, 越界/空=-1): 槽位折算的
+// 邻层目标口径 — 页工程=页id, 动画模式=帧号, 与组行 ref 同一取值域。
+static int ldLayerGrpOf(const EditorContext&ctx,int idx){
+    if(idx<0||idx>=(int)ctx.layers.size())return -1;
+    Layer*l=ctx.layers[idx].get();
+    return l?grpKeyOf(ctx,*l):-1;
+}
+// (#15442 S6) 帧起始时刻(各帧时长前缀和): S2帧时钟=显示帧唯一来源
+// (editorSvgAnimTick把svgAnimTime映射成animFrameCur, 暂停态也映射), 帧行
+// 点击/入组切显示帧必须seek时钟到目标帧起始, 否则被tick映射回旧时钟帧。
+static double ldFrameStartTime(const EditorContext&ctx,int frame){
+    if(frame<=0)return 0;
+    std::vector<float>dur=ctx.animFrameDurations();
+    double acc=0;
+    for(int i=0;i<frame&&i<(int)dur.size();i++)acc+=dur[i];
+    return acc;
+}
+// (#15099-2/#15442 S6) 统一行槽位(指示线上方的行数) → moveLayer 目标栈索引 to +
+// 显式目标组键 outGrp(页工程=页id / 动画模式=帧号; -1=保持被拖层归宿)。
+// 统一行=图层行(kind0,ref=栈索引)+组行(页1/帧2,ref=组id)显示序混排(顶→底):
+//  - 线上方邻行=图层行U → 被拖层落U之下, 目标组键=U组键(落点邻域; U公共层=-1保持)。
+//  - 线上方邻行=组行P(线在P行下沿): P展开→入P作顶层内部层(to=P顶+1);
+//    P折叠/无层→边界(该组段之下), 均显式入P(#15099: 拖到页面内部/页面之间;
+//    #15442: 帧行同口径=拖入帧组, 归宿改写目标=帧号)。
+//  - 首前(线在首行上方): 首行=组行(页/帧)→入该组顶; 首行=图层行→升到顶(旧公式)。
 // erase(from) 先执行 → 参照索引按 from 相对位置前移1。
-static int ldSlotToTarget(const EditorContext&ctx,int slot,int from,int&outPage){
-    outPage=-1;
+// outIsFrame: 目标组键为帧号(帧行折算/动画模式邻层) → 提交端改写 frame 字段。
+static int ldSlotToTarget(const EditorContext&ctx,int slot,int from,int&outGrp,bool&outIsFrame){
+    outGrp=-1;
+    outIsFrame=false;
     const int n=(int)ctx.layers.size();
     const int m=(int)s_ldKind.size();
     if(m==0||from<0||from>=n)return -1;
     slot=std::clamp(slot,0,m);
-    const bool paged=ctx.hasPageStructure();
     const int above=(slot>0)?slot-1:-1;
     if(above<0){                                   // 首前
-        if(s_ldKind[0]==1&&paged){
+        if(s_ldKind[0]==1||s_ldKind[0]==2){        // 首行=组行(页/帧) → 入该组顶
             const int P=s_ldRef[0];
             const int top=ldPageIdxOf(ctx,P,true);
-            outPage=P;
+            outGrp=P;
+            outIsFrame=(s_ldKind[0]==2);
             if(top<0)return ldBoundaryBelowErased(ctx,0,from);
             return std::min(top+1-(from<=top?1:0),n-1);
         }
         const int u=s_ldRef[0];
         if(u==from)return -1;
         int to=u+1; if(from<u)to--;
-        if(paged)outPage=ldLayerPageOf(ctx,u);
+        outGrp=ldLayerGrpOf(ctx,u);
+        outIsFrame=ctx.animMode;
         return (to<0||to>=n)?-1:to;
     }
     if(s_ldKind[above]==0){                        // 线上方=图层行U → 落U之下
         const int u=s_ldRef[above];
         if(u==from)return -1;                      // 线紧贴自身 → no-op
         const int to=u-(from<u?1:0);
-        if(paged)outPage=ldLayerPageOf(ctx,u);
+        outGrp=ldLayerGrpOf(ctx,u);
+        outIsFrame=ctx.animMode;
         return (to<0||to>=n)?-1:to;
     }
-    // 线上方=页行P: 线在P行下沿=P组顶 → 入P作顶层内部层(展开/折叠同口径, 与指示线
+    // 线上方=组行P: 线在P行下沿=P组顶 → 入P作顶层内部层(展开/折叠同口径, 与指示线
     // 位置一致; #15109 折叠分支原先插到组底且差1, 落点与线不符)
     const int P=s_ldRef[above];
     const int top=ldPageIdxOf(ctx,P,true);
-    outPage=paged?P:-1;
-    if(top<0)                                        // 无层页: 该页组的插入点(下方首个有层组之前)
+    outGrp=P;
+    outIsFrame=(s_ldKind[above]==2);
+    if(top<0)                                        // 无层组: 该组的插入点(下方首个有层组之前)
         return ldBoundaryBelowErased(ctx,above,from);
     return std::min(top+1-(from<=top?1:0),n-1);
 }
 
-// (#15099-3/#2974风主令) 整组块移动(页/帧共用): 组段[lo..hi]平移到边界b(原始栈坐标,
-// 插到该索引前; -1=列表底)。活动层/多选随段重映射; renumber按模式连续化(页id改名/帧号)。
-static bool ldMoveGroupSegment(EditorContext&ctx,int page,int b){
-    std::vector<int> idxs;
-    for(int i=0;i<(int)ctx.layers.size();i++){
-        Layer*l=ctx.layers[i].get();
-        if(!l)continue;
-        if(grpKeyOf(ctx,*l)!=page)continue;
-        idxs.push_back(i);
-    }
-    if(idxs.empty())return false;
-    const int lo=idxs.front(),hi=idxs.back();
-    if(hi-lo+1!=(int)idxs.size())return false;     // 组段不连续: 放弃(与 movePage 同口径)
-    const int n=(int)ctx.layers.size(),len=hi-lo+1;
+// (#15442 S6) 通用连续段块移动: 段[lo..hi]平移到边界b(原始栈坐标, 插到该索引前;
+// -1=末尾)。活动层/多选随段重映射。no-op(边界落在段自身跨距内)/越界 → false。
+// (自组段块移动提取: 组段与多选段共用同一平移+重映射核心)
+static bool ldMoveSegment(EditorContext&ctx,int lo,int hi,int b){
+    const int n=(int)ctx.layers.size();
+    if(lo<0||hi<lo||hi>=n)return false;
+    const int len=hi-lo+1;
     if(b>=lo&&b<=hi+1)return false;                // 自身边界/段内 → no-op
     const int pos=(b<0)?(n-len):(b>hi?b-len:b);    // 段最终起始索引
     if(pos<0||pos>n-len)return false;
@@ -8466,6 +8485,23 @@ static bool ldMoveGroupSegment(EditorContext&ctx,int page,int b){
         ctx.multiSelectIndices=std::move(ns);
     }
     ctx.sanitizeSelection();
+    return true;
+}
+
+// (#15099-3/#2974风主令) 整组块移动(页/帧共用): 组段[lo..hi]平移到边界b(原始栈坐标,
+// 插到该索引前; -1=列表底)。活动层/多选随段重映射; renumber按模式连续化(页id改名/帧号)。
+static bool ldMoveGroupSegment(EditorContext&ctx,int page,int b){
+    std::vector<int> idxs;
+    for(int i=0;i<(int)ctx.layers.size();i++){
+        Layer*l=ctx.layers[i].get();
+        if(!l)continue;
+        if(grpKeyOf(ctx,*l)!=page)continue;
+        idxs.push_back(i);
+    }
+    if(idxs.empty())return false;
+    const int lo=idxs.front(),hi=idxs.back();
+    if(hi-lo+1!=(int)idxs.size())return false;     // 组段不连续: 放弃(与 movePage 同口径)
+    if(!ldMoveSegment(ctx,lo,hi,b))return false;
     if(ctx.animMode)ctx.renumberFrames();   // (#2974) 帧组段序连续化(页/帧同等)
     else ctx.renumberPages();
     ctx.markDirty();
@@ -9294,43 +9330,144 @@ static void renderRightPanel(){
     s_panelDbg.pgDrag=s_lst.pgDrag;      // (#15099-3) 整页拖动
     s_panelDbg.dragPg=s_lst.dragPg;
     // (#15094-4) 图层拖动收尾: 按上一帧算出的目标栈索引移动(锁定层拒绝=toast)
-    // (#15099-2) 拖动落点始终按"真跨页重组"提交(归宿=目标页), 页行折算出的显式
-    // 目标页兜底(单层页/无层页邻居推导不出); moveLayer 内部 renumberPages 连续
+    // (#15099-2) 页工程: 拖动落点始终按"真跨页重组"提交(归宿=目标页), 组行折算的
+    // 显式目标页兜底(单层页/无层页邻居推导不出); moveLayer 内部 renumberPages 连续
     // 化页id+重命名全部图层。
+    // (#15442 S6) 目标组键=帧号(动画模式): 拖入帧组自动改写 frame+isAnimationFrame
+    // (跨组拖动不要求Ctrl), renumberFrames 归一; Ctrl=显式出组(清归宿成公共层)。
+    // 被拖层所在的多选连续段整段一起转移(保序)。
     if(!s_lst.pressed&&s_lst.dragCommit){
         s_lst.dragCommit=false;
-        const int from=s_lst.dragFrom,to=s_ldTo,pgTo=s_ldPage;
-        s_lst.dragFrom=-1; s_ldTo=-1; s_ldPage=-1;
+        const int from=s_lst.dragFrom,to=s_ldTo,grpTo=s_ldPage;
+        const bool grpIsFrame=s_ldGrpFrame;
+        const bool ctrl=ImGui::GetIO().KeyCtrl;
+        s_lst.dragFrom=-1; s_ldTo=-1; s_ldPage=-1; s_ldGrpFrame=false;
         if(from>=0&&from<(int)ctx.layers.size()){
-            const int fromPage=ldLayerPageOf(ctx,from);
-            if(to>=0&&to!=from){
-                if(layerMoveOK(ctx,from,to)){
-                    ctx.moveLayer(from,to,true);
-                    if(pgTo>=0){
-                        Layer*mv=(to>=0&&to<(int)ctx.layers.size())?ctx.layers[to].get():nullptr;
-                        if(mv&&(mv->page>=0?mv->page:ctx.pdfEditPage)!=pgTo){
-                            setLayerPage(ctx,mv,pgTo);
+            // (#15442需求4) 被拖层所在多选连续段: 整段一起转移(保序); 单选=单层
+            int lo=from,hi=from;
+            if(ctx.multiSelectIndices.count(from)){
+                while(lo>0&&ctx.multiSelectIndices.count(lo-1))lo--;
+                while(hi+1<(int)ctx.layers.size()&&ctx.multiSelectIndices.count(hi+1))hi++;
+            }
+            bool lockOK=true;
+            for(int i=lo;i<=hi;i++)
+                if(!ctx.layers[i]||ctx.layers[i]->locked){lockOK=false;break;}
+            if(!lockOK)g_viewer.showToast(_("该图层无法移动位置"));
+            else if(grpIsFrame){
+                // ── 帧归宿(动画模式): 块移动 + frame改写 + renumberFrames ──
+                std::vector<Layer*> seg;
+                for(int i=lo;i<=hi;i++)seg.push_back(ctx.layers[i].get());
+                Layer* dragPtr=ctx.layers[from].get();
+                bool moved=false,blocked=false;
+                if(to>=0&&to!=from){
+                    if(hi==lo){
+                        // 单层=moveLayer 原链路(栈移动+选择重映射; 页逻辑在动画文档恒跳过)
+                        if(layerMoveOK(ctx,from,to)){
+                            ctx.moveLayer(from,to,true);
+                            moved=true;
+                        } else { g_viewer.showToast(_("该图层无法移动位置")); blocked=true; }
+                    }else{
+                        // 多选段: to=erase(from)后单层插入位 → 原坐标边界, 整段平移
+                        const int n=(int)ctx.layers.size();
+                        const int b=(to>=n-1)?-1:(to+(to>=from?1:0));
+                        moved=ldMoveSegment(ctx,lo,hi,b);
+                        if(moved&&dragPtr)              // 被拖层成为活动层(同 moveLayer)
+                            for(int i=0;i<(int)ctx.layers.size();i++)
+                                if(ctx.layers[i].get()==dragPtr){ctx.activeLayerIdx=i;break;}
+                    }
+                }
+                // 帧归宿改写(段内全体): 入组=frame=grpTo+isAnimationFrame; Ctrl=出组清
+                const int frameBefore=dragPtr?dragPtr->frame:-2;   // 被拖层原帧(判进组)
+                bool any=false;
+                if(!blocked)for(Layer*mv:seg){
+                    if(!mv)continue;
+                    if(ctrl){
+                        if(mv->frame>=0){mv->frame=-1;mv->isAnimationFrame=false;any=true;}
+                    }else if(grpTo>=0&&mv->frame!=grpTo){
+                        mv->frame=grpTo;mv->isAnimationFrame=true;any=true;
+                    }
+                }
+                if(moved||any){
+                    ctx.renumberFrames();         // 幂等归一(帧段连续化, 隔断层拆段自愈)
+                    ctx.markDirty();
+                    if(any){                      // 帧归宿变化影响该帧画布合成
+                        ctx.compositeDirty=true;
+                        s_suppressAutoExclusive=true;   // 跨帧组拖动: 抑制自动切显示帧
+                    }
+                    // (#15442需求6) 被拖层进组(帧归宿变为新帧)→画布显示切到该帧:
+                    // renumber后帧号可能重排(原组清空塌缩), 取被拖层最终frame;
+                    // S2帧时钟=显示帧唯一来源 → seek时钟到该帧起始(暂停态tick同样
+                    // 把animFrameCur映射回时钟帧, 仅改独显会被回拉); 出组(frame<0)不切
+                    if(dragPtr&&dragPtr->frame>=0&&dragPtr->frame!=frameBefore){
+                        ctx.svgAnimTime=ldFrameStartTime(ctx,dragPtr->frame);
+                        ctx.setDisplayFrameExclusive(dragPtr->frame);
+                    }
+                    pushHistorySnapshot();
+                    g_viewer.needsUpdate=true;
+                }
+            }else{
+                // ── 页归宿(页工程): 单层=原链路; 多选段=整段块移动+整段页改写 ──
+                const int fromPage=ldLayerPageOf(ctx,from);
+                std::vector<Layer*> seg;
+                for(int i=lo;i<=hi;i++)seg.push_back(ctx.layers[i].get());
+                if(to>=0&&to!=from){
+                    if(hi==lo){
+                        if(layerMoveOK(ctx,from,to)){
+                            ctx.moveLayer(from,to,true);
+                            if(grpTo>=0){
+                                Layer*mv=(to>=0&&to<(int)ctx.layers.size())?ctx.layers[to].get():nullptr;
+                                if(mv&&(mv->page>=0?mv->page:ctx.pdfEditPage)!=grpTo){
+                                    setLayerPage(ctx,mv,grpTo);
+                                    ctx.renumberPages();
+                                }
+                            }
+                            // (#15106-4) 跨页拖动: 抑制随后的切页独显 — 原页层保持可见/展开
+                            if(ldLayerPageOf(ctx,to)!=fromPage)s_suppressAutoExclusive=true;
+                            pushHistorySnapshot();
+                            g_viewer.needsUpdate=true;
+                        } else g_viewer.showToast(_("该图层无法移动位置"));
+                    }else{
+                        // (#15442需求4) 多选连续段: 整段块移动+整段页归宿改写(保序)
+                        const int n=(int)ctx.layers.size();
+                        const int b=(to>=n-1)?-1:(to+(to>=from?1:0));
+                        const bool moved=ldMoveSegment(ctx,lo,hi,b);
+                        bool pgChg=false;
+                        if(grpTo>=0){
+                            for(Layer*mv:seg){
+                                if(mv&&(mv->page>=0?mv->page:ctx.pdfEditPage)!=grpTo){
+                                    setLayerPage(ctx,mv,grpTo);
+                                    pgChg=true;
+                                }
+                            }
                             ctx.renumberPages();
                         }
+                        if(moved||pgChg){
+                            ctx.markDirty();
+                            ctx.compositeDirty=true;
+                            if(pgChg)s_suppressAutoExclusive=true;
+                            pushHistorySnapshot();
+                            g_viewer.needsUpdate=true;
+                        }
                     }
-                    // (#15106-4) 跨页拖动: 抑制随后的切页独显 — 原页层保持可见/展开
-                    if(ldLayerPageOf(ctx,to)!=fromPage)s_suppressAutoExclusive=true;
-                    pushHistorySnapshot();
-                    g_viewer.needsUpdate=true;
-                } else g_viewer.showToast(_("该图层无法移动位置"));
-            } else if(pgTo>=0&&pgTo!=fromPage){
-                // (#15109) 落点=自身索引(拖入相邻空页/组边缘时边界折算重合): 栈位置不动
-                // 但页归属必须提交, 否则拖入其他页毫无反应
-                Layer*mv=ctx.layers[from].get();
-                if(mv&&!mv->locked){
-                    setLayerPage(ctx,mv,pgTo);
-                    ctx.renumberPages();
-                    ctx.markDirty();
-                    ctx.compositeDirty=true;
-                    s_suppressAutoExclusive=true;
-                    pushHistorySnapshot();
-                    g_viewer.needsUpdate=true;
-                } else if(mv) g_viewer.showToast(_("该图层无法移动位置"));
+                } else if(grpTo>=0&&grpTo!=fromPage){
+                    // (#15109) 落点=自身索引(拖入相邻空页/组边缘时边界折算重合): 栈位置不动
+                    // 但页归属必须提交, 否则拖入其他页毫无反应
+                    bool pgChg=false;
+                    for(Layer*mv:seg){
+                        if(mv&&(mv->page>=0?mv->page:ctx.pdfEditPage)!=grpTo){
+                            setLayerPage(ctx,mv,grpTo);
+                            pgChg=true;
+                        }
+                    }
+                    if(pgChg){
+                        ctx.renumberPages();
+                        ctx.markDirty();
+                        ctx.compositeDirty=true;
+                        s_suppressAutoExclusive=true;
+                        pushHistorySnapshot();
+                        g_viewer.needsUpdate=true;
+                    }
+                }
             }
         }
     }
@@ -9513,6 +9650,15 @@ static void renderRightPanel(){
                         editorRequestPageLayers(ctx,p);
                         ctx.pendingSelectPages[p]=false;   // 全选该页(exclusive/toggle收割)
                         if(!s_lst.clickCtrl&&!s_lst.clickShift)ctx.pendingSelectExclusive=true;
+                    }
+                    // (#15442 S6) 帧行点击=显式切显示帧: 跨组拖动后的suppress残留使
+                    // 派生链漏切(newCur==s_lastAutoPage, 目标帧行首次点击无反应),
+                    // 直接独显目标帧(帧组层恒在, 无页工程懒加载时序);
+                    // S2帧时钟=显示帧唯一来源 → 必须seek时钟到目标帧起始,
+                    // 否则editorSvgAnimTick把显示帧映射回时钟帧(回拉, 暂停态同样)
+                    if(ctx.animMode){
+                        ctx.svgAnimTime=ldFrameStartTime(ctx,p);
+                        ctx.setDisplayFrameExclusive(p);
                     }
                 }
                 // active=最后目标组顶层(栈内最大索引; currentEditPage/currentEditFrame
@@ -10335,7 +10481,7 @@ static void renderRightPanel(){
             // (#15099-3/#15099-2/#2974) 整组拖动(页/帧共用): 有效边界=组行顶边(其组上方)
             // +列表末行底边, 就近吸附。自身边界(no-op位置)同样画线 — 上/下方临近
             // 恒有线(释放时 ldMoveGroupSegment 判定 no-op 不动作), 视觉连续。
-            s_ldTo=-1; s_ldPage=-1; s_ldPgB=-2;
+            s_ldTo=-1; s_ldPage=-1; s_ldGrpFrame=false; s_ldPgB=-2;
             const int page=s_lst.dragPg;
             int lo=1<<30,hi=-(1<<30);
             if(page>=0){
@@ -10363,14 +10509,15 @@ static void renderRightPanel(){
                 if(d<best){best=d;s_ldLineY=s_ldBot[n-1];s_ldPgB=-1;}
             }
         } else {
-            // (#15099-2) 统一行槽位 → 目标栈索引+显式目标页(页行折算)
+            // (#15099-2/#15442 S6) 统一行槽位 → 目标栈索引+显式目标组键(组行/邻层折算)
             s_ldPgB=-2;
-            s_ldTo=ldSlotToTarget(ctx,slot,s_lst.dragFrom,s_ldPage);
+            s_ldTo=ldSlotToTarget(ctx,slot,s_lst.dragFrom,s_ldPage,s_ldGrpFrame);
             if(s_lst.dragFrom<0)s_ldTo=-1;
-            if(s_ldTo<0)s_ldPage=-1;
+            if(s_ldTo<0){s_ldPage=-1;s_ldGrpFrame=false;}
         }
         s_panelDbg.slot=s_ldSlot; s_panelDbg.to=s_ldTo;
         s_panelDbg.page=s_ldPage; s_panelDbg.pgB=s_ldPgB;
+        s_panelDbg.grpFrame=s_ldGrpFrame;
         lineY=s_ldLineY;
         if(s_lst.pgDrag&&s_ldPgB==-2){  // 页拖动无有效边界(悬停自身组) → 不画线
         } else {
@@ -10383,9 +10530,9 @@ static void renderRightPanel(){
         dl->AddTriangleFilled({x0,lineY-tri},{x0,lineY+tri},{x0+tri*2,lineY},kDropIndCol);
         dl->AddTriangleFilled({x1,lineY-tri},{x1,lineY+tri},{x1-tri*2,lineY},kDropIndCol);
         }
-    } else if(!s_lst.pressed){ s_ldSlot=-1; s_ldLineY=-1e9f; s_ldTo=-1; s_ldPage=-1; s_ldPgB=-2;
+    } else if(!s_lst.pressed){ s_ldSlot=-1; s_ldLineY=-1e9f; s_ldTo=-1; s_ldPage=-1; s_ldGrpFrame=false; s_ldPgB=-2;
                                s_panelDbg.slot=-1; s_panelDbg.to=-1;
-                               s_panelDbg.page=-1; s_panelDbg.pgB=-2; }
+                               s_panelDbg.page=-1; s_panelDbg.pgB=-2; s_panelDbg.grpFrame=false; }
     // (#15094) 自动化快照: 列表可视高度与滚动位置(供验收断言居中/手势滚动)
     s_panelDbg.listH=lw->Size.y;
     s_panelDbg.listTop=lw->Pos.y;
