@@ -92,8 +92,23 @@ struct AnimSetPanelDbg {
     float playX=0,playY=0;               // 播放/暂停按钮中心
     float clockX=0,clockY=0,clockW=0;    // 时间slider rect(中心+宽)
     int   selFrames=0;                   // 已选帧图层数(0=未选中帧图层)
+    // (#3070 F7) 缓动预设按钮行(uisl::buttonRow 首个改造点)最末按钮中心/宽:
+    // 自动化点击后核对 frameSpline 被套用 → 证明统一按钮行的索引分发/i18n 生效
+    bool  presetRow=false;
+    float presetX=0,presetY=0,presetW=0;
 };
 AnimSetPanelDbg getAnimSetPanelDbg();
+
+// (#3070 F7) 工具面板宽度自动化快照(验收用): 面板当前宽 / 本帧显式宽度下限 pw /
+// 上帧内容理想宽高 / 用户拖宽记忆 / 竖向滚动条态。RPC editor.info.toolPanel 暴露,
+// 自动化断言"连续 N 帧 w 不单调增长"(宽度自引用反馈环违例 FAIL)。
+struct ToolPanelDbg {
+    float w=0,pw=0;                       // 面板宽 / pw 下限(单向控制值)
+    float contentIdealW=0,contentIdealH=0;// 上帧内容理想宽高(高度单向来源, 宽度不采用)
+    bool  userSized=false;                // 用户拖宽记忆生效(#15094-2 惯例)
+    bool  scrollY=false;                  // 竖向滚动条(吃掉内容宽, pw 需预留其宽)
+};
+ToolPanelDbg getToolPanelDbg();
 
 // 退出保存确认对话框标志 (settings_ui.cpp也需要访问)
 extern bool s_showSaveDialog;

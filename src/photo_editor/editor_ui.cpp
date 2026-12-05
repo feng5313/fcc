@@ -5681,13 +5681,12 @@ static void renderInlinePanels(){
         // ── 画布旋转/翻转 (#2957 #15067/#15125): 只写文档标记, 像素/矢量不变换,
         // 渲染时 GPU 旋转/翻转。与快捷键同一入口(R / Shift+H) — 旧烘焙版在数据
         // 空间镜像, 画布已旋转90°/270°时显示表现为上下镜像(=垂直翻转)故弃用 ──
-        float rfW=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*0.5f;
-        if(ImGui::Button(_("旋转90度"),ImVec2(rfW,0))){
-            editor::editorCanvasRotateCW();
-        }
-        ImGui::SameLine();
-        if(ImGui::Button(_("水平翻转##EdFlipCanvas"),ImVec2(rfW,0))){
-            editor::editorCanvasFlipH();   // 当前显示画面左右镜像(共轭折算)
+        // (#3070 F7) 统一按钮行(等宽+自动预留n个间距+i18n, 替代裸 avail+SameLine)
+        const char* const rfLabels[]{"旋转90度","水平翻转##EdFlipCanvas"};
+        switch(uisl::buttonRow(rfLabels,2)){
+            case 0: editor::editorCanvasRotateCW(); break;
+            case 1: editor::editorCanvasFlipH(); break;  // 当前显示画面左右镜像(共轭折算)
+            default: break;
         }
     }
     // ── 元数据类别(文件级) — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
@@ -6151,24 +6150,28 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     // 导入文件: 扩展名自动识别音频(audio)/其他(binary), 名称=文件名
     ImGui::BeginDisabled(editorReadOnlyActive());   // (#3038) 只读模式: 元数据条目不可增删改
     {
-        float btnW2 = (ImGui::GetContentRegionAvail().x - 4) * 0.5f;
-        if(ImGui::Button(_("添加文本"), ImVec2(btnW2, 0))){
-            fcp::FcpMetadataItem it;
-            char autoName[64];
-            // (#2924风主令) 自动名"文本NN"两位补零(与图层"图层01"命名同风格, 列表排序友好)
-            snprintf(autoName, sizeof(autoName), "%s%02d", _("文本"), ui.nextAutoName++);
-            it.name = autoName;
-            it.type = "text";
-            // 名称自动复制到文本内容(随后可直接编辑)
-            it.data.assign(it.name.begin(), it.name.end());
-            items.push_back(std::move(it));
-            ui.textOpen = true;   // 展开文本类别
-            ctx.metadataDirty = true;
-        }
-        ImGui::SameLine(0, 4);
-        if(ImGui::Button(_("导入文件"), ImVec2(btnW2, 0))){
-            // ownerLayer非空→导入到帧级; 完成时drain展开文件类别
-            browseAndImportMetadataFile(ctx, "", ownerLayer);
+        // (#3070 F7) 统一按钮行(等宽+自动预留n个间距+i18n, 替代裸 avail+SameLine(0,4))
+        const char* const addLabels[]{"添加文本","导入文件"};
+        switch(uisl::buttonRow(addLabels,2)){
+            case 0: {
+                fcp::FcpMetadataItem it;
+                char autoName[64];
+                // (#2924风主令) 自动名"文本NN"两位补零(与图层"图层01"命名同风格, 列表排序友好)
+                snprintf(autoName, sizeof(autoName), "%s%02d", _("文本"), ui.nextAutoName++);
+                it.name = autoName;
+                it.type = "text";
+                // 名称自动复制到文本内容(随后可直接编辑)
+                it.data.assign(it.name.begin(), it.name.end());
+                items.push_back(std::move(it));
+                ui.textOpen = true;   // 展开文本类别
+                ctx.metadataDirty = true;
+                break;
+            }
+            case 1:
+                // ownerLayer非空→导入到帧级; 完成时drain展开文件类别
+                browseAndImportMetadataFile(ctx, "", ownerLayer);
+                break;
+            default: break;
         }
     }
     ImGui::EndDisabled();
@@ -6678,29 +6681,21 @@ static void renderAnimVecParams(EditorContext& ctx, Layer& l) {
     }
 }
 
+// (#3070 F7) 工具面板宽度自动化快照(结构见 editor_ui.h): 每帧重填, RPC
+// editor.info.toolPanel 暴露 → 自动化断言"连续N帧宽度不单调增长"(违例 FAIL)。
+static ToolPanelDbg s_toolPanelDbg;
+ToolPanelDbg getToolPanelDbg(){ return s_toolPanelDbg; }
+// 用户拖宽记忆(#15094-2 图层面板同惯例: 会话期保持, 不落盘)
+static bool  s_leftUserSized=false;
+static float s_leftUserW=0.f;
+// 高度控制器状态: 上一帧给出的面板高(死区比较基准, 见 renderLeftPanel ph 计算)
+static float s_leftPanelH=0.f;
+
 static void renderLeftPanel(){
     auto&ctx=editorCtx();
     s_animSetDbg = AnimSetPanelDbg{};   // (#3053 S2) 每帧重置(未渲染=零值)
-    float pw=uiPx(300); // 宽度自适应字号: 基准300px × uiPanelScale (字体放大等比放大防裁切)
-    // 工具面板: 固定宽度(自适应字号), 高度自适应内容, 有标题栏可拖动
-    // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603)
-    psnap::frame(s_leftPanel.snap, {/*snapX*/ s_leftPanel.isLeftSide?2:1, /*snapY*/ 3,
-                                    /*freeX*/ -1e9f, /*freeY*/ -1e9f,
-                                    /*estW*/ pw, /*estH*/ uiPx(400.0f),
-                                    /*name*/ "editor_left"});
-    ImGui::SetNextWindowSize(ImVec2(pw,uiPx(400)),ImGuiCond_FirstUseEver);
-    // 宽度下限pw, 上限屏宽: AlwaysAutoResize使按钮/长文字行纳入宽度计算(语言切换不截断)
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(g_viewer.screenW,g_viewer.screenH));
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
-    char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
-    if(!ImGui::Begin(title,nullptr,wf)){finishPanelSnap(s_leftPanel);ImGui::End();return;}
-    finishPanelSnap(s_leftPanel);
-
-    // 前景/背景色 + 画笔/橡皮/渐变参数持久化 (#14297/#14298): 首帧读回应用,
-    // 之后快照比对防抖落盘
-    editorToolPrefsTick(ctx);
-
     // 计算统一label宽度: 取所有滑动条label的最大宽度, 保证滑动条等长对齐
+    // (#3070 F7) 移到 pw 之前: uisl 行的内在需求宽要用统一标签列宽(见下方 needUisl)
     {
         const char* labels[]={
             _("大小"),_("硬度"),_("透明度"),_("容差"),_("羽化"),_("缩放步进"),
@@ -6716,6 +6711,76 @@ static void renderLeftPanel(){
         for(const char* l:labels){float w=ImGui::CalcTextSize(l).x;if(w>maxW)maxW=w;}
         s_sliderLabelW=maxW+ImGui::GetStyle().ItemSpacing.x+8.f;
     }
+
+    // ── (#3070 F7) 显式单向宽度(反馈环根治核心; 通用模式说明见 panel_snap.h) ──────
+    // pw = max(基准, uisl 行需求, 各行登记的内在需求 prev) —— 各项都由文字/图标实测
+    // 得出, 与"面板当前宽"无关 → 不存在自引用; 超出 pw 的行按 imgui 口径裁断(旧版
+    // AlwaysAutoResize 会把超宽行折算成面板宽度, ε 误差逐帧累加成"疯长")。
+    char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
+    const ImGuiStyle& sty=ImGui::GetStyle();
+    float pw=uiPx(300); // 宽度自适应字号: 基准300px × uiPanelScale (字体放大等比放大防裁切)
+    // uisl 行(滑条/下拉)需求: < > 两个微调按钮(ui_slider.cpp: GetFrameHeight()*0.7)
+    // + 滑条最小宽(sliderWidth 下限 40, 按字号等比) + 2×间距 + 统一标签列宽(#2947 口径)
+    float needUisl=2.f*(ImGui::GetFrameHeight()*0.7f)+uiPx(40.f)
+                   +2.f*sty.ItemSpacing.x+s_sliderLabelW+sty.WindowPadding.x*2.f;
+    // 按钮行/自然宽链登记的内在需求(uisl::buttonRow → psnap::noteDemand, 取上帧值;
+    // 需求只由文字实测得出 → 单帧收敛, 不会逐帧累加)
+    pw=std::max(pw,std::max(needUisl,psnap::demandPrev(title)));
+    // 不随竖向滚动条加宽: 加了会让 avail/网格方块高与滚动条互为因果(实测 h 1024↔1037
+    // 抖动)。行都是 avail 填充口径, 少一条滚动条宽不会裁断内容(buttonRow 还有理想宽钳位)
+    // 上限: 再长的译文也不许吃掉大半屏(超出部分裁断, #15200"不再无限撑宽"同口径)
+    pw=std::min(pw,std::max(uiPx(300),g_viewer.screenW*0.5f));
+
+    // 高度: 内容理想高(上帧实测)+装饰, 钳到屏内。imgui 的 AlwaysAutoResize 无法只
+    // 放开一个轴 —— 该标志使 UpdateWindowManualResize 直接 return, 面板不可拖拽改
+    // 宽(#15094-2 图层面板同因同解), 故弃用并显式给尺寸 + 约束里钉死 Y、放开 X。
+    const float titleBarH=ImGui::GetFontSize()+sty.FramePadding.y*2.f;
+    const float minH=std::max(uiPx(80.f),ImGui::GetFontSize()*4.f);
+    const float maxH=std::max(minH,(float)g_viewer.screenH);
+    // 高度控制器(余量+死区): 面板内方形网格(色板/笔刷格)尺寸随 avail 变, 竖向滚动条一出现
+    // 就把内容理想高压低一条滚动条宽 → "高=内容高"落在二态边界上(实测 h 1013↔1038 逐帧抖)。
+    // ①目标高留一条滚动条余量 → 稳态是"无滚动条、avail 恒定、测量自洽";
+    // ②一个滚动条幅度内的摆动不改高(死区) → 消除边界二态来回跳;
+    // ③超出余量才真变高 → 内容增减仍能正常跟随(单帧生效, 单调收敛)。
+    const float sbSlack=sty.ScrollbarSize;
+    float ph=s_leftPanelH>0.f?s_leftPanelH:uiPx(400.0f);   // 首帧沿用旧预估高, 下帧按实测收敛
+    if(s_toolPanelDbg.contentIdealH>0.f){
+        float target=std::min(maxH,s_toolPanelDbg.contentIdealH+sty.WindowPadding.y*2.f
+                               +titleBarH+sbSlack);
+        if(std::fabs(target-ph)>sbSlack)ph=target;   // 死区: ≤一条滚动条宽的摆动保持原高
+        ph=std::clamp(ph,minH,maxH);
+    }
+    // 上一帧用户正在拖拽 resize → psnap 让位原生 resize(#2651), 本帧不得强设尺寸
+    const bool resizingPrev=s_leftPanel.snap.resizingLast;
+    // 用户拖宽(会话期保持, #15094-2 惯例); pw 是硬下限(写在约束 min 里, 拖不穿)
+    const float maxW=std::max(pw,(float)g_viewer.screenW);
+    const float winW=s_leftUserSized?std::clamp(s_leftUserW,pw,maxW):pw;
+    // 吸附/跟随/拖拽磁吸: 统一管理器 psnap (#2603)
+    psnap::frame(s_leftPanel.snap, {/*snapX*/ s_leftPanel.isLeftSide?2:1, /*snapY*/ 3,
+                                    /*freeX*/ -1e9f, /*freeY*/ -1e9f,
+                                    /*estW*/ winW, /*estH*/ ph,
+                                    /*name*/ "editor_left"});
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,ph),ImVec2(maxW,ph));
+    if(!resizingPrev)ImGui::SetNextWindowSize(ImVec2(winW,ph),ImGuiCond_Always);
+    // 工具面板: 宽度=pw(显式, 可拖但不得窄于 pw), 高度=内容自适应, 有标题栏可拖动
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings;
+    if(!ImGui::Begin(title,nullptr,wf)){finishPanelSnap(s_leftPanel);ImGui::End();return;}
+    finishPanelSnap(s_leftPanel);
+    {   // (#3070 F7) 拖宽采集 + 宽度快照(RPC 检测"是否单调增长")。拖拽按住期间逐帧记录:
+        // userResizingWindow 释放当帧即复位, "上一帧在拖"收尾判定抓不到(#2651)
+        ImGuiWindow* lw=ImGui::GetCurrentWindowRead();
+        if(psnap::userResizingWindow(lw)){
+            s_leftUserSized=true;
+            s_leftUserW=lw->Size.x;
+        }
+        s_toolPanelDbg.w=lw->Size.x;
+        s_toolPanelDbg.pw=pw;
+        s_toolPanelDbg.userSized=s_leftUserSized;
+    }
+
+    // 前景/背景色 + 画笔/橡皮/渐变参数持久化 (#14297/#14298): 首帧读回应用,
+    // 之后快照比对防抖落盘
+    editorToolPrefsTick(ctx);
 
     // 工具栏: 1行9个按钮, 自适应宽度
     ImGui::Separator();
@@ -6735,6 +6800,9 @@ static void renderLeftPanel(){
         };
         int nTools=sizeof(row)/sizeof(row[0]);
         float spacing=1.f;
+        // (#3070 F7) 内在需求宽: n×按钮下限24 + (n-1)×间隙 + 面板左右内边距 —— btnSz
+        // 有下限钳位, avail 不足时按钮会被裁(#13502"余量必须>0"), 故进 pw 下限
+        psnap::noteDemand(nTools*24.f+(nTools-1)*spacing+ImGui::GetStyle().WindowPadding.x*2.f);
         float availW=ImGui::GetContentRegionAvail().x;
         float btnSz=std::floor((availW-(nTools-1)*spacing)/nTools);
         btnSz=std::clamp(btnSz,24.f,40.f);
@@ -6794,6 +6862,10 @@ static void renderLeftPanel(){
         float browseW = ImGui::CalcTextSize(_("浏览")).x + fp*2;
         float saveIconW = ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y; // 高度满格(含padding)
         float gap=4.f;
+        // (#3070 F7) 内在需求宽: 浏览按钮 + 存盘图标按钮 + 2×间隙 + 输入框最小宽
+        // (inputW 有 40 下限 → avail 再窄也会溢出, 必须进 pw 下限而非撑宽面板)
+        psnap::noteDemand(browseW+saveIconW+gap*2+uiPx(40.f)
+                    +ImGui::GetStyle().WindowPadding.x*2.f);
         float availW=ImGui::GetContentRegionAvail().x;
         float inputW=availW - browseW - saveIconW - gap*2;
         inputW=std::max(inputW,40.f);
@@ -6911,6 +6983,14 @@ static void renderLeftPanel(){
     // 像素放大=取色器同款鼠标右下5x5放大窗口(全局); 取色模式自动勾选
     // (含右键临时取色—currentTool被临时映射, 行为与取色器原生放大镜一致)
     {
+        // (#3070 F7) 同行两勾选框内在需求: 2×(方框+内间距+文字) + 行间距(长译文不裁)
+        {
+            const float cbx=ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x;
+            psnap::noteDemand(cbx*2.f+ImGui::CalcTextSize(_("十字光标")).x
+                        +ImGui::CalcTextSize(_("像素放大")).x
+                        +ImGui::GetStyle().ItemSpacing.x
+                        +ImGui::GetStyle().WindowPadding.x*2.f);
+        }
         if(ctx.currentTool==Tool::Eyedropper&&!ctx.cursor.pixelZoom)
             ctx.cursor.pixelZoom=true;   // (#2963) 取色模式自动勾选
         if(ImGui::Checkbox(_("十字光标"),&ctx.cursor.crossCursor))
@@ -7559,6 +7639,15 @@ static void renderLeftPanel(){
                                              ImGuiInputTextFlags_Password);
                     if (ImGui::IsItemHovered()) uiTip("%s",_("两次输入须一致"));
                 }
+                // (#3070 F7) 按钮链(加密选中 | 移除图层加密 / 解锁选中)自然宽+SameLine:
+                // 内在需求=各按钮理想宽+间距(取同时同屏最多的组合) → 进 pw 下限不撑宽
+                {
+                    const char* const cry[]={_("加密选中"),_("移除图层加密"),_("解锁选中")};
+                    float need=0.f;
+                    for(const char* c:cry)need+=uisl::btnIdealW(c);
+                    psnap::noteDemand(need+2.f*ImGui::GetStyle().ItemSpacing.x
+                                +ImGui::GetStyle().WindowPadding.x*2.f);
+                }
                 ImGui::BeginDisabled(fpath.empty());
                 ImGui::BeginDisabled(editorReadOnlyActive());   // 只读: 加密设定禁用(解锁可看)
                 if (cst == 1 || cst == 3) {
@@ -7769,9 +7858,11 @@ static void renderLeftPanel(){
                             uiTip("%s", _("offset偏移: 图层在更大画布合成空间的附加平移(像素)\n多个不同offset图层可组合成更大图; 选中组行时整体平移全部子图层"));
                     }
                 }
-                // 水平/垂直翻转
-                float flipW=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*0.5f;
-                if(ImGui::Button(_("水平翻转##EdFlipLayer"),ImVec2(flipW,0))){
+                // 水平/垂直翻转 (#3070 F7) 统一按钮行: 等宽填满+自动预留n个间距+i18n
+                // (按钮先提交, 行为按返回索引分发; 内在宽需求由 buttonRow 登记)
+                const char* const flipLabels[]={"水平翻转##EdFlipLayer","垂直翻转"};
+                const int flipHit=uisl::buttonRow(flipLabels,2);
+                if(flipHit==0){
                     bool anyCurve=false;
                     for(int idx:selIndices){
                         if(idx<0||idx>=(int)ctx.layers.size())continue;
@@ -7802,8 +7893,7 @@ static void renderLeftPanel(){
                     if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();pushHistorySnapshot();
                 }
-                ImGui::SameLine();
-                if(ImGui::Button(_("垂直翻转"),ImVec2(flipW,0))){
+                if(flipHit==1){
                     bool anyCurve=false;
                     for(int idx:selIndices){
                         if(idx<0||idx>=(int)ctx.layers.size())continue;
@@ -8000,6 +8090,11 @@ static void renderLeftPanel(){
                                          ImGuiInputTextFlags_Password);
                 if (ImGui::IsItemHovered()) uiTip("%s", _("两次输入须一致"));
             }
+            // (#3070 F7) 同行三按钮(设定/修改密码 | 解锁 | 移除加密)自然宽链内在需求
+            psnap::noteDemand(std::max(uisl::btnIdealW(_("修改密码")),uisl::btnIdealW(_("设定加密")))
+                        +uisl::btnIdealW(_("解锁"))+uisl::btnIdealW(_("移除加密"))
+                        +2.f*ImGui::GetStyle().ItemSpacing.x
+                        +ImGui::GetStyle().WindowPadding.x*2.f);
             const bool ro = editorReadOnlyActive();
             ImGui::BeginDisabled(ro || fpath.empty());
             if (ImGui::Button(sec.hasMaster() ? _("修改密码") : _("设定加密"))) {
@@ -8189,23 +8284,24 @@ static void renderLeftPanel(){
                         {"easeOut",{0.f,0.f,0.58f,1.f}},
                         {"easeInOut",{0.42f,0.f,0.58f,1.f}},
                     };
-                    {
-                        float w=ImGui::GetContentRegionAvail().x;
-                        // (#3051风主实测) 循环最后一次SameLine也把光标右推一个ItemSpacing:
-                        // 行宽须整体≤可用宽, 只留3间距时按钮行=avail+sp→AlwaysAutoResize面板
-                        // 每帧膨胀一个间距直到撑满屏幕(同9147"余量必须>0"教训)
-                        float bw=(w-4.f*ImGui::GetStyle().ItemSpacing.x)*0.25f;
-                        for(auto& p:presets){
-                            if(ImGui::Button(_(p.name),{bw,0})){
-                                for(auto* l:selAF)
-                                    memcpy(l->frameSpline,p.v,sizeof p.v);
-                                ctx.markDirty();
-                            }
-                            if(ImGui::IsItemHovered())
-                                uiTip("%s",_("缓动曲线预设(cubic-bezier标准值)"));
-                            ImGui::SameLine();
-                        }
-                        ImGui::NewLine();
+                    // (#3070 F7) 统一按钮行: 替代裸 avail+SameLine 循环(#3051 临时"预留4个
+                    // 间距"口径由 buttonRow 的 n×ItemSpacing 预留吸收, 尾随 NewLine 不再需要)
+                    const char* const presetLabels[]={"ease","easeIn","easeOut","easeInOut"};
+                    static_assert(sizeof(presets)/sizeof(presets[0])==4,"预设数须与标签数组一致");
+                    const int presetHit=uisl::buttonRow(presetLabels,4,
+                                                  _("缓动曲线预设(cubic-bezier标准值)"));
+                    {   // (#3070 F7) 自动化快照: 最末按钮(easeInOut)中心/宽 → 脚本点击后
+                        // 核对 frameSpline=={0.42,0,0.58,1}, 证明 buttonRow 索引分发可用
+                        ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
+                        s_animSetDbg.presetRow=true;
+                        s_animSetDbg.presetX=(mn.x+mx.x)*0.5f;
+                        s_animSetDbg.presetY=(mn.y+mx.y)*0.5f;
+                        s_animSetDbg.presetW=mx.x-mn.x;
+                    }
+                    if(presetHit>=0){
+                        for(auto* l:selAF)
+                            memcpy(l->frameSpline,presets[presetHit].v,sizeof presets[presetHit].v);
+                        ctx.markDirty();
                     }
                 }
                 // 帧时长(秒): 多选统一
@@ -8323,6 +8419,14 @@ static void renderLeftPanel(){
 
     // 内联面板 (调光调色/滤镜/画布/AI) — 默认显示且折叠，嵌入工具面板
     renderInlinePanels();
+    {   // (#3070 F7) 单向尺寸来源: 面板宽恒由 pw 给出(内容理想宽不得反撑, 反馈环已斩断);
+        // 高度只把本帧内容理想高交给下帧的控制器(ph 处"余量+死区"负责消化滚动条↔网格耦合)
+        ImGuiWindow* lw=ImGui::GetCurrentWindowRead();
+        s_toolPanelDbg.contentIdealH=lw->ContentSizeIdeal.y;
+        s_toolPanelDbg.contentIdealW=lw->ContentSizeIdeal.x;
+        s_toolPanelDbg.scrollY=lw->ScrollbarY;
+        s_leftPanelH=ph;
+    }
     ImGui::End();
 }
 
@@ -9384,9 +9488,10 @@ static void renderRightPanel(){
                 }
             }
         }
-        // (#2755/#13502) 显式撑宽内容: Dummy占满按钮行总宽 → 最后一个按钮
-        //   (删除图层)不因宽度反馈缺失被ItemAdd裁掉(#15094-1 后面板宽度由 pw 显式给定)
-        ImGui::Dummy(ImVec2(kTopBtns*bw+(kTopBtns-1)*2.f,0));
+        // (#2755/#13502 旧补丁已删除, #3070 F7): 这里曾插 Dummy(按钮行总宽) 撑宽内容,
+        // 用于对抗 AlwaysAutoResize 宽度反馈不可靠(删除按钮被 ItemAdd 裁掉)。面板宽度
+        // 自 #15094-1 起由 pw 显式给定(上方 kTopBtns*bw+… 下限), Dummy 失去作用且会白占
+        // 一行间距 → 移除; 按钮行完整性改由 pw 下限保证(单一宽度权威)。
         ImGui::EndDisabled();   // (#3038) 只读门控(topOps)
         ImGui::PopID();
     }

@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h> // MultiByteToWideChar (UTF-8 路径文件流, 同 curve.cpp 惯例)
@@ -382,5 +384,35 @@ void close(Ctx& s) {
     }
     s = fresh;
 }
+
+// ── (#3070 F7) 单向宽度模式: 行内在需求宽累加器(见 panel_snap.h 模式说明) ────────
+namespace {
+struct DemandBucket { float prev = 0.f, cur = 0.f; };
+std::map<std::string, DemandBucket> g_demand;   // 窗口名 → 内在需求宽(逐帧换桶)
+}  // namespace
+
+void noteDemand(float w) {
+    if (!(w > 0.f)) return;
+    ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+    if (!win) return;
+    // 行可能在 child 窗口内渲染, 但撑宽的是根面板 → 归到 RootWindow
+    ImGuiWindow* root = win->RootWindow ? win->RootWindow : win;
+    float& cur = g_demand[root->Name].cur;
+    if (w > cur) cur = w;
+}
+
+float demandPrev(const char* winName) {
+    if (!winName) return 0.f;
+    auto it = g_demand.find(winName);
+    return it == g_demand.end() ? 0.f : it->second.prev;
+}
+
+// 需求桶换帧(prev=cur, cur=0)挂在通用 UI 自动化每帧快照里(uia::snapshotWindows 之后
+// 由 snapshotAdvance 调用): 本帧各行登记的 cur 到下一帧才可被 demandPrev 读到 →
+// 面板宽与需求互不牵引(单向), 且需求变化单帧收敛(不像 ε 那样逐帧累加)。
+void advanceDemand() {
+    for (auto& kv : g_demand) { kv.second.prev = kv.second.cur; kv.second.cur = 0.f; }
+}
+
 
 } // namespace psnap

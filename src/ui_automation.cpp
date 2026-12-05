@@ -261,6 +261,9 @@ void snapshotWindows() {
         j["modal"] = (fl & ImGuiWindowFlags_Modal) != 0;
         j["child"] = (fl & ImGuiWindowFlags_ChildWindow) != 0;
         j["tooltip"] = (fl & ImGuiWindowFlags_Tooltip) != 0;
+        // (#3070 F7) 面板宽度自引用反馈环排查项: 仍用 AlwaysAutoResize 的窗口(全项目16处)
+        // 配合连续采样 w 是否单调增长即可定位(F8 全项目排查复用本字段, 无需新基础设施)
+        j["auto_resize"] = (fl & ImGuiWindowFlags_AlwaysAutoResize) != 0;
         j["hovered"] = (g.HoveredWindow == w);
         j["focused"] = (g.NavWindow == w);
         arr.push_back(std::move(j));

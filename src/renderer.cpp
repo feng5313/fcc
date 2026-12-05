@@ -29,6 +29,7 @@ extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可�
 #include "i18n.h"
 #include "ui_theme.h"
 #include "ui_automation.h"  // 通用UI自动化: io事件注入pump+窗口快照(#2432)
+#include "panel_snap.h"     // (#3070 F7) 面板单向宽度: 行内在需求桶每帧换帧
 #include "fcc_version.h"
 #include "image_decoder.h"
 #include "fcp_format.h"   // (#2746) .fcc图层参数数值+解码侧图层缓存(看图侧GPU逐层起效)
@@ -4229,6 +4230,7 @@ void renderFrame() {
 
     g_rfStage = "rf.snapshot";
     uia::snapshotWindows();   // 通用UI自动化: 窗口树快照(ui.query数据源)
+    psnap::advanceDemand();   // (#3070 F7) 单向宽度: 本帧登记的行需求转存给下一帧
     g_rfStage = "rf.igrender";
     ImGui::Render();
     {   // (#2748) lua跳帧整帧重放: skip帧把DrawData的CmdLists指向正常帧缓存的

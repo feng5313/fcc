@@ -502,6 +502,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                             {"play", {ap.playX, ap.playY}},
                             {"clock", {ap.clockX, ap.clockY, ap.clockW}},
                             {"selFrames", ap.selFrames},
+                            // (#3070 F7) 缓动预设行(uisl::buttonRow)最末按钮中心/宽 + 本帧是否渲染
+                            {"presetRow", ap.presetRow},
+                            {"preset", {ap.presetX, ap.presetY, ap.presetW}},
                         };
                     }
                     j["svgAnimEdited"] =
@@ -536,6 +539,19 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         {"dragFrom", lp.dragFrom},
                         {"followCnt", lp.followCnt}, {"lastTarget", lp.lastTarget},
                         {"slot", lp.slot}, {"to", lp.to}, {"userSized", lp.userSized}};
+                }
+                // (#3070 F7) 工具面板宽度快照: 面板宽 w / 本帧显式宽度下限 pw /
+                // 内容理想宽(仅对照, 不参与决定面板宽) / 用户拖宽记忆 / 竖向滚动条。
+                // 自动化断言连续 N 帧 w 不单调增长(自引用反馈环违例 FAIL)。
+                {
+                    auto ts = editor::getLeftPanelState();
+                    auto td = editor::getToolPanelDbg();
+                    j["toolPanel"] = {
+                        {"x", ts.pos_x}, {"y", ts.pos_y}, {"w", td.w}, {"h", ts.h},
+                        {"pw", td.pw},
+                        {"contentIdealW", td.contentIdealW},
+                        {"contentIdealH", td.contentIdealH},
+                        {"userSized", td.userSized}, {"scrollY", td.scrollY}};
                 }
                 // (#2944/#14960) 页归属状态: 工程入口页/源页数/当前显示页(RPC核对用)
                 j["pdfEditPage"] = ctx.pdfEditPage;

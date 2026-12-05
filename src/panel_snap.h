@@ -20,6 +20,8 @@
 #pragma once
 
 #include "imgui.h"
+#include <string>
+#include <vector>
 
 struct ImGuiWindow; // imgui_internal.h
 
@@ -87,5 +89,30 @@ void end(Ctx& s);
 
 // 面板关闭时调用 (keepPosAcrossReopen=true 时保留几何记忆供下次打开)
 void close(Ctx& s);
+
+// ── (#3070 F7) 面板宽度「单向模式」——根治"面板不断自动变大"自引用反馈环 ──────────
+// 根因: ImGuiWindowFlags_AlwaysAutoResize 下面板宽=内容理想宽, 而行惯用
+//   GetContentRegionAvail().x 反推控件宽填满 → 宽度依赖内容、内容依赖上帧 avail 的
+//   闭环; 行实占只要比 avail 宽一个 ε(最后一次 SameLine/边框/内边距误差)就每帧
+//   膨胀直到屏幕极限(#13502/#2755/#2947/#15200 五次同类事故同一根因)。
+// 规则(F8 全项目排查照抄, AlwaysAutoResize 共16处):
+//   1. 弃 AlwaysAutoResize(它还使 UpdateWindowManualResize 直接 return → 不可拖拽),
+//      面板宽显式给定: pw = max(基准, uisl 行需求, psnap::demandPrev(title), …);
+//      SetNextWindowSize(ImVec2(pw, 高), Always) + SetNextWindowSizeConstraints
+//      (X 放开到 [pw..屏宽] 供拖拽, Y 钉死=内容高 —— #15094-2 图层面板反向同构)。
+//   2. 行内控件只允许按 avail 填充/裁剪, 一律不得反向撑宽面板。
+//   3. "内在需求宽"只由文字/图标实测+固定尺寸得出(与面板宽无关) → 行渲染处
+//      noteDemand(w) 登记(buttonRow 已内置), Begin 前 demandPrev(title) 取用 → 无自引用,
+//      且需求变化单帧收敛(不是每帧累加 ε)。
+//   4. 用户拖宽记忆按 #15094-2 惯例: resizingPrev 让位原生 resize, 拖完记 width(会话期)。
+// 行渲染处登记"当前窗口"本帧的内在需求宽(buttonRow/自定义行都可调)
+void noteDemand(float w);
+// Begin 之前取该窗口上一帧登记的内在需求宽(0=从未登记)
+float demandPrev(const char* winName);
+// 每帧 UI 末尾调用(renderer.cpp, ImGui::Render 前): 需求桶换帧(prev=cur, cur=0)
+void advanceDemand();
+// 检测层复用通用 UI 自动化: RPC ui.query 每帧窗口快照(uia::snapshotWindows)暴露所有
+// 窗口 name/w/h/flags(+auto_resize), 自动化脚本据此断言"连续 N 次采样宽度不单调增长"
+// —— F8 全项目排查(AlwaysAutoResize 共16处)无需新增基础设施。
 
 } // namespace psnap

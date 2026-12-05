@@ -76,4 +76,15 @@ bool sliderDouble(const char *label, double *v, double mn, double mx,
 bool comboInt(const char *label, int *v, const char *const *items, int count,
               const Opts &o = {}, Result *res = nullptr);
 
+// ── (#3070 F7) 统一按钮行(全项目通用, 禁止再裸写"avail 填满 + SameLine 循环") ──
+// 面板宽度自引用反馈环根因与根治口径见 panel_snap.h「面板宽度单向模式」注释。
+// n 个等宽文本按钮铺满可用宽: 自动预留 n 个 ItemSpacing(含最后一次 SameLine 的尾随
+// 推进) → 行总宽恒 ≤ avail; 标签走 _() i18n("##" 后缀只作 ID 不显示); hover 统一 tip。
+// 同时把该行内在需求宽(n×最长按钮理想宽 + n×间距 + 面板左右内边距)登记到面板 pw
+// 下限(psnap::noteDemand) → 长译文裁而不断, 也不会撑宽面板。返回被点按钮下标(-1=无)。
+int buttonRow(const char *const *labels, int n, const char *tip = nullptr);
+
+// 文本按钮显示宽("##" 后缀不显示) + 左右 FramePadding —— 自绘/自然宽按钮行登记需求用
+float btnIdealW(const char *label);
+
 }  // namespace uisl

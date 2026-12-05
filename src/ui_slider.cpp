@@ -4,6 +4,10 @@
 // ============================================================================
 #include "ui_slider.h"
 
+#include "i18n.h"          // _() 按钮行标签译文
+#include "panel_snap.h"    // psnap::noteDemand 单向宽度模式需求登记(#3070 F7)
+#include "ui_tooltip.h"    // uiTip 统一 hover 提示
+
 #include <cfloat>
 #include <type_traits>
 
@@ -211,6 +215,30 @@ bool comboInt(const char *label, int *v, const char *const *items, int count,
     res->hovered = hovered;
   }
   return changed;
+}
+
+// ── (#3070 F7) 统一按钮行(见 ui_slider.h 声明) ─────────────────────────────────
+float btnIdealW(const char *label) {
+  const char *hash = strstr(label, "##");   // "##" 后缀只作 ID, 不显示
+  return ImGui::CalcTextSize(label, hash).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+int buttonRow(const char *const *labels, int n, const char *tip) {
+  if (n <= 0) return -1;
+  const ImGuiStyle &sty = ImGui::GetStyle();
+  float maxIdeal = 0.0f;
+  for (int i = 0; i < n; i++) maxIdeal = std::max(maxIdeal, btnIdealW(_(labels[i])));
+  // 内在需求宽登记(面板宽度单向模式, 见 panel_snap.h): n×最长按钮 + n×间距 + 内边距
+  psnap::noteDemand(n * maxIdeal + n * sty.ItemSpacing.x + sty.WindowPadding.x * 2.0f);
+  float avail = ImGui::GetContentRegionAvail().x;
+  float bw = std::max((avail - n * sty.ItemSpacing.x) / n, maxIdeal);
+  int hit = -1;
+  for (int i = 0; i < n; i++) {
+    if (ImGui::Button(_(labels[i]), ImVec2(bw, 0))) hit = i;
+    if (tip && ImGui::IsItemHovered()) uiTip("%s", tip);
+    if (i + 1 < n) ImGui::SameLine(0, sty.ItemSpacing.x);   // 尾随间距已在 bw 里预留
+  }
+  return hit;
 }
 
 }  // namespace uisl
