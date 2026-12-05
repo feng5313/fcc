@@ -2343,10 +2343,10 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           editorExitThisKey = true;
         }
       } else if (action == "editor_preview") {
-        // 编辑器预览模式切换: 看图模式语义预览fcp图片/动画 (v键)
+        // (#3062 F1问题4) 播放/暂停(v键, 与动画设置面板"播放"按钮等效):
+        // 帧动画文档=编辑画布帧轮转; 非帧动画文档=看图模式预览fcp图片/动画。
         if (editor::isEditorActive()) {
-          if (editor::editorIsPreviewMode()) editor::editorExitPreviewMode();
-          else editor::editorEnterPreviewMode();
+          editor::editorTogglePlayback();
           g_viewer.needsUpdate = true;
         }
       } else if (action == "editor_rename_layer") {

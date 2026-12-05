@@ -1253,6 +1253,10 @@ void editorEnterPreviewMode();
 // 预览模式: 退出(恢复编辑渲染)
 void editorExitPreviewMode();
 bool editorIsPreviewMode();
+// (#3062 F1问题4) 播放/暂停统一入口(动画设置面板按钮与V键共用):
+// 帧动画文档(animMode且有帧组)=编辑画布帧轮转(svgAnimPlaying切换,
+// editorSvgAnimTick 消费); 非帧动画文档=看图模式预览兜底(进入/退出)。
+void editorTogglePlayback();
 
 // (#3038) 密码只读模式(#15380): 编辑器激活且处于只读 → toast提示并返回true,
 // 调用方据此放弃本次修改性交互(画布编辑/线框拖拽/图层操作/元数据写入)。

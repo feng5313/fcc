@@ -11470,6 +11470,20 @@ void editorExitPreviewMode() {
 
 bool editorIsPreviewMode() { return g_ctx.previewMode; }
 
+// (#3062 F1问题4) 播放/暂停统一入口: 帧动画文档=编辑画布帧轮转播放
+// (svgAnimPlaying 切换, editorSvgAnimTick 帧分支按各帧时长推进);
+// 非帧动画文档=看图模式预览兜底(原预览按钮语义)。
+void editorTogglePlayback() {
+    auto& ctx = g_ctx;
+    if (ctx.animMode && ctx.animFrameCount() > 0) {
+        ctx.svgAnimPlaying = !ctx.svgAnimPlaying;
+        g_viewer.needsUpdate = true;
+        return;
+    }
+    if (ctx.previewMode) editorExitPreviewMode();
+    else editorEnterPreviewMode();
+}
+
 // (#3038) 只读模式(#15380)统一拦截: 提示节流(按住/连点不刷屏), 调用方放弃本次修改。
 bool editorReadOnlyActive() { return g_ctx.active && g_ctx.readOnlyMode; }
 
