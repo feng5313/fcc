@@ -6387,6 +6387,13 @@ bool ensureEditorInitialized() {
                                     l->visible = visible;
                                     l->locked = layerLocked;
                                     l->page = layerPageAttr;   // (#2944) 页面归宿还原
+                                    // (#3052 S5) 矢量动画帧层: 曲线身份/数据还原(webp像素=
+                                    // 栅格缓存, 锚点/样式从fcc_curves还原, 同惰性层分支)
+                                    if (isCurveLayer) {
+                                        l->isCurveLayer = true;
+                                        l->isTextMask = isTextMask;
+                                        editorRestoreLayerCurveAnchors(l.get(), layerTag);
+                                    }
                                     decodeAdjustAttr(layerAdjustStr, l->adjust);
                                     decodeMaskLinksAttr(layerMaskStr, l->adjust);   // (#2749) 范围链接还原
                                     if (layerId && !restoredIds.count(layerId)) {
