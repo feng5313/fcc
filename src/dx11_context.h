@@ -224,6 +224,10 @@ bool dx11ScreenStatic();
 /// (覆盖先行图=WARP→DX切换闪烁)。textureId 只证明图已加载不证明本帧画了图。
 void dx11UplwSetFrameContentValid(bool v);
 
+/// (#3061风主令#15467) 曾上屏过有效画面(启动以来闩锁, 仅首次 true 置位) —
+/// 窗口命中层消费: false=fcc 尚未真正显示 UI/图片, 输入穿透(不截断用户)。
+bool dx11EverContentShown();
+
 /// (#2545) DirectComposition 不可用判定（进程内粘滞缓存，窗口创建前可用）。
 /// wine：dcomp.dll 为纯 stub（DCompositionCreateDevice* 恒 E_NOTIMPL，
 /// wine-11 源码实证）→ 主呈现与 FS overlay 均不创建 DComp 对象/合成交换链。

@@ -3909,7 +3909,16 @@ bool dx11ScreenStatic() {
 // 22:49 t.jpg 会话日志实证: 纹理就绪 08.378 → 布料就绪 08.407 透明窗口)。
 // textureId 只证明"图已加载", 不证明"本帧画了图" — 本标志是权威。
 static bool s_frameContentValid = false;
-void dx11UplwSetFrameContentValid(bool v) { s_frameContentValid = v; }
+static bool s_everContentShown = false;   // (#3061风主令) 曾上屏过有效画面
+void dx11UplwSetFrameContentValid(bool v) {
+    s_frameContentValid = v;
+    if (v) s_everContentShown = true;
+}
+
+// (#3061风主令#15467) fcc 未真正显示 UI/图片之前禁止截断输入 —
+// 命中层消费: 首次有效画面上屏之前恒穿透(点击/滚轮直达下层窗口,
+// 用户不被无画面窗口锁死); 显示过内容后恢复正常命中。
+bool dx11EverContentShown() { return s_everContentShown; }
 
 // ============================================================================
 // (#2354/#11089) 交互拖动期呈现队列收缩 — DComp flip 队列(latency=2 + DWM

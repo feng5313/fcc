@@ -1180,14 +1180,22 @@ void updateWindowHitRegion() {
     static bool s_passthroughOn = false;
     if (IsIconic(g_hwnd)) return;  // 最小化时窗口本就不可命中, 保持现状
     bool wantOn = s_passthroughOn;
-    POINT cp, lc;
-    inputcore::cursor(&cp);  // (#3049) 统一输入模块光标真值(与采样器同源)
-    if (inputcore::cursorValid()) {
-        lc = cp;
-        ScreenToClient(g_hwnd, &lc);
-        wantOn = !(s_interactiveRgn && PtInRegion(s_interactiveRgn, lc.x, lc.y));
+    // (#3061风主令#15467) fcc 未真正显示 UI/图片之前禁止截断输入 —
+    // 首次有效画面上屏之前(加载中/无画面期)恒开穿透: 点击/滚轮直达
+    // 下层窗口, 无画面窗口绝不锁死用户(黑屏期"无法操作电脑"根修);
+    // 显示过内容后恢复正常命中(下方光标区域/阴影带逻辑接管)。
+    if (!dx11EverContentShown()) {
+        wantOn = true;
+    } else {
+        POINT cp, lc;
+        inputcore::cursor(&cp);  // (#3049) 统一输入模块光标真值(与采样器同源)
+        if (inputcore::cursorValid()) {
+            lc = cp;
+            ScreenToClient(g_hwnd, &lc);
+            wantOn = !(s_interactiveRgn && PtInRegion(s_interactiveRgn, lc.x, lc.y));
+        }
+        if (btnHeld) wantOn = s_passthroughOn;   // 手势冻结
     }
-    if (btnHeld) wantOn = s_passthroughOn;
     // 每帧核对样式: 穿透位 + WS_EX_LAYERED 在位
     // (插件透明度复位 cb_window_set_opacity(1.0) 会移除 WS_EX_LAYERED →
     //  穿透机制失效; 重新标记并 SLWA(255)=全不透明, 与复位语义一致)

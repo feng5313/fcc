@@ -1344,8 +1344,18 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
     // 独占纹理(textureIsAnimOwned, 不入 g_textureCache 自管生命周期)不在
     // 缓存; 插件显示覆盖(音乐封面/PDF页等)纹理由 syncDisplayOverrideToViewer
     // 推送(dx11CreateTexture 直建不入缓存), 同主循环 skipVideoRender 豁免条件。
+    // (#3061) FBX查看器背景纹理豁免 — bgTex由FbxPlayer自建
+    // (dx11CreateTexture直建不入g_textureCache, 生命周期归player自管:
+    // unload/迟到防御销毁时同步摘除textureId引用, 销毁者与引用者同源),
+    // 不豁免则textureCacheAlive恒false→本帧恒判悬垂早退→drawn恒false
+    // →Present恒跳过→3D模型画面永不上屏(glb/fbx打开全黑根因,
+    // #3025引入回归; 同#2975动画独占纹理豁免, softbody#2825侧1632
+    // 已有isLoaded直通豁免)。
+    const bool fbxOwned =
+        v.textureId != 0 && g_viewer.fbxPlayer.isLoaded() &&
+        v.textureId == (ImTextureID)(intptr_t)g_viewer.fbxPlayer.backgroundTexId();
     if (!v.isVideo && !v.isAnimatedGif && !v.isMusic && !v.textureIsAnimOwned &&
-        !plugins().isDisplayOverridden() &&
+        !plugins().isDisplayOverridden() && !fbxOwned &&
         !textureCacheAlive((unsigned int)(intptr_t)v.textureId)) {
         blankDiag("底图纹理悬垂(缓存已销毁,解码中)");
         return;
