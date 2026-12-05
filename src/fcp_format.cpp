@@ -15,6 +15,7 @@
 #include "log.h"
 #include "mmap_file.h"  // MappedFile 20G大文件零拷贝
 #include "compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
+#include "svg_anim.h"   // (#3067 F5) svganim::parseNums(帧样条keySplines解析)
 #include <nlohmann/json.hpp>  // 元数据 manifest.json 序列化/解析
 
 // libwebp
@@ -870,6 +871,20 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             if (info.frameDurationSec <= 0) info.frameDurationSec = 0.1;
             auto interp = extractAttr(tag, "fcc_frame_interp");
             if (!interp.empty()) info.frameInterp = std::atoi(interp.c_str());
+            // (#3067 F5) SMIL参数集: 样条keySplines/循环次数/叠加(旧文件缺省默认值)
+            {
+                auto sp = extractAttr(tag, "fcc_frame_spline");
+                if (!sp.empty()) {
+                    std::vector<float> ns;   // "x1 y1 x2 y2"(空格/逗号容错)
+                    if (svganim::parseNums(sp, ns) && ns.size() == 4)
+                        for (int i = 0; i < 4; ++i) info.frameSpline[i] = ns[i];
+                }
+                auto rep = extractAttr(tag, "fcc_frame_repeat");
+                if (!rep.empty()) info.frameRepeat = std::atoi(rep.c_str());
+                if (info.frameRepeat == 0) info.frameRepeat = -1;   // 0非法→无限
+                auto add = extractAttr(tag, "fcc_frame_additive");
+                if (!add.empty()) info.frameAdditive = std::atoi(add.c_str()) ? 1 : 0;
+            }
         } else {
             // (#15159-3风主令) 动画标记关闭层: 帧归宿还原(编辑器分组保留;
             // 播放/合成本层不参与)。缺省-1=公共背景层(legacy无属性)。
@@ -1909,6 +1924,21 @@ bool buildFcpEntries(int canvasW, int canvasH,
                          seqEntryUsed.c_str(), l.name.c_str(), fccType.c_str(), l.animFrameIdx,
                          (int)(l.frameDurationSec * 1000.0 + 0.5), l.frameInterp);
                 std::string tag = buf;
+                // (#3067 F5) SMIL参数集持久化(旧档缺省=默认值零膨胀):
+                // 样条(样条模式或有非默认分量才写, %.9g无损往返)/循环次数/叠加
+                if (l.frameInterp == 3 || l.frameSpline[0] != 0.f || l.frameSpline[1] != 0.f ||
+                    l.frameSpline[2] != 1.f || l.frameSpline[3] != 1.f) {
+                    char sbuf[96];
+                    snprintf(sbuf, sizeof(sbuf),
+                             " fcc_frame_spline=\"%.9g %.9g %.9g %.9g\"",
+                             l.frameSpline[0], l.frameSpline[1],
+                             l.frameSpline[2], l.frameSpline[3]);
+                    tag += sbuf;
+                }
+                if (l.frameRepeat != -1)
+                    tag += " fcc_frame_repeat=\"" + std::to_string(l.frameRepeat) + "\"";
+                if (l.frameAdditive != 0)
+                    tag += " fcc_frame_additive=\"1\"";
                 if (!l.visible) tag += " visibility=\"hidden\"";
                 tag += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
                 // (#3038) 序列引用层加密槽属性(与序列条目实际加密槽一致)
@@ -2025,6 +2055,20 @@ bool buildFcpEntries(int canvasW, int canvasH,
                      " fcc_anim_frame=\"1\" fcc_anim_idx=\"%d\" fcc_frame_dur=\"%d\" fcc_frame_interp=\"%d\"",
                      l.animFrameIdx, (int)(l.frameDurationSec * 1000.0 + 0.5), l.frameInterp);
             stackXml += fbuf;
+            // (#3067 F5) SMIL参数集(口径同序列帧引用层)
+            if (l.frameInterp == 3 || l.frameSpline[0] != 0.f || l.frameSpline[1] != 0.f ||
+                l.frameSpline[2] != 1.f || l.frameSpline[3] != 1.f) {
+                char sbuf[96];
+                snprintf(sbuf, sizeof(sbuf),
+                         " fcc_frame_spline=\"%.9g %.9g %.9g %.9g\"",
+                         l.frameSpline[0], l.frameSpline[1],
+                         l.frameSpline[2], l.frameSpline[3]);
+                stackXml += sbuf;
+            }
+            if (l.frameRepeat != -1)
+                stackXml += " fcc_frame_repeat=\"" + std::to_string(l.frameRepeat) + "\"";
+            if (l.frameAdditive != 0)
+                stackXml += " fcc_frame_additive=\"1\"";
         } else if (l.animFrameIdx >= 0) {
             // (#15159-3风主令) 动画标记关闭的帧组层: 帧归宿持久化(无fcc_anim_frame=
             // 播放/合成不渲染该层; 编辑器重载按idx恢复帧图层分组, 栈位置不变)
@@ -2928,6 +2972,20 @@ bool loadFcpFrameMetas(const std::string& path,
         if (fm.durSec <= 0) fm.durSec = 0.1;
         auto interp = getAttr("fcc_frame_interp");
         if (!interp.empty()) fm.interp = std::atoi(interp.c_str());
+        // (#3067 F5) SMIL参数集(像素播放链: 样条缓动/有限循环; 空格/逗号容错)
+        {
+            auto sp = getAttr("fcc_frame_spline");
+            if (!sp.empty()) {
+                std::vector<float> ns;
+                if (svganim::parseNums(sp, ns) && ns.size() == 4)
+                    for (int i = 0; i < 4; ++i) fm.spline[i] = ns[i];
+            }
+        }
+        {
+            auto rep = getAttr("fcc_frame_repeat");
+            if (!rep.empty()) fm.repeat = std::atoi(rep.c_str());
+            if (fm.repeat == 0) fm.repeat = -1;   // 0非法→无限
+        }
         auto op = getAttr("opacity");
         if (!op.empty()) fm.opacity = (float)std::atof(op.c_str());
         auto idx = getAttr("fcc_anim_idx");

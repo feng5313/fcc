@@ -847,6 +847,12 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->frameDelay = frameDelay;
     c->isAnimationFrame = isAnimationFrame;
     c->frameInterp = frameInterp;
+    // (#3067 F5) SMIL参数集随复制保留; frame帧归宿(#2974帧组身份)一并补上
+    // (F4遗留: 复制帧图层曾丢帧归宿 → 副本脱离帧组)
+    memcpy(c->frameSpline, frameSpline, sizeof c->frameSpline);
+    c->frameRepeat = frameRepeat;
+    c->frameAdditive = frameAdditive;
+    c->frame = frame;
     c->frameMetadata = frameMetadata;   // 复制图层携带帧级元数据
     c->isImported = isImported;         // 复制保留导入标记
     c->page = page;                     // (#2944/#14960) 复制保留页面归宿(名称前缀已含页id)
@@ -3650,6 +3656,9 @@ bool EditorContext::mergeSelectedLayers() {
             l->frame = selFrameSingle;
             l->frameDelay = pend[0]->frameDelay;
             l->frameInterp = pend[0]->frameInterp;
+            memcpy(l->frameSpline, pend[0]->frameSpline, sizeof l->frameSpline);   // (#3067 F5)
+            l->frameRepeat = pend[0]->frameRepeat;
+            l->frameAdditive = pend[0]->frameAdditive;
             l->frameMetadata = pend[0]->frameMetadata;
         }
         // (#2944图像层) 成员含 PDF 图像层 → 结果为画布化像素层, 标记 pdfImage
@@ -3712,6 +3721,9 @@ bool EditorContext::mergeSelectedLayers() {
             mc->frame = selFrameSingle;
             mc->frameDelay = g[0].second->frameDelay;
             mc->frameInterp = g[0].second->frameInterp;
+            memcpy(mc->frameSpline, g[0].second->frameSpline, sizeof mc->frameSpline);   // (#3067 F5)
+            mc->frameRepeat = g[0].second->frameRepeat;
+            mc->frameAdditive = g[0].second->frameAdditive;
             mc->frameMetadata = g[0].second->frameMetadata;
         }
         slots.push_back({order, ca, true, std::move(mc)});
@@ -3752,6 +3764,9 @@ bool EditorContext::mergeSelectedLayers() {
             ml->frame = selFrameSingle;
             ml->frameDelay = g[0].second->frameDelay;
             ml->frameInterp = g[0].second->frameInterp;
+            memcpy(ml->frameSpline, g[0].second->frameSpline, sizeof ml->frameSpline);   // (#3067 F5)
+            ml->frameRepeat = g[0].second->frameRepeat;
+            ml->frameAdditive = g[0].second->frameAdditive;
             ml->frameMetadata = g[0].second->frameMetadata;
         }
         for (auto& m : g) layers[m.first].reset();              // 源层出槽
@@ -6279,6 +6294,10 @@ bool ensureEditorInitialized() {
                         int layerAnimIdx = 0;
                         double layerFrameDur = 0.1;
                         int layerFrameInterp = 0;
+                        // (#3067 F5) SMIL参数集(与fcp_format.cpp读侧同口径)
+                        float layerFrameSpline[4] = { 0.f, 0.f, 1.f, 1.f };
+                        int layerFrameRepeat = -1;
+                        int layerFrameAdditive = 0;
                         if (layerIsAnimFrame) {
                             auto idxPos = layerTag.find("fcc_anim_idx=\"");
                             if (idxPos != std::string::npos)
@@ -6292,6 +6311,27 @@ bool ensureEditorInitialized() {
                                 // (#3063 F2) 属性串长18(含引号), 旧偏移+19越过首字符
                                 // → interp≥1 被读成0(帧级插值加载从未生效)
                                 layerFrameInterp = std::atoi(layerTag.c_str() + interpPos + 18);
+                            // 样条keySplines(空格/逗号容错, parseNums)
+                            auto splPos = layerTag.find("fcc_frame_spline=\"");
+                            if (splPos != std::string::npos) {
+                                auto splEnd = layerTag.find('"', splPos + 18);
+                                if (splEnd != std::string::npos) {
+                                    std::string sv = layerTag.substr(splPos + 18,
+                                                                     splEnd - splPos - 18);
+                                    std::vector<float> ns;
+                                    if (svganim::parseNums(sv, ns) && ns.size() == 4)
+                                        memcpy(layerFrameSpline, ns.data(),
+                                               sizeof layerFrameSpline);
+                                }
+                            }
+                            auto repPos = layerTag.find("fcc_frame_repeat=\"");
+                            if (repPos != std::string::npos)
+                                layerFrameRepeat = std::atoi(layerTag.c_str() + repPos + 18);
+                            if (layerFrameRepeat == 0) layerFrameRepeat = -1;   // 0非法→无限
+                            auto addPos = layerTag.find("fcc_frame_additive=\"");
+                            if (addPos != std::string::npos)
+                                layerFrameAdditive =
+                                    std::atoi(layerTag.c_str() + addPos + 20) ? 1 : 0;
                         } else {
                             // (#15159-3风主令) 动画标记关闭层: 帧归宿还原(帧图层分组
                             // 保留, 播放不渲染); 无属性=-1(公共背景层)
@@ -6380,6 +6420,9 @@ bool ensureEditorInitialized() {
                                     l->frame = layerAnimIdx;
                                     l->frameDelay = (float)layerFrameDur;
                                     l->frameInterp = layerFrameInterp;
+                                    memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
+                                    l->frameRepeat = layerFrameRepeat;
+                                    l->frameAdditive = layerFrameAdditive;
                                     l->opacity = opacity;
                                     l->visible = visible;
                                     l->locked = layerLocked;
@@ -6404,6 +6447,9 @@ bool ensureEditorInitialized() {
                                     l->frame = layerAnimIdx;   // (#2974) 帧归宿=帧图层组
                                     l->frameDelay = (float)layerFrameDur;
                                     l->frameInterp = layerFrameInterp;
+                                    memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
+                                    l->frameRepeat = layerFrameRepeat;
+                                    l->frameAdditive = layerFrameAdditive;
                                     l->opacity = opacity;
                                     l->visible = visible;
                                     l->locked = layerLocked;
@@ -6635,6 +6681,9 @@ bool ensureEditorInitialized() {
                                             l->frame = layerAnimIdx;   // (#2974) 帧归宿=帧图层组
                                             l->frameDelay = (float)layerFrameDur;
                                             l->frameInterp = layerFrameInterp;
+                                            memcpy(l->frameSpline, layerFrameSpline, sizeof l->frameSpline);   // (#3067 F5)
+                                            l->frameRepeat = layerFrameRepeat;
+                                            l->frameAdditive = layerFrameAdditive;
                                             // 记录帧序→图层(帧级元数据分发用)
                                             while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
                                             animIdxLayer[layerAnimIdx] = l.get();
@@ -7699,6 +7748,9 @@ bool editorImportLayers(const std::string& path) {
                     l->frame = fl.animFrameIdx;   // (#2974) 帧归宿(导入后统一连续化)
                     l->frameDelay = (float)(fl.frameDurationSec > 0 ? fl.frameDurationSec : 0.1);
                     l->frameInterp = fl.frameInterp;
+                    memcpy(l->frameSpline, fl.frameSpline, sizeof l->frameSpline);   // (#3067 F5)
+                    l->frameRepeat = fl.frameRepeat;
+                    l->frameAdditive = fl.frameAdditive;
                     // 导入帧级元数据条目(loadFcp已按fcc_anim_idx分发到层)
                     if (!fl.frameMetadata.empty())
                         l->frameMetadata = fl.frameMetadata;
@@ -8063,6 +8115,10 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     out.animFrameIdx = animSeqIdx;   // -1=公共背景层; >=0=帧组归属(与动画标记无关)
     out.frameDurationSec = l->frameDelay > 0 ? l->frameDelay : 0.1;
     out.frameInterp = l->frameInterp;
+    // (#3067 F5) SMIL参数集持久化桥接
+    memcpy(out.frameSpline, l->frameSpline, sizeof out.frameSpline);
+    out.frameRepeat = l->frameRepeat;
+    out.frameAdditive = l->frameAdditive;
     // 帧级元数据条目(动画帧图层专属; buildFcpEntries按animFrameIdx写manifest frame字段)
     if (l->isAnimationFrame && !l->frameMetadata.empty())
         out.frameMetadata = l->frameMetadata;
@@ -9909,33 +9965,64 @@ static double svgSolveAffine(const std::vector<Layer::CurvePt>& a0,
     return std::sqrt(r2 / (double)n);
 }
 
+// (#3067 F5) 帧级插值(Layer.frameInterp枚举)→SMIL calcMode(svganim::Key):
+// 0=离散→discrete(1) 1=线性→linear(0) 2=淡入→linear(0)(fcc扩展, 导出口径=
+// 线性) 3=样条→spline(2, 带每段keySplines) 4=等速→paced(3)
+static int frameInterpToCalcMode(int interp) {
+    switch (interp) {
+        case 0: return 1;
+        case 3: return 2;
+        case 4: return 3;
+        default: return 0;
+    }
+}
+
+// (#3067 F5) 帧轨道样式(素材级): 帧级插值/样条/循环/叠加聚合 — 插值取组内
+// 帧层最大, 其余取首帧层(帧组同步值, 不一致取首帧层口径)
+struct FrameTrackStyle {
+    int calcMode = 0;            // SMIL calcMode(0线性 1离散 2样条 3等速)
+    std::vector<float> spl;      // keySplines flat 4N(仅calcMode==2; 段k=帧k→k+1,
+                                 // 缺帧段值恒等=任意缓动同值)
+    int repeat = -1;             // repeatCount(-1=indefinite, 帧组首帧层)
+    bool addValue = false;       // 帧级叠加(SMIL additive=sum, 仅值轨)
+};
+
 // 帧差异轨道构造: 逐帧 Key(t=T_k/D, value=v_k)+hold 末值(t=1; linear 轨道
 // keyTimes 须首 0 末 1, 末段=末帧值保持)。离散属性(display)calcMode=discrete。
-// additive=animateTransform 叠加语义(相对基变换); targetCurves=曲线轨道的
-// 宿主层曲线序(空=非曲线轨道)。
+// (#3067 F5) st=素材帧轨道样式(calcMode/每段keySplines/循环次数/帧级叠加);
+// additive=几何叠加语义(animateTransform 相对基变换, 与帧级叠加OR合成);
+// targetCurves=曲线轨道的宿主层曲线序(空=非曲线轨道)。display/d/渐变虚轨
+// (fill-g*)不受帧级叠加影响(显隐/路径/无Base基值无求和语义)。
 static void svgMkFrameTrack(std::vector<svganim::Track>& out, const char* attr,
                             double D, const std::vector<double>& Tk,
-                            std::vector<std::string> vals, bool discrete,
+                            std::vector<std::string> vals, const FrameTrackStyle& st,
                             bool additive, std::vector<int> targetCurves) {
     if (D < 1e-6 || vals.empty()) return;
     svganim::Track tr;
     tr.attribute = attr;
     tr.dur = (float)D;
-    tr.repeatCount = -1;                 // 帧动画=循环播放
+    tr.repeatCount = st.repeat;            // (#3067 F5) 帧组循环(默认-1=现状无限)
     tr.edited = true;
-    tr.additive = additive ? 1 : 0;
+    // 帧级叠加仅作用于可求和值轨(Base有基值, 求值器/浏览器SMIL同口径)
+    bool sumOk = attr == std::string("fill") || attr == std::string("stroke") ||
+                 attr == std::string("fill-opacity") || attr == std::string("stroke-opacity") ||
+                 attr == std::string("opacity") || attr == std::string("stroke-width");
+    tr.additive = (additive || (st.addValue && sumOk)) ? 1 : 0;
     tr.targetCurves = std::move(targetCurves);
+    const size_t nseg = st.spl.size() / 4;   // 样条段表(段k=帧k→k+1)
     for (size_t k = 0; k < vals.size(); ++k) {
         svganim::Key ky;
         ky.t = (float)(Tk[k] / D);
         ky.value = std::move(vals[k]);
-        ky.calcMode = discrete ? 1 : 0;
+        ky.calcMode = st.calcMode;
+        if (st.calcMode == 2 && k < nseg)
+            memcpy(ky.spline, &st.spl[k * 4], sizeof ky.spline);
         tr.keys.push_back(ky);
     }
     svganim::Key hold;
     hold.t = 1.f;
     hold.value = tr.keys.back().value;
-    hold.calcMode = discrete ? 1 : 0;
+    hold.calcMode = st.calcMode;
     tr.keys.push_back(hold);
     out.push_back(std::move(tr));
 }
@@ -9968,6 +10055,10 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
         int host = -1;                               // 宿主=首个可见帧
         int interp = 0;                              // (#3065 F4) 组内帧层插值(取最大,
                                                        // 装载判定同口径); 0=none→轨道 discrete
+        int rep = -1;                                // (#3067 F5) 循环次数(帧组同步值,
+                                                       // 不一致取首帧层)
+        int addv = 0;                                // (#3067 F5) 叠加(同首帧层口径)
+        std::vector<float> spl;                      // (#3067 F5) 每帧层keySplines flat 4N
     };
     std::map<uint32_t, FrameMat> mats;
     for (auto& l : ctx.layers) {
@@ -9976,8 +10067,20 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
         uint32_t key = svgMaterialKeyOf(l.get());
         if (!key) continue;
         auto& m = mats[key];
-        if (m.frames.empty()) m.frames.assign(N, nullptr);
-        if (!m.frames[fk]) m.frames[fk] = l.get();
+        if (m.frames.empty()) {
+            m.frames.assign(N, nullptr);
+            // (#3067 F5) 循环/叠加: 首帧层(素材首遇层)口径; 段表默认线性{0,0,1,1}
+            m.rep = l->frameRepeat < 0 ? -1 : l->frameRepeat;
+            m.addv = l->frameAdditive ? 1 : 0;
+            m.spl.assign(4 * N, 0.f);
+            for (int i = 2; i < 4 * N; i += 4) { m.spl[i] = 1.f; m.spl[i + 1] = 1.f; }
+        }
+        if (!m.frames[fk]) {
+            m.frames[fk] = l.get();
+            // (#3067 F5) 段k=帧k层keySplines(控制帧k→k+1缓动; 缺帧段值恒等
+            // →任意缓动同值, 保持默认线性即可)
+            memcpy(&m.spl[4 * fk], l->frameSpline, 4 * sizeof(float));
+        }
         m.interp = std::max(m.interp, l->frameInterp);
     }
     auto layerVisible = [](Layer* l) { return l && l->visible && l->opacity > 0.f; };
@@ -9996,7 +10099,16 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
         for (int k = 0; k < N; ++k)
             if (!layerVisible(m.frames[k])) { dv[k] = "none"; anyHidden = true; }
         const size_t trBase = tracks.size();   // 素材轨道起点(F2a 恒值兜底用)
-        const bool disc = (m.interp == 0);     // (#3065 F4) 组帧层插值=none→discrete
+        // (#3067 F5) 素材帧轨道样式: 帧级插值(取最大)→calcMode(+样条段曲线),
+        // 循环/叠加=帧组首帧层; display轨道恒离散且不受帧级叠加(显隐无求和语义)
+        FrameTrackStyle st;
+        st.calcMode = frameInterpToCalcMode(m.interp);
+        if (st.calcMode == 2) st.spl = m.spl;
+        st.repeat = m.rep;
+        st.addValue = (m.addv != 0);
+        FrameTrackStyle dst = st;
+        dst.calcMode = 1;
+        dst.addValue = false;
 
         if (hb->isCurveLayer && !hb->curveAnchors.empty()) {
             // ── 曲线素材: 逐曲线(宿主层曲线序为轴)属性+几何轨道 ──
@@ -10058,9 +10170,9 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         }, svgHex(st0.gc2));
                         if (anyDiff(vg1, m.host) || anyDiff(vg2, m.host)) {
                             svgMkFrameTrack(tracks, "fill-g1", D, Tk, std::move(vg1),
-                                            disc, false, { ci });
+                                            st, false, { ci });
                             svgMkFrameTrack(tracks, "fill-g2", D, Tk, std::move(vg2),
-                                            disc, false, { ci });
+                                            st, false, { ci });
                         }
                         const std::string hfo = svgNum(st0.gc1[3] / 255.f);
                         auto vfo = collectVals([&](Layer& lk) -> std::string {
@@ -10069,7 +10181,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         }, hfo);
                         if (anyDiff(vfo, m.host))
                             svgMkFrameTrack(tracks, "fill-opacity", D, Tk, std::move(vfo),
-                                            disc, false, { ci });
+                                            st, false, { ci });
                         // 渐变端点(帧间 gpos 差; 纯色帧沿用最近有效值, 渲染无 gpos 语义)
                         auto gposOf = [](const Layer::VectorStyle& st) -> std::string {
                             char b[64];
@@ -10083,7 +10195,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         }, gposOf(st0));
                         if (anyDiff(vgp, m.host))
                             svgMkFrameTrack(tracks, "fill-gpos", D, Tk, std::move(vgp),
-                                            disc, false, { ci });
+                                            st, false, { ci });
                     } else {
                         const std::string hf = svgHex(st0.gc1);
                         auto vf = collectVals([&](Layer& lk) -> std::string {
@@ -10092,7 +10204,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         }, hf);
                         if (anyDiff(vf, m.host))
                             svgMkFrameTrack(tracks, "fill", D, Tk, std::move(vf),
-                                            disc, false, { ci });
+                                            st, false, { ci });
                         const std::string hfo = svgNum(st0.gc1[3] / 255.f);
                         auto vfo = collectVals([&](Layer& lk) -> std::string {
                             const auto& st = lk.curveStyles[ci];
@@ -10100,7 +10212,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         }, hfo);
                         if (anyDiff(vfo, m.host))
                             svgMkFrameTrack(tracks, "fill-opacity", D, Tk, std::move(vfo),
-                                            disc, false, { ci });
+                                            st, false, { ci });
                     }
                 }
                 // stroke 纯色(渐变描边素材=兼容口径只取宿主帧)
@@ -10111,7 +10223,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         return st.snstops > 0 ? std::string() : svgHex(st.color);
                     }, hs);
                     if (anyDiff(vst, m.host))
-                        svgMkFrameTrack(tracks, "stroke", D, Tk, std::move(vst), disc, false, { ci });
+                        svgMkFrameTrack(tracks, "stroke", D, Tk, std::move(vst), st, false, { ci });
                 }
                 // stroke-opacity / stroke-width(与描边渐变兼容)
                 {
@@ -10120,13 +10232,13 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         return svgNum(lk.curveStyles[ci].opacity);
                     }, ho);
                     if (anyDiff(vo, m.host))
-                        svgMkFrameTrack(tracks, "stroke-opacity", D, Tk, std::move(vo), disc, false, { ci });
+                        svgMkFrameTrack(tracks, "stroke-opacity", D, Tk, std::move(vo), st, false, { ci });
                     const std::string hw = svgNum(st0.size);
                     auto vw = collectVals([&](Layer& lk) -> std::string {
                         return svgNum(lk.curveStyles[ci].size);
                     }, hw);
                     if (anyDiff(vw, m.host))
-                        svgMkFrameTrack(tracks, "stroke-width", D, Tk, std::move(vw), disc, false, { ci });
+                        svgMkFrameTrack(tracks, "stroke-width", D, Tk, std::move(vw), st, false, { ci });
                 }
 
                 // 锚点几何: 优先仿射(残差<0.5px)→animateTransform(纯平移/缩放/
@@ -10199,15 +10311,15 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                             if (allTrans) {
                                 for (int k = 0; k < N; ++k)
                                     vals[k] = svgNum(aff[k * 6 + 2]) + "," + svgNum(aff[k * 6 + 5]);
-                                svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vals), disc, false, { ci });
+                                svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vals), st, false, { ci });
                             } else if (allRot) {
                                 for (int k = 0; k < N; ++k)
                                     vals[k] = svgNum(std::atan2(aff[k * 6 + 3], aff[k * 6 + 0])
                                                      * (float)(180.0 / 3.14159265358979323846));
-                                svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vals), disc, false, { ci });
+                                svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vals), st, false, { ci });
                             } else if (allUni) {
                                 for (int k = 0; k < N; ++k) vals[k] = svgNum(aff[k * 6 + 0]);
-                                svgMkFrameTrack(tracks, "scale", D, Tk, std::move(vals), disc, false, { ci });
+                                svgMkFrameTrack(tracks, "scale", D, Tk, std::move(vals), st, false, { ci });
                             } else {
                                 // 复合: M=T(tx,ty)·R(θ)·S(sx,sy), 三条 additive(sum)
                                 // 轨道(SMIL 文档序 post-multiplied: base×T×R×S)
@@ -10221,16 +10333,16 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                                     vr[k] = svgNum(theta * (float)(180.0 / 3.14159265358979323846));
                                     vs[k] = svgNum(sx) + "," + svgNum(sy);
                                 }
-                                svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vt), disc, true, { ci });
-                                svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vr), disc, true, { ci });
-                                svgMkFrameTrack(tracks, "scale", D, Tk, std::move(vs), disc, true, { ci });
+                                svgMkFrameTrack(tracks, "translate", D, Tk, std::move(vt), st, true, { ci });
+                                svgMkFrameTrack(tracks, "rotate", D, Tk, std::move(vr), st, true, { ci });
+                                svgMkFrameTrack(tracks, "scale", D, Tk, std::move(vs), st, true, { ci });
                             }
                         }
                 } else if (dOk && anyDiff(dvals, m.host)) {
-                    svgMkFrameTrack(tracks, "d", D, Tk, std::move(dvals), disc, false, { ci });
+                    svgMkFrameTrack(tracks, "d", D, Tk, std::move(dvals), st, false, { ci });
                 }
-                if (anyHidden)
-                    svgMkFrameTrack(tracks, "display", D, Tk, dv, true, false, { ci });
+            if (anyHidden)
+                svgMkFrameTrack(tracks, "display", D, Tk, dv, dst, false, { ci });
             }
             // (#3063 F2a) 无差异素材兜底: 全帧同值素材(含单帧素材组)无任何
             // 轨道→重载侧采样时刻并集缺帧时刻/无命中→帧结构丢失。选宿主层
@@ -10247,11 +10359,11 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                         && st0.gc1[2] == st0.gc2[2] && !open0) {
                         std::vector<std::string> vf(N, svgHex(st0.gc1));
                         svgMkFrameTrack(tracks, "fill", D, Tk, std::move(vf),
-                                        disc, false, { ci });
+                                        st, false, { ci });
                     } else {
                         std::vector<std::string> vo(N, svgNum(st0.opacity));
                         svgMkFrameTrack(tracks, "stroke-opacity", D, Tk, std::move(vo),
-                                        disc, false, { ci });
+                                        st, false, { ci });
                     }
                 }
             }
@@ -10270,7 +10382,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                 }
                 for (int k = 0; k < (int)vo.size(); ++k)
                     if (k != m.host && vo[k] != vo[m.host]) {
-                        svgMkFrameTrack(own, "opacity", D, Tk, std::move(vo), disc, false, {});
+                        svgMkFrameTrack(own, "opacity", D, Tk, std::move(vo), st, false, {});
                         break;
                     }
             }
@@ -10289,10 +10401,10 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                     vt[k] = svgNum(pdx) + "," + svgNum(pdy);
                 }
                 if (chTr)
-                    svgMkFrameTrack(own, "translate", D, Tk, std::move(vt), disc, true, {});
+                    svgMkFrameTrack(own, "translate", D, Tk, std::move(vt), st, true, {});
             }
             if (anyHidden)
-                svgMkFrameTrack(own, "display", D, Tk, dv, true, false, {});
+                svgMkFrameTrack(own, "display", D, Tk, dv, dst, false, {});
             std::string animCh;
             for (const auto& tr : own) animCh += "    " + svganim::synthSmilElement(tr) + "\n";
             if (!animCh.empty()) hostAnimChild[hb] = std::move(animCh);
@@ -10388,11 +10500,30 @@ static std::string editorBuildSvgDocument() {
                         snprintf(kt, sizeof kt, "%.6g", k.t);
                         kts += (kts.empty() ? "" : ";") + std::string(kt);
                     }
-                    return std::string("<animate attributeName=\"") + attrName
+                    // (#3067 F5) calcMode/循环全口径(帧级interp→1=discrete 0=linear
+                    // 2=spline带keySplines 3=paced); repeatCount=帧组值(-1=indefinite)
+                    const int cm = tr.keys.empty() ? 0 : tr.keys[0].calcMode;
+                    std::string s = std::string("<animate attributeName=\"") + attrName
                          + "\" values=\"" + vals + "\" keyTimes=\"" + kts + "\" dur=\""
                          + svgNum(tr.dur) + "s\" calcMode=\""
-                         + (tr.keys.empty() || tr.keys[0].calcMode == 1 ? "discrete" : "linear")
-                         + "\" repeatCount=\"indefinite\"" + extra + "/>";
+                         + (cm == 1 ? "discrete" : cm == 2 ? "spline" : cm == 3 ? "paced" : "linear")
+                         + "\"";
+                    if (cm == 2) {   // keySplines(段k=帧k→k+1)
+                        s += " keySplines=\"";
+                        for (size_t i = 0; i + 1 < tr.keys.size(); i++) {
+                            char sp[80];
+                            snprintf(sp, sizeof sp, "%s%g %g %g %g", i ? "; " : "",
+                                     tr.keys[i].spline[0], tr.keys[i].spline[1],
+                                     tr.keys[i].spline[2], tr.keys[i].spline[3]);
+                            s += sp;
+                        }
+                        s += "\"";
+                    }
+                    if (tr.repeatCount < 0) s += " repeatCount=\"indefinite\"";
+                    else if (tr.repeatCount > 1)
+                        s += " repeatCount=\"" + std::to_string(tr.repeatCount) + "\"";
+                    s += std::string(extra) + "/>";
+                    return s;
                 };
                 auto emitGradFrameTracks = [&](const Layer::VectorStyle& st,
                                                std::string& fillAttr) -> bool {
@@ -11560,6 +11691,7 @@ void editorEnterPreviewMode() {
             mf.rgba = frameStaging.back().data();
             mf.durationSec = firstLayer->frameDelay > 0 ? firstLayer->frameDelay : 1.0 / (ctx.animFps > 0 ? ctx.animFps : 12.0);
             mf.interp = firstLayer->frameInterp;
+            memcpy(mf.spline, firstLayer->frameSpline, sizeof mf.spline);   // (#3067 F5)
             frames.push_back(mf);
             anyAnim = true;
         }
@@ -11586,6 +11718,14 @@ void editorEnterPreviewMode() {
     if (!s_previewPlayer.loadFromSources(bg.data(), ctx.canvasW, ctx.canvasH, frames)) {
         dbgPrint("[editor] 预览模式: 帧序列构建失败\n");
         return;
+    }
+    // (#3067 F5) 有限循环次数: 帧组首帧层口径(与编辑装载链/导出一致); 像素
+    // 播放器播满n轮自动暂停回基态
+    {
+        int docRepeat = -1;
+        for (auto& l : ctx.layers)
+            if (l && l->frame >= 0) { docRepeat = l->frameRepeat; break; }
+        s_previewPlayer.setRepeatCount(docRepeat);
     }
     // 注入帧级元数据(动画帧图层的frameMetadata按时间轴序)
     // 播放时: 帧audio条目换播(imageOpsPlayFrameAudio), 帧text条目歌词
@@ -11765,31 +11905,57 @@ bool editorPreviewUpdate(double dtSeconds) {
 // (组级独显切帧=编辑画布播放); 超总时长模回=循环播放。暂停态面板 seek 改
 // 时间同样映射(帧号变化触发一次重绘)。svgAnims 非空(legacy轨道模式)仍走
 // 下方轨道求值分支。
+// (#3067 F5) 有限循环(frameRepeat>0): 播满n轮→停播+回基态帧0(SMIL fill=remove
+// 口径); 装载态累计钟直喂求值器(轮次由trackTiming repeatCount计)。
 bool editorSvgAnimTick(double dt) {
     auto& ctx = g_ctx;
     if (ctx.animMode && ctx.animFrameCount() > 0) {
         if (ctx.svgAnimPlaying && dt > 0) ctx.svgAnimTime += dt;
-        // (#3063 F2) 播放装载态: 轨道求值链驱动画面(渲染链 svgAnimPlayTracks
-        // 分支连续插值), 只推进时间+循环模回, 不改显示组(帧0组独显保持);
-        // 暂停态装载表已被卸载清空→走下方帧号映射(帧组独显恢复)
-        if (ctx.svgAnimPlaying && !ctx.svgAnimPlayTracks.empty()) {
-            std::vector<float> ldur = ctx.animFrameDurations();
-            double ltotal = 0;
-            for (float v : ldur) ltotal += v;
-            if (ltotal > 0 && ctx.svgAnimTime >= ltotal)
-                ctx.svgAnimTime = std::fmod(ctx.svgAnimTime, ltotal);
-            return true;   // 连续渲染=时钟真实速率(同轨道分支口径)
-        }
+        // (#3067 F5) 文档级有限循环: 首帧层frameRepeat口径(与导出repeatCount/
+        // FcpAnimPlayer一致); 播满n轮→停止播放并回基态(帧0=SMIL fill=remove
+        // 语义: 播完动画效果移除回底层值, 浏览器/编辑装载链/像素播放三链一致)
+        int docRepeat = -1;
+        for (auto& l : ctx.layers)
+            if (l && l->frame >= 0) { docRepeat = l->frameRepeat; break; }
         std::vector<float> dur = ctx.animFrameDurations();
         double total = 0;
         for (float v : dur) total += v;
+        if (docRepeat > 0 && total > 0 && ctx.svgAnimPlaying &&
+            ctx.svgAnimTime >= total * docRepeat) {
+            // 播完: 时间归零(=基态帧0)+停播; 装载态卸载(轨道inactive=回宿主
+            // 基值, 与unloadRestore口径一致); 帧轮转态恢复帧0显示
+            ctx.svgAnimTime = 0;
+            ctx.svgAnimPlaying = false;
+            if (!ctx.svgAnimPlayTracks.empty()) editorSvgAnimUnloadPlayTracks();
+            else ctx.setDisplayFrameExclusive(0);
+            ctx.compositeDirty = true;
+            ctx.markSceneDirtyFull();
+            return false;
+        }
+        // (#3063 F2) 播放装载态: 轨道求值链驱动画面(渲染链 svgAnimPlayTracks
+        // 分支连续插值), 只推进时间, 不改显示组(帧0组独显保持);
+        // 暂停态装载表已被卸载清空→走下方帧号映射(帧组独显恢复)
+        if (ctx.svgAnimPlaying && !ctx.svgAnimPlayTracks.empty()) {
+            // (#3067 F5) 有限循环: 累计时钟直喂求值器(trackTiming按repeatCount
+            // 计轮次, activeDur=dur×n, 播满轨道inactive=回基值; 上方停播兜底);
+            // 无限=单轮模回(现状)
+            if (total > 0 && docRepeat <= 0 && ctx.svgAnimTime >= total)
+                ctx.svgAnimTime = std::fmod(ctx.svgAnimTime, total);
+            return true;   // 连续渲染=时钟真实速率(同轨道分支口径)
+        }
         if (total <= 0) return false;
-        if (ctx.svgAnimTime >= total) ctx.svgAnimTime = std::fmod(ctx.svgAnimTime, total);
+        // 帧轮转分支: 无限=模回(现状); 有限=累计钟不回绕(轮次由上方停播判定),
+        // 帧号映射取循环内时间(fmod)
+        if (docRepeat <= 0 && ctx.svgAnimTime >= total)
+            ctx.svgAnimTime = std::fmod(ctx.svgAnimTime, total);
+        const double tm = (docRepeat > 0)
+                              ? std::fmod(std::max(0.0, ctx.svgAnimTime), total)
+                              : ctx.svgAnimTime;
         int fr = (int)dur.size() - 1;   // 兜底=尾帧(浮点容差)
         double acc = 0;
         for (int k = 0; k < (int)dur.size(); k++) {
             acc += dur[k];
-            if (ctx.svgAnimTime < acc) { fr = k; break; }
+            if (tm < acc) { fr = k; break; }
         }
         const bool frChanged = (fr != ctx.animFrameCur);
         if (frChanged) ctx.setDisplayFrameExclusive(fr);

@@ -212,6 +212,9 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.isAnimationFrame=layer->isAnimationFrame;
         ls.frameDelay=layer->frameDelay;
         ls.frameInterp=layer->frameInterp;
+        memcpy(ls.frameSpline, layer->frameSpline, sizeof ls.frameSpline);   // (#3067 F5)
+        ls.frameRepeat=layer->frameRepeat;
+        ls.frameAdditive=layer->frameAdditive;
         ls.frame=layer->frame;   // (#2974) 帧归属随层快照(帧组身份)
         ls.frameMetadata=layer->frameMetadata;
         for(const auto&curve:layer->curveAnchors){
@@ -346,6 +349,9 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->isAnimationFrame=ls.isAnimationFrame;
         l->frameDelay=ls.frameDelay;
         l->frameInterp=ls.frameInterp;
+        memcpy(l->frameSpline, ls.frameSpline, sizeof l->frameSpline);   // (#3067 F5)
+        l->frameRepeat=ls.frameRepeat;
+        l->frameAdditive=ls.frameAdditive;
         l->frame=ls.frame;   // (#2974) 帧归属恢复(帧组身份)
         l->frameMetadata=ls.frameMetadata;
         l->histId = ls.histId ? ls.histId : allocLayerHistId(); // 继承身份

@@ -6590,6 +6590,15 @@ static bool svgAnimEditKeyValue(svganim::Track& tr, svganim::Key& k, const char*
 static AnimSetPanelDbg s_animSetDbg;   // (#3053 S2) 动画设置面板快照(每帧重填)
 AnimSetPanelDbg getAnimSetPanelDbg(){ return s_animSetDbg; }
 
+// (#3067 F5) 帧插值枚举<->UI序: UI下拉{离散,线性,样条,等速,淡入} ↔ 存储值
+// 0=离散(原none旧值兼容) 1=线性 2=淡入(fcc扩展) 3=样条 4=等速(与editor.h同步)
+static const int kFrameInterpUiVal[5] = { 0, 1, 3, 4, 2 };
+static int frameInterpUiIdx(int v) {
+    for (int i = 0; i < 5; ++i)
+        if (kFrameInterpUiVal[i] == v) return i;
+    return 0;   // 未知值→离散位兜底
+}
+
 // (#3053 S2) 动画设置面板·矢量图参数编辑器 — 单选动画素材层(isAnimationFrame
 // 且矢量/曲线层)时参考SVG动画面板参数集编辑该层选中曲线的 curveStyles[ci]:
 // 填充(渐变/纯色)与描边参数。修改→svgBypassDirty(SVG原文失效,导出重生成)+
@@ -8084,11 +8093,12 @@ static void renderLeftPanel(){
                 }
             }
             {
-                const char* items[]={_("无"),_("线性"),_("淡入")};
-                int idx=std::clamp(ctx.animGlobalInterp,0,2);
+                // (#3067 F5) 全局插值同帧级枚举(UI序{离散,线性,样条,等速,淡入})
+                const char* items[]={_("离散"),_("线性"),_("样条"),_("等速"),_("淡入")};
+                int idx=frameInterpUiIdx(ctx.animGlobalInterp);
                 uisl::Result r;
-                if(comboRow("##animGInterp",&idx,items,3,_("全局插值"),&r)){
-                    ctx.animGlobalInterp=idx;
+                if(comboRow("##animGInterp",&idx,items,5,_("全局插值"),&r)){
+                    ctx.animGlobalInterp=kFrameInterpUiVal[idx];
                     ctx.markDirty();
                 }
                 if(r.hovered)uiTip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
@@ -8146,12 +8156,56 @@ static void renderLeftPanel(){
                     ImGui::TextUnformatted(selInfo);
                 }
                 // 插值(与下一帧): 多选统一为第一层的值并同步
+                // (#3067 F5) SMIL完整参数集: 0离散 1线性 3样条(带keySplines控制)
+                // 4等速 2淡入(fcc扩展保留)
                 {
-                    const char* items[]={_("无"),_("线性"),_("淡入")};
-                    int idx=std::clamp(selAF[0]->frameInterp,0,2);
-                    if(comboRow("##animFrameInterp",&idx,items,3,_("插值(下一帧)"))){
-                        for(auto* l:selAF) l->frameInterp=idx;
+                    const char* items[]={_("离散"),_("线性"),_("样条"),_("等速"),_("淡入")};
+                    int idx=frameInterpUiIdx(selAF[0]->frameInterp);
+                    if(comboRow("##animFrameInterp",&idx,items,5,_("插值(下一帧)"))){
+                        int v=kFrameInterpUiVal[idx];
+                        for(auto* l:selAF) l->frameInterp=v;
                         ctx.markDirty();
+                    }
+                    if(ImGui::IsItemHovered())
+                        uiTip("%s",_("本帧到下一帧的过渡方式\n样条=贝塞尔缓动曲线(可编辑控制值)"));
+                }
+                // 样条keySplines控制值(仅样条模式): 4控制值滑条+缓动预设
+                // 帧i控制值作用于帧i→帧i+1段(与"插值(下一帧)"语义对齐)
+                if(selAF[0]->frameInterp==3){
+                    const char* ids[4]={"##animFSpl0","##animFSpl1","##animFSpl2","##animFSpl3"};
+                    const char* names[4]={"X1","Y1","X2","Y2"};
+                    for(int i=0;i<4;i++){
+                        float v=selAF[0]->frameSpline[i];
+                        if(sliderRow(ids[i],&v,0.f,1.f,names[i])){
+                            for(auto* l:selAF) l->frameSpline[i]=v;
+                            ctx.markDirty();
+                        }
+                    }
+                    // 缓动预设(CSS cubic-bezier标准值)
+                    struct SplinePreset{const char* name;float v[4];};
+                    static const SplinePreset presets[]={
+                        {"ease",{0.25f,0.1f,0.25f,1.f}},
+                        {"easeIn",{0.42f,0.f,1.f,1.f}},
+                        {"easeOut",{0.f,0.f,0.58f,1.f}},
+                        {"easeInOut",{0.42f,0.f,0.58f,1.f}},
+                    };
+                    {
+                        float w=ImGui::GetContentRegionAvail().x;
+                        // (#3051风主实测) 循环最后一次SameLine也把光标右推一个ItemSpacing:
+                        // 行宽须整体≤可用宽, 只留3间距时按钮行=avail+sp→AlwaysAutoResize面板
+                        // 每帧膨胀一个间距直到撑满屏幕(同9147"余量必须>0"教训)
+                        float bw=(w-4.f*ImGui::GetStyle().ItemSpacing.x)*0.25f;
+                        for(auto& p:presets){
+                            if(ImGui::Button(_(p.name),{bw,0})){
+                                for(auto* l:selAF)
+                                    memcpy(l->frameSpline,p.v,sizeof p.v);
+                                ctx.markDirty();
+                            }
+                            if(ImGui::IsItemHovered())
+                                uiTip("%s",_("缓动曲线预设(cubic-bezier标准值)"));
+                            ImGui::SameLine();
+                        }
+                        ImGui::NewLine();
                     }
                 }
                 // 帧时长(秒): 多选统一
@@ -8161,6 +8215,37 @@ static void renderLeftPanel(){
                         for(auto* l:selAF) l->frameDelay=dur;
                         ctx.markDirty();
                     }
+                }
+                // 循环次数(#3067 F5 SMIL repeatCount): 无限勾选(默认勾=现状
+                // 循环播放); 取消勾=指定次数(播满n轮自动停止回基态)
+                {
+                    bool inf=selAF[0]->frameRepeat<0;
+                    if(ImGui::Checkbox(_("无限循环"),&inf)){
+                        int v=inf?-1:1;
+                        for(auto* l:selAF) l->frameRepeat=v;
+                        ctx.markDirty();
+                    }
+                    if(ImGui::IsItemHovered())
+                        uiTip("%s",_("帧动画循环播放次数\n取消勾选后可指定有限次数(播完自动停止)"));
+                    if(!inf){
+                        int n=std::max(1,selAF[0]->frameRepeat);
+                        if(sliderIntRow("##animFrameRepeat",&n,1,9999,_("次数"))){
+                            for(auto* l:selAF) l->frameRepeat=n;
+                            ctx.markDirty();
+                        }
+                    }
+                }
+                // 叠加(#3067 F5 SMIL additive): 替换=帧值直接生效; 叠加=帧值
+                // 加到基础值上(导出additive="sum", 求值器同口径)
+                {
+                    const char* items[]={_("替换"),_("叠加")};
+                    int idx=selAF[0]->frameAdditive?1:0;
+                    if(comboRow("##animFrameAdditive",&idx,items,2,_("叠加"))){
+                        for(auto* l:selAF) l->frameAdditive=idx;
+                        ctx.markDirty();
+                    }
+                    if(ImGui::IsItemHovered())
+                        uiTip("%s",_("帧属性如何作用: 替换=直接取帧值\n叠加=帧值加到基础值上(SMIL additive=sum)"));
                 }
             }
             // ── (#3053 S2) 帧播放时间轴: (#3062 F1问题4) 播放/归零按钮已删除

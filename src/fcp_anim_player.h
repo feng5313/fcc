@@ -99,6 +99,11 @@ public:
     /// 仅播放指定帧子集 (空=全部帧; 预览模式多选只播选中帧)
     void setPlaySubset(const std::vector<int>& frameIndices);
 
+    /// (#3067 F5) 有限循环次数: n<=0或-1=无限(默认); n>0=播满n轮后自动暂停
+    /// 并回到基态(帧0) — 与SMIL fill=remove(播完动画效果移除回底层值)及编辑
+    /// 装载链口径一致。fcc文件加载时自动取首帧层frameRepeat, 预览模式由调用方注入。
+    void setRepeatCount(int n);
+
     // ------------------------------------------------------------------
     // 内存帧源 (编辑器预览模式): 背景层 + 动画帧层, 避免落盘往返
     // ------------------------------------------------------------------
@@ -106,6 +111,7 @@ public:
         const uint8_t* rgba = nullptr; // 画布大小 RGBA
         double durationSec = 0.1;      // 本帧时长
         int interp = 0;                // 与下一帧插值
+        float spline[4] = { 0.f, 0.f, 1.f, 1.f };   // (#3067 F5) 样条keySplines(interp==3)
     };
     /// bg = 非动画帧可见图层合成(画布大小); frames = 动画帧层(画布大小)
     /// 帧画面 = bg + 帧 over; 拷贝像素, 调用后源缓冲可释放

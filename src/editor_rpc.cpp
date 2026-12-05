@@ -246,7 +246,14 @@ json layerToJson(int idx, const editor::Layer& l) {
     j["isAnimationFrame"] = l.isAnimationFrame;   // (#2974) 动画帧图层标记
     j["frame"] = l.frame;     // (#2974) 帧归宿(帧图层组号, -1=公共背景层)
     if (l.frameDelay > 0) j["frameDelay"] = l.frameDelay;   // 帧时长(秒)
-    if (l.frameInterp != 0) j["frameInterp"] = l.frameInterp;   // (#3063 F2) 帧级插值(0=none 1=linear 2=fade)
+    if (l.frameInterp != 0) j["frameInterp"] = l.frameInterp;   // (#3063 F2) 帧级插值(0=离散 1=linear 2=fade 3=spline 4=paced)
+    // (#3067 F5) SMIL参数集(仅非默认输出, 便于RPC核对持久化/应用结果)
+    if (l.frameInterp == 3 || l.frameSpline[0] != 0.f || l.frameSpline[1] != 0.f ||
+        l.frameSpline[2] != 1.f || l.frameSpline[3] != 1.f)
+        j["frameSpline"] = json::array({l.frameSpline[0], l.frameSpline[1],
+                                        l.frameSpline[2], l.frameSpline[3]});
+    if (l.frameRepeat != -1) j["frameRepeat"] = l.frameRepeat;
+    if (l.frameAdditive != 0) j["frameAdditive"] = l.frameAdditive;
     j["onDisplayPage"] = editor::layerOnDisplayPage(editor::editorCtx(), &l);   // (#14960 规则5)
     j["lazy"] = !l.lazySrc.empty() && l.pixels.empty();   // (#2955) 惰性态: 数据未解压(多页工程非显示页)
     if (!l.adjust.maskLinks.empty()) j["adjustMaskLinks"] = l.adjust.maskLinks;  // (#2749) 范围链接
@@ -469,7 +476,10 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         for (const auto& kv : ctx.svgAnimPlayTracks) {
                             hosts++;
                             json tk = json::array();
-                            for (const auto& tr : kv.second) tk.push_back(tr.attribute);
+                            // (#3067 F5) 明细含repeat/additive/keys: 帧级SMIL参数装载生效观测
+                            for (const auto& tr : kv.second) tk.push_back({
+                                {"attr", tr.attribute}, {"repeat", tr.repeatCount},
+                                {"additive", tr.additive}, {"keys", (int)tr.keys.size()}});
                             ph.push_back({{"hostTracks", std::move(tk)}});
                         }
                         j["svgAnimPlayHosts"] = hosts;
@@ -2074,6 +2084,20 @@ bool rpcEditor(const char* op, const json& args, json& out) {
                         l->locked = args["locked"].get<bool>();
                     if (args.contains("inverted"))
                         l->inverted = args["inverted"].get<bool>();
+                    // (#3067 F5) SMIL参数集(帧级): 插值0-4/样条控制值/循环/叠加
+                    // (帧组同值冗余口径=调用方按组逐层设置; 读写与layerToJson对齐)
+                    if (args.contains("frameInterp"))
+                        l->frameInterp =
+                            std::clamp(args["frameInterp"].get<int>(), 0, 4);
+                    if (args.contains("frameSpline") && args["frameSpline"].is_array() &&
+                        args["frameSpline"].size() == 4)
+                        for (int i = 0; i < 4; ++i)
+                            l->frameSpline[i] =
+                                std::clamp(args["frameSpline"][i].get<float>(), 0.f, 1.f);
+                    if (args.contains("frameRepeat"))
+                        l->frameRepeat = std::max(-1, args["frameRepeat"].get<int>());
+                    if (args.contains("frameAdditive"))
+                        l->frameAdditive = args["frameAdditive"].get<int>() ? 1 : 0;
                     l->texDirty = true;
                     ctx.markDirty();
                     if (visToggled && l->isCurveLayer)

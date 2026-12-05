@@ -180,7 +180,12 @@ struct FcpLayerInfo {
     int animFrameIdx = -1;          // (#15159-3) 帧归宿(fcc_anim_idx); -1=公共背景层/
                                     // 未知; >=0=帧组归属(与动画标记独立, 标记=渲染开关)
     double frameDurationSec = 0.1;  // 帧时长(秒)
-    int frameInterp = 0;            // 帧插值: 0=none 1=linear 2=fade
+    int frameInterp = 0;            // 帧插值: 0=离散(原none) 1=linear 2=fade 3=spline 4=paced
+    // (#3067 F5 SMIL参数集) 样条keySplines(interp==3, "x1 y1 x2 y2")/循环次数
+    // (-1=无限)/叠加(0=replace 1=sum); 旧文件缺省默认值兼容
+    float frameSpline[4] = { 0.f, 0.f, 1.f, 1.f };
+    int frameRepeat = -1;
+    int frameAdditive = 0;
     // 帧专属元数据条目(编辑器动画帧图层携带; 保存时合入manifest frame字段)
     std::vector<FcpMetadataItem> frameMetadata;
     // 解码后填充:
@@ -200,7 +205,7 @@ struct FcpLayerInfo {
 struct FcpAnimSettings {
     bool enabled = false;        // 动画模式
     double fps = 12.0;           // 帧率
-    int interpolation = 0;       // 全局帧插值: 0=none 1=linear 2=fade
+    int interpolation = 0;       // 全局帧插值: 0=离散(原none) 1=linear 2=fade 3=spline 4=paced
 };
 
 // ============================================================================
@@ -538,6 +543,8 @@ struct FcpFrameMeta {
     std::string src;       // data/anim.avif 或独立layer文件
     double durSec = 0.1;
     int interp = 0;
+    float spline[4] = { 0.f, 0.f, 1.f, 1.f };   // (#3067 F5) 帧层keySplines(interp==3)
+    int repeat = -1;                            // (#3067 F5) 循环次数(-1=无限)
     float opacity = 1.f;
     int frameIdx = 0;      // fcc_anim_idx(帧号; 同帧多层=同帧组, 帧画面=组内层合成)
     // (#3046) 有效摆放 = x/y + fcc_offX/Y(loadFcpFrameMetas解析时折算)

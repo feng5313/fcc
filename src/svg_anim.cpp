@@ -760,7 +760,8 @@ static bool valueFromKey(const std::string& v, Value& out) {
 }
 
 // cubic-bezier(x1,y1,x2,y2) 缓动: 输入 u(时间比) → 输出进度比。牛顿+二分兜底。
-static float bezierEase(const float sp[4], float u) {
+// (#3067 F5) 导出供FcpAnimPlayer像素插值共用(样条时间重整同数学)。
+float bezierEase(const float sp[4], float u) {
     if (u <= 0.f) return 0.f;
     if (u >= 1.f) return 1.f;
     float x1 = std::clamp(sp[0], 0.f, 1.f), y1 = sp[1], x2 = std::clamp(sp[2], 0.f, 1.f), y2 = sp[3];
@@ -1064,28 +1065,42 @@ void applyTarget(const std::vector<const Track*>& tracks, double t,
         // 数值/颜色属性轨道
         if (!evalTrack(tr, t, v, &u, &iter)) continue;
         const std::string& a = tr.attribute;
+        // (#3067 F5) 值属性 additive="sum": 轨道值叠加到基础值(浏览器SMIL同口径),
+        // 与toAnim相对插值互斥(后写者胜)。作用面=Base有基值的属性(fill/stroke/
+        // fill-opacity/stroke-opacity/opacity/stroke-width/stroke-dashoffset);
+        // fill-g1/g2/gpos为fcc虚属性无Base基值、d/display非值轨 → 保持replace。
+        const bool vsum = (tr.additive == 1);
         if (a == "fill" && v.kind == Value::Color) {
             if (tr.toAnim) for (int i = 0; i < 4; i++) ovr.fill[i] = (uint8_t)(base.fill[i] + (v.col[i] - base.fill[i]) * u + 0.5f);
+            else if (vsum) for (int i = 0; i < 4; i++)
+                ovr.fill[i] = (uint8_t)std::clamp((int)base.fill[i] + (int)v.col[i], 0, 255);
             else memcpy(ovr.fill, v.col, 4);
             ovr.fillSet = true;
         } else if (a == "stroke" && v.kind == Value::Color) {
             if (tr.toAnim) for (int i = 0; i < 4; i++) ovr.stroke[i] = (uint8_t)(base.stroke[i] + (v.col[i] - base.stroke[i]) * u + 0.5f);
+            else if (vsum) for (int i = 0; i < 4; i++)
+                ovr.stroke[i] = (uint8_t)std::clamp((int)base.stroke[i] + (int)v.col[i], 0, 255);
             else memcpy(ovr.stroke, v.col, 4);
             ovr.strokeSet = true;
         } else if (a == "fill-opacity" && v.kind == Value::Num) {
-            ovr.fillOp = tr.toAnim ? base.fillOp + (v.num - base.fillOp) * u : v.num;
+            ovr.fillOp = tr.toAnim ? base.fillOp + (v.num - base.fillOp) * u
+                                    : (vsum ? std::clamp(base.fillOp + v.num, 0.f, 1.f) : v.num);
             ovr.fillOpSet = true;
         } else if (a == "stroke-opacity" && v.kind == Value::Num) {
-            ovr.strokeOp = tr.toAnim ? base.strokeOp + (v.num - base.strokeOp) * u : v.num;
+            ovr.strokeOp = tr.toAnim ? base.strokeOp + (v.num - base.strokeOp) * u
+                                     : (vsum ? std::clamp(base.strokeOp + v.num, 0.f, 1.f) : v.num);
             ovr.strokeOpSet = true;
         } else if (a == "opacity" && v.kind == Value::Num) {
-            ovr.op = tr.toAnim ? base.op + (v.num - base.op) * u : v.num;
+            ovr.op = tr.toAnim ? base.op + (v.num - base.op) * u
+                               : (vsum ? std::clamp(base.op + v.num, 0.f, 1.f) : v.num);
             ovr.opSet = true;
         } else if (a == "stroke-width" && v.kind == Value::Num) {
-            ovr.width = tr.toAnim ? base.width + (v.num - base.width) * u : v.num;
+            ovr.width = tr.toAnim ? base.width + (v.num - base.width) * u
+                                  : (vsum ? std::max(0.f, base.width + v.num) : v.num);
             ovr.widthSet = true;
         } else if (a == "stroke-dashoffset" && v.kind == Value::Num) {
-            ovr.dashOff = tr.toAnim ? base.dashOff + (v.num - base.dashOff) * u : v.num;
+            ovr.dashOff = tr.toAnim ? base.dashOff + (v.num - base.dashOff) * u
+                                    : (vsum ? base.dashOff + v.num : v.num);
             ovr.dashOffSet = true;
         } else if (a == "fill-g1" && v.kind == Value::Color) {
             // (#3065 F4) 帧差异渐变双轨: 值=帧层 gc1 原值(evalTrack 已插值)

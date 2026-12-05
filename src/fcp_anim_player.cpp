@@ -8,6 +8,7 @@
 #include "log.h"
 #include "mmap_file.h"     // MappedFile 20G大文件零拷贝
 #include "platform_time.h"  // 阶段耗时打点
+#include "svg_anim.h"      // (#3067 F5) svganim::bezierEase(样条像素插值时间重整)
 #include "zip_reader.h"
 
 #include <algorithm>
@@ -38,7 +39,10 @@ struct FcpAnimPlayer::Impl {
     struct Frame {
         std::vector<uint8_t> rgba;   // 画布大小帧快照(空=未就绪)
         double durationSec = 0.1;   // 本帧时长(时间轴权威值)
-        int interp = 0;             // 与下一帧的插值: 0=none 1=linear 2=fade
+        int interp = 0;             // 与下一帧的插值: 0=离散 1=linear 2=fade 3=spline 4=paced
+                                    // (#3067 F5 SMIL参数集; 像素路径: 0=硬切换,
+                                    // 1/2/4=混合(等速两点=线性, fade=保留), 3=样条时间重整)
+        float spline[4] = { 0.f, 0.f, 1.f, 1.f };   // 样条keySplines(interp==3, 帧i控制i→i+1段)
         bool ready = false;         // 像素已就绪(未就绪→显示最近就绪前驱)
     };
     std::vector<Frame> frames;
@@ -57,6 +61,7 @@ struct FcpAnimPlayer::Impl {
         int canvasW = 0, canvasH = 0;
         double globalFps = 12.0;
         int totalN = 0;             // 时间轴帧数(metas)
+        int repeat = -1;            // (#3067 F5) 文档级循环次数(loadImpl解析, 写缓存用)
         // 大文件(20G)内存映射 — 零拷贝零读入, 条目按窗口按需解码
         // 生命周期: 后台线程持引用解码, unload时abort后释放(视图指针失效
         // 前线程必已退出 — abort检查点在每个feed回调)
@@ -91,6 +96,7 @@ struct FcpAnimPlayer::Impl {
     bool ctlPaused = false;     // 暂停(update不推进)
     double ctlSpeed = 1.0;      // 倍率(update按倍率推进)
     bool ctlLoop = true;        // 循环(默认循环, fcp图片语义)
+    int ctlRepeat = -1;         // (#3067 F5) 有限循环次数: -1=无限; >0=播满n轮自动暂停回基态
 
     // 插值输出缓冲
     std::vector<uint8_t> interpBuf;
@@ -275,6 +281,7 @@ struct FcpAnimCacheFrame {
     std::vector<uint8_t> rgba;   // 画布快照帧(已含背景合成)
     double durationSec = 0.1;
     int interp = 0;
+    float spline[4] = { 0.f, 0.f, 1.f, 1.f };   // (#3067 F5) 帧层keySplines
 };
 struct FcpAnimCacheEntry {
     std::string path;
@@ -283,6 +290,7 @@ struct FcpAnimCacheEntry {
     std::vector<FcpAnimCacheFrame> frames;
     int canvasW = 0, canvasH = 0;
     double globalFps = 12.0;
+    int repeat = -1;           // (#3067 F5) 文档级循环次数(首帧层口径)
 };
 static std::mutex g_animCacheMtx;
 static std::vector<FcpAnimCacheEntry> g_animCache;
@@ -309,7 +317,7 @@ static uint64_t fcpFileMtime(const std::string& path) {
 
 // 查缓存命中(深拷贝帧, 每播放器独立播放状态)
 static bool fcpAnimCacheGet(std::vector<FcpAnimCacheFrame>& outFrames,
-                            int& outW, int& outH, double& outFps,
+                            int& outW, int& outH, double& outFps, int& outRepeat,
                             const std::string& path) {
     uint64_t mt = fcpFileMtime(path);
     if (mt == 0) return false;
@@ -321,6 +329,7 @@ static bool fcpAnimCacheGet(std::vector<FcpAnimCacheFrame>& outFrames,
             outW = e.canvasW;
             outH = e.canvasH;
             outFps = e.globalFps;
+            outRepeat = e.repeat;
             return !outFrames.empty();
         }
     }
@@ -329,7 +338,7 @@ static bool fcpAnimCacheGet(std::vector<FcpAnimCacheFrame>& outFrames,
 
 static void fcpAnimCachePut(const std::string& path,
                             std::vector<FcpAnimCacheFrame>&& frames,
-                            int canvasW, int canvasH, double fps) {
+                            int canvasW, int canvasH, double fps, int repeat) {
     if (frames.empty()) return;
     std::lock_guard<std::mutex> lk(g_animCacheMtx);
     for (auto& e : g_animCache) {
@@ -340,6 +349,7 @@ static void fcpAnimCachePut(const std::string& path,
             e.canvasW = canvasW;
             e.canvasH = canvasH;
             e.globalFps = fps;
+            e.repeat = repeat;
             return;
         }
     }
@@ -358,6 +368,7 @@ static void fcpAnimCachePut(const std::string& path,
     e.canvasW = canvasW;
     e.canvasH = canvasH;
     e.globalFps = fps;
+    e.repeat = repeat;
     g_animCache.push_back(std::move(e));
 }
 
@@ -379,6 +390,7 @@ void FcpAnimPlayer::Impl::pollProgressive() {
             if (frames[p.idx].ready) continue; // 防重复覆盖
             frames[p.idx].rgba = std::move(p.frame.rgba);
             frames[p.idx].interp = p.frame.interp;
+            memcpy(frames[p.idx].spline, p.frame.spline, sizeof frames[p.idx].spline);   // (#3067 F5)
             frames[p.idx].ready = !frames[p.idx].rgba.empty(); // ←就绪标记
             if (p.frame.durationSec > 0 && frames[p.idx].durationSec <= 0) {
                 frames[p.idx].durationSec = p.frame.durationSec;
@@ -424,10 +436,12 @@ void FcpAnimPlayer::Impl::pollProgressive() {
                 cf.rgba = f.rgba;
                 cf.durationSec = f.durationSec;
                 cf.interp = f.interp;
+                memcpy(cf.spline, f.spline, sizeof cf.spline);   // (#3067 F5)
                 cacheFrames.push_back(std::move(cf));
             }
             fcpAnimCachePut(prog->path, std::move(cacheFrames),
-                            prog->canvasW, prog->canvasH, prog->globalFps);
+                            prog->canvasW, prog->canvasH, prog->globalFps,
+                            prog->repeat);
         }
         dbgPrint("[FcpAnimPlayer] 渐进加载完成: %s %d/%d帧就绪\n",
                  prog->path.c_str(), ready, (int)frames.size());
@@ -489,14 +503,18 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     // 全局LRU缓存命中: 免重复解码(27帧AVIF软解秒级, 切图/编辑切换需秒开)
     {
         std::vector<FcpAnimCacheFrame> cached;
-        if (fcpAnimCacheGet(cached, im.canvasW, im.canvasH, im.globalFps, path)) {
+        int cachedRepeat = -1;
+        if (fcpAnimCacheGet(cached, im.canvasW, im.canvasH, im.globalFps,
+                            cachedRepeat, path)) {
             im.frames.resize(cached.size());
             for (size_t i = 0; i < cached.size(); i++) {
                 im.frames[i].rgba = std::move(cached[i].rgba);
                 im.frames[i].durationSec = cached[i].durationSec;
                 im.frames[i].interp = cached[i].interp;
+                memcpy(im.frames[i].spline, cached[i].spline, sizeof im.frames[i].spline);   // (#3067 F5)
                 im.frames[i].ready = !im.frames[i].rgba.empty();
             }
+            im.ctlRepeat = cachedRepeat;   // (#3067 F5) 文档级循环随缓存恢复
             im.rebuildTimeline();
             im.loaded = true;
             im.curFrame = 0;
@@ -579,10 +597,18 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         const fcp::FcpFrameMeta& gfm = metas[groups[i].front()];   // 组首层(属性权威)
         im.frames[i].durationSec = gfm.durSec;
         im.frames[i].interp = gfm.interp;
+        memcpy(im.frames[i].spline, gfm.spline, sizeof im.frames[i].spline);   // (#3067 F5)
         if (im.frames[i].durationSec <= 0) {
             im.frames[i].durationSec = 1.0 / im.globalFps; // 占位
             im.timelineProvisional = true; // 待容器时长回填
         }
+    }
+    // (#3067 F5) 文档级循环次数: 首帧层(组首层)口径 — 帧组内同值, 不一致取首帧层
+    // (与SVG导出/svgFrameDiffTracks一致); <=0按无限处理
+    im.ctlRepeat = -1;
+    {
+        const fcp::FcpFrameMeta& rfm = metas[groups[0].front()];
+        if (rfm.repeat > 0) im.ctlRepeat = rfm.repeat;
     }
 
     // 帧级元数据收集(loadFcpMetadataItems已分发: 首帧层→layers[].frameMetadata,
@@ -676,6 +702,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     im.prog->canvasH = im.canvasH;
     im.prog->globalFps = im.globalFps;
     im.prog->totalN = N;
+    im.prog->repeat = im.ctlRepeat;   // (#3067 F5) 缓存写入用(文档级循环)
     auto st = im.prog;
     // metas拷贝进lambda(线程生命周期独立于this)
     auto metasCopy = std::make_shared<std::vector<fcp::FcpFrameMeta>>(std::move(metas));
@@ -720,16 +747,25 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                  st->path.c_str(), N,
                  seqEntryCopy.empty() ? ", 独立文件" : ", 序列条目");
 
-        // 帧交付: 按时间轴序号idx发布(帧0已由阶段1填充, 跳过)
+        // (#2974) 时间轴idx→帧组首层meta(帧级属性权威; 越界容错=默认meta)
+        static const fcp::FcpFrameMeta s_nilMeta{};
+        auto tlGm = [&](int tl) -> const fcp::FcpFrameMeta& {
+            if (tl >= 0 && tl < (int)frameGroups.size() && !frameGroups[tl].empty())
+                return frameMetas[frameGroups[tl].front()];
+            return s_nilMeta;
+        };
+        // 帧交付: 按时间轴序号idx发布(帧0已由阶段1填充, 跳过);
+        // (#3067 F5) gm=帧组首层meta(interp/spline权威)
         auto deliver = [&](int idx, std::vector<uint8_t> rgba,
-                           double containerDur, int interp) {
+                           double containerDur, const fcp::FcpFrameMeta& gm) {
             if (st->abort.load()) return;
             if (idx <= 0 || idx >= N) return; // 帧0阶段1已有
             Impl::ProgState::Pending p;
             p.idx = idx;
             p.frame.rgba = std::move(rgba);
             p.frame.durationSec = containerDur; // 容器原始时长(<=0=未知不回填)
-            p.frame.interp = interp;
+            p.frame.interp = gm.interp;
+            memcpy(p.frame.spline, gm.spline, sizeof p.frame.spline);
             std::lock_guard<std::mutex> lk(st->incMtx);
             st->pendingFrames.push_back(std::move(p));
         };
@@ -738,13 +774,6 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
             if (durs.empty()) return;
             std::lock_guard<std::mutex> lk(st->durMtx);
             st->containerDurs = durs;
-        };
-        // (#2974) 时间轴idx→帧组首层meta(帧级属性权威; 越界容错=默认meta)
-        static const fcp::FcpFrameMeta s_nilMeta{};
-        auto tlGm = [&](int tl) -> const fcp::FcpFrameMeta& {
-            if (tl >= 0 && tl < (int)frameGroups.size() && !frameGroups[tl].empty())
-                return frameMetas[frameGroups[tl].front()];
-            return s_nilMeta;
         };
 
         // 帧合成: bg+帧层over → 画布快照
@@ -854,7 +883,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                                          wf[mi].w, wf[mi].h,
                                                          mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
                                             wf[mi].durationSec,
-                                            mi < (int)frameMetas.size() ? tlGm(mi).interp : 0);
+                                            tlGm((int)mi));
                                 }
                                 st->done.store(true);
                                 return;
@@ -873,7 +902,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                                          probe[mi].w, probe[mi].h,
                                                          mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
                                             probe[mi].durationSec,
-                                            mi < (int)frameMetas.size() ? tlGm(mi).interp : 0);
+                                            tlGm((int)mi));
                                 }
                                 st->done.store(true);
                                 return;
@@ -901,7 +930,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                                      cachedSeq[mi].w, cachedSeq[mi].h,
                                                      mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
                                         cachedSeq[mi].durationSec,
-                                        mi < (int)frameMetas.size() ? tlGm(mi).interp : 0);
+                                        tlGm((int)mi));
                             }
                             deliveredAny = true;
                         } // 路径A结束
@@ -923,7 +952,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                         composeFrame(af.rgba.data(), af.w, af.h,
                                                      idx < (int)frameMetas.size() ? tlGm(idx).opacity : 1.f),
                                         af.durationSec,
-                                        idx < (int)frameMetas.size() ? tlGm(idx).interp : 0);
+                                        tlGm(idx));
                                 return true;
                             };
                             // 静态桥(裸函数指针无法捕获 → void*转发)
@@ -961,7 +990,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                             composeFrame(af.rgba.data(), af.w, af.h,
                                                          mi < (int)frameMetas.size() ? tlGm(mi).opacity : 1.f),
                                             af.durationSec,
-                                            mi < (int)frameMetas.size() ? tlGm(mi).interp : 0);
+                                            tlGm(mi));
                                     durs.push_back(af.durationSec);
                                     mi++;
                                 }
@@ -992,7 +1021,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                                          batchSeq[bi].w, batchSeq[bi].h,
                                                          bi < frameMetas.size() ? tlGm(bi).opacity : 1.f),
                                             batchSeq[bi].durationSec,
-                                            bi < frameMetas.size() ? tlGm(bi).interp : 0);
+                                            tlGm((int)bi));
                                 }
                                 deliveredAny = true;
                             } else {
@@ -1018,7 +1047,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                 const auto& grp = frameGroups[gi];
                 std::vector<uint8_t> acc;   // 帧组累积画布(透明底, 级联over)
                 double dur = -1.0;          // 独立文件无容器时长
-                int interp = 0;
+                const fcp::FcpFrameMeta* gm = &s_nilMeta;   // (#3067 F5) 组首层meta权威
                 bool any = false;
                 for (int mi : grp) {
                     const auto& fm = frameMetas[mi];
@@ -1038,10 +1067,10 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                     any = true;
                     if (grp.front() == mi) {   // 组首层属性权威
                         dur = -1.0;
-                        interp = fm.interp;
+                        gm = &fm;
                     }
                 }
-                if (any) deliver(gi, std::move(acc), dur, interp);
+                if (any) deliver(gi, std::move(acc), dur, *gm);
             }
         }
 
@@ -1086,6 +1115,7 @@ bool FcpAnimPlayer::loadFromSources(const uint8_t* bg, int canvasW, int canvasH,
         Impl::Frame f;
         f.durationSec = mf.durationSec > 0 ? mf.durationSec : 0.1;
         f.interp = mf.interp;
+        memcpy(f.spline, mf.spline, sizeof f.spline);   // (#3067 F5)
         f.ready = true;
         im.compositeFrame(f.rgba, bg, canvasW, canvasH,
                           mf.rgba, canvasW, canvasH, 1.f);
@@ -1102,6 +1132,7 @@ bool FcpAnimPlayer::loadFromSources(const uint8_t* bg, int canvasW, int canvasH,
     im.ctlPaused = false;
     im.ctlSpeed = 1.0;
     im.ctlLoop = true;
+    im.ctlRepeat = -1;   // (#3067 F5) 循环次数默认无限(调用方可注入)
     return true;
 }
 
@@ -1131,6 +1162,7 @@ void FcpAnimPlayer::unload() {
     im.ctlPaused = false;
     im.ctlSpeed = 1.0;
     im.ctlLoop = true;
+    im.ctlRepeat = -1;   // (#3067 F5)
     im.timeInFrame = 0;
 }
 
@@ -1282,6 +1314,17 @@ bool FcpAnimPlayer::update(double dtSeconds) {
         }
     }
 
+    // (#3067 F5) 有限循环: 播满n轮→自动暂停并回基态(帧0) — 与编辑装载链/
+    // SMIL fill=remove(播完动画效果移除回底层值)口径一致。渐进期播放头被
+    // 前沿钳制在前轮内, 不会提前触发。
+    if (im.ctlRepeat > 0) {
+        double total = im.subset.empty() ? im.totalDur : im.subsetTotalDur;
+        if (im.absTime >= total * im.ctlRepeat) {
+            im.absTime = 0.0;      // 回基态=首帧
+            im.ctlPaused = true;   // 播完自动暂停(播放键恢复)
+        }
+    }
+
     // 绝对时间→时间轴定位(节奏由加载即固定的时间轴决定, 与解码进度无关)
     double tIn;
     int k = im.locateFromAbs(im.absTime, tIn);
@@ -1345,6 +1388,10 @@ const uint8_t* FcpAnimPlayer::getFrameRGBA() const {
         if (nb >= 0 && !disp.rgba.empty()) {
             double dur = disp.durationSec > 0 ? disp.durationSec : 0.1;
             double t = std::clamp((im.timeInFrame / dur - 0.7) / 0.3, 0.0, 1.0);
+            // (#3067 F5) 样条: 混合进度经cubic-bezier时间重整(与轨道求值器共用
+            // bezierEase; 等速两点=线性, 淡入=保留原混合)
+            if (disp.interp == 3)
+                t = svganim::bezierEase(disp.spline, (float)t);
             return im.makeInterpFrame(disp.rgba, im.frames[nb].rgba, t);
         }
     }
@@ -1378,6 +1425,8 @@ void FcpAnimPlayer::setSpeed(double s) {
 }
 double FcpAnimPlayer::getSpeed() const { return m_impl->ctlSpeed; }
 void FcpAnimPlayer::setLoop(bool on) { m_impl->ctlLoop = on; }
+// (#3067 F5) 有限循环: n<=0归一-1=无限; n>0播满n轮自动暂停回基态
+void FcpAnimPlayer::setRepeatCount(int n) { m_impl->ctlRepeat = n > 0 ? n : -1; }
 bool FcpAnimPlayer::isLooped() const { return m_impl->ctlLoop; }
 double FcpAnimPlayer::duration() const {
     auto& im = *m_impl;

@@ -86,6 +86,9 @@ struct Value {
 bool parseColor(const std::string& s, uint8_t out[4]);          // #rgb/#rgba/#rrggbb(aa)/rgb()/rgba()/常见命名色
 bool parseNums(const std::string& s, std::vector<float>& out); // "1,2,3" / "1 2" 容错
 bool lerpValue(const Value& a, const Value& b, float u, Value& out);
+// (#3067 F5) cubic-bezier(x1,y1,x2,y2)缓动: 输入时间比u→输出进度比(牛顿+二分
+// 兜底); 求值器/FcpAnimPlayer像素插值(样条时间重整)共用同一实现。
+float bezierEase(const float sp[4], float u);
 
 // 轨道在文档时间 t 的活动值: false=非活跃(应用基础值)。SMIL 口径:
 // t<begin 未激活(cssBackwards 例外) / 循环内 keyTimes+calcMode 插值 /

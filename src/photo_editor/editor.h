@@ -212,7 +212,14 @@ struct Layer {
     bool locked = false;           // 锁定(仅普通/mask图层): 不可移动/删除/"合并图层"/橡皮穿透
     float frameDelay = 0.0f;       // 动画帧延迟(秒), >0表示此图层来自动画帧
     bool isAnimationFrame = false; // 动画帧图层: 标记来自动画文件, "合并图层"保持每帧独立
-    int frameInterp = 0;           // 帧插值(动画模式): 0=none 1=linear 2=fade (与下一帧)
+    int frameInterp = 0;           // 帧插值(动画模式, 对齐SMIL calcMode): 0=离散discrete
+                                   // (原none) 1=线性linear 2=淡入fade(fcc扩展, 像素路径与
+                                   // 线性同为混合) 3=样条spline 4=等速paced (与下一帧)
+    // (#3067 F5 SMIL参数集) 样条keySplines控制值(帧i控制帧i→i+1段缓动, 仅
+    // frameInterp==3生效); 默认0,0,1,1=线性。UI序{离散,线性,样条,等速,淡入}
+    float frameSpline[4] = { 0.f, 0.f, 1.f, 1.f };
+    int frameRepeat = -1;          // 循环次数: -1=无限(默认现状) 1..N=次数(SMIL repeatCount)
+    int frameAdditive = 0;         // 叠加: 0=替换replace 1=叠加sum(SMIL additive, 值轨)
     // (#2974) 动画帧归宿: 0-based 帧号(时间轴序)。>=0 = 该层属于"帧图层"(帧组):
     // 帧组=frame相同的层集合, 同页面图层机制(可折叠/展开/整帧操作/整组拖动)。
     // isAnimationFrame ⇔ frame>=0 两侧同步维护(帧级属性 delay/interp/frameMetadata
@@ -725,7 +732,8 @@ struct EditorContext {
     // ---- fcp 动画模式 ----
     bool animMode = false;          // 动画模式: 图层面板开关, 保存时写 fcc_anim
     double animFps = 12.0;          // 动画帧率
-    int animGlobalInterp = 0;       // 全局帧插值: 0=none 1=linear 2=fade
+    int animGlobalInterp = 0;       // 全局帧插值: 0=离散(原none) 1=线性 2=淡入 3=样条 4=等速
+                                     // (#3067 F5) 同Layer.frameInterp枚举(UI序{离散,线性,样条,等速,淡入})
     // 压缩质量(0-100, 默认88): 有损格式(jpg/avif/webm/mp4/fcc图层)保存共用
     // (工具面板"文件保存路径"下方滑条驱动; 动画设置原"全局压缩质量"滑条已并入)
     float globalQuality = 88.f;     // 压缩质量(jpg/avif/webm/mp4/fcc图层)
