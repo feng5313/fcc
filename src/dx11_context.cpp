@@ -6695,11 +6695,17 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
         }
         // gen搬运模式: 命中后仍落盘显式目录(下方写盘段)
     }
-    // (#2228) 主线程运行期禁同步编译: 后台编译风暴期间主线程同步编译=UI
+    // (#2228/#3074) 主线程运行期禁同步编译: 后台编译风暴期间主线程同步编译=UI
     // 卡死根因(cache miss 的 D3DCompile 数秒)。立即失败 — 调用方保留旧
     // shader/kick后台重试; 缓存命中(上方)不受影响(纯文件读, 快)。
-    // 启动期(帧循环未开, s_frameLoopLive=false)保持原同步编译行为。
-    if (s_frameLoopLive.load() && fcc::onMainThread()) {
+    // (#3074) 启动期豁免(s_frameLoopLive=false)退役: "初次运行打开图片"场景
+    // 首图装载在启动序列内(帧循环前)触发巨shader miss → 旧豁免放行主线程
+    // 同步 D3DCompile(ps_sky 135KB 优化编译实测 12.9s)=窗口冻结十几秒(风主
+    // 实测"卡死")。缓存命中的基本渲染 shader(gen 全量预热)不受本闸影响
+    // (上方 HIT 直接返回); miss 条目一律 bg kick 异步补编, 调用方回退链
+    // (sky/ripple/softbody 均有"失败保留旧/降级"路径)维持首帧可渲染, 编译
+    // 完成后下帧 HIT 热换装 — 前台画面与交互永不因编译冻结。
+    if (fcc::onMainThread()) {
         // (#2655) 投递后台补编队列(编译落盘后下帧重试即 HIT); 日志同hash
         // 30s 节流(冷机器变体补编期间曾每帧 2 条×8min 刷 4.5 万条)
         bgKickEnqueue(src, entry, target, flags, macros, nMacros, h);

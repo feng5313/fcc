@@ -3377,6 +3377,18 @@ void ParticleSystem::update(float dt) {
     auto tTag = [&](const char* tag) {
         if (tFirst) dbgPrint("[updT] %s %.0fms\n", tag, tMs());
     };
+    // (#3074) dispatch时间预算闸: 换装后的新 shader 首次 Dispatch 在驱动
+    // 内同步 JIT (NV 无异步 PSO API; 实测 0.50.206 首跑 r.jpg 注入集 53 条
+    // CS JIT 串行 = upd-slow 12899ms 单帧冻结, 风主"卡死十几秒"本体)。
+    // 预算 6ms(150fps 帧预算) — 超 budget 跳过本帧剩余 dispatch 单元, 下帧
+    // 重试("单元缺失=本帧不跑"为 alive 协议既有安全语义, physDeferred 跳帧
+    // 同源先例); JIT 总量分摊到多帧(仅版本首跑发生, nvph JIT 缓存持久,
+    // 二次运行命中秒就绪), 帧率恒 >150fps。稳态序列实测 <5ms 不受影响。
+    static constexpr double kDispatchBudgetMs = 6.0;
+    static double s_jitSkipLogT = -10.0;
+    auto dispatchBudgetLeft = [&]() {
+        return kDispatchBudgetMs - tMs();
+    };
     auto* ctx = g_dx11.context;
 
 
@@ -4296,10 +4308,19 @@ void ParticleSystem::update(float dt) {
         // (§4.2 dispatch序 pre→bird→fish→insect→mid→vol→fw→post;
         //  未激活/编译失败单元=跳过, alive协议§4.3.3保证语义不变)
         // (#2919)light单元随闪电类别删除; 电场模拟在post(species/field.hlsl)
+        // (#3074) 预算闸: 首个新shader Dispatch JIT(可>200ms/条)后剩余单元
+        // 跳到下帧 — 保持帧率, JIT分帧补齐(见 kDispatchBudgetMs 注释)
+        bool jitSkippedPhys = false;
         for (int u = 0; u < 8; u++) {
             if (!gpu_->csPhys[u] || !physUnitActive(u, fishOn, birdOn)) continue;
+            if (dispatchBudgetLeft() <= 0.0) { jitSkippedPhys = true; break; }
             ctx->CSSetShader(gpu_->csPhys[u], nullptr, 0);
             ctx->Dispatch(numGroups, 1, 1);
+        }
+        if (jitSkippedPhys && env_.time - s_jitSkipLogT > 2.0) {
+            s_jitSkipLogT = env_.time;
+            dbgPrint("[particles] (#3074) 物理dispatch预算闸触发(JIT分帧): t=%.0fms\n",
+                     tMs());
         }
         tTag("post-phys-dispatch");
     }
@@ -4444,10 +4465,19 @@ void ParticleSystem::update(float dt) {
         // — 多次dispatch与单dispatch多线程竞争语义完全一致(方案§3.1交互面
         // 核查)。本帧零配额单元跳过(按激活类型子集, 典型1~3次dispatch)。
         if (emitNewChain) {
+            // (#3074) 预算闸同物理链: emit CS 首次 Dispatch 的驱动 JIT 分帧
+            // (超预算跳过本帧剩余发射单元, "单元缺失=本帧不发射"既有安全语义)
+            bool jitSkippedEmit = false;
             for (int u = 0; u < 7; u++) {
                 if (emitQuotaByUnit_[u] <= 0) continue;
+                if (dispatchBudgetLeft() <= 0.0) { jitSkippedEmit = true; break; }
                 ctx->CSSetShader(gpu_->csEmitUnit[u], nullptr, 0);
                 ctx->Dispatch(emitGroups, 1, 1);
+            }
+            if (jitSkippedEmit && env_.time - s_jitSkipLogT > 2.0) {
+                s_jitSkipLogT = env_.time;
+                dbgPrint("[particles] (#3074) 发射dispatch预算闸触发(JIT分帧): t=%.0fms\n",
+                         tMs());
             }
         }
         clearCsUavs(0, 8);

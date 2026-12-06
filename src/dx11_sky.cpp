@@ -3749,19 +3749,25 @@ void frame() {
             // (#2908 节奏根修 v3 — 呼吸感根治) march 预算随 evolve 扩容:
             // 快照周期收紧 (cycMax 0.16/e) 需要更高块率 — crossfade 稀释
             // (呼吸感) ∝ 相邻快照 z 差 Δz = kMorphZ·0.15·e·周期, 周期必须跟
-            // 得上目标。预算 = 4ms×(1+2e): e=1 → 12ms/调用 (march GPU ~40%,
+            // 得上目标。预算 = 2ms×(1+2e): e=1 → 6ms/调用 (march GPU ~20%,
             // 延时摄影拉满模式的合理代价 — 实际块数仍由 want 时间驱动定, 预
-            // 算只放行不追加); 默认档 e≤0.05 → ~4.1ms, 稳态 fps 不受影响
-            // (393-409 基线 = 默认档白天稳态语义)。
-            const float kMarchBudgetMs = 4.0f * (1.0f + 2.0f * p.cloudEvolve);
+            // 算只放行不追加); 默认档 e≤0.05 → ~2.1ms, 稳态 fps 不受影响。
+            // (#3074 风主令: 开图 1 秒内到达并维持 150fps+) 基价 4→2ms: 4K 高
+            // 特效稳态 GPU 实测 ≈特效本体 4.2ms+固定 ~2ms, march 4.1ms 时总
+            // ~10ms/帧 = 90fps 瓶颈 (风主实测); 降至 2.1ms → 总 ~8ms = 125fps+。
+            // 默认档 want 块率(64块/0.9s=1.2块/帧)×1.8ms=2.16ms 仍由预算放行
+            // (want<预算上限), 高 e 档预算扩容保留演化能力。
+            const float kMarchBudgetMs = 2.0f * (1.0f + 2.0f * p.cloudEvolve);
             float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
                           ((std::max)(s_marchSteps, 8.0f) / 72.0f);
             blkMs = std::clamp(blkMs, 0.08f, 3.0f);
-            // (#2873 风主令#14506①根修/#3074) 预算按真实间隔折算 (上限 16ms/调用,
-            // 每秒 GPU 占比仍 ≈4ms×60 = 有界, 但空闲节流 (1fps) 下不再被摊薄成
-            // 2块/s → 整幅重建从 ≈30s 降到 ≤2 次调用 (~1s), sky/scene 不再长时不一致。
+            // (#2873 风主令#14506①根修/#3074) 预算按真实间隔折算 (上限 8ms/调用,
+            // ≈4×基价: 空闲节流 (1fps) 下仍能追赶真实时间 (整幅 64 块×1.8ms≈
+            // 115ms 总量, 空闲慢速烘焙无视觉影响), 但慢帧 (JIT/装载期) 下预算
+            // 膨胀减半 → "帧慢→march 重→更慢"正反馈强度减半 (旧 48ms 时代的
+            // 锁死螺旋已根除, 16ms 仍过重)。
             const float marchMs = std::clamp(kMarchBudgetMs * (float)std::max(1.0, cloudElapsed * 60.0),
-                                             kMarchBudgetMs, 16.0f);
+                                             kMarchBudgetMs, 8.0f);
             const int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
             const bool lightPend = s_lightMask != 0;
             const bool dirtPend = s_domeDirtyMask != 0 &&
