@@ -119,6 +119,12 @@ int precompileShaders();
 /// 首帧 Present 前预热 (shader/RT 预建, 避免出图后卡顿)
 void warmUpForFirstFrame();
 
+/// (#3088) 云噪声烘焙后台派发 (CAS 幂等闸; CPU段设备无关, 上传重投等设备)。
+void kickBakeNoise();
+/// (#3088) 天空早期资产派发: 烘焙 + shader 首编, 不碰设备 → 可在 DX11
+/// 初始化之前的窗口段调用, 与 WARP 先行图/解码并行 (天空就绪提前 ~1.5s)。
+void kickEarlyAssets();
+
 /// 当前帧是否应跑: 天气开 + 天空mask激活 + 特效未禁用
 bool shouldRun();
 

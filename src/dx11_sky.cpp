@@ -51,6 +51,9 @@
 // #13708-1 后台防误画云: 键盘焦点丢失标记 (input_handler WM_KILLFOCUS 追踪,
 // 全局作用域外部链接 — 匿名 ns 内 extern 会解析为内部链接 C7631)
 extern bool g_fccKeyboardFocusLost;
+// (#3088) 启动打点基准 (main_dx11.cpp main 入口置位) — 同上传入全局作用域声明,
+// bake/srv/domeReady 日志用它做天空就绪时序归因
+extern double g_fccBootT0;
 #include <random>
 #include <d3dcompiler.h>
 
@@ -321,6 +324,9 @@ struct BakeStats {
     unsigned short* data;
 };
 static void bakeWorker(BakeStats* s, int N) {
+    // (#3088) 提前至启动窗口段(与WARP先行图/解码并行)烘焙 → 让位给出图关键链,
+    // 空闲CPU照跑, 竞争时被抢占; 天空渐现语义本就容忍烘焙晚到
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
         int z = s->next.fetch_add(1);
         if (z >= N) return;
@@ -337,9 +343,12 @@ static void bakeWorker(BakeStats* s, int N) {
                 float pf = bakePerlin(u, v, w, 4.0f, 0.0f) * 0.625f
                          + bakePerlin(u, v, w, 8.0f, 17.3f) * 0.25f
                          + bakePerlin(u, v, w, 16.0f, 31.7f) * 0.125f;
-                float wv = bakeWorley(u, v, w, 12.0f) * 0.625f
-                         + bakeWorley(u, v, w, 17.0f) * 0.25f
-                         + bakeWorley(u, v, w, 24.0f) * 0.125f;
+                // (#3088) worley 复用: px[1..3] 与 wv 三项同源, 旧对同参数重复
+                // 求值(6次→3次, 省约44%算力; FP逐位一致, 零画质变化)
+                float w12 = bakeWorley(u, v, w, 12.0f);
+                float w17 = bakeWorley(u, v, w, 17.0f);
+                float w24 = bakeWorley(u, v, w, 24.0f);
+                float wv = w12 * 0.625f + w17 * 0.25f + w24 * 0.125f;
                 // Perlin-Worley (Horizon 式): R = remap(pf,0,1,wv,1) = wv+pf·(1-wv)
                 // — worley 高地板(μ0.71)托底, perlin 在其上调制 → μ≈0.855, min≈0.4
                 // 永不穿零 = 软边大团块 (参考 perlworlnoise 实测 μ0.854/min0.39)。
@@ -350,9 +359,9 @@ static void bakeWorker(BakeStats* s, int N) {
                 if (pwv > 1.0f) pwv = 1.0f;
                 // RGBA16F: 8bit 量化等值线 = 棱角隙/边缘闪粉 (实证), 16F 消除
                 px[0] = bakeFToH(pwv);
-                px[1] = bakeFToH(bakeWorley(u, v, w, 12.0f));
-                px[2] = bakeFToH(bakeWorley(u, v, w, 17.0f));
-                px[3] = bakeFToH(bakeWorley(u, v, w, 24.0f));
+                px[1] = bakeFToH(w12);
+                px[2] = bakeFToH(w17);
+                px[3] = bakeFToH(w24);
                 px += 4;
             }
         }
@@ -363,22 +372,27 @@ void bakeCloudNoiseUpload(
     std::vector<std::vector<unsigned short>>&& mips);
 void bakeCloudNoise() {
     static bool s_bakeDone = false;         // 失败也只试一次 (防每帧重试刷屏)
-    if (s_bakeDone || s_noise3DSrv || !g_dx11.device || !g_dx11.context) return;
+    // (#3088) CPU 段与设备无关(旧 !g_dx11.device 早退使烘焙只能在设备就绪后
+    // 开跑)→ 提前至启动窗口段/WARP 先行图期间; 上传经 mainThreadPost 投递,
+    // 设备未就绪时重试投递等待泵送, 语义不变。
+    if (s_bakeDone || s_noise3DSrv) return;
     s_bakeDone = true;
-    bakeLog("[sky] bake 开始");
+    const double t0 = platformGetTime();
+    bakeLog("[sky] bake 开始 (+%.0fms)", (t0 - g_fccBootT0) * 1000.0);
     const UINT N = 128;
+    int nth = (int)std::thread::hardware_concurrency();
+    if (nth < 1) nth = 1;
+    if (nth > 32) nth = 32;   // (#3088) 高核数机器提高并行度(旧 cap 16); 结果与线程数无关
     // ── CPU 生成噪声 (多线程, 与 cs_bake 同源数学) ──
     std::vector<unsigned short> vox((size_t)N * N * N * 4);
     {
         BakeStats st;
         st.data = vox.data();
-        int nth = (int)std::thread::hardware_concurrency();
-        if (nth < 1) nth = 1;
-        if (nth > 16) nth = 16;
         std::vector<std::thread> ths;
         for (int i = 0; i < nth; i++) ths.emplace_back(bakeWorker, &st, (int)N);
         for (auto& t : ths) t.join();
     }
+    bakeLog("[sky] bake vox 完成 %.0fms", (platformGetTime() - t0) * 1000.0);
     // ── mip 链 (层纹根修): march 步距 44~264m(dtCap=0.12·thick) vs 纹理
     // texel 97.7m(基础)/26m(detail) 欠采样 → 步进×纹理周期结构(worley 格线
     // 1042m + detail 高频)拍频 = 层纹 (#风主 S4 对照实验实锤: dtCap 固定
@@ -387,6 +401,7 @@ void bakeCloudNoise() {
     static const int kMips = 8;   // 128,64,32,16,8,4,2,1
     std::vector<std::vector<unsigned short>> mips(kMips);
     mips[0] = std::move(vox);
+    // (#3088) 各级按 z 切片并行下采样 (切片互相独立 → 结果与线程数无关, 逐位一致)
     for (int m = 1; m < kMips; m++) {
         const int ns = N >> m, nb = N >> (m - 1);
         mips[m].resize((size_t)ns * ns * ns * 4);
@@ -394,22 +409,34 @@ void bakeCloudNoise() {
         unsigned short* dst = mips[m].data();
         const size_t xy = (size_t)nb * 4;        // y+1 行
         const size_t zp = (size_t)nb * nb * 4;   // z+1 切片
-        for (int z = 0; z < ns; z++)
-            for (int y = 0; y < ns; y++)
-                for (int x = 0; x < ns; x++) {
-                    const unsigned short* p = src
-                        + ((size_t)(z * 2) * nb * nb + (size_t)(y * 2) * nb
-                           + (size_t)(x * 2)) * 4;
-                    for (int c = 0; c < 4; c++) {
-                        float v = bakeHToF(p[c]) + bakeHToF(p[c + 4])
-                                + bakeHToF(p[c + xy]) + bakeHToF(p[c + 4 + xy])
-                                + bakeHToF(p[c + zp]) + bakeHToF(p[c + 4 + zp])
-                                + bakeHToF(p[c + xy + zp])
-                                + bakeHToF(p[c + 4 + xy + zp]);
-                        *dst++ = bakeFToH(v * 0.125f);
+        std::atomic<int> nextZ{ 0 };
+        auto mipWorker = [&] {
+            for (;;) {
+                const int z = nextZ.fetch_add(1);
+                if (z >= ns) return;
+                unsigned short* d = dst + (size_t)z * ns * ns * 4;
+                for (int y = 0; y < ns; y++)
+                    for (int x = 0; x < ns; x++) {
+                        const unsigned short* p = src
+                            + ((size_t)(z * 2) * nb * nb + (size_t)(y * 2) * nb
+                               + (size_t)(x * 2)) * 4;
+                        for (int c = 0; c < 4; c++) {
+                            float v = bakeHToF(p[c]) + bakeHToF(p[c + 4])
+                                    + bakeHToF(p[c + xy]) + bakeHToF(p[c + 4 + xy])
+                                    + bakeHToF(p[c + zp]) + bakeHToF(p[c + 4 + zp])
+                                    + bakeHToF(p[c + xy + zp])
+                                    + bakeHToF(p[c + 4 + xy + zp]);
+                            *d++ = bakeFToH(v * 0.125f);
+                        }
                     }
-                }
+            }
+        };
+        int nm = (std::min)(nth, (std::max)(ns, 1));   // 小级片数不足时自动降并行
+        std::vector<std::thread> mths;
+        for (int i = 0; i < nm; i++) mths.emplace_back(mipWorker);
+        for (auto& t : mths) t.join();
     }
+    bakeLog("[sky] bake mip链完成 累计%.0fms", (platformGetTime() - t0) * 1000.0);
     // ── 读回验证 (一次性): 统计各通道 min/max/mean — 平场/空纹理直接暴露
     //    (#2100 0.108 平场事故的根因定位器) ──
     {
@@ -446,9 +473,16 @@ void bakeCloudNoise() {
     auto mipsPtr =
         std::make_shared<std::vector<std::vector<unsigned short>>>(
             std::move(mips));
-    fcc::mainThreadPost([mipsPtr] {
+    // (#3088) 烘焙可早于 DX11 初始化开跑 → 设备未就绪时重试投递等待泵送
+    // (主线程泵到设备已建才上传; shared_ptr<function> 自持有重投闭包)。
+    auto up = std::make_shared<std::function<void()>>();
+    *up = [mipsPtr, up] {
+        if (!g_dx11.device || !g_dx11.context) { fcc::mainThreadPost(*up); return; }
         bakeCloudNoiseUpload(std::move(*mipsPtr));
-    });
+    };
+    fcc::mainThreadPost(*up);
+    bakeLog("[sky] bake CPU段完成 %.0fms (上传已投递)",
+            (platformGetTime() - t0) * 1000.0);
 }
 
 // 主线程: 烘焙数据→GPU纹理 (bakeCloudNoise后台数据段投递; #2217设备
@@ -495,7 +529,8 @@ void bakeCloudNoiseUpload(
     spd.MinLOD = 0;
     spd.MaxLOD = D3D11_FLOAT32_MAX;
     g_dx11.device->CreateSamplerState(&spd, &s_samp3D);
-    bakeLog("[sky] 云噪声 3D 纹理烘焙完成 srv=%d", s_noise3DSrv ? 1 : 0);
+    bakeLog("[sky] 云噪声 3D 纹理烘焙完成 srv=%d (+%.0fms)", s_noise3DSrv ? 1 : 0,
+            (platformGetTime() - g_fccBootT0) * 1000.0);
     g_viewer.needsUpdate = true;   // 上传完成唤醒渲染帧(数据段唤醒时SRV未必就绪)
 }
 
@@ -3405,10 +3440,10 @@ int precompileShaders() {
 // s_vs/s_noise3DSrv 等对 gate 放行后的主线程可见 (happens-before)。
 static std::atomic<bool> s_warmPending{false};
 
-// 云噪声烘焙后台闸 (#10138): bake ~1.2s CPU 烘焙绝不上主线程
+// 云噪声烘焙后台闸 (#10138): bake CPU 烘焙绝不上主线程
 // (warmUp 未跑过的场景 frame() 兜底触发时)。
 static std::atomic<bool> s_bakeInflight{false};
-static void kickBakeNoise() {
+void kickBakeNoise() {
     if (s_noise3DSrv) return;   // 已烘焙
     bool idle = false;
     if (!s_bakeInflight.compare_exchange_strong(idle, true)) return;
@@ -3419,13 +3454,26 @@ static void kickBakeNoise() {
     }).detach();
 }
 
+// (#3088) 天空资产早期派发: 云噪声 CPU 烘焙。不碰设备(上传经 mainThreadPost
+// 主线程执行, 设备未就绪时重投等待), 故可在 DX11 初始化之前的窗口段 kick,
+// 与 WARP 先行图/解码并行 — 天空就绪不再串行等待 DX11 初始化与出图链。
+// shader 首编不在这里派发: 源需 hotreload::init 注册后才可得, 过早 kickBgCompile
+// 会空耗 triedGen(编译不到东西)反而把换装推给热重载周期(实测推迟 ~0.8s),
+// 故 shader 首编改在 hotreload::init 完成后派发 (main_dx11.cpp)。
+void kickEarlyAssets() {
+    if (aq::effectsDisabled()) return;   // 弱 GPU 特效禁用 → 不白烧 CPU
+    kickBakeNoise();
+}
+
 void warmUpForFirstFrame() {
     if (!g_dx11.device || !g_dx11.context) return;
     s_warmPending.store(true, std::memory_order_release);
     double t0 = platformGetTime();
     ensureMicroBuf();   // (#3082) 微星表后台生成提前 kick (frame() 兜底幂等)
     kickBgCompile();   // #10138 首编后台派发(主线程/本线程都不做秒级编译)
-    bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次; 本函数在后台线程)
+    kickBakeNoise();   // (#3088) 非阻塞派发 (旧 inline 使 RT 投递/gate 清除被
+                       // bake 时长拖住 ~1s, 天空链激活与烘焙无法并行; kickEarlyAssets
+                       // 已更早跑过本闸时此处幂等空跑)
     // (#2335) sunCache盘烘焙撤销 — 中低档太阳盘改shader逐像素解析评估
     // #2271: ensureScene/ensureCloudRT 含设备 Create* 与 immediate context
     // 清RT调用 — 本函数在后台线程, 与主线程渲染/Present 并发=NVIDIA驱动
@@ -4112,6 +4160,13 @@ void frame() {
                         s_domePrev = -1;
                     }
                     s_domeReady = true;
+                    // (#3088) 首幅云层就绪打点 (天空视觉出现时刻, 验收口径取证)
+                    static bool s_readyLogged = false;
+                    if (!s_readyLogged) {
+                        s_readyLogged = true;
+                        dbgPrint("[sky] domeReady 首幅云层就绪 +%.0fms\n",
+                                 (platformGetTime() - g_fccBootT0) * 1000.0);
+                    }
                     s_snapIdx++;
                     s_cycleSwapped = true;   // #13708-1 无云空闲锁定信号
                     // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)

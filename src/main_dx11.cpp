@@ -4745,6 +4745,12 @@ static int mainImpl(int argc, char** argv) {
 
     // ---- DX11 初始化 ----
     double tDx11Start = platformGetTime();
+    // (#3088) 天空早期资产派发: 云噪声 CPU 烘焙 + 天空 shader 首编在此 kick
+    // (WARP 先行图期间, 与设备创建/解码并行)。二者不碰设备(上传/换装经
+    // mainThreadPost, 设备未就绪时重投等待), 故无需等 DX11 完成 — 天空就绪
+    // 不再串行排在 DX11+出图链之后 (旧 bake kick = sky链激活时, 实测晚 ~0.4s
+    // 起步 + bake ~0.7s)。
+    dx11sky::kickEarlyAssets();
     if (!dx11Init(g_hwnd, fbW, fbH)) {
         dbgPrint("DX11 初始化失败\n");
         // #2247 与其余退出路径统一走force-exit: return会进CRT静态析构, detach
@@ -5001,6 +5007,10 @@ static int mainImpl(int argc, char** argv) {
     hotreload::setParticlesLegacyFallback([] { return fccParticlesHotReloadImpl(); });
     hotreload::init();
     bootMark("hotreload::init完成(插件段终点)");  // (#2345) 打点
+    // (#3088) 天空 shader 首编随源注册即刻后台派发 (旧: frame() 首跑才发现无
+    // shader → 换装晚 ~0.1-0.8s, 云层就绪被其拖住; 烘焙已更早在 DX11 前由
+    // kickEarlyAssets 派发, 二者本应并行而非串在 sky链激活之后)。
+    if (!aq::effectsDisabled()) dx11sky::kickBgCompile();
     // 声浪系统主体内置 — 注册J键(面板开关), 不依赖mpv插件
     airwave::registerAirwaveKeybinds();
     // 天气系统主体内置 — 注册K键(面板开关) + Env (debug-server/Lua weather.*)
@@ -5102,6 +5112,15 @@ static int mainImpl(int argc, char** argv) {
     showImage(g_viewer.images.currentIndex());  // 首图从像素缓存直接上传（预加载器已并行解码）
     double tLoadEnd = platformGetTime();
 
+    // (#3088) sky 链激活提前: 曲线随 showImage 载入即 kick 预热(旧位置在
+    // prepareFirstFramePhysics 之后, 天空链被物理 prepare 串行拖后 ~0.3-0.5s)。
+    // warmUp 内部全为后台派发/主线程投递(烘焙#3088已改非阻塞), 与物理/粒子并行。
+    if (g_viewer.dimsLoaded && !g_viewer.isVideo && !g_viewer.isAnimatedGif &&
+        !g_viewer.isMusic && (hasSkySurfaceCurves() || weather::params().oceanEnabled))
+        std::thread([] { dx11sky::warmUpForFirstFrame(); }).detach();
+    // (#3088) 泵一次: 烘焙上传/shader换装/RT投递不必等物理 prepare 阻塞结束
+    fcc::mainThreadPump();
+
     // 先写入合法 currentTime，再 kick 物理 rebuild（与后续壁纸适应/粒子init并行）
     g_viewer.startTime = platformGetTime();
     g_viewer.currentTime = g_viewer.startTime;
@@ -5147,13 +5166,8 @@ static int mainImpl(int argc, char** argv) {
         if (hasWindSwayCurves())
             dx11sway::shouldRun();  // 触发 ensureShaders 编译路径 (frame 内惰性编译)
         // 动态天空/体积云 + 海洋水体 shader 预热
-        // (仅天气开且有对应线框时 — 空载零成本)
-        // #2131: 旧条件 skyEnabled 恒 false(#9750 开关移除) → sky 预热从未执行,
-        // bake+shader编译(~1.2s)全压首帧(首帧mesh 1.2s=出图慢根因)。改为与
-        // dx11sky::shouldRun 一致的条件 + 后台线程执行: 预热期间 frame() 早退,
-        // 天空/场景光照渐进出现(~1s), 图片立即出图。
-        if (hasSkySurfaceCurves() || weather::params().oceanEnabled)
-            std::thread([] { dx11sky::warmUpForFirstFrame(); }).detach();
+        // (#3088) sky warmUp 已提前至 showImage 之后(曲线载入即 kick, 不再等本块
+        // 的物理 prepare); 烘焙/shader首编更早在 DX11 初始化前 kickEarlyAssets。
         if (hasWaterSurfaceCurves() && weather::params().oceanEnabled)
             dx11ocean::warmUpForFirstFrame();
         // 挂饰摆动 shader 预热 (同样首帧前编译; 无独立预热入口,
