@@ -218,6 +218,12 @@ static void svgPreScanShapes(const std::string& text,
             size_t e = nm.find_first_of(" \t\r\n");
             if (e != std::string::npos) nm.resize(e);
             if (nm == "defs" && defsDepth > 0) defsDepth--;
+            // (#3051 处理轮7) <stop>非容器不入栈, 但为收集其内嵌<animate>经下方
+            // "stop分支"下降(pos=gt+1)后会产生</stop>闭合标签——此处若参与帧栈
+            // 配平, 每个</stop>都会错误弹出宿主渐变帧: 同一渐变第2个stop的
+            // animate与渐变自身fcc-gpos轨失去渐变targetId→②'级解析跳过→
+            // fill-g2/fill-gpos永不物化(帧2 gc2改色丢失根因)。非容器不配平。
+            if (nm == "stop") { pos = gt + 1; continue; }
             if (parentIds.size() > 1) {                 // 根帧恒保留
                 parentIds.pop_back();
                 xfStack.resize(xfStack.size() - 6);
