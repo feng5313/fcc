@@ -5690,6 +5690,37 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
             discTracks.push_back(*tr);
             svganim::Track& dt = discTracks.back();
             for (auto& kk : dt.keys) kk.calcMode = 1;   // discrete=帧路标
+            // (#3051 处理轮8) 新导出把等速折算成 linear+等价keyTimes(如[0,1,1]),
+            // 帧边界(0.1667)落在段内 → 离散求值取到 keys[0](帧0值) = 帧k≥1 路
+            // 标物化丢值(风主#15482 02:07: t2.svg新导出导入改色再丢)。物化副本
+            // 按轨道自带 fcc-fr 帧边界标记(=折算前 keyTimes)还原键时刻: times[]
+            // 与此同源解析(同 fr 值×dur), 离散求值精确命中帧路标键; 标记外的
+            // 尾键(纯hold)恒 t=1 保 keyTimes 末值合法。
+            {
+                const std::string* srcs[2] = {&tr->rawXml, &tr->hostElem};
+                for (const std::string* s : srcs) {
+                    if (s->empty()) continue;
+                    size_t p = s->find("fcc-fr=\"");
+                    if (p == std::string::npos) continue;
+                    size_t e = s->find('"', p + 8);
+                    if (e == std::string::npos) continue;
+                    const std::string v = s->substr(p + 8, e - (p + 8));
+                    std::vector<float> fr;
+                    size_t st = 0;
+                    while (st <= v.size()) {
+                        size_t sc = v.find(';', st);
+                        std::string tk = v.substr(
+                            st, (sc == std::string::npos ? v.size() : sc) - st);
+                        if (!tk.empty()) fr.push_back((float)atof(tk.c_str()));
+                        if (sc == std::string::npos) break;
+                        st = sc + 1;
+                    }
+                    for (size_t ki = 0; ki < fr.size() && ki < dt.keys.size(); ki++)
+                        if (fr[ki] >= 0.f && fr[ki] <= 1.f) dt.keys[ki].t = fr[ki];
+                    if (!dt.keys.empty()) dt.keys.back().t = 1.f;
+                    break;
+                }
+            }
             perCurveD[i].push_back(&dt);
         }
     }
@@ -5968,49 +5999,6 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
         for (int ci : a.targetCurves) {
             int ec = (ci >= 0 && ci < (int)edCurveIdx.size()) ? edCurveIdx[ci] : -1;
             if (ec >= 0) tr.targetCurves.push_back(ec);
-        }
-        // (#3051 处理轮6/7) SMIL文本属性→fcc虚属性映射: 应用层(applyTarget/
-        // applyOverridesToStyle)只认 fill-g1/fill-g2/fill-gpos 与函数语法 transform,
-        // SMIL 原文三形态此前静默丢弃=帧物化丢色/丢位移(风主#15482"帧图层2改色
-        // 丢失/等速变离散"): ①stop-color(宿主<stop fcc-stop="0/1">或offset)→
-        // fill-g1/fill-g2; ②fcc-gpos→fill-gpos; ③animateTransform type=translate
-        // 裸值"0,0"→"translate(0,0)"函数语法(parseXformList 口径)。
-        {
-            const std::string* srcs[2] = {&tr.rawXml, &tr.hostElem};
-            auto attrOf = [&srcs](const char* key, std::string& out) {
-                for (const std::string* s : srcs) {
-                    if (s->empty()) continue;
-                    const std::string q = std::string(key) + "=\"";
-                    size_t p = s->find(q);
-                    if (p == std::string::npos) continue;
-                    size_t e = s->find('"', p + q.size());
-                    if (e == std::string::npos) continue;
-                    out = s->substr(p + q.size(), e - (p + q.size()));
-                    return true;
-                }
-                return false;
-            };
-            if (tr.attribute == "stop-color") {
-                std::string fs, off;
-                int stopIdx = -1;
-                if (attrOf("fcc-stop", fs)) stopIdx = atoi(fs.c_str());
-                else if (attrOf("offset", off)) stopIdx = (atof(off.c_str()) < 0.5) ? 0 : 1;
-                if (stopIdx == 0) tr.attribute = "fill-g1";
-                else if (stopIdx == 1) tr.attribute = "fill-g2";
-                // 无宿主标记: 保持原文(轨道保留, 不物化)
-            } else if (tr.attribute == "fcc-gpos") {
-                tr.attribute = "fill-gpos";
-            } else if (tr.attribute == "transform" && !tr.keys.empty()) {
-                bool bare = true;
-                for (const auto& k : tr.keys)
-                    if (k.value.find('(') != std::string::npos) { bare = false; break; }
-                if (bare) {                        // 本应用导出的 type=translate 裸值形态
-                    std::string tp;
-                    if (!attrOf("type", tp) || tp.empty()) tp = "translate";
-                    for (auto& k : tr.keys)
-                        if (!k.value.empty()) k.value = tp + "(" + k.value + ")";
-                }
-            }
         }
         ctx.svgAnims.push_back(std::move(tr));
     }
