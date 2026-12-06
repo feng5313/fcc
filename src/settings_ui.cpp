@@ -4808,7 +4808,22 @@ std::vector<std::string> localPkgDirs(const std::string& kind) {
   return g_config.localExtensionDirs;
 }
 
-
+// 关于页超链接(#15574 风主令): 常驻下划线 + hover 手型, **无 hover 提示**(旧 uiTip 去除)。
+// 下划线口径同信息栏链接(renderer.cpp「链接下划线」): 文本盒底 + fs*0.10, 粗细 fs*0.07
+// (字号本身已随 DPI 缩放, 故不再套 dpi())。返回本帧是否被点击。
+static bool aboutLink(const char *label, const ImVec4 &col) {
+  ImGui::TextColored(col, "%s", label);
+  const float fs = ImGui::GetFontSize();
+  const ImVec2 mn = ImGui::GetItemRectMin();
+  const ImVec2 mx = ImGui::GetItemRectMax();
+  const float y = mx.y + std::max(1.0f, fs * 0.10f);
+  ImGui::GetWindowDrawList()->AddLine(ImVec2(mn.x, y), ImVec2(mx.x, y),
+                                      ImGui::ColorConvertFloat4ToU32(col),
+                                      std::max(1.0f, fs * 0.07f));
+  if (ImGui::IsItemHovered())
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  return ImGui::IsItemClicked(ImGuiMouseButton_Left);
+}
 
 // ============================================================================
 // Settings window
@@ -7127,16 +7142,11 @@ void renderSettingsWindow() {
       ImGui::TextUnformatted(_(kIntroPool[s_introIdx]));
       ImGui::PopTextWrapPos();
 
-      // 使用说明(#15562 风主令): 中文指向 docs/user-instruction.md, 其他语言指向
-      // 英文版 user-instruction-en.md(GitHub blob 直链, 浏览器打开)
+      // 使用说明(#15562/#15574 风主令): 中文指向 docs/user-instruction.md, 其他语言指向
+      // 英文版 user-instruction-en.md(GitHub blob 直链, 浏览器打开); 链接名带下划线、无提示
       {
         ImGui::Dummy(ImVec2(0, 4));
-        ImGui::TextColored(getAccentColor(), _("使用说明"));
-        if (ImGui::IsItemHovered()) {
-          uiTip("%s", _("打开使用说明"));
-          ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        }
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+        if (aboutLink(_("查看使用说明"), getAccentColor())) {
           const char *url = I18n::instance().currentLanguageCode() == "zh_CN"
                                 ? "https://github.com/feng5313/fcc/blob/main/docs/user-instruction.md"
                                 : "https://github.com/feng5313/fcc/blob/main/docs/user-instruction-en.md";
@@ -7147,14 +7157,14 @@ void renderSettingsWindow() {
 
       // 官方网站: 点击访问(URL 附带单向散列设备标识令牌——仅为SHA256散列,
       // 不含硬件/账户原文、无隐私; 站点识别访问来源; 风主令 #12400)
+      // (#15574) 链接名改「访问网站：<url>」带下划线、无 hover 提示
       {
         ImGui::Dummy(ImVec2(0, 4));
-        ImGui::TextColored(getAccentColor(), "https://fcc.zyfun.com");
-        if (ImGui::IsItemHovered()) {
-          uiTip("%s", _("访问网站"));
-          ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        }
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+        const std::string siteText =
+            std::string(_("访问网站")) +
+            (I18n::instance().currentLanguageCode() == "zh_CN" ? "：" : ": ") +
+            "https://fcc.zyfun.com";
+        if (aboutLink(siteText.c_str(), getAccentColor())) {
           // 每日至多2次（与服务器日配额一致, #12412）; 超限 visitUrl() 返回空——不跳转
           // URL 附带语言标记（风主指示）: 服务器按 lang 提供站点语言, 无标记默认英语
           std::string u = pay::site::visitUrl();
