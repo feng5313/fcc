@@ -730,66 +730,94 @@ static const int kMicroN = 1310720;  // #风主十二轮: 密度x10 (128K→1.31
 // 3x3 覆盖 ±0.176° >> 星点半径 0.5px(≈0.009°@4K) 跨界安全不变
 static const int kMicroGX = 2048, kMicroGY = 1024;
 
+// (#3082) 微星表生成异步化: 1.31M 星 (mt19937×6 + 每星 6 个超越函数 +
+// 131 万元素 sort + 42MB 上传) 单线程 ≈320ms — 旧版在 sky 首帧主线程同步
+// 生成 = 328ms SLOW帧 (风主红线#15624: 开图期任何帧≤50ms)。改后台线程
+// 生成 + mainThreadPost 主线程 Create* (#2217/#2228 铁律, 同 bakeCloudNoise
+// 模式)。就绪前 t8/t9 绑**星表占位** (srvs[] 绑定点格式兼容 float4/uint2;
+// 占位桶读出星表 con 值 → sd.w≥1 被 rankGate 滤 / con=0 → pow(0,3)=0 亮度
+// = 零可见副作用, 微星海晚 ~0.3s 渐现, 亮星/银河不受影响)。
+static std::atomic<bool> s_microInflight{false};
 static void ensureMicroBuf() {
     if (s_microSrv || !g_dx11.device) return;
-    struct MS { float d[3]; float rank, tint, tw; int cell; };
-    std::vector<MS> stars(kMicroN);
-    {
-        std::mt19937 rng(20261007u);
-        std::uniform_real_distribution<float> U(0.f, 1.f);
-        for (auto& s : stars) {
-            float z = 2.f * U(rng) - 1.f;
-            float a = 2.f * 3.14159265f * U(rng);
-            float r = sqrtf(std::max(0.f, 1.f - z * z));
-            s.d[0] = r * cosf(a); s.d[1] = z; s.d[2] = r * sinf(a);
-            s.rank = U(rng);
-            s.tint = U(rng);
-            s.tw = U(rng);
-            float az = atan2f(s.d[0], s.d[2]);
-            float el = asinf(std::max(-1.f, std::min(1.f, s.d[1])));
-            int cx = (int)((az / 6.2831853f + 0.5f) * kMicroGX) & (kMicroGX - 1);
-            int cy = (int)((el / 3.14159265f + 0.5f) * kMicroGY);
-            cy = std::max(0, std::min(kMicroGY - 1, cy));
-            s.cell = cy * kMicroGX + cx;
+    bool idle = false;
+    if (!s_microInflight.compare_exchange_strong(idle, true)) return;
+    std::thread([] {
+        struct MS { float d[3]; float rank, tint, tw; int cell; };
+        std::vector<MS> stars(kMicroN);
+        {
+            std::mt19937 rng(20261007u);
+            std::uniform_real_distribution<float> U(0.f, 1.f);
+            for (auto& s : stars) {
+                float z = 2.f * U(rng) - 1.f;
+                float a = 2.f * 3.14159265f * U(rng);
+                float r = sqrtf(std::max(0.f, 1.f - z * z));
+                s.d[0] = r * cosf(a); s.d[1] = z; s.d[2] = r * sinf(a);
+                s.rank = U(rng);
+                s.tint = U(rng);
+                s.tw = U(rng);
+                float az = atan2f(s.d[0], s.d[2]);
+                float el = asinf(std::max(-1.f, std::min(1.f, s.d[1])));
+                int cx = (int)((az / 6.2831853f + 0.5f) * kMicroGX) & (kMicroGX - 1);
+                int cy = (int)((el / 3.14159265f + 0.5f) * kMicroGY);
+                cy = std::max(0, std::min(kMicroGY - 1, cy));
+                s.cell = cy * kMicroGX + cx;
+            }
+            std::sort(stars.begin(), stars.end(),
+                      [](const MS& a, const MS& b) { return a.cell < b.cell; });
         }
-        std::sort(stars.begin(), stars.end(),
-                  [](const MS& a, const MS& b) { return a.cell < b.cell; });
-    }
-    std::vector<float> data;
-    data.reserve((size_t)kMicroN * 8);
-    std::vector<uint32_t> cellData(kMicroGX * kMicroGY + 1, 0);
-    for (auto& s : stars) {
-        data.push_back(s.d[0]); data.push_back(s.d[1]);
-        data.push_back(s.d[2]); data.push_back(s.rank);
-        data.push_back(s.tint); data.push_back(s.tw);
-        data.push_back(0.f);    data.push_back(0.f);
-        cellData[s.cell + 1]++;
-    }
-    for (int i = 0; i < kMicroGX * kMicroGY; i++)
-        cellData[i + 1] += cellData[i];      // 前缀和 → start
-    // uint2 buffer: (start, count)
-    std::vector<uint32_t> cell2(cellData.size() * 2);
-    for (size_t i = 0; i < kMicroGX * kMicroGY; i++) {
-        cell2[i * 2] = cellData[i];
-        cell2[i * 2 + 1] = cellData[i + 1] - cellData[i];
-    }
-    D3D11_BUFFER_DESC bd = {};
-    bd.Usage = D3D11_USAGE_IMMUTABLE;
-    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
-    sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    bd.ByteWidth = (UINT)(data.size() * sizeof(float));
-    D3D11_SUBRESOURCE_DATA srd = { data.data(), 0, 0 };
-    if (FAILED(g_dx11.device->CreateBuffer(&bd, &srd, &s_microBuf))) return;
-    sv.Buffer.NumElements = (UINT)(data.size() / 4);
-    g_dx11.device->CreateShaderResourceView(s_microBuf, &sv, &s_microSrv);
-    bd.ByteWidth = (UINT)(cell2.size() * sizeof(uint32_t));
-    srd = { cell2.data(), 0, 0 };
-    if (FAILED(g_dx11.device->CreateBuffer(&bd, &srd, &s_microCellBuf))) return;
-    sv.Format = DXGI_FORMAT_R32G32_UINT;
-    sv.Buffer.NumElements = (UINT)(cell2.size() / 2);
-    g_dx11.device->CreateShaderResourceView(s_microCellBuf, &sv, &s_microCellSrv);
+        std::vector<float> data;
+        data.reserve((size_t)kMicroN * 8);
+        std::vector<uint32_t> cellData(kMicroGX * kMicroGY + 1, 0);
+        for (auto& s : stars) {
+            data.push_back(s.d[0]); data.push_back(s.d[1]);
+            data.push_back(s.d[2]); data.push_back(s.rank);
+            data.push_back(s.tint); data.push_back(s.tw);
+            data.push_back(0.f);    data.push_back(0.f);
+            cellData[s.cell + 1]++;
+        }
+        for (int i = 0; i < kMicroGX * kMicroGY; i++)
+            cellData[i + 1] += cellData[i];      // 前缀和 → start
+        // uint2 buffer: (start, count)
+        std::vector<uint32_t> cell2(cellData.size() * 2);
+        for (size_t i = 0; i < kMicroGX * kMicroGY; i++) {
+            cell2[i * 2] = cellData[i];
+            cell2[i * 2 + 1] = cellData[i + 1] - cellData[i];
+        }
+        auto dataPtr = std::make_shared<std::vector<float>>(std::move(data));
+        auto cellPtr = std::make_shared<std::vector<uint32_t>>(std::move(cell2));
+        fcc::mainThreadPost([dataPtr, cellPtr] {
+            if (!g_dx11.device || s_microSrv) {
+                s_microInflight.store(false);
+                return;
+            }
+            D3D11_BUFFER_DESC bd = {};
+            bd.Usage = D3D11_USAGE_IMMUTABLE;
+            bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+            sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            bd.ByteWidth = (UINT)(dataPtr->size() * sizeof(float));
+            D3D11_SUBRESOURCE_DATA srd = { dataPtr->data(), 0, 0 };
+            if (FAILED(g_dx11.device->CreateBuffer(&bd, &srd, &s_microBuf))) {
+                s_microInflight.store(false);
+                return;
+            }
+            sv.Buffer.NumElements = (UINT)(dataPtr->size() / 4);
+            g_dx11.device->CreateShaderResourceView(s_microBuf, &sv, &s_microSrv);
+            bd.ByteWidth = (UINT)(cellPtr->size() * sizeof(uint32_t));
+            srd = { cellPtr->data(), 0, 0 };
+            if (FAILED(g_dx11.device->CreateBuffer(&bd, &srd, &s_microCellBuf))) {
+                s_microInflight.store(false);
+                return;
+            }
+            sv.Format = DXGI_FORMAT_R32G32_UINT;
+            sv.Buffer.NumElements = (UINT)(cellPtr->size() / 2);
+            g_dx11.device->CreateShaderResourceView(s_microCellBuf, &sv,
+                                                    &s_microCellSrv);
+            s_microInflight.store(false);
+        });
+    }).detach();
 }
 
 // 行星定义: 黄道经度初值/公转周期(游戏天, 夸张可感知)/亮度/色温idx
@@ -3395,6 +3423,7 @@ void warmUpForFirstFrame() {
     if (!g_dx11.device || !g_dx11.context) return;
     s_warmPending.store(true, std::memory_order_release);
     double t0 = platformGetTime();
+    ensureMicroBuf();   // (#3082) 微星表后台生成提前 kick (frame() 兜底幂等)
     kickBgCompile();   // #10138 首编后台派发(主线程/本线程都不做秒级编译)
     bakeCloudNoise();   // #2100 云噪声 3D 烘焙 (首次; 本函数在后台线程)
     // (#2335) sunCache盘烘焙撤销 — 中低档太阳盘改shader逐像素解析评估
@@ -4553,7 +4582,11 @@ void frame() {
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
-                                           s_starSrv, cloudPrev, s_microSrv, s_microCellSrv,
+                                           s_starSrv, cloudPrev,
+                                           // (#3082) 微星未就绪期 t8/t9 绑星表占位
+                                           // (见 ensureMicroBuf 注释: 格式兼容零可见副作用)
+                                           s_microSrv ? s_microSrv : s_starSrv,
+                                           s_microCellSrv ? s_microCellSrv : s_starCellSrv,
                                            s_starCellSrv,
                                            waterActive ? fxcurvemask::srv(fxcurvemask::Slot::Ripple)
                                                        : skySrv,   // t11 水面mask(#10112 天空优先级最低)

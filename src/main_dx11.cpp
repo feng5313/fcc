@@ -3657,6 +3657,11 @@ static int mainImpl(int argc, char** argv) {
     static std::atomic<int> s_partAsync{0};
     static std::atomic<bool> s_partWantPanel{false};
     static std::atomic<bool> s_partWantWater{false};
+    // (#3082) Z6c init线程水面mask同步进行中标志: 渲染循环mask消费块(下方7425)
+    // 与 Z6c(水面mask提前同步) 并发 setWaterMask = waterMaskCpu_ 无锁双写UB +
+    // 主线程 ~98ms 重复 rebuildWaterFieldLocked_ 重活(实测SLOW 102ms帧根因)。
+    // 窗口内主线程跳过水面apply — Z6c完成后下帧 memcmp 同数据零成本早退。
+    static std::atomic<bool> s_z6cWaterMaskInFlight{false};
     static int s_partAsyncFbW = 0, s_partAsyncFbH = 0;
     // 主线程收尾: 1=apply/warmUp 2=(保留) 3=water 35=atlas 36=ripple 4=done
     static int s_partFinishStage = 0;
@@ -4269,6 +4274,9 @@ static int mainImpl(int argc, char** argv) {
                 return;
             }
             s_particleInitDone = true;
+            // (#3082) mask同步窗口开启: store(2)后主线程收尾stage机即开始推进
+            // (最早4帧后渲染循环mask消费块可达), 全窗口内其水面apply须让路防并发
+            s_z6cWaterMaskInFlight.store(true, std::memory_order_release);
             s_partAsync.store(2);
             if (directInject) {
                 // (#2547) 直达路径无换装周期(不触发dispatchParticles的
@@ -4374,6 +4382,7 @@ static int mainImpl(int argc, char** argv) {
                              zms());
                 }
             }
+            s_z6cWaterMaskInFlight.store(false, std::memory_order_release);   // (#3082) mask同步窗口关闭
             // 鱼群爆发置数(纯GPU) — 首帧update(dt)内
             // uploadEmitterData按gpuBurstPending_调度本帧发射数, 出生采样/
             // 水域rejection全部由cs_emit GPU单源执行; waitMask=wantWaterW:
@@ -7422,7 +7431,15 @@ static int mainImpl(int argc, char** argv) {
                     } else {
                         particles::g_particleSystem->clearGroundMask();
                     }
-                    if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+                    const bool rippleMaskReady =
+                        fxcurvemask::active(fxcurvemask::Slot::Ripple);
+                    // (#3082) Z6c init线程水面mask同步窗口内跳过apply: 并发
+                    // setWaterMask = waterMaskCpu_ 无锁双写UB + 主线程 ~98ms
+                    // 重复 rebuildWaterField (SLOW 102ms帧根因); 窗口关后本块
+                    // memcmp 同数据零成本早退。窗口内也不走 clear 分支 (防清掉
+                    // Z6c 正在写入的 mask)。
+                    if (rippleMaskReady &&
+                        !s_z6cWaterMaskInFlight.load(std::memory_order_acquire)) {
                         auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
                         particles::g_particleSystem->setWaterMask(
                             fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
@@ -7436,7 +7453,7 @@ static int mainImpl(int argc, char** argv) {
                                 fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
                                 fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
                                 map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, false);
-                    } else {
+                    } else if (!rippleMaskReady) {
                         particles::g_particleSystem->clearWaterMask();
                         // 无水面曲线=无mask语义, 解除鱼出生冻结(发射盒出生)。
                         // ⚠曲线存在但栅格化未完成(anyWater=true)时保持冻结 — 该帧上方
@@ -9760,7 +9777,9 @@ static int mainImpl(int argc, char** argv) {
                 perf.navMs = (float)(tNav * 1000.0);
                 perf.dxBeginMs = (float)(tDxBegin * 1000.0);
                 updateFramePerfStats(perf);
-                if (frameMs > 100.0) {
+                // (#3082 P0验收设施) SLOW 阈值 100→50ms: 风主硬指标#15624
+                // "开图期任何帧≤50ms" — 稳态帧 4-7ms 零误报, >50ms 即违规帧
+                if (frameMs > 50.0) {
                     s_slowFrameCount++;
                     extern const char* g_rfStage;  // renderer.cpp renderFrame 分段标记(#9656)
                     extern const char* g_uiStage;  // ui段细分标记(#9656)

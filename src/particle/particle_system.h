@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -1021,6 +1022,26 @@ public:
     void killEmitterParticles(const std::vector<int>& ids);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
+    // (#3082 P0 开图卡顿根除·两阶段化) mesh库上传异步化:
+    // 阶段1(工作线程)纯CPU构建flatData/vOff/info/hull表(29MB, ~200-400ms 不阻塞主线程);
+    // 阶段2(主线程帧泵)createStructBuf×4+状态表快提交(~20ms)。
+    // 拷贝入参在发起线程(与mesh库更新同线程=顺序安全), 工作线程值语义零竞争。
+    // 主/FS双系统共享同一blob: 主系统kick+take, FS系统同帧apply同一blob。
+    // MeshUploadBlob(public嵌套类型): 值语义独立内存, 工作线程构建→主线程取用
+    struct MeshUploadBlob {
+        std::vector<float> flatData;    // 展开流 8f/顶点 (~29MB @867K顶点)
+        std::vector<float> skinFlat;    // 蒙皮流(无蒙皮=8零占位)
+        std::vector<int> vOff;          // 变体偏移表 [64×258]
+        std::vector<int> info;          // meshInfo [64×4]
+        std::vector<float> hull;        // hullParams快照 [64×kMaxVariantsPerType×4]
+        int meshOffsets[64] = {}, meshCounts[64] = {}, meshVarMaxVerts[64] = {};
+        int totalVerts = 0;
+    };
+    void kickMeshBlobBuild(std::vector<struct ParticleMesh> meshes);
+    bool applyMeshUploadBlobIfReady();   // 主线程泵: 就绪则本系统快提交,返回本帧是否完成
+    // 主线程帧泵: 就绪则取走blob(主+FS各自apply后释放); 未就绪返回nullptr
+    MeshUploadBlob* takeMeshBlobIfReady();
+    void applyMeshUploadBlob(const MeshUploadBlob& blob);
     // #2990 变体浮力船体包围盒 (t23) — 创建/上传 (数据源 hullParams_)
     void ensureHullBuffer();
     void uploadHullParamsDX();
@@ -2232,6 +2253,10 @@ private:
     void dispatchGpuSkin();
 
     int meshTotalVerts_ = 0, meshOffsets_[64] = {}, meshCounts_[64] = {};
+    // (#3082 P0) mesh库两阶段上传成员(类型定义在public区)
+    std::unique_ptr<MeshUploadBlob> meshBlobPending_;   // 工作线程→主线程单向移交
+    std::atomic<bool> meshBlobReady_{false};            // release/acquire移交栅栏
+    std::atomic<bool> meshBlobBuilding_{false};         // 防重入(重复kick丢弃)
     int statsReadbackCounter_ = 0;  // 统计信息回读帧计数器
     // #2595 Phase3 金标准harness — 实际执行的物理帧计数(resetSimEpoch归零) +
     // 待处理快照(在snapAtEpoch_帧末全池回读写盘, <0=无)

@@ -1762,6 +1762,214 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     dbgPrint("[particles] mesh total verts=%d\n", meshTotalVerts_);
 }
 
+// ---- (#3082 P0 开图卡顿根除) mesh库上传两阶段化 ----
+// 阶段1(工作线程): flatData/skinFlat/vOff/info/hull 纯CPU构建(29MB级, ~200-400ms)
+// 阶段2(主线程帧泵): createStructBuf×4+状态表交换(~20ms) — SLOW帧 982ms→≤50ms。
+// 拷贝入参在发起线程(与mesh库更新同线程=顺序安全); Registry查询(densityOf/
+// variantDomainCount)仅在开图注册稳定后发起(build期间无注册写)。
+void ParticleSystem::kickMeshBlobBuild(std::vector<ParticleMesh> meshes) {
+    if (meshes.empty()) return;
+    // 防重入: 上一轮build中→丢弃本次(调用方下次数据变化重发)
+    if (meshBlobBuilding_.load(std::memory_order_acquire)) return;
+    meshBlobBuilding_.store(true, std::memory_order_release);
+    meshBlobReady_.store(false, std::memory_order_release);
+    meshBlobPending_.reset();
+    std::thread([this, m = std::move(meshes)]() {
+        std::unique_ptr<MeshUploadBlob> blob(new MeshUploadBlob());
+        const int count = (int)m.size();
+        // --- 以下照搬 setMeshData 的CPU段(1576-1751), 输出全写blob(值语义) ---
+        std::vector<float>& flatData = blob->flatData;
+        std::vector<float>& skinFlat = blob->skinFlat;
+        int totalVerts = 0;
+        bool anySkin = false;
+        for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
+            const auto& mm = m[i];
+            if (!mm.skinIdx.empty() && mm.skinIdx.size() == mm.vertices.size() * 4 &&
+                mm.skinW.size() == mm.skinIdx.size())
+                anySkin = true;
+        }
+        auto pushSkin = [&](const ParticleMesh& mesh, size_t idx) {
+            bool ok = anySkin && mesh.skinIdx.size() == mesh.vertices.size() * 4 &&
+                      mesh.skinW.size() == mesh.skinIdx.size() &&
+                      idx * 4 + 3 < mesh.skinIdx.size();
+            if (!ok) {
+                for (int k = 0; k < 8; ++k) skinFlat.push_back(0.f);
+                return;
+            }
+            for (int k = 0; k < 4; ++k)
+                skinFlat.push_back((float)mesh.skinIdx[idx * 4 + k]);
+            for (int k = 0; k < 4; ++k)
+                skinFlat.push_back(mesh.skinW[idx * 4 + k]);
+        };
+        for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
+            blob->meshOffsets[i] = totalVerts;
+            const auto& mesh = m[i];
+            if (!mesh.indices.empty()) {
+                blob->meshCounts[i] = (int)mesh.indices.size();
+                for (uint32_t idx : mesh.indices) {
+                    if (idx < mesh.vertices.size()) {
+                        auto& v = mesh.vertices[idx];
+                        flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
+                        flatData.push_back(v.u);
+                        flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
+                        flatData.push_back(v.nz);
+                        if (anySkin) pushSkin(mesh, idx);
+                    }
+                }
+            } else {
+                blob->meshCounts[i] = (int)mesh.vertices.size();
+                for (size_t vi = 0; vi < mesh.vertices.size(); ++vi) {
+                    auto& v = mesh.vertices[vi];
+                    flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
+                    flatData.push_back(v.u);
+                    flatData.push_back(v.v); flatData.push_back(v.nx); flatData.push_back(v.ny);
+                    flatData.push_back(v.nz);
+                    if (anySkin) pushSkin(mesh, vi);
+                }
+            }
+            totalVerts += blob->meshCounts[i];
+        }
+        blob->totalVerts = totalVerts;
+        if (!anySkin || skinFlat.size() < 8) skinFlat.assign(8, 0.f);
+        // vOff变体偏移表 + info
+        blob->info.assign(kMaxParticleTypes * 4, 0);
+        blob->vOff.assign(kMaxParticleTypes * 258, 0);
+        for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
+            const auto& mesh = m[i];
+            if (mesh.variantOffsets.size() >= 2) {
+                int nVar = (int)mesh.variantOffsets.size() - 1;
+                if (nVar > kMaxVariantsPerType) nVar = kMaxVariantsPerType;
+                int maxV = 0;
+                for (int v = 0; v <= nVar; v++) {
+                    int start = mesh.variantOffsets[v];
+                    int end = (v < nVar) ? mesh.variantOffsets[v + 1]
+                                         : mesh.variantOffsets[nVar];
+                    if (v < kMaxVariantsPerType) blob->vOff[i * 258 + v] = start;
+                    int span = end - start;
+                    if (span > maxV) maxV = span;
+                }
+                blob->vOff[i * 258 + 256] = mesh.variantOffsets[nVar];
+                blob->vOff[i * 258 + 257] = maxV;
+                blob->meshVarMaxVerts[i] = maxV;
+                if (i >= 17 && logDebugEnabled()) {
+                    std::string os;
+                    for (int k = 0; k <= nVar && k < 8; ++k)
+                        os += std::to_string(mesh.variantOffsets[k]) + ",";
+                    dbgPrint("[pmesh] smd t=%d idx=%d nvo=%d offs=%s varMax=%d\n",
+                             i, blob->meshCounts[i], (int)mesh.variantOffsets.size(),
+                             os.c_str(), maxV);
+                }
+                blob->info[i * 4 + 2] = -nVar;
+            } else {
+                blob->meshVarMaxVerts[i] = 0;
+            }
+        }
+        // hull变体船体包围盒(读flatData)
+        blob->hull.assign((size_t)kMaxParticleTypes * kMaxVariantsPerType * 4, 0.f);
+        for (int i = 0; i < count && i < kMaxParticleTypes; i++) {
+            const auto& hm = m[i];
+            int cnt = blob->meshCounts[i];
+            int base = blob->meshOffsets[i];
+            if (cnt <= 0) continue;
+            if (ParticleRegistry::instance().densityOf(i) <= 0.0f) continue;
+            bool offMode = hm.variantOffsets.size() >= 2;
+            int nVar = offMode ? (int)hm.variantOffsets.size() - 1
+                               : ParticleRegistry::instance().variantDomainCount(i);
+            if (nVar <= 0) nVar = 1;
+            if (nVar > kMaxVariantsPerType) nVar = kMaxVariantsPerType;
+            int span = offMode ? 0 : (cnt + nVar - 1) / nVar;
+            for (int v = 0; v < nVar; v++) {
+                int s = offMode ? hm.variantOffsets[v] : v * span;
+                int e = offMode ? hm.variantOffsets[v + 1]
+                                : (std::min)(cnt, (v + 1) * span);
+                if (e <= s) continue;
+                float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
+                float mnz = 1e9f, mxz = -1e9f;
+                for (int k = s; k < e; k++) {
+                    size_t o = ((size_t)base + (size_t)k) * 8;
+                    if (o + 2 >= flatData.size()) break;
+                    float x = flatData[o], y = flatData[o + 1], z = flatData[o + 2];
+                    if (x < mnx) mnx = x;
+                    if (x > mxx) mxx = x;
+                    if (y < mny) mny = y;
+                    if (y > mxy) mxy = y;
+                    if (z < mnz) mnz = z;
+                    if (z > mxz) mxz = z;
+                }
+                if (mxy <= mny) continue;
+                float* h = &blob->hull[(i * kMaxVariantsPerType + v) * 4];
+                h[0] = (std::max)(std::abs(mnx), std::abs(mxx));
+                h[1] = mny;
+                h[2] = mxy;
+                h[3] = (std::max)(std::abs(mnz), std::abs(mxz));
+            }
+        }
+        // info表尾段(1738-1751同源)
+        for (int i = 0; i < kMaxParticleTypes; i++) {
+            blob->info[i * 4]     = blob->meshOffsets[i];
+            blob->info[i * 4 + 1] = blob->meshCounts[i];
+            if (i < count) blob->info[i * 4 + 3] = m[i].uvRaw ? 1 : 0;
+        }
+        if (blob->meshVarMaxVerts[5]  == 0) blob->info[5 * 4 + 2]  = blob->meshCounts[5] / 10;
+        if (blob->meshVarMaxVerts[16] == 0) blob->info[16 * 4 + 2] = blob->meshCounts[16] / 10;
+        if (blob->meshVarMaxVerts[8]  == 0) blob->info[8 * 4 + 2]  = blob->meshCounts[8] / 10;
+        if (blob->meshVarMaxVerts[6]  == 0) blob->info[6 * 4 + 2]  = blob->meshCounts[6] / 10;
+        // --- 移交主线程(release/acquire栅栏) ---
+        meshBlobPending_ = std::move(blob);
+        meshBlobReady_.store(true, std::memory_order_release);
+        meshBlobBuilding_.store(false, std::memory_order_release);
+    }).detach();
+}
+
+ParticleSystem::MeshUploadBlob* ParticleSystem::takeMeshBlobIfReady() {
+    if (!meshBlobReady_.load(std::memory_order_acquire)) return nullptr;
+    return meshBlobPending_.release();   // 所有权移交主线程(调用方delete)
+}
+
+void ParticleSystem::applyMeshUploadBlob(const MeshUploadBlob& blob) {
+    if (!g_dx11.device) return;
+    // 状态表交换(主线程独占写)
+    memcpy(meshOffsets_, blob.meshOffsets, sizeof(meshOffsets_));
+    memcpy(meshCounts_, blob.meshCounts, sizeof(meshCounts_));
+    memcpy(meshVarMaxVerts_, blob.meshVarMaxVerts, sizeof(meshVarMaxVerts_));
+    meshTotalVerts_ = blob.totalVerts;
+    memcpy(hullParams_, blob.hull.data(), sizeof(hullParams_));
+    hullDirty_.store(true);
+    // GPU对象快提交(4 buffer+SRV, ~10-20ms)
+    gpu_->meshVerts.release();
+    gpu_->meshVerts.buf = blob.flatData.empty()
+        ? nullptr
+        : createStructBuf(16, blob.flatData.size() / 4, blob.flatData.data(), true, false);
+    if (gpu_->meshVerts.buf)
+        gpu_->meshVerts.srv = createStructSrv(gpu_->meshVerts.buf, 16);
+    gpu_->skinVB.release();
+    gpu_->skinVB.buf = createStructBuf(16, blob.skinFlat.size() / 4,
+                                       blob.skinFlat.data(), true, false);
+    if (gpu_->skinVB.buf)
+        gpu_->skinVB.srv = createStructSrv(gpu_->skinVB.buf, 16);
+    gpu_->meshVarOff.release();
+    gpu_->meshVarOff.buf = createStructBuf(4, kMaxParticleTypes * 258,
+                                           blob.vOff.data(), true, false);
+    gpu_->meshVarOff.srv = createStructSrv(gpu_->meshVarOff.buf, 4);
+    gpu_->meshInfo.release();
+    gpu_->meshInfo.buf = createStructBuf(16, kMaxParticleTypes, blob.info.data(),
+                                         true, false);
+    gpu_->meshInfo.srv = createStructSrv(gpu_->meshInfo.buf, 16);
+    for (int i = 0; i < kMaxParticleTypes; i++) {
+        if (meshCounts_[i] > 0)
+            dbgPrint("[particles] mesh[%d]: offset=%d count=%d\n",
+                     i, meshOffsets_[i], meshCounts_[i]);
+    }
+    dbgPrint("[particles] mesh total verts=%d\n", meshTotalVerts_);
+}
+
+bool ParticleSystem::applyMeshUploadBlobIfReady() {
+    std::unique_ptr<MeshUploadBlob> b(takeMeshBlobIfReady());
+    if (!b) return false;
+    applyMeshUploadBlob(*b);
+    return true;
+}
+
 // ---- #2605 morph target模块(vs_morph): 声明表→t20增量流/t21元数据 ----
 void ParticleSystem::setMorphData(int type, uint32_t variantMask,
                                   int wMinMilli,

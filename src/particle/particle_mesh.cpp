@@ -2639,12 +2639,17 @@ bool commitFbxVariants(int type, const std::vector<FbxMeshVarResult>& builds) {
 namespace {
 std::atomic<bool> s_meshUploadDirty{false};
 
-void uploadMeshLibraryNow() {   // owner线程(DX域=主线程)付账
+void uploadMeshLibraryNow() {   // owner线程(DX域=主线程)
     if (!g_particleMeshes || !g_particleSystem) return;
     const ParticleMesh* all = g_particleMeshes->getAllMeshes();
     const int n = g_particleMeshes->getMeshCount();
-    g_particleSystem->setMeshData(all, n);   // 主系统 VB/变体表重建
-    if (g_particleSystemFS) g_particleSystemFS->setMeshData(all, n);  // FS系统同源
+    if (n <= 0) return;
+    // (#3082 P0 开图卡顿根除) 两阶段化: 拷贝输入(与mesh库更新同线程=顺序安全,
+    // ~30ms) → 工作线程build(29MB CPU, ~200-400ms 不阻塞) → 主线程帧泵
+    // flushDeferredMeshUpload 内 apply(主+FS共享blob, 快提交~20ms×2)。
+    // 原 setMeshData 直调路径(主+FS各29MB一次性) = SLOW帧982ms根因, 退役。
+    std::vector<ParticleMesh> snapshot(all, all + n);
+    g_particleSystem->kickMeshBlobBuild(std::move(snapshot));
 }
 } // namespace
 
@@ -2664,6 +2669,17 @@ void requestMeshLibraryUpload() {
 }
 
 void flushDeferredMeshUpload() {
+    // (#3082 P0) blob就绪→主+FS各自快提交(~20ms, 本帧内完成); FS共享主系统blob
+    if (g_particleSystem) {
+        ParticleSystem::MeshUploadBlob* blob = g_particleSystem->takeMeshBlobIfReady();
+        if (blob) {
+            std::unique_ptr<ParticleSystem::MeshUploadBlob> own(blob);
+            g_particleSystem->applyMeshUploadBlob(*own);
+            if (g_particleSystemFS) g_particleSystemFS->applyMeshUploadBlob(*own);
+            // 取用即消化: 再排队时由 kickMeshBlobBuild 重新构建
+            s_meshUploadDirty.store(false);
+        }
+    }
     if (!s_meshUploadDirty.load()) return;
     if (mediaForegroundBusy() || !meshNeededNow()) return;   // 仍未需要 → 继续让路
     s_meshUploadDirty.store(false);      // 合并: 排队的多次请求一次重传消化
