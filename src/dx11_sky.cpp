@@ -4273,8 +4273,6 @@ void frame() {
                     // 刻呈现; 追赶期不回写 s_cycleDur (稳态节奏基准防污染保留)。
                     if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
                         s_cycleDur = nowSwp - s_swapT;
-                    dbgPrint("[3082DBG rot] cycle=%.3fs rate=%.1f块/s\n",   // #3082DBG 轮换节奏实测
-                             s_cycleDur, 64.0 / (std::max)(s_cycleDur, 1e-3));
                     if (s_domeFast) {
                         s_blendDur = 0.05;
                         s_domeFast = false;
