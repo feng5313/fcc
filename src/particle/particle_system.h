@@ -1151,6 +1151,9 @@ private:
     bool physDeferred_ = false;                   // Z6b: update()跳过phys dispatch(首帧先出)
     bool rippleSimDeferred_ = false;              // Z6c-v2: 首帧跳过水面sim init
     int gpuBurstPending_ = 0;                     // GPU burst待发数(鱼群发射器)
+    int burstPendingDefer_ = 0;                   // #3082: 本帧burst已请求数 —
+                                                  // 发射链完整dispatch后才扣gpuBurstPending_
+                                                  // (发了才扣, 未就绪/预算跳帧下帧重试)
     bool gpuBurstWaitMask_ = false;               // 等水面mask就绪再消费burst
     std::atomic<bool> waterMaskExpected_{false};  // 水面mask在路上, 冻结鱼出生
 

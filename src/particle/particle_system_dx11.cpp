@@ -3047,7 +3047,7 @@ void ParticleSystem::uploadEmitterData() {
             const int kBurstPerFrame = 8;
             const int burstDone = std::min(burstN, kBurstPerFrame);
             if (emitThisFrame < burstDone) emitThisFrame = burstDone;
-            burstEmitted = std::max(burstEmitted, burstDone);
+            burstEmitted += burstDone;   // 累加: 多鱼发射器各发各扣(扣减=实际请求量)
         }
         // 升档即时补满(#2281): 一次性把本帧发射数提到cap, GPU配额截断到
         // 缺口(只补缺)。豁免同killType(水波/水花/雨=程序化无持久粒子未清场)
@@ -3276,11 +3276,11 @@ void ParticleSystem::uploadEmitterData() {
                 (int)ttEmit.behaviorAlias[em.type])] += emitThisFrame;
     }
     fwEmitSoftStart_ = false;
-    // GPU burst消费(#3082: 分帧只扣本帧实际发射数, 余量滚动后续帧补发;
-    // 原"一次性清零"会让分帧闸的待发余量丢失)
-    if (burstEmitted > 0)
-        gpuBurstPending_ = gpuBurstPending_ > burstEmitted
-                               ? gpuBurstPending_ - burstEmitted : 0;
+    // #3082: burst pending 扣减延迟到发射链完整 dispatch 后(见 Pass2) —
+    // 单元未就绪(emitNewChain=false)或JIT预算跳帧时本帧配额未被GPU消费,
+    // 在此扣减=发了0扣了8, 数帧后pending归零鱼群出生配额空转全丢(#15650
+    // 不显示根因; 原"一次性清零"语义同样有此风险, 一次性只暴露单帧窗口)。
+    burstPendingDefer_ = burstEmitted;
     // 烟花弹体会话上限成长(⚠必须按每帧累加 — 语义见GL版注释)
     if (sawFireworkEmitter) {
         float gdt = env_.deltaTime;
@@ -4691,6 +4691,16 @@ void ParticleSystem::update(float dt) {
                 ctx->CSSetShader(gpu_->csEmitUnit[u], nullptr, 0);
                 ctx->Dispatch(emitGroups, 1, 1);
             }
+            // #3082: burst pending 扣减=发射链完整执行后(发了才扣)。emitNewChain
+            // =false(单元未就绪)整帧配额跳过 / jitSkippedEmit=预算跳时本帧burst
+            // 未被GPU消费 → 不扣pending, 下帧重新请求出生重试(burst语义幂等,
+            // 重复候选受 emitter max/水域rejection 约束无害)。此前在
+            // uploadEmitterData 循环尾无条件扣减=发了0扣了8, 开图期数帧内
+            // pending 归零鱼群出生配额空转全丢(#15650 小鱼群不显示根因)。
+            if (!jitSkippedEmit && burstPendingDefer_ > 0)
+                gpuBurstPending_ = gpuBurstPending_ > burstPendingDefer_
+                                       ? gpuBurstPending_ - burstPendingDefer_ : 0;
+            burstPendingDefer_ = 0;
             if (jitSkippedEmit && env_.time - s_jitSkipLogT > 2.0) {
                 s_jitSkipLogT = env_.time;
                 dbgPrint("[particles] (#3074) 发射dispatch预算闸触发(JIT分帧): t=%.0fms\n",
