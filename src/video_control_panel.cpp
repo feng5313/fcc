@@ -17,6 +17,7 @@
 #include "fcc_version.h"
 #include "photo_editor/editor.h"   // editorPreviewPlayer(预览模式动画控制)
 #include "fcp_anim_player.h"       // fcp动画播放控制
+#include "svg_anim.h"              // (#3085 F11) 矢量帧动画统一链时钟(面板VecFrame路由)
 #include "gif_player.h"            // GIF动画播放控制
 #include "webp_player.h"           // WebP动画播放控制
 #include "cursor_player.h"         // ANI动画播放控制
@@ -44,11 +45,15 @@
 // FcpAnimPlayer/GifPlayer/WebpPlayer/CursorPlayer 提供同名控制接口
 // (setPaused/isPaused/setSpeed/getSpeed/setLoop/isLooped/duration/position/
 //  seek/stepFrame), 轻量结构体switch分发(无虚表开销, 面板每帧一次判定)
+// (#3085 F11) VecFrame = .fcc 矢量帧动画统一链(位图播放器被旁路): 控件路由到
+// svganim 文档时钟(同一求值源, 只换渲染源不改控件契约); 时长/帧时刻由统一链
+// 装载时 registerFrameAnim 登记。
 // ============================================================================
-struct AnimCtl {
-    enum Kind { None = 0, Fcp, Gif, Webp, Cursor, Webm, Fbx } kind = None;
-    void* p = nullptr;
+static int s_vecFrameCtlTag = 0;   // VecFrame 无播放器对象(状态在 svganim), 非空标记
 
+struct AnimCtl {
+    enum Kind { None = 0, Fcp, Gif, Webp, Cursor, Webm, Fbx, VecFrame } kind = None;
+    void* p = nullptr;
     bool valid() const { return kind != None && p != nullptr; }
 
     void setPaused(bool x) {
@@ -59,6 +64,7 @@ struct AnimCtl {
         case Cursor: static_cast<CursorPlayer*>(p)->setPaused(x); break;
         case Webm:   static_cast<WebmPlayer*>(p)->setPaused(x); break;
         case Fbx:    static_cast<FbxPlayer*>(p)->setPaused(x); break;
+        case VecFrame: svganim::setPaused(x); break;
         default: break;
         }
     }
@@ -66,10 +72,11 @@ struct AnimCtl {
         switch (kind) {
         case Fcp:    return static_cast<FcpAnimPlayer*>(p)->isPaused();
         case Gif:    return static_cast<GifPlayer*>(p)->isPaused();
-        case Webp:   return static_cast<WebpPlayer*>(p)->isPaused();
+        case Webp:    return static_cast<WebpPlayer*>(p)->isPaused();
         case Cursor: return static_cast<CursorPlayer*>(p)->isPaused();
-        case Webm:   return static_cast<WebmPlayer*>(p)->isPaused();
+        case Webm:    return static_cast<WebmPlayer*>(p)->isPaused();
         case Fbx:    return static_cast<FbxPlayer*>(p)->isPaused();
+        case VecFrame: return svganim::paused();
         default: return false;
         }
     }
@@ -81,6 +88,7 @@ struct AnimCtl {
         case Cursor: static_cast<CursorPlayer*>(p)->setSpeed(s); break;
         case Webm:   static_cast<WebmPlayer*>(p)->setSpeed(s); break;
         case Fbx:    static_cast<FbxPlayer*>(p)->setSpeed(s); break;
+        case VecFrame: svganim::setSpeed(s); break;
         default: break;
         }
     }
@@ -92,6 +100,7 @@ struct AnimCtl {
         case Cursor: return static_cast<CursorPlayer*>(p)->getSpeed();
         case Webm:   return static_cast<WebmPlayer*>(p)->getSpeed();
         case Fbx:    return static_cast<FbxPlayer*>(p)->getSpeed();
+        case VecFrame: return svganim::speed();
         default: return 1.0;
         }
     }
@@ -103,6 +112,7 @@ struct AnimCtl {
         case Cursor: static_cast<CursorPlayer*>(p)->setLoop(on); break;
         case Webm:   static_cast<WebmPlayer*>(p)->setLoop(on); break;
         case Fbx:    static_cast<FbxPlayer*>(p)->setLoop(on); break;
+        case VecFrame: break;   // 循环=轨道 repeatCount 固有(帧动画恒循环)
         default: break;
         }
     }
@@ -114,6 +124,7 @@ struct AnimCtl {
         case Cursor: return static_cast<CursorPlayer*>(p)->isLooped();
         case Webm:   return static_cast<WebmPlayer*>(p)->isLooped();
         case Fbx:    return static_cast<FbxPlayer*>(p)->isLooped();
+        case VecFrame: return true;
         default: return true;
         }
     }
@@ -125,6 +136,7 @@ struct AnimCtl {
         case Cursor: return static_cast<CursorPlayer*>(p)->duration();
         case Webm:   return static_cast<WebmPlayer*>(p)->duration();
         case Fbx:    return static_cast<FbxPlayer*>(p)->duration();
+        case VecFrame: return svganim::frameAnimDuration();
         default: return 0;
         }
     }
@@ -136,6 +148,11 @@ struct AnimCtl {
         case Cursor: return static_cast<CursorPlayer*>(p)->position();
         case Webm:   return static_cast<WebmPlayer*>(p)->position();
         case Fbx:    return static_cast<FbxPlayer*>(p)->position();
+        case VecFrame: {                       // 一轮内位置(文档时钟 mod 时长)
+            const double D = svganim::frameAnimDuration();
+            const double t = svganim::docTime();
+            return D > 0.0 ? std::fmod(t, D) : t;
+        }
         default: return 0;
         }
     }
@@ -147,6 +164,7 @@ struct AnimCtl {
         case Cursor: static_cast<CursorPlayer*>(p)->seek(t); break;
         case Webm:   static_cast<WebmPlayer*>(p)->seek(t); break;
         case Fbx:    static_cast<FbxPlayer*>(p)->seek(t); break;
+        case VecFrame: svganim::setDocTime(t); break;
         default: break;
         }
     }
@@ -158,6 +176,20 @@ struct AnimCtl {
         case Cursor: static_cast<CursorPlayer*>(p)->stepFrame(dir); break;
         case Webm:   static_cast<WebmPlayer*>(p)->stepFrame(dir); break;
         case Fbx:    static_cast<FbxPlayer*>(p)->stepFrame(dir); break;
+        case VecFrame: {                       // 按帧边界跳(帧时刻=统一链登记)
+            const std::vector<double>& tk = svganim::frameAnimTimes();
+            const double D = svganim::frameAnimDuration();
+            if (tk.empty() || D <= 0.0) break;
+            const double cur = std::fmod(svganim::docTime(), D);
+            int idx = 0;
+            for (size_t i = 0; i < tk.size(); i++)
+                if (cur + 1e-4 >= tk[i]) idx = (int)i;
+            int nx = idx + dir;
+            if (nx < 0) nx = (int)tk.size() - 1;
+            if (nx >= (int)tk.size()) nx = 0;
+            svganim::setDocTime(tk[nx] + 0.001);
+            break;
+        }
         default: break;
         }
     }
@@ -504,6 +536,10 @@ bool renderVideoControlPanel() {
         }
     } else if (v.fcpPlayer.isLoaded() && v.fcpPlayer.isAnimated()) {
         anim.kind = AnimCtl::Fcp; anim.p = &v.fcpPlayer;
+    } else if (svganim::hasFrameAnim()) {   // (#3085 F11) .fcc 矢量帧动画统一链
+        // 位图播放器被旁路(image_ops), 但控件契约不变: 暂停/倍速/进度/seek/
+        // 帧步进均作用于统一链文档时钟(svganim docTime)
+        anim.kind = AnimCtl::VecFrame; anim.p = &s_vecFrameCtlTag;
     } else if (v.gifPlayer.isLoaded() && v.gifPlayer.isAnimated()) {
         anim.kind = AnimCtl::Gif; anim.p = &v.gifPlayer;
     } else if (v.webpPlayer.isLoaded() && v.webpPlayer.isAnimated()) {

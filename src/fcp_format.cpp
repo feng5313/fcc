@@ -927,6 +927,24 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.canvasW = outDoc.canvasW;
         info.canvasH = outDoc.canvasH;
 
+        // (#3085 F11-问题1) 矢量帧层=曲线数据驱动(像素解帧与轨道求值无关):
+        // onlyFirstAnimFrame(阶段1秒开)只解首帧组/首帧, 此前非首帧层整层丢弃 →
+        // 缓存只剩帧0 → 看图矢量帧动画统一链(editorBuildFrameAnimCtx→
+        // svgFrameDiffTracks)拿不到素材帧差 = 完全没动画(实测 layers=1 铁证)。
+        // 非首帧矢量层以「画布占位+零像素」保留: compositeFcp vecPix 需满尺寸
+        // rgba(→静态合成不画, 无双画)、GPU合成/叠加按当前组过滤、帧动画由统一链
+        // 逐帧求值渲染。
+        const bool vecFrameL = info.isAnimationFrame &&
+                               (info.fccType == "curve" || info.fccType == "curve-text") &&
+                               info.vectorMode && !info.curves.empty();
+        auto pushVecFramePlaceholder = [&]() {
+            info.w = outDoc.canvasW;
+            info.h = outDoc.canvasH;
+            info.rgba.clear();
+            info.eraseMask.clear();
+            outDoc.layers.push_back(std::move(info));
+        };
+
         // 序列条目 = data/anim.webp(默认) 或 data/anim.avif(回退)
         bool isSeqEntry = info.isAnimationFrame &&
                           (info.src == kAnimSeqEntry || info.src == kAnimSeqEntryAvif);
@@ -998,6 +1016,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
                 if (!onlyFirstAnimFrame)
                     dbgPrint("[fcp] 警告: 动画帧索引越界 %d/%zu\n",
                              info.animFrameIdx, tl_animFrames.size());
+                // (#3085 F11-问题1) 矢量帧层保留(序列条目阶段1只解首帧)
+                if (onlyFirstAnimFrame && vecFrameL && info.animFrameIdx >= 0)
+                    pushVecFramePlaceholder();
                 continue;
             }
             auto& af = tl_animFrames[info.animFrameIdx];
@@ -1017,7 +1038,11 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         // (#2974) 首帧组=首个出现的动画帧组(帧号), 组内多层全部保留(帧画面=层集)
         if (onlyFirstAnimFrame && info.isAnimationFrame) {
             if (firstAnimIdx < 0) firstAnimIdx = info.animFrameIdx;
-            if (info.animFrameIdx != firstAnimIdx) continue;
+            if (info.animFrameIdx != firstAnimIdx) {
+                // (#3085 F11-问题1) 独立文件帧层同口径保留矢量帧层(无像素占位)
+                if (vecFrameL) pushVecFramePlaceholder();
+                continue;
+            }
         }
 
         int fi = zipFindFile(entries, info.src);
@@ -1487,6 +1512,13 @@ void cacheFcpLayers(const std::string& path, FcpDocument& doc) {
         r.curves = l.curves;   // (#2778) 锚点串: 看图侧统一锚点实时光栅化
         r.vstyles = l.vstyles;           // (#2820) 矢量样式串
         r.vectorMode = l.vectorMode;     // (#2820) 矢量图标记
+        // (#3085 F11 统一链) 帧参数登记(看图轻量装载复用编辑播放链)
+        r.inheritId = l.inheritId;
+        r.frameDurationSec = l.frameDurationSec;
+        r.frameInterp = l.frameInterp;
+        memcpy(r.frameSpline, l.frameSpline, sizeof r.frameSpline);
+        r.frameRepeat = l.frameRepeat;
+        r.frameAdditive = l.frameAdditive;
         raws.push_back(std::move(r));
     }
     cacheFcpLayersRaw(path, doc.canvasW, doc.canvasH, std::move(raws), &doc.canvas);
@@ -1525,7 +1557,8 @@ bool getCachedFcpLayers(const std::string& path, std::shared_ptr<const FcpLayerS
 // applyEffects=true: (#2790) 无GPU路径(缩略图/内嵌缩略图/内嵌封面)按图层
 //   fcc_adjust 走 CPU 效果链, fcc_adjust_mask 范围链接按线框/蒙版并集混合
 // ============================================================================
-bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool applyEffects) {
+bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool applyEffects,
+                  bool includeVecPix) {
     if (!doc.loaded || doc.canvasW <= 0 || doc.canvasH <= 0) return false;
     outRGBA.assign((size_t)doc.canvasW * doc.canvasH * 4, 0);
     uint8_t* dst = outRGBA.data();
@@ -1585,11 +1618,17 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA, bool ap
         if (!layer.visible) continue;
         if (layer.opacity <= 0.f) continue;
         // (#2820/#13997) 矢量图线框层以保存的渲染像素参与合成(缩略图/无GPU路径);
-        // 非矢量线框层仅限制编辑范围, 不产出像素
-        const bool vecPix = ((layer.fccType == "curve" || layer.fccType == "curve-text")
+        // 非矢量线框层仅限编辑范围不产出像素不保留
+        // (#3085 F11-问题3) includeVecPix=false(看图主画面链)=线框层 baked 像素不入
+        // 基图: 矢量内容唯一由 GPU 叠加层渲染(renderer fcpGpuCompositeLayers 本就
+        // 排除线框层, 本函数同口径), 否则底图帧0矢量像素 + overlay 再画 = 双画
+        // (alpha<1 变深)且动画帧移走后留帧0残影(风主#15482)。
+        const bool isCurveKind = (layer.fccType == "curve" || layer.fccType == "curve-text");
+        if (isCurveKind && !includeVecPix) continue;
+        const bool vecPix = (isCurveKind
                              && layer.vectorMode
                              && layer.rgba.size() >= (size_t)layer.w * layer.h * 4);
-        if (!vecPix && (layer.fccType == "curve" || layer.fccType == "curve-text")) continue;
+        if (!vecPix && isCurveKind) continue;
         if (layer.w <= 0 || layer.h <= 0) continue;
         // (#2923) 惰性层(空rgba: 非显示页文本层/惰性背景)无像素产出, 跳过合成 —
         // 数据源在 textboxes/页背景poll, 下方 src/effectChain 假定满尺寸缓冲, 空则越界

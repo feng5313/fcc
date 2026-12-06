@@ -1223,11 +1223,102 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     // 缩放到位/半整数倍=点对点最近邻(与编辑模式同一过滤判据)
     float halfStep = std::round(showScale * 2.f) * 0.5f;
     B->setNearestFilter(showScale >= 1.0f || std::abs(showScale - halfStep) < 0.01f);
+    // (#3085 F11 统一链) .fcc 矢量帧动画 = **复用编辑播放装载求值链同一份代码**:
+    // editorBuildFrameAnimCtx(轻量 ctx, 无像素) → editorFrameAnimTracks(轨道,
+    // svgFrameDiffTracks 内核) → ensureSvgAnimVectorDisplay(t=docTime)。
+    // 时钟: setActive→主循环 advanceClock→docTime; 只渲染素材宿主层(编辑播放同构,
+    // 非宿主帧画面由轨道求值表达), 独立通道不走下方静态层循环。
+    static struct { uint64_t key = 0; bool anim = false; editor::EditorContext ctx;
+                    std::map<editor::Layer*, std::vector<svganim::Track>> tracks;
+                    std::map<const editor::Layer*, int> rawOf; } s_vfa;
+    const uint64_t vfaKey = ls.sig ^ (ls.gen * 104729ull);
+    if (vfaKey != s_vfa.key) {
+        s_vfa.key = vfaKey;
+        s_vfa.tracks.clear();
+        s_vfa.rawOf.clear();
+        s_vfa.anim = false;
+        if (editor::editorBuildFrameAnimCtx(ls, s_vfa.ctx, s_vfa.rawOf)) {
+            s_vfa.tracks = editor::editorFrameAnimTracks(s_vfa.ctx);
+            s_vfa.anim = !s_vfa.tracks.empty();
+            dbgPrint("[fcp#3085] 矢量帧动画统一链: 矢量帧层=%zu 宿主轨道集=%zu 画布=%dx%d\n",
+                     s_vfa.rawOf.size(), s_vfa.tracks.size(), ls.canvasW, ls.canvasH);
+        } else {
+            s_vfa.anim = false;
+        }
+        // (#3085 F11) 一轮时长/帧时刻登记 → 看图控制面板(Kind=VecFrame)seek/步进
+        if (s_vfa.anim) {
+            const std::vector<float> durs = s_vfa.ctx.animFrameDurations();
+            std::vector<double> tk;
+            double acc = 0.0;
+            for (float d : durs) { tk.push_back(acc); acc += (d > 0.f ? d : 1.0 / 12.0); }
+            svganim::registerFrameAnim(acc, tk);
+        } else {
+            svganim::registerFrameAnim(0.0, std::vector<double>());
+        }
+    }
+    if (s_vfa.anim) svganim::setActive(vfaKey, true);   // 键变=换文档时钟归零
+    // (#3085 F11) 宿主层渲染延后到静态循环之后调用: 公共背景矢量层先画 →
+    // 帧动画素材在其上(与 .fcc 栈序 bottom-up 遮盖次序一致)。
+    auto drawFrameAnimHosts = [&]() {
+        if (!s_vfa.anim) return;
+        const double tSvg = svganim::docTime();
+        const float rs2 = editor::vectorDisplayRasterScale(ss, showScale);
+        for (auto& kv : s_vfa.tracks) {
+            editor::Layer* hl = kv.first;
+            auto itR = s_vfa.rawOf.find(hl);
+            if (itR == s_vfa.rawOf.end()) continue;
+            const auto& l = ls.layers[itR->second];
+            if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
+            editor::VectorDisplayRegion reg;
+            bool quadRegion = false;
+            const bool aligned2 = (l.w == ls.canvasW && l.h == ls.canvasH &&
+                                   l.offX == 0 && l.offY == 0);
+            if (aligned2) {
+                if (!editor::vectorDisplayRegion(ls.canvasW, ls.canvasH, rs2, viewRot,
+                                                 viewOffX, viewOffY, fboW, fboH, reg,
+                                                 showScale, gestureActive))
+                    continue;   // 画布完全移出视口
+                quadRegion = true;
+            } else {
+                const float sc = editor::clampFullCanvasScale(rs2, ls.canvasW, ls.canvasH);
+                reg.x0 = 0.f; reg.y0 = 0.f;
+                reg.x1 = (float)ls.canvasW; reg.y1 = (float)ls.canvasH;
+                reg.rasterScale = sc;
+                reg.W = (int)std::lround(ls.canvasW * (double)sc);
+                reg.H = (int)std::lround(ls.canvasH * (double)sc);
+                if (reg.W <= 0 || reg.H <= 0) continue;
+            }
+            uint32_t tex = editor::ensureSvgAnimVectorDisplay(
+                *hl, ls.canvasW, ls.canvasH, reg, kv.second, tSvg);
+            if (!tex) continue;
+            float ur[4]; const float* uvRect = nullptr;
+            if (meshCarrier && quadRegion && reg.W > 0 && reg.H > 0) {
+                const float kx = (float)ls.canvasW * reg.rasterScale / (float)reg.W;
+                const float ky = (float)ls.canvasH * reg.rasterScale / (float)reg.H;
+                const float ix = 1.f / std::max(1.f - 2.f * warpPadX, 0.0001f);
+                const float iy = 1.f / std::max(1.f - 2.f * warpPadY, 0.0001f);
+                ur[0] = kx * ix;
+                ur[1] = ky * iy;
+                ur[2] = -(warpPadX * kx * ix + reg.x0 * reg.rasterScale / (float)reg.W);
+                ur[3] = -(warpPadY * ky * iy + reg.y0 * reg.rasterScale / (float)reg.H);
+                uvRect = ur;
+            }
+            editor::drawVectorLayerQuad(
+                (render::TexHandle)tex, ls.canvasW, ls.canvasH, reg, quadRegion,
+                fboW, fboH, showScale, viewRot, viewOffX, viewOffY,
+                (float)l.w, (float)l.h, (float)l.offX, (float)l.offY,
+                0.0f, 1.0f, 1.0f,
+                mesh, warpMvp, uvRect, l.opacity);
+        }
+    };
     // (#15235风主令) 静态显示=当前组(与像素合成循环同口径): 矢量层跟随当前帧/页组
     const fcp::FcpCurGroups curG = fcp::fcpStaticCurGroups(ls.layers);
     for (const auto& l : ls.layers) {   // bottom-up(与编辑模式同一遮盖次序)
         // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(与compositeFcp同口径)
         if (!l.isAnimationFrame && l.animFrameIdx >= 0) continue;
+        // (#3085 F11 统一链) 帧矢量层已由上方统一链逐帧求值渲染, 静态循环不得再画
+        // (双画=残影); 非帧矢量层(公共背景)照常。
+        if (s_vfa.anim && l.isAnimationFrame) continue;
         if (fcp::fcpStaticOtherGroup(l, curG)) continue;   // (#15235) 其他帧/页面不处理
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         if ((l.fccType != "curve" && l.fccType != "curve-text") || !l.vectorMode) continue;
@@ -1236,7 +1327,10 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         // (#3042 S3) SVG SMIL/CSS 动画: 轨道表(内容缓存)+按文档时间求值应用;
         // 时钟激活标志随内容键(setActive 键变=换文档自动归零)
         buildViewerSvgAnim(l, vd);
-        svganim::setActive(s_vsaCache.key, s_vsaCache.anyAnim);
+        // (#3085 F11) 统一链激活时时钟键归统一链: 静态层的 anyAnim=false 不得
+        // 把 active 覆盖掉(否则帧动画时钟每帧归零=动画停走)
+        if (s_vfa.anim) svganim::setActive(vfaKey, true);
+        else svganim::setActive(s_vsaCache.key, s_vsaCache.anyAnim);
         if (s_vsaCache.anyAnim)
             applyViewerSvgAnims(s_vsaCache, vd, svganim::docTime(), ls.canvasW, ls.canvasH);
         // (#2847风主令) 光栅区域与编辑模式同口径: 画布对齐层=可见子区域×显示像素比
@@ -1301,6 +1395,7 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             0.0f, 1.0f, 1.0f,
             mesh, warpMvp, uvRect, l.opacity);
     }
+    drawFrameAnimHosts();   // (#3085 F11) 帧矢量层=统一链逐帧求值(静态背景之上)
     B->setNearestFilter(false);
 }
 

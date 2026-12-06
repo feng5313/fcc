@@ -24,6 +24,7 @@
 #include "fcp_crypto.h"       // (#3038) 加密.fcc查看gate(needsPassword)
 #include "fcp_password_ui.h"  // (#3038) 打开加密文件弹共享密码模态框
 #include "fcp_anim_player.h"  // fcp动画播放控制(空格同步暂停动画+音频)
+#include "svg_anim.h"         // (#3085 F11) 矢量帧动画统一链时钟登记(切图清除)
 #include "webm_player.h"      // (#2567) AV1无音轨webm启动先行预热
 #include "desktop_wallpaper.h" // desktopWallpaperIsActive(隐藏互斥场景)
 
@@ -132,6 +133,13 @@ bool imageOpsToggleAnimPause() {
     // FBX 骨骼动画（自动旋转不受影响, 仅暂停动画时间）
     if (v.fbxPlayer.isLoaded() && v.fbxPlayer.isAnimated()) {
         v.fbxPlayer.setPaused(!v.fbxPlayer.isPaused());
+        v.needsUpdate = true;
+        return true;
+    }
+    // (#3085 F11) .fcc 矢量帧动画统一链(位图播放器被旁路): 空格暂停/恢复文档时钟
+    // (与面板 Kind=VecFrame 同一状态源)
+    if (svganim::hasFrameAnim()) {
+        svganim::setPaused(!svganim::paused());
         v.needsUpdate = true;
         return true;
     }
@@ -759,7 +767,8 @@ void showImage(int idx) {
                 v.pendingWebpPath = v.currentSource;
                 v.webpPlayer.loadAsync(v.currentSource);
             } else if (ext == ".fcc" && !v.pendingFcpLoad &&
-                       FcpAnimPlayer::isAnimatedFile(v.currentSource)) {
+                       FcpAnimPlayer::isAnimatedFile(v.currentSource) &&
+                       !FcpAnimPlayer::isVectorFrameAnimFile(v.currentSource)) {   // (#3085 统一链旁路)
                 v.pendingFcpLoad = true;
                 v.pendingFcpPath = v.currentSource;
                 v.fcpPlayer.loadAsync(v.currentSource);
@@ -889,7 +898,14 @@ void showImage(int idx) {
     //   3) textureId 若是动画 handler 创建的独占纹理，销毁之（防泄漏 +
     //      防旧动画纹理继续显示在新内容之下）
     // 各目标分支随后按需重设自己的 pending。
-    bool newIsFcpAnim = isFcp && FcpAnimPlayer::isAnimatedFile(newSource);
+    // (#3085 F11 统一链) 矢量帧动画不接管位图播放器(像素 lerp 双影旧路): 渲染由
+    // renderer drawViewerVectorOverlay 统一链(编辑装载轨道求值复用)驱动;
+    // isAnimatedFile 仍为真=控制面板"这是动画"判定不受影响
+    const bool newFcpAnimRaw = isFcp && FcpAnimPlayer::isAnimatedFile(newSource);
+    const bool newIsVecFrameAnim = newFcpAnimRaw && FcpAnimPlayer::isVectorFrameAnimFile(newSource);
+    bool newIsFcpAnim = newFcpAnimRaw && !newIsVecFrameAnim;
+    // 切图即清除矢量帧动画面板上下文(非矢量帧动画文档不得残留 VecFrame 控件态)
+    if (!newIsVecFrameAnim) svganim::registerFrameAnim(0.0, std::vector<double>());
     bool newIsWebpAnim = isWebp && WebpPlayer::isAnimatedFile(newSource);
     bool newIsCursorAnim = false;
     if (isCursor) {

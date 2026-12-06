@@ -6698,10 +6698,20 @@ static void renderAnimVecParams(EditorContext& ctx, Layer& l) {
         if (ImGui::IsItemHovered())
             uiTip("%s", _("闭合曲线的填充(渐变起始色→止色, 同色=纯色)"));
         if (st.gradFill) {
-            if (uiColorRow("##animVecGc1", _("填充色"), st.gc1)) ch = true;
+            // (#3077 F10-问题2) 纯色(gc1==gc2)改填充色/不透明度: 双端同步保持
+            // 纯色。此前只改 gc1 → 纯色悄悄变渐变(gc2 留旧色), S4 导出 anyGrad
+            // 判定走 fill-g1/g2 双轨(values=新色/旧色), 重载物化=新→旧渐变 ≠
+            // 用户改的纯色 = 帧图层改色保存丢失(风主#15482)。
+            const bool solid = (memcmp(st.gc1, st.gc2, 4) == 0);
+            if (uiColorRow("##animVecGc1", _("填充色"), st.gc1)) {
+                if (solid) memcpy(st.gc2, st.gc1, 4);
+                ch = true;
+            }
             float fa = st.gc1[3] / 255.f;
             if (sliderRow("##animVecGc1A", &fa, 0.f, 1.f, _("填充不透明度"))) {
-                st.gc1[3] = (uint8_t)(fa * 255.f + 0.5f); ch = true;
+                st.gc1[3] = (uint8_t)(fa * 255.f + 0.5f);
+                if (solid) st.gc2[3] = st.gc1[3];
+                ch = true;
             }
             if (memcmp(st.gc1, st.gc2, 4) != 0 &&   // 双端不同色→渐变止色
                 uiColorRow("##animVecGc2", _("渐变止色"), st.gc2)) ch = true;

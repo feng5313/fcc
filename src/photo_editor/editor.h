@@ -1411,6 +1411,15 @@ uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
 void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track*>>& perCurve,
                               const std::vector<svganim::Base>& base, double t,
                               VectorCurveData& vd, int canvasW, int canvasH);
+// (#3085 F11 统一链) .fcc 矢量帧动画轨道装载 — 编辑播放(editorSvgAnimLoadPlayTracks)
+// 与看图侧**共用唯一实现**: ctx.layers=帧层集(编辑真实层/下面轻量构造),
+// 输出宿主层→轨道表(display 已映射 opacity 0/1); 逐帧求值走
+// ensureSvgAnimVectorDisplay(同一份代码)。看图侧禁止另写轨道生成/lerp。
+std::map<Layer*, std::vector<svganim::Track>> editorFrameAnimTracks(EditorContext& ctx);
+// (#3085 F11 统一链) 看图侧轻量矢量帧动画上下文: Fcp 缓存层→临时 Layer 集
+// (只填矢量/帧字段, 不分配像素缓冲; 有效=含≥2帧矢量层)。rawOf=Layer→缓存层索引。
+bool editorBuildFrameAnimCtx(const fcp::FcpLayerSet& ls, EditorContext& out,
+                             std::map<const Layer*, int>& rawOf);
 // (#3042 S3) 动画驱动的编辑显示RT: layerVectorData → svgAnimApplyToVectorData
 // (t) → 内容签名(动画值逐帧变=sig变=RT重建) → ensureVectorDisplayRTShared →
 // Layer 弱引用(与 ensureLayerVectorDisplayTexture 同机制)。tracks=ctx.svgAnims

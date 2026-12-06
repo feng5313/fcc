@@ -161,6 +161,12 @@ bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st);
 // 还原 type, additive/accumulate/freeze/end/repeatDur/repeatCount/keyTimes/keySplines/
 // calcMode 全字段保真)。CSS 轨道=合成 animate 串。
 std::string synthSmilElement(const Track& tr);
+// (#3085 F11-问题2) SMIL 中 calcMode="paced" **仅 animateMotion 合法**; 写进
+// animate/animateTransform/animateColor(stop-color) = 非法值 → 播放器退化处理
+// (animateColor 默认 calcMode=discrete) → 「等速插值变成离散跳变」(风主#15482)。
+// 导出/载体串一律预折算: linear + 等速等价 keyTimes(段时长∝相邻值距离, 与求值器
+// paced 同口径 valueDistance; 归一化首0末1, 零距离段时长0, 全零=按帧等分)。
+std::vector<float> pacedToLinearTimes(const std::vector<Key>& keys);
 // 文档级动画载荷(各轨道原文/重生成串逐行 + "#fccanim" 映射注释)编解码。
 std::string encodeAnimPayload(const std::vector<Track>& tracks);
 // 解析载荷(轨道 raw 逐条 + 映射回填 targetCurves); 返回轨道表
@@ -178,5 +184,18 @@ void resetClock();                   // 换文档/重播归零
 void setActive(uint64_t docKey, bool hasTracks);  // overlay 解析后置位(键=内容签名)
 bool active();                       // 当前文档含可显示轨道(键一致才有效)
 uint64_t activeKey();
+// (#3085 F11) 矢量帧动画时钟控制(看图控制面板适配器路由): 暂停/倍速作用于
+// advanceClock, setDocTime=seek; registerFrameAnim 由统一链装载时登记一轮时长
+// (Σ帧时长)与各帧起始时刻, 供 duration/position/stepFrame 使用。换文档时
+// setActive 归零时钟并恢复播放。
+void setDocTime(double t);
+void setPaused(bool x);
+bool paused();
+void setSpeed(double s);
+double speed();
+void registerFrameAnim(double duration, const std::vector<double>& frameTimes);
+bool hasFrameAnim();
+double frameAnimDuration();
+const std::vector<double>& frameAnimTimes();
 
 } // namespace svganim

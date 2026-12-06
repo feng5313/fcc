@@ -1187,6 +1187,44 @@ bool FcpAnimPlayer::isAnimatedFile(const std::string& path) {
     return head.find("fcc_anim=\"1\"") != std::string::npos;
 }
 
+bool FcpAnimPlayer::isVectorFrameAnimFile(const std::string& path) {
+    // (#3085 F11 统一链) 矢量帧动画判定(不解码像素): fcc_anim=1 且全部动画帧层
+    // = curve/curve-text + fcc_vector=1 + 带 fcc_curves → 看图渲染走统一链
+    // (编辑装载轨道求值复用), 位图播放器不接管(像素 lerp 双影旧路)。
+    auto dot = path.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = path.substr(dot);
+    for (auto& c : ext) c = (char)tolower((unsigned char)c);
+    if (ext != ".fcc") return false;
+    auto bytes = readFileBytes(path);
+    if (bytes.empty()) return false;
+    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    int sIdx = zipFindFile(entries, "stack.xml");
+    if (sIdx < 0) return false;
+    auto xmlBytes = zipExtractFile(bytes.data(), bytes.size(), entries[sIdx]);
+    std::string xml(xmlBytes.begin(), xmlBytes.end());
+    auto imgPos = xml.find("<image");
+    if (imgPos == std::string::npos) return false;
+    if (xml.substr(imgPos, 256).find("fcc_anim=\"1\"") == std::string::npos) return false;
+    bool sawFrame = false, allVector = true;
+    size_t pos = 0;
+    while (true) {
+        pos = xml.find("<layer", pos);
+        if (pos == std::string::npos) break;
+        size_t end = xml.find('>', pos);
+        if (end == std::string::npos) end = xml.size();
+        std::string tag = xml.substr(pos, end - pos);
+        pos = end;
+        if (tag.find("fcc_anim_frame=\"1\"") == std::string::npos) continue;
+        sawFrame = true;
+        const bool isCurveL = tag.find("fcc_type=\"curve\"") != std::string::npos ||
+                              tag.find("fcc_type=\"curve-text\"") != std::string::npos;
+        if (!(isCurveL && tag.find("fcc_vector=\"1\"") != std::string::npos &&
+              tag.find("fcc_curves=\"") != std::string::npos)) { allVector = false; break; }
+    }
+    return sawFrame && allVector;
+}
+
 bool FcpAnimPlayer::isLoaded() const { return m_impl->loaded; }
 bool FcpAnimPlayer::isAnimated() const { return m_impl->loaded && m_impl->frameCount() > 0; }
 int FcpAnimPlayer::getFrameCount() const { return m_impl->frameCount(); }

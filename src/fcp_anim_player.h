@@ -39,6 +39,9 @@ public:
 
     /// 快速检查: fcp文件且为动画模式 (读stack.xml, 不解码像素)
     static bool isAnimatedFile(const std::string& path);
+    // (#3085 F11 统一链) 矢量帧动画(全部动画帧层=curve/curve-text+vector+curves):
+    // 看图不走位图播放器像素路径, 改由 renderer 统一链(编辑装载轨道求值复用)渲染
+    static bool isVectorFrameAnimFile(const std::string& path);
 
     bool isLoaded() const;
     bool isAnimated() const;

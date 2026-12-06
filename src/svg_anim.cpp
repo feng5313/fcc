@@ -483,8 +483,18 @@ std::string synthSmilElement(const Track& tr) {
     else if (!tr.attribute.empty()) s += " attributeName=\"" + tr.attribute + "\"";
     s += " values=\"";
     for (size_t i = 0; i < tr.keys.size(); i++) s += (i ? ";" : "") + tr.keys[i].value;
+    // (#3085 F11-问题2) calcMode="paced" 仅 animateMotion 合法, 本函数产出的
+    // animate/animateTransform 写 paced = 非法 → 播放器退化(离散/默认)。统一预
+    // 折算 linear + 等速等价 keyTimes(见 pacedToLinearTimes)。
+    const bool emitPaced = !tr.keys.empty() && tr.keys[0].calcMode == 3;
+    const std::vector<float> ktLinear = emitPaced ? pacedToLinearTimes(tr.keys)
+                                                  : std::vector<float>();
     s += "\" keyTimes=\"";
-    for (size_t i = 0; i < tr.keys.size(); i++) { char bf[32]; snprintf(bf, sizeof bf, "%s%g", i ? ";" : "", tr.keys[i].t); s += bf; }
+    for (size_t i = 0; i < tr.keys.size(); i++) {
+        const float kt = emitPaced ? (i < ktLinear.size() ? ktLinear[i] : tr.keys[i].t)
+                                   : tr.keys[i].t;
+        char bf[32]; snprintf(bf, sizeof bf, "%s%g", i ? ";" : "", (double)kt); s += bf;
+    }
     s += "\" dur=\""; { char bf[32]; snprintf(bf, sizeof bf, "%gs", (double)tr.dur); s += bf; }
     s += "\"";
     if (tr.repeatCount < 0) s += " repeatCount=\"indefinite\"";
@@ -497,7 +507,7 @@ std::string synthSmilElement(const Track& tr) {
     if (tr.accumulate) s += " accumulate=\"sum\"";
     if (tr.freeze) s += " fill=\"freeze\"";
     if (!tr.keys.empty() && tr.keys[0].calcMode == 1) s += " calcMode=\"discrete\"";
-    else if (!tr.keys.empty() && tr.keys[0].calcMode == 3) s += " calcMode=\"paced\"";
+    // (#3085 F11-问题2) paced 已在 keyTimes 预折算, 不再输出(非法值退化=离散)
     else if (!tr.keys.empty() && tr.keys[0].calcMode == 2) {
         s += " calcMode=\"spline\" keySplines=\"";
         for (size_t i = 0; i + 1 < tr.keys.size(); i++)
@@ -797,6 +807,54 @@ static float valueDistance(const Value& a, const Value& b) {
     };
     float d = distOf(a, b);
     return (d < 0.f || d < 1e-6f) ? 1.f : d;   // 不可测/零距离=等权1(退化均分)
+}
+
+// paced 段真实权重(导出预折算用, 与求值器 valueDistance 的类型口径一致):
+// 零距离=0(SMIL paced: 零距离段零时长), 类型不同/不可测=等权1(退化均分)。
+static float pacedSegWeight(const Value& a, const Value& b) {
+    if (a.kind == Value::Color && b.kind == Value::Color) {
+        double acc = 0;
+        for (int i = 0; i < 4; i++) { double d = (int)a.col[i] - (int)b.col[i]; acc += d * d; }
+        return (float)std::sqrt(acc);
+    }
+    if (a.kind == Value::Num && b.kind == Value::Num) return std::abs(a.num - b.num);
+    if (a.kind == Value::NumList && b.kind == Value::NumList) {
+        const size_t m = std::min(a.nums.size(), b.nums.size());
+        double acc = 0;
+        for (size_t i = 0; i < m; i++) { double d = a.nums[i] - b.nums[i]; acc += d * d; }
+        return (float)std::sqrt(acc);
+    }
+    return 1.f;
+}
+
+std::vector<float> pacedToLinearTimes(const std::vector<Key>& keys) {
+    const size_t n = keys.size();
+    std::vector<float> out(n, 0.f);
+    if (n <= 1) return out;
+    std::vector<Value> vals(n);
+    bool measurable = true;
+    for (size_t i = 0; i < n; i++) {
+        if (!valueFromKey(keys[i].value, vals[i]) || vals[i].kind == Value::None) {
+            measurable = false;
+            break;
+        }
+    }
+    std::vector<float> w(n - 1, 1.f);
+    float total = 0.f;
+    for (size_t i = 0; i + 1 < n; i++) {
+        w[i] = measurable ? pacedSegWeight(vals[i], vals[i + 1]) : 1.f;
+        if (w[i] < 0.f) w[i] = 0.f;
+        total += w[i];
+    }
+    if (total <= 1e-6f) {                      // 全同值=按帧等分(无位移恒值)
+        for (size_t i = 0; i < n; i++) out[i] = (float)i / (float)(n - 1);
+        return out;
+    }
+    float acc = 0.f;
+    for (size_t i = 1; i < n; i++) { acc += w[i - 1]; out[i] = std::min(1.f, acc / total); }
+    out[0] = 0.f;
+    out[n - 1] = 1.f;                          // keyTimes 末值须=1
+    return out;
 }
 
 bool lerpValue(const Value& a, const Value& b, float u, Value& out) {
@@ -1216,20 +1274,29 @@ bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st) 
 // 不携带 CSS 特有属性; cssName=@keyframes 名, 导出重生成定位)。
 std::string encodeAnimPayload(const std::vector<Track>& tracks) {
     std::string out;
-    for (const auto& tr : tracks) {
+    // (#3085 F11-问题1) 映射行须覆盖全部已编码轨道并按 payload 行序索引:
+    // edited 合成轨道(rawXml 空, attachVectorFrameAnimTracks 帧差产物)同样携带
+    // targetCurves — 此前映射行过滤 rawXml.empty() → 矢量帧动画轨道全丢映射 →
+    // 解码无目标曲线 → perCurve 空 → 时钟走但求值无处应用 = 看图完全没动画;
+    // 且映射用原数组索引而 payload 跳轨编行 → 混编时回填错位。
+    std::vector<int> rowOf(tracks.size(), -1);
+    int row = 0;
+    for (size_t i = 0; i < tracks.size(); i++) {
+        const Track& tr = tracks[i];
         if (tr.rawXml.empty() && !tr.edited) continue;
         if (!out.empty()) out += "\n";
         // 编辑过的轨道 rawXml 失效 → 重生成 SMIL 串(载体权威)
         out += tr.edited ? synthSmilElement(tr) : tr.rawXml;
+        rowOf[i] = row++;
     }
     std::string map;
     for (size_t i = 0; i < tracks.size(); i++) {
         const Track& tr = tracks[i];
-        if (tr.rawXml.empty()) continue;
+        if (rowOf[i] < 0) continue;   // 未编行 = 无回填对象
         if (tr.targetId.empty() && tr.targetCurves.empty() && !tr.isCss) continue;
         if (!map.empty()) map += ";";
         int flags = (tr.isCss ? 1 : 0) | ((tr.cssDir & 3) << 1) | (tr.cssBackwards ? 8 : 0);
-        map += std::to_string(i) + "|" + tr.targetId + "|";
+        map += std::to_string(rowOf[i]) + "|" + tr.targetId + "|";
         for (size_t k = 0; k < tr.targetCurves.size(); k++)
             map += (k ? "," : "") + std::to_string(tr.targetCurves[k]);
         map += "|" + std::to_string(flags) + "|" + tr.cssName;
@@ -1346,17 +1413,38 @@ namespace {
 double s_docTime = 0.0;          // 文档时间(秒)
 uint64_t s_activeKey = 0;        // overlay 内容签名(键变=换文档, 归零)
 bool s_active = false;           // 当前文档含可显示轨道
+bool s_paused = false;           // (#3085) 控制面板暂停态(矢量帧动画统一链)
+double s_speed = 1.0;            // (#3085) 控制面板倍速
+double s_frameDur = 0.0;         // (#3085) 矢量帧动画一轮时长(Σ帧时长; 0=无)
+std::vector<double> s_frameTimes;  // (#3085) 各帧起始时刻(秒, 升序)
 }
 
 double docTime() { return s_docTime; }
 void advanceClock(double dt) {
-    if (s_active && dt > 0.0 && dt < 1.0) s_docTime += dt;
+    if (s_active && !s_paused && dt > 0.0 && dt < 1.0) s_docTime += dt * s_speed;
 }
 void resetClock() { s_docTime = 0.0; }
 void setActive(uint64_t docKey, bool hasTracks) {
-    if (docKey != s_activeKey) { s_activeKey = docKey; s_docTime = 0.0; }   // 换文档归零
+    if (docKey != s_activeKey) {   // 换文档: 归零时钟并恢复播放(播放器同款语义)
+        s_activeKey = docKey; s_docTime = 0.0; s_paused = false; s_speed = 1.0;
+    }
     s_active = hasTracks;
 }
 bool active() { return s_active; }
 uint64_t activeKey() { return s_activeKey; }
+
+// (#3085 F11) 矢量帧动画时钟控制 — 看图控制面板适配器路由(统一链是唯一渲染源,
+// 控件契约与位图播放器一致: 暂停/倍速/seek/帧步进均作用于同一 docTime)。
+void setDocTime(double t) { if (t < 0.0) t = 0.0; s_docTime = t; }
+void setPaused(bool x) { s_paused = x; }
+bool paused() { return s_paused; }
+void setSpeed(double s) { s_speed = (s > 0.01 && s < 100.0) ? s : 1.0; }
+double speed() { return s_speed; }
+void registerFrameAnim(double duration, const std::vector<double>& frameTimes) {
+    s_frameDur = duration > 1e-6 ? duration : 0.0;
+    s_frameTimes = frameTimes;
+}
+bool hasFrameAnim() { return s_frameDur > 0.0; }
+double frameAnimDuration() { return s_frameDur; }
+const std::vector<double>& frameAnimTimes() { return s_frameTimes; }
 } // namespace svganim

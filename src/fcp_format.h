@@ -320,9 +320,13 @@ bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc);
 // applyEffects=true=无 GPU 场景(缩略图/内嵌缩略图/内嵌封面)产出最终画面：
 //   CPU 效果链(fxcpu::applyEffectChain) + 调色范围链接(fcc_adjust_mask→线框/
 //   蒙版并集, #2749)按范围混合，语义与看图侧 GPU 一致(#2790)
+// includeVecPix=false(#3085 F11-问题3)=矢量线框层的保存像素不入基图: 看图主画面
+//   链的矢量内容由 GPU 矢量叠加层(drawViewerVectorOverlay)唯一渲染, 基图再含
+//   baked vecPix = 双画(alpha<1 变深)+动画期间留帧0残影。缩略图/内嵌封面/位图
+//   播放器等无 GPU 叠加的场景保持 true。
 // ============================================================================
 bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA,
-                  bool applyEffects = false);
+                  bool applyEffects = false, bool includeVecPix = true);
 
 // ============================================================================
 // 图层调色参数数值 (调光调色/滤镜/美颜; fcc_adjust "k=v,k=v" 解析结果)
@@ -370,6 +374,15 @@ struct FcpLayerRaw {
     // (#2820/#13997) 矢量图模式: fcc_vector标记 + fcc_vstyle每线框样式串
     bool vectorMode = false;
     std::string vstyles;
+    // (#3085 F11 统一链) 矢量帧动画看图装载所需帧参数(编辑播放链同源字段):
+    // 继承链素材键 + 帧时长/插值/样条/循环/叠加 — 看图侧据此构造轻量 Layer
+    // 复用编辑 svgFrameDiffTracks 轨道求值(一份代码, 不再独立 token 体系)
+    uint32_t inheritId = 0;
+    double frameDurationSec = 0.1;   // 与 FcpLayerInfo 同型(避免窄化警告)
+    int frameInterp = 0;
+    float frameSpline[4] = {0.f, 0.f, 1.f, 1.f};
+    int frameRepeat = -1;
+    int frameAdditive = 0;
 };
 
 // ============================================================================

@@ -1231,7 +1231,109 @@ static NSVGimage* nsvgParseSvgRewritten(const std::string& path, std::string& sr
     return image;
 }
 
-PixelData decodeSVG(const std::string& path) {
+// (#3085 F11) 光栅底图剥离**受几何动画影响**的 shape(SMIL): animateTransform/
+// animateMotion 一律属几何动画; animate/set 仅 attributeName ∈ {d,x,y,width,height,
+// cx,cy,r,rx,ry,points,transform} 才算 — href 目标或最近非动画祖先元素加
+// display="none" 使 nanosvg 光栅不画(曲线几何/T token 仍吃原文, 叠加层与编辑不丢
+// 内容)。只带动画渐变/颜色(stop-color/fill-opacity)的 shape 保留在底图: 同几何位置
+// 双画几乎无视觉差, 缩略图/快预览内容完整。语义与 .fcc compositeFcp
+// (includeVecPix=false)一致 = 底图静态内容 / 叠加层动画内容, 根除"位移后原位置留
+// 旧像素"残影(风主#15482)。CSS @keyframes 不在剥离范围(罕见, 由叠加层求值)。
+static std::string svgStripAnimatedShapes(const std::string& text) {
+    if (text.find("<animate") == std::string::npos &&
+        text.find("<set") == std::string::npos) return text;   // 无 SMIL = 零代价
+    static const char* const kGeoAttrs[] = {
+        "d", "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry",
+        "points", "transform" };
+    struct StackItem { std::string name; size_t gt; std::string id; };
+    std::vector<StackItem> stack;
+    std::vector<std::pair<size_t, std::string>> opens;   // (开标签 '>' 位置, id)
+    std::set<std::string> hideIds;
+    std::set<size_t> at;                                 // 待插入位置的开标签 '>'
+    auto isAnimTag = [](const std::string& n) {
+        return n == "animate" || n == "set" || n == "animateTransform" ||
+               n == "animateMotion";
+    };
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t lt = text.find('<', pos);
+        if (lt == std::string::npos) break;
+        if (text.compare(lt, 4, "<!--") == 0) {
+            size_t e = text.find("-->", lt);
+            pos = (e == std::string::npos) ? text.size() : e + 3;
+            continue;
+        }
+        if (text[lt + 1] == '?' || text[lt + 1] == '!') {
+            size_t e = text.find('>', lt);
+            pos = (e == std::string::npos) ? text.size() : e + 1;
+            continue;
+        }
+        size_t gt = text.find('>', lt);
+        if (gt == std::string::npos) break;
+        if (text[lt + 1] == '/') {
+            if (!stack.empty()) stack.pop_back();
+            pos = gt + 1;
+            continue;
+        }
+        size_t ns = lt + 1, ne = ns;
+        while (ne < gt && !isspace((unsigned char)text[ne]) && text[ne] != '/') ne++;
+        const std::string name = text.substr(ns, ne - ns);
+        const std::string body = text.substr(ns, gt - ns);
+        std::string id;
+        {
+            size_t p = body.find("id=\"");
+            if (p != std::string::npos) {
+                size_t e2 = body.find('"', p + 4);
+                if (e2 != std::string::npos) id = body.substr(p + 4, e2 - p - 4);
+            }
+        }
+        if (isAnimTag(name)) {
+            bool geo = (name == "animateTransform" || name == "animateMotion");
+            if (!geo) {
+                std::string attr;
+                size_t ap = body.find("attributeName=\"");
+                if (ap != std::string::npos) {
+                    size_t e2 = body.find('"', ap + 15);
+                    if (e2 != std::string::npos) attr = body.substr(ap + 15, e2 - ap - 15);
+                }
+                for (const char* g : kGeoAttrs)
+                    if (attr == g) { geo = true; break; }
+            }
+            if (geo) {
+                size_t hp = body.find("href=\"#");
+                if (hp != std::string::npos) {
+                    size_t e2 = body.find('"', hp + 7);
+                    if (e2 != std::string::npos) hideIds.insert(body.substr(hp + 7, e2 - hp - 7));
+                } else {
+                    for (size_t i = stack.size(); i-- > 0;) {   // 最近非动画祖先
+                        if (isAnimTag(stack[i].name)) continue;
+                        at.insert(stack[i].gt);
+                        break;
+                    }
+                }
+            }
+        } else {
+            opens.push_back({gt, id});
+        }
+        const bool selfClose = !body.empty() && body.back() == '/';
+        if (!selfClose) stack.push_back({name, gt, id});   // 动画元素也入栈保持配对
+        pos = gt + 1;
+    }
+    for (const auto& o : opens)
+        if (!o.second.empty() && hideIds.count(o.second)) at.insert(o.first);
+    if (at.empty()) return text;
+    std::string out = text;
+    for (size_t p : at) {   // 升序逐个插入(累加已插入偏移)
+        const size_t g = p + (out.size() - text.size());
+        const size_t tagStart = out.rfind('<', g);
+        if (tagStart == std::string::npos || out.compare(tagStart, 4, "<!--") == 0) continue;
+        if (out.substr(tagStart, g - tagStart).find("display=") != std::string::npos) continue;
+        out.insert(g, " display=\"none\"");
+    }
+    return out;
+}
+
+PixelData decodeSVG(const std::string& path, bool stripAnimated) {
     PixelData result;
     std::string srcText, rewText;   // (#3037) 源文本(旁路载体); (#3041) 重写渲染文本(喂 nanosvg/预扫描)
     bool rewritten = false;
@@ -1251,7 +1353,25 @@ PixelData decodeSVG(const std::string& path) {
     if (!rast) { nsvgDelete(image); return result; }
 
     auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4, 0);
-    nsvgRasterize(rast, image, 0, 0, 1.0f, pixels->data(), w, h, w * 4);
+    // (#3085 F11) 主画面底图=剥离动画 shape 后的光栅(动画内容唯一由矢量叠加层求值
+    // 渲染, 与 .fcc compositeFcp(includeVecPix=false)同口径 → 无残影/双画);
+    // 无动画或剥离解析失败则用原图(零代价/保守回退)。曲线几何与 T token 仍取原文。
+    NSVGimage* rastImg = image;
+    NSVGimage* stripImg = nullptr;
+    if (stripAnimated) {
+        const std::string stripped = svgStripAnimatedShapes(rewText);
+        if (stripped != rewText) {
+            size_t n = 0, q = 0;
+            while ((q = stripped.find(" display=\"none\"", q)) != std::string::npos) { n++; q += 1; }
+            dbgPrint("[解码] (#3085) SVG底图剥离动画shape=%zu处: %s\n", n, path.c_str());
+            std::vector<char> buf(stripped.size() + 1);
+            memcpy(buf.data(), stripped.c_str(), stripped.size() + 1);
+            stripImg = nsvgParse(buf.data(), "px", 96.0f);
+            if (stripImg) rastImg = stripImg;
+        }
+    }
+    nsvgRasterize(rast, rastImg, 0, 0, 1.0f, pixels->data(), w, h, w * 4);
+    if (stripImg) nsvgDelete(stripImg);
 
     // (#15263风主令) 看图模式 SVG=矢量渲染(无极放大): 同一次解析顺带导出矢量几何并
     // 登记虚拟FCP图层集(单一矢量曲线层)，看图侧据此走与 .fcc 矢量层完全相同的
@@ -3349,7 +3469,9 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
 
     // SVG/ICO/PCX/WIC：先完整解码，再强制 maxDim（缩略图绝不能留下全分辨率 RGBA）
     if (ext == ".svg") {
-        result = decodeSVG(path);
+        // (#3085 F11) fcpEffects=false = 看图主画面链(含预加载先行图) → 底图剥离
+        // SMIL 动画 shape; true = 缩略图/封面等无 GPU 叠加场景 → 保留全部形状
+        result = decodeSVG(path, !fcpEffects);
         result.origW = result.w;
         result.origH = result.h;
         return applyMaxDim(std::move(result), maxDim);
@@ -3460,8 +3582,6 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                 // 占位失败(图标缺失) → 回退常规解码(整档未解锁时解析失败=空)
             }
             fcp::FcpDocument doc;
-            dbgPrint("[3077dbg] fccBranch: %s size=%zu fcpEffects=%d\n",
-                     path.c_str(), fdata_size, (int)fcpEffects);
             // (#3002) page>=0 = 逐页条目 → 只解析该页+公共层
             if (fcp::parseFcp(fdata_ptr, fdata_size, doc, true, false, page,
                                 physPath,      // (#3038) 加密条目按会话路径解密
@@ -3483,12 +3603,9 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                     }
                 }
                 std::vector<uint8_t> composited;
-                dbgPrint("[3077dbg] parseFcp ok: layers=%zu loaded=%d cw=%d ch=%d\n",
-                         doc.layers.size(), (int)doc.loaded, doc.canvasW, doc.canvasH);
                 // fcpEffects: 缩略图/封面等无GPU产出需CPU效果链起效(#2790);
                 // 看图侧=false(原始像素, GPU逐层起效 #2746)
-                if (fcp::compositeFcp(doc, composited, fcpEffects)) {
-                    dbgPrint("[3077dbg] composite ok: rgba=%zu\n", composited.size());
+                if (fcp::compositeFcp(doc, composited, fcpEffects, fcpEffects)) {
                     // 图层原始像素+未应用调色参数数值登记(#2746):
                     // 看图侧渲染主线程用它们走GPU shader逐层起效(合成不做效果计算)
                     if (!encFiltered) fcp::cacheFcpLayers(path, doc);
@@ -3850,7 +3967,7 @@ PixelData decodeFile(const std::string& path) {
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
     if (ext == ".svg") {
-        result = decodeSVG(path);
+        result = decodeSVG(path, true);   // (#3085) 主画面底图剥离动画 shape
         result.origW = result.w;
         result.origH = result.h;
         return result;

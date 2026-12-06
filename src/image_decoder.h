@@ -25,7 +25,7 @@ struct PixelData {
 bool isAnimatedGif(const std::string& path);
 
 /// 通过 nanosvg 解码 SVG
-PixelData decodeSVG(const std::string& path);
+PixelData decodeSVG(const std::string& path, bool stripAnimated = false);
 
 /// SVG 矢量几何导出（#3003风主令 msg#15259）：nanosvg 解析结果转为可编辑矢量曲线，
 /// 编辑模式据此建矢量图层，而不是编辑 nsvgRasterize 后的像素。

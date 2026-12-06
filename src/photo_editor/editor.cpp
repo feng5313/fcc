@@ -8314,6 +8314,13 @@ static void editorSyncFcpLayerCacheFromInfos(const std::string& path, int canvas
         r.curves = info.curves;   // (#2778) 锚点串: 看图侧统一锚点实时光栅化
         r.vstyles = info.vstyles;         // (#2820) 矢量样式串
         r.vectorMode = info.vectorMode;   // (#2820) 矢量图标记
+        // (#3085 F11 统一链) 帧参数登记(看图轻量装载复用编辑播放链)
+        r.inheritId = info.inheritId;
+        r.frameDurationSec = info.frameDurationSec;
+        r.frameInterp = info.frameInterp;
+        memcpy(r.frameSpline, info.frameSpline, sizeof r.frameSpline);
+        r.frameRepeat = info.frameRepeat;
+        r.frameAdditive = info.frameAdditive;
         raws.push_back(std::move(r));
     }
     // (#2957) 画布旋转/翻转标记随缓存登记(看图显示基线)
@@ -10006,8 +10013,8 @@ static std::string svgAnimRegenInSource(const EditorContext& ctx) {
 
 // 素材键: 沿继承链(inheritId)上行, 上游失联(被删)返回该 inheritId, 链头
 // 返回其 histId; 同键=跨帧同一逻辑素材(编辑/删层后仍可追踪)。
-static uint32_t svgMaterialKeyOf(Layer* l) {
-    auto& ctx = g_ctx;
+// (#3085 F11 统一链) ctx 参数化: 编辑真实上下文与看图轻量构造上下文共用。
+static uint32_t svgMaterialKeyOf(Layer* l, EditorContext& ctx) {
     Layer* cur = l;
     for (int guard = 0; cur && guard < 4096; ++guard) {   // 环保护
         if (cur->inheritId == 0) return cur->histId;
@@ -10145,9 +10152,9 @@ static void svgMkFrameTrack(std::vector<svganim::Track>& out, const char* attr,
 // perHostTracks(#3063 F2 可选)=曲线素材轨道按宿主层分表副本(播放装载态
 // 按宿主层求值, 避免跨宿主 targetCurves 序号误碰); nullptr=仅导出用。
 static std::vector<svganim::Track> svgFrameDiffTracks(
+    EditorContext& ctx,
     std::set<Layer*>& frameHosts, std::map<Layer*, std::string>& hostAnimChild,
     std::map<Layer*, std::vector<svganim::Track>>* perHostTracks = nullptr) {
-    auto& ctx = g_ctx;
     std::vector<svganim::Track> tracks;
     int N = (int)ctx.animFrameCount();
     if (N < 2) return tracks;                        // 单帧/无帧组=无动画
@@ -10175,7 +10182,7 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
     for (auto& l : ctx.layers) {
         if (!l || l->frame < 0) continue;
         int fk = std::min(l->frame, N - 1);
-        uint32_t key = svgMaterialKeyOf(l.get());
+        uint32_t key = svgMaterialKeyOf(l.get(), ctx);
         if (!key) continue;
         auto& m = mats[key];
         if (m.frames.empty()) {
@@ -10452,8 +10459,33 @@ static std::vector<svganim::Track> svgFrameDiffTracks(
                 } else if (dOk && anyDiff(dvals, m.host)) {
                     svgMkFrameTrack(tracks, "d", D, Tk, std::move(dvals), st, false, { ci });
                 }
-            if (anyHidden)
-                svgMkFrameTrack(tracks, "display", D, Tk, dv, dst, false, { ci });
+            // (#3085 F11-问题3, F10口径) 显隐轨道合并: 层级(独显/删除/缺失→none)
+            // OR 素材级(该帧曲线填充与描边均不可见) → none。此前只按层级判定,
+            // 素材显隐(alpha=0 物化帧)捕捉不到 → 静态发射素材恒可见 → 重载后
+            // 光栅化/底图全部帧素材叠加残留重叠(风主#15482)。发射形态=SMIL 标准:
+            // 静态 display="none"(emitPath) + animate display 恢复显示。
+            {
+                std::vector<std::string> cdv = dv;
+                auto fillVisible = [](const Layer::VectorStyle& s) {
+                    for (int q = 0; q < s.nstops && q < 16; q++)
+                        if (s.stopCol[q * 4 + 3] > 0) return true;
+                    return s.gc1[3] > 0 || s.gc2[3] > 0;
+                };
+                auto strokeVisible = [](const Layer::VectorStyle& s) {
+                    return s.size > 0.f && s.opacity > 0.f;
+                };
+                for (int k = 0; k < N; ++k) {
+                    if (cdv[k] == "none") continue;
+                    Layer* lk = frameLayer(k);
+                    const Layer::VectorStyle& sk = lk ? lk->curveStyles[ci] : st0;
+                    if (!lk || (!fillVisible(sk) && !strokeVisible(sk))) cdv[k] = "none";
+                }
+                bool anyShow = false;
+                for (int k = 0; k < N; ++k)
+                    if (cdv[k] != "none") { anyShow = true; break; }
+                if (anyShow)
+                    svgMkFrameTrack(tracks, "display", D, Tk, std::move(cdv), dst, false, { ci });
+            }
             }
             // (#3063 F2a) 无差异素材兜底: 全帧同值素材(含单帧素材组)无任何
             // 轨道→重载侧采样时刻并集缺帧时刻/无命中→帧结构丢失。选宿主层
@@ -10559,7 +10591,7 @@ static std::string editorBuildSvgDocument() {
     std::set<Layer*> frameHosts;
     std::map<Layer*, std::string> hostAnimChild;
     if ((ctx.svgAnimFrames || ctx.animMode) && ctx.animFrameCount() > 0)
-        frameTracks = svgFrameDiffTracks(frameHosts, hostAnimChild);
+        frameTracks = svgFrameDiffTracks(ctx, frameHosts, hostAnimChild);
 
     for (auto& l : ctx.layers) {
         if (!l || !l->visible || l->opacity <= 0.f) continue;
@@ -10605,19 +10637,27 @@ static std::string editorBuildSvgDocument() {
                 auto animFromGradTrack = [](const svganim::Track& tr, const char* attrName,
                                             const char* extra) {
                     std::string vals, kts;
-                    for (const auto& k : tr.keys) {
-                        vals += (vals.empty() ? "" : ";") + k.value;
-                        char kt[24];
-                        snprintf(kt, sizeof kt, "%.6g", k.t);
-                        kts += (kts.empty() ? "" : ";") + std::string(kt);
+                    // (#3085 F11-问题2) paced 仅 animateMotion 合法(stop-color=
+                    // animateColor 默认 discrete), 预折算 linear + 等速等价 keyTimes
+                    const bool isPaced = !tr.keys.empty() && tr.keys[0].calcMode == 3;
+                    const std::vector<float> ktLin =
+                        isPaced ? svganim::pacedToLinearTimes(tr.keys) : std::vector<float>();
+                    for (size_t i = 0; i < tr.keys.size(); i++) {
+                        vals += (vals.empty() ? "" : ";") + tr.keys[i].value;
+                        const float kt = (isPaced && i < ktLin.size()) ? ktLin[i]
+                                                                       : tr.keys[i].t;
+                        char ktBuf[24];
+                        snprintf(ktBuf, sizeof ktBuf, "%.6g", (double)kt);
+                        kts += (kts.empty() ? "" : ";") + std::string(ktBuf);
                     }
                     // (#3067 F5) calcMode/循环全口径(帧级interp→1=discrete 0=linear
-                    // 2=spline带keySplines 3=paced); repeatCount=帧组值(-1=indefinite)
+                    // 2=spline带keySplines; 3=paced 预折算为 linear+等价 keyTimes,
+                    // #3085: animate/animateTransform 禁 paced=非法值退化离散)
                     const int cm = tr.keys.empty() ? 0 : tr.keys[0].calcMode;
                     std::string s = std::string("<animate attributeName=\"") + attrName
                          + "\" values=\"" + vals + "\" keyTimes=\"" + kts + "\" dur=\""
                          + svgNum(tr.dur) + "s\" calcMode=\""
-                         + (cm == 1 ? "discrete" : cm == 2 ? "spline" : cm == 3 ? "paced" : "linear")
+                         + (cm == 1 ? "discrete" : cm == 2 ? "spline" : "linear")
                          + "\"";
                     if (cm == 2) {   // keySplines(段k=帧k→k+1)
                         s += " keySplines=\"";
@@ -10635,6 +10675,24 @@ static std::string editorBuildSvgDocument() {
                         s += " repeatCount=\"" + std::to_string(tr.repeatCount) + "\"";
                     s += std::string(extra) + "/>";
                     return s;
+                };
+                // (#3085 F11-问题3, F10口径) 素材显隐基值: fill-opacity 轨(含 ci)
+                // 首个非 0 帧值=素材原色透明度。静态发射用基值——显隐帧的 alpha=0
+                // (display 物化/素材本身隐)不得成为导出静态基态, 否则重载侧乘子链
+                // (基态×帧值/基值)恒 0 = 该素材后续帧永不显示; 显隐由 display 轨
+                // + fill-opacity 轨(帧绝对值)表达。-1=无轨/全 0(恒隐, 基态 0 正确)。
+                auto matBaseFillOp = [&](int c) -> float {
+                    for (const auto& tr : frameTracks) {
+                        if (tr.attribute != "fill-opacity" || tr.keys.empty()) continue;
+                        if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), c)
+                            == tr.targetCurves.end()) continue;
+                        for (const auto& kk : tr.keys) {
+                            float v = (float)atof(kk.value.c_str());
+                            if (v > 1e-3f) return v;
+                        }
+                        break;
+                    }
+                    return -1.f;
                 };
                 auto emitGradFrameTracks = [&](const Layer::VectorStyle& st,
                                                std::string& fillAttr) -> bool {
@@ -10654,9 +10712,23 @@ static std::string editorBuildSvgDocument() {
                     const float bx = st.gx2 * cw, by = st.gy2 * ch;
                     const std::string id = "g" + std::to_string(++gid);
                     std::string s0 = "<stop offset=\"0\" stop-color=\"" + svgHex(st.gc1) + "\"";
-                    if (st.gc1[3] < 255) s0 += " stop-opacity=\"" + svgNum(st.gc1[3] / 255.f) + "\"";
+                    {   // (#3085 F11-问题3) 显隐物化(alpha=0)基态还原=素材原色透明度
+                        float fo = st.gc1[3] / 255.f;
+                        if (st.gc1[3] == 0) {
+                            float mb = matBaseFillOp((int)ci);
+                            if (mb >= 0.f) fo = mb;
+                        }
+                        if (fo < 0.999f) s0 += " stop-opacity=\"" + svgNum(fo) + "\"";
+                    }
                     std::string s1 = "<stop offset=\"1\" stop-color=\"" + svgHex(st.gc2) + "\"";
-                    if (st.gc2[3] < 255) s1 += " stop-opacity=\"" + svgNum(st.gc2[3] / 255.f) + "\"";
+                    {   // (#3085 F11-问题3) 显隐物化(alpha=0)基态还原
+                        float fo = st.gc2[3] / 255.f;
+                        if (st.gc2[3] == 0) {
+                            float mb = matBaseFillOp((int)ci);
+                            if (mb >= 0.f) fo = mb;
+                        }
+                        if (fo < 0.999f) s1 += " stop-opacity=\"" + svgNum(fo) + "\"";
+                    }
                     s0 += tg1 ? ">" + animFromGradTrack(*tg1, "stop-color", " fcc-stop=\"0\"") + "</stop>" : "/>";
                     s1 += tg2 ? ">" + animFromGradTrack(*tg2, "stop-color", " fcc-stop=\"1\"") + "</stop>" : "/>";
                     defs += "    <linearGradient id=\"" + id + "\" gradientUnits=\"userSpaceOnUse\" x1="
@@ -10676,7 +10748,12 @@ static std::string editorBuildSvgDocument() {
                                      st.gc1[2]==st.gc2[2] && st.gc1[3]==st.gc2[3];
                     if (same) {
                         attrs += " fill=\"" + svgHex(st.gc1) + "\"";
-                        if (st.gc1[3] < 255) attrs += " fill-opacity=\"" + svgNum(st.gc1[3]/255.f) + "\"";
+                        float fo = st.gc1[3] / 255.f;   // (#3085 F11-问题3) 基态还原
+                        if (st.gc1[3] == 0) {
+                            float mb = matBaseFillOp((int)ci);
+                            if (mb >= 0.f) fo = mb;
+                        }
+                        if (fo < 0.999f) attrs += " fill-opacity=\"" + svgNum(fo) + "\"";
                     } else if (st.svg && st.nstops >= 2) {
                         // (#3039) SVG来源: A4旁路stop表全量还原(>2 stop色相转折
                         // 保真, =2与gc1/gc2等价); 径向焦点/spreadMethod一并还原
@@ -11923,23 +12000,133 @@ static void editorSvgAnimUnloadPlayTracks() {
 // 帧0可见时在帧0组; 素材帧0缺失→宿主层不在帧0组→播放中不可见[近似]);
 // 文本/图像素材不装载求值(恒显, 近似)。每次起播重新合成(编辑/继承对账
 // 后轨道数据即失效, 合成成本=轨道差分小开销)。
-static void editorSvgAnimLoadPlayTracks() {
-    auto& ctx = g_ctx;
-    editorSvgAnimUnloadPlayTracks();          // 清旧装载(幂等)
+// (#3085 F11 统一链) 矢量帧动画轨道装载 — 编辑播放与看图**共用唯一实现**:
+// ctx.layers=帧层集合(编辑真实层 / 看图侧 editorBuildFrameAnimCtx 轻量构造),
+// svgFrameDiffTracks 生成轨道 + display→opacity 0/1 映射(求值链只消费 opacity)。
+std::map<Layer*, std::vector<svganim::Track>> editorFrameAnimTracks(EditorContext& ctx) {
     std::set<Layer*> hosts;
     std::map<Layer*, std::string> hostAnimChild;
     std::map<Layer*, std::vector<svganim::Track>> perHost;
-    svgFrameDiffTracks(hosts, hostAnimChild, &perHost);
-    if (perHost.empty()) return;              // 无矢量宿主(纯像素帧)=帧组轮转
-    for (auto& kv : perHost) {
+    svgFrameDiffTracks(ctx, hosts, hostAnimChild, &perHost);
+    for (auto& kv : perHost)
         for (auto& tr : kv.second) {
             if (tr.attribute != "display") continue;
             tr.attribute = "opacity";
             for (auto& k : tr.keys)
                 k.value = (k.value == "none") ? "0" : "1";
         }
+    return perHost;
+}
+
+// (#3085 F11 统一链) 看图侧轻量矢量帧动画上下文构造: Fcp 缓存层→临时 Layer 集
+// (只填矢量/帧字段, **不分配画布像素缓冲**; curves/vstyles 解析与看图
+// viewerVectorData 同口径)。有效=含 ≥2 帧的矢量帧层。rawOf=Layer→缓存层索引
+// (渲染取摆放)。编辑播放链(editorFrameAnimTracks/ensureSvgAnimVectorDisplay)
+// 对构造集直接可用 — 一份求值代码两模式共用。
+bool editorBuildFrameAnimCtx(const fcp::FcpLayerSet& ls, EditorContext& out,
+                             std::map<const Layer*, int>& rawOf) {
+    out.layers.clear();
+    rawOf.clear();
+    out.canvasW = ls.canvasW;
+    out.canvasH = ls.canvasH;
+    out.animMode = true;
+    out.animFps = 12.0f;
+    out.svgAnimFrames = true;
+    int maxFrame = -1;
+    for (size_t li = 0; li < ls.layers.size(); li++) {
+        const auto& r = ls.layers[li];
+        if (!r.isAnimationFrame || r.animFrameIdx < 0) continue;
+        if ((r.fccType != "curve" && r.fccType != "curve-text") ||
+            !r.vectorMode || r.curves.empty()) continue;
+        if (r.animFrameIdx > maxFrame) maxFrame = r.animFrameIdx;
+        auto nl = std::make_unique<Layer>("", 1, 1);
+        nl->pixels.clear();
+        nl->pixels.shrink_to_fit();
+        nl->isCurveLayer = true;
+        nl->isVectorLayer = true;
+        if (r.fccType == "curve-text") nl->isTextMask = true;
+        nl->histId = r.layerId;
+        nl->inheritId = r.inheritId;
+        nl->frame = r.animFrameIdx;
+        nl->visible = r.visible;
+        nl->opacity = r.opacity;
+        nl->offsetX = (float)r.offX;
+        nl->offsetY = (float)r.offY;
+        nl->w = r.w > 0 ? r.w : ls.canvasW;
+        nl->h = r.h > 0 ? r.h : ls.canvasH;
+        nl->frameDelay = (float)r.frameDurationSec;
+        nl->frameInterp = r.frameInterp;
+        nl->frameRepeat = r.frameRepeat;
+        nl->frameAdditive = r.frameAdditive;
+        memcpy(nl->frameSpline, r.frameSpline, sizeof nl->frameSpline);
+        std::vector<std::vector<std::pair<float, float>>> pa;
+        std::vector<char> pr, pi, po;
+        std::vector<std::string> ptoks;
+        std::vector<std::vector<float>> ppress;
+        std::vector<std::string> psrc;   // (#3085) D token SVG原文: base乘子链唯一来源
+        fcp::parseFccCurvesAttr(r.curves, pa, pr, pi, &po, &ptoks, &ppress, &psrc);
+        std::vector<fcp::FcpVectorStyle> vs;
+        fcp::parseFccVStyleAttr(r.vstyles, vs);
+        for (size_t ci = 0; ci < pa.size(); ci++) {
+            const bool opc = ci < po.size() && po[ci];
+            if (pa[ci].size() < (opc ? 2u : 3u)) continue;
+            std::vector<Layer::CurvePt> cps;
+            for (size_t k = 0; k < pa[ci].size(); k++) {
+                float ppr = (ci < ppress.size() && k < ppress[ci].size())
+                                ? ppress[ci][k] : 1.f;
+                cps.push_back({pa[ci][k].first, pa[ci][k].second, ppr});
+            }
+            nl->curveAnchors.push_back(std::move(cps));
+            nl->curveIsRect.push_back(ci < pr.size() ? pr[ci] : 0);
+            nl->curveInverted.push_back(ci < pi.size() ? pi[ci] : 0);
+            nl->curveOpen.push_back(opc ? 1 : 0);
+            fcp::FcpVectorStyle fv;
+            bool tokOk = ci < ptoks.size() && !ptoks[ci].empty() &&
+                         fcp::decodeVStyleToken(ptoks[ci], fv);
+            if (!tokOk && ci < vs.size()) fv = vs[ci];
+            Layer::VectorStyle st{};
+            st.size = fv.size; st.hardness = fv.hardness; st.opacity = fv.opacity;
+            st.shape = fv.shape; st.gradFill = (fv.fill != 0);
+            memcpy(st.color, fv.line, 4);
+            memcpy(st.gc1, fv.c1, 4); memcpy(st.gc2, fv.c2, 4);
+            st.gx1 = fv.p[0]; st.gy1 = fv.p[1]; st.gx2 = fv.p[2]; st.gy2 = fv.p[3];
+            st.gradMode = fv.mode;
+            st.prSz = fv.prSz != 0; st.prOp = fv.prOp != 0;
+            st.svg = fv.svg; st.sibling = fv.sibling;
+            st.fillRule = fv.fillRule; st.cap = fv.cap; st.join = fv.join;
+            st.miter = fv.miter; st.paintOrder = fv.paintOrder; st.spread = fv.spread;
+            st.fx = fv.fx; st.fy = fv.fy;
+            st.nstops = fv.nstops;
+            memcpy(st.stopPos, fv.stopPos, sizeof st.stopPos);
+            memcpy(st.stopCol, fv.stopCol, sizeof st.stopCol);
+            st.snstops = fv.snstops;
+            memcpy(st.sstopPos, fv.sstopPos, sizeof st.sstopPos);
+            memcpy(st.sstopCol, fv.sstopCol, sizeof st.sstopCol);
+            memcpy(st.sgx, fv.sgx, sizeof st.sgx);
+            st.smode = fv.smode;
+            st.dashCount = fv.dashCount; st.dashOff = fv.dashOff;
+            memcpy(st.dash, fv.dash, sizeof st.dash);
+            // (#3085 统一链) SVG 原文透传(与编辑 parseFcc/看图 viewerVectorData 同
+            // 口径): ensureSvgAnimVectorDisplay 的 base 乘子链(fillOp/strokeOp/op
+            // 除权)唯一来源, 缺失=颜色/透明度求值失真
+            if (ci < psrc.size() && !psrc[ci].empty()) {
+                std::string sx;
+                if (fcp::decodeSvgSrcToken(psrc[ci], sx)) st.srcXml = std::move(sx);
+            }
+            nl->curveStyles.push_back(st);
+        }
+        if (nl->curveAnchors.empty()) continue;
+        rawOf[nl.get()] = (int)li;
+        out.layers.push_back(std::move(nl));
     }
-    ctx.svgAnimPlayTracks = std::move(perHost);
+    return maxFrame >= 1 && !out.layers.empty();   // ≥2 帧矢量素材=帧动画
+}
+
+static void editorSvgAnimLoadPlayTracks() {
+    auto& ctx = g_ctx;
+    editorSvgAnimUnloadPlayTracks();          // 清旧装载(幂等)
+    ctx.svgAnimPlayTracks = editorFrameAnimTracks(ctx);
+    if (ctx.svgAnimPlayTracks.empty()) return;   // 无矢量宿主(纯像素帧)=帧组轮转
     ctx.setDisplayFrameExclusive(0);          // 显示=帧0组(宿主层大多在帧0组)
     ctx.compositeDirty = true;
     ctx.markSceneDirtyFull();
