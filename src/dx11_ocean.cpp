@@ -1243,8 +1243,15 @@ void frame() {
     // 语义=全开(原始值, adaptive_quality applyModeProfile), 上采样软细节损失不
     // 可接受(同粒子RT恢复全分辨率 #10813 先例); FFT波场(512)/SSR历史帧本就全
     // 分辨率。P6 bbox scissor 两路径均保留。
+    // (#3074 风主令#15564: "1秒内到达并稳定维持150fps+") High 档加**慢帧临时
+    // 半分** — 4K高特效稳态实测海洋着色为帧预算大头(GPU~11ms→90fps 不达标):
+    // dx11SlowGpuAdapt() EMA(τ=0.5s 加速收敛, #3074)<95 持续1s 锁存时 High 档
+    // 临时走半分路径(同 Mid 档既有低RT链, 含 bbox scissor), EMA 恢复(≥140
+    // 持续3s, 迟滞防振荡)自动回全分辨率 — 全分语义保留为常态, 仅帧率不达标
+    // 时降分保帧率(新令优先级高于 #10874 全分语义, 注释双记录)。
     const bool midLowRes =
-        s_psUp && aq::effectiveMode() == (int)aq::Mode::Mid && ensureLowRT();
+        s_psUp && ensureLowRT() &&
+        (aq::effectiveMode() == (int)aq::Mode::Mid || dx11SlowGpuAdapt());
     // #2281 P6: 水面mask bbox (图像UV) → 屏幕像素矩形 — psUp/ps 全屏quad
     // 的 scissor (mask外像素纯丢弃, 4K下占quad像素40-70%)。
     int sbX = -1, sbY = -1, sbW = -1, sbH = -1;   // 主RT像素 bbox (scissor用)

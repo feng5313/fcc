@@ -236,14 +236,19 @@ bool dx11EverContentShown();
 bool dx11DCompUnavailable();
 
 /// (#2354) 慢GPU迟滞锁存判定 — 全部自适应降档消费者(skyLo合成分率/march
-/// 采样/各节流/粒子30Hz)统一使用。禁止裸比较 presentedFps∈(0.1,45): pFps
+/// 采样/各节流)统一使用。禁止裸比较 presentedFps∈(0.1,45): pFps
 /// 跨阈值抖动时消费者每帧翻转 = 分辨率/帧率档反复跳变(分辨率低+疯狂闪烁,
 /// epyc 4K 实测 skyDiag slow 翻转铁证)。规则: 启动宽限 12s(启动风暴 pFps
-/// 瞬时 17 不误判); EMA(τ=2s)平滑; <30 持续 4s 锁存(风主钦定 fps<30 才
-/// 调低); ≥50 持续 15s 且锁存满 60s 才解除(宽迟滞防降档↔升档自激振荡);
+/// 瞬时 17 不误判); EMA(τ=2s)平滑; (#3074 风主令#15564: 150fps 达标线)
+/// <95 持续 4s 锁存(90fps 级高特效场景覆盖渲染降分链; 原 30 只护 iGPU
+/// 级); ≥140 持续 15s 且锁存满 60s 才解除(迟滞带 95↔140 防自激振荡);
 /// 手动档位切换调 dx11SlowGpuAdaptReset() 重置重评估。主线程调用。
 bool dx11SlowGpuAdapt();
 void dx11SlowGpuAdaptReset();
+
+/// (#3074) 严重慢档(EMA<30, iGPU 级): 动效级降档(粒子 30Hz)专用 — 95 级
+/// 锁存只降渲染分辨率不动效(风主 #2354 否决"全部机器粒子动效减半")。
+bool dx11SlowGpuAdaptSevere();
 
 /// (#2281 C2) 弱 iGPU 建着色器对象错峰门。Intel Gen11(UHD620) 驱动内部编译器
 /// (igc64.dll)对多线程近并发 Create*Shader 风暴随机 0xC0000005(同栈+0x7cdad0):

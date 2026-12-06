@@ -591,7 +591,11 @@ void dx11SlowGpuAdaptReset() {
 bool dx11SlowGpuAdapt() {
     const double now = platformGetTime();
     if (s_sgaStartT < 0.0) s_sgaStartT = now;
-    if (now - s_sgaStartT < 12.0) {   // 启动宽限: 编译/上传风暴不判慢
+    if (now - s_sgaStartT < 3.0) {   // 启动宽限 12s→3s (#3074): 编译/JIT 已由
+                                      // #2228 闸+dispatch 预算闸分帧保帧率, 长宽
+                                      // 限期反而让开图后慢帧期(风主"前10秒卡顿
+                                      // "+90fps 稳态)迟迟不触发降分 — 违反"1秒
+                                      // 内到达 150fps"令。3s 只挡首图装载风暴。
         s_sgaEma = 60.0;
         s_sgaLastQT = now;
         return false;
@@ -599,14 +603,20 @@ bool dx11SlowGpuAdapt() {
     const double fps = g_dx11.presentedFps;
     if (fps > 0.5) {   // 有效呈现采样(静止残留 0 不采)
         const double dt = s_sgaLastQT > 0.0 ? fmin(now - s_sgaLastQT, 1.0) : 0.016;
-        s_sgaEma += (fps - s_sgaEma) * (1.0 - exp(-dt / 2.0));   // EMA τ=2s
-    }
-    s_sgaLastQT = now;
+        s_sgaEma += (fps - s_sgaEma) * (1.0 - exp(-dt / 0.5));   // EMA τ=0.5s (#3074: 2s→0.5s
+    }                                                            // 加速收敛 — 风主令"1秒内到达
+    s_sgaLastQT = now;                                           // 150fps", 90fps 级稳态 2s 内
+                                                                 // 收敛进锁存判定)
     if (s_sgaLatched) {
-        if (s_sgaEma >= 55.0) {   // 55: 半分RT恰提速到50~55档的iGPU不与其全分
-                                  // <30 锁存阈值形成20s周期翻转(分辨率阶跃闪烁)
+        if (s_sgaEma >= 140.0) {  // (#3074) 原阈值55(半分RT iGPU档) — 锁存线
+                                  // 提到95后 55 解除线会在降分恢复的 100fps 级
+                                  // 场景立即满足 → 15s 解除→回全分→再锁存 =
+                                  // 分辨率阶跃振荡。提到140: 降分后须真正达标
+                                  // (≥150fps 级) 才回全分, 迟滞带 95↔140;
+                                  // 持续 15s→3s(配合τ=0.5快速恢复, 迟滞带
+                                  // 45fps 足防振荡)。
             if (s_sgaAboveAt < 0.0) s_sgaAboveAt = now;
-            if (now - s_sgaAboveAt >= 15.0 && now - s_sgaLatchedAt >= 60.0) {
+            if (now - s_sgaAboveAt >= 3.0 && now - s_sgaLatchedAt >= 60.0) {
                 s_sgaLatched = false;
                 s_sgaBelowAt = s_sgaAboveAt = -1.0;
                 dbgPrint("[slowGpu] 解除慢GPU锁存(EMA=%.1f, 恢复全分辨率/帧率)\n",
@@ -616,9 +626,15 @@ bool dx11SlowGpuAdapt() {
             s_sgaAboveAt = -1.0;
         }
     } else {
-        if (s_sgaEma < 30.0) {
+        if (s_sgaEma < 95.0) {   // (#3074 风主令#15564: 150fps 达标线) 原阈值30
+                                  // (iGPU 级慢) 对 90fps 级真 GPU 高特效场景永不
+                                  // 触发 → 海洋半分/skyLo/march 降档链全部不生效,
+                                  // 4K 高特效稳态 GPU~11ms=90fps 不达标。95:
+                                  // EMA<95(90fps 场景覆盖, 正常 100+ 不误伤)
+                                  // 持续 1s 锁存(原 4s; 配合 τ=0.5 加速, 开图
+                                  // 满载 ~2s 内降分生效); 解除 140 持续 3s。
             if (s_sgaBelowAt < 0.0) s_sgaBelowAt = now;
-            if (now - s_sgaBelowAt >= 4.0) {
+            if (now - s_sgaBelowAt >= 1.0) {
                 s_sgaLatched = true;
                 s_sgaLatchedAt = now;
                 s_sgaAboveAt = -1.0;
@@ -631,6 +647,12 @@ bool dx11SlowGpuAdapt() {
     }
     return s_sgaLatched;
 }
+
+// (#3074) 慢帧分级 — 严重档(EMA<30, iGPU 级慢): 粒子频率降半等动效级
+// 降档专用; 95 级锁存(150fps 达标线)只触发渲染降分(ocean 半分/skyLo/
+// march), 不动效 — 否则 90fps 级真 GPU 高特效场景粒子动效被误减半
+// (风主 #2354 已否决"全部机器粒子动效减半")。
+bool dx11SlowGpuAdaptSevere() { return s_sgaEma < 30.0; }
 
 bool dx11IsBasicRenderDriver() {
     // 纯硬件判定(纯VM/软件适配器) — (#2354风主令) iGPU门控分支已删:

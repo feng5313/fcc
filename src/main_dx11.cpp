@@ -9238,11 +9238,12 @@ static int mainImpl(int argc, char** argv) {
                 if (s_particleStamp <= 0) s_particleStamp = curTime;
                 s_particleBudget += curTime - s_particleStamp;
                 s_particleStamp = curTime;
-                // (#2354修正) 粒子更新频率: 常规 60Hz(好GPU动效不倒退); 仅慢GPU
-                // 迟滞锁存(dx11SlowGpuAdapt, <30持续4s)时 30Hz(慢核显60Hz粒子链
+                // (#2354修正) 粒子更新频率: 常规 60Hz(好GPU动效不倒退); 仅严重慢
+                // GPU(dx11SlowGpuAdaptSevere, EMA<30)时 30Hz(慢核显60Hz粒子链
                 // 拖垮帧率; 30Hz+dt积分物理语义不变)。旧版无条件30Hz=全部机器粒子
-                // 动效减半(风主否决)。
-                const double kParticleInterval = dx11SlowGpuAdapt() ? (1.0 / 30.0) : (1.0 / 60.0);
+                // 动效减半(风主否决)。(#3074) 95级慢帧锁存(渲染降分)不牵连粒子
+                // 频率 — 90fps 级真 GPU 场景 150fps 达标后粒子仍全速动效。
+                const double kParticleInterval = dx11SlowGpuAdaptSevere() ? (1.0 / 30.0) : (1.0 / 60.0);
                 // 无纹理旁路仅用于bootstrap(首帧强制产纹理)。FS-only场景
                 // (直接开鱼缸图)主系统纹理s_particleTex恒0, 若按纹理存在判定,
                 // 高帧率下每渲染帧都跑 → 模拟时间∝主循环帧率。FS纹理存在后
