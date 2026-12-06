@@ -507,7 +507,10 @@ std::string synthSmilElement(const Track& tr) {
     if (tr.accumulate) s += " accumulate=\"sum\"";
     if (tr.freeze) s += " fill=\"freeze\"";
     if (!tr.keys.empty() && tr.keys[0].calcMode == 1) s += " calcMode=\"discrete\"";
-    // (#3085 F11-问题2) paced 已在 keyTimes 预折算, 不再输出(非法值退化=离散)
+    // (#3085 F11-问题2) paced 已在 keyTimes 预折算, 不再输出(非法值退化=离散);
+    // fcc-interp 标记=导出侧等速语义标记(fcc 导入优先读它还原 frameInterp=4,
+    // 外部播放器忽略未知属性无副作用)
+    else if (!tr.keys.empty() && tr.keys[0].calcMode == 3) s += " fcc-interp=\"4\"";
     else if (!tr.keys.empty() && tr.keys[0].calcMode == 2) {
         s += " calcMode=\"spline\" keySplines=\"";
         for (size_t i = 0; i + 1 < tr.keys.size(); i++)

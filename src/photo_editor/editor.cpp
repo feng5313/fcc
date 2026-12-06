@@ -5594,6 +5594,46 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
     for (int k = 1; k < nF; k++)   // 继承链: 帧←k-1帧(快照对0=首sync初始化不拷贝)
         frameLayer[k]->inheritId = frameLayer[k - 1]->histId;
 
+    // (#3085 F11-问题2) 帧级插值还原: 导入的 SVG 帧轨道此前不设置 frameInterp
+    // (恒 0=离散 → "等速插值变成离散")。口径: 轨道原文 fcc-interp 标记优先(我们
+    // 导出 paced 预折算 linear 后的等速标记), 缺失按 calcMode 推断(paced=3→4等速,
+    // spline→3样条, discrete→0, linear→1), 取命中本层曲线轨道的最大档。
+    {
+        auto calcToInterp = [](int cm) {
+            if (cm == 3) return 4;   // paced(内部求值等速)→等速
+            if (cm == 2) return 3;   // spline→样条
+            if (cm == 1) return 0;   // discrete→离散
+            return 1;                // linear→线性
+        };
+        int interpMax = 0;
+        for (const auto& tr : ctx.svgAnims) {
+            if (tr.keys.empty()) continue;
+            bool hit = false;
+            for (size_t i = 0; i < n && !hit; i++)
+                if (std::find(tr.targetCurves.begin(), tr.targetCurves.end(), vdSrc[i])
+                    != tr.targetCurves.end()) hit = true;
+            if (!hit) continue;
+            int iv = -1;
+            {
+                const std::string* srcs[2] = {&tr.rawXml, &tr.hostElem};
+                for (const std::string* src : srcs) {
+                    if (!src->empty()) {
+                        size_t p = src->find("fcc-interp=\"");
+                        if (p != std::string::npos) {
+                            size_t e2 = src->find('"', p + 12);
+                            if (e2 != std::string::npos)
+                                iv = std::atoi(src->substr(p + 12, e2 - (p + 12)).c_str());
+                            break;
+                        }
+                    }
+                }
+            }
+            if (iv < 0 || iv > 4) iv = calcToInterp(tr.keys[0].calcMode);
+            interpMax = std::max(interpMax, iv);
+        }
+        for (int k = 0; k < nF; k++) frameLayer[k]->frameInterp = interpMax;
+    }
+
     // b'. 逐时刻物化(每帧从自身原始基态求值 → 锚点/样式写回; 代码级断言:
     // 回读帧数据签名==求值签名, 写回映射零偏差)
     int verifyFail = 0;
@@ -10673,6 +10713,7 @@ static std::string editorBuildSvgDocument() {
                     if (tr.repeatCount < 0) s += " repeatCount=\"indefinite\"";
                     else if (tr.repeatCount > 1)
                         s += " repeatCount=\"" + std::to_string(tr.repeatCount) + "\"";
+                    if (isPaced) s += " fcc-interp=\"4\"";   // (#3085) 等速标记(fcc导入还原)
                     s += std::string(extra) + "/>";
                     return s;
                 };
