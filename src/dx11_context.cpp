@@ -638,8 +638,9 @@ bool dx11SlowGpuAdapt() {
                 s_sgaLatched = true;
                 s_sgaLatchedAt = now;
                 s_sgaAboveAt = -1.0;
-                dbgPrint("[slowGpu] 锁存慢GPU模式(EMA=%.1f 持续4s, "
-                         "降档合成/march/节流)\n", s_sgaEma);
+                dbgPrint("[slowGpu] 锁存慢GPU模式(EMA=%.1f 持续1s, "
+                         "现仅诊断——渲染降分链已撤销(02b43c67b), "
+                         "High档恒全分辨率)\n", s_sgaEma);
             }
         } else {
             s_sgaBelowAt = -1.0;
@@ -649,9 +650,10 @@ bool dx11SlowGpuAdapt() {
 }
 
 // (#3074) 慢帧分级 — 严重档(EMA<30, iGPU 级慢): 粒子频率降半等动效级
-// 降档专用; 95 级锁存(150fps 达标线)只触发渲染降分(ocean 半分/skyLo/
-// march), 不动效 — 否则 90fps 级真 GPU 高特效场景粒子动效被误减半
-// (风主 #2354 已否决"全部机器粒子动效减半")。
+// 降档专用; 95 级锁存(150fps 达标线)已无渲染降分消费(半分撤销
+// 02b43c67b/skyLo 裁定禁用/march 追赶归出图链), 仅诊断与锁存评估;
+// 动效不随 95 级锁存变化 — 否则 90fps 级真 GPU 高特效场景粒子动效被
+// 误减半(风主 #2354 已否决"全部机器粒子动效减半")。
 bool dx11SlowGpuAdaptSevere() { return s_sgaEma < 30.0; }
 
 bool dx11IsBasicRenderDriver() {
