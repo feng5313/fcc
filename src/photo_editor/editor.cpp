@@ -23,6 +23,7 @@
 #include "../image_ops.h"
 #include "../cursor_format.h"
 #include "../image_transform.h"   // (#3079) resizeRGBA: ICO多分辨率缩放
+#include "../image_save.h"        // (#3080) encodeGifBytes: 编辑模式另存为 GIF(共用看图链编码器)
 #include "../file_meta.h"   // (#2778) jpg/png标准元数据(EXIF/XMP/COM/tEXt)读写
 #include "../watchdog.h"  // selfBudget(同步解码预算窗口)
 #include "stb_image.h"
@@ -9277,7 +9278,7 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
 
 // ============================================================================
 // 通用格式异步保存 — 主线程快照(EditorSavePlan) + 工作线程纯数据编码
-// 覆盖: avif/webp动画/webp静态/webm/mp4/ani/ico/png/jpg/jpeg/bmp/tga
+// 覆盖: avif静态/avif动画/webp动画/webp静态/webm/mp4/ani/gif/ico/png/jpg/jpeg/bmp/tga
 // (FCC/ORA分支在editorSaveToPathAsync内各自专用快照, 保持不变)
 // 所有执行器只访问Plan数据, 不触碰g_ctx/GPU/ImGui → 可在工作线程安全执行
 // ============================================================================
@@ -9344,7 +9345,7 @@ static std::vector<audioc::AudioTrig> collectWebMAudioTrigs(
 
 // 保存计划快照: 主线程构建(深拷贝像素/收集设置), 之后主线程可自由编辑
 struct EditorSavePlan {
-    enum Kind { Static = 0, AVIF, AnimWebP, WebM, MP4, ANI, ICO, Stbi } kind = Stbi;
+    enum Kind { Static = 0, AVIF, AnimAVIF, AnimWebP, WebM, MP4, ANI, ICO, Gif, Stbi } kind = Stbi;
     std::string path;
     std::string ext;            // 小写扩展名(Stbi分发用)
     int canvasW = 0, canvasH = 0;
@@ -9376,7 +9377,12 @@ static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::st
     p.jpegQuality = (int)std::lround(q);
     p.globalQuality = q;
 
-    if (ext == "avif") p.kind = EditorSavePlan::AVIF;
+    if (ext == "avif") {
+        // (#3080) 动画文档 → AVIF 序列(avifc::encodeAnimFrames, 与 CLI 动画源→
+        // AVIF 同实现); 原先恒走单帧合成, 多帧文档存 avif 静默丢动画
+        p.kind = (ctx.animFrameCount() > 1) ? EditorSavePlan::AnimAVIF
+                                            : EditorSavePlan::AVIF;
+    }
     else if (ext == "webp") {
         // 保存模式: 2=合并(静态) 1=动画(图层为帧) 0=自动(多普通层→动画)
         int normalLayers = 0;
@@ -9389,6 +9395,7 @@ static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::st
     else if (ext == "webm") p.kind = EditorSavePlan::WebM;
     else if (ext == "mp4") p.kind = EditorSavePlan::MP4;
     else if (ext == "ani") p.kind = EditorSavePlan::ANI;
+    else if (ext == "gif") p.kind = EditorSavePlan::Gif;
     else if (ext == "ico") p.kind = EditorSavePlan::ICO;
     else p.kind = EditorSavePlan::Stbi; // png/jpg/jpeg/bmp/tga
 
@@ -9508,6 +9515,23 @@ static bool editorSaveExecPlan(EditorSavePlan plan,
         report(0.1f);
         auto bytes = avifc::encodeRGBA(plan.composite.data(), W, H, q, false, 6);
         if (bytes.empty()) return false;
+        report(0.9f);
+        bool ok = editorWriteBytes(path, bytes.data(), bytes.size());
+        report(0.98f);
+        return ok;
+    }
+    case EditorSavePlan::AnimAVIF: {
+        // (#3080) 动画文档 → AVIF 序列(跨帧压缩), 编码复用看图/CLI 链的
+        // avifc::encodeAnimFrames; 帧尺寸≠画布由 stageFramesToCanvas 归一
+        if (plan.frames.empty()) return fail(_("AVIF动画: 无帧数据"));
+        std::vector<const uint8_t*> fptrs;
+        std::vector<double> durs;
+        std::vector<std::vector<uint8_t>> staging;
+        stageFramesToCanvas(plan, fptrs, durs, staging);
+        report(0.1f);
+        int q = std::clamp(plan.jpegQuality, 1, 100);
+        auto bytes = avifc::encodeAnimFrames(fptrs, durs, W, H, q, false, 6, 1);
+        if (bytes.empty()) return fail(_("AVIF 序列编码失败"));
         report(0.9f);
         bool ok = editorWriteBytes(path, bytes.data(), bytes.size());
         report(0.98f);
@@ -9703,6 +9727,36 @@ static bool editorSaveExecPlan(EditorSavePlan plan,
         if (aniData.empty()) return false;
         report(0.9f);
         bool ok = editorWriteBytes(path, aniData.data(), aniData.size());
+        report(0.98f);
+        return ok;
+    }
+
+    case EditorSavePlan::Gif: {
+        // (#3080) GIF: 图层作为帧(与 ANI/WebP动画 同口径); 帧尺寸≠画布 →
+        // 左上角对齐透明填充。编码复用看图链 gifenc(encodeGifBytes), 不分叉实现。
+        if (plan.frames.empty()) return fail(_("GIF: 无帧数据"));
+        std::vector<std::vector<uint8_t>> px;
+        std::vector<int> delaysMs;
+        px.reserve(plan.frames.size());
+        delaysMs.reserve(plan.frames.size());
+        for (size_t i = 0; i < plan.frames.size(); i++) {
+            if (plan.frameW[i] == W && plan.frameH[i] == H) {
+                px.push_back(plan.frames[i]);
+            } else {
+                std::vector<uint8_t> snap((size_t)W * H * 4, 0);
+                for (int y = 0; y < std::min(plan.frameH[i], H); y++)
+                    memcpy(snap.data() + (size_t)y * W * 4,
+                           plan.frames[i].data() + (size_t)y * plan.frameW[i] * 4,
+                           (size_t)std::min(plan.frameW[i], W) * 4);
+                px.push_back(std::move(snap));
+            }
+            delaysMs.push_back((int)((plan.frameDelays[i] > 0 ? plan.frameDelays[i] : 0.1f) * 1000 + 0.5));
+            report(0.1f + 0.6f * (float)(i + 1) / (float)plan.frames.size());
+        }
+        auto bytes = encodeGifBytes(px, delaysMs, W, H);
+        if (bytes.empty()) return fail(_("GIF 编码失败"));
+        report(0.9f);
+        bool ok = editorWriteBytes(path, bytes.data(), bytes.size());
         report(0.98f);
         return ok;
     }
@@ -11010,7 +11064,7 @@ bool editorSave(bool saveAs) {
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
         static const char* const kEncodable[] = {
-            "fcc", "ora", "avif", "webp", "webm", "mp4", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani", "svg"
+            "fcc", "ora", "avif", "webp", "webm", "mp4", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani", "svg", "gif"
         };
         bool encodable = false;
         for (const char* e : kEncodable) if (srcExt == e) { encodable = true; break; }
@@ -11091,10 +11145,10 @@ bool editorSave(bool saveAs) {
         return ok;
     }
 
-    // AVIF/webp/webm/mp4/ani/ico/png/jpg/bmp/tga (avifc编码, 质量沿用jpegQuality映射)
+    // AVIF/webp/webm/mp4/ani/gif/ico/png/jpg/bmp/tga (avifc编码, 质量沿用jpegQuality映射)
     // — 通用Plan执行器
     if (ext == "avif" || ext == "webp" || ext == "webm" || ext == "mp4" ||
-        ext == "ani" || ext == "ico" || ext == "png" || ext == "jpg" ||
+        ext == "ani" || ext == "gif" || ext == "ico" || ext == "png" || ext == "jpg" ||
         ext == "jpeg" || ext == "bmp" || ext == "tga") {
         // 与editorSaveToPath共享快照+执行单一代码路径
         EditorSavePlan plan = buildEditorSavePlan(outPath, ext);
@@ -11157,7 +11211,7 @@ bool editorSaveToPath(const std::string& path) {
     }
     if (ext != "avif" && ext != "webp" && ext != "webm" && ext != "mp4" &&
         ext != "ani" && ext != "ico" && ext != "png" && ext != "jpg" &&
-        ext != "jpeg" && ext != "bmp" && ext != "tga") {
+        ext != "jpeg" && ext != "bmp" && ext != "tga" && ext != "gif") {
         // 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
         std::string p2 = path + ".fcc";
         bool ok = editorSaveFcp(p2);
@@ -11209,7 +11263,7 @@ void editorSaveToPathAsync(const std::string& path,
     } else if (ext != "ora" && ext != "fcc" && ext != "svg" &&
         ext != "avif" && ext != "webp" && ext != "webm" && ext != "mp4" &&
         ext != "ani" && ext != "ico" && ext != "png" && ext != "jpg" &&
-        ext != "jpeg" && ext != "bmp" && ext != "tga") {
+        ext != "jpeg" && ext != "bmp" && ext != "tga" && ext != "gif") {
         editorSaveToPathAsync(path + ".fcc"); // 重入: 保存未启动, 安全
         return;
     }

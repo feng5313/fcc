@@ -2349,16 +2349,16 @@ static PixelData decodeWebMFirstFrameFromMemory(const uint8_t* data, size_t size
     }
     int w = 0, h = 0;
     webmc::probeSize(data, size, w, h);
-    if (w <= 0 || h <= 0) w = h = 0;
-    result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(frames[0].rgba));
-    result.w = w > 0 ? w : 0;
-    result.h = h > 0 ? h : 0;
-    // probe失败时从像素量推尺寸
-    if (result.w <= 0 && result.pixels && result.pixels->size() >= 4) {
-        dbgPrint("[解码] WebM: probeSize失败但已有首帧\n");
-        result.w = result.h = 0;
+    // probeSize失败 → 用解码帧自带尺寸(原先归零后把已解出的首帧丢弃)
+    if (w <= 0 || h <= 0) {
+        w = frames[0].w;
+        h = frames[0].h;
+        dbgPrint("[解码] WebM: probeSize失败, 用首帧尺寸 %dx%d\n", w, h);
     }
-    if (result.w <= 0) { result.pixels.reset(); return result; }
+    if (w <= 0 || h <= 0) return result;
+    result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(frames[0].rgba));
+    result.w = w;
+    result.h = h;
     result.origW = result.w;
     result.origH = result.h;
     return result;
@@ -3460,6 +3460,8 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                 // 占位失败(图标缺失) → 回退常规解码(整档未解锁时解析失败=空)
             }
             fcp::FcpDocument doc;
+            dbgPrint("[3077dbg] fccBranch: %s size=%zu fcpEffects=%d\n",
+                     path.c_str(), fdata_size, (int)fcpEffects);
             // (#3002) page>=0 = 逐页条目 → 只解析该页+公共层
             if (fcp::parseFcp(fdata_ptr, fdata_size, doc, true, false, page,
                                 physPath,      // (#3038) 加密条目按会话路径解密
@@ -3481,9 +3483,12 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                     }
                 }
                 std::vector<uint8_t> composited;
+                dbgPrint("[3077dbg] parseFcp ok: layers=%zu loaded=%d cw=%d ch=%d\n",
+                         doc.layers.size(), (int)doc.loaded, doc.canvasW, doc.canvasH);
                 // fcpEffects: 缩略图/封面等无GPU产出需CPU效果链起效(#2790);
                 // 看图侧=false(原始像素, GPU逐层起效 #2746)
                 if (fcp::compositeFcp(doc, composited, fcpEffects)) {
+                    dbgPrint("[3077dbg] composite ok: rgba=%zu\n", composited.size());
                     // 图层原始像素+未应用调色参数数值登记(#2746):
                     // 看图侧渲染主线程用它们走GPU shader逐层起效(合成不做效果计算)
                     // (#3075 问题1) 矢量帧动画轨道附加(素材帧差异→SMIL轨道→T token
@@ -3892,6 +3897,12 @@ PixelData decodeFile(const std::string& path) {
         PixelData r = decodeAVIFFromMemory(fdata_avif.data(), fdata_avif.size());
         if (r.pixels) return r;
     }
+    // WebM(AV1): 首帧静态解码(门面直连插件, 不依赖插件宿主 — CLI转换路径无宿主)
+    if (ext == ".webm") {
+        auto fdata_webm = readFileBytes(path);
+        PixelData r = decodeWebMFirstFrameFromMemory(fdata_webm.data(), fdata_webm.size());
+        if (r.pixels) return r;
+    }
     // RAW: LibRaw 数码底片解码(CR3/NEF/ARW/DNG/RAF...)
     if (isRawExt(ext)) {
         PixelData r = decodeRawFile(path);
@@ -4076,8 +4087,12 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
         if (!webmc::pluginAvailable()) return false;   // webm解码插件不可用
         std::vector<webmc::WebMFrame> wf;
         std::string werr;
-        if (!webmc::decodeWebMFrames(fdata.data(), fdata.size(), wf, &werr) || wf.empty())
+        if (!webmc::decodeWebMFrames(fdata.data(), fdata.size(), wf, &werr) || wf.empty()) {
+            // 失败原因必须外传(原先静默返回, CLI无诊断可查)
+            LOGW("[decoder] webm帧解码失败: %s (%s)\n",
+                 werr.empty() ? "无帧" : werr.c_str(), path.c_str());
             return false;
+        }
         for (auto& f : wf) {
             if (f.w <= 0 || f.h <= 0) continue;
             AnimFrameData fd;

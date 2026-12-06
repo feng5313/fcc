@@ -6482,7 +6482,7 @@ void editorUnifiedSave(const std::string& path){
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
         static const char* const kEnc[] = {
-            "fcc", "ora", "avif", "webp", "webm", "mp4", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani", "svg"
+            "fcc", "ora", "avif", "webp", "webm", "mp4", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani", "svg", "gif"
         };
         bool enc = false;
         for (const char* e : kEnc) if (srcExt == e) { enc = true; break; }

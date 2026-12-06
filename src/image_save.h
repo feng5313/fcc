@@ -7,6 +7,13 @@
 // ============================================================================
 #include <functional>
 #include <string>
+#include <vector>
+#include <cstdint>
+
+/// GIF89a 编码出口: RGBA 帧序列(或单帧) + 逐帧延时(ms, <=0 → 100ms) → GIF 字节。
+/// 空返回 = 编码失败。编辑模式"另存为 GIF"共用此编码器(单一实现, 无重复)。
+std::vector<uint8_t> encodeGifBytes(const std::vector<std::vector<uint8_t>>& frames,
+                                    const std::vector<int>& delaysMs, int w, int h);
 
 /// 弹出"另存为"对话框，选择目标图片格式并保存（GUI 模式）。
 /// 返回 true 表示保存成功。

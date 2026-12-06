@@ -854,6 +854,15 @@ static std::vector<uint8_t> encodeGIF(
 } // namespace gifenc
 
 // ============================================================================
+// encodeGifBytes — GIF89a 编码出口(编辑模式另存为 GIF 用, 帧序列或单帧)
+// ============================================================================
+std::vector<uint8_t> encodeGifBytes(const std::vector<std::vector<uint8_t>>& frames,
+                                    const std::vector<int>& delaysMs, int w, int h) {
+    if (frames.empty() || w <= 0 || h <= 0) return {};
+    return gifenc::encodeGIF(frames, delaysMs, w, h);
+}
+
+// ============================================================================
 // 动画帧收集器：从动画源（GIF/ANI）读取所有 RGBA 帧 + 延迟
 // ============================================================================
 struct AnimFrameSet {
@@ -1520,28 +1529,17 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 // 心跳时 no-op)。
 static std::atomic<bool> s_saveInFlight{false};
 static void saveAsync(const std::string& srcUtf8, const std::string& dstUtf8,
-                      const std::wstring& dstW, const std::string& nameUtf8,
-                      bool useConvert, Fmt fmt) {
+                      const std::wstring& dstW, const std::string& nameUtf8) {
     if (s_saveInFlight.exchange(true)) {
         g_viewer.showToast(_("保存进行中, 请稍候"));
         return;
     }
     g_viewer.showToast(_("保存中…"));
-    std::thread([srcUtf8, dstUtf8, dstW, nameUtf8, useConvert, fmt]() {
+    std::thread([srcUtf8, dstUtf8, dstW, nameUtf8]() {
         watchdog::selfBudget(600000);
-        bool ok = false;
-        std::string errMsg;
-        if (useConvert) {
-            ok = convertImage(srcUtf8, dstUtf8, g_config.jpegQuality);
-            if (!ok) errMsg = "convert";
-        } else {
-            PixelData pd = decodeFile(srcUtf8);
-            if (pd.pixels && pd.w > 0)
-                ok = doEncode(dstW, pd.pixels->data(), pd.w, pd.h, fmt,
-                              g_config.jpegQuality, errMsg, srcUtf8);
-            else
-                errMsg = "decode";
-        }
+        // 单一实现: convertImage 按目标扩展名定格式, 动画源出多帧/静态源出单帧
+        bool ok = convertImage(srcUtf8, dstUtf8, g_config.jpegQuality);
+        std::string errMsg = ok ? "" : "convert";
         dbgPrint("[另存为] %s → %s (%s)\n", srcUtf8.c_str(), dstUtf8.c_str(),
                  ok ? "ok" : errMsg.c_str());
         fcc::mainThreadPost([ok, dstW, nameUtf8, errMsg]() {
@@ -1588,6 +1586,7 @@ bool showSaveAsDialog() {
         L"CUR \x5149\x6807 (*.cur)\0"           L"*.cur\0"
         L"XCursor (*.xcur)\0"                    L"*.xcur\0"
         L"ANI \x52a8\x753b\x5149\x6807 (*.ani)\0" L"*.ani\0"
+        L"GIF \x52a8\x753b (*.gif)\0"           L"*.gif\0"
         L"\0";
 
     wchar_t fileBuf[MAX_PATH];
@@ -1616,7 +1615,8 @@ bool showSaveAsDialog() {
     std::wstring outPathW = outPath.wstring();
 
     // 确定格式：优先 nFilterIndex，回退看扩展名
-    // 索引: 1=PNG 2=JPEG 3=WebP 4=AVIF 5=WebM 6=FCP 7=BMP 8=TGA 9=CUR 10=XCUR 11=ANI
+    // 索引: 1=PNG 2=JPEG 3=WebP 4=AVIF 5=WebM 6=FCP 7=BMP 8=TGA 9=CUR 10=XCUR
+    //       11=ANI 12=GIF
     Fmt fmt = Fmt::PNG;
     switch (ofn.nFilterIndex) {
         case 1: fmt = Fmt::PNG;  break;
@@ -1630,56 +1630,21 @@ bool showSaveAsDialog() {
         case 9: fmt = Fmt::CUR;  break;
         case 10: fmt = Fmt::XCUR; break;
         case 11: fmt = Fmt::ANI; break;
+        case 12: fmt = Fmt::GIF; break;
         default: fmt = fmtFromExt(outPath.extension().string()); break;
     }
 
-    // WebM 输出: 委托 convertImage (动画源多帧/静态源单帧 统一处理)
-    if (fmt == Fmt::WebM) {
-        saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
-                  pathToUtf8(outPath.filename()), true, fmt);
-        return true;
+    if (fmt == Fmt::UNSUPPORTED) {
+        v.showToast(_("不支持的目标格式"));
+        return false;
     }
+    dbgPrint("[另存为] fmt=%d 目标=%s\n", (int)fmt, pathToUtf8(outPath).c_str());
 
-    // ANI 输出需要多帧，直接用 convertImage 逻辑
-    if (fmt == Fmt::ANI) {
-        saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
-                  pathToUtf8(outPath.filename()), true, fmt);
-        return true;
-    }
-
-    // WebP 输出：如果是动画源（GIF/ANI），委托 convertImage 处理 Animated WebP
-    if (fmt == Fmt::WebP) {
-        std::string srcExt = srcFs.extension().string();
-        std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
-        if (srcExt == ".gif" || srcExt == ".ani") {
-            saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
-                      pathToUtf8(outPath.filename()), true, fmt);
-            return true;
-        }
-    }
-
-    // AVIF 输出：动画源（GIF/ANI）委托 convertImage 处理 AVIF 序列
-    if (fmt == Fmt::AVIF) {
-        std::string srcExt = srcFs.extension().string();
-        std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
-        if (srcExt == ".gif" || srcExt == ".ani") {
-            saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
-                      pathToUtf8(outPath.filename()), true, fmt);
-            return true;
-        }
-    }
-
-    // FCP 输出 — 委托 convertImage 统一处理(动画源多帧→FCP动画帧层;
-    // 静态源→doEncode内FCP分支: ORA/FCP多层转码/普通单层)
-    if (fmt == Fmt::FCP) {
-        saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
-                  pathToUtf8(outPath.filename()), true, fmt);
-        return true;
-    }
-
-    // 静态单帧(含 ORA/FCP 多层): 后台解码+编码
+    // 统一走 convertImage: 动画源(GIF/ANI/WebP/AVIF/WebM/FCP多帧)→动画目标,
+    // 静态源→单帧 doEncode。原先按"源扩展名∈{gif,ani}"白名单决定是否走多帧
+    // 路径, 动画 webp/avif/webm/fcc 源被压扁成静帧(#3080)。
     saveAsync(pathToUtf8(srcFs), pathToUtf8(outPath), outPathW,
-              pathToUtf8(outPath.filename()), false, fmt);
+              pathToUtf8(outPath.filename()));
     return true;
 
 #else

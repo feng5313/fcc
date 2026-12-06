@@ -1377,6 +1377,13 @@ static int runBuiltinSubcommand(int argc, char** argv) {
 
     // ---- rotate: 解析角度与背景色 ----
     {
+        // argc==4 时 argv[4] 是 NULL(argv[argc]) — strtod(NULL) 未定义行为,
+        // 必须先按缺参数报错(usage), 不能直接解析
+        if (argc < 5) {
+            cliPrint(_("错误: 缺少角度参数\n"));
+            usage();
+            return 1;
+        }
         double deg = 0.0;
         char* endp = nullptr;
         deg = std::strtod(argv[4], &endp);

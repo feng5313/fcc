@@ -34,8 +34,9 @@ namespace editor {
 // ---------------------------------------------------------------------------
 // 文件类型表: 原生类型索引(1基)与保存分发/webp模式判定约定恒定不变
 //  1=FCC多层  2=AVIF  3=ORA  4=WebP动画  5=WebP合并  6=WebM  7=MP4(H.264)
-//  8=PNG  9=JPEG  10=BMP  11=TGA  12=ICO  13=ANI
+//  8=PNG  9=JPEG  10=BMP  11=TGA  12=ICO  13=ANI  14=SVG  15=GIF
 //  (#3001) MP4(H.264)插入 WebM 之后 → PNG..ANI 索引后移一位, kMap 同步
+//  (#3080) GIF追加末尾(不影响既有索引) — 编辑打开gif后可原地/另存回gif
 //  插件可写回源格式(PDF 等, PluginHost::editProviderFormats)接在其后, All 恒末尾
 // ---------------------------------------------------------------------------
 struct SaveFileType {
@@ -61,6 +62,7 @@ static const struct { const wchar_t* label; const wchar_t* spec; const wchar_t* 
     {L"ICO(\u591a\u5206\u8fa8\u7387)",        L"*.ico",        L".ico"},
     {L"ANI(\u52a8\u753b)",                     L"*.ani",        L".ani"},
     {L"SVG(\u77e2\u91cf)",                     L"*.svg",        L".svg"},
+    {L"GIF\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)", L"*.gif", L".gif"},
 };
 static constexpr int kNumNativeTypes =
     sizeof(kNativeTypes) / sizeof(kNativeTypes[0]);
@@ -110,7 +112,7 @@ static int saveFileTypeFromExt(const wchar_t* ext) {
         {L".fcc",  0}, {L".avif", 1}, {L".ora",  2}, {L".webp", 3},
         {L".webm", 5}, {L".mp4",  6}, {L".png",  7}, {L".jpg",  8},
         {L".jpeg", 8}, {L".bmp",  9}, {L".tga", 10}, {L".ico", 11},
-        {L".ani", 12}, {L".svg", 13},
+        {L".ani", 12}, {L".svg", 13}, {L".gif", 14},
     };
     for (auto& m : kMap)
         if (_wcsicmp(ext, m.ext) == 0) return m.typeIdx;
