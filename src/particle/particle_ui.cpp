@@ -2924,9 +2924,18 @@ void ParticleUI::updateAndRender(float dt) {
       static unsigned s_3082DbgSkipR = 0;
       const char* e = fcc::envGet("FCC_DBG_SKIP");   // 每帧直读(哈希查找~百ns)
       s_3082DbgSkipR = e && *e ? (unsigned)strtoul(e, nullptr, 0) : 0;
+      // (#3082) 冷启动首渲染顺延闸: 首次粒子渲染 rndr#1=22.7ms(vs_particle_
+      // mesh/vs_mesh_fish 懒编译JIT+GPU积压探针回读+emit 8ms), 与其他冷启动
+      // 成本同帧堆叠→SLOW 51ms(fno151 实测)。首渲染前本帧墙钟>22ms则顺延
+      // (物理CS照跑, 开图期粒子未出生, 顺延无视觉影响); 首次render返回即
+      // PSO/JIT已过, 闸退役零开销。与sky首块march闸同族。
+      static bool s_partRenderWarmed = false;
       if (!(s_3082DbgSkipR & 32)) {
-          if (g_particleTextures)
+          if (g_particleTextures &&
+              (s_partRenderWarmed || dx11FrameElapsedMs() <= 22.0)) {
               g_particleSystem->render(g_particleTextures->getTextureHandle());
+              s_partRenderWarmed = true;
+          }
       }
   }
   double tUpd2 = platformGetTime();

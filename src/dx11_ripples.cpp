@@ -373,8 +373,17 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
         res = (std::min)(heuristicRes, cap);
     } else {
         // 特效级别=高: 1:1 显示像素对齐 (量化64)
+        int res;
         res = (int)(L + 0.5f);
         res = (std::max)(256, (std::min)(4096, res));   // 下限=原最低档; 4096=4K 1:1
+        // (#3082) 高档封顶2048: 大图1:1档(3456²RG32F≈107MB×双缓冲, 60Hz×
+        // waveSpeed子步)实测模拟段330ms/s=稳态150fps最大单项带宽负载;
+        // 质量语义安全垫: 采样双准则 need=L·7/radius / needPx=L/4 在
+        // ~1024级已足, 2048=质量冗余档; 海洋模式1024封顶同族先例; 2K及
+        // 以下显示宽度不受影响(1080p/2K屏零变化), >2048时波纹边缘
+        // ≤1.9texel/px软化在动态涟漪上不可辨; speedComp换档自动补偿
+        // 视觉波速, 换档重采样保留高度场(#3024)无视觉突变。
+        res = (std::min)(res, 2048);
         res = (res + 63) & ~63;                          // 向上量化到 64 的倍数
         // 迟滞+稳定重对齐: 拖拽/缩放连续改变 L, 每次跨 64 边界都重建
         // (destroyHeight 清波纹+新建纹理)会闪烁卡顿 → 手势期间差异 <6.25% 保持现档;

@@ -2937,6 +2937,14 @@ static ID3D11RenderTargetView* dx11FrameRTV() {
     return rtv ? rtv : g_dx11.rtv;
 }
 
+// (#3082) 帧内墙钟 — 开图期一次性重成本 (PSO/驱动 JIT、大上传) 防同帧堆叠闸;
+// 主循环每帧起点登记, 子系统据此把超预算的重工作顺延到下一帧。
+static double s_frameWallStart = 0.0;
+void dx11SetFrameWallStart(double t) { s_frameWallStart = t; }
+double dx11FrameElapsedMs() {
+    return s_frameWallStart > 0.0 ? (platformGetTime() - s_frameWallStart) * 1000.0 : 0.0;
+}
+
 void dx11BeginFrame() {
     // 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
     render::dx11FlushRetiredTextures();

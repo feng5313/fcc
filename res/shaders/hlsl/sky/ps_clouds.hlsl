@@ -117,7 +117,13 @@ cbuffer CB : register(b0) {
 #define cflashX       r10.z
 #define cflashY       r10.w
 #define lightPack     r16.x   // (#2873) 1=重光照常量打包 pass (见 cloudLightTerms)
+#define weatherPack   r16.y   // (#3082 W) 1=天气场烘焙 pass (march/形态链整段跳过)
+#define weatherQ      r16.z   // (#3082 W) 天气场半幅 (wq 单位=6000m): uv = xz/6000/(2Q)+0.5
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+// (#3082 W) 天气场烘焙纹理 (RG16F: r=cloudType g=wb) — 域 = xz/6000 ∈ [-Q,Q],
+// 每快照周期 bake 一次; march 每视步的 ~6次 fbm 改单次采样 (语义同源: weatherCore
+// 全部输入来自冻结快照, 特征尺度 6km ≫ texel ~160m = 仅滤波差异)
+Texture2D weatherTex : register(t11);
 
 // 屏幕像素 → 图像 UV (与 ripples/sway 同一公式)
 float2 pixelToImageUV(float2 px) {
@@ -144,8 +150,7 @@ float2 pixelToImageUV(float2 px) {
 // 调 2.2 与周期收紧联动 (Δz 再 ×0.73) — 「云层忽浓忽淡的呼吸感」根除。
 static const float kMorphZ = 2.2;
 
-void weatherAt(float2 xz, out float4 grad, out float wb) {
-    float2 wq = (xz - windVec * time) / 6000.0;
+void weatherCore(float2 wq, out float cloudType, out float wb) {
     // 演化 (#9649→#2100→#2589 r2→#2908 方案A): 3D 噪声 z 轴连续推进 —
     // 历史: time 线性平移=剪切无界累积拉斜; 闭环圆周平移(cos/sin, r1)=采样
     // 域平移, e=1 时平移速度>风速 → 云飘向偏离风向且随相位转动 (风主#12266
@@ -181,13 +186,7 @@ void weatherAt(float2 xz, out float4 grad, out float wb) {
     float wN = saturate((wType - 0.20) * 2.2);
     float dev = saturate((cloudThick - 400.0) / 2600.0)
               * (1.0 - 0.75 * smoothstep(2200.0, 4000.0, cloudBase));
-    float cloudType = lerp(0.18 + 0.30 * wN, 0.62 + 0.38 * wN, dev);
-    float wS = 1.0 - saturate(cloudType * 2.0);
-    float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
-    float wC = saturate(cloudType - 0.5) * 2.0;
-    grad = float4(0.02, 0.05, 0.09, 0.11) * wS
-         + float4(0.02, 0.20, 0.48, 0.625) * wSC
-         + float4(0.01, 0.0625, 0.78, 1.0) * wC;
+    cloudType = lerp(0.18 + 0.30 * wN, 0.62 + 0.38 * wN, dev);
     // 覆盖场 — #2845 饼干化根修: 参考 weather.bmp B 通道实测 μ0.577 σ0.174
     // ∈[0.07,1] **平滑连续** (特征 ~2km), wc=coverage·wb 随位置缓变 → coverage
     // remap 门限 (1-wc) 在空间中起伏 → 云团顶/底轮廓 = 噪声等值面。旧式
@@ -198,6 +197,33 @@ void weatherAt(float2 xz, out float4 grad, out float wb) {
     // (cov=0 空 / cov=1 门限 0 = 阴天满覆盖)。
     wb = saturate(0.577 + (skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.425) * 1.462);
     wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
+}
+
+// (#3082 W) 云族剖面 — 原 weatherAt 内联式逐分量不变 (烘焙端只存 cloudType,
+// 消费端按同式重建 grad: 剖面是 cloudType 的纯函数, 零语义差)
+float4 skGradFromCloudType(float cloudType) {
+    float wS = 1.0 - saturate(cloudType * 2.0);
+    float wSC = saturate(1.0 - abs(cloudType - 0.5) * 2.0);
+    float wC = saturate(cloudType - 0.5) * 2.0;
+    return float4(0.02, 0.05, 0.09, 0.11) * wS
+         + float4(0.02, 0.20, 0.48, 0.625) * wSC
+         + float4(0.01, 0.0625, 0.78, 1.0) * wC;
+}
+
+// (#3082 W) 每视步天气查询 — 纹理命中 (烘焙域 = xz/6000, 风时刻偏移已在 bake 端
+// 折入 → 消费端无 windVec·time 大数相减, float32 精度安全)。
+// weatherQ<=0 (纹理未建/bake 未跑) → 逐位回退原解析式。
+void weatherAt(float2 xz, out float4 grad, out float wb) {
+    if (weatherPack < 0.5 && weatherQ > 0.0) {
+        float2 uv = (xz * (1.0 / 6000.0)) * (1.0 / (2.0 * weatherQ)) + 0.5;
+        float2 wv = weatherTex.SampleLevel(sampTrail, uv, 0).rg;   // s0=LINEAR CLAMP
+        grad = skGradFromCloudType(wv.x);
+        wb = wv.y;
+        return;
+    }
+    float ct;
+    weatherCore((xz - windVec * time) / 6000.0, ct, wb);
+    grad = skGradFromCloudType(ct);
 }
 
 // ----------------------------------------------------------------------------
@@ -222,6 +248,12 @@ static const float kTrailRodMaxM = 2000.0;     // 上限 (抑大笔刷掠射长�
 // (形态与原生云完全不同 #14589/#14590)。按 τ_gen = 0.3·τ_nat(满幅, 参照光程) 折算
 // 消光系数 → 任何仰角浓淡一致、且严格随 density 滑条单调。
 static const float kTrailTauRefM = 4500.0;
+
+// (#3082 T) 视线级 trail 常量预计算 — skTrailRayC 对 p 缩放不变 (方向域恒定),
+// 圆棍几何只依赖 (rdY, t0, t1) → 整条视线一次算好, march 每步直接取用。
+// 旧实现每视步重做 skTrailRayC + 双 AABB smoothstep + 场采样 + trailRodGeo
+// (216 步 × 同值 = 纯冗余, 且每步一次纹理 fetch)。
+struct TrailRay { float4 tr; float dC; float rW; float yC; };
 
 // 方向域笔迹场查询 (生成 R / 驱散 G / 年龄 B/A) — march 与 main 步进门控共用,
 // domW(AABB 距离域羽化 #2863) 与场域边缘衰减一并乘入, 避免两处口径漂移。
@@ -261,7 +293,7 @@ void trailRodGeo(float rdY, float t0, float t1, out float dC, out float rW, out 
 // (#2795) grad/wb = 调用方传入的天气图 (视点查询值, 光 od 共享复用)
 // band = 笔迹占据度 (0=无笔迹)
 float cloudShape(float3 p, float lod, float dy, out float band,
-                 float4 grad, float wb) {
+                 const TrailRay trRay, float4 grad, float wb) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
     float hb = 0.0;   // 笔迹圆棍本体高度分数 (管底→管顶; 天然像素不参与)
 
@@ -285,14 +317,10 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     float trHole = 0.0;
     if (brushOn > 0.5 && p.y > 1.0) {
         float lp = length(p);
-        float rdY = p.y / max(lp, 1e-3f);
-        float4 tr = trailField(p);          // R=生成幅 G=驱散幅 B/A=年龄 (含域羽化)
+        float4 tr = trRay.tr;              // (#3082 T) 视线级常量 (原每视步 trailField(p))
         trHole = tr.g;
         if (tr.r > 0.0 || tr.g > 0.0) {
-            float tG0 = cloudBase / max(rdY, 1e-4f);
-            float tG1 = min((cloudBase + cloudThick) / max(rdY, 1e-4f), farKm * 1000.0);
-            float dC, rW, yC;
-            trailRodGeo(rdY, tG0, tG1, dC, rW, yC);
+            float dC = trRay.dC, rW = trRay.rW, yC = trRay.yC;   // (#3082 T) 视线级常量
             if (dC > 0.0) {
                 // 球截面归一距离: 角向 (笔刷核剖面) + 竖向 + 沿视线三分量 L2
                 float rhoH = 1.0 - min(1.0, tr.r);
@@ -411,7 +439,7 @@ static const float kMsAmb = 0.75;   // 漫射逃逸份额 (ω≈0.997 厚层不�
 // 孤立小球吃整层平板几何光程 (geoPath→8·thick≈45km) → od 数十~数百 → beersT≈0 →
 // 提高云密度反而把生成云压成黑块 = 「密度滑条对生成云毫无作用/光影混乱」根因。
 float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
-                        float minLod, float baseY, float thk) {
+                        float minLod, float baseY, float thk, const TrailRay trRay) {
     static const float3 kRV[6] = {
         float3(0.0, 0.0, 0.0),
         float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
@@ -437,13 +465,13 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
         // 预滤波下限 = 视步核 (minLod): od 的空间频率必须低于视采样 dt, 否则
         // 暗部高频欠采样逐 texel 抖动 = 「颗粒感严重」(风主令④)
         cd += cloudShape(sp, max(skLodFor(ls * (1.0 + (float)i)), minLod),
-                         L.y * ls, odBand, grad, wb);
+                         L.y * ls, odBand, trRay, grad, wb);
     }
     // 远采样 (参考 L195: 低频大尺度云柱自阴影, 密度 pow 高度衰减) — 同受限程约束
     float3 dp = p + L * min(ls * 18.0, samplePath);
     float dhf = saturate((dp.y - baseY) / max(thk, 1.0));
     float cdFar = pow(cloudShape(dp, max(skLodFor(ls * 18.0), minLod),
-                                 L.y * ls * 18.0, odBand, grad, wb),
+                                 L.y * ls * 18.0, odBand, trRay, grad, wb),
                       (1.0 - dhf) * 0.8 + 0.5);
     // (#2900) rhoAvg 与 lightSteps 解耦 — 远采样项固定权重 1/2 (=爆刷 2 步
     // 语义)。旧式 (Σd+dFar)/N 使向光 od 随步数漂移: 爆刷 2 步 rhoAvg≈1.5ρ vs
@@ -606,6 +634,16 @@ float4 main(PS_IN i) : SV_Target {
         return (i.pos.x < 1.0) ? float4(c.gnd.b, c.haze.rgb) : float4(c.gloom, c.sunTrans, 0, 0);
     }
 
+    // (#3082 W) 天气场烘焙 pass — r11.z = bake RT 边长; 烘焙域按 xz/6000 索引对齐消费端
+    // uv (风时刻偏移在 bake 端折入 wq), 输入全为冻结快照 CB → 与该周期各块 march 同源
+    if (weatherPack > 0.5) {
+        float2 uvb = i.pos.xy / r11.z;
+        float2 wq = (uvb - 0.5) * (2.0 * weatherQ) - windVec * time / 6000.0;
+        float ct, wbv;
+        weatherCore(wq, ct, wbv);
+        return float4(ct, wbv, 0.0, 0.0);
+    }
+
     // #2100 dome 架构 (参考 cloud_sky.gd: 768² 八面体半球全景纹理, 分块
     // 更新): 本 pass 画的是 dome 的一个子块 — 方向 = skOctDecode(uv)。
     // ⚠️ SV_Position 对 PS 是 RT 绝对坐标 (已含 drawQuadSub viewport 偏移
@@ -647,17 +685,20 @@ float4 main(PS_IN i) : SV_Target {
     //     到」#2851) → 该方向确有材质时把步距压到 ≤0.5·rW (无笔迹时完全不变)。
     float bGen = cloudBase, thGen = cloudThick;
     float genDensK = kTrailDensityFrac;
+    TrailRay trRay;                       // (#3082 T) 视线级 trail 常量 (整条视线一次算好)
+    trRay.tr = float4(0.0, 0.0, 0.0, 0.0);
+    trRay.dC = -1.0f; trRay.rW = 8.0f; trRay.yC = cloudBase;
     if (brushOn > 0.5) {
-        float dC, rW, yC;
-        trailRodGeo(rd.y, t0, t1, dC, rW, yC);
-        bGen = yC - rW;
-        thGen = 2.0 * rW;
+        trRay.tr = trailField(rd);        // 方向域沿视线恒定 (与旧每视步 trailField(p) 同值)
+        trailRodGeo(rd.y, t0, t1, trRay.dC, trRay.rW, trRay.yC);
+        bGen = trRay.yC - trRay.rW;
+        thGen = 2.0 * trRay.rW;
         // 笔迹消光折算 (见 kTrailTauRefM): τ_gen = 三成 × 满幅云沿参照光程的 τ
-        genDensK = kTrailDensityFrac * min(spanM, kTrailTauRefM) / max(2.0 * rW, 1.0);
+        genDensK = kTrailDensityFrac * min(spanM, kTrailTauRefM) / max(2.0 * trRay.rW, 1.0);
         // 步距门控 — 笔迹单体沿视线只有 3~9km, 天然步距(数百 m~km)会一步跨掉它或把
         // 内部噪声积分平均化 → 该方向确有材质时把步距压到 ≤300m (≈基础噪声纹素,
         // 单体内部真实分异; 无笔迹时逐位不变)
-        if (dC > 0.0 && spanM > 300.0 && trailField(rd).r > 0.02)
+        if (trRay.dC > 0.0 && spanM > 300.0 && trRay.tr.r > 0.02)
             nSteps = min(256.0, max(nSteps, spanM / 300.0));
     }
     float dt = max(5.0, spanM / nSteps);
@@ -706,7 +747,7 @@ float4 main(PS_IN i) : SV_Target {
         float wWb;
         weatherAt(p.xz, wGrad, wWb);
         // 天然云与笔迹同一密度链 (笔迹只注入范围 + 三成密度, 见 cloudShape)
-        float d = cloudShape(p, viewLod, rd.y * dt, band, wGrad, wWb);   // dy=步竖向位移
+        float d = cloudShape(p, viewLod, rd.y * dt, band, trRay, wGrad, wWb);   // dy=步竖向位移
         if (d > 0.005) {
             // (#2873⑤ 风主令#14589/#14590) 生成云密度 = 原生满幅云三成光学厚度 —
             // densK 由本视线参照光程折算 (main genDensK), 形态场与天然云同标度 →
@@ -714,7 +755,7 @@ float4 main(PS_IN i) : SV_Target {
             float densK = lerp(1.0, genDensK, saturate(band));
             float od = lightOpticalDepth(p, L, wGrad, wWb, densK, viewLod,
                                          lerp(cloudBase, bGen, saturate(band)),
-                                         lerp(cloudThick, thGen, saturate(band)));
+                                         lerp(cloudThick, thGen, saturate(band)), trRay);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
             // = 锐利明暗对比 (立体感主源) ──

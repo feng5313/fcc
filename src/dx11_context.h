@@ -359,6 +359,11 @@ void dx11Shutdown();
 
 /// 开始一帧：设置 RTV + viewport
 void dx11BeginFrame();
+/// (#3082) 开图期一次性重成本防同帧堆叠闸: 主循环每帧起点登记墙钟,
+/// 子系统冷启动一次性工作 (PSO/驱动 JIT ~20-30ms、大上传) 查询本帧已耗时,
+/// 超预算则顺延到下一帧 —— 风主硬指标"开图期任何帧 ≤50ms"结构性保障。
+void dx11SetFrameWallStart(double t);
+double dx11FrameElapsedMs();
 
 /// (#3072②) 本帧是否走 #2316 直渲后备缓冲路径（dx11BeginFrame 更新，渲染线程内读）
 bool dx11FrameDirectBackbuf();

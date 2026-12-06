@@ -135,11 +135,14 @@ struct CBClouds {                 // 192B
                                                    // (xmin,xmax,zmin,zmax) — march brush
                                                    // 分支域剔除: 域外场恒0, 跳过2×采样
                                                    // 与管几何ALU (数学等价)
-    float lightPack, lpPad0, lpPad1, lpPad2;     // r16 (#2873) x=1: 本 pass 只把云
-                                                   // 重光照常量(atmoSun/ambS/atmoGnd/haze)
-                                                   // 打包写入 2×2 RT (march 整段跳过);
-                                                   // 合成端 ps_sky t19 逐像素实时重光照
-                                                   // — 与 ps_clouds.hlsl r16 严格一致
+    float lightPack, weatherPack, weatherQ, lpPad2;  // r16 (#2873) x=1: 本 pass 只把云
+                                                    // 重光照常量(atmoSun/ambS/atmoGnd/haze)
+                                                    // 打包写入 2×2 RT (march 整段跳过);
+                                                    // 合成端 ps_sky t19 逐像素实时重光照
+                                                    // — 与 ps_clouds.hlsl r16 严格一致
+                                                    // (#3082 W) y=1: 天气场烘焙 pass;
+                                                    // z=天气场半幅 (wq 单位, =farM/6000;
+                                                    // 0=未烘焙→消费端逐位回退解析式)
 };
 struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行星; #2191:
                  // +deform; #10323: +live闪电振幅/闪点图片UV — 与 ps_sky.hlsl 严格一致)
@@ -590,6 +593,7 @@ static double s_cycleStartT = -1.0;   // #2589 稳态周期开始时刻 (时间�
 // (#2872) march 步进数镜像 (dome 段每帧按画质档更新, snapFreezeAll 入快照) —
 // 同一纹理内所有块与 show 即时重 march 共用同一步进数。
 static float s_marchSteps = 64.0f, s_marchLightSteps = 3.0f;
+static double s_blkCalMs = -1.0;   // (#3082 W+T) march 单块真实 GPU 价自标定 (ms, -1=未标定)
 static void snapFreezeCloud(DomeSnap& s, const weather::Params& p) {
     const int em = (int)aq::effectiveMode();
     s.coverage = p.cloudCoverage;
@@ -1250,12 +1254,28 @@ bool ensureShaders() {
     return false;
 }
 
+// ── (#3082 W) 天气场烘焙纹理 (512² R16G16F: r=cloudType g=wb) ──
+// march 每视步 weatherAt (~6次 fbm × 最多216视步) 是单块 GPU 成本主项; 天气场
+// 输入全部取自冻结快照 CB (time/morph/wind/coverage/base/thick) → 烘焙与同周期
+// 各块严格同源 (特征尺度 6km ≫ texel ~160m, 仅滤波差异, 零画质语义漂移)。
+static const int kWeatherRes = 512;
+static ID3D11Texture2D* s_weatherTex = nullptr;
+static ID3D11ShaderResourceView* s_weatherSrv = nullptr;
+static ID3D11RenderTargetView* s_weatherRtv = nullptr;
+static float s_weatherSig[7] = { 0, 0, 0, 0, 0, 0, 0 };   // 已烘焙输入签名
+static bool s_weatherValid = false;
+
 void destroyCloudRT() {
     for (int i = 0; i < 3; i++) {
         SAFE_RELEASE(s_dome[i].srv);
         SAFE_RELEASE(s_dome[i].rtv);
         SAFE_RELEASE(s_dome[i].tex);
     }
+    // (#3082 W) dome 重建/画质换档 → 天气场签名作废 (下次 march 按新 CB 重烘)
+    SAFE_RELEASE(s_weatherSrv);
+    SAFE_RELEASE(s_weatherRtv);
+    SAFE_RELEASE(s_weatherTex);
+    s_weatherValid = false;
     s_cloudW = s_cloudH = 0;
     s_domeWrite = 0; s_domeShow = -1; s_domePrev = -1; s_domeReady = false;
     // (#2872) 纹理已清零, 块进度/时基/位图必须整周期原子复位 (frame() dome 段
@@ -1608,6 +1628,52 @@ static bool dispatchCloudLightPack(const CBSky& cb) {
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     s_lightPackValid = true;
     return true;
+}
+
+// (#3082 W) 天气场纹理: 创建 + 按 CB 签名烘焙 (签名=即将使用该 CB 的块输入)
+static bool ensureWeatherRT() {
+    if (s_weatherTex) return true;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = kWeatherRes;
+    td.Height = kWeatherRes;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32G32_FLOAT;   // 全精度 (烘焙值=解析式逐位, 仅插值滤波差)
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_weatherTex))) return false;
+    g_dx11.device->CreateRenderTargetView(s_weatherTex, nullptr, &s_weatherRtv);
+    g_dx11.device->CreateShaderResourceView(s_weatherTex, nullptr, &s_weatherSrv);
+    if (!s_weatherRtv || !s_weatherSrv) {
+        SAFE_RELEASE(s_weatherSrv);
+        SAFE_RELEASE(s_weatherRtv);
+        SAFE_RELEASE(s_weatherTex);
+        return false;
+    }
+    return true;
+}
+
+static void bakeWeatherIfNeeded(const CBClouds& cb) {
+    if (!g_dx11.device || !g_dx11.context || !s_psClouds) return;
+    const float sig[7] = { cb.time, cb.morphLive, cb.windX, cb.windZ,
+                           cb.coverage, cb.cloudBase, cb.cloudThick };
+    if (s_weatherValid && memcmp(sig, s_weatherSig, sizeof(sig)) == 0) return;
+    if (!ensureWeatherRT()) return;
+    // 烘焙写 t11 纹理前解绑 (上一帧块 draw 可能仍绑其 SRV = feedback)
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    g_dx11.context->PSSetShaderResources(11, 1, &nullSrv);
+    CBClouds cbW = cb;
+    cbW.lightPack = 0.0f;
+    cbW.weatherPack = 1.0f;
+    cbW.weatherQ = cb.farKm * 1000.0f / 6000.0f;   // = sky_common 层远界折算 (消费端同式)
+    cbW.domeSize = (float)kWeatherRes;             // bake pass 复用 r11.z 作目标尺寸
+    drawQuadSub(s_weatherRtv, 0, 0, kWeatherRes, kWeatherRes, s_psClouds,
+                nullptr, 0, s_cbClouds, &cbW, sizeof(cbW));
+    ID3D11RenderTargetView* nullRtv = nullptr;     // RTV→SRV 同帧解绑 (块 draw 要绑 t11)
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    memcpy(s_weatherSig, sig, sizeof(sig));
+    s_weatherValid = true;
 }
 
 static void computeSceneMean(double now) {
@@ -3642,6 +3708,17 @@ void frame() {
 
     // #2663 云层轨迹交互场更新 (decay + 鼠标段 stamps; march 时刻消费)
     updateCloudTrail(xf, p, st, now);
+
+    // (#3082) 冷启动首批顺延闸: 首块 march draw 含 PSO 创建+驱动 JIT≈29ms,
+    // 与 atlas/粒子首渲染等冷启动成本同帧堆叠 → SLOW 50-60ms 前台卡顿
+    // (60s轮实测 fno17 53.7ms)。首批块 draw 成功(warmed)前, 本帧墙钟已耗
+    // >22ms 时顺延 march 到后续干净帧 (1/60 节流推迟一帧, cloudElapsed 按
+    // 真实间隔折算块预算, 不欠产; warmed 后零开销)。
+    static bool s_marchWarmed = false;
+    if (!s_marchWarmed && runClouds && dx11FrameElapsedMs() > 22.0) {
+        runClouds = false;
+    }
+
     s_diag.blocksThisFrame = 0;   // (#2865) 诊断逐帧重新累计 (周期块 + show 即时块)
     // (#2865) trailSnap 冻结场退役: march/云影/合成 override 全部直读**活场** +
     // 按各自纹理的 advection 基准时刻做风补偿 (见 marchBlock)，冻结副本无补偿
@@ -3845,6 +3922,10 @@ void frame() {
             float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
                           ((std::max)(s_marchSteps, 8.0f) / 72.0f);
             blkMs = std::clamp(blkMs, 0.08f, 3.0f);
+            // (#3082 W+T) 实测块价自标定覆盖公式兜底值 — 预算放行块数须按真实
+            // GPU/块折算, 才能既满足需求率 (64块/cycTgt) 又不超帧预算
+            if (s_blkCalMs > 0.0)
+                blkMs = (float)(std::clamp)(s_blkCalMs, 0.05, 3.0);
             // (#2873 风主令#14506①根修/#3074) 预算按真实间隔折算 (稳态上限
             // 8ms/调用 ≈4×基价: 空闲节流 (1fps) 下仍能追赶真实时间, 整幅 64
             // 块×1.8ms≈115ms 总量, 空闲慢速烘焙无视觉影响; 追赶期上限 16ms
@@ -4119,20 +4200,28 @@ void frame() {
                     cb.trailGenAabb[0] = cb.trailGenAabb[2] = -40960.0f;
                     cb.trailGenAabb[1] = cb.trailGenAabb[3] = 40960.0f;
                 }
+                // (#3082 W) 天气场: 按本块 CB 同源烘焙 (同签名=本周期已烘, 直接复用)
+                bakeWeatherIfNeeded(cb);
+                cb.weatherQ = s_weatherValid ? cb.farKm * 1000.0f / 6000.0f : 0.0f;
                 ID3D11ShaderResourceView* wsrv = dx11worley::srvCloud();
-                ID3D11ShaderResourceView* srvs[11] = { nullptr, wsrv, nullptr, nullptr,
+                ID3D11ShaderResourceView* srvs[12] = { nullptr, wsrv, nullptr, nullptr,
                                                        nullptr, nullptr, nullptr,
                                                        s_noise3DSrv,
                                                        trailGenSrv, trailRadSrv,
-                                                       trailSrv };  // t7=噪声3D t8/t9=生成链 t10=驱散场
+                                                       trailSrv,
+                                                       s_weatherValid ? s_weatherSrv
+                                                                     : nullptr };
+                // t7=噪声3D t8/t9=生成链 t10=驱散场 t11=天气场 (#3082 W)
                 if (ID3D11SamplerState* ws = dx11worley::wrapSamp())
                     g_dx11.context->PSSetSamplers(2, 1, &ws);
                 if (s_samp3D)
                     g_dx11.context->PSSetSamplers(3, 1, &s_samp3D);   // s3=3D trilinear (#2100)
                 drawQuadSub(s_dome[dstIdx].rtv, px, py, pw, ph, s_psClouds,
-                            srvs, (s_noise3DSrv || trailSrv) ? 11 : (wsrv ? 2 : 0),
+                            srvs,
+                            (s_noise3DSrv || trailSrv || s_weatherValid) ? 12 : (wsrv ? 2 : 0),
                             s_cbClouds, &cb, sizeof(cb));
                 s_diag.blocksThisFrame++;   // (#2865) 诊断: 本帧 march 块数
+                s_marchWarmed = true;       // (#3082) 首批draw已过PSO/JIT, 闸退役
             };
             // (#2863) 噪声烘焙竞态 gate: warmUp 放行 (ensureCloudRT 完成即
             // s_warmPending=false) 早于后台 bakeCloudNoise 完成 (~1.2s) — 期间
@@ -4184,6 +4273,8 @@ void frame() {
                     // 刻呈现; 追赶期不回写 s_cycleDur (稳态节奏基准防污染保留)。
                     if (s_swapT > 0.0 && nowSwp - s_swapT > 1e-3)
                         s_cycleDur = nowSwp - s_swapT;
+                    dbgPrint("[3082DBG rot] cycle=%.3fs rate=%.1f块/s\n",   // #3082DBG 轮换节奏实测
+                             s_cycleDur, 64.0 / (std::max)(s_cycleDur, 1e-3));
                     if (s_domeFast) {
                         s_blendDur = 0.05;
                         s_domeFast = false;
@@ -4309,6 +4400,32 @@ void frame() {
 
     // (#2316) GPU计时细分: 此前=march快照(dome块), 此后=合成pass
     gpuprof::mark("skcomp");
+    // (#3082 W+T) 单块 march 真实 GPU 价自标定 — skcomp 段 (≈march GPU/帧均值,
+    // GPU timestamp 3s 窗) × 本窗 sky::frame 调用数 = 本窗 march GPU 总量, ÷ 本窗
+    // 块数 = 真实块价。预算折算须跟随实测: W/T 前 ~1.8-2.3ms/块, 后 ~0.7ms/块,
+    // 常量失配会欠产把轮换周期拉离设计值 (#2908 节奏语义) 或过产螺旋。
+    {
+        static double calT = -1e9;
+        static long long calBlocks = 0, calFrames = 0;
+        calBlocks += s_diag.blocksThisFrame;
+        calFrames++;
+        if (now - calT >= 3.0) {
+            std::vector<std::string> lbl;
+            std::vector<double> avgMs;
+            double tot = -1.0;
+            int wn = 0;
+            gpuprof::getLastWindowSnapshot(lbl, avgMs, tot, wn);
+            for (size_t i = 0; i < lbl.size(); i++) {
+                if (lbl[i] == "skcomp" && calBlocks > 0 && calFrames > 0) {
+                    double v = avgMs[i] * (double)calFrames / (double)calBlocks;
+                    if (v > 0.02 && v < 8.0) s_blkCalMs = v;
+                }
+            }
+            calT = now;
+            calBlocks = 0;
+            calFrames = 0;
+        }
+    }
     gpuDbgRegister(kGpuDbgSkyMicro, "sky_micro");
     GPU_DBG_SCOPE(kGpuDbgSkyMicro);   // (#2354) 天空合成段: 光照pass+ps_sky微星+低RT上采样
     // ── pass B: 天空合成 (每帧, 廉价) ──

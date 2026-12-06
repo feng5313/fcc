@@ -5437,6 +5437,10 @@ static int mainImpl(int argc, char** argv) {
     dx11MarkFrameLoopLive();
     while (running) {
         double frameStart = platformGetTime();
+        // (#3082) 帧墙钟锚点: 开图冷启动期特效首draw的PSO/JIT与GPU积压
+        // 探针回读在同帧堆叠→SLOW 50-60ms(前台卡顿)。供sky/粒子冷启动
+        // 闸查询"本帧已耗墙钟", 帧首即设, 后段超22ms则顺延首批draw。
+        dx11SetFrameWallStart(frameStart);
         g_frameNo++;                   // 主循环帧号(文件级定义见上方)
         // (#15140) 主循环迭代率喂入(每迭代, 含编辑器静止跳帧/看图休眠迭代)
         // — loopFps 口径从"渲染帧率"改为"主循环吞吐"(信息栏/日志/诊断同源)
@@ -7546,7 +7550,6 @@ static int mainImpl(int argc, char** argv) {
                                  !uplwDragFreeze && dx11sky::shouldRun();
             if (skyGate && !(pfxReplayThisFrame && s_pfxSkyOn)) {
                 g_curStageStr = "sky";
-
                 dx11sky::frame();
             }
             if (s_pfxCapturePending) {
