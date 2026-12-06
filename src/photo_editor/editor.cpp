@@ -22,6 +22,7 @@
 #include "../image_decoder.h"
 #include "../image_ops.h"
 #include "../cursor_format.h"
+#include "../image_transform.h"   // (#3079) resizeRGBA: ICO多分辨率缩放
 #include "../file_meta.h"   // (#2778) jpg/png标准元数据(EXIF/XMP/COM/tEXt)读写
 #include "../watchdog.h"  // selfBudget(同步解码预算窗口)
 #include "stb_image.h"
@@ -9140,7 +9141,8 @@ static void editorBakeNormPoint(float& nx, float& ny, int rot, bool flipH, bool 
 static void buildPreviewBackground(std::vector<uint8_t>& bg);   // (#2974) 定义在下方, 帧组导出垫底
 static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels,
                                    std::vector<int>& frameW, std::vector<int>& frameH,
-                                   std::vector<float>& frameDelays) {
+                                   std::vector<float>& frameDelays,
+                                   int onlyFrame = -1) {
     auto& ctx = g_ctx;
     // (#2974) 动画模式: 每个帧图层组渲染为1动画帧 — 组内层画布化快照后栈序
     // alpha over合成(帧画面=组内层集合), 可见背景层垫底(与预览播放同语义);
@@ -9159,6 +9161,7 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
         }
         bool any = false;
         for (const auto& kv : frameGroups) {          // 帧号升序=时间轴序
+            if (onlyFrame >= 0 && kv.first != onlyFrame) continue;   // (#3079) 只收集指定帧组(ICO挑帧)
             std::vector<uint8_t> acc((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
             if (hasBg) memcpy(acc.data(), bg.data(), acc.size());
             const Layer* firstLayer = nullptr;
@@ -9261,7 +9264,7 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
         frameDelays.push_back(0.1f);
         return;
     }
-    // (#2957) 帧序列烘焙: 目标格式(动画webp/webm/ani/ico)不支持画布标记 →
+    // (#2957) 帧序列烘焙: 目标格式(动画webp/webm/ani)不支持画布标记 →
     // 每帧像素转换(各层独立尺寸帧同样旋转/翻转, 所见即所得)
     for (size_t i = 0; i < framePixels.size(); i++) {
         int fw = frameW[i], fh = frameH[i];
@@ -9345,9 +9348,10 @@ struct EditorSavePlan {
     std::string path;
     std::string ext;            // 小写扩展名(Stbi分发用)
     int canvasW = 0, canvasH = 0;
-    // 静态合成(Static/AVIF/Stbi): 主线程compositeLayers(GPU回读须主线程)
+    // 静态合成(Static/AVIF/Stbi/ICO): 主线程compositeLayers(GPU回读须主线程)
     std::vector<uint8_t> composite;
-    // 帧序列(AnimWebP/WebM/MP4/ANI/ICO): 各层原始像素(未画布化, 深拷贝)
+    // 帧序列(AnimWebP/WebM/MP4/ANI): 各层原始像素(未画布化, 深拷贝)
+    // (#3079) ICO动画文档只收集挑中的单帧组(内容分辨率最大)作为图标源
     std::vector<std::vector<uint8_t>> frames;
     std::vector<int> frameW, frameH;
     std::vector<float> frameDelays;
@@ -9388,8 +9392,41 @@ static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::st
     else if (ext == "ico") p.kind = EditorSavePlan::ICO;
     else p.kind = EditorSavePlan::Stbi; // png/jpg/jpeg/bmp/tga
 
-    if (p.kind == EditorSavePlan::Static || p.kind == EditorSavePlan::AVIF ||
-        p.kind == EditorSavePlan::Stbi) {
+    if (p.kind == EditorSavePlan::ICO) {
+        // (#3079风主令) ICO=静态多分辨率图标, 源图自动缩放对齐各合规档。
+        // 源选择: 动画文档(打开的gif/ani/多分辨率ico)取"内容分辨率最大"的
+        // 帧组画面(打开多分辨率ico=各条目已展开为帧组层, 取最大条目即原图);
+        // 普通文档/无有效帧组 → 全层合成(所见即所得, 与png/jpg保存同口径)。
+        if (ctx.animMode && ctx.animFrameCount() > 0) {
+            std::map<int, long long> frameArea;   // 帧号→组内最大层面积
+            for (auto& l : ctx.layers) {
+                if (!l || !l->isAnimationFrame || l->frame < 0) continue;
+                if (l->isMaskLayer || l->isCurveLayer) continue;
+                if (l->pixels.empty() || l->w <= 0 || l->h <= 0) continue;
+                long long a = (long long)l->w * l->h;
+                auto it = frameArea.find(l->frame);
+                if (it == frameArea.end() || a > it->second)
+                    frameArea[l->frame] = a;
+            }
+            int bestFrame = -1;
+            long long bestArea = 0;
+            for (auto& kv : frameArea)
+                if (kv.second > bestArea) { bestArea = kv.second; bestFrame = kv.first; }
+            if (bestFrame >= 0)
+                collectLayersAsFrames(p.frames, p.frameW, p.frameH,
+                                      p.frameDelays, bestFrame);
+        }
+        if (p.frames.empty()) {
+            p.composite.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+            compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, p.composite.data());
+            releaseNonDisplayLayers(ctx);   // (#2944) 静态合成(缩略图/预览)后释放非显示层RT
+            // (#2957) 像素格式不支持画布标记 → 烘焙
+            editorBakeCanvasOrient(p.composite, p.canvasW, p.canvasH, ctx.canvasRot,
+                                    ctx.canvasFlipH, ctx.canvasFlipV);
+        }
+    }
+    else if (p.kind == EditorSavePlan::Static || p.kind == EditorSavePlan::AVIF ||
+             p.kind == EditorSavePlan::Stbi) {
         p.composite.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
         compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, p.composite.data());
         releaseNonDisplayLayers(ctx);   // (#2944) 静态合成(缩略图/预览)后释放非显示层RT
@@ -9670,32 +9707,52 @@ static bool editorSaveExecPlan(EditorSavePlan plan,
         return ok;
     }
     case EditorSavePlan::ICO: {
-        // 合规尺寸: 16/24/32/48/64/128/256 正方形, 不合规图层忽略
-        static const int validSizes[] = {16, 24, 32, 48, 64, 128, 256};
-        const int numValidSizes = (int)(sizeof(validSizes) / sizeof(validSizes[0]));
-        cursor::CursorFrame cf;
-        int validCount = 0;
-        for (size_t i = 0; i < plan.frames.size(); i++) {
-            if (plan.frameW[i] != plan.frameH[i]) continue;
-            bool valid = false;
-            for (int k = 0; k < numValidSizes; k++)
-                if (plan.frameW[i] == validSizes[k]) { valid = true; break; }
-            if (!valid) continue;
-            cursor::CursorImage img;
-            img.rgba = std::move(plan.frames[i]);
-            img.width = plan.frameW[i];
-            img.height = plan.frameH[i];
-            cf.images.push_back(std::move(img));
-            validCount++;
+        // (#3079风主令) 合成图/挑中帧组 → 自动缩放对齐多分辨率档:
+        // 合规档16/24/32/48/64/128/256(上限256), 只生成≤源长边的档(不放大,
+        // 全档超源的极小图兜底最小档16放大); 非正方形源等比缩放长边对齐
+        // 档位, 居中透明填充(ICO条目须正方形)。
+        static const int kIcoSizes[] = {16, 24, 32, 48, 64, 128, 256};
+        const std::vector<uint8_t>* srcPx = &plan.composite;
+        int srcW = W, srcH = H;
+        if (!plan.frames.empty()) {   // 动画文档挑中的帧组画面(单帧)
+            srcPx = &plan.frames[0];
+            srcW = plan.frameW[0];
+            srcH = plan.frameH[0];
         }
-        if (validCount == 0) {
-            dbgPrint("[editor] ICO保存失败: 没有合规分辨率图层(需要16/24/32/48/64/128/256像素正方形)\n");
-            return false;
+        if (!srcPx || srcPx->empty() || srcW <= 0 || srcH <= 0)
+            return fail(_("ICO源图为空"));
+        const int longSide = std::max(srcW, srcH);
+        std::vector<int> sizes;
+        for (int s : kIcoSizes)
+            if (s <= longSide) sizes.push_back(s);
+        if (sizes.empty()) sizes.push_back(16);   // 极小图: 最小档兜底(放大)
+        cursor::CursorFrame cf;
+        cf.images.reserve(sizes.size());
+        for (size_t i = 0; i < sizes.size(); i++) {
+            const int s = sizes[i];
+            double scale = (double)s / longSide;
+            int sw = std::max(1, (int)(srcW * scale + 0.5));
+            int sh = std::max(1, (int)(srcH * scale + 0.5));
+            // 等比缩放(缩小=box-filter保真, 兜底放大=双线性) → 居中正方形
+            auto scaled = resizeRGBA(srcPx->data(), srcW, srcH, sw, sh);
+            if (scaled.empty()) return fail(_("ICO缩放失败"));
+            std::vector<uint8_t> square((size_t)s * s * 4, 0);
+            const int offX = (s - sw) / 2, offY = (s - sh) / 2;
+            for (int y = 0; y < sh; y++)
+                memcpy(square.data() + ((size_t)(offY + y) * s + offX) * 4,
+                       scaled.data() + (size_t)y * sw * 4, (size_t)sw * 4);
+            cursor::CursorImage img;
+            img.rgba = std::move(square);
+            img.width = img.height = s;
+            img.hotX = 0;
+            img.hotY = 0;
+            img.nominal = s;
+            cf.images.push_back(std::move(img));
+            report(0.1f + 0.75f * (float)(i + 1) / (float)sizes.size());
         }
         auto icoData = cursor::encodeICO(cf);
         if (icoData.empty()) {
-            dbgPrint("[editor] ICO编码失败\n");
-            return false;
+            return fail(_("ICO编码失败"));
         }
         report(0.9f);
         bool ok = editorWriteBytes(path, icoData.data(), icoData.size());
