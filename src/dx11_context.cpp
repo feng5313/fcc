@@ -1635,6 +1635,56 @@ double gpuDbgMs(int slot) {
 // 0.4s, 特效初始化正常), 换来每次启动省1.8s。全量删除(r1)才是灾难:
 // bf.fcc 实测 present 阻塞2544ms/帧时序SLOW2909ms、特效几十秒才显示。
 // 进程内仅首次设备创建时执行一次。
+// (#3087) 实测修正(梯度实验31轮: 删fcc自有304MB/他应用927.7MB/清空至
+// 2.3MB, 设备创建恒430~680ms不变): DXCache条目量在1.3GB内不影响设备
+// 创建 — 地板=WDDM系统负载固有成本(#2345), 全天随机1.5~2s尖峰=他GPU
+// 应用活动(同目录状态535ms↔2084ms互现); #2819"4GB=1.7~2s"仅GB级显著。
+// 但 #3081 让未超限族也逐卷读256KB内容确认 → 清扫441ms纯浪费在启动
+// 关键路径 → DxMark 标记文件持久化确认结果, 热启动全命中免读降到ms级;
+// LRU 恒保最新热族(删它=下次驱动全量重编→重写→再超限死循环)。
+// (#3087) DxMark 标记文件: %LOCALAPPDATA%\fcc\dxmark.txt, 行式
+// "name size mtimeH mtimeL conf"(conf=1本应用)。name+size+mtime全匹配才
+// 信任缓存(驱动改写卷必更新size/mtime)。读写失败→全量读(安全降级, 首启/
+// 标记丢失代价=一次性全量确认)。写回=本轮存活条目, 临时文件+MoveFileExW
+// 原子替换(多实例并发最后写者赢, 同一目录状态语义幂等)。
+struct DxMarkRec { ULONGLONG size, mtH, mtL; int conf; };
+static std::wstring dxMarkPath() {
+    wchar_t la[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
+    if (!n || n >= MAX_PATH) return std::wstring();
+    std::wstring dir = std::wstring(la, n) + L"\\fcc";
+    CreateDirectoryW(dir.c_str(), nullptr);  // 幂等, 已存在无害
+    return dir + L"\\dxmark.txt";
+}
+static bool dxMarkLoad(const std::wstring& path,
+                       std::map<std::string, DxMarkRec>* out) {
+    HANDLE fh = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (fh == INVALID_HANDLE_VALUE) return false;
+    char buf[64 * 1024];   // 134条目级~6KB, 64KB防御上限(避免大栈分配)
+    DWORD got = 0;
+    BOOL rd = ReadFile(fh, buf, sizeof(buf) - 1, &got, nullptr);
+    CloseHandle(fh);
+    if (!rd) return false;
+    buf[got] = 0;
+    char name[64]; unsigned long long sz, h, l; int conf;
+    for (char* ln = strtok(buf, "\r\n"); ln; ln = strtok(nullptr, "\r\n")) {
+        if (sscanf(ln, "%63s %llu %llu %llu %d", name, &sz, &h, &l, &conf) == 5)
+            (*out)[name] = DxMarkRec{ sz, h, l, conf };
+    }
+    return true;
+}
+static bool dxMarkSave(const std::wstring& path, const std::string& data) {
+    std::wstring tmp = path + L".tmp";
+    HANDLE fh = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (fh == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    BOOL ok = WriteFile(fh, data.data(), (DWORD)data.size(), &wr, nullptr);
+    CloseHandle(fh);
+    if (!ok || wr != (DWORD)data.size()) { DeleteFileW(tmp.c_str()); return false; }
+    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
 static void nvDxCacheSweepBeforeDevice() {
     static std::atomic<bool> s_swept{false};
     if (s_swept.exchange(true, std::memory_order_relaxed)) return;
@@ -1672,22 +1722,43 @@ static void nvDxCacheSweepBeforeDevice() {
     // 族总量超限(或未拆卷单文件超限) → 整族进入删除候选。内容确认
     // 放宽为"族内任一卷含本映像名" — 拆卷后通常仅首卷头部含映像名,
     // 逐卷各自确认会漏删残卷。
-    struct SweepEntry { std::wstring path; ULONGLONG sz; FILETIME ft; };
+    struct SweepEntry { std::wstring path, name; ULONGLONG sz; FILETIME ft;
+                        int conf; bool markHit; bool dead; };
     std::vector<SweepEntry> smalls, bigs;          // bigs下标即族成员引用
     std::map<std::string, std::vector<size_t>> fam;  // 族键(前16hex)→卷索引
+    // (#3087) DxMark预确认: name+size+mtime命中→缓存conf免读, 未命中下文读
+    const std::wstring markPath = dxMarkPath();
+    std::map<std::string, DxMarkRec> mark;
+    dxMarkLoad(markPath, &mark);
+    int markHit = 0, totalFiles = 0;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         const ULONGLONG sz = ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-        std::wstring p = dir + L"\\" + fd.cFileName;
+        SweepEntry e;
+        e.path = dir + L"\\" + fd.cFileName;
+        e.name = fd.cFileName;
+        e.sz = sz;
+        e.ft = fd.ftLastWriteTime;
+        e.conf = -1; e.markHit = false; e.dead = false;
+        ++totalFiles;
+        char nbuf[64] = {};
+        WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nbuf,
+                            sizeof(nbuf), nullptr, nullptr);
+        auto it = mark.find(nbuf);
+        if (it != mark.end() && it->second.size == sz &&
+            it->second.mtH == (ULONGLONG)fd.ftLastWriteTime.dwHighDateTime &&
+            it->second.mtL == (ULONGLONG)fd.ftLastWriteTime.dwLowDateTime) {
+            e.conf = it->second.conf; e.markHit = true; ++markHit;
+        }
         if (sz <= kMaxSmall) {   // per-app设备创建blob: 保持逐文件处理
-            smalls.push_back(SweepEntry{ std::move(p), sz });
+            smalls.push_back(std::move(e));
             continue;
         }
         std::string key;         // 容器卷: 族键=文件名前15字符(小写, 容器ID)
         for (int i = 0; fd.cFileName[i] && i < 15; ++i)
             key.push_back((char)tolower((unsigned char)fd.cFileName[i]));
         fam[key].push_back(bigs.size());
-        bigs.push_back(SweepEntry{ std::move(p), sz, fd.ftLastWriteTime });
+        bigs.push_back(std::move(e));
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 
@@ -1713,6 +1784,12 @@ static void nvDxCacheSweepBeforeDevice() {
         }
         return false;
     };
+    // (#3087) 未命中mark的条目才读内容确认(读失败=0保守保留, 同原语义):
+    // 热启动全命中 → 0次读 → 清扫ms级(原131条全读=441ms)
+    for (auto& e : smalls)
+        if (!e.markHit) e.conf = contentHasImgName(e.path) ? 1 : 0;
+    for (auto& e : bigs)
+        if (!e.markHit) e.conf = contentHasImgName(e.path) ? 1 : 0;
     auto tryDelete = [&](const std::wstring& p, ULONGLONG sz, bool big) -> bool {
         DWORD attr = GetFileAttributesW(p.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES &&
@@ -1727,10 +1804,10 @@ static void nvDxCacheSweepBeforeDevice() {
         return false;
     };
 
-    // per-app blob(≤256KB): 原逻辑 — 内容确认含本映像名才删
-    for (const auto& e : smalls) {
-        if (!contentHasImgName(e.path)) { ++kept; continue; }
-        tryDelete(e.path, e.sz, false);
+    // per-app blob(≤256KB): conf=1(内容含本映像名, #3087预确认)才删
+    for (auto& e : smalls) {
+        if (e.conf != 1) { ++kept; continue; }
+        if (tryDelete(e.path, e.sz, false)) e.dead = true;
     }
     // 容器族: 未超限=热缓存不读不删; 超限(族总量或单卷) → 族内任一卷
     // 内容确认为本应用容器 → 整族删
@@ -1754,6 +1831,12 @@ static void nvDxCacheSweepBeforeDevice() {
                    ? a.dwHighDateTime < b.dwHighDateTime
                    : a.dwLowDateTime < b.dwLowDateTime;
     };
+    // (#3087) 族确认用预计算conf(枚举时mark/内容确认), 不再逐卷现场读
+    auto famConfirmed = [&](const std::vector<size_t>& idx) {
+        for (size_t i : idx)
+            if (bigs[i].conf == 1) return true;
+        return false;
+    };
     for (const auto& kv : fam) {
         ULONGLONG total = 0;
         bool singleOver = false;
@@ -1764,12 +1847,8 @@ static void nvDxCacheSweepBeforeDevice() {
             if (ftLess(newest, bigs[i].ft)) newest = bigs[i].ft;
         }
         if (total <= kMaxOwnContainer && !singleOver) {
-            // 未超限族: 登记本应用确认族(内容确认放这, 超限路径下文重用)
-            bool confirmed = false;
-            for (size_t i : kv.second) {
-                if (contentHasImgName(bigs[i].path)) { confirmed = true; break; }
-            }
-            if (!confirmed) {   // 他应用容器族: 不动
+            // 未超限族: 登记本应用确认族
+            if (!famConfirmed(kv.second)) {   // 他应用容器族: 不动
                 kept += (int)kv.second.size();
                 continue;
             }
@@ -1782,40 +1861,60 @@ static void nvDxCacheSweepBeforeDevice() {
             kept += (int)kv.second.size();   // 先记 kept, LRU 删时改记 pruned
             continue;
         }
-        bool confirmed = false;
-        for (size_t i : kv.second) {
-            if (contentHasImgName(bigs[i].path)) { confirmed = true; break; }
-        }
-        if (!confirmed) {   // 他应用容器族: 不动
+        if (!famConfirmed(kv.second)) {   // 他应用容器族: 不动
             kept += (int)kv.second.size();
             continue;
         }
         ++prunedFam;
-        for (size_t i : kv.second) tryDelete(bigs[i].path, bigs[i].sz, true);
+        for (size_t i : kv.second)
+            bigs[i].dead = tryDelete(bigs[i].path, bigs[i].sz, true);
     }
-    // (#3081) 本应用容器总量 LRU: 超 768MB → 最旧确认族开始删到达标
+    // (#3081) 本应用容器总量 LRU: 超 512MB → 最旧确认族开始删到达标
+    // (#3087) 末位最新热族恒不删: 删它=下次驱动全量重编→重写→再超限→再删
+    // 死循环(每启一次付一次重编); 保它=稳态总量=max(最新热族, 上限)。
     if (ownTotal > kMaxOwnTotal) {
         std::sort(ownFams.begin(), ownFams.end(),
                   [&](const OwnFam& a, const OwnFam& b) { return ftLess(a.newest, b.newest); });
         int lruFam = 0;
-        for (const auto& of : ownFams) {
+        for (size_t fi = 0; fi + 1 < ownFams.size(); ++fi) {   // 末位=最新热族
             if (ownTotal <= kMaxOwnTotal) break;
             bool anyDeleted = false;
-            for (size_t i : of.idx) {
-                if (tryDelete(bigs[i].path, bigs[i].sz, true)) anyDeleted = true;
+            for (size_t i : ownFams[fi].idx) {
+                if (tryDelete(bigs[i].path, bigs[i].sz, true)) {
+                    bigs[i].dead = true;
+                    anyDeleted = true;
+                }
                 kept -= 1;
             }
-            if (anyDeleted) { ++lruFam; ownTotal -= of.total; }
+            if (anyDeleted) { ++lruFam; ownTotal -= ownFams[fi].total; }
         }
-        dbgPrint("[DX11] (#3081) 本应用容器总量%lluMB超%lluMB: LRU删最旧%d族\n",
+        dbgPrint("[DX11] (#3081) 本应用容器总量%lluMB超%lluMB: LRU删最旧%d族"
+                 "(保最新热族)\n",
                  (unsigned long long)(ownTotal / (1024 * 1024)),
                  (unsigned long long)(kMaxOwnTotal / (1024 * 1024)), lruFam);
     }
+    // (#3087) 写回DxMark: 本轮存活条目(已删的不写), 下轮免全量读
+    if (!markPath.empty() && totalFiles > 0) {
+        std::string out;
+        char line[256], nbuf[64];
+        auto wrRec = [&](const SweepEntry& e) {
+            WideCharToMultiByte(CP_UTF8, 0, e.name.c_str(), -1, nbuf,
+                                sizeof(nbuf), nullptr, nullptr);
+            snprintf(line, sizeof(line), "%s %llu %llu %llu %d\n", nbuf,
+                     (unsigned long long)e.sz,
+                     (unsigned long long)e.ft.dwHighDateTime,
+                     (unsigned long long)e.ft.dwLowDateTime, e.conf);
+            out += line;
+        };
+        for (const auto& e : smalls) if (!e.dead) wrRec(e);
+        for (const auto& e : bigs) if (!e.dead) wrRec(e);
+        dxMarkSave(markPath, out);
+    }
     dbgPrint("[DX11] 启动清扫DXCache: per-app blob删=%d 超%dMB容器删=%d族/%d卷(%.1fMB) "
-             "skip=%d kept=%d %.1fms\n", del,
+             "skip=%d kept=%d mark=%d/%d %.1fms\n", del,
              (int)(kMaxOwnContainer / (1024 * 1024)), prunedFam, pruned,
              (double)prunedBytes / (1024.0 * 1024.0), skip, kept,
-             (platformGetTime() - t0) * 1000.0);
+             markHit, totalFiles, (platformGetTime() - t0) * 1000.0);
 }
 
 static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
