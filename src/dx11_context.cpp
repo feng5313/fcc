@@ -1669,7 +1669,7 @@ static void nvDxCacheSweepBeforeDevice() {
     // 族总量超限(或未拆卷单文件超限) → 整族进入删除候选。内容确认
     // 放宽为"族内任一卷含本映像名" — 拆卷后通常仅首卷头部含映像名,
     // 逐卷各自确认会漏删残卷。
-    struct SweepEntry { std::wstring path; ULONGLONG sz; };
+    struct SweepEntry { std::wstring path; ULONGLONG sz; FILETIME ft; };
     std::vector<SweepEntry> smalls, bigs;          // bigs下标即族成员引用
     std::map<std::string, std::vector<size_t>> fam;  // 族键(前16hex)→卷索引
     do {
@@ -1684,7 +1684,7 @@ static void nvDxCacheSweepBeforeDevice() {
         for (int i = 0; fd.cFileName[i] && i < 15; ++i)
             key.push_back((char)tolower((unsigned char)fd.cFileName[i]));
         fam[key].push_back(bigs.size());
-        bigs.push_back(SweepEntry{ std::move(p), sz });
+        bigs.push_back(SweepEntry{ std::move(p), sz, fd.ftLastWriteTime });
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 
@@ -1710,7 +1710,7 @@ static void nvDxCacheSweepBeforeDevice() {
         }
         return false;
     };
-    auto tryDelete = [&](const std::wstring& p, ULONGLONG sz, bool big) {
+    auto tryDelete = [&](const std::wstring& p, ULONGLONG sz, bool big) -> bool {
         DWORD attr = GetFileAttributesW(p.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES &&
             (attr & FILE_ATTRIBUTE_READONLY))
@@ -1718,7 +1718,10 @@ static void nvDxCacheSweepBeforeDevice() {
         if (DeleteFileW(p.c_str())) {
             if (big) { ++pruned; prunedBytes += sz; }
             else ++del;
-        } else ++skip;  // 他进程持有(在用) → 跳过
+            return true;
+        }
+        ++skip;  // 他进程持有(在用) → 跳过
+        return false;
     };
 
     // per-app blob(≤256KB): 原逻辑 — 内容确认含本映像名才删
@@ -1728,15 +1731,52 @@ static void nvDxCacheSweepBeforeDevice() {
     }
     // 容器族: 未超限=热缓存不读不删; 超限(族总量或单卷) → 族内任一卷
     // 内容确认为本应用容器 → 整族删
+    // (#3081) 新形态: #3048 族聚合修后驱动改为"每 shader 版本一族" —
+    // 每族 256+16MB 级(<512MB 族上限)但**族数量膨胀**(本机实测 135 条目
+    // /1.3GB 总量: 4×256MB 各自独立族 + 大量 16MB 族), 单族判定恒不触发
+    // → 设备创建 535ms(健康 209-246 的 2 倍+, #3048 病理同曲线)。修:
+    // 本应用确认族**总目录量**上限 768MB — 超限按族最新卷写入时间 LRU
+    // 从旧到新删(旧版本 shader 容器, 删除仅换一次性驱动侧重编 #2819 实测
+    // 0.4s; 当前版本热族恒最新恒保留)。
+    // 内容确认含 fcc.exe 的实测族(256MB级)含新旧两个驱动版本容器(容器ID
+    // 前缀不同+写入时间分层) — 上限 512MB 恰好放行"当前热版本", 触发时
+    // LRU 删最旧=旧驱动版本残留族(删后本应用~256MB, 设备创建实测基线
+    // 48MB=236ms/535ms@600MB 曲线插值~300ms)。
+    static const ULONGLONG kMaxOwnTotal = 512ull * 1024 * 1024;
+    struct OwnFam { std::vector<size_t> idx; ULONGLONG total; FILETIME newest; };
+    std::vector<OwnFam> ownFams;
+    ULONGLONG ownTotal = 0;
+    auto ftLess = [](const FILETIME& a, const FILETIME& b) {
+        return a.dwHighDateTime != b.dwHighDateTime
+                   ? a.dwHighDateTime < b.dwHighDateTime
+                   : a.dwLowDateTime < b.dwLowDateTime;
+    };
     for (const auto& kv : fam) {
         ULONGLONG total = 0;
         bool singleOver = false;
+        FILETIME newest = {};
         for (size_t i : kv.second) {
             total += bigs[i].sz;
             if (bigs[i].sz > kMaxOwnContainer) singleOver = true;
+            if (ftLess(newest, bigs[i].ft)) newest = bigs[i].ft;
         }
         if (total <= kMaxOwnContainer && !singleOver) {
-            kept += (int)kv.second.size();
+            // 未超限族: 登记本应用确认族(内容确认放这, 超限路径下文重用)
+            bool confirmed = false;
+            for (size_t i : kv.second) {
+                if (contentHasImgName(bigs[i].path)) { confirmed = true; break; }
+            }
+            if (!confirmed) {   // 他应用容器族: 不动
+                kept += (int)kv.second.size();
+                continue;
+            }
+            OwnFam of;
+            of.idx = kv.second;
+            of.total = total;
+            of.newest = newest;
+            ownFams.push_back(std::move(of));
+            ownTotal += total;
+            kept += (int)kv.second.size();   // 先记 kept, LRU 删时改记 pruned
             continue;
         }
         bool confirmed = false;
@@ -1749,6 +1789,24 @@ static void nvDxCacheSweepBeforeDevice() {
         }
         ++prunedFam;
         for (size_t i : kv.second) tryDelete(bigs[i].path, bigs[i].sz, true);
+    }
+    // (#3081) 本应用容器总量 LRU: 超 768MB → 最旧确认族开始删到达标
+    if (ownTotal > kMaxOwnTotal) {
+        std::sort(ownFams.begin(), ownFams.end(),
+                  [&](const OwnFam& a, const OwnFam& b) { return ftLess(a.newest, b.newest); });
+        int lruFam = 0;
+        for (const auto& of : ownFams) {
+            if (ownTotal <= kMaxOwnTotal) break;
+            bool anyDeleted = false;
+            for (size_t i : of.idx) {
+                if (tryDelete(bigs[i].path, bigs[i].sz, true)) anyDeleted = true;
+                kept -= 1;
+            }
+            if (anyDeleted) { ++lruFam; ownTotal -= of.total; }
+        }
+        dbgPrint("[DX11] (#3081) 本应用容器总量%lluMB超%lluMB: LRU删最旧%d族\n",
+                 (unsigned long long)(ownTotal / (1024 * 1024)),
+                 (unsigned long long)(kMaxOwnTotal / (1024 * 1024)), lruFam);
     }
     dbgPrint("[DX11] 启动清扫DXCache: per-app blob删=%d 超%dMB容器删=%d族/%d卷(%.1fMB) "
              "skip=%d kept=%d %.1fms\n", del,
