@@ -945,6 +945,7 @@ add_executable(fcc WIN32
     src/model_ibl.cpp      # /*[S4#2566]*/ 模型IBL环境立方图bake(天空解析辐射→cubemap+mip链)
     src/preloader.cpp
     src/busy_indicator.cpp   # #2103: 后台忙碌提示(图片左下角黑边黄字)
+    src/corner_about.cpp     # #3078 #15550: 图片左下角「风吹吹+版本」关于徽标(hover显示/点击→设置关于页)
     src/image_ops.cpp
     src/image_bgm.cpp     # #8523: 图片背景音乐播放(MF+XAudio2流式循环)
     # #7817: 弱GPU自适应画质(帧率驱动特效降级)

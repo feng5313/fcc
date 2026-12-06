@@ -144,6 +144,9 @@ std::string consumeStallHint();
 /// 立即查询当前所有卡死槽摘要(诊断用; 不清标志)。
 std::string stallSummary();
 
+/// 左下角卡死提示 badge 当前是否占用该角落 — 同位徽标(busy/关于)让位判定。
+bool stallBadgeVisible();
+
 /// 测试模式: FCC_WATCHDOG_TEST=1 时看门狗对自身注入一次假卡死事件
 /// (验证检测→落盘(pending.flag)→提示→开窗全链路, 45s 冷却)。
 bool testMode();

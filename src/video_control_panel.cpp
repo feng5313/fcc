@@ -13,6 +13,7 @@
 #include "input_handler.h" // applyResidentMode
 #include "log.h"
 #include "i18n.h"
+#include "corner_about.h"   // #15559 「风吹吹+版本」式样/悬浮特效与图片左下角同源
 #include "fcc_version.h"
 #include "photo_editor/editor.h"   // editorPreviewPlayer(预览模式动画控制)
 #include "fcp_anim_player.h"       // fcp动画播放控制
@@ -749,12 +750,9 @@ bool renderVideoControlPanel() {
     // fcp动画上下文 — 暂停态取动画(音频跟随动画暂停)
     bool paused= fcpAnimCtx ? anim.isPaused() : media::isPaused();
 
-    // ── 应用名+版本号（面板左侧，参照信息栏样式）──
-    std::string langCode = I18n::instance().currentLanguageCode();
-    const char* appName;
-    if (langCode == "zh_CN") appName = "风吹吹";
-    else appName = "FCC";
-    const char* appVer = FCC_VERSION_STR;
+    // ── 应用名+版本号（面板左侧，式样与图片左下角徽标同源 #15559）──
+    const char* appName = cornerabout::appName();
+    const char* appVer = cornerabout::version();
 
     // 计算应用名+版本号宽度
     ImGui::PushFont(nullptr, fontApp);
@@ -921,21 +919,18 @@ bool renderVideoControlPanel() {
         ImRect abb({appX,btnY},{appX+appHitW,btnY+btnS});
         ImGui::ItemSize({appHitW,btnS},0);
         ImGuiID aboutId = ImGui::GetID("##vapp_about");
+        bool appHov = false;
         if(ImGui::ItemAdd(abb,aboutId)){
-            bool ahov,aheld;
-            bool aclick=ImGui::ButtonBehavior(abb,aboutId,&ahov,&aheld);
-            if(ahov) dl->AddRectFilled(abb.Min,abb.Max,IM_COL32(255,255,255,(int)(40*alpha)),3.0f);
+            bool aheld;
+            bool aclick=ImGui::ButtonBehavior(abb,aboutId,&appHov,&aheld);
+            // (#15561 风主令) 悬浮不改变底色 — 反馈由彩虹/波浪特效呈现
             if(aclick){ openSettingsToAbout(); v.needsUpdate=true; setPanelResident(v); }
         }
         ImGui::SetCursorPos(curSave);
-        ImGui::PushFont(nullptr, fontApp);
-        float appNameH = ImGui::CalcTextSize(appName).y;
-        dl->AddText(ImGui::GetFont(), fontApp, {appX, appY-appNameH*0.5f}, IM_COL32(60,165,60,a), appName);
-        ImGui::PopFont();
-        ImGui::PushFont(nullptr, fontVer);
-        float appVerH = ImGui::CalcTextSize(appVer).y;
-        dl->AddText(ImGui::GetFont(), fontVer, {appX+appNameW+appGap, appY-appVerH*0.5f}, mpTextDim2(a), appVer);
-        ImGui::PopFont();
+        // (#15559) 式样同图片左下角徽标(绿粗体名+蓝版本), 悬浮随机彩虹/波浪动态特效
+        cornerabout::drawNameVersion(dl, ImGui::GetTime(), appX,
+                                     appY - cornerabout::nameLineHeight(fontApp) * 0.5f,
+                                     fontApp, fontVer, alpha, appHov, cornerabout::kSlotVideo);
     }
 
     #define DO_BTN(nm,icon,act) { ImGui::SetCursorScreenPos({curX,btnY}); \

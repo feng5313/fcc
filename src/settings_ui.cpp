@@ -16,6 +16,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "file_association.h"
 #include "file_write_guard.h"
 #include "i18n.h"
+#include "corner_about.h"   // #15559/#15561 「风吹吹+版本」式样与悬浮特效同源
 #include "image_meta.h"
 #include "fcp_format.h"   // (#3036) isFccPath — .fcc容器元数据写入放行
 #include "image_bgm.h" // 图片背景音乐(图片参数面板设置类别)
@@ -4809,37 +4810,6 @@ std::vector<std::string> localPkgDirs(const std::string& kind) {
 
 
 
-// 关于页标题字形底计算(#14937 底部对齐): 返回当前字体/字号下文本内
-// 字形位图底 max(Y1)*scale(相对文本盒顶)。汉字下探 descent 区而 ASCII
-// 数字/字母贴基线——基线对齐会使版本号相对"风吹吹"视觉偏高，按字形
-// 实际底对齐才是视觉底部对齐。
-static float aboutTextBottom(const char *s) {
-  const float size = ImGui::GetFontSize();
-  ImFontBaked *bk = ImGui::GetFontBaked();
-  const float scale = size / bk->Size;
-  float bot = 0.0f;
-  for (const char *p = s; *p;) {
-    unsigned c = (unsigned char)*p;
-    int adv = 1;
-    if (c >= 0xF0) {
-      c = ((c & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) |
-          (p[3] & 0x3F);
-      adv = 4;
-    } else if (c >= 0xE0) {
-      c = ((c & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-      adv = 3;
-    } else if (c >= 0xC0) {
-      c = ((c & 0x1F) << 6) | (p[1] & 0x3F);
-      adv = 2;
-    }
-    if (p[adv - 1] == '\0') break;  // UTF-8 截断保护
-    p += adv;
-    const ImFontGlyph *g = bk->FindGlyph((ImWchar)c);
-    if (g && g->Y1 > bot) bot = g->Y1;
-  }
-  return bot * scale;
-}
-
 // ============================================================================
 // Settings window
 // ============================================================================
@@ -7082,32 +7052,31 @@ void renderSettingsWindow() {
       // 内层滚动区域（#13855 风主令：与其他标签页一致，TabBar/关闭按钮不随内容滚动）
       ImGui::BeginChild("##about_scroll", ImVec2(0, 0), false);
 
-      // 应用名+版本号
+      // 应用名+版本号(#15561 风主令: 字体/大小/颜色式样与信息栏一致 + 悬浮随机特效)
+      //   信息栏口径: 应用名 baseSize 绿(80,220,80)粗体, 版本号 baseSize*0.8 蓝(80,160,255)
+      //   → 与图片左下角徽标/音乐视频面板完全同源(cornerabout::drawNameVersion)
       {
-        std::string langCode = I18n::instance().currentLanguageCode();
-        const char *appName;
-        if (langCode == "zh_CN")
-          appName = "风吹吹";
-        else
-          appName = "FCC";
+        ImGui::Dummy(ImVec2(0, 10));   // 与标签页头部的间距(原布局保持)
+        const char *appName = cornerabout::appName();
+        const char *appVer = cornerabout::version();
+        const float base = ImGui::GetStyle().FontSizeBase;
+        const float namePx = base, verPx = base * 0.8f;
+        ImFont *fnt = ImGui::GetFont();
+        const float nameW = fnt->CalcTextSizeA(namePx, FLT_MAX, 0.0f, appName).x;
+        const float nameH = fnt->CalcTextSizeA(namePx, FLT_MAX, 0.0f, appName).y;
+        const float verW = fnt->CalcTextSizeA(verPx, FLT_MAX, 0.0f, appVer).x;
+        const float gap = fnt->CalcTextSizeA(namePx, FLT_MAX, 0.0f, " ").x;
 
-        ImGui::Dummy(ImVec2(0, 10));
-        float aboutBase = ImGui::GetStyle().FontSizeBase;
-        ImGui::PushFont(nullptr, aboutBase * 1.6f);
-        // 应用名字形实际底部(相对盒顶): max(glyph->Y1)*scale
-        const float botBig = aboutTextBottom(appName);
-        ImGui::TextColored(ImVec4(0.31f, 0.86f, 0.31f, 1.0f), "%s", appName);
-        ImGui::SameLine();
-        ImGui::PushFont(nullptr, aboutBase * 1.07f);
-        // 版本号与左侧大字底部对齐(#14937): SameLine 默认顶对齐，按两文本
-        // 字形底差下移小字(汉字下探 descent 区而数字贴基线，基线对齐
-        // 会使版本号视觉偏高)
-        const float botSmall = aboutTextBottom(FCC_VERSION_STR);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + botBig - botSmall);
-        ImGui::TextColored(ImVec4(0.31f, 0.63f, 1.0f, 1.0f), " %s",
-                           FCC_VERSION_STR);
-        ImGui::PopFont();
-        ImGui::PopFont();
+        // 占位条目(悬浮命中): ItemSize 仅推进布局光标, 必须 ItemAdd 登记矩形才有 hover(#15568)
+        ImVec2 pos = ImGui::GetCursorScreenPos();
+        ImGui::ItemSize(ImVec2(nameW + gap + verW, nameH));
+        bool hov = false;
+        if (ImGui::ItemAdd(ImRect(pos, ImVec2(pos.x + nameW + gap + verW, pos.y + nameH)),
+                           ImGui::GetID("##about_namever")))
+          hov = ImGui::IsItemHovered();
+        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        cornerabout::drawNameVersion(ImGui::GetWindowDrawList(), ImGui::GetTime(), pos.x, pos.y,
+                                     namePx, verPx, 1.0f, hov, cornerabout::kSlotSettings);
       }
 
       ImGui::Dummy(ImVec2(0, 8));
@@ -7157,6 +7126,24 @@ void renderSettingsWindow() {
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
       ImGui::TextUnformatted(_(kIntroPool[s_introIdx]));
       ImGui::PopTextWrapPos();
+
+      // 使用说明(#15562 风主令): 中文指向 docs/user-instruction.md, 其他语言指向
+      // 英文版 user-instruction-en.md(GitHub blob 直链, 浏览器打开)
+      {
+        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::TextColored(getAccentColor(), _("使用说明"));
+        if (ImGui::IsItemHovered()) {
+          uiTip("%s", _("打开使用说明"));
+          ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+          const char *url = I18n::instance().currentLanguageCode() == "zh_CN"
+                                ? "https://github.com/feng5313/fcc/blob/main/docs/user-instruction.md"
+                                : "https://github.com/feng5313/fcc/blob/main/docs/user-instruction-en.md";
+          ShellExecuteW(nullptr, L"open", fcc::utf8ToWide(url).c_str(), nullptr, nullptr,
+                        SW_SHOWNORMAL);
+        }
+      }
 
       // 官方网站: 点击访问(URL 附带单向散列设备标识令牌——仅为SHA256散列,
       // 不含硬件/账户原文、无隐私; 站点识别访问来源; 风主令 #12400)

@@ -40,6 +40,7 @@
 #include "photo_editor/editor_ui.h"
 #include "plugins/plugin_host.h"
 #include "renderer.h" // 用于 g_window
+#include "corner_about.h"  // #3078 #15550: 图片左下角「风吹吹+版本」关于徽标悬停/点击
 #include <atomic>     // (#2946) RPC合成拖拽请求队列
 #include "settings_ui.h"
 #include "softbody.h"
@@ -3502,7 +3503,8 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   // 壁纸模式 fccOnTop 恒 true = 桌面即画布, 互动保持全局响应(壁纸特性);
   // 非壁纸模式被其它程序窗口遮挡处按住左键(操作属他窗)不算图片交互。
   // 窗口表滞后一帧(ImGui Active=上一渲染帧), 对0.3s长按判定无感知影响。
-  mousesample::setPointerDomain(fccOnTop, mouseOnAnyUiWindow(s.cursorPos));
+  const bool onUiPanel = mouseOnAnyUiWindow(s.cursorPos);
+  mousesample::setPointerDomain(fccOnTop, onUiPanel);
 
   double newMouseX = (double)s.cursorPos.x;
   double newMouseY = (double)s.cursorPos.y;
@@ -3534,6 +3536,12 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   // 悬浮检测若只在渲染帧做，静止画面下按钮永远无法出现。
   // 悬停期间持续置 needsUpdate（悬停高亮/按下反馈实时刷新）。
   if (imgCornerHovered())
+    v.needsUpdate = true;
+
+  // (#3078 #15550) 图片左下角「风吹吹+版本」关于徽标 — 悬停唤醒渲染。
+  // 同右上角按钮: 静止休眠期主循环跳渲染, 悬停检测必须走输入路径;
+  // UI 面板(视频/音乐控制面板等)覆盖处不显示(防遮挡 + 防误吞面板点击)。
+  if (cornerabout::updateHover(s.cursorPos, onUiPanel))
     v.needsUpdate = true;
 
   // 信息栏隐藏时鼠标贴近屏幕顶部边缘 → 唤醒渲染以触发显示。
@@ -4032,6 +4040,32 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_lmbPressedOnImgMinBtn = false;
       }
       // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
+      v.lmbWasDown = lmbDownNow;
+      v.mouseOnImage = false;
+      return;
+    }
+  }
+
+  // (#3078 #15550) 图片左下角「风吹吹+版本」关于徽标 — 点击→设置「关于」标签页。
+  // 与信息栏/右上角按钮同款按下→释放同区域判定; 矩形仅徽标实际显示期有效
+  // (cornerabout::draw 每帧发布), 命中即拦截后续拖拽(防误平移图片)。
+  {
+    const cornerabout::HitRect& cab = cornerabout::hitRect();
+    const bool onCornerAbout =
+        cab.valid && cursorPos.x >= (long)cab.x1 && cursorPos.x <= (long)cab.x2 &&
+        cursorPos.y >= (long)cab.y1 && cursorPos.y <= (long)cab.y2;
+    if (onCornerAbout) {
+      bool lmbDownNow = inBtn(VK_LBUTTON);
+      static bool s_lmbPressedOnCornerAbout = false;
+      if (lmbDownNow && !v.lmbWasDown) s_lmbPressedOnCornerAbout = true;
+      if (!lmbDownNow && v.lmbWasDown) {
+        if (s_lmbPressedOnCornerAbout) {
+          openSettingsToAbout();   // settings_ui.cpp: 设置窗口切「关于」页
+          v.showInfoBar();
+        }
+        s_lmbPressedOnCornerAbout = false;
+      }
+      if (!lmbDownNow) s_lmbPressedOnCornerAbout = false;
       v.lmbWasDown = lmbDownNow;
       v.mouseOnImage = false;
       return;

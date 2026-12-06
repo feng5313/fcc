@@ -25,18 +25,21 @@
 
 namespace {
 
+bool s_badgeShown = false;   // badge 当前占用图片左下角(同位徽标让位判定)
+
 class WatchdogBadgeNode : public engine::UiCustomWidget {
 public:
     const char* className() const override { return "WatchdogBadge"; }
 
     void onDraw(engine::UiContext&) override {
         // #10892 安装程序版: 不显示卡死提示badge(其点击会弹报告窗, 一并禁用)
-        if (selfinst::g_installerMode) return;
+        if (selfinst::g_installerMode) { s_badgeShown = false; return; }
         if (watchdog::consumeStallEvent()) {
             summary_ = watchdog::consumeStallHint();
             if (!summary_.empty())
                 LOGI("[watchdog] 卡死提示: %s\n", summary_.c_str());
         }
+        s_badgeShown = !summary_.empty();   // 占用图片左下角(同位徽标让位)
         if (summary_.empty()) return;
 
         const auto& v = g_viewer;
@@ -95,6 +98,7 @@ public:
         if (hov && io.MouseClicked[0]) {
             crashrep::openStallReport();
             summary_.clear();
+            s_badgeShown = false;   // 立即释放角落(同帧让 busy/关于徽标可占用)
         }
     }
 
@@ -113,3 +117,7 @@ engine::Node* ensureWatchdogBadgeNode() {
     uiRoot->addChild(n);
     return n;
 }
+
+namespace watchdog {
+bool stallBadgeVisible() { return s_badgeShown; }
+}  // namespace watchdog

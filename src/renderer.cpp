@@ -92,6 +92,7 @@ using namespace fcc;
 #include "crash_report.h"  // 崩溃报告每帧 tick（Toast 派发/当前文件名无锁快照）
 #include "hot_reload_error.h"  // 热重载报错独立窗口渲染
 #include "busy_indicator.h"    // #2103: 后台忙碌提示(图片左下角黑边黄字)
+#include "corner_about.h"      // #3078 #15550: 图片左下角「风吹吹+版本」关于徽标
 #include "capture_recorder.h"  // #2304: 截屏录屏面板每帧渲染+录制指示器
 // #9707/#9711: 看门狗卡死提示(左下角, 点击→crashrep崩溃报告窗) — watchdog_ui.cpp
 void settingsInitDefaults();   // settings_ui.cpp
@@ -2172,6 +2173,10 @@ void updateViewerFrameLogic() {
         }
     }
 
+    // (#3078 #15550) 图片左下角「关于」徽标淡入/淡出 — 同右上角按钮语义:
+    // 进入触发区由输入路径(trackCursor)唤醒, 此处推进动画并续帧(离开后淡出)。
+    cornerabout::tickFade();
+
     // FPS 计算（必须每展示帧计数，不能跟 ImGui 降频）
     // #9656 口径: 主循环率 (loopFps)。排队语义 Present 下主循环被 GPU 反压
     // 步进, 主循环率=呈现率, 单一数字诚实; FCC_PRESENT_MODE=2 渲染门控下
@@ -3172,7 +3177,9 @@ void renderFrame() {
 
         // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + info(白) + 滚轮模式 + 速退模式
         float curX = startX;
-        // #10882: appName+ver 可点击打开设置「关于」页(hover 半透明高亮底)
+        // #10882: appName+ver 可点击打开设置「关于」页(仅登记热区;
+        // #15561 风主令: 悬浮不改变底色, 反馈由彩虹/波浪特效呈现)
+        bool infoAboutHov = false;
         {
             float appLineH;
             ImGui::PushFont(nullptr, baseSize);
@@ -3180,39 +3187,20 @@ void renderFrame() {
             ImGui::PopFont();
             float abX2 = startX + appW + nameVerGap + verW;
             float abY2 = 3.0f + appLineH;
-            bool aboutHov = (mousePos.x >= startX && mousePos.x <= abX2 &&
-                             mousePos.y >= 2.0f && mousePos.y <= abY2);
-            if (aboutHov) {
-                ImGui::GetForegroundDrawList()->AddRectFilled(
-                    ImVec2(startX, 2.0f), ImVec2(abX2, abY2),
-                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
-            }
+            infoAboutHov = (mousePos.x >= startX && mousePos.x <= abX2 &&
+                            mousePos.y >= 2.0f && mousePos.y <= abY2);
             g_infoBarAboutBtn.x1 = startX;
             g_infoBarAboutBtn.y1 = 2.0f;
             g_infoBarAboutBtn.x2 = abX2;
             g_infoBarAboutBtn.y2 = abY2;
             g_infoBarAboutBtn.valid = true;
         }
-        {
-            // 前景层 AddText 直绘(字体/颜色显式传参, 不经窗口光标/样式栈)
-            ImDrawList* fgdl = ImGui::GetForegroundDrawList();
-            ImGui::PushFont(nullptr, baseSize);
-            ImFont* af = ImGui::GetFont();
-            float afs = ImGui::GetFontSize();
-            // 粗体：绘制两次偏移1px
-            fgdl->AddText(af, afs, ImVec2(curX, 3),
-                          IM_COL32(80, 220, 80, (int)(255 * alpha)), appName);
-            fgdl->AddText(af, afs, ImVec2(curX + 1, 3),
-                          IM_COL32(80, 220, 80, (int)(255 * alpha)), appName);
-            ImGui::PopFont();
-            curX += appW + ImGui::CalcTextSize(" ").x;
-
-            ImGui::PushFont(nullptr, baseSize * 0.8f);
-            fgdl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(curX, 5),
-                          IM_COL32(80, 160, 255, (int)(255 * alpha)), ver);
-            ImGui::PopFont();
-            curX += verW + spacerW;
-        }
+        // #15561(风主令): 信息栏「风吹吹+版本号」加随机悬浮特效(彩虹/波浪二选一) —
+        // 式样不变(baseSize 绿粗体名 + baseSize*0.8 蓝版本), 与左下角徽标/面板/关于页同源
+        curX = cornerabout::drawNameVersion(ImGui::GetForegroundDrawList(), ImGui::GetTime(),
+                                            curX, 3.0f, baseSize, baseSize * 0.8f, alpha,
+                                            infoAboutHov, cornerabout::kSlotInfoBar);
+        curX += verW + spacerW;
 
         // center 区（字体 0.93）
         ImGui::PushFont(nullptr, baseSize * 0.93f);
@@ -3912,6 +3900,9 @@ void renderFrame() {
     // 后台忙碌提示(#2103) — 图片左下角黑边黄字(热重载/编译Shader/插件/
     // 扩展/预加载图片/视频/缩略图)。前景绘制(最上层, 不被面板遮挡)。
     busy::draw();
+    // (#3078 #15550) 图片左下角「风吹吹+版本」关于徽标 — 鼠标悬停时显示,
+    // 点击→设置「关于」页; busy/看门狗提示占用同位时让位(hintOccupied)。
+    cornerabout::draw();
     // #2503 鼠标扫掠轨迹可视化对比(风主令#11682): CPU轨迹 vs GPU判定轨迹
     particles::drawSweepDebugOverlay();
     // #2663 云轨迹交互显示(风主令#12567): 种子线轨迹+stamp半径圈, 与

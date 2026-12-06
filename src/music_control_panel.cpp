@@ -17,6 +17,7 @@
 #include "input_handler.h" // applyResidentMode
 #include "log.h"
 #include "i18n.h"
+#include "corner_about.h"   // #15559 「风吹吹+版本」式样/悬浮特效与图片左下角同源
 #include "keybind_system.h"
 #include "fcc_version.h"
 #include "settings_ui.h"    // openSettingsToAbout: 面板应用名+版本点击入口
@@ -821,12 +822,9 @@ bool renderMusicControlPanel() {
     float gap=2;
     bool paused=media::isPaused();
 
-    // ── 应用名+版本号 ──
-    std::string langCode = I18n::instance().currentLanguageCode();
-    const char* appName;
-    if (langCode == "zh_CN") appName = "风吹吹";
-    else appName = "FCC";
-    const char* appVer = FCC_VERSION_STR;
+    // ── 应用名+版本号(文案/式样与图片左下角徽标同源 #15559) ──
+    const char* appName = cornerabout::appName();
+    const char* appVer = cornerabout::version();
 
     ImGui::PushFont(nullptr, fontApp);
     float appNameW = ImGui::CalcTextSize(appName).x;
@@ -955,21 +953,18 @@ bool renderMusicControlPanel() {
         ImRect abb({appX,btnY},{appX+appHitW,btnY+btnS});
         ImGui::ItemSize({appHitW,btnS},0);
         ImGuiID aboutId = ImGui::GetID("##mapp_about");
+        bool appHov = false;
         if(ImGui::ItemAdd(abb,aboutId)){
-            bool ahov,aheld;
-            bool aclick=ImGui::ButtonBehavior(abb,aboutId,&ahov,&aheld);
-            if(ahov) dl->AddRectFilled(abb.Min,abb.Max,IM_COL32(255,255,255,(int)(40*alpha)),3.0f);
+            bool aheld;
+            bool aclick=ImGui::ButtonBehavior(abb,aboutId,&appHov,&aheld);
+            // (#15561 风主令) 悬浮不改变底色 — 反馈由彩虹/波浪特效呈现
             if(aclick){ openSettingsToAbout(); v.needsUpdate=true; setPanelResident(v); }
         }
         ImGui::SetCursorPos(curSave);
-        ImGui::PushFont(nullptr, fontApp);
-        float appNameH = ImGui::CalcTextSize(appName).y;
-        dl->AddText(ImGui::GetFont(), fontApp, {appX, appY - appNameH * 0.5f}, IM_COL32(60, 165, 60, a), appName);
-        ImGui::PopFont();
-        ImGui::PushFont(nullptr, fontVer);
-        float appVerH = ImGui::CalcTextSize(appVer).y;
-        dl->AddText(ImGui::GetFont(), fontVer, {appX + appNameW + appGap, appY - appVerH * 0.5f}, mpTextDim2(a), appVer);
-        ImGui::PopFont();
+        // (#15559) 式样同图片左下角徽标(绿粗体名+蓝版本), 悬浮随机彩虹/波浪动态特效
+        cornerabout::drawNameVersion(dl, ImGui::GetTime(), appX,
+                                     appY - cornerabout::nameLineHeight(fontApp) * 0.5f,
+                                     fontApp, fontVer, alpha, appHov, cornerabout::kSlotMusic);
     }
 
     #define DO_BTN(nm,icon,act) { ImGui::SetCursorScreenPos({curX,btnY}); \
