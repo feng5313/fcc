@@ -3749,25 +3749,32 @@ void frame() {
             // (#2908 节奏根修 v3 — 呼吸感根治) march 预算随 evolve 扩容:
             // 快照周期收紧 (cycMax 0.16/e) 需要更高块率 — crossfade 稀释
             // (呼吸感) ∝ 相邻快照 z 差 Δz = kMorphZ·0.15·e·周期, 周期必须跟
-            // 得上目标。预算 = 2ms×(1+2e): e=1 → 6ms/调用 (march GPU ~20%,
-            // 延时摄影拉满模式的合理代价 — 实际块数仍由 want 时间驱动定, 预
-            // 算只放行不追加); 默认档 e≤0.05 → ~2.1ms, 稳态 fps 不受影响。
-            // (#3074 风主令: 开图 1 秒内到达并维持 150fps+) 基价 4→2ms: 4K 高
-            // 特效稳态 GPU 实测 ≈特效本体 4.2ms+固定 ~2ms, march 4.1ms 时总
-            // ~10ms/帧 = 90fps 瓶颈 (风主实测); 降至 2.1ms → 总 ~8ms = 125fps+。
-            // 默认档 want 块率(64块/0.9s=1.2块/帧)×1.8ms=2.16ms 仍由预算放行
-            // (want<预算上限), 高 e 档预算扩容保留演化能力。
-            const float kMarchBudgetMs = 2.0f * (1.0f + 2.0f * p.cloudEvolve);
+            // 得上目标。预算 = 基价×(1+2e): e=1 → 基价×3ms/调用, 延时摄影拉满
+            // 模式的合理代价 — 实际块数仍由 want 时间驱动定, 预算只放行不
+            // 追加); 默认档 e≤0.05 → ~基价×1.05, 稳态 fps 不受影响。
+            // (#3074 风主令: 开图 1 秒内到达并维持 150fps+) 稳态基价 4→2ms:
+            // 4K 高特效稳态 GPU 实测 ≈特效本体 4.2ms+固定 ~2ms, march 4.1ms
+            // 时总 ~10ms/帧 = 90fps 瓶颈 (风主实测); 降至 2.1ms → 总 ~8ms =
+            // 125fps+。默认档 want 块率(64块/0.9s=1.2块/帧)×1.8ms=2.16ms 仍由
+            // 预算放行 (want<预算上限), 高 e 档预算扩容保留演化能力。
+            // (#3081 出图链回归修复) s_domeFull 整幅追赶期(开图首烘/参数突变
+            // /dome重建)独立预算: 基价 4ms + 折算 cap 16ms (0.50.189 行为)。
+            // #3074 一刀切砍半使追赶期 8块/帧→4块/帧(cap8), 64 块整幅出云
+            // 时间×2 = 天空云层出现 2s→4s+ 回归(风主#3081 实测 5s)。追赶期
+            // 总量有界 (64块×1.8ms≈115ms GPU) 且短暂, 不触及稳态 150fps 瓶颈;
+            // 稳态(追赶结束 s_domeFull=false)维持 #3074 的 2ms/8ms 不变。
+            const float kMarchBaseMs = (s_domeFull ? 4.0f : 2.0f) * (1.0f + 2.0f * p.cloudEvolve);
             float blkMs = 1.8f * ((float)s_cloudW * (float)s_cloudW / (1536.0f * 1536.0f)) *
                           ((std::max)(s_marchSteps, 8.0f) / 72.0f);
             blkMs = std::clamp(blkMs, 0.08f, 3.0f);
-            // (#2873 风主令#14506①根修/#3074) 预算按真实间隔折算 (上限 8ms/调用,
-            // ≈4×基价: 空闲节流 (1fps) 下仍能追赶真实时间 (整幅 64 块×1.8ms≈
-            // 115ms 总量, 空闲慢速烘焙无视觉影响), 但慢帧 (JIT/装载期) 下预算
-            // 膨胀减半 → "帧慢→march 重→更慢"正反馈强度减半 (旧 48ms 时代的
-            // 锁死螺旋已根除, 16ms 仍过重)。
-            const float marchMs = std::clamp(kMarchBudgetMs * (float)std::max(1.0, cloudElapsed * 60.0),
-                                             kMarchBudgetMs, 8.0f);
+            // (#2873 风主令#14506①根修/#3074) 预算按真实间隔折算 (稳态上限
+            // 8ms/调用 ≈4×基价: 空闲节流 (1fps) 下仍能追赶真实时间, 整幅 64
+            // 块×1.8ms≈115ms 总量, 空闲慢速烘焙无视觉影响; 追赶期上限 16ms
+            // 同 0.50.189), 慢帧 (JIT/装载期) 下稳态预算膨胀减半 → "帧慢→march
+            // 重→更慢"正反馈强度减半 (旧 48ms 时代的锁死螺旋已根除, 16ms 仅
+            // 追赶期使用且总量有界)。
+            const float marchMs = std::clamp(kMarchBaseMs * (float)std::max(1.0, cloudElapsed * 60.0),
+                                             kMarchBaseMs, s_domeFull ? 16.0f : 8.0f);
             const int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
             const bool lightPend = s_lightMask != 0;
             const bool dirtPend = s_domeDirtyMask != 0 &&

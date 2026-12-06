@@ -6576,6 +6576,10 @@ struct BgCompileJob {
     UINT flags = 0;
     std::vector<Dx11ShMacro> macros;
     uint64_t h = 0;
+    // (#3081) 启动期限时同步等待的完成事件(可选): 编译结束(成功/失败)时
+    // SetEvent+CloseHandle; ev 所有权归 worker(enqueue 拒绝路径在锁内关闭,
+    // 等待方 WaitForSingleObject 返回 WAIT_FAILED=按超时处理, 不重复关闭)
+    HANDLE doneEv = nullptr;
 };
 static std::mutex s_bgKickMtx;
 static std::condition_variable s_bgKickCv;
@@ -6600,6 +6604,11 @@ static void bgKickWorker() {
             dx11CompileShaderEx(job.src.c_str(), job.entry.c_str(), job.target.c_str(),
                                 job.flags, &blob, mac, job.macros.size());
         if (blob) blob->Release();
+        // (#3081) 通知启动期等待者(无论成败 — 失败时等待方重查 miss 走回退链)
+        if (job.doneEv) {
+            SetEvent(job.doneEv);
+            CloseHandle(job.doneEv);
+        }
         // (#2655) 同hash 60s 一条(done 不再拦截后每帧重投会重复打印)
         {
             std::lock_guard<std::mutex> lk2(s_bgKickMtx);
@@ -6634,7 +6643,7 @@ static void bgKickWorker() {
 
 static void bgKickEnqueue(const char* src, const char* entry, const char* target,
                           UINT flags, const Dx11ShMacro* macros, size_t nMacros,
-                          uint64_t h) {
+                          uint64_t h, HANDLE doneEv = nullptr) {
     std::lock_guard<std::mutex> lk(s_bgKickMtx);
     const char* why = nullptr;
     if (s_bgKickQueued.count(h)) why = "already-queued";
@@ -6643,6 +6652,7 @@ static void bgKickEnqueue(const char* src, const char* entry, const char* target
     // HIT, 重投重编兜底(每次仅 DXBC 秒级) — 防变体被 done 永久搁置
     else if (s_bgKickQ.size() >= 64) why = "queue-full";
     if (why) {
+        if (doneEv) CloseHandle(doneEv);   // (#3081) 拒绝入队: ev 所有权退还关闭(等待方 Wait 得 WAIT_FAILED=按超时走)
         double nowT = platformGetTime();
         auto& last = s_bgRejLogLast[h];   // 复用拒绝日志节流表(30s同hash一条)
         if (nowT - last < 30.0) return;
@@ -6658,13 +6668,18 @@ static void bgKickEnqueue(const char* src, const char* entry, const char* target
     j.flags = flags;
     if (macros && nMacros) j.macros.assign(macros, macros + nMacros);
     j.h = h;
+    j.doneEv = doneEv;
     s_bgKickQueued.insert(h);
     s_bgKickQ.push_back(std::move(j));
     if (!s_bgKickStarted) {
         s_bgKickStarted = true;
-        std::thread(bgKickWorker).detach();
+        // (#3081) 3 worker 并行: D3DCompile 纯CPU线程安全(#2260 gen 并行段
+        // 长期实证; Create* 互踢铁律不受影响 — bg 只编译+落盘不建对象)。
+        // 启动期多个 miss 变体并行补编, 出图链不再串行排队等(单线程时代
+        // 多 miss 总时间=sum, 现=max); 冷机器变体缺口收敛×3。
+        for (int i = 0; i < 3; i++) std::thread(bgKickWorker).detach();
     }
-    s_bgKickCv.notify_one();
+    s_bgKickCv.notify_all();
 }
 
 bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
@@ -6728,6 +6743,38 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // (sky/ripple/softbody 均有"失败保留旧/降级"路径)维持首帧可渲染, 编译
     // 完成后下帧 HIT 热换装 — 前台画面与交互永不因编译冻结。
     if (fcc::onMainThread()) {
+        // (#3081 出图链回归修复) 启动期(帧循环未开)miss 变体限时同步等待:
+        // 投递 bg 后主线程等最多 600ms — 普通变体(实测 100~300ms)编完即
+        // 重查缓存 HIT 返回, 恢复 0.50.189 启动期同步编译的出图速度(bg
+        // 单线程串行队列出图链不再逐个排队等; 3 worker 并行下更速);
+        // 巨 shader(ps_sky 135KB 优化编译 12.9s)超时放行 bg 续编, 调用方
+        // 回退链保持 #3074 "前台永不因编译冻结"成果 — 此期间 WARP 先行图
+        // 已在屏, 等待最多 600ms/变体且立即返回降级渲染, 不冻结。
+        // ev 所有权归 bg worker(enqueue 拒绝路径锁内关闭, Wait 返回
+        // WAIT_FAILED=按超时处理); 帧循环开后维持 #3074 立即失败语义不变。
+        if (!s_frameLoopLive.load()) {
+            HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (ev) {
+                bgKickEnqueue(src, entry, target, flags, macros, nMacros, h, ev);
+                const DWORD w = WaitForSingleObject(ev, 600);
+                if (w == WAIT_OBJECT_0) {
+                    // bg 已编译落盘: 重查缓存(递归深度 1 防御 — bg 编译失败
+                    // 时重查 miss 不再二次限时等待, 直接走通用拒绝返回)
+                    thread_local int retryDepth = 0;
+                    if (retryDepth == 0) {
+                        ++retryDepth;
+                        const bool ok = dx11CompileShaderEx(src, entry, target, flags,
+                                                            outBlob, macros, nMacros);
+                        --retryDepth;
+                        if (ok) return true;
+                    }
+                } else {
+                    dbgPrint("[DX11] 启动期限时等待超时(600ms)转后台: %s/%s\n",
+                             entry, target);
+                }
+                // 超时/重查仍 miss: 走下方通用拒绝路径(bg 队列去重拦截重复投递)
+            }
+        }
         // (#2655) 投递后台补编队列(编译落盘后下帧重试即 HIT); 日志同hash
         // 30s 节流(冷机器变体补编期间曾每帧 2 条×8min 刷 4.5 万条)
         bgKickEnqueue(src, entry, target, flags, macros, nMacros, h);
