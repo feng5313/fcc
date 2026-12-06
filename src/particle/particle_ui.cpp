@@ -33,6 +33,7 @@
 #include "mouse_sampler.h"       // 统一鼠标源(固定频率平滑,帧率无关)
 #include "env.h"                 // Env::instance() (#2503 sweepDebug Lua/HTTP桥)
 #include "gpu_profiler.h"        // gpuprof::mark (#2527 粒子update/render分段计时)
+#include "crt_safe.h"            // fcc::envGet (FCC_DBG_SKIP诊断, #3086收口)
 
 // 翻转显示下内容层鼠标镜像 — 粒子env/发射位置图标的交互位置
 // 需按"视觉位置"换算: 屏幕鼠标X绕图像显示中心(=渲染镜像轴, 与
@@ -2916,8 +2917,18 @@ void ParticleUI::updateAndRender(float dt) {
 
   // ImageArea FBO 已裁到图片, 无需再 scissor
   gpuprof::mark("prnd");   // #2527 细分: render段(粒子pass+fxaa)
-  if (g_particleTextures)
-    g_particleSystem->render(g_particleTextures->getTextureHandle());
+  // #3082 诊断: FCC_DBG_SKIP bit5=32 跳粒子渲染(保留物理CS update)——
+  // 粒子链GPU成本分离测量(渲染vs物理CS占比/异步compute重叠度实测),
+  // 与 bit0=sky/2=ripples/4=sway/8=softbody/16=ocean 同族, 默认零影响。
+  {
+      static unsigned s_3082DbgSkipR = 0;
+      const char* e = fcc::envGet("FCC_DBG_SKIP");   // 每帧直读(哈希查找~百ns)
+      s_3082DbgSkipR = e && *e ? (unsigned)strtoul(e, nullptr, 0) : 0;
+      if (!(s_3082DbgSkipR & 32)) {
+          if (g_particleTextures)
+              g_particleSystem->render(g_particleTextures->getTextureHandle());
+      }
+  }
   double tUpd2 = platformGetTime();
   {
     static int s_uarN = 0;
