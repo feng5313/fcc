@@ -8,6 +8,7 @@
 // - CPU合成: 仅在脏(dirty)时执行, 缓存到streaming texture
 // - 单图层优化: 直接用图层自身纹理, 零合成开销
 // ============================================================================
+#include "crt_safe.h"
 #include "editor.h"
 #include "editor_paint.h"
 #include "editor_history.h"
@@ -27,7 +28,7 @@
 #include "../file_meta.h"   // (#2778) jpg/png标准元数据(EXIF/XMP/COM/tEXt)读写
 #include "../watchdog.h"  // selfBudget(同步解码预算窗口)
 #include "stb_image.h"
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 #include "zip_reader.h"
 #include "../fcp_format.h"
 #include "../fcp_crypto.h"       // (#3038) 条目解密/会话/安全头(载入保存联动)
@@ -143,9 +144,9 @@ static bool writeZipFile(const std::string& path, const std::vector<ZipEntry>& e
     #ifdef _WIN32
     std::wstring wpath; wpath.resize(MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0) - 1);
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), (int)wpath.size() + 1);
-    f = _wfopen(wpath.c_str(), L"wb");
+    f = fcc::wfopen(wpath.c_str(), L"wb");
     #else
-    f = fopen(path.c_str(), "wb");
+    f = fcc::fileOpen(path.c_str(), "wb");
     #endif
     if (!f) return false;
 
@@ -205,7 +206,7 @@ static bool writeZipFile(const std::string& path, const std::vector<ZipEntry>& e
     }
     uint32_t cdEnd = cdStart;
     for (const auto& c : centralDir) {
-        cdEnd += 46 + c.name.size();
+        cdEnd += (uint32_t)(46 + c.name.size());
     }
 
     // End of central directory
@@ -1725,9 +1726,9 @@ static bool editorReadFileBytesUtf8(const std::string& path, std::vector<uint8_t
     std::wstring w;
     w.resize((size_t)MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0) - 1);
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, w.data(), (int)w.size() + 1);
-    FILE* f = _wfopen(w.c_str(), L"rb");
+    FILE* f = fcc::wfopen(w.c_str(), L"rb");
 #else
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = fcc::fileOpen(path.c_str(), "rb");
 #endif
     if (!f) return false;
     char buf[65536];
@@ -4014,7 +4015,7 @@ void EditorContext::moveLayer(int from, int to, bool crossPage) {
 }
 
 // 自动备份
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 // (#2678) 异步备份全链状态 — editorPollAsyncOps每帧推进
 static render::Backend::AsyncReadback* s_backupRB = nullptr;      // 回读在飞
 static render::Backend::AsyncReadback* s_backupMapped = nullptr;  // 已Map等PNG完成
@@ -4527,7 +4528,7 @@ static void editorBackupWritePng(const char* ptr, int pitch, int w, int h,
     int wlen = MultiByteToWideChar(CP_UTF8, 0, tmpPath.c_str(), -1, nullptr, 0);
     std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
     if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, tmpPath.c_str(), -1, wPath.data(), wlen);
-    FILE* f = _wfopen(wPath.c_str(), L"wb");
+    FILE* f = fcc::wfopen(wPath.c_str(), L"wb");
     if (f) {
         ok = true;
         stbi_write_png_to_func([](void* ctx2, void* data, int size) {
@@ -4543,7 +4544,7 @@ static void editorBackupWritePng(const char* ptr, int pitch, int w, int h,
                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
     }
 #else
-    FILE* f = fopen(tmpPath.c_str(), "wb");
+    FILE* f = fcc::fileOpen(tmpPath.c_str(), "wb");
     if (f) {
         ok = true;
         stbi_write_png_to_func([](void* ctx2, void* data, int size) {
@@ -4619,7 +4620,7 @@ void syncEditorViewFromViewer() {
                                              ImGui::GetIO().DisplaySize.y / ctx.canvasH);
     ctx.viewOffsetX = v.offsetX;
     ctx.viewOffsetY = v.offsetY;
-    ctx.viewRotation = v.rotation;
+    ctx.viewRotation = (float)v.rotation;
 }
 
 void EditorContext::initCanvas(int w, int h) {
@@ -5151,7 +5152,7 @@ static void editorApplyLayerPlacement(Layer* l, bool isPdfImage, int offX, int o
         l->pdfImgMat = mat;
         // 基线摆放 "offX,offY,scaleX,scaleY"(写回检测移动/缩放)
         {
-            double b[4] = {offX, offY, 1, 1};
+            double b[4] = {(double)offX, (double)offY, 1, 1};
             size_t q = 0, n = 0;
             while (q < bbox.size() && n < 4) {
                 size_t comma = bbox.find(',', q);
@@ -5968,6 +5969,49 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
             int ec = (ci >= 0 && ci < (int)edCurveIdx.size()) ? edCurveIdx[ci] : -1;
             if (ec >= 0) tr.targetCurves.push_back(ec);
         }
+        // (#3051 处理轮6/7) SMIL文本属性→fcc虚属性映射: 应用层(applyTarget/
+        // applyOverridesToStyle)只认 fill-g1/fill-g2/fill-gpos 与函数语法 transform,
+        // SMIL 原文三形态此前静默丢弃=帧物化丢色/丢位移(风主#15482"帧图层2改色
+        // 丢失/等速变离散"): ①stop-color(宿主<stop fcc-stop="0/1">或offset)→
+        // fill-g1/fill-g2; ②fcc-gpos→fill-gpos; ③animateTransform type=translate
+        // 裸值"0,0"→"translate(0,0)"函数语法(parseXformList 口径)。
+        {
+            const std::string* srcs[2] = {&tr.rawXml, &tr.hostElem};
+            auto attrOf = [&srcs](const char* key, std::string& out) {
+                for (const std::string* s : srcs) {
+                    if (s->empty()) continue;
+                    const std::string q = std::string(key) + "=\"";
+                    size_t p = s->find(q);
+                    if (p == std::string::npos) continue;
+                    size_t e = s->find('"', p + q.size());
+                    if (e == std::string::npos) continue;
+                    out = s->substr(p + q.size(), e - (p + q.size()));
+                    return true;
+                }
+                return false;
+            };
+            if (tr.attribute == "stop-color") {
+                std::string fs, off;
+                int stopIdx = -1;
+                if (attrOf("fcc-stop", fs)) stopIdx = atoi(fs.c_str());
+                else if (attrOf("offset", off)) stopIdx = (atof(off.c_str()) < 0.5) ? 0 : 1;
+                if (stopIdx == 0) tr.attribute = "fill-g1";
+                else if (stopIdx == 1) tr.attribute = "fill-g2";
+                // 无宿主标记: 保持原文(轨道保留, 不物化)
+            } else if (tr.attribute == "fcc-gpos") {
+                tr.attribute = "fill-gpos";
+            } else if (tr.attribute == "transform" && !tr.keys.empty()) {
+                bool bare = true;
+                for (const auto& k : tr.keys)
+                    if (k.value.find('(') != std::string::npos) { bare = false; break; }
+                if (bare) {                        // 本应用导出的 type=translate 裸值形态
+                    std::string tp;
+                    if (!attrOf("type", tp) || tp.empty()) tp = "translate";
+                    for (auto& k : tr.keys)
+                        if (!k.value.empty()) k.value = tp + "(" + k.value + ")";
+                }
+            }
+        }
         ctx.svgAnims.push_back(std::move(tr));
     }
     ctx.svgAnimsSig = svganim::tracksSignature(ctx.svgAnims);
@@ -6647,7 +6691,7 @@ bool ensureEditorInitialized() {
                                     l->opacity = opacity;
                                     l->locked = layerLocked;
                                     if (layerPageAttr >= 0) l->page = layerPageAttr;
-                                    l->offsetX = offX; l->offsetY = offY;
+                                    l->offsetX = (float)offX; l->offsetY = (float)offY;
                                     l->fccOffX = layerFccOffX; l->fccOffY = layerFccOffY;   // (#3046) 锁定占位层保留offset(解锁后不丢)
                                     ctx.layers.push_back(std::move(l));
                                     continue;
@@ -9334,9 +9378,9 @@ static bool editorWriteBytes(const std::string& path, const void* data, size_t s
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
+    FILE* f = fcc::wfopen(wpath.c_str(), L"wb");
 #else
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = fcc::fileOpen(path.c_str(), "wb");
 #endif
     if (!f) return false;
     bool ok = fwrite(data, 1, size, f) == size;
@@ -9895,9 +9939,9 @@ static bool editorSaveStaticWebP(const std::string& path,
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
+    FILE* f = fcc::wfopen(wpath.c_str(), L"wb");
 #else
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = fcc::fileOpen(path.c_str(), "wb");
 #endif
     if (f) {
         wroteOk = (fwrite(outData, 1, outSize, f) == outSize);
@@ -13629,7 +13673,7 @@ void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t
     if (a.hsl_hue != 0 || a.hsl_saturation != 0 || a.hsl_lightness != 0)
         adjustHSL(&tmp, a.hsl_hue, a.hsl_saturation, a.hsl_lightness, sp);
     if (a.levels_black != 0 || a.levels_white != 255 || a.levels_gamma != 1.0f)
-        adjustLevels(&tmp, a.levels_black, a.levels_white, a.levels_gamma, sp);
+        adjustLevels(&tmp, (int)a.levels_black, (int)a.levels_white, a.levels_gamma, sp);
     if (a.cb_temp != 0 || a.cb_tint != 0)
         adjustColorBalance(&tmp, a.cb_temp, a.cb_tint, sp);
     if (a.blur_radius > 0.5f)

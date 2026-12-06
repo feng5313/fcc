@@ -10,6 +10,7 @@
 // Design: in-place file modification where possible, temp-file + rename for safety
 // ============================================================================
 
+#include "crt_safe.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -52,7 +53,7 @@ static bool readFile(const std::string& path, std::vector<uint8_t>& out) {
     CloseHandle(h);
     return ok && read_ == sz;
 #else
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = fcc::fileOpen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -112,7 +113,7 @@ static bool writeFile(const std::string& path, const std::vector<uint8_t>& data)
     TAG_LOG("Direct write succeeded (%zu bytes)", data.size());
     return true;
 #else
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = fcc::fileOpen(path.c_str(), "wb");
     if (!f) return false;
     size_t w = fwrite(data.data(), 1, data.size(), f);
     fclose(f);

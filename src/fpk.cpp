@@ -1,4 +1,5 @@
 // fpk.cpp — 非压缩 ZIP 资源包: 扫描/映射/读取/.cache 持久化
+#include "crt_safe.h"
 #include "fpk.h"
 #include "log.h"
 #include "str_convert.h"
@@ -150,11 +151,11 @@ bool ensureDir(const std::string& utf8Dir) {
 #ifdef _WIN32
 FILE* openUtf8(const std::string& path, const wchar_t* mode) {
     std::wstring w = fcc::utf8ToWide(path);
-    return _wfopen(w.c_str(), mode);
+    return fcc::wfopen(w.c_str(), mode);
 }
 #else
 FILE* openUtf8(const std::string& path, const char* mode) {
-    return fopen(path.c_str(), mode);
+    return fcc::fileOpen(path.c_str(), mode);
 }
 #endif
 

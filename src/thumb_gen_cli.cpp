@@ -48,7 +48,7 @@
 #include "str_convert.h"
 #include "thumb_guard.h"  // (#15378) 加密fcc缩略图占位/加密层排除
 
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 
 namespace fs = std::filesystem;
 

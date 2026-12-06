@@ -1,6 +1,7 @@
 // ============================================================================
 // text_encoding.cpp — 文本文件编码自动检测与转换 (共享模块)
 // ============================================================================
+#include "crt_safe.h"
 #include "text_encoding.h"
 #include <cstdio>
 #include <cstring>
@@ -286,7 +287,7 @@ bool textReadFileAuto(const std::string& path, std::string& content) {
     content = textDetectToUTF8(raw);
     return true;
 #else
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = fcc::fileOpen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);

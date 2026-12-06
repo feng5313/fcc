@@ -10,6 +10,7 @@
 //   椭圆形树冠拟合) → 几何补齐 (椭圆冠/中线树干/三角丛/
 //   半椭圆丛/窄条叶) → 贝塞尔物理数据 → JSON/叠加图导出。
 // ============================================================================
+#include "crt_safe.h"
 #include "sway_recog_gpu.h"
 #include "log.h"
 #include "platform_time.h"
@@ -834,7 +835,7 @@ static float bezEval(float p0, float p1, float p2, float p3, float t) {
 }
 
 bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
-    FILE* fp = fopen(outPath, "wb");
+    FILE* fp = fcc::fileOpen(outPath, "wb");
     if (!fp) return false;
     std::string img;
     if (imagePath)

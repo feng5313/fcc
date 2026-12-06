@@ -10,6 +10,7 @@
 // Reads directly from file — no mpv dependency, no timing issues.
 // ============================================================================
 
+#include "crt_safe.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -52,7 +53,7 @@ static bool readFileBytes(const std::string& path, std::vector<uint8_t>& out) {
     CloseHandle(h);
     return ok && read_ == sz;
 #else
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = fcc::fileOpen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);

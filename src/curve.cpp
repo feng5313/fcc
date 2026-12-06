@@ -1,3 +1,4 @@
+#include "crt_safe.h"
 #include "curve.h"
 #include "clipboard_util.h" // 系统剪贴板互通(跨fcc进程线框复制/粘贴)
 #include "contour_fit_gpu.h" // 自动匹配轮廓 纯GPU管线(N点并发魔术棒)
@@ -67,7 +68,7 @@ namespace fcc_embedded {
 
 
 // 阶段耗时剖析开关 (FCC_FIT_PROF=1 时输出stderr, 生产零开销)
-static const bool g_contourFitProf = std::getenv("FCC_FIT_PROF") != nullptr;
+static const bool g_contourFitProf = fcc::envGet("FCC_FIT_PROF") != nullptr;
 
 // 访问当前音乐内嵌封面的原始编码数据(由 plugin_host.cpp 提供)
 // 用于音乐模式下从内嵌封面图片(如ID3v2/FLAC中提取的JPEG/PNG)读取线框元数据
@@ -4114,7 +4115,7 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path,
                                int numAnchors) {
   if (path.size() < 3 || numAnchors < 3)
     return {};
-  int N = path.size();
+  int N = (int)path.size();
 
   std::vector<float> cumLen(N + 1, 0);
   for (int i = 1; i < N; i++) {
@@ -4614,13 +4615,13 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     if (gp.semantic != 0) {
       gp.semantic = 0;
       if (!contourGpu::fitContourGpu(poly, rgba, W, H, gp, boundary, &ratio)) {
-        if (std::getenv("FCC_FIT_REJECT"))
+        if (fcc::envGet("FCC_FIT_REJECT"))
           fprintf(stderr, "[fit-reject] gpu-fallback tol=%.1f\n",
                   params.tolerance);
         return false;
       }
     } else {
-      if (std::getenv("FCC_FIT_REJECT")) // 诊断默认关
+      if (fcc::envGet("FCC_FIT_REJECT")) // 诊断默认关
         fprintf(stderr,
                 "[fit-reject] gpu tol=%.1f mode=%d feather=%.1f prec=%.2f\n",
                 params.tolerance, params.mode, params.feather, params.precision);

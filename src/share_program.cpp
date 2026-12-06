@@ -4,6 +4,7 @@
 // 约束(#11317风主令): 分享程序(安装程序版)运行期仅在 %TEMP% 下写文件
 // (提取/侧车/libmpv 下载), 不写注册表, 无任何计费逻辑。
 // ============================================================================
+#include "crt_safe.h"
 #include "share_program.h"
 
 #ifdef _WIN32
@@ -392,7 +393,7 @@ static void makeWorker(ShareInputs in) {
     // FCC_SHARE_OUT 环境变量指定输出路径时跳过对话框(自动化测试钩子)。
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     std::string targetUtf8;
-    const char* envOut = getenv("FCC_SHARE_OUT");
+    const char* envOut = fcc::envGet("FCC_SHARE_OUT");
     if (envOut && *envOut) {
         targetUtf8 = envOut;
         CoUninitialize();

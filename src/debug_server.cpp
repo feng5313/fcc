@@ -9,6 +9,7 @@
 //   - 全部 JSON 响应带 CORS 头(允许浏览器控制台直接 fetch 远程调试)。
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
+#include "crt_safe.h"
 #include "debug_server.h"
 
 #ifdef _WIN32
@@ -33,7 +34,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "stb_image_write.h"   // /screenshot PNG编码(stbi_write_png_to_func)
+#include "vendored_stb_write.h"   // /screenshot PNG编码(stbi_write_png_to_func)
 #include "stb_image.h"         // LLM截图助手: PNG解码(降采样重编码)
 
 // (#2219) ImGui 窗口列举/截图 — tick 在渲染线程(ImGui 上下文线程)消费。
@@ -550,7 +551,9 @@ void handleClientImpl(SOCKET client) {
         lineEnd != std::string::npos ? headerBlock.substr(0, lineEnd)
                                      : headerBlock;
     char method[16] = {}, rawTarget[8192] = {};
-    if (sscanf(requestLine.c_str(), "%15s %8191s", method, rawTarget) != 2) {
+    if (sscanf_s(requestLine.c_str(), "%15s %8191s", method,
+                 (unsigned)sizeof(method), rawTarget,
+                 (unsigned)sizeof(rawTarget)) != 2) {
         sendJson(client, 400, {{"error", "malformed request line"}});
         return;
     }
@@ -1654,7 +1657,7 @@ bool debugServerScreenshotToFile(const std::string& pathUtf8,
     errMsg = "capture failed (render not ready / timeout / concurrent capture)";
     return false;
   }
-  FILE* f = fopen(pathUtf8.c_str(), "wb");
+  FILE* f = fcc::fileOpen(pathUtf8.c_str(), "wb");
   if (!f) { errMsg = "cannot open file: " + pathUtf8; return false; }
   fwrite(img.data(), 1, img.size(), f);
   fclose(f);
@@ -1694,7 +1697,7 @@ bool debugServerFsScreenshot(const std::string& pathUtf8,
     if (outW) *outW = w;
     if (outH) *outH = h;
     if (!pathUtf8.empty()) {
-        FILE* f = fopen(pathUtf8.c_str(), "wb");
+        FILE* f = fcc::fileOpen(pathUtf8.c_str(), "wb");
         if (!f) { errMsg = "cannot open file: " + pathUtf8; return false; }
         fwrite(img.data(), 1, img.size(), f);
         fclose(f);
@@ -2216,8 +2219,7 @@ bool debugServerHttpPost(const std::string& host, int port,
     sockaddr_in addr;
     addr.sin_family = AF_INET;
     addr.sin_port = htons((u_short)port);
-    addr.sin_addr.s_addr = inet_addr(host.c_str());
-    if (addr.sin_addr.s_addr == INADDR_NONE) {
+    if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
         // 域名解析(支持主机名)
         addrinfo hints{};
         hints.ai_family = AF_INET;
@@ -2283,7 +2285,7 @@ bool debugServerHttpPost(const std::string& host, int port,
     }
     // 状态码
     int status = 0;
-    sscanf(resp.c_str(), "HTTP/1.%*d %d", &status);
+    sscanf_s(resp.c_str(), "HTTP/1.%*d %d", &status);
     respBody = resp.substr(hdrEnd + 4);
     if (status != 200) {
         errMsg = "http status " + std::to_string(status);

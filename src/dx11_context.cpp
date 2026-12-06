@@ -1,6 +1,7 @@
 // ============================================================================
 // fcc — DX11 渲染上下文实现（C++ COM 虚函数调用）
 // ============================================================================
+#include "crt_safe.h"
 #include "dx11_context.h"
 
 
@@ -82,7 +83,7 @@ static bool pmode0GateEnabled() {
     static int v = -1;
     if (v < 0) {
         v = 1;
-        if (const char* e = getenv("FCC_PMODE0")) if (*e) v = atoi(e) ? 1 : 0;
+        if (const char* e = fcc::envGet("FCC_PMODE0")) if (*e) v = atoi(e) ? 1 : 0;
     }
     return v != 0;
 }
@@ -94,7 +95,7 @@ static int latencyCap() {
         // 吞吐理论值, 实测presented=GPU消化率恒25fps(深浅同帧率), 浅队列
         // 纯赚交互延迟。FCC_LATENCY=2/3可回退(诊断)。
         v = 1;
-        if (const char* e = getenv("FCC_LATENCY")) if (*e) v = atoi(e);
+        if (const char* e = fcc::envGet("FCC_LATENCY")) if (*e) v = atoi(e);
         if (v < 1) v = 1; if (v > 3) v = 3;
     }
     return v;
@@ -505,11 +506,11 @@ bool dx11UplwActive() {
     if (dx11IsWarpSoftwareAdapter()) return true;
     static int v = -1;
     if (v < 0) {
-        const char* e = getenv("FCC_INTEL_UPLW");
+        const char* e = fcc::envGet("FCC_INTEL_UPLW");
         // (#2545) 通用开关 FCC_UPLW（优先级最高）：=1 任意硬件强制 UPLW
         // （逐像素 alpha 立即呈现）；=0 任意硬件禁用（压制 Intel/wine 默认；
         // wine 下降级 blt+SLWA(255) 不透明 — 性能对照/诊断用）。
-        const char* g = getenv("FCC_UPLW");
+        const char* g = fcc::envGet("FCC_UPLW");
         if (g && *g == '1') {
             v = 1;
             dbgPrint("[DX11] FCC_UPLW=1: 强制UPLW立即呈现路径\n");
@@ -560,7 +561,7 @@ bool dx11UplwActive() {
 bool dx11DCompUnavailable() {
     static int s_cached = -1;
     if (s_cached < 0) {
-        const char* e = getenv("FCC_DCOMP_UNAVAILABLE");
+        const char* e = fcc::envGet("FCC_DCOMP_UNAVAILABLE");
         s_cached = (e && *e == '1') ? 1 : (fccRunningUnderWine() ? 1 : 0);
         if (s_cached)
             dbgPrint("[DX11] DComp不可用(%s): 呈现降级 — 不创建合成交换链/DComp对象\n",
@@ -760,7 +761,7 @@ bool dx11HasUserGpuPreference() {
                 const wchar_t* gp = wcsstr(val, L"GpuPreference=");
                 if (gp) {
                     unsigned v = 0;
-                    if (swscanf(gp + 14, L"%u", &v) == 1 && (v == 1 || v == 2))
+                    if (swscanf_s(gp + 14, L"%u", &v) == 1 && (v == 1 || v == 2))
                         explicitGpu = true;
                 }
             }
@@ -784,7 +785,7 @@ bool dx11IsIntelGpu() {
         if (g_dx11.deviceVendorId == 0x8086) {
             v = 1;
             // 逃生门: 诊断/Arc 强GPU用户 opt-in 恢复 mesh 布料变形路径
-            if (const char* e = getenv("FCC_INTEL_MESH"))
+            if (const char* e = fcc::envGet("FCC_INTEL_MESH"))
                 if (*e == '1') v = 0;
         }
     }
@@ -804,7 +805,7 @@ bool dx11ForceQuadRender() {
             g_dx11.deviceVendorId != 0x8086 &&  // Intel
             g_dx11.deviceVendorId != 0x1002 &&  // AMD
             g_dx11.deviceVendorId != 0) {
-            const char* e = getenv("FCC_FORCE_QUAD");
+            const char* e = fcc::envGet("FCC_FORCE_QUAD");
             if (e && *e == '1') v = 1;
         }
     }
@@ -1061,7 +1062,7 @@ static void dx11TraceStack(const char* kind) {
 // 模块名/IO均在调用线程做。返回写出条数(-1=文件打不开)。
 int dx11TraceDump(const wchar_t* path) {
     if (!path) return -1;
-    FILE* f = _wfopen(path, L"wb");
+    FILE* f = fcc::wfopen(path, L"wb");
     if (!f) return -1;
     const uint64_t head = s_traceHead.load(std::memory_order_relaxed);
     const uint64_t start = head > 4096 ? head - 4096 : 0;
@@ -1107,7 +1108,7 @@ static bool dx11TraceOn(char k) {
     static std::atomic<int> s_k{0};
     static std::atomic<bool> s_envDone{false};
     if (!s_envDone.load(std::memory_order_acquire)) {
-        const char* e = getenv("FCC_D3DTRACE");
+        const char* e = fcc::envGet("FCC_D3DTRACE");
         if (e && *e) s_k.store(*e, std::memory_order_release);
         s_envDone.store(true, std::memory_order_release);
     }
@@ -1452,7 +1453,7 @@ void gpuDbgRegister(int slot, const char* name) {
     if (slot < 0 || slot >= GPU_DBG_SLOTS || !name) return;
     if (s_gpuDbgNamed[slot]) return;   // 幂等
     s_gpuDbgNamed[slot] = true;
-    strncpy(s_gpuDbgNames[slot], name, sizeof(s_gpuDbgNames[slot]) - 1);
+    strncpy_s(s_gpuDbgNames[slot], sizeof(s_gpuDbgNames[slot]), name, _TRUNCATE);
     dbgPrint("[gpuDbg] slot%d 注册: %s (槽表默认名: %s)\n",
              slot, s_gpuDbgNames[slot], kGpuDbgSlotDesc[slot]);
 }
@@ -1553,7 +1554,7 @@ void gpuDbgPoll() {
                     static bool s_statOn = false;
                     if (!s_statInit) {
                         s_statInit = true;
-                        const char* ev = getenv("FCC_GPUDBG_STAT");
+                        const char* ev = fcc::envGet("FCC_GPUDBG_STAT");
                         s_statOn = (ev && ev[0] == '1');
                     }
                     if (s_statOn) {
@@ -1637,7 +1638,7 @@ double gpuDbgMs(int slot) {
 static void nvDxCacheSweepBeforeDevice() {
     static std::atomic<bool> s_swept{false};
     if (s_swept.exchange(true, std::memory_order_relaxed)) return;
-    if (getenv("FCC_NO_NV_CACHE_SWEEP")) {
+    if (fcc::envGet("FCC_NO_NV_CACHE_SWEEP")) {
         dbgPrint("[DX11] DXCache清扫: 已被FCC_NO_NV_CACHE_SWEEP禁用\n");
         return;
     }
@@ -2030,7 +2031,7 @@ void dx11WaitDevice() {
 // 仅 DComp 合成路径调用 (HWND blt/UPLW 分支与 HDR 互斥)。
 // ============================================================================
 static bool dx11DetectHdrOutput(HWND hwnd) {
-    const char* e = getenv("FCC_HDR");
+    const char* e = fcc::envGet("FCC_HDR");
     if (e && *e) {
         if (atoi(e) == 0) {
             dbgPrint("[DX11] #2564 FCC_HDR=0 强制 LDR 输出\n");
@@ -2872,7 +2873,7 @@ void dx11BeginFrame() {
     // 其 shader 用到的槽位(违规者由 dx11_slot_audit 检测报错)。6次批量调用µs级。
     // 诊断开关: FCC_BIND_BARRIER=0 关闭屏障(二分定位"依赖跨帧继承"的 pass 用)。
     static const bool s_barrierOn = [] {
-        const char* e = getenv("FCC_BIND_BARRIER");
+        const char* e = fcc::envGet("FCC_BIND_BARRIER");
         return !(e && e[0] == '0');
     }();
     if (s_barrierOn) {
@@ -3720,7 +3721,7 @@ static int presentModeCached() {
     // env FCC_PRESENT_MODE 设置时锁定为该值(诊断覆盖)。(#2404)
     static int envLock = -2;        // -2=env未读, -1=env未设置, >=0=锁定值
     if (envLock == -2) {
-        const char* envVal = getenv("FCC_PRESENT_MODE");
+        const char* envVal = fcc::envGet("FCC_PRESENT_MODE");
         envLock = (envVal && *envVal) ? atoi(envVal) : -1;
     }
     int m = (envLock >= 0) ? envLock
@@ -4424,9 +4425,9 @@ static void uplwDumpFrame(const uint8_t* bgra, int w, int h, int frame) {
     static int s_max = -1;
     static std::string s_dir;
     if (s_max < 0) {
-        const char* e = getenv("FCC_ZOOM_DUMP");
+        const char* e = fcc::envGet("FCC_ZOOM_DUMP");
         s_max = (e && atoi(e) > 0) ? atoi(e) : 0;
-        const char* d = getenv("FCC_ZOOM_DUMP_DIR");
+        const char* d = fcc::envGet("FCC_ZOOM_DUMP_DIR");
         s_dir = (d && d[0]) ? d : "temp";
         if (s_max > 0) _mkdir(s_dir.c_str());
     }
@@ -4456,7 +4457,7 @@ static void uplwDumpFrame(const uint8_t* bgra, int w, int h, int frame) {
     char path[512];
     snprintf(path, sizeof(path), "%s\\zf%04d.bmp",
              s_dir.c_str(), frame);
-    FILE* f = fopen(path, "wb");
+    FILE* f = fcc::fileOpen(path, "wb");
     if (!f) return;
     fwrite(hdr.data(), 1, off, f);
     for (int y = h - 1; y >= 0; y--) {
@@ -4710,7 +4711,7 @@ void dx11Present(int syncInterval) {
     if (g_dx11.context && s_gpuFence) {
         // (#2727诊断) FCC_NO_GPU_FENCE=1: 跳过栅栏等待(定位等待是否串行损失)
         static const bool s_noFence = [] {
-            const char* e = getenv("FCC_NO_GPU_FENCE");
+            const char* e = fcc::envGet("FCC_NO_GPU_FENCE");
             return e && *e && atoi(e) != 0;
         }();
         // (#2703复现根修) 背压栅栏跳过条件收紧: 旧版 pkGpuAvg>1.2ms||presEma>1.2ms
@@ -6075,7 +6076,7 @@ static void collectSearchDirs(std::vector<std::string>& dirs) {
     // getenv): 安装器把安装程序 GUI 会话(特效运行)的临时缓存目录传给 gen
     // 子进程 — 会话期间已编条目直接 HIT, 消除"会话编一遍、gen 再编一遍"
     // 的重复编译。未设置=零行为变化。
-    static const char* s_extra = getenv("FCC_SHADER_CACHE_EXTRA_SEARCH");
+    static const char* s_extra = fcc::envGet("FCC_SHADER_CACHE_EXTRA_SEARCH");
     if (s_extra && s_extra[0]) addUnique(s_extra);
 }
 
@@ -6602,20 +6603,20 @@ static void writeBlobToDirs(uint64_t h, const char* target, ID3DBlob* blob,
 static std::mutex s_srcDumpMtx;
 static void srcDumpRecord(const char* src, size_t srcLen, const char* entry,
                           const char* target, UINT flags, uint64_t h, bool hit) {
-    static const char* s_dumpDir = getenv("FCC_SRC_DUMP_DIR");
+    static const char* s_dumpDir = fcc::envGet("FCC_SRC_DUMP_DIR");
     const char* dir = s_dumpDir;
     if (!dir || !dir[0]) return;
     std::lock_guard<std::mutex> lk(s_srcDumpMtx);
     char pth[1200];
     snprintf(pth, sizeof(pth), "%s\\%016llx_%s_%s.src.txt", dir,
              (unsigned long long)h, entry, target);
-    FILE* f = fopen(pth, "wb");
+    FILE* f = fcc::fileOpen(pth, "wb");
     if (f) {
         fwrite(src, 1, srcLen, f);
         fclose(f);
     }
     snprintf(pth, sizeof(pth), "%s\\_map.csv", dir);
-    FILE* m = fopen(pth, "ab");
+    FILE* m = fcc::fileOpen(pth, "ab");
     if (m) {
         fprintf(m, "%016llx,%s,%s,0x%08x,%zu,%s,%d,%d\n",
                 (unsigned long long)h, entry, target, flags, srcLen,

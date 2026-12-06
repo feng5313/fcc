@@ -1,6 +1,7 @@
 // ============================================================================
 // fcc — 输入处理实现：GLFW 回调 + Win32 原始输入
 // ============================================================================
+#include "crt_safe.h"
 #include "input_handler.h"
 #include "input_events.h"
 #include "config.h"
@@ -45,7 +46,7 @@
 #include "settings_ui.h"
 #include "softbody.h"
 #include "softbody_render.h"
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 #include "video_control_panel.h"
 #include "viewer.h"
 #include <imgui.h>
@@ -100,7 +101,7 @@ static std::string getUserPicturesDir() {
     return wideToUtf8(ws);
   }
 #endif
-  return std::string(std::getenv("USERPROFILE") ? std::getenv("USERPROFILE")
+  return std::string(fcc::envGet("USERPROFILE") ? fcc::envGet("USERPROFILE")
                                                 : ".") +
          "\\Pictures";
 }
@@ -208,7 +209,7 @@ void saveVideoFrame() {
     }
 
     std::wstring wOutPath = utf8ToWide(outPath);
-    FILE *fp = _wfopen(wOutPath.c_str(), L"wb");
+    FILE *fp = fcc::wfopen(wOutPath.c_str(), L"wb");
     if (!fp) {
       dbgPrint("[截帧] 无法创建文件: %s\n", outPath.c_str());
       v.showToast(std::string(_("视频截帧")) + " FAILED");
@@ -5794,8 +5795,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     if (v.lastMouseX != s_lastBcastX || v.lastMouseY != s_lastBcastY) {
       plugins().broadcastInputEvent(2 /*move*/, 0, (int)v.lastMouseX,
                                     (int)v.lastMouseY, mods);
-      s_lastBcastX = v.lastMouseX;
-      s_lastBcastY = v.lastMouseY;
+      s_lastBcastX = (float)v.lastMouseX;
+      s_lastBcastY = (float)v.lastMouseY;
     }
   }
   v.lmbWasDown = lmbDown;
@@ -5908,8 +5909,8 @@ void fccDragMoveTo(double x, double y) {
     v.hasDragged = true;
     v.needsUpdate = true;
   }
-  v.offsetX = v.dragOffX + (float)dx;
-  v.offsetY = v.dragOffY + (float)dy;
+  v.offsetX = (float)(v.dragOffX + (float)dx);
+  v.offsetY = (float)(v.dragOffY + (float)dy);
   v.targetOffsetX = v.offsetX;
   v.targetOffsetY = v.offsetY;
   extern double g_dragMouseT;

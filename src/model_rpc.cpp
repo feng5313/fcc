@@ -30,6 +30,7 @@
 //   fbx_release{path}                 释放场景缓存(同fbx.mesh_release)
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
+#include "crt_safe.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -46,7 +47,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "stb_image_write.h"   // PNG编码(贴图导出/render png输出)
+#include "vendored_stb_write.h"   // PNG编码(贴图导出/render png输出)
 
 #include "fbx_math.h"
 #include "fbx_model.h"
@@ -1571,7 +1572,7 @@ bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out) {
                 out["error"] = "render: png encode failed";
                 return true;
             }
-            FILE* f = fopen(file.c_str(), "wb");
+            FILE* f = fcc::fileOpen(file.c_str(), "wb");
             if (!f) {
                 out["error"] = "render: cannot open file: " + file;
                 return true;

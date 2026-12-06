@@ -2,6 +2,7 @@
 // fcc MPV Plugin Implementation — wraps VideoPlayer with C API
 // This file is compiled into fcc_mpv_plugin.dll
 // ============================================================================
+#include "crt_safe.h"
 #include "mpv_plugin_api.h"
 #include "fcc_plugin_api.h"
 #include "video_player.h"
@@ -215,7 +216,7 @@ static FILE* getPluginLogFile() {
         WIN32_FILE_ATTRIBUTE_DATA fad;
         bool fresh = !GetFileAttributesExA(logPath, GetFileExInfoStandard, &fad) ||
                      (fad.nFileSizeHigh == 0 && fad.nFileSizeLow == 0);
-        FILE* f = fopen(logPath, "a");
+        FILE* f = fcc::fileOpen(logPath, "a");
         if (f && fresh) fwrite("\xEF\xBB\xBF", 1, 3, f);
         return f;
     }();
@@ -1961,7 +1962,7 @@ void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
     if (!h || !h->player || !buf || buf_sz <= 0) { if (buf && buf_sz>0) buf[0]=0; return; }
     try {
         auto s = h->player->getAudioChannelMode();
-        strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+        strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
     } catch(...) { buf[0] = 0; }
 }
 
@@ -2025,7 +2026,7 @@ void vp_music_cover_label(VideoPluginHandle* h, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return;
     try {
         auto& s = s_coverBrowser.label();
-        strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+        strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
     } catch(...) { buf[0]=0; }
 }
 void vp_music_cover_reset(VideoPluginHandle* h) {
@@ -2038,7 +2039,7 @@ bool vp_music_cover_source_path(VideoPluginHandle* h, char* buf, int buf_sz) {
         if (!s_coverBrowser.isDirectoryFile()) return false;
         auto& s = s_coverBrowser.sourcePath();
         if (s.empty()) return false;
-        strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+        strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
         return true;
     } catch(...) { return false; }
 }
@@ -2062,7 +2063,7 @@ void vp_music_cover_item_label(VideoPluginHandle* h, int idx, char* buf, int buf
     if (!buf || buf_sz <= 0) return;
     try {
         auto& s = s_coverBrowser.itemLabelAt(idx);
-        strncpy(buf, s.c_str(), buf_sz-1); buf[buf_sz-1]=0;
+        strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
     } catch(...) { buf[0]=0; }
 }
 bool vp_music_cover_load_file(VideoPluginHandle* h, const char* path) {
@@ -2184,8 +2185,7 @@ void vp_music_lyrics_current_line(VideoPluginHandle* h, double pos, char* buf, i
     buf[0] = 0;
     try {
         std::string line = s_lyrics.currentLine(pos);
-        strncpy(buf, line.c_str(), buf_sz - 1);
-        buf[buf_sz - 1] = 0;
+        strncpy_s(buf, (size_t)buf_sz, line.c_str(), _TRUNCATE);
     } catch(...) { LOGW("[mpv] vp_music_lyrics_current_line→Lyrics.currentLine 异常\n"); }
 }
 void vp_music_lyrics_line_at_offset(VideoPluginHandle* h, double pos, int offset, char* buf, int buf_sz) {
@@ -2193,8 +2193,7 @@ void vp_music_lyrics_line_at_offset(VideoPluginHandle* h, double pos, int offset
     buf[0] = 0;
     try {
         std::string line = s_lyrics.lineAtOffset(pos, offset);
-        strncpy(buf, line.c_str(), buf_sz - 1);
-        buf[buf_sz - 1] = 0;
+        strncpy_s(buf, (size_t)buf_sz, line.c_str(), _TRUNCATE);
     } catch(...) { LOGW("[mpv] vp_music_lyrics_line_at_offset→Lyrics.lineAtOffset 异常\n"); }
 }
 
@@ -2207,8 +2206,7 @@ void vp_music_lyrics_source_label(VideoPluginHandle* h, int idx, char* buf, int 
     buf[0] = 0;
     try {
         std::string label = s_lyrics.sourceLabel(idx);
-        strncpy(buf, label.c_str(), buf_sz - 1);
-        buf[buf_sz - 1] = 0;
+        strncpy_s(buf, (size_t)buf_sz, label.c_str(), _TRUNCATE);
     } catch(...) { LOGW("[mpv] vp_music_lyrics_source_label→Lyrics.sourceLabel 异常\n"); }
 }
 int vp_music_lyrics_selected_source(VideoPluginHandle* h) {

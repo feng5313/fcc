@@ -8,6 +8,7 @@
 // (保持底图 alpha = DComp 窗口透明语义)。
 // ============================================================================
 
+#include "crt_safe.h"
 #include "dx11_ocean_grid.h"
 #include "dx11_ocean.h"        // kCBOceanBytes/kCBOceanFloats (CB 布局同源权威)
 #include "dx11_context.h"
@@ -54,13 +55,13 @@ bool s_meshReady = false;
 //   FCC_GRID_DEBUG=2 二段取证: r22.w=2 → VS 直出角度投影链终点 scrUV
 //   (NDC=scrUV*2-1) — 顶点/位移已证正常, 本模式分离"投影函数"与
 //   "光栅化/深度/裁剪"哪一环出错
-bool envFlag(const char* k) { const char* e = getenv(k); return e && *e && *e != '0'; }
+bool envFlag(const char* k) { const char* e = fcc::envGet(k); return e && *e && *e != '0'; }
 const bool s_noDraw  = envFlag("FCC_GRID_NODRAW");
 const bool s_noPs    = envFlag("FCC_GRID_NO_PS");
 const bool s_noDepth = envFlag("FCC_GRID_NO_DS");
 const bool s_noVsRes = envFlag("FCC_GRID_NO_VSRES");
-const float s_debugProj = getenv("FCC_GRID_DEBUG") ?
-                          (float)atof(getenv("FCC_GRID_DEBUG")) : 0.0f;
+const float s_debugProj = fcc::envGet("FCC_GRID_DEBUG") ?
+                          (float)atof(fcc::envGet("FCC_GRID_DEBUG")) : 0.0f;
 
 // 正式槽 (主线程 Create/换装) + 后台编译 blob 暂存 (#2180 根修: bg 线程
 // 纯 D3DCompile 零设备调用 — 设备 Create* 与主线程 Present 并发有
@@ -294,7 +295,7 @@ bool ensureDepth(int w, int h) {
 bool compileGridBg() {
     // #2180 崩溃二分: 禁 grid 编译链 (假装成功不产 blob → adopt 无事发生)
     static const bool s_noCompile = [] {
-        const char* e = getenv("FCC_GRID_NO_COMPILE");
+        const char* e = fcc::envGet("FCC_GRID_NO_COMPILE");
         return e && *e && *e != '0';
     }();
     if (s_noCompile) return true;

@@ -23,6 +23,7 @@
 //     setCollisionSrvDX/setPerlinNormalSrvDX 挂SRV到GPUResources桥接位,
 //     render()的textureAtlas参数仅为接口兼容被忽略。
 // ============================================================================
+#include "crt_safe.h"
 #include "particle_system.h"
 
 
@@ -748,7 +749,7 @@ void ParticleSystem::ensureRenderProgramsDX(int domain) {
 // 默认开。金标准像素diff双链对照=本开关(宿主=常量折叠, 与uber逐位等价)。
 static bool meshHostOn() {
     static const bool on = [] {
-        const char* e = getenv("FCC_MESH_HOST");
+        const char* e = fcc::envGet("FCC_MESH_HOST");
         return !(e && e[0] == '0');
     }();
     return on;
@@ -1283,7 +1284,7 @@ void ParticleSystem::rippleStepSim() {
     static float s_maxHz = -1.0f;
     if (s_maxHz < 0.0f) {
         s_maxHz = 120.0f;
-        const char* e = getenv("FCC_RIPPLE_MAX_HZ");
+        const char* e = fcc::envGet("FCC_RIPPLE_MAX_HZ");
         if (e && e[0]) {
             float v = (float)atof(e);
             s_maxHz = (v > 0.0f) ? (std::min)(v, 1000.0f) : 0.0f;
@@ -3303,7 +3304,7 @@ void ParticleSystem::applyFxaaPass(int w, int h) {
         static bool s_fxaaEnvInit = false;
         if (!s_fxaaEnvInit) {
             s_fxaaEnvInit = true;
-            const char* e = getenv("FCC_FXAA");
+            const char* e = fcc::envGet("FCC_FXAA");
             if (e && e[0] == '0') fxaaEnabled_.store(false);
         }
     }

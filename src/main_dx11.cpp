@@ -3,7 +3,12 @@
 // 全 GPU 管线：D3D11 渲染 → SwapChain → DirectComposition → DWM
 // 零 CPU 像素回读（测试模式用 staging texture 回读）
 // ============================================================================
+#include "crt_safe.h"
+// vendored 3rd 头噪音隔离(#3086/G-5): backward.hpp 的 getenv/fopen 触发 C4996
+#pragma warning(push)
+#pragma warning(disable : 4996)
 #include "backward.hpp"
+#pragma warning(pop)
 
 #include "config.h"
 #include "cpu_affinity.h"  // CPU 选核（--cpu-affinity / fcc.json display.cpu_affinity）
@@ -55,7 +60,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "particle/insect_config.h"
 #include "particle/particle_mesh.h"
 #include "particle/mesh_cut_gpu.h"  // #2605风主#12343: GPU mesh任意切割模块自测钩子
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 #include "photo_editor/editor.h"
 #include "svg_anim.h"   // (#3042 S3) SVG SMIL/CSS 动画看图时钟推进
 #include "photo_editor/editor_ui.h"
@@ -1398,7 +1403,7 @@ static int runBuiltinSubcommand(int argc, char** argv) {
                 std::string c = argv[i + 1];
                 if (c.size() == 7 && c[0] == '#') {
                     unsigned v = 0;
-                    if (sscanf(c.c_str(), "#%06x", &v) == 1) {
+                    if (sscanf_s(c.c_str(), "#%06x", &v) == 1) {
                         bg[0] = (uint8_t)((v >> 16) & 0xFF);
                         bg[1] = (uint8_t)((v >> 8) & 0xFF);
                         bg[2] = (uint8_t)(v & 0xFF);
@@ -1993,7 +1998,7 @@ static int mainImpl(int argc, char** argv) {
             // 发起)。图片路径=首个非--开头的静态图片参数; 无图/嵌入/gen场景不
             // 发起(NV kick归3463/3780兜底)。FCC_DEVCREATE_MODE=sync 诊断逃生门
             // 走旧main线程同步路径。
-            const char* devMode = getenv("FCC_DEVCREATE_MODE");
+            const char* devMode = fcc::envGet("FCC_DEVCREATE_MODE");
             const char* warpImg = nullptr;
             // (#2345) VM/BasicRenderDriver(win10无GPU虚拟机等)不走WARP先行:
             // 其主设备本就是WARP(创建~10-20ms, 先行无收益)且先行会引入
@@ -2105,7 +2110,7 @@ static int mainImpl(int argc, char** argv) {
         srand((unsigned int)(ns & 0xFFFFFFFFu));
         // #2595 Phase3金标准harness: FCC_PARTICLE_SEED钉定全局随机种子(跨进程逐帧可比);
         // 未设置=零影响。粒子域消费点见particles::particleRngSeedPin(纹理/发射种子)
-        if (const char* ps = getenv("FCC_PARTICLE_SEED")) {
+        if (const char* ps = fcc::envGet("FCC_PARTICLE_SEED")) {
             long long v = atoll(ps);
             if (v) {
                 srand((unsigned int)(unsigned long long)v);
@@ -2140,7 +2145,7 @@ static int mainImpl(int argc, char** argv) {
         if (len > 0) {
             char path[MAX_PATH];
             snprintf(path, sizeof(path), "%sfcc_crash.txt", tmp);
-            FILE* f = fopen(path, "a");
+            FILE* f = fcc::fileOpen(path, "a");
             if (f) {
                 fprintf(f, "\n!!! VEH CAUGHT CRASH !!!\n");
                 fprintf(f, "ExceptionCode: 0x%08X\n", code);
@@ -2995,7 +3000,7 @@ static int mainImpl(int argc, char** argv) {
         std::error_code ec;
         if (!code.empty() && fs::is_regular_file(p, ec)) return true;
         if (code.empty() || p.is_absolute()) return false;
-        const char* cliCwd = getenv("FCC_CLI_CWD");
+        const char* cliCwd = fcc::envGet("FCC_CLI_CWD");
         if (!cliCwd || !*cliCwd) return false;
         std::error_code ec2;
         fs::path alt = fs::path(utf8ToPath(cliCwd)) / p;
@@ -4618,7 +4623,7 @@ static int mainImpl(int argc, char** argv) {
     deferShow = dx11IsWarpSoftwareAdapter() && !desktopWallpaperIsActive();
     // (#2595 Phase3) FCC_HEADLESS=1: 窗口不显示(金标准无人值守跑批) —
     // 渲染循环/物理/快照退出链零影响(隐藏窗口照常Present/UPLW), 无桌面干扰
-    static const bool s_headless = [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
+    static const bool s_headless = [] { const char* e = fcc::envGet("FCC_HEADLESS"); return e && e[0] == '1'; }();
     // (#2925) 启动显示策略统一入口(风主令: 仅 explorer 双击/桌面图标/右键
     // 菜单/关联文件、cmd start 这类 ShellExecute 启动, 及显式 --foreground
     // 才激活抢前台; cmd 直接运行/脚本/守护进程/事务自动测试一律
@@ -5421,7 +5426,7 @@ static int mainImpl(int argc, char** argv) {
         static int s_dbgSkipFrame = -999999;
         if (g_frameNo - s_dbgSkipFrame >= 120) {
             s_dbgSkipFrame = g_frameNo;
-            const char* e = getenv("FCC_DBG_SKIP");
+            const char* e = fcc::envGet("FCC_DBG_SKIP");
             s_dbgSkipBits = e && *e ? (unsigned)strtoul(e, nullptr, 0) : 0;
         }
         const unsigned dbgSkip = s_dbgSkipBits;
@@ -5445,7 +5450,7 @@ static int mainImpl(int argc, char** argv) {
             // (#2654诊断) FCC_STALL_SNAP_MS env覆盖快照阈值(默认2000): 启动波
             // 100ms级尖峰也抓全线程RIP现场+打印上一帧段归属, 数据锁定阻塞源
             static double s_snapMs = [] {
-                const char* e = getenv("FCC_STALL_SNAP_MS");
+                const char* e = fcc::envGet("FCC_STALL_SNAP_MS");
                 return e ? atof(e) : 2000.0;
             }();
             if (s_lastFrameStart > 0) {
@@ -5842,7 +5847,7 @@ static int mainImpl(int argc, char** argv) {
                             if (fabsf(rot) > 1e-4f) {
                                 g_viewer.rotation =
                                     ((int)roundf(g_viewer.rotation + rot) % 360 + 360) % 360;
-                                g_viewer.rotAnimTarget = g_viewer.rotation;  // 立即到位无动画
+                                g_viewer.rotAnimTarget = (float)g_viewer.rotation;  // 立即到位无动画
                                 g_viewer.rotAnimating = false;
                             }
                             g_viewer.needsUpdate = true;  // MVP/几何缓存失效
@@ -7060,7 +7065,7 @@ static int mainImpl(int argc, char** argv) {
                 // (回退原 dx11Clear+img3d 逐帧直渲染) — 闪烁根源二分开关
                 static const bool s_pfxOff =
                     [] {
-                        const char* e = getenv("FCC_PFX_OFF");
+                        const char* e = fcc::envGet("FCC_PFX_OFF");
                         return e && *e && *e != '0';
                     }();
                 // (#3072② 风主#15520) 直渲(#2316 特效=无)帧禁用前缀缓存: 捕获源与回放目标
@@ -7070,7 +7075,7 @@ static int mainImpl(int argc, char** argv) {
                 // quad, 回放的全幅拷贝不比直画省, 停用零代价。
                 // FCC_PFX_ALLOW_DIRECT=1: A/B 回退开关(直渲也启用回放, 复现闪烁)
                 static const bool s_pfxAllowDirect = [] {
-                    const char* e = getenv("FCC_PFX_ALLOW_DIRECT");
+                    const char* e = fcc::envGet("FCC_PFX_ALLOW_DIRECT");
                     return e && *e && *e != '0';
                 }();
                 const bool pfxStaticScene =
@@ -8434,7 +8439,7 @@ static int mainImpl(int argc, char** argv) {
                 static int s_noPart = -1;
                 if (s_noPart < 0) {
                     s_noPart = 0;
-                    if (const char* e = getenv("FCC_OCEAN_NO_PART"))
+                    if (const char* e = fcc::envGet("FCC_OCEAN_NO_PART"))
                         if (*e) s_noPart = atoi(e);
                 }
                 dx11ocean::setParticleOverlay(
@@ -8826,7 +8831,7 @@ static int mainImpl(int argc, char** argv) {
             {
                 static bool s_mcDone = false;
                 if (!s_mcDone && g_dx11.device && g_dx11.context) {
-                    const char* e = getenv("FCC_MESH_CUT_TEST");
+                    const char* e = fcc::envGet("FCC_MESH_CUT_TEST");
                     if (e && *e) {
                         s_mcDone = true;
                         particles::meshcut::selfTest();
@@ -8848,7 +8853,7 @@ static int mainImpl(int argc, char** argv) {
                 static int s_fsFrame = 0;  // 漂移诊断帧计数(60fps)
                 if (s_fsMode == -2) {
                     s_fsMode = -1;
-                    if (const char* e = getenv("FCC_FISHSCENE"))
+                    if (const char* e = fcc::envGet("FCC_FISHSCENE"))
                         if (*e) s_fsMode = atoi(e);
                 }
                 if (s_fsMode > 0 && !s_fsDone && contentReady && s_particleInitDone &&
@@ -8964,7 +8969,7 @@ static int mainImpl(int argc, char** argv) {
                 static int s_fdMode = -2;  // -2=env未读, 0=off, 1=on
                 if (s_fdMode == -2) {
                     s_fdMode = 0;
-                    if (const char* e = getenv("FCC_FISHDRIFT"))
+                    if (const char* e = fcc::envGet("FCC_FISHDRIFT"))
                         if (*e) s_fdMode = (atoi(e) > 0) ? 1 : 0;
                 }
                 static double s_fdT0 = -1.0;
@@ -9411,7 +9416,7 @@ static int mainImpl(int argc, char** argv) {
                 static double s_pdStamp = 0;
                 if (!s_pdInit) {
                     s_pdInit = true;
-                    const char* e = getenv("FCC_PARTDBG");
+                    const char* e = fcc::envGet("FCC_PARTDBG");
                     s_pdOn = (e && e[0] == '1');
                     s_pdStamp = curTime;
                 }
@@ -9598,7 +9603,7 @@ static int mainImpl(int argc, char** argv) {
             static int s_warpSwitchN = -1;
             if (s_firstContentMarked && s_warpSwitchN < 0)
                 s_warpSwitchN = ([] {
-                                    const char* e = getenv("FCC_WARP_OVERLAP_FRAMES");
+                                    const char* e = fcc::envGet("FCC_WARP_OVERLAP_FRAMES");
                                     return e ? atoi(e) : 3;
                                 })() +
                                 1;
@@ -10038,11 +10043,9 @@ static int mainImpl(int argc, char** argv) {
                         // CPU 约 -80%）；有新帧/交互时渲染工作先于本节流完成，节奏不受影响。
                         // (内容fps估计与刷新率查询双双失败才落到这里)
                         Sleep(1);
-                    }
                 }
             }
-
-        editorFrameDone:;  // 编辑器快路径跳转到此（跳过帧时序统计和帧率控制）
+        }
         } catch (const std::exception& e) {
             dbgPrint(
                 "[fcc] 主循环异常: %s (阶段=%s 时序 pre=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f imgui=%.1f)\n",

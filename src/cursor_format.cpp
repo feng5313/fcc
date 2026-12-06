@@ -14,7 +14,7 @@
 // ============================================================================
 #include "cursor_format.h"
 #include "stb_image.h"
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -269,8 +269,8 @@ bool decodeCUR(const uint8_t* data, size_t size, std::vector<CursorFrame>& outFr
 
     for (int i = 0; i < count; i++) {
         const uint8_t* e = data + 6 + i * 16;
-        uint8_t w = e[0]; if (w == 0) w = 256;
-        uint8_t h = e[1]; if (h == 0) h = 256;
+        uint8_t w = e[0];   // CUR/ICO规范: 尺寸0=256(不能装入uint8_t,消费侧按规范解释)
+        uint8_t h = e[1];
         entries[i].w = w;
         entries[i].h = h;
         entries[i].hotX = rdU16(e + 4);

@@ -21,6 +21,7 @@
 // 全屏雨/水波sim/FXAA/track采样/GPU回读诊断/图集页号表上传 — 见文内
 // [E-挂载点] 注释与 GPUResources 渲染域段落。
 // ============================================================================
+#include "crt_safe.h"
 #include "particle_system.h"
 
 
@@ -116,7 +117,7 @@ static uint64_t harnessSplitMix64(uint64_t x) {
 static float harnessDtPin() {
     static float v = [] {
         float r = 0.0f;
-        if (const char* e = getenv("FCC_PARTICLE_DT")) r = (float)atof(e);
+        if (const char* e = fcc::envGet("FCC_PARTICLE_DT")) r = (float)atof(e);
         return r > 0.0f ? r : 0.0f;
     }();
     return v;
@@ -3208,8 +3209,8 @@ void ParticleSystem::consumeAsyncRbSlot(GPUResources::AsyncRbSlot& slot) {
 void ParticleSystem::pollAsyncReadbacks() {
     if (!gpu_ || !g_dx11.context) return;
     // (#2540诊断) FCC_PQ=1全关异步回读链 / FCC_PQ_POLL=1只关轮询
-    static const bool s_pqOff = [] { const char* e = getenv("FCC_PQ"); return e && e[0] == '1'; }();
-    static const bool s_pqPollOff = [] { const char* e = getenv("FCC_PQ_POLL"); return e && e[0] == '1'; }();
+    static const bool s_pqOff = [] { const char* e = fcc::envGet("FCC_PQ"); return e && e[0] == '1'; }();
+    static const bool s_pqPollOff = [] { const char* e = fcc::envGet("FCC_PQ_POLL"); return e && e[0] == '1'; }();
     if (s_pqOff || s_pqPollOff) return;
     for (int i = 0; i < 3; i++) {
         auto& slot = gpu_->asyncRb[i];
@@ -3225,9 +3226,9 @@ void ParticleSystem::pollAsyncReadbacks() {
 void ParticleSystem::submitAsyncReadbacks() {
     if (!gpu_ || !g_dx11.context) return;
     // (#2540诊断) 分层开关: FCC_PQ=1全关 / FCC_PQ_COPY=1只关Copy / FCC_PQ_EVENT=1只关EVENT标记
-    static const bool s_pqOff = [] { const char* e = getenv("FCC_PQ"); return e && e[0] == '1'; }();
-    static const bool s_pqCopyOff = [] { const char* e = getenv("FCC_PQ_COPY"); return e && e[0] == '1'; }();
-    static const bool s_pqEventOff = [] { const char* e = getenv("FCC_PQ_EVENT"); return e && e[0] == '1'; }();
+    static const bool s_pqOff = [] { const char* e = fcc::envGet("FCC_PQ"); return e && e[0] == '1'; }();
+    static const bool s_pqCopyOff = [] { const char* e = fcc::envGet("FCC_PQ_COPY"); return e && e[0] == '1'; }();
+    static const bool s_pqEventOff = [] { const char* e = fcc::envGet("FCC_PQ_EVENT"); return e && e[0] == '1'; }();
     if (s_pqOff) return;
     auto* ctx = g_dx11.context;
     auto& slot = gpu_->asyncRb[gpu_->rbHead];
@@ -3332,7 +3333,7 @@ void ParticleSystem::getSweepRing(float out[8][4], double t) const {
 long long particleRngSeedPin() {
     static long long v = [] {
         long long r = -1;
-        if (const char* e = getenv("FCC_PARTICLE_SEED")) {
+        if (const char* e = fcc::envGet("FCC_PARTICLE_SEED")) {
             long long x = atoll(e);
             if (x) r = x;
         }
@@ -3415,7 +3416,7 @@ void ParticleSystem::update(float dt) {
     // 陈旧缩窗风险。首个update帧只发标记跳过1帧(覆盖init风暴)。
     // DONOTFLUSH: 轮询不隐式Flush(等价GL fence轮询不冲命令流)。
     // (#2540诊断) FCC_PQ_FQ=1跳过frameQuery的End+轮询(整个门控块旁路)
-    static const bool s_pqFqOff = [] { const char* e = getenv("FCC_PQ_FQ"); return e && e[0] == '1'; }();
+    static const bool s_pqFqOff = [] { const char* e = fcc::envGet("FCC_PQ_FQ"); return e && e[0] == '1'; }();
     if (gpu_->frameQuery && !s_pqFqOff) {
         bool firstMark = !gpu_->frameQueryPending;
         bool backlogged = false;
@@ -4194,7 +4195,7 @@ void ParticleSystem::update(float dt) {
         float stepPx = cellPx;
         if (total > 262144.0) {
             // v17: 超预算时格步放大保覆盖(旧版缩dims=域覆盖缩水, 边缘脱网)
-            stepPx = cellPx * std::pow(total / 262144.0, 1.0f / 3.0f);
+            stepPx = (float)(cellPx * std::pow(total / 262144.0, 1.0f / 3.0f));
             nx = bsW / stepPx; ny = bsH / stepPx; nz = bsZ / stepPx;
         }
         pp.uBirdGridA = {nx, ny, nz, stepPx};
@@ -4257,7 +4258,7 @@ void ParticleSystem::update(float dt) {
     // GPU侧ClearUAV整buffer(count+全部事件槽; CPU部分box实测真GPU驱动上蒸发)
     // (#2540诊断) FCC_PQ_WE=1跳过ClearUAV — 验证Intel驱动ClearUAV立即生效
     // 语义是否插入全队列同步点(upd-slow ~500ms头号嫌疑)
-    static const bool s_pqWeOff = [] { const char* e = getenv("FCC_PQ_WE"); return e && e[0] == '1'; }();
+    static const bool s_pqWeOff = [] { const char* e = fcc::envGet("FCC_PQ_WE"); return e && e[0] == '1'; }();
     if (gpu_->waterEvents.uav && !s_pqWeOff) {
         const UINT weZero[4] = {0, 0, 0, 0};
         ctx->ClearUnorderedAccessViewUint(gpu_->waterEvents.uav, weZero);
@@ -4421,7 +4422,7 @@ void ParticleSystem::update(float dt) {
             double totale = (double)nxe * (double)nye * (double)nze;
             float stepPxE = cellPxE;
             if (totale > 262144.0) {
-                stepPxE = cellPxE * std::pow(totale / 262144.0, 1.0f / 3.0f);
+                stepPxE = (float)(cellPxE * std::pow(totale / 262144.0, 1.0f / 3.0f));
                 nxe = bsWe / stepPxE; nye = bsHe / stepPxE; nze = bsZe / stepPxE;
             }
             ep.uBirdGridEm = {nxe, nye, nze,
@@ -4615,7 +4616,7 @@ void ParticleSystem::update(float dt) {
         static int s_partDbgAge = 0;
         static bool s_partDbgInit = false;
         static bool s_partDbgOn = false;
-        if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
+        if (!s_partDbgInit) { s_partDbgInit = true; const char* e = fcc::envGet("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
         if (s_partDbgOn && ++s_partDbgAge >= 60) {
             s_partDbgAge = 0;
             printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d flakeAlive=%d fishAlive=%d birdAlive=%d insectAlive=%d paperAlive=%d smokeAlive=%d inst=%d csRangeFloor=%d emit=%d\n",
@@ -4803,7 +4804,7 @@ void ParticleSystem::update(float dt) {
     // (进程内零RPC交互=跨进程逐帧可比; main/fs后缀区分双池实例)
     static const long long s_envSnapAt = [] {
         long long r = -1;
-        if (const char* e = getenv("FCC_PHYS_SNAPSHOT")) {
+        if (const char* e = fcc::envGet("FCC_PHYS_SNAPSHOT")) {
             long long v = atoll(e);
             if (v > 0) r = v;
         }
@@ -4811,10 +4812,10 @@ void ParticleSystem::update(float dt) {
     }();
     static const std::string s_envSnapOut = [] {
         std::string s;
-        if (const char* e = getenv("FCC_PHYS_SNAPSHOT_OUT")) s = e ? e : "";
+        if (const char* e = fcc::envGet("FCC_PHYS_SNAPSHOT_OUT")) s = e ? e : "";
         return s;
     }();
-    static const bool s_envSnapExit = getenv("FCC_PHYS_SNAPSHOT_EXIT") != nullptr;
+    static const bool s_envSnapExit = fcc::envGet("FCC_PHYS_SNAPSHOT_EXIT") != nullptr;
     if (snapAtEpoch_ < 0 && s_envSnapAt > 0 && !s_envSnapOut.empty()) {
         snapAtEpoch_ = s_envSnapAt;
         snapPath_ = s_envSnapOut + (this == g_particleSystemFS ? ".fs.bin" : ".main.bin");
@@ -4826,7 +4827,7 @@ void ParticleSystem::update(float dt) {
         std::vector<uint8_t> buf(bytes);
         if (!readParticlePoolDX(reinterpret_cast<float*>(buf.data()), maxParticles_)) {
             dbgPrint("[physSnap] 回读失败 epoch=%lld pool=%d\n", simEpoch_, maxParticles_);
-        } else if (FILE* fp = fopen(snapPath_.c_str(), "wb")) {
+        } else if (FILE* fp = fcc::fileOpen(snapPath_.c_str(), "wb")) {
             fwrite(buf.data(), 1, bytes, fp);
             fclose(fp);
             wrote = true;

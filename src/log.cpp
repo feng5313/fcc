@@ -9,6 +9,7 @@
 // 内存环形缓冲(64k行)加速 tail; read/search 顺序扫描文件(调用前 flush)。
 // 线程: 任意线程可写(互斥); 查询API线程安全。
 // ============================================================================
+#include "crt_safe.h"
 #include "log.h"
 
 #include <algorithm>
@@ -155,7 +156,7 @@ std::string wideToUtf8(const std::wstring& w) {
 
 // 会话启动时扫描既有文件行数(无文件=0)。快扫: 分块统计 '\n'。
 long long countFileLines(const std::wstring& wpath) {
-    FILE* f = _wfopen(wpath.c_str(), L"rb");
+    FILE* f = fcc::wfopen(wpath.c_str(), L"rb");
     if (!f) return 0;
     long long lines = 0;
     char buf[64 * 1024];
@@ -209,7 +210,7 @@ void closeLogFileLocked(bool drain = true) {
 
 // 截断为 BOM 空文件 — housekeeping 截断他日志 / 主日志超限清空共用。
 bool truncateToBomW(const std::wstring& path) {
-    FILE* f = _wfopen(path.c_str(), L"wb");
+    FILE* f = fcc::wfopen(path.c_str(), L"wb");
     if (!f) return false;
     fwrite("\xEF\xBB\xBF", 1, 3, f);
     fclose(f);
@@ -227,7 +228,7 @@ bool clearLogFileLocked() {
     if (!truncateToBomW(g_logPathW)) {
         if (reopen) {
             std::lock_guard<std::mutex> flk(g_fileMtx);
-            g_logFile = _wfopen(g_logPathW.c_str(), L"ab");
+            g_logFile = fcc::wfopen(g_logPathW.c_str(), L"ab");
             if (g_logFile) g_logReady = true;
         }
         return false;  // 清空失败保持原状, 下次再试
@@ -240,7 +241,7 @@ bool clearLogFileLocked() {
     g_bytesSinceCheck = 0;
     if (reopen) {
         std::lock_guard<std::mutex> flk(g_fileMtx);
-        g_logFile = _wfopen(g_logPathW.c_str(), L"ab");
+        g_logFile = fcc::wfopen(g_logPathW.c_str(), L"ab");
         if (g_logFile) g_logReady = true;
     }
     return true;
@@ -335,7 +336,7 @@ void setDebugEnabled(bool enabled, const std::string& logDir) {
     }
 
     // 常开追加句柄
-    g_logFile = _wfopen(wpath.c_str(), L"ab");
+    g_logFile = fcc::wfopen(wpath.c_str(), L"ab");
     if (!g_logFile) return;
     bool emptyFile = (existBytes == 0);
     // 全新 0 字节文件补 BOM; 清空重建的文件已含 BOM 不重复写
@@ -610,7 +611,7 @@ std::vector<std::pair<long long, std::string>> logReadLines(long long fromLine, 
         std::lock_guard<std::mutex> flk(g_fileMtx);
         if (g_logFile) fflush(g_logFile);
     }
-    FILE* f = _wfopen(g_logPathW.c_str(), L"rb");
+    FILE* f = fcc::wfopen(g_logPathW.c_str(), L"rb");
     if (!f) return out;
     // 跳过BOM
     char bom[3];
@@ -678,7 +679,7 @@ std::vector<std::pair<long long, std::string>> logSearchLines(const std::string&
         std::lock_guard<std::mutex> flk(g_fileMtx);
         if (g_logFile) fflush(g_logFile);
     }
-    FILE* f = _wfopen(g_logPathW.c_str(), L"rb");
+    FILE* f = fcc::wfopen(g_logPathW.c_str(), L"rb");
     if (!f) return out;
     char bom[3];
     if (fread(bom, 1, 3, f) != 3 || (unsigned char)bom[0] != 0xEF)

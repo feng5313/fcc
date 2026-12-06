@@ -1,5 +1,6 @@
 // editor_text.cpp — (#2947) 文本图层: codec(与插件兼容) + GDI 排版 + CPU 特效烘焙
 #include "editor_text.h"
+#include "crt_safe.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -9,8 +10,12 @@
 #include <map>
 #include <mutex>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -708,7 +713,7 @@ static const std::vector<std::string>& fontDirFiles() {
         wchar_t wd[MAX_PATH];
         GetWindowsDirectoryW(wd, MAX_PATH);
         addDir(std::wstring(wd) + L"\\Fonts");
-        if (const wchar_t* ld = _wgetenv(L"LOCALAPPDATA"))   // 用户安装字体目录
+        if (const wchar_t* ld = fcc::wenvGet(L"LOCALAPPDATA"))   // 用户安装字体目录
             addDir(std::wstring(ld) + L"\\Microsoft\\Windows\\Fonts");
     });
     return files;

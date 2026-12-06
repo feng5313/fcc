@@ -157,10 +157,10 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
     case IC_LoopFile:
     case IC_LoopList:{
         dl->AddTriangleFilled(P(21,6),P(17,2),P(17,10),col);
-        dl->AddQuadFilled(P(5,5),P(17.15,5),P(17.15,7),P(5,7),col);
+        dl->AddQuadFilled(P(5,5),P(17.15f,5),P(17.15f,7),P(5,7),col);
         dl->AddQuadFilled(P(5,7),P(7,7),P(7,11),P(5,11),col);
         dl->AddTriangleFilled(P(3,18),P(7,14),P(7,22),col);
-        dl->AddQuadFilled(P(6.85,17),P(19,17),P(19,19),P(6.85,19),col);
+        dl->AddQuadFilled(P(6.85f,17),P(19,17),P(19,19),P(6.85f,19),col);
         dl->AddQuadFilled(P(17,13),P(19,13),P(19,17),P(17,17),col);
         if(ic==IC_LoopFile){
             float tk=s*0.085f;
@@ -1080,7 +1080,7 @@ bool renderMusicControlPanel() {
      ImVec2 tsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,fname);
      float maxW=fnameMaxW-4;
      char disp[256];
-     if(tsz.x<=maxW){ strncpy(disp,fname,sizeof(disp)-1); disp[sizeof(disp)-1]=0; }
+      if(tsz.x<=maxW){ strncpy_s(disp,sizeof(disp),fname,_TRUNCATE); }
      else {
          float ellW=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,"...").x;
          float avail=maxW-ellW; int len=(int)strlen(fname); int cutBytes=0;
@@ -1191,8 +1191,8 @@ bool renderMusicControlPanel() {
             ImU32 pwrCol = IM_COL32(178, 56, 56, a);
             int segs = 24;
             for (int i = 0; i < segs; i++) {
-                float a0 = -M_PI * 0.375f + M_PI * 1.75f * i / segs;
-                float a1 = -M_PI * 0.375f + M_PI * 1.75f * (i + 1) / segs;
+                float a0 = (float)(-M_PI * 0.375f + M_PI * 1.75f * i / segs);
+                float a1 = (float)(-M_PI * 0.375f + M_PI * 1.75f * (i + 1) / segs);
                 dl2->AddLine({cx + cosf(a0) * r, cy + sinf(a0) * r},
                              {cx + cosf(a1) * r, cy + sinf(a1) * r}, pwrCol, pbS * 0.08f);
             }
@@ -1484,8 +1484,7 @@ bool renderMusicControlPanel() {
                           float maxTxtW = popW - 30;
                           char dispLabel[320];
                           if(tsz.x <= maxTxtW){
-                              strncpy(dispLabel,label,sizeof(dispLabel)-1);
-                              dispLabel[sizeof(dispLabel)-1]=0;
+                               strncpy_s(dispLabel,sizeof(dispLabel),label,_TRUNCATE);
                           } else {
                               float ellW=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,"...").x;
                               float avail=maxTxtW-ellW;
@@ -1555,8 +1554,7 @@ bool renderMusicControlPanel() {
                           float maxTxtW = popW - 30;
                           char dispLabel[256];
                           if(tsz.x <= maxTxtW){
-                              strncpy(dispLabel,label,sizeof(dispLabel)-1);
-                              dispLabel[sizeof(dispLabel)-1]=0;
+                               strncpy_s(dispLabel,sizeof(dispLabel),label,_TRUNCATE);
                           } else {
                               float ellW=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,"...").x;
                               float avail=maxTxtW-ellW;
@@ -1854,7 +1852,7 @@ bool renderMusicControlPanel() {
                     ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,lbl);
                     float maxTxtW=popW-30;
                     char dispLabel[256];
-                    if(tsz.x<=maxTxtW){ strncpy(dispLabel,lbl,sizeof(dispLabel)-1); dispLabel[sizeof(dispLabel)-1]=0; }
+                    if(tsz.x<=maxTxtW){ strncpy_s(dispLabel,sizeof(dispLabel),lbl,_TRUNCATE); }
                     else {
                         float ellW=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,"...").x;
                         float avail=maxTxtW-ellW; int len=(int)strlen(lbl); int cutBytes=0;

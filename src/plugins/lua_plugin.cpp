@@ -12,6 +12,7 @@
 // Build: Links against lua51.lib (LuaJIT static), no external DLL needed
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
+#include "crt_safe.h"
 #include "fcc_plugin_api.h"
 
 #ifdef _WIN32
@@ -862,9 +863,9 @@ static int l_read_file(lua_State* L) {
     if (wlen <= 0) { lua_pushnil(L); return 1; }
     std::wstring wpath(wlen, 0);
     MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"rb");
+    FILE* f = fcc::wfopen(wpath.c_str(), L"rb");
 #else
-    FILE* f = fopen(path, "rb");
+    FILE* f = fcc::fileOpen(path, "rb");
 #endif
     if (!f) {
         std::string buf;
@@ -897,9 +898,9 @@ static int l_write_file(lua_State* L) {
     if (wlen <= 0) { lua_pushnil(L); return 1; }
     std::wstring wpath(wlen, 0);
     MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
+    FILE* f = fcc::wfopen(wpath.c_str(), L"wb");
 #else
-    FILE* f = fopen(path, "wb");
+    FILE* f = fcc::fileOpen(path, "wb");
 #endif
     if (!f) { lua_pushnil(L); return 1; }
     fwrite(data, 1, len, f);
@@ -921,7 +922,7 @@ static int l_file_exists(lua_State* L) {
     if (!ok) ok = hostVfsExists(path);
     lua_pushboolean(L, ok);
 #else
-    FILE* f = fopen(path, "rb");
+    FILE* f = fcc::fileOpen(path, "rb");
     if (f) { fclose(f); lua_pushboolean(L, 1); }
     else lua_pushboolean(L, hostVfsExists(path) ? 1 : 0);
 #endif
@@ -1006,7 +1007,7 @@ static bool readFileVec(const std::string& path, std::vector<uint8_t>& out) {
     CloseHandle(h);
     return ok && rd == sz;
 #else
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = fcc::fileOpen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -2729,7 +2730,7 @@ static int l_register_menu_item(lua_State* L) {
     // Use a persistent C-string allocation to survive unordered_map rehashing
     static std::unordered_map<std::string, char*> s_menuActionPtrs;
     if (s_menuActionPtrs.find(label) == s_menuActionPtrs.end()) {
-        s_menuActionPtrs[label] = strdup(label);
+        s_menuActionPtrs[label] = _strdup(label);
     }
     g_host->ui_register_menu(label, menuCallbackBridge, s_menuActionPtrs[label]);
 
@@ -3239,8 +3240,7 @@ static int l_ui_input_text(lua_State* L) {
     if (bufSize < 1) { lua_pushboolean(L, 0); lua_pushstring(L, bufIn); return 2; }
     // Copy into mutable buffer
     char* buf = new char[bufSize];
-    strncpy(buf, bufIn, bufSize - 1);
-    buf[bufSize - 1] = '\0';
+    strncpy_s(buf, (size_t)bufSize, bufIn, _TRUNCATE);
     bool changed = false;
     if (g_host && g_host->ui_input_text) changed = g_host->ui_input_text(id, buf, bufSize, hint);
     lua_pushboolean(L, changed);
@@ -4115,7 +4115,7 @@ static int l_compile(lua_State* L) {
     const char* srcPath = luaL_checkstring(L, 1);
     const char* dstPath = lua_isstring(L, 2) ? lua_tostring(L, 2) : nullptr;
     int strip = lua_isnoneornil(L, 3) ? 1 : lua_toboolean(L, 3);
-    FILE* f = _wfopen(utf8ToPath(srcPath).wstring().c_str(), L"rb");
+    FILE* f = fcc::wfopen(utf8ToPath(srcPath).wstring().c_str(), L"rb");
     if (!f) { lua_pushnil(L); lua_pushfstring(L, "cannot open %s", srcPath); return 2; }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -4149,7 +4149,7 @@ static int l_compile(lua_State* L) {
     const char* bc = lua_tolstring(L, -1, &blen);
     if (!bc) { lua_pushnil(L); lua_pushstring(L, "dump failed"); return 2; }
     if (dstPath) {
-        FILE* o = _wfopen(utf8ToPath(dstPath).wstring().c_str(), L"wb");
+        FILE* o = fcc::wfopen(utf8ToPath(dstPath).wstring().c_str(), L"wb");
         if (!o) { lua_pop(L, 1); lua_pushnil(L); lua_pushfstring(L, "cannot write %s", dstPath); return 2; }
         fwrite(bc, 1, blen, o);
         fclose(o);
@@ -4972,9 +4972,9 @@ static void loadAutoScripts() {
             fs::path hp = utf8ToPath(path);
             FILE* hf = nullptr;
 #ifdef _WIN32
-            hf = _wfopen(hp.wstring().c_str(), L"rb");
+            hf = fcc::wfopen(hp.wstring().c_str(), L"rb");
 #else
-            hf = fopen(path.c_str(), "rb");
+            hf = fcc::fileOpen(path.c_str(), "rb");
 #endif
             if (hf) {
                 char hb[4096];
@@ -5008,7 +5008,7 @@ static void loadAutoScripts() {
 #ifdef _WIN32
         {
             fs::path fp = utf8ToPath(path);
-            FILE* f = _wfopen(fp.wstring().c_str(), L"rb");
+            FILE* f = fcc::wfopen(fp.wstring().c_str(), L"rb");
             if (f) {
                 fseek(f, 0, SEEK_END);
                 long sz = ftell(f);
@@ -5626,7 +5626,6 @@ extern "C" __declspec(dllexport) int64_t fcc_lua_check_syntax(const char* code, 
         while (r < m.size() && m[r] >= '0' && m[r] <= '9') r++;
         if (r > q) m = m.substr(q, r - q) + ": " + m.substr(r);
     }
-    strncpy(errBuf, m.c_str(), errSize - 1);
-    errBuf[errSize - 1] = 0;
+    strncpy_s(errBuf, errSize, m.c_str(), _TRUNCATE);
     return 1;
 }

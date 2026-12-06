@@ -8,6 +8,7 @@
 //           kill_type — GPU 应用经 particleRunOnOwner 路由 owner 线程。
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
+#include "crt_safe.h"
 #include "particle_registry.h"
 
 #include <nlohmann/json.hpp>
@@ -355,7 +356,7 @@ int ParticleRegistry::loadPersisted() {
     std::string dir = fccCacheDir();
     if (dir.empty()) return 0;
     std::string p = dir + "/dyn_slots.txt";
-    FILE* fp = fopen(p.c_str(), "r");
+    FILE* fp = fcc::fileOpen(p.c_str(), "r");
     if (!fp) return 0;
     bool legacy = false;
     char line[256];
@@ -366,12 +367,12 @@ int ParticleRegistry::loadPersisted() {
         // v1(id键)判定=首token**全串**纯数字 — 仅查首字符会把数字开头name
         // ("3D模型查看器")的v2行整档误判v1直清(dims基线全丢根因);
         // 真v1行(首列纯数字id)无论列数一律命中。
-        if (sscanf(line, "%159s", nm) != 1) continue;
+        if (sscanf_s(line, "%159s", nm, (unsigned)sizeof(nm)) != 1) continue;
         if (nm[0] && strspn(nm, "0123456789") == strlen(nm)) {
             legacy = true; break;
         }
         // #2572R2: %*s不计数 — 4个%d赋值=返回4 (曾误写!=5致v2行全部跳过)
-        if (sscanf(line, "%*s %d %d %d %d", &b, &c, &w, &h) != 4) continue;
+        if (sscanf_s(line, "%*s %d %d %d %d", &b, &c, &w, &h) != 4) continue;
         if (b < TEX_DYN_BASE || c <= 0 || b + c > TEX_SLOT_CAPACITY ||
             w <= 0 || h <= 0)
             continue;
@@ -463,7 +464,7 @@ void ParticleRegistry::savePersistedTxt() {
     }
     std::stable_sort(rows.begin(), rows.end(),
                      [](const Row& a, const Row& b) { return a.name < b.name; });
-    FILE* fw = fopen(p.c_str(), "w");
+    FILE* fw = fcc::fileOpen(p.c_str(), "w");
     if (!fw) return;
     fprintf(fw, "# dyn slot dims v2 (name base count w h)\n");
     for (auto& r : rows)
@@ -3603,7 +3604,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["error"] = "dump_mesh: variant out of range / empty mesh";
             return true;
         }
-        FILE* fp = fopen(path.c_str(), "wb");
+        FILE* fp = fcc::fileOpen(path.c_str(), "wb");
         if (!fp) {
             out["error"] = "dump_mesh: cannot open " + path;
             return true;
@@ -3751,7 +3752,7 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         std::string po = args.value("path_out", std::string());
         if (!po.empty()) {
             std::string txt = out.dump();
-            FILE* fp = fopen(po.c_str(), "wb");
+            FILE* fp = fcc::fileOpen(po.c_str(), "wb");
             if (fp) {
                 fwrite(txt.data(), 1, txt.size(), fp);
                 fclose(fp);

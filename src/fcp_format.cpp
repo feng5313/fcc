@@ -6,6 +6,7 @@
 // 图层编码策略: >64x64 AVIF有损(q95+alpha), ≤64x64 AVIF无损;
 // libavif失败自动回退WebP; 动画帧图层打包单个AVIF序列(跨帧压缩)
 // ============================================================================
+#include "crt_safe.h"
 #include "fcp_format.h"
 #include "fcp_crypto.h"   // (#3038) 条目级解密/加密(会话+security.bin)
 #include "zip_reader.h"
@@ -1278,9 +1279,9 @@ static bool readFileBytesImpl(const std::string& path, std::vector<uint8_t>& byt
     if (wlen <= 1) return false;
     std::wstring wpath(wlen - 1, 0);
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"rb");
+    FILE* f = fcc::wfopen(wpath.c_str(), L"rb");
 #else
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = fcc::fileOpen(path.c_str(), "rb");
 #endif
     if (!f) return false;
     fseek(f, 0, SEEK_END);
@@ -2356,9 +2357,9 @@ static bool fcpWriteZipFile(const std::string& path, const std::vector<FcpOutEnt
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
     if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    f = _wfopen(wpath.c_str(), L"wb");
+    f = fcc::wfopen(wpath.c_str(), L"wb");
 #else
-    f = fopen(path.c_str(), "wb");
+    f = fcc::fileOpen(path.c_str(), "wb");
 #endif
     if (!f) return false;
 
@@ -2412,7 +2413,7 @@ static bool fcpWriteZipFile(const std::string& path, const std::vector<FcpOutEnt
         writeU32(cd, c.offset);
         fwrite(cd.data(), 1, cd.size(), f);
         fwrite(c.name.data(), 1, c.name.size(), f);
-        cdEnd += 46 + c.name.size();
+        cdEnd += (uint32_t)(46 + c.name.size());
     }
 
     std::vector<uint8_t> eocd;
@@ -2523,9 +2524,9 @@ static FILE* openFileRbImpl(const std::string& path) {
     if (wlen <= 1) return nullptr;
     std::wstring wpath(wlen - 1, 0);
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    return _wfopen(wpath.c_str(), L"rb");
+    return fcc::wfopen(wpath.c_str(), L"rb");
 #else
-    return fopen(path.c_str(), "rb");
+    return fcc::fileOpen(path.c_str(), "rb");
 #endif
 }
 

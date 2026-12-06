@@ -581,7 +581,7 @@ void removeWorker(RmKind kind, std::string name) {
 // "2026-09-28T05:00:00Z" → unix秒(UTC)
 static time_t parseGithubTime(const std::string& iso) {
     std::tm tmv = {};
-    if (sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &tmv.tm_year, &tmv.tm_mon,
+    if (sscanf_s(iso.c_str(), "%d-%d-%dT%d:%d:%d", &tmv.tm_year, &tmv.tm_mon,
                &tmv.tm_mday, &tmv.tm_hour, &tmv.tm_min, &tmv.tm_sec) < 6)
         return 0;
     tmv.tm_year -= 1900;

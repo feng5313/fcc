@@ -15,6 +15,7 @@
 // 专用D3D11设备(独立于渲染线程的immediate context, 无竞争);
 // U触及工作窗边(泄漏)→margin×2重试至全图, 整片背景泛洪由环面积守卫拒绝。
 // ============================================================================
+#include "crt_safe.h"
 #include "contour_fit_gpu.h"
 #include "log.h"
 
@@ -45,7 +46,7 @@ namespace {
 constexpr size_t kPolyCap = 256;
 
 // ---- 阶段耗时剖析 (FCC_FIT_PROF=1 时输出stderr) ----
-static const bool s_prof = std::getenv("FCC_FIT_PROF") != nullptr;
+static const bool s_prof = fcc::envGet("FCC_FIT_PROF") != nullptr;
 struct Prof {
     std::chrono::steady_clock::time_point t0;
     Prof() : t0(std::chrono::steady_clock::now()) {}

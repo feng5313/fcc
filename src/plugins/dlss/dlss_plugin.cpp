@@ -233,7 +233,7 @@ const char* rpcBridge(const char* domain, const char* op, const char* jsonArgs) 
             if (p) {
                 p = strchr(p + 7, ':');
                 float v = 0.0f;
-                if (p && sscanf(p + 1, "%f", &v) == 1) {
+                if (p && sscanf_s(p + 1, "%f", &v) == 1) {
                     if (v < 0) v = 0; if (v > 1) v = 1;
                     s_sharpness = v;
                 }

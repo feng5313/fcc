@@ -9,6 +9,7 @@
 // 缩放=鱼群内嵌统一基准fitLength 0.432自动; 无面数上限(max_tris=0全量)。
 // 导入落点=预设列表按钮(customPresets_, hidden动态类型, 按名解析持久化)。
 // ============================================================================
+#include "crt_safe.h"
 #include "particle_import.h"
 
 #include <windows.h>
@@ -375,8 +376,8 @@ static std::string impNormPath(const fs::path &p) {
 
 // 同内容文件判定(等大小时逐字节比对; 复制幂等用)
 static bool impFileSame(const fs::path &a, const fs::path &b, uintmax_t sz) {
-    FILE *fa = _wfopen(a.wstring().c_str(), L"rb");
-    FILE *fb = _wfopen(b.wstring().c_str(), L"rb");
+    FILE *fa = fcc::wfopen(a.wstring().c_str(), L"rb");
+    FILE *fb = fcc::wfopen(b.wstring().c_str(), L"rb");
     if (!fa || !fb) {
         if (fa) fclose(fa);
         if (fb) fclose(fb);
@@ -425,7 +426,7 @@ static bool impCopyFile(const fs::path &src, const fs::path &dst,
 // 路径的 uri(fastgltf 按模型目录相对解析; .glb 自包含无需收集)
 static void impGltfDepends(const std::string &gltfPath,
                            std::set<std::string> &rels) {
-    FILE *fp = _wfopen(fs::u8path(gltfPath).wstring().c_str(), L"rb");
+    FILE *fp = fcc::wfopen(fs::u8path(gltfPath).wstring().c_str(), L"rb");
     if (!fp) return;
     std::string content;
     char buf[65536];
@@ -862,7 +863,7 @@ static void flushDensityPending() {
         return;
     }
     std::error_code ec;
-    FILE *fp = _wfopen(fs::u8path(path).wstring().c_str(), L"rb");
+    FILE *fp = fcc::wfopen(fs::u8path(path).wstring().c_str(), L"rb");
     if (!fp) return;
     std::string content;
     {
@@ -879,7 +880,7 @@ static void flushDensityPending() {
     char line[64];
     snprintf(line, sizeof(line), "  density = %.3f,", rho);
     content.replace(pos, eol - pos, line);
-    fp = _wfopen(fs::u8path(path).wstring().c_str(), L"wb");
+    fp = fcc::wfopen(fs::u8path(path).wstring().c_str(), L"wb");
     if (!fp) return;
     fwrite(content.data(), 1, content.size(), fp);
     fclose(fp);

@@ -50,7 +50,7 @@
 #endif
 
 // stb_image_write: implementation already provided by image_save.cpp
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"

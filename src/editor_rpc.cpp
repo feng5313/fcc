@@ -67,7 +67,7 @@
 #include "platform_win32.h"   // (#2952 R5) fccImeContextActive(IME关联证据)
 #endif
 #include <cmath>        // cosf/sinf/std::fabs (curve_transform)
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>

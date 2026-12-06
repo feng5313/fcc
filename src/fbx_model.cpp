@@ -8,6 +8,7 @@
 //
 // 静态(无动画)场景: 顶点加载时直接烘焙到世界空间, 运行期蒙皮退化为 identity。
 // ============================================================================
+#include "crt_safe.h"
 #include "fbx_model.h"
 
 #include <cstdlib>
@@ -192,7 +193,7 @@ void dilateTransparentPixels(std::vector<uint32_t>& px, int w, int h, int iters)
     std::vector<uint8_t> src(N, 0);  // 1=可作色源(原不透明)
     for (size_t i = 0; i < N; ++i)
         src[i] = ((px0[i] >> 24) & 0xFF) >= 250 ? 1 : 0;
-    std::vector<uint8_t> pending;  // 本轮新填充索引(轮末并入 src)
+    std::vector<size_t> pending;  // 本轮新填充索引(轮末并入 src; #3086: 原uint8_t在N>255时截断索引=dilate色源标记错位)
     std::vector<uint32_t> nxt(N);
     for (int it = 0; it < iters; ++it) {
         bool any = false;
@@ -502,7 +503,7 @@ static void convertMaterial(const ufbx_material* mat, FbxMaterial& out, int texI
     }
     // 诊断开关: FCC_OPAQUE=1 → 强制全材质不透明
     static const int s_forceOpaque = [] {
-        const char* e = std::getenv("FCC_OPAQUE");
+        const char* e = fcc::envGet("FCC_OPAQUE");
         return e && e[0] == '1';
     }();
     if (s_forceOpaque) opacity = 1.0f;
@@ -765,7 +766,7 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
                     if (!sv.num_weights) continue;
                     acc.clear();
                     for (size_t w = 0; w < sv.num_weights; ++w) {
-                        uint32_t wi = sv.weight_begin + w;
+                        uint32_t wi = (uint32_t)(sv.weight_begin + w);
                         if (wi >= sd->weights.count) break;
                         const ufbx_skin_weight& sw = sd->weights.data[wi];
                         if (sw.cluster_index >= sd->clusters.count) continue;
@@ -931,8 +932,8 @@ bool loadFbxScene(const std::string& pathUtf8, FbxSceneData& out,
             const ufbx_vertex_vec2* uvAttr = slotUv[slot < 0 || slot >= numSlots ? 0 : slot];
             for (size_t k = 2; k < face.num_indices; ++k) {
                 uint32_t i0 = face.index_begin;
-                uint32_t i1 = face.index_begin + k - 1;
-                uint32_t i2 = face.index_begin + k;
+                uint32_t i1 = (uint32_t)(face.index_begin + k - 1);
+                uint32_t i2 = (uint32_t)(face.index_begin + k);
                 if (i0 >= m->num_indices || i1 >= m->num_indices || i2 >= m->num_indices) continue;
                 FbxMesh& fm = out.meshes[ensureMesh(slot)];
                 pushVertex(fm, i0, uvAttr);

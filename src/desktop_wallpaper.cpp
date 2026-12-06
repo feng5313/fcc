@@ -10,6 +10,7 @@
 #define NOMINMAX
 #endif
 
+#include "crt_safe.h"
 #include "desktop_wallpaper.h"
 #include "config.h"
 #include "viewer.h"
@@ -39,7 +40,7 @@
 
 #include "image_save.h"
 #include "stb_image.h"
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 #include "curve.h"             // 线框数据判定 (#2334 系统壁纸模式)
 #include "weather_system.h"    // weather::params() (#2334 天气数据判定)
 #include "adaptive_quality.h"  // aq::effectsDisabled/fastRenderBypass (#2334)
@@ -135,7 +136,7 @@ static std::string desktopPidPath() {
 
 static void writeDesktopPid() {
   ensureWallpaperCacheDir();
-  FILE* fp = _wfopen(utf8ToWide(desktopPidPath()).c_str(), L"wb");
+  FILE* fp = fcc::wfopen(utf8ToWide(desktopPidPath()).c_str(), L"wb");
   if (!fp) return;
   char buf[32];
   int n = snprintf(buf, sizeof(buf), "%lu", (unsigned long)GetCurrentProcessId());
@@ -156,7 +157,7 @@ static std::string ensureEmbeddedWallpaperFile() {
   const unsigned char* data = fcc_embedded::jpgData();
   size_t sz = fcc_embedded::jpgSize();
   if (!data || sz == 0) return {};
-  FILE* fp = _wfopen(utf8ToWide(dst).c_str(), L"wb");
+  FILE* fp = fcc::wfopen(utf8ToWide(dst).c_str(), L"wb");
   if (!fp) return {};
   fwrite(data, 1, sz, fp);
   fclose(fp);
@@ -164,7 +165,7 @@ static std::string ensureEmbeddedWallpaperFile() {
 }
 
 static DWORD readDesktopPid() {
-  FILE* fp = _wfopen(utf8ToWide(desktopPidPath()).c_str(), L"rb");
+  FILE* fp = fcc::wfopen(utf8ToWide(desktopPidPath()).c_str(), L"rb");
   if (!fp) return 0;
   char buf[32] = {};
   fread(buf, 1, sizeof(buf) - 1, fp);
@@ -386,7 +387,7 @@ static std::wstring readDesktopBackgroundColor() {
 static bool parseRgbTriple(const std::wstring& s, int& r, int& g, int& b) {
   r = g = b = 0;
   if (s.empty()) return false;
-  int n = swscanf(s.c_str(), L"%d %d %d", &r, &g, &b);
+  int n = swscanf_s(s.c_str(), L"%d %d %d", &r, &g, &b);
   if (n < 3) return false;
   r = std::clamp(r, 0, 255);
   g = std::clamp(g, 0, 255);
@@ -403,7 +404,7 @@ static void applyDesktopBackgroundColor(const std::wstring& rgb) {
   if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Colors", 0,
                     KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
     wchar_t buf[64];
-    _snwprintf(buf, 64, L"%d %d %d", r, g, b);
+    swprintf_s(buf, 64, L"%d %d %d", r, g, b);
     RegSetValueExW(key, L"Background", 0, REG_SZ, (const BYTE*)buf,
                    (DWORD)((wcslen(buf) + 1) * sizeof(wchar_t)));
     RegCloseKey(key);
@@ -418,7 +419,7 @@ static void setDesktopBackgroundBlack() {
 }
 
 static bool writeWideTextFile(const std::wstring& wpath, const std::wstring& text) {
-  FILE* fp = _wfopen(wpath.c_str(), L"wb");
+  FILE* fp = fcc::wfopen(wpath.c_str(), L"wb");
   if (!fp) return false;
   std::string u8 = wideToUtf8(text);
   fwrite(u8.data(), 1, u8.size(), fp);
@@ -427,7 +428,7 @@ static bool writeWideTextFile(const std::wstring& wpath, const std::wstring& tex
 }
 
 static std::wstring readWideTextFile(const std::wstring& wpath) {
-  FILE* fp = _wfopen(wpath.c_str(), L"rb");
+  FILE* fp = fcc::wfopen(wpath.c_str(), L"rb");
   if (!fp) return {};
   fseek(fp, 0, SEEK_END);
   long sz = ftell(fp);
@@ -687,7 +688,7 @@ static void stbiFileCb(void* ctx, void* data, int size) {
 
 static bool writeRgbJpg(const std::wstring& wpath, const uint8_t* rgba, int w,
                         int h) {
-  FILE* fp = _wfopen(wpath.c_str(), L"wb");
+  FILE* fp = fcc::wfopen(wpath.c_str(), L"wb");
   if (!fp) return false;
   int ok = stbi_write_jpg_to_func(stbiFileCb, fp, w, h, 4, rgba, 95);
   fclose(fp);
@@ -800,7 +801,7 @@ static bool copyFileToWallpaperCache(const std::string& srcUtf8,
   outWpath = utf8ToWide(wallpaperCachePath());
 
   // 解码后根据模式 letterbox/stretch，保证静态壁纸与 fcc 实时画面一致
-  FILE* fp = _wfopen(src.c_str(), L"rb");
+  FILE* fp = fcc::wfopen(src.c_str(), L"rb");
   if (fp) {
     int w = 0, h = 0, ch = 0;
     unsigned char* px = stbi_load_from_file(fp, &w, &h, &ch, 4);

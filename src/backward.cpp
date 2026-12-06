@@ -36,7 +36,11 @@
 // - g++/clang++ -lunwind
 // #define BACKWARD_HAS_LIBUNWIND 1
 
+// vendored 3rd 头噪音隔离(#3086/G-5): backward.hpp 的 getenv/fopen 触发 C4996
+#pragma warning(push)
+#pragma warning(disable : 4996)
 #include "backward.hpp"
+#pragma warning(pop)
 
 // SignalHandling 在 main.cpp 中局部实例化以确保单一生命周期。
 // 同时存在全局和局部实例会导致 CRT 清理崩溃，

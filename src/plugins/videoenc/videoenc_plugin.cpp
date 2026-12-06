@@ -7,6 +7,7 @@
 // 2) 专属 FccVideoEncApi (fcc_videoenc_get_api): 硬件视频编码(H.264/HEVC)
 //    + 进程音频采集 + AAC + MP4 — 主体 CaptureRecorder 直连
 // ============================================================================
+#include "crt_safe.h"
 #include "../fcc_plugin_api.h"
 #include "../fcc_videoenc_api.h"
 #include "mf_video_encoder.h"
@@ -242,7 +243,7 @@ static void probeDebugOn() {
     static bool done = false;
     if (done) return;
     done = true;
-    const char* e = getenv("FCC_VIDEOENC_DEBUG");
+    const char* e = fcc::envGet("FCC_VIDEOENC_DEBUG");
     if (e && *e && *e != '0') setDebugEnabled(true, std::string());
 }
 

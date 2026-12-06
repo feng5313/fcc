@@ -8,6 +8,7 @@
 // 合成 pass 每帧执行 (廉价), 仅重的云 raymarch 节流 — 无跳帧闪烁问题。
 // ============================================================================
 
+#include "crt_safe.h"
 #include "dx11_sky.h"
 #include "input_core.h"  // (#3049) 统一事件系统: Shift电平单一真值
 #include "dx11_context.h"
@@ -241,7 +242,7 @@ static void bakeLog(const char* fmt, ...) {
         GetTempPathA(MAX_PATH, tmpDir);
         char logPath[MAX_PATH];
         snprintf(logPath, sizeof(logPath), "%sfcc_bake_diag.txt", tmpDir);
-        FILE* f = fopen(logPath, "a");
+        FILE* f = fcc::fileOpen(logPath, "a");
         if (f) { fprintf(f, "%s\n", buf); fclose(f); }
     }
     dbgPrint("%s", buf);
@@ -1452,7 +1453,7 @@ static bool skyLoEnabled() {
     static int v = -1;
     if (v < 0) {
         v = 1;
-        if (const char* e = getenv("FCC_SKYLO")) if (*e) v = atoi(e) ? 1 : 0;
+        if (const char* e = fcc::envGet("FCC_SKYLO")) if (*e) v = atoi(e) ? 1 : 0;
     }
     return v != 0;
 }
@@ -3537,7 +3538,7 @@ void frame() {
         static float s_envHz = -1.0f;
         if (s_envHz < 0.0f) {
             s_envHz = 60.0f;
-            const char* e = getenv("FCC_SKY_CLOUD_HZ");
+            const char* e = fcc::envGet("FCC_SKY_CLOUD_HZ");
             if (e && e[0]) s_envHz = (float)atof(e);
         }
         cloudMaxHz = s_envHz;
@@ -3806,7 +3807,7 @@ void frame() {
                 // Low档0.8s分块(march预算减半)
                 static double s_envCycle = -1.0;
                 if (s_envCycle < 0.0) {
-                    const char* e = getenv("FCC_SKY_CLOUD_CYCLE");
+                    const char* e = fcc::envGet("FCC_SKY_CLOUD_CYCLE");
                     s_envCycle = (e && e[0]) ? atof(e) : -2.0;
                 }
                 // #2663 云轨迹交互激活时快照周期收紧 (0.15→0.09s): 航迹效果
@@ -4562,7 +4563,7 @@ void frame() {
                                               // #2795二分诊断 FCC_SKYLUT_OFF=1: t17 置 null → ps_sky LUT
                                               // 查表 A=0 回退解析链 (闪烁/色变根源二分开关)
                                               (!([] {
-                                                   const char* e = getenv("FCC_SKYLUT_OFF");
+                                                   const char* e = fcc::envGet("FCC_SKYLUT_OFF");
                                                    return e && *e && *e != '0';
                                                }())
                                                    ? (ID3D11ShaderResourceView*)dx11ocean::radLutSrv()
@@ -4708,7 +4709,7 @@ void frame() {
                                   cb.flash <= 0.001f &&
                                   // #2795二分诊断 FCC_LIGHTKG_OFF=1: 回退原链
                                   !([] {
-                                       const char* e = getenv("FCC_LIGHTKG_OFF");
+                                       const char* e = fcc::envGet("FCC_LIGHTKG_OFF");
                                        return e && *e && *e != '0';
                                    }());
                 if (fast) {

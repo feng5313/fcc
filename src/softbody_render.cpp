@@ -9,6 +9,7 @@
 // 所有物理计算在GPU上执行, CPU仅负责rebuild时的初始化数据构建
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include "crt_safe.h"
 #include "softbody_render.h"
 #include "config.h"
 #include "curve.h"
@@ -1519,7 +1520,7 @@ void updateSoftBody(float dt) {
           extern int g_frameNo;
           if (g_frameNo - s_nbFrame >= 120) {
             s_nbFrame = g_frameNo;
-            const char* nb = getenv("FCC_DBG_SKIP");
+            const char* nb = fcc::envGet("FCC_DBG_SKIP");
             s_noBindBits = (nb && *nb) ? strtoul(nb, nullptr, 0) & 32u : 0u;
           }
           // (#2354风主18:50令) Intel全线永久解绑: xin UHD620安装版(ed84c68e7
@@ -1646,7 +1647,7 @@ bool isFullClothDisplayReady() {
   // 引用者同源), 无悬垂场景; 不豁免则 textureCacheAlive 恒 false →
   // contentReady 恒 false → 场景绘制永远跳过 → 动画画面冻结黑屏+控制
   // 面板不上屏(打开GIF即卡死根因, #2825引入回归)。
-  if (!g_viewer.textureIsAnimOwned && !textureCacheAlive(g_viewer.textureId))
+  if (!g_viewer.textureIsAnimOwned && !textureCacheAlive((unsigned int)(intptr_t)g_viewer.textureId))
     return false;
 
   // 布料关闭且非 always-clothes：允许平面图
@@ -2443,7 +2444,7 @@ bool getPerfRpcSnapshot(PerfRpcSnapshot &out) {
   for (int i = 0; i < kTsCount; i++)
     out.peakMs[i] = s_timingPeaks[i].peakMs;
   out.fpsInstant = s_fpsInstant;
-  out.fpsSmooth = g_viewer.fps;
+  out.fpsSmooth = (float)g_viewer.fps;
   out.fpsLast1s = s_fpsLast1s;
   out.fpsAvg = (s_fpsN1s > 0) ? (float)(s_fpsSum1s / (double)s_fpsN1s) : 0.f;
   out.fpsEma = s_fpsAvgEma;

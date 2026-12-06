@@ -52,7 +52,7 @@
 #include "keybind_system.h" // keybinds().actions() 动作清单
 #include "image_ops.h"      // app.open_blank — showImage
 #include "image_list.h"     // app.open_blank — images.addFile/indexOfPath
-#include "stb_image_write.h"// app.open_blank — 空白PNG编码
+#include "vendored_stb_write.h"// app.open_blank — 空白PNG编码
 #include <algorithm>        // std::clamp
 #include "hot_reload_error.h" // ui.reload_error → 报错窗口(reportError)
 #include "photo_editor/editor.h" // editor::isEditorActive (ui域上下文)

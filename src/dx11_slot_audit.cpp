@@ -1,6 +1,7 @@
 // ============================================================================
 // (#2948) 着色器槽位审计实现 — 接口与设计说明见 dx11_slot_audit.h
 // ============================================================================
+#include "crt_safe.h"
 #include "dx11_slot_audit.h"
 
 #include "dx11_context.h"   // g_dx11.device/context
@@ -53,7 +54,7 @@ template <typename M> static int lastBit(M m) { int i = (int)(sizeof(M) * 8 - 1)
 
 bool enabledInner() {
     static const bool on = [] {
-        const char* v = getenv("FCC_SLOT_AUDIT");
+        const char* v = fcc::envGet("FCC_SLOT_AUDIT");
         return !(v && v[0] == '0');   // 默认开
     }();
     return on;
@@ -117,12 +118,12 @@ void reflectInto(Req& r, ID3D11ShaderReflection* refl) {
                     r.maskB |= 1u << (rb.BindPoint + j);
                     r.sizeB[rb.BindPoint + j] = sz;
                     if (rb.Name)
-                        strncpy(r.nameB[rb.BindPoint + j], rb.Name,
-                                sizeof(r.nameB[0]) - 1);
+                        strncpy_s(r.nameB[rb.BindPoint + j], sizeof(r.nameB[0]),
+                                  rb.Name, _TRUNCATE);
                 }
                 if (rb.Name) {
                     if (sz) s_cbFam[rb.Name].insert(sz);   // 家族尺寸登记
-                    if (!r.name[0]) strncpy(r.name, rb.Name, sizeof(r.name) - 1);
+                    if (!r.name[0]) strncpy_s(r.name, sizeof(r.name), rb.Name, _TRUNCATE);
                 }
                 break;
             }
@@ -131,7 +132,7 @@ void reflectInto(Req& r, ID3D11ShaderReflection* refl) {
             case D3D_SIT_TBUFFER: {
                 for (UINT j = 0; j < count && rb.BindPoint + j < 64; j++)
                     r.maskT |= (uint64_t)1 << (rb.BindPoint + j);
-                if (rb.Name && !r.name[0]) strncpy(r.name, rb.Name, sizeof(r.name) - 1);
+                if (rb.Name && !r.name[0]) strncpy_s(r.name, sizeof(r.name), rb.Name, _TRUNCATE);
                 break;
             }
             case D3D_SIT_SAMPLER:

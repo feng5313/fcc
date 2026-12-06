@@ -1,6 +1,7 @@
 // ============================================================================
 // particle_textures.cpp — 粒子系统纹理管理器实现
 // ============================================================================
+#include "crt_safe.h"
 #include "particle_textures.h"
 #include "particle_registry.h"   // #2572R2: 启动期持久分配器(dyn_slots v2 name键)
 #include "noise_engine.h"
@@ -1724,7 +1725,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // 全局实例管理
 
 // stb_image_write声明 (实现已在test_runner.cpp中)
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 // stb_image声明 (用于cache加载)
 #define STB_IMAGE_IMPLEMENTATION_ALREADY
 #include "stb_image.h"
@@ -1777,7 +1778,7 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
     ensureSlotsSync(0, TEX_COUNT);
     if (atlas_.pages.empty()) return false;
 
-    FILE* fp = fopen(path, "wb");
+    FILE* fp = fcc::fileOpen(path, "wb");
     if (!fp) { dbgPrint("[ptex] saveAtlasCache: 无法创建 %s\n", path); return false; }
 
     fwrite(&CACHE_MAGIC, 4, 1, fp);
@@ -1814,10 +1815,10 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     // fopen/fread瞬态失败重试(文件可能完好 —
     // Defender/搜索索引器对新写大文件(53MB)的句柄竞争可致短暂打不开);
     // 重试1次(100ms间隔), 仍失败才走按需重生成(降级语义)。
-    FILE* fp = fopen(path, "rb");
+    FILE* fp = fcc::fileOpen(path, "rb");
     if (!fp) {
         Sleep(100);
-        fp = fopen(path, "rb");
+        fp = fcc::fileOpen(path, "rb");
         if (!fp)
             dbgPrint("[ptex] atlas cache fopen失败 err=%lu (重试后)\n",
                      GetLastError());
@@ -1947,7 +1948,7 @@ bool ParticleTextureManager::exportAtlasPNG(const char* path) {
 // worker线程内写cache文件 (与savePerlinCache格式完全一致, magic=FCPL)。调用者保证tex尺寸正确。
 static bool saveTextureCacheFile(const char* path, const ptex::Texture& tex) {
     if (!tex.valid()) return false;
-    FILE* fp = fopen(path, "wb");
+    FILE* fp = fcc::fileOpen(path, "wb");
     if (!fp) return false;
     uint32_t magic = 0x4643504C /*"FCPL"*/;
     uint32_t version = 1, w = (uint32_t)tex.width, h = (uint32_t)tex.height;
@@ -1984,7 +1985,7 @@ bool ParticleTextureManager::savePerlinCache(const char* path) {
         p[2]=(uint8_t)(std::clamp(dhdy*0.25f+0.5f,0.0f,1.0f)*255);
         p[3]=255;
     }
-    FILE* fp=fopen(path,"wb");
+    FILE* fp=fcc::fileOpen(path,"wb");
     if(!fp){dbgPrint("[ptex] savePerlinCache: 无法创建 %s\n",path);return false;}
     fwrite(&PERLIN_CACHE_MAGIC,4,1,fp);
     fwrite(&PERLIN_CACHE_VERSION,4,1,fp);
@@ -1998,7 +1999,7 @@ bool ParticleTextureManager::savePerlinCache(const char* path) {
 }
 
 bool ParticleTextureManager::loadPerlinCache(const char* path) {
-    FILE* fp=fopen(path,"rb");
+    FILE* fp=fcc::fileOpen(path,"rb");
     if(!fp) return false;
     uint32_t magic=0,version=0,w=0,h=0;
     if(fread(&magic,4,1,fp)!=1||magic!=PERLIN_CACHE_MAGIC){fclose(fp);return false;}

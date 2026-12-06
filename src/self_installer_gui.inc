@@ -131,7 +131,7 @@ void installOverlayButton() {
     float fontSize = dpi(16.0f);                  // 16像素(默认字体)
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     float padX = fontSize * 0.35f, padY = fontSize * 0.25f;
-    float margin = dpii(12);
+    float margin = (float)dpii(12);
     // "安装"显示在【图片】右下角(非屏幕右下角)!
     // 与歌词/控制面板同定位方式: g_viewer.displayQuadAABB 取图片
     // 旋转 AABB, 文字贴图片右下角内侧(跟随拖动/缩放)。
@@ -1182,8 +1182,9 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         auto handleGenfileLine = [&](const char* gf) {
             char fid[160], ftgt[24], fhit[8];
             double fms = 0;
-            if (sscanf(gf, "GENFILE %159s %23s %lf %7s", fid, ftgt,
-                       &fms, fhit) == 4) {
+            if (sscanf_s(gf, "GENFILE %159s %23s %lf %7s", fid,
+                         (unsigned)sizeof(fid), ftgt, (unsigned)sizeof(ftgt),
+                         &fms, fhit, (unsigned)sizeof(fhit)) == 4) {
                 // (#2494) START 行(编译开始事件): 仅更新显示(文件
                 // 切换+计时起点), 不入 timing 耗时记录、不计入
                 // HIT/MISS 形态统计(ms=-1 假数据会污染实测权重)。
@@ -1264,8 +1265,8 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
             double frac = -1;
             char stage[32] = {};
             int n = -1, m = -1;
-            if (sscanf(hp, "GENPROG %lf %31s %d %d", &frac, stage, &n,
-                       &m) < 2 || frac < 0)
+            if (sscanf_s(hp, "GENPROG %lf %31s %d %d", &frac, stage,
+                         (unsigned)sizeof(stage), &n, &m) < 2 || frac < 0)
                 return;
             // (#2424) 阶段转移 → 实测阶段耗时入账
             if (lastStage != stage) {
@@ -3229,7 +3230,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         // 按钮行: 弹性推底 + 右对齐 [退出|同意并继续]
         float wExit = ImGui::CalcTextSize(L.licDecline).x + st.FramePadding.x * 2.0f;
         float wAgree = ImGui::CalcTextSize(L.licAgree).x + st.FramePadding.x * 2.0f;
-        float minBtn = dpii(110);
+        float minBtn = (float)dpii(110);
         wExit = (std::max)(wExit, (float)minBtn);
         wAgree = (std::max)(wAgree, (float)minBtn);
         wizardBottomButtons(btnH, wExit + wAgree + st.ItemSpacing.x);
@@ -3378,7 +3379,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                                     ImVec2(0.5f, 0.5f));
             if (ImGui::BeginPopupModal("##fx_hw_insufficient", nullptr,
                                        ImGuiWindowFlags_NoMove)) {
-                ImGui::PushTextWrapPos(dpii(360));
+                ImGui::PushTextWrapPos((float)dpii(360));
                 ImGui::TextUnformatted(
                     _("硬件性能不足，建议关闭特效。可强制开启，但体验会较差。"));
                 ImGui::PopTextWrapPos();
@@ -3448,7 +3449,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         {
             ImVec2 sp0 = ImGui::GetCursorScreenPos();
             ImGui::Dummy(ImVec2(spD, spD));
-            ImGui::SameLine(0, dpii(8));
+            ImGui::SameLine(0, (float)dpii(8));
             // spinner 与文字垂直居中对齐
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (spD - fontH) * 0.5f);
             ImGui::TextUnformatted(L.installing);
@@ -3457,11 +3458,11 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                         ImVec2(sp0.x + spD * 0.5f, sp0.y + spD * 0.5f),
                         spD * 0.42f, dpi(2.0f), ImGui::GetTime());
         }
-        ImGui::Dummy(ImVec2(0, dpii(10)));
+        ImGui::Dummy(ImVec2(0, (float)dpii(10)));
         // 进度条 + 百分比 overlay
         char pct[16];
         snprintf(pct, sizeof(pct), "%.0f%%", p * 100.0f);
-        ImGui::ProgressBar(p, ImVec2(-1, dpii(18)), pct);
+        ImGui::ProgressBar(p, ImVec2(-1, (float)dpii(18)), pct);
         if (!step.empty())
             ImGui::TextDisabled("%s", _(step.c_str()));  // 显示时按当前语言翻译
         if (!detail.empty())

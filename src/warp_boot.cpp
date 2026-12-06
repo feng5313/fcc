@@ -1,6 +1,7 @@
 // ============================================================================
 // (#2345) WARP 首图先行呈现 — 实现见 warp_boot.h 头注释。
 // ============================================================================
+#include "crt_safe.h"
 #include "warp_boot.h"
 #include "input_core.h"  // (#3049) 统一事件系统: Shift电平单一真值
 
@@ -214,7 +215,7 @@ static int readSidecarRotation(const std::string& imgPathUtf8) {
         if (n <= 0) return 0;
         std::wstring wpath(n - 1, L'\0');
         MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), n);
-        FILE* fp = _wfopen(wpath.c_str(), L"rb");
+        FILE* fp = fcc::wfopen(wpath.c_str(), L"rb");
         if (!fp) return 0;
         char tmp[4096];
         size_t r;

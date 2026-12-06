@@ -8,6 +8,7 @@
 //   - 处理 Tempo 变化（Meta 0x51），将 tick 精确换算为秒
 //   - 按通道 10 识别打击乐（不影响能量计算，仅标记）
 // ============================================================================
+#include "crt_safe.h"
 #include "midi_parser.h"
 
 #include <cstdio>
@@ -59,7 +60,7 @@ static bool readFileBytes(const std::string& path, std::vector<uint8_t>& out) {
     CloseHandle(hFile);
     return ok;
 #else
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = fcc::fileOpen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);

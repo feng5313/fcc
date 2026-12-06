@@ -2,6 +2,7 @@
 // fcc DX11 渲染后端 — render::Backend 实现
 // D3D11 HLSL 着色器, 纹理/网格管理, 预乘 Alpha 混合
 // ============================================================================
+#include "crt_safe.h"
 #include "render_backend.h"
 
 
@@ -1115,7 +1116,7 @@ public:
         // (#2948) 检测器自测开关: FCC_SLOT_SABOTAGE=1 时故意把本趟别的 CB 塞进 VS b1
         // (模拟"他趟遗留"), 复现原缺陷形态 ⇒ dx11_slot_audit 必须当场点名并弹 toast。
         static const bool s_slotSabotage = [] {
-            const char* e = getenv("FCC_SLOT_SABOTAGE");
+            const char* e = fcc::envGet("FCC_SLOT_SABOTAGE");
             return e && e[0] && e[0] != '0';
         }();
         if (s_slotSabotage) ctx->VSSetConstantBuffers(1, 1, &m_cbufVS);
@@ -4064,10 +4065,10 @@ private:
         for (int j=0;j<div;++j) for(int i=0;i<div;++i){int o=(j*div+i)*5;verts[o]=(float)i/(div-1)*2-1;verts[o+1]=(float)j/(div-1)*2-1;verts[o+2]=0;verts[o+3]=(float)i/(div-1);verts[o+4]=(float)j/(div-1);}
         std::vector<unsigned int> idx(ic); int n=0;
         for(int j=0;j<div-1;++j) for(int i=0;i<div-1;++i){unsigned int tl=j*div+i,tr=tl+1,bl=(j+1)*div+i,br=bl+1;idx[n++]=tl;idx[n++]=bl;idx[n++]=tr;idx[n++]=tr;idx[n++]=bl;idx[n++]=br;}
-        D3D11_BUFFER_DESC vbd={}; vbd.Usage=D3D11_USAGE_DYNAMIC; vbd.ByteWidth=verts.size()*sizeof(float); vbd.BindFlags=D3D11_BIND_VERTEX_BUFFER; vbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        D3D11_BUFFER_DESC vbd={}; vbd.Usage=D3D11_USAGE_DYNAMIC; vbd.ByteWidth=(UINT)(verts.size()*sizeof(float)); vbd.BindFlags=D3D11_BIND_VERTEX_BUFFER; vbd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
         D3D11_SUBRESOURCE_DATA vsd={}; vsd.pSysMem=verts.data();
         ID3D11Buffer* vb=nullptr; g_dx11.device->CreateBuffer(&vbd,&vsd,&vb);
-        D3D11_BUFFER_DESC ibd={}; ibd.ByteWidth=idx.size()*sizeof(unsigned int); ibd.BindFlags=D3D11_BIND_INDEX_BUFFER;
+        D3D11_BUFFER_DESC ibd={}; ibd.ByteWidth=(UINT)(idx.size()*sizeof(unsigned int)); ibd.BindFlags=D3D11_BIND_INDEX_BUFFER;
         D3D11_SUBRESOURCE_DATA isd={}; isd.pSysMem=idx.data();
         ID3D11Buffer* ib=nullptr; g_dx11.device->CreateBuffer(&ibd,&isd,&ib);
         MeshHandle h=m_nextMeshId++; m_meshes[h]={vb,ib,ic,vc,5*(UINT)sizeof(float),false}; m_meshDiv[h]=div; return h;

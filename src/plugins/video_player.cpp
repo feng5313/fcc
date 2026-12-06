@@ -2,6 +2,7 @@
 // fcc VideoPlayer — Plugin DLL implementation (compiled into fcc_mpv_plugin.dll)
 // Supports both DX11 (SW rendering) and OpenGL (FBO rendering) backends.
 // ============================================================================
+#include "crt_safe.h"
 #include "video_player.h"
 #include "midi_parser.h"
 #include "../log.h"
@@ -153,7 +154,7 @@ static bool vpGlCcEnumAdapters(std::vector<VpGlCcAdapterKey>& out) {
 
 static const char* vpGlCcCachePath() {
     static const std::string s_path = [] {
-        const char* la = getenv("LOCALAPPDATA");
+        const char* la = fcc::envGet("LOCALAPPDATA");
         std::string dir = (la && *la) ? (std::string(la) + "\\fcc") : std::string(".");
         CreateDirectoryA(dir.c_str(), nullptr);  // 已存在无害
         return dir + "\\vp_glcross.cache";
@@ -164,7 +165,7 @@ static const char* vpGlCcCachePath() {
 // 进程内一次: 适配器集与上次探测一致且判定=跨卡 → true(免探测)
 static bool vpGlCcCacheProbeCross() {
     static const bool s_cross = [] {
-        FILE* fp = fopen(vpGlCcCachePath(), "rb");
+        FILE* fp = fcc::fileOpen(vpGlCcCachePath(), "rb");
         if (!fp) return false;
         uint32_t magic = 0, cnt = 0; uint8_t verdict = 0;
         bool ok = fread(&magic, 4, 1, fp) == 1 && magic == 0x31434347u /*GCC1*/ &&
@@ -194,7 +195,7 @@ static bool vpGlCcCacheProbeCross() {
 static void vpGlCcCacheSaveCross() {
     std::vector<VpGlCcAdapterKey> key;
     if (!vpGlCcEnumAdapters(key)) return;
-    FILE* fp = fopen(vpGlCcCachePath(), "wb");
+    FILE* fp = fcc::fileOpen(vpGlCcCachePath(), "wb");
     if (!fp) return;
     uint32_t magic = 0x31434347u, cnt = (uint32_t)key.size();
     if (fwrite(&magic, 4, 1, fp) == 1 && fwrite(&cnt, 4, 1, fp) == 1)
@@ -348,8 +349,8 @@ void VideoPlayer::rebuildPlayerForDirect(bool on) {
 static bool vpDirectWanted() {
     const int d = s_directDefault.load(std::memory_order_acquire);
     if (d >= 0) return d == 1;
-    if (getenv("FCC_WID_EMBED")) return true;
-    if (getenv("FCC_NO_WID")) return false;
+    if (fcc::envGet("FCC_WID_EMBED")) return true;
+    if (fcc::envGet("FCC_NO_WID")) return false;
     return vpIsIntelGpu();
 }
 #endif
@@ -744,7 +745,7 @@ void VideoPlayer::applyMpvOptionsForRc(int profile) {
     } else if (profile == 1) {
         // SW完整(纯音频/FCC_FORCE_SWRENDER): 纯音频无视频轨 hwdec 无关紧要;
         // SWRENDER对照时沿用旧 initBegin 的 !interop 分支观感
-        if (getenv("FCC_FORCE_SWDEC")) {
+        if (fcc::envGet("FCC_FORCE_SWDEC")) {
             mpv_set_property_string(m_mpv, "hwdec", "no");
         } else {
             vpApplyHwdec(m_mpv, vpHwdecCopyMode());
@@ -772,7 +773,7 @@ void VideoPlayer::applyMpvOptionsForRc(int profile) {
         m_appliedRotate.store(-1, std::memory_order_relaxed);
     }
     // 诊断开关: FCC_VIDEO_ROTATE 覆盖 video-rotate（如 no/90/180/270）。
-    if (const char* vr = getenv("FCC_VIDEO_ROTATE")) {
+    if (const char* vr = fcc::envGet("FCC_VIDEO_ROTATE")) {
         mpv_set_property_string(m_mpv, "video-rotate", vr);
         m_appliedRotate.store(strcmp(vr, "no") == 0 ? -1 : atoi(vr),
                               std::memory_order_relaxed);
@@ -849,8 +850,8 @@ void VideoPlayer::createRenderContextInThread() {
     // SW 分支固定 profile 1(SW完整: auto-copy硬解+sw-fast)。
     bool swWarmupDowngrade = false;   // 仅"设备未就绪先行降级"才触发预热软解
 #ifdef _WIN32
-    if (wantGl && !m_gpu && m_useDx11 && !getenv("FCC_FORCE_SWRENDER") &&
-        !getenv("FCC_FORCE_SWDEC")) {
+    if (wantGl && !m_gpu && m_useDx11 && !fcc::envGet("FCC_FORCE_SWRENDER") &&
+        !fcc::envGet("FCC_FORCE_SWDEC")) {
         void* probeDev = nullptr;
         fccPluginGetDx11Device(&probeDev, nullptr);
         if (!probeDev) {
@@ -906,7 +907,7 @@ void VideoPlayer::createRenderContextInThread() {
         // (#2608) 已有起播意图(promote 命中/冷加载起播)时不做软解预热:
         // 软解帧一旦起播, 后续 equip 硬解切换必然重建解码器(播放中零新帧 =
         // 风主实测的首帧后冻结)。此时直接 auto-copy 硬解装载, 无切换无冻结。
-        if (swWarmupDowngrade && mode == 2 && !getenv("FCC_FORCE_SWDEC") &&
+        if (swWarmupDowngrade && mode == 2 && !fcc::envGet("FCC_FORCE_SWDEC") &&
             !m_playIntent.load(std::memory_order_acquire)) {
             mpv_set_property_string(m_mpv, "hwdec", "no");
             m_warmupHwdecPending.store(true, std::memory_order_release);
@@ -960,8 +961,8 @@ void VideoPlayer::createRenderContextInThread() {
     if (!g_glCrossCard.load(std::memory_order_acquire) && vpGlCcCacheProbeCross())
         g_glCrossCard.store(true, std::memory_order_release);
     if (!m_gpu && m_useDx11 && !g_glCrossCard.load(std::memory_order_acquire) &&
-        !getenv("FCC_FORCE_SWRENDER") &&
-        !getenv("FCC_FORCE_SWDEC")) {
+        !fcc::envGet("FCC_FORCE_SWRENDER") &&
+        !fcc::envGet("FCC_FORCE_SWDEC")) {
         void* d3dDev = nullptr;
         fccPluginGetDx11Device(&d3dDev, nullptr);
         auto gpu = std::make_unique<VideoGpuDx11>();
@@ -2318,7 +2319,7 @@ void VideoPlayer::handleGpuUpgradeInThread() {
     // (#2550) Intel 核显 — 保持 lite/SW 消费（不升级 interop）: GL 持续
     // 渲染通路实测极慢(#2540: UHD630 4K 42-87ms/帧)且楔死恢复链脆弱。
     // FCC_FORCE_GLRENDER=1 逃生门。lite SW 锁存管线持续发布帧, 开播即流畅。
-    if (vpIsIntelGpu() && !getenv("FCC_FORCE_GLRENDER")) {
+    if (vpIsIntelGpu() && !fcc::envGet("FCC_FORCE_GLRENDER")) {
         static bool s_intelNoUp = false;
         if (!s_intelNoUp) {
             s_intelNoUp = true;
@@ -2435,14 +2436,14 @@ static bool vpRunningUnderWine() {
 
 bool VideoPlayer::tryEnableGpuInterop() {
     if (m_gpuInterop || !m_useDx11 || !m_mpv) return false;
-    if (getenv("FCC_FORCE_SWRENDER") || getenv("FCC_FORCE_SWDEC")) return false;
+    if (fcc::envGet("FCC_FORCE_SWRENDER") || fcc::envGet("FCC_FORCE_SWDEC")) return false;
     // 本会话 NV-DX interop 已因 GL 队列楔死被毒化 — 不再尝试
     if (g_nvDxPoisoned.load(std::memory_order_relaxed)) return false;
     // (#2545) wine: WGL_NV_dx_interop 在 wine WGL(直通 Mesa)不存在 — GPU 晋升
     // 探测(D3D设备+interop+试分配)恒失败且每次开播重付探测开销, 开播即短路
     // 直接 SW(mpv 软渲染+d3d11va-copy 硬解仍可用)。FCC_FORCE_GLRENDER=1
     // 诊断逃生门(未来 wine 实现该扩展时验证)。
-    if (vpRunningUnderWine() && !getenv("FCC_FORCE_GLRENDER")) {
+    if (vpRunningUnderWine() && !fcc::envGet("FCC_FORCE_GLRENDER")) {
         static bool s_wineLogged = false;
         if (!s_wineLogged) {
             s_wineLogged = true;
@@ -2454,7 +2455,7 @@ bool VideoPlayer::tryEnableGpuInterop() {
     // (#2550) Intel 核显直接 SW — GL 视频像素通路实测极慢(#2540: UHD630 4K
     // 42-87ms/帧)且楔死恢复链脆弱(free 抛非 std 异常)。硬件判定零试错,
     // 开播即 SW 流畅; FCC_FORCE_GLRENDER=1 逃生门(诊断/未来新驱动验证)。
-    if (vpIsIntelGpu() && !getenv("FCC_FORCE_GLRENDER")) {
+    if (vpIsIntelGpu() && !fcc::envGet("FCC_FORCE_GLRENDER")) {
         static bool s_intelLogged = false;
         if (!s_intelLogged) {
             s_intelLogged = true;
@@ -2740,7 +2741,7 @@ void VideoPlayer::enableHardwareDecode() {
         }
         // (#2550) Intel 核显 — 同款保持 lite/SW 消费（GL 持续渲染通路实测
         // 慢, 见 tryEnableGpuInterop 拦截注释; FCC_FORCE_GLRENDER=1 逃生门）
-        if (vpIsIntelGpu() && !getenv("FCC_FORCE_GLRENDER")) {
+        if (vpIsIntelGpu() && !fcc::envGet("FCC_FORCE_GLRENDER")) {
             static bool s_intelKeepLite = false;
             if (!s_intelKeepLite) {
                 s_intelKeepLite = true;
@@ -3225,7 +3226,7 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         if (widRet >= 0 && voRet >= 0) {
             // (#2665) d3d11后端疑似Intel进程内wid死锁(60s零装载) — FCC_WID_GL=1
             // 切mpv内部GL呈现(win/WGL context)对照实验定位
-            const bool glApi = getenv("FCC_WID_GL") != nullptr;
+            const bool glApi = fcc::envGet("FCC_WID_GL") != nullptr;
             // (#2665根修) 进程内第二次wid起恒用d3d11_copy呈现(blt模型): 风主实测
             // "第一次切换成功,第二次直通画面不再显示" + V3/V4帧序列冻结 = DWM对同
             // 进程第二个flip swapchain(新vid窗)不合成(会话级flip通道污染, 窗口层
@@ -3260,9 +3261,9 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
                         "→ 走GL管线\n", widRet, voRet);
         }
     }
-    if (getenv("FCC_FORCE_SWRENDER"))
+    if (fcc::envGet("FCC_FORCE_SWRENDER"))
         dbgPrint("[视频] FCC_FORCE_SWRENDER=1: 强制 SW 渲染对照\n");
-    if (getenv("FCC_FORCE_SWDEC"))
+    if (fcc::envGet("FCC_FORCE_SWDEC"))
         dbgPrint("[视频] FCC_FORCE_SWDEC=1: 强制软解对照模式\n");
     // #9652: lite-GL 创建移出 initBegin — GL全懒加载: rc类型由首个 loadFile
     // 的媒体类型裁定(纯音频=SW rc零GL零驱动; 视频=渲染线程在gpuInitLock+风暴
@@ -3297,7 +3298,7 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     // video-rotate 依 rc 类型(GL=0 / SW=no, SW渲染±90°旋转帧会崩, 见
     // m_appliedRotate 注释)在 applyMpvOptionsForRc 下发 — 须先于 loadFile,
     // 挂起补发机制保证 rc(含options)恒先于 loadfile 完成。
-    if (const char* dbg = getenv("FCC_MPV_MSG")) {
+    if (const char* dbg = fcc::envGet("FCC_MPV_MSG")) {
         // 诊断: FCC_MPV_MSG=vd=v,demux=v 终端打印解码/demux日志
         mpv_set_option_string(m_mpv, "terminal", "yes");
         mpv_set_option_string(m_mpv, "msg-level", dbg);
@@ -4195,7 +4196,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     // 挂起补发机制在重建后完整重跑本函数。modeReq先于flag写入(acq/rel序),
     // 渲染线程先读flag再读mode。
     {
-        const bool forceSw = getenv("FCC_FORCE_SWRENDER") || getenv("FCC_FORCE_SWDEC");
+        const bool forceSw = fcc::envGet("FCC_FORCE_SWRENDER") || fcc::envGet("FCC_FORCE_SWDEC");
         int want = (forceSw || isAudioOnlyPath(path)) ? 1 : 2;
         if (want == 2 && !m_rcGlAttainable.load(std::memory_order_acquire))
             want = 1;   // GL不可达(粘滞): 塌缩SW
@@ -4263,7 +4264,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     // 卸载旧文件(无文件无播放), 切换零重建可见代价 — 补上"起播意图优先"策略中
     // 推迟掉的那次切换, 后续文件直接硬解装载。
     if (!hotReload && m_mpv && !isAudioOnlyPath(path) && !m_standby &&
-        !getenv("FCC_FORCE_SWDEC") && !getenv("FCC_FORCE_SWRENDER") &&
+        !fcc::envGet("FCC_FORCE_SWDEC") && !fcc::envGet("FCC_FORCE_SWRENDER") &&
         m_hwdecWarmupSoft.load(std::memory_order_acquire)) {
         bool av1NoHw = false;
         char* oldCodec = mpv_get_property_string(m_mpv, "current-tracks/video/codec");

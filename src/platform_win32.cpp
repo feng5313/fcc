@@ -1,6 +1,7 @@
 // ============================================================================
 // fcc — Windows 平台层实现
 // ============================================================================
+#include "crt_safe.h"
 #include "platform_win32.h"
 #include "input_core.h"  // (#3049) 统一事件系统: 鼠标键电平单一真值(忙碌判定同源)
 
@@ -795,7 +796,7 @@ void updateWindowHitRegion() {
                 for (const ImVec2 &a : cv.anchors) {
                     ImVec2 sp = normalizedToScreen(
                         a, cx, cy, halfW * 2.0f, halfH * 2.0f,
-                        g_viewer.rotation, flipH);
+                        (float)g_viewer.rotation, flipH);
                     if (sp.x - ar >= hx1 && sp.x + ar <= hx2 &&
                         sp.y - ar >= hy1 && sp.y + ar <= hy2)
                         continue;   // 抓取矩形完整在图片AABB内已被覆盖
@@ -1607,7 +1608,7 @@ static void uplwFlushH(HWND hwnd, int w, int h) {
             s_shownOnce = true;
             // (#2595) FCC_HEADLESS=1: UPLW首帧兜底显示同样抑制(隐藏窗照常UPLW)
             static const bool s_headless =
-                [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
+                [] { const char* e = fcc::envGet("FCC_HEADLESS"); return e && e[0] == '1'; }();
             // (#2925) 启动显示策略统一入口(同 main_dx11 主窗口显示:
             // explorer/cmd start/--foreground 才激活, 其余不抢焦点)
             if (!s_headless)
@@ -1818,7 +1819,7 @@ HWND platformFsOverlayAcquire() {
     if (!s_fsOvlShown) {
         // (#2595) FCC_HEADLESS=1: FS overlay显示同样抑制(无人值守跑批零桌面干扰)
         static const bool s_headless =
-            [] { const char* e = getenv("FCC_HEADLESS"); return e && e[0] == '1'; }();
+            [] { const char* e = fcc::envGet("FCC_HEADLESS"); return e && e[0] == '1'; }();
         if (!s_headless) ShowWindow(s_fsOvlHwnd, SW_SHOWNA); // 不抢激活
         s_fsOvlShown = true;
     }

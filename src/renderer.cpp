@@ -2,6 +2,7 @@
 // fcc — 渲染管线实现
 // ============================================================================
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include "crt_safe.h"
 #include "renderer.h"
 #include "viewer.h"
 #include "config.h"
@@ -1786,7 +1787,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
             if (fabsf(v.rotation - rot) > 0.5f) {
                 dbgPrint("[warpboot] 渲染前对齐: rotation %.0f→%.0f "
                          "(拦截启动段重置)\n", v.rotation, rot);
-                v.rotation = rot; v.rotAnimTarget = rot;
+                v.rotation = (int)rot; v.rotAnimTarget = rot;
                 v.rotAnimating = false; fixed = true;
             }
             if (fabsf(v.offsetX - ox) > 0.5f) { v.offsetX = ox; v.targetOffsetX = ox; fixed = true; }
@@ -1817,8 +1818,8 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
           hasPt = inputcore::cursorValid();
         }
         if (hasPt) {
-            float nx = v.dragOffX + (float)((double)pt.x - v.dragStartX);
-            float ny = v.dragOffY + (float)((double)pt.y - v.dragStartY);
+            float nx = (float)(v.dragOffX + (double)pt.x - v.dragStartX);
+            float ny = (float)(v.dragOffY + (double)pt.y - v.dragStartY);
             if (nx != v.offsetX || ny != v.offsetY) {
                 v.offsetX = nx;  v.offsetY = ny;
                 v.targetOffsetX = nx;  v.targetOffsetY = ny;
@@ -1873,7 +1874,7 @@ static void renderImageViewFrame(int winX, int winY, int fboW, int fboH,
     extern int g_frameNo;
     if (g_frameNo - s_qFrame >= 120) {
         s_qFrame = g_frameNo;
-        const char* qb = getenv("FCC_DBG_SKIP");
+        const char* qb = fcc::envGet("FCC_DBG_SKIP");
         s_qBits = (qb && *qb) ? strtoul(qb, nullptr, 0) & 64u : 0u;
     }
     // 视频/动图无布料, 用 quad。音乐封面必须走布料网格, 否则物理/粒子全废。
@@ -2037,7 +2038,7 @@ void updateViewerFrameLogic() {
             auto it = v.imageRotations.find(normSrc);
             bool userRotated = it != v.imageRotations.end();
             bool userFlipped = g_overlay.flipHFor(v.currentSource);
-            v.rotation = userRotated ? (float)it->second : 0.f;
+            v.rotation = userRotated ? it->second : 0;
             v.flipH = userFlipped;
             if (!userRotated && !userFlipped) {
                 // 纯用户态=默认 → .fcc 文档标记并入(文档方向=显示基线)
@@ -2060,9 +2061,9 @@ void updateViewerFrameLogic() {
                     else if (co.flipH && co.flipV)   { dRot = phi + 180; dFlip = false; }
                     else if (co.flipH)               { dRot = -phi; dFlip = true; }
                     else                             { dRot = -phi - 180; dFlip = true; }
-                    v.rotation = (float)(((dRot % 360) + 360) % 360);
+                    v.rotation = ((dRot % 360) + 360) % 360;
                     v.flipH = dFlip;
-                    v.rotAnimTarget = v.rotation;
+                    v.rotAnimTarget = (float)v.rotation;
                     v.rotAnimating = false;
                     v.needsUpdate = true;
                     dbgPrint("[viewer] .fcc画布标记并入: rot=%d flipH=%d(%s)\n",
@@ -2163,8 +2164,8 @@ void updateViewerFrameLogic() {
     // 旋转动画
     if (v.rotAnimating) {
         float t = std::min((float)(v.currentTime - v.rotAnimStartTime) / g_config.zoomAnimDuration, 1.0f);
-        float eased = 1.0f - std::pow(1.0f - t, 3);
-        v.rotation = v.rotAnimStartRot + (v.rotAnimTarget - v.rotAnimStartRot) * eased;
+        float eased = 1.0f - (float)std::pow(1.0f - t, 3);
+        v.rotation = (int)(v.rotAnimStartRot + (v.rotAnimTarget - v.rotAnimStartRot) * eased);
         if (t >= 1.0f) {
             // 归一化到 [0, 360)，避免负旋转角度导致后续取模判断出错
             v.rotation = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
@@ -2996,7 +2997,7 @@ void renderFrame() {
             double spd = media::speed();
             if (std::abs(spd - 1.0) > 0.01) {
                 char spdStr[32]; snprintf(spdStr, sizeof(spdStr), _("  速度:%.0f%%"), spd * 100);
-                strcat(posStr, spdStr);
+                strncat_s(posStr, sizeof(posStr), spdStr, _TRUNCATE);
             }
         }
         // 计算实际缩放百分比：显示像素 / 原始像素 × 100
@@ -3025,8 +3026,8 @@ void renderFrame() {
         // FPS 始终显示（可点击切换模式）
         // suffix = volStr + posStr（FPS 之后的部分）
         char suffixStr[128] = "";
-        if (volStr[0]) strncat(suffixStr, volStr, sizeof(suffixStr) - strlen(suffixStr) - 1);
-        if (posStr[0]) strncat(suffixStr, posStr, sizeof(suffixStr) - strlen(suffixStr) - 1);
+        if (volStr[0]) strncat_s(suffixStr, sizeof(suffixStr), volStr, _TRUNCATE);
+        if (posStr[0]) strncat_s(suffixStr, sizeof(suffixStr), posStr, _TRUNCATE);
         // 文件名(fn)单独绘制于信息栏最左侧（EXIF左侧），
         // 中间段 info 仅保留 序号/类型/尺寸/缩放（其余布局不变）
         if (typeTag[0])
@@ -3116,7 +3117,7 @@ void renderFrame() {
             if (ectx.edViewRotated90()) std::swap(dispCW, dispCH);
             snprintf(edInfo, sizeof(edInfo), _("  [编辑] %s | %s:%dx%d | %s:%zu"),
                      tn, _("画布"), dispCW, dispCH, _("图层"), ectx.layers.size());
-            strcat(info, edInfo);
+            strncat_s(info, sizeof(info), edInfo, _TRUNCATE);
         }
         // (#2581) 超大字体自适应：信息栏高度随主字体行高(文字y=3起+底部余量)，
         // 背景与热区判定(input_handler)共用 g_infoBarH，确保文字完整落在背景内。

@@ -260,8 +260,7 @@ void renderPanel() {
     static char s_dirBuf[1536] = {};
     static std::string s_lastDir;
     if (s_lastDir != g_config.captureSaveDir) {
-        strncpy(s_dirBuf, g_config.captureSaveDir.c_str(), sizeof(s_dirBuf) - 1);
-        s_dirBuf[sizeof(s_dirBuf) - 1] = 0;
+        strncpy_s(s_dirBuf, sizeof(s_dirBuf), g_config.captureSaveDir.c_str(), _TRUNCATE);
         s_lastDir = g_config.captureSaveDir;
     }
     // 空=灰色hint显示默认路径; 非空且目录不存在=淡红文字

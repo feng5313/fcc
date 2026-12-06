@@ -7,6 +7,7 @@
 //   屏幕像素经 ImageMap ↔ 图片 UV; 平移缩放不破坏波纹相对图片位置
 // ============================================================================
 
+#include "crt_safe.h"
 #include "dx11_ripples.h"
 #include "dx11_context.h"
 #include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex
@@ -64,7 +65,7 @@ FILE* diagFile() {
     if (n == 0 || n >= sizeof(tmp)) return nullptr;
     char path[MAX_PATH] = {};
     snprintf(path, sizeof(path), "%sfcc_ripple_trace.txt", tmp);
-    f = fopen(path, "w"); // 每次进程覆盖, 方便看本轮
+    f = fcc::fileOpen(path, "w"); // 每次进程覆盖, 方便看本轮
     if (f) {
         fprintf(f,
             "# fcc ripple coord trace\n"
@@ -2390,7 +2391,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     static float s_maxHz = -1.0f;
     if (s_maxHz < 0.0f) {
         s_maxHz = 120.0f;
-        const char* e = getenv("FCC_RIPPLE_MAX_HZ");
+        const char* e = fcc::envGet("FCC_RIPPLE_MAX_HZ");
         if (e && e[0]) {
             float v = (float)atof(e);
             s_maxHz = (v > 0.0f) ? (std::min)(v, 1000.0f) : 0.0f;

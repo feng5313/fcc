@@ -69,7 +69,7 @@ bool MusicLyrics::parseLRCInto(Source& dst, const std::string& content) {
 
             int mm = 0;
             double ss = 0.0;
-            if (sscanf(tag.c_str(), "%d:%lf", &mm, &ss) == 2) {
+            if (sscanf_s(tag.c_str(), "%d:%lf", &mm, &ss) == 2) {
                 timestamps.push_back(mm * 60.0 + ss);
                 dst.synced = true;
             } else {

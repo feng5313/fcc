@@ -1,6 +1,7 @@
 // ============================================================================
 // fcc — 图像显示操作实现
 // ============================================================================
+#include "crt_safe.h"
 #include "image_ops.h"
 #include "viewer.h"
 #include <cstdio>
@@ -232,7 +233,7 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     // 提取到临时文件(%TEMP%\fcc_fcp_audio_时间戳.ext)
     // mpv load_file需要真实路径; 音频字节写入临时文件后播放
     stopFcpAudioPlayback();  // 清理上一个
-    const char* tmpDir = getenv("TEMP");
+    const char* tmpDir = fcc::envGet("TEMP");
     if (!tmpDir || !*tmpDir) tmpDir = ".";
     s_fcpAudioTmpPath = std::string(tmpDir) + "/fcc_fcp_audio_" +
                         std::to_string((long long)platformGetTime() * 1000) +
@@ -303,7 +304,7 @@ bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
         g_viewer.mediaInitialized = true;
     }
     stopFcpAudioPlayback();
-    const char* tmpDir = getenv("TEMP");
+    const char* tmpDir = fcc::envGet("TEMP");
     if (!tmpDir || !*tmpDir) tmpDir = ".";
     s_fcpAudioTmpPath = std::string(tmpDir) + "/fcc_fcp_audio_" +
                         std::to_string((long long)platformGetTime() * 1000) +
@@ -1453,7 +1454,7 @@ void showImage(int idx) {
                     if (fabsf(rot) > 1e-4f) {
                         v.rotation =
                             ((int)roundf(v.rotation + rot) % 360 + 360) % 360;
-                        v.rotAnimTarget = v.rotation;   // 立即到位无动画
+                        v.rotAnimTarget = (float)v.rotation;   // 立即到位无动画
                         v.rotAnimating = false;
                         // 同主路径持久化(L517-518语义): showImage同图幂等
                         // 分支(L540)/重开该图时恢复用户旋转而非重置0
@@ -1461,7 +1462,7 @@ void showImage(int idx) {
                     }
                     v.needsUpdate = true;   // MVP/几何缓存失效(对齐rotateBy90)
                     warpboot::setInteractionSnapshot(v.offsetX, v.offsetY,
-                                                     v.scale, v.rotation);
+                                                     v.scale, (float)v.rotation);
                     dbgPrint("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
                              "scale×%.2f rot=%.0f°\n", ox, oy, sc, rot);
                 }
@@ -1717,7 +1718,7 @@ void syncMusicOverlayKey() {
     if (g_viewer.isMusic) {
         auto it = g_viewer.imageRotations.find(normKey);
         int rot = (it != g_viewer.imageRotations.end()) ? it->second : 0;
-        g_viewer.rotation = (float)rot;
+        g_viewer.rotation = rot;
         g_viewer.rotAnimTarget = (float)rot;
         g_viewer.rotAnimStartRot = (float)rot;
         g_viewer.rotAnimating = false;
@@ -1814,7 +1815,7 @@ void smoothZoomTo(float newTarget) {
         return;
     }
     v.zoomAnimating = true; v.zoomAnimStartScale = v.scale; v.targetScale = newTarget;
-    v.zoomAnimStartTime = getTimeNow();
+    v.zoomAnimStartTime = (float)getTimeNow();
     v.needsUpdate = true;
 }
 
@@ -1853,7 +1854,7 @@ void applyZoomFactor(float factor) {
     v.zoomAnimStartScale = v.scale;
     v.targetScale = target;
     v.zoomAnimating = true;
-    v.zoomAnimStartTime = getTimeNow();
+    v.zoomAnimStartTime = (float)getTimeNow();
     v.needsUpdate = true;
 }
 
@@ -2088,19 +2089,19 @@ void smoothRotateTo(float newRot) {
     if (v.isVideo && media::widEmbed()) {
         float m90 = std::fmod(newRot, 90.0f);
         if (m90 >= 0.5f && m90 <= 89.5f) return;   // 直通期任意角=禁用
-        v.rotation = newRot;
+        v.rotation = (int)newRot;
         v.rotAnimTarget = newRot;
         v.rotAnimating = false;
         v.needsUpdate = true;
         media::setVideoTransform(newRot, v.flipH);
         return;
     }
-    float diff = newRot - fmodf(v.rotation, 360.0f);
+    float diff = newRot - fmodf((float)v.rotation, 360.0f);
     if (diff > 180) diff -= 360;
     else if (diff <= -180) diff += 360;
     v.rotAnimTarget = v.rotation + diff;
-    v.rotAnimStartRot = v.rotation;
-    v.rotAnimStartTime = getTimeNow();
+    v.rotAnimStartRot = (float)v.rotation;
+    v.rotAnimStartTime = (float)getTimeNow();
     v.rotAnimating = true;
     v.needsUpdate = true;
 }
@@ -2110,8 +2111,8 @@ void rotateBy90(float delta) {
     // #2665 P1b: 视频wid模式旋转直通mpv(GPU着色器零帧率代价, 宿主无纹理
     // 可MVP旋转); file-local option重置点(FILE_LOADED)插件自动重发
     if (v.isVideo && media::widEmbed()) {
-        v.rotation += delta;   // 状态同步(hit测试/矩形swap用)
-        v.rotAnimTarget = v.rotation;
+        v.rotation = (int)(v.rotation + delta);   // 状态同步(hit测试/矩形swap用)
+        v.rotAnimTarget = (float)v.rotation;
         v.rotAnimating = false;   // 一步到位: 不做插值动画中间帧
         v.needsUpdate = true;
         dbgPrint("[#2665x] t=%u rotateBy90 %+g -> %g (wid直通, 命令时刻)\n",
@@ -2126,18 +2127,18 @@ void rotateBy90(float delta) {
         float snapped = std::round(v.rotation / 90.0f) * 90.0f;
         int r = (int)std::lround(snapped + delta);   // 整数取模(float 取模非法: C2296)
         v.rotation = ((r % 360) + 360) % 360;
-        v.rotAnimTarget = v.rotation;
+        v.rotAnimTarget = (float)v.rotation;
         v.rotAnimating = false;
         v.needsUpdate = true;
         return;
     }
     // 长按repeat(2次/秒)连发时：先把未完成的动画快进到目标再snap
     // （rotateBy90 的目标恒为90°整数倍，快进后snap基准不变）
-    if (v.rotAnimating) v.rotation = v.rotAnimTarget;
+    if (v.rotAnimating) v.rotation = (int)v.rotAnimTarget;
     float snapped = std::round(v.rotation / 90.0f) * 90.0f;
     v.rotAnimStartRot = snapped;
     v.rotAnimTarget = snapped + delta;
-    v.rotAnimStartTime = getTimeNow();
+    v.rotAnimStartTime = (float)getTimeNow();
     v.rotAnimating = true;
     v.needsUpdate = true;
 }
@@ -2146,9 +2147,9 @@ void rotateBy(float delta) {
     auto& v = g_viewer;
     // (#2665风主令修正) wid直通任意角支持(同smoothRotateTo): 直跳终态下发mpv
     if (v.isVideo && media::widEmbed()) {
-        if (v.rotAnimating) v.rotation = v.rotAnimTarget;
-        v.rotation += delta;
-        v.rotAnimTarget = v.rotation;
+        if (v.rotAnimating) v.rotation = (int)v.rotAnimTarget;
+        v.rotation = (int)(v.rotation + delta);   // rotateBy直通分支同2114语义
+        v.rotAnimTarget = (float)v.rotation;
         v.rotAnimating = false;
         v.needsUpdate = true;
         double r = std::fmod(std::fmod(v.rotation, 360.0) + 360.0, 360.0);
@@ -2157,10 +2158,10 @@ void rotateBy(float delta) {
     }
     // 快速连发（长按repeat 30次/秒）时：先快进到上一动画目标再叠加，
     // 否则动画反复从当前角度重启，慢速段永远走不完 → 视觉上不转
-    if (v.rotAnimating) v.rotation = v.rotAnimTarget;
-    v.rotAnimStartRot = v.rotation;
+    if (v.rotAnimating) v.rotation = (int)v.rotAnimTarget;
+    v.rotAnimStartRot = (float)v.rotation;
     v.rotAnimTarget = v.rotation + delta;
-    v.rotAnimStartTime = getTimeNow();
+    v.rotAnimStartTime = (float)getTimeNow();
     v.rotAnimating = true;
     v.needsUpdate = true;
 }
@@ -2285,8 +2286,8 @@ void toggleHardwareDirect() {
     if (g_config.hwDirect && v.isVideo) {
         float snapped = std::round(v.rotation / 90.0f) * 90.0f;
         int r = ((int)std::lround(snapped) % 360 + 360) % 360;
-        v.rotation = (float)r;
-        v.rotAnimTarget = v.rotation;
+        v.rotation = r;
+        v.rotAnimTarget = (float)v.rotation;
         v.rotAnimating = false;
         v.needsUpdate = true;
     }
@@ -2532,7 +2533,7 @@ void tryCompletePendingVideo() {
 
     // 诊断: FCC_NO_VPREFETCH=1 跳过预读槽，直接 cold load 到播放实例
     // （播放实例 loadFile 会 enableHardwareDecode → GL 互操作渲染路径）。
-    if (getenv("FCC_NO_VPREFETCH")) {
+    if (fcc::envGet("FCC_NO_VPREFETCH")) {
         if (media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime, /*startPaused=*/false)) {
             dbgPrint("[视频] FCC_NO_VPREFETCH cold load: %s\n", v.pendingVideoPath.c_str());
             v.isVideo = v.pendingVideoIsVideo;

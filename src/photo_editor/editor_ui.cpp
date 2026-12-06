@@ -6927,7 +6927,7 @@ static void renderLeftPanel(){
                          ctx.fcpFileVersion, compat::kFcpFormatVersion);
         }
         char pathDisp[256];
-        strncpy(pathDisp, s_saveAsPath.c_str(), 255); pathDisp[255]=0;
+        strncpy_s(pathDisp, sizeof(pathDisp), s_saveAsPath.c_str(), _TRUNCATE);
         float fp=ImGui::GetStyle().FramePadding.x;
         float browseW = ImGui::CalcTextSize(_("浏览")).x + fp*2;
         float saveIconW = ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y; // 高度满格(含padding)
@@ -9192,8 +9192,7 @@ void editorBeginLayerRename(int layerIdx){
     if (layerIdx < 0) layerIdx = ctx.activeLayerIdx;
     if (layerIdx < 0 || layerIdx >= (int)ctx.layers.size() || !ctx.layers[layerIdx])
         return;
-    strncpy(s_renameBuf, ctx.layers[layerIdx]->name.c_str(), sizeof(s_renameBuf) - 1);
-    s_renameBuf[sizeof(s_renameBuf) - 1] = 0;
+    strncpy_s(s_renameBuf, sizeof(s_renameBuf), ctx.layers[layerIdx]->name.c_str(), _TRUNCATE);
     s_renameLayerIdx = layerIdx;
     s_renameJustStarted = true;
 }
@@ -13955,7 +13954,7 @@ static void handleKeys(){
                         auto&ctx2=editorCtx();
                         auto* l=ctx2.addLayer(_("图层"),clipW,clipH);
                         std::memcpy(l->pixels.data(),clipRgba.data(),clipRgba.size());
-                        l->offsetX=ox;l->offsetY=oy;
+                        l->offsetX=(float)ox;l->offsetY=(float)oy;
                         l->texDirty=true;
                         // 新粘贴层: 全内容(稀疏优化), 勿resetChangeRect
                         ctx2.currentTool=Tool::Move;

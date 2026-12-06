@@ -10,6 +10,7 @@
 // FCC_MODEL_IBL/_STR/_SHADOW/_STR/_SUN_WEATHER 环境开关(settings())。
 // 消费方: pbr_core.hlsl t45 uEnvRad (粗端mip=辐照度, 按roughness选mip)。
 // ============================================================================
+#include "crt_safe.h"
 #include "model_ibl.h"
 
 #include "dx11_context.h"
@@ -269,11 +270,11 @@ std::vector<std::vector<unsigned short>> bakeAllMips(Vec3 sunDir, float turb,
 // ---- Settings / 全局开关 (FCC_MODEL_* OS环境变量, 进程一次读取) ----
 namespace {
 int envInt(const char* k, int d) {
-    const char* v = getenv(k);
+    const char* v = fcc::envGet(k);
     return v ? atoi(v) : d;
 }
 float envFloat(const char* k, float d) {
-    const char* v = getenv(k);
+    const char* v = fcc::envGet(k);
     return v ? (float)atof(v) : d;
 }
 } // namespace

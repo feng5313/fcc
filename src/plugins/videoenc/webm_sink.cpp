@@ -3,6 +3,7 @@
 // 语义详见 webm_sink.h。AV1 OBU 判定逻辑与 fcc_webm_plugin(webm_codec.cpp)
 // 同源: sequence header → CodecPrivate; FRAME OBU uncompressed_header 判关键帧。
 // ============================================================================
+#include "crt_safe.h"
 #include "webm_sink.h"
 
 #include "../fcc_videoenc_api.h"
@@ -167,7 +168,7 @@ bool WebmSink::init(const char* pathUtf8, int vCodec, int w, int h, int fps,
     if (w <= 0 || h <= 0 || fps <= 0) return fail("webm sink 参数无效");
 
     writer_ = new FileMkvWriterImpl();
-    writer_->fp = _wfopen(utf8ToW(pathUtf8).c_str(), L"wb+");
+    writer_->fp = fcc::wfopen(utf8ToW(pathUtf8).c_str(), L"wb+");
     if (!writer_->fp) return fail("打开 .webm 输出文件失败");
     setvbuf(writer_->fp, nullptr, _IOFBF, 256 * 1024);
 

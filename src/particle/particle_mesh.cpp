@@ -1,6 +1,7 @@
 // ============================================================================
 // particle_mesh.cpp — 程序化粒子3D模型生成器实现
 // ============================================================================
+#include "crt_safe.h"
 #include "particle_mesh.h"
 #include "noise_engine.h"
 #include "particle_system.h"
@@ -426,7 +427,7 @@ ParticleMesh generateSnowflakeMesh(int branches, int depth, float radius, int se
     std::function<void(float,float,float,float,float,float,int)> branch;
     branch = [&](float x,float y,float z, float dx,float dy,float dz, int d) {
         if (d <= 0) return;
-        float len = radius * powf(0.6f, depth-d);
+        float len = radius * powf(0.6f, (float)(depth - d));
         float nx=x+dx*len, ny=y+dy*len, nz=z+dz*len;
         addLine(x,y,z, nx,ny,nz);
         // 子分�?
@@ -1862,7 +1863,7 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
         if (!name || !*name) continue;
         items.emplace_back(name, &m);
     }
-    FILE* fp = fopen(path, "wb");
+    FILE* fp = fcc::fileOpen(path, "wb");
     if (!fp) return false;
     fwrite(&MESH_CACHE_MAGIC, 4, 1, fp);
     fwrite(&MESH_CACHE_VERSION, 4, 1, fp);
@@ -1876,7 +1877,7 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
 }
 
 bool ParticleMeshLibrary::loadCache(const char* path) {
-    FILE* fp = fopen(path, "rb");
+    FILE* fp = fcc::fileOpen(path, "rb");
     if (!fp) return false;
     uint32_t magic = 0, version = 0;
     if (fread(&magic, 4, 1, fp) != 1 || magic != MESH_CACHE_MAGIC) { fclose(fp); return false; }

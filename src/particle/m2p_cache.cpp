@@ -10,6 +10,7 @@
 //       fp串内容与文件名双向校验。
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
+#include "crt_safe.h"
 #include "m2p_cache.h"
 
 #include <algorithm>
@@ -304,7 +305,7 @@ bool m2pSaveMesh(const std::string& fp, const std::vector<FbxMeshVarResult>& var
     std::string dir = cacheDir(true);
     if (dir.empty() || vars.empty()) return false;
     std::string path = dir + "\\" + fp + ".mesh";
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = fcc::fileOpen(path.c_str(), "wb");
     if (!f) return false;
     bool ok = wHead(f, M2P_MESH_MAGIC, fp) && wStr(f, texName) &&
               wU32(f, (uint32_t)vars.size());
@@ -338,7 +339,7 @@ bool m2pLoadMesh(const std::string& fp, std::vector<FbxMeshVarResult>& vars,
                  std::string& texName) {
     std::string dir = cacheDir(false);
     if (dir.empty()) return false;
-    FILE* f = fopen((dir + "\\" + fp + ".mesh").c_str(), "rb");
+    FILE* f = fcc::fileOpen((dir + "\\" + fp + ".mesh").c_str(), "rb");
     if (!f) return false;
     bool ok = rHead(f, M2P_MESH_MAGIC, fp) && rStr(f, texName, 256);
     uint32_t nVars = 0;
@@ -389,7 +390,7 @@ bool m2pSaveTex(const std::string& fp, const M2pTexData& t) {
     std::string dir = cacheDir(true);
     if (dir.empty() || t.w <= 0 || t.h <= 0 || t.rgba.empty()) return false;
     std::string path = dir + "\\" + fp + ".tex";
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = fcc::fileOpen(path.c_str(), "wb");
     if (!f) return false;
     bool ok = wHead(f, M2P_TEX_MAGIC, fp) && wStr(f, t.name) &&
               wU32(f, (uint32_t)t.w) && wU32(f, (uint32_t)t.h) &&
@@ -403,7 +404,7 @@ bool m2pSaveTex(const std::string& fp, const M2pTexData& t) {
 bool m2pLoadTex(const std::string& fp, M2pTexData& t) {
     std::string dir = cacheDir(false);
     if (dir.empty()) return false;
-    FILE* f = fopen((dir + "\\" + fp + ".tex").c_str(), "rb");
+    FILE* f = fcc::fileOpen((dir + "\\" + fp + ".tex").c_str(), "rb");
     if (!f) return false;
     bool ok = rHead(f, M2P_TEX_MAGIC, fp) && rStr(f, t.name, 256);
     uint32_t w = 0, h = 0;

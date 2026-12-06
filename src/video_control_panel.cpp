@@ -281,14 +281,14 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         // 右尖三角
         dl->AddTriangleFilled(P(21,6),P(17,2),P(17,10),col);
         // 上水平条
-        dl->AddQuadFilled(P(5,5),P(17.15,5),P(17.15,7),P(5,7),col);
+        dl->AddQuadFilled(P(5,5),P(17.15f,5),P(17.15f,7),P(5,7),col);
         // 左凸出
         dl->AddQuadFilled(P(5,7),P(7,7),P(7,11),P(5,11),col);
         // 下箭头（指向左）：左尖 + 水平条 + 右凸出
         // 左尖三角
         dl->AddTriangleFilled(P(3,18),P(7,14),P(7,22),col);
         // 下水平条
-        dl->AddQuadFilled(P(6.85,17),P(19,17),P(19,19),P(6.85,19),col);
+        dl->AddQuadFilled(P(6.85f,17),P(19,17),P(19,19),P(6.85f,19),col);
         // 右凸出
         dl->AddQuadFilled(P(17,13),P(19,13),P(19,17),P(17,17),col);
         // repeat_one：中心短竖线
@@ -1113,7 +1113,7 @@ bool renderVideoControlPanel() {
      ImVec2 tsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,fname);
      float maxW=fnameMaxW-4;
      char disp[192];
-     if(tsz.x<=maxW){ strncpy(disp,fname,sizeof(disp)-1); disp[sizeof(disp)-1]=0; }
+     if(tsz.x<=maxW){ strncpy_s(disp,sizeof(disp),fname,_TRUNCATE); }
      else {
          float ellW=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,"...").x;
          float avail=maxW-ellW; int len=(int)strlen(fname); int cutBytes=0;
@@ -1363,8 +1363,8 @@ bool renderVideoControlPanel() {
             // 圆环（315°，缺口45°在正上方）
             int segs = 24;
             for (int i = 0; i < segs; i++) {
-                float a0 = -M_PI * 0.375f + M_PI * 1.75f * i / segs;
-                float a1 = -M_PI * 0.375f + M_PI * 1.75f * (i + 1) / segs;
+                float a0 = (float)(-M_PI * 0.375f + M_PI * 1.75f * i / segs);
+                float a1 = (float)(-M_PI * 0.375f + M_PI * 1.75f * (i + 1) / segs);
                 dl2->AddLine({cx + cosf(a0) * r, cy + sinf(a0) * r},
                              {cx + cosf(a1) * r, cy + sinf(a1) * r}, pwrCol, pbS * 0.08f);
             }

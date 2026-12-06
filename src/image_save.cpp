@@ -2,6 +2,7 @@
 // fcc — 图片另存为（格式转换）实现
 // stb_image_write: PNG, JPEG, BMP, TGA（不依赖 ffmpeg）
 // ============================================================================
+#include "crt_safe.h"
 #include "image_save.h"
 #include "viewer.h"
 #include "image_decoder.h"
@@ -27,7 +28,7 @@
 #endif
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 
 // libwebp 编码
 #include "webp/encode.h"
@@ -290,7 +291,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         frame.images.push_back(std::move(img));
         auto out = cursor::encodeICO(frame);
         if (out.empty()) { errMsg = "ICO 编码失败"; return false; }
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) { errMsg = "无法创建文件"; return false; }
         fwrite(out.data(), 1, out.size(), f);
         fclose(f);
@@ -304,7 +305,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         std::vector<int> delays;
         auto out = gifenc::encodeGIF(frames, delays, w, h);
         if (out.empty()) { errMsg = "GIF 编码失败"; return false; }
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) { errMsg = "无法创建文件"; return false; }
         fwrite(out.data(), 1, out.size(), f);
         fclose(f);
@@ -324,7 +325,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         frame.images.push_back(std::move(img));
         auto out = cursor::encodeCUR(frame);
         if (out.empty()) { errMsg = "CUR 编码失败"; return false; }
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) { errMsg = "无法创建文件"; return false; }
         fwrite(out.data(), 1, out.size(), f);
         fclose(f);
@@ -344,7 +345,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         frames.push_back(std::move(frame));
         auto out = cursor::encodeXCursor(frames);
         if (out.empty()) { errMsg = "XCursor 编码失败"; return false; }
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) { errMsg = "无法创建文件"; return false; }
         fwrite(out.data(), 1, out.size(), f);
         fclose(f);
@@ -360,7 +361,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
             errMsg = "libwebp 编码失败";
             return false;
         }
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) {
             WebPFree(webpOutput);
             errMsg = "无法创建文件";
@@ -380,7 +381,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
             errMsg = "libavif 编码失败";
             return false;
         }
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) {
             errMsg = "无法创建文件";
             return false;
@@ -456,7 +457,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
     bool ok = false;
     int comp = 4;
 
-    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+    FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
     if (!f) { errMsg = "无法创建文件"; return false; }
     switch (fmt) {
         case Fmt::PNG:
@@ -963,7 +964,7 @@ static bool encodeAnimatedWebP(const std::wstring& outPathW,
         WebPAnimEncoderDelete(enc);
         return false;
     }
-    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+    FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
     if (!f) {
         errMsg = "无法创建文件";
         WebPAnimEncoderDelete(enc);
@@ -1066,7 +1067,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
             return false;
         }
         std::wstring outPathW = dstFs.wstring();
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
         fwrite(out.data(), 1, out.size(), f);
         fclose(f);
@@ -1143,7 +1144,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                 return false;
             }
             std::wstring outPathW = dstFs.wstring();
-            FILE* f = _wfopen(outPathW.c_str(), L"wb");
+            FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
             if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
             fwrite(avifBytes.data(), 1, avifBytes.size(), f);
             fclose(f);
@@ -1184,7 +1185,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                 return false;
             }
             std::wstring outPathW = dstFs.wstring();
-            FILE* f = _wfopen(outPathW.c_str(), L"wb");
+            FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
             if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
             fwrite(gifBytes.data(), 1, gifBytes.size(), f);
             fclose(f);
@@ -1352,7 +1353,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
                         return false;
                     }
                     std::wstring outPathW = dstFs.wstring();
-                    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+                    FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
                     if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
                     fwrite(webmBytes.data(), 1, webmBytes.size(), f);
                     fclose(f);
@@ -1413,7 +1414,7 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
             return false;
         }
         std::wstring outPathW = dstFs.wstring();
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
         fwrite(webmBytes.data(), 1, webmBytes.size(), f);
         fclose(f);
@@ -1590,8 +1591,7 @@ bool showSaveAsDialog() {
         L"\0";
 
     wchar_t fileBuf[MAX_PATH];
-    wcsncpy(fileBuf, defaultPathW.c_str(), MAX_PATH - 1);
-    fileBuf[MAX_PATH - 1] = 0;
+    wcsncpy_s(fileBuf, MAX_PATH, defaultPathW.c_str(), _TRUNCATE);
 
     OPENFILENAMEW ofn = {};
     ofn.lStructSize    = sizeof(ofn);

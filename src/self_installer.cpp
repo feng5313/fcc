@@ -6,6 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "crt_safe.h"
 #include <windows.h>
 #include <compressapi.h>  // Win32 Compression API (LZMS) — fcc.map 压缩进包
 #include <shellapi.h>  // ShellExecuteExW (FccThumb.dll 提升 regsvr32 注册)
@@ -444,7 +445,7 @@ std::string makeInstaller(const std::string& targetPath,
     // 改, "e" 条目即带有效签名。脚本退出非 0 = 签名失败, 中止打包(拒绝
     // 静默产出无签名包); 无证书时脚本 WARNING 退出 0, 映像保持未签(与
     // 旧流程一致)。
-    if (const char* signScript = std::getenv("FCC_SIGN_INNER_CMD");
+    if (const char* signScript = fcc::envGet("FCC_SIGN_INNER_CMD");
         signScript && *signScript) {
         wchar_t wtmp[MAX_PATH];
         DWORD tn = GetTempPathW(MAX_PATH, wtmp);

@@ -2,6 +2,7 @@
 // capture_recorder.cpp — 截屏录屏宿主门面实现 (#2304)
 // 插件懒加载(仿 webm_facade) + 截图(渲染FB) + 录屏状态机(MP4/AAC 硬件编码)
 // ============================================================================
+#include "crt_safe.h"
 #include "capture_recorder.h"
 
 #include "config.h"
@@ -13,7 +14,7 @@
 #include "plugins/fcc_videoenc_api.h"
 #include "plugins/plugin_host.h"  // (#13677) pluginsDropThumbnailCache 预览条失效重排
 #include "self_installer.h"  // 安装程序版插件目录钩子
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 #include "str_convert.h"  // fcc::utf8ToWide / wideToUtf8
 #include "thumb_gen_cli.h"  // (#13677) writeThumbCache/invalidateThumbFile 磁盘缓存规则
 #include "thumb_guard.h"    // (#15378) 加密fcc禁止GPU采集(缩略图恒占位/排除加密层)
@@ -139,7 +140,7 @@ std::string picturesDir() {
         CoTaskMemFree(path);
         return fcc::wideToUtf8(ws);
     }
-    const char* up = getenv("USERPROFILE");
+    const char* up = fcc::envGet("USERPROFILE");
     return std::string(up ? up : ".") + "\\Pictures";
 }
 
@@ -644,7 +645,7 @@ static void doScreenshot() {  // 执行体: Present 前完整帧时点(主线程
     swapBGRAtoRGBA(const_cast<uint8_t*>(px), (size_t)cw * ch);
 
     fs::path out = uniquePath(saveDir(), currentStem(), ".png");
-    FILE* fp = _wfopen(out.wstring().c_str(), L"wb");  // 宽路径(中文目录)
+    FILE* fp = fcc::wfopen(out.wstring().c_str(), L"wb");  // 宽路径(中文目录)
     if (!fp) {
         dbgPrint("[capture] 截图: 无法创建 %s\n", out.string().c_str());
         toast(std::string(_("截屏失败")));
@@ -743,7 +744,7 @@ void startRecording() {
         toast(std::string(_("保存路径过长")));
         return;
     }
-    strncpy(cfg.outputPath, s_outPathUtf8.c_str(), sizeof(cfg.outputPath) - 1);
+    strncpy_s(cfg.outputPath, sizeof(cfg.outputPath), s_outPathUtf8.c_str(), _TRUNCATE);
 
     s_buf.resize((size_t)w * h * 4);
     s_session = a->session_create(&cfg);  // 主线程(已初始化 STA COM)

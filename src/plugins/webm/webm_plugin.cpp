@@ -11,6 +11,7 @@
 // 硬编探测: 插件内自带 MFTEnumEx 探测(镜像 avif_codec.cpp detectMfEncoder;
 // avifc:: 本体编入本插件, 探测逻辑独立于主体)。
 // ============================================================================
+#include "crt_safe.h"
 #include "../fcc_plugin_api.h"
 #include "../fcc_webm_api.h"
 #include "webm_codec.h"
@@ -47,9 +48,9 @@ static std::vector<uint8_t> readFileBytesLocal(const std::string& path) {
     if (wl <= 1) return out;
     std::wstring w(wl - 1, 0);
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, w.data(), wl);
-    FILE* f = _wfopen(w.c_str(), L"rb");
+    FILE* f = fcc::wfopen(w.c_str(), L"rb");
 #else
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = fcc::fileOpen(path.c_str(), "rb");
 #endif
     if (!f) return out;
     fseek(f, 0, SEEK_END);

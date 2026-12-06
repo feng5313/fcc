@@ -20,6 +20,7 @@
 //   mesh_release{path}    释放独立场景缓存
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
+#include "crt_safe.h"
 #include "particle_registry.h"     // rpcFbx声明
 
 #include <nlohmann/json.hpp>
@@ -588,7 +589,7 @@ bool rpcFbx(const char* op, const json& args, json& out) {
             out["error"] = "render_view: png encode failed";
             return true;
         }
-        FILE* f = fopen(file.c_str(), "wb");
+        FILE* f = fcc::fileOpen(file.c_str(), "wb");
         if (!f) {
             out["error"] = "render_view: cannot open file: " + file;
             return true;

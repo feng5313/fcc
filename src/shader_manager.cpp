@@ -1,6 +1,7 @@
 // ============================================================================
 // shader_manager — 实现
 // ============================================================================
+#include "crt_safe.h"
 #include "shader_manager.h"
 #include "log.h"
 #include "self_installer.h"  // 安装程序版 shader 根目录钩子
@@ -512,7 +513,7 @@ static bool readFileUtf8Local(const std::string& utf8Path, std::string& out) {
         }
     }
 #else
-    FILE* fp = fopen(utf8Path.c_str(), "rb");
+    FILE* fp = fcc::fileOpen(utf8Path.c_str(), "rb");
     if (fp) {
         out.clear();
         char buf[65536];
@@ -635,7 +636,7 @@ static bool writeFileUtf8(const std::string& utf8Path, const std::string& conten
     CloseHandle(h);
     return ok && (content.empty() || wr == (DWORD)content.size());
 #else
-    FILE* fp = fopen(utf8Path.c_str(), "wb");
+    FILE* fp = fcc::fileOpen(utf8Path.c_str(), "wb");
     if (!fp) return false;
     size_t wr = content.empty() ? 0 : fwrite(content.data(), 1, content.size(), fp);
     fclose(fp);

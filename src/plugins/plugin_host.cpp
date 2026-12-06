@@ -1,6 +1,7 @@
 // ============================================================================
 // fcc Plugin Host — Standard plugin loading + legacy compatibility
 // ============================================================================
+#include "crt_safe.h"
 #include "plugin_host.h"
 #include "input_core.h"  // (#3049) 统一事件系统: 键鼠状态查询单一真值
 #include "../log.h"
@@ -1035,7 +1036,7 @@ static void cb_image_get_rect_lua(float* x, float* y, float* w, float* h) {
 // ============================================================================
 
 // Include stb_image_write for encoding (implementation is in image_save.cpp)
-#include "stb_image_write.h"
+#include "vendored_stb_write.h"
 #include "../avif_codec.h"
 
 // stbi_write callback that writes directly to a FILE*
@@ -1138,14 +1139,14 @@ static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int
         int q = (quality > 0) ? quality : 85;
         auto bytes = avifc::encodeRGBA(rgba, w, h, q, false, 8);
         if (bytes.empty()) return false;
-        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
         if (!f) return false;
         ok = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
         fclose(f);
         return ok;
     }
 
-    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+    FILE* f = fcc::wfopen(outPathW.c_str(), L"wb");
     if (!f) return false;
 
     if (fmt == "png") {
@@ -2480,8 +2481,7 @@ static int cb_get_registered_formats(char* outBuf, int bufSize) {
         if ((int)(result.size() + ext.size() + 2) >= bufSize) break;
         result += ext + ";";
     }
-    strncpy(outBuf, result.c_str(), bufSize - 1);
-    outBuf[bufSize - 1] = 0;
+    strncpy_s(outBuf, (size_t)bufSize, result.c_str(), _TRUNCATE);
     return (int)result.size();
 }
 static bool cb_is_format_supported(const char* ext) {
@@ -2552,10 +2552,10 @@ static bool cb_video_track_info(int idx, char* type, int type_sz, int* id,
     auto tracks = media::getTracks();
     if (idx < 0 || idx >= (int)tracks.size()) return false;
     auto& t = tracks[idx];
-    if (type && type_sz > 0) { strncpy(type, t.type, type_sz - 1); type[type_sz-1] = 0; }
+    if (type && type_sz > 0) { strncpy_s(type, (size_t)type_sz, t.type, _TRUNCATE); }
     if (id) *id = t.id;
-    if (title && title_sz > 0) { strncpy(title, t.title, title_sz - 1); title[title_sz-1] = 0; }
-    if (lang && lang_sz > 0) { strncpy(lang, t.lang, lang_sz - 1); lang[lang_sz-1] = 0; }
+    if (title && title_sz > 0) { strncpy_s(title, (size_t)title_sz, t.title, _TRUNCATE); }
+    if (lang && lang_sz > 0) { strncpy_s(lang, (size_t)lang_sz, t.lang, _TRUNCATE); }
     if (selected) *selected = t.selected;
     return true;
 }
@@ -2809,7 +2809,7 @@ static const char* cb_file_save_dialog(const char* filter, const char* defaultNa
 
     wchar_t szFile[MAX_PATH] = L"";
     if (!defaultNameW.empty())
-        wcsncpy(szFile, defaultNameW.c_str(), MAX_PATH - 1);
+        wcsncpy_s(szFile, MAX_PATH, defaultNameW.c_str(), _TRUNCATE);
 
     OPENFILENAMEW ofn = {};
     ofn.lStructSize    = sizeof(ofn);
@@ -2963,7 +2963,7 @@ static void cb_clipboard_copy_text(const char* text) {
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, strlen(text) + 1);
     if (hMem) {
         char* p = (char*)GlobalLock(hMem);
-        strcpy(p, text);
+        strcpy_s(p, strlen(text) + 1, text);
         GlobalUnlock(hMem);
         SetClipboardData(CF_TEXT, hMem);
     }
@@ -3188,8 +3188,7 @@ static bool cb_get_music_cover_label(const char* musicPath, char* buf, int bufSi
     for (auto& c : normPath) if (c == '\\') c = '/';
     auto it = g_overlay.musicCoverLabels.find(normPath);
     if (it == g_overlay.musicCoverLabels.end() || it->second.empty()) return false;
-    strncpy(buf, it->second.c_str(), bufSize - 1);
-    buf[bufSize - 1] = 0;
+    strncpy_s(buf, (size_t)bufSize, it->second.c_str(), _TRUNCATE);
     return true;
 }
 static void cb_set_music_cover_label(const char* musicPath, const char* label) {
