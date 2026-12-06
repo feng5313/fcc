@@ -1166,55 +1166,25 @@ void FcpAnimPlayer::unload() {
     im.timeInFrame = 0;
 }
 
-int FcpAnimPlayer::animKindFile(const std::string& path) {
+bool FcpAnimPlayer::isAnimatedFile(const std::string& path) {
     // 扩展名预判
     auto dot = path.find_last_of('.');
-    if (dot == std::string::npos) return 0;
+    if (dot == std::string::npos) return false;
     std::string ext = path.substr(dot);
     for (auto& c : ext) c = (char)tolower((unsigned char)c);
-    if (ext != ".fcc") return 0;
+    if (ext != ".fcc") return false;
     // 读stack.xml检查 fcc_anim (不解码像素)
     auto bytes = readFileBytes(path);
-    if (bytes.empty()) return 0;
+    if (bytes.empty()) return false;
     auto entries = zipReadEntries(bytes.data(), bytes.size());
     int sIdx = zipFindFile(entries, "stack.xml");
-    if (sIdx < 0) return 0;
+    if (sIdx < 0) return false;
     auto xmlBytes = zipExtractFile(bytes.data(), bytes.size(), entries[sIdx]);
     std::string xml(xmlBytes.begin(), xmlBytes.end());
     auto imgPos = xml.find("<image");
-    if (imgPos == std::string::npos) return 0;
+    if (imgPos == std::string::npos) return false;
     std::string head = xml.substr(imgPos, 256);
-    if (head.find("fcc_anim=\"1\"") == std::string::npos) return 0;
-    // (#3075) 动画帧层类型扫描: 全部 fcc_anim_frame 层=curve/curve-text +
-    // fcc_vector=1 且带曲线数据 → 矢量帧动画(2, 看图走 overlay 矢量求值);
-    // 任一位图帧层 → 位图帧动画(1, 本播放器像素 lerp 路径)
-    bool sawFrame = false, allVector = true;
-    size_t pos = 0;
-    while (true) {
-        pos = xml.find("<layer", pos);
-        if (pos == std::string::npos) break;
-        size_t end = xml.find('>', pos);
-        if (end == std::string::npos) end = xml.size();
-        std::string tag = xml.substr(pos, end - pos);
-        pos = end;
-        if (tag.find("fcc_anim_frame=\"1\"") == std::string::npos) continue;
-        sawFrame = true;
-        bool isCurveL = tag.find("fcc_type=\"curve\"") != std::string::npos ||
-                        tag.find("fcc_type=\"curve-text\"") != std::string::npos;
-        bool isVector = tag.find("fcc_vector=\"1\"") != std::string::npos;
-        bool hasCurves = tag.find("fcc_curves=\"") != std::string::npos;
-        if (!(isCurveL && isVector && hasCurves)) allVector = false;
-    }
-    if (!sawFrame) return 1;   // fcc_anim=1 无帧层(异常档案): 保守按位图动画
-    return allVector ? 2 : 1;
-}
-
-bool FcpAnimPlayer::isBitmapFrameAnimFile(const std::string& path) {
-    return animKindFile(path) == 1;
-}
-
-bool FcpAnimPlayer::isAnimatedFile(const std::string& path) {
-    return animKindFile(path) != 0;
+    return head.find("fcc_anim=\"1\"") != std::string::npos;
 }
 
 bool FcpAnimPlayer::isLoaded() const { return m_impl->loaded; }
