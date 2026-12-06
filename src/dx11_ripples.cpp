@@ -1892,11 +1892,48 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
             drawRingStripsRender(rtv, s_anN, maskOn ? fxcurvemask::srv(renderSlot) : nullptr);
         }
     } else {
+        // #3082: mask bbox scissor — 波纹渲染写域裁到水面 mask AABB。
+        // PS mask 门控对 mask 外像素全丢弃, 但写域全屏 = 白光栅化 4K 下
+        // 40-70% 像素(#2281 P6 同款优化); bounds 光栅化后缓存, 拖图/改曲线
+        // 时 boundsValid 失效自动回退全屏。外扩 32px 保守覆盖 mask 羽化带
+        // (edgeFade 融合带宽, sky #3072③ scissor 底边暗线教训)。
+        const D3D11_RECT* sc = scissor;
+        D3D11_RECT maskRect{};
+        if (!sc && maskOn) {
+            float uMin, vMin, uMax, vMax;
+            if (fxcurvemask::getBoundsUV(renderSlot, uMin, vMin, uMax, vMax)) {
+                auto uvPx = [&](float u, float v, float& ox, float& oy) {
+                    float x = (u - 0.5f) * xf.dw, y = (v - 0.5f) * xf.dh;
+                    ox = xf.cx + x * xf.cosR - y * xf.sinR;
+                    oy = xf.cy + x * xf.sinR + y * xf.cosR;
+                };
+                float px[4], py[4];
+                uvPx(uMin, vMin, px[0], py[0]);
+                uvPx(uMax, vMin, px[1], py[1]);
+                uvPx(uMin, vMax, px[2], py[2]);
+                uvPx(uMax, vMax, px[3], py[3]);
+                float minX = px[0], maxX = px[0], minY = py[0], maxY = py[0];
+                for (int i = 1; i < 4; i++) {
+                    minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
+                    minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
+                }
+                minX -= 32.0f; minY -= 32.0f; maxX += 32.0f; maxY += 32.0f;
+                int cx0 = (std::max)(0, (int)floorf(minX));
+                int cy0 = (std::max)(0, (int)floorf(minY));
+                int cx1 = (std::min)(g_dx11.width, (int)ceilf(maxX));
+                int cy1 = (std::min)(g_dx11.height, (int)ceilf(maxY));
+                if (cx1 > cx0 && cy1 > cy0) {
+                    maskRect.left = cx0; maskRect.top = cy0;
+                    maskRect.right = cx1; maskRect.bottom = cy1;
+                    sc = &maskRect;
+                }
+            }
+        }
         drawQuadTo(rtv, g_dx11.width, g_dx11.height, s_psRender,
                    scenesnap::srv(), s_heightSrv[s_read],
                    maskOn ? fxcurvemask::srv(renderSlot) : nullptr,
                    s_windSrv,
-                   &cb, sizeof(cb), nullptr, scissor);
+                   &cb, sizeof(cb), nullptr, sc);
     }
     // (#2563) 扭曲输出写主 RT (不透明替换) → 共享快照失效同步: 有 scissor
     // (analytic ringBox) 按区域, 否则全屏 quad (PS mask 门控但写域=全屏)

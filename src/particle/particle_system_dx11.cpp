@@ -2882,7 +2882,7 @@ void ParticleSystem::uploadEmitterData() {
 
     std::vector<EmitterGPUData> gpuEmitters;
     float totalEmit = 0;
-    bool burstConsumed = false; // GPU burst本帧是否已消费(循环尾置0)
+    int burstEmitted = 0;      // #3082: 本帧burst实际发射数(分帧预算闸)
     // 升档即时补满(#2281): 消费一次性标志(见requestRefillBurst注释)
     const bool doBurst = refillBurst_.exchange(false);
     const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取大
@@ -3041,8 +3041,13 @@ void ParticleSystem::uploadEmitterData() {
             ParticleRegistry::instance().variantDomainCount((int)em.type) > 0 &&
             (!gpuBurstWaitMask_ || waterMaskActive_)) {
             int burstN = std::min(gpuBurstPending_, effMaxP);
-            if (emitThisFrame < burstN) emitThisFrame = burstN;
-            burstConsumed = true;
+            // #3082 burst分帧预算闸: 开图过渡期(粒子GPU刚就绪+atlas上传+
+            // ripple sim追赶, 队列高压)单帧出生全量集中cs_emit → 52.9ms
+            // present积压; 单帧上限8条, 余量滚动后续帧(鱼群分批涌入更自然)
+            const int kBurstPerFrame = 8;
+            const int burstDone = std::min(burstN, kBurstPerFrame);
+            if (emitThisFrame < burstDone) emitThisFrame = burstDone;
+            burstEmitted = std::max(burstEmitted, burstDone);
         }
         // 升档即时补满(#2281): 一次性把本帧发射数提到cap, GPU配额截断到
         // 缺口(只补缺)。豁免同killType(水波/水花/雨=程序化无持久粒子未清场)
@@ -3271,8 +3276,11 @@ void ParticleSystem::uploadEmitterData() {
                 (int)ttEmit.behaviorAlias[em.type])] += emitThisFrame;
     }
     fwEmitSoftStart_ = false;
-    // GPU burst一次性消费(burstConsumed在鱼群发射器调度处置位)
-    if (burstConsumed) gpuBurstPending_ = 0;
+    // GPU burst消费(#3082: 分帧只扣本帧实际发射数, 余量滚动后续帧补发;
+    // 原"一次性清零"会让分帧闸的待发余量丢失)
+    if (burstEmitted > 0)
+        gpuBurstPending_ = gpuBurstPending_ > burstEmitted
+                               ? gpuBurstPending_ - burstEmitted : 0;
     // 烟花弹体会话上限成长(⚠必须按每帧累加 — 语义见GL版注释)
     if (sawFireworkEmitter) {
         float gdt = env_.deltaTime;
