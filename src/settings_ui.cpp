@@ -7139,7 +7139,29 @@ void renderSettingsWindow() {
       }
       ImGui::TextColored(getAccentColor(), _("软件简介"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
-      ImGui::TextUnformatted(_(kIntroPool[s_introIdx]));
+      {
+        // (#15594 风主令) 预留当前语言全部随机句的最大显示高度: 各句经换行后行数
+        // 不等, 若按当前句实测高度布局则每10s换句时下方内容/窗口高度跳动。
+        // 语言或换行宽变化才重测池内全句, 恒定占位 maxH, 短句用 Dummy 补足差额
+        const float wrapW =
+            ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX();
+        static std::string s_introMeasLang;
+        static float s_introWrapW = -1.0f, s_introMaxH = 0.0f;
+        const std::string lang = I18n::instance().currentLanguageCode();
+        if (lang != s_introMeasLang || wrapW != s_introWrapW) {
+          s_introMeasLang = lang;
+          s_introWrapW = wrapW;
+          s_introMaxH = 0.0f;
+          for (const char *k : kIntroPool)
+            s_introMaxH = std::max(
+                s_introMaxH, ImGui::CalcTextSize(_(k), nullptr, false, wrapW).y);
+        }
+        const char *txt = _(kIntroPool[s_introIdx]);
+        const float txtH = ImGui::CalcTextSize(txt, nullptr, false, wrapW).y;
+        ImGui::TextUnformatted(txt);
+        if (s_introMaxH > txtH)
+          ImGui::Dummy(ImVec2(0, s_introMaxH - txtH));
+      }
       ImGui::PopTextWrapPos();
 
       // 使用说明(#15562/#15574 风主令): 中文指向 docs/user-instruction.md, 其他语言指向
