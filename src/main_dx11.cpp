@@ -9238,6 +9238,11 @@ static int mainImpl(int argc, char** argv) {
                 if (s_particleStamp <= 0) s_particleStamp = curTime;
                 s_particleBudget += curTime - s_particleStamp;
                 s_particleStamp = curTime;
+                // (#3074) 慢帧EMA恒更新: dx11SlowGpuAdapt() 原唯一每帧调用点
+                // 是本处粒子频率判定(已改 severe 分级) — 海洋未激活期/
+                // GPU冻结期(presentedFps<0.5 不采样) EMA 停更 → 锁存永不评估。
+                // 主循环每帧调用保 EMA 收敛与锁存/解除判定恒活。
+                dx11SlowGpuAdapt();
                 // (#2354修正) 粒子更新频率: 常规 60Hz(好GPU动效不倒退); 仅严重慢
                 // GPU(dx11SlowGpuAdaptSevere, EMA<30)时 30Hz(慢核显60Hz粒子链
                 // 拖垮帧率; 30Hz+dt积分物理语义不变)。旧版无条件30Hz=全部机器粒子
