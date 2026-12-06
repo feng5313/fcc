@@ -508,9 +508,22 @@ std::string synthSmilElement(const Track& tr) {
     if (tr.freeze) s += " fill=\"freeze\"";
     if (!tr.keys.empty() && tr.keys[0].calcMode == 1) s += " calcMode=\"discrete\"";
     // (#3085 F11-问题2) paced 已在 keyTimes 预折算, 不再输出(非法值退化=离散);
-    // fcc-interp 标记=导出侧等速语义标记(fcc 导入优先读它还原 frameInterp=4,
-    // 外部播放器忽略未知属性无副作用)
-    else if (!tr.keys.empty() && tr.keys[0].calcMode == 3) s += " fcc-interp=\"4\"";
+    // fcc-interp=等速标记(导入还原 frameInterp=4), fcc-fr=折算**前**的帧边界串
+    // (导入按此还原帧时刻/帧时长, hold 尾键不含) — 外部播放器忽略未知属性。
+    else if (!tr.keys.empty() && tr.keys[0].calcMode == 3) {
+        s += " fcc-interp=\"4\" fcc-fr=\"";
+        for (size_t i = 0; i < tr.keys.size(); i++) {
+            const auto& k = tr.keys[i];
+            const bool holdTail = (i > 0 && i + 1 == tr.keys.size() &&
+                                   std::abs((double)k.t - 1.0) < 1e-6 &&
+                                   k.value == tr.keys[i - 1].value);
+            if (holdTail) break;
+            char bf[24];
+            snprintf(bf, sizeof bf, "%s%.6g", i ? ";" : "", (double)k.t);
+            s += bf;
+        }
+        s += "\"";
+    }
     else if (!tr.keys.empty() && tr.keys[0].calcMode == 2) {
         s += " calcMode=\"spline\" keySplines=\"";
         for (size_t i = 0; i + 1 < tr.keys.size(); i++)

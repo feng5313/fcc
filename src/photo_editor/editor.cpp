@@ -5508,6 +5508,41 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
     // (F2c 末帧时长=总时长−末采样时刻)。
     std::vector<double> times{0.0};
     double trackSpan = 0.0;
+    // (#3085 F11-问题2修法D) 帧边界优先读导出标记 fcc-fr(=paced 预折算**前**的
+    // 原始帧时刻串)。折算后 keyTimes=[0,1,1] 的并集推断只剩两端 → 中间帧边界
+    // 丢失(帧时长 0/dur)=等速往返丢帧; 标记缺失(旧文件/外部 SVG)走原 keyTimes
+    // 并集推断。标记值=轨道归一化时刻(×dur+begin 绝对秒)。
+    {
+        std::vector<double> frTimes;
+        for (const auto& tr : ctx.svgAnims) {
+            if (tr.keys.empty() || tr.dur <= 0.f) continue;
+            trackSpan = std::max(trackSpan, (double)tr.begin + (double)tr.dur);
+            const std::string* srcs[2] = {&tr.rawXml, &tr.hostElem};
+            for (const std::string* src : srcs) {
+                if (src->empty()) continue;
+                size_t p = src->find("fcc-fr=\"");
+                if (p == std::string::npos) continue;
+                size_t e2 = src->find('"', p + 8);
+                if (e2 == std::string::npos) break;
+                const std::string fr = src->substr(p + 8, e2 - (p + 8));
+                size_t q = 0;
+                while (q <= fr.size()) {
+                    size_t sc = fr.find(';', q);
+                    std::string tok = (sc == std::string::npos) ? fr.substr(q)
+                                                                : fr.substr(q, sc - q);
+                    if (!tok.empty())
+                        frTimes.push_back((double)tr.begin +
+                                          std::atof(tok.c_str()) * (double)tr.dur);
+                    if (sc == std::string::npos) break;
+                    q = sc + 1;
+                }
+                break;
+            }
+        }
+        if (!frTimes.empty()) {
+            times = std::move(frTimes);
+            times.push_back(0.0);   // 帧序列恒含 t=0(下方排序去重合并)
+        } else {
     for (const auto& tr : ctx.svgAnims) {
         if (tr.keys.empty() || tr.dur <= 0.f) continue;
         const double span = (double)tr.begin + (double)tr.dur;
@@ -5519,6 +5554,8 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
                 continue;   // 纯 hold 尾键=末帧值保持, 非 distinct 帧
             times.push_back((double)tr.begin + (double)k.t * (double)tr.dur);
             trackSpan = std::max(trackSpan, span);
+        }
+    }
         }
     }
     std::sort(times.begin(), times.end());
@@ -5636,12 +5673,31 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
 
     // b'. 逐时刻物化(每帧从自身原始基态求值 → 锚点/样式写回; 代码级断言:
     // 回读帧数据签名==求值签名, 写回映射零偏差)
+    // (#3085 F11-问题2修法C) 帧物化=**路标值语义**: 求值强制 discrete(键值=帧值)。
+    // 按轨道自身 calcMode 求值会在帧边界求出混合值(风主 t2.svg paced 轨在
+    // t=0.1s 处=16.7% 混色≈原色 → "改色丢失"实测根因)。播放插值语义由
+    // frameInterp 承担(求值器), 帧内存储值只取路标。副本轨道表(键 calcMode=1)。
+    std::vector<svganim::Track> discTracks;
+    {
+        size_t need = 0;
+        for (const auto& pc : perCurve) need += pc.size();
+        discTracks.reserve(need);
+    }
+    std::vector<std::vector<const svganim::Track*>> perCurveD(n);
+    for (size_t i = 0; i < n; i++) {
+        for (const svganim::Track* tr : perCurve[i]) {
+            discTracks.push_back(*tr);
+            svganim::Track& dt = discTracks.back();
+            for (auto& kk : dt.keys) kk.calcMode = 1;   // discrete=帧路标
+            perCurveD[i].push_back(&dt);
+        }
+    }
     int verifyFail = 0;
     for (int k = 0; k < nF; k++) {
         Layer* l = frameLayer[k];
         VectorCurveData data;
         layerVectorData(*l, data);                      // 此刻各帧层=原始基态克隆
-        svgAnimApplyToVectorData(perCurve, baseArr, times[k], data,
+        svgAnimApplyToVectorData(perCurveD, baseArr, times[k], data,
                                  ctx.canvasW, ctx.canvasH);
         const uint64_t want = vectorCurveDataSignature(data);
         for (size_t i = 0; i < data.anchors.size() && i < vdSrc.size(); i++)
@@ -10713,7 +10769,20 @@ static std::string editorBuildSvgDocument() {
                     if (tr.repeatCount < 0) s += " repeatCount=\"indefinite\"";
                     else if (tr.repeatCount > 1)
                         s += " repeatCount=\"" + std::to_string(tr.repeatCount) + "\"";
-                    if (isPaced) s += " fcc-interp=\"4\"";   // (#3085) 等速标记(fcc导入还原)
+                    if (isPaced) {   // (#3085 F11-问题2修法D) 等速标记+折算前帧边界
+                        s += " fcc-interp=\"4\" fcc-fr=\"";
+                        for (size_t i = 0; i < tr.keys.size(); i++) {
+                            const auto& k = tr.keys[i];
+                            const bool holdTail = (i > 0 && i + 1 == tr.keys.size() &&
+                                                   std::abs((double)k.t - 1.0) < 1e-6 &&
+                                                   k.value == tr.keys[i - 1].value);
+                            if (holdTail) break;
+                            char fb[24];
+                            snprintf(fb, sizeof fb, "%s%.6g", i ? ";" : "", (double)k.t);
+                            s += fb;
+                        }
+                        s += "\"";
+                    }
                     s += std::string(extra) + "/>";
                     return s;
                 };
