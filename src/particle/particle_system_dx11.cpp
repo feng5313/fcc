@@ -4070,6 +4070,11 @@ void ParticleSystem::update(float dt) {
     // 这是CPU每帧实值(零滞后), 彻底消除窗口对滞后GPU快照的依赖: 积压
     // 数百帧时按陈旧alive算的窗口无论×几都可能不足(burst增长期), 容量
     // 下界在数学上恒覆盖全部可能活粒子。封顶maxParticles_防容量虚高。
+    // (#3124) 出生账本(liveBound=alive+pendingBirths_)替代方案已实测放弃:
+    // 窗口变小→defrag预算/freeList范围变化→槽位索引分配重排, 池快照内容
+    // 改变(风主#15830严禁改变粒子运动行为, 且索引重排有#2354闪烁语义风险);
+    // phys实测亦与窗口大小基本无关(CSFORCE 64 vs 2048只差≈13%), 过扫描
+    // 不是成本主因 → 保留emCap原语义, 削减改走shader逐位等价访存优化。
     {
         int emCap = 0;
         for (const auto& em : emitters_)
@@ -4098,6 +4103,16 @@ void ParticleSystem::update(float dt) {
     } else {
         csRangeFloor_ = csRange;    // 确认缩窗
         csRangeShrinkHold_ = 5;
+    }
+    // (#3124诊断) FCC_CSFORCE=<n> 强制物理CS窗口(覆盖快升慢降结果, 封顶池容量)
+    // — 决定性A/B: 窗口64 vs 容量级下 phys段GPU ms是否变化, 判定成本是否线程数驱动。
+    // env未设置=零影响(生产路径不变)。
+    {
+        static const int s_csForce = [] {
+            const char* e = getenv("FCC_CSFORCE");
+            return e ? std::max(atoi(e), 0) : 0;
+        }();
+        if (s_csForce > 0) csRange = std::min(s_csForce, maxParticles_);
     }
 
     envU.uFrameParams = {dt, (float)csRange,   // CS只处理[0,csRange)范围的粒子
@@ -4621,6 +4636,13 @@ void ParticleSystem::update(float dt) {
     if (!physDeferred_) {
         tTag("pre-phys-dispatch");
         int numGroups = (csRange + 63) / 64;
+        // (#3124诊断) FCC_PHYS_SKIP=<bitmask> 跳过对应物理单元dispatch(0..7位,
+        // 255=全跳) — 决定性A/B: 全跳后phys段GPU ms是否归零, 判定成本是
+        // dispatch执行还是段内固定开销(绑定/测量语义)。env未设置=零影响。
+        static const int s_physSkip = [] {
+            const char* e = getenv("FCC_PHYS_SKIP");
+            return e ? std::max(atoi(e), 0) : 0;
+        }();
         // (§4.2 dispatch序 pre→bird→fish→insect→mid→vol→fw→post;
         //  未激活/编译失败单元=跳过, alive协议§4.3.3保证语义不变)
         // (#2919)light单元随闪电类别删除; 电场模拟在post(species/field.hlsl)
@@ -4629,6 +4651,7 @@ void ParticleSystem::update(float dt) {
         bool jitSkippedPhys = false;
         for (int u = 0; u < 8; u++) {
             if (!gpu_->csPhys[u] || !physUnitActive(u, fishOn, birdOn)) continue;
+            if (s_physSkip & (1 << u)) continue;
             if (dispatchBudgetLeft() <= 0.0) { jitSkippedPhys = true; break; }
             ctx->CSSetShader(gpu_->csPhys[u], nullptr, 0);
             ctx->Dispatch(numGroups, 1, 1);

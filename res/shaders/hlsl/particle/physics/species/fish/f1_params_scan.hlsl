@@ -557,6 +557,7 @@
                 int3 nAx = clamp(int3(float3(rQ, rQ, rQ) / cellSzBg) + int3(1, 1, 1),
                                   int3(1, 1, 1), int3(5, 5, 17));
                 int3 ccBg = bioCellXYZ(myCellBg);
+#ifndef BIO_SCAN_OFF   // (#3124诊断) 定义该宏=跳过邻域扫描三重循环(仅归因变体)
                     [loop] for(int dz = -nAx.z; dz <= nAx.z; dz++)
                 [loop] for(int dy = -nAx.y; dy <= nAx.y; dy++)
                 [loop] for(int dx = -nAx.x; dx <= nAx.x; dx++){
@@ -565,6 +566,12 @@
                         continue;
                     uint nciBg = bioCellIndex(ncBg);
                     uint4 nidsBg = bioCellIds(nciBg);
+                    // (#3124) 逐位等价访存削减: 四槽全空(id全0)时本格对扫描
+                    // 无任何贡献(id!=0才读particles/info消费点均在id!=0分支),
+                    // 直接continue跳过 bioCellInfo 4次读 — 稀疏网格(106粒子/
+                    // 26万格)绝大多数格空, 省一半访存; 语义与旧代码完全一致。
+                    if(nidsBg.x == 0u && nidsBg.y == 0u &&
+                       nidsBg.z == 0u && nidsBg.w == 0u) continue;
                     uint4 ninfBg = bioCellInfo(nciBg);
                     [loop] for(int sBg = 0; sBg < 4; sBg++){
                         uint idBg = nidsBg[sBg];
@@ -641,6 +648,7 @@
                         }
                     }
                 }
+#endif   // (#3124诊断) BIO_SCAN_OFF 邻域扫描块结束
             }
             // 威胁激活→压制航路点seek(惊逃最高优先级) — seek力与
             // 逃离力方向相反=「逃-回」循环, 小鱼净位移≈0被大鱼持续逼近

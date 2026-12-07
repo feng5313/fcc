@@ -721,6 +721,10 @@ bool wpHasSameSpecies(int cell, uint species, uint selfPid){
             continue;
         uint ciA = bioCellIndex(n);
         uint4 idsA = bioCellIds(ciA);
+        // (#3124) 逐位等价访存削减: 四槽全空→跳过bioCellInfo 4次读
+        // (infA仅在ids!=0槽被消费, L727), 语义不变。
+        if(idsA.x == 0u && idsA.y == 0u && idsA.z == 0u && idsA.w == 0u)
+            continue;
         uint4 infA = bioCellInfo(ciA);
         [loop] for(int s = 0; s < 4; s++){
             if(idsA[s] == 0u || idsA[s] == selfPid) continue;

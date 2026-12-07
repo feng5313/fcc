@@ -516,6 +516,10 @@
                             continue;
                         uint ciJ = bioCellIndex(ncJ);
                         uint4 idsJ = bioCellIds(ciJ);
+                        // (#3124) 逐位等价访存削减: 四槽全空→跳过bioCellInfo
+                        // 4次读(infJ仅在id!=0槽被消费, L523/L524), 语义不变。
+                        if(idsJ.x == 0u && idsJ.y == 0u &&
+                           idsJ.z == 0u && idsJ.w == 0u) continue;
                         uint4 infJ = bioCellInfo(ciJ);
                         [loop] for(int sJ = 0; sJ < 4; sJ++){
                             uint idJ = idsJ[sJ];
