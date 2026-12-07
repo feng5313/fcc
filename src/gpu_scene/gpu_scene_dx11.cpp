@@ -480,6 +480,22 @@ struct SceneGpu::Impl {
     return mainDev ? g_dx11.context : svc().ctx;
   }
 
+  // ---- #3108 设备层失败退避 ----
+  // SEH 吞掉的驱动异常(#2343 NV链 AV, 实测 VEH 31.17万条风暴)后, 上游
+  // 0.5s 重试环(particle_scene_models import重放)每轮全量重建贴图对象
+  // = 逐帧重试风暴(每帧一次驱动AV+一次VEH磁盘IO)。任一 D3D 创建/上传
+  // 失败进入 5s 退避: 期间上传/构建快速失败不碰 D3D → 风暴源静默; 5s 后
+  // 放行一次自愈重试(#2517 后台编译自愈同窗哲学)。worker/mainDev 两模式
+  // 各自 Impl 实例独立退避。
+  std::chrono::steady_clock::time_point d3dBackoffUntil{};
+  bool d3dInBackoff() const {
+    return std::chrono::steady_clock::now() < d3dBackoffUntil;
+  }
+  void d3dEnterBackoff() {
+    d3dBackoffUntil = std::chrono::steady_clock::now() +
+                      std::chrono::seconds(5);
+  }
+
   // ---------------------------------------------------------------- 程序
   bool buildProgram() {
     ID3D11Device* dev = this->dev();
@@ -564,21 +580,30 @@ struct SceneGpu::Impl {
 
   // ---- StructuredBuffer SRV 工具 (本实例设备) ----
   // float4/int4缓冲: Format=UNKNOWN + 资源自带StructureByteStride
+  // #3108: dev()前置守卫(失败/退避期dev()为null或调用方未判) +
+  // 创建失败进退避(上游0.5s重试环防逐帧重试)
   ID3D11ShaderResourceView* makeStructSrv(ID3D11Buffer* buf,
                                           UINT structCount) {
     if (!buf) return nullptr;
+    ID3D11Device* dev = this->dev();
+    if (!dev) return nullptr;
     D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = DXGI_FORMAT_UNKNOWN;
     sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
     sd.Buffer.FirstElement = 0;
     sd.Buffer.NumElements = structCount;
     ID3D11ShaderResourceView* srv = nullptr;
-    dev()->CreateShaderResourceView(buf, &sd, &srv);
+    if (FAILED(dev->CreateShaderResourceView(buf, &sd, &srv)) || !srv) {
+      d3dEnterBackoff();
+      return nullptr;
+    }
     return srv;
   }
 
   ID3D11Buffer* makeStructBuffer(UINT byteWidth, UINT stride,
                                  const void* data) {
+    ID3D11Device* dev = this->dev();
+    if (!dev) return nullptr;
     D3D11_BUFFER_DESC bd{};
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.ByteWidth = byteWidth;
@@ -590,12 +615,19 @@ struct SceneGpu::Impl {
     // #2343: NV驱动异常逃逸隔离实验 — 数据经UDS上传(空创建+UpdateSubresource),
     // 不走CreateBuffer的pSysMem初始化路径(与uploadTexture同法)
     ID3D11Buffer* buf = nullptr;
-    if (FAILED(dev()->CreateBuffer(&bd, data ? nullptr : &init, &buf)) || !buf) {
+    if (FAILED(dev->CreateBuffer(&bd, data ? nullptr : &init, &buf)) || !buf) {
       gsTrace("  makeStructBuffer CreateBuffer FAIL\n");
+      d3dEnterBackoff();
       return nullptr;
     }
     if (data) {
-      ctx()->UpdateSubresource(buf, 0, nullptr, data, byteWidth, 0);
+      ID3D11DeviceContext* c = this->ctx();
+      if (!c) {   // #3108 前置守卫: null调用被SEH吞=假崩溃VEH日志
+        buf->Release();
+        d3dEnterBackoff();
+        return nullptr;
+      }
+      c->UpdateSubresource(buf, 0, nullptr, data, byteWidth, 0);
       gsTrace("    StructBuffer UDS ok\n");
     }
     return buf;
@@ -607,7 +639,11 @@ struct SceneGpu::Impl {
   // mip链trilinear
   ID3D11ShaderResourceView* uploadTexture(const BuildTexture& bt) {
     try {  // #2343: 首抛点就手catch(直穿EH的fastfail在此层之下)
+    // #3108: 退避期快速失败(不碰D3D防逐帧重试风暴) + dev/ctx前置守卫
+    // (null传入Safe*被SEH吞=假崩溃VEH日志; 守卫后归为普通失败进退避)
+    if (d3dInBackoff()) return nullptr;
     if (!bt.rgba || bt.w <= 0 || bt.h <= 0 || bt.mipCount <= 0) return nullptr;
+    if (!dev() || !ctx()) return nullptr;
     // D3D11 MipLevels上限钳制 (GL可传多个1x1尾mip, DX拒绝越界)
     int maxMips = 1;
     for (int mw = bt.w, mh = bt.h; mw > 1 || mh > 1; ++maxMips) {
@@ -653,6 +689,7 @@ struct SceneGpu::Impl {
     // layer下大纹理创建/UDS会遭遇外来异常, 就地吞掉=本贴图降级白底, job不碎
     if (FAILED(SafeCreateTex2D(dev(), &td, &tex)) || !tex) {
       gsTrace("  upTex %dx%d CreateTexture2D FAIL(SEH)\n", bt.w, bt.h);
+      d3dEnterBackoff();   // #3108: 失败退避, 防0.5s重试环逐帧重抛
       return nullptr;
     }
     {
@@ -671,6 +708,7 @@ struct SceneGpu::Impl {
     ID3D11ShaderResourceView* srv = nullptr;
     if (FAILED(SafeCreateSRV(dev(), tex, &sd, &srv)) || !srv) {
       gsTrace("  upTex CreateSRV FAIL(SEH)\n");
+      d3dEnterBackoff();   // #3108: 失败退避
       tex->Release();
       return nullptr;
     }
@@ -678,6 +716,7 @@ struct SceneGpu::Impl {
     return srv;
     } catch (...) {  // #2343: 首抛点就手接(见入口try注释), 防异常上抛穿驱动帧
       gsTrace("  uploadTexture CATCH(...) fired\n");
+      d3dEnterBackoff();   // #3108: 异常路径同样进退避
       return nullptr;
     }
   }
@@ -789,6 +828,7 @@ struct SceneGpu::Impl {
   // ---------------------------------------------------------------- 离屏RT
   bool ensureRt(int w, int h) {
     if (rtv && rtW == w && rtH == h) return true;
+    if (d3dInBackoff()) return false;   // #3108: 退避期不重创建(逐帧重试防)
     SAFE_RELEASE(rtv); SAFE_RELEASE(colorTex);
     SAFE_RELEASE(dsv); SAFE_RELEASE(depthTex);
     ID3D11Device* dev = this->dev();
@@ -802,17 +842,22 @@ struct SceneGpu::Impl {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET;
-    dev->CreateTexture2D(&td, nullptr, &colorTex);
+    // #3108: CreateTexture2D走Safe*(同#2343大纹理路径 — 无SEH直调遇驱动
+    // RaiseException外抛无人接=进程崩, 12/04安装实例三连崩此型)
+    if (FAILED(SafeCreateTex2D(dev, &td, &colorTex)) || !colorTex)
+      colorTex = nullptr;
     if (colorTex) {
       dev->CreateRenderTargetView(colorTex, nullptr, &rtv);
     }
     D3D11_TEXTURE2D_DESC dd = td;
     dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
     dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-    dev->CreateTexture2D(&dd, nullptr, &depthTex);
+    if (FAILED(SafeCreateTex2D(dev, &dd, &depthTex)) || !depthTex)
+      depthTex = nullptr;
     if (depthTex) dev->CreateDepthStencilView(depthTex, nullptr, &dsv);
     if (!rtv || !dsv) {
       dbgPrint("[gpu_scene] 离屏RT创建失败 (%dx%d)\n", w, h);
+      d3dEnterBackoff();   // #3108: 失败退避
       return false;
     }
     rtW = w;
@@ -823,7 +868,10 @@ struct SceneGpu::Impl {
   // ---------------------------------------------------------------- staging
   bool ensureStage(int w, int h) {
     if (stageTex && stageW == w && stageH == h) return true;
+    if (d3dInBackoff()) return false;   // #3108: 退避期不重创建
     SAFE_RELEASE(stageTex);
+    ID3D11Device* dev = this->dev();
+    if (!dev) return false;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = (UINT)w;
     td.Height = (UINT)h;
@@ -833,9 +881,9 @@ struct SceneGpu::Impl {
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_STAGING;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(dev()->CreateTexture2D(&td, nullptr, &stageTex)) ||
-        !stageTex) {
+    if (FAILED(SafeCreateTex2D(dev, &td, &stageTex)) || !stageTex) {
       dbgPrint("[gpu_scene] staging纹理创建失败 (%dx%d)\n", w, h);
+      d3dEnterBackoff();   // #3108: 失败退避
       return false;
     }
     stageW = w;
@@ -891,6 +939,11 @@ struct SceneGpu::Impl {
   // 长期验证); 旧4×N布局(动态索引=跨行y寻址)实测anim蒙皮NVIDIA崩坏/WARP扭曲。
   // CPU table字节序零重排直传; 越界由VS端uMatrixCount guard防护(SRV=全纹理视图)。
   void uploadMatrices(const float* table, int count) {
+    // #3108: dev/ctx前置守卫 + 退避期快速失败 — 逐帧蒙皮上传撞设备
+    // 异常(容量重建CreateTexture2D)每帧重试=VEH风暴源之一
+    ID3D11Device* dev = this->dev();
+    ID3D11DeviceContext* c = this->ctx();
+    if (!dev || !c || d3dInBackoff()) return;
     if (!matTex || matCapacity < count) {
       SAFE_RELEASE(matSrv);
       SAFE_RELEASE(matTex);
@@ -904,9 +957,11 @@ struct SceneGpu::Impl {
       td.SampleDesc.Count = 1;
       td.Usage = D3D11_USAGE_DEFAULT;
       td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-      if (FAILED(dev()->CreateTexture2D(&td, nullptr, &matTex))) {
+      // #3108: 走Safe*(驱动RaiseException外抛防进程崩) + 失败退避
+      if (FAILED(SafeCreateTex2D(dev, &td, &matTex)) || !matTex) {
         matTex = nullptr;
         matCapacity = 0;
+        d3dEnterBackoff();
         return;
       }
       matCapacity = cap;
@@ -915,14 +970,17 @@ struct SceneGpu::Impl {
       sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
       sd.Texture2D.MostDetailedMip = 0;
       sd.Texture2D.MipLevels = 1;
-      dev()->CreateShaderResourceView(matTex, &sd, &matSrv);
+      if (FAILED(SafeCreateSRV(dev, matTex, &sd, &matSrv)) || !matSrv)
+        d3dEnterBackoff();
     }
+    if (!matTex) return;
     D3D11_BOX box{0, 0, 0, (UINT)count * 4, 1, 1};
-    ctx()->UpdateSubresource(matTex, 0, &box, table, (UINT)count * 4 * 16, 0);
+    c->UpdateSubresource(matTex, 0, &box, table, (UINT)count * 4 * 16, 0);
   }
 
   // ---------------------------------------------------------------- 构建
   bool build(const BuildDesc& d) {
+    if (d3dInBackoff()) return false;   // #3108: 退避期快速失败(上游0.5s重试环)
     gsTrace("build start verts=%d submesh=%zu tex=%zu\n", d.vertexCount,
             d.submeshes.size(), d.textures.size());
     destroyDx();
@@ -1072,11 +1130,13 @@ struct SceneGpu::Impl {
 
   // cbuffer写入 (DYNAMIC+WRITE_DISCARD)
   bool writeCb(ID3D11Buffer* cb, const void* data, size_t size) {
+    ID3D11DeviceContext* c = this->ctx();
+    if (!cb || !c) return false;   // #3108: ctx前置守卫(mainDev设备丢失)
     D3D11_MAPPED_SUBRESOURCE m{};
-    if (FAILED(ctx()->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+    if (FAILED(c->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
       return false;
     memcpy(m.pData, data, size);
-    ctx()->Unmap(cb, 0);
+    c->Unmap(cb, 0);
     return true;
   }
 
@@ -1381,6 +1441,7 @@ struct SceneGpu::Impl {
                          const int* subs, int nSub, int instanceCount,
                          ID3D11DepthStencilView* casterDsv) {
     if (!ctx || instanceCount <= 0 || !subs || nSub <= 0) return false;
+    if (!dev()) return false;   // #3108: cbInst懒建解引用dev()前置守卫
     if (!buildProgram() || !ensureStates()) return false;
     if (!cbInst) {
       D3D11_BUFFER_DESC cd{};
@@ -1520,7 +1581,12 @@ struct SceneGpu::Impl {
                  const OrbitCamera& cam, const PbrParams& p,
                  uint32_t clearColorArgb, int outW, int outH,
                  uint32_t* outPixels, int mode, RenderStats* stats) {
-    if (mode == 2) return collectPrevFrame(); // 静态模型兜底收集
+    if (mode == 2) {   // #3108: 移守卫后 — collectPrevFrame的ctx()探询
+                       // 在设备null时也无谓解引用
+      ID3D11DeviceContext* c = this->ctx();
+      if (!c || !dev()) return false;
+      return collectPrevFrame();
+    }
     ID3D11DeviceContext* ctx = this->ctx();
     if (!dev() || !ctx) return false;
     auto t0 = std::chrono::steady_clock::now();

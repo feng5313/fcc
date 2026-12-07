@@ -49,6 +49,8 @@ jobs:
         run: build.bat
         env:
           VSLANG: "1033"
+          # #3108: CI构建产PDB(符号化后备, 见 CMakeLists FCC_RELEASE_PDB注释)
+          FCC_RELEASE_PDB: "1"
 
       - name: CLI smoke (CPU-only, hard gate)
         shell: cmd
@@ -61,10 +63,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fcc-${{ github.sha }}
+          # #3108: PDB+map+map.hash 随 exe 一起上传 — CI构建分发的exe崩溃后
+          # 报告 map_hash 在对应 artifact 取回 map/PDB 精确符号化(历史崩溃
+          # 可回溯, 与本地 crash/maps 归档链互补)。
           path: |
             build/Release/fcc.exe
+            build/Release/fcc.pdb
+            build/Release/fcc.map
+            build/Release/map.hash
             build/Release/plugins/*.dll
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: error
 
   test:

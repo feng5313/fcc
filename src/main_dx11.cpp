@@ -2128,41 +2128,106 @@ static int mainImpl(int argc, char** argv) {
     // Vectored Exception Handler: 捕获所有线程的崩溃（包括 mpv 内部线程）
     // 在崩溃时立即写入崩溃日志（backward 的 SetUnhandledExceptionFilter
     // 只截获主线程）
+    // #3108 VEH风暴治理（实测 %TEMP%\fcc_crash.txt 49.5MB/31.17万条）:
+    // (a) 过滤非致命异常族: COM/RPC 0x8001xxxx(RPC_S_CALLPENDING等套间
+    //     投递)、单步 0x80000004;
+    // (b) 全局时间限流: 同窗异常只计数不落盘 — SEH 吞掉驱动AV后上游
+    //     0.5s重试环逐帧重抛(31.17万条中31.17万条=0xC0000005), 每条
+    //     open/write/flush/close 磁盘IO不可持续; 500ms窗口+suppressed
+    //     聚合计数把IO上界压到≤2次/秒, 计数随下次落盘不丢信息;
+    // (c) 落盘改Win32原生句柄(VEH可在任意线程任意锁持有中触发, CRT
+    //     FILE锁/堆锁有死锁与二次异常风险), 分段WriteFile;
+    // (d) 按大小轮转: >4MB 转 fcc_crash.old 防无限膨胀。
     static auto s_vehHandler = [](PEXCEPTION_POINTERS ep) -> LONG {
         DWORD code = ep ? ep->ExceptionRecord->ExceptionCode : 0;
         // 只处理真正的致命异常（忽略 C++ 异常、断点等）
         if (code == 0xE06D7363 ||                 // C++ exception — 已有 try-catch
             code == 0x80000003 ||                 // breakpoint
+            code == 0x80000004 ||                 // single-step(调试/采样, 非崩溃)
             code == 0x406D1388 ||                 // SetThreadName (MSVC线程命名，正常行为)
             code == DBG_PRINTEXCEPTION_C ||       // OutputDebugString
-            (code & 0xFFFFFF00u) == 0xE24C4A00u)  // LuaJIT LJ_EXCODE(lua
+            (code & 0xFFFFFF00u) == 0xE24C4A00u ||// LuaJIT LJ_EXCODE(lua
                                                   // error()/运行时错误的SEH投递,
                                                   // lua_pcall一阶即捕获, 非崩溃)
+            (code & 0xFFFF0000u) == 0x80010000u)  // RPC/COM 0x8001xxxx族
+                                                  // (0x80010108 RPC_S_CALLPENDING
+                                                  // 等套间跨线程, 非崩溃投递)
             return EXCEPTION_CONTINUE_SEARCH;
 
+        // 限流: 500ms 窗口内重复异常(任意码)只计数, 不碰磁盘
+        static std::atomic<ULONGLONG> s_nextWrite{0};
+        static std::atomic<ULONGLONG> s_suppressed{0};
+        ULONGLONG now = GetTickCount64();
+        if (now < s_nextWrite.load(std::memory_order_relaxed)) {
+            s_suppressed.fetch_add(1, std::memory_order_relaxed);
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
         char tmp[512];
         DWORD len = GetTempPathA(sizeof(tmp), tmp);
         if (len > 0) {
             char path[MAX_PATH];
             snprintf(path, sizeof(path), "%sfcc_crash.txt", tmp);
-            FILE* f = fcc::fileOpen(path, "a");
-            if (f) {
-                fprintf(f, "\n!!! VEH CAUGHT CRASH !!!\n");
-                fprintf(f, "ExceptionCode: 0x%08X\n", code);
-                fprintf(f, "ExceptionAddress: 0x%016llX\n",
-                        (unsigned long long)(ep ? (uintptr_t)ep->ExceptionRecord->ExceptionAddress
-                                                : 0));
-                if (code == 0xC0000005 && ep && ep->ExceptionRecord->NumberParameters >= 2) {
-                    fprintf(f, "Access type: %s, Address: 0x%016llX\n",
-                            ep->ExceptionRecord->ExceptionInformation[0] == 0   ? "READ"
-                            : ep->ExceptionRecord->ExceptionInformation[0] == 1 ? "WRITE"
-                                                                                : "EXECUTE",
-                            (unsigned long long)ep->ExceptionRecord->ExceptionInformation[1]);
+            HANDLE f = CreateFileA(path, GENERIC_WRITE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_ALWAYS, 0, nullptr);
+            if (f != INVALID_HANDLE_VALUE) {
+                // >4MB 轮转 .old (轮转后重开)
+                LARGE_INTEGER sz{};
+                if (GetFileSizeEx(f, &sz) && sz.QuadPart > 4ll * 1024 * 1024) {
+                    CloseHandle(f);
+                    char old[MAX_PATH];
+                    snprintf(old, sizeof(old), "%sfcc_crash.old", tmp);
+                    MoveFileExA(path, old, MOVEFILE_REPLACE_EXISTING);
+                    f = CreateFileA(path, GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                    OPEN_ALWAYS, 0, nullptr);
                 }
-                fprintf(f, "Thread ID: %lu\n", GetCurrentThreadId());
-                fflush(f);
-                fclose(f);
             }
+            if (f != INVALID_HANDLE_VALUE) {
+                LARGE_INTEGER zero{};
+                SetFilePointerEx(f, zero, nullptr, FILE_END);
+                char line[448];
+                int n = snprintf(line, sizeof(line),
+                                 "\n!!! VEH CAUGHT CRASH !!!\n"
+                                 "ExceptionCode: 0x%08X\n"
+                                 "ExceptionAddress: 0x%016llX\n",
+                                 code,
+                                 (unsigned long long)(ep ? (uintptr_t)ep->ExceptionRecord->ExceptionAddress
+                                                         : 0));
+                if (n < 0) n = 0;
+                if ((size_t)n >= sizeof(line)) n = (int)sizeof(line) - 1;
+                DWORD wrote = 0;
+                WriteFile(f, line, (DWORD)n, &wrote, nullptr);
+                if (code == 0xC0000005 && ep && ep->ExceptionRecord->NumberParameters >= 2) {
+                    n = snprintf(line, sizeof(line),
+                                 "Access type: %s, Address: 0x%016llX\n",
+                                 ep->ExceptionRecord->ExceptionInformation[0] == 0   ? "READ"
+                                 : ep->ExceptionRecord->ExceptionInformation[0] == 1 ? "WRITE"
+                                                                                     : "EXECUTE",
+                                 (unsigned long long)ep->ExceptionRecord->ExceptionInformation[1]);
+                    if (n > 0) {
+                        if ((size_t)n >= sizeof(line)) n = (int)sizeof(line) - 1;
+                        WriteFile(f, line, (DWORD)n, &wrote, nullptr);
+                    }
+                }
+                ULONGLONG supp = s_suppressed.exchange(0, std::memory_order_relaxed);
+                if (supp > 0) {
+                    n = snprintf(line, sizeof(line), "(%llu repeats suppressed)\n",
+                                 (unsigned long long)supp);
+                    if (n > 0) {
+                        if ((size_t)n >= sizeof(line)) n = (int)sizeof(line) - 1;
+                        WriteFile(f, line, (DWORD)n, &wrote, nullptr);
+                    }
+                }
+                n = snprintf(line, sizeof(line), "Thread ID: %lu\n",
+                             GetCurrentThreadId());
+                if (n > 0) {
+                    if ((size_t)n >= sizeof(line)) n = (int)sizeof(line) - 1;
+                    WriteFile(f, line, (DWORD)n, &wrote, nullptr);
+                }
+                CloseHandle(f);
+            }
+            s_nextWrite.store(now + 500, std::memory_order_relaxed);
         }
         return EXCEPTION_CONTINUE_SEARCH;  // 让 backward/WER 继续处理
     };
