@@ -1640,7 +1640,7 @@ void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& ba
     outSt.opacity = io.strokeOp; outSt.size = io.size; outSt.dashOff = io.dashOff;
     outSt.nstops = io.nstops; outSt.snstops = io.snstops; outSt.gradFill = io.gradFill;
     memcpy(outSt.stopCol, io.stopCol, sizeof(outSt.stopCol));
-    for (int k = 0; k < baseSt.nstops && k < 16; k++) outSt.stopPos[k] = io.stopPos[k];
+    for (int k = 0; k < io.nstops && k < 16; k++) outSt.stopPos[k] = io.stopPos[k];
     outSt.gx1 = io.gpos[0]; outSt.gy1 = io.gpos[1];
     outSt.gx2 = io.gpos[2]; outSt.gy2 = io.gpos[3];
 }
