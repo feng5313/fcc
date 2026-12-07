@@ -22,6 +22,7 @@
 #include "dx11_context.h"     // dx11CompileShader (D3DCompile+磁盘缓存, 线程安全)
 #include "shader_manager.h"   // shaderMgr::getSource/getSourceCopy
 #include "main_dispatch.h"    // #2228 fcc::mainThreadPost (bg初始化→主线程换装)
+#include "shader_build_boilerplate.h"   // #3112 五件套样板闸
 #include <d3d11.h>
 #include <atomic>             // #2228 init/组重建派发闸
 #include <memory>             // std::make_shared
@@ -110,17 +111,14 @@ static bool ensureDeviceBg() {
 }
 
 // ---- #2228 后台初始化/组重建派发闸 ----
-static std::atomic<bool> s_initInflight{false};   // kickBgInit 首次init
-static std::atomic<bool> s_grpInflight{false};    // contour组重建
+static std::atomic<bool> s_initInflight{false};   // kickBgInit 首次init(非样板: 设备失败分支直清)
+static fcc::shaderbg::Gate s_grpGate;             // contour组重建(#3112 五件套样板闸)
 static void releaseWork();                        // #2272 resetGpu用(后置定义)
 
 }  // namespace(匿名) — 以下公共API定义于 contourGpu 命名空间(与头文件声明同域)
 
-bool tryBeginBgCompile() {
-    bool idle = false;
-    return s_grpInflight.compare_exchange_strong(idle, true);
-}
-void endBgCompile() { s_grpInflight.store(false); }
+bool tryBeginBgCompile() { return s_grpGate.tryBegin(); }
+void endBgCompile() { s_grpGate.end(); }
 
 void ContourBuild::release() {
     for (int i = 0; i < 12; i++)

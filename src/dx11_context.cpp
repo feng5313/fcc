@@ -60,6 +60,7 @@
 #include "watchdog.h"
 // #2228 主线程运行期禁编译闸(onMainThread判定) + 后台编译换装 marshal
 #include "main_dispatch.h"
+#include "shader_build_boilerplate.h"   // #3112 五件套样板(hold组)
 
 DX11Ctx g_dx11;
 
@@ -3017,7 +3018,7 @@ static ID3D11DepthStencilState* s_holdDSS = nullptr;
 static int s_holdW = 0, s_holdH = 0;
 static bool s_holdValid = false;
 // #2228 hold/flip 后台编译闸+版本闸(声明前置: dx11HoldPipelineReload 用)
-static std::atomic<bool> s_holdBgInflight{false};
+static fcc::shaderbg::Gate s_holdBgGate;   // #3112 五件套样板闸
 static int s_holdTriedGen = -1;   // 已派发过的版本(失败后不再每帧重派)
 
 // shader 源码外部化到 res/shaders/hlsl/backend/*.hlsl (经 shaderMgr 加载+热重载)
@@ -3181,14 +3182,11 @@ static bool ensureFlipPipeline() {
 // bg 零设备调用); 消除主线程帧路径同步编译(镜像开启时 dx11FlipFrameH/
 // dx11FsOverlayFlipH 每帧走 ensure*, 旧路径撞后台编译风暴的 ShBuild
 // 锁每帧等10s = UI卡死根因之一)。
-// (闸变量 s_holdBgInflight/s_holdTriedGen 声明见上方 hold 静态块)
+// (闸变量 s_holdBgGate/s_holdTriedGen 声明见上方 hold 静态块)
 // ============================================================================
 
-bool dx11HoldTryBeginBgCompile() {
-    bool idle = false;
-    return s_holdBgInflight.compare_exchange_strong(idle, true);
-}
-void dx11HoldEndBgCompile() { s_holdBgInflight.store(false); }
+bool dx11HoldTryBeginBgCompile() { return s_holdBgGate.tryBegin(); }
+void dx11HoldEndBgCompile() { s_holdBgGate.end(); }
 
 void Dx11HoldBuild::release() {
     if (vsB) vsB->Release();
@@ -3334,20 +3332,9 @@ void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
 
 // 首编/缺失后台派发: 主线程 ensure*/warmUp 发现无可用 shader 时调用
 void dx11HoldKickBgCompile() {
-    unsigned v = shaderMgr::version();
-    if (s_holdTriedGen == (int)v) return;   // 本版本已派发过(含失败)
-    if (!dx11HoldTryBeginBgCompile()) return;
-    s_holdTriedGen = (int)v;
-    std::thread([] {
-        dx11ApplyBgCompilePriority();   // (#11678后续令) bg编译线程降优先级
-        auto b = std::make_shared<Dx11HoldBuild>();
-        bool ok = dx11HoldCompileBg(*b);
-        fcc::mainThreadPost([b, ok] {
-            if (ok) dx11HoldAdoptShaders(*b);
-            else b->release();
-            dx11HoldEndBgCompile();
-        });
-    }).detach();
+    fcc::shaderbg::kick<Dx11HoldBuild>(s_holdBgGate, s_holdTriedGen,
+                                       dx11HoldCompileBg,
+                                       dx11HoldAdoptShaders);
 }
 
 // 共用: 把指定SRV内容按镜像轴 blit 回 rtv (不透明替换, 状态同 dx11HoldFrameBlit)
