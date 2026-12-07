@@ -1007,6 +1007,10 @@ void frame(const Params& p) {
     if (!xf.ok) return;
 
     if (!hasOrnamentCurves()) return;
+    // (#3123) swayorn 段归属拆分: 本槽覆盖挂饰全部 GPU 命令 (识别期上传 +
+    //   每挂饰 viewport Draw), 早退路径由 RAII 闭合
+    gpuDbgRegister(kGpuDbgOrn, "orn");
+    GPU_DBG_SCOPE(kGpuDbgOrn);
 
     // ── 线框识别: 签名/图片变化时重算 (一次性, 非每帧) ──
     // 拖动交互期间跳过重检测: 拖点/拖线框/绘制中锚点每帧变化 → sig每帧
