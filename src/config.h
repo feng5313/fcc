@@ -52,7 +52,7 @@ struct FccConfig {
     // UI
     int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）
     float zoomAnimDuration = 0.15f;  // 平滑缩放动画时长（秒）
-    float toastDuration = 2.0f;      // Toast/悬浮提示 显示时长（秒）
+    float toastDuration = 1.0f;      // Toast/悬浮提示 显示时长（秒）
     int toastWidth = 360;            // Toast/悬浮提示 文本最大宽度（像素），超宽自动换行 #2829
     bool toastDisabled = false;      // (#14327) 全局禁用所有 toast 提示（「提示引导」首行「禁用」勾选框）
     // (#2868) toast 固定锚点 — 拖动过 toast 后所有提示改在该位置弹出
