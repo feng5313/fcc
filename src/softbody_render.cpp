@@ -14,6 +14,7 @@
 #include "config.h"
 #include "curve.h"
 #include "log.h"
+#include "wake_registry.h"   // 序14: GPU就绪沿唤醒启动等待
 #include "render_backend.h"
 #include "renderer.h"
 #include "softbody.h"
@@ -236,6 +237,7 @@ static void softbodyGpuWarmupThread() {
   fcc::mainThreadPost([]() {
     if (sbgpu::initGPU()) {
       s_useGPU.store(true, std::memory_order_release);
+      wake::notify();   // 序14: GPU就绪沿唤醒启动等待循环
       dbgPrint("[布料渲染] GPU Compute Shader 模式 (主线程初始化完成)\n");
     } else {
       dbgPrint("[布料渲染] GPU初始化失败\n");

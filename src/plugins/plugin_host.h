@@ -124,6 +124,8 @@ public:
     bool mpvLoading() const;
     bool mpvFailed() const;
     bool waitForMPV(int timeoutMs = 10000);
+    // 序14: 等插件扫描结束（格式注册完成）— 条件变量即时醒，超时兜底。
+    bool waitForScanDone(int timeoutMs = 10000);
 
     // lua worker 忙碌(#2103): 扩展加载在飞判定。解析 lua_bridge 的
     // fcc_lua_busy (未消费任务数 + 执行标志)。无插件/无导出返回0。

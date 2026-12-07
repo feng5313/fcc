@@ -570,6 +570,9 @@ bool dx11ReadbackUI(uint8_t* buffer, int w, int h);
 /// 逻辑=鼠标事件混乱)。仅 fast 模式可能为 true。
 bool dx11FastPresentOwed();
 
+/// 序16: 注册本域唤醒源（欠屏禁止休眠）— 主循环进帧前调用一次。
+void dx11RegisterWakeSources();
+
 /// (#2663) 鼠标屏幕px → DX backbuffer px 统一换算: mousesample 平滑屏幕
 /// 坐标 → ScreenToClient → DX 像素 → flipH 镜像(编辑器模式不镜像)。
 /// 水波调用点(main_dx11)/云层轨迹交互(dx11_sky)共用同一实现, 防重复

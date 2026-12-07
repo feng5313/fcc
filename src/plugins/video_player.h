@@ -738,6 +738,14 @@ private:
     void ensureFrameEvent();
     void closeFrameEvent();
     void signalFramePublished();
+
+    // 序14: 渲染线程专用唤醒事件(auto-reset) — mpv新帧/主线程尺寸与请求沿置位，
+    // 循环内节流等待改双等待（事件先到即醒，超时兜底保持原重试节奏）。
+    void* m_rtWakeEvt = nullptr;
+    void ensureRtWakeEvent();
+    void closeRtWakeEvent();
+    void signalRtWake();
+    bool waitRtWake(unsigned ms);   // true=事件置位被唤醒，false=超时
     // GPU interop 升/降级请求（渲染线程消费）与预读槽自停靠请求
     std::atomic<int> m_gpuModeReq{0};   // 0=无 1=升级 2=降级
     std::atomic<bool> m_parkReq{false}; // Ready 预读槽首帧锁存后自停靠

@@ -89,6 +89,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 
 #ifdef _WIN32
 #include "dx11_context.h"
+#include "wake_registry.h"   // 序16: 唤醒源注册表(休眠门聚合判定+即时唤醒事件)
 #include "warp_boot.h"  // (#2345) WARP首图先行呈现
 #include "dx11_ripples.h"
 #include "dx11_sky.h"
@@ -179,6 +180,7 @@ static void fsFramePublish(uint8_t* px, int w, int h) {
     // 奇数中位保留给未来真持有期写法; 若+1则seq奇偶交替, 读侧(s2&1)
     // 会把"刚发布完的奇数版本"误判为写中撕裂→隔帧失败(#10886闪烁根因)
     g_fsFrameBridge.seq.fetch_add(2, std::memory_order_release);
+    wake::notify();   // 序14: 发布沿唤醒快照等待方（免轮询）
 }
 bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h, int reqX, int reqY,
                                 int reqW, int reqH) {
@@ -188,7 +190,7 @@ bool debugServerFsFrameSnapshot(std::vector<uint8_t>& out, int& w, int& h, int r
     uint32_t seq0 = g_fsFrameBridge.seq.load(std::memory_order_acquire);
     for (int spin = 0; spin < 75; spin++) {
         if (g_fsFrameBridge.seq.load(std::memory_order_acquire) != seq0) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        wake::waitMs(2);   // 序14: 等发布沿（唤醒即醒，2ms兜底）
     }
     return fccFsFrameLatest(out, w, h, reqX, reqY, reqW, reqH);
 }
@@ -292,6 +294,7 @@ bool fccRequestScreenshot(const std::string& pathUtf8) {
         s_shotPath = pathUtf8;
     }
     s_shotReq.store(true);
+    wake::notify();   // 序14/16: 截图请求须醒着消费 → 即时唤醒休眠门
     return true;
 }
 
@@ -906,6 +909,71 @@ static bool fccIsImGuiInputMsg(UINT m) {
            m == WM_KEYDOWN || m == WM_KEYUP ||
            m == WM_SYSKEYDOWN || m == WM_SYSKEYUP ||
            (m >= WM_XBUTTONDOWN && m <= WM_XBUTTONUP);
+}
+
+// ==== 序16: 主循环休眠门核心唤醒源（逐项对应旧布尔与链，无漏项） ====
+// FrameCtx 由主循环每迭代一次性填充（判据计算不重复）；谓词只读快照字段或
+// 本文件全局。模块自有状态（欠屏/ debug 采集/缩略图采集）由各自模块注册。
+static bool wkViewerDirty(const wake::FrameCtx& c) { return c.needsUpdate; }
+static bool wkGesture(const wake::FrameCtx& c) { return c.animating; }
+static bool wkOverlay(const wake::FrameCtx& c) { return c.overlayActive; }
+static bool wkCurvesVisible(const wake::FrameCtx& c) { return c.hasVisibleCurves; }
+static bool wkSoftbodyActive(const wake::FrameCtx& c) { return c.softBodyActive; }
+static bool wkSway(const wake::FrameCtx& c) { return c.swayAnimating; }
+static bool wkRefresh(const wake::FrameCtx& c) { return c.needsRefresh; }
+static bool wkPendingLoad(const wake::FrameCtx& c) { return c.pendingLoad; }
+static bool wkEditorEnter(const wake::FrameCtx&) { return g_pendingEnterEditor; }
+static bool wkMediaSleep(const wake::FrameCtx& c) {
+    return c.videoPlaying && !c.widCompositionActive;
+}
+static bool wkMediaContent(const wake::FrameCtx& c) { return c.videoPlaying; }
+static bool wkFbxPlaying(const wake::FrameCtx& c) { return c.fbxPlaying; }
+static bool wkUIActive(const wake::FrameCtx& c) { return c.uiActive; }
+static bool wkWidComp(const wake::FrameCtx& c) {
+    // 合成期仅「签名静态且未到期」才允许休眠（鼠标/悬停翻转签名即时醒）
+    return c.widCompositionActive && !(c.sceneSigStatic && c.widCompDue);
+}
+static bool wkSlideshow(const wake::FrameCtx&) { return g_viewer.slideshowActive; }
+static bool wkNavigate(const wake::FrameCtx&) {
+    return g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) != 0 ||
+           g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) >= 0;
+}
+static bool wkShotReq(const wake::FrameCtx&) {
+    return s_shotReq.load(std::memory_order_acquire);
+}
+static bool wkImguiInput(const wake::FrameCtx&) { return s_imguiInputPending; }
+static bool wkEditorCursorFollow(const wake::FrameCtx& c) { return c.editorGesture; }
+
+static void wakeRegisterCoreSources() {
+    wake::add("viewer.needsUpdate", wake::kCatViewerDirty, wake::kAll, wkViewerDirty);
+    wake::add("viewer.gesture", wake::kCatGesture,
+              wake::kSleepGate | wake::kContentChanged, wkGesture);
+    wake::add("overlay.curveInteract", wake::kCatOverlay,
+              wake::kSleepGate | wake::kContentChanged, wkOverlay);
+    wake::add("softbody.curvesVisible", wake::kCatSoftbody,
+              wake::kSleepGate | wake::kContentChanged, wkCurvesVisible);
+    wake::add("softbody.active", wake::kCatSoftbody,
+              wake::kSleepGate | wake::kContentChanged, wkSoftbodyActive);
+    wake::add("sway.windOrnament", wake::kCatSway, wake::kSleepGate, wkSway);
+    wake::add("ui.infoBarToastHoverTip", wake::kCatRefresh, wake::kSleepGate, wkRefresh);
+    wake::add("viewer.pendingImagePath", wake::kCatPendingLoad,
+              wake::kSleepGate | wake::kContentChanged, wkPendingLoad);
+    wake::add("editor.pendingEnter(#2678)", wake::kCatEditorEnter,
+              wake::kSleepGate | wake::kEdIdleGate, wkEditorEnter);
+    wake::add("media.videoGifMusic", wake::kCatMedia, wake::kSleepGate, wkMediaSleep);
+    wake::add("media.playingContent", wake::kCatMedia, wake::kContentChanged, wkMediaContent);
+    wake::add("fbx.animatedPlaying", wake::kCatFbx,
+              wake::kSleepGate | wake::kContentChanged, wkFbxPlaying);
+    wake::add("ui.panelsPopupsPluginDraw", wake::kCatUI, wake::kSleepGate, wkUIActive);
+    wake::add("wid.composition(#2665)", wake::kCatWidComp, wake::kSleepGate, wkWidComp);
+    wake::add("slideshow", wake::kCatSlideshow, wake::kSleepGate, wkSlideshow);
+    wake::add("nav.deferred(plugin线程)", wake::kCatNavigate, wake::kSleepGate, wkNavigate);
+    wake::add("capture.shotRequest", wake::kCatShot,
+              wake::kSleepGate | wake::kEdIdleGate, wkShotReq);
+    wake::add("imgui.inputPending(#2665)", wake::kCatImguiInput, wake::kEdIdleGate,
+              wkImguiInput);
+    wake::add("editor.cursorFollow(#2678)", wake::kCatGesture, wake::kContentChanged,
+              wkEditorCursorFollow);
 }
 
 // (#2951) 物理鼠标消息族 = RPC注入会话期的丢弃对象: 客户区/非客户区移动与离开、
@@ -1860,29 +1928,6 @@ static void bootPrimaryPhysSize(int* outW, int* outH) {
     *outH = h;
 }
 
-// (#15140) 高精度短睡眠(百 us 级): std::this_thread::sleep_for(us<1000) 经
-// MSVC STL 上取整为 Sleep(1), 系统定时器粒度下实测睡 ~1.7ms — 编辑器静止
-// 跳帧/看图静态休眠的空转迭代率被压低(415fps, 风主要求 500+)。Win10 1803+
-// CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 精确到 ~百 us; 不支持(老系统)回退
-// sleep_for。仅主线程使用(两处休眠门), magic static 初始化线程安全。
-static void preciseSleepUs(int us) {
-    static HANDLE hTimer = [] {
-        return CreateWaitableTimerExW(nullptr, nullptr,
-                                      CREATE_WAITABLE_TIMER_MANUAL_RESET |
-                                          CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                      TIMER_ALL_ACCESS);
-    }();
-    if (hTimer) {
-        LARGE_INTEGER due;
-        due.QuadPart = -(LONGLONG)us * 10;   // 100ns 单位, 负数=相对时限
-        if (SetWaitableTimer(hTimer, &due, 0, nullptr, nullptr, FALSE))
-            WaitForSingleObject(hTimer, INFINITE);
-        else
-            std::this_thread::sleep_for(std::chrono::microseconds(us));
-    } else {
-        std::this_thread::sleep_for(std::chrono::microseconds(us));
-    }
-}
 
 // (#2635) mainImpl: 原 main 体 — 拆出供顶层 catch 包装
 // (竖屏4K视频打开触发未捕获 C++ 异常 0xE06D7363, catch 打印 what() 定位根因)
@@ -3528,8 +3573,7 @@ static int mainImpl(int argc, char** argv) {
         if (!plugins().isScanning())
             return;
         const double tSync = platformGetTime();
-        while (plugins().isScanning() && platformGetTime() - tSync < 10.0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        plugins().waitForScanDone(10000);   // 序14: 条件变量等扫描完成（即时醒）
         if (plugins().pluginsScanned() && plugins().hasCustomFormats() &&
             g_viewer.images.empty()) {
             dbgPrint("[Startup] plugin formats registered (+%.0fms), rebuild image list\n",
@@ -3606,6 +3650,7 @@ static int mainImpl(int argc, char** argv) {
             !ImageList::isMusicFile(utf8ToPath(src0))) {
             g_pendingEnterEditor = true;
             g_pendingEditorPath = src0;
+            wake::notify();   // 序14/16: pending须醒着消费(#2678)
             dbgPrint("[fcc] 0字节图片文件, 进入编辑模式: %s\n", src0.c_str());
         }
     }
@@ -4207,11 +4252,10 @@ static int mainImpl(int argc, char** argv) {
             // 异步扫描, 未扫完时luaBootDone恒true(无插件语义), 须先等
             // pluginsScanned。放视频让路前: 22s让路完全掩盖等待。
             {
+                plugins().waitForScanDone(3000);   // 序14: 扫描完成沿即时醒
                 double lw0 = platformGetTime();
-                while (platformGetTime() - lw0 < 3.0 &&
-                       (!plugins().pluginsScanned() ||
-                        !plugins().luaBootDone()))
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                while (platformGetTime() - lw0 < 3.0 && !plugins().luaBootDone())
+                    wake::waitMs(50);   // luaBoot无翻转沿生产者：有界轮询兜底
             }
             // #9640: 等D3D设备创建结束再init(粒子DX11实现消费g_dx11设备;
             // init内D3D资源创建与设备创建并发=驱动级竞态)。15s兜底。
@@ -4234,7 +4278,7 @@ static int mainImpl(int argc, char** argv) {
                 double wy0 = platformGetTime();
                 while (platformGetTime() - wy0 < 12.0 &&
                        !g_videoFirstFrameShown.load(std::memory_order_acquire))
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    wake::waitMs(50);   // 序14: 等首帧上屏沿（notify即时醒）
                 const bool wyFf = g_videoFirstFrameShown.load(std::memory_order_relaxed);
                 if (wyFf) {
                     double ws0 = platformGetTime();
@@ -4293,7 +4337,7 @@ static int mainImpl(int argc, char** argv) {
             setHitRgnDeferred(true);
             // 等sidecar解析完成(setCurrentImage填充imageParticles+curves, 启动早期必达)
             for (int i = 0; i < 100 && !s_sidecarReady.load(); i++)
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                wake::waitMs(5);   // 序14: 等sidecar解析完成沿（notify即时醒）
             bool wantWaterW = s_partWantWater.exchange(false);
             std::vector<particles::ParticleSettings> list;
             {
@@ -4358,7 +4402,7 @@ static int mainImpl(int argc, char** argv) {
                     particles::g_particleSystemFS->setWaterMaskExpected(true);
                 for (int i = 0; i < 200; i++) {
                     if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) break;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(2));  // ≤400ms
+                    wake::waitMs(2);   // 序14: 等mask激活沿（notify即时醒）≤400ms兜底
                 }
                 if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
                     auto map = fxcurvemask::currentImageMap(fxcurvemask::Slot::Ripple);
@@ -4476,6 +4520,7 @@ static int mainImpl(int argc, char** argv) {
                                   ? std::string()
                                   : g_viewer.images.source(g_viewer.images.currentIndex()));
     s_sidecarReady.store(true);                    // worker part1可读imageParticles/curves
+    wake::notify();                                // 序14: 解析完成沿唤醒等待方
     bootMark("sidecar解析(setCurrentImage)完成");  // (#2345) 打点
 
     // (#11319风主令) 安装/分享程序版: 布料 shader 按需生成 — sidecar 解析
@@ -5102,7 +5147,7 @@ static int mainImpl(int argc, char** argv) {
                 }
                 break;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            wake::waitMs(1);   // 序14: 等布料GPU就绪沿（notify即时醒）
         }
         double tGPUReady = platformGetTime();
         dbgPrint("[启动] 等待物理Shader: %.0fms ready=%d\n", (tGPUReady - tWaitStart) * 1000,
@@ -5434,6 +5479,17 @@ static int mainImpl(int argc, char** argv) {
     // #2228 主线程运行期禁同步编译闸: 此后 dx11CompileShaderEx 对主线程
     // cache-miss 立即失败(不等ShBuild锁不编译) — 编译一律后台, UI/图片
     // 显示交互永不因shader编译卡死; 启动期(上方init)保持原同步行为
+    // 序16: 唤醒源注册（核心表 + 模块自有条件）+ 类别完备审计 — 漏项即告警。
+    // 历史上漏项造成真实 bug（#2678 Ctrl+E 无响应 / #13683 缩略图不刷新）。
+    wakeRegisterCoreSources();
+    dx11RegisterWakeSources();          // 欠屏(#2220) — dx11_context 域
+    debugServerRegisterWakeSources();   // debug-server 采集请求
+    capture::captureRegisterWakeSources();   // 缩略图采集防抖期(#13683)
+    {
+        unsigned wakeMissing = wake::kRequiredMask & ~wake::registeredCategories();
+        if (wakeMissing)
+            dbgPrint("[wake] 休眠门唤醒源缺失类别 mask=0x%08X（可能漏唤醒）\n", wakeMissing);
+    }
     dx11MarkFrameLoopLive();
     while (running) {
         double frameStart = platformGetTime();
@@ -6595,6 +6651,26 @@ static int mainImpl(int argc, char** argv) {
                 }
                 // 签名静态时 needsRefresh(信息栏常驻)不再强制渲染 — 屏幕已正确
                 const bool refreshGate = needsRefresh && !sceneSigStatic;
+                // 序16: 唤醒判据快照（每迭代算一次，注册表谓词只读此快照/全局）
+                wake::FrameCtx wctx;
+                wctx.now = curTime;
+                wctx.sceneSigStatic = sceneSigStatic;
+                wctx.widCompositionActive = dx11WidCompositionActive();
+                wctx.widCompDue = curTime < s_widCompNextDueT;
+                wctx.needsUpdate = g_viewer.needsUpdate;
+                wctx.animating = animating;
+                wctx.editorGesture = editorGesture;
+                wctx.overlayActive = overlayActive;
+                wctx.hasVisibleCurves = hasVisibleCurves;
+                wctx.softBodyActive = softBodyActive;
+                wctx.swayAnimating = swayAnimating;
+                wctx.needsRefresh = refreshGate;   // 已含签名门（静态期不强制渲染）
+                wctx.pendingLoad = pendingLoad;
+                wctx.videoPlaying = videoPlaying;
+                wctx.fbxPlaying = fbxPlaying;
+                wctx.uiActive = uiActive;
+                wctx.imguiInputPending = s_imguiInputPending;
+                wake::setLastCtx(wctx);   // 诊断快照(/wake 端点逐源求值)
                 // (#15140) 编辑器静止跳帧: editorFrameNeeded(自主判定鼠标/在飞管线/
                 // 手势)=false 且无投递任务/截图/采集/待进入 → 跳过整帧(建帧/渲染/
                 // present), 迭代率=空转率, 对齐看图静态休眠语义(风主令: 无变化时
@@ -6606,11 +6682,9 @@ static int mainImpl(int argc, char** argv) {
                 // 信息栏"持续显示"语义(翻转才置needsUpdate, 不再自锁)。
                 const bool edIdle = editor::isEditorActive() && !editor::editorFrameNeeded();
                 static double s_edIdleNextWake = 0;
+                // 序16: 跳帧门 = kEdIdleGate 唤醒源聚合（脏/输入/待进入/截图/采集）
                 if (edIdle && curTime < s_edIdleNextWake &&
-                    !g_viewer.needsUpdate && !s_imguiInputPending &&
-                    !g_pendingEnterEditor && !s_shotReq.load(std::memory_order_acquire) &&
-                    !debugServerCapturePending() &&
-                    !capture::isThumbnailCapturePending()) {
+                    !wake::anyWake(wctx, wake::kEdIdleGate)) {
                     // (#15140) 静止空转: 渲染帧率口径统一由 dx11LoopIterationTick
                     // (主循环每迭代计数)供给 loopFps → 渲染帧 v.fps=迭代率; 空转
                     // 迭代间隔喂 perf 统计(perf 面板 frameMs 口径含空转=真实吞吐),
@@ -6629,7 +6703,8 @@ static int mainImpl(int argc, char** argv) {
                     // MSVC STL → Sleep(1) 实际睡 ~1.7ms(系统 tick 粒度, 实测跳帧
                     // 迭代率被压 415fps), Win10 1803+ HIGH_RESOLUTION waitable
                     // timer 精确百 us 级 — 静止空转达 500+fps(风主令)。
-                    preciseSleepUs(500);
+                    // 序14/16: 定时器 + 唤醒事件双等待（notify() 先到即醒，有界兜底）。
+                    wake::idleSleepUs(500);
                     g_viewer.currentTime = platformGetTime();
                     FramePerfTimings idlePerf = {};
                     idlePerf.frameMs = _idleFrameMs;
@@ -6644,35 +6719,20 @@ static int mainImpl(int argc, char** argv) {
                 // 合成脏]靠醒帧推进=风主实锤"进入编辑延迟数秒、鼠标一动就变快")。
                 if (edIdle && curTime >= s_edIdleNextWake)
                     s_edIdleNextWake = curTime + (editor::isEditorActive() ? 0.030 : 0.5);
-                // (#2678) 待进入编辑器必须唤醒: 静态场景休眠期pending无人消费=Ctrl+E无响应
-                if (!g_viewer.needsUpdate && !animating && !overlayActive && !hasVisibleCurves &&
-                    !refreshGate && !pendingLoad && !g_pendingEnterEditor &&
-                    !swayAnimating && !softBodyActive &&
-                    !(videoPlaying && !dx11WidCompositionActive()) && !fbxPlaying && !uiActive &&
-                    (!dx11WidCompositionActive() ||
-                     (sceneSigStatic && curTime < s_widCompNextDueT)) &&
-                    // (#2665) wid合成期仅"签名静态且未到期"才允许休眠: 鼠标移动/悬停面板
-                    // 签名翻转即时醒(逐圈doRender→hover/点击UI即时重绘, 风主实锤旧门
-                    // 静态休眠期UI要等250ms到期才重绘=面板操作延迟巨大); 到期醒一帧刷进度。
-                    !g_viewer.slideshowActive &&  // 幻灯片模式定时切图不可休眠
-                    !dx11FastPresentOwed() &&  // (#2220) 欠屏禁止休眠: 有已变化内容被限频跳过未上屏
-                    g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) == 0 &&
-                    g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) < 0 &&
-                    !s_shotReq.load(std::memory_order_acquire) &&  // 截图请求须醒着消费
-                    !capture::isThumbnailCapturePending() &&       // (#13683) 缩略图采集防抖期须醒着: 静态休眠会让 pending 无人消费(=特效落盘后缩略图不刷新)
-                    !debugServerCapturePending()) {
-                    preciseSleepUs(500);   // (#15140) 高精度短睡眠(同 edIdle 门)
+                // 序16: 主休眠门 = kSleepGate 唤醒源聚合判定（短路求值，命中即醒）。
+                // 旧 ~18 项布尔与链逐项映射进注册表（含 #2678 待进入编辑器、#2220
+                // 欠屏、#13683 缩略图采集、#2665 wid 合成期到期醒帧等历史漏项修复）；
+                // 新子系统在自身模块内 wake::add() 注册条件，不再需要改本处。
+                // 漏项由进循环前的类别审计 + debug-server /wake 枚举核对兜住。
+                if (!wake::anyWake(wctx, wake::kSleepGate)) {
+                    wake::idleSleepUs(500);   // 定时器到点或唤醒事件先到者醒
                     continue;
                 }
                 dirtyWasSet = g_viewer.needsUpdate;
                 // (#2678) 编辑器光标移动=内容变化: 必须逐帧重绘+上屏, 否则反色光标
                 // 停在旧位置(vsync静态门控跳帧 = 风主"画笔光标不实时跟随鼠标")
-                frameContentChanged = dirtyWasSet || animating || overlayActive ||
-                                      hasVisibleCurves || softBodyActive || videoPlaying ||
-                                      fbxPlaying || pendingLoad ||
-                                      capture::isThumbnailCapturePending() ||   // (#13683) 采集需渲染帧回读 → 防抖期强制渲染
-                                      (editor::isEditorActive() &&
-                                       editor::editorCursorFollowing());
+                // 序16: 内容放行 = kContentChanged 唤醒源聚合（脏/手势/曲线/媒体/采集）
+                frameContentChanged = wake::anyWake(wctx, wake::kContentChanged);
                 g_viewer.needsUpdate = false;
             }
 

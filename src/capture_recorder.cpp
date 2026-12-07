@@ -10,6 +10,7 @@
 #include "file_write_guard.h"
 #include "i18n.h"
 #include "log.h"
+#include "wake_registry.h"   // 序16: 唤醒源注册表(采集条件注册+notify)
 #include "platform_time.h"
 #include "plugins/fcc_videoenc_api.h"
 #include "plugins/plugin_host.h"  // (#13677) pluginsDropThumbnailCache 预览条失效重排
@@ -332,6 +333,7 @@ void requestThumbnailUpdate(const std::string& pathUtf8, bool force) {
     s_thumbForce.store(force);
     s_pendingThumb.store(true);
     g_viewer.needsUpdate = true;   // 渲染节流休眠时唤醒下一帧消费
+    wake::notify();                // 序14/16: 异线程请求 → 休眠门即时醒(不等轮询)
 }
 // isThumbnailCapturePending 定义在 s_thumbRead 声明之后(#2797: 语义含回读挂起)
 
@@ -451,6 +453,7 @@ static void thumbWorkerLoop() {
                 s_thumbPath = retry;
             }
             s_pendingThumb.store(true);   // main_dx11 醒着条件 → 下一帧消费
+            wake::notify();               // worker线程置位 → 休眠门即时醒
         }
     }
 }
@@ -465,6 +468,13 @@ static void requeueThumbUpdate(const std::string& path) {
         s_thumbPath = path;
     }
     s_pendingThumb.store(true);
+    wake::notify();   // 序14/16: 防抖重排须醒着消费(#13683)
+}
+
+// 序16: 缩略图采集域唤醒源注册（防抖期/回读挂起须醒着，#13683）— 状态归本模块。
+void captureRegisterWakeSources() {
+    wake::add("capture.thumbnail(#13683)", wake::kCatThumb, wake::kAll,
+              [](const wake::FrameCtx&) { return isThumbnailCapturePending(); });
 }
 
 static void pollThumbReadback() {

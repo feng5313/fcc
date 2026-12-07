@@ -46,6 +46,7 @@
 #include "fcc_rpc.h"
 #include "fcc_version.h"
 #include "log.h"
+#include "wake_registry.h"   // 序16: 唤醒源注册表(采集条件注册+notify)
 #include "str_convert.h"  // utf8ToWide/wideToUtf8: 重启命令行中文路径零编码损耗
 #include "plugins/plugin_host.h"
 #include "viewer.h"
@@ -652,6 +653,14 @@ void handleClientImpl(SOCKET client) {
         h["version"] = std::string(FCC_VERSION_STR);
         h["app"] = Env::instance().dumpJson("app.");
         sendJson(client, 200, h);
+        return;
+    }
+    // 序16: GET /wake — 唤醒源注册表审计（全部源+最近判据实时求值+命中计数）。
+    // missingCategories≠0 = 必备唤醒类别未注册（结构性漏项，历史 #2678/#13683）。
+    if (isGet && path == "/wake") {
+        nlohmann::json w;
+        if (debugServerWakeSnapshot(&w)) sendJson(client, 200, w);
+        else sendJson(client, 500, nlohmann::json{{"error", "wake snapshot failed"}});
         return;
     }
     // ── (#2220) 输入命中测试查询 — 纯查询零副作用(不动鼠标/不发事件) ──
@@ -1737,6 +1746,7 @@ bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
         g_snap.x = x; g_snap.y = y; g_snap.w = w; g_snap.h = h;
         g_snap.fullFrame = fullFrame;
         g_snap.pending = true; g_snap.done = false; g_snap.ok = false;
+        wake::notify();   // 序14/16: 采集请求须醒着消费 → 即时唤醒休眠门
         dbgPrint("[snapDiag] req x=%d y=%d w=%d h=%d full=%d\n", x, y, w, h,
                  (int)fullFrame);
     }
@@ -1762,6 +1772,44 @@ bool debugServerCaptureFrame(int x, int y, int w, int h, bool asBmp,
 bool debugServerCapturePending() {
     std::lock_guard<std::mutex> lk(g_snap.mtx);
     return g_snap.pending && !g_snap.done;
+}
+
+// 序16: debug-server 域唤醒源注册（采集请求须醒着消费）— 状态归本模块。
+void debugServerRegisterWakeSources() {
+    wake::add("debug.capture", wake::kCatDebugCapture,
+              wake::kSleepGate | wake::kEdIdleGate,
+              [](const wake::FrameCtx&) { return debugServerCapturePending(); });
+}
+
+// 序16: 唤醒源注册表快照（/wake）— 用主循环最近一次判据逐源求值。
+bool debugServerWakeSnapshot(nlohmann::json* out) {
+    if (!out) return false;
+    const wake::FrameCtx ctx = wake::lastCtx();
+    nlohmann::json arr = nlohmann::json::array();
+    long long sleepHits = 0;
+    for (const auto& s : wake::sources()) {
+        nlohmann::json e;
+        e["name"] = s.name;
+        e["category"] = (long long)s.category;
+        e["consumers"] = (long long)s.consumers;
+        e["hits"] = (long long)s.hits;
+        bool live = false;
+        try { live = s.pred(ctx); } catch (...) { LOGW("[wake] 源求值异常\n"); }
+        e["live"] = live;
+        if ((s.consumers & wake::kSleepGate) && live) sleepHits++;
+        arr.push_back(e);
+    }
+    nlohmann::json j;
+    j["sources"] = arr;
+    j["count"] = (long long)wake::sources().size();
+    j["missingCategories"] =
+        (long long)(wake::kRequiredMask & ~wake::registeredCategories());
+    j["sleepGateWake"] = sleepHits > 0;   // true=当前判据禁止休眠（醒着）
+    j["lastCtx"] = {{"now", ctx.now}, {"sceneSigStatic", ctx.sceneSigStatic},
+                    {"widCompositionActive", ctx.widCompositionActive},
+                    {"widCompDue", ctx.widCompDue}, {"uiActive", ctx.uiActive}};
+    *out = j;
+    return true;
 }
 
 void debugServerCaptureFrameTick() {

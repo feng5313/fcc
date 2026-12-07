@@ -101,6 +101,11 @@ void debugServerCaptureFrameTick();
 // 是否有截图请求待消费 — 主循环空闲休眠的唤醒条件(否则截图饿死超时)
 bool debugServerCapturePending();
 
+// 序16: 注册本域唤醒源（采集请求）— 主循环进帧前调用一次。
+void debugServerRegisterWakeSources();
+// 序16: 唤醒源注册表快照（/wake 端点）— 全部源+实时判据+命中计数。
+bool debugServerWakeSnapshot(nlohmann::json* out);
+
 // ── debug-server API 的进程内等价实现 ──
 // HTTP 端点与 lua fcc.* API 共用同一实现, 保证两侧行为一致。
 // 重启进程(newArgs 空=原命令行重放; 非空=绝对exe路径+新参数串)。

@@ -85,6 +85,7 @@ namespace fs = std::filesystem;
 // fs::path → UTF-8 string：由 str_convert.h 提供
 // (MSVC: .string() returns system codepage, not UTF-8)
 #include "str_convert.h"
+#include "wake_registry.h"   // 序14/16: 唤醒事件notify(异线程投递) + 注册表
 using namespace fcc;
 
 // ============================================================================
@@ -1433,6 +1434,13 @@ static std::string normThumbKey(const std::string& p) {
     return s;
 }
 static std::condition_variable s_thumbCV;
+// 序14: 槽位释放沿/ready·failed发布沿等待条件（替代 Sleep 轮询）
+static std::mutex s_thumbSlotMu;
+static std::condition_variable s_thumbSlotCV;
+static std::condition_variable s_thumbReadyCV;   // 等待者持 s_thumbMutex
+// 序14: 插件扫描/mpv装载状态翻转沿（waitForScanDone/waitForMPV 用）
+static std::mutex s_loadMu;
+static std::condition_variable s_loadCV;
 static std::atomic<bool> s_thumbThreadRunning{false};
 static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
@@ -1539,6 +1547,7 @@ static void publishThumbReady(const std::string& path, std::vector<uint8_t>&& px
         s_completedOrder.push_back(key);
         if (s_completedOrder.size() > 256) s_completedOrder.erase(s_completedOrder.begin(), s_completedOrder.begin() + 128); }
     trimThumbCacheLocked();
+    s_thumbReadyCV.notify_all();   // 序14: 发布沿即时唤醒等待者（免10ms轮询）
 }
 
 static void publishThumbFailed(const std::string& path) {
@@ -1551,6 +1560,7 @@ static void publishThumbFailed(const std::string& path) {
     e.pixels.shrink_to_fit();
     s_thumbTotalFailed.fetch_add(1);
     trimThumbCacheLocked();
+    s_thumbReadyCV.notify_all();   // 序14: 失败沿同样唤醒等待者（免轮询）
 }
 
 static bool acquireThumbSlot() {
@@ -1563,9 +1573,10 @@ static bool acquireThumbSlot() {
                 std::memory_order_acq_rel, std::memory_order_relaxed))
             return true;
     }
-    // 所有线程忙——短暂等待
+    // 所有线程忙——等释放沿（序14: 条件变量即时醒，2ms兜底防漏通知）
+    std::unique_lock<std::mutex> lk(s_thumbSlotMu);
     while (s_thumbThreadRunning.load()) {
-        Sleep(2);
+        s_thumbSlotCV.wait_for(lk, std::chrono::milliseconds(2));
         cur = s_thumbActive.load(std::memory_order_relaxed);
         if (cur < THUMB_THREAD_COUNT) {
             if (s_thumbActive.compare_exchange_weak(cur, cur + 1,
@@ -1578,6 +1589,7 @@ static bool acquireThumbSlot() {
 
 static void releaseThumbSlot() {
     s_thumbActive.fetch_sub(1, std::memory_order_acq_rel);
+    s_thumbSlotCV.notify_all();   // 序14: 槽位释放沿唤醒等待者
 }
 
 // Pop highest-priority request (stable FIFO on ties).
@@ -2395,6 +2407,7 @@ static int cb_remove_file_from_list(const char* path) {
     // removeAt already adjusted currentIndex to newIdx, but the displayed image
     // hasn't changed yet. We need showImage(newIdx) to load the new current image.
     g_viewer.deferredNavigateAbs.store(newIdx, std::memory_order_relaxed);
+    wake::notify();   // 序14/16: 异线程导航投递 → 休眠门即时醒消费
     return 0;
 }
 
@@ -2868,6 +2881,7 @@ static void cb_navigate_file(int delta) {
     // This avoids blocking the render thread with synchronous showImage
     // (which does loadTextureSync + physics rebuild, potentially 100-500ms).
     g_viewer.deferredNavigateDelta.store(delta, std::memory_order_relaxed);
+    wake::notify();   // 序14/16: 异线程导航投递 → 休眠门即时醒消费
 }
 static void cb_navigate_to(int idx) {
     // Navigate to absolute file index using deferred navigation
@@ -2902,6 +2916,7 @@ static void cb_navigate_to(int idx) {
         kick(idx);
     }
     g_viewer.deferredNavigateAbs.store(idx, std::memory_order_relaxed);
+    wake::notify();   // 序14/16: 异线程导航投递 → 休眠门即时醒消费
 }
 static int cb_get_file_count() {
     return (int)g_viewer.images.size();
@@ -3819,6 +3834,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     if (api->category == FCC_CAT_VIDEO && api->funcs) {
         const auto* vf = static_cast<const FccVideoPluginFuncs*>(api->funcs);
         m_videoFuncs = std::make_unique<FccVideoPluginFuncs>(*vf);
+        s_loadCV.notify_all();   // 序14: 视频插件可用沿唤醒等待者
         // Create video handle
         if (m_videoFuncs->create) {
             m_videoHandle = m_videoFuncs->create();
@@ -3941,6 +3957,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvLoaded.store(true, std::memory_order_release);
         m_mpvLoading.store(false, std::memory_order_release);
         m_mpvFailed.store(false, std::memory_order_release);
+        s_loadCV.notify_all();   // 序14: mpv装载成功沿唤醒等待者
         dbgPrint("[Plugin] Video plugin registered + legacy bridge: %s\n", p.name.c_str());
     }
 
@@ -4276,11 +4293,24 @@ bool PluginHost::mpvFailed() const {
 bool PluginHost::waitForMPV(int timeoutMs) {
     if (m_videoFuncs) return true;
     if (m_mpvLoaded.load(std::memory_order_acquire)) return true;
-    int waited = 0;
-    while (m_mpvLoading.load(std::memory_order_acquire) && waited < timeoutMs) {
-        Sleep(10); waited += 10;
-    }
+    // 序14: 等装载/失败翻转沿（条件变量即时醒，替代 Sleep(10) 轮询）
+    std::unique_lock<std::mutex> lk(s_loadMu);
+    s_loadCV.wait_for(lk, std::chrono::milliseconds(timeoutMs), [this] {
+        return m_mpvLoaded.load(std::memory_order_acquire) ||
+               m_mpvFailed.load(std::memory_order_acquire) ||
+               !m_mpvLoading.load(std::memory_order_acquire);
+    });
     return m_mpvLoaded.load(std::memory_order_acquire);
+}
+
+// 序14: 等插件扫描结束（格式注册完成）— 启动期/CLI 用，翻转沿即时醒。
+bool PluginHost::waitForScanDone(int timeoutMs) {
+    if (m_pluginsScanned.load(std::memory_order_acquire)) return true;
+    std::unique_lock<std::mutex> lk(s_loadMu);
+    bool done = s_loadCV.wait_for(lk, std::chrono::milliseconds(timeoutMs), [this] {
+        return !m_pluginsScanning.load(std::memory_order_acquire);
+    });
+    return done && m_pluginsScanned.load(std::memory_order_acquire);
 }
 
 // ============================================================================
@@ -4330,12 +4360,14 @@ bool PluginHost::load(bool mpvEnabled) {
 
         // v4: Mark scanning complete (after all plugins loaded + formats registered)
         m_pluginsScanned.store(true, std::memory_order_release);
+        s_loadCV.notify_all();   // 序14: 扫描完成沿唤醒等待者
 
         // If mpv was enabled but failed to load, mark as failed
         // (so callers can detect the failure instead of waiting forever)
         if (mpvEnabled && !mpvAvailable()) {
             m_mpvFailed.store(true, std::memory_order_release);
             m_mpvLoading.store(false, std::memory_order_release);
+            s_loadCV.notify_all();   // 序14: mpv失败沿唤醒等待者
             dbgPrint("[Plugin] MPV plugin was requested but not loaded — marking as failed\n");
         }
         {
@@ -4355,6 +4387,7 @@ bool PluginHost::load(bool mpvEnabled) {
         // Ensure all loading flags are cleared even on exception/early return
         m_pluginsScanning.store(false, std::memory_order_release);
         m_mpvLoading.store(false, std::memory_order_release);
+        s_loadCV.notify_all();   // 序14: 兜底翻转沿（异常路径不白等超时）
     });
     m_scanThread.detach();
 
@@ -4373,8 +4406,9 @@ void PluginHost::unload() {
     s_thumbThreads.clear();
 
     // Wait for async scanning to finish (with timeout to avoid hang)
-    {int _waitMs=0; while(m_pluginsScanning.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
-    {int _waitMs=0; while(m_mpvLoading.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
+    // 序14: 条件变量有界等待（翻转沿即时返回，5s兜底语义不变）
+    waitForScanDone(5000);
+    waitForMPV(5000);
 
     // 先 join 异步 media::init 后台线程（若仍在 330ms 初始化窗口内，
     // 单实例杀旧实例路径正中此窗口）— 必须在销毁 video handle / FreeLibrary
@@ -4950,33 +4984,28 @@ bool PluginHost::getThumbnailRaw(const char* path, int maxDim,
     // 1. Request via the same pipeline the Lua filmstrip uses
     cb_request_thumbnail_pri(spath.c_str(), maxDim, 9999);
 
-    // 2. Wait for completion by polling the internal cache directly
+    // 2. Wait for completion — 序14: 条件变量等 ready/failed 发布沿（即时醒，
+    //    替代 Sleep(10) 轮询；超时语义不变）
+    ThumbEntry entry;
+    std::unique_lock<std::mutex> lk(s_thumbMutex);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    while (std::chrono::steady_clock::now() < deadline) {
-        ThumbEntry entry;
-        bool gotReady = false;
-        {
-            std::lock_guard<std::mutex> lk(s_thumbMutex);
-            auto it = s_thumbCache.find(spath);
-            if (it != s_thumbCache.end() && it->second.ready) {
-                entry = it->second;
-                // Remove from cache (like poll does)
-                s_thumbCache.erase(it);
-                gotReady = true;
-            } else if (it != s_thumbCache.end() && it->second.failed) {
-                s_thumbCache.erase(it);
-                return false;
-            }
-        }
-        if (gotReady) {
-            outRgba = std::move(entry.pixels);
-            outW = entry.w;
-            outH = entry.h;
-            return !outRgba.empty() && outW > 0 && outH > 0;
-        }
-        Sleep(10);
+    bool settled = s_thumbReadyCV.wait_until(lk, deadline, [&spath] {
+        auto it = s_thumbCache.find(spath);
+        return it != s_thumbCache.end() && (it->second.ready || it->second.failed);
+    });
+    if (!settled) return false;
+    auto it = s_thumbCache.find(spath);
+    if (it == s_thumbCache.end()) return false;
+    if (it->second.failed) {
+        s_thumbCache.erase(it);
+        return false;
     }
-    return false;
+    entry = it->second;
+    s_thumbCache.erase(it);   // Remove from cache (like poll does)
+    outRgba = std::move(entry.pixels);
+    outW = entry.w;
+    outH = entry.h;
+    return !outRgba.empty() && outW > 0 && outH > 0;
 }
 
 bool PluginHost::requestAndPollThumbnail(const char* path, int maxDim,
@@ -4989,29 +5018,22 @@ bool PluginHost::requestAndPollThumbnail(const char* path, int maxDim,
     // 1. Request via the same pipeline the Lua filmstrip uses (request_thumbnail)
     cb_request_thumbnail_pri(spath.c_str(), maxDim, 9999);
 
-    // 2. Wait for ready in the internal cache (same as filmstrip pollOne waiting)
+    // 2. Wait for ready in the internal cache — 序14: 条件变量等发布沿（即时醒）
+    std::unique_lock<std::mutex> lk(s_thumbMutex);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    bool cacheReady = false;
-    while (std::chrono::steady_clock::now() < deadline) {
-        bool failed = false;
-        {
-            std::lock_guard<std::mutex> lk(s_thumbMutex);
-            auto it = s_thumbCache.find(spath);
-            if (it != s_thumbCache.end() && it->second.ready) {
-                // Copy pixels BEFORE polling (poll erases the cache entry)
-                if (outPixels) *outPixels = it->second.pixels;
-                if (outW) *outW = it->second.w;
-                if (outH) *outH = it->second.h;
-                cacheReady = true;
-            } else if (it != s_thumbCache.end() && it->second.failed) {
-                failed = true;
-            }
-        }
-        if (cacheReady) break;
-        if (failed) return false;
-        Sleep(10);
-    }
-    if (!cacheReady) return false;
+    bool settled = s_thumbReadyCV.wait_until(lk, deadline, [&spath] {
+        auto it = s_thumbCache.find(spath);
+        return it != s_thumbCache.end() && (it->second.ready || it->second.failed);
+    });
+    if (!settled) return false;
+    auto cit = s_thumbCache.find(spath);
+    if (cit == s_thumbCache.end()) return false;
+    if (cit->second.failed) return false;
+    // Copy pixels BEFORE polling (poll erases the cache entry)
+    if (outPixels) *outPixels = cit->second.pixels;
+    if (outW) *outW = cit->second.w;
+    if (outH) *outH = cit->second.h;
+    lk.unlock();
 
     // 3. Poll via the EXACT filmstrip function (poll_thumbnail → dx11CreateTexture)
     int w = 0, h = 0, ow = 0, oh = 0;

@@ -30,6 +30,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "dx11_context.h" // g_fastRenderMode(快速渲染模式禁用物理/特效菜单)
 #include "keybind_system.h"
 #include "log.h"
+#include "wake_registry.h"   // 序14/16: pending进入编辑器即时唤醒
 #include "shader_manager.h"  // getLuaInjectsJson(#9628 扩展着色器编译状态)
 #ifdef GITHUB  // 付费挂载点仅 GitHub 版（docs/pay.md §3.1；实现位于密文模块）
 #include "pay/pay_stub.h"
@@ -2975,6 +2976,7 @@ static void newBlankImagePicker() {
   extern std::string g_pendingEditorPath;
   g_pendingEnterEditor = true;
   g_pendingEditorPath = outPath;
+  wake::notify();   // 序14/16: pending须醒着消费(#2678)
 #endif
 }
 
@@ -3731,6 +3733,7 @@ void renderContextMenu() {
         extern std::string g_pendingEditorPath;
         g_pendingEnterEditor = true;
         g_pendingEditorPath = v.images.source(v.images.currentIndex());
+        wake::notify();   // 序14/16: pending须醒着消费(#2678)
         ImGui::CloseCurrentPopup();
       }
     }
