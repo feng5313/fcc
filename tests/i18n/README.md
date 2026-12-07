@@ -5,6 +5,17 @@
 测试 exe 置于 `build_pay_tests\` 下以保证 initDefaults 向上探测到仓库根
 `res\i18n\`（T0 显式校验该前提）。
 
+## CMake 接入（#3107，CI test job 真实入口）
+
+`CMakeLists.txt` 定义 `fcc_i18n_tests`（`enable_testing()` + `add_test(i18n_parity)`），
+随 `build.bat` 一起构建，产物 `build\Release\fcc_i18n_tests.exe`：
+
+```bat
+ctest --test-dir build -C Release -R i18n_parity
+```
+
+测试 WORKING_DIRECTORY = 仓库根（`res/i18n` 经 cwd 兜底可达，产物相对路径同手工路线）。
+
 ## 编译运行（MSVC 环境，仓库根目录）
 
 ```bat

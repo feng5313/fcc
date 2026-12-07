@@ -46,6 +46,37 @@ bool fccPluginWaitDx11Copies(int) { return true; }
 #endif
 
 // ============================================================================
+// MPV_GUARD — C ABI 边界守卫（#3107）
+// 插件导出函数(vp_*)跨 DLL/宿主 ABI，异常不得穿越：统一经下列宏收敛，
+// 本文件内禁止再写显式 try/catch（质量闸门 mpv_raw_try 基线门禁把关）。
+//   MPV_GUARD_VOID(expr, msg)        无返回值：异常 → LOGW 吞掉
+//   MPV_GUARD_RET(expr, fallback)    有返回值：异常 → fallback
+//   MPV_GUARD_SET(dst, expr, fb)     赋值语境：异常 → dst = fb
+//   MPV_GUARD_EX_RET(expr, fallback) 异常文本记入日志后返回 fallback
+//   *_PLAYER_*                       先判 h/h->player 空的同类包装
+// ============================================================================
+#define MPV_GUARD_VOID(expr, msg) \
+    do { try { expr; } catch (...) { LOGW(msg); } } while (0)
+#define MPV_GUARD_RET(expr, fallback) \
+    do { try { return (expr); } catch (...) { return (fallback); } } while (0)
+#define MPV_GUARD_SET(dst, expr, fallback) \
+    do { try { dst = (expr); } catch (...) { dst = (fallback); } } while (0)
+// __func__ 取调用点所在导出函数名 — 收敛后异常日志仍带专属前缀，不丢诊断
+#define MPV_GUARD_EX_RET(expr, fallback) \
+    do { try { return (expr); } \
+         catch (const std::exception& e) { LOGW("[插件] %s 异常: %s\n", __func__, e.what()); return (fallback); } \
+         catch (...) { LOGW("[插件] %s 未知异常\n", __func__); return (fallback); } } while (0)
+#define MPV_GUARD_PLAYER_VOID(h, expr, msg) \
+    do { if (h && h->player) MPV_GUARD_VOID(expr, msg); } while (0)
+#define MPV_GUARD_PLAYER_RET(h, expr, fallback) \
+    do { if (!h || !h->player) return (fallback); MPV_GUARD_RET(expr, fallback); } while (0)
+
+// std::string → 调用方 char 缓冲（截断安全）；供 MPV_GUARD_* 包装的取值路径复用
+static void mpvCopyStr(const std::string& s, char* buf, int buf_sz) {
+    strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
+}
+
+// ============================================================================
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
 // ============================================================================
 
@@ -376,7 +407,7 @@ static void drainDisposeQueue(VideoPluginHandle* h) {
     }
     for (VideoPlayer* vp : batch) {
         if (!vp) continue;
-        try { vp->shutdown(); } catch (...) { LOGW("[mpv] drainDisposeQueue: vp->shutdown 异常\n"); }
+        MPV_GUARD_VOID(vp->shutdown(), "[mpv] drainDisposeQueue: vp->shutdown 异常\n");
         delete vp;
     }
     dbgPrint("[视频] #1918 后台销毁预读槽 x%zu (离主线程)\n", batch.size());
@@ -550,7 +581,7 @@ static int acquireStandbySlot(VideoPluginHandle* h, std::unique_lock<std::mutex>
             s.state = SlotState::Busy;
             s.path.clear();
             lk.unlock();
-            try { if (vp) vp->stop(); } catch (...) { LOGW("[mpv] 抢占LRU预读槽: vp->stop 异常\n"); }
+            MPV_GUARD_VOID(if (vp) vp->stop(), "[mpv] 抢占LRU预读槽: vp->stop 异常\n");
             lk.lock();
             if (victim < (int)h->slots.size() && h->slots[victim].vp == vp) {
                 h->slots[victim].state = SlotState::Idle;
@@ -915,7 +946,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     if (!vp || h->workerStop.load(std::memory_order_acquire) ||
         epochAtStart != h->prefetchEpoch.load(std::memory_order_acquire)) {
         if (vp) {
-            try { vp->stop(); } catch (...) { LOGW("[mpv] 预读放弃(worker停/epoch变): vp->stop 异常\n"); }
+            MPV_GUARD_VOID(vp->stop(), "[mpv] 预读放弃(worker停/epoch变): vp->stop 异常\n");
             std::lock_guard<std::mutex> lk(h->poolMu);
             markSlotIdleLocked(h, vp);
         }
@@ -942,7 +973,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
              (active->hasPendingLoadAfterRc() &&
               active->pendingLoadMatches(path.c_str())))) {
             dbgPrint("[视频] 预读放弃: 活跃槽已接管同路径: %s\n", path.c_str());
-            try { vp->stop(); } catch (...) { LOGW("[mpv] 预读放弃(活跃槽已接管同路径): vp->stop 异常\n"); }
+            MPV_GUARD_VOID(vp->stop(), "[mpv] 预读放弃(活跃槽已接管同路径): vp->stop 异常\n");
             std::lock_guard<std::mutex> lk(h->poolMu);
             markSlotIdleLocked(h, vp);
             return;
@@ -968,11 +999,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     // promoteSlot 中会从旧槽继承正确的 loop 值并覆盖。
     vp->setLoop(false);
     bool ok = false;
-    try {
-        ok = vp->loadFile(path, startTime, true);
-    } catch (...) {
-        ok = false;
-    }
+    MPV_GUARD_SET(ok, vp->loadFile(path, startTime, true), false);
     if (ok)
         vp->setOutputMuted(true);
 
@@ -986,7 +1013,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
         h->slots[idx].loadId != myLoadId ||
         h->slots[idx].path != path;
     if (stale || !ok) {
-        try { vp->stop(); } catch (...) { LOGW("[mpv] 预读stale或loadFile失败: vp->stop 异常\n"); }
+        MPV_GUARD_VOID(vp->stop(), "[mpv] 预读stale或loadFile失败: vp->stop 异常\n");
         markSlotIdleLocked(h, vp);
         return;
     }
@@ -1035,7 +1062,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
             h->slots[idx2].loadId != myLoadId ||
             h->slots[idx2].path != path;
         if (stale2) {
-            try { vp->stop(); } catch (...) { LOGW("[mpv] 首帧等待后stale: vp->stop 异常\n"); }
+            MPV_GUARD_VOID(vp->stop(), "[mpv] 首帧等待后stale: vp->stop 异常\n");
             markSlotIdleLocked(h, vp);
             return;
         }
@@ -1054,7 +1081,7 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     // 这样不会占用一个 Ready 名额，下次 acquireStandbySlot 立刻可复用。
     if (!pathInFocus(h, path)) {
         lk.unlock();
-        try { vp->stop(); } catch (...) { LOGW("[mpv] 预读完成但离开焦点丢弃: vp->stop 异常\n"); }
+        MPV_GUARD_VOID(vp->stop(), "[mpv] 预读完成但离开焦点丢弃: vp->stop 异常\n");
         lk.lock();
         const int dropIdx = findSlotIndexByVp(h, vp);
         if (dropIdx >= 0) {
@@ -1190,13 +1217,10 @@ static void prefetchWorkerMain(VideoPluginHandle* h) {
             }
             if (!inFocus) continue;
         }
-        try {
-            // 整文件装载+等首帧(~1.5s/个, 大文件更长) — 预算窗口(#9711)
-            fccWatchdogSetTimeout(wdSlot, 30000);
-            prefetchDoSync(h, req.path, req.startTime);
-        } catch (...) {
-            dbgPrint("[视频] 预读线程异常\n");
-        }
+        // 整文件装载+等首帧(~1.5s/个, 大文件更长) — 预算窗口(#9711)
+        MPV_GUARD_VOID(fccWatchdogSetTimeout(wdSlot, 30000);
+                       prefetchDoSync(h, req.path, req.startTime),
+                       "[mpv] 预读线程异常\n");
         fccWatchdogSetTimeout(wdSlot, 500);
     }
 }
@@ -1230,7 +1254,7 @@ static void stopPrefetchWorker(VideoPluginHandle* h) {
         }
     }
     for (VideoPlayer* vp : abortList) {
-        try { vp->stop(); } catch (...) { LOGW("[mpv] 停预读worker打断在途load: vp->stop 异常\n"); }
+        MPV_GUARD_VOID(vp->stop(), "[mpv] 停预读worker打断在途load: vp->stop 异常\n");
     }
 
     if (h->worker.joinable()) h->worker.join();
@@ -1257,73 +1281,72 @@ void vp_activate(VideoPluginHandle* h) {
         s_activeHandle = h;
 }
 
+// 逻辑体（无 try）+ ABI 守卫包装：异常只在导出函数边界被吞掉。
+static void destroyHandleImpl(VideoPluginHandle* h) {
+    h->inited = false;
+    stopPrefetchWorker(h);
+    drainDisposeQueue(h); // 排空延迟销毁队列(退出路径, 防泄漏)
+    std::vector<VideoPlayer*> players;
+    {
+        std::lock_guard<std::mutex> lk(h->poolMu);
+        for (auto& s : h->slots) {
+            players.push_back(s.vp);
+            s.vp = nullptr;
+        }
+        h->slots.clear();
+        h->player = nullptr;
+    }
+    for (VideoPlayer* vp : players) {
+        if (!vp) continue;
+        MPV_GUARD_VOID(vp->shutdown(), "[mpv] vp_destroy全部槽: vp->shutdown 异常\n");
+        delete vp;
+    }
+}
+
 void vp_destroy(VideoPluginHandle* h) {
     if (!h) return;
     if (s_activeHandle == h)
         s_activeHandle = nullptr;
-    try {
-        h->inited = false;
-        stopPrefetchWorker(h);
-        drainDisposeQueue(h); // 排空延迟销毁队列(退出路径, 防泄漏)
-        std::vector<VideoPlayer*> players;
-        {
-            std::lock_guard<std::mutex> lk(h->poolMu);
-            for (auto& s : h->slots) {
-                players.push_back(s.vp);
-                s.vp = nullptr;
-            }
-            h->slots.clear();
-            h->player = nullptr;
-        }
-        for (VideoPlayer* vp : players) {
-            if (!vp) continue;
-            try { vp->shutdown(); } catch (...) { LOGW("[mpv] vp_destroy全部槽: vp->shutdown 异常\n"); }
-            delete vp;
-        }
-    } catch (...) {
-        dbgPrint("[插件] vp_destroy 异常(已捕获)\n");
-    }
+    MPV_GUARD_VOID(destroyHandleImpl(h), "[mpv] vp_destroy 异常(已捕获)\n");
     delete h;
+}
+
+static bool initImpl(VideoPluginHandle* h, bool useDx11) {
+    h->useDx11 = useDx11;
+    if (!h->slots[0].vp->init(useDx11, false))
+        return false;
+    h->activeIdx = 0;
+    h->syncPlayerPtr();
+    h->touch(0);
+    h->inited = true;
+    ensurePrefetchWorker(h);
+    LOGI("[视频] 播放实例已初始化；预读池槽=%d 内存预算=一半空闲(当前%.1fMB)\n",
+         videoPrefetchPoolCapacity(),
+         videoPrefetchMemBudgetBytes() / (1024.0 * 1024.0));
+    return true;
 }
 
 bool vp_init(VideoPluginHandle* h, bool useDx11) {
     if (!h || h->slots.empty() || !h->slots[0].vp) {
         // 诊断: 前置检查失败时输出日志(否则media::init失败无日志可查)
-        dbgPrint("[插件] vp_init 前置检查失败: h=%p slots=%zu slots[0].vp=%p\n",
-                 (const void*)h, h ? h->slots.size() : 0,
-                 (h && !h->slots.empty()) ? (const void*)h->slots[0].vp : nullptr);
+        LOGW("[插件] vp_init 前置检查失败: h=%p slots=%zu slots[0].vp=%p\n",
+             (const void*)h, h ? h->slots.size() : 0,
+             (h && !h->slots.empty()) ? (const void*)h->slots[0].vp : nullptr);
         return false;
     }
-    try {
-        h->useDx11 = useDx11;
-        if (!h->slots[0].vp->init(useDx11, false))
-            return false;
-        h->activeIdx = 0;
-        h->syncPlayerPtr();
-        h->touch(0);
-        h->inited = true;
-        ensurePrefetchWorker(h);
-        dbgPrint("[视频] 播放实例已初始化；预读池槽=%d 内存预算=一半空闲(当前%.1fMB)\n",
-                 videoPrefetchPoolCapacity(),
-                 videoPrefetchMemBudgetBytes() / (1024.0 * 1024.0));
-        return true;
-    } catch (const std::exception& e) {
-        dbgPrint("[插件] vp_init 异常: %s\n", e.what());
-        return false;
-    } catch (...) {
-        dbgPrint("[插件] vp_init 未知异常\n");
-        return false;
-    }
+    MPV_GUARD_EX_RET(initImpl(h, useDx11), false);
 }
 
 // #9640 两阶段init: 播放槽 begin(主线程)→core后台→finish(主线程)。
 // finish成功才置 h->inited/启动预读worker(等价原 vp_init 完成语义)。
+static bool initBeginImpl(VideoPluginHandle* h, bool useDx11) {
+    h->useDx11 = useDx11;
+    return h->slots[0].vp->initBegin(useDx11, false);
+}
+
 bool vp_init_begin(VideoPluginHandle* h, bool useDx11) {
     if (!h || h->slots.empty() || !h->slots[0].vp) return false;
-    try {
-        h->useDx11 = useDx11;
-        return h->slots[0].vp->initBegin(useDx11, false);
-    } catch (...) { return false; }
+    MPV_GUARD_EX_RET(initBeginImpl(h, useDx11), false);
 }
 bool vp_init_core_done(VideoPluginHandle* h) {
     return h && !h->slots.empty() && h->slots[0].vp
@@ -1333,196 +1356,165 @@ bool vp_init_core_failed(VideoPluginHandle* h) {
     return h && !h->slots.empty() && h->slots[0].vp
                ? h->slots[0].vp->initCoreFailed() : false;
 }
+
+static bool initFinishImpl(VideoPluginHandle* h) {
+    if (!h->slots[0].vp->initFinish())
+        return false;
+    h->activeIdx = 0;
+    h->syncPlayerPtr();
+    h->touch(0);
+    h->inited = true;
+    ensurePrefetchWorker(h);
+    LOGI("[视频] 播放实例已初始化(两阶段)；预读池槽=%d 内存预算=一半空闲(当前%.1fMB)\n",
+         videoPrefetchPoolCapacity(),
+         videoPrefetchMemBudgetBytes() / (1024.0 * 1024.0));
+    return true;
+}
+
 bool vp_init_finish(VideoPluginHandle* h) {
     if (!h || h->slots.empty() || !h->slots[0].vp) return false;
-    try {
-        if (!h->slots[0].vp->initFinish())
-            return false;
-        h->activeIdx = 0;
-        h->syncPlayerPtr();
-        h->touch(0);
-        h->inited = true;
-        ensurePrefetchWorker(h);
-        dbgPrint("[视频] 播放实例已初始化(两阶段)；预读池槽=%d 内存预算=一半空闲(当前%.1fMB)\n",
-                 videoPrefetchPoolCapacity(),
-                 videoPrefetchMemBudgetBytes() / (1024.0 * 1024.0));
-        return true;
-    } catch (const std::exception& e) {
-        dbgPrint("[插件] vp_init_finish 异常: %s\n", e.what());
-        return false;
-    } catch (...) {
-        dbgPrint("[插件] vp_init_finish 未知异常\n");
-        return false;
+    MPV_GUARD_EX_RET(initFinishImpl(h), false);
+}
+
+static void shutdownImpl(VideoPluginHandle* h) {
+    h->inited = false;
+    stopPrefetchWorker(h);
+    drainDisposeQueue(h); // 排空延迟销毁队列(防泄漏)
+    // 只保留活跃槽对象，其余预读实例在锁外销毁，避免持锁 join 渲染线程
+    std::vector<VideoPlayer*> extras;
+    VideoPlayer* keep = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(h->poolMu);
+        if (!h->slots.empty()) {
+            int keepIdx = h->activeIdx;
+            if (keepIdx < 0 || keepIdx >= (int)h->slots.size())
+                keepIdx = 0;
+            keep = h->slots[keepIdx].vp;
+            h->slots[keepIdx].vp = nullptr;
+            for (int i = 0; i < (int)h->slots.size(); ++i) {
+                if (h->slots[i].vp) {
+                    extras.push_back(h->slots[i].vp);
+                    h->slots[i].vp = nullptr;
+                }
+            }
+            h->slots.clear();
+            PrefetchSlot s;
+            s.vp = keep;
+            s.state = SlotState::Idle;
+            s.path.clear();
+            s.lastUsedMs = nowMs();
+            h->slots.push_back(s);
+            h->activeIdx = 0;
+            h->syncPlayerPtr();
+        }
+    }
+    for (VideoPlayer* vp : extras) {
+        if (!vp) continue;
+        MPV_GUARD_VOID(vp->shutdown(), "[mpv] vp_shutdown非活跃槽: vp->shutdown 异常\n");
+        delete vp;
+    }
+    if (keep) {
+        MPV_GUARD_VOID(keep->shutdown(), "[mpv] vp_shutdown保留活跃槽: keep->shutdown 异常\n");
     }
 }
 
 void vp_shutdown(VideoPluginHandle* h) {
     if (!h) return;
-    try {
-        h->inited = false;
-        stopPrefetchWorker(h);
-        drainDisposeQueue(h); // 排空延迟销毁队列(防泄漏)
-        // 只保留活跃槽对象，其余预读实例在锁外销毁，避免持锁 join 渲染线程
-        std::vector<VideoPlayer*> extras;
-        VideoPlayer* keep = nullptr;
-        {
+    MPV_GUARD_VOID(shutdownImpl(h), "[mpv] vp_shutdown 异常(已捕获)\n");
+}
+
+static bool loadFileImpl(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
+    // (#2665) wid嵌入实验(FCC_WID_EMBED=1): initBegin阶段已对播放槽
+    // 设wid/vo=gpu/d3d11/hwdec=d3d11va(mpv_initialize前, 无rc概念),
+    // 此处无需运行时干预(完整版将在此整合主窗位置同步)。
+    // MIDI 文件: 绕过预读槽/promote 机制, 直接在 active 槽加载。
+    // 原因: MCI 播放器无帧、轻量, 预读/promote 的并发竞态会导致
+    // promote 先于 loadFile 完成时 MCI 设备未就绪 (seek/play 报 263)。
+    // MIDI 加载本身极快 (open+set+length <50ms), 无需预读。
+    if (midi::isMidiFile(path)) {
+        s_activeHandle = h;
+        bool ok = h->player->loadFile(path, startTime, startPaused);
+        if (ok) {
             std::lock_guard<std::mutex> lk(h->poolMu);
-            if (!h->slots.empty()) {
-                int keepIdx = h->activeIdx;
-                if (keepIdx < 0 || keepIdx >= (int)h->slots.size())
-                    keepIdx = 0;
-                keep = h->slots[keepIdx].vp;
-                h->slots[keepIdx].vp = nullptr;
-                for (int i = 0; i < (int)h->slots.size(); ++i) {
-                    if (h->slots[i].vp) {
-                        extras.push_back(h->slots[i].vp);
-                        h->slots[i].vp = nullptr;
-                    }
-                }
-                h->slots.clear();
-                PrefetchSlot s;
-                s.vp = keep;
-                s.state = SlotState::Idle;
-                s.path.clear();
-                s.lastUsedMs = nowMs();
-                h->slots.push_back(s);
-                h->activeIdx = 0;
-                h->syncPlayerPtr();
-            }
+            h->slots[h->activeIdx].path = path;
+            h->slots[h->activeIdx].state = SlotState::Idle;
+            h->touch(h->activeIdx);
         }
-        for (VideoPlayer* vp : extras) {
-            if (!vp) continue;
-            try { vp->shutdown(); } catch (...) { LOGW("[mpv] vp_shutdown非活跃槽: vp->shutdown 异常\n"); }
-            delete vp;
+        return ok;
+    }
+    // 非MIDI文件: 在 active 槽 loadFile 之前，先关闭全局活跃MIDI实例。
+    // （不能在 VideoPlayer::loadFile 内部做，因为预读线程也调用 loadFile，
+    // 会在后台加载非MIDI邻居时误关正在播放的MIDI设备。）
+    vp_forceCloseGlobalMidi();
+    s_activeHandle = h;
+    {
+        std::unique_lock<std::mutex> lk(h->poolMu);
+        // 仅 Ready 槽可秒切；Loading 中则冷加载，避免等预读线程
+        int hit = findSlotByPathLocked(h, path, false, true);
+        if (hit >= 0 && promoteSlot(h, lk, hit, startTime, startPaused)) {
+            evictLruUntilMemoryOk(h, lk);
+            return true;
         }
-        if (keep) {
-            try { keep->shutdown(); } catch (...) { LOGW("[mpv] vp_shutdown保留活跃槽: keep->shutdown 异常\n"); }
+    }
+    h->player->setDemuxerProfile(true);
+    // 主线程零 GL — 只发原子请求, loadFile 拉起渲染
+    // 线程后由它 in-thread 执行(vd-lavc-threads=0 + interop 升级 + 看门狗)。
+    h->player->requestGpuUpgrade();
+    bool ok = h->player->loadFile(path, startTime, startPaused);
+    if (ok) {
+        // (#2608) 冷加载接管 — 活跃槽已受理同路径, 清除队列中该路径的
+        // 待预读任务, 并使池内 Loading 槽的挂起加载失效(dropPendingLoad,
+        // rc 完成后不再补发)。否则池槽 rc 建好(~0.5-1.5s)后会对同一文件
+        // 补发第二次 loadfile → 双核并发加载+并发开 AO, 首帧被拖数秒。
+        // 注意: 此处禁 vp->stop() — 槽 rc 创建在途时 stop 的命令会被
+        // rc_create 内部 mpv 锁阻塞(实测可达 28s), 而本函数在主线程。
+        // 已实际提交 loadfile 的槽不受影响: worker 事后 stale 清理, 槽
+        // 沦为 Ready 缓存无害(用户切回时秒切)。
+        {   // 先清队列(独立作用域, 勿与 poolMu 嵌套)
+            std::lock_guard<std::mutex> qlk(h->qMu);
+            h->q.erase(std::remove_if(h->q.begin(), h->q.end(),
+                                      [&](const PrefetchReq& r) {
+                                          return r.path == path;
+                                      }),
+                       h->q.end());
         }
-    } catch (...) { dbgPrint("[插件] vp_shutdown 异常(已捕获)\n"); }
+        h->qCv.notify_all();
+        std::unique_lock<std::mutex> lk(h->poolMu);
+        for (size_t i = 0; i < h->slots.size(); ++i) {
+            PrefetchSlot& s = h->slots[i];
+            if ((int)i == h->activeIdx || !s.vp) continue;
+            if (s.state != SlotState::Loading) continue;  // Ready 缓存保留
+            bool mine = (s.path == path) || (s.vp->currentPath() == path) ||
+                        (s.vp->hasPendingLoadAfterRc() &&
+                         s.vp->pendingLoadMatches(path));
+            if (!mine) continue;
+            s.vp->dropPendingLoad();
+            s.loadId++;       // worker 的 stale 判定据此失效本任务
+            s.state = SlotState::Idle;
+            s.path.clear();
+            LOGI("[视频] 冷加载接管: 池槽%zu挂起预读已失效: %s\n", i, path);
+        }
+        h->slots[h->activeIdx].path = path;
+        h->slots[h->activeIdx].state = SlotState::Idle;
+        h->touch(h->activeIdx);
+        evictLruUntilMemoryOk(h, lk);
+    }
+    return ok;
 }
 
 bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
     if (!h || !h->player || !path) return false;
-    try {
-        // (#2665) wid嵌入实验(FCC_WID_EMBED=1): initBegin阶段已对播放槽
-        // 设wid/vo=gpu/d3d11/hwdec=d3d11va(mpv_initialize前, 无rc概念),
-        // 此处无需运行时干预(完整版将在此整合主窗位置同步)。
-        // MIDI 文件: 绕过预读槽/promote 机制, 直接在 active 槽加载。
-        // 原因: MCI 播放器无帧、轻量, 预读/promote 的并发竞态会导致
-        // promote 先于 loadFile 完成时 MCI 设备未就绪 (seek/play 报 263)。
-        // MIDI 加载本身极快 (open+set+length <50ms), 无需预读。
-        if (midi::isMidiFile(path)) {
-            s_activeHandle = h;
-            bool ok = h->player->loadFile(path, startTime, startPaused);
-            if (ok) {
-                std::lock_guard<std::mutex> lk(h->poolMu);
-                h->slots[h->activeIdx].path = path;
-                h->slots[h->activeIdx].state = SlotState::Idle;
-                h->touch(h->activeIdx);
-            }
-            return ok;
-        }
-        // 非MIDI文件: 在 active 槽 loadFile 之前，先关闭全局活跃MIDI实例。
-        // （不能在 VideoPlayer::loadFile 内部做，因为预读线程也调用 loadFile，
-        // 会在后台加载非MIDI邻居时误关正在播放的MIDI设备。）
-        vp_forceCloseGlobalMidi();
-        s_activeHandle = h;
-        {
-            std::unique_lock<std::mutex> lk(h->poolMu);
-            // 仅 Ready 槽可秒切；Loading 中则冷加载，避免等预读线程
-            int hit = findSlotByPathLocked(h, path, false, true);
-            if (hit >= 0 && promoteSlot(h, lk, hit, startTime, startPaused)) {
-                evictLruUntilMemoryOk(h, lk);
-                return true;
-            }
-        }
-        h->player->setDemuxerProfile(true);
-        // 主线程零 GL — 只发原子请求, loadFile 拉起渲染
-        // 线程后由它 in-thread 执行(vd-lavc-threads=0 + interop 升级 + 看门狗)。
-        h->player->requestGpuUpgrade();
-        bool ok = h->player->loadFile(path, startTime, startPaused);
-        if (ok) {
-            // (#2608) 冷加载接管 — 活跃槽已受理同路径, 清除队列中该路径的
-            // 待预读任务, 并使池内 Loading 槽的挂起加载失效(dropPendingLoad,
-            // rc 完成后不再补发)。否则池槽 rc 建好(~0.5-1.5s)后会对同一文件
-            // 补发第二次 loadfile → 双核并发加载+并发开 AO, 首帧被拖数秒。
-            // 注意: 此处禁 vp->stop() — 槽 rc 创建在途时 stop 的命令会被
-            // rc_create 内部 mpv 锁阻塞(实测可达 28s), 而本函数在主线程。
-            // 已实际提交 loadfile 的槽不受影响: worker 事后 stale 清理, 槽
-            // 沦为 Ready 缓存无害(用户切回时秒切)。
-            {   // 先清队列(独立作用域, 勿与 poolMu 嵌套)
-                std::lock_guard<std::mutex> qlk(h->qMu);
-                h->q.erase(std::remove_if(h->q.begin(), h->q.end(),
-                                          [&](const PrefetchReq& r) {
-                                              return r.path == path;
-                                          }),
-                           h->q.end());
-            }
-            h->qCv.notify_all();
-            std::unique_lock<std::mutex> lk(h->poolMu);
-            for (size_t i = 0; i < h->slots.size(); ++i) {
-                PrefetchSlot& s = h->slots[i];
-                if ((int)i == h->activeIdx || !s.vp) continue;
-                if (s.state != SlotState::Loading) continue;  // Ready 缓存保留
-                bool mine = (s.path == path) || (s.vp->currentPath() == path) ||
-                            (s.vp->hasPendingLoadAfterRc() &&
-                             s.vp->pendingLoadMatches(path));
-                if (!mine) continue;
-                s.vp->dropPendingLoad();
-                s.loadId++;       // worker 的 stale 判定据此失效本任务
-                s.state = SlotState::Idle;
-                s.path.clear();
-                dbgPrint("[视频] 冷加载接管: 池槽%zu挂起预读已失效: %s\n",
-                         i, path);
-            }
-            h->slots[h->activeIdx].path = path;
-            h->slots[h->activeIdx].state = SlotState::Idle;
-            h->touch(h->activeIdx);
-            evictLruUntilMemoryOk(h, lk);
-        }
-        return ok;
-    } catch (const std::exception& e) {
-        dbgPrint("[插件] vp_load_file 异常: %s\n", e.what());
-        return false;
-    } catch (...) {
-        dbgPrint("[插件] vp_load_file 未知异常\n");
-        return false;
-    }
+    MPV_GUARD_EX_RET(loadFileImpl(h, path, startTime, startPaused), false);
 }
 
-bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
-    if (!h || !h->player || !path) return false;
-    try {
-        // MIDI 文件: 不走预读槽 promote。已在 active 槽则恢复位置/暂停态,
-        // 否则直接加载 (MIDI 加载快, 无需异步预读)。
-        if (midi::isMidiFile(path)) {
-            s_activeHandle = h;
-            std::unique_lock<std::mutex> lk(h->poolMu);
-            if (h->player->currentPath() == path && h->player->isReady()) {
-                // 同一首 MIDI 且设备仍活跃: 恢复位置/暂停态
-                applyResumePosition(h->player, startTime, false);
-                h->player->setPaused(startPaused);
-                if (!startPaused) h->player->setPaused(false);
-                h->slots[h->activeIdx].path = path;
-                h->touch(h->activeIdx);
-                return true;
-            }
-            lk.unlock();
-            // 设备已关闭（被切到非MIDI时关闭）或切到不同的MIDI文件: 重新加载
-            return vp_load_file(h, path, startTime, startPaused);
-        }
+static bool tryPromoteImpl(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
+    // MIDI 文件: 不走预读槽 promote。已在 active 槽则恢复位置/暂停态,
+    // 否则直接加载 (MIDI 加载快, 无需异步预读)。
+    if (midi::isMidiFile(path)) {
         s_activeHandle = h;
-        // 非MIDI promote: 先关闭全局活跃MIDI（如果有）
-        vp_forceCloseGlobalMidi();
         std::unique_lock<std::mutex> lk(h->poolMu);
-        if (h->player && h->player->currentPath() == path) {
-            // (#2608) 预热软解/hwdec 切换不再阻断 promote: 渲染线程在"起播意图"
-            // 确立后即放弃硬解切换(保持软解播放), 播放中永不重建解码器 —
-            // 门拒绝只会让宿主冷加载重载(丢弃预热+二次装载, 风主实测卡顿变长)。
-            dbgPrint("[视频] #2608 promote命中: active player=%p pending=%d swRecent=%d playIntent=%d path=%s\n",
-                     (void*)h->player, (int)h->player->warmupHwdecPending(),
-                     (int)h->player->hwdecSwitchRecent(),
-                     (int)h->player->playIntent(), path);
+        if (h->player->currentPath() == path && h->player->isReady()) {
+            // 同一首 MIDI 且设备仍活跃: 恢复位置/暂停态
             applyResumePosition(h->player, startTime, false);
             h->player->setPaused(startPaused);
             if (!startPaused) h->player->setPaused(false);
@@ -1530,23 +1522,48 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
             h->touch(h->activeIdx);
             return true;
         }
-        int hit = findSlotByPathLocked(h, path, false, true);
-        // (#2608) 预读槽同策略: 不阻断 promote(阻断=宿主冷加载重载, 卡顿变长)
-        if (hit >= 0 && h->slots[hit].vp) {
-            dbgPrint("[视频] #2608 promote命中: 槽#%d player=%p pending=%d swRecent=%d playIntent=%d\n",
-                     hit, (void*)h->slots[hit].vp,
-                     (int)h->slots[hit].vp->warmupHwdecPending(),
-                     (int)h->slots[hit].vp->hwdecSwitchRecent(),
-                     (int)h->slots[hit].vp->playIntent());
-        }
-        if (hit >= 0 && promoteSlot(h, lk, hit, startTime, startPaused)) {
-            evictLruUntilMemoryOk(h, lk);
-            return true;
-        }
-        return false;
-    } catch (...) {
-        return false;
+        lk.unlock();
+        // 设备已关闭（被切到非MIDI时关闭）或切到不同的MIDI文件: 重新加载
+        return vp_load_file(h, path, startTime, startPaused);
     }
+    s_activeHandle = h;
+    // 非MIDI promote: 先关闭全局活跃MIDI（如果有）
+    vp_forceCloseGlobalMidi();
+    std::unique_lock<std::mutex> lk(h->poolMu);
+    if (h->player && h->player->currentPath() == path) {
+        // (#2608) 预热软解/hwdec 切换不再阻断 promote: 渲染线程在"起播意图"
+        // 确立后即放弃硬解切换(保持软解播放), 播放中永不重建解码器 —
+        // 门拒绝只会让宿主冷加载重载(丢弃预热+二次装载, 风主实测卡顿变长)。
+        LOGI("[视频] #2608 promote命中: active player=%p pending=%d swRecent=%d playIntent=%d path=%s\n",
+             (void*)h->player, (int)h->player->warmupHwdecPending(),
+             (int)h->player->hwdecSwitchRecent(),
+             (int)h->player->playIntent(), path);
+        applyResumePosition(h->player, startTime, false);
+        h->player->setPaused(startPaused);
+        if (!startPaused) h->player->setPaused(false);
+        h->slots[h->activeIdx].path = path;
+        h->touch(h->activeIdx);
+        return true;
+    }
+    int hit = findSlotByPathLocked(h, path, false, true);
+    // (#2608) 预读槽同策略: 不阻断 promote(阻断=宿主冷加载重载, 卡顿变长)
+    if (hit >= 0 && h->slots[hit].vp) {
+        LOGI("[视频] #2608 promote命中: 槽#%d player=%p pending=%d swRecent=%d playIntent=%d\n",
+             hit, (void*)h->slots[hit].vp,
+             (int)h->slots[hit].vp->warmupHwdecPending(),
+             (int)h->slots[hit].vp->hwdecSwitchRecent(),
+             (int)h->slots[hit].vp->playIntent());
+    }
+    if (hit >= 0 && promoteSlot(h, lk, hit, startTime, startPaused)) {
+        evictLruUntilMemoryOk(h, lk);
+        return true;
+    }
+    return false;
+}
+
+bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
+    if (!h || !h->player || !path) return false;
+    MPV_GUARD_EX_RET(tryPromoteImpl(h, path, startTime, startPaused), false);
 }
 
 // (#2608) 池内是否有 Loading 槽正在装载 path（含挂起未提交）— 供宿主延长
@@ -1636,7 +1653,7 @@ void vp_release_path(VideoPluginHandle* h, const char* path) {
         }
     }
     for (auto& [idx, vp] : toStop) {
-        try { vp->stop(); } catch (...) { LOGW("[mpv] 按路径停匹配预读槽: vp->stop 异常\n"); }
+        MPV_GUARD_VOID(vp->stop(), "[mpv] 按路径停匹配预读槽: vp->stop 异常\n");
         std::lock_guard<std::mutex> lk(h->poolMu);
         if (idx >= 0 && idx < (int)h->slots.size() && h->slots[idx].vp == vp) {
             h->slots[idx].state = SlotState::Idle;
@@ -1645,129 +1662,102 @@ void vp_release_path(VideoPluginHandle* h, const char* path) {
     }
 }
 
+static void prefetchEnqueueImpl(VideoPluginHandle* h, const char* path, double startTime) {
+    // Ready/Loading 已命中：刷新 LRU，勿重复入队（避免挤掉 ±1）
+    {
+        std::lock_guard<std::mutex> lk(h->poolMu);
+        int hit = findSlotByPath(h, path, false);
+        if (hit >= 0) {
+            PrefetchSlot& s = h->slots[hit];
+            if (s.state == SlotState::Ready || s.state == SlotState::Loading) {
+                h->touch(hit);
+                if (s.state == SlotState::Ready && s.vp)
+                    applyResumePosition(s.vp, startTime);
+                return;
+            }
+        }
+        if (h->active() && h->active()->currentPath() == path) {
+            h->touch(h->activeIdx);
+            return;
+        }
+    }
+    PrefetchReq req{std::string(path), startTime};
+    std::lock_guard<std::mutex> lk(h->qMu);
+    for (auto it = h->q.begin(); it != h->q.end(); ++it) {
+        if (it->path == path) {
+            it->startTime = startTime;
+            PrefetchReq moved = std::move(*it);
+            h->q.erase(it);
+            h->q.push_front(std::move(moved));
+            h->qCv.notify_one();
+            return;
+        }
+    }
+    h->q.push_front(std::move(req));
+    while (h->q.size() > 8)
+        h->q.pop_back();
+    h->qCv.notify_one();
+}
+
 void vp_prefetch(VideoPluginHandle* h, const char* path, double startTime) {
     if (!h || !h->inited || !path || !path[0]) return;
     ensurePrefetchWorker(h);
-    try {
-        // Ready/Loading 已命中：刷新 LRU，勿重复入队（避免挤掉 ±1）
-        {
-            std::lock_guard<std::mutex> lk(h->poolMu);
-            int hit = findSlotByPath(h, path, false);
-            if (hit >= 0) {
-                PrefetchSlot& s = h->slots[hit];
-                if (s.state == SlotState::Ready || s.state == SlotState::Loading) {
-                    h->touch(hit);
-                    if (s.state == SlotState::Ready && s.vp)
-                        applyResumePosition(s.vp, startTime);
-                    return;
-                }
-            }
-            if (h->active() && h->active()->currentPath() == path) {
-                h->touch(h->activeIdx);
-                return;
-            }
-        }
-        PrefetchReq req{std::string(path), startTime};
-        std::lock_guard<std::mutex> lk(h->qMu);
-        for (auto it = h->q.begin(); it != h->q.end(); ++it) {
-            if (it->path == path) {
-                it->startTime = startTime;
-                PrefetchReq moved = std::move(*it);
-                h->q.erase(it);
-                h->q.push_front(std::move(moved));
-                h->qCv.notify_one();
-                return;
-            }
-        }
-        h->q.push_front(std::move(req));
-        while (h->q.size() > 8)
-            h->q.pop_back();
-        h->qCv.notify_one();
-    } catch (...) {
-        dbgPrint("[插件] vp_prefetch 未知异常\n");
-    }
+    MPV_GUARD_VOID(prefetchEnqueueImpl(h, path, startTime), "[mpv] vp_prefetch 异常\n");
 }
 
 void vp_stop(VideoPluginHandle* h) {
     if (!h) return;
-    try {
-        // 切到静止图：停活跃；预读槽保留（仍受内存驱逐）
-        if (h->player) h->player->stop();
-    } catch (...) { LOGW("[mpv] vp_stop活跃播放器: player->stop 异常\n"); }
+    // 切到静止图：停活跃；预读槽保留（仍受内存驱逐）
+    MPV_GUARD_VOID(if (h->player) h->player->stop(), "[mpv] vp_stop活跃播放器: player->stop 异常\n");
 }
 
 bool vp_render_to_fbo(VideoPluginHandle* h, unsigned int fbo, int w, int hgt) {
     if (!h || !h->player) return false;
-    try {
-        return h->player->renderToFBO(fbo, w, hgt);
-    } catch (...) {
-        dbgPrint("[插件] vp_render_to_fbo 异常(已捕获)\n");
-        return false;
-    }
+    MPV_GUARD_EX_RET(h->player->renderToFBO(fbo, w, hgt), false);
 }
 
 bool vp_render_to_sw(VideoPluginHandle* h, uint8_t* outPixels, int w, int hgt) {
     if (!h || !h->player) return false;
-    try {
-        return h->player->renderToSW(outPixels, w, hgt);
-    } catch (...) {
-        dbgPrint("[插件] vp_render_to_sw 异常(已捕获)\n");
-        return false;
-    }
+    MPV_GUARD_EX_RET(h->player->renderToSW(outPixels, w, hgt), false);
 }
 
 bool vp_acquire_new_sw(VideoPluginHandle* h, const uint8_t** outPixels, int* outW, int* outH) {
     if (!h || !h->player || !outPixels || !outW || !outH) return false;
-    try {
-        return h->player->acquireNewSWFrame(outPixels, outW, outH);
-    } catch (...) {
-        dbgPrint("[插件] vp_acquire_new_sw 异常(已捕获)\n");
-        return false;
-    }
+    MPV_GUARD_EX_RET(h->player->acquireNewSWFrame(outPixels, outW, outH), false);
 }
 
 void vp_release_sw(VideoPluginHandle* h) {
     if (!h || !h->player) return;
-    try {
-        h->player->releaseSWFrame();
-    } catch (...) { LOGW("[mpv] vp_release_sw: releaseSWFrame 异常\n"); }
+    MPV_GUARD_VOID(h->player->releaseSWFrame(), "[mpv] vp_release_sw: releaseSWFrame 异常\n");
 }
 
 bool vp_copy_latest_sw(VideoPluginHandle* h, uint8_t* outPixels, int* outW, int* outH) {
     if (!h || !h->player) return false;
-    try {
-        return h->player->copyLatestSW(outPixels, outW, outH);
-    } catch (...) {
-        dbgPrint("[插件] vp_copy_latest_sw 异常(已捕获)\n");
-        return false;
-    }
+    MPV_GUARD_EX_RET(h->player->copyLatestSW(outPixels, outW, outH), false);
 }
 
 bool vp_gpu_path_active(VideoPluginHandle* h) {
     return h && h->player && h->player->gpuInteropActive();
 }
 
+static bool acquireGpuFrameImpl(VideoPluginHandle* h, void** outD3dTex, int* outW, int* outH) {
+    // GL 队列楔死自恢复 hook — 渲染线程检测到连续双 fence 超时后
+    // 已停靠（本函数由主线程每帧调用，gpuPathActive 为真期间必达）。
+    // 在此执行拆 interop + SW 渲染上下文重建（主线程才能安全停/起渲染
+    // 线程），随后返回 false 让 renderer 本帧落 SW 分支继续播放。
+    if (h->player->gpuWedgeTripped())
+        h->player->recoverFromGpuWedge();
+    return h->player->acquireGpuFrame(outD3dTex, outW, outH);
+}
+
 bool vp_acquire_gpu_frame(VideoPluginHandle* h, void** outD3dTex, int* outW, int* outH) {
     if (!h || !h->player || !outD3dTex || !outW || !outH) return false;
-    try {
-        // GL 队列楔死自恢复 hook — 渲染线程检测到连续双 fence 超时后
-        // 已停靠（本函数由主线程每帧调用，gpuPathActive 为真期间必达）。
-        // 在此执行拆 interop + SW 渲染上下文重建（主线程才能安全停/起渲染
-        // 线程），随后返回 false 让 renderer 本帧落 SW 分支继续播放。
-        if (h->player->gpuWedgeTripped())
-            h->player->recoverFromGpuWedge();
-        return h->player->acquireGpuFrame(outD3dTex, outW, outH);
-    } catch (...) {
-        dbgPrint("[插件] vp_acquire_gpu_frame 异常(已捕获)\n");
-        return false;
-    }
+    MPV_GUARD_EX_RET(acquireGpuFrameImpl(h, outD3dTex, outW, outH), false);
 }
 
 void vp_release_gpu_frame(VideoPluginHandle* h) {
     if (!h || !h->player) return;
-    try {
-        h->player->releaseGpuFrame();
-    } catch (...) { LOGW("[mpv] vp_release_gpu_frame: releaseGpuFrame 异常\n"); }
+    MPV_GUARD_VOID(h->player->releaseGpuFrame(), "[mpv] vp_release_gpu_frame: releaseGpuFrame 异常\n");
 }
 
 bool vp_is_ready(VideoPluginHandle* h) {
@@ -1862,159 +1852,147 @@ bool vp_has_new_frame(VideoPluginHandle* h) {
 }
 
 void vp_set_volume(VideoPluginHandle* h, int vol) {
-    if (h && h->player) try { h->player->setVolume(vol); } catch(...) { LOGW("[mpv] vp_set_volume→setVolume 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setVolume(vol), "[mpv] vp_set_volume→setVolume 异常\n");
 }
 
 int vp_volume(VideoPluginHandle* h) {
-    return h && h->player ? h->player->volume() : 0;
+    MPV_GUARD_PLAYER_RET(h, h->player->volume(), 0);
 }
 
 void vp_seek(VideoPluginHandle* h, double seconds) {
-    if (h && h->player) try { h->player->seek(seconds); } catch(...) { LOGW("[mpv] vp_seek→seek 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->seek(seconds), "[mpv] vp_seek→seek 异常\n");
 }
 
 void vp_seek_relative(VideoPluginHandle* h, double delta) {
-    if (h && h->player) try { h->player->seekRelative(delta); } catch(...) { LOGW("[mpv] vp_seek_relative→seekRelative 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->seekRelative(delta), "[mpv] vp_seek_relative→seekRelative 异常\n");
 }
 
 void vp_set_speed(VideoPluginHandle* h, double speed) {
-    if (h && h->player) try { h->player->setSpeed(speed); } catch(...) { LOGW("[mpv] vp_set_speed→setSpeed 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setSpeed(speed), "[mpv] vp_set_speed→setSpeed 异常\n");
 }
 
 double vp_speed(VideoPluginHandle* h) {
-    if (!h || !h->player) return 1.0;
-    try { return h->player->speed(); } catch(...) { return 1.0; }
+    MPV_GUARD_PLAYER_RET(h, h->player->speed(), 1.0);
 }
 
 void vp_toggle_pause(VideoPluginHandle* h) {
-    if (h && h->player) try { h->player->togglePause(); } catch(...) { LOGW("[mpv] vp_toggle_pause→togglePause 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->togglePause(), "[mpv] vp_toggle_pause→togglePause 异常\n");
 }
 
 void vp_set_paused(VideoPluginHandle* h, bool paused) {
-    if (h && h->player) try { h->player->setPaused(paused); } catch(...) { LOGW("[mpv] vp_set_paused→setPaused 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setPaused(paused), "[mpv] vp_set_paused→setPaused 异常\n");
 }
 
 bool vp_is_paused(VideoPluginHandle* h) {
-    if (!h || !h->player) return false;
-    try { return h->player->isPaused(); } catch(...) { return false; }
+    MPV_GUARD_PLAYER_RET(h, h->player->isPaused(), false);
 }
 
 double vp_duration(VideoPluginHandle* h) {
-    if (!h || !h->player) return 0;
-    try { return h->player->duration(); } catch(...) { return 0; }
+    MPV_GUARD_PLAYER_RET(h, h->player->duration(), 0);
 }
 
 double vp_position(VideoPluginHandle* h) {
-    if (!h || !h->player) return 0;
-    try { return h->player->position(); } catch(...) { return 0; }
+    MPV_GUARD_PLAYER_RET(h, h->player->position(), 0);
 }
 
 void vp_set_loop(VideoPluginHandle* h, bool loop) {
-    if (h && h->player) try { h->player->setLoop(loop); } catch(...) { LOGW("[mpv] vp_set_loop→setLoop 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setLoop(loop), "[mpv] vp_set_loop→setLoop 异常\n");
 }
 
 bool vp_loop(VideoPluginHandle* h) {
-    return h && h->player ? h->player->loop() : false;
+    MPV_GUARD_PLAYER_RET(h, h->player->loop(), false);
 }
 
 bool vp_eof_reached(VideoPluginHandle* h) {
-    return h && h->player ? h->player->eofReached() : false;
+    MPV_GUARD_PLAYER_RET(h, h->player->eofReached(), false);
 }
 
 // ---- Track list ----
 int vp_track_count(VideoPluginHandle* h) {
-    if (!h || !h->player) return 0;
-    try { return h->player->trackCount(); } catch(...) { return 0; }
+    MPV_GUARD_PLAYER_RET(h, h->player->trackCount(), 0);
 }
 
 bool vp_track_info(VideoPluginHandle* h, int idx,
                    char* type, int type_sz, int* id,
                    char* title, int title_sz, char* lang, int lang_sz, bool* selected) {
-    if (!h || !h->player) return false;
-    try {
-        return h->player->trackInfo(idx, type, type_sz, id, title, title_sz, lang, lang_sz, selected);
-    } catch(...) { return false; }
+    MPV_GUARD_PLAYER_RET(h,
+        h->player->trackInfo(idx, type, type_sz, id, title, title_sz, lang, lang_sz, selected),
+        false);
 }
 
 void vp_set_sid(VideoPluginHandle* h, int id) {
-    if (h && h->player) try { h->player->setSid(id); } catch(...) { LOGW("[mpv] vp_set_sid→setSid 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setSid(id), "[mpv] vp_set_sid→setSid 异常\n");
 }
 int vp_get_sid(VideoPluginHandle* h) {
-    if (!h || !h->player) return 0;
-    try { return h->player->getSid(); } catch(...) { return 0; }
+    MPV_GUARD_PLAYER_RET(h, h->player->getSid(), 0);
 }
 void vp_set_aid(VideoPluginHandle* h, int id) {
-    if (h && h->player) try { h->player->setAid(id); } catch(...) { LOGW("[mpv] vp_set_aid→setAid 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setAid(id), "[mpv] vp_set_aid→setAid 异常\n");
 }
 int vp_get_aid(VideoPluginHandle* h) {
-    if (!h || !h->player) return 0;
-    try { return h->player->getAid(); } catch(...) { return 0; }
+    MPV_GUARD_PLAYER_RET(h, h->player->getAid(), 0);
 }
 
 int vp_audio_channels(VideoPluginHandle* h) {
-    if (!h || !h->player) return 2;
-    try { return h->player->getAudioChannels(); } catch(...) { return 2; }
+    MPV_GUARD_PLAYER_RET(h, h->player->getAudioChannels(), 2);
 }
 void vp_set_audio_channels(VideoPluginHandle* h, const char* mode) {
-    if (h && h->player) try { h->player->setAudioChannels(mode); } catch(...) { LOGW("[mpv] vp_set_audio_channels→setAudioChannels 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setAudioChannels(mode), "[mpv] vp_set_audio_channels→setAudioChannels 异常\n");
 }
 void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
-    if (!h || !h->player || !buf || buf_sz <= 0) { if (buf && buf_sz>0) buf[0]=0; return; }
-    try {
-        auto s = h->player->getAudioChannelMode();
-        strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
-    } catch(...) { buf[0] = 0; }
+    if (!buf || buf_sz <= 0) return;
+    buf[0] = 0;
+    MPV_GUARD_PLAYER_VOID(h, mpvCopyStr(h->player->getAudioChannelMode(), buf, buf_sz),
+                          "[mpv] vp_audio_channel_mode→getAudioChannelMode 异常\n");
 }
 
 // ---- Audio balance (stereo pan) ----
 void vp_set_audio_balance(VideoPluginHandle* h, float balance) {
-    if (h && h->player) try { h->player->setAudioBalance(balance); } catch(...) { LOGW("[mpv] vp_set_audio_balance→setAudioBalance 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setAudioBalance(balance), "[mpv] vp_set_audio_balance→setAudioBalance 异常\n");
 }
 float vp_get_audio_balance(VideoPluginHandle* h) {
-    if (!h || !h->player) return 0.0f;
-    try { return h->player->getAudioBalance(); } catch(...) { return 0.0f; }
+    MPV_GUARD_PLAYER_RET(h, h->player->getAudioBalance(), 0.0f);
 }
 
 // ---- Equalizer (multi-band) ----
 void vp_set_equalizer(VideoPluginHandle* h, const float* freqs, const float* gains, int count) {
-    if (h && h->player) try { h->player->setEqualizer(freqs, gains, count); } catch(...) { LOGW("[mpv] vp_set_equalizer→setEqualizer 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setEqualizer(freqs, gains, count), "[mpv] vp_set_equalizer→setEqualizer 异常\n");
 }
 
 // ---- VR stereo mode (video filter chain) ----
 void vp_set_stereo_mode(VideoPluginHandle* h, int mode) {
-    if (h && h->player) try { h->player->setStereoMode(mode); } catch(...) { LOGW("[mpv] vp_set_stereo_mode→setStereoMode 异常\n"); }
+    MPV_GUARD_PLAYER_VOID(h, h->player->setStereoMode(mode), "[mpv] vp_set_stereo_mode→setStereoMode 异常\n");
 }
 
 // ---- Music cover browsing ----
 
 // (异步构建轮询已移除: 封面列表构建为同步零解码操作，无异步结果)
 
+static int coverBuildImpl(const char* musicPath) {
+    // 相同路径且已有列表：直接返回（避免重复构建）
+    if (s_coverBrowser.lastPath() == musicPath && s_coverBrowser.count() > 0)
+        return s_coverBrowser.count();
+
+    // 同步构建（零解码：提取内嵌字节+魔数校验+目录扫描，典型<50ms）。
+    // 切歌同帧完成 构建→恢复选择(.fcc.json>内嵌cover>fcc.jpg)→一次性推送。
+    uint64_t t0 = nowMs();
+    int cnt = s_coverBrowser.build(musicPath);
+    uint64_t t1 = nowMs();
+    pluginLog("[封面] 同步构建完成: %d 项, 耗时 %llu ms\n",
+              cnt, (unsigned long long)(t1 - t0));
+    return cnt;
+}
+
 int vp_music_cover_build(VideoPluginHandle* h, const char* musicPath) {
     if (!musicPath) return 0;
-    try {
-        // 相同路径且已有列表：直接返回（避免重复构建）
-        if (s_coverBrowser.lastPath() == musicPath && s_coverBrowser.count() > 0)
-            return s_coverBrowser.count();
-
-        // 同步构建（零解码：提取内嵌字节+魔数校验+目录扫描，典型<50ms）。
-        // 切歌同帧完成 构建→恢复选择(.fcc.json>内嵌cover>fcc.jpg)→一次性推送。
-        uint64_t t0 = nowMs();
-        int cnt = s_coverBrowser.build(musicPath);
-        uint64_t t1 = nowMs();
-        pluginLog("[封面] 同步构建完成: %d 项, 耗时 %llu ms\n",
-                  cnt, (unsigned long long)(t1 - t0));
-        return cnt;
-    }
-    catch(...) { return 0; }
+    MPV_GUARD_RET(coverBuildImpl(musicPath), 0);
 }
 int vp_music_cover_navigate(VideoPluginHandle* h, int direction) {
-    try { return s_coverBrowser.navigate(direction); }
-    catch(...) { return 0; }
+    MPV_GUARD_RET(s_coverBrowser.navigate(direction), 0);
 }
 bool vp_music_cover_get_pixels(VideoPluginHandle* h, const uint8_t** outPx, int* outW, int* outH) {
     if (!outPx || !outW || !outH) return false;
-    try { return s_coverBrowser.getPixels(outPx, outW, outH); }
-    catch(...) { return false; }
+    MPV_GUARD_RET(s_coverBrowser.getPixels(outPx, outW, outH), false);
 }
 int vp_music_cover_index(VideoPluginHandle* h) {
     return s_coverBrowser.index();
@@ -2024,53 +2002,46 @@ int vp_music_cover_count(VideoPluginHandle* h) {
 }
 void vp_music_cover_label(VideoPluginHandle* h, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return;
-    try {
-        auto& s = s_coverBrowser.label();
-        strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
-    } catch(...) { buf[0]=0; }
+    buf[0] = 0;   // 异常路径保持空串（原 catch 语义）
+    MPV_GUARD_VOID(mpvCopyStr(s_coverBrowser.label(), buf, buf_sz),
+                   "[mpv] vp_music_cover_label→CoverBrowser.label 异常\n");
 }
 void vp_music_cover_reset(VideoPluginHandle* h) {
-    try { s_coverBrowser.reset(); }
-    catch(...) { LOGW("[mpv] vp_music_cover_reset→CoverBrowser.reset 异常\n"); }
+    MPV_GUARD_VOID(s_coverBrowser.reset(), "[mpv] vp_music_cover_reset→CoverBrowser.reset 异常\n");
+}
+static bool coverSourcePathImpl(char* buf, int buf_sz) {
+    if (!s_coverBrowser.isDirectoryFile()) return false;
+    const std::string& s = s_coverBrowser.sourcePath();
+    if (s.empty()) return false;
+    mpvCopyStr(s, buf, buf_sz);
+    return true;
 }
 bool vp_music_cover_source_path(VideoPluginHandle* h, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return false;
-    try {
-        if (!s_coverBrowser.isDirectoryFile()) return false;
-        auto& s = s_coverBrowser.sourcePath();
-        if (s.empty()) return false;
-        strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
-        return true;
-    } catch(...) { return false; }
+    MPV_GUARD_RET(coverSourcePathImpl(buf, buf_sz), false);
 }
 bool vp_music_cover_raw_data(VideoPluginHandle* h, const uint8_t** outData, int* outSize) {
     if (!outData || !outSize) return false;
-    try {
-        return s_coverBrowser.getRawData(outData, outSize);
-    } catch(...) { return false; }
+    MPV_GUARD_RET(s_coverBrowser.getRawData(outData, outSize), false);
 }
 void vp_music_cover_select(VideoPluginHandle* h, int idx) {
-    try { s_coverBrowser.select(idx); }
-    catch(...) { LOGW("[mpv] vp_music_cover_select→CoverBrowser.select 异常\n"); }
+    MPV_GUARD_VOID(s_coverBrowser.select(idx), "[mpv] vp_music_cover_select→CoverBrowser.select 异常\n");
     // 用户从封面弹出框主动选择 → 标记需要持久化
     s_userSelectedCover = true;
 }
 int vp_music_cover_item_source(VideoPluginHandle* h, int idx) {
-    try { return s_coverBrowser.itemSourceAt(idx); }
-    catch(...) { return 0; }
+    MPV_GUARD_RET(s_coverBrowser.itemSourceAt(idx), 0);
 }
 void vp_music_cover_item_label(VideoPluginHandle* h, int idx, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return;
-    try {
-        auto& s = s_coverBrowser.itemLabelAt(idx);
-        strncpy_s(buf, (size_t)buf_sz, s.c_str(), _TRUNCATE);
-    } catch(...) { buf[0]=0; }
+    buf[0] = 0;   // 异常路径保持空串（原 catch 语义）
+    MPV_GUARD_VOID(mpvCopyStr(s_coverBrowser.itemLabelAt(idx), buf, buf_sz),
+                   "[mpv] vp_music_cover_item_label→CoverBrowser.itemLabelAt 异常\n");
 }
 bool vp_music_cover_load_file(VideoPluginHandle* h, const char* path) {
     if (!path) return false;
-    bool ok;
-    try { ok = s_coverBrowser.loadExternalFile(path); }
-    catch(...) { ok = false; }
+    bool ok = false;
+    MPV_GUARD_SET(ok, s_coverBrowser.loadExternalFile(path), false);
     // 用户从封面弹出框主动加载外部图片 → 标记需要持久化
     if (ok) s_userSelectedCover = true;
     return ok;
@@ -2085,6 +2056,24 @@ bool vp_music_cover_get_none_mode(VideoPluginHandle* h) {
     return s_coverForceNone;
 }
 
+static bool coverThumbnailImpl(const char* musicPath, const char* savedLabel, int maxDim,
+                               uint8_t** outPx, int* outW, int* outH,
+                               int* outOrigW, int* outOrigH) {
+    std::string label = savedLabel ? savedLabel : "";
+    auto r = MusicCover::resolveThumbnail(musicPath, label, maxDim);
+    if (!r.ok || r.rgba.empty()) return false;
+    size_t n = r.rgba.size();
+    uint8_t* buf = (uint8_t*)malloc(n);
+    if (!buf) return false;
+    memcpy(buf, r.rgba.data(), n);
+    *outPx = buf;
+    *outW = r.w;
+    *outH = r.h;
+    if (outOrigW) *outOrigW = r.origW;
+    if (outOrigH) *outOrigH = r.origH;
+    return true;
+}
+
 bool vp_music_cover_thumbnail(const char* musicPath, const char* savedLabel, int maxDim,
                               uint8_t** outPx, int* outW, int* outH,
                               int* outOrigW, int* outOrigH) {
@@ -2093,32 +2082,13 @@ bool vp_music_cover_thumbnail(const char* musicPath, const char* savedLabel, int
     *outW = *outH = 0;
     if (outOrigW) *outOrigW = 0;
     if (outOrigH) *outOrigH = 0;
-    try {
-        std::string label = savedLabel ? savedLabel : "";
-        auto r = MusicCover::resolveThumbnail(musicPath, label, maxDim);
-        if (!r.ok || r.rgba.empty()) return false;
-        size_t n = r.rgba.size();
-        uint8_t* buf = (uint8_t*)malloc(n);
-        if (!buf) return false;
-        memcpy(buf, r.rgba.data(), n);
-        *outPx = buf;
-        *outW = r.w;
-        *outH = r.h;
-        if (outOrigW) *outOrigW = r.origW;
-        if (outOrigH) *outOrigH = r.origH;
-        return true;
-    } catch (...) {
-        return false;
-    }
+    MPV_GUARD_RET(coverThumbnailImpl(musicPath, savedLabel, maxDim, outPx, outW, outH,
+                                     outOrigW, outOrigH), false);
 }
 
 double vp_probe_duration(const char* path) {
     if (!path || !path[0]) return -1.0;
-    try {
-        return VideoPlayer::probeDuration(path);
-    } catch (...) {
-        return -1.0;
-    }
+    MPV_GUARD_RET(VideoPlayer::probeDuration(path), -1.0);
 }
 
 bool vp_video_thumbnail(const char* path, int maxDim,
@@ -2127,6 +2097,24 @@ bool vp_video_thumbnail(const char* path, int maxDim,
     pluginLog("[thumbx] vp_video_thumbnail entry path=%s maxDim=%d\n",
               path ? path : "(null)", maxDim);
     return vp_video_thumbnail_at(path, maxDim, -1.0, outPx, outW, outH, outOrigW, outOrigH);
+}
+
+static bool videoThumbImpl(const char* path, int maxDim, double seekSec,
+                           uint8_t** outPx, int* outW, int* outH,
+                           int* outOrigW, int* outOrigH) {
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0, ow = 0, oh = 0;
+    if (!VideoPlayer::extractVideoThumb(path, maxDim, rgba, w, h, ow, oh, seekSec) || rgba.empty())
+        return false;
+    uint8_t* buf = (uint8_t*)malloc(rgba.size());
+    if (!buf) return false;
+    memcpy(buf, rgba.data(), rgba.size());
+    *outPx = buf;
+    *outW = w;
+    *outH = h;
+    if (outOrigW) *outOrigW = ow;
+    if (outOrigH) *outOrigH = oh;
+    return true;
 }
 
 bool vp_video_thumbnail_at(const char* path, int maxDim, double seekSec,
@@ -2138,38 +2126,24 @@ bool vp_video_thumbnail_at(const char* path, int maxDim, double seekSec,
     if (outOrigW) *outOrigW = 0;
     if (outOrigH) *outOrigH = 0;
     if (!path || !path[0] || maxDim <= 0 || !outPx || !outW || !outH) return false;
-    try {
-        std::vector<uint8_t> rgba;
-        int w = 0, h = 0, ow = 0, oh = 0;
-        if (!VideoPlayer::extractVideoThumb(path, maxDim, rgba, w, h, ow, oh, seekSec) || rgba.empty())
-            return false;
-        uint8_t* buf = (uint8_t*)malloc(rgba.size());
-        if (!buf) return false;
-        memcpy(buf, rgba.data(), rgba.size());
-        *outPx = buf;
-        *outW = w;
-        *outH = h;
-        if (outOrigW) *outOrigW = ow;
-        if (outOrigH) *outOrigH = oh;
-        return true;
-    } catch (...) {
-        return false;
-    }
+    MPV_GUARD_RET(videoThumbImpl(path, maxDim, seekSec, outPx, outW, outH, outOrigW, outOrigH), false);
 }
 
 // ---- Music lyrics ----
+static bool lyricsBuildImpl(const char* musicPath, VideoPluginHandle* h) {
+    VideoPlayer* player = (h && h->player) ? h->player : nullptr;
+    pluginLog("[歌词] vp_music_lyrics_build: path=%s handle=%p player=%p\n",
+              musicPath, (void*)h, (void*)player);
+    s_lyrics.build(musicPath, player);
+    bool has = s_lyrics.hasLyrics();
+    pluginLog("[歌词] vp_music_lyrics_build 结果: hasLyrics=%d sources=%d\n",
+              (int)has, s_lyrics.sourceCount() - 1);
+    return has;
+}
+
 bool vp_music_lyrics_build(VideoPluginHandle* h, const char* musicPath) {
     if (!musicPath) return false;
-    try {
-        VideoPlayer* player = (h && h->player) ? h->player : nullptr;
-        pluginLog("[歌词] vp_music_lyrics_build: path=%s handle=%p player=%p\n",
-                  musicPath, (void*)h, (void*)player);
-        s_lyrics.build(musicPath, player);
-        bool has = s_lyrics.hasLyrics();
-        pluginLog("[歌词] vp_music_lyrics_build 结果: hasLyrics=%d sources=%d\n",
-                  (int)has, s_lyrics.sourceCount() - 1);
-        return has;
-    } catch(...) { return false; }
+    MPV_GUARD_RET(lyricsBuildImpl(musicPath, h), false);
 }
 bool vp_music_lyrics_has(VideoPluginHandle* h) {
     return s_lyrics.hasLyrics();
@@ -2183,18 +2157,14 @@ int vp_music_lyrics_count(VideoPluginHandle* h) {
 void vp_music_lyrics_current_line(VideoPluginHandle* h, double pos, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return;
     buf[0] = 0;
-    try {
-        std::string line = s_lyrics.currentLine(pos);
-        strncpy_s(buf, (size_t)buf_sz, line.c_str(), _TRUNCATE);
-    } catch(...) { LOGW("[mpv] vp_music_lyrics_current_line→Lyrics.currentLine 异常\n"); }
+    MPV_GUARD_VOID(mpvCopyStr(s_lyrics.currentLine(pos), buf, buf_sz),
+                   "[mpv] vp_music_lyrics_current_line→Lyrics.currentLine 异常\n");
 }
 void vp_music_lyrics_line_at_offset(VideoPluginHandle* h, double pos, int offset, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return;
     buf[0] = 0;
-    try {
-        std::string line = s_lyrics.lineAtOffset(pos, offset);
-        strncpy_s(buf, (size_t)buf_sz, line.c_str(), _TRUNCATE);
-    } catch(...) { LOGW("[mpv] vp_music_lyrics_line_at_offset→Lyrics.lineAtOffset 异常\n"); }
+    MPV_GUARD_VOID(mpvCopyStr(s_lyrics.lineAtOffset(pos, offset), buf, buf_sz),
+                   "[mpv] vp_music_lyrics_line_at_offset→Lyrics.lineAtOffset 异常\n");
 }
 
 // ---- Music lyrics multi-source ----
@@ -2204,10 +2174,8 @@ int vp_music_lyrics_source_count(VideoPluginHandle* h) {
 void vp_music_lyrics_source_label(VideoPluginHandle* h, int idx, char* buf, int buf_sz) {
     if (!buf || buf_sz <= 0) return;
     buf[0] = 0;
-    try {
-        std::string label = s_lyrics.sourceLabel(idx);
-        strncpy_s(buf, (size_t)buf_sz, label.c_str(), _TRUNCATE);
-    } catch(...) { LOGW("[mpv] vp_music_lyrics_source_label→Lyrics.sourceLabel 异常\n"); }
+    MPV_GUARD_VOID(mpvCopyStr(s_lyrics.sourceLabel(idx), buf, buf_sz),
+                   "[mpv] vp_music_lyrics_source_label→Lyrics.sourceLabel 异常\n");
 }
 int vp_music_lyrics_selected_source(VideoPluginHandle* h) {
     return s_lyrics.selectedSource();
@@ -2224,37 +2192,36 @@ bool saveLyricsEmbedded(const std::string& musicPath, const std::string& lrcText
 bool saveCoverEmbedded(const std::string& musicPath, const uint8_t* coverData, size_t coverSize);
 extern "C" {
 
+static bool lyricsSaveEmbeddedImpl(const std::string& path, const std::string& lyrics) {
+    // Record playback state for restoration after save
+    double savedPos = 0;
+    bool wasPaused = false;
+    VideoPlayer* player = (s_activeHandle && s_activeHandle->player) ? s_activeHandle->player : nullptr;
+
+    if (player) {
+        savedPos = player->position();
+        wasPaused = player->isPaused();
+        // Stop playback to release the file handle
+        player->stop();
+        // Small delay to let mpv release the file handle
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
+
+    pluginLog("[歌词] 保存内嵌歌词: %s (%zu bytes)\n", path.c_str(), lyrics.size());
+    bool ok = saveLyricsEmbedded(path, lyrics);
+
+    if (player) {
+        // Reload the file and restore position
+        pluginLog("[歌词] 重新加载文件并恢复播放位置: %.1f\n", savedPos);
+        player->loadFile(path, savedPos, wasPaused);
+    }
+
+    return ok;
+}
+
 bool vp_music_lyrics_save_embedded(const char* musicPath, const char* lrcText) {
     if (!musicPath || !lrcText) return false;
-    try {
-        std::string path(musicPath);
-        std::string lyrics(lrcText);
-
-        // Record playback state for restoration after save
-        double savedPos = 0;
-        bool wasPaused = false;
-        VideoPlayer* player = (s_activeHandle && s_activeHandle->player) ? s_activeHandle->player : nullptr;
-
-        if (player) {
-            savedPos = player->position();
-            wasPaused = player->isPaused();
-            // Stop playback to release the file handle
-            player->stop();
-            // Small delay to let mpv release the file handle
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        }
-
-        pluginLog("[歌词] 保存内嵌歌词: %s (%zu bytes)\n", path.c_str(), lyrics.size());
-        bool ok = saveLyricsEmbedded(path, lyrics);
-
-        if (player) {
-            // Reload the file and restore position
-            pluginLog("[歌词] 重新加载文件并恢复播放位置: %.1f\n", savedPos);
-            player->loadFile(path, savedPos, wasPaused);
-        }
-
-        return ok;
-    } catch(...) { return false; }
+    MPV_GUARD_RET(lyricsSaveEmbeddedImpl(std::string(musicPath), std::string(lrcText)), false);
 }
 
 // ---- Save embedded cover art into music file ----
@@ -2262,125 +2229,125 @@ bool vp_music_lyrics_save_embedded(const char* musicPath, const char* lrcText) {
 // into the music file's tag (MP3: APIC, FLAC: PICTURE).
 // Forward declarations for functions in tag_writer.cpp and host-provided helpers
 
-bool vp_music_cover_save_embedded(const char* musicPath) {
-    if (!musicPath) return false;
-    try {
-        std::string path(musicPath);
+static bool coverSaveEmbeddedImpl(const std::string& path) {
+    // 1. Get current cover raw image data (JPEG/PNG bytes)
+    const uint8_t* coverRaw = nullptr;
+    int coverSize = 0;
+    if (!s_coverBrowser.getRawData(&coverRaw, &coverSize) || !coverRaw || coverSize <= 0) {
+        pluginLog("[封面] 保存内嵌封面: 无法获取当前封面原始数据\n");
+        return false;
+    }
 
-        // 1. Get current cover raw image data (JPEG/PNG bytes)
-        const uint8_t* coverRaw = nullptr;
-        int coverSize = 0;
-        if (!s_coverBrowser.getRawData(&coverRaw, &coverSize) || !coverRaw || coverSize <= 0) {
-            pluginLog("[封面] 保存内嵌封面: 无法获取当前封面原始数据\n");
-            return false;
+    // 2. Get the current overlay key to read .fcc.json data for this cover
+    //    The overlay key is computed by syncMusicOverlayKey() in the host.
+    //    For embedded covers: musicPath#CoverLabel (e.g. "song.mp3#Cover 1")
+    //    For fcc.jpg: dir/#fcc.jpg
+    //    For directory files: the image path directly
+    //    We need the host to provide the overlay data JSON.
+    std::string coverMetaJson;
+    if (s_hostApi && s_hostApi->get_current_file_path) {
+        // Build overlay key the same way as computeMusicOverlayKey()
+        std::string overlayKey;
+        std::string coverLabel = s_coverBrowser.label();
+        std::string musicPathNorm = path;
+        for (auto& c : musicPathNorm) if (c == '\\') c = '/';
+        if (coverLabel == "fcc.jpg") {
+            size_t pos = musicPathNorm.find_last_of('/');
+            std::string dir = (pos != std::string::npos) ? musicPathNorm.substr(0, pos) : "";
+            if (!dir.empty())
+                overlayKey = dir + "/#fcc.jpg";
+            else
+                overlayKey = "#fcc.jpg";
+        } else {
+            // Check if it's a directory file
+            if (s_coverBrowser.isDirectoryFile()) {
+                overlayKey = s_coverBrowser.sourcePath();
+            } else {
+                overlayKey = musicPathNorm + "#" + coverLabel;
+            }
         }
 
-        // 2. Get the current overlay key to read .fcc.json data for this cover
-        //    The overlay key is computed by syncMusicOverlayKey() in the host.
-        //    For embedded covers: musicPath#CoverLabel (e.g. "song.mp3#Cover 1")
-        //    For fcc.jpg: dir/#fcc.jpg
-        //    For directory files: the image path directly
-        //    We need the host to provide the overlay data JSON.
-        std::string coverMetaJson;
-        if (s_hostApi && s_hostApi->get_current_file_path) {
-            // Build overlay key the same way as computeMusicOverlayKey()
-            std::string overlayKey;
-            std::string coverLabel = s_coverBrowser.label();
-            std::string musicPathNorm = path;
-            for (auto& c : musicPathNorm) if (c == '\\') c = '/';
-            if (coverLabel == "fcc.jpg") {
-                size_t pos = musicPathNorm.find_last_of('/');
-                std::string dir = (pos != std::string::npos) ? musicPathNorm.substr(0, pos) : "";
-                if (!dir.empty())
-                    overlayKey = dir + "/#fcc.jpg";
-                else
-                    overlayKey = "#fcc.jpg";
-            } else {
-                // Check if it's a directory file
-                if (s_coverBrowser.isDirectoryFile()) {
-                    overlayKey = s_coverBrowser.sourcePath();
-                } else {
-                    overlayKey = musicPathNorm + "#" + coverLabel;
-                }
-            }
+        // Read overlay data for this key from .fcc_cache split file
+        if (!overlayKey.empty()) {
+            // Extract dir and filename from overlayKey
+            std::string dir;
+            size_t slashPos = overlayKey.find_last_of('/');
+            std::string fname = (slashPos != std::string::npos) ? overlayKey.substr(slashPos + 1) : overlayKey;
+            dir = (slashPos != std::string::npos) ? overlayKey.substr(0, slashPos) : "";
 
-            // Read overlay data for this key from .fcc_cache split file
-            if (!overlayKey.empty()) {
-                // Extract dir and filename from overlayKey
-                std::string dir;
-                size_t slashPos = overlayKey.find_last_of('/');
-                std::string fname = (slashPos != std::string::npos) ? overlayKey.substr(slashPos + 1) : overlayKey;
-                dir = (slashPos != std::string::npos) ? overlayKey.substr(0, slashPos) : "";
+            std::string cachePath = dir.empty()
+                ? (".fcc_cache/" + fname + ".fcc.json")
+                : (dir + "/.fcc_cache/" + fname + ".fcc.json");
 
-                std::string cachePath = dir.empty()
-                    ? (".fcc_cache/" + fname + ".fcc.json")
-                    : (dir + "/.fcc_cache/" + fname + ".fcc.json");
-
-                // Read split file (entire file IS the image JSON object)
+            // Read split file (entire file IS the image JSON object)
 #ifdef _WIN32
-                {
-                    int wlen = MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, nullptr, 0);
-                    if (wlen > 1) {
-                        std::wstring wpath(wlen - 1, 0);
-                        MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, wpath.data(), wlen);
-                        std::ifstream jf(wpath);
-                        if (jf) {
-                            coverMetaJson.assign((std::istreambuf_iterator<char>(jf)),
-                                                 std::istreambuf_iterator<char>());
-                        }
-                    }
-                }
-#else
-                {
-                    std::ifstream jf(cachePath);
+            {
+                int wlen = MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, nullptr, 0);
+                if (wlen > 1) {
+                    std::wstring wpath(wlen - 1, 0);
+                    MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, wpath.data(), wlen);
+                    std::ifstream jf(wpath);
                     if (jf) {
                         coverMetaJson.assign((std::istreambuf_iterator<char>(jf)),
                                              std::istreambuf_iterator<char>());
                     }
                 }
+            }
+#else
+            {
+                std::ifstream jf(cachePath);
+                if (jf) {
+                    coverMetaJson.assign((std::istreambuf_iterator<char>(jf)),
+                                         std::istreambuf_iterator<char>());
+                }
+            }
 #endif
-            }
         }
+    }
 
-        // 3. Inject metadata into cover image bytes
-        std::vector<uint8_t> finalCoverData;
-        if (!coverMetaJson.empty() && coverMetaJson != "{}") {
-            auto injected = image_meta::writeMetaToMemory(coverRaw, (size_t)coverSize, coverMetaJson);
-            if (!injected.empty()) {
-                finalCoverData = std::move(injected);
-                pluginLog("[封面] 注入元数据成功: %zu → %zu bytes\n",
-                          (size_t)coverSize, finalCoverData.size());
-            } else {
-                pluginLog("[封面] 元数据注入失败，使用原始图片\n");
-                finalCoverData.assign(coverRaw, coverRaw + coverSize);
-            }
+    // 3. Inject metadata into cover image bytes
+    std::vector<uint8_t> finalCoverData;
+    if (!coverMetaJson.empty() && coverMetaJson != "{}") {
+        auto injected = image_meta::writeMetaToMemory(coverRaw, (size_t)coverSize, coverMetaJson);
+        if (!injected.empty()) {
+            finalCoverData = std::move(injected);
+            pluginLog("[封面] 注入元数据成功: %zu → %zu bytes\n",
+                      (size_t)coverSize, finalCoverData.size());
         } else {
-            pluginLog("[封面] 无拆分文件数据，使用原始图片\n");
+            pluginLog("[封面] 元数据注入失败，使用原始图片\n");
             finalCoverData.assign(coverRaw, coverRaw + coverSize);
         }
+    } else {
+        pluginLog("[封面] 无拆分文件数据，使用原始图片\n");
+        finalCoverData.assign(coverRaw, coverRaw + coverSize);
+    }
 
-        // 4. Record playback state for restoration after save
-        double savedPos = 0;
-        bool wasPaused = false;
-        VideoPlayer* player = (s_activeHandle && s_activeHandle->player) ? s_activeHandle->player : nullptr;
+    // 4. Record playback state for restoration after save
+    double savedPos = 0;
+    bool wasPaused = false;
+    VideoPlayer* player = (s_activeHandle && s_activeHandle->player) ? s_activeHandle->player : nullptr;
 
-        if (player) {
-            savedPos = player->position();
-            wasPaused = player->isPaused();
-            player->stop();
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        }
+    if (player) {
+        savedPos = player->position();
+        wasPaused = player->isPaused();
+        player->stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
 
-        pluginLog("[封面] 保存内嵌封面: %s (%zu bytes cover)\n", path.c_str(), finalCoverData.size());
-        bool ok = saveCoverEmbedded(path, finalCoverData.data(), finalCoverData.size());
+    pluginLog("[封面] 保存内嵌封面: %s (%zu bytes cover)\n", path.c_str(), finalCoverData.size());
+    bool ok = saveCoverEmbedded(path, finalCoverData.data(), finalCoverData.size());
 
-        if (player) {
-            pluginLog("[封面] 重新加载文件并恢复播放位置: %.1f\n", savedPos);
-            player->loadFile(path, savedPos, wasPaused);
-        }
+    if (player) {
+        pluginLog("[封面] 重新加载文件并恢复播放位置: %.1f\n", savedPos);
+        player->loadFile(path, savedPos, wasPaused);
+    }
 
-        return ok;
-    } catch(...) { return false; }
+    return ok;
+}
+
+bool vp_music_cover_save_embedded(const char* musicPath) {
+    if (!musicPath) return false;
+    MPV_GUARD_RET(coverSaveEmbeddedImpl(std::string(musicPath)), false);
 }
 
 } // extern "C"

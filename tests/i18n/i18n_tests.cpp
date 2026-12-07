@@ -1,6 +1,6 @@
 // ============================================================================
 // tests/i18n — i18n 运行期语种注册单元测试 (#2400)
-// 模式同 tests/compat: 独立 main, 不引 gtest, 不接 CMake 主目标。
+// 模式同 tests/compat: 独立 main, 不引 gtest; #3107 起接入 CMake fcc_i18n_tests。
 // stub log/fpk 符号, 只链 src/i18n.cpp; 工作产物全部位于 build_pay_tests\
 // i18n_work\; 不触碰任何真实配置/用户数据。
 //
