@@ -1991,7 +1991,7 @@ unsigned countProcessThreads() {
 
 void sampleProcessPerf(double now) {
   // (#2345) 分段计时慢哨兵 — 本函数含PDH首开/全系统线程快照两个百ms级慢调用,
-  // 出图路径(evictTextures→perf快照)曾因此白付600ms; >50ms才打印。
+  // 出图路径(evictTexturesLocked→perf快照)曾因此白付600ms; >50ms才打印。
   const auto tS0 = std::chrono::steady_clock::now();
   auto spMs = [](std::chrono::steady_clock::time_point a) {
     return std::chrono::duration<double, std::milli>(

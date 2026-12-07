@@ -33,7 +33,7 @@ extern std::mutex g_pixelMutex;
 extern std::set<std::string> g_decoding;
 extern std::mutex g_decodingMutex;
 
-/// 纹理缓存（源路径 → 已上传纹理条目）
+/// 纹理缓存（源路径 → 已上传纹理条目）— 访问必须持 g_textureMutex
 extern std::unordered_map<std::string, TexCacheEntry> g_textureCache;
 extern std::mutex g_textureMutex;
 
@@ -61,8 +61,9 @@ size_t getAvailableImageBudget();
 /// origW/origH<=0 时原样返回 maxDim（无法估算）。
 int clampMaxDimByBudget(int origW, int origH, int maxDim, size_t budgetBytes);
 
-/// 动态 LRU 驱逐：驱逐直到进程内存保持在预算内
-void evictTextures(const std::string& protectCurrent, const std::string& protectPrev);
+/// 动态 LRU 驱逐：驱逐直到进程内存保持在预算内。
+/// 并发契约：调用方必须已持 g_textureMutex（本函数不自行加锁，内部断言核验）。
+void evictTexturesLocked(const std::string& protectCurrent, const std::string& protectPrev);
 
 /// 驱逐未上传的像素缓存（预加载积压的主因）。
 /// 上限基于实际系统空闲内存（getMemoryBudget()），不再硬编码。
@@ -70,6 +71,7 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
 
 /// 使指定路径的纹理和像素缓存失效（销毁GPU纹理+删除缓存条目）
 /// 用于编辑器退出后强制重新加载图片（应用最新调色参数）
+/// 自行持 g_textureMutex / g_pixelMutex / g_texMutex3D（调用方无需持锁）
 void invalidateTexture(const std::string& path);
 
 /// (#2825) 纹理句柄是否仍在缓存中存活（未被 invalidateTexture/驱逐销毁）。
