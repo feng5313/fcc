@@ -28,6 +28,10 @@ struct FrameQ {
     ID3D11Query* ts[kMaxSlots] = {};
     ID3D11Query* dis = nullptr;
     int n = 0;                     // 已用 slot 数 (含首点)
+    unsigned slotMask = 0;         // #3119: 本帧实际发出End()的slot位图 —
+                                   // 非粒子帧跳过的mark(query对象跨帧复用)在
+                                   // 回读时GetData返回陈旧时间戳 → 段均值跨帧
+                                   // 混叠污染(prnd/part假值) → 只读本帧发出位
     bool issued = false;
 };
 
@@ -80,17 +84,61 @@ void readbackFrame(FrameQ& f) {
     UINT64 t0 = 0;
     if (!f.ts[0] || s_ctx->GetData(f.ts[0], &t0, sizeof(UINT64), 0) != S_OK)
         return;
-    for (int i = 1; i < f.n; i++) {
-        UINT64 t = 0;
-        if (!f.ts[i] ||
-            s_ctx->GetData(f.ts[i], &t, sizeof(UINT64), 0) != S_OK)
-            continue;
-        // (#2316) 有符号差: 乱序mark时uint64相减下溢→巨值, 原dt<0防御失效
-        double dt = (double)(__int64)(t - t0);
-        if (dt < 0) dt = 0;
-        s_sumMs[i] += dt / (double)dj.Frequency * 1000.0;
+    // (#3119诊断) FCC_PROFDBG=1: 逐帧原始段打印(非3s均值; 值=相邻mark差,
+    // 未执行mark跳过) — 定位prnd/part段混入的非命令GPU时间(空闲/争用)。
+    // 仅测量帧打印(1/4采样); env关闭=零影响。
+    {
+        static bool s_pfInit = false;
+        static bool s_pfOn = false;
+        if (!s_pfInit) {
+            s_pfInit = true;
+            const char* e = getenv("FCC_PROFDBG");
+            s_pfOn = (e && e[0] == '1');
+        }
+        if (s_pfOn) {
+            std::string o = "[gprofF] n=";
+            char b[64];
+            snprintf(b, sizeof(b), "%d ", f.n);
+            o += b;
+            double prev = 0.0;
+            for (int i = 1; i < f.n; i++) {
+                if (!(f.slotMask & (1u << i))) continue;   // #3119: 非本帧slot
+                UINT64 t = 0;
+                if (!f.ts[i] ||
+                    s_ctx->GetData(f.ts[i], &t, sizeof(UINT64), 0) != S_OK)
+                    continue;
+                double ms = (double)(__int64)(t - t0) /
+                            (double)dj.Frequency * 1000.0;
+                snprintf(b, sizeof(b), "%s=%+.3f ", s_labels[i].c_str(),
+                         ms - prev);
+                o += b;
+                prev = ms;
+            }
+            dbgPrint("%s\n", o.c_str());
+        }
     }
-    s_winN++;
+    // #3119: 整帧原子回读 — dis已S_OK后个别ts仍可能S_FALSE(驱动分批report),
+    // 部分累计会使段差分跨slot污染(prnd/part此消彼长漂移) → 先全读暂存,
+    // 任一"本帧已发出slot"失败则整帧丢弃(winN不含, 样本数略降换零偏差)
+    UINT64 tsAll[kMaxSlots] = {};
+    bool frameOk = true;
+    for (int i = 1; i < f.n; i++) {
+        if (!(f.slotMask & (1u << i))) continue;   // #3119: 只读本帧发出slot
+        if (!f.ts[i] ||
+            s_ctx->GetData(f.ts[i], &tsAll[i], sizeof(UINT64), 0) != S_OK) {
+            frameOk = false;
+            break;
+        }
+    }
+    if (frameOk) {
+        for (int i = 1; i < f.n; i++) {
+            if (!(f.slotMask & (1u << i))) continue;
+            double dt = (double)(__int64)(tsAll[i] - t0);
+            if (dt < 0) dt = 0;
+            s_sumMs[i] += dt / (double)dj.Frequency * 1000.0;
+        }
+        s_winN++;
+    }
 
     double now = wallNow();
     if (s_winT < 0) s_winT = now;
@@ -169,6 +217,7 @@ void frameBegin(ID3D11DeviceContext* ctx) {
     if ((s_profFrame++ & 3u) != 0u) {
         for (int i = 0; i < kRingN; i++) readbackFrame(s_ring[i]);
         s_ring[s_cur].n = 0;   // 本帧不测量, mark/frameEnd 全早退
+        s_ring[s_cur].slotMask = 0;
         return;
     }
     s_ctx = ctx;
@@ -178,6 +227,7 @@ void frameBegin(ID3D11DeviceContext* ctx) {
     FrameQ& f = s_ring[s_cur];
     if (f.issued) { f.n = 0; return; }   // 槽在途: 本帧跳过测量
     f.n = 0;
+    f.slotMask = 0;
     if (!f.dis) f.dis = makeQuery(D3D11_QUERY_TIMESTAMP_DISJOINT);
     if (!f.ts[0]) f.ts[0] = makeQuery(D3D11_QUERY_TIMESTAMP);
     if (!f.dis || !f.ts[0]) return;
@@ -195,6 +245,7 @@ void mark(const char* label) {
     if (!f.ts[li]) f.ts[li] = makeQuery(D3D11_QUERY_TIMESTAMP);
     if (!f.ts[li]) return;
     s_ctx->End(f.ts[li]);
+    f.slotMask |= (1u << li);             // #3119: 记录本帧实际发出位
     f.n = li + 1;
 }
 

@@ -83,10 +83,51 @@ float meshDepthKey(uint ai) {
     return -p.z - (cloudSink ? 1e6 : 0.0);
 }
 
+// (#3119) 单组链内全排序: uStage=-1(仅host保证uCount<=256且单组dispatch时使用)。
+// bitonic (k,j)网络在组内shared memory推进(GroupMemoryBarrier同步), 比较
+// 交换序列与逐pass dispatch版逐元素相同(键=particles[]只读函数,网络序一致)
+// → meshIdx[]输出位相同(构造性无损); 1次dispatch替代log2(padded)*(log2+1)/2次。
+groupshared uint gsIdx[256];
+groupshared float gsQ[256];
+
 [numthreads(256,1,1)]
 void CSMain(uint3 DTid : SV_DispatchThreadID)
 {
     uint i = DTid.x;
+    if (uStage < 0) {
+        // 全排序模式: 装载[0,uCount) + 键量化一次(键为粒子id纯函数, 帧内不变)
+        uint n = uint(uCount);
+        if (i < n) {
+            uint a = meshIdx[i];
+            gsIdx[i] = a;
+            float ka = (a == 0xffffffffu) ? 1e30 : meshDepthKey(a);
+            gsQ[i] = floor(ka / 16.0);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        // 与逐pass版相同的(k,j)网络序; 过界线程仍参与屏障(屏障须全组一致)
+        for (uint k = 2; k <= n; k <<= 1) {
+            for (uint j = k >> 1; j > 0; j >>= 1) {
+                if (i < n) {
+                    uint l = i ^ j;
+                    if (l > i) {
+                        bool ascending = (i & k) == 0u;
+                        uint ai = gsIdx[i];
+                        uint al = gsIdx[l];
+                        float qa = gsQ[i];
+                        float ql = gsQ[l];
+                        bool bFirst = (qa != ql) ? (ql < qa) : (al < ai);
+                        if (bFirst == ascending) {
+                            gsIdx[i] = al; gsIdx[l] = ai;
+                            gsQ[i] = ql;   gsQ[l] = qa;
+                        }
+                    }
+                }
+                GroupMemoryBarrierWithGroupSync();
+            }
+        }
+        if (i < n) meshIdx[i] = gsIdx[i];
+        return;
+    }
     if (i >= uint(uCount)) return;
     uint k = uint(uStage);
     uint j = uint(uPass);

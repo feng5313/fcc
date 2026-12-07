@@ -33,6 +33,8 @@
 #include "mouse_sampler.h"       // 统一鼠标源(固定频率平滑,帧率无关)
 #include "env.h"                 // Env::instance() (#2503 sweepDebug Lua/HTTP桥)
 #include "gpu_profiler.h"        // gpuprof::mark (#2527 粒子update/render分段计时)
+#include "dx11_context.h"        // g_dx11 (#3119 GPU段真值探针)
+#include <cstdlib>               // getenv (#3119)
 #include "crt_safe.h"            // fcc::envGet (FCC_DBG_SKIP诊断, #3086收口)
 
 // 翻转显示下内容层鼠标镜像 — 粒子env/发射位置图标的交互位置
@@ -2568,6 +2570,130 @@ void ParticleUI::emitIconRotateBy(float dx, float dy, bool fine) {
   }
 }
 
+// ============================================================================
+// (#3119) GPU段真值探针 — update()/render()段GPU耗时独立测量。
+// 现有体系不可信根因: gpuprof ring(槽query跨帧复用, 非粒子帧未重发End()
+// →GetData返回16帧前陈旧时间戳, 3s窗段均值被混叠污染)与GPU_DBG ring
+// (collected后无重置的僵尸entry, 值冻结/陈旧)。本探针铁律:
+//   每次测量新建 query 对(独立DISJOINT+ts对), 读后即弃(Release),
+//   杜绝任何陈旧复用路径; 16粒子帧轮换异步回读(≈0.3s, GPU积压安全余量);
+//   2s窗口 dbgPrint [segGPU] avg/max/min/n。env FCC_UPDGPU=1, 关闭=零影响。
+// ============================================================================
+namespace {
+constexpr int kSegProbeN = 16;
+// (#3119) 段GPU统计(每段独立实例, 修复probe成员函数static共享污染bug)
+struct SegStats {
+    double sum = 0, mx = 0, mn = 1e9, winT = 0;
+    int n = 0;
+    bool started = false;
+    void accum(double ms, const char* name) {
+        sum += ms;
+        if (ms > mx) mx = ms;
+        if (ms < mn) mn = ms;
+        n++;
+        if (!started) {
+            started = true;
+            winT = platformGetTime();
+        }
+        double now = platformGetTime();
+        if (now - winT >= 2.0) {
+            dbgPrint("[segGPU] %s avg=%.3f max=%.3f min=%.3f n=%d\n",
+                     name, sum / n, mx, mn, n);
+            sum = 0;
+            mx = 0;
+            mn = 1e9;
+            n = 0;
+            winT = now;
+        }
+    }
+};
+struct GpuSegProbe {
+    ID3D11Query* dj = nullptr;   // 独立DISJOINT(取频率+一致性)
+    ID3D11Query* t0 = nullptr;   // 段组首(队列深度qd基准: t0→tb)
+    ID3D11Query* tb = nullptr;   // 段首timestamp
+    ID3D11Query* te = nullptr;   // 段尾timestamp
+    bool issued = false;
+    void release() {
+        if (dj) dj->Release();
+        if (t0) t0->Release();
+        if (tb) tb->Release();
+        if (te) te->Release();
+        dj = t0 = tb = te = nullptr;
+        issued = false;
+    }
+    ~GpuSegProbe() { release(); }
+    void begin(bool withT0 = false) {
+        release();   // 覆盖未收割旧探针(积压时数据作废)
+        if (!g_dx11.device || !g_dx11.context) return;
+        D3D11_QUERY_DESC ts = {};
+        ts.Query = D3D11_QUERY_TIMESTAMP;
+        D3D11_QUERY_DESC dd = {};
+        dd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        if (FAILED(g_dx11.device->CreateQuery(&dd, &dj)) ||
+            FAILED(g_dx11.device->CreateQuery(&ts, &tb)) ||
+            FAILED(g_dx11.device->CreateQuery(&ts, &te)) ||
+            (withT0 && FAILED(g_dx11.device->CreateQuery(&ts, &t0)))) {
+            release();
+            return;
+        }
+        g_dx11.context->Begin(dj);
+        if (t0) g_dx11.context->End(t0);
+        g_dx11.context->End(tb);
+    }
+    void end() {
+        if (!dj || !te) return;
+        g_dx11.context->End(te);
+        g_dx11.context->End(dj);
+        issued = true;
+    }
+    // 就绪则收割(段ms+队列深度qdMs)并释放query; 未就绪保留原query下帧再试
+    bool poll(SegStats& st, const char* name, double* qdMs = nullptr,
+              double* msOut = nullptr) {
+        if (!issued || !dj || !tb || !te || !g_dx11.context) return false;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d = {};
+        if (g_dx11.context->GetData(dj, &d, sizeof d, 0) != S_OK) return false;
+        issued = false;
+        UINT64 b = 0, t = 0, z = 0;
+        bool ok = !d.Disjoint && d.Frequency &&
+                  g_dx11.context->GetData(tb, &b, sizeof b, 0) == S_OK &&
+                  g_dx11.context->GetData(te, &t, sizeof t, 0) == S_OK && t >= b;
+        if (ok) {
+            double ms =
+                (double)(__int64)(t - b) * 1000.0 / (double)d.Frequency;
+            st.accum(ms, name);
+            if (msOut) *msOut = ms;
+            if (qdMs) {
+                if (t0 &&
+                    g_dx11.context->GetData(t0, &z, sizeof z, 0) == S_OK &&
+                    b >= z)
+                    *qdMs =
+                        (double)(__int64)(b - z) * 1000.0 / (double)d.Frequency;
+                else
+                    *qdMs = -1.0;
+            }
+        }
+        release();
+        return true;
+    }
+};
+const bool g_segProbeOn = [] {
+    const char* e = getenv("FCC_UPDGPU");
+    return e && e[0] == '1';
+}();
+// (#3119) 逐帧raw打印(FCC_UPDGPUF=1): upd段GPU ms + 队列深度qd + CPU墙钟
+// — 定位0.2ms~7.7ms方差机制(队列积压 vs GPU降频 vs 串行dispatch开销)
+const bool g_segProbeF = [] {
+    const char* e = getenv("FCC_UPDGPUF");
+    return e && e[0] == '1';
+}();
+GpuSegProbe g_segUpd[kSegProbeN];
+GpuSegProbe g_segRnd[kSegProbeN];
+int g_segUpdWr = 0;
+int g_segRndWr = 0;
+SegStats g_statUpd;
+SegStats g_statRnd;
+}  // namespace
+
 void ParticleUI::updateAndRender(float dt) {
   // 延迟GPU操作: 在GL context内执行killAllParticles
   // (即使当前slot未激活也要执行)
@@ -2897,7 +3023,20 @@ void ParticleUI::updateAndRender(float dt) {
   // 调度本帧发射数(出生采样/水域rejection全cs_emit单源);
   // 禁止CPU侧复刻直写SSBO路径(双源不同步会出生在mask外)
   gpuprof::mark("pupd");   // #2527 细分: update段(emit/physics/compact/sort CS)
+  if (g_segProbeOn) {      // #3119: update段GPU真值探针
+    double msU = -1, qdU = -1;
+    if (g_segUpd[(g_segUpdWr + 1) % kSegProbeN].poll(g_statUpd, "upd", &qdU,
+                                                     &msU) &&
+        g_segProbeF)
+      dbgPrint("[segGPUF] upd=%.3f qd=%.3f\n", msU, qdU);
+    g_segRnd[(g_segRndWr + 1) % kSegProbeN].poll(g_statRnd, "rnd");
+    g_segUpd[g_segUpdWr].begin(true);   // t0=本函数入口(队列深度基准)
+  }
   g_particleSystem->update(dt);
+  if (g_segProbeOn) {
+    g_segUpd[g_segUpdWr].end();
+    g_segUpdWr = (g_segUpdWr + 1) % kSegProbeN;
+  }
   double tUpd1 = platformGetTime();
 
   // #2503 扫掠轨迹可视化捕获(主系统) — 逆映射参数与env映射块同式重算
@@ -2933,8 +3072,15 @@ void ParticleUI::updateAndRender(float dt) {
       if (!(s_3082DbgSkipR & 32)) {
           if (g_particleTextures &&
               (s_partRenderWarmed || dx11FrameElapsedMs() <= 22.0)) {
+              if (g_segProbeOn) g_segRnd[g_segRndWr].begin();   // #3119
               g_particleSystem->render(g_particleTextures->getTextureHandle());
               s_partRenderWarmed = true;
+              if (g_segProbeOn) {
+                  g_segRnd[g_segRndWr].end();
+                  g_segRndWr = (g_segRndWr + 1) % kSegProbeN;
+              }
+          } else if (g_segProbeOn) {
+              g_segRnd[g_segRndWr].release();   // 本帧render顺延, 弃用探针
           }
       }
   }
