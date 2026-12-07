@@ -4885,15 +4885,15 @@ void PluginHost::physicsPostUpdate(double curTime, float dt) {
 }
 
 // ---- v6: Command dispatch ----
-bool PluginHost::tryCommand(int argc, char** argv) {
-    if (argc < 2 || argv[1][0] == '-') return false;
+int PluginHost::tryCommand(int argc, char** argv) {
+    if (argc < 2 || argv[1][0] == '-') return -1;
 
     std::string subcmd = argv[1];
     // A subcommand has no path separators and no dot (not a filename)
     if (subcmd.find('/') != std::string::npos ||
         subcmd.find('\\') != std::string::npos ||
         subcmd.find('.') != std::string::npos)
-        return false;
+        return -1;  // 像文件名而非子命令: 走正常启动流程
 
     // Synchronous plugin scan for command mode (no async thread, no window)
     setCommandLine(argc, argv);
@@ -4920,7 +4920,7 @@ bool PluginHost::tryCommand(int argc, char** argv) {
                 p.api->shutdown();
         }
         m_plugins.clear();
-        return true;
+        return r;  // 已处理: 透传插件命令退出码(#3110)
     }
 
     // Not handled — clean up and fall through to normal launch
@@ -4929,7 +4929,7 @@ bool PluginHost::tryCommand(int argc, char** argv) {
             p.api->shutdown();
     }
     m_plugins.clear();
-    return false;
+    return -1;  // 未处理: 走正常启动流程
 }
 
 int PluginHost::dispatchCommand(int argc, char** argv) {

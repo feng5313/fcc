@@ -5512,6 +5512,18 @@ static int pluginCommand(int argc, char** argv) {
             }
         }
         if (got) {
+            // CLI 命令模式回显: 任务 print/返回值捕获缓冲写 stdout(UTF-8 字节,
+            // 与 cliPrint 管道约定一致; fcc_cli 代理解码显示, 重定向文件得原文)
+            if (!result.output.empty()) {
+                HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                if (hOut && hOut != INVALID_HANDLE_VALUE) {
+                    DWORD wr = 0;
+                    WriteFile(hOut, result.output.c_str(), (DWORD)result.output.size(), &wr, nullptr);
+                } else {
+                    fputs(result.output.c_str(), stdout);
+                    fflush(stdout);
+                }
+            }
             if (!result.ok && !result.error.empty())
                 fprintf(stderr, "[fcc lua] Error: %s\n", result.error.c_str());
             return result.ok ? 0 : 1;

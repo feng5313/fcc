@@ -1723,3 +1723,22 @@ if(NOT EXISTS "${FCC_VERSION_BUMP_TRIGGER}")
     file(TOUCH "${FCC_VERSION_BUMP_TRIGGER}")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCC_VERSION_BUMP_TRIGGER}")
+
+# ============================================================================
+# #3110 优化5: i18n 键完整性审计纳入 CTest（防再漂移）
+# ----------------------------------------------------------------------------
+# 独立检查脚本 scripts/i18n_audit.py（无需编译产物，纯资源校验）；插件子命令版
+# = fcc lua scripts/i18n_audit.lua（走 PluginHost::tryCommand，不碰 main_dx11.cpp
+# argparse 热区）。ctest -R i18n_audit 即守门；CI 见 .github/workflows/ci.yml。
+# ============================================================================
+enable_testing()
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME i18n_audit
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/scripts/i18n_audit.py"
+                --root "${CMAKE_CURRENT_SOURCE_DIR}" --limit 0)
+    set_tests_properties(i18n_audit PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endif()
+

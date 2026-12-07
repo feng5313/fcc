@@ -377,9 +377,9 @@ public:
 
     // ---- v6: Command dispatch ----
     // Check if argv[1] is a plugin subcommand (e.g. "lua", "mpv").
-    // If so, load plugins, dispatch command, unload, return true (caller should exit).
-    // If not a subcommand or no plugin handled it, return false (normal launch).
-    bool tryCommand(int argc, char** argv);
+    // 返回插件命令退出码(>=0=已处理, 调用方应以其退出; #3110: 原恒返回true丢失
+    // 插件侧错误码, CI/脚本无法判定失败), -1=非子命令/无人处理(正常启动流程)。
+    int tryCommand(int argc, char** argv);
     // Direct dispatch to plugins (low-level, for advanced use)
     int dispatchCommand(int argc, char** argv);
 
