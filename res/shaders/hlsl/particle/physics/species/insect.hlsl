@@ -169,8 +169,8 @@
             float orbEnc16 = fishSteerOrbit;
             // 期望速度倍率: 吸引环绕0.8×(E2E实测校准——巡航满速在小轨道上
             // 角速度过激甩出轨道, 温和速度+半径下限50px→ω≈5rad/s自然绕飞);
-            // 逃离惊飞1.5×(快于巡航, 鸟同构)
-            float spdMul16 = (orbEnc16 > 2.0) ? 0.8 : 1.5;
+            // 逃离惊飞3.0×(快于巡航, 鸟同构; #15665逃离速度加倍1.5→3.0)
+            float spdMul16 = (orbEnc16 > 2.0) ? 0.8 : 3.0;
             velDes = lerp(velDes, sdir16 * maxSpeed * spdMul16, fishSteerW * 0.85);
             alignK = alignK * (1.0 + 5.0 * fishSteerW);
         }
@@ -241,9 +241,11 @@
         //   (scatter峰值0.5 → clamp(uMouse.w*2)=1 → maxSpeed×2), 随冲量衰减平滑回落
         {
             float scatterBoost = clamp(uMouse.w * 2.0, 0.0, 1.0);
-            // steer行为期放宽最高+0.6 (#10887鸟同构): 惊逃/快环绕快于巡航 —
-            // 原硬钳制把鼠标行为力中和=反应迟钝根源
-            float steerBoost = clamp(fishSteerW, 0.0, 1.0) * 0.6;
+            // steer行为期放宽(#10887鸟同构): 上限须≥steer期望速度(spdMul×0.85),
+            // 否则硬钳制把鼠标行为力中和=反应迟钝根源。
+            // 吸引环绕(orbit>2)期望0.8×沿用+0.6; 驱离逃离3.0×需+2.0(#15665加倍)
+            float steerCap = (fishSteerOrbit > 2.0) ? 0.6 : 2.0;
+            float steerBoost = clamp(fishSteerW, 0.0, 1.0) * steerCap;
             float maxSpeedEff = maxSpeed * (1.0 + scatterBoost + steerBoost);
             float spd3D = length(vel);
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
