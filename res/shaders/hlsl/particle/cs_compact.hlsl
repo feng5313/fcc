@@ -32,7 +32,8 @@ cbuffer CompactParams : register(b1)
 //     uint32_t behaviorAlias[64];                       // 256B (4个/reg)
 //     float cullRect[4]; int cullOn; int pad2[3];       // 32B (#2527)
 // };
-struct Particle { float4 posSize; float4 velLife; float4 rotation; float4 angVel; float4 typeColor; float4 extra; float4 extra2; float4 extra3; }; // extra2/extra3=扩展自定义状态槽(96B→128B)
+// 粒子核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 RWStructuredBuffer<Particle> particles : register(u0);
 RWStructuredBuffer<uint> meshIdx : register(u1);   // MeshDrawIndices(GL binding=6)
 RWStructuredBuffer<uint> bbIdx : register(u3);     // BbDrawIndices(GL binding=8)

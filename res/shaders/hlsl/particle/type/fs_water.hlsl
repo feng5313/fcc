@@ -15,12 +15,13 @@
    float atten=exp(-(float)k*0.5)*exp(-te*0.4)*lifeGate;
    float softW=(1.85+1.25*vb)/max(rainScale,0.2);
    float dR=rad-ringR;
-   float w=exp(-pow(dR*softW, 2.0));
-   float rippleN=0.5+0.5*perlin3D(float3(p.xy*3.2+(float)k*1.7, vSeed*0.01+te*1.8));
-   w*=lerp(0.85, 1.1, rippleN);
-   aAcc+=w*atten;
-   // 脊线更尖: softW*2.8 → 高光带宽远小于水体环 (形状参数勿改, 只靠 STEPS/网格提分辨率)
-   crest+=exp(-pow(dR*(softW*2.8), 2.0))*atten*(0.7+0.3*rippleN);
+    float dRW=dR*softW, dRC=dR*(softW*2.8);   // #3113 pow(x,2)→x*x (dR可负, 消pow负底数NaN隐患)
+    float w=exp(-dRW*dRW);
+    float rippleN=0.5+0.5*perlin3D(float3(p.xy*3.2+(float)k*1.7, vSeed*0.01+te*1.8));
+    w*=lerp(0.85, 1.1, rippleN);
+    aAcc+=w*atten;
+    // 脊线更尖: softW*2.8 → 高光带宽远小于水体环 (形状参数勿改, 只靠 STEPS/网格提分辨率)
+    crest+=exp(-dRC*dRC)*atten*(0.7+0.3*rippleN);
   }
   float hollow=smoothstep(0.012*rainScale, (0.09+0.05*te)*rainScale, rad);
   float zSoft=exp(-abs(p.z)*4.5);

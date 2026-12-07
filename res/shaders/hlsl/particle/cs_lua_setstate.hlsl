@@ -40,7 +40,8 @@ cbuffer LuaSetStateParams : register(b1)
 //     int32_t typeVariantCount[64];                      // 256B (4个/reg)
 //     int32_t texBase[64];                               // 256B (4个/reg)
 // };
-struct Particle { float4 posSize, velLife, rotation, angVel, typeColor, extra, extra2, extra3; };
+// 粒子核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 RWStructuredBuffer<Particle> particles : register(u0);
 struct LuaSetItem { float4 match; float4 attrs; float4 attrs2; };
 RWStructuredBuffer<float4> luaSetState : register(u1);   // 头16B+条目48B, 见上访问式

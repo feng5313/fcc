@@ -7,10 +7,8 @@
 // 管线位置: 翻译单元声明区
 // ============================================================================
 
-struct Particle {
-    float4 posSize; float4 velLife; float4 rotation; float4 angVel; float4 typeColor; float4 extra;
-    float4 extra2; float4 extra3; // 扩展自定义状态槽 (96B→128B; 现有24f语义/顺序不变, 尾部追加)
-};
+// 粒子/发射器核心结构单一真源(#3113): 布局探针(编译期断言)+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 RWStructuredBuffer<Particle> particles : register(u0);    // GL binding=0 coherent
 RWStructuredBuffer<uint>     freeIndices : register(u1);  // GL binding=1 coherent
 // 每槽epoch(单调递增uint) — 安全环抢索取时bump; 槽主帧首快照ep0,
@@ -86,11 +84,12 @@ cbuffer Env : register(b0) {
 // .w=复用槽(星尘/旋转vfxF/叶族出生模式)
 // 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退 uWindBase
 // (CPU恒0=无风, w=全局湍流)
-// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B):
-// windEnv 是第9个vec4 → 步进208B, 不能当作紧凑vec4数组步进16B!
+// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (14×vec4=224B, #3113修正
+//   过时13×vec4口径): windEnv 是第9个vec4 → 逐emitter寻址步进224B, 不能当作
+//   紧凑vec4数组步进16B!
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);
 // lightParams/anisoParams/normalWind = per-emitter光照/各向异性/法线+风系数
-struct EmitterGPU { float4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
+// (struct定义已并入 common/decl_structs.hlsl 单一真源 #3113)
 // (事务#2587拆分§4.4修订: u3→t3 SRV(全局SRV规范槽kTEmitters=3) — 物理链零写入实证
 //  (引用面70行全读; 写方=CPU上传链); u3让位physState scratch(phys_state.hlsl声明);
 //  C++绑定Phase2: 物理链9单元t3←emitters SRV视图, u3←physState buffer UAV)

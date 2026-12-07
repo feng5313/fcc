@@ -111,7 +111,8 @@ float uTypeSizeScaleEM(uint i){ return uTypeSizeScale4[i >> 2][i & 3]; }
 //     float bioGrid[4];                                         // r64
 //     float flowSpawn[4];                                       // r65 (#2210 水流源头出生)
 // };
-struct Particle { float4 posSize, velLife, rotation, angVel, typeColor, extra, extra2, extra3; }; // extra2/extra3=扩展自定义状态槽(96B→128B)
+// 粒子核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 RWStructuredBuffer<Particle> particles : register(u0);   // ParticleBuffer(GL binding=0)
 RWStructuredBuffer<uint> freeIndices : register(u1);     // FreeList(GL binding=1)
 // 每槽epoch — 安全环抢索取bump+槽主写回比对(详见cs_physics.glsl)
@@ -129,9 +130,7 @@ struct EmitCounters {
                         // freeCount不再被pop递减(纯入栈计数), CPU帧首清零
 };
 RWStructuredBuffer<EmitCounters> counters : register(u2);   // Counters(GL binding=2)
-struct EmitterGPU {
-    float4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams;
-};
+// EmitterGPU 单一真源(#3113, 已由上方 decl_structs.hlsl 引入)
 RWStructuredBuffer<EmitterGPU> emitters : register(u3);   // EmitterBuffer(GL binding=3)
 RWStructuredBuffer<float4> varParams : register(u5);      // VariantParams(GL binding=13)
 

@@ -28,7 +28,8 @@ cbuffer DefragParams : register(b1)
 // struct alignas(16) DefragParams {
 //     int defragRange; int defragBudget; int pad[2];     // 16B
 // };
-struct Particle { float4 posSize, velLife, rotation, angVel, typeColor, extra, extra2, extra3; }; // extra2/extra3=扩展自定义状态槽(96B→128B)
+// 粒子核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 RWStructuredBuffer<Particle> particles : register(u0);
 RWStructuredBuffer<uint> freeIndices : register(u1); // FreeList(GL binding=1)
 // Counters 布局对齐主Counters(cs_physics: [0]freeCount...[80]fwKindAlive末)

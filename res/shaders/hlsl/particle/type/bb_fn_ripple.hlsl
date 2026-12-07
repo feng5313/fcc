@@ -14,7 +14,8 @@ void renderRipple(inout float3 rgb, inout float alpha, float va, float vb, float
         float ring = abs(rad - ringR);
         float sharp = 110.0 + 90.0 * vb - kk*16.0;
         float w = exp(-ring*ring*sharp) * fade * (1.0 - kk*0.18);
-        w *= 0.75 + 0.45 * pow(1.0 - clamp(ring*8.0,0.0,1.0), 2.0);
+        float wIn = 1.0 - clamp(ring*8.0,0.0,1.0);   // #3113 pow(x,2)→x*x
+        w *= 0.75 + 0.45 * wIn * wIn;
         aAcc += w;
         crest += exp(-ring*ring*sharp*2.4) * fade * (1.0 - kk*0.18);
     }

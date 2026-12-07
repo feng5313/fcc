@@ -49,28 +49,29 @@ float4 PSMain(float4 pos : SV_Position, float2 vUV : TEXCOORD0) : SV_Target0 {
         float cov = s * b * 3.0;
         if(cov < 0.004) discard;
         float3 lcN = e.rgb / max(e.a, 1e-4);   // 光色(能量归一)
-        if (hdrWrap) sc.rgb = pow(max(sc.rgb, 0.0), 1.0 / 2.2);
+        // #3113: gamma显式exp2(log2·k)形态(与pow DXBC逐指令等价, 语义自明)
+        if (hdrWrap) sc.rgb = exp2(log2(max(sc.rgb, 0.0)) * (1.0 / 2.2));
         // 天空暗化除回: wl下限0.06防0除; 恢复指数=cov/2.2 — ps_light压暗走
         // gamma往返 g=disp·wl^(1/2.2), 精确逆=wl^(-1/2.2), 且撤销比例随光强
         // cov渐变: cov=1(中心)完全恢复原图×光色, cov→0(圈边缘)comp→1平滑
         // 衔接压暗场景(#2422: 旧pow(1/wl,cov)指数过2.2x=夜晚中心过冲3.8x;
         // 恒定1/2.2指数则cov→0处不收敛=圈边缘亮度台阶分界线。cov/2.2双修)
         float3 wlC = max(uWeatherLight, 0.06);
-        float3 comp = pow(1.0 / wlC, (saturate(cov) / 2.2).xxx);
+        float3 comp = exp2(log2(1.0 / wlC) * (saturate(cov) / 2.2).xxx);   // #3113 gamma显式exp2(log2·k)
         // 点光照亮=原图×(1+光色·cov): 乘性染色黑像素保持黑
         float3 lit = sc.rgb * comp * (1.0 + lcN * cov);
         // 高亮度端向光色推进(暗背景显色主力; b=1中心几乎全白/自定义色);
         // ×sc.a: 预乘约束 — 透明区(rgb=0)不加光, 光照渐隐于窗口透明边缘
         float od = saturate((b - 0.33) * 1.5);
         lit += lcN * s * od * sc.a;
-        if (hdrWrap) lit = pow(saturate(lit), 2.2);
+        if (hdrWrap) lit = exp2(log2(saturate(lit)) * 2.2);   // #3113 gamma显式exp2(log2·k)
         return float4(lit, sc.a);
     }
     // 变暗: scene×(1-covN)乘法遮暗(b=-1中心全黑对称端点)
     float covN = s * (-b) * 3.0;
     if(covN < 0.004) discard;
-    if (hdrWrap) sc.rgb = pow(max(sc.rgb, 0.0), 1.0 / 2.2);
+    if (hdrWrap) sc.rgb = exp2(log2(max(sc.rgb, 0.0)) * (1.0 / 2.2));   // #3113 gamma显式exp2(log2·k)
     float3 dark = sc.rgb * (1.0 - min(covN, 1.0));
-    if (hdrWrap) dark = pow(saturate(dark), 2.2);
+    if (hdrWrap) dark = exp2(log2(saturate(dark)) * 2.2);   // #3113 gamma显式exp2(log2·k)
     return float4(dark, sc.a);
 }

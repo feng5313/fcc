@@ -43,7 +43,8 @@
     if(!gl_FrontFacing) Nf = -Nf;
     float3 Lf = fsLightDir();
     float ndlF = max(dot(Nf,Lf),0.0);
-    float rimF = pow(1.0-max(dot(Nf,float3(0,0,1)),0.0),2.0);
+    float rimB = 1.0-max(dot(Nf,float3(0,0,1)),0.0);   // #3113 pow(x,2)→x*x
+    float rimF = rimB * rimB;
     // R13(#2439风主参考图): 绒行(v<0.30=绒羽全行/根绒毛带)亮白如鹅绒
     // (真实绒毛各向散射无强方向阴影); 羽片行保持0.46(22:00原样)
     // #2510R6: 尖翎(vTexIdx==27)金羽片区(v>=0.42)提亮 — 参考图琥珀羽片透光感

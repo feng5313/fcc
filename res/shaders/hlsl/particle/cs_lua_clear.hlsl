@@ -20,7 +20,8 @@ cbuffer LuaClearParams : register(b1)
 // struct alignas(16) LuaClearParams {
 //     int maxParticles; int clearType; int pad[2];      // 16B
 // };
-struct Particle { float4 posSize, velLife, rotation, angVel, typeColor, extra, extra2, extra3; };
+// 粒子核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 RWStructuredBuffer<Particle> particles : register(u0);
 
 [numthreads(64,1,1)]

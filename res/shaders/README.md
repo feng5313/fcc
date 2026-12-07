@@ -50,6 +50,11 @@ res/shaders/
 │       │   └── bb_call_firework/fire/vol/lightning/ripple/splash/rain.hlsl
 │       │                         billboard 类型调用片段(与 bb_fn_ 同生共死过滤)
 │       ├── vs/fs_fullscreen_rain, fs_ripple_*    全屏雨/涟漪模拟
+│       ├── common/                ★ 核心结构单一真源(#3113): decl_structs.hlsl =
+│       │                            struct Particle/EmitterGPU 唯一声明源(12处
+│       │                            include消费)+布局探针(fxc无static_assert/sizeof
+│       │                            →位置初始化器+常量负索引, 增删/重排/改名漂移
+│       │                            即编译失败X3017/X3504; CPU侧static_assert双侧锁定)
 │       ├── physics/               物理步进分层包含(decl/body/species)
 │       └── inject/                ★ Lua 注入片段目录
 │           └── fish/               ★ 鱼缸扩展模板(fish.lua 读取+bake数据后RPC提交;
@@ -124,6 +129,7 @@ res/shaders/
 | 修改文件 | 重编程序(热重载组) |
 |---|---|
 | hlsl/common/* | 所有 #include 方(cs_physics/cs_emit/fs_particle/vs/fs_particle_mesh/fs_scene_mesh) |
+| hlsl/particle/common/decl_structs.hlsl | 全部12个include方: physics链(decl_core)+emit链(cs_emit_base)+cs_defrag/compact/mesh_sort/bb_sort/lua_*(CS) + vs_particle/vs_particle_mesh(VS) — 粒子域核心结构, 改动前先对账CPU侧(Pool128/PhysStateGpu/EmitterGPUData) |
 | hlsl/particle/cs_physics | particle_physics |
 | hlsl/particle/vs|fs_particle_mesh | particle_mesh |
 | hlsl/particle/cs_emit / fs_particle(+bb_fns) | particles 组(仅激活类型模块参与展开) |

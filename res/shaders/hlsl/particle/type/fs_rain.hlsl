@@ -7,7 +7,8 @@
   float r=length(p.xz);
   float body=exp(-r*r*thin);
    float along=(1.0-smoothstep(0.3,1.1,abs(p.y)));
-  float tip=exp(-r*r*(thin*1.6))*exp(-pow(abs(abs(p.y)-0.7)*2.8,2.0));
+   float tipB=abs(abs(p.y)-0.7)*2.8;   // #3113 pow(x,2)→x*x
+   float tip=exp(-r*r*(thin*1.6))*exp(-tipB*tipB);
   dens=(body*along*1.6+tip*0.9)*lifeGate;
   dens*=0.88+0.12*volFbm2(volNoiseP(p*float3(7.0,1.6,7.0),vSeed,adv,tSlow*0.25));
   emitCol=applyUserColor(float3(0.85,0.88,0.93))*3.0;

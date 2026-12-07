@@ -49,7 +49,8 @@ cbuffer LuaSpawnParams : register(b1)
 //     float imgContent[4];                               // 16B (r33)
 //     float screenRT[4];                                 // 16B (r34)
 // };
-struct Particle { float4 posSize, velLife, rotation, angVel, typeColor, extra, extra2, extra3; };
+// 粒子核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 RWStructuredBuffer<Particle> particles : register(u0);
 RWStructuredBuffer<uint> freeIndices : register(u1);   // FreeList(GL binding=1)
 struct LuaSpawnCounters {   // Counters(GL binding=2) 布局对齐主Counters
