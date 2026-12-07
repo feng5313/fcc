@@ -43,6 +43,7 @@
 #include "updater.h"
 #include "fcc_version.h"
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（wake=requestCancel，退出屏障有界join）
 #include "net/net_http.h"
 #include "str_convert.h"
 
@@ -820,7 +821,9 @@ void downloadWatcher(HANDLE hProc) {
 // 启动 watcher 线程（接管已有句柄）
 void startWatcher(HANDLE hProc) {
     g_watching.store(true);
-    std::thread(downloadWatcher, hProc).detach();
+    // #3115: 命名注册（watcher 在步骤间隙响应 g_cancel；退出屏障有界回收）
+    fcc::threads::spawn("updater/watcher", [hProc] { downloadWatcher(hProc); },
+                        [] { g_cancel = true; });
 }
 
 // 收养在途下载进程（父进程重启/多实例场景）：计划文件 pid 存活且映像
@@ -1274,7 +1277,9 @@ void init() {
     // 计划文件 pid 存活 → DOWNLOADING 状态 + watcher 监视
     if (adoptDownloadIfRunning())
         LOGI("[updater] 检测到在途下载进程 — 已接管监视\n");
-    std::thread(workerLoop).detach();
+    // #3115: 命名注册（wake=requestCancel+notify → worker 的 g_cv 等待立即返回并退出）
+    fcc::threads::spawn("updater/worker", workerLoop,
+                        [] { g_cancel = true; g_cv.notify_all(); });
 #endif
 }
 
@@ -1332,7 +1337,8 @@ void checkNow() {
     if (busyState()) return;
     if (!g_inited.load()) {
         // init 之前的手动检查（理论上 UI 未开不会发生，兜底一次性执行）
-        std::thread([] { runCheck(true); }).detach();
+        fcc::threads::spawn("updater/check", [] { runCheck(true); },
+                            [] { g_cancel = true; });   // #3115: 命名注册，退出屏障有界回收
         return;
     }
     {

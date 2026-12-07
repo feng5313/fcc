@@ -4,6 +4,7 @@
 // MID: SMF→midiOut(GS Wavetable)worker按时序发送(#9602); XAudio2设备懒创建
 // (独立于firework_sfx, 多实例官方支持)。
 #include "sfx_file.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（XAudio2 MTA常驻init线程入注册表，wake=置g_initQuit）
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -418,7 +419,16 @@ bool ensureLocked(std::unique_lock<std::mutex>& lk) {   // lk持有g_mu
     g_xaTried = true;
     std::promise<bool> pr;
     auto fut = pr.get_future();
-    std::thread(xaudioInitThread, std::move(pr)).detach();
+    // std::function 要求可拷贝 → promise 包 shared_ptr 传递（move-only 不能直接捕获）
+    auto prPtr = std::make_shared<std::promise<bool>>(std::move(pr));
+    // #3115: 命名注册（MTA 常驻 init 线程；wake=置 g_initQuit+notify → 线程退出，
+    // 退出屏障有界 join，不再让无主线程活到进程终止）
+    fcc::threads::spawn("audio/xaudio-init", [prPtr] {
+        xaudioInitThread(std::move(*prPtr));
+    }, [] {
+        { std::lock_guard<std::mutex> li(g_initMu); g_initQuit = true; }
+        g_initCv.notify_all();
+    });
     lk.unlock();          // init线程需拿g_mu写g_xa — 解锁等待防死锁
     bool ok = fut.get();
     lk.lock();

@@ -6,6 +6,7 @@
 #include "fcp_format.h"
 #include "image_decoder.h"  // readFileBytes
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（渐进解析线程入注册表，退出屏障有界回收）
 #include "mmap_file.h"     // MappedFile 20G大文件零拷贝
 #include "platform_time.h"  // 阶段耗时打点
 #include "svg_anim.h"      // (#3067 F5) svganim::bezierEase(样条像素插值时间重整)
@@ -713,7 +714,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     std::string seqEntryCopy = seqEntry;
     // 大文件内存映射(20G零拷贝) — 后台线程解码期间持有
     // 失败(占用/权限)则线程内回退readFileBytes
-    std::thread([st, metasCopy, groupsCopy, bgCopy, hasBgCopy, seqEntryCopy]() {
+    fcc::threads::spawn("media/fcp-progressive", [st, metasCopy, groupsCopy, bgCopy, hasBgCopy, seqEntryCopy]() {
         // 后台渐进解码降优先级 — 满核解码会饿死主线程驱动调用
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -1075,7 +1076,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         }
 
         st->done.store(true);
-    }).detach();
+    });   // #3115: 命名注册（ProgState shared_ptr 自持 + abort 旗，退出屏障兜底回收）
     return true;
 }
 

@@ -53,6 +53,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp, cons
 #include "sfx_file.h"  // fccaudio::ensure() 启动预热(COM MTA主线程永驻)
 #include "file_write_guard.h"
 #include "texture_cache.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（启动/后台线程入注册表，退出屏障有界回收）
 #include "fpk.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
@@ -1988,7 +1989,8 @@ static int mainImpl(int argc, char** argv) {
                 g_bootWarmupGate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
                 bootMediaWarmupSetGate(g_bootWarmupGate, &g_bootWarmupAllow);
                 std::string wp(warmPath);
-                std::thread(bootMediaWarmup, wp, -1.0).detach();
+                // #3115: 命名注册（媒体先行预热走插件 init；退出屏障有界回收）
+                fcc::threads::spawn("media/boot-warmup", [wp] { bootMediaWarmup(wp, -1.0); });
                 bootMark("#2431 媒体先行early-kick");
             }
         }
@@ -5117,7 +5119,7 @@ static int mainImpl(int argc, char** argv) {
     // warmUp 内部全为后台派发/主线程投递(烘焙#3088已改非阻塞), 与物理/粒子并行。
     if (g_viewer.dimsLoaded && !g_viewer.isVideo && !g_viewer.isAnimatedGif &&
         !g_viewer.isMusic && (hasSkySurfaceCurves() || weather::params().oceanEnabled))
-        std::thread([] { dx11sky::warmUpForFirstFrame(); }).detach();
+        fcc::threads::spawn("dx11/sky-warmup", [] { dx11sky::warmUpForFirstFrame(); });   // #3115 命名注册（退出屏障有界回收）
     // (#3088) 泵一次: 烘焙上传/shader换装/RT投递不必等物理 prepare 阻塞结束
     fcc::mainThreadPump();
 
@@ -5213,11 +5215,11 @@ static int mainImpl(int argc, char** argv) {
         if (!fccExe.empty()) {
             bool doAuto = g_config.autoAssociate;
             bool mpvOk = plugins().mpvAvailable();
-            std::thread([fccExe, doAuto, mpvOk]() {
+            fcc::threads::spawn("win/assoc", [fccExe, doAuto, mpvOk]() {
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
                 cleanupLegacyAssociations();
                 if (doAuto) ensureFileAssociations(fccExe, mpvOk);
-            }).detach();
+            });   // #3115: 命名注册（注册表IO，退出屏障兜底回收）
         }
     }
 

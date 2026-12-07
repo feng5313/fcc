@@ -2627,7 +2627,11 @@ static bool std_plugin_init(const FccHostApi* host) {
     return true;
 }
 static void std_plugin_shutdown() {
-    // (封面异步构建线程已移除，无 join 工作)
+    // #3115: 先回收 DLL 内后台线程（封面预取 / mpv 退役销毁池），再清 host 解码注入。
+    // 宿主随后 FreeLibrary — 线程若仍在 DLL/libmpv 代码中执行 = use-after-free；
+    // s_coverBrowser 静态析构后线程持已析构 m_itemMtx 同理。
+    musicCoverJoinBackground(3000);
+    vpJoinBackgroundThreads(3000);
     s_hostApi = nullptr;
     // 清空 host 解码注入
     MusicCoverHostDecoders emptyDecoders;

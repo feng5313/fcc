@@ -50,6 +50,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include "contour_fit_gpu.h" // #2272 contourGpu::resetGpu(会话fit预算)
 #include "weather_system.h" // 天空/水面属性 → 天气/海洋设置分区 (#2100)
 #include "watchdog.h"       // #9707 fccForceExitNow 冻结主线程卡死检测
+#include "worker_pool.h"    // #3115 命名线程注册表：退出屏障统一有界回收 detached 线程
 #include "viewer.h"
 #include "font_registry.h"
 #include "photo_editor/editor.h"
@@ -2738,6 +2739,13 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   try { fcp::flushFcpMetaWrites(5000); } catch (...) { LOGW("[退出] flushFcpMetaWrites异常(fcc元数据可能未落盘)\n"); }
   if (fileWriteInFlight().load(std::memory_order_acquire) > 0)
     waitFileWritesIdle(waitMs > 0 ? waitMs : 0);
+  // (#3115) 线程生命周期屏障：命名注册表内的 detached 线程统一 wake + 有界 join，
+  // 退出期不再让无主线程访问已析构对象（插件 DLL / 缓存静态 / backend）。
+  // 超时=线程卡在驱动/IO 无应答 → detach，交由下面的 TerminateProcess 硬杀。
+  texUploadShutdown(1500);
+  int thLeft = fcc::threads::joinAll(2000);
+  if (thLeft > 0)
+    LOGW("[退出] %d 个命名线程未在预算内退出(驱动/IO挂死)，已detach进程终止兜底\n", thLeft);
   dbgPrint("[退出] TerminateProcess\n");
 #ifdef _WIN32
   TerminateProcess(GetCurrentProcess(), (UINT)exitCode);
@@ -2761,6 +2769,12 @@ FccPreExitFn g_fccPreExitHook = nullptr;
   try { settingsFlushPending(); } catch (...) { LOGW("[退出] settingsFlushPending异常(配置可能未落盘, 优雅退出路径)\n"); }
   // (#3058) .fcc容器元数据内存overlay兜底: ExitProcess前同步落盘(防丢旋转/调色等)
   try { fcp::flushFcpMetaWrites(5000); } catch (...) { LOGW("[退出] flushFcpMetaWrites异常(fcc元数据可能未落盘)\n"); }
+  // (#3115) 优雅退出同样先回收命名 detached 线程 — ExitProcess 会跑 DLL_PROCESS_DETACH
+  // 与静态析构，未 join 的线程此时访问已析构对象 = use-after-free。
+  texUploadShutdown(1500);
+  int thLeft = fcc::threads::joinAll(2000);
+  if (thLeft > 0)
+    LOGW("[退出] %d 个命名线程未在预算内退出，ExitProcess 前已detach(静态析构期风险)\n", thLeft);
   fflush(stdout);
   fflush(stderr);
 #ifdef _WIN32

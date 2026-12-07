@@ -16,6 +16,7 @@
 #include "platform_win32.h"
 #include "input_handler.h" // applyResidentMode
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（插件调用线程→卸载/退出前有界回收）
 #include "i18n.h"
 #include "corner_about.h"   // #15559 「风吹吹+版本」式样/悬浮特效与图片左下角同源
 #include "keybind_system.h"
@@ -2083,13 +2084,13 @@ bool renderMusicControlPanel() {
                 v.showToast(_("正在保存歌词..."));
                 // 在后台线程保存（文件IO可能较慢）
                 s_saveEmbeddedResult.store(0);
-                std::thread([curPath, lrcContent](){
+                fcc::threads::spawn("plugin/media-save", [curPath, lrcContent](){
                     FileWriteGuard writeGuard;
                     bool ok = media::musicLyricsSaveEmbedded(curPath, lrcContent);
                     s_saveEmbeddedResult.store(ok ? 1 : -1);
                     {std::lock_guard<std::mutex> lk(s_saveEmbeddedMsgMutex);
                      s_saveEmbeddedMsg = ok ? _("歌词已保存到文件") : _("保存失败（文件可能被占用）");}
-                }).detach();
+                });   // #3115: 命名注册（插件DLL调用线程，卸载/退出前回收）
             } else {
                 v.showToast(_("无 .lrc 歌词文件，请先下载歌词"));
             }
@@ -2106,13 +2107,13 @@ bool renderMusicControlPanel() {
             v.showToast(_("正在保存内嵌封面..."));
             // 在后台线程保存（文件IO可能较慢，且需要停止播放释放文件句柄）
             s_coverSaveResult.store(0);
-            std::thread([curPath](){
+            fcc::threads::spawn("plugin/media-save", [curPath](){
                 FileWriteGuard writeGuard;
                 bool ok = media::musicCoverSaveEmbedded(curPath);
                 s_coverSaveResult.store(ok ? 1 : -1);
                 {std::lock_guard<std::mutex> lk(s_coverSaveMsgMutex);
                  s_coverSaveMsg = ok ? _("封面已保存到文件") : _("保存失败（文件可能被占用）");}
-            }).detach();
+            });   // #3115: 命名注册（插件DLL调用线程，卸载/退出前回收）
         }
         v.needsUpdate = true;
         setPanelResident(v);

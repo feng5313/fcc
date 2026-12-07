@@ -11,6 +11,7 @@
 // ============================================================================
 #include "crt_safe.h"
 #include "particle_import.h"
+#include "../worker_pool.h"   // #3115 命名线程生命周期（导入/重试/对话框线程入注册表）
 
 #include <windows.h>
 #include <commdlg.h>
@@ -319,7 +320,7 @@ static void dialogThread() {
         s_wiz.phase = 1;
     }
     s_wiz.open = true;
-    std::thread(parseThread, path).detach();
+    fcc::threads::spawn("particle/import-parse", [path] { parseThread(path); });   // #3115 命名注册
     s_wiz.dialogRunning = false;
 }
 
@@ -792,7 +793,7 @@ static void tickImports() {
             if (!r.started) {   // 启动重放单次launch(后台幂等重试环)
                 r.started = true;
                 ImportRecord copy = r;
-                std::thread(importRetryLoop, copy).detach();
+                fcc::threads::spawn("particle/import-retry", [copy] { importRetryLoop(copy); });   // #3115 命名注册
                 continue;
             }
             // #2766: 向导导入的终态错误toast一次(重放静默走日志) —
@@ -1147,7 +1148,7 @@ void drawImportWizard() {
                     s_regFail.erase(rec.ident);
                     saveImportsJson();
                 }
-                std::thread(importRetryLoop, rec).detach();
+                fcc::threads::spawn("particle/import-retry-rec", [rec] { importRetryLoop(rec); });   // #3115 命名注册
                 // 风主令15:27: 导入完成直接关向导; 成功/失败toast改由
                 // tickImports在注册终态落定后弹出(#2766: 预设就绪才报完成)
                 s_wiz.open = false;
@@ -1171,6 +1172,6 @@ void drawImportWizard() {
 namespace particles {
 void openImportFileDialog() {
     if (s_wiz.dialogRunning.exchange(true)) return;   // 对话框已开
-    std::thread(dialogThread).detach();
+    fcc::threads::spawn("particle/import-dialog", dialogThread);   // #3115 命名注册（模态未结束则超时detach）
 }
 }  // namespace particles

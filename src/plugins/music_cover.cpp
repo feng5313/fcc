@@ -8,15 +8,20 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <mutex>
 #include <thread>
+
+#include "../worker_pool.h"   // #3115 命名线程生命周期（DLL 内注册表；shutdown 前回收）
 
 // 图片解码完全由主体(host) API 提供:
 //   - 内嵌图片字节 → s_hostDecoders.decodeMem (host decode_image_memory)
 //   - 目录图片文件 → s_hostDecoders.decodeFile (host decode_image_file)
 // 插件不再包含 stb_image / libwebp / WIC 私有解码实现。
 static MusicCoverHostDecoders s_hostDecoders;
+static std::mutex s_decMtx;   // #3115: 注入/清空与后台预取线程互斥（旧版无锁=撕裂读）
 
 void setMusicCoverHostDecoders(const MusicCoverHostDecoders& decoders) {
+    std::lock_guard<std::mutex> lk(s_decMtx);
     s_hostDecoders = decoders;
 }
 
@@ -73,13 +78,15 @@ static bool decodeImageData(const uint8_t* data, size_t size,
                             int maxDim,
                             std::vector<uint8_t>& outRGBA, int& outW, int& outH,
                             int* outOrigW = nullptr, int* outOrigH = nullptr) {
-    if (!s_hostDecoders.decodeMem) {
+    MusicCoverHostDecoders d;   // #3115: 锁内快照，防 shutdown 清空与后台预取撕裂
+    { std::lock_guard<std::mutex> lk(s_decMtx); d = s_hostDecoders; }
+    if (!d.decodeMem) {
         pluginLog("[MusicCover] host decode_image_memory 未注入，无法解码\n");
         return false;
     }
     uint8_t* px = nullptr;
     int w = 0, h = 0, origW = 0, origH = 0;
-    if (!s_hostDecoders.decodeMem(data, (int)size, maxDim, &px, &w, &h, &origW, &origH) ||
+    if (!d.decodeMem(data, (int)size, maxDim, &px, &w, &h, &origW, &origH) ||
         !px || w <= 0 || h <= 0) {
         return false;
     }
@@ -96,13 +103,15 @@ static bool decodeImageData(const uint8_t* data, size_t size,
 static bool decodeImageFileViaHost(const std::string& path,
                                    int maxDim,
                                    std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
-    if (!s_hostDecoders.decodeFile) {
+    MusicCoverHostDecoders d;   // #3115: 锁内快照（同 decodeImageData）
+    { std::lock_guard<std::mutex> lk(s_decMtx); d = s_hostDecoders; }
+    if (!d.decodeFile) {
         pluginLog("[MusicCover] host decode_image_file 未注入，无法解码\n");
         return false;
     }
     uint8_t* px = nullptr;
     int w = 0, h = 0;
-    if (!s_hostDecoders.decodeFile(path.c_str(), maxDim, &px, &w, &h) ||
+    if (!d.decodeFile(path.c_str(), maxDim, &px, &w, &h) ||
         !px || w <= 0 || h <= 0) {
         return false;
     }
@@ -837,12 +846,21 @@ bool MusicCover::currentNeedsDecode() const {
 void MusicCover::prefetchCurrentAsync() {
     // #2269 后台预热: host解码器为thread_local单缓冲, 跨线程安全;
     // 持m_itemMtx与build/navigate/getPixels互斥, 保证m_items结构稳定
-    std::thread([this]() {
+    // #3115: 命名注册（DLL 内）— 插件 shutdown/FreeLibrary 前必须回收，
+    // 否则 s_coverBrowser 静态析构后线程仍持已析构 m_itemMtx = use-after-free。
+    fcc::threads::spawn("cover/prefetch", [this]() {
         std::lock_guard<std::mutex> lk(m_itemMtx);
         if (m_idx < 0 || m_idx >= (int)m_items.size()) return;
         if (m_items[m_idx].source == Source::DEFAULT) return;
         ensureDecoded(m_items[m_idx]);
-    }).detach();
+    });
+}
+
+// #3115: 插件退出/卸载前回收封面后台线程（由 std_plugin_shutdown 调用）
+void musicCoverJoinBackground(int budgetMs) {
+    int left = fcc::threads::joinPrefix("cover/", budgetMs);
+    if (left > 0)
+        pluginLog("[MusicCover] %d 个预取线程未在%dms内退出，已detach\n", left, budgetMs);
 }
 
 bool MusicCover::getRawData(const uint8_t** outData, int* outSize) const {

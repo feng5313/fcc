@@ -11,6 +11,7 @@
 #include <windows.h>
 
 #include "plugin_market.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（市场 worker 入注册表，退出屏障有界回收）
 
 #include <algorithm>
 #include <atomic>
@@ -1113,7 +1114,7 @@ void downloadWorker(std::string repoRef, std::string branchHint) {
 
 void searchAsync() {
     if (g_searchRunning.exchange(true, std::memory_order_acq_rel)) return;
-    std::thread(searchWorker).detach();
+    fcc::threads::spawn("market/search", searchWorker);   // #3115: 命名注册（退出屏障兜底回收）
 }
 
 SearchSnap searchSnap() {
@@ -1127,7 +1128,10 @@ SearchSnap searchSnap() {
 
 bool downloadAsync(const std::string& repoOrUrl, const std::string& branchHint) {
     if (g_dlRunning.exchange(true, std::memory_order_acq_rel)) return false;
-    std::thread(downloadWorker, repoOrUrl, branchHint).detach();
+    // #3115: 命名注册（wake=置 g_dlCancel，worker 在接收/落盘间隙响应）
+    fcc::threads::spawn("market/download",
+                        [repoOrUrl, branchHint] { downloadWorker(repoOrUrl, branchHint); },
+                        [] { g_dlCancel.store(true, std::memory_order_release); });
     return true;
 }
 
@@ -1165,7 +1169,7 @@ void cancelDownloadAndWait(uint32_t maxMs) {
 
 void removeAsync(RmKind kind, const std::string& name) {
     if (g_rmRunning.exchange(true, std::memory_order_acq_rel)) return;
-    std::thread(removeWorker, kind, name).detach();
+    fcc::threads::spawn("market/remove", [kind, name] { removeWorker(kind, name); });   // #3115: 命名注册
 }
 
 RmSnap removeSnap() {
@@ -1184,7 +1188,7 @@ void checkUpdatesAsync() {
     if (now - g_updLastSec < 600.0) return;  // 10分钟限频(匿名限额)
     if (g_updRunning.exchange(true, std::memory_order_acq_rel)) return;
     g_updLastSec = now;
-    std::thread(updateWorker).detach();
+    fcc::threads::spawn("market/update-check", updateWorker);   // #3115: 命名注册
 }
 
 std::vector<UpdateInfo> updatesSnap() {

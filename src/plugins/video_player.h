@@ -18,6 +18,10 @@
 typedef struct mpv_handle mpv_handle;
 typedef struct mpv_render_context mpv_render_context;
 
+/// #3115: 插件卸载/退出前回收 DLL 内后台线程（mpv 退役销毁池串行 terminate_destroy）。
+/// 必须先于 FreeLibrary — 否则线程仍在 libmpv/DLL 代码中执行 = use-after-free。
+void vpJoinBackgroundThreads(int budgetMs = 3000);
+
 #ifdef _WIN32
 class VideoGpuDx11;
 #endif

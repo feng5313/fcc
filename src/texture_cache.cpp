@@ -35,6 +35,7 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #include <set>
 #include <thread>
 #include <condition_variable>  // #2351 worker上传队列
+#include "worker_pool.h"       // #3115 命名线程生命周期（退出可停可join，防悬垂）
 
 
 // ============================================================================
@@ -90,7 +91,7 @@ struct ChunkedTexJob {
 std::mutex s_chunkMu;                       // job 表/队列（worker+主线程）
 std::vector<std::shared_ptr<ChunkedTexJob>> s_chunkJobs;
 std::set<std::string> s_chunkPaths;         // 幂等查重（仅主线程）
-std::condition_variable s_chunkCv;
+// #3115: 唤醒链并入 LoopThread（原独立 s_chunkCv 删除）
 bool s_uploadWorkerStarted = false;
 // (#2351 图片交互优先) worker 门控：主循环在交互期(拖动/缩放/旋转)不调用
 // poll；poll 被恢复调用的第一时间开门唤醒 worker。交互期间 Intel 驱动队列
@@ -102,16 +103,22 @@ std::atomic<bool> s_uploadGate{false};
 // 毒化后新 job 一律走主线程有界分块(state6), worker 线程弃置。
 std::atomic<bool> s_workerPoisoned{false};
 
-void uploadWorkerLoop() {
+// #3115 上传 worker 生命周期：旧版 for(++) 无退出条件 + detach = 线程永不结束，
+// 退出期（静态析构 / backend 释放）仍在 s_chunkMu/s_chunkJobs/g_backend 上访问
+// → use-after-free。改用命名 LoopThread：停旗可唤醒 cv 等待、退出屏障有界 join。
+fcc::threads::LoopThread s_uploadWorker;
+
+void uploadWorkerLoop(fcc::threads::LoopThread& self) {
     for (;;) {
         std::shared_ptr<ChunkedTexJob> job;
         {
             std::unique_lock<std::mutex> lk(s_chunkMu);
-            s_chunkCv.wait(lk, []() {
+            self.wait(lk, []() {
                 if (s_uploadGate.load()) return false;   // 交互期闭闸让路
                 for (auto& j : s_chunkJobs) if (j->state == 0) return true;
                 return false;
             });
+            if (self.stopped()) return;   // 退出：不再认领 job、不再碰 backend
             for (auto& j : s_chunkJobs)
                 if (j->state == 0) { job = j; j->state = 3; break; }
         }
@@ -128,7 +135,7 @@ void uploadWorkerLoop() {
 void ensureUploadWorker() {
     if (s_uploadWorkerStarted) return;
     s_uploadWorkerStarted = true;
-    std::thread(uploadWorkerLoop).detach();
+    s_uploadWorker.start("texture/upload", uploadWorkerLoop);
 }
 }  // namespace
 
@@ -141,6 +148,15 @@ int texUploadDiagActiveJobs() {
 }
 bool texUploadDiagGateClosed() { return s_uploadGate.load(); }
 bool texUploadDiagWorkerStarted() { return s_uploadWorkerStarted; }
+
+// #3115 退出收尾：停上传 worker 并有界 join（进程终止/backend 释放前调用）。
+// 超时=worker 卡在驱动层（UpdateSubresource/Flush 无超时保护）→ detach，
+// 由 TerminateProcess 兜底；不再让无主线程在已析构对象上继续访问。
+void texUploadShutdown(int budgetMs) {   // 默认参数 1500 见 texture_cache.h（防 C2572 重定义）
+    s_uploadWorker.requestStop();
+    if (!s_uploadWorker.joinBounded(budgetMs))
+        LOGW("[纹理上传] worker 未在%dms内退出(疑似驱动挂死)，已detach进程终止兜底\n", budgetMs);
+}
 
 // ============================================================================
 // 内存管理
@@ -515,7 +531,7 @@ TexCacheEntry startChunkedUpload(const std::string& path, const PixelData& pd,
         s_chunkJobs.push_back(j);
     }
     s_chunkPaths.insert(path);
-    s_chunkCv.notify_all();
+    s_uploadWorker.notify();   // #3115: worker 等待自身 cv（原 s_chunkCv 已废弃）
     // (#2606) 分块开始日志 — loadTexture 每帧重查幂等不再刷屏, 此处
     // 新 job 创建时打一次, 与完成日志配对可测量上传全程耗时
     dbgPrint("[纹理上传] 开始分块: %s %dx%d (%.1fMB, %s)\n",
@@ -530,7 +546,7 @@ TexCacheEntry startChunkedUpload(const std::string& path, const PixelData& pd,
 // （唤醒 worker 补做 DMA）。渲染帧优先占用 Intel 驱动队列（需求原文优先级）。
 void setUploadWorkerGate(bool closed) {
     bool was = s_uploadGate.exchange(closed);
-    if (was && !closed) s_chunkCv.notify_all();
+    if (was && !closed) s_uploadWorker.notify();   // #3115: 开闸唤醒 LoopThread worker
 }
 
 void pollChunkedTextureUploads() {
@@ -1013,7 +1029,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
     }
 
     ++g_quickThreadsLive;
-    std::thread([path, maxDim, interactive]() {
+    fcc::threads::spawn("tex/quick-decode", [path, maxDim, interactive]() {
         struct QuickLiveDec { ~QuickLiveDec() { --g_quickThreadsLive; } } _liveDec;
 #ifdef _WIN32
         // (#2678风主令·交互优先) 用户指向的图按常规优先级解码(与主线程同级,
@@ -1078,7 +1094,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
         }
         std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
         g_quickInFlight.erase(path);
-    }).detach();
+    });
 }
 
 bool pollQuickDecode() {
@@ -1175,7 +1191,7 @@ void enqueueHiResUpgrade(const std::string& path) {
         g_hiResInFlight.insert(path);
     }
 
-    std::thread([path, cap]() {
+    fcc::threads::spawn("tex/hires-decode", [path, cap]() {
 #ifdef _WIN32
         // (#2678风主令) 后台全量升级解码 = 最低优先级：交互出图(quick/主线程
         // 上传/消息泵)永远先吃CPU；xin实锤解码风暴饿死主线程(pres 200-460ms丢消息)
@@ -1221,7 +1237,7 @@ void enqueueHiResUpgrade(const std::string& path) {
         }
         std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
         g_hiResInFlight.erase(path);
-    }).detach();
+    });
 }
 
 // (#2983-R11) 矢量格式(PDF/SVG)看图放大升档: 风主#15260 "pdf纯文字放大后应该
@@ -1243,7 +1259,7 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
         g_hiResInFlight.insert(path);
     }
     const std::string reqPath = path + "#d" + std::to_string(targetM);
-    std::thread([path, reqPath, targetM]() {
+    fcc::threads::spawn("tex/zoom-decode", [path, reqPath, targetM]() {
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
 #endif
@@ -1307,7 +1323,7 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
         }
         std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
         g_hiResInFlight.erase(path);
-    }).detach();
+    });
 }
 
 void pollHiResUpgrade() {

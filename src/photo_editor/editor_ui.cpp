@@ -2688,14 +2688,14 @@ static void av1ExtStartInstall() {
     s_av1ExtInstalling = true;
     s_av1ExtInstallDone = false;
     s_av1ExtInstallTimer = 0.f;
-    std::thread([] {
+    fcc::threads::spawn("editor/av1-install", [] {
         // 换出msstore源一次(冷缓存慢), 然后安装 — 全静默
         int rc = system("winget install --id 9MVZQVXJBQ9V --source msstore "
                         "--accept-package-agreements --accept-source-agreements "
                         "--silent > NUL 2>&1");
         dbgPrint("[editor] AV1扩展安装命令返回: %d\n", rc);
         s_av1ExtInstallDone = true;
-    }).detach();
+    });   // #3115: 命名注册（退出屏障有界回收，超时detach不卡退出）
 }
 // 提示窗口渲染(编辑器UI末尾调用)
 static void renderAv1ExtPrompt() {
@@ -5081,7 +5081,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
     // 无类型参数 — 全部文件可选, 导入后按扩展名自动识别音频
     // 初始目录=当前查看/编辑图片目录(主线程快照)
     std::string initDir = fileDialogInitialDir();
-    std::thread([nameStr = std::string(nameHint ? nameHint : ""), targetLayer, initDir]() {
+    fcc::threads::spawn("editor/meta-import", [nameStr = std::string(nameHint ? nameHint : ""), targetLayer, initDir]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t szFile[MAX_PATH] = L"";
         std::wstring initDirW;
@@ -5135,7 +5135,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
         } else {
             CoUninitialize();
         }
-    }).detach();
+    });   // #3115: 命名注册（STA对话框线程；模态未结束则退出屏障超时detach）
 #endif
 }
 
@@ -5187,7 +5187,7 @@ static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
     // 音频条目按其名称补常用音频扩展名过滤器; 二进制为任意文件
     // 初始目录=当前查看/编辑图片目录(主线程快照)
     std::string initDir = fileDialogInitialDir();
-    std::thread([name = item.name, type = item.type, bytes = item.data, initDir]() {
+    fcc::threads::spawn("editor/save-dialog", [name = item.name, type = item.type, bytes = item.data, initDir]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t szFile[MAX_PATH] = L"";
         // 默认文件名=条目名(音频补.mp3)
@@ -5220,7 +5220,7 @@ static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
             }
         }
         CoUninitialize();
-    }).detach();
+    });   // #3115: 命名注册（模态对话框线程；未结束则退出屏障超时detach）
 #else
     (void)item;
 #endif
