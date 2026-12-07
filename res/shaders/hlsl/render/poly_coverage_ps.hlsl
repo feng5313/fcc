@@ -10,8 +10,14 @@
 // nonzero=|winding|钳位(旧口径); evenodd=缠绕数mod2奇偶(三角波
 // min(fmod(a,2),2-fmod(a,2)): 整数绕组域=奇内偶外, AA边缘=连续过渡,
 // 双绕组叠区(奇+奇=偶)与SVG1.1 §11.3 even-odd逐位一致)。
+// (#3092) GPU仿射支持: pXf2.y>0.5 且 pXf2.z==magic(0xFC5A) 时, 边端点先施加
+// 2D仿射(画布px→RT px复合矩阵, 动画变换+区域映射一次合成)再积分 — 静态几何
+// 缓存于画布域, 动画播放零CPU重物化。magic守卫: 旧exe只写16B ctrl(容量
+// 扩容前)/热重载混跑窗口下 pXf 读到未定义内存时按恒等处理, 不产生随机仿射。
 cbuffer PolyCB : register(b0) {
     float4 pCtrl;         // x=canvasW, y=canvasH, z=edgeCount, w=fillRule(0nonzero/1evenodd)
+    float4 pXf0;          // 仿射 (a, b, c, d): x' = a*x + c*y + e; y' = b*x + d*y + f
+    float4 pXf1;          // (e, f, useXf, magic=0xFC5A)
 };
 StructuredBuffer<float4> pEdges : register(t0);  // 每边: (px, py, qx, qy)
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -29,16 +35,26 @@ float4 main(PS_IN i) : SV_Target {
     float k = floor(i.pos.x);   // 像素列(CPU版k=整数列索引, clamp(x-k,0,1))
     float cov = 0.0;
     int n = (int)pCtrl.z;
+    // (#3092) 仿射生效判定(magic守卫, 见CB声明注释): 常量展开零额外开销
+    const bool xfOn = (pXf1.z > 0.5) && (abs(pXf1.w - 64602.0) < 0.5);   // 0xFC5A=64602
     [loop]
     for (int e = 0; e < n; e++) {
         float py = pEdges[e].y, qy = pEdges[e].w;
+        float px = pEdges[e].x, qx = pEdges[e].z;
+        if (xfOn) {
+            float tx = px * pXf0.x + py * pXf0.z + pXf1.x;
+            float ty = px * pXf0.y + py * pXf0.w + pXf1.y;
+            px = tx; py = ty;
+            tx = qx * pXf0.x + qy * pXf0.z + pXf1.x;
+            ty = qx * pXf0.y + qy * pXf0.w + pXf1.y;
+            qx = tx; qy = ty;
+        }
         if (py == qy) continue;
         float d = (qy > py) ? 1.0 : -1.0;
         // 边段与该行的交(裁剪), 方向无关取[segTop,segBot]
         float segTop = max(min(py, qy), rowTop);
         float segBot = min(max(py, qy), rowBot);
         if (segBot <= segTop) continue;
-        float px = pEdges[e].x, qx = pEdges[e].z;
         float invDy = 1.0 / (qy - py);
         float x0 = px + (qx - px) * (segTop - py) * invDy;
         float x1 = px + (qx - px) * (segBot - py) * invDy;

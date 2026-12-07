@@ -560,11 +560,15 @@ public:
   // (#3040③) fillRule: 0=nonzero绕组数(默认, |winding|口径, 旧调用零变化),
   // 1=evenodd奇偶(缠绕数mod2, SVG子路径方向无关挖孔)。
   // 返回false=shader未就绪(已kick后台); dstRT内容未定义需调用方清零。
+  // (#3092) xform: 6 floats (a,b,c,d,e,f) — 边端点在画布px域, PS积分前施加
+  // x'=a*x+c*y+e, y'=b*x+d*y+f (动画仿射+区域映射复合矩阵, 纯GPU动画播放);
+  // nullptr=边已RT像素坐标(旧调用零变化)。
   virtual bool polygonCoveragePass(TexHandle dstRT, int w, int h,
                                    const float* edges, int edgeCount,
-                                   const int bbox[4], int fillRule = 0) {
+                                   const int bbox[4], int fillRule = 0,
+                                   const float* xform = nullptr) {
     (void)dstRT; (void)w; (void)h; (void)edges; (void)edgeCount; (void)bbox;
-    (void)fillRule;
+    (void)fillRule; (void)xform;
     return false;
   }
 

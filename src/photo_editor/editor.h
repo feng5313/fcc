@@ -1428,6 +1428,22 @@ uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
                                     const VectorDisplayRegion& region,
                                     const std::vector<svganim::Track>& tracks, double t,
                                     bool allowHand = false);
+// (#3092风主令) 动画矢量显示**统一渲染器**(看图/编辑完全共用, 纯GPU):
+// contentKey=内容身份键(调用方稳定键: 看图=curves串哈希/编辑=layerVectorSignature,
+// 槽按 key^regionMixKey 持久); baseVd=基础数据(锚点+基础样式, 不含动画值,
+// 播放期静态); perCurve/base=轨道映射(同 ensureSvgAnimVectorDisplay 口径)。
+// 每帧: 轨道求值(CPU µs级)→GPU物化 — 仿射变换经 polygonCoveragePass xform
+// 在PS积分前应用(静态edges缓存画布px域, 零CPU重采样), 颜色/渐变/透明度动画
+// 经 vectorShadePass 每帧uniform; 持久RT槽(零纹理创建/销毁/LRU churn)。
+// 非仿射安全内容(非刚体仿射/stroke-width/dash动画/非SVG曲线)自动退化CPU
+// 物化(仍持久RT零churn)。frameSig=逐帧内容戳(动画值变=变, 供调用方脏标记)。
+uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
+                                   const VectorCurveData& baseVd,
+                                   const std::vector<std::vector<const svganim::Track*>>& perCurve,
+                                   const std::vector<svganim::Base>& base,
+                                   double t, int canvasW, int canvasH,
+                                   const VectorDisplayRegion& region,
+                                   uint64_t* frameSig = nullptr);
 // (#2878风主令·四模式渲染统一) 进程级矢量显示RT**唯一共享缓存**: 编辑/看图/
 // WARP/退出交接全部模式共用 — 键=内容签名(区域已混入), 同内容同区域=同一张
 // RT → 跨模式命中(进编辑复用看图RT/退出编辑看图复用编辑RT=逐位一致零跳变);

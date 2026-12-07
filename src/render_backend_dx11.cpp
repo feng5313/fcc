@@ -3234,7 +3234,8 @@ public:
     // (#3040③) fillRule: 0=nonzero(|winding|, 旧口径) 1=evenodd(mod2奇偶)。
     bool polygonCoveragePass(TexHandle dstRT, int w, int h,
                              const float* edges, int edgeCount,
-                             const int bbox[4], int fillRule = 0) override {
+                             const int bbox[4], int fillRule = 0,
+                             const float* xform = nullptr) override {
         if (edgeCount <= 0 || w <= 0 || h <= 0) return false;
         if (!m_polyPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -3242,8 +3243,16 @@ public:
         }
         auto dit = g_dx11Textures.find(dstRT);
         if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
-        // CB: control(4B×4)
-        float ctrl[4] = { (float)w, (float)h, (float)edgeCount, (float)fillRule };
+        // CB: control(4B×4) + (#3092)仿射3×float4(useXf=0/magic=0xFC5A时PS恒等)
+        float ctrl[12] = {};
+        ctrl[0] = (float)w; ctrl[1] = (float)h;
+        ctrl[2] = (float)edgeCount; ctrl[3] = (float)fillRule;
+        if (xform) {
+            ctrl[4] = xform[0]; ctrl[5] = xform[1];
+            ctrl[6] = xform[2]; ctrl[7] = xform[3];
+            ctrl[8] = xform[4]; ctrl[9] = xform[5];
+            ctrl[10] = 1.f; ctrl[11] = 64602.f;   // useXf + magic(0xFC5A)
+        }
         if (!writeCB(&m_polyCB, sizeof(ctrl), ctrl)) return false;
         // 边数组 → DYNAMIC StructuredBuffer(t0), 无边数上限 — 绕组填充须
         // 单pass全边求和, 旧CB路径容量上限曾静默拒绝数千边复杂线框=eraseMask全0。

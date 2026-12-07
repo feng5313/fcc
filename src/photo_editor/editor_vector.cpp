@@ -1368,6 +1368,44 @@ static std::vector<SharedVecRTSlot> s_sharedVecRT;
 static uint64_t s_sharedVecClock = 0, s_sharedVecFp = 0;
 static int s_sharedVecCW = 0, s_sharedVecCH = 0;
 
+namespace {
+constexpr size_t kAnimVecSlotMax = 8;   // 动画层槽位上限(LRU; 槽=1持久RT+静态几何)
+
+struct AnimVecGroup {                   // SVG同shape组(sibling链)静态几何+基样式
+    std::vector<float> fillEdges;       // 填充子路径边(画布px域, 仿射在PS应用)
+    std::vector<float> bandEdges;       // 描边带边(画布px域)
+    float bbox[4] = {0.f, 0.f, 0.f, 0.f};   // 静态边并集bbox(画布px)
+    int fillRule = 0;
+    int paintStrokeFirst = 0;           // svgStrokePaintFirst(paint-order)
+    bool hasFill = false, hasStroke = false;
+    bool bandedDash = false;            // 带dash图案(仿射缩放下图案长度语义分歧→CPU)
+    Layer::VectorStyle fillSt;          // 组填充基样式(fst口径)
+    Layer::VectorStyle strokeSt;        // 组描边基样式(sst口径)
+    svganim::Base fillBase, strokeBase; // 对应fst/sst曲线的op系基值(srcXml)
+    std::vector<const svganim::Track*> tracks;   // 组内曲线轨道并集(指入槽ownedTracks)
+};
+
+struct AnimVecSlot {
+    uint64_t key = 0;                   // contentKey ^ regionMixKey
+    uint32_t tex = 0;
+    int W = 0, H = 0;
+    int canvasW = 0, canvasH = 0;
+    float ss = 1.f, ox = 0.f, oy = 0.f; // 区域快照(键已含, GPU复合矩阵基)
+    std::vector<AnimVecGroup> groups;   // 空=CPU兜底专用槽
+    // 轨道深拷贝归槽所有(调用方轨道表生命周期不随槽 — 编辑暂停卸载播放装载
+    // 轨道重建后同层槽命中, 外部指针悬垂=UAF)
+    std::vector<svganim::Track> ownedTracks;
+    // CPU兜底数据(静态基数据: 播放期锚点/基础样式不变)
+    VectorCurveData baseVd;
+    std::vector<std::vector<const svganim::Track*>> perCurve;   // 指针指入ownedTracks
+    std::vector<svganim::Base> baseArr;
+    double lastT = -1e18;
+    uint64_t use = 0;
+};
+std::vector<AnimVecSlot> s_animVecSlots;
+uint64_t s_animVecClock = 0;
+}   // namespace
+
 // 文档/画布换代清理(幂等; backend存活才销毁纹理, 否则等进程退出统一回收)
 void vectorDisplayCacheReset(uint64_t docFp, int canvasW, int canvasH) {
     auto* B = render::g_backend;
@@ -1376,8 +1414,12 @@ void vectorDisplayCacheReset(uint64_t docFp, int canvasW, int canvasH) {
     if (B) {
         for (auto& e : s_sharedVecRT)
             if (e.tex) B->destroyTexture((render::TexHandle)e.tex);
+        // (#3092) 动画矢量持久槽同步清理(文档换代=轨道/几何/RT全部失效)
+        for (auto& s : s_animVecSlots)
+            if (s.tex) B->destroyTexture((render::TexHandle)s.tex);
     }
     s_sharedVecRT.clear();
+    s_animVecSlots.clear();
     s_sharedVecFp = docFp;
     s_sharedVecCW = canvasW; s_sharedVecCH = canvasH;
 }
@@ -1547,11 +1589,389 @@ void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track
     }
 }
 
+// ============================================================================
+// (#3092风主令) 动画矢量显示统一渲染器 — 看图/编辑完全共用, 纯GPU
+//
+// 旧链(看图t2.svg/编辑播放/看图s_vfa三路)每帧全量CPU物化: 字符串解析+
+// 轨道求值+全锚点重写+全内容签名哈希+RT创建(≤8MB零填)/光栅化/LRU淘汰销毁
+// = 看图模式叠加看图独有管线负载后边际超帧预算 → 丢vblank → 播放不平滑
+// (风主#15673铁证: 编辑模式同物化代码流畅)。本渲染器:
+//   · 槽=静态内容身份键^区域键 → 持久RT(零每帧纹理创建/销毁/LRU churn);
+//   · 静态几何(edges)缓存于画布px域, 构建一次(样条采样+边生成零每帧CPU);
+//   · 仿射动画: polygonCoveragePass xform在PS积分前应用(复合矩阵=动画×
+//     区域映射, GPU侧端点变换); 颜色/渐变/透明度动画: vectorShadePass
+//     每帧uniform(渐变端点/stop表天然uniform驱动);
+//   · 每帧CPU仅轨道求值(applyTarget, µs级)+uniform组装;
+//   · 仿射安全(刚体+均匀缩放, 带宽缩放语义=当前锚点仿射链逐位等价)走GPU;
+//     非安全(非刚体仿射作用于带/stroke-width动画/dash动画/非SVG曲线)整帧
+//     退化CPU物化(svgAnimApplyToVectorData+renderVectorCurvesToRT, 仍持久RT)。
+// (槽结构AnimVecGroup/AnimVecSlot/存储与上限kAnimVecSlotMax已前移至
+//  vectorDisplayCacheReset之前 — reset需清理动画槽)
+namespace {
+
+// 组样式+轨道求值 → 动画后样式与覆盖量(与svgAnimApplyToVectorData单曲线段
+// 逐位同口径: applyTarget→StyleIO映射→applyOverridesToStyle)
+// ovr按次全量重置(applyTarget只重置xform不清Set标志 — 复用会残留前次状态)
+void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& base,
+                       const std::vector<const svganim::Track*>& tracks, double t,
+                       Layer::VectorStyle& outSt, svganim::Overrides& ovr) {
+    outSt = baseSt;
+    ovr = svganim::Overrides{};
+    svganim::Base bs;
+    memcpy(bs.fill, baseSt.gc1, 4);
+    memcpy(bs.stroke, baseSt.color, 4);
+    bs.width = baseSt.size; bs.dashOff = baseSt.dashOff;
+    bs.fillOp = base.fillOp; bs.strokeOp = base.strokeOp; bs.op = base.op;
+    svganim::applyTarget(tracks, t, bs, ovr);
+    svganim::StyleIO io;
+    memcpy(io.gc1, baseSt.gc1, 4); memcpy(io.gc2, baseSt.gc2, 4);
+    io.lineRGB[0] = baseSt.color[0]; io.lineRGB[1] = baseSt.color[1];
+    io.lineRGB[2] = baseSt.color[2];
+    io.strokeOp = baseSt.opacity; io.size = baseSt.size; io.dashOff = baseSt.dashOff;
+    io.nstops = baseSt.nstops; io.snstops = baseSt.snstops; io.gradFill = baseSt.gradFill;
+    memcpy(io.stopCol, baseSt.stopCol, sizeof(io.stopCol));
+    for (int k = 0; k < baseSt.nstops && k < 16; k++) io.stopPos[k] = baseSt.stopPos[k];
+    io.gpos[0] = baseSt.gx1; io.gpos[1] = baseSt.gy1;
+    io.gpos[2] = baseSt.gx2; io.gpos[3] = baseSt.gy2;
+    svganim::applyOverridesToStyle(ovr, bs, io);
+    memcpy(outSt.gc1, io.gc1, 4); memcpy(outSt.gc2, io.gc2, 4);
+    outSt.color[0] = io.lineRGB[0]; outSt.color[1] = io.lineRGB[1];
+    outSt.color[2] = io.lineRGB[2];
+    outSt.opacity = io.strokeOp; outSt.size = io.size; outSt.dashOff = io.dashOff;
+    outSt.nstops = io.nstops; outSt.snstops = io.snstops; outSt.gradFill = io.gradFill;
+    memcpy(outSt.stopCol, io.stopCol, sizeof(outSt.stopCol));
+    for (int k = 0; k < baseSt.nstops && k < 16; k++) outSt.stopPos[k] = io.stopPos[k];
+    outSt.gx1 = io.gpos[0]; outSt.gy1 = io.gpos[1];
+    outSt.gx2 = io.gpos[2]; outSt.gy2 = io.gpos[3];
+}
+
+// 填充上色参数(与renderVectorCurvesToRT的shade lambda逐位同数学; 区域映射
+// cx(nx)=nx*canvasW*ss-ox*ss 在动画路径里由GPU仿射承担, 此处仅渐变端点)
+void animVecFillShade(const Layer::VectorStyle& st, int canvasW, int canvasH,
+                      float ss, float ox, float oy,
+                      render::Backend::VectorShadeParams& p) {
+    for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
+    p.gx0 = st.gx1 * (float)canvasW * ss - ox * ss;
+    p.gy0 = st.gy1 * (float)canvasH * ss - oy * ss;
+    p.gx1 = st.gx2 * (float)canvasW * ss - ox * ss;
+    p.gy1 = st.gy2 * (float)canvasH * ss - oy * ss;
+    p.mode = (float)std::clamp(st.gradMode, 0, 2);
+    p.hasGrad = 1.f;
+    p.opacity = 1.f;
+    if (st.svg) {
+        p.spread = std::clamp(st.spread, 0, 2);
+        if (st.nstops >= 2 && st.nstops <= Layer::VectorStyle::kMaxStops) {
+            p.nstops = st.nstops;
+            for (int i = 0; i < st.nstops; i++) {
+                p.stopPos[i] = st.stopPos[i];
+                for (int k = 0; k < 4; k++) p.stopCol[i * 4 + k] = st.stopCol[i * 4 + k] / 255.f;
+            }
+        }
+        if ((int)p.mode == 1 && st.fx > -1e29f && st.fy > -1e29f) {
+            float gxc = st.gx1 * (float)canvasW * ss - ox * ss;
+            float gyc = st.gy1 * (float)canvasH * ss - oy * ss;
+            float rx = p.gx1 - gxc, ry = p.gy1 - gyc;
+            float rad = std::sqrt(rx * rx + ry * ry);
+            float fxr = st.fx * (float)canvasW * ss - ox * ss;
+            float fyr = st.fy * (float)canvasH * ss - oy * ss;
+            float ddx = fxr - gxc, ddy = fyr - gyc;
+            float fl = std::sqrt(ddx * ddx + ddy * ddy);
+            if (rad > 1e-6f && fl > rad * 0.95f) {
+                float kk = rad * 0.95f / std::max(fl, 1e-6f);
+                fxr = gxc + ddx * kk; fyr = gyc + ddy * kk;
+            }
+            p.hasFocus = 1; p.fx = fxr; p.fy = fyr;
+        }
+    }
+}
+
+// 描边上色参数(与strokeShade lambda同数学; 渐变端点=描边渐变sgx)
+void animVecStrokeShade(const Layer::VectorStyle& st, int canvasW, int canvasH,
+                        float ss, float ox, float oy,
+                        render::Backend::VectorShadeParams& p) {
+    for (int k = 0; k < 4; k++) {
+        p.col0[k] = st.color[k] / 255.f; p.col1[k] = st.color[k] / 255.f;
+    }
+    p.opacity = st.opacity;
+    if (st.svg && st.snstops >= 2 && st.snstops <= Layer::VectorStyle::kMaxStops) {
+        p.gx0 = st.sgx[0] * (float)canvasW * ss - ox * ss;
+        p.gy0 = st.sgx[1] * (float)canvasH * ss - oy * ss;
+        p.gx1 = st.sgx[2] * (float)canvasW * ss - ox * ss;
+        p.gy1 = st.sgx[3] * (float)canvasH * ss - oy * ss;
+        p.mode = (float)std::clamp(st.smode, 0, 1);
+        p.hasGrad = 1.f;
+        p.nstops = st.snstops;
+        p.spread = std::clamp(st.spread, 0, 2);
+        for (int i = 0; i < st.snstops; i++) {
+            p.stopPos[i] = st.sstopPos[i];
+            for (int k = 0; k < 4; k++) p.stopCol[i * 4 + k] = st.sstopCol[i * 4 + k] / 255.f;
+        }
+        for (int k = 0; k < 4; k++) {
+            p.col0[k] = st.sstopCol[k] / 255.f;
+            p.col1[k] = st.sstopCol[(st.snstops - 1) * 4 + k] / 255.f;
+        }
+    } else {
+        p.hasGrad = 0.f;
+    }
+}
+
+// 静态bbox(画布px)×复合仿射 → RT像素bbox(scissor; 外扩1px)
+void animVecBboxRT(const float bbox[4], const float m[6], int W, int H, int out[4]) {
+    float xs[4] = { bbox[0], bbox[2], bbox[0], bbox[2] };
+    float ys[4] = { bbox[1], bbox[1], bbox[3], bbox[3] };
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    for (int i = 0; i < 4; i++) {
+        float px = m[0] * xs[i] + m[2] * ys[i] + m[4];
+        float py = m[1] * xs[i] + m[3] * ys[i] + m[5];
+        x0 = std::min(x0, px); x1 = std::max(x1, px);
+        y0 = std::min(y0, py); y1 = std::max(y1, py);
+    }
+    out[0] = std::max(0, (int)std::floor(x0) - 1);
+    out[1] = std::max(0, (int)std::floor(y0) - 1);
+    out[2] = std::min(W - 1, (int)std::ceil(x1) + 1);
+    out[3] = std::min(H - 1, (int)std::ceil(y1) + 1);
+}
+
+// 槽构建: baseVd SVG组结构(sibling链)→静态几何(画布px域采样ss=1/origin=0)
+// 仿射安全组; 任一非SVG曲线/dash带 → groups空(CPU兜底专用槽)
+bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
+                      const std::vector<std::vector<const svganim::Track*>>& perCurve,
+                      const std::vector<svganim::Base>& base) {
+    const size_t total = vd.anchors.size();
+    slot.groups.clear();
+    std::vector<ImVec2> px;
+    std::vector<float> edges, pxPg;
+    size_t ci = 0;
+    while (ci < total) {
+        bool svgCi = ci < vd.styles.size() && vd.styles[ci].svg;
+        if (!svgCi) { slot.groups.clear(); return false; }   // 非SVG曲线(dab链): CPU兜底槽
+        size_t j = ci + 1;   // 组首(孤立sibling=单曲线组, 同renderSvgGroup兜底口径)
+        while (j < total && j < vd.styles.size() && vd.styles[j].svg &&
+               vd.styles[j].sibling == 1) j++;
+        AnimVecGroup g;
+        const Layer::VectorStyle* fst = nullptr;
+        const Layer::VectorStyle* sst = nullptr;
+        for (size_t k = ci; k < j; k++) {
+            const Layer::VectorStyle& st = vd.styles[k];
+            bool rect = k < vd.isRect.size() && vd.isRect[k];
+            bool open = k < vd.isOpen.size() && vd.isOpen[k];
+            sampleCurveWithPress(vd.anchors[k], rect, open, slot.canvasW, slot.canvasH,
+                                 1.f, 0.f, 0.f, false, st.shape, px, pxPg);
+            if (px.empty()) continue;
+            bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
+            if (!open && gradOn) {
+                polyEdges(px, edges);
+                g.fillEdges.insert(g.fillEdges.end(), edges.begin(), edges.end());
+                if (!fst) {
+                    fst = &st;
+                    if (k < base.size()) g.fillBase = base[k];
+                }
+            }
+            if (st.size > 0.01f && st.opacity > 0.01f) {
+                svgStrokeBandEdges(px, !open, std::max(st.size, 0.f) * 0.5f,
+                                   std::clamp(st.cap, 0, 2), std::clamp(st.join, 0, 2),
+                                   st.miter >= 1.f ? st.miter : 4.f,
+                                   st.dashCount > 0 ? st.dash : nullptr,
+                                   st.dashCount > 8 ? 8 : st.dashCount, st.dashOff,
+                                   g.bandEdges);
+                if (!sst) {
+                    sst = &st;
+                    if (k < base.size()) g.strokeBase = base[k];
+                }
+                if (st.dashCount > 0) g.bandedDash = true;
+            }
+            if (k < perCurve.size())
+                for (const svganim::Track* tr : perCurve[k]) g.tracks.push_back(tr);
+        }
+        g.hasFill = fst != nullptr && !g.fillEdges.empty();
+        g.hasStroke = sst != nullptr && !g.bandEdges.empty();
+        if (fst) g.fillSt = *fst;
+        if (sst) g.strokeSt = *sst;
+        if (g.hasFill || g.hasStroke) {
+            // 静态bbox=fill+band边并集
+            g.bbox[0] = 1e30f; g.bbox[1] = 1e30f; g.bbox[2] = -1e30f; g.bbox[3] = -1e30f;
+            auto acc = [&](const std::vector<float>& es) {
+                for (size_t i = 0; i + 3 < es.size(); i += 4) {
+                    g.bbox[0] = std::min({g.bbox[0], es[i], es[i + 2]});
+                    g.bbox[1] = std::min({g.bbox[1], es[i + 1], es[i + 3]});
+                    g.bbox[2] = std::max({g.bbox[2], es[i], es[i + 2]});
+                    g.bbox[3] = std::max({g.bbox[3], es[i + 1], es[i + 3]});
+                }
+            };
+            acc(g.fillEdges); acc(g.bandEdges);
+            g.fillRule = (ci < vd.styles.size() && vd.styles[ci].fillRule) ? 1 : 0;
+            g.paintStrokeFirst =
+                svgStrokePaintFirst(ci < vd.styles.size() ? vd.styles[ci].paintOrder : 0) ? 1 : 0;
+            slot.groups.push_back(std::move(g));
+        }
+        ci = j;
+    }
+    // dash带(仿射缩放下图案长度语义分歧) → CPU兜底槽
+    for (const auto& g : slot.groups)
+        if (g.bandedDash && !g.tracks.empty()) { slot.groups.clear(); return false; }
+    return true;
+}
+
+// 每帧GPU渲染: 仿射安全组走coverage(xform)+shade(uniform); 任一组非安全
+// → 返回false(调用方整帧CPU兜底)
+bool animVecRenderGpu(AnimVecSlot& slot, double t) {
+    auto* B = render::g_backend;
+    render::TexHandle dstRT = (render::TexHandle)slot.tex;
+    render::TexHandle cov = ensureCoverageRT(slot.W, slot.H);
+    if (cov == render::INVALID_TEX) return false;
+    if (!B->beginPaintTarget(dstRT)) return false;
+    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    B->endPaintTarget();
+    for (const auto& g : slot.groups) {
+        Layer::VectorStyle fst = g.fillSt, sst = g.strokeSt;
+        svganim::Overrides ovr;
+        animVecApplyStyle(g.fillSt, g.fillBase, g.tracks, t, fst, ovr);
+        animVecApplyStyle(g.strokeSt, g.strokeBase, g.tracks, t, sst, ovr);
+        // 仿射安全判定: xform未设(纯值动画)=恒等✓; 刚体+均匀缩放(带几何变换
+        // 与锚点仿射重生成带逐位等价); 带宽动画(dash/width)非恒等 → CPU兜底
+        if (ovr.xformSet) {
+            const float* m = ovr.xform;
+            float sx = std::sqrt(m[0] * m[0] + m[1] * m[1]);
+            float sy = std::sqrt(m[2] * m[2] + m[3] * m[3]);
+            float sm = std::max(sx, sy);
+            bool rigid = std::fabs(sx - sy) < 0.02f * std::max(sm, 1e-6f) &&
+                         std::fabs(m[0] * m[2] + m[1] * m[3]) < 0.02f * std::max(sm * sm, 1e-6f);
+            if (!rigid) return false;
+            if (g.hasStroke && (ovr.widthSet || g.bandedDash)) return false;
+        } else if (g.hasStroke && ovr.widthSet) {
+            return false;   // 带宽动画(非仿射): 边带几何变化 → CPU重物化
+        }
+        // 复合仿射: 画布px→(动画仿射)→×ss-origin×ss→RT px
+        const float a = ovr.xform[0] * slot.ss, b2 = ovr.xform[1] * slot.ss;
+        const float c = ovr.xform[2] * slot.ss, d = ovr.xform[3] * slot.ss;
+        const float e = ovr.xform[4] * slot.ss - slot.ox * slot.ss;
+        const float f = ovr.xform[5] * slot.ss - slot.oy * slot.ss;
+        float mfull[6] = { a, b2, c, d, e, f };
+        int bb[4];
+        animVecBboxRT(g.bbox, mfull, slot.W, slot.H, bb);
+        if (bb[2] < bb[0] || bb[3] < bb[1]) continue;   // 完全移出RT
+        auto covPass = [&](const std::vector<float>& es, int fillRule) -> bool {
+            if (es.empty()) return true;
+            if (!B->beginPaintTarget(cov)) return false;
+            B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+            B->endPaintTarget();
+            return B->polygonCoveragePass(cov, slot.W, slot.H, es.data(),
+                                          (int)(es.size() / 4), bb, fillRule, mfull);
+        };
+        render::Backend::VectorShadeParams sp = {}, sps = {};
+        animVecFillShade(fst, slot.canvasW, slot.canvasH, slot.ss, slot.ox, slot.oy, sp);
+        animVecStrokeShade(sst, slot.canvasW, slot.canvasH, slot.ss, slot.ox, slot.oy, sps);
+        auto fillPass = [&]() {
+            if (!g.hasFill) return true;
+            if (!covPass(g.fillEdges, g.fillRule)) return false;
+            return B->vectorShadePass(dstRT, cov, slot.W, slot.H, sp, bb);
+        };
+        auto strokePass = [&]() {
+            if (!g.hasStroke) return true;
+            if (!covPass(g.bandEdges, 0)) return false;
+            return B->vectorShadePass(dstRT, cov, slot.W, slot.H, sps, bb);
+        };
+        if (g.paintStrokeFirst) { if (!strokePass()) return false; if (!fillPass()) return false; }
+        else                    { if (!fillPass()) return false; if (!strokePass()) return false; }
+    }
+    return true;
+}
+
+// CPU兜底: 静态基数据快照→svgAnimApplyToVectorData(旧链同款物化)→
+// renderVectorCurvesToRT(全语义: dab/挖孔/dash)→持久RT(零churn)
+bool animVecRenderCpu(AnimVecSlot& slot, double t) {
+    VectorCurveData scratch = slot.baseVd;   // 基数据拷贝(静态锚点/基础样式)
+    svgAnimApplyToVectorData(slot.perCurve, slot.baseArr, t, scratch,
+                             slot.canvasW, slot.canvasH);
+    return renderVectorCurvesToRT(slot.canvasW, slot.canvasH, scratch, slot.tex,
+                                  slot.ss, slot.ox, slot.oy, slot.W, slot.H);
+}
+}   // namespace
+
+// 统一入口: 槽查找(LRU touch)/miss构建+持久RT; 每帧GPU物化(非安全整帧CPU
+// 兜底); lastT守卫(暂停/静止t不变=直接返回零开销)。frameSig=key^hash(t)。
+uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
+                                   const VectorCurveData& baseVd,
+                                   const std::vector<std::vector<const svganim::Track*>>& perCurve,
+                                   const std::vector<svganim::Base>& base,
+                                   double t, int canvasW, int canvasH,
+                                   const VectorDisplayRegion& region,
+                                   uint64_t* frameSig) {
+    auto* B = render::g_backend;
+    if (!B || canvasW <= 0 || canvasH <= 0 || region.W <= 0 || region.H <= 0) return 0;
+    if (baseVd.anchors.empty()) return 0;
+    uint64_t key = contentKey ^ regionMixKey(region);
+    if (key == 0) key = 1;
+    AnimVecSlot* slot = nullptr;
+    for (auto& s : s_animVecSlots)
+        if (s.key == key) { s.use = ++s_animVecClock; slot = &s; break; }
+    if (!slot) {
+        // miss: 建槽(持久RT+静态几何), 成功光栅化首帧才登记(LRU淘汰超限)
+        AnimVecSlot ns;
+        ns.key = key;
+        ns.canvasW = canvasW; ns.canvasH = canvasH;
+        ns.ss = region.rasterScale; ns.ox = region.x0; ns.oy = region.y0;
+        ns.W = region.W; ns.H = region.H;
+        ns.baseVd = baseVd;
+        ns.perCurve = perCurve;
+        // 轨道深拷贝归槽所有 + perCurve重指(见AnimVecSlot.ownedTracks注释)
+        {
+            std::vector<const svganim::Track*> order;
+            auto findOwned = [&order](const svganim::Track* tr) -> int {
+                for (size_t i = 0; i < order.size(); i++)
+                    if (order[i] == tr) return (int)i;
+                return -1;
+            };
+            for (auto& pc : ns.perCurve)
+                for (const svganim::Track* tr : pc) {
+                    int ix = findOwned(tr);
+                    if (ix < 0) { order.push_back(tr); ix = (int)order.size() - 1; }
+                }
+            ns.ownedTracks.reserve(order.size());
+            for (const svganim::Track* tr : order) ns.ownedTracks.push_back(*tr);
+            for (auto& pc : ns.perCurve)
+                for (auto& tr : pc) tr = &ns.ownedTracks[(size_t)findOwned(tr)];
+        }
+        ns.baseArr = base;
+        render::TexHandle rt = B->createStagingTexture(region.W, region.H);
+        if (rt == render::INVALID_TEX) return 0;
+        ns.tex = (uint32_t)rt;
+        bool gpuOk = animVecBuildSlot(ns, baseVd, ns.perCurve, base);
+        if (gpuOk) gpuOk = animVecRenderGpu(ns, t);
+        if (!gpuOk) animVecRenderCpu(ns, t);
+        ns.lastT = t;
+        ns.use = ++s_animVecClock;
+        if (s_animVecSlots.size() >= kAnimVecSlotMax) {
+            size_t victim = 0;
+            for (size_t i = 1; i < s_animVecSlots.size(); i++)
+                if (s_animVecSlots[i].use < s_animVecSlots[victim].use) victim = i;
+            if (s_animVecSlots[victim].tex)
+                B->destroyTexture((render::TexHandle)s_animVecSlots[victim].tex);
+            s_animVecSlots.erase(s_animVecSlots.begin() + (long)victim);
+        }
+        s_animVecSlots.push_back(std::move(ns));
+        slot = &s_animVecSlots.back();
+    } else if (slot->lastT != t) {
+        // 命中且时间前进: 逐帧物化(GPU优先, 非安全整帧CPU兜底)
+        bool gpuOk = !slot->groups.empty() && animVecRenderGpu(*slot, t);
+        if (!gpuOk) animVecRenderCpu(*slot, t);
+        slot->lastT = t;
+    }
+    if (frameSig) {
+        uint64_t h = key;
+        float ft = (float)t;
+        uint32_t bits; memcpy(&bits, &ft, 4);
+        h ^= (uint64_t)bits * 1099511628211ull;
+        *frameSig = h ? h : 1;
+    }
+    return slot->tex;
+}
+
 // (#3042 S3) 动画驱动的编辑显示RT: layerVectorData → vd序↔Layer曲线序映射
 // (layerVectorData skip 无效曲线, targetCurves=Layer曲线序) → perCurve/base
-// 构建(base op 系自 srcXml, 同源拆分对回溯同看图链) → svgAnimApplyToVectorData
-// (t) → 内容签名(动画值逐帧变=sig变=RT重建) → ensureVectorDisplayRTShared。
-// 轨道对本层无目标=数据不变=sig同=缓存命中零重建(静止期零开销)。
+// 构建(base op 系自 srcXml, 同源拆分对回溯同看图链) → (#3092)统一动画渲染器
+// (持久RT+GPU物化, 看图/编辑完全共用) → Layer 弱引用。
+// 轨道对本层无目标=数据不变=t不变=零开销。
 uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
                                     const VectorDisplayRegion& region,
                                     const std::vector<svganim::Track>& tracks, double t,
@@ -1596,15 +2016,13 @@ uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
         }
         svganim::baseFromXml(sx, base[i]);
     }
-    svgAnimApplyToVectorData(perCurve, base, t, data, canvasW, canvasH);
-    uint64_t sig = vectorCurveDataSignature(data);
-    sig ^= regionMixKey(region);   // 区域/系数入键(与看图侧同式)
-    if (sig == 0) sig = 1;
-    uint32_t tex = ensureVectorDisplayRTShared(sig, canvasW, canvasH, data, region);
+    uint64_t fsig = 0;
+    uint32_t tex = svgAnimVectorDisplayFrame(lsig, data, perCurve, base, t,
+                                             canvasW, canvasH, region, &fsig);
     l.vectorDispTexHandle = tex;
     l.vectorDispTexW = tex ? region.W : 0;
     l.vectorDispTexH = tex ? region.H : 0;
-    l.vectorDispSig = tex ? sig : 0;
+    l.vectorDispSig = tex ? fsig : 0;
     return tex;
 }
 

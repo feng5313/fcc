@@ -1031,21 +1031,27 @@ static bool fcpGpuCompositeLayers(const fcp::FcpLayerSet& ls, int rtW, int rtH,
 // ============================================================================
 
 // ============================================================================
-// (#3042 S3) 看图侧 SVG SMIL/CSS 动画求值 — drawViewerVectorOverlay 按文档时间
-// svganim::docTime() 驱动目标属性逐帧变化。轨道来源: curves 串尾 T token
-// (svganim 全轨道表含内嵌 + "#fccanim" targetCurves 映射, 解码期一次解析);
-// 按 curves 内容哈希单槽缓存(一次解析, 逐帧仅数值插值)。显示应用 = vd 副本
-// 样式覆盖(颜色/opacity链除权还原/dab宽度/dashoffset) + transform 锚点仿射
-// (编辑态锚点不污染; additive/accumulate 在 svganim 仿射域累积)。
+// (#3042 S3) 看图侧 SVG SMIL/CSS 动画 — 按文档时间 svganim::docTime() 驱动。
+// (#3092风主令) 解析缓存多槽化: 键=curves 串内容哈希(LRU 4), 存基础数据
+// (播放期静态: 锚点+基础样式)+全轨道表+轨道映射+静态内容签名 —
+// 旧单槽缓存在多层矢量文档下逐层互斥失效=每层每帧全量字符串解析(卡顿源);
+// 现每帧只在统一渲染器 editor::svgAnimVectorDisplayFrame 内做轨道求值
+// (GPU物化: 持久RT+静态几何+仿射/渐变uniform, 看图/编辑完全共用)。
+// 槽内 perCurve 指针指入槽自身 tracks —— std::vector 移动保持内部 buffer
+// 地址, 槽搬运后指针仍有效(旧数据销毁=整个槽被淘汰, 不再被引用)。
 // ============================================================================
-struct ViewerSvgAnimCache {
-    uint64_t key = 0;                                   // curves 串内容哈希
-    std::vector<svganim::Track> tracks;                 // T token 全轨道表(含内嵌)
-    std::vector<std::vector<const svganim::Track*>> perCurve;   // 逐曲线轨道指针
-    std::vector<svganim::Base> base;                    // 逐曲线基础值(srcXml opacity系)
+struct ViewerVecCacheEntry {
+    uint64_t key = 0;                                    // curves 串内容哈希
+    editor::VectorCurveData vd;                          // 基础数据(解析一次)
+    std::vector<svganim::Track> tracks;                  // T token 全轨道表
+    std::vector<std::vector<const svganim::Track*>> perCurve;   // 指入 tracks
+    std::vector<svganim::Base> base;                     // 逐曲线 op 系基值
     bool anyAnim = false;
+    uint64_t staticSig = 0;                              // 静态内容签名(共享缓存键)
+    uint64_t use = 0;
 };
-static ViewerSvgAnimCache s_vsaCache;
+static std::vector<ViewerVecCacheEntry> s_vsaSlots;      // LRU 4
+static uint64_t s_vsaSlots_clock = 0;
 
 static uint64_t svgHashStr(const std::string& s) {
     uint64_t h = 1469598103934665603ull;
@@ -1060,56 +1066,62 @@ static float svgBaseOp(const std::string& xml, const char* key) {
     return 1.f;
 }
 
-// curves 内容 → 轨道表+逐曲线映射+基础值(内容键命中=复用, 零重解析)
-static void buildViewerSvgAnim(const fcp::FcpLayerRaw& l, editor::VectorCurveData& vd) {
+// curves 内容 → 解析缓存(命中=零解析; miss=全量解析一次: vd+轨道+映射+签名)
+static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
     uint64_t key = svgHashStr(l.curves);
-    if (s_vsaCache.key == key) return;                 // 内容未变=复用
-    s_vsaCache = ViewerSvgAnimCache{};
-    s_vsaCache.key = key;
+    for (auto& e : s_vsaSlots)
+        if (e.key == key) { e.use = ++s_vsaSlots_clock; return &e; }
+    editor::VectorCurveData vd;
+    if (!viewerVectorData(l, vd)) return nullptr;        // 无有效曲线
+    ViewerVecCacheEntry ns;
+    ns.key = key;
+    ns.vd = std::move(vd);
     std::string tok = svganim::extractAnimToken(l.curves);
     if (!tok.empty()) {
         auto tks = svganim::decodeAnimPayload(tok);
-        for (auto& tr : tks) s_vsaCache.tracks.push_back(std::move(tr));
+        for (auto& tr : tks) ns.tracks.push_back(std::move(tr));
     }
-    size_t n = vd.styles.size();
-    s_vsaCache.perCurve.resize(n);
-    s_vsaCache.base.resize(n);
+    const size_t n = ns.vd.styles.size();
+    ns.perCurve.resize(n);
+    ns.base.resize(n);
     for (size_t i = 0; i < n; i++) {
         // 同源拆分对(fill/stroke): srcXml 在首条 → 回溯最近 SVG 非空原文(同 shape)
-        std::string sx = vd.styles[i].srcXml;
+        std::string sx = ns.vd.styles[i].srcXml;
         if (sx.empty()) {
             for (size_t k = i; k-- > 0; ) {
-                const auto& prev = vd.styles[k];
+                const auto& prev = ns.vd.styles[k];
                 if (prev.svg && !prev.srcXml.empty()) { sx = prev.srcXml; break; }
             }
         }
-        if (!sx.empty()) {
-            // T token 已含全轨道(内嵌含targetCurves), srcXml 只取基础值
-        }
-        s_vsaCache.base[i].fillOp = svgBaseOp(sx, "fill-opacity");
-        s_vsaCache.base[i].strokeOp = svgBaseOp(sx, "stroke-opacity");
-        s_vsaCache.base[i].op = svgBaseOp(sx, "opacity");
+        ns.base[i].fillOp = svgBaseOp(sx, "fill-opacity");
+        ns.base[i].strokeOp = svgBaseOp(sx, "stroke-opacity");
+        ns.base[i].op = svgBaseOp(sx, "opacity");
     }
-    for (auto& tr : s_vsaCache.tracks) {
+    for (auto& tr : ns.tracks) {
         std::vector<int> tg = tr.targetCurves;
         if (tg.empty() && !tr.targetId.empty()) {   // 旧档无映射: id 兜底解析
             for (size_t i = 0; i < n; i++) {
                 std::string idv;
-                if (!vd.styles[i].srcXml.empty() &&
-                    svganim::extractAttr(vd.styles[i].srcXml, "id", idv) && idv == tr.targetId)
+                if (!ns.vd.styles[i].srcXml.empty() &&
+                    svganim::extractAttr(ns.vd.styles[i].srcXml, "id", idv) && idv == tr.targetId)
                     tg.push_back((int)i);
             }
         }
-        for (int ci : tg) if (ci >= 0 && ci < (int)n) s_vsaCache.perCurve[ci].push_back(&tr);
+        for (int ci : tg) if (ci >= 0 && ci < (int)n) ns.perCurve[ci].push_back(&tr);
     }
-    s_vsaCache.anyAnim = !s_vsaCache.tracks.empty();
-}
-
-// 按文档时间求值并应用到 vd — 共享唯一实现 editor::svgAnimApplyToVectorData
-// (#3042 S3 主体已迁 editor_vector.cpp: 编辑/看图两链显示结果逐位一致)
-static void applyViewerSvgAnims(ViewerSvgAnimCache& vsa, editor::VectorCurveData& vd,
-                                double t, int canvasW, int canvasH) {
-    editor::svgAnimApplyToVectorData(vsa.perCurve, vsa.base, t, vd, canvasW, canvasH);
+    ns.anyAnim = !ns.tracks.empty();
+    ns.staticSig = editor::vectorCurveDataSignature(ns.vd);
+    if (ns.staticSig == 0) ns.staticSig = 1;
+    ns.use = ++s_vsaSlots_clock;
+    constexpr size_t kMax = 4;   // 同屏矢量层(典型≤2)+编辑反馈余量
+    if (s_vsaSlots.size() >= kMax) {
+        size_t victim = 0;
+        for (size_t i = 1; i < s_vsaSlots.size(); i++)
+            if (s_vsaSlots[i].use < s_vsaSlots[victim].use) victim = i;
+        s_vsaSlots.erase(s_vsaSlots.begin() + (long)victim);
+    }
+    s_vsaSlots.push_back(std::move(ns));
+    return &s_vsaSlots.back();
 }
 
 // .fcc矢量线框层条目 → VectorCurveData(锚点串+样式串; 有效性判据与编辑器统一)
@@ -1314,6 +1326,10 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
     };
     // (#15235风主令) 静态显示=当前组(与像素合成循环同口径): 矢量层跟随当前帧/页组
     const fcp::FcpCurGroups curG = fcp::fcpStaticCurGroups(ls.layers);
+    // (#3092) 文档时钟激活键: 任一矢量层含轨道 → 以该层内容键激活(旧逐层
+    // setActive 最后层覆盖=多层文档最后无动画层把时钟覆盖停走)
+    uint64_t svgActiveKey = 0;
+    bool svgActiveAny = false;
     for (const auto& l : ls.layers) {   // bottom-up(与编辑模式同一遮盖次序)
         // (#15159-3风主令) 动画标记关闭的帧组层: 不参与任何渲染(与compositeFcp同口径)
         if (!l.isAnimationFrame && l.animFrameIdx >= 0) continue;
@@ -1323,17 +1339,13 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
         if (fcp::fcpStaticOtherGroup(l, curG)) continue;   // (#15235) 其他帧/页面不处理
         if (!l.visible || l.opacity <= 0.f || l.w <= 0 || l.h <= 0) continue;
         if ((l.fccType != "curve" && l.fccType != "curve-text") || !l.vectorMode) continue;
-        editor::VectorCurveData vd;
-        if (!viewerVectorData(l, vd)) continue;
-        // (#3042 S3) SVG SMIL/CSS 动画: 轨道表(内容缓存)+按文档时间求值应用;
-        // 时钟激活标志随内容键(setActive 键变=换文档自动归零)
-        buildViewerSvgAnim(l, vd);
-        // (#3085 F11) 统一链激活时时钟键归统一链: 静态层的 anyAnim=false 不得
-        // 把 active 覆盖掉(否则帧动画时钟每帧归零=动画停走)
-        if (s_vfa.anim) svganim::setActive(vfaKey, true);
-        else svganim::setActive(s_vsaCache.key, s_vsaCache.anyAnim);
-        if (s_vsaCache.anyAnim)
-            applyViewerSvgAnims(s_vsaCache, vd, svganim::docTime(), ls.canvasW, ls.canvasH);
+        // (#3092) 解析缓存(内容键命中=零解析; 旧版每帧全量字符串解析=卡顿源)
+        ViewerVecCacheEntry* ve = getViewerVecCache(l);
+        if (!ve) continue;
+        if (ve->anyAnim || svgActiveKey == 0) {
+            svgActiveKey = ve->key;
+            svgActiveAny = ve->anyAnim;
+        }
         // (#2847风主令) 光栅区域与编辑模式同口径: 画布对齐层=可见子区域×显示像素比
         // → 任意放大都清晰且内存由视口有界(旧"画布×ss≤16.7M像素"护栏=放大到一定
         // 比例矢量不再变清晰的根因); 非对齐层回退整幅画布+护栏系数
@@ -1358,18 +1370,20 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             reg.H = (int)std::lround(ls.canvasH * (double)sc);
             if (reg.W <= 0 || reg.H <= 0) continue;
         }
-        // (#2878风主令·四模式渲染统一) 内容规范签名+区域混入=共享缓存完整键
-        // (与编辑模式同一键空间: vectorCurveDataSignature(渲染输入规范哈希)
-        // ^ regionMixKey — 旧viewerVecContentSig(字符串哈希)与编辑侧
-        // layerVectorSignature(字段哈希)两套键值域不同=跨模式永不命中)
-        uint64_t sig = editor::vectorCurveDataSignature(vd);
-        sig ^= editor::regionMixKey(reg);
-        if (sig == 0) sig = 1;
-        // 共享缓存ensure: 键=内容+区域(层身份不入键) — 与编辑模式同一键空间
-        // → 进/退编辑跨模式命中同一张RT(渲染结果逐位一致零跳变); LRU/换代
-        // 由缓存统一管理
-        const uint32_t tex = editor::ensureVectorDisplayRTShared(
-            sig, ls.canvasW, ls.canvasH, vd, reg);
+        // (#3092) 上屏RT来源分流:
+        //   动画层=统一动画渲染器(持久RT+GPU物化, 与编辑模式完全共用);
+        //   静止层=内容规范签名+区域混入的共享缓存(跨模式命中同一张RT)。
+        uint32_t tex = 0;
+        if (ve->anyAnim) {
+            tex = editor::svgAnimVectorDisplayFrame(
+                ve->key, ve->vd, ve->perCurve, ve->base, svganim::docTime(),
+                ls.canvasW, ls.canvasH, reg);
+        } else {
+            uint64_t sig = ve->staticSig ^ editor::regionMixKey(reg);
+            if (sig == 0) sig = 1;
+            tex = editor::ensureVectorDisplayRTShared(
+                sig, ls.canvasW, ls.canvasH, ve->vd, reg);
+        }
         if (!tex) continue;
         // (#2878十一轮) mesh载体: 顶点UV(0-1, 内容区=[pad,1-pad]由主图PS收缩)
         // → RT子区域texel仿射映射(主图阴影pad复合进uvRect, PS pad传0):
@@ -1396,6 +1410,11 @@ static void drawViewerVectorOverlay(const fcp::FcpLayerSet& ls, int fboW, int fb
             0.0f, 1.0f, 1.0f,
             mesh, warpMvp, uvRect, l.opacity);
     }
+    // (#3085 F11) 统一链激活时时钟键归统一链: 静态层的 anyAnim=false 不得
+    // 把 active 覆盖掉(否则帧动画时钟每帧归零=动画停走); 否则按静态矢量层
+    // 内容键激活(#3092: 任一层含轨道=激活, 键变=换文档时钟归零)
+    if (s_vfa.anim) svganim::setActive(vfaKey, true);
+    else if (svgActiveKey) svganim::setActive(svgActiveKey, svgActiveAny);
     drawFrameAnimHosts();   // (#3085 F11) 帧矢量层=统一链逐帧求值(静态背景之上)
     B->setNearestFilter(false);
 }
