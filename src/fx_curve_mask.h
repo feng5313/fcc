@@ -78,15 +78,6 @@ int resolution(Slot slot);
 // 返回false: mask未激活或全空
 bool getBoundsUV(Slot slot, float& uMin, float& vMin, float& uMax, float& vMax);
 
-// (#3123 D) mask **非零支持域** UV 包围盒 (阈值 >0, 含栅格 AA 柔边低值; getBoundsUV
-//   阈值 >127 不含柔边 → 用作 scissor 基底会切到 blend>0 像素)。缓存命中 O(1);
-//   未缓存时按 cpu 栅格扫描。返回false: mask未激活或全空。
-// (#3123 D2) thr8>0: 按 8bit 阈值取**强支持域** (raw>thr8) — 模糊后值≤raw最大值,
-//   故 blurred>bandLo 的像素必落在 raw>bandLo 域内; 配合 blur 半采样盒外扩即保守。
-//   阈值变化时重扫一次 (缓存单阈值, edgeFade 稳态下命中)。
-bool getSupportBoundsUV(Slot slot, float& uMin, float& vMin, float& uMax, float& vMax,
-                        int thr8 = 0);
-
 void shutdown();
 
 } // namespace fxcurvemask

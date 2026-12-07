@@ -503,7 +503,7 @@ void dx11PumpDebugLayerLogs();
 // 仅主渲染线程调用 Begin/End (与被测段同线程); Poll 仅主循环。
 // env 键 dx11.gpuMs.0~7 (ms, -1=无数据)。
 // ============================================================================
-#define GPU_DBG_SLOTS 16
+#define GPU_DBG_SLOTS 14
 #define GPU_DBG_RING  4
 
 /// 槽表 (固定, env 键描述同源):
@@ -524,10 +524,6 @@ enum GpuDbgSlot {
     kGpuDbgComposite      = 11, // dx11CompositeScene (sceneTex→后备缓冲)
     kGpuDbgImgui          = 12, // ImGui RenderDrawData
     kGpuDbgOcRend         = 13, // 海面渲染 pass (ocps 内拆分预留)
-    // (#3123) swayorn 段归属拆分: sway=场景拷贝+弹簧CS+ps_sway Draw;
-    // orn=挂饰 captureScene+每挂饰 viewport Draw
-    kGpuDbgSway           = 14,
-    kGpuDbgOrn            = 15,
 };
 
 /// 注册槽用途名 (幂等; 首次打印一行日志 = 挂钩点活着自证)

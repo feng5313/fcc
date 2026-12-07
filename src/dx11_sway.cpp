@@ -29,7 +29,6 @@
 #include "platform_time.h"
 #include "shader_manager.h"     // shader 外部化+热重载
 #include "main_dispatch.h"      // fcc::mainThreadPost (后台编译完成主线程换装)
-#include "env.h"                // (#3123) A/B 开关 + 绘制/拷贝域诊断 env 键
 
 #include <atomic>
 #include <memory>
@@ -1093,44 +1092,6 @@ bool recogValid() {
     return s_detect.valid;   // 识别完成且数据有效 (自动测试推进门控)
 }
 
-// (#3123) swayorn 削减 A/B 开关 (同 run 切换做像素差分取证):
-//   sway.unionDraw: 1=两槽矩形相交时合并单次 Draw (默认), 0=分别 Draw (旧路径)
-//   sway.copyR: 拷贝域外扩 R 倍数覆盖 (0=1.0, 用于验证外扩是否可收紧)
-static float s_abUnion = 1.0f;
-static float s_abCopyR = 0.0f;
-// 诊断 (只读 env): 本帧场景拷贝矩形 / ps_sway 绘制并集矩形 (px)
-static int s_diagCopy[4] = { 0, 0, 0, 0 };
-static int s_diagDraw[4] = { 0, 0, 0, 0 };
-static void registerSwayEnv() {
-    static bool done = false;
-    if (done) return;
-    done = true;
-    Env::instance().registerFloat(
-        "sway.unionDraw", [] { return s_abUnion; },
-        [](double v) { s_abUnion = (float)v; },
-        "#3123 两槽矩形相交合并单次Draw A/B(1=默认/0=分别Draw旧)");
-    Env::instance().registerFloat(
-        "sway.copyR", [] { return s_abCopyR; },
-        [](double v) { s_abCopyR = (float)v; },
-        "#3123 场景拷贝域外扩倍数覆盖(0=1.0)");
-    Env::instance().registerFloat("sway.cpX", [] { return (float)s_diagCopy[0]; }, nullptr,
-                                  "#3123 本帧场景拷贝矩形 X(px)");
-    Env::instance().registerFloat("sway.cpY", [] { return (float)s_diagCopy[1]; }, nullptr,
-                                  "#3123 本帧场景拷贝矩形 Y(px)");
-    Env::instance().registerFloat("sway.cpW", [] { return (float)s_diagCopy[2]; }, nullptr,
-                                  "#3123 本帧场景拷贝矩形 宽(px)");
-    Env::instance().registerFloat("sway.cpH", [] { return (float)s_diagCopy[3]; }, nullptr,
-                                  "#3123 本帧场景拷贝矩形 高(px)");
-    Env::instance().registerFloat("sway.scX", [] { return (float)s_diagDraw[0]; }, nullptr,
-                                  "#3123 本帧ps_sway绘制并集矩形 X(px)");
-    Env::instance().registerFloat("sway.scY", [] { return (float)s_diagDraw[1]; }, nullptr,
-                                  "#3123 本帧ps_sway绘制并集矩形 Y(px)");
-    Env::instance().registerFloat("sway.scW", [] { return (float)s_diagDraw[2]; }, nullptr,
-                                  "#3123 本帧ps_sway绘制并集矩形 宽(px)");
-    Env::instance().registerFloat("sway.scH", [] { return (float)s_diagDraw[3]; }, nullptr,
-                                  "#3123 本帧ps_sway绘制并集矩形 高(px)");
-}
-
 void frame(const Params& p) {
     if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
     if (!ensureShaders()) return;
@@ -1177,10 +1138,6 @@ void frame(const Params& p) {
             uploadHeightField();       // 设备重建后重传
     }
 
-    // (#3123) swayorn 段归属拆分: 本槽覆盖 sway 全部 GPU 命令 (场景拷贝域 +
-    //   弹簧积分 CS + ps_sway Draw), 早退路径由 RAII 闭合
-    gpuDbgRegister(kGpuDbgSway, "sway");
-    GPU_DBG_SCOPE(kGpuDbgSway);
     // ── 时间/相位/幅值/方向平滑 (帧率无关) ──
     double now = platformGetTime();
     if (s_lastTime <= 0.0) s_lastTime = now;
@@ -1287,16 +1244,11 @@ void frame(const Params& p) {
     //    两槽矩形各自扩 R 后独立拷贝 (比 ∪AABB 省两矩形间空隙);
     //    相邻/重叠时合并为一次拷贝 (重复拷贝浪费带宽); 全失败 → 全屏。
     {
-        registerSwayEnv();
-        s_diagCopy[0] = s_diagCopy[1] = s_diagCopy[2] = s_diagCopy[3] = 0;  // 每帧重记
         float capMaxUV = (std::max)(g_config.swayCapTree,
                                     g_config.swayCapTree *
                                         g_config.swayGrassAmpMult);
         float diag = sqrtf(xf.dw * xf.dw + xf.dh * xf.dh);
-        // (#3123) copyR 覆盖 (0=1.0): A/B 验证外扩量是否可收紧 (位移上限=capMaxUV,
-        //   采样 ≤ cap → R=cap*diag 已含最大位移, +6 取整余量)
-        const int R = (int)ceilf(capMaxUV * diag *
-                                 (s_abCopyR > 0.f ? s_abCopyR : 1.0f)) + 6;
+        const int R = (int)ceilf(capMaxUV * diag) + 6;
         auto expandClamp = [&](const D3D11_RECT& in) {
             D3D11_RECT r;
             r.left = (std::max)(0, (int)in.left - R);
@@ -1306,17 +1258,6 @@ void frame(const Params& p) {
             return r;
         };
         auto doCopy = [&](const D3D11_RECT& r) {
-            // (#3123) 诊断: 本帧拷贝域并集 (px; D3D11_RECT 字段为 LONG → 显式转 int)
-            const int rl = (int)r.left, rt = (int)r.top, rr = (int)r.right, rb = (int)r.bottom;
-            if (s_diagCopy[2] > 0 && s_diagCopy[3] > 0) {
-                s_diagCopy[0] = (std::min)(s_diagCopy[0], rl);
-                s_diagCopy[1] = (std::min)(s_diagCopy[1], rt);
-                s_diagCopy[2] = (std::max)(s_diagCopy[2], rr - s_diagCopy[0]);
-                s_diagCopy[3] = (std::max)(s_diagCopy[3], rb - s_diagCopy[1]);
-            } else {
-                s_diagCopy[0] = rl; s_diagCopy[1] = rt;
-                s_diagCopy[2] = rr - rl; s_diagCopy[3] = rb - rt;
-            }
             if (!captureScene(r.left, r.top, r.right - r.left,
                               r.bottom - r.top)) {
                 probeFrameEnd();   // 提前返回路径也要闭合 DISJOINT
@@ -1538,14 +1479,9 @@ void frame(const Params& p) {
             s_oscSrv,           // t9 弹簧状态 (树+草共用)
         };
         g_dx11.context->PSSetShaderResources(0, 10, srvs);
-        // (#3123) 双矩形绘制: 森林/草地各自 scissor 分别 Draw; 两矩形**相交**时
-        //   重叠区被绘制两次 (PS 确定性幂等 → 输出相同) = 纯浪费 → 合并为一次
-        //   union Draw (覆盖面积 = union ≤ area0+area1, 省掉重叠部分)。不相交时
-        //   保持分别 Draw (不栅格化两矩形间空隙)。诊断: FCC_SWAY_NODRAW=1 跳过Draw;
-        //   sway.unionDraw=0 → 回退分别 Draw (A/B 像素差分取证)
-        s_diagDraw[0] = scRect.left; s_diagDraw[1] = scRect.top;
-        s_diagDraw[2] = scRect.right - scRect.left;
-        s_diagDraw[3] = scRect.bottom - scRect.top;
+        // 双矩形绘制: 森林/草地各自 scissor 分别 Draw (PS 像素 = 两矩形
+        //   并集, 远小于 bounds∪ 单矩形); 重叠区两次绘制输出相同 (确定性幂等);
+        //   诊断: FCC_SWAY_NODRAW=1 跳过Draw (保留拷贝/solver)
         {
             static bool noDraw = []() {
                 char nb[8] = {};
@@ -1554,28 +1490,8 @@ void frame(const Params& p) {
             }();
             if (!noDraw) {
                 bool anyRect = false;
-                if (rectOk[0] && rectOk[1]) {
-                    const bool inter = slotRect[0].left < slotRect[1].right &&
-                                       slotRect[1].left < slotRect[0].right &&
-                                       slotRect[0].top < slotRect[1].bottom &&
-                                       slotRect[1].top < slotRect[0].bottom;
-                    if (inter && s_abUnion > 0.5f) {
-                        D3D11_RECT u;
-                        u.left = (std::min)(slotRect[0].left, slotRect[1].left);
-                        u.top = (std::min)(slotRect[0].top, slotRect[1].top);
-                        u.right = (std::max)(slotRect[0].right, slotRect[1].right);
-                        u.bottom = (std::max)(slotRect[0].bottom, slotRect[1].bottom);
-                        g_dx11.context->RSSetScissorRects(1, &u);
-                        g_dx11.context->Draw(4, 0);
-                    } else {
-                        for (int i = 0; i < 2; i++) {
-                            g_dx11.context->RSSetScissorRects(1, &slotRect[i]);
-                            g_dx11.context->Draw(4, 0);
-                        }
-                    }
-                    anyRect = true;
-                } else if (rectOk[0] || rectOk[1]) {
-                    const int i = rectOk[0] ? 0 : 1;
+                for (int i = 0; i < 2; i++) {
+                    if (!rectOk[i]) continue;
                     g_dx11.context->RSSetScissorRects(1, &slotRect[i]);
                     g_dx11.context->Draw(4, 0);
                     anyRect = true;

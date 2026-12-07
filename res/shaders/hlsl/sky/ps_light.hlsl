@@ -31,7 +31,6 @@ cbuffer CB : register(b0) {
     float4 r19;  float4 r20;                   // 布料变形/闪核
     float4 r21;  float4 r22;                   // trail 裁剪盒/live 门控 (本 pass 未用)
     float4 r23;  // x=云合成裁剪 y=show云底 | z=#2873 场景云影强度 | w=#2873 层底视仰角tan
-    uint4 r26;   // (#3123) z=shadowPack (1×1 只算 shK 写 R), w=shKTex 有效 (逐像素 Load)
 };
 #define sunDir       r3.xyz
 #define turbidity    r5.w
@@ -62,7 +61,6 @@ cbuffer CB : register(b0) {
 Texture2D sceneTex : register(t0);                 // 图片渲染原样 (g_dx11.sceneTex)
 Texture2D<float4> cloudTex : register(t14);        // 云 dome show (oct uv, a=1-T 遮挡)
 Texture2D<float4> meanRGTex : register(t13);       // 1×1 R16G16F 均值归约 (sum,cnt)
-Texture2D<float4> shKTex : register(t15);          // (#3123) 1×1 外提云影遮挡系数 R
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
@@ -110,9 +108,7 @@ float cloudShadowMul() {
 
 float3 sceneLight(float3 disp) {
     if (lightInfl <= 0.001) return disp;
-    // (#3123) 遮挡系数外提: CPU 已用 1×1 pass 烘好 (r26.w=1) → 逐像素 Load 一次;
-    // 纹理不可用时回退原每像素计算 (同式逐位一致)
-    float shK = (r26.w > 0) ? shKTex.Load(int3(0, 0, 0)).r : cloudShadowMul();
+    float shK = cloudShadowMul();
     // #2795 白天快路径: sat/con 恒等 (CPU 判定 lightKGOn=1) 时 gamma 往返
     // pow(pow(x,2.2)*k,1/2.2) ≡ x·pow(k,1/2.2) (k 均匀每帧常量, CPU 预算
     // G 已含 lerp(1,k0,lightInfl)) — 每像素省 2×vec3 pow (~36 ALU);
@@ -192,9 +188,6 @@ float3 sceneLight(float3 disp) {
 }
 
 float4 main(PS_IN i) : SV_Target {
-    // (#3123) shadowPack 模式 (1×1 viewport): 只烘云影遮挡系数 (全帧常量) 写 R
-    if (r26.z > 0)
-        return float4(cloudShadowMul(), 0.0, 0.0, 0.0);
     float4 s = sceneTex.Sample(samp, i.uv);
     // #2364 风主令: 光照域 = 图片内部 (iuv∈[0,1], 与 ps_sky 天空合成门控
     // 同一刚性矩形)。图片 quad 外的阴影边距带/桌面背景属于观看环境, 不受

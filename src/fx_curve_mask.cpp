@@ -51,16 +51,6 @@ struct SlotState {
     //   sync() 光栅化时做一次
     bool boundsValid = false;
     float boundsUV[4] = { 0, 0, 0, 0 };
-
-    // (#3123 D) **非零支持域** 缓存 (阈值 >0, 含栅格 AA 柔边低值): getSupportBoundsUV
-    //   O(1) 读取 — mask>0 是 blend 可能非零的最保守超集基底 (再外扩 blur 足迹)
-    bool supportValid = false;
-    float supportUV[4] = { 0, 0, 0, 0 };
-    // (#3123 D2) **强支持域** 缓存 (raw>thr8): 模糊后值 ≤ raw 最大值 → blurred>bandLo
-    //   的像素必落在 raw>bandLo 域内; scissor 用此域 + blur 半采样盒外扩 = 精确保守。
-    int strongThr = -1;
-    bool strongValid = false;
-    float strongUV[4] = { 0, 0, 0, 0 };
     // #2233 后台重栅格化在飞标志(heavy路径) — CPU段后台线程, GPU上传段
     // 经 mainThreadPost 主线程执行(#2217 设备Create*与Present并发铁律)
     std::atomic<bool> bgBaking{false};
@@ -75,8 +65,6 @@ struct BgBakeResult {
     std::vector<float> dist;         // Ripple 槽: 有符号岸距离场(米)
     float boundsUV[4] = { 0, 0, 0, 0 };
     bool boundsValid = false;
-    float supportUV[4] = { 0, 0, 0, 0 };   // (#3123 D) 非零支持域 (阈值>0)
-    bool supportValid = false;
     double rasterMs = 0;
 };
 
@@ -461,25 +449,17 @@ void kickBgBake(Slot slot, const std::vector<BezierCurve>& curves,
         collectSlotPolys(snap, slot, pos, excl);
         rasterizePolys(r.cpu, res, pos, excl);
         if (slot == Slot::Ripple) computeShoreData(r.cpu, res, r.dist);
-        // bounds O(res²) 扫描 (与 sync 同步路径同款); (#3123 D) 同扫描顺带算非零支持域
+        // bounds O(res²) 扫描 (与 sync 同步路径同款)
         {
             int xMin = res, xMax = -1, yMin = res, yMax = -1;
-            int sxMin = res, sxMax = -1, syMin = res, syMax = -1;
             for (int y = 0; y < res; y++) {
                 const uint8_t* row = &r.cpu[(size_t)y * (size_t)res];
                 for (int x = 0; x < res; x++) {
-                    const uint8_t v = row[x];
-                    if (v > 127) {
+                    if (row[x] > 127) {
                         if (x < xMin) xMin = x;
                         if (x > xMax) xMax = x;
                         if (y < yMin) yMin = y;
                         if (y > yMax) yMax = y;
-                    }
-                    if (v > 0) {
-                        if (x < sxMin) sxMin = x;
-                        if (x > sxMax) sxMax = x;
-                        if (y < syMin) syMin = y;
-                        if (y > syMax) syMax = y;
                     }
                 }
             }
@@ -489,13 +469,6 @@ void kickBgBake(Slot slot, const std::vector<BezierCurve>& curves,
                 r.boundsUV[2] = (float)xMax / (float)(res - 1);
                 r.boundsUV[3] = (float)yMax / (float)(res - 1);
                 r.boundsValid = true;
-            }
-            if (sxMax >= 0) {
-                r.supportUV[0] = (float)sxMin / (float)(res - 1);
-                r.supportUV[1] = (float)syMin / (float)(res - 1);
-                r.supportUV[2] = (float)sxMax / (float)(res - 1);
-                r.supportUV[3] = (float)syMax / (float)(res - 1);
-                r.supportValid = true;
             }
         }
         r.rasterMs = (platformGetTime() - t0) * 1000.0;
@@ -522,11 +495,6 @@ void kickBgBake(Slot slot, const std::vector<BezierCurve>& curves,
                     s.boundsValid = r.boundsValid;
                     if (r.boundsValid)
                         memcpy(s.boundsUV, r.boundsUV, sizeof(float) * 4);
-                    s.supportValid = r.supportValid;   // (#3123 D)
-                    if (r.supportValid)
-                        memcpy(s.supportUV, r.supportUV, sizeof(float) * 4);
-                    s.strongValid = false;             // (#3123 D2) 栅格变→阈值域失效
-                    s.strongThr = -1;
                     s.lastEnabled = true;
                     s.lastCurveSig = r.sig;
                     s.lastImage = r.img;
@@ -597,29 +565,18 @@ bool sync(Slot slot, bool enabled, int resolution) {
     // #10150 岸距离场: Ripple 槽 mask 变化时重算 (连续场, 海洋岸坡物理用)
     if (slot == Slot::Ripple) computeShoreDistance(s);
 
-    // bounds 缓存重建 (O(res²) 扫描只在光栅化后做一次); (#3123 D) 同扫描算非零支持域
+    // bounds 缓存重建 (O(res²) 扫描只在光栅化后做一次)
     s.boundsValid = false;
-    s.supportValid = false;
-    s.strongValid = false;   // (#3123 D2) 栅格变→阈值域失效
-    s.strongThr = -1;
     {
         int xMin = res, xMax = -1, yMin = res, yMax = -1;
-        int sxMin = res, sxMax = -1, syMin = res, syMax = -1;
         for (int y = 0; y < res; y++) {
             const uint8_t* row = &s.cpu[(size_t)y * (size_t)res];
             for (int x = 0; x < res; x++) {
-                const uint8_t v = row[x];
-                if (v > 127) {
+                if (row[x] > 127) {
                     if (x < xMin) xMin = x;
                     if (x > xMax) xMax = x;
                     if (y < yMin) yMin = y;
                     if (y > yMax) yMax = y;
-                }
-                if (v > 0) {
-                    if (x < sxMin) sxMin = x;
-                    if (x > sxMax) sxMax = x;
-                    if (y < syMin) syMin = y;
-                    if (y > syMax) syMax = y;
                 }
             }
         }
@@ -629,13 +586,6 @@ bool sync(Slot slot, bool enabled, int resolution) {
             s.boundsUV[2] = (float)xMax / (float)(res - 1);
             s.boundsUV[3] = (float)yMax / (float)(res - 1);
             s.boundsValid = true;
-        }
-        if (sxMax >= 0) {
-            s.supportUV[0] = (float)sxMin / (float)(res - 1);
-            s.supportUV[1] = (float)syMin / (float)(res - 1);
-            s.supportUV[2] = (float)sxMax / (float)(res - 1);
-            s.supportUV[3] = (float)syMax / (float)(res - 1);
-            s.supportValid = true;
         }
     }
 
@@ -807,59 +757,6 @@ bool getBoundsUV(Slot slot, float& uMin, float& vMin, float& uMax, float& vMax) 
     uMax = (float)xMax / (float)(res - 1);
     vMin = (float)yMin / (float)(res - 1);
     vMax = (float)yMax / (float)(res - 1);
-    return true;
-}
-// (#3123 D) mask 非零支持域包围盒 (阈值 >0): scissor/可见域的最保守基底 —
-// getBoundsUV(>127) 不含栅格 AA 柔边低值, 用它裁剪会切到 blend>0 像素。
-// (#3123 D2) thr8>0: 强支持域 (raw>thr8)。模糊 (SampleLevel 三线) 输出 ≤ raw 最大值,
-//   故 blurred>bandLo 的像素必落在 raw>bandLo 域内 → 该域 + blur 半盒外扩 = 精确保守。
-bool getSupportBoundsUV(Slot slot, float& uMin, float& vMin, float& uMax, float& vMax,
-                        int thr8) {
-    SlotState& s = slotRef(slot);
-    if (!active(slot) || s.cpu.empty() || s.res < 1) return false;
-    if (thr8 <= 0) {
-        if (s.supportValid) {
-            uMin = s.supportUV[0];
-            vMin = s.supportUV[1];
-            uMax = s.supportUV[2];
-            vMax = s.supportUV[3];
-            return true;
-        }
-    } else if (s.strongValid && s.strongThr == thr8) {
-        uMin = s.strongUV[0];
-        vMin = s.strongUV[1];
-        uMax = s.strongUV[2];
-        vMax = s.strongUV[3];
-        return true;
-    }
-    int res = s.res;
-    int xMin = res, xMax = -1, yMin = res, yMax = -1;
-    for (int y = 0; y < res; y++) {
-        const uint8_t* row = &s.cpu[(size_t)y * (size_t)res];
-        for (int x = 0; x < res; x++) {
-            if ((int)row[x] > thr8) {
-                if (x < xMin) xMin = x;
-                if (x > xMax) xMax = x;
-                if (y < yMin) yMin = y;
-                if (y > yMax) yMax = y;
-            }
-        }
-    }
-    if (xMax < 0) return false;   // 该阈值下无内容 (全空 mask / 全域 ≤thr8)
-    uMin = (float)xMin / (float)(res - 1);
-    uMax = (float)xMax / (float)(res - 1);
-    vMin = (float)yMin / (float)(res - 1);
-    vMax = (float)yMax / (float)(res - 1);
-    if (thr8 <= 0) {
-        s.supportUV[0] = uMin; s.supportUV[1] = vMin;
-        s.supportUV[2] = uMax; s.supportUV[3] = vMax;
-        s.supportValid = true;
-    } else {
-        s.strongUV[0] = uMin; s.strongUV[1] = vMin;
-        s.strongUV[2] = uMax; s.strongUV[3] = vMax;
-        s.strongThr = thr8;
-        s.strongValid = true;
-    }
     return true;
 }
 

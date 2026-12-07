@@ -1427,7 +1427,6 @@ const char* kGpuDbgSlotDesc[GPU_DBG_SLOTS] = {
     "particle_render", "fxaa", "sb_solver", "water_sim",
     "sky_micro", "atmos_comp", "rplSim", "rplRend",
     "sky_light", "sky_sky", "holdCap", "composite", "imgui", "ocRend",
-    "sway", "orn",   // (#3123) swayorn 段归属拆分
 };
 
 struct GpuDbgMsInit {
