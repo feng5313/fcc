@@ -9420,6 +9420,13 @@ static int mainImpl(int argc, char** argv) {
                         // DComp排队, 同帧提交先后与合成无关。
                         s_pendConsume = r;
                         s_pendConsumeValid = true;
+                        // (#3119) mark(part)与pupd/prnd严格同频(仅粒子帧核心
+                        // 运行时发出): 原L9467处if(doRender)在非粒子doRender帧
+                        // 也发 → 频率失配使part段吸收非粒子帧整帧前缀(实测
+                        // 虚高~2.5ms)。置于帧核心返回点(其后清理代码无GPU
+                        // 命令, 段GPU时间戳语义与原位等价) → part=粒子帧
+                        // render段真实GPU(每帧摊销口径, 与prnd同)。
+                        gpuprof::mark("part");
                     } else {
                         // #9882: 跳帧迭代未跑帧核心 — dt退还budget守恒(mode2下模拟
                         // 时间不随渲染门控丢帧而变慢)
@@ -9464,7 +9471,8 @@ static int mainImpl(int argc, char** argv) {
             // (见consumeParticleFrameDX内dx11FsOverlayPresent)
 
             double _tAfterPart = platformGetTime();
-            if (doRender) gpuprof::mark("part");
+            // (#3119) gpuprof::mark("part")已移入帧核心块内(L9429, 与
+            // pupd/prnd严格同频发出) — 见该处注释。
             tPart = _tAfterPart - _tPartStart;
             // 诊断: FCC_PARTDBG=1时逐帧记录partMs, 每秒汇总(均值/最大/尖峰计数)
             // 性能面板"Particles now"列=本帧tPart; SLOW日志阈值30ms会掩盖尖峰

@@ -23,6 +23,7 @@
 // ============================================================================
 #include "crt_safe.h"
 #include "particle_system.h"
+#include "platform_time.h"       // platformGetTime (#3119 phase GPU探针窗计时)
 
 
 #include "particle_mesh.h"
@@ -3579,6 +3580,76 @@ bool ParticleSystem::scheduleSimSnapshot(long long atEpoch, const std::string& p
     return true;
 }
 
+// ============================================================================
+// (#3119) update()各phase GPU耗时探针 — 与[updP]CPU分段同界(phMark(k)=段k-1
+// 终点)。真值铁律: 每次测量新建query对(独立DISJOINT+ts对)读后即弃, 免疫
+// 跨帧复用陈旧数据(gpuprof/GPU_DBG ring混叠教训)。FCC_UPDPDBG=1启用,
+// 2s窗打印[updPG]九段GPU ms。
+// ============================================================================
+namespace {
+struct PgProbe {
+    ID3D11Query* dj = nullptr;
+    ID3D11Query* tb = nullptr;
+    ID3D11Query* te = nullptr;
+    bool issued = false;
+    void release() {
+        if (dj) dj->Release();
+        if (tb) tb->Release();
+        if (te) te->Release();
+        dj = tb = te = nullptr;
+        issued = false;
+    }
+    ~PgProbe() { release(); }
+    void begin() {
+        release();   // 覆盖未收割旧探针
+        if (!g_dx11.device || !g_dx11.context) return;
+        D3D11_QUERY_DESC ts = {};
+        ts.Query = D3D11_QUERY_TIMESTAMP;
+        D3D11_QUERY_DESC dd = {};
+        dd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        if (FAILED(g_dx11.device->CreateQuery(&dd, &dj)) ||
+            FAILED(g_dx11.device->CreateQuery(&ts, &tb)) ||
+            FAILED(g_dx11.device->CreateQuery(&ts, &te))) {
+            release();
+            return;
+        }
+        g_dx11.context->Begin(dj);
+        g_dx11.context->End(tb);
+    }
+    void end() {
+        if (!dj || !te) return;
+        g_dx11.context->End(te);
+        g_dx11.context->End(dj);
+        issued = true;
+    }
+    double pollMs() {   // 就绪返回ms并释放query; 未就绪-1保留原query
+        if (!issued || !dj || !tb || !te || !g_dx11.context) return -1.0;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d = {};
+        if (g_dx11.context->GetData(dj, &d, sizeof d, 0) != S_OK) return -1.0;
+        issued = false;
+        UINT64 b = 0, t = 0;
+        double ms = -1.0;
+        if (!d.Disjoint && d.Frequency &&
+            g_dx11.context->GetData(tb, &b, sizeof b, 0) == S_OK &&
+            g_dx11.context->GetData(te, &t, sizeof t, 0) == S_OK && t >= b)
+            ms = (double)(__int64)(t - b) * 1000.0 / (double)d.Frequency;
+        release();
+        return ms;
+    }
+};
+constexpr int kPgPhases = 9;    // 与s_updPh同界: gates..tail
+constexpr int kPgRing = 16;     // 16 update帧轮换(≈0.3s回读延迟)
+struct PgSet { PgProbe p[kPgPhases]; };
+PgSet g_pgSet[kPgRing];
+int g_pgWr = 0;
+double g_pgSum[kPgPhases] = {};
+int g_pgCnt[kPgPhases] = {};
+double g_pgWinT = 0;
+bool g_pgWinStarted = false;
+const char* kPgNames[kPgPhases] = {"gates", "prep",  "defrag", "phys", "emit",
+                                   "pemit",  "compact", "sorts", "tail"};
+}  // namespace
+
 void ParticleSystem::update(float dt) {
     if (!initialized_ || !gpu_ || !g_dx11.context) return;
     // 慢帧探针: dispatch序列(含帧末回读同步)>200ms即打印 —
@@ -3607,6 +3678,31 @@ void ParticleSystem::update(float dt) {
         return kDispatchBudgetMs - tMs();
     };
     auto* ctx = g_dx11.context;
+
+    // (#3119诊断) update()阶段CPU耗时分解 — FCC_UPDPDBG=1每30帧打印
+    // (env关闭=零影响; 数组静态累计, 打印后清零)
+    static double s_updPh[9] = {};
+    static int s_updPhN = 0;
+    static const bool s_updDbgOn = [] {
+        const char* e = getenv("FCC_UPDPDBG");
+        return e && e[0] == '1';
+    }();
+    auto phNow = [] {
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+    double s_updPhT0 = phNow();
+    if (s_updDbgOn) g_pgSet[g_pgWr].p[0].begin();   // #3119 GPU段0(gates)起
+    auto phMark = [&](int k) {
+        if (!s_updDbgOn || k <= 0) return;
+        double now = phNow();
+        s_updPh[k - 1] += now - s_updPhT0;
+        s_updPhT0 = now;
+        // #3119 GPU段探针: phMark(k)=段k-1终点(段k-1自phMark(k-1)起)
+        g_pgSet[g_pgWr].p[k - 1].end();
+        if (k < kPgPhases) g_pgSet[g_pgWr].p[k].begin();
+    };
 
 
     // 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
@@ -3697,6 +3793,7 @@ void ParticleSystem::update(float dt) {
     }
 
     // 雨落地复用type14/15 dens: 无独立水花/水波发射器时也要有默认VFX
+    phMark(1);   // #3119诊断: gates段(frameQuery/idleNoWork)
     fillDefaultTypeVfx(); // 统一兜底: 未初始化槽位填权威默认值
 
     ensureUBO();
@@ -3745,6 +3842,7 @@ void ParticleSystem::update(float dt) {
         emitElapsed = (float)env_.time;
     }
 
+    phMark(2);   // #3119诊断: prep段(vfx/UBO/emitter/fishDomain/variant/emit常量)
     // ---- Pass 0: freeList 重建 + 窗口安全下限收集 (详见cs_defrag) ----
     // 上一帧 emit/physics 已完成 = 粒子数据静态快照: CPU清零
     // freeCount/maxLiveSlot[81]/liveCount[82] → defrag CS 扫描窗口
@@ -4517,6 +4615,7 @@ void ParticleSystem::update(float dt) {
         ID3D11ShaderResourceView* srv23 = gpu_->hullParams.srv;
         ctx->CSSetShaderResources(dxb::kTHullParams, 1, &srv23);
     }
+    phMark(3);   // #3119诊断: defrag+lua出生段
     // physDeferred(收尾job首帧先出窗口) — 跳过phys dispatch,
     // 常量/绑定照常(零成本); 仅启动收尾几秒内使用
     if (!physDeferred_) {
@@ -4541,6 +4640,7 @@ void ParticleSystem::update(float dt) {
         }
         tTag("post-phys-dispatch");
     }
+    phMark(4);   // #3119诊断: phys段(8单元dispatch, deferred时≈0)
     clearCsUavs(0, 8);
     clearCsSrvs(dxb::kTAtlas, 16);   // t32..t47
 
@@ -4733,6 +4833,7 @@ void ParticleSystem::update(float dt) {
     // 下帧pollAsyncReadbacks()零阻塞消费(数据滞后1~2帧, 实例数/统计
     // 滞后语义与"渲染实例数=上帧分类活数"既有设计同向)。
     tTag("post-emit");
+    phMark(5);   // #3119诊断: emit段(Pass2发射dispatch)
 
     // 活跃类型掩码: 有发射器的类型必画; stickyTypes_(异步快照刷新的
     // emitterAlive粘滞位)并住仍在消亡的粒子类型
@@ -4784,6 +4885,7 @@ void ParticleSystem::update(float dt) {
     // 完全相同: 实例数=活粒子数零死槽, 死粒子由 VS life<=0 cull;
     // 爆发帧 1 帧滞后(下帧补上)。
     // ========================================================================
+    phMark(6);   // #3119诊断: pemit段(typeMask/renderInstanceCount CPU)
     {
         // === 本帧compact后回读本帧真实分类活数 ===
         // draw实例数/排序范围基址/compact计数/有效条目必须同帧一致
@@ -4860,6 +4962,7 @@ void ParticleSystem::update(float dt) {
         //   hail/fish无排序但同样哨兵化(draw padded防读旧帧残留索引
         //   =指向活粒子重复绘制透明加亮)。即使本帧不排序也要填。
         tTag("compact-done");
+        phMark(7);   // #3119诊断: compact段(含aliveCounter updSub)
         {
             auto padPow2 = [](int n) {
                 int p = 0;
@@ -4893,6 +4996,10 @@ void ParticleSystem::update(float dt) {
                 drawPaperPad_ = lastPaperAlive_;
                 drawSmokePad_ = lastSmokeAlive_;
             }
+            // (#3119)无损削减: 9域哨兵填充公共绑定一次提升 — shader/常量槽/
+            // 7个UAV跨域不变(原每域全量重绑+填后清绑; 每次dispatch的绑定态
+            // 与原逐域重绑逐字节相同), 仅cbParams逐域更新(DYNAMIC Map=纯CPU)。
+            // 全域空=零GPU命令(与原逐域早退语义一致, 不留绑定残留)。
             auto fillSentinel = [&](int mode, int padded) {
                 if (padded <= 0) return;
                 dxb::FillSentinelParams fp = {};
@@ -4900,6 +5007,13 @@ void ParticleSystem::update(float dt) {
                 fp.uMode = mode;
                 fp.uTypeDomStride = maxParticles_;   // #2597 B1: typeIdx域宽
                 uploadCb(gpu_->cbFillSentinel, &fp, sizeof(fp));
+                int fillGroups = (padded + 255) / 256;
+                ctx->Dispatch(fillGroups, 1, 1);
+            };
+            bool anyFill = drawMeshPad_ > 0 || drawBbPad_ > 0 || drawHailPad_ > 0 ||
+                           drawFishPad_ > 0 || drawFlakePad_ > 0 || drawBirdPad_ > 0 ||
+                           drawInsectPad_ > 0 || drawPaperPad_ > 0 || drawSmokePad_ > 0;
+            if (anyFill) {
                 ctx->CSSetShader(gpu_->csFillSentinel, nullptr, 0);
                 ctx->CSSetConstantBuffers(1, 1, &gpu_->cbFillSentinel);
                 bindUav(dxb::kUFillMeshIdx, gpu_->meshIdx.uav);
@@ -4909,19 +5023,17 @@ void ParticleSystem::update(float dt) {
                 bindUav(dxb::kUFillFishIdx, gpu_->fishIdx.uav);
                 bindUav(dxb::kUFillFlakeIdx, gpu_->flakeIdx.uav);
                 bindUav(dxb::kUFillTypeIdx, gpu_->typeIdx.uav);   // #2597 B1 四域并置
-                int fillGroups = (padded + 255) / 256;
-                ctx->Dispatch(fillGroups, 1, 1);
+                fillSentinel(0, drawMeshPad_);   // uMode: 0=填meshIdx
+                fillSentinel(1, drawBbPad_);     // uMode: 1=填bbIdx
+                fillSentinel(2, drawHailPad_);   // uMode: 2=填hailIdx
+                fillSentinel(3, drawFishPad_);   // uMode: 3=填fishIdx
+                fillSentinel(4, drawFlakePad_);  // uMode: 4=填flakeIdx (#2527)
+                fillSentinel(5, drawBirdPad_);   // uMode: 5..8=typeIdx四域
+                fillSentinel(6, drawInsectPad_); //   bird/insect/paper/smoke(#2597 B1)
+                fillSentinel(7, drawPaperPad_);
+                fillSentinel(8, drawSmokePad_);
                 clearCsUavs(0, 7);
-            };
-            fillSentinel(0, drawMeshPad_);   // uMode: 0=填meshIdx
-            fillSentinel(1, drawBbPad_);     // uMode: 1=填bbIdx
-            fillSentinel(2, drawHailPad_);   // uMode: 2=填hailIdx
-            fillSentinel(3, drawFishPad_);   // uMode: 3=填fishIdx
-            fillSentinel(4, drawFlakePad_);  // uMode: 4=填flakeIdx (#2527)
-            fillSentinel(5, drawBirdPad_);   // uMode: 5..8=typeIdx四域
-            fillSentinel(6, drawInsectPad_); //   bird/insect/paper/smoke(#2597 B1)
-            fillSentinel(7, drawPaperPad_);
-            fillSentinel(8, drawSmokePad_);
+            }
         }
 
         // 3b) meshIdx 深度排序 (bitonic) — 消除透明粒子交叠闪烁
@@ -4934,22 +5046,33 @@ void ParticleSystem::update(float dt) {
         //   跨类型层序=拆批固定序(render侧bird→insect→smoke), 云雾t11沉底
         //   键(-z-1e6)恒沉mega残列表最前先画, 层序保持。
         if (gpu_->csMeshSort && gpu_->csFillSentinel) {
+            // (#3119)无损削减①: 四列表公共绑定一次提升 — shader/常量槽/
+            // particles/emitters UAV跨列表不变(原每列表全量重绑+排后清绑),
+            // 每次dispatch的绑定态与原逐表重绑逐字节相同;
+            // 无损削减②: 单组(padded<=256)bitonic链内全排序 — uStage=-1,
+            // shader内(k,j)网络组内shared memory推进, 1次dispatch替代
+            // log2(padded)(log2+1)/2次pass dispatch(每次仅1组×256线程且
+            // pass间同UAV读写=串行依赖, 纯launch/屏障开销, 慢速regime下
+            // 每pass实测~90μs×51次=排序链主导update段GPU时间)。
+            // 比较交换序列逐元素相同 → meshIdx输出位相同(构造性无损, 见
+            // cs_mesh_sort.hlsl头注); 多组(>256)仍走逐pass路径。
+            dxb::MeshSortParams sp = {};
+            sp.uEmitterWindCount = emitterWindCount_;
+            sp.uViewAngle = viewAngle_;
+            memcpy(sp.uBehaviorAlias, tt.behaviorAlias, sizeof(sp.uBehaviorAlias));
             auto sortMeshList = [&](ID3D11UnorderedAccessView* listUav,
                                     int alive, int padded) {
                 if (alive <= 1 || padded < 2) return;
-                // 纯 bitonic 排序全范围(家族A键=相机旋转后深度, 与bbSort同源:
-                //   绑emitter缓冲 + uViewAngle/uEmitterWindCount/uBehaviorAlias)
-                ctx->CSSetShader(gpu_->csMeshSort, nullptr, 0);
-                ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSort);
-                bindUav(dxb::kUMshSortParticles, gpu_->particles.uav);
                 bindUav(dxb::kUMshSortMeshIdx, listUav);
-                bindUav(dxb::kUMshSortEmitters, gpu_->emitters.uav);
-                dxb::MeshSortParams sp = {};
-                sp.uEmitterWindCount = emitterWindCount_;
-                sp.uViewAngle = viewAngle_;
                 sp.uCount = padded;
-                memcpy(sp.uBehaviorAlias, tt.behaviorAlias, sizeof(sp.uBehaviorAlias));
                 int sortGroups = (padded + 255) / 256;
+                if (sortGroups == 1) {
+                    sp.uStage = -1;   // 单组链内全排序模式(shader内判)
+                    sp.uPass = 0;
+                    uploadCb(gpu_->cbSort, &sp, sizeof(sp));
+                    ctx->Dispatch(1, 1, 1);
+                    return;
+                }
                 for (int k = 2; k <= padded; k <<= 1) {
                     for (int j = k >> 1; j > 0; j >>= 1) {
                         sp.uStage = k;
@@ -4958,13 +5081,27 @@ void ParticleSystem::update(float dt) {
                         ctx->Dispatch(sortGroups, 1, 1);
                     }
                 }
-                clearCsUavs(0, 3);
             };
-            sortMeshList(gpu_->meshIdx.uav, lastMeshAlive_, drawMeshPad_);
-            // #2597 B1: 三域段UAV视图(FirstElement=dom*N) — 与独立列表等价
-            sortMeshList(gpu_->typeIdxUav[0], lastBirdAlive_, drawBirdPad_);
-            sortMeshList(gpu_->typeIdxUav[1], lastInsectAlive_, drawInsectPad_);
-            sortMeshList(gpu_->typeIdxUav[3], lastSmokeAlive_, drawSmokePad_);
+            // 全列表空=零GPU命令(与原逐表早退语义一致, 不留绑定残留)
+            bool anyMeshSort =
+                (lastMeshAlive_ > 1 && drawMeshPad_ >= 2) ||
+                (lastBirdAlive_ > 1 && drawBirdPad_ >= 2) ||
+                (lastInsectAlive_ > 1 && drawInsectPad_ >= 2) ||
+                (lastSmokeAlive_ > 1 && drawSmokePad_ >= 2);
+            if (anyMeshSort) {
+                // 纯 bitonic 排序全范围(家族A键=相机旋转后深度, 与bbSort同源:
+                //   绑emitter缓冲 + uViewAngle/uEmitterWindCount/uBehaviorAlias)
+                ctx->CSSetShader(gpu_->csMeshSort, nullptr, 0);
+                ctx->CSSetConstantBuffers(1, 1, &gpu_->cbSort);
+                bindUav(dxb::kUMshSortParticles, gpu_->particles.uav);
+                bindUav(dxb::kUMshSortEmitters, gpu_->emitters.uav);
+                sortMeshList(gpu_->meshIdx.uav, lastMeshAlive_, drawMeshPad_);
+                // #2597 B1: 三域段UAV视图(FirstElement=dom*N) — 与独立列表等价
+                sortMeshList(gpu_->typeIdxUav[0], lastBirdAlive_, drawBirdPad_);
+                sortMeshList(gpu_->typeIdxUav[1], lastInsectAlive_, drawInsectPad_);
+                sortMeshList(gpu_->typeIdxUav[3], lastSmokeAlive_, drawSmokePad_);
+                clearCsUavs(0, 3);
+            }
         }
 
         // 3c) bbIdx 深度排序 (bitonic) — 雪花/火焰/烟花/萤火虫交叠闪烁同理
@@ -4984,17 +5121,27 @@ void ParticleSystem::update(float dt) {
             sp.uCount = padded;
             sp.uViewAngle = viewAngle_;
             int sortGroups = (padded + 255) / 256;
-            for (int k = 2; k <= padded; k <<= 1) {
-                for (int j = k >> 1; j > 0; j >>= 1) {
-                    sp.uStage = k;
-                    sp.uPass = j;
-                    uploadCb(gpu_->cbSort, &sp, sizeof(sp));
-                    ctx->Dispatch(sortGroups, 1, 1);
+            if (sortGroups == 1) {
+                // (#3119) 单组链内全排序: 比较交换序列逐元素相同=输出位相同
+                // (构造性无损, 见cs_bb_sort.hlsl头注)
+                sp.uStage = -1;
+                sp.uPass = 0;
+                uploadCb(gpu_->cbSort, &sp, sizeof(sp));
+                ctx->Dispatch(1, 1, 1);
+            } else {
+                for (int k = 2; k <= padded; k <<= 1) {
+                    for (int j = k >> 1; j > 0; j >>= 1) {
+                        sp.uStage = k;
+                        sp.uPass = j;
+                        uploadCb(gpu_->cbSort, &sp, sizeof(sp));
+                        ctx->Dispatch(sortGroups, 1, 1);
+                    }
                 }
             }
             clearCsUavs(0, 8);
         }
         tTag("sorts-done");
+        phMark(8);   // #3119诊断: sorts段(pad哨兵+bitonic排序)
         // [E-挂载点] render(): VS读取分类索引 SRV — t6=meshIdx / t8=bbIdx /
         // t0=particles(stride4 float) / t4/t5/t11=mesh流 / t13=varParams /
         // t14=atlasPages + 图集t32/场景t33/atmos t34/Perlin t36/波高t37 —
@@ -5063,6 +5210,47 @@ void ParticleSystem::update(float dt) {
             dbgPrint("[physSnap] 无法打开 %s\n", snapPath_.c_str());
         }
         if (wrote && s_envSnapExit) g_viewer.shouldExit = true;
+    }
+    phMark(9);   // #3119诊断: tail段(track/lua/physSnap)
+    if (s_updDbgOn && ++s_updPhN >= 30) {
+        dbgPrint("[updP] frames=%d gates=%.2f prep=%.2f defrag=%.2f phys=%.2f "
+                 "emit=%.2f pemit=%.2f compact=%.2f sorts=%.2f tail=%.2f\n",
+                 s_updPhN, s_updPh[0], s_updPh[1], s_updPh[2], s_updPh[3],
+                 s_updPh[4], s_updPh[5], s_updPh[6], s_updPh[7], s_updPh[8]);
+        memset(s_updPh, 0, sizeof(s_updPh));
+        s_updPhN = 0;
+    }
+    if (s_updDbgOn) {   // #3119: 轮换GPU探针环+收割最老帧+2s窗打印
+        g_pgWr = (g_pgWr + 1) % kPgRing;
+        PgSet& old = g_pgSet[(g_pgWr + 1) % kPgRing];
+        for (int i = 0; i < kPgPhases; i++) {
+            double ms = old.p[i].pollMs();
+            if (ms >= 0.0) {
+                g_pgSum[i] += ms;
+                g_pgCnt[i]++;
+            }
+        }
+        if (!g_pgWinStarted) {
+            g_pgWinStarted = true;
+            g_pgWinT = platformGetTime();
+        }
+        if (platformGetTime() - g_pgWinT >= 2.0) {
+            dbgPrint("[updPG] gates=%.2f prep=%.2f defrag=%.2f phys=%.2f "
+                     "emit=%.2f pemit=%.2f compact=%.2f sorts=%.2f tail=%.2f "
+                     "(n=%d)\n",
+                     g_pgCnt[0] ? g_pgSum[0] / g_pgCnt[0] : -1.0,
+                     g_pgCnt[1] ? g_pgSum[1] / g_pgCnt[1] : -1.0,
+                     g_pgCnt[2] ? g_pgSum[2] / g_pgCnt[2] : -1.0,
+                     g_pgCnt[3] ? g_pgSum[3] / g_pgCnt[3] : -1.0,
+                     g_pgCnt[4] ? g_pgSum[4] / g_pgCnt[4] : -1.0,
+                     g_pgCnt[5] ? g_pgSum[5] / g_pgCnt[5] : -1.0,
+                     g_pgCnt[6] ? g_pgSum[6] / g_pgCnt[6] : -1.0,
+                     g_pgCnt[7] ? g_pgSum[7] / g_pgCnt[7] : -1.0,
+                     g_pgCnt[8] ? g_pgSum[8] / g_pgCnt[8] : -1.0, g_pgCnt[0]);
+            memset(g_pgSum, 0, sizeof(g_pgSum));
+            memset(g_pgCnt, 0, sizeof(g_pgCnt));
+            g_pgWinT = platformGetTime();
+        }
     }
     // ---- #2328 帧末提交异步回读快照(全链dispatch已入队, 快照=帧末终态;
     //      Copy×4+fwSfx清零+End标记全异步零阻塞, 下帧起零阻塞消费) ----
