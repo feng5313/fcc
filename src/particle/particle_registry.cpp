@@ -1396,16 +1396,11 @@ static const fbx::FbxTexture* resolveSceneTexture(
     return n == 1 ? hit : nullptr;
 }
 
-bool rpcParticle(const char* op, const json& args, json& out) {
-    using namespace particles;
     // 纯RPC/扩展场景(裸图无粒子配置+面板未开)粒子系统未初始化 —
     // 自动kick异步初始化(主循环下一帧消费requestParticleInit;
     // worker模式数秒就绪)。各op按原逻辑报"not ready", 调用方
     // (lua扩展/HTTP客户端)按错误稍后重试, 就绪后成功 — 与面板
     // 打开才初始化的懒加载语义兼容, RPC路径自愈。
-    if (!g_particleSystem)
-        g_viewer.requestParticleInit = true;
-    auto& reg = ParticleRegistry::instance();
     // === #1873R3: 动态类型注册(数据驱动 — 风主#8699/#8700) ===
     // register_type { name, behavior=-1, variants=N, defaultsFrom=-1,
     //                 tex_slot_w=0, tex_slot_h=0, panel=[{param,label,min,max,fmt,tip}] }
@@ -1417,7 +1412,9 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     // #1873(风主#8696"通用API"): panel数组 = 面板参数声明(自描述滑条:
     //   param绑定vfxA..F通道/label标签/min/max范围/fmt格式/tip提示),
     //   参数面板按声明通用渲染 — 核心零类型特判。
-    if (!strcmp(op, "register_type")) {
+static bool rpcParticle_register_type(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         std::string name = args.value("name", "");
         std::string nameEn = args.value("name_en", "");
         int behavior = args.value("behavior", -1);
@@ -1697,19 +1694,25 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                 });
         }
         return true;
-    }
-    if (!strcmp(op, "unregister_type")) {
+}
+
+static bool rpcParticle_unregister_type(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
         bool ok = reg.unregisterType(type);
         out["ok"] = ok;
         if (!ok) out["error"] = "type not registered";
         return true;
-    }
+}
+
     // === #2059: kill_types_by_src — 按注册来源前缀清场(扩展卸载链调用) ===
     // args: {prefix} — 清该包 register_type 注册的全部类型:
     // 双系统发射器+活粒子(含永生粒子)+注册态(槽段/变体域/面板类别)。
     // 返回 {killed:[type...]}。
-    if (!strcmp(op, "kill_types_by_src")) {
+static bool rpcParticle_kill_types_by_src(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         std::string prefix = args.value("prefix", "");
         if (prefix.empty()) {
             out["error"] = "kill_types_by_src: prefix required";
@@ -1735,13 +1738,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["killed"] = std::move(killed);
         return true;
-    }
+}
+
     // === #1873(#1929槽位尺寸错位自愈): declare_slot_dims — 已注册类型的
     // 逐槽尺寸重声明(通用API) ===
     // args: { type, dims=[[w,h]×variant] } — 与register_type的tex_slot_dims
     // 同构; declareDynSlotDims幂等(尺寸变化自动排队relayout)。供扩展在
     // 缓存重建/解析缺项自愈后修正槽声明, 无需unregister重注册(会清变体域)。
-    if (!strcmp(op, "declare_slot_dims")) {
+static bool rpcParticle_declare_slot_dims(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
         const TypeMeta* m = reg.getTypeMeta(type);
         if (!m) {
@@ -1769,11 +1775,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["declared"] = declared;
         return true;
-    }
+}
+
     // === #1873: set_panel_params — 更新已注册类型的面板参数声明(通用API) ===
     // args: { type, panel=[{param,label,min,max,fmt,tip}] }
     //   与 register_type panel 字段同构; 单独提交便于扩展分步注册。
-    if (!strcmp(op, "set_panel_params")) {
+static bool rpcParticle_set_panel_params(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
         if (!args.contains("panel") || !args["panel"].is_array()) {
             out["ok"] = false;
@@ -1802,8 +1811,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["panel"] = (int)pp.size();
         return true;
-    }
-    if (!strcmp(op, "info")) {
+}
+
+static bool rpcParticle_info(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         json types = json::array();
         // 含动态注册类型(17) — 遍历全部枚举类型
         // #8700(风主"粒子类别全部动态"): 动态注册类型(registry.register_type)
@@ -1972,10 +1984,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         }
         out["ready"] = g_particleSystem != nullptr;
         return true;
-    }
+}
+
     // FXAA开关(3D渲染抗锯齿) — lua: fcc.rpc('particle','fxaa',{enabled=1})
     // debug-server: POST /rpc/particle/fxaa {"enabled":0}; enabled缺省=查询
-    if (!strcmp(op, "fxaa")) {
+static bool rpcParticle_fxaa(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleSystem) {
             out["error"] = "fxaa: system not ready";
             return true;
@@ -1989,11 +2003,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["enabled"] = g_particleSystem->fxaaEnabled();
         return true;
-    }
+}
+
     // #12635-2 烟雾交互画笔强度 — lua: fcc.rpc('particle','set_smoke_brush',{k=0.5})
     // debug-server: POST /rpc/particle/set_smoke_brush {"k":-0.5}; k缺省=查询
     // (云交互#2663同款: 正=生成轨迹烟带~负=驱散吹洞; 渲染期属性不落盘)
-    if (!strcmp(op, "set_smoke_brush")) {
+static bool rpcParticle_set_smoke_brush(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleSystem) {
             out["error"] = "set_smoke_brush: system not ready";
             return true;
@@ -2007,8 +2023,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["k"] = g_particleSystem->smokeBrushK();
         return true;
-    }
-    if (!strcmp(op, "register_variant")) {
+}
+
+static bool rpcParticle_register_variant(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         // args: {type, slot?(缺=动态分配), id, cn, en, translations?{lang:name}}
         if (!args.contains("type") || !args.contains("cn")) {
             out["error"] = "register_variant: missing type/cn";
@@ -2065,8 +2084,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["slot"] = got;
         out["count"] = cnt;
         return true;
-    }
-    if (!strcmp(op, "set_params")) {
+}
+
+static bool rpcParticle_set_params(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         // args: {type, variant, shape?[4], fallA?[4], fallB?[4]}
         if (!args.contains("type") || !args.contains("variant")) {
             out["error"] = "set_params: missing type/variant";
@@ -2096,8 +2118,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                                                p.shape, p.fallA, p.fallB, p.user);
         out["ok"] = true;
         return true;
-    }
-    if (!strcmp(op, "get_params")) {
+}
+
+static bool rpcParticle_get_params(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
         int variant = args.value("variant", -1);
         particles::VariantParams p;
@@ -2119,9 +2144,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["user"] = std::move(fu);
         out["custom"] = p.custom;
         return true;
-    }
+}
+
     // #1873(风主): 导出atlas大纹理PNG — 贴图内容验证(path缺省temp/atlas.png)
-    if (!strcmp(op, "export_atlas")) {
+static bool rpcParticle_export_atlas(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleTextures) {
             out["error"] = "export_atlas: no textures";
             return true;
@@ -2130,9 +2157,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = g_particleTextures->exportAtlasPNG(path.c_str());
         out["path"] = path;
         return true;
-    }
+}
+
     // === #1815: 程序化贴图 — Lua生成RGBA像素直接写入atlas槽位(异步上传GPU) ===
-    if (!strcmp(op, "set_pixels")) {
+static bool rpcParticle_set_pixels(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         // args: {type, variant, w, h, pixels_b64} — w/h必须与槽位布局一致
         // (动态槽=128x128; 内置槽查slot_info; 尺寸不符拒绝)
         int type = args.value("type", -1);
@@ -2184,7 +2214,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         // (多鱼同图案/白块, slot_info gen/up=true仍绿灯的"半同步"悬案根因)。
         if (ok) pushAtlasUVsToSystems();
         return true;
-    }
+}
+
     // === #1873(风主): fbx 贴图直传槽位 — lua 零像素折腾的一步式通用API ===
     // args: {type, variant, path, texture=名 | mesh=idx,
     //        keys?: [{rgb:[r,g,b 0..1], tol, soft}] (<=8, 标准chroma key),
@@ -2193,7 +2224,9 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     //       resizeRGBA(box-filter 缩至槽尺寸) → setSlotPixelsAsync 异步上传
     //       → setAtlasUVs 推送主+FS(同 set_pixels 语义)。
     // 素材幕色语义完全由调用方声明; 不声明 key 时忠实直传(通用默认)。
-    if (!strcmp(op, "set_texture_fbx")) {
+static bool rpcParticle_set_texture_fbx(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
         int variant = args.value("variant", -1);
         int base = particleTypeTexBase(type);
@@ -2324,8 +2357,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         if (!ok) out["error"] = "set_texture_fbx: setSlotFromRGBA failed";
         if (ok) pushAtlasUVsToSystems();
         return true;
-    }
-    if (!strcmp(op, "slot_info")) {
+}
+
+static bool rpcParticle_slot_info(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
         int variant = args.value("variant", 0);
         int base = particleTypeTexBase(type);
@@ -2345,10 +2381,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["uploaded"] = g_particleTextures->slotUploaded(slot);
         }
         return true;
-    }
+}
+
     // #1873R8: atlas上传管线诊断 — 定位GPU上传断点(atlasTexture是否为0/
     // 队列积压/relayout循环)。诊断专用op, 零副作用。
-    if (!strcmp(op, "atlas_debug")) {
+static bool rpcParticle_atlas_debug(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleTextures) {
             out["error"] = "atlas_debug: no textures";
             return true;
@@ -2368,11 +2406,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["uploadedCount"] = d.uploadedCount;
         out["ok"] = true;
         return true;
-    }
+}
+
     // (#2517诊断) slot_px — 读槽CPU侧权威像素(atlas页缓冲), 前8像素RGBA
     // 十六进制快照。定位"槽内容黑"断点: CPU黑=入队数据/构造端, CPU正常
     // 屏黑=GPU上传链(UpdateSubresource/WARP)。
-    if (!strcmp(op, "slot_px")) {
+static bool rpcParticle_slot_px(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleTextures) {
             out["error"] = "slot_px: no textures";
             return true;
@@ -2395,9 +2435,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["px"] = hex;
         out["ok"] = true;
         return true;
-    }
+}
+
     // === #1815: 程序化模型 — Lua提交整type的每变体mesh(verts+indices) ===
-    if (!strcmp(op, "set_mesh")) {
+static bool rpcParticle_set_mesh(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         // args: {type, variants: [{verts:[x,y,z,u,v,nx,ny,nz ×N], indices:[i0,i1,i2...]}, ...≤16]}
         int type = args.value("type", -1);
         if (type < 0 || type >= kMaxParticleTypes) {
@@ -2521,13 +2564,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["variants"] = (int)parsed.size();
         return true;
-    }
+}
+
     // === #2077: set_mesh_depth_mode — 类型级mesh渲染深度模式(通用API) ===
     // mode=0: 默认(合并pass画家算法透明混合); mode=1: 不透明粒子(alpha≥0.5)
     // 走真深度通道(深度测试+写入, 粒子间像素级硬遮挡), 半透明粒子(alpha<0.5)
     // 仍走透明混合 — 同类型材质透明度自动分流, 材质切换零同步。
     // 适用: 静态布局粒子排序键相等时bitonic乱序遮挡错乱(先例纸片t3)。
-    if (!strcmp(op, "set_mesh_depth_mode")) {
+static bool rpcParticle_set_mesh_depth_mode(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
         int mode = args.value("mode", 0);
         if (type < 0 || type >= kMaxParticleTypes) {
@@ -2546,7 +2592,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["type"] = type;
         out["mode"] = mode;
         return true;
-    }
+}
+
     // === #1873(风主#8759): fbx.model_to_particle — 单/多模型直通粒子系统 ===
     // "列举fbx内的所有模型,获取单个模型,必须可以直接用于粒子系统模型;
     //  贴图应该由接口自动处理" — 按 fbx.model_list 的 model 序号直通:
@@ -2566,7 +2613,9 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     // 逐贴图指纹 = fbx身份+贴图名+tex_dirs文件身份+keys/dilate → 命中免解析
     // 直传处理管线。全命中时本op零fbx解析(启动提速~2s)。fsScale非空(逐变体
     // morph)禁用缓存。贴图幂等: 同指纹同槽已上传即跳过(等价旧lua侧slot_info门)。
-    if (!strcmp(op, "model_to_particle")) {
+static bool rpcParticle_model_to_particle(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         std::string path = args.value("path", "");
         int type = args.value("type", -1);
         if (type < 0 || type >= kMaxParticleTypes) {
@@ -3283,11 +3332,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["textures"] = json::array();   // 统一管线: 贴图入SceneGpu原生链
         out["ok"] = true;
         return true;
-    }
+}
+
     // === #1873(风主): fbx 几何直写 mesh 库 — 薄封装(json↔库层API) ===
     // 几何归一化/UV编码/部件聚合全部在 ParticleMeshLibrary 层
     // (buildFbxVariants/commitFbxVariants, particle_mesh.h), 此处仅参数转换。
-    if (!strcmp(op, "set_mesh_fbx")) {
+static bool rpcParticle_set_mesh_fbx(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         int type = args.value("type", -1);
         if (type < 0 || type >= kMaxParticleTypes) {
             out["error"] = "set_mesh_fbx: invalid type";
@@ -3403,10 +3455,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         }
         out["variants"] = std::move(vj);
         return true;
-    }
+}
+
     // === #1873: restore_mesh — 恢复指定type的内置程序mesh(撤销set_mesh) ===
     // 关闭扩展时还原内置粒子特效观感; 贴图恢复走 ensure_slots(重新程序生成)。
-    if (!strcmp(op, "restore_mesh")) {
+static bool rpcParticle_restore_mesh(const char* op, const json& args, json& out) {
+    using namespace particles;
         int type = args.value("type", -1);
         if (type < 0 || type >= kMaxParticleTypes) {
             out["error"] = "restore_mesh: invalid type";
@@ -3428,9 +3482,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["type"] = type;
         return true;
-    }
+}
+
     // === #1873: 世界域查询 — lua生态位布局动态适配(全屏FS系统世界=窗口物理域) ===
-    if (!strcmp(op, "world_info")) {
+static bool rpcParticle_world_info(const char* op, const json& args, json& out) {
+    using namespace particles;
         auto dumpSys = [](ParticleSystem* ps) -> nlohmann::json {
             nlohmann::json j;
             if (!ps) { j = nullptr; return j; }
@@ -3452,11 +3508,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["main"] = dumpSys(g_particleSystem);
         out["fs"] = dumpSys(g_particleSystemFS);
         return true;
-    }
+}
+
     // === #2100 生物网格/水域几何快照 — 3D坐标对齐数据分析(不看图) ===
     // 数值导出: bioGrid域(uBioGridMin/Max同源)+维度+格步, 水面mask矩形
     // (uFishMaskRect同源)+激活态, 与fish_dump联用做分布覆盖分析。
-    if (!strcmp(op, "bio_info")) {
+static bool rpcParticle_bio_info(const char* op, const json& args, json& out) {
+    using namespace particles;
         ParticleSystem* ps = g_particleSystem;
         if (!ps) { out["error"] = "no particle system"; return true; }
         out["ok"] = true;
@@ -3480,11 +3538,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["maskRot"] = {mcos, msin};
         out["maskRes"] = mres;
         return true;
-    }
+}
+
     // === #15669 鱼层诊断: 回读水下 MRT 层 (fishSrv) 像素统计 ===
     // HTTP: /rpc/particle/dump_fish — 鱼画没画/alpha 分布/bbox 一次取证。
     // GPU 回读走主线程 (D3D11 immediate context 非线程安全)。
-    if (!strcmp(op, "dump_fish")) {
+static bool rpcParticle_dump_fish(const char* op, const json& args, json& out) {
+    using namespace particles;
         ParticleSystem* sys = g_particleSystem;
         if (!sys || !g_dx11.device || !g_dx11.context) {
             out["error"] = "particle system not ready"; return true;
@@ -3653,11 +3713,13 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["bbox"] = {st.x0, st.y0, st.x1, st.y1};
         }
         return true;
-    }
+}
+
     // === #1873: FS系统发射器清单+状态 — debug-server"列举全屏粒子"API ===
     // HTTP: /rpc/particle/fs_list 或 /rpc/fs/list; lua: fcc.rpc('particle','fs_list')
     // owner线程同步读(FS发射器数组非线程安全)。
-    if (!strcmp(op, "fs_list")) {
+static bool rpcParticle_fs_list(const char* op, const json& args, json& out) {
+    using namespace particles;
         ParticleSystem* fsSys = g_particleSystemFS;
         json ems = rpcOnOwnerSync<json>([fsSys] {
             json arr = json::array();
@@ -3692,9 +3754,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["world"] = {ww, wh};
         }
         return true;
-    }
+}
+
     // === #1873: mesh数据链诊断 — 主/FS两系统的type元数据快照 ===
-    if (!strcmp(op, "mesh_info")) {
+static bool rpcParticle_mesh_info(const char* op, const json& args, json& out) {
+    using namespace particles;
         int type = args.value("type", -1);
         if (type < 0 || type >= kMaxParticleTypes) {
             out["error"] = "mesh_info: invalid type";
@@ -3727,12 +3791,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             }
         }
         return true;
-    }
+}
+
     // === #1873: mesh库变体顶点流导出(离线核验几何/归一化/部件摆位) ===
     // args: {type, variant, path} — 与 setMeshData 同构展开索引后写出二进制:
     //   int32 count, int32 variant, int32 mvidx, int32 nvar, 之后 count×8 float。
     // 只读诊断(op 不改变任何状态); 走 owner 同步路由避免与 commit 并发撕裂。
-    if (!strcmp(op, "dump_mesh")) {
+static bool rpcParticle_dump_mesh(const char* op, const json& args, json& out) {
+    using namespace particles;
         int type = args.value("type", -1);
         int variant = args.value("variant", 0);
         std::string path = args.value("path", "temp/mesh_dump.bin");
@@ -3806,13 +3872,15 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["nvar"] = nvar;
         out["path"] = path;
         return true;
-    }
+}
+
     // === #1873: 活粒子SSBO诊断dump(通用API) — dumpFishDiagnostics暴露:
     //   每活粒子32f(#1940扩容: 24f→32f, [0..23]语义不变+尾部extra2/extra3
     //   自定义状态槽)(posSize/velLife/rotation/angVel/typeColor/extra/extra2/extra3)×≤600
     //   + env/uniform块 + 雪emitter块。b64返回(main+FS两系统), 离线分析
     //   朝向/速度/尺寸/贴图槽链路。只读诊断。
-    if (!strcmp(op, "dump_particles")) {
+static bool rpcParticle_dump_particles(const char* op, const json& args, json& out) {
+    using namespace particles;
         // args: {type?=过滤类型(-1=全部), max?=返回上限(1..20000, 缺省600)}
         // → b64槽位流(每粒子32f) + nfish(返回数) + nTotal(过滤后活粒子总数,
         // 不受max截断 — 大池测量无假象)
@@ -3838,14 +3906,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         dumpSys(g_particleSystem, out["main"]);
         dumpSys(g_particleSystemFS, out["fs"]);
         return true;
-    }
+}
+
 
     // === #2595 Phase3 金标准harness: 确定性回放快照(main系统) ===
     // args: {epoch:N(在该执行帧末全池回读), path_out:"...", reset:true(先归零回放原点)}
     // 用法: 场景就绪+环境输入固定 → kill_all清历史粒子 → 本op(重置原点+预约)
     //       → 等文件落盘; 两路径各跑一遍逐字节diff(§9.2金标准)。
     // 前置env: FCC_PARTICLE_SEED(钉CPU随机源)+FCC_PARTICLE_DT(钉帧dt)
-    if (!strcmp(op, "sim_snapshot")) {
+static bool rpcParticle_sim_snapshot(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleSystem) {
             out["ok"] = false;
             out["error"] = "sim_snapshot: system not ready";
@@ -3869,15 +3939,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["epoch"] = epoch;
         out["path"] = po;
         return true;
-    }
+}
+
 
     // === #8860 粒子轨迹记录器(通用调试API) — owner线程update尾部分隔采样
     //   SSBO, 帧流[tSec, n, n×20f](pos/vel/yaw/pitch/roll/size/life/seed/
     //   variant/type/slot/…)。track_start{interval,maxSec,type,maxFrames} /
     //   track_stop / track_status / track_export{path_out?}→b64。
     //   main+FS双系统同模式; lua: fcc.rpc('particle','track_start',{...})。
-    if (!strcmp(op, "track_start") || !strcmp(op, "track_stop") ||
-        !strcmp(op, "track_status") || !strcmp(op, "track_export")) {
+static bool rpcParticle_track_start_track_stop_track_status_track_export(const char* op, const json& args, json& out) {
+    using namespace particles;
         float iv = args.value("interval", 0.1f);
         float mxs = args.value("maxSec", 60.0f);
         int tf = args.value("type", -1);
@@ -3948,14 +4019,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["bytes"] = txt.size();
         }
         return true;
-    }
+}
+
 
     // === #1915+#8832 生物网格统计 — 空间管理系统运行指标(main+FS双系统):
     //   gridless=占位失败数(满格新生儿, 持续高位=出生域过挤)
     //   blocked=满格移动拒绝数(滑行/回退, 高位=种群密度饱和=硬约束在工作)
     //   eaten=被捕食消亡数(生态循环速率)  — CPU帧首清零, 值=最近一帧
     //   slots=当前帧最大单鱼占用格数(#8832大鱼体轴分段占用指标, 小鱼=1)
-    if (!strcmp(op, "bio_stats")) {
+static bool rpcParticle_bio_stats(const char* op, const json& args, json& out) {
+    using namespace particles;
         auto bioSys = [](ParticleSystem* ps, nlohmann::json& j) -> bool {
             if (!ps) { j = nullptr; return false; }
             uint32_t st[4] = {0, 0, 0, 0};
@@ -3974,12 +4047,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         bioSys(g_particleSystem, out["main"]);
         bioSys(g_particleSystemFS, out["fs"]);
         return true;
-    }
+}
+
 
     // === #1929 行为域6粒子状态dump — 邻近感知/逃离/群游行为诊断:
     //   args: {fs?=false, max?=512} → fish=[{type,tex,x,y,z,vx,vy,vz,size}]
     //   过滤behaviorOf(type)==6(内置鱼群+动态鱼缸), main/FS按fs参数选择。
-    if (!strcmp(op, "fish_dump")) {
+static bool rpcParticle_fish_dump(const char* op, const json& args, json& out) {
+    using namespace particles;
         bool useFs = args.value("fs", false);
         int maxN = args.value("max", 512);
         if (maxN < 1 || maxN > 4096) maxN = 512;
@@ -4014,9 +4089,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["fish"] = std::move(jf);
         out["stride"] = kParticleSlotFloats; // #1940: GPU槽32f/粒子(8*vec4=128B; 消费方可探测扩容布局)
         return true;
-    }
+}
 
-    if (!strcmp(op, "ensure_slots")) {
+
+static bool rpcParticle_ensure_slots(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         // args: {type, count?} — 内置槽程序化异步生成; 动态槽由set_pixels提供
         int type = args.value("type", -1);
         int base = particleTypeTexBase(type);
@@ -4036,8 +4114,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["base"] = base;
         out["count"] = count;
         return true;
-    }
-    if (!strcmp(op, "kill_type")) {
+}
+
+static bool rpcParticle_kill_type(const char* op, const json& args, json& out) {
+    using namespace particles;
         int type = args.value("type", -1);
         if (type < 0 || type >= kMaxParticleTypes || !g_particleSystem) {
             out["error"] = "kill_type: invalid type";
@@ -4050,13 +4130,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         });
         out["ok"] = true;
         return true;
-    }
+}
+
     // === Lua精确批出生 — staging→cs_lua_spawn(owner update消费) ===
     // items=扁平float数组, 每项20f: {x,y,z,size, vx,vy,vz,life,
     //   type,variant,emitter,tag, pin,hue,light,0, fx1,fx2,fx3,fx4}
     // type需已register_type(shader端uTypeVariantCount门控拒生);
     // system: "main"缺省 / "fs"。返回queued(负数=溢出丢弃数)。
-    if (!strcmp(op, "spawn_batch")) {
+static bool rpcParticle_spawn_batch(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         ParticleSystem* ps = g_particleSystem;
         if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
         if (!ps) { out["error"] = "spawn_batch: system not ready"; return true; }
@@ -4098,14 +4181,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["queued"] = queued;
         return true;
-    }
+}
+
     // === Lua快照批 — 渲染层数据纯函数化(3D层=board数组直接驱动) ===
     // {items(≤2048项×20f同spawn_batch), clear_types:[int...], system}
     // 语义: clear_types的staging旧项/kill队列旧项剔除+kill重发取消,
     // 批前插staging(优先消费); Pass0b消费时先cs_lua_clear逐type清场
     // (死态+orphan→同帧physics统一回收)再出生 = 同帧原子"清+写"。
     // 渲染层每tick提交整板快照, 零影子状态零残留零闪烁。
-    if (!strcmp(op, "snapshot_batch")) {
+static bool rpcParticle_snapshot_batch(const char* op, const json& args, json& out) {
+    using namespace particles;
         ParticleSystem* ps = g_particleSystem;
         if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
         if (!ps) { out["error"] = "snapshot_batch: system not ready"; return true; }
@@ -4142,7 +4227,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = queued > 0;
         out["queued"] = queued;
         return true;
-    }
+}
+
     // === 标签击杀 — uLuaKillTag脉冲(type匹配+tag位掩码) ===
     // {type, tag, mask(缺省0xFFFFFFFF), exclude_gen(缺省-1=无),
     //  spawn_seq(出生批水位, 缺省0), system} — 钉住(b1p)/普通(c2)双路径;
@@ -4151,7 +4237,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     // 不误杀紧随出生的新代(kill重发帧同理)。
     // spawn_seq>已消费出生批数时引擎暂缓消费(新块先出生1帧, kill下帧
     // 杀旧=新旧同帧重叠, 消除换血空窗闪烁; 0=无依赖)。
-    if (!strcmp(op, "kill_tagged")) {
+static bool rpcParticle_kill_tagged(const char* op, const json& args, json& out) {
+    using namespace particles;
         ParticleSystem* ps = g_particleSystem;
         if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
         if (!ps) { out["error"] = "kill_tagged: system not ready"; return true; }
@@ -4168,14 +4255,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = queued > 0;
         out["queued"] = queued;
         return true;
-    }
+}
+
     // === 标签批量变换 — uLuaMove脉冲(命中同kill_tagged) ===
     // {type, tag, mask(缺省0xFFFFFFFF), dx, dy, scale(缺省1),
     //  px, py(缩放pivot, 缺省0), size_scale(缺省1),
     //  spawn_seq(出生批水位, 缺省0), system}
     // 应用: pos.xy=pivot+(pos.xy-pivot)*scale+delta; size*=sizeScale。
     // spawn_seq>已消费出生批数时引擎暂缓消费(封死move先于出生竞态)。
-    if (!strcmp(op, "move_tagged")) {
+static bool rpcParticle_move_tagged(const char* op, const json& args, json& out) {
+    using namespace particles;
         ParticleSystem* ps = g_particleSystem;
         if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
         if (!ps) { out["error"] = "move_tagged: system not ready"; return true; }
@@ -4198,7 +4287,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = queued > 0;
         out["queued"] = queued;
         return true;
-    }
+}
+
     // === 活粒子属性批更新 — set_state(长寿粒子零respawn数据驱动重绘) ===
     // {items: [type,tag,0,0,variant,hue,light,pin,alpha,0,0,0]×N (12f/条,
     //  N≤2048), system} 条目=match vec4+attrs vec4+attrs2 vec4;
@@ -4206,7 +4296,8 @@ bool rpcParticle(const char* op, const json& args, json& out) {
     // variant/hue/light/pin/alpha各字段-1=不改; pin: 0非钉/1,2钉住(10,11)/
     // 3休眠(12); alpha写extra.x=渲染vColor.a。每帧消费一批; 队列上限16批
     // (溢出整批丢弃, 返回queued=0感知)。
-    if (!strcmp(op, "set_state")) {
+static bool rpcParticle_set_state(const char* op, const json& args, json& out) {
+    using namespace particles;
         ParticleSystem* ps = g_particleSystem;
         if (args.value("system", "main") == "fs") ps = g_particleSystemFS;
         if (!ps) { out["error"] = "set_state: system not ready"; return true; }
@@ -4227,10 +4318,12 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = queued > 0;
         out["queued"] = queued;
         return true;
-    }
+}
+
     // === 生物网格信息 — Lua空间映射数据源(鱼群生物网格尺寸/格距) ===
     // owner同步读(emiters_非线程安全); main+fs双系统一并返回
-    if (!strcmp(op, "bio_grid_info")) {
+static bool rpcParticle_bio_grid_info(const char* op, const json& args, json& out) {
+    using namespace particles;
         auto dumpBio = [](ParticleSystem* ps) -> nlohmann::json {
             nlohmann::json j;
             if (!ps) { j = nullptr; return j; }
@@ -4250,8 +4343,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["main"] = dumpBio(g_particleSystem);
         out["fs"] = dumpBio(g_particleSystemFS);
         return true;
-    }
-    if (!strcmp(op, "kill_all")) {
+}
+
+static bool rpcParticle_kill_all(const char* op, const json& args, json& out) {
+    using namespace particles;
         // #1837: 清发射器+已出生粒子一并清除 (clear只删发射器, 已出生粒子
         // 按寿命继续存在 — 永生粒子会永远滞留画面)
         if (!g_particleSystem) {
@@ -4267,8 +4362,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         });
         out["ok"] = true;
         return true;
-    }
-    if (!strcmp(op, "select_type")) {
+}
+
+static bool rpcParticle_select_type(const char* op, const json& args, json& out) {
+    using namespace particles;
         // #1815(#8437面板联动验收): 面板程序化切类型 — 与点击类型按钮完全
         // 同路径(applyTypeDefaults内部自动路由owner线程: ensureSlots+全量默认)
         int type = args.value("type", -1);
@@ -4284,8 +4381,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["type"] = type;
         return true;
-    }
-    if (!strcmp(op, "select_variant")) {
+}
+
+static bool rpcParticle_select_variant(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         // #1815(#8437): 面板程序化选变体(模型分类滑条) — {type, variant0基}
         // owner线程: 全量重置到type默认 + paramTexIdx_=variant+1 + 重建发射器
         int type = args.value("type", -1);
@@ -4309,8 +4409,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["type"] = type;
         out["variant"] = variant;
         return true;
-    }
-    if (!strcmp(op, "variant_pick")) {
+}
+
+static bool rpcParticle_variant_pick(const char* op, const json& args, json& out) {
+    using namespace particles;
         // (#3071 F8) 程序化打开"模型自选"窗口(测试入口) — 与"自选"按钮同一
         // 状态语义(请求标志renderVariantPicker帧首消费), 需面板打开且当前
         // 类型分类域>1变体, 否则静默忽略(renderVariantPicker同判防御)。
@@ -4323,13 +4425,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["panelOpen"] = g_particleUI->isUIVisible();
         out["note"] = "applied on next panel frame (requires panel open + type with >1 variants)";
         return true;
-    }
+}
+
     // === #1815: 发射器管理(Lua远程添加/删除/查询粒子发射器) ===
     // === #1873: FS 双系统路由 — 与 particle_ui.cpp 的
     // kFsIdBase 高位标记约定一致: emitPositionMode==5 或 args.system=="fs"
     // → 发射器加入 g_particleSystemFS(全屏独立世界), 返回 id 带高位偏移;
     // remove/kill_type/info 按同一约定解析路由。FS 未就绪回退主系统。
-    if (!strcmp(op, "emitters.add")) {
+static bool rpcParticle_emitters_add(const char* op, const json& args, json& out) {
+    using namespace particles;
+    auto& reg = ParticleRegistry::instance();
         if (!g_particleSystem) {
             out["error"] = "emitters.add: particle system not ready";
             return true;
@@ -4367,14 +4472,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
             out["mouseAttract"] = ma;
         }
         return true;
-    }
+}
+
     // === #1873: 鼠标吸引/驱离强度独立设置 (通用API) ===
     // 与 emitters.add 的 mouseAttract 同源语义, 但独立成 op — 供脚本在
     // 发射器已存在时调整交互极性(如菜单切换"吸引/驱离"模式), 或发射器由
     // 面板创建时补齐交互强度。value: 正=吸引(左键点击=惊散), 负=驱离。
     // 说明: uMouse.z 是全局通道(所有发射器共享极性), 幅度由各发射器
     // |vfxC| 缩放 → 本 op 只设极性/基准强度, 不动 per-emitter 幅度。
-    if (!strcmp(op, "set_mouse_attract")) {
+static bool rpcParticle_set_mouse_attract(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleUI) {
             out["error"] = "set_mouse_attract: particle UI not ready";
             return true;
@@ -4387,14 +4494,16 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["value"] = v;
         out["mode"] = (v > 0.0f) ? "attract" : (v < 0.0f ? "repel" : "off");
         return true;
-    }
+}
+
     // === #1964: uMouse鼠标状态调试覆盖 (通用API, E2E自动化) ===
     // set_mouse_debug {x, y, attract, scatter, frames}: frames>0期间粒子物理
     // uMouse四分量取覆盖值。x/y=粒子世界坐标(原点=画面中心, Y向上; FS域=
     // 窗口×RT比例, 参world_info); attract=归一化激活度(-1~1, CS端×各emitter
     // |vfxC|); scatter=径向散开冲量; frames=持续update次数(主/FS双系统各1),
     // 耗尽恢复真实鼠标。owner线程路由(emitters.update同款)。
-    if (!strcmp(op, "set_mouse_debug")) {
+static bool rpcParticle_set_mouse_debug(const char* op, const json& args, json& out) {
+    using namespace particles;
         float x = args.value("x", 0.0f);
         float y = args.value("y", 0.0f);
         float attract = std::clamp(args.value("attract", 0.0f), -1.0f, 1.0f);
@@ -4415,8 +4524,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["frames"] = frames;
         out["note"] = "frames consumed per particle update (main+FS each 1)";
         return true;
-    }
-    if (!strcmp(op, "get_mouse_debug")) {
+}
+
+static bool rpcParticle_get_mouse_debug(const char* op, const json& args, json& out) {
+    using namespace particles;
         MouseDebugOverride md = rpcOnOwnerSync<MouseDebugOverride>(
             [] { return particleGetMouseDebug(); },
             MouseDebugOverride{});
@@ -4428,9 +4539,11 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["frames"] = md.frames;
         out["active"] = md.frames > 0;
         return true;
-    }
+}
+
     // (#2361五轮) 鼠标交互链实时诊断 — mousesample统一源/scope矩形/面板吸引滑条
-    if (!strcmp(op, "get_mouse_diag")) {
+static bool rpcParticle_get_mouse_diag(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleUI) { out["error"] = "no particle UI"; return true; }
         // mousesample主线程单线程访问 — rpcOnOwnerSync路由(与set_mouse_debug同款)
         std::string diag = rpcOnOwnerSync<std::string>(
@@ -4439,12 +4552,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         if (d.is_discarded()) out["error"] = "diag parse fail";
         else out["diag"] = d;
         return true;
-    }
+}
+
     // === #2503: 鼠标扫掠轨迹可视化对比(风主令#11682/#11698) ===
     // sweep_debug {on:0/1, cpu:0/1, gpu:0/1}: CPU/GPU轨迹分层独立开关
     // (on=两者同置, 缺省字段不动)。等价Lua: fcc.env_set("particle.
     // sweepDebug.cpu"/".gpu", true/false)。默认不显示。
-    if (!strcmp(op, "sweep_debug")) {
+static bool rpcParticle_sweep_debug(const char* op, const json& args, json& out) {
+    using namespace particles;
         bool cpu = g_sweepDebugCpu.load(std::memory_order_relaxed);
         bool gpu = g_sweepDebugGpu.load(std::memory_order_relaxed);
         if (args.contains("on")) {
@@ -4463,12 +4578,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
                         "red=raw dot, yellow=smoothed | gpu: magenta=old y*ca "
                         "trail, white=rendered pos(persp), orange=old ortho domain";
         return true;
-    }
+}
+
     // === #1964: 发射位置程序化切换 (通用API, E2E自动化) ===
     // set_emit_mode {mode 0~5}: 面板「发射位置」滑条的程序化等价 — 面板帧
     // 应用后走与用户拖滑条完全相同的切换处理链。需粒子面板打开(关闭时挂起
     // 待开)。
-    if (!strcmp(op, "set_emit_mode")) {
+static bool rpcParticle_set_emit_mode(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleUI) {
             out["error"] = "set_emit_mode: particle UI not ready";
             return true;
@@ -4484,8 +4601,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["panelOpen"] = g_particleUI->isUIVisible();
         out["note"] = "applied on next panel frame (requires panel open)";
         return true;
-    }
-    if (!strcmp(op, "emitters.remove")) {
+}
+
+static bool rpcParticle_emitters_remove(const char* op, const json& args, json& out) {
+    using namespace particles;
         int id = args.value("id", -1);
         bool toFs = (id & 0x40000000) != 0;
         ParticleSystem* sys = toFs ? g_particleSystemFS : g_particleSystem;
@@ -4504,12 +4623,14 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         });
         out["ok"] = true;
         return true;
-    }
+}
+
     // === #1873: emitters.update — 已存在发射器的部分字段修补(通用API) ===
     // args: {id, ...字段} — id语义同emitters.remove(0x40000000位=FS系统)。
     // 只修补出现的字段(缺省不动), 供扩展对场景sidecar遗留配置做定向自愈
     // (如 vfxF=0冻结鱼 / gravity>0沉底 / viewAngle俯视), 不必拆除重建发射器。
-    if (!strcmp(op, "emitters.update")) {
+static bool rpcParticle_emitters_update(const char* op, const json& args, json& out) {
+    using namespace particles;
         int id = args.value("id", -1);
         bool toFs = (id & 0x40000000) != 0;
         ParticleSystem* sys = toFs ? g_particleSystemFS : g_particleSystem;
@@ -4586,8 +4707,10 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["patched"] = patched;
         return true;
-    }
-    if (!strcmp(op, "emitters.clear")) {
+}
+
+static bool rpcParticle_emitters_clear(const char* op, const json& args, json& out) {
+    using namespace particles;
         if (!g_particleSystem) {
             out["error"] = "emitters.clear: particle system not ready";
             return true;
@@ -4607,7 +4730,76 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         });
         out["ok"] = true;
         return true;
-    }
+}
+
+bool rpcParticle(const char* op, const json& args, json& out) {
+// #3114 数据驱动分发表(替代 strcmp 链; 分支体纯搬运为上方 handler)
+    using namespace particles;
+    if (!g_particleSystem)
+        g_viewer.requestParticleInit = true;
+    struct RpcOpHandler { const char* name; bool (*fn)(const char*, const json&, json&); };
+    static const RpcOpHandler kOps[] = {
+        {"register_type", rpcParticle_register_type},
+        {"unregister_type", rpcParticle_unregister_type},
+        {"kill_types_by_src", rpcParticle_kill_types_by_src},
+        {"declare_slot_dims", rpcParticle_declare_slot_dims},
+        {"set_panel_params", rpcParticle_set_panel_params},
+        {"info", rpcParticle_info},
+        {"fxaa", rpcParticle_fxaa},
+        {"set_smoke_brush", rpcParticle_set_smoke_brush},
+        {"register_variant", rpcParticle_register_variant},
+        {"set_params", rpcParticle_set_params},
+        {"get_params", rpcParticle_get_params},
+        {"export_atlas", rpcParticle_export_atlas},
+        {"set_pixels", rpcParticle_set_pixels},
+        {"set_texture_fbx", rpcParticle_set_texture_fbx},
+        {"slot_info", rpcParticle_slot_info},
+        {"atlas_debug", rpcParticle_atlas_debug},
+        {"slot_px", rpcParticle_slot_px},
+        {"set_mesh", rpcParticle_set_mesh},
+        {"set_mesh_depth_mode", rpcParticle_set_mesh_depth_mode},
+        {"model_to_particle", rpcParticle_model_to_particle},
+        {"set_mesh_fbx", rpcParticle_set_mesh_fbx},
+        {"restore_mesh", rpcParticle_restore_mesh},
+        {"world_info", rpcParticle_world_info},
+        {"bio_info", rpcParticle_bio_info},
+        {"dump_fish", rpcParticle_dump_fish},
+        {"fs_list", rpcParticle_fs_list},
+        {"mesh_info", rpcParticle_mesh_info},
+        {"dump_mesh", rpcParticle_dump_mesh},
+        {"dump_particles", rpcParticle_dump_particles},
+        {"sim_snapshot", rpcParticle_sim_snapshot},
+        {"track_start", rpcParticle_track_start_track_stop_track_status_track_export},
+        {"track_stop", rpcParticle_track_start_track_stop_track_status_track_export},
+        {"track_status", rpcParticle_track_start_track_stop_track_status_track_export},
+        {"track_export", rpcParticle_track_start_track_stop_track_status_track_export},
+        {"bio_stats", rpcParticle_bio_stats},
+        {"fish_dump", rpcParticle_fish_dump},
+        {"ensure_slots", rpcParticle_ensure_slots},
+        {"kill_type", rpcParticle_kill_type},
+        {"spawn_batch", rpcParticle_spawn_batch},
+        {"snapshot_batch", rpcParticle_snapshot_batch},
+        {"kill_tagged", rpcParticle_kill_tagged},
+        {"move_tagged", rpcParticle_move_tagged},
+        {"set_state", rpcParticle_set_state},
+        {"bio_grid_info", rpcParticle_bio_grid_info},
+        {"kill_all", rpcParticle_kill_all},
+        {"select_type", rpcParticle_select_type},
+        {"select_variant", rpcParticle_select_variant},
+        {"variant_pick", rpcParticle_variant_pick},
+        {"emitters.add", rpcParticle_emitters_add},
+        {"set_mouse_attract", rpcParticle_set_mouse_attract},
+        {"set_mouse_debug", rpcParticle_set_mouse_debug},
+        {"get_mouse_debug", rpcParticle_get_mouse_debug},
+        {"get_mouse_diag", rpcParticle_get_mouse_diag},
+        {"sweep_debug", rpcParticle_sweep_debug},
+        {"set_emit_mode", rpcParticle_set_emit_mode},
+        {"emitters.remove", rpcParticle_emitters_remove},
+        {"emitters.update", rpcParticle_emitters_update},
+        {"emitters.clear", rpcParticle_emitters_clear},
+    };
+    for (const auto& h : kOps)
+        if (!strcmp(op, h.name)) return h.fn(op, args, out);
     out["error"] = std::string("particle: unknown op '") + op + "'";
     return true;
 }

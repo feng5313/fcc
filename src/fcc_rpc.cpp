@@ -2328,11 +2328,22 @@ const char* fccRpcDispatch(const char* domain, const char* op,
     bool handled = false;
     try {
         nlohmann::json args = parseArgs(jsonArgs);
-        if (!strcmp(domain, "app"))  handled = rpcApp(op, args, out);
-        else if (!strcmp(domain, "env"))  handled = rpcEnv(op, args, out);
-        else if (!strcmp(domain, "ui")) handled = rpcUi(op, args, out);
-        else if (strcmp(domain, "capture") == 0) handled = rpcCapture(op, args, out);
-        else if (!strcmp(domain, "particle")) {
+        // #3114 数据驱动域分发表(替代 strcmp 链; particle/node 特殊域在表前处理)
+        struct RpcDomainHandler { const char* name; bool (*fn)(const char*, const nlohmann::json&, nlohmann::json&); };
+        static const RpcDomainHandler kDomains[] = {
+            {"app", rpcApp}, {"env", rpcEnv}, {"ui", rpcUi}, {"capture", rpcCapture},
+            {"xgl", fccrpc::rpcXgl}, {"audio", rpcAudio}, {"fbx", fccrpc::rpcFbx},
+            {"overlay", fccrpc::rpcOverlay}, {"physics", fccrpc::rpcPhysics},
+            {"editor", fccrpc::rpcEditor}, {"media", fccrpc::rpcMedia}, {"video", fccrpc::rpcVideo},
+            {"shader", rpcShader}, {"fs", rpcFs}, {"model", fccrpc::rpcModel}, {"fpk", rpcFpk},
+            {"market", rpcMarket}, {"extpay", rpcExtPay}, {"paysite", rpcPaySite},
+            {"log", rpcLog}, {"debug", rpcDebug}, {"llm", fccrpc::rpcLlm},
+            {"cursor", fccrpc::rpcCursor}, {"net", fccrpc::rpcNet}, {"hotreload", rpcHotreload},
+            {"plugin", rpcPlugin}, {"ocean", rpcOcean}, {"ripples", rpcRipples},
+            {"sky", rpcSky},   // #2730
+            {"perf", rpcPerf},
+        };
+        if (!strcmp(domain, "particle")) {
             // (#2517) 快速渲染旁路态(WARP无档、非3D查看器会话): lua/插件经RPC
             // 的特效运行类操作统一拒绝 — 与input_handler旁路action禁用契约同源。
             // 3D查看器自身的粒子装配走C++直调registry API不经此域, 不受影响;
@@ -2345,33 +2356,7 @@ const char* fccRpcDispatch(const char* domain, const char* op,
             }
             handled = fccrpc::rpcParticle(op, args, out);
         }
-        else if (strcmp(domain, "xgl") == 0) handled = fccrpc::rpcXgl(op, args, out);
-        else if (strcmp(domain, "audio") == 0) handled = rpcAudio(op, args, out);
-        else if (strcmp(domain, "fbx") == 0) handled = fccrpc::rpcFbx(op, args, out);
-        else if (strcmp(domain, "overlay") == 0) handled = fccrpc::rpcOverlay(op, args, out);
-        else if (strcmp(domain, "physics") == 0) handled = fccrpc::rpcPhysics(op, args, out);
-        else if (strcmp(domain, "editor") == 0) handled = fccrpc::rpcEditor(op, args, out);
-        else if (strcmp(domain, "media") == 0) handled = fccrpc::rpcMedia(op, args, out);
-        else if (strcmp(domain, "video") == 0) handled = fccrpc::rpcVideo(op, args, out);
-        else if (strcmp(domain, "shader") == 0) handled = rpcShader(op, args, out);
-        else if (strcmp(domain, "fs") == 0) handled = rpcFs(op, args, out);
-        else if (strcmp(domain, "model") == 0) handled = fccrpc::rpcModel(op, args, out);
-        else if (strcmp(domain, "fpk") == 0) handled = rpcFpk(op, args, out);
-        else if (strcmp(domain, "market") == 0) handled = rpcMarket(op, args, out);
-        else if (strcmp(domain, "extpay") == 0) handled = rpcExtPay(op, args, out);
-        else if (strcmp(domain, "paysite") == 0) handled = rpcPaySite(op, args, out);
-        else if (strcmp(domain, "log") == 0) handled = rpcLog(op, args, out);
-        else if (strcmp(domain, "debug") == 0) handled = rpcDebug(op, args, out);
-        else if (strcmp(domain, "llm") == 0) handled = fccrpc::rpcLlm(op, args, out);
-        else if (strcmp(domain, "cursor") == 0) handled = fccrpc::rpcCursor(op, args, out);
-        else if (strcmp(domain, "net") == 0) handled = fccrpc::rpcNet(op, args, out);
-        else if (strcmp(domain, "hotreload") == 0) handled = rpcHotreload(op, args, out);
-        else if (strcmp(domain, "plugin") == 0) handled = rpcPlugin(op, args, out);
-        else if (strcmp(domain, "ocean") == 0) handled = rpcOcean(op, args, out);
-        else if (strcmp(domain, "ripples") == 0) handled = rpcRipples(op, args, out);
-        else if (strcmp(domain, "sky") == 0) handled = rpcSky(op, args, out);   // #2730
-        else if (strcmp(domain, "perf") == 0) handled = rpcPerf(op, args, out);
-        else if (strcmp(domain, "node") == 0) {
+        else if (!strcmp(domain, "node")) {
             // 引擎 Node/Entity 域(refine-plan P0): op/args 协议与 host ABI v46
             // engine_rpc 完全一致(engine/engine_rpc.h); 任意线程→主线程路由内建于通道。
             const char* r = engine::engineRpcDispatch(op, jsonArgs ? jsonArgs : "{}");
@@ -2380,26 +2365,32 @@ const char* fccRpcDispatch(const char* domain, const char* op,
             handled = true;
         }
         else {
-            // v37: 多插件RPC域注册表 — 声明了该域的插件桥优先;
-            // v34: 单桥兼容(未升级注册的旧插件); 均未命中回落报错。
-            // 桥结果=完整JSON字符串(插件侧编码), 直接透传(绕过本函数的
-            // out dump — 桥负责保证合法JSON)。
-            if (auto bridge = PluginHost::findExtRpcDomainBridge(domain)) {
-                const char* r = bridge(domain, op, jsonArgs ? jsonArgs : "{}");
-                if (r && *r) {
-                    s_buf = r;
-                    return s_buf.c_str();
-                }
+            bool found = false;
+            for (const auto& dm : kDomains) {
+                if (!strcmp(domain, dm.name)) { handled = dm.fn(op, args, out); found = true; break; }
             }
-            if (auto bridge = PluginHost::extRpcBridge()) {
-                const char* r = bridge(domain, op, jsonArgs ? jsonArgs : "{}");
-                if (r && *r) {
-                    s_buf = r;
-                    return s_buf.c_str();
+            if (!found) {
+                // v37: 多插件RPC域注册表 — 声明了该域的插件桥优先;
+                // v34: 单桥兼容(未升级注册的旧插件); 均未命中回落报错。
+                // 桥结果=完整JSON字符串(插件侧编码), 直接透传(绕过本函数的
+                // out dump — 桥负责保证合法JSON)。
+                if (auto bridge = PluginHost::findExtRpcDomainBridge(domain)) {
+                    const char* r = bridge(domain, op, jsonArgs ? jsonArgs : "{}");
+                    if (r && *r) {
+                        s_buf = r;
+                        return s_buf.c_str();
+                    }
                 }
+                if (auto bridge = PluginHost::extRpcBridge()) {
+                    const char* r = bridge(domain, op, jsonArgs ? jsonArgs : "{}");
+                    if (r && *r) {
+                        s_buf = r;
+                        return s_buf.c_str();
+                    }
+                }
+                out["error"] = std::string("unknown domain '") + domain + "'";
+                handled = true;
             }
-            out["error"] = std::string("unknown domain '") + domain + "'";
-            handled = true;
         }
     } catch (const std::exception& e) {
         out.clear();
