@@ -475,6 +475,13 @@ double s_simLastTime = 0.0;
 float s_subStepFrac = 0.0f; // waveSpeed>1 子步分数累加 (时间平均精确控速)
 static constexpr double kSimHz = 60.0;
 static constexpr double kSimDt = 1.0 / kSimHz;
+// #3103 高特效仿真域 union scissor: 独立波圆 tracker (不 reject drop, 无准入),
+// 每帧算活跃波圆 union bbox 传给 updateSim — bbox 外场恒平(无波=本来无效果)=
+// 质量无损, bbox 内全分辨率保真+波速不变。波衰减到不可见后忽略; 全空→跳过仿真。
+struct ScissorWave { float hu, hv, r0; long long step0; };  // r0<=0=空槽
+static ScissorWave s_scWaves[256] = {};   // ring: 满则覆盖最老(已衰减不可见)
+static int s_scHead = 0;
+static int s_lastSubSteps = 0;            // 诊断: 本执行帧实际子步数
 static constexpr float kMoveStrength = 0.14f;  // hover=点击同强度 (风主九轮再指示;
                                                // 白带已由雨沫门槛0.16根治, 波谷不触发白沫)
 static constexpr float kClickStrength = 0.14f;
@@ -1535,6 +1542,23 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
     cb.radiusY = radiusUV;
     cb.strength = strength;
 
+    // #3103 高特效仿真域 scissor: 登记波圆(HF UV中心+σ texel+注入步), 不reject任何drop
+    if (!s_lowMode) {
+        int slot = s_scHead; s_scHead = (s_scHead + 1) & 255;   // ring 满覆盖最老(已衰减不可见)
+        float r0 = radiusUV * (float)s_res;
+        if (cb.segEnd[0] >= 0.0f && cb.segEnd[0] < 1.0f &&
+            cb.segEnd[1] >= 0.0f && cb.segEnd[1] < 1.0f) {
+            const float sdx = (cb.segEnd[0] - cb.dropUV[0]) * (float)s_res;
+            const float sdy = (cb.segEnd[1] - cb.dropUV[1]) * (float)s_res;
+            const float halfSeg = 0.5f * sqrtf(sdx * sdx + sdy * sdy);
+            if (halfSeg > r0) r0 = halfSeg;   // 线段波圆覆盖两端
+        }
+        s_scWaves[slot].hu = cb.dropUV[0];
+        s_scWaves[slot].hv = cb.dropUV[1];
+        s_scWaves[slot].r0 = (std::max)(r0, 2.0f);
+        s_scWaves[slot].step0 = s_simSteps;
+    }
+
     // #2429 低特效波圆登记 (域中心/σ texel) — psUpdate scissor 依据;
     // 线段波 r0=σ+半弦长 (圆覆盖两端); 跨缝(segEnd 出界)只按 dropUV 圆
     if (slotL >= 0) {
@@ -2535,10 +2559,11 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             double nwD = platformGetTime();
             if (nwD - s_resDiagT > 2.0) {
                 s_resDiagT = nwD;
-                dbgPrint("[ripples#3074] resDiag: L=%.0f r=%.1f pRes=%d pick=%d sRes=%d low=%d cap=%d oEn=%d supp=%d\n",
+                dbgPrint("[ripples#3074] resDiag: L=%.0f r=%.1f pRes=%d pick=%d sRes=%d low=%d cap=%d oEn=%d supp=%d ws=%.2f sub=%d\n",
                          L, radiusPx, p.resolution, res, s_res,
                          (int)s_lowMode, aq::rippleResCap(),
-                         (int)weather::params().oceanEnabled, (int)s_renderSuppressed);
+                         (int)weather::params().oceanEnabled, (int)s_renderSuppressed,
+                         s_waveSpeed, s_lastSubSteps);
             }
         }
     }
@@ -2906,6 +2931,46 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         } else {
             lowSimSkip = true;
         }
+    } else if (!weather::params().oceanEnabled) {
+        // #3103 高特效仿真域 union scissor (2D交互波路径, 海洋模式不动):
+        // 活跃波圆(HF UV中心+σ+波速扩展+stencil余量)bbox → updateSim只仿真bbox内,
+        // bbox外场恒平(无波=本来无效果)=质量无损, bbox内全分辨率保真+波速不变。
+        // 全空→跳过仿真(闲置旁路)。波衰减到不可见后忽略(evict按heightDamp幅值<0.02)。
+        float hd = dampToHeightDamp(damp);
+        long long evictSteps = (hd >= 1.0f) ? (long long)4e9 :
+            (long long)(logf(0.02f) / logf(hd));   // hd^n<0.02 → 不可见
+        if (evictSteps < 64) evictSteps = 64;       // 下限防过早冻结可见残波
+        const float margin = 4.0f + 3.0f * ceilf(s_waveSpeed);   // stencil邻域+本执行帧传播余量(同低特效)
+        int minX = s_res, minY = s_res, maxX = 0, maxY = 0;
+        bool anyActive = false;
+        for (int i = 0; i < 256; i++) {
+            if (s_scWaves[i].r0 <= 0.0f) continue;   // 空槽
+            long long ageSt = s_simSteps - s_scWaves[i].step0;
+            if (ageSt < 0 || ageSt > evictSteps) continue;   // 已衰减不可见
+            float rOut = s_scWaves[i].r0 + s_waveSpeed * (float)ageSt + margin;
+            float cx = s_scWaves[i].hu * (float)s_res;
+            float cy = s_scWaves[i].hv * (float)s_res;
+            if (cx - rOut < 0.0f || cx + rOut > (float)s_res ||
+                cy - rOut < 0.0f || cy + rOut > (float)s_res) {
+                minX = 0; minY = 0; maxX = s_res; maxY = s_res;   // 越界波→保守全屏防漏
+                anyActive = true;
+                break;
+            }
+            int x0 = (int)(cx - rOut), x1 = (int)(cx + rOut) + 1;
+            int y0 = (int)(cy - rOut), y1 = (int)(cy + rOut) + 1;
+            if (x0 < minX) minX = x0;
+            if (x1 > maxX) maxX = x1;
+            if (y0 < minY) minY = y0;
+            if (y1 > maxY) maxY = y1;
+            anyActive = true;
+        }
+        if (!anyActive) {
+            lowSimSkip = true;   // 无活跃波 → 跳过仿真(场恒平=无效果, 质量无损)
+        } else {
+            lowUpdR.left = minX; lowUpdR.top = minY;
+            lowUpdR.right = maxX; lowUpdR.bottom = maxY;
+            lowUpdP = &lowUpdR;
+        }
     }
     // waveSpeed=vfxF*2.5 (UI 0~2 → 0~5)
     // 子步上限: 每子步是整张 RTV pass; res≤1024 档 4→12 (#9745十四轮b:
@@ -2940,6 +3005,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             float subHd = std::pow(dampToHeightDamp(damp), 1.0f / (float)subSteps);
             for (int i = 0; i < subSteps; i++)
                 updateSim(subDamp, subHd, lowUpdP, &simMask);
+            s_lastSubSteps = subSteps;
         }
         // #10288 平流=采样域偏移: 累计偏移随模拟钟推进 (HF UV, [0,1)回卷);
         // 消费端(ps_ocean/vs_grid/ps_render)以 -s_advAccum 采样, 注入端
