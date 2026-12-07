@@ -36,6 +36,9 @@ void mainThreadInit();               // main()早期一次, 标记主线程
 void mainThreadPost(std::function<void()> f);  // 任意线程投递
 void mainThreadPump();               // 主线程每帧调用
 bool onMainThread();                 // 当前线程是否主线程(init前恒false)
+// (#3111 G-6) 主线程 Win32 tid(诊断归因: debug-server /perf/threads 标注主线程;
+// std::thread::id 无法跨库取原生句柄, init 时记 GetCurrentThreadId)
+unsigned long mainThreadWinId();     // 0=未init
 // (#15140) 队列有未消费投递(主循环静止跳帧门引用: 有投递=必须醒着 pump)
 bool mainThreadHasPending();
 

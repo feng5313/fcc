@@ -1,6 +1,6 @@
 ---
 name: debug-server
-description: fcc 内置 HTTP 远程调试服务。启动 fcc --debug-server 后, 可通过 curl/HTTP 或 fcc.lua 脚本实时控制与查询运行中的 fcc.exe：调用所有模式所有UI功能(toggle_settings/粒子面板/编辑器工具/视频控制等82个action)、添加修改属性线框(地面/水面/天空/布料/挂饰/人脸/树林/草地)、添加粒子发射器与改参数、加载控制FBX模型动画、读写193个config配置、渲染帧截图。支持 fcc_cli.exe --lua "lua代码" 单命令直接执行lua(本地启动脚本/远程--host)。触发词: debug-server、fcc调试、远程控制fcc、UI自动化测试、线框自动化、粒子调试、fcc.action、fcc_cli --lua。
+description: fcc 内置 HTTP 远程调试服务。启动 fcc --debug-server 后, 可通过 curl/HTTP 或 fcc.lua 脚本实时控制与查询运行中的 fcc.exe：调用所有模式所有UI功能(toggle_settings/粒子面板/编辑器工具/视频控制等82个action)、添加修改属性线框(地面/水面/天空/布料/挂饰/人脸/树林/草地)、添加粒子发射器与改参数、加载控制FBX模型动画、读写193个config配置、渲染帧截图、性能度量基线(/perf/gpu pass聚合、/perf/locks 锁竞争、/perf/threads 逐线程CPU、/perf/wake 唤醒延迟、/perf/idle 空闲基线)。支持 fcc_cli.exe --lua "lua代码" 单命令直接执行lua(本地启动脚本/远程--host)。触发词: debug-server、fcc调试、远程控制fcc、UI自动化测试、线框自动化、粒子调试、fcc.action、fcc_cli --lua、性能基线、gpuprof、空闲CPU、锁竞争、唤醒延迟。
 ---
 
 # fcc debug-server 调试技能
@@ -66,6 +66,11 @@ fcc_cli.exe --host 127.0.0.1:8620 --lua "return fcc.env_get('app.version')"
 | `GET /screenshot?x=&y=&w=&h=[&layer=all\|imgui][&fmt=bmp]` | 渲染帧区域抓取PNG/BMP。**默认源=sceneTex(不含ImGui UI层!)**; `?layer=all`=swapchain后备缓冲全帧(**含全部ImGui UI层**, 验证overlay/toast/面板必用, #2219)。详见下方"截图端点详解" |
 | `GET\|POST /fs_screenshot?x=&y=&w=&h=[&fmt=bmp]` | 全屏粒子(FS)层区域抓取(#1873)。⚠️FS层DComp独立合成不进swapchain, **`/screenshot`(含layer=all)抓不到** — 验证全屏粒子唯一正确端点, 详见下方"关键陷阱#3068" |
 | `GET\|POST /model_render?src=...` | **#1877 单模型渲染PNG直出**(GET query或POST JSON body; 参数同`model.render`, 见下) |
+| `GET /perf/gpu` | **#3111 G-6 gpuprof pass聚合**: `{totalMs, frames, windowSec, ageSec, idleNoRender, passes:[{label, ms, hits, hitsPerSec}]}` — pass执行帧计数+3s窗口均值; `ageSec>1`=当前无渲染(空闲) |
+| `GET /perf/locks[?reset=1&window_ms=]` | **#3111 锁竞争度**(texture域全部锁): 每锁`{acquires, blocked(获取等待>0次数), waitUs, maxWaitUs, holdUs, maxHoldUs, tryFails}` — 累计口径, `reset=1`清零后配`window_ms`采窗口增量 |
+| `GET /perf/threads?sample_ms=1000` | **#3111 逐线程CPU**(GetThreadTimes): `{top:[{tid, role(main/worker), cpuUs, cpuPctCore, module, exeOffset, startAddr}]}` — 空闲态"谁在烧CPU"归因; `module`标注驱动/插件线程, `exeOffset`可用fcc.map符号化 |
+| `GET\|POST /perf/wake?source=sync\|screenshot&n=20` | **#3111 唤醒延迟探针**: sync=mainThreadSync空任务(投递→主循环pump消费), screenshot=抓帧请求(休眠门唤醒项→首帧tick) → `{latency:{min/p50/p95/max/avgMs}, timeouts}` |
+| `GET /perf/idle[?seconds=10&mask=63]` | **#3111 空闲态合成基线一次取全**: procCpu(全机%/单核%)+threads+locks(窗口增量+竞争率)+gpu(pass计数)+frame(presented/loop/lastFrameAge)+wake(两类延迟分布); mask位段`1=cpu 2=threads 4=locks 8=gpu 16=frame 32=wake`可分段 |
 
 ## 截图端点详解 (⚠️三个数据源, 验证UI层必看)
 
@@ -265,6 +270,43 @@ curl "http://127.0.0.1:8620/model_render?src=fbx&path=D:/models/fish.fbx&mesh=3&
 :: 渲染粒子系统模型 (锦鲤变体2)
 curl "http://127.0.0.1:8620/model_render?src=particle&type=6&variant=2" -o fish.png
 ```
+
+## 性能度量端点 /perf/*（G-6 度量基线, #3111）
+
+用途: **性能改动的准入条件**(refine1 §5-2/§5-6/§9 G-6) — 空闲态 CPU%/gpuprof pass
+计数/锁竞争度/唤醒延迟的**改动前基线与回归对比**。全部只读现有设施
+(gpuprof mark/lock_stats/GetProcessTimes), 不动渲染热区。
+
+```bat
+:: 全量空闲基线(12s窗口) — 一次取数
+curl "http://127.0.0.1:8620/perf/idle?seconds=12" -o idle.json
+:: 只取 gpuprof pass 聚合 / 锁竞争 / 逐线程CPU / 唤醒延迟
+curl "http://127.0.0.1:8620/perf/gpu"
+curl "http://127.0.0.1:8620/perf/locks?reset=1&window_ms=5000"
+curl "http://127.0.0.1:8620/perf/threads?sample_ms=1000"
+curl "http://127.0.0.1:8620/perf/wake?source=sync&n=30"
+:: 分段采集: mask 位段 1=cpu 2=threads 4=locks 8=gpu 16=frame 32=wake
+curl "http://127.0.0.1:8620/perf/idle?seconds=10&mask=42"
+```
+
+**口径与陷阱(实测)**:
+- `passes[].hits` = 该 pass 打点**到达**的采样帧数(每4帧采1, 3s窗口);
+  `ms` = 相邻 label 段 GPU 时间均值 — **前驱 label 被跳过时(如特效禁用后
+  skcomp/ocps/prnd 恒0)该段值=从帧首累计的绝对时间**, 不可当段差读;
+  跨版本对比用 `totalMs + hits`, 不要用单段 ms。
+- `ageSec>1`(`idleNoRender=true`) = gpuprof 窗口停止滚动 = 当前无渲染(真空闲)。
+- `/perf/locks` 是**进程启动以来累计**; 前后对比用两次快照差分, 或
+  `?reset=1&window_ms=N` 清零后采窗口。
+- 空闲态帧率有两种形态, **对比前后必须同形态**(看 presentedFps):
+  前台可见 vsync 锁定(≈120fps, 单核CPU≈1.4%) vs 被遮挡/壁纸模式解除
+  (presented≈715, 单核≈4.7-5.4%)。壁纸模式用 `--desktop-wallpaper` 复现。
+- `/perf/threads` 的 `module`=线程入口所属模块(nvwgf2umx.dll=NVIDIA驱动线程,
+  fcc_lua_plugin.dll=lua插件worker), `exeOffset`→用 `build/Release/fcc.map`
+  符号化(参考 temp/g6_baseline/sym.py); fcc 自有 worker 线程空闲 CPU≈0
+  (§5-3 Sleep事件化的靶点判定依据)。
+- 采集脚本与基线报告模板: `temp/g6_baseline/collect.py`(自动起 fcc
+  --debug-server+--exit-sec, 产 baseline_<tag>.json/.md); 冒烟
+  `temp/g6_baseline/smoke.py`(--exit-sec 5)。
 
 ## 注意事项
 

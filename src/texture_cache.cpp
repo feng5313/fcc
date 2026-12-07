@@ -12,6 +12,7 @@
 #include "photo_editor/editor.h"
 #include "watchdog.h"  // selfBudget(同步解码不可分片, 预算窗口防误报)
 #include "fcp_format.h"  // (#3045④) fcpParseGenBump/fcpParseGenCurrent
+#include "lock_stats.h"  // G-6(#3111) 锁竞争度量：锁点计时获取/持有
 
 #include <atomic>   // getMemoryBudget 节流缓存
 #include <chrono>
@@ -119,7 +120,7 @@ void uploadWorkerLoop() {
         // worker 线程执行大拷贝（runtime multithread 保护, 见 dx11_context）
         void* t = render::g_backend->workerUploadCreate(
             job->pixels->data(), job->w, job->h);
-        std::lock_guard<std::mutex> lk(s_chunkMu);
+        lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
         if (t) { job->doneTex = t; job->state = 1; }
         else   { job->state = 4; }   // 失败：主线程 poll 回退处理
     }
@@ -136,7 +137,7 @@ void ensureUploadWorker() {
 // jobs>0 长期不降+workerStarted=1+"专属设备"日志无声 = worker 线程在
 // Intel 驱动层无应答(见 render_backend 门控注释)。
 int texUploadDiagActiveJobs() {
-    std::lock_guard<std::mutex> lk(s_chunkMu);
+    lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
     return (int)s_chunkJobs.size();
 }
 bool texUploadDiagGateClosed() { return s_uploadGate.load(); }
@@ -193,7 +194,7 @@ size_t getProcessMemory() {
 
 size_t estimatePixelCacheSize() {
     size_t total = 0;
-    std::lock_guard<std::mutex> lk(g_pixelMutex);
+    lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
     for (auto& [k, pd] : g_pixelCache) {
         if (pd.pixels) total += pd.pixels->size();
     }
@@ -330,11 +331,11 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
         gpuDestroyTexture(t.id);
 
         {
-            std::lock_guard<std::mutex> lk(g_texMutex3D);
+            lockstats::guard lk(g_texMutex3D, lockstats::tex3DMutex);
             g_texCache3D.erase(oldestKey);
         }
         {
-            std::lock_guard<std::mutex> plk(g_pixelMutex);
+            lockstats::guard plk(g_pixelMutex, lockstats::pixelMutex);
             g_pixelCache.erase(oldestKey);
         }
         g_textureCache.erase(oldestKey);
@@ -349,7 +350,7 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
     // 一致(无等值边界死锁)。
     const size_t maxBytes = getMemoryBudget();
 
-    std::lock_guard<std::mutex> plk(g_pixelMutex);
+    lockstats::guard plk(g_pixelMutex, lockstats::pixelMutex);
     for (int safety = 0; safety < 1000; safety++) {
         size_t bytes = 0;
         for (auto& [k, pd] : g_pixelCache) {
@@ -377,7 +378,7 @@ void invalidateTexture(const std::string& path) {
     if (path.empty()) return;
     // 取消在飞 worker 上传 job（poll 负责终结态清理）；已产出未收养的直接释放
     {
-        std::lock_guard<std::mutex> lk(s_chunkMu);
+        lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
         for (auto& j : s_chunkJobs) {
             if (j->path != path) continue;
             if (j->state == 0 || j->state == 3) {
@@ -403,17 +404,17 @@ void invalidateTexture(const std::string& path) {
         g_textureCache.erase(it);
     }
     {
-        std::lock_guard<std::mutex> plk(g_pixelMutex);
+        lockstats::guard plk(g_pixelMutex, lockstats::pixelMutex);
         g_pixelCache.erase(path);
     }
     {
-        std::lock_guard<std::mutex> lk(g_texMutex3D);
+        lockstats::guard lk(g_texMutex3D, lockstats::tex3DMutex);
         g_texCache3D.erase(path);
     }
 }
 
 bool textureCacheAlive(unsigned int id) {
-    std::lock_guard<std::mutex> lk(g_textureMutex);
+    lockstats::guard lk(g_textureMutex, lockstats::texMutex);
     for (const auto& kv : g_textureCache)
         if (kv.second.id == id)
             return true;
@@ -424,7 +425,7 @@ bool textureCacheAlive(unsigned int id) {
 // 像素缓存读写辅助（warpboot 先行图 / 跨子系统共享解码成果用）
 // ============================================================================
 bool pixelCacheGet(const std::string& path, PixelData& out) {
-    std::lock_guard<std::mutex> lk(g_pixelMutex);
+    lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
     auto it = g_pixelCache.find(path);
     if (it == g_pixelCache.end() || !it->second.pixels ||
         it->second.w <= 0 || it->second.h <= 0)
@@ -435,7 +436,7 @@ bool pixelCacheGet(const std::string& path, PixelData& out) {
 
 void pixelCachePut(const std::string& path, PixelData pd) {
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return;
-    std::lock_guard<std::mutex> lk(g_pixelMutex);
+    lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
     auto it = g_pixelCache.find(path);
     if (it == g_pixelCache.end() || !it->second.pixels ||
         std::max(it->second.w, it->second.h) < std::max(pd.w, pd.h))
@@ -511,7 +512,7 @@ TexCacheEntry startChunkedUpload(const std::string& path, const PixelData& pd,
     j->tStart = std::chrono::steady_clock::now();
     if (mainChunk) j->state = 6;   // 主线程分块: poll 处理, worker线程不碰
     {
-        std::lock_guard<std::mutex> lk(s_chunkMu);
+        lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
         s_chunkJobs.push_back(j);
     }
     s_chunkPaths.insert(path);
@@ -540,7 +541,7 @@ void pollChunkedTextureUploads() {
     std::vector<std::shared_ptr<ChunkedTexJob>> done;
     const bool current = false; (void)current;
     {
-        std::lock_guard<std::mutex> lk(s_chunkMu);
+        lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
         if (s_chunkJobs.empty()) return;
         for (auto& j : s_chunkJobs) {
             // (#2678) worker挂死看门狗: state3运行>3s=驱动内挂死, 毒化worker
@@ -594,7 +595,7 @@ void pollChunkedTextureUploads() {
         if (j->path != g_viewer.currentSource &&
             j->path != g_viewer.pendingImagePath) {
             render::g_backend->destroyTexture(th);
-            std::lock_guard<std::mutex> lk(s_chunkMu);
+            lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
             s_chunkPaths.erase(j->path);
             continue;
         }
@@ -602,12 +603,12 @@ void pollChunkedTextureUploads() {
         TexCacheEntry t{(unsigned int)th, j->w, j->h, j->origW, j->origH,
                     j->downsampled, false, ++g_accessCounter};
         {
-            std::lock_guard<std::mutex> lock(g_textureMutex);
+            lockstats::guard lock(g_textureMutex, lockstats::texMutex);
             g_textureCache[j->path] = t;
             evictTextures(g_viewer.currentSource, g_prevSource);
         }
         if (render::g_backend) {
-            std::lock_guard<std::mutex> lk(g_texMutex3D);
+            lockstats::guard lk(g_texMutex3D, lockstats::tex3DMutex);
             render::CachedTex ct;
             ct.handle = th;
             ct.w = t.w; ct.h = t.h;
@@ -618,7 +619,7 @@ void pollChunkedTextureUploads() {
                         .count();
         dbgPrint("[纹理上传] 完成: %s %dx%d (全程%.0fms worker直写+主线程收养)\n",
                  j->path.c_str(), t.w, t.h, ms);
-        std::lock_guard<std::mutex> lk(s_chunkMu);
+        lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
         s_chunkPaths.erase(j->path);
     }
     // (#2354) 主线程有界分块状态机(state=6, Intel等非白名单DX11驱动);
@@ -633,7 +634,7 @@ void pollChunkedTextureUploads() {
     {
         std::vector<std::shared_ptr<ChunkedTexJob>> mine;
         {
-            std::lock_guard<std::mutex> lk(s_chunkMu);
+            lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
             for (auto& j : s_chunkJobs)
                 if (j->state == 6) mine.push_back(j);
         }
@@ -677,12 +678,12 @@ void pollChunkedTextureUploads() {
                 TexCacheEntry t{(unsigned int)j->handle, j->w, j->h, j->origW,
                             j->origH, j->downsampled, false, ++g_accessCounter};
                 {
-                    std::lock_guard<std::mutex> lock(g_textureMutex);
+                    lockstats::guard lock(g_textureMutex, lockstats::texMutex);
                     g_textureCache[j->path] = t;
                     evictTextures(g_viewer.currentSource, g_prevSource);
                 }
                 {
-                    std::lock_guard<std::mutex> lk(g_texMutex3D);
+                    lockstats::guard lk(g_texMutex3D, lockstats::tex3DMutex);
                     render::CachedTex ct;
                     ct.handle = j->handle;
                     ct.w = t.w; ct.h = t.h;
@@ -695,7 +696,7 @@ void pollChunkedTextureUploads() {
                          "目标帧预算%.0fms/后台%.0fms)\n",
                          j->path.c_str(), t.w, t.h, ms,
                          kTargetChunkMsBudget, kBgChunkMsBudget);
-                std::lock_guard<std::mutex> lk(s_chunkMu);
+                lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
                 s_chunkPaths.erase(j->path);
                 j->state = 5;   // 终结 → 下方清理回收(handle 已转入缓存池)
             }
@@ -703,7 +704,7 @@ void pollChunkedTextureUploads() {
     }
     // 清理已终结的 job（done=5 / cancelled=2且worker未认领 / failed=4）
     {
-        std::lock_guard<std::mutex> lk(s_chunkMu);
+        lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
         for (size_t i = 0; i < s_chunkJobs.size();) {
             int st = s_chunkJobs[i]->state;
             if (st == 2 || st == 4 || st == 5) {
@@ -731,7 +732,7 @@ bool chunkedUploadInFlight(const std::string& path) {
 // job存在且处于无进展态(state0积压/state3驱动内挂死)超过staleSec。
 // state6主线程分块每帧有界推进(42MB≈180ms), 不算停滞。
 bool uploadJobStalled(const std::string& path, double staleSec) {
-    std::lock_guard<std::mutex> lk(s_chunkMu);
+    lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
     for (auto& j : s_chunkJobs)
         if (j->path == path && (j->state == 0 || j->state == 3))
             return std::chrono::duration<double, std::milli>(
@@ -823,7 +824,7 @@ static TexCacheEntry uploadPixelData(const std::string& path, const PixelData& p
                      false,
                      ++g_accessCounter};
     {
-        std::lock_guard<std::mutex> lock(g_textureMutex);
+        lockstats::guard lock(g_textureMutex, lockstats::texMutex);
         g_textureCache[path] = result;
         evictTextures(g_viewer.currentSource, g_prevSource);
     }
@@ -839,7 +840,7 @@ static TexCacheEntry uploadPixelData(const std::string& path, const PixelData& p
     }
     // 同步 3D 后端纹理缓存
     if (render::g_backend) {
-        std::lock_guard<std::mutex> lk(g_texMutex3D);
+        lockstats::guard lk(g_texMutex3D, lockstats::tex3DMutex);
         render::CachedTex ct;
         ct.handle = (render::TexHandle)tex;
         ct.w = upW; ct.h = upH;
@@ -853,7 +854,7 @@ static TexCacheEntry uploadPixelData(const std::string& path, const PixelData& p
 // ============================================================================
 TexCacheEntry loadTextureFromCache(const std::string& path) {
     {
-        std::lock_guard<std::mutex> lock(g_textureMutex);
+        lockstats::guard lock(g_textureMutex, lockstats::texMutex);
         auto it = g_textureCache.find(path);
         if (it != g_textureCache.end() && it->second.id != 0) {
             it->second.lastUsed = ++g_accessCounter;
@@ -862,7 +863,7 @@ TexCacheEntry loadTextureFromCache(const std::string& path) {
     }
     PixelData pd;
     {
-        std::lock_guard<std::mutex> lock(g_pixelMutex);
+        lockstats::guard lock(g_pixelMutex, lockstats::pixelMutex);
         auto it = g_pixelCache.find(path);
         if (it != g_pixelCache.end() && it->second.pixels) {
             pd = it->second;
@@ -880,7 +881,7 @@ TexCacheEntry loadTextureFromCache(const std::string& path) {
 // ============================================================================
 TexCacheEntry loadTexture(const std::string& path) {
     {
-        std::lock_guard<std::mutex> lock(g_textureMutex);
+        lockstats::guard lock(g_textureMutex, lockstats::texMutex);
         auto it = g_textureCache.find(path);
         if (it != g_textureCache.end() && it->second.id != 0) {
             it->second.lastUsed = ++g_accessCounter;
@@ -890,7 +891,7 @@ TexCacheEntry loadTexture(const std::string& path) {
     }
     PixelData pd;
     {
-        std::lock_guard<std::mutex> lock(g_pixelMutex);
+        lockstats::guard lock(g_pixelMutex, lockstats::pixelMutex);
         auto it = g_pixelCache.find(path);
         if (it != g_pixelCache.end() && it->second.pixels) {
             pd = it->second;
@@ -943,7 +944,7 @@ TexCacheEntry loadTextureSync(const std::string& path, int quickMaxDim) {
     // 存入像素缓存 — 已有更大缓存(他线程先完成, 如warpboot)不覆盖,
     // 防兜底小口径结果降级既有缓存(与enqueueQuickDecode同款保护)
     {
-        std::lock_guard<std::mutex> lock(g_pixelMutex);
+        lockstats::guard lock(g_pixelMutex, lockstats::pixelMutex);
         auto it = g_pixelCache.find(path);
         if (it == g_pixelCache.end() || !it->second.pixels ||
             std::max(it->second.w, it->second.h) <
@@ -992,7 +993,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
     // 像素缓存已有可用像素 → 无需重复解码（quick 尺寸统一为 uploadCapDim，
     // 旧缓存条目即使略小也交给 hi-res 升级补齐，不再重解 quick）
     {
-        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
         auto it = g_pixelCache.find(path);
         if (it != g_pixelCache.end() && it->second.pixels &&
             it->second.w > 0 && it->second.h > 0)
@@ -1000,7 +1001,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
     }
 
     {
-        std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+        lockstats::guard lk(g_quickInFlightMutex, lockstats::quickInFlightMu);
         if (g_quickInFlight.count(path)) return;  // 已在解码
         // (#2678) 并发上限: 快速连切(3868张目录)会为每个跳过的中间图开线程,
         // 全核解码风暴让主线程消息泵饿死=交互卡死。超限时仅"当前查看图"
@@ -1025,7 +1026,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
         // 陈旧工作不占 CPU/驱动队列（最新内容才是唯一优先级）。
         if (!interactive && g_viewer.pendingImagePath != path &&
             g_viewer.currentSource != path) {
-            std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+            lockstats::guard lk(g_quickInFlightMutex, lockstats::quickInFlightMu);
             g_quickInFlight.erase(path);
             return;
         }
@@ -1040,9 +1041,9 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
         // 与预加载器/warpboot交叉去重: g_decoding 在飞(别处正在解)则放弃;
         // 解码期间他人完成并写入缓存则本线程直接丢弃结果。
         {
-            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            lockstats::guard lk(g_decodingMutex, lockstats::decodingMu);
             if (g_decoding.count(path)) {
-                std::lock_guard<std::mutex> lk2(g_quickInFlightMutex);
+                lockstats::guard lk2(g_quickInFlightMutex, lockstats::quickInFlightMu);
                 g_quickInFlight.erase(path);
                 return;
             }
@@ -1050,7 +1051,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
         }
         PixelData pd = decodeFileQuick(path, maxDim);
         {
-            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            lockstats::guard lk(g_decodingMutex, lockstats::decodingMu);
             g_decoding.erase(path);
         }
 #ifdef _WIN32
@@ -1062,7 +1063,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
         if (pd.pixels && pd.w > 0 && pd.h > 0) {
             // 工作线程只写像素缓存（不能调用 GL）
             // 已有更大缓存(他线程先完成)则不覆盖 — 防小quick降级大缓存
-            std::lock_guard<std::mutex> lk(g_pixelMutex);
+            lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
             auto it = g_pixelCache.find(path);
             if (it == g_pixelCache.end() || !it->second.pixels ||
                 std::max(it->second.w, it->second.h) <
@@ -1076,7 +1077,7 @@ void enqueueQuickDecode(const std::string& path, int maxDim, bool interactive) {
             dbgPrint("[渐进加载] quick解码失败: %s 耗时%.0fms\n",
                      path.c_str(), (tEnd - tStart) * 1000.0);
         }
-        std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+        lockstats::guard lk(g_quickInFlightMutex, lockstats::quickInFlightMu);
         g_quickInFlight.erase(path);
     }).detach();
 }
@@ -1094,10 +1095,10 @@ bool pollQuickDecode() {
 // 重复解码+主线程降采样(big.fcc实测卡2.3s)
 bool quickDecodeInFlight(const std::string& path) {
     {
-        std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+        lockstats::guard lk(g_quickInFlightMutex, lockstats::quickInFlightMu);
         if (g_quickInFlight.count(path)) return true;
     }
-    std::lock_guard<std::mutex> lk(g_decodingMutex);
+    lockstats::guard lk(g_decodingMutex, lockstats::decodingMu);
     return g_decoding.count(path) > 0;
 }
 
@@ -1105,7 +1106,7 @@ bool quickDecodeInFlight(const std::string& path) {
 // 显示"固化(quick线程卡在慢盘IO/极端竞争时)。入队超过 maxAgeSec 视同
 // 卡死, 调用方(主循环兜底)不再等待, 直接同步兜底解码。
 bool quickDecodeStale(const std::string& path, double maxAgeSec) {
-    std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+    lockstats::guard lk(g_quickInFlightMutex, lockstats::quickInFlightMu);
     auto it = g_quickInFlight.find(path);
     if (it == g_quickInFlight.end()) return false;
     return platformGetTime() - it->second > maxAgeSec;
@@ -1118,7 +1119,7 @@ void abortStaleInteractiveLoads(const std::string& targetPath) {
     // (#3045④) 视图切换 → bump fcp解析代数: 在途大档 parseFcp 逐层检查落代即中止
     fcp::fcpParseGenBump();
     {
-        std::lock_guard<std::mutex> lk(s_chunkMu);
+        lockstats::guard lk(s_chunkMu, lockstats::chunkMu);
         for (auto& j : s_chunkJobs) {
             if (j->path == targetPath) continue;
             if (j->state == 0 || j->state == 3) {
@@ -1136,7 +1137,7 @@ void abortStaleInteractiveLoads(const std::string& targetPath) {
             }
         }
     }
-    std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
+    lockstats::guard lk(g_pendingHiResMutex, lockstats::pendingHiResMu);
     for (auto it = g_pendingHiResUpgrade.begin(); it != g_pendingHiResUpgrade.end();) {
         if (*it == targetPath) ++it;
         else it = g_pendingHiResUpgrade.erase(it);
@@ -1159,7 +1160,7 @@ void enqueueHiResUpgrade(const std::string& path) {
     // (旧版对 80MP 大图 quick(5606→上传4096) 后再全量解一遍 4096 产物
     // 与当前纹理同尺寸被丢弃, 白烧数秒 CPU + 数百 MB 内存)
     {
-        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
         auto it = g_pixelCache.find(path);
         if (it != g_pixelCache.end() && it->second.pixels &&
             std::max(it->second.w, it->second.h) >= cap) {
@@ -1170,7 +1171,7 @@ void enqueueHiResUpgrade(const std::string& path) {
     }
 
     {
-        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
         if (g_hiResInFlight.count(path)) return;  // 已在解码
         g_hiResInFlight.insert(path);
     }
@@ -1183,15 +1184,15 @@ void enqueueHiResUpgrade(const std::string& path) {
 #endif
         // (#2678) 用户已切走 → 本次升级纯属陈旧劳动，放弃
         if (g_viewer.currentSource != path && g_viewer.pendingImagePath != path) {
-            std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+            lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
             g_hiResInFlight.erase(path);
             return;
         }
         // 与 quick/preloader 交叉去重(g_decoding): 在飞则本次升级放弃
         {
-            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            lockstats::guard lk(g_decodingMutex, lockstats::decodingMu);
             if (g_decoding.count(path)) {
-                std::lock_guard<std::mutex> lk2(g_hiResInFlightMutex);
+                lockstats::guard lk2(g_hiResInFlightMutex, lockstats::hiResMu);
                 g_hiResInFlight.erase(path);
                 return;
             }
@@ -1202,24 +1203,24 @@ void enqueueHiResUpgrade(const std::string& path) {
         // (#3045④) 携带解析代数: decode期间再切图(bump)则fcp逐层中止, 大档空转不再占核
         PixelData pd = decodeFileDownsampled(path, cap, false, fcp::fcpParseGenCurrent());
         {
-            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            lockstats::guard lk(g_decodingMutex, lockstats::decodingMu);
             g_decoding.erase(path);
         }
         if (pd.pixels && pd.w > 0 && pd.h > 0) {
             // 覆盖像素缓存（之前是缩略图）
             {
-                std::lock_guard<std::mutex> lk(g_pixelMutex);
+                lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
                 g_pixelCache[path] = pd;
             }
             // 标记待替换
-            std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
+            lockstats::guard lk(g_pendingHiResMutex, lockstats::pendingHiResMu);
             g_pendingHiResUpgrade.insert(path);
             dbgPrint("[渐进加载] 高清解码完成(一次到位 cap=%d): %s %dx%d\n",
                      cap, path.c_str(), pd.w, pd.h);
         } else {
             dbgPrint("[渐进加载] 全分辨率解码失败: %s\n", path.c_str());
         }
-        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
         g_hiResInFlight.erase(path);
     }).detach();
 }
@@ -1238,7 +1239,7 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
     if (path.substr(0, 10) == "embedded:/") return;
     // 与默认高清升级共用在飞去重(同 path 单飞; 用户已切走时线程自查放弃)
     {
-        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
         if (g_hiResInFlight.count(path)) return;
         g_hiResInFlight.insert(path);
     }
@@ -1248,14 +1249,14 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
 #endif
         if (g_viewer.currentSource != path && g_viewer.pendingImagePath != path) {
-            std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+            lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
             g_hiResInFlight.erase(path);
             return;
         }
         {
-            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            lockstats::guard lk(g_decodingMutex, lockstats::decodingMu);
             if (g_decoding.count(reqPath)) {
-                std::lock_guard<std::mutex> lk2(g_hiResInFlightMutex);
+                lockstats::guard lk2(g_hiResInFlightMutex, lockstats::hiResMu);
                 g_hiResInFlight.erase(path);
                 return;
             }
@@ -1263,7 +1264,7 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
         }
         PixelData pd = decodeFileDownsampled(reqPath, targetM);
         {
-            std::lock_guard<std::mutex> lk(g_decodingMutex);
+            lockstats::guard lk(g_decodingMutex, lockstats::decodingMu);
             g_decoding.erase(reqPath);
         }
         if (pd.pixels && pd.w > 0 && pd.h > 0) {
@@ -1275,11 +1276,11 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
             // 失败等): 记失败档并终止 — 防放大检测每帧循环解码风暴。
             if (pd.w <= g_viewer.currentTexW && pd.h <= g_viewer.currentTexH) {
                 {
-                    std::lock_guard<std::mutex> flk(g_zoomFailMx);
+                    lockstats::guard flk(g_zoomFailMx, lockstats::zoomFailMx);
                     int prev = g_zoomFail.count(path) ? g_zoomFail[path] : 0;
                     g_zoomFail[path] = std::max(prev, targetM);
                 }
-                std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+                lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
                 g_hiResInFlight.erase(path);
                 dbgPrint("[渐进加载] 矢量放大升档无提升(M=%d, 产物%dx%d≤纹理%dx%d, 记失败档): %s\n",
                          targetM, pd.w, pd.h, g_viewer.currentTexW, g_viewer.currentTexH,
@@ -1287,10 +1288,10 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
                 return;
             }
             {
-                std::lock_guard<std::mutex> lk(g_pixelMutex);
+                lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
                 g_pixelCache[path] = pd;   // 原 path 键覆盖(替换链按此查找)
             }
-            std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
+            lockstats::guard lk(g_pendingHiResMutex, lockstats::pendingHiResMu);
             g_pendingHiResUpgrade.insert(path);
             dbgPrint("[渐进加载] 矢量放大升档完成(M=%d): %s %dx%d\n",
                      targetM, path.c_str(), pd.w, pd.h);
@@ -1298,14 +1299,14 @@ void enqueueVectorZoomUpgrade(const std::string& path, int targetM) {
             // (#2983-R11) 解码失败(插件不识别#dM/文件不存在等)同样记失败档 —
             // 否则放大检测每帧重试 = 解码风暴(实测3973条/30s, 还拖垮并行实例)。
             {
-                std::lock_guard<std::mutex> flk(g_zoomFailMx);
+                lockstats::guard flk(g_zoomFailMx, lockstats::zoomFailMx);
                 int prev = g_zoomFail.count(path) ? g_zoomFail[path] : 0;
                 g_zoomFail[path] = std::max(prev, targetM);
             }
             dbgPrint("[渐进加载] 矢量放大升档解码失败(记失败档M=%d): %s\n",
                      targetM, reqPath.c_str());
         }
-        std::lock_guard<std::mutex> lk(g_hiResInFlightMutex);
+        lockstats::guard lk(g_hiResInFlightMutex, lockstats::hiResMu);
         g_hiResInFlight.erase(path);
     }).detach();
 }
@@ -1336,7 +1337,7 @@ void pollHiResUpgrade() {
                 // (#2983-R11) 失败档过滤: ≤已失败档(该档产物无提升)不再请求
                 // — 防循环风暴; 更高档(用户继续放大)仍允许尝试。
                 {
-                    std::lock_guard<std::mutex> flk(g_zoomFailMx);
+                    lockstats::guard flk(g_zoomFailMx, lockstats::zoomFailMx);
                     auto it = g_zoomFail.find(src);
                     if (it != g_zoomFail.end() && m <= it->second) m = 0;
                 }
@@ -1351,7 +1352,7 @@ void pollHiResUpgrade() {
         bool upgraded = false;
         TexCacheEntry newTex;
         {
-            std::lock_guard<std::mutex> lock(g_textureMutex);
+            lockstats::guard lock(g_textureMutex, lockstats::texMutex);
             auto it = g_textureCache.find(g_viewer.currentSource);
             if (it != g_textureCache.end() && it->second.id != 0 &&
                 !it->second.uploading &&
@@ -1391,7 +1392,7 @@ void pollHiResUpgrade() {
     std::string readyPath;
     PixelData pd;
     {
-        std::lock_guard<std::mutex> lk(g_pendingHiResMutex);
+        lockstats::guard lk(g_pendingHiResMutex, lockstats::pendingHiResMu);
         if (g_pendingHiResUpgrade.empty()) return;
         // 优先匹配 currentSource
         auto it = g_pendingHiResUpgrade.find(g_viewer.currentSource);
@@ -1408,7 +1409,7 @@ void pollHiResUpgrade() {
     if (readyPath != g_viewer.currentSource) return;
 
     {
-        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        lockstats::guard lk(g_pixelMutex, lockstats::pixelMutex);
         auto it = g_pixelCache.find(readyPath);
         if (it == g_pixelCache.end() || !it->second.pixels) return;
         pd = it->second;

@@ -3,6 +3,13 @@
 
 #include <deque>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>   // GetCurrentThreadId(#3111 G-6 主线程tid归因)
+#endif
+
 namespace fcc {
 
 namespace {
@@ -10,12 +17,18 @@ std::mutex s_mtx;
 std::deque<std::function<void()>> s_queue;
 std::atomic<bool> s_mainTidSet{false};
 std::atomic<std::thread::id> s_mainTid{};
+std::atomic<unsigned long> s_mainWinTid{0};
 } // namespace
 
 void mainThreadInit() {
     s_mainTid.store(std::this_thread::get_id());
     s_mainTidSet.store(true);
+#ifdef _WIN32
+    s_mainWinTid.store(GetCurrentThreadId());
+#endif
 }
+
+unsigned long mainThreadWinId() { return s_mainWinTid.load(); }
 
 bool onMainThread() {
     return s_mainTidSet.load() &&

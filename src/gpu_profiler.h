@@ -26,4 +26,21 @@ void getLastWindowSnapshot(std::vector<std::string>& labels,
                            std::vector<double>& avgMs, double& totalMs,
                            int& windowFrames);
 
+// (G-6 度量基线 #3111) pass 级聚合快照 — 在均值之外补"pass 计数"(该 pass 在
+// 窗口内实际执行的采样帧次数)与窗口时长/新鲜度, 供 debug-server /perf/gpu
+// 判定空闲态是否真的零 GPU pass(静止场景 frameBegin 不被调用→窗口不滚动)。
+struct PassStat {
+    std::string label;
+    double avgMs = 0.0;   // 段 GPU 时间均值(相邻 mark 差)
+    int hits = 0;         // 窗口内该 pass 打点成功的帧数
+};
+struct WindowSnapshot {
+    std::vector<PassStat> passes;
+    double totalMs = -1.0;   // 首→末全程均值(ms); <0=无数据
+    int frames = 0;          // 窗口内已回读的测量帧数(每4帧采1次)
+    double windowSec = 0.0;  // 窗口实际时长
+    double ageSec = 1e9;     // 距最近一次窗口关闭的秒数(判定"当前无渲染")
+};
+void getWindowSnapshot(WindowSnapshot& out);
+
 } // namespace gpuprof
