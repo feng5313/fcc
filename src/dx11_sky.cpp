@@ -188,6 +188,9 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
                           // 合成端远距雾化 distKm 与 march t0 同源; zw=保留
     float ringJ[4];        // r24 (#2887) 木星环: xyz=环平面法向wd(与行星同链) w=启用
     float ringS[4];        // r25 (#2887) 土星环: xyz=法向wd(同链) w=启用
+    unsigned int catchLo, catchHi, cpad0, cpad1;   // r26 (#3123 C) 「可见但陈旧」dome
+                           // 块位图 (8×8=64): ps_sky 对该块强制 blend=1, catch 队列
+                           // 即时重 march 后清位 (静止场景恒 0 = 原路径逐位不变)
 };
 
 ID3D11VertexShader* s_vs = nullptr;
@@ -711,6 +714,84 @@ static TrailFoot s_trailFoot[256];
 static int s_trailFootN = 0;      // 环形写入计数 (累计, 取模定位)
 static double s_trailFootNextT = -1.0;   // 位图重建节流时刻
 static double s_trailMarchNextT = -1.0;  // (#2872) 无 stamp 尾程整批刷新节流时刻
+// (#3123 C) 可见 dome 块门控状态 (8×8=64 块位图, oct uv):
+//   s_visMask   = 本帧视图可见块 (保守超集, skyVisibleDomeMask 算)
+//   s_fresh[3]  = 各 dome 纹理中与当前周期参数一致的已烘焙块集合 (march 时置位;
+//                 轮换随纹理环滚动; 退役作新 write 时清零 = 内容落后当前周期)
+//   s_catchMask = 「可见但陈旧」块 (show 或 prev 落后) → ps_sky 只对该块强制
+//                 blend=1 (不与落后快照 crossfade), show 侧按份额即时追赶
+static uint64_t s_visMask = ~0ull;
+static uint64_t s_fresh[3] = { 0, 0, 0 };
+static uint64_t s_catchMask = 0;
+
+// (#3123 C) 当前视图可见的 dome 块集合 — 保守超集: sky mask 非零支持域 ⊕ 外扩 →
+// 图片 UV 网格 → skImageUVToRay 同式 → pBase = rd·cloudAltM/max(rd.y,gateY) →
+// 风补偿 (ageShow/agePrev 两时基) → skOctEncode 同式 → 块号, 再 ±1 块环外扩
+// (B-spline 4×4 ±2 texel + 插值/平流余量)。ps_light 云影采样方向 (sunDir/天顶)
+// 一并计入。mask 不可用 → 返回全域 (旧行为, 不裁剪)。
+static uint64_t skyVisibleDomeMask(const ImageXform& xf, const weather::Params& p,
+                                   const weather::State& st, float cloudAltM,
+                                   float cloudGateY, float ageShow, float agePrev,
+                                   float windX2, float windZ2, bool lightShadow) {
+    float uMin = 0.f, vMin = 0.f, uMax = 1.f, vMax = 1.f;
+    if (!fxcurvemask::getSupportBoundsUV(fxcurvemask::Slot::Sky, uMin, vMin,
+                                         uMax, vMax))
+        return ~0ull;
+    const float ex = 0.03f;   // blur 足迹 + deform warp 保守外扩 (图片 UV)
+    uMin = (std::max)(0.f, uMin - ex); uMax = (std::min)(1.f, uMax + ex);
+    vMin = (std::max)(0.f, vMin - ex); vMax = (std::min)(1.f, vMax + ex);
+    const float fv = p.fovVRad();
+    const float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
+    const float fovH = 2.0f * atanf(tanf(fv * 0.5f) * (std::max)(asp, 1e-4f));
+    uint64_t m = 0;
+    auto addDir = [&](float dx, float dy, float dz) {
+        const float len = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-6f) return;
+        dx /= len; dy /= len; dz /= len;
+        const float kR = 0.70710678f;   // skOctEncode 45°Y 预旋 (sky_common L447)
+        const float qx = dx * kR - dz * kR, qz = dx * kR + dz * kR;
+        const float s1 = fabsf(qx) + fabsf(dy) + fabsf(qz);
+        const float X = qx / s1, Z = qz / s1;
+        const float eu = (X + Z + 1.0f) * 0.5f, ev = (Z + 1.0f - X) * 0.5f;
+        int bx = (int)floorf(eu * 8.0f), by = (int)floorf(ev * 8.0f);
+        if (bx < 0) bx = 0; else if (bx > 7) bx = 7;
+        if (by < 0) by = 0; else if (by > 7) by = 7;
+        m |= 1ull << (bx + by * 8);
+    };
+    const int G = 8;
+    for (int gi = 0; gi <= G; gi++) {
+        float u = uMin + (uMax - uMin) * (float)gi / (float)G;
+        for (int gj = 0; gj <= G; gj++) {
+            float v = vMin + (vMax - vMin) * (float)gj / (float)G;
+            const float yaw = (u - 0.5f) * fovH;
+            const float pitch = (st.horizonV - v) * fv;
+            const float cp = cosf(pitch), sp = sinf(pitch);
+            const float rx = sinf(yaw) * cp, ry = sp, rz = cosf(yaw) * cp;
+            if (ry <= 1e-4f) continue;   // 地平线下无云采样 (domeGate=0)
+            const float h = cloudAltM / (std::max)(ry, cloudGateY);
+            const float px = rx * h, py = ry * h, pz = rz * h;
+            addDir(px - windX2 * ageShow, py, pz - windZ2 * ageShow);
+            addDir(px - windX2 * agePrev, py, pz - windZ2 * agePrev);
+        }
+    }
+    if (lightShadow) {   // ps_light 场景云影采样方向 (t14 dome show)
+        addDir(st.sunDir[0], st.sunDir[1], st.sunDir[2]);
+        addDir(0.0f, 1.0f, 0.0f);
+    }
+    // ±1 块环外扩 (保守超集)
+    uint64_t out = m;
+    for (int b = 0; b < 64; b++) {
+        if (!(m & (1ull << b))) continue;
+        const int bx = b % 8, by = b / 8;
+        for (int ox = -1; ox <= 1; ox++)
+            for (int oy = -1; oy <= 1; oy++) {
+                const int nx = bx + ox, ny = by + oy;
+                if (nx >= 0 && nx < 8 && ny >= 0 && ny < 8)
+                    out |= 1ull << (nx + ny * 8);
+            }
+    }
+    return out;
+}
 
 // ── 真实星空: 亮星星表 StructuredBuffer t6 + 桶索引 t10 (#风主十一轮) ──
 // 全量 Yale BSC 9069 颗 — 9110 循环/像素不可行, equirect 512x256 桶 CSR
@@ -1293,6 +1374,9 @@ static float s_abSteps = 0.0f;
 // 用于区分"外扩不足"与"bbox 内外内容本身不连续(#2341/#10974 同族)"
 static float s_abMarginK = 0.0f;
 static float s_abNoScissor = 0.0f;
+// (#3123 E) ps_sky 精确门控 A/B: 1=启用 (融合带下界早退 + domeGate=0 跳采样 +
+//   blendEff≈0 跳 show 采样), 0=旧路径基线 — 同 run 切换做像素差分取证
+static float s_abGates = 1.0f;
 static void registerSkyAbEnv() {
     static bool done = false;
     if (done) return;
@@ -1313,6 +1397,10 @@ static void registerSkyAbEnv() {
         "sky.abNoScissor", [] { return s_abNoScissor; },
         [](double v) { s_abNoScissor = (float)v; },
         "#3072 >0.5=关闭天空bbox scissor(全屏执行)A/B: 暗线消失⇒属bbox内外内容不连续");
+    Env::instance().registerFloat(
+        "sky.gates", [] { return s_abGates; },
+        [](double v) { s_abGates = (float)v; },
+        "#3123 ps_sky精确门控A/B(1=默认启用/0=旧路径): 带下界早退+domeGate0跳采样+blend0跳show");
 }
 
 // (#3072③) 天空合成 bbox scissor + 场景光照 env 只读诊断: 暗线屏幕行若等于
@@ -1578,6 +1666,39 @@ static void ensureSkyLoRT(int w, int h) {
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     }
+}
+// (#3123) 场景云影遮挡系数 shK **外提** — cloudShadowMul 只依赖 (sunDir, cloudCov,
+// dome show a) 全帧常量, 旧在 ps_light 每像素执行 (2 dome SampleLevel + skOctEncode
+// + smoothstep)。改为 1×1 pass 烘进纹理, ps_light 逐像素 Load 一次 (r26.w=1 时)。
+static ID3D11Texture2D* s_shKTex = nullptr;
+static ID3D11RenderTargetView* s_shKRTV = nullptr;
+static ID3D11ShaderResourceView* s_shKSRV = nullptr;
+
+static bool ensureShKRT() {
+    if (s_shKTex) return true;
+    if (!g_dx11.device) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 1; td.Height = 1; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_shKTex))) return false;
+    g_dx11.device->CreateRenderTargetView(s_shKTex, nullptr, &s_shKRTV);
+    g_dx11.device->CreateShaderResourceView(s_shKTex, nullptr, &s_shKSRV);
+    if (!s_shKRTV || !s_shKSRV) {
+        SAFE_RELEASE(s_shKSRV);
+        SAFE_RELEASE(s_shKRTV);
+        SAFE_RELEASE(s_shKTex);
+        return false;
+    }
+    return true;
+}
+
+static void destroyShKRT() {
+    SAFE_RELEASE(s_shKSRV);
+    SAFE_RELEASE(s_shKRTV);
+    SAFE_RELEASE(s_shKTex);
 }
 
 // drawQuad 定义在本块之后 (前置声明; scissor默认-1=全屏)
@@ -1944,6 +2065,33 @@ static constexpr double kTrailDrainS = 800.0; // 排空窗 ≥ R 包络 750s (�
                                               // 消散×0.2; 场需持续风平流+包络
                                               // 演化, 窗后场冻结=带钉在天空)
 static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
+// (#3123 A) 场非零域 AABB → 2048² texel scissor 矩形 (±2 texel 余量, CLAMP 域界内)。
+// 不变量: AABB ⊇ 场非零域 — stamp 时按 6r+512m 保守扩展、每帧随平流平移 (与 shader
+// 采样偏移 r2.xy 同值), 包络/湍流只减幅不扩域 → 矩形外 texel 恒 0 (更新它=写 0,
+// 跳过逐位等价)。空 AABB (从未 stamp) → false = pass 归零跳过。
+static inline bool trailTexRectFromAabb(const float* mn, const float* mx, int out[4]) {
+    if (mn[0] > mx[0] || mn[1] > mx[1]) return false;
+    auto toTex = [](float m) { return (m + 40960.0f) * (float)kTrailRes / 81920.0f; };
+    int cx0 = (std::max)(0, (int)floorf(toTex(mn[0]) - 2.0f));
+    int cy0 = (std::max)(0, (int)floorf(toTex(mn[1]) - 2.0f));
+    int cx1 = (std::min)(kTrailRes, (int)ceilf(toTex(mx[0]) + 3.0f));
+    int cy1 = (std::min)(kTrailRes, (int)ceilf(toTex(mx[1]) + 3.0f));
+    if (cx1 <= cx0 || cy1 <= cy0) return false;
+    out[0] = cx0; out[1] = cy0; out[2] = cx1 - cx0; out[3] = cy1 - cy0;
+    return true;
+}
+// (#3123 A) 场内容**权威归零**判定 — 与 shader 生命周期同式, 不再用 τ8s 能量镜像
+// (镜像先归零会令 pass 停摆而场内容仍在消散窗内 = 笔迹冻结钉在天空):
+//   R 包络 22-30s/k 落零 (k=cloudEvolve/0.1; k<=0 永不消散), G τ6s 愈合 + 10s 硬零
+//   → 上界 = max(30/k, τ6·ln(1/0.004)≈33s)。无 pending stamp/注入且距最近 stamp
+//   超过上界 ⇒ 三场内容恒 0。
+static inline bool trailContentDead(double now, double lastStampT, float dissK) {
+    if (lastStampT < -1e8) return false;   // 从未沉积过 (AABB 空, 由 rect 判定跳过)
+    if (dissK <= 0.001f) return false;     // k=0 = 永不消散 (风主硬语义)
+    const float lifeR = 30.0f / dissK;
+    const float lifeG = 33.0f;             // τ6s×ln(1/0.004) (幅1→残尾阈)
+    return (now - lastStampT) >= (std::max)(lifeR, lifeG) + 1.0;
+}
 // #2730: 笔迹交点可视距封顶 (farKm=40 → 0.95=38km, 纹理域±40.96km 内) —
 // 射线与云层相交点超过本距即不可渲染 (与普通云 far 裁剪同语义)。
 static constexpr float kTrailFarEdgeM = 38000.0f;   // 与普通云 far 裁剪同语义
@@ -2668,21 +2816,29 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         }
     }
 
-    // (#2795) 场能量镜像≈0 且本帧无 stamp/3D注入 = 场内容已排空 — 两个
-    // 2048² 更新 pass (场+半径场) 纯空转 (衰减无内容可衰), 跳过。划线瞬间
-    // energy>0 / stamp 计数>0 即恢复。τ=8s 衰减尾程 energy<0.01 = 残值
-    // ≈5% 以下 (与 cloudIdle 同判据), 视觉已不可见。
-    if (s_trailEnergy <= 0.01f && nMouse == 0)
+    // (#3123 A) 场内容**权威归零** — 判据与 shader 生命周期同式 (R 包络 22-30s/k
+    // 落零、G τ6s 愈合 + 10s 硬零), 无本帧 stamp 且距最近 stamp 超过寿命上界 ⇒
+    // 三场恒 0 → pass 归零跳过 (0消耗)。旧判据用 τ8s 能量镜像: 镜像先归零而内容
+    // 仍在消散窗内 → pass 停摆 = 笔迹冻结钉在天空, 且 clipOk/trailBox/liveDirty
+    // 门控随之失真。归零同步清能量/AABB/角半径锁存并退出 trail 生效态。
+    const float dissK = std::max(p.cloudEvolve, 0.0f) / 0.1f;
+    s_lastDissK = dissK;   // #2765 取证: cloud_trail_stats 回读诊断消费
+    if (nMouse == 0 && trailContentDead(now, s_trailLastStampT, dissK)) {
+        s_trailEnergy = 0.0f;
+        trailAabbReset();
+        s_trailGenAabbMin[0] = s_trailGenAabbMin[1] = 1e30f;
+        s_trailGenAabbMax[0] = s_trailGenAabbMax[1] = -1e30f;
+        s_trailTanD = 0.0f;
+        s_trailOn = false;   // march/合成端 trail 门控同步归零 (内容恒0=等价)
         return;
+    }
 
     // ── 更新 pass: src ping → dst pong (风平流+包络/愈合+湍流纹理+stamps) ──
     // 十六轮: R 无 exp 衰减 (shader 年龄包络 0-22s 平台→30s 归零), r0[0] 弃用
     // #2765 (风主令#13529): 生成云带消散速度与云演化线性相关 — r0[0] 复用为
     // 系数 k=cloudEvolve/0.1 (0=永不消散 / 0.1=当前速度 / 1=10×速), shader 端
     // 以 k 缩放包络年龄轴 → 消散窗 22-30s/k
-    float dissK = std::max(p.cloudEvolve, 0.0f) / 0.1f;
     cbT.r0[0] = dissK;
-    s_lastDissK = dissK;   // #2765 取证: cloud_trail_stats 回读诊断消费
     cbT.r0[1] = expf(-(float)dt / (float)kTrailTauDiss);   // G: 条带空洞愈合 τ
     cbT.r0[2] = 0.0f;   // 十五轮: 波前输运已删 (stamp 直接加粗到目标半径)
     cbT.r0[3] = ampCap;                   // R 幅上限 = |滑条| (G 上限=1 在 shader)
@@ -2713,11 +2869,17 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // 周期块烘焙, 不再需要 show 即时重 march。#2872: 位图与其有效期改由
     // trailFootDirtBuild 每帧按材质当前 dome 位置重建 (frame() dome 段调用)。
     int src = s_trailCur, dst = 1 - s_trailCur;
-    // 场 pass (RGBA16F: 生成/驱散幅 + 年龄)
-    ID3D11ShaderResourceView* srvField[1] = { s_trail[src].srv };
-    drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvField, 1,
-             s_cbTrail, &cbT, sizeof(cbT));
-    s_trailCur = dst;
+    // (#3123 A) 场 pass 按**非零域 AABB** scissor: 矩形外 texel 恒 0 (更新=写0 →
+    // 逐位等价)。AABB 已随本帧平流平移 = dst 写入域 (src 采样 p−adv ⊆ 上一帧 AABB)
+    int tRect[4];
+    const bool tOk = trailTexRectFromAabb(s_trailAabbMin, s_trailAabbMax, tRect);
+    if (tOk) {
+        ID3D11ShaderResourceView* srvField[1] = { s_trail[src].srv };
+        drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvField, 1,
+                 s_cbTrail, &cbT, sizeof(cbT),
+                 tRect[0], tRect[1], tRect[2], tRect[3]);
+    }
+    s_trailCur = dst;   // 跳过时仍切换 (两缓冲域外恒 0 → 等价)
     // (#2870) 生成链双 pass (78aed96 式): 生成场 (R=生成幅/B=年龄, 世界XZ 圆盘
     // stamp) + 半径记录场 (R=沉积半径, 风平流粘滞); 共用 cbG (r1.x=生成计数/
     // r1.y=半径计数), 平流同 0.6·wind 世界XZ 域; 生成场+半径场同步 ping-pong。
@@ -2733,18 +2895,25 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         cbG.r2[2] = cbT.r2[2];      // 湍流时间
         cbG.r2[3] = cbT.r2[3];      // dt
         int srcG = s_trailGenCur, dstG = 1 - s_trailGenCur;
-        ID3D11ShaderResourceView* srvGen[1] = { s_trailGen[srcG].srv };
-        drawQuad(s_trailGen[dstG].rtv, kTrailRes, kTrailRes, s_psTrailGen,
-                 srvGen, 1, s_cbTrailGen, &cbG, sizeof(cbG));
-        ID3D11ShaderResourceView* srvRad[1] = { s_trailRad[srcG].srv };
-        drawQuad(s_trailRad[dstG].rtv, kTrailRes, kTrailRes, s_psTrailRad,
-                 srvRad, 1, s_cbTrailGen, &cbG, sizeof(cbG));
-        s_trailGenCur = dstG;
-        // 生成场 AABB 随平流平移 (同 s_trailAabb 逻辑, 材料风漂域内恒覆盖)
+        // (#3123 A) 先随平流平移生成链 AABB, 再按非零域取写入矩形 (同场 pass 不变量)
         s_trailGenAabbMin[0] = (std::max)(s_trailGenAabbMin[0] + advX, -40960.0f);
         s_trailGenAabbMax[0] = (std::min)(s_trailGenAabbMax[0] + advX, 40960.0f);
         s_trailGenAabbMin[1] = (std::max)(s_trailGenAabbMin[1] + advZ, -40960.0f);
         s_trailGenAabbMax[1] = (std::min)(s_trailGenAabbMax[1] + advZ, 40960.0f);
+        int gRect[4];
+        const bool gOk = trailTexRectFromAabb(s_trailGenAabbMin, s_trailGenAabbMax,
+                                              gRect);
+        if (gOk) {
+            ID3D11ShaderResourceView* srvGen[1] = { s_trailGen[srcG].srv };
+            drawQuad(s_trailGen[dstG].rtv, kTrailRes, kTrailRes, s_psTrailGen,
+                     srvGen, 1, s_cbTrailGen, &cbG, sizeof(cbG),
+                     gRect[0], gRect[1], gRect[2], gRect[3]);
+            ID3D11ShaderResourceView* srvRad[1] = { s_trailRad[srcG].srv };
+            drawQuad(s_trailRad[dstG].rtv, kTrailRes, kTrailRes, s_psTrailRad,
+                     srvRad, 1, s_cbTrailGen, &cbG, sizeof(cbG),
+                     gRect[0], gRect[1], gRect[2], gRect[3]);
+        }
+        s_trailGenCur = dstG;   // 跳过时仍切换 (域外恒 0 → 等价)
     }
 }
 
@@ -3780,6 +3949,8 @@ void frame() {
                 s_trailFootNextT = -1.0;   // 位图重建立即执行
                 s_trailMarchNextT = -1.0;  // 即时块刷新立即执行
                 s_liveDirtyAny = false;
+                s_fresh[0] = s_fresh[1] = s_fresh[2] = 0;   // (#3123 C) 新纹理未烘焙
+                s_catchMask = 0;                            // 追赶位图随首周期重建
             }
             if (!s_snapInit) {
                 // 首块前初始化快照 (进程启动后的第一周期)
@@ -3935,8 +4106,22 @@ void frame() {
             const float marchMs = std::clamp(kMarchBaseMs * (float)std::max(1.0, cloudElapsed * 60.0),
                                              kMarchBaseMs, s_domeFull ? 16.0f : 8.0f);
             const int marchBudget = (std::max)(1, (int)floorf(marchMs / blkMs));
-            const bool lightPend = s_lightMask != 0;
-            const bool dirtPend = s_domeDirtyMask != 0 &&
+            // (#3123 C) 本帧可见 dome 块 (保守超集) — 周期 march/笔迹脏块/光照爆刷
+            // 只执行可见块; 不可见块内容落后当前周期, 变为可见时由 catch 队列即时补齐
+            {
+                const float altM = s_showSnap.altitude + s_showSnap.thickness * 0.35f;
+                const float gateY = (std::max)(0.0015f,
+                    (std::min)(0.02f, p.cloudAltitude / 40000.0f));
+                const double tShow = s_showT > 0 ? s_showT : st.timeSec;
+                const double tPrev = s_prevT > 0 ? s_prevT : st.timeSec;
+                s_visMask = skyVisibleDomeMask(xf, p, st, altM, gateY,
+                    (float)std::max(0.0, st.timeSec - tShow),
+                    (float)std::max(0.0, st.timeSec - tPrev),
+                    st.cloudWindX * kCloudAdvectK, st.cloudWindZ * kCloudAdvectK,
+                    p.cloudShadow > 0.001f);
+            }
+            const bool lightPend = (s_lightMask & s_visMask) != 0;
+            const bool dirtPend = (s_domeDirtyMask & s_visMask) != 0 &&
                                   (s_lastStampN > 0 || now >= s_trailMarchNextT);
             int nTrailShare = dirtPend ? (std::min)(marchBudget, (marchBudget + 1) / 2) : 0;
             int nLightShare = lightPend ? (std::min)(marchBudget - nTrailShare,
@@ -4242,12 +4427,15 @@ void frame() {
                         s_domeShow = s_domeWrite;
                         // 退役 prev 作新 write (3 纹理环)
                         s_domeWrite = (freed >= 0) ? freed
-                                                   : 3 - s_domeShow - s_domePrev;
+                                                    : 3 - s_domeShow - s_domePrev;
                     } else {
                         s_domeShow = s_domeWrite;
                         s_domeWrite = (s_domeWrite + 1) % 3;
                         s_domePrev = -1;
                     }
+                    // (#3123 C) 新 write 内容落后两个周期 → fresh 位图清零 (可见时
+                    // 由 catch 队列即时重烘); show/prev 的 fresh 随纹理环自然滚动
+                    s_fresh[s_domeWrite] = 0;
                     s_domeReady = true;
                     // (#3088) 首幅云层就绪打点 (天空视觉出现时刻, 验收口径取证)
                     static bool s_readyLogged = false;
@@ -4309,8 +4497,13 @@ void frame() {
                     // 新周期快照: 冻结当前 time/相位/太阳/云形 (内容跨块一致性的根)
                     snapFreezeAll(s_snap, p, st);
                 }
-                marchBlock((s_domeBlock % 8) * kBlk, (s_domeBlock / 8) * kBlk,
-                           kBlk, kBlk, s_snap, s_domeWrite, s_snap.t);
+                // (#3123 C) 不可见块不刷 GPU (索引照常推进 → 周期节奏/crossfade 揭示
+                // 速率不变); 其内容落后, 变为可见时由下方 catch 队列即时重烘。
+                if (s_visMask & (1ull << s_domeBlock)) {
+                    marchBlock((s_domeBlock % 8) * kBlk, (s_domeBlock / 8) * kBlk,
+                               kBlk, kBlk, s_snap, s_domeWrite, s_snap.t);
+                    s_fresh[s_domeWrite] |= 1ull << s_domeBlock;
+                }
                 s_domeBlock++;
             }
             // ── (#2865/#2872) 笔迹所在块每帧重 march ──
@@ -4334,7 +4527,9 @@ void frame() {
                                s_lastStampN > 0);
             if (dirtRefresh) s_trailMarchNextT = now + 0.1;
             if (now > s_domeDirtyUntilT) s_domeDirtyMask = 0;
-            uint64_t pend = s_domeDirtyMask;
+            // (#3123 C) 脏块只刷可见块 (不可见块不显示, 落后无代价; 变为可见时随
+            // catch 队列按 live 场+光照重烘)
+            uint64_t pend = s_domeDirtyMask & s_visMask;
             if (pend && dirtRefresh && s_noise3DSrv && s_domeShow >= 0 &&
                 s_domeReady) {
                 const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
@@ -4351,6 +4546,7 @@ void frame() {
                     // 否则同纹理内满质块/降质块混装 = 密度差异块边界
                     marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
                                s_showSnap, s_domeShow, baseT, s_showQ);
+                    s_fresh[s_domeShow] |= 1ull << b;   // (#3123 C) 内容已对齐当前周期
                     n++;
                 }
                 // 写 show.rtv 后合成端要绑 show.srv: 同帧 RTV→SRV 必解绑
@@ -4370,6 +4566,10 @@ void frame() {
             // 视步数与满质一致 → 云形态/可见性逐位不变 (#2889); 单块 GPU ≈0.9ms,
             // 整幅 ≈59ms; 调用侧间隔封顶 (手设 0.2s / 循环 1.0s) → 拖动期摊薄后
             // 平均帧率与旧版同量级, #14450 基线不回退。
+            // (#3123 C/B) 爆刷只刷**可见块**: 不可见块不显示, 单帧整幅 64 块≈59ms
+            // 尖峰中不可见部分是纯浪费; 其 live 光照落后无代价, 变为可见时由下方
+            // catch 队列按 s_showSnap+live 即时重烘 (dstIdx=show 强制取当帧光照)。
+            s_lightMask &= s_visMask;
             if (s_lightMask && s_noise3DSrv && s_domeShow >= 0 && s_domeReady &&
                 !s_cloudIdle) {
                 const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
@@ -4379,6 +4579,7 @@ void frame() {
                     s_lightMask &= ~(1ull << b);
                     marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
                                s_showSnap, s_domeShow, baseT, kLightBurstScale);
+                    s_fresh[s_domeShow] |= 1ull << b;   // (#3123 C) 已对齐 live 光照
                 }
                 // 降质镜像随内容落地: 后续笔迹脏块等 show 重 march 同参 (无混装边界)
                 s_showQ = kLightBurstScale;
@@ -4387,6 +4588,38 @@ void frame() {
                 g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
             } else if (s_lightMask) {
                 s_lightMask = 0;   // 无消费者 (空闲锁定/噪声未就绪) → 丢弃
+            }
+            // ── (#3123 C) 可见但陈旧块追赶队列 (视图变化即时补齐) ──
+            // 转动/缩放使原本不可见块进入视野: 其 show/prev 内容落后当前周期 →
+            // s_catchMask 置位令 ps_sky **只对该块** blend=1 (不与落后快照 crossfade),
+            // show 侧按份额即时重 march (同参 s_showSnap, dstIdx=show 强制 live 光照)。
+            // 静止视图下 catch 恒空 = 原路径逐位不变。
+            if (s_domeReady && !s_domeFull && !s_cloudIdle && s_domeShow >= 0 &&
+                s_noise3DSrv) {
+                uint64_t staleShow = s_visMask & ~s_fresh[s_domeShow];
+                uint64_t stalePrev =
+                    s_domePrev >= 0 ? (s_visMask & ~s_fresh[s_domePrev]) : 0;
+                s_catchMask = staleShow | stalePrev;
+                const int capCatch = (std::min)(8, marchBudget * 2);
+                const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
+                uint64_t pendC = staleShow;
+                int nc = 0;
+                while (pendC && nc < capCatch) {
+                    int b = 0;
+                    while (!(pendC & (1ull << b))) b++;
+                    pendC &= ~(1ull << b);
+                    marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
+                               s_showSnap, s_domeShow, baseT, s_showQ);
+                    s_fresh[s_domeShow] |= 1ull << b;
+                    s_catchMask &= ~(1ull << b);
+                    nc++;
+                }
+                if (nc > 0) {   // 写 show.rtv → 合成端绑 show.srv 前解绑
+                    ID3D11RenderTargetView* nullRtv = nullptr;
+                    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+                }
+            } else {
+                s_catchMask = 0;
             }
             // (#2865) 诊断镜像 (作用域内 statics 无法在合成段读取)
             s_diag.domeBlock = s_domeBlock;
@@ -4719,6 +4952,10 @@ void frame() {
     s_diag.cycleDur = s_cycleDur;
     s_diag.blendDur = s_blendDur;
     s_diag.trailEnergy = s_trailEnergy;
+    // (#3123 C) 可见但陈旧块位图 → ps_sky r26 (catch 期只对该块强制 blend=1);
+    // 静止视图下恒 0 = crossfade 原路径逐位不变
+    cb.catchLo = (unsigned int)(s_catchMask & 0xffffffffull);
+    cb.catchHi = (unsigned int)(s_catchMask >> 32);
     // #2793 hover 星座 → GPU 星点加亮门控 (r18.z; 0=无; 星点σ/亮度×1.3
     // #13708-6 — 全显不再经此字段)
     cb.hoverCon = (float)(s_astroHoverCon > 0 ? s_astroHoverCon : 0);
@@ -4791,15 +5028,21 @@ void frame() {
     // (≤4矩形) — 天空域紧随 ps_sky 覆盖重同步, 中间那次全屏拷贝的天空部分
     // 纯浪费 (4K 天空域≈50%屏 ≈ 省 ~0.2ms/帧)。
     int skyScX = -1, skyScY = -1, skyScW = -1, skyScH = -1;
-    // (#2316风主: 中低特效云层仍贵) 天空合成 bbox scissor — 天空线框
-    // mask 外像素纯直通, ps_sky 在那里不产生差异输出, 跳过执行
-    // (4K 下天空通常占 30-60% 面积 → 合成 pass 成本等比降)。bbox 变换
-    // 与 ocean 同源 (fxcurvemask::getBoundsUV + ImageXform 逆变换),
-    // 外扩 8px 覆盖 edgeFade 渐变带与 mask 线性采样余量。
+    // (#3123 D) 天空合成 scissor 域 = mask **融合带生效域** ⊕ skMaskBlur 精确足迹 —
+    // ps_sky 在 blend==0 处输出 = sceneG = 快照 = 主RT内容 (ps_light 后 dirty(lbox)
+    // 已同步), 故边界落在 blend=0 像素即**逐位连续**, 与光照是否生效无关 (#3072③
+    // 的暗线是边界落在 blend>0 处所致)。
+    // (#3123 D2) 域基底收紧到 raw>bandLo (bandLo=lerp(0.30,0,ef)=融合带下界): 模糊
+    //   (SampleLevel 三线) 输出 ≤ raw 最大值 → blurred>bandLo 的像素必落在该域内;
+    //   外扩 = 半采样盒 (2^ceil(log2(blurUv*res))/2 texel) + 1 texel 栅格取整余量。
     {
         float uMin, vMin, uMax, vMax;
-        if (fxcurvemask::getBoundsUV(fxcurvemask::Slot::Sky, uMin, vMin,
-                                     uMax, vMax)) {
+        const float efFade = (std::min)(1.0f, (std::max)(0.0f, cb.edgeFade));
+        const float bandLo = 0.30f * (1.0f - efFade);   // ps_sky L1580 同式
+        const int thr8 = (int)(bandLo * 255.0f);
+        const bool domOk = fxcurvemask::getSupportBoundsUV(
+            fxcurvemask::Slot::Sky, uMin, vMin, uMax, vMax, thr8);
+        if (domOk) {
             auto uvPx = [&](float u, float v, float& ox, float& oy) {
                 float x = (u - 0.5f) * xf.dw, y = (v - 0.5f) * xf.dh;
                 ox = xf.cx + x * xf.cosR - y * xf.sinR;
@@ -4815,13 +5058,21 @@ void frame() {
                 minX = (std::min)(minX, px[i]); maxX = (std::max)(maxX, px[i]);
                 minY = (std::min)(minY, py[i]); maxY = (std::max)(maxY, py[i]);
             }
-            // (#3072③) 外扩量必须覆盖 mask 羽化带全宽: scissor 底边落在羽化中段时该行
-            // blend≈0.5 混入天空色而带外是纯场景 → 横贯全宽的硬线。ps_sky 羽化半径
-            // skBlurR = lerp(1.5/1024, 0.014, edgeFade) 为 UV 单位 → 按显示尺寸折算像素。
-            const float efFade = (std::min)(1.0f, (std::max)(0.0f, cb.edgeFade));
+            // 外扩: blurUv → mask texel → 三线采样盒宽 (2^ceil(log2(rTex))) → 半盒
             const float blurUv = 1.5f / 1024.0f + (0.014f - 1.5f / 1024.0f) * efFade;
+            const int mRes = fxcurvemask::resolution(fxcurvemask::Slot::Sky);
+            float footTex = 1.0f;   // mip0 盒宽=1 texel (rTex≤1 → mip=0)
+            if (mRes > 0) {
+                const float rTex = blurUv * (float)mRes;
+                int lv = 0;
+                while (lv < 12 && (float)(1 << lv) < rTex) ++lv;
+                footTex = (float)(1 << lv);
+            }
+            const float maxDim = (std::max)(xf.dw, xf.dh);
+            const float margUv = (0.5f * footTex + 1.0f) /
+                                 (mRes > 0 ? (float)mRes : 1024.0f);
             const float marg =
-                (8.0f + blurUv * (std::max)(xf.dw, xf.dh)) * (s_abMarginK > 0.f ? s_abMarginK : 1.0f);
+                (2.0f + margUv * maxDim) * (s_abMarginK > 0.f ? s_abMarginK : 1.0f);
             minX -= marg; minY -= marg; maxX += marg; maxY += marg;
             int cx0 = (std::max)(0, (int)floorf(minX));
             int cy0 = (std::max)(0, (int)floorf(minY));
@@ -4831,12 +5082,14 @@ void frame() {
                 skyScX = cx0; skyScY = cy0;
                 skyScW = cx1 - cx0; skyScH = cy1 - cy0;
             }
+        } else {
+            // mask 未激活/该阈值下无内容 → 全域 blend=0, ps_sky 输出=sceneG (主RT
+            // 已有内容) = 不绘制逐位等价 (旧全屏执行纯浪费)
+            skyScX = skyScY = skyScW = skyScH = 0;
         }
     }
-    // (#3072③) **光照生效(昼夜/闪电打光)时不做 bbox scissor**: scissor 底边处 ps_sky 输出
-    // (lerp(sceneG,skyOut,blend))与带外 ps_light 写的内容不连续 → 横贯全宽的暗线; 单纯
-    // 加大外扩只是把缝搬走。光照≈0(白天等效直通)时保留 #2316 scissor 优化。
-    if (cb.lightInfluence > 0.001f) { skyScX = -1; skyScY = -1; skyScW = -1; skyScH = -1; }
+    // (#3123 D) 光照生效不再禁 scissor (旧 #3072③ 一刀切全屏): 支持域边界 blend=0
+    //   → ps_sky 域外不写 = 主RT保持 ps_light 内容, 逐位等价 (像素差分验证)。
     // (#3072③) scissor/光照诊断快照 (env 只读, 定位硬横线归属)
     registerSkyAbEnv();
     if (s_abNoScissor > 0.5f) { skyScX = -1; skyScY = -1; skyScW = -1; skyScH = -1; }
@@ -4849,12 +5102,13 @@ void frame() {
         if (wantLight) {
             gpuDbgRegister(kGpuDbgSkyLight, "sky_light");
             GPU_DBG_SCOPE(kGpuDbgSkyLight);   // (#2727诊断) ps_light 子段
-            ID3D11ShaderResourceView* lsrv[15] = {};
+            ID3D11ShaderResourceView* lsrv[16] = {};
             lsrv[0] = scenesnap::srv();    // t0: 图片渲染原样 (共享快照)
             lsrv[13] = s_meanRGSrv;        // t13: 均值GPU归约 (亮度自适应)
             // (#2873 风主令#14446④) t14 = 云 dome show: ps_light 按太阳/天顶
             // 方向采样 a(=1-T 遮挡) 得场景云影; dome 未建时占位 (cloudOn=0 不采)
             lsrv[14] = cloudShow ? cloudShow : s_meanRGSrv;
+            lsrv[15] = nullptr;            // t15: (#3123) 外提 shK (r26.w=1 时烘好)
             // (#2563) 光照域=图片内(#2364 门控) → 光栅化加图片屏幕 bbox
             // scissor: 图片外像素不写 (shader 本就输出原样, 不写=等价),
             // 写域收敛到 bbox, 下游 dirty 同步量等比缩小
@@ -4896,6 +5150,26 @@ void frame() {
             // ps_light 遮挡份额按太阳位于层底上/下门控 (与 ps_clouds sunBelowLayer
             // 同几何; farM=40km 与 CBClouds.farKm 同口径)
             cbLight.cpad3 = cb.cloudBaseF / (40.0f * 1000.0f * 0.35f);
+            // (#3123) shK **外提烘培** (1×1 pass): 云影遮挡只依赖 sunDir/cloudCov/
+            // dome show a = 全帧常量, 旧在 ps_light 每像素执行 (2 dome SampleLevel +
+            // skOctEncode + smoothstep) → 烘一次进纹理, ps_light 逐像素 Load (r26.w=1)
+            bool shKOk = false;
+            if (cbLight.cpad2 > 0.001f && cb.cloudOn > 0.5f && cloudShow &&
+                ensureShKRT()) {
+                ID3D11ShaderResourceView* nullSrv = nullptr;
+                g_dx11.context->PSSetShaderResources(15, 1, &nullSrv);  // 写前解绑 t15
+                CBSky cbSh = cbLight;
+                cbSh.cpad0 = 1u;   // r26.z = shadowPack 模式 (只算 shK 写 R)
+                ID3D11ShaderResourceView* shSrvs[15] = {};
+                shSrvs[0] = scenesnap::srv();
+                shSrvs[14] = cloudShow;
+                drawQuad(s_shKRTV, 1, 1, s_psLight, shSrvs, 15,
+                         s_cbSky, &cbSh, sizeof(cbSh));
+                ID3D11RenderTargetView* nullRtv = nullptr;
+                g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+                shKOk = true;
+            }
+            cbLight.cpad1 = shKOk ? 1u : 0u;   // r26.w = ps_light 走 t15 Load 路径
             {
                 const float nightF = 1.0f - cb.dayF;
                 const float duskF = expf(-fabsf(cb.sunDir[1]) * 5.5f);
@@ -4946,7 +5220,8 @@ void frame() {
                     r17[3] = 0.0f;
                 }
             }
-            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 15,
+            lsrv[15] = shKOk ? s_shKSRV : nullptr;   // (#3123) 外提 shK (r26.w=1)
+            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 16,
                      s_cbSky, &cbLight, sizeof(cb), lscX, lscY, lscW, lscH);
             // 光照后主 RT → 共享快照: 图片 bbox 增量同步 (bbox 外主 RT 未被
             // 写, 快照仍=主 RT 值, SYNCED 保持); 先解绑 OM 同旧版拷贝路径
@@ -4969,6 +5244,10 @@ void frame() {
         // 昼间 (lightInfl≈0 恒等): 快照仍=帧首基底未被写, ps_sky 的 t0
         // 直接复用 (零拷贝, 等价旧版昼间 src 直拷)。
     }
+    // (#3123 D2) skyScW=0 = mask 未激活或该阈值下全域 blend=0 → ps_sky 输出恒等
+    //   sceneG (主RT已含 ps_light 结果) = 整段跳过逐位等价 (免全屏栅格化+快照同步)
+    const bool skySkip = (skyScX >= 0 && skyScW <= 0 && skyScH <= 0);
+    if (!skySkip) {
     // (#2316令1方案①) 中低档合成降分辨率: ps_sky→半分RT→blit上采样
     // 回主RT (High 档 s_skyLoRtv=nullptr 走原全分辨率路径, 画质不动)
     ensureSkyLoRT(g_dx11.width, g_dx11.height);
@@ -4996,6 +5275,7 @@ void frame() {
         scW = (int)ceilf(skyScW * loK) + 1;
         scH = (int)ceilf(skyScH * loK) + 1;
     }
+    cb.cpad0 = (s_abGates > 0.5f) ? 1u : 0u;   // (#3123 E) r26.z = ps_sky 精确门控开关
     drawQuad(skyLo ? s_skyLoRtv : rtv,
              (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
               s_psSky, srvs,
@@ -5025,6 +5305,7 @@ void frame() {
         } else {
             scenesnap::dirtyAll();   // bbox 无效 = 无 scissor 全屏写
         }
+    }
     }
 
     // 恢复主 RT 绑定 (后续 stage 依赖)

@@ -42,6 +42,9 @@ cbuffer CB : register(b0) {
      float4 r24;  // #2887 木星环: xyz=环平面法向wd(与行星同链, CPU锚定+天球旋转)
                   // w=启用(1)
      float4 r25;  // #2887 土星环: xyz=法向wd w=启用(1)
+     uint4 r26;   // (#3123 C) x/y=「可见但陈旧」dome 块位图 (8×8=64块, lo=0..31
+                  // hi=32..63): show 或 prev 落后当前周期 → 本块强制 blend=1
+                  // (不与落后快照 crossfade), CPU catch 队列即时补齐后清位
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -1240,6 +1243,14 @@ float4 main(PS_IN i) : SV_Target {
     float3 sceneG = scene.rgb;
     if (m < 0.004) return float4(sceneG, scene.a);
 
+    // (#3123 E) 融合带下界早退 (r26.z=1 启用): blend=smoothstep(bandLo,bandHi,m)=0
+    //   → 输出=lerp(sceneG,skyOut,0)=sceneG 逐位等价 (遮挡只再减 blend), 提前返回
+    //   省整段天球/云/星点计算。bandLo/bandHi 前移至此, 末尾合成同式复用。
+    const bool gates = r26.z > 0.5;
+    float bandLo = lerp(0.30, 0.0, ef);
+    float bandHi = lerp(0.70, 0.95, ef);
+    if (gates && m <= bandLo) return float4(sceneG, scene.a);
+
     float3 rd = skImageUVToRay(iuv, horizonV, fovV, aspect);
 
     // ── 天空基底 (线性; 标定增益已烘焙于 skSkyRadiance/skSkyGain) ──
@@ -1285,203 +1296,214 @@ float4 main(PS_IN i) : SV_Target {
     bool trailClip = cloudClipOn > 0.5 && r21.x <= r21.z &&
                      any(iuv < r21.xy || iuv > r21.zw);
     if (cloudOn > 0.5 && !trailClip) {
-        // #2100 dome 架构: 云在 768² 八面体半球全景纹理 (参考 cloud_sky.gd),
-        // 屏幕方向 → oct uv 采样 (屏幕端零 march); rd.y≤0 地平线下门控
-        // #2100 advection: 快照冻结于各自 captureT — 合成端按
-        // p_snap = p_now - wind·age 回查采样方向 (平板几何 p = rd·alt/rd.y,
-        // 视距随仰角真实变化 = 近快远慢正确视差; wind·1.0 与 march 同标度)
-        // → 漂移逐帧连续, 两快照各自对齐当前时刻 = crossfade 零重影,
-        // 快照步进 ("2Hz跳变") 根治
+        // (#3123 E) 精确削减门 (r26.z=1 启用 / 0=旧路径基线, 同 run A/B 差分):
+        //   domeGate==0 (rd.y ≤ cloudGateY) → 云项恒 0 → 跳过 dome 双快照采样与
+        //   重光照, gloom 压暗同式保留; blendEff<=0.001 → lerp(cp,cl,0)=cp →
+        //   跳过 show 采样。两者输出逐位等价 (gates 声明在 mask 早退处)。
         float domeGate = smoothstep(0.0, cloudGateY, rd.y);   // 云底低 → 门限放宽至贴地平线
-        float2 dims;
-        cloudTex.GetDimensions(dims.x, dims.y);
-        float3 pBase = rd * (cloudAltM / max(rd.y, cloudGateY));
-        float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
-        float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
-        float2 uvw = cduv * dims - 0.5;
-        float2 fl = floor(uvw);
-        float2 f = uvw - fl;
-        // cubic B-spline 基函数 (offsets -1,0,1,2; 参考同式, 权重和恒=1)
-        float2 f2 = f * f;
-        float2 f3 = f2 * f;
-        float4 cw = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
-                            3.0 * f3.x - 6.0 * f2.x + 4.0,
-                           -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
-                            f3.x) / 6.0;
-        float4 ch = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
-                            3.0 * f3.y - 6.0 * f2.y + 4.0,
-                           -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
-                            f3.y) / 6.0;
-        float4 cl = 0.0;
-        if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)。
-        // ⚠️ #2281 I5 原条件 aqMode<1.5 写反 — 低档走了 B-spline 16 采样,
-        // Mid/High 反走双线性 = 高档画质意外降级 5 天。修复 + 中低档
-        // (Low 512²/Mid 768² dome)统一双线性: dome 降分后 B-spline 增益
-        // 微弱, 采样 16→1 = 合成端上采样质量与档位联动
-        [unroll] for (int yy = 0; yy < 4; yy++) {
-            float4 row = 0.0;
-            [unroll] for (int xx = 0; xx < 4; xx++)
-                row += cw[xx] * cloudTex.Sample(samp,
-                    (fl + float2(xx, yy) + 0.5) / dims);
-            cl += ch[yy] * row;
-        }
-        } else {
-            // (#2316令1) 中低档: 双线性单采样 (dome 降分本糊, B-spline
-            // 增益微弱; 采样 16→1, mask 内天空像素主成本项)
-            cl = cloudTex.Sample(samp, cduv);
-        }
-        // (#2804/#13987) 脏块 live 直写 blend override: 命中 stamp AABB 的块
-        // 已用 show 快照参数+活场逐帧重写 (trail 内容=当下, ambient=确定性复
-        // 现) — 新材质 (<live窗, 尚未烘焙进快照对) blend 拉满即时呈现; 旧材
-        // 料/域外照常 crossfade = 轮换/激活/退出零跳变。mask=活场当前覆盖
-        // (R=生成幅×2 同 march bandMask 核 / G=驱散幅) × 新鲜度 (B/A 年龄)。
+        // (#2873) 重光照常量小图 (cloudLightTex 2×2) — gloom/穿层透射与云采样解耦:
+        //   太阳位于层**上方**且层厚/密/满铺 → 层下只剩逃逸通量 (满云≈0.02) ⇒ 天空
+        //   几乎全黑; 太阳在层下方 (黄昏) → 1 ⇒ 天空照常橙色、场景不被压黑。层下所有
+        //   方向的天空背景都只被这份额逃逸通量照亮, 故整幅压暗而非只压掠射带。
+        float4 lp3 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.75), 0);
+        float gloomK = lp3.x;
+        float sunTransK = lp3.y;   // 直射穿层透射 (cloudSunTrans, 无两流逃逸地板)
+        // (#2873 风主令#14446 N1) 日盘前向散射峰的压暗系数 — gloomK 的两流逃逸地板
+        //   (~2%) 对**直射路径**不成立: 峰/盘的光必须沿视线到太阳的整条路不被挡才
+        //   存在, 光学厚层按 exp(-τ) 挡死 (缝隙仍透)。
+        float peakW = smoothstep(0.955, 0.9965, dot(rd, sunDir));   // ~17°→4.6° 邻域
         float blendEff = cloudBlend;
-        if (trailLiveOn > 0.5 && r21.x <= r21.z &&
-            all(iuv > r21.xy - 0.02) && all(iuv < r21.zw + 0.02)) {
-            // #2851/#14288: mask 必须与 march live 直写**同域采样** (规则见 sky_common
-            // skTrailRefH), 否则 blend 拉不满 = 驱散洞随 crossfade (~0.9s) 才显现
-            // (风主#14288「有时1秒延迟」根因)。方向取被烘焙的 dBake (=直写时 march
-            // 用的 rd), 风补偿 cloudWind2·ageShow (=直写 CB trailOff 同值)。
-            // 方向域坐标沿整条视线恒定 → 一次采样同时覆盖 R(立柱整段跨度)与
-            // G(洞整条直线), 无需按柱高取两端 (旧双采样系柱域遗留, #2851 已改单域)。
-            float3 dBake = normalize(pBase - windV * ageShow);
-            float2 cT = skTrailRayC(dBake);   // #2851 κ压缩方向域 (与 march 同式)
-            float2 windOff = cloudWind2 * ageShow;
-            // (#2892) B-spline 高阶重建 (与 march trailFieldHQ 同核) —
-            // LINEAR 折线等值线会使洞缘 crossfade 混合带呈 texel 级锯齿
-            float4 tr = trailLiveBs((cT + windOff + 40960.0) * (1.0 / 81920.0));
-            // (#2865) blend 拉满按 **材质存在** 判定 (旧乘 fresh 新鲜度衰减):
-            // show/prev 两张纹理的 advection 基准不同 (ageShow≠agePrev), 同一笔迹
-            // 在两者中的显示位置差 = kCloudAdvectK·wind·(agePrev−ageShow)·(refH/
-            // cloudAltM−1) → crossfade 期两套错位重复带 = 大风速下"块边界/斜切边"
-            // (风主#14335②实测)。笔迹覆盖处强制 blend=1 → 只显示 show 一套位置;
-            // 域外天然云照旧 crossfade (#2804/#13987 周期率恒定语义不变)。
-            float m = saturate(max(min(tr.r, 1.0) * 2.0, tr.g));
-            blendEff = max(blendEff, smoothstep(0.05, 0.55, m));
-        }
-        // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
-        // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
-        if (blendEff < 0.999) {
-            float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
-                       * dims - 0.5;
-            float4 cp = 0.0;
-            if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
-            float2 fl2 = floor(puv);
-            float2 g = puv - fl2;
-            float2 g2 = g * g;
-            float2 g3 = g2 * g;
-            float4 cw2 = float4(-g3.x + 3.0 * g2.x - 3.0 * g.x + 1.0,
-                                 3.0 * g3.x - 6.0 * g2.x + 4.0,
-                                -3.0 * g3.x + 3.0 * g2.x + 3.0 * g.x + 1.0,
-                                 g3.x) / 6.0;
-            float4 ch2 = float4(-g3.y + 3.0 * g2.y - 3.0 * g.y + 1.0,
-                                 3.0 * g3.y - 6.0 * g2.y + 4.0,
-                                -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
-                                 g3.y) / 6.0;
-            [unroll] for (int yy2 = 0; yy2 < 4; yy2++) {
-                float4 row2 = 0.0;
-                [unroll] for (int xx2 = 0; xx2 < 4; xx2++)
-                    row2 += cw2[xx2] * cloudPrevTex.Sample(samp,
-                        (fl2 + float2(xx2, yy2) + 0.5) / dims);
-                cp += ch2[yy2] * row2;
+        if (!gates || domeGate > 0.0) {
+            // #2100 dome 架构: 云在 768² 八面体半球全景纹理 (参考 cloud_sky.gd),
+            // 屏幕方向 → oct uv 采样 (屏幕端零 march); rd.y≤0 地平线下门控
+            // #2100 advection: 快照冻结于各自 captureT — 合成端按
+            // p_snap = p_now - wind·age 回查采样方向 (平板几何 p = rd·alt/rd.y,
+            // 视距随仰角真实变化 = 近快远慢正确视差; wind·1.0 与 march 同标度)
+            // → 漂移逐帧连续, 两快照各自对齐当前时刻 = crossfade 零重影,
+            // 快照步进 ("2Hz跳变") 根治
+            float2 dims;
+            cloudTex.GetDimensions(dims.x, dims.y);
+            float3 pBase = rd * (cloudAltM / max(rd.y, cloudGateY));
+            float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
+            float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
+            // (#2804/#13987) 脏块 live 直写 blend override: 命中 stamp AABB 的块
+            // 已用 show 快照参数+活场逐帧重写 (trail 内容=当下, ambient=确定性复
+            // 现) — 新材质 (<live窗, 尚未烘焙进快照对) blend 拉满即时呈现; 旧材
+            // 料/域外照常 crossfade = 轮换/激活/退出零跳变。mask=活场当前覆盖
+            // (R=生成幅×2 同 march bandMask 核 / G=驱散幅)。
+            if (trailLiveOn > 0.5 && r21.x <= r21.z &&
+                all(iuv > r21.xy - 0.02) && all(iuv < r21.zw + 0.02)) {
+                // #2851/#14288: mask 必须与 march live 直写**同域采样** (规则见
+                // sky_common skTrailRefH), 否则 blend 拉不满 = 驱散洞随 crossfade
+                // (~0.9s) 才显现 (风主#14288「有时1秒延迟」根因)。方向取被烘焙的
+                // dBake (=直写时 march 用的 rd), 风补偿 cloudWind2·ageShow (=直写
+                // CB trailOff 同值)。方向域坐标沿整条视线恒定 → 一次采样同时覆盖
+                // R(立柱整段跨度)与 G(洞整条直线), 无需按柱高取两端 (#2851)。
+                float3 dBake = normalize(pBase - windV * ageShow);
+                float2 cT = skTrailRayC(dBake);   // #2851 κ压缩方向域 (与 march 同式)
+                float2 windOff = cloudWind2 * ageShow;
+                // (#2892) B-spline 高阶重建 (与 march trailFieldHQ 同核) —
+                // LINEAR 折线等值线会使洞缘 crossfade 混合带呈 texel 级锯齿
+                float4 tr = trailLiveBs((cT + windOff + 40960.0) * (1.0 / 81920.0));
+                // (#2865) blend 拉满按 **材质存在** 判定 (旧乘 fresh 新鲜度衰减):
+                // show/prev 两纹理 advection 基准不同 (ageShow≠agePrev), 同一笔迹在
+                // 两者中的显示位置差 → crossfade 期两套错位重复带 = 大风速下"块边界/
+                // 斜切边" (风主#14335②)。笔迹覆盖处强制 blend=1 → 只显示 show 一套
+                // 位置; 域外天然云照旧 crossfade (#2804/#13987 周期率恒定语义不变)。
+                float tm = saturate(max(min(tr.r, 1.0) * 2.0, tr.g));
+                blendEff = max(blendEff, smoothstep(0.05, 0.55, tm));
             }
+            // (#3123 C) 陈旧块强制单快照: show 或 prev 落后当前周期 (CPU catch 位图) →
+            // blend=1 只显 show, 避免与落后快照 crossfade 出形态跳变; catch 刷完清位。
+            // 块号按两时基采样方向各取一次 (风补偿差异可能跨块边界, 取并集保守)。
+            if (r26.x != 0 || r26.y != 0) {
+                float2 puvC = skOctEncode(normalize(pBase - windV * agePrev));
+                int biS = clamp((int)(cduv.x * 8.0), 0, 7) + clamp((int)(cduv.y * 8.0), 0, 7) * 8;
+                int biP = clamp((int)(puvC.x * 8.0), 0, 7) + clamp((int)(puvC.y * 8.0), 0, 7) * 8;
+                uint bitS = (biS < 32) ? ((r26.x >> biS) & 1u) : ((r26.y >> (biS - 32)) & 1u);
+                uint bitP = (biP < 32) ? ((r26.x >> biP) & 1u) : ((r26.y >> (biP - 32)) & 1u);
+                if (bitS || bitP) blendEff = 1.0;
+            }
+            float4 cl = 0.0;
+            // (#3123 E) blendEff≈0 → 合成结果=prev 快照, 跳过 show 16 采样 (等价)
+            if (!gates || blendEff > 0.001) {
+                float2 uvw = cduv * dims - 0.5;
+                float2 fl = floor(uvw);
+                float2 f = uvw - fl;
+                // cubic B-spline 基函数 (offsets -1,0,1,2; 参考同式, 权重和恒=1)
+                float2 f2 = f * f;
+                float2 f3 = f2 * f;
+                float4 cw = float4(-f3.x + 3.0 * f2.x - 3.0 * f.x + 1.0,
+                                    3.0 * f3.x - 6.0 * f2.x + 4.0,
+                                   -3.0 * f3.x + 3.0 * f2.x + 3.0 * f.x + 1.0,
+                                    f3.x) / 6.0;
+                float4 ch = float4(-f3.y + 3.0 * f2.y - 3.0 * f.y + 1.0,
+                                    3.0 * f3.y - 6.0 * f2.y + 4.0,
+                                   -3.0 * f3.y + 3.0 * f2.y + 3.0 * f.y + 1.0,
+                                    f3.y) / 6.0;
+                if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)。
+                // ⚠️ #2281 I5 原条件 aqMode<1.5 写反 — 低档走了 B-spline 16 采样,
+                // Mid/High 反走双线性 = 高档画质意外降级 5 天。修复 + 中低档
+                // (Low 512²/Mid 768² dome)统一双线性: dome 降分后 B-spline 增益
+                // 微弱, 采样 16→1 = 合成端上采样质量与档位联动
+                [unroll] for (int yy = 0; yy < 4; yy++) {
+                    float4 row = 0.0;
+                    [unroll] for (int xx = 0; xx < 4; xx++)
+                        row += cw[xx] * cloudTex.Sample(samp,
+                            (fl + float2(xx, yy) + 0.5) / dims);
+                    cl += ch[yy] * row;
+                }
+            } else {
+                // (#2316令1) 中低档: 双线性单采样 (dome 降分本糊, B-spline
+                // 增益微弱; 采样 16→1, mask 内天空像素主成本项)
+                cl = cloudTex.Sample(samp, cduv);
+            }
+            }
+            // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
+            // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
+            if (blendEff < 0.999) {
+                float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
+                           * dims - 0.5;
+                float4 cp = 0.0;
+                if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
+                float2 fl2 = floor(puv);
+                float2 g = puv - fl2;
+                float2 g2 = g * g;
+                float2 g3 = g2 * g;
+                float4 cw2 = float4(-g3.x + 3.0 * g2.x - 3.0 * g.x + 1.0,
+                                     3.0 * g3.x - 6.0 * g2.x + 4.0,
+                                    -3.0 * g3.x + 3.0 * g2.x + 3.0 * g.x + 1.0,
+                                     g3.x) / 6.0;
+                float4 ch2 = float4(-g3.y + 3.0 * g2.y - 3.0 * g.y + 1.0,
+                                     3.0 * g3.y - 6.0 * g2.y + 4.0,
+                                    -3.0 * g3.y + 3.0 * g2.y + 3.0 * g.y + 1.0,
+                                     g3.y) / 6.0;
+                [unroll] for (int yy2 = 0; yy2 < 4; yy2++) {
+                    float4 row2 = 0.0;
+                    [unroll] for (int xx2 = 0; xx2 < 4; xx2++)
+                        row2 += cw2[xx2] * cloudPrevTex.Sample(samp,
+                            (fl2 + float2(xx2, yy2) + 0.5) / dims);
+                    cp += ch2[yy2] * row2;
+                }
             } else {
                 // (#2316令1) 中低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
                 cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(
                          pBase - windV * agePrev)));
             }
-            cl = lerp(cp, cl, blendEff);
+                cl = lerp(cp, cl, blendEff);
+            }
+            // ── (#2873) 实时重光照: dome 存「与光源无关的散射基」, 光照色/相位/
+            // 远距雾化用**当帧**太阳状态逐像素施加 ──
+            // 旧式把 L 烘进 dome 纹理 → 太阳变更必须等整周期分块 march +
+            // crossfade (~0.6s) 才显现 (风主#14446「移动太阳位置, 对应位置云层
+            // 过600ms才被照亮」根因)。现 crossfade 只混合形态/光学基, 光照恒实时。
+            // ⚠️ 与 ps_clouds main 累积式逐项同构 (r=Σw·beers(od), g/b=环境两基,
+            //    a=遮挡); 光照常量取自 cloudLightTex (ps_clouds lightPack pass,
+            //    skSkyRadiance/skSunTransmit/skHorizonColor 与天空背景同源)。
+            // ⚠️ SV_Position=(x,y) 写行=y/列=x, 采样 uv=(u,v) 取 列=u/行=v —
+            // pos(1,0)=(amb.g,amb.b,gnd.r,gnd.g) 在 uv(0.75,0.25);
+            // pos(0,1)=(gnd.b,haze.rgb) 在 uv(0.25,0.75)。旧解包把两者写反 →
+            // 云暗部绿调 + 远距雾色变暗 (风主#14452 天空云色两根因)。
+            float4 lp0 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.25), 0);
+            float4 lp1 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.25), 0);
+            float4 lp2 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.75), 0);
+            float3 atmoSun = lp0.rgb;
+            float3 ambS    = float3(lp0.w, lp1.x, lp1.y);
+            float3 atmoGnd = float3(lp1.z, lp1.w, lp2.x);
+            float3 hazeCol = lp2.yzw;
+            // 光源方向 + 晨昏因子 (与 ps_clouds cloudLightTerms 同式: sunUp 宽过渡
+            // -0.14→0.04, 云层海拔高日落后仍受照 ~10° #9625; duskRim #2524)
+            float cSunUp = smoothstep(-0.14, 0.04, sunDir.y);
+            float3 cL = (cSunUp > 0.5) ? sunDir : moonDir;
+            float cDusk = (1.0 - smoothstep(0.06, 0.50, sunDir.y)) * cSunUp;
+            // 相位 — 参考三叶 max (clouds.glsl L158-160, HG 未归一, 前向峰 0.8):
+            // max(HG(0.6), HG(0.4-1.4·光源仰角), HG(-0.2)) — 太阳高中/后向叶主导
+            // = 逆光云缘发光/向阳面亮, 太阳低前向叶主导 = 晨昏金边; + 银边窄叶
+            // (g=0.92, 峰~24, ~8°半宽 = 贴云轮廓亮线; #2524 太阳越低×1→×4.5,
+            // 夜间 duskRim→0 回落 ×1)。相位只依赖 (rd, L) → 每 texel 恒定,
+            // 从 march 求出和号外提出 = 严格等价。
+            float cCos = dot(rd, cL);
+            float cGmid = clamp(0.4 - 1.4 * cL.y, -0.95, 0.95);
+            float phase = max(max(skHGCloud(cCos, 0.6), skHGCloud(cCos, cGmid)),
+                              skHGCloud(cCos, -0.2));
+            phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk);
+            // (#2873 风主令#14446①②) 晨昏地照方向性 — atmoGnd 是逐帧常量 (打包小图),
+            // 而真实黄昏云底受照来自**地平晨昏带**: 辉带随方位向阳递增但**不塌到零**
+            // (暮光带横向延展 ±60°以上 + 全向暮空散射), 旧 pow(azSun,1.5)×0.62 使背阳
+            // 侧压到 0.38 → 云底背阳面被压暗 (「过于暗淡」) 且界限生硬。
+            float3 rdH = normalize(float3(rd.x, 0.0, rd.z));
+            float3 sdH = float3(sunDir.x, 0.0, sunDir.z);
+            float azSun = saturate(dot(rdH, sdH / max(length(sdH), 1e-4f)));
+            float gndAz = 1.0 - cDusk * (1.0 - pow(azSun, 0.5)) * 0.32;
+            // 直射项按**穿层直射透射**门控 (sunTransK): 层内散射体要受照, 光必须沿
+            // 太阳方向穿过本层未被挡 (满云 τ≈258 → ≈0); 薄层/缝隙 τ小 → ≈1 ⇒
+            // 已验收的「太阳在云后云缘发亮」不回归。
+            float3 cloudL = cl.r * atmoSun * phase * sunTransK
+                          + cl.g * atmoGnd * gndAz + cl.b * ambS;
+            // 视距与 march 同源: distKm = t0 = cloudBase/rd.y (≤ skCloudFarKm, 掠射钳远裁剪)
+            float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
+                               skCloudFarKm * 1000.0) / 1000.0;
+            float uOc = cl.a;
+            // 远距大气透视: Beer 视程消光 (云自身光沿视线被分子/气溶胶移出) + 路径亮度。
+            // 口径唯一 = skCloudTrans; 旧线性 fade×0.55 只混雾不衰减 → 掠射远云团比近处
+            // 受照云更亮 (风主#14453「上暗下亮不符光照方向」), 且与浊度无关。
+            float transV = skCloudTrans(distKm, turbidity);
+            // (#2873①) 雾色方位随光源: hazeCol 是打包常量 (固定世界 +Z 向地平辐射) →
+            // 全向同亮; 前向散射雾霭真实随视方向与光源水平夹角递减 (昼/夜按各自光源
+            // cL), 向阳侧雾亮、背阳侧收敛。远距雾化 = 视程内气柱的前向散射 airlight,
+            // 满云挡死直射时按穿层直射透射压暗 (gloomK 两流地板压不住 HDR 前向峰)。
+            float3 ldH = float3(cL.x, 0.0, cL.z);
+            float azHaze = saturate(dot(rdH, ldH / max(length(ldH), 1e-4f)));
+            float hazeAz = lerp(0.5, 1.0, pow(azHaze, 0.6));
+            cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz
+                     * min(gloomK, sunTransK);
+            cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
+            lin *= lerp(gloomK, min(gloomK, sunTransK), peakW);
+            lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
+        } else {
+            // (#3123 E) domeGate==0: 云项恒 0, 只施加层遮蔽压暗 (与旧同式逐位等价)
+            lin *= lerp(gloomK, min(gloomK, sunTransK), peakW);
         }
-        // ── (#2873) 实时重光照: dome 存「与光源无关的散射基」, 光照色/相位/
-        // 远距雾化用**当帧**太阳状态逐像素施加 ──
-        // 旧式把 L 烘进 dome 纹理 → 太阳变更必须等整周期分块 march +
-        // crossfade (~0.6s) 才显现 (风主#14446「移动太阳位置, 对应位置云层
-        // 过600ms才被照亮」根因)。现 crossfade 只混合形态/光学基, 光照恒实时。
-        // ⚠️ 与 ps_clouds main 累积式逐项同构 (r=Σw·beers(od), g/b=环境两基,
-        //    a=遮挡); 光照常量取自 cloudLightTex (ps_clouds lightPack pass,
-        //    skSkyRadiance/skSunTransmit/skHorizonColor 与天空背景同源)。
-        // ⚠️ SV_Position=(x,y) 写行=y/列=x, 采样 uv=(u,v) 取 列=u/行=v —
-        // pos(1,0)=(amb.g,amb.b,gnd.r,gnd.g) 在 uv(0.75,0.25);
-        // pos(0,1)=(gnd.b,haze.rgb) 在 uv(0.25,0.75)。旧解包把两者写反 →
-        // ambS=(ambR,gndB,hazeR) / atmoGnd=(hazeG,hazeB,ambG) / haze=(ambB,gndR,gndG)
-        // = 云暗部绿调 + 远距雾色变暗 (风主#14452 天空云色两根因)。
-        float4 lp0 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.25), 0);
-        float4 lp1 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.25), 0);
-        float4 lp2 = cloudLightTex.SampleLevel(samp, float2(0.25, 0.75), 0);
-        float4 lp3 = cloudLightTex.SampleLevel(samp, float2(0.75, 0.75), 0);
-        float3 atmoSun = lp0.rgb;
-        float3 ambS    = float3(lp0.w, lp1.x, lp1.y);
-        float3 atmoGnd = float3(lp1.z, lp1.w, lp2.x);
-        float3 hazeCol = lp2.yzw;
-        // (#2873 风主令#14506①a) 层整体遮蔽系数 (ps_clouds cloudGloom): 太阳位于
-        // 层**上方**且层厚/密/满铺 → 层下只剩逃逸通量 (满云≈0.02) ⇒ 天空几乎全黑;
-        // 太阳在层下方 (黄昏) → 1 ⇒ 天空照常橙色、场景不被压黑。
-        // 层下**所有**方向的天空背景都只被这份额逃逸通量照亮 (掠射视线即使穿不到
-        // 层, 其气柱 airlight 的照明源也在层上; 缝隙方向看的是层后天空 → esc 里的
-        // (1-coverage) 项已把它折回亮), 故整幅压暗而非只压掠射带。
-        float gloomK = lp3.x;
-        float sunTransK = lp3.y;   // 直射穿层透射 (cloudSunTrans, 无两流逃逸地板)
-        // 光源方向 + 晨昏因子 (与 ps_clouds cloudLightTerms 同式: sunUp 宽过渡
-        // -0.14→0.04, 云层海拔高日落后仍受照 ~10° #9625; duskRim #2524)
-        float cSunUp = smoothstep(-0.14, 0.04, sunDir.y);
-        float3 cL = (cSunUp > 0.5) ? sunDir : moonDir;
-        float cDusk = (1.0 - smoothstep(0.06, 0.50, sunDir.y)) * cSunUp;
-        // 相位 — 参考三叶 max (clouds.glsl L158-160, HG 未归一, 前向峰 0.8):
-        // max(HG(0.6), HG(0.4-1.4·光源仰角), HG(-0.2)) — 太阳高中/后向叶主导
-        // = 逆光云缘发光/向阳面亮, 太阳低前向叶主导 = 晨昏金边; + 银边窄叶
-        // (g=0.92, 峰~24, ~8°半宽 = 贴云轮廓亮线, #风主: 太阳在云后云要有亮边;
-        // #2524 太阳越低×1→×4.5, 夜间 duskRim→0 回落 ×1)。相位只依赖
-        // (rd, L) → 每 texel 恒定, 从 march 求出和号外提出 = 严格等价。
-        float cCos = dot(rd, cL);
-        float cGmid = clamp(0.4 - 1.4 * cL.y, -0.95, 0.95);
-        float phase = max(max(skHGCloud(cCos, 0.6), skHGCloud(cCos, cGmid)),
-                          skHGCloud(cCos, -0.2));
-        phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk);
-        // (#2873 风主令#14446①②) 晨昏地照方向性 — atmoGnd 是逐帧常量 (打包小图),
-        // 而真实黄昏云底受照来自**地平晨昏带**: 辉带随方位向阳递增但**不塌到零**
-        // (暮光带横向延展 ±60°以上 + 全向暮空散射), 旧 pow(azSun,1.5)×0.62 使背阳
-        // 侧压到 0.38 → 云底背阳面被压暗 (「过于暗淡」) 且向阳/背阳界限生硬。
-        float3 rdH = normalize(float3(rd.x, 0.0, rd.z));
-        float3 sdH = float3(sunDir.x, 0.0, sunDir.z);
-        float azSun = saturate(dot(rdH, sdH / max(length(sdH), 1e-4f)));
-        float gndAz = 1.0 - cDusk * (1.0 - pow(azSun, 0.5)) * 0.32;
-        // 直射项按**穿层直射透射**门控 (sunTransK): 层内散射体要受照, 光必须沿
-        // 太阳方向穿过本层未被挡 — 满云拉满 τ≈258 → ≈0 ⇒ 太阳方位侧不再出现亮斑
-        // (旧只靠逐样本向光 od, 光程限程+场隙缝使 beersT 残值 ~0.008, 被 HG 前向
-        // 峰+银边窄叶 ×24 放大成 HDR ≈0.6 = 「满云上仍明显照亮大片云」根因);
-        // 薄层/缝隙 τ小 → sunTransK≈1 ⇒ 已验收的「太阳在云后云缘发亮」不回归。
-        float3 cloudL = cl.r * atmoSun * phase * sunTransK
-                      + cl.g * atmoGnd * gndAz + cl.b * ambS;
-        // 视距与 march 同源: distKm = t0 = cloudBase/rd.y (≤ skCloudFarKm, 掠射钳远裁剪)
-        float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
-                           skCloudFarKm * 1000.0) / 1000.0;
-        float uOc = cl.a;
-        // 远距大气透视: Beer 视程消光 (云自身光沿视线被分子/气溶胶移出) + 路径亮度。
-        // 口径唯一 = skCloudTrans; 旧线性 fade×0.55 只混雾不衰减 → 掠射远云团比近处
-        // 受照云更亮 (风主#14453「上暗下亮不符光照方向」), 且与浊度无关。
-        float transV = skCloudTrans(distKm, turbidity);
-        // 远距大气透视: Beer 视程消光 (云自身光沿视线被分子/气溶胶移出) + 路径亮度。
-        // 口径唯一 = skCloudTrans; 旧线性 fade×0.55 只混雾不衰减 → 掠射远云团比近处
-        // 受照云更亮 (风主#14453「上暗下亮不符光照方向」), 且与浊度无关。
-        // (#2873①) 雾色方位随光源: hazeCol 是打包常量 (固定世界 +Z 向地平辐射) →
-        // 全向同亮 = 「与太阳方位无关的固定明暗成分」; 前向散射雾霭真实随视方向与
-        // 光源水平夹角递减 (昼/夜按各自光源 cL), 向阳侧雾亮、背阳侧收敛。
-        float3 ldH = float3(cL.x, 0.0, cL.z);
-        float azHaze = saturate(dot(rdH, ldH / max(length(ldH), 1e-4f)));
-        float hazeAz = lerp(0.5, 1.0, pow(azHaze, 0.6));
-        // 远距雾化 = 视程内气柱的**前向散射** airlight, 光源同样是沿视线方向的
-        // 直射 → 满云挡死直射时按穿层直射透射压暗 (gloomK 的两流漫射地板不足以
-        // 压住 HDR 前向峰, 实测在太阳方位侧留下一片亮橙雾幕 = N1「满云上仍照亮大片云」)
-        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz
-                 * min(gloomK, sunTransK);
-        cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
-        // (#2873 风主令#14446 N1) 日盘前向散射峰的压暗系数 — gloomK 的两流逃逸
-        // 地板 (~2%) 对**直射路径**不成立: 峰/盘的光必须沿视线到太阳的整条路不被
-        // 挡才存在, 光学厚层把它按 exp(-τ) 挡死 (缝隙仍透)。实测满云 (τ≈258) 时
-        // 背景仍留一片亮橙前向峰 = 「太阳在满云上仍照亮大片云」。
-        float peakW = smoothstep(0.955, 0.9965, dot(rd, sunDir));   // ~17°→4.6° 邻域
-        lin *= lerp(gloomK, min(gloomK, sunTransK), peakW);
-        lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
     }
 
     // ── 天体云遮蔽合成 (#风主: 云拉满遮不住星空/太阳) ──
@@ -1563,8 +1585,7 @@ float4 main(PS_IN i) : SV_Target {
     // 全GPU融合: ef=0 → 1.5texel窄AA, band(0.30,0.70) 用满覆盖坡
     // (m>0.70 即全天空, 不再在边界 texel 留 50% 半透底图带);
     // ef=1 → 宽融合带单侧渐入 (下界 0 起)
-    float bandLo = lerp(0.30, 0.0, ef);
-    float bandHi = lerp(0.70, 0.95, ef);
+    // (#3123 E) bandLo/bandHi 已前移至 mask 早退处声明 (同式, 此处复用)
     float blend = smoothstep(bandLo, bandHi, m);
 
     // ── 前景遮挡 (#9634/#9641): 障碍(Prop/Face/Cloth)/树林(树冠)/草地(草丛)
