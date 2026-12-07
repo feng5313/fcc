@@ -1931,21 +1931,7 @@ static TrailDispPt s_trailDispRing[128];
 static int s_trailDispN = 0;   // 环形缓冲写满 128 后滚动覆盖
 
 
-static int trailResInit() {
-    // (#3074) 4096² texel: 近场 ≈1.1px/texel — 风主令"生成云低分辨率狗屎"修复。
-    // 域 ±40.96km 不变 → 20m/texel (2048²=40m/texel 的带体量化台阶≈2.2屏幕px
-    // 仍可辨, 生成云轮廓/驱散洞边缘块状感来源)。pass 带宽由 AABB 域裁剪收敛
-    // (见 updateCloudTrail), 全幅成本不随分辨率涨。env FCC_TRAIL_RES=2048 启动期
-    // A/B 回旧行为。
-    int r = 4096;
-    const char* e = getenv("FCC_TRAIL_RES");
-    if (e && e[0]) {
-        int v = atoi(e);
-        if (v == 1024 || v == 2048 || v == 4096) r = v;
-    }
-    return r;
-}
-static const int kTrailRes = trailResInit();
+static constexpr int kTrailRes = 2048;        // 2048² texel (域±40.96km → 40m/texel)
 // #2663八轮/九轮: 1024² (80m/texel) 在近场 (t3≈8km, ≈9px/texel) 把带体量化成
 // 大块 = "一大块一大块打补丁"观感根因之一; 2048² → 近场≈2.2px/texel 连续。
 // #2663十五轮 (风主令#12604): **去除种子→目标带生长过程** — stamp 直接按
@@ -1957,28 +1943,7 @@ static constexpr double kTrailTauDiss = 6.0;  // 驱散条带空洞愈合 τ (�
 static constexpr double kTrailDrainS = 800.0; // 排空窗 ≥ R 包络 750s (十九轮
                                               // 消散×0.2; 场需持续风平流+包络
                                               // 演化, 窗后场冻结=带钉在天空)
-static const float kTrailTexM = 81920.0f / (float)kTrailRes;  // 世界米/texel (4096→20m)
-// (#3074) trail 场 pass 执行矩形 (scissor 裁剪, viewport 恒全幅 → i.uv 全域
-// 语义不变): 材质(含平流/stamp 并集)恒 ⊆ AABB, 域外场恒 0 — 只执行 AABB∪
-// 安全余量, ping-pong 域外 dst 保留两代前内容(亦≈0)=输出等价; 4096² 全幅
-// 带宽由此收敛到活跃域, 分辨率↑不涨成本。false=AABB 空(可走全幅兜底)。
-static bool trailExecRectPx(const float aMin[2], const float aMax[2],
-                            int& rx, int& ry, int& rw, int& rh) {
-    if (!aMin || !aMax || aMin[0] > aMax[0] || aMin[1] > aMax[1]) return false;
-    const float mgM = 3000.0f;   // 圆棍半径上限2km + 平流/滤波一帧余量
-    const float sc = (float)kTrailRes / 81920.0f;
-    int px0 = (int)floorf((aMin[0] - mgM + 40960.0f) * sc) - 2;
-    int px1 = (int)ceilf((aMax[0] + mgM + 40960.0f) * sc) + 2;
-    int py0 = (int)floorf((aMin[1] - mgM + 40960.0f) * sc) - 2;
-    int py1 = (int)ceilf((aMax[1] + mgM + 40960.0f) * sc) + 2;
-    px0 = (std::max)(0, (std::min)(px0, kTrailRes));
-    px1 = (std::max)(0, (std::min)(px1, kTrailRes));
-    py0 = (std::max)(0, (std::min)(py0, kTrailRes));
-    py1 = (std::max)(0, (std::min)(py1, kTrailRes));
-    if (px1 <= px0 || py1 <= py0) return false;
-    rx = px0; ry = py0; rw = px1 - px0; rh = py1 - py0;
-    return true;
-}
+static constexpr float kTrailTexM = 81920.0f / 2048.0f;  // 世界米/texel (40m)
 // #2730: 笔迹交点可视距封顶 (farKm=40 → 0.95=38km, 纹理域±40.96km 内) —
 // 射线与云层相交点超过本距即不可渲染 (与普通云 far 裁剪同语义)。
 static constexpr float kTrailFarEdgeM = 38000.0f;   // 与普通云 far 裁剪同语义
@@ -2143,8 +2108,6 @@ static bool ensureTrailRT() {
     cd.ByteWidth = sizeof(CBTrailGenT);
     g_dx11.device->CreateBuffer(&cd, nullptr, &s_cbTrailGen);
     if (!s_cbTrailGen) return false;
-    dbgPrint("[sky#3074] 生成云场 %d² (%.0fm/texel, 域±40.96km; AABB裁剪on)\n",
-             kTrailRes, 81920.0f / (float)kTrailRes);
     return true;
 }
 static void destroyTrailRT() {
@@ -2751,20 +2714,9 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // trailFootDirtBuild 每帧按材质当前 dome 位置重建 (frame() dome 段调用)。
     int src = s_trailCur, dst = 1 - s_trailCur;
     // 场 pass (RGBA16F: 生成/驱散幅 + 年龄)
-    // (#3074) AABB 域裁剪 (viewport 全幅保 i.uv 全域语义, 只 scissor 执行域):
-    // 材质 ⊆ s_trailAabb ∪ 本帧 stamp(入队已并入 AABB); 域外恒 0 → 跳过=等价。
     ID3D11ShaderResourceView* srvField[1] = { s_trail[src].srv };
-    {
-        int rx = 0, ry = 0, rw2 = 0, rh2 = 0;
-        if (trailExecRectPx(s_trailAabbMin, s_trailAabbMax, rx, ry, rw2, rh2)) {
-            drawQuadSub(s_trail[dst].rtv, 0, 0, kTrailRes, kTrailRes, s_psTrail,
-                        srvField, 1, s_cbTrail, &cbT, sizeof(cbT),
-                        rx, ry, rw2, rh2);
-        } else {
-            drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvField, 1,
-                     s_cbTrail, &cbT, sizeof(cbT));
-        }
-    }
+    drawQuad(s_trail[dst].rtv, kTrailRes, kTrailRes, s_psTrail, srvField, 1,
+             s_cbTrail, &cbT, sizeof(cbT));
     s_trailCur = dst;
     // (#2870) 生成链双 pass (78aed96 式): 生成场 (R=生成幅/B=年龄, 世界XZ 圆盘
     // stamp) + 半径记录场 (R=沉积半径, 风平流粘滞); 共用 cbG (r1.x=生成计数/
@@ -2782,22 +2734,11 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
         cbG.r2[3] = cbT.r2[3];      // dt
         int srcG = s_trailGenCur, dstG = 1 - s_trailGenCur;
         ID3D11ShaderResourceView* srvGen[1] = { s_trailGen[srcG].srv };
+        drawQuad(s_trailGen[dstG].rtv, kTrailRes, kTrailRes, s_psTrailGen,
+                 srvGen, 1, s_cbTrailGen, &cbG, sizeof(cbG));
         ID3D11ShaderResourceView* srvRad[1] = { s_trailRad[srcG].srv };
-        // (#3074) 生成/半径场同款 AABB 域裁剪 (材质 ⊆ s_trailGenAabb ∪ stamp)
-        int gx = 0, gy = 0, gw2 = 0, gh2 = 0;
-        if (trailExecRectPx(s_trailGenAabbMin, s_trailGenAabbMax, gx, gy, gw2, gh2)) {
-            drawQuadSub(s_trailGen[dstG].rtv, 0, 0, kTrailRes, kTrailRes, s_psTrailGen,
-                        srvGen, 1, s_cbTrailGen, &cbG, sizeof(cbG),
-                        gx, gy, gw2, gh2);
-            drawQuadSub(s_trailRad[dstG].rtv, 0, 0, kTrailRes, kTrailRes, s_psTrailRad,
-                        srvRad, 1, s_cbTrailGen, &cbG, sizeof(cbG),
-                        gx, gy, gw2, gh2);
-        } else {
-            drawQuad(s_trailGen[dstG].rtv, kTrailRes, kTrailRes, s_psTrailGen,
-                     srvGen, 1, s_cbTrailGen, &cbG, sizeof(cbG));
-            drawQuad(s_trailRad[dstG].rtv, kTrailRes, kTrailRes, s_psTrailRad,
-                     srvRad, 1, s_cbTrailGen, &cbG, sizeof(cbG));
-        }
+        drawQuad(s_trailRad[dstG].rtv, kTrailRes, kTrailRes, s_psTrailRad,
+                 srvRad, 1, s_cbTrailGen, &cbG, sizeof(cbG));
         s_trailGenCur = dstG;
         // 生成场 AABB 随平流平移 (同 s_trailAabb 逻辑, 材料风漂域内恒覆盖)
         s_trailGenAabbMin[0] = (std::max)(s_trailGenAabbMin[0] + advX, -40960.0f);
