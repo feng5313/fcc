@@ -4340,8 +4340,13 @@ void frame() {
                 const double baseT = (s_showT > 0 ? s_showT : st.timeSec);
                 // (#2873#14450) 上限改为 march 预算份额; 描绘中(有新 stamp)可临时
                 // 超支到 2× 预算 (≤8块) — 交互即时性优先, 超支只发生在描绘帧。
-                const int capTrail =
-                    s_lastStampN > 0 ? (std::min)(8, marchBudget * 2) : nTrailShare;
+                // (#3128) 描绘期刷完**全部**脏块 — 旧上限 8 块: 长笔迹命中块数可 >8,
+                // pending 块保留旧 baked (无笔迹内容) → 生成云沿屏幕空间块状断续、
+                // 且 pend!=0 使合成端 blend override 不启用 (风主令#15860 根因)。
+                // 封顶 32 块防整幅爆刷; 非描绘期仍按 march 预算份额 nTrailShare。
+                const int capTrail = s_lastStampN > 0
+                    ? (std::min)(32, maskPop(pend))
+                    : nTrailShare;
                 int n = 0;
                 while (pend && n < capTrail) {
                     int b = 0;
