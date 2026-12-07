@@ -128,7 +128,12 @@ static inline int builtinAtlasVariants(int base) {
 // 余烬 + 鱼眼。167(泡泡薄膜, #2439已并入轻飘物v9槽31)已废弃并被动态类型注册段
 // 占用(base=167), 不属常驻域。
 static inline bool isPinnedAuxSlot(int slot) {
-    return slot >= TEX_WORLEY_FLOW && slot <= TEX_FISH_EYE;
+    if (slot >= TEX_WORLEY_FLOW && slot <= TEX_FISH_EYE) return true;
+    // 鱼皮肤10变体[62,72)常驻: 随机模式(uTypeVariantCount=1)粒子恒tex=62与
+    // 锁变体需求槽(67)时序错位 — 早期随机出生的永生鱼(life≈∞不刷新)采样
+    // 空槽→alpha=0全discard→r.jpg鱼群不显示根因(#3074实测)。10×128²≈0.64MB。
+    if (slot >= TEX_FISH_BASE && slot < TEX_FISH_BASE + 10) return true;
+    return false;
 }
 
 static inline int variantAtlasSlot(int base, int variant) {

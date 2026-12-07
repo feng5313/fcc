@@ -906,6 +906,22 @@ public:
             oceanAlignD_[i] = d ? d[i] : 0.0f;
         }
     }
+    // #15669 dump_fish 诊断: A 分流参数回显 (A.x=enable)
+    void getOceanAlignDump(std::vector<float>& out) const {
+        out.clear();
+        for (int i = 0; i < 4; i++) out.push_back(oceanAlignA_[i]);
+    }
+    // #15669 dump_fish 诊断: 鱼 pass draw 链回显
+    // [0]=meshCounts_[6] [1]=meshVarMaxVerts_[6] [2]=drawFishPad_
+    // [3]=lastFishAlive_ [4]=meshTotalVerts_
+    void getMeshDiagDump(std::vector<int>& out) const {
+        out.clear();
+        out.push_back(meshCounts_[6]);
+        out.push_back(meshVarMaxVerts_[6]);
+        out.push_back(drawFishPad_);
+        out.push_back(lastFishAlive_);
+        out.push_back(meshTotalVerts_);
+    }
     // #10284 波面信息图注入 (DX11: dx11ocean::surfaceInfoSrv; GL域忽略;
     // nullptr=停用 → 浮叶回退解析 bob/随波漂移)。非本系统所有, 不 Release。
     void setOceanSurfSrv(void* srv) {

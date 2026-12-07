@@ -373,17 +373,15 @@ int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
         res = (std::min)(heuristicRes, cap);
     } else {
         // 特效级别=高: 1:1 显示像素对齐 (量化64)
-        int res;
+        // (#3074 修复) 旧代码此块内重新声明 `int res;` 遮蔽外层 — 高档
+        // (cap==0) 路径全部计算落在局部变量上, 外层 res 未初始化 → return
+        // 垃圾值(实测0) → ensureHeight(max(64,0))=64档 = "大块方块硬边界
+        // +minRadiusUV=2/64 强制104px巨坑"根因。删局部声明直用外层 res。
         res = (int)(L + 0.5f);
         res = (std::max)(256, (std::min)(4096, res));   // 下限=原最低档; 4096=4K 1:1
-        // (#3082) 高档封顶2048: 大图1:1档(3456²RG32F≈107MB×双缓冲, 60Hz×
-        // waveSpeed子步)实测模拟段330ms/s=稳态150fps最大单项带宽负载;
-        // 质量语义安全垫: 采样双准则 need=L·7/radius / needPx=L/4 在
-        // ~1024级已足, 2048=质量冗余档; 海洋模式1024封顶同族先例; 2K及
-        // 以下显示宽度不受影响(1080p/2K屏零变化), >2048时波纹边缘
-        // ≤1.9texel/px软化在动态涟漪上不可辨; speedComp换档自动补偿
-        // 视觉波速, 换档重采样保留高度场(#3024)无视觉突变。
-        res = (std::min)(res, 2048);
+        // (#15731 风主令) 恢复前天(12-05 #3024)分辨率语义: #3082 的 2048
+        // 封顶在风主屏上把 1:1 档压到半分辨率 = "2D交互波过于细微"根因;
+        // 波质量优先, 大图模拟带宽由波源池限流自适应承担。
         res = (res + 63) & ~63;                          // 向上量化到 64 的倍数
         // 迟滞+稳定重对齐: 拖拽/缩放连续改变 L, 每次跨 64 边界都重建
         // (destroyHeight 清波纹+新建纹理)会闪烁卡顿 → 手势期间差异 <6.25% 保持现档;
@@ -2530,6 +2528,20 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // cap==0(特效:高/自动全开): res=1:1 显示像素对齐 (与 warmUpForFirstFrame 同源)
     float speedComp = 1.0f;
     int res = oceanResCap(pickRes(L, radiusPx, speedComp, p.resolution));
+    // #3074 诊断: res=64档溯源 (pickRes链逐值; 2s节流)
+    {
+        static double s_resDiagT = 0.0;
+        if (logDebugEnabled()) {
+            double nwD = platformGetTime();
+            if (nwD - s_resDiagT > 2.0) {
+                s_resDiagT = nwD;
+                dbgPrint("[ripples#3074] resDiag: L=%.0f r=%.1f pRes=%d pick=%d sRes=%d low=%d cap=%d oEn=%d supp=%d\n",
+                         L, radiusPx, p.resolution, res, s_res,
+                         (int)s_lowMode, aq::rippleResCap(),
+                         (int)weather::params().oceanEnabled, (int)s_renderSuppressed);
+            }
+        }
+    }
     if (!ensureHeight((std::max)(64, res))) return;
 
     // (#2514 风主令#11787) 低档解析渲染模式 — capture/渲染/缓存三pass区域化收紧到细圈bbox;

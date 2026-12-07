@@ -8361,6 +8361,22 @@ static int mainImpl(int argc, char** argv) {
             //    对齐: P=(0,camH,0)+rd·(viewZ·k); k=水域mask中心 z=0 粒子沉水下1m
             //    d组(#9964 浮叶随波漂移): 云风向(单位向量)+峰波相速
             s_oceanSplit = dx11ocean::shouldRun();
+            // #15669 诊断: shouldRun 逐因子取证 (2s节流)
+            static double s_oaDiagT2 = 0.0;
+            {
+                double tD = platformGetTime();
+                if (logDebugEnabled() && tD - s_oaDiagT2 > 2.0) {
+                    s_oaDiagT2 = tD;
+                    dbgPrint("[oaDiag2#15669] split=%d effDis=%d oceanEn=%d "
+                             "mode=%d maskAct=%d horizon=%0.3f\n",
+                             s_oceanSplit ? 1 : 0,
+                             aq::effectsDisabled() ? 1 : 0,
+                             weather::params().oceanEnabled ? 1 : 0,
+                             (int)aq::effectiveMode(),
+                             fxcurvemask::active(fxcurvemask::Slot::Ripple) ? 1 : 0,
+                             dx11ocean::oceanHorizonV());
+                }
+            }
             {
                 float oa[12] = {};
                 if (s_oceanSplit) {
@@ -8379,6 +8395,19 @@ static int mainImpl(int argc, char** argv) {
                         dx11ocean::oceanHorizonV() >= 0.0f ? dx11ocean::oceanHorizonV()
                                                            : wst.horizonV));
                     const float sinWm = sinf((anchorV - vC) * fovV);
+                    // #15669 诊断: 鱼水下分流判定链 (2s节流) — A0=0 时鱼全部
+                    // 进 main 层被海洋覆盖 = "鱼群完全不显示"根因取证
+                    static double s_oaDiagT = 0.0;
+                    {
+                        double tD = platformGetTime();
+                        if (logDebugEnabled() && tD - s_oaDiagT > 2.0) {
+                            s_oaDiagT = tD;
+                            dbgPrint("[oaDiag#15669] split=%d anchorV=%.3f vC=%.3f "
+                                     "fovV=%.3f sinWm=%.4f h=%d\n",
+                                     s_oceanSplit ? 1 : 0, anchorV, vC, fovV,
+                                     sinWm, g_dx11.height);
+                        }
+                    }
                     float aspect =
                         g_viewer.isRotated90()
                             ? (float)g_viewer.baseH / (std::max)((float)g_viewer.baseW, 1.0f)

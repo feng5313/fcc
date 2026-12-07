@@ -19,6 +19,14 @@
 #include <cstring>
 #include <cmath>   // 风场默认合成 sinf/cosf
 #include <cstdio>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>   // #15669 dump_fish: GetTempPathA
+
 #include <future>
 #include <map>
 #include <set>
@@ -42,6 +50,12 @@
                                  // 校正+当前媒体restoreFromPersisted重建发射器)
 #include "../viewer.h"           // g_viewer.requestParticleInit — 纯RPC场景kick
 #include "../hot_reload.h"       // #2077修复②: status().inFlight — info.busy防自愈风暴
+#include "../main_dispatch.h"    // #15669 dump_fish: fcc::mainThreadSync
+#include "../dx11_context.h"     // #15669 dump_fish: g_dx11 (D3D11 context)
+#include <d3d11.h>               // #15669 dump_fish: ID3D11Texture2D staging 回读
+
+
+
 
 namespace particles {
 
@@ -3465,6 +3479,179 @@ bool rpcParticle(const char* op, const json& args, json& out) {
         out["maskDisp"] = {mdw, mdh};
         out["maskRot"] = {mcos, msin};
         out["maskRes"] = mres;
+        return true;
+    }
+    // === #15669 鱼层诊断: 回读水下 MRT 层 (fishSrv) 像素统计 ===
+    // HTTP: /rpc/particle/dump_fish — 鱼画没画/alpha 分布/bbox 一次取证。
+    // GPU 回读走主线程 (D3D11 immediate context 非线程安全)。
+    if (!strcmp(op, "dump_fish")) {
+        ParticleSystem* sys = g_particleSystem;
+        if (!sys || !g_dx11.device || !g_dx11.context) {
+            out["error"] = "particle system not ready"; return true;
+        }
+        ID3D11ShaderResourceView* mainSrv = nullptr;
+        ID3D11ShaderResourceView* fishSrv = nullptr;
+        int rw = 0, rh = 0;
+        if (!sys->queryRenderTargetDX(&mainSrv, &fishSrv, &rw, &rh)) {
+            out["error"] = "queryRenderTargetDX failed"; return true;
+        }
+        out["rt"] = {rw, rh};
+        out["fishSrv"] = fishSrv != nullptr;
+        out["mainSrv"] = mainSrv != nullptr;
+        // #15669: 分流判定参数 (A.x=enable; beh6鱼恒水下 → A.x=0 时鱼进main层)
+        {
+            std::vector<float> oa;
+            sys->getOceanAlignDump(oa);
+            out["oceanAlignA"] = {oa[0], oa[1], oa[2], oa[3]};
+            std::vector<int> md;
+            sys->getMeshDiagDump(md);
+            out["meshCount6"] = md[0];      // 鱼mesh实例数
+            out["meshVarMaxV6"] = md[1];    // 鱼每变体最大顶点数 (0=均匀模式)
+            out["drawFishPad"] = md[2];     // 鱼pass实例数
+            out["lastFishAlive"] = md[3];
+            out["meshTotalVerts"] = md[4];
+        }
+        if (!fishSrv) return true;
+        // staging 回读 (RGBA8, 与 RT 同格式假设; Map 失败报错)
+        struct Stat { int nA = 0, nA18 = 0; double sr = 0, sg = 0, sb = 0;
+                      int x0 = 1 << 30, x1 = -1, y0 = 1 << 30, y1 = -1;
+                      int nMainA = 0, nMainA18 = 0;
+                      int mx0 = 1 << 30, mx1 = -1, my0 = 1 << 30, my1 = -1; };
+        ID3D11ShaderResourceView* dumpSrvs[2] = {fishSrv, mainSrv};
+        Stat st = fcc::mainThreadSync<Stat>([dumpSrvs, rw, rh] {
+            Stat s;
+            ID3D11Texture2D* stg = nullptr;
+            D3D11_TEXTURE2D_DESC d = {};
+            d.Width = (UINT)rw; d.Height = (UINT)rh;
+            d.MipLevels = 1; d.ArraySize = 1;
+            d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.SampleDesc.Count = 1;
+            d.Usage = D3D11_USAGE_STAGING;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(g_dx11.device->CreateTexture2D(&d, nullptr, &stg)))
+                return s;
+            for (int layer = 0; layer < 2; layer++) {
+                ID3D11Resource* res = nullptr;
+                dumpSrvs[layer]->GetResource(&res);
+                if (!res) continue;
+                g_dx11.context->CopyResource(stg, res);
+                res->Release();
+                D3D11_MAPPED_SUBRESOURCE m = {};
+                if (FAILED(g_dx11.context->Map(stg, 0, D3D11_MAP_READ, 0, &m)))
+                    continue;
+                for (int y = 0; y < rh; y++) {
+                    const uint8_t* row =
+                        (const uint8_t*)m.pData + (size_t)y * m.RowPitch;
+                    for (int x = 0; x < rw; x++) {
+                        const uint8_t* p = row + (size_t)x * 4;
+                        if (layer == 1) {   // main 层
+                            if (p[3] > 0) {
+                                s.nMainA++;
+                                if (x < s.mx0) s.mx0 = x;
+                                if (x > s.mx1) s.mx1 = x;
+                                if (y < s.my0) s.my0 = y;
+                                if (y > s.my1) s.my1 = y;
+                            }
+                            if (p[3] >= 46) s.nMainA18++;
+                            continue;
+                        }
+                        if (p[3] > 0) {
+                            s.nA++;
+                            s.sr += p[0]; s.sg += p[1]; s.sb += p[2];
+                            if (x < s.x0) s.x0 = x;
+                            if (x > s.x1) s.x1 = x;
+                            if (y < s.y0) s.y0 = y;
+                            if (y > s.y1) s.y1 = y;
+                            if (p[3] >= 46) s.nA18++;   // pa门(0.18)通过数
+                        }
+                    }
+                }
+                g_dx11.context->Unmap(stg, 0);
+            }
+            stg->Release();
+            return s;
+        }, Stat{});
+        out["alphaNonZero"] = st.nA;
+        out["alphaGe18"] = st.nA18;
+        out["mainAlphaNonZero"] = st.nMainA;
+        out["mainAlphaGe18"] = st.nMainA18;
+        if (st.nMainA > 0)
+            out["mainBBox"] = {st.mx0, st.my0, st.mx1, st.my1};
+        // #15669 save=1: 写 main 层 BMP (temp\fcc_main_rt.bmp) — 鸟/蝶/鱼像素直看
+        if (args.value("save", 0) != 0) {
+            // ⚠值捕获+返回值 (mainThreadSync超时后任务可能主线程稍后执行,
+            // 引用捕获 out 会悬空 — 同 rpcOverlay add 注释)
+            std::string bmpPath = fcc::mainThreadSync<std::string>(
+                [mainSrv, rw, rh]() -> std::string {
+                if (!mainSrv) return std::string();
+                ID3D11Texture2D* stg = nullptr;
+                D3D11_TEXTURE2D_DESC d = {};
+                d.Width = (UINT)rw; d.Height = (UINT)rh;
+                d.MipLevels = 1; d.ArraySize = 1;
+                d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                d.SampleDesc.Count = 1;
+                d.Usage = D3D11_USAGE_STAGING;
+                d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                if (FAILED(g_dx11.device->CreateTexture2D(&d, nullptr, &stg)))
+                    return std::string();
+                ID3D11Resource* res = nullptr;
+                mainSrv->GetResource(&res);
+                if (!res) { stg->Release(); return std::string(); }
+                g_dx11.context->CopyResource(stg, res);
+                res->Release();
+                D3D11_MAPPED_SUBRESOURCE m = {};
+                if (FAILED(g_dx11.context->Map(stg, 0, D3D11_MAP_READ, 0, &m))) {
+                    stg->Release();
+                    return std::string();
+                }
+                char tmp[MAX_PATH] = {};
+                DWORD n = GetTempPathA(sizeof(tmp), tmp);
+                if (n == 0 || n >= sizeof(tmp)) { g_dx11.context->Unmap(stg, 0); stg->Release(); return std::string(); }
+                char path[MAX_PATH] = {};
+                snprintf(path, sizeof(path), "%sfcc_main_rt.bmp", tmp);
+                std::string result;
+                FILE* f = fcc::fileOpen(path, "wb");
+                if (f) {
+                    const uint32_t rowBytes = (uint32_t)rw * 4;
+                    const uint32_t dataSize = rowBytes * (uint32_t)rh;
+                    uint8_t hdr[54] = {0};
+                    hdr[0] = 'B'; hdr[1] = 'M';
+                    uint32_t fsz = 54 + dataSize;
+                    memcpy(&hdr[2], &fsz, 4);
+                    uint32_t off = 54;
+                    memcpy(&hdr[10], &off, 4);
+                    uint32_t bi = 40;
+                    memcpy(&hdr[14], &bi, 4);
+                    int32_t wI = rw, hI = rh;
+                    memcpy(&hdr[18], &wI, 4);
+                    memcpy(&hdr[22], &hI, 4);
+                    uint16_t planes = 1, bits = 32;
+                    memcpy(&hdr[26], &planes, 2);
+                    memcpy(&hdr[28], &bits, 2);
+                    memcpy(&hdr[34], &dataSize, 4);
+                    fwrite(hdr, 1, 54, f);
+                    for (int y = rh - 1; y >= 0; y--) {   // BMP 底行在前
+                        const uint8_t* row =
+                            (const uint8_t*)m.pData + (size_t)y * m.RowPitch;
+                        for (int x = 0; x < rw; x++) {    // RGBA→BGRA
+                            const uint8_t* p = row + (size_t)x * 4;
+                            uint8_t bgra[4] = {p[2], p[1], p[0], p[3]};
+                            fwrite(bgra, 1, 4, f);
+                        }
+                    }
+                    fclose(f);
+                    result = path;
+                }
+                g_dx11.context->Unmap(stg, 0);
+                stg->Release();
+                return result;
+            }, std::string());
+            if (!bmpPath.empty()) out["bmpPath"] = bmpPath;
+        }
+        if (st.nA > 0) {
+            out["meanRGB"] = {st.sr / st.nA, st.sg / st.nA, st.sb / st.nA};
+            out["bbox"] = {st.x0, st.y0, st.x1, st.y1};
+        }
         return true;
     }
     // === #1873: FS系统发射器清单+状态 — debug-server"列举全屏粒子"API ===
