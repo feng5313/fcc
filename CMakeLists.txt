@@ -1205,7 +1205,9 @@ if(NOT MSVC)
 endif()
 
 # ---- fcc 主源(渲染/主循环/设备, DX11唯一 #10086) ----
-target_sources(fcc PRIVATE src/main_dx11.cpp src/gen_warmup_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/scene_snapshot.cpp src/dx11_slot_audit.cpp src/warp_boot.cpp src/gpu_profiler.cpp src/lock_stats.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
+# #3114: main_startup.cpp = mainImpl 启动段纯搬运拆出(docs/refine1.md §6)
+#        main_frame_input.cpp / main_frame_diag.cpp = 主循环消息泵+输入/帧时序诊断段拆出
+target_sources(fcc PRIVATE src/main_dx11.cpp src/main_startup.cpp src/main_frame_input.cpp src/main_frame_diag.cpp src/gen_warmup_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/scene_snapshot.cpp src/dx11_slot_audit.cpp src/warp_boot.cpp src/gpu_profiler.cpp src/lock_stats.cpp src/dx11_ripples.cpp src/dx11_sky.cpp src/dx11_ocean.cpp src/dx11_ocean_fft.cpp src/dx11_ocean_grid.cpp src/dx11_worley.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/sway_recog_gpu.cpp src/log.cpp src/shader_manager.cpp src/hot_reload.cpp src/softbody_gpu_dx11.cpp src/self_installer.cpp)
 
 # ============================================================================
 # #2913 序5(docs/refine1.md §2-5): fcc 的 unity 排除面

@@ -243,8 +243,10 @@ void zoomSkyBody(int body, int dir, float stepPx, float dispH) {
 // 降水类型 → 云层合意下限 (#2525 风主令): 降水必出自厚实云层 —
 // 雨=雨层云(阴, 偶有云隙) / 雪=蔽光层云(均匀亮灰, 光学较薄) /
 // 冰雹=积雨云强对流(最厚最暗); 低于下限的"晴空降雨"视觉割裂。
-// 只抬不压 (max 合并): 用户已设更厚的云不动。下限标定同 weather.lua
-// cov→dens 关系 (0.35+cov×0.35) 与 ps_clouds.hlsl coverage 覆盖语义。
+// 只抬不压 (max 合并): 用户已设更厚的云不动。#15862 覆盖率=云层覆盖天空的面积
+// 分数 (ps_clouds covAreaMask 分位门限) → 降水下限按**蔽天面积**重标: 雨层云/蔽光
+// 层云近满铺 (0.85/0.90)，积雨云强对流带间隙 (0.75)。下限标定同 weather.lua
+// cov→dens 关系 (0.35+cov×0.35)。
 // #2528 风主令: 关(0)=停止降水 → 云量覆盖率/密度复位默认 (Params 默认值单一来源),
 // 降水档遗留的阴云参数随之解除 (演进自 #2525 "关闭不回滚" 语义)。
 void setPrecipKind(int k) {
@@ -252,9 +254,9 @@ void setPrecipKind(int k) {
     if (g_liveApply) return;   // 实时天气接管: weather.lua 自带实测云量, 不联动
     float covMin = 0.0f, denMin = 0.0f;
     switch (k) {
-        case 1:  covMin = 0.65f; denMin = 0.55f; break;  // 雨
-        case 3:  covMin = 0.70f; denMin = 0.50f; break;  // 雪
-        case 4:  covMin = 0.85f; denMin = 0.75f; break;  // 冰雹
+        case 1:  covMin = 0.85f; denMin = 0.60f; break;  // 雨 (雨层云蔽天)
+        case 3:  covMin = 0.90f; denMin = 0.55f; break;  // 雪 (蔽光层云均匀亮灰)
+        case 4:  covMin = 0.75f; denMin = 0.80f; break;  // 冰雹 (积雨云强对流)
         default:
             if (k == 0) {   // 关: 复位云量默认 (#2528)
                 Params d;   // 默认值单一来源, 避免硬编码与头文件漂移

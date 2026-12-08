@@ -398,9 +398,8 @@ const float* bboxFullMT(const editor::EditorContext& ctx) {
 
 } // namespace
 
-bool rpcEditor(const char* op, const json& args, json& out) {
     // ---- info: 状态快照 ----
-    if (!strcmp(op, "info")) {
+static bool rpcEditor_info(const char* op, const json& args, json& out) {
         json j = mainThreadSync<json>(
             [] {
                 json j;
@@ -637,10 +636,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (j.is_null()) { out["error"] = "info: main thread busy (timeout)"; return true; }
         out = std::move(j);
         return true;
-    }
+}
+
 
     // ---- new_canvas: 空白画布直接进入编辑器(异步加载, poll info) ----
-    if (!strcmp(op, "new_canvas")) {
+static bool rpcEditor_new_canvas(const char* op, const json& args, json& out) {
         int w = args.value("w", 1024);
         int h = args.value("h", 768);
         if (w < 8 || h < 8 || w > 16384 || h > 16384) {
@@ -673,10 +673,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         out["h"] = h;
         out["note"] = "loading async; poll editor.info until active && canvas";
         return true;
-    }
+}
+
 
     // ---- enter / exit ----
-    if (!strcmp(op, "enter")) {
+static bool rpcEditor_enter(const char* op, const json& args, json& out) {
         std::string path = args.value("path", "");
         bool ok = mainThreadSync<bool>(
             [&path] {
@@ -704,8 +705,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         out["ok"] = true;
         out["note"] = "loading async; poll editor/info until active && canvas";
         return true;
-    }
-    if (!strcmp(op, "exit")) {
+}
+
+static bool rpcEditor_exit(const char* op, const json& args, json& out) {
         bool force = args.value("force", false);
         bool ok = mainThreadSync<bool>(
             [force] {
@@ -719,10 +721,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             out["error"] = "exit: unsaved changes (use force=true to discard, "
                            "or save first)";
         return true;
-    }
+}
+
 
     // ---- tool ----
-    if (!strcmp(op, "tool")) {
+static bool rpcEditor_tool(const char* op, const json& args, json& out) {
         std::string tool = args.value("tool", "");
         editor::Tool t;
         if (!parseTool(tool, t)) {
@@ -740,12 +743,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- curve_add: 新建线框(与画布绘制同链路: overlay追加曲线→下帧sync
     // 自动创建线框图层并增选)。rect=[x,y,w,h]归一化 或 anchors=[x0,y0,...];
     // inverted=true反相线框。自动化测试/远程编辑 ----
-    if (!strcmp(op, "curve_add")) {
+static bool rpcEditor_curve_add(const char* op, const json& args, json& out) {
         std::vector<ImVec2> pts;
         bool isRect = false;
         if (args.contains("rect") && args["rect"].is_array() &&
@@ -784,13 +788,14 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- sim_rmb_draw: 模拟右键画线框完整真实链(#2920) — points=[[x,y],...]
     // 屏幕坐标序列, 走input_handler真实函数序列(startDrawing→sampleDrawPoint
     // →finalizeOverlayDrawing, 含拟合/最小直径过滤/pushUndo/save全部副作用);
     // 与curve_add(直接push)对照可定位两链差异。主线程同步执行。
-    if (!strcmp(op, "sim_rmb_draw")) {
+static bool rpcEditor_sim_rmb_draw(const char* op, const json& args, json& out) {
         if (!args.contains("points") || !args["points"].is_array() ||
             args["points"].size() < 2) {
             out["error"] = "sim_rmb_draw: expected points [[x,y],...] (screen coords, >=2)";
@@ -815,11 +820,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- curve_merge/curve_dedup: 线框合并/去重(H键/X键同语义, 显式曲线索引;
     // 作用域=已选中且未锁定的线框图层, 落地/关联继承同UI路径) — 自动化测试/远程编辑 ----
-    if (!strcmp(op, "curve_merge") || !strcmp(op, "curve_dedup")) {
+static bool rpcEditor_curve_merge_curve_dedup(const char* op, const json& args, json& out) {
         bool isMerge = (op[6] == 'm');
         int curveIdx = args.value("curve", -1);
         std::string opName = op;
@@ -860,14 +866,15 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; if (r.contains("code")) out["code"]=r["code"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- (#2947) text_list / text_edit / text_create: 文本图层可编辑项驱动 ----
     // text_list: 列出文本层(page 页归属)+各文本框内容/字体/字号/特效/未编辑判定
     // text_edit: layer+item, 可选 text/fontSize/fontFamily/italic/bold/weight/color[4]/
     //            shadowAngleDeg/shadowDistPx/outlineWidthPx → 写回项+重烘焙+历史
     // text_create: cx/cy(画布像素) → 新建文本框(无选中文本层时新建文本层并选中)
-    if (!strcmp(op, "text_list")) {
+static bool rpcEditor_text_list(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>([] {
             if (!editor::isEditorActive()) return json{{"error", "text_list: editor not active"}};
             auto& ctx = editor::editorCtx();
@@ -904,8 +911,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         }, json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r); return true;
-    }
-    if (!strcmp(op, "text_edit")) {
+}
+
+static bool rpcEditor_text_edit(const char* op, const json& args, json& out) {
         int layer = args.value("layer", -1), item = args.value("item", -1);
         bool hasText = args.contains("text");
         std::string text = hasText ? args["text"].get<std::string>() : std::string();
@@ -988,8 +996,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             }, json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r); return true;
-    }
-    if (!strcmp(op, "text_create")) {
+}
+
+static bool rpcEditor_text_create(const char* op, const json& args, json& out) {
         float cx = args.value("cx", 0.f), cy = args.value("cy", 0.f);
         json r = mainThreadSync<json>([cx, cy] {
             int ol = -1, oi = -1;
@@ -998,11 +1007,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         }, json());
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r); return true;
-    }
+}
+
 
     // ---- curve_separate: 分离线框为独立线框图层并单独选中(右键菜单同链路) ----
     // mode: 2=已分离(新图层=宿主层上方) 1=已独占图层仅单独选中
-    if (!strcmp(op, "curve_separate")) {
+static bool rpcEditor_curve_separate(const char* op, const json& args, json& out) {
         int curveIdx = args.value("curve", -1);
         json r = mainThreadSync<json>([curveIdx] {
             if (!editor::isEditorActive())
@@ -1023,12 +1033,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- curve_anchors: 直接设置overlay曲线锚点(与画布拖拽完全同链路:
     // per-frame sync检测changed→Ctrl按住时GPU像素变形; 自动化测试/远程编辑) ----
     // anchors=[x0,y0,...]归一化[0,1], 数量须与现有曲线一致(数量变化走画布交互)
-    if (!strcmp(op, "curve_anchors")) {
+static bool rpcEditor_curve_anchors(const char* op, const json& args, json& out) {
         int curveIdx = args.value("curve", 0);
         if (!args.contains("anchors") || !args["anchors"].is_array() ||
             args["anchors"].size() < 6 || args["anchors"].size() % 2 != 0) {
@@ -1061,13 +1072,14 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- curve_transform: 线框图层几何变换(与面板图层编辑tab完全同链路:
     // 直接改curveAnchors + notifyLayersChanged即时重建eraseMask/调色范围;
     // 自动化测试/远程编辑) ----
     // flip="h"|"v" 水平/垂直翻转; rotate=度(绕画布中心, 宽高比补偿)
-    if (!strcmp(op, "curve_transform")) {
+static bool rpcEditor_curve_transform(const char* op, const json& args, json& out) {
         bool flipH = false, flipV = false;
         float rotate = 0.f;
         if (args.contains("flip")) {
@@ -1128,10 +1140,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- brush: 笔刷参数 ----
-    if (!strcmp(op, "brush")) {
+static bool rpcEditor_brush(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>(
             [&args] {
                 if (!editor::isEditorActive())
@@ -1206,10 +1219,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- stroke: GPU画笔笔画 ----
-    if (!strcmp(op, "stroke")) {
+static bool rpcEditor_stroke(const char* op, const json& args, json& out) {
         bool norm = args.value("norm", false);
         std::vector<std::pair<float, float>> rawPts;
         if (!args.contains("points") || !args["points"].is_array() ||
@@ -1313,10 +1327,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- draw: 图元绘制 ----
-    if (!strcmp(op, "draw")) {
+static bool rpcEditor_draw(const char* op, const json& args, json& out) {
         std::string shape = args.value("shape", "");
         bool filled = args.value("filled", false);
         float width = std::clamp(args.value("width", 8.0f), 1.f, 500.f);
@@ -1458,10 +1473,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- fill ----
-    if (!strcmp(op, "fill")) {
+static bool rpcEditor_fill(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>(
             [&] {
                 if (!editor::isEditorActive())
@@ -1512,10 +1528,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- gradient ----
-    if (!strcmp(op, "gradient")) {
+static bool rpcEditor_gradient(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>(
             [&] {
                 if (!editor::isEditorActive())
@@ -1565,10 +1582,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- text ----
-    if (!strcmp(op, "text")) {
+static bool rpcEditor_text(const char* op, const json& args, json& out) {
         std::string text = args.value("text", "");
         if (text.empty()) { out["error"] = "text: missing 'text'"; return true; }
         json r = mainThreadSync<json>(
@@ -1643,10 +1661,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- select ----
-    if (!strcmp(op, "select")) {
+static bool rpcEditor_select(const char* op, const json& args, json& out) {
         std::string mode = args.value("mode", "");
         json r = mainThreadSync<json>(
             [&] {
@@ -1750,10 +1769,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- copy/cut/paste: 选区像素剪贴板(内部+系统, 跨fcc进程) ----
-    if (!strcmp(op, "copy") || !strcmp(op, "cut")) {
+static bool rpcEditor_copy_cut(const char* op, const json& args, json& out) {
         bool isCut = (op[0] == 'c' && op[1] == 'u' && op[2] == 't');
         json r = mainThreadSync<json>(
             [isCut] {
@@ -1773,8 +1793,9 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         out = std::move(r);
         out["ok"] = true;
         return true;
-    }
-    if (!strcmp(op, "paste")) {
+}
+
+static bool rpcEditor_paste(const char* op, const json& args, json& out) {
         // 直接合成到选中的未锁定像素图层(需求#2734-10), 无需选区
         json r = mainThreadSync<json>(
             [] {
@@ -1799,10 +1820,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- layer.* ----
-    if (!strncmp(op, "layer.", 6)) {
+static bool rpcEditor_prefix_layer(const char* op, const json& args, json& out) {
         std::string lop = op + 6;
         json r = mainThreadSync<json>(
             [&] {
@@ -2138,10 +2160,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- adjust: 调光调色参数(GPU实时生效 + 持久化) ----
-    if (!strcmp(op, "adjust")) {
+static bool rpcEditor_adjust(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>(
             [&args] {
                 if (!editor::isEditorActive())
@@ -2208,10 +2231,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- filter ----
-    if (!strcmp(op, "filter")) {
+static bool rpcEditor_filter(const char* op, const json& args, json& out) {
         std::string name = args.value("name", "");
         json r = mainThreadSync<json>(
             [&] {
@@ -2271,7 +2295,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- vector_set: 矢量图线框调试op(#2820测试定位) ----
     // 模式1 {curves:[{points:[[nx,ny]..](0-1归一化), rect?:bool, open?:bool},..]}
@@ -2280,7 +2305,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
     //        line?:[r,g,b,a], gradFill?, gc1?, gc2?, gx1/gy1/gx2/gy2?,
     //        gradMode?:int(0线性/1径向/2角度, #2858)} 批量改矢量标记与样式。
     // 用于debug-server自动化验证矢量渲染(线宽0无描边等)。
-    if (!strcmp(op, "vector_set")) {
+static bool rpcEditor_vector_set(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>(
             [&] {
                 auto& ctx = editor::editorCtx();
@@ -2420,13 +2445,14 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- vector_bind: (#2830) 绑定/解绑矢量线框边线到当前画笔 ----
     // {layer, curve, on?} on缺省=切换; on=true=绑定(画笔参数覆盖边线参数,
     // 非闭合曲线去除渐变填充) false=解绑(保留参数)。数据层直捣(自动化测试用,
     // 鼠标路径=绑定模式下点击锚点, 见input_handler)
-    if (!strcmp(op, "vector_bind")) {
+static bool rpcEditor_vector_bind(const char* op, const json& args, json& out) {
         int li = args.value("layer", -1);
         int ci = args.value("curve", -1);
         json r = mainThreadSync<json>(
@@ -2477,12 +2503,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- get_pixels: 画布/图层像素直读(b64 RGBA8; AI修图反馈闭环) ----
     // {x,y,w,h, layer?} layer=-1(缺省)=全图层合成结果(画布坐标);
     // layer>=0=指定图层像素(图层本地坐标, 含不可见/锁定层)。越界裁剪。
-    if (!strcmp(op, "get_pixels")) {
+static bool rpcEditor_get_pixels(const char* op, const json& args, json& out) {
         int x = args.value("x", 0), y = args.value("y", 0);
         int w = args.value("w", 0), h = args.value("h", 0);
         int layerIdx = args.value("layer", -1);
@@ -2566,12 +2593,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- set_pixels: 图层像素直写(b64 RGBA8; AI生成图直接铺画布) ----
     // {x,y,w,h,b64, layer?=active} 目标层须可绘制(非曲线/纯蒙版);
     // 写入自动标记脏区(纹理增量上传+合成失效), 越界裁剪。
-    if (!strcmp(op, "set_pixels")) {
+static bool rpcEditor_set_pixels(const char* op, const json& args, json& out) {
         int x = args.value("x", 0), y = args.value("y", 0);
         int w = args.value("w", 0), h = args.value("h", 0);
         if (w <= 0 || h <= 0 || !args.contains("b64")) {
@@ -2632,10 +2660,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- bake_filters: 滤镜效果烘焙到选中未锁定像素图层各自像素+滤镜恢复默认 (滤镜面板"应用"按钮同款) ----
-    if (!strcmp(op, "bake_filters")) {
+static bool rpcEditor_bake_filters(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>(
             [] {
                 if (!editor::isEditorActive())
@@ -2655,11 +2684,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             json());
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- bake_tone: 调光调色效果烘焙到选中未锁定像素图层各自像素+调光调色恢复默认
     //      (调光调色面板"应用"按钮同款, 滤镜/美颜参数不动) ----
-    if (!strcmp(op, "bake_tone")) {
+static bool rpcEditor_bake_tone(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>(
             [] {
                 if (!editor::isEditorActive())
@@ -2682,11 +2712,12 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             json());
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- bake_beauty: 美颜效果烘焙到选中未锁定像素图层各自像素+美颜恢复默认
     //      (美颜面板"应用"按钮同款, 调光调色/滤镜参数不动) ----
-    if (!strcmp(op, "bake_beauty")) {
+static bool rpcEditor_bake_beauty(const char* op, const json& args, json& out) {
         json r = mainThreadSync<json>(
             [] {
                 if (!editor::isEditorActive())
@@ -2705,12 +2736,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             json());
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- transform: 画布旋转/翻转标记 (#2957 #15067/#15125; 与画布面板按钮/快捷键
     // 同款入口) mode: rotate90 | flip_h | flip_v | reset。数据像素不变换,
     // 翻转按当前显示画面折算(90°/270°下 flip_h 仍是左右镜像) ----
-    if (!strcmp(op, "transform")) {
+static bool rpcEditor_transform(const char* op, const json& args, json& out) {
         std::string mode = args.value("mode", "");
         if (mode != "rotate90" && mode != "flip_h" && mode != "flip_v" && mode != "reset") {
             out["error"] = "transform: mode must be 'rotate90'/'flip_h'/'flip_v'/'reset'";
@@ -2736,12 +2768,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
             json());
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- canvas_resize: 画布设置"应用"(同UI按钮; GPU Lanczos3高质量缩放) ----
     // {w,h, scale_original?=true, anchor_col?=1, anchor_row?=1}
     // 返回 ok / pending(shader后台编译中, 稍后重试同参数) / error
-    if (!strcmp(op, "canvas_resize")) {
+static bool rpcEditor_canvas_resize(const char* op, const json& args, json& out) {
         int w = args.value("w", 0), h = args.value("h", 0);
         bool scaleOrig = args.value("scale_original", true);
         int ac = std::clamp(args.value("anchor_col", 1), 0, 2);
@@ -2769,12 +2802,13 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.is_null()) { out["error"] = "canvas_resize: main thread busy"; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // (#2955/#2960 测试驱动) 页行点击等价: 未提取页 → 惰性背景 + 增量图层提取请求,
     // 并登记待切显示页与待补选(收割后递归全选该页全部图层, #15078语义)。
     // exclusive=false → 与现有选中集并集(Ctrl多页等价)。
-    if (!strcmp(op, "page")) {
+static bool rpcEditor_page(const char* op, const json& args, json& out) {
         int page = args.value("page", -1);
         bool exclusive = args.value("exclusive", true);
         json r = mainThreadSync<json>(
@@ -2797,10 +2831,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.is_null()) { out["error"] = "page: main thread busy"; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- undo / redo ----
-    if (!strcmp(op, "undo") || !strcmp(op, "redo")) {
+static bool rpcEditor_undo_redo(const char* op, const json& args, json& out) {
         bool isUndo = (op[0] == 'u');
         bool ok = mainThreadSync<bool>(
             [isUndo] {
@@ -2810,7 +2845,8 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         out["ok"] = ok;
         if (!ok) out["error"] = std::string(op) + ": nothing to do";
         return true;
-    }
+}
+
 
     // ---- (#2951) input: WndProc 键鼠注入(验收基础设施, 风主强制令) ----
     // PostMessageW(g_hwnd, WM_*) — 消息进窗口队列走完整 WndProc 链(焦点逻辑/
@@ -2826,7 +2862,7 @@ bool rpcEditor(const char* op, const json& args, json& out) {
     //   char { text }            — 逐 UTF-16 单元 WM_CHAR(IME 同链落 InputQueue)
     //   wheel { delta }          — WM_MOUSEWHEEL(×WHEEL_DELTA, 光标位置可选 x/y)
     //   modifiers: ctrl/shift/alt 布尔(down/up/move/wheel 的 wParam 状态位)
-    if (!strcmp(op, "input")) {
+static bool rpcEditor_input(const char* op, const json& args, json& out) {
 #ifdef _WIN32
         // g_hwnd: 文件顶部已 extern(platform_win32.cpp 全局主窗口)
         if (!g_hwnd) { out["error"] = "input: no main window"; return true; }
@@ -2953,13 +2989,14 @@ bool rpcEditor(const char* op, const json& args, json& out) {
 #else
         out["error"] = "input: windows only"; return true;
 #endif
-    }
+}
+
 
     // ---- meta.*: (#15387) 文件级用户元数据条目读写(内嵌脚本 API 最小集) ----
     // op=meta.list|get|set|add|remove(点号子op, 同 layer.* 惯例);
     // get/set/add/remove 带 name(+data/type)。操作 ctx.metadataItems(与保存
     // 链路同源, 改动置 metadataDirty — 编辑器退出检测/保存均生效)。
-    if (!strncmp(op, "meta.", 5)) {
+static bool rpcEditor_prefix_meta(const char* op, const json& args, json& out) {
         std::string lop = op + 5;
         std::string name = args.value("name", "");
         json r = mainThreadSync<json>(
@@ -3141,10 +3178,11 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         if (r.contains("error")) { out["error"] = r["error"]; return true; }
         out = std::move(r);
         return true;
-    }
+}
+
 
     // ---- save: 异步保存 ----
-    if (!strcmp(op, "save")) {
+static bool rpcEditor_save(const char* op, const json& args, json& out) {
         std::string path = args.value("path", "");
         json r = mainThreadSync<json>(
             [&] {
@@ -3162,7 +3200,62 @@ bool rpcEditor(const char* op, const json& args, json& out) {
         r["note"] = "async; poll editor.info {saving, saveProgress}";
         out = std::move(r);
         return true;
-    }
+}
+
+bool rpcEditor(const char* op, const json& args, json& out) {
+// #3114 数据驱动分发表(替代 strcmp 链; 分支体纯搬运为上方 handler)
+    struct RpcOpHandler { const char* name; bool (*fn)(const char*, const json&, json&); };
+    static const RpcOpHandler kOps[] = {
+        {"info", rpcEditor_info},
+        {"new_canvas", rpcEditor_new_canvas},
+        {"enter", rpcEditor_enter},
+        {"exit", rpcEditor_exit},
+        {"tool", rpcEditor_tool},
+        {"curve_add", rpcEditor_curve_add},
+        {"sim_rmb_draw", rpcEditor_sim_rmb_draw},
+        {"curve_merge", rpcEditor_curve_merge_curve_dedup},
+        {"curve_dedup", rpcEditor_curve_merge_curve_dedup},
+        {"text_list", rpcEditor_text_list},
+        {"text_edit", rpcEditor_text_edit},
+        {"text_create", rpcEditor_text_create},
+        {"curve_separate", rpcEditor_curve_separate},
+        {"curve_anchors", rpcEditor_curve_anchors},
+        {"curve_transform", rpcEditor_curve_transform},
+        {"brush", rpcEditor_brush},
+        {"stroke", rpcEditor_stroke},
+        {"draw", rpcEditor_draw},
+        {"fill", rpcEditor_fill},
+        {"gradient", rpcEditor_gradient},
+        {"text", rpcEditor_text},
+        {"select", rpcEditor_select},
+        {"copy", rpcEditor_copy_cut},
+        {"cut", rpcEditor_copy_cut},
+        {"paste", rpcEditor_paste},
+        {"adjust", rpcEditor_adjust},
+        {"filter", rpcEditor_filter},
+        {"vector_set", rpcEditor_vector_set},
+        {"vector_bind", rpcEditor_vector_bind},
+        {"get_pixels", rpcEditor_get_pixels},
+        {"set_pixels", rpcEditor_set_pixels},
+        {"bake_filters", rpcEditor_bake_filters},
+        {"bake_tone", rpcEditor_bake_tone},
+        {"bake_beauty", rpcEditor_bake_beauty},
+        {"transform", rpcEditor_transform},
+        {"canvas_resize", rpcEditor_canvas_resize},
+        {"page", rpcEditor_page},
+        {"undo", rpcEditor_undo_redo},
+        {"redo", rpcEditor_undo_redo},
+        {"input", rpcEditor_input},
+        {"save", rpcEditor_save},
+    };
+    static const RpcOpHandler kPrefixOps[] = {
+        {"layer.", rpcEditor_prefix_layer},
+        {"meta.", rpcEditor_prefix_meta},
+    };
+    for (const auto& h : kOps)
+        if (!strcmp(op, h.name)) return h.fn(op, args, out);
+    for (const auto& h : kPrefixOps)
+        if (!strncmp(op, h.name, strlen(h.name))) return h.fn(op, args, out);
 
     out["error"] = std::string("editor: unknown op '") + op + "'";
     return true;

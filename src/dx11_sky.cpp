@@ -1262,7 +1262,7 @@ static const int kWeatherRes = 512;
 static ID3D11Texture2D* s_weatherTex = nullptr;
 static ID3D11ShaderResourceView* s_weatherSrv = nullptr;
 static ID3D11RenderTargetView* s_weatherRtv = nullptr;
-static float s_weatherSig[7] = { 0, 0, 0, 0, 0, 0, 0 };   // 已烘焙输入签名
+static float s_weatherSig[6] = { 0, 0, 0, 0, 0, 0 };   // 已烘焙输入签名
 static bool s_weatherValid = false;
 
 void destroyCloudRT() {
@@ -1656,8 +1656,10 @@ static bool ensureWeatherRT() {
 
 static void bakeWeatherIfNeeded(const CBClouds& cb) {
     if (!g_dx11.device || !g_dx11.context || !s_psClouds) return;
-    const float sig[7] = { cb.time, cb.morphLive, cb.windX, cb.windZ,
-                           cb.coverage, cb.cloudBase, cb.cloudThick };
+    // (#15862) coverage 不入签: wb 只作空间团簇场 (面积掩码在 march 端按实时滑条
+    // 换算), 拖覆盖率不再触发天气场整幅重烘
+    const float sig[6] = { cb.time, cb.morphLive, cb.windX, cb.windZ,
+                           cb.cloudBase, cb.cloudThick };
     if (s_weatherValid && memcmp(sig, s_weatherSig, sizeof(sig)) == 0) return;
     if (!ensureWeatherRT()) return;
     // 烘焙写 t11 纹理前解绑 (上一帧块 draw 可能仍绑其 SRV = feedback)
