@@ -1787,7 +1787,9 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
 
     // ---- Plugin subcommand dispatch ----
     // e.g. "fcc lua script.lua" → lua plugin handles it
-    if (plugins().tryCommand(argc, argv)) fccForceExitNow(0);
+    // #3110: 透传插件命令退出码(原恒 exit 0, 插件侧失败对 CI/脚本不可见)
+    int cmdRc = plugins().tryCommand(argc, argv);
+    if (cmdRc >= 0) fccForceExitNow(cmdRc);
 
     // ---- argparse 命令行解析 ----
     argparse::ArgumentParser ap("fcc", "1.0", argparse::default_arguments::none);

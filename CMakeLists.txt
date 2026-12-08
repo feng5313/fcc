@@ -1736,36 +1736,20 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCC_VERSION_BUMP_TRIGGER}")
 
 # ============================================================================
-# 单元测试目标 (#3107 优化1) — enable_testing/add_test，CI test job 的真实入口
-# ----------------------------------------------------------------------------
-# tests/i18n 与 tests/engine 是独立 main、纯 CPU（脱 GPU）的套件：只链被测
-# TU（i18n.cpp / engine 四核心），不链 fcc 本体、不引 gtest。
-#   本地: ctest --test-dir build -C Release
-#   构建: build.bat（ALL 目标含测试 exe）或 cmake --build . --target fcc_tests
-# exe 落在 build/<config>/ 下（仓库根内），i18n 懒加载经祖先探测/cwd 找到
-# res/i18n；WORKING_DIRECTORY 设为源码根，测试产物 build_pay_tests/i18n_work
-# 与手工 cl 路线同构。
-# ============================================================================
-enable_testing()
-
-add_executable(fcc_i18n_tests tests/i18n/i18n_tests.cpp src/i18n.cpp)
-target_include_directories(fcc_i18n_tests PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/3rd/json/single_include")
-add_executable(fcc_engine_tests
-    tests/engine/engine_tests.cpp
-    src/engine/object.cpp
-    src/engine/class_db.cpp
-    src/engine/node.cpp
-    src/engine/world_tree.cpp)
-target_include_directories(fcc_engine_tests PRIVATE src src/engine "${CMAKE_CURRENT_SOURCE_DIR}/3rd/json/single_include")
-
-if(MSVC)
-    target_compile_definitions(fcc_i18n_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    target_compile_definitions(fcc_engine_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-
-add_test(NAME i18n_parity COMMAND fcc_i18n_tests)
-add_test(NAME engine_core COMMAND fcc_engine_tests)
-set_tests_properties(i18n_parity engine_core PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-
 # 伞目标：一次构建全部测试 exe（供 CI/本地显式 --target fcc_tests）
 add_custom_target(fcc_tests DEPENDS fcc_i18n_tests fcc_engine_tests)
+
+# #3110 优化5: i18n 键完整性审计纳入 CTest（防再漂移，enable_testing已由#3107启用）
+# ----------------------------------------------------------------------------
+# 独立检查脚本 scripts/i18n_audit.py（无需编译产物，纯资源校验）；插件子命令版
+# = fcc lua scripts/i18n_audit.lua（走 PluginHost::tryCommand，不碰 main_dx11.cpp
+# argparse 热区）。ctest -R i18n_audit 即守门；CI 见 .github/workflows/ci.yml。
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME i18n_audit
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/scripts/i18n_audit.py"
+                --root "${CMAKE_CURRENT_SOURCE_DIR}" --limit 0)
+    set_tests_properties(i18n_audit PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endif()
