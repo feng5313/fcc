@@ -21,7 +21,8 @@ cbuffer MeshSortParams : register(b1)
 //     uint32_t pad1[4];                                 // 16B (对齐位)
 //     uint32_t behaviorAlias[64];                       // 256B (4个/reg)
 // };
-struct Particle { float4 posSize; float4 velLife; float4 rotation; float4 angVel; float4 typeColor; float4 extra; float4 extra2; float4 extra3; }; // extra2/extra3=扩展自定义状态槽(96B→128B)
+// 粒子/发射器核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 RWStructuredBuffer<Particle> particles : register(u0);
 RWStructuredBuffer<uint> meshIdx : register(u1);   // MeshDrawIndices(GL binding=6)
 // 家族A(叶/瓣/蒲/纸/鸟/雹/昆虫/动态非鱼)排序键=环绕相机旋转后渲染深度
@@ -29,7 +30,6 @@ RWStructuredBuffer<uint> meshIdx : register(u1);   // MeshDrawIndices(GL binding
 // 位置, 镜头恒朝向中心 ≡ 世界绕中心刚体Rx(camPitchAng)而相机不动 — 严格等价,
 // 见vs_particle_mesh视角块证明; vs已按此旋转pos) → 排序键必须与VS同键,
 // 否则非默认视角下层序错乱(交叠粒子闪烁)。结构与uploadEmitterData严格一致。
-struct EmitterGPU { float4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
 RWStructuredBuffer<EmitterGPU> emitters : register(u2);   // EmitterSortBuffer(GL binding=3)
 
 float meshDepthKey(uint ai) {

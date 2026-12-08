@@ -18,7 +18,8 @@ void renderRain(inout float3 rgb, inout float alpha){
     float dens = max(max(body, head*0.95), clamp(tail*0.6,0.0,1.0));
     // 高光条 (假折射)
     float hl = exp(-length(float2(p.x*stretch*1.8, (p.y+0.15)*0.7))*22.0);
-    float rim = pow(clamp(1.0 - abs(dCap)*6.0, 0.0, 1.0), 2.0) * body;
+    float rimF = clamp(1.0 - abs(dCap)*6.0, 0.0, 1.0);   // #3113 pow(x,2)→x*x
+    float rim = rimF * rimF * body;
     float3 water = applyUserColor(float3(0.91,0.93,0.95));
     float3 col = water * dens;
     col += hl * float3(1.0,1.0,1.0) * 0.95;

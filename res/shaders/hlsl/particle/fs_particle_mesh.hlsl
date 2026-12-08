@@ -1007,7 +1007,8 @@ void volumetricRaymarchAll(inout float3 rgb, inout float alpha){
   float h=cover*(1.0-clamp(rad*rad,0.0,1.0));
   if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)){
    float crownR=0.18+0.35*vAge;
-   h=cover*(exp(-pow((rad-crownR)*10.0,2.0))*0.85 + exp(-rad*rad*3.0)*0.25);
+    float dCr=(rad-crownR)*10.0;   // #3113 pow(x,2)→x*x (rad-crownR可负, 消pow负底数NaN隐患)
+    h=cover*(exp(-dCr*dCr)*0.85 + exp(-rad*rad*3.0)*0.25);
   } else if(vType==15u || (vType==7u && vSplash>=1.5))
    h=cover*(0.5+0.5*sin(rad*12.0 - vAge*5.0))*smoothstep(0.02,0.15,rad);
   float2 dh=float2(ddx(h), ddy(h));

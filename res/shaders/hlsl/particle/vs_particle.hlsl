@@ -96,7 +96,8 @@ cbuffer ParticleBBVS : register(b1) {
 // windEnv 是第9个vec4 → 步进224B, 不能当作紧凑vec4数组步进16B!
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率); lightParams/anisoParams/normalWind=per-emitter
 // viewParams: x=视角(per-emitter), y=水面鱼标志, z=水面线y
-struct EmitterGPU { float4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
+// 发射器核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 StructuredBuffer<EmitterGPU> emitters : register(t3);
 
 // ── 海洋3D对齐 (#9888): 同 vs_particle_mesh — 类型高度域(对齐海洋世界y)

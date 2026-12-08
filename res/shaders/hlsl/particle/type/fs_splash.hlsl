@@ -17,8 +17,10 @@
   // 升起的冠环 (Milk crown)
   float crownR=(0.10+t*(0.38+0.28*vc)*imp)*scale;
   float crownH=(0.08+(0.42+0.28*va)*imp*(1.0-t*0.85))*scale;
-  float crown=exp(-pow((rad-crownR)*(16.0+10.0*vb)/max(scale,0.2), 2.0));
-  crown*=exp(-pow((h-crownH)*7.5, 2.0));
+   float dCr=(rad-crownR)*(16.0+10.0*vb)/max(scale,0.2);   // #3113 pow(x,2)→x*x
+   float dCh=(h-crownH)*7.5;
+   float crown=exp(-dCr*dCr);
+   crown*=exp(-dCh*dCh);
   crown*=smoothstep(-0.05, 0.04, h);
   // 径向溅射柱 (spokes)
   float spokes=0.0;
@@ -29,8 +31,9 @@
    float dAng=abs(atan2(sin(ang-a0), cos(ang-a0)));
    float spokeR=(0.12+t*(0.55+0.25*vb)*imp)*scale*(0.75+0.25*frac((float)s*0.17+vSeed*0.001));
    float spokeH=(0.10+0.55*imp*(1.0-t)*frac((float)s*0.29+0.11))*scale;
-   float wall=exp(-dAng*dAng*(70.0+40.0*vb))*exp(-pow((rad-spokeR)*9.0,2.0));
-   wall*=exp(-pow((h-spokeH)*5.5,2.0))*smoothstep(-0.02,0.06,h);
+    float dSp=(rad-spokeR)*9.0, dSh=(h-spokeH)*5.5;   // #3113 pow(x,2)→x*x
+    float wall=exp(-dAng*dAng*(70.0+40.0*vb))*exp(-dSp*dSp);
+    wall*=exp(-dSh*dSh)*smoothstep(-0.02,0.06,h);
    spokes+=wall;
   }
   // 尖端飞沫珠

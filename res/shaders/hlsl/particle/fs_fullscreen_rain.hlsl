@@ -162,7 +162,8 @@ float rainLayer(float2 uv, float densX, float densY, float speed, float lean, fl
       float along = smoothstep(0.0, 0.05, fall) * smoothstep(len, len * 0.55, fall);
       float cellFade = exp(-0.35 * float(i*i + j*j));
       float body = exp(-x * x * 8.5) * along * cellFade;
-      float tip = exp(-x * x * 16.0) * exp(-pow((fall - len * 0.85) * 10.0, 2.0)) * cellFade;
+      float tipFall = (fall - len * 0.85) * 10.0;   // #3113 pow(x,2)→x*x
+      float tip = exp(-x * x * 16.0) * exp(-tipFall * tipFall) * cellFade;
       acc += (body * 0.9 + tip * 0.45) * (0.45 + 0.55 * hash21(gid + n * 6.47 + 23.0 + seed));
     }
   }
@@ -230,16 +231,19 @@ float2 groundImpacts(float2 uv, float lean, float inten, float splashStr, float 
     // ---- 水花: 大小×0.3 ----
     float splFade = 1.0 - smoothstep(0.10, 0.38, age);
     float crownR = (0.004 + age * 0.018 * str) * smSpl;
-    float crown = exp(-pow((rad - crownR) * (220.0 / max(smSpl, 0.05)), 2.0));
+    float dCrown = (rad - crownR) * (220.0 / max(smSpl, 0.05));   // #3113 pow(x,2)→x*x
+    float crown = exp(-dCrown * dCrown);
     float up = max(0.0, p.y);
-    float lift = exp(-pow((up - crownR * 0.55) * (140.0 / max(smSpl, 0.05)), 2.0));
+    float dLift = (up - crownR * 0.55) * (140.0 / max(smSpl, 0.05));
+    float lift = exp(-dLift * dLift);
     float ang = atan2(p.y, p.x * 2.0);
     float tips = 0.0;
     for(int s=0;s<5;s++){
       float sa = float(s) * 1.2566371 + rnd * 6.2831853;
       float dA = abs(atan2(sin(ang - sa), cos(ang - sa)));
       float beadR = crownR * (1.02 + 0.08 * frac(rnd * 17.0 + float(s) * 0.13));
-      tips += exp(-dA * dA * 70.0) * exp(-pow((rad - beadR) * (180.0 / max(smSpl, 0.05)), 2.0));
+      float dBead = (rad - beadR) * (180.0 / max(smSpl, 0.05));
+      tips += exp(-dA * dA * 70.0) * exp(-dBead * dBead);
     }
     float splash = (crown * (0.50 + 0.50 * lift) + tips * 0.70) * splFade * exp(-age * 2.2);
     // #2520: 假水波扩散环已删 (rip/crest), 仅保留水花
@@ -282,7 +286,8 @@ void PSMain(float4 fragCoord : SV_Position, out float4 fragColor : SV_Target0)
   if(uTestMode != 0){
     float2 c = (frag - 0.5 * uScreenSize) / H;
     float sx = c.x + c.y * lean * 0.35;
-    float core = exp(-pow(sx * 48.0, 2.0));
+    float sxw = sx * 48.0;   // #3113 pow(x,2)→x*x
+    float core = exp(-sxw * sxw);
     float along = smoothstep(-0.48, -0.32, c.y) * smoothstep(0.48, 0.32, c.y);
     float micro = 0.82 + 0.18 * sin(c.y * 70.0 + uTime * 12.0);
     float edgeSoft = lerp(0.35, 1.0, core);

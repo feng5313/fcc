@@ -26,7 +26,8 @@ void renderSplash(inout float3 rgb, inout float alpha, float va, float vb, float
     float centerHole = smoothstep(0.08, 0.22 + 0.1*vc, rad);
     float aAcc = clamp((crown*1.4 + crownLift + spokes*1.9 + foam*0.8) * centerHole, 0.0, 1.0);
     float aniso = pow(clamp(1.0 - abs(p.y)*0.55, 0.0, 1.0), 3.5);
-    float rimEdge = exp(-pow(abs(rad - crownR)*22.0, 2.0)) * fade;
+    float rimE = abs(rad - crownR) * 22.0;   // #3113 pow(x,2)→x*x
+    float rimEdge = exp(-rimE * rimE) * fade;
     // billboard 兜底: 深色玻璃体 + 极稀刀口 (禁止 tipHi 刷白面片)
     float spec = (pow(tipHi, 4.5)*0.55 + pow(rimEdge, 5.0)*aniso*0.8);
     float3 body = float3(0.05,0.12,0.20)*(0.55+0.45*aniso);

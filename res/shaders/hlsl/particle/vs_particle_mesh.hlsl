@@ -142,7 +142,8 @@ float uTypeDensity(uint i)   { return uTypeDensityArr[(i) >> 2][(i) & 3]; }
 // 昆虫per-emitter参数: 粒子 extra.y=发射器索引 → 该发射器的vfx/光照/各向异性/法线
 // (多昆虫发射器不再互相覆盖参数; 非昆虫类型仍用上面的per-type表)
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (14×vec4=224B)
-struct EmitterGPU { float4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
+// 发射器核心结构单一真源(#3113): 布局探针+CPU侧static_assert双侧锁定
+#include "hlsl/particle/common/decl_structs.hlsl"
 StructuredBuffer<EmitterGPU> emitters : register(t3);
 
 // 通用GPU morph target模块(#2605): t20增量流/t21声明表, blend shape混合
@@ -1144,20 +1145,22 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
     float screenScale = uScreenSize.y / 1080.0;
     if(isVol) screenScale = lerp(1.0, screenScale, 0.35);
     float sizeMul = 1.0;
+    // #3113 类型分支特化: 互斥同目标赋值链改else-if(命中即跳过后续比较,
+    // uber残量类型平均省~半数比较; FORCE_TYPE宿主侧全部编译期折叠不受影响)
     if(type==7u){
         if(splashW >= 1.5) sizeMul = 1.2;       // 同独立水波
         else if(splashW >= 0.5) sizeMul = 0.345; // 同独立水花(缩小后)
         else sizeMul = 1.15;
     }
-    if(type==9u) sizeMul = 1.35;
-    if(type==10u) sizeMul = 1.55;
-    if(type==11u || (type==12u && texIdxF < 127.0)){
+    else if(type==9u) sizeMul = 1.35;
+    else if(type==10u) sizeMul = 1.55;
+    else if(type==11u || (type==12u && texIdxF < 127.0)){
         // 云组变体(旧云雾): 补偿 volCloudCore 可见半径 (~0.58) 和 ext.x
         // 目标: 可见云宽 = 2 * paramSize
         // 可见全宽 ≈ 0.58 * volExtX * size = 2 * paramSize → sizeMul = 2/(0.58*volExtX)
         sizeMul = 2.0 / (0.58 * volExtX);
     }
-    if(type==12u && texIdxF >= 127.0){
+    else if(type==12u && texIdxF >= 127.0){
         // 烟组变体(旧烟雾): 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
         // 对齐云雾补偿结构 2/(0.58*ext.x) — 烟组等轴ext=smkFat,
         // 物理侧尺寸已按发射基准×1.35二次有界化 → 口径与云雾同构, 成本对齐。
@@ -1169,9 +1172,9 @@ PsoOut VSMain(uint gl_VertexID : SV_VertexID, uint gl_InstanceID : SV_InstanceID
         // 与云雾同密度观感。
         sizeMul = (1.7 / (0.58 * max(volExtX, 0.1))) * (1.0 / 1.35);
     }
-    if(type==14u) sizeMul = 0.345;
-    if(type==15u) sizeMul = 1.2;
-    if(type==2u) sizeMul = 2.5;   // #2657风主令: 轻飘物渲染倍率×5减半(#2594口径) — 面板大小参数不变
+    else if(type==14u) sizeMul = 0.345;
+    else if(type==15u) sizeMul = 1.2;
+    else if(type==2u) sizeMul = 2.5;   // #2657风主令: 轻飘物渲染倍率×5减半(#2594口径) — 面板大小参数不变
     // #2657风主令: 轻飘物三种气球(家族v6-8=vTexIdx 28..30, 同balloonDom判定源)再×1.5
     if(type==2u && texIdxF >= 28.0 && texIdxF <= 30.0) sizeMul *= 1.5;
     #include "type/vs_fish_c.hlsl"
@@ -1568,7 +1571,8 @@ if ((type == 17u || type == 18u) && pdF(base + 27) > 0.5) {
 //       法线侧对相机(法线z≈0)→dot≈0→rim≈1(掠射角散射强)
 // 正确性: rn已含camPitch旋转 → 平视时翅法线≈(0,0,1)→rim≈0;
 //         俯视时camPitch把翅法线旋转→z减小→rim增大 → 掠射角散射增强 ✓
-vRim=pow(1.0-max(0.0,dot(rn,float3(0,0,1))),2.0);
+float rimB=1.0-max(0.0,dot(rn,float3(0,0,1)));   // #3113 pow(x,2)→x*x
+vRim=rimB*rimB;
 // 各向异性改用屏幕空间面法线, 不再需要VS传法线
 // vNormal = rn; // (removed)
  vGlow=0.0;
