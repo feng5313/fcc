@@ -33,7 +33,7 @@
   "src/input_handler.cpp": 43,
   "src/llm/llm_agent.cpp": 1,
   "src/llm/llm_ui.cpp": 3,
-  "src/main_dx11.cpp": 835,
+  "src/main_dx11.cpp": 1,
   "src/media_api.h": 1,
   "src/media_gate.h": 1,
   "src/media_rpc.cpp": 12,
@@ -72,7 +72,7 @@
   "src/video_control_panel.cpp": 3,
   "src/video_rpc.cpp": 5,
   "src/viewer.h": 1,
-  "src/viewer_access.h": 40,
+  "src/viewer_access.h": 194,
   "src/viewer_geom.h": 1,
   "src/warp_boot.cpp": 3,
   "src/watchdog_ui.cpp": 1,
@@ -80,5 +80,5 @@
   "src/weather_system.cpp": 5,
   "src/wish_ui.cpp": 5
  },
- "total": 2271
+ "total": 1591
 }

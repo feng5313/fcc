@@ -21,6 +21,7 @@
 #include "softbody_render.h"
 #include "scene_snapshot.h"  // scenesnap::dirty (#2795 前缀缓存回放标脏)
 #include "viewer.h"
+#include "viewer_access.h"  // #3131 全局观视态→vacc 分域访问器
 
 #include "file_association.h"
 #include "avif_codec.h"
@@ -321,9 +322,9 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                 if ((frameEnd - s_fpsLogTime) > 3.0 && s_sumN > 0) {
                     s_fpsLogTime = frameEnd;
                     double inv = 1000.0 / (double)s_sumN;
-                    const char* mode = g_viewer.isMusic                               ? "music"
-                                       : (g_viewer.isVideo || g_viewer.isAnimatedGif) ? "video"
-                                                                                      : "image";
+                    const char* mode = vacc::isMusic()                               ? "music"
+                                       : (vacc::isVideo() || vacc::isAnimatedGif()) ? "video"
+                                                                                       : "image";
                      SoftBodyDebugState sb = getSoftBodyDebugState();
                      const char* sbBackend = sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE");
                      extern double renderVideoShownFps();  // (#2654) 画面真实上屏率(1s窗)
@@ -334,7 +335,7 @@ void frameDiagStep(double frameStart, double tUI, double tHit, double tVideo, do
                               "sb(backend=%s forceCPU=%d gpuInit=%d cpuSteps=%llu gpuSteps=%llu "
                               "active=%d hybrid=%d div=%d particles=%d forceDis=%d gpuActive=%d) "
                               "wind(br=%.4f/%.4f aw=%.4f/%.4f cl=%.4f/%.4f)\n",
-                              mode, g_viewer.fps, s_sumFrame * inv, s_sumUI * inv, s_sumHit * inv,
+                               mode, vacc::fps(), s_sumFrame * inv, s_sumUI * inv, s_sumHit * inv,
                               s_sumVid * inv, s_sumPlug * inv, s_sumPhys * inv, s_sumMesh * inv,
                               s_sumPart * inv, s_sumImGui * inv, s_sum3D * inv, s_sumPres * inv,
                               s_sumN, dx11GetPresentedFps(), renderVideoShownFps(), sbBackend,

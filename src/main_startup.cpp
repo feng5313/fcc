@@ -21,6 +21,7 @@
 #include "softbody_render.h"
 #include "scene_snapshot.h"  // scenesnap::dirty (#2795 前缀缓存回放标脏)
 #include "viewer.h"
+#include "viewer_access.h"  // #3131 全局观视态→vacc 分域访问器
 #include "worker_pool.h"  // #3115: 命名线程注册表（boot-warmup spawn）
 #include "wake_registry.h"  // #3116: 唤醒事件（pending须醒着消费）
 
@@ -1905,8 +1906,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     }
 
     if (pathArg.empty()) {
-        g_viewer.embeddedDisplay = true;
-        g_viewer.residentMode = true;
+        vacc::setEmbeddedStartup();
         dbgPrint("[fcc] 无参数启动，显示 res/fcc.jpg\n");
     }
 
@@ -2096,7 +2096,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         //   调试/多实例场景并存(不杀已有实例, 端口须显式区分防8620撞车)
         dbgPrint("[fcc] --allow-multi: 强制跳过单实例检查(多开并存)\n");
     } else {
-        bool startupResident = g_viewer.embeddedDisplay ||
+        bool startupResident = vacc::embeddedDisplay() ||
                                ImageList::isMusicFile(utf8ToPath(pathArg)) ||
                                !g_config.defaultResidentMode;
         if (g_config.allowMultiInstance && startupResident) {
@@ -2141,8 +2141,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
 #endif
 
     if (pathArg.empty() || pathArg == "embedded://fcc.jpg" || pathArg == "__embedded__") {
-        g_viewer.embeddedDisplay = true;
-        g_viewer.residentMode = true;
+        vacc::setEmbeddedStartup();
         pathArg = fpk::factoryImagePath();
         dbgPrint("[fcc] 显示 %s\n", pathArg.c_str());
     }
@@ -2222,14 +2221,14 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // 输入重建列表；常规启动（列表非空/扫描已完/未请求装载）零等待。
     // 主体对格式的知识完全来自插件运行时自声明，任何插件格式通用受益。
     auto syncPluginFormatsForStartup = [](auto&& rebuild) {
-        if (!g_viewer.images.empty() || g_viewer.embeddedDisplay)
+        if (!vacc::images().empty() || vacc::embeddedDisplay())
             return;
         if (!plugins().isScanning())
             return;
         const double tSync = platformGetTime();
         plugins().waitForScanDone(10000);   // 序14(#3116): 条件变量等扫描完成（即时醒），超时兜底不变
         if (plugins().pluginsScanned() && plugins().hasCustomFormats() &&
-            g_viewer.images.empty()) {
+            vacc::images().empty()) {
             dbgPrint("[Startup] plugin formats registered (+%.0fms), rebuild image list\n",
                      (platformGetTime() - tSync) * 1000.0);
             rebuild();
@@ -2246,25 +2245,25 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         MultiByteToWideChar(CP_UTF8, 0, pathArg.c_str(), -1, wpath.data(), wlen);
         if (wlen > 0 && wpath.back() == L'\0') wpath.pop_back();
         // 无参数启动（内嵌图片）只加载单文件，不扫描临时目录
-        if (g_viewer.embeddedDisplay)
-            g_viewer.images.buildSingle(fs::path(wpath));
+        if (vacc::embeddedDisplay())
+            vacc::images().buildSingle(fs::path(wpath));
         else {
-            g_viewer.images.build(fs::path(wpath));
+            vacc::images().build(fs::path(wpath));
             syncPluginFormatsForStartup(
-                [&] { g_viewer.images.build(fs::path(wpath)); });
+                [&] { vacc::images().build(fs::path(wpath)); });
         }
     }
 #else
-    if (g_viewer.embeddedDisplay)
-        g_viewer.images.buildSingle(utf8ToPath(pathArg));
+    if (vacc::embeddedDisplay())
+        vacc::images().buildSingle(utf8ToPath(pathArg));
     else {
-        g_viewer.images.build(utf8ToPath(pathArg));
+        vacc::images().build(utf8ToPath(pathArg));
         syncPluginFormatsForStartup(
-            [&] { g_viewer.images.build(utf8ToPath(pathArg)); });
+            [&] { vacc::images().build(utf8ToPath(pathArg)); });
     }
 #endif
     double tDirEnd = platformGetTime();
-    if (g_viewer.images.empty()) {
+    if (vacc::images().empty()) {
         // 如果输入是视频文件且MPV不可用，给出明确提示
         if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
                                     ImageList::isMusicFile(utf8ToPath(pathArg))))
@@ -2277,26 +2276,26 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             // --lua 模式图片列表为空(路径无效/目录无图) → 回退内嵌图
             // 继续执行 lua(与无图启动一致, 显示 fcc.jpg), 不再静默退出
             cliPrint(_("[fcc] 未找到图片: %s — 回退内嵌图继续执行 --lua\n"), pathArg.c_str());
-            g_viewer.embeddedDisplay = true;
+            vacc::setEmbeddedDisplay(true);
             pathArg = fpk::factoryImagePath();
-            g_viewer.images.buildSingle(utf8ToPath(pathArg));
+            vacc::images().buildSingle(utf8ToPath(pathArg));
         } else {
             dbgPrint("未找到图片\n");
             fccForceExitNow(1);
         }
     }
-    dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), g_viewer.images.currentIndex(),
-             g_viewer.images.empty()
+    dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), vacc::images().currentIndex(),
+             vacc::images().empty()
                  ? "(无图)"
-                 : g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
+                 : vacc::images().source(vacc::images().currentIndex()).c_str());
     dbgPrint("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
-             (tDirEnd - tDirStart) * 1000, g_viewer.images.size());
+             (tDirEnd - tDirStart) * 1000, vacc::images().size());
 
     // ---- (#3044) 打开的图片文件为0字节(如"新建..."未保存产物/外部空文件)
     // → 直接进入编辑模式(ensureEditorInitialized 新建 1920x1080 白画布);
     // 视频/音乐(即使0字节)非图片编辑对象, 不拦截 ----
-    if (!g_viewer.embeddedDisplay && !g_viewer.images.empty()) {
-        std::string src0 = g_viewer.images.source(g_viewer.images.currentIndex());
+    if (!vacc::embeddedDisplay() && !vacc::images().empty()) {
+        std::string src0 = vacc::images().source(vacc::images().currentIndex());
         std::error_code szEc;
         if (!src0.empty() && fs::is_regular_file(utf8ToPath(src0), szEc) && !szEc &&
             fs::file_size(utf8ToPath(src0), szEc) == 0 && !szEc &&
@@ -2314,7 +2313,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // 内嵌图 embeddedDisplay 不算）；后台进程（--desktop-wallpaper 登录自启
     // 壁纸工作进程等）不触发；--gen-thumb 等更早退出永不至此。worker 线程
     // 异步执行 + 24h 节流（一天最多一次，链接等失败不重试），不阻塞首帧。
-    if (!g_viewer.embeddedDisplay && !desktopWallpaperCli && !g_viewer.images.empty())
+    if (!vacc::embeddedDisplay() && !desktopWallpaperCli && !vacc::images().empty())
         upd::notifyUserFileOpen();
 
 

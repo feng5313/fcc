@@ -21,6 +21,7 @@
 #include "softbody_render.h"
 #include "scene_snapshot.h"  // scenesnap::dirty (#2795 前缀缓存回放标脏)
 #include "viewer.h"
+#include "viewer_access.h"  // #3131 全局观视态→vacc 分域访问器
 
 #include "file_association.h"
 #include "avif_codec.h"
@@ -221,7 +222,7 @@ void frameInputStep(double& tPump, double& tHit, double& tInput, double& tCursor
         // 此处退出由 g_fccPreExitHook 统一排水(fccForceExitNow内)
         // (#2573自锁根修) 安装向导勾选了清理→先关D3D设备再清(设备在世时
         // 驱动持有本映像名DXCache条目, 直接删必失败); 非向导场景秒回
-        if (g_viewer.shouldExit) {
+        if (vacc::shouldExit()) {
             selfinst::flushGpuCacheCleanOnExit();
             fccForceExitNow(0, 200);
         }
@@ -258,7 +259,7 @@ void frameInputStep(double& tPump, double& tHit, double& tInput, double& tCursor
         // 此处退出由 g_fccPreExitHook 统一排水(fccForceExitNow内)
         // (#2573自锁根修) 安装向导勾选了清理→先关D3D设备再清(设备在世时
         // 驱动持有本映像名DXCache条目, 直接删必失败); 非向导场景秒回
-        if (g_viewer.shouldExit) {
+        if (vacc::shouldExit()) {
             selfinst::flushGpuCacheCleanOnExit();
             fccForceExitNow(0, 200);
         }

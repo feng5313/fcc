@@ -21,6 +21,7 @@
 #include "softbody_render.h"
 #include "scene_snapshot.h"  // scenesnap::dirty (#2795 前缀缓存回放标脏)
 #include "viewer.h"
+#include "viewer_access.h"  // #3131 全局观视态→vacc 分域访问器
 
 #include "file_association.h"
 #include "avif_codec.h"
@@ -371,11 +372,11 @@ std::string fileDialogInitialDir() {
     if (editor::isEditorActive()) {
         path = editor::editorCtx().sourceImagePath;
     }
-    if (path.empty() && !g_viewer.images.empty()) {
-        int idx = g_viewer.images.currentIndex();
-        if (idx >= 0 && idx < (int)g_viewer.images.size()) path = g_viewer.images.source(idx);
+    if (path.empty() && !vacc::images().empty()) {
+        int idx = vacc::images().currentIndex();
+        if (idx >= 0 && idx < (int)vacc::images().size()) path = vacc::images().source(idx);
     }
-    if (path.empty()) path = g_viewer.currentSource;
+    if (path.empty()) path = vacc::currentSource();
     if (path.empty()) return {};
     auto pos = path.find_last_of("\\/");
     if (pos == std::string::npos) return {};
@@ -620,30 +621,24 @@ static void covAnimAdoptFrame(const uint8_t* rgba, int w, int h) {
     s_covAnimTex = dx11CreateTexture(rgba, w, h);
     s_covAnimW = w;
     s_covAnimH = h;
-    g_viewer.textureId = (ImTextureID)(intptr_t)s_covAnimTex;
+    vacc::setTextureId((ImTextureID)(intptr_t)s_covAnimTex);
     // 与 applyMusicCoverSize / syncDisplayOverrideToViewer 相同的尺寸语义
-    if (g_viewer.isMusic) {
+    if (vacc::isMusic()) {
         // 宽度自愈（displayMode 感知: 0=配置宽 1=全屏 2=原始像素; fcc.jpg封面用
         // embeddedDisplayWidth），musicCoverTargetWidth 统一实现
         float wantW = musicCoverTargetWidth(w, h);
-        if (wantW > 0 && (g_viewer.baseW < 1.0f || std::abs(g_viewer.baseW - wantW) > 0.5f))
-            g_viewer.baseW = wantW;
-        float newBaseH = g_viewer.baseW * (float)h / (float)w;
-        if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
-            float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
-            g_viewer.offsetY += dY;
-            g_viewer.targetOffsetY = g_viewer.offsetY;
+        if (wantW > 0 && (vacc::baseW() < 1.0f || std::abs(vacc::baseW() - wantW) > 0.5f))
+            vacc::setBaseW(wantW);
+        float newBaseH = vacc::baseW() * (float)h / (float)w;
+        if (vacc::baseH() > 0 && std::abs(newBaseH - vacc::baseH()) > 0.01f) {
+            float dY = -(newBaseH - vacc::baseH()) * vacc::scale() * 0.5f;
+            vacc::nudgeOffsetY(dY);
             resetClothDragTracking();
         }
-        g_viewer.baseH = newBaseH;
+        vacc::setBaseH(newBaseH);
     }
-    g_viewer.currentTexW = w;
-    g_viewer.currentTexH = h;
-    g_viewer.currentNaturalW = w;
-    g_viewer.currentNaturalH = h;
-    g_viewer.imageDownsampled = false;
-    g_viewer.dimsLoaded = true;
-    g_viewer.needsUpdate = true;
+    vacc::setContentDims(w, h, w, h, false);
+    vacc::markNeedsUpdate();
 }
 
 // 每帧驱动: 异步加载完成检查 + 动画帧推进（由 syncDisplayOverrideToViewer 调用）
@@ -747,11 +742,11 @@ static void covAnimUpdate(double dt) {
     }
     if (changed && rgba && w > 0 && h > 0) {
         dx11UpdateTexture(s_covAnimTex, rgba, w, h);
-        g_viewer.needsUpdate = true;
+        vacc::markNeedsUpdate();
     }
 }
 
-// 将插件 display override (音乐封面等) 同步为 g_viewer.textureId。
+// 将插件 display override (音乐封面等) 同步为 viewer 纹理域(vacc)。
 // 必须在 updateSoftBody 之前调用，否则 clothActive 会因 textureId==0 清空柔体。
 // 在 renderVideoFrame 之后再调一次，抢回被视频路径改写的 textureId。
 static void syncDisplayOverrideToViewer() {
@@ -793,8 +788,8 @@ static void syncDisplayOverrideToViewer() {
                     }
                     dbgPrint("[音乐封面] 动画封面源: %s → 主体接管播放\n", src.c_str());
                 }
-                int oldTexW = g_viewer.currentTexW;
-                int oldTexH = g_viewer.currentTexH;
+                int oldTexW = vacc::source().texW;
+                int oldTexH = vacc::source().texH;
                 uint32_t newTexId = dx11CreateTexture(ovPixels, ovW, ovH);
                 // 纹理创建失败时不更新版本号，下帧自动重试（避免封面永久不显示）
                 if (newTexId == 0 && kind == CovAnim::None) {
@@ -808,12 +803,12 @@ static void syncDisplayOverrideToViewer() {
                 s_lastOvrVer = curVer;
                 if (oldTexId) dx11DestroyTexture(oldTexId);
                 if (render::g_backend) render::g_backend->setDeformBuffer(nullptr, 0);
-                if (!g_viewer.isMusic && oldTexW > 0 && oldTexH > 0) {
+                if (!vacc::isMusic() && oldTexW > 0 && oldTexH > 0) {
                     float ratioW = (float)s_ovrTexW / (float)oldTexW;
                     float ratioH = (float)s_ovrTexH / (float)oldTexH;
                     if (ratioW > 0.01f && ratioH > 0.01f) {
-                        g_viewer.baseW *= ratioW;
-                        g_viewer.baseH *= ratioH;
+                        vacc::setBaseW(vacc::baseW() * ratioW);
+                        vacc::setBaseH(vacc::baseH() * ratioH);
                     }
                 }
             }
@@ -825,57 +820,45 @@ static void syncDisplayOverrideToViewer() {
 
             if (s_covAnimTex) {
                 // 动画已接管: textureId 指向动画纹理（每帧 dx11UpdateTexture 刷新内容）
-                g_viewer.textureId = (ImTextureID)(intptr_t)s_covAnimTex;
-                g_viewer.imageDownsampled = false;
-                if (g_viewer.isMusic) {
+                vacc::setTextureId((ImTextureID)(intptr_t)s_covAnimTex);
+                if (vacc::isMusic()) {
                     // 宽度自愈（displayMode 感知: 0=配置宽 1=全屏 2=原始像素），
                     // musicCoverTargetWidth 统一实现；三态切换(cycleDisplayMode)已按
                     // 目标落位 → 零偏差无操作（修复全屏/原始尺寸被拉回配置宽的错乱）
                     float wantW = musicCoverTargetWidth(s_covAnimW, s_covAnimH);
-                    if (wantW > 0 && (g_viewer.baseW < 1.0f ||
-                                      std::abs(g_viewer.baseW - wantW) > 0.5f))
-                        g_viewer.baseW = wantW;
-                    float newBaseH = g_viewer.baseW * (float)s_covAnimH / (float)s_covAnimW;
-                    if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
-                        float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
-                        g_viewer.offsetY += dY;
-                        g_viewer.targetOffsetY = g_viewer.offsetY;
+                    if (wantW > 0 && (vacc::baseW() < 1.0f ||
+                                      std::abs(vacc::baseW() - wantW) > 0.5f))
+                        vacc::setBaseW(wantW);
+                    float newBaseH = vacc::baseW() * (float)s_covAnimH / (float)s_covAnimW;
+                    if (vacc::baseH() > 0 && std::abs(newBaseH - vacc::baseH()) > 0.01f) {
+                        float dY = -(newBaseH - vacc::baseH()) * vacc::scale() * 0.5f;
+                        vacc::nudgeOffsetY(dY);
                         resetClothDragTracking();
                     }
-                    g_viewer.baseH = newBaseH;
+                    vacc::setBaseH(newBaseH);
                 }
-                g_viewer.currentTexW = s_covAnimW;
-                g_viewer.currentTexH = s_covAnimH;
-                g_viewer.currentNaturalW = s_covAnimW;
-                g_viewer.currentNaturalH = s_covAnimH;
-                g_viewer.dimsLoaded = true;
+                vacc::setContentDims(s_covAnimW, s_covAnimH, s_covAnimW, s_covAnimH, false);
             } else if (s_ovrTexId) {
                 // 静态封面: 插件推送的首帧纹理
-                g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
-                g_viewer.imageDownsampled = false;
-                if (g_viewer.isMusic) {
+                vacc::setTextureId((ImTextureID)(intptr_t)s_ovrTexId);
+                if (vacc::isMusic()) {
                     // 宽度 displayMode 感知（0=配置宽, fcc.jpg→embeddedDisplayWidth；
                     // 1=全屏适配 2=原始像素），与当前baseW偏差超阈值则纠正（自愈启动
                     // 竞态：占位路径在封面列表就绪前label为空误用musicCoverWidth；
                     // 以及运行中切换封面宽度源变化）；三态切换已按目标落位零偏差
                     float wantW = musicCoverTargetWidth(s_ovrTexW, s_ovrTexH);
-                    if (wantW > 0 && (g_viewer.baseW < 1.0f ||
-                                      std::abs(g_viewer.baseW - wantW) > 0.5f))
-                        g_viewer.baseW = wantW;
-                    float newBaseH = g_viewer.baseW * (float)s_ovrTexH / (float)s_ovrTexW;
-                    if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
-                        float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
-                        g_viewer.offsetY += dY;
-                        g_viewer.targetOffsetY = g_viewer.offsetY;
+                    if (wantW > 0 && (vacc::baseW() < 1.0f ||
+                                      std::abs(vacc::baseW() - wantW) > 0.5f))
+                        vacc::setBaseW(wantW);
+                    float newBaseH = vacc::baseW() * (float)s_ovrTexH / (float)s_ovrTexW;
+                    if (vacc::baseH() > 0 && std::abs(newBaseH - vacc::baseH()) > 0.01f) {
+                        float dY = -(newBaseH - vacc::baseH()) * vacc::scale() * 0.5f;
+                        vacc::nudgeOffsetY(dY);
                         resetClothDragTracking();
                     }
-                    g_viewer.baseH = newBaseH;
+                    vacc::setBaseH(newBaseH);
                 }
-                g_viewer.currentTexW = s_ovrTexW;
-                g_viewer.currentTexH = s_ovrTexH;
-                g_viewer.currentNaturalW = s_ovrTexW;
-                g_viewer.currentNaturalH = s_ovrTexH;
-                g_viewer.dimsLoaded = true;
+                vacc::setContentDims(s_ovrTexW, s_ovrTexH, s_ovrTexW, s_ovrTexH, false);
             }
         }
     } else if (s_ovrTexId || s_covAnimTex) {
@@ -885,7 +868,7 @@ static void syncDisplayOverrideToViewer() {
         s_ovrTexH = 0;
         s_lastOvrVer = 0;
         covAnimStop();
-        g_viewer.needsUpdate = true;
+        vacc::markNeedsUpdate();
     }
 }
 
@@ -936,11 +919,8 @@ static bool wkWidComp(const wake::FrameCtx& c) {
     // 合成期仅「签名静态且未到期」才允许休眠（鼠标/悬停翻转签名即时醒）
     return c.widCompositionActive && !(c.sceneSigStatic && c.widCompDue);
 }
-static bool wkSlideshow(const wake::FrameCtx&) { return g_viewer.slideshowActive; }
-static bool wkNavigate(const wake::FrameCtx&) {
-    return g_viewer.deferredNavigateDelta.load(std::memory_order_relaxed) != 0 ||
-           g_viewer.deferredNavigateAbs.load(std::memory_order_relaxed) >= 0;
-}
+static bool wkSlideshow(const wake::FrameCtx&) { return vacc::slideshowActive(); }
+static bool wkNavigate(const wake::FrameCtx&) { return vacc::navPending(); }
 static bool wkShotReq(const wake::FrameCtx&) {
     return s_shotReq.load(std::memory_order_acquire);
 }
@@ -1030,7 +1010,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             }
             // (#2868) toast 拖动中=四向移动光标（拖动可拖的视觉反馈）
             // (#2876) hover 提示面板拖动同款
-            if (g_viewer.toastDragging || g_viewer.hoverTipDragging) {
+            if (vacc::toastDragging() || vacc::hoverTipDragging()) {
                 SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
                 return TRUE;
             }
@@ -1048,7 +1028,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // #10645: 市场下载任务进行中 → 弹退出确认框(下一帧渲染), 本次不退出;
         // 其余路径保持原语义: 最先处理, 不让 ImGui/DestroyWindow/当前帧拖住退出
         if (!requestAppExitConfirm()) {
-            g_viewer.needsUpdate = true;  // 唤醒帧泵渲染确认框
+            vacc::markNeedsUpdate();  // 唤醒帧泵渲染确认框
             return 0;
         }
         fccForceExitNow(0, 200);
@@ -1078,7 +1058,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             else
                 showImagePage(1);
             s_imguiInputPending = true;   // 唤醒帧泵(弹框跟随新图重绘)
-            g_viewer.needsUpdate = true;
+            vacc::markNeedsUpdate();
             return 0;
         }
         inputOnKeyMessage((int)wParam, true, (lParam & (1 << 30)) != 0);
@@ -1099,9 +1079,9 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // dismiss 对应文本；两种面板一并清理(未显示侧为无操作)。
         if (tipToastLinkClickHit((float)(short)LOWORD(lParam),
                                  (float)(short)HIWORD(lParam))) {
-            g_viewer.hideToast();
-            g_viewer.hideHoverTip();
-            g_viewer.needsUpdate = true;
+            vacc::hideToast();
+            vacc::hideHoverTip();
+            vacc::markNeedsUpdate();
             return 0;
         }
         // (#2998) toast/hover提示面板右上角红叉命中: 隐藏当前提示(两通道
@@ -1109,9 +1089,9 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // (红叉在提示盒内, 必须前置于下方盒内拖动判定)。
         if (tipToastCloseClickHit((float)(short)LOWORD(lParam),
                                   (float)(short)HIWORD(lParam))) {
-            g_viewer.hideToast();
-            g_viewer.hideHoverTip();
-            g_viewer.needsUpdate = true;
+            vacc::hideToast();
+            vacc::hideHoverTip();
+            vacc::markNeedsUpdate();
             return 0;
         }
         // (#2868) toast 盒内按下(链接矩形已在上行先行命中处理)=拖动开始。
@@ -1123,9 +1103,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         {
             const float pmx = (float)(short)LOWORD(lParam);
             const float pmy = (float)(short)HIWORD(lParam);
-            if (g_toastRect.valid && !g_viewer.toastText.empty() &&
-                (g_viewer.currentTime < g_viewer.toastHideTime ||
-                 g_viewer.toastHoverHold) &&
+            if (g_toastRect.valid && vacc::toastVisible() &&
                 pmx >= g_toastRect.x1 && pmx <= g_toastRect.x2 &&
                 pmy >= g_toastRect.y1 && pmy <= g_toastRect.y2) {
                 static double s_lastToastPressT = -1e9;
@@ -1135,17 +1113,13 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
                     s_lastToastPressT = -1e9;
                     g_config.toastAnchorValid = false;
                     settingsSave();
-                    g_viewer.toastX = pmx;   // 双击: toast 跳回光标旁
-                    g_viewer.toastY = pmy;
+                    vacc::toastAnchorJump(pmx, pmy);   // 双击: toast 跳回光标旁
                 } else {
                     s_lastToastPressT = now;
                 }
-                g_viewer.toastDragging = true;
-                g_viewer.toastGrabDX = g_viewer.toastX - pmx;
-                g_viewer.toastGrabDY = g_viewer.toastY - pmy;
-                g_viewer.toastDragMoveDist = 0;
+                vacc::toastDragBegin(pmx, pmy);
                 SetCapture(hWnd);           // 捕获语义同下行通用块(释放必达)
-                g_viewer.needsUpdate = true;
+                vacc::markNeedsUpdate();
                 return 0;
             }
         }
@@ -1156,16 +1130,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         {
             const float pmx = (float)(short)LOWORD(lParam);
             const float pmy = (float)(short)HIWORD(lParam);
-            if (g_hoverTipRect.valid && !g_viewer.hoverTipText.empty() &&
-                (g_viewer.currentTime < g_viewer.hoverTipHideTime ||
-                 g_viewer.hoverTipHoverHold) &&
+            if (g_hoverTipRect.valid && vacc::hoverTipVisible() &&
                 pmx >= g_hoverTipRect.x1 && pmx <= g_hoverTipRect.x2 &&
                 pmy >= g_hoverTipRect.y1 && pmy <= g_hoverTipRect.y2) {
-                g_viewer.hoverTipDragging = true;
-                g_viewer.hoverTipGrabDX = g_viewer.hoverTipX - pmx;
-                g_viewer.hoverTipGrabDY = g_viewer.hoverTipY - pmy;
+                vacc::hoverTipDragBegin(pmx, pmy);
                 SetCapture(hWnd);           // 捕获语义同 toast(释放必达)
-                g_viewer.needsUpdate = true;
+                vacc::markNeedsUpdate();
                 return 0;
             }
         }
@@ -1180,14 +1150,14 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // 本窗口, 释放消息必然到达。
         SetCapture(hWnd);
         s_imguiInputPending = true;   // (#2665) 即时NewFrame消费(修点击半秒延迟)
-        g_viewer.needsUpdate = true;
+        vacc::markNeedsUpdate();
         break;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
     case WM_MBUTTONUP:
         ReleaseCapture();
         s_imguiInputPending = true;   // (#2665) 释放沿同须即时消费(点击=按下+释放)
-        g_viewer.needsUpdate = true;
+        vacc::markNeedsUpdate();
         break;
     case WM_SETFOCUS:
         dbgPrint("[焦点] WM_SETFOCUS 获得键盘焦点 pid=%lu\n",
@@ -1215,7 +1185,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wParam == VK_TAB &&
         editor::editorTabBlockImGui()) {
       s_imguiInputPending = true;   // 唤醒帧泵: keybind分发需要一帧
-      g_viewer.needsUpdate = true;
+      vacc::markNeedsUpdate();
       return DefWindowProcW(hWnd, msg, wParam, lParam);
     }
 
@@ -1223,7 +1193,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     // 标志(面板滚动/菜单键盘导航/文本输入的响应不依赖250ms节拍)
     if (fccIsImGuiInputMsg(msg)) {
         s_imguiInputPending = true;
-        g_viewer.needsUpdate = true;
+        vacc::markNeedsUpdate();
     }
 
     // (#2952 D5diag) 注入鼠标消息到达WndProc观测(--debug 期诊断输出)
@@ -1513,7 +1483,7 @@ static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
 
 // ── #9707 看门狗钩子(供 watchdog.cpp 主线程卡死时调用) ──────────────────
 // 当前文件: 主线程卡死后不再改写 currentSource, 跨线程读安全
-static const char* wdCurrentFile() { return g_viewer.currentSource.c_str(); }
+static const char* wdCurrentFile() { return vacc::currentSource().c_str(); }
 static void wdRestartWithFile(const char* fileUtf8) {
     // 重启重开: debugServerRestartProcess(参数=绝对exe+文件); 失败兜底强退
     // (#2925) 看门狗重启=用户主动语义(卡死弹窗中选择重启) → --foreground
@@ -1527,7 +1497,7 @@ static void wdRestartWithFile(const char* fileUtf8) {
         TerminateProcess(GetCurrentProcess(), 1);
         return;
     }
-    g_viewer.shouldExit = true;
+    vacc::requestExit();
 }
 static void wdForceExitNow() {
     // 主线程已死, 正常清理路径不可用; 报告已落盘, 直接终止
@@ -1536,18 +1506,18 @@ static void wdForceExitNow() {
 // 看门狗弹窗避让矩形: 非全屏图片模式的图片内容屏幕矩形(badge 锚定同源
 // 公式; 视频模式/未加载/图片铺满客户区时返回 false 不避让)
 static bool wdAvoidImageRect(RECT& out) {
-    if (!g_hwnd || !g_viewer.dimsLoaded || g_viewer.baseW <= 0 || g_viewer.baseH <= 0 ||
-        g_viewer.screenW <= 0)
+    if (!g_hwnd || !vacc::dimsLoaded() || vacc::baseW() <= 0 || vacc::baseH() <= 0 ||
+        vacc::screenW() <= 0)
         return false;
     RECT rc;
     GetClientRect(g_hwnd, &rc);
     if (rc.right <= 0 || rc.bottom <= 0) return false;
-    const float sc = rc.right / (float)g_viewer.screenW;  // 逻辑→客户像素
-    const float cx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sc;
-    const float cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sc;
-    float hw = g_viewer.baseW * g_viewer.scale * 0.5f * sc;
-    float hh = g_viewer.baseH * g_viewer.scale * 0.5f * sc;
-    if (g_viewer.isRotated90()) std::swap(hw, hh);
+    const float sc = rc.right / vacc::screenW();  // 逻辑→客户像素
+    const float cx = (vacc::screenW() * 0.5f + vacc::offsetX()) * sc;
+    const float cy = (vacc::screenH() * 0.5f + vacc::offsetY()) * sc;
+    float hw = vacc::baseW() * vacc::scale() * 0.5f * sc;
+    float hh = vacc::baseH() * vacc::scale() * 0.5f * sc;
+    if (vacc::isRotated90()) std::swap(hw, hh);
     POINT org{0, 0};
     ClientToScreen(g_hwnd, &org);
     out = {(LONG)(org.x + cx - hw), (LONG)(org.y + cy - hh), (LONG)(org.x + cx + hw),
@@ -1614,8 +1584,7 @@ static int mainImpl(int argc, char** argv) {
     // ---- 获取屏幕尺寸 (粒子簇需要fbW/fbH且需在sidecar解析前kick) ----
     int fbW = GetSystemMetrics(SM_CXSCREEN);
     int fbH = GetSystemMetrics(SM_CYSCREEN);
-    g_viewer.screenW = (float)fbW;
-    g_viewer.screenH = (float)fbH;
+    vacc::setScreenSize((float)fbW, (float)fbH);
 
     // ---- 粒子系统：全程异步（后台 init；主线程 DX 帧驱动+分帧收尾）----
     // 禁止在 Present 前/同帧同步 init（会卡 100ms+）。ImGui 面板仅主线程。
@@ -1898,7 +1867,7 @@ static int mainImpl(int argc, char** argv) {
         // #10227); FS pass 由
         // hasFsEmitters() 门控(含"FS系统有活跃发射器"与"面板slot组含FS id"
         // 两种来源)。
-        const bool partVideoBlocked = (g_viewer.isVideo || g_viewer.isAnimatedGif);
+        const bool partVideoBlocked = (vacc::isVideo() || vacc::isAnimatedGif());
         // hasMainEmitters: 主系统RPC直加发射器(lua扩展/脚本路径)与面板slot组
         const bool mainPassOn = !partVideoBlocked && particles::g_particleUI->hasMainEmitters();
         const bool fsPassOn = !partVideoBlocked && particles::g_particleUI->hasFsEmitters();
@@ -2112,7 +2081,7 @@ static int mainImpl(int argc, char** argv) {
         // (#2517) WARP低性能机 + 3D查看器(WARP离屏PBR渲染) 不需要粒子链:
         // 粒子init在WARP上要冷编译整套CS/渲染程序(vCPU实测17s, 与查看器显示
         // 完全无关), 直接跳过 — 查看器已不依赖粒子管线(见fbx_player WARP分支)。
-        if (dx11IsWarpSoftwareAdapter() && g_viewer.fbxPlayer.isWarpSceneMode()) {
+        if (dx11IsWarpSoftwareAdapter() && vacc::fbxDriver().isWarpSceneMode()) {
             glWindowPhaseMarkDone();
             return;
         }
@@ -2154,9 +2123,9 @@ static int mainImpl(int argc, char** argv) {
         // 让路视频首帧(见init线程内让路块注释); isVideoFile纯视频容器表,
         // 图片/音乐/GIF恒false → 零等待零改变。
         bool bootVideo = false;
-        if (!g_viewer.images.empty()) {
+        if (!vacc::images().empty()) {
             bootVideo =
-                ImageList::isVideoFile(g_viewer.images.entry(g_viewer.images.currentIndex()).path);
+                ImageList::isVideoFile(vacc::images().entry(vacc::images().currentIndex()).path);
         }
         dbgPrint("[fcc] >>> 粒子系统异步初始化启动 (DX11 init线程, 帧驱动归主线程)\n");
         // #9640: D3D设备创建先于init线程(#2131已在main入口提前发起, 此处幂等
@@ -2406,7 +2375,7 @@ static int mainImpl(int argc, char** argv) {
                     // 显式告知当前是旧版、新版后台编译换装中(快照收敛后 nReal=0
                     // 不再弹, 仅真改后首次启动一次)
                     // (#2893) nReal计数动态 → 稳定身份键
-                    g_viewer.showToast(
+                    vacc::toast(
                         std::to_string(nReal) + _("个粒子shader已更新, 新版后台编译换装中"),
                         4.0, kToastColDefault, "粒子shader已更新");
                 }
@@ -2419,8 +2388,8 @@ static int mainImpl(int argc, char** argv) {
     // 初始化/program加载与主线程D3D等待+sidecar解析并行; 首帧post到达时worker
     // 已完成part1(apply+emit JIT), 首帧渲染只付render JIT → 鱼与出图同屏(<800ms)。
     // 条件: 有图 && 非视频/GIF/音乐/FBX && sidecar快探测存在且含粒子/曲线(~5ms) =====
-    if (!g_viewer.images.empty()) {
-        const fs::path& e0p = g_viewer.images.entry(g_viewer.images.currentIndex()).path;
+    if (!vacc::images().empty()) {
+        const fs::path& e0p = vacc::images().entry(vacc::images().currentIndex()).path;
         std::string e0ext = pathToUtf8(e0p.extension());
         for (auto& c : e0ext)
             c = (char)tolower((unsigned char)c);
@@ -2463,10 +2432,10 @@ static int mainImpl(int argc, char** argv) {
         }
     }
 
-    g_overlay.rotations = &g_viewer.imageRotations;
-    g_overlay.setCurrentImage(g_viewer.images.empty()
+    g_overlay.rotations = &vacc::imageRotations();
+    g_overlay.setCurrentImage(vacc::images().empty()
                                   ? std::string()
-                                  : g_viewer.images.source(g_viewer.images.currentIndex()));
+                                  : vacc::images().source(vacc::images().currentIndex()));
     s_sidecarReady.store(true);                    // worker part1可读imageParticles/curves
     wake::notify();                                // 序14: 解析完成沿唤醒等待方
     bootMark("sidecar解析(setCurrentImage)完成");  // (#2345) 打点
@@ -2548,15 +2517,15 @@ static int mainImpl(int argc, char** argv) {
     startPreloader();
     bootMark("startPreloader完成");  // (#2345) 打点(此前段=单实例/热键/字体扫描启动等)
     // auto-test无图片时跳过首图解码 (空列表访问会崩溃)
-    std::string firstImageSource = g_viewer.images.empty()
+    std::string firstImageSource = vacc::images().empty()
                                        ? std::string()
-                                       : g_viewer.images.source(g_viewer.images.currentIndex());
+                                       : vacc::images().source(vacc::images().currentIndex());
     bool firstIsVideo =
-        !g_viewer.images.empty() &&
-        ImageList::isVideoFile(g_viewer.images.entry(g_viewer.images.currentIndex()).path);
+        !vacc::images().empty() &&
+        ImageList::isVideoFile(vacc::images().entry(vacc::images().currentIndex()).path);
     bool firstIsMusic =
-        !g_viewer.images.empty() &&
-        ImageList::isMusicFile(g_viewer.images.entry(g_viewer.images.currentIndex()).path);
+        !vacc::images().empty() &&
+        ImageList::isMusicFile(vacc::images().entry(vacc::images().currentIndex()).path);
     if (!firstIsVideo && !firstIsMusic && !firstImageSource.empty()) {
         enqueuePreload(firstImageSource);
     }
@@ -2565,7 +2534,7 @@ static int mainImpl(int argc, char** argv) {
     // 440-900ms→60-90ms; 视频实测全程出图1767→~694ms)。守卫通过→放行装载;
     // 拒绝(壁纸/嵌入/设备已建)→线程经守恒点静默退出。
     if ((firstIsMusic || firstIsVideo) && !firstImageSource.empty() &&
-        !desktopWallpaperIsActive() && !g_viewer.embeddedDisplay && !dx11DeviceCreated()) {
+        !desktopWallpaperIsActive() && !vacc::embeddedDisplay() && !dx11DeviceCreated()) {
         g_bootWarmupAllow = true;
         bootMark("媒体先行守卫通过(#2431音乐/视频)");
     }
@@ -2638,7 +2607,7 @@ static int mainImpl(int argc, char** argv) {
     // ---- (#2345) WARP首图先行·阶段2(窗口后上屏) ----
     // 阶段1(main首行后台)已就绪则上屏(~5ms) — 用户~0.3s看到图;
     // NV就绪后dx11Init无缝接管(DComp handoff / #2560 UPLW像素流覆盖)。
-    // (#2560任务2) 移除 !g_viewer.embeddedDisplay 排除: 无参启动的图源
+    // (#2560任务2) 移除嵌入启动(观视态embeddedDisplay)排除: 无参启动的图源
     // 已是 factoryImagePath 本地化真实路径(2918), 与kick阶段1同源, 先行
     // 图与接管帧同图零跳变; 移除 !dx11UplwActive() 排除: UPLW(Intel)由
     // warp_boot 内部走 UpdateLayeredWindow 同构上屏(DComp对UPLW无效)。
@@ -2663,23 +2632,23 @@ static int mainImpl(int argc, char** argv) {
                 if (!g_noExit && requestAppExitConfirm()) fccForceExitNow(0);
             },
             [](void*, int dir) {
-                if (g_viewer.images.empty()) return;
-                int n = (int)g_viewer.images.size();
+                if (vacc::images().empty()) return;
+                int n = (int)vacc::images().size();
                 // (#2345) WARP boot仅能解码静态图(stbi): 沿方向找最近的静态图
                 // 邻居(跳过视频/音乐/动画等), 否则目录混合媒体时换到mp4解码
                 // 失败保持当前图=用户观感"无反应"。
-                int cur = g_viewer.images.currentIndex();
+                int cur = vacc::images().currentIndex();
                 int nextIdx = -1;
                 for (int k = 0; k < n; k++) {
                     cur = ((cur + dir) % n + n) % n;
-                    if (isWarpStaticImagePath(g_viewer.images.source(cur).c_str())) {
+                    if (isWarpStaticImagePath(vacc::images().source(cur).c_str())) {
                         nextIdx = cur;
                         break;
                     }
                 }
                 if (nextIdx < 0) return;  // 目录无静态图
-                g_viewer.images.setCurrentIndex(nextIdx);
-                std::string nextPath = g_viewer.images.source(nextIdx);
+                vacc::images().setCurrentIndex(nextIdx);
+                std::string nextPath = vacc::images().source(nextIdx);
                 // 换图目标同时入预加载队列: 接管时showImage(nextIdx)像素缓存命中
                 // 同步上传(否则缓存miss走pending异步, NV首帧渲染旧纹理=接管闪
                 // 一帧旧图)。预加载器8线程窗口创建前已启动, 解码~50ms << NV设备
@@ -2817,7 +2786,7 @@ static int mainImpl(int argc, char** argv) {
             return;
         }
         // 视频/GIF: 粒子暂停
-        if (g_viewer.isVideo || g_viewer.isAnimatedGif) return;
+        if (vacc::isVideo() || vacc::isAnimatedGif()) return;
         // 采纳init线程产出 (本帧只接入, 下帧再分档收尾, 避免叠加重活)
         if (s_partAsync.load() == 2) {
             s_partAsync.store(0);
@@ -3019,13 +2988,13 @@ static int mainImpl(int argc, char** argv) {
     // defaultResidentMode=false → 速退关闭/驻留(residentMode=true)
     // 音乐文件始终驻留(速退关闭)
     // 无参数启动(embeddedDisplay)固定速退模式，无论设置如何
-    if (inputIsMusic || (!g_config.defaultResidentMode && !g_viewer.embeddedDisplay)) {
+    if (inputIsMusic || (!g_config.defaultResidentMode && !vacc::embeddedDisplay())) {
         applyResidentMode(true);  // residentMode=true = 速退关闭
     }
 
     // 应用持久化的滚轮模式（音乐模式强制缩放）
-    if (!inputIsMusic && g_config.defaultWheelMode == 1 && g_viewer.images.size() > 1) {
-        g_viewer.wheelMode = WheelMode::Switch;
+    if (!inputIsMusic && g_config.defaultWheelMode == 1 && vacc::images().size() > 1) {
+        vacc::setWheelMode(WheelMode::Switch);
     }
 
 #ifdef _WIN32
@@ -3055,7 +3024,7 @@ static int mainImpl(int argc, char** argv) {
     {
         std::string docPath;
         int pgKey = -1;
-        splitSourcePageKey(g_viewer.images.source(g_viewer.images.currentIndex()),
+        splitSourcePageKey(vacc::images().source(vacc::images().currentIndex()),
                            docPath, pgKey);
         if (fcp::crypto::needsPassword(docPath)) {
             firstImageLocked = true;
@@ -3102,23 +3071,22 @@ static int mainImpl(int argc, char** argv) {
                  (int)isSoftBodyGPUReady());
     }
 
-    showImage(g_viewer.images.currentIndex());  // 首图从像素缓存直接上传（预加载器已并行解码）
+    showImage(vacc::images().currentIndex());  // 首图从像素缓存直接上传（预加载器已并行解码）
     double tLoadEnd = platformGetTime();
 
     // (#3088) sky 链激活提前: 曲线随 showImage 载入即 kick 预热(旧位置在
     // prepareFirstFramePhysics 之后, 天空链被物理 prepare 串行拖后 ~0.3-0.5s)。
     // warmUp 内部全为后台派发/主线程投递(烘焙#3088已改非阻塞), 与物理/粒子并行。
-    if (g_viewer.dimsLoaded && !g_viewer.isVideo && !g_viewer.isAnimatedGif &&
-        !g_viewer.isMusic && (hasSkySurfaceCurves() || weather::params().oceanEnabled))
+    if (vacc::dimsLoaded() && !vacc::isVideo() && !vacc::isAnimatedGif() &&
+        !vacc::isMusic() && (hasSkySurfaceCurves() || weather::params().oceanEnabled))
         fcc::threads::spawn("dx11/sky-warmup", [] { dx11sky::warmUpForFirstFrame(); });   // #3115 命名注册（退出屏障有界回收）
     // (#3088) 泵一次: 烘焙上传/shader换装/RT投递不必等物理 prepare 阻塞结束
     fcc::mainThreadPump();
 
     // 先写入合法 currentTime，再 kick 物理 rebuild（与后续壁纸适应/粒子init并行）
-    g_viewer.startTime = platformGetTime();
-    g_viewer.currentTime = g_viewer.startTime;
+    vacc::setStartTime(platformGetTime());
     const bool canPrepPhys =
-        g_viewer.dimsLoaded && !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic;
+        vacc::dimsLoaded() && !vacc::isVideo() && !vacc::isAnimatedGif() && !vacc::isMusic();
     if (alwaysClothes() && !canPrepPhys) {
         cliPrint(_("错误: --always-clothes 当前项无法做全图布料\n"));
         stopPreloader();
@@ -3135,11 +3103,11 @@ static int mainImpl(int argc, char** argv) {
     // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
     {
         bool needParticles = openParticle;
-        if (!needParticles && g_viewer.dimsLoaded) {
+        if (!needParticles && vacc::dimsLoaded()) {
             auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
             needParticles = partIt != g_overlay.imageParticles.end() && !partIt->second.empty();
         }
-        if (!needParticles && g_viewer.dimsLoaded && hasWaterSurfaceCurves()) needParticles = true;
+        if (!needParticles && vacc::dimsLoaded() && hasWaterSurfaceCurves()) needParticles = true;
         if (needParticles) {
             kickParticleInitAsync(openParticle, hasWaterSurfaceCurves());
             dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图)\n");
@@ -3176,21 +3144,21 @@ static int mainImpl(int argc, char** argv) {
              (tBackendEnd - tDx11End) * 1000, (tPluginEnd - tPluginStart) * 1000,
              (tTotalEnd - tLoadStart) * 1000, (tTotalEnd - tStart) * 1000);
 
-    if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() && !g_viewer.isVideo &&
-        !g_viewer.isAnimatedGif && !g_viewer.isMusic && !g_viewer.pendingGifLoad &&
-        !g_viewer.pendingWebpLoad && !g_viewer.pendingCursorLoad && !g_viewer.pendingFcpLoad &&
-        !g_viewer.pendingWebmLoad && !g_viewer.pendingFbxLoad &&
+    if (!vacc::dimsLoaded() && vacc::pendingImage().path.empty() && !vacc::isVideo() &&
+        !vacc::isAnimatedGif() && !vacc::isMusic() && !vacc::pendingGif().load &&
+        !vacc::pendingWebp().load && !vacc::pendingCursor().load && !vacc::pendingFcp().load &&
+        !vacc::pendingWebm().load && !vacc::pendingFbx().load &&
         !fcpui::pwdDialogActive()) {  // (#3038) 加密档待密码输入: 弹框中不得退出(解锁后自愈)
-        dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
+        dbgPrint("错误: 加载首张图片失败: %s\n", vacc::currentSource().c_str());
         stopPreloader();
         fccForceExitNow(1);
     }
 
     // startTime 已在 prepare 前设置
-    if (!inputIsMusic) g_viewer.showInfoBar();
+    if (!inputIsMusic) vacc::showInfoBar();
 
     // 无参数启动时：若无文件关联则弹出关联提示，否则打开设置窗口
-    if (g_viewer.embeddedDisplay) {
+    if (vacc::embeddedDisplay()) {
         // 延迟检查：插件扫描可能未完成，在主循环中每帧检查
         // 这里先尝试，若插件未就绪则 checkAssocPromptOnStartup 内部不打开
         checkAssocPromptOnStartup();
@@ -3470,7 +3438,7 @@ static int mainImpl(int argc, char** argv) {
             if (s_exitSecStart == 0) s_exitSecStart = frameStart;
             if (frameStart - s_exitSecStart >= (double)exitSec) {
                 dbgPrint("[fcc] --exit-sec %d 到期, 自动退出\n", exitSec);
-                g_viewer.shouldExit = true;
+                vacc::requestExit();
                 running = false;
                 break;
             }
@@ -3571,24 +3539,24 @@ static int mainImpl(int argc, char** argv) {
                 _tSeg = n;
             };
             // 目录列表后台排序完成：按路径保持当前项并刷新胶片条等
-            if (g_viewer.images.pollAsyncSort()) {
-                g_viewer.needsUpdate = true;
+            if (vacc::images().pollAsyncSort()) {
+                vacc::markNeedsUpdate();
                 // 关键: 异步扫描刚发现新文件 (如启动时只传入 A.jpg, 扫描后才发现 B.jpg).
                 // showImage(A) 在扫描完成前执行, 当时列表只有 A, 无法预加载 B.
                 // 这里列表刚更新, 立即预加载当前图的邻居 → 用户切到 B 时命中缓存秒切.
                 // (#2606#12285) dynPreloadCount(): 随启动内存预算伸缩, 钳[2,32]
-                auto preload = g_viewer.images.preloadOrder(dynPreloadCount());
+                auto preload = vacc::images().preloadOrder(dynPreloadCount());
                 for (int pidx : preload)
-                    enqueuePreload(g_viewer.images.source(pidx));
+                    enqueuePreload(vacc::images().source(pidx));
             }
             preSeg("pollAsyncSort");
             // 粒子: 请求只 kick 异步线程；主线程每帧最多推进一档收尾 (禁同步阻塞)
-            if (g_viewer.requestParticleInit) {
-                bool openPanel = g_viewer.requestParticlePanel;
-                bool wantWater = hasWaterSurfaceCurves();
-                g_viewer.requestParticleInit = false;
-                g_viewer.requestParticlePanel = false;
-                kickParticleInitAsync(openPanel, wantWater);
+            {
+                bool openPanel;
+                if (vacc::consumeParticleRequest(openPanel)) {
+                    bool wantWater = hasWaterSurfaceCurves();
+                    kickParticleInitAsync(openPanel, wantWater);
+                }
             }
             g_curStageStr = "pumpParticle";
             // 仅视频/动图停粒子(解码抢 CPU)。音乐封面必须保留粒子特效。
@@ -3597,9 +3565,9 @@ static int mainImpl(int argc, char** argv) {
             // particlesReadyFlag()=false → 粒子块门死锁 → 查看器粒子永
             // 不出场(3D黑屏, yun UHD630 fx=0直启glb实测stage=0恒定)。
             // 与粒子块门/清场块(#2550)同款豁免。
-            if ((!aq::effectsDisabled() || g_viewer.fbxPlayer.isLoaded() ||
-                 g_viewer.pendingFbxLoad) &&
-                !g_viewer.isVideo && !g_viewer.isAnimatedGif)
+            if ((!aq::effectsDisabled() || vacc::fbxDriver().isLoaded() ||
+                 vacc::pendingFbx().load) &&
+                !vacc::isVideo() && !vacc::isAnimatedGif())
                 pumpParticleAsync();
             preSeg("pumpParticleAsync");
             // #2233 grid分帧换装统一推进点(原dx11ocean::frame()内): 每帧恰好
@@ -3639,9 +3607,9 @@ static int mainImpl(int argc, char** argv) {
                     }
                     // MPV加载失败且当前文件是媒体（视频/音乐）→ 无法播放，直接退出
                     // GIF 不再依赖 MPV（使用内置 AnimatedGIF 播放器）
-                    if (g_viewer.isVideo || g_viewer.isMusic) {
+                    if (vacc::isVideo() || vacc::isMusic()) {
                         dbgPrint("[fcc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
-                        g_viewer.shouldExit = true;
+                        vacc::requestExit();
                     }
                 }
             }
@@ -3652,7 +3620,7 @@ static int mainImpl(int argc, char** argv) {
             if (!s_pluginFormatsChecked && plugins().pluginsScanned()) {
                 s_pluginFormatsChecked = true;
                 // 插件扫描完成后再检查关联提示（此时 MPV 状态已确定）
-                if (g_viewer.embeddedDisplay && !isAssocPromptOpen()) checkAssocPromptOnStartup();
+                if (vacc::embeddedDisplay() && !isAssocPromptOpen()) checkAssocPromptOnStartup();
                 if (plugins().hasCustomFormats()) {
                     auto registeredExts = plugins().registeredExtensions();  // 锁内快照
                     // Determine the directory to scan (same dir as the input file)
@@ -3664,7 +3632,7 @@ static int mainImpl(int argc, char** argv) {
                         scanDir = inputPath.parent_path();
                     }
                     if (fs::is_directory(scanDir)) {
-                        int added = g_viewer.images.addPluginFiles(scanDir, registeredExts);
+                        int added = vacc::images().addPluginFiles(scanDir, registeredExts);
                         if (added > 0) {
                             dbgPrint("[fcc] Plugin formats: added %d files from %s\n", added,
                                      scanDir.string().c_str());
@@ -3728,95 +3696,84 @@ static int mainImpl(int argc, char** argv) {
             // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，
             // 此时 currentIndex/overlay 已经切换，只有 textureId/尺寸是旧的。
             // pending handler 直接更新纹理+尺寸，不重调 showImage（会命中 early-return）。
-            if (!g_viewer.pendingImagePath.empty()) {
+            if (!vacc::pendingImage().path.empty()) {
                 double _tPendingStart = platformGetTime();
                 // quickDecode失败不写g_pixelCache(损坏文件/解码失败)时
                 // loadTexture永远miss→pendingImagePath永挂→画面冻结旧图("再切一次
                 // 才显示"). 超时2s后同步解码兜底: 成功→显示; 失败→标记loadFailed
                 // (跳过后续预读)并清pending, 不再永久占住切图管线
                 // (#2351) 分块上传在飞=正常等待(不触发同步兜底, 防止误判失败)
-                if (curTime - g_viewer.pendingImageStartTime > 2.0 &&
-                    (!quickDecodeInFlight(g_viewer.pendingImagePath) ||
-                     quickDecodeStale(g_viewer.pendingImagePath, 8.0)) &&
-                    (!chunkedUploadInFlight(g_viewer.pendingImagePath) ||
-                     uploadJobStalled(g_viewer.pendingImagePath, 3.0))) {
+                if (curTime - vacc::pendingImage().startTime > 2.0 &&
+                    (!quickDecodeInFlight(vacc::pendingImage().path) ||
+                     quickDecodeStale(vacc::pendingImage().path, 8.0)) &&
+                    (!chunkedUploadInFlight(vacc::pendingImage().path) ||
+                     uploadJobStalled(vacc::pendingImage().path, 3.0))) {
                     dbgPrint("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
-                             g_viewer.pendingImagePath.c_str());
+                             vacc::pendingImage().path.c_str());
                     // #2567: 兜底解码与上传路径同口径 — (#2678实测xin再收紧)
                     // uploadCapDim(4096)口径7008x4672 WIC解码实测1.66s主线程
                     // 巨慢帧(编辑器退出重载ui=1660ms铁证) → 兜底改用
                     // displayQuickDim()(屏幕短边×0.8≈1728, DCT 1/4档~300ms)
                     // 先行出图, 清晰度由缓存命中/hi-res升级补齐。
                     // embedded:/decodeFileQuick不支持, 保持全尺寸口径
-                    bool _embFallback = g_viewer.pendingImagePath.rfind(
+                    bool _embFallback = vacc::pendingImage().path.rfind(
                                             "embedded:/", 0) == 0;
                     TexCacheEntry tex2 = loadTextureSync(
-                        g_viewer.pendingImagePath,
+                        vacc::pendingImage().path,
                         _embFallback ? 0 : displayQuickDim());
                     if (tex2.id ||
-                        chunkedUploadInFlight(g_viewer.pendingImagePath)) {
+                        chunkedUploadInFlight(vacc::pendingImage().path)) {
                         // 兜底成功: 像素已入缓存; 大图(>4MB)分块上传在飞时
                         // tex2.id=0, 由下帧 loadTexture 续传完成, 不算失败
                     } else {
                         dbgPrint("[异步] 兜底解码也失败, 标记loadFailed: %s\n",
-                                 g_viewer.pendingImagePath.c_str());
-                        g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
-                        g_viewer.pendingImagePath.clear();
+                                 vacc::pendingImage().path.c_str());
+                        vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
+                        vacc::clearPendingImage();
                         // 保留旧纹理显示(画面不闪黑), 状态已标记失败
                         tPending = platformGetTime() - _tPendingStart;
                         goto pendingImageDone;
                     }
                 }
                 double _tLoadStart = platformGetTime();
-                TexCacheEntry tex = loadTexture(g_viewer.pendingImagePath);
+                TexCacheEntry tex = loadTexture(vacc::pendingImage().path);
                 // 内嵌图片：缓存 miss 时从内存同步解码（后备保障）
-                if (!tex.id && g_viewer.pendingImagePath.size() >= 10 &&
-                    g_viewer.pendingImagePath.substr(0, 10) == "embedded:/") {
-                    tex = loadTextureSync(g_viewer.pendingImagePath, 0);
+                if (!tex.id && vacc::pendingImage().path.size() >= 10 &&
+                    vacc::pendingImage().path.substr(0, 10) == "embedded:/") {
+                    tex = loadTextureSync(vacc::pendingImage().path, 0);
                 }
                 double _tLoadEnd = platformGetTime();
                 if (tex.id) {
-                    int idx = g_viewer.images.currentIndex();
-                    g_viewer.pendingImagePath.clear();
-                    g_viewer.isVideo = false;
-                    g_viewer.isAnimatedGif = false;
-                    g_viewer.isMusic = false;
-                    g_viewer.currentSource = g_viewer.images.source(idx);
-                    g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
-                    g_viewer.calcBaseSize(tex.origW, tex.origH);
+                    int idx = vacc::images().currentIndex();
+                    vacc::clearPendingImage();
+                    vacc::setMedia(false, false, false);
+                    vacc::setSource(vacc::images().source(idx));
+                    vacc::images().setDimensions(idx, tex.origW, tex.origH);
+                    vacc::calcBaseSize(tex.origW, tex.origH);
                     // (#2345) WARP先行期用户拖动/缩放/旋转注入 — 本帧渲染即含用户
                     // 几何, 与屏幕WARP最终视觉一致(NV接管root切换零跳变); 幂等仅首次
                     {
                         float ox = 0, oy = 0, sc = 1, rot = 0;
                         if (warpboot::consumeInteraction(&ox, &oy, &sc, &rot)) {
-                            g_viewer.offsetX += ox;
-                            g_viewer.offsetY += oy;
-                            g_viewer.targetOffsetX = g_viewer.offsetX;
-                            g_viewer.targetOffsetY = g_viewer.offsetY;
-                            g_viewer.scale *= sc;
+                            vacc::nudgeOffset(ox, oy);
+                            vacc::setScale(vacc::scale() * sc);
                             if (fabsf(rot) > 1e-4f) {
-                                g_viewer.rotation =
-                                    ((int)roundf(g_viewer.rotation + rot) % 360 + 360) % 360;
-                                g_viewer.rotAnimTarget = (float)g_viewer.rotation;  // 立即到位无动画
-                                g_viewer.rotAnimating = false;
+                                vacc::rotateImm(rot);  // 立即到位无动画
                             }
-                            g_viewer.needsUpdate = true;  // MVP/几何缓存失效
+                            vacc::markNeedsUpdate();  // MVP/几何缓存失效
                             dbgPrint("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
                                      "scale×%.2f rot=%.0f°\n",
                                      ox, oy, sc, rot);
                         }
                     }
-                    g_viewer.dimsLoaded = true;
+                    vacc::setDimsLoaded(true);
                     // 静态纹理接管 — 旧动画独占纹理销毁(防泄漏/防旧帧残留),
                     // 新纹理归 textureCache 所有, anim-owned 标志清除
-                    if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
-                        destroyAnimOwnedTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                    if (vacc::textureId() && vacc::animOwned()) {
+                        destroyAnimOwnedTexture((unsigned int)(intptr_t)vacc::textureId());
                     }
-                    g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
-                    g_viewer.textureIsAnimOwned = false;
-                    g_viewer.currentTexW = tex.w;
-                    g_viewer.currentTexH = tex.h;
-                    g_viewer.imageDownsampled = tex.downsampled;
+                    vacc::setTexture((ImTextureID)(intptr_t)tex.id, false);
+                    vacc::setTexDims(tex.w, tex.h, tex.downsampled);
                     // 死小图检测 — 合法解码但≤8x8(如1x1占位webp层的fcp),
                     // 全屏显示≈不可见 = 用户看到的"切换不显示, 再切才显示".
                     // 标记loadFailed(nextIndex跳过)+沿导航方向自动前进;
@@ -3824,11 +3781,11 @@ static int mainImpl(int argc, char** argv) {
                     if (tex.origW > 0 && tex.origH > 0 && tex.origW <= 8 && tex.origH <= 8) {
                         static int s_deadImgHop = 0;
                         static double s_deadHopLastT = -100.0;
-                        if (g_viewer.currentTime - s_deadHopLastT > 3.0) s_deadImgHop = 0;
-                        s_deadHopLastT = g_viewer.currentTime;
-                        g_viewer.images.entry(idx).loadFailed = true;
+                        if (vacc::now() - s_deadHopLastT > 3.0) s_deadImgHop = 0;
+                        s_deadHopLastT = vacc::now();
+                        vacc::images().entry(idx).loadFailed = true;
                         dbgPrint("[异步] 死小图(%dx%d)标记loadFailed: %s\n", tex.origW, tex.origH,
-                                 g_viewer.currentSource.c_str());
+                                 vacc::currentSource().c_str());
                         if (s_deadImgHop < 3) {
                             s_deadImgHop++;
                             extern void showImageSkipSmall(int direction);
@@ -3841,40 +3798,34 @@ static int mainImpl(int argc, char** argv) {
                         }
                     }
                     // 异步 quick 出图完成: 记录时刻, 让 pollHiResUpgrade 判断是否紧随 quick
-                    markQuickShowTime(g_viewer.currentTime);
+                    markQuickShowTime(vacc::now());
                     // fcp静态图有音频元数据 → 自动播放(异步解码完成路径)
-                    imageOpsTryAutoPlayFcpAudio(g_viewer.currentSource);
+                    imageOpsTryAutoPlayFcpAudio(vacc::currentSource());
                     // 如果当前是降采样过的屏幕缩略图, 后台排队全分辨率升级
                     if (tex.downsampled && (tex.origW > tex.w || tex.origH > tex.h)) {
-                        enqueueHiResUpgrade(g_viewer.currentSource);
+                        enqueueHiResUpgrade(vacc::currentSource());
                     }
                     // displayMode 尺寸调整（与 showImage 中 skipVideoInit 后的逻辑一致）
-                    if (g_viewer.displayMode == 1) {
+                    if (vacc::displayMode() == 1) {
                         float fbw, fbh;
-                        g_viewer.computeFullscreenSize(fbw, fbh);
+                        vacc::computeFullscreenSize(fbw, fbh);
                         if (fbw > 0) {
-                            g_viewer.baseW = fbw;
-                            g_viewer.baseH = fbh;
+                            vacc::setBaseSize(fbw, fbh);
                         }
-                        g_viewer.scale = 1.0f;
-                        g_viewer.targetScale = 1.0f;
-                    } else if (g_viewer.displayMode == 2) {
+                        vacc::setScaleBoth(1.0f);
+                    } else if (vacc::displayMode() == 2) {
                         float ow, oh;
-                        g_viewer.computeOriginalSize(ow, oh);
+                        vacc::computeOriginalSize(ow, oh);
                         if (ow > 0) {
-                            g_viewer.baseW = ow;
-                            g_viewer.baseH = oh;
+                            vacc::setBaseSize(ow, oh);
                         }
-                        g_viewer.scale = 1.0f;
-                        g_viewer.targetScale = 1.0f;
+                        vacc::setScaleBoth(1.0f);
                     }
-                    g_viewer.targetScale = g_viewer.scale;
-                    g_viewer.targetOffsetX = g_viewer.offsetX;
-                    g_viewer.targetOffsetY = g_viewer.offsetY;
-                    g_viewer.needsUpdate = true;
-                    g_viewer.showInfoBar();
+                    vacc::syncAnimTargets();
+                    vacc::markNeedsUpdate();
+                    vacc::showInfoBar();
                     dbgPrint("[异步] 挂起加载完成: %s %dx%d (loadTexture+upload %.1fms)\n",
-                             g_viewer.currentSource.c_str(), tex.w, tex.h,
+                             vacc::currentSource().c_str(), tex.w, tex.h,
                              (_tLoadEnd - _tLoadStart) * 1000.0);
                 }
                 tPending = platformGetTime() - _tPendingStart;
@@ -3887,92 +3838,85 @@ static int mainImpl(int argc, char** argv) {
                 double _tHiResStart = platformGetTime();
                 // (#2351 图片交互优先) 拖动/缩放/旋转期间闭闸：Intel 驱动队列归渲染
                 // 独占，worker 的大纹理 DMA 排到松手后进行；消费/收养始终 µs 级每帧执行。
-                setUploadWorkerGate(g_viewer.isDragging || g_viewer.zoomAnimating ||
-                                    g_viewer.rotAnimating);
+                setUploadWorkerGate(vacc::isDragging() || vacc::zoomAnimating() ||
+                                    vacc::rotAnimating());
                 pollChunkedTextureUploads();
                 pollHiResUpgrade();
                 tPending += platformGetTime() - _tHiResStart;
             }
 
             // GIF 异步加载完成检查
-            if (g_viewer.pendingGifLoad && !g_viewer.gifPlayer.isLoading()) {
-                g_viewer.pendingGifLoad = false;
+            if (vacc::pendingGif().load && !vacc::gifDriver().isLoading()) {
+                vacc::pendingGif().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (g_viewer.pendingGifPath != g_viewer.currentSource) {
+                if (vacc::pendingGif().path != vacc::currentSource()) {
                     dbgPrint("[显示图片] GIF 迟到结果丢弃: pending=%s cur=%s\n",
-                             g_viewer.pendingGifPath.c_str(), g_viewer.currentSource.c_str());
-                    g_viewer.pendingGifPath.clear();
-                } else if (g_viewer.gifPlayer.isLoaded()) {
-                    const uint8_t* rgba = g_viewer.gifPlayer.getFrameRGBA();
-                    int gifW = g_viewer.gifPlayer.getWidth();
-                    int gifH = g_viewer.gifPlayer.getHeight();
+                             vacc::pendingGif().path.c_str(), vacc::currentSource().c_str());
+                    vacc::pendingGif().path.clear();
+                } else if (vacc::gifDriver().isLoaded()) {
+                    const uint8_t* rgba = vacc::gifDriver().getFrameRGBA();
+                    int gifW = vacc::gifDriver().getWidth();
+                    int gifH = vacc::gifDriver().getHeight();
                     if (rgba && gifW > 0 && gifH > 0) {
                         // 只销毁动画独占纹理；绝不碰 textureCache/视频流式纹理
-                        if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                        if (vacc::textureId() && vacc::animOwned()) {
+                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
                         }
                         unsigned int tex = dx11CreateTexture(rgba, gifW, gifH);
-                        int idx = g_viewer.images.currentIndex();
-                        g_viewer.textureId = (ImTextureID)(intptr_t)tex;
-                        g_viewer.textureIsAnimOwned = true;
-                        g_viewer.currentTexW = gifW;
-                        g_viewer.currentTexH = gifH;
-                        g_viewer.images.setDimensions(idx, gifW, gifH);
-                        g_viewer.calcBaseSize(gifW, gifH);
-                        g_viewer.dimsLoaded = true;
-                        g_viewer.imageDownsampled = false;
-                        g_viewer.gifFrameDirty = false;
-                        g_viewer.needsUpdate = true;
+                        int idx = vacc::images().currentIndex();
+                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
+                        vacc::setTexDims(gifW, gifH, false);
+                        vacc::images().setDimensions(idx, gifW, gifH);
+                        vacc::calcBaseSize(gifW, gifH);
+                        vacc::setDimsLoaded(true);
+                        vacc::setGifFrameDirty(false);
+                        vacc::markNeedsUpdate();
                         dbgPrint("[显示图片] GIF 异步加载完成: %dx%d %s\n", gifW, gifH,
-                                 g_viewer.gifPlayer.isAnimated() ? "(动画)" : "(静态)");
+                                 vacc::gifDriver().isAnimated() ? "(动画)" : "(静态)");
                     }
                 } else {
                     dbgPrint("[显示图片] GIF 异步加载失败\n");
-                    g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+                    vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                 }
             }
 
             // WebP 异步加载完成检查
-            if (g_viewer.pendingWebpLoad && !g_viewer.webpPlayer.isLoading()) {
-                g_viewer.pendingWebpLoad = false;
+            if (vacc::pendingWebp().load && !vacc::webpDriver().isLoading()) {
+                vacc::pendingWebp().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (g_viewer.pendingWebpPath != g_viewer.currentSource) {
+                if (vacc::pendingWebp().path != vacc::currentSource()) {
                     dbgPrint("[显示图片] WebP 迟到结果丢弃: pending=%s cur=%s\n",
-                             g_viewer.pendingWebpPath.c_str(), g_viewer.currentSource.c_str());
-                    g_viewer.pendingWebpPath.clear();
-                } else if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) {
+                             vacc::pendingWebp().path.c_str(), vacc::currentSource().c_str());
+                    vacc::pendingWebp().path.clear();
+                } else if (vacc::webpDriver().isLoaded() && vacc::webpDriver().isAnimated()) {
                     // 动画 WebP — 创建纹理开始播放
-                    const uint8_t* rgba = g_viewer.webpPlayer.getFrameRGBA();
-                    int wpW = g_viewer.webpPlayer.getWidth();
-                    int wpH = g_viewer.webpPlayer.getHeight();
+                    const uint8_t* rgba = vacc::webpDriver().getFrameRGBA();
+                    int wpW = vacc::webpDriver().getWidth();
+                    int wpH = vacc::webpDriver().getHeight();
                     if (rgba && wpW > 0 && wpH > 0) {
                         // 只销毁动画独占纹理
-                        if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                        if (vacc::textureId() && vacc::animOwned()) {
+                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
                         }
                         unsigned int tex = dx11CreateTexture(rgba, wpW, wpH);
-                        int idx = g_viewer.images.currentIndex();
-                        g_viewer.textureId = (ImTextureID)(intptr_t)tex;
-                        g_viewer.textureIsAnimOwned = true;
-                        g_viewer.currentTexW = wpW;
-                        g_viewer.currentTexH = wpH;
-                        g_viewer.images.setDimensions(idx, wpW, wpH);
-                        g_viewer.calcBaseSize(wpW, wpH);
-                        g_viewer.dimsLoaded = true;
-                        g_viewer.imageDownsampled = false;
-                        g_viewer.webpFrameDirty = false;
-                        g_viewer.needsUpdate = true;
+                        int idx = vacc::images().currentIndex();
+                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
+                        vacc::setTexDims(wpW, wpH, false);
+                        vacc::images().setDimensions(idx, wpW, wpH);
+                        vacc::calcBaseSize(wpW, wpH);
+                        vacc::setDimsLoaded(true);
+                        vacc::setWebpFrameDirty(false);
+                        vacc::markNeedsUpdate();
                         dbgPrint("[显示图片] Animated WebP 异步加载完成: %dx%d\n", wpW, wpH);
                     }
                 } else {
                     // 非动画 WebP — 理论上不会走到这里（showImage 已用 isAnimatedFile 预判），
                     // 防御性处理：卸载播放器，走静态图片加载
-                    std::string savedSrc = g_viewer.pendingWebpPath;
-                    g_viewer.webpPlayer.unload();
-                    g_viewer.pendingWebpPath.clear();
+                    std::string savedSrc = vacc::pendingWebp().path;
+                    vacc::webpDriver().unload();
+                    vacc::pendingWebp().path.clear();
                     // 标记为普通图片，走静态路径
-                    g_viewer.pendingImagePath = savedSrc;
-                    g_viewer.pendingImageStartTime = g_viewer.currentTime;
+                    vacc::setPendingImage(savedSrc, vacc::now());
                     // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
                     enqueueQuickDecode(savedSrc, 2048, true);
                     dbgPrint("[显示图片] WebP 非动画回退: 走静态路径 %s\n", savedSrc.c_str());
@@ -3984,27 +3928,27 @@ static int mainImpl(int argc, char** argv) {
             // textureId 指向 renderVideoFrame 的流式纹理，此处 dx11UpdateTexture
             // 尺寸不匹配会走重建路径偷换视频纹理 → 串帧/闪烁
             // 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
-            if (g_viewer.gifPlayer.isLoaded() && g_viewer.gifPlayer.isAnimated() &&
-                g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+            if (vacc::gifDriver().isLoaded() && vacc::gifDriver().isAnimated() &&
+                vacc::animOwned() && vacc::textureId()) {
                 static int s_lastGifFrame = -1;
                 bool frameChanged = false;
-                double dt = curTime - g_viewer.currentTime;
+                double dt = curTime - vacc::now();
                 if (dt > 0 && dt < 1.0) {
-                    if (g_viewer.gifPlayer.update(dt)) frameChanged = true;
+                    if (vacc::gifDriver().update(dt)) frameChanged = true;
                 }
-                if (g_viewer.gifPlayer.currentFrame() != s_lastGifFrame) {
-                    s_lastGifFrame = g_viewer.gifPlayer.currentFrame();
+                if (vacc::gifDriver().currentFrame() != s_lastGifFrame) {
+                    s_lastGifFrame = vacc::gifDriver().currentFrame();
                     frameChanged = true;
                 }
                 if (frameChanged) {
                     // 帧已变化：更新 GPU 纹理内容（不重建 mesh/物理）
-                    const uint8_t* rgba = g_viewer.gifPlayer.getFrameRGBA();
-                    int gifW = g_viewer.gifPlayer.getWidth();
-                    int gifH = g_viewer.gifPlayer.getHeight();
+                    const uint8_t* rgba = vacc::gifDriver().getFrameRGBA();
+                    int gifW = vacc::gifDriver().getWidth();
+                    int gifH = vacc::gifDriver().getHeight();
                     if (rgba && gifW > 0 && gifH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, gifW,
+                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, gifW,
                                           gifH);
-                        g_viewer.needsUpdate = true;
+                        vacc::markNeedsUpdate();
                     }
                 }
             }
@@ -4014,131 +3958,125 @@ static int mainImpl(int argc, char** argv) {
             // needsUpdate 逐帧=连续渲染(矢量RT按内容签名逐帧重建=动画显示)。
             // 编辑模式有独立播放时钟(editorSvgAnimTick), 看图时钟不推进。
             if (!editor::isEditorActive() && svganim::active()) {
-                double dtSvg = curTime - g_viewer.currentTime;
+                double dtSvg = curTime - vacc::now();
                 svganim::advanceClock(dtSvg);
-                g_viewer.needsUpdate = true;
+                vacc::markNeedsUpdate();
             }
 
             // Animated WebP 帧更新 (同GIF, 需anim-owned保护)
             // 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
-            if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated() &&
-                g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+            if (vacc::webpDriver().isLoaded() && vacc::webpDriver().isAnimated() &&
+                vacc::animOwned() && vacc::textureId()) {
                 static int s_lastWebpFrame = -1;
                 bool frameChanged = false;
-                double dt = curTime - g_viewer.currentTime;
+                double dt = curTime - vacc::now();
                 if (dt > 0 && dt < 1.0) {
-                    if (g_viewer.webpPlayer.update(dt)) frameChanged = true;
+                    if (vacc::webpDriver().update(dt)) frameChanged = true;
                 }
-                if (g_viewer.webpPlayer.currentFrame() != s_lastWebpFrame) {
-                    s_lastWebpFrame = g_viewer.webpPlayer.currentFrame();
+                if (vacc::webpDriver().currentFrame() != s_lastWebpFrame) {
+                    s_lastWebpFrame = vacc::webpDriver().currentFrame();
                     frameChanged = true;
                 }
                 if (frameChanged) {
-                    const uint8_t* rgba = g_viewer.webpPlayer.getFrameRGBA();
-                    int wpW = g_viewer.webpPlayer.getWidth();
-                    int wpH = g_viewer.webpPlayer.getHeight();
+                    const uint8_t* rgba = vacc::webpDriver().getFrameRGBA();
+                    int wpW = vacc::webpDriver().getWidth();
+                    int wpH = vacc::webpDriver().getHeight();
                     if (rgba && wpW > 0 && wpH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, wpW,
+                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, wpW,
                                           wpH);
-                        g_viewer.needsUpdate = true;
+                        vacc::markNeedsUpdate();
                     }
                 }
             }
 
             // Cursor 异步加载完成检查
-            if (g_viewer.pendingCursorLoad && !g_viewer.cursorPlayer.isLoading()) {
-                g_viewer.pendingCursorLoad = false;
+            if (vacc::pendingCursor().load && !vacc::cursorDriver().isLoading()) {
+                vacc::pendingCursor().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (g_viewer.pendingCursorPath != g_viewer.currentSource) {
+                if (vacc::pendingCursor().path != vacc::currentSource()) {
                     dbgPrint("[显示图片] Cursor 迟到结果丢弃: pending=%s cur=%s\n",
-                             g_viewer.pendingCursorPath.c_str(), g_viewer.currentSource.c_str());
-                    g_viewer.pendingCursorPath.clear();
-                } else if (g_viewer.cursorPlayer.isLoaded()) {
-                    const uint8_t* rgba = g_viewer.cursorPlayer.getFrameRGBA();
-                    int cW = g_viewer.cursorPlayer.getWidth();
-                    int cH = g_viewer.cursorPlayer.getHeight();
+                             vacc::pendingCursor().path.c_str(), vacc::currentSource().c_str());
+                    vacc::pendingCursor().path.clear();
+                } else if (vacc::cursorDriver().isLoaded()) {
+                    const uint8_t* rgba = vacc::cursorDriver().getFrameRGBA();
+                    int cW = vacc::cursorDriver().getWidth();
+                    int cH = vacc::cursorDriver().getHeight();
                     if (rgba && cW > 0 && cH > 0) {
                         // 只销毁动画独占纹理
-                        if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                        if (vacc::textureId() && vacc::animOwned()) {
+                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
                         }
                         unsigned int tex = dx11CreateTexture(rgba, cW, cH);
-                        int idx = g_viewer.images.currentIndex();
-                        g_viewer.textureId = (ImTextureID)(intptr_t)tex;
-                        g_viewer.textureIsAnimOwned = true;
-                        g_viewer.currentTexW = cW;
-                        g_viewer.currentTexH = cH;
-                        g_viewer.images.setDimensions(idx, cW, cH);
-                        g_viewer.calcBaseSize(cW, cH);
-                        g_viewer.dimsLoaded = true;
-                        g_viewer.imageDownsampled = false;
-                        g_viewer.cursorFrameDirty = false;
-                        g_viewer.needsUpdate = true;
+                        int idx = vacc::images().currentIndex();
+                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
+                        vacc::setTexDims(cW, cH, false);
+                        vacc::images().setDimensions(idx, cW, cH);
+                        vacc::calcBaseSize(cW, cH);
+                        vacc::setDimsLoaded(true);
+                        vacc::setCursorFrameDirty(false);
+                        vacc::markNeedsUpdate();
                         dbgPrint("[显示图片] Cursor 异步加载完成: %dx%d %s\n", cW, cH,
-                                 g_viewer.cursorPlayer.isAnimated() ? "(动画)" : "(静态)");
+                                 vacc::cursorDriver().isAnimated() ? "(动画)" : "(静态)");
                     }
                 } else {
                     dbgPrint("[显示图片] Cursor 异步加载失败\n");
-                    g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+                    vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                 }
             }
 
             // Animated Cursor 帧更新 (需anim-owned保护)
             // 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
-            if (g_viewer.cursorPlayer.isLoaded() && g_viewer.cursorPlayer.isAnimated() &&
-                g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+            if (vacc::cursorDriver().isLoaded() && vacc::cursorDriver().isAnimated() &&
+                vacc::animOwned() && vacc::textureId()) {
                 static int s_lastCurFrame = -1;
                 bool frameChanged = false;
-                double dt = curTime - g_viewer.currentTime;
+                double dt = curTime - vacc::now();
                 if (dt > 0 && dt < 1.0) {
-                    if (g_viewer.cursorPlayer.update(dt)) frameChanged = true;
+                    if (vacc::cursorDriver().update(dt)) frameChanged = true;
                 }
-                if (g_viewer.cursorPlayer.currentFrame() != s_lastCurFrame) {
-                    s_lastCurFrame = g_viewer.cursorPlayer.currentFrame();
+                if (vacc::cursorDriver().currentFrame() != s_lastCurFrame) {
+                    s_lastCurFrame = vacc::cursorDriver().currentFrame();
                     frameChanged = true;
                 }
                 if (frameChanged) {
-                    const uint8_t* rgba = g_viewer.cursorPlayer.getFrameRGBA();
-                    int cW = g_viewer.cursorPlayer.getWidth();
-                    int cH = g_viewer.cursorPlayer.getHeight();
+                    const uint8_t* rgba = vacc::cursorDriver().getFrameRGBA();
+                    int cW = vacc::cursorDriver().getWidth();
+                    int cH = vacc::cursorDriver().getHeight();
                     if (rgba && cW > 0 && cH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, cW, cH);
-                        g_viewer.needsUpdate = true;
+                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, cW, cH);
+                        vacc::markNeedsUpdate();
                     }
                 }
             }
 
             // FCP 动画异步加载完成检查
-            if (g_viewer.pendingFcpLoad && !g_viewer.fcpPlayer.isLoading()) {
-                g_viewer.pendingFcpLoad = false;
+            if (vacc::pendingFcp().load && !vacc::fcpDriver().isLoading()) {
+                vacc::pendingFcp().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
                 // (含渐进后台线程仍在跑的场景 — isLoaded 会是 false，安全丢弃)
-                if (!g_viewer.pendingFcpPath.empty() &&
-                    g_viewer.pendingFcpPath != g_viewer.currentSource) {
+                if (!vacc::pendingFcp().path.empty() &&
+                    vacc::pendingFcp().path != vacc::currentSource()) {
                     dbgPrint("[显示图片] FCP 迟到结果丢弃: pending=%s cur=%s\n",
-                             g_viewer.pendingFcpPath.c_str(), g_viewer.currentSource.c_str());
-                    g_viewer.pendingFcpPath.clear();
-                } else if (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated()) {
-                    const uint8_t* rgba = g_viewer.fcpPlayer.getFrameRGBA();
-                    int fpW = g_viewer.fcpPlayer.getWidth();
-                    int fpH = g_viewer.fcpPlayer.getHeight();
+                             vacc::pendingFcp().path.c_str(), vacc::currentSource().c_str());
+                    vacc::pendingFcp().path.clear();
+                } else if (vacc::fcpDriver().isLoaded() && vacc::fcpDriver().isAnimated()) {
+                    const uint8_t* rgba = vacc::fcpDriver().getFrameRGBA();
+                    int fpW = vacc::fcpDriver().getWidth();
+                    int fpH = vacc::fcpDriver().getHeight();
                     if (rgba && fpW > 0 && fpH > 0) {
                         // 只销毁动画独占纹理
-                        if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                        if (vacc::textureId() && vacc::animOwned()) {
+                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
                         }
                         unsigned int tex = dx11CreateTexture(rgba, fpW, fpH);
-                        int idx = g_viewer.images.currentIndex();
-                        g_viewer.textureId = (ImTextureID)(intptr_t)tex;
-                        g_viewer.textureIsAnimOwned = true;
-                        g_viewer.currentTexW = fpW;
-                        g_viewer.currentTexH = fpH;
-                        g_viewer.images.setDimensions(idx, fpW, fpH);
-                        g_viewer.calcBaseSize(fpW, fpH);
-                        g_viewer.dimsLoaded = true;
-                        g_viewer.imageDownsampled = false;
-                        g_viewer.fcpFrameDirty = false;
-                        g_viewer.needsUpdate = true;
+                        int idx = vacc::images().currentIndex();
+                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
+                        vacc::setTexDims(fpW, fpH, false);
+                        vacc::images().setDimensions(idx, fpW, fpH);
+                        vacc::calcBaseSize(fpW, fpH);
+                        vacc::setDimsLoaded(true);
+                        vacc::setFcpFrameDirty(false);
+                        vacc::markNeedsUpdate();
                         // 渐进加载耗时打点: 首帧显示时刻
                         static double s_fcpFirstShowT = -1;
                         if (s_fcpFirstShowT < 0) {
@@ -4146,23 +4084,22 @@ static int mainImpl(int argc, char** argv) {
                             if (g_fcpAnimOpenT0 > 0)
                                 dbgPrint("[性能] fcp动画首帧显示: %.0fms (渐进=%s)\n",
                                          (curTime - g_fcpAnimOpenT0) * 1000.0,
-                                         g_viewer.fcpPlayer.isProgressiveLoading() ? "是"
+                                         vacc::fcpDriver().isProgressiveLoading() ? "是"
                                                                                    : "否(缓存)");
                             s_fcpFirstShowT = curTime;
                         }
                         dbgPrint("[显示图片] FCP 动画异步加载完成: %dx%d %d帧\n", fpW, fpH,
-                                 g_viewer.fcpPlayer.getFrameCount());
+                                 vacc::fcpDriver().getFrameCount());
                         // fcp动画有音频元数据 → 自动播放(动画帧就绪后)
-                        imageOpsTryAutoPlayFcpAudio(g_viewer.currentSource);
+                        imageOpsTryAutoPlayFcpAudio(vacc::currentSource());
                     }
                 } else {
                     dbgPrint("[显示图片] FCP 动画加载失败/非动画, 走静态路径: %s\n",
-                             g_viewer.pendingFcpPath.c_str());
-                    std::string savedSrc = g_viewer.pendingFcpPath;
-                    g_viewer.fcpPlayer.unload();
-                    g_viewer.pendingFcpPath.clear();
-                    g_viewer.pendingImagePath = savedSrc;
-                    g_viewer.pendingImageStartTime = g_viewer.currentTime;
+                             vacc::pendingFcp().path.c_str());
+                    std::string savedSrc = vacc::pendingFcp().path;
+                    vacc::fcpDriver().unload();
+                    vacc::pendingFcp().path.clear();
+                    vacc::setPendingImage(savedSrc, vacc::now());
                     // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
                     enqueueQuickDecode(savedSrc, 2048, true);
                 }
@@ -4171,100 +4108,97 @@ static int mainImpl(int argc, char** argv) {
             // FCP 动画帧更新 (编辑器激活时暂停 — 编辑器接管渲染)
             // 需anim-owned保护(视频接管后禁止偷换视频纹理)
             // 显示帧跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
-            if (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated() &&
-                !editor::isEditorActive() && g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+            if (vacc::fcpDriver().isLoaded() && vacc::fcpDriver().isAnimated() &&
+                !editor::isEditorActive() && vacc::animOwned() && vacc::textureId()) {
                 // 渐进解码结果应用: 全帧就绪时替换+写缓存(主线程安全)
-                g_viewer.fcpPlayer.pollProgressive();
+                vacc::fcpDriver().pollProgressive();
                 static int s_lastFcpFrame = -1;
                 bool frameChanged = false;
-                double dt = curTime - g_viewer.currentTime;
+                double dt = curTime - vacc::now();
                 if (dt > 0 && dt < 1.0) {
-                    if (g_viewer.fcpPlayer.update(dt)) frameChanged = true;
+                    if (vacc::fcpDriver().update(dt)) frameChanged = true;
                 }
-                if (g_viewer.fcpPlayer.currentFrame() != s_lastFcpFrame) {
-                    s_lastFcpFrame = g_viewer.fcpPlayer.currentFrame();
+                if (vacc::fcpDriver().currentFrame() != s_lastFcpFrame) {
+                    s_lastFcpFrame = vacc::fcpDriver().currentFrame();
                     frameChanged = true;
                 }
                 if (frameChanged) {
-                    const uint8_t* rgba = g_viewer.fcpPlayer.getFrameRGBA();
-                    int fpW = g_viewer.fcpPlayer.getWidth();
-                    int fpH = g_viewer.fcpPlayer.getHeight();
+                    const uint8_t* rgba = vacc::fcpDriver().getFrameRGBA();
+                    int fpW = vacc::fcpDriver().getWidth();
+                    int fpH = vacc::fcpDriver().getHeight();
                     if (rgba && fpW > 0 && fpH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, fpW,
+                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, fpW,
                                           fpH);
-                        g_viewer.needsUpdate = true;
+                        vacc::markNeedsUpdate();
                     }
                 }
                 // 帧级元数据消费 — 帧切换音频换曲(update内置帧检测置入pending)
-                if (g_viewer.fcpPlayer.hasFrameMetadata()) {
+                if (vacc::fcpDriver().hasFrameMetadata()) {
                     fcp::FcpMetadataItem frameAudio;
-                    if (g_viewer.fcpPlayer.takeFrameAudio(frameAudio))
+                    if (vacc::fcpDriver().takeFrameAudio(frameAudio))
                         imageOpsPlayFrameAudio(frameAudio);
                 }
             }
 
             // WebM(AV1) 异步加载完成检查
-            if (g_viewer.pendingWebmLoad && !g_viewer.webmPlayer.isLoading()) {
-                g_viewer.pendingWebmLoad = false;
+            if (vacc::pendingWebm().load && !vacc::webmDriver().isLoading()) {
+                vacc::pendingWebm().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (g_viewer.pendingWebmPath != g_viewer.currentSource) {
+                if (vacc::pendingWebm().path != vacc::currentSource()) {
                     dbgPrint("[显示图片] WebM 迟到结果丢弃: pending=%s cur=%s\n",
-                             g_viewer.pendingWebmPath.c_str(), g_viewer.currentSource.c_str());
-                    g_viewer.pendingWebmPath.clear();
-                } else if (g_viewer.webmPlayer.isLoaded()) {
-                    const uint8_t* rgba = g_viewer.webmPlayer.getFrameRGBA();
-                    int wmW = g_viewer.webmPlayer.getWidth();
-                    int wmH = g_viewer.webmPlayer.getHeight();
+                             vacc::pendingWebm().path.c_str(), vacc::currentSource().c_str());
+                    vacc::pendingWebm().path.clear();
+                } else if (vacc::webmDriver().isLoaded()) {
+                    const uint8_t* rgba = vacc::webmDriver().getFrameRGBA();
+                    int wmW = vacc::webmDriver().getWidth();
+                    int wmH = vacc::webmDriver().getHeight();
                     if (rgba && wmW > 0 && wmH > 0) {
                         // 只销毁动画独占纹理
-                        if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
-                            dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                        if (vacc::textureId() && vacc::animOwned()) {
+                            dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
                         }
                         unsigned int tex = dx11CreateTexture(rgba, wmW, wmH);
-                        int idx = g_viewer.images.currentIndex();
-                        g_viewer.textureId = (ImTextureID)(intptr_t)tex;
-                        g_viewer.textureIsAnimOwned = true;
-                        g_viewer.currentTexW = wmW;
-                        g_viewer.currentTexH = wmH;
-                        g_viewer.images.setDimensions(idx, wmW, wmH);
-                        g_viewer.calcBaseSize(wmW, wmH);
-                        g_viewer.dimsLoaded = true;
-                        g_viewer.imageDownsampled = false;
-                        g_viewer.webmFrameDirty = false;
-                        g_viewer.needsUpdate = true;
+                        int idx = vacc::images().currentIndex();
+                        vacc::setTexture((ImTextureID)(intptr_t)tex, true);
+                        vacc::setTexDims(wmW, wmH, false);
+                        vacc::images().setDimensions(idx, wmW, wmH);
+                        vacc::calcBaseSize(wmW, wmH);
+                        vacc::setDimsLoaded(true);
+                        vacc::setWebmFrameDirty(false);
+                        vacc::markNeedsUpdate();
                         dbgPrint("[显示图片] WebM(AV1) 异步加载完成: %dx%d %d帧\n", wmW, wmH,
-                                 g_viewer.webmPlayer.totalFrames());
+                                 vacc::webmDriver().totalFrames());
                     } else {
                         dbgPrint("[显示图片] WebM 异步加载失败(无有效帧)\n");
-                        g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+                        vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                     }
                 } else {
                     dbgPrint("[显示图片] WebM 异步加载失败\n");
-                    g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+                    vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                 }
             }
 
             // WebM(AV1) 动画帧更新 (需anim-owned保护)
-            if (g_viewer.webmPlayer.isLoaded() && g_viewer.webmPlayer.isAnimated() &&
-                g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+            if (vacc::webmDriver().isLoaded() && vacc::webmDriver().isAnimated() &&
+                vacc::animOwned() && vacc::textureId()) {
                 static int s_lastWebmFrame = -1;
                 bool frameChanged = false;
-                double dt = curTime - g_viewer.currentTime;
+                double dt = curTime - vacc::now();
                 if (dt > 0 && dt < 1.0) {
-                    if (g_viewer.webmPlayer.update(dt)) frameChanged = true;
+                    if (vacc::webmDriver().update(dt)) frameChanged = true;
                 }
-                if (g_viewer.webmPlayer.currentFrame() != s_lastWebmFrame) {
-                    s_lastWebmFrame = g_viewer.webmPlayer.currentFrame();
+                if (vacc::webmDriver().currentFrame() != s_lastWebmFrame) {
+                    s_lastWebmFrame = vacc::webmDriver().currentFrame();
                     frameChanged = true;
                 }
                 if (frameChanged) {
-                    const uint8_t* rgba = g_viewer.webmPlayer.getFrameRGBA();
-                    int wmW = g_viewer.webmPlayer.getWidth();
-                    int wmH = g_viewer.webmPlayer.getHeight();
+                    const uint8_t* rgba = vacc::webmDriver().getFrameRGBA();
+                    int wmW = vacc::webmDriver().getWidth();
+                    int wmH = vacc::webmDriver().getHeight();
                     if (rgba && wmW > 0 && wmH > 0) {
-                        dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, wmW,
+                        dx11UpdateTexture((unsigned int)(intptr_t)vacc::textureId(), rgba, wmW,
                                           wmH);
-                        g_viewer.needsUpdate = true;
+                        vacc::markNeedsUpdate();
                     }
                 }
             }
@@ -4278,80 +4212,77 @@ static int mainImpl(int argc, char** argv) {
             // 联调完成并返回true, 丢弃该值=textureId永不挂载→display-gate死锁
             // (fish1热缓存黑屏/卡死根因)。
             auto mountFbxBg = []() {
-                unsigned bt = g_viewer.fbxPlayer.backgroundTexId();
+                unsigned bt = vacc::fbxDriver().backgroundTexId();
                 if (!bt) return;
-                int fbW = g_viewer.fbxPlayer.getWidth();
-                int fbH = g_viewer.fbxPlayer.getHeight();
+                int fbW = vacc::fbxDriver().getWidth();
+                int fbH = vacc::fbxDriver().getHeight();
                 // 只销毁动画独占纹理(黑底纹理归player, 双销毁防护)
-                if (g_viewer.textureId && g_viewer.textureIsAnimOwned)
-                    dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
-                g_viewer.textureId = (ImTextureID)(intptr_t)bt;
-                g_viewer.textureIsAnimOwned = false;
-                g_viewer.currentTexW = fbW;
-                g_viewer.currentTexH = fbH;
-                int idx = g_viewer.images.currentIndex();
-                g_viewer.images.setDimensions(idx, fbW, fbH);
-                g_viewer.calcBaseSize(fbW, fbH);
-                g_viewer.dimsLoaded = true;
-                g_viewer.imageDownsampled = false;
-                g_viewer.needsUpdate = true;
+                if (vacc::textureId() && vacc::animOwned())
+                    dx11DestroyTexture((unsigned int)(intptr_t)vacc::textureId());
+                vacc::setTexture((ImTextureID)(intptr_t)bt, false);
+                vacc::setTexDims(fbW, fbH, false);
+                int idx = vacc::images().currentIndex();
+                vacc::images().setDimensions(idx, fbW, fbH);
+                vacc::calcBaseSize(fbW, fbH);
+                vacc::setDimsLoaded(true);
+                vacc::markNeedsUpdate();
                 // 布gate破环(与普通图showImage路径同构, 幂等)
                 prepareFirstFramePhysics();
             };
-            if (g_viewer.pendingFbxLoad && !g_viewer.fbxPlayer.isLoading()) {
-                g_viewer.pendingFbxLoad = false;
+            if (vacc::pendingFbx().load && !vacc::fbxDriver().isLoading()) {
+                vacc::pendingFbx().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
-                if (g_viewer.pendingFbxPath != g_viewer.currentSource) {
+                if (vacc::pendingFbx().path != vacc::currentSource()) {
                     dbgPrint("[显示图片] FBX 迟到结果丢弃: pending=%s cur=%s\n",
-                             g_viewer.pendingFbxPath.c_str(), g_viewer.currentSource.c_str());
-                    g_viewer.pendingFbxPath.clear();
+                             vacc::pendingFbx().path.c_str(), vacc::currentSource().c_str());
+                    vacc::pendingFbx().path.clear();
                     // (#2559) unload销毁player黑底纹理, 先摘除悬空挂载引用
                     // (同showImage统一清理: 防渲染已销毁纹理=花屏)
-                    unsigned fbxBg = g_viewer.fbxPlayer.backgroundTexId();
-                    g_viewer.fbxPlayer.unload();  // #2300 迟到场景一并释放(防面板残留)
+                    unsigned fbxBg = vacc::fbxDriver().backgroundTexId();
+                    vacc::fbxDriver().unload();  // #2300 迟到场景一并释放(防面板残留)
                     if (fbxBg &&
-                        g_viewer.textureId == (ImTextureID)(intptr_t)fbxBg) {
-                        g_viewer.textureId = (ImTextureID)0;
-                        g_viewer.needsUpdate = true;
+                        vacc::textureId() == (ImTextureID)(intptr_t)fbxBg) {
+                        vacc::setTextureId((ImTextureID)0);
+                        vacc::markNeedsUpdate();
                     }
-                } else if (g_viewer.fbxPlayer.isLoaded()) {
+                } else if (vacc::fbxDriver().isLoaded()) {
                     // #2517: WARP低性能机查看器走 gpu_scene 轻量离屏渲染 —
                     // 不 kick 粒子链(粒子管线首帧要付15s+巨型shader WARP JIT,
                     // 与"快速出图/不卡死"直接冲突)。
-                    const bool warpScene = g_viewer.fbxPlayer.isWarpSceneMode();
+                    const bool warpScene = vacc::fbxDriver().isWarpSceneMode();
                     if (!warpScene) kickParticleInitAsync(false, false);
-                    g_viewer.fbxPlayer.update(
+                    vacc::fbxDriver().update(
                         0);  // 场景消费(WARP=起离屏渲染会话, 首帧异步出图)
-                    if (g_viewer.fbxPlayer.backgroundTexId()) mountFbxBg();
+                    if (vacc::fbxDriver().backgroundTexId()) mountFbxBg();
                     dbgPrint("[显示图片] FBX 模型加载完成: 网格=%d 骨骼=%d "
                              "三角形=%d 动画=%d%s\n",
-                             g_viewer.fbxPlayer.meshCount(), g_viewer.fbxPlayer.boneCount(),
-                             g_viewer.fbxPlayer.triangleCount(), g_viewer.fbxPlayer.animCount(),
-                             g_viewer.fbxPlayer.animCount() > 0 ? " GPU骨骼" : "");
+                             vacc::fbxDriver().meshCount(), vacc::fbxDriver().boneCount(),
+                             vacc::fbxDriver().triangleCount(), vacc::fbxDriver().animCount(),
+                             vacc::fbxDriver().animCount() > 0 ? " GPU骨骼" : "");
                 } else {
                     // #2517: 拒绝原因(无GPU环境等)非空时明确告知用户 — 单文件
                     // 打开只标loadFailed=纯黑无提示，用户无从得知原因
-                    std::string fbxErr = g_viewer.fbxPlayer.loadErrorMessage();
+                    std::string fbxErr = vacc::fbxDriver().loadErrorMessage();
                     // (#2893) 错误详情动态 → 稳定身份键「FBX加载失败」按类屏蔽
                     if (!fbxErr.empty())
-                        g_viewer.showToast(fbxErr, 5.0, kToastColReloadFail,
-                                           "FBX加载失败");
+                        vacc::toast(fbxErr, 5.0, kToastColReloadFail,
+                                    "FBX加载失败");
                     dbgPrint("[显示图片] FBX 加载失败%s%s\n",
                              fbxErr.empty() ? "" : " ", fbxErr.c_str());
-                    g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+                    vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                 }
             }
 
             // FBX 模型查看器帧驱动 (#2343 粒子架构): update推进自动旋转/相机
             // 并重发钉住粒子姿态(粒子系统统一渲染); 注入完成/背景重建时挂接
             // 黑底纹理(1x1 clearColor, 归player注销 — animOwned=false)。
-            if (g_viewer.fbxPlayer.isLoaded()) {
+            if (vacc::fbxDriver().isLoaded()) {
                 static double s_lastFbxWallFb = 0;
                 double nowFb = platformGetTime();
                 double dtFb = s_lastFbxWallFb > 0 ? nowFb - s_lastFbxWallFb : 0;
                 s_lastFbxWallFb = nowFb;
                 if (dtFb > 0 && dtFb < 1.0) {
-                    if (g_viewer.fbxPlayer.update(dtFb)) {
+                    if (vacc::fbxDriver().update(dtFb)) {
                         mountFbxBg();
                     }
                 }
@@ -4359,9 +4290,9 @@ static int mainImpl(int argc, char** argv) {
 
             // 编辑器预览模式动画推进 (帧变化触发重绘, 纹理更新在renderEditorLayers)
             if (editor::isEditorActive() && editor::editorIsPreviewMode()) {
-                double dtEd = curTime - g_viewer.currentTime;
+                double dtEd = curTime - vacc::now();
                 if (dtEd > 0 && dtEd < 1.0) {
-                    if (editor::editorPreviewUpdate(dtEd)) g_viewer.needsUpdate = true;
+                    if (editor::editorPreviewUpdate(dtEd)) vacc::markNeedsUpdate();
                 }
                 // 预览模式帧音频消费(帧切换换曲)
                 editor::editorPreviewPollFrameAudio();
@@ -4371,15 +4302,15 @@ static int mainImpl(int argc, char** argv) {
             // 同 dt 口径): svgAnimTime 前进 → needsUpdate → renderEditorLayers 的
             // ensureSvgAnimVectorDisplay 按新时间求值(动画值变=sig变=RT逐帧
             // 重建)。播放中 needsUpdate 恒真 → 不进编辑空转分支(连续渲染)。
-            if (editor::isEditorActive() && editor::editorSvgAnimTick(curTime - g_viewer.currentTime))
-                g_viewer.needsUpdate = true;
+            if (editor::isEditorActive() && editor::editorSvgAnimTick(curTime - vacc::now()))
+                vacc::markNeedsUpdate();
 
             // 将后台扫描到的系统字体注册到选择列表（懒加载模式，不加载字形）
             // 前10帧跳过：让首图+物理先稳定
             static int s_frameCountForFont = 0;
             if (s_frameCountForFont >= 10 && pollFontLoading(0)) {
                 // 新字体条目注册完成，强制刷新UI（下拉框显示新字体）
-                g_viewer.needsUpdate = true;
+                vacc::markNeedsUpdate();
             }
             s_frameCountForFont++;
 
@@ -4393,7 +4324,7 @@ static int mainImpl(int argc, char** argv) {
             static double s_widCompNextDueT = 0;  // (#2665) 合成期面板进度周期刷新下次渲染时刻
             {
                 bool animating =
-                    g_viewer.zoomAnimating || g_viewer.rotAnimating || g_viewer.isDragging;
+                    vacc::zoomAnimating() || vacc::rotAnimating() || vacc::isDragging();
                 // (#2678) 编辑器画布交互/反色光标移动同属交互手势期: 拖动/缩放
                 // 用外, 画笔/橡皮hover光标跟随鼠标也必须收缩呈现队列(latency=1+
                 // 首帧RESTART清积压)。呈现管线恒2帧+DWM合成 = 屏幕显示的光标
@@ -4413,22 +4344,18 @@ static int mainImpl(int argc, char** argv) {
                 // (#2665) 合成期动画不逐帧点亮信息栏: showInfoBar逐帧置needsUpdate=dirty恒真
                 // (xin左键按住态实锤loopFps 10.7/逐帧渲染); vid窗跟窗独立于宿主渲染,
                 // 松手后正常路径(贴顶/hover)补一次点亮。同#2642低性能硬件冻结语义。
-                if (animating && !dx11WidCompositionActive()) g_viewer.showInfoBar();
+                if (animating && !dx11WidCompositionActive()) vacc::showInfoBar();
                 bool needsRefresh =
-                    g_viewer.infoBarVisible ||
-                    (!g_viewer.toastText.empty() &&
-                     (g_viewer.currentTime < g_viewer.toastHideTime ||
-                      g_viewer.toastHoverHold)) ||   // (#2868) 挂起挽留期照常渲染
-                    (!g_viewer.hoverTipText.empty() &&
-                     (g_viewer.currentTime < g_viewer.hoverTipHideTime ||
-                      g_viewer.hoverTipHoverHold));   // (#2876) hover 提示面板显示期照常渲染
-                bool pendingLoad = !g_viewer.pendingImagePath.empty();
+                    vacc::infoBarVisible() ||
+                    vacc::toastVisible() ||   // (#2868) 挂起挽留期照常渲染
+                    vacc::hoverTipVisible();  // (#2876) hover 提示面板显示期照常渲染
+                bool pendingLoad = !vacc::pendingImage().path.empty();
                 // (#2678) 预加载暂停门控: 首图/切图在飞期让出CPU给主链出图
                 // (弱机解码风暴饿死主线程实锤); 落定后worker自动恢复预载。
                 setPreloadPaused(pendingLoad);
-                bool videoPlaying = g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
-                bool fbxPlaying = g_viewer.fbxPlayer.isLoaded() &&
-                                  g_viewer.fbxPlayer.isAnimated() && !g_viewer.fbxPlayer.isPaused();
+                bool videoPlaying = vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic();
+                bool fbxPlaying = vacc::fbxDriver().isLoaded() &&
+                                  vacc::fbxDriver().isAnimated() && !vacc::fbxDriver().isPaused();
                 bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() || isCurvePhysicsOpen() ||
                                 isAssocPromptOpen() || crashrep::isCrashReportWindowOpen() ||
                                 hotreload::isErrorWindowOpen() ||  // 报错窗口打开期间不休眠
@@ -4477,29 +4404,25 @@ static int mainImpl(int argc, char** argv) {
                     // 照常新鲜); ImGui io.MousePos 仅 NewFrame 才消费事件队列,
                     // 静态跳帧期间停更=不能作唤醒信号。按键/滚轮/点击由各自
                     // handler 置 needsUpdate/isDragging 独立唤醒, 不进签名。
-                    mix((uint64_t)(int64_t)g_viewer.lastMouseX);
-                    mix((uint64_t)(int64_t)g_viewer.lastMouseY);
-                    const float geomF[4] = {g_viewer.offsetX, g_viewer.offsetY,
-                                            g_viewer.scale,
-                                            (float)g_viewer.rotation};
+                    mix((uint64_t)(int64_t)vacc::lastMouseX());
+                    mix((uint64_t)(int64_t)vacc::lastMouseY());
+                    const float geomF[4] = {vacc::offsetX(), vacc::offsetY(),
+                                            vacc::scale(),
+                                            (float)vacc::rotation()};
                     for (float f : geomF) {
                         uint32_t bits;
                         memcpy(&bits, &f, 4);
                         mix(bits);
                     }
-                    mix((uint64_t)(intptr_t)g_viewer.textureId);
-                    mix(std::hash<std::string>{}(g_viewer.currentSource));
-                    mix(g_viewer.infoBarVisible ? 1ull : 0ull);
-                    mix(g_viewer.currentTime > g_viewer.infoBarHideTime ? 1ull : 0ull);
-                    mix((!g_viewer.toastText.empty() &&
-                         (g_viewer.currentTime < g_viewer.toastHideTime ||
-                          g_viewer.toastHoverHold)) ? 1ull : 0ull);   // (#2868) 含挂起态: 挽留/清理唤醒
-                    mix((!g_viewer.hoverTipText.empty() &&
-                         (g_viewer.currentTime < g_viewer.hoverTipHideTime ||
-                          g_viewer.hoverTipHoverHold)) ? 1ull : 0ull);   // (#2876) hover 面板状态入签名(显示/挽留/清理唤醒)
-                    mix(g_viewer.toastText.size());
-                    mix(g_viewer.hoverTipText.size());   // (#2876) hover 文本变化驱动唤醒
-                    mix(g_viewer.imageHidden ? 1ull : 0ull);
+                    mix((uint64_t)(intptr_t)vacc::textureId());
+                    mix(std::hash<std::string>{}(vacc::currentSource()));
+                    mix(vacc::infoBarVisible() ? 1ull : 0ull);
+                    mix(vacc::now() > vacc::infoBarHideTime() ? 1ull : 0ull);
+                    mix(vacc::toastVisible() ? 1ull : 0ull);   // (#2868) 含挂起态: 挽留/清理唤醒
+                    mix(vacc::hoverTipVisible() ? 1ull : 0ull);   // (#2876) hover 面板状态入签名(显示/挽留/清理唤醒)
+                    mix(vacc::toastText().size());
+                    mix(vacc::hoverTipText().size());   // (#2876) hover 文本变化驱动唤醒
+                    mix(vacc::imageHidden() ? 1ull : 0ull);
                     mix(aq::effectsDisabled() ? 1ull : 0ull);
                     mix(uiActive ? 1ull : 0ull);
                     mix(imgCornerFadeAnimating() ? 1ull : 0ull);
@@ -4524,7 +4447,7 @@ static int mainImpl(int argc, char** argv) {
                 wctx.sceneSigStatic = sceneSigStatic;
                 wctx.widCompositionActive = dx11WidCompositionActive();
                 wctx.widCompDue = curTime < s_widCompNextDueT;
-                wctx.needsUpdate = g_viewer.needsUpdate;
+                wctx.needsUpdate = vacc::needsUpdate();
                 wctx.animating = animating;
                 wctx.editorGesture = editorGesture;
                 wctx.overlayActive = overlayActive;
@@ -4572,7 +4495,7 @@ static int mainImpl(int argc, char** argv) {
                     // timer 精确百 us 级 — 静止空转达 500+fps(风主令)。
                     // 序14/16: 定时器 + 唤醒事件双等待（notify() 先到即醒，有界兜底）。
                     wake::idleSleepUs(500);
-                    g_viewer.currentTime = platformGetTime();
+                    vacc::setNow(platformGetTime());
                     FramePerfTimings idlePerf = {};
                     idlePerf.frameMs = _idleFrameMs;
                     updateFramePerfStats(idlePerf);
@@ -4595,12 +4518,12 @@ static int mainImpl(int argc, char** argv) {
                     wake::idleSleepUs(500);   // 定时器到点或唤醒事件先到者醒
                     continue;
                 }
-                dirtyWasSet = g_viewer.needsUpdate;
+                dirtyWasSet = vacc::needsUpdate();
                 // (#2678) 编辑器光标移动=内容变化: 必须逐帧重绘+上屏, 否则反色光标
                 // 停在旧位置(vsync静态门控跳帧 = 风主"画笔光标不实时跟随鼠标")
                 // 序16: 内容放行 = kContentChanged 唤醒源聚合（脏/手势/曲线/媒体/采集）
                 frameContentChanged = wake::anyWake(wctx, wake::kContentChanged);
-                g_viewer.needsUpdate = false;
+                vacc::clearNeedsUpdate();
             }
 
             // 消费延迟删除（Del/菜单仅排队；此处再 stop/回收站/导航，避开按键回调撞 mpv）
@@ -4608,7 +4531,7 @@ static int mainImpl(int argc, char** argv) {
             // 消费延迟改名（F2对话框确认后排队；同样避开渲染回调撞 mpv）
             processPendingRename();
             // (#2573自锁根修) 同上: 退出前关设备再清GPU缓存(勾选时)
-            if (g_viewer.shouldExit) {
+            if (vacc::shouldExit()) {
                 selfinst::flushGpuCacheCleanOnExit();
                 fccForceExitNow(0, 200);
             }
@@ -4618,22 +4541,22 @@ static int mainImpl(int argc, char** argv) {
             if (desktopWallpaperConsumeExternalChange()) {
                 dbgPrint("[desktop] external wallpaper change → disable + exit\n");
                 desktopWallpaperDisable();
-                g_viewer.shouldExit = true;
+                vacc::requestExit();
             }
             // 桌面 Clone 模式：定期持久化缩放/位移（进程被杀后能恢复）
             if (desktopWallpaperIsActive() && g_config.desktopWallpaperMode == 2) {
                 static double s_lastViewSave = 0;
                 static float s_savedScale = -1, s_savedOX = 0, s_savedOY = 0;
                 if (curTime - s_lastViewSave > 1.0) {
-                    if (g_viewer.scale != s_savedScale || g_viewer.offsetX != s_savedOX ||
-                        g_viewer.offsetY != s_savedOY) {
-                        g_config.desktopWallpaperScale = g_viewer.scale;
-                        g_config.desktopWallpaperOffsetX = g_viewer.offsetX;
-                        g_config.desktopWallpaperOffsetY = g_viewer.offsetY;
+                    if (vacc::scale() != s_savedScale || vacc::offsetX() != s_savedOX ||
+                        vacc::offsetY() != s_savedOY) {
+                        g_config.desktopWallpaperScale = vacc::scale();
+                        g_config.desktopWallpaperOffsetX = vacc::offsetX();
+                        g_config.desktopWallpaperOffsetY = vacc::offsetY();
                         settingsSave();
-                        s_savedScale = g_viewer.scale;
-                        s_savedOX = g_viewer.offsetX;
-                        s_savedOY = g_viewer.offsetY;
+                        s_savedScale = vacc::scale();
+                        s_savedOX = vacc::offsetX();
+                        s_savedOY = vacc::offsetY();
                     }
                     s_lastViewSave = curTime;
                 }
@@ -4644,18 +4567,18 @@ static int mainImpl(int argc, char** argv) {
             // 在renderFrame之前执行，避免同步loadTextureSync阻塞渲染线程
             {
                 // deferredNavigateAbs 优先（来自remove_file_from_list等需要绝对索引的场景）
-                int absIdx = g_viewer.deferredNavigateAbs.exchange(-1, std::memory_order_relaxed);
+                int absIdx = vacc::navConsumeAbs();
                 int delta = 0;
                 int navigateTarget = -1;
                 if (absIdx >= 0) {
-                    int n = (int)g_viewer.images.size();
+                    int n = (int)vacc::images().size();
                     if (n > 0 && absIdx < n) navigateTarget = absIdx;
                 } else {
-                    delta = g_viewer.deferredNavigateDelta.exchange(0, std::memory_order_relaxed);
+                    delta = vacc::navConsumeDelta();
                     if (delta != 0) {
-                        int n = (int)g_viewer.images.size();
+                        int n = (int)vacc::images().size();
                         if (n > 0) {
-                            int newIdx = g_viewer.images.currentIndex() + delta;
+                            int newIdx = vacc::images().currentIndex() + delta;
                             while (newIdx < 0)
                                 newIdx += n;
                             while (newIdx >= n)
@@ -4719,7 +4642,7 @@ static int mainImpl(int argc, char** argv) {
             // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
             g_curStageStr = "physics";
             // 编辑器激活时: 暂停物理/粒子效果
-            if (editor::isEditorActive() || g_viewer.isVideo || g_viewer.isAnimatedGif) {
+            if (editor::isEditorActive() || vacc::isVideo() || vacc::isAnimatedGif()) {
                 s_lastFrameTime = curTime;
                 s_physicsAccumulator = 0;
                 tPhysics = 0;
@@ -4772,7 +4695,7 @@ static int mainImpl(int argc, char** argv) {
                     // 否则 checkSoftBodyRebuild 可能基于 currentImage 已切但 textureId 还是旧图,
                     // 对旧图 mesh 施加冲击 → "A 抖了2秒才显示B" bug.
                     // 冻结期间 hold frame 显示静止的 A, 等 B 纹理就绪后恢复物理.
-                    bool imageTransitioning = !g_viewer.pendingImagePath.empty();
+                    bool imageTransitioning = !vacc::pendingImage().path.empty();
                     int maxPhysicsSteps = imageTransitioning ? 0 : s_physStepsThisFrame;
                     while (s_physicsAccumulator >= physicsFixedDt && maxPhysicsSteps-- > 0) {
                         plugins().physicsPreUpdate(curTime, (float)physicsFixedDt);
@@ -4808,13 +4731,13 @@ static int mainImpl(int argc, char** argv) {
             bool displayOverridden = plugins().isDisplayOverridden();
 
             // (#2354) 拖动延迟测量链②本帧渲染开始
-            if (g_viewer.isDragging) g_dragRenderT = platformGetTime();
+            if (vacc::isDragging()) g_dragRenderT = platformGetTime();
 
             // 媒体（视频/GIF）：先更新到纹理, 再判定是否可上屏。音乐画面由
             // display override（封面）提供，不消费 mpv 帧 → 直接跳过视频渲染
-            bool skipVideoRender = displayOverridden || g_viewer.isMusic;
-            if (!skipVideoRender && g_viewer.mediaInitialized &&
-                (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic)) {
+            bool skipVideoRender = displayOverridden || vacc::isMusic();
+            if (!skipVideoRender && vacc::mediaInitialized() &&
+                (vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic())) {
                 double _tVideoStart = platformGetTime();
                 renderVideoFrame();
                 tVideo = platformGetTime() - _tVideoStart;
@@ -4822,16 +4745,16 @@ static int mainImpl(int argc, char** argv) {
             syncDisplayOverrideToViewer();
 
             const bool mediaNeedsFrame =
-                g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
+                vacc::isVideo() || vacc::isAnimatedGif() || vacc::isMusic();
             // (#2665 P1b) wid嵌入模式: 视频由插件窗自呈现(mpv wid), 宿主无
             // 纹理 textureId恒0 — 不得判未就绪(否则display-gate透明底=无效帧
             // →UPLW永不上屏新内容, 面板/菜单/信息栏不出现+交互卡死);
             // dimsLoaded(插件上报视频尺寸, renderVideoFrame wid分支置位)=就绪
             const bool mediaReady =
                 !mediaNeedsFrame ||
-                (g_viewer.dimsLoaded &&
-                 (g_viewer.textureId != 0 ||
-                  (g_viewer.isVideo && media::widEmbed())));
+                (vacc::dimsLoaded() &&
+                 (vacc::textureId() != 0 ||
+                  (vacc::isVideo() && media::widEmbed())));
             // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
             // (#2847) 退出编辑交接期同样直通: 上屏内容=编辑器场景FB(drawExitHandoverFB),
             // 不依赖看图纹理/布料就绪 — 否则交接覆盖被门禁跳过=透明帧上屏露桌面
@@ -4884,14 +4807,14 @@ static int mainImpl(int argc, char** argv) {
             // 就绪(缩放合成期/栏刚关/先行图期)放行渲染, 一帧当前状态无栏
             // 渲染上屏后平移接管(替代旧版陈旧源冻结=拖动变小+擦带残缺)。
             const bool dragFreeze =
-                g_viewer.isDragging && dx11IsWarpSoftwareAdapter() &&
+                vacc::isDragging() && dx11IsWarpSoftwareAdapter() &&
                 dx11UplwDragFreezeReady();
             // (#2665) wid合成期无CPU位图冻结帧(像素流GPU直呈) → 冻结门只认
             // 真实UPLW回读路径(dx11UplwPresentActive)。
             const bool uplwDragFreeze =
                 dx11UplwPresentActive() && (zoomFreeze || dragFreeze);
             // (#2351) 门控跳过帧: 脏标记归还(不得吞脏 — 下帧重试渲染)
-            if (dirtyWasSet && !doRender) g_viewer.needsUpdate = true;
+            if (dirtyWasSet && !doRender) vacc::markNeedsUpdate();
             if (doRender) gpuprof::frameBegin(g_dx11.context);
             // (#2550诊断V2) 帧门全量采样(无条件区) — 旧gateDiag在粒子块内,
             // 块被任一条件跳过时诊断哑(盲区): yun fx=0直启glb六条件静态推理
@@ -4903,11 +4826,11 @@ static int mainImpl(int argc, char** argv) {
             // 永不闭合 = 静止期持续高负载+交互迟钝。GetAsyncKeyState=物理权威
             // 源: 按住期恒 0x8000 不误伤; 仅物理已松且按下超 0.5s(点按竞态
             // 豁免)才复位 — UP 正常到达时本行先执行也无害(消息路径 no-op)。
-            if (g_viewer.isDragging &&
+            if (vacc::isDragging() &&
                 !inputcore::mouseDown(VK_LBUTTON) &&  // (#3049) 统一核心左键电平
-                platformGetTime() - g_viewer.mouseDownTime > 0.5) {
+                platformGetTime() - vacc::mouseDownTime() > 0.5) {
                 dbgPrint("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
-                g_viewer.isDragging = false;
+                vacc::setDragging(false);
             }
             {
                 static int s_gateDiag2 = 0;
@@ -4923,11 +4846,11 @@ static int mainImpl(int argc, char** argv) {
                         (int)isFullClothDisplayReady(),
                         (int)editor::isEditorActive(), (int)contentReady,
                         (int)aq::effectsDisabled(),
-                        (int)g_viewer.isDragging, (int)sceneSigStatic,
+                        (int)vacc::isDragging(), (int)sceneSigStatic,
                         (int)dx11ScreenStatic(),
-                        (int)g_viewer.fbxPlayer.isLoaded(),
-                        (int)g_viewer.pendingFbxLoad, (int)doRender,
-                        (int)uplwDragFreeze, (int)g_viewer.imageHidden,
+                        (int)vacc::fbxDriver().isLoaded(),
+                        (int)vacc::pendingFbx().load, (int)doRender,
+                        (int)uplwDragFreeze, (int)vacc::imageHidden(),
                         (int)s_particleInitDone, (int)s_partFinishStage,
                         particles::g_particleUI ? 1 : 0,
                         particles::g_particleUI
@@ -4987,12 +4910,12 @@ static int mainImpl(int argc, char** argv) {
             static int s_prevImgBox[4] = {0, 0, 0, 0};
             static bool s_prevImgBoxValid = false;
             constexpr unsigned kPfxRefresh = 4;
-            if (doRender && contentReady && !g_viewer.imageHidden &&
+            if (doRender && contentReady && !vacc::imageHidden() &&
                 !uplwDragFreeze) {
                 // 视图6元组按值快照 (rotation为int, 统一转float比较)
-                const float pfxVNow[6] = {g_viewer.offsetX, g_viewer.offsetY,
-                                          g_viewer.scale, (float)g_viewer.rotation,
-                                          g_viewer.baseW, g_viewer.baseH};
+                const float pfxVNow[6] = {vacc::offsetX(), vacc::offsetY(),
+                                          vacc::scale(), (float)vacc::rotation(),
+                                          vacc::baseW(), vacc::baseH()};
                 // (#2795) 帧内容动态源守卫: 视频/GIF/音乐 (纹理帧持续更新) 与
                 // 全图布料 deform (主图 VS 每帧读位移缓冲) 的画面变化不在视图
                 // 6元组/鼠标快照内 — 回放旧帧=画面跳回; 编辑器 dirty 矩形合成
@@ -5046,10 +4969,10 @@ static int mainImpl(int argc, char** argv) {
                 // = "疯狂闪烁原页面图片内容"(所有无布料活动图片均现, 与格式
                 // 无关)。手势期逐帧渲染 = 拖拽位置更新率恒等于渲染提交率
                 // (#2703设计原义); 松手静止后缓存自动重建, 静态省电语义不变。
-                const bool pfxGesture = g_viewer.isDragging ||
-                                        g_viewer.zoomAnimating ||
-                                        g_viewer.rotAnimating ||
-                                        g_viewer.offsetAnimating;
+                const bool pfxGesture = vacc::isDragging() ||
+                                        vacc::zoomAnimating() ||
+                                        vacc::rotAnimating() ||
+                                        vacc::offsetAnimating();
                 // (#2959风主令#15084) 动态特效在场守卫: 回放帧只跳 img3d(+天空链),
                 // 海洋/水波/摆动/挂饰/粒子等 pass 照常执行 — 其底图与场景快照取自
                 // 缓存冻结帧, 与相邻真实渲染帧不同源 → 特效输出逐帧交替上屏 = 频闪
@@ -5069,15 +4992,15 @@ static int mainImpl(int argc, char** argv) {
                      particles::g_particleSystemFS->lastRenderHadContent());
                 const bool pfxDynamicContent =
                     editor::isEditorActive() ||
-                    g_viewer.isVideo || g_viewer.isAnimatedGif ||
-                    g_viewer.isMusic || s_pfxClothEver || !pfxStaticScene ||
+                    vacc::isVideo() || vacc::isAnimatedGif() ||
+                    vacc::isMusic() || s_pfxClothEver || !pfxStaticScene ||
                     pfxGesture || pfxFxDynamic;
-                bool pfxViewSame = !pfxDynamicContent && g_viewer.dimsLoaded &&
+                bool pfxViewSame = !pfxDynamicContent && vacc::dimsLoaded() &&
                                    s_pfxValid &&
                                    s_pfxW == g_dx11.width && s_pfxH == g_dx11.height &&
                                    s_pfxImg == g_overlay.currentImage &&
-                                   s_pfxM[0] == g_viewer.lastMouseX &&
-                                   s_pfxM[1] == g_viewer.lastMouseY &&
+                                   s_pfxM[0] == vacc::lastMouseX() &&
+                                   s_pfxM[1] == vacc::lastMouseY() &&
                                    s_pfxAge < kPfxRefresh;
                 for (int i = 0; i < 6 && pfxViewSame; i++)
                     pfxViewSame = s_pfxV[i] == pfxVNow[i];
@@ -5086,14 +5009,14 @@ static int mainImpl(int argc, char** argv) {
                 // 图片屏幕 AABB (+32px 旋转包围): pfx 回放拷贝与重渲染帧
                 // scenesnap dirty 共用域 (特效 pass scissor/写域均在其内)
                 float psx = (float)g_dx11.width /
-                            (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+                            (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
                 float psy = (float)g_dx11.height /
-                            (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
-                float pcx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * psx;
-                float pcy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * psy;
-                float phw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * psx) * 0.5f + 32.0f;
-                float phh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * psy) * 0.5f + 32.0f;
-                float prad = g_viewer.rotation * 3.14159265f / 180.0f;
+                            (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+                float pcx = (vacc::screenW() * 0.5f + vacc::offsetX()) * psx;
+                float pcy = (vacc::screenH() * 0.5f + vacc::offsetY()) * psy;
+                float phw = (std::max)(1.0f, vacc::baseW() * vacc::scale() * psx) * 0.5f + 32.0f;
+                float phh = (std::max)(1.0f, vacc::baseH() * vacc::scale() * psy) * 0.5f + 32.0f;
+                float prad = vacc::rotation() * 3.14159265f / 180.0f;
                 float pcR = cosf(prad), psR = sinf(prad);
                 float pex[4] = {pcR * phw - psR * phh, pcR * phw + psR * phh,
                                 -pcR * phw - psR * phh, -pcR * phw + psR * phh};
@@ -5213,7 +5136,7 @@ static int mainImpl(int argc, char** argv) {
                     s_pfxCapturePending = !pfxDynamicContent && frameContentDrawn;
                     s_pfxValid &= !pfxDynamicContent;
                 }
-            } else if (g_viewer.imageHidden && !uplwDragFreeze) {
+            } else if (vacc::imageHidden() && !uplwDragFreeze) {
                 // 图片隐藏模式 — 图片/阴影不渲染，清成全透明
                 // （ImGui 信息栏等 UI 照常叠加；全屏粒子在独立 overlay 窗口不受影响）。
                 // 不走 hold 路径：hold 帧含旧图片会被铺回造成"隐藏失败"。
@@ -5274,7 +5197,7 @@ static int mainImpl(int argc, char** argv) {
                              "active=%d gpuActive=%d deformCD=%d awaitRb=%d tex=%d\n",
                              (int)mediaReady, (int)isFullClothDisplayReady(), (int)sb.active,
                              (int)sb.gpuActive, sb.deformCountdown, (int)sb.awaitingRebuild,
-                             (int)(g_viewer.textureId != 0));
+                             (int)(vacc::textureId() != 0));
                     s_holdGateLog++;
                 }
             }
@@ -5359,7 +5282,7 @@ static int mainImpl(int argc, char** argv) {
                         particles::g_particleUI->ensureWaterRippleParticle();  // 自动路由
                     else {
                         s_partWantWater.store(true);
-                        if (!particles::g_particleUI) g_viewer.requestParticleInit = true;
+                        if (!particles::g_particleUI) vacc::requestParticleInit(false);
                     }
                 }
                 // 同步地面/水面 mask → GL 雨帘
@@ -5473,7 +5396,7 @@ static int mainImpl(int argc, char** argv) {
             // #2589 时间驱动块调度在下个渲染帧自动累计补偿); 捕获时天空被
             // 门控关闭 (缓存=纯图像) 而当前门控开启 → 本帧照常渲染覆盖
             const bool skyGate = doRender && contentReady && !editor::isEditorActive() &&
-                                 !g_viewer.imageHidden && !(dbgSkip & 1) &&
+                                 !vacc::imageHidden() && !(dbgSkip & 1) &&
                                  !uplwDragFreeze && dx11sky::shouldRun();
             if (skyGate && !(pfxReplayThisFrame && s_pfxSkyOn)) {
                 g_curStageStr = "sky";
@@ -5503,14 +5426,14 @@ static int mainImpl(int argc, char** argv) {
                         g_dx11.context->CopyResource(s_pfxTex, g_dx11.sceneTex);
                         s_pfxValid = true;
                         s_pfxAge = 0;
-                        s_pfxV[0] = g_viewer.offsetX;
-                        s_pfxV[1] = g_viewer.offsetY;
-                        s_pfxV[2] = g_viewer.scale;
-                        s_pfxV[3] = (float)g_viewer.rotation;
-                        s_pfxV[4] = g_viewer.baseW;
-                        s_pfxV[5] = g_viewer.baseH;
-                        s_pfxM[0] = g_viewer.lastMouseX;
-                        s_pfxM[1] = g_viewer.lastMouseY;
+                        s_pfxV[0] = vacc::offsetX();
+                        s_pfxV[1] = vacc::offsetY();
+                        s_pfxV[2] = vacc::scale();
+                        s_pfxV[3] = (float)vacc::rotation();
+                        s_pfxV[4] = vacc::baseW();
+                        s_pfxV[5] = vacc::baseH();
+                        s_pfxM[0] = vacc::lastMouseX();
+                        s_pfxM[1] = vacc::lastMouseY();
                         s_pfxImg = g_overlay.currentImage;
                         s_pfxSkyOn = skyGate;   // 捕获帧非回放帧, 天空是否入缓存即skyGate
                     }
@@ -5537,7 +5460,7 @@ static int mainImpl(int argc, char** argv) {
             const bool rippleRun =
                 doRender && contentReady && particlesReadyOrDisabled && !rippleEditorActive &&
                 !(dbgSkip & 2) &&         // (#2354) FCC_DBG_SKIP bit1: 跳ripples
-                !g_viewer.imageHidden &&  // 隐藏图片时水波后处理不绘制(暂停)
+                !vacc::imageHidden() &&  // 隐藏图片时水波后处理不绘制(暂停)
                 !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
                 dx11ripples::shouldRun();
             // #10446: 水波不跑(无水面线框等)时持续排空声场冲击队列(丢弃),
@@ -5711,7 +5634,7 @@ static int mainImpl(int argc, char** argv) {
                     inside = (mx >= 0.0f && my >= 0.0f && mx < (float)g_dx11.width &&
                               my < (float)g_dx11.height);
                     if (particles::g_particleUI && particles::g_particleUI->isImageAreaScope())
-                        inside = inside && g_viewer.mouseOnImage;
+                        inside = inside && vacc::mouseOnImage();
                     if (inside && fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
                         inside =
                             fxcurvemask::containsScreenPixel(fxcurvemask::Slot::Ripple, mx, my);
@@ -6336,9 +6259,9 @@ static int mainImpl(int argc, char** argv) {
                         }
                     }
                     float aspect =
-                        g_viewer.isRotated90()
-                            ? (float)g_viewer.baseH / (std::max)((float)g_viewer.baseW, 1.0f)
-                            : (float)g_viewer.baseW / (std::max)((float)g_viewer.baseH, 1.0f);
+                        vacc::isRotated90()
+                            ? (float)vacc::baseH() / (std::max)((float)vacc::baseW(), 1.0f)
+                            : (float)vacc::baseW() / (std::max)((float)vacc::baseH(), 1.0f);
                     // 水域中心在地平线下足够深才启用 (否则全水上=现状折射关闭)
                     if (sinWm < -0.05f && g_dx11.height > 16) {
                         float cPx = 2.0f * (float)g_dx11.height;  // 粒子相机距离(显示域高×2)
@@ -6394,9 +6317,9 @@ static int mainImpl(int argc, char** argv) {
                 partOW = g_dx11.width;
                 partOH = g_dx11.height;
             }
-            if (contentReady && s_particleTex && !g_viewer.imageHidden &&
+            if (contentReady && s_particleTex && !vacc::imageHidden() &&
                 !uplwDragFreeze &&          // (#2354) 手势冻结: 粒子不上sceneTex
-                !g_viewer.isVideo && !g_viewer.isAnimatedGif &&
+                !vacc::isVideo() && !vacc::isAnimatedGif() &&
                 // (#2804) 空载帧门控: render()无内容(雨未画+零活粒子+无lua
                 // 管线)=RT全透明, 全屏blit纯浪费; 60Hz节流跳帧保帧语义一致
                 (!particles::g_particleSystem ||
@@ -6442,7 +6365,7 @@ static int mainImpl(int argc, char** argv) {
             // (在 ripples 之后: 仿真已推进, 高度场本帧最新; scene 含天空 pass 输出)
             // (#2354风主00:28令) 特效冻结仅限UPLW平台(回读墙下GPU必须整段跳过);
             // DComp平台拖动时特效照常渲染(帧率足够, 特效消失/冻结都是倒退)。
-            if (doRender && contentReady && !rippleEditorActive && !g_viewer.imageHidden &&
+            if (doRender && contentReady && !rippleEditorActive && !vacc::imageHidden() &&
                 !(dbgSkip & 16) &&  // (#2354) FCC_DBG_SKIP bit4
                 !uplwDragFreeze &&  // (#2354) 手势冻结: 特效整段跳过
                 dx11ocean::shouldRun()) {
@@ -6461,17 +6384,17 @@ static int mainImpl(int argc, char** argv) {
                     if (ID3D11ShaderResourceView* wmask =
                             fxcurvemask::srv(fxcurvemask::Slot::Ripple)) {
                         float scX2 = (float)g_dx11.width /
-                                     (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+                                     (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
                         float scY2 = (float)g_dx11.height /
-                                     (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
-                        float rotRad = g_viewer.rotation * 3.14159265f / 180.0f;
+                                     (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
+                        float rotRad = vacc::rotation() * 3.14159265f / 180.0f;
                         float mapRow8[8] = {
                             1.0f,
                             0.0f,
-                            (g_viewer.screenW * 0.5f + g_viewer.offsetX) * scX2,
-                            (g_viewer.screenH * 0.5f + g_viewer.offsetY) * scY2,
-                            (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * scX2),
-                            (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * scY2),
+                            (vacc::screenW() * 0.5f + vacc::offsetX()) * scX2,
+                            (vacc::screenH() * 0.5f + vacc::offsetY()) * scY2,
+                            (std::max)(1.0f, vacc::baseW() * vacc::scale() * scX2),
+                            (std::max)(1.0f, vacc::baseH() * vacc::scale() * scY2),
                             cosf(rotRad),
                             sinf(rotRad)};
                         dx11DrawTexturedRectMasked(s_particleTex, partOX, partOY, partOW, partOH,
@@ -6489,13 +6412,13 @@ static int mainImpl(int argc, char** argv) {
             //   s_partFinishStage>=4 为条件挂饰会被永久拦截。粒子未就绪时粒子层
             //   本就不绘制, 不存在覆盖问题.
             const bool ornRun = doRender && contentReady && !editor::isEditorActive() &&
-                                !g_viewer.imageHidden &&  // 隐藏图片时挂饰不绘制
+                                !vacc::imageHidden() &&  // 隐藏图片时挂饰不绘制
                                 dx11orn::shouldRun();
             // 摆动与粒子stage解耦 (同挂饰gate — 摆动是纯DX11
             //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
             //   无人调用 → s_partFinishStage 恒0 → 识别/摆动会被永久拦截)
             if (doRender && contentReady && !editor::isEditorActive() &&
-                !g_viewer.imageHidden &&  // 隐藏图片时摆动后处理不绘制(暂停)
+                !vacc::imageHidden() &&  // 隐藏图片时摆动后处理不绘制(暂停)
                 !(dbgSkip & 4) &&         // (#2354) FCC_DBG_SKIP bit2: 跳sway
                 !uplwDragFreeze &&        // (#2354) 手势冻结: 特效整段跳过
                 dx11sway::shouldRun()) {
@@ -6765,9 +6688,9 @@ static int mainImpl(int argc, char** argv) {
             // fx=0清场块每帧 killAll+销毁RT 会把刚出生的查看器粒子杀掉
             // (出生-清场乒乓, 模型永黑), 与粒子块门(#2550修复C)同款豁免
             if (aq::effectsDisabled() &&
-                !(g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad) &&
+                !(vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load) &&
                 s_particleInitDone && particles::g_particleSystem &&
-                s_particleTex && !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
+                s_particleTex && !vacc::isVideo() && !vacc::isAnimatedGif()) {
                 // 主线程=owner直跑 ([&]捕获main域static, 生存期=进程)
                 particles::g_particleSystem->killAllParticles();
                 if (particles::g_particleSystemFS)  // FS粒子一并清场
@@ -6803,7 +6726,7 @@ static int mainImpl(int argc, char** argv) {
             {
                 static bool s_videoPartClearQueued = false;
                 const bool videoMode =
-                    g_viewer.isVideo || g_viewer.isAnimatedGif;
+                    vacc::isVideo() || vacc::isAnimatedGif();
                 if (videoMode && !s_videoPartClearQueued) {
                     if (s_particleInitDone && particles::g_particleUI)
                         particles::g_particleUI->requestKillAll();
@@ -6899,8 +6822,8 @@ static int mainImpl(int argc, char** argv) {
                         ec.posX = 0.0f;
                         ec.posY = 0.0f;
                         ec.posZ = 0.0f;
-                        float sw = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
-                        float sh = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : g_dx11.height);
+                        float sw = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
+                        float sh = (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
                         ec.sizeX = sw * 0.30f;
                         ec.sizeY = sh * 0.30f;
                         ec.sizeZ = 40.0f;
@@ -6943,9 +6866,9 @@ static int mainImpl(int argc, char** argv) {
                     // 5=mode4上部圆盘锦鲤群+洄游群(UI mode4/物理mode3)+水波+全屏mask
                     // (透视上小下大复现: 群锚Lissajous纵向游走→尺寸连续缩放, 观测跳变)
                     if (s_fsMode == 5) {
-                        float sw5 = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
+                        float sw5 = (float)(vacc::screenW() > 0 ? vacc::screenW() : g_dx11.width);
                         float sh5 =
-                            (float)(g_viewer.screenH > 0 ? g_viewer.screenH : g_dx11.height);
+                            (float)(vacc::screenH() > 0 ? vacc::screenH() : g_dx11.height);
                         addFishAt(7, 24, 4, 0.0f, sh5 * 0.18f, sw5 * 0.16f, sh5 * 0.12f);
                         addFishAt(9, 30, 4, 0.0f, 0.0f, sw5 * 0.30f, sh5 * 0.30f);
                     }
@@ -7044,11 +6967,11 @@ static int mainImpl(int argc, char** argv) {
             // 功能本体(非特效装饰): fx=无(用户显式设无特效档)时开3D模型仍须
             // 显示模型。查看器粒子与发射器粒子共用主pass管线, 查看器在场恒放行。
             const bool fbxViewerActive =
-                g_viewer.fbxPlayer.isLoaded() || g_viewer.pendingFbxLoad;
+                vacc::fbxDriver().isLoaded() || vacc::pendingFbx().load;
             if (contentReady && s_particleInitDone && particlesReadyFlag() &&
                 particles::g_particleUI && particleGate &&
                 (!aq::effectsDisabled() || fbxViewerActive) &&
-                !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
+                !vacc::isVideo() && !vacc::isAnimatedGif()) {
                 int particleW = g_dx11.width;
                 int particleH = g_dx11.height;
                 if (particleW < 1) particleW = 1;
@@ -7060,13 +6983,13 @@ static int mainImpl(int argc, char** argv) {
                 s_overlayW = particleW;
                 s_overlayH = particleH;
                 bool imgAreaRT = false;  // ImageArea: 帧末按最终FBO推imgContentRect
-                if (particles::g_particleUI->isImageAreaScope() && g_viewer.dimsLoaded) {
+                if (particles::g_particleUI->isImageAreaScope() && vacc::dimsLoaded()) {
                     float l, t, r, b;
                     particles::g_particleUI->getScopeRect(l, t, r, b);
                     float vsx =
-                        (float)g_dx11.width / (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+                        (float)g_dx11.width / (float)(vacc::screenW() > 0 ? vacc::screenW() : 1);
                     float vsy =
-                        (float)g_dx11.height / (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+                        (float)g_dx11.height / (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
                     // 用同一套取整: overlay 与 RT 像素一一对应
                     int ix = (int)floorf(l * vsx + 1e-4f);
                     int iy = (int)floorf(t * vsy + 1e-4f);
@@ -7221,12 +7144,12 @@ static int mainImpl(int argc, char** argv) {
                 // 缩放/图片大小无关)。主系统世界=屏幕px直传; FS系统世界=窗口px×vsy。
                 if (particles::g_particleSystem || particles::g_particleSystemFS) {
                     const float vsyW = (float)g_dx11.height /
-                                       (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+                                       (float)(vacc::screenH() > 0 ? vacc::screenH() : 1);
                     // 图片AABB高(屏幕px, env.cpp viewer.imgRect同源公式无clamp)
-                    const float rRadW = g_viewer.rotation * 3.14159265f / 180.0f;
-                    const float imgHScr = g_viewer.dimsLoaded
-                        ? g_viewer.scale * (g_viewer.baseW * fabsf(sinf(rRadW)) +
-                                            g_viewer.baseH * fabsf(cosf(rRadW)))
+                    const float rRadW = vacc::rotation() * 3.14159265f / 180.0f;
+                    const float imgHScr = vacc::dimsLoaded()
+                        ? vacc::scale() * (vacc::baseW() * fabsf(sinf(rRadW)) +
+                                           vacc::baseH() * fabsf(cosf(rRadW)))
                         : 0.0f;
                     if (particles::g_particleSystem)
                         particles::g_particleSystem->setWorldImgH(imgHScr);
@@ -7307,8 +7230,8 @@ static int mainImpl(int argc, char** argv) {
                     {
                         particles::ParticleUI::SceneSnap snap;
                         snap.valid = true;
-                        snap.source = g_viewer.currentSource;
-                        snap.dimsLoaded = g_viewer.dimsLoaded;
+                        snap.source = vacc::currentSource();
+                        snap.dimsLoaded = vacc::dimsLoaded();
                         if (plugins().isDisplayOverridden()) {
                             snap.ovActive = true;
                             snap.ovVer = plugins().displayOverrideVersion();
@@ -7443,11 +7366,11 @@ static int mainImpl(int argc, char** argv) {
             // 之前镜像主RT: 水面/特效区域随内容一起镜像, 整链一致。镜像轴=图像
             // 显示中心(同旋转绕中心语义, 命中测试等中心对称逻辑不受影响);
             // 编辑器模式不翻转(同旋转)。FS粒子层在 dx11FsOverlayPresent 内同轴镜像。
-            if (contentReady && !g_viewer.imageHidden && g_viewer.flipH &&
+            if (contentReady && !vacc::imageHidden() && vacc::flipH() &&
                 !editor::isEditorActive() && !uplwDragFreeze) {
                 float sxScale =
-                    (g_viewer.screenW > 0.0f) ? (float)g_dx11.width / g_viewer.screenW : 1.0f;
-                float cxPx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sxScale;
+                    (vacc::screenW() > 0.0f) ? (float)g_dx11.width / vacc::screenW() : 1.0f;
+                float cxPx = (vacc::screenW() * 0.5f + vacc::offsetX()) * sxScale;
                 if (doRender) dx11FlipFrameH(cxPx / (float)g_dx11.width);
             }
 
@@ -7455,7 +7378,7 @@ static int mainImpl(int argc, char** argv) {
             // 编辑器模式: 不需要hold frame (无切图/rebuild), 跳过CopyResource避免GPU管线同步
             g_curStageStr = "holdCapture";
 
-            if (doRender && contentReady && !editor::isEditorActive() && !g_viewer.imageHidden &&
+            if (doRender && contentReady && !editor::isEditorActive() && !vacc::imageHidden() &&
                 !uplwDragFreeze && frameContentDrawn)  // 隐藏帧(全透明)不入hold; (#2847)空帧不入hold(否则透明被铺回=露桌面)
             {
                 gpuDbgRegister(kGpuDbgHoldCap, "holdCap");
@@ -7574,7 +7497,7 @@ static int mainImpl(int argc, char** argv) {
             // (#2665无缝切换) 视频期恒调(插件内部自门控: wid激活期/退役wid期
             // 才动窗) — 装载期也同步=vid窗提前SHOW就位(DWM重定向早建立,
             // 交接帧透出零黑帧); 旧门"合成激活才调"漏装载期=首次SHOW闪黑帧
-            if (g_viewer.isVideo) media::widSyncWindow();
+            if (vacc::isVideo()) media::widSyncWindow();
             // (#2345) 视觉出图时刻一次性打点: 本帧画了图片纹理且真正Present
             // (#2560) UPLW 机加严: 须含图帧已真实 UPLW 上屏(dx11UplwContent
             // Shown) — present 被调用≠像素已物理覆盖先行图(拖动冻结分支/
@@ -7588,7 +7511,7 @@ static int mainImpl(int argc, char** argv) {
             // 先行图 → 露桌面 N 帧(闪烁)。含图/hold/语义帧才打点, 确保切
             // root 时含图帧已稳定占前台。
             static bool s_firstContentMarked = false;
-            if (doRender && !s_firstContentMarked && g_viewer.textureId &&
+            if (doRender && !s_firstContentMarked && vacc::textureId() &&
                 s_gateContentValid &&
                 (!dx11UplwPresentActive() || dx11UplwContentShown())) {
                 s_firstContentMarked = true;
@@ -7637,12 +7560,12 @@ static int mainImpl(int argc, char** argv) {
                             g_contextMenuX = op.menuX;
                             g_contextMenuY = op.menuY;
                             g_contextMenuAtFixedPos = true;   // 菜单弹在右键点击位置
-                            g_viewer.needsUpdate = true;
+                            vacc::markNeedsUpdate();
                             dbgPrint("[warpboot] 延迟右键菜单执行 @(%.0f,%.0f)\n",
                                      op.menuX, op.menuY);
                         } else if (op.kind == warpboot::PendingOp::Action) {
                             queueUIAction(op.action);
-                            g_viewer.needsUpdate = true;
+                            vacc::markNeedsUpdate();
                             dbgPrint("[warpboot] 延迟键位动作执行: %s\n",
                                      op.action.c_str());
                         }
@@ -7709,7 +7632,7 @@ static int mainImpl(int argc, char** argv) {
                 // mpv fence超时)全部与mpv视频相关, 音乐封面=静态图+布料/粒子不经mpv,
                 // 恒锁刷新率会覆盖fpsMode属误伤。
                 const bool mediaMode =
-                    !desktopWallpaperIsActive() && (g_viewer.isVideo || g_viewer.isAnimatedGif);
+                    !desktopWallpaperIsActive() && (vacc::isVideo() || vacc::isAnimatedGif());
                 double vsyncFrameTime = 0.0;
                 if (g_config.vsync || mediaMode) {
                     static double s_vsyncFrameTime = 0.0;
@@ -7754,27 +7677,27 @@ static int mainImpl(int argc, char** argv) {
                     double contentFps = 0.0;
                     // 暂停期不封顶：无新内容帧到达，UI/交互按刷新率重绘(前台最高优先级)
                     if (mediaMode && !mediaPlaybackPaused()) {
-                        if (g_viewer.isVideo) {
+                        if (vacc::isVideo()) {
                             double ef = media::contentFps();
                             if (ef > 5.0 && ef < 240.0) contentFps = ef;
                         } else {
                             int n = 0;
                             double dur = 0.0;
-                            if (g_viewer.gifPlayer.isLoaded()) {
-                                n = g_viewer.gifPlayer.totalFrames();
-                                dur = g_viewer.gifPlayer.duration();
-                            } else if (g_viewer.webpPlayer.isLoaded()) {
-                                n = g_viewer.webpPlayer.totalFrames();
-                                dur = g_viewer.webpPlayer.duration();
-                            } else if (g_viewer.cursorPlayer.isLoaded()) {
-                                n = g_viewer.cursorPlayer.totalFrames();
-                                dur = g_viewer.cursorPlayer.duration();
-                            } else if (g_viewer.fcpPlayer.isLoaded()) {
-                                n = g_viewer.fcpPlayer.getFrameCount();
-                                dur = g_viewer.fcpPlayer.duration();
-                            } else if (g_viewer.webmPlayer.isLoaded()) {
-                                n = g_viewer.webmPlayer.totalFrames();
-                                dur = g_viewer.webmPlayer.duration();
+                            if (vacc::gif().isLoaded()) {
+                                n = vacc::gif().totalFrames();
+                                dur = vacc::gif().duration();
+                            } else if (vacc::webp().isLoaded()) {
+                                n = vacc::webp().totalFrames();
+                                dur = vacc::webp().duration();
+                            } else if (vacc::cursorAnim().isLoaded()) {
+                                n = vacc::cursorAnim().totalFrames();
+                                dur = vacc::cursorAnim().duration();
+                            } else if (vacc::fcp().isLoaded()) {
+                                n = vacc::fcp().getFrameCount();
+                                dur = vacc::fcp().duration();
+                            } else if (vacc::webm().isLoaded()) {
+                                n = vacc::webm().totalFrames();
+                                dur = vacc::webm().duration();
                             }
                             if (n > 1 && dur > 0.0) {
                                 double f = (double)n / dur;
@@ -7802,8 +7725,8 @@ static int mainImpl(int argc, char** argv) {
                     // ②切图 pending 在飞期不被自定义上限钳制(至多 vsync 周期)，
                     // 像素一到位即时上屏 = 用户指向的最新内容即时可见。
                     const bool gesturePacingFree =
-                        g_viewer.isDragging || g_viewer.zoomAnimating ||
-                        g_viewer.rotAnimating || g_overlay.isDraggingPoint ||
+                        vacc::isDragging() || vacc::zoomAnimating() ||
+                        vacc::rotAnimating() || g_overlay.isDraggingPoint ||
                         g_overlay.isDraggingCurve || g_overlay.skyLineDragging ||
                         (editor::isEditorActive() &&
                          (editor::editorCanvasInteracting() ||
@@ -7819,7 +7742,7 @@ static int mainImpl(int argc, char** argv) {
                         // GPU 饱和(见 8935 注释), vsync 足够且省电。
                         targetFrameTime = vsyncFrameTime * 0.98;
                     }
-                    if (!mediaMode && !g_viewer.pendingImagePath.empty() &&
+                    if (!mediaMode && !vacc::pendingImage().path.empty() &&
                         vsyncFrameTime > 0.0 && targetFrameTime > vsyncFrameTime * 0.98)
                         targetFrameTime = vsyncFrameTime * 0.98;  // 切图期最多等一个刷新周期
                     // #9656→(#2727实测根修) 非渲染迭代改为**精确睡到下次渲染放行时刻**:
@@ -7850,7 +7773,7 @@ static int mainImpl(int argc, char** argv) {
                         // 按刷新率合并(迭代率≤~65/s，不超额烧CPU/GPU)。
                         double deadline = frameStart + targetFrameTime;
                         HANDLE mediaEvt = nullptr;
-                        if (g_viewer.isVideo && !mediaPlaybackPaused()) {
+                        if (vacc::isVideo() && !mediaPlaybackPaused()) {
                             mediaEvt = (HANDLE)media::frameEvent();
                             double mediaMerge = vsyncFrameTime > 0.0 ? vsyncFrameTime * 0.92
                                                                       : targetFrameTime * 0.92;
@@ -7891,10 +7814,10 @@ static int mainImpl(int argc, char** argv) {
             {  // stdout 显形(dbgPrint可能吞异常)
                 static int s_excN = 0;
                 if (s_excN++ < 20)
-                    cliPrint("[fcc] 主循环异常#%d: %s (阶段=%s)\n", s_excN, e.what(),
-                             g_curStageStr.c_str());
+            cliPrint("[fcc] 主循环异常#%d: %s (阶段=%s)\n", s_excN, e.what(),
+                     g_curStageStr.c_str());
             }
-            g_viewer.needsUpdate = true;
+            vacc::markNeedsUpdate();
         } catch (...) {
             dbgPrint("[fcc] 主循环未知异常 (阶段=%s)\n", g_curStageStr.c_str());
             {  // stdout 显形
@@ -7902,7 +7825,7 @@ static int mainImpl(int argc, char** argv) {
                 if (s_excU++ < 20)
                     cliPrint("[fcc] 主循环未知异常#%d (阶段=%s)\n", s_excU, g_curStageStr.c_str());
             }
-            g_viewer.needsUpdate = true;
+            vacc::markNeedsUpdate();
         }
     }
 
