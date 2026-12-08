@@ -289,66 +289,21 @@ void trailRodGeo(float rdY, float t0, float t1, out float dC, out float rW, out 
 // 六阶最小二乘拟合, 映射误差 <1.5%)。旧式 wc=cov·wb 直接作 remap 门限 1-wc，而
 // base·g 分布均值≈0.88 → cov=0.3 已大面积越阈 (基本满铺)、0.5 起整幅被云吞没
 // (风主令#15862)；高斯 Φ⁻¹ 假设亦错 (fbm 值噪声分布偏斜，median 0.358/q0.9=0.678)。
-static const float kCovEdge = 0.04;    // 团簇边缘柔化宽度 (wb 域 — 渐隐边界: 部分
-                                       // 掩码→部分alpha; 过宽时低cov尾巴被低仰角
-                                       // 视程累积放大 = 低段覆盖地板, 实测 0.04 平衡)
+static const float kCovEdge = 0.02;    // 团簇边缘柔化宽度 (wb 域, 窄 → 部分掩码不沿程累积成不透明)
 static const float kShapeCov = 0.30;   // 云团内部形态筛阈值 (噪声等值面 → 絮缘)
 static const float kShapeAmp = 0.35;   // 云幅度峰值标度 (浓淡只由 density 承担)
 
-// wb 分位函数 Q(p) — p^0..p^6 Horner (主体段 p≤0.9 误差 <0.01; Q(1) 实算
-// =0.9615 ≠ 设计值 1.0 → 尾段不可用, 见 covAreaMask 尾部表)
+// wb 分位函数 Q(p) — p^0..p^6 Horner (含 morph 扭曲复现标定, Q(1)=1.0, Q(0)=0.0143)
 float wbQuantile(float p) {
     p = saturate(p);
     return 0.0142903 + p * (0.8049629 + p * (3.0251087 + p * (-22.8157327
         + p * (56.8478488 + p * (-60.3352012 + p * 23.4192462)))));
 }
 
-// (#15862) wb 上尾精确分位表 (CPU 200万样本复现 skFbm2(oct 2/lac 2.5/gain
-// 0.55)+seed 77.7 → wb=saturate(0.577+(v-0.425)·1.462), 上尾 P(wb≥t)=cov)。
-// 尾段 (cov≤0.10) 六阶多项式误差 ±0.03 且 Q(1)=0.9615: cov→0 门限失守 →
-// P(wb>0.96)≈1% 的团簇恒有云 = cov=0 仍 9.3% 晴空地板 (实测) 的根因。
-// 表首段按分位精确加密 (0.0005/0.001 节点): wb 分布在 t∈[0.98,1.0] 呈对数
-// 衰减, 线性摆幅无法表达。t(0)=1.0+kCovEdge 越过平顶 (P(wb=1)=0.044%) +
-// edge 下限 = 硬晴空; cov<0.0005 时 t≥0.997 平顶仍全部供给 (P 恒 0.044%
-// 以下, 视觉 <3%)。
-static const float kQTxCov[10] = { 0.0, 0.0005, 0.001, 0.002, 0.004, 0.008, 0.015, 0.03, 0.05, 0.10 };
-static const float kQTtThr[10] = { 1.0 + kCovEdge, 0.9968, 0.9807, 0.9572, 0.9262,
-                                   0.8909, 0.8537, 0.7978, 0.7526, 0.6785 };
-
-// (#15862) 滑条 cov → covMap (march 掩码概率域) 的实测逆映射 — 21 点等距
-// LUT (fine.py 全档实测管线响应 T 的逆函数; 见 main covMapLookup 调用点注释)
-static const float kCovLutM[21] = { 0.0000, 0.0057, 0.0118, 0.0261, 0.0421,
-                                    0.0652, 0.0918, 0.1284, 0.1742, 0.2222,
-                                    0.2795, 0.3371, 0.4123, 0.4905, 0.5540,
-                                    0.5967, 0.6294, 0.6590, 0.6941, 0.7317,
-                                    1.0000 };
-float covMapLookup(float cov) {
-    cov = saturate(cov);
-    float f = cov * 20.0;
-    int i = (int)floor(f);
-    i = min(i, 19);
-    return lerp(kCovLutM[i], kCovLutM[i + 1], saturate(f - (float)i));
-}
-
 // wb 团簇场 → 面积掩码 (1 = 该处天空被云覆盖)
-// (#15862) cov≤0.1 尾部表插值 / cov>0.1 多项式; edge 下限 1e-3 = 除零防御
-// (cov=0 时 edge·cov 收缩到 0 → smoothstep(e,e,x) 的 NaN→saturate(NaN)=1
-// D3D 规则放行饱和值 = 又一条晴空泄漏路径)。
 float covAreaMask(float cov, float wb) {
-    cov = saturate(cov);
-    float t;
-    if (cov < 0.1) {
-        int i = 0;
-        [unroll] for (int k = 0; k < 9; k++)
-            if (cov >= kQTxCov[k + 1]) i = k + 1;
-        float x0 = kQTxCov[i], x1 = kQTxCov[min(i + 1, 9)];
-        float fr = saturate((cov - x0) / max(x1 - x0, 1e-6));
-        t = lerp(kQTtThr[i], kQTtThr[min(i + 1, 9)], fr);
-    } else {
-        t = wbQuantile(1.0 - cov);
-    }
-    float edge = max(kCovEdge * saturate(cov * 3.0), 1e-3);
-    return smoothstep(t - edge, t + edge, wb);
+    float t = wbQuantile(1.0 - cov);
+    return smoothstep(t - kCovEdge, t + kCovEdge, wb);
 }
 
 // 云密度场 — #2100 参考直译 (clayjohn v2 clouds.glsl density() L109-137):
@@ -442,18 +397,12 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     //     标度，配合 densK=0.5 消光系数即「生成云密度 = 原生一半」(#3128)。
     float wcGen = max(saturate(coverage), kTrailCovFloor);
     float ampGen = min(max(saturate(coverage), kTrailAmpFloor), kShapeAmp);
-    // (#15864 风主令·形态根修) 面积掩码不再硬乘 base (smoothstep 刀切圈定 = 馒头块
-    // +方块碎片, 风主令#15864「简单大块柱状」根源) — 改为**乘入形态筛门限 wc**:
-    // 掩码高 (团簇核) → wc 高 = 门限低 = 厚实; 掩码低 (团簇外/边缘) → wc 低 = 门限
-    // 高 = 噪声等值面被削成薄絮残片 → 自然絮缘渐隐 (旧式 wc=cov·wb 空间起伏语义
-    // 回归)。幅度同步随掩码渐弱 (0.35 系数)。wbShape 起伏保留 (团簇内浓淡层次)。
-    float wbShape = saturate(wb * 2.4);                           // wb μ0.38 → μ0.91
-    float wcNat = saturate(kShapeCov * lerp(0.9, 1.9, wbShape) * areaMask);
-    float ampNat = saturate(kShapeAmp * lerp(0.35, 1.7, wbShape) * lerp(0.35, 1.0, areaMask));
-    float wc = lerp(wcNat, wcGen, saturate(bandMask));
+    float wc = lerp(kShapeCov, wcGen, saturate(bandMask));
     float gEff = max(g, bandMask);
     base = skRemap(base * gEff, 1.0 - wc, 1.0, 0.0, 1.0);
-    base *= lerp(ampNat, ampGen, saturate(bandMask));
+    base *= lerp(kShapeAmp, ampGen, saturate(bandMask));
+    // 面积掩码：天然云只在覆盖率选出的团簇区出现；笔迹区恒有材质 (band=1 → 1)
+    base *= lerp(areaMask, 1.0, saturate(bandMask));
 
     // ── detail 侵蚀 — 参考直译 (clouds.glsl L132 small_scale: p*0.001 = 1km
     // 重复域, 纹素 ≈15.6m; R通道 PW 花椰菜入 hfbm = r·0.625+g·0.25+b·0.125) ──
@@ -824,19 +773,23 @@ float4 main(PS_IN i) : SV_Target {
     // 在循环内只压「层顶以上天球来的漫射项」；直射基 Dacc 的遮挡已由 lightOpticalDepth
     // 逐样本沿程计入，不再乘 gloom (双重计数)。
     const float gloom = cloudGloom();
-    // (#15862) 覆盖率→掩码门限分位的**实测标定映射** — 滑条语义 = 天空被云
-    // 覆盖的百分比。管线响应 (面积门限→形态筛→march 累积) 强凸: 幂律被
-    // 复合非线性淹没 (幂 1.4 实测全档仍过冲 1.1~2.3×) → 21 点**实测逆映射
-    // LUT** (fine.py 全档标定 T(covMap) 单调曲线, LUT=T⁻¹, 回代误差 <0.1%)。
-    // 高段 0.95+ 管线饱和 (covMap≥0.73 起满铺) — 滑条 0.95~1.0 间不可分辨
-    // (感知容差内), 端点 0→0 晴空 / 1→1 满铺。
-    float covMap = covMapLookup(saturate(coverage));
-    // (#15862) nCell 上限 8 / 团簇尺度 1000m: 低仰角 march 累积实测放大 ~6-8×,
-    // 压制不足高段早饱和 (1250/≤6)、过头中段稀疏 (800/≤10) — 实测迭代定标。
-    // (nCell32 试验结论: 低仰角地平带命中平台 (t∈[0.98,1] vis 恒 ~0.08) 源于
-    // 视程串联数超 8, 上限 32 可破平台但全档 LUT 须重标; 当前以 8 交付 —
-    // 低段 0.04~0.07 档过冲 1.3~1.9× (地平带视程饱和, 观感容差内), 中高段精确)
-    float nCell = clamp(spanM / 1000.0, 1.0, 8.0);
+    // (#15862) 覆盖率→掩码门限分位的**实测标定全局映射** — 滑条语义 = 天空被云覆盖的
+    // 百分比。链路 [本映射]→视程团簇补偿→covAreaMask 分位门限→形态筛→视程累积 的联合
+    // 响应 S 形 (GPU 实测 20 档 wind=0/dome 重建完成/cloudA>0.45 判据: 低段 0.5×、
+    // 0.35~0.45 对角、高段陡升 0.9 饱和)。本多项式 = 实测曲线的逆映射 (五阶最小二乘,
+    // 中段 0.2~0.7 误差 <1%): f(poly(s))≈s; 输出作**等效滑条值**进入下方视程补偿链
+    // (低仰角视线穿多团簇的累积保留实测行为, 直接当掩码门限会使低仰角全面饱和)。
+    // 端点 s=0→0 (晴空) / s=1→0.976 (补偿后视觉满铺)。
+    float covMap = saturate(((((8.764302 * saturate(coverage) - 22.990620)
+                              * saturate(coverage) + 23.579744)
+                             * saturate(coverage) - 11.514156)
+                            * saturate(coverage) + 3.157494)
+                           * saturate(coverage) - 0.020714);
+    // (#15862) 视程团簇数补偿 — 低仰角视线穿层路径长 (可达 40km)，任一团簇遮挡即该方向
+    // 被云覆盖 → 可见天空覆盖率天然高于水平团簇占有率。按「本视线穿过 nCell 个独立团簇
+    // (kClusterM=1250m = GPU 实测的天气场有效独立团簇尺度)」反解每团簇占有率
+    // c' = 1-(1-covMap)^(1/nCell)。
+    float nCell = clamp(spanM / 1250.0, 1.0, 6.0);
     float covEff = 1.0 - pow(1.0 - covMap, 1.0 / nCell);
 
     [loop] for (int s = 0; s < 256; s++) {

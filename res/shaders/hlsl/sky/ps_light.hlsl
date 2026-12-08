@@ -118,8 +118,7 @@ float3 sceneLight(float3 disp) {
         return lerp(disp, saturate(disp * lightKG * shK), saturate(lightInfl));
     float nightF = 1.0 - dayF;
     float duskF = exp(-abs(sunDir.y) * 5.5);
-    // (#15864) 风暴门限 0.55→0.80 (面积语义: 过半天空有云≠风暴; 只作用于饱和度)
-    float stormF = smoothstep(0.80, 1.0, cloudCov);
+    float stormF = smoothstep(0.55, 1.0, cloudCov);
 
     // HDR 强度: 昼 1.0 → 夜 0.14 (月光抬升)
     float inten = lerp(1.0, 0.14 + 0.06 * moonI, nightF);

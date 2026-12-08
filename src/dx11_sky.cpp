@@ -4906,10 +4906,9 @@ void frame() {
             {
                 const float nightF = 1.0f - cb.dayF;
                 const float duskF = expf(-fabsf(cb.sunDir[1]) * 5.5f);
-                // (#15864) 风暴门限 0.55→0.80 (面积语义: 过半天空有云≠风暴)
-                const float stormV = cb.cloudCoverage < 0.80f ? 0.0f
+                const float stormV = cb.cloudCoverage < 0.55f ? 0.0f
                     : cb.cloudCoverage > 1.0f ? 1.0f
-                    : (cb.cloudCoverage - 0.80f) / 0.20f;
+                    : (cb.cloudCoverage - 0.55f) / 0.45f;
                 const float stormSm = stormV * stormV * (3.0f - 2.0f * stormV);
                 const float sat = (1.0f + (1.18f - 1.0f) * (duskF * 0.65f)) *
                                   (1.0f + (0.88f - 1.0f) * (stormSm * 0.7f));
