@@ -1126,8 +1126,9 @@ float3 moonGlow(float3 rd, float3 md, float2 iuv) {
 float sunCloudA(float3 rd) {
     // 与主合成完全同参数化 (板底几何 + advection 风偏移) = 遮挡与
     // 可见云逐点对齐; 双线性 (光柱低频, 无需 B-spline)
-    // (#3139) 板底 cloudBaseF 与 march 同源 (回查错位根修, 见主合成段)
-    float3 pBase = rd * (cloudBaseF / max(rd.y, 0.0002));
+    // (#3139) 回查锚=层体中面 cloudAltM (与主合成同锚, 体积误差对称; 旧板底
+    // 锚厚层误差放大 thick/alt 倍 = 回退抖动/重影根因, 见主合成段注释)
+    float3 pBase = rd * (cloudAltM / max(rd.y, 0.0002));
     float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
     float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
     // (#2873) dome 只存未雾化的遮挡度 u; 远距衰减与主合成同式 (Beer 视程消光)
@@ -1299,14 +1300,16 @@ float4 main(PS_IN i) : SV_Target {
         float domeGate = smoothstep(0.0, cloudGateY, rd.y);   // 云底低 → 门限放宽至贴地平线
         float2 dims;
         cloudTex.GetDimensions(dims.x, dims.y);
-        // (#3139) 回查几何与 march 烘焙域**完全同源** (板底 alt, t0=alt/rd.y):
-        // 旧用板中 cloudAltM(alt+0.35thick) — 与 march 域几何差 0.35thick/rd.y
-        // (掠射放大数 km), 轮换 age 跳变时归一化重投影错位跳变 ~百米级
-        // (大风速 wind·周期 偏移量下尤剧) = 云内容周期性跳变 = 回退抖动
-        // (风主 #15900; cloud_diag 坐标链实锤 O 跳 wind·1.2s)。板中基准的
-        // "上下板视差相消" 让位于回查/烘焙同几何 — 1° 级恒定视差差远优于
-        // 周期跳变。#2865 视差注释见 CBSky cloudAltM 填充处。
-        float3 pBase = rd * (cloudBaseF / max(rd.y, 0.0002));
+        // (#3139 体积锚根修) 回查/重投影锚平面 = 层体**中面** cloudAltM
+        // (alt+0.5thick, CPU 填充): 厚层体积的重投影误差 = wind·age·|h−锚|/锚
+        // — 锚=板底(旧 cloudBaseF)时层顶误差放大 thick/alt 倍 (厚层场景实测
+        // 5870/600≈9.8×, age 每轮换摆动 0.9s → 层顶内容周期性跳回 = 回退抖动
+        // + crossfade 两态错位重影 = 阶段淡入淡出; 实验实锤: 风置 0 后天空区
+        // 逐像素差分从 7-14 归零)。锚=中面: 误差对层体上下对称 (max=0.5thick/
+        // 中面, 本场景 0.83 vs 旧 9.8 = 11.8×↓), 且 crossfade 把残差在整周期
+        // 内插值平滑 — 无周期跳变。板底锚曾修的"入口面对齐"(#1302 旧注释) 只
+        // 对无穷薄层成立, 厚层入口 1° 级视差差远小于板底锚的层顶 km 级跳变。
+        float3 pBase = rd * (cloudAltM / max(rd.y, 0.0002));
         float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
         float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
         float2 uvw = cduv * dims - 0.5;
