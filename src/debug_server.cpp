@@ -19,12 +19,16 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <tlhelp32.h>   // (G-6 #3111) /perf/threads: 逐线程 CPU(GetThreadTimes)
+#include <psapi.h>      // (G-6 #3111) 线程起始地址所属模块名(GetModuleBaseNameW)
 #pragma comment(lib, "ws2_32.lib")
 #endif
 
+#include <algorithm>  // (G-6 #3111) perf端点: sort/percentile、max
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>    // strtol/atoll(query参数解析)
 #include <cstring>
 #include <fstream>    // ImageFileToPngBase64读图片文件
 #include <iterator>   // istreambuf_iterator
@@ -50,6 +54,8 @@
 #include "plugins/plugin_host.h"
 #include "viewer.h"
 #include "main_dispatch.h"  // (#2220) mainThreadSync: /input_hittest 主线程查询
+#include "gpu_profiler.h"   // (G-6 #3111) /perf/gpu pass级聚合
+#include "lock_stats.h"     // (G-6 #3111) /perf/locks 锁竞争度
 
 // model域渲染核心(实现在 model_rpc.cpp; /model_render与
 // rpc model.render 同一数据通路, 本端点直出PNG字节)
@@ -63,6 +69,12 @@ bool modelEncodePng(const uint8_t* rgbaPremul, int w, int h, bool withAlpha,
 // (#2220) /input_hittest 查询依赖 — extern "C" 不允许块作用域, 提到文件级
 extern HWND g_hwnd;                              // platform_win32.cpp
 extern "C" bool fccIsPointInteractive(int screenX, int screenY);  // main_dx11.cpp
+
+// (G-6 #3111) 帧节拍观测三元组 — dx11_context.cpp 实现, /perf/idle|/perf/wake
+// 用于判定"渲染循环静止=空闲态"与测量唤醒后首帧延迟
+extern double dx11GetPresentedFps();
+extern double dx11GetLoopFps();
+extern double dx11GetLastFrameAge();
 
 
 namespace {
@@ -271,6 +283,25 @@ nlohmann::json buildHelpJson() {
        "帮助: 全部HTTP端点+RPC域+说明 (pretty=1 → 2空格缩进排版, 浏览器"
        "阅读友好; #1911)");
     ep("GET", "/health", "存活检查: {status, version, app.*}");
+    ep("GET", "/perf/gpu",
+       "(G-6 #3111) gpuprof pass级聚合: {totalMs, frames, windowSec, ageSec, "
+       "idleNoRender, passes:[{label, ms(段GPU均值), hits(执行帧计数), "
+       "hitsPerSec]} — 空闲态 ageSec>1=窗口不滚动(无渲染)");
+    ep("GET", "/perf/locks[?reset=1&window_ms=]",
+       "(G-6 #3111) 锁竞争度: texture域全部锁计时快照{acquires, blocked(获取"
+       "时等待), waitUs, maxWaitUs, holdUs, maxHoldUs, tryFails}; reset=1 清零"
+       "后可配 window_ms 采一段窗口增量");
+    ep("GET", "/perf/threads[?sample_ms=1000]",
+       "(G-6 #3111) 逐线程CPU增量(GetThreadTimes): {windowMs, threadCount, "
+       "sumCpuUs, top:[{tid, cpuUs, cpuPctCore}]} — 空闲态轮询线程归因");
+    ep("GET|POST", "/perf/wake?source=sync|screenshot&n=20",
+       "(G-6 #3111) 唤醒延迟探针: sync=mainThreadSync空任务(主循环pump消费), "
+       "screenshot=抓取请求(休眠门唤醒项→首帧tick) → {latency:{min/p50/p95/"
+       "max/avgMs}, timeouts}");
+    ep("GET", "/perf/idle[?seconds=10]",
+       "(G-6 #3111) 空闲态合成基线一次取全: procCpu(全机%/单核%) + threads + "
+       "locks(窗口增量与竞争率) + gpu(pass计数) + frame(presented/loop/"
+       "lastFrameAge) + wake(sync/screenshot延迟分布)");
     ep("GET", "/actions",
        "全部可调用UI动作清单(内置keybind+插件, 含desc/category)");
     ep("POST", "/action/<name>",
@@ -445,6 +476,13 @@ nlohmann::json buildHelpJson() {
         "状态 / tail{n}=尾部行(环形缓冲) / read{from,n}=随机访问(文件行号) / "
         "search{q,limit,from_end}=搜索 / clear=清空",
         {"info", "tail", "read", "search", "clear"});
+    dom("perf",
+        "性能快照(#2247/perf-rpc + G-6 #3111): stats=fps双口径(presented/loop/"
+        "lastFrameAge)+CPU分段stages+proc(cpu%/内存/gpuUtil/vram)+softbody步进"
+        "+shaderGate+d3dCreates[13]+gpu(pass均值); help=字段清单。HTTP侧另有 "
+        "/perf/gpu(pass计数聚合) /perf/locks(锁竞争) /perf/threads(逐线程CPU) "
+        "/perf/wake(唤醒延迟) /perf/idle(空闲基线合成)",
+        {"stats", "help"});
     dom("debug",
         "debug-server运行控制(=F5热键同语义): status / stop / start{port?}"
         "(start自动开启日志文件)",
@@ -514,6 +552,326 @@ nlohmann::json buildHelpJson() {
         "fcc_cli.exe --host <ip:port> --lua \"<lua代码>\" — 远程单命令客户端"
         "(不开窗口, 打印结果即退出)";
     return h;
+}
+
+// ----------------------------------------------------------------------------
+// (G-6 #3111) 性能基线端点 — /perf/gpu(pass聚合) /perf/locks(锁竞争度)
+// /perf/threads(逐线程CPU) /perf/idle(空闲态合成基线) /perf/wake(唤醒延迟)
+// 全部只读现有设施(gpuprof mark / lock_stats / GetProcessTimes), 不动主循环热区。
+// ----------------------------------------------------------------------------
+double perfWallSec() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+unsigned perfCoreCount() {
+#ifdef _WIN32
+    SYSTEM_INFO si = {};
+    GetSystemInfo(&si);
+    return si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+#else
+    return 1;
+#endif
+}
+
+#ifdef _WIN32
+struct CpuTimes {
+    uint64_t kernelUs = 0;
+    uint64_t userUs = 0;
+};
+
+// FILETIME(100ns) → µs
+static uint64_t ftToUs(const FILETIME& ft) {
+    ULARGE_INTEGER v;
+    v.LowPart = ft.dwLowDateTime;
+    v.HighPart = ft.dwHighDateTime;
+    return v.QuadPart / 100ull;
+}
+
+bool readProcCpu(CpuTimes& t) {
+    FILETIME c{}, e{}, k{}, u{};
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return false;
+    t.kernelUs = ftToUs(k);
+    t.userUs = ftToUs(u);
+    return true;
+}
+
+bool readThreadCpu(HANDLE h, CpuTimes& t) {
+    FILETIME c{}, e{}, k{}, u{};
+    if (!GetThreadTimes(h, &c, &e, &k, &u)) return false;
+    t.kernelUs = ftToUs(k);
+    t.userUs = ftToUs(u);
+    return true;
+}
+
+// 本进程逐线程 CPU 增量(windowMs 窗口) — 空闲态"谁在烧 CPU"归因
+// (Sleep 轮询线程=§5-3 事件化的靶子, 此表即准入基线)
+nlohmann::json sampleThreadCpu(int windowMs) {
+    struct Entry {
+        DWORD id;
+        CpuTimes t0;
+        uintptr_t start = 0;
+        uint64_t exeOff = 0;      // fcc.exe 内偏移(可符号化); 非 exe 线程=0
+        char module[80] = {};     // 起始地址所属模块名(驱动/运行库线程归因)
+    };
+    // 线程起始地址(NtQueryInformationThread, 无公开头声明) — 配合 fcc.map
+    // 离线符号化, 把 CPU 归因落到具体函数(轮询循环/worker)
+    // ⚠ 原型必须 5 参: (HANDLE, CLASS, PVOID, ULONG len, PULONG returnLength)
+    //   漏掉第 5 参=内核向垃圾指针写返回长度 → 堆损坏 0xC0000374(#3111实测)
+    typedef long(__stdcall* NtQueryInfoThread)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    NtQueryInfoThread ntq = (NtQueryInfoThread)GetProcAddress(
+        GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+    const uintptr_t modBase = (uintptr_t)GetModuleHandle(nullptr);
+    std::vector<Entry> entries;
+    const DWORD pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te = {};
+        te.dwSize = sizeof(te);
+        if (Thread32First(snap, &te)) {
+            do {
+                if (te.th32OwnerProcessID != pid) continue;      // 只统计本进程
+                if (te.th32ThreadID == GetCurrentThreadId()) continue;  // 跳过本HTTP连接线程
+                HANDLE h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
+                                      FALSE, te.th32ThreadID);
+                if (!h) continue;
+                Entry e{te.th32ThreadID, {}, {}, {}, {}};
+                if (readThreadCpu(h, e.t0)) {
+                    if (ntq) {
+                        uintptr_t sa = 0;
+                        ULONG retLen = 0;
+                        // ThreadQuerySetWin32StartAddress 需 THREAD_QUERY_INFORMATION(非 limited)
+                        if (ntq(h, 9 /*ThreadQuerySetWin32StartAddress*/, &sa, sizeof(sa), &retLen) == 0 &&
+                            sa != 0) {
+                            e.start = sa;
+                            // 归属模块: exe→可符号化偏移; 其它DLL→模块名(驱动线程归因)
+                            HMODULE hm = nullptr;
+                            if (GetModuleHandleExW(
+                                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                    (LPCWSTR)sa, &hm) &&
+                                hm) {
+                                if ((uintptr_t)hm == modBase) {
+                                    e.exeOff = (uint64_t)(sa - modBase);
+                                } else {
+                                    GetModuleBaseNameA(GetCurrentProcess(), hm,
+                                                       e.module,
+                                                       (DWORD)sizeof(e.module));
+                                }
+                            }
+                        }
+                    }
+                    entries.push_back(e);
+                }
+                CloseHandle(h);
+            } while (Thread32Next(snap, &te));
+        }
+        CloseHandle(snap);
+    }
+    const double w0 = perfWallSec();
+    std::this_thread::sleep_for(std::chrono::milliseconds(windowMs));
+    const double w1 = perfWallSec();
+
+    nlohmann::json threads = nlohmann::json::array();
+    uint64_t sumUs = 0;
+    for (const Entry& e : entries) {
+        HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, e.id);
+        if (!h) continue;
+        CpuTimes t1{};
+        const bool ok = readThreadCpu(h, t1);
+        CloseHandle(h);
+        if (!ok) continue;
+        const double us = double(t1.kernelUs + t1.userUs - e.t0.kernelUs - e.t0.userUs);
+        sumUs += (uint64_t)us;
+        const double wallUs = (w1 - w0) * 1e6;
+        threads.push_back({{"tid", e.id},
+                           {"role", e.id == fcc::mainThreadWinId() ? "main" : "worker"},
+                           {"cpuUs", us},
+                           {"cpuPctCore", wallUs > 0 ? us / wallUs * 100.0 : 0.0},
+                           // fcc.exe 内偏移(离线 fcc.map 符号化); 非exe线程带模块名
+                           {"module", e.exeOff ? "fcc.exe" : std::string(e.module)},
+                           {"exeOffset", e.exeOff},
+                           {"startAddr", (uint64_t)e.start}});
+    }
+    std::sort(threads.begin(), threads.end(),
+              [](const nlohmann::json& a, const nlohmann::json& b) {
+                  return a.value("cpuUs", 0.0) > b.value("cpuUs", 0.0);
+              });
+    nlohmann::json out;
+    out["windowMs"] = windowMs;
+    out["threadCount"] = threads.size();
+    out["sumCpuUs"] = sumUs;
+    out["moduleBase"] = (uint64_t)modBase;   // 诊断: 偏移换算基准
+    out["ntqOk"] = ntq != nullptr;           // 诊断: ntdll!NtQueryInformationThread 可用性
+    out["top"] = std::move(threads);
+    return out;
+}
+#endif
+
+// 锁竞争快照与差分(lock_stats) — 竞争度=blocked/acquires + 等待时长分布
+nlohmann::json takeLockSnapshotJson() {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const lockstats::Entry& e : lockstats::entries()) {
+        arr.push_back({{"name", e.name},
+                       {"acquires", e.c->acquires.load(std::memory_order_relaxed)},
+                       {"blocked", e.c->blocked.load(std::memory_order_relaxed)},
+                       {"waitUs", e.c->waitUs.load(std::memory_order_relaxed)},
+                       {"maxWaitUs", e.c->maxWaitUs.load(std::memory_order_relaxed)},
+                       {"holdUs", e.c->holdUs.load(std::memory_order_relaxed)},
+                       {"maxHoldUs", e.c->maxHoldUs.load(std::memory_order_relaxed)},
+                       {"tryFails", e.c->tryFails.load(std::memory_order_relaxed)}});
+    }
+    return arr;
+}
+
+nlohmann::json lockDelta(const nlohmann::json& a, const nlohmann::json& b,
+                         double seconds) {
+    nlohmann::json out = nlohmann::json::array();
+    for (size_t i = 0; i < a.size() && i < b.size(); i++) {
+        const auto da = a[i].value("acquires", uint64_t(0)) - b[i].value("acquires", uint64_t(0));
+        const auto db = a[i].value("blocked", uint64_t(0)) - b[i].value("blocked", uint64_t(0));
+        const auto dw = a[i].value("waitUs", uint64_t(0)) - b[i].value("waitUs", uint64_t(0));
+        out.push_back({{"name", b[i]["name"]},
+                       {"acquires", da},
+                       {"blocked", db},
+                       {"contendedPct", da > 0 ? double(db) / double(da) * 100.0 : 0.0},
+                       {"waitUs", dw},
+                       {"avgWaitUs", db > 0 ? double(dw) / double(db) : 0.0},
+                       {"maxWaitUs", a[i].value("maxWaitUs", uint64_t(0))},
+                       {"holdUs", a[i].value("holdUs", uint64_t(0)) - b[i].value("holdUs", uint64_t(0))},
+                       {"maxHoldUs", a[i].value("maxHoldUs", uint64_t(0))},
+                       {"tryFails", a[i].value("tryFails", uint64_t(0)) - b[i].value("tryFails", uint64_t(0))},
+                       {"acquiresPerSec", seconds > 0 ? double(da) / seconds : 0.0}});
+    }
+    return out;
+}
+
+nlohmann::json latencyStats(const std::vector<double>& v) {
+    nlohmann::json s;
+    if (v.empty()) {
+        s["n"] = 0;
+        return s;
+    }
+    std::vector<double> sorted = v;
+    std::sort(sorted.begin(), sorted.end());
+    double sum = 0.0;
+    for (double x : v) sum += x;
+    auto pct = [&](double p) {
+        size_t idx = size_t(p * (sorted.size() - 1) + 0.5);
+        return sorted[idx < sorted.size() ? idx : sorted.size() - 1];
+    };
+    s["n"] = v.size();
+    s["minMs"] = sorted.front();
+    s["p50Ms"] = pct(0.5);
+    s["p95Ms"] = pct(0.95);
+    s["maxMs"] = sorted.back();
+    s["avgMs"] = sum / double(v.size());
+    return s;
+}
+
+// 唤醒延迟探针: 空闲休眠期投递事件 → 测主循环下一次消费该事件的耗时
+//   source "sync":       mainThreadSync 空任务(队列投递=主循环 pump 消费)
+//   source "screenshot": debugServerCaptureFrame(抓取请求=休眠门唤醒项, 等首帧 tick)
+nlohmann::json runWakeProbes(const std::string& source, int n, int timeoutMs) {
+    std::vector<double> lat;
+    int timeouts = 0;
+    for (int i = 0; i < n; i++) {
+        const double t0 = perfWallSec();
+        bool ok = false;
+        if (source == "sync") {
+            int r = fcc::mainThreadSync<int>([] { return 1; }, 0, timeoutMs);
+            ok = r == 1;
+        } else if (source == "screenshot") {
+            std::vector<uint8_t> img;
+            int w = 0, h = 0;
+            ok = debugServerCaptureFrame(0, 0, 32, 32, false, &img, &w, &h);
+        } else {
+            return {{"error", "unknown source (sync|screenshot)"}};
+        }
+        const double ms = (perfWallSec() - t0) * 1000.0;
+        if (!ok) timeouts++;
+        else lat.push_back(ms);
+    }
+    nlohmann::json out;
+    out["source"] = source;
+    out["timeouts"] = timeouts;
+    out["latency"] = latencyStats(lat);
+    return out;
+}
+
+// 空闲态合成基线(G-6): CPU% + pass 计数 + 锁竞争 + 唤醒延迟 + 帧节拍
+// mask 位段(可组合, 便于分段采集/诊断): 1=cpu 2=threads 4=locks 8=gpu 16=frame 32=wake
+nlohmann::json buildIdleBaseline(int seconds, int mask) {
+    nlohmann::json out;
+    out["version"] = std::string(FCC_VERSION_STR);
+#ifdef _WIN32
+    out["pid"] = (uint64_t)GetCurrentProcessId();
+#endif
+    out["cores"] = perfCoreCount();
+    out["sampleSec"] = seconds;
+    out["mask"] = mask;
+
+#ifdef _WIN32
+    CpuTimes c0{}, c1{};
+    const bool cpuOk = (mask & 1) ? readProcCpu(c0) : false;
+#endif
+    const double w0 = perfWallSec();
+    const nlohmann::json locks0 = (mask & 4) ? takeLockSnapshotJson()
+                                             : nlohmann::json::array();
+
+    std::this_thread::sleep_for(std::chrono::seconds(seconds));
+
+    const double w1 = perfWallSec();
+#ifdef _WIN32
+    if (cpuOk && readProcCpu(c1)) {
+        const double deltaUs = double(c1.kernelUs + c1.userUs - c0.kernelUs - c0.userUs);
+        const double wallUs = (w1 - w0) * 1e6;
+        out["procCpu"] = {{"valid", true},
+                          {"cpuUs", deltaUs},
+                          // 全机口径(任务管理器: /cores) 与单核口径(100%=一个核满载)
+                          {"cpuPctWholeMachine",
+                           wallUs > 0 ? deltaUs / wallUs / double(perfCoreCount()) * 100.0 : 0.0},
+                          {"cpuPctOneCore", wallUs > 0 ? deltaUs / wallUs * 100.0 : 0.0}};
+    } else {
+        out["procCpu"] = {{"valid", false}};
+    }
+    if (mask & 2) out["threads"] = sampleThreadCpu(1000);
+#endif
+    if (mask & 4) {
+        const nlohmann::json locks1 = takeLockSnapshotJson();
+        out["locks"] = lockDelta(locks1, locks0, w1 - w0);
+    }
+
+    if (mask & 8) {
+        gpuprof::WindowSnapshot gw;
+        gpuprof::getWindowSnapshot(gw);
+        nlohmann::json passes = nlohmann::json::array();
+        for (const auto& p : gw.passes) {
+            passes.push_back({{"label", p.label},
+                              {"ms", p.avgMs},
+                              {"hits", p.hits},
+                              {"hitsPerSec", gw.windowSec > 0 ? double(p.hits) / gw.windowSec : 0.0}});
+        }
+        out["gpu"] = {{"totalMs", gw.totalMs},
+                      {"frames", gw.frames},
+                      {"windowSec", gw.windowSec},
+                      {"ageSec", gw.ageSec},
+                      {"idleNoRender", gw.ageSec > 1.0},
+                      {"passes", std::move(passes)}};
+    }
+
+    if (mask & 16) {
+        out["frame"] = {{"presentedFps", dx11GetPresentedFps()},
+                        {"loopFps", dx11GetLoopFps()},
+                        {"lastFrameAgeSec", dx11GetLastFrameAge()}};
+    }
+
+    if (mask & 32) {
+        out["wake"] = {{"sync", runWakeProbes("sync", 20, 2000)},
+                       {"screenshot", runWakeProbes("screenshot", 8, 2500)}};
+    }
+    return out;
 }
 
 // ----------------------------------------------------------------------------
@@ -654,6 +1012,108 @@ void handleClientImpl(SOCKET client) {
         sendJson(client, 200, h);
         return;
     }
+    // ── (G-6 #3111) 性能度量端点 — 只读现有设施, 不动主循环热区 ──
+    // GET /perf/gpu → gpuprof pass 级聚合(均值ms + 执行帧计数 + 窗口新鲜度)
+    if (isGet && path == "/perf/gpu") {
+        try {
+            gpuprof::WindowSnapshot gw;
+            gpuprof::getWindowSnapshot(gw);
+            nlohmann::json passes = nlohmann::json::array();
+            for (const auto& p : gw.passes) {
+                passes.push_back({{"label", p.label},
+                                  {"ms", p.avgMs},
+                                  {"hits", p.hits},
+                                  {"hitsPerSec",
+                                   gw.windowSec > 0 ? double(p.hits) / gw.windowSec : 0.0}});
+            }
+            nlohmann::json out;
+            out["totalMs"] = gw.totalMs;
+            out["frames"] = gw.frames;
+            out["windowSec"] = gw.windowSec;
+            out["ageSec"] = gw.ageSec;
+            out["idleNoRender"] = gw.ageSec > 1.0;
+            out["passes"] = std::move(passes);
+            sendJson(client, 200, out);
+        } catch (const std::exception& e) {
+            sendJson(client, 500, {{"error", std::string("perf/gpu: ") + e.what()}});
+        } catch (...) {
+            sendJson(client, 500, {{"error", "perf/gpu失败"}});
+        }
+        return;
+    }
+    // GET /perf/locks[?reset=1] → 锁竞争度快照(lock_stats 计时); reset=1 清零后重采
+    if (isGet && path == "/perf/locks") {
+        try {
+            nlohmann::json out;
+            const bool doReset = queryParam("reset") == "1";
+            if (doReset) {
+                lockstats::resetAll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(
+                    (int)std::max(0L, strtol(queryParam("window_ms").c_str(), nullptr, 10))));
+            }
+            out["locks"] = takeLockSnapshotJson();
+            out["reset"] = doReset;
+            sendJson(client, 200, out);
+        } catch (const std::exception& e) {
+            sendJson(client, 500, {{"error", std::string("perf/locks: ") + e.what()}});
+        } catch (...) {
+            sendJson(client, 500, {{"error", "perf/locks失败"}});
+        }
+        return;
+    }
+    // GET /perf/threads?sample_ms=1000 → 逐线程 CPU 增量(空闲态"谁在烧CPU"归因)
+    if (isGet && path == "/perf/threads") {
+        try {
+            long ms = strtol(queryParam("sample_ms").c_str(), nullptr, 10);
+            if (ms <= 0) ms = 1000;
+            if (ms > 5000) ms = 5000;
+#ifdef _WIN32
+            sendJson(client, 200, sampleThreadCpu((int)ms));
+#else
+            sendJson(client, 200, {{"error", "threads 仅 Windows"}});
+#endif
+        } catch (const std::exception& e) {
+            sendJson(client, 500, {{"error", std::string("perf/threads: ") + e.what()}});
+        } catch (...) {
+            sendJson(client, 500, {{"error", "perf/threads失败"}});
+        }
+        return;
+    }
+    // GET /perf/wake?source=sync|screenshot&n=20 → 唤醒延迟探针(空闲休眠→首帧消费)
+    if ((isGet || isPost) && path == "/perf/wake") {
+        try {
+            std::string src = queryParam("source");
+            if (src.empty()) src = "sync";
+            long n = strtol(queryParam("n").c_str(), nullptr, 10);
+            if (n <= 0) n = 20;
+            if (n > 100) n = 100;
+            sendJson(client, 200, runWakeProbes(src, (int)n, 2500));
+        } catch (const std::exception& e) {
+            sendJson(client, 500, {{"error", std::string("perf/wake: ") + e.what()}});
+        } catch (...) {
+            sendJson(client, 500, {{"error", "perf/wake失败"}});
+        }
+        return;
+    }
+    // GET /perf/idle[?seconds=10&mask=63] → 空闲态合成基线(G-6): CPU%/逐线程/锁竞争/
+    // gpuprof pass 计数/唤醒延迟/帧节拍, 一次请求全量取数(供 temp/ 基线报告);
+    // mask 位段可分段采集: 1=cpu 2=threads 4=locks 8=gpu 16=frame 32=wake
+    if (isGet && path == "/perf/idle") {
+        try {
+            long sec = strtol(queryParam("seconds").c_str(), nullptr, 10);
+            if (sec <= 0) sec = 10;
+            if (sec > 30) sec = 30;
+            long mask = strtol(queryParam("mask").c_str(), nullptr, 10);
+            if (mask <= 0 || mask > 63) mask = 63;
+            sendJson(client, 200, buildIdleBaseline((int)sec, (int)mask));
+        } catch (const std::exception& e) {
+            sendJson(client, 500, {{"error", std::string("perf/idle: ") + e.what()}});
+        } catch (...) {
+            sendJson(client, 500, {{"error", "perf/idle失败"}});
+        }
+        return;
+    }
+
     // ── (#2220) 输入命中测试查询 — 纯查询零副作用(不动鼠标/不发事件) ──
     // GET /input_hittest?x=&y= → 屏幕坐标处的 OS 级窗口命中与交互区域判定。
     // 用途: 验证 ULW 层窗口逐像素 alpha 命中(快速渲染模式)与交互区域一致性;

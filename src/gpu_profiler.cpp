@@ -46,13 +46,17 @@ int s_nLabels = 0;                 // 最大占用 label 下标 (从 1 起)
 double s_winT = -1e9;
 int s_winN = 0;
 double s_sumMs[kMaxSlots] = {};
+int s_hits[kMaxSlots] = {};        // pass 打点成功帧数(G-6 计数口径)
 
 // (perf-rpc #2247) 最近完整窗口快照 — 窗口关闭时存储, RPC线程加锁读
 std::mutex s_snapMtx;
 std::vector<std::string> s_snapLabels;
 std::vector<double> s_snapAvgMs;   // 与labels对齐(段=相邻mark差,同日志行)
+std::vector<int> s_snapHits;       // 与labels对齐(pass 执行帧数)
 double s_snapTotalMs = -1.0;
 int s_snapWinN = 0;
+double s_snapWinSec = 0.0;         // 窗口时长(首回读→窗口关闭)
+double s_snapCloseT = -1e9;        // 最近一次窗口关闭时刻(新鲜度判定)
 
 int labelIndex(const char* label) {
     for (int i = 1; i <= s_nLabels; i++)
@@ -154,20 +158,27 @@ void readbackFrame(FrameQ& f) {
             std::lock_guard<std::mutex> lk(s_snapMtx);
             s_snapLabels.clear();
             s_snapAvgMs.clear();
+            s_snapHits.clear();
             for (int i = 1; i <= last; i++) {
                 double seg = (s_sumMs[i] - s_sumMs[i - 1]) / s_winN;
                 s_snapLabels.push_back(s_labels[i]);
                 s_snapAvgMs.push_back(seg < 0 ? 0.0 : seg);
+                s_snapHits.push_back(s_hits[i]);
                 snprintf(buf, sizeof(buf), "%.2f", seg < 0 ? 0.0 : seg);
                 out += " " + s_labels[i] + "=" + buf;
             }
             s_snapTotalMs = s_sumMs[last] / s_winN;
             s_snapWinN = s_winN;
+            s_snapWinSec = now - s_winT;
+            s_snapCloseT = now;
         }
         snprintf(buf, sizeof(buf), " (n=%d)", s_winN);
         out += buf;
         dbgPrint("%s\n", out.c_str());
-        for (int i = 0; i < kMaxSlots; i++) s_sumMs[i] = 0.0;
+        for (int i = 0; i < kMaxSlots; i++) {
+            s_sumMs[i] = 0.0;
+            s_hits[i] = 0;
+        }
         s_winN = 0;
         s_winT = now;
     }
@@ -200,8 +211,24 @@ void init(ID3D11Device* dev) {
 
 void shutdown() {
     for (int i = 0; i < kRingN; i++) releaseFrameQ(s_ring[i]);
-    for (int i = 0; i < kMaxSlots; i++) s_labels[i].clear();
+    for (int i = 0; i < kMaxSlots; i++) {
+        s_labels[i].clear();
+        s_sumMs[i] = 0.0;
+        s_hits[i] = 0;
+    }
     s_nLabels = 0;
+    s_winN = 0;
+    s_winT = -1e9;
+    {
+        std::lock_guard<std::mutex> lk(s_snapMtx);
+        s_snapLabels.clear();
+        s_snapAvgMs.clear();
+        s_snapHits.clear();
+        s_snapTotalMs = -1.0;
+        s_snapWinN = 0;
+        s_snapWinSec = 0.0;
+        s_snapCloseT = -1e9;
+    }
     if (s_ctx) { s_ctx->Release(); s_ctx = nullptr; }
     s_dev = nullptr;
 }
@@ -247,6 +274,7 @@ void mark(const char* label) {
     s_ctx->End(f.ts[li]);
     f.slotMask |= (1u << li);             // #3119: 记录本帧实际发出位
     f.n = li + 1;
+    s_hits[li]++;   // G-6: pass 在本采样帧实际执行(计数口径=采样帧)
 }
 
 void frameEnd() {
@@ -270,6 +298,22 @@ void getLastWindowSnapshot(std::vector<std::string>& labels,
     avgMs = s_snapAvgMs;
     totalMs = s_snapTotalMs;
     windowFrames = s_snapWinN;
+}
+
+void getWindowSnapshot(WindowSnapshot& out) {
+    out = WindowSnapshot{};
+    std::lock_guard<std::mutex> lk(s_snapMtx);
+    for (size_t i = 0; i < s_snapLabels.size(); i++) {
+        PassStat ps;
+        ps.label = s_snapLabels[i];
+        ps.avgMs = i < s_snapAvgMs.size() ? s_snapAvgMs[i] : 0.0;
+        ps.hits = i < s_snapHits.size() ? s_snapHits[i] : 0;
+        out.passes.push_back(std::move(ps));
+    }
+    out.totalMs = s_snapTotalMs;
+    out.frames = s_snapWinN;
+    out.windowSec = s_snapWinSec;
+    out.ageSec = s_snapCloseT < -1e8 ? 1e9 : wallNow() - s_snapCloseT;
 }
 
 } // namespace gpuprof
