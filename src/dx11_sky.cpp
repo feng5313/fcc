@@ -609,7 +609,9 @@ static constexpr float kCloudAdvectK = 0.6f;
 // 成立 — 极端风速 (实测 alt600m·W_eff600m/s → 天顶 57°/s, 地平 0.4°/s, 差动130×)
 // 下跨仰角差动剪切把云团拉斜变长且 slab 高度差重投影误差放大; 帽=7°/s 天顶角速
 // 使剪切/重投影残差回到不可辨量级。快照经 advectK 冻结帽值 → 轮换代数相消不变。
-static constexpr float kAdvectOmegaCap = 0.12f;   // rad/s (≈7°/s)
+static constexpr float kAdvectOmegaCap = 0.30f;   // rad/s (≈17°/s; 拉伸消失验收
+                                                  // 0.12 基础上提速 2.5×, 周期自
+                                                  // 适应收紧已把快照残差压回 15m)
 static float s_advectK = kCloudAdvectK;
 static void snapFreezeCloud(DomeSnap& s, const weather::Params& p) {
     const int em = (int)aq::effectiveMode();
@@ -4023,7 +4025,17 @@ void frame() {
                     cycleBase = s_envCycle;   // 显式 env 覆盖
                 } else {
                     double cycMax = 0.16 / (std::max)(p.cloudEvolve, 0.05f);
-                    cycleBase = (std::min)(cycMax, 0.9);
+                    // (#3139) 周期随平流误差自适应收紧: 快照对重投影体积误差 =
+                    // W·周期·(层厚比例) — 大风速下须缩短周期把每步平移压回
+                    // 不可辨量级 (15m 目标), 低风/静止场景保持 0.9s 节奏 (零
+                    // 额外烘焙成本)。e 决定的上限 (morph Δz 自归一) 与风驱下限
+                    // 取小; 揭示速率=Δz/周期 与周期无关, 收紧不改变演化语义。
+                    const float wEff = std::hypot(st.cloudWindX, st.cloudWindZ) * s_advectK;
+                    const double errCycle = 15.0 /
+                        (std::max)((double)wEff * (0.5f * p.cloudThickness /
+                                    (std::max)(p.cloudAltitude + 0.5f * p.cloudThickness, 1.0f)), 0.05);
+                    cycleBase = (std::min)((std::min)(cycMax, 0.9),
+                                           (std::max)(errCycle, 0.15));
                 }
                 // (#2804/#13987风主令: 云交互"1秒演化加速"根除) 交互激活不再
                 // 缩短快照周期 — 周期率的任何变化都改变 crossfade 揭示速率
@@ -4751,7 +4763,11 @@ void frame() {
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
     // 上下半板视差误差对称相消 (旧用板底 → 上板特征角误差~1°=近景回缩)。
     // (#2865) 取 show 自己的冻结参数 — 显示位移必须与该纹理烘焙时的基准面同源
-    cb.cloudAltM = s_showSnap.altitude + s_showSnap.thickness * 0.35f;
+    // (#3139) cloudAltM = 层体**精确中面** (alt+0.5thick): 回查/烘焙重投影的体积
+    // 误差 = wind·age·|h−锚|/锚 — 锚=板底时厚层(h=alt+thick)误差放大 thick/alt 倍
+    // (本场景 5870/600≈9.8×, 每轮换周期误差摆动 = 回退抖动+crossfade重影根因);
+    // 锚=中面使误差对层体上下对称 (max=0.5thick/中面), 数量级最小。
+    cb.cloudAltM = s_showSnap.altitude + s_showSnap.thickness * 0.5f;
     // 云合成仰角门限: 按云底高度/40km far 推导 — 云底=0 → 放宽到贴地平线
     // (风主令), 云底高时维持旧 0.02 (march 端 far 自裁, 观感不变)
     cb.cloudGateY = (std::max)(0.0015f, (std::min)(0.02f, p.cloudAltitude / 40000.0f));
