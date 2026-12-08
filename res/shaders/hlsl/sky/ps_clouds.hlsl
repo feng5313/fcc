@@ -188,14 +188,15 @@ void weatherCore(float2 wq, out float cloudType, out float wb) {
               * (1.0 - 0.75 * smoothstep(2200.0, 4000.0, cloudBase));
     cloudType = lerp(0.18 + 0.30 * wN, 0.62 + 0.38 * wN, dev);
     // 覆盖场 — #2845 饼干化根修: 参考 weather.bmp B 通道实测 μ0.577 σ0.174
-    // ∈[0.07,1] **平滑连续** (特征 ~2km)。旧式 saturate((v-0.30)*4) 把同一 fbm
-    // 二值化: 成片 wb=0 (全空) / wb=1 (均质) → 天气单元内 base·g 全域越过门限
-    // = 满幅均质雾块, 竖向轮廓只剩等高度 g 斜坡 → 平顶平底圆盘 (风主#2845 红圈)。
-    // 改为 σ对齐线性映射 (参考同分布)。
-    // (#15862) wb **只作空间团簇场**，不再被 coverage 抬平 (旧 cov²→wb=1 把滑条
-    // 混进形态场，与门限耦合导致覆盖率非线性饱和) — 「覆盖率 = 云层覆盖天空的
-    // 面积分数」改由消费端 cloudShape 按 wb 分位门限换算 (见 covAreaMask)。
+    // ∈[0.07,1] **平滑连续** (特征 ~2km), wc=coverage·wb 随位置缓变 → coverage
+    // remap 门限 (1-wc) 在空间中起伏 → 云团顶/底轮廓 = 噪声等值面。旧式
+    // saturate((v-0.30)*4) 把同一 fbm 二值化: 成片 wb=0 (全空) / wb=1
+    // (wc=coverage 均质) → 天气单元内 base·g 全域越过门限 = 满幅均质雾块,
+    // 竖向轮廓只剩等高度 g 斜坡 → 平顶平底圆盘 (风主#2845 红圈)。
+    // 改为 σ对齐线性映射 (参考同分布); 滑条抬升保留原语义 cov²→wb=1
+    // (cov=0 空 / cov=1 门限 0 = 阴天满覆盖)。
     wb = saturate(0.577 + (skFbm2(wdq + 77.7, 2, 2.5, 0.55) - 0.425) * 1.462);
+    wb = lerp(wb, 1.0, saturate(coverage) * saturate(coverage));
 }
 
 // (#3082 W) 云族剖面 — 原 weatherAt 内联式逐分量不变 (烘焙端只存 cloudType,
@@ -282,41 +283,16 @@ void trailRodGeo(float rdY, float t0, float t1, out float dC, out float rW, out 
     yC = dC * rdY;
 }
 
-// (#15862) 覆盖率 = 云层覆盖天空的**面积分数** — 天气团簇场 wb 决定「哪些区域有
-// 云」。滑条 cov 取 wb 的**经验分位门限** t = Q(1-cov)：cov=0 → t≈场最大值 (晴空)
-// / cov=0.5 → t=中位数 (恰半空被云) / cov=1 → t≈场最小值 (阴天满铺)。
-// Q 由 CPU 标定 (600k 样本复现 skFbm2 octaves=2/gain=0.55 → wb 分布 μ0.380 σ0.211,
-// 六阶最小二乘拟合, 映射误差 <1.5%)。旧式 wc=cov·wb 直接作 remap 门限 1-wc，而
-// base·g 分布均值≈0.88 → cov=0.3 已大面积越阈 (基本满铺)、0.5 起整幅被云吞没
-// (风主令#15862)；高斯 Φ⁻¹ 假设亦错 (fbm 值噪声分布偏斜，median 0.358/q0.9=0.678)。
-static const float kCovEdge = 0.02;    // 团簇边缘柔化宽度 (wb 域, 窄 → 部分掩码不沿程累积成不透明)
-static const float kShapeCov = 0.30;   // 云团内部形态筛阈值 (噪声等值面 → 絮缘)
-static const float kShapeAmp = 0.35;   // 云幅度峰值标度 (浓淡只由 density 承担)
-
-// wb 分位函数 Q(p) — p^0..p^6 Horner (含 morph 扭曲复现标定, Q(1)=1.0, Q(0)=0.0143)
-float wbQuantile(float p) {
-    p = saturate(p);
-    return 0.0142903 + p * (0.8049629 + p * (3.0251087 + p * (-22.8157327
-        + p * (56.8478488 + p * (-60.3352012 + p * 23.4192462)))));
-}
-
-// wb 团簇场 → 面积掩码 (1 = 该处天空被云覆盖)
-float covAreaMask(float cov, float wb) {
-    float t = wbQuantile(1.0 - cov);
-    return smoothstep(t - kCovEdge, t + kCovEdge, wb);
-}
-
 // 云密度场 — #2100 参考直译 (clayjohn v2 clouds.glsl density() L109-137):
-// 基础形状自侵蚀 → 云型高度梯度 → 面积掩码 (覆盖率) + 形态筛阈值 → 小尺度侵蚀
-// + 高度反转 → 高度 pow。(#15862) 覆盖率只决定「哪些区域有云」(covAreaMask)，
-// 幅度/浓淡由 density 滑条承担; density = 消光标度 (extK 链, 风主认可光影版语义)
+// 基础形状自侵蚀 → 云型高度梯度 → coverage 直乘 → 小尺度侵蚀+高度反转
+// → 高度 pow。coverage 低 = 真稀疏 (直乘, 非阈值); density = 消光标度
+// (extK 链, 风主认可光影版语义)
 // lod = 基础域 mip 级 (采样核随步距/散布选级); detail 域 (qd=q·3.0 = 2km
 // 标度, #2891 粒度×2) mip 偏移 +0.267, 两域采样核世界尺度一致。
 // (#2795) grad/wb = 调用方传入的天气图 (视点查询值, 光 od 共享复用)
 // band = 笔迹占据度 (0=无笔迹)
-// covEff = (#15862) 本视线的等效团簇占有率 (视程团簇数补偿后的滑条覆盖率，见 main)
 float cloudShape(float3 p, float lod, float dy, out float band,
-                 const TrailRay trRay, float4 grad, float wb, float covEff) {
+                 const TrailRay trRay, float4 grad, float wb) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
     float hb = 0.0;   // 笔迹圆棍本体高度分数 (管底→管顶; 天然像素不参与)
 
@@ -382,27 +358,24 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     float e = nT.g * 0.625 + nT.b * 0.25 + nT.a * 0.125;
     float base = skRemap(n, -(1.0 - e), 1.0, 0.0, 1.0);
 
-    // ── coverage — (#15862) 面积语义：覆盖率决定「哪些天空区域有云」(wb 分位门限
-    // covAreaMask)，云团内部形态筛阈值与幅度标度和覆盖率**解耦** (浓淡由 density
-    // 滑条承担)。空洞 G 削减天然云 = 驱散穿透云层语义；笔迹按占据度注入等效覆盖
-    // (见 wc/amp 行) → cov=0 也能生成 (#14534)，门限与中等覆盖率天然云同级 →
-    // 同一噪声等值面筛出团簇絮缘 (#14589)。幅度封顶 kShapeAmp 与天然同标度，
-    // 「一半」只经 densK (#3128)。
-    float areaMask = covAreaMask(saturate(covEff), wb) * (1.0 - trHole);
+    // ── coverage — #2100 参考直译 (clouds.glsl L123-125) ──
+    // 天然覆盖场 (空洞 G 削减天然云 = 驱散穿透云层语义); 笔迹按占据度注入等效覆盖率
+    // (见 wc 行) → cov=0 也能生成 (#14534), 门限 1-wc 与中等覆盖率天然云同级 →
+    // 同一噪声等值面筛出团簇絮缘 (#14589)。幅度封顶 min(wc,.35) 与天然同标度,
+    // 笔迹区幅度与天然同标度 (wc 含恒定下限 → 带体连续)，「一半」只经 densK (#3128)。
+    float wcNat = saturate(coverage) * wb * (1.0 - trHole);
     // 笔迹区**解耦**两个量（都取全天空恒定的覆盖滑条，不乘天气场 wb 纹理 → 沿笔迹连续，
     // 风主令#15860「屏幕空间纹理控制生成云密度」根因）：
     //   形态筛阈值 wcGen = max(coverage, kTrailCovFloor) — 宽松恒定，保证噪声等值面筛出
     //     团簇絮缘（cov 低处若直接用滑条值 → 门限≈0.84 筛不出材质 = 「画不出云」）；
-    //   幅度上限 ampGen = min(max(coverage, kTrailAmpFloor), kShapeAmp) — 恒 ≤ 原生云峰值
-    //     标度，配合 densK=0.5 消光系数即「生成云密度 = 原生一半」(#3128)。
+    //   幅度上限 ampGen = min(max(coverage, kTrailAmpFloor), .35) — 恒 ≤ 原生云峰值标度，
+    //     配合 densK=0.5 消光系数即「生成云密度 = 原生一半」(#3128)。
     float wcGen = max(saturate(coverage), kTrailCovFloor);
-    float ampGen = min(max(saturate(coverage), kTrailAmpFloor), kShapeAmp);
-    float wc = lerp(kShapeCov, wcGen, saturate(bandMask));
+    float ampGen = min(max(saturate(coverage), kTrailAmpFloor), 0.35);
+    float wc = lerp(wcNat, wcGen, saturate(bandMask));
     float gEff = max(g, bandMask);
     base = skRemap(base * gEff, 1.0 - wc, 1.0, 0.0, 1.0);
-    base *= lerp(kShapeAmp, ampGen, saturate(bandMask));
-    // 面积掩码：天然云只在覆盖率选出的团簇区出现；笔迹区恒有材质 (band=1 → 1)
-    base *= lerp(areaMask, 1.0, saturate(bandMask));
+    base *= lerp(min(wcNat, 0.35), ampGen, saturate(bandMask));
 
     // ── detail 侵蚀 — 参考直译 (clouds.glsl L132 small_scale: p*0.001 = 1km
     // 重复域, 纹素 ≈15.6m; R通道 PW 花椰菜入 hfbm = r·0.625+g·0.25+b·0.125) ──
@@ -468,8 +441,7 @@ static const float kMsAmb = 0.75;   // 漫射逃逸份额 (ω≈0.997 厚层不�
 // 孤立小球吃整层平板几何光程 (geoPath→8·thick≈45km) → od 数十~数百 → beersT≈0 →
 // 提高云密度反而把生成云压成黑块 = 「密度滑条对生成云毫无作用/光影混乱」根因。
 float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
-                        float minLod, float baseY, float thk, const TrailRay trRay,
-                        float covEff) {
+                        float minLod, float baseY, float thk, const TrailRay trRay) {
     static const float3 kRV[6] = {
         float3(0.0, 0.0, 0.0),
         float3(-0.506, -0.036, -0.862), float3(-0.325, -0.946, 0.014),
@@ -495,13 +467,13 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
         // 预滤波下限 = 视步核 (minLod): od 的空间频率必须低于视采样 dt, 否则
         // 暗部高频欠采样逐 texel 抖动 = 「颗粒感严重」(风主令④)
         cd += cloudShape(sp, max(skLodFor(ls * (1.0 + (float)i)), minLod),
-                         L.y * ls, odBand, trRay, grad, wb, covEff);
+                         L.y * ls, odBand, trRay, grad, wb);
     }
     // 远采样 (参考 L195: 低频大尺度云柱自阴影, 密度 pow 高度衰减) — 同受限程约束
     float3 dp = p + L * min(ls * 18.0, samplePath);
     float dhf = saturate((dp.y - baseY) / max(thk, 1.0));
     float cdFar = pow(cloudShape(dp, max(skLodFor(ls * 18.0), minLod),
-                                 L.y * ls * 18.0, odBand, trRay, grad, wb, covEff),
+                                 L.y * ls * 18.0, odBand, trRay, grad, wb),
                       (1.0 - dhf) * 0.8 + 0.5);
     // (#2900) rhoAvg 与 lightSteps 解耦 — 远采样项固定权重 1/2 (=爆刷 2 步
     // 语义)。旧式 (Σd+dFar)/N 使向光 od 随步数漂移: 爆刷 2 步 rhoAvg≈1.5ρ vs
@@ -559,18 +531,18 @@ float sunBelowLayer() {
     return 1.0 - smoothstep(tanB, tanB + 0.25, sunDir.y);
 }
 
-// (#2873 风主令#14506①a / #15862 重定) 层整体遮蔽系数 — 太阳位于层**上方**时，到达层底
-// 以下的通量 = 层的面积平均**向下通量** = 缝隙全透 (1-coverage) + 覆盖区「层顶受照经
-// 多次散射向下逃逸」份额 D(τ) = 0.5+0.5·exp(-τ)。云滴单次散射反照率 ω≈0.99 保守散射：
-// 光不被吸收而是散射，厚层终将从层底逃逸 (两流: 入射通量约一半向下) → 满铺厚云读作
-// **亮灰阴天** (现实阴天天空比蓝天更亮)，而非旧式把单散射透射 T̄(τ=98 → 0.06) 当作层下
-// 照明导致「满铺塌成黑幕」。τ 小 (薄云) → D→1 透出不压暗。
-// 太阳在层**下方** (黄昏) → gloom=1，地平辉带照常照亮云底与层下天空。
+// (#2873 风主令#14506①a) 层整体遮蔽系数 — 太阳位于层**上方**时, 到达层底以下的
+// 直射通量 = 层的面积平均透射 = 缝隙全透 (1-coverage) + 覆盖区透射 T̄。
+// T̄ = max(exp(-τ), 1/(1+τ/6)), τ = σ·⟨d⟩·thick (⟨d⟩=0.35=cloudShape 幅度上限);
+// exp 项是单散射 Beer, 两流 1/(1+τ/6) 是光学厚层的多次散射逃逸下限 (云滴 ω≈0.997,
+// 光不被吸收而是散射穿出) — cov/den/thk 拉满 → τ≈258 → T̄≈0.023 ⇒ 天空几乎全黑;
+// cov=0.29 → 缝隙主导 → gloom≈0.73 (只按被挡面积压暗, 不误杀缝隙天空)。
+// 太阳在层**下方** (黄昏) → gloom=1, 地平辉带照常照亮云底与层下天空。
 float cloudGloom() {
     float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, density));
     float tau = density * 0.023 * densGain * 0.35 * cloudThick;
-    float down = 0.5 + 0.5 * exp(-tau);
-    float esc = lerp(1.0, down, saturate(coverage));
+    float covT = max(exp(-tau), 1.0 / (1.0 + tau / 6.0));
+    float esc = lerp(1.0, covT, saturate(coverage));
     return lerp(1.0, esc, 1.0 - sunBelowLayer());
 }
 
@@ -769,18 +741,6 @@ float4 main(PS_IN i) : SV_Target {
     // cloudShape 内自动 +log2(6.25))。旧版按沿程增长的 dt 逐级加大 mip =
     // 侵蚀/形态尺度随距离系统性放大 = 贝壳状层叠纹的结构来源之一。
     float viewLod = skLodFor(dt);
-    // (#2873 风主令#14506①a / #15862) 层整体遮蔽系数 (见 cloudGloom) — 每视线常量，
-    // 在循环内只压「层顶以上天球来的漫射项」；直射基 Dacc 的遮挡已由 lightOpticalDepth
-    // 逐样本沿程计入，不再乘 gloom (双重计数)。
-    const float gloom = cloudGloom();
-    // (#15862) 视程团簇数补偿 — 低仰角视线穿层路径长 (可达 40km)，任一团簇遮挡即该方向
-    // 被云覆盖 → 可见天空覆盖率天然高于水平团簇占有率 (实测: 不补偿时 cov=0.3 已蔽大半
-    // 天空)。按「本视线穿过 nCell 个独立团簇」反解每团簇占有率 c' = 1-(1-cov)^(1/nCell)，
-    // 使该方向被云覆盖的概率 = 滑条值 → 滑条语义 = 天空被云覆盖的百分比。
-    // kClusterM=1250m = GPU 实测的天气场有效独立团簇尺度 (skFbm2 次八度特征经纹理插值
-    // 与形态筛细分后的实测越阈单元间距，直接取 2km 会低估穿越数 → 覆盖率偏大 ~1.5×)。
-    float nCell = clamp(spanM / 1250.0, 1.0, 6.0);
-    float covEff = 1.0 - pow(1.0 - saturate(coverage), 1.0 / nCell);
 
     [loop] for (int s = 0; s < 256; s++) {
         if ((float)s >= nSteps || Tn < 0.02) break;
@@ -790,7 +750,7 @@ float4 main(PS_IN i) : SV_Target {
         float wWb;
         weatherAt(p.xz, wGrad, wWb);
         // 天然云与笔迹同一密度链 (笔迹只注入范围 + 一半密度, 见 cloudShape)
-        float d = cloudShape(p, viewLod, rd.y * dt, band, trRay, wGrad, wWb, covEff);   // dy=步竖向位移
+        float d = cloudShape(p, viewLod, rd.y * dt, band, trRay, wGrad, wWb);   // dy=步竖向位移
         if (d > 0.005) {
             // (#2873⑤/#3128) 生成云密度 = 原生一半 — densK 消光系数分数施加,
             // 形态场与天然云同标度 →
@@ -798,8 +758,7 @@ float4 main(PS_IN i) : SV_Target {
             float densK = lerp(1.0, genDensK, saturate(band));
             float od = lightOpticalDepth(p, L, wGrad, wWb, densK, viewLod,
                                          lerp(cloudBase, bGen, saturate(band)),
-                                         lerp(cloudThick, thGen, saturate(band)), trRay,
-                                         covEff);
+                                         lerp(cloudThick, thGen, saturate(band)), trRay);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
             // = 锐利明暗对比 (立体感主源) ──
@@ -815,27 +774,16 @@ float4 main(PS_IN i) : SV_Target {
             float leak = 1.0 - smoothstep(0.02, 0.35, sunDir.y);
             float od0 = lerp(22.0, 8.0, leak);
             // (#2873 风主令#14506①) 层内可用漫射光源 = 缝隙透入 (1-coverage) +
-            // 太阳位于层底下方时的层下半球 (辉带/地面反照)。黄昏太阳在层下 → 仍有
-            // 0.6 份额 → 云底受照、天空保持正常橙色。
+            // 太阳位于层底下方时的层下半球 (辉带/地面反照)。太阳高于层底 + 覆盖率
+            // 拉满 → 0 → 无漫射源且直射被自身光程挡死 → 天空几乎全黑; 黄昏太阳在
+            // 层下 → 仍有 0.6 份额 → 云底受照、天空保持正常橙色。
             float msIn = saturate((1.0 - saturate(coverage)) * 0.8
                                   + sunBelowLayer() * 0.6);
-            // (#15862) 层顶受照的多次散射向下输运 — 云滴 ω≈0.99 保守散射：阳光照到
-            // **层顶**后大部分被散射回层内并从层底逃逸，与「缝隙透入」无关。旧式漫射源
-            // 只给缝隙 (1-cov)，cov=1 → msIn=0 → 满铺阴天塌成黑幕；现满铺云底读作亮灰
-            // (物理：阴天天空比蓝天更亮)。只在太阳位于层上方时成立 (层下走 msIn 辉带项)。
-            float msDeck = (1.0 - sunBelowLayer()) * 0.55;
-            float thick = saturate((od - od0) / 60.0) * max(msIn, msDeck);
-            // (#15862) 满铺阴天的亮灰来自**层顶受照直射经多次散射向下输运** (msDeck →
-            // thick → beersT 地板)，与缝隙透入同源走直射基 Dacc (色 = atmoSun，白灰)；
-            // 旧式 thick 只乘 msIn，cov=1 时 =0 → 云只剩被 gloom 压暗的蓝天漫射 = 暗蓝幕。
+            float thick = saturate((od - od0) / 60.0) * msIn;   // 扩散直射份额 (需光源可用)
             float thickA = saturate((od - 2.5) / 25.0);         // 漫射穿透份额 (msIn 在消费端乘)
             // 直射散射基 — Beer 透射 exp(-0.35·od) 单调: 云顶/薄缘 od≈0 → 受照最亮,
             // 层底 od 大 → 最暗 (κ=0.35 标定: od=0.5→0.84 / od=1→0.70 / od=3→0.35)。
-            // (#15862) 地板含**层顶受照向下输运**份额 (msDeck·thickA·0.6) — 厚层满铺时
-            // 云体读作亮灰白 (阴天)，旧地板 kMsSun·thick 仅 ~0.007 → 云只剩蓝天漫射 =
-            // 蓝灰幕，覆盖率拉满看不出「白云蔽天」。
-            float beersT = max(exp(-od * 0.35),
-                               max(kMsSun * thick, msDeck * thickA * 0.6));
+            float beersT = max(exp(-od * 0.35), kMsSun * thick);
             // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
@@ -844,11 +792,8 @@ float4 main(PS_IN i) : SV_Target {
             // 而非黑 (旧地板 kMsAmb*thickA*(0.35+0.65leak)*msIn 在昼间仅 0.067,
             // 高日厚层整幅塌成均匀暗幕 = 「云不可见」)。现份额 0.75×msIn (缝隙/
             // 下层半球泄漏决定可用辐射) ×(0.5+0.5leak)。od≤2.5 (薄云) 逐位不变。
-            // (#15862) gloom (层面积平均透射) 只压**层顶以上天球来的漫射**；层顶受照
-            // 多次散射向下输运 (msDeck) 是本层自身散射出的辐射，不再被本层遮蔽二次压暗。
             float ambMul = max(0.05 + 0.95 * exp(-max(od - 2.5, 0.0) * 0.45),
-                               kMsAmb * thickA * msIn * (0.5 + 0.5 * leak)) * gloom
-                         + kMsAmb * thickA * msDeck;
+                               kMsAmb * thickA * msIn * (0.5 + 0.5 * leak));
             float sF = smoothstep(0.0, 1.0, hf);   // 地面反弹↔天空环境混合因子
             // (#2873②) 低日层底的天光输运泄漏: 掠射直射进不了层底半球, 晨昏地平
             // 辉带经缝隙/多次散射横向铺到层底 → 层底不再只吃暗棕地照 (昼间 leak=0
@@ -872,8 +817,11 @@ float4 main(PS_IN i) : SV_Target {
     // (#2873) 远距大气透视 (雾化 + 遮挡衰减 + 视程消光) 在 ps_sky 合成端: 雾色取 live
     // 太阳/月亮辐射 (打包 haze 项), 视程透射 = skCloudTrans(distKm, turbidity),
     // distKm = t0/1000 (t0=cloudBase/rd.y, ≤farM) — march 端只出散射基与遮挡
-    // (#15862) gloom 已在循环内按项施加 (天球漫射压暗 / 层顶输运不压)，输出不再整幅乘
+    // (#2873 风主令#14506①a) 层整体遮蔽 (见 cloudGloom) 只作用于**环境两基** —
+    // 层内样本的环境照明来自层顶以上天球, 被本层整体遮挡; 直射基 Dacc 的遮挡已由
+    // lightOpticalDepth 逐样本沿程计入, 再乘 gloom 会双重计数。
+    float gloom = cloudGloom();
     // (#2873 风主令#14446) 笔迹与天然云同链累积 → 四分量直接输出 (笔迹不再预除
     // gloom/sunTrans: 遮蔽关系与天然云一致, 满云内部不再浮出无光照的白平面)
-    return float4(Dacc, Gacc, Vacc, 1.0 - Tn);
+    return float4(Dacc, Gacc * gloom, Vacc * gloom, 1.0 - Tn);
 }

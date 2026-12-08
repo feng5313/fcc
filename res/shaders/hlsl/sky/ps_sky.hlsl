@@ -1450,11 +1450,7 @@ float4 main(PS_IN i) : SV_Target {
         // (旧只靠逐样本向光 od, 光程限程+场隙缝使 beersT 残值 ~0.008, 被 HG 前向
         // 峰+银边窄叶 ×24 放大成 HDR ≈0.6 = 「满云上仍明显照亮大片云」根因);
         // 薄层/缝隙 τ小 → sunTransK≈1 ⇒ 已验收的「太阳在云后云缘发亮」不回归。
-        // (#15862) 云体直射份额 — 满铺阴天云体仍亮 (层顶受照经多次散射向下输运)，故
-        // 地板 0.45：直射穿层透射 sunTransK 只压「朝太阳的方向性增强」(前向峰/云隙光)，
-        // 不再把整片云体压黑 (旧式满云 sunTransK≈0 → 云只剩被 gloom 压暗的蓝天漫射 =
-        // 暗蓝幕，风主令#15862「0.5 彻底完全覆盖」观感主源之一)。
-        float3 cloudL = cl.r * atmoSun * phase * max(sunTransK, 0.45)
+        float3 cloudL = cl.r * atmoSun * phase * sunTransK
                       + cl.g * atmoGnd * gndAz + cl.b * ambS;
         // 视距与 march 同源: distKm = t0 = cloudBase/rd.y (≤ skCloudFarKm, 掠射钳远裁剪)
         float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
@@ -1484,11 +1480,7 @@ float4 main(PS_IN i) : SV_Target {
         // 挡才存在, 光学厚层把它按 exp(-τ) 挡死 (缝隙仍透)。实测满云 (τ≈258) 时
         // 背景仍留一片亮橙前向峰 = 「太阳在满云上仍照亮大片云」。
         float peakW = smoothstep(0.955, 0.9965, dot(rd, sunDir));   // ~17°→4.6° 邻域
-        // (#15862) 覆盖率 = 面积分数后：缝隙方向的天空背景看到的是层后/层外天空，
-        // 不该被本层整体压暗；整幅 gloom 压暗只在**太阳邻域**成立 (直射路径被云挡死 →
-        // 前向散射峰消失)。旧式把 gloomK 乘到整幅 lin → cov=0.5 就把半片蓝天压暗一半
-        // (与「半空有云」不符，风主令#15862「0.5 彻底完全覆盖」的暗幕观感主源)。
-        lin *= lerp(1.0, min(gloomK, sunTransK), peakW);
+        lin *= lerp(gloomK, min(gloomK, sunTransK), peakW);
         lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
     }
 
