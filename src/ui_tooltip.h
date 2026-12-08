@@ -4,7 +4,7 @@
 // 开关。悬停期间同文本逐帧刷新仅延长时长；离开 hover 目标不立刻消失，按
 // 「弹出提示时长」定时消失。
 #include "config.h"
-#include "viewer.h"
+#include "viewer_access.h"   // #3117: hover 提示经 vacc 访问器(禁 g_viewer 直接引用)
 #include <cstdarg>
 #include <cstdio>
 
@@ -15,7 +15,7 @@ inline void uiTip(const char* fmt, ...) {
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    g_viewer.showHoverTip(buf);
+    vacc::hoverTip(buf);
 }
 
 // (#2893) 动态文本 hover 提示（wish 计数/keybind 冲突描述/图层名等拼接内容
@@ -28,5 +28,5 @@ inline void uiTipKey(const char* tipKey, const char* fmt, ...) {
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    g_viewer.showHoverTip(buf, tipKey);
+    vacc::hoverTip(buf, tipKey);
 }
