@@ -106,6 +106,9 @@ cbuffer CB : register(b0) {
 #define trailLiveRodH r22.w  // #2851 柱高 famTop·cloudThickness (m) — mask 跨度上限
 #define cloudClipOn  r23.x   // #2865 合成裁剪开关 (CPU baked 内容镜像判定)
 #define cloudBaseF   r23.y   // #2873 show 冻结云底高度 m — 远距雾化 distKm 同源
+// (#3139) prev 自己的冻结风·kAdvectK — prev 采样 advection 回查用, 与
+// prev 烘焙域精确同源 (风滑条变化期不再与实时风错位 = 消除回退抖动)
+#define cloudWindPrev2 r23.zw
 
 Texture2D sceneTex : register(t0);    // 已渲染画面 (image+softbody)
 Texture2D cloudTex : register(t1);    // 体积云 dome 当前快照 (#2873: 散射基
@@ -1361,8 +1364,12 @@ float4 main(PS_IN i) : SV_Target {
         }
         // #2100 时域混合: 前快照按自身年龄 advection 后 crossfade —
         // 两状态空间对齐, 残差仅剩形态演化 (风主"残影/2Hz跳变"根治)
+        // (#3139) prev 回查用 prev 自己的冻结风 (与 prev 烘焙域同源):
+        // 实时风在风滑条拖动期持续变 → prev 域(冻结风烘)回查错位 = 云位置
+        // 偏移, 轮换时错位校正 = 移动回退抖动。
         if (blendEff < 0.999) {
-            float2 puv = skOctEncode(normalize(pBase - windV * agePrev))
+            float3 windPrevV = float3(cloudWindPrev2.x, 0.0, cloudWindPrev2.y);
+            float2 puv = skOctEncode(normalize(pBase - windPrevV * agePrev))
                        * dims - 0.5;
             float4 cp = 0.0;
             if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
@@ -1388,7 +1395,7 @@ float4 main(PS_IN i) : SV_Target {
             } else {
                 // (#2316令1) 中低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
                 cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(
-                         pBase - windV * agePrev)));
+                         pBase - windPrevV * agePrev)));
             }
             cl = lerp(cp, cl, blendEff);
         }

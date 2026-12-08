@@ -181,11 +181,13 @@ struct CBSky {   // r0~r20 = 21×float4 = 336B (#9656二轮: +天球旋转/行�
                          // override 门控) y=live窗(s, 场年龄超过此值=已烘焙, 交还
                          // crossfade) z=#2851 云底基准高度(地板后) w=#2851 柱高
                          // (合成端 mask 按立柱跨度双点采样)
-    float cloudClip, cloudBaseF, cpad2, cpad3;   // r23 (#2865) x=合成裁剪开关: 由 dome
-                          // **baked 内容镜像**决定 (旧 shader 端 cov<=0.003 实时判定
-                          // 会把仍含云的 show 整段跳过 = 云层整体/部分消失)。
-                          // y=#2873 show 冻结云底高度 m (s_showSnap.altitude) —
-                          // 合成端远距雾化 distKm 与 march t0 同源; zw=保留
+    float cloudClip, cloudBaseF, cloudWindPrev2[2];   // r23 (#2865) x=合成裁剪开关:
+                           // 由 dome **baked 内容镜像**决定 (旧 shader 端 cov<=0.003 实时判定
+                           // 会把仍含云的 show 整段跳过 = 云层整体/部分消失)。
+                           // y=#2873 show 冻结云底高度 m (s_showSnap.altitude) —
+                           // 合成端远距雾化 distKm 与 march t0 同源;
+                           // zw=#3139 prev 自己的冻结风·kAdvectK (prev 采样 advection
+                           // 回查用 — 与 prev 烘焙域精确同源, 风滑条变化期不再错位)
     float ringJ[4];        // r24 (#2887) 木星环: xyz=环平面法向wd(与行星同链) w=启用
     float ringS[4];        // r25 (#2887) 土星环: xyz=法向wd(同链) w=启用
 };
@@ -3656,8 +3658,18 @@ void frame() {
     // #2100 演化相位积分 (每帧, dt>1s 视为休眠恢复不累积)
     if (s_morphLastT >= 0.0) {
         double dtp = st.timeSec - s_morphLastT;
-        if (dtp > 0.0 && dtp < 1.0)
-            s_morphPhase += dtp * 0.15 * (double)p.cloudEvolve;   // #2589 风主令#12268: 速率×6 (0.025→0.15; #2908 语义=噪声z轴坐标, e=1 时 z 推进 0.45/s → 形态显著变化 ~2.2s)
+        if (dtp > 0.0 && dtp < 1.0) {
+            // #2589 风主令#12268: 速率×6 (0.025→0.15; #2908 语义=噪声z轴坐标,
+            // e=1 时 z 推进 0.45/s → 形态显著变化 ~2.2s)
+            double rateK = 1.0;
+            // (#3139) 推进速率按上轮实测周期反比钳制: 预算拉伸(e 高时块率
+            // 超预算)或 e 瞬变期, 实际周期 > 名义 → Δz = 0.15·e·周期·kMorphZ
+            // 超设计值 0.053 → crossfade 两态差大 = 云层呼吸感/阶段淡入淡出。
+            // 钳 e·周期 ≤ 0.18 (Δz ≤ 0.06): 演化宁可慢速不跳变。
+            if (p.cloudEvolve > 1e-4 && s_cycleDur > 1e-3)
+                rateK = std::min(1.0, 0.18 / ((double)p.cloudEvolve * s_cycleDur));
+            s_morphPhase += dtp * 0.15 * (double)p.cloudEvolve * rateK;
+        }
     }
     s_morphLastT = st.timeSec;
     // #2908 方案A: 语义从 cos 相位 [0,1) 改为 3D 噪声 z 轴时间坐标 (ps_clouds
@@ -3737,7 +3749,7 @@ void frame() {
             static bool s_snapInit = false;
             static int s_snapIdx = 0;   // 快照序号 (抖动相位交错/crossfade去颗粒)
             static float s_lastCov = -9e9f, s_lastDen = -9e9f, s_lastDet = -9e9f;
-            static float s_lastAlt = -9e9f, s_lastThk = -9e9f;
+            static float s_lastAlt = -9e9f, s_lastThk = -9e9f, s_lastEvo = -9e9f;
             static float s_lastWind[2] = {-9e9f, -9e9f};
             // (#2844/#14233) 硬编辑(用户滑条/拖太阳)标记
             static bool s_domeFast = false;
@@ -3756,7 +3768,7 @@ void frame() {
                 s_snapIdx = 0;
                 s_domeFast = false;
                 s_lastCov = s_lastDen = s_lastDet = -9e9f;
-                s_lastAlt = s_lastThk = -9e9f;
+                s_lastAlt = s_lastThk = s_lastEvo = -9e9f;
                 s_lastWind[0] = s_lastWind[1] = -9e9f;
                 s_cycleStartT = -1.0;
                 s_swapT = -1.0;
@@ -3826,11 +3838,11 @@ void frame() {
             // 一律以「已烘焙 s_showSnap vs live」度量, 与 params 写法无关。
             if (p.cloudCoverage != s_lastCov || p.cloudDensity != s_lastDen ||
                 p.cloudDetail != s_lastDet || p.cloudAltitude != s_lastAlt ||
-                p.cloudThickness != s_lastThk ||
+                p.cloudThickness != s_lastThk || p.cloudEvolve != s_lastEvo ||
                 st.cloudWindX != s_lastWind[0] || st.cloudWindZ != s_lastWind[1]) {
                 s_lastCov = p.cloudCoverage; s_lastDen = p.cloudDensity;
                 s_lastDet = p.cloudDetail; s_lastAlt = p.cloudAltitude;
-                s_lastThk = p.cloudThickness;
+                s_lastThk = p.cloudThickness; s_lastEvo = p.cloudEvolve;
                 s_lastWind[0] = st.cloudWindX; s_lastWind[1] = st.cloudWindZ;
                 // (#2865) 重建上升沿才冻结时基/演化相位/云形参数: 连续拖滑条时
                 // 每帧重开若逐帧重冻结, 同一纹理内各块的 advection 基准与参数
@@ -4687,9 +4699,15 @@ void frame() {
     cb.trailLive[2] = (std::max)(s_showSnap.altitude, kTrailBaseFloorM);
     cb.trailLive[3] = trailRodTopFracAlt(s_showSnap.altitude, s_showSnap.thickness)
                       * s_showSnap.thickness;
-    cb.cloudWind2[0] = st.cloudWindX * kCloudAdvectK;   // 与 march/场平流同源常量
-    cb.cloudWind2[1] = st.cloudWindZ * kCloudAdvectK;   // (advection 补偿标度必须一致,
-                                                        // 否则快照错位重影/材质错位)
+    // (#3139) advection 回查风 = 各纹理**自己的冻结风** (与其烘焙域同源):
+    // 旧用实时风 — 风滑条拖动期实时风持续变而 show/prev 域是各自冻结风烘的
+    // → 回查与烘焙域错位 = 云位置偏移, 轮换时错位校正 = 移动回退抖动。
+    // 冻结风下: 恒风时与旧一致; 风变时 prev/show 各自精确对齐自己域, 新风
+    // 域经轮换 crossfade 平滑过渡。cloudAltM 同理已取 show 冻结值 (#2865)。
+    cb.cloudWind2[0] = s_showSnap.windX * kCloudAdvectK;
+    cb.cloudWind2[1] = s_showSnap.windZ * kCloudAdvectK;
+    cb.cloudWindPrev2[0] = s_prevSnap.windX * kCloudAdvectK;
+    cb.cloudWindPrev2[1] = s_prevSnap.windZ * kCloudAdvectK;
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
     // 上下半板视差误差对称相消 (旧用板底 → 上板特征角误差~1°=近景回缩)。
     // (#2865) 取 show 自己的冻结参数 — 显示位移必须与该纹理烘焙时的基准面同源
@@ -4885,12 +4903,15 @@ void frame() {
             // 每像素省 ~36 ALU)。其余状态回退 shader 原链 (r17.w=0)。
             CBSky cbLight = cb;
             // (#2873④) 场景云影强度 → r23.z (weather.cloudShadow, 与海面云影
-            // 同参数); dome 未就绪/无云 → 0 = shader 端整段跳过
-            cbLight.cpad2 = (cb.cloudOn > 0.5f) ? p.cloudShadow : 0.0f;
+            // 同参数); dome 未就绪/无云 → 0 = shader 端整段跳过。
+            // (#3139) r23.zw 字段更名为 cloudWindPrev2 (ps_sky 语义): ps_light
+            // 布局中 r23.zw 复用为云影强度/层底仰角 — 两 shader 各自 Map 写,
+            // 互不冲突 (同 r17 复用模式)。
+            cbLight.cloudWindPrev2[0] = (cb.cloudOn > 0.5f) ? p.cloudShadow : 0.0f;
             // (#2873 风主令#14506①) 层底视仰角 tan = cloudBaseF/(0.35·farM) —
             // ps_light 遮挡份额按太阳位于层底上/下门控 (与 ps_clouds sunBelowLayer
             // 同几何; farM=40km 与 CBClouds.farKm 同口径)
-            cbLight.cpad3 = cb.cloudBaseF / (40.0f * 1000.0f * 0.35f);
+            cbLight.cloudWindPrev2[1] = cb.cloudBaseF / (40.0f * 1000.0f * 0.35f);
             {
                 const float nightF = 1.0f - cb.dayF;
                 const float duskF = expf(-fabsf(cb.sunDir[1]) * 5.5f);
