@@ -314,7 +314,7 @@ float covAreaMask(float cov, float wb) {
 // 标度, #2891 粒度×2) mip 偏移 +0.267, 两域采样核世界尺度一致。
 // (#2795) grad/wb = 调用方传入的天气图 (视点查询值, 光 od 共享复用)
 // band = 笔迹占据度 (0=无笔迹)
-// covEff = (#15862) 本视线的等效团簇占有率 (视程团簇数补偿后的滑条覆盖率，见 main)
+// covEff = (#15862) 滑条经实测标定映射后的掩码门限分位 (见 main covMap 多项式)
 float cloudShape(float3 p, float lod, float dy, out float band,
                  const TrailRay trRay, float4 grad, float wb, float covEff) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
@@ -773,14 +773,24 @@ float4 main(PS_IN i) : SV_Target {
     // 在循环内只压「层顶以上天球来的漫射项」；直射基 Dacc 的遮挡已由 lightOpticalDepth
     // 逐样本沿程计入，不再乘 gloom (双重计数)。
     const float gloom = cloudGloom();
+    // (#15862) 覆盖率→掩码门限分位的**实测标定全局映射** — 滑条语义 = 天空被云覆盖的
+    // 百分比。链路 [本映射]→视程团簇补偿→covAreaMask 分位门限→形态筛→视程累积 的联合
+    // 响应 S 形 (GPU 实测 20 档 wind=0/dome 重建完成/cloudA>0.45 判据: 低段 0.5×、
+    // 0.35~0.45 对角、高段陡升 0.9 饱和)。本多项式 = 实测曲线的逆映射 (五阶最小二乘,
+    // 中段 0.2~0.7 误差 <1%): f(poly(s))≈s; 输出作**等效滑条值**进入下方视程补偿链
+    // (低仰角视线穿多团簇的累积保留实测行为, 直接当掩码门限会使低仰角全面饱和)。
+    // 端点 s=0→0 (晴空) / s=1→0.976 (补偿后视觉满铺)。
+    float covMap = saturate(((((8.764302 * saturate(coverage) - 22.990620)
+                              * saturate(coverage) + 23.579744)
+                             * saturate(coverage) - 11.514156)
+                            * saturate(coverage) + 3.157494)
+                           * saturate(coverage) - 0.020714);
     // (#15862) 视程团簇数补偿 — 低仰角视线穿层路径长 (可达 40km)，任一团簇遮挡即该方向
-    // 被云覆盖 → 可见天空覆盖率天然高于水平团簇占有率 (实测: 不补偿时 cov=0.3 已蔽大半
-    // 天空)。按「本视线穿过 nCell 个独立团簇」反解每团簇占有率 c' = 1-(1-cov)^(1/nCell)，
-    // 使该方向被云覆盖的概率 = 滑条值 → 滑条语义 = 天空被云覆盖的百分比。
-    // kClusterM=1250m = GPU 实测的天气场有效独立团簇尺度 (skFbm2 次八度特征经纹理插值
-    // 与形态筛细分后的实测越阈单元间距，直接取 2km 会低估穿越数 → 覆盖率偏大 ~1.5×)。
+    // 被云覆盖 → 可见天空覆盖率天然高于水平团簇占有率。按「本视线穿过 nCell 个独立团簇
+    // (kClusterM=1250m = GPU 实测的天气场有效独立团簇尺度)」反解每团簇占有率
+    // c' = 1-(1-covMap)^(1/nCell)。
     float nCell = clamp(spanM / 1250.0, 1.0, 6.0);
-    float covEff = 1.0 - pow(1.0 - saturate(coverage), 1.0 / nCell);
+    float covEff = 1.0 - pow(1.0 - covMap, 1.0 / nCell);
 
     [loop] for (int s = 0; s < 256; s++) {
         if ((float)s >= nSteps || Tn < 0.02) break;
