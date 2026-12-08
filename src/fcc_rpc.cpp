@@ -1718,6 +1718,22 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
         out["prevWind"] = {d.prevWind[0], d.prevWind[1]};
         out["realWind"] = {d.realWind[0], d.realWind[1]};
         out["showAltMid"] = d.showAltMid;
+        // (#3139) 预算/节奏仪表: 块价标定/预算/计划块数/名义周期/轮换块进度/gate扣帧
+        out["blkCalMs"] = d.blkCalMs;
+        out["marchBudget"] = d.marchBudget;
+        out["blocksPerFrame"] = d.blocksPerFrame;
+        out["cycTgt"] = d.cycTgt;
+        out["swapBlock"] = d.swapBlock;
+        out["gateHold"] = d.gateHold;
+        // (#3139) 拉伸/回退数值检测: 视在角速度(deg/s, θ=5/15/30/45/60/85°)、
+        // 剪切比、锚点误差(代数相消应≈0)、周期形态差 dzEst
+        out["omega"] = {d.omega[0], d.omega[1], d.omega[2],
+                        d.omega[3], d.omega[4], d.omega[5]};
+        out["shearRatio"] = d.shearRatio;
+        out["anchorErrShow"] = d.anchorErrShow;
+        out["anchorErrPrev"] = d.anchorErrPrev;
+        out["evolve"] = d.evolve;
+        out["dzEst"] = d.dzEst;
         return true;
     }
     if (strcmp(op, "cloud_trail_info")) return false;

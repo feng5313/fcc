@@ -213,16 +213,21 @@ float4 skGradFromCloudType(float cloudType) {
 // (#3082 W) 每视步天气查询 — 纹理命中 (烘焙域 = xz/6000, 风时刻偏移已在 bake 端
 // 折入 → 消费端无 windVec·time 大数相减, float32 精度安全)。
 // weatherQ<=0 (纹理未建/bake 未跑) → 逐位回退原解析式。
-void weatherAt(float2 xz, out float4 grad, out float wb) {
+void weatherAt(float2 xz, float advS, out float4 grad, out float wb) {
     if (weatherPack < 0.5 && weatherQ > 0.0) {
-        float2 uv = (xz * (1.0 / 6000.0)) * (1.0 / (2.0 * weatherQ)) + 0.5;
+        // (#3139) 天气图静态世界网格 (bake 端不再折风平移), 消费端按视线
+        // advS 缩放偏移回查 = 与密度域均匀角漂移同口径; frac 回绕防绝对时间
+        // 漂移越出 ±farKm 网格 (旧 bake 折入随时间居中, 现静态网格须回绕)
+        float2 uv = ((xz - windVec * time * advS) * (1.0 / 6000.0)) *
+                    (1.0 / (2.0 * weatherQ)) + 0.5;
+        uv = frac(uv);
         float2 wv = weatherTex.SampleLevel(sampTrail, uv, 0).rg;   // s0=LINEAR CLAMP
         grad = skGradFromCloudType(wv.x);
         wb = wv.y;
         return;
     }
     float ct;
-    weatherCore((xz - windVec * time) / 6000.0, ct, wb);
+    weatherCore((xz - windVec * time * advS) / 6000.0, ct, wb);
     grad = skGradFromCloudType(ct);
 }
 
@@ -264,7 +269,11 @@ float4 trailField(float3 dir) {
     float2 eD = smoothstep(0.0, 0.03, tD) * (1.0 - smoothstep(0.97, 1.0, tD));
     float domW = eD.x * eD.y;
     if (domW <= 0.001) return float4(0.0, 0.0, 0.0, 0.0);
-    float2 tuvD = (cRay + float2(trailOffX, trailOffY) + 40960.0) * (1.0 / 81920.0);
+    // (#3139) 笔迹场风补偿偏移按视线斜距缩放 (advS=t0/advRef) = 与密度域均匀
+    // 角漂移同口径 (旧世界平移使笔迹与天然云漂移速率随仰角差动 → 错位边带)
+    float advRef = max(cloudBase + cloudThick * 0.35f, 1.0f);
+    float advS = cloudBase / max(dir.y, 1e-4f) / advRef;
+    float2 tuvD = (cRay + float2(trailOffX, trailOffY) * advS + 40960.0) * (1.0 / 81920.0);
     float2 efD = smoothstep(0.0, 0.03, tuvD) * (1.0 - smoothstep(0.97, 1.0, tuvD));
     return trailDisT.SampleLevel(sampTrail, tuvD, 0) * (efD.x * efD.y) * domW;
 }
@@ -296,9 +305,13 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
     float hb = 0.0;   // 笔迹圆棍本体高度分数 (管底→管顶; 天然像素不参与)
 
-    // 风偏移: 采样域取 -wind → 云团沿 +windVec 漂移 (与雨/浪同向)。
-    // #2100 风速标度统一: march ×1.0 = 合成端 advection ×1.0 (零跳变)
-    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time;
+    // 风偏移 (#3139 均匀角漂移): 偏移按视线平板斜距 t0=cloudBase/rd.y 缩放
+    // (advS=t0/advRef, advRef=板中 cloudAltM) → 全仰角视在角速度恒=|wind|/advRef,
+    // 消除平板几何差动剪切 (旧 ω(θ)=|wind|·sin²θ/alt: 天顶57°/s vs 地平0.4°/s
+    // = 跨仰角云团拉斜变长根因)。advS 由 p 反推 (p=rd·t → cloudBase·|p|/p.y=t0)。
+    float advRef = max(cloudBase + cloudThick * 0.35f, 1.0f);
+    float advS = cloudBase * length(p) / (max(p.y, 1e-3f) * advRef);
+    float3 q = p - float3(windVec.x, 0.0, windVec.y) * time * advS;
     q *= 1.0 / 6000.0;
     // 3D 纹理域: 128³ = 12.5km (q 单位 6km → ×0.48 = 1 周期/12.5km)
     float3 nq = q * 0.48;
@@ -636,11 +649,12 @@ float4 main(PS_IN i) : SV_Target {
         return (i.pos.x < 1.0) ? float4(c.gnd.b, c.haze.rgb) : float4(c.gloom, c.sunTrans, 0, 0);
     }
 
-    // (#3082 W) 天气场烘焙 pass — r11.z = bake RT 边长; 烘焙域按 xz/6000 索引对齐消费端
-    // uv (风时刻偏移在 bake 端折入 wq), 输入全为冻结快照 CB → 与该周期各块 march 同源
+    // (#3082 W/#3139) 天气场烘焙 pass — r11.z = bake RT 边长; 烘焙域按 xz/6000
+    // 索引对齐消费端 uv。风平移改由消费端按视线 advS 缩放回查 (均匀角漂移),
+    // bake 端输出静态世界网格 (不再折 wind·time) → 与密度域同口径。
     if (weatherPack > 0.5) {
         float2 uvb = i.pos.xy / r11.z;
-        float2 wq = (uvb - 0.5) * (2.0 * weatherQ) - windVec * time / 6000.0;
+        float2 wq = (uvb - 0.5) * (2.0 * weatherQ);
         float ct, wbv;
         weatherCore(wq, ct, wbv);
         return float4(ct, wbv, 0.0, 0.0);
@@ -741,6 +755,9 @@ float4 main(PS_IN i) : SV_Target {
     // cloudShape 内自动 +log2(6.25))。旧版按沿程增长的 dt 逐级加大 mip =
     // 侵蚀/形态尺度随距离系统性放大 = 贝壳状层叠纹的结构来源之一。
     float viewLod = skLodFor(dt);
+    // (#3139) 视线级均匀角漂移缩放 (advS=t0/advRef, advRef=板中 cloudAltM) —
+    // 天气图回查偏移用, 与 cloudShape 内由 p 反推的 advS 逐位同源
+    float advS = t0 / max(cloudBase + cloudThick * 0.35f, 1.0f);
 
     [loop] for (int s = 0; s < 256; s++) {
         if ((float)s >= nSteps || Tn < 0.02) break;
@@ -748,7 +765,7 @@ float4 main(PS_IN i) : SV_Target {
         // (#2795) 天气图每视步查询一次, 光 od 7 采样共享 (见 weatherAt)
         float4 wGrad;
         float wWb;
-        weatherAt(p.xz, wGrad, wWb);
+        weatherAt(p.xz, advS, wGrad, wWb);
         // 天然云与笔迹同一密度链 (笔迹只注入范围 + 一半密度, 见 cloudShape)
         float d = cloudShape(p, viewLod, rd.y * dt, band, trRay, wGrad, wWb);   // dy=步竖向位移
         if (d > 0.005) {

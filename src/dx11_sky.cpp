@@ -3725,6 +3725,9 @@ void frame() {
         runClouds = false;
     }
 
+    // (#3139) march段起点打点: skmarch→skcomp 段=纯 march GPU (此前 skcomp 段
+    // 起点=img3d, 混入天空前段 GPU → 块价自标定高估 → 预算缩水 → 周期拉伸)
+    gpuprof::mark("skmarch");
     s_diag.blocksThisFrame = 0;   // (#2865) 诊断逐帧重新累计 (周期块 + show 即时块)
     // (#2865) trailSnap 冻结场退役: march/云影/合成 override 全部直读**活场** +
     // 按各自纹理的 advection 基准时刻做风补偿 (见 marchBlock)，冻结副本无补偿
@@ -4237,8 +4240,12 @@ void frame() {
             // 烘焙完成后 8 块/帧 0.13s 即出云 (旧路径需等下下周期 ~2.9s)。
             for (int b = 0; s_noise3DSrv && b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
-                    // (#2908 v4) 轮换不等 blend (rotHold 移除, 见上方注释)
-                    // 快照周期完成: 轮换 write→show→prev, 记录周期时长
+                    // (#2908 v4/#3139) 轮换不等 blend: gate 实测致周期锁死在
+                    // 旧 blendDur 上 (cycleDur 1.1s > cycTgt 0.9, 每轮再等 stale
+                    // blend = 忽快忽慢加重), Δz 钳制下截断残差不可见 → 移除
+                    // (#2908 v4) 快照周期完成: 轮换 write→show→prev, 记录周期时长
+                    s_diag.swapBlock = s_domeBlock;   // (#3139) 取证: 轮换时块进度
+                    s_diag.gateHold = 0;
                     s_domeBlock = 0;
                     s_domeFull = false;
                     if (s_domeShow >= 0) {
@@ -4400,11 +4407,17 @@ void frame() {
             s_diag.domeFull = s_domeFull;
             s_diag.dirtyPop = maskPop(s_domeDirtyMask);
             s_diag.donePop = maskPop(s_lightMask);   // (#2873) 复用为 live 光照待刷块数
+            // (#3139) 预算/节奏镜像 (判定块率塌缩与 gate 行为)
+            s_diag.marchBudget = marchBudget;
+            s_diag.blocksPerFrame = blocksPerFrame;
+            s_diag.cycTgt = (float)cycTgt;
         }
     }
 
-    // (#2316) GPU计时细分: 此前=march快照(dome块), 此后=合成pass
+    // (#2316/#3139) GPU计时细分: skmarch(前)→skcomp(此) = 纯 march GPU,
+    // 此后=合成pass (skcomp段起点改由skmarch锚定, 不再混入天空前段)
     gpuprof::mark("skcomp");
+    s_diag.blkCalMs = (float)s_blkCalMs;   // (#3139) 取证: 自标定块价
     // (#3082 W+T) 单块 march 真实 GPU 价自标定 — skcomp 段 (≈march GPU/帧均值,
     // GPU timestamp 3s 窗) × 本窗 sky::frame 调用数 = 本窗 march GPU 总量, ÷ 本窗
     // 块数 = 真实块价。预算折算须跟随实测: W/T 前 ~1.8-2.3ms/块, 后 ~0.7ms/块,
@@ -4412,8 +4425,13 @@ void frame() {
     {
         static double calT = -1e9;
         static long long calBlocks = 0, calFrames = 0;
-        calBlocks += s_diag.blocksThisFrame;
-        calFrames++;
+        // (#3139) 累计口径=gpuprof 实际测量帧 (每4帧采1次): avgMs 是采样帧均值,
+        // 若按全帧累计块数, march 稀疏时 "采样帧GPU均值 ÷ 全帧块均值" 高估块价
+        // ~4× → 预算缩水螺旋 (症状: 块率塌缩/周期拉爆/淡入淡出加重)
+        if (gpuprof::measuredThisFrame()) {
+            calBlocks += s_diag.blocksThisFrame;
+            calFrames++;
+        }
         if (now - calT >= 3.0) {
             std::vector<std::string> lbl;
             std::vector<double> avgMs;
@@ -4745,6 +4763,23 @@ void frame() {
     s_diag.realWind[0] = st.cloudWindX * kCloudAdvectK;
     s_diag.realWind[1] = st.cloudWindZ * kCloudAdvectK;
     s_diag.showAltMid = cb.cloudAltM;
+    // (#3139) 拉伸/回退数值检测: 平板几何视在角速度 ω(θ)=|wind|·sin²θ/altBase
+    // (rad/s→deg/s)。跨仰角差动剪切 = 「拉伸变斜长」的直接量化；锚点误差
+    // (age+captureT)−timeSec 应恒≈0 (代数相消), 偏离即回退跳变源。
+    {
+        const float altB = std::max(cb.cloudBaseF, 1.0f);
+        const float wMag = std::hypot(s_diag.realWind[0], s_diag.realWind[1]);
+        static const float kThetaDeg[6] = {5, 15, 30, 45, 60, 85};
+        for (int i = 0; i < 6; i++) {
+            float s = std::sin(kThetaDeg[i] * 3.1415926f / 180.0f);
+            s_diag.omega[i] = wMag * s * s / altB * (180.0f / 3.1415926f);
+        }
+        s_diag.shearRatio = s_diag.omega[5] / std::max(s_diag.omega[0], 1e-4f);
+        s_diag.anchorErrShow = (s_showT > 0) ? (cb.ageShow + s_showT - st.timeSec) : 0.0;
+        s_diag.anchorErrPrev = (s_prevT > 0) ? (cb.agePrev + s_prevT - st.timeSec) : 0.0;
+        s_diag.evolve = p.cloudEvolve;
+        s_diag.dzEst = 2.2f * 0.15f * p.cloudEvolve * (float)s_cycleDur;
+    }
     // #2793 hover 星座 → GPU 星点加亮门控 (r18.z; 0=无; 星点σ/亮度×1.3
     // #13708-6 — 全显不再经此字段)
     cb.hoverCon = (float)(s_astroHoverCon > 0 ? s_astroHoverCon : 0);

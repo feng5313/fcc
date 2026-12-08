@@ -1128,8 +1128,11 @@ float sunCloudA(float3 rd) {
     // 可见云逐点对齐; 双线性 (光柱低频, 无需 B-spline)
     // (#3139) 板底 cloudBaseF 与 march 同源 (回查错位根修, 见主合成段)
     float3 pBase = rd * (cloudBaseF / max(rd.y, 0.0002));
+    // (#3139) 均匀角漂移: 风偏移按视线斜距缩放 (advS=|pBase|/cloudAltM) = 与
+    // march/主合成同口径 → 遮挡与可见云逐点对齐且无差动剪切
+    float advS = cloudBaseF / (max(rd.y, 0.0002) * max(cloudAltM, 1.0f));
     float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
-    float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
+    float2 uv = skOctEncode(normalize(pBase - windV * ageShow * advS));
     // (#2873) dome 只存未雾化的遮挡度 u; 远距衰减与主合成同式 (Beer 视程消光)
     // = god rays 遮挡与可见云逐位一致
     float u = cloudTex.Sample(samp, uv).a;
@@ -1307,8 +1310,15 @@ float4 main(PS_IN i) : SV_Target {
         // "上下板视差相消" 让位于回查/烘焙同几何 — 1° 级恒定视差差远优于
         // 周期跳变。#2865 视差注释见 CBSky cloudAltM 填充处。
         float3 pBase = rd * (cloudBaseF / max(rd.y, 0.0002));
+        // (#3139) 均匀角漂移根修: 旧回查 off=wind·age (平板世界平移) 的视在角
+        // 速度 ω(θ)=|wind|·sin²θ/alt — 实测 alt600/风600 时天顶57°/s vs 地平
+        // 0.4°/s (差动130×) = 跨仰角云团被剪切拉斜变长。现 off=wind·age·advS
+        // (advS=|pBase|/cloudAltM) → 全仰角角速度恒=|wind|/cloudAltM, 刚体图案
+        // 漂移零剪切; march 烘焙端同缩放 (ps_clouds advS), 两快照回查代数相消
+        // 残差 ~wind²·age·captureT·|pBase|/advRef² (天顶<30m=0.05°, 不可辨)。
+        float advS = cloudBaseF / (max(rd.y, 0.0002) * max(cloudAltM, 1.0f));
         float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
-        float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
+        float2 cduv = skOctEncode(normalize(pBase - windV * ageShow * advS));
         float2 uvw = cduv * dims - 0.5;
         float2 fl = floor(uvw);
         float2 f = uvw - fl;
@@ -1355,9 +1365,9 @@ float4 main(PS_IN i) : SV_Target {
             // 用的 rd), 风补偿 cloudWind2·ageShow (=直写 CB trailOff 同值)。
             // 方向域坐标沿整条视线恒定 → 一次采样同时覆盖 R(立柱整段跨度)与
             // G(洞整条直线), 无需按柱高取两端 (旧双采样系柱域遗留, #2851 已改单域)。
-            float3 dBake = normalize(pBase - windV * ageShow);
+            float3 dBake = normalize(pBase - windV * ageShow * advS);   // (#3139) 同缩放
             float2 cT = skTrailRayC(dBake);   // #2851 κ压缩方向域 (与 march 同式)
-            float2 windOff = cloudWind2 * ageShow;
+            float2 windOff = cloudWind2 * ageShow * advS;   // (#3139) 视线斜距缩放
             // (#2892) B-spline 高阶重建 (与 march trailFieldHQ 同核) —
             // LINEAR 折线等值线会使洞缘 crossfade 混合带呈 texel 级锯齿
             float4 tr = trailLiveBs((cT + windOff + 40960.0) * (1.0 / 81920.0));
@@ -1377,7 +1387,7 @@ float4 main(PS_IN i) : SV_Target {
         // 偏移, 轮换时错位校正 = 移动回退抖动。
         if (blendEff < 0.999) {
             float3 windPrevV = float3(cloudWindPrev2.x, 0.0, cloudWindPrev2.y);
-            float2 puv = skOctEncode(normalize(pBase - windPrevV * agePrev))
+            float2 puv = skOctEncode(normalize(pBase - windPrevV * agePrev * advS))   // (#3139) 同缩放
                        * dims - 0.5;
             float4 cp = 0.0;
             if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
@@ -1403,7 +1413,7 @@ float4 main(PS_IN i) : SV_Target {
             } else {
                 // (#2316令1) 中低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
                 cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(
-                         pBase - windPrevV * agePrev)));
+                         pBase - windPrevV * agePrev * advS)));   // (#3139) 同缩放
             }
             cl = lerp(cp, cl, blendEff);
         }

@@ -168,6 +168,20 @@ struct CloudDiag {
     float showWind[2], prevWind[2];  // show/prev 烘焙域风·k (=各自回查风)
     float realWind[2];               // 实时风·k (风滑条当前值)
     float showAltMid;                // cloudAltM (回查板中基准, m)
+    // (#3139) 预算/节奏仪表化: 判定块率塌缩与 gate 行为的数据口径
+    float blkCalMs;                  // 自标定块价 (ms, 0=未标定)
+    int marchBudget;                 // 本帧折算块预算
+    int blocksPerFrame;              // 本帧计划周期块数
+    float cycTgt;                    // 名义周期目标 (s)
+    int swapBlock;                   // 最近轮换时的 s_domeBlock (应=64)
+    int gateHold;                    // 最近轮换被 blend gate 扣住的帧数
+    // (#3139) 拉伸/回退数值检测: 平板几何视在角速度 ω(θ)=|wind|·sin²θ/altBase
+    // (deg/s, θ=5/15/30/45/60/85°) — 跨仰角差动剪切=拉斜的直接量化；锚点误差
+    // = (age+captureT)−timeSec (代数相消应≈0, 非0=回退跳变源)；dzEst=周期形态差
+    float omega[6];
+    float shearRatio;                // ω(85°)/ω(5°) 剪切比
+    double anchorErrShow, anchorErrPrev;
+    float evolve, dzEst;             // 演化速率 / 本周期 Δz 估计
 };
 CloudDiag cloudDiag();
 

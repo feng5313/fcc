@@ -15,6 +15,9 @@ void shutdown();
 void frameBegin(ID3D11DeviceContext* ctx);
 // 无条件打点 — pass 被跳过时相邻 mark 差自然归 0
 void mark(const char* label);
+// (#3139) 本帧是否被 gpuprof 实际测量 (每4帧采1次) — 消费方须按测量帧累计,
+// 否则"采样帧均值 ÷ 全帧均值"在稀疏执行时高估 ~4×
+bool measuredThisFrame();
 // 帧尾: 末点 mark + disjoint End; 3s 窗口满输出日志
 void frameEnd();
 

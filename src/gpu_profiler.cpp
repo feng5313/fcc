@@ -202,8 +202,10 @@ void init(ID3D11Device* dev) {
     // (#2316) 标签静态预注册 (稳态执行顺序): 动态注册顺序=首现顺序,
     // 运行期 pass 错峰激活会致 slot 表与执行顺序错位 → 段差分乱序(负钳0)
     // (#2527) pupd/prnd=粒子update/render细分, 时序在 swayorn→part 之间
+    // (#3139) skmarch=sky::frame march段起点打点 (img3d→skmarch=天空前段,
+    // skmarch→skcomp=纯march GPU, 供块价自标定不被前段污染)
     static const char* const kStaticLabels[] = {
-        "img3d", "skcomp", "sky", "ripple", "occap", "ocfft", "ocps",
+        "img3d", "skmarch", "skcomp", "sky", "ripple", "occap", "ocfft", "ocps",
         "ocean", "swayorn", "pupd", "prnd", "part", "composite", "ui",
     };
     for (const char* l : kStaticLabels) labelIndex(l);
@@ -275,6 +277,10 @@ void mark(const char* label) {
     f.slotMask |= (1u << li);             // #3119: 记录本帧实际发出位
     f.n = li + 1;
     s_hits[li]++;   // G-6: pass 在本采样帧实际执行(计数口径=采样帧)
+}
+
+bool measuredThisFrame() {
+    return s_ring[s_cur].n >= 1;   // frameBegin 本帧已开测 (与 mark 的 f.n<1 早退同口径)
 }
 
 void frameEnd() {
