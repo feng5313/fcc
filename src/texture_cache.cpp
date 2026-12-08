@@ -31,6 +31,7 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #endif
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <set>
 #include <thread>
@@ -51,6 +52,36 @@ std::mutex g_decodingMutex;
 std::unordered_map<std::string, TexCacheEntry> g_textureCache;
 std::mutex g_textureMutex;
 size_t g_accessCounter = 0;
+
+// g_textureMutex 持锁所有权跟踪：本文件内该锁一律经 TextureLock 获取，持锁期间
+// 登记持有线程；evictTexturesLocked 据此断言调用方已持锁（Debug assert 中止，
+// Release 记 dbgPrint）。std::mutex 不可重入，同线程嵌套 TextureLock 会自锁死。
+namespace {
+bool s_texLockHeld = false;
+std::thread::id s_texLockOwner;
+
+struct TextureLock {
+    std::lock_guard<std::mutex> lk;
+    TextureLock() : lk(g_textureMutex) {
+        s_texLockOwner = std::this_thread::get_id();
+        s_texLockHeld = true;
+    }
+    ~TextureLock() { s_texLockHeld = false; s_texLockOwner = std::thread::id{}; }
+    TextureLock(const TextureLock&) = delete;
+    TextureLock& operator=(const TextureLock&) = delete;
+};
+
+bool textureLockHeld() {
+    return s_texLockHeld && s_texLockOwner == std::this_thread::get_id();
+}
+
+void assertTextureLockHeld(const char* fn) {
+    if (!textureLockHeld()) {
+        assert(!"调用方未持 g_textureMutex");
+        LOGW("[契约违规] %s 调用方未持 g_textureMutex 锁\n", fn);
+    }
+}
+}
 
 // 3D 渲染后端纹理缓存
 std::unordered_map<std::string, render::CachedTex> g_texCache3D;
@@ -266,9 +297,10 @@ void destroyAnimOwnedTexture(unsigned int texId) {
 }
 
 // ============================================================================
-// LRU 驱逐
+// LRU 驱逐（契约：调用方必须持 g_textureMutex，本函数不自行加锁）
 // ============================================================================
-void evictTextures(const std::string& protectCurrent, const std::string& protectPrev) {
+void evictTexturesLocked(const std::string& protectCurrent, const std::string& protectPrev) {
+    assertTextureLockHeld("evictTexturesLocked");
     size_t budget = getMemoryBudget();
     // (#2351) VRAM 字节预算 — Intel 核显 dedicated 仅 128MB, 缓存纹理超出
     // 即 WDDM spill, 驱动 Map/创建调用地狱化(实测数百 ms~2s, 看图翻页卡顿
@@ -397,10 +429,13 @@ void invalidateTexture(const std::string& path) {
         }
         s_chunkPaths.erase(path);
     }
-    auto it = g_textureCache.find(path);
-    if (it != g_textureCache.end()) {
-        gpuDestroyTexture(it->second.id);
-        g_textureCache.erase(it);
+    {
+        TextureLock lk;   // g_textureCache 访问持锁（与下方 pixel/3D 缓存一致）
+        auto it = g_textureCache.find(path);
+        if (it != g_textureCache.end()) {
+            gpuDestroyTexture(it->second.id);   // 条目仍在表内时销毁（保持旧语义）
+            g_textureCache.erase(it);
+        }
     }
     {
         std::lock_guard<std::mutex> plk(g_pixelMutex);
@@ -413,7 +448,7 @@ void invalidateTexture(const std::string& path) {
 }
 
 bool textureCacheAlive(unsigned int id) {
-    std::lock_guard<std::mutex> lk(g_textureMutex);
+    TextureLock lk;   // 统一经 TextureLock 持锁（所有权跟踪）
     for (const auto& kv : g_textureCache)
         if (kv.second.id == id)
             return true;
@@ -602,9 +637,9 @@ void pollChunkedTextureUploads() {
         TexCacheEntry t{(unsigned int)th, j->w, j->h, j->origW, j->origH,
                     j->downsampled, false, ++g_accessCounter};
         {
-            std::lock_guard<std::mutex> lock(g_textureMutex);
+            TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言）
             g_textureCache[j->path] = t;
-            evictTextures(g_viewer.currentSource, g_prevSource);
+            evictTexturesLocked(g_viewer.currentSource, g_prevSource);
         }
         if (render::g_backend) {
             std::lock_guard<std::mutex> lk(g_texMutex3D);
@@ -677,9 +712,9 @@ void pollChunkedTextureUploads() {
                 TexCacheEntry t{(unsigned int)j->handle, j->w, j->h, j->origW,
                             j->origH, j->downsampled, false, ++g_accessCounter};
                 {
-                    std::lock_guard<std::mutex> lock(g_textureMutex);
+                    TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言）
                     g_textureCache[j->path] = t;
-                    evictTextures(g_viewer.currentSource, g_prevSource);
+                    evictTexturesLocked(g_viewer.currentSource, g_prevSource);
                 }
                 {
                     std::lock_guard<std::mutex> lk(g_texMutex3D);
@@ -823,9 +858,9 @@ static TexCacheEntry uploadPixelData(const std::string& path, const PixelData& p
                      false,
                      ++g_accessCounter};
     {
-        std::lock_guard<std::mutex> lock(g_textureMutex);
+        TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言）
         g_textureCache[path] = result;
-        evictTextures(g_viewer.currentSource, g_prevSource);
+        evictTexturesLocked(g_viewer.currentSource, g_prevSource);
     }
     evictPixelCache(g_viewer.currentSource, g_prevSource);
     texBootMarkOnce(1, "首图:GPU纹理就绪");   // (#2345) 上屏路径归因
@@ -853,7 +888,7 @@ static TexCacheEntry uploadPixelData(const std::string& path, const PixelData& p
 // ============================================================================
 TexCacheEntry loadTextureFromCache(const std::string& path) {
     {
-        std::lock_guard<std::mutex> lock(g_textureMutex);
+        TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言）
         auto it = g_textureCache.find(path);
         if (it != g_textureCache.end() && it->second.id != 0) {
             it->second.lastUsed = ++g_accessCounter;
@@ -880,7 +915,7 @@ TexCacheEntry loadTextureFromCache(const std::string& path) {
 // ============================================================================
 TexCacheEntry loadTexture(const std::string& path) {
     {
-        std::lock_guard<std::mutex> lock(g_textureMutex);
+        TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言）
         auto it = g_textureCache.find(path);
         if (it != g_textureCache.end() && it->second.id != 0) {
             it->second.lastUsed = ++g_accessCounter;
@@ -1351,7 +1386,7 @@ void pollHiResUpgrade() {
         bool upgraded = false;
         TexCacheEntry newTex;
         {
-            std::lock_guard<std::mutex> lock(g_textureMutex);
+            TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言）
             auto it = g_textureCache.find(g_viewer.currentSource);
             if (it != g_textureCache.end() && it->second.id != 0 &&
                 !it->second.uploading &&
