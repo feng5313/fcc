@@ -11,6 +11,8 @@
 #include "self_installer.h"     // g_installerMode/g_shareMode — 安装/分享程序常态显示(#15557)
 #include "fcc_version.h"        // FCC_VERSION_STR
 #include "desktop_wallpaper.h"  // desktopWallpaperIsActive()
+#include "video_control_panel.h"  // videoControlPanelVisible() — 底部媒体面板让位(#15870)
+#include "music_control_panel.h"  // musicControlPanelVisible()
 #include "imgui.h"              // ImDrawList / CalcTextSizeA / Style
 
 #include <cfloat>
@@ -93,6 +95,14 @@ Layout computeLayout() {
 
 // 同位提示占用(busy 忙碌 / 看门狗卡死) → 徽标让位(提示优先显示)
 bool hintOccupied() { return busy::active() || watchdog::stallBadgeVisible(); }
+
+// (#15870 风主令) 底部媒体控制面板显示期间(含淡入淡出过渡) → 徽标让位隐藏。
+// 面板与徽标同处画面底部一隅: 音乐→音乐面板, 动画(GIF/WebP/FCP/FBX骨骼)与
+// 视频→视频面板(renderer 统一分发), 常驻徽标(安装版/分享版/内嵌图)会与面板
+// 视觉重叠遮挡。面板淡出归零后徽标自动恢复(恢复走淡入)。
+bool mediaPanelShown() {
+    return videoControlPanelVisible() || musicControlPanelVisible();
+}
 
 // 常态显示场景(#15557 风主令): 无文件参数启动(内嵌 fcc.jpg) / 安装程序版 /
 // 分享程序 → 左下角「风吹吹+版本」按钮不依赖悬停常驻(同位有提示时自动隐藏,
@@ -215,10 +225,13 @@ bool updateHover(const POINT& cursor, bool uiBlocked) {
     // 期望显示态: 悬停(看图模式) 或 常态(内嵌图/安装版/分享版); 同位提示占用则让位。
     // (#15563 风主令修复) 光标落在任意 UI 面板上不再隐藏徽标 —— 面板通常在别处,
     // 旧条件使鼠标一碰到面板就消失; 覆盖处的点击交由 hitRect.valid=false 让位给面板。
-    const bool want = L.ok && !hintOccupied() && (hov || persistent());
-    // 熄灭沿必须唤醒一帧: 静止场景主循环无渲染帧, 淡出动画(tickFade)无从推进,
-    // 徽标会冻结在屏幕上(已呈现帧持久保持)。
-    if (s_want && !want) g_viewer.needsUpdate = true;
+    // (#15870 风主令) 底部媒体控制面板(音乐/动画/视频)显示期间徽标让位不显示
+    // (与光标位置无关, 面板淡出后自动恢复)。
+    const bool want = L.ok && !hintOccupied() && !mediaPanelShown() && (hov || persistent());
+    // 翻转沿(熄灭或点亮)必须唤醒一帧: 静止场景主循环无渲染帧, 淡入/淡出动画
+    // (tickFade)无从推进, 徽标会冻结在屏幕上(已呈现帧持久保持)。点亮沿同需
+    // (面板/提示消失后徽标恢复淡入)。
+    if (want != s_want) g_viewer.needsUpdate = true;
     s_want = want;
     return hov;
 }
@@ -241,9 +254,10 @@ void tickFade() {
 
 void draw() {
     s_hit = HitRect{};
-    // 同位提示占用(busy/卡死) → 立即让位不绘制(不与提示交叉淡出);
-    // 仅鼠标离开(看图模式)时走淡出动画。UI 面板覆盖不影响显示(#15563)。
-    if (s_alpha <= 0.01f || hintOccupied()) return;
+    // 同位提示占用(busy/卡死)或底部媒体面板显示 → 立即让位不绘制(不与提示/
+    // 面板交叉淡出); 仅鼠标离开(看图模式)时走淡出动画。其它 UI 面板覆盖不
+    // 影响显示(#15563)。
+    if (s_alpha <= 0.01f || hintOccupied() || mediaPanelShown()) return;
     const Layout L = computeLayout();
     if (!L.ok) return;
 
