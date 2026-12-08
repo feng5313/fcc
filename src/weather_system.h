@@ -63,8 +63,12 @@ struct Params {
     float turbidity = 0.0f;        // 浑浊度 0~10 (默认0=纯瑞利湛蓝; 6 霾 10 浓雾)
     float fogDensity = 0.15f;      // 地平线雾 0~1
 
-    // ── 体积云 ── (#2796风主令: 覆盖率0.16/密度0.8/云底600m/风速36m/s/演化0.03)
-    float cloudCoverage = 0.16f;   // 覆盖率 0~1
+    // ── 体积云 ── (#2796风主令: 密度0.8/云底600m/风速36m/s/演化0.03; #15896风主令:
+    // 滑条改 cloudCoverageRatio 真实云层/天空面积比 0~1 默认0.3, 经实测标定映射
+    // 写入 cloudCoverage — 消费代码(shader/dx11_sky/粒子)与云层特征零改动)
+    float cloudCoverageRatio = 0.3f;  // 真实云层/天空面积比 0~1 (滑条/env/lua 绑定)
+    float cloudCoverage = 0.135f;     // 覆盖率 0~1 (shader 消费参数, 语义不变;
+                                      //  默认=coverageFromRatio(0.3) 标定值)
     float cloudDensity = 0.8f;     // 密度 0.05~1
     float cloudAltitude = 600.0f;  // 云底高度 0~4000 m
     float cloudThickness = 1600.0f;// 云层厚度 100~8000 m (#2845 放宽)
@@ -226,6 +230,15 @@ void zoomSkyBody(int body, int dir, float stepPx, float dispH);
 // 实时天气接管期间跳过联动 (weather.lua 写入实测云量)。
 // 预设应用/JSON加载不经此口 (成套参数自洽)。
 void setPrecipKind(int k);
+
+// ── #15896 cloudCoverageRatio ↔ cloudCoverage 实测标定映射 ──
+// ratio = 真实云层/天空面积比 (滑条语义); cov = shader 消费参数 (旧语义 wc=cov·wb,
+// 面积响应 S 形极陡: 有效区间 cov 0.09~0.28, cov≥0.55 面积饱和满铺 — 实测见 cpp 表)。
+// 两个同步写入口: 所有写路径 (滑条/env/lua/JSON/降水联动) 经此保持成对一致。
+float coverageFromRatio(float ratio);     // ratio → cov (正映射)
+float ratioFromCoverage(float cov);       // cov → ratio (逆映射)
+void  setCloudCoverage(float cov);        // 写 cov + 同步 ratio
+void  setCloudCoverageRatio(float ratio); // 写 ratio + 同步 cov
 
 // 主循环每帧调用 (渲染帧内, dt 秒): 时间推进 + 状态派生
 void frameUpdate(float dt);

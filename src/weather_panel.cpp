@@ -269,7 +269,10 @@ void skySection() {
 
     // ── 云层 (质量跟随全局特效级别 — aq, 无独立档位) ──
     sectionTitle(_("云层"));
-    sliderF(_("云覆盖率"), &p.cloudCoverage, 0.0f, 1.0f, "%.4f", 0.0001f);
+    // (#15896) 云覆盖率滑条 = 真实云层/天空面积比 0~1 (默认 0.3=30%面积) —
+    // 实测标定映射写入 cloudCoverage, shader 消费语义/云层特征零改动
+    if (sliderF(_("云覆盖率"), &p.cloudCoverageRatio, 0.0f, 1.0f, "%.3f", 0.001f))
+        setCloudCoverageRatio(p.cloudCoverageRatio);
     sliderF(_("云密度"), &p.cloudDensity, 0.0f, 1.0f, "%.3f");
     sliderF(_("云底高度 (米)"), &p.cloudAltitude, 0.0f, 4000.0f, "%.0f", 1.0f);
     // #2845: 厚度范围放宽 (旧上限 2500m 拉满仍显窄) — march 步数恒定,

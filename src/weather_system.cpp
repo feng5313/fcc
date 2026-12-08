@@ -240,13 +240,85 @@ void zoomSkyBody(int body, int dir, float stepPx, float dispH) {
     *dst = (std::min)((std::max)(*dst + dDeg, 0.2f), 30.0f);
 }
 
+// ---------------------------------------------------------------------------
+// (#15896) cloudCoverageRatio ↔ cloudCoverage 实测标定映射
+// ---------------------------------------------------------------------------
+// 旧语义 wc=cov·wb 的面积响应 S 形极陡 (GPU 实测: debug-server 渲染差分, 正午/
+// 默认云几何/wind=0/evolve=0/dome 重建完成口径, 云判据=蓝优势度下降|强压暗):
+//   cov 0.09→3% / 0.11→12% / 0.135→30% / 0.16→48% / 0.22→85% / 0.28→95%
+//   / cov≥0.55 面积饱和≈满铺 — 旧滑条 0~1 的有效区间只有前 20% (语义不明根源)。
+// 表 {ratio, cov} = 实测 A(cov) 的逆映射:
+//   诚实段 ratio≤0.95: 滑条值 = 真实天空面积分数 (实测面积, 全档误差<2%);
+//   尾段 ratio>0.95: 面积已满铺 (A≈1), cov 0.28→1.0 保留给风暴加浓 (密度/暗幕/
+//   粒子 humidity/stormF 链全表达域可达), 实测面积恒≥滑条值 — 语义不夸大。
+// 映射只动 CPU 写入口, shader/dx11_sky/粒子消费代码零改动, 云层特征不变。
+// 标定条件=默认云几何参数 (云底600m/厚1600m/密度0.8), 他档下为近似单调映射。
+static const float s_covRatioMap[][2] = {   // {ratio, cov} 两列均严格单调
+    {0.000f, 0.000f}, {0.004f, 0.070f}, {0.012f, 0.080f}, {0.029f, 0.090f},
+    {0.065f, 0.100f}, {0.121f, 0.110f}, {0.151f, 0.115f}, {0.221f, 0.125f},
+    {0.261f, 0.130f}, {0.300f, 0.135f}, {0.340f, 0.140f}, {0.378f, 0.145f},
+    {0.480f, 0.160f}, {0.546f, 0.170f}, {0.582f, 0.175f}, {0.693f, 0.190f},
+    {0.760f, 0.200f}, {0.847f, 0.220f}, {0.903f, 0.240f}, {0.919f, 0.250f},
+    {0.942f, 0.270f}, {0.950f, 0.280f},
+    // 尾段: 满铺后风暴加浓 (面积≈1, 密度/暗度随 cov 上升)
+    {0.960f, 0.330f}, {0.970f, 0.420f}, {0.980f, 0.550f}, {0.990f, 0.750f},
+    {1.000f, 1.000f},
+};
+static const int kCovRatioN =
+    (int)(sizeof(s_covRatioMap) / sizeof(s_covRatioMap[0]));
+
+// 表正查: x=列0(ratio) → y=列1(cov); 二分 + 线性
+static float covRatioLookup(float ratio) {
+    ratio = clampf(ratio, 0.0f, 1.0f);
+    if (ratio <= s_covRatioMap[0][0]) return s_covRatioMap[0][1];
+    if (ratio >= s_covRatioMap[kCovRatioN - 1][0]) return s_covRatioMap[kCovRatioN - 1][1];
+    int lo = 0, hi = kCovRatioN - 1;
+    while (hi - lo > 1) {
+        int mid = (lo + hi) / 2;
+        if (s_covRatioMap[mid][0] <= ratio) lo = mid; else hi = mid;
+    }
+    float t = (ratio - s_covRatioMap[lo][0]) /
+              (s_covRatioMap[hi][0] - s_covRatioMap[lo][0]);
+    return s_covRatioMap[lo][1] + t * (s_covRatioMap[hi][1] - s_covRatioMap[lo][1]);
+}
+
+// 表逆查: x=列1(cov) → y=列0(ratio)
+static float covRatioReverse(float cov) {
+    cov = clampf(cov, 0.0f, 1.0f);
+    if (cov <= s_covRatioMap[0][1]) return s_covRatioMap[0][0];
+    if (cov >= s_covRatioMap[kCovRatioN - 1][1]) return s_covRatioMap[kCovRatioN - 1][0];
+    int lo = 0, hi = kCovRatioN - 1;
+    while (hi - lo > 1) {
+        int mid = (lo + hi) / 2;
+        if (s_covRatioMap[mid][1] <= cov) lo = mid; else hi = mid;
+    }
+    float t = (cov - s_covRatioMap[lo][1]) /
+              (s_covRatioMap[hi][1] - s_covRatioMap[lo][1]);
+    return s_covRatioMap[lo][0] + t * (s_covRatioMap[hi][0] - s_covRatioMap[lo][0]);
+}
+
+float coverageFromRatio(float ratio) { return covRatioLookup(ratio); }
+float ratioFromCoverage(float cov)   { return covRatioReverse(cov); }
+
+void setCloudCoverage(float cov) {
+    g_params.cloudCoverage = clampf(cov, 0.0f, 1.0f);
+    g_params.cloudCoverageRatio = covRatioReverse(g_params.cloudCoverage);
+}
+
+void setCloudCoverageRatio(float ratio) {
+    g_params.cloudCoverageRatio = clampf(ratio, 0.0f, 1.0f);
+    g_params.cloudCoverage = covRatioLookup(g_params.cloudCoverageRatio);
+}
+
 // 降水类型 → 云层合意下限 (#2525 风主令): 降水必出自厚实云层 —
 // 雨=雨层云(阴, 偶有云隙) / 雪=蔽光层云(均匀亮灰, 光学较薄) /
 // 冰雹=积雨云强对流(最厚最暗); 低于下限的"晴空降雨"视觉割裂。
-// 只抬不压 (max 合并): 用户已设更厚的云不动。#15862 覆盖率=云层覆盖天空的面积
-// 分数 (ps_clouds covAreaMask 分位门限) → 降水下限按**蔽天面积**重标: 雨层云/蔽光
-// 层云近满铺 (0.85/0.90)，积雨云强对流带间隙 (0.75)。下限标定同 weather.lua
+// 只抬不压 (max 合并): 用户已设更厚的云不动。下限标定同 weather.lua
 // cov→dens 关系 (0.35+cov×0.35)。
+// #3135: 恢复 #2525 风主令原始下限 (雨0.65/雪0.70/雹0.85, 旧语义 cov 标定) —
+// 0.85/0.90/0.75 系 #15862 面积语义标定值随 evil-merge 残留 (26d8ea1d0), 在
+// 已恢复的旧语义下等效暗幕过浓 (1d0b0f954 已根修 shader 三文件, 此处补齐);
+// 写入口改 setCloudCoverage 同步 cloudCoverageRatio (#15896)。
 // #2528 风主令: 关(0)=停止降水 → 云量覆盖率/密度复位默认 (Params 默认值单一来源),
 // 降水档遗留的阴云参数随之解除 (演进自 #2525 "关闭不回滚" 语义)。
 void setPrecipKind(int k) {
@@ -254,18 +326,18 @@ void setPrecipKind(int k) {
     if (g_liveApply) return;   // 实时天气接管: weather.lua 自带实测云量, 不联动
     float covMin = 0.0f, denMin = 0.0f;
     switch (k) {
-        case 1:  covMin = 0.85f; denMin = 0.60f; break;  // 雨 (雨层云蔽天)
-        case 3:  covMin = 0.90f; denMin = 0.55f; break;  // 雪 (蔽光层云均匀亮灰)
-        case 4:  covMin = 0.75f; denMin = 0.80f; break;  // 冰雹 (积雨云强对流)
+        case 1:  covMin = 0.65f; denMin = 0.60f; break;  // 雨 (雨层云, 偶有云隙)
+        case 3:  covMin = 0.70f; denMin = 0.55f; break;  // 雪 (蔽光层云均匀亮灰)
+        case 4:  covMin = 0.85f; denMin = 0.80f; break;  // 冰雹 (积雨云强对流最厚最暗)
         default:
             if (k == 0) {   // 关: 复位云量默认 (#2528)
                 Params d;   // 默认值单一来源, 避免硬编码与头文件漂移
-                g_params.cloudCoverage = d.cloudCoverage;
+                setCloudCoverage(d.cloudCoverage);
                 g_params.cloudDensity = d.cloudDensity;
             }
             return;         // 其他: 不联动
     }
-    if (g_params.cloudCoverage < covMin) g_params.cloudCoverage = covMin;
+    if (g_params.cloudCoverage < covMin) setCloudCoverage(covMin);
     if (g_params.cloudDensity < denMin) g_params.cloudDensity = denMin;
 }
 
@@ -281,7 +353,9 @@ bool Params::operator==(const Params& o) const {
            starYaw == o.starYaw && starPitch == o.starPitch &&
            sunDiskSize == o.sunDiskSize && moonDiskSize == o.moonDiskSize &&
            turbidity == o.turbidity && fogDensity == o.fogDensity &&
-           cloudCoverage == o.cloudCoverage && cloudDensity == o.cloudDensity &&
+           cloudCoverage == o.cloudCoverage &&
+           cloudCoverageRatio == o.cloudCoverageRatio &&
+           cloudDensity == o.cloudDensity &&
            cloudAltitude == o.cloudAltitude && cloudThickness == o.cloudThickness &&
            cloudWind == o.cloudWind && cloudWindDir == o.cloudWindDir &&
            cloudDetail == o.cloudDetail &&
@@ -338,6 +412,7 @@ std::string paramsToJsonString(const Params& p) {
     j["turbidity"] = p.turbidity;
     j["fogDensity"] = p.fogDensity;
     j["cloudCoverage"] = p.cloudCoverage;
+    j["cloudCoverageRatio"] = p.cloudCoverageRatio;   // #15896 真实面积比
     j["cloudDensity"] = p.cloudDensity;
     j["cloudAltitude"] = p.cloudAltitude;
     j["cloudThickness"] = p.cloudThickness;
@@ -408,7 +483,15 @@ bool paramsFromJsonString(const std::string& s, Params& out) {
         out.lightInfluence = getF("lightInfluence", out.lightInfluence);
         out.turbidity = getF("turbidity", out.turbidity);
         out.fogDensity = getF("fogDensity", out.fogDensity);
-        out.cloudCoverage = getF("cloudCoverage", out.cloudCoverage);
+        // (#15896) ratio 为权威 (滑条语义, 自愈不一致存档); 旧档无 ratio 字段 →
+        // 读 cov 后反算 ratio (视觉零回归)
+        if (j.contains("cloudCoverageRatio") && j["cloudCoverageRatio"].is_number()) {
+            out.cloudCoverageRatio = (float)j["cloudCoverageRatio"];
+            out.cloudCoverage = coverageFromRatio(out.cloudCoverageRatio);
+        } else {
+            out.cloudCoverage = getF("cloudCoverage", out.cloudCoverage);
+            out.cloudCoverageRatio = ratioFromCoverage(out.cloudCoverage);
+        }
         out.cloudDensity = getF("cloudDensity", out.cloudDensity);
         out.cloudAltitude = getF("cloudAltitude", out.cloudAltitude);
         out.cloudThickness = getF("cloudThickness", out.cloudThickness);
@@ -509,6 +592,7 @@ void copySkyFields(Params& dst, const Params& src) {
     dst.turbidity = src.turbidity;
     dst.fogDensity = src.fogDensity;
     dst.cloudCoverage = src.cloudCoverage;
+    dst.cloudCoverageRatio = src.cloudCoverageRatio;   // #15896 真实面积比
     dst.cloudDensity = src.cloudDensity;
     dst.cloudAltitude = src.cloudAltitude;
     dst.cloudThickness = src.cloudThickness;
@@ -1400,10 +1484,14 @@ void registerEnv() {
                       [] { return params().fogDensity; },
                       [](double v) { params().fogDensity = (float)v; },
                       "地平线雾 0~1");
+    env.registerFloat("weather.cloudCoverageRatio",
+                      [] { return params().cloudCoverageRatio; },
+                      [](double v) { setCloudCoverageRatio((float)v); },
+                      "真实云层/天空面积比 0~1 默认0.3 (#15896; 标定映射写 cloudCoverage)");
     env.registerFloat("weather.cloudCoverage",
                       [] { return params().cloudCoverage; },
-                      [](double v) { params().cloudCoverage = (float)v; },
-                      "云覆盖率 0~1");
+                      [](double v) { setCloudCoverage((float)v); },
+                      "云覆盖率参数 0~1 (shader 消费; 写入同步 coverageRatio #15896)");
     env.registerFloat("weather.cloudDensity",
                       [] { return params().cloudDensity; },
                       [](double v) { params().cloudDensity = (float)v; },

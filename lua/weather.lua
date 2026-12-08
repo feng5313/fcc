@@ -333,21 +333,21 @@ local function mapCurrent(c)
         inten = clamp(math.max(inten, precipMm / 8), 0.10, 1.0)
     end
 
-    -- 云量: 实测%优先; 无值按 code 档
-    local cov
+    -- 云量: 实测%优先; 无值按 code 档 (#15896: 面积比语义 — ratio=真实云层/
+    -- 天空面积比, env 写 weather.cloudCoverageRatio 经标定映射进 cloudCoverage)
+    local ratio
     if cc >= 0 then
-        cov = cc / 100.0
+        ratio = cc / 100.0
     else
-        cov = ({[0] = 0.06, 0.16, 0.42, 0.85})[math.min(code, 3)] or 0.5
+        ratio = ({[0] = 0.06, 0.16, 0.42, 0.85})[math.min(code, 3)] or 0.5
     end
-    local dens = 0.35 + cov * 0.35
 
     -- 雾 / 浑浊度
     local fog = 0.15
     local turb = 2.0
     if code == 45 then fog, turb = 0.55, 5.0
     elseif code == 48 then fog, turb = 0.70, 5.0
-    elseif cov > 0.85 then turb = 2.6 end
+    elseif ratio > 0.85 then turb = 2.6 end
 
     -- 风: m/s (气象"来向"+180°=吹去向, weather.cloudWindDir 为吹去向)
     local wind = clamp(tonumber(c.wind_speed_10m) or 3, 0, 40)
@@ -368,8 +368,7 @@ local function mapCurrent(c)
     return {
         precipKind = kind,
         precipIntensity = inten,
-        cloudCoverage = cov,
-        cloudDensity = dens,
+        cloudCoverageRatio = ratio,
         cloudWind = wind,
         cloudWindDir = wdir,
         fogDensity = fog,
@@ -384,7 +383,7 @@ end
 -- 应用 / 快照 / 恢复
 -- ---------------------------------------------------------------------------
 local APPLY_KEYS = {
-    "precipKind", "precipIntensity", "lightning", "cloudCoverage",
+    "precipKind", "precipIntensity", "lightning", "cloudCoverageRatio",
     "cloudDensity", "cloudWind", "cloudWindDir", "fogDensity", "turbidity",
     "timeOfDay", "autoCycle",
 }
@@ -394,6 +393,10 @@ local function applyWX(wx)
     -- 关闭恢复快照后由 tick 复位 false
     envset("weather.live.apply", true)
     for k, v in pairs(wx) do envset("weather." .. k, v) end
+    -- (#15896) 云密度跟随生效覆盖率 (cov→dens=0.35+cov×0.35 原标定关系,
+    -- cov=映射后生效值 — env 写 ratio 后回读)
+    local cov = envget("weather.cloudCoverage")
+    envset("weather.cloudDensity", 0.35 + cov * 0.35)
 end
 
 local function snapshotParams()

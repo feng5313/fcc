@@ -1724,6 +1724,7 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
     out["horizonV"] = st.horizonV;
     out["fovV"] = p.fovVRad();
     out["coverage"] = p.cloudCoverage;
+    out["coverageRatio"] = p.cloudCoverageRatio;   // #15896 真实面积比
     out["density"] = p.cloudDensity;
     // #2730 取证: 云交互门控链 (shouldRun=sky/ocean开关+线框激活; want=|brush|·sky)
     out["skyEnabled"] = p.skyEnabled;
