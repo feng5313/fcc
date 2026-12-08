@@ -683,16 +683,10 @@ static double s_shapeEditT = -1.0;    // 最近一次云形参数突变时刻 (�
 static uint64_t s_domeDirtyMask = 0;
 static double s_domeDirtyUntilT = -1.0;
 // (#2873) show 纹理需用 **live 光照** 重 march 的块位图 (8×8=64 块)。
-// 太阳/月相/浊度/云色变更 → 置满; frame() **单帧整幅降质爆刷** (风主令#14446①:
+// 太阳/月相/浊度/云色变更 → 置满; frame() **单帧整幅爆刷** (风主令#14446①:
 // 旧按份额逐块刷 → 相邻块明暗基不同步 ΔL≈25 = 自左至右块状递次更新硬边界),
 // 形态冻结、全块同参数同帧 → 零边界; 刷完锁存 s_showSnap 光照字段=live。
 static uint64_t s_lightMask = 0;
-// (#2873①) show 当前烘焙降质系数: 爆刷后置 kLightBurstScale, 轮换/复位回 1 —
-// 笔迹脏块等后续 show 重 march 沿用同值, 保证同一纹理内步进数一致 (无块边界)
-static float s_showQ = 1.0f;
-static const float kLightBurstScale = 0.35f;   // (#2889) 爆刷降质: 只作用向光 od
-                                               // 采样 lightSteps×0.35 (视步数不降,
-                                               // 云形态与满质逐位一致)
 // (#2872) dome RT 重建 (画质档变/首次创建) 后置位 — frame()  dome 段消费并
 // **整周期原子复位** (块进度/时基/crossfade/位图/空闲锁), 否则新纹理已清零
 // 而块进度续跑 → 一轮"完成"后 show 只有尾部几块有云 = 启动分块显现硬边界。
@@ -3776,7 +3770,6 @@ void frame() {
                 s_domeDirtyMask = 0;
                 s_domeDirtyUntilT = -1.0;
                 s_lightMask = 0;   // (#2873) 新纹理未烘焙, live 光照位图一并复位
-                s_showQ = 1.0f;    // (#2873①) 新纹理无降质烘焙残留
                 s_trailFootNextT = -1.0;   // 位图重建立即执行
                 s_trailMarchNextT = -1.0;  // 即时块刷新立即执行
                 s_liveDirtyAny = false;
@@ -3827,7 +3820,7 @@ void frame() {
             };
             // (#2873) 光照类编辑不再走 markDomeFast 即刻揭示: 云色/相位/强度由合成端
             // 实时重光照承担, 向光自阴影基由 show live 重 march 承担 (见下方 staleness
-            // — (#2873①) 爆刷为单帧整幅降质, 故编辑不再无条件置满位图: 连续拖滑条
+            // — 爆刷为单帧整幅, 故编辑不再无条件置满位图: 连续拖滑条
             // 每帧置满 = 每帧 ≈22ms GPU; 改由 staleness 阈值+间隔封顶统一驱动)。
             // (#3033) 旧 lightEdit/s_lastTod… params 逐帧基准跟踪已删 — staleness
             // 一律以「已烘焙 s_showSnap vs live」度量, 与 params 写法无关。
@@ -4044,7 +4037,7 @@ void frame() {
             // live 直写带 off → 两者在窗口边界错位 = 逆风划云头部硬边界)。
             auto marchBlock = [&](int px, int py, int pw, int ph,
                                   const DomeSnap& snap, int dstIdx,
-                                  double bakeBaseT, float qScale = 1.0f) {
+                                  double bakeBaseT, bool liveLight = false) {
                 CBClouds cb = {};
                 // dome 方向空间 — 屏幕/图片映射字段不适用 (保留兼容占位)
                 cb.horizonV = snap.horizonV;
@@ -4058,12 +4051,10 @@ void frame() {
                 cb.coverage = snap.coverage;
                 cb.density = snap.density;
                 cb.detailAmp = snap.detailAmp;   // (#2316令1) 画质档折减已冻结在快照
-                // (#2872) 快照同源 (旧直读当帧画质档); (#2873①→#2889) qScale
-                // 降质**只作用于向光 od 采样步数** (低频明暗分布, 同批全块同参数
-                // = 块间零差异); 视步数不再降 — 旧版 nSteps 216→76 使爆刷重烘的
-                // 云 alpha/轮廓欠采样坍缩变薄 (视路 span∝云厚 → 厚云淡出更多,
-                // 风主#14608「移动太阳时云层大部分淡出, 停止后轮换满质 crossfade
-                // 恢复 = 淡入」根因) — 视步数与该纹理满质烘焙一致 (同 dt/同抖动
+                // (#2872) 快照同源 (旧直读当帧画质档); (#2889) 视步数不降 —
+                // 旧版爆刷 nSteps 216→76 使重烘的云 alpha/轮廓欠采样坍缩变薄
+                // (视路 span∝云厚 → 厚云淡出更多, 风主#14608「移动太阳时云层
+                // 大部分淡出」根因) — 视步数与该纹理满质烘焙一致 (同 dt/同抖动
                 // hash/同步进序列) → 形态三通道逐位不变, 移动太阳只改明暗。
                 cb.steps = snap.steps;
                 cb.windX = snap.windX * kCloudAdvectK;   // #2100 ×10→×0.6 (#9656两轮:
@@ -4072,14 +4063,13 @@ void frame() {
                                                  // 与场平流/显示 advection 同源常量;
                                                  // (#2872) 取快照风 — 实时风会让周期
                                                  // 内先后烘焙的块形态域错位 = 块硬边界
-                // (#2900) 向光 od 采样步数**恒为 2** — 与爆刷版共用同一采样集
+                // (#2900) 向光 od 采样步数**恒为 2** — 满质与爆刷共用同一采样集
                 // (d0,d1,dFar) + 同一 rhoAvg 公式 → 逐位数值一致。旧式满质按
                 // 画质档 3/5/6 步: 锥形扩散第 3+ 步横向偏移数百 m 在碎积云区
                 // 系统性采出云柱 (d3≈0) → rhoAvg=(d0+d1)/3 vs 爆刷 (d0+d1)/2,
                 // od 差 ~33% → 停止拖太阳后 crossfade 揭示满质版 = 云层整幅变
                 // 亮 (风主#14739: 阴影暗部逐渐变亮, 立体感远不如爆刷版)。
-                // od 为柔和低频项 (#2873), 2 步标定 = 风主验收的爆刷版观感;
-                // qScale 降质参数自此只承载 dstIdx==show 的 live 光照语义。
+                // od 为柔和低频项 (#2873), 2 步标定 = 风主验收的观感。
                 cb.lightSteps = 2.0f;
                 cb.noiseScale = 1.0f / 900.0f;
                 cb.evolve = snap.evolve;
@@ -4111,11 +4101,14 @@ void frame() {
                 memcpy(cb.sunColor, snap.sunColor, sizeof(cb.sunColor));
                 cb.turbidity = snap.turbidity;
                 memcpy(cb.moonColor, snap.moonColor, sizeof(cb.moonColor));
-                // (#2873) 写 show 的块 (笔迹脏块 / live 光照重 march) 强制取**当帧**
-                // 光照: 向光 od 自阴影基 (dome r/g/b) 必须随太阳实时变化 — 形态/
-                // 时基/云形仍取该纹理自己的冻结快照, 除明暗基外逐位不变 = 无块边界。
-                // write 纹理走快照值 (周期内一致性), 轮换后立即由 s_lightMask 刷回。
-                if (dstIdx == s_domeShow) {
+                // (#2873) live 光照由调用方显式声明 (liveLight): 仅整幅原子爆刷
+                // 允许 — 全 64 块同帧同 live 光照 → 块间零差。写 show 的部分块
+                // (笔迹脏块) 一律取 snap (=s_showSnap) 光照: 与该纹理其余块
+                // (轮换 s_snap 冻结烘) 同一基 — 旧 dstIdx==show 隐式强制 live,
+                // 拖太阳时 (云鼠标笔刷滑条开着, 光标轨迹持续 stamp) 脏块用当帧
+                // 太阳、周围块用冻结太阳 → od 基块间跳变 = dome 块边界断层
+                // (风主 #15900); 形态/时基仍取该纹理冻结快照不变。
+                if (liveLight) {
                     memcpy(cb.sunDir, st.sunDir, sizeof(cb.sunDir));
                     memcpy(cb.moonDir, st.moonDir, sizeof(cb.moonDir));
                     cb.dayF = st.dayF;
@@ -4287,7 +4280,6 @@ void frame() {
                     // (#2908) 旧值先滚入 s_prevSnap (云影 morphEff 插值起点)
                     s_prevSnap = s_showSnap;
                     s_showSnap = s_snap;
-                    s_showQ = 1.0f;   // (#2873①) 新 show 全块满质烘焙 (降质归一)
                     // (#2873) 本周期冻结光照与 live 差超阈 → 新 show 立即整幅刷回
                     // live (形态不变, 只改向光自阴影基)。#3033: 连续漂移下不刷 —
                     // 本纹理刚按周期起始冻结的 live 光照烘出, 再整幅重烘只抹平
@@ -4352,10 +4344,9 @@ void frame() {
                     int b = 0;
                     while (!(pend & (1ull << b))) b++;
                     pend &= ~(1ull << b);
-                    // (#2873①) qScale=s_showQ: show 已被降质爆刷时同参重 march,
-                    // 否则同纹理内满质块/降质块混装 = 密度差异块边界
+                    // 光照基 = s_showSnap (与 show 其余块同源, 见 marchBlock 注释)
                     marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
-                               s_showSnap, s_domeShow, baseT, s_showQ);
+                               s_showSnap, s_domeShow, baseT);
                     n++;
                 }
                 // 写 show.rtv 后合成端要绑 show.srv: 同帧 RTV→SRV 必解绑
@@ -4367,12 +4358,12 @@ void frame() {
                              pend == 0;   // (#2872) 脏块全刷完才强制 blend=1
 
             // ── (#2873) show live 光照重 march ──
-            // (#2873 风主令#14446①) **单帧整幅降质爆刷**: mask 一帧内全部重
+            // (#2873 风主令#14446①) **单帧整幅爆刷**: mask 一帧内全部重
             // march → 全图同一时刻换到 live 光照基, 块间零差异。旧份额制
             // (High ≈1块/帧, 64 帧刷完 ≈1.8s) 使刷新期相邻块明暗基不同步
             // ΔL≈25 → 「自左至右块状递次更新带硬边界」(实测 blk.py t=0.5s 格差
-            // 15~25)。降质只作用向光 od 采样步数 (lightSteps, 低频量观感无碍),
-            // 视步数与满质一致 → 云形态/可见性逐位不变 (#2889); 单块 GPU ≈0.9ms,
+            // 15~25)。od 采样集与周期块同源 (lightSteps 恒 2, #2900) →
+            // 云形态/可见性逐位不变 (#2889); 单块 GPU ≈0.9ms,
             // 整幅 ≈59ms; 调用侧间隔封顶 (手设 0.2s / 循环 1.0s) → 拖动期摊薄后
             // 平均帧率与旧版同量级, #14450 基线不回退。
             if (s_lightMask && s_noise3DSrv && s_domeShow >= 0 && s_domeReady &&
@@ -4383,10 +4374,9 @@ void frame() {
                     while (!(s_lightMask & (1ull << b))) b++;
                     s_lightMask &= ~(1ull << b);
                     marchBlock((b % 8) * kBlk, (b / 8) * kBlk, kBlk, kBlk,
-                               s_showSnap, s_domeShow, baseT, kLightBurstScale);
+                               s_showSnap, s_domeShow, baseT,
+                               true);   // 整幅原子爆刷 = 唯一合法 live 光照入口
                 }
-                // 降质镜像随内容落地: 后续笔迹脏块等 show 重 march 同参 (无混装边界)
-                s_showQ = kLightBurstScale;
                 snapFreezeLight(s_showSnap, p, st);
                 ID3D11RenderTargetView* nullRtv = nullptr;   // RTV→SRV 同帧解绑
                 g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
