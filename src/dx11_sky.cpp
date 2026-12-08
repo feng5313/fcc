@@ -5103,10 +5103,10 @@ void frame() {
               s_psSky, srvs,
               (cloudLightSrv || trailLiveSrv) ? 20   // t18 trail活场(#2804) /
                                                  // t19 云重光照常量(#2873)
-            : (s_conSegSrv || srvs[17]) ? 18
+            : (s_conSegSrv || srvs[17]) ? 18        // t14-16 连线 / t17 LUT
               : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
-             s_cbSky, &cb,
-             sizeof(cb), scX, scY, scW, scH);
+              s_cbSky, &cb,
+              sizeof(cb), scX, scY, scW, scH);
     if (skyLo) {
         // 上采样 blit: skyLo → 主 RT (bbox 区域双线性; 全屏 quad + 原
         // scissor — bbox 外不写, 保持图片区)

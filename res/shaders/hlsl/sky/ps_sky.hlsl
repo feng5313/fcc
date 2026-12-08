@@ -1309,8 +1309,25 @@ float4 main(PS_IN i) : SV_Target {
         // 中面, 本场景 0.83 vs 旧 9.8 = 11.8×↓), 且 crossfade 把残差在整周期
         // 内插值平滑 — 无周期跳变。板底锚曾修的"入口面对齐"(#1302 旧注释) 只
         // 对无穷薄层成立, 厚层入口 1° 级视差差远小于板底锚的层顶 km 级跳变。
-        float3 pBase = rd * (cloudAltM / max(rd.y, 0.0002));
+        // (#3139八轮b) 逐像素等效高度回查: 高度代理 = dome 自身 g/b 通道
+        // (g=Σw(1−sF)·amb 低层 / b=Σw·sF·amb 高层 → hf=b/(g+b) 层内归一高度)。
+        // ⚠️ hf 查询方向 = **固定屏幕方向 rd** (非 age 依赖的回查方向):
+        // age 依赖查询会使 hEff 跟随回查内容移动 → 与 -W·age 项相消 = 视速度
+        // 被压制 (云停, 轮换才动 = 阶段移动, 实测平稳帧差分归零)。固定 rd 查询
+        // hEff 恒定 → 回查位置=rd·hEff/y-W·age 纯线性, 速度恒=W; 各域 g/b(rd)
+        // 的内容滞后恰好表征**回查内容**的真实高度 (show 纹理=tS 域, prev=tP
+        // 域, 各自滞后正确)。相对量对 Σw 不敏感=云缘淡出不放大噪声; 两快照
+        // 同 ign hash → g/b 场近似一致 = 两域 hEff 对齐 (crossfade 零重影)。
+        // 体积误差 e=(锚−h)·W·age/锚 归零 (回退抖动/加亮带 od 跳变根因)。
+        float rdy = max(rd.y, 0.0002);
+        float thickM = 2.0 * (cloudAltM - cloudBaseF);   // 层厚 (中面−底 ×2)
         float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
+        float2 uvRd = skOctEncode(rd);
+        float4 c0 = cloudTex.Sample(samp, uvRd);
+        float sSum = c0.g + c0.b;
+        float hf = (sSum > 1e-4) ? saturate(c0.b / sSum) : 0.5;   // 真空=中面
+        float hEff = cloudBaseF + hf * thickM;
+        float3 pBase = rd * (hEff / rdy);
         float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
         float2 uvw = cduv * dims - 0.5;
         float2 fl = floor(uvw);
@@ -1379,8 +1396,15 @@ float4 main(PS_IN i) : SV_Target {
         // 实时风在风滑条拖动期持续变 → prev 域(冻结风烘)回查错位 = 云位置
         // 偏移, 轮换时错位校正 = 移动回退抖动。
         if (blendEff < 0.999) {
+            // (#3139八轮b) prev 回查: **共用 show 的 hEff 作几何参考** —
+            // 回查位置=rd·hEff/y-W·age (同式同 hEff) → 两域采到的内容
+            // = 场(0, rd·hEff/y-W·now) 精确同一 (pP+W·ageP ≡ pS+W·ageS)
+            // → crossfade 零重影零摆动 (各自查 g/b 的 1-2% 域差 = 低频
+            // 拍频摆动源)。hEff 参考的"域滞后差"只引入 ~2% 形态亮度差
+            // (远优于位置重影)。windPrevV/agePrev 仍用 prev 自己的冻结域。
             float3 windPrevV = float3(cloudWindPrev2.x, 0.0, cloudWindPrev2.y);
-            float2 puv = skOctEncode(normalize(pBase - windPrevV * agePrev))
+            float3 pBaseP = rd * (hEff / rdy);
+            float2 puv = skOctEncode(normalize(pBaseP - windPrevV * agePrev))
                        * dims - 0.5;
             float4 cp = 0.0;
             if (aqMode >= 2.5) {   // (#2316令1) 仅 High: 4×4 B-spline (原路径)
@@ -1406,7 +1430,7 @@ float4 main(PS_IN i) : SV_Target {
             } else {
                 // (#2316令1) 中低档: 双线性单采样 (crossfade 保留=快照步进平滑不回归)
                 cp = cloudPrevTex.Sample(samp, skOctEncode(normalize(
-                         pBase - windPrevV * agePrev)));
+                         pBaseP - windPrevV * agePrev)));
             }
             cl = lerp(cp, cl, blendEff);
         }
@@ -1452,9 +1476,15 @@ float4 main(PS_IN i) : SV_Target {
         // (rd, L) → 每 texel 恒定, 从 march 求出和号外提出 = 严格等价。
         float cCos = dot(rd, cL);
         float cGmid = clamp(0.4 - 1.4 * cL.y, -0.95, 0.95);
+        // (#3139八轮b #15916b) 银边窄叶按云遮挡度 a 调制 — 银边=实体云缘的
+        // 前向亮线, 半透明云 (a 低) 无实体缘: 全额银边把薄云漂白成亮白团
+        // (风主#15916「加亮把半透明云层变得亮白不合理」)。三叶 max=单次散射
+        // 相函数 (能量∝Dacc 已含) 保持全额; 满云 a→1 银边全额 — 「太阳在云后
+        // 云缘发亮」(#风主验收) 不回归。
+        float rimK = smoothstep(0.25, 0.85, cl.a);
         float phase = max(max(skHGCloud(cCos, 0.6), skHGCloud(cCos, cGmid)),
                           skHGCloud(cCos, -0.2));
-        phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk);
+        phase += skHGCloud(cCos, 0.92) * (1.0 + 3.5 * cDusk) * rimK;
         // (#2873 风主令#14446①②) 晨昏地照方向性 — atmoGnd 是逐帧常量 (打包小图),
         // 而真实黄昏云底受照来自**地平晨昏带**: 辉带随方位向阳递增但**不塌到零**
         // (暮光带横向延展 ±60°以上 + 全向暮空散射), 旧 pow(azSun,1.5)×0.62 使背阳

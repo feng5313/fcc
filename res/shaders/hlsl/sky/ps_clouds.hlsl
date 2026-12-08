@@ -823,5 +823,8 @@ float4 main(PS_IN i) : SV_Target {
     float gloom = cloudGloom();
     // (#2873 风主令#14446) 笔迹与天然云同链累积 → 四分量直接输出 (笔迹不再预除
     // gloom/sunTrans: 遮蔽关系与天然云一致, 满云内部不再浮出无光照的白平面)
+    // (#3139八轮) g/b 两通道兼作合成端回查的高度分布代理 (hf=b/(g+b), 相对量
+    // 对 Σw 不敏感=真空边界不放大噪声; 两快照同 ign hash 逐位近似一致):
+    // g=Σw(1−sF)·amb 低层贡献 / b=Σw·sF·amb 高层贡献 — ambMul 同乘近似相消。
     return float4(Dacc, Gacc * gloom, Vacc * gloom, 1.0 - Tn);
 }
