@@ -1211,6 +1211,12 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         cliPrint(
             "Done: render %d, softbody %d, ripples %d, sway %d, ornament %d, sky %d, ocean %d, oceanfft %d, contour %d  (total %d, %.0f ms)\n",
             nRender, nSoft, nRipple, nSway, nOrn, nSky, nOcean, nFft, nContour, got, ms);
+        // (#3133) 编译事实显式化 — "Done"只报条目数(命中与新编不分), 曾被误读
+        // 为"源内容变了却没编译"; hits/misses 直接给出 D3DCompile 实编数
+        int shHits = 0, shMisses = 0, shErrs = 0;
+        dx11CompileStats(&shHits, &shMisses, &shErrs);
+        cliPrint("Compile facts (hlsl groups): cache-hit %d, D3DCompile %d, errors %d\n",
+                 shHits, shMisses, shErrs);
 
         // 粒子域 HLSL 预热 — 纯D3DCompile批量(dx11CompileShader FNV-1a磁盘
         // 缓存; F#2173: GL程序缓存已随GL链移除)
@@ -1335,7 +1341,8 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
                 }
                 swItems = std::move(retry);
             }
-            cliPrint("Auto sweep: %d covered, %d compiled, %d non-shader, %d srcfail\n",
+            cliPrint("Auto sweep fallback: %d covered (already compiled by domain "
+                     "tables/earlier passes), %d newly compiled, %d non-shader, %d srcfail\n",
                      swCovered, swCompiled, swNoEntry, swSrcFail);
             // (#2661) sweep 条目补录清单 — dx11WriteCacheManifest 在 Auto sweep
             // 之前执行(main 出口顺序), sweep 搬运/新编落盘条目漏出 gen_keys.txt
@@ -1343,6 +1350,10 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             // 升级增量判定看不到。幂等重写(含全部 s_cachePathsWritten)。
             dx11WriteCacheManifest();
         }
+        // (#3133) 终态编译事实(含粒子段/收敛泵/sweep) — 判定本轮是否真有新内容编译
+        dx11CompileStats(&shHits, &shMisses, &shErrs);
+        cliPrint("Compile facts (total incl. particles/pump/sweep): cache-hit %d, D3DCompile %d, errors %d\n",
+                 shHits, shMisses, shErrs);
         if (got == expect)   // (#2613) expect=0: 全量模式零编译=部署/组清单异常
             cliPrint("WARNING: precompile count 0 (shader source dirs missing?)\n");
         // 退出码: 0=成功 | 2=容错(设备在但粒子 init 失败, 运行期按需现编, #1708)

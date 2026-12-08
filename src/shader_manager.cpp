@@ -75,9 +75,20 @@ struct ShaderEntry {
         std::string fsPath;
         uint64_t mtime = 0;
         int64_t size = -1;
+        uint64_t hash = 0;    // 依赖文件原始字节哈希 (#3133 内容寻址复核)
     };
     std::vector<Dep> deps;
+    // 主文件原始字节哈希 (展开前, #3133): mtime/size 相同但内容变(同长度
+    // 替换、工具保持mtime、git revert 等长回退) 时唯一可靠的变更判据
+    uint64_t rawHash = 0;
 };
+
+// FNV-1a 64位 — 与 dx11 shaderCacheHashOf 同族哈希, 用于源内容复核
+static uint64_t fnv1aBytes(const char* p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < n; i++) { h ^= (uint8_t)p[i]; h *= 0x100000001b3ULL; }
+    return h;
+}
 
 struct GroupEntry {
     std::string name;
@@ -112,6 +123,8 @@ bool g_serveLastGood = false;
 std::atomic<unsigned> g_version{0};
 int g_reloadCount = 0;
 double g_lastPollTime = 0.0;
+// (#3133) 源内容哈希复核节流戳 — mtime/size 判据漏检等长内容变化, 见 detectLocked
+double g_contentVerifyAt = 0.0;
 // pollEvents 去抖/冷却状态 (g_mutex 保护)
 double g_evtQuietUntil = 0.0;      // 变化静默窗口截止 (每次新变化顺延)
 double g_evtCooldownUntil = 0.0;   // 触发后冷却截止 (10s, 期间新变化保持dirty)
@@ -822,17 +835,18 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
                          inc.c_str(), curRel.c_str(), lineNo);
                 return false;
             }
-            // 记录依赖 (去重)
+            // 记录依赖 (去重) — 含原始字节哈希(#3133 内容复核判据)
             {
+                const uint64_t ih = fnv1aBytes(incBody.data(), incBody.size());
                 bool dup = false;
                 for (auto& d : deps)
-                    if (d.fsPath == incFs) { dup = true; d.mtime = mt; d.size = sz; break; }
+                    if (d.fsPath == incFs) { dup = true; d.mtime = mt; d.size = sz; d.hash = ih; break; }
                 if (!dup) {
                     ShaderEntry::Dep d;
                     d.fsPath = incFs;
                     size_t rl = incFs.rfind(g_root + "/");
                     d.relPath = (rl == 0) ? incFs.substr(g_root.size() + 1) : incFs;
-                    d.mtime = mt; d.size = sz;
+                    d.mtime = mt; d.size = sz; d.hash = ih;
                     deps.push_back(std::move(d));
                 }
             }
@@ -869,6 +883,7 @@ static bool reloadEntryLocked(ShaderEntry& e) {
                  e.fsPath.c_str(), gs.c_str());
         return false;
     }
+    e.rawHash = fnv1aBytes(content.data(), content.size());   // 展开前的主文件原始字节哈希
     // 含 #include 才走展开路径 (纯文件零开销)
     if (content.find("#include") != std::string::npos) {
         std::vector<ShaderEntry::Dep> deps;
@@ -1125,6 +1140,13 @@ static bool detectLocked(bool* fileActivity) {
         g_fpkGenSeen = fpkGen;
         for (auto& kv : g_entries) kv.second.mtime = 0;
     }
+    // (#3133) 内容寻址复核 — mtime/size 相同但字节内容变(等长替换、工具保持
+    // mtime、git 等长回退)时旧判据漏检: entry 不重载 → 编译键不变 → 磁盘
+    // 缓存命中旧 DXBC = 画面停在旧产物。每 2s 一轮重读已加载源文件与 include
+    // 依赖的原始字节比对哈希(watcher 线程, 非渲染线程)。
+    const double nowT = nowSec();
+    const bool verifyDue = (nowT - g_contentVerifyAt) >= 2.0;
+    if (verifyDue) g_contentVerifyAt = nowT;
     bool anyDirty = false;
     for (auto& kv : g_entries) {
         ShaderEntry& e = kv.second;
@@ -1139,6 +1161,23 @@ static bool detectLocked(bool* fileActivity) {
                 if (statFile(d.fsPath, dmt, dsz) && (dmt != d.mtime || dsz != d.size)) {
                     changed = true;
                     break;
+                }
+            }
+        }
+        // 哈希复核(mtime/size 未变才做): 主文件原始字节或任一依赖字节变 → 重载
+        if (!changed && verifyDue && e.loaded) {
+            std::string raw;
+            if (readFileUtf8(e.fsPath, raw) &&
+                fnv1aBytes(raw.data(), raw.size()) != e.rawHash) {
+                changed = true;
+            } else {
+                for (auto& d : e.deps) {
+                    std::string draw;
+                    if (readFileUtf8(d.fsPath, draw) &&
+                        fnv1aBytes(draw.data(), draw.size()) != d.hash) {
+                        changed = true;
+                        break;
+                    }
                 }
             }
         }
