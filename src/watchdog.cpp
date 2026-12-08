@@ -12,6 +12,7 @@
 #include "crash_report.h"
 #include "fcc_version.h"
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（卡死弹窗线程入注册表）
 #include "self_installer.h"  // g_installerMode: 安装程序版不弹卡死窗(#10892)
 #include "str_convert.h"  // utf8ToWide: MessageBoxW 中文(MessageBoxA 按 ANSI 解释 UTF-8 必乱码)
 
@@ -774,7 +775,7 @@ void handleStuck(BeatSlot& s, int slotIdx) {
         const std::string fileStr = file ? file : "";
         const double stallSec = stallMs / 1000.0;
         const int idx = slotIdx;
-        std::thread([name, fileStr, stallSec, idx]() {
+        fcc::threads::spawn("watchdog/popup", [name, fileStr, stallSec, idx]() {
             int choice = popupFatal(name.c_str(), stallSec,
                                     fileStr.empty() ? nullptr : fileStr.c_str());
             g_popupActive.store(false, std::memory_order_release);
@@ -785,7 +786,7 @@ void handleStuck(BeatSlot& s, int slotIdx) {
                 wdRequestRestart(fileStr.empty() ? nullptr : fileStr.c_str());
             // 0=继续等待: 静默期过后仍卡死可再触发
             (void)idx;
-        }).detach();
+        });   // #3115: 命名注册（模态弹窗未答则退出屏障超时detach，不卡退出）
     } else {
         // 后台线程卡死 + 主线程活着: 提示事件 → 主循环左下角提示
         // (点击 → crashrep::openStallReport() 重载 pending 并开崩溃报告窗)

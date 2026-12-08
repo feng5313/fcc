@@ -15,6 +15,7 @@
 #include "fx_cpu.h"     // (#2790) 无GPU合成: CPU效果链 + 调色范围并集光栅化
 #include "file_write_guard.h"  // (#3058) 后台元数据落盘纳入退出写守卫(FileWriteGuard)
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（常驻落盘线程可停可join）
 #include "mmap_file.h"  // MappedFile 20G大文件零拷贝
 #include "compat.h"     // P7: kFcpFormatVersion / stackXmlFccVersion / fcpReadOnly
 #include "svg_anim.h"   // (#3067 F5) svganim::parseNums(帧样条keySplines解析)
@@ -93,8 +94,7 @@ struct FcpPendingMeta {
     int failCount = 0;     // 连续失败(退避基准)
     std::chrono::steady_clock::time_point nextTry{};
 };
-static std::mutex& s_metaOvMtx = *new std::mutex();
-static std::condition_variable& s_metaOvCv = *new std::condition_variable();
+static std::mutex& s_metaOvMtx = *new std::mutex();   // 故意泄漏：静态析构序不可靠（#3115 后线程已可join，泄漏仍保留防退出期锁竞争）
 static std::unordered_map<std::string, FcpPendingMeta>& s_metaOverlay =
     *new std::unordered_map<std::string, FcpPendingMeta>();
 
@@ -3301,28 +3301,27 @@ static bool fcpMetaFlushOne(const std::string& path) {
     return true;
 }
 
-// 后台落盘线程(惰性启动, detach: 退出由flushFcpMetaWrites兜底后进程终止)
-static void fcpMetaWorkerLoop() {
+// 后台落盘线程(惰性启动)。#3115: 旧版 for(++) + detach = 永不结束的无主线程，
+// 优雅退出(ExitProcess→静态析构 s_metaOv*)时竞争 = use-after-free。改用命名
+// LoopThread：停旗可提前唤醒 500ms 轮询/400ms 去抖，退出屏障有界 join。
+static fcc::threads::LoopThread s_metaWorker;
+
+static void fcpMetaWorkerLoop(fcc::threads::LoopThread& self) {
     for (;;) {
         std::unique_lock<std::mutex> lk(s_metaOvMtx);
-        s_metaOvCv.wait_for(lk, std::chrono::milliseconds(500),
-                            [] { return !s_metaOverlay.empty(); });
-        if (s_metaOverlay.empty()) continue;
-        lk.unlock();
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));  // 去抖合并连击(R键连按等)
+        if (self.waitMs(lk, 500, [] { return !s_metaOverlay.empty(); })) return;
+        if (s_metaOverlay.empty()) continue;   // 定时轮询：重试退避中的陈旧条目
+        if (self.waitMs(lk, 400)) return;      // 去抖合并连击(R键连按等)
         std::vector<std::string> paths;
-        {
-            std::lock_guard<std::mutex> lk2(s_metaOvMtx);
-            auto now = std::chrono::steady_clock::now();
-            for (auto& kv : s_metaOverlay)
-                if (now >= kv.second.nextTry) paths.push_back(kv.first);
-        }
+        auto now = std::chrono::steady_clock::now();
+        for (auto& kv : s_metaOverlay)
+            if (now >= kv.second.nextTry) paths.push_back(kv.first);
+        lk.unlock();
         for (const auto& p : paths) fcpMetaFlushOne(p);
     }
 }
 static void fcpMetaWorkerEnsure() {
-    static std::once_flag once;
-    std::call_once(once, [] { std::thread(fcpMetaWorkerLoop).detach(); });
+    s_metaWorker.start("fcp/meta-flush", fcpMetaWorkerLoop);   // 幂等（LoopThread::start）
 }
 
 static void fcpMetaQueue(const std::string& path, bool isMeta, std::string text) {
@@ -3335,7 +3334,7 @@ static void fcpMetaQueue(const std::string& path, bool isMeta, std::string text)
         pm.nextTry = {};   // 新写入立即重试(退避复位)
     }
     fcpMetaWorkerEnsure();
-    s_metaOvCv.notify_all();
+    s_metaWorker.notify();   // #3115: 入队即时唤醒 LoopThread（原 s_metaOvCv 已删）
 }
 
 bool flushFcpMetaWrites(int waitMs, const std::string& onlyPath) {
@@ -3347,7 +3346,7 @@ bool flushFcpMetaWrites(int waitMs, const std::string& onlyPath) {
                 kv.second.failCount = 0;
             }
     }
-    s_metaOvCv.notify_all();
+    s_metaWorker.notify();   // #3115: 唤醒 LoopThread 立即重试（本线程亦参与落盘，幂等）
     auto deadline = std::chrono::steady_clock::now() +
                     std::chrono::milliseconds(waitMs > 0 ? waitMs : 10000);
     for (;;) {

@@ -6,6 +6,7 @@
 #include "video_player.h"
 #include "midi_parser.h"
 #include "../log.h"
+#include "../worker_pool.h"   // #3115 命名线程生命周期（DLL 内注册表/池，shutdown 前回收）
 #include "../cpu_idle.h"
 #include "../text_encoding.h"  // textSystemACP
 
@@ -367,6 +368,25 @@ static bool vpDirectWanted() {
 static mpv_handle* s_retiredMpv = nullptr;
 static bool s_retiredWid = false;
 static unsigned long s_retiredT0 = 0;
+
+// #3115: mpv 退役销毁串行池（DLL 内命名生命周期）— mpv_terminate_destroy 阻塞
+// ~0.5-1s，旧版每次 std::thread(...).detach() = 无主线程：插件 unload/toggleMpv
+// FreeLibrary 时线程仍在 libmpv/DLL 代码里执行 = use-after-free。固定 1 worker
+// 串行销毁；std_plugin_shutdown 调 vpJoinBackgroundThreads 回收后再卸 DLL。
+static fcc::threads::WorkerPool s_mpvDestroyPool("mpv-destroy", 1);
+
+void vpJoinBackgroundThreads(int budgetMs) {
+    s_mpvDestroyPool.requestStop();
+    if (!s_mpvDestroyPool.drain(budgetMs))
+        pluginLog("[视频] mpv销毁池未在%dms内排空(terminate挂死)，析构有界join兜底\n", budgetMs);
+    // 池已停 → 残留退役句柄同步销毁（防卸载泄漏；本路径不在渲染帧预算内）
+    if (s_retiredMpv) {
+        mpv_handle* p = s_retiredMpv;
+        s_retiredMpv = nullptr;
+        mpv_terminate_destroy(p);
+    }
+}
+
 
 // (#2512) vpApplyHwdec 定义 — mpv API 头已就绪(前向声明在文件头部匿名
 // namespace, 此处同一 unnamed namespace 的延续块 = 同一实体)。
@@ -1129,7 +1149,7 @@ void VideoPlayer::renderThreadFunc() {
             s_retiredMpv = nullptr;
             s_retiredWid = false;
             videoGpuLog("[视频] #2665 退役销毁移交独立线程(画面已交接)\n");
-            std::thread([p]{ mpv_terminate_destroy(p); }).detach();
+            s_mpvDestroyPool.post([p]{ mpv_terminate_destroy(p); });   // #3115 串行池回收（不再detach）
         }
         // GL 队列楔死已触发 → 停靠等待主线程 recoverFromGpuWedge()。
         // 拆 interop/重建 SW ctx 必须在主线程做：m_gpu 指针被 acquireGpuFrame/
@@ -3717,7 +3737,7 @@ void VideoPlayer::retireForRebuild() {
             if (s_retiredMpv) {
                 mpv_handle* prev = s_retiredMpv;
                 s_retiredMpv = nullptr;
-                std::thread([prev]{ mpv_terminate_destroy(prev); }).detach();
+                s_mpvDestroyPool.post([prev]{ mpv_terminate_destroy(prev); });   // #3115 串行池回收（不再detach）
             }
             s_retiredMpv = m_mpv;
             s_retiredWid = m_widEmbed;

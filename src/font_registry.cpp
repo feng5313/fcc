@@ -5,6 +5,7 @@
 #include "font_registry.h"
 #include "config.h"
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（字体扫描线程入注册表，退出屏障有界回收）
 #include "platform_win32.h"
 #include "imgui_freetype.h"
 
@@ -365,8 +366,7 @@ static void fontScanThread() {
 void startFontScan() {
     if (s_scanStarted.exchange(true)) return; // 只启动一次
 #ifdef _WIN32
-    std::thread t(fontScanThread);
-    t.detach();
+    fcc::threads::spawn("font/scan", fontScanThread);   // #3115: 命名注册（枚举慢盘IO，退出屏障兜底回收）
 #endif
 }
 

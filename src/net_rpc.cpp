@@ -24,6 +24,7 @@
 //       wss:// 不支持(无TLS, 报错提示)。TCP为字节流: 每recv块=一事件。
 // ============================================================================
 #include "fcc_rpc.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（连接线程入注册表，退出屏障 wake+有界join）
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
@@ -636,8 +637,9 @@ void tcpAcceptThread(std::shared_ptr<NetConn> srv) {
         ev.connId = cli->id;
         ev.peer = cli->peer;
         srv->push(ev);
-        // 客户端recv线程(detach: 生命周期由池+shared_ptr自持)
-        std::thread([cli] { tcpServeRecv(cli); }).detach();
+        // 客户端recv线程(#3115: 命名注册，wake=shutdown(SD_BOTH)解阻塞recv → 退出屏障回收)
+        fcc::threads::spawn("net/recv", [cli] { tcpServeRecv(cli); },
+                            [cli] { SOCKET s = cli->s.load(); if (s != INVALID_SOCKET) shutdown(s, SD_BOTH); });
     }
 }
 
@@ -708,12 +710,12 @@ bool rpcNet(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         c->peer = host + ":" + std::to_string(port) +
                   (proto == "ws" ? path : "");
         addConn(c);
-        // 握手/连接线程(池内自持; 完成或失败经事件报告)
+        // 握手/连接线程(#3115: 命名注册；connect 自带超时，退出屏障兜底回收)
         std::string h = host;
-        std::thread([c, h, port, path, proto, timeoutMs] {
+        fcc::threads::spawn("net/connect", [c, h, port, path, proto, timeoutMs] {
             if (proto == "ws") wsConnectThread(c, h, port, path, timeoutMs);
             else tcpConnectThread(c, h, port, timeoutMs);
-        }).detach();
+        }, [c] { SOCKET s = c->s.load(); if (s != INVALID_SOCKET) shutdown(s, SD_BOTH); });
         out["ok"] = true;
         out["id"] = c->id;
         out["note"] = "async; poll net.poll";
@@ -749,7 +751,9 @@ bool rpcNet(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         c->s = s;
         c->alive = true;
         addConn(c);
-        std::thread([c] { tcpAcceptThread(c); }).detach();
+        // #3115: 命名注册（wake=shutdown 监听socket解阻塞accept → 退出屏障回收）
+        fcc::threads::spawn("net/accept", [c] { tcpAcceptThread(c); },
+                            [c] { SOCKET s = c->s.load(); if (s != INVALID_SOCKET) shutdown(s, SD_BOTH); });
         out["ok"] = true;
         out["id"] = c->id;
         return true;

@@ -2286,11 +2286,11 @@ static void editorStratumFocusPrefetch(EditorContext& ctx) {
     if (pfM > 0) req += "@" + std::to_string(pfM);
     s_pfHist = l->histId; s_pfItem = fi; s_pfSig = sig;
     s_pfBusy.store(true);
-    std::thread([req = std::move(req)]() {
+    fcc::threads::spawn("editor/stratum-prefetch", [req = std::move(req)]() {
         char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
         if (res) free(res);
         s_pfBusy.store(false);
-    }).detach();
+    });   // #3115: 命名注册（插件渲染线程，卸载/退出前有界回收）
     dbgPrint("[editor] (#2983-R8) 聚焦预取 stratum: %s\n", csv.c_str());
 }
 
@@ -2303,10 +2303,16 @@ static void editorStratumFocusPrefetch(EditorContext& ctx) {
 void cancelStratumRequests() {
     auto& ctx = g_ctx;
     ctx.stratumEpoch.fetch_add(1);   // 弃用当前代际(在飞结果作废)
-    if (ctx.stratumThread.joinable()) {
-        if (ctx.stratumDone.load()) ctx.stratumThread.join();
-        else ctx.stratumThread.detach();
+    if (ctx.stratumEntry) {
+        if (ctx.stratumDone.load()) fcc::threads::joinBounded(ctx.stratumEntry, 1000);
+        else {
+            // 在飞：不等待（插件 #bs 全文档解析可达数十秒，旧版 join=退出卡死根因）。
+            // #3115: 条目留在命名注册表 → 插件卸载/进程退出屏障统一有界回收，
+            // 不再产生"无主线程在 DLL/已析构对象上继续执行"的悬垂。
+            ctx.stratumEntry = nullptr;
+        }
     }
+    fcc::threads::pruneDone();   // #3115: 回收已完成条目（防弃用请求堆积）
     {
         std::lock_guard<std::mutex> lk(ctx.stratumResultMtx);
         ctx.stratumResult.clear();
@@ -2326,7 +2332,10 @@ bool pollStratumRequests() {
     auto& ctx = g_ctx;
     bool changed = false;
     if (ctx.stratumReqHist > 0 && ctx.stratumDone.load()) {
-        if (ctx.stratumThread.joinable()) ctx.stratumThread.join();
+        if (ctx.stratumEntry) {
+            fcc::threads::joinBounded(ctx.stratumEntry, 1000);   // #3115: done已置 → 即时join
+            ctx.stratumEntry = nullptr;
+        }
         uint32_t hist = ctx.stratumReqHist;
         // (#2955) 结果互斥(detached 旧 worker 与新 worker 并存期防竞争)
         std::string png;
@@ -2437,7 +2446,7 @@ bool pollStratumRequests() {
             // (#2955) 发起代际: worker 完成时锁内比对, 被 cancel 弃用则丢弃
             // 结果不置 done(detach 不等待插件渲染的退出安全语义)。
             uint64_t myEpoch = ctx.stratumEpoch.load();
-            ctx.stratumThread = std::thread([req, &ctx, myEpoch]() {
+            ctx.stratumEntry = fcc::threads::spawn("editor/stratum", [req, &ctx, myEpoch]() {
                 char* res = PluginHost::instance().makeEditProjectForPath(req.c_str());
                 std::string out;
                 if (res) { out = res; free(res); }
@@ -4573,14 +4582,14 @@ void editorPollAsyncOps() {
                 s_backupPngDone.store(false);
                 std::string path = s_backupPath;
                 int w = s_backupW, h = s_backupH;
-                std::thread([ptr, pitch, w, h, path]() {
+                fcc::threads::spawn("editor/backup-png", [ptr, pitch, w, h, path]() {
 #ifdef _WIN32
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
                     editorBackupWritePng((const char*)ptr, pitch, w, h, path);
                     s_backupPngDone.store(true);
                     dbgPrint("[editor] auto-backup done: %s\n", path.c_str());
-                }).detach();
+                });   // #3115: 命名注册（读回缓冲由 done 旗护释放，退出屏障兜底回收）
             } else {
                 B->endAsyncReadback(rb);
                 s_backupBusy.store(false);
@@ -5003,7 +5012,7 @@ void startEditorFullDecode(const std::string& path) {
     s_baseUpgradeTotalMs = 0.0;
     dbgPrint("[editor] 后台全量解码启动: %s\n", path.c_str());
     setPreloadPaused(true);   // (#2678F) 解码期暂停邻图预加载(完成时恢复)
-    std::thread([job, maxDim] {
+    fcc::threads::spawn("editor/decode", [job, maxDim] {
         // 弱机(xin Celeron级)实测: 全量解码线程满优先级 → 主循环被饿死
         // (RPC 12s 不响应), 降最低优先级 + 暂停看图邻图预加载让出CPU
 #ifdef _WIN32
@@ -5020,7 +5029,7 @@ void startEditorFullDecode(const std::string& path) {
                 g_viewer.needsUpdate = true;
             }
         });
-    }).detach();
+    });   // #3115: 命名注册（job shared_ptr 自持，退出屏障兜底回收）
 }
 }
 

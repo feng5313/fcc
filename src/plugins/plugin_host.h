@@ -17,6 +17,7 @@
 #include <functional>
 #include <unordered_map>
 #include <mutex>
+#include "../worker_pool.h"   // #3115 命名线程生命周期（插件卸载/退出前有界回收，防 DLL 代码悬垂）
 
 // ============================================================================
 // Loaded plugin info
@@ -523,7 +524,9 @@ private:
     std::atomic<bool> m_pluginsScanning{false};
     std::atomic<bool> m_pluginsScanned{false};  // v4: all DLL scanning complete
     std::thread m_mpvThread;
-    std::thread m_scanThread;
+    // #3115: 扫描线程纳入命名注册表（旧版 detach = 无主线程，unload 只等标志，
+    // 超时后 FreeLibrary → 线程仍在 DLL 内执行 = use-after-free）
+    fcc::threads::EntryPtr m_scanEntry;
     std::mutex m_pluginsMutex;
 
     // Legacy MPV funcs

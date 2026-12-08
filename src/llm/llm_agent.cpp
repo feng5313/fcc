@@ -15,6 +15,7 @@
 // ============================================================================
 #include "llm_agent.h"
 #include "llm_client.h"
+#include "../worker_pool.h"   // #3115 命名线程生命周期（ripgrep安装等一次性线程入注册表）
 
 #include <atomic>
 #include <chrono>
@@ -1007,7 +1008,7 @@ static void installRipgrepThread() {
 static void ensureRipgrepAsync() {
     int expect = 0;
     if (g_rgState.compare_exchange_strong(expect, 1))
-        std::thread(installRipgrepThread).detach();
+        fcc::threads::spawn("llm/ripgrep-install", installRipgrepThread);   // #3115: 命名注册（下载/解压IO，退出屏障兜底回收）
 }
 
 // 调用rg搜索(--json事件流; Windows盘符路径无冒号歧义)。

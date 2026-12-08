@@ -10,6 +10,7 @@
 #include "file_write_guard.h"
 #include "i18n.h"
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（插件调用线程→卸载/退出前有界回收）
 #include "platform_time.h"
 #include "plugins/fcc_videoenc_api.h"
 #include "plugins/plugin_host.h"  // (#13677) pluginsDropThumbnailCache 预览条失效重排
@@ -407,17 +408,21 @@ struct ThumbWork {                    // worker CPU 重活作业
     std::string path;
 };
 static std::mutex s_thumbJobMtx;
-static std::condition_variable s_thumbJobCv;
 static ThumbWork s_thumbJob;          // 待处理 (单飞)
 static std::atomic<bool> s_thumbJobBusy{false};
 static std::string s_thumbRetry;      // 忙期间的新请求 (worker空闲后重发)
 
-static void thumbWorkerLoop() {
+// #3115: 命名常驻 worker（旧版 for(++) + detach = 无主线程，退出期访问已析构
+// 静态 s_thumbJob/互斥 = use-after-free）；停旗由退出屏障置位。
+static fcc::threads::LoopThread s_thumbWorker;
+
+static void thumbWorkerLoop(fcc::threads::LoopThread& self) {
     for (;;) {
         ThumbWork job;
         {
             std::unique_lock<std::mutex> lk(s_thumbJobMtx);
-            s_thumbJobCv.wait(lk, [] { return !s_thumbJob.px.empty(); });
+            self.wait(lk, [] { return !s_thumbJob.px.empty(); });
+            if (self.stopped()) return;   // 退出：不再处理缩略图作业
             job = std::move(s_thumbJob);
             s_thumbJob = ThumbWork{};
         }
@@ -508,15 +513,12 @@ static void pollThumbReadback() {
     jb.path = s_thumbRead.path;
     s_thumbRead = ThumbRead{};
     s_thumbJobBusy.store(true);
-    static std::once_flag s_once;      // worker 一次启动 (detach — 罕见尾部
-    std::call_once(s_once, [] {        // 作业为纯CPU数据, 无设备依赖)
-        std::thread(thumbWorkerLoop).detach();
-    });
+    s_thumbWorker.start("capture/thumb", thumbWorkerLoop);   // #3115: 幂等启动（命名生命周期）
     {
         std::lock_guard<std::mutex> lk(s_thumbJobMtx);
         s_thumbJob = std::move(jb);
     }
-    s_thumbJobCv.notify_one();
+    s_thumbWorker.notify();   // #3115: 唤醒 LoopThread（原 s_thumbJobCv 已删）
 }
 
 static void issueThumbnailCapture() {  // 主线程, Present 前完整帧时点
@@ -886,7 +888,7 @@ void stopRecording() {
     // stop_session 阻塞(排空+封装~秒级) → 后台线程, 完成后主线程 toast
     s_stopping = true;
     std::string pathUtf8 = s_outPathUtf8;
-    std::thread([a, handle, pathUtf8] {
+    fcc::threads::spawn("plugin/videoenc-finalize", [a, handle, pathUtf8] {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // MF 对象要求(实测)
         bool ok = a->stop_session(handle) == 1;
         const char* err = a->session_error(handle);
@@ -899,7 +901,7 @@ void stopRecording() {
         }
         a->session_destroy(handle);
         CoUninitialize();
-    }).detach();
+    });   // #3115: 命名注册（videoenc 插件DLL调用线程，卸载前必须回收）
 }
 
 void tickPoll() {

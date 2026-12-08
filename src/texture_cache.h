@@ -152,6 +152,11 @@ bool uploadJobStalled(const std::string& path, double staleSec);
 /// worker 线程据其让路给渲染（图片交互优先级最高）。
 void setUploadWorkerGate(bool closed);
 
+/// (#3115) 退出收尾：停大纹理上传 worker 并有界 join（budgetMs 超时则 detach）。
+/// 进程终止链（fccForceExitNow/fccGracefulExitNow）与 backend 释放前调用，
+/// 防 detached worker 在已析构对象（缓存静态/D3D backend）上继续访问。
+void texUploadShutdown(int budgetMs = 1500);
+
 /// (#2678) 预加载暂停门控：主循环每帧写（切图/首图 pending 在飞=true）。
 /// 预加载 worker 据其挂起消费 — 弱机(xin UHD620)解码风暴抢满CPU/内存带宽
 /// 饿死主线程(实测 pollAsyncSort时段12.7s、上传被饿13.3s、pres 200-460ms)。

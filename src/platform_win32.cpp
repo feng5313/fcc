@@ -8,6 +8,7 @@
 #ifdef _WIN32
 
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（区域应用线程入注册表，退出屏障有界回收）
 #include "viewer.h"
 #include "photo_editor/editor.h"   // (#2952 R5) editorTextEditingActive/CaretScreenPos(IME 门卫)
 #include "renderer.h" // g_toastRect 实测Toast矩形(命中区域并入,防长文本截断)
@@ -581,7 +582,7 @@ static void queueWindowRgn(HRGN targetRgn) {
         }
     }
     if (start)
-        std::thread(hitRgnApplyLoop, s_rgnApplyGen).detach();
+        fcc::threads::spawn("win/rgn-apply", [gen = s_rgnApplyGen] { hitRgnApplyLoop(gen); });   // #3115: 命名注册（代次弃用逻辑保留）
 }
 
 // 旧路径用该标记跳过 SetWindowRgn, 拖图时裁剪停在旧矩形. 区域现已照常提交.

@@ -21,6 +21,7 @@
 #include "fbx_model.h"
 #include "fbx_render.h"
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（异步加载线程入注册表，退出屏障有界回收）
 
 // #2517: 无GPU(纯软件适配器/WARP)环境判定 — 查看器切轻量离屏渲染路径依据
 // (GL参考实现无此层, 编译期隔离)
@@ -779,7 +780,7 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
   }
   impl->pendingPath = pathUtf8;
   std::string path = pathUtf8;
-  std::thread([impl, path, p = scene, g0]() mutable {
+  fcc::threads::spawn("media/fbx-load", [impl, path, p = scene, g0]() mutable {
     std::shared_ptr<fbx::FbxSceneData> sc = p;
     fbx::FbxTextureKeyParams tk = impl->texKeysCopy();
     int uvSet = 0;
@@ -798,7 +799,7 @@ bool FbxPlayer::loadAsync(const std::string& pathUtf8) {
     impl->loadOk.store(ok);
     impl->loading.store(false);
     impl->done.store(true);
-  }).detach();
+  });   // #3115: 命名注册（impl shared_ptr 自持，退出屏障兜底回收）
   return true;
 }
 

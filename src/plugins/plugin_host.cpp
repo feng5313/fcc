@@ -4296,7 +4296,7 @@ bool PluginHost::load(bool mpvEnabled) {
         m_mpvLoading.store(true, std::memory_order_release);
     }
 
-    m_scanThread = std::thread([this, mpvEnabled]() {
+    m_scanEntry = fcc::threads::spawn("plugin/scan", [this, mpvEnabled]() {
         try {
         std::string exeDir = getExeDir();
 
@@ -4356,9 +4356,22 @@ bool PluginHost::load(bool mpvEnabled) {
         m_pluginsScanning.store(false, std::memory_order_release);
         m_mpvLoading.store(false, std::memory_order_release);
     });
-    m_scanThread.detach();
 
     return true;
+}
+
+// #3115: 卸载/退出前回收所有可能正在执行插件 DLL 代码的命名线程。
+// 命名约定：凡调用插件函数指针的后台线程都用这些前缀 spawn（见 worker_pool.h）。
+//   plugin/  mpv 退役销毁、封面预取、媒体面板内嵌保存
+//   tex/     quick/hires/zoom 解码（插件矢量与自定义格式解码链）
+//   editor/  PDF 分层渲染请求（makeEditProjectForPath 可达数十秒）
+static void joinPluginUserThreads(int budgetMs) {
+    for (const char* pfx : {"plugin/", "tex/", "editor/"}) {
+        int left = fcc::threads::joinPrefix(pfx, budgetMs);
+        if (left > 0)
+            LOGW("[Plugin] %s 前缀 %d 个线程未在%dms内退出，已detach(插件DLL卸载期悬垂风险)\n",
+                 pfx, left, budgetMs);
+    }
 }
 
 void PluginHost::unload() {
@@ -4375,6 +4388,14 @@ void PluginHost::unload() {
     // Wait for async scanning to finish (with timeout to avoid hang)
     {int _waitMs=0; while(m_pluginsScanning.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
     {int _waitMs=0; while(m_mpvLoading.load(std::memory_order_acquire)&&_waitMs<5000){Sleep(10);_waitMs+=10;}}
+    // #3115: 标志等待后真正 join 扫描线程 — 旧版只等标志然后 FreeLibrary，
+    // 超时场景线程仍在 DLL 代码里执行 = use-after-free。
+    if (m_scanEntry) {
+        if (!fcc::threads::joinBounded(m_scanEntry, 3000))
+            LOGW("[Plugin] scan线程未在3s内退出(卡在DLL加载/插件init)，已detach\n");
+        m_scanEntry = nullptr;
+    }
+    joinPluginUserThreads(3000);
 
     // 先 join 异步 media::init 后台线程（若仍在 330ms 初始化窗口内，
     // 单实例杀旧实例路径正中此窗口）— 必须在销毁 video handle / FreeLibrary

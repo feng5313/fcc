@@ -9,6 +9,7 @@
 #include "shader_manager.h"
 #include "viewer.h"               // g_viewer.showToast
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（非Windows后台任务分支）
 #include "main_dispatch.h"        // fcc::mainThreadPost (主线程marshal)
 #include "dx11_context.h"         // Dx11RenderShaderBuild / dx11HoldPipelineReload
                                       // dx11LastShaderError / dx11CompileStats
@@ -318,7 +319,7 @@ void runBg(std::function<void()> f) {   // 稀疏事件(≥10s冷却), 短命线
 #ifdef _WIN32
     dx11RunCompileThread(std::move(f));   // (#2595) 8MB栈(d3dcompiler fish深递归; 原std::thread默认1MB)
 #else
-    std::thread(std::move(f)).detach();
+    fcc::threads::spawn("hotreload/bg", std::move(f));   // #3115: 命名注册（非Windows fallback）
 #endif
 }
 

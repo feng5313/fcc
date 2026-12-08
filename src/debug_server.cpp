@@ -50,6 +50,7 @@
 #include "fcc_rpc.h"
 #include "fcc_version.h"
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（连接处理池，停止即回收）
 #include "str_convert.h"  // utf8ToWide/wideToUtf8: 重启命令行中文路径零编码损耗
 #include "plugins/plugin_host.h"
 #include "viewer.h"
@@ -96,6 +97,13 @@ std::atomic<int> s_active{0};
 std::thread s_acceptThread;
 SOCKET s_listenSock = INVALID_SOCKET;
 std::atomic<bool> s_wsaInited{false};
+
+// #3115: HTTP 连接处理改固定 N worker 池（旧版每连接 std::thread(...).detach() =
+// 无主线程：退出期 /screenshot 等在已释放的 DX11 device / 静态上访问 = 悬垂）。
+// 在飞 socket 登记，debugServerStop 时 shutdown(SD_BOTH) 解阻塞 recv → worker 退出。
+fcc::threads::WorkerPool* s_clientPool = nullptr;
+std::mutex s_liveSockMtx;
+std::vector<SOCKET> s_liveSocks;
 
 // ---- /lua 结果路由(跨连接共享: 并发请求各等各的 taskid) ----
 std::mutex s_resultMtx;
@@ -1774,6 +1782,10 @@ void acceptLoop(int port) {
              "(endpoints: /health /env /lua /rpc /actions /action /screenshot /input)\n",
              port);
 
+    // #3115: 连接处理改固定 kMaxConcurrent worker 池（旧版每连接 detach = 无主线程，
+    // 退出期在已释放的 DX11 device/静态上访问 = 悬垂）。池析构自动 stop→排空→join。
+    s_clientPool = new fcc::threads::WorkerPool("debug/client", kMaxConcurrent);
+
     while (s_running.load()) {
         sockaddr_in cli;
         int cliLen = sizeof(cli);
@@ -1787,8 +1799,19 @@ void acceptLoop(int port) {
             continue;
         }
         s_active++;
-        std::thread(handleClient, client).detach();
+        s_clientPool->post([client] {
+            {   // 登记在飞 socket：debugServerStop 用 shutdown(SD_BOTH) 解阻塞 recv
+                std::lock_guard<std::mutex> lk(s_liveSockMtx);
+                s_liveSocks.push_back(client);
+            }
+            handleClient(client);
+            std::lock_guard<std::mutex> lk(s_liveSockMtx);
+            for (auto it = s_liveSocks.begin(); it != s_liveSocks.end(); ++it)
+                if (*it == client) { s_liveSocks.erase(it); break; }
+        });
     }
+    delete s_clientPool;   // #3115: 池析构回收全部 worker（有界 join）
+    s_clientPool = nullptr;
 }
 
 } // namespace
@@ -2638,6 +2661,14 @@ void debugServerStop() {
         closesocket(s_listenSock);
         s_listenSock = INVALID_SOCKET;
     }
+    // #3115: 先 shutdown 在飞连接（解阻塞 recv）+ 停池 → worker 自然退出；
+    // acceptLoop 末尾的池析构做有界 join（旧版只 join accept 线程，detached
+    // 连接线程可能在 DX11 device 释放后继续访问 = 悬垂）。
+    {
+        std::lock_guard<std::mutex> lk(s_liveSockMtx);
+        for (SOCKET s : s_liveSocks) shutdown(s, SD_BOTH);
+    }
+    if (s_clientPool) s_clientPool->requestStop();
     if (s_acceptThread.joinable()) s_acceptThread.join();
     dbgPrint("[debug-server] 已停止\n");
 }

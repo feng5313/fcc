@@ -34,6 +34,10 @@ struct MusicCoverHostDecoders {
 // Inject host decoder functions (called once from std_plugin_init)
 void setMusicCoverHostDecoders(const MusicCoverHostDecoders& decoders);
 
+/// #3115: 插件卸载/退出前回收封面后台预取线程（std_plugin_shutdown 调用，
+/// 必须先于 FreeLibrary — 否则 DLL 静态析构后线程持已析构互斥 = UAF）
+void musicCoverJoinBackground(int budgetMs = 3000);
+
 class MusicCover {
 public:
     /// 为音乐文件构建封面列表

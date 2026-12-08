@@ -3,6 +3,7 @@
 #include "cpu_affinity.h"
 
 #include "log.h"
+#include "worker_pool.h"   // #3115 命名线程生命周期（守护线程可停可join，不再无主）
 
 #ifdef _WIN32
 #include <windows.h>
@@ -96,11 +97,17 @@ void pinAllThreads(WORD group, unsigned long long mask) {
   CloseHandle(snap);
 }
 
-void watchdogLoop() {
+// #3115: 命名守护线程（旧版 for(++) + Sleep(2000) + detach = 永不结束的无主线程）。
+// LoopThread 停旗可提前唤醒等待，退出屏障/析构有界 join。
+fcc::threads::LoopThread s_affinityWatchdog;
+
+void watchdogLoop(fcc::threads::LoopThread& self) {
   // 守护线程自己也钉进目标集合：永不偷池的核
   pinThread(GetCurrentThread(), g_group.load(), g_mask.load());
   for (;;) {
-    Sleep(2000);
+    std::unique_lock<std::mutex> lk(g_mu);   // 仅借锁做 cv 等待（等待期间释放）
+    if (self.waitMs(lk, 2000)) return;       // 停止请求 → 退出
+    lk.unlock();
     pinAllThreads(g_group.load(), g_mask.load());
   }
 }
@@ -156,7 +163,7 @@ int apply(const std::string& jsonSpec) {
   g_group.store(group);
   g_mask.store(mask);
   g_count.store((int)byGroup[best].size());
-  std::thread(watchdogLoop).detach();
+  s_affinityWatchdog.start("cpu/affinity-watchdog", watchdogLoop);   // #3115 命名生命周期
 
   dbgPrint("[CPU亲和] 线程钉到 group%u LP %s (%d 核%s)\n", (unsigned)group,
            spec.c_str(), (int)byGroup[best].size(),

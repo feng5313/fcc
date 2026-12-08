@@ -22,6 +22,7 @@
 #include <atomic>    // (#2944) 惰性页背景: 线程产出标志
 #include <thread>    // (#2944) 惰性页背景: 后台渲染线程
 #include <mutex>     // (#2955) stratum 结果互斥(弃用在飞 detach 并存期)
+#include "../worker_pool.h"   // #3115 命名线程生命周期（插件请求线程→卸载/退出前有界回收）
 #include "../render_backend.h"
 #include "../fcp_format.h"   // FcpMetadataItem 元数据条目类型(轻量header)
 #include "../image_decoder.h" // (#2678F) PixelData: loadFromPixelData接管解码缓冲
@@ -920,7 +921,7 @@ struct EditorContext {
     std::vector<int> stratumReqKeep;   // 在飞请求 keep 集(记录生效依据)
     int stratumReqM = 0;               // (#2983-R11) 在飞请求的 @M 渲染档(0=画布档)
     int stratumCurM = 0;               // (#2983-R11) 当前视图需求档(每帧sync算, sig依据)
-    std::thread stratumThread;         // 后台请求线程(join于收割/复位)
+    fcc::threads::EntryPtr stratumEntry;  // #3115 命名后台请求线程("editor/stratum")：收割有界join，在飞移交注册表由卸载/退出屏障回收
     std::atomic<bool> stratumDone{false};
     std::string stratumResult;         // PNG 路径(空=失败)
     std::set<uint64_t> stratumFailed;  // 失败 keepSig 备忘(同集不重试, 集变化重来)
