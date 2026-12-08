@@ -574,6 +574,9 @@ struct DomeSnap {
     // (#2872) 云风同样必须冻结: march 形态域 q = p − windVec·time (time=快照
     // 冻结时刻), 周期内实时风变动会让先后烘焙的块云形错位 = 8×8 块硬边界。
     float windX, windZ;
+    // (#3139) 平流有效系数冻结 (天顶角速帽, 见 s_advectK): 快照纹理按冻结 k
+    // 烘焙 → 合成回查用同一 k = 轮换代数相消不被帽的逐帧变化破坏
+    float advectK;
     // (#2872) march 步进数也冻结 (画质档变化必重建 dome → 整周期复位, 但同纹理
     // 内混用新旧步进数仍会块间错位; 单一来源=快照)
     float steps, lightSteps;
@@ -596,6 +599,18 @@ static double s_cycleStartT = -1.0;   // #2589 稳态周期开始时刻 (时间�
 // 同一纹理内所有块与 show 即时重 march 共用同一步进数。
 static float s_marchSteps = 64.0f, s_marchLightSteps = 3.0f;
 static double s_blkCalMs = -1.0;   // (#3082 W+T) march 单块真实 GPU 价自标定 (ms, -1=未标定)
+// (#2865) 云介质平流标度单一常量 (风主#14335②④根修): 场风平流
+// (ps_cloud_trail r2)/march 内部漂移 (cb.windX/Z)/dome 显示 advection
+// (cb.cloudWind2)/trail 采样风补偿偏移/场 AABB 平移 五处共用同一值。
+// 双端各自硬编码曾致 live 直写与周期块材质错位 = 逆风划云轨迹头部硬边界。
+static constexpr float kCloudAdvectK = 0.6f;
+// (#3139) 平流有效风帽 (天顶视在角速度上限): |W_eff| = |raw|·k ≤ kAdvectOmegaCap·
+// cloudAltitude。动因: dome 方向图+快照重投影的几何近似只在 W_eff·周期 ≪ 视距内
+// 成立 — 极端风速 (实测 alt600m·W_eff600m/s → 天顶 57°/s, 地平 0.4°/s, 差动130×)
+// 下跨仰角差动剪切把云团拉斜变长且 slab 高度差重投影误差放大; 帽=7°/s 天顶角速
+// 使剪切/重投影残差回到不可辨量级。快照经 advectK 冻结帽值 → 轮换代数相消不变。
+static constexpr float kAdvectOmegaCap = 0.12f;   // rad/s (≈7°/s)
+static float s_advectK = kCloudAdvectK;
 static void snapFreezeCloud(DomeSnap& s, const weather::Params& p) {
     const int em = (int)aq::effectiveMode();
     s.coverage = p.cloudCoverage;
@@ -627,6 +642,8 @@ static void snapFreezeAll(DomeSnap& s, const weather::Params& p,
     snapFreezeCloud(s, p);
     s.windX = st.cloudWindX;   // (#2872) 形态域风基准 (march 端与 time 同源)
     s.windZ = st.cloudWindZ;
+    s.advectK = s_advectK;     // (#3139) 平流有效系数随快照冻结 (帽逐帧变化
+                                // 不进冻结域 → 轮换代数相消不被破坏)
     s.steps = s_marchSteps;    // (#2872) 步进数同源
     s.lightSteps = s_marchLightSteps;
 }
@@ -1992,11 +2009,6 @@ static inline float trailRodTopFrac(const weather::Params& p) {
 }
 // #2851 云底高度地板 (与 skTrailGenC 同值): alt→0 时柱位无定义 (层底=相机处)
 static constexpr float kTrailBaseFloorM = 200.0f;
-// (#2865) 云介质平流标度单一常量 (风主#14335②④根修): 场风平流
-// (ps_cloud_trail r2)/march 内部漂移 (cb.windX/Z)/dome 显示 advection
-// (cb.cloudWind2)/trail 采样风补偿偏移/场 AABB 平移 五处共用同一值。
-// 双端各自硬编码曾致 live 直写与周期块材质错位 = 逆风划云轨迹头部硬边界。
-static constexpr float kCloudAdvectK = 0.6f;
 // (#2865) 「dome 烘焙为空」镜像阈: 以 **烘进 show 的 coverage** (s_showSnap)
 // 判定, 不用用户实时滑条 — 合成裁剪/门控必须建立在 dome 实际内容上
 // (旧 cov<=0.003 实时判定在拖覆盖率时把仍含云的 show 一刀切掉 = 云整体消失)。
@@ -2318,8 +2330,8 @@ static void trailFootDirtBuild(double now, float windX, float windZ, bool stamps
         const TrailFoot& f = s_trailFoot[i];
         if (now - f.tDep > liveWin) continue;
         const float ageRef = (float)(f.tDep - s_showT);   // baseT 帧折算
-        const float offX = windX * kCloudAdvectK * ageRef;
-        const float offZ = windZ * kCloudAdvectK * ageRef;
+        const float offX = windX * s_advectK * ageRef;
+        const float offZ = windZ * s_advectK * ageRef;
         float cx = f.dx - offX, cz = f.dz - offZ;
         float horiz = sqrtf(cx * cx + cz * cz);
         if (f.dAng > 0.0f && horiz > 1.0f) {
@@ -2687,8 +2699,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // 风平流 uv 偏移: 与 ps_clouds 噪声域同值 (windVec = cloudWind×0.6,
     // 见下方 cb.windX) → 航迹与云层同速漂移 (十七轮实录: trail 风平流本
     // = 云 march 同值 ×0.6; #2676 曾误改 1.0× = 带漂移快于云介质 67%)
-    cbT.r2[0] = st.cloudWindX * kCloudAdvectK * (float)dt / 81920.0f;
-    cbT.r2[1] = st.cloudWindZ * kCloudAdvectK * (float)dt / 81920.0f;
+    cbT.r2[0] = st.cloudWindX * s_advectK * (float)dt / 81920.0f;
+    cbT.r2[1] = st.cloudWindZ * s_advectK * (float)dt / 81920.0f;
     // (#2863二轮) AABB 随平流平移: 场非零域整体以 0.6·wind 向 +wind 漂移
     // (材料 30s 寿命内最多漂 0.6·wind·30s, 远超 trailAabbExtend 固定 512m
     // 余量), 剔除域静止则漂出材料被 march 硬比较切掉 = 屏幕矩形硬边(与
@@ -2696,8 +2708,8 @@ static void updateCloudTrail(const ImageXform& xf, const weather::Params& p,
     // 位置域且不无界增长(新代际 stamp 域由 trailAabbExtend 沉积并集);
     // march 显示域=平移后 AABB−off(off≤0.6·wind·周期) ⊆ 512m 固定余量内。
     // 平移越界 clamp 域界(±40.96km, 场 CLAMP 采样语义一致)。
-    float advX = st.cloudWindX * kCloudAdvectK * (float)dt;
-    float advZ = st.cloudWindZ * kCloudAdvectK * (float)dt;
+    float advX = st.cloudWindX * s_advectK * (float)dt;
+    float advZ = st.cloudWindZ * s_advectK * (float)dt;
     s_trailAabbMin[0] = (std::max)(s_trailAabbMin[0] + advX, -40960.0f);
     s_trailAabbMax[0] = (std::min)(s_trailAabbMax[0] + advX, 40960.0f);
     s_trailAabbMin[1] = (std::max)(s_trailAabbMin[1] + advZ, -40960.0f);
@@ -3599,7 +3611,7 @@ CloudShowParams cloudShowParams() {
                              (s_showSnap.morph - s_prevSnap.morph) * bf);
     }
     o.t = s_showSnap.t;
-    o.advectK = kCloudAdvectK;
+    o.advectK = s_advectK;   // (#3139) 云影平流同帽k
     return o;
 }
 
@@ -3710,6 +3722,17 @@ void frame() {
             s_lastCloudT = now;
             runClouds = true;
         }
+    }
+
+    // (#3139) 平流有效风帽更新 (每帧, 早于一切消费者: trail 场更新/快照冻结/
+    // march/合成): W_eff = raw·k 钳到 ≤ kAdvectOmegaCap·altitude — 角速帽随
+    // 海拔自适应 (高云层允许更大世界风速, 天顶角速恒 ≤ 7°/s)
+    {
+        const float wr = std::hypot(st.cloudWindX, st.cloudWindZ) * kCloudAdvectK;
+        const float cap = kAdvectOmegaCap * (std::max)(p.cloudAltitude, 1.0f);
+        s_advectK = (wr > cap && wr > 1e-6f)
+                        ? kCloudAdvectK * (cap / wr)
+                        : kCloudAdvectK;
     }
 
     // #2663 云层轨迹交互场更新 (decay + 鼠标段 stamps; march 时刻消费)
@@ -4072,8 +4095,8 @@ void frame() {
                 // 大部分淡出」根因) — 视步数与该纹理满质烘焙一致 (同 dt/同抖动
                 // hash/同步进序列) → 形态三通道逐位不变, 移动太阳只改明暗。
                 cb.steps = snap.steps;
-                cb.windX = snap.windX * kCloudAdvectK;   // #2100 ×10→×0.6 (#9656两轮:
-                cb.windZ = snap.windZ * kCloudAdvectK;   // ×10=260m/s 演化太快→×0.3
+                cb.windX = snap.windX * snap.advectK;   // #2100 ×10→×0.6 (#9656两轮:
+                cb.windZ = snap.windZ * snap.advectK;   // ×10=260m/s 演化太快→×0.3
                                                  // 相对当前 = 15.6m/s (风主令 06:50);
                                                  // 与场平流/显示 advection 同源常量;
                                                  // (#2872) 取快照风 — 实时风会让周期
@@ -4166,11 +4189,10 @@ void frame() {
                 ID3D11ShaderResourceView* trailRadSrv =
                     trailLive ? s_trailRad[s_trailGenCur].srv : nullptr;
                 const double offAge = (std::max)(0.0, st.timeSec - bakeBaseT);
-                cb.trailOffX = st.cloudWindX * kCloudAdvectK * (float)offAge;  // r11.w
-                cb.trailOffY = st.cloudWindZ * kCloudAdvectK * (float)offAge;  // r12.w
-                // (#2870) 生成场风补偿 (世界XZ 域, 同系数): 采样坐标 = p.xz+off
-                cb.trailGenOff[0] = st.cloudWindX * kCloudAdvectK * (float)offAge;
-                cb.trailGenOff[1] = st.cloudWindZ * kCloudAdvectK * (float)offAge;
+                cb.trailOffX = st.cloudWindX * s_advectK * (float)offAge;  // r11.w
+                cb.trailOffY = st.cloudWindZ * s_advectK * (float)offAge;  // r12.w
+                cb.trailGenOff[0] = st.cloudWindX * s_advectK * (float)offAge;
+                cb.trailGenOff[1] = st.cloudWindZ * s_advectK * (float)offAge;
                 cb.trailGenOff[2] = s_trailTanD;   // r14.z (#2873⑦) 生成笔刷角半径 tanδ
                 cb.brushOn = (trailSrv || trailGenSrv) ? 1.0f : 0.0f;  // #2663 云轨迹交互
                 cb.brushK = trailRodDev(p);  // r12.z (#2851: 只供诊断回读, march
@@ -4722,10 +4744,10 @@ void frame() {
     // → 回查与烘焙域错位 = 云位置偏移, 轮换时错位校正 = 移动回退抖动。
     // 冻结风下: 恒风时与旧一致; 风变时 prev/show 各自精确对齐自己域, 新风
     // 域经轮换 crossfade 平滑过渡。cloudAltM 同理已取 show 冻结值 (#2865)。
-    cb.cloudWind2[0] = s_showSnap.windX * kCloudAdvectK;
-    cb.cloudWind2[1] = s_showSnap.windZ * kCloudAdvectK;
-    cb.cloudWindPrev2[0] = s_prevSnap.windX * kCloudAdvectK;
-    cb.cloudWindPrev2[1] = s_prevSnap.windZ * kCloudAdvectK;
+    cb.cloudWind2[0] = s_showSnap.windX * s_showSnap.advectK;   // (#3139) 冻结帽k
+    cb.cloudWind2[1] = s_showSnap.windZ * s_showSnap.advectK;
+    cb.cloudWindPrev2[0] = s_prevSnap.windX * s_prevSnap.advectK;
+    cb.cloudWindPrev2[1] = s_prevSnap.windZ * s_prevSnap.advectK;
     // advection 基准面 = 板中 (alt+0.35·thick): 云体可视质量集中处,
     // 上下半板视差误差对称相消 (旧用板底 → 上板特征角误差~1°=近景回缩)。
     // (#2865) 取 show 自己的冻结参数 — 显示位移必须与该纹理烘焙时的基准面同源
@@ -4760,8 +4782,8 @@ void frame() {
     s_diag.showWind[1] = cb.cloudWind2[1];
     s_diag.prevWind[0] = cb.cloudWindPrev2[0];
     s_diag.prevWind[1] = cb.cloudWindPrev2[1];
-    s_diag.realWind[0] = st.cloudWindX * kCloudAdvectK;
-    s_diag.realWind[1] = st.cloudWindZ * kCloudAdvectK;
+    s_diag.realWind[0] = st.cloudWindX * s_advectK;
+    s_diag.realWind[1] = st.cloudWindZ * s_advectK;
     s_diag.showAltMid = cb.cloudAltM;
     // (#3139) 拉伸/回退数值检测: 平板几何视在角速度 ω(θ)=|wind|·sin²θ/altBase
     // (rad/s→deg/s)。跨仰角差动剪切 = 「拉伸变斜长」的直接量化；锚点误差
