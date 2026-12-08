@@ -19,10 +19,15 @@
 // ============================================================================
 #include <nlohmann/json.hpp>
 
+namespace engine { class Node; }
+
 namespace cursor_cross {
 
 void render();   // 每帧渲染(渲染线程; ImGui foreground层, 盖在图片与面板上)
 bool rpcImpl(const char* op, const nlohmann::json& args, nlohmann::json& out);
+
+// 主线程每帧惰性挂入 "/world/ui/cross"(属性反射 visible/x/y/color/invert/line_w/half_len)
+engine::Node* ensureWorldNode();
 
 } // namespace cursor_cross
 

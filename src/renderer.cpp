@@ -4024,6 +4024,9 @@ void renderFrame() {
     // #9707 看门狗卡死提示 — #2719 P1 已引擎化为 WatchdogBadgeNode
     // (UiCustomWidget 挂 /world/ui/watchdog, 下方 engine::uiDrawAll 统一绘制)
     ensureWatchdogBadgeNode();
+    // #3117 优化15 试点: 十字光标节点化(挂 /world/ui/cross, 属性反射可查改;
+    // 绘制仍在下方 legacy cursor_cross::render() 调用点 — z-order/门控不变)
+    cursor_cross::ensureWorldNode();
     // 引擎 UI 域(refine-plan P1): "/world/ui" 子树声明式面板逐帧绘制
     // (lua fcc.node:create("UiWindow",...) 即出窗口; 性能: 空子树≈零开销)
     {

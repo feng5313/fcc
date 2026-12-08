@@ -1,8 +1,12 @@
 // ============================================================================
-// cursor_cross.cpp — 十字定位光标实现(#2299)
-// 状态 + RPC(cursor.show/hide/set/move/get) + 每帧绘制(ImGui foreground层)。
-// 坐标: 图片像素(左上原点); 屏幕变换 = 平移(窗口中心+offset) ∘ 旋转 ∘ 缩放,
-// 与渲染管线 buildImageMVP(T*R*S) 及 displayQuadAABB 同源公式。
+// cursor_cross.cpp — 十字定位光标实现(#2299; 优化15 试点: WorldTree 节点化)
+//   状态 + RPC(cursor.show/hide/set/move/get) + 每帧绘制(ImGui foreground层)。
+//   坐标: 图片像素(左上原点); 屏幕变换 = 平移(窗口中心+offset) ∘ 旋转 ∘ 缩放,
+//   与渲染管线 buildImageMVP(T*R*S) 及 displayQuadAABB 同源公式(viewer_geom.h)。
+//   节点化: CrossNode 挂 "/world/ui/cross"(renderer 每帧 ensure, 主线程),
+//   属性反射 visible/x/y/color/invert/line_w/half_len → debug-server /node、
+//   lua fcc.node.get/set 直查直改; 绘制仍走 legacy render() 调用点(保 z-order
+//   与壁纸/图片隐藏门控不变)。状态数据单源 St(mtx: RPC任意线程↔主线程)。
 // ============================================================================
 #include "cursor_cross.h"
 
@@ -12,7 +16,10 @@
 #include <mutex>
 
 #include "imgui.h"
-#include "viewer.h"
+#include "viewer_access.h"   // 规矩: 经访问器读帧几何(禁 g_viewer 直接引用)
+#include "viewer_geom.h"
+
+#include "engine/world_tree.h"   // Node + WorldTree(world_tree.h 含 node.h)
 
 namespace cursor_cross {
 
@@ -29,21 +36,60 @@ struct St {
 };
 St g;
 
-// 图片像素 → 屏幕坐标(缩放→旋转→平移; 与显示管线同源)
-void imgToScreen(float xp, float yp, float& sx, float& sy) {
-    float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
-    float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
-    float u = (g_viewer.baseW > 0) ? xp / g_viewer.baseW - 0.5f : 0.f;
-    float v = (g_viewer.baseH > 0) ? yp / g_viewer.baseH - 0.5f : 0.f;
-    float rad = (float)g_viewer.normRotation() * 3.14159265358979f / 180.0f;
-    float c = std::cos(rad), s = std::sin(rad);
-    float ru = u * c - v * s;
-    float rv = u * s + v * c;
-    sx = cx + ru * g_viewer.baseW * g_viewer.scale;
-    sy = cy + rv * g_viewer.baseH * g_viewer.scale;
-}
+// "/world/ui/cross" 宿主节点: 绑定 St(单源), 暴露属性反射。基类用 engine::Node
+// (非 UiNode) — UiNode 基已占用 x/y/w/h/visible 属性名(UiNode::UiNode 先注册,
+// Object::defProperty 同名不覆盖), 十字状态须以自然属性名直连 St。绘制不参与
+// uiDrawAll(legacy render() 调用点负责, 保 z-order/门控)。
+class CrossNode : public engine::Node {
+public:
+    const char* className() const override { return "CursorCross"; }
+
+    CrossNode() {
+        using Json = engine::Json;
+        defProperty("visible", engine::PropMeta{"visible", "cross visible", 0, 0, false, false, false},
+                    [this](Json& o) { std::lock_guard<std::mutex> lk(g.mtx); o = g.visible; return true; },
+                    [this](const Json& v) { std::lock_guard<std::mutex> lk(g.mtx); g.visible = v.get<bool>(); return true; });
+        defProperty("x", engine::PropMeta{"x", "img px X (top-left origin)", 0, 0, false, false, false},
+                    [this](Json& o) { std::lock_guard<std::mutex> lk(g.mtx); o = g.x; return true; },
+                    [this](const Json& v) { std::lock_guard<std::mutex> lk(g.mtx); g.x = v.get<float>(); return true; });
+        defProperty("y", engine::PropMeta{"y", "img px Y (top-left origin)", 0, 0, false, false, false},
+                    [this](Json& o) { std::lock_guard<std::mutex> lk(g.mtx); o = g.y; return true; },
+                    [this](const Json& v) { std::lock_guard<std::mutex> lk(g.mtx); g.y = v.get<float>(); return true; });
+        defProperty("color", engine::PropMeta{"color", "RGBA 0..1", 0, 0, false, false, false},
+                    [this](Json& o) { std::lock_guard<std::mutex> lk(g.mtx); o = {g.color[0], g.color[1], g.color[2], g.color[3]}; return true; },
+                    [this](const Json& v) {
+                        if (!v.is_array() || v.size() < 3) return false;
+                        std::lock_guard<std::mutex> lk(g.mtx);
+                        for (int i = 0; i < 3; i++) g.color[i] = v[i].get<float>();
+                        g.color[3] = v.size() >= 4 ? v[3].get<float>() : 1.f;
+                        return true;
+                    });
+        defProperty("invert", engine::PropMeta{"invert", "black outline + white line", 0, 0, false, false, false},
+                    [this](Json& o) { std::lock_guard<std::mutex> lk(g.mtx); o = g.invert; return true; },
+                    [this](const Json& v) { std::lock_guard<std::mutex> lk(g.mtx); g.invert = v.get<bool>(); return true; });
+        defProperty("line_w", engine::PropMeta{"line_w", "line width px", 0.5f, 20.f, false, false, false},
+                    [this](Json& o) { std::lock_guard<std::mutex> lk(g.mtx); o = g.lineW; return true; },
+                    [this](const Json& v) { std::lock_guard<std::mutex> lk(g.mtx); g.lineW = v.get<float>(); return true; });
+        defProperty("half_len", engine::PropMeta{"half_len", "arm length px (0=full)", 0.f, 4000.f, false, false, false},
+                    [this](Json& o) { std::lock_guard<std::mutex> lk(g.mtx); o = g.halfLen; return true; },
+                    [this](const Json& v) { std::lock_guard<std::mutex> lk(g.mtx); g.halfLen = v.get<float>(); return true; });
+    }
+};
 
 } // namespace
+
+// 主线程每帧调用(renderer 渲染段, 与 ensureWatchdogBadgeNode 同区):
+// 惰性挂入 "/world/ui/cross"; 已存在则原样返回。
+engine::Node* ensureWorldNode() {
+    engine::Node* uiRoot = engine::WorldTree::get().find("/world/ui");
+    if (!uiRoot) return nullptr;
+    engine::Node* ex = uiRoot->findChild("cross");
+    if (ex && ex->className() == std::string("CursorCross")) return ex;
+    auto* n = new CrossNode();
+    n->name = "cross";
+    uiRoot->addChild(n);
+    return n;
+}
 
 bool rpcImpl(const char* op, const nlohmann::json& args, nlohmann::json& out) {
     std::lock_guard<std::mutex> lk(g.mtx);
@@ -104,9 +150,10 @@ bool rpcImpl(const char* op, const nlohmann::json& args, nlohmann::json& out) {
         out["invert"] = g.invert;
         out["line_w"] = g.lineW;
         out["half_len"] = g.halfLen;
-        out["img_w"] = g_viewer.baseW;
-        out["img_h"] = g_viewer.baseH;
-        out["scale"] = g_viewer.scale;
+        const ViewerFrameGeom fg = vacc::geom();
+        out["img_w"] = fg.baseW;
+        out["img_h"] = fg.baseH;
+        out["scale"] = fg.scale;
         out["note"] = "坐标=图片像素(左上原点), 与overlay/editor.draw一致";
         return true;
     }
@@ -117,13 +164,14 @@ bool rpcImpl(const char* op, const nlohmann::json& args, nlohmann::json& out) {
 void render() {
     std::lock_guard<std::mutex> lk(g.mtx);  // 整函数持锁(rpcImpl短临界区, 无死锁环)
     if (!g.visible) return;
-    if (g_viewer.baseW <= 0 || g_viewer.baseH <= 0) return;
+    const ViewerFrameGeom fg = vacc::geom();
+    if (fg.baseW <= 0 || fg.baseH <= 0) return;
     float sx = 0, sy = 0;
-    imgToScreen(g.x, g.y, sx, sy);
+    viewerGeomImageToScreen(fg, g.x, g.y, sx, sy);
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     float arm = g.halfLen;
     if (arm <= 0)
-        arm = std::max((float)g_viewer.screenW, (float)g_viewer.screenH);
+        arm = std::max(fg.screenW, fg.screenH);
     ImU32 main = ImGui::GetColorU32(
         ImVec4(g.color[0], g.color[1], g.color[2], g.color[3]));
     auto line = [&](float x0, float y0, float x1, float y1, ImU32 col,
