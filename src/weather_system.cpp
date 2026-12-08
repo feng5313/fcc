@@ -832,7 +832,9 @@ void frameUpdate(float dt) {
     } else {
         float nightF = 1.0f - g_state.dayF;
         float duskF = expf(-fabsf(g_state.sunDir[1]) * 5.5f);
-        float stormF = smoothstepf(0.55f, 1.0f, p.cloudCoverage);
+        // (#15864) 风暴门限 0.55→0.80: 覆盖率=面积语义 (0.55=过半天空有云≠风暴,
+        // 旧语义 0.55≈遮蔽大半); 大面积云才触发场景压暗/去饱和。
+        float stormF = smoothstepf(0.80f, 1.0f, p.cloudCoverage);
         // HDR 强度: 昼 1.0 → 夜 0.14 (月光抬升); 闪电瞬时打光夜间最显著
         float inten = 1.0f - nightF * (1.0f - (0.14f + 0.06f * g_state.moonI));
         inten += g_state.flashScene * (2.6f + 1.6f * nightF);

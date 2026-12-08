@@ -340,8 +340,35 @@ FftSum fftWavesG(float2 xz, float dist,
 
 // ----------------------------------------------------------------------------
 // 云影 (#2100): 与 ps_clouds.hlsl cloudShape 同式复刻 (跨文件同步!) — 云层
-// 密度场逐点对齐可见云。noiseScale=1/900 与 dx11_sky 云CB同值, 硬编码。
+// 密度场逐点对齐可见云 (形态域); 覆盖面积语义 (#15864) 各域独立精确标定
+// (天空 wb 分布与海面不同 → 分位表分域, 语义同为滑条=面积分数)。
+// noiseScale=1/900 与 dx11_sky 云CB同值, 硬编码。
 // ----------------------------------------------------------------------------
+// (#15864) wb 上尾精确分位 — CPU 300万样本复现本域 wb 式 (morph warp +
+// Perlin 3D) 的**经验面积反函数**分段表 (t 网格扫描 → area(t)=
+// mean(smoothstep(t±0.02, wb)) 精确含 edge 效应; 高段陡区手工加密节点)。
+// 旧 wbQuantileOcean 用天空 wb 分布的六阶多项式: 本域 wb=(x-0.19)·2.8 斜率
+// 大 → 双饱和 (P(wb=0)=29%, P(wb=1)=4.2%) → ①多项式错配 cov=0.5 档面积
+// 40% (真实门限 0.23 vs 多项式 0.35) ②cov=0 门限 0.96 → P=5.1% 晴空云影
+// 地板 ③cov<4.2% 无表达 (平顶)。表端点: t(0)=1.06 越过平顶=硬零,
+// t(1)=-0.08 敞开全值域=满铺。
+static const float kQOcCov[18] = { 0.000, 0.020, 0.050, 0.100, 0.200, 0.300,
+                                   0.400, 0.500, 0.600, 0.680, 0.720, 0.760,
+                                   0.800, 0.840, 0.880, 0.920, 0.960, 1.000 };
+static const float kQOcT[18]   = { 1.0600, 1.0000, 0.9660, 0.8180, 0.6240,
+                                   0.4780, 0.3480, 0.2300, 0.1180, 0.0300,
+                                   0.0120, 0.0080, 0.0040, 0.0000, -0.0040,
+                                   -0.0080, -0.0120, -0.0800 };
+float oceanTArea(float cov) {
+    cov = saturate(cov);
+    int i = 0;
+    [unroll] for (int k = 0; k < 17; k++)
+        if (cov >= kQOcCov[k + 1]) i = k + 1;
+    float x0 = kQOcCov[i], x1 = kQOcCov[min(i + 1, 17)];
+    float fr = saturate((cov - x0) / max(x1 - x0, 1e-6));
+    return lerp(kQOcT[i], kQOcT[min(i + 1, 17)], fr);
+}
+
 float oceanCloudDensity(float3 p) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
     float hp = smoothstep(0.02, 0.20, hf) * smoothstep(0.62, 0.48, hf);
@@ -383,12 +410,21 @@ float oceanCloudDensity(float3 p) {
                           skFbm3P(float3(wq * 1.146 + 9.7, morphPhase * 2.2),
                                   2, 2.5, 0.55)) - 0.44;
     float wb = saturate((skFbm2((wq + morph * 1.66) * 2.50 + 77.7, 2, 2.5, 0.55) - 0.19) * 2.8);
-    wb = lerp(wb, 1.0, saturate(cloudCover) * saturate(cloudCover));
-    float wc = saturate(cloudCover) * wb;
+    // (#15864 风主令) 云覆盖率 = **面积语义** (与 ps_clouds covAreaMask 同步): 滑条
+    // 决定「哪些区域有云」(wb 分位门限面积掩码), 浓度场不再被滑条抬平/相乘 —
+    // 旧式 wb=lerp(wb,1,cov²) + wc=cov·wb 是遮蔽度语义的饱和曲线 (天空已改面积
+    // 语义, 海面链不同步 = 云影/耀斑随滑条行为与天空不一致 = 光照混乱源)。
+    // 分位表 oceanTArea 按本域 wb 分布独立 CPU 标定 (见上方注释)。形态门限/幅度
+    // 保留 wb 起伏 (絮缘), 滑条只进面积。
+    float tArea = oceanTArea(saturate(cloudCover));
+    float areaM = smoothstep(tArea - 0.02, tArea + 0.02, wb);
+    float wc = saturate(wb * 0.9);   // 形态门限+幅度: wb 起伏 (μ0.34), 与滑条解耦
     // #2663/#2730 笔迹足迹注入 (与 ps_clouds 同式): 管内等效覆盖率抬到满,
     // 占据度剖面 bandMask 替代该处云型高度梯度 hp → 天然云影链塑形;
     // 空洞 trHole 只削天然云, 笔迹已在上方按年龄序自保护。
-    wc = max(wc * (1.0 - trHole), bandMask);
+    // (#15864) 面积门限乘入浓度: 天然云只在滑条选出的团簇区有影; 笔迹区
+    // bandMask 顶替 (恒有材质, 与 ps_clouds 同语义)。
+    wc = max(wc * areaM * (1.0 - trHole), bandMask);
     float d = skRemap(base * max(hp, bandMask), 1.0 - wc, 1.0, 0.0, 1.0) * wc;
     if (d <= 0.004) return 0.0;
     d = saturate(d);
@@ -463,7 +499,8 @@ float hazeSpread() {
 
 // 直射太阳可见度闸 (#3028 风主令#15358): 高浑浊或密云完全遮蔽太阳 → 耀斑归零。
 // 气溶胶直射消光 exp(-τM·6·am) (τM=0.030·turb^1.3; turb0=纯瑞利 → 恒1 零回归) ×
-// 云层遮蔽 (覆盖率×密度: cov1/dens1→0, 默认 cov0.16/dens0.8→0.82 微减)。
+// 云层遮蔽 (概率语义 #15864: 面积×密度 = 太阳方向被云遮概率 — cov1/dens1→0;
+// 面积 0.5×dens0.8→cv0.37→vis≈0.7 = 半空云太阳七成可见, 缝隙仍全透)。
 float sunBeamVis() {
     float am = min(skAirMass(max(sunDir.y, 0.02)), 6.5);
     float haze = exp(-skTauAerosol(turbidity) * 6.0 * am);
@@ -533,7 +570,9 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     n = normalize(float3(n.x + rip.x, 1.0, n.z + rip.y));
 
     // ── 云影 (#2100) ── (采样域=物理水面点 xzPhys, 由入口传入)
-    float cloudOcc = lerp(1.0, 0.10, pow(saturate(cloudCover), 0.7));
+    // (#15864) 面积语义: cloudOcc 基线 = 面积平均遮蔽 (cov 份被遮×0.10 + 缝隙全透) —
+    // 旧 pow(cov,0.7) 是遮蔽度语义的过强衰减 (面积 0.5 → 0.45 vs 平均 0.55)。
+    float cloudOcc = lerp(1.0, 0.10, saturate(cloudCover));
     if (cloudShadow > 0.001 && cloudCover > 0.003) {
         // #2795: 优先查低频预计算 LUT (域 [-r22.w,r22.w]², xzPhys t 钳域内);
         // null (0) 回退原实时 oceanCloudDensity 链
@@ -807,7 +846,9 @@ float4 OceanBSDFCore(float2 iuv, float2 scrUV, float2 px, float2 xzW,
     }
     col += spec;
     col += hazeCol * flashI * 0.5 + reflCol * flashI * F * 0.65;
-    float foamStormF = smoothstep(0.55, 1.0, cloudCover);
+    // (#15864) 风暴泡沫压暗门限 0.55→0.80: 面积语义下 0.55=过半天空有云 ≠
+    // 风暴 (旧语义 0.55≈遮蔽大半); 大面积+厚 → 泡沫灰暗读作风暴逼近。
+    float foamStormF = smoothstep(0.80, 1.0, cloudCover);
     float foamLitK = lerp(1.0, 0.14 + 0.06 * moonI, 1.0 - dayF)
                    * lerp(1.0, 0.52, foamStormF);
     float3 foamCol = lerp(hazeCol, float3(0.73, 0.67, 0.62), 0.60) * foamLitK;
