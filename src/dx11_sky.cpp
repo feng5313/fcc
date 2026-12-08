@@ -4732,6 +4732,19 @@ void frame() {
     s_diag.cycleDur = s_cycleDur;
     s_diag.blendDur = s_blendDur;
     s_diag.trailEnergy = s_trailEnergy;
+    // (#3139) 坐标链取证: 回查连续性数值分析 (cloud_diag RPC 采样序列)
+    s_diag.timeSec = st.timeSec;
+    s_diag.showT = s_showT;
+    s_diag.prevT = s_prevT;
+    s_diag.swapT = s_swapT;
+    s_diag.blend = cb.cloudBlend;
+    s_diag.showWind[0] = cb.cloudWind2[0];
+    s_diag.showWind[1] = cb.cloudWind2[1];
+    s_diag.prevWind[0] = cb.cloudWindPrev2[0];
+    s_diag.prevWind[1] = cb.cloudWindPrev2[1];
+    s_diag.realWind[0] = st.cloudWindX * kCloudAdvectK;
+    s_diag.realWind[1] = st.cloudWindZ * kCloudAdvectK;
+    s_diag.showAltMid = cb.cloudAltM;
     // #2793 hover 星座 → GPU 星点加亮门控 (r18.z; 0=无; 星点σ/亮度×1.3
     // #13708-6 — 全显不再经此字段)
     cb.hoverCon = (float)(s_astroHoverCon > 0 ? s_astroHoverCon : 0);

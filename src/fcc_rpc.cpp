@@ -1708,6 +1708,16 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
         out["cycleDur"] = d.cycleDur;
         out["blendDur"] = d.blendDur;
         out["trailEnergy"] = d.trailEnergy;
+        // (#3139) 坐标链取证: 回查连续性数值分析 (风·kCloudAdvectK 口径)
+        out["timeSec"] = d.timeSec;
+        out["showT"] = d.showT;
+        out["prevT"] = d.prevT;
+        out["swapT"] = d.swapT;
+        out["blend"] = d.blend;
+        out["showWind"] = {d.showWind[0], d.showWind[1]};
+        out["prevWind"] = {d.prevWind[0], d.prevWind[1]};
+        out["realWind"] = {d.realWind[0], d.realWind[1]};
+        out["showAltMid"] = d.showAltMid;
         return true;
     }
     if (strcmp(op, "cloud_trail_info")) return false;

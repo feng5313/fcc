@@ -147,6 +147,9 @@ struct CloudShowParams {
 CloudShowParams cloudShowParams();
 // (#2865) 云 dome/trail 状态诊断 (sky RPC cloud_diag, 只读): 验收取证用 —
 // 合成门控/裁剪开关/裁剪盒/场域/块位图/live脏标记/crossfade 分母等。
+// (#3139) 坐标链取证扩展: advection 回查连续性数值分析用 — 域时刻/烘焙域
+// 风/回查风/轮换时刻/blend 进度, 采样序列后可验证「云显示位置 = 域坐标 +
+// wind·now」逐帧连续性 (轮换帧回查偏移跳变量 = 回退量直接读出)。
 struct CloudDiag {
     float cloudOn, clipOn;
     float box[4];                    // trailBox (x>z=禁用)
@@ -158,6 +161,13 @@ struct CloudDiag {
     float ageShow, agePrev;
     double cycleDur, blendDur;       // 周期实测 / (#2908) 揭示时长=周期 (块进度驱动)
     float trailEnergy;
+    // (#3139) 坐标链 (风偏移单位 = ·kCloudAdvectK, 与回查 CB 同口径)
+    double timeSec;                  // 动画钟 now
+    double showT, prevT, swapT;      // show/prev 域冻结时刻 / 最近轮换时刻
+    float blend;                     // crossfade 进度 0..1 (合成端消费值)
+    float showWind[2], prevWind[2];  // show/prev 烘焙域风·k (=各自回查风)
+    float realWind[2];               // 实时风·k (风滑条当前值)
+    float showAltMid;                // cloudAltM (回查板中基准, m)
 };
 CloudDiag cloudDiag();
 

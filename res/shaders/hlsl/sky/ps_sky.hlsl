@@ -1124,9 +1124,10 @@ float3 moonGlow(float3 rd, float3 md, float2 iuv) {
 // trans 由调用方传入 (循环不变量, 免每像素 2×acos+2×pow)
 // ----------------------------------------------------------------------------
 float sunCloudA(float3 rd) {
-    // 与主合成完全同参数化 (平板几何 + advection 风偏移) = 遮挡与
+    // 与主合成完全同参数化 (板底几何 + advection 风偏移) = 遮挡与
     // 可见云逐点对齐; 双线性 (光柱低频, 无需 B-spline)
-    float3 pBase = rd * (cloudAltM / max(rd.y, cloudGateY));
+    // (#3139) 板底 cloudBaseF 与 march 同源 (回查错位根修, 见主合成段)
+    float3 pBase = rd * (cloudBaseF / max(rd.y, 0.0002));
     float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
     float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
     // (#2873) dome 只存未雾化的遮挡度 u; 远距衰减与主合成同式 (Beer 视程消光)
@@ -1298,7 +1299,14 @@ float4 main(PS_IN i) : SV_Target {
         float domeGate = smoothstep(0.0, cloudGateY, rd.y);   // 云底低 → 门限放宽至贴地平线
         float2 dims;
         cloudTex.GetDimensions(dims.x, dims.y);
-        float3 pBase = rd * (cloudAltM / max(rd.y, cloudGateY));
+        // (#3139) 回查几何与 march 烘焙域**完全同源** (板底 alt, t0=alt/rd.y):
+        // 旧用板中 cloudAltM(alt+0.35thick) — 与 march 域几何差 0.35thick/rd.y
+        // (掠射放大数 km), 轮换 age 跳变时归一化重投影错位跳变 ~百米级
+        // (大风速 wind·周期 偏移量下尤剧) = 云内容周期性跳变 = 回退抖动
+        // (风主 #15900; cloud_diag 坐标链实锤 O 跳 wind·1.2s)。板中基准的
+        // "上下板视差相消" 让位于回查/烘焙同几何 — 1° 级恒定视差差远优于
+        // 周期跳变。#2865 视差注释见 CBSky cloudAltM 填充处。
+        float3 pBase = rd * (cloudBaseF / max(rd.y, 0.0002));
         float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
         float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
         float2 uvw = cduv * dims - 0.5;
