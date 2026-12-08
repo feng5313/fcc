@@ -12,6 +12,7 @@
 #include "log.h"
 #include "shader_manager.h"  // shader 外部化+热重载
 #include "main_dispatch.h"   // #2228 fcc::mainThreadPost (bg编译→主线程换装)
+#include "shader_build_boilerplate.h"   // #3112 五件套样板
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -183,7 +184,7 @@ static const char* kCursorVSSrc() { return shaderMgr::getSource("hlsl/render/cur
 static const char* kCursorPSSrc() { return shaderMgr::getSource("hlsl/render/cursor_ps.hlsl", "render"); }
 
 // (#2737) 编辑器pass族 blob — Dx11RenderShaderBuild(dx11_context.h)为公共结构
-// 不便扩字段, 文件内静态持有; 复用render组同一原子闸(s_renderBgInflight)
+// 不便扩字段, 文件内静态持有; 复用render组同一原子闸(s_renderBgGate)
 // 保证同时至多一批编译在飞: bg编译线程写入 → 主线程adopt消费(经
 // mainThreadPost/dispatchFxGroup建立happens-before)。
 struct EditorPassBlobs {
@@ -4323,24 +4324,13 @@ void dx11AdoptRenderShaders(Dx11RenderShaderBuild& b) {
 
 // #2228 组级原子闸(防 watcher 连续派发重叠编译) + 首编/缺失后台派发
 // (启动预热/帧路径 lazy ensure 发现对象缺失时调用 — 主线程零编译)。
-static std::atomic<bool> s_renderBgInflight{false};
-bool dx11RenderTryBeginBgCompile() {
-    bool idle = false;
-    return s_renderBgInflight.compare_exchange_strong(idle, true);
-}
-void dx11RenderEndBgCompile() { s_renderBgInflight.store(false); }
+static fcc::shaderbg::Gate s_renderBgGate;   // #3112 五件套样板闸
+bool dx11RenderTryBeginBgCompile() { return s_renderBgGate.tryBegin(); }
+void dx11RenderEndBgCompile() { s_renderBgGate.end(); }
 void dx11KickRenderShadersBg() {
     if (!g_dx11.device) return;
-    if (!dx11RenderTryBeginBgCompile()) return;
-    std::thread([] {
-        auto b = std::make_shared<Dx11RenderShaderBuild>();
-        bool ok = dx11CompileRenderShadersBg(*b);
-        fcc::mainThreadPost([b, ok] {
-            if (ok) dx11AdoptRenderShaders(*b);
-            else b->release();
-            dx11RenderEndBgCompile();
-        });
-    }).detach();
+    fcc::shaderbg::kickOnDemand<Dx11RenderShaderBuild>(
+        s_renderBgGate, dx11CompileRenderShadersBg, dx11AdoptRenderShaders);
 }
 
 int precompileBuiltinShaders() {

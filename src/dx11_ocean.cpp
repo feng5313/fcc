@@ -26,6 +26,7 @@
 #include "softbody_render.h"   // getDeformFieldForPostFX (#2191 布料跟随)
 #include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
 #include "gpu_profiler.h"    // #2281 细分计时 (occap/ocfft/ocps)
+#include "shader_build_boilerplate.h"   // #3112 五件套样板
 
 #include <atomic>
 #include <cmath>
@@ -425,14 +426,11 @@ void cbSnapshot(float out[108]) {   // #2218 最近一帧 CB 真实字节 (r0~r2
 }
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
-static std::atomic<bool> s_bgInflight{false};
+static fcc::shaderbg::Gate s_bgGate;   // #3112 五件套样板闸
 static int s_bgTriedGen = -1;   // 已派发过的版本(失败后不再每帧重派, 等版本前进)
 
-bool tryBeginBgCompile() {
-    bool idle = false;
-    return s_bgInflight.compare_exchange_strong(idle, true);
-}
-void endBgCompile() { s_bgInflight.store(false); }
+bool tryBeginBgCompile() { return s_bgGate.tryBegin(); }
+void endBgCompile() { s_bgGate.end(); }
 
 void ShaderBuild::release() {
     if (vs) vs->Release();
@@ -730,19 +728,8 @@ void adoptShaders(ShaderBuild& b) {
 
 // 首编后台派发: 主线程 ensureShaders/warmUp 发现无可用 shader 时调用。
 void kickBgCompile() {
-    unsigned v = shaderMgr::version();
-    if (s_bgTriedGen == (int)v) return;   // 本版本已派发过(含失败): 等版本前进
-    if (!tryBeginBgCompile()) return;
-    s_bgTriedGen = (int)v;
-    std::thread([] {
-        auto b = std::make_shared<ShaderBuild>();
-        bool ok = compileShadersBg(*b);
-        fcc::mainThreadPost([b, ok] {
-            if (ok) adoptShaders(*b);
-            else b->release();
-            endBgCompile();
-        });
-    }).detach();
+    fcc::shaderbg::kick<ShaderBuild>(s_bgGate, s_bgTriedGen, compileShadersBg,
+                                     adoptShaders);
 }
 
 

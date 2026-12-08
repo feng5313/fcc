@@ -944,6 +944,201 @@ static std::string encryptLlmApiKey(const std::string &s) { return s; }
 static std::string decryptLlmApiKey(const std::string &s) { return s; }
 #endif
 
+// ============================================================================
+// config 序列化字段表 (#3112 序7+8)
+// 简单对称字段双侧共享: 写=j[cat][key]=g_config.field; 读=缺键回退当前值。
+// 复杂语义(gp 防污染/getRanged 域校验/版本迁移/空值跳过/后钳制/加密/
+// installer 门控/sway 版本门控)不入表, 留在 configToJson/jsonToConfig
+// 手写区(后钳制代码须位于表展开之后)。
+// 新增简单字段: 表加一行即读写双侧同步; tools/config_field_audit.py
+// 审计 config.h ↔ 表+手写区覆盖(加字段忘序列化会报警 FAIL)。
+// ============================================================================
+#define FCC_CFG_TABLE(F) \
+    /* display */ \
+    F("display", "preload_count", preloadCount) \
+    F("display", "fit_margin", fitMargin) \
+    F("display", "info_bar_duration_ms", infoBarDurationMs) \
+    F("display", "jpeg_quality", jpegQuality) \
+    F("display", "video_panel_height", videoPanelHeight) \
+    F("display", "video_panel_auto_hide", videoPanelAutoHide) \
+    F("display", "music_panel_auto_hide", musicPanelAutoHide) \
+    F("display", "music_info_bar", musicInfoBar) \
+    F("display", "music_cover_width", musicCoverWidth) \
+    F("display", "music_cover_force_none", musicCoverForceNone) \
+    F("display", "embedded_width", embeddedDisplayWidth) \
+    F("display", "media_volume", mediaVolume) \
+    F("display", "audio_session_heal", audioSessionHeal) \
+    F("display", "lyrics_font_size", lyricsFontSize) \
+    F("display", "lyrics_font_family", lyricsFontName) \
+    F("display", "ui_font_family", uiFontName) \
+    F("display", "ui_font_size", uiFontSize) \
+    F("display", "lyrics_color_r", lyricsColorR) \
+    F("display", "lyrics_color_g", lyricsColorG) \
+    F("display", "lyrics_color_b", lyricsColorB) \
+    F("display", "lyrics_shadow_r", lyricsShadowR) \
+    F("display", "lyrics_shadow_g", lyricsShadowG) \
+    F("display", "lyrics_shadow_b", lyricsShadowB) \
+    /* toast/信息栏 */ \
+    F("display", "toast_duration", toastDuration) \
+    F("display", "toast_width", toastWidth) \
+    F("display", "toast_disabled", toastDisabled) \
+    F("display", "toast_anchor", toastAnchorValid) \
+    F("display", "toast_anchor_x", toastAnchorX) \
+    F("display", "toast_anchor_y", toastAnchorY) \
+    F("display", "slideshow_interval", slideshowInterval) \
+    F("display", "busy_indicator_extras", busyIndicatorExtras) \
+    /* shadow */ \
+    F("shadow", "enabled", shadowEnabled) \
+    F("shadow", "blur", shadowBlur) \
+    F("shadow", "opacity", shadowOpacity) \
+    F("shadow", "spread", shadowSpread) \
+    /* VR */ \
+    F("video", "vr_fov_deg", vrFovDeg) \
+    F("video", "vr_out_proj", vrOutProj) \
+    /* zoom */ \
+    F("zoom", "min_scale", minScale) \
+    F("zoom", "speed_factor", zoomSpeedFactor) \
+    F("zoom", "wheel_factor", wheelZoomFactor) \
+    F("zoom", "keyboard_factor", keyboardZoomFactor) \
+    F("zoom", "ctrl_speed", ctrlZoomSpeed) \
+    F("zoom", "anim_duration", zoomAnimDuration) \
+    /* eq */ \
+    F("eq", "balance", audioBalance) \
+    /* interaction */ \
+    F("interaction", "click_threshold_ms", clickThresholdMs) \
+    F("interaction", "drag_threshold", dragThreshold) \
+    F("interaction", "key_hold_delay", keyHoldDelay) \
+    F("interaction", "key_repeat_rate", keyRepeatRate) \
+    F("interaction", "small_image_skip_ratio", smallImageSkipRatio) \
+    F("interaction", "mouse_update_fps", mouseFps) \
+    F("interaction", "long_press_max_duration", longPressMaxDuration) \
+    F("interaction", "default_resident_mode", defaultResidentMode) \
+    F("interaction", "allow_multi_instance", allowMultiInstance) \
+    F("interaction", "default_wheel_mode", defaultWheelMode) \
+    /* wind 开关(其余 wind 字段写侧 gp, 手写区) */ \
+    F("wind", "enabled", windEnabled) \
+    /* 挂饰摆动 */ \
+    F("ornament", "sway_amp", ornSwayAmp) \
+    F("ornament", "sway_flex", ornSwayFlex) \
+    F("ornament", "sway_damp", ornSwayDamp) \
+    /* airwave 混合源字段(其余写侧 gp + 版本迁移, 手写区) */ \
+    F("airwave", "base_force", airwaveBaseForce) \
+    F("airwave", "sound_field", airwaveSoundField) \
+    F("airwave", "cloth_boost", airwaveClothBoost) \
+    /* cloth 右键交互(其余 cloth 字段 gp/getRanged 手写区) */ \
+    F("cloth", "rmb_drag_break", sbClothRmbDragBreak) \
+    F("cloth", "rmb_drag_radius", sbClothRmbDragRadius) \
+    F("cloth", "rmb_drag_strength", sbClothRmbDragStrength) \
+    F("cloth", "rmb_impulse", sbClothRmbImpulse) \
+    F("cloth", "rmb_impulse_radius", sbClothRmbImpulseRadius) \
+    /* particle */ \
+    F("particle", "breeze_scale", particleBreezeScale) \
+    F("particle", "airwave_scale", particleAirwaveScale) \
+    F("particle", "custom_presets", particleCustomPresets) \
+    F("particle", "imports", particleImports) \
+    /* weather(参数 per-image; 此处全局 UI 状态) */ \
+    F("weather", "panel_open", weatherPanelOpen) \
+    F("weather", "custom_presets", weatherCustomPresets) \
+    F("weather", "live_enabled", weatherLiveEnabled) \
+    F("weather", "live_location", weatherLiveLocation) \
+    F("weather", "live_period_min", weatherLivePeriodMin) \
+    /* plugins 开关(循环/数组手写区) */ \
+    F("plugins", "opencv_enabled", opencvPluginEnabled) \
+    F("plugins", "mpv_enabled", mpvPluginEnabled) \
+    F("plugins", "lua_embedded_script", luaEmbeddedScript) \
+    /* capture */ \
+    F("capture", "save_dir", captureSaveDir) \
+    F("capture", "fullscreen", captureFullscreen) \
+    F("capture", "res_preset", videoRecResPreset) \
+    F("capture", "video_fps", videoRecFps) \
+    F("capture", "video_quality", videoRecQuality) \
+    F("capture", "video_codec", videoRecCodec) \
+    F("capture", "include_ui", captureIncludeUI) \
+    F("capture", "max_duration", videoRecMaxDuration) \
+    F("capture", "audio", videoRecAudio) \
+    F("capture", "audio_bitrate", videoRecAudioBitrate) \
+    /* sr */ \
+    F("sr", "enabled", srEnabled) \
+    F("sr", "gpu_device", srGpuDevice) \
+    F("sr", "trigger_zoom_fullscreen", srTriggerZoomFullscreen) \
+    F("sr", "trigger_zoom_small", srTriggerZoomSmall) \
+    F("sr", "idle_ms", srIdleMs) \
+    F("sr", "model_path", srModelPath) \
+    F("sr", "tile_size", srTileSize) \
+    F("sr", "tile_overlap", srTileOverlap) \
+    F("sr", "memory_pct", srMemoryPct) \
+    F("sr", "scale_factor", srScaleFactor) \
+    /* window(fps_mode 兼容块/installer 门控/钳制块手写区) */ \
+    F("window", "always_on_top", alwaysOnTop) \
+    F("window", "cursor_hide_delay", cursorHideDelay) \
+    F("window", "settings_width", settingsWindowWidth) \
+    F("window", "settings_height", settingsWindowHeight) \
+    /* bezier */ \
+    F("bezier", "control_points", bezierControlPoints) \
+    F("bezier", "handle_radius", bezierHandleRadius) \
+    /* rmb_draw */ \
+    F("rmb_draw", "min_diameter", sbRmbDrawMinDiameter) \
+    F("rmb_draw", "arc_time_max", sbRmbDrawArcTimeMax) \
+    F("rmb_draw", "arc_turnback_deg", sbRmbDrawArcTurnbackDeg) \
+    F("rmb_draw", "arc_sagitta_ratio", sbRmbDrawArcSagittaRatio) \
+    /* association */ \
+    F("association", "associate_images", associateImages) \
+    F("association", "associate_videos", associateVideos) \
+    F("association", "associate_music", associateMusic) \
+    F("association", "auto_associate", autoAssociate) \
+    F("association", "prompt_dismissed", assocPromptDismissed) \
+    F("av1", "ext_prompt_dismissed", av1ExtPromptDismissed) \
+    /* desktop_wallpaper */ \
+    F("desktop_wallpaper", "enabled", desktopWallpaperEnabled) \
+    F("desktop_wallpaper", "path", desktopWallpaperPath) \
+    F("desktop_wallpaper", "mode", desktopWallpaperMode) \
+    F("desktop_wallpaper", "live", desktopWallpaperLive) \
+    F("desktop_wallpaper", "scale", desktopWallpaperScale) \
+    F("desktop_wallpaper", "offset_x", desktopWallpaperOffsetX) \
+    F("desktop_wallpaper", "offset_y", desktopWallpaperOffsetY) \
+    F("desktop_wallpaper", "volume", desktopWallpaperVolume) \
+    F("desktop_wallpaper", "prev_path", desktopWallpaperPrevPath) \
+    F("desktop_wallpaper", "prev_style", desktopWallpaperPrevStyle) \
+    F("desktop_wallpaper", "prev_tile", desktopWallpaperPrevTile) \
+    F("desktop_wallpaper", "prev_backup", desktopWallpaperPrevBackup) \
+    F("desktop_wallpaper", "prev_bg", desktopWallpaperPrevBg) \
+    /* screenshot(读后旧值修正手写区) */ \
+    F("screenshot", "enabled", screenshotEnabled) \
+    F("screenshot", "hotkey_vk", screenshotHotkeyVk) \
+    F("screenshot", "hotkey_mods", screenshotHotkeyMods) \
+    F("screenshot", "register_global", screenshotRegisterGlobal) \
+    /* theme */ \
+    F("theme", "bg_r", themeBgR) \
+    F("theme", "bg_g", themeBgG) \
+    F("theme", "bg_b", themeBgB) \
+    F("theme", "bg_a", themeBgA) \
+    F("theme", "text_r", themeTextR) \
+    F("theme", "text_g", themeTextG) \
+    F("theme", "text_b", themeTextB) \
+    F("theme", "text_a", themeTextA) \
+    F("theme", "accent_r", themeAccentR) \
+    F("theme", "accent_g", themeAccentG) \
+    F("theme", "accent_b", themeAccentB) \
+    F("theme", "accent_a", themeAccentA) \
+    /* update(读后负值钳制手写区) */ \
+    F("update", "remind_enabled", updateRemindEnabled) \
+    F("update", "auto_enabled", updateAutoEnabled) \
+    F("update", "last_check", updateLastCheckFt) \
+    F("crash", "silent", crashSilent) \
+    F("debug", "log_always", debugLogAlways) \
+    /* llm(api_key 加密/prompt_history cap/读后迁移手写区) */ \
+    F("llm", "api_url", llmApiUrl) \
+    F("llm", "model", llmModel) \
+    F("llm", "vision", llmVision) \
+    F("llm", "reasoning", llmReasoning) \
+    F("llm", "temperature", llmTemperature) \
+    F("llm", "max_steps", llmMaxSteps) \
+    F("llm", "max_tokens", llmMaxTokens) \
+    F("llm", "work_dir", llmWorkDir) \
+    F("llm", "tool_file", llmToolFile) \
+    F("llm", "tool_web", llmToolWeb) \
+    F("llm", "tool_cmd", llmToolCmd)
+
 // Serialize g_config into JSON
 static json configToJson() {
   // Sync runtime volume into config before serializing
@@ -958,86 +1153,33 @@ static json configToJson() {
   // 顶层 config_version 恒写当前版本（兼容框架单一定义点；写回路径
   // settingsSaveNow 经合并循环将此键落入 s_userSettings → fcc.json）
   j["config_version"] = compat::kConfigVersion;
-  // Display
-  j["display"]["preload_count"] = g_config.preloadCount;
+  // 简单字段批量写(#3112 表驱动 FCC_CFG_TABLE; 复杂语义字段见下方手写区)
+#define FCC_CFG_W(cat, key, field) j[cat][key] = g_config.field;
+  FCC_CFG_TABLE(FCC_CFG_W)
+#undef FCC_CFG_W
+  // Display 特例: 空值跳过(保持JSON干净) + mesh_divisions(读侧域校验)
   if (!g_config.cpuAffinity.empty() && g_config.cpuAffinity != "all")
-    j["display"]["cpu_affinity"] = g_config.cpuAffinity;   // 空=不写键保持JSON干净
+    j["display"]["cpu_affinity"] = g_config.cpuAffinity;
   if (!g_config.cudaVisibleDevices.empty())
-    j["display"]["cuda_visible_devices"] = g_config.cudaVisibleDevices;  // 空=不写键
-  j["display"]["fit_margin"] = g_config.fitMargin;
+    j["display"]["cuda_visible_devices"] = g_config.cudaVisibleDevices;
   j["display"]["mesh_divisions"] = g_config.meshDivisions;
-  j["display"]["info_bar_duration_ms"] = g_config.infoBarDurationMs;
-  j["display"]["jpeg_quality"] = g_config.jpegQuality;
-  j["display"]["video_panel_height"] = g_config.videoPanelHeight;
-  j["display"]["video_panel_auto_hide"] = g_config.videoPanelAutoHide;
-  j["display"]["music_panel_auto_hide"] = g_config.musicPanelAutoHide;
-  j["display"]["embedded_width"] = g_config.embeddedDisplayWidth;
-  j["display"]["media_volume"] = g_config.mediaVolume;
-  j["display"]["audio_session_heal"] = g_config.audioSessionHeal;
-  // Equalizer
-  j["eq"]["balance"] = g_config.audioBalance;
+  // Equalizer gains 数组
   {
     json gainsArr = json::array();
     for (int i = 0; i < EQ_BAND_COUNT; i++) gainsArr.push_back(g_config.eqGains[i]);
     j["eq"]["gains"] = gainsArr;
   }
-  // Lyrics
-  j["display"]["lyrics_font_size"] = g_config.lyricsFontSize;
-  j["display"]["lyrics_font_family"] = g_config.lyricsFontName;
-  j["display"]["ui_font_family"] = g_config.uiFontName;
-  j["display"]["ui_font_size"] = g_config.uiFontSize;
-  j["display"]["lyrics_color_r"] = g_config.lyricsColorR;
-  j["display"]["lyrics_color_g"] = g_config.lyricsColorG;
-  j["display"]["lyrics_color_b"] = g_config.lyricsColorB;
-  j["display"]["lyrics_shadow_r"] = g_config.lyricsShadowR;
-  j["display"]["lyrics_shadow_g"] = g_config.lyricsShadowG;
-  j["display"]["lyrics_shadow_b"] = g_config.lyricsShadowB;
-  // Shadow
-  j["shadow"]["enabled"] = g_config.shadowEnabled;
-  j["shadow"]["blur"] = g_config.shadowBlur;
-  j["shadow"]["opacity"] = g_config.shadowOpacity;
-  j["shadow"]["spread"] = g_config.shadowSpread;
-  // VR 重投影输出FOV
-  j["video"]["vr_fov_deg"] = g_config.vrFovDeg;
-  j["video"]["vr_out_proj"] = g_config.vrOutProj;
-  // Zoom
-  j["zoom"]["min_scale"] = g_config.minScale;
-  j["zoom"]["speed_factor"] = g_config.zoomSpeedFactor;
-  j["zoom"]["wheel_factor"] = g_config.wheelZoomFactor;
-  j["zoom"]["keyboard_factor"] = g_config.keyboardZoomFactor;
-  j["zoom"]["ctrl_speed"] = g_config.ctrlZoomSpeed;
-  j["zoom"]["anim_duration"] = g_config.zoomAnimDuration;
-  // Toast
-  j["display"]["toast_duration"] = g_config.toastDuration;
-  j["display"]["toast_width"] = g_config.toastWidth;  // 提示文本最大宽度(自动换行) #2829
-  j["display"]["toast_disabled"] = g_config.toastDisabled;  // #14327 全局禁用toast
-  // (#2868) toast 固定锚点 — 拖动过toast后所有提示在该位置弹出
-  j["display"]["toast_anchor"] = g_config.toastAnchorValid;
-  j["display"]["toast_anchor_x"] = g_config.toastAnchorX;
-  j["display"]["toast_anchor_y"] = g_config.toastAnchorY;
-  // 幻灯片切图间隔（秒）
-  j["display"]["slideshow_interval"] = g_config.slideshowInterval;
-  // 后台加载提示第2类开关（插件/扩展/预加载/视频/缩略图）
-  j["display"]["busy_indicator_extras"] = g_config.busyIndicatorExtras;
-  // Interaction
-  j["interaction"]["click_threshold_ms"] = g_config.clickThresholdMs;
-  j["interaction"]["drag_threshold"] = g_config.dragThreshold;
-  j["interaction"]["key_hold_delay"] = g_config.keyHoldDelay;
-  j["interaction"]["key_repeat_rate"] = g_config.keyRepeatRate;
-  j["interaction"]["small_image_skip_ratio"] = g_config.smallImageSkipRatio;
-  // 鼠标位置读取+更新到GPU的统一固定频率(与物理帧率无关)
-  j["interaction"]["mouse_update_fps"] = g_config.mouseFps;
   // Physics - softbody
   // 注意: PhysicsParams管理的字段使用gp(全局默认值), 非PhysicsParams字段使用g_config
   // 效果开关(sbEnabled/clothEnabled/airwaveEnabled)也是PhysicsParams管理字段
   // (#10838: 本图swActive覆盖会写入g_config运行时值, 持久化必须用gp防污染)
   j["softbody"]["enabled"] = gp.swSb;
-  j["softbody"]["gravity"] = gp.sbGravity;   // PhysicsParams管理字段(gp防per-image污染)
+  j["softbody"]["gravity"] = gp.sbGravity;
   j["softbody"]["physics_fps"] = g_config.physicsFps;
   j["softbody"]["scale"] = gp.sbScale;
   j["softbody"]["mass"] = gp.sbMass;
   j["softbody"]["min_mass"] = g_config.sbMinMass;
-  j["softbody"]["mesh_divisions"] = gp.sbMeshDivisions; // PhysicsParams管理字段(gp防污染)
+  j["softbody"]["mesh_divisions"] = gp.sbMeshDivisions;
   j["softbody"]["iterations"] = gp.sbIterations;
   j["softbody"]["damping"] = gp.sbDamping;
   j["softbody"]["stiffness"] = gp.sbStiffness;
@@ -1065,13 +1207,8 @@ static json configToJson() {
   j["cloth"]["drag_influence"] = gp.sbClothDragInfluence;
   j["cloth"]["initial_impulse"] = gp.sbClothInitialImpulse;
   j["cloth"]["max_stretch"] = gp.sbClothMaxStretch;
-  j["cloth"]["rmb_drag_break"] = g_config.sbClothRmbDragBreak;
-  j["cloth"]["rmb_drag_radius"] = g_config.sbClothRmbDragRadius;
-  j["cloth"]["rmb_drag_strength"] = g_config.sbClothRmbDragStrength;
-  j["cloth"]["rmb_impulse"] = g_config.sbClothRmbImpulse;
-  j["cloth"]["rmb_impulse_radius"] = g_config.sbClothRmbImpulseRadius;
-  // Wind (PhysicsParams管理的字段用gp, 开关用g_config)
-  j["wind"]["enabled"] = g_config.windEnabled;
+  // cloth 右键交互 5 键在表区
+  // Wind (开关在表区; 参数 PhysicsParams 管理字段用gp)
   //   v1: 出厂预设变更 (恒定风0.6→1.5 / 间歇风0.2→0.5, #3027) — v0 json 中恰为
   //   旧默认(用户未调优)的值在加载时升级到新默认, 真实调优值保留
   j["wind"]["version"] = 1;
@@ -1086,7 +1223,7 @@ static json configToJson() {
   j["wind"]["constant"] = gp.windConstant;
   j["wind"]["strength"] = gp.windStrength;
   j["wind"]["turbulence"] = gp.windTurbulence;
-  // 树林/草地随风摆动 (识别形态学参数+摆动物理参数, 无UI)
+  // 树林/草地随风摆动 (识别形态学参数+摆动物理参数, 无UI; 读侧版本门控)
   //   v3: 最大摆幅x2 预设 (cap_tree 0.008/tree_bend_amp 1.10/
   //   grass_bend_amp 12.0); v2及更旧json值作废, config.h 新默认生效
   j["sway"]["version"] = 3;
@@ -1115,14 +1252,9 @@ static json configToJson() {
   j["sway"]["recog_ell_crown_v"] = g_config.recogEllCrownV;
   j["sway"]["recog_root_skew_max"] = g_config.recogRootSkewMax;
   j["sway"]["recog_trunk_top_ratio"] = g_config.recogTrunkTopRatio;
-  // 挂饰摆动 (线框属性=挂饰 专属设置; 倍率作用于dx11_ornament类型基准)
-  j["ornament"]["sway_amp"] = g_config.ornSwayAmp;
-  j["ornament"]["sway_flex"] = g_config.ornSwayFlex;
-  j["ornament"]["sway_damp"] = g_config.ornSwayDamp;
-  // AirWave (PhysicsParams管理的字段用gp, 开关/基础参数用g_config)
+  // AirWave (开关/混合源字段在表区; 其余 PhysicsParams 管理字段用gp)
   j["airwave"]["version"] = 3;  // v3: 删除climax_mult, 新增base_force
   j["airwave"]["enabled"] = gp.swAirwave;
-  j["airwave"]["base_force"] = g_config.airwaveBaseForce;
   j["airwave"]["volume"] = gp.airwaveVolume;
   j["airwave"]["duration"] = gp.airwaveDuration;
   j["airwave"]["wavelength"] = gp.airwaveWavelength;
@@ -1132,24 +1264,6 @@ static json configToJson() {
   j["airwave"]["idle_mult"] = gp.airwaveIdleMult;
   j["airwave"]["direction"] = gp.airwaveDirection;
   j["airwave"]["aero_direction"] = gp.airwaveAeroDirection;
-  j["airwave"]["cloth_boost"] = g_config.airwaveClothBoost;
-  // 粒子系统风力叠加系数
-  j["particle"]["breeze_scale"] = g_config.particleBreezeScale;
-  j["particle"]["airwave_scale"] = g_config.particleAirwaveScale;
-  j["particle"]["custom_presets"] = g_config.particleCustomPresets;
-  // 导入模型粒子记录 (JSON数组串)
-  j["particle"]["imports"] = g_config.particleImports;
-  // 天气系统 (动态天空/体积云/海洋) — 全局UI状态 (参数per-image)
-  j["weather"]["panel_open"] = g_config.weatherPanelOpen;
-  j["weather"]["custom_presets"] = g_config.weatherCustomPresets;
-  // 实时天气 (#2133)
-  j["weather"]["live_enabled"] = g_config.weatherLiveEnabled;
-  j["weather"]["live_location"] = g_config.weatherLiveLocation;
-  j["weather"]["live_period_min"] = g_config.weatherLivePeriodMin;
-  // Plugins
-  j["plugins"]["opencv_enabled"] = g_config.opencvPluginEnabled;
-  j["plugins"]["mpv_enabled"] = g_config.mpvPluginEnabled;
-  j["plugins"]["lua_embedded_script"] = g_config.luaEmbeddedScript;   // (#15387) .fcc内嵌startup.lua自动执行开关
   // Generic plugin switches (key=DLL filename, value=enabled)
   for (auto& [k, v] : g_config.pluginSwitches)
       j["plugins"]["switches"][k] = v;
@@ -1160,31 +1274,8 @@ static json configToJson() {
       j["extensions"]["switches"][k] = v;
   // 用户添加的本地扩展目录(#9320)
   j["extensions"]["localDirs"] = g_config.localExtensionDirs;
-  // 截屏录屏(#2304/#10879: 仅PNG; include_ui对截屏录屏均生效; fullscreen=FB全屏)
-  j["capture"]["save_dir"] = g_config.captureSaveDir;
-  j["capture"]["fullscreen"] = g_config.captureFullscreen;
+  // video_scale(读侧 getRanged 域校验, 不入表)
   j["capture"]["video_scale"] = g_config.videoRecScale;
-  j["capture"]["res_preset"] = g_config.videoRecResPreset;
-  j["capture"]["video_fps"] = g_config.videoRecFps;
-  j["capture"]["video_quality"] = g_config.videoRecQuality;
-  j["capture"]["video_codec"] = g_config.videoRecCodec;
-  j["capture"]["include_ui"] = g_config.captureIncludeUI;
-  j["capture"]["max_duration"] = g_config.videoRecMaxDuration;
-  j["capture"]["audio"] = g_config.videoRecAudio;
-  j["capture"]["audio_bitrate"] = g_config.videoRecAudioBitrate;
-  // SR
-  j["sr"]["enabled"] = g_config.srEnabled;
-  j["sr"]["gpu_device"] = g_config.srGpuDevice;
-  j["sr"]["trigger_zoom_fullscreen"] = g_config.srTriggerZoomFullscreen;
-  j["sr"]["trigger_zoom_small"] = g_config.srTriggerZoomSmall;
-  j["sr"]["idle_ms"] = g_config.srIdleMs;
-  j["sr"]["model_path"] = g_config.srModelPath;
-  j["sr"]["tile_size"] = g_config.srTileSize;
-  j["sr"]["tile_overlap"] = g_config.srTileOverlap;
-  j["sr"]["memory_pct"] = g_config.srMemoryPct;
-  j["sr"]["scale_factor"] = g_config.srScaleFactor;
-  // Window
-  j["window"]["always_on_top"] = g_config.alwaysOnTop;
   // (#2665) 硬件直通开关(右键菜单·视频控制最后一项)
   j["media"]["hw_direct"] = g_config.hwDirect;
   j["window"]["fps_mode"] = g_config.fpsMode;
@@ -1198,74 +1289,6 @@ static json configToJson() {
     j["window"]["fx_hw_insufficient"] = g_config.fxHwInsufficient; // 硬件性能不足锁(#2344)
   }
   j["window"]["anti_alias_level"] = g_config.antiAliasLevel; // 抗锯齿级别(FXAA)
-  j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
-  j["window"]["settings_width"] = g_config.settingsWindowWidth;
-  j["window"]["settings_height"] = g_config.settingsWindowHeight;
-  // Bezier
-  j["bezier"]["control_points"] = g_config.bezierControlPoints;
-  j["bezier"]["handle_radius"] = g_config.bezierHandleRadius;
-  // RMB draw parameters
-  j["rmb_draw"]["min_diameter"] = g_config.sbRmbDrawMinDiameter;
-  j["rmb_draw"]["arc_time_max"] = g_config.sbRmbDrawArcTimeMax;
-  j["rmb_draw"]["arc_turnback_deg"] = g_config.sbRmbDrawArcTurnbackDeg;
-  j["rmb_draw"]["arc_sagitta_ratio"] = g_config.sbRmbDrawArcSagittaRatio;
-  // Resident mode
-  j["interaction"]["long_press_max_duration"] = g_config.longPressMaxDuration;
-  j["interaction"]["default_resident_mode"] = g_config.defaultResidentMode;
-  // 允许多开（新实例驻留启动不杀已有实例；速退模式仍单实例）
-  j["interaction"]["allow_multi_instance"] = g_config.allowMultiInstance;
-  j["interaction"]["default_wheel_mode"] = g_config.defaultWheelMode;
-  // File association
-  j["association"]["associate_images"] = g_config.associateImages;
-  j["association"]["associate_videos"] = g_config.associateVideos;
-  j["association"]["associate_music"] = g_config.associateMusic;
-  j["association"]["auto_associate"] = g_config.autoAssociate;
-  j["association"]["prompt_dismissed"] = g_config.assocPromptDismissed;
-  // AV1扩展安装提示"不再提示"标志
-  j["av1"]["ext_prompt_dismissed"] = g_config.av1ExtPromptDismissed;
-  // Desktop wallpaper
-  j["desktop_wallpaper"]["enabled"] = g_config.desktopWallpaperEnabled;
-  j["desktop_wallpaper"]["path"] = g_config.desktopWallpaperPath;
-  j["desktop_wallpaper"]["mode"] = g_config.desktopWallpaperMode;
-  j["desktop_wallpaper"]["live"] = g_config.desktopWallpaperLive; // false=纯系统壁纸模式 #2334
-  j["desktop_wallpaper"]["scale"] = g_config.desktopWallpaperScale;
-  j["desktop_wallpaper"]["offset_x"] = g_config.desktopWallpaperOffsetX;
-  j["desktop_wallpaper"]["offset_y"] = g_config.desktopWallpaperOffsetY;
-  j["desktop_wallpaper"]["volume"] = g_config.desktopWallpaperVolume;
-  j["desktop_wallpaper"]["prev_path"] = g_config.desktopWallpaperPrevPath;
-  j["desktop_wallpaper"]["prev_style"] = g_config.desktopWallpaperPrevStyle;
-  j["desktop_wallpaper"]["prev_tile"] = g_config.desktopWallpaperPrevTile;
-  j["desktop_wallpaper"]["prev_backup"] = g_config.desktopWallpaperPrevBackup;
-  j["desktop_wallpaper"]["prev_bg"] = g_config.desktopWallpaperPrevBg;
-  // Screenshot
-  j["screenshot"]["enabled"] = g_config.screenshotEnabled;
-  j["screenshot"]["hotkey_vk"] = g_config.screenshotHotkeyVk;
-  j["screenshot"]["hotkey_mods"] = g_config.screenshotHotkeyMods;
-  j["screenshot"]["register_global"] = g_config.screenshotRegisterGlobal;
-  // Theme
-  j["theme"]["bg_r"] = g_config.themeBgR;
-  j["theme"]["bg_g"] = g_config.themeBgG;
-  j["theme"]["bg_b"] = g_config.themeBgB;
-  j["theme"]["bg_a"] = g_config.themeBgA;
-  j["theme"]["text_r"] = g_config.themeTextR;
-  j["theme"]["text_g"] = g_config.themeTextG;
-  j["theme"]["text_b"] = g_config.themeTextB;
-  j["theme"]["text_a"] = g_config.themeTextA;
-  j["theme"]["accent_r"] = g_config.themeAccentR;
-  j["theme"]["accent_g"] = g_config.themeAccentG;
-  j["theme"]["accent_b"] = g_config.themeAccentB;
-  j["theme"]["accent_a"] = g_config.themeAccentA;
-  // 自动更新（docs/pay.md §5.2 "update" 节）
-  j["update"]["remind_enabled"] = g_config.updateRemindEnabled;
-  j["update"]["auto_enabled"] = g_config.updateAutoEnabled;
-  j["update"]["last_check"] = g_config.updateLastCheckFt;
-  // 崩溃报告（docs/pay.md §4.6 "crash" 节）
-  j["crash"]["silent"] = g_config.crashSilent;
-  // 统一日志
-  j["debug"]["log_always"] = g_config.debugLogAlways;
-  // 大模型 AI 助手 (OpenAI兼容接口)
-  j["llm"]["api_url"] = g_config.llmApiUrl;
-  j["llm"]["model"] = g_config.llmModel;
   // #9656: 巨key防御(实测329MB曾致每次保存序列化21s冻结) — 加密后>64KB
   // 视为异常, 落盘空值(key本就是垃圾, 弃置防膨胀)
   {
@@ -1277,15 +1300,6 @@ static json configToJson() {
     }
     j["llm"]["api_key"] = keyEnc;
   }
-  j["llm"]["vision"] = g_config.llmVision;
-  j["llm"]["reasoning"] = g_config.llmReasoning;
-  j["llm"]["temperature"] = g_config.llmTemperature;
-  j["llm"]["max_steps"] = g_config.llmMaxSteps;
-  j["llm"]["max_tokens"] = g_config.llmMaxTokens;
-  j["llm"]["work_dir"] = g_config.llmWorkDir;
-  j["llm"]["tool_file"] = g_config.llmToolFile;
-  j["llm"]["tool_web"] = g_config.llmToolWeb;
-  j["llm"]["tool_cmd"] = g_config.llmToolCmd;
   // 提示词历史(最新在前; cap64/单条4KB防膨胀)
   {
     json arr = json::array();
@@ -1321,111 +1335,38 @@ static void jsonToConfig(const json &j) {
              cat, key, (double)v, lo, hi, (double)def);
     return def;
   };
-  // Display
-  g_config.preloadCount =
-      get("display", "preload_count", g_config.preloadCount);
+  // 简单字段批量读(#3112 表驱动 FCC_CFG_TABLE; 缺键回退当前值;
+  // 域校验/版本迁移/后钳制/循环容器见下方手写区)
+#define FCC_CFG_R(cat, key, field) \
+  g_config.field = get(cat, key, g_config.field);
+  FCC_CFG_TABLE(FCC_CFG_R)
+#undef FCC_CFG_R
+  // Display 特例(写侧空值跳过键)
   g_config.cpuAffinity = get("display", "cpu_affinity", g_config.cpuAffinity);
   g_config.cudaVisibleDevices = get("display", "cuda_visible_devices", g_config.cudaVisibleDevices);
-  g_config.fitMargin = get("display", "fit_margin", g_config.fitMargin);
   g_config.meshDivisions = getRanged(
       "display", "mesh_divisions", g_config.meshDivisions, 16, 2048);
-  g_config.infoBarDurationMs =
-      get("display", "info_bar_duration_ms", g_config.infoBarDurationMs);
-  g_config.jpegQuality = get("display", "jpeg_quality", g_config.jpegQuality);
-  g_config.videoPanelHeight =
-      get("display", "video_panel_height", g_config.videoPanelHeight);
-  g_config.videoPanelAutoHide =
-      get("display", "video_panel_auto_hide", g_config.videoPanelAutoHide);
-  g_config.musicPanelAutoHide =
-      get("display", "music_panel_auto_hide", g_config.musicPanelAutoHide);
-  g_config.embeddedDisplayWidth =
-      get("display", "embedded_width", g_config.embeddedDisplayWidth);
-  g_config.lyricsFontSize =
-      get("display", "lyrics_font_size", g_config.lyricsFontSize);
-  g_config.lyricsFontName =
-      get("display", "lyrics_font_family", g_config.lyricsFontName);
-  g_config.uiFontName =
-      get("display", "ui_font_family", g_config.uiFontName);
-  g_config.uiFontSize =
-      get("display", "ui_font_size", g_config.uiFontSize);
-  g_config.lyricsColorR =
-      get("display", "lyrics_color_r", g_config.lyricsColorR);
-  g_config.lyricsColorG =
-      get("display", "lyrics_color_g", g_config.lyricsColorG);
-  g_config.lyricsColorB =
-      get("display", "lyrics_color_b", g_config.lyricsColorB);
-  g_config.lyricsShadowR =
-      get("display", "lyrics_shadow_r", g_config.lyricsShadowR);
-  g_config.lyricsShadowG =
-      get("display", "lyrics_shadow_g", g_config.lyricsShadowG);
-  g_config.lyricsShadowB =
-      get("display", "lyrics_shadow_b", g_config.lyricsShadowB);
-  g_config.mediaVolume = get("display", "media_volume", g_config.mediaVolume);
-  g_config.audioSessionHeal =
-      get("display", "audio_session_heal", g_config.audioSessionHeal);
-  // Equalizer
-  g_config.audioBalance = get("eq", "balance", g_config.audioBalance);
+  // Equalizer gains 数组
   if (j.contains("eq") && j["eq"].contains("gains") && j["eq"]["gains"].is_array()) {
     auto& ga = j["eq"]["gains"];
     for (int i = 0; i < EQ_BAND_COUNT && i < (int)ga.size(); i++)
       g_config.eqGains[i] = ga[i].get<float>();
   }
-  // Shadow
-  g_config.shadowEnabled = get("shadow", "enabled", g_config.shadowEnabled);
-  g_config.shadowBlur = get("shadow", "blur", g_config.shadowBlur);
-  g_config.shadowOpacity = get("shadow", "opacity", g_config.shadowOpacity);
-  g_config.shadowSpread = get("shadow", "spread", g_config.shadowSpread);
   // VR 重投影输出FOV (合理区间钳制防脏数据)
-  g_config.vrFovDeg = get("video", "vr_fov_deg", g_config.vrFovDeg);
   g_config.vrFovDeg = std::min(150.0f, std::max(60.0f, g_config.vrFovDeg));
-  g_config.vrOutProj = get("video", "vr_out_proj", g_config.vrOutProj);
   if (g_config.vrOutProj < 0 || g_config.vrOutProj > 1) g_config.vrOutProj = 1;
-  // Zoom
-  g_config.minScale = get("zoom", "min_scale", g_config.minScale);
-  g_config.zoomSpeedFactor =
-      get("zoom", "speed_factor", g_config.zoomSpeedFactor);
-  g_config.wheelZoomFactor =
-      get("zoom", "wheel_factor", g_config.wheelZoomFactor);
-  g_config.keyboardZoomFactor =
-      get("zoom", "keyboard_factor", g_config.keyboardZoomFactor);
-  g_config.ctrlZoomSpeed = get("zoom", "ctrl_speed", g_config.ctrlZoomSpeed);
-  g_config.zoomAnimDuration =
-      get("zoom", "anim_duration", g_config.zoomAnimDuration);
-  g_config.toastDuration = get("display", "toast_duration", g_config.toastDuration);
-  // 弹出提示文本最大宽度(px, 自动换行; 防呆钳制80~800) #2829
-  g_config.toastWidth = get("display", "toast_width", g_config.toastWidth);
-  g_config.toastDisabled = get("display", "toast_disabled", g_config.toastDisabled);  // #14327
-  // (#2868) toast 固定锚点(缺键=默认跟随鼠标); 越界值丢弃防窗口缩小后锚点
-  // 永久跑出屏外(渲染侧仍按屏幕钳制, 此处仅剔除明显坏值)
-  g_config.toastAnchorValid = get("display", "toast_anchor", g_config.toastAnchorValid);
-  g_config.toastAnchorX = get("display", "toast_anchor_x", g_config.toastAnchorX);
-  g_config.toastAnchorY = get("display", "toast_anchor_y", g_config.toastAnchorY);
+  // (#2868) toast 锚点越界值丢弃防窗口缩小后锚点永久跑出屏外(渲染侧
+  // 仍按屏幕钳制, 此处仅剔除明显坏值)
   if (g_config.toastAnchorX < -8192 || g_config.toastAnchorX > 8192 ||
       g_config.toastAnchorY < -8192 || g_config.toastAnchorY > 8192)
     g_config.toastAnchorValid = false;
+  // toast 宽度防呆钳制80~800 #2829
   if (g_config.toastWidth < 80) g_config.toastWidth = 80;
   if (g_config.toastWidth > 800) g_config.toastWidth = 800;
-  // 幻灯片切图间隔（秒，防呆钳制1~60）
-  g_config.slideshowInterval =
-      get("display", "slideshow_interval", g_config.slideshowInterval);
+  // 幻灯片切图间隔防呆钳制1~60(秒)
   if (g_config.slideshowInterval < 1.0f) g_config.slideshowInterval = 1.0f;
   if (g_config.slideshowInterval > 60.0f) g_config.slideshowInterval = 60.0f;
-  // 后台加载提示第2类开关（插件/扩展/预加载/视频/缩略图；默认关）
-  g_config.busyIndicatorExtras =
-      get("display", "busy_indicator_extras", g_config.busyIndicatorExtras);
-  // Interaction
-  g_config.clickThresholdMs =
-      get("interaction", "click_threshold_ms", g_config.clickThresholdMs);
-  g_config.dragThreshold =
-      get("interaction", "drag_threshold", g_config.dragThreshold);
-  g_config.keyHoldDelay =
-      get("interaction", "key_hold_delay", g_config.keyHoldDelay);
-  g_config.keyRepeatRate =
-      get("interaction", "key_repeat_rate", g_config.keyRepeatRate);
-  g_config.smallImageSkipRatio = get("interaction", "small_image_skip_ratio",
-                                     g_config.smallImageSkipRatio);
-  // 鼠标更新频率(与物理帧率无关); 越界钳制到合法范围[30,240]防异常值
-  g_config.mouseFps = get("interaction", "mouse_update_fps", g_config.mouseFps);
+  // 鼠标更新频率(与物理帧率无关)钳制[30,240]防异常值
   if (g_config.mouseFps < 30) g_config.mouseFps = 30;
   if (g_config.mouseFps > 240) g_config.mouseFps = 240;
   // Physics (#2190 域校验: 垃圾值回退默认, 保物理链/图片显示可用)
@@ -1496,18 +1437,7 @@ static void jsonToConfig(const json &j) {
       getRanged("cloth", "initial_impulse", g_config.sbClothInitialImpulse, 0.0, 1000.0);
   g_config.sbClothMaxStretch =
       getRanged("cloth", "max_stretch", g_config.sbClothMaxStretch, 0.001, 4.0);
-  g_config.sbClothRmbDragBreak =
-      get("cloth", "rmb_drag_break", g_config.sbClothRmbDragBreak);
-  g_config.sbClothRmbDragRadius =
-      get("cloth", "rmb_drag_radius", g_config.sbClothRmbDragRadius);
-  g_config.sbClothRmbDragStrength =
-      get("cloth", "rmb_drag_strength", g_config.sbClothRmbDragStrength);
-  g_config.sbClothRmbImpulse =
-      get("cloth", "rmb_impulse", g_config.sbClothRmbImpulse);
-  g_config.sbClothRmbImpulseRadius =
-      get("cloth", "rmb_impulse_radius", g_config.sbClothRmbImpulseRadius);
-  // Wind
-  g_config.windEnabled = get("wind", "enabled", g_config.windEnabled);
+  // Wind (开关在表区; 参数字段写侧 gp)
   g_config.windIntervalMin =
       get("wind", "interval_min", g_config.windIntervalMin);
   g_config.windIntervalMax =
@@ -1572,16 +1502,11 @@ static void jsonToConfig(const json &j) {
     g_config.recogRootSkewMax = get("sway", "recog_root_skew_max", g_config.recogRootSkewMax);
     g_config.recogTrunkTopRatio = get("sway", "recog_trunk_top_ratio", g_config.recogTrunkTopRatio);
   }
-  // 挂饰摆动倍率 (v1 起字段; 缺失=保持默认1.0)
-  g_config.ornSwayAmp = get("ornament", "sway_amp", g_config.ornSwayAmp);
-  g_config.ornSwayFlex = get("ornament", "sway_flex", g_config.ornSwayFlex);
-  g_config.ornSwayDamp = get("ornament", "sway_damp", g_config.ornSwayDamp);
-  // AirWave — 版本迁移: v1(旧默认值)→v2(新默认值)
+  // AirWave — 版本迁移: v1(旧默认值)→v2(新默认值)→v3
   {
       int awVer = get("airwave", "version", 0);
       // 先从JSON加载所有值（用户自定义值保留）
       g_config.airwaveVolume = get("airwave", "volume", g_config.airwaveVolume);
-      g_config.airwaveBaseForce = get("airwave", "base_force", g_config.airwaveBaseForce);
       g_config.airwaveBeatMult = get("airwave", "beat_mult", g_config.airwaveBeatMult);
       g_config.airwaveBassMult = get("airwave", "bass_mult", g_config.airwaveBassMult);
       // v1→v2: 恰好等于旧默认值的, 替换为新默认值
@@ -1604,29 +1529,12 @@ static void jsonToConfig(const json &j) {
   // 直接读角度0~360°(0=上,顺时针), -1=随机
   g_config.airwaveDirection = get("airwave", "direction", g_config.airwaveDirection);
   g_config.airwaveAeroDirection = get("airwave", "aero_direction", g_config.airwaveAeroDirection);
-  g_config.airwaveClothBoost = get("airwave", "cloth_boost", g_config.airwaveClothBoost);
-  // 粒子系统风力叠加系数
-  g_config.particleBreezeScale = get("particle", "breeze_scale", g_config.particleBreezeScale);
-  g_config.particleAirwaveScale = get("particle", "airwave_scale", g_config.particleAirwaveScale);
-  g_config.particleCustomPresets = get("particle", "custom_presets", g_config.particleCustomPresets);
-  g_config.particleImports = get("particle", "imports", g_config.particleImports);
-  g_config.weatherPanelOpen = get("weather", "panel_open", g_config.weatherPanelOpen);
-  g_config.weatherPanelOpen = false;   // #9661: 启动默认隐藏 (持久化保存
-                                       // 的是会话内状态, 重启不再自动弹出)
-  g_config.weatherCustomPresets = get("weather", "custom_presets", g_config.weatherCustomPresets);
+  // weather 面板: #9661 启动默认隐藏 (持久化保存的是会话内状态, 重启不再自动弹出)
+  g_config.weatherPanelOpen = false;
   // 实时天气 (#2133): 周期钳制 1~720 分钟
-  g_config.weatherLiveEnabled = get("weather", "live_enabled", g_config.weatherLiveEnabled);
-  g_config.weatherLiveLocation = get("weather", "live_location", g_config.weatherLiveLocation);
-  g_config.weatherLivePeriodMin = get("weather", "live_period_min", g_config.weatherLivePeriodMin);
   if (g_config.weatherLivePeriodMin < 1.0f) g_config.weatherLivePeriodMin = 1.0f;
   if (g_config.weatherLivePeriodMin > 720.0f) g_config.weatherLivePeriodMin = 720.0f;
-  // Plugins
-  g_config.opencvPluginEnabled =
-      get("plugins", "opencv_enabled", g_config.opencvPluginEnabled);
-  g_config.mpvPluginEnabled =
-      get("plugins", "mpv_enabled", g_config.mpvPluginEnabled);
-  g_config.luaEmbeddedScript =   // (#15387) .fcc内嵌startup.lua自动执行开关
-      get("plugins", "lua_embedded_script", g_config.luaEmbeddedScript);
+
   // Generic plugin switches
   if (j.contains("plugins") && j["plugins"].contains("switches")) {
       for (auto& [k, v] : j["plugins"]["switches"].items())
@@ -1677,282 +1585,140 @@ static void jsonToConfig(const json &j) {
                g_config.localExtensionDirs.push_back(
                    normLocalDir(v.get<std::string>()));
     }
-    // 截屏录屏(#2304/#10879: 仅PNG, image_format废弃不读)
-    g_config.captureSaveDir = get("capture", "save_dir", g_config.captureSaveDir);
-    g_config.captureFullscreen =
-        get("capture", "fullscreen", g_config.captureFullscreen);
+    // 截屏录屏(#2304/#10879: 仅PNG, image_format废弃不读; 简单键在表区)
     g_config.videoRecScale =
         getRanged("capture", "video_scale", g_config.videoRecScale, 0.1, 2.0);
-    g_config.videoRecResPreset =
-        get("capture", "res_preset", g_config.videoRecResPreset);
-    g_config.videoRecFps = get("capture", "video_fps", g_config.videoRecFps);
-    g_config.videoRecQuality =
-        get("capture", "video_quality", g_config.videoRecQuality);
-    g_config.videoRecCodec =
-        get("capture", "video_codec", g_config.videoRecCodec);
-    g_config.captureIncludeUI =
-        get("capture", "include_ui", g_config.captureIncludeUI);
-    g_config.videoRecMaxDuration =
-        get("capture", "max_duration", g_config.videoRecMaxDuration);
-    g_config.videoRecAudio = get("capture", "audio", g_config.videoRecAudio);
-    g_config.videoRecAudioBitrate =
-        get("capture", "audio_bitrate", g_config.videoRecAudioBitrate);
-  // SR
-  g_config.srEnabled = get("sr", "enabled", g_config.srEnabled);
-  g_config.srGpuDevice = get("sr", "gpu_device", g_config.srGpuDevice);
-  g_config.srTriggerZoomFullscreen =
-      get("sr", "trigger_zoom_fullscreen", g_config.srTriggerZoomFullscreen);
-  g_config.srTriggerZoomSmall =
-      get("sr", "trigger_zoom_small", g_config.srTriggerZoomSmall);
-  g_config.srIdleMs = get("sr", "idle_ms", g_config.srIdleMs);
-  g_config.srModelPath = get("sr", "model_path", g_config.srModelPath);
-  g_config.srTileSize = get("sr", "tile_size", g_config.srTileSize);
-  g_config.srTileOverlap = get("sr", "tile_overlap", g_config.srTileOverlap);
-  g_config.srMemoryPct = get("sr", "memory_pct", g_config.srMemoryPct);
-  g_config.srScaleFactor = get("sr", "scale_factor", g_config.srScaleFactor);
-  // Window
-  g_config.alwaysOnTop = get("window", "always_on_top", g_config.alwaysOnTop);
-  // (#2665风主令) 硬件直通: json无此键时按硬件判据定默认(低性能硬件=集显级/无卡
-  // 默认直通), 有键则尊重用户选择; 判定结果下发插件(video_player initBegin决策源)
-  {
-    if (j.contains("media") && j["media"].contains("hw_direct"))
-      g_config.hwDirect = j["media"]["hw_direct"].get<bool>();
-    else
-      g_config.hwDirect = dx11LowEndGpu();
-    media::setDirectDefault(g_config.hwDirect);
-  }
-   // fps_mode 统一管理 vsync/maxFps，向后兼容旧 vsync/show_fps/max_fps 字段
+   // (#2665风主令) 硬件直通: json无此键时按硬件判据定默认(低性能硬件=集显级/无卡
+   // 默认直通), 有键则尊重用户选择; 判定结果下发插件(video_player initBegin决策源)
    {
-       // 优先读取新字段 fps_mode — 从参数 j 读(env_set 传入的是单键 patch,
-       // 旧代码读 s_userSettings = 加载时快照 → 热改 config.window.fps_mode
-       // 被静默忽略, applyFpsMode(0) 反把 vsync 打开 = fps 恒锁 60)
-       bool hasFpsMode = false;
-       if (j.contains("window") && j["window"].contains("fps_mode")) {
-           g_config.fpsMode = j["window"]["fps_mode"].get<int>();
-           hasFpsMode = true;
-       }
-       if (!hasFpsMode && s_userSettings.contains("window") &&
-           s_userSettings["window"].contains("fps_mode")) {
-           // 启动全量加载路径: j 未含 fps_mode 时回落已加载快照
-           g_config.fpsMode = s_userSettings["window"]["fps_mode"].get<int>();
-           hasFpsMode = true;
-       }
-       // 向后兼容：旧版没有 fps_mode 但有 vsync/max_fps
-       if (!hasFpsMode) {
-           bool oldVsync = get("window", "vsync", g_config.vsync);
-           int oldMaxFps = get("window", "max_fps", g_config.maxFps);
-           // 旧版 show_fps=false → fpsMode=默认（不改，保留默认值）
-           // 推断 fpsMode
-           if (oldVsync) {
-               g_config.fpsMode = 0; // vsync
-           } else if (oldMaxFps >= 200) {
-               g_config.fpsMode = 2; // unlimited (旧哨兵200)
-           } else {
-               g_config.fpsMode = 1; // limit (旧 maxFps 迁移为自定义上限)
-               g_config.customFpsCap = std::clamp(oldMaxFps, 10, 300);
-           }
-       }
-       // custom_fps_cap: j 优先(env_set 单键 patch), 回落已加载快照, 再默认120
-       {
-           bool hasCap = false;
-           if (j.contains("window") && j["window"].contains("custom_fps_cap")) {
-               int c = j["window"]["custom_fps_cap"].get<int>();
-               g_config.customFpsCap = std::clamp(c, 10, 300);
-               hasCap = true;
-           }
-           if (!hasCap && s_userSettings.contains("window") &&
-               s_userSettings["window"].contains("custom_fps_cap")) {
-               int c = s_userSettings["window"]["custom_fps_cap"].get<int>();
-               g_config.customFpsCap = std::clamp(c, 10, 300);
-           }
-       }
-       // 根据 fpsMode 派生 vsync 和 maxFps
-       applyFpsMode(g_config.fpsMode);
-  }
-  g_config.cursorHideDelay =
-      get("window", "cursor_hide_delay", g_config.cursorHideDelay);
-  // 特效级别 (0=无 1=低 2=中 3=高 4=自动, 默认自动)
-  {
-      int fq = get("window", "fx_quality", g_config.fxQuality);
-      if (fq < 0 || fq > 4) fq = 4;
-      g_config.fxQuality = fq;
-  }
-  // 抗锯齿级别 (0=关 1=标准 2=高 3=超高, 默认0=关)
-  {
-      int aa = get("window", "anti_alias_level", g_config.antiAliasLevel);
-      if (aa < 0 || aa > 3) aa = 0;
-      g_config.antiAliasLevel = aa;
-  }
-   // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
-   g_config.fxHwInsufficient =
-       get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
-    // (#2425) 旧版"非NVIDIA一刀切"误锁自愈 — 锁=true 只由旧安装器默认
-    // 路径产生(用户运行期主动切"特效:无"不写锁, 见 settingsSave/信息栏
-    // 切换路径), 新版已移除该一刀切; 存量锁全部为旧误锁: 解锁+无档恢复
-    // 低档(2D水波/天空轻特效可跑; FL<11 老卡运行期快速渲染模式仍旁路,
-    // 无实质伤害)。不落盘 — 用户下次保存设置时自然持久化, 每次启动幂等。
-    // (#2678/#2706风主令) 特效默认关闭门槛内(不超过 Intel HD Graphics 520/无卡)
-    // 不自愈 — 该类机器落盘 fx=0+锁是真实硬件判定(非误锁), 自愈会把它拉回
-    // "低"跑特效卡死。门槛外(UHD620级及更强)存量锁全部为旧误锁 → 解锁。
-    if (!selfinst::g_installerMode && g_config.fxHwInsufficient
-        && !dx11FxLowEndGpu()
-    ) {
-        g_config.fxHwInsufficient = false;
-        if (g_config.fxQuality == 0) g_config.fxQuality = 1;
-    }
-    if (selfinst::g_installerMode) {
-        // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
-        // 实况全新起步+向导确认+安装收尾写目标目录)。
-        // (#2425) 起步档统一 Auto: 旧版"非NVIDIA→fx=无起步"一刀切误锁
-        // Intel/AMD/VM 全部机器("水面线框 2D水波 无显示"根因) — 安装器
-        // aq 本就从低档试探向上收敛(installerMode 起步Low), 收敛值由
-        // 安装收尾 writeDefaultFxQuality 落盘: 真卡=实测档, VM=低档
-        // (2D水波/天空轻特效可跑, 重特效快速渲染模式旁路), NVIDIA 行为
-        // 零变化。真性能不足(tick 实测降档到无)仍走向导确认框。
-        // 见settingsSave侧注释
-        g_config.fxQuality = 4;
-        g_config.fxHwInsufficient = false;
-    }
-  g_config.settingsWindowWidth =
-      get("window", "settings_width", g_config.settingsWindowWidth);
-  g_config.settingsWindowHeight =
-      get("window", "settings_height", g_config.settingsWindowHeight);
-  // Bezier
-  g_config.bezierControlPoints =
-      get("bezier", "control_points", g_config.bezierControlPoints);
-  g_config.bezierHandleRadius =
-      get("bezier", "handle_radius", g_config.bezierHandleRadius);
-  // RMB draw parameters
-  g_config.sbRmbDrawMinDiameter =
-      get("rmb_draw", "min_diameter", g_config.sbRmbDrawMinDiameter);
-  g_config.sbRmbDrawArcTimeMax =
-      get("rmb_draw", "arc_time_max", g_config.sbRmbDrawArcTimeMax);
-  g_config.sbRmbDrawArcTurnbackDeg =
-      get("rmb_draw", "arc_turnback_deg", g_config.sbRmbDrawArcTurnbackDeg);
-  g_config.sbRmbDrawArcSagittaRatio =
-      get("rmb_draw", "arc_sagitta_ratio", g_config.sbRmbDrawArcSagittaRatio);
-  // Resident mode
-  g_config.longPressMaxDuration = get("interaction", "long_press_max_duration",
-                                      g_config.longPressMaxDuration);
-  g_config.defaultResidentMode =
-      get("interaction", "default_resident_mode", g_config.defaultResidentMode);
-  g_config.allowMultiInstance =
-      get("interaction", "allow_multi_instance", g_config.allowMultiInstance);
-  g_config.defaultWheelMode =
-      get("interaction", "default_wheel_mode", g_config.defaultWheelMode);
-  // File association
-  g_config.associateImages =
-      get("association", "associate_images", g_config.associateImages);
-  g_config.associateVideos =
-      get("association", "associate_videos", g_config.associateVideos);
-  g_config.associateMusic =
-      get("association", "associate_music", g_config.associateMusic);
-  g_config.autoAssociate =
-      get("association", "auto_associate", g_config.autoAssociate);
-  g_config.assocPromptDismissed =
-      get("association", "prompt_dismissed", g_config.assocPromptDismissed);
-  g_config.av1ExtPromptDismissed =
-      get("av1", "ext_prompt_dismissed", g_config.av1ExtPromptDismissed);
-  g_config.desktopWallpaperEnabled =
-      get("desktop_wallpaper", "enabled", g_config.desktopWallpaperEnabled);
-  g_config.desktopWallpaperPath =
-      get("desktop_wallpaper", "path", g_config.desktopWallpaperPath);
-  g_config.desktopWallpaperMode =
-      get("desktop_wallpaper", "mode", g_config.desktopWallpaperMode);
-  g_config.desktopWallpaperLive =
-      get("desktop_wallpaper", "live", g_config.desktopWallpaperLive);
-  g_config.desktopWallpaperScale =
-      get("desktop_wallpaper", "scale", g_config.desktopWallpaperScale);
-  g_config.desktopWallpaperOffsetX =
-      get("desktop_wallpaper", "offset_x", g_config.desktopWallpaperOffsetX);
-  g_config.desktopWallpaperOffsetY =
-      get("desktop_wallpaper", "offset_y", g_config.desktopWallpaperOffsetY);
-  g_config.desktopWallpaperVolume =
-      get("desktop_wallpaper", "volume", g_config.desktopWallpaperVolume);
-  g_config.desktopWallpaperPrevPath =
-      get("desktop_wallpaper", "prev_path", g_config.desktopWallpaperPrevPath);
-  g_config.desktopWallpaperPrevStyle =
-      get("desktop_wallpaper", "prev_style", g_config.desktopWallpaperPrevStyle);
-  g_config.desktopWallpaperPrevTile =
-      get("desktop_wallpaper", "prev_tile", g_config.desktopWallpaperPrevTile);
-  g_config.desktopWallpaperPrevBackup =
-      get("desktop_wallpaper", "prev_backup", g_config.desktopWallpaperPrevBackup);
-  g_config.desktopWallpaperPrevBg =
-      get("desktop_wallpaper", "prev_bg", g_config.desktopWallpaperPrevBg);
-  // Screenshot
-  g_config.screenshotEnabled = get("screenshot", "enabled", g_config.screenshotEnabled);
-  g_config.screenshotHotkeyVk = get("screenshot", "hotkey_vk", g_config.screenshotHotkeyVk);
-  g_config.screenshotHotkeyMods = get("screenshot", "hotkey_mods", g_config.screenshotHotkeyMods);
-  // 兼容修正: 旧配置可能存有错误MOD值0x06(=Ctrl+Shift, 默认应为Ctrl+Alt),
-  // 检测到旧错误值自动修正。
-  if (g_config.screenshotHotkeyMods == 0x06 && g_config.screenshotHotkeyVk == 0x58) {
-    g_config.screenshotHotkeyMods = 0x03; // MOD_ALT(0x01) | MOD_CONTROL(0x02) = Ctrl+Alt
-    dbgPrint("[设置] 截屏热键修正: 旧值0x06(Ctrl+Shift) → 新值0x03(Ctrl+Alt)\n");
-  }
-  g_config.screenshotRegisterGlobal = get("screenshot", "register_global", g_config.screenshotRegisterGlobal);
-  // Theme
-  g_config.themeBgR = get("theme", "bg_r", g_config.themeBgR);
-  g_config.themeBgG = get("theme", "bg_g", g_config.themeBgG);
-  g_config.themeBgB = get("theme", "bg_b", g_config.themeBgB);
-  g_config.themeBgA = get("theme", "bg_a", g_config.themeBgA);
-  g_config.themeTextR = get("theme", "text_r", g_config.themeTextR);
-  g_config.themeTextG = get("theme", "text_g", g_config.themeTextG);
-  g_config.themeTextB = get("theme", "text_b", g_config.themeTextB);
-  g_config.themeTextA = get("theme", "text_a", g_config.themeTextA);
-  g_config.themeAccentR = get("theme", "accent_r", g_config.themeAccentR);
-  g_config.themeAccentG = get("theme", "accent_g", g_config.themeAccentG);
-  g_config.themeAccentB = get("theme", "accent_b", g_config.themeAccentB);
-  g_config.themeAccentA = get("theme", "accent_a", g_config.themeAccentA);
-  // 自动更新（docs/pay.md §5.2 "update" 节）
-  g_config.updateRemindEnabled =
-      get("update", "remind_enabled", g_config.updateRemindEnabled);
-  g_config.updateAutoEnabled =
-      get("update", "auto_enabled", g_config.updateAutoEnabled);
-  g_config.updateLastCheckFt =
-      get("update", "last_check", g_config.updateLastCheckFt);
-  if (g_config.updateLastCheckFt < 0) g_config.updateLastCheckFt = 0;
-  // 崩溃报告（docs/pay.md §4.6 "crash" 节）
-  g_config.crashSilent = get("crash", "silent", g_config.crashSilent);
-  // 统一日志
-  g_config.debugLogAlways = get("debug", "log_always", g_config.debugLogAlways);
-  // 大模型 AI 助手
-  g_config.llmApiUrl = get("llm", "api_url", g_config.llmApiUrl);
-  g_config.llmModel = get("llm", "model", g_config.llmModel);
-  // #9656: 读侧防御 — 巨key密文(实测329MB)不解密直接弃置(解析/解密/驻留三重浪费)
-  {
-    std::string keyEnc = get("llm", "api_key", std::string());
-    if (keyEnc.size() > 64 * 1024) {
-      dbgPrint("[设置] llm api_key密文异常(%zu字节)已弃置\n", keyEnc.size());
-      g_config.llmApiKey.clear();
-    } else if (!keyEnc.empty()) {
-      g_config.llmApiKey = decryptLlmApiKey(keyEnc);
-    }
-  }
-  g_config.llmVision = get("llm", "vision", g_config.llmVision);
-  g_config.llmReasoning = get("llm", "reasoning", g_config.llmReasoning);
-  g_config.llmTemperature = get("llm", "temperature", g_config.llmTemperature);
-  g_config.llmMaxSteps = get("llm", "max_steps", g_config.llmMaxSteps);
-  if (g_config.llmMaxSteps < 1000)
-    g_config.llmMaxSteps = 99999999;  // 迁移旧默认/旧clamp存量值(16/64)→不设限
-  g_config.llmMaxTokens = get("llm", "max_tokens", g_config.llmMaxTokens);
-  g_config.llmWorkDir = get("llm", "work_dir", g_config.llmWorkDir);
-  g_config.llmToolFile = get("llm", "tool_file", g_config.llmToolFile);
-  g_config.llmToolWeb = get("llm", "tool_web", g_config.llmToolWeb);
-  g_config.llmToolCmd = get("llm", "tool_cmd", g_config.llmToolCmd);
-  // 缺key保留现值(部分应用语义, 同get默认值); 存在则整体替换
-  if (j.contains("llm") && j["llm"].contains("prompt_history") &&
-      j["llm"]["prompt_history"].is_array()) {
-    g_config.llmPromptHistory.clear();
-    for (const auto &e : j["llm"]["prompt_history"]) {
-      if (!e.is_string()) continue;
-      std::string s = e.get<std::string>();
-      if (s.empty() || s.size() > 4096) continue;
-      g_config.llmPromptHistory.push_back(std::move(s));
-      if (g_config.llmPromptHistory.size() >= 64) break;
-    }
-  }
-  // Sync persisted volume to runtime
-  g_viewer.videoVolume = g_config.mediaVolume;
+     if (j.contains("media") && j["media"].contains("hw_direct"))
+       g_config.hwDirect = j["media"]["hw_direct"].get<bool>();
+     else
+       g_config.hwDirect = dx11LowEndGpu();
+     media::setDirectDefault(g_config.hwDirect);
+   }
+    // fps_mode 统一管理 vsync/maxFps，向后兼容旧 vsync/show_fps/max_fps 字段
+    {
+        // 优先读取新字段 fps_mode — 从参数 j 读(env_set 传入的是单键 patch,
+        // 旧代码读 s_userSettings = 加载时快照 → 热改 config.window.fps_mode
+        // 被静默忽略, applyFpsMode(0) 反把 vsync 打开 = fps 恒锁 60)
+        bool hasFpsMode = false;
+        if (j.contains("window") && j["window"].contains("fps_mode")) {
+            g_config.fpsMode = j["window"]["fps_mode"].get<int>();
+            hasFpsMode = true;
+        }
+        if (!hasFpsMode && s_userSettings.contains("window") &&
+            s_userSettings["window"].contains("fps_mode")) {
+            // 启动全量加载路径: j 未含 fps_mode 时回落已加载快照
+            g_config.fpsMode = s_userSettings["window"]["fps_mode"].get<int>();
+            hasFpsMode = true;
+        }
+        // 向后兼容：旧版没有 fps_mode 但有 vsync/max_fps
+        if (!hasFpsMode) {
+            bool oldVsync = get("window", "vsync", g_config.vsync);
+            int oldMaxFps = get("window", "max_fps", g_config.maxFps);
+            // 旧版 show_fps=false → fpsMode=默认（不改，保留默认值）
+            // 推断 fpsMode
+            if (oldVsync) {
+                g_config.fpsMode = 0; // vsync
+            } else if (oldMaxFps >= 200) {
+                g_config.fpsMode = 2; // unlimited (旧哨兵200)
+            } else {
+                g_config.fpsMode = 1; // limit (旧 maxFps 迁移为自定义上限)
+                g_config.customFpsCap = std::clamp(oldMaxFps, 10, 300);
+            }
+        }
+        // custom_fps_cap: j 优先(env_set 单键 patch), 回落已加载快照, 再默认120
+        {
+            bool hasCap = false;
+            if (j.contains("window") && j["window"].contains("custom_fps_cap")) {
+                int c = j["window"]["custom_fps_cap"].get<int>();
+                g_config.customFpsCap = std::clamp(c, 10, 300);
+                hasCap = true;
+            }
+            if (!hasCap && s_userSettings.contains("window") &&
+                s_userSettings["window"].contains("custom_fps_cap")) {
+                int c = s_userSettings["window"]["custom_fps_cap"].get<int>();
+                g_config.customFpsCap = std::clamp(c, 10, 300);
+            }
+        }
+        // 根据 fpsMode 派生 vsync 和 maxFps
+        applyFpsMode(g_config.fpsMode);
+   }
+   // 特效级别 (0=无 1=低 2=中 3=高 4=自动, 默认自动; 表已读, 越界回退4)
+   {
+       if (g_config.fxQuality < 0 || g_config.fxQuality > 4) g_config.fxQuality = 4;
+   }
+   // 抗锯齿级别 (0=关 1=标准 2=高 3=超高, 默认0=关; 表已读, 越界回退0)
+   {
+       if (g_config.antiAliasLevel < 0 || g_config.antiAliasLevel > 3)
+           g_config.antiAliasLevel = 0;
+   }
+    // 硬件性能不足锁(#2344): 安装程序写入, 运行期只读
+    g_config.fxHwInsufficient =
+        get("window", "fx_hw_insufficient", g_config.fxHwInsufficient);
+     // (#2425) 旧版"非NVIDIA一刀切"误锁自愈 — 锁=true 只由旧安装器默认
+     // 路径产生(用户运行期主动切"特效:无"不写锁, 见 settingsSave/信息栏
+     // 切换路径), 新版已移除该一刀切; 存量锁全部为旧误锁: 解锁+无档恢复
+     // 低档(2D水波/天空轻特效可跑; FL<11 老卡运行期快速渲染模式仍旁路,
+     // 无实质伤害)。不落盘 — 用户下次保存设置时自然持久化, 每次启动幂等。
+     // (#2678/#2706风主令) 特效默认关闭门槛内(不超过 Intel HD Graphics 520/无卡)
+     // 不自愈 — 该类机器落盘 fx=0+锁是真实硬件判定(非误锁), 自愈会把它拉回
+     // "低"跑特效卡死。门槛外(UHD620级及更强)存量锁全部为旧误锁 → 解锁。
+     if (!selfinst::g_installerMode && g_config.fxHwInsufficient
+         && !dx11FxLowEndGpu()
+     ) {
+         g_config.fxHwInsufficient = false;
+         if (g_config.fxQuality == 0) g_config.fxQuality = 1;
+     }
+     if (selfinst::g_installerMode) {
+         // (#2354) 安装器会话无视%TEMP%\fcc_setup_run遗留fx键(每次按机器
+         // 实况全新起步+向导确认+安装收尾写目标目录)。
+         // (#2425) 起步档统一 Auto: 旧版"非NVIDIA→fx=无起步"一刀切误锁
+         // Intel/AMD/VM 全部机器("水面线框 2D水波 无显示"根因) — 安装器
+         // aq 本就从低档试探向上收敛(installerMode 起步Low), 收敛值由
+         // 安装收尾 writeDefaultFxQuality 落盘: 真卡=实测档, VM=低档
+         // (2D水波/天空轻特效可跑, 重特效快速渲染模式旁路), NVIDIA 行为
+         // 零变化。真性能不足(tick 实测降档到无)仍走向导确认框。
+         // 见settingsSave侧注释
+         g_config.fxQuality = 4;
+         g_config.fxHwInsufficient = false;
+     }
+   // 兼容修正: 旧配置可能存有错误MOD值0x06(=Ctrl+Shift, 默认应为Ctrl+Alt),
+   // 检测到旧错误值自动修正。(表已读 hotkey_vk/hotkey_mods)
+   if (g_config.screenshotHotkeyMods == 0x06 && g_config.screenshotHotkeyVk == 0x58) {
+     g_config.screenshotHotkeyMods = 0x03; // MOD_ALT(0x01) | MOD_CONTROL(0x02) = Ctrl+Alt
+     dbgPrint("[设置] 截屏热键修正: 旧值0x06(Ctrl+Shift) → 新值0x03(Ctrl+Alt)\n");
+   }
+   // update.last_check 负值钳制(表已读)
+   if (g_config.updateLastCheckFt < 0) g_config.updateLastCheckFt = 0;
+   // #9656: 读侧防御 — 巨key密文(实测329MB)不解密直接弃置(解析/解密/驻留三重浪费)
+   {
+     std::string keyEnc = get("llm", "api_key", std::string());
+     if (keyEnc.size() > 64 * 1024) {
+       dbgPrint("[设置] llm api_key密文异常(%zu字节)已弃置\n", keyEnc.size());
+       g_config.llmApiKey.clear();
+     } else if (!keyEnc.empty()) {
+       g_config.llmApiKey = decryptLlmApiKey(keyEnc);
+     }
+   }
+   // llm.max_steps 迁移旧默认/旧clamp存量值(16/64)→不设限(表已读)
+   if (g_config.llmMaxSteps < 1000)
+     g_config.llmMaxSteps = 99999999;
+   // 缺key保留现值(部分应用语义, 同get默认值); 存在则整体替换
+   if (j.contains("llm") && j["llm"].contains("prompt_history") &&
+       j["llm"]["prompt_history"].is_array()) {
+     g_config.llmPromptHistory.clear();
+     for (const auto &e : j["llm"]["prompt_history"]) {
+       if (!e.is_string()) continue;
+       std::string s = e.get<std::string>();
+       if (s.empty() || s.size() > 4096) continue;
+       g_config.llmPromptHistory.push_back(std::move(s));
+       if (g_config.llmPromptHistory.size() >= 64) break;
+     }
+   }
+   // Sync persisted volume to runtime
+   g_viewer.videoVolume = g_config.mediaVolume;
 }
 
 // ============================================================================

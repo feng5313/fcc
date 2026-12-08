@@ -874,14 +874,11 @@ void shutdown() {
 }
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
-static std::atomic<bool> s_bgInflight{false};
+static fcc::shaderbg::Gate s_bgGate;   // #3112 五件套样板闸
 static int s_bgTriedGen = -1;
 
-bool tryBeginBgCompile() {
-    bool idle = false;
-    return s_bgInflight.compare_exchange_strong(idle, true);
-}
-void endBgCompile() { s_bgInflight.store(false); }
+bool tryBeginBgCompile() { return s_bgGate.tryBegin(); }
+void endBgCompile() { s_bgGate.end(); }
 
 // ShaderBuild::release() 由宿主 facade 定义一次 (双实例包含下此处定义
 // 会重定义; blob 字段结构同源, 释放逻辑与字段一一对应)
@@ -982,21 +979,12 @@ void adoptShaders(ShaderBuild& b) {
 
 // 首编后台派发: 主线程 ensureShaders 发现无可用 CS 时调用。
 void kickBgCompile() {
-    unsigned v = shaderMgr::version();
-    if (s_bgTriedGen == (int)v) return;
-    if (!tryBeginBgCompile()) return;
-    s_bgTriedGen = (int)v;
-    std::thread([] {
-        auto b = std::make_shared<ShaderBuild>();
-        // 显式限定: 参数 ShaderBuild (using 自 dx11oceanfft) 触发 ADL 会把
-        // facade 的同名转发拉进候选集 → 二义
-        bool ok = FFT_NS::compileShadersBg(*b);
-        fcc::mainThreadPost([b, ok] {
-            if (ok) FFT_NS::adoptShaders(*b);
-            else b->release();
-            endBgCompile();
-        });
-    }).detach();
+    // lambda 内显式 FFT_NS:: 限定: 参数 ShaderBuild (using 自 dx11oceanfft)
+    // 触发 ADL 会把 facade 的同名转发拉进候选集 → 二义
+    fcc::shaderbg::kick<ShaderBuild>(
+        s_bgGate, s_bgTriedGen,
+        [](ShaderBuild& b) { return FFT_NS::compileShadersBg(b); },
+        [](ShaderBuild& b) { FFT_NS::adoptShaders(b); });
 }
 
 // 安装期(--gen-shader-cache)预编译全部 7 个 CS 变体(#2126): 运行期

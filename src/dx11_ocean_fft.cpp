@@ -19,6 +19,7 @@
 #include "platform_time.h"
 #include "shader_manager.h"
 #include "main_dispatch.h"      // fcc::mainThreadPost
+#include "shader_build_boilerplate.h"   // #3112 五件套样板(inc 宿主先引入)
 
 #include <atomic>
 #include <cmath>

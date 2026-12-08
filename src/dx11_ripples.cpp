@@ -21,6 +21,7 @@
 #include "shader_manager.h"  // shader 外部化+热重载
 #include "weather_system.h"  // 海洋模式: 交互波注入半径加大 (#2100)
 #include "main_dispatch.h"   // fcc::mainThreadPost (后台编译完成主线程换装)
+#include "shader_build_boilerplate.h"   // #3112 五件套样板
 
 #include <atomic>
 #include <memory>
@@ -2013,14 +2014,11 @@ int precompileShaders() {
 }
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
-static std::atomic<bool> s_bgInflight{false};
+static fcc::shaderbg::Gate s_bgGate;   // #3112 五件套样板闸
 static int s_bgTriedGen = -1;
 
-bool tryBeginBgCompile() {
-    bool idle = false;
-    return s_bgInflight.compare_exchange_strong(idle, true);
-}
-void endBgCompile() { s_bgInflight.store(false); }
+bool tryBeginBgCompile() { return s_bgGate.tryBegin(); }
+void endBgCompile() { s_bgGate.end(); }
 
 void ShaderBuild::release() {
     if (vs) vs->Release();
@@ -2309,19 +2307,8 @@ void adoptShaders(ShaderBuild& b) {
 
 // 首编后台派发: 主线程 ensureShaders/warmUp 发现无可用 shader 时调用。
 void kickBgCompile() {
-    unsigned v = shaderMgr::version();
-    if (s_bgTriedGen == (int)v) return;
-    if (!tryBeginBgCompile()) return;
-    s_bgTriedGen = (int)v;
-    std::thread([] {
-        auto b = std::make_shared<ShaderBuild>();
-        bool ok = compileShadersBg(*b);
-        fcc::mainThreadPost([b, ok] {
-            if (ok) adoptShaders(*b);
-            else b->release();
-            endBgCompile();
-        });
-    }).detach();
+    fcc::shaderbg::kick<ShaderBuild>(s_bgGate, s_bgTriedGen, compileShadersBg,
+                                     adoptShaders);
 }
 
 void warmUpForFirstFrame() {
