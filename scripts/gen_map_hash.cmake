@@ -42,9 +42,42 @@ if(EXISTS "${_map}")
     string(TOLOWER "${_h16}" _h16)
     file(WRITE "${_out}" "${_h16}\n")
     # #2198 构建期归档：同指纹同名 → 重复构建天然幂等
+    # #3108 可靠性补强：(a) 归档后存在性校验 = 每次重链必归档铁律
+    #   （实测崩溃报告 map_hash 不在归档中 → 历史崩溃永失符号化，归档
+    #   静默丢失必须让构建红掉而非事后不可逆）；(b) 构建期按 mtime 裁剪
+    #   保留最新 kKeepMapsArchived(25) 份 — 运行期 prune 只认本目录现存
+    #   报告的引用，安装/worktree 实例的引用不可见 → 未引用旧档被持续
+    #   冲刷（#2230 实测并行重链几小时冲光 5 份），25 份 ≈ 月级窗口。
     set(_mapsdir "${_dir}/crash/maps")
     file(MAKE_DIRECTORY "${_mapsdir}")
     configure_file("${_map}" "${_mapsdir}/${_h16}.map" COPYONLY)
+    if(NOT EXISTS "${_mapsdir}/${_h16}.map")
+        message(FATAL_ERROR
+                "gen_map_hash: archive '${_mapsdir}/${_h16}.map' missing after copy")
+    endif()
+    # 构建期裁剪：超出的最旧归档删除（file(TIMESTAMP) 同格式 UTC 字符串，
+    # list(SORT) 字典序 = 时间序；与运行期 kKeepMaps 同值协同）
+    set(kKeepMapsArchived 25)
+    file(GLOB _archived "${_mapsdir}/*.map")
+    list(LENGTH _archived _narch)
+    if(_narch GREATER kKeepMapsArchived)
+        set(_arch_ts "")
+        foreach(_m IN LISTS _archived)
+            file(TIMESTAMP "${_m}" _ts UTC)
+            list(APPEND _arch_ts "${_ts}|${_m}")
+        endforeach()
+        list(SORT _arch_ts)
+        math(EXPR _del "${_narch} - ${kKeepMapsArchived}")
+        foreach(_e IN LISTS _arch_ts)
+            if(_del LESS 1)
+                break()
+            endif()
+            string(REGEX REPLACE "^[^|]*\\|" "" _p "${_e}")
+            file(REMOVE "${_p}")
+            math(EXPR _del "${_del} - 1")
+        endforeach()
+        message(STATUS "gen_map_hash: pruned archived maps to ${kKeepMapsArchived}")
+    endif()
     message(STATUS "map.hash: ${_h16} -> ${_out} (archived: crash/maps/${_h16}.map)")
 else()
     # 无 map 的构建配置(如 RelWithDebInfo 走 PDB) → 空指纹 = 报告无 map_hash

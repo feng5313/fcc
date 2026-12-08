@@ -1099,6 +1099,14 @@ if(MSVC)
         "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAP:${CMAKE_CURRENT_BINARY_DIR}/fcc.link$<CONFIG>.map>"
         "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:EXPORTS>"
         "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/MAPINFO:LINES>")
+    # #3108: CI符号化后备 — 环境变量 FCC_RELEASE_PDB=1(仅CI build job设置,
+    # 本地默认零影响)给Release链接加 /DEBUG 产 fcc.pdb, CI 把 exe+PDB+map
+    # +map.hash 一起上传 artifact: CI构建分发的exe崩溃后, 报告 map_hash
+    # 可在对应 artifact 中取回 map/PDB 符号化(本地开发目录靠 crash/maps
+    # 归档链, CI 构建无本地目录 → artifact 是唯一后备)。
+    if("$ENV{FCC_RELEASE_PDB}" STREQUAL "1")
+        target_link_options(fcc PRIVATE "$<$<CONFIG:Release>:/DEBUG>")
+    endif()
 endif()
 
 # ============================================================================

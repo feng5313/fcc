@@ -69,7 +69,10 @@ const char* kIssuesUrl = "https://api.github.com/repos/feng5313/fcc/issues";
 const char* kRepoPage = "https://github.com/feng5313/fcc";
 const uint32_t kHttpTimeoutMs = 20000;
 const int kKeepReports = 10;              // crash 目录保留最近 N 份 .txt
-const int kKeepMaps = 5;                  // 归档 map 保留最近 N 份（风主定量）
+// #3108: 5→25 — #2230 实测并行高频重链下未引用档几小时冲光（5 份），
+// 安装/worktree 实例的崩溃引用对本目录 prune 不可见；25 份 ≈ 月级窗口
+// 兜底历史崩溃可符号化（43MB×25 ≈ 1.1GB，与构建期归档裁剪同值协同）。
+const int kKeepMaps = 25;
 
 std::wstring g_crashDirW;   // exe 目录\crash（开发版/安装版各自独立）
 std::wstring g_tokenPathW;  // %LOCALAPPDATA%\fcc\gh.token
@@ -1331,6 +1334,50 @@ static void collectReferencedMapHashes(const std::wstring& dir,
     FindClose(h);
 }
 
+// #3108 首启归档：把 exe 旁 fcc.map 按指纹拷入 crash\maps — 安装实例
+// 无构建期归档（gen_map_hash.cmake 只跑构建目录），崩溃后重装换代
+// map.hash、构建目录归档也被 prune 冲刷（实测 b81fe74a 两处皆空），
+// 历史崩溃永失符号化。安装→首启归档→后续任何崩溃报告的指纹必有本
+// 实例归档兜底（开发目录构建期已归档，此处幂等零成本）。仅重链/重装
+// 后首启真正拷贝（43MB 一次性，后台线程）。幂等：归档已存在且尺寸与
+// exe 旁 map 一致即跳过（拷后复核已保证落位内容；每次启动 43MB
+// SHA256 ~250ms 不值，位腐概率忽略、即使发生符号化端复核也宁缺毋错）；
+// 缺失/尺寸不符 → 拷贝 + SHA256 复核不符（半写/配套失配）删除。
+static void archiveCurrentMap() {
+    const std::wstring& dir = crashDirW();
+    if (dir.empty()) return;
+    char hash[17];
+    if (!readMapHashW(exeDirW() + L"\\map.hash", hash)) return; // 无指纹=无map
+    std::wstring arch = dir + L"\\maps\\";
+    for (const char* p = hash; *p; p++)
+        arch += (wchar_t)(unsigned char)*p;
+    arch += L".map";
+    const std::wstring src = exeDirW() + L"\\fcc.map";
+    WIN32_FILE_ATTRIBUTE_DATA af{}, am{};
+    if (GetFileAttributesExW(arch.c_str(), GetFileExInfoStandard, &af) &&
+        GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &am) &&
+        af.nFileSizeHigh == am.nFileSizeHigh &&
+        af.nFileSizeLow == am.nFileSizeLow)
+        return;   // 已归档(同尺寸) → 幂等跳过
+    CreateDirectoryW((dir + L"\\maps").c_str(), nullptr);
+    if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &am))
+        return;   // 无 map 本体（MinGW/剥离构建）— 静默容错
+    if (!CopyFileW(src.c_str(), arch.c_str(), FALSE)) return;
+    std::string text;
+    uint8_t d[32];
+    if (readFileAllW(arch, text, 32u * 1024 * 1024)) {
+        sha256(text.data(), text.size(), d);
+        char hex[17];
+        hex16Of(d, hex);
+        if (hash != std::string(hex)) {
+            DeleteFileW(arch.c_str());
+            LOGW("[crash] 首启归档复核失败已删除: maps\\%s.map\n", hash);
+            return;
+        }
+    }
+    LOGI("[crash] 首启归档当前构建 map: maps\\%s.map\n", hash);
+}
+
 // 归档 map 清理（独立于报告裁剪：无 .txt 也要执行）。构建期归档
 // crash\maps\<hash>.map（gen_map_hash.cmake 每次重链自动留存）。
 // #2230: 现存报告引用的指纹归档永不删 — 报告在 → 其所属构建的 map
@@ -1936,6 +1983,7 @@ void startup() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         loadPendingAndSymbolize();
         symbolizeReportsOnDisk();  // #2236 符号化写回 txt 本体
+        archiveCurrentMap();       // #3108 首启归档(先于 prune: 最新 mtime 必保留)
         pruneOldReports();
         bool hasPending = false;
         {
@@ -2301,6 +2349,7 @@ void startupCoreForTest() {
     resolveDirsReal();   // 解析 exeBaseName（map 帧归属判定用）
     loadPendingAndSymbolize();
     symbolizeReportsOnDisk();  // #2236（单测断言写回/幂等）
+    archiveCurrentMap();       // #3108 首启归档（与启动线程同序列）
     pruneOldReports();
 }
 
