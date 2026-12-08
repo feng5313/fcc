@@ -1,9 +1,18 @@
 # tests/engine — 引擎核心单元测试 (refine-plan P0)
 
-独立 `main`，不引 gtest，不接 CMake 主目标（与 tests/compat 同款模式）。
+独立 `main`，不引 gtest（与 tests/compat 同款模式）；#3107 起接入 CMake 测试目标。
 只测 L2/L3 纯核心（object/class_db/node/world_tree），零 ImGui/主程序依赖；
 不触碰真实配置/用户数据。engine_rpc 集成层(依赖 main_dispatch/env/plugin_host)
 不进单测，其验收走 debug-server 会话冒烟（P0-12）。
+## CMake 接入（#3107，CI test job 真实入口）
+
+`CMakeLists.txt` 定义 `fcc_engine_tests`（`enable_testing()` + `add_test(engine_core)`），
+只链 `src/engine/{object,class_db,node,world_tree}.cpp`，随 `build.bat` 构建：
+
+```bat
+ctest --test-dir build -C Release -R engine_core
+```
+
 
 ## 编译运行（MSVC 环境，仓库根目录执行）
 

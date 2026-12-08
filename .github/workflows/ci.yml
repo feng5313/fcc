@@ -1,10 +1,13 @@
-# fcc CI — 事务#1631 B1
+# fcc CI — 事务#1631 B1；#3107 质量闸门（lint + 真实测试入口）
 # 自托管 remote (zyfun.com) 推送 GitHub 后本文件即刻生效；Gitea 类平台 Actions
 # 兼容本语法。
 #
 # 门禁分层（务实）:
-#   build  — 全量构建 + shader cache 生成 + CLI 冒烟(--help/-v 纯CPU)  [硬门禁]
-#   test   -- --auto-test / --test-all --exit-sec N   [push/PR 硬门禁]
+#   build  — lint 质量闸门 + 全量构建 + CLI 冒烟(--help/-v 纯CPU)          [硬门禁]
+#            lint: scripts/tests/quality_gate.py（空体 catch(...) / 裸 dbgPrint /
+#            mpv_plugin_impl 显式 try/catch，基线计数制，新增即红）
+#   test   — ctest 套件真实入口（fcc_i18n_tests + fcc_engine_tests，纯 CPU 脱 GPU）
+#            + GUI 启动冒烟(fcc.exe --exit-sec 5)                          [硬门禁]
 #            windows-latest runner 无独显（WARP 软渲），失败阻断；仅
 #            workflow_dispatch（手动）允许软失败，用于取诊断日志。
 name: CI
@@ -31,6 +34,11 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      # #3107: lint 闸门先于编译 — 秒级失败不必等全量构建
+      - name: Quality gates (empty catch / bare dbgPrint / mpv raw try)
+        shell: cmd
+        run: python scripts\tests\quality_gate.py
+
       # 缓存重量级一次性产物（key 含子模块 commit 精确失效）:
       #   libaom 预构建 (~330 objs, 2-4 min) / LuaJIT static / opus clone
       - name: Cache third-party prebuilds
@@ -39,6 +47,7 @@ jobs:
           path: |
             3rd/libavif/ext/aom/build.libavif
             3rd/luajit/src/lua51.lib
+            3rd/luajit/src/luajit.h
             3rd/opus
           key: 3rdprebuild-${{ runner.os }}-${{ hashFiles('.gitmodules') }}-${{ hashFiles('CMakeLists.txt') }}
           restore-keys: |
@@ -64,55 +73,54 @@ jobs:
           path: |
             build/Release/fcc.exe
             build/Release/plugins/*.dll
+            build/Release/fcc_i18n_tests.exe
+            build/Release/fcc_engine_tests.exe
           retention-days: 7
           if-no-files-found: error
 
   test:
-    name: Auto tests (hard gate on push/PR — runner has no dGPU)
+    name: Unit tests + GUI boot smoke (hard gate on push/PR)
     needs: build
     runs-on: windows-latest
     timeout-minutes: 20
     # 仅手动触发（workflow_dispatch）允许软失败以便取诊断日志；push/PR 失败即红。
     continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
-      - name: Checkout
+      # 测试只需 res/i18n（懒加载数据）与 build job 产出的 exe，不再重建全量
+      - name: Checkout (res/i18n, no submodules)
         uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
 
-      - name: Cache third-party prebuilds
-        uses: actions/cache@v4
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
         with:
-          path: |
-            3rd/libavif/ext/aom/build.libavif
-            3rd/luajit/src/lua51.lib
-            3rd/opus
-          key: 3rdprebuild-${{ runner.os }}-${{ hashFiles('.gitmodules') }}-${{ hashFiles('CMakeLists.txt') }}
-          restore-keys: |
-            3rdprebuild-${{ runner.os }}-
+          name: fcc-${{ github.sha }}
 
-      - name: Build
-        shell: cmd
-        run: build.bat
-        env:
-          VSLANG: "1033"
-
-      # #7739: 自动测试必须 --exit-sec 自动退出防挂起
-      - name: auto-test (insect particle render, 5s watchdog + exit-sec)
+      # #3107: ctest 套件（本地等价: ctest --test-dir build -C Release）
+      - name: i18n parity tests (pure CPU, no GPU)
         shell: cmd
         run: |
-          build\Release\fcc.exe --auto-test --exit-sec 60 > autotest.log 2>&1
+          build\Release\fcc_i18n_tests.exe > i18n_tests.log 2>&1
           set RC=%ERRORLEVEL%
-          type autotest.log
+          type i18n_tests.log
           exit /b %RC%
 
-      - name: test-all
+      - name: engine core tests (pure CPU, no GPU)
         shell: cmd
         run: |
-          build\Release\fcc.exe --test-all --exit-sec 90 > testall.log 2>&1
+          build\Release\fcc_engine_tests.exe > engine_tests.log 2>&1
           set RC=%ERRORLEVEL%
-          type testall.log
+          type engine_tests.log
+          exit /b %RC%
+
+      # 真实 CLI 入口：--exit-sec N 到期自动退出（无挂起），DX11/WARP 启动链冒烟
+      - name: GUI boot smoke (--exit-sec 5, hard gate)
+        shell: cmd
+        run: |
+          build\Release\fcc.exe --exit-sec 5 --log > boot_smoke.log 2>&1
+          set RC=%ERRORLEVEL%
+          type boot_smoke.log
           exit /b %RC%
 
       - name: Upload test logs (always)
@@ -121,8 +129,8 @@ jobs:
         with:
           name: test-logs-${{ github.sha }}
           path: |
-            build/Release/auto_test_result.log
-            autotest.log
-            testall.log
+            i18n_tests.log
+            engine_tests.log
+            boot_smoke.log
           retention-days: 7
           if-no-files-found: ignore
