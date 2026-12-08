@@ -1131,7 +1131,7 @@ float sunCloudA(float3 rd) {
     float u = cloudTex.Sample(samp, uv).a;
     float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
                        skCloudFarKm * 1000.0) / 1000.0;
-    return u * (1.0 - 0.33 * (1.0 - skCloudTrans(distKm, turbidity)));
+    return u * (1.0 - 0.35 * (1.0 - skCloudTrans(distKm, turbidity)));
 }
 
 float3 sunGlow(float3 rd, float3 sd, float3 trans) {
@@ -1336,6 +1336,16 @@ float4 main(PS_IN i) : SV_Target {
         // 料/域外照常 crossfade = 轮换/激活/退出零跳变。mask=活场当前覆盖
         // (R=生成幅×2 同 march bandMask 核 / G=驱散幅) × 新鲜度 (B/A 年龄)。
         float blendEff = cloudBlend;
+        // (#3139) 块粒度错峰揭示: crossfade 是两态线性混合 — 演化大时相邻
+        // 快照 Δz 大, 整幅同步 lerp = 云团生消宏观淡入淡出呼吸感; 轮换截断
+        // = 整幅阶跃。按 dome uv 哈希把各 texel 的 blend 相位散开 ±0.125 —
+        // 云团局部各自过渡, 宏观恒有处于中间态的局部 → 视觉连续。粒度 8
+        // texel (云团局部块级; texel 级会读作沸腾噪点); hash 锚定回查位置
+        // (=形态域索引, 云团随风移动时相位跟随不闪烁)。
+        {
+            float2 huv = floor(cduv * dims / 8.0);
+            blendEff = saturate(blendEff + (skHash12(huv * 0.117) - 0.5) * 0.25);
+        }
         if (trailLiveOn > 0.5 && r21.x <= r21.z &&
             all(iuv > r21.xy - 0.02) && all(iuv < r21.zw + 0.02)) {
             // #2851/#14288: mask 必须与 march live 直写**同域采样** (规则见 sky_common
@@ -1474,7 +1484,7 @@ float4 main(PS_IN i) : SV_Target {
         // 压住 HDR 前向峰, 实测在太阳方位侧留下一片亮橙雾幕 = N1「满云上仍照亮大片云」)
         cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz
                  * min(gloomK, sunTransK);
-        cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
+        cloudA = uOc * (1.0 - 0.35 * (1.0 - transV)) * domeGate;
         // (#2873 风主令#14446 N1) 日盘前向散射峰的压暗系数 — gloomK 的两流逃逸
         // 地板 (~2%) 对**直射路径**不成立: 峰/盘的光必须沿视线到太阳的整条路不被
         // 挡才存在, 光学厚层把它按 exp(-τ) 挡死 (缝隙仍透)。实测满云 (τ≈258) 时

@@ -4225,7 +4225,16 @@ void frame() {
             // 烘焙完成后 8 块/帧 0.13s 即出云 (旧路径需等下下周期 ~2.9s)。
             for (int b = 0; s_noise3DSrv && b < blocksPerFrame; b++) {
                 if (s_domeBlock >= 64) {
-                    // (#2908 v4) 轮换不等 blend (rotHold 移除, 见上方注释)
+                    // (#3139) 轮换等 blend 完成 (2×blendDur 超时熔断防卡死):
+                    // v4 移除 rotHold 的前提是「Δz≈0.053 截断不可见」, 但预算
+                    // 拉伸周期时 Δz 增大 + 高风速下 prev/show 两态差被截断 =
+                    // 屏幕内容回退到旧快照纯态再 fade 前进 = 「移动回退抖动/
+                    // 演化阶段淡入淡出」。等 blend 饱和后轮换: 轮换帧屏幕=
+                    // 纯 show(旧), 新 blend 从 0 起点且 prev=同一纯态 → 连续。
+                    if (s_swapT > 0.0 && s_blendDur > 1e-3 &&
+                        now - s_swapT < s_blendDur * 2.0 &&
+                        (now - s_swapT) / s_blendDur < 0.98)
+                        break;   // 周期已完成但 blend 未饱和: 本帧暂缓轮换
                     // 快照周期完成: 轮换 write→show→prev, 记录周期时长
                     s_domeBlock = 0;
                     s_domeFull = false;
