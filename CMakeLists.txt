@@ -914,6 +914,7 @@ set(FCC_GPU_SCENE_SRC src/gpu_scene/gpu_scene_dx11.cpp)
 message(STATUS "fcc render backend: DX11 + DirectComposition")
 
 add_executable(fcc WIN32
+    src/wake_registry.cpp   # 序16: 唤醒源注册表(主循环休眠门数据驱动判定)
     src/cpu_affinity.cpp
     src/cuda_device.cpp
     src/image_decoder.cpp

@@ -26,6 +26,7 @@
 #include "input_core.h"     // (#3049) 统一事件系统: 原始滚轮入核心 + 帧手势查询
 #include "platform_time.h"  // (#3049) platformGetTime(事件时刻基准)
 #include "log.h"
+#include "wake_registry.h"   // 序14/16: pending进入编辑器即时唤醒
 #include "adaptive_quality.h" // 特效级别切换
 #include "debug_server.h"     // toggle_debug_server 动作
 #include "env.h"              // debugServerPort 记录
@@ -2208,6 +2209,7 @@ static void dispatchUIAction(const std::string &action, ViewerState &v,
           if (!src.empty() && ((!v.isVideo && !v.isAnimatedGif && !v.isMusic) || webmEditable)) {
             g_pendingEnterEditor = true;
             g_pendingEditorPath = src;
+            wake::notify();   // 序14/16: pending须醒着消费(#2678 Ctrl+E)
           }
         }
       } else if (action == "save_image") {

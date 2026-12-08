@@ -11,6 +11,7 @@ set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
 # ============================================================================
 set(MPV_PLUGIN_SOURCES
     src/plugins/video_player.cpp
+    src/wake_registry.cpp   # 序14: DLL内唤醒事件实现(video_player core/MIDI/swLatch等待)
     src/plugins/video_gpu_dx11.cpp
     src/plugins/mpv_plugin_impl.cpp
     src/plugins/music_cover.cpp

@@ -63,6 +63,7 @@
 #include "panel_snap.h"                 // (#15094) imageRect(面板高度对齐验收)
 #include "main_dispatch.h"
 #include "log.h"
+#include "wake_registry.h"   // 序14/16: pending进入编辑器即时唤醒
 #ifdef _WIN32
 #include "platform_win32.h"   // (#2952 R5) fccImeContextActive(IME关联证据)
 #endif
@@ -698,6 +699,7 @@ static bool rpcEditor_enter(const char* op, const json& args, json& out) {
                 extern std::string g_pendingEditorPath;
                 g_pendingEnterEditor = true;
                 g_pendingEditorPath = p;
+                wake::notify();   // 序14/16: pending须醒着消费(#2678)
                 return true;
             },
             false);

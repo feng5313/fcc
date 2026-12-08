@@ -1489,6 +1489,7 @@ float4 main(PS_IN i) : SV_Target {
         // 前向散射峰消失)。旧式把 gloomK 乘到整幅 lin → cov=0.5 就把半片蓝天压暗一半
         // (与「半空有云」不符，风主令#15862「0.5 彻底完全覆盖」的暗幕观感主源)。
         lin *= lerp(1.0, min(gloomK, sunTransK), peakW);
+        return float4(uOc.xxx * domeGate, 1.0);   // TEMP #15862 覆盖率测量探针(测完即删)
         lin = lin * (1.0 - cloudA) + max(cloudL, 0.0) * domeGate;
     }
 

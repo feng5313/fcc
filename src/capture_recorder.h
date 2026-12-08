@@ -44,6 +44,9 @@ bool isScreenshotPending();
 void requestThumbnailUpdate(const std::string& pathUtf8, bool force = false);
 bool isThumbnailCapturePending();
 
+// 序16: 注册本域唤醒源（采集防抖期/回读挂起须醒着）— 主循环进帧前调用一次。
+void captureRegisterWakeSources();
+
 // ── 录屏状态机(菜单/F8/dispatchUIAction/远程 action 统一入口) ──
 bool isRecording();
 bool isStopping();  // 后台收尾中(面板据此锁定配置)

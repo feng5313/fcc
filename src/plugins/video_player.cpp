@@ -4,6 +4,7 @@
 // ============================================================================
 #include "crt_safe.h"
 #include "video_player.h"
+#include "wake_registry.h"   // 序14: 跨线程等待改唤醒事件(core/MIDI/swLatch)
 #include "midi_parser.h"
 #include "../log.h"
 #include "../worker_pool.h"   // #3115 命名线程生命周期（DLL 内注册表/池，shutdown 前回收）
@@ -537,6 +538,7 @@ void* VideoPlayer::s_getProcAddress(void* ctx, const char* name) {
 void VideoPlayer::s_updateCallback(void* ctx) {
     VideoPlayer* self = (VideoPlayer*)ctx;
     self->m_needRender.store(true, std::memory_order_release);
+    self->signalRtWake();   // 序14: 新帧沿唤醒渲染线程节流等待
 }
 
 // ── Async SW render thread (DX11 path) ──
@@ -557,14 +559,17 @@ void VideoPlayer::startRenderThread() {
     m_latestReady.store(-1);
     m_readyEpoch.store(0, std::memory_order_release);
     m_mainReading.store(-1);
+    ensureRtWakeEvent();   // 序14: 唤醒事件随线程生命周期
     m_renderThread = std::thread(&VideoPlayer::renderThreadFunc, this);
 }
 
 void VideoPlayer::stopRenderThread() {
     m_renderThreadRunning.store(false, std::memory_order_release);
     m_needRender.store(true, std::memory_order_release);
+    signalRtWake();        // 序14: 停线程沿唤醒节流等待 → join 不空等超时
     if (m_renderThread.joinable())
         m_renderThread.join();
+    closeRtWakeEvent();    // 序14: 线程已回收，事件随之关闭
 }
 
 void VideoPlayer::pauseRenderThread() {
@@ -641,15 +646,18 @@ static const char* vpHwdecCopyMode() {
 // 降级后自停靠（省 CPU + promote 时 join≈0）。
 void VideoPlayer::requestGpuUpgrade() {
     m_gpuModeReq.store(1, std::memory_order_release);
+    signalRtWake();   // 序14: 升级请求沿唤醒渲染线程
     m_needRender.store(true, std::memory_order_release);
 }
 
 void VideoPlayer::requestGpuDemote() {
     m_gpuModeReq.store(2, std::memory_order_release);
+    signalRtWake();   // 序14: 降级请求沿唤醒渲染线程
 }
 
 void VideoPlayer::requestRenderPark() {
     m_parkReq.store(true, std::memory_order_release);
+    signalRtWake();   // 序14: 停靠请求沿唤醒渲染线程
 }
 
 void VideoPlayer::parkRenderThreadKeepFrames() {
@@ -678,6 +686,7 @@ void VideoPlayer::invalidatePublishedSW() {
     m_pathEpoch.fetch_add(1, std::memory_order_acq_rel);
     m_frameVersion.store(0, std::memory_order_release);
     m_consumedVersion.store(0, std::memory_order_release);
+    signalRtWake();   // 序14: 作废完成沿唤醒渲染线程(等待方醒后读到一致作废态)
     const uint64_t newEp = m_pathEpoch.load(std::memory_order_acquire);
     // 物理清空像素：loadFile 复用槽（B→D）时仅 bump pathEpoch/zero w/h 不够 ——
     // renderToSW/copyLatestSW 的 pathEpoch 校验依赖「published 后 path 没变」，
@@ -1157,7 +1166,7 @@ void VideoPlayer::renderThreadFunc() {
         // stopRenderThread 的 join 不能由本线程对自己执行。停靠期间不再提交
         // 任何 GL/mpv 渲染（楔死队列只增不减，再渲染纯属浪费）。
         if (m_gpuWedgeTripped.load(std::memory_order_acquire)) {
-            Sleep(50);
+            waitRtWake(50);   // 序14: 停靠等待（恢复/请求沿即时醒，50ms兜底）
             continue;
         }
 
@@ -1188,7 +1197,7 @@ void VideoPlayer::renderThreadFunc() {
                 // 主线程, 两线程互相序列化 → 拖动迭代掉3Hz。现由主线程每帧
                 // Present后调 widSyncWindow()(见 main_dx11.cpp 呈现段)。
                 widApplyPending();
-                if (!m_widEmbed) { Sleep(1); continue; }  // wid下发失败已回退GL管线(rc重建走下方rc段)
+                if (!m_widEmbed) { waitRtWake(1); continue; }  // wid下发失败已回退GL管线(rc重建走下方rc段)
                 // (#2665) 装载看门狗: loadfile后10s无FILE_LOADED=vo初始化死锁
                 // (Intel进程内wid d3d11实测60s零装载), 回退GL管线免永久黑屏
                 if (m_fileLoaded) {
@@ -1219,7 +1228,7 @@ void VideoPlayer::renderThreadFunc() {
                     m_position, m_speed, m_frameW, m_frameH, m_hasVideo, m_hasAudio,
                     m_paused, m_eofReached, m_loop);
                 widDiagTick();
-                Sleep(1);
+                waitRtWake(1);   // 序14: 等mpv事件沿（即时醒），1ms兜底保持泵节奏
                 continue;
             }
             // #9640 lazy rc创建(渲染线程): initFinish把DX11路径的rc_create+
@@ -1230,7 +1239,7 @@ void VideoPlayer::renderThreadFunc() {
             // 纯音频将走SW rc(零GL), 视频走GL rc。
             if (m_rcCreateInRenderThread.load(std::memory_order_acquire) && m_mpv) {
                 if (m_rcModeReq.load(std::memory_order_acquire) == 0) {
-                    Sleep(5);   // 未决 — 首个loadFile尚未到达
+                    waitRtWake(5);   // 序14: 等首个loadFile裁定沿（即时醒）
                     continue;
                 }
                 // rc_create(含GL探测)是已知长单操作(高负载可达60s) —
@@ -1239,7 +1248,7 @@ void VideoPlayer::renderThreadFunc() {
                 createRenderContextInThread();
                 fccWatchdogSetTimeout(wdSlot, 500);
             }
-            Sleep(1);
+            waitRtWake(1);   // 序14: 等请求沿（loadFile/模式变更即时醒）
             continue;
         }
 
@@ -1251,13 +1260,13 @@ void VideoPlayer::renderThreadFunc() {
         // 卸载当前文件 — 挂起补发机制随后重发 loadfile)。
         if (m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
             if (m_rcModeReq.load(std::memory_order_acquire) == 0) {
-                Sleep(5);   // 未决(理论上不可达: 置位方恒先存 modeReq)
+                waitRtWake(5);   // 序14: 等裁定沿（即时醒）
                 continue;
             }
             fccWatchdogSetTimeout(wdSlot, 95000);
             createRenderContextInThread();
             fccWatchdogSetTimeout(wdSlot, 500);
-            Sleep(1);
+            waitRtWake(1);   // 序14: 等请求沿（即时醒）
             continue;
         }
 
@@ -1329,7 +1338,7 @@ void VideoPlayer::renderThreadFunc() {
         }
 
         // GPU interop 按需 SW 回读 — 放在 UPDATE_FRAME 检查之前：
-        // 暂停时 mpv 不推新帧（下方 flags 分支 Sleep(1) continue），发布路径
+        // 暂停时 mpv 不推新帧（下方 flags 分支 waitRtWake(1) continue），发布路径
         // 永远到不了；而画目标 FBO 仍保留最后渲染帧，glReadPixels 随时可读。
         // 截帧/设为封面/桌面壁纸经 copyLatestSW → requestGpuSwLatch 置请求，
         // 此处消费（渲染线程独占 GL 上下文，读取安全）。
@@ -1612,15 +1621,15 @@ void VideoPlayer::renderThreadFunc() {
                 }
             }
             // Even without a new frame, we need to poll events periodically.
-            // mpv_wait_event(0) is non-blocking; Sleep(1) prevents busy-loop.
-            Sleep(1);
+            // 序14: 唤醒事件+1ms兜底（mpv事件/主线程请求沿先到即醒，防busy-loop）
+            waitRtWake(1);
             continue;
         }
 
         if (!m_fileLoaded || m_frameW <= 0 || m_frameH <= 0 || !m_videoReconfigured) {
             // UPDATE_FRAME 已置位但尚未可渲染：休眠，避免音乐关视频轨时空转抢 CPU
             s_rtGateSkipLoaded++;
-            Sleep(1);
+            waitRtWake(1);   // 序14: 等 FILE_LOADED/reconfig 沿（即时醒）
             continue;
         }
 
@@ -1633,7 +1642,7 @@ void VideoPlayer::renderThreadFunc() {
         // 排空事件队列，B 的 teardown reconfig 不可能进入新渲染线程。
         if (!m_sawFirstReconfigAfterLoad.load(std::memory_order_acquire)) {
             s_rtGateSkipReconfig++;
-            Sleep(1);
+            waitRtWake(1);   // 序14: 等 VIDEO_RECONFIG 沿（即时醒）
             continue;
         }
 
@@ -1642,7 +1651,7 @@ void VideoPlayer::renderThreadFunc() {
         // L122-125），无法在事件层区分新旧文件；任何迟到的上一文件残留状态即便
         // 满足上面的前置条件，也会在此被拦下，不会把另一文件帧 publish 到当前路径。
         if (m_loadedPath.empty() || m_loadedPath != m_currentPath) {
-            Sleep(1);
+            waitRtWake(1);   // 序14: 等 loadFile 落定沿（即时醒）
             continue;
         }
 
@@ -1665,7 +1674,7 @@ void VideoPlayer::renderThreadFunc() {
                 for (int spins = 0; spins < 40; ++spins) {
                     if (!m_renderThreadRunning.load(std::memory_order_relaxed))
                         break;
-                    Sleep(1);
+                    waitRtWake(1);   // 序14: 等主线程尺寸沿（acquireGpuFrame 置位即醒）
                     w = m_asyncRenderW.load(std::memory_order_relaxed);
                     h = m_asyncRenderH.load(std::memory_order_relaxed);
                     if (w > 0 && h > 0)
@@ -1678,7 +1687,7 @@ void VideoPlayer::renderThreadFunc() {
                 }
             }
             if (w <= 0 || h <= 0) {
-                Sleep(1);
+                waitRtWake(1);   // 序14: 等主线程尺寸沿（即时醒）
                 continue;
             }
         } else
@@ -1696,7 +1705,7 @@ void VideoPlayer::renderThreadFunc() {
             const bool mainProvided =
                 m_asyncRenderW.load(std::memory_order_relaxed) > 0;
             if ((!m_standby && mainProvided) || !m_videoEnabled) {
-                Sleep(1);
+                waitRtWake(1);   // 序14: 等主线程尺寸沿（即时醒，勿 busy-spin）
                 continue;
             }
             w = m_frameW;
@@ -1739,14 +1748,14 @@ void VideoPlayer::renderThreadFunc() {
             m_gpu->tickRetire();
             if (m_gpu->width() != w || m_gpu->height() != h) {
                 for (int spins = 0; m_mainReading.load(std::memory_order_acquire) >= 0 && spins < 50; ++spins)
-                    Sleep(1);
+                    waitRtWake(1);   // 序14: 等主线程释放读槽沿（即时醒）
                 if (!m_gpu->ensureSize(w, h)) {
-                    Sleep(16);
+                    waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
                     continue;
                 }
             }
             if (!m_gpu->begin(writeIdx)) {
-                Sleep(16);
+                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
                 continue;
             }
             unsigned targetFbo = m_gpu->drawFbo();
@@ -1803,7 +1812,7 @@ void VideoPlayer::renderThreadFunc() {
                                 "触发SW自恢复(渲染线程停靠, 等待主线程拆interop)\n",
                                 m_gpu->wedgeStreak());
                 }
-                Sleep(16);
+                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
                 continue;
             }
             static DWORD s_hwLogT = 0;
@@ -1847,7 +1856,7 @@ void VideoPlayer::renderThreadFunc() {
             if (m_standby)
                 capSwDims(w, h);
             if (!m_gpu->ensureLatchTarget(w, h)) {
-                Sleep(16);
+                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
                 continue;
             }
             mpv_opengl_fbo mpvFbo;
@@ -1884,7 +1893,7 @@ void VideoPlayer::renderThreadFunc() {
             m_swRenderCount++;
             mpv_render_context_report_swap(m_mpvGl);
             if (!latchOk) {
-                Sleep(16);
+                waitRtWake(16);   // 序14: 退避等待（事件先到即重试）
                 continue;
             }
         } else
@@ -2356,6 +2365,7 @@ void VideoPlayer::handleGpuUpgradeInThread() {
     // 循环再执行；渲染线程空转等待期由 lite SW 锁存管线兜底显示。
     if (!m_fileLoaded) {
         m_gpuModeReq.store(1, std::memory_order_release);
+        signalRtWake();   // 序14: 升级请求沿唤醒渲染线程
         return;
     }
 #ifdef _WIN32
@@ -2365,6 +2375,7 @@ void VideoPlayer::handleGpuUpgradeInThread() {
     // 再升级。upgradeNv(probe)的glGetString/试分配在空ctx下进nvoglv64=AV。
     if (!wglGetCurrentContext()) {
         m_gpuModeReq.store(1, std::memory_order_release);
+        signalRtWake();   // 序14: 升级请求沿唤醒渲染线程
         static thread_local int s_noCtxLog = 0;
         if (++s_noCtxLog <= 3)
             videoGpuLog("[视频] #9640续 升级推迟: GL ctx未绑定(等循环顶重绑)\n");
@@ -2385,6 +2396,7 @@ void VideoPlayer::handleGpuUpgradeInThread() {
                 m_gpuUpgradeDeadlineMs = now + 1200;
             if (now < m_gpuUpgradeDeadlineMs) {
                 m_gpuModeReq.store(1, std::memory_order_release);
+                signalRtWake();   // 序14: 升级重试沿唤醒渲染线程
                 return;
             }
             videoGpuLog("[视频] #1944 升级重试超期(设备持续被占), 本轮保持lite: %s\n",
@@ -2424,6 +2436,7 @@ void VideoPlayer::handleGpuDemoteInThread() {
     if (m_gpuInterop && m_gpu && !m_gpu->lite()) {
         if (!wglGetCurrentContext()) {
             m_gpuModeReq.store(2, std::memory_order_release);
+            signalRtWake();   // 序14: 降级请求沿唤醒渲染线程
             static thread_local int s_noCtxLog = 0;
             if (++s_noCtxLog <= 3)
                 videoGpuLog("[视频] #9640续 降级推迟: GL ctx未绑定(等循环顶重绑)\n");
@@ -2440,6 +2453,7 @@ void VideoPlayer::handleGpuDemoteInThread() {
     // 降级后该槽为待命态 → 自停靠（省 CPU；下次 promote 的 join≈0）。
     // pending pause/mute 由停靠分支的 flushPendingControls 真正下发到 mpv。
     m_parkReq.store(true, std::memory_order_release);
+    signalRtWake();   // 序14: 停靠请求沿唤醒渲染线程
 }
 
 // (#2545) wine 检测 — 插件 DLL 不链接宿主对象(fccRunningUnderWine 在宿主
@@ -2911,6 +2925,42 @@ void VideoPlayer::signalFramePublished() {
 #endif
 }
 
+// 序14: 渲染线程唤醒事件 — auto-reset，等待方消费后自动复位。
+void VideoPlayer::ensureRtWakeEvent() {
+#ifdef _WIN32
+    if (!m_rtWakeEvt)
+        m_rtWakeEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+#endif
+}
+
+void VideoPlayer::closeRtWakeEvent() {
+#ifdef _WIN32
+    if (m_rtWakeEvt) {
+        CloseHandle((HANDLE)m_rtWakeEvt);
+        m_rtWakeEvt = nullptr;
+    }
+#endif
+}
+
+void VideoPlayer::signalRtWake() {
+#ifdef _WIN32
+    if (m_rtWakeEvt) SetEvent((HANDLE)m_rtWakeEvt);
+#endif
+}
+
+bool VideoPlayer::waitRtWake(unsigned ms) {
+#ifdef _WIN32
+    if (!m_rtWakeEvt) {
+        Sleep(ms);   // 无事件(非Win/未创建) → 原固定节流语义
+        return false;
+    }
+    return WaitForSingleObject((HANDLE)m_rtWakeEvt, (DWORD)ms) == WAIT_OBJECT_0;
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    return false;
+#endif
+}
+
 // (#2665) wid嵌入模式启用 — 详述见 video_player.h声明处。仅置原子标志:
 // wid/vo/gpu-api/hwdec属性由渲染线程wid事件泵首航下发(该线程=mpv独占线程,
 // 免主线程与rc_create/mpv内部锁竞争)。同时作废预热软解pending(#2608/#2635
@@ -3138,6 +3188,7 @@ void VideoPlayer::widFallbackToGl(const char* why) {
     m_widHideT0 = GetTickCount();
     m_rcModeReq.store(1, std::memory_order_release);          // DX11槽: rc段按探测定GL/SW
     m_rcCreateInRenderThread.store(true, std::memory_order_release);
+    signalRtWake();   // 序14: rc创建请求沿唤醒渲染线程
     const std::string path = m_currentPath;
     if (!path.empty()) loadFile(path, m_position, m_paused, /*hotReload=*/true);
     videoGpuLog("[视频] #2665 wid回退GL管线(%s): vo=libmpv+rc重建+保位置补发 pos=%.2f\n",
@@ -3391,12 +3442,14 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
             dbgPrint("[视频] mpv_initialize 失败(后台): %s\n", mpv_error_string(err));
             m_coreInitErr = err;
             m_coreState.store(3, std::memory_order_release);
+            wake::notify();   // 序14: 失败沿唤醒init等待方
             return;
         }
         double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - tCore0).count();
         dbgPrint("[视频] mpv_initialize 完成(后台): %.0fms\n", ms);
         m_coreState.store(2, std::memory_order_release);
+        wake::notify();   // 序14: 完成沿唤醒init等待方
     });
     return true;
 }
@@ -3451,9 +3504,10 @@ bool VideoPlayer::initFinish() {
         // render context), 首帧自然延后至rc就绪(display-gate hold语义正确)。
         // (#2665) wid嵌入模式无rc概念 — 不置位lazy-rc(渲染线程直接wid事件泵,
         // 置位会在rc-null分支先入rcCreate路径且vo=gpu下rc_create必失败白等)。
-        if (!m_widEmbed)
+        if (!m_widEmbed) {
             m_rcCreateInRenderThread.store(true, std::memory_order_release);
-        else {
+            signalRtWake();   // 序14: rc创建请求沿唤醒渲染线程
+        } else {
             // (#2665) wid模式无rc不走finishRcCommon — 属性观察与播放槽IMM
             // 在此补齐(清单与finishRcCommon逐项一致): 帧尺寸/时长/进度全靠
             // PROPERTY_CHANGE驱动, 不注册则宿主视频矩形与进度显示全失效
@@ -3642,7 +3696,7 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     // 帧间轮询+主循环泵消息, 不卡窗口)。
     if (!initBegin(useDx11, standby)) return false;
     while (m_coreState.load(std::memory_order_acquire) == 1)
-        Sleep(2);
+        wake::waitMs(2);   // 序14: 等 core 完成/失败沿（notify即时醒）
     return initFinish();
 }
 
@@ -4229,9 +4283,11 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         // (渲染线程消费重建 → flush 再补发的多一轮往返), 先行装载直发。
         // 真正的 GL 升级留给设备就绪后的下次非补发 loadFile。
         if (!hotReload && m_mpvGl && want == 2 &&
-            !m_rcIsGl.load(std::memory_order_acquire))
+            !m_rcIsGl.load(std::memory_order_acquire)) {
             m_rcCreateInRenderThread.store(true, std::memory_order_release);
+        }
         m_rcModeReq.store(want, std::memory_order_release);
+        signalRtWake();   // 序14: loadFile请求沿唤醒渲染线程(裁定/重建已置位)
     }
     std::lock_guard<std::mutex> gate(m_mpvGate);
     // #9640: lazy rc创建进行中 — 渲染线程在 createRenderContextInThread
@@ -4789,6 +4845,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     // Set desired render dimensions for the async thread
     m_asyncRenderW.store(w);
     m_asyncRenderH.store(h);
+    signalRtWake();   // 序14: 尺寸提供沿唤醒渲染线程(两维均已置位)
 
     // NOTE: processMpvEvents is called by the render thread, NOT here.
     // Calling mpv_wait_event() on the main thread while the render thread
@@ -4827,6 +4884,7 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     memcpy(outPixels, fb.pixels.data(), (size_t)w * h * 4);
     m_mainReading.store(-1, std::memory_order_release);
     m_consumedVersion.store(curVer, std::memory_order_release);
+    signalRtWake();   // 序14: 读槽释放沿唤醒渲染线程等待(簿记已更新)
 
     return true;
 }
@@ -4844,6 +4902,7 @@ bool VideoPlayer::acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* o
             *outH * 10 < curH * 9 || *outH * 10 > curH * 11) {
             m_asyncRenderW.store(*outW);
             m_asyncRenderH.store(*outH);
+            signalRtWake();   // 序14: 尺寸提供沿唤醒渲染线程(两维均已置位)
         }
     }
 
@@ -4871,6 +4930,7 @@ void VideoPlayer::releaseSWFrame() {
     m_mainReading.store(-1, std::memory_order_release);
     m_consumedVersion.store(m_frameVersion.load(std::memory_order_acquire),
                             std::memory_order_release);
+    signalRtWake();   // 序14: 读槽释放沿唤醒渲染线程等待(簿记已更新)
 }
 
 int VideoPlayer::frameW() const {
@@ -4928,6 +4988,7 @@ bool VideoPlayer::acquireGpuFrame(void** outD3dTex, int* outW, int* outH) {
             *outH * 10 < curH * 9 || *outH * 10 > curH * 11) {
             m_asyncRenderW.store(*outW, std::memory_order_relaxed);
             m_asyncRenderH.store(*outH, std::memory_order_relaxed);
+            signalRtWake();   // 序14: 尺寸提供沿唤醒渲染线程(两维均已置位)
         }
     }
     if (!m_gpuInterop || !m_gpu || !m_gpu->ready()) return false;
@@ -5002,6 +5063,7 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
     m_mainReading.store(readyIdx, std::memory_order_relaxed);
     memcpy(outPixels, fb.pixels.data(), (size_t)fb.w * fb.h * 4);
     m_mainReading.store(-1, std::memory_order_release);
+    signalRtWake();   // 序14: 读槽释放沿唤醒渲染线程等待
     return true;
 }
 
@@ -5044,12 +5106,13 @@ void VideoPlayer::tryGpuSwLatch(bool glBound) {
         m_latchPath.clear();
     }
     m_swLatchSeq.fetch_add(1, std::memory_order_release);
+    wake::notify();   // 序14: 锁存完成沿唤醒消费者(requestGpuSwLatch)
 #endif
 }
 
-// 消费者侧（主线程/插件渲染线程）— 置请求并自旋等待渲染线程完成。
-// 渲染线程循环 ~1ms 一轮（Sleep(1) 节流），正常 60fps 播放与暂停状态都能
-// 在几毫秒内响应；100ms 上限兜底（升级/降级瞬态、无已发布帧等）。
+// 消费者侧（主线程/插件渲染线程）— 置请求并等待渲染线程完成。
+// 序14: 唤醒事件等待（锁存完成沿即时返回），1ms 兜底保持原节奏；
+// 100ms 上限兜底（升级/降级瞬态、无已发布帧等）。
 bool VideoPlayer::requestGpuSwLatch() {
 #ifdef _WIN32
     if (!m_gpuInterop || !m_gpu || m_gpu->lite() || !m_gpu->ready())
@@ -5059,10 +5122,11 @@ bool VideoPlayer::requestGpuSwLatch() {
         return false;
     const uint64_t before = m_swLatchSeq.load(std::memory_order_acquire);
     m_swLatchReq.store(true, std::memory_order_release);
+    signalRtWake();   // 序14: 锁存请求沿唤醒渲染线程
     for (int waited = 0; waited < 100; ++waited) {
         if (m_swLatchSeq.load(std::memory_order_acquire) != before)
             return true;
-        Sleep(1);
+        wake::waitMs(1);   // 序14: 等完成沿（notify即时醒）
     }
     return false;
 #else
@@ -6282,7 +6346,7 @@ void vp_forceCloseGlobalMidi() {
     gk.unlock();
     // 等待播放线程停止
     for (int i = 0; i < 50 && !old->m_midiStopped.load(); i++)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        wake::waitMs(10);   // 序14: 等播放线程停止沿（notify即时醒）
     // 关闭设备
     for (int ch = 0; ch < 16; ch++)
         midiOutShortMsg(oldHandle, (0xB0 | ch) | (120 << 8));
@@ -6291,7 +6355,7 @@ void vp_forceCloseGlobalMidi() {
     old->m_midiOutHandle = nullptr;
     old->m_midiPlayEvents.clear();
     old->m_midiPlaying.store(false);
-    old->m_midiStopped.store(true);
+    old->m_midiStopped.store(true); wake::notify();   // 序14: 停止沿唤醒等待方
     old->m_isMidi = false;
     g_activeMidiOut = nullptr;
     g_activeMidiPlayer = nullptr;
@@ -6338,7 +6402,7 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
         gk.unlock();
         // 等待旧播放线程确认停止（最多500ms）
         for (int i = 0; i < 50 && !old->m_midiStopped.load(); i++)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            wake::waitMs(10);   // 序14: 等播放线程停止沿（notify即时醒）
         gk.lock();
         // 此时旧播放线程已停止发送消息，安全关闭设备
         // All Sound Off
@@ -6349,7 +6413,7 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
         old->m_midiOutHandle = nullptr;
         old->m_midiPlayEvents.clear();
         old->m_midiPlaying.store(false);
-        old->m_midiStopped.store(true);
+        old->m_midiStopped.store(true); wake::notify();   // 序14: 停止沿唤醒等待方
         g_activeMidiOut = nullptr;
         g_activeMidiPlayer = nullptr;
     }
@@ -6448,7 +6512,7 @@ void VideoPlayer::midiCloseDevice() {
     gk.unlock();
     // 等待播放线程确认停止（最多500ms）
     for (int i = 0; i < 50 && !m_midiStopped.load(); i++)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        wake::waitMs(10);   // 序14: 等播放线程停止沿（notify即时醒）
     gk.lock();
 
     // 此时播放线程已停止发送消息，安全关闭设备
@@ -6535,7 +6599,7 @@ void VideoPlayer::midiThreadFunc() {
 
         if (!hMidi) {
             m_midiPlaying.store(false);
-            m_midiStopped.store(true);
+            m_midiStopped.store(true); wake::notify();   // 序14: 停止沿唤醒等待方
             continue;
         }
 
@@ -6647,7 +6711,7 @@ void VideoPlayer::midiThreadFunc() {
         }
 
         m_midiPlaying.store(false);
-        m_midiStopped.store(true);
+        m_midiStopped.store(true); wake::notify();   // 序14: 停止沿唤醒等待方
         m_midiCv.notify_all();
 
         // 检测EOF

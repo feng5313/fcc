@@ -14,6 +14,7 @@ extern "C" void selfInstOverlayHook();
 extern "C" void selfInstWizardHook();  // 安装向导窗口(独立顶层, 可交互)
 #include "curve.h"
 #include "log.h"
+#include "wake_registry.h"   // 序14: 首帧沿唤醒让路等待方
 #include "texture_cache.h"  // destroyAnimOwnedTexture (动画纹理所有权)
 
 #include "plugins/plugin_host.h"
@@ -4755,6 +4756,7 @@ void renderVideoFrame() {
             if (s_loggedSource != v.currentSource) {
                 s_loggedSource = v.currentSource;
                 g_videoFirstFrameShown.store(true, std::memory_order_release);
+                wake::notify();   // 序14: 首帧沿唤醒让路等待方(粒子init让路)
                 dbgPrint("[视频] 首帧已上传: %dx%d gpu=%d zeroCopy=%d tex=%u src=%s\n",
                          renderW, renderH, (int)gpuPresented, (int)(slotPixels != nullptr),
                          (unsigned)s_videoTex, v.currentSource.c_str());

@@ -13,6 +13,7 @@
 #include "gl_gpu_route.h"    // GL/GPU 同卡判定与显示器路由(公共 header-only)
 #include "gpu_profiler.h"    // GPU timestamp query pass级剖析
 #include "scene_snapshot.h"  // (#2563) 共享场景快照 — 帧边界失效标记
+#include "wake_registry.h"   // 序16: 唤醒源注册表(呈现域欠屏条件注册)
 #include "warp_boot.h"       // (#2345) WARP首图先行呈现接管/拆卸
 #include "photo_editor/editor.h" // (#2678) 编辑器模式判定(flipH渲染豁免)
 #include <cstdio>
@@ -2121,7 +2122,11 @@ void dx11WaitDevice() {
         // (#2345) 图片列表增量扫描即刻应用(扫描线程逐文件推送): WARP期
         // 换图键立刻有真实邻居, 不等主循环起来。主线程执行与主循环poll同线程串行。
         g_viewer.images.pollAsyncSort();
-        Sleep(8);
+        // 序14: 设备创建结束事件(s_d3dCreateDone)或新消息即刻醒 — 替代固定 Sleep(8)；
+        // 8ms 兜底维持 WARP 泵帧/列表扫描节奏（等待必须有界，绝不 INFINITE）。
+        ensureD3dDoneEvent();
+        DWORD wr = MsgWaitForMultipleObjects(1, &s_d3dCreateDone, FALSE, 8, QS_ALLINPUT);
+        if (wr == WAIT_OBJECT_0) break;   // 设备创建结束(成败均置位)
     }
 }
 
@@ -4092,6 +4097,12 @@ void dx11LoopIterationTick() {
 // 当前内容==已上屏内容(memcmp未变)。主循环休眠判定读它(禁止欠屏休眠)。
 static std::atomic<bool> s_uplwOwed{false};
 bool dx11FastPresentOwed() { return s_uplwOwed.load(std::memory_order_relaxed); }
+
+// 序16: 呈现域唤醒源注册（欠屏禁止休眠）— 状态归本模块，条件也在本模块声明。
+void dx11RegisterWakeSources() {
+    wake::add("present.debt(#2220)", wake::kCatPresentDebt, wake::kSleepGate,
+              [](const wake::FrameCtx&) { return s_uplwOwed.load(std::memory_order_relaxed); });
+}
 
 // (#2560) UPLW 冻结源/含图上屏状态 — dx11Present 内部写, 导出供主循环
 // 渲染门控(uplwDragFreeze)与 warpboot 拆卸安全网(main_dx11 视觉出图打点)

@@ -14,6 +14,7 @@
 #include "softbody.h"
 #include "viewer.h"
 #include "log.h"
+#include "wake_registry.h"   // 序14: mask就绪沿唤醒等待线程
 #include "platform_time.h"
 #include "image_save.h"      // cliPrint (自测输出)
 
@@ -499,6 +500,7 @@ void kickBgBake(Slot slot, const std::vector<BezierCurve>& curves,
                     s.lastCurveSig = r.sig;
                     s.lastImage = r.img;
                     s.active = true;
+                    wake::notify();   // 序14: mask就绪沿唤醒等待其激活的线程
                     dbgPrint("[mask] bg sync slot=%d res=%d: 栅格化%.1fms(后台) 上传%.1fms(主线程)\n",
                              (int)slot, r.res, r.rasterMs,
                              (platformGetTime() - t1) * 1000.0);
@@ -593,6 +595,7 @@ bool sync(Slot slot, bool enabled, int resolution) {
     s.lastCurveSig = sig;
     s.lastImage = img;
     s.active = true;
+    wake::notify();   // 序14: mask激活沿唤醒等待方（粒子init等）
     return true;
 }
 

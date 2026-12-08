@@ -22,6 +22,7 @@
 #include "scene_snapshot.h"  // scenesnap::dirty (#2795 前缀缓存回放标脏)
 #include "viewer.h"
 #include "worker_pool.h"  // #3115: 命名线程注册表（boot-warmup spawn）
+#include "wake_registry.h"  // #3116: 唤醒事件（pending须醒着消费）
 
 #include "file_association.h"
 #include "avif_codec.h"
@@ -2224,8 +2225,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         if (!plugins().isScanning())
             return;
         const double tSync = platformGetTime();
-        while (plugins().isScanning() && platformGetTime() - tSync < 10.0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        plugins().waitForScanDone(10000);   // 序14(#3116): 条件变量等扫描完成（即时醒），超时兜底不变
         if (plugins().pluginsScanned() && plugins().hasCustomFormats() &&
             g_viewer.images.empty()) {
             dbgPrint("[Startup] plugin formats registered (+%.0fms), rebuild image list\n",
@@ -2302,6 +2302,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             !ImageList::isMusicFile(utf8ToPath(src0))) {
             g_pendingEnterEditor = true;
             g_pendingEditorPath = src0;
+            wake::notify();   // 序14/16(#3116): pending须醒着消费(#2678)
             dbgPrint("[fcc] 0字节图片文件, 进入编辑模式: %s\n", src0.c_str());
         }
     }
