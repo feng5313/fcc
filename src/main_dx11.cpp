@@ -6071,22 +6071,18 @@ static int mainImpl(int argc, char** argv) {
                     float ab = particles::g_particleSystem->envAmbientB();
                     rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
                 }
-                // 风生微波 (#2518R3): 全水面涟漪层 = 全局微风链的**恒定风**驱动
-                //   (恒定风 + 风向 + 湍流); 间歇风/声浪一律不进涟漪 —
-                //   风主令: 间歇风脉动=涟漪抖动, 声浪不影响涟漪。
+                // 风生微波 (#2518R3/#15876): 涟漪波幅(扭曲程度) = 全局微风链的
+                //   **恒定风**线性驱动 (风主令 #15876: 波幅与恒定风线性正相关);
+                //   间歇风只决定随机扰动比例(线性), 不增加幅度; 声浪保留涌动。
                 //   量纲链 (生产者 softbody_render): 导出力 = 面板力(N) × forceFactor,
                 //   面板力(N) = 风速(米/秒) × kWindForcePerMps(0.1) ⇒
                 //   v = bMag/(kWindForcePerMps×forceFactor) = 真实恒定风速(米/秒)。
-                //   响应曲线 (风主令: 恒定风调节全程可感):
-                //     ampN = (v/36)^0.30 × 系数增益, windAmp = 0.9·ampN
-                //   感知幂曲线替代 tanh — 双 tanh(R1)/单 tanh(R2) 在 v≥3米/秒 饱和,
-                //   滑条大半行程无感; 幂曲线每档翻倍风都有一致可见增量:
-                //   v=0.6→0.26, 2→0.38, 5→0.50, 10→0.61, 20→0.75, 36→0.90
-                //   (shader 内波长随 ampN 110→28 周期同步拉长, 微波→涌浪)
+                //   响应: windAmp = 0.9·(v/36)·系数增益 (线性; 旧pow0.30感知曲线废除)
+                //   (shader 内波长随 ampN 52→20 周期同步拉长, 微波→涌浪)
                 //   微风系数: 20000=标准响应(gain 1), 80000=×4 带内增强, 0=不受影响
                 {
                     float effTurb = g_config.windEnabled ? g_config.windTurbulence
-                                                         : 0.0f;  // 全局湍流 + 微波脉动贡献
+                                                         : 0.0f;  // 全局湍流滑条基底
                     bool hasSteadyDir = false;  // 恒定风已设风向 (声浪块判定)
                     // 微风系数 (0=不受影响): rippleWindScale 已取水波 slot 值, /80000 → 档位
                     float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
@@ -6100,18 +6096,22 @@ static int mainImpl(int argc, char** argv) {
                             float v = bMag / kNps;         // 真实恒定风速 (米/秒, 面板0~36)
                             float t = v / 36.0f;           // 满量程=36米/秒 (12级飓风)
                             if (t > 1.0f) t = 1.0f;
-                            float lvl = powf(t, 0.30f);    // 感知幂曲线 (全区间可感)
                             float gain = brScale / 0.25f;  // 系数增益 (20000=标准)
-                            float ampN = lvl * gain;
+                            float ampN = t * gain;         // #15876: 波幅∝恒定风线性正相关
                             if (ampN > 1.0f) ampN = 1.0f;
                             // 顺风分量 (Z=北 → UV v=-Z; 与旧2D语义全角度数值恒等)
                             rp.windDirX = bx / bMag;
                             rp.windDirY = -bz / bMag;
                             hasSteadyDir = true;
                             rp.windAmp = 0.9f * ampN;
-                            // 微波区域不均匀度随幅值 (湍流空间调幅, shader fbm)
-                            effTurb = (std::max)(effTurb, 0.35f * ampN);
                         }
+                    }
+                    // #15876风主令: 间歇风(阵风档位 windStrength)线性决定随机扰动
+                    //   比例 (波峰线偏转/弯曲/相位抖动随其增强), 不参与波幅。
+                    if (g_config.windEnabled) {
+                        float gustT = g_config.windStrength / 36.0f;
+                        if (gustT > 1.0f) gustT = 1.0f;
+                        effTurb += 2.0f * gustT;
                     }
                     // 声浪→微波涌动 (#2518R4 恢复, 修中高档单调): 音乐声浪包络
                     // 调制全水面微波幅度+波浪推进加速(gustAmp) — 中高档水面
@@ -6119,8 +6119,8 @@ static int mainImpl(int argc, char** argv) {
                     // (风主 2026-10-30 报告"和低特效一样单调")。防抖三原则:
                     // ①包络低通 τ=0.8s (节拍级 0.5~2Hz 波动→秒级缓涌)
                     // ②只用幅度调制, 风向不受声浪跳变 (无恒定风时风向低通
-                    // τ=2s 缓随声浪合力向) ③间歇风脉动保持剔除 (风主令:
-                    // 脉动=抖动)。归一同旧版: tanh(力×2.5)×声浪系数档位。
+                    // τ=2s 缓随声浪合力向) ③间歇风脉动不进波幅 (#15876:
+                    // 间歇风只决定随机扰动比例)。归一同旧版: tanh(力×2.5)×声浪系数档位。
                     float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
                     if (awScale > 1.0f) awScale = 1.0f;
                     rp.gustAmp = 0.0f;
