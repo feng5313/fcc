@@ -554,8 +554,27 @@ struct DomeRT {
     ID3D11Texture2D* tex;
     ID3D11RenderTargetView* rtv;
     ID3D11ShaderResourceView* srv;
+    // (#3139十轮) 全 mip 链视图: 仅 GenerateMips 用。合成端 .srv 限 mip0 —
+    // 8 mip 后 MIN_MAG_MIP_LINEAR 在 LOD>0 处会采到轮换间 stale 的 mip1+
+    // 且 GenerateMips 时刻内容阶跃 = 新引入 4Hz 跳变源 (本 bug 同族)。
+    ID3D11ShaderResourceView* srvMip;
 };
-static DomeRT s_dome[3] = {{nullptr, nullptr, nullptr}};
+static DomeRT s_dome[3] = {{nullptr, nullptr, nullptr, nullptr}};
+// (#3139十轮) 低频 hEff 场: dome show 的 mip 降采样 (96×96) hf=b/(g+b)
+// → hEff 下传 t20。跨域稳定 (域平移 43m ≪ texel 360m) = 轮换跳变 <10m,
+// 修正体积误差云团级主成分 (per-pixel c0 跳 400m = 光影层抖动根因)。
+static constexpr int kHEffN = 96;
+static ID3D11Texture2D* s_hEffTex = nullptr;
+static ID3D11ShaderResourceView* s_hEffSrv = nullptr;
+static ID3D11Texture2D* s_hStage = nullptr;     // mip 读回 staging (RGBA16F)
+static float s_hEffData[kHEffN * kHEffN] = { 0.0f };      // t20 下传内容(prev→show ramp)
+static float s_hEffPrevF[kHEffN * kHEffN] = { 0.0f };    // 上周期场 (ramp 起点)
+static float s_hEffShowF[kHEffN * kHEffN] = { 0.0f };    // 本周期场 (ramp 终点)
+static double s_hEffBlendT0 = 0.0;                       // ramp 起点 (pump 时刻)
+static float s_hEffBlendDur = 0.25f;                     // ramp 分母 = 本周期 crossfade
+static float s_hEffLastA = -1.0f;                        // 上帧 ramp α (饱和后免重传)
+static bool s_hEffValid = false;
+static int s_hEffPend = 0;       // (#3139十轮) 轮换入队的 mip 读回剩余帧数
 static int s_domeWrite = 0, s_domeShow = -1, s_domePrev = -1;
 static bool s_domeReady = false;      // 首个完整快照完成前不合成
 static int s_cloudW = 0, s_cloudH = 0;
@@ -1282,10 +1301,17 @@ static bool s_weatherValid = false;
 
 void destroyCloudRT() {
     for (int i = 0; i < 3; i++) {
+        SAFE_RELEASE(s_dome[i].srvMip);
         SAFE_RELEASE(s_dome[i].srv);
         SAFE_RELEASE(s_dome[i].rtv);
         SAFE_RELEASE(s_dome[i].tex);
     }
+    // (#3139十轮) 低频 hEff 场资源 (入队中的读回随 staging 一并作废)
+    SAFE_RELEASE(s_hEffSrv);
+    SAFE_RELEASE(s_hEffTex);
+    SAFE_RELEASE(s_hStage);
+    s_hEffPend = 0;
+    s_hEffValid = false;
     // (#3082 W) dome 重建/画质换档 → 天气场签名作废 (下次 march 按新 CB 重烘)
     SAFE_RELEASE(s_weatherSrv);
     SAFE_RELEASE(s_weatherRtv);
@@ -1387,18 +1413,31 @@ bool ensureCloudRT(int w, int h, int scalePct) {
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)s_cloudW;
     td.Height = (UINT)s_cloudH;
-    td.MipLevels = 1;
+    td.MipLevels = 8;   // (#3139十轮) 低频 hEff 场数据源: 轮换后 GenerateMips
+                        // 全链重生成 (march 块只写 mip0; 写入后链内 mip 即时
+                        // 失效 — 读回点固定在轮换帧=64 块全部完成的瞬间)
     td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;   // (#3139十轮) GenerateMips 必需
     for (int i = 0; i < 3; i++) {
         if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_dome[i].tex)))
             return false;
         g_dx11.device->CreateRenderTargetView(s_dome[i].tex, nullptr, &s_dome[i].rtv);
-        g_dx11.device->CreateShaderResourceView(s_dome[i].tex, nullptr, &s_dome[i].srv);
-        if (!s_dome[i].rtv || !s_dome[i].srv) return false;
+        // RTV 只绑 mip0 (march 块写; 轮换后 GenerateMips 从 mip0 重生成全链)
+        // (#3139十轮) .srv 限 mip0: 合成端 .Sample LOD>0 也只读 mip0 (与
+        // 旧 MipLevels=1 行为逐位一致); srvMip 全链视图仅供 GenerateMips。
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+        sv.Format = td.Format;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MostDetailedMip = 0;
+        sv.Texture2D.MipLevels = 1;
+        g_dx11.device->CreateShaderResourceView(s_dome[i].tex, &sv, &s_dome[i].srv);
+        g_dx11.device->CreateShaderResourceView(s_dome[i].tex, nullptr,
+                                                &s_dome[i].srvMip);
+        if (!s_dome[i].rtv || !s_dome[i].srv || !s_dome[i].srvMip) return false;
         // 创建即清零 — 默认池纹理=显存垃圾, 快照未完成期合成采样会读到
         if (s_dome[i].rtv) {
             g_dx11.context->OMSetRenderTargets(1, &s_dome[i].rtv, nullptr);
@@ -1406,9 +1445,149 @@ bool ensureCloudRT(int w, int h, int scalePct) {
             g_dx11.context->ClearRenderTargetView(s_dome[i].rtv, zero);
         }
     }
+    // (#3139十轮) 低频 hEff 场纹理 (96×96 R32F, t20) + staging 读回:
+    // 每周期轮换帧从 dome show mip 降采样读回 g/b → hf=b/(g+b) 低频化 →
+    // hEff 下传。texel≈360m ≫ 43m 域平移 → 跨域稳定(轮换跳变<10m 不可辨),
+    // 修正保留体积误差的云团级主成分 (per-pixel c0 查询跳 400m=光影层
+    // 抖动根因, 探针 cloud_probe 实测)。初始填 0 → shader 回退中面锚。
+    {
+        SAFE_RELEASE(s_hEffSrv);
+        SAFE_RELEASE(s_hEffTex);
+        D3D11_TEXTURE2D_DESC th = {};
+        th.Width = kHEffN; th.Height = kHEffN;
+        th.MipLevels = 1; th.ArraySize = 1;
+        th.Format = DXGI_FORMAT_R32_FLOAT;
+        th.SampleDesc.Count = 1; th.Usage = D3D11_USAGE_DEFAULT;
+        th.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&th, nullptr, &s_hEffTex)))
+            return false;
+        g_dx11.device->CreateShaderResourceView(s_hEffTex, nullptr, &s_hEffSrv);
+        if (!s_hEffSrv) return false;
+        static float zeroInit[kHEffN * kHEffN] = { 0.0f };
+        g_dx11.context->UpdateSubresource(s_hEffTex, 0, nullptr, zeroInit,
+                                          kHEffN * sizeof(float), 0);
+        // staging: 读回 dome mip 级 (尺寸 = s_cloudW>>mipIdx, RGBA16F)
+        SAFE_RELEASE(s_hStage);
+        D3D11_TEXTURE2D_DESC ts = {};
+        ts.Width = s_cloudW; ts.Height = s_cloudH;
+        ts.MipLevels = 1; ts.ArraySize = 1;
+        ts.Format = td.Format;
+        ts.SampleDesc.Count = 1; ts.Usage = D3D11_USAGE_STAGING;
+        ts.BindFlags = 0; ts.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(g_dx11.device->CreateTexture2D(&ts, nullptr, &s_hStage)))
+            return false;
+        s_hEffValid = false;
+    }
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
     return true;
+}
+
+// (#3139十轮) 轮换帧入队低频 hEff 场读回: dome show GenerateMips 全链 →
+// mip 级拷 staging (纯 GPU 排队)。读回/下传延迟 3 帧 (pumpHEffField):
+// Map(READ) 若在轮换帧同步执行 = CPU 等 GPU 队列排空 (本轮 8 march 块
+// 10-30ms) = 4Hz 帧 hitch (与所修抖动同频, 必避); 3 帧后队列早已越过拷贝
+// 点, Map 即时返回。GenerateMips 前解绑 RT: 上一 march 块写后仍绑本纹理
+// mip0 RTV, 绑定中读写同资源 = D3D11 危害。调用时机 = 轮换瞬间 (64 块
+// 全部完成, mip0 完整); GenerateMips 1536²RGBA16F ≈0.3ms。texel≈360m ≫
+// 43m 域平移 → 跨域稳定 = 轮换跳变 <10m, 修正体积误差的云团级主成分。
+static void updateHEffField() {
+    s_hEffPend = 0;
+    if (!s_hStage || !s_hEffTex || s_domeShow < 0 || !s_dome[s_domeShow].srvMip)
+        return;
+    int mipIdx = 0;
+    while ((s_cloudW >> (mipIdx + 1)) >= kHEffN) mipIdx++;
+    const int mw = (std::max)(1, s_cloudW >> mipIdx);
+    const int mh = (std::max)(1, s_cloudH >> mipIdx);
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    g_dx11.context->GenerateMips(s_dome[s_domeShow].srvMip);
+    D3D11_BOX box = { 0, 0, 0, (UINT)mw, (UINT)mh, 1 };
+    g_dx11.context->CopySubresourceRegion(s_hStage, 0, 0, 0, 0,
+                                          s_dome[s_domeShow].tex, mipIdx, &box);
+    s_hEffPend = 3;
+    // 后续 march 块 drawQuadSub 自行重绑 RT, 无需恢复
+}
+
+// (#3139十轮) 每帧泵, 两件事:
+// ① 读回到期 (轮换入队 pend 帧后, GPU 队列已越过拷贝点 Map 即时返回):
+//    新 show 场读回 → 场对切换 (prev←旧 show) → ramp 相位归零。
+// ② 场内容 prev→show 线性 ramp (分母=本周期 dome crossfade 时长)。连续性:
+//    pump 切换对时值=prev=旧 show = 上对 ramp 终点; 周期末 ramp 到 show =
+//    下对起点 = 全程零跳变 — 场每周期离散更新 50-100m (云缘方向实际演化)
+//    直接下传会在更新帧 cduv 跳 → 显示内容跳 = 光影层 4Hz 抖动残余
+//    (probe3 实测 aD 跳变帧 100% 对应场更新帧), ramp 化后场演化与 dome
+//    crossfade 同节奏连续。ramp 相位滞后 3 帧 (pump 延迟) = 恒定平滑偏移,
+//    对 ~100m 级几何修正不可辨。GPU/探针采样 = s_hEffData, 严格同口径。
+static void pumpHEffField() {
+    if (!s_hEffTex || !g_dx11.context) return;
+    // ① 读回到期
+    if (s_hEffPend > 0 && s_hStage && --s_hEffPend == 0) {
+        // 读回的 mip 级与入队时同一确定性推导 (s_cloudW 周期内不变)
+        int mipIdx = 0;
+        while ((s_cloudW >> (mipIdx + 1)) >= kHEffN) mipIdx++;
+        const int mw = (std::max)(1, s_cloudW >> mipIdx);
+        const int mh = (std::max)(1, s_cloudH >> mipIdx);
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(g_dx11.context->Map(s_hStage, 0, D3D11_MAP_READ, 0, &mp))) {
+            const unsigned short* px = (const unsigned short*)mp.pData;
+            const int pitch = (int)(mp.RowPitch / 2);
+            const float baseF = s_showSnap.altitude;
+            const float thk = (std::max)(1.0f, s_showSnap.thickness);
+            auto gAt = [&](int ix, int iy) {
+                return bakeHToF(px[(size_t)iy * pitch + ix * 4 + 1]);
+            };
+            auto bAt = [&](int ix, int iy) {
+                return bakeHToF(px[(size_t)iy * pitch + ix * 4 + 2]);
+            };
+            // 场对切换: prev←旧 show (首次 prev=show)
+            if (s_hEffValid) {
+                memcpy(s_hEffPrevF, s_hEffShowF, sizeof(s_hEffPrevF));
+            }
+            for (int y = 0; y < kHEffN; y++) {
+                for (int x = 0; x < kHEffN; x++) {
+                    // 96×96 → mip 域 (mw×mh) 双线性
+                    float fx = (x + 0.5f) * mw / (float)kHEffN - 0.5f;
+                    float fy = (y + 0.5f) * mh / (float)kHEffN - 0.5f;
+                    int x0 = (std::max)(0, (std::min)((int)floorf(fx), mw - 1));
+                    int y0 = (std::max)(0, (std::min)((int)floorf(fy), mh - 1));
+                    int x1 = (std::min)(x0 + 1, mw - 1), y1 = (std::min)(y0 + 1, mh - 1);
+                    float gx = (std::max)(0.0f, (std::min)(fx - x0, 1.0f));
+                    float gy = (std::max)(0.0f, (std::min)(fy - y0, 1.0f));
+                    float g = (gAt(x0, y0) * (1 - gx) + gAt(x1, y0) * gx) * (1 - gy)
+                            + (gAt(x0, y1) * (1 - gx) + gAt(x1, y1) * gx) * gy;
+                    float b = (bAt(x0, y0) * (1 - gx) + bAt(x1, y0) * gx) * (1 - gy)
+                            + (bAt(x0, y1) * (1 - gx) + bAt(x1, y1) * gx) * gy;
+                    float sSum = g + b;
+                    float hf = (sSum > 1e-4f) ? b / sSum : 0.5f;
+                    if (hf < 0.0f) hf = 0.0f; if (hf > 1.0f) hf = 1.0f;
+                    s_hEffShowF[y * kHEffN + x] = baseF + hf * thk;
+                }
+            }
+            g_dx11.context->Unmap(s_hStage, 0);
+            if (!s_hEffValid) {
+                memcpy(s_hEffPrevF, s_hEffShowF, sizeof(s_hEffPrevF));
+                s_hEffValid = true;
+            }
+            // ramp 相位归零: 终点=本周期 crossfade 末 (≈下一 pump), 对切换自洽
+            s_hEffBlendT0 = platformGetTime();
+            s_hEffBlendDur = (std::max)(0.05f, (float)s_blendDur);
+            s_hEffLastA = -1.0f;
+        }
+    }
+    // ② 每帧 ramp 混合 + 下传 (α 饱和后免重传)
+    if (s_hEffValid) {
+        float a = (float)((platformGetTime() - s_hEffBlendT0) / s_hEffBlendDur);
+        if (a < 0.0f) a = 0.0f; if (a > 1.0f) a = 1.0f;
+        if (a != s_hEffLastA) {
+            s_hEffLastA = a;
+            for (int i = 0; i < kHEffN * kHEffN; i++)
+                s_hEffData[i] = s_hEffPrevF[i]
+                              + (s_hEffShowF[i] - s_hEffPrevF[i]) * a;
+            g_dx11.context->UpdateSubresource(s_hEffTex, 0, nullptr, s_hEffData,
+                                              kHEffN * sizeof(float), 0);
+        }
+    }
 }
 
 // ── (#2873) 云重光照常量小图 (2×2 RGBA32F) ──
@@ -1417,7 +1596,7 @@ bool ensureCloudRT(int w, int h, int scalePct) {
 // (旧: 光照烘进 dome 分块快照, 要等整周期 march + crossfade ≈0.6s)。
 // 光照输入 (sunDir/sunColor/moonI/moonColor/turbidity) + 层几何/密度 (cloudBase/
 // cloudThick/coverage/density — cloudGloom/duskGnd 消费) 变更时重绘。
-static DomeRT s_cloudLight = { nullptr, nullptr, nullptr };
+static DomeRT s_cloudLight = { nullptr, nullptr, nullptr, nullptr };
 static bool s_lightPackValid = false;    // 已写过至少一次 (SRV 可安全绑定)
 static float s_lightPackSig[15] = { 0 }; // 上次打包的输入签名 (光照 + 层几何/密度 —
                                          // #2873①a cloudGloom/duskGnd 依赖 cloudBase/
@@ -1802,12 +1981,13 @@ void drawQuadSub(ID3D11RenderTargetView* rtv, int vpX, int vpY, int vpW, int vpH
     // 起从未扩槽 → ps_sky 传 19 个但只绑到 t16, t17/t18 实为未绑定 (LUT 恒
     // A=0 回退解析链 ≈300 ALU/px, trailLive override 失效)。扩到 t19
     // (#2873 云重光照常量小图) 时一并根修。
-    ID3D11ShaderResourceView* srv[20] = {};
-    for (int i = 0; i < nSrv && i < 20; i++) srv[i] = srvs[i];
-    g_dx11.context->PSSetShaderResources(0, 20, srv);
+    // (#3139十轮) 20→21 槽: t20 = 低频 hEff 场。
+    ID3D11ShaderResourceView* srv[21] = {};
+    for (int i = 0; i < nSrv && i < 21; i++) srv[i] = srvs[i];
+    g_dx11.context->PSSetShaderResources(0, 21, srv);
     g_dx11.context->Draw(4, 0);
-    ID3D11ShaderResourceView* nullSrv[20] = {};
-    g_dx11.context->PSSetShaderResources(0, 20, nullSrv);
+    ID3D11ShaderResourceView* nullSrv[21] = {};
+    g_dx11.context->PSSetShaderResources(0, 21, nullSrv);
     g_dx11.context->PSSetShaderResources(6, 5, sv6_10);   // 恢复主管线绑定
     for (int i = 0; i < 5; i++) if (sv6_10[i]) sv6_10[i]->Release();
 }
@@ -1866,14 +2046,9 @@ double s_lastCloudT = -1.0;
 // march 侧调制在 ps_clouds cloudShape (wc 覆盖率) — 视/光 march 同一函数
 // → 孔洞光照穿透一致; 海洋云影同步 (dx11_ocean t13 + r21.z)。
 // 滑条归零后排空窗 (~3τ) 内继续衰减更新 = 云渐回原状而非跳变。
-static DomeRT s_trail[2] = {{nullptr, nullptr, nullptr}};
-// (#2870 风主令#14435/#14436: 生成云恢复 78aed96 完整链, 驱散链保持 9dc0) —
-// 双链分离: s_trail=驱散场(9dc0 方向域语义不变) / s_trailGen=生成场(78aed96
-// 平面交点世界XZ 域, R=生成幅 B=生成年龄) / s_trailRad=半径记录场(78aed96,
-// R=沉积时半径 — 生成管剖面消费)。两链各自 stamp/pass/平流/AABB, march 端
-// 生成段采 t8/t9 (78aed96 原式管剖面), 驱散段采 t10 (9dc0 原式视线域)。
-static DomeRT s_trailGen[2] = {{nullptr, nullptr, nullptr}};
-static DomeRT s_trailRad[2] = {{nullptr, nullptr, nullptr}};
+static DomeRT s_trail[2] = {{nullptr, nullptr, nullptr, nullptr}};
+static DomeRT s_trailGen[2] = {{nullptr, nullptr, nullptr, nullptr}};
+static DomeRT s_trailRad[2] = {{nullptr, nullptr, nullptr, nullptr}};
 static int s_trailGenCur = 0;
 static ID3D11PixelShader* s_psTrailGen = nullptr;  // 生成场 pass (78aed96 式)
 static ID3D11PixelShader* s_psTrailRad = nullptr;  // 半径记录场 pass (78aed96 式)
@@ -3620,6 +3795,248 @@ CloudShowParams cloudShowParams() {
 // (#2865) 诊断状态 (sky RPC cloud_diag): frame() 内填, 只读取证用
 static CloudDiag s_diag = {};
 CloudDiag cloudDiag() { return s_diag; }
+
+// (#3139九轮b 风主令#15918) 云层渲染坐标探针: staging 读回 dome show 探针
+// 域 + CPU 逐位复刻 ps_sky 合成决策链 (十轮起: t20 hEff→pBase→cduv→双线性
+// 采样) — RPC 轮询序列得 GPU 实际采样坐标 (cduv) 与显示内容 (a/g/b),
+// 轮换跳变在坐标/内容上的暴露 = 根因实锤 (像素差分判据被否决: 截图窗口/
+// 场景漂移污染)。探针域 33×33 (uvRd texel±16): 覆盖 hEff 修正后 cduv 的
+// 动态范围。每调用 6 探针×1 次 CopySubresourceRegion+Map (主线程, 诊断
+// 轮询 30Hz 量级成本可忽略)。
+const char* cloudProbeJson() {
+    static char buf[6400];
+    static ID3D11Texture2D* stage = nullptr;
+    static unsigned stageW = 0;
+    if (!g_dx11.device || !g_dx11.context || s_domeShow < 0 ||
+        !s_dome[s_domeShow].tex || s_cloudW <= 0)
+        return "{\"ok\":false}";
+    const int R = 48, SW = 2 * R + 1;   // 97×97 域 (低仰角 cduv 回查偏移 ~30texel)
+    if (!stage || stageW != (unsigned)SW) {
+        SAFE_RELEASE(stage);
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = SW; td.Height = SW; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &stage)))
+            return "{\"ok\":false}";
+        stageW = SW;
+    }
+    // 探针方向: 方位=风向自适应 (云沿风向分布; 风向±0/90/180 × 仰角 75/45/25)
+    const CloudDiag& d = s_diag;
+    const float altM = d.showAltMid;              // cloudAltM
+    const float baseF = s_showSnap.altitude;      // cloudBaseF
+    const float thickM = 2.0f * (altM - baseF);
+    const float rdyFloor = 0.0002f;
+    const float windAz = atan2f(-d.showWind[0], -d.showWind[1]) * 57.2957795f;
+    static const float kEl[3] = { 75.0f, 45.0f, 25.0f };
+    static const float kAzOff[3] = { 0.0f, 90.0f, 180.0f };
+    auto octUV = [](float dx, float dy, float dz, float* uv) {
+        const float kR = 0.70710678f;
+        const float rx = dx * kR - dz * kR, ry = dy, rz = dx * kR + dz * kR;
+        const float s1 = fabsf(rx) + fabsf(ry) + fabsf(rz) + 1e-9f;
+        const float X = rx / s1, Z = rz / s1;
+        uv[0] = (X + Z + 1.0f) * 0.5f;
+        uv[1] = (Z + 1.0f - X) * 0.5f;
+    };
+    // (#3139十轮) t20 低频 hEff 场 CPU 采样 = GPU cloudHTex.Sample(samp,uv)
+    // 同口径: s_hEffData 96×96 双线性, wrap 寻址 (s0=WRAP)。字段未更新期
+    // 全 0 → hS=0 → 决策链回退 cloudAltM, 与 GPU 零初始化纹理行为一致。
+    auto hFieldSample = [](const float* uv) -> float {
+        const int N = kHEffN;
+        const float fx = uv[0] * N - 0.5f, fy = uv[1] * N - 0.5f;
+        const int x0f = (int)floorf(fx), y0f = (int)floorf(fy);
+        const float gx = fx - x0f, gy = fy - y0f;
+        auto wrap = [N](int i) { int m = i % N; return m < 0 ? m + N : m; };
+        const int x0 = wrap(x0f), y0 = wrap(y0f);
+        const int x1 = wrap(x0f + 1), y1 = wrap(y0f + 1);
+        const float* d = s_hEffData;
+        return (d[y0 * N + x0] * (1 - gx) + d[y0 * N + x1] * gx) * (1 - gy)
+             + (d[y1 * N + x0] * (1 - gx) + d[y1 * N + x1] * gx) * gy;
+    };
+    int n = snprintf(buf, sizeof(buf),
+        "{\"ok\":true,\"timeSec\":%.4f,\"swapT\":%.4f,\"blend\":%.4f,"
+        "\"ageShow\":%.4f,\"cycleDur\":%.4f,\"windAz\":%.1f,\"altM\":%.1f,"
+        "\"probes\":[",
+        d.timeSec, d.swapT, d.blend, d.ageShow, d.cycleDur, windAz, altM);
+    for (int i = 0; i < 9 && n > 0 && n < (int)sizeof(buf) - 700; i++) {
+        const float el = kEl[i / 3] * 3.14159265f / 180.0f;
+        const float az = (windAz + kAzOff[i % 3]) * 3.14159265f / 180.0f;
+        const float rd[3] = { sinf(az) * cosf(el), sinf(el), cosf(az) * cosf(el) };
+        const float rdy = (rd[1] > rdyFloor) ? rd[1] : rdyFloor;
+        // 探针域中心 = oct(rd) texel
+        float uvRd[2];
+        octUV(rd[0], rd[1], rd[2], uvRd);
+        const int tx = (int)(uvRd[0] * s_cloudW);
+        const int ty = (int)(uvRd[1] * s_cloudH);
+        // staging 读回 [tx-R, ty-R] 33×33 域
+        D3D11_BOX box = { (UINT)(tx - R), (UINT)(ty - R), 0,
+                          (UINT)(tx - R + SW), (UINT)(ty - R + SW), 1 };
+        g_dx11.context->CopySubresourceRegion(stage, 0, 0, 0, 0,
+                                              s_dome[s_domeShow].tex, 0, &box);
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (FAILED(g_dx11.context->Map(stage, 0, D3D11_MAP_READ, 0, &mp)))
+            continue;
+        const unsigned short* px = (const unsigned short*)mp.pData;
+        int pitch = (int)(mp.RowPitch / 2);   // half 元素/行 (prev 复用 Map 重赋)
+        auto texel = [&](int ix, int iy, float* c) {   // 域内 33×33 (i∈[0,SW))
+            const unsigned short* p = px + (iy * pitch + ix * 4);
+            for (int k = 0; k < 4; k++) c[k] = bakeHToF(p[k]);
+        };
+        // 双线性 (uv → texel 中心坐标系), 域内坐标 fx=u*W-0.5-(tx-R)
+        auto bilinear = [&](const float* uv, float* c) -> bool {
+            float fx = uv[0] * s_cloudW - 0.5f - (tx - R);
+            float fy = uv[1] * s_cloudH - 0.5f - (ty - R);
+            int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+            if (x0 < 0 || y0 < 0 || x0 > SW - 2 || y0 > SW - 2)
+                return false;   // cduv 超出探针域
+            float gx = fx - x0, gy = fy - y0;
+            float c00[4], c10[4], c01[4], c11[4];
+            texel(x0, y0, c00); texel(x0 + 1, y0, c10);
+            texel(x0, y0 + 1, c01); texel(x0 + 1, y0 + 1, c11);
+            for (int k = 0; k < 4; k++)
+                c[k] = (c00[k] * (1 - gx) + c10[k] * gx) * (1 - gy) +
+                       (c01[k] * (1 - gx) + c11[k] * gx) * gy;
+            return true;
+        };
+        // ── CPU 复刻 ps_sky 决策链 (#3139十轮: hEff = t20 低频场, 与 GPU
+        // 同口径 hEff=(hS>1)?hS:cloudAltM; 旧 per-pixel c0 g/b 查询=光影层
+        // 抖动根因已废) ──
+        const float hS = hFieldSample(uvRd);
+        const float hEff = (hS > 1.0f) ? hS : altM;   // 真空回退中面
+        float hf = 0.5f;
+        if (thickM > 1e-3f) hf = (hEff - baseF) / thickM;
+        if (hf < 0.0f) hf = 0.0f; if (hf > 1.0f) hf = 1.0f;
+        const float agx = d.showWind[0] * d.ageShow;
+        const float agz = d.showWind[1] * d.ageShow;
+        float bx = rd[0] * (hEff / rdy) - agx;
+        float by = rd[1] * (hEff / rdy);
+        float bz = rd[2] * (hEff / rdy) - agz;
+        float bl = sqrtf(bx * bx + by * by + bz * bz) + 1e-9f;
+        float cduv[2];
+        octUV(bx / bl, by / bl, bz / bl, cduv);
+        float cs[4] = {0, 0, 0, 0};
+        bool inRange = bilinear(cduv, cs);
+        g_dx11.context->Unmap(stage, 0);
+        // ── prev 域读回 (视觉实际显示 = lerp(prev, show, blend)):
+        // crossfade 期两域各自回查采样, 混合内容序列的跳变 = 光影层抖动的
+        // 渲染坐标级实锤 (prev 共用 hEff 与 show 同式, prevWind/agePrev 自己的)
+        float cduvP[2] = { cduv[0], cduv[1] };
+        float aP = cs[3];
+        if (s_domePrev >= 0 && s_dome[s_domePrev].tex && d.blend < 0.999f) {
+            const float pgx = d.prevWind[0] * d.agePrev;
+            const float pgz = d.prevWind[1] * d.agePrev;
+            float pbx = rd[0] * (hEff / rdy) - pgx;
+            float pby = rd[1] * (hEff / rdy);
+            float pbz = rd[2] * (hEff / rdy) - pgz;
+            float pbl = sqrtf(pbx * pbx + pby * pby + pbz * pbz) + 1e-9f;
+            octUV(pbx / pbl, pby / pbl, pbz / pbl, cduvP);
+            g_dx11.context->CopySubresourceRegion(
+                stage, 0, 0, 0, 0, s_dome[s_domePrev].tex, 0, &box);
+            D3D11_MAPPED_SUBRESOURCE mp2 = {};
+            if (SUCCEEDED(g_dx11.context->Map(stage, 0, D3D11_MAP_READ, 0, &mp2))) {
+                px = (const unsigned short*)mp2.pData;
+                pitch = (int)(mp2.RowPitch / 2);
+                float cpv[4] = {0, 0, 0, 0};
+                bilinear(cduvP, cpv);
+                aP = cpv[3];
+                g_dx11.context->Unmap(stage, 0);
+            }
+        }
+        const float aDisp = aP + (cs[3] - aP) * (float)d.blend;   // 视觉显示内容
+        n += snprintf(buf + n, sizeof(buf) - n,
+            "%s{\"uvRd\":[%.4f,%.4f],\"hf\":%.4f,\"hEff\":%.1f,"
+            "\"cduv\":[%.5f,%.5f],\"cduvP\":[%.5f,%.5f],\"inR\":%d,"
+            "\"aS\":%.4f,\"aP\":%.4f,\"aD\":%.4f,\"gS\":%.4f,\"bS\":%.4f}",
+            i ? "," : "", uvRd[0], uvRd[1], hf, hEff, cduv[0], cduv[1],
+            cduvP[0], cduvP[1], inRange ? 1 : 0, cs[3], aP, aDisp, cs[1], cs[2]);
+    }
+    // 关闭 probes 数组 (shadow 字段挂在数组外 — 混入数组=非法 JSON)
+    if (n > 0 && n < (int)sizeof(buf) - 2)
+        n += snprintf(buf + n, sizeof(buf) - n, "]");
+    // ── (#3139十轮b) 光影层探针: 复刻 ps_light cloudShadowMul (中面锚) 与
+    // ps_sky sunCloudA (t20 hEff 锚) 的太阳方向遮挡查询 — show/prev 两域
+    // 各自回查 + crossfade 混合后的显示序列。单域查询在轮换帧跳一周期
+    // 演化 = 光影层 4Hz 抖动 (风主#15900), 修复 (两域 crossfade) 的验证判据
+    // = 混合序列轮换帧无离群跳变。读回 = 太阳方向 ±R texel 窗 (查询偏移
+    // |W·age| ≪ 窗域)。
+    do {
+        if (d.sunDirD[1] < 0.02f) break;   // 夜侧无日影
+        float uvd[2];
+        octUV(d.sunDirD[0], d.sunDirD[1], d.sunDirD[2], uvd);
+        const int stx = (int)(uvd[0] * s_cloudW);
+        const int sty = (int)(uvd[1] * s_cloudH);
+        if (stx - R < 0 || sty - R < 0 || stx - R + SW > s_cloudW ||
+            sty - R + SW > s_cloudH)
+            break;   // 太阳方向出窗域 (wrap 角附近)
+        D3D11_BOX sbox = { (UINT)(stx - R), (UINT)(sty - R), 0,
+                           (UINT)(stx - R + SW), (UINT)(sty - R + SW), 1 };
+        // 两锚×两域查询 uv: pB = sunDir·(anchor/sy) − wind·age (y=anchor)
+        const float sy = (std::max)(d.sunDirD[1], 0.02f);
+        const float hSsun = hFieldSample(uvd);
+        const float hEffS = (hSsun > 1.0f) ? hSsun : altM;
+        auto sunQ = [&](float anchor, const float* w, float age, float* uv) {
+            float bx = d.sunDirD[0] * (anchor / sy) - w[0] * age;
+            float bz = d.sunDirD[2] * (anchor / sy) - w[1] * age;
+            float l = sqrtf(bx * bx + anchor * anchor + bz * bz) + 1e-9f;
+            octUV(bx / l, anchor / l, bz / l, uv);
+        };
+        float uvM[2], uvMP[2], uvH[2], uvHP[2];
+        sunQ(altM, d.showWind, d.ageShow, uvM);
+        sunQ(altM, d.prevWind, d.agePrev, uvMP);
+        sunQ(hEffS, d.showWind, d.ageShow, uvH);
+        sunQ(hEffS, d.prevWind, d.agePrev, uvHP);
+        // 窗内 .a 采样 (双线性, k=3)
+        auto aAt = [&](const unsigned short* p, int pit, const float* uv,
+                       float* a) -> bool {
+            float fx = uv[0] * s_cloudW - 0.5f - (stx - R);
+            float fy = uv[1] * s_cloudH - 0.5f - (sty - R);
+            int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+            if (x0 < 0 || y0 < 0 || x0 > SW - 2 || y0 > SW - 2) return false;
+            float gx = fx - x0, gy = fy - y0;
+            auto t4 = [&](int ix, int iy) {
+                return bakeHToF(p[(size_t)iy * pit + ix * 4 + 3]);
+            };
+            *a = (t4(x0, y0) * (1 - gx) + t4(x0 + 1, y0) * gx) * (1 - gy)
+               + (t4(x0, y0 + 1) * (1 - gx) + t4(x0 + 1, y0 + 1) * gx) * gy;
+            return true;
+        };
+        float oM = 0, oH = 0, oMP = 0, oHP = 0;
+        g_dx11.context->CopySubresourceRegion(stage, 0, 0, 0, 0,
+                                              s_dome[s_domeShow].tex, 0, &sbox);
+        D3D11_MAPPED_SUBRESOURCE mps = {};
+        if (SUCCEEDED(g_dx11.context->Map(stage, 0, D3D11_MAP_READ, 0, &mps))) {
+            aAt((const unsigned short*)mps.pData, (int)(mps.RowPitch / 2), uvM, &oM);
+            aAt((const unsigned short*)mps.pData, (int)(mps.RowPitch / 2), uvH, &oH);
+            g_dx11.context->Unmap(stage, 0);
+        }
+        oMP = oM; oHP = oH;
+        if (s_domePrev >= 0 && s_dome[s_domePrev].tex && d.blend < 0.999f) {
+            g_dx11.context->CopySubresourceRegion(
+                stage, 0, 0, 0, 0, s_dome[s_domePrev].tex, 0, &sbox);
+            D3D11_MAPPED_SUBRESOURCE mpp = {};
+            if (SUCCEEDED(g_dx11.context->Map(stage, 0, D3D11_MAP_READ, 0, &mpp))) {
+                aAt((const unsigned short*)mpp.pData, (int)(mpp.RowPitch / 2),
+                     uvMP, &oMP);
+                aAt((const unsigned short*)mpp.pData, (int)(mpp.RowPitch / 2),
+                     uvHP, &oHP);
+                g_dx11.context->Unmap(stage, 0);
+            }
+        }
+        const float occlD = oMP + (oM - oMP) * (float)d.blend;   // ps_light 显示序列
+        const float occlDH = oHP + (oH - oHP) * (float)d.blend;  // sunCloudA 显示序列
+        if (n > 0 && n < (int)sizeof(buf) - 400)
+            n += snprintf(buf + n, sizeof(buf) - n,
+                ",\"shadow\":{\"uvM\":[%.5f,%.5f],\"uvMP\":[%.5f,%.5f],"
+                "\"oM\":%.4f,\"oMP\":%.4f,\"occlD\":%.4f,"
+                "\"hEff\":%.1f,\"uvH\":[%.5f,%.5f],\"uvHP\":[%.5f,%.5f],"
+                "\"oH\":%.4f,\"oHP\":%.4f,\"occlDH\":%.4f}",
+                uvM[0], uvM[1], uvMP[0], uvMP[1], oM, oMP, occlD,
+                hEffS, uvH[0], uvH[1], uvHP[0], uvHP[1], oH, oHP, occlDH);
+    } while (0);
+    if (n > 0 && n < (int)sizeof(buf) - 2) n += snprintf(buf + n, sizeof(buf) - n, "}");
+    return buf;
+}
 static inline int maskPop(uint64_t m) {
     int n = 0;
     while (m) { m &= m - 1; n++; }
@@ -4265,6 +4682,9 @@ void frame() {
                 s_diag.blocksThisFrame++;   // (#2865) 诊断: 本帧 march 块数
                 s_marchWarmed = true;       // (#3082) 首批draw已过PSO/JIT, 闸退役
             };
+            // (#3139十轮) hEff 读回泵: 轮换入队的 mip 读回延迟 3 帧到期后
+            // Map+下传 (Map 在轮换帧同步执行会等 GPU 队列 = 4Hz hitch)
+            pumpHEffField();
             // (#2863) 噪声烘焙竞态 gate: warmUp 放行 (ensureCloudRT 完成即
             // s_warmPending=false) 早于后台 bakeCloudNoise 完成 (~1.2s) — 期间
             // march 读 null t7 采样=0, 块内容塌成"无云块"仍照常推进+轮换;
@@ -4304,6 +4724,9 @@ void frame() {
                     }
                     s_snapIdx++;
                     s_cycleSwapped = true;   // #13708-1 无云空闲锁定信号
+                    // (#3139十轮) 轮换帧更新低频 hEff 场 (mip0 完整瞬间;
+                    // 新 show 域 + 新 s_showSnap 参数 → 合成端 t20 本帧生效)
+                    updateHEffField();
                     // 快照capture时刻轮换 (advection 输入; 先记旧值再更新)
                     s_prevT = s_showT;
                     s_showT = s_snap.t;
@@ -4801,6 +5224,9 @@ void frame() {
     s_diag.realWind[0] = st.cloudWindX * s_advectK;
     s_diag.realWind[1] = st.cloudWindZ * s_advectK;
     s_diag.showAltMid = cb.cloudAltM;
+    s_diag.sunDirD[0] = cb.sunDir[0];
+    s_diag.sunDirD[1] = cb.sunDir[1];
+    s_diag.sunDirD[2] = cb.sunDir[2];
     // (#3139) 拉伸/回退数值检测: 平板几何视在角速度 ω(θ)=|wind|·sin²θ/altBase
     // (rad/s→deg/s)。跨仰角差动剪切 = 「拉伸变斜长」的直接量化；锚点误差
     // (age+captureT)−timeSec 应恒≈0 (代数相消), 偏离即回退跳变源。
@@ -4847,7 +5273,11 @@ void frame() {
     // (#2873) t19 = 云重光照常量小图 (cloudOn 帧必绑; 未绑定时 shader 不采样)
     ID3D11ShaderResourceView* cloudLightSrv =
         (cb.cloudOn > 0.5f) ? s_cloudLight.srv : nullptr;
-    ID3D11ShaderResourceView* srvs[20] = { scenesnap::srv(), cloudShow, skySrv,
+    // (#3139十轮) t20 = 低频 hEff 场 (cloudOn 帧必绑; 初始填 0 → shader
+    // 采样 0 回退中面锚 cloudAltM, 安全)
+    ID3D11ShaderResourceView* hEffSrv =
+        (cb.cloudOn > 0.5f) ? s_hEffSrv : nullptr;
+    ID3D11ShaderResourceView* srvs[21] = { scenesnap::srv(), cloudShow, skySrv,
                                            obstActive ? fxcurvemask::srv(fxcurvemask::Slot::Obstacle) : skySrv,
                                            forestActive ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : skySrv,
                                            grassActive ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : skySrv,
@@ -4870,7 +5300,8 @@ void frame() {
                                                }())
                                                    ? (ID3D11ShaderResourceView*)dx11ocean::radLutSrv()
                                                    : nullptr),
-                                               trailLiveSrv, cloudLightSrv };
+                                                trailLiveSrv, cloudLightSrv,
+                                                hEffSrv };   // t20 #3139十轮
     ID3D11RenderTargetView* rtv = g_dx11.rtv;
     // (#2341) 场景光照: sceneLight (#9631) 自 ps_sky 迁出为独立 pass —
     // 旧实现光照在 ps_sky 内 + 天空合成 bbox scissor (95b4ae218) = 光照在
@@ -4948,12 +5379,15 @@ void frame() {
         if (wantLight) {
             gpuDbgRegister(kGpuDbgSkyLight, "sky_light");
             GPU_DBG_SCOPE(kGpuDbgSkyLight);   // (#2727诊断) ps_light 子段
-            ID3D11ShaderResourceView* lsrv[15] = {};
+            ID3D11ShaderResourceView* lsrv[16] = {};
             lsrv[0] = scenesnap::srv();    // t0: 图片渲染原样 (共享快照)
             lsrv[13] = s_meanRGSrv;        // t13: 均值GPU归约 (亮度自适应)
             // (#2873 风主令#14446④) t14 = 云 dome show: ps_light 按太阳/天顶
             // 方向采样 a(=1-T 遮挡) 得场景云影; dome 未建时占位 (cloudOn=0 不采)
             lsrv[14] = cloudShow ? cloudShow : s_meanRGSrv;
+            // (#3139十轮b) t15 = 云 dome prev (云影 crossfade 对; prev 空窗时
+            // cloudBlend=1 → 不采样, 占位安全)
+            lsrv[15] = cloudPrev ? cloudPrev : s_meanRGSrv;
             // (#2563) 光照域=图片内(#2364 门控) → 光栅化加图片屏幕 bbox
             // scissor: 图片外像素不写 (shader 本就输出原样, 不写=等价),
             // 写域收敛到 bbox, 下游 dirty 同步量等比缩小
@@ -4998,6 +5432,56 @@ void frame() {
             // ps_light 遮挡份额按太阳位于层底上/下门控 (与 ps_clouds sunBelowLayer
             // 同几何; farM=40km 与 CBClouds.farKm 同口径)
             cbLight.cloudWindPrev2[1] = cb.cloudBaseF / (40.0f * 1000.0f * 0.35f);
+            // (#3139八轮b) 云影遮挡查询 = 太阳/天顶方向的 advection 回查 oct
+            // uv (CPU 预算, r18 复用槽 — ps_light 声明 r18 但不消费 ps_sky 的
+            // ageShow/agePrev/hoverCon/lineCon 原值, 各自 Map 写互不冲突)。
+            // 旧直查 oct(sunDir)/oct(天顶) = dome 快照烘焙域: 轮换换内容域 →
+            // occlSun/occlUp 每周期值跳变 (云团边界扫过太阳方向时尤剧) =
+            // 场景云影 0.2s 周期明暗抖动。回查后内容恒对齐 now 域 → 跨轮换
+            // 连续 (与 ps_sky 主合成/sunCloudA 同 advection 口径; CPU 端锚面
+            // 近似仅余体积误差 55m → 云影深度微偏, 无跳变)。
+            {
+                const float altM = cb.cloudAltM;
+                const float agx = cb.cloudWind2[0] * cb.ageShow;
+                const float agz = cb.cloudWind2[1] * cb.ageShow;
+                auto octUV = [](float dx, float dy, float dz,
+                                float& u, float& v) {
+                    const float kR = 0.70710678f;
+                    const float rx = dx * kR - dz * kR;
+                    const float ry = dy;
+                    const float rz = dx * kR + dz * kR;
+                    const float s1 = fabsf(rx) + fabsf(ry) + fabsf(rz) + 1e-9f;
+                    const float X = rx / s1, Z = rz / s1;
+                    u = (X + Z + 1.0f) * 0.5f;
+                    v = (Z + 1.0f - X) * 0.5f;
+                };
+                // 太阳方向: pB = sunDir·altM/sunDir.y − wind·age (pB.y=altM)
+                const float sy = (std::max)(cb.sunDir[1], 0.02f);
+                const float bx = cb.sunDir[0] * (altM / sy) - agx;
+                const float bz = cb.sunDir[2] * (altM / sy) - agz;
+                float l = sqrtf(bx * bx + altM * altM + bz * bz) + 1e-9f;
+                octUV(bx / l, altM / l, bz / l,
+                      cbLight.ageShow, cbLight.agePrev);
+                // 天顶: pB = (−agx, altM, −agz)
+                l = sqrtf(agx * agx + altM * altM + agz * agz) + 1e-9f;
+                octUV(-agx / l, altM / l, -agz / l,
+                      cbLight.hoverCon, cbLight.lineCon);
+                // (#3139十轮b) prev 域同式回查 (r21=trailBox 本 pass 不消费,
+                // 复用槽): prev 自己的冻结风·agePrev + 同中面锚 — ps_light
+                // cloudShadowMul 与主合成 crossfade 配对, 消除轮换帧云影跳变
+                {
+                    const float pgx = cb.cloudWindPrev2[0] * cb.agePrev;
+                    const float pgz = cb.cloudWindPrev2[1] * cb.agePrev;
+                    float pbx = cb.sunDir[0] * (altM / sy) - pgx;
+                    float pbz = cb.sunDir[2] * (altM / sy) - pgz;
+                    l = sqrtf(pbx * pbx + altM * altM + pbz * pbz) + 1e-9f;
+                    octUV(pbx / l, altM / l, pbz / l,
+                          cbLight.trailBox[0], cbLight.trailBox[1]);
+                    l = sqrtf(pgx * pgx + altM * altM + pgz * pgz) + 1e-9f;
+                    octUV(-pgx / l, altM / l, -pgz / l,
+                          cbLight.trailBox[2], cbLight.trailBox[3]);
+                }
+            }
             {
                 const float nightF = 1.0f - cb.dayF;
                 const float duskF = expf(-fabsf(cb.sunDir[1]) * 5.5f);
@@ -5048,7 +5532,7 @@ void frame() {
                     r17[3] = 0.0f;
                 }
             }
-            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 15,
+            drawQuad(rtv, g_dx11.width, g_dx11.height, s_psLight, lsrv, 16,
                      s_cbSky, &cbLight, sizeof(cb), lscX, lscY, lscW, lscH);
             // 光照后主 RT → 共享快照: 图片 bbox 增量同步 (bbox 外主 RT 未被
             // 写, 快照仍=主 RT 值, SYNCED 保持); 先解绑 OM 同旧版拷贝路径
@@ -5100,9 +5584,10 @@ void frame() {
     }
     drawQuad(skyLo ? s_skyLoRtv : rtv,
              (int)(g_dx11.width * loK), (int)(g_dx11.height * loK),
-              s_psSky, srvs,
-              (cloudLightSrv || trailLiveSrv) ? 20   // t18 trail活场(#2804) /
-                                                 // t19 云重光照常量(#2873)
+               s_psSky, srvs,
+               (cloudLightSrv || trailLiveSrv || hEffSrv) ? 21   // t18 trail活场(#2804) /
+                                                       // t19 云重光照常量(#2873) /
+                                                       // t20 低频hEff场(#3139十轮)
             : (s_conSegSrv || srvs[17]) ? 18        // t14-16 连线 / t17 LUT
               : (s_starSrv || waterActive || deformSrv || s_meanRGSrv) ? 14 : 8,
               s_cbSky, &cb,

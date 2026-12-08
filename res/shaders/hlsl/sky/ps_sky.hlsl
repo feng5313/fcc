@@ -136,6 +136,11 @@ Texture2D trailLiveT : register(t18);     // #2804/#13987 trail活场 (R=生成�
 Texture2D cloudLightTex : register(t19);  // #2873 云重光照常量 2×2 (ps_clouds
                                           // lightPack pass: atmoSun/ambS/atmoGnd/haze
                                           // — 合成端逐像素实时重光照, 太阳移动当帧生效)
+// (#3139十轮) 低频等效高度场 (96×96 R32F, CPU 每周期从 dome show mip4 降采样
+// 计算 hf=b/(g+b) 低频化 → hEff): 回查按云团级高度修正体积误差, 跨域稳定
+// (域平移 43m ≪ texel 360m) = 轮换跳变 <10m (per-pixel 查询跳 400m=光影层
+// 抖动根因)。真空 texel=0 → 合成端回退中面锚。
+Texture2D cloudHTex : register(t20);
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -1124,16 +1129,30 @@ float3 moonGlow(float3 rd, float3 md, float2 iuv) {
 // trans 由调用方传入 (循环不变量, 免每像素 2×acos+2×pow)
 // ----------------------------------------------------------------------------
 float sunCloudA(float3 rd) {
-    // 与主合成完全同参数化 (板底几何 + advection 风偏移) = 遮挡与
-    // 可见云逐点对齐; 双线性 (光柱低频, 无需 B-spline)
-    // (#3139) 回查锚=层体中面 cloudAltM (与主合成同锚, 体积误差对称; 旧板底
-    // 锚厚层误差放大 thick/alt 倍 = 回退抖动/重影根因, 见主合成段注释)
-    float3 pBase = rd * (cloudAltM / max(rd.y, 0.0002));
+    // 与主合成完全同参数化 (advection 风偏移) = 遮挡与可见云逐点对齐;
+    // 双线性 (光柱低频, 无需 B-spline)
+    // (#3139十轮) 回查高度 = t20 低频 hEff 场 (与主合成同口径): 光柱遮挡
+    // 与可见云对齐且跨轮换稳定 (per-pixel c0 查询轮换跳 400m = 光柱
+    // 「贴云低分辨率光影延迟错位+抖动跳变」根因, 风主#15900)。
+    float rdy = max(rd.y, 0.0002);
     float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
+    float hEff = cloudHTex.Sample(samp, skOctEncode(rd)).r;
+    hEff = (hEff > 1.0) ? hEff : cloudAltM;
+    float3 pBase = rd * (hEff / rdy);
     float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
     // (#2873) dome 只存未雾化的遮挡度 u; 远距衰减与主合成同式 (Beer 视程消光)
     // = god rays 遮挡与可见云逐位一致
     float u = cloudTex.Sample(samp, uv).a;
+    // (#3139十轮b) prev 域同式回查 + crossfade 混合 (与主合成同口径, 共用
+    // hEff): 单域查询在轮换帧内容跳一周期演化 = 光柱光影层 4Hz 跳变
+    // (风主#15900「低分辨率光影延迟错位抖动」残余根因)。prev 空窗
+    // (首周期/重置) CPU 强制 cloudBlend=1 → 本分支不执行。
+    if (cloudBlend < 0.999) {
+        float2 uvP = skOctEncode(normalize(pBase
+            - float3(cloudWindPrev2.x, 0.0, cloudWindPrev2.y) * agePrev));
+        float uP = cloudPrevTex.Sample(samp, uvP).a;
+        u = lerp(uP, u, cloudBlend);
+    }
     float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
                        skCloudFarKm * 1000.0) / 1000.0;
     return u * (1.0 - 0.33 * (1.0 - skCloudTrans(distKm, turbidity)));
@@ -1309,24 +1328,16 @@ float4 main(PS_IN i) : SV_Target {
         // 中面, 本场景 0.83 vs 旧 9.8 = 11.8×↓), 且 crossfade 把残差在整周期
         // 内插值平滑 — 无周期跳变。板底锚曾修的"入口面对齐"(#1302 旧注释) 只
         // 对无穷薄层成立, 厚层入口 1° 级视差差远小于板底锚的层顶 km 级跳变。
-        // (#3139八轮b) 逐像素等效高度回查: 高度代理 = dome 自身 g/b 通道
-        // (g=Σw(1−sF)·amb 低层 / b=Σw·sF·amb 高层 → hf=b/(g+b) 层内归一高度)。
-        // ⚠️ hf 查询方向 = **固定屏幕方向 rd** (非 age 依赖的回查方向):
-        // age 依赖查询会使 hEff 跟随回查内容移动 → 与 -W·age 项相消 = 视速度
-        // 被压制 (云停, 轮换才动 = 阶段移动, 实测平稳帧差分归零)。固定 rd 查询
-        // hEff 恒定 → 回查位置=rd·hEff/y-W·age 纯线性, 速度恒=W; 各域 g/b(rd)
-        // 的内容滞后恰好表征**回查内容**的真实高度 (show 纹理=tS 域, prev=tP
-        // 域, 各自滞后正确)。相对量对 Σw 不敏感=云缘淡出不放大噪声; 两快照
-        // 同 ign hash → g/b 场近似一致 = 两域 hEff 对齐 (crossfade 零重影)。
-        // 体积误差 e=(锚−h)·W·age/锚 归零 (回退抖动/加亮带 od 跳变根因)。
+        // (#3139十轮) 低频等效高度场回查: t20 = CPU 每周期从 dome show 的
+        // mip 降采样(96×96, texel≈360m ≫ 43m 域平移 → 域差~1%)计算的
+        // hEff 场 (hf=b/(g+b) 低频化) — 修正体积误差的云团级主成分, 轮换
+        // 跳变 <10m 不可辨 (per-pixel c0 查询实测轮换跳 400m=光影层抖动
+        // 根因, 域平移×边界梯度的信噪比不足)。固定 rd 查询(速度纯净)、
+        // prev 共用 (两域内容=场(0, rd·hEff/y−W·now) 精确同一)。
         float rdy = max(rd.y, 0.0002);
-        float thickM = 2.0 * (cloudAltM - cloudBaseF);   // 层厚 (中面−底 ×2)
         float3 windV = float3(cloudWind2.x, 0.0, cloudWind2.y);
-        float2 uvRd = skOctEncode(rd);
-        float4 c0 = cloudTex.Sample(samp, uvRd);
-        float sSum = c0.g + c0.b;
-        float hf = (sSum > 1e-4) ? saturate(c0.b / sSum) : 0.5;   // 真空=中面
-        float hEff = cloudBaseF + hf * thickM;
+        float hEff = cloudHTex.Sample(samp, skOctEncode(rd)).r;
+        hEff = (hEff > 1.0) ? hEff : cloudAltM;   // 真空回退中面
         float3 pBase = rd * (hEff / rdy);
         float2 cduv = skOctEncode(normalize(pBase - windV * ageShow));
         float2 uvw = cduv * dims - 0.5;
@@ -1396,12 +1407,9 @@ float4 main(PS_IN i) : SV_Target {
         // 实时风在风滑条拖动期持续变 → prev 域(冻结风烘)回查错位 = 云位置
         // 偏移, 轮换时错位校正 = 移动回退抖动。
         if (blendEff < 0.999) {
-            // (#3139八轮b) prev 回查: **共用 show 的 hEff 作几何参考** —
-            // 回查位置=rd·hEff/y-W·age (同式同 hEff) → 两域采到的内容
-            // = 场(0, rd·hEff/y-W·now) 精确同一 (pP+W·ageP ≡ pS+W·ageS)
-            // → crossfade 零重影零摆动 (各自查 g/b 的 1-2% 域差 = 低频
-            // 拍频摆动源)。hEff 参考的"域滞后差"只引入 ~2% 形态亮度差
-            // (远优于位置重影)。windPrevV/agePrev 仍用 prev 自己的冻结域。
+            // (#3139十轮) prev 回查: 共用同一低频 hEff 场 (跨域稳定~1%域差)
+            // → 两域采到的内容 = 场(0, rd·hEff/y−W·now) 精确同一 = crossfade
+            // 零重影零摆动。windPrevV/agePrev 用 prev 自己的冻结域。
             float3 windPrevV = float3(cloudWindPrev2.x, 0.0, cloudWindPrev2.y);
             float3 pBaseP = rd * (hEff / rdy);
             float2 puv = skOctEncode(normalize(pBaseP - windPrevV * agePrev))
@@ -1633,4 +1641,4 @@ float4 main(PS_IN i) : SV_Target {
     if (occl > 0.001)
         blend *= (1.0 - saturate(occl));
     return float4(lerp(sceneG, skyOut, blend), scene.a);
-}
+}  

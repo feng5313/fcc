@@ -57,9 +57,23 @@ cbuffer CB : register(b0) {
 // 旧 ps_light 只用 cloudCov>0.55 stormF 压暗, 密度/厚度对场景光照零影响
 #define cloudShadowK r23.z
 #define cloudTanB    r23.w   // (#2873 风主令#14506①) 层底视仰角 tan = alt/(0.35·farM)
+// (#3139八轮b) r18 复用 (ps_sky 域 ageShow/agePrev/hoverCon/lineCon, 本 pass
+// 原不消费): xy=太阳方向 advection 回查 oct uv / zw=天顶回查 uv (CPU 预算,
+// 与主合成/sunCloudA 同口径) — 云影遮挡跨轮换连续, 旧直查 oct(sunDir)=dome
+// 快照域=0.2s 周期明暗跳变根因
+#define occSunUv r18.xy
+#define occUpUv  r18.zw
+// (#3139十轮b) r21 复用 (ps_sky 域 trailBox, 本 pass 原不消费): xy=太阳方向
+// prev 域回查 uv / zw=天顶 prev 域回查 uv — 与主合成 crossfade 同口径配对,
+// 单域查询在轮换帧内容跳一周期演化 = 场景云影 4Hz 明暗跳变 (风主#15900)。
+// prev 空窗 (首周期/重置) cloudBlend=1 → prev 采样分支不执行。
+#define cloudBlend r9.w
+#define occSunUvP  r21.xy
+#define occUpUvP   r21.zw
 
 Texture2D sceneTex : register(t0);                 // 图片渲染原样 (g_dx11.sceneTex)
 Texture2D<float4> cloudTex : register(t14);        // 云 dome show (oct uv, a=1-T 遮挡)
+Texture2D<float4> cloudPrevTex : register(t15);    // (#3139十轮b) 云 dome prev (crossfade 对)
 Texture2D<float4> meanRGTex : register(t13);       // 1×1 R16G16F 均值归约 (sum,cnt)
 SamplerState samp : register(s0);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -83,8 +97,16 @@ float2 pixelToImageUV(float2 px) {
 float cloudShadowMul() {
     if (cloudShadowK <= 0.001 || cloudOn < 0.5) return 1.0;
     float sunUp = smoothstep(-0.02, 0.12, sunDir.y);   // 夜间无日影
-    float occlSun = cloudTex.SampleLevel(samp, skOctEncode(sunDir), 0).a;
-    float occlUp  = cloudTex.SampleLevel(samp, skOctEncode(float3(0.0, 1.0, 0.0)), 0).a;
+    float occlSun = cloudTex.SampleLevel(samp, occSunUv, 0).a;
+    float occlUp  = cloudTex.SampleLevel(samp, occUpUv, 0).a;
+    // (#3139十轮b) prev 域 crossfade 对 (与 ps_sky 主合成同口径): 单域查询在
+    // 轮换帧内容跳一周期演化 = 场景云影 4Hz 明暗跳变 (风主#15900 残余根因)
+    if (cloudBlend < 0.999) {
+        float oSP = cloudPrevTex.SampleLevel(samp, occSunUvP, 0).a;
+        float oUP = cloudPrevTex.SampleLevel(samp, occUpUvP, 0).a;
+        occlSun = lerp(oSP, occlSun, cloudBlend);
+        occlUp  = lerp(oUP, occlUp, cloudBlend);
+    }
     // (#2873③ 风主令) 主体遮挡是物理量 (穿层透射 e^-τ, τ 经 march 体现在 a),
     // cloudShadow 滑条只调影深比例 — 旧式整项乘滑条 0.3 → 满铺厚云场景仍剩 57%
     // 「阳光没有被挡住」。现按光照份额拆分: 直射份额 fd 由太阳仰角决定, 其余为

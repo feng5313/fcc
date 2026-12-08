@@ -168,6 +168,7 @@ struct CloudDiag {
     float showWind[2], prevWind[2];  // show/prev 烘焙域风·k (=各自回查风)
     float realWind[2];               // 实时风·k (风滑条当前值)
     float showAltMid;                // cloudAltM (回查板中基准, m)
+    float sunDirD[3];                // (#3139十轮b) 光影层探针: 太阳方向 (云影回查方向)
     // (#3139) 预算/节奏仪表化: 判定块率塌缩与 gate 行为的数据口径
     float blkCalMs;                  // 自标定块价 (ms, 0=未标定)
     int marchBudget;                 // 本帧折算块预算
@@ -184,6 +185,10 @@ struct CloudDiag {
     float evolve, dzEst;             // 演化速率 / 本周期 Δz 估计
 };
 CloudDiag cloudDiag();
+// (#3139九轮b 风主令#15918) 云层渲染坐标探针: staging 读回 dome show 探针
+// 域 + CPU 复刻 ps_sky 决策链 (hEff/cduv/采样内容) — 返回 JSON 字符串
+// (RPC cloud_probe 消费; 渲染坐标序列分析, 禁像素差分)。
+const char* cloudProbeJson();
 
 void shutdown();
 
