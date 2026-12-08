@@ -72,12 +72,12 @@ float dPhase(float k, float2 dir, float2 uv, float t, float spd) {
 float2 rot2(float2 d, float c, float s) { return float2(d.x * c - d.y * s, d.x * s + d.y * c); }
 
 // 单波列: 斑块断续包络 × sin(相位+抖动); pk 同时作相位抖动 (省一次噪声采样)
-// pfq=斑块场频率, seed=该列的噪声相位种子 (各列斑块互不重合), jitK=抖动幅度
+// pfq=斑块场频率, seed=该列的噪声相位种子 (各列斑块互不重合)
 float waveLayer(float k, float2 dir, float2 wuv, float t, float spd,
-                float a, float pfq, float seed, float jitK) {
+                float a, float pfq, float seed) {
     if (a <= 0.01) return 0.0;
     float pk = smoothstep(0.38, 0.82, wNoise(wuv * pfq + float2(seed, t * 0.13)));
-    return a * (0.45 + 0.52 * pk) * sin(dPhase(k, dir, wuv, t, spd) + pk * jitK);
+    return a * (0.45 + 0.52 * pk) * sin(dPhase(k, dir, wuv, t, spd) + pk * 2.2);
 }
 
 // 风微波法线偏移 (图片UV空间) — #3129 短峰波列合成 (旧版单一方向平面波列
@@ -86,15 +86,12 @@ float waveLayer(float k, float2 dir, float2 wuv, float t, float spd,
 //   · 斑块断续包络 (patch): 每列只在部分区域出现 → 波峰线短碎、不贯穿全图
 //   · 波长加宽: k1 52→20 (旧 110→28); 细波改由多方向散布列承担
 //   · hash/sin 成本与旧版持平 (2 fbm + 6 noise + 4 sin)
-// #15876风主令: 波幅=windAmp(恒定风线性), turbAmp=随机扰动比例(间歇风线性) —
-//   偏转角/弯曲/相位抖动随 turbK 增强, 幅度不受间歇风影响
 float2 windRippleOffset(float2 iuv) {
     if (windAmp <= 1e-5) return float2(0, 0);
     float ampN = saturate(windAmp / 0.9);           // 归一化风力 0~1
     float k1 = lerp(52.0, 20.0, ampN);              // 主波长数 (低风轻波→大风涌浪)
-    float turbK = saturate(turbAmp);                // 随机扰动比例 0~1 (turbAmp 0~2)
-    // 局部风向: 低频噪声缓转 ±~34° (+扰动比例再至±~58°) = 消除平行条纹根因
-    float ang = (wFbm(iuv * 1.7 + float2(3.1, turbPhase * 0.08)) - 0.44) * (1.25 + 0.9 * turbK);
+    // 局部风向: 低频噪声缓转 ±~34° (波峰线走向随位置变化 = 消除平行条纹根因)
+    float ang = (wFbm(iuv * 1.7 + float2(3.1, turbPhase * 0.08)) - 0.44) * 1.25;
     float2 baseDir = rot2(windDir, cos(ang), sin(ang));
     // 湍流调制: 低频 fbm 随风漂移+自身演化 → 波面强弱区域不均匀 (风浪的阵风带)
     float2 tUv = iuv * 2.6 + windDir * windPhase * 0.35;
@@ -103,28 +100,22 @@ float2 windRippleOffset(float2 iuv) {
     // 阵风 (声浪): 幅度增强 + 相位加速由 CPU 端 windPhase 步进加速实现
     float amp = windAmp * mod1 * (1.0 + gustAmp * 0.5);
     float spd1 = lerp(2.0, 6.5, ampN);              // 相速度随风速增大 (涌浪感)
-    // domain warp: 相位场低频噪声扰动 → 波峰线弯曲 (基础~1.2 主波长, 随扰动加宽)
+    // domain warp: 相位场低频噪声扰动 → 波峰线弯曲 (~1.2 主波长)
     float2 wq = iuv * 2.6;
     float2 warp = float2(wNoise(wq + float2(0.0, turbPhase * 0.11)),
                          wNoise(wq + float2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
-    float2 wuv = iuv + warp * ((1.2 + 0.8 * turbK) / k1);
+    float2 wuv = iuv + warp * (1.2 / k1);
     // 鱼鳞纹: 高频短峰波列, 风力>3 (ampN>0.40) 逐渐显现 (大风短峰波特征)
     float chop = saturate((ampN - 0.40) / 0.60);
-    float jitK = 1.6 + 1.6 * turbK;                 // 相位抖动随扰动比例增强
-    // #15876: 鱼鳞列加入时归一总波幅 → rms位移严格∝windAmp(恒定风线性),
-    //   大风只是增加方向层次而非整体扭曲程度
-    const float base2 = 0.88 * 0.88 + 0.60 * 0.60 + 0.66 * 0.66;
-    float chopA = 0.95 * chop;
-    float norm = sqrt(base2 / (base2 + chopA * chopA));
     // 四波列: 方向围绕局部风向散布 (0°/+24°/-28°/+48°), 各自斑块包络+相位抖动
-    float tot = (waveLayer(k1 * 1.0, baseDir, wuv, windPhase, spd1 * 1.0,
-                           0.88, 3.8, 0.0, jitK)
+    float tot = waveLayer(k1 * 1.0, baseDir, wuv, windPhase, spd1 * 1.0,
+                          0.88, 3.8, 0.0)
               + waveLayer(k1 * 1.35, rot2(baseDir, 0.912, 0.417), wuv, windPhase,
-                          spd1 * 0.8, 0.60, 4.36, 2.94, jitK)
+                          spd1 * 0.8, 0.60, 4.36, 2.94)
               + waveLayer(k1 * 2.6, rot2(baseDir, 0.882, -0.470), wuv, windPhase,
-                          spd1 * 1.5, 0.66, 6.36, -3.43, jitK)
+                          spd1 * 1.5, 0.66, 6.36, -3.43)
               + waveLayer(k1 * 4.2, rot2(baseDir, 0.673, 0.740), wuv, windPhase,
-                          spd1 * 1.8, chopA, 8.92, 5.88, jitK)) * norm;
+                          spd1 * 1.8, 0.95 * chop, 8.92, 5.88);
     float slope = tot * 0.62 * amp;
     // 斜率方向 = 风向 (波面沿风向倾斜); 垂直分量增加自然感
     float cross = tot * 0.18 * amp;
