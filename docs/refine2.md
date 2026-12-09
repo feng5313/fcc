@@ -105,11 +105,11 @@
 
 | # | 项 | 级 | 预估 | 前置 | 状态 | 验收 |
 |---|---|---|---|---|---|---|
-| 1 | gate 回绿：+6 处 dbgPrint 迁 LOG 宏 | P0 | 0.5h | — | ⌛ | gate exit 0 |
-| 2 | gate 补强：.inc+注释体正则+基线守卫+g_viewer 直引基线 | P0 | 0.5d | 1 | ⌛ | 宽判据计入+上调被拒+g_viewer 只降 |
-| 3 | 测试接线：7 组单测接 CTest+install.bat 前置 | P0 | 2h | — | ⌛ | ctest 10 项全绿 |
+| 1 | gate 回绿：+6 处 dbgPrint 迁 LOG 宏 | P0 | 0.5h | — | ✅ | gate exit 0 |
+| 2 | gate 补强：.inc+注释体正则+基线守卫+g_viewer 直引基线 | P0 | 0.5d | 1 | ✅ | 宽判据计入+上调被拒+g_viewer 只降 |
+| 3 | 测试接线：7 组单测接 CTest+install.bat 前置 | P0 | 2h | — | ✅ | ctest 10 项全绿 |
 | 4 | 空体 catch 33 处清零（区分容错语义） | P0 | 1d | 2,3 | ✅ | catch_empty=0 |
-| 5 | isDynamic 死路径整体删除 | P0 | 0.5d | 3 | ⌛ | 冒烟+编辑器正常 |
+| 5 | isDynamic 死路径整体删除 | P0 | 0.5d | 3 | ✅ | 冒烟+编辑器正常 |
 | 6 | editor.cpp 子域拆分（stratum/svgAnim/crypto/text） | P1 | 2~3d | 3 | ⌛ | 纯搬运+editor.cpp<10K |
 | 7 | editor_ui.cpp 面板拆分+g_viewer 211 处同批 vacc | P1 | 3~4d | 6 | ⌛ | 拆分/改写分批提交+直引数下降 |
 | 8 | texture_cache 删 2 冗余 include | P1 | 10min | — | ⌛ | build 零错 |
@@ -146,11 +146,12 @@
 
 ## 10. 执行进展
 
-（待填：每完成一项记录提交链、验收数据与基线变化）
+（P0 五项已完成；提交哈希为 cherry-pick 线性化到 main 后的）
 
 | 项 | 提交链 | 验收数据 | 基线变化 |
 |---|---|---|---|
 | 1 | 4175543b0 | gate exit 0 | dbg_print 1,824→1,811 回平 |
 | 2 | ebf49b040 | .inc+注释体计入、--update 单调守卫、g_viewer 上调即红实测 | 基线重锚定 catch_empty 25→33(loose)/dbg_print 1,811→1,858/g_viewer 1,402 |
 | 3 | ce527c309、2b3bbeb19、18ef86097 | ctest 10 项全绿；install 路由 CTest 前置门禁 | — |
-| 4 | 81a776698 | gate exit 0；build.bat 零新警告（仅存量 env C4101×3+particle_ui C4996×2）；ctest 10 全绿；`--exit-sec 5` 冒烟+`--debug-server` 冒烟 exit 0 | catch_empty 33→**0**（--update 归 0）；dbg_print/mpv_raw_try/g_viewer 持平 |
+| 4 | 7d757c6fd | gate exit 0；build.bat 零新警告（仅存量 env C4101×3+particle_ui C4996×2）；ctest 10 全绿；`--exit-sec 5` 冒烟+`--debug-server` 冒烟 exit 0 | catch_empty 33→**0**（--update 归 0）；dbg_print/mpv_raw_try/g_viewer 持平 |
+| 5 | fee1776a6 | grep 实证 createDynamicMesh/updateDynamicMesh/renderDynamicMesh 全仓零调用者；3 文件 9+/62−；build.bat 零新警告；ctest 10 全绿；`--exit-sec 5` 冒烟 exit 0；含热重载路径 lay4f 复制粘贴矛盾布局真 bug 删除 | 计数类指标持平（删除无新增计数面）；render_backend_dx11.cpp 4,926→4,889 |
