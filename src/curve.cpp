@@ -117,7 +117,7 @@ bool pruneOrphanWaterRippleSlots() {
   if (g_overlay.imageRipple.erase(path) == 0)
     return false;
   g_overlay.save(path);
-  dbgPrint("[#10446] 已删除无线框残留水波参数: %s\n", path.c_str());
+  LOGD("[#10446] 已删除无线框残留水波参数: %s\n", path.c_str());
   return true;
 }
 
@@ -341,7 +341,7 @@ static PhysicsParams *currentImageSwitchOverride() {
 void setRuntimeClothEnabled(bool v) {
   g_config.clothEnabled = v;
   PhysicsParams *pp = currentImageSwitchOverride();
-  dbgPrint("[cloth] setRuntime v=%d cur=%s swActive=%d\n", v ? 1 : 0,
+  LOGD("[cloth] setRuntime v=%d cur=%s swActive=%d\n", v ? 1 : 0,
            g_overlay.currentImage.c_str(), (pp && pp->swActive) ? 1 : 0);
   if (pp && pp->swActive) {
     pp->swCloth = v;
@@ -772,9 +772,9 @@ void OverlayState::setCurrentImage(const std::string &path) {
       // (不持久化; 右键菜单/热键可临时开启, 图片参数面板可持久化开启)
       if (normPath.find("#p") != std::string::npos) {
         g_config.clothEnabled = false;
-        dbgPrint("[cloth] virtual page default off: %s\n", normPath.c_str());
+        LOGD("[cloth] virtual page default off: %s\n", normPath.c_str());
       } else {
-        dbgPrint("[cloth] switches from defaults: %s cloth=%d\n",
+        LOGD("[cloth] switches from defaults: %s cloth=%d\n",
                  normPath.c_str(), g_config.clothEnabled ? 1 : 0);
       }
     }
@@ -808,7 +808,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
       g_config.airwaveIdleMult = isMusicFileMode ? 1.0f : 0.0f;
     }
     // 诊断探针(以-debug/--log等日志模式): 切图默认值链路
-    dbgPrint("[声浪#1673] 切图默认: img='%s' curves=%d ripple=%d particles=%d "
+    LOGD("[声浪#1673] 切图默认: img='%s' curves=%d ripple=%d particles=%d "
              "sway=%d airwaveOverride=%d 鈫?idleMult=%.2f\n",
              normPath.c_str(), (int)hasCurves, (int)hasRipple,
              (int)hasParticles, (int)hasSway, (int)hasAirwaveOverride,
@@ -1358,7 +1358,7 @@ bool OverlayState::undo() {
   // 或把编辑器曲线快照混入redoStack串台到看图模式)。
   if (activeCurveOverride)
     return false;
-  dbgPrint("[Undo#1818] undo()调用: undo栈=%zu redo栈=%zu\n", undoStack.size(),
+  LOGD("[Undo#1818] undo()调用: undo栈=%zu redo栈=%zu\n", undoStack.size(),
            redoStack.size());
   ensureHistoryLoaded(); // (#2558) 恢复磁盘历史(在observe入栈之前)
   // 未入栈的粒子持久化变更先入栈 (可能与栈空判断交互, 必须先observe)
@@ -1382,7 +1382,7 @@ bool OverlayState::undo() {
   undoStack.pop_back();
   currentCurves() = std::move(snap.curves);
   if (snap.hasParticles) {
-    dbgPrint("[Undo#1818] undo恢复粒子: slots=%zu\n", snap.particles.size());
+    LOGD("[Undo#1818] undo恢复粒子: slots=%zu\n", snap.particles.size());
     restoreParticlesForUndo(snap.particles);
   }
   undoParticlesLastPush = false; // 栈顶已被消费
@@ -1416,7 +1416,7 @@ bool OverlayState::redo() {
   redoStack.pop_back();
   currentCurves() = std::move(snap.curves);
   if (snap.hasParticles) {
-    dbgPrint("[Undo#1818] redo恢复粒子: slots=%zu\n", snap.particles.size());
+    LOGD("[Undo#1818] redo恢复粒子: slots=%zu\n", snap.particles.size());
     restoreParticlesForUndo(snap.particles);
   }
   undoParticlesLastPush = false; // 栈顶为本次压入的当前状态快照
@@ -1488,7 +1488,7 @@ void OverlayState::observeParticlesForUndo() {
   redoStack.clear(); // 新动作作废重做历史
   undoParticlesLastPush = true;
   historyDirty = true; // (#2558) 栈变化 → save时落盘history
-  dbgPrint("[Undo#1818] 粒子编辑入栈: undo=%zu burst=%d\n", undoStack.size(),
+  LOGD("[Undo#1818] 粒子编辑入栈: undo=%zu burst=%d\n", undoStack.size(),
            burst ? 1 : 0);
 }
 
@@ -2050,7 +2050,7 @@ std::shared_ptr<const json> sidecarJsonForImage(const std::string &imagePath) {
   else if (factory && !factory->empty() && tsOf(factory) > tsOf(derived))
     win = &factory;   // 新数据优先
   if (packOnly)
-    dbgPrint("[sidecar#2496] 出厂图sidecar 源=包内 结果=%s\n",
+    LOGD("[sidecar#2496] 出厂图sidecar 源=包内 结果=%s\n",
              (*win && !(*win)->empty()) ? "命中" : "未命中");
   return *win;
 }
@@ -2105,7 +2105,7 @@ void OverlayState::pumpSidecarAsync() {
       parseImageJsonEntry(j.dir, j.imagePath, j.fname, *jp);
     s_asnApplied.insert(sidecarKey(j.path));
   }
-  dbgPrint("[启动细分] sidecar异步应用%d条\n", (int)todo.size());
+  LOGD("[启动细分] sidecar异步应用%d条\n", (int)todo.size());
 }
 
 // curve.h 声明: photo_editor等跨TU写入方落盘后调用
@@ -2441,7 +2441,7 @@ static json historyToJsonObj(const std::vector<OverlayState::OverlaySnapshot> &h
                      ? hist.size() - OverlayState::MAX_PERSIST_UNDO
                      : 0;
   if (start > 0)
-    dbgPrint("[Overlay] historyToJsonObj: 截断历史 %zu→%zu 条\n",
+    LOGD("[Overlay] historyToJsonObj: 截断历史 %zu→%zu 条\n",
              hist.size(), hist.size() - start);
   for (size_t i = start; i < hist.size(); ++i)
     arr.push_back(snapshotToJsonObj(hist[i]));
@@ -2715,7 +2715,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   // 写文?
   std::ofstream f = openUtf8Ofstream(cachePath);
   if (!f) {
-    dbgPrint("[Overlay] saveToJson: FAILED to open %s\n", cachePath.c_str());
+    LOGW("[Overlay] saveToJson: FAILED to open %s\n", cachePath.c_str());
     return;
   }
   f << imgObj.dump(2);
@@ -2724,7 +2724,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
   // 设置隐藏属?
   setFileHidden(cachePath);
   sidecarPut(cachePath, imgObj);   // (#2345) 落盘后同步解析缓存(免下次读盘解析)
-  dbgPrint("[Overlay] saveToJson: wrote %s\n", cachePath.c_str());
+  LOGI("[Overlay] saveToJson: wrote %s\n", cachePath.c_str());
 
   // (#13677) 粒子/天气/水波/物理/设置等特效持久化 = 画面变化 → 缩略图必须更新：
   // 这些只在 GPU 合成帧里(CPU 解码看不到)，按当前渲染帧采集写 .fcc_cache jpg
@@ -2747,12 +2747,12 @@ bool OverlayState::saveToJsonFccContainer(const std::string &imagePath) const {
   json imgObj = buildImageJsonObj(this, imagePath, nowTs);
 
   if (!fcp::writeFcpMetadata(imagePath, imgObj.dump(2))) {
-    dbgPrint("[Overlay] saveToJsonFcc: FAILED write container %s\n",
+    LOGW("[Overlay] saveToJsonFcc: FAILED write container %s\n",
              imagePath.c_str());
     return false;   // 写失败: 保留容器原状, 下次再试
   }
   fccMetaCacheInvalidate(imagePath);   // 写后失效容器元数据缓存(不依赖mtime精度)
-  dbgPrint("[Overlay] saveToJsonFcc: 元数据入队内存overlay(后台异步落盘) %s\n",
+  LOGD("[Overlay] saveToJsonFcc: 元数据入队内存overlay(后台异步落盘) %s\n",
            imagePath.c_str());
 
   // 历史条目: 仅栈变化时写(#2558高频save不重复dump大体积历史)
@@ -2778,7 +2778,7 @@ void OverlayState::saveHistoryJson(const std::string &imagePath) const {
       // 无历史 → 删除容器历史条目(保持干净; 无条目则零重写)
       if (!fcp::loadFcpHistory(imagePath).empty() &&
           fcp::writeFcpHistory(imagePath, ""))
-        dbgPrint("[Overlay] saveHistoryJson: removed empty history entry %s\n",
+        LOGD("[Overlay] saveHistoryJson: removed empty history entry %s\n",
                  imagePath.c_str());
       return;
     }
@@ -2787,10 +2787,10 @@ void OverlayState::saveHistoryJson(const std::string &imagePath) const {
     hist["undo"] = historyToJsonObj(undoStack);
     hist["redo"] = historyToJsonObj(redoStack);
     if (fcp::writeFcpHistory(imagePath, hist.dump()))   // 紧凑格式(大数组体积/IO减半)
-      dbgPrint("[Overlay] saveHistoryJson: wrote container entry %s (undo=%zu redo=%zu)\n",
+      LOGI("[Overlay] saveHistoryJson: wrote container entry %s (undo=%zu redo=%zu)\n",
                imagePath.c_str(), undoStack.size(), redoStack.size());
     else
-      dbgPrint("[Overlay] saveHistoryJson: FAILED write container %s\n",
+      LOGW("[Overlay] saveHistoryJson: FAILED write container %s\n",
                imagePath.c_str());
     return;
   }
@@ -2804,7 +2804,7 @@ void OverlayState::saveHistoryJson(const std::string &imagePath) const {
       SetFileAttributesW(fcc::utf8ToWide(histPath).c_str(),
                          FILE_ATTRIBUTE_NORMAL);
       fs::remove(fs::u8path(histPath), ec);
-      dbgPrint("[Overlay] saveHistoryJson: removed empty history %s\n",
+      LOGD("[Overlay] saveHistoryJson: removed empty history %s\n",
                histPath.c_str());
     }
     return;
@@ -2818,14 +2818,14 @@ void OverlayState::saveHistoryJson(const std::string &imagePath) const {
   fccEnsureHiddenDir(fs::u8path(getFccCacheDir(imagePath)));
   std::ofstream f = openUtf8Ofstream(histPath);
   if (!f) {
-    dbgPrint("[Overlay] saveHistoryJson: FAILED to open %s\n",
+    LOGW("[Overlay] saveHistoryJson: FAILED to open %s\n",
              histPath.c_str());
     return;
   }
   f << hist.dump();   // 紧凑格式(无缩进): 大数组体积/IO减半
   f.close();
   setFileHidden(histPath);
-  dbgPrint("[Overlay] saveHistoryJson: wrote %s (undo=%zu redo=%zu)\n",
+  LOGI("[Overlay] saveHistoryJson: wrote %s (undo=%zu redo=%zu)\n",
            histPath.c_str(), undoStack.size(), redoStack.size());
 }
 
@@ -2856,7 +2856,7 @@ static void migrateUndoRedoToHistoryFile(const std::string &imagePath,
       hf.close();
       setFileHidden(histPath);
     } else {
-      dbgPrint("[Undo#2558] 迁移失败: 无法写 %s (保留.fcc.json原样)\n",
+      LOGW("[Undo#2558] 迁移失败: 无法写 %s (保留.fcc.json原样)\n",
                histPath.c_str());
       return;   // 写失败不剥离 .fcc.json, 下次再试
     }
@@ -2873,7 +2873,7 @@ static void migrateUndoRedoToHistoryFile(const std::string &imagePath,
     f.close();
     setFileHidden(cachePath);
     sidecarPut(cachePath, newObj);
-    dbgPrint("[Undo#2558] 旧档undo/redo已迁移到history文件并瘦身 %s\n",
+    LOGI("[Undo#2558] 旧档undo/redo已迁移到history文件并瘦身 %s\n",
              cachePath.c_str());
   }
 }
@@ -3103,7 +3103,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
     double d = std::chrono::duration<double, std::milli>(
                    std::chrono::steady_clock::now() - last).count();
     last = std::chrono::steady_clock::now();
-    if (d > 8.0) dbgPrint("[启动细分] sidecar %s: +%.0fms\n", what, d);
+    if (d > 8.0) LOGD("[启动细分] sidecar %s: +%.0fms\n", what, d);
   };
   std::string dir = getDir(imagePath);
   std::string cacheDir = getFccCacheDir(imagePath);
@@ -3168,7 +3168,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
   }
   fms("loadFromJson:全目录扫描(缓存命中部分)");   // (#2345) 打点
   if (nScanned || nQueued)
-    dbgPrint("[启动细分] sidecar 全目录扫描: 即时应用%zu条 后台投递%zu条\n",
+    LOGD("[启动细分] sidecar 全目录扫描: 即时应用%zu条 后台投递%zu条\n",
              nScanned, nQueued);
 }
 
@@ -3205,14 +3205,14 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
       size_t start =
           arr->size() > MAX_PERSIST_UNDO ? arr->size() - MAX_PERSIST_UNDO : 0;
       if (start > 0)
-        dbgPrint("[Undo#1818] 载入%s截断 %zu→%zu 条\n", what, arr->size(),
+        LOGD("[Undo#1818] 载入%s截断 %zu→%zu 条\n", what, arr->size(),
                  arr->size() - start);
       for (size_t i = start; i < arr->size(); ++i)
         stack.push_back(snapshotFromJson((*arr)[i]));
     };
     loadArr(undoArr, undoStack, "undo");
     loadArr(redoArr, redoStack, "redo");
-    dbgPrint("[Overlay] loadUndoRedoFromJson: undo=%zu redo=%zu for %s\n",
+    LOGD("[Overlay] loadUndoRedoFromJson: undo=%zu redo=%zu for %s\n",
              undoStack.size(), redoStack.size(), fname.c_str());
     return;
   }
@@ -3244,7 +3244,7 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
         redoArr = &(*imgObj)["redo"];
       if (undoArr || redoArr) {
         migrateUndoRedoToHistoryFile(imagePath, *imgObj);
-        dbgPrint("[Undo#2558] 懒加载回退迁移: %s\n", fname.c_str());
+        LOGD("[Undo#2558] 懒加载回退迁移: %s\n", fname.c_str());
       }
     }
   }
@@ -3256,14 +3256,14 @@ void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
     size_t start =
         arr->size() > MAX_PERSIST_UNDO ? arr->size() - MAX_PERSIST_UNDO : 0;
     if (start > 0)
-      dbgPrint("[Undo#1818] 载入%s截断 %zu→%zu 条\n", what, arr->size(),
+      LOGD("[Undo#1818] 载入%s截断 %zu→%zu 条\n", what, arr->size(),
                arr->size() - start);
     for (size_t i = start; i < arr->size(); ++i)
       stack.push_back(snapshotFromJson((*arr)[i]));
   };
   loadArr(undoArr, undoStack, "undo");
   loadArr(redoArr, redoStack, "redo");
-  dbgPrint("[Overlay] loadUndoRedoFromJson: undo=%zu redo=%zu for %s\n",
+  LOGD("[Overlay] loadUndoRedoFromJson: undo=%zu redo=%zu for %s\n",
            undoStack.size(), redoStack.size(), fname.c_str());
 }
 
@@ -3675,7 +3675,7 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
   // 读取当前图片数据 (排除undo/redo), 写入元数?
   json imgObj = loadImageJsonObj(imagePath);
   if (imgObj.empty()) {
-    dbgPrint("[元数据] saveToMetadata: 无 %s 的配置数据\n", imagePath.c_str());
+    LOGD("[元数据] saveToMetadata: 无 %s 的配置数据\n", imagePath.c_str());
     return false;
   }
 
@@ -3686,10 +3686,10 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
   std::string jsonStr = imgObj.dump();
   bool ok = image_meta::writeMeta(imagePath, jsonStr);
   if (ok) {
-    dbgPrint("[元数据] saveToMetadata 成功: %s (数据字段数=%d, JSON长度=%zu)\n",
+    LOGI("[元数据] saveToMetadata 成功: %s (数据字段数=%d, JSON长度=%zu)\n",
              imagePath.c_str(), (int)imgObj.size(), jsonStr.size());
   } else {
-    dbgPrint("[元数据] saveToMetadata 失败: %s\n", imagePath.c_str());
+    LOGW("[元数据] saveToMetadata 失败: %s\n", imagePath.c_str());
   }
   return ok;
 }
@@ -3708,7 +3708,7 @@ void OverlayState::load(const std::string &imagePath) {
     double d = std::chrono::duration<double, std::milli>(
                    std::chrono::steady_clock::now() - last).count();
     last = std::chrono::steady_clock::now();
-    if (d > 8.0) dbgPrint("[启动细分] sidecar %s: +%.0fms\n", what, d);
+    if (d > 8.0) LOGD("[启动细分] sidecar %s: +%.0fms\n", what, d);
   };
   undoStack.clear();
   redoStack.clear();
@@ -3794,7 +3794,7 @@ void OverlayState::load(const std::string &imagePath) {
 
     // 时间戳比较 jsonTs >= embeddedMetaTs → 使用 .fcc.json (向后兼容旧ts的老数据)
     if (hasJsonData && jsonTs >= embeddedMetaTs) {
-      dbgPrint("[元数据] 内嵌封面'%s': 使用.fcc.json(用户编辑, jsonTs=%lld metaTs=%lld)\n",
+      LOGD("[元数据] 内嵌封面'%s': 使用.fcc.json(用户编辑, jsonTs=%lld metaTs=%lld)\n",
                embeddedLabel.c_str(), (long long)jsonTs, (long long)embeddedMetaTs);
       loadFromJson(imagePath);
       return;
@@ -3841,7 +3841,7 @@ void OverlayState::load(const std::string &imagePath) {
                        loadedPhysics.settingsActive;
         if (loadedParticle.preset >= 0 || !loadedParticlesList.empty()) hasData = true;
         if (hasData) {
-          dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu particles=%zu)\n",
+          LOGI("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu particles=%zu)\n",
                    embeddedLabel.c_str(), curves.size(), loadedParticlesList.size());
           if (hasRotation && rotations) {
             (*rotations)[imagePath] = rotation;
@@ -3918,7 +3918,7 @@ void OverlayState::load(const std::string &imagePath) {
 
   // 时间戳比较: 拆分文件更新或相等 → 使用拆分文件 (保持向后兼容)
   if (jsonHasEdits && jsonTs >= metaTs) {
-    dbgPrint("[元数据] '%s': 使用拆分文件(优先于图片元数据, jsonTs=%lld metaTs=%lld)\n",
+    LOGD("[元数据] '%s': 使用拆分文件(优先于图片元数据, jsonTs=%lld metaTs=%lld)\n",
              getFilename(imagePath).c_str(), (long long)jsonTs, (long long)metaTs);
     loadFromJson(imagePath);
     lms("loadFromJson(第3次解析+全目录扫描)");   // (#2345) 打点
@@ -4012,7 +4012,7 @@ void OverlayState::load(const std::string &imagePath) {
           // 迁移: 如果元数据中有 undo/redo, 转移到独立 history 文件
           // (不修改图片文件; 磁盘 history 数据优先 — 先懒加载恢复再判空)
           if (!undoHist.empty() || !redoHist.empty()) {
-            dbgPrint("[元数据] 检测到旧版 undo/redo, 正在迁移到history文件\n");
+            LOGI("[元数据] 检测到旧版 undo/redo, 正在迁移到history文件\n");
             ensureHistoryLoaded(); // (#2558) 磁盘历史优先(同旧语义: 拆分文件优先)
             // 如果拆分文件没有数据, 使用元数据中的 undo/redo
             // 纯曲线数组快照 → 转换为仅曲线条目 hasParticles=false
