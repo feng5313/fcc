@@ -302,7 +302,7 @@ public:
         dx11slot::unregisterShader(m_vs);   // (#2948) 设备/后端关闭: 清登记
         dx11slot::unregisterShader(m_ps);
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
-        SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
+        SAFE_RELEASE(m_inputLayout);
         SAFE_RELEASE(m_vsBlob);
         SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_eraseBlendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState); SAFE_RELEASE(m_rasterizerStateScissor); SAFE_RELEASE(m_samplerWrap); SAFE_RELEASE(m_samplerPoint);
         SAFE_RELEASE(m_eraseClipAlphaBlend);   // (#2738)
@@ -980,29 +980,10 @@ public:
         D3D11_BUFFER_DESC ibd = {}; ibd.ByteWidth = 6 * sizeof(unsigned int); ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
         D3D11_SUBRESOURCE_DATA isd = {}; isd.pSysMem = indices;
         ID3D11Buffer* ib = nullptr; g_dx11.device->CreateBuffer(&ibd, &isd, &ib);
-        MeshHandle h = m_nextMeshId++; m_meshes[h] = {vb, ib, 6, 4, 5*(UINT)sizeof(float), false}; m_meshDiv[h]=2;
+        MeshHandle h = m_nextMeshId++; m_meshes[h] = {vb, ib, 6, 4, 5*(UINT)sizeof(float)}; m_meshDiv[h]=2;
         return h;
     }
 
-    MeshHandle createDynamicMesh(const float* vertices, int vc, const unsigned int* indices, int ic) override {
-        D3D11_BUFFER_DESC vbd = {}; vbd.Usage = D3D11_USAGE_DYNAMIC;
-        vbd.ByteWidth = vc * 4 * sizeof(float); vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-        vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        D3D11_SUBRESOURCE_DATA vsd = {}; vsd.pSysMem = vertices;
-        ID3D11Buffer* vb = nullptr; g_dx11.device->CreateBuffer(&vbd, &vsd, &vb);
-        D3D11_BUFFER_DESC ibd = {}; ibd.ByteWidth = ic * sizeof(unsigned int); ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
-        D3D11_SUBRESOURCE_DATA isd = {}; isd.pSysMem = indices;
-        ID3D11Buffer* ib = nullptr; g_dx11.device->CreateBuffer(&ibd, &isd, &ib);
-        MeshHandle h = m_nextMeshId++; m_meshes[h] = {vb, ib, ic, vc, 4*(UINT)sizeof(float), true}; return h;
-    }
-    void updateDynamicMesh(MeshHandle mesh, const float* vertices, int vc) override {
-        auto it = m_meshes.find(mesh); if (it == m_meshes.end()) return;
-        D3D11_MAPPED_SUBRESOURCE mp = {};
-        if (SUCCEEDED(g_dx11.context->Map(it->second.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
-            memcpy(mp.pData, vertices, vc * 4 * sizeof(float));
-            g_dx11.context->Unmap(it->second.vb, 0); it->second.vertexCount = vc;
-        }
-    }
     void updateMeshVertices(MeshHandle mesh, const float* vertices, int vc) override {
         auto it = m_meshes.find(mesh); if (it == m_meshes.end()) return;
         D3D11_MAPPED_SUBRESOURCE mp = {};
@@ -1036,9 +1017,6 @@ public:
     }
 
     void destroyMesh(MeshHandle id) override { auto it=m_meshes.find(id); if(it!=m_meshes.end()){SAFE_RELEASE(it->second.vb);SAFE_RELEASE(it->second.ib);m_meshes.erase(it);} }
-    void renderDynamicMesh(MeshHandle mesh, TexHandle tex, const Mat4& mvp, float alpha) override {
-        renderMesh(mesh, tex, mvp, alpha, 0, 0, 0);
-    }
 
     void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4& mvp, float alpha,
                     float shadowPadX, float shadowPadY, float shadowOpacity,
@@ -1072,7 +1050,7 @@ public:
         if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
 
         ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);
-        ctx->IASetInputLayout(m.isDynamic ? m_inputLayoutDyn : m_inputLayout);
+        ctx->IASetInputLayout(m_inputLayout);
         UINT stride = m.stride, off = 0;
         ctx->IASetVertexBuffers(0, 1, &m.vb, &stride, &off);
         ctx->IASetIndexBuffer(m.ib, DXGI_FORMAT_R32_UINT, 0);
@@ -3464,10 +3442,10 @@ public:
     }
 
 private:
-    struct MeshInfo { ID3D11Buffer* vb=nullptr; ID3D11Buffer* ib=nullptr; int indexCount=0,vertexCount=0; UINT stride=0; bool isDynamic=false; };
+    struct MeshInfo { ID3D11Buffer* vb=nullptr; ID3D11Buffer* ib=nullptr; int indexCount=0,vertexCount=0; UINT stride=0; };
     BackendConfig m_cfg;
     ID3D11VertexShader* m_vs=nullptr; ID3D11PixelShader* m_ps=nullptr;
-    ID3D11InputLayout* m_inputLayout=nullptr; ID3D11InputLayout* m_inputLayoutDyn=nullptr;
+    ID3D11InputLayout* m_inputLayout=nullptr;
     ID3DBlob* m_vsBlob=nullptr;
     ID3D11BlendState* m_blendState=nullptr; ID3D11BlendState* m_eraseBlendState=nullptr;
     ID3D11BlendState* m_eraseClipAlphaBlend = nullptr;   // (#2738) straight擦除: 只调制A
@@ -3694,12 +3672,6 @@ public:
         };
         if (FAILED(g_dx11.device->CreateInputLayout(lay5f, 2, m_vsBlob->GetBufferPointer(), m_vsBlob->GetBufferSize(), &m_inputLayout))) return false;
 
-        D3D11_INPUT_ELEMENT_DESC lay4f[] = {
-            {"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
-        };
-        if (FAILED(g_dx11.device->CreateInputLayout(lay4f, 2, m_vsBlob->GetBufferPointer(), m_vsBlob->GetBufferSize(), &m_inputLayoutDyn))) return false;
-
         D3D11_BUFFER_DESC cbd = {};
         cbd.Usage = D3D11_USAGE_DYNAMIC; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -3731,11 +3703,10 @@ public:
             b.release();
             return;
         }
-        // ---- 1. 主管线 (必成组: VS/PS/IL5/IL4 全部创建成功才替换) ----
+        // ---- 1. 主管线 (必成组: VS/PS/IL5 全部创建成功才替换) ----
         ID3D11VertexShader* newVS = nullptr;
         ID3D11PixelShader* newPS = nullptr;
         ID3D11InputLayout* newIL5 = nullptr;
-        ID3D11InputLayout* newIL4 = nullptr;
         bool ok = SUCCEEDED(g_dx11.device->CreateVertexShader(
                                 b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize(), nullptr, &newVS)) && newVS &&
                   SUCCEEDED(g_dx11.device->CreatePixelShader(
@@ -3747,31 +3718,23 @@ public:
         if (ok)
             ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
                     lay5f, 2, b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize(), &newIL5)) && newIL5;
-        D3D11_INPUT_ELEMENT_DESC lay4f[] = {
-            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
-        };
-        if (ok)
-            ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
-                    lay4f, 2, b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize(), &newIL4)) && newIL4;
         if (!ok) {
             dbgPrint("[DX11] 热重载: image shader 对象创建失败, 保留旧shader\n");
             if (newVS) newVS->Release();
             if (newPS) newPS->Release();
             if (newIL5) newIL5->Release();
-            if (newIL4) newIL4->Release();
             b.release();
             return;
         }
         dx11slot::unregisterShader(m_vs);   // (#2948) 防指针复用产生错误期望
         dx11slot::unregisterShader(m_ps);
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
-        SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
+        SAFE_RELEASE(m_inputLayout);
         SAFE_RELEASE(m_vsBlob);
         m_vs = newVS; m_ps = newPS;
         dx11slot::registerShader(m_vs, b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize());
         dx11slot::registerShader(m_ps, b.psBlob->GetBufferPointer(), b.psBlob->GetBufferSize());
-        m_inputLayout = newIL5; m_inputLayoutDyn = newIL4;
+        m_inputLayout = newIL5;
         m_vsBlob = b.vsBlob;               // 所有权转移(mesh deform 复用)
         b.vsBlob = nullptr;
         b.psBlob->Release(); b.psBlob = nullptr;
@@ -4081,7 +4044,7 @@ private:
         D3D11_BUFFER_DESC ibd={}; ibd.ByteWidth=(UINT)(idx.size()*sizeof(unsigned int)); ibd.BindFlags=D3D11_BIND_INDEX_BUFFER;
         D3D11_SUBRESOURCE_DATA isd={}; isd.pSysMem=idx.data();
         ID3D11Buffer* ib=nullptr; g_dx11.device->CreateBuffer(&ibd,&isd,&ib);
-        MeshHandle h=m_nextMeshId++; m_meshes[h]={vb,ib,ic,vc,5*(UINT)sizeof(float),false}; m_meshDiv[h]=div; return h;
+        MeshHandle h=m_nextMeshId++; m_meshes[h]={vb,ib,ic,vc,5*(UINT)sizeof(float)}; m_meshDiv[h]=div; return h;
     }
 };
 // (事务#2544) 上传微基准判定类外定义 — atomic 初始化器非 constexpr,

@@ -568,8 +568,6 @@ static void decodeMaskLinksAttr(const std::string& s, EditorAdjustData& a) {
 // ============================================================================
 // 编辑器专用简单四边形网格 (4顶点6索引)
 // 替代512×512物理变形网格: 编辑器渲染平面2D图层不需要26万顶点
-// 使用createDynamicMesh(stride=4: x,y,u,v), VS的input layout (m_inputLayoutDyn)
-// 匹配4-float stride, VS shader中pos.z不被使用, 安全
 // ============================================================================
 render::MeshHandle g_editorMesh = render::INVALID_MESH;
 

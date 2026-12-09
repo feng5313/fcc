@@ -166,15 +166,6 @@ public:
   // srv=nullptr时禁用变形, 使用原始VBO顶点位置
   virtual void setDeformBuffer(void *srv, int vertexCount) = 0;
 
-  // ---- 动态网格 ----
-  // 创建一个从交错顶点数据 [x,y,u,v]*N 和索引构建的动态网格
-  virtual MeshHandle createDynamicMesh(const float *vertices, int vertexCount,
-                                       const unsigned int *indices,
-                                       int indexCount) = 0;
-  // 更新动态网格的顶点位置（仅更新位置，UV 保持不变）
-  virtual void updateDynamicMesh(MeshHandle mesh, const float *vertices,
-                                 int vertexCount) = 0;
-
   // ---- 渲染 ----
   // 设置强制不透明模式（音乐模式用：忽略纹理alpha，黑色区域不透明）
   virtual void setForceOpaque(bool v) = 0;
@@ -221,11 +212,6 @@ public:
                           float shadowOpacity = 0.0f,
                           int premulSample = 0,
                           const float* uvRect = nullptr) = 0;
-
-  // 渲染动态网格（布料专用）：简单纹理映射，无阴影逻辑
-  // UV 直接作为纹理坐标采样，适合 [0,1] 归一化顶点坐标
-  virtual void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
-                                 const Mat4 &mvp, float alpha = 1.0f) = 0;
 
   // ---- GPU反色光标 (直接在backbuffer上反色绘制) ----
   // 在屏幕坐标(sx,sy)处绘制反色光标环, radius=屏幕像素半径
