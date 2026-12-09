@@ -28,12 +28,10 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"     // shader 外部化+热重载
-#include "main_dispatch.h"      // fcc::mainThreadPost (后台编译完成主线程换装)
+#include "shader_build_boilerplate.h" // #3177 五件套样板(Gate+kick, 命名spawn派发)
 
-#include <atomic>
 #include <memory>
 #include <string>
-#include <thread>
 
 #include <algorithm>
 #include <cmath>
@@ -848,14 +846,11 @@ int precompileShadersImpl() {
 } // namespace
 
 // ---- 资源热重载: 后台编译 + 主线程换装 (#10138) ----
-static std::atomic<bool> s_bgInflight{false};
+static fcc::shaderbg::Gate s_bgGate{"sway"};   // #3177 五件套样板闸(命名线程)
 static int s_bgTriedGen = -1;
 
-bool tryBeginBgCompile() {
-    bool idle = false;
-    return s_bgInflight.compare_exchange_strong(idle, true);
-}
-void endBgCompile() { s_bgInflight.store(false); }
+bool tryBeginBgCompile() { return s_bgGate.tryBegin(); }
+void endBgCompile() { s_bgGate.end(); }
 
 void ShaderBuild::release() {
     if (vs) vs->Release();
@@ -1047,20 +1042,10 @@ void adoptShaders(ShaderBuild& b) {
 }
 
 // 首编后台派发: 主线程 ensureShaders/ensureSolver 发现缺失时调用。
+// #3177: 手写五件套+detach → 样板 Gate+kick 一行转发(命名 spawn, 退出可 join)。
 void kickBgCompile() {
-    unsigned v = shaderMgr::version();
-    if (s_bgTriedGen == (int)v) return;
-    if (!tryBeginBgCompile()) return;
-    s_bgTriedGen = (int)v;
-    std::thread([] {
-        auto b = std::make_shared<ShaderBuild>();
-        bool ok = compileShadersBg(*b);
-        fcc::mainThreadPost([b, ok] {
-            if (ok) adoptShaders(*b);
-            else b->release();
-            endBgCompile();
-        });
-    }).detach();
+    fcc::shaderbg::kick<ShaderBuild>(s_bgGate, s_bgTriedGen, compileShadersBg,
+                                     adoptShaders);
 }
 
 
