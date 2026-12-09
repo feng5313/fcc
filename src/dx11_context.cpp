@@ -198,9 +198,9 @@ static void loadDLLs() {
             WideCharToMultiByte(CP_UTF8, 0, dllPath, -1, u8, sizeof(u8),
                                 nullptr, nullptr);
             if (slash && _wcsnicmp(dllPath, exeDir, wcslen(exeDir)) == 0) {
-                dbgPrint("[DX11] wine: 原生 d3dcompiler 已加载(%s)\n", u8);
+                LOGD("[DX11] wine: 原生 d3dcompiler 已加载(%s)\n", u8);
             } else {
-                dbgPrint("[DX11] wine: d3dcompiler 非原生版(%s) — "
+                LOGW("[DX11] wine: d3dcompiler 非原生版(%s) — "
                          "建议将原生 d3dcompiler_47.dll(VC++ 可再发行文件)复制到 "
                          "exe 目录(--prefer-native 自动优先加载)\n", u8);
             }
@@ -343,7 +343,7 @@ bool dx11LowEndGpu() {
     }
     factory->Release();
     v = low ? 1 : 0;
-    dbgPrint("[DX11] 低性能硬件判定=%d (无卡/集显级→特效默认无)\n", v);
+    LOGD("[DX11] 低性能硬件判定=%d (无卡/集显级→特效默认无)\n", v);
     return v == 1;
 }
 
@@ -449,7 +449,7 @@ bool dx11FxLowEndGpu() {
     }
     factory->Release();
     v = within ? 1 : 0;
-    dbgPrint("[DX11] 特效默认关闭门槛=%d (不超过HD Graphics 520/无卡→特效默认无)\n", v);
+    LOGD("[DX11] 特效默认关闭门槛=%d (不超过HD Graphics 520/无卡→特效默认无)\n", v);
     return v == 1;
 }
 
@@ -515,10 +515,10 @@ bool dx11UplwActive() {
         const char* g = fcc::envGet("FCC_UPLW");
         if (g && *g == '1') {
             v = 1;
-            dbgPrint("[DX11] FCC_UPLW=1: 强制UPLW立即呈现路径\n");
+            LOGD("[DX11] FCC_UPLW=1: 强制UPLW立即呈现路径\n");
         } else if (g && *g == '0') {
             v = 0;
-            dbgPrint("[DX11] FCC_UPLW=0: UPLW禁用%s\n",
+            LOGD("[DX11] FCC_UPLW=0: UPLW禁用%s\n",
                      fccRunningUnderWine() ? " (wine: 降级blt+SLWA(255)不透明)" : "");
         } else if (dx11HasIntelAdapter() && !dx11HasNvidiaAdapter() &&
                    !(e && *e == '0')) {
@@ -529,15 +529,15 @@ bool dx11UplwActive() {
             // 强制 UPLW 作对照档。
             if (dx11LowEndGpu() && !(e && *e == '1')) {
                 v = 0;
-                dbgPrint("[DX11] 低性能Intel集显: DComp GPU合成直呈默认 (#2678, "
+                LOGI("[DX11] 低性能Intel集显: DComp GPU合成直呈默认 (#2678, "
                          "UPLW回读pres实测200~526ms=交互卡顿真凶; "
                          "FCC_INTEL_UPLW=1 可回退UPLW)\n");
             } else {
                 v = 1;
                 if (e && *e == '1')
-                    dbgPrint("[DX11] FCC_INTEL_UPLW=1: Intel UPLW立即呈现已为默认路径 (冗余)\n");
+                    LOGD("[DX11] FCC_INTEL_UPLW=1: Intel UPLW立即呈现已为默认路径 (冗余)\n");
                 else
-                    dbgPrint("[DX11] Intel UPLW立即呈现默认启用 (#2428; "
+                    LOGI("[DX11] Intel UPLW立即呈现默认启用 (#2428; "
                              "FCC_INTEL_UPLW=0 可回退DComp)\n");
             }
         } else if (fccRunningUnderWine()) {
@@ -549,7 +549,7 @@ bool dx11UplwActive() {
             // 呈现); 特效动画每帧回读(wine 下 DXVK staging Map 通常数ms,
             // 慢驱动可手动降特效档)。FCC_UPLW=0 可选 blt 不透明对照。
             v = 1;
-            dbgPrint("[DX11] wine UPLW立即呈现默认启用 (#2545; "
+            LOGI("[DX11] wine UPLW立即呈现默认启用 (#2545; "
                      "FCC_UPLW=0 可降级blt不透明)\n");
         } else {
             v = 0;
@@ -566,7 +566,7 @@ bool dx11DCompUnavailable() {
         const char* e = fcc::envGet("FCC_DCOMP_UNAVAILABLE");
         s_cached = (e && *e == '1') ? 1 : (fccRunningUnderWine() ? 1 : 0);
         if (s_cached)
-            dbgPrint("[DX11] DComp不可用(%s): 呈现降级 — 不创建合成交换链/DComp对象\n",
+            LOGW("[DX11] DComp不可用(%s): 呈现降级 — 不创建合成交换链/DComp对象\n",
                      (e && *e == '1') ? "FCC_DCOMP_UNAVAILABLE=1"
                                       : "wine dcomp stub");
     }
@@ -622,7 +622,7 @@ bool dx11SlowGpuAdapt() {
             if (now - s_sgaAboveAt >= 3.0 && now - s_sgaLatchedAt >= 60.0) {
                 s_sgaLatched = false;
                 s_sgaBelowAt = s_sgaAboveAt = -1.0;
-                dbgPrint("[slowGpu] 解除慢GPU锁存(EMA=%.1f, 恢复全分辨率/帧率)\n",
+                LOGI("[slowGpu] 解除慢GPU锁存(EMA=%.1f, 恢复全分辨率/帧率)\n",
                          s_sgaEma);
             }
         } else {
@@ -641,7 +641,7 @@ bool dx11SlowGpuAdapt() {
                 s_sgaLatched = true;
                 s_sgaLatchedAt = now;
                 s_sgaAboveAt = -1.0;
-                dbgPrint("[slowGpu] 锁存慢GPU模式(EMA=%.1f 持续1s, "
+                LOGW("[slowGpu] 锁存慢GPU模式(EMA=%.1f 持续1s, "
                          "现仅诊断——渲染降分链已撤销(02b43c67b), "
                          "High档恒全分辨率)\n", s_sgaEma);
             }
@@ -707,7 +707,7 @@ bool dx11IsWarpSoftwareAdapter() {
                     char name[128] = {};
                     WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name,
                                         sizeof(name), nullptr, nullptr);
-                    dbgPrint("[DX11] 适配器0: ven=0x%04X %s%s\n", desc.VendorId, name,
+                    LOGD("[DX11] 适配器0: ven=0x%04X %s%s\n", desc.VendorId, name,
                              isVM ? " (VM/BasicRenderDriver→HWND兼容模式)" : "");
                 }
                 adapter->Release();
@@ -720,7 +720,7 @@ bool dx11IsWarpSoftwareAdapter() {
             IDXGIAdapter1* real = dx11FindRealHardwareAdapter();
             if (!real) {
                 isVM = true;
-                dbgPrint("[DX11] 无真实硬件适配器(全软件/枚举异常) → VM/软件渲染\n");
+                LOGW("[DX11] 无真实硬件适配器(全软件/枚举异常) → VM/软件渲染\n");
             } else {
                 real->Release();
             }
@@ -771,7 +771,7 @@ bool dx11HasUserGpuPreference() {
         }
     }
     if (explicitGpu)
-        dbgPrint("[DX11] 图形设置GPU preference已检出 → 设备遵循系统默认适配器\n");
+        LOGD("[DX11] 图形设置GPU preference已检出 → 设备遵循系统默认适配器\n");
     s_cached = explicitGpu ? 1 : 0;
     return explicitGpu;
 }
@@ -892,7 +892,7 @@ static IDXGIAdapter1* pickDisplayAdapter() {
         char name[128] = {};
         WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name,
                             sizeof(name), nullptr, nullptr);
-        dbgPrint("[DX11] 设备改用显示适配器: %s (适配器0无输出, 消除跨卡合成)\n", name);
+        LOGI("[DX11] 设备改用显示适配器: %s (适配器0无输出, 消除跨卡合成)\n", name);
     }
     return primaryOwner;
 }
@@ -1265,7 +1265,7 @@ private:
         if (s_gateLastMs < kGateJitMs) {
             if (++s_gateSub10 >= kGateRetireAfter && s_gateSleepMs < 1.0) {
                 s_gateEnabled = false;
-                dbgPrint("[DX11] 错峰门自适应摘除: 连续%d次创建全<%.0fms且零Sleep"
+                LOGI("[DX11] 错峰门自适应摘除: 连续%d次创建全<%.0fms且零Sleep"
                          " — 驱动无JIT风暴, 恢复并行创建(过门%d次)\n",
                          kGateRetireAfter, kGateJitMs, s_gateCount);
             }
@@ -1302,7 +1302,7 @@ ID3D11Device* dx11InstallPacedShaderGate(ID3D11Device* raw) {
         }
     }
     s_gateEnabled = !dx11HasNvidiaAdapter() && !softwareAdapter;
-    dbgPrint("[DX11] C2建着色器错峰门: %s\n",
+    LOGD("[DX11] C2建着色器错峰门: %s\n",
              s_gateEnabled ? "启用(无NVIDIA适配器)"
                            : (softwareAdapter ? "关闭(软件适配器WARP)" : "关闭(NVIDIA直通)"));
     return new FccPacedDevice(raw);   // 接管 raw 引用
@@ -1335,7 +1335,7 @@ void dx11PumpDebugLayerLogs() {
         D3D11_MESSAGE* m = (D3D11_MESSAGE*)buf.data();
         if (FAILED(s_d3dInfoQueue->GetMessageA(i, m, &len)) || !m->pDescription)
             break;
-        dbgPrint("[D3D11DBG] %s\n", m->pDescription);
+        LOGD("[D3D11DBG] %s\n", m->pDescription);
     }
     s_d3dInfoQueue->ClearStoredMessages();
 }
@@ -1348,7 +1348,7 @@ static void setupDebugInfoQueue(ID3D11Device* rawDev) {
         if (s_d3dInfoQueue) s_d3dInfoQueue->Release();
         s_d3dInfoQueue = iq;
         s_dbgLayerActive = true;
-        dbgPrint("[DX11] debug层已激活: InfoQueue消息泵→dbgPrint\n");
+        LOGD("[DX11] debug层已激活: InfoQueue消息泵→dbgPrint\n");
     }
 }
 
@@ -1456,7 +1456,7 @@ void gpuDbgRegister(int slot, const char* name) {
     if (s_gpuDbgNamed[slot]) return;   // 幂等
     s_gpuDbgNamed[slot] = true;
     strncpy_s(s_gpuDbgNames[slot], sizeof(s_gpuDbgNames[slot]), name, _TRUNCATE);
-    dbgPrint("[gpuDbg] slot%d 注册: %s (槽表默认名: %s)\n",
+    LOGD("[gpuDbg] slot%d 注册: %s (槽表默认名: %s)\n",
              slot, s_gpuDbgNames[slot], kGpuDbgSlotDesc[slot]);
 }
 
@@ -1475,7 +1475,7 @@ void gpuDbgBegin(int slot) {
             if (FAILED(g_dx11.device->CreateQuery(&dj, &e.dj))) {
                 gpuDbgReleasePool();
                 s_gpuDbgFailed = true;
-                dbgPrint("[gpuDbg] CreateQuery(DISJOINT) 失败 → 基建禁用\n");
+                LOGW("[gpuDbg] CreateQuery(DISJOINT) 失败 → 基建禁用\n");
                 return;
             }
             for (int i = 0; i < GPU_DBG_SLOTS; i++) {
@@ -1483,12 +1483,12 @@ void gpuDbgBegin(int slot) {
                     FAILED(g_dx11.device->CreateQuery(&ts, &e.te[i]))) {
                     gpuDbgReleasePool();
                     s_gpuDbgFailed = true;
-                    dbgPrint("[gpuDbg] CreateQuery(TIMESTAMP) 失败 → 基建禁用\n");
+                    LOGW("[gpuDbg] CreateQuery(TIMESTAMP) 失败 → 基建禁用\n");
                     return;
                 }
             }
         }
-        dbgPrint("[gpuDbg] query 池就绪: %d槽×%d环 (%d query)\n",
+        LOGI("[gpuDbg] query 池就绪: %d槽×%d环 (%d query)\n",
                  GPU_DBG_SLOTS, GPU_DBG_RING,
                  GPU_DBG_RING * (1 + GPU_DBG_SLOTS * 2));
     }
@@ -1527,7 +1527,7 @@ void gpuDbgPoll() {
             // GPU 落后超 ring 深度: 该 entry 数据作废重置 (首次+每256次报告)
             s_gpuDbgDropped++;
             if (s_gpuDbgDropped == 1 || s_gpuDbgDropped % 256 == 0)
-                dbgPrint("[gpuDbg] ring 满 (GPU落后>%d帧), 累计丢弃%u entry\n",
+                LOGW("[gpuDbg] ring 满 (GPU落后>%d帧), 累计丢弃%u entry\n",
                          GPU_DBG_RING - 1, s_gpuDbgDropped);
         }
         nx.djBegun = nx.closed = nx.collected = false;
@@ -1607,7 +1607,7 @@ void gpuDbgPoll() {
                 static bool s_rawDumped = false;
                 if (!s_rawDumped && s == 0) {
                     s_rawDumped = true;
-                    dbgPrint("[gpuDbg] raw诊断 slot0: dt=%llu ticks "
+                    LOGD("[gpuDbg] raw诊断 slot0: dt=%llu ticks "
                              "freq=%llu Hz ms=%.3f\n",
                              (unsigned long long)(t - b),
                              (unsigned long long)dj.Frequency, ms);
@@ -1691,7 +1691,7 @@ static void nvDxCacheSweepBeforeDevice() {
     static std::atomic<bool> s_swept{false};
     if (s_swept.exchange(true, std::memory_order_relaxed)) return;
     if (fcc::envGet("FCC_NO_NV_CACHE_SWEEP")) {
-        dbgPrint("[DX11] DXCache清扫: 已被FCC_NO_NV_CACHE_SWEEP禁用\n");
+        LOGD("[DX11] DXCache清扫: 已被FCC_NO_NV_CACHE_SWEEP禁用\n");
         return;
     }
     wchar_t base[MAX_PATH] = {};
@@ -1890,7 +1890,7 @@ static void nvDxCacheSweepBeforeDevice() {
             }
             if (anyDeleted) { ++lruFam; ownTotal -= ownFams[fi].total; }
         }
-        dbgPrint("[DX11] (#3081) 本应用容器总量%lluMB超%lluMB: LRU删最旧%d族"
+        LOGW("[DX11] (#3081) 本应用容器总量%lluMB超%lluMB: LRU删最旧%d族"
                  "(保最新热族)\n",
                  (unsigned long long)(ownTotal / (1024 * 1024)),
                  (unsigned long long)(kMaxOwnTotal / (1024 * 1024)), lruFam);
@@ -1912,7 +1912,7 @@ static void nvDxCacheSweepBeforeDevice() {
         for (const auto& e : bigs) if (!e.dead) wrRec(e);
         dxMarkSave(markPath, out);
     }
-    dbgPrint("[DX11] 启动清扫DXCache: per-app blob删=%d 超%dMB容器删=%d族/%d卷(%.1fMB) "
+    LOGI("[DX11] 启动清扫DXCache: per-app blob删=%d 超%dMB容器删=%d族/%d卷(%.1fMB) "
              "skip=%d kept=%d mark=%d/%d %.1fms\n", del,
              (int)(kMaxOwnContainer / (1024 * 1024)), prunedFam, pruned,
              (double)prunedBytes / (1024.0 * 1024.0), skip, kept,
@@ -1948,7 +1948,7 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
         devFlags, fls, 2, D3D11_SDK_VERSION,
         &g_dx11.device, flOut, &g_dx11.context);
     if (FAILED(hr) && (devFlags & D3D11_CREATE_DEVICE_DEBUG)) {
-        dbgPrint("[DX11] debug层设备创建失败 hr=0x%08X (Graphics Tools未装?), "
+        LOGW("[DX11] debug层设备创建失败 hr=0x%08X (Graphics Tools未装?), "
                  "回退普通设备\n", (unsigned)hr);
         devFlags &= ~D3D11_CREATE_DEVICE_DEBUG;
         hr = s_pD3D11CreateDevice(forceWarp ? nullptr : selAd, drvType, nullptr,
@@ -1997,7 +1997,7 @@ static HRESULT createDeviceLocked(IDXGIAdapter1* selAd, double* lockWaitMs,
 static void finalizeFastRenderModeEarly(D3D_FEATURE_LEVEL fl) {
     if (dx11IsBasicRenderDriver() || fl < D3D_FEATURE_LEVEL_11_0) {
         g_fastRenderMode = true;
-        dbgPrint("[DX11] 快速渲染模式: 阴影/布料/柔体/粒子已禁用, quad网格渲染\n");
+        LOGI("[DX11] 快速渲染模式: 阴影/布料/柔体/粒子已禁用, quad网格渲染\n");
     }
 }
 
@@ -2029,7 +2029,7 @@ static void createDeviceWorker() {
     // (#2345复测) 后台线程实测 536ms ≈ main线程 529ms — 旧结论已随驱动
     // 更新失效, 启动默认走 async(warpboot先行链路), Sync 仅诊断逃生门。
     if (!s_pD3D11CreateDevice) {
-        dbgPrint("[DX11] async: D3D11CreateDevice 未加载\n");
+        LOGW("[DX11] async: D3D11CreateDevice 未加载\n");
         s_deviceCreating.store(false, std::memory_order_release);
         signalD3dCreateDone();
         return;
@@ -2044,22 +2044,22 @@ static void createDeviceWorker() {
     if (selAd) selAd->Release();
     g_fccDevCreateMs = devMs;         // (#2345) logger就绪前由此路径创建
     g_fccDevLockWaitMs = lockWaitMs;
-    dbgPrint("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
+    LOGI("[DX11] 设备创建 %.0fms (GPU锁等待%.0fms)\n", devMs, lockWaitMs);
     // #2345: 慢创建诊断 — >800ms 两类归因(#2819实测分离):
     // ①本应用 DXCache 容器超限(启动清扫已删>512MB者, 见"启动清扫DXCache"行,
     //   驱动在 CreateDevice 内加载容器 → GB级=1.7~2s);
     // ②他进程满载占用驱动(AI推理/另一fcc, 历史实测1.4~9.1s, #9640/#2233)。
     if (devMs > 800.0) {
-      dbgPrint("[DX11] ⚠ 设备创建慢(%.0fms): 查上条清扫行 — 本应用DXCache容器"
+      LOGW("[DX11] ⚠ 设备创建慢(%.0fms): 查上条清扫行 — 本应用DXCache容器"
                "过大(未被删=他进程持有或已≤512MB)或他进程GPU争用\n", devMs);
     }
     if (SUCCEEDED(hr)) {
-        dbgPrint("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
+        LOGI("[DX11] 异步设备创建成功 FL=0x%X\n", obtainedFL);
         s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
         s_deviceCreated.store(true, std::memory_order_release);
         finalizeFastRenderModeEarly(obtainedFL);   // (#2354) 信号前定案
     } else {
-        dbgPrint("[DX11] 异步设备创建失败: 0x%08lX\n", hr);
+        LOGW("[DX11] 异步设备创建失败: 0x%08lX\n", hr);
     }
     s_deviceCreating.store(false, std::memory_order_release);
     signalD3dCreateDone();  // 锁已释放, worker GL链可acquire
@@ -2139,10 +2139,10 @@ static bool dx11DetectHdrOutput(HWND hwnd) {
     const char* e = fcc::envGet("FCC_HDR");
     if (e && *e) {
         if (atoi(e) == 0) {
-            dbgPrint("[DX11] #2564 FCC_HDR=0 强制 LDR 输出\n");
+            LOGD("[DX11] #2564 FCC_HDR=0 强制 LDR 输出\n");
             return false;
         }
-        dbgPrint("[DX11] #2564 FCC_HDR=1 强制 HDR 输出(开发验证, 显示器"
+        LOGI("[DX11] #2564 FCC_HDR=1 强制 HDR 输出(开发验证, 显示器"
                  "未开HDR时画面为PQ直显会偏灰)\n");
         return true;
     }
@@ -2167,7 +2167,7 @@ static bool dx11DetectHdrOutput(HWND hwnd) {
                     if (SUCCEEDED(o6->GetDesc1(&d1))) {
                         hdr = d1.ColorSpace ==
                               DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-                        dbgPrint("[DX11] #2564 输出HDR=%s (MaxLum=%.0fnit "
+                        LOGI("[DX11] #2564 输出HDR=%s (MaxLum=%.0fnit "
                                  "MinLum=%.2fnit FullFrameLum=%.0fnit "
                                  "sRGBPrimary=%.2f,%.2f)\n",
                                  hdr ? "开" : "关",
@@ -2190,7 +2190,7 @@ static bool dx11DetectHdrOutput(HWND hwnd) {
 
 bool dx11Init(HWND hwnd, int w, int h) {
     loadDLLs();
-    if (!s_pD3D11CreateDevice) { dbgPrint("[DX11] D3D11CreateDevice 未加载\n"); return false; }
+    if (!s_pD3D11CreateDevice) { LOGW("[DX11] D3D11CreateDevice 未加载\n"); return false; }
 
     double tInitStart = platformGetTime();
 
@@ -2209,7 +2209,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
                 s_deviceFL.store(obtainedFL, std::memory_order_relaxed);
                 finalizeFastRenderModeEarly(obtainedFL);   // (#2354) 信号前定案
             }
-            dbgPrint("[DX11] 同步fallback设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms)\n",
+            LOGW("[DX11] 同步fallback设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms)\n",
                      hr, dm, lw);
             if (selAd) selAd->Release();
         }
@@ -2219,7 +2219,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
 
     // 2. DXGI 设备 + 工厂（使用 MinGW 标准 IID）
     hr = g_dx11.device->QueryInterface(__uuidof(IDXGIDevice), (void**)&g_dx11.dxgiDevice);
-    if (FAILED(hr)) { dbgPrint("[DX11] QueryInterface IDXGIDevice 失败: 0x%08lX\n", hr); return false; }
+    if (FAILED(hr)) { LOGW("[DX11] QueryInterface IDXGIDevice 失败: 0x%08lX\n", hr); return false; }
 
     IDXGIAdapter* adapter = nullptr;
     g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter), (void**)&adapter);
@@ -2237,8 +2237,8 @@ bool dx11Init(HWND hwnd, int w, int h) {
         adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&g_dx11.dxgiFactory);
         adapter->Release();
     }
-    if (!g_dx11.dxgiFactory) { dbgPrint("[DX11] IDXGIFactory2 获取失败\n"); return false; }
-    dbgPrint("[DX11] 设备适配器: %s%s\n", g_dx11.deviceAdapterName,
+    if (!g_dx11.dxgiFactory) { LOGW("[DX11] IDXGIFactory2 获取失败\n"); return false; }
+    LOGI("[DX11] 设备适配器: %s%s\n", g_dx11.deviceAdapterName,
              dx11HasUserGpuPreference() ? " (图形设置指定)" : "");
     double tDxgi = platformGetTime();
 
@@ -2283,10 +2283,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
         hr = g_dx11.dxgiFactory->CreateSwapChainForHwnd(
             (IUnknown*)g_dx11.device, hwnd, &scd, nullptr, nullptr, &g_dx11.swapChain);
         if (FAILED(hr)) {
-            dbgPrint("[DX11] CreateSwapChainForHwnd 失败: 0x%08lX\n", hr);
+            LOGW("[DX11] CreateSwapChainForHwnd 失败: 0x%08lX\n", hr);
             return false;
         }
-        dbgPrint("[DX11] %s: HWND交换链%s (%dx%d)\n",
+        LOGI("[DX11] %s: HWND交换链%s (%dx%d)\n",
                  devFL < D3D_FEATURE_LEVEL_11_0 ? "不支持DX11(FL<11_0)"
                  : dx11UplwActive() ? "UPLW立即呈现(WARP/Intel/wine)"
                  : dx11DCompUnavailable() ? "DComp不可用(blt不透明)"
@@ -2324,7 +2324,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
             hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
                 (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
             if (SUCCEEDED(hr)) {
-                dbgPrint("[DX11] WAITABLE_OBJECT 标志不受支持, 退回退避门控\n");
+                LOGW("[DX11] WAITABLE_OBJECT 标志不受支持, 退回退避门控\n");
                 return true;
             }
             return false;
@@ -2335,13 +2335,13 @@ bool dx11Init(HWND hwnd, int w, int h) {
         bool hdrLive = hdrWant;
         if (!chainOk && hdrWant) {
             // (#2564) 10bit 创建失败 → 8bit 回退 (现行为完全一致)
-            dbgPrint("[DX11] #2564 R10G10B10A2 交换链创建失败(0x%08lX), "
+            LOGW("[DX11] #2564 R10G10B10A2 交换链创建失败(0x%08lX), "
                      "回退 sRGB LDR\n", hr);
             hdrLive = false;
             chainOk = createCompositionChain(DXGI_FORMAT_B8G8R8A8_UNORM);
         }
         if (!chainOk) {
-            dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr);
+            LOGW("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr);
             return false;
         }
         if (hdrLive) {
@@ -2359,20 +2359,20 @@ bool dx11Init(HWND hwnd, int w, int h) {
                 sc3->Release();
             }
             if (!csOk) {
-                dbgPrint("[DX11] #2564 G2084/P2020 色彩空间不受支持, "
+                LOGW("[DX11] #2564 G2084/P2020 色彩空间不受支持, "
                          "回退 sRGB LDR\n");
                 SAFE_RELEASE(g_dx11.swapChain);
                 hdrLive = false;
                 chainOk = createCompositionChain(
                     DXGI_FORMAT_B8G8R8A8_UNORM);
                 if (!chainOk) {
-                    dbgPrint("[DX11] LDR 回退重建失败: 0x%08lX\n", hr);
+                    LOGW("[DX11] LDR 回退重建失败: 0x%08lX\n", hr);
                     return false;
                 }
             }
         }
         g_dx11.hdrOut = hdrLive;
-        dbgPrint("[DX11] #2564 HDR 输出%s (%s)\n",
+        LOGI("[DX11] #2564 HDR 输出%s (%s)\n",
                  hdrLive ? "开" : "关",
                  hdrLive ? "R10G10B10A2 + G2084/P2020, sceneTex=16F线性"
                          : "B8G8R8A8 sRGB, sceneTex=16F显示空间");
@@ -2391,7 +2391,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
         dxgiDev1->SetMaximumFrameLatency(latencyCap());   // (#2316诊断) env可覆盖
         UINT actualLatency = 0;
         dxgiDev1->GetMaximumFrameLatency(&actualLatency);
-        dbgPrint("[DX11] MaximumFrameLatency 设为%d, 实际=%u (BufferCount=%u)\n",
+        LOGI("[DX11] MaximumFrameLatency 设为%d, 实际=%u (BufferCount=%u)\n",
                  latencyCap(), actualLatency, scd.BufferCount);
         dxgiDev1->Release();
     }
@@ -2412,13 +2412,13 @@ bool dx11Init(HWND hwnd, int w, int h) {
             // 无 WAITABLE_OBJECT 标志的交换链此处 h=NULL — 如实报告走兜底
             if (h) {
                 pkScWaitableFlag() = true;
-                dbgPrint("[DX11] FrameLatencyWaitableObject 就绪 (pmode2 帧节奏)\n");
+                LOGI("[DX11] FrameLatencyWaitableObject 就绪 (pmode2 帧节奏)\n");
             } else {
-                dbgPrint("[DX11] waitable 句柄为 NULL — pmode2 回退退避门控\n");
+                LOGW("[DX11] waitable 句柄为 NULL — pmode2 回退退避门控\n");
             }
             sc2->Release();
         } else {
-            dbgPrint("[DX11] IDXGISwapChain2 不可用 — pmode2 回退退避门控\n");
+            LOGW("[DX11] IDXGISwapChain2 不可用 — pmode2 回退退避门控\n");
         }
     }
     double tSwapChain = platformGetTime();
@@ -2432,9 +2432,9 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // (解码线程可能仍写staging, teardown=UAF风险, 安全第一)。
     if (warpboot::awaitPending()) {
         if (warpboot::waitForPresent(500))
-            dbgPrint("[DX11] #2604 先行图补屏成功(B并入A: presented)\n");
+            LOGI("[DX11] #2604 先行图补屏成功(B并入A: presented)\n");
         else
-            dbgPrint("[DX11] #2604 先行图等待超时/失败 — 保底无先行初始化"
+            LOGW("[DX11] #2604 先行图等待超时/失败 — 保底无先行初始化"
                      "(启动期或短暂露桌面)\n");
     }
 
@@ -2453,50 +2453,50 @@ bool dx11Init(HWND hwnd, int w, int h) {
                 g_dx11.dcompDevice = (IDCompositionDevice*)hDev;
                 g_dx11.dcompTarget = (IDCompositionTarget*)hTarget;
                 warpHandoff = true;
-                dbgPrint("[DX11] DComp接管: 复用WARP先行设备+target(无缝切换)\n");
+                LOGI("[DX11] DComp接管: 复用WARP先行设备+target(无缝切换)\n");
             }
         }
         if (!warpHandoff) {
             hr = s_pDCompositionCreateDevice(g_dx11.dxgiDevice, __uuidof(IDCompositionDevice), (void**)&g_dx11.dcompDevice);
-            if (FAILED(hr)) { dbgPrint("[DX11] DCompositionCreateDevice 失败\n"); return false; }
+            if (FAILED(hr)) { LOGW("[DX11] DCompositionCreateDevice 失败\n"); return false; }
 
             hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE, &g_dx11.dcompTarget);
-            if (FAILED(hr)) { dbgPrint("[DX11] CreateTargetForHwnd 失败\n"); return false; }
+            if (FAILED(hr)) { LOGW("[DX11] CreateTargetForHwnd 失败\n"); return false; }
         }
 
         hr = g_dx11.dcompDevice->CreateVisual(&g_dx11.dcompVisual);
-        if (FAILED(hr)) { dbgPrint("[DX11] CreateVisual 失败\n"); return false; }
+        if (FAILED(hr)) { LOGW("[DX11] CreateVisual 失败\n"); return false; }
 
         hr = g_dx11.dcompVisual->SetContent((IUnknown*)g_dx11.swapChain);
-        if (FAILED(hr)) { dbgPrint("[DX11] SetContent 失败\n"); return false; }
+        if (FAILED(hr)) { LOGW("[DX11] SetContent 失败\n"); return false; }
 
         if (!warpHandoff) {
             hr = g_dx11.dcompTarget->SetRoot(g_dx11.dcompVisual);
-            if (FAILED(hr)) { dbgPrint("[DX11] SetRoot 失败\n"); return false; }
+            if (FAILED(hr)) { LOGW("[DX11] SetRoot 失败\n"); return false; }
 
             hr = g_dx11.dcompDevice->Commit();
-            if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
+            if (FAILED(hr)) { LOGW("[DX11] Commit 失败\n"); return false; }
         }
         // (#2345无缝接管) warpHandoff: 此处不SetRoot/不Commit — NV交换链
         // 尚未present(空内容), 立即换root=WARP图闪空帧。保持WARP visual
         // 显示, NV首帧present完成后(dx11Present末尾)原子切换并teardown。
-    } else { dbgPrint("[DX11] dcomp.dll 不可用\n"); return false; }
+    } else { LOGW("[DX11] dcomp.dll 不可用\n"); return false; }
     tDComp = platformGetTime();
     }
 
     // 5. RTV
     ID3D11Texture2D* backBuf = nullptr;
     hr = g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
-    if (FAILED(hr)) { dbgPrint("[DX11] GetBuffer 失败\n"); return false; }
+    if (FAILED(hr)) { LOGW("[DX11] GetBuffer 失败\n"); return false; }
 
     hr = g_dx11.device->CreateRenderTargetView(backBuf, nullptr, &g_dx11.rtv);
     backBuf->Release();
-    if (FAILED(hr)) { dbgPrint("[DX11] CreateRenderTargetView 失败\n"); return false; }
+    if (FAILED(hr)) { LOGW("[DX11] CreateRenderTargetView 失败\n"); return false; }
     double tRTV = platformGetTime();
 
     g_dx11.width = w; g_dx11.height = h;
     gpuprof::init(g_dx11.device);
-    dbgPrint("[DX11] 初始化完成: %dx%d (设备=%.0fms DXGI=%.0fms SwapChain=%.0fms DComp=%.0fms RTV=%.0fms 总计=%.0fms)\n",
+    LOGI("[DX11] 初始化完成: %dx%d (设备=%.0fms DXGI=%.0fms SwapChain=%.0fms DComp=%.0fms RTV=%.0fms 总计=%.0fms)\n",
              w, h,
              (tDevice - tInitStart) * 1000,
              (tDxgi - tDevice) * 1000,
@@ -2533,7 +2533,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
                 // 清零 (全透明): 新建纹理内容未定义 — DComp PREMULTIPLIED 下
                 // 随机 alpha>0 的未渲染区呈不透明黑 = "启动黑屏几秒"根因 (#9656)
                 g_dx11.context->ClearRenderTargetView(g_dx11.rtv, k_sceneInitClear);
-                dbgPrint("[DX11] 离屏场景RT就绪 (%dx%d)\n", w, h);
+                LOGI("[DX11] 离屏场景RT就绪 (%dx%d)\n", w, h);
             } else {
                 // RTV 创建失败: 回退 backbuffer 直渲
                 SAFE_RELEASE(g_dx11.sceneTex);
@@ -2587,7 +2587,7 @@ static bool s_upscalerReset = true;   // 尺寸/场景变化时置 true 供回�
 void dx11RegisterUpscaler(FccUpscaleFn fn) {
     s_upscalerFn = fn;
     s_upscalerReset = true;   // 换实现时重置插件时序历史
-    dbgPrint("[DX11] upscaler %s\n", fn ? "registered (DLSS/插件优先)" : "cleared (内置直拷)");
+    LOGI("[DX11] upscaler %s\n", fn ? "registered (DLSS/插件优先)" : "cleared (内置直拷)");
 }
 static void dx11UpscalerNotifyReset() { s_upscalerReset = true; }
 
@@ -2805,14 +2805,14 @@ bool dx11FsOverlayEnsure(HWND hwnd, int w, int h) {
     HRESULT hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
         (IUnknown *)g_dx11.device, &scd, nullptr, &g_dx11.fsSwapChain);
     if (FAILED(hr)) {
-        dbgPrint("[DX11] FS overlay CreateSwapChainForComposition 失败: 0x%08lX\n",
+        LOGW("[DX11] FS overlay CreateSwapChainForComposition 失败: 0x%08lX\n",
                  (unsigned long)hr);
         return false;
     }
     hr = g_dx11.dcompDevice->CreateTargetForHwnd(hwnd, TRUE,
                                                  &g_dx11.fsDcompTarget);
     if (FAILED(hr)) {
-        dbgPrint("[DX11] FS overlay CreateTargetForHwnd 失败: 0x%08lX\n",
+        LOGW("[DX11] FS overlay CreateTargetForHwnd 失败: 0x%08lX\n",
                  (unsigned long)hr);
         dx11FsOverlayRelease();
         return false;
@@ -2825,7 +2825,7 @@ bool dx11FsOverlayEnsure(HWND hwnd, int w, int h) {
     if (SUCCEEDED(hr))
         g_dx11.dcompDevice->Commit();
     if (FAILED(hr)) {
-        dbgPrint("[DX11] FS overlay DComp visual 失败: 0x%08lX\n",
+        LOGW("[DX11] FS overlay DComp visual 失败: 0x%08lX\n",
                  (unsigned long)hr);
         dx11FsOverlayRelease();
         return false;
@@ -2838,11 +2838,11 @@ bool dx11FsOverlayEnsure(HWND hwnd, int w, int h) {
         buf->Release();
     }
     if (FAILED(hr) || !g_dx11.fsRtv) {
-        dbgPrint("[DX11] FS overlay RTV 失败\n");
+        LOGW("[DX11] FS overlay RTV 失败\n");
         dx11FsOverlayRelease();
         return false;
     }
-    dbgPrint("[DX11] FS overlay 就绪: %dx%d\n", w, h);
+    LOGI("[DX11] FS overlay 就绪: %dx%d\n", w, h);
     // 新交换链内容未定义(非空帧) — 置false让首次停用的ClearPresent
     // 兜底清一次(正常路径随后紧跟内容Present会再置false, 无行为差异)
     s_fsOvlContentEmpty = false;
@@ -3213,7 +3213,7 @@ bool dx11HoldCompileBg(Dx11HoldBuild& b) {
                                   flipSrc) ||
         !shaderMgr::getSourceCopy("hlsl/backend/composite_exit_ps.hlsl",
                                   "dx11-hold", exitSrc)) {
-        dbgPrint("[hold] 热重载bg: shader 源文件缺失\n");
+        LOGW("[hold] 热重载bg: shader 源文件缺失\n");
         return false;
     }
     Dx11ShTask tasks[4];
@@ -3230,7 +3230,7 @@ bool dx11HoldCompileBg(Dx11HoldBuild& b) {
     dx11CompileShadersParallel(tv, blobs);
     b.release();
     if (!blobs[0] || !blobs[1] || !blobs[3]) {
-        dbgPrint("[hold] 热重载bg: 主/出口 shader 编译失败, 保留旧shader\n");
+        LOGW("[hold] 热重载bg: 主/出口 shader 编译失败, 保留旧shader\n");
         for (auto* p : blobs) if (p) p->Release();
         return false;
     }
@@ -3240,7 +3240,7 @@ bool dx11HoldCompileBg(Dx11HoldBuild& b) {
     if (blobs[2])
         b.flipB = blobs[2];
     else
-        dbgPrint("[hold] flip VS bg 编译失败 (镜像blit本周期停用)\n");
+        LOGW("[hold] flip VS bg 编译失败 (镜像blit本周期停用)\n");
     b.exitB = blobs[3];
     return true;
 }
@@ -3248,7 +3248,7 @@ bool dx11HoldCompileBg(Dx11HoldBuild& b) {
 // 主线程: blob → 设备对象 + 换装 (全成功才替换; 失败自清保留旧)
 void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
     if (!g_dx11.device || !b.vsB || !b.psB || !b.exitB) {
-        dbgPrint("[hold] 热重载: 换装产物不完整, 保留旧shader\n");
+        LOGW("[hold] 热重载: 换装产物不完整, 保留旧shader\n");
         b.release();
         return;
     }
@@ -3258,7 +3258,7 @@ void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
             &vs)) ||
         !vs) {
         b.release();
-        dbgPrint("[hold] 主线程 VS Create 失败, 保留旧shader\n");
+        LOGW("[hold] 主线程 VS Create 失败, 保留旧shader\n");
         return;
     }
     ID3D11PixelShader* ps = nullptr;
@@ -3268,7 +3268,7 @@ void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
         !ps) {
         vs->Release();
         b.release();
-        dbgPrint("[hold] 主线程 PS Create 失败, 保留旧shader\n");
+        LOGW("[hold] 主线程 PS Create 失败, 保留旧shader\n");
         return;
     }
     ID3D11PixelShader* exitPs = nullptr;
@@ -3279,7 +3279,7 @@ void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
         vs->Release();
         ps->Release();
         b.release();
-        dbgPrint("[hold] 主线程 出口PS Create 失败, 保留旧shader\n");
+        LOGW("[hold] 主线程 出口PS Create 失败, 保留旧shader\n");
         return;
     }
     ID3D11VertexShader* flip = nullptr;
@@ -3288,7 +3288,7 @@ void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
                 b.flipB->GetBufferPointer(), b.flipB->GetBufferSize(),
                 nullptr, &flip)) ||
             !flip)
-            dbgPrint("[hold] flip VS 主线程创建失败 (镜像blit保留旧)\n");
+            LOGW("[hold] flip VS 主线程创建失败 (镜像blit保留旧)\n");
     }
     SAFE_RELEASE(s_holdVS);
     SAFE_RELEASE(s_holdPS);
@@ -3332,7 +3332,7 @@ void dx11HoldAdoptShaders(Dx11HoldBuild& b) {
         g_dx11.device->CreateBuffer(&bd, nullptr, &s_flipCB);
     }
     b.release();   // blob 消费完毕释放
-    dbgPrint("[hold] 热重载: shader 重建成功\n");
+    LOGI("[hold] 热重载: shader 重建成功\n");
 }
 
 // 首编/缺失后台派发: 主线程 ensure*/warmUp 发现无可用 shader 时调用
@@ -3831,7 +3831,7 @@ namespace pkdiag {
         double now = platformGetTime();
         if (p0WinT <= 0) p0WinT = now;
         if (now - p0WinT >= 3.0) {
-            dbgPrint("[P0Diag] due=%lld ok=%lld presAvg=%.2fms (3s窗, pmode0路径)\n",
+            LOGD("[P0Diag] due=%lld ok=%lld presAvg=%.2fms (3s窗, pmode0路径)\n",
                      p0DueN, p0OkN,
                      p0OkN ? p0PresMsSum * 1000.0 / p0OkN : 0.0);
             p0DueN = p0OkN = 0;
@@ -3850,7 +3850,7 @@ namespace pkdiag {
         double now = platformGetTime();
         if (winT <= 0) winT = now;
         if (now - winT >= 3.0) {
-            dbgPrint("[P9Diag] iter=%lld due=%lld gapAvg=%.2fms notDue=%lld ok=%lld fail=%lld(still=%lld other=%lld) slot=%lld dnw=%lld presAvg=%.2fms presMax=%.2fms backoff=%.2fms retireFps=%.0f\n",
+            LOGD("[P9Diag] iter=%lld due=%lld gapAvg=%.2fms notDue=%lld ok=%lld fail=%lld(still=%lld other=%lld) slot=%lld dnw=%lld presAvg=%.2fms presMax=%.2fms backoff=%.2fms retireFps=%.0f\n",
                      dueN + notDueN, dueN, dueN ? (gapSum * 1000.0 / dueN) : 0.0,
                      notDueN, okN, failN, hrStill, hrOther, slotN, dnwN,
                      (slotN + dnwN) ? presMsSum * 1000.0 / (slotN + dnwN) : 0.0,
@@ -3875,7 +3875,7 @@ static int presentModeCached() {
                            : ((g_config.fpsMode == 2) ? 2 : 0);
     static int lastReported = -99;   // pmode 变化时打印一次(路径诊断)
     if (m != lastReported) {
-        dbgPrint("[P9] presentMode=%d (env=%s fpsMode=%d)\n", m,
+        LOGI("[P9] presentMode=%d (env=%s fpsMode=%d)\n", m,
                  envLock >= 0 ? "locked" : "unset", g_config.fpsMode);
         lastReported = m;
     }
@@ -4209,7 +4209,7 @@ void dx11SetInteractiveDrag(bool active) {
     // RESTART 仅 flip 模型有效; hwnd blt 直呈路径跳过(语义不存在, 传了
     // 可能 INVALID_CALL 反而断呈现)
     if (active && !g_dx11.hwndSwapChain) s_dragRestart = true;
-    dbgPrint("[DX11] 交互拖动%s: 呈现队列 latency=%u%s\n",
+    LOGI("[DX11] 交互拖动%s: 呈现队列 latency=%u%s\n",
              active ? "开始" : "结束", lat,
              s_dragRestart ? " + 首帧RESTART清积压" : "");
 }
@@ -4703,7 +4703,7 @@ static bool dx11CreateHwndSwapChain(HWND hwnd) {
     HRESULT hr = g_dx11.dxgiFactory->CreateSwapChainForHwnd(
         (IUnknown*)g_dx11.device, hwnd, &scd, nullptr, nullptr, &g_dx11.swapChain);
     if (FAILED(hr) || !g_dx11.swapChain) {
-        dbgPrint("[DX11] wid回退: CreateSwapChainForHwnd 失败 0x%08lX\n", hr);
+        LOGW("[DX11] wid回退: CreateSwapChainForHwnd 失败 0x%08lX\n", hr);
         return false;
     }
     pkScWaitableFlag() = false;
@@ -4733,7 +4733,7 @@ static bool dx11EnterWidComposition(HWND hwnd) {
     if (!g_dx11.hwndSwapChain && g_dx11.swapChain && g_dx11.dcompTarget &&
         g_dx11.dcompVisual && !g_dx11.hdrOut) {
         s_widCompActive = true;
-        dbgPrint("[#2665] wid合成: 启动composition链原样复用(免重建免黑屏)\n");
+        LOGI("[#2665] wid合成: 启动composition链原样复用(免重建免黑屏)\n");
         return true;
     }
     // (#2665根修) UPLW退役后二次进入: 合成交换链/DComp树仍在(exit不摘不释放),
@@ -4745,17 +4745,17 @@ static bool dx11EnterWidComposition(HWND hwnd) {
         s_uplwBufOnScreen = false;
         s_uplwScreenHasBar = false;
         s_widCompActive = true;
-        dbgPrint("[#2665] wid合成路径复用(链保留): UPLW已退役, 二次进入免重建\n");
+        LOGI("[#2665] wid合成路径复用(链保留): UPLW已退役, 二次进入免重建\n");
         return true;
     }
     if (!g_dx11.device || !g_dx11.dxgiFactory || !hwnd) return false;
     if (dx11DCompUnavailable() || !s_pDCompositionCreateDevice) {
-        dbgPrint("[#2665] wid合成不可用(DComp缺失/wine) — 保持UPLW回读路径\n");
+        LOGW("[#2665] wid合成不可用(DComp缺失/wine) — 保持UPLW回读路径\n");
         return false;
     }
     if (g_dx11.hdrOut) {
         // HDR 语义由 vid 窗自行呈现, 宿主UI走PQ合成链不适用 → 不切换路径
-        dbgPrint("[#2665] HDR输出下wid保持UPLW回读路径(合成链为LDR 8bit)\n");
+        LOGW("[#2665] HDR输出下wid保持UPLW回读路径(合成链为LDR 8bit)\n");
         return false;
     }
     SAFE_RELEASE(g_dx11.rtv);
@@ -4817,7 +4817,7 @@ static bool dx11EnterWidComposition(HWND hwnd) {
             chainOk = SUCCEEDED(g_dx11.dcompDevice->Commit());
     }
     if (!chainOk || !dx11RebuildSceneRT(g_dx11.width, g_dx11.height)) {
-        dbgPrint("[#2665] wid合成建立失败(0x%08lX) — 回退UPLW回读直呈\n", hr);
+        LOGW("[#2665] wid合成建立失败(0x%08lX) — 回退UPLW回读直呈\n", hr);
         SAFE_RELEASE(g_dx11.dcompVisual);
         if (!dx11CreateHwndSwapChain(hwnd)) return false;
         dx11RestoreFrameLatency();
@@ -4833,7 +4833,7 @@ static bool dx11EnterWidComposition(HWND hwnd) {
     s_uplwScreenHasBar = false;
     s_widCompActive = true;
     g_dx11.hwndSwapChain = false;
-    dbgPrint("[#2665] wid合成路径启用: 合成交换链+DComp零回读(视频矩形透出vid窗)\n");
+    LOGI("[#2665] wid合成路径启用: 合成交换链+DComp零回读(视频矩形透出vid窗)\n");
     return true;
 }
 
@@ -4846,7 +4846,7 @@ static void dx11ExitWidComposition(HWND hwnd) {
     // 且DComp pres 0.26-0.66ms远优于UPLW回读200-526ms(#2678风主令实测),
     // 主窗自首次wid起恒走合成交换链呈现(s_uplwRetired单向退役), 视频区
     // 挖洞随widEmbed=false消失=全窗UI正常合成。
-    dbgPrint("[#2665] wid合成退出: 保留合成交换链呈现(UPLW已退役, 摘链回退"
+    LOGI("[#2665] wid合成退出: 保留合成交换链呈现(UPLW已退役, 摘链回退"
              "UPLW会因SLWA/ULW互斥黑屏)\n");
 }
 
@@ -4856,7 +4856,7 @@ void dx11Present(int syncInterval) {
     if (!s_bootPresentLogged) {
         s_bootPresentLogged = true;
         extern double g_fccBootT0;
-        dbgPrint("[启动] 首次present: %.0fms (自main入口, 含设备创建%.0fms)\n",
+        LOGI("[启动] 首次present: %.0fms (自main入口, 含设备创建%.0fms)\n",
                  (platformGetTime() - g_fccBootT0) * 1000.0, g_fccDevCreateMs);
     }
     // (#2703风主令) GPU栅栏背压 — present前等上一帧present之后的全部GPU命令
@@ -4935,7 +4935,7 @@ void dx11Present(int syncInterval) {
         if (tFW > s_fwMax) s_fwMax = tFW;
         double nwF = platformGetTime();
         if (nwF - s_fwWin >= 3.0) {
-            dbgPrint("[FenceDiag] waitAvg=%.3fms waitMax=%.3fms n=%d (3s窗)\n",
+            LOGD("[FenceDiag] waitAvg=%.3fms waitMax=%.3fms n=%d (3s窗)\n",
                      s_fwN ? s_fwSum * 1000.0 / s_fwN : 0.0, s_fwMax * 1000.0, s_fwN);
             s_fwSum = s_fwMax = 0;
             s_fwN = 0;
@@ -4956,7 +4956,7 @@ void dx11Present(int syncInterval) {
             s_diagFenceAvg = s_diagFenceN > 0.0 ? s_diagFenceSum * 1000.0 / s_diagFenceN : 0.0;
             s_diagWaitWin = (double)s_fenceWaitN;
             s_diagSkipWin = (double)s_fenceSkipN;
-            dbgPrint("[FenceDiag] gpuAvg=%.3fms wait=%d skip=%d waitAvg=%.3fms\n",
+            LOGD("[FenceDiag] gpuAvg=%.3fms wait=%d skip=%d waitAvg=%.3fms\n",
                      pkGpuAvg() * 1000.0, s_fenceWaitN, s_fenceSkipN, s_diagFenceAvg);
             s_fdWin = nowFd;
             s_fenceWaitN = 0;
@@ -5100,7 +5100,7 @@ void dx11Present(int syncInterval) {
                         s_freezeOffX = g_viewer.offsetX;
                         s_freezeOffY = g_viewer.offsetY;
                         s_dragFreezeValid = true;
-                        dbgPrint("[UPLW] 拖动冻结帧就绪 (%dx%d imgRect=%ld,%ld"
+                        LOGI("[UPLW] 拖动冻结帧就绪 (%dx%d imgRect=%ld,%ld"
                                  "-%ld,%ld)\n", w, h, s_frzImgRect.left,
                                  s_frzImgRect.top, s_frzImgRect.right,
                                  s_frzImgRect.bottom);
@@ -5175,7 +5175,7 @@ void dx11Present(int syncInterval) {
                         static double s_pdLast = 0.0;
                         double _pd0 = platformGetTime();
                         if (s_pdLast > 0.0 && (s_pdCnt++ % 30) == 0)
-                            dbgPrint("[UPLW-pan] fr%d dt=%.2fms\n",
+                            LOGD("[UPLW-pan] fr%d dt=%.2fms\n",
                                      s_pdCnt, (_pd0 - s_pdLast) * 1000.0);
                         s_pdLast = _pd0;
                     }
@@ -5226,7 +5226,7 @@ void dx11Present(int syncInterval) {
                             s_zoomSnapScale = (double)g_viewer.scale;
                         }
                         s_zoomSnapReady = true;
-                        dbgPrint("[UPLW] 缩放冻结快照就绪 (%dx%d geom=%.0f,"
+                        LOGI("[UPLW] 缩放冻结快照就绪 (%dx%d geom=%.0f,"
                                  "%.0f-%.0f,%.0f scale=%.3f src=%s)\n", w, h,
                                  s_zoomSnapL, s_zoomSnapT, s_zoomSnapR,
                                  s_zoomSnapB, s_zoomSnapScale,
@@ -5266,7 +5266,7 @@ void dx11Present(int syncInterval) {
                     double _zc2 = platformGetTime();
                     static int s_zfCnt = 0;
                     if ((s_zfCnt++ % 30) == 0)
-                        dbgPrint("[UPLW-zoom] fr%d cpy+bl=%.1fms ulw=%.1fms"
+                        LOGD("[UPLW-zoom] fr%d cpy+bl=%.1fms ulw=%.1fms"
                                  " dst=%.0f,%.0f-%.0f,%.0f k=%.3f\n", s_zfCnt,
                                  (_zc1 - _zc0) * 1000.0,
                                  (_zc2 - _zc1) * 1000.0, dL, dT, dR, dB,
@@ -5469,7 +5469,7 @@ void dx11Present(int syncInterval) {
                                 pkLatencySc() == g_dx11.swapChain;
                 static bool s_lastSlotPath = true;
                 if (slotPath != s_lastSlotPath) {
-                    dbgPrint("[P9Diag] slotPath翻转 -> %d (handle=%p scMatch=%d)\n",
+                    LOGI("[P9Diag] slotPath翻转 -> %d (handle=%p scMatch=%d)\n",
                              (int)slotPath, (void*)pkLatencyHandle(),
                              (int)(pkLatencySc() == g_dx11.swapChain));
                     s_lastSlotPath = slotPath;
@@ -5808,7 +5808,7 @@ static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w
     if (s_fence && s_fenceDev != g_dx11.device) {
         s_fence->Release();
         s_fence = nullptr;
-        dbgPrint("[DX11] readback fence属旧设备, 按设备代数重建\n");
+        LOGW("[DX11] readback fence属旧设备, 按设备代数重建\n");
     }
     if (!s_fence) {
         D3D11_QUERY_DESC qd = {};
@@ -5851,7 +5851,7 @@ static bool readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w
             MEMORYSTATUSEX ms = {};
             ms.dwLength = sizeof(ms);
             GlobalMemoryStatusEx(&ms);
-            dbgPrint("[DX11] readback弃帧 (已跳过%u帧) GetData hr=0x%08lX "
+            LOGW("[DX11] readback弃帧 (已跳过%u帧) GetData hr=0x%08lX "
                      "设备移除原因=0x%08lX ws=%luMB commit=%luMB "
                      "availPageFile=%lluMB availPhys=%lluMB\n",
                      s_readSkip,
@@ -6346,7 +6346,7 @@ int dx11VerifyCacheFiles() {
         FILE* fp = nullptr;
         if (fopen_s(&fp, p.c_str(), "rb") != 0) {
             ++missing;
-            dbgPrint("[DX11] gen自校验: 缓存文件缺失 %s\n", p.c_str());
+            LOGD("[DX11] gen自校验: 缓存文件缺失 %s\n", p.c_str());
             continue;
         }
         fclose(fp);
@@ -6386,7 +6386,7 @@ void dx11WriteCacheManifest() {
     } else {
         DeleteFileA(tmp);
     }
-    dbgPrint("[DX11] gen 缓存清单: %d 条 -> gen_keys.txt\n", (int)names.size());
+    LOGD("[DX11] gen 缓存清单: %d 条 -> gen_keys.txt\n", (int)names.size());
 }
 
 static bool tryLoadCachedBlob(const char* cachePath, uint64_t h, ID3DBlob** outBlob) {
@@ -6566,7 +6566,7 @@ static void warmDriverJit(uint64_t h, const char* target, ID3DBlob* blob) {
     s_warmCreated.fetch_add(1, std::memory_order_relaxed);
     s_warmUs.fetch_add((long long)(ms * 1000.0 + 0.5), std::memory_order_relaxed);
     if (FAILED(hr)) {
-        dbgPrint("[DX11] 暖机建对象失败(%llu_%s): 0x%08lX\n",
+        LOGW("[DX11] 暖机建对象失败(%llu_%s): 0x%08lX\n",
                  (unsigned long long)h, target, (unsigned long)hr);
         return;
     }
@@ -6637,15 +6637,15 @@ bool dx11ProbeDeviceRenderable(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
                 // 期望 A=FF R=00 G=FF B=00 → 0xFF00FF00
                 if (px != 0xFF00FF00) {
                     renderDone = false;
-                    dbgPrint("[DX11] gen 探针像素校验失败 px=0x%08X\n", px);
+                    LOGW("[DX11] gen 探针像素校验失败 px=0x%08X\n", px);
                 }
             } else {
                 renderDone = false;
-                dbgPrint("[DX11] gen 探针 Map 失败(GPU完成但读不回)\n");
+                LOGW("[DX11] gen 探针 Map 失败(GPU完成但读不回)\n");
             }
         } else {
             renderDone = false;
-            dbgPrint("[DX11] gen 探针超时: 设备可建但渲染不完成"
+            LOGW("[DX11] gen 探针超时: 设备可建但渲染不完成"
                      "(VM 假适配器/楔死) → 跳过暖机\n");
         }
     }
@@ -6672,11 +6672,11 @@ bool dx11GenCreateDevice() {
     // gen 泵只需可用设备建对象/编译落盘 (与运行期不同卡无妨, 磁盘缓存
     // 是驱动无关 DXBC); 仍失败走 SKIPPED 纯编译容错。
     if (FAILED(hr) && dx11IsBasicRenderDriver()) {
-        dbgPrint("[DX11] gen HARDWARE 设备失败 hr=0x%08lX → WARP 兜底重试\n",
+        LOGW("[DX11] gen HARDWARE 设备失败 hr=0x%08lX → WARP 兜底重试\n",
                  (unsigned long)hr);
         hr = createDeviceLocked(nullptr, &lw, &dm, &obtainedFL, /*forceWarp=*/true);
     }
-    dbgPrint("[DX11] gen 设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms) FL=0x%X\n",
+    LOGI("[DX11] gen 设备创建 hr=0x%08lX %.0fms (GPU锁等待%.0fms) FL=0x%X\n",
              (unsigned long)hr, dm, lw, obtainedFL);
     if (FAILED(hr) || !g_dx11.device || !g_dx11.context) return false;
     // (#2220v3.1) 渲染探针失败 → 设备不可用, 销毁并报失败(gen 走 SKIPPED
@@ -6728,7 +6728,7 @@ static bool loadShaderBlobFromDiskCache(uint64_t h, const char* target,
                             ? " [file-exists]"
                             : " [absent]";
             }
-            dbgPrint("[DX11] diskcache MISS h=%llx %s%s: %s\n",
+            LOGD("[DX11] diskcache MISS h=%llx %s%s: %s\n",
                      (unsigned long long)h, target,
                      fcc::onMainThread() ? " (main)" : " (bg)",
                      dirs.c_str());
@@ -6877,7 +6877,7 @@ static void bgKickWorker() {
                         }
                     }
                 }
-                dbgPrint("[DX11] bg kick %s: %s/%s h=%llx foundIn=%s\n",
+                LOGD("[DX11] bg kick %s: %s/%s h=%llx foundIn=%s\n",
                          ok ? "compiled" : "FAILED", job.entry.c_str(),
                          job.target.c_str(), (unsigned long long)job.h,
                          where.empty() ? "(nowhere)" : where.c_str());
@@ -6905,7 +6905,7 @@ static void bgKickEnqueue(const char* src, const char* entry, const char* target
         auto& last = s_bgRejLogLast[h];   // 复用拒绝日志节流表(30s同hash一条)
         if (nowT - last < 30.0) return;
         last = nowT;
-        dbgPrint("[DX11] bg kick enqueue skipped (%s): %s/%s h=%llx\n", why, entry,
+        LOGD("[DX11] bg kick enqueue skipped (%s): %s/%s h=%llx\n", why, entry,
                  target, (unsigned long long)h);
         return;
     }
@@ -6939,7 +6939,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
     // 返回 nullptr, 必须提前拦截报清晰错误返回 false,
     // 调用方走优雅降级(softbody CPU 回退等)。
     if (!src || !src[0] || !entry || !entry[0] || !target || !target[0]) {
-        dbgPrint("[DX11] ERROR shader source/entry/target is NULL (shader "
+        LOGW("[DX11] ERROR shader source/entry/target is NULL (shader "
                  "file missing — deployment error, shaders/ incomplete?)\n");
         setLastShaderError("shader source/entry/target is NULL (%s/%s — 文件缺失?)",
                            entry ? entry : "?", target ? target : "?");
@@ -7017,7 +7017,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                         if (ok) return true;
                     }
                 } else {
-                    dbgPrint("[DX11] 启动期限时等待超时(600ms)转后台: %s/%s\n",
+                    LOGW("[DX11] 启动期限时等待超时(600ms)转后台: %s/%s\n",
                              entry, target);
                 }
                 // 超时/重查仍 miss: 走下方通用拒绝路径(bg 队列去重拦截重复投递)
@@ -7035,7 +7035,7 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
             else s_bgRejLogLast[h] = nowT;
         }
         if (logIt)
-            dbgPrint("[DX11] 主线程运行期编译拒绝(已投递后台kick): %s/%s\n",
+            LOGD("[DX11] 主线程运行期编译拒绝(已投递后台kick): %s/%s\n",
                      entry, target);
         setLastShaderError(
             "main-thread runtime compile rejected (bg kick required): %s/%s",
@@ -7068,12 +7068,12 @@ bool dx11CompileShaderEx(const char* src, const char* entry, const char* target,
                                    &error);
         const double tcMs = (platformGetTime() - tc0) * 1000.0;
         if (tcMs > 200.0)
-            dbgPrint("[DX11] D3DCompile slow: %s/%s %.0f ms (src %zu KB%s)\n",
+            LOGW("[DX11] D3DCompile slow: %s/%s %.0f ms (src %zu KB%s)\n",
                      entry, target, tcMs, srcLen / 1024,
                      (flags & 0x4) ? " skipOpt" : "");
         if (FAILED(hr)) {
             if (error) {
-                dbgPrint("[DX11] 着色器编译失败(%s/%s): %.*s\n", entry, target,
+                LOGW("[DX11] 着色器编译失败(%s/%s): %.*s\n", entry, target,
                          (int)error->GetBufferSize(), (char*)error->GetBufferPointer());
                 setLastShaderError("%s/%s: %.*s", entry, target,
                                    (int)error->GetBufferSize(),
@@ -7182,7 +7182,7 @@ bool dx11CompileShadersParallel(std::vector<Dx11ShTask>& tasks,
                 failed.fetch_add(1, std::memory_order_relaxed);
                 const char* e = dx11LastShaderError();
                 std::string err = (e && *e) ? e : "(编译失败, 详情丢失)";
-                dbgPrint("[DX11] parallel compile failed: %s/%s: %s\n",
+                LOGW("[DX11] parallel compile failed: %s/%s: %s\n",
                          t.entry, t.target, err.c_str());
                 std::lock_guard<std::mutex> lk(failMtx);
                 if (firstFailErr.empty()) firstFailErr = std::move(err);
