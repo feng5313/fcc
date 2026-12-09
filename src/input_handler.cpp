@@ -3747,36 +3747,22 @@ static bool trackCursor(double curTime, bool wasSettingsOpen, CursorTrackState &
   return true;
 }
 
-static void processMouse(double curTime, bool wasSettingsOpen,
-                         const CursorTrackState &track) {
-  auto &v = g_viewer;
-  const POINT &cursorPos = track.cursorPos;
-  const bool onImg = track.onImg;
-  const bool mouseOnOurWindow = track.mouseOnOurWindow;
-  const bool settingsActive = track.settingsActive;
-  const double mouseMoveDist = track.mouseMoveDist;
-  (void)wasSettingsOpen;
-  bool particlePanelOpen =
-      (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+// --- processMouse 前半子函数(#3168项11第二片纯搬运): 守卫/按钮/热区族 ---
+// 返回true=本帧已拦截(原块内return); toast/hoverTip命中框经出参供拖动推进块读。
 
-  // (#2868风主令: toast盒上鼠标事件不得透传给图片) toast盒=实体UI。
-  // 双路径拦截: ① WndProc 吞掉按下沿消息(常规, ImGui/底层控件无感);
-  // ② 消息泵节流间隙 GetAsyncKeyState 轮询先见按下沿(实测竞态: toast
-  // 拖动时图片被同时拖走) — 此处以物理光标命中兜底, 按下沿在盒内即刻
-  // 进入拖动并冻结已启动的图片拖拽(与WndProc路径互为幂等置位, 无害;
-  // 位置推进/释放落锚在 trackCursor 恒执行块)。会话标志吞到释放沿为止
-  // (防单击切图/双击全屏透传)。
+// (#2868/#2876) toast盒/hover提示面板按下沿拦截: 按下起于盒内即吞交互,
+// 冻结已启动的图片拖拽; 位置推进在trackCursor恒执行块
+static bool pmLmbToastHoverGuard(ViewerState &v, const POINT &cursorPos,
+                                 bool &onToastBox) {
   static bool s_lmbOnToastSession = false;   // 本次按下起于toast盒
   static bool s_lmbOnHoverTipSession = false;   // (#2876) 本次按下起于hover提示面板
-  const bool onToastBox =
+  bool onHoverTipBox = false;
+  onToastBox =
       g_toastRect.valid && !v.toastText.empty() &&
       (v.currentTime < v.toastHideTime || v.toastHoverHold) &&
       cursorPos.x >= (long)g_toastRect.x1 && cursorPos.x <= (long)g_toastRect.x2 &&
       cursorPos.y >= (long)g_toastRect.y1 && cursorPos.y <= (long)g_toastRect.y2;
-  // (#2876) hover 提示面板同语义兜底(轮询竞态先见按下沿): 面板可能部分
-  // 盖在图片上, 按下即进入拖动并冻结已启动的图片拖拽(与WndProc路径互为
-  // 幂等置位; 位置推进在trackCursor恒执行块)
-  const bool onHoverTipBox =
+  onHoverTipBox =
       g_hoverTipRect.valid && !v.hoverTipText.empty() &&
       (v.currentTime < v.hoverTipHideTime || v.hoverTipHoverHold) &&
       cursorPos.x >= (long)g_hoverTipRect.x1 && cursorPos.x <= (long)g_hoverTipRect.x2 &&
@@ -3812,13 +3798,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
       v.lmbWasDown = lmbNow;         // 边沿同步防幽灵释放/误单击
       v.mouseOnImage = false;
-      return;                        // 位置推进在trackCursor, 此处仅吞交互
+      return true;                   // 位置推进在trackCursor, 此处仅吞交互
     }
   }
+  return false;
+}
 
-  // 粒子面板"固定发射位置"十字星图标拖拽中 —
-  // 实时更新发射位置(双向同步面板滑条+emitter), 按住期间抑制其他左键逻辑
-  // (置于所有早退路径之前, 保证拖拽更新/释放沿任何路径都执行)
+// 粒子面板"固定发射位置"十字星图标拖拽中 — 实时更新发射位置, 按住期间
+// 抑制其他左键逻辑(置于所有早退路径之前, 保证拖拽更新/释放沿任何路径都执行)
+static bool pmEmitIconDragTick(ViewerState &v, const POINT &cursorPos,
+                               bool particlePanelOpen) {
   if (particles::g_particleUI && particles::g_particleUI->isEmitIconDragging()) {
     bool lmbDownNow0 = inBtn(VK_LBUTTON);
     if (lmbDownNow0 && particlePanelOpen) {
@@ -3826,37 +3815,45 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                                               (float)cursorPos.y);
       v.needsUpdate = true;
       v.lmbWasDown = lmbDownNow0;
-      return; // 拖图标期间不处理图片拖拽/长按速退/单击双击/曲线
+      return true; // 拖图标期间不处理图片拖拽/长按速退/单击双击/曲线
     }
     // 松开或面板被关闭(Esc/快捷键): 结束拖拽
     particles::g_particleUI->emitIconEndDrag();
   }
+  return false;
+}
 
-  // 桌面壁纸模式：仅允许鼠标粒子互动（水波），禁止拖拽/缩放/右键菜单/面板/信息栏
+// 桌面壁纸模式：仅允许鼠标粒子互动（水波），禁止拖拽/缩放/右键菜单/面板/信息栏
+static bool pmWallpaperGuard(ViewerState &v, bool onImg) {
   if (desktopWallpaperIsActive()) {
     v.mouseOnImage = onImg;
     v.isDragging = false;
     v.lmbWasDown = false;
-    return;
+    return true;
   }
+  return false;
+}
 
-  // 独立面板窗口刚被关闭（X按钮/Esc/快捷键）: 鼠标可能停留在原面板区域
-  // (不在图片上)，此时不应触发"鼠标移出图片区域退出"，直接重置为未进入
-  // 图片状态。统一枚举覆盖粒子/天气/设置…所有面板的关闭沿(新面板零改动)。
-  // 注: 窗口表滞后一帧, 关闭当帧 settingsActive 仍为 true 兜住, 下一帧
-  // 此处重置后才解除豁免。
+// 独立面板窗口刚被关闭（X按钮/Esc/快捷键）: 鼠标可能停留在原面板区域
+// (不在图片上)，此时不应触发"鼠标移出图片区域退出"，直接重置为未进入
+// 图片状态。统一枚举覆盖粒子/天气/设置…所有面板的关闭沿(新面板零改动)。
+// 注: 窗口表滞后一帧, 关闭当帧 settingsActive 仍为 true 兜住, 下一帧
+// 此处重置后才解除豁免。
+static void pmPanelCloseReset(ViewerState &v) {
   static bool s_anyPanelWasOpen = false;
   bool anyPanelOpen = anyPanelWindowOpen();
   if (s_anyPanelWasOpen && !anyPanelOpen)
     v.mouseWasOnImage = false;
   s_anyPanelWasOpen = anyPanelOpen;
+}
 
-  // 设置窗口/右键菜单类模态打开时：鼠标事件不透传到图片区域（全量抑制）。
-  // 图片参数窗/线框设置窗=矩形级抑制(#风主令 图片参数面板开启时拖图)：
-  // 仅鼠标在窗口矩形内才交ImGui并抑制图片交互；矩形外图片正常拖拽/单击，
-  // 与热重载报错窗口同原则(参照下方hotreload块)。按住扫入窗口=冻结现有
-  // 拖拽(不更新offset)，出矩形恢复；按下点在窗口内不启动拖拽。
-  // 设置窗保持全量抑制：点击外部在renderSettingsWindow自动关闭(渲染阶段有准确rect)。
+// 设置窗口/右键菜单类模态打开时：鼠标事件不透传到图片区域（全量抑制）。
+// 图片参数窗/线框设置窗=矩形级抑制(#风主令 图片参数面板开启时拖图)：
+// 仅鼠标在窗口矩形内才交ImGui并抑制图片交互；矩形外图片正常拖拽/单击，
+// 与热重载报错窗口同原则(参照下方hotreload块)。按住扫入窗口=冻结现有
+// 拖拽(不更新offset)，出矩形恢复；按下点在窗口内不启动拖拽。
+// 设置窗保持全量抑制：点击外部在renderSettingsWindow自动关闭(渲染阶段有准确rect)。
+static bool pmSettingsModalGuard(ViewerState &v, const POINT &cursorPos) {
   if (isSettingsOpen() || isAssocPromptOpen() ||
       crashrep::isCrashReportWindowOpen()) {
     v.isDragging = false;
@@ -3902,9 +3899,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool rmbDownNow = inBtn(VK_RBUTTON);
     static bool s_settingsRmbWasDown = false;
     s_settingsRmbWasDown = rmbDownNow;
-    return;
+    return true;
   }
-  // 图片参数窗/线框设置窗：鼠标在窗口矩形内→交ImGui，抑制图片交互；矩形外→透传
+  return false;
+}
+
+// 图片参数窗/线框设置窗：鼠标在窗口矩形内→交ImGui，抑制图片交互；矩形外→透传
+static bool pmPhysicsPanelGuard(ViewerState &v, const POINT &cursorPos) {
   if (isPhysicsParamsOpen() || isCurvePhysicsOpen()) {
     float px = (float)cursorPos.x;
     float py = (float)cursorPos.y;
@@ -3914,7 +3915,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.isDragging = false; // 按住扫入窗口：终止冻结(出矩形重新按下不启动)
       v.lmbWasDown = inBtn(VK_LBUTTON);
       v.mouseOnImage = false;
-      return;
+      return true;
     }
     // 线框设置窗开启且鼠标在窗口外：更新控制点悬停，以便手柄显示放大版本
     if (isCurvePhysicsOpen() && g_overlay.visible && v.dimsLoaded &&
@@ -3940,10 +3941,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         v.needsUpdate = true;
     }
   }
+  return false;
+}
 
-  // ImGui弹出菜单/弹出框/下拉框区域内的鼠标事件，不透传给图片
-  // 遍历ImGui窗口堆栈，检测鼠标是否在任何Popup/Tooltip窗口上
-  // 这些窗口由BeginPopup/BeginCombo/BeginPopupModal等创建，带ImGuiWindowFlags_Popup标志
+// ImGui弹出菜单/弹出框/下拉框区域内的鼠标事件，不透传给图片
+// 遍历ImGui窗口堆栈，检测鼠标是否在任何Popup/Tooltip窗口上
+// 这些窗口由BeginPopup/BeginCombo/BeginPopupModal等创建，带ImGuiWindowFlags_Popup标志
+static bool pmImGuiPopupGuard(ViewerState &v, bool onImg) {
   {
     ImVec2 mp = ImGui::GetMousePos();
     ImGuiContext &gCtx = *GImGui;
@@ -3973,12 +3977,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (!onImg)
         v.mouseWasOnImage = false;
       v.mouseOnImage = false;
-      return;
+      return true;
     }
   }
-  // 热重载报错窗口 — 仅鼠标在窗口矩形内时抑制图片交互
-  // (文本框选/按钮/标题栏拖拽, 右键不触发图片右键菜单),
-  // 窗口打开不再整体拦截: 窗口外的图片仍可正常拖拽/缩放/切图。
+  return false;
+}
+
+// 热重载报错窗口 — 仅鼠标在窗口矩形内时抑制图片交互
+// (文本框选/按钮/标题栏拖拽, 右键不触发图片右键菜单),
+// 窗口打开不再整体拦截: 窗口外的图片仍可正常拖拽/缩放/切图。
+static bool pmHotreloadGuard(ViewerState &v, const POINT &cursorPos, bool onImg) {
   if (hotreload::isPointOnWindow((float)cursorPos.x, (float)cursorPos.y)) {
     bool lmbDownErr = inBtn(VK_LBUTTON);
     if (!lmbDownErr)
@@ -3987,8 +3995,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     if (!onImg)
       v.mouseWasOnImage = false; // 图片→报错窗口移动不触发速退
     v.mouseOnImage = false;
-    return;
+    return true;
   }
+  return false;
+}
+
+// 长按速退判定 — Ctrl按住不积累"进入图片"状态; 鼠标在视频控制面板区
+// (含fcp/gif/webp/cursor/fbx动画)不算"离开图片"; 移出图片且非驻留等
+// 豁免态 → 触发退出确认(下载中不退出)
+static void pmFastExitHover(ViewerState &v, const POINT &cursorPos, bool onImg,
+                            bool mouseOnOurWindow, bool settingsActive,
+                            double mouseMoveDist) {
   // 粒子面板打开时不阻止鼠标操作！
   // ImGui面板自动捕获其窗口区域内的鼠标，面板外的鼠标事件正常透传到图片区域
   // 注意：settingsActive 已含 particlePanelOpen + anyPanelWindowOpen()
@@ -4031,32 +4048,37 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   } else if ((onImg || mouseInPanel) && mouseOnOurWindow) {
     v.mouseWasOnImage = true;
   } else if (!g_noExit && !v.residentMode && !v.isMusic &&
-              !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
-              !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
-              !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
-               !editor::isEditorActive() &&
-               !v.imageHidden) { // 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
+             !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
+             !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
+             !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
+              !editor::isEditorActive() &&
+              !v.imageHidden) { // 图片隐藏期间禁止速退(否则隐藏后鼠标一动就退出)
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     if (requestAppExitConfirm())   // #10645 下载中→弹确认框不退出
       v.shouldExit = true;
   }
+}
 
-  // 鼠标不在我们的窗口上（被其他窗口遮挡或区域外）→ 不处理拖拽等交互
-  // SetWindowRgn裁剪的区域外WindowFromPoint返回桌面；交互区域内被遮挡返回遮挡窗口
+// 鼠标不在我们的窗口上（被其他窗口遮挡或区域外）→ 不处理拖拽等交互
+// SetWindowRgn裁剪的区域外WindowFromPoint返回桌面；交互区域内被遮挡返回遮挡窗口
+static bool pmOffWindowGuard(ViewerState &v, bool mouseOnOurWindow) {
   if (!mouseOnOurWindow && !v.isDragging) {
     // 同步鼠标按键状态，防止其他窗口遮挡期间积累幽灵状态
     // (不更新会导致回到fcc区域时误触发释放事件→单击/双击/全屏切换)
     if (!(inBtn(VK_LBUTTON)))
       v.lmbWasDown = false;
     v.mouseOnImage = false;
-    return;
+    return true;
   }
+  return false;
+}
 
-  // 图片隐藏模式 — 点击信息栏(g_infoBarH，随字号自适应)恢复显示图片与阴影。
-  // 按下→释放均在信息栏内判定（与按钮一致的防误触模式）；
-  // 不 return：信息栏各按钮(关闭/最小化/导航/开关)仍按原逻辑处理。
-  // "隐藏"开关矩形内的点击由开关自身处理(切换而非单向恢复)，
-  // 排除整体恢复 — 防止恢复与开关toggle在同一帧互相抵消。
+// 图片隐藏模式 — 点击信息栏(g_infoBarH，随字号自适应)恢复显示图片与阴影。
+// 按下→释放均在信息栏内判定（与按钮一致的防误触模式）；
+// 不拦截后续：信息栏各按钮(关闭/最小化/导航/开关)仍按原逻辑处理。
+// "隐藏"开关矩形内的点击由开关自身处理(切换而非单向恢复)，
+// 排除整体恢复 — 防止恢复与开关toggle在同一帧互相抵消。
+static void pmHiddenRestore(ViewerState &v, const POINT &cursorPos) {
   if (v.imageHidden && cursorPos.y >= 0 &&
       cursorPos.y <= (long)g_infoBarH && cursorPos.x >= 0 &&
       cursorPos.x <= (long)v.screenW) {
@@ -4081,9 +4103,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_lmbPressedOnBar = false;
     }
   }
+}
 
-  // 信息栏右上角"退出"按钮：左键点击退出程序
-  // 拦截此区域的点击，不进入图片拖拽/单击逻辑
+// 信息栏右上角"退出"/"最小化"按钮：左键点击退出程序/最小化窗口
+// 拦截此区域的点击，不进入图片拖拽/单击逻辑
+static bool pmInfoBarCloseMinButtons(ViewerState &v, const POINT &cursorPos) {
   {
     bool lmbDownNow = inBtn(VK_LBUTTON);
     bool onCloseBtn = g_infoBarCloseBtn.valid &&
@@ -4124,13 +4148,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;
       v.mouseOnImage = false;
-      return;
+      return true;
     }
   }
+  return false;
+}
 
-  // 图片区域右上角"最小化/关闭"按钮（鼠标悬浮显示）：点击拦截
-  // 与信息栏按钮同样的按下→释放同区域判定；矩形仅按钮实际显示时有效
-  // （g_imgCornerXxxBtn.valid 由 renderFrame 按 s_imgCornerAlpha 更新）
+// 图片区域右上角"最小化/关闭"按钮（鼠标悬浮显示）：点击拦截
+// 与信息栏按钮同样的按下→释放同区域判定；矩形仅按钮实际显示时有效
+// （g_imgCornerXxxBtn.valid 由 renderFrame 按 s_imgCornerAlpha 更新）
+static bool pmImgCornerButtons(ViewerState &v, const POINT &cursorPos) {
   {
     bool lmbDownNow = inBtn(VK_LBUTTON);
     bool onCloseBtn = g_imgCornerCloseBtn.valid &&
@@ -4173,13 +4200,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;
       v.mouseOnImage = false;
-      return;
+      return true;
     }
   }
+  return false;
+}
 
-  // (#3078 #15550) 图片左下角「风吹吹+版本」关于徽标 — 点击→设置「关于」标签页。
-  // 与信息栏/右上角按钮同款按下→释放同区域判定; 矩形仅徽标实际显示期有效
-  // (cornerabout::draw 每帧发布), 命中即拦截后续拖拽(防误平移图片)。
+// (#3078 #15550) 图片左下角「风吹吹+版本」关于徽标 — 点击→设置「关于」标签页。
+// 与信息栏/右上角按钮同款按下→释放同区域判定; 矩形仅徽标实际显示期有效
+// (cornerabout::draw 每帧发布), 命中即拦截后续拖拽(防误平移图片)。
+static bool pmCornerAboutBadge(ViewerState &v, const POINT &cursorPos) {
   {
     const cornerabout::HitRect& cab = cornerabout::hitRect();
     const bool onCornerAbout =
@@ -4199,12 +4229,29 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (!lmbDownNow) s_lmbPressedOnCornerAbout = false;
       v.lmbWasDown = lmbDownNow;
       v.mouseOnImage = false;
-      return;
+      return true;
     }
   }
+  return false;
+}
 
-  // 信息栏可点击文字区域：滚轮模式 / 速退模式 / FPS模式
-  // 检测点击（按下→释放在同一区域内），切换相应模式
+// 拖动推进(按住移动图片) — (#2868) toast盒内冻结; (#10830) 插件capture
+// 矩形(如block-ai棋盘)内冻结: 不更新offset/hasDragged, 出矩形恢复跟随
+static void pmDragAdvance(ViewerState &v, const POINT &cursorPos, bool onToastBox) {
+  if (v.isDragging && !onToastBox) {
+    // #10830: 光标处于插件capture矩形内(如block-ai棋盘) → 本帧冻结图片
+    // 拖动(需求: 鼠标在游戏区域内禁用左键拖图) — 不更新offset/hasDragged;
+    // 棋盘外起手扫入棋盘的场景同样冻结, 出矩形后恢复跟随
+    if (!plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
+                                        (int)cursorPos.y)) {
+      fccDragMoveTo((double)cursorPos.x, (double)cursorPos.y);  // (#2946) 统一实现
+    }
+  }
+}
+
+// 信息栏可点击文字区域：滚轮模式 / 隐藏开关 / 顶置 / 速退 / 多实例 / FPS /
+// 特效级别 / 关于 / 导航三按钮 — 检测点击（按下→释放在同一区域内）切换模式
+static bool pmInfoBarTextHotspots(ViewerState &v, const POINT &cursorPos) {
   {
     bool lmbDownNow = inBtn(VK_LBUTTON);
 
@@ -4423,24 +4470,44 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       // 在文字区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;
       v.mouseOnImage = false;
-      return;
+      return true;
     }
   }
+  return false;
+}
 
-  // 图像拖拽 — 全图布料模式下同样更新offsetX/offsetY
-  // 全图布料物理变形由updateSoftBody中的速度力驱动（叠加在位移之上）
-  // (#2868风主令) 光标处于toast盒内 → 本帧冻结图片拖动(toast不透传鼠标
-  // 事件给图片, 同下方插件capture矩形冻结先例): 按下起于图片、按住扫入
-  // toast盒时图片停住, 扫出后恢复跟随。
-  if (v.isDragging && !onToastBox) {
-    // #10830: 光标处于插件capture矩形内(如block-ai棋盘) → 本帧冻结图片
-    // 拖动(需求: 鼠标在游戏区域内禁用左键拖图) — 不更新offset/hasDragged;
-    // 棋盘外起手扫入棋盘的场景同样冻结, 出矩形后恢复跟随
-    if (!plugins().queryMouseCapturedAt(0, (int)cursorPos.x,
-                                        (int)cursorPos.y)) {
-      fccDragMoveTo((double)cursorPos.x, (double)cursorPos.y);  // (#2946) 统一实现
-    }
-  }
+static void processMouse(double curTime, bool wasSettingsOpen,
+                         const CursorTrackState &track) {
+  auto &v = g_viewer;
+  const POINT &cursorPos = track.cursorPos;
+  const bool onImg = track.onImg;
+  const bool mouseOnOurWindow = track.mouseOnOurWindow;
+  const bool settingsActive = track.settingsActive;
+  const double mouseMoveDist = track.mouseMoveDist;
+  (void)wasSettingsOpen;
+  bool particlePanelOpen =
+      (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+
+  // 前半子函数族(#3168项11第二片纯搬运): 守卫/按钮/热区按域拆分,
+  // 返回true=本帧拦截(原块内return语义); toast命中框供拖动推进冻结用
+  bool onToastBox = false;
+  if (pmLmbToastHoverGuard(v, cursorPos, onToastBox)) return;
+  if (pmEmitIconDragTick(v, cursorPos, particlePanelOpen)) return;
+  if (pmWallpaperGuard(v, onImg)) return;
+  pmPanelCloseReset(v);
+  if (pmSettingsModalGuard(v, cursorPos)) return;
+  if (pmPhysicsPanelGuard(v, cursorPos)) return;
+  if (pmImGuiPopupGuard(v, onImg)) return;
+  if (pmHotreloadGuard(v, cursorPos, onImg)) return;
+  pmFastExitHover(v, cursorPos, onImg, mouseOnOurWindow, settingsActive,
+                  mouseMoveDist);
+  if (pmOffWindowGuard(v, mouseOnOurWindow)) return;
+  pmHiddenRestore(v, cursorPos);
+  if (pmInfoBarCloseMinButtons(v, cursorPos)) return;
+  if (pmImgCornerButtons(v, cursorPos)) return;
+  if (pmCornerAboutBadge(v, cursorPos)) return;
+  if (pmInfoBarTextHotspots(v, cursorPos)) return;
+  pmDragAdvance(v, cursorPos, onToastBox);
 
   // --- 右键交互: 线框可见→绘制曲线, 线框隐藏→戳刺+拖拽质点 ---
   // 编辑器模式: 面板区域内的右键不触发画布右键菜单/曲线绘制等
