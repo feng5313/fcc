@@ -2887,6 +2887,33 @@ void renderRenameDialog() {  if (!s_renameOpen) return;
   }
 }
 
+// (#3168 refine2 §3项11) renderContextMenu 区块函数化(#3180 commit3): 前置声明。
+// openFileMenuItem lambda→ctxOpenFileMenuItem 文件级函数(menuLocked捕获→
+// selfinst::g_installerMode 机械替换, 同帧值不变)。
+static void ctxOpenFileMenuItem() {
+  std::string sc = keybinds().shortcutForAction("open_file");
+  if (sc.empty())
+    sc = "O";
+  if (ImGui::MenuItem(_("打开..."), sc.c_str(), false, !selfinst::g_installerMode)) {
+    openFileDialogPicker();
+    ImGui::CloseCurrentPopup();
+  }
+}
+
+static void renderCtxEditorMenu();
+static void renderCtxCtrlPtMenu();
+static void renderCtxOpenNavMenu();
+static void renderCtxImageDisplayMenu();
+static void renderCtxVideoControlMenu();
+static void renderCtxVrMenu();
+static void renderCtxPhysicsMenu();
+static void renderCtxUndoSaveMetaMenu();
+static void renderCtxCaptureShareMenu();
+static void renderCtxDesktopWallpaperMenu();
+static void renderCtxFileOpsMenu();
+static void renderCtxPluginMenu();
+static void renderCtxSettingsExitMenu();
+
 void renderContextMenu() {
   auto &v = g_viewer;
   bool isVid = v.isVideo || v.isAnimatedGif;
@@ -2903,26 +2930,60 @@ void renderContextMenu() {
     s_contextMenuOpen = true;
 
 
-    // ---- "打开..." 菜单项：所有模式右键菜单顶部; 快捷键 open_file(默认O, 可改绑) ----
-    auto openFileMenuItem = [menuLocked]() {
-      std::string sc = keybinds().shortcutForAction("open_file");
-      if (sc.empty())
-        sc = "O";
-      if (ImGui::MenuItem(_("打开..."), sc.c_str(), false, !menuLocked)) {
-        openFileDialogPicker();
-        ImGui::CloseCurrentPopup();
-      }
-    };
+    if (editor::isEditorActive()) {
+      renderCtxEditorMenu();
+      ImGui::EndPopup();
+      ImGui::PopStyleVar(2);
+      return;
+    }
+
+    // ========================================================================
+    // 精简右键菜单: 线框编辑模式下右键点击控制点时显示
+    // ========================================================================
+    if (s_menuOnCtrlPt && g_overlay.visible) {
+      renderCtxCtrlPtMenu();
+      ImGui::EndPopup();
+      ImGui::PopStyleVar(2);
+      return;
+    }
+
+    renderCtxOpenNavMenu();
+    renderCtxImageDisplayMenu();
+    renderCtxVideoControlMenu();
+    renderCtxVrMenu();
+    renderCtxPhysicsMenu();
+    renderCtxUndoSaveMetaMenu();
+    renderCtxCaptureShareMenu();
+    renderCtxDesktopWallpaperMenu();
+    renderCtxFileOpsMenu();
+    renderCtxPluginMenu();
+    renderCtxSettingsExitMenu();
+
+    ImGui::EndPopup();
+  } else {
+    s_contextMenuOpen = false;
+  }
+  ImGui::PopStyleVar(2);
+
+  // Auto-save config if toggled from context menu persists via the per-frame
+  // settingsTick() in renderer.cpp (500ms throttle).
+}
+
+// (#3168 refine2 §3项11) renderContextMenu 区块函数化(#3180 commit3):
+// 编辑器/精简菜单分支与主流程各区块拆独立小函数(定义于下方); 分支尾
+// EndPopup/PopStyleVar/return 搬入外壳壳内(执行顺序不变); 收尾段自原函数尾
+// 前移至此。区块内 v/isVid/isFbx/menuLocked 局部变量→子函数内重算。
+static void renderCtxEditorMenu() {
+  auto &v = g_viewer;
     // ========================================================================
     // 编辑器模式: 显示编辑器专属右键菜单
     // ========================================================================
-    if (editor::isEditorActive()) {
       auto& ectx = editor::editorCtx();
       // 控制点右键菜单(与下方线框操作分支同条件): 隐藏文件级菜单项
       const bool onCtrlPtMenu = s_menuOnCtrlPt && g_overlay.visible;
       if (!onCtrlPtMenu) {
         // 编辑器模式右键菜单顶部也显示"打开..."
-        openFileMenuItem();
+        ctxOpenFileMenuItem();
         // "打开作为图层..."：选择图片文件插入为图层（支持动画多帧）;
         // 快捷键 open_as_layer(默认Shift+O, 可改绑)
         {
@@ -3216,15 +3277,10 @@ void renderContextMenu() {
       }
       ImGui::Separator();
       if (ImGui::MenuItem(_("退出编辑器"), keybinds().shortcutForAction("edit_image").c_str())) { editor::requestExitEditor(); }
-      ImGui::EndPopup();
-      ImGui::PopStyleVar(2);
-      return;
-    }
+  }
 
-    // ========================================================================
-    // 精简右键菜单: 线框编辑模式下右键点击控制点时显示
-    // ========================================================================
-    if (s_menuOnCtrlPt && g_overlay.visible) {
+static void renderCtxCtrlPtMenu() {
+  auto &v = g_viewer;
       bool onCurve = (s_menuCurveIdx >= 0 &&
                       s_menuCurveIdx < (int)g_overlay.currentCurves().size());
       // 内部剪贴板 或 系统剪贴板线框格式(跨fcc进程复制)
@@ -3474,15 +3530,16 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
+  }
 
-      ImGui::EndPopup();
-      ImGui::PopStyleVar(2);
-      return;
-    } // end 精简菜单
-
+static void renderCtxOpenNavMenu() {
+  auto &v = g_viewer;
+  const bool menuLocked = selfinst::g_installerMode;
+  const bool isVid = v.isVideo || v.isAnimatedGif;
+  const bool isFbx = v.fbxPlayer.isLoaded() || v.pendingFbxLoad;
     // ---- 打开文件 + 编辑图片（菜单顶部，所有模式） ----
     // "打开..."始终显示
-    openFileMenuItem();
+    ctxOpenFileMenuItem();
     // (#3044) "新建..."仅无参数启动(内嵌出厂图)时显示, 位于"打开..."下方:
     // 系统保存对话框指定路径→创建0字节图片文件(默认.fcc)→进编辑模式白画布
     if (g_viewer.embeddedDisplay) {
@@ -3557,9 +3614,11 @@ void renderContextMenu() {
         }
       }
     }
+  }
 
+static void renderCtxImageDisplayMenu() {
+  auto &v = g_viewer;
     ImGui::Separator();
-
     // ---- 图片显示（子菜单; 含旋转缩放与显示开关） ----
     if (ImGui::BeginMenu(_("图片显示"))) {
       {
@@ -3661,7 +3720,11 @@ void renderContextMenu() {
       }
       ImGui::EndMenu();
     }
+  }
 
+static void renderCtxVideoControlMenu() {
+  auto &v = g_viewer;
+  const bool isVid = v.isVideo || v.isAnimatedGif;
     // ---- 视频控制（仅视频时显示） ----
     if (isVid && media::available()) {
       ImGui::Separator();
@@ -3736,7 +3799,11 @@ void renderContextMenu() {
         ImGui::EndMenu();
       }
     }
+  }
 
+static void renderCtxVrMenu() {
+  auto &v = g_viewer;
+  const bool isVid = v.isVideo || v.isAnimatedGif;
     // ---- VR（仅视频且识别为VR分屏时显示） ----
     // VR分屏视频 → 单眼正常2D画面（正规VR播放方式: mpv vf 立体分离 + 渲染端
     // GPU shader 贴球重投影）。
@@ -3841,7 +3908,13 @@ void renderContextMenu() {
       }
       }
     }
+  }
 
+static void renderCtxPhysicsMenu() {
+  auto &v = g_viewer;
+  const bool menuLocked = selfinst::g_installerMode;
+  const bool isVid = v.isVideo || v.isAnimatedGif;
+  const bool isFbx = v.fbxPlayer.isLoaded() || v.pendingFbxLoad;
     // ---- 物理模拟 (视频模式/3D模型查看模式下隐藏) ----
     // 快速渲染模式(无GPU/VM)旁路态下物理模拟(布料/柔体/粒子)与特效编辑
     // 均不初始化, 相关菜单与按键一并禁用
@@ -3940,7 +4013,10 @@ void renderContextMenu() {
       }
     }
     } // end if (!isVid && !isFbx)
+  }
 
+static void renderCtxUndoSaveMetaMenu() {
+  auto &v = g_viewer;
     // ---- 编辑模式：撤销/重做 (线框编辑 或 粒子面板开启; 混合历史) ----
     // 曲线/控制点6个操作(复制/剪切/粘贴/删除曲线、删除/添加控制点)
     // 仅在右键控制点时的精简菜单中提供; 非控制点右键此处不显示
@@ -4005,6 +4081,10 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
+  }
+
+static void renderCtxCaptureShareMenu() {
+  const bool menuLocked = selfinst::g_installerMode;
     // ---- 截屏录屏 一级菜单项 (#2304 → #10879: 二级菜单改一级, 弹设置面板) ----
     // 「截屏录屏」label 为插件菜单锚点(afterLabel=="截屏录屏";
     // 兼容旧锚点"视频截帧"存量插件), 不可改名
@@ -4047,7 +4127,10 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
+  }
 
+static void renderCtxDesktopWallpaperMenu() {
+  auto &v = g_viewer;
 #ifdef _WIN32
     // ---- Windows 桌面背景（二级菜单） ----
     // 安装程序版禁用(置灰不可点, 不隐藏; 桌面背景是驻留模式,
@@ -4081,7 +4164,11 @@ void renderContextMenu() {
       }
     }
 #endif
+  }
 
+static void renderCtxFileOpsMenu() {
+  auto &v = g_viewer;
+  const bool menuLocked = selfinst::g_installerMode;
     // ---- 文件操作（二级菜单） ----
     // 无参数启动显示内置 fcc.jpg(embedded://虚拟路径, 非磁盘文件):
     // 文件操作对虚拟路径无意义 — 整组隐藏(同"编辑图片"惯例)
@@ -4181,7 +4268,10 @@ void renderContextMenu() {
         ImGui::EndMenu();
       }
     }
+  }
 
+static void renderCtxPluginMenu() {
+  const bool menuLocked = selfinst::g_installerMode;
     // ---- 插件菜单项（通用，不含已按位置放置的） ----
     // label含'/'的项归组为子菜单（"扩展/子项" → BeginMenu("扩展")
     // → MenuItem("子项")），支持lua脚本包挂接子菜单而不改插件API签名。
@@ -4239,7 +4329,10 @@ void renderContextMenu() {
         }
       }
     }
+  }
 
+static void renderCtxSettingsExitMenu() {
+  auto &v = g_viewer;
     // ---- 设置 ----
     ImGui::Separator();
     {
@@ -4265,15 +4358,7 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
-    ImGui::EndPopup();
-  } else {
-    s_contextMenuOpen = false;
   }
-  ImGui::PopStyleVar(2);
-
-  // Auto-save config if toggled from context menu persists via the per-frame
-  // settingsTick() in renderer.cpp (500ms throttle).
-}
 
 // ============================================================================
 // Helper: slider with config binding — auto-save on change
