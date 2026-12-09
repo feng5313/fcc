@@ -1446,7 +1446,7 @@ PixelData decodeSVG(const std::string& path, bool stripAnimated) {
     bool rewritten = false;
     NSVGimage* image = nsvgParseSvgRewritten(path, srcText, rewText, rewritten);
     if (!image) {
-        dbgPrint("[解码] SVG 解析失败: %s\n", path.c_str());
+        LOGW("[解码] SVG 解析失败: %s\n", path.c_str());
         return result;
     }
 
@@ -1470,7 +1470,7 @@ PixelData decodeSVG(const std::string& path, bool stripAnimated) {
         if (stripped != rewText) {
             size_t n = 0, q = 0;
             while ((q = stripped.find(" display=\"none\"", q)) != std::string::npos) { n++; q += 1; }
-            dbgPrint("[解码] (#3085) SVG底图剥离动画shape=%zu处: %s\n", n, path.c_str());
+            LOGD("[解码] (#3085) SVG底图剥离动画shape=%zu处: %s\n", n, path.c_str());
             std::vector<char> buf(stripped.size() + 1);
             memcpy(buf.data(), stripped.c_str(), stripped.size() + 1);
             stripImg = nsvgParse(buf.data(), "px", 96.0f);
@@ -1503,7 +1503,7 @@ PixelData decodeSVG(const std::string& path, bool stripAnimated) {
     result.pixels = pixels;
     result.w = w;
     result.h = h;
-    dbgPrint("[解码] SVG: %dx%d text=%zu img=%zu\n", w, h, vdoc.textItems.size(), vdoc.imageItems.size());
+    LOGI("[解码] SVG: %dx%d text=%zu img=%zu\n", w, h, vdoc.textItems.size(), vdoc.imageItems.size());
     return result;
 }
 
@@ -2118,7 +2118,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                             bp.fillStops.push_back(s);
                         }
                     }
-                    dbgPrint("[svgvec] 渐变填充 mode=%d g0=(%.2f,%.2f) g1=(%.2f,%.2f) "
+                    LOGD("[svgvec] 渐变填充 mode=%d g0=(%.2f,%.2f) g1=(%.2f,%.2f) "
                              "c0=%02X%02X%02X c1=%02X%02X%02X stops=%d\n",
                              fillMode, gx0, gy0, gx1, gy1,
                              fc0[0], fc0[1], fc0[2], fc1[0], fc1[1], fc1[2],
@@ -2465,7 +2465,7 @@ bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
     bool rewritten = false;
     NSVGimage* image = nsvgParseSvgRewritten(path, srcText, rewText, rewritten);
     if (!image) {
-        dbgPrint("[解码] SVG 矢量解析失败: %s\n", path.c_str());
+        LOGW("[解码] SVG 矢量解析失败: %s\n", path.c_str());
         out.width = out.height = 0;
         out.curves.clear(); out.textItems.clear(); out.imageItems.clear();
         out.clipDefs.clear(); out.clipRefs.clear();
@@ -2483,10 +2483,10 @@ bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
     out.sourceXml = std::move(srcText);
     nsvgDelete(image);
     if (out.curves.empty() && out.textItems.empty() && out.imageItems.empty()) {
-        dbgPrint("[解码] SVG 无可见内容: %s\n", path.c_str());
+        LOGW("[解码] SVG 无可见内容: %s\n", path.c_str());
         return false;
     }
-    dbgPrint("[解码] SVG 矢量: %dx%d curves=%zu text=%zu img=%zu clip=%zu (%s)\n",
+    LOGI("[解码] SVG 矢量: %dx%d curves=%zu text=%zu img=%zu clip=%zu (%s)\n",
              out.width, out.height, out.curves.size(), out.textItems.size(),
              out.imageItems.size(), out.clipRefs.size(), path.c_str());
     return true;
@@ -2808,7 +2808,7 @@ static PixelData decodeICOViaLoadImage(const std::string& path) {
     HICON hIcon = (HICON)LoadImageW(nullptr, wpath.c_str(), IMAGE_ICON,
                                      wantW, wantH, LR_LOADFROMFILE);
     if (!hIcon) {
-        dbgPrint("[解码] ICO 加载失败: %s 错误=%lu\n", path.c_str(), GetLastError());
+        LOGW("[解码] ICO 加载失败: %s 错误=%lu\n", path.c_str(), GetLastError());
         return result;
     }
 
@@ -2859,7 +2859,7 @@ PixelData decodeICO(const std::string& path) {
     if (!result.pixels)
         result = decodeICOViaLoadImage(path);
     if (result.pixels)
-        dbgPrint("[解码] ICO: %dx%d\n", result.w, result.h);
+        LOGI("[解码] ICO: %dx%d\n", result.w, result.h);
     return result;
 }
 
@@ -2883,7 +2883,7 @@ static PixelData decodeAVIFFromMemory(const uint8_t* data, size_t size) {
             h = frames[0].h;
             rgba = std::move(frames[0].rgba);
         } else {
-            dbgPrint("[解码] AVIF: %s\n", err.c_str());
+            LOGW("[解码] AVIF: %s\n", err.c_str());
             return result;
         }
     }
@@ -2904,7 +2904,7 @@ static PixelData decodeWebMFirstFrameFromMemory(const uint8_t* data, size_t size
     std::vector<webmc::WebMFrame> frames;
     std::string err;
     if (!webmc::decodeWebMFrames(data, size, frames, &err) || frames.empty()) {
-        dbgPrint("[解码] WebM: %s\n", err.c_str());
+        LOGW("[解码] WebM: %s\n", err.c_str());
         return result;
     }
     int w = 0, h = 0;
@@ -2913,7 +2913,7 @@ static PixelData decodeWebMFirstFrameFromMemory(const uint8_t* data, size_t size
     if (w <= 0 || h <= 0) {
         w = frames[0].w;
         h = frames[0].h;
-        dbgPrint("[解码] WebM: probeSize失败, 用首帧尺寸 %dx%d\n", w, h);
+        LOGW("[解码] WebM: probeSize失败, 用首帧尺寸 %dx%d\n", w, h);
     }
     if (w <= 0 || h <= 0) return result;
     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(frames[0].rgba));
@@ -2932,7 +2932,7 @@ PixelData decodeWebP(const std::string& path) {
     // 先探测尺寸
     int w = 0, h = 0;
     if (!WebPGetInfo(fdata.data(), fdata.size(), &w, &h)) {
-        dbgPrint("[解码] WebP: 非法文件头 %s\n", path.c_str());
+        LOGW("[解码] WebP: 非法文件头 %s\n", path.c_str());
         return result;
     }
     if (w <= 0 || h <= 0 || w > 65535 || h > 65535) return result;
@@ -2978,14 +2978,14 @@ PixelData decodeWebP(const std::string& path) {
                     result.h = h;
                     result.origW = w;
                     result.origH = h;
-                    dbgPrint("[解码] WebP(animated frame1): %dx%d (%s)\n", w, h, path.c_str());
+                    LOGD("[解码] WebP(animated frame1): %dx%d (%s)\n", w, h, path.c_str());
                 }
                 WebPDemuxReleaseIterator(&iter);
             }
             WebPDemuxDelete(demux);
             if (result.pixels) return result;
         }
-        dbgPrint("[解码] WebP: 解码失败 %s\n", path.c_str());
+        LOGW("[解码] WebP: 解码失败 %s\n", path.c_str());
         return result;
     }
 
@@ -2997,7 +2997,7 @@ PixelData decodeWebP(const std::string& path) {
     result.h = h;
     result.origW = w;
     result.origH = h;
-    dbgPrint("[解码] WebP: %dx%d (%s)\n", w, h, path.c_str());
+    LOGI("[解码] WebP: %dx%d (%s)\n", w, h, path.c_str());
     return result;
 }
 
@@ -3096,7 +3096,7 @@ PixelData decodeViaWIC(const std::string& path) {
     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
     result.w = w;
     result.h = h;
-    dbgPrint("[解码] WIC: %dx%d (%s)\n", w, h, path.c_str());
+    LOGI("[解码] WIC: %dx%d (%s)\n", w, h, path.c_str());
     return result;
 }
 
@@ -3169,7 +3169,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
         size_t budget = getAvailableImageBudget();
         int clamped = clampMaxDimByBudget((int)origW, (int)origH, maxDim, budget);
         if (clamped < maxDim) {
-            dbgPrint("[解码] WIC缩略图预算钳制: maxDim %d -> %d (orig %dx%d, budget %.1f MB)\n",
+            LOGD("[解码] WIC缩略图预算钳制: maxDim %d -> %d (orig %dx%d, budget %.1f MB)\n",
                      maxDim, clamped, origW, origH, (double)budget / (1024.0 * 1024.0));
             maxDim = clamped;
         }
@@ -3196,7 +3196,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
                 result.origW = (int)origW;
                 result.origH = (int)origH;
                 result.downsampled = false;
-                dbgPrint("[解码] WIC全分辨率: %dx%d (%s)\n", origW, origH, path.c_str());
+                LOGI("[解码] WIC全分辨率: %dx%d (%s)\n", origW, origH, path.c_str());
             }
         }
         pConv->Release();
@@ -3210,7 +3210,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     IWICBitmapSourceTransform* pTransform = nullptr;
     hr = pFrame->QueryInterface(IID_PPV_ARGS(&pTransform));
     if (FAILED(hr) || !pTransform) {
-        dbgPrint("[解码DCT] QueryInterface 失败 hr=0x%08x (orig %ux%u) (%s)\n",
+        LOGW("[解码DCT] QueryInterface 失败 hr=0x%08x (orig %ux%u) (%s)\n",
                  (unsigned)hr, origW, origH, path.c_str());
         if (pTransform) pTransform->Release();
         pFrame->Release(); pDecoder->Release(); stream->Release();
@@ -3238,13 +3238,13 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
 
     hr = pTransform->GetClosestSize(&targetW, &targetH);
     if (FAILED(hr)) {
-        dbgPrint("[解码DCT] GetClosestSize 失败 hr=0x%08x (%s)\n",
+        LOGW("[解码DCT] GetClosestSize 失败 hr=0x%08x (%s)\n",
                  (unsigned)hr, path.c_str());
         pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
     }
     if (targetW < 1 || targetH < 1 || targetW > 65535 || targetH > 65535) {
-        dbgPrint("[解码DCT] GetClosestSize 非法尺寸 %ux%u (%s)\n",
+        LOGW("[解码DCT] GetClosestSize 非法尺寸 %ux%u (%s)\n",
                  (unsigned)targetW, (unsigned)targetH, path.c_str());
         pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
@@ -3257,13 +3257,13 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     if ((double)targetW > (double)origW * 0.99 &&
         (double)targetH > (double)origH * 0.99 &&
         ((int)origW > maxDim * 5 / 2 || (int)origH > maxDim * 5 / 2)) {
-        dbgPrint("[解码DCT] codec不支持DCT缩放(原样返回 %ux%u, req %d), "
+        LOGW("[解码DCT] codec不支持DCT缩放(原样返回 %ux%u, req %d), "
                  "回退stb降采样 (%s)\n",
                  (unsigned)targetW, (unsigned)targetH, maxDim, path.c_str());
         pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
     }
-    dbgPrint("[解码DCT] %ux%u -> %ux%u (req %d) [step1 ok] (%s)\n",
+    LOGD("[解码DCT] %ux%u -> %ux%u (req %d) [step1 ok] (%s)\n",
              origW, origH, targetW, targetH, maxDim, path.c_str());
 
     // 查询解码器原生支持的像素格式 (JPEG 通常是 24bpp BGR 或 32bpp BGRX).
@@ -3273,7 +3273,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     WICPixelFormatGUID nativeFormat = GUID_WICPixelFormat32bppRGBA;
     hr = pTransform->GetClosestPixelFormat(&nativeFormat);
     if (FAILED(hr)) {
-        dbgPrint("[解码] WIC GetClosestPixelFormat 失败 hr=0x%08x, 回退stb (%s)\n",
+        LOGW("[解码] WIC GetClosestPixelFormat 失败 hr=0x%08x, 回退stb (%s)\n",
                  (unsigned)hr, path.c_str());
         pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
         return result;
@@ -3306,7 +3306,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     UINT srcBufSize = srcStride * targetH;
     std::vector<uint8_t> rawPixels(srcBufSize);
 
-    dbgPrint("[解码DCT] CopyPixels: fmt=%s bpp=%d %ux%u [step2 ok] (%s)\n",
+    LOGD("[解码DCT] CopyPixels: fmt=%s bpp=%d %ux%u [step2 ok] (%s)\n",
              (nativeFormat == GUID_WICPixelFormat32bppBGRA) ? "BGRA32" :
              (nativeFormat == GUID_WICPixelFormat32bppBGR) ? "BGRX32" :
              (nativeFormat == GUID_WICPixelFormat24bppBGR) ? "BGR24" :
@@ -3321,7 +3321,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
                                 srcStride, srcBufSize, rawPixels.data());
 
     if (FAILED(hr)) {
-        dbgPrint("[解码DCT] CopyPixels(原生)失败 hr=0x%08x, 尝试RGBA (%s)\n",
+        LOGW("[解码DCT] CopyPixels(原生)失败 hr=0x%08x, 尝试RGBA (%s)\n",
                  (unsigned)hr, path.c_str());
         // 原生格式也失败: 再试 RGBA (兼容老 codec)
         nativeFormat = GUID_WICPixelFormat32bppRGBA;
@@ -3333,7 +3333,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
                                     WICBitmapTransformRotate0,
                                     srcStride, srcBufSize, rawPixels.data());
         if (FAILED(hr)) {
-            dbgPrint("[解码DCT] CopyPixels(RGBA)也失败 hr=0x%08x, 回退stb (%s)\n",
+            LOGW("[解码DCT] CopyPixels(RGBA)也失败 hr=0x%08x, 回退stb (%s)\n",
                      (unsigned)hr, path.c_str());
             pTransform->Release(); pFrame->Release(); pDecoder->Release(); stream->Release();
             return result;
@@ -3395,7 +3395,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
         }
         if (((int)mxR - mnR < 8) && ((int)mxG - mnG < 8) && ((int)mxB - mnB < 8) &&
             ((size_t)origW * origH > 200000)) {
-            dbgPrint("[解码] WIC DCT单色检测命中 R[%u..%u] G[%u..%u] B[%u..%u] "
+            LOGD("[解码] WIC DCT单色检测命中 R[%u..%u] G[%u..%u] B[%u..%u] "
                      "(orig %ux%u) 回退stb (%s)\n",
                      mnR, mxR, mnG, mxG, mnB, mxB, origW, origH, path.c_str());
             return result;  // 返回空, 让 decodeFileQuick 回退 stb
@@ -3413,7 +3413,7 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim) {
     // 保证产物即上传尺寸 — 主线程零降采样、hi-res 零重复解码。
     if (result.w > maxDim || result.h > maxDim)
         result = applyMaxDim(std::move(result), maxDim);
-    dbgPrint("[解码] WIC DCT缩放: %dx%d (orig %dx%d, 缩放比 1/%.2f) (%s)\n",
+    LOGI("[解码] WIC DCT缩放: %dx%d (orig %dx%d, 缩放比 1/%.2f) (%s)\n",
              result.w, result.h, origW, origH,
              (double)origW / result.w, path.c_str());
     return result;
@@ -3537,7 +3537,7 @@ PixelData decodePCX(const std::string& path) {
     result.pixels = pixels;
     result.w = w;
     result.h = h;
-    dbgPrint("[解码] PCX: %dx%d (%s)\n", w, h, path.c_str());
+    LOGI("[解码] PCX: %dx%d (%s)\n", w, h, path.c_str());
     return result;
 }
 
@@ -3576,7 +3576,7 @@ PixelData decodeCursor(const std::string& path) {
     result.h = img.height;
     result.origW = img.width;
     result.origH = img.height;
-    dbgPrint("[解码] Cursor: %dx%d (%s, %zu帧)\n", img.width, img.height, path.c_str(), frames.size());
+    LOGI("[解码] Cursor: %dx%d (%s, %zu帧)\n", img.width, img.height, path.c_str(), frames.size());
     return result;
 }
 
@@ -3670,7 +3670,7 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& extArg,
                     }
                 }
             }
-            dbgPrint("[解码] Plugin thumb %dx%d (maxDim=%d, orig %dx%d%s) (%s)\n",
+            LOGI("[解码] Plugin thumb %dx%d (maxDim=%d, orig %dx%d%s) (%s)\n",
                      tw, th, maxDim, result.origW, result.origH,
                      result.downsampled ? ", 待高清升级" : "", realPath.c_str());
             return result;
@@ -3685,7 +3685,7 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& extArg,
             return result;
         origW = w > 0 ? w : 0;
         origH = h > 0 ? h : 0;
-        dbgPrint("[解码] Plugin page %d: %dx%d (%s)\n", page, w, h, realPath.c_str());
+        LOGI("[解码] Plugin page %d: %dx%d (%s)\n", page, w, h, realPath.c_str());
     } else {
         if (!ff->decode_image || !ff->decode_image(realPath.c_str(), &pixels, &w, &h, &origW, &origH) || !pixels) {
             return result;
@@ -3698,7 +3698,7 @@ PixelData decodeViaPlugin(const std::string& path, const std::string& extArg,
     result.origH = origH > 0 ? origH : h;
     ff->free_pixels(pixels);
     if (page < 0)
-        dbgPrint("[解码] Plugin: %dx%d (%s)\n", w, h, realPath.c_str());
+        LOGI("[解码] Plugin: %dx%d (%s)\n", w, h, realPath.c_str());
     return result;
 }
 
@@ -3803,7 +3803,7 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
     {
         PixelData r = decodeAVIFFromMemory(data, size);
         if (r.pixels) {
-            dbgPrint("[解码] AVIF(memory): %dx%d\n", r.w, r.h);
+            LOGI("[解码] AVIF(memory): %dx%d\n", r.w, r.h);
             return applyMaxDim(std::move(r), maxDim);
         }
     }
@@ -3812,7 +3812,7 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
     {
         PixelData r = decodeWebMFirstFrameFromMemory(data, size);
         if (r.pixels) {
-            dbgPrint("[解码] WebM(memory): %dx%d\n", r.w, r.h);
+            LOGI("[解码] WebM(memory): %dx%d\n", r.w, r.h);
             return applyMaxDim(std::move(r), maxDim);
         }
     }
@@ -3827,7 +3827,7 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
             result.h = h;
             result.origW = w;
             result.origH = h;
-            dbgPrint("[解码] PSD(memory): %dx%d\n", w, h);
+            LOGI("[解码] PSD(memory): %dx%d\n", w, h);
             return applyMaxDim(std::move(result), maxDim);
         }
     }
@@ -3867,7 +3867,7 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
     {
         PixelData r = decodeRawFromMemory(data, size, maxDim);
         if (r.pixels) {
-            dbgPrint("[解码] RAW(memory): %dx%d\n", r.w, r.h);
+            LOGI("[解码] RAW(memory): %dx%d\n", r.w, r.h);
             return applyMaxDim(std::move(r), maxDim);
         }
     }
@@ -3951,7 +3951,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
         auto fdata_avif = readFileBytes(physPath);
         PixelData r = decodeAVIFFromMemory(fdata_avif.data(), fdata_avif.size());
         if (r.pixels) {
-            dbgPrint("[解码] AVIF: %dx%d (%s)\n", r.w, r.h, path.c_str());
+            LOGI("[解码] AVIF: %dx%d (%s)\n", r.w, r.h, path.c_str());
             return applyMaxDim(std::move(r), maxDim);
         }
     }
@@ -3967,7 +3967,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                 result.h = h;
                 result.origW = w;
                 result.origH = h;
-                dbgPrint("[解码] PSD: %dx%d (%s)\n", w, h, path.c_str());
+                LOGI("[解码] PSD: %dx%d (%s)\n", w, h, path.c_str());
                 return applyMaxDim(std::move(result), maxDim);
             }
         }
@@ -3977,7 +3977,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
     if (isRawExt(ext)) {
         PixelData r = decodeRawFile(path, maxDim);
         if (r.pixels) {
-            dbgPrint("[解码] RAW: %dx%d (原 %dx%d) (%s)\n", r.w, r.h,
+            LOGI("[解码] RAW: %dx%d (原 %dx%d) (%s)\n", r.w, r.h,
                      r.origW, r.origH, path.c_str());
             return applyMaxDim(std::move(r), maxDim);
         }
@@ -4015,7 +4015,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(prgba));
                     result.w = pw; result.h = ph;
                     result.origW = pw; result.origH = ph;
-                    dbgPrint("[解码] (#15378) 加密fcc占位缩略图: %dx%d (%s)\n",
+                    LOGD("[解码] (#15378) 加密fcc占位缩略图: %dx%d (%s)\n",
                              pw, ph, path.c_str());
                     return result;   // 已按 maxDim 产出, 不再走 applyMaxDim
                 }
@@ -4058,12 +4058,12 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
             // fcp是fcc自有格式, 专用解析失败=文件损坏(如层数据无效),
             // (#3045④) 落代中止(视图切换)≠损坏: 静默退出, 不刷损坏日志
             if (fcpGen != 0 && fcpGen < fcp::fcpParseGenCurrent()) {
-                dbgPrint("[解码] (#3045) fcp解析中止(已切走): %s\n", path.c_str());
+                LOGW("[解码] (#3045) fcp解析中止(已切走): %s\n", path.c_str());
                 return result;
             }
             // .fcc 损坏 = 格式错误: 直接失败(loadFailed跳过), 不走下方ora容错 —
             // 宽松ora合成器会产出1x1空画布"成功"→用户看到"切换不显示"
-            dbgPrint("[解码] fcp文件损坏, 解码失败: %s\n", path.c_str());
+            LOGW("[解码] fcp文件损坏, 解码失败: %s\n", path.c_str());
             return result;
         }
         auto entries = zipReadEntries(fdata_ptr, fdata_size);
@@ -4102,7 +4102,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
                     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(oraComp));
                     result.w = oraDoc.canvasW; result.h = oraDoc.canvasH;
                     result.origW = oraDoc.canvasW; result.origH = oraDoc.canvasH;
-                    dbgPrint("[解码] ora(带效果合成): %dx%d (%s)\n", result.w, result.h, path.c_str());
+                    LOGI("[解码] ora(带效果合成): %dx%d (%s)\n", result.w, result.h, path.c_str());
                     return applyMaxDim(std::move(result), maxDim);
                 }
             }
@@ -4266,7 +4266,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
     if ((ext == ".jpg" || ext == ".jpeg") && maxDim > 0) {
         PixelData r = decodeViaWICQuick(path, maxDim);
         if (r.pixels && r.w > 0 && r.h > 0) return r;
-        dbgPrint("[解码] WIC DCT失败, 回退stb box-filter maxDim=%d (%s)\n",
+        LOGW("[解码] WIC DCT失败, 回退stb box-filter maxDim=%d (%s)\n",
                  maxDim, path.c_str());
     }
 #endif
@@ -4292,7 +4292,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
         size_t budget = getAvailableImageBudget();
         int clamped = clampMaxDimByBudget(probedW, probedH, maxDim, budget);
         if (clamped < maxDim) {
-            dbgPrint("[解码] 预算钳制: maxDim %d -> %d (orig %dx%d, budget %.1f MB)\n",
+            LOGD("[解码] 预算钳制: maxDim %d -> %d (orig %dx%d, budget %.1f MB)\n",
                      maxDim, clamped, probedW, probedH, (double)budget / (1024.0 * 1024.0));
             maxDim = clamped;
         }
@@ -4375,7 +4375,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim, bool fcpEff
             w = targetW;
             h = targetH;
             didDownsample = true;
-            dbgPrint("[解码] 降采样 -> %dx%d (%s)\n", w, h, path.c_str());
+            LOGD("[解码] 降采样 -> %dx%d (%s)\n", w, h, path.c_str());
         }
     }
     if (!rgbaData) return result;
@@ -4495,7 +4495,7 @@ PixelData decodeFile(const std::string& path) {
         int ch;
         rgbaData = stbi_load_from_memory(fdata.data(), (int)fdata.size(), &w, &h, &ch, 4);
         mustFreeStbi = rgbaData != nullptr;
-        if (rgbaData) dbgPrint("[解码] stb: %dx%d (%s)\n", w, h, path.c_str());
+        if (rgbaData) LOGI("[解码] stb: %dx%d (%s)\n", w, h, path.c_str());
     }
 #ifdef _WIN32
     if (!rgbaData) {
@@ -4507,7 +4507,7 @@ PixelData decodeFile(const std::string& path) {
             result.h = hh;
             result.origW = ww;
             result.origH = hh;
-            dbgPrint("[解码] WIC: %dx%d (%s)\n", ww, hh, path.c_str());
+            LOGI("[解码] WIC: %dx%d (%s)\n", ww, hh, path.c_str());
             return result;
         }
     }
@@ -4555,7 +4555,7 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
         PixelData r = decodeViaWICQuick(path, maxDim);
         if (r.pixels) return r;
         // WIC 失败 → 回退 stb_image box-filter (慢但稳定)
-        dbgPrint("[解码] WIC DCT失败, 回退stb box-filter maxDim=%d (%s)\n", maxDim, path.c_str());
+        LOGW("[解码] WIC DCT失败, 回退stb box-filter maxDim=%d (%s)\n", maxDim, path.c_str());
     }
 #endif
 
@@ -4584,7 +4584,7 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
         if (fcp::loadFcpThumbnailQuick(physPathFcc, rgba, w, h, cw, chh, pageFcc, physPathFcc)) {
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - t0).count();
-            dbgPrint("[解码] (#3045) fcp缩略图秒开: %s (%dx%d←画布%dx%d) 耗时%lldms\n",
+            LOGI("[解码] (#3045) fcp缩略图秒开: %s (%dx%d←画布%dx%d) 耗时%lldms\n",
                      path.c_str(), w, h, cw, chh, (long long)ms);
             PixelData r;
             r.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
@@ -4653,7 +4653,7 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
             outFrames.push_back(std::move(fd));
         }
         if (!werr.empty())
-            dbgPrint("[decoder] webm帧解码: %s (%zu帧)\n", werr.c_str(), outFrames.size());
+            LOGD("[decoder] webm帧解码: %s (%zu帧)\n", werr.c_str(), outFrames.size());
         return !outFrames.empty();
     }
 
@@ -4745,7 +4745,7 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
         std::vector<avifc::AnimFrame> frames;
         std::string err;
         if (!avifc::decodeAnimFrames(fdata.data(), fdata.size(), frames, &err)) {
-            dbgPrint("[解码] AVIF动画失败: %s (%s)\n", err.c_str(), path.c_str());
+            LOGW("[解码] AVIF动画失败: %s (%s)\n", err.c_str(), path.c_str());
             return false;
         }
         for (auto& f : frames) {
@@ -4767,7 +4767,7 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
         std::vector<webmc::WebMFrame> frames;
         std::string err;
         if (!webmc::decodeWebMFrames(fdata.data(), fdata.size(), frames, &err)) {
-            dbgPrint("[解码] WebM动画失败: %s (%s)\n", err.c_str(), path.c_str());
+            LOGW("[解码] WebM动画失败: %s (%s)\n", err.c_str(), path.c_str());
             return false;
         }
         for (auto& f : frames) {
