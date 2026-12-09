@@ -33,7 +33,7 @@
    - ④ **g_viewer 直引计数入 gate**（现 1,526）+ 同款单调基线：10 天增量 editor_ui 130→211（+81）、editor.cpp 43→78（+35）、plugin_host 83→96、settings_ui 81→91——新代码持续违反「新代码禁新增 g_viewer 直引」，存量迁移（#7）追不上增量，闸门先拦增量。
    验收：.inc 与注释体空 catch 计入；手工上调基线被拒；g_viewer 计数上调即红。
 3. **测试接线补全**（1~2h，模式现成）⌛：CMakeLists:1749-1786 现仅 i18n_parity/engine_core/i18n_audit 三项。tests/ 下 7 组（compat/crash/crypto/log/selfinst/updater/viewer_geom）均为独立 main、纯 CPU（log 组无 README，其余各组 README 已文档化链接 TU 清单）→ 照抄 :1751-1768 模式补 7× `add_executable+add_test`；`install.bat` 增加安装前置 `ctest --test-dir build -C Release`（置于 build.bat 成功之后、打包之前）。验收：ctest 10 项全绿；install.bat 先测试后安装。此项是 P1 一切拆分工作的回归安全网，**先行**。
-4. **空体 catch 清零（33 处含 .inc 5 处）**（1 天）⌛：分层处理——`self_installer_gui.inc:1738/:1748` 等带注释的有意容错语义（包内损坏→原样落盘）仅补 `LOGW` 保留语义；`particle_registry`(3)、`particle_import`(3)、`share_program`(3)、`editor`(2) 真漏处修复或分层捕获（`std::exception` → 具体类型，参照 #2912 模式）。完成后基线归 0。验收：gate `catch_empty=0`（P0-2② 补强后）。
+4. **空体 catch 清零（33 处含 .inc 5 处）**（1 天）✅：分层处理——`self_installer_gui.inc:1738/:1748` 等带注释的有意容错语义（包内损坏→原样落盘）仅补 `LOGW` 保留语义；`particle_registry`(3)、`particle_import`(3)、`share_program`(3)、`editor`(2) 真漏处修复或分层捕获（`std::exception` → 具体类型，参照 #2912 模式）。完成后基线归 0。验收：gate `catch_empty=0`（P0-2② 补强后）。
 5. **isDynamic 死路径整体删除**（0.5 天）⌛：
    - 证据链：`MeshInfo::isDynamic`(render_backend_dx11.cpp:3467) 唯一读取点 :1075；`createDynamicMesh`(:987-997) 内 :996 位置初始化 `true`，但该纯虚接口（render_backend.h:169-176）**全仓零调用者**（editor.cpp:568-573 注释已说明改用 `createQuadMesh()`）→ `m_inputLayoutDyn` 运行期永不绑定；
    - 附带真 bug：两处 lay4f 布局矛盾——创建路径 :3697(R32G32@0+R32G32@8，匹配 4-float stride) vs 热重载路径 :3750(R32G32B32@0+R32G32@8，复制粘贴错误)；死路径内 latent，若复活动态网格+热重载 → position.z=UV 垃圾；
@@ -108,7 +108,7 @@
 | 1 | gate 回绿：+6 处 dbgPrint 迁 LOG 宏 | P0 | 0.5h | — | ⌛ | gate exit 0 |
 | 2 | gate 补强：.inc+注释体正则+基线守卫+g_viewer 直引基线 | P0 | 0.5d | 1 | ⌛ | 宽判据计入+上调被拒+g_viewer 只降 |
 | 3 | 测试接线：7 组单测接 CTest+install.bat 前置 | P0 | 2h | — | ⌛ | ctest 10 项全绿 |
-| 4 | 空体 catch 33 处清零（区分容错语义） | P0 | 1d | 2,3 | ⌛ | catch_empty=0 |
+| 4 | 空体 catch 33 处清零（区分容错语义） | P0 | 1d | 2,3 | ✅ | catch_empty=0 |
 | 5 | isDynamic 死路径整体删除 | P0 | 0.5d | 3 | ⌛ | 冒烟+编辑器正常 |
 | 6 | editor.cpp 子域拆分（stratum/svgAnim/crypto/text） | P1 | 2~3d | 3 | ⌛ | 纯搬运+editor.cpp<10K |
 | 7 | editor_ui.cpp 面板拆分+g_viewer 211 处同批 vacc | P1 | 3~4d | 6 | ⌛ | 拆分/改写分批提交+直引数下降 |
@@ -147,3 +147,10 @@
 ## 10. 执行进展
 
 （待填：每完成一项记录提交链、验收数据与基线变化）
+
+| 项 | 提交链 | 验收数据 | 基线变化 |
+|---|---|---|---|
+| 1 | 4175543b0 | gate exit 0 | dbg_print 1,824→1,811 回平 |
+| 2 | ebf49b040 | .inc+注释体计入、--update 单调守卫、g_viewer 上调即红实测 | 基线重锚定 catch_empty 25→33(loose)/dbg_print 1,811→1,858/g_viewer 1,402 |
+| 3 | ce527c309、2b3bbeb19、18ef86097 | ctest 10 项全绿；install 路由 CTest 前置门禁 | — |
+| 4 | 81a776698 | gate exit 0；build.bat 零新警告（仅存量 env C4101×3+particle_ui C4996×2）；ctest 10 全绿；`--exit-sec 5` 冒烟+`--debug-server` 冒烟 exit 0 | catch_empty 33→**0**（--update 归 0）；dbg_print/mpv_raw_try/g_viewer 持平 |
