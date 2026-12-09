@@ -753,13 +753,13 @@ public:
                 {
                     WCHAR gname[64] = {};
                     StringFromGUID2(sub, gname, 64);
-                    dbgPrint("[avif-hw][dec][probe] 流变更sub=%ls %ux%u mono=%d\n",
+                    LOGD("[avif-hw][dec][probe] 流变更sub=%ls %ux%u mono=%d\n",
                              gname, cw, ch, (int)mono_);
                 }
                 mt->Release();
                 w_ = (int)cw > 0 ? (int)cw : w_;
                 h_ = (int)ch > 0 ? (int)ch : h_;
-                if (cw > 0 && ch > 0) dbgPrint("[avif-hw][dec] 流变更: %ux%u\n", cw, ch);
+                if (cw > 0 && ch > 0) LOGD("[avif-hw][dec] 流变更: %ux%u\n", cw, ch);
             }
             IMFMediaType* outType = nullptr;
             if (SUCCEEDED(MFCreateMediaType(&outType)) && outType) {
@@ -769,7 +769,7 @@ public:
                 HRESULT hr2 = mft_->SetOutputType(0, outType, 0);
                 outType->Release();
                 if (FAILED(hr2)) {
-                    dbgPrint("[avif-hw][dec] 流变更SetOutputType失败: 0x%08lX\n",
+                    LOGW("[avif-hw][dec] 流变更SetOutputType失败: 0x%08lX\n",
                              (unsigned long)hr2);
                     return -1;
                 }
@@ -778,7 +778,7 @@ public:
             return -1;
         }
         if (FAILED(hr)) {
-            dbgPrint("[avif-hw][dec] ProcessOutput失败: 0x%08lX\n", (unsigned long)hr);
+            LOGW("[avif-hw][dec] ProcessOutput失败: 0x%08lX\n", (unsigned long)hr);
             return -1;
         }
         IMFSample* s = od.pSample;
@@ -971,7 +971,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     // range: 0=limited, 1=full; 未解析(-1)时保持旧缺省601-full(兼容)
     const bool hwUse709 = (demux.streamMatrix == 1);
     const bool hwFullRange = (demux.streamRange != 0); // -1或1=full
-    dbgPrint("[avif-hw] 颜色: matrix=%d range=%d → %s %s\n",
+    LOGD("[avif-hw] 颜色: matrix=%d range=%d → %s %s\n",
              demux.streamMatrix, demux.streamRange,
              hwUse709 ? "BT.709" : "BT.601",
              hwFullRange ? "full" : "limited");
@@ -1023,7 +1023,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         if (GetEnvironmentVariableA("FCC_ALPHA_DELAY", buf, 8) && buf[0] == '1') return 3;
         return 0;
     }();
-    if (expMode == 2) dbgPrint("[avif-hw][exp] ALPHA_OFF模式\n");
+    if (expMode == 2) LOGD("[avif-hw][exp] ALPHA_OFF模式\n");
 
     MfAv1Decoder mainDec;
     if (!mainDec.init(demux.width, demux.height, false, cfg.empty() ? nullptr : &cfg)) {
@@ -1076,7 +1076,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     // SOLO模式(诊断): 关闭主解码器实例(消除并发), 独立完整解码alpha流
     // 逐帧报告feed/drain结果 → 判"单色流NV12协商"还是"并发实例冲突"根因
     if (expMode == 1) {
-        dbgPrint("[avif-hw][solo] === SOLO模式: 关主实例后独立解alpha %zu样本 ===\n",
+        LOGD("[avif-hw][solo] === SOLO模式: 关主实例后独立解alpha %zu样本 ===\n",
                  alphaSrcs.size());
         mainDec.close(); // 释放主MFT实例(若已init)
         if (!hasAlpha) { // 未init则补init(用track的configOBUs)
@@ -1087,9 +1087,9 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                 hasAlpha = alphaDec.init(demux.width, demux.height, true, cfg.empty() ? nullptr : &cfg);
             }
         }
-        dbgPrint("[avif-hw][solo] alpha init=%d\n", (int)hasAlpha);
+        LOGD("[avif-hw][solo] alpha init=%d\n", (int)hasAlpha);
         auto sNow = []() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
-        NV12View soloNv; double tS0 = sNow(); int failCnt = 0; int frameCnt = 0; for (size_t i = 0; i < alphaSrcs.size(); i++) { double ta=sNow(); bool fedOk = alphaDec.feed(alphaSrcs[i].first, alphaSrcs[i].second); double tb=sNow(); int g = alphaDec.drain(soloNv); double tc=sNow(); if (g==1) frameCnt++; else if (g<0) failCnt++; dbgPrint("[avif-hw][solo] %zu/%zu feed=%d %.1fms drain=%d %.1fms\n", i+1,alphaSrcs.size(),(int)fedOk,tb-ta,g,tc-tb); } dbgPrint("[avif-hw][solo] === DONE total=%.0fms frames=%d fails=%d ===\n", sNow()-tS0,frameCnt,failCnt); return false; // SOLO模式仅诊断不产出帧
+        NV12View soloNv; double tS0 = sNow(); int failCnt = 0; int frameCnt = 0; for (size_t i = 0; i < alphaSrcs.size(); i++) { double ta=sNow(); bool fedOk = alphaDec.feed(alphaSrcs[i].first, alphaSrcs[i].second); double tb=sNow(); int g = alphaDec.drain(soloNv); double tc=sNow(); if (g==1) frameCnt++; else if (g<0) failCnt++; LOGD("[avif-hw][solo] %zu/%zu feed=%d %.1fms drain=%d %.1fms\n", i+1,alphaSrcs.size(),(int)fedOk,tb-ta,g,tc-tb); } LOGD("[avif-hw][solo] === DONE total=%.0fms frames=%d fails=%d ===\n", sNow()-tS0,frameCnt,failCnt); return false; // SOLO模式仅诊断不产出帧
 
     }
 
@@ -1133,9 +1133,9 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                     int g = alphaDec.drain(nvA);
                     if (g == 1) { // Y→A合成到当前帧RGBA的A通道(重置全局计数) globalAlphaFailCount=0; 
                         for (int y = 0; y < demux.height; y++) { const uint8_t* yrow = nvA.y.data() + (size_t)y * nvA.stride; uint8_t* drow = hf.rgba.data() + (size_t)y * demux.width * 4; for (int x = 0; x < demux.width; x++) drow[x * 4 + 3] = yrow[x]; } globalAlphaFailCount = 0; break; 
-                    } if(g <0){ globalAlphaFailCount++; if(globalAlphaFailCount>=3){ alphaBroken=true; dbgPrint("[avif-hw][fix7477] alpha HW解码连续失败%d次→全局熔断(跳过剩余%zu个alpha样本)\n", globalAlphaFailCount, alphaSrcs.size()-alphaFed); break;} continue;} 
+                    } if(g <0){ globalAlphaFailCount++; if(globalAlphaFailCount>=3){ alphaBroken=true; LOGW("[avif-hw][fix7477] alpha HW解码连续失败%d次→全局熔断(跳过剩余%zu个alpha样本)\n", globalAlphaFailCount, alphaSrcs.size()-alphaFed); break;} continue;} 
                 } 
-            } else if(hasAlpha && fi==0){ dbgPrint("[avif-hw][fix7477] alpha已熔断,跳过本帧及后续所有帧的HW-alpha配对\n");} 
+            } else if(hasAlpha && fi==0){ LOGW("[avif-hw][fix7477] alpha已熔断,跳过本帧及后续所有帧的HW-alpha配对\n");} 
             hf.w = demux.width;
             hf.h = demux.height;
             if (fi < frameDurs.size()) hf.durationSec = frameDurs[fi];
@@ -1143,7 +1143,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             // 逐帧回调(渐进): 每帧硬解完成即交付播放器(不等全序列)
             if (onFrame && !onFrame((int)outFrames.size() - 1,
                                     outFrames.back(), userData)) {
-                dbgPrint("[avif-hw] 回调中止解码(%zu帧)\n", outFrames.size());
+                LOGW("[avif-hw] 回调中止解码(%zu帧)\n", outFrames.size());
                 return !outFrames.empty();
             }
             double t4 = dbgNow();
@@ -1151,7 +1151,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             tRgba += t3 - t2; tCb += t4 - t3;
         }
     }
-    dbgPrint("[avif-hw][perf] %zux%zu帧: feed=%.0fms drain=%.0fms nv12→rgba=%.0fms 回调=%.0fms\n",
+    LOGD("[avif-hw][perf] %zux%zu帧: feed=%.0fms drain=%.0fms nv12→rgba=%.0fms 回调=%.0fms\n",
              frameSrcs.size(), outFrames.size(), tFeed, tDrain, tRgba, tCb);
     // flush尾部(DRAIN+drain循环 — 不发DRAIN时MFT内部缓冲帧不吐出)
     // flush产出帧继续走onFrame回调(MFT重排导致主循环只产出部分帧,
@@ -1186,16 +1186,16 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                 if (!alphaDec.feed(alphaSrcs[alphaFed].first, alphaSrcs[alphaFed].second)) break; 
                 alphaFed++; 
                 int g2 = alphaDec.drain(nvA); // drain失败立即退出(不逐样本空转)
-                if (g2 == 1) { if(alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]); } else if(g2 <0){ dbgPrint("[avif-hw][fix7477] flush段alpha drain失败,停止\n"); break;} 
+                if (g2 == 1) { if(alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]); } else if(g2 <0){ LOGW("[avif-hw][fix7477] flush段alpha drain失败,停止\n"); break;} 
             } 
             alphaDec.flush(); // 通知MFT吐出内部缓冲帧(必须!) 
             while (true) { int g3 = alphaDec.drain(nvA); if (g3 == 1) { if(alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]); else break; } else break; } // drain!=1即退出(含-1失败和0无输出)
-        } else if (hasAlpha && alphaBroken) { dbgPrint("[avif-hw][fix7477] flush段: alpha已熔断,跳过\n"); }
+        } else if (hasAlpha && alphaBroken) { LOGW("[avif-hw][fix7477] flush段: alpha已熔断,跳过\n"); }
         for (auto& hf : tailFrames) {
             outFrames.push_back(std::move(hf));
             if (onFrame && !onFrame((int)outFrames.size() - 1,
                                     outFrames.back(), userData)) {
-                dbgPrint("[avif-hw] 回调中止(flush段, 共%zu帧)\n", outFrames.size());
+                LOGW("[avif-hw] 回调中止(flush段, 共%zu帧)\n", outFrames.size());
                 break;
             }
         }
@@ -1208,7 +1208,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     // 滞后于输入序 — 按输出序统一对位frameDurs(超出部分保持0由调用方默认)
     for (size_t i = 0; i < outFrames.size(); i++)
         if (i < frameDurs.size()) outFrames[i].durationSec = frameDurs[i];
-    dbgPrint("[avif-hw] 硬解完成: %dx%d %zu帧\n",
+    LOGI("[avif-hw] 硬解完成: %dx%d %zu帧\n",
              demux.width, demux.height, outFrames.size());
     return true;
 }
@@ -1258,7 +1258,7 @@ public:
         for (UINT32 i = 0; i < n; i++) acts[i]->Release();
         CoTaskMemFree(acts);
         if (FAILED(hr) || !mft_) {
-            dbgPrint("[avif-hw][enc] ActivateObject failed: 0x%08lX\n", (unsigned long)hr);
+            LOGW("[avif-hw][enc] ActivateObject failed: 0x%08lX\n", (unsigned long)hr);
             return false;
         }
 
@@ -1269,7 +1269,7 @@ public:
             if (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC, &isAsync)) && isAsync) {
                 attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
                 async_ = true;
-                dbgPrint("[avif-hw][enc] 异步MFT已解锁\n");
+                LOGD("[avif-hw][enc] 异步MFT已解锁\n");
             }
             attrs->Release();
         }
@@ -1282,7 +1282,7 @@ public:
         // 事件生成器(异步MFT必需)
         if (async_) {
             if (FAILED(mft_->QueryInterface(IID_PPV_ARGS(&events_))) || !events_) {
-                dbgPrint("[avif-hw][enc] IMFMediaEventGenerator不可用\n");
+                LOGW("[avif-hw][enc] IMFMediaEventGenerator不可用\n");
                 return false;
             }
             // 不注册BeginGetEvent回调! 异步MFT事件一次派发只走一个消费者:
@@ -1316,7 +1316,7 @@ public:
             if (gopFrames_ > 0) {
                 v.uintVal = (ULONG)gopFrames_;
                 if (FAILED(codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &v)))
-                    dbgPrint("[avif-hw][enc] GOP设置失败(默认GOP)\n");
+                    LOGW("[avif-hw][enc] GOP设置失败(默认GOP)\n");
             }
             VariantClear(&v);
             codec->Release();
@@ -1372,10 +1372,10 @@ public:
         hr = mft_->SetOutputType(0, outType, 0);
         outType->Release();
         if (FAILED(hr)) {
-            dbgPrint("[avif-hw][enc] SetOutputType最终失败: 0x%08lX\n", (unsigned long)hr);
+            LOGW("[avif-hw][enc] SetOutputType最终失败: 0x%08lX\n", (unsigned long)hr);
             return false;
         }
-        dbgPrint("[avif-hw][enc] SetOutputType OK\n");
+        LOGI("[avif-hw][enc] SetOutputType OK\n");
 
         IMFMediaType* inType = nullptr;
         {
@@ -1420,10 +1420,10 @@ public:
         hr = mft_->SetInputType(0, inType, 0);
         inType->Release();
         if (FAILED(hr)) {
-            dbgPrint("[avif-hw][enc] SetInputType最终失败: 0x%08lX\n", (unsigned long)hr);
+            LOGW("[avif-hw][enc] SetInputType最终失败: 0x%08lX\n", (unsigned long)hr);
             return false;
         }
-        dbgPrint("[avif-hw][enc] SetInputType OK (类型协商完成)\n");
+        LOGI("[avif-hw][enc] SetInputType OK (类型协商完成)\n");
 
         mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
         mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
@@ -1455,7 +1455,7 @@ public:
         HRESULT hr = mft_->ProcessInput(0, s, 0);
         s->Release();
         if (FAILED(hr)) {
-            dbgPrint("[avif-hw][enc] ProcessInput失败: 0x%08lX\n", (unsigned long)hr);
+            LOGW("[avif-hw][enc] ProcessInput失败: 0x%08lX\n", (unsigned long)hr);
             return false;
         }
         return true;
@@ -1488,7 +1488,7 @@ public:
         HRESULT hr = mft_->ProcessOutput(0, 1, &od, &status);
         if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return 0;
         if (FAILED(hr)) {
-            dbgPrint("[avif-hw][enc] ProcessOutput失败: 0x%08lX\n", (unsigned long)hr);
+            LOGW("[avif-hw][enc] ProcessOutput失败: 0x%08lX\n", (unsigned long)hr);
             return -1;
         }
         IMFSample* s = od.pSample;
@@ -1562,7 +1562,7 @@ private:
         hr = mft_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
                                   (ULONG_PTR)(void*)dxgiMgr_);
         if (FAILED(hr)) {
-            dbgPrint("[avif-hw][enc] SET_D3D_MANAGER失败: 0x%08lX(系统内存模式)\n",
+            LOGW("[avif-hw][enc] SET_D3D_MANAGER失败: 0x%08lX(系统内存模式)\n",
                      (unsigned long)hr);
             // 不算致命: 继续系统内存模式
             dxgiMgr_->Release(); dxgiMgr_ = nullptr;
@@ -2044,13 +2044,13 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
         while (true) {
             DWORD now = GetTickCount();
             if (now - t0 > totalTimeout) {
-                dbgPrint("[avif-hw][enc] 总超时%lums (fed=%zu encoded=%zu)\n",
+                LOGW("[avif-hw][enc] 总超时%lums (fed=%zu encoded=%zu)\n",
                          now - t0, fed, encoded);
                 if (err) *err = "编码总超时";
                 return false;
             }
             if (now - lastProgress > 15000) {
-                dbgPrint("[avif-hw][enc] 空闲超时15s (fed=%zu encoded=%zu)\n",
+                LOGW("[avif-hw][enc] 空闲超时15s (fed=%zu encoded=%zu)\n",
                          fed, encoded);
                 if (err) *err = "编码空闲超时";
                 return false;
@@ -2099,11 +2099,11 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
             obu.clear();
         }
     }
-    dbgPrint("[avif-hw][enc] 事件泵: fed=%zu encoded=%zu 耗时%lums\n",
+    LOGD("[avif-hw][enc] 事件泵: fed=%zu encoded=%zu 耗时%lums\n",
              fed, encoded, GetTickCount() - t0);
     { size_t kcnt = 0; for (auto& o : outObus) if (o.isKey) kcnt++;
       // CleanPoint计数仅参考(可能恒0); muxer侧以OBU内容判定为准
-      dbgPrint("[avif-hw][enc] CleanPoint标志: %zu/%zu (NVIDIA MFT不设此属性为正常)\n",
+      LOGD("[avif-hw][enc] CleanPoint标志: %zu/%zu (NVIDIA MFT不设此属性为正常)\n",
                kcnt, outObus.size()); }
     if (outObus.empty()) {
         if (err) *err = "无编码输出";
@@ -2136,7 +2136,7 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
         if (err) *err = "AVIF mux失败";
         return false;
     }
-    dbgPrint("[avif-hw] 硬编完成: %dx%d %zu帧 %zu字节 (MF AV1)\n",
+    LOGI("[avif-hw] 硬编完成: %dx%d %zu帧 %zu字节 (MF AV1)\n",
              w, h, frames.size(), outAvif.size());
     return true;
 }
@@ -2162,7 +2162,7 @@ bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
     if (!hwEncodeAv1ObuInternal(frames, w, h, quality, outObus, err, gopFrames,
                                 gopFrames > 0, level, progress, progressUser))
         return false;
-    dbgPrint("[avif-hw] 硬编OBU输出: %dx%d %zu帧 (MF AV1%s)\n", w, h,
+    LOGI("[avif-hw] 硬编OBU输出: %dx%d %zu帧 (MF AV1%s)\n", w, h,
              outObus.size(), gopFrames > 0 ? " 质量模式" : "");
     return true;
 }
@@ -2258,7 +2258,7 @@ bool streamDecoderNext(void* dec, void* alphaDec, int w, int h,
     MfAv1Decoder* d = (MfAv1Decoder*)dec;
     if (!d || nextIdx >= srcs.size()) return false;
     if (!d->feed(srcs[nextIdx].first, srcs[nextIdx].second)) {
-        dbgPrint("[avif-hw][stream] feed失败 idx=%zu\n", nextIdx);
+        LOGW("[avif-hw][stream] feed失败 idx=%zu\n", nextIdx);
         return false;
     }
     NV12View nv, nvA;
@@ -2266,7 +2266,7 @@ bool streamDecoderNext(void* dec, void* alphaDec, int w, int h,
     int got = d->drain(nv);
     d->restartStreaming();      // 重启流会话(继续接受后续样本)
     if (got != 1) {
-        dbgPrint("[avif-hw][stream] drain无输出 idx=%zu got=%d\n", nextIdx, got);
+        LOGW("[avif-hw][stream] drain无输出 idx=%zu got=%d\n", nextIdx, got);
         return false;
     }
     nv12ToRgba(nv, outRgba, false, d->color709_, d->colorFull_);
