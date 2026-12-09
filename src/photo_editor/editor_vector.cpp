@@ -161,6 +161,31 @@ static render::TexHandle ensureEdgeRT(int w, int h) {
     return s_edgeRT;
 }
 
+// (#3182④) 辉光承载RT(复用): glowSigma>0曲线先画此透明底→separable gaussian
+// blur(feGaussianBlur近似)→over合成矢量RT(柔和衰减光环, 替代硬边界实心圆)。
+static render::TexHandle s_glowRT = render::INVALID_TEX;
+static int s_glowW = 0, s_glowH = 0;
+static render::TexHandle ensureGlowRT(int w, int h) {
+    auto* B = render::g_backend;
+    if (!B) return render::INVALID_TEX;
+    if (s_glowRT != render::INVALID_TEX && s_glowW == w && s_glowH == h) return s_glowRT;
+    if (s_glowRT != render::INVALID_TEX) B->destroyTexture(s_glowRT);
+    s_glowRT = B->createStagingTexture(w, h);
+    s_glowW = w; s_glowH = h;
+    return s_glowRT;
+}
+static render::TexHandle s_glowTmpRT = render::INVALID_TEX;
+static int s_glowTmpW = 0, s_glowTmpH = 0;
+static render::TexHandle ensureGlowTmpRT(int w, int h) {
+    auto* B = render::g_backend;
+    if (!B) return render::INVALID_TEX;
+    if (s_glowTmpRT != render::INVALID_TEX && s_glowTmpW == w && s_glowTmpH == h) return s_glowTmpRT;
+    if (s_glowTmpRT != render::INVALID_TEX) B->destroyTexture(s_glowTmpRT);
+    s_glowTmpRT = B->createStagingTexture(w, h);
+    s_glowTmpW = w; s_glowTmpH = h;
+    return s_glowTmpRT;
+}
+
 // 采样锚点→RT像素折线。(#2847风主令) 显示光栅化按"画布可见区域×显示像素比"
 // 定向: px = norm*canvas*scale - origin*scale (origin=区域左上角画布像素)。
 // scale=1且origin=0时与旧口径完全一致(保存/缩略图路径不变)。
@@ -1082,18 +1107,74 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     // (fill绕组合并/stroke带/paint-order), 其余按图层序逐曲线; 反相挖孔遍仅
     // fcc自绘曲线(SVG挖孔已由绕组/奇偶数学在组内处理, 不再擦除)。
     const size_t total = data.anchors.size();
+    // (#3182④) 辉光渲染(主循环前): glowSigma>0曲线→独立RT→separable gaussian
+    // blur(feGaussianBlur近似)→over合成(柔和衰减光环)。先于主循环=辉光在底层,
+    // 后续实心曲线(太阳主体)盖中间, 与SVG文档序一致。
+    {
+        auto* Bg = render::g_backend;
+        if (Bg) {
+            for (size_t ci = 0; ci < total; ci++) {
+                if (ci >= data.styles.size()) break;
+                const auto& st = data.styles[ci];
+                if (st.glowSigma <= 0.01f) continue;
+                if (ci < data.isInverted.size() && data.isInverted[ci]) continue;
+                std::vector<ImVec2> gpx; std::vector<float> gpxP;
+                bool rect = ci < data.isRect.size() && data.isRect[ci];
+                bool open = ci < data.isOpen.size() && data.isOpen[ci];
+                sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
+                                     originX, originY, false, st.shape, gpx, gpxP);
+                if (gpx.empty()) continue;
+                std::vector<float> gedges;
+                polyEdges(gpx, gedges);
+                if (gedges.empty()) continue;
+                render::TexHandle glowRT = ensureGlowRT(W, H);
+                render::TexHandle gcov = ensureCoverageRT(W, H);
+                if (glowRT == render::INVALID_TEX || gcov == render::INVALID_TEX) continue;
+                if (!Bg->beginPaintTarget(glowRT)) continue;
+                Bg->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+                Bg->endPaintTarget();
+                float ex0 = 1e9f, ey0 = 1e9f, ex1 = -1e9f, ey1 = -1e9f;
+                for (size_t i = 0; i + 3 < gedges.size(); i += 4) {
+                    ex0 = std::min({ex0, gedges[i], gedges[i + 2]});
+                    ex1 = std::max({ex1, gedges[i], gedges[i + 2]});
+                    ey0 = std::min({ey0, gedges[i + 1], gedges[i + 3]});
+                    ey1 = std::max({ey1, gedges[i + 1], gedges[i + 3]});
+                }
+                if (ex1 < ex0 || ey1 < ey0) continue;
+                int bbox[4] = { std::max(0, (int)std::floor(ex0) - 1),
+                                std::max(0, (int)std::floor(ey0) - 1),
+                                std::min(W - 1, (int)std::ceil(ex1) + 1),
+                                std::min(H - 1, (int)std::ceil(ey1) + 1) };
+                if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) continue;
+                if (!Bg->beginPaintTarget(gcov)) continue;
+                Bg->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+                Bg->endPaintTarget();
+                if (!Bg->polygonCoveragePass(gcov, W, H, gedges.data(), (int)(gedges.size() / 4), bbox, 0)) continue;
+                render::Backend::VectorShadeParams gsp = shade(st, 1.f);
+                Bg->vectorShadePass(glowRT, gcov, W, H, gsp, bbox);
+                float radius = st.glowSigma * ss;
+                render::TexHandle tmp = ensureGlowTmpRT(W, H);
+                if (tmp == render::INVALID_TEX) continue;
+                Bg->applyBlurPass(glowRT, tmp, W, H, radius, 0);
+                Bg->applyBlurPass(tmp, glowRT, W, H, radius, 1);
+                Bg->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0);
+            }
+        }
+    }
     {
         size_t ci = 0;
         while (ci < total) {
             bool svgCi = ci < data.styles.size() && data.styles[ci].svg;
+            // (#3182④) glow曲线跳过主循环(已走辉光路径, 避免硬边界实心重复绘制)
+            bool glowCi = ci < data.styles.size() && data.styles[ci].glowSigma > 0.01f;
             if (svgCi && data.styles[ci].sibling == 0) {          // shape组起点(首曲线带srcXml)
                 size_t j = ci + 1;
                 while (j < total && j < data.styles.size() && data.styles[j].svg &&
                        data.styles[j].sibling == 1) j++;
-                renderSvgGroup(ci, j);
+                if (!glowCi) renderSvgGroup(ci, j);
                 ci = j;
             } else {
-                if (svgCi) renderSvgGroup(ci, ci + 1);   // 孤立SVG曲线(组断链兜底): 仍按SVG语义单曲线组渲染
+                if (svgCi) { if (!glowCi) renderSvgGroup(ci, ci + 1); }   // 孤立SVG曲线(组断链兜底)
                 else if (!(ci < data.isInverted.size() && data.isInverted[ci])) processCurve(ci);
                 ci++;
             }

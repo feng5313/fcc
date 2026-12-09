@@ -53,6 +53,7 @@ struct FcpVectorStyle {
     int   dashCount = 0;                                // stroke-dasharray段数(0=实线, <=8同nanosvg)
     float dashOff = 0.f;                                // stroke-dashoffset(按周期归一化非负)
     float dash[8] = {};                                 // dash段长(画布px, 已含transform缩放)
+    float glowSigma = 0.f;                              // (#3182④) feGaussianBlur辉光σ(画布px; 段26; 0=无辉光)
 };
 
 // 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)

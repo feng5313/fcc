@@ -1164,6 +1164,7 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
     }
     std::vector<fcp::FcpVectorStyle> vs;
     fcp::parseFccVStyleAttr(l.vstyles, vs);
+    size_t lastKept = (size_t)-1;   // (#3182⑤) 上一幸存载体段序(sibling 链断防御)
     for (size_t ci = 0; ci < pa.size(); ci++) {
         bool opc = (ci < po.size()) && po[ci];
         if (pa[ci].size() < (opc ? 2 : 3)) continue;   // 闭合≥3 / 非闭合≥2
@@ -1197,6 +1198,11 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         // 显示链丢失旁路 → 多stop/spread/焦点/paint-order/fill-rule/dash/cap/join
         // 全部退化为双端实线旧观感。
         st.svg = fv.svg; st.sibling = fv.sibling;
+        // (#3182⑤) sibling 链断防御: sibling=1 语义=与载体前段同 shape; 前段被
+        // skip 时链已断 → 升级为组首(0), 防止本 shape 曲线并入前组错用样式
+        // (实测: line 零面积 fill 拆分被过滤后, 中线黄 dash 样式污染速度线白带)。
+        if (st.sibling == 1 && lastKept != (size_t)-1 && lastKept + 1 != ci)
+            st.sibling = 0;
         st.fillRule = fv.fillRule; st.cap = fv.cap; st.join = fv.join;
         st.miter = fv.miter; st.paintOrder = fv.paintOrder; st.spread = fv.spread;
         st.fx = fv.fx; st.fy = fv.fy;
@@ -1210,6 +1216,7 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         st.smode = fv.smode;
         st.dashCount = fv.dashCount; st.dashOff = fv.dashOff;
         memcpy(st.dash, fv.dash, sizeof(st.dash));
+        st.glowSigma = fv.glowSigma;   // (#3182④) 辉光σ透传(看图链)
         // (#3042) SVG 原文透传(与 editorLoadSvgVector 同口径): 内嵌动画自解析、
         // opacity 系基础值除权、id 目标匹配的唯一来源
         if (ci < psrc.size() && !psrc[ci].empty()) {
@@ -1217,6 +1224,7 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
             if (fcp::decodeSvgSrcToken(psrc[ci], sx)) st.srcXml = std::move(sx);
         }
         vd.styles.push_back(st);
+        lastKept = ci;   // (#3182⑤) 链跟踪
     }
     return !vd.anchors.empty();
 }
