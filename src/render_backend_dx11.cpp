@@ -77,17 +77,17 @@ static ID3D11Device* ensureUploadDevice() {
     D3D_FEATURE_LEVEL fl;
     // (#2354) 诊断: 入口+失败hr打印 — xin铁证此调用在Intel上永不返回,
     // 静默nullptr无从判读"卡死vs失败vs未启动"
-    dbgPrint("[上传] worker专属设备创建中(首job)...\n");
+    LOGD("[上传] worker专属设备创建中(首job)...\n");
     HRESULT hr = D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
         D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         fls, 2, D3D11_SDK_VERSION, &g_uploadDev, &fl, &g_uploadCtx);
     ad->Release();
     if (FAILED(hr) || !g_uploadDev) {
         g_uploadDev = nullptr;
-        dbgPrint("[上传] worker专属设备创建失败 hr=0x%08X → 回退同步\n", (unsigned)hr);
+        LOGW("[上传] worker专属设备创建失败 hr=0x%08X → 回退同步\n", (unsigned)hr);
         return nullptr;
     }
-    dbgPrint("[上传] worker专属设备已建(私有DMA队列)\n");
+    LOGI("[上传] worker专属设备已建(私有DMA队列)\n");
     return g_uploadDev;
 }
 
@@ -236,7 +236,7 @@ class DX11Backend : public Backend {
 public:
     bool init(void*, const BackendConfig& cfg) override {
         m_cfg = cfg;
-        if (!g_dx11.device) { dbgPrint("[DX11后端] DX11 设备未初始化\n"); return false; }
+        if (!g_dx11.device) { LOGW("[DX11后端] DX11 设备未初始化\n"); return false; }
         if (!compileShaders()) return false;
         D3D11_BLEND_DESC bd = {};
         bd.RenderTarget[0].BlendEnable = TRUE;
@@ -420,7 +420,7 @@ public:
         if (msTot > 100.0) {
             double msTex = std::chrono::duration<double, std::milli>(tC1 - tC0).count();
             double msSrv = std::chrono::duration<double, std::milli>(tC2 - tC1).count();
-            dbgPrint("[纹理上传] 主线程CreateTexture慢: %dx%d 总%.0fms "
+            LOGW("[纹理上传] 主线程CreateTexture慢: %dx%d 总%.0fms "
                      "(CreateTex2D=%.0fms SRV=%.0fms)\n", w, h, msTot, msTex, msSrv);
         }
         e.w = w; e.h = h;
@@ -586,7 +586,7 @@ public:
         td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
         ID3D11Texture2D* tex = nullptr;
         if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex)) || !tex) {
-            dbgPrint("[上传探针] CreateTexture2D(KEYEDMUTEX)失败 → 维持同步上传\n");
+            LOGW("[上传探针] CreateTexture2D(KEYEDMUTEX)失败 → 维持同步上传\n");
             setVerdict(0); return;
         }
         IDXGIKeyedMutex* km = nullptr;
@@ -594,7 +594,7 @@ public:
             !km || FAILED(km->AcquireSync(0, 1000))) {
             if (km) km->Release();
             tex->Release();
-            dbgPrint("[上传探针] KEYEDMUTEX Acquire失败 → 维持同步上传\n");
+            LOGW("[上传探针] KEYEDMUTEX Acquire失败 → 维持同步上传\n");
             setVerdict(0); return;
         }
         g_uploadCtx->UpdateSubresource(tex, 0, nullptr, pat.data(), pw * 4, 0);
@@ -620,7 +620,7 @@ public:
         }
         if (!dmaOk) {
             km->ReleaseSync(0); km->Release(); tex->Release();
-            dbgPrint("[上传探针] DMA等待超时5s → 维持同步上传\n");
+            LOGW("[上传探针] DMA等待超时5s → 维持同步上传\n");
             setVerdict(0); return;
         }
         // worker 设备内 staging 读回全量比对(截断/错乱检测 — epyc 实证
@@ -646,7 +646,7 @@ public:
         }
         if (!contentOk) {
             km->ReleaseSync(0); km->Release(); tex->Release();
-            dbgPrint("[上传探针] 读回内容校验失败(截断/错乱) → 维持同步上传\n");
+            LOGW("[上传探针] 读回内容校验失败(截断/错乱) → 维持同步上传\n");
             setVerdict(0); return;
         }
         // 跨设备收养冒烟(主设备 OpenSharedResource+有限超时 AcquireSync;
@@ -677,10 +677,10 @@ public:
         km->Release();
         tex->Release();
         if (!adoptOk) {
-            dbgPrint("[上传探针] 主设备收养(OpenShared/AcquireSync)失败 → 维持同步上传\n");
+            LOGW("[上传探针] 主设备收养(OpenShared/AcquireSync)失败 → 维持同步上传\n");
             setVerdict(0); return;
         }
-        dbgPrint("[上传探针] 微基准通过: 非NVIDIA厂商 worker上传路径实证启用\n");
+        LOGI("[上传探针] 微基准通过: 非NVIDIA厂商 worker上传路径实证启用\n");
         setVerdict(1);
     }
     bool uploadSupportsWorkerThread() override {
@@ -756,7 +756,7 @@ public:
         ID3D11Texture2D* tex = nullptr;
         HRESULT hrTex = dev->CreateTexture2D(&td, nullptr, &tex);
         if (FAILED(hrTex) || !tex) {
-            dbgPrint("[上传worker] CreateTexture2D失败 hr=0x%08lX (%dx%d KEYEDMUTEX)\n",
+            LOGW("[上传worker] CreateTexture2D失败 hr=0x%08lX (%dx%d KEYEDMUTEX)\n",
                      (unsigned long)hrTex, w, h);
             return nullptr;
         }
@@ -767,7 +767,7 @@ public:
             return nullptr;
         }
         if (FAILED(km->AcquireSync(0, 0))) {
-            dbgPrint("[上传worker] creator AcquireSync失败 (%dx%d)\n", w, h);
+            LOGW("[上传worker] creator AcquireSync失败 (%dx%d)\n", w, h);
             km->Release();
             tex->Release();
             return nullptr;
@@ -796,7 +796,7 @@ public:
             q->Release();
         }
         if (!dmaOk) {
-            dbgPrint("[上传worker] DMA等待超时10s %dx%d → 回退主线程分块\n", w, h);
+            LOGW("[上传worker] DMA等待超时10s %dx%d → 回退主线程分块\n", w, h);
             km->ReleaseSync(0);
             km->Release();
             tex->Release();
@@ -810,15 +810,15 @@ public:
         HANDLE shared = nullptr;
         if (SUCCEEDED(tex->QueryInterface(__uuidof(IDXGIResource), (void**)&res)) && res) {
             if (FAILED(res->GetSharedHandle(&shared)) || !shared)
-                dbgPrint("[上传worker] GetSharedHandle失败 (%dx%d)\n", w, h);
+                LOGW("[上传worker] GetSharedHandle失败 (%dx%d)\n", w, h);
             res->Release();
         } else {
-            dbgPrint("[上传worker] QI IDXGIResource失败 (%dx%d)\n", w, h);
+            LOGW("[上传worker] QI IDXGIResource失败 (%dx%d)\n", w, h);
         }
         tex->Release();   // worker 设备侧引用释放, 内存由共享管理器随主设备收养存活
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if (ms > 20.0)
-            dbgPrint("[上传worker] 全量Update+DMA确认 %dx%d %.1fms (私有设备队列)\n",
+            LOGI("[上传worker] 全量Update+DMA确认 %dx%d %.1fms (私有设备队列)\n",
                      w, h, ms);
         return (void*)shared;
     }
@@ -911,7 +911,7 @@ public:
             double msMap = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - tMap0).count();
             if (msMap > 10.0)
-                dbgPrint("[上传探针] DYNAMIC Map %dx%d %.1fms\n", w, h, msMap);
+                LOGD("[上传探针] DYNAMIC Map %dx%d %.1fms\n", w, h, msMap);
             return;
         }
         // 静态纹理: 尺寸匹配时直接更新子资源
@@ -1258,7 +1258,7 @@ public:
         if (shape == 2) {
             static int s_airbrushCalls = 0;
             s_airbrushCalls++;
-            if (s_airbrushCalls <= 3) dbgPrint("[AIRBRUSH] paintDabs: count=%d shape=%d blendMode=%d opacity=%.3f radius=%.1f\n", dabCount, shape, blendMode, opacity, radius);
+            if (s_airbrushCalls <= 3) LOGD("[AIRBRUSH] paintDabs: count=%d shape=%d blendMode=%d opacity=%.3f radius=%.1f\n", dabCount, shape, blendMode, opacity, radius);
         }
 
         auto* ctx = g_dx11.context;
@@ -3033,7 +3033,7 @@ public:
                 readSlot = writeSlot;
             }
             if (ovf || cnt != 0) {
-                dbgPrint("[floodFill] GPU传播%s(w=%d h=%d), 放弃本次填充\n",
+                LOGW("[floodFill] GPU传播%s(w=%d h=%d), 放弃本次填充\n",
                          ovf ? "队列溢出" : "迭代超限", w, h);
                 destroyTexture(srcCopy);
                 return false;
@@ -3704,7 +3704,7 @@ public:
     // 主管线失败整体保留旧; 配套VB/CB/blend幂等补建(不随族重建)。
     void adoptRenderShaderBuild(Dx11RenderShaderBuild& b) {
         if (!g_dx11.device || !b.vsBlob || !b.psBlob) {
-            dbgPrint("[DX11] 热重载: 换装产物不完整, 保留旧shader\n");
+            LOGW("[DX11] 热重载: 换装产物不完整, 保留旧shader\n");
             b.release();
             return;
         }
@@ -3724,7 +3724,7 @@ public:
             ok = SUCCEEDED(g_dx11.device->CreateInputLayout(
                     lay5f, 2, b.vsBlob->GetBufferPointer(), b.vsBlob->GetBufferSize(), &newIL5)) && newIL5;
         if (!ok) {
-            dbgPrint("[DX11] 热重载: image shader 对象创建失败, 保留旧shader\n");
+            LOGW("[DX11] 热重载: image shader 对象创建失败, 保留旧shader\n");
             if (newVS) newVS->Release();
             if (newPS) newPS->Release();
             if (newIL5) newIL5->Release();
@@ -3768,7 +3768,7 @@ public:
                 if (vs) vs->Release();
                 if (vsF) vsF->Release();
                 if (ps) ps->Release();
-                dbgPrint("[DX11] 热重载: overlay 族对象创建失败, 保留旧族\n");
+                LOGW("[DX11] 热重载: overlay 族对象创建失败, 保留旧族\n");
             }
         }
 
@@ -3824,12 +3824,12 @@ public:
                 } else {
                     if (vs) vs->Release();
                     if (ps) ps->Release();
-                    dbgPrint("[DX11] 热重载: cursor IL 创建失败, 保留旧族\n");
+                    LOGW("[DX11] 热重载: cursor IL 创建失败, 保留旧族\n");
                 }
             } else {
                 if (vs) vs->Release();
                 if (ps) ps->Release();
-                dbgPrint("[DX11] 热重载: cursor 族对象创建失败, 保留旧族\n");
+                LOGW("[DX11] 热重载: cursor 族对象创建失败, 保留旧族\n");
             }
         }
 
@@ -3857,12 +3857,12 @@ public:
                 } else {
                     if (vs) vs->Release();
                     if (ps) ps->Release();
-                    dbgPrint("[DX11] 热重载: brush IL 创建失败, 保留旧族\n");
+                    LOGW("[DX11] 热重载: brush IL 创建失败, 保留旧族\n");
                 }
             } else {
                 if (vs) vs->Release();
                 if (ps) ps->Release();
-                dbgPrint("[DX11] 热重载: brush 族对象创建失败, 保留旧族\n");
+                LOGW("[DX11] 热重载: brush 族对象创建失败, 保留旧族\n");
             }
         }
 
@@ -3875,7 +3875,7 @@ public:
                 m_warpPS = ps;
             } else {
                 if (ps) ps->Release();
-                dbgPrint("[DX11] 热重载: warp 族对象创建失败, 保留旧族\n");
+                LOGW("[DX11] 热重载: warp 族对象创建失败, 保留旧族\n");
             }
         }
         // ---- 4.6 premul 族 (#2735任务4: 快照预乘化PS; VS/IL复用brush族blob) ----
@@ -3887,7 +3887,7 @@ public:
                 m_premulPS = ps;
             } else {
                 if (ps) ps->Release();
-                dbgPrint("[DX11] 热重载: premul 族对象创建失败, 保留旧族\n");
+                LOGW("[DX11] 热重载: premul 族对象创建失败, 保留旧族\n");
             }
         }
 
@@ -3935,12 +3935,12 @@ public:
                 } else {
                     if (vs) vs->Release();
                     if (ps) ps->Release();
-                    dbgPrint("[DX11] 热重载: adjust IL 创建失败, 保留旧族\n");
+                    LOGW("[DX11] 热重载: adjust IL 创建失败, 保留旧族\n");
                 }
             } else {
                 if (vs) vs->Release();
                 if (ps) ps->Release();
-                dbgPrint("[DX11] 热重载: adjust 族对象创建失败, 保留旧族\n");
+                LOGW("[DX11] 热重载: adjust 族对象创建失败, 保留旧族\n");
             }
         }
         if (b.blurB) {
@@ -3950,7 +3950,7 @@ public:
                 SAFE_RELEASE(m_blurPS);
                 m_blurPS = ps;
             } else {
-                dbgPrint("[DX11] 热重载: blur PS 创建失败, 保留旧\n");
+                LOGW("[DX11] 热重载: blur PS 创建失败, 保留旧\n");
             }
         }
         if (b.resizeB) {
@@ -3960,7 +3960,7 @@ public:
                 SAFE_RELEASE(m_resizePS);
                 m_resizePS = ps;
             } else {
-                dbgPrint("[DX11] 热重载: resize PS 创建失败, 保留旧\n");
+                LOGW("[DX11] 热重载: resize PS 创建失败, 保留旧\n");
             }
         }
 
@@ -3972,7 +3972,7 @@ public:
                 SAFE_RELEASE(m_beautySmoothPS);
                 m_beautySmoothPS = ps;
             } else {
-                dbgPrint("[DX11] 热重载: beauty smooth PS 创建失败, 保留旧\n");
+                LOGW("[DX11] 热重载: beauty smooth PS 创建失败, 保留旧\n");
             }
         }
         if (b.beAdjustB) {
@@ -3982,12 +3982,12 @@ public:
                 SAFE_RELEASE(m_beautyAdjustPS);
                 m_beautyAdjustPS = ps;
             } else {
-                dbgPrint("[DX11] 热重载: beauty adjust PS 创建失败, 保留旧\n");
+                LOGW("[DX11] 热重载: beauty adjust PS 创建失败, 保留旧\n");
             }
         }
 
         b.release();   // 剩余 blob(含失败族)清理
-        dbgPrint("[DX11] 热重载: render shader 重建成功(全族)\n");
+        LOGI("[DX11] 热重载: render shader 重建成功(全族)\n");
     }
 
     // (#2737) 编辑器pass族换装 — 主线程: 文件内s_editorPassBlobs→PS对象
@@ -4002,7 +4002,7 @@ public:
                 SAFE_RELEASE(*slot);
                 *slot = ps;
             } else {
-                dbgPrint("[DX11] 热重载: %s PS创建失败, 保留旧\n", name);
+                LOGW("[DX11] 热重载: %s PS创建失败, 保留旧\n", name);
             }
         };
         adoptOne(s_editorPassBlobs.eraseClipB, &m_eraseClipPS, "eraseClip");
@@ -4023,7 +4023,7 @@ public:
                 m_floodCS = cs;
             } else {
                 if (cs) cs->Release();
-                dbgPrint("[DX11] 热重载: flood CS创建失败, 保留旧\n");
+                LOGW("[DX11] 热重载: flood CS创建失败, 保留旧\n");
             }
         }
         adoptOne(s_editorPassBlobs.floodPsB, &m_floodApplyPS, "floodApply");
@@ -4236,7 +4236,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
     std::string vsSrc, psSrc;
     if (!shaderMgr::getSourceCopy("hlsl/render/vs.hlsl", "render", vsSrc) ||
         !shaderMgr::getSourceCopy("hlsl/render/ps.hlsl", "render", psSrc)) {
-        dbgPrint("[DX11] 热重载bg: image shader 源文件缺失\n");
+        LOGW("[DX11] 热重载bg: image shader 源文件缺失\n");
         return false;
     }
     Dx11ShTask t;
@@ -4249,7 +4249,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
     for (const auto& f : fams) {
         Dx11ShTask ft;
         if (!shaderMgr::getSourceCopy(f.rel, "render", ft.src)) {
-            dbgPrint("[DX11] 热重载bg: %s 源缺失(保留旧族)\n", f.rel);
+            LOGW("[DX11] 热重载bg: %s 源缺失(保留旧族)\n", f.rel);
             continue;
         }
         ft.entry = "main"; ft.target = f.target; ft.flags = 0;
@@ -4261,7 +4261,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
     dx11CompileShadersParallel(tasks, blobs);
     // 主管线(槽0/1)失败 → 全弃保留旧; lazy族失败留空该族(保留旧族)
     if (!blobs[0] || !blobs[1]) {
-        dbgPrint("[DX11] 热重载bg: image shader 编译失败, 保留旧shader\n");
+        LOGW("[DX11] 热重载bg: image shader 编译失败, 保留旧shader\n");
         for (auto* p : blobs) if (p) p->Release();
         return false;
     }
@@ -4272,7 +4272,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         if (blobs[i])
             *dst[i] = blobs[i];
         else
-            dbgPrint("[DX11] 热重载bg: %s 编译失败(保留旧族)\n", names[i]);
+            LOGW("[DX11] 热重载bg: %s 编译失败(保留旧族)\n", names[i]);
     }
     return true;
 }
@@ -4505,7 +4505,7 @@ static void dx11SignalCopyFence() {
             static bool logged = false;
             if (!logged) {
                 logged = true;
-                dbgPrint("[视频] Copy fence: 无 ID3D11Device5，Copy 与 GL 无法 GPU 同步\n");
+                LOGW("[视频] Copy fence: 无 ID3D11Device5，Copy 与 GL 无法 GPU 同步\n");
             }
             return;
         }
@@ -4513,10 +4513,10 @@ static void dx11SignalCopyFence() {
         d5->Release();
         g_dx11.context->QueryInterface(__uuidof(ID3D11DeviceContext4), (void**)&s_ctx4);
         if (!s_copyFence || !s_ctx4) {
-            dbgPrint("[视频] Copy fence 创建失败 hr=0x%08lx\n", (unsigned long)hr);
+            LOGW("[视频] Copy fence 创建失败 hr=0x%08lx\n", (unsigned long)hr);
             return;
         }
-        dbgPrint("[视频] Copy fence 已启用\n");
+        LOGI("[视频] Copy fence 已启用\n");
     }
     s_ctx4->Signal(s_copyFence, ++s_copyIssued);
 }
@@ -4553,7 +4553,7 @@ extern "C" bool dx11CopyFromRawTexture(uint32_t dstId, void* srcTex2d) {
     const UINT dw = (UINT)dit->second.w;
     const UINT dh = (UINT)dit->second.h;
     if (sd.Width < dw || sd.Height < dh) {
-        dbgPrint("[视频] CopyResource 尺寸不符 dst=%dx%d src=%ux%u\n",
+        LOGW("[视频] CopyResource 尺寸不符 dst=%dx%d src=%ux%u\n",
                  dit->second.w, dit->second.h, sd.Width, sd.Height);
         return false;
     }
