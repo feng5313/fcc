@@ -83,7 +83,7 @@ void ParticleTextureManager::ensureAtlasGPU_DX() {
         return;
     }
     atlasTexture_ = 1;   // 非0=已创建标志
-    dbgPrint("[ptex] ensureAtlasGPU_DX: 2D_ARRAY %dx%d %d页 created (mips=auto)\n",
+    LOGD("[ptex] ensureAtlasGPU_DX: 2D_ARRAY %dx%d %d页 created (mips=auto)\n",
              pageW, pageH, pageN);
 }
 
@@ -572,9 +572,9 @@ bool ParticleTextureManager::init() {
         if (!cacheDir.empty()) {
             std::string cachePath = cacheDir + "\\particle_atlas.cache";
             if (loadAtlasCache(cachePath.c_str())) {
-                dbgPrint("[ptex] Atlas cache加载成功, 跳过运行时纹理生成\n");
+                LOGI("[ptex] Atlas cache加载成功, 跳过运行时纹理生成\n");
             } else {
-                dbgPrint("[ptex] 无Atlas cache (%s), 将按需生成\n", cachePath.c_str());
+                LOGD("[ptex] 无Atlas cache (%s), 将按需生成\n", cachePath.c_str());
 #ifdef _WIN32
                 // (#2758) cache 缺失/布局不符(新装扩展声明了新动态槽段/版本
                 // 升级清档) → 后台派生 gen 子进程重生成 atlas cache + 预编译
@@ -681,7 +681,7 @@ static void initSlotDims() {
             continue;
         for (int i = 0; i < seg.count; i++)
             s_slotDims[seg.base + i] = {seg.w, seg.h};
-        dbgPrint("[ptex] dyn_slots v2: 持久段%dx%d@%d已应用(布局含声明)\n",
+        LOGD("[ptex] dyn_slots v2: 持久段%dx%d@%d已应用(布局含声明)\n",
                  seg.w, seg.h, seg.base);
     }
 }
@@ -748,7 +748,7 @@ void ParticleTextureManager::computeLayout() {
     if (pageW <= 0 || pageH <= 0 || pageN <= 0) return;
 
     layoutReady_ = true;
-    dbgPrint("[ptex] computeLayout: atlas %dx%dx%d页(maxDim=%d), %d slots (pixels lazy)\n",
+    LOGD("[ptex] computeLayout: atlas %dx%dx%d页(maxDim=%d), %d slots (pixels lazy)\n",
              pageW, pageH, pageN, maxTexDim_, (int)atlas_.entries.size());
     // UV/页号表重算后主动推送双粒子系统 —
     // 推送若只挂在set_pixels/set_texture_fbx/model_to_particle的"上传成功"路径,
@@ -927,7 +927,7 @@ void ParticleTextureManager::startWorker() {
     shutdownFlag_ = false;
     workerThread_ = std::thread(&ParticleTextureManager::workerLoop, this);
     workerStarted_ = true;
-    dbgPrint("[ptex] async worker thread started\n");
+    LOGI("[ptex] async worker thread started\n");
 }
 
 // 负数哨兵slot: perlin独立纹理复用worker队列 (防首次cache缺失卡主线程)
@@ -969,7 +969,7 @@ void ParticleTextureManager::workerLoop() {
                 perlinState_ = 2; // CPU就绪, 等主线程GL上传
                 if (selfHeal) perlinSaved_ = true;
             }
-            dbgPrint("[ptex] Perlin法线贴图后台生成完成 (%.0fms%s)\n",
+            LOGI("[ptex] Perlin法线贴图后台生成完成 (%.0fms%s)\n",
                      (platformGetTime() - t0) * 1000.0,
                      selfHeal ? ", cache已自愈写盘" : "");
             continue;
@@ -1021,7 +1021,7 @@ void ParticleTextureManager::ensureSlots(int baseSlot, int count) {
     }
     if (enqueued > 0) {
         asyncCV_.notify_one();
-        dbgPrint("[ptex] ensureSlots(%d,%d): enqueued %d slots to async worker\n",
+        LOGD("[ptex] ensureSlots(%d,%d): enqueued %d slots to async worker\n",
                  baseSlot, count, enqueued);
     }
 }
@@ -1130,7 +1130,7 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots, size_t maxBytes) 
             }
         }
         if (!completed.empty())
-            dbgPrint("[ptex] flushPendingUploads: picked up %d completed textures from worker\n",
+            LOGD("[ptex] flushPendingUploads: picked up %d completed textures from worker\n",
                       (int)completed.size());
     }
 
@@ -1230,12 +1230,12 @@ void ParticleTextureManager::flushPendingUploads(int maxSlots, size_t maxBytes) 
             slotUploadRow_[slot] = 0;
             slotRequested_[slot] = false;   // #2654 外部请求已兑现
             ++fullyUploaded;
-            dbgPrint("[ptex] flushPendingUploads: slot %d, page %d region (%d,%d %dx%d)\n",
+            LOGD("[ptex] flushPendingUploads: slot %d, page %d region (%d,%d %dx%d)\n",
                      slot, e.page, minX, minY, regionW, regionH);
         } else {
             remainingMin = std::min(remainingMin, slot);
             remainingMax = std::max(remainingMax, slot + 1);
-            dbgPrint("[ptex] flushPendingUploads: slot %d page %d 行带 %d/%d (%dx%d)\n",
+            LOGD("[ptex] flushPendingUploads: slot %d page %d 行带 %d/%d (%dx%d)\n",
                      slot, e.page, slotUploadRow_[slot], regionH, regionW, regionH);
         }
     }
@@ -1303,33 +1303,33 @@ void ParticleTextureManager::generateAll() {
         fillPetalParams(i, pp);
         textures[TEX_PETAL_BASE + i] = ptex::generatePetal(pp);
     }
-    dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
-    dbgPrint("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: leaves+petals done\n"); fflush(stderr);
     // === 蒲公英家族9变体 (TEX_DAND_BASE=22..30, #2432分派) ===
     for(int i=0;i<TEX_DAND_COUNT;i++) textures[TEX_DAND_BASE+i]=ptex::generateDandelionVariant(i,baseSeed);
-    dbgPrint("[ptex] generateAll: dandelion done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: dandelion done\n"); fflush(stderr);
     // === 10种纸片 (TEX_PAPER_BASE=32..41) — #2549: 报纸/纸巾/信纸/废纸×3/
     // 彩纸屑×4(红/金/蓝/彩虹), 原lua/particle-papers.lua生成器C++移植 ===
     for (int i = 0; i < 10; i++)
         textures[TEX_PAPER_BASE + i] = ptex::generatePaperVariant(i, baseSeed);
     // === 流光: 只用1个纹理 ===
     for(int i=0;i<10;i++) textures[TEX_SPARK_BASE+i]=ptex::generateSparkVariant(i,baseSeed);
-    dbgPrint("[ptex] generateAll: spark done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: spark done\n"); fflush(stderr);
     // === 飞鸟: 10种翅膀贴图 ===
     for(int i=0;i<TEX_FLY_COUNT;i++) textures[TEX_FLY_BASE+i]=ptex::generateBirdWingVariant(i,baseSeed);
-    dbgPrint("[ptex] generateAll: bird wings done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: bird wings done\n"); fflush(stderr);
     // === 鱼群皮肤槽位: 全程序化生成 ===
     for(int i=0;i<10;i++) textures[TEX_FISH_BASE+i]=ptex::generateFishSkinVariant(i,baseSeed);
-    dbgPrint("[ptex] generateAll: fish skin done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: fish skin done\n"); fflush(stderr);
     // === 鱼眼贴图(方平面片+alpha-test圆眼) ===
     textures[TEX_FISH_EYE]=ptex::generateFishEye(baseSeed);
-    dbgPrint("[ptex] generateAll: fish eye done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: fish eye done\n"); fflush(stderr);
     // === 雨滴: 只用1个纹理 ===
     textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
-    dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: rain done\n"); fflush(stderr);
     // === 雪雹: 冰雹槽位10变体 ===
     for(int i=0;i<10;i++) textures[TEX_SNOWHAIL_BASE+i]=ptex::generateSnowBoltVariant(i,baseSeed);
-    dbgPrint("[ptex] generateAll: snowbolt done\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: snowbolt done\n"); fflush(stderr);
     // 闪电: 实时生成, 不进atlas (与 computeLayout 0x0 一致, 且单槽≤128)
     // === 10种火焰 (TEX_FIRE_BASE) ===
     for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=128; fp.height=128; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
@@ -1355,7 +1355,7 @@ void ParticleTextureManager::generateAll() {
         textures[TEX_WING_PNG_BASE+k]=ptex::loadEmbeddedInsectWing(k);
     // === Worley流光噪音纹理 ===
     textures[TEX_WORLEY_FLOW]=ptex::generateWorleyFlow(128,128);
-    dbgPrint("[ptex] generateAll: all textures generated, building atlas...\n"); fflush(stderr);
+    LOGD("[ptex] generateAll: all textures generated, building atlas...\n"); fflush(stderr);
 
     // 构建2D图集
     atlas_ = ptex::TextureAtlas::build(textures, TEX_COUNT, 2, maxTexDim_);
@@ -1374,7 +1374,7 @@ void ParticleTextureManager::generateAll() {
             }
         }
         if (maxA == 0 || (i >= 40 && i < 60) || (i >= 90 && i < 146))
-            dbgPrint("[particle_tex] slot=%d atlas(%d,%d %dx%d) alphaNonZero=%d/%d maxA=%d\n",
+            LOGD("[particle_tex] slot=%d atlas(%d,%d %dx%d) alphaNonZero=%d/%d maxA=%d\n",
                      i, e.x, e.y, e.w, e.h, nonZero, total, maxA);
     }
 
@@ -1456,7 +1456,7 @@ bool ParticleTextureManager::setSlotPixelsAsync(int slot, const uint8_t* rgba,
         return false;
     const auto& e = atlas_.entries[slot];
     if (w != e.w || h != e.h) {
-        dbgPrint("[ptex] setSlotPixelsAsync: slot %d 尺寸不匹配 (给 %dx%d, "
+        LOGW("[ptex] setSlotPixelsAsync: slot %d 尺寸不匹配 (给 %dx%d, "
                  "槽位 %dx%d)\n", slot, w, h, e.w, e.h);
         return false;
     }
@@ -1590,7 +1590,7 @@ bool ParticleTextureManager::declareDynSlotDims(const std::string& name,
         //  声明方set_texture_fbx按新尺寸直传会在窗口期"尺寸不匹配"失败,
         //  调用方(fish.lua on_update重试)下周期重建完成后自然成功)
         relayoutPending_ = true;
-        dbgPrint("[ptex] declareDynSlotDims(%s,%d,%dx%d@%d): 布局重建已排队(owner)\n",
+        LOGD("[ptex] declareDynSlotDims(%s,%d,%dx%d@%d): 布局重建已排队(owner)\n",
                  name.c_str(), count, w, h, base);
     }
     return true;
@@ -1664,7 +1664,7 @@ void ParticleTextureManager::relayout(bool skipTrial) {
             std::swap(pendingSlots_, empty);
             memset(slotQueued_, 0, sizeof(slotQueued_));
             relayoutPending_ = false;
-            dbgPrint("[ptex] relayout: 布局无变化, 零破坏跳过重建(保留已上传贴图)\n");
+            LOGD("[ptex] relayout: 布局无变化, 零破坏跳过重建(保留已上传贴图)\n");
             return;
         }
     }
@@ -1699,7 +1699,7 @@ void ParticleTextureManager::relayout(bool skipTrial) {
     // 一次重建(不可避免, 布局真实变化)。
     // #2572R2: v2 name键落盘移交registry(段集=持久恢复∪本会话types_, 字母序)
     ParticleRegistry::instance().savePersistedTxt();
-    dbgPrint("[ptex] relayout: atlas已按新槽尺寸声明重建\n");
+    LOGI("[ptex] relayout: atlas已按新槽尺寸声明重建\n");
 }
 
 
@@ -1771,7 +1771,7 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
             slotUploadRow_[slot] = 0;      // #2654 行带进度归零
         }
         if (!completed.empty())
-            dbgPrint("[ptex] saveAtlasCache: 拾取 %d 个动态槽像素到CPU镜像\n",
+            LOGD("[ptex] saveAtlasCache: 拾取 %d 个动态槽像素到CPU镜像\n",
                      (int)completed.size());
     }
     // 确保所有slot已生成
@@ -1779,7 +1779,7 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (atlas_.pages.empty()) return false;
 
     FILE* fp = fcc::fileOpen(path, "wb");
-    if (!fp) { dbgPrint("[ptex] saveAtlasCache: 无法创建 %s\n", path); return false; }
+    if (!fp) { LOGW("[ptex] saveAtlasCache: 无法创建 %s\n", path); return false; }
 
     fwrite(&CACHE_MAGIC, 4, 1, fp);
     fwrite(&CACHE_VERSION, 4, 1, fp);
@@ -1803,7 +1803,7 @@ bool ParticleTextureManager::saveAtlasCache(const char* path) {
     for (const auto& pg : atlas_.pages)
         fwrite(pg.data.data(), 1, (size_t)w * h * 4, fp);
     fclose(fp);
-    dbgPrint("[ptex] Atlas cache已保存: %s (%dx%dx%d页, %d entries, %.1fMB)\n",
+    LOGI("[ptex] Atlas cache已保存: %s (%dx%dx%d页, %d entries, %.1fMB)\n",
              path, w, h, pageCount, entryCount, dataSize / 1048576.0);
     return true;
 }
@@ -1820,7 +1820,7 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
         Sleep(100);
         fp = fcc::fileOpen(path, "rb");
         if (!fp)
-            dbgPrint("[ptex] atlas cache fopen失败 err=%lu (重试后)\n",
+            LOGW("[ptex] atlas cache fopen失败 err=%lu (重试后)\n",
                      GetLastError());
     }
     if (!fp) return false;
@@ -1831,7 +1831,7 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
         fclose(fp);
         // #2572R2: 老版本(≤108)数据直接清除, 不必兼容(重建=按需重生成)
         if (std::remove(path) == 0)
-            dbgPrint("[ptex] Atlas cache老版本(v%u)已清除(R2直清): %s\n",
+            LOGD("[ptex] Atlas cache老版本(v%u)已清除(R2直清): %s\n",
                      version, path);
         return false;
     }
@@ -1846,7 +1846,7 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     if (pageCount <= 0 || (pageCount != atlas_.pageCount()) ||
         w != atlas_.pages[0].width || h != atlas_.pages[0].height ||
         entryCount != (int)atlas_.entries.size()) {
-        dbgPrint("[ptex] Atlas cache尺寸不匹配 (cache=%dx%dx%d页/%d, layout=%dx%dx%d页/%d), 跳过\n",
+        LOGW("[ptex] Atlas cache尺寸不匹配 (cache=%dx%dx%d页/%d, layout=%dx%dx%d页/%d), 跳过\n",
                  w, h, pageCount, entryCount,
                  atlas_.pages.empty() ? 0 : atlas_.pages[0].width,
                  atlas_.pages.empty() ? 0 : atlas_.pages[0].height,
@@ -1864,7 +1864,7 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
         if (ex != atlas_.entries[i].x || ey != atlas_.entries[i].y ||
             ew != atlas_.entries[i].w || eh != atlas_.entries[i].h ||
             epg != atlas_.entries[i].page) {
-            dbgPrint("[ptex] Atlas cache entry %d 布局不匹配, 跳过\n", i);
+            LOGW("[ptex] Atlas cache entry %d 布局不匹配, 跳过\n", i);
             fclose(fp);
             return false;
         }
@@ -1875,7 +1875,7 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     for (auto& pg : atlas_.pages) {
         const size_t need = (size_t)w * h * 4;
         if (!pg.data.data() || pg.data.size() < need) {
-            dbgPrint("[ptex] atlas cache页缓冲无效(%zu/%zu), 弃用重生成\n",
+            LOGW("[ptex] atlas cache页缓冲无效(%zu/%zu), 弃用重生成\n",
                      pg.data.size(), need);
             fclose(fp);
             return false;
@@ -1898,7 +1898,7 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     pendingUploadEnd_ = TEX_SLOT_CAPACITY;
 
     size_t dataSize = (size_t)w * h * pageCount * 4;
-    dbgPrint("[ptex] Atlas cache已加载: %s (%dx%dx%d页, %.1fMB), 所有slot就绪\n",
+    LOGI("[ptex] Atlas cache已加载: %s (%dx%dx%d页, %.1fMB), 所有slot就绪\n",
              path, w, h, pageCount, dataSize / 1048576.0);
     return true;
 }
@@ -1917,7 +1917,7 @@ bool ParticleTextureManager::exportAtlasPNG(const char* path) {
     std::lock_guard<std::recursive_mutex> atlasLk(atlasMtx_);   // #2347
     if (!layoutReady_) computeLayout();
     if (atlas_.pages.empty() || !atlas_.pages[0].valid()) {
-        dbgPrint("[ptex] exportAtlasPNG: atlas未就绪\n");
+        LOGW("[ptex] exportAtlasPNG: atlas未就绪\n");
         return false;
     }
     bool okAll = true;
@@ -1933,7 +1933,7 @@ bool ParticleTextureManager::exportAtlasPNG(const char* path) {
         }
         bool ok = stbi_write_png(out.c_str(), pg.width, pg.height, 4,
                                  pg.data.data(), pg.width * 4);
-        dbgPrint("[ptex] exportAtlasPNG: %s (%dx%d) %s\n",
+        LOGI("[ptex] exportAtlasPNG: %s (%dx%d) %s\n",
                  out.c_str(), pg.width, pg.height, ok ? "OK" : "FAIL");
         okAll = okAll && ok;
     }
@@ -1986,7 +1986,7 @@ bool ParticleTextureManager::savePerlinCache(const char* path) {
         p[3]=255;
     }
     FILE* fp=fcc::fileOpen(path,"wb");
-    if(!fp){dbgPrint("[ptex] savePerlinCache: 无法创建 %s\n",path);return false;}
+    if(!fp){LOGW("[ptex] savePerlinCache: 无法创建 %s\n",path);return false;}
     fwrite(&PERLIN_CACHE_MAGIC,4,1,fp);
     fwrite(&PERLIN_CACHE_VERSION,4,1,fp);
     fwrite(&tex.width,4,1,fp);
@@ -1994,7 +1994,7 @@ bool ParticleTextureManager::savePerlinCache(const char* path) {
     size_t dataSize=(size_t)W*H*4;
     fwrite(tex.data.data(),1,dataSize,fp);
     fclose(fp);
-    dbgPrint("[ptex] Perlin cache已保存: %s (%dx%d)\n",path,W,H);
+    LOGI("[ptex] Perlin cache已保存: %s (%dx%d)\n",path,W,H);
     return true;
 }
 
@@ -2011,7 +2011,7 @@ bool ParticleTextureManager::loadPerlinCache(const char* path) {
     if(fread(data.data(),1,dataSize,fp)!=dataSize){fclose(fp);return false;}
     fclose(fp);
     uploadPerlinDataDX(data.data(), w, h);
-    dbgPrint("[ptex] Perlin cache已加载: %s (%dx%d)\n",path,w,h);
+    LOGI("[ptex] Perlin cache已加载: %s (%dx%d)\n",path,w,h);
     return true;
 }
 
@@ -2042,7 +2042,7 @@ void ParticleTextureManager::ensurePerlinNormalTex() {
     ptex::Texture tex = ptex::generatePerlinNormalCPU();
     if (!tex.valid()) return;
     uploadPerlinDataDX(tex.data.data(), tex.width, tex.height);
-    dbgPrint("[ptex] Perlin法线贴图已生成: %dx%d, tex=%u\n", tex.width, tex.height, perlinNormalTex_);
+    LOGI("[ptex] Perlin法线贴图已生成: %dx%d, tex=%u\n", tex.width, tex.height, perlinNormalTex_);
 }
 
 // ============================================================================
@@ -2075,7 +2075,7 @@ void ParticleTextureManager::requestPerlinNormalTexAsync() {
         perlinState_ = 1;
     }
     asyncCV_.notify_one();
-    dbgPrint("[ptex] Perlin cache缺失 → 后台生成中 (不阻塞主线程)\n");
+    LOGD("[ptex] Perlin cache缺失 → 后台生成中 (不阻塞主线程)\n");
 }
 
 // flushPendingUploads 开头调用: 拾取状态2的perlin并GL上传 (主线程GL上下文, 仅perlin)
@@ -2093,7 +2093,7 @@ void ParticleTextureManager::uploadPendingIndependents(size_t maxBytes) {
     }
     if (ptexData.valid() && !perlinNormalTex_) {
         uploadPerlinDataDX(ptexData.data.data(), ptexData.width, ptexData.height);
-        dbgPrint("[ptex] Perlin法线贴图后台就绪并上传GPU: %dx%d (DX)\n",
+        LOGI("[ptex] Perlin法线贴图后台就绪并上传GPU: %dx%d (DX)\n",
                  ptexData.width, ptexData.height);
     }
 }
