@@ -348,9 +348,9 @@ static void consumeShotRequest() {
         g_dx11.context->Unmap(stg, 0);
         // stb_write用fopen(char*) — 路径须ASCII; 中文路径场景请调用方传ASCII路径
         if (stbi_write_png(path.c_str(), (int)w, (int)h, 4, rgba.data(), (int)w * 4)) {
-            dbgPrint("[rpc-screenshot] %ux%u -> %s\n", w, h, path.c_str());
+            LOGD("[rpc-screenshot] %ux%u -> %s\n", w, h, path.c_str());
         } else {
-            dbgPrint("[rpc-screenshot] PNG写入失败: %s\n", path.c_str());
+            LOGW("[rpc-screenshot] PNG写入失败: %s\n", path.c_str());
         }
     }
     stg->Release();
@@ -513,7 +513,7 @@ static void hpWaitUntil(double deadline, HANDLE evt = nullptr, double earliestWa
                     static double s_lastAnomLog = -1e9;
                     if (platformGetTime() - s_lastAnomLog > 5.0) {
                         s_lastAnomLog = platformGetTime();
-                        dbgPrint("[hpWait] 定时器等待超时(睡眠/恢复取消?) → 重建句柄\n");
+                        LOGW("[hpWait] 定时器等待超时(睡眠/恢复取消?) → 重建句柄\n");
                     }
                     hpTimerRebuild();
                     s_timer = hpTimerHandle();
@@ -687,10 +687,10 @@ static void covAnimUpdate(double dt) {
         s_covAnimPending = false;
         if (loaded && animated && rgba && w > 0 && h > 0) {
             covAnimAdoptFrame(rgba, w, h);
-            dbgPrint("[音乐封面] 动画接管: %s (%dx%d)\n", s_covAnimPath.c_str(), w, h);
+            LOGI("[音乐封面] 动画接管: %s (%dx%d)\n", s_covAnimPath.c_str(), w, h);
         } else {
             // 静态 GIF 或加载失败 → 回退: 保持插件推送的首帧静态像素显示
-            dbgPrint("[音乐封面] 动画接管取消(静态/失败): %s\n", s_covAnimPath.c_str());
+            LOGW("[音乐封面] 动画接管取消(静态/失败): %s\n", s_covAnimPath.c_str());
             covAnimStop();
         }
         return;
@@ -777,14 +777,14 @@ static void syncDisplayOverrideToViewer() {
                     default:
                         break;
                     }
-                    dbgPrint("[音乐封面] 动画封面源: %s → 主体接管播放\n", src.c_str());
+                    LOGD("[音乐封面] 动画封面源: %s → 主体接管播放\n", src.c_str());
                 }
                 int oldTexW = vacc::source().texW;
                 int oldTexH = vacc::source().texH;
                 uint32_t newTexId = dx11CreateTexture(ovPixels, ovW, ovH);
                 // 纹理创建失败时不更新版本号，下帧自动重试（避免封面永久不显示）
                 if (newTexId == 0 && kind == CovAnim::None) {
-                    dbgPrint("[音乐封面] 纹理创建失败(%dx%d)，下帧重试\n", ovW, ovH);
+                    LOGW("[音乐封面] 纹理创建失败(%dx%d)，下帧重试\n", ovW, ovH);
                     return;
                 }
                 uint32_t oldTexId = s_ovrTexId;
@@ -1151,14 +1151,14 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         vacc::markNeedsUpdate();
         break;
     case WM_SETFOCUS:
-        dbgPrint("[焦点] WM_SETFOCUS 获得键盘焦点 pid=%lu\n",
+        LOGD("[焦点] WM_SETFOCUS 获得键盘焦点 pid=%lu\n",
                  GetCurrentProcessId());
         g_fccKeyboardFocusLost = false;
         inputOnFocusChanged(true);
         inputcore::onFocusChanged(true);  // (#3049) 焦点事件入核心(分发+电平清理)
         break;
     case WM_KILLFOCUS:
-        dbgPrint("[焦点] WM_KILLFOCUS 失去键盘焦点 pid=%lu\n",
+        LOGD("[焦点] WM_KILLFOCUS 失去键盘焦点 pid=%lu\n",
                  GetCurrentProcessId());
         g_fccKeyboardFocusLost = true;
         inputOnFocusChanged(false);
@@ -1190,7 +1190,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     // (#2952 D5diag) 注入鼠标消息到达WndProc观测(--debug 期诊断输出)
     if (editor::rpcInputSessionActive() && editor::rpcInputMsgTagged((long long)lParam) &&
         (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP))
-        dbgPrint("[D5diag] WndProc %s (%d,%d)\n",
+        LOGD("[D5diag] WndProc %s (%d,%d)\n",
                  msg == WM_MOUSEMOVE ? "MOVE" : (msg == WM_LBUTTONDOWN ? "LDOWN" : "LUP"),
                  (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam));
 
@@ -1235,7 +1235,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (ImGui::GetCurrentContext() && oldScale > 0.01f &&
             std::fabs(newScale - oldScale) > 0.01f) {
             ImGui::GetStyle().ScaleAllSizes(newScale / oldScale);
-            dbgPrint("[dpi] WM_DPICHANGED %.2f -> %.2f\n", oldScale, newScale);
+            LOGD("[dpi] WM_DPICHANGED %.2f -> %.2f\n", oldScale, newScale);
         }
         return 0;
     }
@@ -1277,7 +1277,7 @@ void bootMark(const char* what) {
     static double s_last = -1;
     if (!logDebugEnabled()) return;
     double now = (platformGetTime() - g_fccBootT0) * 1000.0;
-    dbgPrint("[启动细分] %s: +%.0fms (累计%.0fms)\n", what, s_last < 0 ? 0.0 : now - s_last, now);
+    LOGD("[启动细分] %s: +%.0fms (累计%.0fms)\n", what, s_last < 0 ? 0.0 : now - s_last, now);
     s_last = now;
 }
 
@@ -1327,7 +1327,7 @@ static void fccLuaPumpTick(double curTime) {
         if (plugins().pluginsScanned()) {
             s_luaTaskId = plugins().luaExec(s_luaCode.c_str());
             if (s_luaTaskId > 0)
-                dbgPrint("[fcc] --lua 已入队 (task=%lld)\n", (long long)s_luaTaskId);
+                LOGD("[fcc] --lua 已入队 (task=%lld)\n", (long long)s_luaTaskId);
         }
         // 60s 仍无法入队(无lua插件) → 报错退出(带退出码)
         if (s_luaTaskId <= 0 && curTime - s_luaFirstTry > 60.0) {
@@ -1342,7 +1342,7 @@ static void fccLuaPumpTick(double curTime) {
     if (rid == s_luaTaskId) {
         fccLuaPrintResult(std::string(rbuf));
         s_luaDone = true;
-        dbgPrint("[fcc] --lua 完成(保持运行; 一次性退出用--exit-sec/fcc.exit)\n");
+        LOGI("[fcc] --lua 完成(保持运行; 一次性退出用--exit-sec/fcc.exit)\n");
         return;
     }
     // rid>0 且非本任务: 转入 debug-server 共享 stash(其等待者按 taskid
@@ -1417,7 +1417,7 @@ static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
     struct RipRec { DWORD tid; LONG pri; uint64_t rip; };
     static RipRec recs[256];
     int n = 0;
-    dbgPrint("[卡顿现场] dt=%.0fms 全线程RIP快照%s:\n", dtMs,
+    LOGW("[卡顿现场] dt=%.0fms 全线程RIP快照%s:\n", dtMs,
              force ? "(含主线程)" : "(主线程=本检测点)");
     // 第一段: 零挂起采样(无锁无分配, 不存在死锁窗口)
     if (Thread32First(snap, &te)) {
@@ -1461,15 +1461,15 @@ static void dumpStallThreadSnapshot(double dtMs, bool force = false) {
                                               nullptr);
                 if (len <= 0) snprintf(name, sizeof(name), "?");
             }
-            dbgPrint("[卡顿现场]   tid=%lu pri=%ld rip=%s+0x%llx\n", recs[i].tid,
+            LOGD("[卡顿现场]   tid=%lu pri=%ld rip=%s+0x%llx\n", recs[i].tid,
                      recs[i].pri, name,
                      (unsigned long long)(recs[i].rip - (uint64_t)(uintptr_t)hm));
         } else {
-            dbgPrint("[卡顿现场]   tid=%lu pri=%ld rip=0x%llx (%s)\n", recs[i].tid,
+            LOGD("[卡顿现场]   tid=%lu pri=%ld rip=0x%llx (%s)\n", recs[i].tid,
                      recs[i].pri, (unsigned long long)recs[i].rip, name);
         }
     }
-    dbgPrint("[卡顿现场] 完成, %d线程\n", n);
+    LOGD("[卡顿现场] 完成, %d线程\n", n);
 }
 
 // ── #9707 看门狗钩子(供 watchdog.cpp 主线程卡死时调用) ──────────────────
@@ -1484,7 +1484,7 @@ static void wdRestartWithFile(const char* fileUtf8) {
     if (fileUtf8 && fileUtf8[0])
         args += " \"" + std::string(fileUtf8) + "\"";
     if (!debugServerRestartProcess(args, launch, wd, err)) {
-        dbgPrint("[watchdog] 重启失败: %s — 强制退出\n", err.c_str());
+        LOGW("[watchdog] 重启失败: %s — 强制退出\n", err.c_str());
         TerminateProcess(GetCurrentProcess(), 1);
         return;
     }
@@ -1531,7 +1531,7 @@ static void drainParticleInitThread(const char* why, double maxSec) {
     double t0 = platformGetTime();
     while (s_partThreadAlive.load() && platformGetTime() - t0 < maxSec)
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    dbgPrint("[fcc] 粒子init线程排空(%s): %s (%.1fs)\n", why,
+    LOGD("[fcc] 粒子init线程排空(%s): %s (%.1fs)\n", why,
              s_partThreadAlive.load() ? "超时未退, 继续强制退出" : "已退出",
              platformGetTime() - t0);
 }
@@ -1677,7 +1677,7 @@ static int mainImpl(int argc, char** argv) {
             shaderMgr::setActiveTypeFiles(act.forceAll ? std::set<std::string>{} : act.files);
         }
         unsigned gen = shaderMgr::injectGen();
-        dbgPrint("[particles] 热重载提交后台编译 (via=dx async)\n");
+        LOGD("[particles] 热重载提交后台编译 (via=dx async)\n");
         bool submitted = particles::g_particleSystem->reloadProgramsAsync();
         if (particles::g_particleSystemFS)  // FS系统同源热重载
             submitted = particles::g_particleSystemFS->reloadProgramsAsync() && submitted;
@@ -1718,7 +1718,7 @@ static int mainImpl(int argc, char** argv) {
         auto coreT0 = platformGetTime();
         auto coreTag = [&](const char* tag) {
             if (coreTimed)
-                dbgPrint("[coreT] %s %.0fms (%dx%d)\n", tag, (platformGetTime() - coreT0) * 1000.0,
+                LOGD("[coreT] %s %.0fms (%dx%d)\n", tag, (platformGetTime() - coreT0) * 1000.0,
                          particleW, particleH);
         };
         // 世界屏幕尺寸=显示空间(粒子世界坐标域) — uCollision/mask采样
@@ -1942,12 +1942,12 @@ static int mainImpl(int argc, char** argv) {
         static bool s_z6FirstConsume = false;
         if (!s_z6FirstConsume && r.rendered) {
             s_z6FirstConsume = true;
-            dbgPrint("[Z6c t=%6.0fms] 主线程首次consume → 鱼上屏 %dx%d\n",
+            LOGI("[Z6c t=%6.0fms] 主线程首次consume → 鱼上屏 %dx%d\n",
                      (platformGetTime() - g_fccBootT0) * 1000.0, r.w, r.h);
         }
         if (r.rendered && r.mainSrv) {
             if (r.mainSrv != s_mainSrvAdopted) {  // RT重建 → re-adopt
-                dbgPrint("[particle_path] dx srv-adopt %dx%d\n", r.w, r.h);
+                LOGD("[particle_path] dx srv-adopt %dx%d\n", r.w, r.h);
                 if (s_particleTex) dx11DestroyTexture(s_particleTex);
                 s_mainSrvAdopted = r.mainSrv;
                 s_particleTex = dx11AdoptExternalSrv(r.mainSrv, r.w, r.h);
@@ -1991,7 +1991,7 @@ static int mainImpl(int argc, char** argv) {
             } else if (s_particleTex && logDebugEnabled()) {
                 static int s_keepLogged = 0;
                 if (s_keepLogged++ < 8)
-                    dbgPrint("[particle_path] rendered=false保帧(layerAlive=%d %dx%d)\n",
+                    LOGD("[particle_path] rendered=false保帧(layerAlive=%d %dx%d)\n",
                              (int)layerAlive, s_particleTexW, s_particleTexH);
             }
             // #9888 水下层跟主层同生命周期: 层死亡销毁 (防死帧鱼残影滞留折射)
@@ -2026,7 +2026,7 @@ static int mainImpl(int argc, char** argv) {
                     // DComp交换链/target创建失败=环境不支持(VM兼容模式等) → 永久停用
                     s_fsOvlDead = true;
                     platformFsOverlayHide();
-                    dbgPrint("[fcc] FS overlay DComp不可用, 全屏粒子overlay停用\n");
+                    LOGW("[fcc] FS overlay DComp不可用, 全屏粒子overlay停用\n");
                 } else {
                     dx11FsOverlayPresent(s_fsParticleTex, g_dx11.width, g_dx11.height);
                 }
@@ -2118,7 +2118,7 @@ static int mainImpl(int argc, char** argv) {
             bootVideo =
                 ImageList::isVideoFile(vacc::images().entry(vacc::images().currentIndex()).path);
         }
-        dbgPrint("[fcc] >>> 粒子系统异步初始化启动 (DX11 init线程, 帧驱动归主线程)\n");
+        LOGI("[fcc] >>> 粒子系统异步初始化启动 (DX11 init线程, 帧驱动归主线程)\n");
         // #9640: D3D设备创建先于init线程(#2131已在main入口提前发起, 此处幂等
         // 跳过仅兜底; --gen-shader-cache等skip场景 15s事件超时照跑, 有界)
         dx11CreateDeviceAsync();
@@ -2173,7 +2173,7 @@ static int mainImpl(int argc, char** argv) {
             // 全量粒子GPU init(池+CS+热重载+killAll零填充)在WARP VM上=设备
             // 移除根因, 与kick早退同款干净放弃。
             if (dx11FastRenderModeEffective()) {
-                dbgPrint("[fcc] 快速渲染模式(设备定案): 粒子系统禁用\n");
+                LOGI("[fcc] 快速渲染模式(设备定案): 粒子系统禁用\n");
                 glWindowPhaseMarkDone();  // 与kick门早退路径一致(此时尚未mark)
                 s_partAsync.store(3);     // pump回收状态; 重踢被kick门拦截
                 return;
@@ -2193,7 +2193,7 @@ static int mainImpl(int argc, char** argv) {
                     while (platformGetTime() - ws0 < 10.0)
                         std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 }
-                dbgPrint("[Z6c] #9621 视频优先让路%s → 粒子init开跑\n",
+                LOGI("[Z6c] #9621 视频优先让路%s → 粒子init开跑\n",
                          wyFf ? "完成(首帧已上屏)" : "12s兜底超时");
             }
             // #9640: DX域无隐藏窗口创建阶段 — 直接放行视频预读的mpv装载
@@ -2213,14 +2213,14 @@ static int mainImpl(int argc, char** argv) {
             // (suppressed=false态psrcCopy才拼注入版)。
             bool directInject = particles::ParticleSystem::injectedSetCacheHot();
             if (directInject) {
-                dbgPrint("[fcc] #2547 注入版程序集缓存全热: 直达注入版"
+                LOGI("[fcc] #2547 注入版程序集缓存全热: 直达注入版"
                          "(跳过base-first, 免注入版重建换装)\n");
             } else {
                 isup.engage();
             }
             bool ok = particles::initParticleUI(s_partAsyncFbW, s_partAsyncFbH);
             if (!ok) {
-                dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
+                LOGW("[fcc] 粒子系统初始化失败（不影响主功能）\n");
                 shaderMgr::serveLastGood(false);  // 恢复真实源码(pump重试不走快照)
                 s_partAsync.store(3);             // pump见3回收状态允许重踢
                 return;
@@ -2236,7 +2236,7 @@ static int mainImpl(int argc, char** argv) {
                 // 到的程序键(mesh对等)落盘, 保证下次启动探测仍全热直达。
                 hotreload::armBasePrecompile();
             }
-            dbgPrint("[Z6c t=%6.0fms] DX就绪(initParticleUI完成, 耗%.0fms)\n", zms(),
+            LOGI("[Z6c t=%6.0fms] DX就绪(initParticleUI完成, 耗%.0fms)\n", zms(),
                      (platformGetTime() - t0) * 1000.0);
             // ===== part1: 出鱼前置链(init线程仅CPU/资源部分; 渲染归主线程首帧
             //  直跑 — GL版的A/B哑帧对应"GL驱动懒编译JIT账", DX域无对应物
@@ -2277,7 +2277,7 @@ static int mainImpl(int argc, char** argv) {
                     break;
                 }
             }
-            dbgPrint("[Z6c t=%6.0fms] part1-apply完成 slots=%zu water=%d fish=%d\n", zms(),
+            LOGI("[Z6c t=%6.0fms] part1-apply完成 slots=%zu water=%d fish=%d\n", zms(),
                      list.size(), (int)wantWaterW, (int)hasFishSlot);
             if (particles::g_particleSystem) {
                 particles::g_particleSystem->setPhysDeferred(true);  // phys账延后(主线程warmup收)
@@ -2327,10 +2327,10 @@ static int mainImpl(int argc, char** argv) {
                             fxcurvemask::cpuData(fxcurvemask::Slot::Ripple),
                             fxcurvemask::resolution(fxcurvemask::Slot::Ripple), map.centerX,
                             map.centerY, map.dispW, map.dispH, map.cosR, map.sinR, false);
-                    dbgPrint("[Z6c t=%6.0fms] 水面mask已提前同步 res=%d\n", zms(),
+                    LOGD("[Z6c t=%6.0fms] 水面mask已提前同步 res=%d\n", zms(),
                              fxcurvemask::resolution(fxcurvemask::Slot::Ripple));
                 } else {
-                    dbgPrint("[Z6c t=%6.0fms] 水面mask未就绪(prebake超时) — 鱼出生走盒回退\n",
+                    LOGW("[Z6c t=%6.0fms] 水面mask未就绪(prebake超时) — 鱼出生走盒回退\n",
                              zms());
                 }
             }
@@ -2350,7 +2350,7 @@ static int mainImpl(int argc, char** argv) {
             // hit-rgn gate解除 — init链完成即恢复交互(拖图/区域更新)
             setHitRgnDeferred(false);
             invalidateHitRegionCache();  // gate期间漏设区域→下一帧补设
-            dbgPrint("[Z6c t=%6.0fms] part1完成 → 首帧渲染归主循环(收尾stage泵)\n", zms());
+            LOGI("[Z6c t=%6.0fms] part1完成 → 首帧渲染归主循环(收尾stage泵)\n", zms());
             // 注入抑制解除/快照退役 — DX域无GL驱动懒编译账(全部init期
             // D3DCompile完成), 直接在此收尾: 安装模式保持抑制(预览只需基础版,
             // 注入换装冷编译占满GPU会让向导卡顿); 正常模式切回真实源码+标dirty
@@ -2360,7 +2360,7 @@ static int mainImpl(int argc, char** argv) {
             } else {
                 int nReal = shaderMgr::serveLastGood(false);
                 if (nReal > 0) {
-                    dbgPrint(
+                    LOGW(
                         "[Z6c t=%6.0fms] #1960 last-good先行完成: %d个粒子shader已改(旧版秒显), 切回真实源码由热重载后台编译换装\n",
                         zms(), nReal);
                     // 显式告知当前是旧版、新版后台编译换装中(快照收敛后 nReal=0
@@ -2418,10 +2418,10 @@ static int mainImpl(int argc, char** argv) {
             if (hasFx) {
                 double zk0 = platformGetTime();
                 kickParticleInitAsync(openParticle, false);
-                dbgPrint("[Z6c] 早kick已发(簇内, sidecar解析前) 耗时%.1fms\n",
+                LOGD("[Z6c] 早kick已发(簇内, sidecar解析前) 耗时%.1fms\n",
                          (platformGetTime() - zk0) * 1000.0);
             } else {
-                dbgPrint("[Z6c] 早kick跳过(sidecar无粒子/曲线数据)\n");
+                LOGD("[Z6c] 早kick跳过(sidecar无粒子/曲线数据)\n");
             }
         }
     }
@@ -2458,7 +2458,7 @@ static int mainImpl(int argc, char** argv) {
         if (needCloth) {
             warmupSoftBodyIfDeferred();
         } else {
-            dbgPrint("[布料渲染] 安装/分享程序版: 内容无布料特效, 跳过布料shader生成\n");
+            LOGD("[布料渲染] 安装/分享程序版: 内容无布料特效, 跳过布料shader生成\n");
         }
     }
 #endif
@@ -2492,7 +2492,7 @@ static int mainImpl(int argc, char** argv) {
                 hUser32, "DisableProcessWindowsGhosting");
             if (pfn) {
                 pfn();
-                dbgPrint("[fcc] DisableProcessWindowsGhosting 已调用\n");
+                LOGD("[fcc] DisableProcessWindowsGhosting 已调用\n");
             }
         }
     }
@@ -2564,7 +2564,7 @@ static int mainImpl(int argc, char** argv) {
     }
 
     if (!createLayeredWindow(fbW, fbH)) {
-        dbgPrint("创建窗口失败\n");
+        LOGW("创建窗口失败\n");
         fccForceExitNow(1);
     }
 
@@ -2653,7 +2653,7 @@ static int mainImpl(int argc, char** argv) {
             nullptr);
         double tWarpBoot = platformGetTime();
         bool warpOk = warpboot::presentWithHwnd(g_hwnd);
-        dbgPrint("[启动] WARP首图先行上屏: %s, 耗时%.0fms\n",
+        LOGI("[启动] WARP首图先行上屏: %s, 耗时%.0fms\n",
                  warpOk ? "成功"
                         : warpboot::started()
                               ? "挂起(大图解码中,泵将重试补屏)"
@@ -2674,7 +2674,7 @@ static int mainImpl(int argc, char** argv) {
         rid.dwFlags = RIDEV_INPUTSINK;
         rid.hwndTarget = g_hwnd;
         if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
-            dbgPrint("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
+            LOGW("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
     }
 
     // 触摸/压感笔: 不注册 WM_TOUCH(传统路径), 统一走 WM_POINTER
@@ -2695,7 +2695,7 @@ static int mainImpl(int argc, char** argv) {
     bootMark("loadDefaultFont完成");  // (#2345) 打点(主字体图集构建, 后台扫描另算)
     // 启动后台异步扫描系统字体（供歌词等功能选用）
     startFontScan();
-    dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x dpi=%.2f\n",
+    LOGD("[字体] FontLoaderName=%s FontLoaderFlags=0x%x dpi=%.2f\n",
              io.Fonts->FontLoaderName ? io.Fonts->FontLoaderName : "NULL",
              io.Fonts->FontLoaderFlags, dpiScale());
 
@@ -2708,7 +2708,7 @@ static int mainImpl(int argc, char** argv) {
     // 起步 + bake ~0.7s)。
     dx11sky::kickEarlyAssets();
     if (!dx11Init(g_hwnd, fbW, fbH)) {
-        dbgPrint("DX11 初始化失败\n");
+        LOGW("DX11 初始化失败\n");
         // #2247 与其余退出路径统一走force-exit: return会进CRT静态析构, detach
         // 的粒子init线程与atexit锁三角死锁(窗口Not Responding永不退)。
         drainParticleInitThread("DX11初始化失败", 60.0);
@@ -2741,14 +2741,14 @@ static int mainImpl(int argc, char** argv) {
     beCfg.screenH = fbH;
     beCfg.meshDivisions = g_config.meshDivisions;
     if (!render::g_backend->init(nullptr, beCfg)) {
-        dbgPrint("3D 后端初始化失败\n");
+        LOGW("3D 后端初始化失败\n");
         // #2247 同上: 排空detach的粒子init线程后force-exit(冷缓存机上它正持
         // ShBuild锁编译程序集, 可能还要跑mesh生成, 60s排空+兜底强杀)。
         drainParticleInitThread("3D后端初始化失败", 60.0);
         fccForceExitNow(-1);
     }
     g_mesh = render::g_backend->createMesh();
-    dbgPrint("[fcc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
+    LOGI("[fcc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH, beCfg.meshDivisions);
 
     // 自适应画质降/恢复柔体渲染网格密度的重建钩子
     // (仅重建网格缓冲; 顶点数据由 checkSoftBodyRebuild 快照机制在
@@ -2760,7 +2760,7 @@ static int mainImpl(int argc, char** argv) {
         if (nm == render::INVALID_MESH) return;
         g_mesh = nm;
         if (old != render::INVALID_MESH && old != g_mesh) render::g_backend->destroyMesh(old);
-        dbgPrint("[自适应画质] 渲染网格重建: div=%d\n", div);
+        LOGD("[自适应画质] 渲染网格重建: div=%d\n", div);
     });
 
     // initSoftBodyRender() 已在 dx11Init 后调用（异步线程编译shader）
@@ -2770,13 +2770,13 @@ static int mainImpl(int argc, char** argv) {
         static int s_pumpDiagFrame = 0;
         s_pumpDiagFrame++;
         if (s_pumpDiagFrame % 300 == 0) {
-            dbgPrint("[pumpDiag] frame=%d fno=%d async=%d initDone=%d stage=%d\n", s_pumpDiagFrame,
+            LOGD("[pumpDiag] frame=%d fno=%d async=%d initDone=%d stage=%d\n", s_pumpDiagFrame,
                      g_frameNo, s_partAsync.load(), (int)s_particleInitDone, s_partFinishStage);
         }
         // init 失败: 复位状态允许 kick 重试
         if (!s_particleInitDone && s_partAsync.load() == 3) {
             s_partAsync.store(0);
-            dbgPrint("[fcc] 粒子系统异步初始化失败, 已回收\n");
+            LOGW("[fcc] 粒子系统异步初始化失败, 已回收\n");
             return;
         }
         // 视频/GIF: 粒子暂停
@@ -2788,7 +2788,7 @@ static int mainImpl(int argc, char** argv) {
             // 逐帧驱动, 无JIT哑帧互踩窗口 — init完成即视为首帧就绪
             particles::setOwnerFirstFrameDone();
             s_partFinishStage = 1;
-            dbgPrint("[fcc] 粒子系统接入主线程, 开始分帧收尾\n");
+            LOGI("[fcc] 粒子系统接入主线程, 开始分帧收尾\n");
             return;
         }
         if (!s_particleInitDone || !particles::g_particleUI) return;
@@ -2806,10 +2806,10 @@ static int mainImpl(int argc, char** argv) {
                 !ImageList::isFbxFile(curPath)) {
                 particles::g_particleUI->applySettingsList(partIt->second);
                 particles::g_particleUI->clearPendingKillAll();
-                dbgPrint("[fcc] 异步收尾: 首次应用粒子设置 slots=%zu (%.1fms, 已跳过 killAll)\n",
+                LOGD("[fcc] 异步收尾: 首次应用粒子设置 slots=%zu (%.1fms, 已跳过 killAll)\n",
                          partIt->second.size(), (platformGetTime() - t0) * 1000.0);
             } else {
-                dbgPrint("[fcc] 异步收尾: 无预置粒子设置 (%.1fms)\n",
+                LOGD("[fcc] 异步收尾: 无预置粒子设置 (%.1fms)\n",
                          (platformGetTime() - t0) * 1000.0);
             }
             // warmup收phys deferred账(首dispatch; dx11Compile内容寻址缓存已热,
@@ -2835,7 +2835,7 @@ static int mainImpl(int argc, char** argv) {
                 !particles::g_particleUI->isUIVisible())
                 particles::g_particleUI->toggleUI();
 
-            dbgPrint("[fcc] 异步收尾完成 (%.1fms)\n", (platformGetTime() - t0) * 1000.0);
+            LOGI("[fcc] 异步收尾完成 (%.1fms)\n", (platformGetTime() - t0) * 1000.0);
             s_partFinishStage = 35;
         } else if (s_partFinishStage == 35) {
             // 分帧摊薄收尾重活: atlas上传每帧限量64slot(原200+slot单帧~350ms
@@ -2848,10 +2848,10 @@ static int mainImpl(int argc, char** argv) {
                 more = particles::g_particleTextures->hasPendingAtlasUploads();
             }
             if (more) {
-                dbgPrint("[fcc] 异步收尾3.5a: atlas分帧上传批 (%.1fms, 还有剩余)\n",
+                LOGD("[fcc] 异步收尾3.5a: atlas分帧上传批 (%.1fms, 还有剩余)\n",
                          (platformGetTime() - t0) * 1000.0);
             } else {
-                dbgPrint("[fcc] 异步收尾3.5a: atlas全量上传完成 (%.1fms)\n",
+                LOGD("[fcc] 异步收尾3.5a: atlas全量上传完成 (%.1fms)\n",
                          (platformGetTime() - t0) * 1000.0);
                 s_partFinishStage = 36;
             }
@@ -2859,7 +2859,7 @@ static int mainImpl(int argc, char** argv) {
             double t0 = platformGetTime();
             if (particles::g_particleSystem)
                 particles::g_particleSystem->ensureRippleSim();  // 幂等(ready即return)
-            dbgPrint("[fcc] 异步收尾3.5b: ripple预创建 (%.1fms)\n",
+            LOGD("[fcc] 异步收尾3.5b: ripple预创建 (%.1fms)\n",
                      (platformGetTime() - t0) * 1000.0);
             s_partFinishStage = 4;
             // 启动早期(异步init期间) lua 提交的注入会被 fccParticlesHotReloadImpl
@@ -2872,7 +2872,7 @@ static int mainImpl(int argc, char** argv) {
             // owner adopt 标准链, sig 比对保证内容未变时零成本, 幂等安全
             {
                 int marked = shaderMgr::markGroupDirty("particles");
-                dbgPrint("[particles] stage36注入补跑已转后台派发 (markGroupDirty=%d)\n", marked);
+                LOGD("[particles] stage36注入补跑已转后台派发 (markGroupDirty=%d)\n", marked);
             }
         }
     };
@@ -3002,7 +3002,7 @@ static int mainImpl(int argc, char** argv) {
     if (inputIsMusic) {
         SetPropW(g_hwnd, L"fcc_music_mode", (HANDLE)1);
         killMusicInstances();
-        dbgPrint("[fcc] 音乐模式：已关闭其他音乐模式实例\n");
+        LOGD("[fcc] 音乐模式：已关闭其他音乐模式实例\n");
     }
 
     // ---- 输入回调 ----
@@ -3024,7 +3024,7 @@ static int mainImpl(int argc, char** argv) {
             firstImageLocked = true;
             fcpui::openPwdDialog(docPath, _("打开加密的fcc文件"), 0,
                                  fcpui::PwdMode::Unlock);
-            dbgPrint("[启动] 首图为加密fcc: 前移弹密码框, 跳过Shader等待\n");
+            LOGI("[启动] 首图为加密fcc: 前移弹密码框, 跳过Shader等待\n");
         }
     }
 
@@ -3052,16 +3052,16 @@ static int mainImpl(int argc, char** argv) {
             double waited = platformGetTime() - tWaitStart;
             if (waited > kGpuWait) {
                 if (alwaysClothes()) {
-                    dbgPrint("[启动] --always-clothes: 等待物理Shader超时(%.0fs)\n", kGpuWait);
+                    LOGW("[启动] --always-clothes: 等待物理Shader超时(%.0fs)\n", kGpuWait);
                 } else {
-                    dbgPrint("[启动] 等待物理Shader超时(500ms)，继续显示首图\n");
+                    LOGW("[启动] 等待物理Shader超时(500ms)，继续显示首图\n");
                 }
                 break;
             }
             wake::waitMs(1);   // 序14: 等布料GPU就绪沿（notify即时醒）
         }
         double tGPUReady = platformGetTime();
-        dbgPrint("[启动] 等待物理Shader: %.0fms ready=%d\n", (tGPUReady - tWaitStart) * 1000,
+        LOGI("[启动] 等待物理Shader: %.0fms ready=%d\n", (tGPUReady - tWaitStart) * 1000,
                  (int)isSoftBodyGPUReady());
     }
 
@@ -3104,7 +3104,7 @@ static int mainImpl(int argc, char** argv) {
         if (!needParticles && vacc::dimsLoaded() && hasWaterSurfaceCurves()) needParticles = true;
         if (needParticles) {
             kickParticleInitAsync(openParticle, hasWaterSurfaceCurves());
-            dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图)\n");
+            LOGI("[启动] 粒子异步初始化已启动 (不阻塞出图)\n");
         }
     }
 
@@ -3112,7 +3112,7 @@ static int mainImpl(int argc, char** argv) {
         bool physReady = prepareFirstFramePhysics();
         if (alwaysClothes() && !physReady) {
             // 再强等一轮; 仍失败则进入主循环但禁止画图直到就绪
-            dbgPrint("[启动] --always-clothes: prepare 未就绪, 主循环前禁出图\n");
+            LOGW("[启动] --always-clothes: prepare 未就绪, 主循环前禁出图\n");
         }
         if (g_dx11.context) g_dx11.context->Flush();
         // DX 水波资源可与粒子并行预热 (不依赖粒子 GL 就绪; 用保守半径)
@@ -3132,7 +3132,7 @@ static int mainImpl(int argc, char** argv) {
     }
 
     double tTotalEnd = platformGetTime();
-    dbgPrint("[启动] 窗口: %.0fms  DX11: %.0fms  ImGui+后端: %.0fms  插件+SR: "
+    LOGI("[启动] 窗口: %.0fms  DX11: %.0fms  ImGui+后端: %.0fms  插件+SR: "
              "%.0fms  首图+物理: %.0fms  总计: %.0fms\n",
              (tDx11Start - tWin32Start) * 1000, (tDx11End - tDx11Start) * 1000,
              (tBackendEnd - tDx11End) * 1000, (tPluginEnd - tPluginStart) * 1000,
@@ -3143,7 +3143,7 @@ static int mainImpl(int argc, char** argv) {
         !vacc::pendingWebp().load && !vacc::pendingCursor().load && !vacc::pendingFcp().load &&
         !vacc::pendingWebm().load && !vacc::pendingFbx().load &&
         !fcpui::pwdDialogActive()) {  // (#3038) 加密档待密码输入: 弹框中不得退出(解锁后自愈)
-        dbgPrint("错误: 加载首张图片失败: %s\n", vacc::currentSource().c_str());
+        LOGW("错误: 加载首张图片失败: %s\n", vacc::currentSource().c_str());
         stopPreloader();
         fccForceExitNow(1);
     }
@@ -3291,10 +3291,10 @@ static int mainImpl(int argc, char** argv) {
                                               nullptr, nullptr);
                 narrow[len < 0 ? 0 : len] = 0;
                 if (gotLine)
-                    dbgPrint("  #%d %p %s  %s:%d\n", i, (void*)sf.AddrPC.Offset, narrow,
+                    LOGD("  #%d %p %s  %s:%d\n", i, (void*)sf.AddrPC.Offset, narrow,
                              line.FileName, (int)line.LineNumber);
                 else
-                    dbgPrint("  #%d %p %s rva=%llX\n", i, (void*)sf.AddrPC.Offset, narrow,
+                    LOGD("  #%d %p %s rva=%llX\n", i, (void*)sf.AddrPC.Offset, narrow,
                              (unsigned long long)rva);
             } else {
                 // (#15136) 无符号帧打印模块名+基址偏移(no sym时dbgHelp拿不到模块名)
@@ -3305,15 +3305,15 @@ static int mainImpl(int argc, char** argv) {
                     mp[ml < 0 ? 0 : ml] = 0;
                     const char* base = mp + strlen(mp);
                     while (base > mp && base[-1] != '\\' && base[-1] != '/') base--;
-                    dbgPrint("  #%d %p mod=%s rva=%llX\n", i, (void*)sf.AddrPC.Offset,
+                    LOGD("  #%d %p mod=%s rva=%llX\n", i, (void*)sf.AddrPC.Offset,
                              base, (unsigned long long)rva);
                 } else {
-                    dbgPrint("  #%d %p rva=%llX (no sym)\n", i, (void*)sf.AddrPC.Offset,
+                    LOGD("  #%d %p rva=%llX (no sym)\n", i, (void*)sf.AddrPC.Offset,
                              (unsigned long long)rva);
                 }
             }
         }
-        dbgPrint("[fcc][SEH #%d STACK] ----\n", sehNum);
+        LOGW("[fcc][SEH #%d STACK] ----\n", sehNum);
     };
 
     _set_se_translator([](unsigned int code, _EXCEPTION_POINTERS* ep) {
@@ -3357,7 +3357,7 @@ static int mainImpl(int argc, char** argv) {
                               ? ep->ExceptionRecord->ExceptionInformation[1]
                               : 0;
         int n = g_sehCount.fetch_add(1) + 1;
-        dbgPrint("[fcc][SEH #%d] %s code=0x%08X at %p rw=%llu faultAddr=0x%llX stage=%s\n", n, name,
+        LOGW("[fcc][SEH #%d] %s code=0x%08X at %p rw=%llu faultAddr=0x%llX stage=%s\n", n, name,
                  code, addr, (unsigned long long)info0, (unsigned long long)info1,
                  g_curStageStr.c_str());
         cliPrint("[fcc][SEH #%d] %s at %p rw=%llu faultAddr=0x%llX stage=%s\n", n, name, addr,
@@ -3398,7 +3398,7 @@ static int mainImpl(int argc, char** argv) {
     {
         unsigned wakeMissing = wake::kRequiredMask & ~wake::registeredCategories();
         if (wakeMissing)
-            dbgPrint("[wake] 休眠门唤醒源缺失类别 mask=0x%08X（可能漏唤醒）\n", wakeMissing);
+            LOGW("[wake] 休眠门唤醒源缺失类别 mask=0x%08X（可能漏唤醒）\n", wakeMissing);
     }
     dx11MarkFrameLoopLive();
     while (running) {
@@ -3431,7 +3431,7 @@ static int mainImpl(int argc, char** argv) {
         if (exitSec > 0) {
             if (s_exitSecStart == 0) s_exitSecStart = frameStart;
             if (frameStart - s_exitSecStart >= (double)exitSec) {
-                dbgPrint("[fcc] --exit-sec %d 到期, 自动退出\n", exitSec);
+                LOGI("[fcc] --exit-sec %d 到期, 自动退出\n", exitSec);
                 vacc::requestExit();
                 running = false;
                 break;
@@ -3450,7 +3450,7 @@ static int mainImpl(int argc, char** argv) {
                 double dtMs = (frameStart - s_lastFrameStart) * 1000.0;
                 if (dtMs > 30.0) {
                     extern const char* g_uiStage;
-                    dbgPrint("[帧间隔] dt=%.1fms stage=%s ui=%s prev(pre=%.1f pump=%.1f nav=%.1f "
+                    LOGD("[帧间隔] dt=%.1fms stage=%s ui=%s prev(pre=%.1f pump=%.1f nav=%.1f "
                              "ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f "
                              "3d=%.1f pres=%.1f dxb=%.1f)\n",
                              dtMs, g_curStageStr.c_str(), g_uiStage,
@@ -3495,9 +3495,9 @@ static int mainImpl(int argc, char** argv) {
             try {
                 engine::WorldTree::get().stepFrame(engDt, (int64_t)g_frameNo);
             } catch (const std::exception& e) {
-                dbgPrint("engine stepFrame exc: %s\n", e.what());
+                LOGW("engine stepFrame exc: %s\n", e.what());
             } catch (...) {
-                dbgPrint("engine stepFrame unknown exc\n");
+                LOGW("engine stepFrame unknown exc\n");
             }
         }
 
@@ -3529,7 +3529,7 @@ static int mainImpl(int argc, char** argv) {
             auto preSeg = [&](const char* tag) {
                 double n = platformGetTime();
                 if (n - _tSeg > 0.1)  // >100ms (platformGetTime单位=秒)
-                    dbgPrint("[帧时序诊断] pre.%s %.0fms\n", tag, (n - _tSeg) * 1000.0);
+                    LOGD("[帧时序诊断] pre.%s %.0fms\n", tag, (n - _tSeg) * 1000.0);
                 _tSeg = n;
             };
             // 目录列表后台排序完成：按路径保持当前项并刷新胶片条等
@@ -3591,18 +3591,18 @@ static int mainImpl(int argc, char** argv) {
                         g_config.associateVideos = false;
                         unregisterVideoFileAssociationsAsync();
                         settingsSave();
-                        dbgPrint("[关联] MPV插件加载失败，已自动取消视频关联\n");
+                        LOGW("[关联] MPV插件加载失败，已自动取消视频关联\n");
                     }
                     if (g_config.associateMusic) {
                         g_config.associateMusic = false;
                         unregisterMusicFileAssociationsAsync();
                         settingsSave();
-                        dbgPrint("[关联] MPV插件加载失败，已自动取消音乐关联\n");
+                        LOGW("[关联] MPV插件加载失败，已自动取消音乐关联\n");
                     }
                     // MPV加载失败且当前文件是媒体（视频/音乐）→ 无法播放，直接退出
                     // GIF 不再依赖 MPV（使用内置 AnimatedGIF 播放器）
                     if (vacc::isVideo() || vacc::isMusic()) {
-                        dbgPrint("[fcc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
+                        LOGW("[fcc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
                         vacc::requestExit();
                     }
                 }
@@ -3628,7 +3628,7 @@ static int mainImpl(int argc, char** argv) {
                     if (fs::is_directory(scanDir)) {
                         int added = vacc::images().addPluginFiles(scanDir, registeredExts);
                         if (added > 0) {
-                            dbgPrint("[fcc] Plugin formats: added %d files from %s\n", added,
+                            LOGI("[fcc] Plugin formats: added %d files from %s\n", added,
                                      scanDir.string().c_str());
                         }
                     }
@@ -3648,7 +3648,7 @@ static int mainImpl(int argc, char** argv) {
                 } catch (const std::exception& e) {
                     if (s_pluginErrPrinted < 5) {
                         s_pluginErrPrinted++;
-                        dbgPrint("[fcc#7433] plugin.update异常#%d: %s\n", s_pluginErrPrinted,
+                        LOGW("[fcc#7433] plugin.update异常#%d: %s\n", s_pluginErrPrinted,
                                  e.what());
                     }
                     throw;  // 继续抛给外层统一处理
@@ -3670,14 +3670,14 @@ static int mainImpl(int argc, char** argv) {
                 } catch (const std::exception& e) {
                     if (s_airwaveErrPrinted < 5) {
                         s_airwaveErrPrinted++;
-                        dbgPrint("[fcc#1626] airwave.update异常#%d: %s\n", s_airwaveErrPrinted,
+                        LOGW("[fcc#1626] airwave.update异常#%d: %s\n", s_airwaveErrPrinted,
                                  e.what());
                     }
                     throw;
                 } catch (...) {
                     if (s_airwaveErrPrinted < 5) {
                         s_airwaveErrPrinted++;
-                        dbgPrint("[fcc#1626] airwave.update未知异常\n");
+                        LOGW("[fcc#1626] airwave.update未知异常\n");
                     }
                     throw;
                 }
@@ -3702,7 +3702,7 @@ static int mainImpl(int argc, char** argv) {
                      quickDecodeStale(vacc::pendingImage().path, 8.0)) &&
                     (!chunkedUploadInFlight(vacc::pendingImage().path) ||
                      uploadJobStalled(vacc::pendingImage().path, 3.0))) {
-                    dbgPrint("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
+                    LOGW("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
                              vacc::pendingImage().path.c_str());
                     // #2567: 兜底解码与上传路径同口径 — (#2678实测xin再收紧)
                     // uploadCapDim(4096)口径7008x4672 WIC解码实测1.66s主线程
@@ -3720,7 +3720,7 @@ static int mainImpl(int argc, char** argv) {
                         // 兜底成功: 像素已入缓存; 大图(>4MB)分块上传在飞时
                         // tex2.id=0, 由下帧 loadTexture 续传完成, 不算失败
                     } else {
-                        dbgPrint("[异步] 兜底解码也失败, 标记loadFailed: %s\n",
+                        LOGW("[异步] 兜底解码也失败, 标记loadFailed: %s\n",
                                  vacc::pendingImage().path.c_str());
                         vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                         vacc::clearPendingImage();
@@ -3755,7 +3755,7 @@ static int mainImpl(int argc, char** argv) {
                                 vacc::rotateImm(rot);  // 立即到位无动画
                             }
                             vacc::markNeedsUpdate();  // MVP/几何缓存失效
-                            dbgPrint("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
+                            LOGD("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
                                      "scale×%.2f rot=%.0f°\n",
                                      ox, oy, sc, rot);
                         }
@@ -3778,14 +3778,14 @@ static int mainImpl(int argc, char** argv) {
                         if (vacc::now() - s_deadHopLastT > 3.0) s_deadImgHop = 0;
                         s_deadHopLastT = vacc::now();
                         vacc::images().entry(idx).loadFailed = true;
-                        dbgPrint("[异步] 死小图(%dx%d)标记loadFailed: %s\n", tex.origW, tex.origH,
+                        LOGW("[异步] 死小图(%dx%d)标记loadFailed: %s\n", tex.origW, tex.origH,
                                  vacc::currentSource().c_str());
                         if (s_deadImgHop < 3) {
                             s_deadImgHop++;
                             extern void showImageSkipSmall(int direction);
                             extern int imageOpsLastNavDir();
                             int dir = imageOpsLastNavDir();
-                            dbgPrint("[异步] 死小图自动前进(dir=%d, hop=%d)\n", dir, s_deadImgHop);
+                            LOGI("[异步] 死小图自动前进(dir=%d, hop=%d)\n", dir, s_deadImgHop);
                             showImageSkipSmall(dir);
                             tPending = platformGetTime() - _tPendingStart;
                             goto pendingImageDone;
@@ -3818,7 +3818,7 @@ static int mainImpl(int argc, char** argv) {
                     vacc::syncAnimTargets();
                     vacc::markNeedsUpdate();
                     vacc::showInfoBar();
-                    dbgPrint("[异步] 挂起加载完成: %s %dx%d (loadTexture+upload %.1fms)\n",
+                    LOGI("[异步] 挂起加载完成: %s %dx%d (loadTexture+upload %.1fms)\n",
                              vacc::currentSource().c_str(), tex.w, tex.h,
                              (_tLoadEnd - _tLoadStart) * 1000.0);
                 }
@@ -3844,7 +3844,7 @@ static int mainImpl(int argc, char** argv) {
                 vacc::pendingGif().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
                 if (vacc::pendingGif().path != vacc::currentSource()) {
-                    dbgPrint("[显示图片] GIF 迟到结果丢弃: pending=%s cur=%s\n",
+                    LOGD("[显示图片] GIF 迟到结果丢弃: pending=%s cur=%s\n",
                              vacc::pendingGif().path.c_str(), vacc::currentSource().c_str());
                     vacc::pendingGif().path.clear();
                 } else if (vacc::gifDriver().isLoaded()) {
@@ -3865,11 +3865,11 @@ static int mainImpl(int argc, char** argv) {
                         vacc::setDimsLoaded(true);
                         vacc::setGifFrameDirty(false);
                         vacc::markNeedsUpdate();
-                        dbgPrint("[显示图片] GIF 异步加载完成: %dx%d %s\n", gifW, gifH,
+                        LOGI("[显示图片] GIF 异步加载完成: %dx%d %s\n", gifW, gifH,
                                  vacc::gifDriver().isAnimated() ? "(动画)" : "(静态)");
                     }
                 } else {
-                    dbgPrint("[显示图片] GIF 异步加载失败\n");
+                    LOGW("[显示图片] GIF 异步加载失败\n");
                     vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                 }
             }
@@ -3879,7 +3879,7 @@ static int mainImpl(int argc, char** argv) {
                 vacc::pendingWebp().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
                 if (vacc::pendingWebp().path != vacc::currentSource()) {
-                    dbgPrint("[显示图片] WebP 迟到结果丢弃: pending=%s cur=%s\n",
+                    LOGD("[显示图片] WebP 迟到结果丢弃: pending=%s cur=%s\n",
                              vacc::pendingWebp().path.c_str(), vacc::currentSource().c_str());
                     vacc::pendingWebp().path.clear();
                 } else if (vacc::webpDriver().isLoaded() && vacc::webpDriver().isAnimated()) {
@@ -3901,7 +3901,7 @@ static int mainImpl(int argc, char** argv) {
                         vacc::setDimsLoaded(true);
                         vacc::setWebpFrameDirty(false);
                         vacc::markNeedsUpdate();
-                        dbgPrint("[显示图片] Animated WebP 异步加载完成: %dx%d\n", wpW, wpH);
+                        LOGI("[显示图片] Animated WebP 异步加载完成: %dx%d\n", wpW, wpH);
                     }
                 } else {
                     // 非动画 WebP — 理论上不会走到这里（showImage 已用 isAnimatedFile 预判），
@@ -3913,7 +3913,7 @@ static int mainImpl(int argc, char** argv) {
                     vacc::setPendingImage(savedSrc, vacc::now());
                     // texture_cache.h 已声明; 本图=用户指向目标 → 交互优先解码
                     enqueueQuickDecode(savedSrc, 2048, true);
-                    dbgPrint("[显示图片] WebP 非动画回退: 走静态路径 %s\n", savedSrc.c_str());
+                    LOGD("[显示图片] WebP 非动画回退: 走静态路径 %s\n", savedSrc.c_str());
                 }
             }
 
@@ -3988,7 +3988,7 @@ static int mainImpl(int argc, char** argv) {
                 vacc::pendingCursor().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
                 if (vacc::pendingCursor().path != vacc::currentSource()) {
-                    dbgPrint("[显示图片] Cursor 迟到结果丢弃: pending=%s cur=%s\n",
+                    LOGD("[显示图片] Cursor 迟到结果丢弃: pending=%s cur=%s\n",
                              vacc::pendingCursor().path.c_str(), vacc::currentSource().c_str());
                     vacc::pendingCursor().path.clear();
                 } else if (vacc::cursorDriver().isLoaded()) {
@@ -4009,11 +4009,11 @@ static int mainImpl(int argc, char** argv) {
                         vacc::setDimsLoaded(true);
                         vacc::setCursorFrameDirty(false);
                         vacc::markNeedsUpdate();
-                        dbgPrint("[显示图片] Cursor 异步加载完成: %dx%d %s\n", cW, cH,
+                        LOGI("[显示图片] Cursor 异步加载完成: %dx%d %s\n", cW, cH,
                                  vacc::cursorDriver().isAnimated() ? "(动画)" : "(静态)");
                     }
                 } else {
-                    dbgPrint("[显示图片] Cursor 异步加载失败\n");
+                    LOGW("[显示图片] Cursor 异步加载失败\n");
                     vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                 }
             }
@@ -4050,7 +4050,7 @@ static int mainImpl(int argc, char** argv) {
                 // (含渐进后台线程仍在跑的场景 — isLoaded 会是 false，安全丢弃)
                 if (!vacc::pendingFcp().path.empty() &&
                     vacc::pendingFcp().path != vacc::currentSource()) {
-                    dbgPrint("[显示图片] FCP 迟到结果丢弃: pending=%s cur=%s\n",
+                    LOGD("[显示图片] FCP 迟到结果丢弃: pending=%s cur=%s\n",
                              vacc::pendingFcp().path.c_str(), vacc::currentSource().c_str());
                     vacc::pendingFcp().path.clear();
                 } else if (vacc::fcpDriver().isLoaded() && vacc::fcpDriver().isAnimated()) {
@@ -4076,19 +4076,19 @@ static int mainImpl(int argc, char** argv) {
                         if (s_fcpFirstShowT < 0) {
                             extern double g_fcpAnimOpenT0;
                             if (g_fcpAnimOpenT0 > 0)
-                                dbgPrint("[性能] fcp动画首帧显示: %.0fms (渐进=%s)\n",
+                                LOGI("[性能] fcp动画首帧显示: %.0fms (渐进=%s)\n",
                                          (curTime - g_fcpAnimOpenT0) * 1000.0,
                                          vacc::fcpDriver().isProgressiveLoading() ? "是"
                                                                                    : "否(缓存)");
                             s_fcpFirstShowT = curTime;
                         }
-                        dbgPrint("[显示图片] FCP 动画异步加载完成: %dx%d %d帧\n", fpW, fpH,
+                        LOGI("[显示图片] FCP 动画异步加载完成: %dx%d %d帧\n", fpW, fpH,
                                  vacc::fcpDriver().getFrameCount());
                         // fcp动画有音频元数据 → 自动播放(动画帧就绪后)
                         imageOpsTryAutoPlayFcpAudio(vacc::currentSource());
                     }
                 } else {
-                    dbgPrint("[显示图片] FCP 动画加载失败/非动画, 走静态路径: %s\n",
+                    LOGW("[显示图片] FCP 动画加载失败/非动画, 走静态路径: %s\n",
                              vacc::pendingFcp().path.c_str());
                     std::string savedSrc = vacc::pendingFcp().path;
                     vacc::fcpDriver().unload();
@@ -4139,7 +4139,7 @@ static int mainImpl(int argc, char** argv) {
                 vacc::pendingWebm().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
                 if (vacc::pendingWebm().path != vacc::currentSource()) {
-                    dbgPrint("[显示图片] WebM 迟到结果丢弃: pending=%s cur=%s\n",
+                    LOGD("[显示图片] WebM 迟到结果丢弃: pending=%s cur=%s\n",
                              vacc::pendingWebm().path.c_str(), vacc::currentSource().c_str());
                     vacc::pendingWebm().path.clear();
                 } else if (vacc::webmDriver().isLoaded()) {
@@ -4160,14 +4160,14 @@ static int mainImpl(int argc, char** argv) {
                         vacc::setDimsLoaded(true);
                         vacc::setWebmFrameDirty(false);
                         vacc::markNeedsUpdate();
-                        dbgPrint("[显示图片] WebM(AV1) 异步加载完成: %dx%d %d帧\n", wmW, wmH,
+                        LOGI("[显示图片] WebM(AV1) 异步加载完成: %dx%d %d帧\n", wmW, wmH,
                                  vacc::webmDriver().totalFrames());
                     } else {
-                        dbgPrint("[显示图片] WebM 异步加载失败(无有效帧)\n");
+                        LOGW("[显示图片] WebM 异步加载失败(无有效帧)\n");
                         vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                     }
                 } else {
-                    dbgPrint("[显示图片] WebM 异步加载失败\n");
+                    LOGW("[显示图片] WebM 异步加载失败\n");
                     vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                 }
             }
@@ -4227,7 +4227,7 @@ static int mainImpl(int argc, char** argv) {
                 vacc::pendingFbx().load = false;
                 // 迟到结果防御 — 加载期间已切到别的文件，丢弃
                 if (vacc::pendingFbx().path != vacc::currentSource()) {
-                    dbgPrint("[显示图片] FBX 迟到结果丢弃: pending=%s cur=%s\n",
+                    LOGD("[显示图片] FBX 迟到结果丢弃: pending=%s cur=%s\n",
                              vacc::pendingFbx().path.c_str(), vacc::currentSource().c_str());
                     vacc::pendingFbx().path.clear();
                     // (#2559) unload销毁player黑底纹理, 先摘除悬空挂载引用
@@ -4248,7 +4248,7 @@ static int mainImpl(int argc, char** argv) {
                     vacc::fbxDriver().update(
                         0);  // 场景消费(WARP=起离屏渲染会话, 首帧异步出图)
                     if (vacc::fbxDriver().backgroundTexId()) mountFbxBg();
-                    dbgPrint("[显示图片] FBX 模型加载完成: 网格=%d 骨骼=%d "
+                    LOGI("[显示图片] FBX 模型加载完成: 网格=%d 骨骼=%d "
                              "三角形=%d 动画=%d%s\n",
                              vacc::fbxDriver().meshCount(), vacc::fbxDriver().boneCount(),
                              vacc::fbxDriver().triangleCount(), vacc::fbxDriver().animCount(),
@@ -4261,7 +4261,7 @@ static int mainImpl(int argc, char** argv) {
                     if (!fbxErr.empty())
                         vacc::toast(fbxErr, 5.0, kToastColReloadFail,
                                     "FBX加载失败");
-                    dbgPrint("[显示图片] FBX 加载失败%s%s\n",
+                    LOGW("[显示图片] FBX 加载失败%s%s\n",
                              fbxErr.empty() ? "" : " ", fbxErr.c_str());
                     vacc::images().entry(vacc::images().currentIndex()).loadFailed = true;
                 }
@@ -4533,7 +4533,7 @@ static int mainImpl(int argc, char** argv) {
 #ifdef _WIN32
             // 桌面模式：检测外部壁纸修改 → 自动取消桌面背景并退出
             if (desktopWallpaperConsumeExternalChange()) {
-                dbgPrint("[desktop] external wallpaper change → disable + exit\n");
+                LOGD("[desktop] external wallpaper change → disable + exit\n");
                 desktopWallpaperDisable();
                 vacc::requestExit();
             }
@@ -4587,7 +4587,7 @@ static int mainImpl(int argc, char** argv) {
                     tNav = platformGetTime() - _tNavStart;
                     double _navMs = tNav * 1000.0;
                     if (_navMs > 20.0)
-                        dbgPrint("[DEFER] showImage(%d) took %.0fms (slow!)\n", navigateTarget,
+                        LOGW("[DEFER] showImage(%d) took %.0fms (slow!)\n", navigateTarget,
                                  _navMs);
                 }
             }
@@ -4612,7 +4612,7 @@ static int mainImpl(int argc, char** argv) {
                 renderFrame();
                 s_imguiInputPending = false;    // 事件已被本次NewFrame消费
                 double _rfMs = (platformGetTime() - _tRFS) * 1000.0;
-                if (_rfMs > 30.0) dbgPrint("[ui探针] renderFrame %.1fms\n", _rfMs);
+                if (_rfMs > 30.0) LOGW("[ui探针] renderFrame %.1fms\n", _rfMs);
                 s_imguiEverBuilt = true;
                 // 渲染完成后立即更新窗口命中区域：
                 // 本帧新弹出的ImGui Popup（颜色调色板/下拉菜单等）此时已在g.Windows中，
@@ -4621,7 +4621,7 @@ static int mainImpl(int argc, char** argv) {
                 double _tHRS = platformGetTime();
                 updateWindowHitRegion();
                 double _hrMs = (platformGetTime() - _tHRS) * 1000.0;
-                if (_hrMs > 30.0) dbgPrint("[ui探针] hitRegion %.1fms\n", _hrMs);
+                if (_hrMs > 30.0) LOGW("[ui探针] hitRegion %.1fms\n", _hrMs);
             } else {
                 g_uiStage = "u.frameLogic";
                 updateViewerFrameLogic();
@@ -4823,14 +4823,14 @@ static int mainImpl(int argc, char** argv) {
             if (vacc::isDragging() &&
                 !inputcore::mouseDown(VK_LBUTTON) &&  // (#3049) 统一核心左键电平
                 platformGetTime() - vacc::mouseDownTime() > 0.5) {
-                dbgPrint("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
+                LOGW("[input] 拖动看门狗: 物理左键已松(UP丢失), 复位isDragging\n");
                 vacc::setDragging(false);
             }
             {
                 static int s_gateDiag2 = 0;
                 if (++s_gateDiag2 >= 360) {
                     s_gateDiag2 = 0;
-                    dbgPrint(
+                    LOGD(
                         "[gateDiag2] mNF=%d mReady=%d cloth=%d editor=%d "
                         "content=%d fxDis=%d drag=%d sigStatic=%d scrSt=%d "
                         "fbxLoad=%d fbxPend=%d doR=%d "
@@ -5187,7 +5187,7 @@ static int mainImpl(int argc, char** argv) {
                 static int s_holdGateLog = 0;
                 if (s_holdGateLog < 6) {
                     SoftBodyDebugState sb = getSoftBodyDebugState();
-                    dbgPrint("[display-gate] hold/transparent: mediaReady=%d clothReady=%d "
+                    LOGD("[display-gate] hold/transparent: mediaReady=%d clothReady=%d "
                              "active=%d gpuActive=%d deformCD=%d awaitRb=%d tex=%d\n",
                              (int)mediaReady, (int)isFullClothDisplayReady(), (int)sb.active,
                              (int)sb.gpuActive, sb.deformCountdown, (int)sb.awaitingRebuild,
@@ -6211,7 +6211,7 @@ static int mainImpl(int argc, char** argv) {
                 double tD = platformGetTime();
                 if (logDebugEnabled() && tD - s_oaDiagT2 > 2.0) {
                     s_oaDiagT2 = tD;
-                    dbgPrint("[oaDiag2#15669] split=%d effDis=%d oceanEn=%d "
+                    LOGD("[oaDiag2#15669] split=%d effDis=%d oceanEn=%d "
                              "mode=%d maskAct=%d horizon=%0.3f\n",
                              s_oceanSplit ? 1 : 0,
                              aq::effectsDisabled() ? 1 : 0,
@@ -6246,7 +6246,7 @@ static int mainImpl(int argc, char** argv) {
                         double tD = platformGetTime();
                         if (logDebugEnabled() && tD - s_oaDiagT > 2.0) {
                             s_oaDiagT = tD;
-                            dbgPrint("[oaDiag#15669] split=%d anchorV=%.3f vC=%.3f "
+                            LOGD("[oaDiag#15669] split=%d anchorV=%.3f vC=%.3f "
                                      "fovV=%.3f sinWm=%.4f h=%d\n",
                                      s_oceanSplit ? 1 : 0, anchorV, vC, fovV,
                                      sinWm, g_dx11.height);
@@ -6866,7 +6866,7 @@ static int mainImpl(int argc, char** argv) {
                         addFishAt(7, 24, 4, 0.0f, sh5 * 0.18f, sw5 * 0.16f, sh5 * 0.12f);
                         addFishAt(9, 30, 4, 0.0f, 0.0f, sw5 * 0.30f, sh5 * 0.30f);
                     }
-                    dbgPrint(
+                    LOGD(
                         "[fishscene] mode=%d injected (1=鱼+水 2=仅水 3=仅鱼 4=双群+水 5=mode4透视repro)\n",
                         s_fsMode);
                 }
@@ -6907,7 +6907,7 @@ static int mainImpl(int argc, char** argv) {
                             rad += sqrt(dx * dx + dy * dy);
                         }
                         rad /= nF;
-                        dbgPrint(
+                        LOGD(
                             "[fishdrift] t=%.1fs n=%d centroid=(%.0f,%.0f,%.0f) meanVel=(%.0f,%.0f,%.0f) |meanVel|=%.0f meanR=%.0f\n",
                             platformGetTime() - s_fdT0, nF, cx, cy, cz, mvx, mvy, mvz,
                             sqrt(mvx * mvx + mvy * mvy + mvz * mvz), rad);
@@ -7250,7 +7250,7 @@ static int mainImpl(int argc, char** argv) {
                         static bool s_z6FirstPost = false;
                         if (!s_z6FirstPost) {
                             s_z6FirstPost = true;
-                            dbgPrint("[Z6c t=%6.0fms] 主循环首帧DX直跑 %dx%d\n",
+                            LOGI("[Z6c t=%6.0fms] 主循环首帧DX直跑 %dx%d\n",
                                      (platformGetTime() - g_fccBootT0) * 1000.0, particleW,
                                      particleH);
                         }
@@ -7529,14 +7529,14 @@ static int mainImpl(int argc, char** argv) {
                         warpboot::switchRootAndTeardown((void*)g_dx11.dcompVisual);
                         // (#2557) WARP期直设Rgn未更新s_lastSetRgn缓存, 失效防EqualRgn误跳过
                         invalidateHitRegionCache();
-                        dbgPrint("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
+                        LOGI("[warpboot] switch延后N帧完成, 前台已稳定含图帧\n");
                     } else {
                         // (#2560) UPLW(hwndSwapChain)接管: 与先行图同为
                         // LAYERED像素流呈现, 首个含图帧已物理覆盖先行图 →
                         // 直接拆卸WARP资源(无DComp root切换语义)
                         warpboot::teardown();
                         invalidateHitRegionCache();
-                        dbgPrint("[warpboot] UPLW含图帧已覆盖先行图, WARP资源拆卸\n");
+                        LOGI("[warpboot] UPLW含图帧已覆盖先行图, WARP资源拆卸\n");
                     }
                     // (#2785) WARP期延迟操作(右键菜单/Ctrl+E等键位动作) —
                     // 此刻DX正式图已接管前台, 实际执行。右键菜单经
@@ -7555,12 +7555,12 @@ static int mainImpl(int argc, char** argv) {
                             g_contextMenuY = op.menuY;
                             g_contextMenuAtFixedPos = true;   // 菜单弹在右键点击位置
                             vacc::markNeedsUpdate();
-                            dbgPrint("[warpboot] 延迟右键菜单执行 @(%.0f,%.0f)\n",
+                            LOGD("[warpboot] 延迟右键菜单执行 @(%.0f,%.0f)\n",
                                      op.menuX, op.menuY);
                         } else if (op.kind == warpboot::PendingOp::Action) {
                             queueUIAction(op.action);
                             vacc::markNeedsUpdate();
-                            dbgPrint("[warpboot] 延迟键位动作执行: %s\n",
+                            LOGD("[warpboot] 延迟键位动作执行: %s\n",
                                      op.action.c_str());
                         }
                     }
@@ -7801,7 +7801,7 @@ static int mainImpl(int argc, char** argv) {
             }
         }
         } catch (const std::exception& e) {
-            dbgPrint(
+            LOGW(
                 "[fcc] 主循环异常: %s (阶段=%s 时序 pre=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f imgui=%.1f)\n",
                 e.what(), g_curStageStr.c_str(), tPre * 1000.0, tPlugin * 1000.0, tPhysics * 1000.0,
                 tMesh * 1000.0, tPart * 1000.0, tImGui * 1000.0);
@@ -7813,7 +7813,7 @@ static int mainImpl(int argc, char** argv) {
             }
             vacc::markNeedsUpdate();
         } catch (...) {
-            dbgPrint("[fcc] 主循环未知异常 (阶段=%s)\n", g_curStageStr.c_str());
+            LOGW("[fcc] 主循环未知异常 (阶段=%s)\n", g_curStageStr.c_str());
             {  // stdout 显形
                 static int s_excU = 0;
                 if (s_excU++ < 20)
@@ -7842,11 +7842,11 @@ int main(int argc, char** argv) {
         return mainImpl(argc, argv);
     } catch (const std::exception& e) {
         cliPrint("[fcc] 顶层未捕获异常: %s\n", e.what());
-        dbgPrint("[fcc] 顶层未捕获异常: %s\n", e.what());
+        LOGW("[fcc] 顶层未捕获异常: %s\n", e.what());
         throw;
     } catch (...) {
         cliPrint("[fcc] 顶层未捕获异常(非std::exception)\n");
-        dbgPrint("[fcc] 顶层未捕获异常(非std::exception)\n");
+        LOGW("[fcc] 顶层未捕获异常(非std::exception)\n");
         throw;
     }
 }
@@ -7904,7 +7904,7 @@ static bool capNv12Ensure(int w, int h) {
     bool ok = true;
     for (int i = 0; i < 8 && ok; i++) {
         if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_capNv12.tex[i]))) {
-            dbgPrint("[capture][gpu] NV12纹理创建失败(需VIDEO_SUPPORT设备)\n");
+            LOGW("[capture][gpu] NV12纹理创建失败(需VIDEO_SUPPORT设备)\n");
             ok = false;
             break;
         }
