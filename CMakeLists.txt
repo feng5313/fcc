@@ -1033,6 +1033,7 @@ add_executable(fcc WIN32
     src/photo_editor/editor_crypto.cpp   # (#3038) 图层加密面板动作(refine2 §3项6 crypto子域自editor.cpp拆分)
     src/photo_editor/editor_stratum.cpp   # (#15106/#15112 stratum + #2944 惰性页背景) 派生资源管线(refine2 §3项6 stratum子域自editor.cpp拆分)
     src/photo_editor/editor_text_ui.cpp   # (#2952 R4/#15106) 文本背景同步+烘焙谓词UI子系统(refine2 §3项6 text子域自editor.cpp拆分, 方案b不污染纯库editor_text.cpp)
+    src/photo_editor/editor_svganim.cpp   # (#3042/#3054/#3055/#3063/#3085) SVG SMIL/CSS动画帧物化与轨道合成(refine2 §3项6 svgAnim子域自editor.cpp拆分, 方案b不污染纯库svg_anim.cpp且避让#3158热区)
     src/color_popup.cpp
     # 插件/扩展单独付费(独立于src/pay主体通道; 注册表记录+声明表+付费对话框)
     src/ext_pay.cpp
