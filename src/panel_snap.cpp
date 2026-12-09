@@ -5,6 +5,7 @@
 #include "panel_snap.h"
 #include "viewer.h"
 #include "cache_paths.h" // fccExeDir()
+#include "log.h"         // LOGW(吸附持久化写盘失败诊断)
 #include "photo_editor/editor.h" // (#2957 #15079) 编辑器画布屏幕矩形(旋转/翻转口径)
 
 #include "imgui_internal.h" // GImGui / GetCurrentWindowRead (拖动检测)
@@ -93,7 +94,10 @@ static void savePersistedSnap(const char* name, int sx, int sy) {
     try {
         std::ofstream f = openPersistOfstream(persistPath());
         if (f) f << j.dump(1);
-    } catch (...) { /* 写盘失败: 保留内存缓存, 下次吸附变化再试 */ }
+    } catch (...) {
+        // 写盘失败: 保留内存缓存, 下次吸附变化再试
+        LOGW("[panel_snap] savePersistedSnap 写盘失败(%s, 保留内存缓存)\n", name);
+    }
 }
 
 void imageRect(float& l, float& t, float& r, float& b) {

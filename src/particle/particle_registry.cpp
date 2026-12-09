@@ -303,7 +303,11 @@ int ParticleRegistry::registerType(const std::string& name, int behavior,
         auto& i18n = I18n::instance();
         i18n.setTranslation("zh_CN", name, name);
         i18n.setTranslation("en_US", name, name);
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        LOGW("[粒子] registerType i18n注册异常(%s): %s\n", name.c_str(), e.what());
+    } catch (...) {
+        LOGW("[粒子] registerType i18n注册未知异常(%s)\n", name.c_str());
+    }
     tryApplyPendingMesh(name, type);   // #2572R2 按键取回cache条目
     return type;
 }
@@ -588,7 +592,10 @@ int ParticleRegistry::defineVariant(
         i18n.setTranslation("en_US", cn, list[vIdx].en);
         for (const auto& [lang, name] : translations)
             i18n.setTranslation(lang, cn, name);
+    } catch (const std::exception& e) {
+        LOGW("[粒子] registerVariant i18n注册异常(%s): %s\n", cn.c_str(), e.what());
     } catch (...) {
+        LOGW("[粒子] registerVariant i18n注册未知异常(%s)\n", cn.c_str());
     }
     return slot;
 }
@@ -1434,7 +1441,12 @@ static bool rpcParticle_register_type(const char* op, const json& args, json& ou
                 i18n.setTranslation("zh_CN", name, name);
                 i18n.setTranslation("en_US", name,
                                     nameEn.empty() ? name : nameEn);
-            } catch (...) {}
+            } catch (const std::exception& e) {
+                LOGW("[粒子] rpc registerType i18n注册异常(%s): %s\n",
+                     name.c_str(), e.what());
+            } catch (...) {
+                LOGW("[粒子] rpc registerType i18n注册未知异常(%s)\n", name.c_str());
+            }
         }
         // #2108: 可选 hidden=true — 扩展内部类型不出现在特效编辑面板
         // 类型按钮区(如方块对抗的槽位/特效辅助类型); 类型本身完全功能

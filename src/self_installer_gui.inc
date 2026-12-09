@@ -1736,6 +1736,7 @@ static bool extractFccJsonMerged(const State& s, const Entry& e,
         nlohmann::json parsed = nlohmann::json::parse(raw);
         if (parsed.is_object()) { inc = parsed; incOk = true; }
     } catch (...) {   // 包内损坏 → 原样落盘(与运行期容错读一致)
+        LOGW("[安装] 分享包fcc.json损坏, 原样落盘\n");
     }
     std::error_code ec;
     bool merged = false;
@@ -1746,6 +1747,7 @@ static bool extractFccJsonMerged(const State& s, const Entry& e,
             nlohmann::json parsed = nlohmann::json::parse(in);
             if (parsed.is_object()) { base = parsed; merged = true; }
         } catch (...) {   // 既有配置损坏 → 覆盖重建
+            LOGW("[安装] 既有fcc.json损坏, 覆盖重建\n");
         }
     }
     if (merged) {
@@ -1789,6 +1791,7 @@ static bool extractFccJsonMerged(const State& s, const Entry& e,
                     base["particle"][field] = baseArr.dump();
                 }
             } catch (...) {
+                LOGW("[安装] fcc.json字段合并异常(%s, 磁盘版保留)\n", field);
             }
         };
         // 导入记录按 ident; 导入预设按钮按 selectedTypeName(仅导入预设,
@@ -1985,6 +1988,7 @@ static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
                     if (parsed.is_object()) j = parsed;
                 } catch (...) {
                     // 损坏配置: 保留最小对象重建(与运行期容错读一致)
+                    LOGW("[安装] fcc.json损坏, 最小对象重建\n");
                 }
             }
         }
@@ -2766,6 +2770,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
                 if (!sharerTok.empty())
                     pay::site::shareReportAsync(sharerTok.c_str());
             } catch (...) {
+                LOGW("[安装] share/manifest.json损坏, 跳过分享上报\n");
             }
         }
     }

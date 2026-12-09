@@ -13622,7 +13622,16 @@ static json loadImageAdjustJson(const std::string& imagePath) {
                 json j = json::parse(meta);
                 if (j.is_object() && j.contains("adjust"))
                     return j["adjust"];
-            } catch (...) {}
+            } catch (const json::exception& e) {
+                LOGW("[editor] loadImageAdjustJson 容器元数据JSON损坏(%s): %s\n",
+                     imagePath.c_str(), e.what());
+            } catch (const std::exception& e) {
+                LOGW("[editor] loadImageAdjustJson 异常(%s): %s\n",
+                     imagePath.c_str(), e.what());
+            } catch (...) {
+                LOGW("[editor] loadImageAdjustJson 未知异常(%s, adjust取默认)\n",
+                     imagePath.c_str());
+            }
         }
         return json::object();
     }
@@ -13635,7 +13644,16 @@ static json loadImageAdjustJson(const std::string& imagePath) {
         jf >> j;
         if (j.is_object() && j.contains("adjust"))
             return j["adjust"];
-    } catch (...) {}
+    } catch (const json::exception& e) {
+        LOGW("[editor] loadImageAdjustJson sidecarJSON损坏(%s): %s\n",
+             imagePath.c_str(), e.what());
+    } catch (const std::exception& e) {
+        LOGW("[editor] loadImageAdjustJson sidecar异常(%s): %s\n",
+             imagePath.c_str(), e.what());
+    } catch (...) {
+        LOGW("[editor] loadImageAdjustJson sidecar未知异常(%s, adjust取默认)\n",
+             imagePath.c_str());
+    }
     return json::object();
 }
 

@@ -238,8 +238,10 @@ Env::JsonRef Env::dumpJson(const std::string& prefix) const {
         JsonRef v;
         try {
             if (f.get(v)) obj[name] = std::move(v);
+        } catch (const std::exception& e) {
+            LOGW("[env] 字段 %s get 异常(单字段跳过): %s\n", name.c_str(), e.what());
         } catch (...) {
-            // 单字段失败不拖垮整份快照
+            LOGW("[env] 字段 %s get 未知异常(单字段跳过)\n", name.c_str());
         }
     }
     return obj;

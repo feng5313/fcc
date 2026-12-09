@@ -218,6 +218,9 @@ inline bool sealDigest(const uint8_t* buf,
                 th.emplace_back([&runChunk, i] { runChunk(i); });
             } catch (...) {
                 // 线程创建失败(资源受限): 该块由主线程下方补跑, 结果不变
+                // (installer_stub/fcc_cli 零依赖链接, 不经 log.h — 仅诊断通道)
+                OutputDebugStringA("[selfseal] chunk thread create failed"
+                                   " (main-thread fallback)\n");
             }
         }
         runChunk(0);

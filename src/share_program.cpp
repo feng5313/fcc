@@ -290,7 +290,12 @@ static std::string extractShareData(const json& man, const std::string& manRaw,
         try {
             meta = json::parse(metaRaw);
             parsed = meta.is_object();
+        } catch (const json::exception& e) {
+            LOGW("[分享] 元信息JSON损坏(sidecar不重写): %s\n", e.what());
+        } catch (const std::exception& e) {
+            LOGW("[分享] 元信息处理异常: %s\n", e.what());
         } catch (...) {
+            LOGW("[分享] 元信息未知异常(sidecar不重写)\n");
         }
         if (parsed) {
             // 图片模式 bgm: 原机绝对路径已失效 → 重写为提取目录本地路径
@@ -377,7 +382,12 @@ static void stripBgmFromMeta(std::string& metaJson) {
             meta["settings"]["bgmPath"] = "";
             metaJson = meta.dump();
         }
+    } catch (const json::exception& e) {
+        LOGW("[分享] stripBgmFromMeta 元信息JSON损坏(原样保留): %s\n", e.what());
+    } catch (const std::exception& e) {
+        LOGW("[分享] stripBgmFromMeta 异常: %s\n", e.what());
     } catch (...) {
+        LOGW("[分享] stripBgmFromMeta 未知异常(原样保留)\n");
     }
 }
 
@@ -606,7 +616,12 @@ void makeAsync() {
                     meta["settings"].is_object())
                     in.bgmPath =
                         meta["settings"].value("bgmPath", std::string());
+            } catch (const json::exception& e) {
+                LOGW("[分享] 元信息JSON损坏(bgm路径留空): %s\n", e.what());
+            } catch (const std::exception& e) {
+                LOGW("[分享] 元信息处理异常: %s\n", e.what());
             } catch (...) {
+                LOGW("[分享] 元信息未知异常(bgm路径留空)\n");
             }
         }
     } else {

@@ -450,7 +450,12 @@ static void impGltfDepends(const std::string &gltfPath,
                 rels.insert(u);
             }
         }
-    } catch (...) {   // 非 .gltf 文本/损坏 json: 无外部依赖可收集
+    } catch (const nlohmann::json::exception& e) {
+        LOGW("[导入] gltf依赖收集JSON损坏(无外部依赖可收集): %s\n", e.what());
+    } catch (const std::exception& e) {
+        LOGW("[导入] gltf依赖收集异常: %s\n", e.what());
+    } catch (...) {
+        LOGW("[导入] gltf依赖收集未知异常\n");
     }
 }
 
@@ -581,7 +586,13 @@ static bool loadImportsJson() {
                 if (!r.ident.empty() && !r.path.empty() && !r.items.empty())
                     s_imports.push_back(std::move(r));
             }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception& e) {
+            LOGW("[导入] fcc.json导入记录JSON损坏(空导入列表): %s\n", e.what());
+        } catch (const std::exception& e) {
+            LOGW("[导入] 导入记录加载异常: %s\n", e.what());
+        } catch (...) {
+            LOGW("[导入] 导入记录加载未知异常(空导入列表)\n");
+        }
     }
     // (#2480) 分享程序运行态: 尾部内嵌 fcc.json(分发者闭包)的导入记录
     // 并入(ident 去重, 本地优先) — 分享特效的类型注册数据源; 模型副本由
@@ -626,7 +637,12 @@ static bool loadImportsJson() {
                         }
                     }
                 }
-            } catch (...) {   // 尾部 fcc.json 损坏: 忽略(本地记录不受影响)
+            } catch (const nlohmann::json::exception& e) {
+                LOGW("[导入] 尾部fcc.json损坏(本地记录不受影响): %s\n", e.what());
+            } catch (const std::exception& e) {
+                LOGW("[导入] 尾部fcc.json处理异常: %s\n", e.what());
+            } catch (...) {
+                LOGW("[导入] 尾部fcc.json未知异常(本地记录不受影响)\n");
             }
         }
     }

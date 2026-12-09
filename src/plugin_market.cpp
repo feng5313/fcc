@@ -12,6 +12,7 @@
 
 #include "plugin_market.h"
 #include "worker_pool.h"   // #3115 命名线程生命周期（市场 worker 入注册表，退出屏障有界回收）
+#include "log.h"           // LOGW(更新检查兜底诊断)
 
 #include <algorithm>
 #include <atomic>
@@ -676,7 +677,10 @@ void updateWorker() {
                 g_updPkgs[dll] = {dll, m.repo, m.branch};
             }
         }
+    } catch (const std::exception& e) {
+        LOGW("[市场] 更新检查异常: %s\n", e.what());
     } catch (...) {
+        LOGW("[市场] 更新检查未知异常\n");
     }
     g_updRunning.store(false, std::memory_order_release);
 }

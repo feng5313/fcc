@@ -843,7 +843,11 @@ std::string makeInstaller(const std::string& targetPath,
                                                            dstDir + "/" + u);
                                                 }
                                             }
+                                        } catch (const std::exception& e) {
+                                            LOGW("[安装] gltf依赖收集异常(跳过随行文件): %s\n",
+                                                 e.what());
                                         } catch (...) {
+                                            LOGW("[安装] gltf依赖收集未知异常(跳过随行文件)\n");
                                         }
                                     } else if (extl == ".fbx") {
                                         // 运行期 tex_dirs=副本目录: 同级文件平铺

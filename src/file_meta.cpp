@@ -1156,7 +1156,13 @@ static void parseFccItems(const std::string& jsonStr,
             if(isFileMetaItem(it.name)) continue;   // 防前缀条目混入
             items.push_back(std::move(it));
         }
-    }catch(...){}
+    }catch(const nlohmann::json::exception& e){
+        LOGW("[file_meta] parseFccItems JSON损坏(条目跳过): %s\n", e.what());
+    }catch(const std::exception& e){
+        LOGW("[file_meta] parseFccItems 异常: %s\n", e.what());
+    }catch(...){
+        LOGW("[file_meta] parseFccItems 未知异常(条目跳过)\n");
+    }
 }
 
 } // namespace file_meta

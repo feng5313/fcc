@@ -744,7 +744,10 @@ void KeyBindSystem::loadFromJson(const std::string &jsonPath) {
 
       m_bindings = merged;
     }
+  } catch (const std::exception &e) {
+    LOGW("[键鼠] loadFromJson 键位配置加载失败(用默认键位): %s\n", e.what());
   } catch (...) {
+    LOGW("[键鼠] loadFromJson 键位配置未知异常(用默认键位)\n");
   }
 }
 
@@ -775,7 +778,10 @@ void KeyBindSystem::saveToJson(const std::string &jsonPath) {
   try {
     std::ofstream ofs(jsonPath);
     ofs << j.dump(2);
+  } catch (const std::exception &e) {
+    LOGW("[键鼠] saveToJson 写盘异常 %s: %s\n", jsonPath.c_str(), e.what());
   } catch (...) {
+    LOGW("[键鼠] saveToJson 写盘未知异常 %s\n", jsonPath.c_str());
   }
 }
 

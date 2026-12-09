@@ -2688,6 +2688,7 @@ void VideoPlayer::recoverFromGpuWedge() {
         } catch (const std::exception& e) {
             what = e.what();
         } catch (...) {
+            what = "未知类型";   // 非std异常(Intel驱动实测): 保持占位, 详情见上方日志
         }
         videoGpuLog("[视频] recoverFromGpuWedge 异常: %s — 进入安全模式恢复(逐步防护)\n",
                     what);

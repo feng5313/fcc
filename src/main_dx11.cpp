@@ -2419,7 +2419,10 @@ static int mainImpl(int argc, char** argv) {
                     hasFx = buf.find("particles") != std::string::npos ||
                             buf.find("curves") != std::string::npos;
                 }
+            } catch (const std::exception& e) {
+                LOGW("[Z6c] sidecar快探测异常(按无特效处理): %s\n", e.what());
             } catch (...) {
+                LOGW("[Z6c] sidecar快探测未知异常(按无特效处理)\n");
             }
             if (hasFx) {
                 double zk0 = platformGetTime();

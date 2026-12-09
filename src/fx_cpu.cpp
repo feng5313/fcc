@@ -12,6 +12,7 @@
 
 #include "compat.h"          // P7: migrateImageMeta(sidecar读收口)
 #include "str_convert.h"      // fcc::utf8ToPath(Unicode 安全路径)
+#include "log.h"              // LOGW(sidecar解析失败诊断)
 #include "curve.h"  // sampleClosedCurve (CR采样/isRect直角化, 与编辑/看图同口径)
 
 namespace fxcpu {
@@ -673,7 +674,16 @@ static nlohmann::json loadSidecarRoot(const std::string& imagePath) {
                 compat::migrateImageMeta(j);
                 return j;
             }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception& e) {
+            LOGW("[fx_cpu] loadSidecarRoot JSON损坏(%s): %s\n",
+                 imagePath.c_str(), e.what());
+        } catch (const std::exception& e) {
+            LOGW("[fx_cpu] loadSidecarRoot 异常(%s): %s\n",
+                 imagePath.c_str(), e.what());
+        } catch (...) {
+            LOGW("[fx_cpu] loadSidecarRoot 未知异常(%s, sidecar跳过)\n",
+                 imagePath.c_str());
+        }
     }
     return nlohmann::json();
 }

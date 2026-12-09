@@ -5530,7 +5530,12 @@ bool initParticleUI(int screenW, int screenH) {
         presets.swap(uniq);
         g_particleUI->setCustomPresets(presets);
       }
+    } catch (const nlohmann::json::exception& e) {
+      LOGW("[粒子UI] 自定义预设JSON损坏(无自定义预设): %s\n", e.what());
+    } catch (const std::exception& e) {
+      LOGW("[粒子UI] 自定义预设加载异常: %s\n", e.what());
     } catch (...) {
+      LOGW("[粒子UI] 自定义预设加载未知异常\n");
     }
   }
   return true;

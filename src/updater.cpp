@@ -661,7 +661,10 @@ void writeStageState(const std::wstring& path, const StageState& s) {
         std::ofstream f(path, std::ios::binary | std::ios::trunc);
         if (!f) return;
         f << j.dump();
+    } catch (const std::exception& e) {
+        LOGW("[updater] writeStageState 写盘异常: %s\n", e.what());
     } catch (...) {
+        LOGW("[updater] writeStageState 写盘未知异常\n");
     }
 }
 

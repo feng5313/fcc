@@ -1013,7 +1013,10 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
                     if (j.contains("language") && j["language"].is_string())
                         I18n::instance().setLanguage(j["language"].get<std::string>());
                 }
+            } catch (const std::exception& e) {
+                LOGW("[cli] 预读fcc.json语言设置失败(默认语言): %s\n", e.what());
             } catch (...) {
+                LOGW("[cli] 预读fcc.json语言设置未知异常(默认语言)\n");
             }
         }
         g_config.debug = cliLog;

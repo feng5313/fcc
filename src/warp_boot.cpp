@@ -59,7 +59,12 @@ std::string warpPathKey(const std::string& path) {
         std::filesystem::path canon =
             std::filesystem::weakly_canonical(fcc::utf8ToPath(path), ec);
         if (!ec && !canon.empty()) return fcc::pathToUtf8(canon);
+    } catch (const std::exception& e) {
+        LOGW("[warpboot] warpPathKey 路径归一失败(%s), 回退原路径: %s\n",
+             path.c_str(), e.what());
     } catch (...) {
+        LOGW("[warpboot] warpPathKey 路径归一未知异常(%s), 回退原路径\n",
+             path.c_str());
     }
     return path;
 }

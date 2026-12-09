@@ -80,7 +80,13 @@ void ImageList::saveDirSortSpec() const {
         try {
             json old = json::parse(ifs);
             if (old.is_object()) j = old;
-        } catch (...) {}
+        } catch (const json::exception& e) {
+            LOGW("[ImageList] saveDirSortSpec 旧排序spec损坏(覆盖重建): %s\n", e.what());
+        } catch (const std::exception& e) {
+            LOGW("[ImageList] saveDirSortSpec 读旧spec异常: %s\n", e.what());
+        } catch (...) {
+            LOGW("[ImageList] saveDirSortSpec 读旧spec未知异常(覆盖重建)\n");
+        }
     }
     j["sortMode"] = m_sortMode;
     j["sortAscending"] = m_sortAscending;
