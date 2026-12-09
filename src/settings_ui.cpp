@@ -108,6 +108,10 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 
 using json = nlohmann::json;
 
+// (#3187 refine2 集成收敛) 全局 ViewerState 文件级单一别名 — 本文件
+// ViewerState 读写统一经此引用 v; 引用同一全局对象, 与旧函数内局部别名等价。
+static auto& v = g_viewer;
+
 // Globals
 bool g_contextMenuTriggered = false;
 float g_contextMenuX = 0, g_contextMenuY = 0;
@@ -176,7 +180,6 @@ static ContourFitParams s_afAsyncParams;           // 发起请求时的参数�
 
 // 打开会话: 快照曲线+像素; withWindow=false → 静默会话(不弹面板, 拟合完成即收尾)
 static int s_ac_openAutoFitWindow(int curveIdx, bool withWindow = true) {
-    auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
     if (curveIdx < 0 || curveIdx >= (int)curves.size()) return 0;
 
@@ -256,7 +259,7 @@ int autoFitContourDirect(int curveIdx) {
         return 2; // 已有会话在途(面板开着/上次拟合未完) → 忽略重复触发
     if (s_ac_openAutoFitWindow(curveIdx, false) != 1)
         return 0;
-    g_viewer.showToast(_("匹配中..."));
+    v.showToast(_("匹配中..."));
     return 1;
 }
 
@@ -294,7 +297,6 @@ static void s_ac_endSession() {
 //   - 无结果(失败状态) → 恢复匹配前线框(必要时弹回本窗口undo+落盘覆盖中间态)
 static void s_ac_confirmAutoFitWindow() {
     if (!s_afWinOpen && !s_afSilent) return;
-    auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
     bool idxValid = s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size();
     if (s_afLastFitOk && idxValid) {
@@ -325,7 +327,6 @@ static void s_ac_confirmAutoFitWindow() {
 // 取消关闭: 恢复匹配前线框并关闭 (取消按钮/静默会话失败收尾共用)
 static void s_ac_cancelAutoFitWindow() {
     if (!s_afWinOpen && !s_afSilent) return;
-    auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
     if (s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size()) {
         curves[s_afCurveIdx] = s_afOrigCurve;
@@ -402,7 +403,6 @@ static void s_af_requestRefit(bool userTouch) {
 // 首帧哨兵拟合; 参数变化防抖重拟合; 失败自动补跑; 静默会话(热键直接匹配)
 // 完成即落盘/回滚并结束
 static void s_af_tickSession() {
-    auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
     // 曲线索引失效(外部删除/切图) → 面板按确认语义收尾, 静默会话直接结束(不改曲线)
     if (s_afCurveIdx < 0 || s_afCurveIdx >= (int)curves.size()) {
@@ -501,7 +501,6 @@ void renderAutoFitContourWindow() {
         psnap::close(s_snapCtx);
         return;
     }
-    auto& v = g_viewer;
 
     // 参数变化→后台重拟合调度 + 后台结果收取(会话失效时内部已收尾)
     s_af_tickSession();
@@ -1143,7 +1142,7 @@ static std::string decryptLlmApiKey(const std::string &s) { return s; }
 // Serialize g_config into JSON
 static json configToJson() {
   // Sync runtime volume into config before serializing
-  g_config.mediaVolume = g_viewer.videoVolume;
+  g_config.mediaVolume = v.videoVolume;
 
   // 持久化fcc.json时，物理参数必须使用全局默认值(s_physicsDefaults)，
   // 而非g_config的当前值(可能被per-image物理参数通过applyToConfig污染)。
@@ -1719,7 +1718,7 @@ static void jsonToConfig(const json &j) {
      }
    }
    // Sync persisted volume to runtime
-   g_viewer.videoVolume = g_config.mediaVolume;
+    v.videoVolume = g_config.mediaVolume;
 }
 
 // ============================================================================
@@ -2035,10 +2034,10 @@ static void repackDrainToast() {
     }
     if (phase == 3)
         // (#2893) target动态 → 稳定身份键
-        g_viewer.showToast(std::string(_("打包完成")) + ": " + target,
+        v.showToast(std::string(_("打包完成")) + ": " + target,
                            3.0, kToastColDefault, "打包完成");
     else if (phase == 4)
-        g_viewer.showToast(std::string(_("打包失败")) + ": " + error,
+        v.showToast(std::string(_("打包失败")) + ": " + error,
                            3.0, kToastColDefault, "打包失败");
 }
 
@@ -2435,10 +2434,10 @@ bool tryShowHintToast(const std::string &hintKey, const std::string &text,
 
   if (durationSec > 0.0)
     // (#2893) text为静态源串(hintKey语义) → 身份键=源串(跨语言稳定)
-    g_viewer.showToast(_(text.c_str()), durationSec, kToastColDefault,
+    v.showToast(_(text.c_str()), durationSec, kToastColDefault,
                        text.c_str());
   else
-    g_viewer.showToast(_(text.c_str()), g_config.toastDuration,
+    v.showToast(_(text.c_str()), g_config.toastDuration,
                        kToastColDefault, text.c_str());
   return true;
 }
@@ -2460,7 +2459,7 @@ void onboardMenuHintTick() {
   if (s_settingsReadOnly) return;
   // 启动风暴期不弹: 0.8s 前首图/UI字体尚未就绪(豆腐字), WARP 先行图期
   // DX 帧不在前台(renderer 已按 interactionActive 门卫)。
-  if (g_viewer.currentTime < 0.8 || !ImGui::GetFont()) return;
+  if (v.currentTime < 0.8 || !ImGui::GetFont()) return;
   s_fired = true;
   const double dur = std::max(3.0, (double)g_config.toastDuration);
 #ifdef _WIN32
@@ -2468,11 +2467,11 @@ void onboardMenuHintTick() {
     const bool shown = tryShowHintToast("menu_hint_installer", kMenuHintText,
                                         1 << 30, 0.0, dur);
     if (shown) {
-      g_viewer.toastX = g_viewer.screenW * 0.5f;   // 覆盖默认弹出位(鼠标旁)
-      g_viewer.toastY = (std::max)(60.0f, g_viewer.screenH * 0.16f);
+      v.toastX = v.screenW * 0.5f;   // 覆盖默认弹出位(鼠标旁)
+      v.toastY = (std::max)(60.0f, v.screenH * 0.16f);
     }
     dbgPrint("[onboard] 右键菜单引导 mode=installer shown=%d pos=(%.0f,%.0f)\n",
-             (int)shown, g_viewer.toastX, g_viewer.toastY);
+             (int)shown, v.toastX, v.toastY);
     return;
   }
 #endif
@@ -2564,7 +2563,7 @@ bool requestAppExitConfirm() {
   market::DlSnap ds = market::dlSnap();
   if (ds.st != market::DlSt::Working) return true;
   s_exitConfirmShown = true;
-  g_viewer.needsUpdate = true;   // 唤醒空闲帧泵绘制弹窗
+  v.needsUpdate = true;   // 唤醒空闲帧泵绘制弹窗
   return false;
 }
 
@@ -2574,7 +2573,7 @@ void drawExitConfirmPopup() {
   // 任务已结束(完成/取消/失败) → 前提消失, 撤窗不退出(用户如需可再退出)
   if (ds.st != market::DlSt::Working) {
     s_exitConfirmShown = false;
-    g_viewer.needsUpdate = true;
+    v.needsUpdate = true;
     return;
   }
   // 居中小窗(仅两按钮可收场; 无标题栏关闭钮=无第三条路)
@@ -2606,7 +2605,7 @@ void drawExitConfirmPopup() {
       // 取消+Installing 阶段半装产物清理(逐文件检查, 毫秒级; Downloading
       // 无落盘即时返回; 停滞连接最迟接收超时窗口, 超时放弃等待)
       market::cancelDownloadAndWait(1500);
-      g_viewer.shouldExit = true;   // 正常退出链(主循环→配置落盘→退出)
+      v.shouldExit = true;   // 正常退出链(主循环→配置落盘→退出)
     }
   }
   ImGui::End();
@@ -2627,7 +2626,6 @@ void settingsTryOpenContextMenu() {
     s_menuOnCtrlPt = g_contextMenuOnCtrlPt;
     // 用触发时的屏幕坐标计算归一化坐标（粘贴位置基准）
     {
-      auto &v = g_viewer;
       float dispW = v.baseW * v.scale;
       float dispH = v.baseH * v.scale;
       float cx = v.screenW * 0.5f + v.offsetX;
@@ -2662,7 +2660,6 @@ static bool s_contextMenuOpen = false;
 bool isContextMenuOpen() { return s_contextMenuOpen; }
 
 bool saveCurrentToFileMetadata() {
-  auto &v = g_viewer;
   std::string imgPath = g_overlay.currentImage.empty()
                             ? v.images.source(v.images.currentIndex())
                             : g_overlay.currentImage;
@@ -2713,14 +2710,14 @@ void openFileDialogPicker() {
       PROCESS_INFORMATION pi = {};
       std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
       // CREATE_BREAKAWAY_FROM_JOB — 从 fcc_cli.exe 代理启动的本实例
-      // 位于 KILL_ON_JOB_CLOSE 的 Job 内; 旧实例即将退出(g_viewer.shouldExit),
+      // 位于 KILL_ON_JOB_CLOSE 的 Job 内; 旧实例即将退出(v.shouldExit),
       // 新实例必须脱离 Job 才不会被代理的 Job 连坐杀死。本实例不经 fcc_cli
       // 启动(如双击)时不在任何 Job 中, 此标志无效果(MSDN: no effect)。
       if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
                          CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        g_viewer.shouldExit = true;
+        v.shouldExit = true;
       }
     }
     CoUninitialize();
@@ -2739,7 +2736,7 @@ static void newBlankImagePicker() {
   auto r = editor::editorSaveDialog("image", fileDialogInitialDir(), outPath,
                                     filterIndex, ".fcc");
   if (r == editor::SaveDialogResult::UnsupportedExt) {
-    g_viewer.showToast(std::string(_("不支持的扩展名: ")) + outPath);
+    v.showToast(std::string(_("不支持的扩展名: ")) + outPath);
     return;
   }
   if (r != editor::SaveDialogResult::Ok) return;
@@ -2747,7 +2744,7 @@ static void newBlankImagePicker() {
   HANDLE h = CreateFileW(fcc::utf8ToWide(outPath).c_str(), GENERIC_WRITE, 0,
                          nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) {
-    g_viewer.showToast(std::string(_("保存失败")) + ": " + outPath);
+    v.showToast(std::string(_("保存失败")) + ": " + outPath);
     return;
   }
   CloseHandle(h);
@@ -2803,7 +2800,6 @@ static std::string s_renameOldName; // 原完整文件名(展示用)
 static std::string s_renameOldPath; // 原路径(排队给 processPendingRename)
 
 void requestRenameCurrentFile() {
-  auto &v = g_viewer;
   if (editor::isEditorActive()) return;  // 编辑器内改名源文件易与保存冲突
   if (v.images.empty()) return;
   std::string path = v.images.source(v.images.currentIndex());
@@ -2877,8 +2873,8 @@ void renderRenameDialog() {  if (!s_renameOpen) return;
     if (ImGui::Button(_("确定"), ImVec2(bw, 0)) || confirmed ||
         (enterPressed && okEnabled)) {
       // 排队给主循环帧头 processPendingRename(避开渲染回调里撞 mpv)
-      g_viewer.pendingRenamePath = s_renameOldPath;
-      g_viewer.pendingRenameStem = s_renameBuf;
+      v.pendingRenamePath = s_renameOldPath;
+      v.pendingRenameStem = s_renameBuf;
       s_renameOpen = false;
       ImGui::CloseCurrentPopup();
     }
@@ -2942,7 +2938,6 @@ static void renderCtxPluginMenu();
 static void renderCtxSettingsExitMenu();
 
 void renderContextMenu() {
-  auto &v = g_viewer;
   bool isVid = v.isVideo || v.isAnimatedGif;
   // 3D模型查看模式(fbx_player)不支持特效 — 特效菜单项与视频模式同款隐藏
   bool isFbx = v.fbxPlayer.isLoaded() || v.pendingFbxLoad;
@@ -3001,7 +2996,6 @@ void renderContextMenu() {
 // EndPopup/PopStyleVar/return 搬入外壳壳内(执行顺序不变); 收尾段自原函数尾
 // 前移至此。区块内 v/isVid/isFbx/menuLocked 局部变量→子函数内重算。
 static void renderCtxEditorMenu() {
-  auto &v = g_viewer;
     // ========================================================================
     // 编辑器模式: 显示编辑器专属右键菜单
     // ========================================================================
@@ -3307,7 +3301,6 @@ static void renderCtxEditorMenu() {
   }
 
 static void renderCtxCtrlPtMenu() {
-  auto &v = g_viewer;
       bool onCurve = (s_menuCurveIdx >= 0 &&
                       s_menuCurveIdx < (int)g_overlay.currentCurves().size());
       // 内部剪贴板 或 系统剪贴板线框格式(跨fcc进程复制)
@@ -3560,7 +3553,6 @@ static void renderCtxCtrlPtMenu() {
   }
 
 static void renderCtxOpenNavMenu() {
-  auto &v = g_viewer;
   const bool menuLocked = selfinst::g_installerMode;
   const bool isVid = v.isVideo || v.isAnimatedGif;
   const bool isFbx = v.fbxPlayer.isLoaded() || v.pendingFbxLoad;
@@ -3569,7 +3561,7 @@ static void renderCtxOpenNavMenu() {
     ctxOpenFileMenuItem();
     // (#3044) "新建..."仅无参数启动(内嵌出厂图)时显示, 位于"打开..."下方:
     // 系统保存对话框指定路径→创建0字节图片文件(默认.fcc)→进编辑模式白画布
-    if (g_viewer.embeddedDisplay) {
+    if (v.embeddedDisplay) {
       if (ImGui::MenuItem(_("新建..."), nullptr, false, !menuLocked)) {
         newBlankImagePicker();
         ImGui::CloseCurrentPopup();
@@ -3590,8 +3582,8 @@ static void renderCtxOpenNavMenu() {
         }
       }
     }
-    if ((!isVid || menuWebmEditable) && !isFbx && !g_viewer.isMusic && v.dimsLoaded &&
-        !g_viewer.embeddedDisplay) {
+    if ((!isVid || menuWebmEditable) && !isFbx && !v.isMusic && v.dimsLoaded &&
+        !v.embeddedDisplay) {
       if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
         extern bool g_pendingEnterEditor;
         extern std::string g_pendingEditorPath;
@@ -3606,7 +3598,7 @@ static void renderCtxOpenNavMenu() {
     // ---- 导航 ----
     {
       // 音乐模式下显示封面切换快捷键，普通模式显示图片切换快捷键
-      if (g_viewer.isMusic) {
+      if (v.isMusic) {
         std::string sc = keybinds().shortcutForAction("music_next_cover");
         if (sc.empty()) sc = "Ctrl+Shift+→";
         if (ImGui::MenuItem(_("下一张"), sc.c_str(), false, !menuLocked)) {
@@ -3624,7 +3616,7 @@ static void renderCtxOpenNavMenu() {
       }
     }
     {
-      if (g_viewer.isMusic) {
+      if (v.isMusic) {
         std::string sc = keybinds().shortcutForAction("music_prev_cover");
         if (sc.empty()) sc = "Ctrl+Shift+←";
         if (ImGui::MenuItem(_("上一张"), sc.c_str(), false, !menuLocked)) {
@@ -3644,7 +3636,6 @@ static void renderCtxOpenNavMenu() {
   }
 
 static void renderCtxImageDisplayMenu() {
-  auto &v = g_viewer;
     ImGui::Separator();
     // ---- 图片显示（子菜单; 含旋转缩放与显示开关） ----
     if (ImGui::BeginMenu(_("图片显示"))) {
@@ -3750,7 +3741,6 @@ static void renderCtxImageDisplayMenu() {
   }
 
 static void renderCtxVideoControlMenu() {
-  auto &v = g_viewer;
   const bool isVid = v.isVideo || v.isAnimatedGif;
     // ---- 视频控制（仅视频时显示） ----
     if (isVid && media::available()) {
@@ -3772,11 +3762,11 @@ static void renderCtxVideoControlMenu() {
             {_("加速"), "video_speed_up", "Shift+↑", false, true,
              [] { double sp = media::speed() + 0.1; media::setSpeed(sp);
                   char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-                  g_viewer.showToast(m); }},
+                  v.showToast(m); }},
             {_("减速"), "video_speed_dn", "Shift+↓", false, true,
              [] { double sp = media::speed() - 0.1; media::setSpeed(sp);
                   char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-                  g_viewer.showToast(m); }},
+                  v.showToast(m); }},
         });
         ImGui::Separator();
         // (#2665风主令) 硬件直通 — 开=mpv在插件vid窗内GPU直呈(硬解d3d11va零拷贝,
@@ -3795,7 +3785,6 @@ static void renderCtxVideoControlMenu() {
   }
 
 static void renderCtxVrMenu() {
-  auto &v = g_viewer;
   const bool isVid = v.isVideo || v.isAnimatedGif;
     // ---- VR（仅视频且识别为VR分屏时显示） ----
     // VR分屏视频 → 单眼正常2D画面（正规VR播放方式: mpv vf 立体分离 + 渲染端
@@ -3904,7 +3893,6 @@ static void renderCtxVrMenu() {
   }
 
 static void renderCtxPhysicsMenu() {
-  auto &v = g_viewer;
   const bool menuLocked = selfinst::g_installerMode;
   const bool isVid = v.isVideo || v.isAnimatedGif;
   const bool isFbx = v.fbxPlayer.isLoaded() || v.pendingFbxLoad;
@@ -3970,15 +3958,14 @@ static void renderCtxPhysicsMenu() {
          [] { if (particles::g_particleUI) {
                 particles::g_particleUI->toggleUI();
               } else {
-                g_viewer.requestParticleInit = true;
-                g_viewer.requestParticlePanel = true;
+                v.requestParticleInit = true;
+                v.requestParticlePanel = true;
               } }},
     });
     } // end if (!isVid && !isFbx)
   }
 
 static void renderCtxUndoSaveMetaMenu() {
-  auto &v = g_viewer;
     // ---- 编辑模式：撤销/重做 (线框编辑 或 粒子面板开启; 混合历史) ----
     // 曲线/控制点6个操作(复制/剪切/粘贴/删除曲线、删除/添加控制点)
     // 仅在右键控制点时的精简菜单中提供; 非控制点右键此处不显示
@@ -3992,12 +3979,12 @@ static void renderCtxUndoSaveMetaMenu() {
       renderCtxMenuItems({
           {_("撤销"), "undo", "Ctrl+Z", false, true,
            [] { if (g_overlay.undo()) {
-                  g_viewer.showToast(_("撤销"));
-                  g_viewer.needsUpdate = true; } }},
+                  v.showToast(_("撤销"));
+                  v.needsUpdate = true; } }},
           {_("重做"), "redo", "Ctrl+Y", false, true,
            [] { if (g_overlay.redo()) {
-                  g_viewer.showToast(_("重做"));
-                  g_viewer.needsUpdate = true; } }},
+                  v.showToast(_("重做"));
+                  v.needsUpdate = true; } }},
       });
     }
 
@@ -4019,9 +4006,9 @@ static void renderCtxUndoSaveMetaMenu() {
       renderCtxMenuItems({
           {_("保存到文件元数据"), "save_to_metadata", "Ctrl+Shift+S", false, canSaveMeta,
            [] { if (saveCurrentToFileMetadata()) {
-                  g_viewer.showToast(_("已保存到文件元数据"));
+                  v.showToast(_("已保存到文件元数据"));
                 } else {
-                  g_viewer.showToast(_("保存失败"));
+                  v.showToast(_("保存失败"));
                 } }},
       });
     }
@@ -4074,7 +4061,6 @@ static void renderCtxCaptureShareMenu() {
   }
 
 static void renderCtxDesktopWallpaperMenu() {
-  auto &v = g_viewer;
 #ifdef _WIN32
     // ---- Windows 桌面背景（二级菜单） ----
     // 安装程序版禁用(置灰不可点, 不隐藏; 桌面背景是驻留模式,
@@ -4111,12 +4097,11 @@ static void renderCtxDesktopWallpaperMenu() {
   }
 
 static void renderCtxFileOpsMenu() {
-  auto &v = g_viewer;
   const bool menuLocked = selfinst::g_installerMode;
     // ---- 文件操作（二级菜单） ----
     // 无参数启动显示内置 fcc.jpg(embedded://虚拟路径, 非磁盘文件):
     // 文件操作对虚拟路径无意义 — 整组隐藏(同"编辑图片"惯例)
-    if (!g_viewer.embeddedDisplay) {
+    if (!v.embeddedDisplay) {
       ImGui::Separator();
       // (#11330)安装/分享程序版禁用(只读展示: 子菜单置灰不可进入)
       if (ImGui::BeginMenu(_("文件操作"), !menuLocked)) {
@@ -4238,7 +4223,6 @@ static void renderCtxPluginMenu() {
   }
 
 static void renderCtxSettingsExitMenu() {
-  auto &v = g_viewer;
     // ---- 设置 ----
     ImGui::Separator();
     renderCtxMenuItems({
@@ -4252,7 +4236,7 @@ static void renderCtxSettingsExitMenu() {
     ImGui::Separator();
     renderCtxMenuItems({
         {_("退出程序"), "exit", "Esc", false, true,
-         [] { g_viewer.shouldExit = true; }},
+         [] { v.shouldExit = true; }},
     });
   }
 
@@ -4331,26 +4315,26 @@ static void sysSliderInt(const char *label, int *v, int min, int max) {
 // 与renderer.cpp applyMusicCoverSize同语义：宽度=新配置值(受屏幕上限约束)，
 // 高度按封面宽高比自适应，并补偿offsetY保持图片底部位置不变（面板/歌词不跳动）。
 static void applyEmbeddedWidthToMusic() {
-  if (!g_viewer.isMusic || !g_viewer.dimsLoaded) return;
+  if (!v.isMusic || !v.dimsLoaded) return;
   // (#2690) 全屏/原始尺寸模式下宽度由 displayMode 决定(musicCoverTargetWidth)，
   // 滑条仅影响"当前尺寸"模式的起始显示宽度，退出该模式后生效
-  if (g_viewer.displayMode != 0) return;
+  if (v.displayMode != 0) return;
   std::string label = media::musicCoverLabel();
   if (label != "fcc.jpg" && label != "fcc.png") return;
-  float maxW = g_viewer.musicFullscreen ? (float)g_viewer.screenW
-                                        : (float)g_viewer.screenW * 0.95f;
+  float maxW = v.musicFullscreen ? (float)v.screenW
+                                 : (float)v.screenW * 0.95f;
   float newW = std::min((float)g_config.embeddedDisplayWidth, maxW);
-  if (newW < 1.0f || g_viewer.currentNaturalW <= 0) return;
-  float newH = newW * (float)g_viewer.currentNaturalH /
-               (float)g_viewer.currentNaturalW;
-  if (g_viewer.baseH > 0 && std::abs(newH - g_viewer.baseH) > 0.01f) {
-    float dY = -(newH - g_viewer.baseH) * g_viewer.scale * 0.5f;
-    g_viewer.offsetY += dY;
-    g_viewer.targetOffsetY = g_viewer.offsetY;
+  if (newW < 1.0f || v.currentNaturalW <= 0) return;
+  float newH = newW * (float)v.currentNaturalH /
+               (float)v.currentNaturalW;
+  if (v.baseH > 0 && std::abs(newH - v.baseH) > 0.01f) {
+    float dY = -(newH - v.baseH) * v.scale * 0.5f;
+    v.offsetY += dY;
+    v.targetOffsetY = v.offsetY;
   }
-  g_viewer.baseW = newW;
-  g_viewer.baseH = newH;
-  g_viewer.needsUpdate = true;
+  v.baseW = newW;
+  v.baseH = newH;
+  v.needsUpdate = true;
 }
 
 static void configCheckbox(const char *label, bool *v) {
@@ -4444,7 +4428,7 @@ bool openInstallDir() {
         return true;
     }
   }
-  g_viewer.showToast(_("打开安装目录失败"));
+  v.showToast(_("打开安装目录失败"));
   return false;
 }
 
@@ -4650,7 +4634,7 @@ void renderSettingsWindow() {
             }
           }
         }
-        if (!inWindow && !inAnyPopup && g_viewer.isPointOnImage(mx, my)) {
+        if (!inWindow && !inAnyPopup && v.isPointOnImage(mx, my)) {
           closeSettings();
           s_lmbWasDown = lmbDown;
           return;
@@ -4662,7 +4646,6 @@ void renderSettingsWindow() {
 
   s_settingsWinValid = false;
 
-  auto &v = g_viewer;
 
   // 设置窗口宽高：从 fcc.json 读取，默认 800x800
   // (#2581) 超大字体自适应：初始尺寸/最小约束随UI字号等比放大(仅放大)，
@@ -4842,14 +4825,14 @@ static void renderGeneralDisplaySection() {
           g_config.allowMultiInstance = d.allowMultiInstance; // 允许多开
           g_config.crashSilent = d.crashSilent; // 禁用崩溃报告
           // 内嵌图片起始宽度：embeddedDisplay模式下即时应用重置值
-          if (g_viewer.embeddedDisplay && g_viewer.currentNaturalW > 0 &&
+          if (v.embeddedDisplay && v.currentNaturalW > 0 &&
               g_config.embeddedDisplayWidth != d.embeddedDisplayWidth) {
             float newW = (float)d.embeddedDisplayWidth;
-            g_viewer.baseW = newW;
-            g_viewer.baseH =
-                newW * (float)g_viewer.currentNaturalH /
-                (float)g_viewer.currentNaturalW;
-            g_viewer.needsUpdate = true;
+            v.baseW = newW;
+            v.baseH =
+                newW * (float)v.currentNaturalH /
+                (float)v.currentNaturalW;
+            v.needsUpdate = true;
           }
           g_config.embeddedDisplayWidth = d.embeddedDisplayWidth;
           // 音乐模式（封面=内嵌fcc.jpg）同样即时应用重置值
@@ -4885,7 +4868,7 @@ static void renderGeneralDisplaySection() {
             aq::setMode(d.fxQuality);
             g_config.fxQuality = d.fxQuality;
           }
-          s_configDirty = true; g_viewer.needsUpdate = true;
+          s_configDirty = true; v.needsUpdate = true;
         }
       }
       // ---- 特效级别 (#10893): 显示类别第一项, 与信息栏特效开关同一状态 ----
@@ -4905,7 +4888,7 @@ static void renderGeneralDisplaySection() {
           aq::setMode(fx);
           g_config.fxQuality = fx;
           settingsSave();
-          g_viewer.needsUpdate = true;
+          v.needsUpdate = true;
         }
         ImGui::EndDisabled();
         if (noGpuFx && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -4971,10 +4954,10 @@ static void renderGeneralDisplaySection() {
         if (ImGui::SmallButton(_("重置提示位置"))) {
           g_config.toastAnchorValid = false;
           settingsSave();
-          if (!g_viewer.toastText.empty()) {
-            g_viewer.toastX = (float)g_viewer.lastMouseX;
-            g_viewer.toastY = (float)g_viewer.lastMouseY;
-            g_viewer.needsUpdate = true;
+          if (!v.toastText.empty()) {
+            v.toastX = (float)v.lastMouseX;
+            v.toastY = (float)v.lastMouseY;
+            v.needsUpdate = true;
           }
         }
       }
@@ -5016,13 +4999,13 @@ static void renderGeneralDisplaySection() {
         configSliderInt(_("风吹吹默认显示宽度"), &embW, 64, 3840);
         if (embW != g_config.embeddedDisplayWidth) {
           g_config.embeddedDisplayWidth = embW;
-          if (g_viewer.embeddedDisplay && g_viewer.currentNaturalW > 0) {
-            float newW = (float)embW;
-            float newH = newW * (float)g_viewer.currentNaturalH /
-                         (float)g_viewer.currentNaturalW;
-            g_viewer.baseW = newW;
-            g_viewer.baseH = newH;
-            g_viewer.needsUpdate = true;
+          if (v.embeddedDisplay && v.currentNaturalW > 0) {
+            float newW = (float)g_config.embeddedDisplayWidth;
+            float newH = newW * (float)v.currentNaturalH /
+                         (float)v.currentNaturalW;
+            v.baseW = newW;
+            v.baseH = newH;
+            v.needsUpdate = true;
           }
           // 音乐模式（封面=内嵌fcc.jpg）同样即时应用
           applyEmbeddedWidthToMusic();
@@ -5369,7 +5352,7 @@ static void renderGeneralMediaSection() {
             g_config.airwaveDirection = d.airwaveDirection;
             g_config.airwaveAeroDirection = d.airwaveAeroDirection;
             g_config.airwaveClothBoost = d.airwaveClothBoost;
-            s_configDirty = true; g_viewer.needsUpdate = true;
+            s_configDirty = true; v.needsUpdate = true;
           }
         }
 
@@ -5453,7 +5436,7 @@ static void renderGeneralInteractionSection() {
           g_config.wheelZoomFactor = d.wheelZoomFactor;
           g_config.ctrlZoomSpeed = d.ctrlZoomSpeed;
           g_config.zoomAnimDuration = d.zoomAnimDuration;
-          s_configDirty = true; g_viewer.needsUpdate = true;
+          s_configDirty = true; v.needsUpdate = true;
         }
       }
       configSliderInt(_("点击阈值(ms)"), &g_config.clickThresholdMs, 100, 900);
@@ -5522,7 +5505,7 @@ static void renderPhysicsTab() {
           gp.sbDragInfluence = d.sbDragInfluence; gp.sbNestingMassMult = d.sbNestingMassMult;
           gp.sbMaxStretch = d.sbMaxStretch;
           applySystemPhysicsToRuntime();
-          s_configDirty = true; g_viewer.needsUpdate = true;
+          s_configDirty = true; v.needsUpdate = true;
         }
       }
       {
@@ -5570,7 +5553,7 @@ static void renderPhysicsTab() {
           gp.sbClothInitialImpulse = d.sbClothInitialImpulse;
           gp.sbClothMaxStretch = d.sbClothMaxStretch;
           applySystemPhysicsToRuntime();
-          s_configDirty = true; g_viewer.needsUpdate = true;
+          s_configDirty = true; v.needsUpdate = true;
         }
       }
       {
@@ -5611,7 +5594,7 @@ static void renderPhysicsTab() {
           gp.windTurbulence = d.windTurbulence;
           gp.windWavelength = d.windWavelength; gp.windFrequency = d.windFrequency;
           applySystemPhysicsToRuntime();
-          s_configDirty = true; g_viewer.needsUpdate = true;
+          s_configDirty = true; v.needsUpdate = true;
         }
       }
       {
@@ -7341,7 +7324,6 @@ void renderPhysicsParamsWindow() {
 
   s_physicsParamsWinValid = false;
 
-  auto &v = g_viewer;
 
   // 获取/创建当前图片的物理参数
   const std::string &imgPath = g_overlay.currentImage;
@@ -7955,7 +7937,6 @@ void renderCurvePhysicsWindow() {
     return;
   }
 
-  auto &v = g_viewer;
 
   // 点击窗口外部：点到其他线框控制点 → 切换编辑目标；点图片空白 → 关闭
   {
@@ -7988,7 +7969,7 @@ void renderCurvePhysicsWindow() {
           }
         }
         if (!inWindow && !inSettings && !inPhysics && !inAnyPopup &&
-            g_viewer.isPointOnImage(mx, my)) {
+            v.isPointOnImage(mx, my)) {
           int ci = -1, ai = -1;
           bool onAnchor = false;
           if (g_overlay.visible && v.dimsLoaded && v.baseW > 0) {
@@ -8330,7 +8311,7 @@ static bool shouldShowAssocPrompt() {
   if (selfinst::g_installerMode)
     return false;
 #endif
-  if (!g_viewer.embeddedDisplay)
+  if (!v.embeddedDisplay)
     return false;
   if (g_config.assocPromptDismissed)
     return false;
@@ -8632,8 +8613,6 @@ void renderAssocPrompt() {
     return;
 
   s_assocPromptValid = false;
-
-  auto& v = g_viewer;
 
   // ---- 窗口尺寸按内容自适应 + 中心对齐图片中心 ----
   // 高DPI: 像素尺寸经 dpi() 缩放; 高度按实际内容逐行同源模拟(文本按
