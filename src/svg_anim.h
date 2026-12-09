@@ -50,7 +50,23 @@ struct Track {
     std::string cssName;          // CSS @keyframes 名(isCss 轨道; 导出重生成定位)
     std::vector<int> targetCurves;// (#3042) 解码期解析的目标曲线索引(空=未解析/无目标)
     std::string hostElem;         // (#3065) 内嵌轨道的宿主元素原文(精确配对用,
-                                  // 同值多轨道子串匹配歧义→全曲线命中→物化倍增)
+                                   // 同值多轨道子串匹配歧义→全曲线命中→物化倍增)
+    // (#3158) transform 物化域修正: nanosvg 把自身+祖先 transform 烘焙进基础锚点
+    // (pts=p·selfT·ancestor·S, selfT最内层先应用, S=viewBox 缩放)。SMIL transform
+    // 动画作用于宿主局部坐标系: replace=selfT 替换、sum=selfT 后叠加 → 画布域矩阵
+    //   M_c = hostL⁻¹·M·hostR,  hostL=(replace?selfT:I)·A, hostR=A, A=ancestor·S
+    // (祖先共轭把旋转/缩放搬运到元素中心; 均匀缩放下退化数值平移/旋转中心域搬运)。
+    // 多轨复合为逐轨近似(单轨场景精确 — 宿主链错位与 replace 基础 transform 双修正)。
+    bool hasDom = false;
+    float hostL[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    float hostR[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    // (#3158) 几何属性轨道(d/x/y/width/height/rx/ry/cx/cy/r/x1/x2/y1/y2/points)
+    // 的关键帧锚点物化: 解码期把每关键帧宿主元素(替换属性值)经微型 SVG 解析为
+    // 子路径锚点表(画布 px 域, 与基础锚点同域), 求值期在表间插值替换曲线锚点。
+    // geoKeys[关键帧][子路径][2N flat xy]; 空=非几何轨道或物化失败(保基础值)。
+    std::vector<std::vector<std::vector<float>>> geoKeys;
+    // geoSubOf 与 targetCurves 平行: 该目标曲线对应的子路径号(-1=未标定/不应用)。
+    std::vector<int> geoSubOf;
 };
 
 // ── SMIL 解析 ──
@@ -97,6 +113,16 @@ float bezierEase(const float sp[4], float u);
 // outIter=已完成的重复轮数(accumulate 偏移用)。
 bool evalTrack(const Track& tr, double t, Value& out, float* outU = nullptr,
                int* outIter = nullptr);
+
+// (#3158) 几何轨道在文档时间 t 对目标曲线 curveIdx 的当前锚点表(画布 px 域,
+// flat xy)。keyTimes/calcMode/discrete 语义同 interpAt; 表间结构不一致(子路径数
+// 或点数变化)退化为离散帧切换。false=非几何轨道/无该曲线映射/物化缺失。
+bool evalTrackGeo(const Track& tr, double t, int curveIdx, std::vector<float>& outPts);
+
+// (#3158) transform 轨道域修正: m'=hostL⁻¹·m·hostR(行向量)。宿主局部域动画
+// 矩阵 → 画布锚点域(基础锚点含祖先+自身 transform 烘焙)。恒等时原样返回。
+void xformDomAdjust(const float hostL[6], const float hostR[6],
+                    const float m[6], float out[6]);
 
 // transform 轨道值→2D仿射(translate/scale/rotate(cx,cy)/skewX/skewY)
 // values 每关键帧可为 "tx,ty" 等参数表; additive/accumulate 由调用方按矩阵合成。

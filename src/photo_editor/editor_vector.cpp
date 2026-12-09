@@ -1399,6 +1399,7 @@ struct AnimVecSlot {
     VectorCurveData baseVd;
     std::vector<std::vector<const svganim::Track*>> perCurve;   // 指针指入ownedTracks
     std::vector<svganim::Base> baseArr;
+    std::vector<int> curveDom;          // (#3158) 曲线序→轨道targetCurves域索引(空=恒等)
     double lastT = -1e18;
     uint64_t use = 0;
 };
@@ -1543,10 +1544,29 @@ uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
 // 仿射域累积)。base 参数只消费 op 系(fillOp/strokeOp/op), 其余从 vd 当前样式取。
 void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track*>>& perCurve,
                               const std::vector<svganim::Base>& base, double t,
-                              VectorCurveData& vd, int canvasW, int canvasH) {
+                              VectorCurveData& vd, int canvasW, int canvasH,
+                              const std::vector<int>* curveDom) {
     for (size_t i = 0; i < vd.styles.size() && i < perCurve.size(); i++) {
         if (perCurve[i].empty()) continue;
         auto& st = vd.styles[i];
+        // (#3158) 几何轨道(d/r/x1…): 锚点表替换(画布 px → 归一化)。多几何
+        // 轨道取首个生效。curveDom=该曲线在轨道 targetCurves 域中的索引
+        // (编辑链 vd序≠Layer序; 空缺=恒等, i 即目标域索引)。
+        if (i < vd.anchors.size()) {
+            for (const svganim::Track* tr : perCurve[i]) {
+                if (tr->geoKeys.empty()) continue;
+                int dom = (curveDom && i < curveDom->size()) ? (*curveDom)[i] : (int)i;
+                std::vector<float> gpts;
+                if (svganim::evalTrackGeo(*tr, t, dom, gpts) && gpts.size() >= 4) {
+                    std::vector<Layer::CurvePt> cps;
+                    cps.reserve(gpts.size() / 2);
+                    for (size_t q = 0; q + 1 < gpts.size(); q += 2)
+                        cps.push_back({gpts[q] / canvasW, gpts[q + 1] / canvasH, 1.f});
+                    vd.anchors[i] = std::move(cps);
+                    break;
+                }
+            }
+        }
         svganim::Base bs;
         memcpy(bs.fill, st.gc1, 4);
         memcpy(bs.stroke, st.color, 4);
@@ -1806,9 +1826,13 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
         }
         ci = j;
     }
-    // dash带(仿射缩放下图案长度语义分歧) → CPU兜底槽
-    for (const auto& g : slot.groups)
+    // dash带(仿射缩放下图案长度语义分歧) → CPU兜底槽;
+    // (#3158) 几何轨道(d/r/x1…锚点表动画)=非仿射几何变化 → CPU物化重光栅化
+    for (const auto& g : slot.groups) {
         if (g.bandedDash && !g.tracks.empty()) { slot.groups.clear(); return false; }
+        for (const svganim::Track* tr : g.tracks)
+            if (tr && !tr->geoKeys.empty()) { slot.groups.clear(); return false; }
+    }
     return true;
 }
 
@@ -1882,7 +1906,8 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
 bool animVecRenderCpu(AnimVecSlot& slot, double t) {
     VectorCurveData scratch = slot.baseVd;   // 基数据拷贝(静态锚点/基础样式)
     svgAnimApplyToVectorData(slot.perCurve, slot.baseArr, t, scratch,
-                             slot.canvasW, slot.canvasH);
+                             slot.canvasW, slot.canvasH,
+                             slot.curveDom.empty() ? nullptr : &slot.curveDom);
     return renderVectorCurvesToRT(slot.canvasW, slot.canvasH, scratch, slot.tex,
                                   slot.ss, slot.ox, slot.oy, slot.W, slot.H);
 }
@@ -1896,7 +1921,8 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                                    const std::vector<svganim::Base>& base,
                                    double t, int canvasW, int canvasH,
                                    const VectorDisplayRegion& region,
-                                   uint64_t* frameSig) {
+                                   uint64_t* frameSig,
+                                   const std::vector<int>* curveDom) {
     auto* B = render::g_backend;
     if (!B || canvasW <= 0 || canvasH <= 0 || region.W <= 0 || region.H <= 0) return 0;
     if (baseVd.anchors.empty()) return 0;
@@ -1933,6 +1959,7 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                 for (auto& tr : pc) tr = &ns.ownedTracks[(size_t)findOwned(tr)];
         }
         ns.baseArr = base;
+        if (curveDom) ns.curveDom = *curveDom;   // (#3158) 曲线域映射(CPU物化 geo 用)
         render::TexHandle rt = B->createStagingTexture(region.W, region.H);
         if (rt == render::INVALID_TEX) return 0;
         ns.tex = (uint32_t)rt;
@@ -1951,6 +1978,15 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         }
         s_animVecSlots.push_back(std::move(ns));
         slot = &s_animVecSlots.back();
+        // (#3158) 渲染槽建立摘要(一次性, 诊断): GPU组/CPU兜底分流量
+        // (打印于 push_back 之后 → 须读槽自身, ns 已被 move 搬空)
+        {
+            int nGeo = 0;
+            for (const auto& tr : slot->ownedTracks) if (!tr.geoKeys.empty()) nGeo++;
+            dbgPrint("[svganim] 渲染槽: 曲线=%zu 组=%zu 轨道=%zu 几何轨=%d→%s 兜底\n",
+                     baseVd.anchors.size(), slot->groups.size(), slot->ownedTracks.size(),
+                     nGeo, slot->groups.empty() ? "CPU" : "GPU");
+        }
     } else if (slot->lastT != t) {
         // 命中且时间前进: 逐帧物化(GPU优先, 非安全整帧CPU兜底)
         bool gpuOk = !slot->groups.empty() && animVecRenderGpu(*slot, t);
@@ -2018,7 +2054,7 @@ uint32_t ensureSvgAnimVectorDisplay(Layer& l, int canvasW, int canvasH,
     }
     uint64_t fsig = 0;
     uint32_t tex = svgAnimVectorDisplayFrame(lsig, data, perCurve, base, t,
-                                             canvasW, canvasH, region, &fsig);
+                                             canvasW, canvasH, region, &fsig, &vdSrc);
     l.vectorDispTexHandle = tex;
     l.vectorDispTexW = tex ? region.W : 0;
     l.vectorDispTexH = tex ? region.H : 0;

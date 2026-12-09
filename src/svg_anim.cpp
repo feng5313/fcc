@@ -978,6 +978,48 @@ bool evalTrack(const Track& tr, double t, Value& out, float* outU, int* outIter)
     return out.kind != Value::None;
 }
 
+// (#3158) 几何轨道求值: 时间轴同 interpAt 语义(discrete/线性段插值),
+// 值域=子路径锚点表(结构一致时逐点 lerp, 不一致退化离散帧切换)。
+bool evalTrackGeo(const Track& tr, double t, int curveIdx, std::vector<float>& outPts) {
+    outPts.clear();
+    if (tr.geoKeys.empty() || tr.targetCurves.empty()) return false;
+    int sub = -1;
+    for (size_t k = 0; k < tr.targetCurves.size() && k < tr.geoSubOf.size(); k++)
+        if (tr.targetCurves[k] == curveIdx) { sub = tr.geoSubOf[k]; break; }
+    if (sub < 0) return false;
+    float u = 0.f; int iter = 0;
+    if (!trackTiming(tr, t, u, iter)) return false;
+    const size_t nk = tr.geoKeys.size();
+    if (nk == 0 || nk > tr.keys.size() || sub >= (int)tr.geoKeys[0].size()) return false;
+    const std::vector<float>& f0 = tr.geoKeys[0][sub];
+    if (f0.empty()) return false;
+    if (nk == 1) { outPts = f0; return true; }
+    // discrete: u 达到第 j+1 帧 keyTime 即切换该帧值
+    int i = 0;
+    for (int j = 0; j + 1 < (int)nk; j++) if (u >= tr.keys[j+1].t) i = j + 1;
+    if (i + 1 >= (int)nk || tr.keys.empty() || (tr.keys[0].calcMode == 1)) {
+        if (i < (int)nk && sub < (int)tr.geoKeys[i].size()) outPts = tr.geoKeys[i][sub];
+        return !outPts.empty();
+    }
+    // 线性段: keys[i].t..keys[i+1].t 内插值(表结构一致才 lerp, 否则取段首帧)
+    if (i < (int)nk && i + 1 < (int)nk &&
+        sub < (int)tr.geoKeys[i].size() && sub < (int)tr.geoKeys[i+1].size()) {
+        const std::vector<float>& a = tr.geoKeys[i][sub];
+        const std::vector<float>& b = tr.geoKeys[i+1][sub];
+        if (!a.empty() && a.size() == b.size()) {
+            float span = tr.keys[i+1].t - tr.keys[i].t;
+            float su = span > 1e-6f ? (float)((u - tr.keys[i].t) / span) : 1.f;
+            outPts.resize(a.size());
+            for (size_t q = 0; q < a.size(); q++)
+                outPts[q] = a[q] + (b[q] - a[q]) * su;
+            return true;
+        }
+        outPts = a;
+        return !outPts.empty();
+    }
+    return false;
+}
+
 // ── transform 轨道 → 仿射 ──
 static void xfIdentity(float m[6]) { m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 1; m[4] = 0; m[5] = 0; }
 static void xfMul(const float a[6], const float b[6], float out[6]) {   // out = a·b(nsvg 行向量约定同 nsvg__xformMultiply)
@@ -1048,6 +1090,34 @@ bool trackToMatrix(const Track& tr, const Value& v, float out[6]) {
         return parseXformFn(fn, out);
     }
     return false;
+}
+
+// (#3158) 仿射逆(行向量 6 元)
+static void xfInverse(const float m[6], float out[6]) {
+    float det = m[0]*m[3] - m[1]*m[2];
+    if (std::fabs(det) < 1e-12f) { xfIdentity(out); return; }
+    float inv = 1.f / det;
+    out[0] =  m[3]*inv; out[1] = -m[1]*inv;
+    out[2] = -m[2]*inv; out[3] =  m[0]*inv;
+    out[4] = (m[2]*m[5] - m[3]*m[4])*inv;
+    out[5] = (m[1]*m[4] - m[0]*m[5])*inv;
+}
+
+void xformDomAdjust(const float hostL[6], const float hostR[6],
+                    const float m[6], float out[6]) {
+    // out = hostL⁻¹·m·hostR(行向量复合; 双恒等直通)
+    static const float kTol = 1e-6f;
+    bool idL = std::fabs(hostL[0]-1.f) < kTol && std::fabs(hostL[1]) < kTol &&
+               std::fabs(hostL[2]) < kTol && std::fabs(hostL[3]-1.f) < kTol &&
+               std::fabs(hostL[4]) < kTol && std::fabs(hostL[5]) < kTol;
+    bool idR = std::fabs(hostR[0]-1.f) < kTol && std::fabs(hostR[1]) < kTol &&
+               std::fabs(hostR[2]) < kTol && std::fabs(hostR[3]-1.f) < kTol &&
+               std::fabs(hostR[4]) < kTol && std::fabs(hostR[5]) < kTol;
+    if (idL && idR) { memcpy(out, m, 24); return; }
+    float inv[6], t1[6];
+    xfInverse(hostL, inv);
+    xfMul(inv, m, t1);
+    xfMul(t1, hostR, out);
 }
 
 // 完整 transform 列表串(函数序列左乘合成) → 仿射; 失败=false
@@ -1132,7 +1202,16 @@ void applyTarget(const std::vector<const Track*>& tracks, double t,
                     }
                 }
             }
-            float acc[6]; xfMul(ovr.xform, m0, acc); memcpy(ovr.xform, acc, 24);
+            float acc[6];
+            // (#3158) 域修正: 动画矩阵作用于宿主局部坐标系, 而基础锚点已含
+            // 祖先+自身 transform 烘焙(画布 px 域) → hostL⁻¹·m0·hostR 搬运到
+            // 锚点域(replace=selfT 替换语义 / sum=叠加后域 / 祖先链保留)。
+            if (tr.hasDom) {
+                float adj[6];
+                xformDomAdjust(tr.hostL, tr.hostR, m0, adj);
+                memcpy(m0, adj, 24);
+            }
+            xfMul(ovr.xform, m0, acc); memcpy(ovr.xform, acc, 24);
             ovr.xformSet = true;
             continue;
         }
@@ -1301,23 +1380,67 @@ std::string encodeAnimPayload(const std::vector<Track>& tracks) {
         const Track& tr = tracks[i];
         if (tr.rawXml.empty() && !tr.edited) continue;
         if (!out.empty()) out += "\n";
-        // 编辑过的轨道 rawXml 失效 → 重生成 SMIL 串(载体权威)
-        out += tr.edited ? synthSmilElement(tr) : tr.rawXml;
+        // (#3158) 行规范: rawXml 内嵌换行会拆断 payload 行(decodeAnimPayload 按
+        // '\n' 分行 → 轨道字段残缺+映射行序错位) — SMIL 属性间空白等价替换。
+        std::string lineRaw = tr.edited ? synthSmilElement(tr) : tr.rawXml;
+        for (auto& c : lineRaw) {
+            if (c == '\n' || c == '\r') c = ' ';
+        }
+        out += lineRaw;
         rowOf[i] = row++;
     }
     std::string map;
     for (size_t i = 0; i < tracks.size(); i++) {
         const Track& tr = tracks[i];
         if (rowOf[i] < 0) continue;   // 未编行 = 无回填对象
-        if (tr.targetId.empty() && tr.targetCurves.empty() && !tr.isCss) continue;
+        if (tr.targetId.empty() && tr.targetCurves.empty() && !tr.isCss &&
+            !tr.hasDom && tr.geoKeys.empty()) continue;
         if (!map.empty()) map += ";";
         int flags = (tr.isCss ? 1 : 0) | ((tr.cssDir & 3) << 1) | (tr.cssBackwards ? 8 : 0);
         map += std::to_string(rowOf[i]) + "|" + tr.targetId + "|";
         for (size_t k = 0; k < tr.targetCurves.size(); k++)
             map += (k ? "," : "") + std::to_string(tr.targetCurves[k]);
         map += "|" + std::to_string(flags) + "|" + tr.cssName;
+        // (#3158) 段6/7: transform 物化域修正 hostL/hostR(六元, 画布 px 行向量域)
+        if (tr.hasDom) {
+            char bf[96]; snprintf(bf, sizeof bf, "%.6g,%.6g,%.6g,%.6g,%.6g,%.6g",
+                                  (double)tr.hostL[0], (double)tr.hostL[1],
+                                  (double)tr.hostL[2], (double)tr.hostL[3],
+                                  (double)tr.hostL[4], (double)tr.hostL[5]);
+            map += std::string("|") + bf;
+            snprintf(bf, sizeof bf, "%.6g,%.6g,%.6g,%.6g,%.6g,%.6g",
+                     (double)tr.hostR[0], (double)tr.hostR[1],
+                     (double)tr.hostR[2], (double)tr.hostR[3],
+                     (double)tr.hostR[4], (double)tr.hostR[5]);
+            map += std::string("|") + bf;
+        }
     }
     if (!map.empty()) { if (!out.empty()) out += "\n"; out += "#fccanim " + map; }
+    // (#3158) 几何轨道物化表: 每轨道一行
+    //   "#fccgeo <row>|<s0,s1,...>|<帧0: <n>,<x,y,...>/<n>,...>|<帧1: ...>"
+    //   段1=轨道行号; 段2=geoSubOf(与映射行 targetCurves 平行, -1=未标定);
+    //   段3..=每关键帧子路径锚点表('/'分隔子路径, 表=n,flat xy, 画布 px)。
+    for (size_t i = 0; i < tracks.size(); i++) {
+        const Track& tr = tracks[i];
+        if (rowOf[i] < 0 || tr.geoKeys.empty()) continue;
+        std::string g = "#fccgeo " + std::to_string(rowOf[i]) + "|";
+        for (size_t k = 0; k < tr.geoSubOf.size(); k++)
+            g += (k ? "," : "") + std::to_string(tr.geoSubOf[k]);
+        for (const auto& frame : tr.geoKeys) {
+            g += "|";
+            for (size_t s = 0; s < frame.size(); s++) {
+                if (s) g += "/";
+                char bf[32]; snprintf(bf, sizeof bf, "%zu,", frame[s].size());
+                g += bf;
+                for (size_t q = 0; q < frame[s].size(); q++) {
+                    snprintf(bf, sizeof bf, "%s%.6g", q ? "," : "", (double)frame[s][q]);
+                    g += bf;
+                }
+            }
+        }
+        if (!out.empty()) out += "\n";
+        out += g;
+    }
     return out;
 }
 
@@ -1357,6 +1480,48 @@ std::vector<Track> decodeAnimPayload(const std::string& payload) {
                     out[idx].cssBackwards = (flags & 8) != 0;
                 }
                 if (parts.size() >= 5) out[idx].cssName = parts[4];
+                // (#3158) 段6/7: hostL/hostR(逗号六元, 行向量域)
+                if (parts.size() >= 7) {
+                    std::vector<float> bl, br;
+                    if (parseNums(parts[5], bl) && bl.size() >= 6 &&
+                        parseNums(parts[6], br) && br.size() >= 6) {
+                        for (int q = 0; q < 6; q++) {
+                            out[idx].hostL[q] = bl[q];
+                            out[idx].hostR[q] = br[q];
+                        }
+                        out[idx].hasDom = true;
+                    }
+                }
+            }
+        } else if (line.compare(0, 7, "#fccgeo") == 0) {
+            // (#3158) 几何轨道物化表回填: 行号|geoSubOf|帧(子路径表)…
+            std::vector<std::string> segs = split(line, '|');
+            if (segs.size() >= 3) {
+                int row = -1;
+                if (sscanf(segs[0].c_str(), "#fccgeo %d", &row) == 1 &&
+                    row >= 0 && row < (int)out.size()) {
+                    Track& tr = out[row];
+                    tr.geoSubOf.clear();
+                    for (auto& s : split(segs[1], ','))
+                        tr.geoSubOf.push_back(atoi(s.c_str()));
+                    tr.geoKeys.clear();
+                    for (size_t k = 2; k < segs.size(); k++) {
+                        std::vector<std::vector<float>> frame;
+                        for (auto& sp : split(segs[k], '/')) {
+                            std::vector<float> ns;
+                            if (parseNums(sp, ns) && !ns.empty()) {
+                                size_t n = (size_t)(int)ns[0];   // 首=元素数
+                                std::vector<float> flat(
+                                    ns.begin() + 1,
+                                    ns.begin() + 1 + std::min(n, ns.size() - 1));
+                                frame.push_back(std::move(flat));
+                            } else {
+                                frame.push_back(std::vector<float>());
+                            }
+                        }
+                        tr.geoKeys.push_back(std::move(frame));
+                    }
+                }
             }
         }
         if (q == std::string::npos) break;
@@ -1420,6 +1585,18 @@ uint64_t tracksSignature(const std::vector<Track>& tracks) {
         mix((uint64_t)tr.rawXml.size());
         for (char c : tr.rawXml) mix((uint64_t)(unsigned char)c);
         for (int ci : tr.targetCurves) mix((uint64_t)ci + 1);
+        // (#3158) 几何物化/域修正入签名(物化确定性 → 同输入同签名, 编辑检测稳定)
+        mix(tr.hasDom ? 11 : 12);
+        for (int i = 0; i < 6; i++) { mixF(tr.hostL[i]); mixF(tr.hostR[i]); }
+        mix((uint64_t)tr.geoKeys.size());
+        for (const auto& frame : tr.geoKeys) {
+            mix((uint64_t)frame.size());
+            for (const auto& sub : frame) {
+                mix((uint64_t)sub.size());
+                for (float v : sub) mixF(v);
+            }
+        }
+        for (int gs : tr.geoSubOf) mix((uint64_t)(gs + 2));
     }
     return h ? h : 1ull;
 }

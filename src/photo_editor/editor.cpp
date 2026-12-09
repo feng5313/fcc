@@ -5739,7 +5739,7 @@ static bool svgAnimToFrameLayers(EditorContext& ctx) {
         VectorCurveData data;
         layerVectorData(*l, data);                      // 此刻各帧层=原始基态克隆
         svgAnimApplyToVectorData(perCurveD, baseArr, times[k], data,
-                                 ctx.canvasW, ctx.canvasH);
+                                 ctx.canvasW, ctx.canvasH, &vdSrc);
         const uint64_t want = vectorCurveDataSignature(data);
         for (size_t i = 0; i < data.anchors.size() && i < vdSrc.size(); i++)
             l->curveAnchors[vdSrc[i]] = data.anchors[i];
@@ -6009,6 +6009,13 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
             int ec = (ci >= 0 && ci < (int)edCurveIdx.size()) ? edCurveIdx[ci] : -1;
             if (ec >= 0) tr.targetCurves.push_back(ec);
         }
+        // (#3158) 几何子路径映射与 targetCurves 平行同步重映射(drop 同步 drop)
+        tr.geoSubOf.clear();
+        for (size_t k = 0; k < a.targetCurves.size() && k < a.geoSubOf.size(); k++) {
+            int ci = a.targetCurves[k];
+            int ec = (ci >= 0 && ci < (int)edCurveIdx.size()) ? edCurveIdx[ci] : -1;
+            if (ec >= 0) tr.geoSubOf.push_back(a.geoSubOf[k]);
+        }
         ctx.svgAnims.push_back(std::move(tr));
     }
     ctx.svgAnimsSig = svganim::tracksSignature(ctx.svgAnims);
@@ -6020,7 +6027,9 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
              doc.imageItems.size(), doc.clipRefs.size(), ctx.svgAnims.size(), path.c_str());
     // (#3054 S3) SMIL/CSS 动画轨道 → 帧图层物化转换(轨道装载完成后): 至少一轨
     // 道有有效 keys 且 ≥2 采样时刻才转换; 失败保持 legacy 轨道模式(动态求值)
-    svgAnimToFrameLayers(ctx);
+    if (!svgAnimToFrameLayers(ctx))
+        dbgPrint("[svganim] 编辑帧化未触发(保持legacy轨道求值): 轨道=%zu\n",
+                 ctx.svgAnims.size());
     return true;
 }
 

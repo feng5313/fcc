@@ -1411,7 +1411,8 @@ uint32_t ensureLayerVectorDisplayTexture(Layer& l, int canvasW, int canvasH,
 // perCurve(逐曲线轨道指针表)/base(逐曲线基础值)由调用方按其数据源构建。
 void svgAnimApplyToVectorData(const std::vector<std::vector<const svganim::Track*>>& perCurve,
                               const std::vector<svganim::Base>& base, double t,
-                              VectorCurveData& vd, int canvasW, int canvasH);
+                              VectorCurveData& vd, int canvasW, int canvasH,
+                              const std::vector<int>* curveDom = nullptr);
 // (#3085 F11 统一链) .fcc 矢量帧动画轨道装载 — 编辑播放(editorSvgAnimLoadPlayTracks)
 // 与看图侧**共用唯一实现**: ctx.layers=帧层集(编辑真实层/下面轻量构造),
 // 输出宿主层→轨道表(display 已映射 opacity 0/1); 逐帧求值走
@@ -1444,7 +1445,8 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
                                    const std::vector<svganim::Base>& base,
                                    double t, int canvasW, int canvasH,
                                    const VectorDisplayRegion& region,
-                                   uint64_t* frameSig = nullptr);
+                                   uint64_t* frameSig = nullptr,
+                                   const std::vector<int>* curveDom = nullptr);
 // (#2878风主令·四模式渲染统一) 进程级矢量显示RT**唯一共享缓存**: 编辑/看图/
 // WARP/退出交接全部模式共用 — 键=内容签名(区域已混入), 同内容同区域=同一张
 // RT → 跨模式命中(进编辑复用看图RT/退出编辑看图复用编辑RT=逐位一致零跳变);

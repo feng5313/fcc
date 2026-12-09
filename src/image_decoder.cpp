@@ -127,7 +127,16 @@ struct SvgSrcElem {
     int docShapeIdx = 0;                // 收集序(=shapes.size() at push)
     std::string groups;                 // (#3042) 祖先容器 id 链(空格分隔, 根→叶; 组级动画目标解析)
 };
-struct SvgAnimRaw { std::string href, parentId, raw; };
+struct SvgAnimRaw {
+    std::string href, parentId, raw;
+    // (#3158) 宿主(父容器)累积变换(nanosvg 口径, 含容器自身 transform)与
+    // 宿主容器形状区间(文档序 docShapeIdx 表, 闭合后回填) — 无 id 容器的
+    // 组级动画目标解析(SMIL: 动画目标=父元素, 影响其全部子孙 shape)。
+    float hostXf[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    std::vector<int> shapeIdx;
+    int hostFrame = -1;
+    float parentXf[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};   // 宿主父帧矩阵(selfT=parent⁻¹·host)
+};
 
 static bool svgIsShapeTag(const std::string& n) {
     return n == "path" || n == "rect" || n == "circle" || n == "ellipse" ||
@@ -179,6 +188,15 @@ static void svgPreScanShapes(const std::string& text,
     std::vector<std::string> clipStack(1);          // 容器 clip-path id 栈(空=该层无引用)
     struct UseFrame { std::string raw; bool taken; };
     std::vector<UseFrame> useStack(1);              // fcc-use 标记载体栈(use 展开组耦合)
+    // (#3158根修) 容器帧表 append-only 唯一槽位: 每帧记录进入时 shape 计数(区间
+    // 起点)、闭合时终点回填、帧矩阵(宿主累积变换含自身 transform)。槽位索引单调
+    // 递增不随退栈复用(旧深度索引在遍历退栈后被覆盖/越界→回填兜底全文档→无 id
+    // 容器动画目标错配全曲线=整图翻滚)。frameSlotStack 与 parentIds 平行存当前
+    // 帧槽位; 动画记录宿主/父槽位, 遍历结束按槽位区间求目标 shape 集合。
+    std::vector<int> frameShape0;
+    std::vector<int> frameShapeEnd;
+    std::vector<float> frameXf;
+    std::vector<int> frameSlotStack;
 
     auto topClip = [&]() -> const std::string& {
         for (size_t i = clipStack.size(); i-- > 0; )
@@ -196,6 +214,10 @@ static void svgPreScanShapes(const std::string& text,
         xfStack.insert(xfStack.end(), child, child + 6);
         clipStack.push_back(clip);
         useStack.push_back({useRaw, false});
+        frameShape0.push_back((int)shapes.size());
+        frameShapeEnd.push_back(-1);
+        frameXf.insert(frameXf.end(), child, child + 6);
+        frameSlotStack.push_back((int)frameShape0.size() - 1);   // append-only 槽位
     };
 
     while (pos < text.size()) {
@@ -225,10 +247,14 @@ static void svgPreScanShapes(const std::string& text,
             // fill-g2/fill-gpos永不物化(帧2 gc2改色丢失根因)。非容器不配平。
             if (nm == "stop") { pos = gt + 1; continue; }
             if (parentIds.size() > 1) {                 // 根帧恒保留
+                int slot = frameSlotStack.back();       // (#3158根修) 槽位唯一回填
+                frameShapeEnd[slot] = (int)shapes.size();
+                frameSlotStack.pop_back();
                 parentIds.pop_back();
                 xfStack.resize(xfStack.size() - 6);
                 clipStack.pop_back();
                 useStack.pop_back();
+                // frameShape0/frameShapeEnd/frameXf append-only(槽位不随退栈弹出)
             }
             pos = gt + 1;
             continue;
@@ -295,8 +321,24 @@ static void svgPreScanShapes(const std::string& text,
             pos = endPos; continue;
         }
         if (svgIsAnimTag(nm) && anims) {
-            anims->push_back({hrefv, !parentIds.empty() ? parentIds.back() : std::string(),
-                              text.substr(lt, endPos - lt)});
+            SvgAnimRaw ar;
+            ar.href = hrefv;
+            ar.parentId = !parentIds.empty() ? parentIds.back() : std::string();
+            ar.raw = text.substr(lt, endPos - lt);
+            // (#3158根修) 宿主/父帧槽位(append-only 唯一索引, 非栈深度): hostFrame
+            // 存宿主槽位, hostXf=宿主累积变换, parentXf=父槽位累积变换(selfT=parent⁻¹·host)。
+            int slot = frameSlotStack.empty() ? -1 : (int)frameSlotStack.back();
+            ar.hostFrame = slot;
+            if (slot >= 0 && (size_t)(slot + 1) * 6 <= frameXf.size())
+                memcpy(ar.hostXf, &frameXf[(size_t)slot * 6], 24);
+            {   // (#3158) 父帧矩阵: selfT = parent⁻¹·host(宿主自身 transform 分离)
+                int pslot = (frameSlotStack.size() >= 2)
+                                ? (int)frameSlotStack[frameSlotStack.size() - 2] : -1;
+                if (pslot >= 0 && (size_t)(pslot + 1) * 6 <= frameXf.size())
+                    memcpy(ar.parentXf, &frameXf[(size_t)pslot * 6], 24);
+                else nsvg__xformIdentity(ar.parentXf);
+            }
+            anims->push_back(std::move(ar));
             pos = endPos; continue;
         }
         // 容器下降(g/svg/a…): transform/clip/use 链入栈, 闭合出栈配平
@@ -305,6 +347,23 @@ static void svgPreScanShapes(const std::string& text,
             pos = gt + 1; continue;
         }
         pos = endPos;
+    }
+    // (#3158) 动画宿主区间回填: 未闭合帧(根/截断文档)终点=全部 shape; 宿主帧
+    // 区间 [start,end) 内 docShapeIdx 集 → 动画目标 shape 集(SMIL: 动画父元素
+    // 影响其全部子孙)。hostFrame=-1(文档顶层) → 全文档。
+    if (anims) {
+        const int total = (int)shapes.size();
+        for (auto& a : *anims) {
+            int f = a.hostFrame;
+            int s, e;
+            if (f < 0 || f >= (int)frameShape0.size()) { s = 0; e = total; }
+            else {
+                s = frameShape0[f];
+                e = frameShapeEnd[f] >= 0 ? frameShapeEnd[f] : total;
+            }
+            for (int k = s; k < e && k < total; k++)
+                a.shapeIdx.push_back(shapes[k].docShapeIdx);
+        }
     }
 }
 
@@ -653,6 +712,48 @@ static std::string svgRewriteRenderBody(const std::string& text, int depth,
                 content = svgRewriteRenderBody(svgIsShapeTag(tgt.tag) ? tgt.full : tgt.inner,
                                                depth + 1, active, idMap);
                 active.pop_back();
+                // (#3158) use 子内容中的 SMIL 动画元素保留(追加展开副本尾部):
+                // SMIL 语义=动画元素缺省目标是父元素(use 自身) → use 实例动画
+                // (如 <use href="#tree"><animateTransform …/></use> 后掠效果)。
+                // 非动画子内容按 SVG 规范不渲染(维持丢弃)。
+                if (!selfClose) {
+                    size_t c2 = svgMatchClose(text, gt + 1, "use");
+                    if (c2 != std::string::npos) {
+                        std::string useInner = text.substr(gt + 1, c2 - (gt + 1));
+                        std::string kept;
+                        size_t up = 0;
+                        while (up < useInner.size()) {
+                            size_t ult = useInner.find('<', up);
+                            if (ult == std::string::npos) break;
+                            if (useInner.compare(ult, 4, "<!--") == 0) {
+                                size_t e = useInner.find("-->", ult + 4);
+                                up = (e == std::string::npos) ? useInner.size() : e + 3;
+                                continue;
+                            }
+                            size_t ugt = svgTagEnd(useInner, ult);
+                            if (ugt == std::string::npos) break;
+                            std::string ubody = useInner.substr(ult + 1, ugt - ult - 1);
+                            bool uself = !ubody.empty() && ubody.back() == '/';
+                            if (uself) ubody.pop_back();
+                            std::string unm = ubody;
+                            size_t ue = unm.find_first_of(" \t\r\n");
+                            if (ue != std::string::npos) unm.resize(ue);
+                            if (svgIsAnimTag(unm)) {
+                                size_t uend = ugt + 1;
+                                if (!uself) {   // 动画元素罕见子内容 → 深度配平
+                                    size_t mc = svgMatchClose(useInner, ugt + 1, unm);
+                                    if (mc != std::string::npos)
+                                        uend = useInner.find('>', mc) + 1;
+                                }
+                                kept += useInner.substr(ult, uend - ult);
+                                up = uend;
+                            } else {
+                                up = ugt + 1;
+                            }
+                        }
+                        if (!kept.empty()) content += kept;
+                    }
+                }
                 out += "<g" + gattr + " transform=\"" + svgMatrixStr(M) + "\"" +
                        " fcc-use=\"" + svgPctEnc(text.substr(lt, endPos - lt)) + "\">" +
                        content + "</g>";
@@ -807,10 +908,10 @@ static void svgResampleRGBA(const uint8_t* src, int sw, int sh,
                 float a = p00[k] + (p01[k] - p00[k]) * wx;
                 float b = p10[k] + (p11[k] - p10[k]) * wx;
                 d[k] = (uint8_t)(a + (b - a) * wy + 0.5f);
-            }
-        }
-    }
-}
+              }
+          }
+      }
+ }
 
 // <text>/<tspan> + <image> + defs 内 gradient/clipPath 独立扫描(文档序)。
 // text: nanosvg 不解析文本 → 本扫描器按继承栈(font/fill/opacity…) + 容器 transform
@@ -1562,6 +1663,214 @@ static void svgClipGeom(const SvgClipDefLite& cd, const float chain[6],
     nsvgDelete(img);
 }
 
+// (#3158) NSVGpath → 展平锚点表 — svgExtractVectors 与几何动画物化共用同一
+// 管线(段表直线/尖角判定 + 贝塞尔细分 + 闭合角重复锚点), 保证 d 动画关键帧
+// 锚点结构与基础锚点逐位一致(帧间可 lerp)。
+static bool svgPathAnchorPts(NSVGpath* pa, std::vector<SvgVecPt>& pts) {
+    pts.clear();
+    // nanosvg: pts 点数 = 1 + N*3 (N=三次贝塞尔段数，每段 c1/c2/end 三点)，
+    // 浮点步长 6；旧式 (npts-2)/6 只处理了约一半段 → 几何大面积丢失。
+    int nseg = (pa->npts - 1) / 3;
+    if (nseg < 1) return false;
+    struct Seg { float p[8]; bool straight; bool corner; };
+    std::vector<Seg> segs;
+    segs.reserve((size_t)nseg);
+    float px = pa->pts[0], py = pa->pts[1];
+    float etx = 0.f, ety = 0.f;   // 上一段终点切线
+    for (int i = 0; i < nseg; i++) {
+        const float* q = pa->pts + 2 + i * 6;
+        float c1x = q[0], c1y = q[1], c2x = q[2], c2y = q[3], ex = q[4], ey = q[5];
+        double ddx = (double)ex - px, ddy = (double)ey - py;
+        if (ddx * ddx + ddy * ddy <= 1e-12) { px = ex; py = ey; continue; }
+        Seg s;
+        s.p[0] = px; s.p[1] = py; s.p[2] = c1x; s.p[3] = c1y;
+        s.p[4] = c2x; s.p[5] = c2y; s.p[6] = ex; s.p[7] = ey;
+        s.straight = svgIsStraightSeg(px, py, c1x, c1y, c2x, c2y, ex, ey);
+        float stx = 0.f, sty = 0.f;
+        svgSegTangent(px, py, c1x, c1y, c2x, c2y, ex, ey, false, stx, sty);
+        s.corner = !segs.empty() && svgIsCorner(etx, ety, stx, sty);
+        svgSegTangent(px, py, c1x, c1y, c2x, c2y, ex, ey, true, etx, ety);
+        px = ex; py = ey;
+        segs.push_back(s);
+    }
+    if (segs.empty()) return false;
+    pts.reserve(segs.size() * 2 + 2);
+    pts.push_back({segs[0].p[0], segs[0].p[1]});
+    // (#15264) 统一走 Catmull-Rom: 尖角处重复锚点即精确尖角，共线锚点即精确直边
+    for (const Seg& s : segs) {
+        if (s.corner) pts.push_back(pts.back());
+        if (s.straight) {
+            pts.push_back({s.p[6], s.p[7]});
+        } else {
+            svgFlattenBezier(s.p[0], s.p[1], s.p[2], s.p[3], s.p[4], s.p[5],
+                             s.p[6], s.p[7], kSvgFlatDepth, pts);
+        }
+    }
+    const Seg& f = segs[0];
+    float ft = 0.f, fy = 0.f;
+    svgSegTangent(f.p[0], f.p[1], f.p[2], f.p[3], f.p[4], f.p[5], f.p[6], f.p[7],
+                  false, ft, fy);
+    if (pa->closed && svgIsCorner(etx, ety, ft, fy)) pts.push_back(pts.front());
+    return !pts.empty();
+}
+
+// (#3158) 元素开标签属性替换/追加(引号感知; 找 key="v"→替换值, 无→标签尾插入)
+static std::string svgSetAttr(const std::string& elem, const char* key, const std::string& val) {
+    const size_t kl = strlen(key);
+    size_t p = 0;
+    while ((p = elem.find(key, p)) != std::string::npos) {
+        if (p > 0 && elem[p-1] != ' ' && elem[p-1] != '\t' &&
+            elem[p-1] != '\n' && elem[p-1] != '\r') { p += kl; continue; }
+        size_t q = p + kl;
+        while (q < elem.size() && (elem[q] == ' ' || elem[q] == '\t')) q++;
+        if (q < elem.size() && elem[q] == '=') {
+            q++;
+            if (q < elem.size() && (elem[q] == '"' || elem[q] == '\'')) {
+                char quote = elem[q];
+                size_t e = elem.find(quote, q + 1);
+                if (e == std::string::npos) break;
+                return elem.substr(0, q + 1) + val + elem.substr(e);
+            }
+        }
+        p += kl;
+    }
+    // 无该属性: 在开标签尾 '>'(或自闭合 '/>') 前插入
+    size_t gt = elem.find('>');
+    if (gt == std::string::npos) return elem;
+    size_t ins = gt;
+    if (ins > 0 && elem[ins - 1] == '/') ins--;
+    return elem.substr(0, ins) + " " + key + "=\"" + val + "\"" + elem.substr(ins);
+}
+// (#3158根修) 折线按弧长重采样到 targetN 点: geo 关键帧点数归一(lerp 前提)。
+// nanosvg 展平按弧长自适应→不同关键帧值点数不一致→evalTrackGeo lerp 条件
+// a.size()==b.size() 失败退化离散切帧(跳变)。归一后各帧逐点 lerp=平滑 morphing。
+static void svgResamplePolyline(const std::vector<float>& src, size_t targetN,
+                                std::vector<float>& dst) {
+    size_t M = src.size() / 2;
+    if (M == 0 || targetN == 0) { dst.clear(); return; }
+    if (M == targetN) { dst = src; return; }
+    std::vector<float> cum(M, 0.f);
+    for (size_t i = 1; i < M; i++) {
+        float dx = src[2*i] - src[2*(i-1)], dy = src[2*i+1] - src[2*(i-1)+1];
+        cum[i] = cum[i-1] + std::sqrt(dx*dx + dy*dy);
+    }
+    float total = cum[M-1];
+    dst.assign(targetN * 2, 0.f);
+    if (total <= 1e-9f || targetN < 2) {
+        for (size_t i = 0; i < targetN; i++) { dst[2*i] = src[0]; dst[2*i+1] = src[1]; }
+        return;
+    }
+    size_t seg = 0;
+    for (size_t i = 0; i < targetN; i++) {
+        float want = total * (float)i / (float)(targetN - 1);
+        while (seg + 1 < M && cum[seg+1] < want) seg++;
+        float segLen = cum[seg+1] - cum[seg];
+        float t = segLen > 1e-9f ? (want - cum[seg]) / segLen : 0.f;
+        dst[2*i]   = src[2*seg]     + (src[2*(seg+1)]   - src[2*seg])     * t;
+        dst[2*i+1] = src[2*seg+1]   + (src[2*(seg+1)+1] - src[2*seg+1])   * t;
+    }
+}
+
+// (#3158) 几何属性动画轨道物化: 每关键帧把宿主元素原文的目标属性替换为帧值,
+// 经微型 SVG(根 svg 属性 + g=宿主累积变换 X, 宿主 transform 置恒等/opacity=1)
+// → nsvgParse → 展平锚点(画布 px, 与基础锚点同域同管线) → 子路径表集合;
+// 首帧表与目标曲线基础锚点按点数+均方差标定子路径映射。物化失败(解析失败/
+// 无 path/标定失败) → geoKeys 空 = 轨道退化为无几何动画(保基础值)。
+static void svgMaterializeGeoTrack(svganim::Track& tr, const std::string& srcText,
+                                    const std::string& hostRaw, const float hostXf[6],
+                                    const std::vector<SvgVecCurve>& curves) {
+    tr.geoKeys.clear();
+    tr.geoSubOf.clear();
+    if (tr.attribute.empty() || tr.keys.empty() || hostRaw.empty()) return;
+    if (tr.targetCurves.empty()) return;
+    // 根 svg 开标签(属性原文; viewBox/宽高与主解析输入一致 → 缩放矩阵 S 一致,
+    // 微型解析输出与基础锚点同画布 px 域)
+    std::string rootAttrs;
+    {
+        size_t lt = srcText.find("<svg");
+        if (lt != std::string::npos) {
+            size_t gt = svgTagEnd(srcText, lt);
+            if (gt != std::string::npos) rootAttrs = srcText.substr(lt + 4, gt - lt - 4);
+        }
+    }
+    if (rootAttrs.empty()) return;
+    const char* geoAttrs[] = { "d", "x", "y", "width", "height", "rx", "ry",
+                               "cx", "cy", "r", "x1", "x2", "y1", "y2", "points" };
+    bool isGeo = false;
+    for (const char* ga : geoAttrs)
+        if (tr.attribute == ga) { isGeo = true; break; }
+    if (!isGeo) return;
+    // 逐关键帧解析(单帧值→元素属性; 帧值含空格逗号合法)
+    for (const auto& k : tr.keys) {
+        std::string raw = svgSetAttr(hostRaw, tr.attribute.c_str(), k.value);
+        raw = svgSetAttr(raw, "transform", "matrix(1,0,0,1,0,0)");   // X 已含宿主自身 transform
+        raw = svgSetAttr(raw, "opacity", "1");                        // 保证 shape 可见
+        std::string mini = "<svg" + rootAttrs + "><g transform=\"" +
+                           svgMatrixStr(hostXf) + "\">" + raw + "</g></svg>";
+        std::vector<char> buf(mini.size() + 1);
+        memcpy(buf.data(), mini.c_str(), mini.size() + 1);
+        NSVGimage* img = nsvgParse(buf.data(), "px", 96.0f);
+        std::vector<std::vector<float>> frame;   // 子路径 → flat xy(画布 px)
+        if (img) {
+            for (NSVGshape* s = img->shapes; s != NULL; s = s->next) {
+                if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
+                for (NSVGpath* p2 = s->paths; p2 != NULL; p2 = p2->next) {
+                    std::vector<SvgVecPt> pts;
+                    if (!svgPathAnchorPts(p2, pts)) continue;
+                    std::vector<float> flat;
+                    flat.reserve(pts.size() * 2);
+                    for (const auto& q2 : pts) { flat.push_back(q2.x); flat.push_back(q2.y); }
+                    frame.push_back(std::move(flat));
+                }
+                break;   // fill/stroke 拆分的双 shape 共享 path, 取首个即可
+            }
+            nsvgDelete(img);
+        }
+        tr.geoKeys.push_back(std::move(frame));
+    }
+    if (tr.geoKeys.empty()) return;
+    // 目标曲线 ↔ 子路径标定: 首帧表与曲线基础锚点点数一致 + 均方差最小。
+    // fill/stroke 拆分对锚点同表 → 两曲线标定到同一子路径(几何同步替换)。
+    const auto& base = tr.geoKeys[0];
+    for (size_t t = 0; t < tr.targetCurves.size(); t++) {
+        int ci = tr.targetCurves[t];
+        int best = -1;
+        if (ci >= 0 && ci < (int)curves.size()) {
+            const auto& pts = curves[ci].pts;
+            const size_t n = pts.size();
+            float bestErr = 0.f;
+            for (size_t j = 0; j < base.size(); j++) {
+                if (base[j].size() != n * 2) continue;
+                double acc = 0;
+                for (size_t q = 0; q < n; q++) {
+                    double dx = base[j][q*2] - pts[q].x, dy = base[j][q*2+1] - pts[q].y;
+                    acc += dx * dx + dy * dy;
+                }
+                float err = (float)(acc / std::max<size_t>(n, 1));
+                if (best < 0 || err < bestErr) { best = (int)j; bestErr = err; }
+            }
+        }
+        tr.geoSubOf.push_back(best);
+    }
+    // (#3158根修) geo 关键帧点数归一: nanosvg 展平按弧长自适应→各关键帧子路径点数
+    // 不一致(如太阳 r=40/44/40 → 57/65/57 点)→evalTrackGeo lerp 条件 a.size()==b.size()
+    // 失败退化离散切帧(半径跳变)。逐子路径按弧长重采样到首帧点数(首帧=基础锚点同
+    // 点数, t=0 与静态基态一致无 pop), 各帧点数一致→逐点 lerp=平滑 morphing。
+    if (tr.geoKeys.size() >= 2) {
+        const size_t nSub0 = tr.geoKeys[0].size();
+        for (size_t s = 0; s < nSub0; s++) {
+            size_t N = tr.geoKeys[0][s].size() / 2;
+            if (N < 2) continue;
+            for (size_t k = 1; k < tr.geoKeys.size(); k++) {
+                if (s >= tr.geoKeys[k].size()) continue;
+                std::vector<float> rs;
+                svgResamplePolyline(tr.geoKeys[k][s], N, rs);
+                tr.geoKeys[k][s] = std::move(rs);
+            }
+        }
+    }
+}
+
 // 从已解析的 NSVGimage 提取可编辑矢量曲线（锚点 px + fill/stroke 样式）；不改几何。
 // (#3037 #15372) srcText: SVG 源文本 — 预扫描形状元素原文与 shapes 配对(id优先/
 // 顺序兜底), 填充 SVG 原生语义旁路字段(多stop渐变/焦点/spread/fillRule/cap/join/
@@ -1644,6 +1953,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     svganim::parseCssAnimations(srcText, out.anims);
 
     int visIdx = -1;
+    std::vector<int> curveVisIdx;   // (#3158) 曲线序 → 配对 shape 序(fill/stroke 双曲线同序)
     for (NSVGshape* sh = image->shapes; sh != NULL; sh = sh->next) {
         if (!(sh->flags & NSVG_FLAGS_VISIBLE)) continue;
         float op = nsvg__clampf(sh->opacity, 0.0f, 1.0f);
@@ -1876,56 +2186,8 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
         for (size_t paIdx = 0; paIdx < nPath; paIdx++) {
             NSVGpath* pa = docOrder[paIdx];
             const bool hole = (depth[paIdx] & 1) != 0;
-            // nanosvg: pts 点数 = 1 + N*3 (N=三次贝塞尔段数，每段 c1/c2/end 三点)，
-            // 浮点步长 6；旧式 (npts-2)/6 只处理了约一半段 → 几何大面积丢失。
-            int nseg = (pa->npts - 1) / 3;
-            if (nseg < 1) continue;
-
-            // 段表: 直线判定 + 相邻段切线尖角判定(细分前一次算清)
-            struct Seg { float p[8]; bool straight; bool corner; };
-            std::vector<Seg> segs;
-            segs.reserve((size_t)nseg);
-            float px = pa->pts[0], py = pa->pts[1];
-            float etx = 0.f, ety = 0.f;   // 上一段终点切线
-            for (int i = 0; i < nseg; i++) {
-                const float* q = pa->pts + 2 + i * 6;
-                float c1x = q[0], c1y = q[1], c2x = q[2], c2y = q[3], ex = q[4], ey = q[5];
-                double ddx = (double)ex - px, ddy = (double)ey - py;
-                if (ddx * ddx + ddy * ddy <= 1e-12) { px = ex; py = ey; continue; }
-                Seg s;
-                s.p[0] = px; s.p[1] = py; s.p[2] = c1x; s.p[3] = c1y;
-                s.p[4] = c2x; s.p[5] = c2y; s.p[6] = ex; s.p[7] = ey;
-                s.straight = svgIsStraightSeg(px, py, c1x, c1y, c2x, c2y, ex, ey);
-                float stx = 0.f, sty = 0.f;
-                svgSegTangent(px, py, c1x, c1y, c2x, c2y, ex, ey, false, stx, sty);
-                s.corner = !segs.empty() && svgIsCorner(etx, ety, stx, sty);
-                svgSegTangent(px, py, c1x, c1y, c2x, c2y, ex, ey, true, etx, ety);
-                px = ex; py = ey;
-                segs.push_back(s);
-            }
-            if (segs.empty()) continue;
-
             std::vector<SvgVecPt> pts;
-            pts.reserve(segs.size() * 2 + 2);
-            pts.push_back({segs[0].p[0], segs[0].p[1]});
-            // (#15264) 统一走 Catmull-Rom: 尖角处重复锚点即精确尖角，共线锚点即精确
-            // 直边(curve.cpp crCornerStructureAnchors 同口径)。不再置 isRect/polyline —
-            // 直角采样分支对 SVG 多边形不可靠(实测纯色矩形/三角填充不显示)。
-            for (const Seg& s : segs) {
-                if (s.corner) pts.push_back(pts.back());
-                if (s.straight) {
-                    pts.push_back({s.p[6], s.p[7]});
-                } else {
-                    svgFlattenBezier(s.p[0], s.p[1], s.p[2], s.p[3], s.p[4], s.p[5],
-                                     s.p[6], s.p[7], kSvgFlatDepth, pts);
-                }
-            }
-            const Seg& f = segs[0];
-            float ft = 0.f, fy = 0.f;
-            svgSegTangent(f.p[0], f.p[1], f.p[2], f.p[3], f.p[4], f.p[5], f.p[6], f.p[7],
-                          false, ft, fy);
-            if (pa->closed && svgIsCorner(etx, ety, ft, fy)) pts.push_back(pts.front());
-
+            if (!svgPathAnchorPts(pa, pts)) continue;
 
             // SVG 语义(#15263 与原图完全一致): 未 'Z' 的子路径**填充时隐式闭合**
             // (thunder.svg 全是无 Z 的填充路径 — 当作开放曲线会整片不渲染)。
@@ -1950,6 +2212,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                 memcpy(c.fillCol1, fc1, 4);
                 c.gx0 = gx0; c.gy0 = gy0; c.gx1 = gx1; c.gy1 = gy1;
                 assignBypass(c);
+                curveVisIdx.push_back(visIdx);     // (#3158) 曲线→shape 序(轨道宿主反查)
                 out.curves.push_back(std::move(c));
             }
             if (hasStroke) {
@@ -1963,6 +2226,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                 memcpy(c.strokeCol, sc, 4);
                 c.strokeOpacity = sOp;
                 assignBypass(c);
+                curveVisIdx.push_back(visIdx);     // (#3158) 曲线→shape 序(轨道宿主反查)
                 out.curves.push_back(std::move(c));
             }
         }
@@ -1987,7 +2251,8 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             }
             return false;
         };
-         for (auto& tr : out.anims) {
+         for (size_t ai = 0; ai < out.anims.size(); ai++) {
+             auto& tr = out.anims[ai];
              tr.targetCurves.clear();
              // ① 内嵌动画: (#3065) 宿主元素原文精确配对(同值多轨道子串匹配
              // 歧义→全曲线命中→物化倍增, t2.svg 4轨道同值=4倍位移实测);
@@ -2035,12 +2300,24 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                 for (size_t i = 0; i < out.curves.size(); i++)
                     if (out.curves[i].docShapeIdx == want) tr.targetCurves.push_back((int)i);
             }
-            // ④ 祖先组(目标=容器 id, 组内全部曲线)
-            if (tr.targetCurves.empty() && !tr.targetId.empty()) {
-                for (size_t i = 0; i < out.curves.size(); i++)
-                    if (groupsHas(out.curves[i].groups, tr.targetId)) tr.targetCurves.push_back((int)i);
-            }
-            // 同源拆分对扩展: 命中曲线的 sibling 后继(填充+描边同 shape 双曲线)
+             // ④ 祖先组(目标=容器 id, 组内全部曲线)
+             if (tr.targetCurves.empty() && !tr.targetId.empty()) {
+                 for (size_t i = 0; i < out.curves.size(); i++)
+                     if (groupsHas(out.curves[i].groups, tr.targetId)) tr.targetCurves.push_back((int)i);
+             }
+             // ⑤ (#3158) 宿主容器形状区间(无 id 容器的组级动画): SMIL 语义=动画
+             // 目标是父元素(影响其全部子孙 shape)。预扫描记录宿主帧 shape 区间
+             // (云/头颈/翅膀/曲柄子组/链条组/use 展开副本内辐条组等无 id 容器)。
+             if (tr.targetCurves.empty() && ai < (int)animRaw.size() &&
+                 !animRaw[ai].shapeIdx.empty()) {
+                 for (size_t i = 0; i < out.curves.size(); i++) {
+                     int dsi = out.curves[i].docShapeIdx;
+                     if (std::find(animRaw[ai].shapeIdx.begin(), animRaw[ai].shapeIdx.end(), dsi)
+                         != animRaw[ai].shapeIdx.end())
+                         tr.targetCurves.push_back((int)i);
+                 }
+             }
+             // 同源拆分对扩展: 命中曲线的 sibling 后继(填充+描边同 shape 双曲线)
             if (!tr.targetCurves.empty()) {
                 std::vector<int> ext;
                 for (size_t i = 0; i < out.curves.size(); i++) {
@@ -2055,7 +2332,111 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                 std::sort(tr.targetCurves.begin(), tr.targetCurves.end());
              }
          }
-     }
+          // (#3158) transform 轨道物化域修正 hostL/hostR 与几何轨道锚点物化:
+          //   基础锚点=画布 px=p·selfT·ancestor·S(nanosvg selfT最内层先应用,
+          //   S=svgViewXform)。SMIL 动画作用于宿主局部域(selfT 被 M 替换/叠加):
+          //     replace → 新锚点=p·M·ancestor·S → M_c=A⁻¹·selfT⁻¹·M·A (hostL=selfT·A, hostR=A)
+          //     sum    → 新锚点=p·selfT·M·ancestor·S → M_c=A⁻¹·M·A (hostL=A, hostR=A)
+          //   A=ancestor·S(祖先链累积×viewBox)。祖先共轭把旋转/缩放搬运到元素中心
+          //   (旧 hostR=S 漏祖先相消→绕画布原点翻滚)。
+          //   selfT: 独立轨道宿主=父容器(parent⁻¹·hostXf 分离); 内嵌轨道宿主=
+          //   shape(原文 transform 属性)。
+         //   几何轨道(d/r/x1…) → 关键帧锚点表(画布 px) + 目标曲线↔子路径标定。
+         {
+             float S[6];
+             svgViewXform(srcText, image->width, image->height, S);
+             auto isXformAttr = [](const std::string& a) {
+                 return a == "translate" || a == "scale" || a == "rotate" ||
+                        a == "skewX" || a == "skewY" || a == "transform" ||
+                        a == "css-transform";
+             };
+             const char* geoAttrs[] = { "d", "x", "y", "width", "height", "rx", "ry",
+                                        "cx", "cy", "r", "x1", "x2", "y1", "y2", "points" };
+             auto isGeoAttr = [&](const std::string& a) {
+                 for (const char* ga : geoAttrs) if (a == ga) return true;
+                 return false;
+             };
+             // 曲线 → 宿主 shape 序 → clipChain(内嵌轨道宿主变换)
+             auto curveHostXf = [&](int ci, float out[6]) -> bool {
+                 if (ci < 0 || ci >= (int)curveVisIdx.size()) return false;
+                 int vi = curveVisIdx[ci];
+                 if (vi < 0 || vi >= (int)pairForShape.size()) return false;
+                 memcpy(out, pairForShape[vi].clipChain, 24);
+                 return true;
+             };
+             for (size_t ai = 0; ai < out.anims.size(); ai++) {
+                 auto& tr = out.anims[ai];
+                 if (tr.keys.empty()) continue;
+                  float selfT[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+                  float A[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};   // (#3158根修) 祖先链·S
+                  bool hasHost = false;
+                  if (ai < (int)animRaw.size()) {           // 独立轨道: 宿主=父容器
+                      float invP[6];
+                      nsvg__xformInverse(invP, animRaw[ai].parentXf);
+                      memcpy(selfT, invP, 24);
+                      nsvg__xformMultiply(selfT, animRaw[ai].hostXf);   // selfT=parent⁻¹·host
+                      // (#3158根修) 祖先链=parentXf(宿主父累积变换)。nanosvg烘焙基础
+                      // 锚点=p·selfT·ancestor·S(selfT最内层先应用), replace后=p·M·ancestor·S
+                      // → 修正X=A⁻¹·selfT⁻¹·M·A(A=ancestor·S)共轭搬运到元素中心。旧
+                      // hostR=S漏祖先相消→rotate绕画布原点(辐条/曲柄全局原点翻滚根因)。
+                      memcpy(A, animRaw[ai].parentXf, 24);
+                      nsvg__xformMultiply(A, S);            // A=parentXf·S
+                      hasHost = true;
+                  } else if (!tr.hostElem.empty()) {        // 内嵌轨道: 宿主=shape
+                      std::string tstr;
+                      if (svgExtractAttr(tr.hostElem, "transform", tstr) && !tstr.empty())
+                          nsvg__parseTransform(selfT, tstr.c_str());
+                      // 内嵌轨道祖先链: 宿主shape累积clipChain=parent_cum·selfT →
+                      // ancestor=clipChain·selfT⁻¹, A=clipChain·selfT⁻¹·S。
+                      float clip[6];
+                      if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], clip)) {
+                          float invSelf[6];
+                          nsvg__xformInverse(invSelf, selfT);
+                          memcpy(A, clip, 24);
+                          nsvg__xformMultiply(A, invSelf);  // A=clipChain·selfT⁻¹
+                          nsvg__xformMultiply(A, S);        // A=clipChain·selfT⁻¹·S
+                      } else {
+                          memcpy(A, S, 24);                 // 无目标曲线→祖先不可得(轨不应用)
+                      }
+                      hasHost = true;
+                  }
+                  if (hasHost && !tr.isCss && isXformAttr(tr.attribute)) {
+                      float L[6];
+                      if (tr.additive == 1) {
+                          memcpy(L, A, 24);                 // sum: hostL=A
+                      } else {                              // replace: hostL=selfT·A
+                          memcpy(L, selfT, 24);
+                          nsvg__xformMultiply(L, A);
+                      }
+                      memcpy(tr.hostL, L, 24);
+                      memcpy(tr.hostR, A, 24);
+                      tr.hasDom = true;
+                  }
+                 if (!tr.isCss && isGeoAttr(tr.attribute) && !tr.hostElem.empty()) {
+                     float XG[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+                     if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], XG))
+                         svgMaterializeGeoTrack(tr, srcText, tr.hostElem, XG, out.curves);
+                 }
+              }
+          }
+         // (#3158) 轨道装载摘要(诊断): 轨道数/目标命中/域修正/几何物化
+         {
+             int nTrk = 0, nHit = 0, nDom = 0, nGeo = 0, nGeoPts = 0;
+             for (const auto& tr : out.anims) {
+                 if (tr.keys.empty()) continue;
+                 nTrk++;
+                 if (!tr.targetCurves.empty()) nHit++;
+                 if (tr.hasDom) nDom++;
+                 if (!tr.geoKeys.empty()) {
+                     nGeo++;
+                     for (const auto& fr : tr.geoKeys)
+                         for (const auto& sub : fr) nGeoPts += (int)sub.size() / 2;
+                 }
+             }
+             dbgPrint("[svganim] 轨道=%d 目标命中=%d 域修正=%d 几何物化=%d(锚点Σ=%d) 曲线=%zu\n",
+                      nTrk, nHit, nDom, nGeo, nGeoPts, out.curves.size());
+         }
+      }
  }
 
 bool decodeSvgVectors(const std::string& path, SvgVectorDoc& out) {
@@ -2110,6 +2491,18 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
     raw.layerId = 1;   // 曲线层几何/身份进指纹 → fp≠0 → 看图走GPU合成+矢量叠加链
     std::string curvesStr, vstyleStr;
     char buf[48];
+    // (#3158) doc.curves 序 → 载体 vd 序映射: parseFccCurvesAttr 会过滤
+    // pts 不足的段(闭合<3/开放<2, 如零面积直线 fill 拆分) — T token 的
+    // targetCurves 若保持 doc 序将与 vd 序错位(动画作用到错误曲线)。
+    std::vector<int> docToVd;
+    docToVd.reserve(doc.curves.size());
+    {
+        int vdN = 0;
+        for (const auto& c : doc.curves) {
+            bool valid = c.pts.size() >= (c.closed ? 3u : 2u);
+            docToVd.push_back(valid ? vdN++ : -1);
+        }
+    }
     for (const SvgVecCurve& c : doc.curves) {
         if (!curvesStr.empty()) curvesStr += "|";
         if (c.polyline) curvesStr += "R:";   // 全直线 → 直角采样(尖角零偏差)
@@ -2182,10 +2575,30 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
     // 解析器按前缀分派, T 对曲线/样式捕获透明(无逗号=非点token跳过)。
     {
         std::vector<svganim::Track> all;
-        for (const auto& a : doc.anims)
-            if (!a.rawXml.empty()) all.push_back(a);
+        for (const auto& a : doc.anims) {
+            if (a.rawXml.empty()) continue;
+            svganim::Track tr = a;
+            // (#3158) doc序→vd序重映射(解析过滤段对齐; geoSubOf 平行同步)
+            tr.targetCurves.clear();
+            tr.geoSubOf.clear();
+            for (size_t k = 0; k < a.targetCurves.size(); k++) {
+                int ci = a.targetCurves[k];
+                int vi = (ci >= 0 && ci < (int)docToVd.size()) ? docToVd[ci] : -1;
+                if (vi >= 0) {
+                    tr.targetCurves.push_back(vi);
+                    if (k < a.geoSubOf.size()) tr.geoSubOf.push_back(a.geoSubOf[k]);
+                }
+            }
+            all.push_back(std::move(tr));
+        }
         std::string animsTok = svganim::encodeAnimPayload(all);
         if (!animsTok.empty()) curvesStr += ";" + fcp::encodeSvgSrcToken(animsTok, 'T');
+    }
+    {   // (#3158 诊断) 载体段计数(定位 doc.curves→curvesStr 丢段)
+        size_t segs = 1;
+        for (char c : curvesStr) if (c == '|') segs++;
+        dbgPrint("[svganim] 载体: doc曲线=%zu 载体段=%zu curves=%zuB vstyles=%zuB\n",
+                 doc.curves.size(), segs, curvesStr.size(), vstyleStr.size());
     }
     raw.curves = std::move(curvesStr);
     raw.vstyles = std::move(vstyleStr);
