@@ -1,4 +1,7 @@
 rem Usage: install.bat [msix]
+rem #3170 (refine2 P0-3): the install route runs a CTest gate before packaging
+rem (build.bat installer path: fcc_tests build + ctest --test-dir . -C Release;
+rem a red test aborts the install). This file just delegates to build.bat.
 rem default: build + silent install of the FULLY-SIGNED setup EXE to
 rem %%LOCALAPPDATA%%\fcc (#2627: EXE is the default route; installer builds
 rem sign everything even without a production cert - local dev cert fallback

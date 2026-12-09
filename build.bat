@@ -390,6 +390,29 @@ if not "%BUILD_INSTALLER%"=="1" (
     )
 )
 
+rem #3170 (refine2 P0-3): CTest gate on the install route - run the unit test
+rem suite BEFORE packaging/install so a red test blocks the shipped installer.
+rem Installer mode skips the general build pass (#1764), so build the test exes
+rem explicitly via the fcc_tests umbrella target first, then ctest. Tests are
+rem pure-CPU and independent of fcc.exe (each links only its own TUs), so this
+rem runs safely before the installer target build. ASCII-only block (#1656).
+if "%BUILD_INSTALLER%"=="1" (
+    echo === CTest gate - unit tests before packaging ===
+    cmake --build . --config %BUILD_CONFIG% --target fcc_tests -- /nologo /m /nr:false /p:IgnoreWarnIntDirSharingDetected=true
+    if errorlevel 1 (
+        echo ERROR: test build failed
+        popd
+        exit /b 1
+    )
+    ctest --test-dir . -C %BUILD_CONFIG% --output-on-failure
+    if errorlevel 1 (
+        echo ERROR: ctest failed - install aborted before packaging
+        popd
+        exit /b 1
+    )
+    echo OK: ctest all green
+)
+
 rem #2523 (owner order: every distributed exe must be signed): when an
 rem installer build (EXE or MSIX) has no real cert configured
 rem (FCC_TS_VAULT/FCC_SIGN_PFX/FCC_SIGN_SHA1 all empty), create a local dev
