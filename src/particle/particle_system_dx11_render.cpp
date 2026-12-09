@@ -330,7 +330,7 @@ static void kickBgCompileEmbeddedProgs() {
         tryC(kFxaaCopyPS, "PSMain", "ps_5_0", &cpB);
         tryC(kBoxPS, "PSMain", "ps_5_0", &bxB);
         if (nOk < nAll)
-            dbgPrint("[particles] #2343 内嵌fxaa/box编译: %d/%d失败: %s\n",
+            LOGW("[particles] #2343 内嵌fxaa/box编译: %d/%d失败: %s\n",
                      nAll - nOk, nAll, dx11LastShaderError());
         fcc::mainThreadPost([vsB, fxB, cpB, bxB] {
             if (particles::g_particleSystem) {
@@ -617,7 +617,7 @@ void ParticleSystem::ensureRenderStateDX() {
         !gpu_->bsEnergyAdd || !gpu_->bsNone ||
         !gpu_->dsTestLequalNoWrite || !gpu_->dsTestLequalWrite ||
         !gpu_->dsTestOffNoWrite || !gpu_->dsTestOffWrite) {
-        dbgPrint("[particles] render state: 创建失败(cb/状态对象不完整)\n");
+        LOGW("[particles] render state: 创建失败(cb/状态对象不完整)\n");
         gpu_->releaseRenderState();   // 部分产物回收, 下帧重试
         return;
     }
@@ -659,7 +659,7 @@ static void kickBgCompileRenderProgs() {
             if (compilePSBlobFrom(kFsRel[i], &b[i * 2 + 1])) nOk++;
         }
         if (nOk < 6)
-            dbgPrint("[particles] #2482 渲染程序后台编译: %d/6失败: %s\n",
+            LOGW("[particles] #2482 渲染程序后台编译: %d/6失败: %s\n",
                      6 - nOk, dx11LastShaderError());
         fcc::mainThreadPost([b] {
             void* pv[6];
@@ -733,7 +733,7 @@ void ParticleSystem::ensureRenderProgramsDX(int domain) {
         Pair& p = pairs[i];
         if (*p.vs && *p.ps) continue;                        // 已编
         if (!compileVSFrom(p.vsRel, p.vs) || !compilePSFrom(p.fsRel, p.ps)) {
-            dbgPrint("[particles] render program build FAILED (%s): %s\n",
+            LOGW("[particles] render program build FAILED (%s): %s\n",
                      p.vsRel, dx11LastShaderError());
             if (*p.vs) { (*p.vs)->Release(); *p.vs = nullptr; }
             if (*p.ps) { (*p.ps)->Release(); *p.ps = nullptr; }
@@ -741,7 +741,7 @@ void ParticleSystem::ensureRenderProgramsDX(int domain) {
             kickBgCompileRenderProgs();   // #2482: 后台编译自愈(拒绝≠永久熔断)
             return;
         }
-        dbgPrint("[particles] render program lazy build OK: %s\n", p.vsRel);
+        LOGI("[particles] render program lazy build OK: %s\n", p.vsRel);
     }
 }
 
@@ -776,7 +776,7 @@ void ParticleSystem::ensureMeshHostDX(int type) {
     snprintf(frel, sizeof(frel), "hlsl/particle/fs_mesh_%s.hlsl", name);
     if (!compileVSFrom(vrel, &gpu_->meshVSByType[type]) ||
         !compilePSFrom(frel, &gpu_->meshPSByType[type])) {
-        dbgPrint("[particles] mesh host build FAILED (%s): %s — 回退uber+后台自愈\n",
+        LOGW("[particles] mesh host build FAILED (%s): %s — 回退uber+后台自愈\n",
                  vrel, dx11LastShaderError());
         if (gpu_->meshVSByType[type]) { gpu_->meshVSByType[type]->Release(); gpu_->meshVSByType[type] = nullptr; }
         if (gpu_->meshPSByType[type]) { gpu_->meshPSByType[type]->Release(); gpu_->meshPSByType[type] = nullptr; }
@@ -787,7 +787,7 @@ void ParticleSystem::ensureMeshHostDX(int type) {
         hostKickBg_ = true;   // 提交过后不再每帧重kick(adopt成功即清)
         return;   // 不熔断: uber兜底渲染继续
     }
-    dbgPrint("[particles] mesh host lazy build OK: %s\n", vrel);
+    LOGI("[particles] mesh host lazy build OK: %s\n", vrel);
     hostKickBg_ = false;   // 主线程可编即恢复正常懒编译
 }
 
@@ -1094,7 +1094,7 @@ void ParticleSystem::ensureRippleSim() {
         double nowT = platformGetTime();
         if (nowT - s_lastFailLog >= 30.0) {
             s_lastFailLog = nowT;
-            dbgPrint("[particles] ripple sim: program build FAILED (dropVS=%d dropPS=%d updVS=%d updPS=%d rndVS=%d rndPS=%d): %s\n",
+            LOGW("[particles] ripple sim: program build FAILED (dropVS=%d dropPS=%d updVS=%d updPS=%d rndVS=%d rndPS=%d): %s\n",
                      gpu_->rippleDropVS != nullptr, gpu_->rippleDropPS != nullptr,
                      gpu_->rippleUpdateVS != nullptr, gpu_->rippleUpdatePS != nullptr,
                      gpu_->rippleRenderVS != nullptr, gpu_->rippleRenderPS != nullptr,
@@ -1138,7 +1138,7 @@ void ParticleSystem::ensureRippleSim() {
         g_dx11.context->ClearRenderTargetView(gpu_->rippleRtv[i], black);
     }
     if (!ok) {
-        dbgPrint("[particles] ripple sim: FBO/tex create FAILED\n");
+        LOGW("[particles] ripple sim: FBO/tex create FAILED\n");
         destroyRippleSim();
         ++rippleSimFailCnt_;
         return;
@@ -1147,7 +1147,7 @@ void ParticleSystem::ensureRippleSim() {
     rippleRead_ = 1;
     rippleSimReady_ = true;
     rippleSimFailCnt_ = 0;
-    dbgPrint("[particles] ripple sim ready: res=%d RG32F ping-pong (DX自持波场, PS draw零CPU上传)\n",
+    LOGI("[particles] ripple sim ready: res=%d RG32F ping-pong (DX自持波场, PS draw零CPU上传)\n",
              rippleResolution_);
 }
 
@@ -1513,7 +1513,7 @@ bool ParticleSystem::ensureSmokeCloudRT() {
         d.StructureByteStride = 16;
         if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &g.smokeAccBuf)) ||
             !g.smokeAccBuf) {
-            dbgPrint("[smoke3d] fail@accBuf %ux%ux%d=%uB\n", nx, ny, nz, d.ByteWidth);
+            LOGW("[smoke3d] fail@accBuf %ux%ux%d=%uB\n", nx, ny, nz, d.ByteWidth);
             goto smoke_fail;
         }
         D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
@@ -1522,7 +1522,7 @@ bool ParticleSystem::ensureSmokeCloudRT() {
         ud.Buffer.NumElements = accN;
         if (FAILED(g_dx11.device->CreateUnorderedAccessView(
                 g.smokeAccBuf, &ud, &g.smokeAccUav))) {
-            dbgPrint("[smoke3d] fail@accUav\n");
+            LOGW("[smoke3d] fail@accUav\n");
             goto smoke_fail;
         }
         D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
@@ -1531,7 +1531,7 @@ bool ParticleSystem::ensureSmokeCloudRT() {
         sd.Buffer.NumElements = accN;
         if (FAILED(g_dx11.device->CreateShaderResourceView(
                 g.smokeAccBuf, &sd, &g.smokeAccSrv))) {
-            dbgPrint("[smoke3d] fail@accSrv\n");
+            LOGW("[smoke3d] fail@accSrv\n");
             goto smoke_fail;
         }
     }
@@ -1551,7 +1551,7 @@ bool ParticleSystem::ensureSmokeCloudRT() {
         d.StructureByteStride = 16;
         if (FAILED(g_dx11.device->CreateBuffer(&d, nullptr, &g.smokeAccLoBuf)) ||
             !g.smokeAccLoBuf) {
-            dbgPrint("[smoke3d] fail@accLoBuf %ux%ux%u=%uB\n",
+            LOGW("[smoke3d] fail@accLoBuf %ux%ux%u=%uB\n",
                      nxL, nyL, nzL, d.ByteWidth);
             goto smoke_fail;
         }
@@ -1561,7 +1561,7 @@ bool ParticleSystem::ensureSmokeCloudRT() {
         ud.Buffer.NumElements = accLoN;
         if (FAILED(g_dx11.device->CreateUnorderedAccessView(
                 g.smokeAccLoBuf, &ud, &g.smokeAccLoUav))) {
-            dbgPrint("[smoke3d] fail@accLoUav\n");
+            LOGW("[smoke3d] fail@accLoUav\n");
             goto smoke_fail;
         }
     }
@@ -1573,14 +1573,14 @@ bool ParticleSystem::ensureSmokeCloudRT() {
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
         if (FAILED(g_dx11.device->CreateTexture3D(&d, nullptr, &g.smokeFieldTex[i])) ||
             !g.smokeFieldTex[i]) {
-            dbgPrint("[smoke3d] fail@fieldTex%d %dx%dx%d\n", i, nx, ny, nz);
+            LOGW("[smoke3d] fail@fieldTex%d %dx%dx%d\n", i, nx, ny, nz);
             goto smoke_fail;
         }
         if (FAILED(g_dx11.device->CreateUnorderedAccessView(
                 g.smokeFieldTex[i], nullptr, &g.smokeFieldUav[i])) ||
             FAILED(g_dx11.device->CreateShaderResourceView(
                 g.smokeFieldTex[i], nullptr, &g.smokeFieldSrv[i]))) {
-            dbgPrint("[smoke3d] fail@fieldView%d\n", i);
+            LOGW("[smoke3d] fail@fieldView%d\n", i);
             goto smoke_fail;
         }
         const float fz[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // 清场(初始内容未定义)
@@ -1600,13 +1600,13 @@ bool ParticleSystem::ensureSmokeCloudRT() {
                 g.smokeVolTex, nullptr, &g.smokeVolRtv)) ||
             FAILED(g_dx11.device->CreateShaderResourceView(
                 g.smokeVolTex, nullptr, &g.smokeVolSrv))) {
-            dbgPrint("[smoke3d] fail@volRT %dx%d\n", vw, vh);
+            LOGW("[smoke3d] fail@volRT %dx%d\n", vw, vh);
             goto smoke_fail;
         }
         const float fz[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         g_dx11.context->ClearRenderTargetView(g.smokeVolRtv, fz);
     }
-    dbgPrint("[smoke3d] 资源就绪: 网格%dx%dx%d(vox=%dpx) volRT=%dx%d(pct=%d) acc=%.1fMB\n",
+    LOGI("[smoke3d] 资源就绪: 网格%dx%dx%d(vox=%dpx) volRT=%dx%d(pct=%d) acc=%.1fMB\n",
              nx, ny, nz, vox, vw, vh, pct, accN * 16.0f / 1048576.0f);
     return true;
 smoke_fail:
@@ -1625,7 +1625,7 @@ smoke_fail:
     g.smokeGN[0] = g.smokeGN[1] = g.smokeGN[2] = 0;
     g.smokeVolW = g.smokeVolH = 0;
     g.smokeCloudBroken = true;
-    dbgPrint("[smoke3d] !!! 资源创建失败 — 本运行禁用烟雾3D体积云\n");
+    LOGW("[smoke3d] !!! 资源创建失败 — 本运行禁用烟雾3D体积云\n");
     return false;
 }
 
@@ -1735,7 +1735,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         static int s_meshErrReported = 0;
         if (s_meshErrReported < 3) {
             s_meshErrReported++;
-            dbgPrint("[particle_render] !!! MESH PIPELINE BROKEN: vs=%d ps=%d ssbo=%d verts=%d — Leaf/Petal/Paper will be INVISIBLE!\n",
+            LOGW("[particle_render] !!! MESH PIPELINE BROKEN: vs=%d ps=%d ssbo=%d verts=%d — Leaf/Petal/Paper will be INVISIBLE!\n",
                      gpu_->meshVS != nullptr, gpu_->meshPS != nullptr,
                      gpu_->meshVerts.buf != nullptr, meshTotalVerts_);
         }
@@ -3140,14 +3140,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 if (!gpu_->lightResolveVS &&
                     !compileVSFrom("hlsl/particle/vs_light_resolve.hlsl",
                                    &gpu_->lightResolveVS)) {
-                    dbgPrint("[particles] 流光点光resolve VS构建失败: %s\n",
+                    LOGW("[particles] 流光点光resolve VS构建失败: %s\n",
                              dx11LastShaderError());
                     gpu_->lightResolveVS = nullptr;
                 }
                 if (!gpu_->lightPS &&
                     !compilePSFrom("hlsl/particle/fs_light_resolve.hlsl",
                                    &gpu_->lightPS)) {
-                    dbgPrint("[particles] 流光点光resolve PS构建失败: %s\n",
+                    LOGW("[particles] 流光点光resolve PS构建失败: %s\n",
                              dx11LastShaderError());
                     gpu_->lightPS = nullptr;
                 }
@@ -3155,7 +3155,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 if (!gpu_->lightSpotPS &&
                     !compilePSFrom("hlsl/particle/fs_light_spot.hlsl",
                                    &gpu_->lightSpotPS)) {
-                    dbgPrint("[particles] 光影点光粒子PS构建失败: %s\n",
+                    LOGW("[particles] 光影点光粒子PS构建失败: %s\n",
                              dx11LastShaderError());
                     gpu_->lightSpotPS = nullptr;
                 }
@@ -3248,7 +3248,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     if (prevDsv) prevDsv->Release();
     if (rIdx <= 3 || (s_rT2[3] - s_rT2[0]) > 50.0 ||
         (rIdx % 120) == 0)   // #2343诊断: 周期打实例数(查回读滞后)
-        dbgPrint("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d fishAlive=%d hailAlive=%d flakeAlive=%d birdAlive=%d insectAlive=%d paperAlive=%d smokeAlive=%d)\n",
+        LOGD("[rndr#%d] mesh=%.1f bb=%.1f total=%.1f (meshAlive=%d bbAlive=%d fishAlive=%d hailAlive=%d flakeAlive=%d birdAlive=%d insectAlive=%d paperAlive=%d smokeAlive=%d)\n",
                  rIdx, s_rT2[1] - s_rT2[0], s_rT2[2] - s_rT2[1],
                  s_rT2[3] - s_rT2[0], lastMeshAlive_, lastBbAlive_,
                  lastFishAlive_, lastHailAlive_, lastFlakeAlive_,
@@ -3445,7 +3445,7 @@ bool ParticleSystem::precompileEmbeddedProgs() {
             b->Release();
         } else {
             ok = false;
-            dbgPrint("[particles] precompile: %s 失败: %s\n", e.rel,
+            LOGW("[particles] precompile: %s 失败: %s\n", e.rel,
                      dx11LastShaderError());
         }
     }
@@ -3467,7 +3467,7 @@ void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &ssTex)) || !ssTex) {
-        dbgPrint("[particles] #2343 supersample RT创建失败\n"); ssBroken = true; return;
+        LOGW("[particles] #2343 supersample RT创建失败\n"); ssBroken = true; return;
     }
     D3D11_RENDER_TARGET_VIEW_DESC rd = {};
     rd.Format = td.Format;
@@ -3482,7 +3482,7 @@ void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
     dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;   // 与主RT深度同格式
     dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
     if (FAILED(g_dx11.device->CreateTexture2D(&dd, nullptr, &ssDepthTex)) || !ssDepthTex) {
-        dbgPrint("[particles] #2343 supersample深度创建失败\n"); ssBroken = true; return;
+        LOGW("[particles] #2343 supersample深度创建失败\n"); ssBroken = true; return;
     }
     D3D11_DEPTH_STENCIL_VIEW_DESC dsd = {};
     dsd.Format = dd.Format;
@@ -3495,7 +3495,7 @@ void ParticleSystem::GPUResources::ensureSupersampleRT(int w, int h, int ss) {
     // 未就位期间本帧AA跳过(模型走常规通道), 换装后自动生效
     if (!boxVS || !boxPS) { kickBgCompileEmbeddedProgs(); return; }
     if (!cbBox || !ssRtv || !ssSrv || !ssDsv) { ssBroken = true; return; }
-    dbgPrint("[particles] #2343 supersample RT %dx%d (ss=%d) built\n", w, h, ss);
+    LOGI("[particles] #2343 supersample RT %dx%d (ss=%d) built\n", w, h, ss);
 }
 
 // ============================================================================
@@ -3523,7 +3523,7 @@ void ParticleSystem::GPUResources::ensureLightRT(int w, int h) {
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &lightTex)) || !lightTex) {
-        dbgPrint("[particles] 流光点光能量RT创建失败\n"); lightBroken = true; return;
+        LOGW("[particles] 流光点光能量RT创建失败\n"); lightBroken = true; return;
     }
     D3D11_RENDER_TARGET_VIEW_DESC rd = {};
     rd.Format = td.Format;
@@ -3570,7 +3570,7 @@ void ParticleSystem::resolveLightToSceneDX() {
     // 能量RT域(uLightDomain)=g_dx11.width/height — 与场景RT同尺寸1:1,
     // 不一致则UV归一域错位(防御: 跳过并打印, 正常不会发生)
     if ((int)sd.Width != lightFullW_ || (int)sd.Height != lightFullH_) {
-        dbgPrint("[particles] #2420 resolve: 场景RT %ux%u != 光域 %dx%d, 跳过\n",
+        LOGW("[particles] #2420 resolve: 场景RT %ux%u != 光域 %dx%d, 跳过\n",
                  sd.Width, sd.Height, lightFullW_, lightFullH_);
         sceneTex->Release();
         dstRtv->Release();
