@@ -4611,6 +4611,21 @@ static bool aboutLink(const char *label, const ImVec4 &col) {
 // ============================================================================
 // Settings window
 // ============================================================================
+// (#3168 refine2 §3项11) 前置声明: renderSettingsWindow 拆分出的tab/分区函数(定义于下方)
+static void renderGeneralHeaderSection();      // 语言+文件关联+缩略图
+static void renderGeneralDisplaySection();     // 显示/特效/FPS/字体字号
+static void renderGeneralThemeSection();       // 主题颜色(预设+调色板)
+static void renderGeneralTipsSection();        // 提示引导(toast清单)
+static void renderGeneralShadowSection();      // 阴影
+static void renderGeneralBezierSection();      // 贝塞尔曲线
+static void renderGeneralMediaSection();       // 音乐视频(MPV)
+static void renderGeneralInteractionSection(); // 交互与缩放
+static void renderGeneralTab();
+static void renderPhysicsTab();
+static void renderInputTab();
+static void renderPluginsTab();
+static void renderAboutTab();
+
 void renderSettingsWindow() {
   static psnap::Ctx s_snapCtx = [] {
     psnap::Ctx c;
@@ -4713,6 +4728,41 @@ void renderSettingsWindow() {
   ImGui::BeginChild("##settings_body", ImVec2(0, -footerH),
                     ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
   if (ImGui::BeginTabBar("##SettingsTabs")) {
+    renderGeneralTab();
+    renderPhysicsTab();
+    renderInputTab();
+    renderPluginsTab();
+    renderAboutTab();
+    s_forceTabSwitch = false; // one-shot consumed
+    ImGui::EndTabBar();
+  }
+  ImGui::EndChild();
+
+  // ---- 底部非滚动区: 关闭按钮(i18n, 居中, 不随各页内容滚动) ----
+  ImGui::Separator();
+  {
+    const char *closeLabel = _("关闭");
+    float btnW = ImGui::CalcTextSize(closeLabel).x +
+                 ImGui::GetStyle().FramePadding.x * 2.0f;
+    float avail = ImGui::GetContentRegionAvail().x;
+    if (avail > btnW)
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - btnW) * 0.5f);
+    if (ImGui::Button(closeLabel))
+      closeSettings();
+  }
+
+  psnap::end(s_snapCtx);
+  ImGui::End();
+
+  // Auto-save: any slider/checkbox change persists to fcc.json via the
+  // per-frame settingsTick() in renderer.cpp (500ms throttle).
+}
+
+// (#3168 refine2 §3项11) renderSettingsWindow 巨型函数拆分: 各tab独立小函数。
+// 纯搬运——tab壳(BeginTabItem头/EndTabItem)+分区顺序调用, 内容行逐字保留原缩进;
+// 壳内调用顺序=原tab顺序, s_forceTabSwitch 复位/EndTabBar/EndChild/关闭按钮/
+// psnap::end 时机不变(外壳尾段自原函数尾整体前移至此)。
+static void renderGeneralTab() {
     // ---- 常规 (显示+缩放+阴影+交互+关联+语言) ----
     if (ImGui::BeginTabItem(
             _("常规"), nullptr,
@@ -4729,6 +4779,22 @@ void renderSettingsWindow() {
                        ImGui::GetWindowContentRegionMin().x;
       ImGui::PushItemWidth(contentW * 0.5f);
 
+      renderGeneralHeaderSection();
+      renderGeneralDisplaySection();
+      renderGeneralThemeSection();
+      renderGeneralTipsSection();
+      renderGeneralShadowSection();
+      renderGeneralBezierSection();
+      renderGeneralMediaSection();
+      renderGeneralInteractionSection();
+
+      ImGui::PopItemWidth();
+      ImGui::EndChild();
+      ImGui::EndTabItem();
+    }
+}
+
+static void renderGeneralHeaderSection() {
       // ---- 语言 ----
       ImGui::TextColored(getAccentColor(), _("语言"));
       auto langs = I18n::instance().availableLanguages(); // 加锁副本(运行期注册并发)
@@ -4770,7 +4836,9 @@ void renderSettingsWindow() {
               "%s",
               _("在 Windows 文件资源管理器中显示 fcc 支持格式（图像/视频/音乐/3D 模型）的缩略图"));
       }
+}
 
+static void renderGeneralDisplaySection() {
       // ---- 显示 ----
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("显示"));
@@ -5051,7 +5119,9 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
+}
 
+static void renderGeneralThemeSection() {
       // ---- 主题颜色 ----
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("主题颜色"));
@@ -5195,7 +5265,9 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
+}
 
+static void renderGeneralTipsSection() {
       // ---- 提示引导 (#2860)：toast 提示管理清单（默认折叠）----
       // 勾选=该提示正常弹出；取消勾选=不再弹出（同 toast 尾部「不再提示」链接）。
       ImGui::Separator();
@@ -5243,7 +5315,9 @@ void renderSettingsWindow() {
           }
         }
       }
+}
 
+static void renderGeneralShadowSection() {
       // ---- 阴影（合并到显示） ----
       ImGui::Separator();
       configCheckbox(_("阴影开关"), &g_config.shadowEnabled);
@@ -5253,7 +5327,9 @@ void renderSettingsWindow() {
                         "%.2f");
       configSliderFloat(_("扩散范围"), &g_config.shadowSpread, 0.0f, 48.0f,
                         "%.0f");
+}
 
+static void renderGeneralBezierSection() {
       // ---- 贝塞尔曲线 ----
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("贝塞尔曲线"));
@@ -5270,7 +5346,9 @@ void renderSettingsWindow() {
                       64);
       configSliderFloat(_("控制点半径"), &g_config.bezierHandleRadius, 4.0f,
                         30.0f, "%.0f");
+}
 
+static void renderGeneralMediaSection() {
       // ---- 音乐视频（仅MPV插件加载成功时显示） ----
       if (media::available()) {
         ImGui::Separator();
@@ -5370,7 +5448,9 @@ void renderSettingsWindow() {
         }
 
       }
+}
 
+static void renderGeneralInteractionSection() {
       // ---- 交互与缩放 ----
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("交互与缩放"));
@@ -5422,11 +5502,9 @@ void renderSettingsWindow() {
       configSliderFloat(_("动画时长"), &g_config.zoomAnimDuration, 0.0f, 0.3f,
                         "%.2f");
 
-      ImGui::PopItemWidth();
-      ImGui::EndChild();
-      ImGui::EndTabItem();
-    }
+}
 
+static void renderPhysicsTab() {
     // ---- 物理相关 (局部物理+全图动感+微风) ----
     if (ImGui::BeginTabItem(
             _("物理"), nullptr,
@@ -5585,11 +5663,14 @@ void renderSettingsWindow() {
                      "%.3f");
       sysSliderFloat(_("波纹频率"), &systemPhysics().windFrequency, 0.0f, 3.0f,
                      "%.2f");
+
       ImGui::PopItemWidth();
       ImGui::EndChild();
       ImGui::EndTabItem();
     }
+}
 
+static void renderInputTab() {
     // ---- 键鼠设置 ----
     {
       ImGuiTabItemFlags inputFlags =
@@ -5713,7 +5794,9 @@ void renderSettingsWindow() {
         ImGui::EndTabItem();
       }
     }
+}
 
+static void renderPluginsTab() {
     // ---- 扩展（安装区: 添加本地/URL下载/搜索 + 插件/扩展管理 + 插件API） ----
     if (ImGui::BeginTabItem(
             _("扩展"), nullptr,
@@ -6837,8 +6920,9 @@ void renderSettingsWindow() {
       }
       ImGui::EndTabItem();
     }
+}
 
-
+static void renderAboutTab() {
     // ---- 关于 ----
     if (ImGui::BeginTabItem(
             _("关于"), nullptr,
@@ -7201,30 +7285,6 @@ void renderSettingsWindow() {
       ImGui::EndChild();
       ImGui::EndTabItem();
     }
-
-    s_forceTabSwitch = false; // one-shot consumed
-    ImGui::EndTabBar();
-  }
-  ImGui::EndChild();
-
-  // ---- 底部非滚动区: 关闭按钮(i18n, 居中, 不随各页内容滚动) ----
-  ImGui::Separator();
-  {
-    const char *closeLabel = _("关闭");
-    float btnW = ImGui::CalcTextSize(closeLabel).x +
-                 ImGui::GetStyle().FramePadding.x * 2.0f;
-    float avail = ImGui::GetContentRegionAvail().x;
-    if (avail > btnW)
-      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - btnW) * 0.5f);
-    if (ImGui::Button(closeLabel))
-      closeSettings();
-  }
-
-  psnap::end(s_snapCtx);
-  ImGui::End();
-
-  // Auto-save: any slider/checkbox change persists to fcc.json via the
-  // per-frame settingsTick() in renderer.cpp (500ms throttle).
 }
 
 // ============================================================================
