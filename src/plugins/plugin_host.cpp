@@ -713,7 +713,7 @@ static void cb_log(const char* fmt, ...) {
     char buf[4096];
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    dbgPrint("[Plugin] %s", buf);
+    LOGD("[Plugin] %s", buf);
 }
 
 // Window
@@ -1060,7 +1060,7 @@ static bool cb_decode_image_file(const char* path, int maxDim,
         if (fs::is_regular_file(fp)) {
             auto sz = fs::file_size(fp);
             if (sz > 100 * 1024 * 1024) { // 100MB 上限
-                dbgPrint("[decode_image_file] 文件过大(%zuMB)，拒绝解码: %s\n",
+                LOGW("[decode_image_file] 文件过大(%zuMB)，拒绝解码: %s\n",
                          (size_t)sz / (1024*1024), path);
                 return false;
             }
@@ -1833,7 +1833,7 @@ static void thumbWorker() {
             auto* mpv = PluginHost::instance().mpv();
             // 视频条用较小 maxDim 加速 SW 缩放（显示端可双线性放大）
             const int vdim = item.maxDim > 0 ? std::min(item.maxDim, 192) : 192;
-            dbgPrint("[thumbWorker] video: mpv=%p video_thumbnail=%p vdim=%d %s\n",
+            LOGD("[thumbWorker] video: mpv=%p video_thumbnail=%p vdim=%d %s\n",
                      (void*)mpv, mpv ? (void*)mpv->video_thumbnail : nullptr,
                      vdim, item.path.c_str());
             if (mpv && mpv->video_thumbnail) {
@@ -2010,10 +2010,10 @@ static void thumbWorker() {
                 // 窗)与系统缩略图共用。多页仅首页代表整个文件(同上规则)。
                 if (encFcc != 0) {
                     if (!thumbgen::writeThumbCache(phys, buf.data(), pd.w, pd.h))
-                        dbgPrint("[thumbWorker] (#15378) 加密fcc缩略图落盘失败: %s\n",
+                        LOGW("[thumbWorker] (#15378) 加密fcc缩略图落盘失败: %s\n",
                                  phys.c_str());
                     else
-                        dbgPrint("[thumbWorker] (#15378) 加密fcc缩略图落盘: %s (%dx%d)\n",
+                        LOGD("[thumbWorker] (#15378) 加密fcc缩略图落盘: %s (%dx%d)\n",
                                  phys.c_str(), pd.w, pd.h);
                 }
                 size_t sl = phys.find_last_of("/\\");
@@ -2037,7 +2037,7 @@ static void thumbWorker() {
                     if (!thumbCacheFresh(utf8ToPath(cPath), srcP)) {
                         fccEnsureHiddenDir(utf8ToPath(cDir));
                         if (thumbCacheEncodeWrite(cPath, buf.data(), pd.w, pd.h))
-                            dbgPrint("[thumbWorker] plugin thumb disk cache wrote: %s (%dx%d)\n",
+                            LOGD("[thumbWorker] plugin thumb disk cache wrote: %s (%dx%d)\n",
                                      cPath.c_str(), pd.w, pd.h);
                     }
                 }
@@ -2447,10 +2447,10 @@ static void cb_set_busy_state(const char* name, bool enabled) {
     if (!g_hwnd) return;
     if (enabled) {
         SetPropW(g_hwnd, L"fcc_plugin_busy", (HANDLE)1);
-        dbgPrint("[Plugin] busy state ON: %s\n", name ? name : "?");
+        LOGD("[Plugin] busy state ON: %s\n", name ? name : "?");
     } else {
         RemovePropW(g_hwnd, L"fcc_plugin_busy");
-        dbgPrint("[Plugin] busy state OFF: %s\n", name ? name : "?");
+        LOGD("[Plugin] busy state OFF: %s\n", name ? name : "?");
     }
 #endif
 }
@@ -2477,7 +2477,7 @@ static const char* cb_get_arg_value(const char* key) {
 static bool cb_register_format(const char* ext, int category) {
     if (!ext || !ext[0]) return false;
     PluginHost::instance().registerExtension(ext);
-    dbgPrint("[Plugin] Registered format: %s (cat=%d)\n", ext, category);
+    LOGD("[Plugin] Registered format: %s (cat=%d)\n", ext, category);
     return true;
 }
 // v48 (#2940): 插件格式系统默认关联声明 — 主体侧走勾选同链(含UserChoice+
@@ -3684,7 +3684,7 @@ void PluginHost::scanPlugins(const std::string& dir) {
             enabled = false;
 
         if (!enabled) {
-            dbgPrint("[Plugin] Skipping %s (disabled in settings)\n", name.c_str());
+            LOGD("[Plugin] Skipping %s (disabled in settings)\n", name.c_str());
             continue;
         }
 
@@ -3766,7 +3766,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     // double-register and corrupt bridged state like m_videoFuncs/m_videoHandle).
     for (auto& existing : m_plugins) {
         if (existing.dllPath == path) {
-            dbgPrint("[Plugin] Already loaded: %s (skipped)\n", path.c_str());
+            LOGD("[Plugin] Already loaded: %s (skipped)\n", path.c_str());
             return existing.initialized;
         }
     }
@@ -3775,11 +3775,11 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     HMODULE dll = LoadLibraryW(dllFsPath.wstring().c_str());
     if (!dll) {
         DWORD err = GetLastError();
-        dbgPrint("[Plugin] Failed to load %s (GetLastError=%lu)\n", path.c_str(), err);
+        LOGW("[Plugin] Failed to load %s (GetLastError=%lu)\n", path.c_str(), err);
         if (err == 126) { // ERROR_MOD_NOT_FOUND
-            dbgPrint("[Plugin] → Missing dependency DLL.\n");
+            LOGW("[Plugin] → Missing dependency DLL.\n");
         } else if (err == 193) { // ERROR_BAD_EXE_FORMAT
-            dbgPrint("[Plugin] → Bad DLL format (32/64-bit mismatch?).\n");
+            LOGW("[Plugin] → Bad DLL format (32/64-bit mismatch?).\n");
         }
         return false;
     }
@@ -3788,7 +3788,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     typedef const FccPluginApi* (*GetApiFn)();
     auto getApi = (GetApiFn)GetProcAddress(dll, "fcc_plugin_get_api");
     if (!getApi) {
-        dbgPrint("[Plugin] %s: missing fcc_plugin_get_api export, not a standard plugin\n",
+        LOGW("[Plugin] %s: missing fcc_plugin_get_api export, not a standard plugin\n",
                  pathToUtf8(utf8ToPath(path).filename()).c_str());
         FreeLibrary(dll);
         return false;
@@ -3801,7 +3801,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     //  插件仅读其编译时可见的前段字段) → 接受。
     if (!api || api->version > FCC_PLUGIN_API_VERSION ||
         api->version < FCC_PLUGIN_API_VERSION_MIN) {
-        dbgPrint("[Plugin] %s: API version incompatible (plugin %u, host %d, min %d)\n",
+        LOGW("[Plugin] %s: API version incompatible (plugin %u, host %d, min %d)\n",
                  pathToUtf8(utf8ToPath(path).filename()).c_str(),
                  api ? api->version : 0, FCC_PLUGIN_API_VERSION,
                  FCC_PLUGIN_API_VERSION_MIN);
@@ -3824,7 +3824,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     p.dllHandle = dll;
     p.initialized = ok;
 
-    dbgPrint("[Plugin] Loaded: %s (%s) [%d] %s\n",
+    LOGI("[Plugin] Loaded: %s (%s) [%d] %s\n",
              p.name.c_str(), p.description.c_str(), (int)p.category,
              ok ? "OK" : "INIT FAILED");
 
@@ -3958,14 +3958,14 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvLoading.store(false, std::memory_order_release);
         m_mpvFailed.store(false, std::memory_order_release);
         s_loadCV.notify_all();   // 序14: mpv装载成功沿唤醒等待者
-        dbgPrint("[Plugin] Video plugin registered + legacy bridge: %s\n", p.name.c_str());
+        LOGI("[Plugin] Video plugin registered + legacy bridge: %s\n", p.name.c_str());
     }
 
     // Image processing plugin
     if (api->category == FCC_CAT_IMAGE_PROC && api->funcs) {
         const auto* ipf = static_cast<const FccImageProcPluginFuncs*>(api->funcs);
         m_imgProcFuncs = std::make_unique<FccImageProcPluginFuncs>(*ipf);
-        dbgPrint("[Plugin] Image processing plugin registered: %s\n", p.name.c_str());
+        LOGI("[Plugin] Image processing plugin registered: %s\n", p.name.c_str());
     }
 
     // v4: File format plugin
@@ -3994,24 +3994,24 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
                 registerExtension(ext);
                 int idx = (int)m_plugins.size() - 1;
                 m_extToPluginIdx[ext] = idx;
-                dbgPrint("[Plugin] File format plugin supports: %s\n", ext);
+                LOGD("[Plugin] File format plugin supports: %s\n", ext);
             }
         }
-        dbgPrint("[Plugin] File format plugin registered: %s\n", p.name.c_str());
+        LOGI("[Plugin] File format plugin registered: %s\n", p.name.c_str());
     }
 
     // v4: Display/rendering plugin
     if (api->category == FCC_CAT_RENDERER && api->funcs) {
         const auto* df = static_cast<const FccDisplayPluginFuncs*>(api->funcs);
         m_displayFuncs = std::make_unique<FccDisplayPluginFuncs>(*df);
-        dbgPrint("[Plugin] Display/rendering plugin registered: %s\n", p.name.c_str());
+        LOGI("[Plugin] Display/rendering plugin registered: %s\n", p.name.c_str());
     }
 
     // v4: Physics plugin
     if ((api->category == FCC_CAT_PHYSICS || api->category == FCC_CAT_SOFTBODY) && api->funcs) {
         const auto* pf = static_cast<const FccPhysicsPluginFuncs*>(api->funcs);
         m_physicsFuncs = std::make_unique<FccPhysicsPluginFuncs>(*pf);
-        dbgPrint("[Plugin] Physics plugin registered: %s\n", p.name.c_str());
+        LOGI("[Plugin] Physics plugin registered: %s\n", p.name.c_str());
     }
 
     return ok;
@@ -4050,11 +4050,11 @@ void PluginHost::update(double curTime) {
             try {
                 p.api->update(curTime);
             } catch (const std::exception& e) {
-                dbgPrint("[PluginHost] 插件'%s' update异常: %s\n",
+                LOGW("[PluginHost] 插件'%s' update异常: %s\n",
                          p.name.c_str(), e.what());
                 throw;
             } catch (...) {
-                dbgPrint("[PluginHost] 插件'%s' update未知异常\n", p.name.c_str());
+                LOGW("[PluginHost] 插件'%s' update未知异常\n", p.name.c_str());
                 throw;
             }
         }
@@ -4318,7 +4318,7 @@ bool PluginHost::waitForScanDone(int timeoutMs) {
 // ============================================================================
 
 bool PluginHost::load(bool mpvEnabled) {
-    dbgPrint("[Plugin] Starting async plugin loading (non-blocking)\n");
+    LOGI("[Plugin] Starting async plugin loading (non-blocking)\n");
 
     m_pluginsScanning.store(true, std::memory_order_release);
 
@@ -4341,7 +4341,7 @@ bool PluginHost::load(bool mpvEnabled) {
             if (!hooked.empty()) {
                 pluginsDir = hooked + "\\plugins";
                 SetDllDirectoryW(fcc::utf8ToWide(pluginsDir).c_str());
-                dbgPrint("[Plugin] installer-mode plugins dir: %s\n",
+                LOGD("[Plugin] installer-mode plugins dir: %s\n",
                          pluginsDir.c_str());
             }
         }
@@ -4352,7 +4352,7 @@ bool PluginHost::load(bool mpvEnabled) {
         // SetDllDirectory → 目录内依赖 dll 同样可解析。
         for (auto& dir : g_config.localPluginDirs) {
             if (dir.empty()) continue;
-            dbgPrint("[Plugin] scanning local plugin dir: %s\n", dir.c_str());
+            LOGD("[Plugin] scanning local plugin dir: %s\n", dir.c_str());
             scanPlugins(dir);
         }
 
@@ -4368,21 +4368,21 @@ bool PluginHost::load(bool mpvEnabled) {
             m_mpvFailed.store(true, std::memory_order_release);
             m_mpvLoading.store(false, std::memory_order_release);
             s_loadCV.notify_all();   // 序14: mpv失败沿唤醒等待者
-            dbgPrint("[Plugin] MPV plugin was requested but not loaded — marking as failed\n");
+            LOGW("[Plugin] MPV plugin was requested but not loaded — marking as failed\n");
         }
         {
             auto registeredExts = registeredExtensions();  // 锁内快照(统一风格)
             if (!registeredExts.empty()) {
-                dbgPrint("[Plugin] Scan complete, %zu custom format(s) registered: ",
-                         registeredExts.size());
-                for (auto& ext : registeredExts) dbgPrint("%s ", ext.c_str());
-                dbgPrint("\n");
+                LOGI("[Plugin] Scan complete, %zu custom format(s) registered: ",
+                         (unsigned)registeredExts.size());
+                for (auto& ext : registeredExts) LOGD("%s ", ext.c_str());
+                LOGD("\n");
             }
         }
         } catch (const std::exception& e) {
-            dbgPrint("[Plugin] Exception in scan thread: %s\n", e.what());
+            LOGW("[Plugin] Exception in scan thread: %s\n", e.what());
         } catch (...) {
-            dbgPrint("[Plugin] Unknown exception in scan thread, forcing flags clear\n");
+            LOGW("[Plugin] Unknown exception in scan thread, forcing flags clear\n");
         }
         // Ensure all loading flags are cleared even on exception/early return
         m_pluginsScanning.store(false, std::memory_order_release);
@@ -4573,7 +4573,7 @@ char* PluginHost::makeEditProjectForPath(const char* path) {
     // 的前提是插件缓冲 thread_local — pdf 插件 #2961 修复), 拷贝后再返回。
     const char* proj = ff->make_edit_project(path);
     if (!proj || !*proj) return nullptr;
-    dbgPrint("[Plugin] 编辑工程已生成: %s\n", proj);
+    LOGI("[Plugin] 编辑工程已生成: %s\n", proj);
     char* out = _strdup(proj);
     return out;
 }
@@ -4600,7 +4600,7 @@ bool PluginHost::saveBackToSource(const char* srcPath, const char* projPath) {
     // (#3026) 同 makeEditProjectForPath: 未登记扩展名不兜底(找不到=不支持)
     if (!ff || !ff->save_back_to_source) return false;
     int ok = ff->save_back_to_source(srcPath, projPath);
-    dbgPrint("[Plugin] 写回源文件 %s: %s\n", srcPath, ok ? "成功" : "失败");
+    LOGI("[Plugin] 写回源文件 %s: %s\n", srcPath, ok ? "成功" : "失败");
     return ok != 0;
 }
 
@@ -4666,7 +4666,7 @@ int PluginHost::getPageCountForPath(const char* path) {
     auto hashPos = realPath.find("#p");
     if (hashPos != std::string::npos) realPath.resize(hashPos);
     const int n = ff->page_count(realPath.c_str());
-    dbgPrint("[PluginHost][pg] getPageCountForPath: ext=[%s] real=%s → %d\n",
+    LOGD("[PluginHost][pg] getPageCountForPath: ext=[%s] real=%s → %d\n",
              e.c_str(), realPath.c_str(), n);
     return n;
 }
