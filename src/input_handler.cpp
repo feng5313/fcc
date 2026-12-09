@@ -1767,39 +1767,35 @@ static bool duaSettingsSystemActions(const std::string &action, ViewerState &v) 
   return false;
 }
 
+// 旋转后持久化样板(#3168项11第二片行为等价改写: 5处旋转action共用) —
+// rotVal=当前旋转动画目标归一化到[0,360); rotKey=音乐模式存overlay key
+// (含封面标签), 普通模式存图片路径; normSrc=反斜杠归一化双写;
+// 持久化overlay并刷信息栏
+static void duaPersistRotation(ViewerState &v) {
+  int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+  std::string rotKey = v.isMusic
+                           ? g_overlay.currentImage
+                           : v.images.source(v.images.currentIndex());
+  v.imageRotations[rotKey] = rotVal;
+  std::string normSrc = rotKey;
+  for (auto &c : normSrc)
+    if (c == '\\')
+      c = '/';
+  v.imageRotations[normSrc] = rotVal;
+  g_overlay.save(g_overlay.currentImage);
+  v.showInfoBar();
+}
+
 // 旋转90°(右/左) — 编辑模式暂停; 旋转持久化(音乐模式存overlay key)
 static bool duaRotateActions(const std::string &action, ViewerState &v) {
   if (action == "rotate_right") {
     if (editor::isEditorActive()) return true;  // 编辑模式暂停旋转
     rotateBy90(90);
-    int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-    // 音乐模式下旋转存储在 overlay key (含封面标签)，普通模式存储在图片路径
-    std::string rotKey = v.isMusic
-                             ? g_overlay.currentImage
-                             : v.images.source(v.images.currentIndex());
-    v.imageRotations[rotKey] = rotVal;
-    std::string normSrc = rotKey;
-    for (auto &c : normSrc)
-      if (c == '\\')
-        c = '/';
-    v.imageRotations[normSrc] = rotVal;
-    g_overlay.save(g_overlay.currentImage);
-    v.showInfoBar();
+    duaPersistRotation(v);
   } else if (action == "rotate_left") {
     if (editor::isEditorActive()) return true;  // 编辑模式暂停旋转
     rotateBy90(-90);
-    int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-    std::string rotKey = v.isMusic
-                             ? g_overlay.currentImage
-                             : v.images.source(v.images.currentIndex());
-    v.imageRotations[rotKey] = rotVal;
-    std::string normSrc = rotKey;
-    for (auto &c : normSrc)
-      if (c == '\\')
-        c = '/';
-    v.imageRotations[normSrc] = rotVal;
-    g_overlay.save(g_overlay.currentImage);
-    v.showInfoBar();
+    duaPersistRotation(v);
   }
   return false;
 }
@@ -2472,48 +2468,15 @@ static bool duaRotateFineActions(const std::string &action, ViewerState &v) {
   if (action == "rotate_cw_fine") {
     if (editor::isEditorActive()) return true;  // 编辑模式暂停旋转
     rotateBy(10);
-    int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-    std::string rotKey = v.isMusic
-                             ? g_overlay.currentImage
-                             : v.images.source(v.images.currentIndex());
-    v.imageRotations[rotKey] = rotVal;
-    std::string normSrc = rotKey;
-    for (auto &c : normSrc)
-      if (c == '\\')
-        c = '/';
-    v.imageRotations[normSrc] = rotVal;
-    g_overlay.save(g_overlay.currentImage);
-    v.showInfoBar();
+    duaPersistRotation(v);
   } else if (action == "rotate_ccw_fine") {
     if (editor::isEditorActive()) return true;  // 编辑模式暂停旋转
     rotateBy(-10);
-    int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-    std::string rotKey = v.isMusic
-                             ? g_overlay.currentImage
-                             : v.images.source(v.images.currentIndex());
-    v.imageRotations[rotKey] = rotVal;
-    std::string normSrc = rotKey;
-    for (auto &c : normSrc)
-      if (c == '\\')
-        c = '/';
-    v.imageRotations[normSrc] = rotVal;
-    g_overlay.save(g_overlay.currentImage);
-    v.showInfoBar();
+    duaPersistRotation(v);
   } else if (action == "rotate_cw_1") {
     if (editor::isEditorActive()) return true;  // 编辑模式暂停旋转
     rotateBy(1);
-    int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
-    std::string rotKey = v.isMusic
-                             ? g_overlay.currentImage
-                             : v.images.source(v.images.currentIndex());
-    v.imageRotations[rotKey] = rotVal;
-    std::string normSrc = rotKey;
-    for (auto &c : normSrc)
-      if (c == '\\')
-        c = '/';
-    v.imageRotations[normSrc] = rotVal;
-    g_overlay.save(g_overlay.currentImage);
-    v.showInfoBar();
+    duaPersistRotation(v);
   }
   return false;
 }
