@@ -14,7 +14,7 @@
 #include "editor_internal.h"   // 跨单元内部函数声明(去 static)
 #include "editor_text.h"       // fccedit::textItemInkUnedited/bakeTextItems/TextItem
 #include "editor_ui.h"         // editorTextRebakeLayer
-#include "../viewer.h"         // g_viewer.needsUpdate
+#include "../viewer.h"         // viewer 场景失效通知(needsUpdate)
 #include "../plugins/plugin_host.h" // PluginHost::makeEditProjectForPath
 
 #ifdef _WIN32

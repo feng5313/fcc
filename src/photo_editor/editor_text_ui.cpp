@@ -3,14 +3,14 @@
 // (refine2 §3项6 editor.cpp 域拆分第一阶段: text 子域自 editor.cpp 纯搬运)
 //
 // 父事务#3168方案b: editor_text.cpp 是 fccedit 纯库(无编辑器依赖), 本子域重依赖
-// g_ctx/PluginHost/g_viewer/stratum 内部函数, 并入会污染该 TU → 新建本文件承接
+// g_ctx/PluginHost/viewer/stratum 内部函数, 并入会污染该 TU → 新建本文件承接
 // (与 editor_ui 域文件先例一致), 既聚合 text 域又不破坏纯库。
 // 公共符号声明在 editor.h, stratum 跨单元内部函数声明在 editor_internal.h。
 // ============================================================================
 #include "editor.h"
 #include "editor_internal.h"   // stratum 跨单元内部函数(editorTextBakeApplied 调用)
 #include "editor_ui.h"         // editorTextRebakeLayer
-#include "../viewer.h"         // g_viewer.needsUpdate
+#include "../viewer.h"         // viewer 场景失效通知(needsUpdate)
 #include "../plugins/plugin_host.h" // PluginHost::makeEditProjectForPath
 
 #include <algorithm>

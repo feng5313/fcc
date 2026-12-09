@@ -11,7 +11,7 @@
 #include "editor_internal.h"   // svgStackSignature/svgNum/svgHex/svgPathBody 等跨单元声明
 #include "editor_ui.h"         // notifyLayersChanged
 #include "../svg_anim.h"       // svganim::Track/Base/Key/baseFromXml/synthSmilElement/tracksSignature
-#include "../viewer.h"         // g_viewer.needsUpdate
+#include "../viewer.h"         // viewer 场景失效通知(needsUpdate)
 
 #include <algorithm>
 #include <cmath>
