@@ -1030,6 +1030,7 @@ add_executable(fcc WIN32
     src/photo_editor/editor_save_dialog.cpp
     src/photo_editor/editor_ui.cpp
     src/photo_editor/code_editor.cpp   # (#15387) 元数据文本条目语法高亮编辑器(lua/json)
+    src/photo_editor/editor_crypto.cpp   # (#3038) 图层加密面板动作(refine2 §3项6 crypto子域自editor.cpp拆分)
     src/color_popup.cpp
     # 插件/扩展单独付费(独立于src/pay主体通道; 注册表记录+声明表+付费对话框)
     src/ext_pay.cpp
