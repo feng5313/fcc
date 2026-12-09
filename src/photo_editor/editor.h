@@ -28,8 +28,7 @@
 #include "../image_decoder.h" // (#2678F) PixelData: loadFromPixelData接管解码缓冲
 #include "editor_text.h"     // (#2947) TextItem 文本图层数据模型(fcc_textboxes 编解码同构)
 
-// 日志输出(log.h同款声明, header内轻量引用)
-void dbgPrint(const char* fmt, ...);
+#include "../log.h"          // 日志输出: dbgPrint/LOGD/LOGI/LOGW(单一声明源, 消手抄漂移)
 
 // 全局前向声明(视频面板/输入控制引用预览播放器; 定义在fcp_anim_player.h)
 class FcpAnimPlayer;
