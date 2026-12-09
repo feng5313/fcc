@@ -1383,6 +1383,11 @@ struct AnimVecGroup {                   // SVG同shape组(sibling链)静态几�
     Layer::VectorStyle strokeSt;        // 组描边基样式(sst口径)
     svganim::Base fillBase, strokeBase; // 对应fst/sst曲线的op系基值(srcXml)
     std::vector<const svganim::Track*> tracks;   // 组内曲线轨道并集(指入槽ownedTracks)
+    // (#3181) 动态重建: 组曲线域[vd索引begin,end) + 含几何轨道标记。
+    // geo轨活跃/dash带+几何动画组每帧重建边(animVecRebuildDynEdges)走GPU,
+    // 不退化CPU物化。
+    size_t curveBegin = 0, curveEnd = 0;
+    bool hasGeo = false;
 };
 
 struct AnimVecSlot {
@@ -1801,8 +1806,12 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
                 if (st.dashCount > 0) g.bandedDash = true;
             }
             if (k < perCurve.size())
-                for (const svganim::Track* tr : perCurve[k]) g.tracks.push_back(tr);
+                for (const svganim::Track* tr : perCurve[k]) {
+                    g.tracks.push_back(tr);
+                    if (tr && !tr->geoKeys.empty()) g.hasGeo = true;   // (#3181) 几何轨道标记
+                }
         }
+        g.curveBegin = ci; g.curveEnd = j;   // (#3181) 组曲线域(geo重建定位)
         g.hasFill = fst != nullptr && !g.fillEdges.empty();
         g.hasStroke = sst != nullptr && !g.bandEdges.empty();
         if (fst) g.fillSt = *fst;
@@ -1826,16 +1835,108 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
         }
         ci = j;
     }
-    // dash带(仿射缩放下图案长度语义分歧) → CPU兜底槽;
-    // (#3158) 几何轨道(d/r/x1…锚点表动画)=非仿射几何变化 → CPU物化重光栅化
-    for (const auto& g : slot.groups) {
-        if (g.bandedDash && !g.tracks.empty()) { slot.groups.clear(); return false; }
-        for (const svganim::Track* tr : g.tracks)
-            if (tr && !tr->geoKeys.empty()) { slot.groups.clear(); return false; }
-    }
+    // (#3181) geo轨(d morphing)与dash带+动画轨组都不再整帧退化CPU物化 — 二者走
+    // 每帧边重建GPU路径(animVecRebuildDynEdges: morphed锚点/dash带几何动画
+    // dashOff/width/transform烘焙→CR采样→边→polygonCoveragePass区域映射xform+
+    // vectorShadePass), 精确还原动画语义。仅非SVG曲线(dab链)仍CPU兜底。
     return true;
 }
 
+// (#3181) 动态组边每帧重建: geo morphing锚点(evalTrackGeo首生效轨, 与
+// svgAnimApplyToVectorData同口径) + dash带几何动画(dashOff/width/transform) →
+// transform烘焙入锚点(画布px域仿射+线宽随缩放, 同svgAnimApplyToVectorData数学)
+// → CR采样(ss=1/origin=0画布px域, 与静态构建animVecBuildSlot同管线) →
+// fill边(polyEdges)+描边带边(svgStrokeBandEdges, 动画线宽sst.size/dashOff)。
+// 返回false=无需动态重建(geo轨非活跃且dash带无几何动画)→调用方用静态缓存边。
+// bbox=重建边并集(画布px)。CR centripetal对控制点非线性→不预计算关键帧表,
+// 每帧标准采样保与CPU物化路径逐位同语义(精确还原动画数据含义)。
+bool animVecRebuildDynEdges(AnimVecSlot& slot, const AnimVecGroup& g, double t,
+                            const svganim::Overrides& ovr, const Layer::VectorStyle& sst,
+                            std::vector<float>& fillEdges, std::vector<float>& bandEdges,
+                            float bbox[4]) {
+    // 需动态重建判定: (a) geo轨活跃(锚点morphing改变几何) 或 (b) dash带组有
+    // 几何相关动画(dashOff图案位移/width带宽/transform变换改变带几何)。
+    // 否则静态缓存边足够(零每帧重建)。
+    bool geoActive = false;
+    if (g.hasGeo) {
+        for (size_t k = g.curveBegin; k < g.curveEnd && k < slot.baseVd.anchors.size() && !geoActive; k++) {
+            if (k >= slot.perCurve.size()) continue;
+            int dom = (slot.curveDom.empty() || k >= slot.curveDom.size()) ? (int)k : slot.curveDom[k];
+            for (const svganim::Track* tr : slot.perCurve[k]) {
+                if (!tr || tr->geoKeys.empty()) continue;
+                std::vector<float> tmp;
+                if (svganim::evalTrackGeo(*tr, t, dom, tmp) && tmp.size() >= 4) { geoActive = true; break; }
+            }
+        }
+    }
+    bool bandDyn = g.bandedDash && (ovr.dashOffSet || ovr.widthSet || ovr.xformSet);
+    if (!geoActive && !bandDyn) return false;   // 静态缓存边足够
+    fillEdges.clear(); bandEdges.clear();
+    std::vector<ImVec2> px;
+    std::vector<float> pxPg;
+    std::vector<float> edges;
+    float tScale = 1.f;   // 线宽随transform缩放(同svgAnimApplyToVectorData)
+    if (ovr.xformSet) {
+        float sx = std::sqrt(ovr.xform[0] * ovr.xform[0] + ovr.xform[1] * ovr.xform[1]);
+        float sy = std::sqrt(ovr.xform[2] * ovr.xform[2] + ovr.xform[3] * ovr.xform[3]);
+        tScale = (sx + sy) * 0.5f;
+    }
+    for (size_t k = g.curveBegin; k < g.curveEnd && k < slot.baseVd.anchors.size(); k++) {
+        const Layer::VectorStyle& st = slot.baseVd.styles[k];
+        bool rect = k < slot.baseVd.isRect.size() && slot.baseVd.isRect[k];
+        bool open = k < slot.baseVd.isOpen.size() && slot.baseVd.isOpen[k];
+        std::vector<Layer::CurvePt> anchors = slot.baseVd.anchors[k];
+        if (k < slot.perCurve.size()) {
+            int dom = (slot.curveDom.empty() || k >= slot.curveDom.size()) ? (int)k : slot.curveDom[k];
+            for (const svganim::Track* tr : slot.perCurve[k]) {
+                if (!tr || tr->geoKeys.empty()) continue;
+                std::vector<float> gpts;
+                if (svganim::evalTrackGeo(*tr, t, dom, gpts) && gpts.size() >= 4) {
+                    anchors.clear(); anchors.reserve(gpts.size() / 2);
+                    for (size_t q = 0; q + 1 < gpts.size(); q += 2)
+                        anchors.push_back({gpts[q] / slot.canvasW, gpts[q + 1] / slot.canvasH, 1.f});
+                    break;   // 首生效轨(同svgAnimApplyToVectorData)
+                }
+            }
+        }
+        if (ovr.xformSet) {   // transform烘焙入锚点(画布px域仿射)
+            const float* m = ovr.xform;
+            for (auto& pt : anchors) {
+                float ax = pt.x * slot.canvasW, ay = pt.y * slot.canvasH;
+                pt.x = (m[0] * ax + m[2] * ay + m[4]) / slot.canvasW;
+                pt.y = (m[1] * ax + m[3] * ay + m[5]) / slot.canvasH;
+            }
+        }
+        sampleCurveWithPress(anchors, rect, open, slot.canvasW, slot.canvasH,
+                             1.f, 0.f, 0.f, false, st.shape, px, pxPg);
+        if (px.empty()) continue;
+        bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
+        if (!open && gradOn) {
+            polyEdges(px, edges);
+            fillEdges.insert(fillEdges.end(), edges.begin(), edges.end());
+        }
+        float w = sst.size * tScale;   // 动画线宽×transform缩放
+        if (w > 0.01f && sst.opacity > 0.01f) {
+            svgStrokeBandEdges(px, !open, std::max(w, 0.f) * 0.5f,
+                               std::clamp(st.cap, 0, 2), std::clamp(st.join, 0, 2),
+                               st.miter >= 1.f ? st.miter : 4.f,
+                               st.dashCount > 0 ? st.dash : nullptr,
+                               st.dashCount > 8 ? 8 : st.dashCount, sst.dashOff,
+                               bandEdges);
+        }
+    }
+    bbox[0] = 1e30f; bbox[1] = 1e30f; bbox[2] = -1e30f; bbox[3] = -1e30f;
+    auto acc = [&](const std::vector<float>& es) {
+        for (size_t i = 0; i + 3 < es.size(); i += 4) {
+            bbox[0] = std::min({bbox[0], es[i], es[i + 2]});
+            bbox[1] = std::min({bbox[1], es[i + 1], es[i + 3]});
+            bbox[2] = std::max({bbox[2], es[i], es[i + 2]});
+            bbox[3] = std::max({bbox[3], es[i + 1], es[i + 3]});
+        }
+    };
+    acc(fillEdges); acc(bandEdges);
+    return true;
+}
 // 每帧GPU渲染: 仿射安全组走coverage(xform)+shade(uniform); 任一组非安全
 // → 返回false(调用方整帧CPU兜底)
 bool animVecRenderGpu(AnimVecSlot& slot, double t) {
@@ -1846,34 +1947,60 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
     if (!B->beginPaintTarget(dstRT)) return false;
     B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
     B->endPaintTarget();
+    // (#3181) geo重建缓冲复用(避免每帧每组malloc churn)
+    std::vector<float> geoFill, geoBand;
+    float geoBbox[4] = {0.f, 0.f, 0.f, 0.f};
     for (const auto& g : slot.groups) {
         Layer::VectorStyle fst = g.fillSt, sst = g.strokeSt;
         svganim::Overrides ovr;
         animVecApplyStyle(g.fillSt, g.fillBase, g.tracks, t, fst, ovr);
         animVecApplyStyle(g.strokeSt, g.strokeBase, g.tracks, t, sst, ovr);
-        // 仿射安全判定: xform未设(纯值动画)=恒等✓; 刚体+均匀缩放(带几何变换
-        // 与锚点仿射重生成带逐位等价); 带宽动画(dash/width)非恒等 → CPU兜底
-        if (ovr.xformSet) {
-            const float* m = ovr.xform;
-            float sx = std::sqrt(m[0] * m[0] + m[1] * m[1]);
-            float sy = std::sqrt(m[2] * m[2] + m[3] * m[3]);
-            float sm = std::max(sx, sy);
-            bool rigid = std::fabs(sx - sy) < 0.02f * std::max(sm, 1e-6f) &&
-                         std::fabs(m[0] * m[2] + m[1] * m[3]) < 0.02f * std::max(sm * sm, 1e-6f);
-            if (!rigid) return false;
-            if (g.hasStroke && (ovr.widthSet || g.bandedDash)) return false;
-        } else if (g.hasStroke && ovr.widthSet) {
-            return false;   // 带宽动画(非仿射): 边带几何变化 → CPU重物化
+        // (#3181) 边来源: 需动态重建组(geo轨活跃 或 dash带+几何动画)→每帧重建
+        // (transform烘焙入锚点, 任意transform精确); 否则静态缓存边+仿射。
+        bool useDyn = false;
+        const std::vector<float>* fillE = &g.fillEdges;
+        const std::vector<float>* bandE = &g.bandEdges;
+        const float* bboxPtr = g.bbox;
+        if (g.hasGeo || (g.bandedDash && !g.tracks.empty())) {
+            useDyn = animVecRebuildDynEdges(slot, g, t, ovr, sst, geoFill, geoBand, geoBbox);
+            if (useDyn) { fillE = &geoFill; bandE = &geoBand; bboxPtr = geoBbox; }
         }
-        // 复合仿射: 画布px→(动画仿射)→×ss-origin×ss→RT px
-        const float a = ovr.xform[0] * slot.ss, b2 = ovr.xform[1] * slot.ss;
-        const float c = ovr.xform[2] * slot.ss, d = ovr.xform[3] * slot.ss;
-        const float e = ovr.xform[4] * slot.ss - slot.ox * slot.ss;
-        const float f = ovr.xform[5] * slot.ss - slot.oy * slot.ss;
+        // 仿射安全判定: 仅静态缓存边+仿射(transform未烘焙入锚点)时需要。
+        // xform未设(纯值动画)=恒等✓; 刚体+均匀缩放(带几何变换与锚点仿射重生成带
+        // 逐位等价); 带宽动画(dash/width)非恒等 → CPU兜底。动态重建已烘焙transform
+        // (任意transform精确)→无需刚体限制。
+        if (!useDyn) {
+            if (ovr.xformSet) {
+                const float* m = ovr.xform;
+                float sx = std::sqrt(m[0] * m[0] + m[1] * m[1]);
+                float sy = std::sqrt(m[2] * m[2] + m[3] * m[3]);
+                float sm = std::max(sx, sy);
+                bool rigid = std::fabs(sx - sy) < 0.02f * std::max(sm, 1e-6f) &&
+                             std::fabs(m[0] * m[2] + m[1] * m[3]) < 0.02f * std::max(sm * sm, 1e-6f);
+                if (!rigid) return false;
+                if (g.hasStroke && (ovr.widthSet || g.bandedDash)) return false;
+            } else if (g.hasStroke && ovr.widthSet) {
+                return false;   // 带宽动画(非仿射): 边带几何变化 → CPU重物化
+            }
+        }
+        // 复合仿射: 动态重建(transform已烘焙入锚点)→仅区域映射; 否则画布px→
+        // (动画仿射)→×ss-origin×ss→RT px
+        float a, b2, c, d, e, f;
+        if (useDyn) {
+            a = slot.ss; b2 = 0.f; c = 0.f; d = slot.ss;
+            e = -slot.ox * slot.ss; f = -slot.oy * slot.ss;
+        } else {
+            a = ovr.xform[0] * slot.ss; b2 = ovr.xform[1] * slot.ss;
+            c = ovr.xform[2] * slot.ss; d = ovr.xform[3] * slot.ss;
+            e = ovr.xform[4] * slot.ss - slot.ox * slot.ss;
+            f = ovr.xform[5] * slot.ss - slot.oy * slot.ss;
+        }
         float mfull[6] = { a, b2, c, d, e, f };
         int bb[4];
-        animVecBboxRT(g.bbox, mfull, slot.W, slot.H, bb);
+        animVecBboxRT(bboxPtr, mfull, slot.W, slot.H, bb);
         if (bb[2] < bb[0] || bb[3] < bb[1]) continue;   // 完全移出RT
+        bool doFill = useDyn ? !fillE->empty() : g.hasFill;
+        bool doStroke = useDyn ? !bandE->empty() : g.hasStroke;
         auto covPass = [&](const std::vector<float>& es, int fillRule) -> bool {
             if (es.empty()) return true;
             if (!B->beginPaintTarget(cov)) return false;
@@ -1886,13 +2013,13 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         animVecFillShade(fst, slot.canvasW, slot.canvasH, slot.ss, slot.ox, slot.oy, sp);
         animVecStrokeShade(sst, slot.canvasW, slot.canvasH, slot.ss, slot.ox, slot.oy, sps);
         auto fillPass = [&]() {
-            if (!g.hasFill) return true;
-            if (!covPass(g.fillEdges, g.fillRule)) return false;
+            if (!doFill) return true;
+            if (!covPass(*fillE, g.fillRule)) return false;
             return B->vectorShadePass(dstRT, cov, slot.W, slot.H, sp, bb);
         };
         auto strokePass = [&]() {
-            if (!g.hasStroke) return true;
-            if (!covPass(g.bandEdges, 0)) return false;
+            if (!doStroke) return true;
+            if (!covPass(*bandE, 0)) return false;
             return B->vectorShadePass(dstRT, cov, slot.W, slot.H, sps, bb);
         };
         if (g.paintStrokeFirst) { if (!strokePass()) return false; if (!fillPass()) return false; }
@@ -1983,9 +2110,9 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         {
             int nGeo = 0;
             for (const auto& tr : slot->ownedTracks) if (!tr.geoKeys.empty()) nGeo++;
-            LOGD("[svganim] 渲染槽: 曲线=%zu 组=%zu 轨道=%zu 几何轨=%d→%s 兜底\n",
+            LOGD("[svganim] 渲染槽: 曲线=%zu 组=%zu 轨道=%zu 几何轨=%d→%s\n",
                      baseVd.anchors.size(), slot->groups.size(), slot->ownedTracks.size(),
-                     nGeo, slot->groups.empty() ? "CPU" : "GPU");
+                     nGeo, slot->groups.empty() ? "CPU兜底" : (nGeo > 0 ? "GPU(morphing)" : "GPU"));
         }
     } else if (slot->lastT != t) {
         // 命中且时间前进: 逐帧物化(GPU优先, 非安全整帧CPU兜底)
