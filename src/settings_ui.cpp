@@ -2900,6 +2900,33 @@ static void ctxOpenFileMenuItem() {
   }
 }
 
+// (#3168 refine2 §3项11) 菜单项表化(#3180 commit4, 行为等价改写): label/action/
+// 回退快捷键/勾选/可用态+点击动作收敛为数据行, renderCtxMenuItems 通用循环渲染
+// (替代逐项手写"快捷键查询+回退+MenuItem+CloseCurrentPopup"样板)。主流程各区块
+// 菜单项命中后均 CloseCurrentPopup(现状语义), 故循环统一关闭等价; ON文本模式项
+// (局部物理/全图动感/微风)与排序方式子菜单结构特殊, 保留原样不表化。
+struct CtxMenuItem {
+    std::string label;             // 显示文本(已_()或动态拼接)
+    const char* action = nullptr;  // keybind action(null=无快捷键查询)
+    const char* fallbackSc = nullptr;  // 无绑定回退快捷键(null=无)
+    bool selected = false;         // 勾选态
+    bool enabled = true;           // 可用态
+    std::function<void()> onPick;  // 点击动作(null=仅关闭)
+};
+
+static void renderCtxMenuItems(std::initializer_list<CtxMenuItem> items) {
+    for (const auto& it : items) {
+        std::string sc = it.action ? keybinds().shortcutForAction(it.action)
+                                   : std::string();
+        if (sc.empty() && it.fallbackSc) sc = it.fallbackSc;
+        if (ImGui::MenuItem(it.label.c_str(), sc.empty() ? nullptr : sc.c_str(),
+                            it.selected, it.enabled)) {
+            if (it.onPick) it.onPick();
+            ImGui::CloseCurrentPopup();
+        }
+    }
+}
+
 static void renderCtxEditorMenu();
 static void renderCtxCtrlPtMenu();
 static void renderCtxOpenNavMenu();
@@ -3729,62 +3756,28 @@ static void renderCtxVideoControlMenu() {
     if (isVid && media::available()) {
       ImGui::Separator();
       if (ImGui::BeginMenu(_("视频控制"))) {
-        {
-          std::string sc = keybinds().shortcutForAction("toggle_pause");
-          if (sc.empty())
-            sc = "Space";
-          if (ImGui::MenuItem(media::isPaused() ? _("播放") : _("暂停"),
-                              sc.c_str())) {
-            media::togglePause();
-            ImGui::CloseCurrentPopup();
-          }
-        }
+        renderCtxMenuItems({
+            {media::isPaused() ? _("播放") : _("暂停"), "toggle_pause", "Space", false, true,
+             [] { media::togglePause(); }},
+        });
         ImGui::Separator();
-        {
-          std::string sc = keybinds().shortcutForAction("video_seek_back");
-          if (sc.empty())
-            sc = "Shift+←";
-          if (ImGui::MenuItem(_("后退 5秒"), sc.c_str())) {
-            media::seekRelative(-5.0);
-            ImGui::CloseCurrentPopup();
-          }
-        }
-        {
-          std::string sc = keybinds().shortcutForAction("video_seek_fwd");
-          if (sc.empty())
-            sc = "Shift+→";
-          if (ImGui::MenuItem(_("前进 5秒"), sc.c_str())) {
-            media::seekRelative(5.0);
-            ImGui::CloseCurrentPopup();
-          }
-        }
+        renderCtxMenuItems({
+            {_("后退 5秒"), "video_seek_back", "Shift+←", false, true,
+             [] { media::seekRelative(-5.0); }},
+            {_("前进 5秒"), "video_seek_fwd", "Shift+→", false, true,
+             [] { media::seekRelative(5.0); }},
+        });
         ImGui::Separator();
-        {
-          std::string sc = keybinds().shortcutForAction("video_speed_up");
-          if (sc.empty())
-            sc = "Shift+↑";
-          if (ImGui::MenuItem(_("加速"), sc.c_str())) {
-            double sp = media::speed() + 0.1;
-            media::setSpeed(sp);
-            char m[32];
-            snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-            v.showToast(m);
-            ImGui::CloseCurrentPopup();
-          }
-        }
-        {
-          std::string sc = keybinds().shortcutForAction("video_speed_dn");
-          if (sc.empty())
-            sc = "Shift+↓";
-          if (ImGui::MenuItem(_("减速"), sc.c_str())) {
-            double sp = media::speed() - 0.1;
-            media::setSpeed(sp);
-            char m[32];
-            snprintf(m, sizeof(m), "%.0f%%", sp * 100);
-            v.showToast(m);
-            ImGui::CloseCurrentPopup();
-          }
-        }
+        renderCtxMenuItems({
+            {_("加速"), "video_speed_up", "Shift+↑", false, true,
+             [] { double sp = media::speed() + 0.1; media::setSpeed(sp);
+                  char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100);
+                  g_viewer.showToast(m); }},
+            {_("减速"), "video_speed_dn", "Shift+↓", false, true,
+             [] { double sp = media::speed() - 0.1; media::setSpeed(sp);
+                  char m[32]; snprintf(m, sizeof(m), "%.0f%%", sp * 100);
+                  g_viewer.showToast(m); }},
+        });
         ImGui::Separator();
         // (#2665风主令) 硬件直通 — 开=mpv在插件vid窗内GPU直呈(硬解d3d11va零拷贝,
         // 宿主只在视频矩形挖洞, UI由DWM合成其上); 关=宿主纹理上传路径。
@@ -3792,10 +3785,10 @@ static void renderCtxVideoControlMenu() {
         // 不支持任意角旋转(autorotate报错铁证) — 任意角沿自动退出直通走宿主GL
         // GPU MVP旋转; 菜单勾选=实际wid激活状态(media::widEmbed, 运行时真相源),
         // 旧显示config意图=与渲染路径不符(风主实测怒斥)。切换=重建走首航路径。
-        if (ImGui::MenuItem(_("硬件直通"), nullptr, media::widEmbed())) {
-          toggleHardwareDirect();   // 内核见image_ops: config下发+保位置重载
-          ImGui::CloseCurrentPopup();
-        }
+        renderCtxMenuItems({
+            {_("硬件直通"), nullptr, nullptr, media::widEmbed(), true,
+             [] { toggleHardwareDirect(); }},   // 内核见image_ops: config下发+保位置重载
+        });
         ImGui::EndMenu();
       }
     }
@@ -3951,67 +3944,36 @@ static void renderCtxPhysicsMenu() {
         s_configDirty = true;
         ImGui::CloseCurrentPopup();
       }
-      // 声浪 (显示快捷键映射, 默认J键)
-      {
-        std::string awSc = keybinds().shortcutForAction("toggle_airwave_panel");
-        if (ImGui::MenuItem(_("声浪/声场设置"), awSc.empty() ? nullptr : awSc.c_str())) {
-          // 触发与J键相同的行为: 切换声浪面板
-          g_config.airwavePanelOpen = !g_config.airwavePanelOpen;
-          s_configDirty = true;
-          ImGui::CloseCurrentPopup();
-        }
-      }
-      // 天气/天空/海洋 (显示快捷键映射, 默认K键)
-      {
-        std::string wSc = keybinds().shortcutForAction("toggle_weather_panel");
-        if (ImGui::MenuItem(_("天气/天空/海洋设置"), wSc.empty() ? nullptr : wSc.c_str())) {
-          extern void weatherTogglePanel();
-          weatherTogglePanel();
-          s_configDirty = true;
-          ImGui::CloseCurrentPopup();
-        }
-      }
+      // 声浪 (显示快捷键映射, 默认J键) / 天气/天空/海洋 (显示快捷键映射, 默认K键)
+      renderCtxMenuItems({
+          {_("声浪/声场设置"), "toggle_airwave_panel", nullptr, false, true,
+           [] { // 触发与J键相同的行为: 切换声浪面板
+                g_config.airwavePanelOpen = !g_config.airwavePanelOpen;
+                s_configDirty = true; }},
+          {_("天气/天空/海洋设置"), "toggle_weather_panel", nullptr, false, true,
+           [] { extern void weatherTogglePanel(); weatherTogglePanel();
+                s_configDirty = true; }},
+      });
       ImGui::EndMenu();
     }
     // 图片参数 (本图专用, 位于特效编辑上方)
-    {
-      std::string ipSc = keybinds().shortcutForAction("open_image_physics");
-      if (ImGui::MenuItem(_("图片参数"),
-                          ipSc.empty() ? nullptr : ipSc.c_str(),
-                          isPhysicsParamsOpen())) {
-        togglePhysicsParams();
-        ImGui::CloseCurrentPopup();
-      }
-    }
-    // 区域编辑(切换线框编辑模式)
-    {
-      std::string sc = keybinds().shortcutForAction("toggle_overlay");
-      if (sc.empty())
-        sc = "B";
-      if (ImGui::MenuItem(g_overlay.visible ? _("退出区域编辑") : _("区域编辑"),
-                           sc.c_str(), false, !menuLocked)) {
-        toggleOverlayWithResident();
-        ImGui::CloseCurrentPopup();
-      }
-    }
-    // 特效编辑（原粒子系统编辑）
-    {
-      std::string sc = keybinds().shortcutForAction("toggle_particle_panel");
-      if (sc.empty())
-        sc = "P";
-      bool particleOpen =
-          particles::g_particleUI && particles::g_particleUI->isPanelOpen();
-      if (ImGui::MenuItem(particleOpen ? _("退出特效编辑") : _("特效编辑"),
-                           sc.c_str(), false, !menuLocked)) {
-        if (particles::g_particleUI) {
-          particles::g_particleUI->toggleUI();
-        } else {
-          v.requestParticleInit = true;
-          v.requestParticlePanel = true;
-        }
-        ImGui::CloseCurrentPopup();
-      }
-    }
+    renderCtxMenuItems({
+        {_("图片参数"), "open_image_physics", nullptr, isPhysicsParamsOpen(), true,
+         [] { togglePhysicsParams(); }},
+    });
+    // 区域编辑(切换线框编辑模式) / 特效编辑（原粒子系统编辑）
+    renderCtxMenuItems({
+        {g_overlay.visible ? _("退出区域编辑") : _("区域编辑"), "toggle_overlay", "B", false, !menuLocked,
+         [] { toggleOverlayWithResident(); }},
+        {particles::g_particleUI && particles::g_particleUI->isPanelOpen() ? _("退出特效编辑") : _("特效编辑"),
+         "toggle_particle_panel", "P", false, !menuLocked,
+         [] { if (particles::g_particleUI) {
+                particles::g_particleUI->toggleUI();
+              } else {
+                g_viewer.requestParticleInit = true;
+                g_viewer.requestParticlePanel = true;
+              } }},
+    });
     } // end if (!isVid && !isFbx)
   }
 
@@ -4027,30 +3989,16 @@ static void renderCtxUndoSaveMetaMenu() {
         (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
     if (undoRedoVisible) {
       ImGui::Separator();
-      {
-        std::string sc = keybinds().shortcutForAction("undo");
-        if (sc.empty())
-          sc = "Ctrl+Z";
-        if (ImGui::MenuItem(_("撤销"), sc.c_str())) {
-          if (g_overlay.undo()) {
-            v.showToast(_("撤销"));
-            v.needsUpdate = true;
-          }
-          ImGui::CloseCurrentPopup();
-        }
-      }
-      {
-        std::string sc = keybinds().shortcutForAction("redo");
-        if (sc.empty())
-          sc = "Ctrl+Y";
-        if (ImGui::MenuItem(_("重做"), sc.c_str())) {
-          if (g_overlay.redo()) {
-            v.showToast(_("重做"));
-            v.needsUpdate = true;
-          }
-          ImGui::CloseCurrentPopup();
-        }
-      }
+      renderCtxMenuItems({
+          {_("撤销"), "undo", "Ctrl+Z", false, true,
+           [] { if (g_overlay.undo()) {
+                  g_viewer.showToast(_("撤销"));
+                  g_viewer.needsUpdate = true; } }},
+          {_("重做"), "redo", "Ctrl+Y", false, true,
+           [] { if (g_overlay.redo()) {
+                  g_viewer.showToast(_("重做"));
+                  g_viewer.needsUpdate = true; } }},
+      });
     }
 
     // ---- 保存到文件元数据 (布料编辑 / 粒子面板 / 声浪面板开启时显示) ----
@@ -4068,18 +4016,14 @@ static void renderCtxUndoSaveMetaMenu() {
       bool canSaveMeta = !imgPath.empty();
       if (!isEmbedded)
         canSaveMeta = canSaveMeta && image_meta::supportsMetadata(imgPath);
-      std::string metaSc = keybinds().shortcutForAction("save_to_metadata");
-      if (metaSc.empty())
-        metaSc = "Ctrl+Shift+S";
-      if (ImGui::MenuItem(_("保存到文件元数据"), metaSc.c_str(), false,
-                          canSaveMeta)) {
-        if (saveCurrentToFileMetadata()) {
-          v.showToast(_("已保存到文件元数据"));
-        } else {
-          v.showToast(_("保存失败"));
-        }
-        ImGui::CloseCurrentPopup();
-      }
+      renderCtxMenuItems({
+          {_("保存到文件元数据"), "save_to_metadata", "Ctrl+Shift+S", false, canSaveMeta,
+           [] { if (saveCurrentToFileMetadata()) {
+                  g_viewer.showToast(_("已保存到文件元数据"));
+                } else {
+                  g_viewer.showToast(_("保存失败"));
+                } }},
+      });
     }
   }
 
@@ -4207,64 +4151,26 @@ static void renderCtxFileOpsMenu() {
           }
           ImGui::EndMenu();
         }
-        {
-          std::string sc = keybinds().shortcutForAction("copy_file");
-          if (sc.empty())
-            sc = "Ctrl+C";
-          if (ImGui::MenuItem(_("复制"), sc.c_str(), false, !menuLocked)) {
-            copyCurrentFileToClipboard();
-            ImGui::CloseCurrentPopup();
-          }
-        }
-        {
-          std::string sc = keybinds().shortcutForAction("cut_file");
-          if (sc.empty())
-            sc = "Ctrl+X";
-          if (ImGui::MenuItem(_("剪切"), sc.c_str(), false, !menuLocked)) {
-            cutCurrentFileToClipboard();
-            ImGui::CloseCurrentPopup();
-          }
-        }
-        {
-          std::string sc = keybinds().shortcutForAction("delete_file");
-          if (sc.empty())
-            sc = "Del";
-          // 编辑模式下暂停移入回收站功能; (#11330)安装/分享程序版禁用
-          // (接收方不可删除分享媒体源)
-          if (ImGui::MenuItem(_("移入回收站"), sc.c_str(), false,
-                               !editor::isEditorActive() && !menuLocked)) {
-            requestDeleteCurrentFile();
-            ImGui::CloseCurrentPopup();
-          }
-        }
-        {
-          std::string sc = keybinds().shortcutForAction("rename_file");
-          if (sc.empty())
-            sc = "F2";
-          if (ImGui::MenuItem(_("文件改名"), sc.c_str(), false, !menuLocked)) {
-            requestRenameCurrentFile();
-            ImGui::CloseCurrentPopup();
-          }
-        }
+        renderCtxMenuItems({
+            {_("复制"), "copy_file", "Ctrl+C", false, !menuLocked,
+             [] { copyCurrentFileToClipboard(); }},
+            {_("剪切"), "cut_file", "Ctrl+X", false, !menuLocked,
+             [] { cutCurrentFileToClipboard(); }},
+            // 编辑模式下暂停移入回收站功能; (#11330)安装/分享程序版禁用
+            // (接收方不可删除分享媒体源)
+            {_("移入回收站"), "delete_file", "Del", false,
+             !editor::isEditorActive() && !menuLocked,
+             [] { requestDeleteCurrentFile(); }},
+            {_("文件改名"), "rename_file", "F2", false, !menuLocked,
+             [] { requestRenameCurrentFile(); }},
+        });
         ImGui::Separator();
-        {
-          std::string sc = keybinds().shortcutForAction("copy_file_path");
-          if (sc.empty())
-            sc = "Shift+C";
-          if (ImGui::MenuItem(_("复制文件路径"), sc.c_str(), false, !menuLocked)) {
-            copyCurrentFilePathToClipboard();
-            ImGui::CloseCurrentPopup();
-          }
-        }
-        {
-          std::string sc = keybinds().shortcutForAction("open_file_location");
-          if (sc.empty())
-            sc = "Ctrl+F";
-          if (ImGui::MenuItem(_("打开文件位置"), sc.c_str(), false, !menuLocked)) {
-            openCurrentFileLocation(/*force=*/true);   // 菜单点击=明确意图, 不受文本面板持焦抑制(#15445)
-            ImGui::CloseCurrentPopup();
-          }
-        }
+        renderCtxMenuItems({
+            {_("复制文件路径"), "copy_file_path", "Shift+C", false, !menuLocked,
+             [] { copyCurrentFilePathToClipboard(); }},
+            {_("打开文件位置"), "open_file_location", "Ctrl+F", false, !menuLocked,
+             [] { openCurrentFileLocation(/*force=*/true); }},   // 菜单点击=明确意图, 不受文本面板持焦抑制(#15445)
+        });
         ImGui::EndMenu();
       }
     }
@@ -4335,29 +4241,19 @@ static void renderCtxSettingsExitMenu() {
   auto &v = g_viewer;
     // ---- 设置 ----
     ImGui::Separator();
-    {
-      std::string sc = keybinds().shortcutForAction("toggle_settings");
-      if (sc.empty())
-        sc = "F9";
-      // (#风主令) 安装/分享程序版"设置"保持可用(接收方可调语言/显示等)
-      if (ImGui::MenuItem(_("设置"), sc.c_str())) {
-        openSettings();
-        ImGui::CloseCurrentPopup();
-      }
-    }
+    renderCtxMenuItems({
+        // (#风主令) 安装/分享程序版"设置"保持可用(接收方可调语言/显示等)
+        {_("设置"), "toggle_settings", "F9", false, true,
+         [] { openSettings(); }},
+    });
     // #10882: "关于 风吹吹"菜单项移除 — 入口改为点击信息栏"风吹吹 x.xx.xx"
     // (input_handler.cpp g_infoBarAboutBtn → openSettingsToTab(4))
 
     ImGui::Separator();
-    {
-      std::string sc = keybinds().shortcutForAction("exit");
-      if (sc.empty())
-        sc = "Esc";
-      if (ImGui::MenuItem(_("退出程序"), sc.c_str())) {
-        v.shouldExit = true;
-        ImGui::CloseCurrentPopup();
-      }
-    }
+    renderCtxMenuItems({
+        {_("退出程序"), "exit", "Esc", false, true,
+         [] { g_viewer.shouldExit = true; }},
+    });
   }
 
 // ============================================================================
