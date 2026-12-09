@@ -323,7 +323,7 @@ static bool cleanupLegacyFriendlyAppNameMuiCache() {
     RegCloseKey(hKey);
 
     if (!toDelete.empty())
-        dbgPrint("[关联] 清理了 %d 条 MuiCache FriendlyAppName 残留\n", (int)toDelete.size());
+        LOGI("[关联] 清理了 %d 条 MuiCache FriendlyAppName 残留\n", (int)toDelete.size());
     return !toDelete.empty();
 }
 
@@ -839,7 +839,7 @@ static void uclUnlockKey(const wchar_t* subkey) {
 static void writeUserChoiceLatest(const std::wstring& ext, const std::wstring& progId) {
     std::string mid, sid;
     if (!uclhash::GetMachineIdTrimmed(mid) || !uclhash::GetSidString(sid)) {
-        dbgPrint("[关联] UCL 跳过(缺机器上下文): %S\n", ext.c_str());
+        LOGD("[关联] UCL 跳过(缺机器上下文): %S\n", ext.c_str());
         return;
     }
     std::wstring base = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\." + ext;
@@ -854,7 +854,7 @@ static void writeUserChoiceLatest(const std::wstring& ext, const std::wstring& p
                              KEY_READ | KEY_WRITE, nullptr, &hUcl, nullptr);
     }
     if (r1 != ERROR_SUCCESS) {
-        dbgPrint("[关联] UCL 打开失败: %S\n", ext.c_str());
+        LOGW("[关联] UCL 打开失败: %S\n", ext.c_str());
         return;
     }
     LONG r2 = RegCreateKeyExW(HKEY_CURRENT_USER, pidPath.c_str(), 0,
@@ -897,7 +897,7 @@ static void writeUserChoiceLatest(const std::wstring& ext, const std::wstring& p
     std::string hash = uclhash::ComputeHash(
         uclhash::BuildCanonical(mid, extL, ts, pgL, sid));
     if (hash.empty()) {
-        dbgPrint("[关联] UCL hash 计算失败: %S\n", ext.c_str());
+        LOGW("[关联] UCL hash 计算失败: %S\n", ext.c_str());
         RegCloseKey(hPid);
         RegCloseKey(hUcl);
         return;
@@ -911,7 +911,7 @@ static void writeUserChoiceLatest(const std::wstring& ext, const std::wstring& p
 
     RegCloseKey(hPid);
     RegCloseKey(hUcl);
-    dbgPrint("[关联] UCL 已写: %S → %S hash=%s\n", ext.c_str(), progId.c_str(), hash.c_str());
+    LOGI("[关联] UCL 已写: %S → %S hash=%s\n", ext.c_str(), progId.c_str(), hash.c_str());
 }
 
 // --- 设置 UserChoice（内联 Hash 计算，无需外部工具） ---
@@ -925,7 +925,7 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
     HKEY hKey;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, ucPath.c_str(), 0, nullptr, 0,
                         KEY_READ | KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
-        dbgPrint("[关联] 无法创建 UserChoice 键: %S\n", ucPath.c_str());
+        LOGW("[关联] 无法创建 UserChoice 键: %S\n", ucPath.c_str());
         return;
     }
 
@@ -938,7 +938,7 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
     // 4. 取键时间戳（归一化：清零秒和毫秒）作为 hash 绑定基线
     std::string timestamp = getUserChoiceTimestamp(hKey);
     if (timestamp.empty()) {
-        dbgPrint("[关联] 无法获取 UserChoice 时间戳\n");
+        LOGW("[关联] 无法获取 UserChoice 时间戳\n");
         RegCloseKey(hKey);
         return;
     }
@@ -946,7 +946,7 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
     // 5. 获取 SID
     std::string sid = getUserSidString();
     if (sid.empty()) {
-        dbgPrint("[关联] 无法获取用户 SID\n");
+        LOGW("[关联] 无法获取用户 SID\n");
         RegCloseKey(hKey);
         return;
     }
@@ -965,7 +965,7 @@ static void setUserChoiceWithHash(const std::wstring& ext, const std::wstring& p
                    (DWORD)((hashW.size() + 1) * sizeof(wchar_t)));
 
     RegCloseKey(hKey);
-    dbgPrint("[关联] UserChoice Hash 已计算并设置: %s\n", hash.c_str());
+    LOGI("[关联] UserChoice Hash 已计算并设置: %s\n", hash.c_str());
 }
 
 // 将 ProgID 添加到 OpenWithProgids（出现在"打开方式"列表中）
@@ -1164,7 +1164,7 @@ void addShellExtensionInfo(const std::wstring& ext,
     // 添加到"打开方式"列表
     addToOpenWithProgids(ext, progId);
 
-    dbgPrint("[关联] %S → %S (UserChoice Hash inline)\n", ext.c_str(), progId.c_str());
+    LOGD("[关联] %S → %S (UserChoice Hash inline)\n", ext.c_str(), progId.c_str());
 }
 
 // ============================================================================
@@ -1244,7 +1244,7 @@ static void openSettingsDefaultApps(const std::wstring& ext) {
     if (!ext.empty())
         uri += L"?fileExt=" + (ext[0] == L'.' ? ext : L"." + ext);
     HINSTANCE r = ShellExecuteW(nullptr, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    dbgPrint("[关联] 打开系统设置默认应用页: %S (hr=%lld)\n", uri.c_str(), (long long)(intptr_t)r);
+    LOGI("[关联] 打开系统设置默认应用页: %S (hr=%lld)\n", uri.c_str(), (long long)(intptr_t)r);
 }
 
 // 闭环沉降时长（供 verifyRepairAssocBatch 与 guideDefaultAppsForPending 共用）：
@@ -1264,13 +1264,13 @@ int guideDefaultAppsForPending(const std::vector<std::string>& exts) {
         Sleep(kAssocSettleFinalMs);
         pending = collectPendingExtDots(exts);
         if (pending.empty()) {
-            dbgPrint("[关联] %d 项瞬态残余沉降后已生效，不弹设置页\n",
+            LOGD("[关联] %d 项瞬态残余沉降后已生效，不弹设置页\n",
                      (int)exts.size());
             return 0;
         }
     }
     if (!pending.empty()) {
-        dbgPrint("[关联] %d/%d 项需用户在系统设置中确认(打开默认应用页)\n",
+        LOGW("[关联] %d/%d 项需用户在系统设置中确认(打开默认应用页)\n",
                  (int)pending.size(), (int)exts.size());
         openSettingsDefaultApps(L"");
     }
@@ -1315,7 +1315,7 @@ static std::vector<std::string> collectPendingExtDots(const std::vector<std::str
         if (eff.rfind("fcc.", 0) != 0) {
             pending.push_back("." + el);
             // 诊断(#13455): 真残余必须可定位 — 打印该项与 Windows 给出的生效 ProgId
-            dbgPrint("[关联] 残余项 .%s → 生效默认=\"%s\"\n", el.c_str(), eff.c_str());
+            LOGD("[关联] 残余项 .%s → 生效默认=\"%s\"\n", el.c_str(), eff.c_str());
         }
     }
     return pending;
@@ -1335,11 +1335,11 @@ static int verifyRepairAssocBatch(const std::string& exePath,
             Sleep(kAssocSettleFinalMs);
             std::vector<std::string> again = collectPendingExtDots(cur);
             if (again.empty()) {
-                dbgPrint("[关联] 末轮瞬态残余 %d 项沉降后已自愈生效，无需引导\n",
+                LOGD("[关联] 末轮瞬态残余 %d 项沉降后已自愈生效，无需引导\n",
                          (int)pending.size());
                 return 0;
             }
-            dbgPrint("[关联] 沉降后仍残余 %d 项(需用户点选确认)\n", (int)again.size());
+            LOGW("[关联] 沉降后仍残余 %d 项(需用户点选确认)\n", (int)again.size());
             return (int)again.size();
         }
         std::wstring wExe = toWStr(exePath);
@@ -1348,7 +1348,7 @@ static int verifyRepairAssocBatch(const std::string& exePath,
             std::wstring wExt = toWStr(e.substr(1));
             addShellExtensionInfo(wExt, getProgIdTypeName(wExt), command, wExe, 0);
         }
-        dbgPrint("[关联] 闭环第%d轮重写 %d 项(被系统自愈回系统默认)\n",
+        LOGD("[关联] 闭环第%d轮重写 %d 项(被系统自愈回系统默认)\n",
                  p + 1, (int)pending.size());
         notifyShell();
         // 沉降：等 Explorer 自愈写完后复查，避免读到中间态
@@ -1369,9 +1369,9 @@ int registerExtensionsForInstall(const std::string& exePath,
     if (exePath.empty() || exts.empty()) return 0;
     AssocBatchLock assocLock;
     if (!assocLock.held())
-        dbgPrint("[关联] 批量注册未取得跨进程锁(超时/另一写入方长期占用)，无锁直跑\n");
+        LOGW("[关联] 批量注册未取得跨进程锁(超时/另一写入方长期占用)，无锁直跑\n");
     else if (assocLock.waitedMs > 0)
-        dbgPrint("[关联] 等待关联锁 %u ms（与并发写入方串行）\n", assocLock.waitedMs);
+        LOGD("[关联] 等待关联锁 %u ms（与并发写入方串行）\n", assocLock.waitedMs);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
     registerFccFriendlyAppName(wExe);
@@ -1393,7 +1393,7 @@ int registerExtensionsForInstall(const std::string& exePath,
     if (written)
         notifyShell();
     int pending = verifyRepairAssocBatch(exePath, exts, 3);
-    dbgPrint("[关联] 批量注册 %d 项完成(新写 %d)，闭环后残余未生效 %d 项\n",
+    LOGI("[关联] 批量注册 %d 项完成(新写 %d)，闭环后残余未生效 %d 项\n",
              (int)exts.size(), written, pending);
     return pending;
 }
@@ -1511,7 +1511,7 @@ static bool cleanupLegacyIccProgIds() {
         cleaned++;
 
     if (cleaned > 0)
-        dbgPrint("[关联] 清理了 %d 个旧版 icc.* 注册表残留\n", cleaned);
+        LOGI("[关联] 清理了 %d 个旧版 icc.* 注册表残留\n", cleaned);
     return cleaned > 0;
 }
 
@@ -1612,7 +1612,7 @@ void unregisterOneExtension(const std::string& ext) {
     std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
     deleteShellExtensionInfo(toWStr(extNoDot));
     notifyShell();
-    dbgPrint("[关联] 取消 %s\n", ext.c_str());
+    LOGI("[关联] 取消 %s\n", ext.c_str());
 }
 
 // ============================================================================
@@ -1765,9 +1765,9 @@ static void doRegisterBatch(const std::string& exePath, const char* const* exts,
     // 与其他关联写入方（安装 CLI 子进程 / 另一组的后台线程）串行化
     AssocBatchLock assocLock;
     if (!assocLock.held())
-        dbgPrint("[关联] 批量注册未取得跨进程锁(超时)，无锁直跑\n");
+        LOGW("[关联] 批量注册未取得跨进程锁(超时)，无锁直跑\n");
     else if (assocLock.waitedMs > 0)
-        dbgPrint("[关联] 等待关联锁 %u ms（与并发写入方串行）\n", assocLock.waitedMs);
+        LOGD("[关联] 等待关联锁 %u ms（与并发写入方串行）\n", assocLock.waitedMs);
     std::wstring wExe = toWStr(exePath);
     std::wstring command = L"\"" + wExe + L"\" \"%1\"";
     registerFccFriendlyAppName(wExe);
@@ -1791,12 +1791,12 @@ static void doRegisterBatch(const std::string& exePath, const char* const* exts,
     }
     if (dirty)
         notifyShell();
-    dbgPrint("[关联] 注册了 %d/%d 个新扩展名\n", registered, count);
+    LOGI("[关联] 注册了 %d/%d 个新扩展名\n", registered, count);
 
     // 闭环：权威复查 + 自动重写被系统自愈的项（非交互也修 —— 自动关联语义 = 真生效）
     int pending = verifyRepairAssocBatch(exePath, dots, interactive ? 3 : 2);
     if (interactive && pending > 0) {
-        dbgPrint("[关联] %d/%d 项闭环后仍未生效，需用户在系统设置中确认(打开默认应用页)\n",
+        LOGW("[关联] %d/%d 项闭环后仍未生效，需用户在系统设置中确认(打开默认应用页)\n",
                  pending, count);
         openSettingsDefaultApps(L"");
     }
@@ -1823,42 +1823,42 @@ void registerImageFileAssociationsAsync(const std::string& exePath, bool interac
     std::thread([exePath, interactive]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         doRegisterBatch(exePath, kImageExts, kNumImageExts, interactive);
-        dbgPrint("[关联] 图片关联完成\n");
+        LOGI("[关联] 图片关联完成\n");
     }).detach();
 }
 void registerVideoFileAssociationsAsync(const std::string& exePath, bool interactive) {
     std::thread([exePath, interactive]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         doRegisterBatch(exePath, kVideoExts, kNumVideoExts, interactive);
-        dbgPrint("[关联] 视频关联完成\n");
+        LOGI("[关联] 视频关联完成\n");
     }).detach();
 }
 void registerMusicFileAssociationsAsync(const std::string& exePath, bool interactive) {
     std::thread([exePath, interactive]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         doRegisterBatch(exePath, kMusicExts, kNumMusicExts, interactive);
-        dbgPrint("[关联] 音乐关联完成\n");
+        LOGI("[关联] 音乐关联完成\n");
     }).detach();
 }
 void unregisterImageFileAssociationsAsync() {
     std::thread([]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         doUnregisterBatch(kImageExts, kNumImageExts);
-        dbgPrint("[关联] 图片关联已取消\n");
+        LOGI("[关联] 图片关联已取消\n");
     }).detach();
 }
 void unregisterVideoFileAssociationsAsync() {
     std::thread([]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         doUnregisterBatch(kVideoExts, kNumVideoExts);
-        dbgPrint("[关联] 视频关联已取消\n");
+        LOGI("[关联] 视频关联已取消\n");
     }).detach();
 }
 void unregisterMusicFileAssociationsAsync() {
     std::thread([]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         doUnregisterBatch(kMusicExts, kNumMusicExts);
-        dbgPrint("[关联] 音乐关联已取消\n");
+        LOGI("[关联] 音乐关联已取消\n");
     }).detach();
 }
 
@@ -1959,7 +1959,7 @@ static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
     std::wstring dll = shellThumbDllW(dirUtf8);
     DWORD attr = GetFileAttributesW(dll.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-        dbgPrint("[thumbext] FccThumb.dll not found: %ls\n", dll.c_str());
+        LOGW("[thumbext] FccThumb.dll not found: %ls\n", dll.c_str());
         return false;
     }
     std::wstring regArgs = register_ ? L"/s \"" : L"/s /u \"";
@@ -1968,7 +1968,7 @@ static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
 
     if (isProcessElevated()) {
         bool ok = runRegsvr32Wait(regArgs);
-        dbgPrint("[thumbext] %s: regsvr32(elevated in-proc) %s\n",
+        LOGD("[thumbext] %s: regsvr32(elevated in-proc) %s\n",
                  register_ ? "register" : "unregister", ok ? "ok" : "failed");
         if (ok) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
         return ok;
@@ -1997,7 +1997,7 @@ static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
                 GetExitCodeProcess(sei.hProcess, &code);
                 CloseHandle(sei.hProcess);
                 if (code == 0) {
-                    dbgPrint("[thumbext] %s: self-elevated regsvr32 ok\n",
+                    LOGI("[thumbext] %s: self-elevated regsvr32 ok\n",
                              register_ ? "register" : "unregister");
                     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
                     return true;
@@ -2013,7 +2013,7 @@ static bool shellThumbExtRegUnreg(const std::string& dirUtf8, bool register_) {
         h, register_ ? "DllRegisterServer" : "DllUnregisterServer");
     bool ok = fn && SUCCEEDED(fn());
     FreeLibrary(h);
-    dbgPrint("[thumbext] %s: inproc(HKCU fallback) %s\n",
+    LOGD("[thumbext] %s: inproc(HKCU fallback) %s\n",
              register_ ? "register" : "unregister", ok ? "ok" : "failed");
     if (ok) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return ok;
@@ -2063,7 +2063,7 @@ bool tryThumbExtCli(int argc, char** argv, int* rc) {
     std::wstring regArgs = (mode == 2) ? L"/s /u \"" : L"/s \"";
     regArgs += dll + L"\"";
     bool ok = runRegsvr32Wait(regArgs);
-    dbgPrint("[thumbext] cli %s: %s\n", mode == 2 ? "unregister" : "register",
+    LOGD("[thumbext] cli %s: %s\n", mode == 2 ? "unregister" : "register",
              ok ? "ok" : "failed");
     if (rc) *rc = ok ? 0 : 1;
     return true;
