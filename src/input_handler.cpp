@@ -4476,74 +4476,89 @@ static bool pmInfoBarTextHotspots(ViewerState &v, const POINT &cursorPos) {
   return false;
 }
 
-static void processMouse(double curTime, bool wasSettingsOpen,
-                         const CursorTrackState &track) {
-  auto &v = g_viewer;
-  const POINT &cursorPos = track.cursorPos;
-  const bool onImg = track.onImg;
-  const bool mouseOnOurWindow = track.mouseOnOurWindow;
-  const bool settingsActive = track.settingsActive;
-  const double mouseMoveDist = track.mouseMoveDist;
-  (void)wasSettingsOpen;
-  bool particlePanelOpen =
-      (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+// --- processMouse 后半子函数(#3168项11第二片纯搬运): RMB/LMB交互族 ---
+// 跨块共享static提升文件级(值初始化语义不变): RMB主链登记族被渐变沿/旋转/
+// FBX orbit/VR pan/摆放旋转/天空拖动/主链七块共写; orbit/placeRot/skyDrag
+// 被主链长按判定读; edgePick/drag族/lmbPressCaptured被按下沿/更新/释放块共享。
+static bool s_rmbWasDown = false;
+static double s_rmbDownTime = 0;
+static float s_rmbDownX = 0, s_rmbDownY = 0;
+static bool s_rmbDraggingParticle = false;
+static bool s_rmbLongPressed = false; // 右键长按已判定(松开时抑制单击检测)
+static bool s_dragInCurve = false;    // 拖动起点在曲线内
+static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
+static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
+static int s_rmbControlPointAnchorIdx = -1;  // 控制点锚点索引
+static bool s_rmbRotCurve = false;    // 控制点旋转进行中(编辑工具置位块跨块读)
+static bool s_rmbOrbitFbx = false;    // FBX orbit拖拽中(主链柔体判定读)
+static bool s_rmbPlaceRot = false;    // 摆放标记旋转中(主链长按判定读)
+static bool s_rmbSkyDrag = false;     // #2762 天空右键拖动中(主链长按判定读)
+static int s_edgePickCurve = -1;      // 待拾取的overlay曲线序(-1=无)
+static long s_edgePickX = 0, s_edgePickY = 0;   // 按下点(屏幕像素)
+static bool s_edgePickMoved = false;  // 按住期间已移动(=拖拽, 非点击)
+static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;   // LMB锚点拖拽中
+static bool s_dragWholeCurve = false; // Alt+左键整条线框拖拽
+static bool s_lmbPressCaptured = false; // #10830 LMB按下沿被插件capture消费
+static bool s_mergeHintShown = false;   // (#2855) 合并提示每次按下仅一次(按下沿写, 合并tick读写)
 
-  // 前半子函数族(#3168项11第二片纯搬运): 守卫/按钮/热区按域拆分,
-  // 返回true=本帧拦截(原块内return语义); toast命中框供拖动推进冻结用
-  bool onToastBox = false;
-  if (pmLmbToastHoverGuard(v, cursorPos, onToastBox)) return;
-  if (pmEmitIconDragTick(v, cursorPos, particlePanelOpen)) return;
-  if (pmWallpaperGuard(v, onImg)) return;
-  pmPanelCloseReset(v);
-  if (pmSettingsModalGuard(v, cursorPos)) return;
-  if (pmPhysicsPanelGuard(v, cursorPos)) return;
-  if (pmImGuiPopupGuard(v, onImg)) return;
-  if (pmHotreloadGuard(v, cursorPos, onImg)) return;
-  pmFastExitHover(v, cursorPos, onImg, mouseOnOurWindow, settingsActive,
-                  mouseMoveDist);
-  if (pmOffWindowGuard(v, mouseOnOurWindow)) return;
-  pmHiddenRestore(v, cursorPos);
-  if (pmInfoBarCloseMinButtons(v, cursorPos)) return;
-  if (pmImgCornerButtons(v, cursorPos)) return;
-  if (pmCornerAboutBadge(v, cursorPos)) return;
-  if (pmInfoBarTextHotspots(v, cursorPos)) return;
-  pmDragAdvance(v, cursorPos, onToastBox);
+// 屏幕像素→overlay归一化(原screenToNorm lambda提升文件级, v参数化)
+static ImVec2 pmScreenToNorm(ViewerState &v, const POINT &cp) {
+  float dispW = v.baseW * v.scale;
+  float dispH = v.baseH * v.scale;
+  float cx = v.screenW * 0.5f + v.offsetX;
+  float cy = v.screenH * 0.5f + v.offsetY;
+  return screenToNormalized(ImVec2((float)cp.x, (float)cp.y), cx, cy, dispW,
+                            dispH, editor::editorOverlayRotDeg(),
+                            editor::editorOverlayFlipH());
+}
 
-  // --- 右键交互: 线框可见→绘制曲线, 线框隐藏→戳刺+拖拽质点 ---
-  // 编辑器模式: 面板区域内的右键不触发画布右键菜单/曲线绘制等
-  bool rmbDown = inBtn(VK_RBUTTON);
-  static bool s_rmbWasDown = false;
-  static double s_rmbDownTime = 0;
-  static double s_lastRmbClickTime = 0;
-  static float s_rmbDownX = 0, s_rmbDownY = 0;
-  static bool s_rmbDraggingParticle = false;
-  static bool s_rmbLongPressed = false; // 右键长按已判定(松开时抑制单击检测)
-  static bool s_dragInCurve = false;    // 拖动起点在曲线内
-  static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
-  static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
-  static int s_rmbControlPointAnchorIdx = -1;  // 控制点锚点索引
+// (#2131) 天际线屏幕线段最近距离(原skyLineDist lambda提升文件级;
+// seg出参可空) — 供按下沿拖拽启动与hover扫描共用
+static float pmSkyLineDist(ViewerState &v, const POINT &cursorPos,
+                           float *segX1, float *segY1, float *segX2,
+                           float *segY2) {
+  float dispW = v.baseW * v.scale;
+  float dispH = v.baseH * v.scale;
+  float cx = v.screenW * 0.5f + v.offsetX;
+  float cy = v.screenH * 0.5f + v.offsetY;
+  ImVec2 sa, sb;
+  if (!skyLineSegmentScreen(sa, sb, cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
+                            editor::editorOverlayFlipH()))
+    return 1e9f;
+  if (segX1) { *segX1 = sa.x; *segY1 = sa.y; *segX2 = sb.x; *segY2 = sb.y; }
+  // 点到线段最近距离 (旋转下线段可能任意方向, 用参数投影)
+  float mx = (float)cursorPos.x, my = (float)cursorPos.y;
+  float ex = sb.x - sa.x, ey = sb.y - sa.y;
+  float len2 = ex * ex + ey * ey;
+  float t = len2 > 1e-12f
+                ? ((mx - sa.x) * ex + (my - sa.y) * ey) / len2
+                : 0.0f;
+  t = std::clamp(t, 0.0f, 1.0f);
+  float px = sa.x + ex * t, py = sa.y + ey * t;
+  return std::sqrt((mx - px) * (mx - px) + (my - py) * (my - py));
+}
 
-  // 编辑器面板区域检测: 右键在面板内时不触发任何画布右键逻辑
-  bool rmbOnEditorPanel = false;
+// 编辑器面板区域检测: 右键在面板内时不触发任何画布右键逻辑
+static bool pmRmbOnEditorPanel(const POINT &cursorPos) {
+  bool onPanel = false;
   if (editor::isEditorActive()) {
     auto lp = editor::getLeftPanelState();
     auto rp = editor::getRightPanelState();
     if (lp.valid && cursorPos.x >= (long)lp.pos_x && cursorPos.x <= (long)(lp.pos_x + lp.w) &&
         cursorPos.y >= (long)lp.pos_y && cursorPos.y <= (long)(lp.pos_y + lp.h))
-      rmbOnEditorPanel = true;
+      onPanel = true;
     if (rp.valid && cursorPos.x >= (long)rp.pos_x && cursorPos.x <= (long)(rp.pos_x + rp.w) &&
         cursorPos.y >= (long)rp.pos_y && cursorPos.y <= (long)(rp.pos_y + rp.h))
-      rmbOnEditorPanel = true;
+      onPanel = true;
   }
+  return onPanel;
+}
 
-  // --- (#2620) 右键按住控制点 → 以线框中心为轴旋转线框 ---
-  // 独立状态机+消费按下沿(s_rmbWasDown=true): FBX orbit/VR pan/摆放旋转/
-  // 主链(绘制曲线/柔体拖拽/菜单起点)均不再触发。拖动旋转过松开不弹菜单;
-  // 纯单击(未移动)保留按下沿供主链释放分支弹控制点右键菜单。
-  // 旋转在屏幕像素空间进行(normalizedToScreen→绕轴心→screenToNormalized),
-  // 图像旋转/镜像下所见即所得; 轴心=锚点重心(与拖拽滚轮缩放同款)。
-  // (#14072-5) Shift+右键=矢量渐变填充(固定功能): 优先于控制点旋转/
-  // 右键功能映射(编辑工具)/曲线绘制 — 在此之前激活并消费按下沿
+// (#14072-5) Shift+右键=矢量渐变填充(固定功能): 优先于控制点旋转/
+// 右键功能映射(编辑工具)/曲线绘制 — 在此之前激活并消费按下沿
+static void pmRmbGradPressEdge(ViewerState &v, const POINT &cursorPos,
+                               bool rmbDown, bool rmbOnEditorPanel,
+                               double curTime) {
   static bool s_rmbGradWasDown = false;
   if (editor::isEditorActive() && rmbDown && !s_rmbGradWasDown &&
       !rmbOnEditorPanel && (getCurrentMods() & BIND_MOD_SHIFT) != 0 &&
@@ -4559,7 +4574,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
   s_rmbGradWasDown = rmbDown;
-  static bool s_rmbRotCurve = false;    // 旋转进行中
+}
+
+// --- (#2620) 右键按住控制点 → 以线框中心为轴旋转线框 ---
+// 独立状态机+消费按下沿(s_rmbWasDown=true): FBX orbit/VR pan/摆放旋转/
+// 主链(绘制曲线/柔体拖拽/菜单起点)均不再触发。拖动旋转过松开不弹菜单;
+// 纯单击(未移动)保留按下沿供主链释放分支弹控制点右键菜单。
+// 旋转在屏幕像素空间进行(normalizedToScreen→绕轴心→screenToNormalized),
+// 图像旋转/镜像下所见即所得; 轴心=锚点重心(与拖拽滚轮缩放同款)。
+static void pmRmbCtrlPtRotate(ViewerState &v, const POINT &cursorPos,
+                              bool rmbDown, bool rmbOnEditorPanel,
+                              double curTime) {
   static bool s_rmbRotMoved = false;    // 已发生旋转位移
   static bool s_rmbRotWasDown = false;  // 独立RMB边沿(编辑器右键工具模式s_rmbWasDown恒false)
   static float s_rmbRotCX = 0, s_rmbRotCY = 0; // 轴心屏幕坐标
@@ -4695,25 +4720,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
   s_rmbRotWasDown = rmbDown;
+}
 
-  // 编辑器模式: 右键功能是编辑工具(非Curve)时, 跳过所有画布右键交互(曲线绘制/戳刺/菜单)
-  // 右键编辑功能由editor_ui.cpp的handleCanvasInteraction处理(rmb→lmb映射)
-  // 控制点旋转进行中不置位(保住s_rmbWasDown翻转, 释放逻辑正常)
-  // (#14072-7) 右键在控制点上: 控制点右键菜单优先(不跳过, 纯单击弹菜单)
-  // (#14072-5) Shift+右键渐变拖拽中: 不跳过(释放分支需应用渐变)
-  if (editor::isEditorActive() && editor::editorRightClickIsEditTool() &&
-      !s_rmbRotCurve && !s_rmbOnControlPoint &&
-      !editor::editorVectorGradientDragActive())
-    rmbOnEditorPanel = true; // 复用rmbOnEditorPanel标志跳过所有右键逻辑
-  // FBX 模型右键拖拽旋转（orbit 相机）状态
-  static bool s_rmbOrbitFbx = false;
+// FBX 查看模式: 右键拖拽=旋转模型（按住右键移动鼠标）, 快速单击仍弹菜单。
+// 优先于柔体/曲线绘制（FBX 无布料物理; 曲线覆盖层极罕见, 旋转优先）
+// #2055: 仅当右键**按下瞬间**在3D调节面板上才不启动orbit(滑条交互);
+// 拖拽中途经过面板区域不中断旋转。(s_rmbOrbitFbx文件级: 主链柔体判定读)
+static void pmRmbFbxOrbit(ViewerState &v, const POINT &cursorPos,
+                          bool rmbDown, bool rmbOnEditorPanel, double curTime) {
   static bool s_rmbOrbitFbxMoved = false;
   static float s_rmbOrbitLastX = 0, s_rmbOrbitLastY = 0;
-
-  // FBX 查看模式: 右键拖拽=旋转模型（按住右键移动鼠标）, 快速单击仍弹菜单。
-  // 优先于柔体/曲线绘制（FBX 无布料物理; 曲线覆盖层极罕见, 旋转优先）
-  // #2055: 仅当右键**按下瞬间**在3D调节面板上才不启动orbit(滑条交互);
-  // 拖拽中途经过面板区域不中断旋转。
   static bool s_rmbOrbitPanelStart = false;
   const bool fbxViewActive = v.fbxPlayer.isLoaded() && !rmbOnEditorPanel;
   if (fbxViewActive) {
@@ -4748,10 +4764,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (s_rmbOrbitFbxMoved) s_rmbWasDown = false;
     }
   }
+}
 
-  // VR立体模式(equirect180/360, mode>=3)右键拖拽=球面视角旋转, 快速单击
-  // 仍弹右键菜单。仿 FBX orbit 模式接管主链。视角是渲染端 GPU shader 的透视相机
-  // uniform(setVrViewParams), 每帧应用零成本 → 无需节流, 丝滑无畸变。
+// VR立体模式(equirect180/360, mode>=3)右键拖拽=球面视角旋转, 快速单击
+// 仍弹右键菜单。仿 FBX orbit 模式接管主链。视角是渲染端 GPU shader 的透视相机
+// uniform(setVrViewParams), 每帧应用零成本 → 无需节流, 丝滑无畸变。
+static void pmRmbVrPan(ViewerState &v, const POINT &cursorPos,
+                       bool rmbDown, bool rmbOnEditorPanel, double curTime) {
   static bool s_rmbVrPan = false;
   static bool s_rmbVrPanMoved = false;
   static float s_rmbVrPanLastX = 0, s_rmbVrPanLastY = 0;
@@ -4833,11 +4852,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (s_rmbVrPanMoved) s_rmbWasDown = false;
     }
   }
+}
 
-  // #12295/#2764 固定位置(mode4): 十字标记右键拖拽=旋转 — 全类型统一
-  // (仿FBX orbit模式; 彩虹=弧方位/摆放冻结=姿态/其余暂存, 分流在RotateBy)
-  // 接管主链; 命中判定含面板矩形遮挡守卫(标记被面板遮住时交回ImGui)。
-  static bool s_rmbPlaceRot = false;
+// #12295/#2764 固定位置(mode4): 十字标记右键拖拽=旋转 — 全类型统一
+// (仿FBX orbit模式; 彩虹=弧方位/摆放冻结=姿态/其余暂存, 分流在RotateBy)
+// 接管主链; 命中判定含面板矩形遮挡守卫(标记被面板遮住时交回ImGui)。
+// (s_rmbPlaceRot文件级: 主链长按判定读)
+static void pmRmbPlaceRot(ViewerState &v, const POINT &cursorPos,
+                          bool rmbDown, bool rmbOnEditorPanel,
+                          bool particlePanelOpen, double curTime) {
   static bool s_rmbPlaceRotMoved = false;
   static float s_rmbPlaceRotLastX = 0, s_rmbPlaceRotLastY = 0;
   if (particlePanelOpen && particles::g_particleUI && !rmbOnEditorPanel) {
@@ -4887,28 +4910,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   } else if (!rmbDown) {
     s_rmbPlaceRot = false;
   }
+}
 
-  auto screenToNorm = [&](POINT cp) -> ImVec2 {
-    float dispW = v.baseW * v.scale;
-    float dispH = v.baseH * v.scale;
-    float cx = v.screenW * 0.5f + v.offsetX;
-    float cy = v.screenH * 0.5f + v.offsetY;
-    return screenToNormalized(ImVec2((float)cp.x, (float)cp.y), cx, cy, dispW,
-                              dispH, editor::editorOverlayRotDeg(),
-                              editor::editorOverlayFlipH());
-  };
-
-  // #2762 天空右键拖动进行中 (DX11 分支维护; 供下方长按判定排除)
-  static bool s_rmbSkyDrag = false;
-
-  // ── #2762 天空右键拖动: 白天=转太阳(水平方位), 夜晚=整体转星空 ──
-  // 仿 #2620 三态模式: 线框隐藏 (天空特效典型态; 线框可见时右键=绘制曲线
-  // 优先不接管) + 天空在渲 + 按下在图片内地平线以上 → 拖动接管; 拖动过
-  // 松开不弹菜单, 纯单击保留主链右键菜单。拖动模式按下时按太阳高度锁定
-  // (白天太阳/夜晚星空, 防拖动中太阳被拖到地平线瞬间切换)。
-  // #3029 垂直轴统一=24h时间轮回 (dragSkyTime): 拖下=时间前进, 太阳沿弧
-  // 线连续沉升跨昼夜 → 白天↔星空随时刻平滑切换 (不再地平线卡死); 夜晚
-  // 模式与 dragStars 叠加 = 星空跟手转同时时间变化 (风主令)。
+// ── #2762 天空右键拖动: 白天=转太阳(水平方位), 夜晚=整体转星空 ──
+// 仿 #2620 三态模式: 线框隐藏 (天空特效典型态; 线框可见时右键=绘制曲线
+// 优先不接管) + 天空在渲 + 按下在图片内地平线以上 → 拖动接管; 拖动过
+// 松开不弹菜单, 纯单击保留主链右键菜单。拖动模式按下时按太阳高度锁定
+// (白天太阳/夜晚星空, 防拖动中太阳被拖到地平线瞬间切换)。
+// #3029 垂直轴统一=24h时间轮回 (dragSkyTime): 拖下=时间前进, 太阳沿弧
+// 线连续沉升跨昼夜 → 白天↔星空随时刻平滑切换 (不再地平线卡死); 夜晚
+// 模式与 dragStars 叠加 = 星空跟手转同时时间变化 (风主令)。
+// (s_rmbSkyDrag文件级: 主链长按判定读)
+static void pmRmbSkyRotate(ViewerState &v, const POINT &cursorPos,
+                           bool rmbDown, bool rmbOnEditorPanel, double curTime) {
   static bool s_rmbSkyMoved = false;      // 已发生拖动位移
   static bool s_rmbSkyModeStars = false;  // 按下时锁定: 夜晚星空模式
   static float s_rmbSkyLastX = 0, s_rmbSkyLastY = 0;
@@ -4918,7 +4932,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       s_rmbSkyDrag = false;
       s_rmbSkyMoved = false;
       if (v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-        ImVec2 n0 = screenToNorm(cursorPos);
+        ImVec2 n0 = pmScreenToNorm(v, cursorPos);
         if (n0.y < weather::state().horizonV) {   // 地平线以上=天空区
           s_rmbSkyDrag = true;
           // 星空模式=真夜晚: 太阳沉过星可见曲线中点 (ps_sky.hlsl
@@ -4974,14 +4988,17 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   } else {
     s_rmbSkyDrag = false;
   }
+}
 
-  // #2793 (风主令) 鼠标悬停行星/星座星 → 即时 hover 信息 (替代旧 1s 延迟
-  // toast): 命中即显示名称 (overlay 鼠标旁标签, dx11sky::drawAstroOverlay),
-  // 对应星座所有恒星显示大小加倍 (GPU CB hoverCon) + 星座连线 (前景层)。
-  // 激活半径=max(3px, 渲染光晕半径); 仅实际渲染亮度>20% 时命中 (白天/
-  // 暮光/浊雾不可见 → 不激活)。纯提示无操作冲突 — 线框可见时同样生效。
-  // 鼠标移动本身驱动重绘 (主循环静态签名含鼠标位置); 星座切换沿补
-  // needsUpdate 一帧 (GPU σ×2 状态变化)。
+// #2793 (风主令) 鼠标悬停行星/星座星 → 即时 hover 信息 (替代旧 1s 延迟
+// toast): 命中即显示名称 (overlay 鼠标旁标签, dx11sky::drawAstroOverlay),
+// 对应星座所有恒星显示大小加倍 (GPU CB hoverCon) + 星座连线 (前景层)。
+// 激活半径=max(3px, 渲染光晕半径); 仅实际渲染亮度>20% 时命中 (白天/
+// 暮光/浊雾不可见 → 不激活)。纯提示无操作冲突 — 线框可见时同样生效。
+// 鼠标移动本身驱动重绘 (主循环静态签名含鼠标位置); 星座切换沿补
+// needsUpdate 一帧 (GPU σ×2 状态变化)。
+static void pmAstroHover(ViewerState &v, const POINT &cursorPos,
+                         bool rmbOnEditorPanel) {
   if (!rmbOnEditorPanel && !editor::isEditorActive() &&
       v.dimsLoaded && weather::params().skyEnabled && dx11sky::shouldRun()) {
     static int s_astroHoverLastCon = -1;
@@ -5000,11 +5017,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     if (astroCon != s_astroHoverLastCon) v.needsUpdate = true;
     s_astroHoverLastCon = astroCon;
   }
+}
 
-  // (#14072-8) 右键功能=编辑工具时rmbOnEditorPanel已置位(3714): 主链
-  // press块必须跳过 — 旧行为泄漏startDrawing(RMB画笔同时启动overlay曲线
-  // 绘制且永不finalize) → isDrawing滞留, 后续右键旋转线框时4132持续采样
-  // → "旋转时同时画出新线框"。RMB在该模式完全归editor_ui映射(画笔等)
+// RMB 主链三态: 按下沿(登记+控制点检测+柔体拖拽判定+绘制启动) /
+// 按住(长按判定+柔体拖拽推进+绘制采样) / 释放(渐变应用+finalize+单击判定
+// +softbody冲量+右键菜单抑制五条件)。
+// (#14072-8) 右键功能=编辑工具时rmbOnEditorPanel已置位: press块必须跳过
+// — 旧行为泄漏startDrawing(RMB画笔同时启动overlay曲线绘制且永不finalize)
+// → isDrawing滞留, 后续右键旋转线框时4132持续采样 → "旋转时同时画出新线框"。
+static void pmRmbMainChain(ViewerState &v, const POINT &cursorPos,
+                           bool rmbDown, bool rmbOnEditorPanel, double curTime) {
   if (!rmbOnEditorPanel && rmbDown && !s_rmbWasDown) {
     s_rmbDownTime = curTime;
     s_rmbDownX = (float)cursorPos.x;
@@ -5047,7 +5069,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (hasRmbDrag) {
         s_rmbDraggingParticle = true;
         // 判断按下位置在曲线内还是外
-        ImVec2 downN = screenToNorm(cursorPos);
+        ImVec2 downN = pmScreenToNorm(v, cursorPos);
         s_dragInCurve = false;
         { // 容器读与异步move/lua worker互斥(#2492 g_sbDataMutex)
         std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex);
@@ -5107,7 +5129,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           std::sqrt((float)std::pow(cursorPos.x - s_rmbDownX, 2) +
                     (float)std::pow(cursorPos.y - s_rmbDownY, 2));
       if (curMoveDist > g_config.dragThreshold) {
-        ImVec2 npos = screenToNorm(cursorPos);
+        ImVec2 npos = pmScreenToNorm(v, cursorPos);
         float scale = g_config.sbScale;
         float targetX = (npos.x * 2.0f - 1.0f) * scale;
         float targetY = (npos.y * 2.0f - 1.0f) * scale;
@@ -5124,7 +5146,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           dragBreak = g_config.sbRmbDragBreak;
         }
         // 计算从按下点到当前的归一化位移
-        ImVec2 downNorm = screenToNorm({(LONG)s_rmbDownX, (LONG)s_rmbDownY});
+        ImVec2 downNorm = pmScreenToNorm(v, {(LONG)s_rmbDownX, (LONG)s_rmbDownY});
         float dispNDC =
             sqrtf(powf(npos.x - downNorm.x, 2) + powf(npos.y - downNorm.y, 2));
         if (dispNDC > dragBreak) {
@@ -5215,7 +5237,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           if (rmbAction == "softbody_impulse" && !g_overlay.visible &&
               g_softbody.active && v.dimsLoaded && !rmbCapturedByPlugin) {
             // softbody_impulse: 对布料/全图布料施加深度冲量
-            ImVec2 npos = screenToNorm(cursorPos);
+            ImVec2 npos = pmScreenToNorm(v, cursorPos);
             bool clickInCurve = false;
             if (g_softbody.hybridMode) {
               std::lock_guard<std::recursive_mutex> sbLk(g_sbDataMutex); // 容器读与异步move/lua worker互斥(#2492)
@@ -5300,11 +5322,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
   }
-  // 面板内右键: 更新状态但不触发任何画布右键逻辑
-  s_rmbWasDown = rmbDown && !rmbOnEditorPanel;
+}
 
-  // --- 检查鼠标是否在视频控制面板区域 ---
-  // 面板区域的左键点击由ImGui控件处理，不进入图片拖拽/单击逻辑
+// 视频/音乐控制面板命中计算: 面板可见时拦截区域=仅面板自身矩形(触发区
+// 仅用于面板自动显示, 不拦截鼠标操作); 面板弹出框(选歌/字幕/音轨)同样命中
+static void pmVideoPanelHit(ViewerState &v, const POINT &cursorPos,
+                            bool &mouseOnPanel, bool &mouseOnPopup) {
   float dispW_x = v.baseW * v.scale;
   float dispH_x = v.baseH * v.scale;
   float imgCX_x = v.screenW * 0.5f + v.offsetX;
@@ -5320,39 +5343,26 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   float trigTop = panelY_x - panelH_x * 0.8f;
   bool panelVisible =
       v.isMusic ? musicControlPanelVisible() : videoControlPanelVisible();
-  // 面板可见时拦截区域=仅面板自身矩形（触发区仅用于面板自动显示，不拦截鼠标操作）
   float panelTop = panelY_x;
-  bool mouseOnPanel = (v.isVideo || v.isAnimatedGif || v.isMusic) &&
-                      panelVisible && cursorPos.x >= (long)panelX_x &&
-                      cursorPos.x <= (long)(panelX_x + panelW_x) &&
-                      cursorPos.y >= (long)panelTop &&
-                      cursorPos.y <= (long)(panelY_x + panelH_x);
-  // 鼠标在面板弹出框上也拦截
-  bool mouseOnPopup =
+  mouseOnPanel = (v.isVideo || v.isAnimatedGif || v.isMusic) &&
+                 panelVisible && cursorPos.x >= (long)panelX_x &&
+                 cursorPos.x <= (long)(panelX_x + panelW_x) &&
+                 cursorPos.y >= (long)panelTop &&
+                 cursorPos.y <= (long)(panelY_x + panelH_x);
+  mouseOnPopup =
       (v.isVideo || v.isAnimatedGif)
           ? isMouseOnVideoPopup((float)cursorPos.x, (float)cursorPos.y)
       : v.isMusic ? isMouseOnMusicPopup((float)cursorPos.x, (float)cursorPos.y)
                   : false;
   if (mouseOnPopup)
     mouseOnPanel = true;
+}
 
-  // --- 贝塞尔曲线：左键拖拽控制点 ---
-  bool lmbDown = inBtn(VK_LBUTTON);
-  static int s_dragCurveIdx = -1, s_dragAnchorIdx = -1;
-  static bool s_dragWholeCurve = false;
-  // (#2855) 拖拽合并状态: 拖动锚点吸附到合并目标上持续停留
-  // kCtrlPtMergeHoldSec 秒 → 自动合并(每次按下仅提示一次)
-  static int s_mergeTgtCurve = -1, s_mergeTgtAnchor = -1;
-  static double s_mergeHoldStart = 0.0;
-  static bool s_mergeHintShown = false;
-
-  // (#3006/#15283风主令) 矢量图线框/曲线控制点**点击**拾取状态机:
-  // 按下命中曲线(画笔标签页激活, 非绑定模式)→记待拾; 按住期间累计位移超过
-  // g_config.dragThreshold=拖拽(作废, 不拾取); 抬起时未移动→把该线框边线
-  // 参数设为当前画笔参数。置于各早退分支之前, 保证抬起帧必达。
-  static int s_edgePickCurve = -1;      // 待拾取的overlay曲线序(-1=无)
-  static long s_edgePickX = 0, s_edgePickY = 0;   // 按下点(屏幕像素)
-  static bool s_edgePickMoved = false;  // 按住期间已移动(=拖拽, 非点击)
+// (#3006/#15283风主令) 矢量图线框/曲线控制点**点击**拾取状态机:
+// 按下命中曲线(画笔标签页激活, 非绑定模式)→记待拾; 按住期间累计位移超过
+// g_config.dragThreshold=拖拽(作废, 不拾取); 抬起时未移动→把该线框边线
+// 参数设为当前画笔参数。置于各早退分支之前, 保证抬起帧必达。
+static void pmEdgePickTick(const POINT &cursorPos, bool lmbDown) {
   if (s_edgePickCurve >= 0) {
     if (lmbDown) {
       if (!s_edgePickMoved &&
@@ -5368,44 +5378,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       s_edgePickMoved = false;
     }
   }
+}
 
-  // #10830: LMB按下沿的插件capture消费判定(位置相关 — 带rect的capture
-  // 只在矩形内消费, 如block-ai棋盘矩形) → 按下点被消费=本轮按下归插件:
-  // 不启动图片拖拽/锚点/天际线等左键交互(棋盘内禁用拖图), 释放沿据此
-  // 豁免双击全屏。
-  static bool s_lmbPressCaptured = false;
-  if (lmbDown && !v.lmbWasDown) {
-    s_lmbPressCaptured = plugins().queryMouseCapturedAt(
-        0, (int)cursorPos.x, (int)cursorPos.y);
-  } else if (!lmbDown) {
-    s_lmbPressCaptured = false;
-  }
-
-  // --- 天际线交互 (#2131): 鼠标到天际线屏幕线段的距离 ---
-  auto skyLineDist = [&](float *segX1, float *segY1, float *segX2,
-                         float *segY2) -> float {
-    float dispW = v.baseW * v.scale;
-    float dispH = v.baseH * v.scale;
-    float cx = v.screenW * 0.5f + v.offsetX;
-    float cy = v.screenH * 0.5f + v.offsetY;
-    ImVec2 sa, sb;
-    if (!skyLineSegmentScreen(sa, sb, cx, cy, dispW, dispH, editor::editorOverlayRotDeg(),
-                              editor::editorOverlayFlipH()))
-      return 1e9f;
-    if (segX1) { *segX1 = sa.x; *segY1 = sa.y; *segX2 = sb.x; *segY2 = sb.y; }
-    // 点到线段最近距离 (旋转下线段可能任意方向, 用参数投影)
-    float mx = (float)cursorPos.x, my = (float)cursorPos.y;
-    float ex = sb.x - sa.x, ey = sb.y - sa.y;
-    float len2 = ex * ex + ey * ey;
-    float t = len2 > 1e-12f
-                  ? ((mx - sa.x) * ex + (my - sa.y) * ey) / len2
-                  : 0.0f;
-    t = std::clamp(t, 0.0f, 1.0f);
-    float px = sa.x + ex * t, py = sa.y + ey * t;
-    return std::sqrt((mx - px) * (mx - px) + (my - py) * (my - py));
-  };
-
-  // 面板区域：控件交给ImGui，空白区域允许拖动图片/视频
+// 面板区域：控件交给ImGui，空白区域允许拖动图片/视频
+static bool pmPanelAreaIntercept(ViewerState &v, const POINT &cursorPos,
+                                 bool lmbDown, double curTime,
+                                 bool mouseOnPanel, bool mouseOnPopup) {
   if (mouseOnPanel) {
     // 弹出框（选歌/字幕/音轨等）上不启动拖拽——交给ImGui处理
     // 面板空白区域（无ImGui控件）允许拖动图片/视频，面板跟随图片移动
@@ -5429,12 +5407,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.isDragging = false;
     }
     v.lmbWasDown = lmbDown;
-    return; // 面板区域不处理后续（贝塞尔曲线、右键等）
+    return true; // 面板区域不处理后续（贝塞尔曲线、右键等）
   }
+  return false;
+}
 
-  // ImGui插件窗口(声浪面板等)正在捕获鼠标时, 不处理图片交互
-  // 注意: 不能用WantCaptureMouse, 因为全屏主窗口##fcc也会设置它
-  // 用IsWindowHovered(AnyWindow)+排除主窗口来检测插件窗口hover
+// ImGui插件窗口(声浪面板等)正在捕获鼠标时, 不处理图片交互
+// 注意: 不能用WantCaptureMouse, 因为全屏主窗口##fcc也会设置它
+// 用IsWindowHovered(AnyWindow)+排除主窗口来检测插件窗口hover
+static bool pmPluginWindowGuard(ViewerState &v, const POINT &cursorPos,
+                                bool lmbDown) {
   {
     bool pluginWindowHovered = false;
     ImGuiContext& g = *GImGui;
@@ -5461,20 +5443,18 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         v.isDragging = false;
       }
       v.lmbWasDown = lmbDown;
-      return;
+      return true;
     }
   }
+  return false;
+}
 
-  // (#2493) 信息栏条带=UI区: bar可见时其矩形内的左键不启动图片拖拽/双击全屏。
-  // 无GPU VM(逐像素alpha窗口)上, 全屏适配套图时信息栏区与图片区重叠,
-  // 点击信息栏非交互区曾落入图片按下沿→启动拖拽→交互呈现队列重启
-  // →信息栏(UI层)闪烁; 且从bar起手拖图/双击全屏本就是误交互。
-  bool onInfoBarStrip = v.infoBarVisible && !editor::isEditorActive() &&
-                        cursorPos.y >= 0 && cursorPos.y <= (long)g_infoBarH &&
-                        cursorPos.x >= 0 && cursorPos.x <= (long)v.screenW;
-
-  // #10830: 按下点被插件capture消费(棋盘矩形内) → 整个按下沿交互块跳过
-  // (粒子发射图标/锚点拖拽/天际线/图片平移/曲线绘制均不启动)
+// #10830: 按下点被插件capture消费(棋盘矩形内) → 整个按下沿交互块跳过
+// (粒子发射图标/锚点拖拽/天际线/图片平移/曲线绘制均不启动)。
+// 返回true=本帧拦截(粒子图标/面板ImGui捕获两处早退)
+static bool pmLmbPressInteractions(ViewerState &v, const POINT &cursorPos,
+                                   bool lmbDown, bool particlePanelOpen,
+                                   bool onInfoBarStrip) {
   if (lmbDown && !v.lmbWasDown && !s_lmbPressCaptured) {
     // 粒子面板"固定发射位置"十字星图标 — 优先于图片拖拽/锚点拖拽
     // (图标可能被面板遮挡 → 粒子面板矩形内的点击交给ImGui控件)
@@ -5493,14 +5473,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           // 点击非当前slot的图标 → 自动切换到对应slot再开始拖拽
           particles::g_particleUI->emitIconBeginDrag(hitSlot);
           v.lmbWasDown = true;
-          return;
+          return true;
         }
       }
     }
     // 粒子面板打开且ImGui正在捕获鼠标(Widget交互)→不启动图片拖拽
     if (particlePanelOpen && ImGui::GetIO().WantCaptureMouse) {
       v.lmbWasDown = true;
-      return;
+      return true;
     }
     bool startedAnchorDrag = false;
     bool startedSkyLineDrag = false;
@@ -5584,7 +5564,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // 次优先：天际线拖拽 (#2131) — 控制点未命中且非编辑器模式;
     // 浅蓝横线上按下 → 上下拖动同步 weather 天际线参数 (转手动)
     if (!startedAnchorDrag && !editor::isEditorActive() && v.dimsLoaded &&
-        g_overlay.visible && skyLineDist(nullptr, nullptr, nullptr, nullptr) <= 8.0f) {
+        g_overlay.visible &&
+        pmSkyLineDist(v, cursorPos, nullptr, nullptr, nullptr, nullptr) <= 8.0f) {
       g_overlay.skyLineDragging = true;
       startedSkyLineDrag = true;
       v.needsUpdate = true;
@@ -5627,11 +5608,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.needsUpdate = true;
     }
   }
+  return false;
+}
 
-  // 左键长按不切换速退模式(易误触发); 速退入口仅快捷键(resident_mode,
-  // 默认Shift+Q)与信息栏"速退"按钮两个。
-
-  // 拖拽时更新控制点位置
+// 拖拽时更新控制点位置(锚点单点/整条线框/挖孔集/渐变点同步; 4角矩形保形)
+static void pmAnchorDragUpdate(ViewerState &v, bool lmbDown) {
   if ((g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) && lmbDown &&
       s_dragCurveIdx >= 0) {
     float dispW = v.baseW * v.scale;
@@ -5688,10 +5669,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
     v.needsUpdate = true;
   }
+}
 
-  // (#2855) 控制点拖拽合并: 拖动中的锚点吸附到另一控制点(或自身另一
-  // 控制点)上持续停留 kCtrlPtMergeHoldSec 秒 → 自动合并(两曲线并一/
-  // 两线框并一/自合并拓扑变换), 合并后控制点结构已变 → 终止本次拖拽
+// (#2855) 控制点拖拽合并: 拖动中的锚点吸附到另一控制点(或自身另一
+// 控制点)上持续停留 kCtrlPtMergeHoldSec 秒 → 自动合并(两曲线并一/
+// 两线框并一/自合并拓扑变换), 合并后控制点结构已变 → 终止本次拖拽
+static void pmCtrlPtMergeTick(ViewerState &v, bool lmbDown, double curTime) {
+  static int s_mergeTgtCurve = -1, s_mergeTgtAnchor = -1;
+  static double s_mergeHoldStart = 0.0;
   if (g_overlay.isDraggingPoint && lmbDown && s_dragCurveIdx >= 0) {
     auto &curves = g_overlay.currentCurves();
     if (s_dragCurveIdx < (int)curves.size()) {
@@ -5820,9 +5805,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     g_overlay.mergeHoverAnchorIdx = -1;
     g_overlay.mergeHoldProgress = 0.0f;
   }
+}
 
-  // 天际线拖动更新 (#2131): 鼠标位置反算图片v → 直接写 weather 参数(转手动);
-  // 越界仅clamp到[0,1], 线框编辑外拖出图片边缘也不失效
+// 天际线拖动更新 (#2131): 鼠标位置反算图片v → 直接写 weather 参数(转手动);
+// 越界仅clamp到[0,1], 线框编辑外拖出图片边缘也不失效
+static void pmSkyLineDragUpdate(ViewerState &v, bool lmbDown) {
   if (g_overlay.skyLineDragging && lmbDown && v.dimsLoaded) {
     float dispW = v.baseW * v.scale;
     float dispH = v.baseH * v.scale;
@@ -5834,19 +5821,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     weather::params().horizonV = std::clamp(npos.y, 0.0f, 1.0f);
     v.needsUpdate = true;
   }
+}
 
-  // LMB 曲线绘制采样 (编辑器模式 + Curve工具)
-  // 注意: 严格检查currentTool==Curve, 防止右键功能切换工具后(临时覆盖currentTool)
-  // 左键按住期间误把普通工具操作当成曲线绘制采样
-  if (lmbDown && v.lmbWasDown && g_overlay.isDrawing && editor::isEditorActive() &&
-      editor::editorCtx().currentTool == editor::Tool::Curve) {
-    sampleDrawPoint((float)v.lastMouseX, (float)v.lastMouseY);
-    v.needsUpdate = true;
-  }
-
-
-  // 更新悬停状态（线框可见时）。全帧率扫锚点在 uncapped FPS 下很贵；
-  // 限到 ~120Hz，且仅在 hover 索引变化时置 needsUpdate。
+// 更新悬停状态（线框可见时）。全帧率扫锚点在 uncapped FPS 下很贵；
+// 限到 ~120Hz，且仅在 hover 索引变化时置 needsUpdate。
+// 天际线悬停 (#2131): 控制点未命中时检测浅蓝横线 (仅非编辑器模式)
+static void pmHoverScan(ViewerState &v, const POINT &cursorPos,
+                        bool lmbDown, double curTime) {
   if (!lmbDown && v.dimsLoaded && g_overlay.visible) {
     static double s_lastHoverScan = -1e9;
     static float s_hoverScanX = 1e30f, s_hoverScanY = 1e30f;
@@ -5884,11 +5865,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       // 持续绘制, 离开即隐/再入自动重显, 操作进行中(按键/拖拽/绘制)隐藏
       // (#2632), 不再占用 toast 通道
 
-      // 天际线悬停 (#2131): 控制点未命中时检测浅蓝横线 (仅非编辑器模式)
       bool prevSky = g_overlay.skyLineHover;
       g_overlay.skyLineHover =
           g_overlay.hoverCurveIdx < 0 && !editor::isEditorActive() &&
-          skyLineDist(nullptr, nullptr, nullptr, nullptr) <= 8.0f;
+          pmSkyLineDist(v, cursorPos, nullptr, nullptr, nullptr,
+                        nullptr) <= 8.0f;
       if (g_overlay.skyLineHover != prevSky)
         v.needsUpdate = true;
       if (g_overlay.skyLineHover && !prevSky) {
@@ -5896,8 +5877,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
   }
+}
 
-  // LMB 释放
+// LMB 释放: 渐变应用 / 编辑器曲线绘制finalize(含非Curve残留清除) /
+// 锚点拖拽收尾(统一历史+持久化) / 天际线释放 / 图片拖拽释放单击判定
+// (双击全屏: 插件capture消费与信息栏条带豁免)
+static void pmLmbRelease(ViewerState &v, const POINT &cursorPos, bool lmbDown,
+                         double curTime, bool onInfoBarStrip) {
   if (!lmbDown && v.lmbWasDown) {
     // (#2820/#14009-3) Shift+左键矢量渐变填充拖拽: 释放应用渐变(两点=控制点)
     if (editor::editorVectorGradientDragActive()) {
@@ -5960,8 +5946,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
   }
-  // 广播鼠标事件到插件（event_type: 2=move, 3=mouse_down, 4=mouse_up）
-  // 全键(L/M/R)+移动(变化帧)
+}
+
+// 广播鼠标事件到插件（event_type: 2=move, 3=mouse_down, 4=mouse_up）
+// 全键(L/M/R)+移动(变化帧); LMB按下沿返回值=独占capture消费(双击全屏豁免)
+static void pmPluginEventBroadcast(ViewerState &v, bool rmbDown, bool lmbDown) {
   {
     static bool s_lastLmb = false;
     static bool s_lastMmb = false;
@@ -5996,6 +5985,110 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       s_lastBcastY = (float)v.lastMouseY;
     }
   }
+}
+
+static void processMouse(double curTime, bool wasSettingsOpen,
+                         const CursorTrackState &track) {
+  auto &v = g_viewer;
+  const POINT &cursorPos = track.cursorPos;
+  const bool onImg = track.onImg;
+  const bool mouseOnOurWindow = track.mouseOnOurWindow;
+  const bool settingsActive = track.settingsActive;
+  const double mouseMoveDist = track.mouseMoveDist;
+  (void)wasSettingsOpen;
+  bool particlePanelOpen =
+      (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
+
+  // 前半子函数族(#3168项11第二片纯搬运): 守卫/按钮/热区按域拆分,
+  // 返回true=本帧拦截(原块内return语义); toast命中框供拖动推进冻结用
+  bool onToastBox = false;
+  if (pmLmbToastHoverGuard(v, cursorPos, onToastBox)) return;
+  if (pmEmitIconDragTick(v, cursorPos, particlePanelOpen)) return;
+  if (pmWallpaperGuard(v, onImg)) return;
+  pmPanelCloseReset(v);
+  if (pmSettingsModalGuard(v, cursorPos)) return;
+  if (pmPhysicsPanelGuard(v, cursorPos)) return;
+  if (pmImGuiPopupGuard(v, onImg)) return;
+  if (pmHotreloadGuard(v, cursorPos, onImg)) return;
+  pmFastExitHover(v, cursorPos, onImg, mouseOnOurWindow, settingsActive,
+                  mouseMoveDist);
+  if (pmOffWindowGuard(v, mouseOnOurWindow)) return;
+  pmHiddenRestore(v, cursorPos);
+  if (pmInfoBarCloseMinButtons(v, cursorPos)) return;
+  if (pmImgCornerButtons(v, cursorPos)) return;
+  if (pmCornerAboutBadge(v, cursorPos)) return;
+  if (pmInfoBarTextHotspots(v, cursorPos)) return;
+  pmDragAdvance(v, cursorPos, onToastBox);
+
+  // 后半子函数族(#3168项11第二片纯搬运): RMB/LMB交互按域拆分;
+  // 跨块共享static已提升文件级(见上方声明区)
+  bool rmbDown = inBtn(VK_RBUTTON);
+  bool rmbOnEditorPanel = pmRmbOnEditorPanel(cursorPos);
+  pmRmbGradPressEdge(v, cursorPos, rmbDown, rmbOnEditorPanel, curTime);
+  pmRmbCtrlPtRotate(v, cursorPos, rmbDown, rmbOnEditorPanel, curTime);
+  // 编辑器模式: 右键功能是编辑工具(非Curve)时, 跳过所有画布右键交互(曲线绘制/戳刺/菜单)
+  // 右键编辑功能由editor_ui.cpp的handleCanvasInteraction处理(rmb→lmb映射)
+  // 控制点旋转进行中不置位(保住s_rmbWasDown翻转, 释放逻辑正常)
+  // (#14072-7) 右键在控制点上: 控制点右键菜单优先(不跳过, 纯单击弹菜单)
+  // (#14072-5) Shift+右键渐变拖拽中: 不跳过(释放分支需应用渐变)
+  if (editor::isEditorActive() && editor::editorRightClickIsEditTool() &&
+      !s_rmbRotCurve && !s_rmbOnControlPoint &&
+      !editor::editorVectorGradientDragActive())
+    rmbOnEditorPanel = true; // 复用rmbOnEditorPanel标志跳过所有右键逻辑
+  pmRmbFbxOrbit(v, cursorPos, rmbDown, rmbOnEditorPanel, curTime);
+  pmRmbVrPan(v, cursorPos, rmbDown, rmbOnEditorPanel, curTime);
+  pmRmbPlaceRot(v, cursorPos, rmbDown, rmbOnEditorPanel, particlePanelOpen,
+                curTime);
+  pmRmbSkyRotate(v, cursorPos, rmbDown, rmbOnEditorPanel, curTime);
+  pmAstroHover(v, cursorPos, rmbOnEditorPanel);
+  pmRmbMainChain(v, cursorPos, rmbDown, rmbOnEditorPanel, curTime);
+  // 面板内右键: 更新状态但不触发任何画布右键逻辑
+  s_rmbWasDown = rmbDown && !rmbOnEditorPanel;
+
+  bool mouseOnPanel = false, mouseOnPopup = false;
+  pmVideoPanelHit(v, cursorPos, mouseOnPanel, mouseOnPopup);
+  bool lmbDown = inBtn(VK_LBUTTON);
+  pmEdgePickTick(cursorPos, lmbDown);
+  // #10830: LMB按下沿的插件capture消费判定(位置相关 — 带rect的capture
+  // 只在矩形内消费, 如block-ai棋盘矩形) → 按下点被消费=本轮按下归插件:
+  // 不启动图片拖拽/锚点/天际线等左键交互(棋盘内禁用拖图), 释放沿据此
+  // 豁免双击全屏。
+  if (lmbDown && !v.lmbWasDown) {
+    s_lmbPressCaptured = plugins().queryMouseCapturedAt(
+        0, (int)cursorPos.x, (int)cursorPos.y);
+  } else if (!lmbDown) {
+    s_lmbPressCaptured = false;
+  }
+  // (#2493) 信息栏条带=UI区: bar可见时其矩形内的左键不启动图片拖拽/双击全屏。
+  // 无GPU VM(逐像素alpha窗口)上, 全屏适配套图时信息栏区与图片区重叠,
+  // 点击信息栏非交互区曾落入图片按下沿→启动拖拽→交互呈现队列重启
+  // →信息栏(UI层)闪烁; 且从bar起手拖图/双击全屏本就是误交互。
+  bool onInfoBarStrip = v.infoBarVisible && !editor::isEditorActive() &&
+                        cursorPos.y >= 0 && cursorPos.y <= (long)g_infoBarH &&
+                        cursorPos.x >= 0 && cursorPos.x <= (long)v.screenW;
+  if (pmPanelAreaIntercept(v, cursorPos, lmbDown, curTime, mouseOnPanel,
+                           mouseOnPopup))
+    return;
+  if (pmPluginWindowGuard(v, cursorPos, lmbDown)) return;
+  if (pmLmbPressInteractions(v, cursorPos, lmbDown, particlePanelOpen,
+                             onInfoBarStrip))
+    return;
+  // 左键长按不切换速退模式(易误触发); 速退入口仅快捷键(resident_mode,
+  // 默认Shift+Q)与信息栏"速退"按钮两个。
+  pmAnchorDragUpdate(v, lmbDown);
+  pmCtrlPtMergeTick(v, lmbDown, curTime);
+  pmSkyLineDragUpdate(v, lmbDown);
+  // LMB 曲线绘制采样 (编辑器模式 + Curve工具)
+  // 注意: 严格检查currentTool==Curve, 防止右键功能切换工具后(临时覆盖currentTool)
+  // 左键按住期间误把普通工具操作当成曲线绘制采样
+  if (lmbDown && v.lmbWasDown && g_overlay.isDrawing && editor::isEditorActive() &&
+      editor::editorCtx().currentTool == editor::Tool::Curve) {
+    sampleDrawPoint((float)v.lastMouseX, (float)v.lastMouseY);
+    v.needsUpdate = true;
+  }
+  pmHoverScan(v, cursorPos, lmbDown, curTime);
+  pmLmbRelease(v, cursorPos, lmbDown, curTime, onInfoBarStrip);
+  pmPluginEventBroadcast(v, rmbDown, lmbDown);
   v.lmbWasDown = lmbDown;
 }
 
