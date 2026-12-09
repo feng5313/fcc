@@ -188,7 +188,7 @@ static bool vpGlCcCacheProbeCross() {
             if (cur[i].luid != key[i].luid || cur[i].vid != key[i].vid ||
                 cur[i].did != key[i].did)
                 return false;
-        dbgPrint("[视频] #2608 跨卡判定缓存命中: 本进程免lite-GL探测\n");
+        LOGD("[视频] #2608 跨卡判定缓存命中: 本进程免lite-GL探测\n");
         return true;
     }();
     return s_cross;
@@ -727,7 +727,7 @@ void VideoPlayer::flushPendingLoadAfterRc() {
         st = m_pendingLoadStart;
         paused = m_pendingLoadPaused;
     }
-    dbgPrint("[视频] lazy-rc完成, 补发挂起加载(热重载): %s\n", path.c_str());
+    LOGI("[视频] lazy-rc完成, 补发挂起加载(热重载): %s\n", path.c_str());
     // #9668: hotReload — 不停渲染线程。挂起场景=本槽从未成功加载任何文件
     // (mpv 内无文件, 无残留事件), 渲染线程活着且空转等待；停线程再重启会
     // 触发新线程 makeCurrent 失败(gle=2004, ctx 归属交接竞态, 实测 mt.mp4
@@ -753,7 +753,7 @@ void VideoPlayer::dropPendingLoad() {
         // (#2635) 受理在途同步撤销 — 否则槽空置仍占用缩略图并发让路
         m_loadReqPending.store(false, std::memory_order_release);
     }
-    dbgPrint("[视频] 丢弃过期挂起加载(已切走): %s\n", path.c_str());
+    LOGW("[视频] 丢弃过期挂起加载(已切走): %s\n", path.c_str());
 }
 
 void VideoPlayer::applyMpvOptionsForRc(int profile) {
@@ -919,7 +919,7 @@ void VideoPlayer::createRenderContextInThread() {
         mpv_render_context_free(m_mpvGl);
         m_mpvGl = nullptr;
         m_rcIsGl.store(false, std::memory_order_release);
-        dbgPrint("[视频] rc类型变更(%s→%s): 释放旧rc重建\n",
+        LOGD("[视频] rc类型变更(%s→%s): 释放旧rc重建\n",
                  oldIsGl ? "GL" : "SW", wantGl ? "GL" : "SW");
     }
 
@@ -951,7 +951,7 @@ void VideoPlayer::createRenderContextInThread() {
         };
         err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
         if (err < 0 || !m_mpvGl) {
-            dbgPrint("[视频] SW rc创建失败(渲染线程): %s\n",
+            LOGW("[视频] SW rc创建失败(渲染线程): %s\n",
                      err < 0 ? mpv_error_string(err) : "null ctx");
             m_rcFailed.store(true, std::memory_order_release);
             m_rcCreateInRenderThread.store(false, std::memory_order_release);
@@ -960,7 +960,7 @@ void VideoPlayer::createRenderContextInThread() {
         // rcIsGl先于落闸写入(见GL路径注释); SW路径恒false
         m_rcIsGl.store(false, std::memory_order_release);
         finishRcCommon();
-        dbgPrint("[视频] SW rc创建完成(纯音频零GL): %.0fms\n", ms());
+        LOGI("[视频] SW rc创建完成(纯音频零GL): %.0fms\n", ms());
         // #2599: 预读槽rc完成后立即补发挂起加载(首帧锁存由此开始)
         flushPendingLoadAfterRc();
         return;
@@ -977,7 +977,7 @@ void VideoPlayer::createRenderContextInThread() {
     storm.begin();
     VideoGlInitLock glLk;
     if (!glLk.acquire(30000)) {
-        dbgPrint("[视频] GPU初始化锁等待30s超时, rc_create推迟重试(持锁方GL创建进行中)\n");
+        LOGW("[视频] GPU初始化锁等待30s超时, rc_create推迟重试(持锁方GL创建进行中)\n");
         return;  // lazy标志保持true — renderThreadFunc下轮再进
     }
     // #9652: lite-GL懒建(原initBegin主线程块移此, 语义不变: 不开NV设备不探测
@@ -1013,11 +1013,11 @@ void VideoPlayer::createRenderContextInThread() {
                 // ERROR_BUSY), 本线程makeCurrent失败 → rc_create "not supported"
                 // 被迫回退SW丢GL interop。此处释放, 下方自行makeCurrent。
                 m_gpu->unbind();
-                dbgPrint("[视频] GPU路径: lite-GL 上下文已建(懒, standby=%d, 晋升免重建ctx)\n",
+                LOGI("[视频] GPU路径: lite-GL 上下文已建(懒, standby=%d, 晋升免重建ctx)\n",
                          (int)m_standby);
             }
         } else {
-            dbgPrint("[视频] GPU路径: lite-GL 创建失败，回退 SW 渲染 (standby=%d)\n",
+            LOGW("[视频] GPU路径: lite-GL 创建失败，回退 SW 渲染 (standby=%d)\n",
                      (int)m_standby);
         }
     }
@@ -1042,7 +1042,7 @@ void VideoPlayer::createRenderContextInThread() {
         };
         err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
         if (err < 0) {
-            dbgPrint("[视频] GPU OpenGL render_context_create 失败: %s，回退 SW\n",
+            LOGW("[视频] GPU OpenGL render_context_create 失败: %s，回退 SW\n",
                      mpv_error_string(err));
             m_gpu->destroy();
             m_gpu.reset();
@@ -1062,7 +1062,7 @@ void VideoPlayer::createRenderContextInThread() {
         err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
     }
     if (err < 0 || !m_mpvGl) {
-        dbgPrint("[视频] lazy render_context_create 失败(渲染线程): %s (useDx11=%d)\n",
+        LOGW("[视频] lazy render_context_create 失败(渲染线程): %s (useDx11=%d)\n",
                  err < 0 ? mpv_error_string(err) : "null ctx", m_useDx11);
         m_rcFailed.store(true, std::memory_order_release);
         m_rcCreateInRenderThread.store(false, std::memory_order_release);
@@ -1074,7 +1074,7 @@ void VideoPlayer::createRenderContextInThread() {
     m_rcIsGl.store(glPath && m_mpvGl && err >= 0 &&
                    m_gpuInterop, std::memory_order_release);
     finishRcCommon();
-    dbgPrint("[视频] lazy rc创建完成(渲染线程, %s): %.0fms\n",
+    LOGI("[视频] lazy rc创建完成(渲染线程, %s): %.0fms\n",
              m_rcIsGl.load(std::memory_order_relaxed) ? "GL" : "SW", ms());
     // #2599: rc完成后立即补发挂起的loadFile — 此前仅active槽有宿主轮询
     // 补发, 预读槽(跨卡机SW rc 6-181ms即建好)挂起无人补发 → 槽恒Loading,
@@ -1480,7 +1480,7 @@ void VideoPlayer::renderThreadFunc() {
             int paused = 0;
             char* hw = m_mpv ? mpv_get_property_string(m_mpv, "hwdec-current") : nullptr;
             if (m_mpv) mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &paused);
-            dbgPrint("[视频] 渲染线程心跳: update调用=%llu 帧标志命中=%llu 闸门跳过(loaded=%llu reconfig=%llu path=%llu basename=%llu) ver=%llu fileLoaded=%d reconfig=%d %dx%d pause=%d hwdec=%s standby=%d lite=%d\n",
+            LOGD("[视频] 渲染线程心跳: update调用=%llu 帧标志命中=%llu 闸门跳过(loaded=%llu reconfig=%llu path=%llu basename=%llu) ver=%llu fileLoaded=%d reconfig=%d %dx%d pause=%d hwdec=%s standby=%d lite=%d\n",
                      (unsigned long long)s_rtUpdateCalls, (unsigned long long)s_rtFrameFlags,
                      (unsigned long long)s_rtGateSkipLoaded, (unsigned long long)s_rtGateSkipReconfig,
                      (unsigned long long)s_rtGateSkipPath, (unsigned long long)s_rtGateSkipBasename,
@@ -1822,7 +1822,7 @@ void VideoPlayer::renderThreadFunc() {
                 s_hwLogT = nowHw;
                 char* hw = mpv_get_property_string(m_mpv, "hwdec-current");
                 char* rot = mpv_get_property_string(m_mpv, "video-rotate");
-                dbgPrint("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
+                LOGD("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
                          renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
                          m_gpu->interopName());
                 pluginLog("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
@@ -1835,7 +1835,7 @@ void VideoPlayer::renderThreadFunc() {
                 // 超出硬件上限的文件（如宽>4096 的 H264）双双失败，mpv 静默回退
                 // 软解，仅 hwdec-current=no 一处迹象，用户只看到"卡顿"。
                 if (hw && strcmp(hw, "no") == 0) {
-                    dbgPrint("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
+                    LOGW("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
                              "(vd-lavc-threads=auto): 如仍卡顿属CPU软解能力上限\n");
                     pluginLog("[视频] ⚠ 硬解不可用(超出解码器上限或驱动拒绝), 已回退软解"
                               "(vd-lavc-threads=auto): 如仍卡顿属CPU软解能力上限\n");
@@ -2079,7 +2079,7 @@ void VideoPlayer::renderThreadFunc() {
                 // 定位降级为何未触发(rate≥30但Dropped仍涨 = 解码端瓶颈)
                 double avgRenderMs = m_swRenderCount ? (m_swRenderMsSum / m_swRenderCount) : 0.0;
                 double avgGapMs = m_swGapCount ? (m_swGapMsSum / m_swGapCount) : 0.0;
-                dbgPrint("[视频] SW诊断: 发布率=%.1f 需求=%.1f swScale=%.2f 单帧渲染=%.1fms(%llu帧) 帧间空闲=%.1fms\n",
+                LOGD("[视频] SW诊断: 发布率=%.1f 需求=%.1f swScale=%.2f 单帧渲染=%.1fms(%llu帧) 帧间空闲=%.1fms\n",
                          rate, cfps, m_swScale, avgRenderMs, (unsigned long long)m_swRenderCount, avgGapMs);
                 m_swRenderMsSum = 0.0;
                 m_swRenderCount = 0;
@@ -2094,7 +2094,7 @@ void VideoPlayer::renderThreadFunc() {
                 // 窗口与一次性能力上限提示(诊断不静默)。
                 if (rate < cfps * 0.92 && !m_swCapHinted) {
                     m_swCapHinted = true;
-                    dbgPrint("[视频] ⚠ SW渲染发布率 %.1f 低于需求 %.1f fps: "
+                    LOGW("[视频] ⚠ SW渲染发布率 %.1f 低于需求 %.1f fps: "
                              "已达本机硬解+SW渲染能力上限(如 4K HEVC@高码率在"
                              "UHD620 上约 10-12fps)。清晰度优先(#2560): 不降分"
                              "辨率, 以跳帧保持原生清晰度\n",
@@ -2193,13 +2193,13 @@ void VideoPlayer::setStandbyAudioNull(bool on) {
         if (cur) mpv_free(cur);
         mpv_set_property_string(m_mpv, "ao", "null");
         m_aoNulled = true;
-        dbgPrint("[视频] 预读槽AO钉null(免wasapi争用), 原=%s\n",
+        LOGD("[视频] 预读槽AO钉null(免wasapi争用), 原=%s\n",
                  m_aoRestore.empty() ? "(auto)" : m_aoRestore.c_str());
     } else if (!on && m_aoNulled) {
         mpv_set_property_string(m_mpv, "ao", m_aoRestore.c_str());
         m_aoNulled = false;
         m_aoReloadPending = false;  // 钉null期间FILE_LOADED可能误排恢复reload
-        dbgPrint("[视频] 槽AO恢复真设备: %s\n",
+        LOGD("[视频] 槽AO恢复真设备: %s\n",
                  m_aoRestore.empty() ? "(auto)" : m_aoRestore.c_str());
     }
 }
@@ -2871,7 +2871,7 @@ void VideoPlayer::applyRotateForPlayback() {
     else
         mpv_set_property_string(m_mpv, "video-rotate", "no");
     m_appliedRotate.store(target, std::memory_order_relaxed);
-    dbgPrint("[视频] #1774 video-rotate => %s (gl=%d standby=%d)\n",
+    LOGD("[视频] #1774 video-rotate => %s (gl=%d standby=%d)\n",
              gl ? "0" : "no", (int)gl, (int)m_standby);
 }
 
@@ -3266,7 +3266,7 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     m_wsBeforeInit = processWorkingSetBytes();
 
     m_mpv = mpv_create();
-    if (!m_mpv) { dbgPrint("[视频] mpv_create 失败\n"); return false; }
+    if (!m_mpv) { LOGW("[视频] mpv_create 失败\n"); return false; }
 
     mpv_set_option_string(m_mpv, "vo", "libmpv");
 #ifdef _WIN32
@@ -3334,9 +3334,9 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         }
     }
     if (fcc::envGet("FCC_FORCE_SWRENDER"))
-        dbgPrint("[视频] FCC_FORCE_SWRENDER=1: 强制 SW 渲染对照\n");
+        LOGD("[视频] FCC_FORCE_SWRENDER=1: 强制 SW 渲染对照\n");
     if (fcc::envGet("FCC_FORCE_SWDEC"))
-        dbgPrint("[视频] FCC_FORCE_SWDEC=1: 强制软解对照模式\n");
+        LOGD("[视频] FCC_FORCE_SWDEC=1: 强制软解对照模式\n");
     // #9652: lite-GL 创建移出 initBegin — GL全懒加载: rc类型由首个 loadFile
     // 的媒体类型裁定(纯音频=SW rc零GL零驱动; 视频=渲染线程在gpuInitLock+风暴
     // 保护内建lite-GL+GL rc, 见 createRenderContextInThread)。主线程从此零GL
@@ -3440,7 +3440,7 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
     m_coreThread = std::thread([this, tCore0]() {
         int err = mpv_initialize(m_mpv);
         if (err < 0) {
-            dbgPrint("[视频] mpv_initialize 失败(后台): %s\n", mpv_error_string(err));
+            LOGW("[视频] mpv_initialize 失败(后台): %s\n", mpv_error_string(err));
             m_coreInitErr = err;
             m_coreState.store(3, std::memory_order_release);
             wake::notify();   // 序14: 失败沿唤醒init等待方
@@ -3448,7 +3448,7 @@ bool VideoPlayer::initBegin(bool useDx11, bool standby) {
         }
         double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - tCore0).count();
-        dbgPrint("[视频] mpv_initialize 完成(后台): %.0fms\n", ms);
+        LOGI("[视频] mpv_initialize 完成(后台): %.0fms\n", ms);
         m_coreState.store(2, std::memory_order_release);
         wake::notify();   // 序14: 完成沿唤醒init等待方
     });
@@ -3544,7 +3544,7 @@ bool VideoPlayer::initFinish() {
             m_baseOverheadBytes = wsAfter - m_wsBeforeInit;
         else
             m_baseOverheadBytes = standby ? (48ull << 20) : (64ull << 20);
-        dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)"
+        LOGI("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)"
                  " [lazy-rc: 渲染线程异步创建 | finish主线程耗时=%.0fms]\n",
                  useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0),
                  tRt);
@@ -3569,7 +3569,7 @@ bool VideoPlayer::initFinish() {
         };
         err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
         if (err < 0) {
-            dbgPrint("[视频] GPU OpenGL render_context_create 失败: %s，回退 SW\n",
+            LOGW("[视频] GPU OpenGL render_context_create 失败: %s，回退 SW\n",
                      mpv_error_string(err));
             m_gpu->destroy();
             m_gpu.reset();
@@ -3603,7 +3603,7 @@ bool VideoPlayer::initFinish() {
         err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
     }
     if (err < 0) {
-        dbgPrint("[视频] render_context_create 失败: %s (useDx11=%d)\n", mpv_error_string(err), useDx11);
+        LOGW("[视频] render_context_create 失败: %s (useDx11=%d)\n", mpv_error_string(err), useDx11);
 #ifdef _WIN32
         if (m_gpu) {
             m_gpu->destroy();
@@ -3681,7 +3681,7 @@ bool VideoPlayer::initFinish() {
     else
         m_baseOverheadBytes = standby ? (48ull << 20) : (64ull << 20); // 回退估计
 
-    dbgPrint("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)"
+    LOGI("[视频] 持久 mpv 已初始化 (useDx11=%d, standby=%d, overhead=%.1fMB)"
              " [finish分段: opts=%.0f rc_create=%.0f render_thread=%.0f imm=%.0fms]\n",
              useDx11, (int)standby, m_baseOverheadBytes / (1024.0 * 1024.0),
              tRc0, tRc - tRc0, tRt - tRc, tImm - tRt);
@@ -3764,7 +3764,7 @@ void VideoPlayer::refreshMemoryEstimateFromMpv() {
 void VideoPlayer::retireForRebuild() {
     if (m_coreThread.joinable()) {
         if (m_coreState.load(std::memory_order_acquire) == 1)
-            dbgPrint("[视频] retire: 等待后台mpv_initialize收尾...\n");
+            LOGD("[视频] retire: 等待后台mpv_initialize收尾...\n");
         m_coreThread.join();
     }
     stopAudioDeviceWatch();
@@ -3852,7 +3852,7 @@ void VideoPlayer::shutdown() {
     // 下最长=剩余初始化时长; 通常<1s)。
     if (m_coreThread.joinable()) {
         if (m_coreState.load(std::memory_order_acquire) == 1)
-            dbgPrint("[视频] shutdown: 等待后台mpv_initialize收尾...\n");
+            LOGD("[视频] shutdown: 等待后台mpv_initialize收尾...\n");
         m_coreThread.join();
     }
     // MIDI: 关闭设备并停止工作线程
@@ -3936,14 +3936,14 @@ bool VideoPlayer::startAudioDeviceWatch() {
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                   __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
     if (FAILED(hr) || !enumerator) {
-        dbgPrint("[视频] IMMDeviceEnumerator 创建失败 hr=0x%08lx\n", (unsigned long)hr);
+        LOGW("[视频] IMMDeviceEnumerator 创建失败 hr=0x%08lx\n", (unsigned long)hr);
         return false;
     }
     AudioEndpointNotify* notify = new AudioEndpointNotify();
     notify->owner = this;
     hr = enumerator->RegisterEndpointNotificationCallback(notify);
     if (FAILED(hr)) {
-        dbgPrint("[视频] RegisterEndpointNotificationCallback 失败 hr=0x%08lx\n", (unsigned long)hr);
+        LOGW("[视频] RegisterEndpointNotificationCallback 失败 hr=0x%08lx\n", (unsigned long)hr);
         notify->Release();
         enumerator->Release();
         return false;
@@ -3965,11 +3965,11 @@ bool VideoPlayer::startAudioDeviceWatch() {
         }
         if (n == 0) {
             m_aoForcedNull.store(true, std::memory_order_release);
-            dbgPrint("[视频] #2512 系统无音频设备(IMM端点0): ao=null"
+            LOGW("[视频] #2512 系统无音频设备(IMM端点0): ao=null"
                      "(免wasapi枚举, 音频时钟即就绪), 设备插入后自动恢复\n");
         }
     }
-    dbgPrint("[视频] IMM 声卡热插拔监听已启动\n");
+    LOGI("[视频] IMM 声卡热插拔监听已启动\n");
     return true;
 #else
     return false;
@@ -3996,7 +3996,7 @@ void VideoPlayer::stopAudioDeviceWatch() {
 void VideoPlayer::updateCurrentAo(const char* aoName) {
     const char* name = aoName ? aoName : "";
     if (m_currentAo == name) return;
-    dbgPrint("[视频] current-ao: %s -> %s\n",
+    LOGD("[视频] current-ao: %s -> %s\n",
              m_currentAo.empty() ? "(none)" : m_currentAo.c_str(),
              name[0] ? name : "(none)");
     m_currentAo = name;
@@ -4017,7 +4017,7 @@ void VideoPlayer::scheduleAoReload(const char* reason) {
     // 则丢弃，避免无谓销毁重建正常发声的 AO。
     m_aoReloadAllowHealthy = (reason && strcmp(reason, "imm-device") == 0);
     m_aoReloadDueMs = GetTickCount64() + 500;
-    dbgPrint("[视频] schedule ao-reload (%s) in 500ms (current-ao=%s)\n",
+    LOGD("[视频] schedule ao-reload (%s) in 500ms (current-ao=%s)\n",
              reason ? reason : "?",
              m_currentAo.empty() ? "(none)" : m_currentAo.c_str());
 }
@@ -4056,7 +4056,7 @@ void VideoPlayer::flushPendingAoReload() {
                 m_audioDevCount = -1;   // 强制重查(ao=null 期 mpv 缓存已过期)
                 mpv_set_property_string(m_mpv, "ao", "");
                 mpv_set_property_string(m_mpv, "audio-device", "auto");
-                dbgPrint("[视频] #2512 音频设备已插入(%u端点): 解除ao=null, "
+                LOGI("[视频] #2512 音频设备已插入(%u端点): 解除ao=null, "
                          "ao-reload 恢复真 AO\n", (unsigned)n);
             }
         }
@@ -4098,7 +4098,7 @@ void VideoPlayer::flushPendingAoReload() {
         m_aoReloadPending = false;
         m_aoReloadAllowHealthy = false;
         m_aoReloadDueMs = 0;
-        dbgPrint("[视频] ao-reload 丢弃（AO 已恢复: %s，pending 已过时）\n",
+        LOGD("[视频] ao-reload 丢弃（AO 已恢复: %s，pending 已过时）\n",
                  m_currentAo.c_str());
         return;
     }
@@ -4136,7 +4136,7 @@ void VideoPlayer::flushPendingAoReload() {
         m_lastAoRecoveryAttemptMs = now;
         if (now - m_aoNoDevLogMs > 30000) {   // 30s 限流, 免每2s刷屏
             m_aoNoDevLogMs = now;
-            dbgPrint("[视频] #2512 ao-reload 跳过: 系统无音频设备"
+            LOGW("[视频] #2512 ao-reload 跳过: 系统无音频设备"
                      "(audio-device-list 空, 免渲染线程1.4s+阻塞); "
                      "设备插入后自动恢复\n");
         }
@@ -4166,7 +4166,7 @@ void VideoPlayer::flushPendingAoReload() {
     // (实测 VM 无声卡: 视频首帧永不发布)。
     const char* cmd[] = {"ao-reload", nullptr};
     int err = mpv_command_async(m_mpv, 0, cmd);
-    dbgPrint("[视频] ao-reload %s (current-ao was %s, devCount=%d)\n",
+    LOGD("[视频] ao-reload %s (current-ao was %s, devCount=%d)\n",
              err < 0 ? mpv_error_string(err) : "已发出(async)",
              m_currentAo.empty() ? "(none)" : m_currentAo.c_str(),
              m_audioDevCount);
@@ -4300,7 +4300,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
     // 补发永远不来), 直接装载。
     if (!m_widEmbed &&
         m_rcCreateInRenderThread.load(std::memory_order_acquire)) {
-        dbgPrint("[视频] loadFile: lazy-rc进行中, 挂起加载请求(rc完成后补发): %s\n",
+        LOGD("[视频] loadFile: lazy-rc进行中, 挂起加载请求(rc完成后补发): %s\n",
                  path.c_str());
         m_pendingLoadPath = path;
         m_pendingLoadStart = startTime;
@@ -4432,7 +4432,7 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime,
         m_loadedPath.clear();
         m_loadReqPending.store(false, std::memory_order_release);  // (#2635) 装载未受理
         invalidatePublishedSW();
-        dbgPrint("[视频] loadfile 失败: %s\n", mpv_error_string(err));
+        LOGW("[视频] loadfile 失败: %s\n", mpv_error_string(err));
         // 失败也保持线程停着（与 stop 一致）；有画面需求时由下次成功 load 拉起
         return false;
     }
@@ -4537,7 +4537,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 else
                     mpv_set_property_string(mpv, "aid", "1");
                 if (aidStr) mpv_free(aidStr);
-                dbgPrint("[视频] aid cycled after ao-reload(reply)\n");
+                LOGD("[视频] aid cycled after ao-reload(reply)\n");
             }
         }
         else if (event->event_id == MPV_EVENT_FILE_LOADED) {
@@ -4579,13 +4579,13 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             }
             if (pendingPause) {
                 paused = true; int flag=1; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag); pendingPause=false;
-                dbgPrint("[视频] FILE_LOADED: 暂停播放 (pendingPause)\n");
+                LOGD("[视频] FILE_LOADED: 暂停播放 (pendingPause)\n");
             } else {
                 // Explicitly unpause: when transitioning from keep-open EOF state,
                 // mpv may inherit the paused state. Force unpause to start playback.
                 // 若主线程已 setPaused(false) 清掉 pendingPause，此处也会解暂停，保证自动播放。
                 paused = false; int flag=0; mpv_set_property(mpv,"pause",MPV_FORMAT_FLAG,&flag);
-                dbgPrint("[视频] FILE_LOADED: 强制取消暂停（确保新文件开始播放）\n");
+                LOGD("[视频] FILE_LOADED: 强制取消暂停（确保新文件开始播放）\n");
             }
             // 在 FILE_LOADED 中设置 loop-file：这是 mpv 加载新文件后、file-local option 
             // 已重置为全局默认值的唯一可靠时机。m_loop 由面板的 setLoop() 调用提前设置。
@@ -4593,7 +4593,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // - m_loop=false (列表循环/不循环): loop-file=no → 到 EOF 时面板检测并切换
             const char* loopVal = loop ? "inf" : "no";
             mpv_set_property_string(mpv, "loop-file", loopVal);
-            dbgPrint("[视频] FILE_LOADED: 应用 loop-file=%s\n", loopVal);
+            LOGD("[视频] FILE_LOADED: 应用 loop-file=%s\n", loopVal);
 
             // #9668: 每个新文件 FILE_LOADED 重开首帧看门狗窗口（旧文件的监视
             // 随文件终结；防循环的 done 也在此复位 — replace 重载后若软解首帧
@@ -4630,7 +4630,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 if (aoNull || aoEmpty) {
                     self->scheduleAoReload(aoNull ? "loaded-null-ao" : "loaded-no-ao");
                     self->m_aoReloadAllowHealthy = aoNull;  // 仅null链强制; 空串=未启动
-                    dbgPrint("[视频] FILE_LOADED: AO未就绪(%s) — %s\n",
+                    LOGW("[视频] FILE_LOADED: AO未就绪(%s) — %s\n",
                              aoNull ? "null" : "(none)",
                              aoNull ? "恢复后强制ao-reload" : "恢复即丢弃(未启动非死)");
                 }
@@ -4685,7 +4685,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
         }
         else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
             // AO 重建完成；current-ao 的 PROPERTY_CHANGE 会同步更新缓存
-            dbgPrint("[视频] AUDIO_RECONFIG\n");
+            LOGD("[视频] AUDIO_RECONFIG\n");
         }
         else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
             mpv_event_property* prop = (mpv_event_property*)event->data;
@@ -4729,14 +4729,14 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 if (!(self && self->m_widEmbed &&
                       std::abs(std::fmod(self->m_widRotDeg, 180.0) - 90.0) < 0.01)) {
                     frameW = (int)*(int64_t*)prop->data; hasVideo = true;
-                    dbgPrint("[视频] width属性事件: %d\n", frameW);  // (#2573)诊断
+                    LOGD("[视频] width属性事件: %d\n", frameW);  // (#2573)诊断
                 }
             }
             else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64) {
                 if (!(self && self->m_widEmbed &&
                       std::abs(std::fmod(self->m_widRotDeg, 180.0) - 90.0) < 0.01)) {
                     frameH = (int)*(int64_t*)prop->data;
-                    dbgPrint("[视频] height属性事件: %d\n", frameH);  // (#2573)诊断
+                    LOGD("[视频] height属性事件: %d\n", frameH);  // (#2573)诊断
                 }
             }
             else if (strcmp(prop->name, "video-params/w") == 0 && prop->format == MPV_FORMAT_INT64) {
@@ -4761,7 +4761,7 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             else if (strcmp(prop->name, "eof-reached") == 0 && prop->format == MPV_FORMAT_FLAG) {
                 bool newVal = *(int*)prop->data != 0;
                 if (newVal != eofReached) {
-                    dbgPrint("[视频] eof-reached 变化: %d -> %d (pos=%.2f, dur=%.2f)\n",
+                    LOGD("[视频] eof-reached 变化: %d -> %d (pos=%.2f, dur=%.2f)\n",
                              (int)eofReached, (int)newVal, position, duration);
                 }
                 eofReached = newVal;
@@ -5784,7 +5784,7 @@ void VideoPlayer::setVideoEnabled(bool enabled) {
         m_asyncRenderW.store(0, std::memory_order_relaxed);
         m_asyncRenderH.store(0, std::memory_order_relaxed);
     }
-    dbgPrint("[视频] setVideoEnabled(%d)\n", (int)enabled);
+    LOGD("[视频] setVideoEnabled(%d)\n", (int)enabled);
 }
 
 // ── 声道 ──
