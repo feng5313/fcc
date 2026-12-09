@@ -2597,7 +2597,7 @@ struct SegStats {
         }
         double now = platformGetTime();
         if (now - winT >= 2.0) {
-            dbgPrint("[segGPU] %s avg=%.3f max=%.3f min=%.3f n=%d\n",
+            LOGD("[segGPU] %s avg=%.3f max=%.3f min=%.3f n=%d\n",
                      name, sum / n, mx, mn, n);
             sum = 0;
             mx = 0;
@@ -3028,7 +3028,7 @@ void ParticleUI::updateAndRender(float dt) {
     if (g_segUpd[(g_segUpdWr + 1) % kSegProbeN].poll(g_statUpd, "upd", &qdU,
                                                      &msU) &&
         g_segProbeF)
-      dbgPrint("[segGPUF] upd=%.3f qd=%.3f\n", msU, qdU);
+      LOGD("[segGPUF] upd=%.3f qd=%.3f\n", msU, qdU);
     g_segRnd[(g_segRndWr + 1) % kSegProbeN].poll(g_statRnd, "rnd");
     g_segUpd[g_segUpdWr].begin(true);   // t0=本函数入口(队列深度基准)
   }

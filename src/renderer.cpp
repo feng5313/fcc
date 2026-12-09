@@ -1082,7 +1082,7 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
         auto tks = svganim::decodeAnimPayload(tok);
         for (auto& tr : tks) ns.tracks.push_back(std::move(tr));
     }
-    dbgPrint("[svganim] 看图轨道装载: T载荷=%zuB 轨道=%zu (curves=%zuB)\n",
+    LOGD("[svganim] 看图轨道装载: T载荷=%zuB 轨道=%zu (curves=%zuB)\n",
              tok.size(), ns.tracks.size(), l.curves.size());
     {   // (#3158 诊断) 映射统计: targetCurves 总数 / 曲线域内命中数
         int tgSum = 0, inDom = 0;
@@ -1091,7 +1091,7 @@ static ViewerVecCacheEntry* getViewerVecCache(const fcp::FcpLayerRaw& l) {
             for (int ci : tr.targetCurves)
                 if (ci >= 0 && ci < (int)ns.vd.styles.size()) inDom++;
         }
-        dbgPrint("[svganim] 看图映射: 目标索引Σ=%d 域内=%d/曲线%zu 首轨目标=%d\n",
+        LOGD("[svganim] 看图映射: 目标索引Σ=%d 域内=%d/曲线%zu 首轨目标=%d\n",
                  tgSum, inDom, ns.vd.styles.size(),
                  ns.tracks.empty() ? -1 : (int)ns.tracks[0].targetCurves.size());
     }
@@ -1158,7 +1158,7 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         }
         if (s_diagOnce < 4) {
             s_diagOnce++;
-            dbgPrint("[svganim] vd诊断: 段=%zu 有效=%zu skip=%zu (open标记=%zu)\n",
+            LOGD("[svganim] vd诊断: 段=%zu 有效=%zu skip=%zu (open标记=%zu)\n",
                      pa.size(), (size_t)built, pa.size() - built, po.size());
         }
     }

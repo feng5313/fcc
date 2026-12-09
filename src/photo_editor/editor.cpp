@@ -6028,7 +6028,7 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
     // (#3054 S3) SMIL/CSS 动画轨道 → 帧图层物化转换(轨道装载完成后): 至少一轨
     // 道有有效 keys 且 ≥2 采样时刻才转换; 失败保持 legacy 轨道模式(动态求值)
     if (!svgAnimToFrameLayers(ctx))
-        dbgPrint("[svganim] 编辑帧化未触发(保持legacy轨道求值): 轨道=%zu\n",
+        LOGD("[svganim] 编辑帧化未触发(保持legacy轨道求值): 轨道=%zu\n",
                  ctx.svgAnims.size());
     return true;
 }

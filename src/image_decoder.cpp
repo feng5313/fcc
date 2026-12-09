@@ -2433,7 +2433,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                          for (const auto& sub : fr) nGeoPts += (int)sub.size() / 2;
                  }
              }
-             dbgPrint("[svganim] 轨道=%d 目标命中=%d 域修正=%d 几何物化=%d(锚点Σ=%d) 曲线=%zu\n",
+              LOGD("[svganim] 轨道=%d 目标命中=%d 域修正=%d 几何物化=%d(锚点Σ=%d) 曲线=%zu\n",
                       nTrk, nHit, nDom, nGeo, nGeoPts, out.curves.size());
          }
       }
@@ -2597,7 +2597,7 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
     {   // (#3158 诊断) 载体段计数(定位 doc.curves→curvesStr 丢段)
         size_t segs = 1;
         for (char c : curvesStr) if (c == '|') segs++;
-        dbgPrint("[svganim] 载体: doc曲线=%zu 载体段=%zu curves=%zuB vstyles=%zuB\n",
+        LOGD("[svganim] 载体: doc曲线=%zu 载体段=%zu curves=%zuB vstyles=%zuB\n",
                  doc.curves.size(), segs, curvesStr.size(), vstyleStr.size());
     }
     raw.curves = std::move(curvesStr);

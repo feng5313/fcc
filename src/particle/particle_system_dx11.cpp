@@ -5236,7 +5236,7 @@ void ParticleSystem::update(float dt) {
     }
     phMark(9);   // #3119诊断: tail段(track/lua/physSnap)
     if (s_updDbgOn && ++s_updPhN >= 30) {
-        dbgPrint("[updP] frames=%d gates=%.2f prep=%.2f defrag=%.2f phys=%.2f "
+        LOGD("[updP] frames=%d gates=%.2f prep=%.2f defrag=%.2f phys=%.2f "
                  "emit=%.2f pemit=%.2f compact=%.2f sorts=%.2f tail=%.2f\n",
                  s_updPhN, s_updPh[0], s_updPh[1], s_updPh[2], s_updPh[3],
                  s_updPh[4], s_updPh[5], s_updPh[6], s_updPh[7], s_updPh[8]);
@@ -5258,7 +5258,7 @@ void ParticleSystem::update(float dt) {
             g_pgWinT = platformGetTime();
         }
         if (platformGetTime() - g_pgWinT >= 2.0) {
-            dbgPrint("[updPG] gates=%.2f prep=%.2f defrag=%.2f phys=%.2f "
+            LOGD("[updPG] gates=%.2f prep=%.2f defrag=%.2f phys=%.2f "
                      "emit=%.2f pemit=%.2f compact=%.2f sorts=%.2f tail=%.2f "
                      "(n=%d)\n",
                      g_pgCnt[0] ? g_pgSum[0] / g_pgCnt[0] : -1.0,

@@ -1983,7 +1983,7 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
         {
             int nGeo = 0;
             for (const auto& tr : slot->ownedTracks) if (!tr.geoKeys.empty()) nGeo++;
-            dbgPrint("[svganim] 渲染槽: 曲线=%zu 组=%zu 轨道=%zu 几何轨=%d→%s 兜底\n",
+            LOGD("[svganim] 渲染槽: 曲线=%zu 组=%zu 轨道=%zu 几何轨=%d→%s 兜底\n",
                      baseVd.anchors.size(), slot->groups.size(), slot->ownedTracks.size(),
                      nGeo, slot->groups.empty() ? "CPU" : "GPU");
         }

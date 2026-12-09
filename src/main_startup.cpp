@@ -2295,7 +2295,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             fccForceExitNow(1);
         }
     }
-    dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), vacc::images().currentIndex(),
+    LOGI("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), vacc::images().currentIndex(),
              vacc::images().empty()
                  ? "(无图)"
                  : vacc::images().source(vacc::images().currentIndex()).c_str());

@@ -118,7 +118,7 @@ void readbackFrame(FrameQ& f) {
                 o += b;
                 prev = ms;
             }
-            dbgPrint("%s\n", o.c_str());
+            LOGD("%s\n", o.c_str());
         }
     }
     // #3119: 整帧原子回读 — dis已S_OK后个别ts仍可能S_FALSE(驱动分批report),
