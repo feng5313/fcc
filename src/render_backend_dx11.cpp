@@ -13,6 +13,7 @@
 #include "shader_manager.h"  // shader 外部化+热重载
 #include "main_dispatch.h"   // #2228 fcc::mainThreadPost (bg编译→主线程换装)
 #include "shader_build_boilerplate.h"   // #3112 五件套样板
+#include "dx11_texture_api.h"           // #3168 项12: extern C 纹理接口单一声明源(定义在本文件尾部)
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

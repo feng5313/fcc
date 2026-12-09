@@ -137,17 +137,8 @@ void install();
 
 // #3114 巨型函数拆分: 与 main_startup.cpp 共享符号(startup状态/extern变量)
 #include "main_dx11_internal.h"
-// DX11 纹理管理接口（定义在 render_backend_dx11.cpp 中）
-extern "C" void* dx11GetTextureSRV(uint32_t handle);
-extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
-extern "C" uint32_t dx11CreateStreamingTexture(int w, int h);
-extern "C" uint32_t dx11CreateColorTexture(int w, int h);
-extern "C" bool dx11CopyTexture(uint32_t dstId, uint32_t srcId);
-extern "C" void dx11DestroyTexture(uint32_t handle);
-extern "C" void dx11UpdateTexture(uint32_t handle, const uint8_t* rgba, int w, int h);
-// F#2173: 外部SRV直挂登记(粒子RT直通合成, 附录A#0) — external条目
-// destroy只摘登记不Release(SRV生命周期归owner)
-extern "C" uint32_t dx11AdoptExternalSrv(void* srv, int w, int h);
+// DX11 纹理管理接口（单一声明源 src/dx11_texture_api.h，定义在 render_backend_dx11.cpp）
+#include "dx11_texture_api.h"
 // 全屏alpha blend叠加（定义在 render_backend_dx11.cpp 中）
 void dx11DrawFullscreen(uint32_t texId, bool alphaBlend, bool flipY = false);
 void dx11DrawTexturedRect(uint32_t texId, int x, int y, int w, int h, bool alphaBlend,
