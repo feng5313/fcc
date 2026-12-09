@@ -217,7 +217,7 @@ void desktopWallpaperNotifySettingChange(unsigned int wParam) {
   if (wParam != SPI_SETDESKWALLPAPER) return;
   if (s_selfSettingWallpaper) return; // fcc 自身触发，忽略
   s_externalWallpaperChange = true;
-  dbgPrint("[desktop] external wallpaper change detected\n");
+  LOGD("[desktop] external wallpaper change detected\n");
 }
 
 static void persistConfig(bool enabled, const std::string& mediaPath,
@@ -481,7 +481,7 @@ static void savePreviousWallpaper() {
       g_config.desktopWallpaperPrevBg =
           wideToUtf8(readDesktopBackgroundColor());
     }
-    dbgPrint("[desktop] keep existing previous wallpaper in config\n");
+    LOGD("[desktop] keep existing previous wallpaper in config\n");
     return;
   }
 
@@ -494,7 +494,7 @@ static void savePreviousWallpaper() {
 
   std::wstring cur = getOriginalWallpaperPath();
   if (cur.empty()) {
-    dbgPrint("[desktop] no original wallpaper path to save\n");
+    LOGD("[desktop] no original wallpaper path to save\n");
     // 仍保存背景色，取消时能还原
     std::wstring bg = readDesktopBackgroundColor();
     g_config.desktopWallpaperPrevBg = wideToUtf8(bg);
@@ -507,7 +507,7 @@ static void savePreviousWallpaper() {
     ensureWallpaperCacheDir();
     bak = previousWallpaperBackupPathFromSrc(cur);
     if (!CopyFileW(cur.c_str(), bak.c_str(), FALSE)) {
-      dbgPrint("[desktop] backup copy failed err=%lu\n", GetLastError());
+      LOGW("[desktop] backup copy failed err=%lu\n", GetLastError());
       bak.clear();
     }
   }
@@ -525,7 +525,7 @@ static void savePreviousWallpaper() {
   std::wstring meta = cur + L"\n" + style + L"\n" + tile + L"\n" + bak + L"\n" + bg;
   writeWideTextFile(utf8ToWide(previousWallpaperMetaPath()), meta);
 
-  dbgPrint("[desktop] saved previous wallpaper: %s style=%s bak=%s bg=%s\n",
+  LOGI("[desktop] saved previous wallpaper: %s style=%s bak=%s bg=%s\n",
            g_config.desktopWallpaperPrevPath.c_str(),
            g_config.desktopWallpaperPrevStyle.c_str(),
            g_config.desktopWallpaperPrevBackup.c_str(),
@@ -561,7 +561,7 @@ static bool applySystemWallpaperWithStyle(const std::wstring& wpath,
     return false;
   // 禁止把 fcc 缓存 / 转码缓存当成“恢复目标”再设回去
   if (isOurWallpaperFile(wpath) || isTranscodedWallpaperPath(wpath)) {
-    dbgPrint("[desktop] refuse to apply fcc/transcoded as restore target: %s\n",
+    LOGD("[desktop] refuse to apply fcc/transcoded as restore target: %s\n",
              wideToUtf8(wpath).c_str());
     return false;
   }
@@ -570,7 +570,7 @@ static bool applySystemWallpaperWithStyle(const std::wstring& wpath,
   BOOL ok = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (void*)wpath.c_str(),
                                   SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
   if (!ok) {
-    dbgPrint("[desktop] SPI_SETDESKWALLPAPER failed err=%lu path=%s\n",
+    LOGW("[desktop] SPI_SETDESKWALLPAPER failed err=%lu path=%s\n",
              GetLastError(), wideToUtf8(wpath).c_str());
     return false;
   }
@@ -634,10 +634,10 @@ static void restorePreviousWallpaper() {
 
   if (!restorePath.empty()) {
     bool ok = applySystemWallpaperWithStyle(restorePath, style, tile);
-    dbgPrint("[desktop] restore wallpaper %s ok=%d\n",
+    LOGI("[desktop] restore wallpaper %s ok=%d\n",
              wideToUtf8(restorePath).c_str(), (int)ok);
   } else {
-    dbgPrint("[desktop] no valid non-fcc wallpaper to restore — refresh only\n");
+    LOGD("[desktop] no valid non-fcc wallpaper to restore — refresh only\n");
     refreshDesktopAfterWallpaperChange();
   }
 
@@ -673,7 +673,7 @@ static bool applySystemWallpaper(const std::wstring& wpath,
                                   SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
   s_selfSettingWallpaper = false;
   if (!ok) {
-    dbgPrint("[desktop] SPI_SETDESKWALLPAPER failed err=%lu\n", GetLastError());
+    LOGW("[desktop] SPI_SETDESKWALLPAPER failed err=%lu\n", GetLastError());
     return false;
   }
   return true;
@@ -821,7 +821,7 @@ static bool copyFileToWallpaperCache(const std::string& srcUtf8,
       outWpath = src;
       return true;
     }
-    dbgPrint("[desktop] CopyFile failed err=%lu\n", GetLastError());
+    LOGW("[desktop] CopyFile failed err=%lu\n", GetLastError());
     return false;
   }
   return true;
@@ -846,7 +846,7 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath,
     if (media::musicCoverGetPixels(&px, &cw, &ch) && px && cw > 0 && ch > 0) {
       return writeWallpaperJpg(outWpath, px, cw, ch, mode);
     }
-    dbgPrint("[desktop] music cover export failed\n");
+    LOGW("[desktop] music cover export failed\n");
     return false;
   }
 
@@ -859,7 +859,7 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath,
         return true;
     }
     if (!media::available()) {
-      dbgPrint("[desktop] video export: media unavailable\n");
+      LOGW("[desktop] video export: media unavailable\n");
       return false;
     }
     // GPU interop 模式渲染器 SW 缓存恒空且 renderToSW 无 SW 像素可拷，
@@ -886,7 +886,7 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath,
           writeWallpaperJpg(outWpath, pixels.data(), fw, fh, mode))
         return true;
     }
-    dbgPrint("[desktop] video frame export failed (cached=%dx%d frame=%dx%d)\n",
+    LOGW("[desktop] video frame export failed (cached=%dx%d frame=%dx%d)\n",
              cw, ch, fw, fh);
     return false;
   }
@@ -910,12 +910,12 @@ static bool exportCurrentToWallpaperFile(std::wstring& outWpath,
         stbi_image_free(px);
       }
     }
-    dbgPrint("[desktop] embedded image export failed\n");
+    LOGW("[desktop] embedded image export failed\n");
     return false;
   }
 
   if (src.empty() || src.find('#') != std::string::npos) {
-    dbgPrint("[desktop] unsupported image source: %s\n", src.c_str());
+    LOGW("[desktop] unsupported image source: %s\n", src.c_str());
     return false;
   }
   if (isImageExtUsableAsWallpaper(src)) {
@@ -1063,9 +1063,9 @@ void desktopWallpaperApplyWindow() {
   s_workerw = findDesktopWorkerW();
   if (s_workerw) {
     SetParent(g_hwnd, s_workerw);
-    dbgPrint("[desktop] attached to WorkerW=%p\n", (void*)s_workerw);
+    LOGI("[desktop] attached to WorkerW=%p\n", (void*)s_workerw);
   } else {
-    dbgPrint("[desktop] WorkerW not found, using HWND_BOTTOM\n");
+    LOGW("[desktop] WorkerW not found, using HWND_BOTTOM\n");
   }
 
   int sw = GetSystemMetrics(SM_CXSCREEN);
@@ -1106,7 +1106,7 @@ static void killOtherDesktopInstances() {
       TerminateProcess(hProc, 0);
       WaitForSingleObject(hProc, 2000);
       CloseHandle(hProc);
-      dbgPrint("[desktop] killed previous desktop PID=%lu (pid file)\n", other);
+      LOGD("[desktop] killed previous desktop PID=%lu (pid file)\n", other);
     }
   }
   HWND hw = nullptr;
@@ -1120,7 +1120,7 @@ static void killOtherDesktopInstances() {
       TerminateProcess(hProc, 0);
       WaitForSingleObject(hProc, 2000);
       CloseHandle(hProc);
-      dbgPrint("[desktop] killed previous desktop instance PID=%lu\n", wndPid);
+      LOGD("[desktop] killed previous desktop instance PID=%lu\n", wndPid);
     }
   }
 }
@@ -1210,7 +1210,7 @@ double coveragePoll() {
       for (uint8_t v : cells) covered += v;
       g_covRatio = (double)covered / ((double)kCovGridW * kCovGridH);
       if (s_active)
-        dbgPrint("[desktop] coverage=%.3f (%d/%d) counted=%d ghostCp=%d\n",
+        LOGD("[desktop] coverage=%.3f (%d/%d) counted=%d ghostCp=%d\n",
                  g_covRatio, covered, kCovGridW * kCovGridH,
                  ctx.counted, ctx.skippedCp);
     }
@@ -1249,13 +1249,13 @@ int desktopWallpaperFpsCap() {
   int raw = (cov > 0.75) ? 2 : (cov > 0.50) ? 1 : 0;
   if (raw > g_covTier) {
     g_covTier = raw;
-    dbgPrint("[desktop] coverage tier up -> %d (cov=%.3f)\n", g_covTier, cov);
+    LOGD("[desktop] coverage tier up -> %d (cov=%.3f)\n", g_covTier, cov);
   } else if (g_covTier == 2 && cov <= 0.70) {
     g_covTier = (cov > 0.50) ? 1 : 0;
-    dbgPrint("[desktop] coverage tier down -> %d (cov=%.3f)\n", g_covTier, cov);
+    LOGD("[desktop] coverage tier down -> %d (cov=%.3f)\n", g_covTier, cov);
   } else if (g_covTier == 1 && cov <= 0.45) {
     g_covTier = 0;
-    dbgPrint("[desktop] coverage tier down -> 0 (cov=%.3f)\n", cov);
+    LOGD("[desktop] coverage tier down -> 0 (cov=%.3f)\n", cov);
   }
   return g_covTier == 2 ? 10 : (g_covTier == 1 ? 20 : 0);
 }
@@ -1265,10 +1265,10 @@ bool desktopWallpaperFullyCovered() {
   double cov = coveragePoll();
   if (!g_covFull && cov >= 0.995) {
     g_covFull = 1;  // 全遮蔽 → 跳过渲染（无可见输出）
-    dbgPrint("[desktop] fully covered -> skip render (cov=%.3f)\n", cov);
+    LOGD("[desktop] fully covered -> skip render (cov=%.3f)\n", cov);
   } else if (g_covFull && cov <= 0.985) {
     g_covFull = 0;
-    dbgPrint("[desktop] coverage restored -> resume render (cov=%.3f)\n", cov);
+    LOGD("[desktop] coverage restored -> resume render (cov=%.3f)\n", cov);
   }
   return g_covFull != 0;
 }
@@ -1323,7 +1323,7 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
     persistConfig(true, mediaPath, (int)mode);  // 含 settingsSaveNow
     setAutorun(false);  // 无驻留进程则无需登录自启（恢复按 live=false 跳过）
     v.showToast(_("已设为 桌面背景"));
-    dbgPrint("[desktop] system wallpaper mode (noData=%d fxOff=%d) path=%s\n",
+    LOGD("[desktop] system wallpaper mode (noData=%d fxOff=%d) path=%s\n",
              (int)!staticImageHasFxData(), (int)fxLevelOff, mediaPath.c_str());
     return true;
   }
@@ -1337,7 +1337,7 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
         v.showToast(_("设为桌面背景失败"));
         return false;
       }
-      dbgPrint("[desktop] SPI wallpaper failed, continuing live mode\n");
+      LOGW("[desktop] SPI wallpaper failed, continuing live mode\n");
     }
   }
 
@@ -1360,7 +1360,7 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode) {
   desktopWallpaperApplyWindow();
 
   v.showToast(_("已设为 桌面背景"));
-  dbgPrint("[desktop] enabled path=%s wallpaper=%s still=%d\n", mediaPath.c_str(),
+  LOGI("[desktop] enabled path=%s wallpaper=%s still=%d\n", mediaPath.c_str(),
            haveStill ? wideToUtf8(wallPath).c_str() : "(none)", (int)haveStill);
   return true;
 }
@@ -1377,7 +1377,7 @@ bool desktopWallpaperDisable() {
       TerminateProcess(hProc, 0);
       WaitForSingleObject(hProc, 2000);
       CloseHandle(hProc);
-      dbgPrint("[desktop] killed desktop PID=%lu on cancel\n", other);
+      LOGD("[desktop] killed desktop PID=%lu on cancel\n", other);
     }
   }
 
@@ -1396,7 +1396,7 @@ bool desktopWallpaperDisable() {
   refreshDesktopAfterWallpaperChange();
 
   v.showToast(_("已取消 桌面背景"));
-  dbgPrint("[desktop] disabled\n");
+  LOGI("[desktop] disabled\n");
   return true;
 }
 
@@ -1413,7 +1413,7 @@ bool desktopWallpaperDisableForUninstall() {
         TerminateProcess(hProc, 0);
         WaitForSingleObject(hProc, 2000);
         CloseHandle(hProc);
-        dbgPrint("[desktop] killed desktop PID=%lu for uninstall\n", other);
+        LOGD("[desktop] killed desktop PID=%lu for uninstall\n", other);
       }
     }
   }
@@ -1429,7 +1429,7 @@ bool desktopWallpaperDisableForUninstall() {
   fs::remove(fs::path(utf8ToWide(wallpaperCachePath())), ec);
   fs::remove(fs::path(utf8ToWide(wallpaperCacheDir() + "\\desktop_wallpaper_embedded.jpg")), ec);
   refreshDesktopAfterWallpaperChange();
-  dbgPrint("[desktop] disabled for uninstall\n");
+  LOGI("[desktop] disabled for uninstall\n");
   return true;
 }
 
@@ -1446,18 +1446,18 @@ bool desktopWallpaperPrepareStartup(bool cliFlag, std::string& pathArg) {
   // 仅 --desktop-wallpaper（登录自启）进入恢复；普通启动不抢路径
   if (!cliFlag) return false;
   if (!g_config.desktopWallpaperEnabled && g_config.desktopWallpaperPath.empty()) {
-    dbgPrint("[desktop] --desktop-wallpaper but nothing saved\n");
+    LOGW("[desktop] --desktop-wallpaper but nothing saved\n");
     return false;
   }
   if (!g_config.desktopWallpaperLive) {
     // #2334 系统壁纸模式（无数据静图）：壁纸已由系统显示，无需 fcc 驻留恢复
-    dbgPrint("[desktop] system wallpaper mode, skip live restore\n");
+    LOGD("[desktop] system wallpaper mode, skip live restore\n");
     return false;
   }
 
   if (pathArg.empty() || pathArg.find("embedded://") == 0) {
     if (g_config.desktopWallpaperPath.empty()) {
-      dbgPrint("[desktop] restore requested but no saved path\n");
+      LOGW("[desktop] restore requested but no saved path\n");
       return false;
     }
     pathArg = g_config.desktopWallpaperPath;
@@ -1476,7 +1476,7 @@ bool desktopWallpaperPrepareStartup(bool cliFlag, std::string& pathArg) {
   if (g_config.desktopWallpaperVolume >= 0)
     g_viewer.videoVolume = g_config.desktopWallpaperVolume;
 
-  dbgPrint("[desktop] startup restore path=%s\n", pathArg.c_str());
+  LOGD("[desktop] startup restore path=%s\n", pathArg.c_str());
   return true;
 }
 
