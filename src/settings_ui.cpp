@@ -5796,33 +5796,210 @@ static void renderInputTab() {
     }
 }
 
-static void renderPluginsTab() {
-    // ---- 扩展（安装区: 添加本地/URL下载/搜索 + 插件/扩展管理 + 插件API） ----
-    if (ImGui::BeginTabItem(
-            _("扩展"), nullptr,
-            (s_forceTabSwitch && s_currentTab == SettingsTab::Plugins)
-                ? ImGuiTabItemFlags_SetSelected
-                : 0)) {
-      if (!s_forceTabSwitch)
-        s_currentTab = SettingsTab::Plugins;
+// (#3168 refine2 §3项11) Plugins tab 拆分(#3180 commit2, 行为等价改写):
+// 静态缓存/下载状态族自 renderPluginsTab 函数体提升为文件级(值初始化语义不变;
+// s_exeDir 惰性构造→启动期构造, GetModuleFileNameW 值恒定无副作用),
+// lambda→文件级 static 函数(捕获变量→文件级读取), 列表/安装/API区拆独立小函数。
+namespace {
 
-      // exe 目录(进程内缓存)
-      static std::string s_exeDir = [] {
-        wchar_t w[MAX_PATH * 4] = {};
-        DWORD n = GetModuleFileNameW(nullptr, w, MAX_PATH * 4);
-        return n ? fcc::pathToUtf8(std::filesystem::path(w).parent_path())
-                 : std::string(".");
-      }();
+struct ExtPipelineState {
+  bool pending = false;   // 有非hidden类型变体域=0(出生门未开)
+  int types = 0;          // 本包注册的动态类型数
+  int variants = 0;       // 变体已登记总数
+  int slotsUploaded = 0;  // 槽域已上传GPU数
+  int slotsCap = 0;       // 槽域容量
+};
 
-      // 已加载Lua扩展包清单(Env "lua.extensions", lua插件启动/热重载发布;
-      // 1s 轮询 — 下载新扩展后自动变"已启用")
-      static std::set<std::string> s_loadedExts;
-      // 内置lua脚本路径映射(Env "lua.scriptPaths" 装载时发布; 勾选热装卸用)
-      static std::map<std::string, std::string> s_luaScriptPaths;
-      // #9628: 待编译注入的 owner→提交脚本路径(shader_manager状态快照;
-      // 注入版重编译成功后清空 → 扩展行"正在编译着色器..."→"已启用")
-      static std::vector<std::pair<std::string, std::string>> s_injPending;
-      static double s_loadedExtsAt = -10.0;
+struct BuiltinDef {
+  const char* dll;
+  const char* label;
+};
+static const BuiltinDef kBuiltinPlugins[] = {
+    {"fcc_mpv_plugin.dll", "MPV 媒体插件"},
+    {"fcc_webm_plugin.dll", "WebM/AV1 视频插件"},
+    {"fcc_lua_plugin.dll", "Lua 脚本引擎"},
+    {"fcc_videoenc_plugin.dll", "视频编码/录屏插件"},
+};
+constexpr int kBuiltinPluginN =
+    (int)(sizeof(kBuiltinPlugins) / sizeof(kBuiltinPlugins[0]));
+
+// exe 目录(进程内缓存)
+static std::string s_exeDir = [] {
+  wchar_t w[MAX_PATH * 4] = {};
+  DWORD n = GetModuleFileNameW(nullptr, w, MAX_PATH * 4);
+  return n ? fcc::pathToUtf8(std::filesystem::path(w).parent_path())
+           : std::string(".");
+}();
+
+// 已加载Lua扩展包清单(Env "lua.extensions", lua插件启动/热重载发布;
+// 1s 轮询 — 下载新扩展后自动变"已启用")
+static std::set<std::string> s_loadedExts;
+// 内置lua脚本路径映射(Env "lua.scriptPaths" 装载时发布; 勾选热装卸用)
+static std::map<std::string, std::string> s_luaScriptPaths;
+// #9628: 待编译注入的 owner→提交脚本路径(shader_manager状态快照;
+// 注入版重编译成功后清空 → 扩展行"正在编译着色器..."→"已启用")
+static std::vector<std::pair<std::string, std::string>> s_injPending;
+static double s_loadedExtsAt = -10.0;
+
+// ---- 市场下载任务上下文(每帧; 安装区状态行与下方列表伪行/行状态共用) ----
+struct PluginsDlCtx {
+  market::DlSnap ds;
+  bool dlActive = false;
+  std::string dlRepoName;  // 任务仓库名("owner/repo" 去属主段)
+  int dlKind = 0;          // 0未知(URL无前缀,装时嗅探) 1插件 2扩展
+};
+static PluginsDlCtx s_dlCtx;
+
+static uint64_t s_dlCancelAsked = 0;  // 已请求取消的任务代次
+static uint64_t s_dlHandledTask = 0;
+static std::string s_extInstalling;  // 装完待装载的扩展包名
+static double s_extInstallingAt = -1e9;
+
+// #9628: 扩展行是否有着色器在编译 — pkg与任一待编译注入的提交脚本
+// 路径匹配(包目录段"/pkg/"或脚本文件名==pkg[内置lua行])。
+// caller先做'\\'→'/'归一化: Windows路径(lua传入setLuaInject的_caller)
+// 常为反斜杠, 不归一化则真实扩展注入编译中匹配不到(实测fish真实caller
+// ="D:\work\fcc-extension-fish-pack1\fish.lua")。
+static bool extShaderCompiling(const std::string& pkg) {
+      for (auto& [owner, caller] : s_injPending) {
+        std::string norm;
+        norm.reserve(caller.size());
+        for (char c : caller)
+          norm.push_back(c == '\\' ? '/' : c);
+        std::string seg = "/" + pkg + "/";
+        if (norm.find(seg) != std::string::npos ||
+            norm == pkg ||
+            (norm.size() > pkg.size() + 1 &&
+              norm.compare(norm.size() - pkg.size() - 1,
+                           pkg.size() + 1, "/" + pkg) == 0))
+          return true;
+      }
+      return false;
+}
+
+// #3068: 扩展资源管线就绪态(注册表+atlas真值) — 与特效面板动态类型
+// 按钮同判据: 非hidden类型变体域=0 ⇒ 管线未收敛(面板按钮禁用hover
+// "安装中..."), 扩展列表必须显示"安装中"+真实进度而非"已启用"
+// (安装版鱼扩展实测状态分裂)。进度=atlas槽已上传x/容量y+变体已登记。
+static ExtPipelineState extPipelineState(const std::string& pkg) {
+      ExtPipelineState r;
+      auto& reg = particles::ParticleRegistry::instance();
+      std::string seg = "/" + pkg + "/";
+      for (int t : reg.dynamicTypes()) {
+        const particles::TypeMeta* tm = reg.getTypeMeta(t);
+        if (!tm) continue;
+        // 包归属: 注册者脚本路径(_caller)归一化后含 "/pkg/" 段或以
+        // "/pkg" 结尾 — 与extShaderCompiling同匹配法
+        std::string norm;
+        norm.reserve(tm->src.size());
+        for (char c : tm->src) norm.push_back(c == '\\' ? '/' : c);
+        bool mine = norm.find(seg) != std::string::npos ||
+                    norm == pkg ||
+                    (norm.size() > pkg.size() + 1 &&
+                     norm.compare(norm.size() - pkg.size() - 1,
+                                  pkg.size() + 1, "/" + pkg) == 0);
+        if (!mine) continue;
+        r.types++;
+        int dom = reg.variantDomainCount(t);
+        if (!tm->hidden && dom == 0) r.pending = true;
+        r.variants += dom;
+        if (tm->texBase >= 0) {
+          for (int sl = tm->texBase;
+               sl < tm->texBase + tm->varCapacity &&
+                   sl < particles::TEX_SLOT_CAPACITY;
+               sl++) {
+            r.slotsCap++;
+            if (particles::g_particleTextures &&
+                particles::g_particleTextures->slotUploaded(sl))
+              r.slotsUploaded++;
+          }
+        }
+      }
+      return r;
+}
+
+static int builtinOrder(const std::string& dll) {
+      for (int i = 0; i < kBuiltinPluginN; i++)
+        if (_stricmp(dll.c_str(), kBuiltinPlugins[i].dll) == 0) return i;
+      return -1;
+}
+
+// 取消按钮(三处复用: 未知任务状态行/插件伪行/扩展任务行; id 后缀防撞)
+static void dlCancelButton(const char* idSuffix) {
+      if (s_dlCancelAsked == s_dlCtx.ds.task) {
+        ImGui::TextDisabled("%s", _("取消中..."));
+        return;
+      }
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1));
+      if (ImGui::SmallButton((std::string(_("取消")) + idSuffix).c_str())) {
+        s_dlCancelAsked = s_dlCtx.ds.task;
+        market::cancelDownload();
+      }
+      ImGui::PopStyleColor();
+}
+
+// 任务阶段文案(FetchingMeta=元信息查询, 慢网络下此阶段可达分钟级 —
+// 显式文案防"卡死"误判)
+static const char* dlPhaseText() {
+      if (s_dlCtx.ds.phase == market::DlPhase::Installing) return _("安装中");
+      if (s_dlCtx.ds.phase == market::DlPhase::FetchingMeta)
+        return _("获取仓库信息中...");
+      return _("下载中");
+}
+
+// 下载进度后缀(风主令): "3.2/11.5MB 43% 98KB/s"; total未知→"3.2MB 98KB/s"
+// 速率EWMA平滑(0.25s采样), 任务代次切换自动复位
+static std::string dlProgressSuffix() {
+      if (s_dlCtx.ds.phase != market::DlPhase::Downloading || s_dlCtx.ds.got == 0)
+        return std::string();
+      static uint64_t s_spdTask = 0, s_spdPrevGot = 0;
+      static double s_spdPrevT = -1e9, s_spdEwma = 0;
+      double now = ImGui::GetTime();
+      if (s_spdTask != s_dlCtx.ds.task) {
+        s_spdTask = s_dlCtx.ds.task;
+        s_spdPrevGot = s_dlCtx.ds.got;
+        s_spdPrevT = now;
+        s_spdEwma = 0;
+      } else if (now - s_spdPrevT > 0.25) {
+        if (now > s_spdPrevT && s_dlCtx.ds.got >= s_spdPrevGot)
+          s_spdEwma = s_spdEwma * 0.6 +
+                      ((double)(s_dlCtx.ds.got - s_spdPrevGot) / (now - s_spdPrevT)) *
+                          0.4;
+        s_spdPrevGot = s_dlCtx.ds.got;
+        s_spdPrevT = now;
+      }
+      auto fmtSz = [](uint64_t b) {
+        char buf[32];
+        if (b >= 10ull * 1024 * 1024)
+          snprintf(buf, sizeof buf, "%.0fMB", b / 1048576.0);
+        else if (b >= 1024)
+          snprintf(buf, sizeof buf, "%.1fKB", b / 1024.0);
+        else
+          snprintf(buf, sizeof buf, "%lluB", (unsigned long long)b);
+        return std::string(buf);
+      };
+      std::string s = " " + fmtSz(s_dlCtx.ds.got);
+      if (s_dlCtx.ds.total > 0) {
+        s += "/" + fmtSz(s_dlCtx.ds.total);
+        int pct = (int)(s_dlCtx.ds.got * 100 / s_dlCtx.ds.total);
+        if (pct > 100) pct = 100;
+        char pb[16];
+        snprintf(pb, sizeof pb, " %d%%", pct);
+        s += pb;
+      }
+      if (s_spdEwma > 0) {
+        char sb[32];
+        if (s_spdEwma >= 1048576.0)
+          snprintf(sb, sizeof sb, " %.1fMB/s", s_spdEwma / 1048576.0);
+        else
+          snprintf(sb, sizeof sb, " %.0fKB/s", s_spdEwma / 1024.0);
+        s += sb;
+      }
+      return s;
+}
+
+// 已加载扩展/脚本路径/待编译注入 1s轮询(原renderPluginsTab体内段搬运)
+static void pluginsRefreshLoadedExts() {
       if (ImGui::GetTime() - s_loadedExtsAt > 1.0) {
         s_loadedExtsAt = ImGui::GetTime();
         s_loadedExts.clear();
@@ -5858,103 +6035,55 @@ static void renderPluginsTab() {
           }
         }
       }
-      // #9628: 扩展行是否有着色器在编译 — pkg与任一待编译注入的提交脚本
-      // 路径匹配(包目录段"/pkg/"或脚本文件名==pkg[内置lua行])。
-      // caller先做'\\'→'/'归一化: Windows路径(lua传入setLuaInject的_caller)
-      // 常为反斜杠, 不归一化则真实扩展注入编译中匹配不到(实测fish真实caller
-      // ="D:\work\fcc-extension-fish-pack1\fish.lua")。
-      auto extShaderCompiling = [&](const std::string& pkg) {
-        for (auto& [owner, caller] : s_injPending) {
-          std::string norm;
-          norm.reserve(caller.size());
-          for (char c : caller)
-            norm.push_back(c == '\\' ? '/' : c);
-          std::string seg = "/" + pkg + "/";
-          if (norm.find(seg) != std::string::npos ||
-              norm == pkg ||
-              (norm.size() > pkg.size() + 1 &&
-                norm.compare(norm.size() - pkg.size() - 1,
-                             pkg.size() + 1, "/" + pkg) == 0))
-            return true;
-        }
-        return false;
-      };
+}
 
-      // #3068: 扩展资源管线就绪态(注册表+atlas真值) — 与特效面板动态类型
-      // 按钮同判据: 非hidden类型变体域=0 ⇒ 管线未收敛(面板按钮禁用hover
-      // "安装中..."), 扩展列表必须显示"安装中"+真实进度而非"已启用"
-      // (安装版鱼扩展实测状态分裂)。进度=atlas槽已上传x/容量y+变体已登记。
-      struct ExtPipelineState {
-        bool pending = false;   // 有非hidden类型变体域=0(出生门未开)
-        int types = 0;          // 本包注册的动态类型数
-        int variants = 0;       // 变体已登记总数
-        int slotsUploaded = 0;  // 槽域已上传GPU数
-        int slotsCap = 0;       // 槽域容量
-      };
-      auto extPipelineState = [&](const std::string& pkg) {
-        ExtPipelineState r;
-        auto& reg = particles::ParticleRegistry::instance();
-        std::string seg = "/" + pkg + "/";
-        for (int t : reg.dynamicTypes()) {
-          const particles::TypeMeta* tm = reg.getTypeMeta(t);
-          if (!tm) continue;
-          // 包归属: 注册者脚本路径(_caller)归一化后含 "/pkg/" 段或以
-          // "/pkg" 结尾 — 与extShaderCompiling同匹配法
-          std::string norm;
-          norm.reserve(tm->src.size());
-          for (char c : tm->src) norm.push_back(c == '\\' ? '/' : c);
-          bool mine = norm.find(seg) != std::string::npos ||
-                      norm == pkg ||
-                      (norm.size() > pkg.size() + 1 &&
-                       norm.compare(norm.size() - pkg.size() - 1,
-                                    pkg.size() + 1, "/" + pkg) == 0);
-          if (!mine) continue;
-          r.types++;
-          int dom = reg.variantDomainCount(t);
-          if (!tm->hidden && dom == 0) r.pending = true;
-          r.variants += dom;
-          if (tm->texBase >= 0) {
-            for (int sl = tm->texBase;
-                 sl < tm->texBase + tm->varCapacity &&
-                     sl < particles::TEX_SLOT_CAPACITY;
-                 sl++) {
-              r.slotsCap++;
-              if (particles::g_particleTextures &&
-                  particles::g_particleTextures->slotUploaded(sl))
-                r.slotsUploaded++;
-            }
+// Done 一次性处理(task 代次去重): 插件→发现清单刷新(新dll即时入列);
+// 扩展→记"安装中"起点(watcher 装载完成前行状态)。启动扫描未完不置
+// 去重标记, 下帧重试。
+static void pluginsDoneTaskHandler() {
+      if (s_dlCtx.ds.st == market::DlSt::Done && s_dlHandledTask != s_dlCtx.ds.task) {
+        if (s_dlCtx.dlKind == 1 && !plugins().pluginsScanned()) {
+          // 插件发现刷新依赖启动扫描结束(m_discoveredDLLs 并发保护)
+        } else {
+          s_dlHandledTask = s_dlCtx.ds.task;
+          if (s_dlCtx.dlKind == 1)
+            plugins().refreshDiscoveredDLLs();
+          else if (s_dlCtx.dlKind == 2) {
+            s_extInstalling = s_dlCtx.dlRepoName;
+            s_extInstallingAt = ImGui::GetTime();
           }
         }
-        return r;
-      };
+      }
+}
 
-      // ---- 内置插件定义(顶置排序 + 友好名) ----
-      struct BuiltinDef {
-        const char* dll;
-        const char* label;
-      };
-      static const BuiltinDef kBuiltinPlugins[] = {
-          {"fcc_mpv_plugin.dll", "MPV 媒体插件"},
-          {"fcc_webm_plugin.dll", "WebM/AV1 视频插件"},
-          {"fcc_lua_plugin.dll", "Lua 脚本引擎"},
-          {"fcc_videoenc_plugin.dll", "视频编码/录屏插件"},
-      };
-      constexpr int kBuiltinPluginN =
-          (int)(sizeof(kBuiltinPlugins) / sizeof(kBuiltinPlugins[0]));
-      auto builtinOrder = [&](const std::string& dll) -> int {
-        for (int i = 0; i < kBuiltinPluginN; i++)
-          if (_stricmp(dll.c_str(), kBuiltinPlugins[i].dll) == 0) return i;
-        return -1;
-      };
+}  // namespace
+
+// (#3168) 子函数定义于 renderPluginsTab 之后(切分自原tab体), 声明须在全局域
+static void renderPluginsListSection(const std::vector<market::UpdateInfo>& updPkgs);
+static void renderExtensionsListSection(const std::vector<market::UpdateInfo>& updPkgs);
+static void renderPluginsInstallSection();
+static void renderPluginsApiSection();
+
+static void renderPluginsTab() {
+    // ---- 扩展（安装区: 添加本地/URL下载/搜索 + 插件/扩展管理 + 插件API） ----
+    if (ImGui::BeginTabItem(
+            _("扩展"), nullptr,
+            (s_forceTabSwitch && s_currentTab == SettingsTab::Plugins)
+                ? ImGuiTabItemFlags_SetSelected
+                : 0)) {
+      if (!s_forceTabSwitch)
+        s_currentTab = SettingsTab::Plugins;
+
+      pluginsRefreshLoadedExts();
 
       // ---- 市场下载任务上下文(每帧; 安装区状态行与下方列表伪行/行状态共用) ----
-      market::DlSnap ds = market::dlSnap();
-      const bool dlActive = ds.st == market::DlSt::Working;
-      std::string dlRepoName;  // 任务仓库名("owner/repo" 去属主段)
-      int dlKind = 0;          // 0未知(URL无前缀,装时嗅探) 1插件 2扩展
-      if (!ds.repo.empty()) {
-        size_t sl = ds.repo.find('/');
-        dlRepoName = sl == std::string::npos ? ds.repo : ds.repo.substr(sl + 1);
+      s_dlCtx.ds = market::dlSnap();
+      s_dlCtx.dlActive = s_dlCtx.ds.st == market::DlSt::Working;
+      s_dlCtx.dlRepoName.clear();
+      s_dlCtx.dlKind = 0;
+      if (!s_dlCtx.ds.repo.empty()) {
+        size_t sl = s_dlCtx.ds.repo.find('/');
+        s_dlCtx.dlRepoName = sl == std::string::npos ? s_dlCtx.ds.repo : s_dlCtx.ds.repo.substr(sl + 1);
         auto prefixIs = [](const std::string& s, const char* p) {
           for (size_t i = 0; p[i]; i++)
             if (s.size() <= i ||
@@ -5962,106 +6091,33 @@ static void renderPluginsTab() {
               return false;
           return true;
         };
-        if (prefixIs(dlRepoName, "fcc-plugin-")) dlKind = 1;
-        else if (prefixIs(dlRepoName, "fcc-extension-")) dlKind = 2;
+        if (prefixIs(s_dlCtx.dlRepoName, "fcc-plugin-")) s_dlCtx.dlKind = 1;
+        else if (prefixIs(s_dlCtx.dlRepoName, "fcc-extension-")) s_dlCtx.dlKind = 2;
       }
-      // 取消按钮(三处复用: 未知任务状态行/插件伪行/扩展任务行; id 后缀防撞)
-      static uint64_t s_dlCancelAsked = 0;  // 已请求取消的任务代次
-      auto dlCancelButton = [&](const char* idSuffix) {
-        if (s_dlCancelAsked == ds.task) {
-          ImGui::TextDisabled("%s", _("取消中..."));
-          return;
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1));
-        if (ImGui::SmallButton((std::string(_("取消")) + idSuffix).c_str())) {
-          s_dlCancelAsked = ds.task;
-          market::cancelDownload();
-        }
-        ImGui::PopStyleColor();
-      };
-      // 任务阶段文案(FetchingMeta=元信息查询, 慢网络下此阶段可达分钟级 —
-      // 显式文案防"卡死"误判)
-      auto dlPhaseText = [&]() -> const char* {
-        if (ds.phase == market::DlPhase::Installing) return _("安装中");
-        if (ds.phase == market::DlPhase::FetchingMeta)
-          return _("获取仓库信息中...");
-        return _("下载中");
-      };
-      // 下载进度后缀(风主令): "3.2/11.5MB 43% 98KB/s"; total未知→"3.2MB 98KB/s"
-      // 速率EWMA平滑(0.25s采样), 任务代次切换自动复位
-      auto dlProgressSuffix = [&]() -> std::string {
-        if (ds.phase != market::DlPhase::Downloading || ds.got == 0)
-          return std::string();
-        static uint64_t s_spdTask = 0, s_spdPrevGot = 0;
-        static double s_spdPrevT = -1e9, s_spdEwma = 0;
-        double now = ImGui::GetTime();
-        if (s_spdTask != ds.task) {
-          s_spdTask = ds.task;
-          s_spdPrevGot = ds.got;
-          s_spdPrevT = now;
-          s_spdEwma = 0;
-        } else if (now - s_spdPrevT > 0.25) {
-          if (now > s_spdPrevT && ds.got >= s_spdPrevGot)
-            s_spdEwma = s_spdEwma * 0.6 +
-                        ((double)(ds.got - s_spdPrevGot) / (now - s_spdPrevT)) *
-                            0.4;
-          s_spdPrevGot = ds.got;
-          s_spdPrevT = now;
-        }
-        auto fmtSz = [](uint64_t b) {
-          char buf[32];
-          if (b >= 10ull * 1024 * 1024)
-            snprintf(buf, sizeof buf, "%.0fMB", b / 1048576.0);
-          else if (b >= 1024)
-            snprintf(buf, sizeof buf, "%.1fKB", b / 1024.0);
-          else
-            snprintf(buf, sizeof buf, "%lluB", (unsigned long long)b);
-          return std::string(buf);
-        };
-        std::string s = " " + fmtSz(ds.got);
-        if (ds.total > 0) {
-          s += "/" + fmtSz(ds.total);
-          int pct = (int)(ds.got * 100 / ds.total);
-          if (pct > 100) pct = 100;
-          char pb[16];
-          snprintf(pb, sizeof pb, " %d%%", pct);
-          s += pb;
-        }
-        if (s_spdEwma > 0) {
-          char sb[32];
-          if (s_spdEwma >= 1048576.0)
-            snprintf(sb, sizeof sb, " %.1fMB/s", s_spdEwma / 1048576.0);
-          else
-            snprintf(sb, sizeof sb, " %.0fKB/s", s_spdEwma / 1024.0);
-          s += sb;
-        }
-        return s;
-      };
-      // Done 一次性处理(task 代次去重): 插件→发现清单刷新(新dll即时入列);
-      // 扩展→记"安装中"起点(watcher 装载完成前行状态)。启动扫描未完不置
-      // 去重标记, 下帧重试。
-      static uint64_t s_dlHandledTask = 0;
-      static std::string s_extInstalling;  // 装完待装载的扩展包名
-      static double s_extInstallingAt = -1e9;
-      if (ds.st == market::DlSt::Done && s_dlHandledTask != ds.task) {
-        if (dlKind == 1 && !plugins().pluginsScanned()) {
-          // 插件发现刷新依赖启动扫描结束(m_discoveredDLLs 并发保护)
-        } else {
-          s_dlHandledTask = ds.task;
-          if (dlKind == 1)
-            plugins().refreshDiscoveredDLLs();
-          else if (dlKind == 2) {
-            s_extInstalling = dlRepoName;
-            s_extInstallingAt = ImGui::GetTime();
-          }
-        }
-      }
+      pluginsDoneTaskHandler();
 
       // ================= 插件列表 =================
       // 更新检测(#9321轮): 扩展页可见时异步触发(内部10分钟限频+静默失败);
       // 命中的扩展包/插件 dll 行尾亮[更新](插件标记 plugins/.fcc_market.json)
       market::checkUpdatesAsync();
       auto updPkgs = market::updatesSnap();
+      renderPluginsListSection(updPkgs);
+      renderExtensionsListSection(updPkgs);
+
+      if (s_pluginSettingsChanged) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
+        ImGui::TextWrapped("%s", _("设置已更改，重启程序后生效"));
+        ImGui::PopStyleColor();
+      }
+
+      renderPluginsInstallSection();
+      renderPluginsApiSection();
+
+      ImGui::EndTabItem();
+    }
+}
+
+static void renderPluginsListSection(const std::vector<market::UpdateInfo>& updPkgs) {
       ImGui::TextColored(getAccentColor(), _("插件"));
       {
         auto& dlls = plugins().discoveredPluginDLLs();
@@ -6244,14 +6300,14 @@ static void renderPluginsTab() {
         if (sorted.empty())
           ImGui::TextDisabled("%s", _("未发现插件"));
         // 市场下载伪行(#9355): 插件任务进行中(dll 未落盘无实体行)列表尾部占位
-        if (dlActive && dlKind == 1) {
-          ImGui::TextColored(getAccentColor(), "%s", dlRepoName.c_str());
+        if (s_dlCtx.dlActive && s_dlCtx.dlKind == 1) {
+          ImGui::TextColored(getAccentColor(), "%s", s_dlCtx.dlRepoName.c_str());
           ImGui::SameLine();
           ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
           ImGui::Text("%s%s", dlPhaseText(),
                       dlProgressSuffix().c_str());
           ImGui::PopStyleColor();
-          if (ds.phase != market::DlPhase::Installing) {
+          if (s_dlCtx.ds.phase != market::DlPhase::Installing) {
             ImGui::SameLine();
             dlCancelButton("##dlcancel_plug");
           }
@@ -6299,6 +6355,9 @@ static void renderPluginsTab() {
         if (ImGui::IsItemHovered())
           uiTip("%s", _("打开.fcc文档时自动执行其元数据条目 startup.lua，权限与lua插件脚本同级（文件IO/网络可达）。关闭后不再自动执行，条目仍可编辑。"));
       }
+}
+
+static void renderExtensionsListSection(const std::vector<market::UpdateInfo>& updPkgs) {
       ImGui::Dummy(ImVec2(0, 4));
       ImGui::Separator();
       ImGui::Dummy(ImVec2(0, 4));
@@ -6409,7 +6468,7 @@ static void renderPluginsTab() {
             }
           }
           ImGui::SameLine();
-          if (dlActive && dlKind == 2 && dlRepoName == pkg && !row.fromLocal &&
+          if (s_dlCtx.dlActive && s_dlCtx.dlKind == 2 && s_dlCtx.dlRepoName == pkg && !row.fromLocal &&
               !row.isBuiltinLua && !row.builtin) {
             // 市场任务行(#9355): 仅涂在市场磁盘行 — 本地目录/内置行同名时
             // 不混染(无磁盘行时下载状态在列表尾部独立伪行); 下载中可取消,
@@ -6418,7 +6477,7 @@ static void renderPluginsTab() {
             ImGui::Text("%s%s", dlPhaseText(),
                         dlProgressSuffix().c_str());
             ImGui::PopStyleColor();
-            if (ds.phase != market::DlPhase::Installing) {
+            if (s_dlCtx.ds.phase != market::DlPhase::Installing) {
               ImGui::SameLine();
               dlCancelButton("##dlcancel_extrow");
             }
@@ -6598,16 +6657,16 @@ static void renderPluginsTab() {
           bool dlDiskRow = std::any_of(
               pkgs.begin(), pkgs.end(), [&](const ExtRow& r) {
                 return !r.fromLocal && !r.builtin && !r.isBuiltinLua &&
-                       r.name == dlRepoName;  // 市场磁盘行(下载目标)
+                       r.name == s_dlCtx.dlRepoName;  // 市场磁盘行(下载目标)
               });
-          if (dlActive && dlKind == 2 && !dlDiskRow) {
-            ImGui::TextColored(getAccentColor(), "%s", dlRepoName.c_str());
+          if (s_dlCtx.dlActive && s_dlCtx.dlKind == 2 && !dlDiskRow) {
+            ImGui::TextColored(getAccentColor(), "%s", s_dlCtx.dlRepoName.c_str());
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
             ImGui::Text("%s%s", dlPhaseText(),
                         dlProgressSuffix().c_str());
             ImGui::PopStyleColor();
-            if (ds.phase != market::DlPhase::Installing) {
+            if (s_dlCtx.ds.phase != market::DlPhase::Installing) {
               ImGui::SameLine();
               dlCancelButton("##dlcancel_ext");
             }
@@ -6630,13 +6689,9 @@ static void renderPluginsTab() {
           ImGui::TextDisabled("%s",
                               _("未发现扩展（可在下方搜索或输入地址安装）"));
       }
+}
 
-      if (s_pluginSettingsChanged) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
-        ImGui::TextWrapped("%s", _("设置已更改，重启程序后生效"));
-        ImGui::PopStyleColor();
-      }
-
+static void renderPluginsInstallSection() {
       // ================= 安装区（添加本地 / URL下载 / 搜索） =================
       ImGui::Dummy(ImVec2(0, 4));
       ImGui::Separator();
@@ -6694,7 +6749,7 @@ static void renderPluginsTab() {
           ImGui::InputTextWithHint("##repoUrl", "https://github.com/...",
                                    s_repoUrl, sizeof(s_repoUrl));
           ImGui::SameLine();
-          ImGui::BeginDisabled(dlActive);
+          ImGui::BeginDisabled(s_dlCtx.dlActive);
           if (ImGui::Button(dlBtn)) {
             if (s_repoUrl[0]) market::downloadAsync(s_repoUrl);
           }
@@ -6722,7 +6777,7 @@ static void renderPluginsTab() {
             std::filesystem::path extRoot =
                 fcc::utf8ToPath(s_exeDir) / "extensions";
             for (auto& r : ss.repos) {
-              if (dlActive && r.fullName == ds.repo) continue;  // 下载中
+              if (s_dlCtx.dlActive && r.fullName == s_dlCtx.ds.repo) continue;  // 下载中
               if (r.name.rfind("fcc-extension-", 0) == 0) {
                 auto dir = extRoot / fcc::utf8ToPath(r.name);
                 if (std::filesystem::exists(dir, ec) &&
@@ -6810,7 +6865,7 @@ static void renderPluginsTab() {
                 // 进行中禁用防无效点击。收费未付费 → [试用](记录试用期起点,
                 // 保底30天)后下载; 已付费/免费 → [下载]
                 ImGui::SameLine();
-                ImGui::BeginDisabled(dlActive);
+                ImGui::BeginDisabled(s_dlCtx.dlActive);
                 if (ImGui::SmallButton(
                         (std::string(dlLabel) + "##dl_" + r.fullName)
                             .c_str())) {
@@ -6835,30 +6890,31 @@ static void renderPluginsTab() {
 
         // 下载任务状态: 失败红字必显; 取消确认灰字; 未知类型(URL无前缀,
         // 归属列表装时才知)的进行中状态与[取消]在此 — 已知类型经列表行显示
-        if (ds.st == market::DlSt::Failed) {
+        if (s_dlCtx.ds.st == market::DlSt::Failed) {
           ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1));
-          ImGui::TextWrapped("%s", _(ds.message.c_str()));
+          ImGui::TextWrapped("%s", _(s_dlCtx.ds.message.c_str()));
           ImGui::PopStyleColor();
-        } else if (ds.st == market::DlSt::Cancelled) {
-          ImGui::TextDisabled("%s: %s", _("已取消"), ds.repo.c_str());
-        } else if (dlActive && dlKind == 0) {
+        } else if (s_dlCtx.ds.st == market::DlSt::Cancelled) {
+          ImGui::TextDisabled("%s: %s", _("已取消"), s_dlCtx.ds.repo.c_str());
+        } else if (s_dlCtx.dlActive && s_dlCtx.dlKind == 0) {
           ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1));
           ImGui::Text("%s%s", dlPhaseText(),
                       dlProgressSuffix().c_str());
           ImGui::PopStyleColor();
-          if (ds.phase != market::DlPhase::Installing) {
+          if (s_dlCtx.ds.phase != market::DlPhase::Installing) {
             ImGui::SameLine();
-            ImGui::TextDisabled("%s", ds.repo.c_str());
+            ImGui::TextDisabled("%s", s_dlCtx.ds.repo.c_str());
             ImGui::SameLine();
             dlCancelButton("##dlcancel_url");
           } else {
             ImGui::SameLine();
-            ImGui::TextDisabled("%s", ds.repo.c_str());
+            ImGui::TextDisabled("%s", s_dlCtx.ds.repo.c_str());
           }
         }
       }
+}
 
-
+static void renderPluginsApiSection() {
       // ================= 插件API（折叠, 默认隐藏） =================
       ImGui::Dummy(ImVec2(0, 4));
       ImGui::Separator();
@@ -6918,8 +6974,6 @@ static void renderPluginsTab() {
                                     ImGuiInputTextFlags_ReadOnly);
         }
       }
-      ImGui::EndTabItem();
-    }
 }
 
 static void renderAboutTab() {
