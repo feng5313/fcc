@@ -111,7 +111,7 @@ void installerAutoOpenWizard() {
     g_wizardActive = true;
     g_wizardPage = 0;
     ++g_wizSerial;
-    dbgPrint("[installer] 启动直接进入安装向导-用户协议页(#11852)\n");
+    LOGI("[installer] 启动直接进入安装向导-用户协议页(#11852)\n");
 }
 
 void installOverlayButton() {
@@ -345,7 +345,7 @@ struct InstTiming {
                 else CloseHandle(hLog);
             }
             if (!f)
-                dbgPrint("[selfinst] install_timing.log 打开失败(errno=%d)，本次仅落 bin\n", errno);
+                LOGW("[selfinst] install_timing.log 打开失败(errno=%d)，本次仅落 bin\n", errno);
         }
         txt = f;
         char ts[32] = {};
@@ -452,7 +452,7 @@ struct InstTiming {
                         order.push_back(key);
                 }
                 if (!order.empty())
-                    dbgPrint("[selfinst] timing 合并: 旧 bin %zu 条(保留"
+                    LOGD("[selfinst] timing 合并: 旧 bin %zu 条(保留"
                              "未重编项)\n", order.size());
             }
         }
@@ -733,7 +733,7 @@ struct GenFracWarp {
         // 缓存型(HIT极速)的 stage 分布对首装失真: 早期 frac 直接映射到
         // 段末(实测"编译着色器一开始就跳99%"的根因之一)。
         if (!missForm) {
-            dbgPrint("[selfinst] timing 为缓存型(HIT=%d MISS=%d), "
+            LOGD("[selfinst] timing 为缓存型(HIT=%d MISS=%d), "
                      "GenFracWarp warp 禁用(恒等映射; 编译段由 GenSegDrive "
                      "文件级耗时驱动接管)\n",
                      w->shHit, w->shMiss);
@@ -1229,7 +1229,7 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                         if (!warpOff && nHit + nMiss >= 16 &&
                             nMiss == 0) {
                             warpOff = true;
-                            dbgPrint("[selfinst] gen 全 HIT(%d 条), "
+                            LOGD("[selfinst] gen 全 HIT(%d 条), "
                                      "warp 停用(缓存型安装)\n",
                                      nHit);
                         }
@@ -1238,7 +1238,7 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
                         // 进度条逐文件前进的锚点
                         if (segDrv.live) {
                             segDrv.onDone(fileRefMs(fid), fms);
-                            dbgPrint("[selfinst] seg+1: %s ref=%.0fms "
+                            LOGD("[selfinst] seg+1: %s ref=%.0fms "
                                      "act=%.1fms n=%d/%d "
                                      "frac=%.4f\n",
                                      fid, fileRefMs(fid), fms, segDrv.n,
@@ -1433,7 +1433,7 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         if (stalled) {
             TerminateProcess(pi.hProcess, 2);
             WaitForSingleObject(pi.hProcess, 5000);
-            dbgPrint("[selfinst] gen cache child stalled (no log output "
+            LOGW("[selfinst] gen cache child stalled (no log output "
                      "120s), terminated\n");
             // step=nullptr 保持当前步骤(缓存生成), 仅更新提示文案
             // (#2424) 停滞兜底进度=段末(旧硬编码 0.74 是固定区间时代
@@ -1444,12 +1444,12 @@ static int runFccExeLogged(const std::wstring& dir, const std::wstring& params,
         } else if (waitedMs >= kGenTimeoutMs) {
             TerminateProcess(pi.hProcess, 2);
             WaitForSingleObject(pi.hProcess, 5000);
-            dbgPrint("[selfinst] gen cache child timed out (900s), terminated\n");
+            LOGW("[selfinst] gen cache child timed out (900s), terminated\n");
         }
     } else if (WaitForSingleObject(pi.hProcess, totalTimeoutMs) == WAIT_TIMEOUT) {
         TerminateProcess(pi.hProcess, 2);
         WaitForSingleObject(pi.hProcess, 5000);
-        dbgPrint("[selfinst] gen cache child timed out (%lums), terminated\n",
+        LOGW("[selfinst] gen cache child timed out (%lums), terminated\n",
                  (unsigned long)totalTimeoutMs);
     }
     DWORD code = 0;
@@ -1505,7 +1505,7 @@ void startupShaderWarm(bool force) {
     std::thread([exeDirW, scDirW, genLog] {
         FccDirMutexGuard warmLock("ShInstall", 60000);
         if (!warmLock.h) {
-            dbgPrint("[selfinst] startup warm: 另一实例正在预热(ShInstall), 跳过\n");
+            LOGD("[selfinst] startup warm: 另一实例正在预热(ShInstall), 跳过\n");
             aq::setWarmPending(false);
             s_warmRunning.store(false);
             return;
@@ -1519,7 +1519,7 @@ void startupShaderWarm(bool force) {
                                      nullptr, nullptr);
             if (rc == 3) break;
             done = genLogReachedDone(genLog);
-            dbgPrint("[selfinst] startup warm attempt %d rc=%d done=%d\n",
+            LOGD("[selfinst] startup warm attempt %d rc=%d done=%d\n",
                      attempt, rc, (int)done);
         }
         aq::setWarmPending(false);
@@ -1586,12 +1586,12 @@ void extWarmSchedule(const char* reason) {
             // 注释见 startupShaderWarm); 等锁失败=另一实例在预热, 放弃本轮
             FccDirMutexGuard warmLock("ShInstall", 900000);
             if (!warmLock.h) {
-                dbgPrint("[selfinst] ext warm(%s): ShInstall 锁忙, 跳过本轮"
+                LOGD("[selfinst] ext warm(%s): ShInstall 锁忙, 跳过本轮"
                          "(下次触发/自愈兜底)\n",
                          rsn.c_str());
                 break;
             }
-            dbgPrint("[selfinst] ext warm(%s): gen 子进程后台预生成开始\n",
+            LOGI("[selfinst] ext warm(%s): gen 子进程后台预生成开始\n",
                      rsn.c_str());
             // 预算与安装期同款(#2532/#2235): 首轮 15min / 重试 5min×2(增量);
             // rc=3(HLSL 语法错误)重试无意义 → 降级运行期按需编译(#1708语义)
@@ -1603,7 +1603,7 @@ void extWarmSchedule(const char* reason) {
                                          attempt == 1 ? 900000 : 300000,
                                          nullptr, nullptr);
                 bool done = genLogReachedDone(genLog);
-                dbgPrint("[selfinst] ext warm attempt %d rc=%d done=%d\n",
+                LOGD("[selfinst] ext warm attempt %d rc=%d done=%d\n",
                          attempt, rc, (int)done);
                 if (rc == 3) break;
                 if (done) break;
@@ -1886,7 +1886,7 @@ static bool noGpuNoDx11() {
         hw->Release();
     }
     if (noGpu)
-        dbgPrint("[selfinst] 无显卡/不支持DX11检出(全枚举无真实硬件适配器或FL11设备不可建)\n");
+        LOGW("[selfinst] 无显卡/不支持DX11检出(全枚举无真实硬件适配器或FL11设备不可建)\n");
     s_noGpuNoDx11 = noGpu ? 1 : 0;
     return noGpu;
 }
@@ -1951,7 +1951,7 @@ static void writeGpuInfoTo(nlohmann::json &j) {
         }
         factory->Release();
     } catch (...) {
-        dbgPrint("[selfinst] GPU信息检测失败(忽略)\n");
+        LOGW("[selfinst] GPU信息检测失败(忽略)\n");
     }
 }
 
@@ -2018,12 +2018,12 @@ static void writeDefaultFxQuality(const fs::path& dir, int fx, bool overwrite,
         std::ofstream out(p, std::ios::binary | std::ios::trunc);
         if (out) {
             out << j.dump(2) << "\n";
-            dbgPrint("[selfinst] 默认特效级别=%d%s已写入 %s\n", effFx,
+            LOGI("[selfinst] 默认特效级别=%d%s已写入 %s\n", effFx,
                      effFx == 0 ? "(硬件性能不足) " : "",
                      fcc::pathToUtf8(p).c_str());
         }
     } catch (...) {
-        dbgPrint("[selfinst] fcc.json 默认特效级别写入失败(忽略)\n");
+        LOGW("[selfinst] fcc.json 默认特效级别写入失败(忽略)\n");
     }
 }
 
@@ -2059,7 +2059,7 @@ void appendBeforeManifestSentinel(const std::string& manifestPathUtf8,
 // 后台安装线程(silent: /S 静默标记 — 仅耗时记录 mode 字段用)
 static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     InstallState& st = *stPtr;
-    dbgPrint("[selfinst] 安装线程启动\n");
+    LOGI("[selfinst] 安装线程启动\n");
     // (#12413 风主令) 安装遥测: install 事件（异步尽力; 服务端 PK 幂等,
     // 重复安装/升级同日只计一次, 不阻塞安装流程）
     {
@@ -2067,7 +2067,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         pay::site::telemetrySendAsync("install", FCC_VERSION_STR, langCode.c_str());
     }
     struct Fin {
-        ~Fin() { dbgPrint("[selfinst] 安装线程结束\n"); }
+        ~Fin() { LOGI("[selfinst] 安装线程结束\n"); }
     } fin;
     const State& s = ensureDetected();
     // 步骤文案存【中文键id】(字面量), UI 显示时经 _() 按当前语言翻译
@@ -2110,7 +2110,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     const bool fxNoneFlow = (o.fxQuality == 0) && !o.fxUnlock;
     const bool hasCacheExec = o.cache && !fxNoneFlow;
     const PhasePlan plan = planPhases(weights, hasCacheExec);
-    dbgPrint("[selfinst] 进度权重: %s级(%s) extract=%.0f shellext=%.0f "
+    LOGD("[selfinst] 进度权重: %s级(%s) extract=%.0f shellext=%.0f "
              "cache=%.0f assoc=%.0f shortcut=%.0f ms\n",
              weights.fileLevel ? "文件" : "阶段", weights.ver.c_str(),
              weights.phaseMs[PH_EXTRACT], weights.phaseMs[PH_SHELLEXT],
@@ -2324,13 +2324,13 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
                 fs::path p = dir / "res" / sub;
                 if (fs::exists(p, rmEc)) {
                     fs::remove_all(p, rmEc);
-                    dbgPrint("[selfinst] 旧布局残留清理: res/%ls\n", sub);
+                    LOGD("[selfinst] 旧布局残留清理: res/%ls\n", sub);
                 }
             }
             fs::path shDir = dir / "shaders";
             if (fs::exists(shDir, rmEc)) {
                 fs::remove_all(shDir, rmEc);
-                dbgPrint("[selfinst] 旧布局残留清理: shaders/\n");
+                LOGD("[selfinst] 旧布局残留清理: shaders/\n");
             }
         }
     }
@@ -2341,7 +2341,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     fs::remove(dir / "plugins" / "fcc_dlss_plugin.dll", ec);
 
     if (!fpk::writeIndexAt(fcc::pathToUtf8(dir)))
-        dbgPrint("[selfinst] fpk 映射表生成失败\n");
+        LOGW("[selfinst] fpk 映射表生成失败\n");
 
 
     // 3. 资源管理器缩略图 Shell 扩展 —— 全流程【唯一】可能弹 UAC 的动作
@@ -2387,7 +2387,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
     // 旧"无显卡/不支持DX11 跳过"已随 #2425 钦定废止: VM 轻特效可跑,
     // gen 纯编译无需 GPU, 无 GPU 机器照常预编译(装完零冷编译)。
     if (o.cache && !hasCacheExec) {
-        dbgPrint("[selfinst] 特效未开启(用户确认) → 跳过shader缓存生成\n");
+        LOGD("[selfinst] 特效未开启(用户确认) → 跳过shader缓存生成\n");
         double tCache0 = nowSec();
         setProg(st, plan.b[PH_CACHE], kStepCache, -1, nullptr,
                 _("未开启特效，已跳过着色器预编译"));
@@ -2481,7 +2481,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
             if (grc == 3) break;   // HLSL 语法错误 → 下方致命路径
             genComplete = genLogReachedDone(genLog);
             if (!genComplete) {
-                dbgPrint("[selfinst] gen cache incomplete (attempt %d/3 rc=%d)"
+                LOGW("[selfinst] gen cache incomplete (attempt %d/3 rc=%d)"
                          "%s\n", attempt, grc,
                          attempt < 3 ? ", retrying (incremental)" : "");
                 if (attempt < 3)
@@ -2564,7 +2564,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
                 if (fs::remove(gIt.path(), gec2)) ++gc;
             }
             if (gc)
-                dbgPrint("[selfinst] shader 缓存 GC: 删除 %d 个旧版本陈旧条目"
+                LOGD("[selfinst] shader 缓存 GC: 删除 %d 个旧版本陈旧条目"
                          " (old=%d new=%d, 运行期变体键保留)\n",
                          gc, (int)gcOldKeys.size(), (int)gcNewKeys.size());
         }
@@ -2616,7 +2616,7 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
         int rcAuto = runFccExeLogged(dirW,
                                      std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"),
                                      assocLog.c_str());
-        dbgPrint("[selfinst] --set-auto-associate rc=%d (%.0fms)\n", rcAuto,
+        LOGD("[selfinst] --set-auto-associate rc=%d (%.0fms)\n", rcAuto,
                  (nowSec() - tAssoc0) * 1000.0);
         if (o.assoc) {
             // 提取已完成: 包内含 libmpv-2.dll → plugins/ 下必然在位
@@ -2637,12 +2637,12 @@ static void installThread(InstallOpts o, InstallState* stPtr, bool silent) {
                 }
                 rcAssoc = runFccExeLogged(dirW, arg, assocLog.c_str());
             }
-            dbgPrint("[selfinst] --associate_file_types rc=%d (%.0fms)\n", rcAssoc,
+            LOGD("[selfinst] --associate_file_types rc=%d (%.0fms)\n", rcAssoc,
                      (nowSec() - t1) * 1000.0);
         } else {
             double t1 = nowSec();
             int rcUn = runFccExeLogged(dirW, L"--unassociate_file_types", assocLog.c_str());
-            dbgPrint("[selfinst] --unassociate_file_types rc=%d (%.0fms)\n", rcUn,
+            LOGD("[selfinst] --unassociate_file_types rc=%d (%.0fms)\n", rcUn,
                      (nowSec() - t1) * 1000.0);
         }
         timing.phase(PH_ASSOC, (nowSec() - tAssoc0) * 1000.0);
@@ -2957,7 +2957,7 @@ static const std::string& licenseFullText() {
     std::vector<uint8_t> data;
     if (readFile("LICENSE", data) && !data.empty()) {
         s_text.assign((const char*)data.data(), data.size());
-        dbgPrint("[wiz] LICENSE 全文取自安装程序尾部 (%zu 字节)\n",
+        LOGD("[wiz] LICENSE 全文取自安装程序尾部 (%zu 字节)\n",
                  data.size());
         return s_text;
     }
@@ -2980,7 +2980,7 @@ static const std::string& licenseFullText() {
                         if (f.good() || f.eof()) {
                             s_text.assign((const char*)data.data(),
                                           data.size());
-                            dbgPrint("[wiz] LICENSE 全文取自磁盘 %s (%lld 字节)\n",
+                            LOGD("[wiz] LICENSE 全文取自磁盘 %s (%lld 字节)\n",
                                      fcc::pathToUtf8(cand).c_str(),
                                      (long long)sz);
                             return s_text;
@@ -2993,7 +2993,7 @@ static const std::string& licenseFullText() {
         }
     }
     // ③兜底概要(中文界面中文/否则英文)
-    dbgPrint("[wiz] LICENSE 文件未找到, 协议页显示内置概要兜底\n");
+    LOGW("[wiz] LICENSE 文件未找到, 协议页显示内置概要兜底\n");
     s_text = I18n::instance().currentLanguageCode() == "zh_CN" ? kLicZh
                                                                : kLicEn;
     return s_text;
@@ -3061,7 +3061,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         std::lock_guard<std::mutex> lk(g_inst.mtx);
         if (g_inst.done) {
             g_wizardPage = 3;
-            dbgPrint("[wiz] 安装结束: ok=%d err=%s\n", (int)g_inst.ok,
+            LOGI("[wiz] 安装结束: ok=%d err=%s\n", (int)g_inst.ok,
                      g_inst.ok ? "-" : g_inst.error.c_str());
         }
     }
@@ -3573,7 +3573,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
             if (w) {
                 float scrollMax = w->ScrollMax.y;   // >0 = 有滚动溢出!
                 float contentH = w->ContentSize.y + w->WindowPadding.y * 2.0f;
-                dbgPrint("[wiz] page=%d rect=(%.0f,%.0f %.0fx%.0f) contentH=%.0f "
+                LOGD("[wiz] page=%d rect=(%.0f,%.0f %.0fx%.0f) contentH=%.0f "
                          "scrollMax=%.0f img=(%.0f,%.0f %.0fx%.0f) "
                          "disp=(%.0f,%.0f) hidden=%d skip=%d active=%d "
                          "clip=(%.0f,%.0f %.0fx%.0f) vtx=%d alpha=%.2f "
