@@ -1738,8 +1738,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FCC_VERSION_BU
 # ============================================================================
 # 单元测试目标 (#3107 优化1) — enable_testing/add_test，CI test job 的真实入口
 # ----------------------------------------------------------------------------
-# tests/i18n 与 tests/engine 是独立 main、纯 CPU（脱 GPU）的套件：只链被测
-# TU（i18n.cpp / engine 四核心），不链 fcc 本体、不引 gtest。
+# 各测试组均为独立 main、纯 CPU（脱 GPU）套件：只链被测 TU，不链 fcc 本体、
+# 不引 gtest（#3170 起共 9 个编译型测试 exe + i18n_audit 脚本检查 = 10 项 CTest）。
 #   本地: ctest --test-dir build -C Release
 #   构建: build.bat（ALL 目标含测试 exe）或 cmake --build . --target fcc_tests
 # exe 落在 build/<config>/ 下（仓库根内），i18n 懒加载经祖先探测/cwd 找到
@@ -1763,12 +1763,63 @@ if(MSVC)
     target_compile_definitions(fcc_engine_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
+# #3170 (refine2 P0-3): tests/ 其余 7 组纯 CPU 单测接线 — 各组独立 main、只链
+# 被测 TU（TU 清单见各组 README），不链 fcc 本体、不引 gtest。工作目录均从 exe
+# 位置或 __FILE__ 派生（build/<config>/*_work、build_pay_tests/*_work），与 cwd
+# 无关；WORKING_DIRECTORY 统一源码根，与 i18n/engine 同构。tests/pay 组不纳入
+# （LICENSE 保护区）。crypto 组复用既有 argon2 静态库目标（:624，免重复编译）。
+add_executable(fcc_compat_tests tests/compat/compat_tests.cpp src/compat.cpp src/svg_geom.cpp)
+target_include_directories(fcc_compat_tests PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/3rd/json/single_include")
+
+add_executable(fcc_crash_tests tests/crash/crash_tests.cpp src/crash_report.cpp src/net/net_http.cpp)
+target_include_directories(fcc_crash_tests PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/3rd/json/single_include")
+target_compile_definitions(fcc_crash_tests PRIVATE CRASH_TESTS CRASH_CORE_ONLY)
+
+add_executable(fcc_crypto_tests tests/crypto/crypto_tests.cpp src/fcp_crypto.cpp)
+target_include_directories(fcc_crypto_tests PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/3rd")
+target_link_libraries(fcc_crypto_tests PRIVATE argon2 bcrypt)
+
+add_executable(fcc_log_tests tests/log/log_tests.cpp src/log.cpp)
+target_include_directories(fcc_log_tests PRIVATE src)
+target_compile_definitions(fcc_log_tests PRIVATE LOG_TESTS)
+
+add_executable(fcc_selfinst_tests tests/selfinst/gen_seg_drive_tests.cpp)
+target_include_directories(fcc_selfinst_tests PRIVATE src)
+
+add_executable(fcc_updater_tests tests/updater/updater_tests.cpp src/updater.cpp src/net/net_http.cpp src/str_convert.cpp)
+target_include_directories(fcc_updater_tests PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/3rd/json/single_include")
+target_compile_definitions(fcc_updater_tests PRIVATE UPDATER_TESTS UPDATER_CORE_ONLY)
+
+add_executable(fcc_viewer_geom_tests tests/viewer_geom/viewer_geom_tests.cpp)
+target_include_directories(fcc_viewer_geom_tests PRIVATE src)
+
+if(MSVC)
+    target_compile_definitions(fcc_compat_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(fcc_crash_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(fcc_crypto_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(fcc_log_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(fcc_selfinst_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(fcc_updater_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(fcc_viewer_geom_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 add_test(NAME i18n_parity COMMAND fcc_i18n_tests)
 add_test(NAME engine_core COMMAND fcc_engine_tests)
-set_tests_properties(i18n_parity engine_core PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME compat COMMAND fcc_compat_tests)
+add_test(NAME crash COMMAND fcc_crash_tests)
+add_test(NAME crypto COMMAND fcc_crypto_tests)
+add_test(NAME log COMMAND fcc_log_tests)
+add_test(NAME selfinst COMMAND fcc_selfinst_tests)
+add_test(NAME updater COMMAND fcc_updater_tests)
+add_test(NAME viewer_geom COMMAND fcc_viewer_geom_tests)
+set_tests_properties(i18n_parity engine_core compat crash crypto log selfinst updater viewer_geom
+    PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # 伞目标：一次构建全部测试 exe（供 CI/本地显式 --target fcc_tests）
-add_custom_target(fcc_tests DEPENDS fcc_i18n_tests fcc_engine_tests)
+add_custom_target(fcc_tests DEPENDS
+    fcc_i18n_tests fcc_engine_tests
+    fcc_compat_tests fcc_crash_tests fcc_crypto_tests fcc_log_tests
+    fcc_selfinst_tests fcc_updater_tests fcc_viewer_geom_tests)
 
 # #3110 优化5: i18n 键完整性审计纳入 CTest（防再漂移，enable_testing已由#3107启用）
 # ----------------------------------------------------------------------------
