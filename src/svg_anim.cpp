@@ -1356,7 +1356,7 @@ bool applyOverridesToStyle(const Overrides& ovr, const Base& base, StyleIO& st) 
         chg = true;
     }
     if (ovr.widthSet) { st.size = std::clamp(ovr.width, 0.f, 100.f); chg = true; }
-    if (ovr.dashOffSet) { st.dashOff = std::max(0.f, ovr.dashOff); chg = true; }
+    if (ovr.dashOffSet) { st.dashOff = ovr.dashOff; chg = true; }   // (#3158) 允许负dashoffset(SMIL "0;-24"等), svgDashOnRanges j平铺正确处理
     return chg;
 }
 

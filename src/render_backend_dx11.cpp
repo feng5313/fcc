@@ -3296,7 +3296,11 @@ public:
             bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
             bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
             bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-            bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_SRC_ALPHA;
+            // (#3158 P1根修) alpha通道over需SrcBlendAlpha=ONE: dstA=srcA+dstA_old*(1-srcA)。
+            // 旧SRC_ALPHA→dstA=srcA²+dstA_old*(1-srcA): 半透明区/AA边缘过度透明
+            // (云opacity0.6 over不透明天空dstA=0.36+0.4=0.76应1.0; AA边缘coverage0.5→0.25+0.5=0.75)
+            // →透系统桌面(P1)/边缘透白底显白边。不透明srcA=1两种口径均dstA=1零回归。
+            bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
             bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
             bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
             bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;

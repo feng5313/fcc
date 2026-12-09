@@ -1760,6 +1760,20 @@ static void svgResamplePolyline(const std::vector<float>& src, size_t targetN,
         for (size_t i = 0; i < targetN; i++) { dst[2*i] = src[0]; dst[2*i+1] = src[1]; }
         return;
     }
+    // (#3158 P2) 角点吸附: 纯弧长重采样圆滑锐角(嘴囊尖端594,137)且各关键帧曲率
+    // 不同→弧长分布不同→尖端落不同目标索引→逐点lerp尖端漂移/圆钝=变形。检测转向角
+    // >阈值的锐角顶点, 按弧长分数floor映射目标索引并精确保留该点坐标; 各帧尖端弧长
+    // 分数接近(如0.52~0.54)→floor一致落同一索引→lerp保尖端对应+消除圆滑。
+    std::vector<std::pair<size_t, float>> corners;   // (源顶点索引, 该点弧长)
+    for (size_t i = 1; i + 1 < M; i++) {
+        float ax = src[2*i] - src[2*(i-1)], ay = src[2*i+1] - src[2*(i-1)+1];
+        float bx = src[2*(i+1)] - src[2*i], by = src[2*(i+1)+1] - src[2*i+1];
+        float la = std::sqrt(ax*ax + ay*ay), lb = std::sqrt(bx*bx + by*by);
+        if (la > 1e-6f && lb > 1e-6f) {
+            float ca = std::clamp((ax*bx + ay*by) / (la*lb), -1.f, 1.f);
+            if (std::acos(ca) > 0.9f) corners.push_back({i, cum[i]});   // 转向>~52°=锐角
+        }
+    }
     size_t seg = 0;
     for (size_t i = 0; i < targetN; i++) {
         float want = total * (float)i / (float)(targetN - 1);
@@ -1768,6 +1782,13 @@ static void svgResamplePolyline(const std::vector<float>& src, size_t targetN,
         float t = segLen > 1e-9f ? (want - cum[seg]) / segLen : 0.f;
         dst[2*i]   = src[2*seg]     + (src[2*(seg+1)]   - src[2*seg])     * t;
         dst[2*i+1] = src[2*seg+1]   + (src[2*(seg+1)+1] - src[2*seg+1])   * t;
+    }
+    for (const auto& c : corners) {
+        int j = (int)std::floor(c.second / total * (double)(targetN - 1));
+        if (j < 0) j = 0;
+        if (j >= (int)targetN) j = (int)targetN - 1;
+        dst[2*j]   = src[2*c.first];
+        dst[2*j+1] = src[2*c.first + 1];
     }
 }
 
