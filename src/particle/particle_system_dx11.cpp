@@ -207,7 +207,7 @@ static void kickBgClearRangeCS() {
             b) {
             b->Release();   // 仅编译+落盘, 产物不持有
         } else {
-            dbgPrint("[particles] clear-range CS后台编译失败: %s\n",
+            LOGW("[particles] clear-range CS后台编译失败: %s\n",
                      dx11LastShaderError());
         }
         s_clearRangeBgInflight.store(false);
@@ -241,7 +241,7 @@ static void clearUavRangeDX(ID3D11Buffer* buf, UINT stride, UINT firstElem, UINT
         if (!s_cs) {
             static std::atomic<bool> s_crFailLogged{false};
             if (!s_crFailLogged.exchange(true))
-                dbgPrint("[particles] clear-range CS未就绪: %s — CPU清零回退\n",
+                LOGW("[particles] clear-range CS未就绪: %s — CPU清零回退\n",
                          dx11LastShaderError());
             kickBgClearRangeCS();   // 后台编译落盘, 下次调用磁盘HIT自建(#2343同构)
             // CPU等价清零(counters为DEFAULT堆, updSub走STAGING补丁路径);
@@ -332,7 +332,7 @@ static bool readRangeDX(ID3D11Buffer* scratch, ID3D11Buffer* src,
                 D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))
                == DXGI_ERROR_WAS_STILL_DRAWING) {
         if (++spins > 2000) {   // ~2s 上界: 楔死队列放弃, 防主线程冻结
-            dbgPrint("[readback] staging回读2s未就绪, 放弃(队列积压/楔死)\n");
+            LOGW("[readback] staging回读2s未就绪, 放弃(队列积压/楔死)\n");
             return false;
         }
         Sleep(1);
@@ -398,7 +398,7 @@ static ID3D11Buffer* createStructBuf(size_t elemBytes, size_t elemCount,
     ID3D11Buffer* b = nullptr;
     HRESULT hr = g_dx11.device->CreateBuffer(&d, initData ? &sd : nullptr, &b);
     if (FAILED(hr)) {
-        dbgPrint("[particles] createStructBuf FAIL hr=0x%08X %zuB srv=%d uav=%d\n",
+        LOGW("[particles] createStructBuf FAIL hr=0x%08X %zuB srv=%d uav=%d\n",
                  (unsigned)hr, (size_t)d.ByteWidth, wantSrv ? 1 : 0,
                  wantUav ? 1 : 0);
         return nullptr;
@@ -419,7 +419,7 @@ static ID3D11ShaderResourceView* createStructSrv(ID3D11Buffer* buf, UINT stride)
     ID3D11ShaderResourceView* srv = nullptr;
     HRESULT hr = g_dx11.device->CreateShaderResourceView(buf, &d, &srv);
     if (FAILED(hr)) {
-        dbgPrint("[particles] createStructSrv FAIL hr=0x%08X stride=%u bytes=%u\n",
+        LOGW("[particles] createStructSrv FAIL hr=0x%08X stride=%u bytes=%u\n",
                  (unsigned)hr, stride, bd.ByteWidth);
         return nullptr;
     }
@@ -438,7 +438,7 @@ static ID3D11UnorderedAccessView* createStructUav(ID3D11Buffer* buf, UINT stride
     ID3D11UnorderedAccessView* uav = nullptr;
     HRESULT hr = g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
     if (FAILED(hr)) {
-        dbgPrint("[particles] createStructUav FAIL hr=0x%08X stride=%u bytes=%u\n",
+        LOGW("[particles] createStructUav FAIL hr=0x%08X stride=%u bytes=%u\n",
                  (unsigned)hr, stride, bd.ByteWidth);
         return nullptr;
     }
@@ -458,7 +458,7 @@ static ID3D11ShaderResourceView* createStructSrvRange(ID3D11Buffer* buf, UINT st
     ID3D11ShaderResourceView* srv = nullptr;
     HRESULT hr = g_dx11.device->CreateShaderResourceView(buf, &d, &srv);
     if (FAILED(hr)) {
-        dbgPrint("[particles] createStructSrvRange FAIL hr=0x%08X first=%u count=%u\n",
+        LOGW("[particles] createStructSrvRange FAIL hr=0x%08X first=%u count=%u\n",
                  (unsigned)hr, first, count);
         return nullptr;
     }
@@ -476,7 +476,7 @@ static ID3D11UnorderedAccessView* createStructUavRange(ID3D11Buffer* buf, UINT s
     ID3D11UnorderedAccessView* uav = nullptr;
     HRESULT hr = g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
     if (FAILED(hr)) {
-        dbgPrint("[particles] createStructUavRange FAIL hr=0x%08X first=%u count=%u\n",
+        LOGW("[particles] createStructUavRange FAIL hr=0x%08X first=%u count=%u\n",
                  (unsigned)hr, first, count);
         return nullptr;
     }
@@ -627,7 +627,7 @@ static void pickActiveVariant(const char* rel, const char* entry, const char* ta
         return;                                      // ③ 都 miss: 过滤版
     src = std::move(full);
     macros.clear();
-    dbgPrint("[particles] #11678 激活集变体回退: %s → 全量版(缓存命中)\n", rel);
+    LOGW("[particles] #11678 激活集变体回退: %s → 全量版(缓存命中)\n", rel);
 }
 
 static bool compileCSFrom(const char* relPath, ID3D11ComputeShader** out) {
@@ -693,7 +693,7 @@ static void kickBgZeroFillCS() {
             b->Release();
         } else ok = false;
         if (!ok)
-            dbgPrint("[particles] zero-fill CS后台编译失败: %s\n",
+            LOGW("[particles] zero-fill CS后台编译失败: %s\n",
                      dx11LastShaderError());
         s_zeroFillBgInflight.store(false);
     }).detach();
@@ -924,7 +924,7 @@ bool ParticleSystem::init(int maxParticles) {
     // DX11设备必须就绪(主循环 dx11WaitDevice 之后调用; 无设备=init失败
     // 由调用方重试 — GL版loadGLFuncs失败的等价物)
     if (!g_dx11.device || !g_dx11.context) {
-        dbgPrint("[particles] init: D3D11设备未就绪\n");
+        LOGW("[particles] init: D3D11设备未就绪\n");
         return false;
     }
     // 快照注入代数 — lua插件加载(提交注入)与粒子系统init的时序竞争:
@@ -956,7 +956,7 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->particles.buf = createStructBuf(128, (size_t)maxParticles,
                                               zeroPool.data(), true, true);
         if (!gpu_->particles.buf) {
-            dbgPrint("[particles] init: 粒子池buffer创建失败\n");
+            LOGW("[particles] init: 粒子池buffer创建失败\n");
             shutdown(); return false;
         }
         // 三视图: UAV=stride128(CS写Particle) / SRV=stride128(CS读) /
@@ -966,7 +966,7 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->particleSrvFloat = createStructSrv(gpu_->particles.buf, 128);
         if (!gpu_->particles.uav || !gpu_->particles.srv ||
             !gpu_->particleSrvFloat) {
-            dbgPrint("[particles] init: 粒子池视图创建失败 "
+            LOGW("[particles] init: 粒子池视图创建失败 "
                      "(uav=%p srv=%p srvRaw=%p)\n",
                      (void*)gpu_->particles.uav, (void*)gpu_->particles.srv,
                      (void*)gpu_->particleSrvFloat);
@@ -1036,7 +1036,7 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->bioGrid.buf = createStructBuf(4, nU32, zeroBio.data(), false, true);
         gpu_->bioGrid.uav = createStructUav(gpu_->bioGrid.buf, 4);
         if (!gpu_->bioGrid.uav) {
-            dbgPrint("[particles] init: bioGrid UAV创建失败\n");
+            LOGW("[particles] init: bioGrid UAV创建失败\n");
             shutdown(); return false;
         }
     }
@@ -1050,7 +1050,7 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->luaSpawnStage.srv = createStructSrv(gpu_->luaSpawnStage.buf, 16);
         gpu_->luaSpawnStage.uav = createStructUav(gpu_->luaSpawnStage.buf, 16);
         if (!gpu_->luaSpawnStage.uav || !gpu_->luaSpawnStage.srv) {
-            dbgPrint("[particles] init: luaSpawnStage 视图创建失败\n");
+            LOGW("[particles] init: luaSpawnStage 视图创建失败\n");
             shutdown(); return false;
         }
     }
@@ -1062,7 +1062,7 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->luaSetStateStage.srv = createStructSrv(gpu_->luaSetStateStage.buf, 16);
         gpu_->luaSetStateStage.uav = createStructUav(gpu_->luaSetStateStage.buf, 16);
         if (!gpu_->luaSetStateStage.uav || !gpu_->luaSetStateStage.srv) {
-            dbgPrint("[particles] init: luaSetStateStage 视图创建失败\n");
+            LOGW("[particles] init: luaSetStateStage 视图创建失败\n");
             shutdown(); return false;
         }
     }
@@ -1102,7 +1102,7 @@ bool ParticleSystem::init(int maxParticles) {
                 gpu_->typeIdx.buf, 4, (UINT)maxParticles_ * dom, (UINT)maxParticles_);
         }
         if (!gpu_->typeIdx.uav || !gpu_->typeIdxSrv[0] || !gpu_->typeIdxUav[0]) {
-            dbgPrint("[particles] init: typeIdx视图创建失败\n");
+            LOGW("[particles] init: typeIdx视图创建失败\n");
             shutdown(); return false;
         }
     }
@@ -1126,7 +1126,7 @@ bool ParticleSystem::init(int maxParticles) {
         gpu_->waterEvents.uav = createStructUav(gpu_->waterEvents.buf, 1296);
         gpu_->waterEvents.srv = createStructSrv(gpu_->waterEvents.buf, 1296);
         if (!gpu_->waterEvents.uav || !gpu_->waterEvents.srv) {
-            dbgPrint("[particles] init: waterEvents UAV/SRV创建失败\n");
+            LOGW("[particles] init: waterEvents UAV/SRV创建失败\n");
             shutdown(); return false;
         }
     }
@@ -1162,7 +1162,7 @@ bool ParticleSystem::init(int maxParticles) {
             g_dx11.device->CreateQuery(&qd, &gpu_->asyncRb[i].query);
         }
     }
-    dbgPrint("[pinit#2595] buffers OK (+%.0fms)\n", dbgNowMs() - tDbg0);
+    LOGD("[pinit#2595] buffers OK (+%.0fms)\n", dbgNowMs() - tDbg0);
     // ---- cbuffer(b0=Env; b1=各CS Params, 结构见particle_dx11_bindings.h) ----
     gpu_->cbEnv = createCb(sizeof(dxb::EnvParams));
     gpu_->cbPhysics = createCb(sizeof(dxb::PhysicsParams));
@@ -1197,7 +1197,7 @@ bool ParticleSystem::init(int maxParticles) {
                                                    D3D11_TEXTURE_ADDRESS_MIRROR);
     }
     // ---- per-variant参数buffer(registry快照=内置默认/零回归基准) ----
-    dbgPrint("[pinit#2595] cb/sampler OK (+%.0fms)\n", dbgNowMs() - tDbg0);
+    LOGD("[pinit#2595] cb/sampler OK (+%.0fms)\n", dbgNowMs() - tDbg0);
     initVariantParamsFromRegistry();
     ensureVariantBuffer();
     // buffer刚以initData=最新快照创建, 无需再上传(且init线程禁碰context
@@ -1209,7 +1209,7 @@ bool ParticleSystem::init(int maxParticles) {
     // ---- 渲染目标(RGBA8+D24+鱼MRT; 子任务E消费) — 全分辨率(#10813 风主令
     // 恢复; P3半分已否决, 与render()处同规则, 详见该处注释) ----
     gpu_->ensureRenderTarget(std::max(screenW_, 1), std::max(screenH_, 1));
-    dbgPrint("[pinit#2595] variant/RT OK (+%.0fms)\n", dbgNowMs() - tDbg0);
+    LOGD("[pinit#2595] variant/RT OK (+%.0fms)\n", dbgNowMs() - tDbg0);
     // ---- 程序集构建(#2217/#2228铁律: init线程只D3DCompile产blob,
     //      Create*Shader归主线程首帧ensureAdoptInitProgs换装 —
     //      Create*Shader与主线程Present并发在NVIDIA驱动有崩溃路径,
@@ -1218,17 +1218,17 @@ bool ParticleSystem::init(int maxParticles) {
     // injectGen收敛循环: lua注入在编译期间再前进时重编(旧"补跑
     // reloadPrograms"的等价, 但init线程不再adopt=不再Create*)。
     for (;;) {
-        dbgPrint("[pinit#2595] progs build begin (+%.0fms injectGen=%u)\n",
+        LOGD("[pinit#2595] progs build begin (+%.0fms injectGen=%u)\n",
                  dbgNowMs() - tDbg0, shaderMgr::injectGen());
         if (!buildReloadProgs(pendingAdoptInit_)) {
-            dbgPrint("[particles] init: 程序集编译失败: %s\n",
+            LOGW("[particles] init: 程序集编译失败: %s\n",
                      dx11LastShaderError());
             shutdown();
             return false;
         }
-        dbgPrint("[pinit#2595] progs build done (+%.0fms)\n", dbgNowMs() - tDbg0);
+        LOGD("[pinit#2595] progs build done (+%.0fms)\n", dbgNowMs() - tDbg0);
         if (shaderMgr::injectGen() == initInjectGen) break;
-        dbgPrint("[particles] init: injectGen %u→%u 前进, 重编pending\n",
+        LOGD("[particles] init: injectGen %u→%u 前进, 重编pending\n",
                  initInjectGen, shaderMgr::injectGen());
         initInjectGen = shaderMgr::injectGen();
         pendingAdoptInit_.release();   // 上轮产物丢弃, 按新注入重编
@@ -1252,7 +1252,7 @@ bool ParticleSystem::init(int maxParticles) {
     // 就绪, 粒子帧由ensure门控跳过。progsSig_基准由adopt成功推进
     // (旧init直设基准段删除)。
     pendingInitReady_.store(true, std::memory_order_release);
-    dbgPrint("[particles] DX11 init OK (maxP=%d, 池=%.1fMB bioGrid=%.1fMB, "
+    LOGI("[particles] DX11 init OK (maxP=%d, 池=%.1fMB bioGrid=%.1fMB, "
              "程序集blob待主线程换装)\n",
              maxParticles, maxParticles * 128.0 / 1048576.0,
              ((double)262144 * 8 * 4 + (double)maxParticles * 32.0) / 1048576.0);
@@ -1299,7 +1299,7 @@ void ParticleSystem::shutdown() {
     emitters_.clear();
     emitterFreeList_.clear();
     ++emittersEpoch_;   // (#2281 I8) 集合整体重建代际(shutdown/reset)
-    dbgPrint("[aqDiag] shutdown epoch→%u\n", emittersEpoch_);
+    LOGD("[aqDiag] shutdown epoch→%u\n", emittersEpoch_);
 }
 
 // 复用常量缓冲(GL ensureUBO等价 — 预创建避免每帧alloc)
@@ -1350,14 +1350,14 @@ void ParticleSystem::ensureZeroFillCS() {
         if (*e.dst) continue;
         ID3DBlob* blob = nullptr;
         if (!dx11CompileShader(e.src, "CSMain", "cs_5_0", &blob) || !blob) {
-            dbgPrint("[particles] zero-fill CS(%s)同步建未成: %s\n", e.tag,
+            LOGW("[particles] zero-fill CS(%s)同步建未成: %s\n", e.tag,
                      dx11LastShaderError());
             continue;
         }
         HRESULT chr = g_dx11.device->CreateComputeShader(
             blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, e.dst);
         if (FAILED(chr) || !*e.dst)   // (#2345诊断) 缓存DXBC无效/设备态
-            dbgPrint("[particles] zero-fill CS(%s) Create失败 hr=0x%08X "
+            LOGW("[particles] zero-fill CS(%s) Create失败 hr=0x%08X "
                      "blobSize=%zu\n",
                      e.tag, (unsigned)chr, blob->GetBufferSize());
         blob->Release();
@@ -1386,7 +1386,7 @@ void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
     if (!gpu_->csZeroFill || !gpu_->csZeroFill128) {
         static std::atomic<bool> s_zfCpuFallbackLogged{false};
         if (!s_zfCpuFallbackLogged.exchange(true))
-            dbgPrint("[particles] zero-fill CS未就绪(uint=%d slot128=%d),"
+            LOGW("[particles] zero-fill CS未就绪(uint=%d slot128=%d),"
                      " 本轮CPU清零回退+后台编译自愈\n",
                      gpu_->csZeroFill ? 1 : 0,
                      gpu_->csZeroFill128 ? 1 : 0);
@@ -1406,7 +1406,7 @@ void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
         // 防御: 未预期stride/长度不符 → CPU清零保语义
         static std::atomic<bool> s_zfStrideWarned{false};
         if (!s_zfStrideWarned.exchange(true))
-            dbgPrint("[zero-fill] 未预期缓冲 stride=%u bw=%u len=%u,"
+            LOGW("[zero-fill] 未预期缓冲 stride=%u bw=%u len=%u,"
                      " CPU清零回退\n",
                      stride, bd.ByteWidth, byteLen);
         std::vector<unsigned char> zeros(byteLen, 0);
@@ -1437,7 +1437,7 @@ void ParticleSystem::dispatchZeroFillDX(ID3D11Buffer* buf, UINT byteLen) {
         HRESULT uhr = g_dx11.device->CreateUnorderedAccessView(buf, &d, &uav);
         if (FAILED(uhr) || !uav) {
             // (#2354) 附设备移除原因 — 区分真OOM与设备已移除的衍生失败
-            dbgPrint("[zero-fill] UAV FAIL hr=0x%08X removed=0x%08X "
+            LOGW("[zero-fill] UAV FAIL hr=0x%08X removed=0x%08X "
                      "first=%u n=%u stride=%u bytes=%u\n",
                       (unsigned)uhr,
                       g_dx11.device
@@ -1675,7 +1675,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
                 std::string os;
                 for (int k = 0; k <= nVar && k < 8; ++k)
                     os += std::to_string(mesh.variantOffsets[k]) + ",";
-                dbgPrint("[pmesh] smd t=%d idx=%d nvo=%d offs=%s varMax=%d\n",
+                LOGD("[pmesh] smd t=%d idx=%d nvo=%d offs=%s varMax=%d\n",
                          i, meshCounts_[i], (int)mesh.variantOffsets.size(),
                          os.c_str(), maxV);
             }
@@ -1758,9 +1758,9 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     // 打印mesh数据统计
     for (int i = 0; i < kMaxParticleTypes; i++) {
         if (meshCounts_[i] > 0)
-            dbgPrint("[particles] mesh[%d]: offset=%d count=%d\n", i, meshOffsets_[i], meshCounts_[i]);
+            LOGD("[particles] mesh[%d]: offset=%d count=%d\n", i, meshOffsets_[i], meshCounts_[i]);
     }
-    dbgPrint("[particles] mesh total verts=%d\n", meshTotalVerts_);
+    LOGI("[particles] mesh total verts=%d\n", meshTotalVerts_);
 }
 
 // ---- (#3082 P0 开图卡顿根除) mesh库上传两阶段化 ----
@@ -1856,7 +1856,7 @@ void ParticleSystem::kickMeshBlobBuild(std::vector<ParticleMesh> meshes) {
                     std::string os;
                     for (int k = 0; k <= nVar && k < 8; ++k)
                         os += std::to_string(mesh.variantOffsets[k]) + ",";
-                    dbgPrint("[pmesh] smd t=%d idx=%d nvo=%d offs=%s varMax=%d\n",
+                    LOGD("[pmesh] smd t=%d idx=%d nvo=%d offs=%s varMax=%d\n",
                              i, blob->meshCounts[i], (int)mesh.variantOffsets.size(),
                              os.c_str(), maxV);
                 }
@@ -1958,10 +1958,10 @@ void ParticleSystem::applyMeshUploadBlob(const MeshUploadBlob& blob) {
     gpu_->meshInfo.srv = createStructSrv(gpu_->meshInfo.buf, 16);
     for (int i = 0; i < kMaxParticleTypes; i++) {
         if (meshCounts_[i] > 0)
-            dbgPrint("[particles] mesh[%d]: offset=%d count=%d\n",
+            LOGD("[particles] mesh[%d]: offset=%d count=%d\n",
                      i, meshOffsets_[i], meshCounts_[i]);
     }
-    dbgPrint("[particles] mesh total verts=%d\n", meshTotalVerts_);
+    LOGI("[particles] mesh total verts=%d\n", meshTotalVerts_);
 }
 
 bool ParticleSystem::applyMeshUploadBlobIfReady() {
@@ -2036,7 +2036,7 @@ void ParticleSystem::rebuildMorphGpu() {
                                           info.data(), true, false);
     if (gpu_->morphInfo.buf)
         gpu_->morphInfo.srv = createStructSrv(gpu_->morphInfo.buf, 16);
-    dbgPrint("[particles] morph rebuilt: vb=%d float4, decls active\n",
+    LOGI("[particles] morph rebuilt: vb=%d float4, decls active\n",
              (int)(vb.size() / 4));
 }
 
@@ -2223,7 +2223,7 @@ void ParticleSystem::dispatchGpuSkin() {
         if (!gpu_->csSkin && !gpu_->csSkinTried) {
             gpu_->csSkinTried = true;
             if (!compileCSFrom("hlsl/particle/cs_skin_pose.hlsl", &gpu_->csSkin))
-                dbgPrint("[particles] cs_skin_pose 编译失败\n");
+                LOGW("[particles] cs_skin_pose 编译失败\n");
         }
         if (!gpu_->cbSkinCS) gpu_->cbSkinCS = createCb(sizeof(SkinPoseCB));
         if (gpu_->csSkin && gpu_->cbSkinCS && ensureBone(maxM)) {
@@ -2487,7 +2487,7 @@ int ParticleSystem::snapshotBatch(const std::vector<float>& items,
         e.clearTypes = clearTypes;
         luaSpawnPending_.insert(luaSpawnPending_.begin(), std::move(e));
         // (#2517诊断) 查看器批次入队追踪 — 初始批丢失(win10特有)定位
-        dbgPrint("[spawnDiag] snapshotBatch type=%d count=%d queue=%d csReady=%d\n",
+        LOGD("[spawnDiag] snapshotBatch type=%d count=%d queue=%d csReady=%d\n",
                  clearTypes.empty() ? -1 : clearTypes[0],
                  (int)(items.size() / kItemFloats),
                  (int)luaSpawnPending_.size(),
@@ -2568,7 +2568,7 @@ void ParticleSystem::clearEmitters() {
     emitters_.clear();
     emitterFreeList_.clear();
     ++emittersEpoch_;   // (#2281 I8) 集合变更代际
-    dbgPrint("[aqDiag] clearEmitters epoch→%u\n", emittersEpoch_);
+    LOGD("[aqDiag] clearEmitters epoch→%u\n", emittersEpoch_);
     // 稳定槽位: 槽位体系整体复位 — 冻结快照/待清计数随槽一起消亡
     lastLiveEmitter_.clear();
     pendingAliveReset_.clear();
@@ -3073,7 +3073,7 @@ void ParticleSystem::uploadEmitterData() {
             static double s_emDiagT = -10.0;
             if (env_.time - s_emDiagT >= 2.0) {
                 s_emDiagT = env_.time;
-                dbgPrint("[emDiag] em=%d type=%d rate=%.1f dt=%.4f boost=%.2f emitThis=%d emMax=%d effMaxP=%d dead=%d\n",
+                LOGD("[emDiag] em=%d type=%d rate=%.1f dt=%.4f boost=%.2f emitThis=%d emMax=%d effMaxP=%d dead=%d\n",
                          ei, em.type, em.emitRate, emitDt, typeBoost, emitThisFrame,
                          em.maxParticles, effMaxP, (int)dead);
             }
@@ -3568,7 +3568,7 @@ void ParticleSystem::resetSimEpoch() {
     long long ps = particleRngSeedPin();
     if (ps >= 0) srand((unsigned int)(uint32_t)ps);
     harnessReseedEmitRng();
-    dbgPrint("[physSnap] 回放原点重置: seedPin=%lld dtPin=%.6f epoch=0\n", ps,
+    LOGI("[physSnap] 回放原点重置: seedPin=%lld dtPin=%.6f epoch=0\n", ps,
              (double)harnessDtPin());
 }
 
@@ -3576,7 +3576,7 @@ bool ParticleSystem::scheduleSimSnapshot(long long atEpoch, const std::string& p
     if (!initialized_ || !gpu_ || !gpu_->particles.buf) return false;
     snapAtEpoch_ = atEpoch;
     snapPath_ = pathOut;
-    dbgPrint("[physSnap] 预约快照 epoch=%lld -> %s\n", atEpoch, pathOut.c_str());
+    LOGI("[physSnap] 预约快照 epoch=%lld -> %s\n", atEpoch, pathOut.c_str());
     return true;
 }
 
@@ -3663,7 +3663,7 @@ void ParticleSystem::update(float dt) {
             .count();
     };
     auto tTag = [&](const char* tag) {
-        if (tFirst) dbgPrint("[updT] %s %.0fms\n", tag, tMs());
+        if (tFirst) LOGD("[updT] %s %.0fms\n", tag, tMs());
     };
     // (#3074) dispatch时间预算闸: 换装后的新 shader 首次 Dispatch 在驱动
     // 内同步 JIT (NV 无异步 PSO API; 实测 0.50.206 首跑 r.jpg 注入集 53 条
@@ -3753,7 +3753,7 @@ void ParticleSystem::update(float dt) {
             // (#2354诊断) probe采样: hr错误码/连续pending数(定位query挂死类型)
             if (probePending_ == 13 || probePending_ == 60 ||
                 (probePending_ > 0 && probePending_ % 600 == 0))
-                dbgPrint("[probeDiag] hr=0x%08lX pending=%d tol=%d presFps=%.1f\n",
+                LOGD("[probeDiag] hr=0x%08lX pending=%d tol=%d presFps=%.1f\n",
                          (unsigned long)hr, probePending_, kProbeTolerance,
                          g_dx11.presentedFps);
         }
@@ -3766,12 +3766,12 @@ void ParticleSystem::update(float dt) {
             // (粘滞位禁回读, 保留上次快照不丢)
             drawTypeMask_ |= cpuActiveTypeMask();
             if (gpuBacklogSkips_ == 1 || gpuBacklogSkips_ % 600 == 0)
-                dbgPrint("[particles] GPU积压: 连续%d帧暂停dispatch+回读(防主线程冻结)\n",
+                LOGW("[particles] GPU积压: 连续%d帧暂停dispatch+回读(防主线程冻结)\n",
                          gpuBacklogSkips_);
             return;
         }
         if (gpuBacklogSkips_) {
-            dbgPrint("[particles] GPU积压解除: 暂停%d帧后恢复\n", gpuBacklogSkips_);
+            LOGI("[particles] GPU积压解除: 暂停%d帧后恢复\n", gpuBacklogSkips_);
             gpuBacklogSkips_ = 0;
         }
     }
@@ -3908,7 +3908,7 @@ void ParticleSystem::update(float dt) {
         const std::vector<float>& batch = entry.items;
         if (!batch.empty() && (!gpu_->csLuaSpawn || !gpu_->luaSpawnStage.buf)) {
             // (#2517诊断) CS未就绪回插 — 观察回插是否发生后丢失
-            dbgPrint("[spawnDiag] Pass0b 回插 cs=%p stage=%p type=%d count=%d\n",
+            LOGD("[spawnDiag] Pass0b 回插 cs=%p stage=%p type=%d count=%d\n",
                      (void*)gpu_->csLuaSpawn, (void*)gpu_->luaSpawnStage.buf,
                      entry.clearTypes.empty() ? -1 : entry.clearTypes[0],
                      (int)(batch.size() / 20));
@@ -3918,7 +3918,7 @@ void ParticleSystem::update(float dt) {
             int cnt = (int)(batch.size() / 20);
             if (cnt > 2048) cnt = 2048;
             // (#2517诊断) 批次实际dispatch — 与snapshotBatch成对核销
-            dbgPrint("[spawnDiag] Pass0b dispatch type=%d count=%d\n",
+            LOGD("[spawnDiag] Pass0b dispatch type=%d count=%d\n",
                      entry.clearTypes.empty() ? -1 : entry.clearTypes[0], cnt);
             // 真GPU铁律: partial box写静默丢弃 → hdr+batch合并整buffer单写
             // (CS按count门控读取, 尾部陈旧数据无害)
@@ -4005,7 +4005,7 @@ void ParticleSystem::update(float dt) {
     for (int u = 0; u < 8; u++) {
         if (!gpu_->csPhys[u]) {
             if (!compileCSFrom(kPhysUnitRel[u], &gpu_->csPhys[u]))
-                dbgPrint("[particles] #2595 懒加载失败: %s (跳过该单元dispatch)\n",
+                LOGW("[particles] #2595 懒加载失败: %s (跳过该单元dispatch)\n",
                          kPhysUnitRel[u]);
             tTag("phys-load");
         }
@@ -4658,7 +4658,7 @@ void ParticleSystem::update(float dt) {
         }
         if (jitSkippedPhys && env_.time - s_jitSkipLogT > 2.0) {
             s_jitSkipLogT = env_.time;
-            dbgPrint("[particles] (#3074) 物理dispatch预算闸触发(JIT分帧): t=%.0fms\n",
+            LOGW("[particles] (#3074) 物理dispatch预算闸触发(JIT分帧): t=%.0fms\n",
                      tMs());
         }
         tTag("post-phys-dispatch");
@@ -4826,7 +4826,7 @@ void ParticleSystem::update(float dt) {
             burstPendingDefer_ = 0;
             if (jitSkippedEmit && env_.time - s_jitSkipLogT > 2.0) {
                 s_jitSkipLogT = env_.time;
-                dbgPrint("[particles] (#3074) 发射dispatch预算闸触发(JIT分帧): t=%.0fms\n",
+                LOGW("[particles] (#3074) 发射dispatch预算闸触发(JIT分帧): t=%.0fms\n",
                          tMs());
             }
         }
@@ -4838,7 +4838,7 @@ void ParticleSystem::update(float dt) {
             static double s_emitDiagT = -10.0;
             if (env_.time - s_emitDiagT >= 2.0) {
                 s_emitDiagT = env_.time;
-                dbgPrint("[emitDiag] totalEmit=%d groups=%d chain=%s quota[gen=%d spk=%d bird=%d fish=%d snow=%d fire=%d fw=%d] gpuFree=%d gpuAlive=%d gpuEmAlive0=%d csRange=%d statsAlive=%d rangeFloor=%d maxP=%d\n",
+                LOGD("[emitDiag] totalEmit=%d groups=%d chain=%s quota[gen=%d spk=%d bird=%d fish=%d snow=%d fire=%d fw=%d] gpuFree=%d gpuAlive=%d gpuEmAlive0=%d csRange=%d statsAlive=%d rangeFloor=%d maxP=%d\n",
                          totalEmit, emitGroups, emitNewChain ? "7u" : "none",
                          emitQuotaByUnit_[0], emitQuotaByUnit_[1], emitQuotaByUnit_[2],
                          emitQuotaByUnit_[3], emitQuotaByUnit_[4], emitQuotaByUnit_[5],
@@ -4876,7 +4876,7 @@ void ParticleSystem::update(float dt) {
         double updMs = std::chrono::duration<double, std::milli>(
                            std::chrono::steady_clock::now() - updClock0).count();
         if (updMs > 200.0)
-            dbgPrint("[upd-slow] dispatch序列=%.0fms (alive=%d em=%d)\n",
+            LOGW("[upd-slow] dispatch序列=%.0fms (alive=%d em=%d)\n",
                      updMs, stats_.activeParticles, (int)emitters_.size());
     }
     // 渲染实例数 ≥ 本帧物理CS窗口 (csRangeFloor_): fwAllocChild分配限制在窗口内,
@@ -5222,15 +5222,15 @@ void ParticleSystem::update(float dt) {
         size_t bytes = (size_t)maxParticles_ * kParticleSlotBytes;
         std::vector<uint8_t> buf(bytes);
         if (!readParticlePoolDX(reinterpret_cast<float*>(buf.data()), maxParticles_)) {
-            dbgPrint("[physSnap] 回读失败 epoch=%lld pool=%d\n", simEpoch_, maxParticles_);
+            LOGW("[physSnap] 回读失败 epoch=%lld pool=%d\n", simEpoch_, maxParticles_);
         } else if (FILE* fp = fcc::fileOpen(snapPath_.c_str(), "wb")) {
             fwrite(buf.data(), 1, bytes, fp);
             fclose(fp);
             wrote = true;
-            dbgPrint("[physSnap] epoch=%lld pool=%d written %s (%lluB)\n", simEpoch_,
+            LOGI("[physSnap] epoch=%lld pool=%d written %s (%lluB)\n", simEpoch_,
                      maxParticles_, snapPath_.c_str(), (unsigned long long)bytes);
         } else {
-            dbgPrint("[physSnap] 无法打开 %s\n", snapPath_.c_str());
+            LOGW("[physSnap] 无法打开 %s\n", snapPath_.c_str());
         }
         if (wrote && s_envSnapExit) g_viewer.shouldExit = true;
     }
@@ -5288,7 +5288,7 @@ void ParticleSystem::update(float dt) {
 // CS在编译期已生成最终字节码(dx11CompileShader), 驱动无GL式JIT概念 →
 // 各接口保留调用点空/轻实现(main_dx11 stage泵时序零变更)。
 void ParticleSystem::warmupCompute() {
-    dbgPrint("[particles] warmupCompute: DX11域CS编译期已完成, 无驱动JIT预热账\n");
+    LOGD("[particles] warmupCompute: DX11域CS编译期已完成, 无驱动JIT预热账\n");
 }
 void ParticleSystem::warmupComputeAsync() {
     // GL Z3异步方案(phys提交后立即return+计时gate)在DX域无对应成本
@@ -5371,12 +5371,12 @@ bool seedCoreParticleSources() {
     std::string s;
     for (const char* rel : kDxCsRel)
         if (!psrcCopy(rel, s)) {
-            dbgPrint("[particles] buildReloadProgs: 核心源缺失: %s\n", rel);
+            LOGW("[particles] buildReloadProgs: 核心源缺失: %s\n", rel);
             return false;
         }
     for (const char* rel : kRenderPair)
         if (!psrcCopy(rel, s)) {
-            dbgPrint("[particles] buildReloadProgs: 核心源缺失: %s\n", rel);
+            LOGW("[particles] buildReloadProgs: 核心源缺失: %s\n", rel);
             return false;
         }
     return true;
@@ -5475,7 +5475,7 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
     // 冗余触发收敛为no-op; items空+sig=skip标记。
     std::string sig = progsSigForDX();
     if (sig.empty()) {
-        dbgPrint("[particles] buildReloadProgs: shader 源文件缺失\n");
+        LOGW("[particles] buildReloadProgs: shader 源文件缺失\n");
         n.release();
         return false;
     }
@@ -5483,7 +5483,7 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         std::lock_guard<std::mutex> lk(progsSigMtx_);
         if (sig == progsSig_) {
             n.sig = std::move(sig);
-            dbgPrint("[particles] 热重载: 程序内容未变, 跳过重建\n");
+            LOGD("[particles] 热重载: 程序内容未变, 跳过重建\n");
             return true;
         }
     }
@@ -5498,7 +5498,7 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
         if (!particleShKind(rel, kind)) continue;
         Dx11ShTask t;
         if (!psrcCopy(rel.c_str(), t.src)) {
-            dbgPrint("[particles] buildReloadProgs: shader 源文件缺失: %s\n",
+            LOGW("[particles] buildReloadProgs: shader 源文件缺失: %s\n",
                      rel.c_str());
             n.release();
             return false;
@@ -5522,7 +5522,7 @@ bool ParticleSystem::buildReloadProgs(ReloadProgs& n) {
     if (!dx11CompileShadersParallel(tasks, blobs)) {
         for (size_t i = 0; i < tasks.size(); i++)
             if (!blobs[i])
-                dbgPrint("[particles] buildReloadProgs: %s 编译失败: %s\n",
+                LOGW("[particles] buildReloadProgs: %s 编译失败: %s\n",
                          rels[i].c_str(), dx11LastShaderError());
         for (auto* p : blobs) if (p) p->Release();
         n.release();
@@ -5565,7 +5565,7 @@ void ParticleSystem::adoptReloadProgs(ReloadProgs& n) {
         if (!it.blob) {
             lastReloadOk_.store(false);
             setReloadError(dx11LastShaderError());
-            dbgPrint("[particles] 热重载: 程序集不完整, 保留旧 shader\n");
+            LOGW("[particles] 热重载: 程序集不完整, 保留旧 shader\n");
             n.release();
             return;
         }
@@ -5621,7 +5621,7 @@ void ParticleSystem::adoptAbortCreate() {
     adopt_ = AdoptState{};
     lastReloadOk_.store(false);   // 编译状态回报(lua注入验证)
     setReloadError(dx11LastShaderError());
-    dbgPrint("[particles] 热重载: blob→Create*Shader失败(设备移除?), 保留旧 shader\n");
+    LOGW("[particles] 热重载: blob→Create*Shader失败(设备移除?), 保留旧 shader\n");
 }
 
 // 推进≤budget个Create。返回true=全部完成且Phase2换装已执行(或本就无
@@ -5846,7 +5846,7 @@ void ParticleSystem::adoptFinishPhase2() {
     }
     // 注意: 此处不推进 last-good快照 — 与GL版同因(adopt构建的是注入版
     // 变体, 快照唯一推进点=init成功的base编译不变式)。
-    dbgPrint("[particles] 热重载: 全部 CS+渲染程序 重建成功 (%d个程序, 未绑定%d)\n",
+    LOGI("[particles] 热重载: 全部 CS+渲染程序 重建成功 (%d个程序, 未绑定%d)\n",
              nProg, unbound);
 }
 
@@ -6012,7 +6012,7 @@ bool ParticleSystem::ensureAdoptInitProgs() {
             std::lock_guard<std::mutex> lk(progsSigMtx_);
             if (!pendingAdoptInit_.sig.empty() &&
                 pendingAdoptInit_.sig == progsSig_ && physUnitsReady(gpu_->csPhys)) {   // (#2595 D6)
-                dbgPrint("[particles] init pending与已采纳集同内容, 丢弃\n");
+                LOGD("[particles] init pending与已采纳集同内容, 丢弃\n");
                 pendingAdoptInit_.release();
                 return true;
             }
@@ -6122,12 +6122,12 @@ static int runPrecTasksParallel(std::vector<PrecTask>& tasks) {
                 // HLSL 真错误 → 安装中止)。
                 if (t.optional) {
                     dx11CompileErrRetract();
-                    dbgPrint("[particles] precompile(optional) skip %s/%s: %s\n",
+                    LOGD("[particles] precompile(optional) skip %s/%s: %s\n",
                              t.rel.c_str(), t.entry, dx11LastShaderError());
                     continue;
                 }
                 failed.fetch_add(1, std::memory_order_relaxed);
-                dbgPrint("[particles] precompile: %s 失败: %s\n", t.rel.c_str(),
+                LOGW("[particles] precompile: %s 失败: %s\n", t.rel.c_str(),
                          dx11LastShaderError());
                 continue;   // 继续预热其余条目(多落盘一个是一个)
             }
@@ -6169,11 +6169,11 @@ static bool precOne(const PrecTask& t, const char* who) {
         !blob) {
         if (t.optional) {   // (#2661) fullSet 预编增益: 警告跳过+err回滚(runPrecTasksParallel 同语义)
             dx11CompileErrRetract();
-            dbgPrint("[particles] %s(optional) skip %s/%s: %s\n", who, t.rel.c_str(),
+            LOGD("[particles] %s(optional) skip %s/%s: %s\n", who, t.rel.c_str(),
                      t.entry, dx11LastShaderError());
             return true;
         }
-        dbgPrint("[particles] %s: %s 失败: %s\n", who, t.rel.c_str(),
+        LOGW("[particles] %s: %s 失败: %s\n", who, t.rel.c_str(),
                  dx11LastShaderError());
         return false;
     }
@@ -6282,7 +6282,7 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel, bool full
                                           // 按组枚举编译必败(X3501) → init failed(实测)。
                                           // gen-sweep 组无重建回调 = 零热重载零污染。
                                           it.optional ? "gen-sweep" : "particles")) {
-            dbgPrint("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
+            LOGW("[particles] buildBaseProgramSet: shader 源文件缺失: %s\n",
                      it.rel.c_str());
             if (it.optional) continue;   // (#2661) fullSet 增量: 警告跳过
             return false;
@@ -6293,7 +6293,7 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel, bool full
         t.rel = it.rel;
         t.optional = it.optional;
         if (it.optional && !precHasEntryDef(t.src, it.entry)) {
-            dbgPrint("[particles] buildBaseProgramSet: %s 无 %s 入口(片段库?), 跳过预编\n",
+            LOGD("[particles] buildBaseProgramSet: %s 无 %s 入口(片段库?), 跳过预编\n",
                      it.rel.c_str(), it.entry);
             continue;
         }
@@ -6306,7 +6306,7 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel, bool full
     // 阶段2: 编译(并行或串行) — 失败继续编其余(多落盘一个是一个)
     bool ok;
     if (parallel) {
-        dbgPrint("[particles] buildBaseProgramSet: %d 条并行编译%s\n",
+        LOGD("[particles] buildBaseProgramSet: %d 条并行编译%s\n",
                  (int)tasks.size(), coreOnly ? " (core-only)" : "");
         ok = runPrecTasksParallel(tasks) == 0;
     } else {
@@ -6331,7 +6331,7 @@ bool ParticleSystem::buildBaseProgramSet(bool coreOnly, bool parallel, bool full
                 b->Release();
             } else {
                 ok = false;
-                dbgPrint("[particles] precompile: %s 失败: %s\n", kZfTags[i],
+                LOGW("[particles] precompile: %s 失败: %s\n", kZfTags[i],
                          dx11LastShaderError());
             }
         }
@@ -6354,12 +6354,12 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fu
         // "particles" 组会把非本域文件拉进热重载组 → init/重建必败。
         if (it.optional) {
             if (!shaderMgr::getSourceCopy(it.rel.c_str(), "gen-sweep", t.src)) {
-                dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
+                LOGW("[particles] precompileInjectedSet: 源文件缺失: %s\n",
                          it.rel.c_str());
                 continue;
             }
         } else if (!psrcCopy(it.rel.c_str(), t.src)) {
-            dbgPrint("[particles] precompileInjectedSet: 源文件缺失: %s\n",
+            LOGW("[particles] precompileInjectedSet: 源文件缺失: %s\n",
                      it.rel.c_str());
             return false;
         }
@@ -6369,7 +6369,7 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fu
         t.rel = it.rel;
         t.optional = it.optional;
         if (it.optional && !precHasEntryDef(t.src, it.entry)) {
-            dbgPrint("[particles] precompileInjectedSet: %s 无 %s 入口(片段库?), 跳过\n",
+            LOGD("[particles] precompileInjectedSet: %s 无 %s 入口(片段库?), 跳过\n",
                      it.rel.c_str(), it.entry);
             continue;
         }
@@ -6381,7 +6381,7 @@ bool ParticleSystem::precompileInjectedSet(bool coreOnly, bool parallel, bool fu
     }
     // 阶段2: 编译(并行或串行) — 失败继续编其余
     if (parallel) {
-        dbgPrint("[particles] precompileInjectedSet: %d 条并行编译%s\n",
+        LOGD("[particles] precompileInjectedSet: %d 条并行编译%s\n",
                  (int)tasks.size(), coreOnly ? " (core-only)" : "");
         return runPrecTasksParallel(tasks) == 0;
     }
