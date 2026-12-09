@@ -1487,7 +1487,7 @@ void registerEnv() {
     env.registerFloat("weather.cloudCoverageRatio",
                       [] { return params().cloudCoverageRatio; },
                       [](double v) { setCloudCoverageRatio((float)v); },
-                      "真实云层/天空面积比 0~1 默认0.3 (#15896; 标定映射写 cloudCoverage)");
+                      "真实云层/天空面积比 0~1 默认0.36 (#15896; 标定映射写 cloudCoverage)");
     env.registerFloat("weather.cloudCoverage",
                       [] { return params().cloudCoverage; },
                       [](double v) { setCloudCoverage((float)v); },

@@ -63,22 +63,23 @@ struct Params {
     float turbidity = 0.0f;        // 浑浊度 0~10 (默认0=纯瑞利湛蓝; 6 霾 10 浓雾)
     float fogDensity = 0.15f;      // 地平线雾 0~1
 
-    // ── 体积云 ── (#2796风主令: 密度0.8/云底600m/风速36m/s/演化0.03; #15896风主令:
-    // 滑条改 cloudCoverageRatio 真实云层/天空面积比 0~1 默认0.3, 经实测标定映射
-    // 写入 cloudCoverage — 消费代码(shader/dx11_sky/粒子)与云层特征零改动)
-    float cloudCoverageRatio = 0.3f;  // 真实云层/天空面积比 0~1 (滑条/env/lua 绑定)
-    float cloudCoverage = 0.135f;     // 覆盖率 0~1 (shader 消费参数, 语义不变;
-                                      //  默认=coverageFromRatio(0.3) 标定值)
+    // ── 体积云 ── (#2796风主令: 密度0.8/云底600m; #15896风主令:
+    // 滑条改 cloudCoverageRatio 真实云层/天空面积比 0~1, 经实测标定映射
+    // 写入 cloudCoverage — 消费代码(shader/dx11_sky/粒子)与云层特征零改动;
+    // #3174风主令: 覆盖率0.36/细节侵蚀0.12/演化0.18/风速80)
+    float cloudCoverageRatio = 0.36f; // 真实云层/天空面积比 0~1 (滑条/env/lua 绑定)
+    float cloudCoverage = 0.1426f;    // 覆盖率 0~1 (shader 消费参数, 语义不变;
+                                      //  默认=coverageFromRatio(0.36) 标定值)
     float cloudDensity = 0.8f;     // 密度 0.05~1
     float cloudAltitude = 600.0f;  // 云底高度 0~4000 m
     float cloudThickness = 1600.0f;// 云层厚度 100~8000 m (#2845 放宽)
-    float cloudWind = 36.0f;       // 云风速 0~1000 m/s
+    float cloudWind = 80.0f;        // 云风速 0~1000 m/s (#3174风主令: 默认80)
     float cloudWindDir = 250.0f;   // 云风向 0~360
-    float cloudDetail = 1.0f;      // 细节侵蚀量 0~2
-    float cloudEvolve = 0.03f;     // 云内部演化速度 0~1 (#2589 风主令: 范围收窄
+    float cloudDetail = 0.12f;      // 细节侵蚀量 0~2 (#3174风主令: 默认0.12)
+    float cloudEvolve = 0.18f;     // 云内部演化速度 0~1 (#2589 风主令: 范围收窄
                                    // 0~1.0 — 全图实时march下演化呈连续
                                    // 翻滚, 旧3.0级速度过快; 0=冻结 1=最快翻滚;
-                                   // #2796风主令: 默认0.03)
+                                   // #3174风主令: 默认0.18)
     // (云质量档已移除: 跟随全局特效级别 aq — #2100 反馈#3)
     // #2663 云层鼠标轨迹交互: <0 驱散 (轨迹处云层形成条带空洞) /
     // >0 生成 (轨迹处生成喷气航迹式云带); |v|=航迹带宽比例 (1.0=图片

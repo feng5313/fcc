@@ -269,7 +269,7 @@ void skySection() {
 
     // ── 云层 (质量跟随全局特效级别 — aq, 无独立档位) ──
     sectionTitle(_("云层"));
-    // (#15896) 云覆盖率滑条 = 真实云层/天空面积比 0~1 (默认 0.3=30%面积) —
+    // (#15896) 云覆盖率滑条 = 真实云层/天空面积比 0~1 (默认 0.36=36%面积) —
     // 实测标定映射写入 cloudCoverage, shader 消费语义/云层特征零改动
     if (sliderF(_("云覆盖率"), &p.cloudCoverageRatio, 0.0f, 1.0f, "%.3f", 0.001f))
         setCloudCoverageRatio(p.cloudCoverageRatio);
