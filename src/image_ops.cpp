@@ -96,7 +96,7 @@ static std::string fcpAudioTempExt(const std::string& name) {
 static void stopFcpAudioPlayback() {
     if (g_viewer.fcpAudioActive && media::available()) {
         media::stop();
-        dbgPrint("[fcp音频] 已停止\n");
+        LOGD("[fcp音频] 已停止\n");
     }
     g_viewer.fcpAudioActive = false;
     g_viewer.fcpAudioPausedByUser = false;
@@ -226,7 +226,7 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
         // mpv仍在异步加载(首图秒开时常见) → 挂起待重试(不阻塞不放弃)
         if (plugins().mpvFailed()) return false;     // 确认加载失败: 放弃
         g_viewer.fcpAudioPendingPath = fcpPath;      // 就绪后由poll重试
-        dbgPrint("[fcp音频] mpv加载中, 自动播放挂起: %s\n", fcpPath.c_str());
+        LOGD("[fcp音频] mpv加载中, 自动播放挂起: %s\n", fcpPath.c_str());
         return true;
     }
 
@@ -268,7 +268,7 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     media::setLoop(true);
     g_viewer.fcpAudioActive = true;       // 看图模式空格键可暂停/恢复
     g_viewer.fcpAudioPausedByUser = false;
-    dbgPrint("[fcp音频] 自动播放: %s (%zu字节)\n",
+    LOGI("[fcp音频] 自动播放: %s (%zu字节)\n",
              audio->name.c_str(), audio->data.size());
     return true;
 }
@@ -332,7 +332,7 @@ bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
     g_viewer.fcpAudioActive = true;
     g_viewer.fcpAudioPausedByUser = false;
     g_viewer.fcpAudioAnimMode = true;   // 帧音频=动画fcp → 视频面板控制
-    dbgPrint("[fcp音频] 帧音频播放: %s (%zu字节)\n",
+    LOGI("[fcp音频] 帧音频播放: %s (%zu字节)\n",
              audio.name.c_str(), audio.data.size());
     return true;
 }
@@ -742,7 +742,7 @@ void showImage(int idx) {
     if (v.images.empty()) return;
 
     if (!v.pendingImagePath.empty() && idx == v.images.currentIndex()) {
-        dbgPrint("[显示图片] 跳过，后台任务正在进行中 idx=%d\n", idx);
+        LOGD("[显示图片] 跳过，后台任务正在进行中 idx=%d\n", idx);
         return;
     }
 
@@ -840,7 +840,7 @@ void showImage(int idx) {
     }
     v.flipH = g_overlay.flipHFor(newSource);
     v.rotAnimating = false;
-    dbgPrint("[显示图片] idx=%d 旋转=%d 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
+    LOGD("[显示图片] idx=%d 旋转=%d 映射表大小=%zu\n", idx, v.rotation, v.imageRotations.size());
 
     // 切换前保存当前视频/音乐播放位置（音乐不保存，始终从头播放）
     // 注意：EOF 状态不保存位置（列表循环切歌时当前文件已播到末尾，
@@ -854,15 +854,15 @@ void showImage(int idx) {
             bool atEnd = isEof || (dur > 0 && pos >= dur - 0.1);
             if (pos > 0 && !atEnd) {
                 v.videoPositions[v.currentSource] = pos;
-                dbgPrint("[显示图片] 已保存位置 %.2f 至 %s\n", pos, v.currentSource.c_str());
+                LOGD("[显示图片] 已保存位置 %.2f 至 %s\n", pos, v.currentSource.c_str());
             } else if (atEnd) {
                 v.videoPositions.erase(v.currentSource);
-                dbgPrint("[显示图片] 文件已到末尾(eof=%d,pos=%.2f,dur=%.2f)，清除保存位置\n",
+                LOGD("[显示图片] 文件已到末尾(eof=%d,pos=%.2f,dur=%.2f)，清除保存位置\n",
                          (int)isEof, pos, dur);
             }
         }
         media::setPaused(true);
-        dbgPrint("[显示图片] 已暂停视频音频 %s\n", v.currentSource.c_str());
+        LOGD("[显示图片] 已暂停视频音频 %s\n", v.currentSource.c_str());
     }
     // 音乐模式：暂停旧歌曲但不保存位置（始终从头播放）
     if (v.isMusic && media::available() && !v.currentSource.empty()) {
@@ -1059,7 +1059,7 @@ void showImage(int idx) {
         v.videoFullscreen = false;
         v.displayMode = 0;
         v.needsUpdate = true;
-        dbgPrint("[显示图片] FCP 动画异步加载中: %s\n", newSource.c_str());
+        LOGI("[显示图片] FCP 动画异步加载中: %s\n", newSource.c_str());
         goto skipVideoInit;
     }
 
@@ -1092,7 +1092,7 @@ void showImage(int idx) {
         v.videoFullscreen = false;
         v.displayMode = 0;
         v.needsUpdate = true;
-        dbgPrint("[显示图片] GIF 异步加载中: %s\n", newSource.c_str());
+        LOGI("[显示图片] GIF 异步加载中: %s\n", newSource.c_str());
         goto skipVideoInit;
     }
 
@@ -1126,11 +1126,11 @@ void showImage(int idx) {
             v.videoFullscreen = false;
             v.displayMode = 0;
             v.needsUpdate = true;
-            dbgPrint("[显示图片] Animated WebP 异步加载中: %s\n", newSource.c_str());
+            LOGI("[显示图片] Animated WebP 异步加载中: %s\n", newSource.c_str());
             goto skipVideoInit;
         }
         // 静态 WebP — 不进入 WebpPlayer，直接走下方静态图片加载路径
-        dbgPrint("[显示图片] 静态 WebP: %s（走静态图片路径）\n", newSource.c_str());
+        LOGD("[显示图片] 静态 WebP: %s（走静态图片路径）\n", newSource.c_str());
     }
 
     // Cursor (.ani/.cur/.xcur) — ANI 动画走异步加载；.cur/.xcur 静态走静态路径
@@ -1164,11 +1164,11 @@ void showImage(int idx) {
             v.videoFullscreen = false;
             v.displayMode = 0;
             v.needsUpdate = true;
-            dbgPrint("[显示图片] Animated Cursor 异步加载中: %s\n", newSource.c_str());
+            LOGI("[显示图片] Animated Cursor 异步加载中: %s\n", newSource.c_str());
             goto skipVideoInit;
         }
         // .cur / .xcur / 单帧 .ani — 走静态图片路径（decodeCursor 首帧）
-        dbgPrint("[显示图片] 静态 Cursor: %s（走静态图片路径）\n", newSource.c_str());
+        LOGD("[显示图片] 静态 Cursor: %s（走静态图片路径）\n", newSource.c_str());
     }
 
     // WebM智能路由: AV1且无音轨 → 内置解码器异步加载(看图模式,保留布料/粒子);
@@ -1201,7 +1201,7 @@ void showImage(int idx) {
         v.videoFullscreen = false;
         v.displayMode = 0;
         v.needsUpdate = true;
-        dbgPrint("[显示图片] WebM(AV1) 异步加载中: %s\n", newSource.c_str());
+        LOGI("[显示图片] WebM(AV1) 异步加载中: %s\n", newSource.c_str());
         goto skipVideoInit;
     }
 
@@ -1238,7 +1238,7 @@ void showImage(int idx) {
         v.videoFullscreen = false;
         v.displayMode = 0;
         v.needsUpdate = true;
-        dbgPrint("[显示图片] FBX 模型异步加载中: %s\n", newSource.c_str());
+        LOGI("[显示图片] FBX 模型异步加载中: %s\n", newSource.c_str());
         goto skipVideoInit;
     }
 
@@ -1256,7 +1256,7 @@ void showImage(int idx) {
             auto it = v.videoPositions.find(newSource);
             if (it != v.videoPositions.end()) {
                 startTime = it->second;
-                dbgPrint("[显示图片] 续播 %s 从 %.2f\n", newSource.c_str(), startTime);
+                LOGD("[显示图片] 续播 %s 从 %.2f\n", newSource.c_str(), startTime);
             }
         }
 
@@ -1268,7 +1268,7 @@ void showImage(int idx) {
             // MPV插件已确认加载失败（DLL缺失/配置关闭）— 标记失败，不设置pending
             if (plugins().mpvFailed()) {
                 v.images.entry(idx).loadFailed = true;
-                dbgPrint("[显示图片] MPV插件不可用，跳过媒体: %s\n", newSource.c_str());
+                LOGW("[显示图片] MPV插件不可用，跳过媒体: %s\n", newSource.c_str());
                 return;
             }
             // MPV仍在异步加载中 — 延迟初始化，不阻塞主线程
@@ -1295,7 +1295,7 @@ void showImage(int idx) {
                     v.baseW = std::min((float)coverW, maxW);
                 v.baseH = v.baseW * 9.0f / 16.0f;
             }
-            dbgPrint("[显示图片] MPV插件加载中，媒体初始化已延迟: %s\n", newSource.c_str());
+            LOGD("[显示图片] MPV插件加载中，媒体初始化已延迟: %s\n", newSource.c_str());
             goto skipVideoInit;
         }
 
@@ -1307,7 +1307,7 @@ void showImage(int idx) {
             // 后续异步化需 "mpv 部分(线程池) + GL ctx 部分(渲染线程)" 拆分。
             if (!media::init(true)) {
                 v.images.entry(idx).loadFailed = true;
-                dbgPrint("[显示图片] media::init 失败\n");
+                LOGW("[显示图片] media::init 失败\n");
                 return;
             }
             media::setVolume(v.videoVolume);
@@ -1319,7 +1319,7 @@ void showImage(int idx) {
             // VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
             media::setStereoMode(g_overlay.vrStereoModeFor(newSource));
             v.mediaInitialized = true;
-            dbgPrint("[显示图片] 媒体播放器已初始化（主线程同步）\n");
+            LOGI("[显示图片] 媒体播放器已初始化（主线程同步）\n");
         }
 
         // UI 线程禁止 cold loadFile：Ready 则秒切，否则只排队异步预读
@@ -1327,7 +1327,7 @@ void showImage(int idx) {
         double _tPromoteStart = platformGetTime();
         bool promoted = media::tryPromote(newSource, startTime, /*startPaused=*/false);
         double _tPromoteEnd = platformGetTime();
-        dbgPrint("[showImage] tryPromote: %.1fms promoted=%d\n",
+        LOGD("[showImage] tryPromote: %.1fms promoted=%d\n",
                  (_tPromoteEnd - _tPromoteStart) * 1000, (int)promoted);
         if (!promoted) {
             // (#2608) 冷启动首视频不入预读队列(s_pendingFirst 期) — 预读槽
@@ -1340,11 +1340,11 @@ void showImage(int idx) {
             v.pendingVideoStartTime = startTime;
             v.pendingVideoIsVideo = isVideo;
             v.pendingVideoIsGif = isGif;
-            dbgPrint("[显示图片] 媒体异步预读中: %s\n", newSource.c_str());
+            LOGD("[显示图片] 媒体异步预读中: %s\n", newSource.c_str());
         } else {
             v.pendingVideoInit = false;
             v.pendingVideoPath.clear();
-            dbgPrint("[显示图片] 媒体秒切(promote): %s\n", newSource.c_str());
+            LOGI("[显示图片] 媒体秒切(promote): %s\n", newSource.c_str());
             // promote 的预读槽是独立 VideoPlayer 实例（其立体模式为默认0）,
             // 必须重新同步该视频的 overlay 模式（pending vf → FILE_LOADED reapply 或即时 set vf）
             media::setStereoMode(g_overlay.vrStereoModeFor(newSource));
@@ -1370,7 +1370,7 @@ void showImage(int idx) {
             double _tOverlayStart = platformGetTime();
             syncMusicOverlayKey();
             double _tCoverEnd = platformGetTime();
-            dbgPrint("[showImage] cover=%.1fms lyrics=%.1fms overlay=%.1fms\n",
+            LOGD("[showImage] cover=%.1fms lyrics=%.1fms overlay=%.1fms\n",
                      (_tLyricsStart - _tCoverStart) * 1000,
                      (_tOverlayStart - _tLyricsStart) * 1000,
                      (_tCoverEnd - _tOverlayStart) * 1000);
@@ -1393,7 +1393,7 @@ void showImage(int idx) {
         if (media::available()) media::stop();
         double _tStopMs = (platformGetTime() - _tStopStart) * 1000.0;
         if (_tStopMs > 5.0)
-            dbgPrint("[显示图片] media::stop 耗时 %.1fms (切图阻塞点)\n", _tStopMs);
+            LOGD("[显示图片] media::stop 耗时 %.1fms (切图阻塞点)\n", _tStopMs);
         // 停止上一个fcp音频(含临时文件清理)
         stopFcpAudioPlayback();
         // 卸载 GIF/WebP/Cursor 动画播放器（如果之前在播）
@@ -1425,7 +1425,7 @@ void showImage(int idx) {
         }
         double _tDecMs = (platformGetTime() - _tDecStart) * 1000.0;
         if (_tDecMs > 5.0)
-            dbgPrint("[显示图片] 纹理加载/解码 %.1fms (%s)\n", _tDecMs, newSource.c_str());
+            LOGD("[显示图片] 纹理加载/解码 %.1fms (%s)\n", _tDecMs, newSource.c_str());
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
@@ -1463,7 +1463,7 @@ void showImage(int idx) {
                     v.needsUpdate = true;   // MVP/几何缓存失效(对齐rotateBy90)
                     warpboot::setInteractionSnapshot(v.offsetX, v.offsetY,
                                                      v.scale, (float)v.rotation);
-                    dbgPrint("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
+                    LOGD("[warpboot] 交互注入viewer: offset(%.0f,%.0f) "
                              "scale×%.2f rot=%.0f°\n", ox, oy, sc, rot);
                 }
             }
@@ -1491,7 +1491,7 @@ void showImage(int idx) {
             if (tex.origW > 0 && tex.origH > 0 &&
                 tex.origW <= 8 && tex.origH <= 8) {
                 v.images.entry(idx).loadFailed = true;
-                dbgPrint("[显示图片] 死小图(%dx%d)标记loadFailed: %s\n",
+                LOGW("[显示图片] 死小图(%dx%d)标记loadFailed: %s\n",
                          tex.origW, tex.origH, newSource.c_str());
                 static int s_hop = 0;
                 static double s_hopLastT = -100.0;
@@ -1499,7 +1499,7 @@ void showImage(int idx) {
                 s_hopLastT = v.currentTime;
                 if (s_hop < 3) {
                     s_hop++;
-                    dbgPrint("[显示图片] 死小图自动前进(dir=%d, hop=%d)\n",
+                    LOGI("[显示图片] 死小图自动前进(dir=%d, hop=%d)\n",
                              s_lastNavDir, s_hop);
                     showImageSkipSmall(s_lastNavDir);
                     return;
@@ -1525,7 +1525,7 @@ void showImage(int idx) {
             if (!chunkedUploadInFlight(newSource))
                 enqueueQuickDecode(newSource, quickDim, true);
             else
-                dbgPrint("[显示图片] 分块上传在飞, 挂pending等完成: %s\n",
+                LOGD("[显示图片] 分块上传在飞, 挂pending等完成: %s\n",
                          newSource.c_str());
             // (#2606) miss 早退前仍预读邻居 — 否则 pending 窗口内(quick解码/
             // 分块上传耗时, 慢机器秒级)邻居永不入队, 预读机制失效
@@ -2115,7 +2115,7 @@ void rotateBy90(float delta) {
         v.rotAnimTarget = (float)v.rotation;
         v.rotAnimating = false;   // 一步到位: 不做插值动画中间帧
         v.needsUpdate = true;
-        dbgPrint("[#2665x] t=%u rotateBy90 %+g -> %g (wid直通, 命令时刻)\n",
+        LOGD("[#2665x] t=%u rotateBy90 %+g -> %g (wid直通, 命令时刻)\n",
                  GetTickCount(), delta, v.rotation);
         double r = std::fmod(std::fmod(v.rotation, 360.0) + 360.0, 360.0);
         media::setVideoTransform(r, v.flipH);
@@ -2346,7 +2346,7 @@ void bootMediaWarmup(const std::string& path, double startTime) {
                 }
 #endif
                 if (g_fccExiting.load()) return;
-                dbgPrint("[webm] #2567 媒体先行: WebM(AV1)预热(与NV设备创建并行): %s\n",
+                LOGI("[webm] #2567 媒体先行: WebM(AV1)预热(与NV设备创建并行): %s\n",
                          path.c_str());
                 g_viewer.webmPlayer.loadAsync(path);   // 幂等: showImage 再触发即no-op
                 return;
@@ -2367,7 +2367,7 @@ void bootMediaWarmup(const std::string& path, double startTime) {
     }
 #endif
     if (!media::init(true)) return;          // 幂等(与主循环两阶段init任意先到)
-    dbgPrint("[视频] #2431 媒体先行: 开始预热(与NV设备创建并行): %s\n",
+    LOGI("[视频] #2431 媒体先行: 开始预热(与NV设备创建并行): %s\n",
              path.c_str());
     media::loadFile(path, startTime, /*startPaused=*/true);
     // 代劳挂起补发轮询(语义同 tryCompletePendingVideo 入口段)
@@ -2382,7 +2382,7 @@ void bootMediaWarmup(const std::string& path, double startTime) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    dbgPrint("[视频] #2431 媒体先行: 预热完成(暂停态待起播): %s\n",
+    LOGI("[视频] #2431 媒体先行: 预热完成(暂停态待起播): %s\n",
              path.c_str());
 }
 
@@ -2393,7 +2393,7 @@ void tryCompletePendingVideo() {
     if (s_directRebuildPend) {
         if (media::initCoreFailed()) {
             s_directRebuildPend = false;
-            dbgPrint("[视频] #2665 直通重建: mpv_initialize失败\n");
+            LOGW("[视频] #2665 直通重建: mpv_initialize失败\n");
         } else if (media::initCoreDone()) {
             s_directRebuildPend = false;
             media::initFinishTwoPhase();   // 插件initFinish尾部: loadFile保位置
@@ -2412,7 +2412,7 @@ void tryCompletePendingVideo() {
                 media::videoFlushPendingLoadAfterRc();
             } else {
                 media::videoDropPendingLoad();
-                dbgPrint("[视频] 丢弃过期挂起加载(已切走): 当前=%s\n",
+                LOGW("[视频] 丢弃过期挂起加载(已切走): 当前=%s\n",
                          v.currentSource.c_str());
             }
             return;
@@ -2441,7 +2441,7 @@ void tryCompletePendingVideo() {
     }
     // MPV插件加载失败 — 取消pending，标记失败，退出程序
     if (plugins().mpvFailed()) {
-        dbgPrint("[视频] MPV插件不可用，取消延迟视频初始化，退出程序\n");
+        LOGW("[视频] MPV插件不可用，取消延迟视频初始化，退出程序\n");
         v.pendingVideoInit = false;
         v.pendingVideoPath.clear();
         v.isVideo = false;
@@ -2468,7 +2468,7 @@ void tryCompletePendingVideo() {
         double _tCoverStart = platformGetTime();
         media::musicCoverBuild(v.currentSource);
         media::musicLyricsBuild(v.currentSource);
-        dbgPrint("[封面先行] 构建+歌词完成(不等mpv就绪): %.1fms %s\n",
+        LOGI("[封面先行] 构建+歌词完成(不等mpv就绪): %.1fms %s\n",
                  (platformGetTime() - _tCoverStart) * 1000.0,
                  v.currentSource.c_str());
     }
@@ -2487,13 +2487,13 @@ void tryCompletePendingVideo() {
             began = media::initBeginTwoPhase(true);
             if (began) {
                 s_mediaStage = 1;
-                dbgPrint("[视频] 两阶段init: mpv核心后台初始化已启动(主线程不阻塞)\n");
+                LOGI("[视频] 两阶段init: mpv核心后台初始化已启动(主线程不阻塞)\n");
                 return;  // 本帧返回 — 关键: 主循环泵消息, 窗口可响应
             }
             // 回退: 同步单阶段(老函数表)
             if (!media::init(true)) {
                 v.pendingVideoInit = false;
-                dbgPrint("[视频] 延迟初始化失败: media::init 失败 (vf=%p vh=%p init=%p mpvLoaded=%d)\n",
+                LOGW("[视频] 延迟初始化失败: media::init 失败 (vf=%p vh=%p init=%p mpvLoaded=%d)\n",
                          (const void*)plugins().videoFuncs(), (const void*)plugins().videoHandle(),
                          plugins().videoFuncs() ? (const void*)plugins().videoFuncs()->init : nullptr,
                          (int)plugins().mpvAvailable());
@@ -2504,14 +2504,14 @@ void tryCompletePendingVideo() {
             if (media::initCoreFailed()) {
                 s_mediaStage = 0;
                 v.pendingVideoInit = false;
-                dbgPrint("[视频] 两阶段init: 后台mpv_initialize失败, 放弃pending\n");
+                LOGW("[视频] 两阶段init: 后台mpv_initialize失败, 放弃pending\n");
                 return;
             }
             if (!media::initCoreDone()) return;  // 后台进行中 — 帧间等待, 泵消息
             if (!media::initFinishTwoPhase()) {
                 s_mediaStage = 0;
                 v.pendingVideoInit = false;
-                dbgPrint("[视频] 两阶段init: initFinish失败, 放弃pending\n");
+                LOGW("[视频] 两阶段init: initFinish失败, 放弃pending\n");
                 return;
             }
             s_mediaStage = 2;
@@ -2526,7 +2526,7 @@ void tryCompletePendingVideo() {
         // VR立体模式（per-video, 存 .fcc_cache/<名>.fcc.json）
         media::setStereoMode(g_overlay.vrStereoModeFor(v.currentSource));
         v.mediaInitialized = true;
-        dbgPrint("[视频] 媒体播放器已初始化（两阶段: mpv核心后台+GL主线程收尾）\n");
+        LOGI("[视频] 媒体播放器已初始化（两阶段: mpv核心后台+GL主线程收尾）\n");
         // 计时公平窗口 — init 完成后重新起算, 预读获得完整窗口
         s_pendingT0 = platformGetTime();
     }
@@ -2535,7 +2535,7 @@ void tryCompletePendingVideo() {
     // （播放实例 loadFile 会 enableHardwareDecode → GL 互操作渲染路径）。
     if (fcc::envGet("FCC_NO_VPREFETCH")) {
         if (media::loadFile(v.pendingVideoPath, v.pendingVideoStartTime, /*startPaused=*/false)) {
-            dbgPrint("[视频] FCC_NO_VPREFETCH cold load: %s\n", v.pendingVideoPath.c_str());
+            LOGD("[视频] FCC_NO_VPREFETCH cold load: %s\n", v.pendingVideoPath.c_str());
             v.isVideo = v.pendingVideoIsVideo;
             v.isAnimatedGif = v.pendingVideoIsGif;
             v.videoFullscreen = false;
@@ -2544,7 +2544,7 @@ void tryCompletePendingVideo() {
             v.pendingVideoInit = false;
             v.pendingVideoPath.clear();
         } else {
-            dbgPrint("[视频] FCC_NO_VPREFETCH cold load 失败: %s\n", v.pendingVideoPath.c_str());
+            LOGW("[视频] FCC_NO_VPREFETCH cold load 失败: %s\n", v.pendingVideoPath.c_str());
         }
         return;
     }
@@ -2592,7 +2592,7 @@ void tryCompletePendingVideo() {
                               (s_pendingFirst ? 0.04 : 0.29);  // 回拨, 下tick重查
                 return;
             }
-            dbgPrint("[视频] #1918 pending超时(%.0fms)→冷加载: %s\n",
+            LOGW("[视频] #1918 pending超时(%.0fms)→冷加载: %s\n",
                      (platformGetTime() - s_pendingT0) * 1000.0,
                      v.pendingVideoPath.c_str());
             s_pendingFirst = false;
@@ -2611,7 +2611,7 @@ void tryCompletePendingVideo() {
                 // (#2608) 冷启动完成 — 补一次邻居预读（冷启动期被 s_pendingFirst
                 // 跳过；此刻 active 已受理，邻居装载钉 null AO 无 wasapi 争用）
                 prefetchNeighborMedia(s_lastNavDir);
-                dbgPrint("[视频] #1918 pending超时冷加载完成: %s\n",
+                LOGI("[视频] #1918 pending超时冷加载完成: %s\n",
                          v.currentSource.c_str());
                 if (v.isMusic && v.baseH < 1.0f) {
                     float maxW = v.musicFullscreen ? (float)v.screenW
@@ -2630,7 +2630,7 @@ void tryCompletePendingVideo() {
         return;
     }
 
-    dbgPrint("[视频] 异步预读完成并晋升: %s\n", v.pendingVideoPath.c_str());
+    LOGI("[视频] 异步预读完成并晋升: %s\n", v.pendingVideoPath.c_str());
     // promote 的预读槽是独立 VideoPlayer 实例, 重新同步该视频 overlay 模式
     media::setStereoMode(g_overlay.vrStereoModeFor(v.pendingVideoPath));
     v.isVideo = v.pendingVideoIsVideo;
