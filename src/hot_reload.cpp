@@ -272,7 +272,7 @@ void cycleFinish(CycleState c) {
     // 失败=真实问题(bad注入编译错误), 照常toast报具体错误。
     // silent成功仍走成功报告判定(失败后首次成功=修复闭环, 下方)。
     if (silent && !failed && s_successReported) {
-        dbgPrint("[hot-reload] toast(silent, 纯注入成功不弹): %s\n",
+        LOGD("[hot-reload] toast(silent, 纯注入成功不弹): %s\n",
                  text.c_str());
         return;
     }
@@ -280,7 +280,7 @@ void cycleFinish(CycleState c) {
     // label), 全文哈希致「不再提示」屏蔽失效 → 传稳定类别键按类屏蔽
     g_viewer.showToast(text, dur, failed ? kToastColReloadFail : kToastColReloadOk,
                        failed ? "重载失败" : "已重载");
-    dbgPrint("[hot-reload] toast: %s\n", text.c_str());   // headless验证
+    LOGD("[hot-reload] toast: %s\n", text.c_str());   // headless验证
     // 重载失败弹独立报错窗口(只读文本框贴图片左侧, 追加不覆盖,
     // 清除/关闭按钮), 显示完整错误文本(toast只有首行截断); 成功不弹。
     // 成功经 reportInfo 追加(仅窗口已打开时)。silent纯注入成功仅"失败后
@@ -406,7 +406,7 @@ void runBaseSnapshotJob() {
                                                        /*fullSet=*/true)) {
         if (shaderMgr::version() != v0) {
             // 编译期间有新派发(源码可能变了): 不推进快照防混合集, 稍后重试
-            dbgPrint("[hot-reload] #2547 补编期间版本前进(源码/激活集变化), "
+            LOGD("[hot-reload] #2547 补编期间版本前进(源码/激活集变化), "
                      "稍后重试\n");
             armBaseSnapshot(nowSec() + 5.0);
             return;
@@ -416,13 +416,13 @@ void runBaseSnapshotJob() {
         // arm即上次换装/init后≥5s空闲, 注入态已稳定; 缓存全HIT零成本。
         particles::ParticleSystem::precompileInjectedSet(false, !warpSerial,
                                                          /*fullSet=*/true);
-        dbgPrint("[hot-reload] #2547 注入版程序集空闲补编完成(下次启动直达)\n");
+        LOGI("[hot-reload] #2547 注入版程序集空闲补编完成(下次启动直达)\n");
         int snap = shaderMgr::snapshotLastGood();
         if (snap > 0)
-            dbgPrint("[hot-reload] #1990 last-good快照已空闲收敛到最新源码(%d文件)\n",
+            LOGI("[hot-reload] #1990 last-good快照已空闲收敛到最新源码(%d文件)\n",
                      snap);
     } else {
-        dbgPrint("[hot-reload] #1990 base程序集构建失败, 快照保持旧版(下次周期重试)\n");
+        LOGW("[hot-reload] #1990 base程序集构建失败, 快照保持旧版(下次周期重试)\n");
     }
 }
 
@@ -441,7 +441,7 @@ void maybeRunBaseSnapshot(double now) {
         std::lock_guard<std::mutex> lk(s_baseMtx);
         s_baseSnapAt = 0.0;
     }
-    dbgPrint("[hot-reload] #1990 空闲窗口: 后台补编base程序集+推进last-good快照\n");
+    LOGI("[hot-reload] #1990 空闲窗口: 后台补编base程序集+推进last-good快照\n");
     postGlJob(runBaseSnapshotJob);
 }
 
@@ -458,7 +458,7 @@ void dispatchParticles(unsigned long long seq) {
     if (!particles::ownerFirstFrameDone()) {
         static double s_lastSkipLog = -10.0;
         if (nowSec() - s_lastSkipLog > 2.0) {
-            dbgPrint("[hot-reload] particles组启动静默期, 跳过派发(首帧就绪后事件重派)\n");
+            LOGD("[hot-reload] particles组启动静默期, 跳过派发(首帧就绪后事件重派)\n");
             s_lastSkipLog = nowSec();
         }
         cycleAbandon(seq);
@@ -467,7 +467,7 @@ void dispatchParticles(unsigned long long seq) {
     }
     bool idle = false;
     if (!s_partInflight.compare_exchange_strong(idle, true)) {
-        dbgPrint("[hot-reload] particles组在飞, 跳过本轮派发(冷却后重试)\n");
+        LOGD("[hot-reload] particles组在飞, 跳过本轮派发(冷却后重试)\n");
         cycleAbandon(seq);
         // 同静默期 — 在飞期文件dirty已被collect消费, 重标防丢失
         shaderMgr::markGroupDirty("particles");
@@ -475,7 +475,7 @@ void dispatchParticles(unsigned long long seq) {
     }
     unsigned gen = shaderMgr::injectGen();
     if (particles::particleRouteActive()) {
-        dbgPrint("[hot-reload] particles组后台编译开始 (via=hr-bg)\n");
+        LOGD("[hot-reload] particles组后台编译开始 (via=hr-bg)\n");
         postGlJob([gen, seq] {
             particles::ParticleSystem* sysArr[2] = {particles::g_particleSystem,
                                                     particles::g_particleSystemFS};
@@ -488,7 +488,7 @@ void dispatchParticles(unsigned long long seq) {
                 anyBuilt = true;
                 if (!sys->buildReloadProgs(*n)) {
                     // 编译失败: owner线程走adopt失败分支(保留旧+错误上报)
-                    dbgPrint("[hot-reload] particles后台编译失败, 保留旧shader\n");
+                    LOGW("[hot-reload] particles后台编译失败, 保留旧shader\n");
                     if (!anyFail) firstErr = dx11LastShaderError();
                     anyFail = true;
                     particles::particleRunOnOwner([sys] {
@@ -533,7 +533,7 @@ void dispatchParticles(unsigned long long seq) {
                     if (++s_failStreak < 10) {
                         keepDirty = true;
                     } else {
-                        dbgPrint("[hot-reload] #2077 particles组重建连续"
+                        LOGW("[hot-reload] #2077 particles组重建连续"
                                  "失败%d次, 停止重试(等待注入内容变化)\n",
                                  s_failStreak);
                     }
@@ -580,7 +580,7 @@ void dispatchFxGroup(unsigned long long seq, const char* group,
                      bool (*tryBegin)(), bool (*compile)(Build&),
                      void (*adopt)(Build&), void (*end)()) {
     if (!tryBegin()) {
-        dbgPrint("[hot-reload] %s组在飞, 跳过本轮派发(冷却后重试)\n", group);
+        LOGD("[hot-reload] %s组在飞, 跳过本轮派发(冷却后重试)\n", group);
         cycleAbandon(seq);
         shaderMgr::markGroupDirty(group);
         return;
@@ -638,7 +638,7 @@ void dispatchGroups(const std::vector<std::string>& files,
     // files空=纯注入派发(lua启动登记/守护重提交), 非用户文件改动
     // → 成功不toast
     const bool injectOnly = files.empty();
-    dbgPrint("[hot-reload] dispatch @%.1fs label=%s groups=%zu%s\n",
+    LOGD("[hot-reload] dispatch @%.1fs label=%s groups=%zu%s\n",
              nowSec(), label.c_str(), groups.size(),
              injectOnly ? " (inject-only)" : "");
     int n = 0;
@@ -659,7 +659,7 @@ void dispatchGroups(const std::vector<std::string>& files,
             snprintf(buf, sizeof(buf), _("已重载: %s"), label.c_str());
             // (#2893) label动态 → 稳定身份键
             g_viewer.showToast(buf, 3.0, kToastColReloadOk, "已重载");
-            dbgPrint("[hot-reload] toast: 已重载: %s\n", label.c_str());
+            LOGI("[hot-reload] toast: 已重载: %s\n", label.c_str());
         }
         return;
     }
@@ -804,7 +804,7 @@ static void emitUnloadCode(const std::string& pkg,
     code += "fcc.env_set('lua.extensions',out) end) ";
     code += "end";
     plugins().luaExec(code.c_str());
-    dbgPrint("[hot-reload] 扩展包卸载清场: %s (prefix=%s)\n", pkg.c_str(),
+    LOGD("[hot-reload] 扩展包卸载清场: %s (prefix=%s)\n", pkg.c_str(),
              dirPrefixU8.c_str());
 }
 // loadExtensionPackage/unloadExtensionPackage 公共实现见匿名命名空间之后
@@ -932,7 +932,7 @@ int extScan(double now, bool force = false) {
     if (!s_extInit) {
         s_extSnap = std::move(cur);
         s_extInit = true;
-        dbgPrint("[hot-reload] extensions快照就绪 (%zu文件, 本地目录%zu)\n",
+        LOGI("[hot-reload] extensions快照就绪 (%zu文件, 本地目录%zu)\n",
                  s_extSnap.size(), s_localSeenDirs.size());
         return 0;
     }
@@ -997,7 +997,7 @@ int extScan(double now, bool force = false) {
         if (!isLocal && pkg.find('.') != std::string::npos &&
             pkgs.size() == 1 && s_extPend.count(pkg)) {
             // 变化的是extensions下的散文件(非包目录): 无lua可跑, 跳过
-            dbgPrint("[hot-reload] 非包文件变化跳过: %s\n", pkg.c_str());
+            LOGD("[hot-reload] 非包文件变化跳过: %s\n", pkg.c_str());
             continue;
         }
         // 扩展开关(extension_enabled:<pkg>, 默认启用; 同启动装载语义):
@@ -1005,7 +1005,7 @@ int extScan(double now, bool force = false) {
         {
             auto sw = g_config.extensionSwitches.find(pkgName);
             if (sw != g_config.extensionSwitches.end() && !sw->second) {
-                dbgPrint("[hot-reload] 扩展已禁用跳过重跑: %s\n",
+                LOGD("[hot-reload] 扩展已禁用跳过重跑: %s\n",
                          pkgName.c_str());
                 continue;
             }
@@ -1017,7 +1017,7 @@ int extScan(double now, bool force = false) {
         if (isLocal && !s_localSeenDirs.count(pkg.substr(1))) {
             emitUnloadCode(pkgName, pkgDir.u8string() + "\\");
             fired++;
-            dbgPrint("[hot-reload] 本地扩展目录已注销, 清场: %s\n",
+            LOGD("[hot-reload] 本地扩展目录已注销, 清场: %s\n",
                      pkgName.c_str());
             continue;
         }
@@ -1091,7 +1091,7 @@ int extScan(double now, bool force = false) {
         code += "end end";
         int64_t id = plugins().luaExec(code.c_str());
         fired++;
-        dbgPrint("[hot-reload] 扩展重跑已投递 pkg=%s%s scripts=%zu task=%lld\n",
+        LOGD("[hot-reload] 扩展重跑已投递 pkg=%s%s scripts=%zu task=%lld\n",
                  isLocal ? "(local) " : "", pkgName.c_str(), scripts.size(),
                  (long long)id);
     }
@@ -1182,7 +1182,7 @@ static void luaScanInit() {
     luaCollect(cur, changed);
     s_luaSnap = std::move(cur);
     s_luaInit = true;
-    dbgPrint("[hot-reload] lua目录快照就绪 (%zu文件)\n", s_luaSnap.size());
+    LOGI("[hot-reload] lua目录快照就绪 (%zu文件)\n", s_luaSnap.size());
 }
 
 // 强制扫描: 变更/新增脚本重跑(快照同步含删除)。返回true=有重跑投递。
@@ -1223,7 +1223,7 @@ static bool luaScanForce() {
     code += "else if fcc.rpc then fcc.rpc('ui','reload_info',";
     code += "{label='" + label + "',toast=true}) end end end";
     int64_t id = plugins().luaExec(code.c_str());
-    dbgPrint("[hot-reload] lua强制重跑已投递 scripts=%zu task=%lld\n",
+    LOGD("[hot-reload] lua强制重跑已投递 scripts=%zu task=%lld\n",
              changed.size(), (long long)id);
     return true;
 }
@@ -1316,7 +1316,7 @@ static void onFpkMapChanged() {
 }
 
 static void forceScanAll(double now) {
-    dbgPrint("[hot-reload] 强制扫描开始 (Ctrl+L)\n");
+    LOGI("[hot-reload] 强制扫描开始 (Ctrl+L)\n");
     bool any = false;
     std::string report;   // 扫描级变更汇总(变更/新增/删除明细进dbgPrint)
 
@@ -1345,7 +1345,7 @@ static void forceScanAll(double now) {
                 report += rb;
             }
             for (auto& f : d.changedAndAdded)
-                dbgPrint("[hot-reload] Ctrl+L shader变更/新增: %s\n",
+                LOGD("[hot-reload] Ctrl+L shader变更/新增: %s\n",
                          f.c_str());
             shaderMgr::markPathsDirty(d.changedAndAdded);
         }
@@ -1375,7 +1375,7 @@ static void forceScanAll(double now) {
                 report += rb;
             }
             for (auto& f : d.changedAndAdded) {
-                dbgPrint("[hot-reload] Ctrl+L 扩展变更/新增: %s\n", f.c_str());
+                LOGD("[hot-reload] Ctrl+L 扩展变更/新增: %s\n", f.c_str());
                 s_extPend.insert(f);
             }
         }
@@ -1415,7 +1415,7 @@ static void forceScanAll(double now) {
                          _("本地扩展"), ch, ad, de);
                 report += rb;
                 for (auto& f : changed) {
-                    dbgPrint("[hot-reload] Ctrl+L 本地扩展变更/新增: %s\n",
+                    LOGD("[hot-reload] Ctrl+L 本地扩展变更/新增: %s\n",
                              f.c_str());
                     s_extPend.insert(f);
                 }
@@ -1431,7 +1431,7 @@ static void forceScanAll(double now) {
 
     if (!any) {
         g_viewer.showToast(_("强制扫描: 无变更"), 2.5);
-        dbgPrint("[hot-reload] 强制扫描: 无变更\n");
+        LOGD("[hot-reload] 强制扫描: 无变更\n");
     } else if (!report.empty()) {
         // 尾部"; "清理; 重载各域自带"已重载/失败"toast, 此处只报扫描事实
         size_t end = report.size();
@@ -1442,7 +1442,7 @@ static void forceScanAll(double now) {
         snprintf(t, sizeof(t), _("强制扫描: %s"), report.c_str());
         // (#2893) report动态(变更域列表) → 稳定身份键
         g_viewer.showToast(t, 4.0, kToastColDefault, "强制扫描");
-        dbgPrint("[hot-reload] toast: %s\n", t);
+        LOGD("[hot-reload] toast: %s\n", t);
     }
 }
 
@@ -1511,7 +1511,7 @@ void init() {
     }
     s_glThrH = dx11SpawnCompileThread(&glThreadThunk, nullptr);   // (#2595) 8MB栈(见namespace helper)
 #endif
-    dbgPrint("[hot-reload] 资源热重载中心已启动 (watcher+后台编译线程)\n");
+    LOGI("[hot-reload] 资源热重载中心已启动 (watcher+后台编译线程)\n");
 }
 
 void shutdown() {
@@ -1539,13 +1539,13 @@ void shutdown() {
         if (idle) {
             sGlThrJoin();
         } else {
-            dbgPrint("[hot-reload] 退出: 后台编译job 8s未完成, detach由"
+            LOGW("[hot-reload] 退出: 后台编译job 8s未完成, detach由"
                      "进程退出终止(不阻塞退出)\n");
             sGlThrDetach();
         }
     }
 #endif
-    dbgPrint("[hot-reload] 资源热重载中心已停止\n");
+    LOGI("[hot-reload] 资源热重载中心已停止\n");
 }
 
 void setParticlesLegacyFallback(int (*fn)()) { s_legacyFallback = fn; }
@@ -1636,7 +1636,7 @@ void loadExtensionPackage(const std::string& pkgUtf8,
     code += "local s=((fcc.rpc and fcc.rpc('app','i18n',{key='已加载'}) or {}).text) or '已加载' ";
     code += "fcc.show_toast('" + luaEsc(pkgUtf8) + " '..s, 3) end end end";
     plugins().luaExec(code.c_str());
-    dbgPrint("[hot-reload] 扩展包运行期装载: %s (%zu 脚本)\n", pkgUtf8.c_str(),
+    LOGI("[hot-reload] 扩展包运行期装载: %s (%zu 脚本)\n", pkgUtf8.c_str(),
              scripts.size());
 }
 
@@ -1666,7 +1666,7 @@ void loadLuaScript(const std::string& pkgUtf8, const std::string& pathUtf8) {
     code += "toast=tostring(bad[1]):gsub('[\\r\\n]',' '):sub(1,100)}) end ";
     code += "end end";
     plugins().luaExec(code.c_str());
-    dbgPrint("[hot-reload] 内置脚本装载: %s (%s)\n", pkgUtf8.c_str(),
+    LOGI("[hot-reload] 内置脚本装载: %s (%s)\n", pkgUtf8.c_str(),
              pathUtf8.c_str());
 }
 
