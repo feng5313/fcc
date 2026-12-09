@@ -404,13 +404,13 @@ static void fccLuaPumpDrainOnExit() {
         if (rid == s_luaTaskId) {
             fccLuaPrintResult(std::string(rbuf));
             s_luaDone = true;
-            dbgPrint("[fcc] --lua 结果已退出前排水打印\n");
+            LOGD("[fcc] --lua 结果已退出前排水打印\n");
             return;
         }
         if (rid > 0) debugServerStashLuaResult(rid, rbuf);
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    dbgPrint("[fcc] --lua 排水2s仍无结果(脚本可能仍在执行/挂起)\n");
+    LOGW("[fcc] --lua 排水2s仍无结果(脚本可能仍在执行/挂起)\n");
 }
 
 // ============================================================================
@@ -560,7 +560,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             MessageBoxW(nullptr, msg, L"fcc", MB_ICONERROR | MB_OK);
             ExitProcess(1);
         }
-        dbgPrint("[selfseal] 自校验通过 %.1fms\n", sealMs);
+        LOGI("[selfseal] 自校验通过 %.1fms\n", sealMs);
     }
 #endif
     // #2233五轮根修: D3D设备创建在 main 第一行同步执行 — 探针A/B铁证:
@@ -677,7 +677,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
                 if (fpOk) {
                     int sw, sh;                // (#2560) 与主链fbW/fbH同源(物理分辨率)
                     bootPrimaryPhysSize(&sw, &sh);
-                    dbgPrint("[fcc] #2560 无参启动出厂图WARP先行: %s\n", fp.c_str());
+                    LOGI("[fcc] #2560 无参启动出厂图WARP先行: %s\n", fp.c_str());
                     warpboot::prepareAsyncKick(fp.c_str(), sw, sh, sw, sh, true);
                 } else {
                     dx11CreateDeviceAsync();  // 出厂图不可得: 原无图路径
@@ -1021,9 +1021,9 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         }
         g_config.debug = cliLog;
         setDebugEnabled(cliLog, "");
-        dbgPrint("[fcc] main 入口, argc=%d\n", argc);
+        LOGD("[fcc] main 入口, argc=%d\n", argc);
         for (int i = 0; i < argc; i++)
-            dbgPrint("[fcc] argv[%d]=%s\n", i, argv[i]);
+            LOGD("[fcc] argv[%d]=%s\n", i, argv[i]);
     }
 
     // (#2345) 设备创建耗时补打印 — main 首行的同步创建早于 logger 就绪，那条
@@ -1032,7 +1032,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     {
         extern double g_fccDevCreateMs, g_fccDevLockWaitMs, g_fccDevPickMs;
         if (g_fccDevCreateMs >= 0)
-            dbgPrint("[启动] 设备创建(main首行): %.0fms (GPU锁等待%.0fms, 枚举%.0fms)\n",
+            LOGD("[启动] 设备创建(main首行): %.0fms (GPU锁等待%.0fms, 枚举%.0fms)\n",
                      g_fccDevCreateMs, g_fccDevLockWaitMs, g_fccDevPickMs);
     }
 
@@ -1579,7 +1579,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // 微量不释放, 避免 wine 堆/CRT 堆互访风险); 探测失败退化 "Z:"+斜杠翻转;
     // 再以 GetFileAttributesW 存在性验证, 不存在保留原样(防误伤非路径参数)。
     if (fccRunningUnderWine()) {
-        dbgPrint("[fcc] Wine 环境: %s (dcomp 不可用, 呈现降级见 [DX11] 日志)\n",
+        LOGD("[fcc] Wine 环境: %s (dcomp 不可用, 呈现降级见 [DX11] 日志)\n",
                  fccWineVersion() ? fccWineVersion() : "(版本未知)");
         HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
         typedef char* (CDECL *PFN_wine_get_dos_file_name)(const char*);
@@ -1605,7 +1605,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             std::wstring wd(wl - 1, 0);
             MultiByteToWideChar(CP_UTF8, 0, dos.c_str(), -1, wd.data(), wl);
             if (GetFileAttributesW(wd.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                dbgPrint("[fcc] wine 路径转换: %s -> %s\n", a.c_str(), dos.c_str());
+                LOGD("[fcc] wine 路径转换: %s -> %s\n", a.c_str(), dos.c_str());
                 a = dos;
             }
         }
@@ -1781,7 +1781,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
                 fccForceExitNow(1);
             }
         }
-        dbgPrint("[fcc] --lua 待执行(%s, %zu 字节), 应用启动后经 lua 插件运行\n",
+        LOGD("[fcc] --lua 待执行(%s, %zu 字节), 应用启动后经 lua 插件运行\n",
                  s_luaIsFile ? "文件" : "代码串", s_luaCode.size());
     }
 
@@ -1851,10 +1851,10 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     }
 
     std::string pathArg = ap.get<std::string>("path");
-    dbgPrint("[fcc] 版本: %s 构建类型: %s 调试信息: %s 编译时间: %s %s\n", FCC_VERSION_STR,
+    LOGI("[fcc] 版本: %s 构建类型: %s 调试信息: %s 编译时间: %s %s\n", FCC_VERSION_STR,
              FCC_BUILD_TYPE, FCC_DEBUG_INFO, FCC_BUILD_DATE, FCC_BUILD_TIME);
 
-    dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0, pathArg.c_str());
+    LOGD("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0, pathArg.c_str());
     bool noExit = ap.get<bool>("--no-exit");
     g_noExit = noExit;
     // 强制多开标志(单实例检查前消费, 见下方单实例块)
@@ -1875,7 +1875,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
 #endif
     if (forceCPU) {
         setForceCPUSoftBody(true);
-        dbgPrint("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
+        LOGD("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
                  "  左上角: backend/cpuSteps/gpuSteps. 整机CPU%%低=单步工作量小, 不是限核.\n");
     }
     // ---- #2410 分享程序: 安装版无参数启动且尾部含 share/ 挂载数据 →
@@ -1885,7 +1885,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         std::string shareMedia = shareprog::startupDetect();
         if (!shareMedia.empty()) {
             pathArg = shareMedia;
-            dbgPrint("[share] 分享程序启动, 媒体重定向: %s\n", pathArg.c_str());
+            LOGI("[share] 分享程序启动, 媒体重定向: %s\n", pathArg.c_str());
         }
     }
     // 弱GPU自适应画质 — 安装程序模式自动档从"低"起步(安装默认值检测,#2344);
@@ -1921,7 +1921,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
 
     if (pathArg.empty()) {
         vacc::setEmbeddedStartup();
-        dbgPrint("[fcc] 无参数启动，显示 res/fcc.jpg\n");
+        LOGD("[fcc] 无参数启动，显示 res/fcc.jpg\n");
     }
 
     // ---- 付费体系启动接线（docs/pay.md §8 P2）：参数解析后、UI 前，明文侧仅触发 ----
@@ -1990,7 +1990,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             s_cudaDevicesOverride.empty() ? g_config.cudaVisibleDevices : s_cudaDevicesOverride;
         if (!cvd.empty()) {
             SetEnvironmentVariableA("CUDA_VISIBLE_DEVICES", cvd.c_str());
-            dbgPrint("[CUDA设备] CUDA_VISIBLE_DEVICES=%s (%s)\n", cvd.c_str(),
+            LOGD("[CUDA设备] CUDA_VISIBLE_DEVICES=%s (%s)\n", cvd.c_str(),
                      s_cudaDevicesOverride.empty() ? "fcc.json display.cuda_visible_devices"
                                                    : "--cuda-visible-devices");
         }
@@ -2001,7 +2001,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // 该类机器 SR 默认锁 RTX2080Ti 本就无法用 CUDA)。
     if (!dx11HasNvidiaAdapter() && g_config.srEnabled) {
         g_config.srEnabled = false;
-        dbgPrint("[启动] 无NVIDIA设备: 强制禁SR(防onnxruntime在非NVIDIA驱动上回退崩溃)\n");
+        LOGW("[启动] 无NVIDIA设备: 强制禁SR(防onnxruntime在非NVIDIA驱动上回退崩溃)\n");
     }
     // ---- audio域预热(主线程; #2077): XAudio2 首次创建所在线程决定 COM MTA
     // 生命周期 — 若惰性到 RPC/HTTP 线程创建, 该连接线程退出时隐式
@@ -2013,7 +2013,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     fccaudio::ensure();
     // 应用持久化的特效级别(默认自动; 固定档立即生效)。
     // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。
-    dbgPrint("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
+    LOGD("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
     aq::setMode(g_config.fxQuality);
 
     // 统一日志: 配置要求始终记录 → 直接开启(%TEMP%\fcc_log.txt)
@@ -2050,7 +2050,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     bootMark("插件段起点(load之前)");  // (#2345) 打点
     // #2410: 分享内容为音乐(g_shareMusic)时需 mpv 插件播放 — 正常加载
     if (selfinst::g_installerMode && !selfinst::g_shareMusic) {
-        dbgPrint("[fcc] 安装程序模式: 跳过插件加载(预览纯内置特效, 零lua注入)\n");
+        LOGD("[fcc] 安装程序模式: 跳过插件加载(预览纯内置特效, 零lua注入)\n");
     } else {
         plugins().setCommandLine(argc, argv);
         // #2410 音乐分享: %TEMP%\fcc_self\plugins(安装版插件提取目录)内
@@ -2062,19 +2062,19 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
                 std::string dirUtf8 =
                     fcc::pathToUtf8(std::filesystem::path(wt) / L"fcc_self" / L"plugins");
                 if (int nSw = mpvfetch::applyPendingSwaps(dirUtf8))
-                    dbgPrint("[share] applied %d pending swap(s) in fcc_self\\plugins\n", nSw);
+                    LOGI("[share] applied %d pending swap(s) in fcc_self\\plugins\n", nSw);
             }
         }
         // 运行中重下载的 dll 占位换名(插件加载前 dll 未被占用, 此刻必成功);
         // libmpv 一键下载与插件市场下载的 *.dll.new 共用本机制
         if (int nSw = mpvfetch::applyPendingSwaps(mpvfetch::exePluginsDirUtf8()))
-            dbgPrint("[mpv_fetch] applied %d pending *.dll.new swap(s)\n", nSw);
+            LOGI("[mpv_fetch] applied %d pending *.dll.new swap(s)\n", nSw);
         // 清理「扩展」页删除被加载插件时的 *.dll.deleted 改名占位
         if (int nDl = mpvfetch::cleanDeletedPlugins(mpvfetch::exePluginsDirUtf8()))
-            dbgPrint("[mpv_fetch] cleaned %d *.dll.deleted placeholder(s)\n", nDl);
+            LOGD("[mpv_fetch] cleaned %d *.dll.deleted placeholder(s)\n", nDl);
         // 清理被占用扩展删除时的 extensions/*.deleted 占位目录
         if (int nEd = mpvfetch::cleanDeletedExtensions())
-            dbgPrint("[mpv_fetch] cleaned %d *.deleted extension dir(s)\n", nEd);
+            LOGD("[mpv_fetch] cleaned %d *.deleted extension dir(s)\n", nEd);
         plugins().load(g_config.mpvPluginEnabled);
         bootMark("plugins.load已返回(应为µs级异步)");  // (#2345)
     }
@@ -2104,17 +2104,17 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
     // 驻留判定与下方 applyResidentMode 启动逻辑一致：音乐始终驻留、
     // 无参数启动(embeddedDisplay)固定驻留、否则由 defaultResidentMode 决定。
     if (diagMode) {
-        dbgPrint("[fcc] 诊断模式(--debug/--log/--host/--lua): 跳过单实例检查\n");
+        LOGD("[fcc] 诊断模式(--debug/--log/--host/--lua): 跳过单实例检查\n");
     } else if (allowMultiCli) {
         // --allow-multi 强制多开 — fcc_cli代理恒附加本参数,
         //   调试/多实例场景并存(不杀已有实例, 端口须显式区分防8620撞车)
-        dbgPrint("[fcc] --allow-multi: 强制跳过单实例检查(多开并存)\n");
+        LOGD("[fcc] --allow-multi: 强制跳过单实例检查(多开并存)\n");
     } else {
         bool startupResident = vacc::embeddedDisplay() ||
                                ImageList::isMusicFile(utf8ToPath(pathArg)) ||
                                !g_config.defaultResidentMode;
         if (g_config.allowMultiInstance && startupResident) {
-            dbgPrint("[fcc] 允许多开: 跳过单实例检查(驻留模式启动)\n");
+            LOGD("[fcc] 允许多开: 跳过单实例检查(驻留模式启动)\n");
         } else {
             killExistingInstance(!g_config.allowMultiInstance);
         }
@@ -2150,14 +2150,14 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
 #ifdef _WIN32
     // 登录恢复：注入桌面背景媒体路径（须在目录扫描之前）
     if (desktopWallpaperPrepareStartup(desktopWallpaperCli, pathArg)) {
-        dbgPrint("[fcc] 桌面背景模式启动\n");
+        LOGI("[fcc] 桌面背景模式启动\n");
     }
 #endif
 
     if (pathArg.empty() || pathArg == "embedded://fcc.jpg" || pathArg == "__embedded__") {
         vacc::setEmbeddedStartup();
         pathArg = fpk::factoryImagePath();
-        dbgPrint("[fcc] 显示 %s\n", pathArg.c_str());
+        LOGI("[fcc] 显示 %s\n", pathArg.c_str());
     }
 
     // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
@@ -2188,7 +2188,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         ImageList::setClothOnlyImages(true);
         g_config.clothEnabled = true;
         if (g_config.airwaveIdleMult < 1.0f) g_config.airwaveIdleMult = 1.0f;
-        dbgPrint("[--always-clothes] 仅静止图 + 强制全图布料; "
+        LOGD("[--always-clothes] 仅静止图 + 强制全图布料; "
                  "布料未就绪绝不 Present 平面图\n");
     }
 
@@ -2243,7 +2243,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
         plugins().waitForScanDone(10000);   // 序14(#3116): 条件变量等扫描完成（即时醒），超时兜底不变
         if (plugins().pluginsScanned() && plugins().hasCustomFormats() &&
             vacc::images().empty()) {
-            dbgPrint("[Startup] plugin formats registered (+%.0fms), rebuild image list\n",
+            LOGI("[Startup] plugin formats registered (+%.0fms), rebuild image list\n",
                      (platformGetTime() - tSync) * 1000.0);
             rebuild();
         }
@@ -2294,7 +2294,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             pathArg = fpk::factoryImagePath();
             vacc::images().buildSingle(utf8ToPath(pathArg));
         } else {
-            dbgPrint("未找到图片\n");
+            LOGW("未找到图片\n");
             fccForceExitNow(1);
         }
     }
@@ -2302,7 +2302,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
              vacc::images().empty()
                  ? "(无图)"
                  : vacc::images().source(vacc::images().currentIndex()).c_str());
-    dbgPrint("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
+    LOGI("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
              (tDirEnd - tDirStart) * 1000, vacc::images().size());
 
     // ---- (#3044) 打开的图片文件为0字节(如"新建..."未保存产物/外部空文件)
@@ -2318,7 +2318,7 @@ void mainImplStartup(int argc, char** argv, MainStartupState& st) {
             g_pendingEnterEditor = true;
             g_pendingEditorPath = src0;
             wake::notify();   // 序14/16(#3116): pending须醒着消费(#2678)
-            dbgPrint("[fcc] 0字节图片文件, 进入编辑模式: %s\n", src0.c_str());
+            LOGD("[fcc] 0字节图片文件, 进入编辑模式: %s\n", src0.c_str());
         }
     }
 
