@@ -591,12 +591,13 @@ static void testPruneOldReports() {
     CHECK(!std::filesystem::exists(g_crashDir / "20260201_000000_C0000005.txt"));
     CHECK(std::filesystem::exists(g_crashDir / "wd_20260201_000000.txt"));
 
-    // --- 归档 map 保留（#2198 构建期归档，运行期按 mtime 留最新 5 份；
-    //     名字=指纹不可字典序，靠 ftLastWriteTime 排序；风主定量 5 份）---
-    banner("retention: archived maps keep newest 5 by mtime");
+    // --- 归档 map 保留（#2198 构建期归档，运行期未引用者按 mtime 留最新
+    //     kKeepMaps 份；名字=指纹不可字典序，靠 ftLastWriteTime 排序；
+    //     #3108: 5→25 — 并行高频重链下未引用档几小时冲光，25 ≈ 月级窗口）---
+    banner("retention: archived maps keep newest kKeepMaps(25) by mtime");
     setupCommon();
     std::filesystem::create_directories(g_crashDir / "maps");
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 30; i++) {
         char name[64];
         sprintf(name, "%016x.map", (unsigned)i);
         writeFileStr(g_crashDir / "maps" / name, "x");
@@ -604,20 +605,24 @@ static void testPruneOldReports() {
     }
     crashrep::startupCoreForTest();   // 无 pending.flag → 仅触发 prune
     int mLeft = 0;
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 30; i++) {
         char name[64];
         sprintf(name, "%016x.map", (unsigned)i);
         if (std::filesystem::exists(g_crashDir / "maps" / name)) mLeft++;
     }
-    CHECK_EQ_ULL(mLeft, 5);
+    CHECK_EQ_ULL(mLeft, 25);
+    CHECK(!std::filesystem::exists(g_crashDir / "maps" / "0000000000000000.map"));   // 最旧被裁
+    CHECK(!std::filesystem::exists(g_crashDir / "maps" / "0000000000000004.map"));
+    CHECK(std::filesystem::exists(g_crashDir / "maps" / "0000000000000005.map"));    // 保留起点
+    CHECK(std::filesystem::exists(g_crashDir / "maps" / "000000000000001d.map"));    // 最新全留
 
     // --- #2230: 报告驱动保留 — 现存 .txt 引用的指纹归档永不裁 ---
-    // 12 份归档 mtime 递增（i=0 最旧），报告引用最旧的 0000..0100
-    // （纯 mtime 留 5 模式下必被裁）→ 其保留，未引用的裁到 5 份兜底
+    // 30 份归档 mtime 递增（i=0 最旧），报告引用最旧的 0x100
+    // （纯 mtime 留 25 模式下必被裁）→ 其保留，未引用的裁到 25 份兜底
     banner("retention: archived maps referenced by reports are kept");
     setupCommon();
     std::filesystem::create_directories(g_crashDir / "maps");
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 30; i++) {
         char name[64];
         sprintf(name, "%016x.map", 0x100u + (unsigned)i);
         writeFileStr(g_crashDir / "maps" / name, "x");
@@ -632,12 +637,15 @@ static void testPruneOldReports() {
     CHECK(std::filesystem::exists(g_crashDir / "maps" /
                                   "0000000000000100.map"));   // 被引用保留
     int mLeft2 = 0;
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 30; i++) {
         char name[64];
         sprintf(name, "%016x.map", 0x100u + (unsigned)i);
         if (std::filesystem::exists(g_crashDir / "maps" / name)) mLeft2++;
     }
-    CHECK_EQ_ULL(mLeft2, 6);   // 5 兜底（未引用最新）+ 1 报告引用（最旧）
+    CHECK_EQ_ULL(mLeft2, 26);   // 25 兜底（未引用最新）+ 1 报告引用（最旧）
+    CHECK(!std::filesystem::exists(g_crashDir / "maps" / "0000000000000101.map"));   // 引用外最旧先裁
+    CHECK(!std::filesystem::exists(g_crashDir / "maps" / "0000000000000104.map"));
+    CHECK(std::filesystem::exists(g_crashDir / "maps" / "0000000000000105.map"));    // 兜底保留起点
 }
 
 // =====================================================================================
