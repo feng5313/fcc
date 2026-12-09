@@ -521,10 +521,9 @@ float3 dirAtElev(float3 lAz, float sinElev) {
 }
 
 // (#2873 风主令#14506①) 太阳是否位于**层底下方** — 层底视仰角 tanB =
-// cloudBase/(0.35·farM) (典型可见距离处层底的仰角)。太阳低于它 ⇒ 阳光不被本层
-// 遮挡, 层下半球仍有直射与地平辉带 (黄昏满铺云: 天空正常橙色/云底受照, 场景不得
-// 压全黑); 太阳高于它 ⇒ 层下半球只剩缝隙透入与地面反照 (正午满铺: 天空几乎全黑)。
-// 旧 altOpen 只看云底高度 (alt>0 即全开) → alt=1675 高日满铺云仍读亮蓝 ✗。
+// cloudBase/(0.35·farM) (典型可见距离处层底的仰角)。(#15921 后) 仅 duskGnd
+// (云底晨昏辉带地照混比) 消费 — 层的遮蔽 (gloom/sunTrans) 已与仰角无关
+// (低日光线远处掠穿本层, 见 cloudGloom 注释)。
 float sunBelowLayer() {
     // max(...,1) 防 farKm=0 (打包 pass 若未填层几何) 时 0/0 → NaN 污染 gloom/光照
     float tanB = cloudBase / max(farKm * 1000.0 * 0.35, 1.0);
@@ -537,23 +536,28 @@ float sunBelowLayer() {
 // exp 项是单散射 Beer, 两流 1/(1+τ/6) 是光学厚层的多次散射逃逸下限 (云滴 ω≈0.997,
 // 光不被吸收而是散射穿出) — cov/den/thk 拉满 → τ≈258 → T̄≈0.023 ⇒ 天空几乎全黑;
 // cov=0.29 → 缝隙主导 → gloom≈0.73 (只按被挡面积压暗, 不误杀缝隙天空)。
-// 太阳在层**下方** (黄昏) → gloom=1, 地平辉带照常照亮云底与层下天空。
+// (#15921 风主令) 旧: 太阳在层下方 (早晚/黄昏) → gloom=1 (地平辉带照常照亮层下
+// 天空) = 早晚天空亮度>中午的亮度序颠倒根因。物理: 低日太阳光线在远处 (云底高
+// 600m / tan5°≈11km 外) 必然掠穿本层, 光程更长 = 更暗 — 层的光学遮蔽与太阳仰角
+// 无关, 恒为面积平均透射 esc (拉满≈0.12 = 全天接近黑夜, 与正午同值)。
 float cloudGloom() {
     float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, density));
     float tau = density * 0.023 * densGain * 0.35 * cloudThick;
     float covT = max(exp(-tau), 1.0 / (1.0 + tau / 6.0));
     float esc = lerp(1.0, covT, saturate(coverage));
-    return lerp(1.0, esc, 1.0 - sunBelowLayer());
+    return esc;
 }
 
 // (#2873 风主令#14446 N1) 直射穿层透射 — 日盘/前向散射峰/云隙光的光必须沿视线到
 // 太阳的整条路不被本层挡才存在, 故只按单散射 Beer exp(-τ) 衰减 (不含两流逃逸地板,
 // 那是漫射本底的量); 缝隙仍全透。满云拉满 τ≈258 → ≈0 ⇒ 太阳不再在满云上留亮峰。
+// (#15921 风主令) 同 cloudGloom: 移除低日释放 (旧 sunBelowLayer 门控) — 直射
+// 低仰角掠穿光程更长, 透射只会更低, 不存在「太阳在层下直射不穿层」。
 float cloudSunTrans() {
     float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, density));
     float tau = density * 0.023 * densGain * 0.35 * cloudThick;
     float esc = lerp(1.0, exp(-tau), saturate(coverage));
-    return lerp(1.0, esc, 1.0 - sunBelowLayer());
+    return esc;
 }
 
 CloudLight cloudLightTerms() {

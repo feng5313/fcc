@@ -3854,11 +3854,51 @@ const char* cloudProbeJson() {
         return (d[y0 * N + x0] * (1 - gx) + d[y0 * N + x1] * gx) * (1 - gy)
              + (d[y1 * N + x0] * (1 - gx) + d[y1 * N + x1] * gx) * gy;
     };
+    // (#15921) lightPack 实际 GPU 值回读 (ps_sky 消费的 gloom/sunTrans 真值):
+    // 满云时层遮蔽随太阳仰角 (timeOfDay 序列) 的验证判据 — 释放根除后应恒≈esc
+    // 与仰角无关。2×2 RGBA32F staging 拷贝; 布局见 ps_clouds lightPack 注释。
+    float packGloom = -1.0f, packSunT = -1.0f, packAmb = -1.0f,
+          packGnd = -1.0f, packSun = -1.0f;
+    if (s_cloudLight.tex && s_lightPackValid) {
+        static ID3D11Texture2D* packStage = nullptr;
+        if (!packStage) {
+            D3D11_TEXTURE2D_DESC tp = {};
+            tp.Width = 2; tp.Height = 2; tp.MipLevels = 1; tp.ArraySize = 1;
+            tp.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            tp.SampleDesc.Count = 1; tp.Usage = D3D11_USAGE_STAGING;
+            tp.BindFlags = 0; tp.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            g_dx11.device->CreateTexture2D(&tp, nullptr, &packStage);
+        }
+        if (packStage) {
+            g_dx11.context->CopySubresourceRegion(packStage, 0, 0, 0, 0,
+                                                  s_cloudLight.tex, 0, nullptr);
+            D3D11_MAPPED_SUBRESOURCE mpk = {};
+            if (SUCCEEDED(g_dx11.context->Map(packStage, 0, D3D11_MAP_READ, 0, &mpk))) {
+                const float* pk = (const float*)mpk.pData;
+                const int pkPitch = (int)(mpk.RowPitch / 4);
+                auto pk4 = [&](int x, int y, float* v) {
+                    for (int k = 0; k < 4; k++) v[k] = pk[y * pkPitch + x * 4 + k];
+                };
+                float t0[4], t1[4], t2[4], t3[4];
+                pk4(0, 0, t0); pk4(1, 0, t1); pk4(0, 1, t2); pk4(1, 1, t3);
+                packGloom = t3[0];
+                packSunT = t3[1];
+                float amb[3] = { t0[3], t1[0], t1[1] };
+                float gnd[3] = { t1[2], t1[3], t2[0] };
+                packAmb = sqrtf(amb[0] * amb[0] + amb[1] * amb[1] + amb[2] * amb[2]);
+                packGnd = sqrtf(gnd[0] * gnd[0] + gnd[1] * gnd[1] + gnd[2] * gnd[2]);
+                packSun = sqrtf(t0[0] * t0[0] + t0[1] * t0[1] + t0[2] * t0[2]);
+                g_dx11.context->Unmap(packStage, 0);
+            }
+        }
+    }
     int n = snprintf(buf, sizeof(buf),
         "{\"ok\":true,\"timeSec\":%.4f,\"swapT\":%.4f,\"blend\":%.4f,"
         "\"ageShow\":%.4f,\"cycleDur\":%.4f,\"windAz\":%.1f,\"altM\":%.1f,"
-        "\"probes\":[",
-        d.timeSec, d.swapT, d.blend, d.ageShow, d.cycleDur, windAz, altM);
+        "\"pack\":{\"gloom\":%.4f,\"sunT\":%.4f,\"amb\":%.4f,\"gnd\":%.4f,"
+        "\"sun\":%.4f},\"probes\":[",
+        d.timeSec, d.swapT, d.blend, d.ageShow, d.cycleDur, windAz, altM,
+        packGloom, packSunT, packAmb, packGnd, packSun);
     for (int i = 0; i < 9 && n > 0 && n < (int)sizeof(buf) - 700; i++) {
         const float el = kEl[i / 3] * 3.14159265f / 180.0f;
         const float az = (windAz + kAzOff[i % 3]) * 3.14159265f / 180.0f;
