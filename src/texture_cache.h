@@ -124,6 +124,9 @@ void enqueueHiResUpgrade(const std::string& path);
 /// 主循环每帧调用：检查升级是否就绪，替换当前 viewer 纹理
 /// 替换后调用 suppressTextureRebuildFrames 防止物理被拍平
 void pollHiResUpgrade();
+/// hi-res 升级"仅内容替换"通知（实现 softbody_render.cpp）：softbody 下次
+/// checkSoftBodyRebuild 同步 textureId 但跳过 rebuild+impulse（一次性消费标记）
+void noteTextureContentOnlySwap();
 /// (#2983-R11) 矢量格式(PDF/SVG)看图放大升档: 显示需求(base×scale)超过当前
 /// 纹理分辨率 5% 时按量化档 M 请求 "path#dM" 高分辨率重光栅化(插件矢量重渲
 /// 染, 磁盘缓存含分辨率维度); 产物以原 path 为键覆盖像素缓存(origW=M 终止

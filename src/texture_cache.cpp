@@ -8,8 +8,6 @@
 #include "config.h"
 #include "tex_limits.h"  // g_maxTextureSize
 #include "stb_image.h"
-#include "softbody_render.h"  // suppressTextureRebuildFrames
-#include "photo_editor/editor.h"
 #include "watchdog.h"  // selfBudget(同步解码不可分片, 预算窗口防误报)
 #include "fcp_format.h"  // (#3045④) fcpParseGenBump/fcpParseGenCurrent
 #include "lock_stats.h"  // G-6(#3111) 锁竞争度量：锁点计时获取/持有
