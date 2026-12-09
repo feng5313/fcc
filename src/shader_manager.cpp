@@ -670,7 +670,7 @@ static void initLocked() {
     if (g_inited) return;
     g_inited = true;
     g_root = locateRoot();
-    dbgPrint("[shaderMgr] root=%s\n", g_root.empty() ? "<NOT FOUND>" : g_root.c_str());
+    LOGD("[shaderMgr] root=%s\n", g_root.empty() ? "<NOT FOUND>" : g_root.c_str());
 }
 
 // ------------------------------------------------ #include 预处理展开
@@ -722,7 +722,7 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
                            std::string& out,
                            const std::set<std::string>* activeTypes) {
     if (depth > kMaxIncludeDepth) {
-        dbgPrint("[shaderMgr] ERROR #include nesting >%d in %s\n",
+        LOGW("[shaderMgr] ERROR #include nesting >%d in %s\n",
                  kMaxIncludeDepth, curRel.c_str());
         return false;
     }
@@ -740,14 +740,14 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
             size_t q1 = line.find('"', h + 8);
             size_t q2 = (q1 == std::string::npos) ? std::string::npos : line.find('"', q1 + 1);
             if (q1 == std::string::npos || q2 == std::string::npos) {
-                dbgPrint("[shaderMgr] ERROR malformed #include in %s:%d\n",
+                LOGW("[shaderMgr] ERROR malformed #include in %s:%d\n",
                          curRel.c_str(), lineNo);
                 return false;
             }
             std::string inc = line.substr(q1 + 1, q2 - q1 - 1);
             std::string incFs = resolveInclude(inc, curRel);
             if (incFs.empty()) {
-                dbgPrint("[shaderMgr] ERROR #include \"%s\" not found (from %s:%d)\n",
+                LOGW("[shaderMgr] ERROR #include \"%s\" not found (from %s:%d)\n",
                          inc.c_str(), curRel.c_str(), lineNo);
                 return false;
             }
@@ -823,7 +823,7 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
             // 循环检测
             for (auto& s : stack) {
                 if (s == incFs) {
-                    dbgPrint("[shaderMgr] ERROR #include cycle: %s -> %s\n",
+                    LOGW("[shaderMgr] ERROR #include cycle: %s -> %s\n",
                              curRel.c_str(), inc.c_str());
                     return false;
                 }
@@ -831,7 +831,7 @@ static bool expandIncludes(const std::string& src, const std::string& curRel,
             std::string incBody;
             uint64_t mt; int64_t sz;
             if (!statFile(incFs, mt, sz) || !readFileUtf8(incFs, incBody)) {
-                dbgPrint("[shaderMgr] ERROR cannot read #include \"%s\" (from %s:%d)\n",
+                LOGW("[shaderMgr] ERROR cannot read #include \"%s\" (from %s:%d)\n",
                          inc.c_str(), curRel.c_str(), lineNo);
                 return false;
             }
@@ -879,7 +879,7 @@ static bool reloadEntryLocked(ShaderEntry& e) {
     if (!statFile(e.fsPath, mt, sz) || !readFileUtf8(e.fsPath, content)) {
         std::string gs;
         for (auto& g : e.groups) gs += gs.empty() ? g : "," + g;
-        dbgPrint("[shaderMgr] ERROR cannot read %s (groups=%s)\n",
+        LOGW("[shaderMgr] ERROR cannot read %s (groups=%s)\n",
                  e.fsPath.c_str(), gs.c_str());
         return false;
     }
@@ -939,7 +939,7 @@ void setActiveTypeFiles(const std::set<std::string>& names) {
     if (names == g_activeTypeFiles) return;
     g_activeTypeFiles = names;
     g_activeTypeGen++;
-    dbgPrint("[shaderMgr] activeTypeFiles -> %u module(s), gen=%u\n",
+    LOGD("[shaderMgr] activeTypeFiles -> %u module(s), gen=%u\n",
              (unsigned)names.size(), g_activeTypeGen);
 }
 
@@ -959,7 +959,7 @@ const char* getSource(const char* relPath, const char* group) {
     std::lock_guard<std::mutex> lk(g_mutex);
     initLocked();
     if (g_root.empty()) {
-        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        LOGW("[shaderMgr] ERROR shader root not found for %s\n", relPath);
         return nullptr;
     }
     std::string key(relPath);
@@ -1001,7 +1001,7 @@ bool getSourceCopy(const char* relPath, const char* group, std::string& out) {
     std::lock_guard<std::mutex> lk(g_mutex);
     initLocked();
     if (g_root.empty()) {
-        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        LOGW("[shaderMgr] ERROR shader root not found for %s\n", relPath);
         return false;
     }
     std::string key(relPath);
@@ -1034,7 +1034,7 @@ bool getSourceCopyBase(const char* relPath, std::string& out,
     std::lock_guard<std::mutex> lk(g_mutex);
     initLocked();
     if (g_root.empty()) {
-        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        LOGW("[shaderMgr] ERROR shader root not found for %s\n", relPath);
         return false;
     }
     std::string key(relPath);
@@ -1077,7 +1077,7 @@ static bool expandFullLocked(const char* relPath, const char* group,
     int64_t sz;
     if (!statFile(it->second.fsPath, mt, sz) ||
         !readFileUtf8(it->second.fsPath, content)) {
-        dbgPrint("[shaderMgr] ERROR cannot read %s (full expand)\n", relPath);
+        LOGW("[shaderMgr] ERROR cannot read %s (full expand)\n", relPath);
         return false;
     }
     if (content.find("#include") == std::string::npos) {
@@ -1096,7 +1096,7 @@ bool getSourceCopyFull(const char* relPath, const char* group, std::string& out)
     std::lock_guard<std::mutex> lk(g_mutex);
     initLocked();
     if (g_root.empty()) {
-        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        LOGW("[shaderMgr] ERROR shader root not found for %s\n", relPath);
         return false;
     }
     std::string expanded;
@@ -1121,7 +1121,7 @@ bool getSourceCopyBaseFull(const char* relPath, std::string& out) {
     std::lock_guard<std::mutex> lk(g_mutex);
     initLocked();
     if (g_root.empty()) {
-        dbgPrint("[shaderMgr] ERROR shader root not found for %s\n", relPath);
+        LOGW("[shaderMgr] ERROR shader root not found for %s\n", relPath);
         return false;
     }
     std::string expanded;
@@ -1196,7 +1196,7 @@ static bool detectLocked(bool* fileActivity) {
                 if (fileActivity) *fileActivity = true;
                 std::string gs;
                 for (auto& g : e.groups) gs += gs.empty() ? g : "," + g;
-                dbgPrint("[shaderMgr] RELOAD %s (groups=%s)\n",
+                LOGI("[shaderMgr] RELOAD %s (groups=%s)\n",
                          e.relPath.c_str(), gs.c_str());
             }
             // 内容相同(touch-only/include无实质变化): mtime/size 已在 reload 更新
@@ -1342,7 +1342,7 @@ void pollHotReload() {
     }
     // 互斥锁外回调 (rebuild 内部会重新 getSource)
     for (auto& g : toRebuild) {
-        dbgPrint("[shaderMgr] rebuild group '%s'\n", g.name.c_str());
+        LOGD("[shaderMgr] rebuild group '%s'\n", g.name.c_str());
         g.fn(g.userdata);
     }
 }
@@ -1550,7 +1550,7 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
         // 中间态(键漂移=首跑现场冷编译根因); endInjectBatch 统一收口。
         g_injectBatchDirty = true;
         g_injectBatchOwners.insert(own);
-        dbgPrint("[shaderMgr] LUA_INJECT '%s'[%s] %s (batched, gen=%u)\n",
+        LOGD("[shaderMgr] LUA_INJECT '%s'[%s] %s (batched, gen=%u)\n",
                  key.c_str(), own.c_str(), val.empty() ? "cleared" : "updated",
                  g_injectGen);
         return g_injectGen;
@@ -1579,7 +1579,7 @@ unsigned setLuaInject(const char* hook, const char* code, const char* owner) {
         g_ownerPendingGen[own] = g_injectGen;
     else
         g_ownerPendingGen.erase(own);
-    dbgPrint("[shaderMgr] LUA_INJECT '%s'[%s] %s (gen=%u)\n", key.c_str(),
+    LOGD("[shaderMgr] LUA_INJECT '%s'[%s] %s (gen=%u)\n", key.c_str(),
              own.c_str(), val.empty() ? "cleared" : "updated", g_injectGen);
     return g_injectGen;
 }
@@ -1598,12 +1598,12 @@ void setInjectSuppressed(bool suppressed) {
         // (#2613) 屏障期状态照记但代数推进延后 — endInjectBatch 统一失效
         // 拼接缓存(屏障期拼接走 g_injectsFrozen, 状态切换即时生效)。
         g_injectBatchDirty = true;
-        dbgPrint("[shaderMgr] inject %s (batched, gen=%u)\n",
+        LOGD("[shaderMgr] inject %s (batched, gen=%u)\n",
                  suppressed ? "SUPPRESSED(base-first)" : "restored", g_injectGen);
         return;
     }
     g_injectGen++;
-    dbgPrint("[shaderMgr] inject %s (gen=%u)\n",
+    LOGD("[shaderMgr] inject %s (gen=%u)\n",
              suppressed ? "SUPPRESSED(base-first)" : "restored", g_injectGen);
 }
 
@@ -1619,7 +1619,7 @@ int beginInjectBatch() {
         g_injectBatchDirty = false;
         g_injectBatchOwners.clear();
     }
-    dbgPrint("[shaderMgr] inject batch begin (depth=%d, gen=%u)\n", v,
+    LOGD("[shaderMgr] inject batch begin (depth=%d, gen=%u)\n", v,
              g_injectGen);
     return g_injectGen;
 }
@@ -1632,7 +1632,7 @@ void endInjectBatch() {
     g_injectsFrozen.clear();
     if (!g_injectBatchDirty) {
         g_injectBatchOwners.clear();
-        dbgPrint("[shaderMgr] inject batch end (no-op, gen=%u)\n", prevGen);
+        LOGD("[shaderMgr] inject batch end (no-op, gen=%u)\n", prevGen);
         return;
     }
     // 与 forceInjectRebuild 等价的一次性收口: 代数+1 + 全部含标记行
@@ -1660,7 +1660,7 @@ void endInjectBatch() {
             g_ownerPendingGen.erase(o);   // 无消费者: 不排管线, 旧pending自愈
     }
     g_injectBatchOwners.clear();
-    dbgPrint("[shaderMgr] inject batch end: %d entries injectDirty (gen=%u→%u)\n",
+    LOGD("[shaderMgr] inject batch end: %d entries injectDirty (gen=%u→%u)\n",
              n, prevGen, g_injectGen);
 }
 
@@ -1686,7 +1686,7 @@ void forceInjectRebuild() {
             n++;
         }
     }
-    dbgPrint("[shaderMgr] forceInjectRebuild: %d entries injectDirty (gen=%u)\n",
+    LOGD("[shaderMgr] forceInjectRebuild: %d entries injectDirty (gen=%u)\n",
              n, g_injectGen);
 }
 
@@ -1832,13 +1832,13 @@ int loadInjectSnippets() {
             for (char c : hook)
                 if (!(isalnum((unsigned char)c) || c == '_')) { safe = false; break; }
             if (!safe) {
-                dbgPrint("[shaderMgr] loadInjectSnippets: skip non-hook filename '%s'\n",
+                LOGD("[shaderMgr] loadInjectSnippets: skip non-hook filename '%s'\n",
                          nameUtf8.c_str());
                 continue;
             }
             std::string content;
             if (!readFileUtf8Local(dirUtf8 + "/" + nameUtf8, content) || content.empty()) {
-                dbgPrint("[shaderMgr] loadInjectSnippets: cannot read/empty '%s'\n",
+                LOGW("[shaderMgr] loadInjectSnippets: cannot read/empty '%s'\n",
                          nameUtf8.c_str());
                 continue;
             }
@@ -1931,7 +1931,7 @@ int snapshotLastGood() {
     std::string parent = base.substr(0, base.find_last_of('/'));
     removeDirRecursive(tmp);
     if (!ensureDirRecursive(parent) || !ensureDirRecursive(tmp)) {
-        dbgPrint("[shaderMgr] #1960 snapshotLastGood: cannot create tmp dir\n");
+        LOGW("[shaderMgr] #1960 snapshotLastGood: cannot create tmp dir\n");
         removeDirRecursive(tmp);
         return 0;
     }
@@ -1945,7 +1945,7 @@ int snapshotLastGood() {
         if (writeFileUtf8(tmp + "/" + f.first, f.second)) written++;
     }
     if (written != (int)files.size()) {
-        dbgPrint("[shaderMgr] #1960 snapshotLastGood: wrote %d/%zu, keep old snapshot\n",
+        LOGW("[shaderMgr] #1960 snapshotLastGood: wrote %d/%zu, keep old snapshot\n",
                  written, files.size());
         removeDirRecursive(tmp);
         return 0;
@@ -1958,7 +1958,7 @@ int snapshotLastGood() {
         // 才原子改名(整集换入, 防混合集)。
         if (utf8ToWide(base, wBase).empty() && utf8ToWide(tmp, wTmp).empty()) {
             if (!MoveFileW(wTmp.c_str(), wBase.c_str())) {
-                dbgPrint("[shaderMgr] #1960 snapshotLastGood: rename failed err=%lu\n",
+                LOGW("[shaderMgr] #1960 snapshotLastGood: rename failed err=%lu\n",
                          GetLastError());
                 removeDirRecursive(tmp);
                 return 0;
@@ -1974,7 +1974,7 @@ int snapshotLastGood() {
         return 0;
     }
 #endif
-    dbgPrint("[shaderMgr] #1960 last-good快照已推进 (%zu文件)\n", files.size());
+    LOGI("[shaderMgr] #1960 last-good快照已推进 (%zu文件)\n", files.size());
     return (int)files.size();
 }
 
