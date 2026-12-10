@@ -2239,7 +2239,8 @@ public:
 
     void applyBlurPass(TexHandle srcTex, TexHandle dstTex,
                        int w, int h, float radius, int direction,
-                       const int bbox[4] = nullptr) override {
+                       const int bbox[4] = nullptr,
+                       bool premulIn = false) override {
         // #2228 主线程零编译: 缺对象→kick后台+跳过本次
         if (!m_blurPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -2253,9 +2254,10 @@ public:
 
         auto* ctx = g_dx11.context;
 
-        // 更新blur constant buffer
-        struct BlurCB { float radius, direction, texW, texH; };
-        BlurCB bcb = {radius, (float)direction, (float)w, (float)h};
+        // 更新blur constant buffer (#3208) p1.x=premulIn(preult域输入分支)
+        struct BlurCB { float p0[4], p1[4]; };
+        BlurCB bcb = {{radius, (float)direction, (float)w, (float)h},
+                      {premulIn ? 1.f : 0.f, 0.f, 0.f, 0.f}};
         if (!m_blurCB) {
             D3D11_BUFFER_DESC cbd = {};
             cbd.Usage = D3D11_USAGE_DYNAMIC;
@@ -2283,8 +2285,11 @@ public:
         vp.Width = (float)w; vp.Height = (float)h; vp.MaxDepth = 1.f;
         ctx->RSSetViewports(1, &vp);
         if (bbox) {
-            // (#3204) 限域: shadow/glow的blur只写bbox域(src域外=透明,
-            // clamp采样衰减正确), GPU只跑该域; bbox=inclusive, 转exclusive
+            // (#3204) 限域: shadow/glow的blur只写bbox域(GPU只跑该域);
+            // (#3208) bbox外必须透明(第二次blur会clamp采样bbox±radius域,
+            // 旧版域外=上帧残留脏数据污染阴影/辉光边缘带) → 先全清再scissor
+            const float cz[4] = { 0.f, 0.f, 0.f, 0.f };
+            ctx->ClearRenderTargetView(rtv, cz);
             setScissorRect(std::max(0, bbox[0]), std::max(0, bbox[1]),
                            std::min(w, bbox[2] + 1) - std::max(0, bbox[0]),
                            std::min(h, bbox[3] + 1) - std::max(0, bbox[1]));
@@ -2644,13 +2649,15 @@ public:
         endPaintTarget();
     }
 
-    // ② 纹理合成: src(straight-alpha) over到dstRT(ox,oy)偏移, clip调制alpha
+    // ② 纹理合成: src以over到dstRT(ox,oy)偏移, clip调制alpha
     // (#14072-1) straight over含除法在shader内完成(dst取快照srv, 读写同纹理
     // 禁止) — 旧blend实现rgb=src.rgb*srcA+dst.rgb*(1-srcA)把straight dst当
     // premul混, 半透明RGB被预乘=层内容显示变暗(笔迹抬起后变暗根因)
+    // (#3208) srcPremul=true: src为矢量链premul域RT(shader内premul over直出)
     void compositeTexPass(TexHandle dstRT, TexHandle srcTex, TexHandle clipTex,
                           int ox, int oy, int channelMask = 0xF,
-                          const int bbox[4] = nullptr) override {
+                          const int bbox[4] = nullptr,
+                          bool srcPremul = false) override {
         if ((channelMask & 0xF) == 0) return;   // 无可写通道, 跳过
         if (!m_compositePS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -2696,6 +2703,7 @@ public:
         cb.p2[0] = clipSrv ? 1.f : 0.f;
         cb.p2[1] = (float)maskChannelOf(clipTex);
         cb.p2[2] = (float)(channelMask & 0xF);   // shader内复刻旧写掩码语义
+        cb.p2[3] = srcPremul ? 1.f : 0.f;        // (#3208) premul源over分支
 
         if (!writeCB(&m_compositeCB, sizeof(cb), &cb)) return;   // 快照留在缓存
         if (!beginPaintTarget(dstRT)) return;                    // 快照留在缓存

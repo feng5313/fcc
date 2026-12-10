@@ -1061,7 +1061,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         dp.invBiasX = dp.noiseBiasX;
         dp.invBiasY = dp.noiseBiasY;
         if (!B->svgDisplacePass(fur0, fur1, W, H, dp, fbbox)) return false;
-        B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0, 0xF, fbbox);
+        B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0, 0xF, fbbox, true);   // (#3208) fur1=premul域
         return true;
     };
     auto isFur = [](const Layer::VectorStyle& st) {
@@ -1350,9 +1350,9 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         int gpad2 = std::max(2, (int)std::ceil(st.glowSigma * 2.f * ss));
         int gbbox[4] = { std::max(0, bbox[0] - gpad2), std::max(0, bbox[1] - gpad2),
                          std::min(W - 1, bbox[2] + gpad2), std::min(H - 1, bbox[3] + gpad2) };
-        Bg->applyBlurPass(glowRT, tmp, W, H, radius, 0, gbbox);
-        Bg->applyBlurPass(tmp, glowRT, W, H, radius, 1, gbbox);
-        Bg->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0, 0xF, gbbox);
+        Bg->applyBlurPass(glowRT, tmp, W, H, radius, 0, gbbox, true);    // (#3208) glowRT=premul域
+        Bg->applyBlurPass(tmp, glowRT, W, H, radius, 1, gbbox, true);
+        Bg->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0, 0xF, gbbox, true);
     };
     // (#3199) feDropShadow组投影渲染: 同shadowGroup的连续shape组区间成员
     // fill+band边合并→单次coverage(flood并集=SourceAlpha近似, 组内成员均有
@@ -1435,8 +1435,8 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         ssp.opacity = st0.shadowCol[3] / 255.f;   // flood-opacity
         Bs->vectorShadePass(sRT, sCov, W, H, ssp, sbox);
         float srad = st0.shadowSigma * 2.f * ss;
-        Bs->applyBlurPass(sRT, sTmp, W, H, srad, 0, sbox);
-        Bs->applyBlurPass(sTmp, sRT, W, H, srad, 1, sbox);
+        Bs->applyBlurPass(sRT, sTmp, W, H, srad, 0, sbox, true);   // (#3208) sRT=premul域
+        Bs->applyBlurPass(sTmp, sRT, W, H, srad, 1, sbox, true);
         // (#3204) composite限域: 写域=sbox+(dx,dy) → scissor扩|dx|,|dy|
         int adx = std::abs((int)std::lround(st0.shadowDx * ss));
         int ady = std::abs((int)std::lround(st0.shadowDy * ss));
@@ -1444,7 +1444,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                          std::min(W - 1, sbox[2] + adx), std::min(H - 1, sbox[3] + ady) };
         Bs->compositeTexPass(dstRT, sRT, render::INVALID_TEX,
                              (int)std::lround(st0.shadowDx * ss),
-                             (int)std::lround(st0.shadowDy * ss), 0xF, obbox);
+                             (int)std::lround(st0.shadowDy * ss), 0xF, obbox, true);
     };
     {
         size_t ci = 0;
@@ -2255,6 +2255,15 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
         }
         ci = j;
     }
+    {   // (#3208取证) 动画槽shadow链一次性dump
+        size_t nGrp = 0, nSig = 0;
+        for (const auto& gg : slot.groups) {
+            if (gg.fillSt.shadowGroup > 0 || gg.strokeSt.shadowGroup > 0) nGrp++;
+            if (gg.fillSt.shadowSigma > 0.01f || gg.strokeSt.shadowSigma > 0.01f) nSig++;
+        }
+        LOGD("[shadowdbg] 动画槽 groups=%zu shadowGroup>0=%zu sigma>0=%zu\n",
+             slot.groups.size(), nGrp, nSig);
+    }
     // (#3181) geo轨(d morphing)与dash带+动画轨组都不再整帧退化CPU物化 — 二者走
     // 每帧边重建GPU路径(animVecRebuildDynEdges: morphed锚点/dash带几何动画
     // dashOff/width/transform烘焙→CR采样→边→polygonCoveragePass区域映射xform+
@@ -2520,6 +2529,20 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
             if (g2.fillSt.shadowSigma > 0.01f) s0p = &g2.fillSt;
             else if (g2.strokeSt.shadowSigma > 0.01f) s0p = &g2.strokeSt;
         }
+        if (s_svgGeoDbg) {
+            static bool s_once = false;   // (#3208) 仅首帧: geodbg全开时5MB日志轮转会冲掉取证行
+            if (!s_once) {
+                s_once = true;
+                LOGD("[shadowdbg] 区间[%zu,%zu) 组n=%zu s0p=%s", a, b, b - a,
+                     s0p ? "有" : "无");
+                if (s0p)
+                    LOGD(" sigma=%.2f dx=%.1f dy=%.1f col=(%u,%u,%u,%u)",
+                         s0p->shadowSigma, s0p->shadowDx, s0p->shadowDy,
+                         s0p->shadowCol[0], s0p->shadowCol[1], s0p->shadowCol[2],
+                         s0p->shadowCol[3]);
+                LOGD("\n");
+            }
+        }
         if (!s0p) return true;
         const Layer::VectorStyle& s0 = *s0p;
         std::vector<float> allE;
@@ -2602,8 +2625,8 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         ssp.opacity = s0.shadowCol[3] / 255.f;   // flood-opacity
         B->vectorShadePass(sRT, sCov, slot.W, slot.H, ssp, sbox);
         float srad = s0.shadowSigma * 2.f * slot.ss;
-        B->applyBlurPass(sRT, sTmp, slot.W, slot.H, srad, 0, sbox);
-        B->applyBlurPass(sTmp, sRT, slot.W, slot.H, srad, 1, sbox);
+        B->applyBlurPass(sRT, sTmp, slot.W, slot.H, srad, 0, sbox, true);   // (#3208) sRT=premul域
+        B->applyBlurPass(sTmp, sRT, slot.W, slot.H, srad, 1, sbox, true);
         // (#3204) composite限域: 写域=sbox+(dx,dy)偏移 → scissor扩|dx|,|dy|
         // (src域外discard=dst原值直透, 扩域无害)
         int adx = std::abs((int)std::lround(s0.shadowDx * slot.ss));
@@ -2613,10 +2636,33 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
                          std::min(slot.H - 1, sbox[3] + ady) };
         B->compositeTexPass(dstRT, sRT, render::INVALID_TEX,
                             (int)std::lround(s0.shadowDx * slot.ss),
-                            (int)std::lround(s0.shadowDy * slot.ss), 0xF, obbox);
+                            (int)std::lround(s0.shadowDy * slot.ss), 0xF, obbox, true);
+        if (s_svgGeoDbg) {
+            static bool s_once2 = false;   // (#3208) 仅首帧
+            if (!s_once2) {
+                s_once2 = true;
+                LOGD("[shadowdbg] 完成 allE=%.0f边 sbox=[%d,%d,%d,%d] obbox=[%d,%d,%d,%d] "
+                     "ss=%.2f off=(%.0f,%.0f)\n",
+                     (double)(allE.size() / 4), sbox[0], sbox[1], sbox[2], sbox[3],
+                     obbox[0], obbox[1], obbox[2], obbox[3], slot.ss,
+                     s0.shadowDx * slot.ss, s0.shadowDy * slot.ss);
+            }
+        }
         return true;
     };
-    for (size_t grpIdx = 0; grpIdx < slot.groups.size(); grpIdx++) {
+        {
+            static bool s_onceC = false;   // (#3208取证) 调用点判定原始值(仅一次)
+            if (!s_onceC && s_svgGeoDbg) {
+                s_onceC = true;
+                for (size_t gi = 0; gi < slot.groups.size() && gi < 6; gi++) {
+                    const auto& gg = slot.groups[gi];
+                    LOGD("[shadowdbg] 调用点 组%zu fill.grp=%d sig=%.2f | strk.grp=%d sig=%.2f\n",
+                         gi, gg.fillSt.shadowGroup, gg.fillSt.shadowSigma,
+                         gg.strokeSt.shadowGroup, gg.strokeSt.shadowSigma);
+                }
+            }
+        }
+        for (size_t grpIdx = 0; grpIdx < slot.groups.size(); grpIdx++) {
         const auto& g = slot.groups[grpIdx];
         // (#3199) shadow区间首组: 垫阴影层(成员正常渲染照旧)
         {
@@ -2788,7 +2834,7 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
             }
             if (!B->svgDisplacePass(fur0, fur1, slot.W, slot.H, dp, fbbox))
                 return false;
-            B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0, 0xF, fbbox);
+            B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0, 0xF, fbbox, true);   // (#3208) fur1=premul域
             return true;
         };
         auto fillPass = [&]() {
@@ -2813,9 +2859,9 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
                 int gbbox[4] = { std::max(0, bb[0] - gpad), std::max(0, bb[1] - gpad),
                                  std::min(slot.W - 1, bb[2] + gpad),
                                  std::min(slot.H - 1, bb[3] + gpad) };
-                B->applyBlurPass(glowRT, gtmp, slot.W, slot.H, radius, 0, gbbox);
-                B->applyBlurPass(gtmp, glowRT, slot.W, slot.H, radius, 1, gbbox);
-                B->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0, 0xF, gbbox);
+                B->applyBlurPass(glowRT, gtmp, slot.W, slot.H, radius, 0, gbbox, true);   // (#3208) premul域
+                B->applyBlurPass(gtmp, glowRT, slot.W, slot.H, radius, 1, gbbox, true);
+                B->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0, 0xF, gbbox, true);
                 return true;
             }
             // (#3199/#3204) fur像素域(feDisplacementMap精确语义): 共用furPixelPass

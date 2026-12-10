@@ -1,15 +1,20 @@
-// (#2737→#14072-1) 纹素对齐纹理合成pass: src(straight-alpha)以over合成到
-// dstRT(straight约定)的(ox,oy)偏移处。像素中心精确映射: srcPx=dstPx-offset,
-// srcUV=(srcPx+0.5)/srcSize; 落在[0,srcW)x[0,srcH)外discard。
+// (#2737→#14072-1) 纹素对齐纹理合成pass: src以over合成到dstRT的(ox,oy)偏移处。
+// 像素中心精确映射: srcPx=dstPx-offset, srcUV=(srcPx+0.5)/srcSize; 落在
+// [0,srcW)x[0,srcH)外discard。
 // (#14072-1) straight over含除法(旧实现over混合由blend完成: rgb=src.rgb*srcA
 // +dst.rgb*(1-srcA)把straight dst当premul混 → 半透明RGB被预乘=显示变暗)。
 // dst取快照纹理(C++侧copyTexture, 读写同纹理禁止, srv=t1); clip调制src的
 // alpha(t2, 按dstRT的uv采样)。通道掩码复刻旧硬件写掩码: 未勾通道=dst原值。
 // Replace直写(无blend状态)。
+// (#3208) 域约定铁律: 矢量RT(vectorShadePass SRC_ALPHA blend写入)=premul域
+// (render_backend.h renderMesh premulSample=2 铁证)。fur1/shadowRT/glowRT等
+// 矢量链RT均为premul → srcPremul=1走premul over(rgbOut=s.rgb+d.rgb*invA,
+// premul域直出, 与显示端premulSample=2一致); srcPremul=0(straight外源,
+// 画笔dab链)保持旧straight over公式逐位历史口径。
 cbuffer CompositeCB : register(b0) {
     float4 coSrcDim;    // srcW, srcH, invSrcW, invSrcH
     float4 coDstOff;    // dstW, dstH, ox, oy (dst像素坐标偏移)
-    float4 coClip;      // hasClip(0/1), clipChannel(0=r 1=a), channelMask, pad
+    float4 coClip;      // hasClip(0/1), clipChannel(0=r 1=a), channelMask, srcPremul(0/1)
 };
 Texture2D srcTex : register(t0);
 Texture2D dstTex : register(t1);   // dst快照(straight RGBA8)
@@ -31,13 +36,21 @@ float4 main(PS_IN i) : SV_Target {
         float4 c = clipTex.Sample(coSamp, i.uv);
         a *= coClip.y > 0.5 ? c.a : c.r;
     }
-    float4 d = dstTex.Sample(coSamp, i.uv);   // dst快照(straight)
+    float4 d = dstTex.Sample(coSamp, i.uv);   // dst快照(矢量链RT=premul域)
     float dstA = d.a;
     float invA = 1.0 - a;
     float outA = a + dstA * invA;
     float3 rgbOut = d.rgb;
-    if (outA > 0.0)
-        rgbOut = (s.rgb * a + d.rgb * dstA * invA) / outA;   // straight over(含除法)
+    if (coClip.w > 0.5) {
+        // (#3208) premul over: src已premul(矢量链RT), 输出保持premul域直出
+        // (显示端premulSample=2不乘a) — 旧straight公式对premul源rgb*a二次乘
+        // alpha(毛绒边缘/半透明fill over非透明dst=cov²暗化=条纹肚皮偏深根因)
+        if (outA > 0.0)
+            rgbOut = s.rgb + d.rgb * invA;
+    } else {
+        if (outA > 0.0)
+            rgbOut = (s.rgb * a + d.rgb * dstA * invA) / outA;   // straight over(含除法)
+    }
     uint cm = uint(coClip.z + 0.5);
     float rO = (cm & 1u) ? rgbOut.r : d.r;
     float gO = (cm & 2u) ? rgbOut.g : d.g;
