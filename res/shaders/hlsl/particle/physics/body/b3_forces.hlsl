@@ -127,9 +127,9 @@
     // 中频: 可见飘移
     float3 dp = pos*0.015 + noiseOffset + float3(time*2.5, -time*1.5, time*1.2);
     float3 driftForce = float3(
-        fbm3(dp),
-        fbm3(dp + float3(17.3, 0.0, 0.0)),
-        fbm3(dp + float3(0.0, 0.0, 43.7)) * 0.4
+        fbm3o3(dp),
+        fbm3o3(dp + float3(17.3, 0.0, 0.0)),
+        fbm3o3(dp + float3(0.0, 0.0, 43.7)) * 0.4
     );
 
     // 高频: 细微颤动 (仅轻粒子)
