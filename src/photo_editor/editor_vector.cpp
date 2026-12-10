@@ -768,11 +768,12 @@ static bool svgStrokePaintFirst(int paintOrder) {
     return strokeSlot < fillSlot;
 }
 
-// (#3182①) fur毛绒扰动: feTurbulence(fractalNoise)+feDisplacementMap近似 —
-// SVG语义=以噪声场重映射源图形坐标 p' = p + scale·(noise(p·baseFrequency)-0.5)·2
-// (feDisplacementMap的X/Y各取噪声R/G通道)。实现=对采样点做2D值噪声位移:
-// hash+smoothstep双线性插值×双octave(0.6/0.4)≈fractalNoise numOctaves=2。
-// freq=baseFrequency(周期/px, fe的userSpace域)×ss→RT像素域; scale=振幅px×ss。
+// (#3182①/#3192①根修) fur毛绒扰动: feTurbulence(fractalNoise)+feDisplacementMap近似 —
+// SVG语义(feDisplacementMap规范)=以噪声场重映射源图形坐标
+// p' = p + scale·(noise(p·baseFrequency) - 0.5); 噪声通道∈[0,1]→(通道-0.5)∈[-0.5,0.5]
+// → 振幅±scale/2(X/Y各取噪声R/G通道)。旧#3182误乘2→振幅=scale(2倍过大,毛呈夸张尖刺)。
+// 实现=对采样点做2D值噪声位移: hash+smoothstep双线性插值×双octave(0.6/0.4)≈fractalNoise
+// numOctaves=2。freq=baseFrequency(周期/px, fe的userSpace域)×ss→RT像素域; 振幅=scale/2×ss。
 // 同一噪声场(固定seed)跨曲线连续 — 同一滤镜的fur/furFine形状边缘相位衔接
 // (feTurbulence同文档同seed语义)。闭合多边形安全: 输入=点坐标(非弧长),
 // 首尾点位移独立但polyEdges闭合边仍闭合(扰动后端点间)。
@@ -798,8 +799,8 @@ static void furDisplace(std::vector<ImVec2>& px, float freq, float scale, float 
                  + furValueNoise(u1 * 2.13f + 7.7f, seed) * 0.4f;
         float n2 = furValueNoise(u2, seed + 19.19f) * 0.6f
                  + furValueNoise(u2 * 2.13f + 3.3f, seed + 19.19f) * 0.4f;
-        p.x += amp * (n1 - 0.5f) * 2.f;
-        p.y += amp * (n2 - 0.5f) * 2.f;
+        p.x += amp * (n1 - 0.5f);
+        p.y += amp * (n2 - 0.5f);
     }
 }
 
