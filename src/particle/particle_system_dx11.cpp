@@ -5902,22 +5902,27 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
                       // uber剔除鱼族死片段)→激活集注册退役; emit随cs_emit_fish
                       // 宿主恒全量#2597; 动态bh6鱼缸同走鱼批宿主)
     case 7:  // Rain 雨(雨丝+落地水花+水波; rain内部分段调ripple/splash →
-             // fn 连带激活; call 片段无连带)
+             // fn 连带激活; call 片段同生共死连带)
              out.insert("fs_rain.hlsl"); out.insert("fs_splash.hlsl");
              out.insert("fs_water.hlsl");
              out.insert("bb_fn_rain.hlsl"); out.insert("bb_call_rain.hlsl");
-             out.insert("bb_fn_ripple.hlsl"); out.insert("bb_fn_splash.hlsl");
+             out.insert("bb_fn_ripple.hlsl"); out.insert("bb_call_ripple.hlsl");
+             out.insert("bb_fn_splash.hlsl"); out.insert("bb_call_splash.hlsl");
              break;
     case 8:  // SnowHail 雪雹(雪flake/冰雹/陨石 + VS mesh形变)
              out.insert("fs_snow.hlsl");
              out.insert("vs_snowmesh.hlsl"); break;
-    case 10: out.insert("fs_fire.hlsl"); break;        // Fire 火焰(强度坍缩; emit随cs_emit_fire宿主#2597)
+    case 10: // Fire 火焰(强度坍缩; emit随cs_emit_fire宿主#2597)
+             out.insert("fs_fire.hlsl");
+             out.insert("bb_fn_fire.hlsl"); out.insert("bb_call_fire.hlsl");
+             break;   // (#3292)缺注册=vType10走fs_particle分支无调用→a=0全透明
     case 11: // CloudMist 旧云雾(#2641已并入烟雾) — 入口归一化12后不可达;
              // 防御同款模块(fs_cloud.hlsl已删, fs_smoke分支12共用)
     case 12: // Smoke 烟雾 (vol→fire 连带; +VS尺寸段; 含云组变体sv0-4)
              out.insert("fs_smoke.hlsl"); out.insert("vs_smoke_size.hlsl");
              out.insert("bb_fn_vol.hlsl"); out.insert("bb_call_vol.hlsl");
-             out.insert("bb_fn_fire.hlsl"); break;
+             out.insert("bb_fn_fire.hlsl"); out.insert("bb_call_fire.hlsl");
+             break;   // (#3292) bb_fn_fire激活须连带bb_call_fire(同生共死)
     case 13: break;  // Firework 烟花(#2597 cs_emit_fw宿主恒全量)
     case 14: out.insert("fs_splash.hlsl"); break;      // Splash 旧独立水花
     case 15: out.insert("fs_water.hlsl"); break;       // Ripple 全图水波
@@ -5925,6 +5930,22 @@ static void typeFilesFor(int t, std::set<std::string>& out) {
              out.insert("fs_insect.hlsl");
              out.insert("vs_insect_a.hlsl"); out.insert("vs_insect_b.hlsl"); break;
     default: break;   // 0-3 billboard基础类型(叶/瓣/蒲公英/纸)=主文件骨架
+    }
+}
+
+// (#3292 refine3项1) bb_fn_x(定义)⇔bb_call_x(调用)同生共死校验:
+// 激活集内仅一侧出现=LOGW断链告警。firework豁免: 宿主fs_particle.hlsl
+// 恒include bb_call_firework不走激活集过滤, 不豁免则误报。
+static void verifyBbCallFnSymmetry(const std::set<std::string>& files) {
+    static const char* const kNames[] = {
+        "rain", "splash", "ripple", "fire", "vol", "efield"};
+    for (const char* n : kNames) {
+        std::string fn = std::string("bb_fn_") + n + ".hlsl";
+        std::string call = std::string("bb_call_") + n + ".hlsl";
+        bool hasFn = files.count(fn) != 0, hasCall = files.count(call) != 0;
+        if (hasFn != hasCall)
+            LOGW("[particles] bb同生共死断链: %s/%s 仅%s激活\n",
+                 fn.c_str(), call.c_str(), hasFn ? "fn" : "call");
     }
 }
 
@@ -5947,6 +5968,7 @@ ActiveTypeSet ParticleSystem::activeTypeFilesForEmitters() const {
         }
         typeFilesFor(t, out.files);
     }
+    if (!out.forceAll) verifyBbCallFnSymmetry(out.files);   // (#3292)同生共死校验
     return out;
 }
 
