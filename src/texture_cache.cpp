@@ -32,6 +32,7 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <list>     // (#3168项15) LRU 双链表
 #include <set>
 #include <thread>
 #include <condition_variable>  // #2351 worker上传队列
@@ -82,6 +83,56 @@ void assertTextureLockHeld(const char* fn) {
     }
 }
 }
+
+// ============================================================================
+// (#3168项15) 驱逐辅助索引 — evictTexturesLocked O(n)→O(1) 化
+// ① s_vramBytes: 累计 VRAM 字节(w*h*4), 登记/删除时增减, 消驱逐每轮全表求和;
+// ② s_lruList/s_lruIndex: lastUsed 序双链表(front=最旧), 命中 touch O(1) 移尾,
+//    消驱逐找最旧全表扫描 — 链存 g_textureCache 节点指针(节点地址在 rehash 下
+//    稳定, 仅 erase 该元素时失效, 故删除必须先经 texIndexRemove 摘链);
+// ③ s_byBytes: 字节升序索引(rbegin=最大块), 消 VRAM 超预算驱逐的最大块扫描。
+// 约束: 本文件 g_textureCache 全部写路径(3 登记/2 删除/2 touch)必须经下方
+// texIndexRegister/texIndexRemove/texIndexTouch 接线, 否则索引失步。
+// ============================================================================
+using TexNode = std::pair<const std::string, TexCacheEntry>;
+static size_t s_vramBytes = 0;
+static std::list<TexNode*> s_lruList;                    // front=最旧, back=最新
+static std::unordered_map<std::string, std::list<TexNode*>::iterator> s_lruIndex;
+static std::set<std::pair<size_t, TexNode*>> s_byBytes;  // rbegin()=最大块
+
+static size_t texVramBytes(const TexCacheEntry& t) { return (size_t)t.w * t.h * 4; }
+
+// 删除前摘索引并扣减累计（g_textureCache erase 前必须调用, node 悬垂前）
+static void texIndexRemove(const std::string& key) {
+    auto ii = s_lruIndex.find(key);
+    if (ii == s_lruIndex.end()) return;
+    TexNode* node = *ii->second;
+    s_vramBytes -= texVramBytes(node->second);
+    s_byBytes.erase({texVramBytes(node->second), node});
+    s_lruList.erase(ii->second);
+    s_lruIndex.erase(ii);
+}
+
+// 登记后同步索引（operator[] 覆盖语义安全: 先摘旧条目再挂新）
+static void texIndexRegister(const std::string& key) {
+    auto it = g_textureCache.find(key);
+    if (it == g_textureCache.end()) return;
+    texIndexRemove(key);
+    TexNode* node = &*it;
+    const size_t b = texVramBytes(it->second);
+    s_vramBytes += b;
+    s_lruList.push_back(node);
+    s_lruIndex[key] = std::prev(s_lruList.end());
+    s_byBytes.emplace(b, node);
+}
+
+// 缓存命中 touch: O(1) 移到链尾（最新端, lastUsed 更新在调用点）
+static void texIndexTouch(const std::string& key) {
+    auto ii = s_lruIndex.find(key);
+    if (ii != s_lruIndex.end())
+        s_lruList.splice(s_lruList.end(), s_lruList, ii->second);
+}
+
 
 // 3D 渲染后端纹理缓存
 std::unordered_map<std::string, render::CachedTex> g_texCache3D;
@@ -339,52 +390,58 @@ void evictTexturesLocked(const std::string& protectCurrent, const std::string& p
         }
         vramBudget = s_vramBudget;
     }
+    // (#3168项15) getProcessMemory 出循环: 入口取一次真值, 驱逐后按释放字节
+    // 增量估算, 每 16 轮/250ms 校准一次 — 驱逐风暴(上限1000轮)从 1000 次
+    // Win32 调用降为 ≤64 次, 持 g_textureMutex 期内的系统调用大幅减少。
+    size_t procMem = getProcessMemory();
+    int sinceCalib = 0;
+    auto tCalib = std::chrono::steady_clock::now();
     for (int safety = 0; safety < 1000; safety++) {
-        size_t procMem = getProcessMemory();
-        bool overVram = false;
-        if (vramBudget) {
-            size_t vramBytes = 0;
-            for (auto& [k, t] : g_textureCache)
-                vramBytes += (size_t)t.w * t.h * 4;
-            overVram = vramBytes > vramBudget;
-        }
+        // ① 累计 VRAM 字节 O(1)（原每轮全表求和）
+        const bool overVram = (vramBudget != 0 && s_vramBytes > vramBudget);
         // (#2606#12285) 废除条数上限500 — 字节预算(vramBudget/procMem)是唯一约束
         if (procMem <= budget && !overVram) break;
 
-        // 找到最旧的条目；VRAM 超预算时优先踢"最大块"（快速回到预算内，
-        // 且驱逐次数=驱动 Release 调用次数最少=风暴最小，#2351）
-        std::string oldestKey;
+        // ② 索引取 victim: VRAM 超预算优先踢"最大块"(快速回到预算内, 驱逐次数
+        // =驱动 Release 调用次数最少=风暴最小, #2351)经 s_byBytes rbegin;
+        // 否则踢"最旧"经 LRU 链头。跳过保护条目, 均摊 O(保护条数+1)。
+        TexNode* victim = nullptr;
         if (overVram) {
-            size_t best = 0;
-            for (auto& [k, t] : g_textureCache) {
-                if (k == protectCurrent || k == protectPrev) continue;
-                size_t b = (size_t)t.w * t.h * 4;
-                if (b > best) { best = b; oldestKey = k; }
+            for (auto rit = s_byBytes.rbegin(); rit != s_byBytes.rend(); ++rit) {
+                const std::string& k = rit->second->first;
+                if (k != protectCurrent && k != protectPrev) { victim = rit->second; break; }
             }
         } else {
-            size_t oldestTime = SIZE_MAX;
-            for (auto& [k, t] : g_textureCache) {
-                if (k == protectCurrent || k == protectPrev) continue;
-                if (t.lastUsed < oldestTime) {
-                    oldestTime = t.lastUsed;
-                    oldestKey = k;
-                }
+            for (TexNode* nd : s_lruList) {
+                const std::string& k = nd->first;
+                if (k != protectCurrent && k != protectPrev) { victim = nd; break; }
             }
         }
-        if (oldestKey.empty()) break;
+        if (!victim) break;
 
-        auto& t = g_textureCache[oldestKey];
-        gpuDestroyTexture(t.id);
+        const std::string victimKey = victim->first;   // 拷贝: erase 后 node 失效
+        const size_t freed = texVramBytes(victim->second);
+        gpuDestroyTexture(victim->second.id);
 
         {
             lockstats::guard lk(g_texMutex3D, lockstats::tex3DMutex);
-            g_texCache3D.erase(oldestKey);
+            g_texCache3D.erase(victimKey);
         }
         {
             lockstats::guard plk(g_pixelMutex, lockstats::pixelMutex);
-            g_pixelCache.erase(oldestKey);
+            g_pixelCache.erase(victimKey);
         }
-        g_textureCache.erase(oldestKey);
+        texIndexRemove(victimKey);   // 摘索引+扣累计（必须在 map erase 前, node 悬垂前）
+        g_textureCache.erase(victimKey);
+
+        // ③ procMem 增量估算 + 周期校准
+        procMem = (procMem > freed) ? (procMem - freed) : 0;
+        if (++sinceCalib >= 16 ||
+            std::chrono::steady_clock::now() - tCalib > std::chrono::milliseconds(250)) {
+            procMem = getProcessMemory();
+            sinceCalib = 0;
+            tCalib = std::chrono::steady_clock::now();
+        }
     }
 }
 
@@ -449,6 +506,7 @@ void invalidateTexture(const std::string& path) {
         auto it = g_textureCache.find(path);
         if (it != g_textureCache.end()) {
             gpuDestroyTexture(it->second.id);   // 条目仍在表内时销毁（保持旧语义）
+            texIndexRemove(path);   // (#3168项15) 摘索引+扣累计（map erase 前）
             g_textureCache.erase(it);
         }
     }
@@ -654,6 +712,7 @@ void pollChunkedTextureUploads() {
         {
             TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言；内部经lockstats插桩）
             g_textureCache[j->path] = t;
+            texIndexRegister(j->path);   // (#3168项15) 同步驱逐索引
             evictTexturesLocked(g_viewer.currentSource, g_prevSource);
         }
         if (render::g_backend) {
@@ -729,6 +788,7 @@ void pollChunkedTextureUploads() {
                 {
                     TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言；内部经lockstats插桩）
                     g_textureCache[j->path] = t;
+                    texIndexRegister(j->path);   // (#3168项15) 同步驱逐索引
                     evictTexturesLocked(g_viewer.currentSource, g_prevSource);
                 }
                 {
@@ -875,6 +935,7 @@ static TexCacheEntry uploadPixelData(const std::string& path, const PixelData& p
     {
         TextureLock texLock;   // g_textureMutex 持锁（所有权登记，供契约断言；内部经lockstats插桩）
         g_textureCache[path] = result;
+        texIndexRegister(path);   // (#3168项15) 同步驱逐索引
         evictTexturesLocked(g_viewer.currentSource, g_prevSource);
     }
     evictPixelCache(g_viewer.currentSource, g_prevSource);
@@ -907,6 +968,7 @@ TexCacheEntry loadTextureFromCache(const std::string& path) {
         auto it = g_textureCache.find(path);
         if (it != g_textureCache.end() && it->second.id != 0) {
             it->second.lastUsed = ++g_accessCounter;
+            texIndexTouch(path);   // (#3168项15) LRU 链 O(1) 移尾
             return it->second;
         }
     }
@@ -934,6 +996,7 @@ TexCacheEntry loadTexture(const std::string& path) {
         auto it = g_textureCache.find(path);
         if (it != g_textureCache.end() && it->second.id != 0) {
             it->second.lastUsed = ++g_accessCounter;
+            texIndexTouch(path);   // (#3168项15) LRU 链 O(1) 移尾
             dbgPrint("[loadTexture] GL纹理缓存命中: %s %dx%d\n", path.c_str(), it->second.w, it->second.h);
             return it->second;
         }
