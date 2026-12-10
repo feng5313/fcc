@@ -25,6 +25,17 @@
 
 namespace editor {
 
+namespace {
+// (#3158项5) 播放用原始SMIL轨道副本+激活标志: 帧化转换时保存(物化后svgAnims
+// 清空, legacy求值分支失效)。播放装载优先用本表连续求值 — 与看图模式共用
+// ensureSvgAnimVectorDisplay 同一渲染代码, 精确还原动画数据语义(帧物化丢连续
+// 语义: from→to首尾同角度→2帧同位置→永动不了; 稀疏keyTimes丢插值)。守卫签名
+// =转换后未编辑基线栈签名, 防跨文档误用; 编辑后签名变→回退帧差异轨道。
+std::vector<svganim::Track> s_playOrigTracks;
+uint64_t s_playOrigSig = 0;
+bool s_playOrigActive = false;   // 播放装载=原始轨道表(tick不按帧总时长模回, SMIL自轮询)
+}   // namespace
+
 // ============================================================================
 // (#3054 S3) SVG SMIL/CSS 动画轨道 → 帧图层转换(导入时一次性物化) —
 // "编辑SVG时, 自动创建帧图层, 子图层包含SVG所有矢量图和文本图层。一个帧图层
@@ -310,7 +321,9 @@ bool svgAnimToFrameLayers(EditorContext& ctx) {
     ctx.activeLayerIdx = vIdx;                          // 帧0组顶(单层组=原矢量层)
     ctx.multiSelectIndices.clear();
     ctx.sanitizeSelection();
-    // e. 轨道已物化: 清空轨道表(渲染链 11472 legacy 分支自然失效; SVG动画面板隐藏)
+    // e. 轨道已物化: 清空轨道表(渲染链 11472 legacy 分支自然失效; SVG动画面板隐藏)。
+    // (#3158项5) 保存原始轨道副本供播放连续求值(守卫签名=转换后基线, 见s_playOrigTracks)
+    s_playOrigTracks = ctx.svgAnims;
     ctx.svgAnims.clear();
     ctx.svgAnimsSig = svganim::tracksSignature(ctx.svgAnims);
     ctx.svgAnimTime = 0;
@@ -318,6 +331,7 @@ bool svgAnimToFrameLayers(EditorContext& ctx) {
     ctx.svgAnimSel = -1;
     // f. 转换后新栈 = 未编辑基线(svgSourceRaw 字节级直出旁路保持)
     ctx.svgSourceSig = svgStackSignature(ctx);
+    s_playOrigSig = ctx.svgSourceSig;
     ctx.compositeDirty = true;
     ctx.markSceneDirtyFull();
     notifyLayersChanged();
@@ -999,6 +1013,7 @@ std::vector<svganim::Track> svgFrameDiffTracks(
 // 权威, 求值链只改显示未改层数据); svgAnimTime 保留(恢复播放续时/seek)。
 void editorSvgAnimUnloadPlayTracks() {
     auto& ctx = editorCtx();
+    s_playOrigActive = false;   // (#3158项5) 卸载=恢复帧组显示口径
     if (ctx.svgAnimPlayTracks.empty()) return;
     ctx.svgAnimPlayTracks.clear();
     if (ctx.animMode && ctx.animFrameCount() > 0) {
@@ -1022,7 +1037,37 @@ void editorSvgAnimUnloadPlayTracks() {
 void editorSvgAnimLoadPlayTracks() {
     auto& ctx = editorCtx();
     editorSvgAnimUnloadPlayTracks();          // 清旧装载(幂等)
-    ctx.svgAnimPlayTracks = editorFrameAnimTracks(ctx);
+    // (#3158项5) 原始SMIL轨道连续求值优先: 与看图模式共用同一渲染代码(branch2
+    // ensureSvgAnimVectorDisplay allowHand), 精确还原动画数据语义(from→to连续
+    // 旋转/spline插值/begin错峰)。守卫签名一致=本文档未编辑基线; 编辑后签名变→
+    // 回退帧差异轨道(原行为)。
+    if (!s_playOrigTracks.empty() && s_playOrigSig == ctx.svgSourceSig) {
+        // 宿主层=帧0 SVG矢量层(转换后身份保持); targetCurves=编辑曲线序(同域)
+        Layer* host = nullptr;
+        for (auto& lay : ctx.layers) {
+            Layer* p = lay.get();
+            if (!p || p->frame != 0 || !p->isCurveLayer || !p->isVectorLayer) continue;
+            bool svgOrigin = false;
+            for (const auto& st : p->curveStyles) if (st.svg) { svgOrigin = true; break; }
+            if (svgOrigin) { host = p; break; }
+        }
+        if (host) {
+            std::map<Layer*, std::vector<svganim::Track>> orig;
+            for (const auto& tr : s_playOrigTracks) {
+                if (tr.keys.empty() || tr.targetCurves.empty()) continue;
+                bool any = false;
+                for (int ci : tr.targetCurves)
+                    if (ci >= 0 && ci < (int)host->curveAnchors.size()) { any = true; break; }
+                if (any) orig[host].push_back(tr);
+            }
+            if (!orig.empty()) {
+                ctx.svgAnimPlayTracks = std::move(orig);
+                s_playOrigActive = true;
+            }
+        }
+    }
+    if (ctx.svgAnimPlayTracks.empty())
+        ctx.svgAnimPlayTracks = editorFrameAnimTracks(ctx);   // 回退=帧差异轨道(原行为)
     if (ctx.svgAnimPlayTracks.empty()) return;   // 无矢量宿主(纯像素帧)=帧组轮转
     ctx.setDisplayFrameExclusive(0);          // 显示=帧0组(宿主层大多在帧0组)
     ctx.compositeDirty = true;
@@ -1069,10 +1114,12 @@ bool editorSvgAnimTick(double dt) {
         // 分支连续插值), 只推进时间, 不改显示组(帧0组独显保持);
         // 暂停态装载表已被卸载清空→走下方帧号映射(帧组独显恢复)
         if (ctx.svgAnimPlaying && !ctx.svgAnimPlayTracks.empty()) {
-            // (#3067 F5) 有限循环: 累计时钟直喂求值器(trackTiming按repeatCount
-            // 计轮次, activeDur=dur×n, 播满轨道inactive=回基值; 上方停播兜底);
+            // (#3067 F5) 有限循环: 累计钟直喂求值器(trackTiming按repeatCount计轮次,
+            // activeDur=dur×n, 播满轨道inactive=回基值; 上方停播兜底);
             // 无限=单轮模回(现状)
-            if (total > 0 && docRepeat <= 0 && ctx.svgAnimTime >= total)
+            // (#3158项5) 原始轨道表装载: 不按帧总时长模回 — SMIL repeatCount按各轨
+            // 自身dur自轮询, 帧总时长非各轨dur整数倍→模回致相位跳变(车轮等每轮卡顿)
+            if (!s_playOrigActive && total > 0 && docRepeat <= 0 && ctx.svgAnimTime >= total)
                 ctx.svgAnimTime = std::fmod(ctx.svgAnimTime, total);
             return true;   // 连续渲染=时钟真实速率(同轨道分支口径)
         }

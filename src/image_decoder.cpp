@@ -1872,6 +1872,34 @@ static bool svgPathAnchorPts(NSVGpath* pa, std::vector<SvgVecPt>& pts) {
     return !pts.empty();
 }
 
+// (#3158根修) 固定参数采样: 每三次贝塞尔段按等u间隔采 kPerSeg 点(u=1/k..1, 含段
+// 终点), 无角点重复/无弧长自适应/无退化段跳过 → 点数仅由命令结构决定(段数×kPerSeg+1)。
+// SMIL d-morphing 要求关键帧命令结构相同→段数相同→各帧点数恒同→evalTrackGeo
+// 逐点lerp恒成立; 贝塞尔对控制点线性, 等u采样与lerp可交换→逐点lerp=原始控制点
+// 逐坐标插值后再采样=精确还原SMIL语义。段终点(喙囊尖端/腿端点等特征点)落在采样
+// 网格边界→坐标全帧精确保持, 不再随各帧弧长分布重排漂移(旧弧长重采样根因)。
+static constexpr int kSvgGeoFlatPerSeg = 10;   // 每三次段采样数(密度与自适应展平相当)
+
+static void svgFlattenFixedSegs(NSVGpath* pa, int kPerSeg, std::vector<float>& flat) {
+    flat.clear();
+    int nseg = (pa->npts - 1) / 3;
+    if (nseg < 1 || kPerSeg < 1) return;
+    float px = pa->pts[0], py = pa->pts[1];
+    flat.push_back(px); flat.push_back(py);   // 子路径起点
+    for (int i = 0; i < nseg; i++) {
+        const float* q = pa->pts + 2 + i * 6;
+        float c1x = q[0], c1y = q[1], c2x = q[2], c2y = q[3], ex = q[4], ey = q[5];
+        for (int s = 1; s <= kPerSeg; s++) {
+            float u = (float)s / (float)kPerSeg, v = 1.f - u;
+            float b0 = v * v * v, b1 = 3.f * v * v * u,
+                  b2 = 3.f * v * u * u, b3 = u * u * u;
+            flat.push_back(b0 * px + b1 * c1x + b2 * c2x + b3 * ex);
+            flat.push_back(b0 * py + b1 * c1y + b2 * c2y + b3 * ey);
+        }
+        px = ex; py = ey;
+    }
+}
+
 // (#3158) 元素开标签属性替换/追加(引号感知; 找 key="v"→替换值, 无→标签尾插入)
 static std::string svgSetAttr(const std::string& elem, const char* key, const std::string& val) {
     const size_t kl = strlen(key);
@@ -1899,57 +1927,6 @@ static std::string svgSetAttr(const std::string& elem, const char* key, const st
     if (ins > 0 && elem[ins - 1] == '/') ins--;
     return elem.substr(0, ins) + " " + key + "=\"" + val + "\"" + elem.substr(ins);
 }
-// (#3158根修) 折线按弧长重采样到 targetN 点: geo 关键帧点数归一(lerp 前提)。
-// nanosvg 展平按弧长自适应→不同关键帧值点数不一致→evalTrackGeo lerp 条件
-// a.size()==b.size() 失败退化离散切帧(跳变)。归一后各帧逐点 lerp=平滑 morphing。
-static void svgResamplePolyline(const std::vector<float>& src, size_t targetN,
-                                std::vector<float>& dst) {
-    size_t M = src.size() / 2;
-    if (M == 0 || targetN == 0) { dst.clear(); return; }
-    if (M == targetN) { dst = src; return; }
-    std::vector<float> cum(M, 0.f);
-    for (size_t i = 1; i < M; i++) {
-        float dx = src[2*i] - src[2*(i-1)], dy = src[2*i+1] - src[2*(i-1)+1];
-        cum[i] = cum[i-1] + std::sqrt(dx*dx + dy*dy);
-    }
-    float total = cum[M-1];
-    dst.assign(targetN * 2, 0.f);
-    if (total <= 1e-9f || targetN < 2) {
-        for (size_t i = 0; i < targetN; i++) { dst[2*i] = src[0]; dst[2*i+1] = src[1]; }
-        return;
-    }
-    // (#3158 P2) 角点吸附: 纯弧长重采样圆滑锐角(嘴囊尖端594,137)且各关键帧曲率
-    // 不同→弧长分布不同→尖端落不同目标索引→逐点lerp尖端漂移/圆钝=变形。检测转向角
-    // >阈值的锐角顶点, 按弧长分数floor映射目标索引并精确保留该点坐标; 各帧尖端弧长
-    // 分数接近(如0.52~0.54)→floor一致落同一索引→lerp保尖端对应+消除圆滑。
-    std::vector<std::pair<size_t, float>> corners;   // (源顶点索引, 该点弧长)
-    for (size_t i = 1; i + 1 < M; i++) {
-        float ax = src[2*i] - src[2*(i-1)], ay = src[2*i+1] - src[2*(i-1)+1];
-        float bx = src[2*(i+1)] - src[2*i], by = src[2*(i+1)+1] - src[2*i+1];
-        float la = std::sqrt(ax*ax + ay*ay), lb = std::sqrt(bx*bx + by*by);
-        if (la > 1e-6f && lb > 1e-6f) {
-            float ca = std::clamp((ax*bx + ay*by) / (la*lb), -1.f, 1.f);
-            if (std::acos(ca) > 0.9f) corners.push_back({i, cum[i]});   // 转向>~52°=锐角
-        }
-    }
-    size_t seg = 0;
-    for (size_t i = 0; i < targetN; i++) {
-        float want = total * (float)i / (float)(targetN - 1);
-        while (seg + 1 < M && cum[seg+1] < want) seg++;
-        float segLen = cum[seg+1] - cum[seg];
-        float t = segLen > 1e-9f ? (want - cum[seg]) / segLen : 0.f;
-        dst[2*i]   = src[2*seg]     + (src[2*(seg+1)]   - src[2*seg])     * t;
-        dst[2*i+1] = src[2*seg+1]   + (src[2*(seg+1)+1] - src[2*seg+1])   * t;
-    }
-    for (const auto& c : corners) {
-        int j = (int)std::floor(c.second / total * (double)(targetN - 1));
-        if (j < 0) j = 0;
-        if (j >= (int)targetN) j = (int)targetN - 1;
-        dst[2*j]   = src[2*c.first];
-        dst[2*j+1] = src[2*c.first + 1];
-    }
-}
-
 // (#3158) 几何属性动画轨道物化: 每关键帧把宿主元素原文的目标属性替换为帧值,
 // 经微型 SVG(根 svg 属性 + g=宿主累积变换 X, 宿主 transform 置恒等/opacity=1)
 // → nsvgParse → 展平锚点(画布 px, 与基础锚点同域同管线) → 子路径表集合;
@@ -1979,7 +1956,14 @@ static void svgMaterializeGeoTrack(svganim::Track& tr, const std::string& srcTex
     for (const char* ga : geoAttrs)
         if (tr.attribute == ga) { isGeo = true; break; }
     if (!isGeo) return;
-    // 逐关键帧解析(单帧值→元素属性; 帧值含空格逗号合法)
+    // 逐关键帧解析(单帧值→元素属性; 帧值含空格逗号合法)。双表:
+    // calib表=自适应展平(svgPathAnchorPts 与基础锚点同管线, 点数一致→标定用);
+    // 存储表=固定参数采样(#3158根修): SMIL d-morphing 要求命令结构相同→段数相同→
+    // 每段固定 kSvgGeoFlatPerSeg 采样→各帧点数恒同→evalTrackGeo 逐点lerp恒成立
+    // (=原始控制点逐坐标插值, 精确还原SMIL语义); 特征点(段终点)落采样网格边界
+    // →坐标全帧精确保持。旧弧长重采样按各帧自身弧长分布取点→同一特征点各帧弧长
+    // 分数不同→索引漂移→lerp变形(喙囊尖端变形/腿端点脱离脚蹼根因), 已移除。
+    std::vector<std::vector<std::vector<float>>> calibFrames;
     for (const auto& k : tr.keys) {
         std::string raw = svgSetAttr(hostRaw, tr.attribute.c_str(), k.value);
         raw = svgSetAttr(raw, "transform", "matrix(1,0,0,1,0,0)");   // X 已含宿主自身 transform
@@ -1989,28 +1973,32 @@ static void svgMaterializeGeoTrack(svganim::Track& tr, const std::string& srcTex
         std::vector<char> buf(mini.size() + 1);
         memcpy(buf.data(), mini.c_str(), mini.size() + 1);
         NSVGimage* img = nsvgParse(buf.data(), "px", 96.0f);
-        std::vector<std::vector<float>> frame;   // 子路径 → flat xy(画布 px)
+        std::vector<std::vector<float>> frame, calib;   // 子路径 → flat xy(画布 px)
         if (img) {
             for (NSVGshape* s = img->shapes; s != NULL; s = s->next) {
                 if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
                 for (NSVGpath* p2 = s->paths; p2 != NULL; p2 = p2->next) {
                     std::vector<SvgVecPt> pts;
-                    if (!svgPathAnchorPts(p2, pts)) continue;
+                    if (!svgPathAnchorPts(p2, pts)) continue;   // 双表同跳(子路径表平行)
                     std::vector<float> flat;
                     flat.reserve(pts.size() * 2);
                     for (const auto& q2 : pts) { flat.push_back(q2.x); flat.push_back(q2.y); }
-                    frame.push_back(std::move(flat));
+                    calib.push_back(std::move(flat));
+                    std::vector<float> fx;
+                    svgFlattenFixedSegs(p2, kSvgGeoFlatPerSeg, fx);
+                    frame.push_back(std::move(fx));
                 }
                 break;   // fill/stroke 拆分的双 shape 共享 path, 取首个即可
             }
             nsvgDelete(img);
         }
+        calibFrames.push_back(std::move(calib));
         tr.geoKeys.push_back(std::move(frame));
     }
     if (tr.geoKeys.empty()) return;
-    // 目标曲线 ↔ 子路径标定: 首帧表与曲线基础锚点点数一致 + 均方差最小。
+    // 目标曲线 ↔ 子路径标定: 首帧calib表与曲线基础锚点点数一致 + 均方差最小。
     // fill/stroke 拆分对锚点同表 → 两曲线标定到同一子路径(几何同步替换)。
-    const auto& base = tr.geoKeys[0];
+    const auto& base = calibFrames[0];
     for (size_t t = 0; t < tr.targetCurves.size(); t++) {
         int ci = tr.targetCurves[t];
         int best = -1;
@@ -2030,23 +2018,6 @@ static void svgMaterializeGeoTrack(svganim::Track& tr, const std::string& srcTex
             }
         }
         tr.geoSubOf.push_back(best);
-    }
-    // (#3158根修) geo 关键帧点数归一: nanosvg 展平按弧长自适应→各关键帧子路径点数
-    // 不一致(如太阳 r=40/44/40 → 57/65/57 点)→evalTrackGeo lerp 条件 a.size()==b.size()
-    // 失败退化离散切帧(半径跳变)。逐子路径按弧长重采样到首帧点数(首帧=基础锚点同
-    // 点数, t=0 与静态基态一致无 pop), 各帧点数一致→逐点 lerp=平滑 morphing。
-    if (tr.geoKeys.size() >= 2) {
-        const size_t nSub0 = tr.geoKeys[0].size();
-        for (size_t s = 0; s < nSub0; s++) {
-            size_t N = tr.geoKeys[0][s].size() / 2;
-            if (N < 2) continue;
-            for (size_t k = 1; k < tr.geoKeys.size(); k++) {
-                if (s >= tr.geoKeys[k].size()) continue;
-                std::vector<float> rs;
-                svgResamplePolyline(tr.geoKeys[k][s], N, rs);
-                tr.geoKeys[k][s] = std::move(rs);
-            }
-        }
     }
 }
 
