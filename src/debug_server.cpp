@@ -94,6 +94,8 @@ bool encodeBmpFromRgba(const std::vector<uint8_t>& rgba, int w, int h,
 
 std::atomic<bool> s_running{false};
 std::atomic<int> s_port{-1};
+bool s_bindAll = false;  // --host 显式指定时 true → 绑定全部接口(默认仅回环)
+
 std::atomic<int> s_active{0};
 std::thread s_acceptThread;
 SOCKET s_listenSock = INVALID_SOCKET;
@@ -280,7 +282,7 @@ nlohmann::json buildHelpJson() {
     h["port"] = s_port.load();
     h["note"] =
         "所有响应 JSON 带 CORS 头, Connection: close; 服务仅在显式传 "
-        "--debug-server [port] 时启动(调试模式), 绑定全部网卡";
+        "--debug-server [port] 时启动(调试模式), 默认仅回环(--host 显式才绑全部网卡)";
 
     // ---- HTTP 端点 ----
     json eps = json::array();
@@ -1803,9 +1805,8 @@ void handleClient(SOCKET client) {
 void acceptLoop(int port) {
     sockaddr_in addr;
     addr.sin_family = AF_INET;
-    // 远程lua调试和控制(--host <addr>跨机访问) → 绑定全部接口。
-    // 安全边界: 本服务仅在显式传 --debug-server 时启动, 属调试模式。
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    // 默认仅回环(127.0.0.1); --host 显式指定时才绑定全部接口(跨机访问)。
+    addr.sin_addr.s_addr = s_bindAll ? htonl(INADDR_ANY) : htonl(INADDR_LOOPBACK);
     // 端口fallback — bind失败(被其它进程出站连接/占用)自动+1重试
     // 共10个候选端口, 服务必须起来(调试会话不可因端口冲突而失去控制通道)。
     bool bound = false;
@@ -2771,6 +2772,8 @@ void debugServerStop() {
 }
 
 bool debugServerRunning() { return s_running.load(); }
+
+void debugServerSetBindAll(bool v) { s_bindAll = v; }
 
 // lua 结果共享 stash(主循环 --lua pump 转发非本任务结果; 防跨消费者丢失)
 void debugServerStashLuaResult(int64_t taskId, const char* output) {

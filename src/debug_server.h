@@ -37,6 +37,9 @@ void debugServerStop();
 // 是否在运行
 bool debugServerRunning();
 
+// 绑定模式: 默认仅回环(127.0.0.1); true=绑定全部接口(--host 显式跨机用)
+void debugServerSetBindAll(bool v);
+
 // --host 客户端模式: POST body 到 http://host:port/path, 返回响应 body。
 // 成功 true; 连接失败/超时返回 false(errMsg 填原因)。
 // host: "127.0.0.1" / "192.168.1.5" (hostport 已拆分)
