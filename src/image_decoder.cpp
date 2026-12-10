@@ -2234,16 +2234,17 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                         fillMode = 1;
                         nsvg__xformPoint(&gx0, &gy0, 0.f, 0.f, inv);   // 圆心
                         nsvg__xformPoint(&gx1, &gy1, 1.f, 0.f, inv);   // 半径端点
-                        // (#3037) 焦点旁路: nanosvg fx/fy=绝对px/r(未减cx),
-                        // 圆心的参数偏移=-cx/r 在已逆 xform 平移分量(用户px→参数,
-                        // #3037 updateShapes收尾求逆) → 焦点参数=g->fx+xform[4],
-                        // 经 inv(参数→用户px) 还原焦点绝对px(与锚点同空间)。
+                        // (#3037) 焦点旁路: nanosvg fx/fy=绝对px/r(未减cx), nanosvg已按SVG规范
+                        // 默认fx/fy=cx/cy(#3158项1)。xform已逆(screen px→参数, updateShapes收尾),
+                        // 平移分量=-cx/r → 焦点参数偏移=g->fx+xform[4]; 偏移≠0(焦点≠圆心)才启用
+                        // 旁路, 经 inv(参数→用户px) 还原焦点绝对px(与锚点同空间)。
                         // gradientTransform/shapeTransform 含缩放的复合场景为
                         // 近似(r 不可从复合矩阵分离, Phase C 精确化)。
-                        if (std::abs(g->fx) > 1e-4f || std::abs(g->fy) > 1e-4f) {
+                        float fox = g->fx + g->xform[4];
+                        float foy = g->fy + g->xform[5];
+                        if (std::abs(fox) > 1e-4f || std::abs(foy) > 1e-4f) {
                             bp.hasFx = true;
-                            nsvg__xformPoint(&bp.fxPx, &bp.fyPx,
-                                             g->fx + g->xform[4], g->fy + g->xform[5], inv);
+                            nsvg__xformPoint(&bp.fxPx, &bp.fyPx, fox, foy, inv);
                         }
                     } else {
                         fillMode = 0;

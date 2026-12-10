@@ -413,6 +413,7 @@ typedef struct NSVGgradientData
 	};
 	char spread;
 	char units;
+	int fxSet, fySet;   // (#3158项1) fx/fy是否显式指定(SVG规范未指定时默认=cx/cy)
 	float xform[6];
 	int nstops;
 	NSVGgradientStop* stops;
@@ -920,8 +921,10 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
 		float cx, cy, fx, fy, r;
 		cx = nsvg__convertToPixels(p, data->radial.cx, ox, sw);
 		cy = nsvg__convertToPixels(p, data->radial.cy, oy, sh);
-		fx = nsvg__convertToPixels(p, data->radial.fx, ox, sw);
-		fy = nsvg__convertToPixels(p, data->radial.fy, oy, sh);
+		// (#3158项1) SVG规范: fx/fy未指定时默认=cx/cy(中心径向)。此前缺省→fx=0%(bbox左上)
+		// →焦点误偏置(太阳光晕亮区偏离中心根因)。
+		fx = data->fxSet ? nsvg__convertToPixels(p, data->radial.fx, ox, sw) : cx;
+		fy = data->fySet ? nsvg__convertToPixels(p, data->radial.fy, oy, sh) : cy;
 		r = nsvg__convertToPixels(p, data->radial.r, 0, sl);
 		// Calculate transform aligned to the circle
 		grad->xform[0] = r; grad->xform[1] = 0;
@@ -2784,8 +2787,10 @@ static void nsvg__parseGradient(NSVGparser* p, const char** attr, signed char ty
 				grad->radial.r = nsvg__parseCoordinateRaw(attr[i + 1]);
 			} else if (strcmp(attr[i], "fx") == 0) {
 				grad->radial.fx = nsvg__parseCoordinateRaw(attr[i + 1]);
+				grad->fxSet = 1;
 			} else if (strcmp(attr[i], "fy") == 0) {
 				grad->radial.fy = nsvg__parseCoordinateRaw(attr[i + 1]);
+				grad->fySet = 1;
 			} else if (strcmp(attr[i], "x1") == 0) {
 				grad->linear.x1 = nsvg__parseCoordinateRaw(attr[i + 1]);
 			} else if (strcmp(attr[i], "y1") == 0) {
