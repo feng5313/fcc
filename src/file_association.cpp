@@ -15,6 +15,7 @@
 #include "file_association.h"
 #include "log.h"
 #include "config.h"  // g_config.autoAssociate — 「自动」总开关(#2940 插件格式门控)
+#include "self_installer.h"  // isInstallerMode — 安装程序版关联放行判定
 
 #ifdef _WIN32
 #include "ucl_hash/ucl_hash_api.h"  // vendored UserChoiceLatest hash (MIT, src/ucl_hash/VENDOR.md)
@@ -97,6 +98,36 @@ struct AssocBatchLock {
     AssocBatchLock& operator=(const AssocBatchLock&) = delete;
     bool held() const { return h != nullptr; }
 };
+
+// ============================================================================
+// 非安装版禁止设置文件系统扩展名关联（风主令）— 唯一判据（UI 门控共用）
+// 允许写关联的布局:
+//   1) 安装程序版(fcc-setup-*.exe, isInstallerMode) — 关联由安装向导
+//      "关联文件类型"选项页/静默安装承担(CLI 子进程跑在安装目录, 提取
+//      阶段已先行写好 uninstall_manifest.txt, 本判据对其成立);
+//   2) 已安装布局 — exe 目录含卸载器/安装清单(判据同 self_installer
+//      打包收集/updater/particle_import)。
+// 其余(开发树/便携裸exe)一律只读: 所有注册路径底层拦截 + UI 区块隐藏。
+// ============================================================================
+bool assocSetupAllowed() {
+    if (selfinst::isInstallerMode())
+        return true;
+    wchar_t exeBuf[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return false;
+    std::wstring exeDir(exeBuf, n);
+    size_t pos = exeDir.find_last_of(L'\\');
+    if (pos == std::wstring::npos)
+        return false;
+    exeDir.resize(pos + 1);
+    auto markerExists = [&exeDir](const wchar_t* name) {
+        return GetFileAttributesW((exeDir + name).c_str()) !=
+               INVALID_FILE_ATTRIBUTES;
+    };
+    return markerExists(L"uninstall.exe") ||
+           markerExists(L"uninstall_manifest.txt");
+}
 
 // ============================================================================
 // 扩展名定义（无前导点，与7-Zip一致）
@@ -1366,6 +1397,13 @@ static int verifyRepairAssocBatch(const std::string& exePath,
 // 已生效项只刷新显示名（不重写 UserChoice/UCL）→ 写入窗口最小化。
 int registerExtensionsForInstall(const std::string& exePath,
                                  const std::vector<std::string>& exts) {
+    // 非安装版禁止设置文件系统扩展名关联（风主令）— CLI --associate_file_types
+    // 属安装流程专用(安装向导 CLI 子进程运行时安装目录已有清单, 判据放行);
+    // 非安装版裸 exe 手动跑同参数命令同样被拦。
+    if (!assocSetupAllowed()) {
+        LOGI("[关联] 非安装版跳过安装式批量注册 %zu 项(禁止设置文件关联)\n", exts.size());
+        return (int)exts.size();
+    }
     if (exePath.empty() || exts.empty()) return 0;
     AssocBatchLock assocLock;
     if (!assocLock.held())
@@ -1566,6 +1604,10 @@ static void markLegacyAssocCleanupDone() {
 }
 
 void cleanupLegacyAssociations() {
+    // 非安装版(开发树/便携裸exe)不触碰文件关联注册表(风主令): 无旧残留
+    // 可清, 也不写 LegacyAssocCleanupVer 标记与显示名(幂等空跑开销可忽略)
+    if (!assocSetupAllowed())
+        return;
     // 安装后禁止每次启动后台全自动触碰文件关联：
     // 仅做一次性旧版残留迁移；无变更不广播 SHCNE_ASSOCCHANGED（避免桌面图标闪烁）
     if (isLegacyAssocCleanupDone())
@@ -1586,6 +1628,11 @@ void cleanupLegacyAssociations() {
 }
 
 void registerOneExtension(const std::string& exePath, const std::string& ext, bool interactive) {
+    // 非安装版禁止设置文件系统扩展名关联（风主令）— 覆盖设置页单格式勾选
+    if (!assocSetupAllowed()) {
+        LOGI("[关联] 非安装版跳过注册 .%s(禁止设置文件关联)\n", ext.c_str());
+        return;
+    }
     AssocBatchLock assocLock;  // 与批量路同源串行化
     std::string extNoDot = (ext.size() > 0 && ext[0] == '.') ? ext.substr(1) : ext;
     std::string extLower = extNoDot;
@@ -1666,6 +1713,12 @@ int registerPluginFormatSystemDefault(const std::string& ext) {
     if (extLower.empty()) return 0;
     const std::string dotExt = "." + extLower;
 
+    // 门0: 非安装版禁止设置文件系统扩展名关联（风主令）— 插件 host API
+    // register_system_association 亦不得绕过; 返回 3=跳过(插件重载自动重试无害)
+    if (!assocSetupAllowed()) {
+        LOGI("[关联] 插件格式 %s 自动关联跳过: 非安装版禁止设置文件关联\n", dotExt.c_str());
+        return 3;
+    }
     // 门1: 「自动」总开关(association.auto_associate)。插件零配置知识——
     // 开关判断内聚在主体侧, 未勾选时插件格式保持仅登记不抢默认(原行为)。
     if (!g_config.autoAssociate) {
@@ -1762,6 +1815,12 @@ std::string getExtProgId(const std::string& ext) {
 // 才打开「设置→默认应用」总页一次引导用户点选（兜底）。
 static void doRegisterBatch(const std::string& exePath, const char* const* exts, int count,
                             bool interactive = false) {
+    // 非安装版禁止设置文件系统扩展名关联（风主令）— 覆盖「自动」启动补全
+    // 与设置页分组批量注册全部调用方
+    if (!assocSetupAllowed()) {
+        LOGI("[关联] 非安装版跳过批量注册 %d 项(禁止设置文件关联)\n", count);
+        return;
+    }
     // 与其他关联写入方（安装 CLI 子进程 / 另一组的后台线程）串行化
     AssocBatchLock assocLock;
     if (!assocLock.held())
@@ -2094,6 +2153,7 @@ bool isExtUserDeclined(const std::string&) { return false; }
 int registerExtensionsForInstall(const std::string&, const std::vector<std::string>&) { return 0; }
 int guideDefaultAppsForPending(const std::vector<std::string>&) { return 0; }
 void cleanupLegacyAssociations() {}
+bool assocSetupAllowed() { return false; }  // 非 Windows 无关联写入门控语义
 void ensureFileAssociations(const std::string&, bool) {}
 void registerContextMenu(const std::string&) {}
 void unregisterContextMenu() {}

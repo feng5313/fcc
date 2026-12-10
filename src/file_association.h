@@ -74,6 +74,12 @@ int guideDefaultAppsForPending(const std::vector<std::string>& exts);
 // 一次性执行：完成后写入标记，后续启动不再后台触碰文件关联 / 广播壳刷新。
 void cleanupLegacyAssociations();
 
+// 非安装版判定（风主令）：仅安装程序版(isInstallerMode — 向导关联选项页/静默
+// 安装承担关联)与已安装布局(exe 目录含卸载器/安装清单)允许写关联；开发树/
+// 便携裸 exe 一律 false — 所有注册路径底层拦截，UI 关联区块隐藏。
+// UI 显示门控与底层写入门控共用此单一判据。
+bool assocSetupAllowed();
+
 // 同步补全尚未关联的扩展名（已关联则跳过；无新增不刷壳）。供「自动」启动路径调用。
 void ensureFileAssociations(const std::string& exePath, bool includeVideoMusic);
 

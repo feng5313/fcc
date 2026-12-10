@@ -4981,9 +4981,13 @@ static void renderGeneralHeaderSection() {
       ImGui::NewLine();
 
       // ---- 文件关联（完全参考 7-Zip SystemPage; 公共函数见下方）----
-      ImGui::Separator();
-      ImGui::TextColored(getAccentColor(), _("文件关联"));
-      renderFileAssociationSection(&s_configDirty);
+      // 非安装版(开发树/便携裸exe)禁止设置文件关联（风主令）— 整区块隐藏
+      // (底层注册路径已门控; 安装向导复用点 self_installer_gui.inc 不受影响)
+      if (assocSetupAllowed()) {
+        ImGui::Separator();
+        ImGui::TextColored(getAccentColor(), _("文件关联"));
+        renderFileAssociationSection(&s_configDirty);
+      }
 
       // ---- 资源管理器缩略图总开关（单开关, 不做按格式选择）----
       // 状态=注册表现势(CLSID+.glb shellex); 开关走共享注册(提升 regsvr32,
@@ -8519,6 +8523,9 @@ static bool shouldShowAssocPrompt() {
   if (selfinst::g_installerMode)
     return false;
 #endif
+  // 非安装版(开发树/便携裸exe)禁止设置文件关联（风主令）— 不弹首启关联提示
+  if (!assocSetupAllowed())
+    return false;
   if (!v.embeddedDisplay)
     return false;
   if (g_config.assocPromptDismissed)
