@@ -81,15 +81,18 @@ if(type==4u && svSp4==7u && life > 0.0){
     // 本粒子单极电离最远距离(与FS丝束tipMax同式): 过电压越强/半径越大→ reach越远
     float tipOwn = clamp(FIELD_TIP_BASE + FIELD_TIP_RANGE * clamp((k - 1.0) / 2.0, 0.0, 1.0),
                          FIELD_TIP_MIN, FIELD_TIP_MAX) * R;
+    // (#3298 refine3项15) O(N_f×N)全扫→紧凑索引表扫描: cs_phys_field_list预收集
+    // 电场槽位(t51), 本循环只遍历有效槽位; 条目已按活/电场过滤, 死槽检查保留
+    // (同dispatch d3写回竞态窗口)。带宽≈N_f×count×128B ≪ N_f×N×128B。
     float2 coulomb = float2(0.0, 0.0);
     float bestReach = 0.0;
     int bestJ = -1;
-    uint scanN = min(uint(uFrameParams.y), FIELD_SCAN_MAX);
-    for(uint j = 0u; j < scanN; j++){
+    uint scanN = min(fieldListCount[0], FIELD_SCAN_MAX);
+    for(uint k = 0u; k < scanN; k++){
+        uint j = fieldList[k];
         if(j == idx) continue;
         Particle q = particles[j];
-        if(q.velLife.w <= 0.0) continue;                 // 死槽(life在velLife.w, 旧z判据误把vz=0当死槽→伙伴全漏)
-        if(q.typeColor.x != 4.0 || q.typeColor.y != 49.0) continue;  // 非电场
+        if(q.velLife.w <= 0.0) continue;                 // 死槽(life在velLife.w)
         float Sq = q.extra2.w;
         if(Sq == 0.0) continue;
         float2 dxy = q.posSize.xy - pos.xy;

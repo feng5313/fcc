@@ -99,6 +99,10 @@ enum SrvSlot {
     kTSmokeNoise   = 48,  // Texture3D uSmokeNoise — 天空云噪声128³(dx11sky桥接)
     kCSmokeAcc     = 49,  // StructuredBuffer<uint4> S1增量(cs_smoke_merge读)
     kCSmokeFieldSrc= 50,  // Texture3D 旧场(cs_smoke_merge平流/扩散采样)
+    // ---- #3298 refine3项15: 电场槽位紧凑索引表 (cs_phys_field_list构建,
+    //      species/field.hlsl消费; t51=idx列表, t52=append计数counter缓冲) ----
+    kTFieldList    = 51,  // StructuredBuffer<uint> 电场粒子idx列表
+    kTFieldCount   = 52,  // StructuredBuffer<uint> [1] append计数
 };
 
 // ----------------------------------------------------------------------------
@@ -143,6 +147,9 @@ enum : int {
     kULuaSetParticles = 0, kULuaSetStaging = 1,
     // cs_lua_clear
     kULuaClrParticles = 0,
+    // cs_phys_field_list (#3298 refine3项15): u0=particles(沿用phys绑定),
+    // u7=append列表(临时占bioGrid槽, initialCount=0重置计数)
+    kUFieldListParticles = 0, kUFieldListAppend = 7,
 };
 
 // ----------------------------------------------------------------------------

@@ -843,6 +843,8 @@ void ParticleSystem::GPUResources::releaseAll() {
     meshInfo.release();
     meshVarOff.release();
     hullParams.release();   // #2990 变体船体包围盒 t23
+    fieldList.release();    // (#3298 refine3项15) 电场索引表
+    fieldListCount.release();
     for (int i = 0; i < kMaxParticleTypes; ++i) {
         skinGpu[i].nodes.release();
         skinGpu[i].meshes.release();
@@ -865,8 +867,10 @@ void ParticleSystem::GPUResources::releaseAll() {
     SAFE_RELEASE(cbDefrag); SAFE_RELEASE(cbLuaClear); SAFE_RELEASE(cbLuaSpawn);
     SAFE_RELEASE(cbLuaSetState); SAFE_RELEASE(cbCompact); SAFE_RELEASE(cbSort);
     SAFE_RELEASE(cbFillSentinel);
+    SAFE_RELEASE(cbFieldList);   // (#3298 refine3项15) 电场索引表容量CB
     SAFE_RELEASE(csDefrag);
     for (int i = 0; i < 8; i++) SAFE_RELEASE(csPhys[i]);   // (#2595拆分)物理8单元(#2919删light)
+    SAFE_RELEASE(csFieldList);   // (#3298 refine3项15) 电场索引表构建CS
     for (int i = 0; i < 7; i++) SAFE_RELEASE(csEmitUnit[i]);  // (#2597拆分)发射7单元
     SAFE_RELEASE(csLuaSpawn); SAFE_RELEASE(csLuaClear);
     SAFE_RELEASE(csLuaSetState); SAFE_RELEASE(csCompact);
@@ -986,6 +990,23 @@ bool ParticleSystem::init(int maxParticles) {
                                              freeIndices.data(), true, true);
         gpu_->freeList.uav = createStructUav(gpu_->freeList.buf, 4);
         gpu_->freeList.srv = createStructSrv(gpu_->freeList.buf, 4);
+    }
+    // ---- (#3298 refine3项15) 电场槽位紧凑索引表: RW列表+计数缓冲 ----
+    // cs_phys_field_list构建(物理8单元前dispatch, InterlockedAdd计数),
+    // species/field.hlsl经SRV消费; 计数每帧ClearUAV重置。
+    {
+        gpu_->fieldList.buf = createStructBuf(4, (size_t)maxParticles, nullptr, true, true);
+        gpu_->fieldList.uav = createStructUav(gpu_->fieldList.buf, 4);
+        gpu_->fieldList.srv = createStructSrv(gpu_->fieldList.buf, 4);
+        uint32_t zeroCnt[1] = {0};
+        gpu_->fieldListCount.buf = createStructBuf(4, 1, zeroCnt, true, true);
+        gpu_->fieldListCount.uav = createStructUav(gpu_->fieldListCount.buf, 4);
+        gpu_->fieldListCount.srv = createStructSrv(gpu_->fieldListCount.buf, 4);
+        gpu_->cbFieldList = createCb(16);
+        if (gpu_->cbFieldList) {
+            float fl[4] = {(float)maxParticles, 0, 0, 0};
+            uploadCb(gpu_->cbFieldList, fl, sizeof(fl));
+        }
     }
     // ---- 创建计数器(uint[506]) ----
     // [0]=freeCount, [1]=aliveCount(累计死亡), [2..65]=emitterAlive[64], [66..69]=fwSfx[4],
@@ -4011,6 +4032,9 @@ void ParticleSystem::update(float dt) {
         }
     }
     if (!physUnitsReady(gpu_->csPhys)) return;
+    // (#3298 refine3项15) 电场索引表构建CS懒加载兜底(失败=field全扫退化)
+    if (!gpu_->csFieldList)
+        compileCSFrom("hlsl/particle/cs_phys_field_list.hlsl", &gpu_->csFieldList);
 
     dxb::EnvParams envU = {};
     // 全局风消灭旧面板风 — uWindBase恒0 (越界/无归属粒子回退=无风),
@@ -4649,6 +4673,25 @@ void ParticleSystem::update(float dt) {
         // (#3074) 预算闸: 首个新shader Dispatch JIT(可>200ms/条)后剩余单元
         // 跳到下帧 — 保持帧率, JIT分帧补齐(见 kDispatchBudgetMs 注释)
         bool jitSkippedPhys = false;
+        // (#3298 refine3项15) 电场索引表构建: 物理8单元前独立dispatch, 临时占
+        // u6/u7(waterEvents/bioGrid槽)+b2(容量CB), 计数ClearUAV重置; 消费SRV
+        // t51/t52绑定供cs_phys_post(species/field.hlsl)扫描。
+        if (gpu_->csFieldList && gpu_->fieldList.uav && gpu_->fieldListCount.uav) {
+            const UINT zero1[1] = {0};
+            ctx->ClearUnorderedAccessViewUint(gpu_->fieldListCount.uav, zero1);
+            ID3D11UnorderedAccessView* u67[] = {gpu_->fieldListCount.uav, gpu_->fieldList.uav};
+            ctx->CSSetUnorderedAccessViews(6, 2, u67, nullptr);
+            ID3D11Buffer* cbFL = gpu_->cbFieldList;
+            ctx->CSSetConstantBuffers(2, 1, &cbFL);
+            ctx->CSSetShader(gpu_->csFieldList, nullptr, 0);
+            ctx->Dispatch(numGroups, 1, 1);
+            // 恢复u6/u7(waterEvents/bioGrid)供物理单元
+            ID3D11UnorderedAccessView* u67r[] = {gpu_->waterEvents.uav, gpu_->bioGrid.uav};
+            ctx->CSSetUnorderedAccessViews(6, 2, u67r, nullptr);
+            // 消费方SRV(t51/t52)
+            ctx->CSSetShaderResources(dxb::kTFieldList, 1, &gpu_->fieldList.srv);
+            ctx->CSSetShaderResources(dxb::kTFieldCount, 1, &gpu_->fieldListCount.srv);
+        }
         for (int u = 0; u < 8; u++) {
             if (!gpu_->csPhys[u] || !physUnitActive(u, fishOn, birdOn)) continue;
             if (s_physSkip & (1 << u)) continue;
@@ -4666,6 +4709,7 @@ void ParticleSystem::update(float dt) {
     phMark(4);   // #3119诊断: phys段(8单元dispatch, deferred时≈0)
     clearCsUavs(0, 8);
     clearCsSrvs(dxb::kTAtlas, 16);   // t32..t47
+    clearCsSrvs(dxb::kTFieldList, 2);   // (#3298) t51/t52电场索引表SRV解绑
 
     // ---- Pass 2: 粒子发射 ----
     // 出生由GPU cs_emit单源(单源保证出生与水域判定同步)
