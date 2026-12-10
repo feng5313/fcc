@@ -2992,6 +2992,13 @@ static void processKeyboard(double curTime) {
     if (editor::isEditorActive() && editor::editorTextEditingActive() && !ctrl && !alt)
       continue;
 
+    // (#3285) 直编态 Ctrl+C/V/X/A 归文本编辑(剪贴板/全选), 不透传全局 keybind
+    // (旧漏: Ctrl+V=paste_curve、Ctrl+C=copy_file 泄漏覆盖剪贴板)
+    if (editor::isEditorActive() && editor::editorTextEditingActive() && ctrl && !alt &&
+        (glfwKey == GLFW_KEY_C || glfwKey == GLFW_KEY_V || glfwKey == GLFW_KEY_X ||
+         glfwKey == GLFW_KEY_A))
+      continue;
+
     // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键
     // 避免打字误触发单字母快捷键(如 D=删除控制点, A=添加控制点)
     // 非字符键(F1/Esc/方向键等)不受影响, 保留其原有行为

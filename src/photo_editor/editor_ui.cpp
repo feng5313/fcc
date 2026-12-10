@@ -4179,6 +4179,7 @@ bool editorTextCreateItem(float cx, float cy, int& outLayer, int& outItem) {
 struct TxCaret {
     int layer = -1, item = -1;    // 焦点快照(与 textParams.focus 一致时有效)
     int bytePos = 0;              // UTF-8 字节偏移(0..text.size())
+    int anchor = -1;              // (#3285) 选区锚点(-1=无选区; Shift+方向键/Ctrl+A 置位)
     float sx = 0, sy = 0;         // (#2952 R5) 光标屏幕坐标(每帧绘制时缓存, IME 候选窗用)
     bool posValid = false;
 };
@@ -4358,6 +4359,7 @@ void editorTextInputTick(EditorContext& ctx) {
         ctx.textParams.focusLayer >= (int)ctx.layers.size()) {
         s_txc.layer = s_txc.item = -1;
         s_txc.posValid = false;
+        s_txc.anchor = -1;   // (#3285) 清选区
         s_txOpOpen = false;
         imeTextEditSet(false);   // (#2952 R5) 无焦点: IME 恢复关闭态
         return;
@@ -4370,6 +4372,7 @@ void editorTextInputTick(EditorContext& ctx) {
         s_txc.layer = ctx.textParams.focusLayer;
         s_txc.item = ctx.textParams.focusItem;
         s_txc.bytePos = (int)fi->text.size();
+        s_txc.anchor = -1;   // (#3285) 焦点切换清选区
         s_txOpBase = *fi;
         s_txOpOpen = false;
     }
@@ -4389,6 +4392,7 @@ void editorTextInputTick(EditorContext& ctx) {
             ctx.textParams.focusItem = -1;
             s_txc.layer = s_txc.item = -1;
             s_txc.posValid = false;
+            s_txc.anchor = -1;   // (#3285) 清选区
             imeTextEditSet(false);   // (#2952 R5) 退出编辑焦点: IME 关闭
             popTextHistory(hid, ii);   // 新建步一并撤销(未编辑新项=从未发生)
             rebakeTextLayer(fl);
@@ -4400,32 +4404,97 @@ void editorTextInputTick(EditorContext& ctx) {
             ctx.textParams.focusItem = -1;
             s_txc.layer = s_txc.item = -1;
             s_txc.posValid = false;
+            s_txc.anchor = -1;   // (#3285) 清选区
             imeTextEditSet(false);   // (#2952 R5) 退出文本模式: IME 关闭
             g_viewer.needsUpdate = true;
         }
         return;
     }
     bool changed = false;
-    // 字符队列: imgui 后端整理的 WM_CHAR/IME 字符(UTF-32) — 插入光标位置
-    for (ImWchar c : io.InputQueueCharacters) {
-        if (c < ' ') continue;      // 控制字符走导航键分支(Enter=换行)
+    // (#3285) 选区区间(锚点有效时): [lo,hi) 字节范围
+    auto selRange = [&]() {
+        if (s_txc.anchor < 0) return std::pair<int,int>(0, 0);
+        return std::pair<int,int>(std::min(s_txc.anchor, s_txc.bytePos),
+                                  std::max(s_txc.anchor, s_txc.bytePos));
+    };
+    // 字符队列: imgui 后端整理的 WM_CHAR/IME 字符(UTF-16) — 插入光标位置。
+    // (#3285) emoji 等 astral 码点以 UTF-16 代理对到达: 合并后按 UTF-32 编码
+    // (旧漏: 两半代理各自编成非法 2 字节序列 → emoji 显示乱码/丢失)。
+    for (int qi = 0; qi < io.InputQueueCharacters.Size; ) {
+        unsigned cp = (unsigned)io.InputQueueCharacters[qi++];
+        if (cp >= 0xD800 && cp <= 0xDBFF && qi < io.InputQueueCharacters.Size &&
+            (unsigned)io.InputQueueCharacters[qi] >= 0xDC00 &&
+            (unsigned)io.InputQueueCharacters[qi] <= 0xDFFF)
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (unsigned)(io.InputQueueCharacters[qi++] - 0xDC00);
+        if (cp < ' ') continue;     // 控制字符走导航键分支(Enter=换行)
         std::string ins;
-        utf32ToUtf8((unsigned)c, ins);
+        utf32ToUtf8(cp, ins);
+        auto [lo, hi] = selRange();
+        if (s_txc.anchor >= 0) {    // 有选区: 键入替换选区
+            txt.erase((size_t)lo, (size_t)(hi - lo));
+            s_txc.bytePos = lo; s_txc.anchor = -1;
+        }
         txt.insert((size_t)s_txc.bytePos, ins);
         s_txc.bytePos += (int)ins.size();
         changed = true;
     }
     // 导航/编辑键: KeysDown polling(IsKeyPressed 内建重复逻辑)
-    if (ImGui::IsKeyPressed(ImGuiKey_Backspace, true) && s_txc.bytePos > 0) {
-        int p = utf8PrevChar(txt, s_txc.bytePos);
-        txt.erase(p, (size_t)(s_txc.bytePos - p));
-        s_txc.bytePos = p;
-        changed = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_Backspace, true)) {
+        auto [lo, hi] = selRange();
+        if (s_txc.anchor >= 0) {          // 有选区: 整体删除
+            txt.erase((size_t)lo, (size_t)(hi - lo));
+            s_txc.bytePos = lo; s_txc.anchor = -1; changed = true;
+        } else if (s_txc.bytePos > 0) {
+            int p = utf8PrevChar(txt, s_txc.bytePos);
+            txt.erase(p, (size_t)(s_txc.bytePos - p));
+            s_txc.bytePos = p;
+            changed = true;
+        }
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, true) && s_txc.bytePos < (int)txt.size()) {
-        txt.erase((size_t)s_txc.bytePos,
-                  (size_t)utf8CharLen((unsigned char)txt[s_txc.bytePos]));
-        changed = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, true)) {
+        auto [lo, hi] = selRange();
+        if (s_txc.anchor >= 0) {          // 有选区: 整体删除
+            txt.erase((size_t)lo, (size_t)(hi - lo));
+            s_txc.bytePos = lo; s_txc.anchor = -1; changed = true;
+        } else if (s_txc.bytePos < (int)txt.size()) {
+            txt.erase((size_t)s_txc.bytePos,
+                      (size_t)utf8CharLen((unsigned char)txt[s_txc.bytePos]));
+            changed = true;
+        }
+    }
+    // (#3285) 剪贴板: Ctrl+C/X/V/A(选区优先, 无选区复制=全文)
+    if (io.KeyCtrl) {
+        if (ImGui::IsKeyPressed(ImGuiKey_C, true)) {
+            auto [lo, hi] = selRange();
+            ImGui::SetClipboardText(s_txc.anchor >= 0
+                ? txt.substr((size_t)lo, (size_t)(hi - lo)).c_str()
+                : txt.c_str());
+        } else if (ImGui::IsKeyPressed(ImGuiKey_X, true)) {
+            auto [lo, hi] = selRange();
+            ImGui::SetClipboardText(s_txc.anchor >= 0
+                ? txt.substr((size_t)lo, (size_t)(hi - lo)).c_str()
+                : txt.c_str());
+            if (s_txc.anchor >= 0) {
+                txt.erase((size_t)lo, (size_t)(hi - lo));
+                s_txc.bytePos = lo; s_txc.anchor = -1; changed = true;
+            }
+        } else if (ImGui::IsKeyPressed(ImGuiKey_V, true)) {
+            const char* clip = ImGui::GetClipboardText();
+            if (clip && *clip) {
+                std::string ins(clip);   // \r\n 归一为 \n(剪贴板跨平台口径)
+                for (char& ch : ins) if (ch == '\r') ch = '\n';
+                auto [lo, hi] = selRange();
+                if (s_txc.anchor >= 0) {
+                    txt.erase((size_t)lo, (size_t)(hi - lo));
+                    s_txc.bytePos = lo; s_txc.anchor = -1;
+                }
+                txt.insert((size_t)s_txc.bytePos, ins);
+                s_txc.bytePos += (int)ins.size();
+                changed = true;
+            }
+        } else if (ImGui::IsKeyPressed(ImGuiKey_A, true)) {
+            s_txc.anchor = 0; s_txc.bytePos = (int)txt.size();   // 全选
+        }
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Enter, true) ||
         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, true)) {
@@ -4433,19 +4502,26 @@ void editorTextInputTick(EditorContext& ctx) {
         s_txc.bytePos += 1;
         changed = true;
     }
+    const bool shift = io.KeyShift;   // (#3285) Shift=扩展选区(锚点保持)
     if (ImGui::IsKeyPressed(ImGuiKey_Home, true)) {
         size_t nl = txt.rfind('\n', (size_t)std::max(0, s_txc.bytePos - 1));
         s_txc.bytePos = nl == std::string::npos ? 0 : (int)nl + 1;
+        if (!shift) s_txc.anchor = -1;
     }
     if (ImGui::IsKeyPressed(ImGuiKey_End, true)) {
         size_t nl = txt.find('\n', (size_t)s_txc.bytePos);
         s_txc.bytePos = nl == std::string::npos ? (int)txt.size() : (int)nl;
+        if (!shift) s_txc.anchor = -1;
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && s_txc.bytePos > 0)
+    if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && s_txc.bytePos > 0) {
         s_txc.bytePos = utf8PrevChar(txt, s_txc.bytePos);
+        if (!shift) s_txc.anchor = -1;
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true) &&
-        s_txc.bytePos < (int)txt.size())
+        s_txc.bytePos < (int)txt.size()) {
         s_txc.bytePos += utf8CharLen((unsigned char)txt[s_txc.bytePos]);
+        if (!shift) s_txc.anchor = -1;
+    }
     if (changed) {
         resolveItemFontPath(*fi);   // (#2951) 编辑后字体路径补齐(烘焙/写回用)
         rebakeTextLayer(fl);        // GDI 排版+烘焙=真所见即所得
@@ -4502,6 +4578,30 @@ void editorTextDrawCaret(EditorContext& ctx, ImDrawList* dl) {
     s_txc.sy = (float)(int)sy;
     s_txc.posValid = true;
     imeTextEditSet(true, s_txc.sx, s_txc.sy);   // 开 IME + 候选窗跟光标
+    // (#3285) 选区高亮: 逐行按字节区间画半透明矩形(不随光标闪烁)
+    if (s_txc.anchor >= 0 && !tmp.lines.empty()) {
+        const int lo = std::min(s_txc.anchor, bytePos), hi = std::max(s_txc.anchor, bytePos);
+        size_t cursor = 0;
+        for (int k = 0; k < (int)tmp.lines.size(); k++) {
+            const std::string& lt = tmp.lines[k].text;
+            int st;
+            if (lt.empty()) { st = (int)cursor; cursor += 1; }
+            else { size_t p = txLineByteStart(fi->text, lt, cursor); st = (int)p; cursor = p + lt.size(); }
+            const int end = st + (int)lt.size();
+            if (hi <= st || lo >= end) continue;   // 行与选区无交叠
+            const fccedit::TextLine& ln = tmp.lines[k];
+            float xa = ln.x, xb = ln.x;
+            if (lo > st) xa += fccedit::textItemMeasureWidth(tmp, lt.substr(0, (size_t)(lo - st)));
+            if (hi < end) xb += fccedit::textItemMeasureWidth(tmp, lt.substr(0, (size_t)(hi - st)));
+            float ra, rb, ya, yb;
+            ctx.canvasToScreen(xa, ln.y, ra, ya);
+            ctx.canvasToScreen(xb, ln.y, rb, yb);
+            const float fs2 = std::max(1.f, fi->fontSizePx) * ctx.viewScale;
+            dl->AddRectFilled({(float)(int)ra, (float)(int)(ya - fs2 * 0.85f)},
+                              {(float)(int)rb, (float)(int)(ya + fs2 * 0.25f)},
+                              IM_COL32(80, 140, 255, 90));
+        }
+    }
     // 闪烁: 0.5s 周期翻转(熄灭半周期不画)
     if ((uint64_t)(ImGui::GetTime() * 2.0) & 1) return;
     const float fs = std::max(1.f, fi->fontSizePx) * ctx.viewScale;
