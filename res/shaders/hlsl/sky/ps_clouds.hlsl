@@ -292,7 +292,7 @@ void trailRodGeo(float rdY, float t0, float t1, out float dC, out float rW, out 
 // (#2795) grad/wb = 调用方传入的天气图 (视点查询值, 光 od 共享复用)
 // band = 笔迹占据度 (0=无笔迹)
 float cloudShape(float3 p, float lod, float dy, out float band,
-                 const TrailRay trRay, float4 grad, float wb) {
+                 const TrailRay trRay, float4 grad, float wb, float covK) {
     float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
     float hb = 0.0;   // 笔迹圆棍本体高度分数 (管底→管顶; 天然像素不参与)
 
@@ -373,6 +373,12 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     float wcGen = max(saturate(coverage), kTrailCovFloor);
     float ampGen = min(max(saturate(coverage), kTrailAmpFloor), 0.35);
     float wc = lerp(wcNat, wcGen, saturate(bandMask));
+    // (#16112 风主令: 厚/密拉满云层阴影不明显厚重感不足) 光od门限低通补偿 —
+    // coverage remap 门限 1-wc 随 cov 降低而逼近 1; 向光采样大步距 ⇒ 高 lod,
+    // mip 滤波把噪声峰抹平到 ~0.5 恒跌门限 (探针实测 od≈0.002 恒零) = 光照链
+    // 整体失效, 云体处处全亮无暗部, 密度/厚度滑条对光照零响应的根因。
+    // covK<1 按峰均比缩放门限 (过门限体积近似守恒), 视 march 传 1 逐位不变。
+    wc = 1.0 - (1.0 - wc) * covK;
     float gEff = max(g, bandMask);
     base = skRemap(base * gEff, 1.0 - wc, 1.0, 0.0, 1.0);
     base *= lerp(min(wcNat, 0.35), ampGen, saturate(bandMask));
@@ -427,6 +433,20 @@ float skLodFor(float d) { return max(0.0, log2(d * 2.6 / kNoiseTexelM)); }
 static const float kMsSun = 0.08;   // 扩散直射份额 (薄云=0, 厚云饱和)
 static const float kMsAmb = 0.75;   // 漫射逃逸份额 (ω≈0.997 厚层不被吸收, 层底中灰)
 
+// (#16112 风主令#16131 密度三段语义) 向光消光系数标定:
+//   den=0.8 基准 = 白色严实絮状实体光影明显 — od 恰落在 od0 门限 (受光面亮/
+//   絮状梯度最大/遮挡严实); den>0.8 指数深化转乌云 (渐暗但保持 escA 梯度层次,
+//   不无脑变黑); den<0.8 线性轻薄化 (od 落回 exp 亮域 = beersT 亮白半透薄纱)。
+//   旧 densGain smoothstep(0.5,1)×4 使 den0.8 od 已深入暗域 = 无白色絮状档。
+//   ⚠️参数名禁用 density — 文件头 #define density r3.y 宏会把参数声明展开为
+//   "float r3.y" = X3000 语法错误 → 整个 ps_clouds 编译失败 → 天空完全不显示
+//   (#16136 铁证: 日志(441,21-27) unexpected token '.')。
+float sigmaOd(float den) {
+    if (den <= 0.8)
+        return 0.021 * den;
+    return 0.0168 * exp((den - 0.8) * 14.0);
+}
+
 // 向光光学深度 (Beer 定律输入)
 // #9750 十五轮D 立体感根修 (clayjohn v2 clouds.glsl 同构): 旧 ls=层厚·0.28
 // → 6 步总程 1.68×层厚, 采样全部穿出云层的空白/远云区 → 层内所有点的 od
@@ -466,14 +486,18 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
         sp += L * ls + kRV[i] * ls * (float)i;   // 锥形扩散 (参考同式)
         // 预滤波下限 = 视步核 (minLod): od 的空间频率必须低于视采样 dt, 否则
         // 暗部高频欠采样逐 texel 抖动 = 「颗粒感严重」(风主令④)
-        cd += cloudShape(sp, max(skLodFor(ls * (1.0 + (float)i)), minLod),
-                         L.y * ls, odBand, trRay, grad, wb);
+        float lodS = max(skLodFor(ls * (1.0 + (float)i)), minLod);
+        cd += cloudShape(sp, lodS,
+                         L.y * ls, odBand, trRay, grad, wb,
+                         exp(-lodS * 0.11));
     }
     // 远采样 (参考 L195: 低频大尺度云柱自阴影, 密度 pow 高度衰减) — 同受限程约束
     float3 dp = p + L * min(ls * 18.0, samplePath);
     float dhf = saturate((dp.y - baseY) / max(thk, 1.0));
-    float cdFar = pow(cloudShape(dp, max(skLodFor(ls * 18.0), minLod),
-                                 L.y * ls * 18.0, odBand, trRay, grad, wb),
+    float lodF = max(skLodFor(ls * 18.0), minLod);
+    float cdFar = pow(cloudShape(dp, lodF,
+                                 L.y * ls * 18.0, odBand, trRay, grad, wb,
+                                 exp(-lodF * 0.11)),
                       (1.0 - dhf) * 0.8 + 0.5);
     // (#2900) rhoAvg 与 lightSteps 解耦 — 远采样项固定权重 1/2 (=爆刷 2 步
     // 语义)。旧式 (Σd+dFar)/N 使向光 od 随步数漂移: 爆刷 2 步 rhoAvg≈1.5ρ vs
@@ -485,8 +509,16 @@ float lightOpticalDepth(float3 p, float3 L, float4 grad, float wb, float densK,
     // σ 与视消光同源 (density·0.023·densGain·d), ρ̄ = 循环步均值 + 远采样项:
     // od = σ·ρ̄·geoPath (旧 cd·ls 只计采样步距, 低估真实光程 ~3.4×)
     float rhoAvg = saturate(cd / max(lightSteps, 1.0) + cdFar * 0.5);
-    return density * densK * 0.023 * lerp(1.0, 4.0, smoothstep(0.5, 1.0, density))
-         * rhoAvg * geoPath;
+    // (#16112 风主令: 厚/密拉满云层阴影不明显厚重感不足) 厚层光程补偿 —
+    // 采样程标定 (ls=samplePath/24 锥形漂移 + 远采样) 在厚层系统性稀释云柱
+    // 密度 (ρ̄ 实测 ~0.02 量级, 与层厚近无关) → geoPath 随层厚的增长被 ρ̄
+    // 抵消, od 滞留浅域 = 厚度/密度对光照深度近乎零响应 (实测 den 0.3→1.0
+    // 云区亮度仅 +3%) → 深域暗部链路永不激活。按层厚放大 od 标定还原
+    // "厚度→暗部"单调响应 (1600m 基准档逐位不变; 只作用光照 od, 视消光
+    // extK 不动 = 遮挡度/薄缘观感零回归)。
+    float thkBoost = 1.0 + 1.4 * saturate((thk - 1600.0) / 6400.0);
+    return density * densK * sigmaOd(density)
+         * rhoAvg * geoPath * thkBoost;
 }
 
 // HG 相位原式已迁 sky_common.skHGCloud (#2873) — march 与合成端重光照同源
@@ -754,7 +786,7 @@ float4 main(PS_IN i) : SV_Target {
         float wWb;
         weatherAt(p.xz, wGrad, wWb);
         // 天然云与笔迹同一密度链 (笔迹只注入范围 + 一半密度, 见 cloudShape)
-        float d = cloudShape(p, viewLod, rd.y * dt, band, trRay, wGrad, wWb);   // dy=步竖向位移
+        float d = cloudShape(p, viewLod, rd.y * dt, band, trRay, wGrad, wWb, 1.0);   // dy=步竖向位移
         if (d > 0.005) {
             // (#2873⑤/#3128) 生成云密度 = 原生一半 — densK 消光系数分数施加,
             // 形态场与天然云同标度 →
@@ -783,11 +815,24 @@ float4 main(PS_IN i) : SV_Target {
             // 层下 → 仍有 0.6 份额 → 云底受照、天空保持正常橙色。
             float msIn = saturate((1.0 - saturate(coverage)) * 0.8
                                   + sunBelowLayer() * 0.6);
-            float thick = saturate((od - od0) / 60.0) * msIn;   // 扩散直射份额 (需光源可用)
+            // (#16112 风主令: 厚/密拉满云层阴影不明显厚重感不足) 深域单调化 —
+            // 旧地板 thick 爬升 + thickA 25 快饱和死平: 亮度随 od 22→82 回升 2.4x
+            // 后恒 0.41 中灰 = 越厚越亮/厚云体无暗部层次根因 (拉满场景云体 od 恰
+            // 落在 30~90 回升段)。dOd>0 后乘两流逃逸衰减 e^-λ·dOd 单调缓降收敛
+            // 深灰平台 (厚度/密度对暗部持续生效); od≤od0 域因子=1 逐位不变。
+            float dOd = max(od - od0, 0.0);
+            // (#16112 风主令#16130: 云密度高时的絮状实体光影立体感) 深域亮度
+            // 必须对 od 持续保梯度 — 平台型曲线使厚云典型 od 范围 (30~200) 亮度
+            // 趋同 = 密度噪声起伏无法转成明暗纹理 (絮状光影抹平=轻薄感)。
+            // 直射残余 e^-λ 缓降 + 环境两流逃逸 1/(1+τ/τe) 持续梯度, od≤od0 不变。
+            float thick = saturate(dOd / 60.0) * msIn * exp(-dOd * 0.035);  // 扩散直射份额
+            float escA = 0.55 + 0.45 / (1.0 + dOd * 0.02);                  // 环境逃逸梯度
             float thickA = saturate((od - 2.5) / 25.0);         // 漫射穿透份额 (msIn 在消费端乘)
-            // 直射散射基 — Beer 透射 exp(-0.35·od) 单调: 云顶/薄缘 od≈0 → 受照最亮,
-            // 层底 od 大 → 最暗 (κ=0.35 标定: od=0.5→0.84 / od=1→0.70 / od=3→0.35)。
-            float beersT = max(exp(-od * 0.35), kMsSun * thick);
+            // 直射散射基 — Beer 透射单调: 云顶/薄缘 od≈0 → 受照最亮, 层底 od 大 →
+            // 最暗。(#16112) κ 0.35→0.22 重标定: 旧 κ 标定于 od≈0 崩溃期 (beersT
+            // 恒 1 从未生效), od 真实化后 0.35 使中密度 (od 8~14) 快速跌入暗域 =
+            // 白色絮状档凹陷; 0.22 保持 den≤0.8 亮白絮状梯度。
+            float beersT = max(exp(-od * 0.22), kMsSun * thick);
             // 环境光: 地面反弹→天空环境 按高度全域混合 (参考 L206);
             // 不乘 Beer (clayjohn v2 — 云底亮柔不剪影)
             float hf = saturate((p.y - cloudBase) / max(cloudThick, 1.0));
@@ -796,13 +841,19 @@ float4 main(PS_IN i) : SV_Target {
             // 而非黑 (旧地板 kMsAmb*thickA*(0.35+0.65leak)*msIn 在昼间仅 0.067,
             // 高日厚层整幅塌成均匀暗幕 = 「云不可见」)。现份额 0.75×msIn (缝隙/
             // 下层半球泄漏决定可用辐射) ×(0.5+0.5leak)。od≤2.5 (薄云) 逐位不变。
+            // (#16112) 深域乘逃逸梯度因子 escA (持续下降不趋同), 与直射支
+            // 同源单调 — od≤od0 因子=1 逐位不变。
             float ambMul = max(0.05 + 0.95 * exp(-max(od - 2.5, 0.0) * 0.45),
-                               kMsAmb * thickA * msIn * (0.5 + 0.5 * leak));
+                               kMsAmb * thickA * msIn * (0.5 + 0.5 * leak) * escA);
             float sF = smoothstep(0.0, 1.0, hf);   // 地面反弹↔天空环境混合因子
             // (#2873②) 低日层底的天光输运泄漏: 掠射直射进不了层底半球, 晨昏地平
             // 辉带经缝隙/多次散射横向铺到层底 → 层底不再只吃暗棕地照 (昼间 leak=0
             // 保持已验收混合不变)。
             sF = saturate(sF + 0.35 * thickA * leak * msIn);
+            // (#16112 风主令#16130 不无脑变黑) 深域多次散射光谱趋同天空源 —
+            // 云底环境从暗棕地反照向天空散射蓝灰偏移 (厚云底部真实观感=蓝灰),
+            // 配合 escA 亮度梯度消除整片死黑。
+            sF = saturate(sF + 0.30 * thickA * msIn * escA);
             // ── 参考直译能量守恒 (L207-210): 每步散射=吸收比例(1-dt),
             // 密度只控 T 衰减; 相位只在直射项 (环境光无方向性) ──
             // (#2870 风主令#14435: 生成云恢复 78aed96 效果) 撤 #14287 视消光
