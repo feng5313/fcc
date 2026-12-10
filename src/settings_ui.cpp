@@ -73,6 +73,7 @@ static void publishLocalExtensionDirsEnv(bool rescanFpk = false);  // 本地扩�
 #include <set>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <imgui.h>
 #include "imgui_internal.h" // g.Windows / ImGuiWindowFlags_Popup — 用于检测调色板popup区域
@@ -1727,8 +1728,215 @@ static void jsonToConfig(const json &j) {
 //  与设置面板/fcc.json 持久化路径完全同源)
 // ============================================================================
 namespace envbridge {
+
 json ConfigToJsonSnapshot() { return configToJson(); }
 void ApplyConfigJson(const json &j) { jsonToConfig(j); }
+
+// ---- 单键 typed 直读(#3190 env 读放大修复) ----
+// 读路径 env config.* get 曾每次全量序列化(255键 json树构建)只为取一个
+// 字段(实测~55µs/键, dumpJson(config.*)=255次序列化≈15ms)。本表提供
+// 键 → 映射成员的 O(1) 直读闭包:
+//   表区字段(#3112 FCC_CFG_TABLE)经宏双展开与写侧 j[cat][key]=g_config.field
+//   同源零漂移; 手写区字段(gp 物理参数/版本常量键/条件键/动态映射表)用
+//   operator[] 赋值覆盖(与 configToJson 表区展开后手写区覆盖的顺序同构)。
+// 未覆盖键(llm.api_key 加密/llm.prompt_history cap截断/display.media_volume
+// 运行时音量联动)由调用方退 ConfigToJsonSnapshot 全量快照下钻 — 低频键,
+// 快照路径保精确等价。
+using CfgFieldGetter = std::function<bool(json &)>;
+
+static const std::unordered_map<std::string, CfgFieldGetter> &
+configFieldGetters() {
+    static const std::unordered_map<std::string, CfgFieldGetter> kMap = [] {
+        std::unordered_map<std::string, CfgFieldGetter> m;
+        m.reserve(256);
+// 表区简单字段: 读侧与写侧同宏展开
+#define FCC_CFG_G(cat, key, field)                                            \
+        m.emplace(cat "." key,                                                \
+                  [](json &out) { out = g_config.field; return true; });
+        FCC_CFG_TABLE(FCC_CFG_G)
+#undef FCC_CFG_G
+        // media_volume 特例: configToJson 头部先把 v.videoVolume 同步进
+        // g_config.mediaVolume 再序列化 — 滑条运行期只改 v.videoVolume,
+        // 直读成员与快照值不等价 → 移除走快照路径(内含同步)。
+        m.erase("display.media_volume");
+        // 手写区(对照 configToJson :1155-1309, 同键后写覆盖)
+        m["config_version"] = [](json &out) {
+            out = compat::kConfigVersion;
+            return true;
+        };
+        m["display.cpu_affinity"] = [](json &out) {
+            // 写侧空值/"all"跳过键 → get 语义=键不存在
+            if (g_config.cpuAffinity.empty() || g_config.cpuAffinity == "all")
+                return false;
+            out = g_config.cpuAffinity;
+            return true;
+        };
+        m["display.cuda_visible_devices"] = [](json &out) {
+            if (g_config.cudaVisibleDevices.empty()) return false;
+            out = g_config.cudaVisibleDevices;
+            return true;
+        };
+        m["display.mesh_divisions"] = [](json &out) {
+            out = g_config.meshDivisions;
+            return true;
+        };
+        m["eq.gains"] = [](json &out) {
+            json arr = json::array();
+            for (int i = 0; i < EQ_BAND_COUNT; i++)
+                arr.push_back(g_config.eqGains[i]);
+            out = std::move(arr);
+            return true;
+        };
+// PhysicsParams 管理字段读 gp 全局默认(#10838 防污染语义, 与写侧一致);
+// 每次调用取引用 — 静态表存闭包, 禁捕获局部引用(悬空)。
+#define FCC_GP_G(path, member)                                                \
+        m[path] = [](json &out) {                                             \
+            out = getGlobalPhysicsDefaults().member;                          \
+            return true;                                                      \
+        };
+        FCC_GP_G("softbody.enabled", swSb)
+        FCC_GP_G("softbody.gravity", sbGravity)
+        FCC_GP_G("softbody.scale", sbScale)
+        FCC_GP_G("softbody.mass", sbMass)
+        FCC_GP_G("softbody.mesh_divisions", sbMeshDivisions)
+        FCC_GP_G("softbody.iterations", sbIterations)
+        FCC_GP_G("softbody.damping", sbDamping)
+        FCC_GP_G("softbody.stiffness", sbStiffness)
+        FCC_GP_G("softbody.spring_k", sbSpringK)
+        FCC_GP_G("softbody.dome_height", sbDomeHeight)
+        FCC_GP_G("softbody.collision_iterations", sbCollisionIterations)
+        FCC_GP_G("softbody.initial_impulse", sbInitialImpulse)
+        FCC_GP_G("softbody.poke_strength", sbPokeStrength)
+        FCC_GP_G("softbody.drag_influence", sbDragInfluence)
+        FCC_GP_G("softbody.nesting_mass_mult", sbNestingMassMult)
+        FCC_GP_G("softbody.max_stretch", sbMaxStretch)
+        FCC_GP_G("cloth.enabled", swCloth)
+        FCC_GP_G("cloth.mesh_divisions", sbClothMeshDivisions)
+        FCC_GP_G("cloth.mass", sbClothMass)
+        FCC_GP_G("cloth.damping", sbClothDamping)
+        FCC_GP_G("cloth.stiffness", sbClothStiffness)
+        FCC_GP_G("cloth.spring_k", sbClothSpringK)
+        FCC_GP_G("cloth.drag_influence", sbClothDragInfluence)
+        FCC_GP_G("cloth.initial_impulse", sbClothInitialImpulse)
+        FCC_GP_G("cloth.max_stretch", sbClothMaxStretch)
+        m["wind.version"] = [](json &out) { out = 1; return true; };
+        FCC_GP_G("wind.interval_min", windIntervalMin)
+        FCC_GP_G("wind.interval_max", windIntervalMax)
+        FCC_GP_G("wind.force_min", windForceMin)
+        FCC_GP_G("wind.force_max", windForceMax)
+        FCC_GP_G("wind.duration", windDuration)
+        FCC_GP_G("wind.direction", windDirection)
+        FCC_GP_G("wind.wavelength", windWavelength)
+        FCC_GP_G("wind.frequency", windFrequency)
+        FCC_GP_G("wind.constant", windConstant)
+        FCC_GP_G("wind.strength", windStrength)
+        FCC_GP_G("wind.turbulence", windTurbulence)
+        m["sway.version"] = [](json &out) { out = 3; return true; };
+#undef FCC_GP_G
+// 手写区 g_config 直映射(与写侧逐键一致)
+#define FCC_CFG_G2(path, field)                                               \
+        m[path] = [](json &out) { out = g_config.field; return true; };
+        FCC_CFG_G2("softbody.physics_fps", physicsFps)
+        FCC_CFG_G2("softbody.min_mass", sbMinMass)
+        FCC_CFG_G2("softbody.rmb_impulse", sbRmbImpulse)
+        FCC_CFG_G2("softbody.rmb_impulse_radius", sbRmbImpulseRadius)
+        FCC_CFG_G2("softbody.rmb_drag_break", sbRmbDragBreak)
+        FCC_CFG_G2("softbody.rmb_drag_radius", sbRmbDragRadius)
+        FCC_CFG_G2("softbody.rmb_drag_strength", sbRmbDragStrength)
+        FCC_CFG_G2("softbody.rmb_hold_duration", rmbHoldDuration)
+        FCC_CFG_G2("sway.cap_tree", swayCapTree)
+        FCC_CFG_G2("sway.grass_amp_mult", swayGrassAmpMult)
+        FCC_CFG_G2("sway.grass_freq_min", swayGrassFreqMin)
+        FCC_CFG_G2("sway.grass_freq_max", swayGrassFreqMax)
+        FCC_CFG_G2("sway.grass_freq_wind_lo", swayGrassFreqWindLo)
+        FCC_CFG_G2("sway.grass_freq_wind_hi", swayGrassFreqWindHi)
+        FCC_CFG_G2("sway.tree_freq_short", swayTreeFreqShort)
+        FCC_CFG_G2("sway.tree_freq_tall", swayTreeFreqTall)
+        FCC_CFG_G2("sway.tree_freq_height_ref", swayTreeFreqHeightRef)
+        FCC_CFG_G2("sway.grass_bend_v_len", swayGrassBendVLen)
+        FCC_CFG_G2("sway.grass_bend_v_amp", swayGrassBendVAmp)
+        FCC_CFG_G2("sway.grass_wave_h_len", swayGrassWaveHLen)
+        FCC_CFG_G2("sway.grass_stretch_amp", swayGrassStretchAmp)
+        FCC_CFG_G2("sway.grass_wave_wind_gain", swayGrassWaveWindGain)
+        FCC_CFG_G2("sway.grass_wave_h_time_mul", swayGrassWaveHTimeMul)
+        FCC_CFG_G2("sway.grass_bend_v_time_mul", swayGrassBendVTimeMul)
+        FCC_CFG_G2("sway.grass_drive_gain", swayGrassDriveGain)
+        FCC_CFG_G2("sway.tree_bend_amp", swayTreeBendAmp)
+        FCC_CFG_G2("sway.grass_bend_amp", swayGrassBendAmp)
+        FCC_CFG_G2("sway.recog_min_depth", recogMinDepth)
+        FCC_CFG_G2("sway.recog_blade_max_w", recogBladeMaxW)
+        FCC_CFG_G2("sway.recog_blade_min_depth", recogBladeMinDepth)
+        FCC_CFG_G2("sway.recog_ell_crown_v", recogEllCrownV)
+        FCC_CFG_G2("sway.recog_root_skew_max", recogRootSkewMax)
+        FCC_CFG_G2("sway.recog_trunk_top_ratio", recogTrunkTopRatio)
+        // airwave: version 常量 + PhysicsParams 管理字段(混合源在表区)
+        m["airwave.version"] = [](json &out) { out = 3; return true; };
+#define FCC_GP_G(path, member)                                                \
+        m[path] = [](json &out) {                                             \
+            out = getGlobalPhysicsDefaults().member;                          \
+            return true;                                                      \
+        };
+        FCC_GP_G("airwave.enabled", swAirwave)
+        FCC_GP_G("airwave.volume", airwaveVolume)
+        FCC_GP_G("airwave.duration", airwaveDuration)
+        FCC_GP_G("airwave.wavelength", airwaveWavelength)
+        FCC_GP_G("airwave.frequency", airwaveFrequency)
+        FCC_GP_G("airwave.beat_mult", airwaveBeatMult)
+        FCC_GP_G("airwave.bass_mult", airwaveBassMult)
+        FCC_GP_G("airwave.idle_mult", airwaveIdleMult)
+        FCC_GP_G("airwave.direction", airwaveDirection)
+        FCC_GP_G("airwave.aero_direction", airwaveAeroDirection)
+#undef FCC_GP_G
+        // 动态键映射表(键=用户数据 dll/lua 名可含'.', 整表 object)
+        m["plugins.switches"] = [](json &out) {
+            json o = json::object();
+            for (auto &kv : g_config.pluginSwitches) o[kv.first] = kv.second;
+            out = std::move(o);
+            return true;
+        };
+        m["plugins.localDirs"] = [](json &out) {
+            out = g_config.localPluginDirs;
+            return true;
+        };
+        m["extensions.switches"] = [](json &out) {
+            json o = json::object();
+            for (auto &kv : g_config.extensionSwitches) o[kv.first] = kv.second;
+            out = std::move(o);
+            return true;
+        };
+        m["extensions.localDirs"] = [](json &out) {
+            out = g_config.localExtensionDirs;
+            return true;
+        };
+        FCC_CFG_G2("capture.video_scale", videoRecScale)
+        FCC_CFG_G2("media.hw_direct", hwDirect)
+        FCC_CFG_G2("window.fps_mode", fpsMode)
+        FCC_CFG_G2("window.custom_fps_cap", customFpsCap)
+        FCC_CFG_G2("window.anti_alias_level", antiAliasLevel)
+        m["window.fx_quality"] = [](json &out) {
+            // 安装器会话不持久化运行期特效档(#2354) → get 语义=键不存在
+            if (selfinst::g_installerMode) return false;
+            out = g_config.fxQuality;
+            return true;
+        };
+        m["window.fx_hw_insufficient"] = [](json &out) {
+            if (selfinst::g_installerMode) return false;
+            out = g_config.fxHwInsufficient;
+            return true;
+        };
+#undef FCC_CFG_G2
+        return m;
+    }();
+    return kMap;
+}
+
+bool ConfigFieldToJson(const std::string &path, json &out) {
+    const auto &m = configFieldGetters();
+    auto it = m.find(path);
+    if (it == m.end()) return false;
+    return it->second(out);
+}
+
 } // namespace envbridge
 
 void settingsInit(const std::string &exeDir) {

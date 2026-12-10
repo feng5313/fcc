@@ -804,6 +804,13 @@ void Env::initBuiltins() {
                     : "string",
                     false,
                     [path, splitPath](JsonRef& out) {
+                        // #3190 读放大修复: typed getter 直读 g_config/gp
+                        // (settings_ui 表驱动, 与 configToJson 写侧同源),
+                        // 消除每键全量序列化(255键~55µs)。未覆盖键
+                        // (api_key加密/prompt_history/media_volume联动)
+                        // 退全量快照下钻保持原语义。
+                        if (envbridge::ConfigFieldToJson(path, out))
+                            return true;
                         nlohmann::json s = envbridge::ConfigToJsonSnapshot();
                         nlohmann::json* cur = &s;
                         for (const auto& p : splitPath()) {

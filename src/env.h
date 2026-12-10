@@ -89,4 +89,10 @@ private:
 namespace envbridge {
 nlohmann::json ConfigToJsonSnapshot();
 void ApplyConfigJson(const nlohmann::json& j);
+// 单键 typed 直读(#3190 env 读放大修复): path="cat.key" → out=映射成员
+// (FCC_CFG_TABLE 宏双展开与 configToJson 写侧同源; 手写区 gp/条件/动态表
+//  逐键对齐)。返回 false=该键无直读覆盖(调用方退 ConfigToJsonSnapshot
+//  全量快照下钻, 覆盖不足键: llm.api_key 加密/prompt_history cap/
+//  display.media_volume 运行时音量联动)。
+bool ConfigFieldToJson(const std::string& path, nlohmann::json& out);
 }
