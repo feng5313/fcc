@@ -2781,9 +2781,13 @@ int runScreenshotMode() {
         }
 
         // Write screenshot to backbuffer FIRST (before setting RTV)
+        // (refine3 项18e) screenBGRA 静态内容仅上传一次(GPU纹理常驻),
+        // 每帧只做 GPU-GPU CopyResource — 旧实现每帧 CPU→GPU UpdateSubresource
+        // 4K≈33MB×帧率 纯浪费(提示窗存活期数百次冗余上传)。
         if (g_ctx.screenBGRA) {
             static ID3D11Texture2D* s_stagingTex = nullptr;
             static int s_stagingW = 0, s_stagingH = 0;
+            static bool s_stagingUploaded = false;
             if (!s_stagingTex || s_stagingW != g_ctx.screenW || s_stagingH != g_ctx.screenH) {
                 if (s_stagingTex) s_stagingTex->Release();
                 D3D11_TEXTURE2D_DESC td = {};
@@ -2795,9 +2799,13 @@ int runScreenshotMode() {
                 td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
                 g_dx11.device->CreateTexture2D(&td, nullptr, &s_stagingTex);
                 s_stagingW = g_ctx.screenW; s_stagingH = g_ctx.screenH;
+                s_stagingUploaded = false;   // 新纹理需首次上传
             }
             if (s_stagingTex) {
-                g_dx11.context->UpdateSubresource(s_stagingTex, 0, nullptr, g_ctx.screenBGRA, g_ctx.screenW * 4, 0);
+                if (!s_stagingUploaded) {
+                    g_dx11.context->UpdateSubresource(s_stagingTex, 0, nullptr, g_ctx.screenBGRA, g_ctx.screenW * 4, 0);
+                    s_stagingUploaded = true;
+                }
                 ID3D11Texture2D* backBuf = nullptr;
                 g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
                 if (backBuf) {
