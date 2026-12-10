@@ -1980,6 +1980,19 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
             }
             if (k < perCurve.size())
                 for (const svganim::Track* tr : perCurve[k]) {
+                    // (#3195) 组轨道去重: 同 shape 拆分曲线(fill+stroke 对/多子路径)
+                    // 共享 docShapeIdx/groups → 同一轨道命中组内全部曲线, 逐曲线无去重
+                    // 拼接使 g.tracks 含同轨道 N 次 → applyTarget 对 transform 复合 N
+                    // 次(位移/旋转×N): 近侧脚蹼(对)×2 位移脱离腿/头部 fill 对×2 颠簸
+                    // vs 纯线条单曲线×1 错位/上喙 fill 对×2 旋转 vs 高光×1 错位(geodbg
+                    // 实测对组 ty=3.97 vs 单组 1.99 精确 2 倍)。SMIL 语义=每动画元素
+                    // 对宿主贡献一次; CPU 物化路径(svgAnimApplyToVectorData 逐曲线)
+                    // 与导入侧(#3065 hostElem 精确配对)同口径。首现序=文档序(组内各
+                    // 曲线同 shape 身份 → 目标规则命中集合恒同, 梯度 stop 轨仅命中首
+                    // 条 fill 曲线=组首)。
+                    if (std::find(g.tracks.begin(), g.tracks.end(), tr) !=
+                        g.tracks.end())
+                        continue;
                     g.tracks.push_back(tr);
                     if (tr && !tr->geoKeys.empty()) g.hasGeo = true;   // (#3181) 几何轨道标记
                 }
