@@ -375,8 +375,10 @@ public:
   virtual void applyAdjustments(TexHandle srcTex, TexHandle dstTex,
                                 int w, int h, const AdjustParams& params) = 0;
   // Separable高斯模糊pass: direction=0=水平, 1=垂直
+  // bbox: (#3204) 限域(RT像素, nullptr=全槽) — shadow/glow blur只写bbox+pad域
   virtual void applyBlurPass(TexHandle srcTex, TexHandle dstTex,
-                             int w, int h, float radius, int direction) = 0;
+                             int w, int h, float radius, int direction,
+                             const int bbox[4] = nullptr) = 0;
   // ---- GPU高质量重采样 (#2531 画布缩放原图) ----
   // Lanczos3可分离单轴pass (res/shaders/hlsl/render/resize_ps.hlsl):
   // dir: 0=水平(srcLen→dstLen, dstTex尺寸=dstLen×源高) 1=垂直(同理)
@@ -449,9 +451,10 @@ public:
   // bit2=B bit3=A, 同paintDabs: 0x7=rgb 0x8=a 0xF=rgba)。
   virtual void compositeTexPass(TexHandle dstRT, TexHandle srcTex,
                                 TexHandle clipTex, int ox, int oy,
-                                int channelMask = 0xF) {
+                                int channelMask = 0xF,
+                                const int bbox[4] = nullptr) {
     (void)dstRT; (void)srcTex; (void)clipTex; (void)ox; (void)oy;
-    (void)channelMask;
+    (void)channelMask; (void)bbox;
   }
   // (#14072-7/#2878) 边线区域挖除: dst.a *= (1-M), RGB保持(straight存储RGB
   // 不可乘(1-s), #2734黑边)。(#2878)覆盖mask M=saturate(src.a/opacity):
@@ -601,19 +604,26 @@ public:
   // src(straight RGBA位图, 形状已光栅化)按 feTurbulence 噪声场逐像素位移重采样
   // 写dst(1:1同尺寸, 不透明替换): uv = p + scale·(noise(p·freq)-0.5)。噪声 =
   // value noise fBm(shader与CPU几何兜底furValueNoise2逐位同式同seed); 坐标 =
-  // filter userSpace(freqOverSs/noiseBias/offAnim 由调用方折算)。
+  // filter userSpace — (#3204) SMIL transform改变引用元素user space=噪声场随组
+  // 旋转/缩放(directive: 精确还原svg动画数据本身含义), 调用方传动画仿射的逆
+  // (画布px域): u = invA·(p/ss + origin) + invT, q = u·freq。
   struct SvgDisplaceParams {
     float freqOverSs = 0.f;             // baseFrequency/ss(RT像素域噪声频率)
     float amp = 0.f;                    // scale×ss(RT像素域位移振幅)
     float seed = 0.f;                   // feTurbulence seed
     int octaves = 2;                    // numOctaves(1..5)
-    float noiseBiasX = 0.f, noiseBiasY = 0.f;  // origin×freq/ss(userSpace窗口偏置)
-    float offAnimX = 0.f, offAnimY = 0.f;      // 组动画平移(RT px; 噪声场随组移动)
+    float noiseBiasX = 0.f, noiseBiasY = 0.f;  // 恒等仿射: origin×freq(userSpace窗口偏置)
+    // (#3204) 动画仿射逆 2x2+平移(画布px域; 无动画=恒等零平移):
+    float invA0 = 1.f, invA1 = 0.f, invA2 = 0.f, invA3 = 1.f;
+    float invBiasX = 0.f, invBiasY = 0.f;      // (A·origin+t)×freq 预折算
   };
-  // 返回false=shader未就绪(已kick后台编译, 调用方当帧走几何域兜底)。
+  // bbox: (#3204) scissor限域(RT像素; nullptr=全槽) — fur位移只在形状bbox+pad
+  // 内可见, 限域省全槽pass开销。返回false=shader未就绪(已kick后台编译, 调用方
+  // 当帧走几何域兜底)。
   virtual bool svgDisplacePass(TexHandle srcTex, TexHandle dstTex,
-                               int w, int h, const SvgDisplaceParams& p) {
-    (void)srcTex; (void)dstTex; (void)w; (void)h; (void)p;
+                               int w, int h, const SvgDisplaceParams& p,
+                               const int bbox[4] = nullptr) {
+    (void)srcTex; (void)dstTex; (void)w; (void)h; (void)p; (void)bbox;
     return false;
   }
 

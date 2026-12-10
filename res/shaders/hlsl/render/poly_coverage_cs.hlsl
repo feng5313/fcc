@@ -42,8 +42,15 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupThreadID) {
     int row = (int)gid.y + (int)pBB.y;   // dispatch(1, bboxH, 1) → 行=bbox顶+gid.y
     int w = (int)pCtrl.x;
     int n = (int)pCtrl.z;
-    // 1) 协作清零(行缓冲)
-    for (int k = (int)tid; k < w; k += 256) { g_delta[k] = 0; g_aa[k] = 0; }
+    // (#3204) 工作宽度限bbox列: 清零/resolve只跑[bbx0, bbx1) — bbox窄于全宽时
+    // 省同量级行缓冲写带宽(bbox=组形状域, 全宽清零是纯浪费)。
+    int bx0 = max(0, (int)pBB.x);
+    int bx1 = min((int)pBB.z + 1, w);
+    int bw = max(0, bx1 - bx0);
+    // 1) 协作清零(行缓冲, 仅bbox列)
+    for (int k = bx0 + (int)tid; k < bx1; k += 256) {
+        g_delta[k - bx0] = 0; g_aa[k - bx0] = 0;
+    }
     GroupMemoryBarrierWithGroupSync();
     // 2) 边循环: 线程条带 e = tid, tid+256, ...
     const bool xfOn = (pXf1.z > 0.5) && (abs(pXf1.w - 64602.0) < 0.5);   // 0xFC5A
@@ -75,15 +82,16 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupThreadID) {
         if (abs(dv) < 1e-6) {
             // 近垂直: 旧PS mid-clamp分支 — avg(k)=clamp(mid-k,0,1)
             // 前缀区 k<floor(mid), AA区 [floor(mid), ceil(mid))
+            // (#3204) 行缓冲下标=k-bx0(bbox列本地); bbox外域恒0/1无需缓冲
             float mid = (x0 + x1) * 0.5;
             int c = (int)floor(mid);
             int k1 = (int)ceil(mid);
             if (c >= 1) {
                 InterlockedAdd(g_delta[0], qdh);
-                if (c < w) InterlockedAdd(g_delta[c], -qdh);
+                if (c < bx1) InterlockedAdd(g_delta[max(c - bx0, 0)], -qdh);
             }
-            for (int k = max(c, 0); k < min(k1, w); k++)
-                InterlockedAdd(g_aa[k], (int)round(dh * clamp(mid - (float)k, 0.0, 1.0) * QUANT));
+            for (int k = max(max(c, bx0), 0); k < min(k1, bx1); k++)
+                InterlockedAdd(g_aa[k - bx0], (int)round(dh * clamp(mid - (float)k, 0.0, 1.0) * QUANT));
         } else {
             // 斜边: 前缀区 k<floor(xmin)(该域v端≥1→avg=1), AA区 [floor(xmin), ceil(xmax))
             float xmin = min(x0, x1), xmax = max(x0, x1);
@@ -91,20 +99,20 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupThreadID) {
             int k1 = (int)ceil(xmax);
             if (c >= 1) {
                 InterlockedAdd(g_delta[0], qdh);
-                if (c < w) InterlockedAdd(g_delta[c], -qdh);
+                if (c < bx1) InterlockedAdd(g_delta[max(c - bx0, 0)], -qdh);
             }
-            for (int k = max(c, 0); k < min(k1, w); k++) {
+            for (int k = max(max(c, bx0), 0); k < min(k1, bx1); k++) {
                 float v0 = x0 - (float)k, v1 = x1 - (float)k;
                 float avg = (hInt(v1) - hInt(v0)) / dv;   // 与旧PS同式(方向无关差商)
-                InterlockedAdd(g_aa[k], (int)round(dh * avg * QUANT));
+                InterlockedAdd(g_aa[k - bx0], (int)round(dh * avg * QUANT));
             }
         }
     }
     GroupMemoryBarrierWithGroupSync();
     // 3) resolve: 分块delta前缀和 + aa合并 + fillRule定点resolve → R32F
-    // 3a) 每线程求自己chunk的delta局部和
-    int cw = (w + 255) / 256;
-    int beg = (int)tid * cw, end = min(beg + cw, w);
+    // 3a) 每线程求自己chunk的delta局部和(chunk=线程均分bbox列, 下标减bx0)
+    int cw = (bw + 255) / 256;
+    int beg = (int)tid * cw, end = min(beg + cw, bw);
     int loc = 0;
     for (int k = beg; k < end; k++) loc += g_delta[k];
     g_chunk[tid] = loc;
@@ -130,6 +138,6 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupThreadID) {
         } else {
             cover = saturate((float)abs(wq) / (float)QUANT);
         }
-        covOut[uint2((uint)k, (uint)row)] = cover;
+        covOut[uint2((uint)(bx0 + k), (uint)row)] = cover;
     }
 }

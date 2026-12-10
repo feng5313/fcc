@@ -6,12 +6,18 @@
 // 0.9px vs 细分步长 3px)=毛刺折线化稀疏根因(#3196 cap 4×/段); 本 pass 在
 // 像素域连续采样噪声场, 毛绒密度达浏览器水平且 cov 边数零增长。
 // 噪声 = value noise fBm, 与 CPU 几何兜底 furHash2/furValueNoise2 逐位同式
-// 同 seed(shader 未就绪期兜底渲染图案一致); 噪声坐标 = filter userSpace
-// (RT→user: p/ss + origin; 组动画平移 offAnim 修正 → 图案随组移动=SMIL语义)。
+// 同 seed(shader 未就绪期兜底渲染图案一致)。
+// (#3204) 噪声坐标 = filter userSpace, 且 SMIL transform 改变引用元素
+// user space = 噪声场随组旋转/缩放(精确还原svg动画数据语义): 对 RT 像素 p
+// 先逆回动画前用户画布域 u = A·(p/ss + origin) + t, q = u·freq。调用方传
+// 逆矩阵 invA(2x2, 画布px域)与预折算偏置 invBias=(A·origin+t)·freq; 恒等
+// 仿射时 invA=I/invBias=origin·freq 与旧平移口径逐位一致(offAnim 特例)。
+// scissor(zw>0)限域: fur 位移只在形状 bbox+pad 内可见, GPU 只跑该区域。
 cbuffer DisplaceCB : register(b0) {
     float4 dP0;   // x=freq/ss(RT像素域噪声频率) y=amp=scale×ss(RT像素域振幅) z=seed w=octaves
-    float4 dP1;   // x=noiseBiasX=originX×freq/ss y=noiseBiasY z=offAnimX(RT px) w=offAnimY
-    float4 dP2;   // x=texW y=texH (源RT尺寸; 采样uv换算分母)
+    float4 dP1;   // invA 2x2 行主序(x=A00 y=A01 z=A10 w=A11, 画布px域)
+    float4 dP2;   // x=invBiasX y=invBiasY z=texW w=texH (源RT尺寸; 采样uv换算分母)
+    float4 dP3;   // scissor bbox RT像素(x0,y0,x1,y1); x1<=x0=全槽
 };
 Texture2D srcTex : register(t0);
 SamplerState srcSamp : register(s0);
@@ -51,10 +57,14 @@ float4 main(PS_IN i) : SV_Target {
     float sd = dP0.z;
     int oct = (int)dP0.w;
     float2 p = i.pos.xy;   // 目标RT像素坐标(1:1同尺寸pass)
-    // 噪声输入 = userSpace(p - 组动画平移)×freq + origin窗口偏置
-    float2 q = (p - dP1.zw) * freq + dP1.xy;
+    if (dP3.z > dP3.x && (p.x < dP3.x || p.x > dP3.z ||
+                          p.y < dP3.y || p.y > dP3.w))
+        discard;           // (#3204) scissor限域外原样输出(经blend无影响区直透)
+    // 噪声输入 = invA·(p/ss + origin) + t, ×freq (动画仿射逆回 user space)
+    float2 q = float2(dP1.x * p.x + dP1.y * p.y,
+                      dP1.z * p.x + dP1.w * p.y) * freq + dP2.xy;
     float n1, n2;
     dFbm2(q, sd, oct, n1, n2);
-    float2 suv = (p + float2(n1 - 0.5, n2 - 0.5) * amp) / dP2.xy;
+    float2 suv = (p + float2(n1 - 0.5, n2 - 0.5) * amp) / dP2.zw;
     return srcTex.Sample(srcSamp, suv);   // straight RGBA 采样直出(clamp寻址=域外源透明→边缘拉丝同浏览器)
 }

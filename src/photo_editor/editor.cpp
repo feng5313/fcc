@@ -10842,13 +10842,15 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH, bool allowHold) 
             VectorDisplayRegion reg;
             if (!vectorRegionFor(*l, reg)) continue;
             uint64_t before = l->vectorDispSig;
-            if (!ctx.svgAnims.empty())   // (#3042 S3) 动画层: 按时间轴位置求值显示
+            if (!ctx.svgAnims.empty()) {   // (#3042 S3) 动画层: 按时间轴位置求值显示
                 ensureSvgAnimVectorDisplay(*l, ctx.canvasW, ctx.canvasH, reg,
                                            ctx.svgAnims, ctx.svgAnimTime);
+            }
             else if (!ctx.svgAnimPlayTracks.empty()) {
                 // (#3063 F2) 播放装载态: 帧差异轨道按宿主层分表连续求值
                 // (linear 插值=帧时刻间平滑过渡; 宿主层外帧层走普通显示=
                 // 帧组独显下其余帧层已隐藏, 宿主层无轨道时同普通显示)
+                // (#3204) 槽RT像素钳制在 ensureSvgAnimVectorDisplay 内统一。
                 auto it = ctx.svgAnimPlayTracks.find(l.get());
                 if (it != ctx.svgAnimPlayTracks.end())
                     ensureSvgAnimVectorDisplay(*l, ctx.canvasW, ctx.canvasH, reg,
