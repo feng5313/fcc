@@ -919,7 +919,9 @@ static bool gsGlyph(GlyphSource& gs, uint32_t cp, GlyphMask& g) {
     FT_Face useFace = gs.face;
     FT_Int32 flags = FT_LOAD_RENDER;
     bool emojiColor = false;
-    if (FT_Load_Char(gs.face, (FT_ULong)cp, flags) != 0) {
+    // 主字体无 cmap 映射(FT_Get_Char_Index==0 → .notdef 空字形"成功"吞字)或加载失败
+    if (FT_Get_Char_Index(gs.face, (FT_ULong)cp) == 0 ||
+        FT_Load_Char(gs.face, (FT_ULong)cp, flags) != 0) {
         // 主字体缺字形: emoji 段回退 seguiemj COLR 彩色(不合成粗/斜体);
         // 其余 codepoint 维持"字形缺失不占位"口径
         if (!isEmojiCp(cp)) return false;
