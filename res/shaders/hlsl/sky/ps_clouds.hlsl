@@ -579,9 +579,17 @@ float sunBelowLayer() {
 // 天空) = 早晚天空亮度>中午的亮度序颠倒根因。物理: 低日太阳光线在远处 (云底高
 // 600m / tan5°≈11km 外) 必然掠穿本层, 光程更长 = 更暗 — 层的光学遮蔽与太阳仰角
 // 无关, 恒为面积平均透射 esc (拉满≈0.12 = 全天接近黑夜, 与正午同值)。
+// (#16160 风主令) 阴天因子/明暗有效层厚 — 仅 coverage>0.88 (近满铺) 时层厚
+// 才参与明暗: 破碎云场光从缝隙绕入, 层厚加厚不该无条件压暗云层 (向光 od 的
+// 几何光程/thkBoost 与 gloom/sunTrans 的 τ∝thick 全部按 thkEff 取值);
+// 满铺时放开全厚度 → τ∝thick 经 gloomK/sunTransK 同步压暗天空光照。
+// 1600 = #16112 thkBoost 标定基准档, ≤0.88 域逐位回到该基准 (厚度不敏感)。
+float overcastK() { return smoothstep(0.86, 0.90, coverage); }
+float lightThkEff() { return lerp(1600.0, cloudThick, overcastK()); }
+
 float cloudGloom() {
     float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, density));
-    float tau = density * 0.023 * densGain * 0.35 * cloudThick;
+    float tau = density * 0.023 * densGain * 0.35 * lightThkEff();
     float covT = max(exp(-tau), 1.0 / (1.0 + tau / 6.0));
     float esc = lerp(1.0, covT, saturate(coverage));
     return esc;
@@ -594,7 +602,7 @@ float cloudGloom() {
 // 低仰角掠穿光程更长, 透射只会更低, 不存在「太阳在层下直射不穿层」。
 float cloudSunTrans() {
     float densGain = lerp(1.0, 4.0, smoothstep(0.5, 1.0, density));
-    float tau = density * 0.023 * densGain * 0.35 * cloudThick;
+    float tau = density * 0.023 * densGain * 0.35 * lightThkEff();
     float esc = lerp(1.0, exp(-tau), saturate(coverage));
     return esc;
 }
@@ -810,7 +818,7 @@ float4 main(PS_IN i) : SV_Target {
             float densK = lerp(1.0, genDensK, saturate(band));
             float od = lightOpticalDepth(p, L, wGrad, wWb, densK, viewLod,
                                          lerp(cloudBase, bGen, saturate(band)),
-                                         lerp(cloudThick, thGen, saturate(band)), trRay);
+                                         lerp(lightThkEff(), thGen, saturate(band)), trRay);
             // ── 参考直译 (clayjohn v2 L201-204): 双 Beer·Powder 联合
             // (无 1.45 增益) — 薄缘 od<1 亮环 0.47~0.77 / 云体 od>3 →0.1
             // = 锐利明暗对比 (立体感主源) ──
