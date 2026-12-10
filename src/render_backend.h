@@ -597,6 +597,26 @@ public:
     return false;
   }
 
+  // ---- (#3199) SVG feDisplacementMap 像素域位移pass (fur毛绒密度根修) ----
+  // src(straight RGBA位图, 形状已光栅化)按 feTurbulence 噪声场逐像素位移重采样
+  // 写dst(1:1同尺寸, 不透明替换): uv = p + scale·(noise(p·freq)-0.5)。噪声 =
+  // value noise fBm(shader与CPU几何兜底furValueNoise2逐位同式同seed); 坐标 =
+  // filter userSpace(freqOverSs/noiseBias/offAnim 由调用方折算)。
+  struct SvgDisplaceParams {
+    float freqOverSs = 0.f;             // baseFrequency/ss(RT像素域噪声频率)
+    float amp = 0.f;                    // scale×ss(RT像素域位移振幅)
+    float seed = 0.f;                   // feTurbulence seed
+    int octaves = 2;                    // numOctaves(1..5)
+    float noiseBiasX = 0.f, noiseBiasY = 0.f;  // origin×freq/ss(userSpace窗口偏置)
+    float offAnimX = 0.f, offAnimY = 0.f;      // 组动画平移(RT px; 噪声场随组移动)
+  };
+  // 返回false=shader未就绪(已kick后台编译, 调用方当帧走几何域兜底)。
+  virtual bool svgDisplacePass(TexHandle srcTex, TexHandle dstTex,
+                               int w, int h, const SvgDisplaceParams& p) {
+    (void)srcTex; (void)dstTex; (void)w; (void)h; (void)p;
+    return false;
+  }
+
   // ---- (#2741④) 通用滤镜pass (纯GPU化Wave3) ----
   // 替代已删的CPU逐像素滤镜(editor_rpc filter端点/看图模式兼容路径):
   // mode 0=invert 1=grayscale 2=sepia 3=emboss 4=edgeDetect 5=motionBlur

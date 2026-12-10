@@ -76,6 +76,13 @@ static void hashSvgBypass(uint64_t& h, const Layer::VectorStyle& s) {
     int dc = s.dashCount > 8 ? 8 : s.dashCount;
     mixb((uint32_t)dc); mixf(s.dashOff);
     for (int i = 0; i < dc; i++) mixf(s.dash[i]);
+    // (#3199) 滤镜族参数入签名(fur/shadow变化→RT重渲; glow此前遗漏一并补)
+    mixf(s.glowSigma);
+    mixf(s.furScale); mixf(s.furFreq);
+    mixb((uint32_t)s.furOct); mixb((uint32_t)s.furSeed);
+    mixf(s.shadowSigma); mixf(s.shadowDx); mixf(s.shadowDy);
+    for (int k = 0; k < 4; k++) mixb(s.shadowCol[k]);
+    mixb((uint32_t)s.shadowGroup);
 }
 
 uint64_t layerVectorSignature(const Layer& l) {
@@ -202,6 +209,24 @@ static render::TexHandle ensureGlowTmpRT(int w, int h) {
     s_glowTmpRT = B->createStagingTexture(w, h);
     s_glowTmpW = w; s_glowTmpH = h;
     return s_glowTmpRT;
+}
+
+// (#3199) fur像素域位移承载RT(乒乓×2): 带fur形状先shade到RT[0](无几何扰动,
+// 保真源位图)→svgDisplacePass位移重采样到RT[1]→over合成矢量RT。
+// feDisplacementMap规范语义=源位图逐像素位移(浏览器同机制), 旧几何域近似
+// 受cov边数预算约束欠采样=毛刺折线化稀疏根因; 像素域毛绒密度不受采样点
+// 数限制且cov边数零增长(#3191红线安全)。blur/shadow复用glowTmpRT。
+static render::TexHandle s_furRT[2] = {render::INVALID_TEX, render::INVALID_TEX};
+static int s_furW = 0, s_furH = 0;
+static render::TexHandle ensureFurRT(int idx, int w, int h) {
+    auto* B = render::g_backend;
+    if (!B || idx < 0 || idx > 1) return render::INVALID_TEX;
+    if (s_furRT[idx] != render::INVALID_TEX && s_furW == w && s_furH == h) return s_furRT[idx];
+    for (int i = 0; i < 2; i++)
+        if (s_furRT[i] != render::INVALID_TEX) { B->destroyTexture(s_furRT[i]); s_furRT[i] = render::INVALID_TEX; }
+    s_furRT[idx] = B->createStagingTexture(w, h);
+    s_furW = w; s_furH = h;
+    return s_furRT[idx];
 }
 
 // 采样锚点→RT像素折线。(#2847风主令) 显示光栅化按"画布可见区域×显示像素比"
@@ -810,10 +835,12 @@ static float furValueNoise2(float x, float y, float seed) {
     float c = furHash2(xi, yi + 1.f, seed), d = furHash2(xi + 1.f, yi + 1.f, seed);
     return a + (b - a) * xf + (c - a) * yf + (a - b - c + d) * xf * yf;
 }
-static void furDisplace(std::vector<ImVec2>& px, float freq, float scale, float ss, int oct = 2) {
+// (#3199) seed 参数化(feTurbulence seed数据驱动, s2 fur=7/furFine=11);
+// 几何域近似现在仅作 svgDisplacePass 未就绪期当帧兜底(主流渲染走像素域)。
+static void furDisplace(std::vector<ImVec2>& px, float freq, float scale, float ss, int oct = 2,
+                        float seed = 0.f) {
     if (px.size() < 2 || scale <= 0.01f || freq <= 1e-4f) return;
     const float amp = scale * ss;
-    const float seed = 7.f;   // s2.svg fur滤镜seed=7(同场跨曲线连续)
     if (oct < 1) oct = 1;
     if (oct > 5) oct = 5;     // (#3196) numOctaves护性能(1..5, SVG规范常用≤4)
     // (#3196) 密度根修: 噪声半周期步长细分(≤4×/原始段, 护cov边数性能)
@@ -984,6 +1011,50 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         B->vectorShadePass(dstRT, cov, W, H, sp, bbox);
     };
 
+    // (#3199) fur像素域pass(feDisplacementMap精确语义): cov→shade到furRT0
+    // (保真源位图, 无几何扰动)→svgDisplacePass噪声场位移重采样到furRT1→
+    // over合成dst。噪声坐标=filter userSpace: (p/ss+origin)×freq, 组动画
+    // 平移由GPU路径烘焙后offAnim修正(静态无动画=0)。返回false=shader未
+    // 就绪(已kick后台)→调用方当帧直shade(毛绒缺失一帧, 形状不丢)。
+    auto furOverPass = [&](const std::vector<float>& es,
+                           const render::Backend::VectorShadeParams& sp,
+                           const Layer::VectorStyle& st, int fillRule) -> bool {
+        if (es.empty()) return true;
+        float ex0 = 1e9f, ey0 = 1e9f, ex1 = -1e9f, ey1 = -1e9f;
+        for (size_t i = 0; i + 3 < es.size(); i += 4) {
+            ex0 = std::min({ex0, es[i], es[i + 2]});   ex1 = std::max({ex1, es[i], es[i + 2]});
+            ey0 = std::min({ey0, es[i + 1], es[i + 3]}); ey1 = std::max({ey1, es[i + 1], es[i + 3]});
+        }
+        if (ex1 < ex0 || ey1 < ey0) return true;
+        int bbox[4] = { std::max(0, (int)std::floor(ex0) - 1),
+                        std::max(0, (int)std::floor(ey0) - 1),
+                        std::min(W - 1, (int)std::ceil(ex1) + 1),
+                        std::min(H - 1, (int)std::ceil(ey1) + 1) };
+        if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) return true;
+        render::TexHandle fur0 = ensureFurRT(0, W, H);
+        render::TexHandle fur1 = ensureFurRT(1, W, H);
+        if (fur0 == render::INVALID_TEX || fur1 == render::INVALID_TEX) return false;
+        if (!B->polygonCoveragePass(cov, W, H, es.data(), (int)(es.size() / 4), bbox, fillRule))
+            return false;
+        if (!B->beginPaintTarget(fur0)) return false;
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+        if (!B->vectorShadePass(fur0, cov, W, H, sp, bbox)) return false;
+        render::Backend::SvgDisplaceParams dp;
+        dp.freqOverSs = st.furFreq / ss;         // user×freq = p×freq/ss + origin×freq
+        dp.amp = st.furScale * ss;               // scale用户px→RT px
+        dp.seed = (float)st.furSeed;
+        dp.octaves = std::clamp(st.furOct, 1, 5);
+        dp.noiseBiasX = originX * ss * dp.freqOverSs;
+        dp.noiseBiasY = originY * ss * dp.freqOverSs;
+        if (!B->svgDisplacePass(fur0, fur1, W, H, dp)) return false;
+        B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0);
+        return true;
+    };
+    auto isFur = [](const Layer::VectorStyle& st) {
+        return st.furScale > 0.01f && st.furFreq > 1e-4f;
+    };
+
     // (#3040②③④⑤) SVG同shape曲线组(siblingOfPrev链=同一<path>元素全部子路径的
     // 填充+描边拆分曲线)按SVG语义整组渲染:
     //  · fill=全部填充子路径边集合并单pass — 锚点序保留nsvg子路径绕向,
@@ -1006,9 +1077,9 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
                                  originX, originY, fastNearestPress, st.shape, px, pxPg);
             if (px.empty()) continue;
-            // (#3182①) fur毛绒扰动(feDisplacementMap坐标重映射近似)
-            if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-                furDisplace(px, st.furFreq, st.furScale, ss, st.furOct);
+            // (#3199) fur形状不做几何扰动(旧#3182①/#3196几何域近似): 像素域
+            // furOverPass对shade位图按feDisplacementMap精确位移, 采样密度不受
+            // cov边数预算限制(#3196细分cap 4×欠采样3.3×=毛刺折线化稀疏根因)。
             bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
             if (!open && gradOn) {                       // 填充子路径(提取侧恒closed含隐式闭合)
                 polyEdges(px, edges);
@@ -1025,12 +1096,19 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                 if (!sst) sst = &st;
             }
         }
+        // (#3199) shape级fur(filter在path上→fill/stroke同fur): 像素域位移pass;
+        // shader未就绪→退回直shade(毛绒缺失一帧, 下一帧displace恢复)。
+        bool furG = isFur(gp) || (fst && isFur(*fst));
         auto doFill = [&]() {
             if (!fst || fillEdges.empty()) return;
+            if (furG && furOverPass(fillEdges, shade(*fst, 1.f), *fst, gp.fillRule ? 1 : 0))
+                return;
             runPass(fillEdges, shade(*fst, 1.f), false, gp.fillRule ? 1 : 0);
         };
         auto doStroke = [&]() {
             if (!sst || bandEdges.empty()) return;
+            if (furG && furOverPass(bandEdges, strokeShade(*sst), *sst, 0))
+                return;
             runPass(bandEdges, strokeShade(*sst), false, 0);   // 带并集=同向nonzero口径
         };
         if (svgStrokePaintFirst(gp.paintOrder)) { doStroke(); doFill(); }
@@ -1062,7 +1140,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         if (px.empty()) return;
         // (#3182①) fur毛绒扰动(feDisplacementMap坐标重映射近似)
         if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-            furDisplace(px, st.furFreq, st.furScale, ss, st.furOct);
+            furDisplace(px, st.furFreq, st.furScale, ss, st.furOct, (float)st.furSeed);
 
         // 1) 填充(闭合曲线且启用渐变填充)
         // (#14080) 渐变双色透明度都为0=清除渐变(跳过渲染, 无需任何提示)
@@ -1218,7 +1296,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         if (gpx.empty()) return;
         // (#3182①) fur毛绒扰动(辉光轮廓随样式扰动)
         if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-            furDisplace(gpx, st.furFreq, st.furScale, ss, st.furOct);
+            furDisplace(gpx, st.furFreq, st.furScale, ss, st.furOct, (float)st.furSeed);
         std::vector<float> gedges;
         polyEdges(gpx, gedges);
         if (gedges.empty()) return;
@@ -1259,6 +1337,87 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         Bg->applyBlurPass(tmp, glowRT, W, H, radius, 1);
         Bg->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0);
     };
+    // (#3199) feDropShadow组投影渲染: 同shadowGroup的连续shape组区间成员
+    // fill+band边合并→单次coverage(flood并集=SourceAlpha近似, 组内成员均有
+    // 不透明底层支撑, 部分透明成员的露出差<1/σ量级)→flood色×floodOpacity
+    // shade→separable blur(radius=2σ同blur_ps σ=radius/2语义)→偏移(dx,dy)
+    // 合成dst(先于组内容=阴影垫下, SVG feMergeNode shadow under SourceGraphic)。
+    // 成员fur走几何兜底扰动(blur σ≥2掩盖像素域细节差)。glowRT对复用(时序
+    // 在glow曲线后不冲突)。
+    auto renderShadowGroup = [&](size_t a, size_t b) {
+        auto* Bs = render::g_backend;
+        if (!Bs) return;
+        const Layer::VectorStyle& st0 = data.styles[a];   // 组级参数(区间一致)
+        if (st0.shadowSigma <= 0.01f) return;
+        std::vector<float> sEdges, sPxP;
+        for (size_t ci = a; ci < b; ci++) {
+            const Layer::VectorStyle& st = data.styles[ci];
+            bool rect = ci < data.isRect.size() && data.isRect[ci];
+            bool open = ci < data.isOpen.size() && data.isOpen[ci];
+            sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
+                                 originX, originY, fastNearestPress, st.shape, px, sPxP);
+            if (px.empty()) continue;
+            if (st.furScale > 0.01f && st.furFreq > 1e-4f)
+                furDisplace(px, st.furFreq, st.furScale, ss, st.furOct, (float)st.furSeed);
+            bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
+            if (!open && gradOn) {
+                polyEdges(px, edges);
+                sEdges.insert(sEdges.end(), edges.begin(), edges.end());
+            }
+            if (st.size > 0.01f && st.opacity > 0.01f) {
+                float dashRT[8]; int dc = st.dashCount > 8 ? 8 : st.dashCount;
+                for (int i = 0; i < dc; i++) dashRT[i] = st.dash[i] * ss;
+                svgStrokeBandEdges(px, !open, std::max(st.size, 0.f) * 0.5f * ss,
+                                   std::clamp(st.cap, 0, 2), std::clamp(st.join, 0, 2),
+                                   st.miter >= 1.f ? st.miter : 4.f,
+                                   dc > 0 ? dashRT : nullptr, dc, st.dashOff * ss, sEdges);
+            }
+        }
+        if (sEdges.empty()) return;
+        float ex0 = 1e9f, ey0 = 1e9f, ex1 = -1e9f, ey1 = -1e9f;
+        for (size_t i = 0; i + 3 < sEdges.size(); i += 4) {
+            ex0 = std::min({ex0, sEdges[i], sEdges[i + 2]});
+            ex1 = std::max({ex1, sEdges[i], sEdges[i + 2]});
+            ey0 = std::min({ey0, sEdges[i + 1], sEdges[i + 3]});
+            ey1 = std::max({ey1, sEdges[i + 1], sEdges[i + 3]});
+        }
+        if (ex1 < ex0 || ey1 < ey0) return;
+        // pad = blur 2σ + 阴影偏移量(羽化带与偏移区不被scissor裁剪)
+        int spad = std::max(2, (int)std::ceil(st0.shadowSigma * 2.f * ss +
+            std::max(std::abs(st0.shadowDx), std::abs(st0.shadowDy)) * ss));
+        int sbox[4] = { std::max(0, (int)std::floor(ex0) - spad),
+                        std::max(0, (int)std::floor(ey0) - spad),
+                        std::min(W - 1, (int)std::ceil(ex1) + spad),
+                        std::min(H - 1, (int)std::ceil(ey1) + spad) };
+        if (sbox[2] < sbox[0] || sbox[3] < sbox[1]) return;
+        render::TexHandle sRT = ensureGlowRT(W, H);
+        render::TexHandle sTmp = ensureGlowTmpRT(W, H);
+        render::TexHandle sCov = ensureCoverageRT(W, H);
+        if (sRT == render::INVALID_TEX || sTmp == render::INVALID_TEX ||
+            sCov == render::INVALID_TEX) return;
+        if (!Bs->beginPaintTarget(sRT)) return;
+        Bs->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        Bs->endPaintTarget();
+        if (!Bs->beginPaintTarget(sCov)) return;
+        Bs->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        Bs->endPaintTarget();
+        if (!Bs->polygonCoveragePass(sCov, W, H, sEdges.data(), (int)(sEdges.size() / 4), sbox, 0))
+            return;
+        render::Backend::VectorShadeParams ssp = {};
+        ssp.col0[0] = st0.shadowCol[0] / 255.f;
+        ssp.col0[1] = st0.shadowCol[1] / 255.f;
+        ssp.col0[2] = st0.shadowCol[2] / 255.f;
+        ssp.col0[3] = 1.f;
+        memcpy(ssp.col1, ssp.col0, sizeof ssp.col0);
+        ssp.opacity = st0.shadowCol[3] / 255.f;   // flood-opacity
+        Bs->vectorShadePass(sRT, sCov, W, H, ssp, sbox);
+        float srad = st0.shadowSigma * 2.f * ss;
+        Bs->applyBlurPass(sRT, sTmp, W, H, srad, 0);
+        Bs->applyBlurPass(sTmp, sRT, W, H, srad, 1);
+        Bs->compositeTexPass(dstRT, sRT, render::INVALID_TEX,
+                             (int)std::lround(st0.shadowDx * ss),
+                             (int)std::lround(st0.shadowDy * ss));
+    };
     {
         size_t ci = 0;
         while (ci < total) {
@@ -1269,6 +1428,21 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
                 size_t j = ci + 1;
                 while (j < total && j < data.styles.size() && data.styles[j].svg &&
                        data.styles[j].sibling == 1) j++;
+                // (#3199) feDropShadow组区间(同shadowGroup连续shape组): 组内容
+                // 渲染前垫阴影层(feMergeNode shadow在SourceGraphic下)
+                if (data.styles[ci].shadowGroup > 0) {
+                    int grp = data.styles[ci].shadowGroup;
+                    size_t j2 = j;
+                    while (j2 < total && j2 < data.styles.size() && data.styles[j2].svg &&
+                           data.styles[j2].sibling == 0 &&
+                           data.styles[j2].shadowGroup == grp) {
+                        size_t k2 = j2 + 1;
+                        while (k2 < total && k2 < data.styles.size() && data.styles[k2].svg &&
+                               data.styles[k2].sibling == 1) k2++;
+                        j2 = k2;
+                    }
+                    renderShadowGroup(ci, j2);
+                }
                 if (glowCi) renderGlowCurve(ci);
                 else renderSvgGroup(ci, j);
                 ci = j;
@@ -1985,9 +2159,9 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
             sampleCurveWithPress(vd.anchors[k], rect, open, slot.canvasW, slot.canvasH,
                                  1.f, 0.f, 0.f, false, st.shape, px, pxPg);
             if (px.empty()) continue;
-            // (#3182①) fur毛绒扰动(画布px域ss=1, 振幅=画布px; 动画仿射后观感一致)
-            if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-                furDisplace(px, st.furFreq, st.furScale, 1.f, st.furOct);
+            // (#3199) fur不做几何扰动: 静态缓存边保真几何, 主渲染走像素域
+            // svgDisplacePass(feDisplacementMap精确语义); 阴影层用未扰动轮廓
+            // (σ5 blur下毛刺轮廓差不可辨)。旧几何域近似=双重位移根因已除。
             bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
             if (!open && gradOn) {
                 polyEdges(px, edges);
@@ -2219,11 +2393,8 @@ bool animVecRebuildDynEdges(AnimVecSlot& slot, const AnimVecGroup& g, double t,
         sampleCurveWithPress(anchors, rect, open, slot.canvasW, slot.canvasH,
                              1.f, 0.f, 0.f, false, st.shape, px, pxPg);
         if (px.empty()) continue;
-        // (#3191) fur毛绒扰动(与静态构建/ CPU物化路径同语义): 动态重建路径
-        // 遗漏=geo活跃组(如s2.svg松鼠整体颠簸translate)每帧重建丢毛绒根因。
-        // 域=画布px(同静态构建ss=1)。
-        if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-            furDisplace(px, st.furFreq, st.furScale, 1.f, st.furOct);
+        // (#3199) fur不做几何扰动: 动态重建边同静态缓存边保真几何, 主渲染
+        // fill/strokePass像素域svgDisplacePass位移(几何域=像素域双重位移根因已除)。
         if (s_svgGeoDbg) geodbgStarCheck((int)k, t, px);   // (#3191取证)
         bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
         if (!open && gradOn) {
@@ -2290,7 +2461,120 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
     // (#3181) geo重建缓冲复用(避免每帧每组malloc churn)
     std::vector<float> geoFill, geoBand;
     float geoBbox[4] = {0.f, 0.f, 0.f, 0.f};
-    for (const auto& g : slot.groups) {
+    // (#3199) shadow组成员判定(组首样式携带 feDropShadow 参数; 同id连续组=区间)
+    auto grpShadowOf = [](const AnimVecGroup& gg) {
+        return gg.fillSt.shadowGroup > 0 ? gg.fillSt.shadowGroup : gg.strokeSt.shadowGroup;
+    };
+    // 边bake: edges(画布px)×仿射m→RT像素域追加(阴影cov单pass合并需同域)
+    auto bakeEdges = [](const std::vector<float>& es, const float m[6],
+                        std::vector<float>& out) {
+        out.reserve(out.size() + es.size());
+        for (size_t i = 0; i + 3 < es.size(); i += 4) {
+            out.push_back(m[0] * es[i] + m[2] * es[i + 1] + m[4]);
+            out.push_back(m[1] * es[i] + m[3] * es[i + 1] + m[5]);
+            out.push_back(m[0] * es[i + 2] + m[2] * es[i + 3] + m[4]);
+            out.push_back(m[1] * es[i + 2] + m[3] * es[i + 3] + m[5]);
+        }
+    };
+    // (#3199) feDropShadow阴影层(GPU动画路径): 区间[a,b)组成员当帧edges合并
+    // (动态组重建bake/静态组xform复合bake)→cov(flood并集=SourceAlpha近似)→
+    // flood色×floodOp shade→blur(radius=2σ)→offset(dx,dy)合成dst — 先于成员
+    // 正常渲染(阴影垫下, feMergeNode shadow under SourceGraphic语义)。
+    auto renderShadowLayerGpu = [&](size_t a, size_t b) -> bool {
+        const Layer::VectorStyle& s0 = slot.groups[a].fillSt;
+        if (s0.shadowSigma <= 0.01f) return true;
+        std::vector<float> allE;
+        for (size_t gi = a; gi < b; gi++) {
+            const auto& g2 = slot.groups[gi];
+            Layer::VectorStyle fst2 = g2.fillSt, sst2 = g2.strokeSt;
+            svganim::Overrides ov2;
+            animVecApplyStyle(g2.fillSt, g2.fillBase, g2.tracks, t, fst2, ov2);
+            animVecApplyStyle(g2.strokeSt, g2.strokeBase, g2.tracks, t, sst2, ov2);
+            float m[6];
+            bool dyn = g2.hasGeo || (g2.bandedDash && !g2.tracks.empty());
+            if (dyn) {
+                // 动态重建(geoFill/geoBand被主循环复用→帧局部拷贝);
+                // 边已烘焙动画xform(画布px)→仅区域映射
+                std::vector<float> fe2, be2;
+                float bb2[4] = {0.f, 0.f, 0.f, 0.f};
+                if (!animVecRebuildDynEdges(slot, g2, t, ov2, sst2, fe2, be2, bb2))
+                    return false;
+                m[0] = slot.ss; m[1] = 0; m[2] = 0; m[3] = slot.ss;
+                m[4] = -slot.ox * slot.ss; m[5] = -slot.oy * slot.ss;
+                bakeEdges(fe2, m, allE);
+                bakeEdges(be2, m, allE);
+            } else {
+                // 静态边(画布px)+动画仿射复合区域映射(同主循环mfull公式)
+                if (ov2.xformSet) {
+                    const float* xf = ov2.xform;
+                    m[0] = xf[0] * slot.ss; m[1] = xf[1] * slot.ss;
+                    m[2] = xf[2] * slot.ss; m[3] = xf[3] * slot.ss;
+                    m[4] = xf[4] * slot.ss - slot.ox * slot.ss;
+                    m[5] = xf[5] * slot.ss - slot.oy * slot.ss;
+                } else {
+                    m[0] = slot.ss; m[1] = 0; m[2] = 0; m[3] = slot.ss;
+                    m[4] = -slot.ox * slot.ss; m[5] = -slot.oy * slot.ss;
+                }
+                bakeEdges(g2.fillEdges, m, allE);
+                bakeEdges(g2.bandEdges, m, allE);
+            }
+        }
+        if (allE.empty()) return true;
+        float ex0 = 1e30f, ey0 = 1e30f, ex1 = -1e30f, ey1 = -1e30f;
+        for (size_t i = 0; i + 3 < allE.size(); i += 4) {
+            ex0 = std::min({ex0, allE[i], allE[i + 2]});
+            ex1 = std::max({ex1, allE[i], allE[i + 2]});
+            ey0 = std::min({ey0, allE[i + 1], allE[i + 3]});
+            ey1 = std::max({ey1, allE[i + 1], allE[i + 3]});
+        }
+        if (ex1 < ex0 || ey1 < ey0) return true;
+        int spad = std::max(2, (int)std::ceil(s0.shadowSigma * 2.f * slot.ss +
+            std::max(std::abs(s0.shadowDx), std::abs(s0.shadowDy)) * slot.ss));
+        int sbox[4] = { std::max(0, (int)std::floor(ex0) - spad),
+                        std::max(0, (int)std::floor(ey0) - spad),
+                        std::min(slot.W - 1, (int)std::ceil(ex1) + spad),
+                        std::min(slot.H - 1, (int)std::ceil(ey1) + spad) };
+        if (sbox[2] < sbox[0] || sbox[3] < sbox[1]) return true;
+        render::TexHandle sRT = ensureGlowRT(slot.W, slot.H);
+        render::TexHandle sTmp = ensureGlowTmpRT(slot.W, slot.H);
+        render::TexHandle sCov = ensureCoverageRT(slot.W, slot.H);
+        if (sRT == render::INVALID_TEX || sTmp == render::INVALID_TEX ||
+            sCov == render::INVALID_TEX) return false;
+        if (!B->beginPaintTarget(sRT)) return false;
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+        if (!B->beginPaintTarget(sCov)) return false;
+        B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        B->endPaintTarget();
+        if (!B->polygonCoveragePass(sCov, slot.W, slot.H, allE.data(),
+                                    (int)(allE.size() / 4), sbox, 0)) return false;
+        render::Backend::VectorShadeParams ssp = {};
+        ssp.col0[0] = s0.shadowCol[0] / 255.f;
+        ssp.col0[1] = s0.shadowCol[1] / 255.f;
+        ssp.col0[2] = s0.shadowCol[2] / 255.f;
+        ssp.col0[3] = 1.f;
+        memcpy(ssp.col1, ssp.col0, sizeof ssp.col0);
+        ssp.opacity = s0.shadowCol[3] / 255.f;   // flood-opacity
+        B->vectorShadePass(sRT, sCov, slot.W, slot.H, ssp, sbox);
+        float srad = s0.shadowSigma * 2.f * slot.ss;
+        B->applyBlurPass(sRT, sTmp, slot.W, slot.H, srad, 0);
+        B->applyBlurPass(sTmp, sRT, slot.W, slot.H, srad, 1);
+        B->compositeTexPass(dstRT, sRT, render::INVALID_TEX,
+                            (int)std::lround(s0.shadowDx * slot.ss),
+                            (int)std::lround(s0.shadowDy * slot.ss));
+        return true;
+    };
+    for (size_t grpIdx = 0; grpIdx < slot.groups.size(); grpIdx++) {
+        const auto& g = slot.groups[grpIdx];
+        // (#3199) shadow区间首组: 垫阴影层(成员正常渲染照旧)
+        {
+            int shG = grpShadowOf(g);
+            if (shG > 0 && (grpIdx == 0 || grpShadowOf(slot.groups[grpIdx - 1]) != shG)) {
+                size_t j2 = grpIdx + 1;
+                while (j2 < slot.groups.size() && grpShadowOf(slot.groups[j2]) == shG) j2++;
+                if (!renderShadowLayerGpu(grpIdx, j2)) return false;
+            }
+        }
         auto stT0 = std::chrono::steady_clock::now();
         Layer::VectorStyle fst = g.fillSt, sst = g.strokeSt;
         svganim::Overrides ovr;
@@ -2425,11 +2709,69 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
                 B->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0);
                 return true;
             }
+            // (#3199) fur像素域(feDisplacementMap精确语义): cov已含动画xform
+            // →shade到furRT0(保真位图)→噪声场位移重采样(furRT1)→over合成dst。
+            // offAnim=组动画平移(RT域)修正→毛刺图案随组移动(SMIL userSpace语义,
+            // 不修正则颠簸时噪声相位滑动≈3px=毛刺闪烁)。
+            if (fst.furScale > 0.01f && fst.furFreq > 1e-4f) {
+                render::TexHandle fur0 = ensureFurRT(0, slot.W, slot.H);
+                render::TexHandle fur1 = ensureFurRT(1, slot.W, slot.H);
+                if (fur0 != render::INVALID_TEX && fur1 != render::INVALID_TEX &&
+                    B->beginPaintTarget(fur0)) {
+                    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+                    B->endPaintTarget();
+                    if (shadeTimed(fur0, cov, sp)) {
+                        render::Backend::SvgDisplaceParams dp;
+                        dp.freqOverSs = fst.furFreq / slot.ss;
+                        dp.amp = fst.furScale * slot.ss;
+                        dp.seed = (float)fst.furSeed;
+                        dp.octaves = std::clamp(fst.furOct, 1, 5);
+                        dp.noiseBiasX = slot.ox * slot.ss * dp.freqOverSs;
+                        dp.noiseBiasY = slot.oy * slot.ss * dp.freqOverSs;
+                        if (ovr.xformSet) {
+                            dp.offAnimX = ovr.xform[4] * slot.ss;
+                            dp.offAnimY = ovr.xform[5] * slot.ss;
+                        }
+                        if (B->svgDisplacePass(fur0, fur1, slot.W, slot.H, dp)) {
+                            B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0);
+                            return true;
+                        }
+                    }
+                }
+                // shader未就绪→落到直shade(毛绒缺失一帧, 下一帧恢复)
+            }
             return shadeTimed(dstRT, cov, sp);
         };
         auto strokePass = [&]() {
             if (!doStroke) return true;
             if (!covPass(*bandE, 0)) return false;
+            // (#3199) stroke带fur像素域(同fill, 样式取sst)
+            if (sst.furScale > 0.01f && sst.furFreq > 1e-4f) {
+                render::TexHandle fur0 = ensureFurRT(0, slot.W, slot.H);
+                render::TexHandle fur1 = ensureFurRT(1, slot.W, slot.H);
+                if (fur0 != render::INVALID_TEX && fur1 != render::INVALID_TEX &&
+                    B->beginPaintTarget(fur0)) {
+                    B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+                    B->endPaintTarget();
+                    if (shadeTimed(fur0, cov, sps)) {
+                        render::Backend::SvgDisplaceParams dp;
+                        dp.freqOverSs = sst.furFreq / slot.ss;
+                        dp.amp = sst.furScale * slot.ss;
+                        dp.seed = (float)sst.furSeed;
+                        dp.octaves = std::clamp(sst.furOct, 1, 5);
+                        dp.noiseBiasX = slot.ox * slot.ss * dp.freqOverSs;
+                        dp.noiseBiasY = slot.oy * slot.ss * dp.freqOverSs;
+                        if (ovr.xformSet) {
+                            dp.offAnimX = ovr.xform[4] * slot.ss;
+                            dp.offAnimY = ovr.xform[5] * slot.ss;
+                        }
+                        if (B->svgDisplacePass(fur0, fur1, slot.W, slot.H, dp)) {
+                            B->compositeTexPass(dstRT, fur1, render::INVALID_TEX, 0, 0);
+                            return true;
+                        }
+                    }
+                }
+            }
             return shadeTimed(dstRT, cov, sps);
         };
         if (fst.glowSigma > 0.01f) { if (!fillPass()) return false; }   // 辉光组仅fill

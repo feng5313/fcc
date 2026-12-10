@@ -4227,6 +4227,15 @@ static void editorRestoreLayerCurveAnchors(Layer* l, const std::string& layerTag
             st.smode = fv.smode;
             st.dashCount = fv.dashCount; st.dashOff = fv.dashOff;
             memcpy(st.dash, fv.dash, sizeof st.dash);
+            // (#3199) 滤镜族旁路还原(glow/fur/shadow; 与看图链 renderer 同构 —
+            // 此前 .fcc 往返漏 fur/glow, 编辑模式打开存档丢毛绒/辉光=既有缺口)
+            st.glowSigma = fv.glowSigma;
+            st.furScale = fv.furScale; st.furFreq = fv.furFreq;
+            st.furOct = fv.furOct; st.furSeed = fv.furSeed;
+            st.shadowSigma = fv.shadowSigma;
+            st.shadowDx = fv.shadowDx; st.shadowDy = fv.shadowDy;
+            memcpy(st.shadowCol, fv.shadowCol, 4);
+            st.shadowGroup = fv.shadowGroup;
             if (pi < parsedSvgSrc.size() && !parsedSvgSrc[pi].empty())
                 fcp::decodeSvgSrcToken(parsedSvgSrc[pi], st.srcXml);
             l->curveStyles.push_back(st);
@@ -4672,6 +4681,12 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
         st.furScale = c.furScale;     // (#3182①) 毛绒参数透传(SVG导入)
         st.furFreq = c.furFreq;
         st.furOct = c.furOct;         // (#3196) numOctaves透传
+        st.furSeed = c.furSeed;       // (#3199) seed透传
+        st.shadowSigma = c.shadowSigma;   // (#3199) feDropShadow组投影透传(SVG导入)
+        st.shadowDx = c.shadowDx;
+        st.shadowDy = c.shadowDy;
+        memcpy(st.shadowCol, c.shadowCol, 4);
+        st.shadowGroup = c.shadowGroup;
         styles.push_back(st);
         edCurveIdx.push_back((int)styles.size() - 1);
     }
@@ -10207,6 +10222,14 @@ bool editorBuildFrameAnimCtx(const fcp::FcpLayerSet& ls, EditorContext& out,
             st.smode = fv.smode;
             st.dashCount = fv.dashCount; st.dashOff = fv.dashOff;
             memcpy(st.dash, fv.dash, sizeof st.dash);
+            // (#3199) 滤镜族旁路还原(与 4228 加载链同构)
+            st.glowSigma = fv.glowSigma;
+            st.furScale = fv.furScale; st.furFreq = fv.furFreq;
+            st.furOct = fv.furOct; st.furSeed = fv.furSeed;
+            st.shadowSigma = fv.shadowSigma;
+            st.shadowDx = fv.shadowDx; st.shadowDy = fv.shadowDy;
+            memcpy(st.shadowCol, fv.shadowCol, 4);
+            st.shadowGroup = fv.shadowGroup;
             // (#3085 统一链) SVG 原文透传(与编辑 parseFcc/看图 viewerVectorData 同
             // 口径): ensureSvgAnimVectorDisplay 的 base 乘子链(fillOp/strokeOp/op
             // 除权)唯一来源, 缺失=颜色/透明度求值失真

@@ -1220,6 +1220,12 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         st.furScale = fv.furScale;     // (#3182①) 毛绒参数透传(看图链)
         st.furFreq = fv.furFreq;
         st.furOct = fv.furOct;         // (#3196) numOctaves透传
+        st.furSeed = fv.furSeed;       // (#3199) seed透传
+        st.shadowSigma = fv.shadowSigma;   // (#3199) feDropShadow组投影透传(看图链)
+        st.shadowDx = fv.shadowDx;
+        st.shadowDy = fv.shadowDy;
+        memcpy(st.shadowCol, fv.shadowCol, 4);
+        st.shadowGroup = fv.shadowGroup;
         // (#3042) SVG 原文透传(与 editorLoadSvgVector 同口径): 内嵌动画自解析、
         // opacity 系基础值除权、id 目标匹配的唯一来源
         if (ci < psrc.size() && !psrc[ci].empty()) {
