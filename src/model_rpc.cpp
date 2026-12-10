@@ -31,6 +31,7 @@
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
 #include "crt_safe.h"
+#include "b64_util.h"               // #3301: b64::encode 统一实现
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -182,25 +183,9 @@ static std::string jStr(const json& a, const char* k, const char* def) {
 }
 
 // ============================================================================
-// 小工具: base64 / PNG编码 / 指针缓冲registry
+// 小工具: PNG编码 / 指针缓冲registry
 // ============================================================================
-const char* kB64T =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-static std::string b64Encode(const uint8_t* p, size_t n) {
-    std::string b64;
-    b64.reserve((n + 2) / 3 * 4);
-    for (size_t i = 0; i < n; i += 3) {
-        uint32_t v = (uint32_t)p[i] << 16;
-        if (i + 1 < n) v |= (uint32_t)p[i + 1] << 8;
-        if (i + 2 < n) v |= p[i + 2];
-        b64 += kB64T[(v >> 18) & 63];
-        b64 += kB64T[(v >> 12) & 63];
-        b64 += (i + 1 < n) ? kB64T[(v >> 6) & 63] : '=';
-        b64 += (i + 2 < n) ? kB64T[v & 63] : '=';
-    }
-    return b64;
-}
+// (#3301) base64 → src/b64_util.h 统一实现(原b64Encode/kB64T已删)
 
 // ---- 指针缓冲registry: id → bytes (LRU cap) ----
 // 插件/lua指针直读期间缓冲保持存活; 显式 buf_release{id} 释放, 或LRU淘汰
@@ -1383,7 +1368,7 @@ bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out) {
                     std::vector<uint8_t> png;
                     if (modelEncodePng((const uint8_t*)tx.rgba.data(), tx.w,
                                        tx.h, tx.hasAlpha, png))
-                        out["texture_png_b64"] = b64Encode(png.data(), png.size());
+                        out["texture_png_b64"] = b64::encode(png.data(), png.size());
                     else
                         out["texture_png_b64"] = nullptr;
                 } else {
@@ -1429,7 +1414,7 @@ bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             }
             out["nverts_out"] = (uint64_t)(v8.size() / 8);
             if (asB64) {
-                out["verts_b64"] = b64Encode(
+                out["verts_b64"] = b64::encode(
                     (const uint8_t*)v8.data(), v8.size() * sizeof(float));
                 out["verts_fmt"] = "f32x8";
             } else {
@@ -1532,7 +1517,7 @@ bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out) {
             kj["floats"] = (uint64_t)keys.size();
             if (asB64) {
                 kj["fmt"] = "f32x10";
-                out["keys_b64"] = b64Encode((const uint8_t*)keys.data(),
+                out["keys_b64"] = b64::encode((const uint8_t*)keys.data(),
                                             keys.size() * sizeof(float));
                 out["keys"] = std::move(kj);
             } else {
@@ -1587,7 +1572,7 @@ bool rpcModel(const char* op, const nlohmann::json& args, nlohmann::json& out) {
                 out["error"] = "render: png encode failed";
                 return true;
             }
-            out["png_b64"] = b64Encode(png.data(), png.size());
+            out["png_b64"] = b64::encode(png.data(), png.size());
         } else if (file.empty()) {
             // 插件/lua: FB指针(RGBA8预乘alpha, 顶行在前; LuaJIT ffi直读)
             uint64_t id = bufStore(std::move(rgba));

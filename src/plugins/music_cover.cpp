@@ -2,6 +2,7 @@
 // fcc MPV Plugin — 音乐封面图片提取与浏览 实现
 // ============================================================================
 #include "music_cover.h"
+#include "b64_util.h"   // #3301: b64::decodeVec 统一实现(Vorbis picture提取)
 
 #include <algorithm>
 #include <cstdio>
@@ -249,30 +250,8 @@ static std::vector<std::vector<uint8_t>> extractFLACPictures(const std::vector<u
 // ============================================================================
 // Vorbis COMMENT METADATA_BLOCK_PICTURE 提取
 // ============================================================================
-static const int8_t b64tab[256] = {
-    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63, 52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
-    -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14, 15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
-    -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40, 41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
-    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-};
+// (#3301) b64 解码 → src/b64_util.h 统一实现(b64::decodeVec, 跳过一切非表字符)
 
-static std::vector<uint8_t> b64decode(const std::string& s) {
-    std::vector<uint8_t> out;
-    out.reserve(s.size() * 3 / 4);
-    int val = 0, bits = 0;
-    for (char c : s) {
-        int8_t d = b64tab[(uint8_t)c];
-        if (d < 0) continue;
-        val = (val << 6) | d;
-        bits += 6;
-        if (bits >= 8) { bits -= 8; out.push_back((uint8_t)((val >> bits) & 0xFF)); }
-    }
-    return out;
-}
 
 static std::vector<std::vector<uint8_t>> extractVorbisPictures(const std::vector<uint8_t>& data) {
     std::vector<std::vector<uint8_t>> results;
@@ -301,7 +280,7 @@ static std::vector<std::vector<uint8_t>> extractVorbisPictures(const std::vector
         const char* prefix = "METADATA_BLOCK_PICTURE=";
         size_t plen = strlen(prefix);
         if (comment.size() > plen && comment.compare(0, plen, prefix) == 0) {
-            auto decoded = b64decode(comment.substr(plen));
+            auto decoded = b64::decodeVec(comment.substr(plen));
             // decoded is a FLAC PICTURE block (without block header)
             if (decoded.size() >= 32) {
                 size_t fp = 4; // skip type

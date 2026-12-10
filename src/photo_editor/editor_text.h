@@ -118,10 +118,6 @@ void bakeTextItem(uint8_t* rgba, int W, int H, const TextItem& it);
 void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H,
                    const std::vector<int>* bgApplied = nullptr);
 
-// base64(编码兼容件)
-std::string b64Encode(const void* data, size_t len);
-bool b64Decode(const std::string& s, std::string& out);
-
 // (#2983) FT 权威字面解析结果: (字体文件路径, TTC 字面序号; 纯 ttf 恒 0)
 struct FontFaceRef { std::string path; int index = 0; };
 

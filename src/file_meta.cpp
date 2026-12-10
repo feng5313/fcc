@@ -4,6 +4,7 @@
 // PNG:  tEXt文本块替换
 // ============================================================================
 #include "file_meta.h"
+#include "b64_util.h"   // #3301: b64::encode/decode 统一实现
 #include "fcp_format.h"
 #include "text_encoding.h"   // EXIF ASCII值编码检测→UTF-8
 #include "log.h"
@@ -1084,42 +1085,13 @@ bool itemsHaveFileMeta(const std::string& path,
 //   PNG:  tEXt keyword "fcc-meta-items" + JSON payload(单chunk)
 // JSON: {"items":[{"name","type","data"(base64)}]} — data二进制安全
 // ============================================================================
-static const char* B64_CHARS="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static std::string b64Encode(const uint8_t* p,size_t n){
-    std::string out;
-    out.reserve((n+2)/3*4);
-    for(size_t i=0;i<n;i+=3){
-        uint32_t v=(uint32_t)p[i]<<16;
-        if(i+1<n)v|=(uint32_t)p[i+1]<<8;
-        if(i+2<n)v|=p[i+2];
-        out.push_back(B64_CHARS[(v>>18)&63]);
-        out.push_back(B64_CHARS[(v>>12)&63]);
-        out.push_back(i+1<n?B64_CHARS[(v>>6)&63]:'=');
-        out.push_back(i+2<n?B64_CHARS[v&63]:'=');
-    }
-    return out;
-}
-static bool b64Decode(const std::string& s,std::vector<uint8_t>& out){
-    auto val=[&](char c)->int{
-        if(c>='A'&&c<='Z')return c-'A';
-        if(c>='a'&&c<='z')return c-'a'+26;
-        if(c>='0'&&c<='9')return c-'0'+52;
-        if(c=='+')return 62;
-        if(c=='/')return 63;
-        return -1;
-    };
-    if(s.size()%4)return false;
-    out.clear(); out.reserve(s.size()/4*3);
-    for(size_t i=0;i<s.size();i+=4){
-        int v0=val(s[i]),v1=val(s[i+1]),v2=val(s[i+2]),v3=val(s[i+3]);
-        if(v0<0||v1<0)return false;
-        uint32_t v=(uint32_t)v0<<18|(uint32_t)v1<<12;
-        out.push_back(uint8_t(v>>16));
-        if(s[i+2]!='='){ if(v2<0)return false; v|=(uint32_t)v2<<6; out.push_back(uint8_t(v>>8)); }
-        if(s[i+3]!='='){ if(v3<0)return false; v|=(uint32_t)v3; out.push_back(uint8_t(v)); }
-    }
-    return true;
-}
+// (#3301) base64 → src/b64_util.h 统一实现
+// 原语义: 严格模式(长度须4倍数、'='仅组内第3/4位、不跳任何空白)
+static const b64::DecodeOpts kStrictB64 = [] {
+    b64::DecodeOpts o;
+    o.strict = true;
+    return o;
+}();
 
 // 判断条目名是否为文件元数据前缀条目(EXIF:/EXIF-BIN:/XMP/Comment/PNG:)
 static bool isFileMetaItem(const std::string& name){
@@ -1135,7 +1107,7 @@ static std::string serializeFccItems(const std::vector<fcp::FcpMetadataItem>& it
     for(const auto&it:items){
         if(it.frame>=0||isFileMetaItem(it.name)) continue;
         j.push_back({{"name",it.name},{"type",it.type},
-                     {"data",b64Encode(it.data.data(),it.data.size())}});
+                     {"data",b64::encode(it.data.data(),it.data.size())}});
     }
     return nlohmann::json({{"items",std::move(j)}}).dump();
 }
@@ -1152,7 +1124,7 @@ static void parseFccItems(const std::string& jsonStr,
             fcp::FcpMetadataItem it;
             it.name=e["name"].get<std::string>();
             it.type=e["type"].get<std::string>();
-            if(!b64Decode(e["data"].get<std::string>(),it.data)) continue;
+            if(!b64::decode(e["data"].get<std::string>(),it.data,kStrictB64)) continue;
             if(isFileMetaItem(it.name)) continue;   // 防前缀条目混入
             items.push_back(std::move(it));
         }

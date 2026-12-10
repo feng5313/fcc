@@ -11,6 +11,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "crt_safe.h"
 #include "debug_server.h"
+#include "b64_util.h"   // #3301: b64::decodeVec 统一实现(/original_image)
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -138,33 +139,7 @@ std::string urlDecode(const std::string& s) {
 }
 
 // base64解码(RFC 4648; /original_image?max_dim= PNG直出用)
-static std::vector<uint8_t> b64DecodeLocal(const std::string& s) {
-    static short rev[256];
-    static bool init = [] {
-        memset(rev, -1, sizeof(rev));
-        const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-                        "0123456789+/";
-        for (int i = 0; t[i]; i++) rev[(unsigned char)t[i]] = (short)i;
-        return true;
-    }();
-    (void)init;
-    std::vector<uint8_t> out;
-    out.reserve(s.size() / 4 * 3 + 3);
-    unsigned acc = 0;
-    int bits = 0;
-    for (char c : s) {
-        if (c == '=' || c == '\n' || c == '\r') continue;
-        short v = rev[(unsigned char)c];
-        if (v < 0) continue;
-        acc = (acc << 6) | (unsigned)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back((uint8_t)((acc >> bits) & 0xFF));
-        }
-    }
-    return out;
-}
+// (#3301) → b64::decodeVec(原b64DecodeLocal, skipIllegal原语义)
 
 bool sendAll(SOCKET s, const char* data, size_t len) {
     size_t sent = 0;
@@ -1363,7 +1338,7 @@ void handleClientImpl(SOCKET client) {
                 sendJson(client, 500, {{"error", "decode: " + err}});
                 return;
             }
-            std::vector<uint8_t> png = b64DecodeLocal(b64);
+            std::vector<uint8_t> png = b64::decodeVec(b64);
             char hdr[256];  // 容纳长扩展名/文件名, 防snprintf截断
             int hn = snprintf(hdr, sizeof(hdr),
                               "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
