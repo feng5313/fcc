@@ -4609,7 +4609,9 @@ void editorTextDrawCaret(EditorContext& ctx, ImDrawList* dl) {
     const float top = (float)(int)(sy - fs * 0.85f);
     const float bot = (float)(int)(sy + fs * 0.25f);
     const float cx0 = (float)(int)sx;
-    dl->AddRectFilled({cx0, top}, {cx0 + cw, bot}, IM_COL32(120, 200, 255, 230));
+    dl->AddCallback(invertBlendOnCb, nullptr);   // (#16187) 光标反色渲染
+    dl->AddRectFilled({cx0, top}, {cx0 + cw, bot}, IM_COL32_WHITE);
+    dl->AddCallback(invertBlendOffCb, nullptr);
 }
 
 // ── 工具参数持久化 (#14297/#14298风主令): 前景/背景色 + 画笔/橡皮擦/渐变填充
@@ -13091,11 +13093,12 @@ static void handleCanvasInteraction(){
                 ctx.canvasToScreen(x,y+h,sx_,sy_);       c4[3]={sx_,sy_};   // 左下(L|B=9)
                 const bool focusItem=(li==ctx.textParams.focusLayer&&ii==ctx.textParams.focusItem);
                 const bool hovItem=(li==hovL&&ii==hovI&&!focusItem);
+                // (#16187) 边框/指示器反色渲染(白色+invertBlend回调, result=1-dst)
+                dl->AddCallback(invertBlendOnCb,nullptr);
                 if(focusItem){
-                    dl->AddPolyline(c4,4,IM_COL32(120,200,255,60),uiPx(5.5f),ImDrawFlags_Closed);  // 外发光
-                    dl->AddPolyline(c4,4,IM_COL32(120,200,255,235),uiPx(2.4f),ImDrawFlags_Closed); // 主框
+                    dl->AddPolyline(c4,4,IM_COL32_WHITE,uiPx(2.4f),ImDrawFlags_Closed); // 主框
                 } else {
-                    dl->AddPolyline(c4,4,hovItem?IM_COL32(200,216,238,215):IM_COL32(160,175,195,115),
+                    dl->AddPolyline(c4,4,hovItem?IM_COL32_WHITE:IM_COL32(255,255,255,160),
                                     hovItem?uiPx(2.f):uiPx(1.5f),ImDrawFlags_Closed);
                 }
                 if(!focusItem&&!hovItem)continue;   // 句柄只画聚焦/悬停项
@@ -13129,6 +13132,7 @@ static void handleCanvasInteraction(){
                     dl->AddRect(emid[k]-ext,emid[k]+ext,
                                 IM_COL32(25,60,95,230),uiPx(1.6f),uiPx(1.2f));
                 }
+                dl->AddCallback(invertBlendOffCb,nullptr);   // (#16187) 红叉不反色
                 if(focusItem){
                     // 红叉删除按钮(框外右上; 尺寸与 R6 命中口径共用 uiPx)
                     const float bx=c4[1].x+uiPx(10.f),by=c4[1].y-uiPx(10.f);

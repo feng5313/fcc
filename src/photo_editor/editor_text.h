@@ -93,6 +93,9 @@ bool textItemUnedited(const TextItem& it);
 // canvasW/H=画布像素尺寸; 返回行数
 int layoutTextItem(TextItem& it, int canvasW, int canvasH);
 
+// (#3287) 框尺寸贴合排版结果: w=最长行宽, h=行数×行距(bakeTextItems 排版后调用)
+void fitTextItemBox(TextItem& it, int canvasW, int canvasH);
+
 // (#2952 R1) 首行基线(画布像素): 提取项按 PDF ink bbox(y=墨顶, h=墨高)×
 // 字体 ascent/(ascent+descent) 比例还原; 新建项 y + 0.8em(与排版同源)
 float textItemBaselinePx(const TextItem& it, int canvasH);

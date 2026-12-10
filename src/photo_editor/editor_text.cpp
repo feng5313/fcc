@@ -1106,6 +1106,29 @@ int layoutTextItem(TextItem& it, int canvasW, int canvasH) {
     return (int)it.lines.size();
 }
 
+// (#3287) 框尺寸贴合排版结果: w=最长行可视宽(去尾随空格), h=行数×行距。
+// 键入/换行/面板改参后烘焙期调用 → 边框精确框住内部文本。
+void fitTextItemBox(TextItem& it, int W, int H) {
+    if (it.lines.empty() || W <= 0 || H <= 0) return;
+    GlyphSource gs; gsInit(gs, it);
+    float maxW = 0.f;
+    for (const auto& ln : it.lines) {
+        std::u32string s = u8toCp(ln.text);
+        while (!s.empty() && s.back() == U' ') s.pop_back();   // 尾随空格无墨迹
+        float w = 0.f;
+        for (uint32_t c : s) {
+            GlyphMask g;
+            if (gsGlyph(gs, c, g)) w += (float)g.adv + it.letterSpacingPx;
+        }
+        maxW = std::max(maxW, w);
+    }
+    gsDone(gs);
+    // (#16190) 适当加长: 光标竖线(末行基线下沿/行尾)不超出框外
+    const float pad = it.fontSizePx * 0.25f;
+    if (maxW > 0.f) it.w = (maxW + pad) / W;
+    it.h = ((float)it.lines.size() * it.fontSizePx * it.lineHeightMul + pad) / H;
+}
+
 // src-over 像素混合
 static void blendPx(uint8_t* rgba, int W, int H, int x, int y,
                     uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -1225,6 +1248,10 @@ int layoutTextItem(TextItem& it, int, int) {
     it.lines.push_back(std::move(ln));
     return 1;
 }
+void fitTextItemBox(TextItem& it, int W, int H) {
+    if (it.lines.empty() || W <= 0 || H <= 0) return;
+    it.h = (float)it.lines.size() * it.fontSizePx * it.lineHeightMul / H;
+}
 void bakeTextItem(uint8_t*, int, int, const TextItem&) {}
 float textItemBaselinePx(const TextItem& it, int canvasH) {
     return it.y * canvasH + it.fontSizePx * 0.8f;
@@ -1256,6 +1283,7 @@ void bakeTextItems(std::vector<TextItem>& items, uint8_t* rgba, int W, int H,
         }
         if (textItemInkUnedited(it) && !bgHadIt) continue;   // (#2983-R8) 墨迹口径: 尾部空白不烘焙
         layoutTextItem(it, W, H);
+        fitTextItemBox(it, W, H);   // (#3287) 框贴合文本(边框/命中精确框住)
         bakeTextItem(rgba, W, H, it);
         // (#2947红线) 排版结果是派生缓存: 烘焙后清空 lines — 否则量化签名含 LS,
         // 提取项被误判"已编辑"(序列化多出 LS → 插件写回整页重写, 破坏未编辑跳过)
