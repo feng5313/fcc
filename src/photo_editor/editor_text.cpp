@@ -1125,10 +1125,11 @@ void fitTextItemBox(TextItem& it, int W, int H) {
         maxW = std::max(maxW, w);
     }
     gsDone(gs);
-    // (#16190) 适当加长: 光标竖线(末行基线下沿/行尾)不超出框外
+    // (#16190) 适当加长: 光标竖线不超出框外; (#16191) 只扩不缩(用户手动调框保留)
     const float pad = it.fontSizePx * 0.25f;
-    if (maxW > 0.f) it.w = (maxW + pad) / W;
-    it.h = ((float)it.lines.size() * it.fontSizePx * it.lineHeightMul + pad) / H;
+    const float needW = maxW + pad, needH = (float)it.lines.size() * it.fontSizePx * it.lineHeightMul + pad;
+    if (maxW > 0.f && needW > it.w * W) it.w = needW / W;
+    if (needH > it.h * H) it.h = needH / H;
 }
 
 // src-over 像素混合

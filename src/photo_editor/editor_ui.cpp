@@ -13011,7 +13011,8 @@ static void handleCanvasInteraction(){
                 float dx=cx-s_txd.sx,dy=cy-s_txd.sy;
                 float cwF=(float)ctx.canvasW,chF=(float)ctx.canvasH;
                 if(s_txd.mode==1){ t.x=s_txd.bx+dx/cwF; t.y=s_txd.by+dy/chF; }
-                else if(s_txd.mode==2){
+                else{
+                    // (#16191) 角/边拖动=改框大小(w/h), 不缩放字号
                     float nx=s_txd.bx,ny=s_txd.by,nw=s_txd.bw,nh=s_txd.bh;
                     const float minPx=8.f;
                     if(s_txd.edges&1){ nx=s_txd.bx+dx/cwF; nw=s_txd.bw-dx/cwF; }
@@ -13021,11 +13022,6 @@ static void handleCanvasInteraction(){
                     if(nw*cwF<minPx){ if(s_txd.edges&1)nx=s_txd.bx+s_txd.bw-minPx/cwF; nw=minPx/cwF; }
                     if(nh*chF<minPx){ if(s_txd.edges&4)ny=s_txd.by+s_txd.bh-minPx/cwF; nh=minPx/cwF; }
                     t.x=nx;t.y=ny;t.w=nw;t.h=nh;
-                }else{
-                    float s=1.f+0.5f*((dx/cwF)/std::max(0.001f,s_txd.bw)+(dy/chF)/std::max(0.001f,s_txd.bh));
-                    s=std::clamp(s,0.05f,20.f);
-                    t.w=s_txd.bw*s;t.h=s_txd.bh*s;
-                    t.fontSizePx=std::clamp(s_txd.bfs*s,1.f,2000.f);
                 }
                 if(dx||dy)s_txd.moved=true;
                 fccedit::layoutTextItem(t,ctx.canvasW,ctx.canvasH);
@@ -13108,7 +13104,7 @@ static void handleCanvasInteraction(){
                 dl->Flags=prevF;   // 恢复AA旗标(句柄填充不受影响)
                 if(!focusItem&&!hovItem)continue;   // 句柄只画聚焦/悬停项
                 // ② 角句柄(等比缩放): TL(c4[0])/BR(c4[2])/BL(c4[3]); TR(c4[1])让位红叉
-                const float hs=uiPx(6.5f);
+                const float hs=uiPx(3.25f);   // (#16192) 方块大小减半
                 const ImVec2* cpos[3]={&c4[0],&c4[2],&c4[3]};
                 const int cedge[3]={5,10,9};
                 for(int k=0;k<3;k++){
@@ -13118,24 +13114,6 @@ static void handleCanvasInteraction(){
                                       uiPx(2.f));
                     dl->AddRect(*cpos[k]-ImVec2(hs,hs),*cpos[k]+ImVec2(hs,hs),
                                 IM_COL32(25,60,95,230),uiPx(2.f),uiPx(1.4f));
-                }
-                // ② 边中短杠(单向缩放): 顶/底=横杠(高), 左/右=竖杠(宽)
-                const float barHalf=uiPx(9.f),barThick=uiPx(2.3f);
-                const int ebit[4]={4,8,1,2};
-                const ImVec2 emid[4]={
-                    {(c4[0].x+c4[1].x)*0.5f,(c4[0].y+c4[1].y)*0.5f},   // 顶中
-                    {(c4[2].x+c4[3].x)*0.5f,(c4[2].y+c4[3].y)*0.5f},   // 底中
-                    {(c4[0].x+c4[3].x)*0.5f,(c4[0].y+c4[3].y)*0.5f},   // 左中
-                    {(c4[1].x+c4[2].x)*0.5f,(c4[1].y+c4[2].y)*0.5f}};  // 右中
-                for(int k=0;k<4;k++){
-                    const bool horiz=(k<2);   // 顶/底=横杠; 左/右=竖杠
-                    const ImVec2 ext=horiz?ImVec2(barHalf,barThick):ImVec2(barThick,barHalf);
-                    const bool hovH=hovE==ebit[k];
-                    dl->AddRectFilled(emid[k]-ext,emid[k]+ext,
-                                      hovH?IM_COL32(105,190,255,255):IM_COL32(255,255,255,225),
-                                      uiPx(1.6f));
-                    dl->AddRect(emid[k]-ext,emid[k]+ext,
-                                IM_COL32(25,60,95,230),uiPx(1.6f),uiPx(1.2f));
                 }
                 dl->AddCallback(invertBlendOffCb,nullptr);   // (#16187) 红叉不反色
                 if(focusItem){
