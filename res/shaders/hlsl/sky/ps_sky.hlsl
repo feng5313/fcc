@@ -1127,6 +1127,23 @@ float3 moonGlow(float3 rd, float3 md, float2 iuv) {
 //   云遮挡: 调用处 occGlow 松门 + 路径积分双重衰减
 // trans 由调用方传入 (循环不变量, 免每像素 2×acos+2×pow)
 // ----------------------------------------------------------------------------
+// (#16140 距离/密度解绑) 可见云体视距 — 距离只承载大气透视 (Beer 洗白+雾色
+// 混入), 浓度/遮挡/明暗保持云自身属性与距离无关。有效视距 = 可见散射内容的
+// 加权距离 Σw·t/Σw; 平板几何下 t = y/rd.y → Σw·y/Σw = 层内可见高度 hVis ⇒
+// dist = hVis/rd.y 与加权距离严格同构 (首云贴层底入射时 hf→0 退化为旧式
+// 入射距离)。层内高度由 dome g/b 代理 (#3139) 重建: b/(g+b) = Σw·sF/Σw —
+// sF=smoothstep(0,1,hf) 对低层压缩 (hf=0.1→sF≈0.03, 远端带正是低层) ⇒
+// 需逆 smoothstep x = 0.5−sin(asin(1−2s)/3) 精确还原 hf (s=0.028→x=0.10),
+// 否则低云底远端带距离被低估 5~10× = 雾洗不生效 = 厚饼根因。
+// 旧式 distKm=cloudBaseF/rd.y 取层底入射距离: 云底→0 时全天空 distKm≡0 =
+// 零大气透视, 距离把浓度/暗度/均匀度单调放大 = 「越远越密实厚饼状」。
+float skCloudVisDistKm(float4 cl, float rdY) {
+    float sFbar = cl.b / max(cl.g + cl.b, 1e-4);
+    float hfVis = 0.5 - sin(asin(clamp(1.0 - 2.0 * sFbar, -1.0, 1.0)) / 3.0);
+    float hVis = cloudBaseF + hfVis * 2.0 * (cloudAltM - cloudBaseF);
+    return min(hVis / max(rdY, cloudGateY), skCloudFarKm * 1000.0) / 1000.0;
+}
+
 float sunCloudA(float3 rd) {
     // 与主合成完全同参数化 (advection 风偏移) = 遮挡与可见云逐点对齐;
     // 双线性 (光柱低频, 无需 B-spline)
@@ -1139,7 +1156,7 @@ float sunCloudA(float3 rd) {
     float2 uv = skOctEncode(normalize(pBase - windV * ageShow));
     // (#2873) dome 只存未雾化的遮挡度 u; 远距衰减与主合成同式 (Beer 视程消光)
     // = god rays 遮挡与可见云逐位一致
-    float u = cloudTex.Sample(samp, uv).a;
+    float4 cl = cloudTex.Sample(samp, uv);
     // (#3139十轮b) prev 域同式回查 + crossfade 混合 (与主合成同口径, 共用
     // hEff): 单域查询在轮换帧内容跳一周期演化 = 光柱光影层 4Hz 跳变
     // (风主#15900「低分辨率光影延迟错位抖动」残余根因)。prev 空窗
@@ -1147,12 +1164,11 @@ float sunCloudA(float3 rd) {
     if (cloudBlend < 0.999) {
         float2 uvP = skOctEncode(normalize(pBase
             - float3(cloudWindPrev2.x, 0.0, cloudWindPrev2.y) * agePrev));
-        float uP = cloudPrevTex.Sample(samp, uvP).a;
-        u = lerp(uP, u, cloudBlend);
+        cl = lerp(cloudPrevTex.Sample(samp, uvP), cl, cloudBlend);
     }
-    float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
-                       skCloudFarKm * 1000.0) / 1000.0;
-    return u * (1.0 - 0.33 * (1.0 - skCloudTrans(distKm, turbidity)));
+    // (#16140) 视距=可见云体实际远近 (解绑, 见 skCloudVisDistKm)
+    float distKm = skCloudVisDistKm(cl, rd.y);
+    return cl.a * (1.0 - 0.33 * (1.0 - skCloudTrans(distKm, turbidity)));
 }
 
 float3 sunGlow(float3 rd, float3 sd, float3 trans) {
@@ -1500,9 +1516,9 @@ float4 main(PS_IN i) : SV_Target {
         // 薄层/缝隙 τ小 → sunTransK≈1 ⇒ 已验收的「太阳在云后云缘发亮」不回归。
         float3 cloudL = cl.r * atmoSun * phase * sunTransK
                       + cl.g * atmoGnd * gndAz + cl.b * ambS;
-        // 视距与 march 同源: distKm = t0 = cloudBase/rd.y (≤ skCloudFarKm, 掠射钳远裁剪)
-        float distKm = min(cloudBaseF / max(rd.y, cloudGateY),
-                           skCloudFarKm * 1000.0) / 1000.0;
+        // (#16140) 视距=可见云体实际远近 (距离/密度解绑, 见 skCloudVisDistKm);
+        // 大气透视随实际内容距离单调 → 远端带雾洗递增 = 天际线云层特征
+        float distKm = skCloudVisDistKm(cl, rd.y);
         float uOc = cl.a;
         // 远距大气透视: Beer 视程消光 (云自身光沿视线被分子/气溶胶移出) + 路径亮度。
         // 口径唯一 = skCloudTrans; 旧线性 fade×0.55 只混雾不衰减 → 掠射远云团比近处
@@ -1520,7 +1536,11 @@ float4 main(PS_IN i) : SV_Target {
         // 远距雾化 = 视程内气柱的**前向散射** airlight, 光源同样是沿视线方向的
         // 直射 → 满云挡死直射时按穿层直射透射压暗 (gloomK 的两流漫射地板不足以
         // 压住 HDR 前向峰, 实测在太阳方位侧留下一片亮橙雾幕 = N1「满云上仍照亮大片云」)
-        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * 0.75 * hazeAz
+        // (#16140) 欠填充 0.75 移除: 旧式 distKm=层底入射距离 (低云底→0) 使雾项
+        // 几乎不触发, 0.75 标定于该弱触发域; distKm 解绑为可见云体实际距离后,
+        // 远端带 (1−transV)→0.85+ 需满额气柱亮度填充, 欠填充 = 远端云带残留
+        // 深色密实读数 (厚饼状第二根因)。
+        cloudL = cloudL * transV + hazeCol * uOc * (1.0 - transV) * hazeAz
                  * min(gloomK, sunTransK);
         cloudA = uOc * (1.0 - 0.33 * (1.0 - transV)) * domeGate;
         // (#2873 风主令#14446 N1) 日盘前向散射峰的压暗系数 — gloomK 的两流逃逸
