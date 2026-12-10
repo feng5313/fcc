@@ -70,6 +70,9 @@ struct SvgVecCurve {
     int clipRefIdx = -1;                            // (#3041) 元素引用 clipPath 的展开实例序(=SvgVectorDoc.clipRefs 下标; -1=无)
     std::string groups;                             // (#3042) 祖先容器id链(空格分隔, 根→叶; SMIL/CSS组级目标解析)
     int docShapeIdx = -1;                           // (#3042) 预扫描文档序(CSS无id元素 "@shapeN" 目标解析)
+    float glowSigma = 0.f;                          // (#3182④) feGaussianBlur stdDeviation(画布px; 0=无辉光; filter引用解析)
+    float furScale = 0.f;                           // (#3182①) feDisplacementMap scale(毛绒位移振幅画布px; 0=无毛绒)
+    float furFreq = 0.f;                            // (#3182①) feTurbulence baseFrequency(噪声频率 周期/px)
 };
 
 // (#3041 S2b) <text>/<tspan> 独立扫描条目 — nanosvg 不解析文本, 由 svgScanTextItems

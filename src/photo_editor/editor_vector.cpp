@@ -161,6 +161,31 @@ static render::TexHandle ensureEdgeRT(int w, int h) {
     return s_edgeRT;
 }
 
+// (#3182④) 辉光承载RT(复用): glowSigma>0曲线先画此透明底→separable gaussian
+// blur(feGaussianBlur近似)→over合成矢量RT(柔和衰减光环, 替代硬边界实心圆)。
+static render::TexHandle s_glowRT = render::INVALID_TEX;
+static int s_glowW = 0, s_glowH = 0;
+static render::TexHandle ensureGlowRT(int w, int h) {
+    auto* B = render::g_backend;
+    if (!B) return render::INVALID_TEX;
+    if (s_glowRT != render::INVALID_TEX && s_glowW == w && s_glowH == h) return s_glowRT;
+    if (s_glowRT != render::INVALID_TEX) B->destroyTexture(s_glowRT);
+    s_glowRT = B->createStagingTexture(w, h);
+    s_glowW = w; s_glowH = h;
+    return s_glowRT;
+}
+static render::TexHandle s_glowTmpRT = render::INVALID_TEX;
+static int s_glowTmpW = 0, s_glowTmpH = 0;
+static render::TexHandle ensureGlowTmpRT(int w, int h) {
+    auto* B = render::g_backend;
+    if (!B) return render::INVALID_TEX;
+    if (s_glowTmpRT != render::INVALID_TEX && s_glowTmpW == w && s_glowTmpH == h) return s_glowTmpRT;
+    if (s_glowTmpRT != render::INVALID_TEX) B->destroyTexture(s_glowTmpRT);
+    s_glowTmpRT = B->createStagingTexture(w, h);
+    s_glowTmpW = w; s_glowTmpH = h;
+    return s_glowTmpRT;
+}
+
 // 采样锚点→RT像素折线。(#2847风主令) 显示光栅化按"画布可见区域×显示像素比"
 // 定向: px = norm*canvas*scale - origin*scale (origin=区域左上角画布像素)。
 // scale=1且origin=0时与旧口径完全一致(保存/缩略图路径不变)。
@@ -743,6 +768,41 @@ static bool svgStrokePaintFirst(int paintOrder) {
     return strokeSlot < fillSlot;
 }
 
+// (#3182①) fur毛绒扰动: feTurbulence(fractalNoise)+feDisplacementMap近似 —
+// SVG语义=以噪声场重映射源图形坐标 p' = p + scale·(noise(p·baseFrequency)-0.5)·2
+// (feDisplacementMap的X/Y各取噪声R/G通道)。实现=对采样点做2D值噪声位移:
+// hash+smoothstep双线性插值×双octave(0.6/0.4)≈fractalNoise numOctaves=2。
+// freq=baseFrequency(周期/px, fe的userSpace域)×ss→RT像素域; scale=振幅px×ss。
+// 同一噪声场(固定seed)跨曲线连续 — 同一滤镜的fur/furFine形状边缘相位衔接
+// (feTurbulence同文档同seed语义)。闭合多边形安全: 输入=点坐标(非弧长),
+// 首尾点位移独立但polyEdges闭合边仍闭合(扰动后端点间)。
+static float furHash1(float xi, float seed) {
+    float s = sinf(xi * 127.1f + seed * 311.7f) * 43758.5453f;
+    return s - floorf(s);
+}
+static float furValueNoise(float x, float seed) {
+    float xi = floorf(x), xf = x - xi;
+    float a = furHash1(xi, seed), b = furHash1(xi + 1.f, seed);
+    xf = xf * xf * (3.f - 2.f * xf);
+    return a + (b - a) * xf;
+}
+static void furDisplace(std::vector<ImVec2>& px, float freq, float scale, float ss) {
+    if (px.size() < 2 || scale <= 0.01f || freq <= 1e-4f) return;
+    const float amp = scale * ss;
+    const float seed = 7.f;   // s2.svg fur滤镜seed=7(同场跨曲线连续)
+    for (auto& p : px) {
+        // RT像素域噪声相位(两通道正交混合避免X/Y同向漂移)
+        float u1 = (p.x * 1.0f + p.y * 0.317f) * freq * ss;
+        float u2 = (p.y * 1.0f + p.x * 0.719f) * freq * ss;
+        float n1 = furValueNoise(u1, seed) * 0.6f
+                 + furValueNoise(u1 * 2.13f + 7.7f, seed) * 0.4f;
+        float n2 = furValueNoise(u2, seed + 19.19f) * 0.6f
+                 + furValueNoise(u2 * 2.13f + 3.3f, seed + 19.19f) * 0.4f;
+        p.x += amp * (n1 - 0.5f) * 2.f;
+        p.y += amp * (n2 - 0.5f) * 2.f;
+    }
+}
+
 // 曲线集→矢量RT(逐曲线: 填充覆盖→上色, 描边覆盖→上色; alpha-over累加)
 // 编辑器与看图模式共用的唯一GPU矢量光栅化入口。(#2847风主令) scale=显示像素/
 // 画布像素(可<1), originX/Y=光栅区域画布左上角, rtW/rtH=RT实际像素(0=整画布×scale)
@@ -870,7 +930,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) return;
         if (!B->polygonCoveragePass(cov, W, H, e.data(), (int)(e.size() / 4), bbox, fillRule)) return;
         if (eraseMode) { B->eraseCovTexPass(dstRT, cov); return; }   // (#2852) 挖孔: dst×(1-cov.r)
-        if (!B->vectorShadePass(dstRT, cov, W, H, sp, bbox)) return;
+        B->vectorShadePass(dstRT, cov, W, H, sp, bbox);
     };
 
     // (#3040②③④⑤) SVG同shape曲线组(siblingOfPrev链=同一<path>元素全部子路径的
@@ -895,6 +955,9 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
                                  originX, originY, fastNearestPress, st.shape, px, pxPg);
             if (px.empty()) continue;
+            // (#3182①) fur毛绒扰动(feDisplacementMap坐标重映射近似)
+            if (st.furScale > 0.01f && st.furFreq > 1e-4f)
+                furDisplace(px, st.furFreq, st.furScale, ss);
             bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
             if (!open && gradOn) {                       // 填充子路径(提取侧恒closed含隐式闭合)
                 polyEdges(px, edges);
@@ -946,6 +1009,9 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
                              originX, originY, fastNearestPress, st.shape, px, pxP);
         if (px.empty()) return;
+        // (#3182①) fur毛绒扰动(feDisplacementMap坐标重映射近似)
+        if (st.furScale > 0.01f && st.furFreq > 1e-4f)
+            furDisplace(px, st.furFreq, st.furScale, ss);
 
         // 1) 填充(闭合曲线且启用渐变填充)
         // (#14080) 渐变双色透明度都为0=清除渐变(跳过渲染, 无需任何提示)
@@ -1082,18 +1148,82 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
     // (fill绕组合并/stroke带/paint-order), 其余按图层序逐曲线; 反相挖孔遍仅
     // fcc自绘曲线(SVG挖孔已由绕组/奇偶数学在组内处理, 不再擦除)。
     const size_t total = data.anchors.size();
+    // (#3182④重构) 辉光渲染lambda: glowSigma>0曲线→独立RT→separable gaussian
+    // blur(feGaussianBlur近似)→over合成dstRT。在主循环glow组位置调用=SVG文档序
+    // (辉光画在已渲染内容之上、被后续内容遮盖)。旧"前置composite"先于主循环
+    // 执行, 随后天空rect fill alpha=1整片覆盖辉光区域=辉光不可见根因(风主④)。
+    auto renderGlowCurve = [&](size_t ci) {
+        auto* Bg = render::g_backend;
+        if (!Bg) return;
+        if (ci >= data.styles.size()) return;
+        const auto& st = data.styles[ci];
+        if (st.glowSigma <= 0.01f) return;
+        if (ci < data.isInverted.size() && data.isInverted[ci]) return;
+        std::vector<ImVec2> gpx; std::vector<float> gpxP;
+        bool rect = ci < data.isRect.size() && data.isRect[ci];
+        bool open = ci < data.isOpen.size() && data.isOpen[ci];
+        sampleCurveWithPress(data.anchors[ci], rect, open, canvasW, canvasH, ss,
+                             originX, originY, false, st.shape, gpx, gpxP);
+        if (gpx.empty()) return;
+        // (#3182①) fur毛绒扰动(辉光轮廓随样式扰动)
+        if (st.furScale > 0.01f && st.furFreq > 1e-4f)
+            furDisplace(gpx, st.furFreq, st.furScale, ss);
+        std::vector<float> gedges;
+        polyEdges(gpx, gedges);
+        if (gedges.empty()) return;
+        render::TexHandle glowRT = ensureGlowRT(W, H);
+        render::TexHandle gcov = ensureCoverageRT(W, H);
+        if (glowRT == render::INVALID_TEX || gcov == render::INVALID_TEX) return;
+        if (!Bg->beginPaintTarget(glowRT)) return;
+        Bg->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        Bg->endPaintTarget();
+        float ex0 = 1e9f, ey0 = 1e9f, ex1 = -1e9f, ey1 = -1e9f;
+        for (size_t i = 0; i + 3 < gedges.size(); i += 4) {
+            ex0 = std::min({ex0, gedges[i], gedges[i + 2]});
+            ex1 = std::max({ex1, gedges[i], gedges[i + 2]});
+            ey0 = std::min({ey0, gedges[i + 1], gedges[i + 3]});
+            ey1 = std::max({ey1, gedges[i + 1], gedges[i + 3]});
+        }
+        if (ex1 < ex0 || ey1 < ey0) return;
+        // blur扩散余量: 2σ半径纳入bbox(羽化带不被scissor裁剪)
+        int gpad = std::max(2, (int)std::ceil(st.glowSigma * 2.f * ss));
+        int bbox[4] = { std::max(0, (int)std::floor(ex0) - gpad),
+                        std::max(0, (int)std::floor(ey0) - gpad),
+                        std::min(W - 1, (int)std::ceil(ex1) + gpad),
+                        std::min(H - 1, (int)std::ceil(ey1) + gpad) };
+        if (bbox[2] < bbox[0] || bbox[3] < bbox[1]) return;
+        if (!Bg->beginPaintTarget(gcov)) return;
+        Bg->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        Bg->endPaintTarget();
+        if (!Bg->polygonCoveragePass(gcov, W, H, gedges.data(), (int)(gedges.size() / 4), bbox, 0)) return;
+        render::Backend::VectorShadeParams gsp = shade(st, 1.f);
+        Bg->vectorShadePass(glowRT, gcov, W, H, gsp, bbox);
+        // (#3182④) radius→shader σ语义换算: blur_ps取σ=radius/2, 而
+        // feGaussianBlur stdDeviation=σ本体 — 传radius=2σ使实际σ=feGaussian
+        // σ(σ=10→采样±20px=2σ截断, 与浏览器羽化带宽一致)。
+        float radius = st.glowSigma * 2.f * ss;
+        render::TexHandle tmp = ensureGlowTmpRT(W, H);
+        if (tmp == render::INVALID_TEX) return;
+        Bg->applyBlurPass(glowRT, tmp, W, H, radius, 0);
+        Bg->applyBlurPass(tmp, glowRT, W, H, radius, 1);
+        Bg->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0);
+    };
     {
         size_t ci = 0;
         while (ci < total) {
             bool svgCi = ci < data.styles.size() && data.styles[ci].svg;
+            // (#3182④) glow曲线走辉光路径(文档序位置; 避免实心重复绘制)
+            bool glowCi = ci < data.styles.size() && data.styles[ci].glowSigma > 0.01f;
             if (svgCi && data.styles[ci].sibling == 0) {          // shape组起点(首曲线带srcXml)
                 size_t j = ci + 1;
                 while (j < total && j < data.styles.size() && data.styles[j].svg &&
                        data.styles[j].sibling == 1) j++;
-                renderSvgGroup(ci, j);
+                if (glowCi) renderGlowCurve(ci);
+                else renderSvgGroup(ci, j);
                 ci = j;
             } else {
-                if (svgCi) renderSvgGroup(ci, ci + 1);   // 孤立SVG曲线(组断链兜底): 仍按SVG语义单曲线组渲染
+                if (glowCi) renderGlowCurve(ci);
+                else if (svgCi) renderSvgGroup(ci, ci + 1);   // 孤立SVG曲线(组断链兜底)
                 else if (!(ci < data.isInverted.size() && data.isInverted[ci])) processCurve(ci);
                 ci++;
             }
@@ -1783,6 +1913,9 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
             sampleCurveWithPress(vd.anchors[k], rect, open, slot.canvasW, slot.canvasH,
                                  1.f, 0.f, 0.f, false, st.shape, px, pxPg);
             if (px.empty()) continue;
+            // (#3182①) fur毛绒扰动(画布px域ss=1, 振幅=画布px; 动画仿射后观感一致)
+            if (st.furScale > 0.01f && st.furFreq > 1e-4f)
+                furDisplace(px, st.furFreq, st.furScale, 1.f);
             bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
             if (!open && gradOn) {
                 polyEdges(px, edges);

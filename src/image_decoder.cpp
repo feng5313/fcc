@@ -530,6 +530,57 @@ static std::string svgPctDec(const std::string& s) {
     return out;
 }
 
+// (#3182) shape 内嵌 animate 首值提取(仅 attributeName="d"): SMIL 语义下无初始
+// d 的 path 几何由 animate d 提供(t=0=values[0]), 而 nanosvg 对无 d path 不创建
+// shape → 曲线缺失 + 文档序配对错位连锁(双腿丢失/落叶轨道失配)。重写阶段注入
+// 首帧 d 补齐宿主 shape(预扫描/srcXml 仍走原文 = 无损往返通道不变)。
+static bool svgEmbeddedAnimFirstD(const std::string& text, size_t innerStart,
+                                  size_t innerEnd, std::string& outD) {
+    size_t pos = innerStart;
+    while (pos < innerEnd) {
+        size_t lt = text.find('<', pos);
+        if (lt == std::string::npos || lt >= innerEnd) break;
+        if (text.compare(lt, 4, "<!--") == 0) {
+            size_t e = text.find("-->", lt + 4);
+            pos = (e == std::string::npos) ? innerEnd : e + 3;
+            continue;
+        }
+        if (lt + 1 < text.size() && (text[lt + 1] == '?' || text[lt + 1] == '!')) {
+            size_t e = text.find('>', lt + 2);
+            pos = (e == std::string::npos) ? innerEnd : e + 1;
+            continue;
+        }
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        if (selfClose) body.pop_back();
+        std::string nm = body;
+        size_t e = nm.find_first_of(" \t\r\n");
+        if (e != std::string::npos) nm.resize(e);
+        if (nm == "animate") {
+            std::string attr;
+            svgExtractAttr(body, "attributeName", attr);
+            if (attr == "d") {
+                std::string vals;
+                if (svgExtractAttr(body, "values", vals) && !vals.empty()) {
+                    size_t semi = vals.find(';');
+                    std::string first = vals.substr(0, semi);
+                    size_t a = first.find_first_not_of(" \t\r\n");
+                    size_t b = first.find_last_not_of(" \t\r\n");
+                    if (a != std::string::npos) { outD = first.substr(a, b - a + 1); return true; }
+                }
+                std::string from, to;
+                if (svgExtractAttr(body, "from", from) && svgExtractAttr(body, "to", to) &&
+                    !from.empty()) { outD = from; return true; }
+                if (svgExtractAttr(body, "to", to) && !to.empty()) { outD = to; return true; }
+            }
+        }
+        pos = gt + 1;
+    }
+    return false;
+}
+
 // 非渲染容器(整支剥离/跳过) — nanosvg 会把它们内部 shape 当普通图形渲染(缺口),
 // 重写侧剥离后由本事务的 clipPath 映射与旁路通道接管语义。
 static bool svgIsNoRenderTag(const std::string& n) {
@@ -768,6 +819,25 @@ static std::string svgRewriteRenderBody(const std::string& text, int depth,
             out += text.substr(lt, gt + 1 - lt);
             pos = gt + 1; continue;
         }
+        // (#3182) 无初始 d 的 path + 内嵌 animate d: 注入首帧 d(nanosvg 才创建
+        // shape → 曲线/文档序配对/geo 物化全链补齐; 预扫描/srcXml 仍取原文,
+        // 无损往返通道不变; t=0 帧值与动画求值起点一致无跳变)
+        if (nm == "path" && disp != "none") {
+            std::string dval;
+            if (!svgExtractAttr(body, "d", dval) || dval.empty()) {
+                size_t c = selfClose ? std::string::npos : svgMatchClose(text, gt + 1, "path");
+                if (c != std::string::npos) {
+                    std::string firstD;
+                    if (svgEmbeddedAnimFirstD(text, gt + 1, c, firstD)) {
+                        out += text.substr(lt, gt - lt);            // '<path …属性' (不含'>')
+                        out += " d=\"" + firstD + "\"";
+                        out += text.substr(gt, endPos - gt);        // '>…</path>' 原样
+                        pos = endPos;
+                        continue;
+                    }
+                }
+            }
+        }
         out += text.substr(lt, endPos - lt);   // 叶子/未知元素原样保留(整支)
         pos = endPos;
     }
@@ -859,6 +929,94 @@ static std::string svgUrlId(const std::string& v) {
     if (b == std::string::npos) return "";
     size_t c = v.find(')', b);
     return v.substr(b + 1, c == std::string::npos ? std::string::npos : c - b - 1);
+}
+
+// (#3182④) filter defs 扫描: feGaussianBlur stdDeviation 映射(filterId→σ画布px)。
+// 渲染模型重写剥离 filter 容器前扫描, 供 shape 的 filter="url(#gid)" 引用解析辉光。
+static void svgScanFilterBlurs(const std::string& text, std::map<std::string, float>& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t lt = text.find("<filter", pos);
+        if (lt == std::string::npos) break;
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        std::string idv;
+        svgExtractAttr(body, "id", idv);
+        size_t c = svgMatchClose(text, gt + 1, "filter");
+        if (c == std::string::npos) { pos = gt + 1; continue; }
+        if (!selfClose && !idv.empty()) {
+            std::string inner = text.substr(gt + 1, c - (gt + 1));
+            size_t fb = inner.find("<feGaussianBlur");
+            if (fb != std::string::npos) {
+                size_t fgt = svgTagEnd(inner, fb);
+                if (fgt != std::string::npos) {
+                    std::string sd;
+                    svgExtractAttr(inner.substr(fb, fgt - fb), "stdDeviation", sd);
+                    if (!sd.empty()) out[idv] = (float)atof(sd.c_str());
+                }
+            }
+        }
+        pos = c + 1;
+    }
+}
+
+// (#3182①) filter defs 扫描: feTurbulence+feDisplacementMap 毛绒参数映射
+// (filterId→(scale=位移振幅px, freq=baseFrequency 周期/px))。fur/furFine类
+// 滤镜组合(Turbulence fractalNoise 噪声源 + DisplacementMap in=SourceGraphic
+// in2=noise scale=振幅) = SVG毛绒质感的标准写法; 渲染端对采样点做坐标
+// 重映射扰动近似。
+static void svgScanFilterFur(const std::string& text,
+                             std::map<std::string, std::pair<float, float>>& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t lt = text.find("<filter", pos);
+        if (lt == std::string::npos) break;
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        std::string idv;
+        svgExtractAttr(body, "id", idv);
+        size_t c = svgMatchClose(text, gt + 1, "filter");
+        if (c == std::string::npos) { pos = gt + 1; continue; }
+        if (!selfClose && !idv.empty()) {
+            std::string inner = text.substr(gt + 1, c - (gt + 1));
+            // feDisplacementMap scale(必须有, 振幅本体)
+            size_t fd = inner.find("<feDisplacementMap");
+            float scale = 0.f, freq = 0.f;
+            if (fd != std::string::npos) {
+                size_t fgt = svgTagEnd(inner, fd);
+                if (fgt != std::string::npos) {
+                    std::string sv;
+                    svgExtractAttr(inner.substr(fd, fgt - fd), "scale", sv);
+                    if (!sv.empty()) scale = (float)atof(sv.c_str());
+                }
+            }
+            // feTurbulence baseFrequency(噪声频率; fractalNoise为主流)
+            size_t ft = inner.find("<feTurbulence");
+            if (ft != std::string::npos) {
+                size_t tgt = svgTagEnd(inner, ft);
+                if (tgt != std::string::npos) {
+                    std::string fv;
+                    svgExtractAttr(inner.substr(ft, tgt - ft), "baseFrequency", fv);
+                    if (!fv.empty()) {
+                        // 允许 "0.55" 或 "0.55 0.8"(x y两分量→取均值)
+                        size_t sp = fv.find(' ');
+                        if (sp != std::string::npos) {
+                            float a = (float)atof(fv.c_str());
+                            float b = (float)atof(fv.c_str() + sp + 1);
+                            freq = (a + b) * 0.5f;
+                        } else freq = (float)atof(fv.c_str());
+                    }
+                }
+            }
+            if (scale > 0.01f && freq > 1e-4f)
+                out[idv] = {scale, freq};
+        }
+        pos = c + 1;
+    }
 }
 
 // font-family 候选串 → 首选(去引号/空白); 通用族保留原样(渲染兜底链)
@@ -1915,6 +2073,12 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     std::vector<SvgSrcElem> srcElems;
     std::vector<SvgAnimRaw> animRaw;
     svgPreScanShapes(srcText, srcElems, &animRaw);
+    // (#3182④) filter defs 辉光扫描(feGaussianBlur stdDeviation; shape filter引用解析)
+    std::map<std::string, float> filterBlurs;
+    svgScanFilterBlurs(srcText, filterBlurs);
+    // (#3182①) filter defs 毛绒扫描(feTurbulence+feDisplacementMap)
+    std::map<std::string, std::pair<float, float>> filterFurs;
+    svgScanFilterFur(srcText, filterFurs);
     std::vector<NSVGshape*> visShapes;
     for (NSVGshape* s = image->shapes; s != NULL; s = s->next) {
         if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
@@ -2056,6 +2220,21 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             if (visIdx >= 0 && visIdx < (int)pairForShape.size()) {
                 c.groups = pairForShape[visIdx].groups;
                 c.docShapeIdx = pairForShape[visIdx].docShapeIdx;
+            }
+            // (#3182④) filter="url(#gid)" 引用→辉光σ(feGaussianBlur stdDeviation)
+            if (!c.srcXml.empty() && !filterBlurs.empty()) {
+                std::string fv;
+                if (svgExtractAttr(c.srcXml, "filter", fv) && !fv.empty()) {
+                    std::string gid = svgUrlId(fv);
+                    auto it = filterBlurs.find(gid);
+                    if (it != filterBlurs.end()) c.glowSigma = it->second;
+                    // (#3182①) 同引用→毛绒参数(feTurbulence+feDisplacementMap)
+                    auto itf = filterFurs.find(gid);
+                    if (itf != filterFurs.end()) {
+                        c.furScale = itf->second.first;
+                        c.furFreq = itf->second.second;
+                    }
+                }
             }
         };
 
@@ -2221,7 +2400,14 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
             // ② 矢量RT按 straight 约定二次乘 alpha → AA 带 cov² 暗化(#15290)。
             // 二者修后"内缩≈1px"观感消失; 外扩补丁会让轮廓随放大按比例变肥, 废除。
 
-            if (hasFill) {
+            // (#3182⑤) 零面积填充不生成 fill 拆分曲线: 未 'Z' 的 2 点开放线段
+            // (line/单段折线)填充=零面积(SVG 规范 line 不可填充, nanosvg 默认
+            // 黑 fill 照搬会生成垃圾曲线)。该曲线 pts=2+closed=1 会被渲染端
+            // parseFccCurvesAttr(闭合<3)过滤 → sibling 链撕断: 同 shape 的
+            // stroke 曲线(sibling=1)失去组首并入前一组 → bandEdges 并集错用
+            // 他 shape 样式(s2.svg 速度线白带被画成中线黄 dash 实测)。
+            const bool zeroAreaFill = (pa->closed == 0 && pts.size() < 3);
+            if (hasFill && !zeroAreaFill) {
                 SvgVecCurve c{};
                 c.pts = pts;                       // 描边曲线另需一份
                 c.closed = true;
@@ -2454,9 +2640,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                          for (const auto& sub : fr) nGeoPts += (int)sub.size() / 2;
                  }
              }
-              LOGD("[svganim] 轨道=%d 目标命中=%d 域修正=%d 几何物化=%d(锚点Σ=%d) 曲线=%zu\n",
-                      nTrk, nHit, nDom, nGeo, nGeoPts, out.curves.size());
-         }
+               LOGD("[svganim] 轨道=%d 目标命中=%d 域修正=%d 几何物化=%d(锚点Σ=%d) 曲线=%zu\n",
+                       nTrk, nHit, nDom, nGeo, nGeoPts, out.curves.size());
+          }
       }
  }
 
@@ -2583,6 +2769,9 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
         st.dashCount = (int)c.dash.size() > 8 ? 8 : (int)c.dash.size();
         for (int i = 0; i < st.dashCount; i++) st.dash[i] = c.dash[i];
         st.dashOff = c.dashOff;
+        st.glowSigma = c.glowSigma;   // (#3182④) 辉光σ透传(段26序列化)
+        st.furScale = c.furScale;     // (#3182①) 毛绒振幅透传(段27/28序列化)
+        st.furFreq = c.furFreq;
         if (!vstyleStr.empty()) vstyleStr += "|";
         vstyleStr += fcp::formatFccVStyle(st);
         curvesStr += ";" + fcp::encodeVStyleToken(st);   // A2(#2859): 逐曲线自携样式

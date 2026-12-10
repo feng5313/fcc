@@ -5856,6 +5856,9 @@ static bool editorLoadSvgVector(EditorContext& ctx, const std::string& path,
         for (int i = 0; i < st.dashCount; i++) st.dash[i] = c.dash[i];
         st.dashOff = c.dashOff;
         st.srcXml = c.srcXml;
+        st.glowSigma = c.glowSigma;   // (#3182④) 辉光σ透传(SVG导入)
+        st.furScale = c.furScale;     // (#3182①) 毛绒参数透传(SVG导入)
+        st.furFreq = c.furFreq;
         styles.push_back(st);
         edCurveIdx.push_back((int)styles.size() - 1);
     }

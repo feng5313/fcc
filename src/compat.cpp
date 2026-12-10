@@ -420,6 +420,9 @@ static void parseSvgBypass(const std::vector<std::string>& f, FcpVectorStyle& st
         st.smode = std::clamp((int)v[0], 0, 1);
         for (int i = 0; i < 4; i++) st.sgx[i] = v[1 + i];
     }
+    if (f.size() > 26) st.glowSigma = std::max(0.f, (float)std::atof(f[26].c_str()));   // (#3182④) 辉光σ
+    if (f.size() > 27) st.furScale = std::max(0.f, (float)std::atof(f[27].c_str()));   // (#3182①) 毛绒振幅
+    if (f.size() > 28) st.furFreq = std::max(0.f, (float)std::atof(f[28].c_str()));    // (#3182①) 毛绒频率
 }
 void parseFccVStyleAttr(const std::string& s, std::vector<FcpVectorStyle>& out) {
     out.clear();
@@ -501,6 +504,12 @@ std::string formatFccVStyle(const FcpVectorStyle& st) {
     s += seg;
     snprintf(seg, sizeof seg, ";%d,%.4f,%.4f,%.4f,%.4f", st.smode,
              st.sgx[0], st.sgx[1], st.sgx[2], st.sgx[3]);
+    s += seg;
+    // (#3182④) 段26: 辉光σ(feGaussianBlur stdDeviation; 0=无; 旧档缺段=默认0兼容)
+    snprintf(seg, sizeof seg, ";%.4f", st.glowSigma);
+    s += seg;
+    // (#3182①) 段27/28: 毛绒位移振幅/频率(feTurbulence+feDisplacementMap; 0=无)
+    snprintf(seg, sizeof seg, ";%.4f;%.4f", st.furScale, st.furFreq);
     s += seg;
     return s;
 }

@@ -391,6 +391,9 @@ struct Layer {
         float dashOff = 0.f;              // stroke-dashoffset(非负, 负值已周期归一)
         float dash[8] = {};
         std::string srcXml;               // D token源元素原文(空=无/已置脏)
+        float glowSigma = 0.f;            // (#3182④) feGaussianBlur辉光σ(画布px; 会话期标记不序列化, 重载重解析)
+        float furScale = 0.f;             // (#3182①) 毛绒位移振幅(画布px; 重载重解析)
+        float furFreq = 0.f;              // (#3182①) 毛绒噪声频率(周期/px)
     };
     std::vector<VectorStyle> curveStyles;     // 与curveAnchors一一对应
     // (#3039 X13) SVG旁路置脏: 该曲线锚点被编辑 → D token原文失效(清空),
