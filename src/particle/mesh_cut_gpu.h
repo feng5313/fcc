@@ -67,6 +67,12 @@ ID3D11ShaderResourceView* resultSrv();
 // 计数缓冲(GPU驻留; CopyStructureCount/着色器直读接入用)
 ID3D11Buffer* countsBuf();
 
+// (refine3 项18f) 按需 compact: 结果消费完毕后释放大 out 缓冲
+// (cellCount×(srcTriCount×27)顶点×2 float4, 容量不变不复原=用完仍常驻);
+// counts 小缓冲保留; 下次 cut() 自动重建。调用后 resultSrv()=null、
+// cellRegion 恒 {-1,-1} — 消费方须已读完。
+void compactOutput();
+
 // staging回读单个cell顶点流(vertCount*8float, 同setSource布局)。
 // outVerts8f容量≥cellRegion(cell).vertCount*8
 bool readbackCell(int cell, float* outVerts8f, int capVerts);
