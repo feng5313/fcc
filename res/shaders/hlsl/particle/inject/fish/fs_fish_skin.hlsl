@@ -56,7 +56,7 @@ if(vType == 6u && vTexIdx >= __TB__ && vTexIdx < __TB__ + __NV__){
     if(sk2.z > 0.001){
         float2 dEv = float2(frac(vUV.x), 1.0 - frac(vUV.y)) - sk2.xy;
         float rEv = length(dEv / max(float2(sk2.z, sk2.w), float2(1e-3, 1e-3)));
-        float wEv = smoothstep(1.15, 0.72, rEv);
+        float wEv = 1.0 - smoothstep(0.72, 1.15, rEv);
         if(wEv > 0.004){
             // #8774三改: 眼神光同步VS扫视+注视模型 — 高光随注视方向
             // 跳转后停留(段间快速插值), 低速观察四周时明显。
