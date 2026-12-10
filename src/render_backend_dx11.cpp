@@ -200,6 +200,7 @@ struct EditorPassBlobs {
     ID3DBlob* floodPsB = nullptr;     // hlsl/render/flood_fill_ps.hlsl (#2741①)
     ID3DBlob* textPsB = nullptr;      // hlsl/render/text_glyph_ps.hlsl  (#2741②)
     ID3DBlob* polyPsB = nullptr;      // hlsl/render/poly_coverage_ps.hlsl (#2741④)
+    ID3DBlob* polyCsB = nullptr;      // hlsl/render/poly_coverage_cs.hlsl (#3191逐行精确)
     ID3DBlob* filterMiscB = nullptr;  // hlsl/render/filter_misc_ps.hlsl (#2741④)
     ID3DBlob* pasteApplyB = nullptr;  // hlsl/render/paste_apply_ps.hlsl (#2743)
     ID3DBlob* maskBlendB = nullptr;   // hlsl/render/adjust_mask_blend_ps.hlsl (#2749)
@@ -216,6 +217,7 @@ struct EditorPassBlobs {
         if (floodPsB) floodPsB->Release();
         if (textPsB) textPsB->Release();
         if (polyPsB) polyPsB->Release();
+        if (polyCsB) polyCsB->Release();
         if (filterMiscB) filterMiscB->Release();
         if (pasteApplyB) pasteApplyB->Release();
         if (maskBlendB) maskBlendB->Release();
@@ -518,6 +520,26 @@ public:
         }
         DX11Tex e;
         if (FAILED(g_dx11.device->CreateTexture2D(&td, psrd, &e.tex))) return INVALID_TEX;
+        D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+        svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
+        e.w = w; e.h = h; e.dynamic = false;
+        uint32_t id = g_nextTexId++;
+        g_dx11Textures[id] = e;
+        return (TexHandle)id;
+    }
+    // (#3191) 单通道float覆盖RT: R32_FLOAT(SRV+UAV, 无RTV) — polygonCoveragePass
+    // compute逐行精确光栅化的UAV输出目标。同Intel冻结规避规则: 不预置初始数据
+    // (调用方每次coverage先ClearUAV, vectorShadePass只采样R通道)。
+    TexHandle createStagingTextureR32F(int w, int h) override {
+        if (w <= 0 || h <= 0) return INVALID_TEX;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32_FLOAT; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        DX11Tex e;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &e.tex))) return INVALID_TEX;
         D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
         svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
         if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
@@ -883,6 +905,9 @@ public:
         // 清理缓存的RTV
         auto rit = g_brushRTVs.find(id);
         if (rit != g_brushRTVs.end()) { if (rit->second) rit->second->Release(); g_brushRTVs.erase(rit); }
+        // (#3191) 清理缓存的UAV(polygonCoveragePass R32F覆盖RT)
+        auto uit = g_polyUAVs.find(id);
+        if (uit != g_polyUAVs.end()) { if (uit->second) uit->second->Release(); g_polyUAVs.erase(uit); }
     }
     void getTextureSize(TexHandle id, int& w, int& h) override {
         auto it = g_dx11Textures.find(id);
@@ -3212,19 +3237,29 @@ public:
     // 差分前缀+穿越列积分), 边数据经StructuredBuffer(t0)上传(无边数上限),
     // scissor=bbox限制光栅。
     // (#3040③) fillRule: 0=nonzero(|winding|, 旧口径) 1=evenodd(mod2奇偶)。
+    // (#3191) dstRT=R32F(createStagingTextureR32F产物)→CS逐行精确路径
+    // (poly_coverage_cs: O(bbox行×边数+bbox像素), 含fillRule resolve输出
+    // 最终coverage); RGBA8 dstRT→旧PS逐像素路径(O(bbox像素×边数), 兜底
+    // 超宽RT/CS未就绪场景)。两路数学逐项同式(±½LSB定点量化)。
+    static constexpr int kPolyCsMaxW = 3840;   // 与poly_coverage_cs KMAXW一致
     bool polygonCoveragePass(TexHandle dstRT, int w, int h,
                              const float* edges, int edgeCount,
                              const int bbox[4], int fillRule = 0,
                              const float* xform = nullptr) override {
         if (edgeCount <= 0 || w <= 0 || h <= 0) return false;
-        if (!m_polyPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
+        auto dit = g_dx11Textures.find(dstRT);
+        if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
+        D3D11_TEXTURE2D_DESC td = {};
+        dit->second.tex->GetDesc(&td);
+        bool csPath = m_polyCS && td.Format == DXGI_FORMAT_R32_FLOAT &&
+                      w <= kPolyCsMaxW;
+        if (!csPath && (!m_polyPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB)) {
             dx11KickRenderShadersBg();
             return false;
         }
-        auto dit = g_dx11Textures.find(dstRT);
-        if (dit == g_dx11Textures.end() || !dit->second.tex) return false;
-        // CB: control(4B×4) + (#3092)仿射3×float4(useXf=0/magic=0xFC5A时PS恒等)
-        float ctrl[12] = {};
+        // CB: control(4B×4) + (#3092)仿射3×float4(useXf=0/magic=0xFC5A时恒等)
+        // + (#3191)CS路径bbox第4组float4(PS只声明3组, 大CB对小声明无害)
+        float ctrl[16] = {};
         ctrl[0] = (float)w; ctrl[1] = (float)h;
         ctrl[2] = (float)edgeCount; ctrl[3] = (float)fillRule;
         if (xform) {
@@ -3233,7 +3268,12 @@ public:
             ctrl[8] = xform[4]; ctrl[9] = xform[5];
             ctrl[10] = 1.f; ctrl[11] = 64602.f;   // useXf + magic(0xFC5A)
         }
-        if (!writeCB(&m_polyCB, sizeof(ctrl), ctrl)) return false;
+        if (csPath) {
+            ctrl[12] = (float)bbox[0]; ctrl[13] = (float)bbox[1];
+            ctrl[14] = (float)bbox[2]; ctrl[15] = (float)bbox[3];
+        }
+        if (!writeCB(&m_polyCB, csPath ? sizeof(ctrl) : 12 * sizeof(float), ctrl))
+            return false;
         // 边数组 → DYNAMIC StructuredBuffer(t0), 无边数上限 — 绕组填充须
         // 单pass全边求和, 旧CB路径容量上限曾静默拒绝数千边复杂线框=eraseMask全0。
         if (!ensureDynStructBuf(&m_polyEdgeBuf, &m_polyEdgeSRV, &m_polyEdgeCap,
@@ -3241,7 +3281,35 @@ public:
             return false;
         if (!writeDynStructBuf(m_polyEdgeBuf, edges, (size_t)edgeCount * 16))
             return false;
+        if (csPath) {
+            // CS逐行精确路径: ClearUAV(全纹清零) + Dispatch(bbox行) — 无RT/
+            // viewport/scissor; 覆盖RT同帧被shade绑SRV, 绑UAV前本纹SRV须已解绑
+            // (前一shade end时已解绑PS SRV)。
+            ID3D11UnorderedAccessView* uav = getOrCreateUAV(dstRT);
+            if (!uav) return false;
+            auto* ctx = g_dx11.context;
+            ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
+            ctx->CSSetShaderResources(0, 1, nullSRV);
+            const float zeros[4] = { 0.f, 0.f, 0.f, 0.f };
+            ctx->ClearUnorderedAccessViewFloat(uav, zeros);
+            ctx->CSSetConstantBuffers(0, 1, &m_polyCB);
+            ctx->CSSetShaderResources(0, 1, &m_polyEdgeSRV);
+            ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+            ctx->CSSetShader(m_polyCS, nullptr, 0);
+            UINT bh = (UINT)std::max(1, bbox[3] - bbox[1] + 1);
+            ctx->Dispatch(1, bh, 1);
+            // 解绑: 同纹随后绑SRV(vectorShadePass), UAV/SRV共存禁令
+            ID3D11UnorderedAccessView* nullUAV[1] = { nullptr };
+            ctx->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
+            ctx->CSSetShaderResources(0, 1, nullSRV);
+            ctx->CSSetShader(nullptr, nullptr, 0);
+            return true;
+        }
         if (!beginPaintTarget(dstRT)) return false;
+        // (#3191) 清零并入本pass(接口语义升级: dstRT内容无需调用方预清零) —
+        // 动画每帧重放路径调用方前置begin+clear对R32F dstRT必失败(R32F无
+        // RTV bind), 且40+次/帧的全屏clear是独立开销源。
+        clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
         setScissorRect(bbox[0], bbox[1], bbox[2] - bbox[0] + 1,
                        bbox[3] - bbox[1] + 1);
         drawEditorPassQuad(m_polyPS, m_polyCB, m_polyEdgeSRV, nullptr,
@@ -3504,6 +3572,23 @@ private:
     bool m_hasSavedViewport = false;
     TexHandle m_paintTexId = 0;
     std::unordered_map<TexHandle, ID3D11RenderTargetView*> g_brushRTVs;
+    // (#3191) polygonCoveragePass CS路径的R32F覆盖RT UAV缓存(destroyTexture清理)
+    std::unordered_map<TexHandle, ID3D11UnorderedAccessView*> g_polyUAVs;
+    ID3D11UnorderedAccessView* getOrCreateUAV(TexHandle tex) {
+        auto uit = g_polyUAVs.find(tex);
+        if (uit != g_polyUAVs.end() && uit->second) return uit->second;
+        auto it = g_dx11Textures.find(tex);
+        if (it == g_dx11Textures.end() || !it->second.tex) return nullptr;
+        D3D11_TEXTURE2D_DESC d = {};
+        it->second.tex->GetDesc(&d);
+        if (!(d.BindFlags & D3D11_BIND_UNORDERED_ACCESS)) return nullptr;
+        ID3D11UnorderedAccessView* uav = nullptr;
+        if (FAILED(g_dx11.device->CreateUnorderedAccessView(it->second.tex,
+                                                            nullptr, &uav)))
+            return nullptr;
+        g_polyUAVs[tex] = uav;
+        return uav;
+    }
 
     // GPU调光调色/模糊
     ID3D11VertexShader* m_adjustVS = nullptr;
@@ -3557,6 +3642,7 @@ private:
     ID3D11PixelShader* m_floodApplyPS = nullptr;
     ID3D11PixelShader* m_textPS = nullptr;
     ID3D11PixelShader* m_polyPS = nullptr;
+    ID3D11ComputeShader* m_polyCS = nullptr;   // (#3191) poly_coverage_cs(R32F dstRT)
     ID3D11PixelShader* m_filterMiscPS = nullptr;   // (#2741④) 通用滤镜PS
     ID3D11Buffer* m_filterMiscCB = nullptr;
     // (#2749) 调色范围合成: dst=lerp(base,filtered,画布空间蒙版) (全屏quad+本PS)
@@ -4029,6 +4115,19 @@ public:
         adoptOne(s_editorPassBlobs.floodPsB, &m_floodApplyPS, "floodApply");
         adoptOne(s_editorPassBlobs.textPsB, &m_textPS, "textGlyph");
         adoptOne(s_editorPassBlobs.polyPsB, &m_polyPS, "polyCoverage");
+        // (#3191) poly_coverage_cs: CS覆盖光栅化(R32F dstRT专用, 失败回退旧PS)
+        if (s_editorPassBlobs.polyCsB) {
+            ID3D11ComputeShader* cs = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateComputeShader(
+                    s_editorPassBlobs.polyCsB->GetBufferPointer(),
+                    s_editorPassBlobs.polyCsB->GetBufferSize(), nullptr, &cs)) && cs) {
+                SAFE_RELEASE(m_polyCS);
+                m_polyCS = cs;
+            } else {
+                if (cs) cs->Release();
+                LOGW("[DX11] 热重载: polyCoverage CS创建失败, 保留旧\n");
+            }
+        }
         adoptOne(s_editorPassBlobs.vectorShadeB, &m_vectorPS, "vectorShade");  // (#2820)
         adoptOne(s_editorPassBlobs.filterMiscB, &m_filterMiscPS, "filterMisc");
         adoptOne(s_editorPassBlobs.maskBlendB, &m_maskBlendPS, "adjustMaskBlend");   // (#2749)
@@ -4223,6 +4322,7 @@ bool dx11CompileRenderShadersBg(Dx11RenderShaderBuild& b) {
         {"hlsl/render/flood_fill_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.floodPsB},
         {"hlsl/render/text_glyph_ps.hlsl",     "ps_5_0", &s_editorPassBlobs.textPsB},
         {"hlsl/render/poly_coverage_ps.hlsl",  "ps_5_0", &s_editorPassBlobs.polyPsB},
+        {"hlsl/render/poly_coverage_cs.hlsl",  "cs_5_0", &s_editorPassBlobs.polyCsB},
         {"hlsl/render/filter_misc_ps.hlsl",    "ps_5_0", &s_editorPassBlobs.filterMiscB},
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", &s_editorPassBlobs.maskBlendB},  // (#2749)
         {"hlsl/render/vector_shade_ps.hlsl", "ps_5_0", &s_editorPassBlobs.vectorShadeB},     // (#2820)
@@ -4865,6 +4965,7 @@ int dx11PrecompileRenderShaders(bool coreOnly) {
         {"hlsl/render/flood_fill_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/text_glyph_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/poly_coverage_ps.hlsl", "ps_5_0", "render"},
+        {"hlsl/render/poly_coverage_cs.hlsl", "cs_5_0", "render"},
         {"hlsl/render/vector_shade_ps.hlsl", "ps_5_0", "render"},   // (#2820) 矢量上色
         {"hlsl/render/filter_misc_ps.hlsl", "ps_5_0", "render"},
         {"hlsl/render/adjust_mask_blend_ps.hlsl", "ps_5_0", "render"},   // (#2749)

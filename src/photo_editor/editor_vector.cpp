@@ -21,6 +21,8 @@
 #include "../imgui.h"          // ImVec2(锚点采样接口参数类型)
 #include "../curve.h"          // sampleClosedCurve / sampleOpenCurve
 #include "../render_backend.h"
+#include "../gpu_profiler.h"   // (#3191) gpuprof::mark — svg动画渲染分段GPU计时
+#include "../env.h"            // (#3191) svg.proflog 诊断开关(Env集中注册)
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -143,6 +145,22 @@ static render::TexHandle ensureCoverageRT(int w, int h) {
     s_covRT = B->createStagingTexture(w, h);
     s_covW = w; s_covH = h;
     return s_covRT;
+}
+
+// (#3191) R32F覆盖RT: polygonCoveragePass CS逐行精确光栅化输出(含fillRule
+// resolve), vectorShadePass直读R通道 — 与RGBA8版互为回退(后端不支持R32F时
+// 调用方退ensureCoverageRT走旧PS逐像素路径)。
+static render::TexHandle s_covRTF = render::INVALID_TEX;
+static int s_covFW = 0, s_covFH = 0;
+static render::TexHandle ensureCoverageRTF(int w, int h) {
+    auto* B = render::g_backend;
+    if (!B) return render::INVALID_TEX;
+    if (s_covRTF != render::INVALID_TEX && s_covFW == w && s_covFH == h)
+        return s_covRTF;
+    if (s_covRTF != render::INVALID_TEX) B->destroyTexture(s_covRTF);
+    s_covRTF = B->createStagingTextureR32F(w, h);
+    s_covFW = w; s_covFH = h;
+    return s_covRTF;
 }
 
 // ── 边线承载RT(复用): 边线dab先在此透明底自累积(Krita式混合在透明底
@@ -1800,16 +1818,28 @@ void animVecApplyStyle(const Layer::VectorStyle& baseSt, const svganim::Base& ba
     outSt.gx2 = io.gpos[2]; outSt.gy2 = io.gpos[3];
 }
 
-// 填充上色参数(与renderVectorCurvesToRT的shade lambda逐位同数学; 区域映射
-// cx(nx)=nx*canvasW*ss-ox*ss 在动画路径里由GPU仿射承担, 此处仅渐变端点)
+// 填充上色参数(与renderVectorCurvesToRT的shade lambda逐位同数学)
+// (#3191转交修复) 渐变端点/径向焦点施加动画xform: 端点定义在动画前用户空间,
+// 几何经mfull=xform×区域映射变换时端点必须同仿射(否则旋转/平移动画渐变不
+// 随动=上喙beakGrad高光错位根因); useDyn路径transform已烘焙入锚点但端点
+// 未烘焙, 同样需要。映射=画布归一→画布px→xform仿射→区域映射(×ss−o×ss),
+// 与mfull逐位同式。
 void animVecFillShade(const Layer::VectorStyle& st, int canvasW, int canvasH,
-                      float ss, float ox, float oy,
+                      float ss, float ox, float oy, const float* xform,
                       render::Backend::VectorShadeParams& p) {
+    auto mapEnd = [&](float nx, float ny, float& rx, float& ry) {
+        float px = nx * (float)canvasW, py = ny * (float)canvasH;
+        if (xform) {
+            float tx = xform[0] * px + xform[2] * py + xform[4];
+            float ty = xform[1] * px + xform[3] * py + xform[5];
+            px = tx; py = ty;
+        }
+        rx = px * ss - ox * ss;
+        ry = py * ss - oy * ss;
+    };
     for (int k = 0; k < 4; k++) { p.col0[k] = st.gc1[k] / 255.f; p.col1[k] = st.gc2[k] / 255.f; }
-    p.gx0 = st.gx1 * (float)canvasW * ss - ox * ss;
-    p.gy0 = st.gy1 * (float)canvasH * ss - oy * ss;
-    p.gx1 = st.gx2 * (float)canvasW * ss - ox * ss;
-    p.gy1 = st.gy2 * (float)canvasH * ss - oy * ss;
+    mapEnd(st.gx1, st.gy1, p.gx0, p.gy0);
+    mapEnd(st.gx2, st.gy2, p.gx1, p.gy1);
     p.mode = (float)std::clamp(st.gradMode, 0, 2);
     p.hasGrad = 1.f;
     p.opacity = 1.f;
@@ -1823,12 +1853,12 @@ void animVecFillShade(const Layer::VectorStyle& st, int canvasW, int canvasH,
             }
         }
         if ((int)p.mode == 1 && st.fx > -1e29f && st.fy > -1e29f) {
-            float gxc = st.gx1 * (float)canvasW * ss - ox * ss;
-            float gyc = st.gy1 * (float)canvasH * ss - oy * ss;
+            float gxc, gyc;
+            mapEnd(st.gx1, st.gy1, gxc, gyc);
             float rx = p.gx1 - gxc, ry = p.gy1 - gyc;
             float rad = std::sqrt(rx * rx + ry * ry);
-            float fxr = st.fx * (float)canvasW * ss - ox * ss;
-            float fyr = st.fy * (float)canvasH * ss - oy * ss;
+            float fxr, fyr;
+            mapEnd(st.fx, st.fy, fxr, fyr);
             float ddx = fxr - gxc, ddy = fyr - gyc;
             float fl = std::sqrt(ddx * ddx + ddy * ddy);
             if (rad > 1e-6f && fl > rad * 0.95f) {
@@ -1840,19 +1870,28 @@ void animVecFillShade(const Layer::VectorStyle& st, int canvasW, int canvasH,
     }
 }
 
-// 描边上色参数(与strokeShade lambda同数学; 渐变端点=描边渐变sgx)
+// 描边上色参数(与strokeShade lambda同数学; 渐变端点=描边渐变sgx;
+// #3191转交修复: 端点同animVecFillShade施加动画xform)
 void animVecStrokeShade(const Layer::VectorStyle& st, int canvasW, int canvasH,
-                        float ss, float ox, float oy,
+                        float ss, float ox, float oy, const float* xform,
                         render::Backend::VectorShadeParams& p) {
+    auto mapEnd = [&](float nx, float ny, float& rx, float& ry) {
+        float px = nx * (float)canvasW, py = ny * (float)canvasH;
+        if (xform) {
+            float tx = xform[0] * px + xform[2] * py + xform[4];
+            float ty = xform[1] * px + xform[3] * py + xform[5];
+            px = tx; py = ty;
+        }
+        rx = px * ss - ox * ss;
+        ry = py * ss - oy * ss;
+    };
     for (int k = 0; k < 4; k++) {
         p.col0[k] = st.color[k] / 255.f; p.col1[k] = st.color[k] / 255.f;
     }
     p.opacity = st.opacity;
     if (st.svg && st.snstops >= 2 && st.snstops <= Layer::VectorStyle::kMaxStops) {
-        p.gx0 = st.sgx[0] * (float)canvasW * ss - ox * ss;
-        p.gy0 = st.sgx[1] * (float)canvasH * ss - oy * ss;
-        p.gx1 = st.sgx[2] * (float)canvasW * ss - ox * ss;
-        p.gy1 = st.sgx[3] * (float)canvasH * ss - oy * ss;
+        mapEnd(st.sgx[0], st.sgx[1], p.gx0, p.gy0);
+        mapEnd(st.sgx[2], st.sgx[3], p.gx1, p.gy1);
         p.mode = (float)std::clamp(st.smode, 0, 1);
         p.hasGrad = 1.f;
         p.nstops = st.snstops;
@@ -1975,6 +2014,97 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
     return true;
 }
 
+// (#3191) 定向profiling: animVecRenderGpu各段CPU耗时累计+gpuprof GPU分段
+// (svga/svgcov/svgshd/svgend)。累计恒开(段级QPC~20ns), 汇总日志需Env
+// svg.proflog=1(默认0, debug-server env.set可开) — 稳态零输出零日志。
+static bool s_svgProfLog = false;
+static bool s_svgGeoDbg = false;
+static const bool s_svgProfReg = [] {
+    Env::instance().registerBool(
+        "svg.proflog", [] { return s_svgProfLog; },
+        [](bool v) { s_svgProfLog = v; return true; },
+        "svg动画渲染profiling日志(每2s汇总各段CPU耗时/组数/边数)");
+    Env::instance().registerBool(
+        "svg.geodbg", [] { return s_svgGeoDbg; },
+        [](bool v) { s_svgGeoDbg = v; return true; },
+        "svg动画几何取证: 星形/自交检测+组样式/xform域dump(#3191缺陷A/B/C)");
+    return true;
+}();
+struct AnimVecProfAcc {
+    double styleNs = 0, rebuildNs = 0, covNs = 0, shadeNs = 0, totalNs = 0;
+    int frames = 0, groups = 0, dynGroups = 0, covCalls = 0, shadeCalls = 0;
+    long long covEdges = 0;         // coverage pass提交的边数合计
+    long long covEdgeRowPairs = 0;  // Σ(边数×bbox高) — 逐像素PS成本模型系数
+    double bboxPx = 0;              // Σ bbox面积(px)
+    std::chrono::steady_clock::time_point lastLog =
+        std::chrono::steady_clock::now();
+    void reset() { *this = AnimVecProfAcc{}; }
+};
+AnimVecProfAcc s_animVecProf;
+inline double profMs(double ns) { return ns * 1e-6; }
+
+// (#3191) GPU动画路径中途失败(return false→整帧CPU兜底)原因诊断 —
+// svg.geodbg门控, 命中≥2s节流打印分类计数(定位CPU兜底根因)。
+static void gpFailHit(int kind, size_t grpBegin, double t) {
+    static const char* kNames[] = { "非刚体仿射", "线宽动画+stroke",
+                                    "dash带+stroke+轨", "covPass失败",
+                                    "shadePass失败", "covRT创建失败" };
+    static int s_cnt[8] = {};
+    static double s_lastT = -1;
+    static std::chrono::steady_clock::time_point s_last;
+    if (kind >= 0 && kind < 8) s_cnt[kind]++;
+    s_cnt[7]++;   // 总帧数(帧级调用: kind<0)
+    auto now = std::chrono::steady_clock::now();
+    if (std::chrono::steady_clock::now() - s_last > std::chrono::seconds(2)) {
+        s_last = now;
+        LOGD("[geodbg] GPU路径失败计数: 非刚体=%d 线宽动画=%d dash带=%d "
+             "cov失败=%d shade失败=%d covRT失败=%d (组%zu t=%.3f 最近原因=%s)\n",
+             s_cnt[0], s_cnt[1], s_cnt[2], s_cnt[3], s_cnt[4], s_cnt[5],
+             grpBegin, t, kind >= 0 ? kNames[kind] : "帧级");
+        memset(s_cnt, 0, sizeof(s_cnt));
+    }
+}
+
+// (#3191取证) 星形/自交检测: 采样折线绕质心的角度序列应单调(质心在内的
+// 简单多边形), 回摆=星形/自交几何。env svg.geodbg门控, 命中≥2s节流。
+static void geodbgStarCheck(int curveIdx, double t,
+                            const std::vector<ImVec2>& px) {
+    static std::chrono::steady_clock::time_point s_last;
+    size_t n = px.size();
+    if (n < 16) return;
+    double cx = 0, cy = 0;
+    for (const auto& p : px) { cx += p.x; cy += p.y; }
+    cx /= (double)n; cy /= (double)n;
+    int viol = 0, firstIdx = -1, back = 0;
+    float firstRev = 0.f, prevA = 0.f;
+    for (size_t i = 0; i < n; i++) {
+        float a = std::atan2((float)((double)px[i].y - cy),
+                             (float)((double)px[i].x - cx));
+        if (i) {
+            float d = a - prevA;
+            while (d > 3.14159265f) d -= 6.28318531f;
+            while (d < -3.14159265f) d += 6.28318531f;
+            if (d < -0.02f) {
+                viol++;
+                if (firstIdx < 0) { firstIdx = (int)i; firstRev = d; }
+            } else if (d > 0.02f) back++;
+        }
+        prevA = a;
+    }
+    // 简单凸/凹多边形=单方向回摆0; 交织振荡(回摆>总推进1/3)=星形特征
+    if (viol > 4 && viol > back / 2 &&
+        std::chrono::steady_clock::now() - s_last > std::chrono::seconds(2)) {
+        s_last = std::chrono::steady_clock::now();
+        int ci0 = firstIdx >= 0 ? (firstIdx + n - 2) % (int)n : 0;
+        LOGD("[geodbg] 曲线%d t=%.3f 点%zu 质心(%.1f,%.1f) 回摆%d次/推进%d"
+             "(首%.3frad@%d) p0=(%.1f,%.1f) p%d=(%.1f,%.1f) pN-1=(%.1f,%.1f)"
+             " — 疑星形/自交几何(眼睛星爆/阴影白圈取证)\n",
+             curveIdx, t, n, cx, cy, viol, back, firstRev, firstIdx,
+             px[0].x, px[0].y, ci0, px[ci0].x, px[ci0].y,
+             px[n - 1].x, px[n - 1].y);
+    }
+}
+
 // (#3181) 动态组边每帧重建: geo morphing锚点(evalTrackGeo首生效轨, 与
 // svgAnimApplyToVectorData同口径) + dash带几何动画(dashOff/width/transform) →
 // transform烘焙入锚点(画布px域仿射+线宽随缩放, 同svgAnimApplyToVectorData数学)
@@ -2043,6 +2173,12 @@ bool animVecRebuildDynEdges(AnimVecSlot& slot, const AnimVecGroup& g, double t,
         sampleCurveWithPress(anchors, rect, open, slot.canvasW, slot.canvasH,
                              1.f, 0.f, 0.f, false, st.shape, px, pxPg);
         if (px.empty()) continue;
+        // (#3191) fur毛绒扰动(与静态构建/ CPU物化路径同语义): 动态重建路径
+        // 遗漏=geo活跃组(如s2.svg松鼠整体颠簸translate)每帧重建丢毛绒根因。
+        // 域=画布px(同静态构建ss=1)。
+        if (st.furScale > 0.01f && st.furFreq > 1e-4f)
+            furDisplace(px, st.furFreq, st.furScale, 1.f);
+        if (s_svgGeoDbg) geodbgStarCheck((int)k, t, px);   // (#3191取证)
         bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
         if (!open && gradOn) {
             polyEdges(px, edges);
@@ -2073,9 +2209,19 @@ bool animVecRebuildDynEdges(AnimVecSlot& slot, const AnimVecGroup& g, double t,
 // 每帧GPU渲染: 仿射安全组走coverage(xform)+shade(uniform); 任一组非安全
 // → 返回false(调用方整帧CPU兜底)
 bool animVecRenderGpu(AnimVecSlot& slot, double t) {
+    auto profT0 = std::chrono::steady_clock::now();
+    gpuprof::mark("svga");   // (#3191) GPU分段起点(段=前段mark→此=帧内其余GPU)
+    auto profSinceMs = [](std::chrono::steady_clock::time_point t0) {
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - t0)
+            .count();
+    };
     auto* B = render::g_backend;
     render::TexHandle dstRT = (render::TexHandle)slot.tex;
-    render::TexHandle cov = ensureCoverageRT(slot.W, slot.H);
+    // (#3191) R32F覆盖RT→CS逐行精确光栅化(含fillRule resolve); 后端不支持
+    // 回退RGBA8(旧PS逐像素路径), 两路输出同数学。
+    render::TexHandle cov = ensureCoverageRTF(slot.W, slot.H);
+    if (cov == render::INVALID_TEX) cov = ensureCoverageRT(slot.W, slot.H);
     if (cov == render::INVALID_TEX) return false;
     if (!B->beginPaintTarget(dstRT)) return false;
     B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
@@ -2084,10 +2230,29 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
     std::vector<float> geoFill, geoBand;
     float geoBbox[4] = {0.f, 0.f, 0.f, 0.f};
     for (const auto& g : slot.groups) {
+        auto stT0 = std::chrono::steady_clock::now();
         Layer::VectorStyle fst = g.fillSt, sst = g.strokeSt;
         svganim::Overrides ovr;
         animVecApplyStyle(g.fillSt, g.fillBase, g.tracks, t, fst, ovr);
         animVecApplyStyle(g.strokeSt, g.strokeBase, g.tracks, t, sst, ovr);
+        s_animVecProf.styleNs += profSinceMs(stT0) * 1e6;
+        if (s_svgGeoDbg && s_animVecProf.frames % 120 == 0) {   // (#3191取证) 脚蹼xform域+阴影白圈样式dump
+            const auto& a0 = g.curveBegin < slot.baseVd.anchors.size()
+                                 ? slot.baseVd.anchors[g.curveBegin]
+                                 : std::vector<Layer::CurvePt>{};
+            LOGD("[geodbg] 组[%zu..%zu) n组边=%.0f p0=(%.2f,%.2f) xform=%s"
+                 "(%.2f,%.2f,%.2f,%.2f,%.2f,%.2f) fill=(%u,%u,%u,%u)grad=%d"
+                 "stops=%d mode=%d glow=%.1f | strokeW=%.2f op=%.2f dashN=%d\n",
+                 g.curveBegin, g.curveEnd,
+                 (double)(g.fillEdges.size() + g.bandEdges.size()) / 4.0,
+                 a0.empty() ? 0.f : a0[0].x, a0.empty() ? 0.f : a0[0].y,
+                 ovr.xformSet ? "SET" : "no",
+                 ovr.xform[0], ovr.xform[1], ovr.xform[2],
+                 ovr.xform[3], ovr.xform[4], ovr.xform[5],
+                 fst.gc1[0], fst.gc1[1], fst.gc1[2], fst.gc1[3],
+                 fst.gradFill ? 1 : 0, fst.nstops, fst.gradMode,
+                 fst.glowSigma, sst.size, sst.opacity, sst.dashCount);
+        }
         // (#3181) 边来源: 需动态重建组(geo轨活跃 或 dash带+几何动画)→每帧重建
         // (transform烘焙入锚点, 任意transform精确); 否则静态缓存边+仿射。
         bool useDyn = false;
@@ -2095,9 +2260,13 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         const std::vector<float>* bandE = &g.bandEdges;
         const float* bboxPtr = g.bbox;
         if (g.hasGeo || (g.bandedDash && !g.tracks.empty())) {
+            auto rbT0 = std::chrono::steady_clock::now();
             useDyn = animVecRebuildDynEdges(slot, g, t, ovr, sst, geoFill, geoBand, geoBbox);
-            if (useDyn) { fillE = &geoFill; bandE = &geoBand; bboxPtr = geoBbox; }
+            s_animVecProf.rebuildNs += profSinceMs(rbT0) * 1e6;
+            if (useDyn) { fillE = &geoFill; bandE = &geoBand; bboxPtr = geoBbox;
+                          s_animVecProf.dynGroups++; }
         }
+        s_animVecProf.groups++;
         // 仿射安全判定: 仅静态缓存边+仿射(transform未烘焙入锚点)时需要。
         // xform未设(纯值动画)=恒等✓; 刚体+均匀缩放(带几何变换与锚点仿射重生成带
         // 逐位等价); 带宽动画(dash/width)非恒等 → CPU兜底。动态重建已烘焙transform
@@ -2110,9 +2279,13 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
                 float sm = std::max(sx, sy);
                 bool rigid = std::fabs(sx - sy) < 0.02f * std::max(sm, 1e-6f) &&
                              std::fabs(m[0] * m[2] + m[1] * m[3]) < 0.02f * std::max(sm * sm, 1e-6f);
-                if (!rigid) return false;
-                if (g.hasStroke && (ovr.widthSet || g.bandedDash)) return false;
+                if (!rigid) { if (s_svgGeoDbg) gpFailHit(0, g.curveBegin, t); return false; }
+                if (g.hasStroke && (ovr.widthSet || g.bandedDash)) {
+                    if (s_svgGeoDbg) gpFailHit(1, g.curveBegin, t);
+                    return false;
+                }
             } else if (g.hasStroke && ovr.widthSet) {
+                if (s_svgGeoDbg) gpFailHit(2, g.curveBegin, t);
                 return false;   // 带宽动画(非仿射): 边带几何变化 → CPU重物化
             }
         }
@@ -2136,27 +2309,98 @@ bool animVecRenderGpu(AnimVecSlot& slot, double t) {
         bool doStroke = useDyn ? !bandE->empty() : g.hasStroke;
         auto covPass = [&](const std::vector<float>& es, int fillRule) -> bool {
             if (es.empty()) return true;
-            if (!B->beginPaintTarget(cov)) return false;
-            B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
-            B->endPaintTarget();
-            return B->polygonCoveragePass(cov, slot.W, slot.H, es.data(),
-                                          (int)(es.size() / 4), bb, fillRule, mfull);
+            auto cvT0 = std::chrono::steady_clock::now();
+            // (#3191) 清零语义并入polygonCoveragePass内部: R32F+CS路径自ClearUAV,
+            // RGBA8+PS路径自begin+clear — 调用方不再前置beginPaintTarget(cov)
+            // (旧前置对R32F无RTV bind必失败=整帧CPU兜底根因, 已由运行时
+            // cov失败计数+渲染槽日志铁证)。
+            bool ok = B->polygonCoveragePass(cov, slot.W, slot.H, es.data(),
+                                             (int)(es.size() / 4), bb, fillRule, mfull);
+            if (!ok && s_svgGeoDbg) gpFailHit(3, g.curveBegin, t);   // (#3191诊断)
+            s_animVecProf.covNs += profSinceMs(cvT0) * 1e6;
+            s_animVecProf.covCalls++;
+            long long nE = (long long)(es.size() / 4);
+            s_animVecProf.covEdges += nE;
+            s_animVecProf.covEdgeRowPairs += nE * (bb[3] - bb[1] + 1);
+            s_animVecProf.bboxPx += (double)(bb[2] - bb[0] + 1) * (bb[3] - bb[1] + 1);
+            gpuprof::mark("svgcov");   // (#3191) 段=前mark→此=clear+coverage GPU
+            return ok;
         };
         render::Backend::VectorShadeParams sp = {}, sps = {};
-        animVecFillShade(fst, slot.canvasW, slot.canvasH, slot.ss, slot.ox, slot.oy, sp);
-        animVecStrokeShade(sst, slot.canvasW, slot.canvasH, slot.ss, slot.ox, slot.oy, sps);
+        const float* endXf = ovr.xformSet ? ovr.xform : nullptr;
+        animVecFillShade(fst, slot.canvasW, slot.canvasH, slot.ss, slot.ox,
+                         slot.oy, endXf, sp);
+        animVecStrokeShade(sst, slot.canvasW, slot.canvasH, slot.ss, slot.ox,
+                           slot.oy, endXf, sps);
+        auto shadeTimed = [&](render::TexHandle shadeDst, render::TexHandle covT,
+                              const render::Backend::VectorShadeParams& pp) {
+            auto shT0 = std::chrono::steady_clock::now();
+            bool ok = B->vectorShadePass(shadeDst, covT, slot.W, slot.H, pp, bb);
+            if (!ok && s_svgGeoDbg) gpFailHit(4, g.curveBegin, t);   // (#3191诊断)
+            s_animVecProf.shadeNs += profSinceMs(shT0) * 1e6;
+            s_animVecProf.shadeCalls++;
+            gpuprof::mark("svgshd");   // (#3191) 段=前cov mark→此=shade GPU
+            return ok;
+        };
         auto fillPass = [&]() {
             if (!doFill) return true;
             if (!covPass(*fillE, g.fillRule)) return false;
-            return B->vectorShadePass(dstRT, cov, slot.W, slot.H, sp, bb);
+            // (#3192②裁决) 辉光组: fill入glowRT→separable blur(σ=glowSigma,
+            // radius=2σ·ss同blur_ps σ=radius/2语义)→over合成dstRT — 仿静态路径
+            // renderGlowCurve; 直接shade=实心圆盘硬边界根因。同静态路径辉光组
+            // 不渲染stroke(文档序glow曲线仅glow fill)。
+            if (fst.glowSigma > 0.01f) {
+                render::TexHandle glowRT = ensureGlowRT(slot.W, slot.H);
+                render::TexHandle gtmp = ensureGlowTmpRT(slot.W, slot.H);
+                if (glowRT == render::INVALID_TEX || gtmp == render::INVALID_TEX)
+                    return false;
+                if (!B->beginPaintTarget(glowRT)) return false;
+                B->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+                B->endPaintTarget();
+                if (!shadeTimed(glowRT, cov, sp)) return false;
+                float radius = fst.glowSigma * 2.f * slot.ss;
+                B->applyBlurPass(glowRT, gtmp, slot.W, slot.H, radius, 0);
+                B->applyBlurPass(gtmp, glowRT, slot.W, slot.H, radius, 1);
+                B->compositeTexPass(dstRT, glowRT, render::INVALID_TEX, 0, 0);
+                return true;
+            }
+            return shadeTimed(dstRT, cov, sp);
         };
         auto strokePass = [&]() {
             if (!doStroke) return true;
             if (!covPass(*bandE, 0)) return false;
-            return B->vectorShadePass(dstRT, cov, slot.W, slot.H, sps, bb);
+            return shadeTimed(dstRT, cov, sps);
         };
-        if (g.paintStrokeFirst) { if (!strokePass()) return false; if (!fillPass()) return false; }
+        if (fst.glowSigma > 0.01f) { if (!fillPass()) return false; }   // 辉光组仅fill
+        else if (g.paintStrokeFirst) { if (!strokePass()) return false; if (!fillPass()) return false; }
         else                    { if (!fillPass()) return false; if (!strokePass()) return false; }
+    }
+    gpuprof::mark("svgend");   // (#3191) 段=末mark→此=组循环间隙+收尾
+    s_animVecProf.totalNs += profSinceMs(profT0) * 1e6;
+    s_animVecProf.frames++;
+    if (s_svgProfLog) {
+        auto nowT = std::chrono::steady_clock::now();
+        if (nowT - s_animVecProf.lastLog >= std::chrono::seconds(2)) {
+            double n = (double)s_animVecProf.frames;
+            if (n > 0) {
+                LOGD("[svgprof] 帧=%d 组=%.1f(动%.1f) cov=%.1f次/%.0f边/%.2fM边行/"
+                     "%.2fMBbox | CPU ms/帧: 总%.3f 样式%.3f 重建%.3f "
+                     "cov提交%.3f shade提交%.3f\n",
+                     s_animVecProf.frames, (double)s_animVecProf.groups / n,
+                     (double)s_animVecProf.dynGroups / n,
+                     (double)s_animVecProf.covCalls / n,
+                     (double)s_animVecProf.covEdges / n,
+                     (double)s_animVecProf.covEdgeRowPairs / n / 1e6,
+                     s_animVecProf.bboxPx / n / 1e6,
+                     profMs(s_animVecProf.totalNs) / n,
+                     profMs(s_animVecProf.styleNs) / n,
+                     profMs(s_animVecProf.rebuildNs) / n,
+                     profMs(s_animVecProf.covNs) / n,
+                     profMs(s_animVecProf.shadeNs) / n);
+            }
+            s_animVecProf.reset();
+            s_animVecProf.lastLog = nowT;
+        }
     }
     return true;
 }

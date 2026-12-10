@@ -12,9 +12,10 @@ namespace gpuprof {
 
 namespace {
 
-constexpr int kMaxSlots = 16;      // mark 点上限 (slot0=帧首, label 从 1 起;
-                                   // #2316: 满溢出致错位; #2527: 12满→16
-                                   // (pupd/prnd粒子update/render细分))
+constexpr int kMaxSlots = 96;      // mark 点上限/帧 (#3191: 重复label多次mark,
+                                   // 段按"本mark label"归属累加 — svgcov/svgshd
+                                   // 每组各打点, 20组×2+首尾≈42/帧; 槽=帧内
+                                   // mark序号, 不再是label固定槽位)
 constexpr int kRingN = 4;          // 回读延迟帧数 (GPU 滞后 >1 帧时 1 帧回读恒 S_FALSE)
 
 double wallNow() {
@@ -28,10 +29,11 @@ struct FrameQ {
     ID3D11Query* ts[kMaxSlots] = {};
     ID3D11Query* dis = nullptr;
     int n = 0;                     // 已用 slot 数 (含首点)
-    unsigned slotMask = 0;         // #3119: 本帧实际发出End()的slot位图 —
-                                   // 非粒子帧跳过的mark(query对象跨帧复用)在
-                                   // 回读时GetData返回陈旧时间戳 → 段均值跨帧
-                                   // 混叠污染(prnd/part假值) → 只读本帧发出位
+    bool issuedSlot[kMaxSlots] = {};   // #3119: 本帧实际发出End()的slot标记 —
+                                    // 非粒子帧跳过的mark(query对象跨帧复用)在
+                                    // 回读时GetData返回陈旧时间戳 → 段均值跨帧
+                                    // 混叠污染(prnd/part假值) → 只读本帧发出位
+    int lb[kMaxSlots] = {};        // (#3191) slot→label下标(段归属=本mark label)
     bool issued = false;
 };
 
@@ -104,19 +106,19 @@ void readbackFrame(FrameQ& f) {
             char b[64];
             snprintf(b, sizeof(b), "%d ", f.n);
             o += b;
-            double prev = 0.0;
+            UINT64 prevT = t0;
             for (int i = 1; i < f.n; i++) {
-                if (!(f.slotMask & (1u << i))) continue;   // #3119: 非本帧slot
+                if (!f.issuedSlot[i]) continue;   // #3119: 非本帧slot
                 UINT64 t = 0;
                 if (!f.ts[i] ||
                     s_ctx->GetData(f.ts[i], &t, sizeof(UINT64), 0) != S_OK)
                     continue;
-                double ms = (double)(__int64)(t - t0) /
+                double ms = (double)(__int64)(t - prevT) /
                             (double)dj.Frequency * 1000.0;
-                snprintf(b, sizeof(b), "%s=%+.3f ", s_labels[i].c_str(),
-                         ms - prev);
+                snprintf(b, sizeof(b), "%s=%+.3f ",
+                         s_labels[f.lb[i]].c_str(), ms);
                 o += b;
-                prev = ms;
+                prevT = t;
             }
             LOGD("%s\n", o.c_str());
         }
@@ -127,19 +129,23 @@ void readbackFrame(FrameQ& f) {
     UINT64 tsAll[kMaxSlots] = {};
     bool frameOk = true;
     for (int i = 1; i < f.n; i++) {
-        if (!(f.slotMask & (1u << i))) continue;   // #3119: 只读本帧发出slot
+        if (!f.issuedSlot[i]) continue;   // #3119: 只读本帧发出slot
         if (!f.ts[i] ||
             s_ctx->GetData(f.ts[i], &tsAll[i], sizeof(UINT64), 0) != S_OK) {
             frameOk = false;
             break;
         }
     }
+    // (#3191) 段归属: seg(i)=t[i]-t[前一发出mark], 归属到本mark的label —
+    // 同label多次出现按次累加(svgcov/svgshd每组打点→段和=该类pass总GPU时间线)
     if (frameOk) {
+        UINT64 prevT = t0;
         for (int i = 1; i < f.n; i++) {
-            if (!(f.slotMask & (1u << i))) continue;
-            double dt = (double)(__int64)(tsAll[i] - t0);
+            if (!f.issuedSlot[i]) continue;
+            double dt = (double)(__int64)(tsAll[i] - prevT);
             if (dt < 0) dt = 0;
-            s_sumMs[i] += dt / (double)dj.Frequency * 1000.0;
+            s_sumMs[f.lb[i]] += dt / (double)dj.Frequency * 1000.0;
+            prevT = tsAll[i];
         }
         s_winN++;
     }
@@ -150,7 +156,10 @@ void readbackFrame(FrameQ& f) {
         std::string out = "[GPU Prof] gpu=";
         char buf[32];
         int last = s_nLabels;
-        snprintf(buf, sizeof(buf), "%.2f", s_sumMs[last] / s_winN);
+        // (#3191) 总时长=各label段和(段已按label归属, 不再是末mark累计)
+        double total = 0.0;
+        for (int i = 1; i <= last; i++) total += s_sumMs[i];
+        snprintf(buf, sizeof(buf), "%.2f", total / s_winN);
         out += buf;
         out += "ms";
         // (perf-rpc) 窗口滚动即快照分pass均值(锁保护, RPC线程只读)
@@ -160,14 +169,15 @@ void readbackFrame(FrameQ& f) {
             s_snapAvgMs.clear();
             s_snapHits.clear();
             for (int i = 1; i <= last; i++) {
-                double seg = (s_sumMs[i] - s_sumMs[i - 1]) / s_winN;
+                double seg = s_sumMs[i] / s_winN;
                 s_snapLabels.push_back(s_labels[i]);
                 s_snapAvgMs.push_back(seg < 0 ? 0.0 : seg);
+                // hits=窗口内该label mark执行次数(含同帧多次; #3191语义)
                 s_snapHits.push_back(s_hits[i]);
                 snprintf(buf, sizeof(buf), "%.2f", seg < 0 ? 0.0 : seg);
                 out += " " + s_labels[i] + "=" + buf;
             }
-            s_snapTotalMs = s_sumMs[last] / s_winN;
+            s_snapTotalMs = total / s_winN;
             s_snapWinN = s_winN;
             s_snapWinSec = now - s_winT;
             s_snapCloseT = now;
@@ -246,7 +256,6 @@ void frameBegin(ID3D11DeviceContext* ctx) {
     if ((s_profFrame++ & 3u) != 0u) {
         for (int i = 0; i < kRingN; i++) readbackFrame(s_ring[i]);
         s_ring[s_cur].n = 0;   // 本帧不测量, mark/frameEnd 全早退
-        s_ring[s_cur].slotMask = 0;
         return;
     }
     s_ctx = ctx;
@@ -256,7 +265,7 @@ void frameBegin(ID3D11DeviceContext* ctx) {
     FrameQ& f = s_ring[s_cur];
     if (f.issued) { f.n = 0; return; }   // 槽在途: 本帧跳过测量
     f.n = 0;
-    f.slotMask = 0;
+    for (int i = 0; i < kMaxSlots; i++) f.issuedSlot[i] = false;
     if (!f.dis) f.dis = makeQuery(D3D11_QUERY_TIMESTAMP_DISJOINT);
     if (!f.ts[0]) f.ts[0] = makeQuery(D3D11_QUERY_TIMESTAMP);
     if (!f.dis || !f.ts[0]) return;
@@ -268,15 +277,17 @@ void frameBegin(ID3D11DeviceContext* ctx) {
 void mark(const char* label) {
     if (!s_dev || !s_ctx || !label || !label[0]) return;
     FrameQ& f = s_ring[s_cur];
-    if (f.n < 1) return;                  // 本帧未测量
+    // (#3191) 槽=帧内mark序号, 同label可多次mark(段各自归属累加); 槽满跳过
+    if (f.n < 1 || f.n >= kMaxSlots) return;   // 本帧未测量/槽满
     int li = labelIndex(label);
-    if (li < 1 || li < f.n) return;       // 乱序保护: slot 须严格递增
-    if (!f.ts[li]) f.ts[li] = makeQuery(D3D11_QUERY_TIMESTAMP);
-    if (!f.ts[li]) return;
-    s_ctx->End(f.ts[li]);
-    f.slotMask |= (1u << li);             // #3119: 记录本帧实际发出位
-    f.n = li + 1;
-    s_hits[li]++;   // G-6: pass 在本采样帧实际执行(计数口径=采样帧)
+    if (li < 1) return;
+    if (!f.ts[f.n]) f.ts[f.n] = makeQuery(D3D11_QUERY_TIMESTAMP);
+    if (!f.ts[f.n]) return;
+    f.lb[f.n] = li;
+    s_ctx->End(f.ts[f.n]);
+    f.issuedSlot[f.n] = true;             // #3119: 记录本帧实际发出位
+    f.n++;
+    s_hits[li]++;   // 执行计数(#3191语义: 同帧多次按次累计)
 }
 
 bool measuredThisFrame() {

@@ -1,6 +1,8 @@
 // GPU timestamp query 性能剖析 — pass级GPU真实耗时
 // 双缓冲 query: 帧N写入, 帧N+1回读(避免GetData强制GPU flush);
 // 单点 mark 相邻差=区间GPU时间; 3s窗口均值输出 [GPU Prof] 日志行
+// (#3191) 同帧同label可重复mark(如每组cov/shade后各打点): 段=相邻mark差,
+// 归属到本mark的label按次累加 — 窗口输出该label段总和+执行次数(hits)
 #pragma once
 
 #include <d3d11.h>

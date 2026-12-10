@@ -107,6 +107,13 @@ public:
   virtual TexHandle createStagingTextureF16(int w, int h) {
     (void)w; (void)h; return INVALID_TEX;
   }
+  // (#3191) 单通道float覆盖RT(R32_FLOAT, SRV+UAV): polygonCoveragePass的
+  // compute逐行精确光栅化输出目标(含fillRule resolve的最终coverage),
+  // vectorShadePass直读R通道(采样端格式无关)。初始内容未定义(每次
+  // coverage pass先ClearUAV)。不可用时返回INVALID_TEX(调用方回退RGBA8)。
+  virtual TexHandle createStagingTextureR32F(int w, int h) {
+    (void)w; (void)h; return INVALID_TEX;
+  }
   // 创建无初始数据的空纹理（内容未定义，仅作分块上传目标，
   // 上传完成前不得采样上屏）。不可用时返回 INVALID_TEX（调用方回退同步上传）。
   virtual TexHandle createEmptyTexture(int w, int h) { (void)w; (void)h; return INVALID_TEX; }
@@ -541,6 +548,10 @@ public:
   // ---- (#2741④) 多边形解析覆盖光栅化pass (纯GPU化Wave3) ----
   // 精确梯形面积闭式积分+绕组累积(与CPU版rasterizePolygonCoverage同数学,
   // #2531高质量alpha抗锯齿), 直写dstRT(RGBA8, R通道=coverage 0~1)。
+  // (#3191) dstRT=R32F(createStagingTextureR32F产物)时走compute逐行精确
+  // 光栅化(poly_coverage_cs.hlsl): O(bbox行×边数+bbox像素)替代旧逐像素PS
+  // O(bbox像素×边数), 输出含fillRule resolve的最终coverage(vectorShadePass
+  // 直读零resolve pass); RGBA8 dstRT保持旧PS逐像素路径(含W>3840超宽回退)。
   // edges=(px,py,qx,qy)×edgeCount, 经StructuredBuffer上传, 无边数上限;
   // bbox=多边形包围盒(RT像素坐标, scissor限制光栅区域)。
   // (#3040③) fillRule: 0=nonzero绕组数(默认, |winding|口径, 旧调用零变化),
