@@ -4,6 +4,8 @@
 // PNG:  tEXt文本块替换
 // ============================================================================
 #include "file_meta.h"
+#include "crc32_util.h"   // (#3307) CRC32 统一实现
+#include "file_io_util.h" // (#3307) 整文件读取统一 util
 #include "fcp_format.h"
 #include "text_encoding.h"   // EXIF ASCII值编码检测→UTF-8
 #include "log.h"
@@ -663,18 +665,7 @@ static bool applyExifItems(TiffDoc& doc,
 // ============================================================================
 static const uint8_t PNG_SIG[8]={137,80,78,71,13,10,26,10};
 static uint32_t pngCRC(const uint8_t* d,size_t n){
-    static uint32_t tbl[256]; static bool init=false;
-    if(!init){
-        for(uint32_t i=0;i<256;i++){
-            uint32_t c=i;
-            for(int k=0;k<8;k++) c=(c&1)?(0xEDB88320u^(c>>1)):(c>>1);
-            tbl[i]=c;
-        }
-        init=true;
-    }
-    uint32_t c=0xFFFFFFFFu;
-    for(size_t i=0;i<n;i++) c=tbl[(c^d[i])&0xFF]^(c>>8);
-    return c^0xFFFFFFFFu;
+    return crc32u::calc(d,n);
 }
 
 // ============================================================================
@@ -689,15 +680,7 @@ static void parseFccItems(const std::string& jsonStr,
                           std::vector<fcp::FcpMetadataItem>& items);
 
 static bool readFileAll(const std::string& path, std::vector<uint8_t>& out){
-    std::ifstream f(fs::u8path(path),std::ios::binary);
-    if(!f) return false;
-    f.seekg(0,std::ios::end);
-    size_t sz=(size_t)f.tellg();
-    if(sz==0||sz>64*1024*1024) return false;
-    f.seekg(0);
-    out.resize(sz);
-    f.read((char*)out.data(),sz);
-    return f.good()||f.eof();
+    return fileio::readWholeFile(path, out);
 }
 static bool writeFileAll(const std::string& path, const std::vector<uint8_t>& data){
     std::ofstream f(fs::u8path(path),std::ios::binary|std::ios::trunc);

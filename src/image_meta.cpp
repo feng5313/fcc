@@ -5,6 +5,8 @@
 // PNG:  在IEND前插入 tEXt chunk [len] "tEXt" "fcc-meta\0" [JSON data] [CRC]
 // ============================================================================
 #include "image_meta.h"
+#include "crc32_util.h"   // (#3307) CRC32 统一实现
+#include "file_io_util.h" // (#3307) 整文件读取统一 util
 #include "file_write_guard.h"
 #include "log.h"
 #include <fstream>
@@ -38,15 +40,7 @@ static std::string getExt(const std::string& path) {
 }
 
 static bool readFileAll(const std::string& path, std::vector<uint8_t>& out) {
-    std::ifstream f(fs::u8path(path), std::ios::binary);
-    if (!f) return false;
-    f.seekg(0, std::ios::end);
-    size_t sz = (size_t)f.tellg();
-    if (sz == 0 || sz > 100 * 1024 * 1024) return false;
-    f.seekg(0);
-    out.resize(sz);
-    f.read((char*)out.data(), sz);
-    return f.good() || f.eof();
+    return fileio::readWholeFile(path, out);
 }
 
 static bool writeFileAll(const std::string& path, const std::vector<uint8_t>& data) {
@@ -224,21 +218,7 @@ static std::vector<uint8_t> jpegWriteMeta(const std::vector<uint8_t>& src, const
 // PNG CRC32 (per PNG spec)
 // ============================================================================
 static uint32_t pngCRC(const uint8_t* data, size_t len) {
-    static uint32_t table[256];
-    static bool init = false;
-    if (!init) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++)
-                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            table[i] = c;
-        }
-        init = true;
-    }
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; i++)
-        crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-    return crc ^ 0xFFFFFFFFu;
+    return crc32u::calc(data, len);
 }
 
 static std::string pngReadMeta(const std::vector<uint8_t>& data) {

@@ -2,6 +2,7 @@
 // fcc — 图像解码管线实现
 // ============================================================================
 #include "image_decoder.h"
+#include "box_filter_util.h" // (#3307) box-filter 公共实现
 #include "image_list.h"  // utf8ToPath
 #include "log.h"
 #include "plugins/fcc_plugin_api.h"
@@ -4124,35 +4125,7 @@ static PixelData applyMaxDim(PixelData pd, int maxDim) {
     if (targetH < 1) targetH = 1;
 
     auto out = std::make_shared<std::vector<uint8_t>>((size_t)targetW * targetH * 4);
-    const uint8_t* src = pd.pixels->data();
-    const int w = pd.w, h = pd.h;
-    for (int dy = 0; dy < targetH; dy++) {
-        int srcY0 = (int)((double)dy / scale);
-        int srcY1 = (int)((double)(dy + 1) / scale);
-        if (srcY1 > h) srcY1 = h;
-        if (srcY0 >= h) srcY0 = h - 1;
-        for (int dx = 0; dx < targetW; dx++) {
-            int srcX0 = (int)((double)dx / scale);
-            int srcX1 = (int)((double)(dx + 1) / scale);
-            if (srcX1 > w) srcX1 = w;
-            if (srcX0 >= w) srcX0 = w - 1;
-            long long r = 0, g = 0, b = 0, a = 0;
-            int cnt = 0;
-            for (int sy = srcY0; sy < srcY1; sy++) {
-                for (int sx = srcX0; sx < srcX1; sx++) {
-                    const uint8_t* p = src + ((size_t)sy * w + sx) * 4;
-                    r += p[0]; g += p[1]; b += p[2]; a += p[3];
-                    cnt++;
-                }
-            }
-            if (cnt == 0) cnt = 1;
-            uint8_t* q = out->data() + ((size_t)dy * targetW + dx) * 4;
-            q[0] = (uint8_t)(r / cnt);
-            q[1] = (uint8_t)(g / cnt);
-            q[2] = (uint8_t)(b / cnt);
-            q[3] = (uint8_t)(a / cnt);
-        }
-    }
+    boxfilter::scale(pd.pixels->data(), pd.w, pd.h, out->data(), targetW, targetH);
     pd.pixels = out;
     pd.w = targetW;
     pd.h = targetH;

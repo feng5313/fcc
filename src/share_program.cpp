@@ -5,6 +5,7 @@
 // (提取/侧车/libmpv 下载), 不写注册表, 无任何计费逻辑。
 // ============================================================================
 #include "crt_safe.h"
+#include "file_io_util.h" // (#3307) 整文件读取统一 util
 #include "share_program.h"
 
 #ifdef _WIN32
@@ -100,15 +101,7 @@ static std::string fileNameOf(const std::string& utf8Path) {
 }
 
 static bool readAllBytes(const std::string& utf8Path, std::vector<uint8_t>& out) {
-    std::error_code ec;
-    fs::path p = fcc::utf8ToPath(utf8Path);
-    uint64_t sz = fs::file_size(p, ec);
-    if (ec || sz == 0 || sz > (2ull << 30)) return false;  // 上限 2GB
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return false;
-    out.resize((size_t)sz);
-    f.read((char*)out.data(), (std::streamsize)sz);
-    return (uint64_t)f.gcount() == sz;
+    return fileio::readWholeFile(utf8Path, out, 2ull * 1024 * 1024 * 1024);  // 媒体文件上限 2GB
 }
 
 static bool writeBytesFile(const fs::path& p, const void* data, size_t n) {

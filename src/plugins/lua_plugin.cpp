@@ -13,6 +13,7 @@
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
 #include "crt_safe.h"
+#include "../file_io_util.h" // (#3307) 整文件读取统一 util
 #include "fcc_plugin_api.h"
 
 #ifdef _WIN32
@@ -991,33 +992,7 @@ static int l_file_stat(lua_State* L) {
 
 // Read file into vector (Windows UTF-8 path safe)
 static bool readFileVec(const std::string& path, std::vector<uint8_t>& out) {
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return false;
-    std::wstring wpath(wlen, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD sz = GetFileSize(h, nullptr);
-    if (sz == INVALID_FILE_SIZE || sz == 0 || sz > 64*1024*1024) { CloseHandle(h); return false; }
-    out.resize(sz);
-    DWORD rd = 0;
-    BOOL ok = ReadFile(h, out.data(), sz, &rd, nullptr);
-    CloseHandle(h);
-    return ok && rd == sz;
-#else
-    FILE* f = fcc::fileOpen(path.c_str(), "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 64*1024*1024) { fclose(f); return false; }
-    out.resize(sz);
-    size_t rd = fread(out.data(), 1, sz, f);
-    fclose(f);
-    return rd == (size_t)sz;
-#endif
+    return fileio::readWholeFile(path, out);
 }
 
 // Decode ID3 text field (encoding: 0=ISO-8859-1, 1=UTF-16+BOM, 2=UTF-16BE, 3=UTF-8)

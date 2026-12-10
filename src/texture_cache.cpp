@@ -2,6 +2,7 @@
 // fcc — 纹理 + 像素缓存管理实现
 // ============================================================================
 #include "texture_cache.h"
+#include "box_filter_util.h" // (#3307) box-filter 公共实现
 #include "render_backend.h"
 #include "log.h"
 #include "viewer.h"
@@ -884,33 +885,8 @@ static TexCacheEntry uploadPixelData(const std::string& path, const PixelData& p
             if (tW < 1) tW = 1;
             if (tH < 1) tH = 1;
             downsampledBuf.resize((size_t)tW * tH * 4);
-            // box-filter 区域平均降采样
-            for (int dy = 0; dy < tH; dy++) {
-                int srcY0 = (int)((double)dy / scale);
-                int srcY1 = (int)((double)(dy + 1) / scale);
-                if (srcY1 <= srcY0) srcY1 = srcY0 + 1;
-                if (srcY1 > upH) srcY1 = upH;
-                for (int dx = 0; dx < tW; dx++) {
-                    int srcX0 = (int)((double)dx / scale);
-                    int srcX1 = (int)((double)(dx + 1) / scale);
-                    if (srcX1 <= srcX0) srcX1 = srcX0 + 1;
-                    if (srcX1 > upW) srcX1 = upW;
-                    int r = 0, g = 0, b = 0, a = 0, cnt = 0;
-                    for (int sy = srcY0; sy < srcY1; sy++) {
-                        const uint8_t* row = upPixels + ((size_t)sy * upW + srcX0) * 4;
-                        for (int sx = srcX0; sx < srcX1; sx++) {
-                            r += row[0]; g += row[1]; b += row[2]; a += row[3];
-                            row += 4; cnt++;
-                        }
-                    }
-                    if (cnt <= 0) cnt = 1;
-                    uint8_t* dst = downsampledBuf.data() + ((size_t)dy * tW + dx) * 4;
-                    dst[0] = (uint8_t)(r / cnt);
-                    dst[1] = (uint8_t)(g / cnt);
-                    dst[2] = (uint8_t)(b / cnt);
-                    dst[3] = (uint8_t)(a / cnt);
-                }
-            }
+            // box-filter 区域平均降采样（公共实现）
+            boxfilter::scale(upPixels, upW, upH, downsampledBuf.data(), tW, tH);
             dbgPrint("[纹理上传] 大图降采样: %dx%d -> %dx%d (屏幕上限 %d, 省 %.1fMB) (%s)\n",
                      upW, upH, tW, tH, uploadCap,
                      ((double)(upW * upH - tW * tH) * 4) / (1024.0 * 1024.0),

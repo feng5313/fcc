@@ -10,6 +10,7 @@
 // ============================================================================
 #define _CRT_SECURE_NO_WARNINGS
 #include "crt_safe.h"
+#include "box_filter_util.h" // (#3307) box-filter 公共实现
 #include "debug_server.h"
 
 #ifdef _WIN32
@@ -1994,30 +1995,8 @@ static bool rgbaToPngBase64(const stbi_uc* rgba, int iw, int ih, int maxDim,
         fw = std::max(1, (int)(iw * sc));
         fh = std::max(1, (int)(ih * sc));
         outRgba.resize((size_t)fw * fh * 4);
-        // box filter降采样(区块平均; RGBA)
-        for (int dy = 0; dy < fh; dy++) {
-            int sy0 = (int)((int64_t)dy * ih / fh);
-            int sy1 = (int)((int64_t)(dy + 1) * ih / fh);
-            if (sy1 <= sy0) sy1 = sy0 + 1;
-            for (int dx = 0; dx < fw; dx++) {
-                int sx0 = (int)((int64_t)dx * iw / fw);
-                int sx1 = (int)((int64_t)(dx + 1) * iw / fw);
-                if (sx1 <= sx0) sx1 = sx0 + 1;
-                uint64_t r = 0, g = 0, b = 0, a = 0, n = 0;
-                for (int sy = sy0; sy < sy1 && sy < ih; sy++)
-                    for (int sx = sx0; sx < sx1 && sx < iw; sx++) {
-                        const stbi_uc* p = rgba + ((size_t)sy * iw + sx) * 4;
-                        r += p[0]; g += p[1]; b += p[2]; a += p[3]; n++;
-                    }
-                uint8_t* d = outRgba.data() + ((size_t)dy * fw + dx) * 4;
-                if (n) {
-                    d[0] = (uint8_t)(r / n);
-                    d[1] = (uint8_t)(g / n);
-                    d[2] = (uint8_t)(b / n);
-                    d[3] = (uint8_t)(a / n);
-                }
-            }
-        }
+        // box filter降采样(区块平均; RGBA, 公共实现)
+        boxfilter::scale(rgba, iw, ih, outRgba.data(), fw, fh);
     } else {
         outRgba.assign(rgba, rgba + (size_t)iw * ih * 4);
     }

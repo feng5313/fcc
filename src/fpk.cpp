@@ -1,5 +1,6 @@
 // fpk.cpp — 非压缩 ZIP 资源包: 扫描/映射/读取/.cache 持久化
 #include "crt_safe.h"
+#include "crc32_util.h"   // (#3307) CRC32 统一实现
 #include "fpk.h"
 #include "log.h"
 #include "str_convert.h"
@@ -1041,21 +1042,7 @@ void diskList(const std::string& dir, std::vector<DirEnt>& out) {
 }
 
 uint32_t crc32Ieee(const uint8_t* d, size_t n) {
-    static uint32_t table[256];
-    static bool inited = false;
-    if (!inited) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++)
-                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            table[i] = c;
-        }
-        inited = true;
-    }
-    uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < n; i++)
-        c = table[(c ^ d[i]) & 0xFF] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
+    return crc32u::calc(d, n);
 }
 
 void wu16(std::vector<uint8_t>& o, uint16_t v) {

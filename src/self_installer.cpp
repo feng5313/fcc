@@ -7,6 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include "crt_safe.h"
+#include "crc32_util.h"   // (#3307) CRC32 统一实现
 #include <windows.h>
 #include <compressapi.h>  // Win32 Compression API (LZMS) — fcc.map 压缩进包
 #include <shellapi.h>  // ShellExecuteExW (FccThumb.dll 提升 regsvr32 注册)
@@ -133,23 +134,9 @@ static bool readSelfExe(std::vector<uint8_t>& out) {
     return ok && rd == out.size();
 }
 
-// CRC-32 (IEEE 802.3, zlib 同款)。生成/校验共用, 独立实现避免链接依赖。
+// CRC-32 (IEEE 802.3, zlib 同款)。生成/校验共用。
 static uint32_t crc32Calc(const uint8_t* d, size_t n, uint32_t init = 0) {
-    static uint32_t table[256];
-    static bool tableInit = false;
-    if (!tableInit) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++)
-                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            table[i] = c;
-        }
-        tableInit = true;
-    }
-    uint32_t c = init ^ 0xFFFFFFFFu;
-    for (size_t i = 0; i < n; i++)
-        c = table[(c ^ d[i]) & 0xFF] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
+    return crc32u::calc(d, n, init);
 }
 
 static uint32_t rdU32(const uint8_t* p) {

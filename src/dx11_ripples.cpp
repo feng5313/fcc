@@ -8,6 +8,7 @@
 // ============================================================================
 
 #include "crt_safe.h"
+#include "fov_util.h"   // (#3307) fovH 公共 util
 #include "dx11_ripples.h"
 #include "dx11_context.h"
 #include "scene_snapshot.h" // (#2563) 共享场景快照 — 替代私有 s_sceneTex
@@ -2617,7 +2618,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
         const float fovV = weather::params().fovVRad();  // #2412 相机视角(=dx11_ocean同源)
         float asp = xf.dw / (std::max)(xf.dh, 1e-4f);
-        float fovH = 2.0f * atanf(tanf(fovV * 0.5f) * (std::max)(asp, 1e-4f));
+        float fovH = proj::fovFromVFov(fovV, asp);
         float hzv = s_evtPolicy.horizonV;   // #3016 锚=海洋几何地平线(与渲染/粒子链同源)
         if (hzv < 0.0f) hzv = 0.0f;
         if (hzv > 0.92f) hzv = 0.92f;

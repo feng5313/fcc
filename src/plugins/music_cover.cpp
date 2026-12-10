@@ -2,6 +2,7 @@
 // fcc MPV Plugin — 音乐封面图片提取与浏览 实现
 // ============================================================================
 #include "music_cover.h"
+#include "../file_io_util.h" // (#3307) 整文件读取统一 util
 
 #include <algorithm>
 #include <cstdio>
@@ -45,24 +46,8 @@ using namespace fcc;
 // 辅助：文件读取
 // ============================================================================
 static std::vector<uint8_t> readFileAll(const std::string& path) {
-#ifdef _WIN32
-    std::wstring wpath;
-    {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-        wpath.resize(wlen - 1);
-        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    }
-    std::ifstream f(wpath, std::ios::binary);
-#else
-    std::ifstream f(path, std::ios::binary);
-#endif
-    if (!f) return {};
-    f.seekg(0, std::ios::end);
-    size_t sz = (size_t)f.tellg();
-    if (sz == 0 || sz > 100*1024*1024) return {};
-    f.seekg(0);
-    std::vector<uint8_t> data(sz);
-    f.read((char*)data.data(), sz);
+    std::vector<uint8_t> data;
+    if (!fileio::readWholeFile(path, data)) return {};
     return data;
 }
 
