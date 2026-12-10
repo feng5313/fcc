@@ -3351,6 +3351,21 @@ public:
             }
             if (!writeCB(&m_vectorStopsCB, sizeof(stops), stops)) return false;
         }
+        // (#3191 v5取证) 径向渐变CB值/viewport dump(太阳中心偏移定位), 2s节流
+        if ((int)p.mode == 1) {
+            static auto s_lastSh = std::chrono::steady_clock::now();
+            if (std::chrono::steady_clock::now() - s_lastSh > std::chrono::seconds(2)) {
+                s_lastSh = std::chrono::steady_clock::now();
+                float vp[4] = {-1, -1, -1, -1};
+                UINT nvp = 1;
+                g_dx11.context->RSGetViewports(&nvp, (D3D11_VIEWPORT*)vp);
+                LOGD("[geodbg] shade CB: g0=(%.2f,%.2f) g1=(%.2f,%.2f) mode=%d nstops=%d "
+                     "focus=%d(%.2f,%.2f) rt=%dx%d vp=(%.1f,%.1f,%.1f,%.1f) bb=[%d,%d,%d,%d]\n",
+                     cb[8], cb[9], cb[10], cb[11], (int)cb[12], (int)cb[19],
+                     (int)cb[18], cb[16], cb[17], w, h, vp[0], vp[1], vp[2], vp[3],
+                     bbox[0], bbox[1], bbox[2], bbox[3]);
+            }
+        }
         if (!beginPaintTarget(dstRT)) return false;
         setScissorRect(bbox[0], bbox[1], bbox[2] - bbox[0] + 1,
                        bbox[3] - bbox[1] + 1);

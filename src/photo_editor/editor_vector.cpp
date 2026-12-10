@@ -2186,7 +2186,11 @@ bool animVecRebuildDynEdges(AnimVecSlot& slot, const AnimVecGroup& g, double t,
             fillEdges.insert(fillEdges.end(), edges.begin(), edges.end());
         }
         float w = sst.size * tScale;   // 动画线宽×transform缩放
-        if (w > 0.01f && sst.opacity > 0.01f) {
+        // (#3191 v5根修) 曲线自身无描边(st.size=0且st.opacity=0, 提取侧#15276口径:
+        // 无stroke形状size/opacity=0)则不生成带 — 旧仅判组级sst(默认size=20/op=1/
+        // color=白)为眼瞳等纯fill曲线生成20px白带覆盖fill=眼睛白圈白方块根因
+        // (静态构建1967同判定st.size>0.01&&st.opacity>0.01, 两口径已对齐)。
+        if (w > 0.01f && sst.opacity > 0.01f && st.size > 0.01f && st.opacity > 0.01f) {
             svgStrokeBandEdges(px, !open, std::max(w, 0.f) * 0.5f,
                                std::clamp(st.cap, 0, 2), std::clamp(st.join, 0, 2),
                                st.miter >= 1.f ? st.miter : 4.f,
@@ -2205,6 +2209,17 @@ bool animVecRebuildDynEdges(AnimVecSlot& slot, const AnimVecGroup& g, double t,
         }
     };
     acc(fillEdges); acc(bandEdges);
+    if (s_svgGeoDbg && g.curveBegin >= 90 && g.curveBegin <= 125) {   // (#3191 v5取证) 头部区域重建边专项(眼睛白圈定位)
+        static std::chrono::steady_clock::time_point s_lastRb;
+        if (std::chrono::steady_clock::now() - s_lastRb > std::chrono::seconds(2)) {
+            s_lastRb = std::chrono::steady_clock::now();
+            LOGD("[geodbg] 重建 组[%zu..%zu) fill边=%zu band边=%zu bbox=(%.1f,%.1f)-(%.1f,%.1f) "
+                 "sstColor=(%u,%u,%u) sstSize=%.2f sstOp=%.2f t=%.3f\n",
+                 g.curveBegin, g.curveEnd, fillEdges.size() / 4, bandEdges.size() / 4,
+                 bbox[0], bbox[1], bbox[2], bbox[3],
+                 sst.color[0], sst.color[1], sst.color[2], sst.size, sst.opacity, t);
+        }
+    }
     return true;
 }
 // 每帧GPU渲染: 仿射安全组走coverage(xform)+shade(uniform); 任一组非安全
@@ -2491,6 +2506,33 @@ uint32_t svgAnimVectorDisplayFrame(uint64_t contentKey,
             LOGD("[svganim] 渲染槽: 曲线=%zu 组=%zu 轨道=%zu 几何轨=%d→%s\n",
                      baseVd.anchors.size(), slot->groups.size(), slot->ownedTracks.size(),
                      nGeo, slot->groups.empty() ? "CPU兜底" : (nGeo > 0 ? "GPU(morphing)" : "GPU"));
+            // (#3191 v5取证) 每曲线轨道归属 dump(轨道 targetCurves 错位定位):
+            // 曲线i ← 轨道attr(targetCount,tg0..) — 眼瞳/beak/高光错配直接可见
+            if (s_svgGeoDbg) {
+                for (size_t i = 0; i < slot->perCurve.size(); i++) {
+                    if (slot->perCurve[i].empty()) continue;
+                    std::string as;
+                    for (const auto* tr : slot->perCurve[i]) {
+                        as += tr->attribute + "(";
+                        if (!tr->targetCurves.empty()) {
+                            as += std::to_string(tr->targetCurves.front());
+                            if (tr->targetCurves.back() != tr->targetCurves.front())
+                                as += "-" + std::to_string(tr->targetCurves.back());
+                        } else as += "none";
+                        as += ") ";
+                    }
+                    LOGD("[geodbg] 曲线%zu 轨道: %s\n", i, as.c_str());
+                }
+                // (#3191 v6取证) 轨道表 dump: 轨道attr/dur/target数/首目标(丢目标轨道定位)
+                for (size_t ti = 0; ti < slot->ownedTracks.size(); ti++) {
+                    const auto& tr = slot->ownedTracks[ti];
+                    LOGD("[geodbg] 轨道#%zu %s dur=%.2fs keys=%zu tg=%zu%s%s\n",
+                         ti, tr.attribute.c_str(), tr.dur, tr.keys.size(),
+                         tr.targetCurves.size(),
+                         tr.targetCurves.empty() ? "" : " 首=" + std::to_string(tr.targetCurves.front()),
+                         tr.targetCurves.empty() ? " [空!丢目标]" : "");
+                }
+            }
         }
     } else if (slot->lastT != t) {
         // 命中且时间前进: 逐帧物化(GPU优先, 非安全整帧CPU兜底)
