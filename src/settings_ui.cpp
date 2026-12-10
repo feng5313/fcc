@@ -7462,6 +7462,11 @@ static void renderAboutTab() {
       ImGui::Dummy(ImVec2(0, 4));
       ImGui::TextColored(getAccentColor(), _("安装目录"));
       {
+        // 实际安装路径(#3209 风主令): 进程 exe 所在目录, 自动换行防长路径溢出
+        ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+        ImGui::TextDisabled("%s", s_aboutExeDir.c_str());
+        ImGui::PopTextWrapPos();
+
         // 状态快照(工作线程 → 主线程)
         int phase;
         float prog;
@@ -7491,6 +7496,28 @@ static void renderAboutTab() {
           uiTip(
               "%s",
               _("把安装目录的程序和所有数据（缓存除外）重新打包为安装程序"));
+        ImGui::SameLine();
+        // 卸载(#3209 风主令): 仅已安装布局显示(exe 旁有卸载器 uninstall.exe;
+        // 绿色版/开发树无卸载语义 → 不显示, 判据先例 #3206 assocSetupAllowed
+        // 的已安装布局臂)。点击启动卸载器, 确认与执行由其自带对话框承担
+        // (其内部先终止本进程, 仅删除安装文件, 用户数据/配置/订单保留)。
+        static const bool s_hasUninstaller = [] {
+          std::error_code ec;
+          return std::filesystem::exists(
+              fcc::utf8ToPath(s_aboutExeDir) / "uninstall.exe", ec);
+        }();
+        if (s_hasUninstaller) {
+          if (ImGui::Button(_("卸载"))) {
+            std::filesystem::path un =
+                fcc::utf8ToPath(s_aboutExeDir) / "uninstall.exe";
+            HINSTANCE h = ShellExecuteW(nullptr, L"open", un.c_str(), nullptr,
+                                        nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(h) <= 32)
+              v.showToast(_("运行卸载程序失败"));
+          }
+          if (ImGui::IsItemHovered())
+            uiTip("%s", _("运行卸载程序移除本软件（用户数据与配置保留）"));
+        }
         ImGui::EndDisabled();
 
         // 打包状态行(进度 / 结果; 结果常驻显示至下次打包)
