@@ -962,6 +962,63 @@ static void svgScanFilterBlurs(const std::string& text, std::map<std::string, fl
     }
 }
 
+// (#3182①) filter defs 扫描: feTurbulence+feDisplacementMap 毛绒参数映射
+// (filterId→(scale=位移振幅px, freq=baseFrequency 周期/px))。fur/furFine类
+// 滤镜组合(Turbulence fractalNoise 噪声源 + DisplacementMap in=SourceGraphic
+// in2=noise scale=振幅) = SVG毛绒质感的标准写法; 渲染端对采样点做坐标
+// 重映射扰动近似。
+static void svgScanFilterFur(const std::string& text,
+                             std::map<std::string, std::pair<float, float>>& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t lt = text.find("<filter", pos);
+        if (lt == std::string::npos) break;
+        size_t gt = svgTagEnd(text, lt);
+        if (gt == std::string::npos) break;
+        std::string body = text.substr(lt + 1, gt - lt - 1);
+        bool selfClose = !body.empty() && body.back() == '/';
+        std::string idv;
+        svgExtractAttr(body, "id", idv);
+        size_t c = svgMatchClose(text, gt + 1, "filter");
+        if (c == std::string::npos) { pos = gt + 1; continue; }
+        if (!selfClose && !idv.empty()) {
+            std::string inner = text.substr(gt + 1, c - (gt + 1));
+            // feDisplacementMap scale(必须有, 振幅本体)
+            size_t fd = inner.find("<feDisplacementMap");
+            float scale = 0.f, freq = 0.f;
+            if (fd != std::string::npos) {
+                size_t fgt = svgTagEnd(inner, fd);
+                if (fgt != std::string::npos) {
+                    std::string sv;
+                    svgExtractAttr(inner.substr(fd, fgt - fd), "scale", sv);
+                    if (!sv.empty()) scale = (float)atof(sv.c_str());
+                }
+            }
+            // feTurbulence baseFrequency(噪声频率; fractalNoise为主流)
+            size_t ft = inner.find("<feTurbulence");
+            if (ft != std::string::npos) {
+                size_t tgt = svgTagEnd(inner, ft);
+                if (tgt != std::string::npos) {
+                    std::string fv;
+                    svgExtractAttr(inner.substr(ft, tgt - ft), "baseFrequency", fv);
+                    if (!fv.empty()) {
+                        // 允许 "0.55" 或 "0.55 0.8"(x y两分量→取均值)
+                        size_t sp = fv.find(' ');
+                        if (sp != std::string::npos) {
+                            float a = (float)atof(fv.c_str());
+                            float b = (float)atof(fv.c_str() + sp + 1);
+                            freq = (a + b) * 0.5f;
+                        } else freq = (float)atof(fv.c_str());
+                    }
+                }
+            }
+            if (scale > 0.01f && freq > 1e-4f)
+                out[idv] = {scale, freq};
+        }
+        pos = c + 1;
+    }
+}
+
 // font-family 候选串 → 首选(去引号/空白); 通用族保留原样(渲染兜底链)
 static std::string svgFirstFamily(const std::string& v) {
     size_t a = 0, b = v.find(',');
@@ -1998,6 +2055,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     // (#3182④) filter defs 辉光扫描(feGaussianBlur stdDeviation; shape filter引用解析)
     std::map<std::string, float> filterBlurs;
     svgScanFilterBlurs(srcText, filterBlurs);
+    // (#3182①) filter defs 毛绒扫描(feTurbulence+feDisplacementMap)
+    std::map<std::string, std::pair<float, float>> filterFurs;
+    svgScanFilterFur(srcText, filterFurs);
     std::vector<NSVGshape*> visShapes;
     for (NSVGshape* s = image->shapes; s != NULL; s = s->next) {
         if (!(s->flags & NSVG_FLAGS_VISIBLE)) continue;
@@ -2147,6 +2207,12 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                     std::string gid = svgUrlId(fv);
                     auto it = filterBlurs.find(gid);
                     if (it != filterBlurs.end()) c.glowSigma = it->second;
+                    // (#3182①) 同引用→毛绒参数(feTurbulence+feDisplacementMap)
+                    auto itf = filterFurs.find(gid);
+                    if (itf != filterFurs.end()) {
+                        c.furScale = itf->second.first;
+                        c.furFreq = itf->second.second;
+                    }
                 }
             }
         };
@@ -2553,9 +2619,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                          for (const auto& sub : fr) nGeoPts += (int)sub.size() / 2;
                  }
              }
-              LOGD("[svganim] 轨道=%d 目标命中=%d 域修正=%d 几何物化=%d(锚点Σ=%d) 曲线=%zu\n",
-                      nTrk, nHit, nDom, nGeo, nGeoPts, out.curves.size());
-         }
+               LOGD("[svganim] 轨道=%d 目标命中=%d 域修正=%d 几何物化=%d(锚点Σ=%d) 曲线=%zu\n",
+                       nTrk, nHit, nDom, nGeo, nGeoPts, out.curves.size());
+          }
       }
  }
 
@@ -2683,6 +2749,8 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
         for (int i = 0; i < st.dashCount; i++) st.dash[i] = c.dash[i];
         st.dashOff = c.dashOff;
         st.glowSigma = c.glowSigma;   // (#3182④) 辉光σ透传(段26序列化)
+        st.furScale = c.furScale;     // (#3182①) 毛绒振幅透传(段27/28序列化)
+        st.furFreq = c.furFreq;
         if (!vstyleStr.empty()) vstyleStr += "|";
         vstyleStr += fcp::formatFccVStyle(st);
         curvesStr += ";" + fcp::encodeVStyleToken(st);   // A2(#2859): 逐曲线自携样式

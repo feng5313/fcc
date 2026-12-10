@@ -1217,6 +1217,8 @@ static bool viewerVectorData(const fcp::FcpLayerRaw& l, editor::VectorCurveData&
         st.dashCount = fv.dashCount; st.dashOff = fv.dashOff;
         memcpy(st.dash, fv.dash, sizeof(st.dash));
         st.glowSigma = fv.glowSigma;   // (#3182④) 辉光σ透传(看图链)
+        st.furScale = fv.furScale;     // (#3182①) 毛绒参数透传(看图链)
+        st.furFreq = fv.furFreq;
         // (#3042) SVG 原文透传(与 editorLoadSvgVector 同口径): 内嵌动画自解析、
         // opacity 系基础值除权、id 目标匹配的唯一来源
         if (ci < psrc.size() && !psrc[ci].empty()) {

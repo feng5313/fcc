@@ -54,6 +54,8 @@ struct FcpVectorStyle {
     float dashOff = 0.f;                                // stroke-dashoffset(按周期归一化非负)
     float dash[8] = {};                                 // dash段长(画布px, 已含transform缩放)
     float glowSigma = 0.f;                              // (#3182④) feGaussianBlur辉光σ(画布px; 段26; 0=无辉光)
+    float furScale = 0.f;                               // (#3182①) feDisplacementMap scale毛绒振幅(画布px; 段27; 0=无)
+    float furFreq = 0.f;                                // (#3182①) feTurbulence baseFrequency(周期/px; 段28)
 };
 
 // 解析fcc_vstyle串 → 每线框样式(与fcc_curves曲线一一对应, 缺项取默认)

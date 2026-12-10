@@ -1211,6 +1211,11 @@ void applyTarget(const std::vector<const Track*>& tracks, double t,
                 xformDomAdjust(tr.hostL, tr.hostR, m0, adj);
                 memcpy(m0, adj, 24);
             }
+            // (#3182③复核) 叠加序保持右乘: xfMul=列向量3x3积(dst=t·n, nsvg
+            // 点变换ax+cy+e=列向量域), m0在右=先作用于p=元素局部域 — 与SMIL
+            // 动画sandwich post-multiply(新轨在先前结果坐标系中变换)逐位一致;
+            // OOB轨迹(-47,417)实测=translate values第3点(-60,430)的正确取模
+            // 插值(叶子飘出画布左缘是动画设计本身), 非叠加序bug。
             xfMul(ovr.xform, m0, acc); memcpy(ovr.xform, acc, 24);
             ovr.xformSet = true;
             continue;
