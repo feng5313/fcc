@@ -963,12 +963,12 @@ static void svgScanFilterBlurs(const std::string& text, std::map<std::string, fl
 }
 
 // (#3182①) filter defs 扫描: feTurbulence+feDisplacementMap 毛绒参数映射
-// (filterId→(scale=位移振幅px, freq=baseFrequency 周期/px))。fur/furFine类
+// (filterId→(scale=位移振幅px, freq=baseFrequency 周期/px, oct=numOctaves))。fur/furFine类
 // 滤镜组合(Turbulence fractalNoise 噪声源 + DisplacementMap in=SourceGraphic
 // in2=noise scale=振幅) = SVG毛绒质感的标准写法; 渲染端对采样点做坐标
 // 重映射扰动近似。
 static void svgScanFilterFur(const std::string& text,
-                             std::map<std::string, std::pair<float, float>>& out) {
+                              std::map<std::string, std::tuple<float, float, int>>& out) {
     size_t pos = 0;
     while (pos < text.size()) {
         size_t lt = text.find("<filter", pos);
@@ -994,12 +994,12 @@ static void svgScanFilterFur(const std::string& text,
                     if (!sv.empty()) scale = (float)atof(sv.c_str());
                 }
             }
-            // feTurbulence baseFrequency(噪声频率; fractalNoise为主流)
+            int oct = 2;   // (#3196) numOctaves(缺省2=规范缺省; furFine=3)
             size_t ft = inner.find("<feTurbulence");
             if (ft != std::string::npos) {
                 size_t tgt = svgTagEnd(inner, ft);
                 if (tgt != std::string::npos) {
-                    std::string fv;
+                    std::string fv, ov;
                     svgExtractAttr(inner.substr(ft, tgt - ft), "baseFrequency", fv);
                     if (!fv.empty()) {
                         // 允许 "0.55" 或 "0.55 0.8"(x y两分量→取均值)
@@ -1010,10 +1010,16 @@ static void svgScanFilterFur(const std::string& text,
                             freq = (a + b) * 0.5f;
                         } else freq = (float)atof(fv.c_str());
                     }
+                    // (#3196) numOctaves 提取(1..5 护性能)
+                    svgExtractAttr(inner.substr(ft, tgt - ft), "numOctaves", ov);
+                    if (!ov.empty()) {
+                        int v = atoi(ov.c_str());
+                        if (v >= 1 && v <= 5) oct = v;
+                    }
                 }
             }
             if (scale > 0.01f && freq > 1e-4f)
-                out[idv] = {scale, freq};
+                out[idv] = {scale, freq, oct};
         }
         pos = c + 1;
     }
@@ -1932,9 +1938,13 @@ static std::string svgSetAttr(const std::string& elem, const char* key, const st
 // → nsvgParse → 展平锚点(画布 px, 与基础锚点同域同管线) → 子路径表集合;
 // 首帧表与目标曲线基础锚点按点数+均方差标定子路径映射。物化失败(解析失败/
 // 无 path/标定失败) → geoKeys 空 = 轨道退化为无几何动画(保基础值)。
+// (#3196) peers=同宿主其余几何标量轨道(cx/cy/r/x/y/width/height/rx/ry/x1…y2),
+// 每关键帧同步注入其求值(t=begin+u*dur) → 物化帧=SMIL 多轨组合位置(单轨注入
+// 时无静态值的属性缺省 0, 会把脚掌等双轨驱动元素甩到画布边缘)。
 static void svgMaterializeGeoTrack(svganim::Track& tr, const std::string& srcText,
                                     const std::string& hostRaw, const float hostXf[6],
-                                    const std::vector<SvgVecCurve>& curves) {
+                                    const std::vector<SvgVecCurve>& curves,
+                                    const std::vector<const svganim::Track*>& peers) {
     tr.geoKeys.clear();
     tr.geoSubOf.clear();
     if (tr.attribute.empty() || tr.keys.empty() || hostRaw.empty()) return;
@@ -1966,6 +1976,22 @@ static void svgMaterializeGeoTrack(svganim::Track& tr, const std::string& srcTex
     std::vector<std::vector<std::vector<float>>> calibFrames;
     for (const auto& k : tr.keys) {
         std::string raw = svgSetAttr(hostRaw, tr.attribute.c_str(), k.value);
+        // (#3196) 同宿主同伴几何轨道同步注入: SMIL 多几何属性动画(cx/cy/r/…)
+        // 各轨独立求值后组合(浏览器语义; s2.svg 脚掌 ellipse 无静态 cx/cy, 双
+        // animate 驱动)。物化帧只注入自身属性时其余属性取宿主静态值, 无静态值
+        // = SVG 几何缺省 0 → cx 轨物化帧 y=0(顶部中央幽灵椭圆)。此处把同宿主
+        // 其余几何标量轨道在该关键帧时刻(t=begin+u*dur 首周期)的求值注入, 帧
+        // = 组合语义; 渲染端"首生效轨"的帧已含同伴值, 完整还原 SMIL 组合位置。
+        for (const svganim::Track* peer : peers) {
+            if (!peer || peer->attribute.empty() || peer->attribute == tr.attribute) continue;
+            svganim::Value v;
+            double tI = (double)tr.begin + (double)k.t * (double)tr.dur;
+            if (svganim::evalTrack(*peer, tI, v) && v.kind == svganim::Value::Num) {
+                char nb[48];
+                snprintf(nb, sizeof(nb), "%.6g", (double)v.num);
+                raw = svgSetAttr(raw, peer->attribute.c_str(), nb);
+            }
+        }
         raw = svgSetAttr(raw, "transform", "matrix(1,0,0,1,0,0)");   // X 已含宿主自身 transform
         raw = svgSetAttr(raw, "opacity", "1");                        // 保证 shape 可见
         std::string mini = "<svg" + rootAttrs + "><g transform=\"" +
@@ -2048,7 +2074,7 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
     std::map<std::string, float> filterBlurs;
     svgScanFilterBlurs(srcText, filterBlurs);
     // (#3182①) filter defs 毛绒扫描(feTurbulence+feDisplacementMap)
-    std::map<std::string, std::pair<float, float>> filterFurs;
+    std::map<std::string, std::tuple<float, float, int>> filterFurs;
     svgScanFilterFur(srcText, filterFurs);
     std::vector<NSVGshape*> visShapes;
     for (NSVGshape* s = image->shapes; s != NULL; s = s->next) {
@@ -2202,8 +2228,9 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                     // (#3182①) 同引用→毛绒参数(feTurbulence+feDisplacementMap)
                     auto itf = filterFurs.find(gid);
                     if (itf != filterFurs.end()) {
-                        c.furScale = itf->second.first;
-                        c.furFreq = itf->second.second;
+                        c.furScale = std::get<0>(itf->second);
+                        c.furFreq = std::get<1>(itf->second);
+                        c.furOct = std::get<2>(itf->second);
                     }
                 }
             }
@@ -2591,11 +2618,22 @@ static void svgExtractVectors(NSVGimage* image, SvgVectorDoc& out, const std::st
                       memcpy(tr.hostR, A, 24);
                       tr.hasDom = true;
                   }
-                 if (!tr.isCss && isGeoAttr(tr.attribute) && !tr.hostElem.empty()) {
-                     float XG[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
-                     if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], XG))
-                         svgMaterializeGeoTrack(tr, srcText, tr.hostElem, XG, out.curves);
-                 }
+                  if (!tr.isCss && isGeoAttr(tr.attribute) && !tr.hostElem.empty()) {
+                      float XG[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+                      if (curveHostXf(tr.targetCurves.empty() ? -1 : tr.targetCurves[0], XG)) {
+                          // (#3196) 同宿主几何标量轨道同伴表: 物化帧组合注入
+                          // (hostElem 相等=同一宿主元素原文, 指针安全: anims 后续
+                          // 只写字段不 resize)
+                          std::vector<const svganim::Track*> peers;
+                          for (const auto& t2 : out.anims) {
+                              if (&t2 == &tr) continue;
+                              if (t2.isCss || t2.hostElem.empty() || t2.hostElem != tr.hostElem) continue;
+                              if (t2.attribute.empty() || t2.keys.empty() || !isGeoAttr(t2.attribute)) continue;
+                              peers.push_back(&t2);
+                          }
+                          svgMaterializeGeoTrack(tr, srcText, tr.hostElem, XG, out.curves, peers);
+                      }
+                  }
               }
           }
          // (#3158) 轨道装载摘要(诊断): 轨道数/目标命中/域修正/几何物化
@@ -2744,6 +2782,7 @@ static void svgCacheViewerLayers(const std::string& path, const SvgVectorDoc& do
         st.glowSigma = c.glowSigma;   // (#3182④) 辉光σ透传(段26序列化)
         st.furScale = c.furScale;     // (#3182①) 毛绒振幅透传(段27/28序列化)
         st.furFreq = c.furFreq;
+        st.furOct = c.furOct;         // (#3196) numOctaves透传(段29序列化)
         if (!vstyleStr.empty()) vstyleStr += "|";
         vstyleStr += fcp::formatFccVStyle(st);
         curvesStr += ";" + fcp::encodeVStyleToken(st);   // A2(#2859): 逐曲线自携样式

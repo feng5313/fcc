@@ -790,33 +790,65 @@ static bool svgStrokePaintFirst(int paintOrder) {
 // SVG语义(feDisplacementMap规范)=以噪声场重映射源图形坐标
 // p' = p + scale·(noise(p·baseFrequency) - 0.5); 噪声通道∈[0,1]→(通道-0.5)∈[-0.5,0.5]
 // → 振幅±scale/2(X/Y各取噪声R/G通道)。旧#3182误乘2→振幅=scale(2倍过大,毛呈夸张尖刺)。
-// 实现=对采样点做2D值噪声位移: hash+smoothstep双线性插值×双octave(0.6/0.4)≈fractalNoise
-// numOctaves=2。freq=baseFrequency(周期/px, fe的userSpace域)×ss→RT像素域; 振幅=scale/2×ss。
-// 同一噪声场(固定seed)跨曲线连续 — 同一滤镜的fur/furFine形状边缘相位衔接
-// (feTurbulence同文档同seed语义)。闭合多边形安全: 输入=点坐标(非弧长),
-// 首尾点位移独立但polyEdges闭合边仍闭合(扰动后端点间)。
-static float furHash1(float xi, float seed) {
-    float s = sinf(xi * 127.1f + seed * 311.7f) * 43758.5453f;
+// (#3196 v9) 毛刺密度根修: ①噪声场改2D各向同性(feTurbulence为2D分形噪声, 旧1D
+// 斜投影噪声沿投影线相关→毛边斜条纹/形状偏波浪而非随机毛刺); ②位移前按噪声
+// 半周期细分采样点(旧固定8段/arc步长~12px ≫ 噪声周期1.8px, 欠采样≈7×把毛刺
+// 折线化=风主"fur效果太稀疏"根因); 细分上限4×/段护住cov边数(#3191性能红线)。
+// 双octave(0.6/0.4)≈fractalNoise numOctaves=2; freq=baseFrequency×ss→RT像素域;
+// 振幅=scale/2×ss。同一2D噪声场(固定seed)跨曲线连续(空间相邻→相位衔接,
+// feTurbulence同文档同seed语义)。闭合多边形安全: 细分保首尾, 首尾点位移独立但
+// polyEdges闭合边仍闭合(扰动后端点间)。
+static float furHash2(float xi, float yi, float seed) {
+    float s = sinf(xi * 127.1f + yi * 311.7f + seed * 74.7f) * 43758.5453f;
     return s - floorf(s);
 }
-static float furValueNoise(float x, float seed) {
-    float xi = floorf(x), xf = x - xi;
-    float a = furHash1(xi, seed), b = furHash1(xi + 1.f, seed);
-    xf = xf * xf * (3.f - 2.f * xf);
-    return a + (b - a) * xf;
+static float furValueNoise2(float x, float y, float seed) {
+    float xi = floorf(x), yi = floorf(y), xf = x - xi, yf = y - yi;
+    xf = xf * xf * (3.f - 2.f * xf);   // smoothstep
+    yf = yf * yf * (3.f - 2.f * yf);
+    float a = furHash2(xi, yi, seed),       b = furHash2(xi + 1.f, yi, seed);
+    float c = furHash2(xi, yi + 1.f, seed), d = furHash2(xi + 1.f, yi + 1.f, seed);
+    return a + (b - a) * xf + (c - a) * yf + (a - b - c + d) * xf * yf;
 }
-static void furDisplace(std::vector<ImVec2>& px, float freq, float scale, float ss) {
+static void furDisplace(std::vector<ImVec2>& px, float freq, float scale, float ss, int oct = 2) {
     if (px.size() < 2 || scale <= 0.01f || freq <= 1e-4f) return;
     const float amp = scale * ss;
     const float seed = 7.f;   // s2.svg fur滤镜seed=7(同场跨曲线连续)
+    if (oct < 1) oct = 1;
+    if (oct > 5) oct = 5;     // (#3196) numOctaves护性能(1..5, SVG规范常用≤4)
+    // (#3196) 密度根修: 噪声半周期步长细分(≤4×/原始段, 护cov边数性能)
+    const float halfPeriod = 0.5f / (freq * ss);
+    const float step = halfPeriod < 0.75f ? 0.75f : halfPeriod;
+    std::vector<ImVec2> dense;
+    dense.reserve(px.size() * 4 + 8);
+    for (size_t i = 0; i + 1 < px.size(); i++) {
+        const ImVec2 a = px[i], b = px[i + 1];
+        dense.push_back(a);
+        float dx = b.x - a.x, dy = b.y - a.y;
+        float len = sqrtf(dx * dx + dy * dy);
+        int nseg = (int)(len / step);
+        if (nseg > 4) nseg = 4;               // 上限: 单原始段最多4子段
+        for (int k = 1; k <= nseg; k++) {
+            float t = (float)k / (nseg + 1);
+            dense.push_back({a.x + dx * t, a.y + dy * t});
+        }
+    }
+    dense.push_back(px.back());
+    px.swap(dense);
+    // 2D各向同性噪声位移(X/Y通道独立seed=feTurbulence R/G通道语义);
+    // oct 层分形叠加(频率×2 振幅×0.5, 归一)≈feTurbulence fractalNoise numOctaves
     for (auto& p : px) {
-        // RT像素域噪声相位(两通道正交混合避免X/Y同向漂移)
-        float u1 = (p.x * 1.0f + p.y * 0.317f) * freq * ss;
-        float u2 = (p.y * 1.0f + p.x * 0.719f) * freq * ss;
-        float n1 = furValueNoise(u1, seed) * 0.6f
-                 + furValueNoise(u1 * 2.13f + 7.7f, seed) * 0.4f;
-        float n2 = furValueNoise(u2, seed + 19.19f) * 0.6f
-                 + furValueNoise(u2 * 2.13f + 3.3f, seed + 19.19f) * 0.4f;
+        float fx = p.x * freq * ss, fy = p.y * freq * ss;
+        float n1 = 0.f, n2 = 0.f, wSum = 0.f, fMul = 1.f;
+        for (int o = 0; o < oct; o++) {
+            float w = (o == 0) ? 1.f : 0.5f;
+            n1 += furValueNoise2(fx * fMul + o * 7.7f, fy * fMul + o * 3.1f, seed) * w;
+            n2 += furValueNoise2(fx * fMul + o * 3.3f, fy * fMul + o * 9.7f, seed + 19.19f) * w;
+            wSum += w;
+            fMul *= 2.f;
+        }
+        n1 /= wSum;
+        n2 /= wSum;
         p.x += amp * (n1 - 0.5f);
         p.y += amp * (n2 - 0.5f);
     }
@@ -976,7 +1008,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
             if (px.empty()) continue;
             // (#3182①) fur毛绒扰动(feDisplacementMap坐标重映射近似)
             if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-                furDisplace(px, st.furFreq, st.furScale, ss);
+                furDisplace(px, st.furFreq, st.furScale, ss, st.furOct);
             bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
             if (!open && gradOn) {                       // 填充子路径(提取侧恒closed含隐式闭合)
                 polyEdges(px, edges);
@@ -1030,7 +1062,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         if (px.empty()) return;
         // (#3182①) fur毛绒扰动(feDisplacementMap坐标重映射近似)
         if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-            furDisplace(px, st.furFreq, st.furScale, ss);
+            furDisplace(px, st.furFreq, st.furScale, ss, st.furOct);
 
         // 1) 填充(闭合曲线且启用渐变填充)
         // (#14080) 渐变双色透明度都为0=清除渐变(跳过渲染, 无需任何提示)
@@ -1186,7 +1218,7 @@ bool renderVectorCurvesToRT(int canvasW, int canvasH, const VectorCurveData& dat
         if (gpx.empty()) return;
         // (#3182①) fur毛绒扰动(辉光轮廓随样式扰动)
         if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-            furDisplace(gpx, st.furFreq, st.furScale, ss);
+            furDisplace(gpx, st.furFreq, st.furScale, ss, st.furOct);
         std::vector<float> gedges;
         polyEdges(gpx, gedges);
         if (gedges.empty()) return;
@@ -1955,7 +1987,7 @@ bool animVecBuildSlot(AnimVecSlot& slot, const VectorCurveData& vd,
             if (px.empty()) continue;
             // (#3182①) fur毛绒扰动(画布px域ss=1, 振幅=画布px; 动画仿射后观感一致)
             if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-                furDisplace(px, st.furFreq, st.furScale, 1.f);
+                furDisplace(px, st.furFreq, st.furScale, 1.f, st.furOct);
             bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
             if (!open && gradOn) {
                 polyEdges(px, edges);
@@ -2178,7 +2210,7 @@ bool animVecRebuildDynEdges(AnimVecSlot& slot, const AnimVecGroup& g, double t,
         // 遗漏=geo活跃组(如s2.svg松鼠整体颠簸translate)每帧重建丢毛绒根因。
         // 域=画布px(同静态构建ss=1)。
         if (st.furScale > 0.01f && st.furFreq > 1e-4f)
-            furDisplace(px, st.furFreq, st.furScale, 1.f);
+            furDisplace(px, st.furFreq, st.furScale, 1.f, st.furOct);
         if (s_svgGeoDbg) geodbgStarCheck((int)k, t, px);   // (#3191取证)
         bool gradOn = st.gradFill && (st.gc1[3] > 0 || st.gc2[3] > 0);
         if (!open && gradOn) {
