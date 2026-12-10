@@ -369,7 +369,7 @@ bool decodeANI(const uint8_t* data, size_t size, std::vector<CursorFrame>& outFr
     // 继续扫描：LIST(frami) → icon chunks, seq , rate
     std::vector<CursorFrame> rawFrames; // frameCount frames
     std::vector<uint32_t> order;         // sequence
-    std::vector<uint32_t> delays;        // rate (ms)
+    std::vector<uint32_t> delays;        // rate (jiffies, 1/60s 单位/帧)
 
     // Default order: 0..frameCount-1
     order.resize(stepCount > 0 ? stepCount : frameCount);

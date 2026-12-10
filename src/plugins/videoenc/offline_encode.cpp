@@ -355,9 +355,24 @@ bool encodeOfflineFrames(const FccVideoEncOfflineCfg* cfg,
                     : bitrateFromQuality(r.quality, r.outW, r.outH, r.fps);
     r.gopFrames = cfg->gopFrames > 0 ? cfg->gopFrames : r.fps * 2;
 
-    // 音轨(可选): WebM(Opus)固定 48k; MP4(AAC)随宿主混音采样率
+    // 音轨(可选): WebM(Opus)仅支持 48k 族 — 源≠48k 时先重采样到 48k 再送编,
+    // 封装写入真实采样率(旧实现固定报 48k 却送源采样率数据=时长/音调错乱
+    // #3296/refine3 项7); MP4(AAC)随宿主混音采样率
+    FccVideoEncOfflineCfg cfgLocal{};
+    std::vector<float> pcm48k;
     if (cfg->pcmFloat && cfg->pcmFrames > 0 && cfg->sampleRate > 0) {
-        r.audioRate = r.codec == 2 ? 48000 : cfg->sampleRate;
+        if (r.codec == 2 && cfg->sampleRate != 48000) {
+            StereoResampler rs;
+            rs.process(cfg->pcmFloat, cfg->pcmFrames,
+                       (double)cfg->sampleRate / 48000.0, pcm48k);
+            cfgLocal = *cfg;
+            cfgLocal.pcmFloat = pcm48k.data();
+            cfgLocal.pcmFrames = (uint32_t)(pcm48k.size() / 2);
+            r.cfg = &cfgLocal;
+            r.audioRate = 48000;
+        } else {
+            r.audioRate = cfg->sampleRate;
+        }
         r.audioCh = 2;
         r.audioKbps = cfg->audioBitrateKbps > 0
                           ? std::clamp(cfg->audioBitrateKbps, 32, 320)

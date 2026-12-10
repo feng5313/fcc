@@ -147,6 +147,20 @@ struct WebpPlayer::Impl {
         curFrameNum = frameNum;
         return true;
     }
+
+    // 帧间 blend/dispose 增量叠加语义: 画布状态仅对 curFrameNum+1 连续解码有效,
+    // 跳帧/回退必须从帧1顺序重解码重建画布(直接叠加=花屏 #3296/refine3 项7)
+    bool decodeToFrame(int frameNum) {
+        if (frameNum < 1 || frameNum > frameCount) return false;
+        if (frameNum != curFrameNum + 1 || curFrameNum < 1) {
+            std::fill(rgba.begin(), rgba.end(), 0);
+            hasPrev = false;
+            for (int f = 1; f < frameNum; f++) {
+                if (!decodeFrame(f)) return false;
+            }
+        }
+        return decodeFrame(frameNum);
+    }
 };
 
 WebpPlayer::WebpPlayer() : m_impl(std::make_unique<Impl>()) {
@@ -424,13 +438,8 @@ void WebpPlayer::seek(double tSeconds) {
     int frame = (int)(t / m_impl->frameDelayMs) + 1;   // 1-based
     if (frame < 1) frame = 1;
     if (frame > m_impl->frameCount) frame = m_impl->frameCount;
-    if (frame == 1) {
-        // 回到开头需重置画布(帧叠加语义)
-        std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
-        m_impl->hasPrev = false;
-    }
-    if (m_impl->decodeFrame(frame)) {
-        m_impl->curFrameNum = frame;
+    // 重解码重建增量画布(frame==curFrameNum+1 时零开销直通)
+    if (m_impl->decodeToFrame(frame)) {
         m_impl->timeAccumMs = t - (frame - 1) * m_impl->frameDelayMs;
     }
 }
@@ -451,12 +460,9 @@ void WebpPlayer::stepFrame(int dir) {
         if (m_impl->timeAccumMs > 30.0 || m_impl->curFrameNum <= 1) {
             m_impl->timeAccumMs = 0;
         } else {
+            // 回退同样需重解码重建画布(与 seek 同根 #3296)
             int prev = m_impl->curFrameNum - 1;
-            if (prev == 1) {
-                std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
-                m_impl->hasPrev = false;
-            }
-            if (m_impl->decodeFrame(prev)) m_impl->curFrameNum = prev;
+            if (m_impl->decodeToFrame(prev)) m_impl->curFrameNum = prev;
             m_impl->timeAccumMs = 0;
         }
     }
