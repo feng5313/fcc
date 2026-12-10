@@ -110,8 +110,8 @@
 | 3 | 测试接线：7 组单测接 CTest+install.bat 前置 | P0 | 2h | — | ✅ | ctest 10 项全绿 |
 | 4 | 空体 catch 33 处清零（区分容错语义） | P0 | 1d | 2,3 | ✅ | catch_empty=0 |
 | 5 | isDynamic 死路径整体删除 | P0 | 0.5d | 3 | ✅ | 冒烟+编辑器正常 |
-| 6 | editor.cpp 子域拆分（stratum/svgAnim/crypto/text） | P1 | 2~3d | 3 | 🔄 | 纯搬运+editor.cpp<10K（实搬2209行→11717，<10K归项11续拆；就绪待合并，editor.cpp并发WIP阻塞） |
-| 7 | editor_ui.cpp 面板拆分+g_viewer 211 处同批 vacc | P1 | 3~4d | 6 | 🔄 | 拆分/改写分批提交+直引数下降（14691→6154，g_viewer −205；就绪待合并，editor_ui.cpp并发WIP阻塞） |
+| 6 | editor.cpp 子域拆分（stratum/svgAnim/crypto/text） | P1 | 2~3d | 3 | ✅ | 纯搬运+editor.cpp<10K（实搬2209行→11717，<10K归项11续拆；已合并main 66648a202…267a02243，editor.cpp三方自动合并含#3182+3行无冲突） |
+| 7 | editor_ui.cpp 面板拆分+g_viewer 211 处同批 vacc | P1 | 3~4d | 6 | 🔄 | 拆分/改写分批提交+直引数下降（14691→6154，g_viewer −205；就绪待合并，editor_ui.cpp正被并发事务编辑renderRightPanel/vector stroke热区，待其提交后rebase合入） |
 | 8 | texture_cache 删 2 冗余 include | P1 | 10min | — | ✅ | build 零错（文档前提有误按依赖倒置修正：noteTextureContentOnlySwap声明迁texture_cache.h） |
 | 9 | dx11_sway 接 boilerplate+detach×2 改 worker_pool | P1 | 0.5d | — | ✅ | 冒烟+热重载正常（Gate+kick转发+spawn命名线程退出joinAll；sky避让#3158） |
 | 10 | dbgPrint 两波迁移（一梯队 8 文件 656+二梯队 11 文件 394） | P1 | 4~5d | 2 | 🔄 | 基线逐批降至 <900（两波940处完成1868→920；editor批108处待项6合并后） |
@@ -155,8 +155,8 @@
 | 3 | ce527c309、2b3bbeb19、18ef86097 | ctest 10 项全绿；install 路由 CTest 前置门禁 | — |
 | 4 | 7d757c6fd | gate exit 0；build.bat 零新警告（仅存量 env C4101×3+particle_ui C4996×2）；ctest 10 全绿；`--exit-sec 5` 冒烟+`--debug-server` 冒烟 exit 0 | catch_empty 33→**0**（--update 归 0）；dbg_print/mpv_raw_try/g_viewer 持平 |
 | 5 | fee1776a6 | grep 实证 createDynamicMesh/updateDynamicMesh/renderDynamicMesh 全仓零调用者；3 文件 9+/62−；build.bat 零新警告；ctest 10 全绿；`--exit-sec 5` 冒烟 exit 0；含热重载路径 lay4f 复制粘贴矛盾布局真 bug 删除 | 计数类指标持平（删除无新增计数面）；render_backend_dx11.cpp 4,926→4,889 |
-| 6 | 就绪待合并（refine2/p1a：341a7387e/b695e8359/f92ee3b64/bc464f435/254c0097c） | editor.cpp 13,926→11,717（−2,209，四子域纯搬运）；build×5零新警告+ctest10绿+冒烟0+gate持平；<10K不可达归项11续拆 | 计数持平；合并被 editor.cpp 并发WIP阻塞 |
-| 7 | 就绪待合并（refine2/p1f：7e7df3572/5c0b84431） | editor_ui.cpp 14,691→6,154（−8,537，panels/canvas拆分）+vacc迁移202处（g_viewer −205）；build零新警告+ctest10绿+冒烟0 | g_viewer 基线待下修至1,386；合并被 editor_ui.cpp 并发WIP阻塞 |
+| 6 | 已合并main（66648a202/56369b0de/581c45e7a/4b0ecec2c/267a02243） | editor.cpp 13,926→11,717（−2,209，四子域纯搬运）；build×5零新警告+ctest10绿+冒烟0+gate持平；<10K不可达归项11续拆；三方自动合并含#3182+3行无冲突 | 计数持平（g_viewer注释避字面串恢复1402） |
+| 7 | 就绪待合并（refine2/p1f：7e7df3572/5c0b84431） | editor_ui.cpp 14,691→6,154（−8,537，panels/canvas拆分）+vacc迁移202处（g_viewer −205）；build零新警告+ctest10绿+冒烟0 | g_viewer 基线待下修至1,386；合并被 editor_ui.cpp renderRightPanel/vector stroke 并发编辑热区阻塞，待其提交后rebase |
 | 8 | 0e1273620 | 文档前提有误（noteTextureContentOnlySwap实际在用）按依赖倒置修正：声明迁texture_cache.h+删editor.h冗余include；build零错零新警告 | — |
 | 9 | b85504543 | sway五件套→Gate+kick一行转发；boilerplate detach×2→threads::spawn命名派发退出joinAll实证；force_hot_reload运行时验证；sky避让#3158 | — |
 | 10 | 一波 b122cb7dc…452d06170（7提交546处）+二波 5a6f1688f…e18260641（11提交393处） | 两波21文件939处迁移，每批build零新警告+ctest10绿+冒烟0；editor批108处待项6合并 | dbg_print 基线 1,858→**920**（目标<900，editor批后约812） |
