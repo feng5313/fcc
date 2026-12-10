@@ -805,6 +805,9 @@ bool renderMusicControlPanel() {
          if(slash) src=slash+1;
          snprintf(fname, sizeof(fname), "%s", src);
      }
+     // emoji 修饰序列规范化（CUE曲名/文件名含 VS16/ZWJ 等时 imgui 无法表达）
+     const std::string fnameSan = sanitizeEmojiForImgui(fname);
+     snprintf(fname, sizeof(fname), "%s", fnameSan.c_str());
      ImVec2 tsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,fname);
      float maxW=fnameMaxW-4;
      char disp[256];
@@ -1898,6 +1901,9 @@ void renderMusicLyrics() {
     };
     curLine = trimStr(curLine);
     nextLine = trimStr(nextLine);
+    // emoji 修饰序列规范化（LRC/内嵌歌词含 VS16/ZWJ/肤色/国旗序列时 imgui 无法表达）
+    curLine = sanitizeEmojiForImgui(curLine.c_str());
+    nextLine = sanitizeEmojiForImgui(nextLine.c_str());
 
     if (curLine.empty() && nextLine.empty()) { g_lyricsDisplayHeight = 0; g_lyricsDisplayX1 = g_lyricsDisplayX2 = 0; return; }
 
@@ -2041,12 +2047,13 @@ static std::string s_fcpLyricsCache;   // 上帧歌词(变化时触发重绘)
 
 void renderFcpFrameLyrics(const std::string& lyrics) {
     auto& v = g_viewer;
-    if (lyrics.empty()) {
+    const std::string clean = sanitizeEmojiForImgui(lyrics.c_str()); // emoji 修饰序列规范化
+    if (clean.empty()) {
         if (!s_fcpLyricsCache.empty()) { s_fcpLyricsCache.clear(); v.needsUpdate = true; }
         return;
     }
-    if (lyrics != s_fcpLyricsCache) {
-        s_fcpLyricsCache = lyrics;
+    if (clean != s_fcpLyricsCache) {
+        s_fcpLyricsCache = clean;
         v.needsUpdate = true;   // 歌词变化触发重绘
     }
 
@@ -2077,9 +2084,9 @@ void renderFcpFrameLyrics(const std::string& lyrics) {
     {
         size_t start = 0;
         while (true) {
-            auto nl = lyrics.find('\n', start);
-            if (nl == std::string::npos) { lines.push_back(lyrics.substr(start)); break; }
-            lines.push_back(lyrics.substr(start, nl - start));
+            auto nl = clean.find('\n', start);
+            if (nl == std::string::npos) { lines.push_back(clean.substr(start)); break; }
+            lines.push_back(clean.substr(start, nl - start));
             start = nl + 1;
         }
         if (lines.size() > 8) lines.resize(8);

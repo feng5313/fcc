@@ -722,7 +722,7 @@ endif()
 # Add imgui_freetype to imgui lib
 target_sources(imgui PRIVATE ${IMGUI_DIR}/misc/freetype/imgui_freetype.cpp)
 target_include_directories(imgui PUBLIC ${IMGUI_DIR}/misc/freetype)
-target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_FREETYPE)
+target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_FREETYPE IMGUI_USE_WCHAR32)
 target_link_libraries(imgui PUBLIC freetype)
 
 # res/ 运行期直读(开发树向上探测)或经 fpk/res.fpk(安装包), 不再生成嵌入头文件

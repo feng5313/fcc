@@ -61,3 +61,8 @@ void refreshLyricsFontSelection();
 /// 在 ImGui::CreateContext() 之后、DX11初始化之前调用
 /// 设置 style.FontSizeBase = dpi(g_config.uiFontSize)
 void loadDefaultFont();
+
+/// 移除 imgui/shaping 无法表达的 emoji 修饰序列
+/// (U+FE0F 变体选择符、U+200D ZWJ、U+1F3FB..1F3FF 肤色、U+1F1E6..1F1FF 国旗RI)
+/// 用于歌词/媒体标题等第三方文本进入 imgui 前的规范化
+std::string sanitizeEmojiForImgui(const char* utf8);

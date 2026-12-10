@@ -59,6 +59,37 @@ static const ImWchar* uiGlyphRanges() {
     return s_ranges.Data;
 }
 
+// ── emoji 彩色回退（Segoe UI Emoji COLR→BGRA, docs/emoji.md）──
+
+// 返回 Segoe UI Emoji 文件路径；Win10/11 恒带，精简系统缺失时返回空（保持现状）
+static std::string findEmojiFontFile() {
+    const wchar_t* candidates[] = {
+        L"C:\\Windows\\Fonts\\seguiemj.ttf",      // Win10/11 标准
+        L"C:\\Windows\\Fonts\\Seguiemj.ttf",      // 大小写兜底
+    };
+    for (auto* p : candidates) {
+        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) {
+            char utf8Path[MAX_PATH];
+            WideCharToMultiByte(CP_UTF8, 0, p, -1, utf8Path, MAX_PATH, nullptr, nullptr);
+            return utf8Path;
+        }
+    }
+    return "";
+}
+
+// 给已加载字体挂 Segoe UI Emoji 彩色回退源；失败不影响主字体
+static void mergeEmojiSource(ImFont* dstFont) {
+    static std::string emojiPath = findEmojiFontFile();   // 进程内只探测一次
+    if (emojiPath.empty() || !dstFont) return;
+    ImFontConfig cfg;
+    cfg.MergeMode = true;
+    cfg.DstFont = dstFont;                                 // 显式指定，不依赖 Fonts.back()
+    cfg.FontNo = 0;                                        // seguiemj.ttf 单 face
+    cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LoadColor;  // COLR→BGRA
+    cfg.SizePixels = 0.0f;                                 // 继承主字体尺寸(动态字号联动)
+    ImGui::GetIO().Fonts->AddFontFromFileTTF(emojiPath.c_str(), 0.0f, &cfg, nullptr);
+}
+
 ImFont* ensureFontLoaded(const std::string& name) {
     for (auto& ff : g_fontFamilies) {
         if (ff.name == name) {
@@ -82,6 +113,7 @@ ImFont* ensureFontLoaded(const std::string& name) {
                 uiGlyphRanges());
 
             if (font) {
+                mergeEmojiSource(font); // 挂 emoji 彩色回退源
                 ff.font = font;
                 dbgPrint("[字体] 懒加载: %s (%s)\n", ff.name.c_str(), ff.filePath.c_str());
                 return font;
@@ -147,6 +179,7 @@ void loadDefaultFont() {
                 utf8Path, 0.0f, &cfg,
                 uiGlyphRanges());
             if (font) {
+                mergeEmojiSource(font); // 挂 emoji 彩色回退源
                 // 注册到 g_fontFamilies，避免后续 ensureFontLoaded 重复加载同一文件
                 g_fontFamilies.push_back({fe.name, utf8Path, fe.fontNo, false, font});
                 fontLoaded = true;
@@ -154,8 +187,10 @@ void loadDefaultFont() {
             }
         }
     }
-    if (!fontLoaded)
-        io.Fonts->AddFontDefault();
+    if (!fontLoaded) {
+        ImFont* defFont = io.Fonts->AddFontDefault();
+        if (defFont) mergeEmojiSource(defFont); // 兜底字体同样挂 emoji 回退
+    }
 
     style.FontSizeBase = dpi((float)g_config.uiFontSize);
 }
@@ -419,4 +454,52 @@ bool pollFontLoading(int maxPerFrame) {
 
 bool fontScanComplete() {
     return s_scanDone.load(std::memory_order_acquire);
+}
+
+// ============================================================================
+// emoji 修饰序列规范化 — imgui/FreeType 无 shaping，变体/ZWJ 组合无法表达
+// 移除: U+FE0F(VS16)、U+200D(ZWJ)、U+1F3FB..1F3FF(肤色)、U+1F1E6..1F1FF(国旗RI)
+// 这些码点单独渲染为 '?' 或独立色块，过滤后退化为基础 emoji/组件
+// ============================================================================
+std::string sanitizeEmojiForImgui(const char* utf8) {
+    if (!utf8) return "";
+    std::string out;
+    const size_t n = strlen(utf8);
+    out.reserve(n);
+    size_t i = 0;
+    while (i < n) {
+        const unsigned char c = (unsigned char)utf8[i];
+        unsigned cp;
+        int len;
+        if (c < 0x80) {                                              // 1字节 ASCII
+            cp = c; len = 1;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < n &&
+                   ((unsigned char)utf8[i+1] & 0xC0) == 0x80) {      // 2字节
+            cp = (unsigned((c & 0x1F)) << 6) | ((unsigned char)utf8[i+1] & 0x3F);
+            len = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < n &&
+                   ((unsigned char)utf8[i+1] & 0xC0) == 0x80 &&
+                   ((unsigned char)utf8[i+2] & 0xC0) == 0x80) {      // 3字节
+            cp = (unsigned((c & 0x0F)) << 12) | (unsigned((unsigned char)utf8[i+1] & 0x3F) << 6) |
+                 (unsigned((unsigned char)utf8[i+2]) & 0x3F);
+            len = 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < n &&
+                   ((unsigned char)utf8[i+1] & 0xC0) == 0x80 &&
+                   ((unsigned char)utf8[i+2] & 0xC0) == 0x80 &&
+                   ((unsigned char)utf8[i+3] & 0xC0) == 0x80) {      // 4字节(astral)
+            cp = (unsigned((c & 0x07)) << 18) | (unsigned((unsigned char)utf8[i+1] & 0x3F) << 12) |
+                 (unsigned((unsigned char)utf8[i+2] & 0x3F) << 6) | (unsigned((unsigned char)utf8[i+3]) & 0x3F);
+            len = 4;
+        } else {                                                     // 非法序列: 原字节保留
+            cp = 0xFFFFFFFF; len = 1;
+        }
+        const bool drop =
+            cp == 0xFE0F ||                                          // VS16 变体选择符
+            cp == 0x200D ||                                          // ZWJ 零宽连接符
+            (cp >= 0x1F3FB && cp <= 0x1F3FF) ||                      // 肤色修饰符
+            (cp >= 0x1F1E6 && cp <= 0x1F1FF);                        // 国旗 Regional Indicator
+        if (!drop) out.append(utf8 + i, (size_t)len);
+        i += (size_t)len;
+    }
+    return out;
 }
