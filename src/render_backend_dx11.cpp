@@ -361,7 +361,11 @@ public:
         SAFE_RELEASE(m_displacePS); SAFE_RELEASE(m_displaceCB);   // (#3199) fur像素域位移
         SAFE_RELEASE(m_vectorStopsCB);   // (#3040①) SVG多stop表CB
         SAFE_RELEASE(m_vectorShadeBlend);   // (#2878) straight over
-        SAFE_RELEASE(m_polyEdgeBuf); SAFE_RELEASE(m_polyEdgeSRV); m_polyEdgeCap = 0;
+        for (int i = 0; i < kPolyEdgeSlots; i++) {
+            SAFE_RELEASE(m_polyEdgeBuf[i]); SAFE_RELEASE(m_polyEdgeSRV[i]);
+            m_polyEdgeCap[i] = 0;
+        }
+        m_polyEdgeSlot = 0;
         for (int i = 0; i < 4; i++) {
             SAFE_RELEASE(m_warpArrBuf[i]); SAFE_RELEASE(m_warpArrSRV[i]);
             m_warpArrCap[i] = 0;
@@ -2234,7 +2238,8 @@ public:
     }
 
     void applyBlurPass(TexHandle srcTex, TexHandle dstTex,
-                       int w, int h, float radius, int direction) override {
+                       int w, int h, float radius, int direction,
+                       const int bbox[4] = nullptr) override {
         // #2228 主线程零编译: 缺对象→kick后台+跳过本次
         if (!m_blurPS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -2273,15 +2278,24 @@ public:
         UINT numVp = 1;
         D3D11_VIEWPORT prevVP;
         ctx->RSGetViewports(&numVp, &prevVP);
-
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
         D3D11_VIEWPORT vp = {};
         vp.Width = (float)w; vp.Height = (float)h; vp.MaxDepth = 1.f;
         ctx->RSSetViewports(1, &vp);
+        if (bbox) {
+            // (#3204) 限域: shadow/glow的blur只写bbox域(src域外=透明,
+            // clamp采样衰减正确), GPU只跑该域; bbox=inclusive, 转exclusive
+            setScissorRect(std::max(0, bbox[0]), std::max(0, bbox[1]),
+                           std::min(w, bbox[2] + 1) - std::max(0, bbox[0]),
+                           std::min(h, bbox[3] + 1) - std::max(0, bbox[1]));
+        }
 
         drawFullscreenQuad(m_adjustVS, m_blurPS, m_adjustIL, m_fullscreenVB,
                            m_blurCB, sizeof(BlurCB), sit->second.srv);
 
+        if (bbox) {
+            setScissorRect(0, 0, 0, 0);   // 关闭scissor(恢复applyRasterState)
+        }
         // 恢复
         ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
         if (prevRTV) prevRTV->Release();
@@ -2291,7 +2305,8 @@ public:
 
     // (#3199) SVG feDisplacementMap 像素域位移pass: fur形状位图按噪声场重采样
     bool svgDisplacePass(TexHandle srcTex, TexHandle dstTex,
-                         int w, int h, const SvgDisplaceParams& p) override {
+                         int w, int h, const SvgDisplaceParams& p,
+                         const int bbox[4] = nullptr) override {
         // 主线程零编译: 缺对象→kick后台+返回false(调用方当帧几何兜底)
         if (!m_displacePS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -2303,11 +2318,13 @@ public:
         if (!rtv) return false;
 
         auto* ctx = g_dx11.context;
-        struct DisplaceCB { float dP0[4], dP1[4], dP2[4]; };
+        struct DisplaceCB { float dP0[4], dP1[4], dP2[4], dP3[4]; };
         DisplaceCB dcb = {
             {p.freqOverSs, p.amp, p.seed, (float)p.octaves},
-            {p.noiseBiasX, p.noiseBiasY, p.offAnimX, p.offAnimY},
-            {(float)w, (float)h, 0.f, 0.f}};
+            {p.invA0, p.invA1, p.invA2, p.invA3},
+            {p.invBiasX, p.invBiasY, (float)w, (float)h},
+            {bbox ? (float)bbox[0] : 0.f, bbox ? (float)bbox[1] : 0.f,
+             bbox ? (float)bbox[2] : -1.f, bbox ? (float)bbox[3] : -1.f}};
         if (!m_displaceCB) {
             D3D11_BUFFER_DESC cbd = {};
             cbd.Usage = D3D11_USAGE_DYNAMIC;
@@ -2329,19 +2346,32 @@ public:
         UINT numVp = 1;
         D3D11_VIEWPORT prevVP;
         ctx->RSGetViewports(&numVp, &prevVP);
+        ID3D11RasterizerState* prevRS = nullptr;
+        ctx->RSGetState(&prevRS);
 
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
         D3D11_VIEWPORT vp = {};
         vp.Width = (float)w; vp.Height = (float)h; vp.MaxDepth = 1.f;
         ctx->RSSetViewports(1, &vp);
+        if (bbox) {
+            // (#3204) 限域: 先全清(Replace语义下scissor外必须透明底)再scissor绘制
+            const float cz[4] = { 0.f, 0.f, 0.f, 0.f };
+            ctx->ClearRenderTargetView(rtv, cz);
+            setScissorRect(std::max(0, bbox[0]), std::max(0, bbox[1]),
+                           std::min(w, bbox[2] + 1) - std::max(0, bbox[0]),
+                           std::min(h, bbox[3] + 1) - std::max(0, bbox[1]));
+        }
 
         drawFullscreenQuad(m_adjustVS, m_displacePS, m_adjustIL, m_fullscreenVB,
                            m_displaceCB, sizeof(DisplaceCB), sit->second.srv);
 
+        if (bbox) setScissorRect(0, 0, 0, 0);   // 关闭scissor(恢复applyRasterState)
+        if (prevRS) ctx->RSSetState(prevRS);    // 恢复原raster状态
         ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
         if (prevRTV) prevRTV->Release();
         if (prevDSV) prevDSV->Release();
         ctx->RSSetViewports(1, &prevVP);
+        if (prevRS) prevRS->Release();
         return true;
     }
 
@@ -2619,7 +2649,8 @@ public:
     // 禁止) — 旧blend实现rgb=src.rgb*srcA+dst.rgb*(1-srcA)把straight dst当
     // premul混, 半透明RGB被预乘=层内容显示变暗(笔迹抬起后变暗根因)
     void compositeTexPass(TexHandle dstRT, TexHandle srcTex, TexHandle clipTex,
-                          int ox, int oy, int channelMask = 0xF) override {
+                          int ox, int oy, int channelMask = 0xF,
+                          const int bbox[4] = nullptr) override {
         if ((channelMask & 0xF) == 0) return;   // 无可写通道, 跳过
         if (!m_compositePS || !m_adjustVS || !m_adjustIL || !m_fullscreenVB) {
             dx11KickRenderShadersBg();
@@ -2668,8 +2699,18 @@ public:
 
         if (!writeCB(&m_compositeCB, sizeof(cb), &cb)) return;   // 快照留在缓存
         if (!beginPaintTarget(dstRT)) return;                    // 快照留在缓存
+        // (#3204) bbox限域: over pass GPU只跑bbox区域(fur/shadow/glow等限域合成,
+        // src越界discard语义不变; nullptr=全槽旧口径)
+        if (bbox) {
+            int bw = dit->second.w, bh = dit->second.h;
+            int x0 = std::max(0, bbox[0]), y0 = std::max(0, bbox[1]);
+            int x1 = std::min(bw, bbox[2] + 1), y1 = std::min(bh, bbox[3] + 1);
+            if (x1 > x0 && y1 > y0)
+                setScissorRect(x0, y0, x1 - x0, y1 - y0);
+        }
         drawEditorPassQuad3(m_compositePS, m_compositeCB, sit->second.srv,
                             qit->second.srv, clipSrv, nullptr);   // Replace直写
+        if (bbox) setScissorRect(0, 0, 0, 0);   // 关闭scissor
         endPaintTarget();
     }
 
@@ -3334,24 +3375,27 @@ public:
             return false;
         // 边数组 → DYNAMIC StructuredBuffer(t0), 无边数上限 — 绕组填充须
         // 单pass全边求和, 旧CB路径容量上限曾静默拒绝数千边复杂线框=eraseMask全0。
-        if (!ensureDynStructBuf(&m_polyEdgeBuf, &m_polyEdgeSRV, &m_polyEdgeCap,
-                                (UINT)edgeCount))
+        // (#3204) 8槽轮换(成员声明处注释), 消同帧数十次DISCARD Map的rename阻塞。
+        m_polyEdgeSlot = (m_polyEdgeSlot + 1) % kPolyEdgeSlots;
+        int es = m_polyEdgeSlot;
+        if (!ensureDynStructBuf(&m_polyEdgeBuf[es], &m_polyEdgeSRV[es],
+                                &m_polyEdgeCap[es], (UINT)edgeCount))
             return false;
-        if (!writeDynStructBuf(m_polyEdgeBuf, edges, (size_t)edgeCount * 16))
+        if (!writeDynStructBuf(m_polyEdgeBuf[es], edges, (size_t)edgeCount * 16))
             return false;
         if (csPath) {
-            // CS逐行精确路径: ClearUAV(全纹清零) + Dispatch(bbox行) — 无RT/
-            // viewport/scissor; 覆盖RT同帧被shade绑SRV, 绑UAV前本纹SRV须已解绑
-            // (前一shade end时已解绑PS SRV)。
+            // CS逐行精确路径: Dispatch(bbox行) — 无RT/viewport/scissor; 覆盖RT
+            // 同帧被shade绑SRV, 绑UAV前本纹SRV须已解绑(前一shade end时已解绑)。
+            // (#3204) 去掉全纹ClearUAV: 47次/帧×全RT清零=75MB/帧纯清零带宽
+            // (svgcov段~1-2ms); CS内已按bbox列清行缓冲+resolve只写bbox列,
+            // shade严格按bbox scissor读取 → bbox外残留数据永不被消费。
             ID3D11UnorderedAccessView* uav = getOrCreateUAV(dstRT);
             if (!uav) return false;
             auto* ctx = g_dx11.context;
             ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
             ctx->CSSetShaderResources(0, 1, nullSRV);
-            const float zeros[4] = { 0.f, 0.f, 0.f, 0.f };
-            ctx->ClearUnorderedAccessViewFloat(uav, zeros);
             ctx->CSSetConstantBuffers(0, 1, &m_polyCB);
-            ctx->CSSetShaderResources(0, 1, &m_polyEdgeSRV);
+            ctx->CSSetShaderResources(0, 1, &m_polyEdgeSRV[es]);
             ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
             ctx->CSSetShader(m_polyCS, nullptr, 0);
             UINT bh = (UINT)std::max(1, bbox[3] - bbox[1] + 1);
@@ -3370,7 +3414,7 @@ public:
         clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
         setScissorRect(bbox[0], bbox[1], bbox[2] - bbox[0] + 1,
                        bbox[3] - bbox[1] + 1);
-        drawEditorPassQuad(m_polyPS, m_polyCB, m_polyEdgeSRV, nullptr,
+        drawEditorPassQuad(m_polyPS, m_polyCB, m_polyEdgeSRV[es], nullptr,
                            m_adjustBlend);
         setScissorRect(0, 0, 0, 0);   // 关闭scissor
         endPaintTarget();
@@ -3743,9 +3787,14 @@ private:
     ID3D11Buffer* m_vectorCB = nullptr;       // (#2820) 矢量上色 PS CB
     ID3D11Buffer* m_vectorStopsCB = nullptr; // (#3040①) SVG多stop表 PS CB(b1)
     ID3D11BlendState* m_vectorShadeBlend = nullptr;   // (#2878) straight over
-    ID3D11Buffer* m_polyEdgeBuf = nullptr;  // 边数组StructuredBuffer(t0)
-    ID3D11ShaderResourceView* m_polyEdgeSRV = nullptr;
-    UINT m_polyEdgeCap = 0;                 // 边元素容量(幂等升容)
+    // (#3204) 边数组StructuredBuffer(t0) — 8槽轮换: 每帧数十次polygonCoverage
+    // Pass对同一DYNAMIC buffer连续Map DISCARD会耗尽驱动rename池→Map阻塞等待
+    // GPU(CPU-GPU串行化=svg动画70fps根因之一); 手动多物理副本恢复无阻塞上传。
+    static constexpr int kPolyEdgeSlots = 8;
+    ID3D11Buffer* m_polyEdgeBuf[kPolyEdgeSlots] = {};
+    ID3D11ShaderResourceView* m_polyEdgeSRV[kPolyEdgeSlots] = {};
+    UINT m_polyEdgeCap[kPolyEdgeSlots] = {};   // 边元素容量(幂等升容)
+    int m_polyEdgeSlot = 0;
     // (#2735任务4) warp变长数组(旧/新多边形+新/旧锚点, t1..t4)
     ID3D11Buffer* m_warpArrBuf[4] = {};
     ID3D11ShaderResourceView* m_warpArrSRV[4] = {};
