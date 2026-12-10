@@ -303,7 +303,14 @@ float cloudShape(float3 p, float lod, float dy, out float band,
     // 3D 纹理域: 128³ = 12.5km (q 单位 6km → ×0.48 = 1 周期/12.5km)
     float3 nq = q * 0.48;
 
-    float g = smoothstep(grad.x, grad.y, hf) - smoothstep(grad.z, grad.w, hf);
+    // (#16140) 低云底裙边压缩 — B→0 (层底=视平线) 时云幕必须完全覆盖天际线:
+    // 天际线射线远裁剪内最大采样高度 hf_max=ε·F/H, 旧裙边致密区起点
+    // grad.y≈0.17H(~762m) 使 ε<1.1° 射线穿不到致密区, 且覆盖 remap 门限清零
+    // 裙边低密度 → 云层底部与天际线间出现恒定仰角硬水平空隙带。
+    // B≥800m 保持已验收裙边形态, B=0 压至 10% (致密区起点 ~76m → 云幕贴住天际线)。
+    float liftK = lerp(0.1, 1.0, smoothstep(0.0, 800.0, cloudBase));
+    float g = smoothstep(grad.x * liftK, grad.y * liftK, hf)
+            - smoothstep(grad.z, grad.w, hf);
 
     // ── 云交互 (t10 方向域单场: R=生成幅 G=驱散幅 B/A=年龄, 规则见 skTrailRefH) ──
     // 生成 = **有限体积圆棍**: 球心 = 本视线与云层体积中面交点 (屏幕投影恒 = 鼠标点),
