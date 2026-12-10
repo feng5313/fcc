@@ -1737,8 +1737,8 @@ static bool rpcSky(const char* op, const nlohmann::json& args,
         return true;
     }
     // (#3139九轮b 风主令#15918) 云层渲染坐标探针: dome show 探针域读回 +
-    // CPU 复刻 ps_sky 决策链 (hEff/cduv/采样内容) — RPC 轮询序列分析轮换
-    // 跳变在渲染坐标/内容上的暴露 (像素差分判据被否决)。
+    // CPU 复刻 ps_sky 决策链 (cduv/采样内容, #3193 锚=常量中面) — RPC 轮询
+    // 序列分析轮换跳变在渲染坐标/内容上的暴露 (像素差分判据被否决)。
     if (!strcmp(op, "cloud_probe")) {
         auto j = fcc::mainThreadSync<std::string>(
             [] { return std::string(dx11sky::cloudProbeJson()); }, std::string());

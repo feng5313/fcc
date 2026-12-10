@@ -186,8 +186,8 @@ struct CloudDiag {
 };
 CloudDiag cloudDiag();
 // (#3139九轮b 风主令#15918) 云层渲染坐标探针: staging 读回 dome show 探针
-// 域 + CPU 复刻 ps_sky 决策链 (hEff/cduv/采样内容) — 返回 JSON 字符串
-// (RPC cloud_probe 消费; 渲染坐标序列分析, 禁像素差分)。
+// 域 + CPU 复刻 ps_sky 决策链 (cduv/采样内容, #3193 锚=常量中面) — 返回
+// JSON 字符串 (RPC cloud_probe 消费; 渲染坐标序列分析, 禁像素差分)。
 const char* cloudProbeJson();
 
 void shutdown();
